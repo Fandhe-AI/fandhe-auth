@@ -101,7 +101,7 @@
 | 消去の値。発行と同じ属性に `Max-Age=0`（`SESS-5`） | `set_cookie_value.rs` の `clear`。`response_tests.rs` の `clear_is_the_issue_attributes_plus_max_age_zero` | 2/8・#7511 | 〔仮想〕で合格。ブラウザで消えることは見ていない |
 | 1 応答に認証 Cookie は 1 本以下（`SESS-1`） | `response_tests.rs` の `every_route_sets_at_most_one_expected_cookie` | 2/8・#7511 | 〔仮想〕で合格。試験専用の受付で、発行 4 経路と消去 1 経路を各 1 回 |
 | 付ける箇所は発行と消去の 2 つ（`SESS-1`・`SESS-5`） | `response_tests.rs` の `receiver_attaches_in_exactly_two_places`・`value_type_has_two_public_constructors`、`scripts/check-set-cookie.sh`（`make set-cookie`。CI は `check` ジョブ） | 2/8・#7511、5/8・#7584 | 違反 0。字句の走査で発見的。限界は 5/8 の節 |
-| 違反を入れると失敗する対照（`SESS-1`） | `scripts/hooks/test-hooks-34.sh`、`response_tests.rs` の `checkers_reject_broken_responses`・`violation_count_detects_broken_responses` | 2/8・5/8・6/8 | 合格。方法は 5/8・6/8 の節 |
+| 違反を入れると失敗する対照（`SESS-1`・`SESS-5`） | `scripts/hooks/test-hooks-34.sh`、`response_tests.rs` の `checkers_reject_broken_responses`・`violation_count_detects_broken_responses` | 2/8・#7511、5/8・#7584、6/8・#7597 | 合格。方法は 5/8・6/8 の節 |
 | ログイン・ログアウトの応答を各 100 回（`SESS-1`・`SESS-5`） | `response_tests.rs` の `login_and_logout_responses_have_no_violation_in_100_each` | 6/8・#7597 | 〔仮想〕で違反 0。100 回はこの 2 応答だけで、再認証・登録・復旧の完了は各 1 回 |
 | 同名の Cookie が 2 つある要求は値なし（`SESS-4`） | `presented_value.rs` の `read_session_value`。`presented_value_tests.rs` の `duplicate_name_is_rejected_on_one_or_two_lines`、`crates/core/src/session_value/tests.rs` の `duplicate_cookie_is_missing_even_when_the_value_is_valid`（ストアを呼ばないことも見る） | 3/8・#7552 | 単体試験で合格（`presented_value_tests.rs` は〔モック〕）。`TASK-214` の対象ビヘイビアは `SESS-1`・`SESS-5` で、この期待は `SESS-4` の行にある |
 | 暫定の実装（`SESS-1`） | `crates/backend/src/interim/set_cookie.rs` は中身の無い枠。差し替え点と保つ条件は `session_cookie.rs` の module doc | 4/8・#7573 | `crates/backend` には置かず core に置く（`D-2026-12-18-6` の (3)(h)）。差し替えは `TASK-527` |
@@ -123,7 +123,7 @@
 | Chrome・Firefox での属性と host-only の確認 | `SESS-1` | #1104（実行は組込み先。結果は〔仮想〕で、実機の合格に数えない） |
 | 組込み先が実際に返す応答の検査 | `SESS-1`・`SESS-5` | 組込み先の統合試験。受け先の行が同じ強さで持つことを人が記録するまで、今の行が有効（`D-2026-12-03-20` の (4)(c)(i)） |
 | ログアウト前の値での要求の成功 0 件と、API・ページの経路ごとの拒否の応答 | `SESS-5` | `TASK-230` の 1 段目（#1485〜#1489・#1492） |
-| ブラウザで Cookie が消えることの確認 | `SESS-5` | `TASK-230` の 2 段目（#1490・#1491） |
+| ブラウザで Cookie が消えることの確認 | `SESS-5` | `TASK-230` の 2 段目（#1490・#1491）。これで `SESS-5` の残りがすべて済むわけではない。https の段は別に追い、時期と追跡先は未決（`D-2026-12-07-10` の (5)(d)） |
 | 認証の確認の経路、無効な状態の扱い、応答への対応付け | `SESS-4` | `TASK-217`（#2057 とその子 issue） |
 | 人のセキュリティレビュー | `CG-2` | `TASK-83`。走査・試験・AI のレビューは代わりにならない |
 
