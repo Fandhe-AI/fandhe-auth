@@ -1115,7 +1115,7 @@ pub mod scene_ungated_same_site {
     const ORDER: [FormKind; 3] = [FormKind::Memo, FormKind::RevokeOthers, FormKind::Logout];
 
     /// 期待する状態の変化。件数は別セッション 1 件と自分の 1 件から始まる。
-    fn expected(form: FormKind, before: State) -> State {
+    pub fn expected(form: FormKind, before: State) -> State {
         let mut s = before;
         match form {
             FormKind::Memo => s.memo_changes += 1,
@@ -1151,7 +1151,26 @@ pub mod scene_ungated_same_site {
         Some((env.attempts().len(), changed))
     }
 
-    /// 全回を流してから判定する。送った件数は `3 × runs`、form ごとの状態の変化は各 `runs`、未完了の回 0。
+    /// 対照の集計の判定。`changed` は `ORDER` の順。
+    /// - 成立: `runs` が 1 以上、送った件数 `3 × runs`、form ごとの状態の変化が各 `runs`、未完了の回 0
+    /// - エラー: 成立しない場合。文言は件数だけ
+    pub fn judge(
+        runs: usize,
+        sent: usize,
+        changed: [usize; 3],
+        incomplete: usize,
+    ) -> Result<(), String> {
+        let [memo, revoke, logout] = changed;
+        // `runs = 0` は 0 = 0 で一致するため、何も流していない結果を成立にしない。
+        if runs > 0 && sent == 3 * runs && changed == [runs; 3] && incomplete == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "ungated same-site attack runs: sent={sent} memo={memo} revoke_others={revoke} logout={logout} incomplete={incomplete} of {runs}"
+        ))
+    }
+
+    /// 全回を流してから `judge` で判定し、不成立なら panic する。
     pub fn run<H: Deref<Target = DriverHandle>, T>(
         runs: usize,
         mut start: impl FnMut() -> (H, T),
@@ -1172,12 +1191,9 @@ pub mod scene_ungated_same_site {
             }
             stop(running);
         }
-        let [memo, revoke, logout] = changed;
-        assert_eq!(
-            (sent, memo, revoke, logout, incomplete),
-            (3 * runs, runs, runs, runs, 0),
-            "ungated same-site attack runs: sent={sent} memo={memo} revoke_others={revoke} logout={logout} incomplete={incomplete} of {runs}"
-        );
+        if let Err(e) = judge(runs, sent, changed, incomplete) {
+            panic!("{e}");
+        }
     }
 }
 
