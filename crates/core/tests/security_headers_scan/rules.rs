@@ -293,6 +293,38 @@ fn header(code: &str, at: usize) -> String {
     compact(&rest[..end])
 }
 
+// `ENUMS` に無い公開型
+const OTHER_TYPES: [&str; 4] = [
+    "SecurityHeaders",
+    "ContentSecurityPolicy",
+    "CspRuleError",
+    "HeaderRuleError",
+];
+
+/// 項目の位置の `impl` が本体の公開型へ向くか。引数などの `impl Trait` と `where` 節は見ない。
+fn impls_ours(code: &str, at: usize) -> bool {
+    let before = code[..at].trim_end();
+    let item =
+        before.is_empty() || before.ends_with(['{', '}', ';', ']']) || before.ends_with("unsafe");
+    if !item {
+        return false;
+    }
+    let head = &code[at..];
+    let head = &head[..head.find('{').unwrap_or(head.len())];
+    let mut target = Vec::new();
+    for id in idents(head) {
+        match id.text.as_str() {
+            "where" => break,
+            // `for<'a>` は区切りにしない
+            "for" if !head[id.end..].trim_start().starts_with('<') => target.clear(),
+            _ => target.push(id.text),
+        }
+    }
+    target
+        .iter()
+        .any(|t| ENUMS.iter().any(|(name, _)| name == t) || OTHER_TYPES.contains(&t.as_str()))
+}
+
 /// HS5: 公開の口・`impl`・`derive` は一覧どおりで、後から書き換える口が無い（`CSRF-7`・`CSRF-28`）。
 pub fn hs5(sources: &[Source]) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -305,13 +337,8 @@ pub fn hs5(sources: &[Source]) -> Vec<Violation> {
                 "pub" if is_home(s) => pubs.push(header(code, id.start)),
                 "impl" if is_home(s) => impls.push(header(code, id.start)),
                 // 別のファイルからの実装の追加も拒む
-                "impl" => {
-                    let head = header(code, id.start);
-                    let target = head.rsplit("for").next().unwrap_or_default();
-                    let ours = ["SecurityHeaders", "ContentSecurityPolicy"];
-                    if ours.iter().any(|t| target.ends_with(t)) {
-                        out.push(violation("HS5", &s.path, line(), "外の impl"));
-                    }
+                "impl" if impls_ours(code, id.start) => {
+                    out.push(violation("HS5", &s.path, line(), "外の impl"));
                 }
                 "mut" if is_home(s) && code[id.end..].trim_start().starts_with("self") => {
                     out.push(violation("HS5", &s.path, line(), "mut self"));

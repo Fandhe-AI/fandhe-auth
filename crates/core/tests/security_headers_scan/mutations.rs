@@ -128,6 +128,20 @@ fn hs5_new_entry_points() {
 }
 
 #[test]
+fn hs5_outside_impl_with_where_clause_or_other_public_type() {
+    for added in [
+        "impl Default for SecurityHeaders where Self: Sized { fn default() -> Self { todo!() } }",
+        "impl Default for FrameOptions { fn default() -> Self { todo!() } }",
+        "impl<T> From<T> for CspSource where T: Iterator<Item = u8> { fn from(_: T) -> Self { todo!() } }",
+        "impl crate::security_headers::ScreenHeader { fn f() {} }",
+    ] {
+        detects_what(rules::hs5, "外の impl", OTHER, &appended(OTHER, added));
+    }
+    let argument = "fn f(_: impl Into<String>, _: &SecurityHeaders) {}";
+    assert_eq!(rules::hs5(&appended(OTHER, argument)), []);
+}
+
+#[test]
 fn hs5_mut_self_in_definition_file() {
     let s = appended(HOME, "trait T { fn f(&mut self); }");
     detects_what(rules::hs5, "mut self", HOME, &s);
@@ -228,6 +242,9 @@ fn unreadable_source_is_an_error() {
         "const S: &str = r#\"a\";",
         "/* a",
         "#[cfg(test)]\n#[path = \"x.rs\"]\nmod t;",
+        "#[cfg(test)]\n# [ path = \"x.rs\" ]\nmod t;",
+        "#[path = \"x.rs\"]\n#[cfg(test)]\nmod t;",
+        "#[ path = \"x.rs\" ]\n#[cfg(test)]\nmod t {}",
     ] {
         assert!(parse("core/src/x.rs", raw).is_err(), "{raw}");
     }

@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use lexer::{all_attrs, is_ident, mask, match_close};
+use lexer::{all_attrs, attrs_before, compact, is_ident, mask, match_close};
 
 // 本番メンバー（`scripts/check-crypto-primitives.sh` の PROD_DIRS と同じ）。
 const PROD_DIRS: [&str; 6] = [
@@ -126,11 +126,16 @@ fn test_modules(path: &str, code: &str) -> Result<(Spans, Vec<String>), String> 
         }
         let open = at + code[at..].find('[').ok_or("属性が読めない")?;
         let mut i = skip_ws(code, match_close(code, open).ok_or("属性が閉じない")? + 1);
+        // `#[path]` は `#[cfg(test)]` の前後どちらでも、空白があっても拒む
+        let mut attrs = attrs_before(code, at).0;
         while code[i..].starts_with('#') {
-            if code[i..].starts_with("#[path") {
-                return Err("試験の module の #[path] は読めない".into());
-            }
-            i = skip_ws(code, match_close(code, i + 1).ok_or("属性が閉じない")? + 1);
+            let open = skip_ws(code, i + 1);
+            let close = match_close(code, open).ok_or("属性が閉じない")?;
+            attrs.push(compact(&code[open + 1..close]));
+            i = skip_ws(code, close + 1);
+        }
+        if attrs.iter().any(|a| a.starts_with("path")) {
+            return Err("試験の module の #[path] は読めない".into());
         }
         if word_at(code, i) == "pub" {
             i = skip_ws(code, i + 3);
