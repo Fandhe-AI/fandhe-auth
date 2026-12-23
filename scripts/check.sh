@@ -13,6 +13,7 @@
 # - ブラウザ側のストレージ API の使用の走査（TASK-190 6/8・PKEY-9。scripts/check-storage-api.sh。外す引数・環境変数は無い）
 # - 契約の実装の SQL への値の埋め込みの走査（TASK-632 1/6・AUDB-44。scripts/check-sql-embed.sh。外す引数・環境変数は無い。python3 3.11 以上〔tomllib〕が要り、無ければ検査不能で失敗）
 # - 秘密値の取り出しの呼び出し箇所と一覧の照合（TASK-515 3/4・SECR-16。scripts/check-secret-expose.sh。外す引数・環境変数は無い。python3 3.11 以上が要る）
+# - Set-Cookie を組み立てる箇所の走査（TASK-214 5/8・SESS-1。scripts/check-set-cookie.sh。外す引数・環境変数は無い。python3 3.11 以上が要る）
 # ツールが無い場合は「未検査で成功」にせず失敗させる。
 # 言語固有のチェック（fmt --check・lint・test 等）は派生リポジトリで追記する。
 set -euo pipefail
@@ -66,3 +67,6 @@ log "sql-embed (scripts/check-sql-embed.sh)"
 
 log "secret-expose (scripts/check-secret-expose.sh)"
 "${DIR}/check-secret-expose.sh"
+
+log "set-cookie (scripts/check-set-cookie.sh)"
+"${DIR}/check-set-cookie.sh"
