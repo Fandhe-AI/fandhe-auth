@@ -211,6 +211,57 @@ fn host8_debug_and_errors_hide_urls() {
     }
 }
 
+#[test]
+fn host8_registration_rejects_dot_segments() {
+    for path in [
+        "/a/.",
+        "/a/..",
+        "/./b",
+        "/a/./b",
+        "/a/../b",
+        "/a/%2e/b",
+        "/a/%2E/b",
+        "/a/%2e%2e/b",
+        "/a/%2E%2e/b",
+        "/a/.%2e/b",
+        "/a/%2E./b",
+    ] {
+        let url = format!("https://idp.example{path}");
+        assert_eq!(
+            OutboundAllowlist::new(conn("a"), [url.as_str()]).err(),
+            Some(OutboundAllowlistError::InvalidDestination),
+            "{path}"
+        );
+        denied(&list(), &[url.as_str()]);
+    }
+}
+
+// 受け付けた path を、外部の URL の実装が畳んだり書き換えたりしないことの対照。
+#[test]
+fn host8_accepted_paths_agree_with_url_crate() {
+    for path in [
+        "/",
+        "/a/b",
+        "/a/b/",
+        "/a//b",
+        "/.well-known/openid-configuration",
+        "/a/...",
+        "/a/.b",
+        "/a/b..",
+        "/a/%2e%2e%2e",
+        "/a/%2fb",
+        "/a/%41",
+        "/a;b=c/d@e:f",
+    ] {
+        let raw = format!("https://idp.example{path}");
+        assert!(
+            OutboundAllowlist::new(conn("a"), [raw.as_str()]).is_ok(),
+            "{path}"
+        );
+        assert_eq!(Url::parse(&raw).expect("url").path(), path, "{path}");
+    }
+}
+
 // 受け付けた宛先を、外部の URL の実装が別の宛先と読まないことの対照。
 #[test]
 fn host8_accepted_hosts_agree_with_url_crate() {

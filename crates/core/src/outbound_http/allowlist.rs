@@ -3,6 +3,7 @@
 //! 接続の登録時に確定し、後から足す口を持たない（外部 IdP の応答で広がらない）。名前解決も接続もしない。
 //! 照合は host・実効 port・path の完全一致で、前方一致・ワイルドカード・ホスト単位の許可は無い。
 //! 正規化は scheme と host の大文字小文字、既定 port だけで、path は畳まない。
+//! ドットセグメントを持つ path は、URL の実装が畳んで別の宛先へ送りうるため、登録でも要求でも認めない。
 //! issuer は、実際に取得する discovery の URL（`/.well-known/openid-configuration` まで）で登録する。
 //! 名前解決の結果が内部向けかは確かめない（#5267）。`send` の前に検査を必ず通す口は #5265。
 
@@ -32,6 +33,13 @@ fn is_ipv4_like(host: &str) -> bool {
     }
 }
 
+/// URL の実装が `.`・`..` と読んで畳む path の区切りか（`%2e` の形を含む。WHATWG URL）。
+fn is_dot_segment(segment: &str) -> bool {
+    [".", "..", "%2e", ".%2e", "%2e.", "%2e%2e"]
+        .iter()
+        .any(|dot| segment.eq_ignore_ascii_case(dot))
+}
+
 impl Destination {
     /// 登録値と要求の URL の共通の解釈。解釈できない値は `None`（fail closed）。
     ///
@@ -53,6 +61,7 @@ impl Destination {
             || is_ipv4_like(host)
             || is_localhost_host(host)
             || !url_syntax::percent_encoding_ok(path)
+            || path.split('/').any(is_dot_segment)
         {
             return None;
         }
