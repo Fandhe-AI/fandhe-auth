@@ -2,6 +2,8 @@
 //! 〔モック〕の確認で、AAUD-29 の充足・確定の根拠にしない（ACPT-7）。
 //! `before_transfer_is_not_found` の試験は、転送の前の改ざんが見つからないという限界を示す。
 
+mod broken;
+mod contract;
 mod store;
 
 use fandhe_auth_core::db_contract::{
