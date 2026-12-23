@@ -191,7 +191,8 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 ### 足した試験と走査
 
 - `authorization_start/tests.rs`: 偽の SHA-256 を入力を復元できない値に変え、偽の乱数の埋め草を 0 から変えた。
-  `code_verifier_is_not_in_the_url_in_any_encoding`（16 進の大小、元のバイト列と 16 進の文字列の base64・base64url）と、その陽性対照。
+  `code_verifier_is_not_in_the_url_in_listed_encodings` と、その陽性対照。見るのは次の形の部分一致だけで、切り詰め・逆順・他の符号化は検出しない。
+  16 進の大小、元のバイト列の base64・base64url、16 進の文字列の base64url（16 進の文字列は base64 でも同じになる）。
 - 走査 D9: `state`・`nonce` の値の取り出しは URL の引数の 2 箇所だけ
   （例外は `authz-request-url-state-nonce-exception.md`、`D-2026-12-22-3`・`D-2026-12-22-4`）。
 - 走査 D10: 開始の処理の 4 ファイルに、ログと標準出力への書き出しが無い。

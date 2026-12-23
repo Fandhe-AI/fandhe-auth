@@ -363,7 +363,6 @@ fn leaked_forms(url: &str, verifier_hex: &str, raw: &[u8]) -> Vec<&'static str> 
         ("hex-upper", verifier_hex.to_ascii_uppercase()),
         ("raw-base64", standard(&raw_url)),
         ("raw-base64url", raw_url),
-        ("hex-base64", standard(&hex_url)),
         ("hex-base64url", hex_url),
     ];
     let mut texts: Vec<String> = query(url).into_iter().map(|(_, v)| v).collect();
@@ -382,9 +381,9 @@ fn decode_hex(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-// OCL-47・SECR-11: `code_verifier` はどの符号化でも認可要求の URL に載せない（読み）。
+// OCL-47・SECR-11: `code_verifier` を認可要求の URL に載せない（読み）。見るのは `leaked_forms` に列挙した形の部分一致だけ。
 #[test]
-fn code_verifier_is_not_in_the_url_in_any_encoding() {
+fn code_verifier_is_not_in_the_url_in_listed_encodings() {
     let started = starter()
         .start(&CountingRandom::default(), &FakeSha::default())
         .unwrap();
@@ -408,7 +407,6 @@ fn code_verifier_leak_check_positive_controls() {
         ("raw-base64url", base64url(&raw)),
         ("raw-base64", standard(base64url(&raw))),
         ("hex-base64url", base64url(hex.as_bytes())),
-        ("hex-base64", standard(base64url(hex.as_bytes()))),
     ] {
         let mut url = format!("{ENDPOINT}?x=");
         percent_encode_into(&mut url, &form);
