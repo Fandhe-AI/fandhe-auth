@@ -133,6 +133,23 @@ fn single_malformed_cookie_is_none() {
     assert!(read(&[&non_utf8]).is_none(), "non-ascii byte");
 }
 
+// 名前の前に許すのは OWS（SP・HTAB）だけ。
+#[test]
+fn only_ows_is_allowed_before_the_name() {
+    let v = random_value();
+    let p = pair(&v);
+    for lead in [" ", "\t", " \t "] {
+        let line = format!("{lead}{p}");
+        assert!(read(&[line.as_bytes()]) == Some(v.clone()), "{lead:?}");
+    }
+    for lead in ["\r", "\n", "\x0c", " \r\n", "\n\t"] {
+        let line = format!("{lead}{p}");
+        assert!(read(&[line.as_bytes()]).is_none(), "{lead:?}");
+        // 読まない形でも同名の件数には数える。
+        assert!(read(&[p.as_bytes(), line.as_bytes()]).is_none(), "{lead:?}");
+    }
+}
+
 // SECR-11・SECR-23
 #[test]
 fn debug_of_the_result_does_not_carry_the_value() {

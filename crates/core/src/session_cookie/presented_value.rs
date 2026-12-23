@@ -35,10 +35,12 @@ impl SessionCookieAttributes {
                 return None;
             }
         }
-        let value = found?
-            .trim_ascii_start()
-            .strip_prefix(name)?
-            .strip_prefix(b"=")?;
+        // 採る側は狭く取る。名前の前は OWS（SP・HTAB）だけを許し、CR・LF などは拒む。
+        let mut pair = found?;
+        while let [b' ' | b'\t', rest @ ..] = pair {
+            pair = rest;
+        }
+        let value = pair.strip_prefix(name)?.strip_prefix(b"=")?;
         if value.is_empty() || !value.iter().all(|&b| is_cookie_octet(b)) {
             return None;
         }
