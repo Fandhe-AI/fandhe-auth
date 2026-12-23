@@ -106,7 +106,7 @@ feature の指定は無し（`PROD_FEATURES` が空の場合に当たる）。
 ### 1. 目的と範囲
 
 - 段階 1 の crate の feature つきの依存の木・重複版・`openssl`・`native-tls`・`rsa` の逆依存を調べ、`TASK-680` の 4 検査の結果を引く。
-- 2026-12-22 の決定による読み替え（1/8 の 1 章）を正とする。範囲外は暗号の向き（#1078。`ring`・`aws-lc-rs` の現状もそこで扱う）、HTTP クライアントの選定、依存の更新。
+- #1075 の本文にある読み替え（2026-12-22 の利用者の決定。経緯は #1071）を正とする。範囲外は暗号の向き（#1078。`ring`・`aws-lc-rs` の現状もそこで扱う）、HTTP クライアントの選定、依存の更新。
 - 段階 1 の crate は `core`・`secret`・`db-tests`・`client`・`plugin-oidc` の 5 つ。うち本体は `plugin-oidc` を除く 4 つ（`LIB-14`。`scripts/check-lib-deps.sh` の `BODY_PKGS`）。
 
 ### 2. 基準
