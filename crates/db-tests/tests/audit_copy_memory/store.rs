@@ -7,9 +7,11 @@
 
 use fandhe_auth_core::db_contract::{
     AuditCopyDifference, AuditCopyFinding, AuditCopyKey, AuditCopyReconcileError,
-    AuditCopyReconciler, AuditCopyReport, AuditRecordFields, AuditStore, NewAuditEntry, StoreError,
+    AuditCopyReconciler, AuditCopyReport, AuditKind, AuditRecordFields, AuditStore, NewAuditEntry,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract::audit::ReadBackAuditEntry;
+use fandhe_auth_db_tests::contract::audit::copy::{AuditCopyRewriteScope, AuditCopyTamperProbe};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
@@ -80,12 +82,15 @@ impl State {
                 None => AuditCopyDifference::between(None, copied),
             };
             if let Some(difference) = difference {
-                let key = AuditCopyKey::new(key.to_be_bytes().to_vec()).expect("key");
-                findings.push(AuditCopyFinding::new(key, difference));
+                findings.push(AuditCopyFinding::new(copy_key(key), difference));
             }
         }
         Ok(AuditCopyReport::new(compared, uncopied, findings))
     }
+}
+
+fn copy_key(key: u64) -> AuditCopyKey {
+    AuditCopyKey::new(key.to_be_bytes().to_vec()).expect("key")
 }
 
 /// 読み返した値の全ての欄を正規化の入力にする。
@@ -147,6 +152,19 @@ impl MemoryAuditCopy {
         self.state().rows.get_mut(&key).expect("row").columns = Row::of(entry).columns;
     }
 
+    /// 種別と時刻に当たる読める行がちょうど 1 件のときだけ、そのキーを返す。
+    fn only_key_at(&self, kind: AuditKind, at_ms: i64) -> Option<u64> {
+        let s = self.state();
+        let mut hits = s.rows.iter().filter(|(_, r)| match &r.columns {
+            Columns::Readable(e) => e.kind() == kind.as_str() && e.at_ms() == at_ms,
+            Columns::Unreadable => false,
+        });
+        match (hits.next(), hits.next()) {
+            (Some((key, _)), None) => Some(*key),
+            _ => None,
+        }
+    }
+
     pub fn admin_corrupt(&self, key: u64) {
         self.state().rows.get_mut(&key).expect("row").columns = Columns::Unreadable;
     }
@@ -192,5 +210,29 @@ impl AuditCopyReconciler for MemoryAuditCopy {
         &self,
     ) -> impl Future<Output = Result<AuditCopyReport, AuditCopyReconcileError>> + Send {
         std::future::ready(self.state().reconcile())
+    }
+}
+
+impl AuditCopyTamperProbe for MemoryAuditCopy {
+    fn transfer_audit_copy(&self) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.transfer();
+        std::future::ready(Ok(()))
+    }
+
+    fn rewrite_audit_entry_as_admin(
+        &self,
+        kind: AuditKind,
+        at_ms: i64,
+        entry: &NewAuditEntry,
+        scope: AuditCopyRewriteScope,
+    ) -> impl Future<Output = Result<AuditCopyKey, StoreError>> + Send {
+        let result = self.only_key_at(kind, at_ms).ok_or(StoreError::Unknown);
+        if let Ok(key) = result {
+            match scope {
+                AuditCopyRewriteScope::ColumnsOnly => self.admin_rewrite_columns(key, entry),
+                AuditCopyRewriteScope::ColumnsAndPending => self.admin_rewrite(key, entry),
+            }
+        }
+        std::future::ready(result.map(copy_key))
     }
 }

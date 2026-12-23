@@ -11,6 +11,7 @@ use core::fmt;
 use std::time::Duration;
 
 use super::audit::{IssueFailure, issue_failure_event, revoke_failure_event, revoke_gate_event};
+use super::expiry::{ApiKeyLifetimePolicy, RequestedExpiry};
 use super::session_gate::{GateRefusal, check_recent_auth, resolve_session};
 use super::store::{ApiKeyId, ApiKeyName, ApiKeyRevocation, ApiKeyScope, ApiKeyStore, NewApiKey};
 use super::{ApiKeyPrefix, IssuedApiKey, issue};
@@ -87,7 +88,8 @@ pub(crate) struct IssueRequest<'a> {
     pub(crate) prefix: &'a ApiKeyPrefix,
     pub(crate) name: ApiKeyName,
     pub(crate) scope: ApiKeyScope,
-    pub(crate) expires_at_ms: i64,
+    pub(crate) expiry: RequestedExpiry,
+    pub(crate) lifetime: ApiKeyLifetimePolicy,
     pub(crate) now_ms: i64,
     pub(crate) window: Option<Duration>,
 }
@@ -219,9 +221,9 @@ where
         return issue_fail(deps.sink, OpFailure::Gate(e), None, now).await;
     }
     // 不正な期限は乱数を引く前に拒否する（保存しない ID を記録に残さない）。
-    if req.expires_at_ms <= now {
+    let Ok(expiry) = req.lifetime.resolve(now, req.expiry) else {
         return issue_fail(deps.sink, OpFailure::InvalidExpiry, None, now).await;
-    }
+    };
     let id = match ApiKeyId::generate(deps.rng) {
         Ok(id) => id,
         Err(e) => return issue_fail(deps.sink, OpFailure::Rng(e), None, now).await,
@@ -230,17 +232,14 @@ where
         Ok(k) => k,
         Err(e) => return issue_fail(deps.sink, OpFailure::Rng(e), Some(&id), now).await,
     };
-    let Some(new) = NewApiKey::new(
+    let new = NewApiKey::new(
         &issued,
         ApiKeyId::from_bytes(*id.as_bytes()),
         owner,
         req.name,
         req.scope,
-        now,
-        req.expires_at_ms,
-    ) else {
-        return issue_fail(deps.sink, OpFailure::InvalidExpiry, Some(&id), now).await;
-    };
+        expiry,
+    );
     match deps.keys.issue_api_key(new.into_recorded()).await {
         Ok(()) => (Ok((id, issued)), Ok(())),
         Err(e) => issue_fail(deps.sink, OpFailure::Store(e), Some(&id), now).await,

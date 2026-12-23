@@ -27,9 +27,9 @@
 //! どの画面が wasm を読むか（範囲は `D-2026-12-11-1` の (3)(問1)。`CSRF-29` の前提の 3 種。`UISF-36` の行にこの答えの追記は無く、その行は今のまま効く）は本体は知らず、
 //! 画面と `ScreenScripting` の対応を選ぶのは組込み先。組込み先が選ぶ対応は `CSRF-29`（wasm を読む画面だけに足す）と
 //! `D-2026-12-11-1` の (3)(問1) を満たさなければならない（本体は対応を検査しない）。承認画面に `LoadsWebAuthnWasm` を当てない。承認画面は wasm も `fetch` も使わない（同項）。
-//! 承認画面にはスクリプトを置かない（0 個が規則。同 (5)(k) の `TASK-772` の分への 2026-12-22 の利用者の決定。記録は #5803 の
-//! コメントで、spec への記録は未確認）。`UISF-23` の期待と CSP の要求値は変えない。組込み先が描く画面は本体から見えず、
-//! `check_response` はスクリプトの数を検査しない。TODO(#5808): 承認画面のスクリプト 0 個の検査と負の試験。
+//! 承認画面にはスクリプトを置かない（0 個が規則。`D-2026-12-22-9` の (3)(e)）。
+//! `UISF-23` の期待と CSP の要求値は変えない。組込み先が描く画面は本体から見えず、`check_response` はスクリプトの数を
+//! 検査しない。本体の本番のソースの側の検査と負の試験は `tests/security_headers_scan`（描画後の画面は対象外）。
 //! `UISF-23` の承認画面にも `CSRF-29` をそのまま当てる（wasm を読む画面だけに `connect-src` を足す。
 //! `D-2026-11-29-1` の (3)(c)）。`UISF-23` の CSP の例の `connect-src 'self'` は
 //! PoC のパラメータと読む（`D-2026-11-29-1` の (3)(c)。この repo は `docs/spec` を編集しない）。
@@ -37,6 +37,38 @@
 //! （ブラウザで埋め込めないこと）を満たしたことにはならない（実機の試験の追跡先は `CSRF-12`。付与の実行は組込み先）。
 //! `CSRF-24` のキャッシュのヘッダは、spec では仮称 `ResponsePolicy`（`CSRF-24` の 2026-10-30 の追記）が持つ。
 //! `SecurityHeaders` に入れるかは未決で人が決める（`TASK-530`）。
+//!
+//! # 使い方（組込み先）
+//!
+//! 画面の種類を選んで規則を組み、`required_headers` の全てを応答に付け、実際の応答の全ヘッダを `check_response` に渡す。
+//! 手順・`Ok` が意味しないこと・行と試験の対応は `docs/records/task-772.md`。
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::{
+//!     ContentSecurityPolicy, HeaderRuleError, ScreenHeader, ScreenScripting, SecurityHeaders,
+//!     StyleSrcMode,
+//! };
+//!
+//! fn rules(screen: ScreenScripting) -> SecurityHeaders {
+//!     SecurityHeaders::new(ContentSecurityPolicy::for_screen(screen, StyleSrcMode::SelfOnly))
+//! }
+//!
+//! // wasm を読まない画面（承認画面を含む）。
+//! let standard = rules(ScreenScripting::Standard);
+//! let sent = standard.required_headers();
+//! let observed: Vec<(&str, &str)> = sent.iter().map(|(h, v)| (h.name(), v.as_str())).collect();
+//! assert_eq!(standard.check_response(&observed), Ok(()));
+//! // 1 つ欠けると失敗する。
+//! assert_eq!(
+//!     standard.check_response(&observed[1..]),
+//!     Err(HeaderRuleError::MissingHeader(ScreenHeader::ContentSecurityPolicy))
+//! );
+//! // 別の種類の画面の規則では通らない。
+//! assert_eq!(
+//!     rules(ScreenScripting::LoadsWebAuthnWasm).check_response(&observed),
+//!     Err(HeaderRuleError::UnexpectedValue(ScreenHeader::ContentSecurityPolicy))
+//! );
+//! ```
 //!
 //! # 型の制約の確認
 //!

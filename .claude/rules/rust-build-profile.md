@@ -6,10 +6,9 @@ paths:
   - "rust-toolchain"
   - "rust-toolchain.toml"
 description: >
-  Rust（Cargo）を導入・設定する際の方針。ルート Cargo.toml に依存クレートの debuginfo を行番号のみにする
-  dev プロファイルを入れること（効く範囲・失うもの・ルートに書く理由・副作用）、README に置く
-  cargo sweep による target/ の掃除手順と worktree ごとの肥大化への注意、[profile]・RUSTFLAGS・
-  CARGO_PROFILE_* 等を変えるときの CI キャッシュのキーへの影響の確認を規定する。
+  Rust（Cargo）を導入・設定する際の方針。ルート Cargo.toml の dev プロファイル（依存の debuginfo を行番号のみ）、
+  README に置く target/ の掃除手順、ビルド出力の置き場（/tmp・scratchpad に置かない）、[profile]・RUSTFLAGS 等を
+  変えるときの CI キャッシュのキーへの影響の確認を規定する。
 ---
 
 # Rust ビルド設定（Cargo）編集ルール
@@ -64,6 +63,23 @@ worktree はそれぞれ別の `target/` を持つため、不要になった wo
 - worktree（`implement-issue-tree` 等が `.claude/worktrees/` に作るもの）は、それぞれが本体と同じ規模の `target/` を持ち、
   肥大化の原因になる。`cargo sweep -r` は `.` で始まるディレクトリを辿らないため、`.claude/worktrees` はパスを明示して渡す
 - worktree の配置先が `.claude/worktrees/` 以外なら、例の該当パスを実際の配置先に合わせる
+
+## ビルド出力の置き場
+
+cargo を流すときのビルド出力の置き場（開発の運用の決まり。根拠は #7589）。
+
+- 既定の `target/`（作業ツリーの中）を使う。別の出力先に分けるとき（変異の試験・別の feature の組など）は、作業ごとに一意のディスク上のパス
+  （例: `"${XDG_CACHE_HOME:-$HOME/.cache}/fandhe-auth-target/<worktree の slug>-<用途>"`）を `CARGO_TARGET_DIR` に渡す。既にあるディレクトリは使わず別の名前にする
+- 置き場は自分だけが書ける場所に限る（出力の中の実行ファイルを cargo が動かすため）
+- `/tmp`・`$TMPDIR`・エージェントの scratchpad の下に置かない。tmpfs（メモリ上）の環境があり、`cargo test --workspace` 1 回の出力は
+  数 GB で、一杯になると同じ計算機の並行する作業も止まる（2026-12-23 に使用率が数分で 76% まで上がった）。scratchpad を使う一般の指示があっても、
+  ビルド出力はこの決まりを優先する
+- 既存のスクリプト・手順（`scripts/check-api-diff.sh`・`check-deprecation.sh`・`check-lib-api.sh`・`check-non-exhaustive.sh`、`docs/harness/e2e.md`、
+  `docs/records/task-677-login.md`）が `mktemp -d` の下に出力を置く形は当面このままとし、揃えるかは #7591 で決める
+- 自分が作った別の出力先は、残す記録（例: 出力先の `tmp/` の下の e2e の記録）を移してから `cargo clean --target-dir <自分の出力先>` で消す。
+  親の `fandhe-auth-target` 自体は渡さず、ほかの作業のものは消さない。`rm -rf` は使わない（`./context-budget.md`・`./worktree.md`）
+- 分けた出力先は `git worktree remove` では消えない。持ち主の分からない残りを見つけたら、消さずに一覧を示して利用者に確かめる
+- 人の開発環境で個別に設定した `CARGO_TARGET_DIR` を変える決まりではない
 
 ## CI キャッシュへの影響
 

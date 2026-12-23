@@ -5,10 +5,13 @@ use std::cell::{Cell, RefCell};
 
 use fandhe_auth_secret::SecretString;
 
+mod allowed_alg_source;
 mod confidential_hs;
 mod cross_verifier_agreement;
 mod derivation_scan;
 mod discovery_control;
+mod id_token;
+pub(crate) mod id_token_fakes;
 mod issuer_development;
 mod issuer_production;
 mod jwks_refresh;
@@ -479,6 +482,27 @@ fn claims_rejections() {
     );
 }
 
+// SIGN-16: `nbf` の照合は全種別に当たる（許容 0）。
+#[test]
+fn nbf_is_checked_for_every_kind() {
+    for kind in [TokenKind::Id, TokenKind::Access, TokenKind::Logout] {
+        let with = |v| with_claim(kind, "nbf", Some(v));
+        assert!(run(kind, with(ClaimValue::Int(NOW)), true).is_ok());
+        assert_eq!(
+            run(kind, with(ClaimValue::Int(NOW + 1)), true).unwrap_err(),
+            Rejection::NotYetValid
+        );
+        assert_eq!(
+            run(kind, with(s("1")), true).unwrap_err(),
+            Rejection::Malformed
+        );
+        assert_eq!(
+            run(kind, with(ClaimValue::Other), true).unwrap_err(),
+            Rejection::Malformed
+        );
+    }
+}
+
 #[test]
 fn logout_needs_backchannel_event() {
     let k = TokenKind::Logout;
@@ -522,4 +546,5 @@ fn claim_set_rejects_duplicates() {
 fn rejection_names_are_stable() {
     assert_eq!(Rejection::KeyAlgMismatch.as_str(), "key_alg_mismatch");
     assert_eq!(Rejection::TooLong.to_string(), "too_long");
+    assert_eq!(Rejection::NotYetValid.as_str(), "not_yet_valid");
 }

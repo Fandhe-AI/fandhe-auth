@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::hash::{DefaultHasher, Hasher};
 use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,13 +54,14 @@ impl RandomSource for CountingRandom {
         if n == self.fail_at {
             return Err(RandomFailed);
         }
-        buf.fill(0);
+        // 0xfb は base64 と base64url、16 進の大文字と小文字の区別が付く値。
+        buf.fill(0xfb);
         buf[..8].copy_from_slice(&(n as u64).to_be_bytes());
         Ok(())
     }
 }
 
-/// 偽の SHA-256。64 文字の 16 進の入力を復号して返し、入力は保持しない。
+/// 偽の SHA-256。入力を復元できない値を返し、入力は保持しない。暗号の強さは持たない。
 #[derive(Default)]
 struct FakeSha {
     calls: AtomicUsize,
@@ -70,8 +72,11 @@ impl Sha256Port for FakeSha {
         self.calls.fetch_add(1, Ordering::SeqCst);
         assert_eq!(input.len(), 64);
         let mut out = [0; 32];
-        for (byte, pair) in out.iter_mut().zip(input.chunks(2)) {
-            *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+        for (lane, chunk) in (0u8..).zip(out.chunks_mut(8)) {
+            let mut hasher = DefaultHasher::new();
+            hasher.write_u8(lane);
+            hasher.write(input);
+            chunk.copy_from_slice(&hasher.finish().to_be_bytes());
         }
         out
     }
@@ -84,6 +89,17 @@ fn metadata() -> ProviderMetadata {
         token_endpoint: TOKEN_ENDPOINT.to_owned(),
         code_challenge_methods: vec!["plain".to_owned(), "S256".to_owned()],
     }
+}
+
+/// 欄を足すと下の分解がコンパイルできなくなる。署名方式の欄は足さない（`OCL-54`・`SIGN-6`）。
+#[test]
+fn ocl54_sign6_metadata_has_no_signing_alg_field() {
+    let ProviderMetadata {
+        issuer: _,
+        authorization_endpoint: _,
+        token_endpoint: _,
+        code_challenge_methods: _,
+    } = metadata();
 }
 
 fn scopes(values: &[&str]) -> Vec<String> {
@@ -321,10 +337,14 @@ fn url_carries_each_parameter_once_and_matches_the_pending_values() {
     let (url, pending) = (started.redirect.expose(), &started.pending);
     assert!(url.starts_with(&format!("{ENDPOINT}?")));
     assert!(url.contains("&scope=openid%20profile&"));
-    // 3 回目の乱数（`code_verifier`）のバイト列。偽の SHA-256 がそのまま返せば一致する。
-    let mut third = [0; 32];
-    third[7] = 3;
-    let challenge = base64url(&third);
+    // 3 回目の乱数が `code_verifier` になる。
+    let mut third = [0xfb; 32];
+    third[..8].copy_from_slice(&3u64.to_be_bytes());
+    let third_hex: String = third.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(third_hex == pending.code_verifier.expose());
+    assert_eq!(sha.calls.load(Ordering::SeqCst), 1);
+    let digest = FakeSha::default().digest(pending.code_verifier.expose().as_bytes());
+    let challenge = base64url(&digest);
     let expected = [
         ("response_type", "code"),
         ("client_id", "client-a"),
@@ -342,7 +362,67 @@ fn url_carries_each_parameter_once_and_matches_the_pending_values() {
     assert_eq!(pending.redirect_uri, CALLBACK);
     assert_eq!(pending.token_endpoint, TOKEN_ENDPOINT);
     assert!(!url.contains(pending.code_verifier.expose()));
-    assert_eq!(sha.calls.load(Ordering::SeqCst), 1);
+}
+
+/// URL と復号した各引数の値に現れた `code_verifier` の形の名前。値は返さない。
+fn leaked_forms(url: &str, verifier_hex: &str, raw: &[u8]) -> Vec<&'static str> {
+    let standard = |s: &str| s.replace('-', "+").replace('_', "/");
+    let raw_url = base64url(raw);
+    let hex_url = base64url(verifier_hex.as_bytes());
+    let forms = [
+        ("hex-lower", verifier_hex.to_ascii_lowercase()),
+        ("hex-upper", verifier_hex.to_ascii_uppercase()),
+        ("raw-base64", standard(&raw_url)),
+        ("raw-base64url", raw_url),
+        ("hex-base64url", hex_url),
+    ];
+    let mut texts: Vec<String> = query(url).into_iter().map(|(_, v)| v).collect();
+    texts.push(url.to_owned());
+    forms
+        .iter()
+        .filter(|(_, form)| texts.iter().any(|t| t.contains(form.as_str())))
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+fn decode_hex(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+// OCL-47・SECR-11: `code_verifier` を認可要求の URL に載せない（読み）。見るのは `leaked_forms` に列挙した形の部分一致だけ。
+#[test]
+fn code_verifier_is_not_in_the_url_in_listed_encodings() {
+    let started = starter()
+        .start(&CountingRandom::default(), &FakeSha::default())
+        .unwrap();
+    let hex = started.pending.code_verifier.expose();
+    let found = leaked_forms(started.redirect.expose(), hex, &decode_hex(hex));
+    assert_eq!(found, Vec::<&str>::new());
+}
+
+// 上の確認の陽性対照: 各形を載せた合成の URL を見つける。
+#[test]
+fn code_verifier_leak_check_positive_controls() {
+    let started = starter()
+        .start(&CountingRandom::default(), &FakeSha::default())
+        .unwrap();
+    let hex = started.pending.code_verifier.expose();
+    let raw = decode_hex(hex);
+    let standard = |s: String| s.replace('-', "+").replace('_', "/");
+    for (name, form) in [
+        ("hex-lower", hex.to_owned()),
+        ("hex-upper", hex.to_ascii_uppercase()),
+        ("raw-base64url", base64url(&raw)),
+        ("raw-base64", standard(base64url(&raw))),
+        ("hex-base64url", base64url(hex.as_bytes())),
+    ] {
+        let mut url = format!("{ENDPOINT}?x=");
+        percent_encode_into(&mut url, &form);
+        assert!(leaked_forms(&url, hex, &raw).contains(&name), "{name}");
+    }
 }
 
 // 読み: 設定の値で認可要求の引数を増やせない。

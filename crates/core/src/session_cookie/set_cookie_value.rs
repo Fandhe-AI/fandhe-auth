@@ -9,7 +9,7 @@ use core::fmt;
 
 use fandhe_auth_secret::SecretString;
 
-use super::SessionCookieAttributes;
+use super::{SessionCookieAttributes, is_cookie_octet};
 
 /// 消去が発行の属性に足すもの。
 const CLEAR_SUFFIX: &str = "; Max-Age=0";
@@ -73,8 +73,4 @@ impl SessionCookieAttributes {
         parts.iter().for_each(|p| header.push_str(p));
         SetCookieValue(SecretString::new(header))
     }
-}
-
-fn is_cookie_octet(b: u8) -> bool {
-    matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x3A | 0x3C..=0x5B | 0x5D..=0x7E)
 }

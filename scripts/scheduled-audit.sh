@@ -57,7 +57,7 @@ tmp_dir="$(mktemp -d)" || exit 2
 drill_tree() {
   local root="$1" f dep_line=" \"${DRILL_CRATE}\","
   mkdir -p "${root}/scripts" "${root}/src" "${root}/crates/trial-deps/fuzz/src" || return 1
-  for f in lib.sh run-dependency-audit.sh check-audit-config.sh check-deny-expiry.sh; do
+  for f in lib.sh run-dependency-audit.sh check-audit-config.sh check-deny-expiry.sh check-deny-settings.sh check-license-exceptions.sh; do
     cp "${DIR}/${f}" "${root}/scripts/${f}" || return 1
   done
   cp "${ROOT_DIR}/deny.toml" "${root}/deny.toml" || return 1
@@ -109,8 +109,10 @@ version = 4
 name = "scheduled-audit-drill-fuzz"
 version = "0.0.0"
 LOCK
-  # check-audit-config.sh が repo の一覧を git で取るため、空の repo にする
-  git -c core.hooksPath=/dev/null init -q "${root}" > /dev/null 2>&1
+  # check-audit-config.sh と check-license-exceptions.sh が repo の一覧を git で取るため、repo にして manifest と lockfile を追跡させる（commit はしない）
+  git -c core.hooksPath=/dev/null init -q "${root}" > /dev/null 2>&1 || return 1
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c core.hooksPath=/dev/null -C "${root}" add -f -- \
+    Cargo.toml Cargo.lock crates/trial-deps/fuzz/Cargo.toml crates/trial-deps/fuzz/Cargo.lock > /dev/null 2>&1
 }
 
 echo "scheduled-audit: mode: ${mode}"
@@ -183,6 +185,9 @@ fetched_at = one(fl, "fetch-advisory-db: fetched at (UTC): ", STAMP)
 run_commit = one(rl, "audit-run: db commit: ", HEX40)
 result = one(rl, "audit-run: result: ", r"ok|findings|error")
 expiry = one(rl, "audit-run: exception expiry: ", r"ok|findings \(exit 1\)|error \(exit [0-9]+\)")
+CHECK_RESULT = r"ok|findings \(exit 1\)|error \(exit [0-9]+\)"
+settings = one(rl, "audit-run: deny settings: ", CHECK_RESULT)
+basis = one(rl, "audit-run: exception basis: ", CHECK_RESULT)
 no_fetch = "audit-run: stage: no-fetch" in rl
 inv = sorted({r[len("audit-run: invariant: "):] for r in rl if r.startswith("audit-run: invariant: ")})
 if not re.fullmatch(HEX40, target):
@@ -212,6 +217,9 @@ if any("config check failed (exit " in r for r in fl + rl):
     bad.append(("config", kind, 0, []))
 if expiry and expiry != "ok":
     bad.append(("expiry", expiry.split(" ")[0], 0, []))
+for name, value in (("settings", settings), ("basis", basis)):
+    if value and value != "ok":
+        bad.append((name, value.split(" ")[0], 0, []))
 if inv and inv != ["unchanged"]:
     bad.append(("invariant", "error", 0, []))
 
@@ -220,6 +228,7 @@ stage = "fetch" if fetch_rc != "0" else "audit"
 rc = fetch_rc if fetch_rc != "0" else run_rc
 complete = (
     passed == len(DIRS) * len(CHECKS) and len(seen) == passed and not bad and result == "ok" and expiry == "ok"
+    and settings == "ok" and basis == "ok"
     and inv == ["unchanged"] and no_fetch and fetched_at and fetch_commit and fetch_commit == run_commit and target
 )
 if rc == "0" and complete:
@@ -278,6 +287,8 @@ table = [
     ("道具の版", versions),
     ("実行の結果", status),
     ("例外の期限の確認", expiry or "未確認"),
+    ("deny.toml の設定の確認", settings or "未確認"),
+    ("例外の前提の確認", basis or "未確認"),
     ("実行の前後で DB・Cargo.lock が不変か", "unchanged" if inv == ["unchanged"] else ("changed か unreadable（ログの行を見る）" if inv else "未確認")),
     ("合格しなかった検査", checks or ("無し" if status == "ok" else "行が無い（ログを見る）")),
 ]

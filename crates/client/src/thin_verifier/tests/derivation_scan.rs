@@ -84,10 +84,11 @@ fn d1(lines: &[(usize, String)]) -> Vec<usize> {
 }
 
 /// D2: 文字列から `AllowedAlg` を作る呼び出し（定義の行は数えない）。
+/// `Self::`・型の別名を経る呼び出しも拾うため、型名を問わない。
 fn d2(lines: &[(usize, String)]) -> Vec<usize> {
     lines
         .iter()
-        .filter(|(_, l)| l.contains("AllowedAlg::from_exact_name"))
+        .filter(|(_, l)| l.contains("from_exact_name") && !l.contains("fn from_exact_name"))
         .map(|(n, _)| *n)
         .collect()
 }
@@ -108,11 +109,22 @@ fn d3(lines: &[(usize, String)]) -> Vec<usize> {
         .enumerate()
         .filter(|(i, (_, l))| {
             let imp = l.contains("impl")
-                && (l.contains("for AllowedAlg") || l.contains("for VerifierPolicy"))
+                && (l.contains("for AllowedAlg")
+                    || l.contains("for VerifierPolicy")
+                    || l.contains("for PolicyValues")
+                    || l.contains("for RegisteredAlgs"))
                 && TRAITS.iter().any(|t| l.contains(t));
             let der = l.contains("#[derive(")
                 && (l.contains("Deserialize") || l.contains("Default"))
-                && derive_target_is(&lines[*i..], &["AllowedAlg", "VerifierPolicy"]);
+                && derive_target_is(
+                    &lines[*i..],
+                    &[
+                        "AllowedAlg",
+                        "VerifierPolicy",
+                        "PolicyValues",
+                        "RegisteredAlgs",
+                    ],
+                );
             imp || der
         })
         .map(|(_, (n, _))| *n)
@@ -282,9 +294,11 @@ fn ocl53_d5_positive_controls() {
 /// D6（`TASK-320`）: 認可の開始の本番ファイルが、許可リストと鍵の型・署名方式の欄に触れない。
 /// D1 の語を使わずにメタデータから方式を導く形を数える（`OCL-54`・`SIGN-6`）。
 fn d6(lines: &[(usize, String)]) -> Vec<usize> {
-    const WORDS: [&str; 5] = [
+    const WORDS: [&str; 7] = [
         "AllowedAlg",
         "VerifierPolicy",
+        "PolicyValues",
+        "RegisteredAlgs",
         "JwkEntry",
         "_alg",
         "alg_values",
@@ -296,11 +310,16 @@ fn d6(lines: &[(usize, String)]) -> Vec<usize> {
         .collect()
 }
 
+/// 認可の開始の本番ファイルか。
+fn is_authorization_start(rel: &Path) -> bool {
+    rel.starts_with("authorization_start") || rel == Path::new("authorization_start.rs")
+}
+
 #[test]
 fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
     let mut seen = 0;
     for (rel, lines) in scan_all() {
-        if rel.starts_with("authorization_start") || rel == Path::new("authorization_start.rs") {
+        if is_authorization_start(&rel) {
             seen += 1;
             assert!(!lines.is_empty());
             let hits = d6(&lines);
@@ -314,6 +333,8 @@ fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
 fn ocl54_d6_positive_controls() {
     assert_eq!(d6(&numbered("let a: AllowedAlg;")).len(), 1);
     assert_eq!(d6(&numbered("p: VerifierPolicy,")).len(), 1);
+    assert_eq!(d6(&numbered("v: PolicyValues,")).len(), 1);
+    assert_eq!(d6(&numbered("r: RegisteredAlgs,")).len(), 1);
     assert_eq!(d6(&numbered("keys: Vec<JwkEntry>,")).len(), 1);
     assert_eq!(d6(&numbered("id_token_signing_alg: String,")).len(), 1);
     assert_eq!(d6(&numbered("meta.alg_values")).len(), 1);
@@ -457,6 +478,246 @@ fn ocl59_d8_positive_controls() {
     );
 }
 
+/// 改行の位置で結果が変わらないように、空白を除いてつなげる。
+fn without_spaces(lines: &[(usize, String)]) -> String {
+    lines
+        .iter()
+        .flat_map(|(_, l)| l.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// D9（`TASK-320`）: `RequestState`・`Nonce` の `expose` の呼び出しは、認可要求の URL の引数の 2 箇所だけ。
+/// 比較用の `digest_eq` が内側の値を取り出す箇所は、D9 の対象外。
+/// 例外の範囲は `docs/records/authz-request-url-state-nonce-exception.md`。増やすなら範囲の見直しが要る。
+/// 別名の変数からの取り出しは見えない（件数の増加は `make secret-expose` が受け持つ）。`TASK-83` の代わりにならない。
+fn d9_uses(lines: &[(usize, String)]) -> usize {
+    const WORDS: [&str; 4] = [
+        "state.expose",
+        "nonce.expose",
+        "RequestState::expose",
+        "Nonce::expose",
+    ];
+    let src = without_spaces(lines);
+    WORDS.iter().map(|w| src.matches(w).count()).sum()
+}
+
+/// D9: URL の引数の名前と値の対が、それぞれ出る数。
+fn d9_arguments(lines: &[(usize, String)]) -> [usize; 2] {
+    let src = without_spaces(lines);
+    [r#"("state",state.expose())"#, r#"("nonce",nonce.expose())"#].map(|w| src.matches(w).count())
+}
+
+#[test]
+fn ocl47_d9_state_and_nonce_are_exposed_only_for_the_url_parameters() {
+    let all = scan_all();
+    let found: Vec<(String, usize)> = all
+        .iter()
+        .map(|(rel, lines)| (rel.display().to_string(), d9_uses(lines)))
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    assert_eq!(found, [("authorization_start.rs".to_owned(), 2)], "D9");
+    let arguments: Vec<[usize; 2]> = all
+        .iter()
+        .filter(|(rel, _)| rel == Path::new("authorization_start.rs"))
+        .map(|(_, lines)| d9_arguments(lines))
+        .collect();
+    assert_eq!(arguments, [[1, 1]], "D9 arguments");
+}
+
+#[test]
+fn ocl47_d9_positive_controls() {
+    let ok = numbered(
+        "(\"state\", state.expose()),\n(\"nonce\",\n    nonce\n    .expose()),\n// state.expose()",
+    );
+    assert_eq!(d9_uses(&ok), 2);
+    assert_eq!(d9_arguments(&ok), [1, 1]);
+    let third = numbered(
+        "(\"state\", state.expose()),\n(\"nonce\", nonce.expose()),\nlet s = self.state.expose();",
+    );
+    assert_eq!(d9_uses(&third), 3);
+    let swapped = numbered("(\"state\", nonce.expose()),\n(\"nonce\", state.expose()),");
+    assert_eq!(d9_arguments(&swapped), [0, 0]);
+    assert_eq!(d9_uses(&numbered("RequestState::expose(&s)")), 1);
+    assert_eq!(d9_uses(&numbered("Nonce::expose(&n)")), 1);
+    assert_eq!(d9_uses(&numbered("code_verifier.expose()")), 0);
+    assert_eq!(
+        d9_uses(&numbered("#[cfg(test)]\nfn t() {\n    state.expose();\n}")),
+        0
+    );
+}
+
+/// D10（`TASK-320`。`SECR-11`）: 認可の開始の本番ファイルに、ログと標準出力への書き出しが無い。
+fn d10(lines: &[(usize, String)]) -> Vec<usize> {
+    const WORDS: [&str; 13] = [
+        "tracing", "log::", "log!", "print!", "println!", "dbg!", "trace!", "debug!", "info!",
+        "warn!", "error!", "stdout", "stderr",
+    ];
+    lines
+        .iter()
+        .filter(|(_, l)| WORDS.iter().any(|w| l.contains(w)))
+        .map(|(n, _)| *n)
+        .collect()
+}
+
+#[test]
+fn secr11_d10_authorization_start_writes_no_log() {
+    let mut seen = 0;
+    for (rel, lines) in scan_all() {
+        if is_authorization_start(&rel) {
+            seen += 1;
+            assert!(!lines.is_empty());
+            let hits = d10(&lines);
+            assert!(hits.is_empty(), "D10 {} lines={hits:?}", rel.display());
+        }
+    }
+    assert_eq!(seen, 4, "D10 target files");
+}
+
+#[test]
+fn secr11_d10_positive_controls() {
+    for line in [
+        "use tracing::Level;",
+        "log::logger();",
+        "log!(l, s);",
+        "print!(s);",
+        "println!(s);",
+        "eprint!(s);",
+        "eprintln!(s);",
+        "dbg!(s);",
+        "trace!(s);",
+        "debug!(s);",
+        "info!(s);",
+        "warn!(s);",
+        "error!(s);",
+        "std::io::stdout();",
+        "std::io::stderr();",
+    ] {
+        assert_eq!(d10(&numbered(line)).len(), 1, "{line}");
+    }
+    assert_eq!(d10(&numbered("// println!(s)")).len(), 0);
+    assert_eq!(d10(&numbered("write!(hex, \"{b:02x}\")?;")).len(), 0);
+}
+
+/// D11（`TASK-324` 3/6。`OCL-54`・`SIGN-6`）: 許可する方式・方針を作る入口。(語, その定義の行の語)。
+const ENTRY_WORDS: [(&str, Option<&str>); 6] = [
+    ("RegisteredAlgs::new", None),
+    ("RegisteredAlgs(", Some("struct RegisteredAlgs")),
+    ("from_registration", Some("fn from_registration")),
+    ("PolicyValues::new", None),
+    ("IdTokenVerifier::new", None),
+    ("VerifierPolicy::new", None),
+];
+
+/// D11: 定義の行を除き、語を含む行の数。
+fn d11(lines: &[(usize, String)], word: &str, definition: Option<&str>) -> usize {
+    lines
+        .iter()
+        .filter(|(_, l)| l.contains(word) && !definition.is_some_and(|d| l.contains(d)))
+        .count()
+}
+
+/// (ファイル, 件数) のうち、件数が 0 でないもの。
+fn counts(
+    all: &[(PathBuf, Vec<(usize, String)>)],
+    count: impl Fn(&[(usize, String)]) -> usize,
+) -> Vec<(String, usize)> {
+    all.iter()
+        .map(|(rel, lines)| (rel.display().to_string(), count(lines)))
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+/// 期待の表: 方針を作る本番の呼び出しは、登録の方式 1 つを引数で受ける `id_token.rs` の 1 件だけ。
+/// 増えたら、渡す値の出どころが登録の設定かを人のレビューで確かめて表を直すまで失敗する。
+#[test]
+fn ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table() {
+    let all = scan_all();
+    for (word, definition) in ENTRY_WORDS {
+        let found = counts(&all, |lines| d11(lines, word, definition));
+        let expected: &[(&str, usize)] = match word {
+            "VerifierPolicy::new" => &[("thin_verifier/id_token.rs", 1)],
+            _ => &[],
+        };
+        let found: Vec<(&str, usize)> = found.iter().map(|(f, n)| (f.as_str(), *n)).collect();
+        assert_eq!(found, expected, "D11 {word}");
+    }
+    // 型の中では型名を書かずに作れるので、型を定義するファイルは `Self` の形も数える。
+    // `Self(` は他の型の構築にも当たるため、`policy_values.rs` だけを見る。
+    let own_files: [(&str, &[&str]); 2] = [
+        ("Self(", &["policy_values.rs"]),
+        (
+            "Self::new(",
+            &[
+                "policy_values.rs",
+                "thin_verifier.rs",
+                "thin_verifier/id_token.rs",
+            ],
+        ),
+    ];
+    for (word, files) in own_files {
+        let mut found = counts(&all, |lines| d11(lines, word, None));
+        found.retain(|(f, _)| files.contains(&f.as_str()));
+        assert_eq!(found, [("policy_values.rs".to_owned(), 1)], "D11 {word}");
+    }
+}
+
+#[test]
+fn ocl54_sign6_d11_positive_controls() {
+    for (word, definition) in ENTRY_WORDS {
+        let call = format!("let x = {word}(v);");
+        assert_eq!(d11(&numbered(&call), word, definition), 1, "{word}");
+        let comment = format!("// {call}");
+        assert_eq!(d11(&numbered(&comment), word, definition), 0, "{word}");
+        let gated = format!("#[cfg(test)]\nfn t() {{\n    {call}\n}}\n");
+        assert_eq!(d11(&numbered(&gated), word, definition), 0, "{word}");
+        if let Some(d) = definition {
+            let line = format!("pub(crate) {d}(x: u8)");
+            assert_eq!(d11(&numbered(&line), word, definition), 0, "{word}");
+        }
+    }
+    // 関数値として渡す形
+    let passed = numbered("xs.map(RegisteredAlgs::new)");
+    assert_eq!(d11(&passed, "RegisteredAlgs::new", None), 1);
+}
+
+/// D12（`TASK-324` 3/6。`OCL-54`・`SIGN-6`）: 名前と `AllowedAlg` の対応を書く語。
+const ALG_WORDS: [&str; 4] = ["::Es256", "::Rs256", "\"ES256\"", "\"RS256\""];
+
+/// D12: 列挙子を取り込んで型名なしで書く形。
+const ALG_IMPORTS: [&str; 2] = ["AllowedAlg::{", "AllowedAlg::*"];
+
+fn d12(lines: &[(usize, String)], word: &str) -> usize {
+    lines.iter().map(|(_, l)| l.matches(word).count()).sum()
+}
+
+/// 期待の表: 各語は `from_exact_name` の本体の 1 件だけ。取り込みは 0 件。
+#[test]
+fn ocl54_sign6_d12_alg_names_are_mapped_in_one_place() {
+    let all = scan_all();
+    for word in ALG_WORDS {
+        let found = counts(&all, |lines| d12(lines, word));
+        assert_eq!(found, [("thin_verifier.rs".to_owned(), 1)], "D12 {word}");
+    }
+    for word in ALG_IMPORTS {
+        let found = counts(&all, |lines| d12(lines, word));
+        assert!(found.is_empty(), "D12 {word} sites={found:?}");
+    }
+}
+
+#[test]
+fn ocl54_sign6_d12_positive_controls() {
+    let mapping = numbered("\"ES256\" => AllowedAlg::Es256,\n\"RS256\" => Self::Rs256,");
+    for word in ALG_WORDS {
+        assert_eq!(d12(&mapping, word), 1, "{word}");
+    }
+    let imports = numbered("use x::AllowedAlg::{Es256};\nuse x::AllowedAlg::*;");
+    for word in ALG_IMPORTS {
+        assert_eq!(d12(&imports, word), 1, "{word}");
+    }
+    assert_eq!(d12(&numbered("// AllowedAlg::Es256"), "::Es256"), 0);
+}
+
 fn numbered(src: &str) -> Vec<(usize, String)> {
     production_lines(src)
 }
@@ -476,6 +737,8 @@ fn detectors_flag_positive_controls() {
         1
     );
     assert_eq!(d2(&numbered("fn from_exact_name(name: &str)")).len(), 0);
+    assert_eq!(d2(&numbered("Self::from_exact_name(x)")).len(), 1);
+    assert_eq!(d2(&numbered("Alg::from_exact_name(x)")).len(), 1);
     // 関数値渡し・改行を挟む呼び出しも検出する
     assert_eq!(
         d2(&numbered("xs.filter_map(AllowedAlg::from_exact_name)")).len(),
@@ -494,6 +757,30 @@ fn detectors_flag_positive_controls() {
     assert_eq!(
         d3(&numbered(
             "#[derive(Default)]\n#[non_exhaustive]\npub struct VerifierPolicy {"
+        ))
+        .len(),
+        1
+    );
+    assert_eq!(
+        d3(&numbered("impl From<Settings> for PolicyValues {")).len(),
+        1
+    );
+    assert_eq!(d3(&numbered("impl PolicyValues {")).len(), 0);
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Default)]\npub(crate) struct PolicyValues {"
+        ))
+        .len(),
+        1
+    );
+    assert_eq!(
+        d3(&numbered("impl From<Vec<AllowedAlg>> for RegisteredAlgs {")).len(),
+        1
+    );
+    assert_eq!(d3(&numbered("impl RegisteredAlgs {")).len(), 0);
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Default)]\npub(crate) struct RegisteredAlgs(Vec<AllowedAlg>);"
         ))
         .len(),
         1

@@ -119,3 +119,10 @@ cargo-deny 0.19.8 で、使い捨ての設定の写しを `--config` に渡し�
 # 期限: <YYYY-MM-DD> <見直しの扱い>
 # 承認の根拠: <承認した人の役割>の決定（<YYYY-MM-DD>。<決定 ID> の <項>）
 ```
+
+## ignore・skip を足すときの検査（#7500）
+
+2026-12-23 の追記（上の文は記録した時点のもので、書き換えない。名前・規則は〔提案〕で暫定）: `scripts/check-deny-settings.sh`（`make deny-settings`。`make lint`・`make audit-run` からも呼ぶ）が、`advisories.ignore` が空であること、`bans.skip`・`bans.skip-tree` が無いこと、ほかの設定の値を固定する。
+
+- 足すには、人の承認・記録と同じ PR で、この検査の期待値も直す。
+- 定期の監査は `ignore` を認めない（`D-2026-12-22-10` の (3)(m)）。検査の期待値を直しても変わらない。

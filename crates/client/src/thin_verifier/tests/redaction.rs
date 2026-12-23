@@ -28,6 +28,13 @@ fn debug_of_every_stage_hides_values() {
     let shaped = check_shape(&p, PresentedToken::new(SecretString::new("MARKVALUE.b.c"))).unwrap();
     assert_clean("ShapeChecked", format!("{shaped:?}"));
     assert_clean("DecodedJws", format!("{:?}", marked_jws()));
+    let segments = DecodedSegments {
+        alg: MARK.to_owned(),
+        typ: Some(MARK.to_owned()),
+        kid: Some(MARK.to_owned()),
+        claims: ClaimSet::new(marked_claims()).unwrap(),
+    };
+    assert_clean("DecodedSegments", format!("{segments:?}"));
     assert_clean(
         "ClaimSet",
         format!("{:?}", ClaimSet::new(marked_claims()).unwrap()),
@@ -54,7 +61,7 @@ fn debug_of_every_stage_hides_values() {
 
 #[test]
 fn rejection_names_are_distinct_snake_case_and_match_display() {
-    const ALL: [Rejection; 13] = [
+    const ALL: [Rejection; 14] = [
         Rejection::TooLong,
         Rejection::Malformed,
         Rejection::AlgNotAllowed,
@@ -66,6 +73,7 @@ fn rejection_names_are_distinct_snake_case_and_match_display() {
         Rejection::IssMismatch,
         Rejection::AudMismatch,
         Rejection::Expired,
+        Rejection::NotYetValid,
         Rejection::MissingClaim,
         Rejection::ForbiddenClaim,
     ];
@@ -83,6 +91,7 @@ fn rejection_names_are_distinct_snake_case_and_match_display() {
             | Rejection::IssMismatch
             | Rejection::AudMismatch
             | Rejection::Expired
+            | Rejection::NotYetValid
             | Rejection::MissingClaim
             | Rejection::ForbiddenClaim => {}
         }
@@ -95,7 +104,7 @@ fn rejection_names_are_distinct_snake_case_and_match_display() {
     }
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 13);
+    assert_eq!(names.len(), 14);
 }
 
 #[test]

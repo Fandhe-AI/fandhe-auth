@@ -1,0 +1,134 @@
+# TASK-324 `REQ-16` のポリシーの値の組み立ての記録
+
+`TASK-324`（親 #1227）の記録の置き場。段ごとの節を各 issue が追記する。関連は `OCL-54`・`SIGN-50`・`OCL-59`・`SIGN-6`。
+この文書は設計の整理で、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。`OCL-54`・`SIGN-50` を満たしたとは言わない（未評価。`CG-2`）。
+規則 1 の確認の記録にも、`LIB-15` の判定の記録にも当たらない。spec の本文と `REQ-16` 側の名前は写さず ID で引く。
+
+## 1/6 ポリシーの値の型（#1228）
+
+### 1. 型の形
+
+- `crates/client/src/policy_values.rs` の `PolicyValues`（仮称。`pub(crate)`）が `iss`・`aud`・`typ`・許可する署名方式を持つ。
+- 部品は薄い検証部の検査済みの型（`ExpectedIssuer`・`ExpectedAudience`・`TokenKind`・`AllowedAlg`）を使い、検査を二重に書かない。文字列を受ける入口は無い。
+- 全て必須の引数で、`Default` と外から作る trait は置かない。空の許可リストは `PolicyRejected::NoAllowedAlg`。
+- `VerifierPolicy` と分けた理由: `VerifierPolicy` は `max_token_len` も持ち、これは契約の 4 つの値の外（`TASK-370` の記録）。
+  一本化するか受け渡すだけにするかは 6/6 で決める。
+
+### 2. 受け入れ条件と根拠
+
+- 4 つの値を持つ型: `policy_values/tests.rs`（読み戻し・全種別の空の許可リストの拒否・`typ` の固定値）。
+- 署名の検証を自作しない: 型は値を持つだけで、暗号の計算も依存も足していない。`OCL-54` の字句のままでも、2026-12-12 の追記の読みでも成り立つと読む（記録者の読み）。網羅的な走査は 5/6。
+- 走査: `derivation_scan.rs` の D3（外から作る口）と D6（認可の開始が触れない）の対象に `PolicyValues` を足した。
+
+### 3. 限界・範囲外
+
+- 本番の呼び出し元は無い。登録の設定からの組み立ては 2/6、discovery から導く経路の確かめは 3/6、`iss`・`aud`・`typ` の組み立て（`REQ-16` 向けの `typ` をアクセストークンに限ることを含む）は 4/6、走査と CI は 5/6、薄い検証部への受け渡しは 6/6。
+- 試験と走査は発見的で、安全の確定ではない。
+
+### 4. 未決（ここでは決めない）
+
+- 渡す署名方式の本数（1 つか 2 つか）。
+- `typ`・`aud` の出どころと、`iss` の一致をどこで確かめるか。
+- 許可できない名前が混じる列の扱い（除外か拒否か）。
+- `REQ-16` への依存の形（`TASK-672` の記録の 6/6 の前提 (b)）。
+
+### 5. 判定
+
+- 読んだ spec の版: 主 checkout の `docs/spec`（`9d9f12c`）の `OCL-54`・`SIGN-50`・`OCL-59`。この repo の pin（`e28b49f`）の本文はこの段の実装では読んでいない。
+- 判定者・日付・結果: （空。人が記入する）
+
+## 2/6 許可する署名方式の組み立て（#1229）
+
+### 1. 組み立ての形
+
+- `policy_values.rs` の `RegisteredAlgs`（仮称）が、RP の登録の設定が挙げる署名方式を表す。
+- `PolicyValues::from_registration` はそれをそのまま許可する方式にする。方式を足さず、未設定を既定で補わない。
+- `PolicyValues::new` は非公開にした。crate 内の本番の入口は `from_registration` だけである。
+- 文字列からの変換は足していない。`AllowedAlg::from_exact_name` の呼び出し元を固定する走査（D2）の期待の表も変えていない。
+
+### 2. 受け入れ条件と試験
+
+- 登録の方式から許可する方式を作る: `ocl54_sign6_allowed_algs_are_exactly_the_registered_ones`（ES256・RS256・両方 × 全種別）。
+- 未設定の拒否: `ocl59_unset_registration_is_rejected_without_a_default`。
+- `iss`・`aud`・`typ` の読み戻し: `sign50_from_registration_keeps_iss_aud_typ`。
+- 走査: `derivation_scan.rs` の D3 と D6 の対象に `RegisteredAlgs` を足した。
+- 陰性の確かめ（手元で変えて戻した。コミットしていない）: 空のとき ES256 を補う形で 1 件、常に両方式を渡す形で 2 件の試験が失敗した。
+
+### 3. 未決（ここでは決めない）
+
+| 項目 | この段の扱い |
+| --- | --- |
+| 渡す方式の本数（`SIGN-5`・`SIGN-6` と `SIGN-50` の読みの差） | 決めない。登録が挙げたものだけを渡す。両方の場合の試験は、そのまま渡ることを見るだけ |
+| 登録の方式が未設定のとき | 拒否する。`SIGN-1` の「指定なしは ES256」は発行側の規則と読み、RP 側に当てない（記録者の読み） |
+| 許可できない名前が混じる列の扱い・文字列の変換の置き場 | この入口に届かないので未決。変換を足すときは D2 の表を人が見直す |
+| 重複した方式 | そのまま渡す。許可の範囲は変わらない |
+
+### 4. 限界・範囲外
+
+- 本番の呼び出し元は無く、登録の設定の読み込みも無い。`RegisteredAlgs::new` に別の出どころの値を渡す誤りは型では防げない（確かめは 3/6 と人のレビュー）。
+- 3/6〜6/6 は 1/6 の節のとおり。
+- この段で `security-auditor` の監査は流していない。OWASP Top 10 の観点の確かめは実装の担当が自分で行った。試験と走査の合格は安全の確定ではない（`CG-2`）。
+
+### 5. 判定
+
+- 読んだ spec の版: この repo の pin（`e28b49f`）の `04-behavior/` の `OCL-54`・`OCL-59`（冒頭の一部）・`SIGN-1`・`SIGN-5`・`SIGN-6`・`SIGN-50`。
+  `D-2026-10-17-61` の (3) は、これらの行の引用として読んだだけで、決定の本文は読んでいない。
+- 判定者・日付・結果: （空。人が記入する）
+
+## 3/6 discovery から導く経路の確かめ（#1230）
+
+試験と記録だけの段で、本番の `.rs` は変えていない。
+
+### 1. 読み
+
+- 既にある走査（`thin_verifier/tests/derivation_scan.rs`）: D1（本番の discovery のメタデータの名指し 0 件）・D2（文字列から `AllowedAlg` を作る呼び出し 1 件）・D3（外から作る trait と derive 0 件）・D6（認可の開始が許可リストと署名方式の欄に触れない）。受け入れ条件の字句は D1 と D6 で数えていた。
+- この段で足した確かめ: 登録の型へ別の出どころの値を渡す呼び出し（D11）、名前と方式の対応を別に書く形（D12）、D1・D6 の語を避けた名前の欄を `ProviderMetadata` に足す形（欄の固定）、出どころを変える対照の試験。D2 は型名を問わない検出に広げた。
+
+### 2. 受け入れ条件と試験
+
+| 見るもの | 試験 |
+| --- | --- |
+| 許可する方式・方針を作る入口の呼び出し（D11） | `ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table` |
+| 名前と `AllowedAlg` の対応が 1 箇所（D12） | `ocl54_sign6_d12_alg_names_are_mapped_in_one_place` |
+| メタデータに署名方式の欄が無い | `ocl54_sign6_metadata_has_no_signing_alg_field` |
+| 対照: 同じ型に広告の列を渡すと結果が広告に従う（型だけでは防げない） | `ocl54_sign6_control_advertised_algs_would_follow_the_advertisement` |
+
+- 登録の値がそのまま許可する方式になることは、2/6 の `ocl54_sign6_allowed_algs_are_exactly_the_registered_ones` が見る。登録の入口は広告を引数に取らないので、広告を変える側の試験は置かない。
+- D11 の期待の表（定義の行・コメント行・`#[cfg(test)]` の項目を除く）: `RegisteredAlgs::new`・`RegisteredAlgs(`・`from_registration`・`PolicyValues::new`・`IdTokenVerifier::new` は 0 件。`VerifierPolicy::new` は `thin_verifier/id_token.rs` の 1 件。`policy_values.rs` の中の `Self(` と `Self::new(` は各 1 件。`thin_verifier.rs`・`thin_verifier/id_token.rs` の `Self::new(` は 0 件。
+- D12 の期待の表: `::Es256`・`::Rs256`・`"ES256"`・`"RS256"` は `thin_verifier.rs` の各 1 件。`AllowedAlg::{`・`AllowedAlg::*` は 0 件。
+
+### 3. 陰性の確かめ（手元で変えて戻した。コミットしていない）
+
+件数は、重複していた試験 1 件を削る前の時点のもの。
+
+| 変えた内容 | 結果（client crate の lib の試験） |
+| --- | --- |
+| `policy_values.rs` に `RegisteredAlgs::new` の呼び出しを足す | D11 の 1 件が失敗（194 件成功） |
+| `policy_values.rs` に `"ES256"` の別の対応を足す | D12 の 1 件が失敗（194 件成功） |
+| `thin_verifier.rs`・`thin_verifier/id_token.rs` のそれぞれに、型の中の `Self::new(` の呼び出しを足す | D11 の 1 件が失敗（194 件成功） |
+| `ProviderMetadata` に署名方式の欄を足す | 試験のコンパイルが失敗。欄の固定の分解（E0027）のほか、既にある 2 箇所の構築の式（E0063）も失敗する |
+| `policy_values.rs` の文字列に discovery の署名方式の欄の名前を足す | D1 の 1 件が失敗（194 件成功） |
+
+### 4. 限界
+
+- 発見的な走査で、`Ok(Self { .. })`・マクロ・行をまたぐ式・別名の import は見ない。
+- `Self(` の件数は `policy_values.rs`、`Self::new(` の件数は D11 に挙げた 3 ファイルだけを見る。
+- D11 の語のうち `(` を含むものは、構築子を関数値として渡す形（`.map(Self)`・`.map(Self::new)`・`.map(RegisteredAlgs)`）を数えない。人のレビューで見る。
+- client crate だけを見る。core は `TASK-353`。
+- 人のレビュー（`TASK-83`）の代わりにならない。試験と走査の合格は安全の確定ではない（`CG-2`）。
+- 試験は実装の担当が自分で書いた。この段で `security-auditor` の監査は流していない（未実施）。
+
+### 5. 未決（ここでは決めない）
+
+`iss`・`aud`・`typ` の出どころ。`TASK-370` の記録にある読みの差のまま残す。
+
+### 6. 申し送り
+
+- 4/6・6/6 と登録の設定の読み込みで入口の呼び出しが増えたら、値の出どころを確かめてから D11 の表を直す。
+- D12 は `::Es256`・`::Rs256`・`"ES256"`・`"RS256"` の出現数を固定するので、後続の段で本番の行にこれらを書くと失敗する。対応を書く場所が増える理由を確かめてから表を直す。
+- 自前の署名検証の走査と CI は 5/6。
+
+### 7. 判定
+
+- 読んだ spec の版: この段の実装では spec の本文を読んでいない。根拠の ID は計画・issue・1/6 と 2/6 の節から引いた。
+- 判定者・日付・結果: （空。人が記入する）
