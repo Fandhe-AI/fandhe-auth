@@ -2,7 +2,7 @@
 //!
 //! - どの操作も `atomically` の 1 回で、失効の印・系列・`jti` の記録・操作の記録・通知を確定する。
 //!   戻った時点で、次にロックを取る参照・更新から見える。
-//! - 段の順: 認証手段の印 → セッション → 登録 → 系列 → `jti` の記録 → 操作の記録 → 通知。
+//! - 段の順: 認証手段の印 → セッション → 登録 → 系列・コード交換の発行物 → `jti` の記録 → 操作の記録 → 通知。
 //! - 失効の条件は「未失効」だけで、期限切れでも失効させる。最初の失効の時刻を保つ。
 //! - 名前と操作の形は仮称で、人の確認待ち（`ACPT-7`）。
 
@@ -15,6 +15,7 @@ use fandhe_auth_core::db_contract::{
     SessionRevocation, StoreError,
 };
 
+use super::auth_code::revoke_issued_of_sessions;
 use super::digest::{Digest, sha256, sha256_session};
 use super::outbox::{NoticeTarget, push_notice};
 use super::records::{ChangeEntry, Target, check_kinds};
@@ -109,6 +110,13 @@ fn apply(
     }
     fail_at(stop, RevocationInjection::AfterAgents)?;
     let ended = mark_lineages(state, &plan.owners);
+    // 通知なしの失効（`owners` が空）でも、そのセッションの発行物は残さない。
+    let mut sessions: HashSet<Digest> = plan.sessions.iter().copied().collect();
+    sessions.extend(plan.owners.iter().filter_map(|o| match o {
+        LineageOwner::Session(key) => Some(*key),
+        LineageOwner::Agent(_) => None,
+    }));
+    revoke_issued_of_sessions(state, &sessions, at_ms);
     fail_at(stop, RevocationInjection::AfterLineages)?;
     record_jtis(state, &ended, at_ms);
     fail_at(stop, RevocationInjection::AfterLineageRecords)?;

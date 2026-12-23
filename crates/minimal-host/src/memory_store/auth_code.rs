@@ -2,7 +2,11 @@
 //!
 //! 保存した refresh は `IssuedTokenSet` に `RefreshJti` が無いので回転の表へつながず、提示すると拒否になる。
 //! 契約の「系列の開始」のうち回転できる系列は作れていない（未実装）。
+//!
+//! 系列につないでいなくても、セッションの失効はその発行物に届く（[`revoke_issued_of_sessions`]）。
 // TODO(TASK-594): `IssuedTokenSet` の形（共有は未決）が決まったら系列へつなぐ。
+
+use std::collections::HashSet;
 
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet,
@@ -12,7 +16,7 @@ use fandhe_auth_core::db_contract::{
 use super::digest::{Digest, sha256, sha256_session};
 use super::records::{ChangeEntry, Target, check_kinds};
 use super::session::SessionRow;
-use super::{MemoryStore, fail_at, rejected};
+use super::{MemoryStore, State, fail_at, rejected};
 
 #[derive(Clone)]
 pub(super) struct AuthCodeRow {
@@ -66,6 +70,23 @@ pub struct RecordCounts {
     pub issuance: usize,
     /// 失効の記録の件数。
     pub revocation: usize,
+}
+
+/// 失効させるセッションのコード交換の発行物を失効させ、再提示の経路と同じ失効の記録を残す。
+pub(super) fn revoke_issued_of_sessions(state: &mut State, sessions: &HashSet<Digest>, at_ms: i64) {
+    for (key, row) in &mut state.auth_codes {
+        if !sessions.contains(&row.session) {
+            continue;
+        }
+        if let Some(issued) = row.issued.as_mut().filter(|i| !i.revoked) {
+            issued.revoked = true;
+            state.changes.push(ChangeEntry {
+                target: Target::AuthCode(*key),
+                kind: ChangeKind::Revocation,
+                at_ms,
+            });
+        }
+    }
 }
 
 impl MemoryStore {

@@ -99,6 +99,58 @@ fn adb_3_code_exchange_is_refused_right_after_the_revocation() {
 }
 
 #[test]
+fn audb_47_revocation_reaches_what_the_code_exchange_issued() {
+    type Revoke = fn(&MemoryStore, &SessionId, &SessionId);
+    let ways: [(&str, Revoke); 3] = [
+        ("session", |store, id, _| {
+            run(store.revoke_session(revocation(id))).unwrap();
+        }),
+        ("session_with_notice", |store, id, _| {
+            run(store.revoke_session_with_notice(revocation(id))).unwrap();
+        }),
+        ("principal_sessions", |store, _, kept| {
+            let change = PrincipalSessionsRevocation::new(principal(1), Some(kept.clone()), NOW);
+            let change = Recorded::new(change, ChangeKind::Revocation);
+            run(store.revoke_principal_sessions_with_notice(change)).unwrap();
+        }),
+    ];
+    for (name, revoke) in ways {
+        let store = MemoryStore::new();
+        let exchanged = |id: &SessionId| {
+            let code = plain();
+            let new = NewAuthCode::new(code_value(&code), auth_code_grant(), id.clone(), EXP);
+            run(store.issue_auth_code(&new)).unwrap();
+            exchange(&store, &code, 1, NOW).expect("positive control");
+            code
+        };
+        let live = |code: &str| {
+            let counts = run(store.count_issued(&code_value(code))).unwrap();
+            (counts.live_refresh, counts.live_access_jti)
+        };
+        let revocations = |code: &str| {
+            run(store.count_records(&code_value(code)))
+                .unwrap()
+                .revocation
+        };
+        let (_, id) = login(&store, 1);
+        let (_, kept) = login(&store, 1);
+        let (ended, other) = (exchanged(&id), exchanged(&kept));
+        assert_eq!(live(&ended), (1, 1), "{name}");
+
+        revoke(&store, &id, &kept);
+
+        assert_eq!((live(&ended), revocations(&ended)), ((0, 0), 1), "{name}");
+        assert_eq!((live(&other), revocations(&other)), ((1, 1), 0), "{name}");
+        // 再提示は拒否で、失効の記録を二重にしない。
+        assert_eq!(
+            exchange(&store, &ended, 1, NOW).map(|_| ()),
+            rejected(Rejection::AlreadyConsumed)
+        );
+        assert_eq!(revocations(&ended), 1, "{name}");
+    }
+}
+
+#[test]
 fn life_29_recovery_session_cannot_exchange_a_code() {
     let store = MemoryStore::new();
     let code = plain();
