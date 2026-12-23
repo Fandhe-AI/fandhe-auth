@@ -70,8 +70,8 @@ core-deps: ## 認証コア（fandhe-auth-core）の依存に DPOL-1 の禁止の
 core-calls: ## 認証コアの本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しと検索・LLM の呼び出し（SECR-28）が 0 件かの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-core-calls.sh
 	@scripts/check-core-calls.sh
 
-# db-deps は暫定の名前（人が確定する）。TASK-663 (2/4)・DPOL-7。lint から呼ばれる（4/4）。
-db-deps: ## RP 向け・共有型・frontend の crate が DB 実装に依存しない（0 件）ことの検査（cargo tree。dev・全 feature を含む。陰性対照つき。検査のみ）。直接: scripts/check-db-deps.sh
+# db-deps は暫定の名前（人が確定する）。TASK-663 (2/4)・DPOL-7（契約テストの本体は DPOL-37・TASK-684 4/8）。lint から呼ばれる（4/4）。
+db-deps: ## RP 向け・共有型・frontend の crate と契約テストの本体（db-tests。DPOL-37）が DB 実装に依存しない（0 件）ことの検査（cargo tree。dev・全 feature を含む。陰性対照つき。検査のみ）。直接: scripts/check-db-deps.sh
 	@scripts/check-db-deps.sh
 # db-writes は暫定の名前（人が確定する）。TASK-663 (3/4)・DPOL-7。check から呼ばれる（4/4）。
 db-writes: ## RP 向け・共有型・frontend の crate に表への書き込み（SQL の書き込み・DDL）とストレージ契約の名指しが無い（0 件）ことの走査（陰性対照つき。検査のみ）。直接: scripts/check-db-writes.sh
@@ -93,8 +93,8 @@ secret-expose: ## 秘密値の取り出し（expose・reveal 系）の呼び出�
 set-cookie: ## Set-Cookie を組み立てる箇所が認証 Cookie の発行と消去の部品の中だけかの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-set-cookie.sh
 	@scripts/check-set-cookie.sh
 
-# console-iso は暫定の名前（人が確定する）。TASK-239 1/4・SESS-41。check への結線は後続（#1143）。
-console-iso: ## console 固有の表と console の stub への依存が無い（0 件）ことの走査（TASK-239 1/4・SESS-41。発見的。自己試験つき。検査のみ）。直接: scripts/check-console-iso.sh
+# console-iso は暫定の名前（人が確定する）。TASK-239 1/4〜2/4・SESS-41・SESS-42。check への結線は後続（#1143）。
+console-iso: ## console 固有の表・stub への依存と会話 session の識別子との混同が無い（0 件）ことの走査（TASK-239 1/4〜2/4・SESS-41・SESS-42。発見的。自己試験つき。検査のみ）。直接: scripts/check-console-iso.sh
 	@scripts/check-console-iso.sh
 
 # no-vendored は暫定の名前（人が確定する）。DPOL-13・TASK-667。lint からも呼ばれる。

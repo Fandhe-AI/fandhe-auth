@@ -302,4 +302,103 @@ check_bad_lock "skills-lock.json with an unexpected top-level key is rejected" '
   }
 }'
 
+# ---------------------------------------------------------------- secret-scan: 前段（行の絞り込み）の故障は検査不能（2）
+# awk のシム: 前段の呼び出し（プログラムに records++ がある）で、GATE_FAULT の故障を起こす。
+# GATE_ON があるときは、その目印を含む入力だけを壊す（自己テストは通し、本走査の欠けを再現する）。
+real_awk="$(command -v awk)"
+export REAL_AWK="${real_awk}"
+awk_shim="${work_dir}/awk-shim"
+mkdir -p "${awk_shim}"
+cat > "${awk_shim}/awk" <<'EOF'
+#!/bin/sh
+case "$1" in
+  *records++*) ;;
+  *) exec "${REAL_AWK}" "$@" ;;
+esac
+in="${GATE_DIR}/in"
+cat > "${in}"
+if [ -n "${GATE_ON:-}" ] && ! grep -q -- "${GATE_ON}" "${in}"; then
+  exec "${REAL_AWK}" "$@" < "${in}"
+fi
+"${REAL_AWK}" "$@" < "${in}" > "${GATE_DIR}/out"
+case "${GATE_FAULT}" in
+  exit) cat "${GATE_DIR}/out"; exit 3 ;;
+  no-trailer) sed '$d' "${GATE_DIR}/out" ;;
+  lost-record) sed -e '1,2d' "${GATE_DIR}/out" ;;
+  cut-input) head -n 3 "${in}" | "${REAL_AWK}" "$@" ;;
+  cut-line) sed 's/^+.*/+x/' "${GATE_DIR}/out" ;;
+  empty) : ;;
+  match-nothing) tail -n 1 "${GATE_DIR}/out" ;;
+esac
+EOF
+chmod +x "${awk_shim}/awk"
+export GATE_DIR="${awk_shim}"
+# gate_fault_case <故障> <GATE_ON>
+gate_fault_case() {
+  local rc=0
+  GATE_FAULT="$1" GATE_ON="$2" PATH="${awk_shim}:${PATH}" LC_ALL="${utf8_locale}" \
+    "${HOOK_BASH}" "${SECRET_SCAN}" > "${work_dir}/out" 2>&1 || rc=$?
+  if [ "${rc}" -eq 2 ] && ! grep -qF -- "${token}" "${work_dir}/out"; then
+    pass "secret-scan: line prefilter fault ($1${2:+, scan only}) is fail-closed"
+  else
+    fail "secret-scan: line prefilter fault ($1${2:+, scan only}) is fail-closed" "exit ${rc}" "output: $(cat "${work_dir}/out")"
+  fi
+}
+new_repo
+stage src/app.txt "GATEMARK
+x = ${token}"
+# 対照: シムを通しても故障が無ければ検出する（GATE_ON が入力に無い）
+gate_rc=0
+GATE_FAULT=empty GATE_ON=no-such-mark PATH="${awk_shim}:${PATH}" "${HOOK_BASH}" "${SECRET_SCAN}" > "${work_dir}/out" 2>&1 || gate_rc=$?
+expect_rc "secret-scan: line prefilter shim without a fault still detects" 1 "${gate_rc}"
+for fault in exit no-trailer lost-record cut-input cut-line empty match-nothing; do
+  gate_fault_case "${fault}" GATEMARK
+done
+# 自己テストの段で前段が何も通さない・落ちる場合も 2
+gate_fault_case match-nothing ""
+gate_fault_case exit ""
+
+# NUL を含む入力の 2 回目の走査（置換版だけにある目印）と、--tracked --summary の経路でも 2
+new_repo
+printf 'GATE\0SP\nx = %s\n' "${token}" > nul.txt
+git add -- nul.txt
+for fault in no-trailer cut-line; do
+  gate_fault_case "${fault}" "GATE SP"
+done
+new_repo
+stage src/app.txt "GATEMARK
+x = ${token}"
+gate_rc=0
+GATE_FAULT=lost-record GATE_ON=GATEMARK PATH="${awk_shim}:${PATH}" LC_ALL="${utf8_locale}" \
+  "${HOOK_BASH}" "${SECRET_SCAN}" --tracked --summary > "${work_dir}/out" 2>&1 || gate_rc=$?
+expect_rc "secret-scan: line prefilter fault with --tracked --summary is fail-closed" 2 "${gate_rc}"
+if grep -qxF "secret-scan: line prefilter failed; aborting" "${work_dir}/out" && grep_none "app.txt" "${work_dir}/out"; then
+  pass "secret-scan: line prefilter fault with --summary prints the fixed message only"
+else
+  fail "secret-scan: line prefilter fault with --summary prints the fixed message only" "output: $(cat "${work_dir}/out")"
+fi
+
+# 規則だけを変えて前段の写しを直さない複製は、検査不能（2）
+# stale_rule_case <名前> <sed の式>
+stale_rule_case() {
+  local rc=0
+  make_detector "stale-$1"
+  # 写し（gate_ で始まる側）より前の規則の定義だけを書き換える
+  sed -e "1,/^rule_count=/ $2" "${SECRET_SCAN}" > "${det_bin}"
+  if cmp -s "${SECRET_SCAN}" "${det_bin}"; then
+    fail "secret-scan: a changed rule without the prefilter update ($1) is fail-closed" "the mutation did not apply"
+    return 0
+  fi
+  "${HOOK_BASH}" "${det_bin}" > "${work_dir}/out" 2>&1 || rc=$?
+  if [ "${rc}" -eq 2 ] && grep -qxF "secret-scan: line prefilter is out of date with the rules; aborting" "${work_dir}/out"; then
+    pass "secret-scan: a changed rule without the prefilter update ($1) is fail-closed"
+  else
+    fail "secret-scan: a changed rule without the prefilter update ($1) is fail-closed" "exit ${rc}" "output: $(cat "${work_dir}/out")"
+  fi
+}
+new_repo
+stale_rule_case added-prefix "s/|AIza\[/|zzz_[0-9]{20}|AIza[/"
+stale_rule_case added-word "s/|passphrase|/|passphrase|credential|/"
+stale_rule_case nocase-from "s/^nocase_from=5\$/nocase_from=0/"
+
 finish "part 1"

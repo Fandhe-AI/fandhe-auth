@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# console 固有の表と console の stub への依存が 0 件かを走査する（TASK-239 1/4・SESS-41）。入口は `make console-iso`。
-# 発見的な走査で、人のレビュー（TASK-83）の代わりにならない（CG-2）。SESS-41 の確定の範囲を広げない（ACPT-7）。
-# 区分（EXCLUDED・REFERENCE）と stub の語は Claude の案で、人が決める。表に無い member は検査対象（本番）。
-# 検査を外す引数・環境変数・許可リストは作らない（DPOL-30〜32）。
-# 規則: T1 5 つの表名の SQL の参照（*.rs・*.sql）/ N1 stub の名前（同）/ N2 同じ語が Cargo.toml のキー・値
-#   （ルートは members・exclude の値を除く）/
-#   D1 直接の依存 / D2 normal・build の推移の依存 / D3 起点だけ dev も含む推移（REFERENCE は参考）。
-# 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能。出力は行の中身と絶対パスを出さない。
-# 限界: 実行時に組み立てる SQL・マクロが作るコード・カンマ区切りの 2 つ目以降の表・語の一覧に無い文は見ない。
-#   エスケープ（`\x20` 等）の区切り・入れ子のコメントは見ない。コメントや英文も当たる（厳しい側）。起動中の DB は照会しない。
+# console 固有の表と stub への依存、会話 session の識別子との混同が 0 件かを走査する（TASK-239 1/4〜2/4・SESS-41・SESS-42）。
+# 入口は `make console-iso`。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、確定にしない（CG-2・ACPT-7）。
+# 区分（EXCLUDED・REFERENCE・NAME_REFERENCE）と語は Claude の案で、人が決める。表に無い member は検査対象（本番）。
+# 検査を外す引数・環境変数・除外の一覧は作らない（DPOL-30〜32）。C2・C3 は期待する名前の集合を固定で持つ。
+# 規則: T1 5 つの表名の SQL の参照 / N1・N2 stub の名前（全文・Cargo.toml）/ D1〜D3 stub への依存 /
+#   C1 会話 session の語 / C2 `sid` でないセッションの識別子の名前の文字列 /
+#   C3 `sid`・`session_value` でない、生の型で受ける識別子の欄・引数。
+# 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能（走査の起点が無い場合を含む）。行の中身と絶対パスは出さない。
+# 限界: 別の名前で運ぶ経路・実行時に組み立てる名前や SQL・値の由来は見ない。コメントや英文も当たる（厳しい側）。
 #   詳細は docs/rules/makefile/console-iso-contract.md。
 set -euo pipefail
 unset CDPATH
@@ -47,6 +46,8 @@ except ImportError:
 
 EXCLUDED = {"crates/" + n for n in ("console-stub", "rp-stub", "it-harness", "e2e-harness", "load-harness", "trial-deps")}
 REFERENCE = {"crates/adapter-pg"}
+# C2・C3 だけ参考にする member（表の種別・診断の名前のため）。
+NAME_REFERENCE = {"crates/adapter-pg", "crates/db-tests"}
 REQUIRED = {"crates/" + n for n in ("core", "secret", "db-tests", "client", "plugin-oidc", "backend",
     "adapter-pg", "console-stub", "it-harness")}
 STUB = "crates/console-stub"
@@ -79,6 +80,37 @@ CREATE = re.compile(
 # SEP と同じく切り分け方が 1 通りの形にする。
 GAP = r"(?:\s|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*"
 SPLIT = re.compile('"#*' + GAP + "," + GAP + '(?:r#*)?"')
+
+# C1: 会話 session の語。`ai` は `email` 等を除くため前の境界を要る。std の `ThreadId` は当てない。
+JOIN = r"[-_ ]?"
+C1 = re.compile(
+    r"conversation|(?:chat|dialog|dialogue)" + JOIN + r"(?:session|thread|id)"
+    + r"|(?:llm|assistant|agent|console|(?:(?<![A-Za-z])|(?-i:(?<=[a-z])(?=A)))ai)" + JOIN + r"(?:session|chat|thread)"
+    + r"|thread[-_]id|(?-i:threadI[dD])", re.I)
+# C2: 引用符の直後から引用符（`\"` を含む）までが 1 語の文字列と、その末尾がセッションの識別子の名前か。
+LITERAL = re.compile(r'(?<=")[A-Za-z0-9_.:/-]+(?=\\?")')
+ID_NAME = re.compile(
+    r"(?:(?:^|[-_.:/])sids?|(?-i:(?<=[a-z0-9])Sid)s?"
+    + r"|(?:(?<![A-Za-z])|(?-i:(?<=[a-z0-9])(?=S)))sessions?(?:[-_.]?(?:id|ref|key|token|value|handle|state|index|uuid)s?)?)$",
+    re.I)
+# C3: 小文字で始まる欄・引数の名前と生の型（大文字の定数名は当てない）。包む型は何段でも飛ばす。
+# 包みの各分岐は先頭の語が別で、切り分け方が 1 通り。
+QUALIFIER = r"(?:::\s*)?(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*"
+WRAPPER = (r"(?:&\s*(?:'[a-z_]+\s+)?(?:mut\s+)?|\[\s*|" + QUALIFIER
+    + r"(?:Option|Vec|VecDeque|Box|Arc|Rc|HashSet|BTreeSet)\s*<\s*)")
+RAW_TYPE = (r"(?:(?:String|str|SecretString)(?![A-Za-z0-9_])|Vec\s*<\s*u8\s*>|\[\s*u8(?![A-Za-z0-9_])|Cow\s*<"
+            + r"|impl\s+" + QUALIFIER + r"(?:Into|AsRef)\s*<)")
+RAW_FIELD = re.compile(
+    r"(?<![A-Za-z0-9_])([a-z_][A-Za-z0-9_]*)\s*:(?!:)\s*" + WRAPPER + "*" + QUALIFIER + RAW_TYPE)
+ID_SEGMENTS = {"sid", "sids", "session", "sessions"}
+C2_ALLOWED = frozenset({"sid"})
+C3_ALLOWED = frozenset({"sid", "session_value"})
+TEST_FILE = re.compile(r"(?:^|/)(?:tests/|tests\.rs$|test_[^/]*$)|_tests?\.rs$|_test_support\.rs$")
+# 走査の起点。core の定義が消えたら、空振りを合格にせず検査不能にする。
+ANCHORS = (
+    ("struct", "IssuedSessionValue"), ("fn", "derive_sid"), ("struct", "AccessTokenClaims"),
+    ("struct", "LogoutTokenClaims"), ("struct", "NewRefresh"), ("struct", "PresentedSession"),
+    ("fn", "read_session_value"))
 
 
 class Cannot(Exception):
@@ -167,7 +199,7 @@ def toml_strings(value):
 
 
 def unlisted_manifest(root, rel, stub):
-    """members に無い Cargo.toml の直接依存と N2 の違反の行。別 workspace の継承は検査不能。"""
+    """members に無い Cargo.toml の直接依存・N2・C1 の違反の行。別 workspace の継承は検査不能。"""
     manifest = read_toml(root, rel)
     bad = []
     for kind, key, spec in dep_tables(manifest):
@@ -185,8 +217,12 @@ def unlisted_manifest(root, rel, stub):
 
 
 def n2_hits(where, manifest):
-    words = sorted({x.group(0) for v in toml_strings(manifest) for x in N1.finditer(v)})
-    return ["N2 %s [%s]" % (where, w) for w in words]
+    """Cargo.toml のキー・値の N2 と C1。"""
+    out = []
+    for rule, pattern in (("N2", N1), ("C1", C1)):
+        words = sorted({x.group(0) for v in toml_strings(manifest) for x in pattern.finditer(v)})
+        out += ["%s %s [%s]" % (rule, where, w) for w in words]
+    return out
 
 
 def route(start, edges, stub):
@@ -204,14 +240,32 @@ def route(start, edges, stub):
     return None
 
 
-def text_hits(text):
-    """(規則, 行番号, 当たった語) の集合。"""
+def line_of(text):
+    """文字位置を行番号に直す関数を返す。"""
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    return lambda pos: bisect.bisect_right(starts, pos)
 
-    def line(pos):
-        return bisect.bisect_right(starts, pos)
 
-    hits = set()
+def c1_hits(text):
+    line = line_of(text)
+    return {("C1", line(m.start()), m.group(0)) for m in C1.finditer(text)}
+
+
+def id_hits(text, rust):
+    """C2・C3 の候補の (規則, 行番号, 名前)。期待する名前も含む。"""
+    line = line_of(text)
+    hits = [("C2", line(m.start()), m.group(0)) for m in LITERAL.finditer(text) if ID_NAME.search(m.group(0))]
+    for m in RAW_FIELD.finditer(text) if rust else ():
+        words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", m.group(1)).lower().split("_")
+        if ID_SEGMENTS.intersection(words):
+            hits.append(("C3", line(m.start(1)), m.group(1)))
+    return hits
+
+
+def text_hits(text):
+    """T1・N1・C1 の (規則, 行番号, 当たった語) の集合。"""
+    line = line_of(text)
+    hits = c1_hits(text)
     for m in N1.finditer(text):
         hits.add(("N1", line(m.start()), m.group(0)))
     for m in T1.finditer(text):
@@ -231,7 +285,7 @@ def text_hits(text):
     return hits
 
 
-def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE):
+def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE, allowed=(C2_ALLOWED, C3_ALLOWED)):
     """戻り値は (違反の行, 参考の行, 件数の dict)。検査できなければ Cannot。"""
     for p in files:
         if any(ord(c) < 32 or ord(c) == 127 for c in p):
@@ -295,6 +349,7 @@ def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE):
 
     counts = {"rs": 0, "sql": 0, "create": 0, "create_home": 0}
     ref_hits = {}
+    seen = set()
     for p in files:
         if p.startswith(SKIP_DIRS):
             continue
@@ -302,32 +357,73 @@ def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE):
         if is_link and (p.startswith("crates/") or p.endswith((".rs", ".sql", "Cargo.toml"))):
             raise Cannot("symbolic link: " + p)
         ext = p.rsplit(".", 1)[-1].lower() if "." in p else ""
-        if ext not in ("rs", "sql"):
+        is_json = ext == "json" and p.startswith("crates/")
+        if ext not in ("rs", "sql") and not is_json:
             continue
         owner = max((m for m in members if p.startswith(m + "/")), key=len, default=None)
         text = read_text(root, p)
-        hits = text_hits(text)
+        # *.json は C1・C2 だけ。T1・N1 と件数は *.rs・*.sql のもの。
+        hits = c1_hits(text) if is_json else text_hits(text)
+        id_names = []
+        inner = p[len(owner) + 1:] if owner else ""
+        if ext != "sql" and inner.startswith("src/") and not TEST_FILE.search(inner):
+            id_names = id_hits(text, ext == "rs")
+            if owner == "crates/core":
+                for rule, _, word in id_names:
+                    seen.add((rule, word))
+                if ext == "rs":
+                    for kind, name in ANCHORS:
+                        if re.search(r"(?m)^\s*(?:pub(?:\([^)\n]*\))?\s+)?" + kind + r"\s+" + name + r"\b", text):
+                            seen.add((kind, name))
+        expected = {"C2": allowed[0], "C3": allowed[1]}
+        id_names = [h for h in id_names if h[2] not in expected[h[0]]]
         if owner in excluded:
-            for rule, _, _ in hits:
+            for rule, _, _ in list(hits) + id_names:
                 ref_hits[(owner, rule)] = ref_hits.get((owner, rule), 0) + 1
             continue
-        counts[ext] += 1
-        for rule, line, word in sorted(hits, key=lambda h: (h[1], h[0], h[2])):
+        if owner in NAME_REFERENCE:
+            for rule, _, _ in id_names:
+                ref_hits[(owner, rule)] = ref_hits.get((owner, rule), 0) + 1
+            id_names = []
+        for rule, line, word in sorted(list(hits) + id_names, key=lambda h: (h[1], h[0], h[2])):
             bad.append("%s %s:%d [%s]" % (rule, p, line, word))
+        if is_json:
+            continue
+        counts[ext] += 1
         n = len(CREATE.findall(text))
         counts["create"] += n
         if p.startswith(SQL_HOME):
             counts["create_home"] += n
     for (owner, rule), n in sorted(ref_hits.items()):
-        ref.append("out-of-scope %s: %s=%d" % (owner, rule, n))
+        label = "out-of-scope" if owner in excluded else "reference-only"
+        ref.append("%s %s: %s=%d" % (label, owner, rule, n))
     if counts["rs"] + counts["sql"] == 0:
         raise Cannot("no source files in scope")
     if counts["create_home"] == 0:
         raise Cannot("no CREATE TABLE found under " + SQL_HOME + " (the scan would be vacuous)")
+    required = list(ANCHORS) + [("C2", w) for w in C2_ALLOWED] + [("C3", w) for w in C3_ALLOWED]
+    lost = sorted("%s %s" % a for a in required if a not in seen)
+    if lost:
+        raise Cannot("scan anchor missing under crates/core/src: " + ", ".join(lost))
     return bad, ref, counts
 
 
 # --- 自己試験 ---
+
+ANCHOR_FILE = "crates/core/src/anchors.rs"
+ANCHOR_LINES = (
+    "pub(crate) struct IssuedSessionValue;",
+    "pub(crate) fn derive_sid() {}",
+    "pub(crate) struct AccessTokenClaims;",
+    "pub(crate) struct LogoutTokenClaims;",
+    "pub struct NewRefresh;",
+    "pub struct PresentedSession(SecretString);",
+    "    pub(crate) fn read_session_value<'a>() {}",
+    'const CLAIM: &str = "sid";',
+    "fn a(sid: &str) {}",
+    "fn b(session_value: SecretString) {}",
+)
+
 
 def fixture():
     files = {"Cargo.toml": ""}
@@ -337,6 +433,8 @@ def fixture():
         files[m + "/Cargo.toml"] = '[package]\nname = "%s"\n' % m.split("/")[1]
         files[m + "/src/lib.rs"] = "// ok\n"
     files["crates/adapter-pg/src/lib.rs"] = 'const S: &str = "CREATE TABLE IF NOT EXISTS credentials (id text)";\n'
+    # 起点は lib.rs と別のファイルに置く（src() が lib.rs を差し替えるため）。
+    files[ANCHOR_FILE] = "".join(x + "\n" for x in ANCHOR_LINES)
     return files
 
 
@@ -499,18 +597,98 @@ def selftest():
     expect("symlink", fixture(), 2, links=(("crates/core/src/l.rs", "lib.rs"),))
     expect("CREATE after newline", src('q("x;\\nCREATE TABLE a (id text)");', "crates/adapter-pg/src/lib.rs"), 0)
     expect("no CREATE TABLE", src("// none", "crates/adapter-pg/src/lib.rs"), 2)
+    selftest_ids()
+
+
+def selftest_ids():
+    """C1〜C3（SESS-42）の自己試験。"""
+    for label, body in (
+            ("conversation", "let conversation_id = 1;"), ("camel", "let chatSessionId = 1;"),
+            ("kebab", 'h("chat-thread");'), ("dialog", "struct DialogId;"), ("dialogue", "// dialogue session"),
+            ("ai", "let ai_session = 1;"), ("ai-camel", "let userAiChat = 1;"), ("llm", "let llm_thread = 1;"),
+            ("assistant", "let assistantSession = 1;"), ("agent", "let agent_session = 1;"),
+            ("console", "// the console session"), ("thread-snake", "let thread_id = 1;"),
+            ("thread-kebab", 'h("thread-id");'), ("thread-camel", 'h("threadId");')):
+        expect("C1 " + label, src(body), 1, "C1")
+    expect("C1 sql column", dict(fixture(), **{"db/x.sql": "select chat_id from t;\n"}), 1, "C1")
+    expect("C1 json key", dict(fixture(), **{"crates/core/x.json": '{"conversation": 1}\n'}), 1, "C1")
+    expect("C1 toml value", add("core", '[features]\nx = ["chat-session"]\n'), 1, "C1")
+    for label, body in (
+            ("snake", 'h("session_id");'), ("suffix", 'h("auth_session");'), ("raw", 'h(r"session_ref");'),
+            ("escaped", 'h("{\\"session_id\\":1}");'), ("camel", 'h("authSessionId");'),
+            ("other-sid", 'h("op_sid");'), ("upper", 'h("SID");'), ("bytes", 'h(b"session_id");'),
+            ("token", 'h("session_token");'), ("value", 'h("session_value");'), ("handle", 'h("session_handle");'),
+            ("state", 'h("session_state");'), ("index", 'h("session_index");'), ("uuid", 'h("session_uuid");'),
+            ("plural", 'h("session_ids");'), ("plural-camel", 'h("sessionIds");'), ("sids", 'h("sids");'),
+            ("sids-camel", 'h("opSids");')):
+        expect("C2 " + label, src(body), 1, "C2")
+    expect("C2 json", dict(fixture(), **{"crates/core/src/x.json": '{"session_key": 1}\n'}), 1, "C2")
+    for label, body in (
+            ("string", "struct S { session_id: String }"), ("option", "fn f(session_ref: Option<&'a str>) {}"),
+            ("secret", "fn f(auth_session: SecretString) {}"), ("path", "fn f(sid_alt: std::string::String) {}"),
+            ("bytes", "fn f(session: &[u8]) {}"), ("vec", "fn f(sessions: Vec<u8>) {}"),
+            ("cow", "fn f(session_key: Cow<'a, str>) {}"), ("into", "fn f(session: impl Into<String>) {}"),
+            ("as-ref", "fn f(session: impl AsRef<str>) {}"), ("boxed", "struct S { session_id: Box<str> }"),
+            ("arc", "struct S { session_id: std::sync::Arc<str> }"), ("list", "struct S { session_ids: Vec<String> }"),
+            ("slice", "fn f(sessions: &[&str]) {}"), ("ref-option", "fn f(session_id: &Option<String>) {}"),
+            ("set", "struct S { sessions: HashSet<String> }"),
+            ("sids", "struct S { sids: Vec<String> }"), ("rc", "struct S { session_id: Rc<str> }"),
+            ("vec-deque", "struct S { session_ids: VecDeque<String> }"),
+            ("btree-set", "struct S { session_ids: BTreeSet<String> }"),
+            ("into-path", "fn f(session_id: impl std::convert::Into<String>) {}"),
+            ("as-ref-path", "fn f(session_id: impl core::convert::AsRef<str>) {}"),
+            ("into-root-path", "fn f(session_id: impl ::std::convert::Into<String>) {}")):
+        expect("C3 " + label, src(body), 1, "C3")
+    for label, body in (
+            ("sid", 'h("sid"); fn f(sid: Option<&str>, session_value: &SecretString) {}'),
+            ("typed", "fn f(session: SessionId, p: PresentedSession, sessions: Vec<SessionId>) {}"),
+            ("count", "struct S { session_count: u8, sessions: Vec<u32> }"),
+            ("codes", 'h("session_revoked"); h("session_invalid"); h("SessionId(..)");'),
+            ("substrings", 'h("possession"); h("obsession_id"); h("inside"); h("side"); h("proof_of_possession");'),
+            ("fields", "fn f(possession: String, side: &str, inside: Vec<u8>) {}"),
+            ("const", "const SID_PURPOSE: &[u8] = b\"x\";"), ("thread", "use std::thread::ThreadId;"),
+            ("words", "// email session, maintain chat"), ("japanese", "// AI の会話 session は受けない")):
+        expect("neg " + label, src(body), 0)
+    text = '{"q": "SELECT * FROM answers", "s": "console-stub"}\n'
+    expect("neg json T1 and N1", dict(fixture(), **{"crates/core/x.json": text}), 0)
+    bad = 'fn f(session_id: String) { h("session_id"); }'
+    for name in ("tests.rs", "a_test.rs", "a_tests.rs", "test_receiver.rs", "a_test_support.rs", "x/tests/a.rs"):
+        path = "crates/core/src/" + name
+        expect("neg test file " + path, dict(fixture(), **{path: bad + "\n"}), 0)
+    for member in ("adapter-pg", "db-tests", "rp-stub"):
+        files = dict(fixture(), **{"crates/%s/src/x.rs" % member: bad + "\n"})
+        expect("reference " + member, files, 0, "out-of-scope" if member == "rp-stub" else "reference-only")
+    for member in ("adapter-pg", "db-tests"):
+        expect("C1 " + member, src("let conversation_id = 1;", "crates/%s/src/x.rs" % member), 1, "C1")
+    f = fixture()
+    f["crates/core/fuzz/Cargo.toml"] = '[features]\nx = ["chat-session"]\n'
+    expect("C1 unlisted manifest", f, 1, "C1")
+    for n, line in enumerate(ANCHOR_LINES):
+        f = fixture()
+        f[ANCHOR_FILE] = "".join(x + "\n" for i, x in enumerate(ANCHOR_LINES) if i != n)
+        expect("missing anchor %d" % n, f, 2)
+    for label, body in (
+            ("words", "chat " * 200 + "ai " * 200), ("refs", "session_id: " + "& " * 200 + "x"),
+            ("options", "session_id: " + "Option<" * 200 + "x"),
+            ("slices", "session_id: " + "[" * 200 + "x"), ("wrappers", "session_id: " + "a::Vec<" * 200 + "x"), ("paths", "session_id: " + "a::" * 200 + "x"),
+            ("impl-paths", "session_id: impl ::" + "a::" * 200 + "x"),
+            ("literal", 'h("' + "session-" * 200 + 'x");')):
+        expect("neg long " + label, src(body), 0)
 
 
 def main(root):
     selftest()
     files = git_files(root)
     # 実物の陽性対照: it-harness を検査対象に入れると stub への依存と名前が出る。
-    control, _, _ = inspect(root, files, excluded=EXCLUDED - {"crates/it-harness"})
-    for rule in ("D1", "N1"):
-        if not any(x.startswith(rule + " crates/it-harness/") for x in control):
-            say("FAIL positive control: %s not detected in it-harness" % rule)
+    # C2・C3 は期待する名前の集合を空にして、core の実物の `sid` 等を検出できることを見る。
+    control, _, _ = inspect(root, files, excluded=EXCLUDED - {"crates/it-harness"},
+                            allowed=(frozenset(), frozenset()))
+    for rule, where in (("D1", "it-harness"), ("N1", "it-harness"), ("C1", "it-harness"), ("C2", "core"),
+                        ("C3", "core")):
+        if not any(x.startswith("%s crates/%s/" % (rule, where)) for x in control):
+            say("FAIL positive control: %s not detected in %s" % (rule, where))
             return 1
-    say("selftest ok (T1, N1, N2, D1-D3, negatives, cannot-inspect, positive control)")
+    say("selftest ok (T1, N1, N2, D1-D3, C1-C3, negatives, cannot-inspect, positive control)")
     bad, ref, counts = inspect(root, files)
     for x in ref:
         say("reference: " + x)
@@ -519,11 +697,13 @@ def main(root):
     say("scanned: rs=%(rs)d sql=%(sql)d; CREATE TABLE statements=%(create)d (adapter-pg/src=%(create_home)d)"
         % counts)
     say("scan: " + " ".join("%s=%d" % (r, sum(1 for x in bad if x.startswith(r + " ")))
-                            for r in ("T1", "N1", "N2", "D1", "D2", "D3")))
+                            for r in ("T1", "N1", "N2", "D1", "D2", "D3",
+                                      "C1", "C2", "C3")))
     if bad:
-        say("FAIL: console-specific table or stub dependency (SESS-41)")
+        say("FAIL: console table or stub dependency (SESS-41), or conversation session identifier mix-up (SESS-42)")
         return 1
-    say("ok: no console-specific table or stub dependency (heuristic scan, not a confirmation of SESS-41)")
+    say("ok: no console table/stub dependency and no conversation session identifier (heuristic scan, "
+        "not a confirmation of SESS-41 or SESS-42)")
     return 0
 
 
