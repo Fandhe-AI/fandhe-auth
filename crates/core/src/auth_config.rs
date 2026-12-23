@@ -27,7 +27,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 10 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 12 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -43,10 +43,14 @@
 //!     outbox_lease: None,
 //!     delivered_code_length: 6,
 //!     delivered_code_alphabet: String::new(),
+//!     logout_token_lifetime: std::time::Duration::ZERO,
+//!     logout_receiver_clock_skew: std::time::Duration::ZERO,
 //! };
 //! ```
 
 use std::time::Duration;
+
+use crate::clock_offset::TSkew;
 
 /// 再送の打ち切り R と変更のフィードの保持期間 F の既定値（7 日）。
 /// 出典は `RVPG-30` の 2026-10-30 の追記（`D-2026-10-27-3`・`D-2026-10-27-4`・`A-2026-10-30-6`）。
@@ -58,6 +62,15 @@ const DEFAULT_DELIVERED_CODE_LENGTH: u8 = 6;
 
 /// 届けるコードの文字集合の既定値（数字だけ。同上）。
 const DEFAULT_DELIVERED_CODE_ALPHABET: &str = "0123456789";
+
+/// `logout_token` の `exp − iat` の既定値で、上限でもある（120 秒。`RVPG-9`・`D-2026-10-17-48`）。
+///
+/// 初期値で、要件の値として確かめたものではない。本番の開始から 3 か月の後に見直し、
+/// 受け手の時計のずれの許容幅との関係式（期限 ≥ 許容幅 × 2）も同時に見直す（`D-2026-12-08-8`）。
+pub(crate) const DEFAULT_LOGOUT_TOKEN_LIFETIME: Duration = Duration::from_secs(120);
+
+const _: () =
+    assert!(DEFAULT_LOGOUT_TOKEN_LIFETIME.as_secs() * 1_000 >= 2 * TSkew::INITIAL.as_millis());
 
 /// 本体の設定（仮称）。組込み先が起動時に値を入れ、検査（#5294）へ渡す。
 ///
@@ -76,10 +89,13 @@ pub struct AuthConfig {
     outbox_lease: Option<Duration>,
     delivered_code_length: u8,
     delivered_code_alphabet: String,
+    logout_token_lifetime: Duration,
+    logout_receiver_clock_skew: Duration,
 }
 
 impl AuthConfig {
-    /// 既定値の設定を返す。R・F は 7 日、他の 6 欄は未設定（`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`）。
+    /// 既定値の設定を返す。R・F は 7 日、コードは 6 桁の数字、`logout_token` の期限は 120 秒、受け手の許容幅は
+    /// T_skew の初期値。他の 6 欄は未設定（`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -93,6 +109,8 @@ impl AuthConfig {
             outbox_lease: None,
             delivered_code_length: DEFAULT_DELIVERED_CODE_LENGTH,
             delivered_code_alphabet: DEFAULT_DELIVERED_CODE_ALPHABET.to_owned(),
+            logout_token_lifetime: DEFAULT_LOGOUT_TOKEN_LIFETIME,
+            logout_receiver_clock_skew: Duration::from_millis(TSkew::INITIAL.as_millis()),
         }
     }
 
@@ -168,6 +186,22 @@ impl AuthConfig {
         self
     }
 
+    /// `logout_token` の `exp − iat` を設定する（`RVPG-9`）。
+    /// 120 秒超・秒未満の端数・許容幅の 2 倍未満は検査で拒否される。
+    #[must_use]
+    pub fn with_logout_token_lifetime(mut self, value: Duration) -> Self {
+        self.logout_token_lifetime = value;
+        self
+    }
+
+    /// `logout_token` の受け手の時計のずれの許容幅を設定する（`RVPG-9`・`CLM-20`）。
+    /// T_skew の初期値より短い値と、2 倍が期限を超える値は検査で拒否される。本体の検証の判定には使わない。
+    #[must_use]
+    pub fn with_logout_receiver_clock_skew(mut self, value: Duration) -> Self {
+        self.logout_receiver_clock_skew = value;
+        self
+    }
+
     /// 再送の打ち切りの時間 R。
     #[must_use]
     pub fn notice_retry_cutoff(&self) -> Duration {
@@ -226,6 +260,18 @@ impl AuthConfig {
     #[must_use]
     pub fn delivered_code_alphabet(&self) -> &str {
         &self.delivered_code_alphabet
+    }
+
+    /// `logout_token` の `exp − iat`。
+    #[must_use]
+    pub fn logout_token_lifetime(&self) -> Duration {
+        self.logout_token_lifetime
+    }
+
+    /// `logout_token` の受け手の時計のずれの許容幅。
+    #[must_use]
+    pub fn logout_receiver_clock_skew(&self) -> Duration {
+        self.logout_receiver_clock_skew
     }
 }
 
