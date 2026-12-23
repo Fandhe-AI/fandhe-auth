@@ -26,13 +26,20 @@ pub(crate) enum Injected {
     NoResponse,
 }
 
-/// 即座に返る失敗の全部。応答なしは解決しないので含めない。
-pub(crate) const ALL_FAILURES: [Injected; 4] = [
-    Injected::Fail(SecretError::Missing),
-    Injected::Fail(SecretError::Unavailable),
-    Injected::Fail(SecretError::Timeout),
-    Injected::Fail(SecretError::PermissionDenied),
-];
+/// 同じ列挙から `ALL_FAILURES` と wildcard なしの match を作る。
+/// `SecretError` に種別を足して列挙に足し忘れると、コンパイルが失敗する。
+macro_rules! all_failures {
+    ($($kind:ident),+ $(,)?) => {
+        /// 即座に返る失敗の全部。応答なしは解決しないので含めない。
+        pub(crate) const ALL_FAILURES: [Injected; [$(SecretError::$kind),+].len()] =
+            [$(Injected::Fail(SecretError::$kind)),+];
+        const _: fn(SecretError) = |e| match e {
+            $(SecretError::$kind)|+ => {}
+        };
+    };
+}
+
+all_failures!(Missing, Unavailable, Timeout, PermissionDenied);
 
 /// 接続ごとの行。
 struct Entry {
@@ -179,19 +186,11 @@ mod tests {
 
     #[test]
     fn host5_every_failure_reaches_caller() {
-        // wildcard なしの match。種別を足すと落ちるので、ALL_FAILURES も見直す。
-        let covered = |e: SecretError| match e {
-            SecretError::Missing
-            | SecretError::Unavailable
-            | SecretError::Timeout
-            | SecretError::PermissionDenied => ALL_FAILURES.contains(&Injected::Fail(e)),
-        };
         let p = two();
         for failure in ALL_FAILURES {
             let Injected::Fail(want) = failure else {
                 panic!("ALL_FAILURES holds a non-failure");
             };
-            assert!(covered(want));
             p.set_outcome(&id("a"), failure);
             assert_eq!(outcome_of(&p, "a"), Some(want));
         }
