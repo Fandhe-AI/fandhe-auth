@@ -401,6 +401,7 @@ mod authenticate {
         SessionStore, StoreError,
     };
     use crate::ports::fixed::FixedRng;
+    use crate::session_cookie::{SameSite, SessionCookieAttributes};
     use crate::session_value::{SessionAuthError, authenticate_presented_session};
 
     type Reply = Result<Option<AuthenticatedSession>, StoreError>;
@@ -620,6 +621,30 @@ mod authenticate {
         let v = p.secret().expose();
         assert!(!ok.contains(v) && !err.contains(v), "no value");
         assert!(err == "Err(Invalid)", "fixed debug");
+    }
+
+    // SESS-4: 同名の Cookie が 2 つあれば、値が有効でも照会せずに「なし」になる。
+    #[test]
+    fn duplicate_cookie_is_missing_even_when_the_value_is_valid() {
+        let cookie = SessionCookieAttributes::new("__Host-sid", SameSite::Lax).expect("cookie");
+        let p = presented();
+        let one = format!("__Host-sid={}", p.secret().expose());
+
+        let store = QueryFake::new(&p, vec![found()]);
+        let read = cookie.read_session_value([one.as_bytes()]);
+        assert!(run(&store, read.as_ref(), 7).is_ok(), "control");
+        assert!(store.calls.lock().unwrap()[..] == [(true, 7)], "same value");
+
+        let joined = format!("{one}; {one}");
+        for lines in [vec![joined.as_bytes()], vec![one.as_bytes(); 2]] {
+            let store = QueryFake::new(&p, vec![found()]);
+            let read = cookie.read_session_value(lines);
+            assert!(
+                run(&store, read.as_ref(), 7).err() == Some(SessionAuthError::Missing),
+                "missing"
+            );
+            assert!(store.count() == 0, "store untouched");
+        }
     }
 
     // 発見的な字句の走査〔仮想〕。SESS-9 の根拠でも確定でもない。
