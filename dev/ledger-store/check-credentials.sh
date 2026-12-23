@@ -23,9 +23,9 @@ secret_vars+=(FANDHE_AUTH_DEV_PG_PASSWORD BIZ_APP_PASSWORD BIZ_BACKUP_PASSWORD W
 ledger_start fa-ledger-cred
 FANDHE_AUTH_LEDGER_BIZ_PG_PORT="${FANDHE_AUTH_LEDGER_BIZ_PG_PORT:-55443}"
 biz_project="fa-ledger-cred-biz-$$"
-# 空の値は全ての行に一致し、照合が壊れる。
-for v in "${secret_vars[@]}"; do
-  [[ "${!v}" =~ ^[0-9a-f]{32}$ ]] || die "generated value: ${v}"
+# 空の値は全ての行に一致し、照合が壊れる。失敗の出力は変数名だけで、値は出さない。
+for var_name in "${secret_vars[@]}"; do
+  [[ "${!var_name}" =~ ^[0-9a-f]{32}$ ]] || die "generated value format check failed for variable: ${var_name}"
 done
 
 # 主体と、そのパスワードの変数名。B のアプリ用・バックアップ用は道具が作る試験用の仮の主体。
