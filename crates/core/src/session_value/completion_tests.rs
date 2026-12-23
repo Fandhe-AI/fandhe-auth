@@ -330,7 +330,6 @@ fn run(
     };
     block_on(complete_login_session(
         model,
-        model,
         request.rng,
         &RingSha,
         old.as_ref(),

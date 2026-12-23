@@ -156,6 +156,7 @@ async fn store_session<S: SessionStore>(
 ///
 /// - 前提: セッションを確立する完了だけで呼ぶ。招待の登録と再招待の完了は作らない（`IRUI-6`・`LIFE-60`）。再認証には使わない（`SESS-12`）。
 /// - 順序: 新旧が同時に有効にならないよう、旧い行の失効を確かめてから保存する。旧い行の本人が違っても失効させる。
+/// - 保存先: 照会・失効・保存は同じ `store` に対して行う。2 つの trait が同じ行を指すことは実装の義務で、型では確かめない。
 /// - 戻り値: 新しい平文。提示値からは作らない。保存に失敗すると旧い値も使えず、ログインし直しになる。
 /// - エラー: 失敗の区別は内部用で、外向きの理由を分けない（`THRT-25`）。
 /// - 未決: 失効と保存の原子性、名前と置き場（`LIB-15`）。置いただけで `SESS-10` を満たしたことにはならない（`ACPT-7`）。
@@ -163,9 +164,8 @@ async fn store_session<S: SessionStore>(
 /// # Errors
 ///
 /// 期限の逆転・乱数の失敗・旧いセッションの照会か失効の失敗・保存の失敗。
-pub(crate) async fn complete_login_session<S: SessionStore, R: RevocationStore>(
-    sessions: &S,
-    revocations: &R,
+pub(crate) async fn complete_login_session<S: SessionStore + RevocationStore>(
+    store: &S,
     rng: &dyn Rng,
     sha: &dyn Sha256Port,
     presented: Option<&PresentedSession>,
@@ -175,13 +175,13 @@ pub(crate) async fn complete_login_session<S: SessionStore, R: RevocationStore>(
     // 乱数と期限の失敗では旧いセッションを残すため、ストアより先に作る。
     let (record, plaintext) = prepare_session(rng, sha, login)?;
     if let Some(presented) = presented {
-        let previous = sessions
+        let previous = store
             .authenticate_session(presented, now_ms)
             .await
             .map_err(SessionCreateError::Previous)?;
         if let Some(previous) = previous {
             let revocation = SessionRevocation::new(previous.session().clone(), now_ms);
-            match revocations
+            match store
                 .revoke_session_with_notice(Recorded::new(revocation, ChangeKind::Revocation))
                 .await
             {
@@ -191,7 +191,7 @@ pub(crate) async fn complete_login_session<S: SessionStore, R: RevocationStore>(
             }
         }
     }
-    store_session(sessions, record).await?;
+    store_session(store, record).await?;
     Ok(plaintext)
 }
 
