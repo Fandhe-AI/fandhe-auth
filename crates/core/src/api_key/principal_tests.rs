@@ -3,12 +3,12 @@
 use core::borrow::Borrow;
 use core::fmt;
 
-use super::audit::verify_api_key_recorded;
 use super::memory_store::MemoryApiKeyStore;
 use super::principal::ApiKeyPrincipal;
+use super::scope_tests::verify_allowing;
 use super::store::{ApiKeyId, ApiKeyRecord, ApiKeyRevocation, ApiKeyStore};
 use super::store_contract_tests::run;
-use super::verify_tests::{EXP, Failing, mint, plain, prefix, put};
+use super::verify_tests::{EXP, Failing, mint, plain, put};
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected};
 use crate::db_contract::{AuthenticatedSession, PrincipalId, SessionId};
 use crate::host_authorizer::ActorId;
@@ -40,15 +40,7 @@ fn verify(
 ) -> Result<ApiKeyPrincipal, super::reject::ApiKeyRejected> {
     let sink = FakeAuthEventSink::always(Injected::Accept);
     let sha = super::format_tests::Recording::new();
-    run(verify_api_key_recorded(
-        store,
-        &sink,
-        raw,
-        &prefix(),
-        &sha,
-        now,
-    ))
-    .0
+    verify_allowing(store, &sink, raw, &sha, now).0
 }
 
 #[test]

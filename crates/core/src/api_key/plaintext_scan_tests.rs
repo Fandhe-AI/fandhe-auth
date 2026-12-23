@@ -9,6 +9,7 @@ use super::expiry_tests::expiry;
 use super::format_tests::Recording;
 use super::memory_store::MemoryApiKeyStore;
 use super::plaintext_scan::{ALL, Finding, Form, ScanBlind, Surface, needles, scan};
+use super::scope_tests::granted;
 use super::store::*;
 use super::store_contract_tests::run;
 use super::verify::verify_api_key;
@@ -127,9 +128,8 @@ fn collect() -> Collected {
         let new = NewApiKey::new(
             &k,
             ApiKeyId::from_bytes([i; 16]),
-            who.clone(),
+            granted(who.clone(), ApiKeyScope::new(["read".to_owned()]).unwrap()),
             ApiKeyName::new("ci").unwrap(),
-            ApiKeyScope::new(["read".to_owned()]).unwrap(),
             expiry(0, 10_000),
         );
         debug.push(dbg(&new));

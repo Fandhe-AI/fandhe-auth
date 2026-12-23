@@ -1,7 +1,7 @@
 //! 自社 API Key／PAT の値の形式（`AMTH-15`）。`<接頭辞>_<乱数部>_<チェックサム>` の生成と解析だけを持つ。
 //!
 //! 平文を返す経路は発行の戻り値 `IssuedApiKey` の 1 回だけ（`AMTH-16`）。保存の形は `ApiKeyHash`（鍵なしの SHA-256。`AMTH-17`・`SECR-34`）で、照合（`verify_api_key`）は `verify` に置く（7/10）。
-//! 保存の契約（`ApiKeyStore`）は `store` に置く（`AUDB-77`）。発行時の期限の既定と上限の検査は `expiry` に置く（`AMTH-19`）。
+//! 保存の契約（`ApiKeyStore`）は `store` に置く（`AUDB-77`）。発行時の期限の既定と上限の検査は `expiry`、scope と付与者の権限の照合は `scope` に置く（`AMTH-19`）。
 //! 乱数は `Rng`、SHA-256 は口で受け、暗号を自作しない（`DPOL-47`・`LIB-21`）。
 //! 乱数部は 128 ビットの固定で、下げる設定も長くする口も置かない（`D-2026-12-08-4`・`D-2026-12-09-2`）。
 //! 名前・置き場・区切り・チェックサムの長さは仮称で人の確認待ち（`crate-amth` の予定だが `LIB-15` の判定まで core の crate 内）。
@@ -359,6 +359,9 @@ mod principal_tests;
 mod reject;
 #[cfg(test)]
 mod reject_tests;
+mod scope;
+#[cfg(test)]
+mod scope_tests;
 mod session_gate;
 #[cfg(test)]
 mod session_gate_skew_tests;
