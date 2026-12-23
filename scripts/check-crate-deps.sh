@@ -46,8 +46,8 @@ cd "${ROOT_DIR}"
 # （TASK-12 (5/10)。it-harness の上で構成要素へ負荷をかける。どの crate からも依存されない。この行は人の確認待ち）。
 # trial-deps も試験専用で secret のみ（TASK-4 (6/6)・#35。どの crate からも依存されない。D-2026-11-20-8〜10。
 # この行（trial-deps → secret の辺）は利用者が 2026-11-20 に確認済み〔#35〕）。
-# minimal-host も試験専用（TASK-716 (1/10)）。この段では workspace 内の依存なし。core・secret（後で db-tests）への辺は使う段で足し、
-# 足すときに人に確かめる。plugin-oidc・rp-stub・console-stub・it-harness・backend へは足さない（この crate の方針。2026-12-01 の利用者の決定）。
+# minimal-host も試験専用（TASK-716 (1/10)）。依存は core・secret（依存ポートの代替実装を渡すため。TASK-716 (3/10)・#5204。この行は人の確認待ち）。
+# db-tests への辺は使う段で足し、足すときに人に確かめる。plugin-oidc・rp-stub・console-stub・it-harness・backend へは足さない（この crate の方針。2026-12-01 の利用者の決定）。
 # 本番の crate・Plugin からは依存されない（試験専用の crate からの辺は後続で足しうる。本番の crate からの辺は拒否する）。
 # adapter-pg も試験専用（TASK-587 2/4・#714）。通常の依存は core のみ（CredentialStore の実装）。試験（dev）だけ it-harness・db-tests・secret（dev_only_deps の表。TASK-590 2/4 で secret も足した。この辺は利用者の承認済み（2026-12-14。PR #6741 のコメント）。db-tests は契約テストを参照実装に流すため。LIB-11）。
 # 本番の crate・Plugin からは依存されない。この行は人の確認待ち。名前・置き場は仮称。
@@ -66,7 +66,7 @@ allowed_deps() {
     fandhe-auth-load-harness) echo "" ;;
     fandhe-auth-trial-deps) echo "fandhe-auth-secret" ;;
     fandhe-auth-adapter-pg) echo "fandhe-auth-core" ;;
-    fandhe-auth-minimal-host) echo "" ;;
+    fandhe-auth-minimal-host) echo "fandhe-auth-core fandhe-auth-secret" ;;
     fandhe-auth-backend) echo "" ;;
     *) return 1 ;;
   esac

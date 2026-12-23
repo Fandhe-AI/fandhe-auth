@@ -4,8 +4,9 @@
 //! 後で it-harness の `Component` が `start`/`stop` の語で包む。
 //! 1 つの値は 1 回だけ起動する（試験ごとに作り直す）。
 //!
+//! ポートは構築時に全て受ける（[`HostPorts`]）。受け付け状態との結び付けはまだ無い。
+//!
 //! 後続の受け口（本段では置かない）:
-//! - TODO(#5204): ポートの代替実装を構築時に受ける（`new` の引数が変わる。口の形は core が持つ）
 //! - TODO(#5205): メモリ実装を持たせる
 //! - TODO(#5208): 模擬 Plugin を登録する
 //! - TODO(#5209): 受け付け中だけ流れを通す
@@ -14,6 +15,8 @@
 //! 〔仮想〕の合格を確定に数えない（`ACPT-7`）。
 
 use std::fmt;
+
+use crate::ports::HostPorts;
 
 /// 組込み先の状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,15 +58,23 @@ impl std::error::Error for HostError {}
 #[derive(Debug)]
 pub struct MinimalHost {
     state: HostState,
+    ports: HostPorts,
 }
 
 impl MinimalHost {
-    /// 構築済み（`Built`）の組込み先を作る。
+    /// ポートを受けて、構築済み（`Built`）の組込み先を作る。
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(ports: HostPorts) -> Self {
         Self {
             state: HostState::Built,
+            ports,
         }
+    }
+
+    /// 構築時に受けたポート。
+    #[must_use]
+    pub fn ports(&self) -> &HostPorts {
+        &self.ports
     }
 
     /// 今の状態。
@@ -101,11 +112,5 @@ impl MinimalHost {
             HostState::Stopped => Ok(()),
             HostState::Built => Err(HostError::NotStarted),
         }
-    }
-}
-
-impl Default for MinimalHost {
-    fn default() -> Self {
-        Self::new()
     }
 }
