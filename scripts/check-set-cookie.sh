@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # `Set-Cookie` を組み立てる・付ける箇所が、認証 Cookie の発行と消去の部品の中だけかを走査する（TASK-214 5/8・SESS-1）。
-# 規則 H1 ヘッダ名（本番の全域で 0 件）/ A1 Cookie の形の文字列 / C1 SetCookieValue の構築 / C2 assemble の参照 / N1 SameSite の None。
-# A1・C1・C2 は境界の 2 ファイルで件数がちょうど一致し、ほかは 0 件（値の型のファイルの子 module を含む）。N1 は境界の中も 0 件。
+# 規則 H1 ヘッダ名（本番の全域で 0 件）/ A1 Cookie の形の文字列 / C1 SetCookieValue の構築 / C2 assemble の参照 / N1 SameSite の None / R1 ATTRIBUTES・R2 attributes の参照。
+# A1・C1・C2・R1・R2 は境界の 2 ファイルで件数がちょうど一致し、ほかは 0 件（C2 は値の型、R1・R2 は属性のファイルの子 module を含む）。N1 は境界の中も 0 件。
 # 合否の範囲: 本番メンバー（PROD_DIRS）の src/（lib.rs から mod をたどり cfg(test) の外）と build.rs。試験の範囲は件数だけの参考。
 # 別の Cookie（state の Cookie・__Host-reg など）を本番に足すと A1 か H1 で止まる。その PR で境界の表と件数を足し、人のレビューで確かめる。
 # 範囲・規則 ID・名前は〔提案〕（決めるのは人。ACPT-7）。引数・環境変数・除外の口は作らない（DPOL-30〜32）。
 # 限界: concat!・実行時の連結で作る名前、エスケープを含むバイト文字列、外部マクロの展開、依存の中、組込み先の実装、
 # Self 以外の別名や関数参照による構築、use の別名などで書く SameSite の None、属性の語を含まない name=value だけの文字列は
-# 見えない。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、SESS-1 を確定にしない。
+# 見えない。.set_cookie(..) のようなメソッド名だけで付ける形も見えない。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、SESS-1 を確定にしない。
 # 出力は規則 ID・相対パス:行・件数だけ（ソースの行の中身・絶対パスは出さない）。毎回、先に自己試験を流す。
 # 字句の部品は check-core-calls.sh の judge.py を借りる。呼び出し元: make set-cookie・scripts/check.sh。
 # 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能（読めない・たどれない・未分類の member・番兵の欠け・python3 3.11 未満）。
@@ -36,8 +36,14 @@ ATTR_FILE = "crates/core/src/session_cookie.rs"
 VALUE_FILE = "crates/core/src/session_cookie/set_cookie_value.rs"
 # 値の型の欄と assemble は子 module からも見えるので、配下にも Self( と assemble の規則を当てる（件数は 0）。
 VALUE_DIR = VALUE_FILE[:-len(".rs")] + "/"
+# 共有の属性は private だが子 module から使えるので、属性のファイルの配下の全部で参照を数える。
+ATTR_DIR = ATTR_FILE[:-len(".rs")] + "/"
+SHARED_IDS = {"ATTRIBUTES": "R1", "attributes": "R2"}
+# format! の引数の取り込み（{ATTRIBUTES}）は識別子の語にならない。
+CAPTURE_RE = re.compile(r"\{ATTRIBUTES[\s:}]")
 # 境界の (規則, ファイル) -> ちょうどの件数。載っていない組は 0 件。
-BOUNDARY = {("A1", ATTR_FILE): 1, ("A1", VALUE_FILE): 1, ("C1", VALUE_FILE): 1, ("C2", VALUE_FILE): 2}
+BOUNDARY = {("A1", ATTR_FILE): 1, ("A1", VALUE_FILE): 1, ("C1", VALUE_FILE): 1, ("C2", VALUE_FILE): 2,
+            ("R1", ATTR_FILE): 2, ("R2", ATTR_FILE): 1, ("R2", VALUE_FILE): 1}
 # 部品の定義。改名・移動で走査が空振りしないための番兵。
 SENTINELS = (("fn", "build"), ("fn", "clear"), ("fn", "assemble"), ("struct", "SetCookieValue"))
 HEADER_RE = re.compile(r"set-cookie", re.I)
@@ -50,9 +56,10 @@ TEST_DIRS = ("tests/", "benches/", "examples/")
 
 
 def hits(toks, rel):
-    """[(規則, 行)]。C2 と Self の構築は値の型のファイルとその配下だけで数える。"""
+    """[(規則, 行)]。C2 と Self の構築は値の型、R1・R2 は属性のファイルとその配下だけで数える。"""
     out = []
     in_value = rel == VALUE_FILE or rel.startswith(VALUE_DIR)
+    in_attr = rel == ATTR_FILE or rel.startswith(ATTR_DIR)
     for i, t in enumerate(toks):
         kind, v, line = t[0], t[1], t[2]
         if kind == "str":
@@ -62,7 +69,11 @@ def hits(toks, rel):
                 out.append(("A1", line))
             if NONE_RE.search(v):
                 out.append(("N1", line))
+            if in_attr and CAPTURE_RE.search(v):
+                out.append(("R1", line))
         elif kind == "id":
+            if in_attr and v in SHARED_IDS:
+                out.append((SHARED_IDS[v], line))
             if v in HEADER_IDS:
                 out.append(("H1", line))
             if v == "SetCookieValue" or (v == "Self" and in_value):
@@ -208,13 +219,13 @@ def scan_tree(members, texts, prod_dirs, test_dirs):
     return viol, err, ref, tinsp
 
 
-GOOD_ATTR = 'const ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Lax";\nmod set_cookie_value;\n'
+GOOD_ATTR = 'const ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Lax";\nfn attributes() -> &str { ATTRIBUTES }\nmod set_cookie_value;\n'
 GOOD_VALUE = """const CLEAR_SUFFIX: &str = "; Max-Age=0";
 pub(crate) struct SetCookieValue(SecretString);
 impl S {
     fn build(&self) -> SetCookieValue { self.assemble("v", "") }
     fn clear(&self) -> SetCookieValue { self.assemble("", CLEAR_SUFFIX) }
-    fn assemble(&self, v: &str, s: &str) -> SetCookieValue { SetCookieValue(v) }
+    fn assemble(&self, v: &str, s: &str) -> SetCookieValue { SetCookieValue(v, self.attributes()) }
 }
 """
 
@@ -270,6 +281,18 @@ def selftest():
                             extra={VALUE_DIR + "extra.rs": "impl SetCookieValue { fn g() -> Self { Self(x) } }"}), ["C1"]),
         "boundary-none": (dict(attr=GOOD_ATTR + "fn g() { SameSite::None; }"), ["N1"]),
         "boundary-header": (dict(value=GOOD_VALUE + 'const H: &str = "Set-Cookie";'), ["H1"]),
+        "attr-reuse": (dict(attr=GOOD_ATTR + "fn g() -> &str { ATTRIBUTES }"), ["R1"]),
+        "attr-capture": (dict(attr=GOOD_ATTR + 'fn g() { format!("{ATTRIBUTES}"); }'), ["R1"]),
+        "value-reuse": (dict(value=GOOD_VALUE + "fn g(s: S) { s.attributes(); }"), ["R2"]),
+        "sibling-method": (dict(
+            attr=GOOD_ATTR + "mod extra;",
+            extra={ATTR_DIR + "extra.rs": 'fn f(a: &A) { format!("{}; {}", a.name(), a.attributes()); }'}), ["R2"]),
+        "sibling-const": (dict(
+            attr=GOOD_ATTR + "mod extra;",
+            extra={ATTR_DIR + "extra.rs": 'fn f() { ["sid=x", super::ATTRIBUTES].join("; "); }'}), ["R1"]),
+        "sibling-cfg-test": (dict(
+            attr=GOOD_ATTR + "mod extra;",
+            extra={ATTR_DIR + "extra.rs": "#[cfg(test)]\nmod t { fn f() { build().attributes(); } }"}), []),
     }
     for name, (kw, want) in edge.items():
         if rules(**kw) != want:

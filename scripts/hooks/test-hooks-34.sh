@@ -33,14 +33,14 @@ value="${core}/src/session_cookie/set_cookie_value.rs"
 # sc_reset: 部品の外に何も無い素の木に戻す。
 sc_reset() {
   printf 'mod session_cookie;\n' > "${core}/src/lib.rs"
-  printf 'const ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Lax";\nmod set_cookie_value;\n' > "${attr}"
+  printf 'const ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Lax";\nfn attributes() -> &str { ATTRIBUTES }\nmod set_cookie_value;\n' > "${attr}"
   cat > "${value}" <<'RS'
 const CLEAR_SUFFIX: &str = "; Max-Age=0";
 pub(crate) struct SetCookieValue(SecretString);
 impl S {
     fn build(&self) -> SetCookieValue { self.assemble("v", "") }
     fn clear(&self) -> SetCookieValue { self.assemble("", CLEAR_SUFFIX) }
-    fn assemble(&self, v: &str, s: &str) -> SetCookieValue { SetCookieValue(v) }
+    fn assemble(&self, v: &str, s: &str) -> SetCookieValue { SetCookieValue(v, self.attributes()) }
 }
 RS
   printf 'pub fn f() {}\n' > "${client}/src/lib.rs"
@@ -88,6 +88,18 @@ sc_expect "SC15 assemble call from a child module of the value file -> 1" 1 "C2 
 printf 'impl SetCookieValue { fn g(x: S) -> Self { Self(x) } }\n' > "${child}"
 sc_expect "SC16 Self construction in a child module of the value file -> 1" 1 "C1 crates/core/src/session_cookie/set_cookie_value/extra.rs:1"
 rm -r "${core}/src/session_cookie/set_cookie_value"
+
+# 属性のファイルの子 module（値の型ではない側）から、共有の属性を使う 3 つ目の経路。
+sc_reset
+printf 'mod presented_value;\n' >> "${attr}"
+sibling="${core}/src/session_cookie/presented_value.rs"
+printf 'impl super::A { fn third(&self, v: &str) -> String { format!("{}={v}; {}", self.name(), self.attributes()) } }\n' > "${sibling}"
+sc_expect "SC20 attributes() from a sibling module -> 1" 1 "R2 crates/core/src/session_cookie/presented_value.rs:1"
+printf 'fn third() -> String { ["sid=x", super::ATTRIBUTES].join("; ") }\n' > "${sibling}"
+sc_expect "SC21 ATTRIBUTES from a sibling module -> 1" 1 "R1 crates/core/src/session_cookie/presented_value.rs:1"
+printf 'fn third() -> String { format!("sid=x; {ATTRIBUTES}") }\n' > "${sibling}"
+sc_expect "SC22 ATTRIBUTES captured by a format string -> 1" 1 "R1 crates/core/src/session_cookie/presented_value.rs:1"
+rm "${sibling}"
 
 sc_reset
 printf 'impl SetCookieValue { fn g(x: S) -> Self { Self { 0: x } } }\n' >> "${value}"
