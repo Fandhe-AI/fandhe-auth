@@ -308,6 +308,8 @@ fn assert_rejected(case: &str, body: String, want: PluginError) {
 
 fn assert_baseline_accepted() {
     run(ISSUER, &Fake::reply(200, document(ISSUER, JWKS))).unwrap();
+    // with_extra の形自体は受理される（拒否が本文の組み立て誤りによる空振りでないことの対照）。
+    run(ISSUER, &Fake::reply(200, with_extra("\"x\":\"ok\""))).unwrap();
 }
 
 // 正しい 2 項目の後ろに、使わないメンバーなどを足した本文。
