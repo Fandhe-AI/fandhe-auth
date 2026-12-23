@@ -11,7 +11,7 @@
 //! `UISF-9` の残り（未決。store の契約に欄が無い）は次の 3 つで、この module は持たない。
 //! - 行ごとの不透明な識別子（`SESS-37`・`SESS-29`）・ブラウザと OS のおおよその名前・国
 //!
-//! 描画・HTTP は持たない（LIB-1）。
+//! 結果にセッション値を持たない（`UISF-21`・`SESS-36`）。描画・HTTP と、ページ・ヘッダの走査は組込み先（LIB-1）。
 //! `UISF-9` は検討中で、この module は満たした根拠にも確定にもならない（`ACPT-7`）。名前・置き場・公開は人の確認待ち。
 
 use crate::db_contract::{
@@ -134,5 +134,7 @@ fn decide(
     }
 }
 
+#[cfg(test)]
+mod revoke_others_tests;
 #[cfg(test)]
 mod tests;
