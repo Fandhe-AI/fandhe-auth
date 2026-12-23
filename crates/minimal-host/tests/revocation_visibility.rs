@@ -281,3 +281,74 @@ fn audb_21_concurrent_touch_does_not_revive_the_session() {
         assert_ended(&store, &value, &id);
     }
 }
+
+/// 貸せる通知が無くなるまで借りて、件数を返す。
+fn leased(store: &MemoryStore) -> usize {
+    let sender = OutboxSenderId::new(vec![1]).unwrap();
+    let lease_ms = std::num::NonZeroU32::new(60_000).unwrap();
+    std::iter::from_fn(|| run(store.lease_outbox_notice(&sender, NOW, lease_ms)).unwrap()).count()
+}
+
+#[test]
+fn audb_62_notice_reaches_each_exchanged_client_once() {
+    // 交換したクライアントの列と、通知の件数。
+    let cases: [(&[u8], usize); 3] = [(&[], 0), (&[1, 1], 1), (&[1, 2, 1], 2)];
+    for (clients, notices) in cases {
+        let store = MemoryStore::new();
+        let (_, id) = login(&store, 1);
+        for client in clients {
+            let code = plain();
+            let template = auth_code_grant();
+            let grant = AuthCodeGrant::new(
+                template.id().clone(),
+                AuthCodeClientId::new(vec![*client]).unwrap(),
+                template.redirect_uri().clone(),
+                template.pkce().clone(),
+                template.scope().clone(),
+                template.auth_time_ms(),
+            );
+            let new = NewAuthCode::new(code_value(&code), grant, id.clone(), EXP);
+            run(store.issue_auth_code(&new)).unwrap();
+            exchange(&store, &code, *client, NOW).expect("positive control");
+        }
+        assert_eq!(leased(&store), 0, "{clients:?}");
+
+        run(store.revoke_session_with_notice(revocation(&id))).unwrap();
+
+        assert_eq!(leased(&store), notices, "{clients:?}");
+    }
+}
+
+#[test]
+fn audb_21_touch_only_advances_last_activity() {
+    let store = MemoryStore::new();
+    let (_, id) = login(&store, 1);
+    let last_active = || {
+        run(store.list_principal_sessions(&principal(1), None, NOW)).unwrap()[0].last_active_at_ms()
+    };
+    assert_eq!(last_active(), NOW);
+    run(store.touch_session(&id, NOW + 10)).unwrap();
+    assert_eq!(last_active(), NOW + 10);
+    run(store.touch_session(&id, NOW + 5)).unwrap();
+    assert_eq!(last_active(), NOW + 10);
+}
+
+#[test]
+fn sess_28_only_the_current_session_is_marked() {
+    let store = MemoryStore::new();
+    let (_, id) = login(&store, 1);
+    login(&store, 1);
+    // 一覧の行は識別子を持たないので、操作の時刻で対象の行を見分ける。
+    run(store.touch_session(&id, NOW + 10)).unwrap();
+    let rows = |current: Option<&SessionId>| {
+        let mut rows: Vec<_> = run(store.list_principal_sessions(&principal(1), current, NOW))
+            .unwrap()
+            .iter()
+            .map(|r| (r.last_active_at_ms(), r.is_current()))
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    assert_eq!(rows(None), [(NOW, false), (NOW + 10, false)]);
+    assert_eq!(rows(Some(&id)), [(NOW, false), (NOW + 10, true)]);
+}
