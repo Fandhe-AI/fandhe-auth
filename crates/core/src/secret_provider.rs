@@ -167,7 +167,8 @@ pub enum SecretError {
     /// 接続障害。保管先に接続できない・途中で切れた。
     Unavailable,
     /// 組込み先が持つ期限の内に得られなかった。期限の値は組込み先の設定で、本体は数値を持たない。
-    /// 保管庫の応答なしもここに含める（分けるかは未決。`D-2026-12-19-6`）。
+    /// 保管庫の応答なしもここに含める（`HOST-5` の 2026-11-21 追記・`D-2026-11-21-8`）。
+    /// 2 つの種別に分けるかは未決（これは Claude の読みで、決定ではない）。
     Timeout,
     /// 保管先が権限なしとして拒んだ。
     PermissionDenied,
@@ -278,6 +279,8 @@ mod tests {
 
     // 種別の一覧はここ 1 か所。ALL と wildcard なしの match を同じ列挙から作るため、
     // 種別を足してここに足さなければ match がコンパイルで落ち、足せば ALL にも入る。
+    // ただしモジュール doc の `SecretError` の compile_fail の doctest も同じ種別を手書きで列挙している。
+    // 種別を足すときはそちらも直す（直さないと腕の不足で失敗し続け、`non_exhaustive` が外れても検出できない）。
     macro_rules! all_kinds {
         ($($kind:ident),+ $(,)?) => {
             const ALL: [SecretError; [$(stringify!($kind)),+].len()] = [$(SecretError::$kind),+];
