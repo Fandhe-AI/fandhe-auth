@@ -14,8 +14,8 @@
 //! 名前・引数・用途の一覧は未決のため、ここには置かない。
 //!
 //! 失敗の扱い（`HOST-5`）は `external_login` の crate 内の `connection_secrets` module に置く。
-//! 扱わないもの（兄弟の段で扱う）: 代替アダプター（4/8）、
-//! 回転（`HOST-6`。5/8）、ログ・記録の走査（6/8）、契約テスト（`HOST-24`・`HOST-25`。7/8）、文書（8/8）。
+//! 代替アダプター（4/8）は試験ビルドだけの `fake` に置く。
+//! 扱わないもの（兄弟の段で扱う）: 回転（`HOST-6`。5/8）、ログ・記録の走査（6/8）、契約テスト（`HOST-24`・`HOST-25`。7/8）、文書（8/8）。
 //!
 //! 使い方の例（同期の模擬実装。ランタイムなしで poll する）:
 //! ```
@@ -97,6 +97,9 @@ use std::future::Future;
 use fandhe_auth_secret::SecretString;
 
 use crate::external_login::ConnectionId;
+
+#[cfg(test)]
+pub(crate) mod fake;
 
 /// 接続ごとの秘密を返すポート（`HOST-3`）。実装は組込み先。
 ///
