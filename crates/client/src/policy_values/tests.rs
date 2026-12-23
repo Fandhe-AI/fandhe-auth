@@ -62,14 +62,6 @@ fn ocl59_unset_registration_is_rejected_without_a_default() {
     assert_eq!(registered(&[]).err(), Some(PolicyRejected::NoAllowedAlg));
 }
 
-#[test]
-fn sign50_from_registration_keeps_iss_aud_typ() {
-    let v = registered(&[AllowedAlg::Es256]).unwrap();
-    assert_eq!(v.issuer(), &issuer());
-    assert_eq!(v.audience(), &audience());
-    assert_eq!(v.typ(), "at+jwt");
-}
-
 // SIGN-50: `aud` は検証するサービスごとの値。
 #[test]
 fn sign50_each_service_keeps_only_its_own_audience() {

@@ -599,7 +599,7 @@ fn secr11_d10_positive_controls() {
     assert_eq!(d10(&numbered("write!(hex, \"{b:02x}\")?;")).len(), 0);
 }
 
-/// D11（`TASK-324` 3/6・4/6。`OCL-54`・`SIGN-6`・`SIGN-50`）: 許可する方式・方針と照合済みの発行者を作る入口。
+/// D11（`TASK-324` 3/6。`OCL-54`・`SIGN-6`・`SIGN-50`）: 許可する方式・方針と照合済みの発行者を作る入口。
 /// (語, その定義の行の語)。
 const ENTRY_WORDS: [(&str, Option<&str>); 7] = [
     ("RegisteredAlgs::new", None),
@@ -722,7 +722,7 @@ fn ocl54_sign6_d12_positive_controls() {
     assert_eq!(d12(&numbered("// AllowedAlg::Es256"), "::Es256"), 0);
 }
 
-/// D13（`TASK-324` 4/6。`SIGN-50`）: アクセストークンの `typ` の綴りを書く語。
+/// D13（`SIGN-50`）: アクセストークンの `typ` の綴りを書く語。
 const ACCESS_TYP_WORD: &str = "\"at+jwt\"";
 
 fn d13(lines: &[(usize, String)]) -> usize {
