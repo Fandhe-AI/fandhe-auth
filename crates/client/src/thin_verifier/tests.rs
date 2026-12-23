@@ -21,6 +21,7 @@ mod rejection_matrix;
 mod settings_required;
 mod sign50_audience_per_service;
 mod sign50_policy_values;
+mod signature_scan;
 mod stages;
 
 use super::*;

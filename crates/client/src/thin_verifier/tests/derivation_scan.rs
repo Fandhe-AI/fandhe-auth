@@ -164,7 +164,7 @@ fn d4(lines: &[(usize, String)]) -> Vec<usize> {
 }
 
 /// derive の直後の型定義が `targets` のいずれかかを見る（対象外の型は拒否しない）。
-fn derive_target_is(rest: &[(usize, String)], targets: &[&str]) -> bool {
+pub(super) fn derive_target_is(rest: &[(usize, String)], targets: &[&str]) -> bool {
     for (_, l) in rest {
         let t = l.trim_start();
         if let Some(pos) = t.find("struct ").or_else(|| t.find("enum ")) {
@@ -176,7 +176,7 @@ fn derive_target_is(rest: &[(usize, String)], targets: &[&str]) -> bool {
     false
 }
 
-fn scan_all() -> Vec<(PathBuf, Vec<(usize, String)>)> {
+pub(super) fn scan_all() -> Vec<(PathBuf, Vec<(usize, String)>)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     collect(&root, &root, &mut files);
@@ -481,7 +481,7 @@ fn ocl59_d8_positive_controls() {
 }
 
 /// 改行の位置で結果が変わらないように、空白を除いてつなげる。
-fn without_spaces(lines: &[(usize, String)]) -> String {
+pub(super) fn without_spaces(lines: &[(usize, String)]) -> String {
     lines
         .iter()
         .flat_map(|(_, l)| l.chars())
@@ -622,7 +622,7 @@ fn d11(lines: &[(usize, String)], word: &str, definition: Option<&str>) -> usize
 }
 
 /// (ファイル, 件数) のうち、件数が 0 でないもの。
-fn counts(
+pub(super) fn counts(
     all: &[(PathBuf, Vec<(usize, String)>)],
     count: impl Fn(&[(usize, String)]) -> usize,
 ) -> Vec<(String, usize)> {
@@ -757,7 +757,7 @@ fn sign50_d13_positive_controls() {
     assert_eq!(d13(&numbered(&gated)), 0);
 }
 
-fn numbered(src: &str) -> Vec<(usize, String)> {
+pub(super) fn numbered(src: &str) -> Vec<(usize, String)> {
     production_lines(src)
 }
 
