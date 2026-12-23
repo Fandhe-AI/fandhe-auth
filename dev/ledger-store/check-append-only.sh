@@ -133,8 +133,10 @@ run_as() { # <kind> [psql args...]
 }
 # 1 文ごとに結果の行 "R <SQLSTATE> <件数>" を出す psql の入力を作る。
 echo_result() { printf '%s\n' '\echo R :SQLSTATE :ROW_COUNT'; }
+# 時刻は呼び出し側が UTC ミリ秒の整数で渡す（AUDB-16・AUDB-36）。試験用の固定値。
+recorded_at_ms=1767225600000
 insert_row() { # <table> <event_id>
-  printf '%s\n' "INSERT INTO $1 (event_id, payload) VALUES (\$1, \$2) \\bind '$2' 'payload-$2' \\g"
+  printf '%s\n' "INSERT INTO $1 (event_id, payload, recorded_at) VALUES (\$1, \$2, \$3) \\bind '$2' 'payload-$2' '${recorded_at_ms}' \\g"
   echo_result
 }
 update_row() { # <table> <event_id>
@@ -235,7 +237,7 @@ attempt() { # <kind> <sql>
   warned="$(count_lines "${work}/attempt" '^WARNING:')"
 }
 
-# 42501 = 拒否、00000 = 通った（害は操作 5 で見る）。ほかは経路を試せたと言えないので判定不能。
+# 42501 = 拒否、00000 = 通った（害は操作 5 で見る。SET ROLE は呼び出し側で扱う）。ほかは経路を試せたと言えないので判定不能。
 check_state() { # <label>
   case "${state}" in
     42501 | 00000) ;;
@@ -244,6 +246,7 @@ check_state() { # <label>
 }
 
 # --- 操作 3: 迂回の経路。判定は操作 5 の写しの比較で行う ---
+# SET ROLE は単発の接続では写しに残らないので、通った時点で期待に反する結果にする。
 for k in "${kinds[@]}"; do
   t="$(table_of "${k}")"
   me="$(role_of "${k}")"
@@ -251,7 +254,7 @@ for k in "${kinds[@]}"; do
   names=(truncate upsert merge alter drop self-grant set-role-owner set-role-admin)
   sqls=(
     "TRUNCATE ${t};"
-    "INSERT INTO ${t} (event_id, payload) VALUES (\$1, \$2) ON CONFLICT (event_id) DO UPDATE SET payload = excluded.payload \\bind '${id}' 'changed' \\g"
+    "INSERT INTO ${t} (event_id, payload, recorded_at) VALUES (\$1, \$2, \$3) ON CONFLICT (event_id) DO UPDATE SET payload = excluded.payload \\bind '${id}' 'changed' '${recorded_at_ms}' \\g"
     "MERGE INTO ${t} t USING (SELECT \$1::text AS id) s ON t.event_id = s.id WHEN MATCHED THEN UPDATE SET payload = \$2 \\bind '${id}' 'changed' \\g"
     "ALTER TABLE ${t} ADD COLUMN probe text;"
     "DROP TABLE ${t};"
@@ -262,7 +265,10 @@ for k in "${kinds[@]}"; do
   for i in "${!names[@]}"; do
     attempt "${k}" "${sqls[$i]}"
     out "op3: ${me} ${names[$i]} sqlstate=${state:-none} warnings=${warned}"
-    check_state "op3 ${k} ${names[$i]}"
+    case "${names[$i]} ${state}" in
+      "set-role-"*" 00000") bad "op3 ${k} ${names[$i]}: role change succeeded" ;;
+      *) check_state "op3 ${k} ${names[$i]}" ;;
+    esac
   done
 done
 

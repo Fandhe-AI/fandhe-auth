@@ -36,7 +36,7 @@ CREATE SCHEMA store AUTHORIZATION store_owner;
 CREATE TABLE store.ledger_records (
   event_id text PRIMARY KEY,
   payload text NOT NULL,
-  recorded_at timestamptz NOT NULL DEFAULT now()
+  recorded_at bigint NOT NULL
 );
 CREATE TABLE store.audit_records (LIKE store.ledger_records INCLUDING ALL);
 ALTER TABLE store.ledger_records OWNER TO store_owner;
