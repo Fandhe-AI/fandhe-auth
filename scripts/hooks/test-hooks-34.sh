@@ -80,6 +80,27 @@ printf 'fn extra() { SetCookieValue(x); }\n' >> "${value}"
 sc_expect "SC5 second construction -> 1" 1 "C1 crates/core/src/session_cookie/set_cookie_value.rs"
 
 sc_reset
+printf 'mod extra;\n' >> "${value}"
+mkdir -p "${core}/src/session_cookie/set_cookie_value"
+child="${core}/src/session_cookie/set_cookie_value/extra.rs"
+printf 'fn f(a: &A, v: &str) { a.assemble(v, v); }\n' > "${child}"
+sc_expect "SC15 assemble call from a child module of the value file -> 1" 1 "C2 crates/core/src/session_cookie/set_cookie_value/extra.rs:1"
+printf 'impl SetCookieValue { fn g(x: S) -> Self { Self(x) } }\n' > "${child}"
+sc_expect "SC16 Self construction in a child module of the value file -> 1" 1 "C1 crates/core/src/session_cookie/set_cookie_value/extra.rs:1"
+rm -r "${core}/src/session_cookie/set_cookie_value"
+
+sc_reset
+printf 'impl SetCookieValue { fn g(x: S) -> Self { Self { 0: x } } }\n' >> "${value}"
+sc_expect "SC17 brace construction -> 1" 1 "C1 crates/core/src/session_cookie/set_cookie_value.rs"
+
+sc_reset
+printf 'pub fn f(v: &str) -> String { format!("sid={v}; Secure") }\n' > "${client}/src/lib.rs"
+sc_expect "SC18 hand-built value with Secure only -> 1" 1 "A1 crates/client/src/lib.rs:1"
+sc_reset
+printf 'pub const A: &str = "a=b; Partitioned";\n' > "${client}/src/lib.rs"
+sc_expect "SC19 Partitioned attribute -> 1" 1 "A1 crates/client/src/lib.rs:1"
+
+sc_reset
 printf 'fn g() { let _ = SameSite::None; }\n' >> "${attr}"
 sc_expect "SC6 SameSite::None inside the boundary -> 1" 1 "N1 crates/core/src/session_cookie.rs"
 sc_reset

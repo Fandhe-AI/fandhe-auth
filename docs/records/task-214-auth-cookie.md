@@ -13,9 +13,9 @@
 | 規則 | 内容 | 期待 |
 | --- | --- | --- |
 | H1 | 文字列の `set-cookie`（大文字小文字を無視）、識別子 `SET_COOKIE`・`SetCookie` | 本番の全域で 0 件 |
-| A1 | Cookie の形の文字列（`httponly`・`samesite`・`;` に続く `path=`／`domain=`／`max-age=`／`expires=`・`__Host-…=`／`__Secure-…=`） | 境界の 2 ファイルで各 1 件、ほかは 0 件 |
-| C1 | `SetCookieValue(` の構築（値の型のファイルの中の `Self(` を含む） | 値の型のファイルに 1 件 |
-| C2 | 値の型のファイルの中の `assemble` の参照（定義を除く） | 2 件（発行と消去） |
+| A1 | Cookie の形の文字列（`httponly`・`samesite`・`;` に続く `secure`／`partitioned`／`path=`／`domain=`／`max-age=`／`expires=`・`__Host-…=`／`__Secure-…=`） | 境界の 2 ファイルで各 1 件、ほかは 0 件 |
+| C1 | `SetCookieValue(`・`SetCookieValue { 0:` の構築（値の型のファイルとその子 module の中の `Self(`・`Self { 0:` を含む） | 値の型のファイルに 1 件 |
+| C2 | 値の型のファイルとその子 module の中の `assemble` の参照（定義を除く） | 値の型のファイルに 2 件（発行と消去）、子 module は 0 件 |
 | N1 | `SameSite::None`、文字列の `samesite=none` | 本番の全域で 0 件 |
 
 境界の件数が期待より少ない・部品の定義（`build`・`clear`・`assemble`・`SetCookieValue`）が無い・分類に無いメンバー・シンボリックリンク・たどれないファイルは検査不能（終了コード 2）。
@@ -25,18 +25,20 @@
 
 | コマンド | 結果 |
 | --- | --- |
-| `bash scripts/check-set-cookie.sh` | 自己試験の合格、違反 0、終了コード 0（参考: 試験の範囲は H1=27・A1=39・N1=2） |
-| `bash scripts/hooks/test-hooks-34.sh` | `passed 21, failed 0`（SC0〜SC14・分類の表の一致 2 件・`check.sh` の結線 4 件） |
+| `bash scripts/check-set-cookie.sh` | 自己試験の合格、違反 0、終了コード 0（参考: 試験の範囲は H1=27・A1=40・N1=2） |
+| `bash scripts/hooks/test-hooks-34.sh` | `passed 26, failed 0`（SC0〜SC19・分類の表の一致 2 件・`check.sh` の結線 4 件） |
 
 ### 違反を入れると失敗する対照
 
-- part 34: 部品の外のヘッダ名・属性の文字列・`SetCookie`、境界の 3 つ目の `assemble`・2 つ目の構築、境界の中と外の `SameSite::None` はそれぞれ 1。境界のファイルの欠落・`fn clear` の改名・未分類のメンバー・シンボリックリンク・引数は 2。
+- part 34: 部品の外のヘッダ名・属性の文字列・`SetCookie`、境界の 3 つ目の `assemble`・2 つ目の構築（波括弧の形を含む）、値の型のファイルの子 module からの `assemble` と `Self(`、`Secure`・`Partitioned` だけの手組みの値、境界の中と外の `SameSite::None` はそれぞれ 1。境界のファイルの欠落・`fn clear` の改名・未分類のメンバー・シンボリックリンク・引数は 2。
 - 実物の木での注入: `crates/client/src/lib.rs` の末尾に手組みの `Set-Cookie` を 1 行足すと、H1 と A1 で終了コード 1。`fn clear` を改名すると終了コード 2。元に戻すと 0 になり、`git status --short crates` は空だった。
 
 ### 限界
 
 - `concat!`・実行時の連結で作る名前、エスケープを含むバイト文字列、外部マクロの展開、依存 crate の中、組込み先の実装は見えない。
 - `Self` 以外の別名や関数参照による値の型の構築は見えない。
+- `SameSite` の `None` を `use` の別名（`use … SameSite as S; S::None`）などで書く形は見えない。
+- 属性の語を含まない `name=value` だけの手組みの文字列は見えない。
 - 発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない。
 
 ### `SESS-1` の残り

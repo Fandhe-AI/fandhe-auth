@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # `Set-Cookie` を組み立てる・付ける箇所が、認証 Cookie の発行と消去の部品の中だけかを走査する（TASK-214 5/8・SESS-1）。
 # 規則 H1 ヘッダ名（本番の全域で 0 件）/ A1 Cookie の形の文字列 / C1 SetCookieValue の構築 / C2 assemble の参照 / N1 SameSite の None。
-# A1・C1・C2 は境界の 2 ファイルで件数がちょうど一致し、ほかは 0 件。N1 は境界の中も 0 件。
+# A1・C1・C2 は境界の 2 ファイルで件数がちょうど一致し、ほかは 0 件（値の型のファイルの子 module を含む）。N1 は境界の中も 0 件。
 # 合否の範囲: 本番メンバー（PROD_DIRS）の src/（lib.rs から mod をたどり cfg(test) の外）と build.rs。試験の範囲は件数だけの参考。
 # 別の Cookie（state の Cookie・__Host-reg など）を本番に足すと A1 か H1 で止まる。その PR で境界の表と件数を足し、人のレビューで確かめる。
 # 範囲・規則 ID・名前は〔提案〕（決めるのは人。ACPT-7）。引数・環境変数・除外の口は作らない（DPOL-30〜32）。
 # 限界: concat!・実行時の連結で作る名前、エスケープを含むバイト文字列、外部マクロの展開、依存の中、組込み先の実装、
-# Self 以外の別名や関数参照による構築は見えない。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、SESS-1 を確定にしない。
+# Self 以外の別名や関数参照による構築、use の別名などで書く SameSite の None、属性の語を含まない name=value だけの文字列は
+# 見えない。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、SESS-1 を確定にしない。
 # 出力は規則 ID・相対パス:行・件数だけ（ソースの行の中身・絶対パスは出さない）。毎回、先に自己試験を流す。
 # 字句の部品は check-core-calls.sh の judge.py を借りる。呼び出し元: make set-cookie・scripts/check.sh。
 # 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能（読めない・たどれない・未分類の member・番兵の欠け・python3 3.11 未満）。
@@ -33,20 +34,25 @@ from judge import Insp, isid, isp
 
 ATTR_FILE = "crates/core/src/session_cookie.rs"
 VALUE_FILE = "crates/core/src/session_cookie/set_cookie_value.rs"
+# 値の型の欄と assemble は子 module からも見えるので、配下にも Self( と assemble の規則を当てる（件数は 0）。
+VALUE_DIR = VALUE_FILE[:-len(".rs")] + "/"
 # 境界の (規則, ファイル) -> ちょうどの件数。載っていない組は 0 件。
 BOUNDARY = {("A1", ATTR_FILE): 1, ("A1", VALUE_FILE): 1, ("C1", VALUE_FILE): 1, ("C2", VALUE_FILE): 2}
 # 部品の定義。改名・移動で走査が空振りしないための番兵。
 SENTINELS = (("fn", "build"), ("fn", "clear"), ("fn", "assemble"), ("struct", "SetCookieValue"))
 HEADER_RE = re.compile(r"set-cookie", re.I)
 HEADER_IDS = ("SET_COOKIE", "SetCookie")
-ATTR_RE = re.compile(r"httponly|samesite|;\s*(?:path|domain|max-age|expires)=|__(?:host|secure)-[^\s;=]*=", re.I)
+ATTR_RE = re.compile(
+    r"httponly|samesite|;\s*(?:secure|partitioned)\b|;\s*(?:path|domain|max-age|expires)=|__(?:host|secure)-[^\s;=]*=",
+    re.I)
 NONE_RE = re.compile(r"samesite\s*=\s*none", re.I)
 TEST_DIRS = ("tests/", "benches/", "examples/")
 
 
 def hits(toks, rel):
-    """[(規則, 行)]。C2 と Self( の構築は値の型のファイルの中だけで数える。"""
+    """[(規則, 行)]。C2 と Self の構築は値の型のファイルとその配下だけで数える。"""
     out = []
+    in_value = rel == VALUE_FILE or rel.startswith(VALUE_DIR)
     for i, t in enumerate(toks):
         kind, v, line = t[0], t[1], t[2]
         if kind == "str":
@@ -59,12 +65,14 @@ def hits(toks, rel):
         elif kind == "id":
             if v in HEADER_IDS:
                 out.append(("H1", line))
-            if isp(toks, i + 1, "("):
-                if v == "SetCookieValue" and not isid(toks, i - 1, "struct"):
+            if v == "SetCookieValue" or (v == "Self" and in_value):
+                # 構築は `名前(..)` と `名前 { 0: .. }` の 2 形。
+                call = isp(toks, i + 1, "(") and not isid(toks, i - 1, "struct")
+                zero = i + 2 < len(toks) and toks[i + 2][:2] == ("num", "0")
+                brace = isp(toks, i + 1, "{") and zero and isp(toks, i + 3, ":")
+                if call or brace:
                     out.append(("C1", line))
-                elif v == "Self" and rel == VALUE_FILE:
-                    out.append(("C1", line))
-            if v == "assemble" and rel == VALUE_FILE and not isid(toks, i - 1, "fn"):
+            if v == "assemble" and in_value and not isid(toks, i - 1, "fn"):
                 out.append(("C2", line))
             if (v == "SameSite" and isp(toks, i + 1, ":") and isp(toks, i + 2, ":")
                     and isid(toks, i + 3, "None")):
@@ -241,6 +249,9 @@ def selftest():
         "host-prefix": ('const A: &str = "__Host-{}={}";', ["A1"]),
         "secure-prefix": ('const A: &str = "__Secure-n=v";', ["A1"]),
         "value-type": ("fn f() { let _ = SetCookieValue(x); }", ["C1"]),
+        "secure-attr": ('fn f() { format!("sid={v}; Secure"); }', ["A1"]),
+        "partitioned-attr": ('const A: &str = "a=b;partitioned";', ["A1"]),
+        "value-type-brace": ("fn f() { let _ = SetCookieValue { 0: x }; }", ["C1"]),
         "samesite-none": ("fn f() { let _ = SameSite::None; }", ["N1"]),
         "samesite-none-str": ('const A: &str = "samesite = none";', ["A1", "N1"]),
     }
@@ -252,6 +263,11 @@ def selftest():
         "second-build": (dict(value=GOOD_VALUE + "fn g() { SetCookieValue(x); }"), ["C1"]),
         "self-build": (dict(value=GOOD_VALUE + "impl SetCookieValue { fn g() -> Self { Self(x) } }"), ["C1"]),
         "third-assemble": (dict(value=GOOD_VALUE + "fn g(s: S) { s.assemble(\"\", \"\"); }"), ["C2"]),
+        "self-brace": (dict(value=GOOD_VALUE + "impl SetCookieValue { fn g() -> Self { Self { 0: x } } }"), ["C1"]),
+        "child-assemble": (dict(value=GOOD_VALUE + "mod extra;",
+                                extra={VALUE_DIR + "extra.rs": "fn f(s: S) { s.assemble(v, w); }"}), ["C2"]),
+        "child-self": (dict(value=GOOD_VALUE + "mod extra;",
+                            extra={VALUE_DIR + "extra.rs": "impl SetCookieValue { fn g() -> Self { Self(x) } }"}), ["C1"]),
         "boundary-none": (dict(attr=GOOD_ATTR + "fn g() { SameSite::None; }"), ["N1"]),
         "boundary-header": (dict(value=GOOD_VALUE + 'const H: &str = "Set-Cookie";'), ["H1"]),
     }
@@ -265,6 +281,8 @@ def selftest():
         "name-only": 'const P: &str = "__Host-";',
         "cache-control": 'const C: &str = "max-age=60";',
         "other-assemble": "fn f(s: S) { s.assemble(); }",
+        "value-type-impl": "impl SetCookieValue { fn g() {} }",
+        "secure-word": 'const M: &str = "a; securely";',
     }
     for name, src in neg.items():
         if rules(other=src) != []:
