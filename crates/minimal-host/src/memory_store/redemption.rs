@@ -19,21 +19,20 @@ pub(super) struct InvitationRow {
 
 #[derive(Clone)]
 pub(super) struct PrincipalRow {
-    credentials: Vec<CredentialId>,
+    pub(super) credentials: Vec<CredentialId>,
     contact: Option<Contact>,
     role: Option<PrincipalRole>,
     pub(super) enrollment: CredentialEnrollment,
 }
 
-/// 登録の冪等の記録。照合の操作は未実装。
-// TODO(#5201): `match_registration_attempt` で照合に使う。
+/// 登録の冪等の記録。
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct AttemptRow {
-    invitation: Digest,
-    principal: PrincipalId,
-    credential: CredentialId,
-    binding: Digest,
-    at_ms: i64,
+    pub(super) invitation: Digest,
+    pub(super) principal: PrincipalId,
+    pub(super) credential: CredentialId,
+    pub(super) binding: Digest,
+    pub(super) at_ms: i64,
 }
 
 /// 招待の消費の失敗の注入点（試験専用。仮称）。

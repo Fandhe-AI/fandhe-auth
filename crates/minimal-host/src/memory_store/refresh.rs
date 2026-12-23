@@ -139,6 +139,28 @@ impl MemoryStore {
     /// # Errors
     /// 同じ値か jti があれば `AlreadyRegistered`。
     pub async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
+        self.put_refresh(first, i64::MAX, false)
+    }
+
+    /// 試験の準備専用: 持ち主のセッションの期限と失効を指定して置く（契約の操作ではない）。
+    ///
+    /// # Errors
+    /// 同じ値か jti があれば `AlreadyRegistered`。
+    pub async fn seed_refresh_with_owner(
+        &self,
+        first: &NewRefresh,
+        owner_expires_at_ms: i64,
+        owner_revoked: bool,
+    ) -> Result<(), StoreError> {
+        self.put_refresh(first, owner_expires_at_ms, owner_revoked)
+    }
+
+    fn put_refresh(
+        &self,
+        first: &NewRefresh,
+        owner_expires_at_ms: i64,
+        owner_revoked: bool,
+    ) -> Result<(), StoreError> {
         let key = sha256(first.secret());
         self.atomically(|s| {
             if taken(s, &key, first.jti()) {
@@ -147,8 +169,8 @@ impl MemoryStore {
             let lineage = u64::try_from(s.lineages.len()).map_err(|_| StoreError::Unknown)?;
             // 持ち主のセッションは、実際のセッション ID と重ならない refresh のハッシュを鍵にする。
             let session = SessionRow {
-                expires_at_ms: i64::MAX,
-                revoked: false,
+                expires_at_ms: owner_expires_at_ms,
+                revoked: owner_revoked,
             };
             s.sessions.insert(key, session);
             let owner = LineageRow {

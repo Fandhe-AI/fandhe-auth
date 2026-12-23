@@ -117,19 +117,22 @@ pub fn binding(client: u8) -> AuthCodeBinding {
     )
 }
 
-/// セッションを置いてコードを発行する。
-pub fn issue_code(store: &MemoryStore, plain: &str) {
-    let session = SessionId::new(format!("s{plain}")).unwrap();
-    run(store.seed_session_with_expiry(&session, 0, 0, FAR)).unwrap();
-    let grant = AuthCodeGrant::new(
+pub fn auth_code_grant() -> AuthCodeGrant {
+    AuthCodeGrant::new(
         AuthCodeGrantId::new(vec![1]).unwrap(),
         AuthCodeClientId::new(vec![1]).unwrap(),
         redirect(),
         pkce(),
         scope(),
         NOW,
-    );
-    let code = NewAuthCode::new(code_value(plain), grant, session, EXP);
+    )
+}
+
+/// セッションを置いてコードを発行する。
+pub fn issue_code(store: &MemoryStore, plain: &str) {
+    let session = SessionId::new(format!("s{plain}")).unwrap();
+    run(store.seed_session_with_expiry(&session, 0, 0, FAR)).unwrap();
+    let code = NewAuthCode::new(code_value(plain), auth_code_grant(), session, EXP);
     run(store.issue_auth_code(&code)).unwrap();
 }
 
@@ -173,6 +176,24 @@ pub fn redemption(
         RegistrationBinding::new(secret(&plain())).unwrap(),
     );
     Recorded::new(change, ChangeKind::PrincipalCreation)
+}
+
+pub fn reinvitation(plain: &str) -> PresentedReinvitation {
+    PresentedReinvitation::new(secret(plain)).unwrap()
+}
+
+pub fn re_redemption(plain: &str, credential: u8) -> Recorded<ReinvitationRedemption> {
+    let change = ReinvitationRedemption::new(
+        reinvitation(plain),
+        CredentialId::new(vec![credential]).unwrap(),
+    );
+    Recorded::new(change, ChangeKind::Issuance)
+}
+
+pub fn recovery_start(owner: u8, code: &str, session: &str) -> Recorded<RecoveryStart> {
+    let session = SessionId::new(session.to_string()).unwrap();
+    let change = RecoveryStart::new(presented_recovery(owner, owner, code), session, EXP, NOW);
+    Recorded::new(change.unwrap(), ChangeKind::Issuance)
 }
 
 pub fn refresh_jti(plain: &str) -> RefreshJti {

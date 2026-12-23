@@ -1,4 +1,4 @@
-//! セッション・トークン・失効・発行の領域。中身があるのは refresh の回転だけで、
+//! セッション・トークン・失効・発行の領域。中身があるのは refresh の回転と冪等な発行で、
 //! ほかの必須の操作は `Err(StoreError::Unknown)`。
 
 use std::num::NonZeroU32;
@@ -139,20 +139,22 @@ impl RevocationStore for MemoryStore {
     }
 }
 
-// TODO(#5201): 冪等な発行を入れる。
 impl IssuanceStore for MemoryStore {
-    async fn issue_with_request_id(&self, _: &NewIssuance) -> Result<IssuanceOutcome, StoreError> {
-        Err(StoreError::Unknown)
+    async fn issue_with_request_id(
+        &self,
+        issuance: &NewIssuance,
+    ) -> Result<IssuanceOutcome, StoreError> {
+        self.put_issuance(issuance, None)
     }
 
-    async fn issuance_exists(&self, _: &IssuanceRequestId) -> Result<bool, StoreError> {
-        Err(StoreError::Unknown)
+    async fn issuance_exists(&self, id: &IssuanceRequestId) -> Result<bool, StoreError> {
+        self.has_issuance(id)
     }
 
     async fn issued_clients_of_principal(
         &self,
-        _: &PrincipalId,
+        principal: &PrincipalId,
     ) -> Result<Vec<IssuedClientId>, StoreError> {
-        Err(StoreError::Unknown)
+        self.clients_of(principal)
     }
 }

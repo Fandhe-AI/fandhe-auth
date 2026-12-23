@@ -23,9 +23,11 @@ mod ports;
 pub use host::{HostError, HostState, MinimalHost};
 pub use memory_store::MemoryStore;
 pub use memory_store::auth_code::{ExchangeInjection, IssuedCounts, RecordCounts};
-pub use memory_store::recovery::ReissueInjection;
+pub use memory_store::issuance::IssuanceInjection;
+pub use memory_store::recovery::{RecoveryStartInjection, ReissueInjection};
 pub use memory_store::redemption::{RedeemInjection, RedemptionEffects};
 pub use memory_store::refresh::{RefreshReuseEffects, RotateInjection};
+pub use memory_store::reinvitation::ReinvitationInjection;
 pub use ports::{
     FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink, StubSecrets,
 };

@@ -1,6 +1,8 @@
 //! 認可コードの発行と交換、再提示による発行物の失効（`AUDB-10`・`AUDB-11`・`AUDB-48`・`AUDB-52`）。
 //!
 //! 保存した refresh は `IssuedTokenSet` に `RefreshJti` が無いので回転の表へつながず、提示すると拒否になる。
+//! 契約の「系列の開始」のうち回転できる系列は作れていない（未実装）。
+// TODO(#5201): `IssuedTokenSet` の形（TASK-594 との共有は未決）が決まったら系列へつなぐ。追跡の issue は未起票で、起票は人が決める。
 
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet,
@@ -68,7 +70,7 @@ pub struct IssuedCounts {
     pub live_access_jti: usize,
 }
 
-/// コード 1 つに紐付く変更の記録の件数（試験の読み返し）。
+/// 対象 1 つ（コード・本人の復旧コード）に紐付く変更の記録の件数（試験の読み返し）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordCounts {
     /// 発行の記録の件数。
@@ -180,6 +182,19 @@ impl MemoryStore {
                 revoked: false,
             };
             s.sessions.insert(key, row);
+            Ok(())
+        })
+    }
+
+    /// 試験の準備専用: 置いたセッションを失効済みにする（契約の操作ではない）。
+    ///
+    /// # Errors
+    /// その ID が無ければ `Unknown`。
+    pub async fn seed_revoke_session(&self, id: &SessionId) -> Result<(), StoreError> {
+        let key = sha256_session(id);
+        self.atomically(|s| {
+            let row = s.sessions.get_mut(&key).ok_or(StoreError::Unknown)?;
+            row.revoked = true;
             Ok(())
         })
     }

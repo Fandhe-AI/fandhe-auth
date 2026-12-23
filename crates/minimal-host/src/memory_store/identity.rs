@@ -1,5 +1,5 @@
-//! 本人・資格情報・登録・連結・pairwise ID・招待の領域。中身があるのは登録状態の読み取りと招待の消費だけで、
-//! ほかの必須の操作は `Err(StoreError::Unknown)`。
+//! 本人・資格情報・登録・連結・pairwise ID・招待の領域。中身があるのは登録状態の読み取りと招待の領域で、
+//! ほかの必須の操作は `Err(StoreError::Unknown)`。最初の passkey の許可の 3 操作は trait の既定の実装のまま。
 
 use fandhe_auth_core::db_contract::{
     ContactRegistration, CredentialEnrollment, CredentialId, CredentialName, CredentialStore,
@@ -12,7 +12,7 @@ use fandhe_auth_core::db_contract::{
 
 use super::MemoryStore;
 
-// TODO(#5201): 単純な登録・参照、再招待の消費、登録の冪等の記録の単独の口と照合を入れる。
+// TODO(#5201): 単純な登録・参照と、最初の passkey の許可の 3 操作（連結・接続の状態が要る）を入れる。
 impl PrincipalStore for MemoryStore {
     async fn register_principal_contact(
         &self,
@@ -138,23 +138,23 @@ impl InvitationStore for MemoryStore {
 
     async fn redeem_reinvitation(
         &self,
-        _: Recorded<ReinvitationRedemption>,
-        _: i64,
+        redemption: Recorded<ReinvitationRedemption>,
+        now_ms: i64,
     ) -> Result<PrincipalId, StoreError> {
-        Err(StoreError::Unknown)
+        self.redeem_again(redemption, now_ms, None)
     }
 
     async fn record_registration_attempt(
         &self,
-        _: Recorded<RegistrationAttempt>,
+        attempt: Recorded<RegistrationAttempt>,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        self.put_attempt(attempt)
     }
 
     async fn match_registration_attempt(
         &self,
-        _: &RegistrationReplay,
+        replay: &RegistrationReplay,
     ) -> Result<Option<PrincipalId>, StoreError> {
-        Err(StoreError::Unknown)
+        self.find_attempt(replay)
     }
 }

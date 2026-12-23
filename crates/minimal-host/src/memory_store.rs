@@ -6,6 +6,8 @@
 //! - 書き込みは全て `atomically` を通し、状態の変更と記録を 1 単位で確定する（`AUDB-2`・`HOST-11`）。
 //! - 秘密値は SHA-256 で持つ（`SECR-34`）。応答で返す `state`・`nonce`・WebAuthn の本体と、ユーザーコードの HMAC は core の型のまま持つ。
 //! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
+//! - 一度だけの消費・原子性の操作のうち未実装のもの: 復旧の完了（失効と通知を含む。#5207）、最初の passkey の許可の
+//!   発行・消費・照会（trait の既定の実装のまま）、監査の追記、署名鍵の登録と切り替え、refresh の系列の開始。
 //! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
 //! - `seed_*`・`count_*`・`*_interrupted` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
@@ -18,22 +20,24 @@ mod device;
 mod digest;
 mod flow;
 mod identity;
+pub(crate) mod issuance;
 mod ops;
 mod pending;
 pub(crate) mod records;
 pub(crate) mod recovery;
 pub(crate) mod redemption;
 pub(crate) mod refresh;
+pub(crate) mod reinvitation;
 mod session;
 mod webauthn;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
 use fandhe_auth_core::db_contract::{
-    DeviceRequestId, ExternalRegistration, ExternalStore, HeldPendingAuthz, PrincipalId,
-    RecoveryCodeId, Rejection, StoreError, WebauthnStateId,
+    DeviceRequestId, ExternalRegistration, ExternalStore, HeldPendingAuthz, IssuanceRequestId,
+    IssuedClientId, PrincipalId, RecoveryCodeId, Rejection, StoreError, WebauthnStateId,
 };
 
 use digest::Digest;
@@ -51,6 +55,10 @@ struct State {
     invitations: HashMap<Digest, redemption::InvitationRow>,
     principals: HashMap<PrincipalId, redemption::PrincipalRow>,
     attempts: HashMap<WebauthnStateId, redemption::AttemptRow>,
+    reinvitations: HashMap<Digest, reinvitation::ReinvitationRow>,
+    recovery_sessions: HashMap<Digest, recovery::RecoverySessionRow>,
+    issuance_requests: HashSet<IssuanceRequestId>,
+    issued_clients: HashSet<(PrincipalId, IssuedClientId)>,
     lineages: HashMap<u64, refresh::LineageRow>,
     refreshes: HashMap<Digest, refresh::RefreshRow>,
     /// 失効の通知の記録（系列の番号）。貸出は未実装。

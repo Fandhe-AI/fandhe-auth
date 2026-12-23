@@ -8,7 +8,7 @@ use fandhe_auth_core::signing_alg::SigningAlg;
 
 use super::MemoryStore;
 
-// TODO(#5201): 監査の追記と署名鍵の操作を入れる（記録と同じ単位の書き込みを含む）。
+// TODO(#5201): 監査の追記と署名鍵の操作を入れる（記録と同じ単位の書き込みを含む）。追跡の issue は未起票で、起票は人が決める。
 impl AuditStore for MemoryStore {
     async fn append_audit_entry(&self, _: &NewAuditEntry) -> Result<(), StoreError> {
         Err(StoreError::Unknown)

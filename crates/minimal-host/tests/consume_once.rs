@@ -255,3 +255,52 @@ fn audb_16_refresh_expiry_boundary() {
     }
     assert_eq!(rotate(FAR - 1), Ok(RefreshRotationOutcome::Rotated));
 }
+
+#[test]
+fn audb_49_reinvitation_is_redeemed_once() {
+    let store = MemoryStore::new();
+    let (first, again) = (plain(), plain());
+    invite(&store, &first, "a@example.invalid");
+    run(store.redeem_invitation(redemption(&first, 1, 1, 1), NOW)).unwrap();
+    run(store.seed_reinvitation(&reinvitation(&again), &principal(1), EXP)).unwrap();
+    race(|i| {
+        let credential = u8::try_from(i).unwrap() + 2;
+        judge(
+            run(store.redeem_reinvitation(re_redemption(&again, credential), NOW)),
+            Rejection::AlreadyConsumed,
+        )
+    });
+    let effects = run(store.count_redemption_effects(&[principal(1)])).unwrap();
+    assert_eq!(effects.credentials, 2);
+}
+
+#[test]
+fn audb_54_recovery_starts_once_per_code() {
+    let store = MemoryStore::new();
+    let code = plain();
+    run(store.reissue_recovery_codes(reissue(1, &[(1, &code)]))).unwrap();
+    race(|i| {
+        judge(
+            run(store.start_recovery(recovery_start(1, &code, &format!("r{i}")))),
+            Rejection::AlreadyConsumed,
+        )
+    });
+    assert_eq!(
+        run(store.count_recovery_sessions(&principal(1), NOW)),
+        Ok(1)
+    );
+}
+
+#[test]
+fn audb_28_same_request_id_is_issued_once() {
+    let store = MemoryStore::new();
+    let issuance = NewIssuance::new(
+        IssuanceRequestId::new(vec![1]).unwrap(),
+        PrincipalClientIssuance::new(principal(1), IssuedClientId::new(vec![2]).unwrap(), NOW),
+    );
+    race(|_| match run(store.issue_with_request_id(&issuance)) {
+        Ok(IssuanceOutcome::Issued) => Seen::Success,
+        Ok(IssuanceOutcome::AlreadyIssued) => Seen::Refused,
+        _ => Seen::Other,
+    });
+}
