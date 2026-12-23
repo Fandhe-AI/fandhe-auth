@@ -341,6 +341,8 @@ mod flow;
 #[cfg(test)]
 mod flow_contract_tests;
 #[cfg(test)]
+mod flow_session_value_tests;
+#[cfg(test)]
 mod flow_tests;
 #[cfg(test)]
 mod format_tests;
