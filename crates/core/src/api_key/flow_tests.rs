@@ -435,6 +435,47 @@ fn sess29_revoking_another_principals_key_is_refused() {
 }
 
 #[test]
+fn amth19_issue_uses_the_configured_lifetime() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
+    let pre = prefix();
+    let sess = FakeSessions::ok(1, NOW);
+    let host = allow();
+    let p = presented();
+    let lifetime = ApiKeyLifetimePolicy::new(Some(7 * DAY), Some(10 * DAY)).unwrap();
+    let req = |expiry| IssueRequest {
+        expiry,
+        lifetime,
+        ..issue_req(&p, window(), EXP, &pre)
+    };
+
+    // 期限を指定しないと、設定の既定で保存する。
+    let rig = Rig::new();
+    let (out, _) = run(issue_api_key_with_session(
+        &rig.deps(&sess, &host),
+        req(RequestedExpiry::UseDefault),
+    ));
+    assert!(out.is_ok());
+    let saved = run(rig.keys.list_api_keys(&principal(1))).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].expires_at_ms(), NOW + 7 * DAY_MS);
+
+    // 設定の上限を超える要求は、乱数と保存の前に拒否する。
+    let rig = Rig::new();
+    let (out, _) = run(issue_api_key_with_session(
+        &rig.deps(&sess, &host),
+        req(RequestedExpiry::AtMs(NOW + 10 * DAY_MS + 1)),
+    ));
+    assert!(out.is_err());
+    assert_eq!(rig.side_effects(), (0, 0, 1));
+    assert_eq!(rig.sha.calls(), 0);
+    assert_eq!(
+        codes(&rig.sink),
+        vec![("issue".to_owned(), Some("invalid_expiry".to_owned()), false)]
+    );
+}
+
+#[test]
 fn amth22_issue_failures_after_the_gate_record_once_and_stay_uniform() {
     let pre = prefix();
     let sess = FakeSessions::ok(1, NOW);

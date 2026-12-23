@@ -1,6 +1,5 @@
 //! 保存の契約の型の性質の試験（`AUDB-77`）。振る舞いの契約テストは 6/10。
 
-use super::expiry::{ApiKeyLifetimePolicy, RequestedExpiry};
 use super::expiry_tests::expiry;
 use super::format_tests::{FailingRng, Recording};
 use super::store::*;
@@ -70,14 +69,6 @@ fn audb77_empty_values_are_rejected() {
     assert!(ApiKeyName::new("").is_none());
     assert!(ApiKeyScope::new(Vec::<String>::new()).is_none());
     assert!(ApiKeyScope::new([String::new()]).is_none());
-}
-
-#[test]
-fn audb77_expiry_must_be_after_issue() {
-    let at = |exp| ApiKeyLifetimePolicy::default().resolve(100, RequestedExpiry::AtMs(exp));
-    assert!(at(100).is_err());
-    assert!(at(99).is_err());
-    assert!(at(101).is_ok());
 }
 
 #[test]
