@@ -2,11 +2,14 @@
 //!
 //! 範囲は `crates/*/src/` の全ファイル（`#[cfg(test)]` も含む）。固定の表との照合で、外す口は置かない。
 //! E1 値と鍵の型を名指すファイル。E2 値を返す関数。E3 値を受ける関数。E4 まとめて返す形・変換・別名。E5 外から呼べる関数の名前。
-//! `TASK-708` で呼び出し元を結線するときは E1 の一覧を意図して更新する（E2〜E5 は緩めない）。
+//! E6 鍵の型か `PairwiseIdStore` を受ける関数（引数・型引数の境界・`where`・囲む `impl`／`trait` の頭）。
+//! `TASK-708` で呼び出し元を結線するときは E1 と E6 の表を意図して更新する（E2〜E5 は緩めない）。
 //!
 //! 限界: マクロが作るコード・`include!`・`#[path]`・依存先の crate・組込み先の実装は見えない。
 //! 値を持つ公開の欄・列挙子と、それを包む型を返す関数は見ない。`impl`・`trait` の頭の境界は E3 に数えない。
-//! E5 は core と adapter-pg の 2 ファイルだけで、試験専用の `minimal-host` は E1〜E4 だけで見る。
+//! E5 は core と adapter-pg の 2 ファイルだけで、試験専用の `minimal-host` は E1〜E4 と E6 だけで見る。
+//! E6 は名前の照合で、鍵や store を包む型・`PairwiseIdStore` を継ぐ別の trait だけを名指して受ける関数と、
+//! 具体の実装の型だけを受ける関数は見ない。
 //! 〔仮想〕の静的な走査で、`AUDB-72`・`CLM-41`・`AAUD-42` を確定にせず（`ACPT-7`・`CG-2`）、人のレビュー（`TASK-83`）の代わりにならない。
 //! 規則 ID と表の形は提案で人の確認待ち。失敗の文言は規則・相対パス・識別子だけを出す。
 
@@ -81,6 +84,39 @@ const TAKES: [(&str, &str); 8] = [
     (PG, "obtain_pairwise_sid"),
     (MEMORY, "obtain_pairwise_sub"),
     (MEMORY, "obtain_pairwise_sid"),
+];
+
+/// E6: 鍵か store を受ける関数（ファイルごと。順は問わず、同じ名前は個数ぶん並べる）。
+const ACCEPTS: [(&str, &str); 7] = [
+    (
+        CORE,
+        "from_registered_sector client_id_deemed make kind as_str fmt new principal sector \
+        session agent_registration kind as_bytes fmt new as_str fmt new lineage client \
+        obtain_pairwise_sub find_pairwise_sub obtain_pairwise_sid find_pairwise_sid",
+    ),
+    (
+        PG,
+        "of of obtain_pairwise_sub find_pairwise_sub obtain_pairwise_sid find_pairwise_sid",
+    ),
+    (
+        "db-tests/src/contract/pairwise_id.rs",
+        "count_sub_rows count_sid_rows sub_key sid_key obtain find count expect_stored \
+        expect_obtain cases concurrent_first concurrent_first_run keeps_first_value \
+        keeps_first_value_run distinct_keys distinct_keys_run",
+    ),
+    ("db-tests/src/contract/pairwise_id/race.rs", "race_obtain"),
+    (
+        "db-tests/src/contract/pairwise_id/tamper.rs",
+        "try_tamper_sub try_tamper_sid tamper_cases change_refused change_refused_run",
+    ),
+    (
+        "db-tests/src/contract/pairwise_id/use_order.rs",
+        "use_order_cases saved_before_use flow trial saved_before_use_run",
+    ),
+    (
+        MEMORY,
+        "obtain_pairwise_sub find_pairwise_sub obtain_pairwise_sid find_pairwise_sid",
+    ),
 ];
 
 /// E5: 外から呼べる関数（`pub`・公開 trait の宣言・trait の実装）。出現順。
@@ -216,6 +252,8 @@ fn has(t: &[String], names: &[&str]) -> bool {
 struct Func {
     name: String,
     exported: bool,
+    /// 鍵の型か store を受ける（E6）。
+    accepts: bool,
     input: Vec<String>,
     output: Vec<String>,
 }
@@ -226,6 +264,8 @@ struct Block {
     end: usize,
     owner: String,
     exported: bool,
+    /// 頭が鍵の型か store を名指す（E6）。
+    keyed: bool,
 }
 
 #[derive(Default)]
@@ -291,6 +331,7 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
                     end: closing(t, open)?,
                     owner,
                     exported: for_at.is_some() || (trait_decl && is_public(t, i)),
+                    keyed: has(header, &KEYS) || has(header, &[STORE]),
                 });
             }
         }
@@ -332,7 +373,8 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
         if t[i] == "use" && t.get(i + 1).is_some_and(|n| n != "<") {
             let end = until(t, i + 1, &[";"])?;
             for w in t[i..end].windows(2) {
-                if w[1] == "as" && sensitive.contains(&w[0].as_str()) {
+                // store の別名も E6 を素通りするので数える。
+                if w[1] == "as" && (w[0] == STORE || sensitive.contains(&w[0].as_str())) {
                     out.conversions.push(format!("alias {}", w[0]));
                 }
             }
@@ -365,7 +407,9 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
                 }
             }
         }
+        let keyed_block = blocks.iter().any(|b| b.keyed && b.start < i && i < b.end);
         out.funcs.push(Func {
+            accepts: keyed_block || has(&input, &KEYS) || has(&input, &[STORE]),
             name,
             exported: is_public(t, i) || block.is_some_and(|b| b.exported),
             input,
@@ -403,7 +447,7 @@ fn check(files: &[(String, String)]) -> Result<Vec<String>, String> {
         return Err(format!("必須のファイルが無い {f}"));
     }
     let mut bad = Vec::new();
-    let (mut returns, mut takes) = (Vec::new(), Vec::new());
+    let (mut returns, mut takes, mut accepts) = (Vec::new(), Vec::new(), Vec::new());
     for (path, src) in files {
         let t = tokens(src).map_err(|e| format!("{path}: {e}"))?;
         if (has(&t, &VALUES) || has(&t, &KEYS) || has(&t, &[STORE]))
@@ -416,6 +460,9 @@ fn check(files: &[(String, String)]) -> Result<Vec<String>, String> {
         for f in &parsed.funcs {
             if has(&f.output, &VALUES) {
                 returns.push((path.clone(), f.name.clone()));
+            }
+            if f.accepts {
+                accepts.push((path.clone(), f.name.clone()));
             }
             if has(&f.input, &VALUES) {
                 takes.push((path.clone(), f.name.clone()));
@@ -440,6 +487,11 @@ fn check(files: &[(String, String)]) -> Result<Vec<String>, String> {
     }
     diff("E2", &returns, &RETURNS, &mut bad);
     diff("E3", &takes, &TAKES, &mut bad);
+    let want: Vec<(&str, &str)> = ACCEPTS
+        .iter()
+        .flat_map(|(file, names)| names.split_whitespace().map(move |n| (*file, n)))
+        .collect();
+    diff("E6", &accepts, &want, &mut bad);
     bad.sort_unstable();
     bad.dedup();
     Ok(bad)
@@ -501,10 +553,40 @@ fn scan_flags_synthetic_exits() {
     );
     // 別の trait に値を返す操作を足す。
     let other = "trait Peek { fn peek(&self, k: &PairwiseSubKey) -> Option<PairwiseSub>; }\n";
-    assert_eq!(with(PG, other), [format!("E2 {PG} peek")]);
+    assert_eq!(
+        with(PG, other),
+        [format!("E2 {PG} peek"), format!("E6 {PG} peek")]
+    );
     // 固有メソッド（公開）。
     let inherent = "impl PgPairwiseIdStore { pub async fn dump(&self) -> String { todo!() } }\n";
     assert_eq!(with(PG, inherent), [format!("E5 {PG}")]);
+    // 鍵や store を受けて、値の型でない形にして返す・書き出す。
+    let by_store = "pub async fn sub_for<S: PairwiseIdStore>(s: &S, k: &PairwiseSubKey) \
+        -> Option<String> { None }\n";
+    let by_key = "pub fn peek(k: &PairwiseSidKey, out: &mut String) {}\n";
+    let by_where = "pub fn dump_all<S>(s: &S) -> String where S: PairwiseIdStore { todo!() }\n";
+    let by_self = "impl PairwiseSubKey { pub fn peek_self(&self) -> String { todo!() } }\n";
+    let by_head = "impl<S: PairwiseIdStore> W<S> { pub fn dump(&self) -> String { todo!() } }\n";
+    for path in [
+        "core/src/db_contract.rs",
+        "db-tests/src/contract/pairwise_id.rs",
+        MEMORY,
+    ] {
+        for (extra, name) in [
+            (by_store, "sub_for"),
+            (by_key, "peek"),
+            (by_where, "dump_all"),
+            (by_self, "peek_self"),
+            (by_head, "dump"),
+        ] {
+            assert_eq!(with(path, extra), [format!("E6 {path} {name}")], "{extra}");
+        }
+    }
+    let store_alias = "use x::PairwiseIdStore as Shown;\n";
+    assert_eq!(
+        with(PG, store_alias),
+        [format!("E4 {PG} alias PairwiseIdStore")]
+    );
     // 値からの逆引き。
     let reverse = "fn owner_of(v: &PairwiseSub) -> Option<PrincipalId> { None }\n";
     assert_eq!(with(PG, reverse), [format!("E3 {PG} owner_of")]);
