@@ -10,16 +10,16 @@ use super::downstream_negative_cases::{PER_CELL, Row, rows};
 use super::*;
 
 const KID: &str = "k1";
-const MAX_LEN: usize = 4_096;
+pub(super) const MAX_LEN: usize = 4_096;
 
-enum Val {
+pub(super) enum Val {
     Str(SecretString),
     Arr(SecretString),
     Int(i64),
     Events,
 }
 
-type Claims = Vec<(&'static str, Val)>;
+pub(super) type Claims = Vec<(&'static str, Val)>;
 
 /// 秘密値を持つ試験の入れ物の `Debug` は固定の文字列だけを出す（SECR-11・SECR-30）。
 macro_rules! redacted_debug {
@@ -82,7 +82,7 @@ fn header_part(alg: &str, typ: &str, kid: &str) -> String {
 }
 
 /// クレームの名前・型・値を 1 本の部分にする。区切りの `.` は含めない。
-fn payload_part(claims: &Claims) -> SecretString {
+pub(super) fn payload_part(claims: &Claims) -> SecretString {
     let parts: Vec<String> = claims
         .iter()
         .map(|(name, v)| match v {
@@ -96,8 +96,8 @@ fn payload_part(claims: &Claims) -> SecretString {
 }
 
 /// 提示する 1 件と、その件の鍵・署名の口の方式・検証時刻。
-struct Input {
-    token: SecretString,
+pub(super) struct Input {
+    pub(super) token: SecretString,
     decoder: ExactDecoder,
     policy: VerifierPolicy,
     keys: Vec<JwkEntry>,
@@ -175,11 +175,11 @@ impl ThinJwsVerifyPort for StampPort {
 }
 
 /// 正しい入力の部品。負の入力は 1 区分につき 1 つの観点だけを変え、関係する欄はまとめて変える。
-struct Parts {
+pub(super) struct Parts {
     alg: &'static str,
     typ: &'static str,
     kid: String,
-    claims: Claims,
+    pub(super) claims: Claims,
     signer: String,
     /// 署名の後にヘッダの `alg` を書き換える値。
     rewritten_alg: Option<&'static str>,
@@ -190,7 +190,7 @@ struct Parts {
 }
 
 impl Parts {
-    fn valid(kind: TokenKind, alg: AllowedAlg, n: usize) -> Self {
+    pub(super) fn valid(kind: TokenKind, alg: AllowedAlg, n: usize) -> Self {
         Self {
             alg: alg_name(alg),
             typ: kind.typ(),
@@ -206,7 +206,7 @@ impl Parts {
     }
 
     /// `verifier` の種別と登録の方式 `alg` の方針で流す入力に組む。
-    fn build(self, verifier: TokenKind, alg: AllowedAlg) -> Input {
+    pub(super) fn build(self, verifier: TokenKind, alg: AllowedAlg) -> Input {
         let payload = payload_part(&self.claims);
         let signed_header = header_part(self.alg, self.typ, &self.kid);
         let signature = if self.empty_signature {
