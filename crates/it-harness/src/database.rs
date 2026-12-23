@@ -215,10 +215,21 @@ fn has_dump_mark(out: &[u8]) -> bool {
     head.windows(DUMP_MARK.len()).any(|w| w == DUMP_MARK)
 }
 
+const DUMP_END_MARK: &[u8] = b"\n-- PostgreSQL database dump complete\n";
+/// 完了の印を探す末尾の幅。印の後には `\unrestrict <token>` などの短い行だけが続く。
+const DUMP_TAIL_LEN: usize = 512;
+
+/// 末尾に完了の印の行がある（途切れた出力を拒む）。
+fn has_dump_end(out: &[u8]) -> bool {
+    let tail = &out[out.len().saturating_sub(DUMP_TAIL_LEN)..];
+    tail.windows(DUMP_END_MARK.len())
+        .any(|w| w == DUMP_END_MARK)
+}
+
 /// 認証 DB 全体のプレーンのダンプを取る口（TASK-504 6/8。SECR-1・SECR-34・AAUD-30）。
 ///
 /// 起動前に [`Database::dump_handle`] で取り、起動後に [`DumpHandle::plain_dump`] を呼ぶ。出力はメモリのバイト列だけで、
-/// ファイルに書かない。走査は呼び出し側が行う。仮称で、名前と置き場は人の確認待ち（LIB-15）。
+/// ファイルに書かない。走査は呼び出し側が行う。DB の停止の前に呼ぶ（停止の後は `NotRunning`）。仮称で、名前と置き場は人の確認待ち（LIB-15）。
 #[derive(Clone)]
 pub struct DumpHandle {
     compose_file: PathBuf,
@@ -234,12 +245,13 @@ impl fmt::Debug for DumpHandle {
 
 impl DumpHandle {
     /// コンテナの中で `pg_dump --format=plain` を流し、標準出力を返す。標準エラーは捨てる。
+    /// 先頭の印と末尾の完了の印が揃わない出力は `Failed`。
     pub fn plain_dump(&self) -> Result<Vec<u8>, DumpError> {
         let ep = self.endpoint.get().ok_or(DumpError::NotRunning)?;
         let mut cmd = dump_command(&self.compose_file, &self.project, ep.port, &ep.password);
         cmd.stdout(Stdio::piped()).stderr(Stdio::null());
         let out = cmd.output().map_err(|_| DumpError::Failed)?;
-        if out.status.success() && has_dump_mark(&out.stdout) {
+        if out.status.success() && has_dump_mark(&out.stdout) && has_dump_end(&out.stdout) {
             Ok(out.stdout)
         } else {
             Err(DumpError::Failed)
@@ -520,5 +532,53 @@ mod tests {
         assert!(has_dump_mark(b"--\n-- PostgreSQL database dump\n--\n"));
         assert!(!has_dump_mark(b""));
         assert!(!has_dump_mark(b"PGDMP\x01\x0e"));
+    }
+
+    // 途切れた出力・別の形式は拒み、完了の印の後に短い行が続く形は受ける。
+    #[test]
+    fn dump_end_mark_is_required_at_the_tail() {
+        let done = b"--\n-- PostgreSQL database dump\n--\n\n--\n-- PostgreSQL database dump complete\n--\n";
+        assert!(has_dump_end(done));
+        let mut with_unrestrict = done.to_vec();
+        with_unrestrict.extend_from_slice(b"\n\\unrestrict abcdefgh\n\n");
+        assert!(has_dump_end(&with_unrestrict));
+
+        assert!(!has_dump_end(b""));
+        assert!(!has_dump_end(b"--\n-- PostgreSQL database dump\n--\n"));
+        assert!(!has_dump_end(&done[..done.len() - 8]));
+        assert!(!has_dump_end(b"PGDMP\x01\x0e"));
+        // 印が末尾から離れていれば、後ろが続いている出力として拒む。
+        let mut far = done.to_vec();
+        far.extend(std::iter::repeat_n(b'x', DUMP_TAIL_LEN));
+        assert!(!has_dump_end(&far));
+    }
+
+    // 「DB 全体」: 表・スキーマ・データを絞る引数が足されたら落ちる（SECR-6）。
+    #[test]
+    fn dump_command_takes_the_whole_database() {
+        let pw = SecretString::new("0123456789abcdef0123456789abcdef");
+        let cmd = dump_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
+        assert_eq!(
+            args,
+            [
+                "compose",
+                "-f",
+                "compose.yaml",
+                "-p",
+                "fa-it-test",
+                "exec",
+                "-T",
+                "-e",
+                "PGPASSWORD",
+                "postgres",
+                "pg_dump",
+                "--format=plain",
+                "--no-owner",
+                "--no-privileges",
+                "--encoding=UTF8",
+                "--dbname=host=127.0.0.1 port=5432 user=postgres dbname=postgres sslmode=require",
+            ]
+        );
     }
 }
