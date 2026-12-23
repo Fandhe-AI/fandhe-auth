@@ -14,7 +14,7 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, NewCredential, NewRecoveryCode, PresentedRecoveryCode,
     PresentedSession, PrincipalId, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore,
-    RecoveryStart, Rejection, SessionId, SessionStore, StoreError,
+    RecoveryStart, Rejection, SessionId, SessionScope, SessionStore, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -504,6 +504,15 @@ async fn completed_recovery_value_no_longer_authenticates() {
     assert!(
         owner.is_some_and(|a| a.principal().as_bytes() == pid(1).as_bytes()),
         "live before the completion"
+    );
+    let auth = sessions
+        .session_authentication(&sid, T0 + 1)
+        .await
+        .expect("read")
+        .expect("live");
+    assert!(
+        auth.scope() == Some(SessionScope::RecoveryPasskeyRegistration),
+        "recovery scope"
     );
     // 別の本人の完了は使用済みの印を付けない。
     assert_eq!(
