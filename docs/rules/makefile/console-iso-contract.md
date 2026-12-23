@@ -16,7 +16,9 @@
 | D3 | 起点だけ dev の辺も含む推移の依存 |
 | C1 | 会話 session の語（大文字小文字を区別しない。区切りは `-`・`_`・空白・なし）: `conversation` / `chat`・`dialog`・`dialogue` + `session`・`thread`・`id` / `ai`・`llm`・`assistant`・`agent`・`console` + `session`・`chat`・`thread`（`ai` は前の境界が要る） / `thread_id`・`thread-id`・`threadId`（std の `ThreadId` は当てない）。`*.rs`・`*.sql`（コメント・試験も含む）・`crates/` の `*.json`・`Cargo.toml` のキー・値（範囲は N2 と同じ）。日本語の語は見ない |
 | C2 | 1 語の文字列（通常・raw・バイト・`\"…\"`）が `sid`、または `session(s)`（+ `id`・`ref`・`key`・`token`・`value`・`handle`・`state`・`index`・`uuid`）で終わり、`sid` でない（外に出る名前。クレーム名・form の引数名・JSON のキー）。member の `src/` の `*.rs`・`*.json` |
-| C3 | 欄・引数の名前に `sid`・`session`・`sessions` の区切りがあり、型が `String`・`str`・`SecretString`・`Vec<u8>`・`[u8]`・`Cow`・`Box<str>`・`Arc<str>`・`impl Into<…>`・`impl AsRef<…>`（`Option`・参照を含む）で、名前が `sid`・`session_value` でない。member の `src/` の `*.rs` |
+| C3 | 欄・引数の名前に `sid`・`session`・`sessions` の区切りがあり、型が `String`・`str`・`SecretString`・`Vec<u8>`・`[u8]`・`Cow`・`Box<str>`・`Arc<str>`・`impl Into<…>`・`impl AsRef<…>`（`Option`・参照・スライス・`Vec`・`VecDeque`・`HashSet`・`BTreeSet`・`Box`・`Arc`・`Rc` で包んだ形を含む）で、名前が `sid`・`session_value` でない。member の `src/` の `*.rs` |
+
+C1〜C3 の語・期待する名前・試験のファイルの判定は Claude の案で、人が決める。
 
 C2・C3 の試験のファイルは除く。判定はパスで、`tests/` の下、`tests.rs`、`*_test.rs`・`*_tests.rs`、名前が `test_` で始まるファイル、`*_test_support.rs`。試験でないファイルの中の `cfg(test)` は合否に入る。
 
@@ -61,6 +63,8 @@ C2・C3 の試験のファイルは除く。判定はパスで、`tests/` の下
 - 起動中の DB の表の一覧は照会しない（認証 DB の実行時の確認は組込み先に分かれている）
 - 会話の識別子を別の名前で運ぶ経路と、実行時に組み立てる名前（`concat!` で分けた形を含む）は C1〜C3 で見ない
 - 区切りも大文字も無い連結（`authsession` 等）は C2・C3 で見ない
+- derive マクロが欄の名前から作る外向きの名前は文字列が無いため C2 で見ない
+- C3 はタプル・マップ・独自の型に包んだ形を見ない
 - `SessionId::new` などに渡す値の由来は追わない
 - エージェントの資格情報を発行する型はまだ無く、その発行物の確認は残り（型が入った時点で起点に足す）
 - SESS-42 の失効の契機として受け付ける識別子は、本体の側を C2 が名前の範囲で見るだけ。実行の側（組込み先）の確認は残り

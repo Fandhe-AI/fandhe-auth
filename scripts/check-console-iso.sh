@@ -93,12 +93,15 @@ ID_NAME = re.compile(
     r"(?:(?:^|[-_.:/])sid|(?-i:(?<=[a-z0-9])Sid)"
     + r"|(?:(?<![A-Za-z])|(?-i:(?<=[a-z0-9])(?=S)))sessions?(?:[-_.]?(?:id|ref|key|token|value|handle|state|index|uuid))?)$",
     re.I)
-# C3: 小文字で始まる欄・引数の名前と生の型（大文字の定数名は当てない）。
+# C3: 小文字で始まる欄・引数の名前と生の型（大文字の定数名は当てない）。包む型は何段でも飛ばす。
+# 包みの各分岐は先頭の語が別で、切り分け方が 1 通り。
+QUALIFIER = r"(?:::\s*)?(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*"
+WRAPPER = (r"(?:&\s*(?:'[a-z_]+\s+)?(?:mut\s+)?|\[\s*|" + QUALIFIER
+    + r"(?:Option|Vec|VecDeque|Box|Arc|Rc|HashSet|BTreeSet)\s*<\s*)")
+RAW_TYPE = (r"(?:(?:String|str|SecretString)(?![A-Za-z0-9_])|Vec\s*<\s*u8\s*>|\[\s*u8(?![A-Za-z0-9_])|Cow\s*<"
+            + r"|impl\s+(?:Into|AsRef)\s*<)")
 RAW_FIELD = re.compile(
-    r"(?<![A-Za-z0-9_])([a-z_][A-Za-z0-9_]*)\s*:(?!:)\s*(?:Option\s*<\s*)*(?:&\s*(?:'[a-z_]+\s+)?(?:mut\s+)?)*"
-    + r"(?:::\s*)?(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*"
-    + r"(?:(?:String|str|SecretString)(?![A-Za-z0-9_])|Vec\s*<\s*u8\s*>|\[\s*u8(?![A-Za-z0-9_])|Cow\s*<"
-    + r"|(?:Box|Arc)\s*<\s*str(?![A-Za-z0-9_])|impl\s+(?:Into|AsRef)\s*<)")
+    r"(?<![A-Za-z0-9_])([a-z_][A-Za-z0-9_]*)\s*:(?!:)\s*" + WRAPPER + "*" + QUALIFIER + RAW_TYPE)
 ID_SEGMENTS = {"sid", "session", "sessions"}
 C2_ALLOWED = frozenset({"sid"})
 C3_ALLOWED = frozenset({"sid", "session_value"})
@@ -392,7 +395,8 @@ def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE, allowed=(C2_ALL
         if p.startswith(SQL_HOME):
             counts["create_home"] += n
     for (owner, rule), n in sorted(ref_hits.items()):
-        ref.append("out-of-scope %s: %s=%d" % (owner, rule, n))
+        label = "out-of-scope" if owner in excluded else "reference-only"
+        ref.append("%s %s: %s=%d" % (label, owner, rule, n))
     if counts["rs"] + counts["sql"] == 0:
         raise Cannot("no source files in scope")
     if counts["create_home"] == 0:
@@ -612,38 +616,48 @@ def selftest_ids():
     for label, body in (
             ("snake", 'h("session_id");'), ("suffix", 'h("auth_session");'), ("raw", 'h(r"session_ref");'),
             ("escaped", 'h("{\\"session_id\\":1}");'), ("camel", 'h("authSessionId");'),
-            ("other-sid", 'h("op_sid");'), ("upper", 'h("SID");')):
+            ("other-sid", 'h("op_sid");'), ("upper", 'h("SID");'), ("bytes", 'h(b"session_id");'),
+            ("token", 'h("session_token");'), ("value", 'h("session_value");'), ("handle", 'h("session_handle");'),
+            ("state", 'h("session_state");'), ("index", 'h("session_index");'), ("uuid", 'h("session_uuid");')):
         expect("C2 " + label, src(body), 1, "C2")
     expect("C2 json", dict(fixture(), **{"crates/core/src/x.json": '{"session_key": 1}\n'}), 1, "C2")
     for label, body in (
             ("string", "struct S { session_id: String }"), ("option", "fn f(session_ref: Option<&'a str>) {}"),
             ("secret", "fn f(auth_session: SecretString) {}"), ("path", "fn f(sid_alt: std::string::String) {}"),
             ("bytes", "fn f(session: &[u8]) {}"), ("vec", "fn f(sessions: Vec<u8>) {}"),
-            ("cow", "fn f(session_key: Cow<'a, str>) {}"), ("into", "fn f(session: impl Into<String>) {}")):
+            ("cow", "fn f(session_key: Cow<'a, str>) {}"), ("into", "fn f(session: impl Into<String>) {}"),
+            ("as-ref", "fn f(session: impl AsRef<str>) {}"), ("boxed", "struct S { session_id: Box<str> }"),
+            ("arc", "struct S { session_id: std::sync::Arc<str> }"), ("list", "struct S { session_ids: Vec<String> }"),
+            ("slice", "fn f(sessions: &[&str]) {}"), ("ref-option", "fn f(session_id: &Option<String>) {}"),
+            ("set", "struct S { sessions: HashSet<String> }")):
         expect("C3 " + label, src(body), 1, "C3")
     for label, body in (
             ("sid", 'h("sid"); fn f(sid: Option<&str>, session_value: &SecretString) {}'),
-            ("typed", "fn f(session: SessionId, p: PresentedSession) {}"),
+            ("typed", "fn f(session: SessionId, p: PresentedSession, sessions: Vec<SessionId>) {}"),
+            ("count", "struct S { session_count: u8, sessions: Vec<u32> }"),
             ("codes", 'h("session_revoked"); h("session_invalid"); h("SessionId(..)");'),
             ("substrings", 'h("possession"); h("obsession_id"); h("inside"); h("side"); h("proof_of_possession");'),
             ("fields", "fn f(possession: String, side: &str, inside: Vec<u8>) {}"),
             ("const", "const SID_PURPOSE: &[u8] = b\"x\";"), ("thread", "use std::thread::ThreadId;"),
             ("words", "// email session, maintain chat"), ("japanese", "// AI の会話 session は受けない")):
         expect("neg " + label, src(body), 0)
+    text = '{"q": "SELECT * FROM answers", "s": "console-stub"}\n'
+    expect("neg json T1 and N1", dict(fixture(), **{"crates/core/x.json": text}), 0)
     bad = 'fn f(session_id: String) { h("session_id"); }'
-    for name in ("tests.rs", "a_test.rs", "a_tests.rs", "test_receiver.rs", "a_test_support.rs", "../tests/a.rs"):
-        path = posixpath.normpath("crates/core/src/" + name)
+    for name in ("tests.rs", "a_test.rs", "a_tests.rs", "test_receiver.rs", "a_test_support.rs", "x/tests/a.rs"):
+        path = "crates/core/src/" + name
         expect("neg test file " + path, dict(fixture(), **{path: bad + "\n"}), 0)
     for member in ("adapter-pg", "db-tests", "rp-stub"):
         files = dict(fixture(), **{"crates/%s/src/x.rs" % member: bad + "\n"})
-        expect("reference " + member, files, 0, "out-of-scope")
+        expect("reference " + member, files, 0, "out-of-scope" if member == "rp-stub" else "reference-only")
     for n, line in enumerate(ANCHOR_LINES):
         f = fixture()
         f[ANCHOR_FILE] = "".join(x + "\n" for i, x in enumerate(ANCHOR_LINES) if i != n)
         expect("missing anchor %d" % n, f, 2)
     for label, body in (
             ("words", "chat " * 200 + "ai " * 200), ("refs", "session_id: " + "& " * 200 + "x"),
-            ("options", "session_id: " + "Option<" * 200 + "x"), ("paths", "session_id: " + "a::" * 200 + "x"),
+            ("options", "session_id: " + "Option<" * 200 + "x"),
+            ("slices", "session_id: " + "[" * 200 + "x"), ("wrappers", "session_id: " + "a::Vec<" * 200 + "x"), ("paths", "session_id: " + "a::" * 200 + "x"),
             ("literal", 'h("' + "session-" * 200 + 'x");')):
         expect("neg long " + label, src(body), 0)
 
