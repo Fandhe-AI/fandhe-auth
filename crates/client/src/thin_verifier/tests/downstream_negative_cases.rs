@@ -1,5 +1,5 @@
 //! 下流の受け入れ試験の負の入力の一覧（`downstream_negative_cases.txt`。TASK-371・SIGN-48）の形と網羅の検査。
-//! 検証部には流さない（流すのは後の段）。合格しても SIGN-48 を満たしたことにしない（ACPT-7）。
+//! ここでは検証部に流さない（流すのは `downstream_negative_run`）。合格しても SIGN-48 を満たしたことにしない（ACPT-7）。
 //! 失敗の表示に出るのは、一覧の綴り（case id・spec ID・種別・理由）と行番号・件数だけ。
 
 use std::collections::BTreeSet;
@@ -10,20 +10,20 @@ const TABLE: &str = include_str!("downstream_negative_cases.txt");
 
 /// 1 区画（区分 × 検証側の種別 × 方式）の件数の初期値。
 /// PoC の水準で要件の値ではなく、`TASK-125` が流し直す。
-const PER_CELL: usize = 100;
+pub(super) const PER_CELL: usize = 100;
 
 const KIND_NAMES: [&str; 3] = ["id", "access", "logout"];
 
-struct Row {
-    case_id: &'static str,
+pub(super) struct Row {
+    pub(super) case_id: &'static str,
     spec_id: &'static str,
-    from: &'static str,
-    to: &'static str,
-    reasons: &'static str,
+    pub(super) from: &'static str,
+    pub(super) to: &'static str,
+    pub(super) reasons: &'static str,
 }
 
 /// 一覧を読む。列の数・種別の綴り・`each` の片側だけの使用は読み飛ばさず失敗にする。
-fn rows() -> Vec<Row> {
+pub(super) fn rows() -> Vec<Row> {
     TABLE
         .lines()
         .enumerate()

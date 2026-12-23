@@ -44,3 +44,50 @@ spec の本文は写さず ID で引く。基準: spec の pin は `e28b49f`、�
 - `SIGN-11` は追加クレームの型を渡して補う。拒否の理由の区別・型の渡し忘れを防ぐ方法・型の置き場・使う版は未決（`D-2026-12-22-4` の (5)(a)）。型を渡す形の結果は `SIGN-11` の合格に数えない（`SIGN-11` の 2026-12-22 追記の記録者の読み）。どの検証部へ流すかは 2/8 で確かめる。
 
 判定者・日付・結果: （空。人が記入する）
+
+## 2/8 負の入力を薄い検証部に流した結果（#1236）
+
+基準は origin/main の `8fd1da8f`、spec の pin は `e28b49f`。流したのは client の薄い検証部（`thin_verifier`）で、解析と署名の口は試験用の偽物〔モック〕。本物の暗号も base64url・JSON の解析も通らない。
+試験は `crates/client/src/thin_verifier/tests/downstream_negative_run.rs`。段は形・解析・ヘッダ・鍵の選び・署名・クレームを通しで流す。
+下流の実物では未検証で、この結果を `SIGN-48` を満たしたことにしない（`ACPT-7`・`CG-2`）。人のセキュリティレビュー（`TASK-83`）の代わりにもならない。
+
+実行: `cargo test -p fandhe-auth-client --locked --lib downstream_ -- --nocapture`（終了コード 0、9 passed・0 failed）。
+
+| case id | 件数 | 受理 | 拒否の理由（件数） |
+| --- | --- | --- | --- |
+| `alg_none`（署名部を残した形）・`alg_hs256`・`alg_rewritten`・`alg_outside_allowlist` | 各 600 | 0 | `alg_not_allowed` |
+| `key_alg_mismatch` | 600 | 0 | `key_alg_mismatch` |
+| `unknown_kid` | 600 | 0 | `unknown_kid` |
+| `foreign_signature` | 600 | 0 | `bad_signature` |
+| `iss_mismatch` | 600 | 0 | `iss_mismatch` |
+| `aud_mismatch` | 600 | 0 | `aud_mismatch` |
+| `expired_past`・`exp_equal_now` | 各 600 | 0 | `expired` |
+| `typ_<from>_to_<to>`（6 行） | 各 200 | 0 | `typ_mismatch` |
+| `shape_id_to_access`・`shape_id_to_logout` | 各 200 | 0 | `forbidden_claim` 100・`missing_claim` 100 |
+| `shape_` の残り 4 行 | 各 200 | 0 | `forbidden_claim` |
+| 合計（90 区画） | 9,000 | 0 | |
+
+- 別枠: 署名部が空の `alg_none` は 600 件で受理 0、理由は全て `malformed`（解析と署名の口の呼び出しは 0 回）。上の 9,000 件に含めない。一覧の理由の `alg_not_allowed` との差はそのまま残す（`AUDB-6`）。
+- 対照: 変更前の正しい入力 600 件は全て受理した。正常系の受け入れ試験（#1237・#1238）の代わりではない。
+- 試験が効くことの確認: 署名の口を常に受理にする、`expired_past` の `exp` を未来にする、一覧に未知の case id を足す、の 3 つを一時的に 1 つずつ入れ、どれも失敗することを見てから戻した。
+
+次の 3 点は Claude の案で、採否は人が決める。
+
+- 流す検証部は薄い検証部だけにする。`REQ-16` への依存と、実署名のための暗号 crate は足さない。
+- この段の合格は「薄い検証部〔モック〕で受理 0 件」の範囲だけにする。アクセストークンの形の違いを薄い検証部で後から確かめる形は採らない決定（`D-2026-12-22-4` の (3)(b)）があるので、この結果で下流の検証部の `SIGN-11` の欠けを埋めたと読まない。
+- `alg_none` は、署名部を残した形を一覧の区画の 100 件として数え、空の形は別枠の 600 件で数える。
+
+検証部ごとの状況:
+
+| 検証部 | 状況 |
+| --- | --- |
+| client の薄い検証部 | この段で流した〔モック〕 |
+| 本体（core） | `crates/core/src/jws_verify/` の `*_tests.rs` に既存の試験がある。この段では一覧を流していない |
+| `REQ-16` | この段では流していない。`task-370-req16-run.md` の 4・5・8・9 章が記録で、受理した区分がある |
+
+残り:
+
+- `REQ-16` に追加クレームの型を渡した形で全区分を流すこと、ID・Logout の種別、使う版・型の置き場・拒否の理由の区別（未決。`D-2026-12-22-4` の (5)(a)、`TASK-372`）。
+- 本物の解析と署名での確認（`TASK-685`・`TASK-672`）と、流し直し（`TASK-125`・`ACPT-45`）。
+
+判定者・日付・結果: （空。人が記入する）
