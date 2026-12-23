@@ -101,7 +101,8 @@ AI の作業の記録で、人のレビュー（`TASK-83`）の代わりにな�
 | 同じ形の `pairwise_id_multiprocess_pg` | 0（2 件。子の入口の 1 件を含む） |
 | 同じ形の既存の `pairwise_id_pg`・`pairwise_id_store_pg` | 0（1 件・7 件） |
 | `make check`・`make lint`・`make build`・`make test`・`make crate-deps` | 0 |
-| `make non-exhaustive` | 2（既存の型の違反で失敗する。`pairwise` を含む行は 0 件） |
+| `make non-exhaustive` | script は 1（違反 59 件。make の終了コードは 2）。`pairwise` を含む行は 0 件 |
+| `make lib-api` | 未検証（`cargo-public-api` が無く、実行できない） |
 
 ### 限界と未決
 
