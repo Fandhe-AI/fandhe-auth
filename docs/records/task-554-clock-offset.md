@@ -247,7 +247,66 @@ T_skew は検査済みの型 `TSkew`（仮称）を引数で受ける。受け�
 
 ## 4/6 段階的にずらす注入（#656）
 
-未着手。
+受け入れ条件は「複数のインスタンスのうち 1 つだけ時計をずらした状態で試験できること」。`AVLB-31` の行は検討中のままで、この段は行を満たしたことを示さない。
+実装の段では `docs/spec` を取得しておらず、行の原文は確かめていない（行の扱いは実装の計画の記述による）。
+この段の時点の pin は `e28b49f` で、冒頭の `503b0ee` は 1/6 の時点の値。
+
+### 作ったもの
+
+`crates/core/src/ports/skewed.rs`（試験ビルドだけ。`pub(crate)`。名前は全て仮称・Claude の案で、人の確認待ち）。
+
+- `SkewedClock`: 共有の基準の時刻と自分のずれ（ミリ秒）の和を返す `Clock`。
+- `ClockFleet`: 基準の時刻と、インスタンスごとのずれの組。`base()` はずれない時計で、DB の時刻に使う。
+  `advance` は全体の時刻を進め、`run_stages` は 1 インスタンスのずれを段ごとに入れ替えて（ずれ, 結果）を返す。
+
+契約:
+
+- ずれるのは対象の 1 つだけ。段の間は次の値へ直接入れ替え、終了時と観測の panic 時は 0 に戻す。
+- 1 インスタンス・空の段・範囲外の対象・負の `advance`・和や加算のあふれは panic（飽和・丸めをしない）。
+- 小さい方へ動く段では `now()` が減る。`HOST-1` の非減少を意図して破る注入で、契約テストの合格例にしない。
+- 本番の口は作らない（OS の時計・環境変数・feature・設定・公開 API なし）。`Debug` は実装しない。
+
+### 試験と観点の対応
+
+部品の試験は `ports/skewed.rs`、`check` とつなぐ試験は `clock_offset/tests/stages.rs`。名前の接頭辞 `avlb31_`・`host1_` は省く。
+
+| 観点 | 試験 |
+| --- | --- |
+| 超えた段の対象だけが警報、記録の差は対象が段のずれ・ほかは 0、対象を替えても同じ（受け入れ条件） | `only_the_skewed_instance_alerts_stage_by_stage` |
+| 対象だけがずれる・段の順と件数 | `only_the_target_is_skewed_at_each_stage_in_order` |
+| panic の後にずれが戻る | `skew_is_reset_when_observation_panics` |
+| 時刻を進めてもずれを保つ | `advance_moves_every_clock_and_keeps_the_skew` |
+| 時計が戻る（意図した挙動） | `injection_makes_the_target_clock_go_back` |
+| 調べない形と不正な値の拒否 | `single_instance_is_rejected`・`empty_stages_are_rejected`・`unknown_target_is_rejected`・`negative_advance_is_rejected` |
+| あふれ | `advance_overflow_is_not_wrapped`・`skewed_time_overflow_is_not_saturated` |
+
+段は `0, 2500, 2501, 5000, 2500, 0, -2500, -2501, 0`（試験の値）、インスタンスは 3 つ。
+
+### 検証
+
+- `cargo test -p fandhe-auth-core --lib --locked -- skewed clock_offset`: 51 件合格。
+- 検出力（一時的に変えて戻した）: ずれを全インスタンスに当てる（4 件失敗）、当てない（5 件）、終了時に 0 へ戻さない（3 件）。
+- `make lint`・`make build`・`make test`（5,232 件、失敗 0）・`make check`: 終了コード 0。
+- セキュリティの確認は実装した agent の自己確認だけで、`security-auditor` の監査と人のレビューは受けていない。
+  `core` の `ClockFleet`・`SkewedClock` の参照は、定義と `stages.rs`（どちらも試験ビルドだけ）以外に無い。
+
+### 限界
+
+- 合格は偽物の時計と DB の時刻による単体試験だけ。実物の DB と実際の複数プロセスでは未検証。
+- crate の外（`crates/core/tests/`・`it-harness`）からは使えない。
+
+### 未決（人が決める）
+
+1. 名前と置き場。
+2. `it-harness` の注入器（`fault::clock`。型名 `SkewedClock` が同じ）と 2 つ持つ形でよいか。一本化には crate 間の辺の追加が要る。
+
+### 5/6 への申し送り
+
+- `run_stages` の戻り値（ずれ, 結果）を段ごとの記録に使える。
+- client assertion の `exp`・`iat` の判定（`OCL-26`）は、計画の段の検索では実装が見つかっていない（`TASK-307` は未完了）。待つかは人の判断。
+- `auth_time` に近い判定は `api_key/session_gate.rs` の `check_recent_auth` だが、`CLM-20` の判定に当たるかは未確認。
+- 無操作の期限（`SESS-19`）を延長の条件に入れるかは、契約の側で未決。
+- 判定の代わりを試験の中に書いて「判定を確かめた」と数えない。
 
 ## 5/6 3つの判定の結果を段ごとに調べる試験（#657）
 

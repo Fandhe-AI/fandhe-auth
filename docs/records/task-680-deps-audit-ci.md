@@ -230,6 +230,43 @@ PR #7455（マージ済み）の途中の head の `pull_request` の run を、
 - 使い捨ての draft PR で GitHub の上の失敗を見るか（決める人は利用者。違反の lockfile が public の repo の履歴に残る）。この作業では作っていない。
 - マージが拒否されることの確認は 5/6（#1043）。
 
+## 5/6 失敗した変更のマージ拒否の確認（#1043）
+
+参考結果で、判定は人が行う（ACPT-7）。2026-12-23 06:03〜06:06Z の読み取りで、設定は変えず、マージも試していない。**`deps-audit` の失敗を直接の理由とする拒否の実績は無い（未検証）**。
+
+登録の状態: main の ruleset 1 本が active、bypass 0、strict は false。required は 12 件で、`ci-complete` と `deps-audit` の context（`deps audit frame …`）を含む。`api-diff` は個別に登録せず、`ci-complete` の `needs` 経由（`deps-audit` は個別の required との 2 経路）。
+
+| 観察 | 結果 | 判定 |
+| --- | --- | --- |
+| open の #7564（head `761bbffb`） | required は `ai-review-gate` だけ failure（ほかは success か skipped）、未解決スレッド 0、`MERGEABLE`・`BLOCKED` | |
+| `ci-complete`・`deps-audit` が失敗中の open PR | 該当なし | |
+| main の更新の拒否（直近 1 か月の rule suite） | 12 件。`ai-review-gate` の失敗 5（うち 2 は未解決スレッドも）、未解決スレッドだけ 1、`PR title` の未完了 6。`deps-audit`・`ci-complete` を挙げるものは 0 | |
+| bypass で通った main の更新（直近 1 か月の rule suite。上より後の読み取り） | 9 件（12-02〜12-18、結線より前）。失敗中の必須は `codex / review` 2・`ai-review-gate` 7。各件の直前に bypass actor を 1 件足し、直後に外したことが ruleset の履歴にある | |
+| `deps-audit` が落ちた head `141601a3`・`0d477ae5`（4/6 の A） | `ci-complete` も failure（`ai-review-gate` も failure） | |
+| 結線（#7455 のマージ）以後に main へマージした PR 68 件（#7455 を含む） | 最終 head の `deps-audit`・`ci-complete` は全て success | |
+
+受け入れ条件との対応: 条件 1 は上の表が見たもので、直接の拒否は未検証。条件 2 は下の依頼。
+
+読みと限界（書き手の読み）:
+
+- ruleset を編集できる権限があれば必須チェックを外せる。#7455・#7532・#7542・#7556 は `ai-review-gate` が failure の head のままマージされ、各マージの時刻を含む約 10 秒、required から同 gate だけが外れた版があった（`deps-audit`・`ci-complete` は残る）。「失敗した検査が 1 つでもあれば必ず止まる」とは言えない。
+- bypass actor を足せば、`deps-audit`・`ci-complete` を含む全ての必須チェックを飛ばせる（上の 9 件の経路。登録の状態の bypass 0 は読み取り時点の値）。
+- strict が false なので、古い base での成功のままマージできる。マージ結果の違反や後の advisory はこのゲートで止まらない（main への push の run と定期の監査 `scheduled.yml` は後から見る）。
+- 監査の入口と `deny.toml` は PR の head の版で動く（#7500）。以上は読み取りの時点の状態。
+
+利用者への依頼（回答待ち。設定の変更は指示を待つ）:
+
+| 確認してほしいこと | 回答 |
+| --- | --- |
+| (1) required の 12 件はこのままでよいか | |
+| (2) `api-diff` を個別に登録するか | |
+| (3) strict を false のままにするか | |
+| (4) 名前の「frame (tool install only; …)」と context をいつ差し替えるか（2/6 から継続） | |
+| (5) 必須チェックを一時的に外す運用で、`deps-audit`・`ci-complete` を対象外にするか。bypass actor の一時追加（検査ごとには除けない）を使うか | |
+| (6) 使い捨ての draft PR を失敗させ、直接の拒否を見るか（4/6 の「残り」と同じ） | |
+
+残り: 上の回答と、定期の実行との境界（6/6・#1044）。
+
 ## 監査の検査の抜けを塞ぐ（#7500）
 
 2026-12-23 の記録。名前・規則・固定する値は〔提案〕・暫定で、決めるのは人。`DPOL-*` を満たした・確定したと述べない（ACPT-7・CG-2）。
