@@ -345,6 +345,7 @@ sc_write_kill_env() {
 }
 # sc_signal_child <信号> <pid> <親>: 送る直前に、pid が今も親の直接の子で、引数が親と同じことを確かめ直してから送る。
 sc_signal_child() {
+  local sc_sib_list
   sc_sib_list="$(sc_same_args_children "$3")" || return 1
   grep -qx "$2" < <(printf '%s\n' "${sc_sib_list}") || return 1
   kill -"$1" "$2" 2> /dev/null
@@ -486,6 +487,7 @@ sc_unk_check "a TERM to a batch child whose kill fails does not wait" '' '[ -z "
 # sc_hold_case <試験名> <止める trap の第 1 引数> <1=その trap を張った後で止める / 0=張る前で止める>
 sc_hold_case() {
   local sc_hold_name="$1" sc_hold_arg="$2" sc_hold_first="$3"
+  local sc_alive
   sc_pidfile="${work_dir}/sc.pid"
   sc_klog="${work_dir}/sc.klog"
   sc_hold_env="${work_dir}/sc-hold-env.sh"

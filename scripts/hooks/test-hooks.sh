@@ -74,7 +74,8 @@ fi
 # 並列のときに、ほかの part と重ねず単独で流す part（先に 1 本ずつ流す）。
 # 10: 偽の shellcheck の障壁が約 10 秒で打ち切り、同時に進んだ数を見る。起動が遅れると誤って落ちる。
 # 11: 中断（TERM・HUP）の試験。固定の眠り（0.3〜0.5 秒）での同期、秒数の上限、ps の観測があり、負荷で不安定になる。
-solo_parts="10 11"
+# 31: 固定の眠りでの待ちと中断の信号の試験があり、同じ基準に当たる。
+solo_parts="10 11 31"
 
 jobs_cap=8
 if [ -n "${TEST_HOOKS_JOBS+set}" ]; then
@@ -113,7 +114,8 @@ cleanup() {
 trap cleanup EXIT
 counts_dir="$(cd "${counts_dir}" && pwd)"
 
-# members <プロセスグループの並び>: そのグループに属するプロセスと、その子孫を「pid pgid」で 1 行ずつ出す。
+# members <プロセスグループの並び>: そのグループに属するプロセスと、その子孫を「pid:pgid」で 1 行ずつ出す。
+# 読む側は for で回す（here-string は一時ファイルを書けないと中身を飛ばす）。
 members() {
   ps -A -o pid= -o ppid= -o pgid= 2> /dev/null | awk -v groups="$1" -v self="$$" '
     BEGIN { n = split(groups, a, " "); for (i = 1; i <= n; i++) group[a[i]] = 1 }
@@ -123,14 +125,14 @@ members() {
         changed = 0
         for (p in parent) if (!(p in want) && (parent[p] in want)) { want[p] = 1; changed = 1 }
       } while (changed)
-      for (p in want) if (p != self) print p, pgid[p]
+      for (p in want) if (p != self) print p ":" pgid[p]
     }'
 }
 
 # signal_parts <信号> <実行中の part の pid> <members の出力>: part 本体を先に、残りを後に、1 プロセスに 1 回だけ送る。
 # ps が使えず members の出力が空のときは、part のプロセスグループ宛てに送る。停止中のプロセスは CONT が無いと TERM を処理できない。
 signal_parts() {
-  local sig="$1" roots="$2" list="$3" pid rest
+  local sig="$1" roots="$2" list="$3" pid entry
   if [ -z "${list}" ]; then
     for pid in ${roots}; do
       kill -"${sig}" -- "-${pid}" 2> /dev/null || true
@@ -142,46 +144,57 @@ signal_parts() {
     kill -"${sig}" "${pid}" 2> /dev/null || true
     kill -CONT "${pid}" 2> /dev/null || true
   done
-  while read -r pid rest; do
+  for entry in ${list}; do
+    pid="${entry%%:*}"
     case " ${roots} " in
       *" ${pid} "*) continue ;;
     esac
     kill -"${sig}" "${pid}" 2> /dev/null || true
     kill -CONT "${pid}" 2> /dev/null || true
-  done <<< "${list}"
+  done
 }
 
-# live_jobs: 実行中・停止中のジョブ（part のプロセスグループの先頭）の pid を roots に入れる。
-# 終わったジョブの pid は、番号が再利用されうるため含めない。
+# live_jobs: 実行中・停止中のジョブ（part のプロセスグループの先頭）の pid を roots に空白区切りで入れる。
+# 終わったジョブの pid は、番号が再利用されうるため含めない。一時ファイルは使わない（書けないと「対象なし」になる）。
 live_jobs() {
-  { jobs -pr; jobs -ps; } > "${counts_dir}/jobs" 2> /dev/null || true
-  roots="$(tr '\n' ' ' < "${counts_dir}/jobs")"
+  local nl=$'\n'
+  roots="$(jobs -pr; jobs -ps)" || roots=""
+  roots="${roots//${nl}/ }"
 }
 
 # 起動した part（背景ジョブ）とその子孫を止める。TERM で part の EXIT トラップに後始末をさせ、残れば KILL する。
 # 独自のプロセスグループを作る孫（part 8 の set -m 等）は、ps の親子関係で辿り、そのグループも控える。
 # 後の確認と KILL は ps を取り直し、控えたグループに今も属するプロセスとその子孫だけを対象にする（控えた pid へは送らない）。
+# 一度空になったグループは外して戻さない（番号が再利用されうる）。
 kill_parts() {
-  local roots="" list groups pid rest waited=0 alive
+  local roots="" list groups keep entry pid waited=0
   live_jobs
   [ -n "${roots// /}" ] || return 0
   list="$(members "${roots}")" || list=""
   groups="${roots}"
-  while read -r pid rest; do
-    if [ -n "${rest}" ]; then
-      groups="${groups} ${rest}"
-    fi
-  done <<< "${list}"
+  for entry in ${list}; do
+    groups="${groups} ${entry##*:}"
+  done
   signal_parts TERM "${roots}" "${list}"
   while :; do
     sleep 0.1
     waited=$((waited + 1))
     list="$(members "${groups}")" || list=""
-    alive="${list}"
+    keep=""
     for pid in ${groups}; do
-      if kill -0 -- "-${pid}" 2> /dev/null; then alive=1; fi
+      if kill -0 -- "-${pid}" 2> /dev/null; then
+        keep="${keep} ${pid}"
+        continue
+      fi
+      for entry in ${list}; do
+        if [ "${entry##*:}" = "${pid}" ]; then
+          keep="${keep} ${pid}"
+          break
+        fi
+      done
     done
-    [ -n "${alive}" ] || return 0
+    groups="${keep}"
+    [ -n "${list}${groups}" ] || return 0
     [ "${waited}" -lt 100 ] || break
   done
   live_jobs
@@ -248,6 +261,12 @@ start_part() {
   running_count=$((running_count + 1))
 }
 
+# is_count <語>: 算術に渡せる件数（9 桁以下の数字。先頭の余分な 0 は 8 進と読まれるので不可）。
+is_count() {
+  case "$1" in '' | *[!0-9]* | 0?*) return 1 ;; esac
+  [ "${#1}" -le 9 ]
+}
+
 # report_part <part>: 終わった part の出力を出し、計数を合算する。計数のファイルは、ちょうど 1 行の「passed failed」でなければならない。
 report_part() {
   local part="$1" rc="${part_rc[$1]}" file="${counts_dir}/counts.$1"
@@ -257,34 +276,34 @@ report_part() {
   if [ "${lines}" -eq 1 ]; then
     read -r part_passed part_failed rest < "${file}" || true
   fi
-  case "${part_passed}:${part_failed}:${rest}" in
-    :* | *::* | *[!0-9:]* | *:*[0-9])
-      echo "not ok - test-hooks: part ${part} ended without reporting its counts (exit ${rc})"
-      crashed=$((crashed + 1))
-      ;;
-    *)
-      passed=$((passed + part_passed))
-      failed=$((failed + part_failed))
-      # 計数のあとに非 0 で終わった part。失敗を報告した part（finish が 1 で終わる）は計数に入っているので足さず、
-      # 失敗 0 を報告したのに非 0 で終わったときだけ、計数と終了コードの不一致を 1 件の失敗として足す。
-      if [ "${rc}" -ne 0 ] && [ "${part_failed}" = "0" ]; then
-        echo "not ok - test-hooks: part ${part} exited ${rc} after reporting no failures"
-        exit_mismatch=$((exit_mismatch + 1))
-      fi
-      ;;
-  esac
+  if is_count "${part_passed}" && is_count "${part_failed}" && [ -z "${rest}" ]; then
+    passed=$((passed + part_passed))
+    failed=$((failed + part_failed))
+    # 計数のあとに非 0 で終わった part。失敗を報告した part（finish が 1 で終わる）は計数に入っているので足さず、
+    # 失敗 0 を報告したのに非 0 で終わったときだけ、計数と終了コードの不一致を 1 件の失敗として足す。
+    if [ "${rc}" -ne 0 ] && [ "${part_failed}" = "0" ]; then
+      echo "not ok - test-hooks: part ${part} exited ${rc} after reporting no failures"
+      exit_mismatch=$((exit_mismatch + 1))
+    fi
+  else
+    echo "not ok - test-hooks: part ${part} ended without reporting its counts (exit ${rc})"
+    crashed=$((crashed + 1))
+  fi
   reported=$((reported + 1))
 }
 
 # wait_one: どれかの part が終わるまで待ち、終了コードを控える。番号の順に、出せるところまで出力する（wait -n は bash 3.2 に無い）。
+# 生死はジョブ表で決める（kill -0 は再利用された番号を生きていると読む）。一覧が取れないと全て「終わった」側になるが、
+# 続く wait が本当の終わりまで待つので、終了コードは正しい。
 wait_one() {
-  local entry pid part rc still finished=0
+  local entry pid part rc still roots finished=0
   while [ "${finished}" -eq 0 ]; do
     still=""
+    live_jobs
     for entry in ${running}; do
       pid="${entry%%:*}"
       part="${entry##*:}"
-      if kill -0 "${pid}" 2> /dev/null; then
+      if case " ${roots} " in *" ${pid} "*) true ;; *) false ;; esac; then
         still="${still} ${entry}"
       else
         rc=0

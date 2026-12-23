@@ -442,13 +442,15 @@ fi
 # 静的な走査: 対象は run-dependency-audit.sh と check-rsa-absent.sh の 2 ファイル。scripts/*.sh の cargo-deny・cargo-audit の起動の行は固定のフラグを持つ
 ra_scan() { # 標準入力の行から、起動の形（直後にフラグが続く）で固定のフラグを欠くものを数える
   local n=0 line
+  # here-string やリダイレクトの失敗を「違反なし」と読まないよう、照合はシェル内の =~ で行う
+  local re_deny='(^|[ (])cargo[- ]deny --' re_cargo='(^|[ (])cargo audit( |$)' re_audit='(^|[ (])cargo-audit audit'
   while IFS= read -r line; do
     case "${line}" in '#'* | *'--version'*) continue ;; esac
-    if grep -Eq '(^|[ (])cargo[- ]deny --' < <(printf '%s\n' "${line}"); then
+    if [[ "${line}" =~ ${re_deny} ]]; then
       case "${line}" in *--locked*--disable-fetch* | *--disable-fetch*--locked*) ;; *) n=$((n + 1)) ;; esac
-    elif grep -Eq '(^|[ (])cargo audit( |$)' < <(printf '%s\n' "${line}"); then
+    elif [[ "${line}" =~ ${re_cargo} ]]; then
       n=$((n + 1))
-    elif grep -Eq '(^|[ (])cargo-audit audit' < <(printf '%s\n' "${line}"); then
+    elif [[ "${line}" =~ ${re_audit} ]]; then
       case "${line}" in *--no-fetch*) ;; *) n=$((n + 1)) ;; esac
     fi
   done
@@ -457,6 +459,7 @@ ra_scan() { # 標準入力の行から、起動の形（直後にフラグが続
 fa_ok "static scan: scripts have no run without fixed flags" test "$(cat "${HOOKS_DIR}"/../run-dependency-audit.sh "${HOOKS_DIR}"/../check-rsa-absent.sh | ra_scan)" = "0"
 fa_ok "static scan: positive control detects a run without --disable-fetch" test "$(printf '%s\n' 'cargo-deny --locked check bans' | ra_scan)" = "1"
 fa_ok "static scan: positive control detects cargo audit via cargo" test "$(printf '%s\n' 'cargo audit --no-fetch' | ra_scan)" = "1"
+fa_ok "static scan: positive control detects cargo-audit without --no-fetch" test "$(printf '%s\n' 'cargo-audit audit' | ra_scan)" = "1"
 
 # 記録の様式（docs/dependency-audit/record-form.md）が引く出力の行が、スクリプトの echo と様式の両方にある
 rf_form="${HOOKS_DIR}/../../docs/dependency-audit/record-form.md"
