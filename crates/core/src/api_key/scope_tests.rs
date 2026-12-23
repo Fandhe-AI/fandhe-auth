@@ -2,6 +2,7 @@
 //! ほかの api_key の試験が使う補助（検査を通した値・許可の fake での照合）も置く。
 
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Waker};
 use std::time::Duration;
 
@@ -29,6 +30,7 @@ use crate::dpop::thumbprint::Sha256Port;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected as HostInjected};
 use crate::host_authorizer::{AdminAction, AdminDenyReason, Decision, HostAuthorizer};
 use crate::ports::fixed::FixedRng;
+use crate::ports::{Rng, RngError};
 
 assert_not_impl!(GrantedScope: Clone);
 assert_not_impl!(GrantedScope: Default);
@@ -114,10 +116,20 @@ fn delegate(resource: &str) -> (String, AdminAction, String) {
     )
 }
 
+/// 乱数の呼び出しを数える。
+struct CountRng(FixedRng, AtomicUsize);
+
+impl Rng for CountRng {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.fill(buf)
+    }
+}
+
 struct ScopeRig {
     keys: MemoryApiKeyStore,
     sink: FakeAuthEventSink,
-    rng: FixedRng,
+    rng: CountRng,
     sha: Recording,
 }
 
@@ -126,7 +138,7 @@ impl ScopeRig {
         Self {
             keys: MemoryApiKeyStore::new(),
             sink: FakeAuthEventSink::always(Injected::Accept),
-            rng: FixedRng::new(11),
+            rng: CountRng(FixedRng::new(11), AtomicUsize::new(0)),
             sha: Recording::new(),
         }
     }
@@ -162,7 +174,12 @@ impl ScopeRig {
         out.map(|(_, k)| k)
     }
 
+    fn rng_calls(&self) -> usize {
+        self.rng.1.load(Ordering::SeqCst)
+    }
+
     fn assert_no_side_effects(&self) {
+        assert_eq!(self.rng_calls(), 0);
         assert_eq!(self.sha.calls(), 0);
         assert!(self.keys.change_kinds().is_empty());
         assert!(run(self.keys.list_api_keys(&owner())).unwrap().is_empty());
@@ -278,6 +295,8 @@ fn amth19_issue_stores_exactly_the_requested_scope_when_all_are_held() {
     let host = allow();
     assert!(run(rig.start(&host, &["write", "read"], EXP)).is_ok());
     assert_eq!(asked(&host)[1..], [delegate("read"), delegate("write")]);
+    // 拒否時の 0 回の陽性対照。
+    assert!(rig.rng_calls() > 0 && rig.sha.calls() > 0);
     let list = run(rig.keys.list_api_keys(&owner())).unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(
