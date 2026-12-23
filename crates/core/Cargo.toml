@@ -40,6 +40,10 @@ serde = { version = "1.0.230", default-features = false }
 # 既に Cargo.lock にある版。範囲は fandhe-auth-core の dev-dependencies だけで、本番の依存の木に入れない
 # （D-2026-12-14-1 の (3)(c) の常設の承認。期限 2027-06-14）。
 url = { version = "2.5.9", default-features = false }
+# 試験専用: 発行経路のトークンに RS256 の実署名をする口で、鍵を実行時に生成する（ring は RSA の鍵を作れない。SIGN-51）。
+# 本番の署名 crate の採用ではなく D-2026-12-17-5 の (3)(c)(i) の実施でもない（1.19.0 は Cargo.lock にある版。版と feature は crates/trial-deps と同じ）。
+# 範囲は fandhe-auth-core の dev-dependencies だけで、本番の依存の木に入れない（D-2026-12-14-1 の (3)(c) の常設の承認。期限 2027-06-14）。
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 
 [lints]
 workspace = true

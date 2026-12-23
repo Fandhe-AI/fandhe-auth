@@ -155,3 +155,39 @@ spec の本文は写さず ID で引く。基準: spec の pin は `e28b49f`、�
 - 本物の解析と署名での確認（`TASK-685`・`TASK-672`）、実際に発行したトークンでの確認（#1239・#1240）、流し直し（`TASK-125`・`ACPT-45`）。
 
 判定者・日付・結果: （空。人が記入する）
+
+## 5/8 core の発行経路で実署名のトークンを得る（#1239）
+
+基準は origin/main の `d981af2d`、spec の pin は `e28b49f`。生成器は `crates/core/src/jws_issue/issued_tokens.rs`、試験は同じ場所の `issued_tokens_tests.rs`。
+「実際に発行した」の範囲は core の発行経路まで。独立した Provider は無く、署名の口は試験専用（本番の口の実装は無い）。
+`SIGN-51` を満たしたことにも確定にもしない（`ACPT-7`・`CG-2`）。人のセキュリティレビュー（`TASK-83`）の代わりにもならない。
+
+| 種別 | ペイロードの組み立て | 署名の経路 | ES256 | RS256 |
+| --- | --- | --- | --- | --- |
+| アクセス | 本番（`AccessTokenClaims`） | `issue_for_client` | 100 | 100 |
+| Logout | 本番（`LogoutTokenClaims`） | `issue_logout_token` | 100 | 100 |
+| ID | 試験側（本番の部品は無い。`TASK-284`） | `issue_for_client` | 100 | 100 |
+
+- 600 件は全て異なり、署名は JWKS の公開鍵での実検証で全て通った。ペイロードの差し替え・署名の 1 バイトの改変・鍵の除去・別の鍵の JWKS と、合成の RS256 の署名は合格 0 件。
+- RS256 は署名と検証が同じ `aws-lc-rs` で、別の実装での検証ではない。
+- 実行: `cargo test -p fandhe-auth-core --locked --lib -- jws_issue:: jws_verify::`（終了コード 0）。`--nocapture` の出力にトークンの先頭の形は 0 件。
+- 依存の監査は未検証: `make audit-fetch` と `make audit-run` は、手元の advisory DB が clean でなく終了コード 2（検査不能）。DB は消していない。CI の `deps-audit` で確かめる。
+- 試験が効くことの確認: RS256 の口を合成の口に替える、登録の方式を取り違える、RS256 の検証の補助を常に合格にする、の 3 つを一時的に 1 つずつ入れ、どれも失敗することを見てから戻した。
+- 依存: core の dev-dependencies に `aws-lc-rs` 1.19.0 を足した（`D-2026-12-14-1` の (3)(c)）。本番の依存の木には現れない。本番の署名 crate の採用ではなく、`D-2026-12-17-5` の (3)(c)(i) の実施でもない。
+  2/8 の「実署名のための暗号 crate は足さない」は client の試験の範囲の案で、これは core の dev だけ。`task-32-crypto-backend.md` の当時の記録（`aws-lc-rs` の根は `trial-deps` の dev だけ）から、core の dev の辺が増えた。
+
+次の 4 点は Claude の案で、採否は人が決める。
+
+- 生成器の置き場を core の試験にすること（client が依存できる workspace の crate は `secret` だけのため。`LIB-16`）。
+- 1 区画 100 件（要件の値ではない）。
+- `aws-lc-rs` を dev 依存に足すこと。
+- ID のペイロードを試験側で組むこと。
+
+6/8（#1240）への引き継ぎ:
+
+- Logout の `jti` は件目から作るので、ES256 と RS256 の区画で同じ値が現れる。`jti` の一意性を数える確認には使わない。
+- `issue_provider_tokens` を使い、core の `jws_verify` の全段に通す。`Rs256VerifyPort` の実検証の口は 6/8 で足す。
+- client の薄い検証部と `REQ-16` には、このトークンを渡せていない。残りは `TASK-685`・`TASK-672`・`TASK-125`・`ACPT-45`。
+- ID のクレームの形を `SIGN-12` と照合しても、試験側で組んだものを試験で見る循環になるので合格に数えず、`TASK-284` の後に流し直す。
+
+判定者・日付・結果: （空。人が記入する）
