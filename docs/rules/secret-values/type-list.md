@@ -2,7 +2,7 @@
 
 `.claude/rules/secret-values.md` から原文のまま移した。型を足す変更はここへ 1 行足す（SECR-10・SECR-29。一覧の置き場と形は TASK-512 で決める）。
 
-試験専用の入れ物の行は `./type-list-test-only.md` に原文のまま移した（`type-list.md` を 30 KB 以内に保つため。足すときはそちらへ 1 行足す）。
+試験専用の入れ物の行は `./type-list-test-only.md` に原文のまま移した（`type-list.md` を 30 KB 以内に保つため。足すときはそちらへ 1 行足す）。`fandhe-auth-client` の試験専用の入れ物の行は、`type-list-test-only.md` も 30 KB を超えないように `./type-list-test-only-client.md` に分けた（足すときはそちらへ 1 行足す）。
 
 - `fandhe-auth-core` の `WebauthnStatePayload`・`WebauthnState`（`crates/core/src/db_contract/webauthn_state.rs`。公開。challenge を含みうる state の本体を `SecretString`（16 進）で持ち、`expose` だけで取り出す。`Debug` は固定の文字列、`PartialEq` は実装しない。TASK-588・SECR-10・SECR-29・SECR-30。秘密値扱いは暫定で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
 - `fandhe-auth-core` の `StateId`（`crates/core/src/passkey_state.rs`。crate 内。乱数で作る state ID の正規形（小文字 16 進のハイフン区切り 36 文字）を `SecretString` で持ち、取り出しは `StateId::expose` だけ（store 用の ID への変換は `store_id_from_text` で、保存境界の直前に限る。TASK-190 2/8）。`Debug` は固定の文字列で、`Display`・`PartialEq`・`Hash` は実装しない。TASK-190 1/8・PKEY-9・HOST-4・SECR-10・SECR-29・SECR-30・SECR-32・SECR-33。秘密値扱いは暫定で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
@@ -58,4 +58,3 @@
 - `fandhe-auth-client` の `CallbackParams`・`CodeExchangeRequest`・`ExchangedTokens`・`PartiallyMatched`（`crates/client/src/authorization_start/callback.rs`。crate 内。コールバックの `state`・`iss`（秘密値ではないが未検証の外部の値）・認可コードと、交換で得たアクセストークンを `SecretString`（ID トークンは `PresentedToken`）で持つ。`CodeExchangeRequest` は参照で持ち、`code_verifier` は送信用の `expose_code_verifier` でだけ読める。`Debug` は固定の文字列で、`Display`・`Clone`・`Default`・`PartialEq` は実装しない。`PendingAuthorization` は値を返す口を持たないまま。TASK-320 2/8・SECR-10・SECR-29・SECR-30・SECR-32。秘密値扱いは暫定で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
 - `fandhe-auth-core` の `SetCookieValue`（`crates/core/src/session_cookie/set_cookie_value.rs`。crate 内。セッション値を含みうる `Set-Cookie` の値を `SecretString` で持ち、`into_secret` で move で渡す。`Debug` は固定の文字列で、`Clone`・`PartialEq`・`Display` は実装しない。TASK-214 2/8・SECR-10・SECR-29・SECR-32。秘密値扱いは暫定で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
 - `crates/client/src/authorization_start/callback/tests.rs` の `Exchange`・`TestClaim`・`Verifier`（`Exchange` は渡された認可コードを、`TestClaim` は ID トークンの `nonce`・`at_hash` を `SecretString` で持ち、`Verifier` は `TestClaim` を持つ。試験 module 内の非公開の型。`Debug` は実装しない。TASK-320 2/8・SECR-10・SECR-29・SECR-30・SECR-32。試験専用の入れ物）
-- `crates/client/src/thin_verifier/tests/id_token_fakes.rs` の `Val`・`Segments`・`Setup`・`Decoder`（`Val` は偽の ID トークンの文字列のクレームを `SecretString` で持ち、`Segments` は `Val` を、`Setup` は `Segments` を持つ。`Decoder` は偽の解析の口で `Segments` を持つ。結線の試験では `nonce`・`at_hash` が入る。組み立てた後の `Rig` は検証部の中の偽の口として `Segments` を持つ。`Debug` は実装しない。TASK-320 4/8・SECR-10・SECR-29・SECR-30・SECR-32。試験専用の入れ物）
