@@ -19,7 +19,7 @@ fn cookie() -> SessionCookieAttributes {
 }
 
 /// 試験用のセッション値。固定の値を直書きせず、呼ぶたびに作る。
-fn random_value() -> String {
+pub(super) fn random_value() -> String {
     let mut bytes = [0u8; 32];
     SystemRandom::new().fill(&mut bytes).expect("system rng");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -260,14 +260,7 @@ fn value_type_has_two_public_constructors() {
         .collect();
     assert_eq!(
         all_fns,
-        [
-            "fmt",
-            "into_secret",
-            "build",
-            "clear",
-            "assemble",
-            "is_cookie_octet"
-        ]
+        ["fmt", "into_secret", "build", "clear", "assemble"]
     );
     // 型 2 つと上の 3 関数だけ。`pub`・`pub(super)` の入口が増えれば数が変わる。
     assert_eq!(code.matches("pub").count(), 5);

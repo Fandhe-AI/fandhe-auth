@@ -85,7 +85,76 @@ DB の時刻の口の実装、周期の実行、記録の保存、警報の道�
 
 ## 2/6 閾値の判定（#654）
 
-未着手。
+原文の確認は実装の計画の段の記述（`AVLB-31`・`CLM-20`・`D-2026-10-17-19` の (2)(3)・`D-2026-12-08-3` の (3)(e)(h)）による。
+実装の段では `docs/spec` を読んでおらず、確かめ直していない。両方の行は検討中で、ステータスは変えない。
+
+### 作ったもの
+
+`crates/core/src/clock_offset/threshold.rs` の `judge`（名前は全て仮称。`pub(crate)`。I/O と状態を持たない）。
+T_skew の初期値は 5 秒で、閾値はその半分（初期値では 2,500 ms）。超えたら警報の対象。
+T_skew は検査済みの型 `TSkew`（仮称）を引数で受ける。受け付けるのは 1 ms から初期値の 5,000 ms までで、初期値より緩い値と 0 以下の値は拒否する（締める側だけ）。
+締める側の口は、`CLM-20` の行の 2026-12-09 の追記（`D-2026-12-09-2` の (3)(V-02) の (2)。向きの記録）による。この口は PR のレビュー指摘を受けて足した。
+この追記は、手元の spec の写し（版は確かめていない）の行を読んだ。下限に 1 ms より大きい値は置かない（spec に値が無い）。
+差は整数のミリ秒なので、奇数の T_skew の半分の切り捨ては判定の結果を変えない。
+
+| 入力 | 結果 |
+| --- | --- |
+| 幅の全体が閾値の外 | `Alert(Exceeded)` |
+| 幅の全体が閾値の内（ちょうど 2,500 ms を含む） | `Within` |
+| 幅が閾値をまたぐ | `Alert(MayExceed)` |
+| 不明のうち `OutOfRange` | `Alert(MayExceed)` |
+| ほかの不明（DB の失敗・期限切れ・時計の逆行） | `Unknown(理由)` |
+
+受け入れ条件は「差が T_skew の半分を超えると警報が出る(CLM-20)」。この段では判定が警報を返すところまでと読む。
+残り: 警報を出す（知らせる口）は 3/6（#655）で、この段では満たしていない。
+
+次は Claude の案で、決定ではない: またぐ幅と `OutOfRange` を警報に含める、不明を別の結果にする、T_skew の定数をこの module に置く。
+
+### 試験と観点の対応
+
+単体は `clock_offset/threshold/tests.rs`、記録器とつなぐ試験は `clock_offset/tests.rs`。
+
+| 観点 | 試験 |
+| --- | --- |
+| 閾値は T_skew の半分 | `avlb31_threshold_is_half_of_t_skew` |
+| 緩める値と 0 以下の拒否 | `clm20_t_skew_rejects_looser_and_non_positive_values` |
+| 締めた値で閾値が下がる（境界・奇数） | `avlb31_tightened_t_skew_moves_the_threshold`・`avlb31_tightened_t_skew_alerts_the_recorded_skew` |
+| ちょうど半分は超えていない | `avlb31_exactly_half_is_within` |
+| 進み・遅れの両方の超過 | `avlb31_over_half_alerts_for_both_signs` |
+| 閾値をまたぐ幅 | `avlb31_range_across_the_threshold_may_exceed`・`avlb31_round_trip_across_the_threshold_may_exceed` |
+| `i64` の端と `OutOfRange` | `avlb31_extreme_values_do_not_overflow`・`avlb31_out_of_range_alerts` |
+| 不明を差なしにしない | `avlb31_unknown_is_neither_within_nor_alert`・`avlb31_db_failure_is_not_judged_within` |
+| `Debug` に値が出ない | `avlb31_judgment_debug_has_no_value` |
+| 超えた側のインスタンスだけが警報（受け入れ条件） | `avlb31_only_the_instance_over_half_of_t_skew_alerts` |
+| ずれの変化に判定が追随する | `avlb31_judgment_follows_the_recorded_skew` |
+
+### 検証
+
+- `cargo test -p fandhe-auth-core --lib --locked clock_offset`: 23 件合格。
+- `make lint`・`make build`・`make test`・`make check`: 終了コード 0。
+- 検出力: 次の一時的な変更ではいずれも試験が失敗し、戻した。`>` を `>=` にする（3 件）、`max < -閾値` の側を消す（2 件）、
+  またぐ幅を `Within` にする（3 件）、不明を `Within` にする（2 件）。
+- `TSkew` を足した指摘の修正の後: `cargo test -p fandhe-auth-core --locked`（失敗 0）・`make lint`・`make build` が終了コード 0。
+  `make check` は一括では時間切れで、内訳の走査を分けて実行して通ることを確かめた。全 workspace の `make test` は時間切れで完了しておらず未検証。
+  上の 23 件は修正前の件数で、検出力の確かめは流し直していない。
+- セキュリティの確認は実装した agent の自己確認だけで、`security-auditor` の監査と人のレビューは受けていない。
+
+### 限界
+
+- 本番の呼び手は無い。実物の DB の時刻では未検証で、合格は偽物を使った単体試験だけ。
+- DB の応答が遅いと幅が広がり、誤警報があり得る。
+- 不明が続く間は超過を検出できない。
+
+### 未決（人が決める）
+
+1. T_skew の定数の最終の置き場（`CLM-20` の予定の置き場は任意の別 crate）。
+2. 組込み先の設定（`AuthConfig`。仮称）から `TSkew` への受け渡しと関係式の検査。関係式の検査は `TASK-726` が受け持つと読む（`D-2026-12-09-2` の (3)(V-02)。記録者の当てはめ）。受け渡しの受け持ちは未定。型と口は crate 内なので、組込み先はまだ値を設定できない。
+3. またぐ幅と `OutOfRange` を警報に含めるか。
+
+### 3/6 への申し送り
+
+- `Unknown` をどう知らせるか、同じ状態が続くときの重複をどう扱うかを決める。
+- `latest()` の古さは `measured_at_ms` で見る。`SequenceExhausted` の扱いも決める。古さの上限は推測で置かない。
 
 ## 3/6 知らせる口（#655）
 

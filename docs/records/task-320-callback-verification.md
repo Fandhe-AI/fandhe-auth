@@ -183,6 +183,82 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 判定日:
 結果:
 
+## 4/8 ID トークンの検証の組み込み（#1169）
+
+根拠の ID: `OCL-47`（模擬の範囲で確定）、`OCL-54`・`OCL-55`・`OCL-59`（検討中）、`SIGN-5`・`SIGN-16`・`SIGN-17`・`SIGN-45`・`SIGN-47`・`SIGN-50`、
+`LIB-16`、`DPOL-4`・`DPOL-28`・`DPOL-47`、`HOST-23`、`SECR-10`・`SECR-11`・`SECR-30`。どの行も満たしたとは言わない（`ACPT-7`）。
+
+検証部（`thin_verifier/id_token.rs` の `IdTokenVerifier`）が、薄い検証部の段と JWKS の取り直しをつなぎ、口 `IdTokenVerifyPort` を実装する。
+
+### 読み（Claude の読み・案。決定ではない）
+
+- `TASK-322` の設定を前提にする（#1169 の受け入れ条件。Claude の読み）: 方針は `VerifierPolicy::new` だけで作り、空の許可リストは拒否、
+  `typ` は `TokenKind::Id` に固定する。`issuer`・`client_id`・登録の署名方式は呼び出し側から受け、discovery から導かない。
+  文字列の設定から方式を作る経路は `TASK-324`。
+- 許可する署名方式は登録の 1 つだけを受ける（`SIGN-5` の読み）。署名の口の方式が違えば作らない。長さの上限は呼び出し側の必須の引数で、値は置かない。
+- 作成時と違う `issuer`・`client_id` は、どの口も呼ばずに `IssMismatch`・`AudMismatch` にする（別の発行者の鍵で検証しないため）。
+- 時刻が得られないときは `Expired` にする。
+- 署名の対象と署名は crate が提示されたトークンから切り出し、解析の口には作らせない。
+- `nonce` の照合は 2/8 のまま `complete` が行う。
+- `nbf` は任意のクレームで、あるなら整数の秒に限り `now < nbf` を `not_yet_valid` で拒む（許容 0。core の `jws_verify` に揃える。
+  `SIGN-16` は検討中で、満たしたとは言わない）。薄い検証部の `check_claims` に置くので、アクセストークンと `logout_token` にも当たる。
+- ID トークンの `aud` は `client_id` 以外の要素を拒む。信頼する追加の `aud` の設定は無いため（OIDC Core 3.1.3.7 の安全側の読み）。
+  `azp` はあれば `client_id` との一致を求め、`aud` が複数要素なら必須にする。拒否は `AudMismatch`。この `aud`・`azp` の扱いでは、アクセストークンと `logout_token` の判定は変えていない。
+
+### 足した試験（全て偽の口〔モック〕）
+
+- `thin_verifier/tests/id_token.rs`: 作れない設定、ES256・RS256 の受理、署名の口に渡る文字列、拒否の理由の表と署名の口の回数、
+  `max_stale`、時刻の不明、知らない `kid` だけが取り直しを促すこと、期待値の取り違え、`Debug`。
+- 同じファイルの `untrusted_audiences_and_authorized_parties_are_rejected`: `aud` と `azp` の組の受理と拒否。
+- `nbf`: 同じファイルの拒否の表（未来・整数でない値・`exp` が先）と `a_not_before_up_to_now_is_accepted`、
+  `thin_verifier/tests.rs` の `nbf_is_checked_for_every_kind`（3 種別）。
+- `authorization_start/callback/tests/id_token_wiring.rs`: 本物の `IdTokenVerifier` を `complete` に渡し、受理、拒否の理由、`nonce`、署名と `nonce` の順。
+- 偽の口は `thin_verifier/tests/id_token_fakes.rs`（2 つの試験で共有するため、`mod tests` を `cfg(test)` のまま crate 内に見せた）。
+
+### 変異の確認（作業ツリーで一時的に入れて戻した。括弧は落ちた試験の例）
+
+- `aud` に `redirect_uri` を渡す（結線の試験を含む 10 件）。
+- `TokenKind::Id` を `Access` にする（`a_correct_token_is_accepted_for_both_algorithms` など 10 件）。
+- 署名の口の拒否を捨てる（`each_defect_is_rejected_with_its_reason` など 11 件）。
+- 作成時の方式の一致の検査を外す（`unusable_settings_do_not_make_a_verifier`）。
+- `issuer`・`client_id` の一致の検査を外す（`different_expectations_are_rejected_before_any_port`）。
+- `keys.select` を `select_key` にする（`only_an_unknown_kid_prompts_a_refetch`）。
+- 時刻が得られないときに 0 を使う（`an_unknown_time_is_treated_as_expired`）。
+- `aud`・`azp` の追加の検査の結果を捨てる（`untrusted_audiences_and_authorized_parties_are_rejected`）。
+
+### 限界
+
+- 解析・署名・時計・JWKS の取得の本番の実装は無く、実物の ID トークンは検証できない。
+- 解析の口の義務（厳格な base64url・重複キー・`crit` などの拒否）は型では保証できない。
+- JWKS がその発行者のものかは型で確かめられず、呼び出し側の前提になる。
+- `PartiallyMatched` は、本番の口と `state` の一度だけの使用が無いため、セッションの発行の根拠にしない。
+- 専用の監査エージェント（`security-auditor`）による監査は実行していない。行ったのは実装者の自己点検だけで、
+  人のセキュリティレビュー（`TASK-83`）の代わりにならない。実行したら、日付と結果をこの節に追記する。
+  2026-12-23 の追記: 中断した作業の引き継ぎで、実装エージェントが OWASP Top 10 の観点の自己点検を行い、直す点は見つけなかった
+  （監査エージェントによる監査ではなく、上の「実行していない」は変わらない）。
+
+### 範囲外
+
+- 件数の試験（#1170・#1171）、拒否の記録（#1172）、結果の整理（#1173）、`state` の一度だけの使用（`TASK-321`）。
+- 解析の本番の実装（`TASK-685`）、署名の本番の実装（暗号 crate の採否は人の記録待ち）、文字列の設定から方式を作る経路（`TASK-324`）、公開 API 化。
+- 未来の `iat` の拒否（許容幅の扱いが未決）。今は未来の `iat` でも通る。`check_claims` の TODO は `TASK-320`（#1165）で追う。
+  専用の issue は起票していない（利用者の承認が要る）。
+- 信頼する追加の `aud` を受ける設定。
+
+### 人が確かめる点
+
+- 登録の署名方式を 1 つに限ること。
+- `issuer`・`client_id` の取り違えを `IssMismatch`・`AudMismatch` に含めること（#1172 で区別が要るか）。
+- `IdTokenVerifyPort` は crate 内の差し替え口として残る。公開 API にするときは外から差し替えられない形にする（`OCL-59` の (a)）。
+- `TokenKind::Id` の必須・禁止のクレームは〔提案〕のまま。
+- `nbf` の許容 0、区分の綴り `not_yet_valid`、アクセストークンと `logout_token` にも当てること。
+- `aud` の追加の要素を全て拒むことと、`azp` の扱い。`scripts/secret-expose-list.txt` に足した 2 行（`check_sole_audience` と `ShapeChecked::decode`。`SECR-16`）。
+- 型・module・区分の名前と置き場。
+
+判定者:
+判定日:
+結果:
+
 ## 開始の処理の試験と走査の強化（#7501）
 
 `TASK-320` 1/8 の AI の一次監査で出た低の指摘のうち、コードと試験に触れる 4 件。本番の振る舞いは変えていない。

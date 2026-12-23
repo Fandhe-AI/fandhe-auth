@@ -13,6 +13,8 @@ use super::super::provider_metadata::{
 use super::super::request_values::{RandomFailed, RandomSource, at_hash, base64url};
 use super::super::{AuthorizationSettings, AuthorizationStarter, StartedAuthorization};
 use super::*;
+
+mod id_token_wiring;
 use crate::thin_verifier::{
     AllowedAlg, ClaimSet, DecodedJws, ExpectedAudience, JwkEntry, SignatureRejected,
     ThinJwsVerifyPort, TokenKind, VerifierPolicy, check_claims, check_header, select_key,
