@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # deny.toml の例外（r-efi@=6.0.0 の LGPL と libfuzzer-sys@=0.4.13 の NCSA）が効く前提を `cargo metadata --locked --all-features` と Cargo.lock で確かめる（TASK-673 (3/6)・TASK-680 2/6・DPOL-22・DPOL-24）。
-# 呼び出し元: `make license-exceptions`。CI へは scripts/lint.sh（`make lint`・lint ジョブ）から呼ばれる。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
+# 呼び出し元: `make license-exceptions`・scripts/run-dependency-audit.sh（`make audit-run`・定期の監査）。CI へは scripts/lint.sh（`make lint`・lint ジョブ）から呼ばれる。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
 # 根拠: 利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。spec の D-2026-12-19-14 の (3) に記録済み）。cargo-deny の例外は名前と版だけを見るため、
 #       出所の差し替え（git・path・[patch]）や式の変化（単独 LGPL）を cargo deny 単独では止められない。ここで補う。
 #
@@ -15,10 +15,12 @@
 #          allow や clarify に LGPL〔D4〕・NCSA〔D9〕が入った・コメント以外の行にバックスラッシュがある。"\u004cGPL…" の形の逃げを塞ぐ）。
 #   D7・D8 deny.toml の [licenses] の節の想定外の行（allow の複数行の形・confidence-threshold 以外のキー・別の licenses の見出し・節の外の licenses の語）が D7、
 #          allow に既知の一覧（KNOWN_ALLOW）に無い項目があれば D8、allow の配列が閉じない形・配列中の見出しは ID を出さず 2 で止まる。allow の行が無い・2 つ以上ある形も D7。削除・並べ替えと confidence-threshold の値は見ない。
-#          [bans] の skip 系・[advisories] の ignore はこの検査の対象外（期限は make deny-expiry）。
+#          [bans] の skip 系・[advisories] の ignore はこの検査の対象外（値は make deny-settings、期限は make deny-expiry）。
 #   E1 cargo-deny が自動で読む別の例外のファイル（deny.exceptions.toml・.deny.exceptions.toml・.cargo/deny.exceptions.toml）がある。検査する workspace のディレクトリから
 #      リポジトリのルートまでの各ディレクトリで、存在だけで違反にする（未追跡・シンボリックリンク・ディレクトリも含む）。cargo-deny 0.19.8 は --config を渡しても、
 #      manifest のディレクトリとその上位の全てのディレクトリにあるこの 3 つの名前を読む（実行で確かめた。リポジトリの外の上位は見ない）。
+#   G1 追跡されている Cargo.toml（.agents/ の見本を除く）が、ルートの Cargo.toml でも検査する workspace のメンバーでもない
+#      （exclude した Cargo.lock の無い crate など、どの依存の検査も見ないもの）。まだ git add していないものは見ない。
 # 例外の対象が依存に 1 つも無いときは合格（例外は使われないだけで、緩みにならない。無いことは情報として出す）。
 # 範囲: ルートの workspace と crates/trial-deps/fuzz（別 workspace）。git が追跡する Cargo.lock（.agents/ の見本を除く）がこの 2 つ以外にあれば検査不能（2）。
 # 毎回、先に自己試験を流す。出力は規則名・crate 名・版・件数だけ（license・source・パスは出さない。ただし E1 は固定の 3 つの名前の相対パスを出す）。
@@ -28,6 +30,7 @@
 # 終了コード: 0 合格 / 1 違反または自己試験の失敗 / 2 検査不能（fail-closed）。
 set -euo pipefail
 unset CDPATH
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib.sh
 source "${DIR}/lib.sh"
@@ -544,24 +547,117 @@ licenses = 1'}"
       done
     done
   done
-  log "selftest ok (S1-S96, E1 x 72)"
+  selftest_manifests
+  log "selftest ok (S1-S103, E1 x 72)"
+}
+
+# G1 の自己試験。使い捨ての git repo と path だけの workspace で、本物の git・cargo metadata を使う。
+selftest_manifests() {
+  local g="${WORK}/g" ws p got grc allowed="${WORK}/g.allowed"
+  mkdir -p "${g}" || {
+    log "error: cannot create selftest dir; cannot inspect"
+    exit 2
+  }
+  mkfix "${g}/crates/a" a 0.1.0 MIT - && mkfix "${g}/crates/ghost" ghost 0.1.0 MIT - && mkfix "${g}/crates/日本" nonascii 0.1.0 MIT - &&
+    mkfix "${g}/${EXC2_WS}" fz 0.1.0 MIT - && mkfix "${g}/.agents/sample" sample 0.1.0 MIT - || exit 2
+  # メンバーは自分の [workspace] を持てない
+  printf '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2024"\n' >"${g}/crates/a/Cargo.toml"
+  printf '[workspace]\nresolver = "3"\nmembers = ["crates/a"]\nexclude = ["crates/ghost", "crates/日本", "%s", ".agents"]\n' "${EXC2_WS}" >"${g}/Cargo.toml"
+  if ! git -c core.hooksPath=/dev/null init -q "${g}" >/dev/null 2>&1 ||
+    ! GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "${g}" add -f -- Cargo.toml crates .agents >/dev/null 2>&1; then
+    log "error: cannot create selftest repo; cannot inspect"
+    exit 2
+  fi
+  : >"${allowed}"
+  for ws in . "${EXC2_WS}"; do
+    (cd "${g}/${ws}" && cargo generate-lockfile --offline >/dev/null 2>&1) || {
+      log "error: cannot create selftest lockfile (G1); cannot inspect"
+      exit 2
+    }
+    run_meta "${g}/${ws}" offline "${WORK}/g.json" "${WORK}/g.err" || exit 2
+    grc=0
+    member_manifests "${WORK}/g.json" "${ws}" >>"${allowed}" || grc=$?
+    expect "S97-${ws}" 0 "" "${grc}" ""
+  done
+  # exclude した crate と非 ASCII のディレクトリだけが残る（メンバー・ルート・fuzz・.agents/ の見本は合格）
+  grc=0
+  got="$(judge_manifests "${g}" "${allowed}")" || grc=$?
+  expect S98 0 $'G1 crates/??????/Cargo.toml\nG1 crates/ghost/Cargo.toml' "${grc}" "${got}"
+  # まだ git add していない manifest は見ない
+  mkfix "${g}/crates/untracked" untracked 0.1.0 MIT - || exit 2
+  grc=0
+  got="$(judge_manifests "${g}" "${allowed}")" || grc=$?
+  expect S99 0 $'G1 crates/??????/Cargo.toml\nG1 crates/ghost/Cargo.toml' "${grc}" "${got}"
+  # 除いた crate を index から外せば合格
+  git -C "${g}" rm -q -r --cached -- crates/ghost "crates/日本" >/dev/null 2>&1 || exit 2
+  grc=0
+  got="$(judge_manifests "${g}" "${allowed}")" || grc=$?
+  expect S100 0 "" "${grc}" "${got}"
+  grc=0
+  judge_manifests "${WORK}/no-such-repo" "${allowed}" >/dev/null 2>&1 || grc=$?
+  expect S101 2 "" "${grc}" ""
+  grc=0
+  judge_manifests "${g}" "${WORK}/no-such-file" >/dev/null 2>&1 || grc=$?
+  expect S102 2 "" "${grc}" ""
+  # workspace の root の外の manifest は読めない形
+  p='{"workspace_root":"/w","workspace_members":["x"],"packages":[{"id":"x","manifest_path":"/other/Cargo.toml"}]}'
+  printf '%s\n' "${p}" >"${WORK}/g.json"
+  grc=0
+  member_manifests "${WORK}/g.json" . >/dev/null || grc=$?
+  expect S103 2 "" "${grc}" ""
 }
 
 cleanup() { rm -rf "${WORK}" 2>/dev/null || true; }
 
-# tracked_locks: 追跡された Cargo.lock の一覧（.agents/ の見本を除く。sort 済み）。git か sort が失敗すれば 2。
-tracked_locks() {
-  local out f
-  local -a list=()
-  out="$(git -C "${ROOT_DIR}" ls-files 2>/dev/null)" || return 2
-  while IFS= read -r f; do
+# tracked_names <root> <ファイル名>: 追跡されたその名前のファイルを NUL 区切りで出す（.agents/ の見本を除く）。git が失敗すれば 2。
+tracked_names() {
+  local f list="${WORK}/tracked"
+  git -C "$1" ls-files -z >"${list}" 2>/dev/null || return 2
+  while IFS= read -r -d '' f; do
     case "${f}" in
       .agents/*) ;;
-      Cargo.lock | */Cargo.lock) list+=("${f}") ;;
+      "$2" | */"$2") printf '%s\0' "${f}" ;;
     esac
-  done <<<"${out}"
-  [ "${#list[@]}" -gt 0 ] || return 0
-  printf '%s\n' "${list[@]}" | sort || return 2
+  done <"${list}"
+}
+
+# tracked_locks: 追跡された Cargo.lock の一覧（sort 済み）。git か sort が失敗すれば 2。
+tracked_locks() {
+  tracked_names "${ROOT_DIR}" Cargo.lock | tr '\0' '\n' | sort
+  local -a ps=("${PIPESTATUS[@]}")
+  pipe_ok "${ps[@]}" || return 2
+}
+
+# member_manifests <metadata.json> <workspace>: メンバーの manifest をリポジトリのルートからの相対で NUL 区切りに出す。読めなければ 2。
+member_manifests() {
+  local prefix=""
+  [ "$2" = "." ] || prefix="$2/"
+  jq -j --arg prefix "${prefix}" '
+    (.workspace_root + "/") as $r | .workspace_members as $m
+    | if ($m | length) == 0 then error("no members") else . end
+    | .packages[] | select(.id as $i | $m | index($i))
+    | if (.manifest_path | startswith($r)) then $prefix + .manifest_path[($r | length):] + "\u0000" else error("outside") end' "$1" 2>/dev/null || return 2
+}
+
+# judge_manifests <root> <member_manifests の出力のファイル>: ルートでもメンバーでもない追跡された Cargo.toml を G1 で出す。読めなければ 2。
+judge_manifests() {
+  local f a ok names="${WORK}/names" out="${WORK}/g1"
+  local -a allowed=("Cargo.toml")
+  [ -r "$2" ] || return 2
+  while IFS= read -r -d '' a; do allowed+=("${a}"); done <"$2"
+  tracked_names "$1" Cargo.toml >"${names}" || return 2
+  : >"${out}"
+  while IFS= read -r -d '' f; do
+    ok=0
+    for a in "${allowed[@]}"; do
+      [ "${f}" != "${a}" ] || ok=1
+    done
+    [ "${ok}" -eq 1 ] && continue
+    # パスは PR 由来の値なので、出す文字を絞る
+    f="$(printf '%s' "${f}" | LC_ALL=C tr -c 'A-Za-z0-9._/-' '?')" || return 2
+    printf 'G1 %s\n' "${f}" >>"${out}"
+  done <"${names}"
+  LC_ALL=C sort "${out}" || return 2
 }
 
 # extra_config_files <root> <workspace>: cargo-deny が自動で読む別の例外のファイルのうち、workspace のディレクトリから root までの各ディレクトリに
@@ -590,7 +686,7 @@ extra_config_files() {
 main() {
   reject_args "$(basename "$0")" "$@"
   local c
-  for c in cargo jq awk sort mktemp mkdir rm grep git; do
+  for c in cargo jq awk sort mktemp mkdir rm grep git tr; do
     require_cmd "${c}" || exit 2
   done
   if ! cd "${ROOT_DIR}" 2>/dev/null; then
@@ -636,6 +732,7 @@ main() {
     exit 2
   fi
 
+  : >"${WORK}/allowed"
   for ws in "${WORKSPACES[@]}"; do
     have="${ROOT_DIR}/${ws}"
     out="$(extra_config_files "${ROOT_DIR}" "${ws}")" || {
@@ -645,6 +742,10 @@ main() {
     [ -z "${out}" ] || viol="${viol}[${ws}] E1 ${out//$'\n'/ }"$'\n'
     run_meta "${have}" locked "${WORK}/meta.json" "${WORK}/meta.err" || {
       log "error: cargo metadata did not run (${ws}); cannot inspect"
+      exit 2
+    }
+    member_manifests "${WORK}/meta.json" "${ws}" >>"${WORK}/allowed" || {
+      log "error: cannot list workspace members (${ws}); cannot inspect"
       exit 2
     }
     out="$(judge_meta "${WORK}/meta.json")" || {
@@ -676,11 +777,17 @@ main() {
     [ -z "${out}" ] || viol="${viol}[${ws}] ${out//$'\n'/ }"$'\n'
   done
 
+  out="$(judge_manifests "${ROOT_DIR}" "${WORK}/allowed")" || {
+    log "error: cannot compare tracked Cargo.toml files; cannot inspect"
+    exit 2
+  }
+  [ -z "${out}" ] || viol="${viol}${out}"$'\n'
+
   if [ -n "${viol}" ]; then
     printf '%s' "${viol}" | while read -r line; do
       log "violation: ${line}"
     done
-    log "FAIL: a license exception (${EXC_NAME}@=${EXC_VER} or ${EXC2_NAME}@=${EXC2_VER}) has no safe basis (DPOL-22, DPOL-24)"
+    log "FAIL: a license exception (${EXC_NAME}@=${EXC_VER} or ${EXC2_NAME}@=${EXC2_VER}) has no safe basis, or a tracked Cargo.toml is outside the inspected workspaces (DPOL-22, DPOL-24)"
     exit 1
   fi
   if [ "${found}" -eq 0 ]; then

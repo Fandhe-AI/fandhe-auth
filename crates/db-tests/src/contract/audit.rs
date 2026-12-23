@@ -3,7 +3,10 @@
 //! - [`append_cases`] は追記した欄が欠けず・埋まらずに読み返せることを確かめる。[`append_only_cases`] は更新・削除の拒否（記録は `docs/records/task-611-append-only.md`）。
 //! - [`failure_cases`] は失敗の監査が業務の巻き戻し・期限切れの後も残り、成功の監査が業務と同じ単位にあることを確かめる（TASK-601 3/4。AUDB-26）。[`cases`] は 0 件のまま。参照実装・偽の実装での合格を AUDB-50 の確定に数えない（ACPT-7）。
 //! - [`sector_kinds_cases`] は sector ごとの値を共有する発行と sector 外の発行が入れ違わずに残ることを確かめる（TASK-478 3/4。AAUD-4）。
+//! - [`copy::copy_cases`] は写しの照合の受け口が書き換えた記録だけを検知することを確かめる（TASK-499 5/6。AAUD-29）。
 //! - 種別ごとに必須にする欄は決めない（AAUD-2・AAUD-3・TASK-477 の側。未決）。
+
+pub mod copy;
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{

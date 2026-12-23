@@ -143,7 +143,7 @@ pub(crate) trait CodeExchangePort {
 /// ID トークンの検証の口。既定の実装は置かない（`HOST-23`）。
 ///
 /// 実装の義務: 期待する `iss`・`aud` に渡された `issuer`・`client_id` を使い、種別は ID トークンに固定する。
-// TODO(TASK-320): 本体（方針の組み立てと薄い検証部の結線）。
+/// crate 内の実装は `IdTokenVerifier`。公開の口にするときは外から差し替えられない形にする（`OCL-59`）。
 pub(crate) trait IdTokenVerifyPort {
     fn verify_id_token(
         &self,
@@ -153,7 +153,7 @@ pub(crate) trait IdTokenVerifyPort {
     ) -> impl Future<Output = Result<AcceptedClaims, Rejection>> + Send;
 }
 
-/// コールバックの照合を通った結果。ID トークンの検証の本体は未結線のため、
+/// コールバックの照合を通った結果。検証部の本番の口が未実装で `state` の一度だけの使用も未実装のため、
 /// セッションの発行の根拠にしない。
 pub(crate) struct PartiallyMatched {
     claims: AcceptedClaims,
