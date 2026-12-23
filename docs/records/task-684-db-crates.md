@@ -294,7 +294,7 @@ DB の層の独立 repo は 0 個（下の証拠の範囲で）。
 
 ### 2. 基準
 
-- 実行時の base: `origin/main` の `d564dfb9`。
+- 実行時の base: `origin/main` の `d564dfb9`。その後、コミットを `028f6926` の上に載せ直し、順 8〜10 を流した。
 - spec の pin: `e28b49f5`（`docs/spec`）。
 - ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、rustc 1.100.0 (0ef1bc386 2026-11-09)。
 
@@ -309,6 +309,9 @@ DB の層の独立 repo は 0 個（下の証拠の範囲で）。
 | 5 | `cargo tree --locked -p fandhe-auth-core -e normal,build --target all --depth 1 --prefix none` | 0 | 直接の依存は `fandhe-auth-secret`・`psl`・`subtle` |
 | 6 | `make check`・`make lint`・`make build` | 0 | 警告の行は `build` で 0 件 |
 | 7 | `make test` | 0 | 成功 5313・失敗 0・無視 247。`store_error` の単体試験を含む |
+| 8 | 載せ直した後の `scripts/check-db-contract.sh`・`make check`・`make lint`・`make build` | 0 | W1・W2・G1〜G3 が 0、`build` の警告の行は 0 件 |
+| 9 | 載せ直した後の `make test` | 0 | 成功 5319・失敗 0・無視 247 |
+| 10 | 載せ直した後の `make test-hooks` | 0 | 成功 4123・失敗 0 |
 
 ### 4. 見る点と検査の対応
 
@@ -325,7 +328,7 @@ W1 の範囲（`AUDB-81`）は広げず、規則の ID を W2 に分けた。W2 
 ### 5. 陰性対照
 
 `crates/core/src/db_contract/audit.rs` の末尾に `"SKIP LOCKED"` を含む定数を一時的に足すと、W2 が 1 件（`SKIP_LOCKED`）で
-終了コード 1 になった。戻した後、`crates/` の差は無い状態を確かめてから作業を続けた。
+終了コード 1 になった。戻した後、`git status` に `audit.rs` の差が無いことを確かめた。
 違反・合格・検査不能の見本は、script の自己試験が毎回流す。
 
 ### 6. 判定の欄（人が記入）
