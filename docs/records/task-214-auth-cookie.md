@@ -86,7 +86,7 @@
 ## 8/8: 結果の一覧と残り
 
 対象: #1105・`SESS-1`・`SESS-5`（読み取りは `SESS-4`）。調べた base は `981a1635`。
-範囲はこの repo の結果に限る。ブラウザでの確認の実行は組込み先（`D-2026-12-18-6` の (3)(h)）。#1097 と #1104 は開いたままで、`SESS-1` を満たしたとは書かない（`D-2026-12-22-9` の (3)(a)。2 件とも repo の pin より後の追記を含むので ID で引く）。
+範囲はこの repo の結果に限る。ブラウザでの確認の実行は組込み先（`D-2026-12-18-6` の (3)(h)）。#1097 と #1104 は開いたままで、`SESS-1` を満たしたとは書かない（`D-2026-12-22-9` の (3)(a)。spec の本文は写さず ID で引く）。
 判定と「確定」への変更は人が行う。この一覧で `SESS-1`・`SESS-4`・`SESS-5` を満たした・確定したとは書かない（`ACPT-7`・`CG-2`）。
 
 ### 結果の一覧
@@ -105,7 +105,7 @@
 | ログイン・ログアウトの応答を各 100 回（`SESS-1`・`SESS-5`） | `response_tests.rs` の `login_and_logout_responses_have_no_violation_in_100_each` | 6/8・#7597 | 〔仮想〕で違反 0。100 回はこの 2 応答だけで、再認証・登録・復旧の完了は各 1 回 |
 | 同名の Cookie が 2 つある要求は値なし（`SESS-4`） | `presented_value.rs` の `read_session_value`。`presented_value_tests.rs` の `duplicate_name_is_rejected_on_one_or_two_lines`、`crates/core/src/session_value/tests.rs` の `duplicate_cookie_is_missing_even_when_the_value_is_valid`（ストアを呼ばないことも見る） | 3/8・#7552 | 単体試験で合格（`presented_value_tests.rs` は〔モック〕）。`TASK-214` の対象ビヘイビアは `SESS-1`・`SESS-5` で、この期待は `SESS-4` の行にある |
 | 暫定の実装（`SESS-1`） | `crates/backend/src/interim/set_cookie.rs` は中身の無い枠。差し替え点と保つ条件は `session_cookie.rs` の module doc | 4/8・#7573 | `crates/backend` には置かず core に置く（`D-2026-12-18-6` の (3)(h)）。差し替えは `TASK-527` |
-| ブラウザでの属性と host-only の確認。Chrome・Firefox の仮想 authenticator で各 3 回（`SESS-1`） | この repo には無い | 7/8・#1104 | **未実施**。実行は組込み先。記録の照合は #1104 |
+| ブラウザでの属性と host-only の確認。Chrome・Firefox で各 3 回（`SESS-1`） | この repo には無い | 7/8・#1104 | **未実施**。実行は組込み先。記録の照合は #1104 |
 
 ### 8/8 で流したコマンドと結果
 
