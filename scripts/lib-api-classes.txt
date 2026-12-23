@@ -14,6 +14,7 @@ core|external_login|extension|f|LIB-1,PLG-26
 core|host_authorizer|type-judgment|b|LIB-1,HOST-26（要確認。依存の契約 (g) を持つ区分が通信・イベント監査の行しか無い）
 core|invitation|type-judgment|a,b|LIB-1
 core|outbound_http|outbound|g|LIB-1,HOST-7
+core|pending_authz_display|screen|-|LIB-1,UISF-5（要確認）
 core|plugin_registry|extension|f|LIB-1,PLG-26
 core|ports|type-judgment|a|LIB-1（要確認。時刻・乱数の依存の契約 (g)）
 core|recovery_input|screen|-|LIB-1,UISF-2

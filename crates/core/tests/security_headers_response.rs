@@ -179,3 +179,55 @@ fn error_display_is_fixed_english_without_observed_values() {
         assert!(!format!("{e:?}").contains("marker-value"));
     }
 }
+
+/// `check_response` が、CSP だけを差し替えた応答を拒むこと。
+fn rejects_csp(h: &SecurityHeaders, csp: &str, label: &str) {
+    let mut observed = response(STD_CSP);
+    observed[0].1 = csp;
+    assert_eq!(
+        h.check_response(&observed),
+        Err(E::UnexpectedValue(H::ContentSecurityPolicy)),
+        "{label}"
+    );
+}
+
+// CSRF-28・CSRF-32・CSRF-51: 指令が 1 つ欠けた CSP は拒否する
+#[test]
+fn csp_missing_one_directive_fails() {
+    for ((h, csp), count) in screens().into_iter().zip([6, 7]) {
+        let directives: Vec<&str> = csp.split("; ").collect();
+        assert_eq!(directives.len(), count);
+        for drop in &directives {
+            let rest: Vec<&str> = directives.iter().copied().filter(|d| d != drop).collect();
+            rejects_csp(&h, &rest.join("; "), drop);
+        }
+    }
+}
+
+// CSRF-28・CSRF-29・UISF-10・UISF-22: 値を緩めた CSP は拒否する
+#[test]
+fn csp_with_loosened_value_fails() {
+    let cases = [
+        ("style-src 'self'", "style-src 'self' 'unsafe-inline'"),
+        ("script-src 'self'", "script-src *"),
+        ("script-src 'self'", "script-src 'self' 'unsafe-inline'"),
+        ("script-src 'self'", "script-src 'self' 'unsafe-eval'"),
+        ("frame-ancestors 'none'", "frame-ancestors 'self'"),
+        ("default-src 'none'", "default-src 'self'"),
+        ("form-action 'self'", "form-action *"),
+        ("base-uri 'none'", "base-uri 'self'"),
+    ];
+    for (h, csp) in screens() {
+        for (from, to) in cases {
+            assert!(csp.contains(from), "{from}");
+            rejects_csp(&h, &csp.replace(from, to), to);
+        }
+    }
+}
+
+// CSRF-29・D-2026-12-11-1 の (3)(問1): 承認画面に当てる Standard の規則は connect-src を拒否する
+#[test]
+fn standard_rejects_added_connect_src() {
+    let h = rules(ScreenScripting::Standard);
+    rejects_csp(&h, &format!("{STD_CSP}; connect-src 'self'"), "connect-src");
+}

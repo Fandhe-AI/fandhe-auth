@@ -1,8 +1,16 @@
 //! 認証 Cookie の属性を、安全な組でしか作れない形で持つ（`SESS-1`。`HttpOnly` は `SESS-3` にも掛かる）。
 //!
 //! `Set-Cookie` の値は子の `set_cookie_value` が発行と消去の 2 つだけで作る。応答に付ける実行は組込み先。
+//! 要求の Cookie からの値の読み取りは子の `presented_value`（同名の重複は拒否）。
 //! 置き場は未決（`LIB-15`）で、名前は仮称。
 //! この型を置いただけで `SESS-1` を満たしたことにはならない（`ACPT-7`）。
+//!
+//! `fandhe-backend` の `SetCookie` との差し替え点。どちらで組み立てても結果は次を満たす。
+//! - 発行: 名前は `__Host-` で始まり、値は空でなく、属性は `ATTRIBUTES` と過不足なく一致する（順不同）。
+//! - 消去: 発行と同じ名前と属性に `Max-Age=0` だけを足し、値は空（`SESS-5`）。
+//! - 入力: 名前の `__Host-` の後ろは空でない tchar、値は cookie-octet だけを受け、ほかは組み立てを拒む。
+//! - 相手側の部品が強制しない条件は、使う側（組込み先）が確かめる。
+//! - 2 つを feature・環境変数・設定で切り替える経路は作らない（`DPOL-30`〜`DPOL-32`）。
 
 const NAME_PREFIX: &str = "__Host-";
 /// 発行と消去で共有する唯一の並び。`Domain` は持たない（`__Host-` の条件で host-only）。
@@ -67,10 +75,18 @@ fn is_tchar(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
+/// RFC 6265 の cookie-octet。発行と読み取りで同じ集合を使う。
+fn is_cookie_octet(b: u8) -> bool {
+    matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x3A | 0x3C..=0x5B | 0x5D..=0x7E)
+}
+
+mod presented_value;
 mod set_cookie_value;
 
 #[cfg(test)]
 mod cookie_receiver;
+#[cfg(test)]
+mod presented_value_tests;
 #[cfg(test)]
 mod response_tests;
 #[cfg(test)]

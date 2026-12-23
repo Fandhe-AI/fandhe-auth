@@ -3,7 +3,6 @@
 //! `state`・`nonce`・PKCE の `code_verifier` は認可要求ごとにここで作り、呼び出し側から受ける口は置かない
 //! （`OCL-59` の (a) の開始側）。HTTP・乱数・SHA-256 は trait で受け、依存は足さない（`LIB-16`・`DPOL-4`）。
 //! 本番の `https` だけを扱う。名前は仮称で、満たしたとは言わない（`ACPT-7`）。
-// TODO(TASK-320): ID トークンの検証の本体の組み込み。
 // TODO(TASK-321): `state` の一度だけの使用。
 // TODO(TASK-538): 開始した値の保存と、ブラウザへの結び付け（Cookie）。
 
@@ -17,6 +16,8 @@ mod tests;
 use std::fmt;
 
 use fandhe_auth_secret::SecretString;
+
+pub(crate) use callback::IdTokenVerifyPort;
 
 use crate::thin_verifier::ExpectedIssuer;
 use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
