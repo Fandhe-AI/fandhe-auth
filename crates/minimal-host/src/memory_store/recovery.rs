@@ -2,13 +2,14 @@
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
-    RecoveryCodeRevocation, RecoveryStart, Rejection, StoreError,
+    RecoveryCodeRevocation, RecoveryStart, Rejection, SessionScope, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 
 use super::auth_code::RecordCounts;
 use super::digest::{Digest, sha256, sha256_session};
 use super::records::{ChangeEntry, Target, check_kinds};
+use super::session::SessionRow;
 use super::{MemoryStore, State, fail_at, rejected};
 
 #[derive(Clone)]
@@ -34,13 +35,6 @@ pub enum ReissueInjection {
     AfterStore,
     /// 記録を書いた後、確定の直前。
     BeforeCommit,
-}
-
-/// 復旧セッション。認証セッションの表と分け、認可コードや回転の持ち主として通らないようにする。
-#[derive(Clone)]
-pub(super) struct RecoverySessionRow {
-    principal: PrincipalId,
-    expires_at_ms: i64,
 }
 
 /// 復旧の開始の失敗の注入点（試験専用。仮称）。
@@ -100,14 +94,18 @@ impl MemoryStore {
         self.atomically(|s| {
             consume(s, change.code())?;
             fail_at(stop, RecoveryStartInjection::AfterConsume)?;
-            if s.sessions.contains_key(&key) || s.recovery_sessions.contains_key(&key) {
+            if s.sessions.contains_key(&key) {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
-            let row = RecoverySessionRow {
-                principal: principal.clone(),
-                expires_at_ms: change.expires_at_ms(),
+            let row = SessionRow {
+                scope: Some(SessionScope::RecoveryPasskeyRegistration),
+                ..SessionRow::new(
+                    Some(principal.clone()),
+                    change.at_ms(),
+                    change.expires_at_ms(),
+                )
             };
-            s.recovery_sessions.insert(key, row);
+            s.sessions.insert(key, row);
             fail_at(stop, RecoveryStartInjection::AfterSession)?;
             for kind in kinds {
                 s.changes.push(ChangeEntry {
@@ -132,7 +130,7 @@ impl MemoryStore {
         self.begin_recovery(start, Some(at))
     }
 
-    /// 試験の読み返し: 本人の期限内の復旧セッションの件数。
+    /// 試験の読み返し: 本人の有効な（未失効・期限内の）復旧セッションの件数。
     ///
     /// # Errors
     /// ロックが毒されていれば `Unknown`。
@@ -143,9 +141,13 @@ impl MemoryStore {
     ) -> Result<usize, StoreError> {
         Ok(self
             .lock()?
-            .recovery_sessions
+            .sessions
             .values()
-            .filter(|r| r.principal == *principal && now_ms < r.expires_at_ms)
+            .filter(|r| {
+                r.scope == Some(SessionScope::RecoveryPasskeyRegistration)
+                    && r.principal.as_ref() == Some(principal)
+                    && r.valid(now_ms)
+            })
             .count())
     }
 

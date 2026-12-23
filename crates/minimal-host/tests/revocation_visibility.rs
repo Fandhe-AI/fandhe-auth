@@ -1,0 +1,202 @@
+//! 失効の操作が返った直後の参照・更新が、失効後の状態を見る（`SESS-9`・`AUDB-21`・`AUDB-47`・`AUDB-48`）。
+//!
+//! 公開 API だけで書く（`LIB-5`）。同じプロセスのロックで守るメモリ実装の〔仮想〕の試験で、確定に数えない（`ACPT-7`）。
+
+#[allow(dead_code)]
+mod support;
+
+use fandhe_auth_core::db_contract::*;
+use fandhe_auth_minimal_host::MemoryStore;
+use support::*;
+
+/// ログインで作る形のセッションを 1 件置き、提示する値と識別子を返す。
+fn login(store: &MemoryStore, who: u8) -> (String, SessionId) {
+    let value = plain();
+    let mut hash = [0; 32];
+    hash.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, value.as_bytes()).as_ref());
+    let record = SessionRecord::at_login(
+        SessionLineageId::new(plain().into_bytes()).unwrap(),
+        principal(who),
+        SessionValueHash::new(hash),
+        NOW,
+        FAR,
+    );
+    run(store.insert_session(Recorded::new(record, ChangeKind::Issuance))).unwrap();
+    let id = authenticated(store, &value).expect("positive control");
+    (value, id)
+}
+
+fn authenticated(store: &MemoryStore, value: &str) -> Option<SessionId> {
+    let presented = PresentedSession::new(secret(value)).unwrap();
+    run(store.authenticate_session(&presented, NOW))
+        .unwrap()
+        .map(|a| a.session().clone())
+}
+
+fn revocation(id: &SessionId) -> Recorded<SessionRevocation> {
+    let change = SessionRevocation::new(id.clone(), NOW);
+    Recorded::new(change, ChangeKind::Revocation)
+}
+
+fn assert_ended(store: &MemoryStore, value: &str, id: &SessionId) {
+    assert!(authenticated(store, value).is_none());
+    assert!(
+        run(store.session_authentication(id, NOW))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        run(store.touch_session(id, NOW)),
+        rejected(Rejection::Expired)
+    );
+}
+
+fn listed(store: &MemoryStore, who: u8) -> usize {
+    run(store.list_principal_sessions(&principal(who), None, NOW))
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn sess_9_the_next_read_sees_the_revocation() {
+    for notify in [false, true] {
+        let store = MemoryStore::new();
+        let (value, id) = login(&store, 1);
+        run(store.touch_session(&id, NOW)).expect("positive control");
+        assert_eq!(listed(&store, 1), 1);
+        if notify {
+            run(store.revoke_session_with_notice(revocation(&id))).unwrap();
+        } else {
+            run(store.revoke_session(revocation(&id))).unwrap();
+        }
+        assert_ended(&store, &value, &id);
+        assert_eq!(listed(&store, 1), 0);
+        assert_eq!(
+            run(store.revoke_session(revocation(&id))),
+            rejected(Rejection::AlreadyConsumed)
+        );
+    }
+}
+
+#[test]
+fn adb_3_code_exchange_is_refused_right_after_the_revocation() {
+    let store = MemoryStore::new();
+    let issue = |id: &SessionId| {
+        let code = plain();
+        let new = NewAuthCode::new(code_value(&code), auth_code_grant(), id.clone(), EXP);
+        run(store.issue_auth_code(&new)).unwrap();
+        code
+    };
+    let (_, revoked) = login(&store, 1);
+    let (_, kept) = login(&store, 1);
+    let (refused, accepted) = (issue(&revoked), issue(&kept));
+    run(store.revoke_session(revocation(&revoked))).unwrap();
+    assert_eq!(
+        exchange(&store, &refused, 1, NOW).map(|_| ()),
+        rejected(Rejection::Expired)
+    );
+    exchange(&store, &accepted, 1, NOW).expect("positive control");
+}
+
+#[test]
+fn audb_47_principal_revocation_ends_every_owner_of_that_principal_only() {
+    let store = MemoryStore::new();
+    let (value, id) = login(&store, 1);
+    let (other_value, _) = login(&store, 2);
+    let code = plain();
+    run(store.reissue_recovery_codes(reissue(1, &[(1, &code)]))).unwrap();
+    run(store.start_recovery(recovery_start(1, &code, &plain()))).unwrap();
+    let agent = AgentRegistrationId::new(vec![9]).unwrap();
+    let (first, next) = (plain(), plain());
+    run(store.seed_agent(&agent, &principal(1))).unwrap();
+    run(store.seed_agent_refresh(&agent, &new_refresh(&first))).unwrap();
+    let sessions = || run(store.count_recovery_sessions(&principal(1), NOW)).unwrap();
+    assert_eq!(sessions(), 1);
+
+    let change = PrincipalRevocation::new(principal(1), NOW);
+    let change = Recorded::new(change, ChangeKind::Revocation);
+    run(store.revoke_principal_with_notice(change)).unwrap();
+
+    assert_ended(&store, &value, &id);
+    assert_eq!(sessions(), 0);
+    assert_eq!(
+        run(store.rotate_refresh(rotation(&first, &next, NOW))),
+        rejected(Rejection::Expired)
+    );
+    assert!(authenticated(&store, &other_value).is_some());
+}
+
+#[test]
+fn audb_47_the_kept_session_survives() {
+    let store = MemoryStore::new();
+    let (value, id) = login(&store, 1);
+    let (kept_value, kept) = login(&store, 1);
+    let change = PrincipalSessionsRevocation::new(principal(1), Some(kept), NOW);
+    let change = Recorded::new(change, ChangeKind::Revocation);
+    run(store.revoke_principal_sessions_with_notice(change)).unwrap();
+    assert_ended(&store, &value, &id);
+    assert!(authenticated(&store, &kept_value).is_some());
+    assert_eq!(listed(&store, 1), 1);
+}
+
+#[test]
+fn audb_48_lineage_revocation_refuses_the_next_rotation() {
+    let store = MemoryStore::new();
+    let (first, other) = (plain(), plain());
+    run(store.seed_refresh(&new_refresh(&first))).unwrap();
+    run(store.seed_refresh(&new_refresh(&other))).unwrap();
+    let presented = PresentedRefresh::new(secret(&first)).unwrap();
+    let change = RefreshLineageRevocation::new(presented, NOW);
+    run(store.revoke_refresh_lineage(Recorded::new(change, ChangeKind::Revocation))).unwrap();
+    assert_eq!(
+        run(store.rotate_refresh(rotation(&first, &plain(), NOW))),
+        rejected(Rejection::Expired)
+    );
+    assert_eq!(
+        run(store.rotate_refresh(rotation(&other, &plain(), NOW))),
+        Ok(RefreshRotationOutcome::Rotated)
+    );
+}
+
+#[test]
+fn host_11_revocation_without_the_record_kind_changes_nothing() {
+    let store = MemoryStore::new();
+    let (value, id) = login(&store, 1);
+    let change = SessionRevocation::new(id, NOW);
+    let change = Recorded::new(change, ChangeKind::Issuance);
+    assert_eq!(run(store.revoke_session(change)), Err(StoreError::Unknown));
+    assert!(authenticated(&store, &value).is_some());
+}
+
+#[test]
+fn sess_9_no_thread_sees_a_revoked_session() {
+    let store = MemoryStore::new();
+    let (value, id) = login(&store, 1);
+    run(store.revoke_session(revocation(&id))).unwrap();
+    let successes: usize = std::thread::scope(|s| {
+        let spawned: Vec<_> = (0..8)
+            .map(|_| s.spawn(|| usize::from(authenticated(&store, &value).is_some())))
+            .collect();
+        spawned.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    assert_eq!(successes, 0);
+}
+
+#[test]
+fn audb_21_concurrent_touch_does_not_revive_the_session() {
+    for _ in 0..50 {
+        let store = MemoryStore::new();
+        let (value, id) = login(&store, 1);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    // 失効の前後どちらでもよいので、結果は見ない。
+                    let _ = run(store.touch_session(&id, NOW + 1));
+                    let _ = authenticated(&store, &value);
+                });
+            }
+            s.spawn(|| run(store.revoke_session(revocation(&id))).unwrap());
+        });
+        assert_ended(&store, &value, &id);
+    }
+}

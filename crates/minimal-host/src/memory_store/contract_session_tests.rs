@@ -1,0 +1,225 @@
+//! 認証セッションとコード交換の契約テスト（`AUDB-21`・`AUDB-47`・`AUDB-59`・`AUDB-78`・`SESS-9`）。
+
+use fandhe_auth_core::db_contract::{
+    AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet, NewRefresh,
+    PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection, SessionId, SessionOrigin,
+    SessionStore, StoreError,
+};
+use fandhe_auth_db_tests::contract::auth_code::{self, ExchangePause};
+use fandhe_auth_db_tests::contract::session::{self, TouchPause};
+use fandhe_auth_secret::SecretString;
+
+use super::contract_tests::run_table;
+use super::digest::{sha256, sha256_session};
+use super::outbox::NoticeTarget;
+use super::records::Target;
+use super::refresh::{LineageOwner, add_lineage};
+use super::session::SessionRow;
+use super::{MemoryStore, rejected};
+
+/// 記録のうち操作の記録（`jti` の記録・コードの記録を除く）か。
+pub(super) fn is_operation(target: &Target) -> bool {
+    matches!(
+        target,
+        Target::Session(_)
+            | Target::Principal(_)
+            | Target::Credential(_)
+            | Target::Agent(_)
+            | Target::Connection(_)
+    )
+}
+
+impl MemoryStore {
+    /// 同じ ID があれば `AlreadyRegistered`。
+    pub(super) fn put_row(&self, id: &SessionId, row: SessionRow) -> Result<(), StoreError> {
+        let key = sha256_session(id);
+        self.atomically(|s| {
+            if s.sessions.contains_key(&key) {
+                return Err(rejected(Rejection::AlreadyRegistered));
+            }
+            s.sessions.insert(key, row);
+            Ok(())
+        })
+    }
+}
+
+impl session::SessionSeed for MemoryStore {
+    async fn seed_session(
+        &self,
+        id: &SessionId,
+        principal: &PrincipalId,
+        origin: &SessionOrigin,
+    ) -> Result<(), StoreError> {
+        let row = SessionRow {
+            origin: origin.clone(),
+            ..SessionRow::new(Some(principal.clone()), 0, i64::MAX)
+        };
+        self.put_row(id, row)
+    }
+}
+
+impl session::SessionLineageSeed for MemoryStore {
+    async fn seed_lineage_credential(&self, id: &SessionId) -> Result<(), StoreError> {
+        let owner = LineageOwner::Session(sha256_session(id));
+        self.atomically(|s| {
+            // 値と jti は系列の件数から作り、試験の中だけで一意にする。
+            let n = s.lineages.len();
+            let first = RefreshJti::new(format!("lineage-jti-{n}").into_bytes())
+                .and_then(|jti| {
+                    let secret = SecretString::new(format!("lineage-value-{n}"));
+                    NewRefresh::new(jti, secret, i64::MAX)
+                })
+                .ok_or(StoreError::Unknown)?;
+            add_lineage(s, owner, &first)
+        })
+    }
+
+    async fn lineage_credential_revoked(&self, id: &SessionId) -> Result<bool, StoreError> {
+        let owner = LineageOwner::Session(sha256_session(id));
+        self.lock()?
+            .lineages
+            .values()
+            .find(|l| l.owner == owner)
+            .map(|l| l.revoked)
+            .ok_or(StoreError::Unknown)
+    }
+}
+
+impl session::SessionExpirySeed for MemoryStore {
+    async fn seed_session_with_expiry(
+        &self,
+        id: &SessionId,
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        MemoryStore::seed_session_with_expiry(self, id, created_at_ms, auth_time_ms, expires_at_ms)
+            .await
+    }
+}
+
+impl session::SessionPresentedSeed for MemoryStore {
+    async fn seed_presented_session(
+        &self,
+        presented: &PresentedSession,
+        principal: &PrincipalId,
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let id =
+            super::digest::session_id_of(sha256(presented.secret())).ok_or(StoreError::Unknown)?;
+        let row = SessionRow {
+            auth_time_ms,
+            ..SessionRow::new(Some(principal.clone()), created_at_ms, expires_at_ms)
+        };
+        self.put_row(&id, row)
+    }
+}
+
+impl session::SessionPausedTouch for MemoryStore {
+    async fn touch_session_paused(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+        pause: &TouchPause,
+    ) -> Result<(), StoreError> {
+        pause.arrive();
+        pause.released().await;
+        self.touch_session(id, now_ms).await
+    }
+}
+
+impl session::SessionRevocationReadBack for MemoryStore {
+    async fn revocation_effects(
+        &self,
+        sessions: &[SessionId],
+        at_ms: i64,
+    ) -> Result<session::SessionRevocationEffects, StoreError> {
+        let keys: Vec<_> = sessions.iter().map(sha256_session).collect();
+        let state = self.lock()?;
+        Ok(session::SessionRevocationEffects {
+            records: state
+                .changes
+                .iter()
+                .filter(|c| c.kind == ChangeKind::Revocation && c.at_ms == at_ms)
+                .filter(|c| is_operation(&c.target))
+                .count(),
+            notices: state
+                .notices
+                .iter()
+                .filter(
+                    |n| matches!(&n.target, Some(NoticeTarget::SessionClient(k, _)) if keys.contains(k)),
+                )
+                .count(),
+            revoked_at: keys
+                .iter()
+                .map(|k| state.sessions.get(k).and_then(|r| r.revoked_at_ms))
+                .collect(),
+        })
+    }
+}
+
+impl auth_code::AuthCodeIssuedReadBack for MemoryStore {
+    async fn count_issued(
+        &self,
+        code: &AuthCodeValue,
+    ) -> Result<auth_code::IssuedCounts, StoreError> {
+        let counts = MemoryStore::count_issued(self, code).await?;
+        Ok(auth_code::IssuedCounts {
+            stored: counts.stored,
+            live_refresh: counts.live_refresh,
+            live_access_jti: counts.live_access_jti,
+        })
+    }
+}
+
+impl auth_code::AuthCodePausedExchange for MemoryStore {
+    async fn exchange_auth_code_paused(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+        pause: &ExchangePause,
+    ) -> Result<AuthCodeGrant, StoreError> {
+        pause.arrive();
+        pause.released().await;
+        self.redeem_auth_code(code, presented, now_ms, issued, None)
+    }
+}
+
+#[test]
+fn audb_21_insertion() {
+    run_table(session::insertion_cases());
+}
+
+#[test]
+fn audb_59_revoked_authentication() {
+    run_table(session::revoked_authentication_cases());
+}
+
+#[test]
+fn audb_21_revocation_race() {
+    run_table(session::revocation_race_cases());
+}
+
+#[test]
+fn audb_78_connection_revocation() {
+    run_table(session::connection_revocation_cases());
+}
+
+#[test]
+fn audb_78_lineage_revocation() {
+    run_table(session::lineage_revocation_cases());
+}
+
+#[test]
+fn audb_78_connection_revocation_record() {
+    run_table(session::connection_revocation_record_cases());
+}
+
+#[test]
+fn adb_3_session_validity_of_code_exchange() {
+    run_table(auth_code::session_validity_cases());
+}

@@ -1,0 +1,417 @@
+//! 失効の 5 口と送信 outbox の契約テスト（`AUDB-22`・`AUDB-47`・`AUDB-62`）。
+
+use fandhe_auth_core::db_contract::{
+    AgentRegistrationRevocation, ChangeKind, CredentialRevocation, OutboxEntryId, OutboxJti,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, SessionRevocation, StoreError,
+};
+use fandhe_auth_db_tests::contract::revocation::{
+    self, credential_delete, notice, principal_injection, principal_notice, principal_notice_only,
+    principal_scope,
+};
+
+use super::contract_session_tests::is_operation;
+use super::contract_tests::run_table;
+use super::digest::{sha256, sha256_session};
+use super::outbox::{NoticeRow, NoticeTarget};
+use super::redemption::PrincipalRow;
+use super::refresh::{LineageOwner, add_lineage};
+use super::revocation::{AgentRow, RevocationInjection};
+use super::session::SessionRow;
+use super::{MemoryStore, State};
+
+impl revocation::OutboxNoticeSeed for MemoryStore {
+    async fn seed_outbox_notice(
+        &self,
+        entry_id: &OutboxEntryId,
+        jti: &OutboxJti,
+    ) -> Result<(), StoreError> {
+        // 件数が多いので、状態を写さずにその場で足す。
+        self.lock()?.notices.push(NoticeRow {
+            entry_id: entry_id.clone(),
+            jti: jti.clone(),
+            target: None,
+            lease: None,
+            completed_at_ms: None,
+        });
+        Ok(())
+    }
+}
+
+fn notices_to(state: &State, wanted: impl Fn(&NoticeTarget) -> bool) -> usize {
+    state
+        .notices
+        .iter()
+        .filter(|n| n.target.as_ref().is_some_and(&wanted))
+        .count()
+}
+
+impl notice::RevocationNoticeSeed for MemoryStore {
+    async fn seed_notice_fixture(&self, fx: &notice::NoticeFixture) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            for (session, client) in fx.sessions().iter().zip(fx.client_ids()) {
+                let row = SessionRow {
+                    clients: vec![client.clone()],
+                    ..SessionRow::new(Some(fx.principal().clone()), 0, i64::MAX)
+                };
+                s.sessions.insert(sha256_session(session), row);
+            }
+            let principal = PrincipalRow::with_credential(fx.credential().clone());
+            s.principals.insert(fx.principal().clone(), principal);
+            let agent = AgentRow {
+                principal: fx.principal().clone(),
+                revoked_at_ms: None,
+            };
+            s.agents.insert(fx.agent().clone(), agent);
+            Ok(())
+        })
+    }
+}
+
+fn point(at: notice::RevokeInjection) -> RevocationInjection {
+    match at {
+        notice::RevokeInjection::AfterRevoke => RevocationInjection::AfterLineageRecords,
+        notice::RevokeInjection::AfterNotice => RevocationInjection::AfterNotice,
+        notice::RevokeInjection::BeforeCommit => RevocationInjection::BeforeCommit,
+    }
+}
+
+impl notice::RevocationInterruptedRevoke for MemoryStore {
+    async fn revoke_session_with_notice_interrupted(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+        at: notice::RevokeInjection,
+    ) -> Result<(), StoreError> {
+        self.end_session(revocation, true, Some(point(at)))
+    }
+
+    async fn revoke_principal_with_notice_interrupted(
+        &self,
+        revocation: Recorded<PrincipalRevocation>,
+        at: notice::RevokeInjection,
+    ) -> Result<(), StoreError> {
+        self.end_principal(revocation, Some(point(at)))
+    }
+
+    async fn revoke_credential_with_notice_interrupted(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+        at: notice::RevokeInjection,
+    ) -> Result<(), StoreError> {
+        self.end_credential(revocation, Some(point(at)))
+    }
+
+    async fn revoke_agent_registration_with_notice_interrupted(
+        &self,
+        revocation: Recorded<AgentRegistrationRevocation>,
+        at: notice::RevokeInjection,
+    ) -> Result<(), StoreError> {
+        self.end_agent(revocation, Some(point(at)))
+    }
+}
+
+impl notice::RevocationNoticeReadBack for MemoryStore {
+    async fn count_revocation_effects(
+        &self,
+        fx: &notice::NoticeFixture,
+    ) -> Result<notice::RevocationEffects, StoreError> {
+        let keys: Vec<_> = fx.sessions().iter().map(sha256_session).collect();
+        let state = self.lock()?;
+        let credentials_revoked = state.principals.get(fx.principal()).map_or(0, |p| {
+            p.credentials
+                .iter()
+                .filter(|c| c.revoked_at_ms.is_some())
+                .count()
+        });
+        let related = |t: &super::records::Target| {
+            use super::records::Target as T;
+            match t {
+                T::Session(k) => keys.contains(k),
+                T::Principal(p) => p == fx.principal(),
+                T::Credential(c) => c == fx.credential(),
+                T::Agent(a) => a == fx.agent(),
+                _ => false,
+            }
+        };
+        Ok(notice::RevocationEffects {
+            sessions_revoked: keys
+                .iter()
+                .filter(|k| {
+                    state
+                        .sessions
+                        .get(k)
+                        .is_some_and(|r| r.revoked_at_ms.is_some())
+                })
+                .count(),
+            credentials_revoked,
+            agents_revoked: usize::from(
+                state
+                    .agents
+                    .get(fx.agent())
+                    .is_some_and(|a| a.revoked_at_ms.is_some()),
+            ),
+            notices: notices_to(&state, |t| match t {
+                NoticeTarget::SessionClient(k, _) => keys.contains(k),
+                NoticeTarget::Agent(a) => a == fx.agent(),
+                _ => false,
+            }),
+            records: state
+                .changes
+                .iter()
+                .filter(|c| c.kind == ChangeKind::Revocation && related(&c.target))
+                .count(),
+        })
+    }
+}
+
+impl principal_scope::PrincipalScopeSeed for MemoryStore {
+    async fn seed_principal_scope(
+        &self,
+        fx: &principal_scope::PrincipalScopeFixture,
+    ) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            for who in 0..2 {
+                let principal = fx.principal(who);
+                let row = PrincipalRow::with_credential(fx.credential(who).clone());
+                s.principals.insert(principal.clone(), row);
+                let agent = AgentRow {
+                    principal: principal.clone(),
+                    revoked_at_ms: None,
+                };
+                s.agents.insert(fx.agent(who).clone(), agent);
+                let mut owners = Vec::new();
+                for session in fx.sessions(who) {
+                    let key = sha256_session(session);
+                    let row = SessionRow::new(Some(principal.clone()), 0, i64::MAX);
+                    s.sessions.insert(key, row);
+                    owners.push(LineageOwner::Session(key));
+                }
+                owners.push(LineageOwner::Agent(fx.agent(who).clone()));
+                for (slot, owner) in owners.into_iter().enumerate() {
+                    let first = fx.new_refresh(who, slot).ok_or(StoreError::Unknown)?;
+                    add_lineage(s, owner, &first)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    async fn revoke_session_mark_only(
+        &self,
+        fx: &principal_scope::PrincipalScopeFixture,
+        who: usize,
+        slot: usize,
+        at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let key = sha256_session(&fx.sessions(who)[slot]);
+        self.atomically(|s| {
+            s.sessions
+                .get_mut(&key)
+                .ok_or(StoreError::Unknown)?
+                .end(at_ms);
+            Ok(())
+        })
+    }
+}
+
+/// 本人の系列 `slot` の番号。系列そのものを引き、持ち主の状態からは導かない。
+fn lineage_of(
+    state: &State,
+    fx: &principal_scope::PrincipalScopeFixture,
+    who: usize,
+    slot: usize,
+) -> Result<u64, StoreError> {
+    let first = fx.new_refresh(who, slot).ok_or(StoreError::Unknown)?;
+    state
+        .refreshes
+        .get(&sha256(first.secret()))
+        .map(|r| r.lineage)
+        .ok_or(StoreError::Unknown)
+}
+
+impl principal_scope::PrincipalScopeReadBack for MemoryStore {
+    async fn read_principal_scope(
+        &self,
+        fx: &principal_scope::PrincipalScopeFixture,
+    ) -> Result<principal_scope::PrincipalScopeState, StoreError> {
+        let state = self.lock()?;
+        let mut out = principal_scope::PrincipalScopeState::default();
+        for (who, marks) in out.who.iter_mut().enumerate() {
+            let lineage_revoked = |slot| {
+                let id = lineage_of(&state, fx, who, slot)?;
+                state
+                    .lineages
+                    .get(&id)
+                    .map(|l| l.revoked)
+                    .ok_or(StoreError::Unknown)
+            };
+            for (slot, session) in fx.sessions(who).iter().enumerate() {
+                marks.sessions[slot] = state
+                    .sessions
+                    .get(&sha256_session(session))
+                    .ok_or(StoreError::Unknown)?
+                    .revoked_at_ms
+                    .is_some();
+                marks.session_lineages[slot] = lineage_revoked(slot)?;
+            }
+            marks.agent = state
+                .agents
+                .get(fx.agent(who))
+                .ok_or(StoreError::Unknown)?
+                .revoked_at_ms
+                .is_some();
+            marks.agent_lineage = lineage_revoked(2)?;
+        }
+        Ok(out)
+    }
+}
+
+impl principal_notice::PrincipalNoticeSeed for MemoryStore {
+    async fn seed_session_clients(
+        &self,
+        fx: &principal_scope::PrincipalScopeFixture,
+    ) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            for who in 0..2 {
+                for (slot, session) in fx.sessions(who).iter().enumerate() {
+                    s.sessions
+                        .get_mut(&sha256_session(session))
+                        .ok_or(StoreError::Unknown)?
+                        .clients
+                        .push(fx.session_client_id(who, slot).to_vec());
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+impl principal_notice::PrincipalNoticeReadBack for MemoryStore {
+    async fn count_principal_notices(
+        &self,
+        fx: &principal_scope::PrincipalScopeFixture,
+        op_at_ms: i64,
+    ) -> Result<principal_notice::PrincipalNoticeCounts, StoreError> {
+        let state = self.lock()?;
+        let mut out = principal_notice::PrincipalNoticeCounts::default();
+        for (who, marks) in out.who.iter_mut().enumerate() {
+            let lineage_notices = |slot| {
+                let id = lineage_of(&state, fx, who, slot)?;
+                Ok::<_, StoreError>(notices_to(&state, |t| *t == NoticeTarget::Lineage(id)))
+            };
+            for (slot, session) in fx.sessions(who).iter().enumerate() {
+                let key = sha256_session(session);
+                marks.sessions[slot] = notices_to(
+                    &state,
+                    |t| matches!(t, NoticeTarget::SessionClient(k, _) if *k == key),
+                );
+                marks.session_lineages[slot] = lineage_notices(slot)?;
+            }
+            let agent = NoticeTarget::Agent(fx.agent(who).clone());
+            marks.agent = notices_to(&state, |t| *t == agent);
+            marks.agent_lineage = lineage_notices(2)?;
+        }
+        out.records = state
+            .changes
+            .iter()
+            .filter(|c| c.kind == ChangeKind::Revocation && c.at_ms == op_at_ms)
+            .filter(|c| is_operation(&c.target))
+            .count();
+        Ok(out)
+    }
+}
+
+impl credential_delete::CredentialDeleteReadBack for MemoryStore {
+    async fn read_credential_marks(
+        &self,
+        fx: &principal_scope::PrincipalScopeFixture,
+    ) -> Result<[bool; 2], StoreError> {
+        let state = self.lock()?;
+        let mut out = [false; 2];
+        for (who, mark) in out.iter_mut().enumerate() {
+            *mark = state
+                .principals
+                .get(fx.principal(who))
+                .and_then(|p| p.credentials.iter().find(|c| c.id == *fx.credential(who)))
+                .ok_or(StoreError::Unknown)?
+                .revoked_at_ms
+                .is_some();
+        }
+        Ok(out)
+    }
+}
+
+impl principal_injection::PrincipalInterruptedRevoke for MemoryStore {
+    async fn revoke_principal_interrupted(
+        &self,
+        revocation: Recorded<PrincipalRevocation>,
+        at: principal_injection::PrincipalRevokeInjection,
+    ) -> Result<(), StoreError> {
+        self.end_principal(revocation, Some(scope_point(at)))
+    }
+
+    async fn revoke_principal_sessions_interrupted(
+        &self,
+        revocation: Recorded<PrincipalSessionsRevocation>,
+        at: principal_injection::PrincipalRevokeInjection,
+    ) -> Result<(), StoreError> {
+        self.end_principal_sessions(revocation, Some(scope_point(at)))
+    }
+
+    async fn revoke_credential_interrupted(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+        at: principal_injection::PrincipalRevokeInjection,
+    ) -> Result<(), StoreError> {
+        self.end_credential(revocation, Some(scope_point(at)))
+    }
+}
+
+fn scope_point(at: principal_injection::PrincipalRevokeInjection) -> RevocationInjection {
+    use RevocationInjection as R;
+    use principal_injection::PrincipalRevokeInjection as P;
+    match at {
+        P::AfterCredentialMark => R::AfterCredentialMark,
+        P::AfterSessions => R::AfterSessions,
+        P::AfterAgents => R::AfterAgents,
+        P::AfterLineages => R::AfterLineages,
+        P::AfterLineageRecords => R::AfterLineageRecords,
+        P::AfterRecord => R::AfterRecord,
+        P::AfterNotice => R::AfterNotice,
+        P::BeforeCommit => R::BeforeCommit,
+    }
+}
+
+#[test]
+fn audb_22_outbox_lease() {
+    run_table(revocation::outbox_lease_cases());
+}
+
+#[test]
+fn audb_62_notice() {
+    run_table(notice::notice_cases());
+}
+
+#[test]
+fn audb_47_principal_scope() {
+    run_table(principal_scope::principal_scope_cases());
+}
+
+#[test]
+fn audb_47_principal_notice() {
+    run_table(principal_notice::principal_notice_cases());
+}
+
+#[test]
+fn audb_47_principal_notice_only() {
+    run_table(principal_notice_only::principal_notice_only_cases());
+}
+
+#[test]
+fn audb_47_credential_delete() {
+    run_table(credential_delete::credential_delete_cases());
+}
+
+#[test]
+fn audb_47_principal_injection() {
+    run_table(principal_injection::principal_injection_cases());
+}

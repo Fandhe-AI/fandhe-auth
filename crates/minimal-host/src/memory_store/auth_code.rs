@@ -11,19 +11,8 @@ use fandhe_auth_core::db_contract::{
 
 use super::digest::{Digest, sha256, sha256_session};
 use super::records::{ChangeEntry, Target, check_kinds};
+use super::session::SessionRow;
 use super::{MemoryStore, fail_at, rejected};
-
-#[derive(Clone)]
-pub(super) struct SessionRow {
-    pub(super) expires_at_ms: i64,
-    pub(super) revoked: bool,
-}
-
-impl SessionRow {
-    pub(super) fn valid(&self, now_ms: i64) -> bool {
-        !self.revoked && now_ms < self.expires_at_ms
-    }
-}
 
 #[derive(Clone)]
 pub(super) struct AuthCodeRow {
@@ -132,7 +121,7 @@ impl MemoryStore {
             let session_valid = s
                 .sessions
                 .get(&row.session)
-                .is_some_and(|x| x.valid(now_ms));
+                .is_some_and(|x| x.serves_tokens(now_ms));
             if now_ms >= row.expires_at_ms || !session_valid {
                 return Err(rejected(Rejection::Expired));
             }
@@ -149,6 +138,15 @@ impl MemoryStore {
                 revoked: false,
             });
             let grant = row.grant.clone();
+            // 失効の通知の宛先として、交換したクライアントをセッションに残す。
+            let session = s
+                .sessions
+                .get_mut(&row.session)
+                .ok_or(StoreError::Unknown)?;
+            let client = grant.client().as_bytes();
+            if !session.clients.iter().any(|c| c.as_slice() == client) {
+                session.clients.push(client.to_vec());
+            }
             fail_at(stop, ExchangeInjection::AfterIssue)?;
             s.changes.push(ChangeEntry {
                 target: Target::AuthCode(key),
@@ -168,8 +166,8 @@ impl MemoryStore {
     pub async fn seed_session_with_expiry(
         &self,
         id: &SessionId,
-        _created_at_ms: i64,
-        _auth_time_ms: i64,
+        created_at_ms: i64,
+        auth_time_ms: i64,
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         let key = sha256_session(id);
@@ -178,8 +176,8 @@ impl MemoryStore {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
             let row = SessionRow {
-                expires_at_ms,
-                revoked: false,
+                auth_time_ms,
+                ..SessionRow::new(None, created_at_ms, expires_at_ms)
             };
             s.sessions.insert(key, row);
             Ok(())
@@ -194,7 +192,7 @@ impl MemoryStore {
         let key = sha256_session(id);
         self.atomically(|s| {
             let row = s.sessions.get_mut(&key).ok_or(StoreError::Unknown)?;
-            row.revoked = true;
+            row.end(row.created_at_ms);
             Ok(())
         })
     }
