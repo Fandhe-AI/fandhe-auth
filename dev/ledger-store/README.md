@@ -8,6 +8,7 @@
 
 Docker・Docker Compose v2 以降・openssl が要る。リポジトリのどこからでも呼べる。
 確認 2 は加えて Linux の Docker Engine（ホストからコンテナの IP へ直接つなぐ）と、Python 3・psycopg 3.2 以上が要る。
+通し番号の採番の試験の枠（`ORST-3`）も Python 3・psycopg 3.2 以上が要る。
 psycopg はこの repo の宣言済みの依存ではなく、道具は自動で導入しない（手元の前提に加えることは人の確認待ち）。
 確認 3・4 は `dev/postgres` の定義を別の project で起動し、業務の DB（`B`）にする。
 
@@ -16,6 +17,7 @@ dev/ledger-store/check-append-only.sh   # 確認 1（起動・確かめ・片付
 dev/ledger-store/check-standby-stop.sh T1 s1 stop   # 確認 2 を 1 回分（T1|T2  s1|s2  stop|kill|disconnect）
 dev/ledger-store/check-db-restore.sh data-only      # 確認 3 を 1 回分（data-only|recreate）
 dev/ledger-store/check-credentials.sh               # 確認 4 を 1 回分（資格情報の置き場所と認証の拒否）
+dev/ledger-store/check-seq-append.sh kill           # 採番の試験の枠を 1 回分（none|kill|kill-open|control）
 ```
 
 - パスワードは実行のたびに生成し、環境と compose の secrets にだけ置く。終了時にボリュームごと消す。
@@ -37,6 +39,7 @@ dev/ledger-store/check-credentials.sh               # 確認 4 を 1 回分（�
 | `check-standby-stop.sh`・`standby_stop_load.py` | 確認 2 の入口と、負荷・停止の操作・集計 |
 | `check-db-restore.sh` | 確認 3 の入口。`B` の起動、バックアップと復元、`L` の前後の比較 |
 | `check-credentials.sh` | 確認 4 の入口。値の照合、認証の拒否、引数の標本、バックアップの成果物 |
+| `check-seq-append.sh`・`seq_append_load.py` | 採番の試験の枠（`ORST-3`）の入口と、2 つのインスタンスの追記・停止・集計。決まりは `docs/records/task-27-seq-append.md` |
 | `standby/start.sh` | 初回の `pg_basebackup` と起動。`PGDATA` があれば作り直さない |
 
 ## 後の段で使い回すとき
