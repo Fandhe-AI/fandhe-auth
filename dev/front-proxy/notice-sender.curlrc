@@ -1,0 +1,13 @@
+# TASK-97: 失効の通知の送り手の設定の模擬（検証用。実クライアントの選定ではない。DPOL-46・HOST-7）。
+# 使い方: 作業ディレクトリで `curl -q -K <このファイル> ...`（-q は先頭に置き ~/.curlrc を読ませない）。
+# 信頼する CA はここで渡す。相対パスは実行時のカレントディレクトリが基準。
+# この行を消すと OS の CA の束（ca-certificates.crt）に黙って戻る
+cacert = "notice-ca.crt"
+# 空のディレクトリ。この行を消すと OS の置き場（/etc/ssl/certs）も信頼に黙って戻る
+capath = "notice-capath"
+proto = "=https"
+noproxy = "*"
+# 打ち切りの秒数は開発用の仮の値で、要件の値ではない
+max-time = 2
+silent
+# location（リダイレクトを追う）と insecure（検証を外す）は書かない
