@@ -360,11 +360,28 @@ fn amth19_scope_outside_the_key_is_refused_without_asking() {
 fn host15_use_refuses_every_failure_and_stays_pending_without_an_answer() {
     let store = MemoryApiKeyStore::new();
     let raw = put_scoped(&store, &["read"]);
-    for inj in ALL_FAILURES {
+    let expected = [
+        "scope_exceeds_grantor",
+        "host_unavailable",
+        "host_timeout",
+        "host_failed",
+    ];
+    for (inj, code) in ALL_FAILURES.into_iter().zip(expected) {
         let sink = FakeAuthEventSink::always(Injected::Accept);
         let host = FakeHostAuthorizer::always(inj);
         assert!(verify_with(&store, &sink, &host, &raw, &["read"], 5).is_err());
         assert_eq!(host.calls(), 1);
+        assert_eq!(codes(&sink), vec![(Some(code), true)]);
+    }
+    // 要る scope の 2 つ目だけが不許可でも全体を拒否する。
+    {
+        let store = MemoryApiKeyStore::new();
+        let raw = put_scoped(&store, &["read", "write"]);
+        let sink = FakeAuthEventSink::always(Injected::Accept);
+        let host = FakeHostAuthorizer::scripted([ALLOW, DENY]);
+        assert!(verify_with(&store, &sink, &host, &raw, &["read", "write"], 5).is_err());
+        assert_eq!(asked(&host), vec![delegate("read"), delegate("write")]);
+        assert_eq!(codes(&sink), vec![(Some("scope_exceeds_grantor"), true)]);
     }
     let sink = FakeAuthEventSink::always(Injected::Accept);
     let host = FakeHostAuthorizer::always(HostInjected::NoResponse);
