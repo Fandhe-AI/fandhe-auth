@@ -1,0 +1,401 @@
+//! 秘密を得られないときの拒否の試験（`TASK-722` 3/8。`HOST-5`）。
+//! 開始は「開始の判定 → 秘密の確かめ → 保存」、完了は「消費 → 結び付け → 接続・目的 → 接続の状態 → 秘密」の順に流す。
+//! 代替の口は試験ファイルの中だけに置く（DPOL-28〜32）。秘密値は実行時に作り、失敗の文言に出さない（`SECR-23`）。
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, Waker};
+
+use fandhe_auth_secret::SecretString;
+
+use super::binding::verify_browser_binding;
+use super::binding_tests::MapPort;
+use super::complete_error::CompleteRejectReason;
+use super::completion_target::verify_completion_target;
+use super::connection_secrets::{
+    SecretRejectReason, fetch_connection_secrets, require_secrets_for_begin, secrets_for_complete,
+};
+use super::connection_status::{
+    ConnectionActiveVerified, ConnectionStatus, verify_connection_active,
+};
+use super::connection_status_tests::{Answer, SwitchLookup, bind, conn, enabled};
+use super::flow_store::{
+    ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, consume_flow_state,
+    store_flow_state,
+};
+use super::flow_store_tests::{EXP, KeyMap, presented, run};
+use super::memory_flow_store::MemoryFlowStateStore;
+use super::secrecy_scan::error_surface;
+use super::state_tests::Seq;
+use super::{
+    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, CompleteError,
+    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection,
+    begin_external_login,
+};
+use crate::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
+
+const A: &str = "corp-idp";
+const B: &str = "other-idp";
+
+/// 代替の口が接続ごとに返すもの。
+#[derive(Clone, Copy)]
+enum Behave {
+    Ok,
+    Fail(SecretError),
+    Empty,
+    /// 別の接続 ID を載せて返す。
+    Other(&'static str),
+    Hang,
+}
+
+/// 接続 A の振る舞いを切り替えられる代替の口。B は常に成功する。
+struct Secrets {
+    a: Mutex<Behave>,
+    value_a: SecretString,
+    value_b: SecretString,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Secrets {
+    fn new(a: Behave) -> Self {
+        Self {
+            a: Mutex::new(a),
+            value_a: SecretString::new(format!("val-{}", 6 * 7)),
+            value_b: SecretString::new(format!("val-{}", 7 * 8)),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn set(&self, a: Behave) {
+        *self.a.lock().unwrap() = a;
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl SecretProvider for Secrets {
+    fn connection_secrets(
+        &self,
+        id: &ConnectionId,
+    ) -> impl Future<Output = Result<ConnectionSecrets, SecretError>> + Send {
+        self.asked.lock().unwrap().push(id.as_str().to_string());
+        let behave = if id.as_str() == A {
+            *self.a.lock().unwrap()
+        } else {
+            Behave::Ok
+        };
+        let value = if id.as_str() == A {
+            self.value_a.clone()
+        } else {
+            self.value_b.clone()
+        };
+        let ready = match behave {
+            Behave::Ok => Some(Ok(ConnectionSecrets::new(id.clone(), value))),
+            Behave::Fail(e) => Some(Err(e)),
+            Behave::Empty => Some(Ok(ConnectionSecrets::new(
+                id.clone(),
+                SecretString::new(String::new()),
+            ))),
+            Behave::Other(o) => Some(Ok(ConnectionSecrets::new(conn(o), value))),
+            Behave::Hang => None,
+        };
+        async move {
+            match ready {
+                Some(r) => r,
+                None => std::future::pending().await,
+            }
+        }
+    }
+}
+
+/// A と B の 2 接続を登録した登録簿。
+struct Both;
+
+impl ConnectionLookup for Both {
+    fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
+        [A, B]
+            .contains(&id.as_str())
+            .then(|| RegisteredConnection::new(id.clone(), PluginId::new("plugin-a").unwrap()))
+    }
+}
+
+/// 保存の回数を数える保存先。
+#[derive(Default)]
+struct CountingStore {
+    inner: MemoryFlowStateStore,
+    puts: AtomicUsize,
+}
+
+impl FlowStateStore for CountingStore {
+    async fn put(&self, key: &StateKey, state: FlowState) -> Result<PutOutcome, FlowStoreError> {
+        self.puts.fetch_add(1, Ordering::SeqCst);
+        self.inner.put(key, state).await
+    }
+
+    async fn consume_once(
+        &self,
+        key: &StateKey,
+        now_ms: i64,
+    ) -> Result<ConsumeOutcome, FlowStoreError> {
+        self.inner.consume_once(key, now_ms).await
+    }
+}
+
+struct Rig {
+    keys: KeyMap,
+    port: MapPort,
+    store: CountingStore,
+    seq: Seq,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self {
+            keys: KeyMap::default(),
+            port: MapPort::new(),
+            store: CountingStore::default(),
+            seq: Seq::new(),
+        }
+    }
+
+    fn begin(&self, connection: &str) -> Result<BeginOutcome, BeginError> {
+        let req = BeginRequest::new(conn(connection), FlowPurpose::Login, bind("b-1"));
+        begin_external_login(
+            &req,
+            &Both,
+            &super::plugin_check_tests::registry_of(&["plugin-a"]),
+            FlowId::new("flow-1").unwrap(),
+            super::flow_ttl_tests::expiry_at(EXP),
+            BeginPorts {
+                rng: &self.seq,
+                binding: &self.port,
+                digest: &super::pkce_tests::NullDigest,
+                verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                nonce: &super::nonce_tests::MapNoncePort::new(),
+            },
+        )
+    }
+
+    fn start(&self, connection: &str, secrets: &Secrets) -> Result<BeginOutcome, BeginError> {
+        let out = self.begin(connection)?;
+        run(require_secrets_for_begin(&out, secrets))?;
+        run(store_flow_state(&out, &self.keys, &self.store))?;
+        Ok(out)
+    }
+
+    /// 秘密の確かめを通さずに保存する（完了の側だけを失敗させる準備）。
+    fn stored(&self, connection: &str) -> BeginOutcome {
+        let out = self.begin(connection).unwrap();
+        run(store_flow_state(&out, &self.keys, &self.store)).unwrap();
+        out
+    }
+
+    fn with_active<T>(
+        &self,
+        out: &BeginOutcome,
+        connection: &str,
+        lookup: &SwitchLookup,
+        f: impl FnOnce(&ConnectionActiveVerified<'_>) -> Result<T, CompleteError>,
+    ) -> Result<T, CompleteError> {
+        let flow = run(consume_flow_state(
+            &presented(out),
+            EXP - 1,
+            &self.keys,
+            &self.store,
+        ))?;
+        let verified = verify_browser_binding(&flow, Some(&bind("b-1")), &self.port)?;
+        let target = verify_completion_target(&verified, &conn(connection), FlowPurpose::Login)?;
+        let active = verify_connection_active(&target, lookup)?;
+        f(&active)
+    }
+
+    fn complete(
+        &self,
+        out: &BeginOutcome,
+        connection: &str,
+        secrets: &Secrets,
+    ) -> Result<ConnectionSecrets, CompleteError> {
+        self.with_active(out, connection, &enabled(), |active| {
+            run(secrets_for_complete(active, secrets))
+        })
+    }
+}
+
+/// 1 回だけ poll する（`run` は `Pending` で回り続ける）。
+fn poll_once<F: Future>(f: Pin<&mut F>) -> Poll<F::Output> {
+    f.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// 使えない秘密の全ての形と、期待する内部の理由。
+fn failures() -> Vec<(Behave, SecretRejectReason)> {
+    // wildcard なしの match。種別を足すと落ちるので、下の一覧も見直す。
+    let reason = |e: SecretError| match e {
+        SecretError::Missing => SecretRejectReason::Missing,
+        SecretError::Unavailable => SecretRejectReason::Unavailable,
+        SecretError::Timeout => SecretRejectReason::Timeout,
+        SecretError::PermissionDenied => SecretRejectReason::PermissionDenied,
+    };
+    let mut all: Vec<_> = [
+        SecretError::Missing,
+        SecretError::Unavailable,
+        SecretError::Timeout,
+        SecretError::PermissionDenied,
+    ]
+    .into_iter()
+    .map(|e| (Behave::Fail(e), reason(e)))
+    .collect();
+    all.push((Behave::Empty, SecretRejectReason::EmptySecret));
+    for other in [B, "Corp-IDP", "corp", "corp-idp-2"] {
+        all.push((Behave::Other(other), SecretRejectReason::ConnectionMismatch));
+    }
+    all
+}
+
+#[test]
+fn host5_positive_control_secret_available_passes_begin_and_completion() {
+    let rig = Rig::new();
+    let secrets = Secrets::new(Behave::Ok);
+    let out = rig.start(A, &secrets).unwrap();
+    assert_eq!(rig.store.puts.load(Ordering::SeqCst), 1);
+    let got = rig.complete(&out, A, &secrets).unwrap();
+    assert_eq!(got.connection_id().as_str(), A);
+    assert!(
+        got.client_secret().expose() == secrets.value_a.expose(),
+        "secret differs from the requested connection's"
+    );
+    // 開始と完了で 1 回ずつ、固定した接続の ID だけを渡す（PLG-1）。
+    assert_eq!(secrets.asked(), [A, A]);
+}
+
+#[test]
+fn host5_every_failure_maps_to_its_internal_reason() {
+    for (behave, want) in failures() {
+        let secrets = Secrets::new(behave);
+        let got = run(fetch_connection_secrets(&secrets, &conn(A)));
+        assert_eq!(got.err(), Some(want));
+        assert_eq!(secrets.asked(), [A]);
+    }
+}
+
+#[test]
+fn host5_every_failure_rejects_begin_and_stores_nothing() {
+    for (behave, _) in failures() {
+        let rig = Rig::new();
+        let secrets = Secrets::new(behave);
+        let err = rig.start(A, &secrets).unwrap_err();
+        assert_eq!(err.reason(), BeginRejectReason::SecretUnavailable);
+        assert_eq!(rig.store.puts.load(Ordering::SeqCst), 0);
+        assert_eq!(secrets.asked(), [A]);
+    }
+}
+
+#[test]
+fn host5_every_failure_rejects_completion() {
+    for (behave, _) in failures() {
+        let rig = Rig::new();
+        let out = rig.stored(A);
+        let secrets = Secrets::new(behave);
+        let err = rig.complete(&out, A, &secrets).unwrap_err();
+        assert_eq!(err.reason(), CompleteRejectReason::DependencyUnavailable);
+        assert_eq!(secrets.asked(), [A]);
+    }
+}
+
+#[test]
+fn host5_provider_is_not_called_when_an_earlier_check_fails() {
+    let rig = Rig::new();
+    let secrets = Secrets::new(Behave::Ok);
+    assert!(rig.start("unregistered", &secrets).is_err());
+    let out = rig.stored(A);
+    let disabled = SwitchLookup::new(Answer::Status(ConnectionStatus::Disabled));
+    let r = rig.with_active(&out, A, &disabled, |active| {
+        run(secrets_for_complete(active, &secrets))
+    });
+    assert!(r.is_err());
+    assert!(secrets.asked().is_empty());
+}
+
+#[test]
+fn host5_thrt25_rejections_look_the_same_outside() {
+    let unrelated_begin = Rig::new().begin("unregistered").unwrap_err();
+    let want_begin = error_surface(&unrelated_begin);
+    let rig = Rig::new();
+    let out = rig.stored(A);
+    let disabled = SwitchLookup::new(Answer::Status(ConnectionStatus::Disabled));
+    let unrelated_complete = rig.with_active(&out, A, &disabled, |_| Ok(())).unwrap_err();
+    let want_complete = error_surface(&unrelated_complete);
+
+    for (behave, reason) in failures() {
+        let secrets = Secrets::new(behave);
+        let begin = error_surface(&Rig::new().start(A, &secrets).unwrap_err());
+        let rig = Rig::new();
+        let out = rig.stored(A);
+        let complete = error_surface(&rig.complete(&out, A, &secrets).unwrap_err());
+        // error_surface は source の連なりも足すので、長さの一致は source が無いことも示す。
+        assert_eq!(begin, want_begin);
+        assert_eq!(complete, want_complete);
+        let kind = format!("{reason:?}");
+        for text in begin.iter().chain(&complete) {
+            for hidden in [A, secrets.value_a.expose(), kind.as_str()] {
+                assert!(!text.contains(hidden), "leaked");
+            }
+        }
+    }
+}
+
+#[test]
+fn host5_other_connection_continues_and_failure_is_not_remembered() {
+    for (behave, _) in failures() {
+        let secrets = Secrets::new(behave);
+        let rig = Rig::new();
+        assert!(rig.start(A, &secrets).is_err());
+
+        let rig = Rig::new();
+        let out = rig.start(B, &secrets).unwrap();
+        let got = rig.complete(&out, B, &secrets).unwrap();
+        assert!(
+            got.client_secret().expose() == secrets.value_b.expose(),
+            "secret differs from the requested connection's"
+        );
+
+        secrets.set(Behave::Ok);
+        let rig = Rig::new();
+        let out = rig.start(A, &secrets).unwrap();
+        assert!(rig.complete(&out, A, &secrets).is_ok());
+    }
+}
+
+#[test]
+fn host5_unresolved_provider_never_succeeds() {
+    let rig = Rig::new();
+    let secrets = Secrets::new(Behave::Hang);
+    let out = rig.begin(A).unwrap();
+    let mut begin = std::pin::pin!(require_secrets_for_begin(&out, &secrets));
+    assert!(poll_once(begin.as_mut()).is_pending());
+
+    let out = rig.stored(A);
+    let r = rig.with_active(&out, A, &enabled(), |active| {
+        let mut complete = std::pin::pin!(secrets_for_complete(active, &secrets));
+        assert!(poll_once(complete.as_mut()).is_pending());
+        Ok(())
+    });
+    assert!(r.is_ok());
+}
+
+#[test]
+fn host25_futures_are_send() {
+    fn assert_send<T: Send>(_: &T) {}
+    let rig = Rig::new();
+    let secrets = Secrets::new(Behave::Ok);
+    let out = rig.stored(A);
+    assert_send(&require_secrets_for_begin(&out, &secrets));
+    rig.with_active(&out, A, &enabled(), |active| {
+        assert_send(&secrets_for_complete(active, &secrets));
+        Ok(())
+    })
+    .unwrap();
+}
