@@ -10,12 +10,16 @@ mod authenticate;
 mod insert;
 mod race;
 mod reauth;
+mod revocation_records;
 mod times;
 
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
 pub use insert::insertion_cases;
 pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};
 pub use reauth::reauthentication_cases;
+pub use revocation_records::{
+    SessionRevocationEffects, SessionRevocationReadBack, connection_revocation_record_cases,
+};
 pub use times::{SessionValueHashSource, session_times_cases};
 
 use super::{StoreFuture, join_all};

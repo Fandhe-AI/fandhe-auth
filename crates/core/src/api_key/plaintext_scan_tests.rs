@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use fandhe_auth_secret::SecretString;
 
+use super::expiry_tests::expiry;
 use super::format_tests::Recording;
 use super::memory_store::MemoryApiKeyStore;
 use super::plaintext_scan::{ALL, Finding, Form, ScanBlind, Surface, needles, scan};
@@ -129,10 +130,8 @@ fn collect() -> Collected {
             who.clone(),
             ApiKeyName::new("ci").unwrap(),
             ApiKeyScope::new(["read".to_owned()]).unwrap(),
-            0,
-            10_000,
-        )
-        .unwrap();
+            expiry(0, 10_000),
+        );
         debug.push(dbg(&new));
         let rec = new.into_recorded();
         debug.extend(rec.records().map(dbg));
