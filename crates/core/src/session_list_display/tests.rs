@@ -85,7 +85,9 @@ struct Call {
 #[derive(Default)]
 struct Fake {
     calls: Mutex<Vec<Call>>,
-    /// 一覧の照会で期待するセッション ID。
+    /// スコープの読み出しごとの（渡されたセッションが期待どおりか, 時刻）。
+    scope_calls: Mutex<Vec<(bool, i64)>>,
+    /// 2 つの照会で期待するセッション ID。
     expected_current: &'static str,
     /// スコープの読み出しの結果。`None` は通常のスコープ。
     scope: Option<Scope>,
@@ -160,9 +162,13 @@ impl SessionStore for Fake {
 
     fn session_authentication(
         &self,
-        _id: &SessionId,
-        _now_ms: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+        self.scope_calls
+            .lock()
+            .unwrap()
+            .push((id.expose() == self.expected_current, now_ms));
         let standard = SessionAuthentication::new(0, Some(SessionScope::Standard));
         std::future::ready(self.scope.unwrap_or(Ok(Some(standard))))
     }
@@ -214,6 +220,8 @@ fn queries_once_with_the_viewer_and_the_given_time() {
         ..Fake::default()
     };
     let _ = block_on(session_list_display(&store, &viewer("p1-a", 1), 77));
+    let scope_calls = store.scope_calls.lock().unwrap();
+    assert!(*scope_calls == [(true, 77)], "one scope read as given");
     let calls = store.calls.lock().unwrap();
     assert!(calls.len() == 1, "one call");
     assert!(calls[0].principal == principal(1), "viewer principal");
@@ -268,6 +276,7 @@ fn only_standard_scope_reaches_the_list() {
         };
         let got = block_on(session_list_display(&store, &viewer("p1-a", 1), NOW));
         let calls = store.calls.lock().unwrap().len();
+        assert!(store.scope_calls.lock().unwrap().len() == 1, "{name}");
         match expected {
             Ok(()) => {
                 assert!(matches!(got, SessionListDisplay::Shown(_)), "{name}");
