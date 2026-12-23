@@ -1,0 +1,293 @@
+//! discovery の取得と照合の試験（`PLG-30`・`PLG-31`・`PLG-38`。TASK-739 2/10）。公開 API だけを使う。
+
+use core::future::Future;
+use core::pin::pin;
+use core::task::{Context, Poll, Waker};
+use std::sync::Mutex;
+
+use fandhe_auth_core::external_assertion::AssertionIssuer;
+use fandhe_auth_core::external_login::{ConnectionId, PluginError};
+use fandhe_auth_core::outbound_http::{
+    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+};
+use fandhe_auth_plugin_oidc::discovery::{
+    DiscoveryLimits, DiscoveryVerified, verify_connection_discovery,
+};
+use fandhe_auth_plugin_oidc::id_token::ConnectionIssuer;
+use fandhe_auth_plugin_oidc::jwks::{ConnectionKeySource, JwksUri, JwksUriLimits};
+use fandhe_auth_secret::SecretString;
+
+const ISSUER: &str = "https://idp.example";
+const JWKS: &str = "https://idp.example/jwks";
+const DISCOVERY: &str = "https://idp.example/.well-known/openid-configuration";
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+struct Sent {
+    method: OutboundMethod,
+    url: String,
+    bare: bool,
+}
+
+struct Fake {
+    sent: Mutex<Vec<Sent>>,
+    reply: Result<(u16, String), OutboundError>,
+}
+
+impl Fake {
+    fn reply(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            sent: Mutex::new(Vec::new()),
+            reply: Ok((status, body.into())),
+        }
+    }
+
+    fn fail(error: OutboundError) -> Self {
+        Self {
+            sent: Mutex::new(Vec::new()),
+            reply: Err(error),
+        }
+    }
+
+    fn urls(&self) -> Vec<String> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.url.clone())
+            .collect()
+    }
+}
+
+impl OutboundHttp for Fake {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        self.sent.lock().unwrap().push(Sent {
+            method: req.method(),
+            url: req.url().to_owned(),
+            bare: req.body().is_none() && req.headers().is_empty(),
+        });
+        let (status, body) = self.reply.clone()?;
+        let headers = vec![(
+            "location".to_owned(),
+            SecretString::new("https://other.example/"),
+        )];
+        Ok(OutboundResponse::new(
+            status,
+            headers,
+            SecretString::new(body),
+        ))
+    }
+}
+
+fn document(issuer: &str, jwks_uri: &str) -> String {
+    format!("{{\"issuer\":\"{issuer}\",\"jwks_uri\":\"{jwks_uri}\"}}")
+}
+
+fn issuer(id: &str, value: &str) -> ConnectionIssuer {
+    ConnectionIssuer::new(
+        ConnectionId::new(id).unwrap(),
+        AssertionIssuer::new(value).unwrap(),
+    )
+}
+
+// 上限は試験用の仮の値（本番の値ではない）。
+fn key_source(id: &str, jwks_uri: &str) -> ConnectionKeySource {
+    ConnectionKeySource::new(
+        ConnectionId::new(id).unwrap(),
+        JwksUri::new(jwks_uri, &JwksUriLimits::new(2048)).unwrap(),
+    )
+}
+
+// 上限は試験用の仮の値（本番の値ではない）。
+fn limits() -> DiscoveryLimits {
+    DiscoveryLimits::new(4096)
+}
+
+fn run(issuer_value: &str, fake: &Fake) -> Result<DiscoveryVerified, PluginError> {
+    block_on(verify_connection_discovery(
+        &issuer("a", issuer_value),
+        &key_source("a", JWKS),
+        &limits(),
+        fake,
+    ))
+}
+
+#[test]
+fn plg_30_verifies_matching_document() {
+    let fake = Fake::reply(200, document(ISSUER, JWKS));
+    assert_eq!(run(ISSUER, &fake).unwrap().connection_id().as_str(), "a");
+}
+
+#[test]
+fn plg_31_sends_one_bare_get_to_well_known_path() {
+    for (value, url) in [
+        (ISSUER, DISCOVERY),
+        (
+            "https://idp.example/tenant",
+            "https://idp.example/tenant/.well-known/openid-configuration",
+        ),
+        ("https://idp.example/", DISCOVERY),
+    ] {
+        let fake = Fake::reply(200, document(value, JWKS));
+        run(value, &fake).unwrap();
+        let sent = fake.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].method, OutboundMethod::Get);
+        assert_eq!(sent[0].url, url);
+        assert!(sent[0].bare);
+    }
+}
+
+#[test]
+fn plg_30_rejects_issuer_mismatch() {
+    for observed in [
+        "https://other.example",
+        "https://idp.example/",
+        "https://IDP.example",
+        "https://idp.example:443",
+    ] {
+        let fake = Fake::reply(200, document(observed, JWKS));
+        assert_eq!(
+            run(ISSUER, &fake).unwrap_err(),
+            PluginError::Issuer,
+            "{observed}"
+        );
+    }
+}
+
+#[test]
+fn host_8_rejects_jwks_uri_mismatch_without_following_it() {
+    let fake = Fake::reply(200, document(ISSUER, "https://other.example/jwks"));
+    assert_eq!(
+        run(ISSUER, &fake).unwrap_err(),
+        PluginError::InvalidResponse
+    );
+    assert_eq!(fake.urls(), vec![DISCOVERY]);
+}
+
+#[test]
+fn plg_30_rejects_invalid_document() {
+    for (body, want) in [
+        ("not json".to_owned(), PluginError::InvalidResponse),
+        (format!("{{\"jwks_uri\":\"{JWKS}\"}}"), PluginError::Issuer),
+        (
+            format!("{{\"issuer\":\"{ISSUER}\"}}"),
+            PluginError::InvalidResponse,
+        ),
+    ] {
+        let fake = Fake::reply(200, body.clone());
+        assert_eq!(run(ISSUER, &fake).unwrap_err(), want, "{body}");
+    }
+}
+
+#[test]
+fn plg_30_refuses_to_send_for_other_connection_or_unsafe_issuer() {
+    let fake = Fake::reply(200, document(ISSUER, JWKS));
+    let r = block_on(verify_connection_discovery(
+        &issuer("a", ISSUER),
+        &key_source("b", JWKS),
+        &limits(),
+        &fake,
+    ));
+    assert_eq!(r.unwrap_err(), PluginError::Issuer);
+    for bad in [
+        "http://idp.example",
+        "idp.example",
+        "https://",
+        "https://idp.example?k=v",
+        "https://idp.example#f",
+        "https://u@idp.example",
+        "https://idp.exa mple",
+    ] {
+        assert_eq!(run(bad, &fake).unwrap_err(), PluginError::Issuer, "{bad}");
+    }
+    assert!(fake.urls().is_empty());
+}
+
+#[test]
+fn plg_31_maps_every_outbound_error() {
+    for (error, want) in [
+        (OutboundError::Denied, PluginError::IdpUnavailable),
+        (OutboundError::Tls, PluginError::IdpUnavailable),
+        (OutboundError::Timeout, PluginError::IdpUnavailable),
+        (OutboundError::Unavailable, PluginError::IdpUnavailable),
+        (OutboundError::InvalidResponse, PluginError::InvalidResponse),
+    ] {
+        let fake = Fake::fail(error);
+        assert_eq!(run(ISSUER, &fake).unwrap_err(), want, "{error:?}");
+        assert_eq!(fake.urls().len(), 1);
+    }
+}
+
+#[test]
+fn plg_31_accepts_only_status_200() {
+    for (status, want) in [
+        (500, PluginError::IdpUnavailable),
+        (503, PluginError::IdpUnavailable),
+        (204, PluginError::InvalidResponse),
+        (302, PluginError::InvalidResponse),
+        (404, PluginError::InvalidResponse),
+    ] {
+        let fake = Fake::reply(status, document(ISSUER, JWKS));
+        assert_eq!(run(ISSUER, &fake).unwrap_err(), want, "{status}");
+        assert_eq!(fake.urls(), vec![DISCOVERY]);
+    }
+}
+
+#[test]
+fn plg_30_enforces_body_limit() {
+    let body = document(ISSUER, JWKS);
+    for (limit, ok) in [(body.len(), true), (body.len() - 1, false)] {
+        let fake = Fake::reply(200, body.clone());
+        let r = block_on(verify_connection_discovery(
+            &issuer("a", ISSUER),
+            &key_source("a", JWKS),
+            &DiscoveryLimits::new(limit),
+            &fake,
+        ));
+        match r {
+            Ok(_) => assert!(ok),
+            Err(e) => {
+                assert!(!ok);
+                assert_eq!(e, PluginError::InvalidResponse);
+            }
+        }
+    }
+}
+
+#[test]
+fn secr_23_debug_and_display_do_not_leak_values() {
+    const S: &str = "SENTINEL-4c1d";
+    let value = format!("https://idp.example/{S}");
+    let jwks_uri = format!("https://idp.example/{S}/jwks");
+    let body = format!("{{\"issuer\":\"{value}\",\"jwks_uri\":\"{jwks_uri}\",\"note\":\"{S}\"}}");
+    let ok = block_on(verify_connection_discovery(
+        &issuer("a", &value),
+        &key_source("a", &jwks_uri),
+        &limits(),
+        &Fake::reply(200, body.clone()),
+    ))
+    .unwrap();
+    let err = run(&value, &Fake::reply(200, body)).unwrap_err();
+    for s in [format!("{ok:?}"), format!("{err:?}"), format!("{err}")] {
+        assert!(!s.contains(S), "{s}");
+    }
+}
+
+#[test]
+fn discovery_future_is_send() {
+    fn send<T: Send>(_: &T) {}
+    let fake = Fake::reply(200, document(ISSUER, JWKS));
+    let (i, k, l) = (issuer("a", ISSUER), key_source("a", JWKS), limits());
+    let future = verify_connection_discovery(&i, &k, &l, &fake);
+    send(&future);
+    block_on(future).unwrap();
+}
