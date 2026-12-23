@@ -28,7 +28,7 @@ fn conn(v: &str) -> ConnectionId {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Behavior {
+pub(crate) enum Behavior {
     /// 接続と本人の指定に一致する行だけを失効させる。
     Matching,
     /// 何もしない（対照）。
@@ -52,7 +52,7 @@ struct Call {
     kinds: Vec<ChangeKind>,
 }
 
-struct Fake {
+pub(crate) struct Fake {
     behavior: Behavior,
     rows: Mutex<Vec<Row>>,
     calls: Mutex<Vec<Call>>,
@@ -60,7 +60,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn new(behavior: Behavior, rows: &[(Option<&str>, u8)]) -> Self {
+    pub(crate) fn new(behavior: Behavior, rows: &[(Option<&str>, u8)]) -> Self {
         let rows = rows
             .iter()
             .map(|&(c, principal)| Row {
@@ -78,7 +78,18 @@ impl Fake {
     }
 
     /// 行ごとのセッションの失効時刻。系譜は扱わない（確かめは `db-tests` の `AUDB-78/lineage`）。
-    fn state(&self) -> Vec<Option<i64>> {
+    /// 行を後から 1 件置き、行の番号を返す（確立を模す）。
+    pub(crate) fn establish(&self, connection: Option<ConnectionId>, principal: u8) -> usize {
+        let mut rows = self.rows.lock().unwrap();
+        rows.push(Row {
+            connection,
+            principal: PrincipalId::new(vec![principal]).expect("principal id"),
+            revoked_at: None,
+        });
+        rows.len() - 1
+    }
+
+    pub(crate) fn state(&self) -> Vec<Option<i64>> {
         let rows = self.rows.lock().unwrap();
         rows.iter().map(|r| r.revoked_at).collect()
     }

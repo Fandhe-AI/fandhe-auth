@@ -259,6 +259,43 @@ module 名・関数名・置き場を core にすること・crate 内にとど�
 module 名・関数名・置き場を core にすること・crate 内にとどめることは仮のもので、人の確認待ち（`LIB-15`）。公開するまで、組込み先が直接呼べるのは公開済みの契約の操作だけ。
 `IDLK-10`・`IDLK-11` は検討中のまま（`ACPT-7`）。
 
-## 5/6〜6/6
+## 5/6 経路の負の試験と競合の試験（#5542）
 
-未記入（#5542・#5543 で埋める）。
+下の「5/6」は、上の「5/6〜6/6 は未記入」より後の追記（6/6 だけが未記入）。pin は `e28b49f5` で、`D-2026-12-23-1` はこの pin に無い。
+再実行の決定はこの段で当てず、契約の doc も変えていない。
+
+### 作った試験（〔仮想〕〔モック〕）
+
+| 確かめ | 試験 |
+| --- | --- |
+| 無効化した接続はログイン・連結・step-up の完了の検査を通らない（R5）。連結・step-up は開始が未対応で、目的を差し替えた状態で流す | `external_login::deprovision_path_tests` |
+| 無効化と失効の後は C のセッションだけが失効し、再有効化で戻らない（R5） | 同上 |
+| 完了と「無効化＋失効」の競合（100 回 × 8 本。試験の値）と、壊れた失効の対照 | 同上 |
+| 失効の入口と契約の操作の呼び出し元の固定（R1） | `tests/deprovision_call_site_scan.rs` |
+| 呼び直し・同時 64 本で記録・通知・失効時刻が二重にならない | `db-tests` の `connection_revocation_record_cases`（メモリ実装と欠陥 3 種） |
+
+無効化後の完了の拒否と応答の同形は `connection_status_tests`・`connection_race_tests`、本人単位の 2 回目は `principal_scope` の表が持つ。
+
+### 結果と残り
+
+- 検査の通過の後に無効化と失効が済むと、後から確立した行は**未失効で残る**（窓が残ることを試験で固定した）。塞ぎ方は未定。
+  確立の結線は #7168・`TASK-724`・`TASK-752`。
+- 停止した本人の外部ログインの成功 0 件（R2）と、停止と完了の競合は未充足・未検証（`TASK-266`・`TASK-267`。#2327・#2334）。
+- 接続ごとの失効に再実行の決定を当てるか、この試験で足りるか、契約の doc への反映は人の判断。通知の義務は `TASK-376`。
+- PostgreSQL の参照実装は未検証（`TASK-788`）。系譜は `TASK-594`、台帳は `TASK-560` の後、使い方の文書は 6/6（#5543）。
+- 名前・ケース id は仮称（`LIB-15`）。`IDLK-10`・`IDLK-11`・`AUDB-78` は検討中のまま（`ACPT-7`）。
+
+### 実行したコマンドと結果
+
+- `cargo test -p fandhe-auth-core --locked --lib -- deprovision_path` を 20 回: 失敗 0
+- `cargo test -p fandhe-auth-db-tests --locked --test session_memory --test contract_domains --test mutation`: 終了コード 0
+- `make lint`・`make build`・`make test`・`make check`: 終了コード 0
+- 走査の検知力: `external_login/` の本番ファイルに一時的に呼び出しを足すと不合格になった（戻した）
+- `make non-exhaustive`: 終了コード非 0（残る 58 件はこの段で足した型を含まない）
+- `make api-diff`: 未検証（`cargo-public-api` が無い）
+- PostgreSQL の `--ignored` の試験: 未検証（`adapter-pg` は変えていない）
+- セキュリティの確認は実装した担当の自己確認だけで、`security-auditor` の監査は受けていない
+
+## 6/6
+
+未記入（#5543 で埋める）。

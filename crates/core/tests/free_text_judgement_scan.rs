@@ -1132,7 +1132,7 @@ const EXTERNAL: [(&str, bool, &str); 42] = [
     (
         "RevocationStore",
         false,
-        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+        "port の trait。失効の対象と記録を引数で受けるが自由文は運ばず、実装は組込み先・別 crate が持つ",
     ),
     (
         "Rs256SignPort",

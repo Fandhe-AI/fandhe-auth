@@ -14,7 +14,7 @@
 //!
 //! 期待を緩めて試験を通さない（AUDB-6・AUDB-69）。
 //!
-//! - `contract`: 契約テストの本体。領域ごとの契約 trait を境界にしたケース表（ケースがあるのは auth_code・credential・device_request・recovery_code・audit の追記（`append_cases`）・revocation の outbox の貸出（`outbox_lease_cases`）・session の接続 ID の失効（`connection_revocation_cases`・`lineage_revocation_cases`）・signing_key・webauthn_state・identity_link（`cases`・`summary::summary_cases`）・enrollment（`cases`）だけで、ほかは 0 件。名前は仮称）。
+//! - `contract`: 契約テストの本体。領域ごとの契約 trait を境界にしたケース表（ケースがあるのは auth_code・credential・device_request・recovery_code・audit の追記（`append_cases`）・revocation の outbox の貸出（`outbox_lease_cases`）・session の接続 ID の失効（`connection_revocation_cases`・`lineage_revocation_cases`・2 回呼びの記録の `connection_revocation_record_cases`）・signing_key・webauthn_state・identity_link（`cases`・`summary::summary_cases`）・enrollment（`cases`）だけで、ほかは 0 件。名前は仮称）。
 //! - `runner`: 契約テストを複数の DB 実装で流す道具（TASK-9）。ケースの形は非同期（仮称）。
 
 #![forbid(unsafe_code)]
