@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use fandhe_auth_secret::SecretString;
 
-use super::tests::{block_on, principal, shown, viewer};
+use super::tests::{block_on, principal, session, shown, viewer};
 use super::{SessionListDisplay, session_list_display};
 use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeKind, CredentialRevocation,
@@ -97,7 +97,7 @@ impl Model {
     fn add(&self, value: &SecretString, principal: u8, created_at_ms: i64) {
         self.rows.lock().unwrap().push(Row {
             // 値と `SessionId` の関係は未決（TASK-213）。走査が空振りしないよう、値そのものという最も厳しい仮定を置く。
-            id: SessionId::new(value.expose()).expect("session id"),
+            id: session(value.expose()),
             principal,
             created_at_ms,
             revoked: false,
@@ -268,7 +268,7 @@ fn list(model: &Model, value: &SecretString, who: u8) -> SessionListDisplay {
 }
 
 fn revoke_others(model: &Model, keep: Option<&SecretString>) {
-    let keep = keep.map(|v| SessionId::new(v.expose()).expect("session id"));
+    let keep = keep.map(|v| session(v.expose()));
     let change = PrincipalSessionsRevocation::new(principal(1), keep, NOW);
     let recorded = Recorded::new(change, ChangeKind::Revocation);
     block_on(model.revoke_principal_sessions_with_notice(recorded)).expect("revocation");
