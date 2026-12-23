@@ -12,6 +12,18 @@
 # --dry-run と、REF が main でないとき: 書き込みをせず、書くはずだった題名と本文を標準出力に出す（読み取りは行う）。
 # 終了コード: 0 知らせた・知らせる必要が無い / 2 誤用・入力の誤り・GitHub の読み書きの失敗。
 set -euo pipefail
+# 終了コードは final_rc だけで決める。最後まで終えたときだけ 0 にし、途中で予期せず止まったとき（set -e の 1 など）は 2 にする。
+final_rc=2
+tmp_dir=""
+# shellcheck disable=SC2329 # trap から呼ばれる
+on_exit() {
+  if [ -n "${tmp_dir}" ]; then
+    rm -f "${tmp_dir}/issues" "${tmp_dir}/comments" "${tmp_dir}/state.json" "${tmp_dir}/payload.json" "${tmp_dir}/err" || true
+    rmdir "${tmp_dir}" 2> /dev/null || true
+  fi
+  exit "${final_rc}"
+}
+trap on_exit EXIT
 unset CDPATH
 for required_cmd in python3 gh mktemp cat rm rmdir basename; do
   if ! command -v "${required_cmd}" > /dev/null 2>&1; then
@@ -36,12 +48,6 @@ if [ "${REF:-}" != "refs/heads/main" ]; then
 fi
 
 tmp_dir="$(mktemp -d)" || exit 2
-# shellcheck disable=SC2329 # trap から呼ばれる
-cleanup() {
-  rm -f "${tmp_dir}/issues" "${tmp_dir}/comments" "${tmp_dir}/state.json" "${tmp_dir}/payload.json" "${tmp_dir}/err"
-  rmdir "${tmp_dir}" 2> /dev/null || true
-}
-trap cleanup EXIT
 
 # compose <段> : 段 = select（issue の一覧から対象を選ぶ）・decide（コメントを見て書く内容を決める）。
 # select は「番号」か「-」を、decide は「none」「create」「comment」を標準出力へ出し、payload.json に API の本文を書く。
@@ -209,3 +215,4 @@ print(p["body"], end="")
     exit 2
     ;;
 esac
+final_rc=0

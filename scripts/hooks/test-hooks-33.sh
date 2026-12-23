@@ -359,7 +359,7 @@ sa_ref() { # <名前> <期待（main・other）> [env...]
   sa_run "${name}" 0 - ${@+"$@"}
   ok "${name}: the summary row" test "$(grep -F '| 起動した ref |' "${sa_sum}")" = "${row}"
   ok "${name}: the log line" test "$(grep '^scheduled-audit: ref:' "${sa_out}")" = "${line}"
-  ok "${name}: the outputs keep their keys" test "$(cut -d= -f1 "${sa_go}" | tr '\n' ' ')" = "status stage target_commit db_commit fetched_at checks "
+  ok "${name}: the outputs keep their keys" test "$(cut -d= -f1 "${sa_go}" | tr '\n' ' ')" = "stage target_commit db_commit fetched_at checks status "
   ok "${name}: the ref name is not printed" test -z "$(cat "${sa_out}" "${sa_sum}" "${sa_go}" | grep -F -e refs/ -e evil-name || true)"
 }
 sa_ref "main" main GITHUB_REF=refs/heads/main
@@ -396,6 +396,46 @@ sa_run "a zero exit without the expected lines" 2 -
 ok "silent audit: not ok" test "$(get status)" = "error"
 sa_fx
 sa_run "an unknown argument" 2 --no-such
+
+# 監査のスクリプトの中の Python が落ちたら検査不能（2）。例外の終了コード 1 を「検出あり」（1）と取り違えない。
+# 偽の python3 は、結果をまとめる呼び出し（-I - normal・-I - drill）だけを変え、ほかは本物に渡す
+sa_py="$(command -v python3)"
+sa_crash() { # <名前> <start・record・exit1> [env...]
+  local name="crash: $1" how="$2"
+  shift 2
+  sa_fx
+  cat > "${sa_root}/bin/python3" << FAKE
+#!/bin/bash
+if [ "\${2:-}" = "-" ] && { [ "\${3:-}" = normal ] || [ "\${3:-}" = drill ]; }; then
+  echo hit >> "${sa_root}/../py-hit"
+  case "${how}" in
+    start) { echo 'raise RuntimeError("x")'; cat; } | "${sa_py}" "\$@"; exit \$? ;;
+    record) sed 's/^print("scheduled-audit: ref: .*/raise RuntimeError("x")/' | "${sa_py}" "\$@"; exit \$? ;;
+    exit1) exit 1 ;;
+  esac
+fi
+exec "${sa_py}" "\$@"
+FAKE
+  chmod +x "${sa_root}/bin/python3"
+  sa_run "${name}" 2 - ${@+"$@"}
+  ok "${name}: the fake was used once" test "$(cat "${sa_root}/../py-hit")" = "hit"
+}
+sa_crash "an exception at the start" start
+ok "crash: no outputs before the record" test ! -s "${sa_go}"
+sa_crash "an exception at the start of a run with a finding" start FAKE_DENY_FAIL=bans
+sa_crash "python3 exits 1" exit1
+sa_crash "an exception after the record" record
+ok "crash: the outputs of the clean run were written" test "$(get status)" = "ok"
+cp "${sa_go}" "${work_dir}/crash-output"
+# Python の外で予期せず止まった 1 も検査不能にする
+sa_fx
+rm "${sa_root}/scripts/lib.sh"
+sa_run "crash: lib.sh is missing" 2 -
+# 監査の入口が 1 で終わっても、検出の行が無く検査不能の行だけなら検出ありにしない
+sa_fx
+printf '#!/bin/sh\necho "audit-run: <root> cargo-deny bans: unreadable"\nexit 1\n' > "${sa_root}/scripts/run-dependency-audit.sh"
+sa_run "crash: the audit entry exits 1 with only an error line" 2 -
+ok "crash: status error for only an error line" test "$(get status) $(get checks)" = "error root/bans:error:0:-"
 
 # 合格の条件を 1 つずつ外す: 監査のスクリプトを、合格した実行の行を 1 か所だけ変えて出し 0 で終わる偽物にする。どれも合格にしない
 sa_fx
@@ -608,6 +648,19 @@ nt_bad "job failed before the audit" "${nt_none[@]}"
 nt_bad "job cancelled" AUDIT_RESULT=cancelled "${nt_none[@]}"
 nt_bad "job succeeded without outputs" AUDIT_RESULT=success "${nt_none[@]}"
 nt_bad "ok from a failed job" AUDIT_STATUS=ok AUDIT_CHECKS=
+# 監査のスクリプトの本物の出力を、途中で切れた形で渡す。status が最後なので、どこで切れても検査不能になる
+nt_from() { # <名前> <出力のファイル>
+  local f="$2"
+  oget() { sed -n "s/^$1=//p" "${f}"; }
+  nt_bad "$1" AUDIT_STATUS="$(oget status)" AUDIT_STAGE="$(oget stage)" AUDIT_TARGET="$(oget target_commit)" \
+    AUDIT_DB_COMMIT="$(oget db_commit)" AUDIT_FETCHED_AT="$(oget fetched_at)" AUDIT_CHECKS="$(oget checks)"
+}
+nt_from "a crash after a clean record" "${work_dir}/crash-output"
+ok "notify: the drill output has 6 lines" test "$(grep -c . "${drill_out}")" = "6"
+for n in 0 1 2 3 4 5; do
+  awk -v n="${n}" 'NR <= n' "${drill_out}" > "${work_dir}/cut-output"
+  nt_from "outputs cut after ${n} lines" "${work_dir}/cut-output"
+done
 nt_bad "ok without a fetch date" AUDIT_RESULT=success AUDIT_STATUS=ok AUDIT_CHECKS= AUDIT_FETCHED_AT=
 nt_bad "findings from a successful job" AUDIT_RESULT=success
 nt_bad "untrusted advisory id" 'AUDIT_CHECKS=root/advisories:findings:1:@EVIL'
@@ -632,5 +685,17 @@ lacks "failed write: no success line" "created"
 nt_run "an invalid repository" 2 - 'REPOSITORY=o/r?x=1'
 nt_run "an invalid run id" 2 - RUN_ID=0
 nt_run "an unknown argument" 2 --force
+# Python が 1 で終わる・予期せず止まるときも 2（文書の終了コードは 0 と 2 だけ）
+for how in select decide print; do
+  cat > "${nt_dir}/bin/python3" << FAKE
+#!/bin/bash
+case "${how}:\${2:-}:\${3:-}" in select:-:select | decide:-:decide | print:-c:*) exit 1 ;; esac
+exec "${sa_py}" "\$@"
+FAKE
+  chmod +x "${nt_dir}/bin/python3"
+  nt_reset
+  nt_run "python3 exits 1 at ${how}" 2 --dry-run
+done
+rm "${nt_dir}/bin/python3"
 
 finish "part 33"

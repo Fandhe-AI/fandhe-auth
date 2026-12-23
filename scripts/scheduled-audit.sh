@@ -12,6 +12,17 @@
 #   訓練は repo の監査の代わりにならない（repo の lockfile を見ない）。期待した advisory が出なければ error（2）で、合格（0）にはならない。
 # 終了コード: 0 合格 / 1 検出あり / 2 検査不能・取得の失敗・結果の行が読めない（fail-closed）。
 set -euo pipefail
+# 終了コードは final_rc だけで決める。初期値は 2 で、結果を読み終えたときだけ 0 か 1 に変える。途中で予期せず止まったときの 1（set -e・
+# Python の例外など）を「検出あり」として外に出さないため。
+final_rc=2
+tmp_dir=""
+# 再帰で消すのは、訓練の木が .git を持ち、名前を並べて消せないため。対象はこの実行の mktemp -d の中だけ。
+# shellcheck disable=SC2329 # trap から呼ばれる
+on_exit() {
+  [ -z "${tmp_dir}" ] || rm -rf -- "${tmp_dir}" || true
+  exit "${final_rc}"
+}
+trap on_exit EXIT
 unset CDPATH
 for required_cmd in git python3 mktemp tee cp mkdir rm dirname basename; do
   if ! command -v "${required_cmd}" > /dev/null 2>&1; then
@@ -39,12 +50,6 @@ DRILL_VERSION="1.6.0"
 DRILL_CHECKSUM="1a55ca5f3b68e41c979bf8c46a6f1da892ca4db8f94023ce0bd32407573b1ac0"
 
 tmp_dir="$(mktemp -d)" || exit 2
-# 再帰で消すのは、訓練の木が .git を持ち、名前を並べて消せないため。対象はこの実行の mktemp -d の中だけ。
-# shellcheck disable=SC2329 # trap から呼ばれる
-cleanup() {
-  rm -rf -- "${tmp_dir}"
-}
-trap cleanup EXIT
 : > "${tmp_dir}/fetch.log"
 : > "${tmp_dir}/run.log"
 
@@ -139,6 +144,7 @@ case "${GITHUB_REF:-}" in
   *) ref_kind="other" ;;
 esac
 
+# 終了コードは 0 合格・3 検出あり・それ以外は検査不能。Python は例外で落ちると 1 で終わるので、1 は検出ありに使わない。
 rc=0
 python3 -I - "${mode}" "${fetch_rc}" "${run_rc}" "${tmp_dir}/fetch.log" "${tmp_dir}/run.log" "${target}" \
   "${deny_version}" "${audit_version}" "${DRILL_ADVISORY}" "${ROOT_DIR}/deny.toml" "${GITHUB_OUTPUT:-}" "${GITHUB_STEP_SUMMARY:-}" "${ref_kind}" << 'PY' || rc=$?
@@ -218,7 +224,7 @@ complete = (
 )
 if rc == "0" and complete:
     status = "ok"
-elif rc == "1" and bad:
+elif rc == "1" and any(k == "findings" for _, k, _, _ in bad):
     status = "findings"
 else:
     status = "error"
@@ -282,11 +288,12 @@ try:
             for k, v in table:
                 f.write("| %s | %s |\n" % (k, v))
             f.write("\n合否の意味と advisory の扱いは人が決める（ACPT-7・DPOL-35）。\n")
+    # status は最後に書く。途中までしか書けなかった出力を、通知の側が status の欠けとして検査不能にするため。
     if out_path:
         with open(out_path, "a", encoding="utf-8") as f:
             for k, v in [
-                ("status", status), ("stage", stage), ("target_commit", target),
-                ("db_commit", db_commit), ("fetched_at", fetched_at), ("checks", checks),
+                ("stage", stage), ("target_commit", target), ("db_commit", db_commit),
+                ("fetched_at", fetched_at), ("checks", checks), ("status", status),
             ]:
                 f.write("%s=%s\n" % (k, v))
 except OSError:
@@ -298,9 +305,11 @@ print("scheduled-audit: advisory DB commit: %s" % (db_commit or "unrecorded"))
 print("scheduled-audit: advisory DB fetched at (UTC): %s" % (fetched_at or "unrecorded"))
 print("scheduled-audit: not passed: %s" % (checks or "none"))
 print("scheduled-audit: result: %s" % status)
-sys.exit({"ok": 0, "findings": 1}.get(status, 2))
+sys.exit({"ok": 0, "findings": 3}.get(status, 2))
 PY
 case "${rc}" in
-  0 | 1 | 2) exit "${rc}" ;;
-  *) exit 2 ;;
+  0) final_rc=0 ;;
+  3) final_rc=1 ;;
+  *) final_rc=2 ;;
 esac
+exit "${final_rc}"
