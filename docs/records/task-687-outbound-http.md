@@ -1,7 +1,7 @@
 # TASK-687 外向き通信の口の記録
 
 `TASK-687`（親 Issue #1071）の記録の置き場。根拠は `DPOL-46`・`HOST-7`（どちらも検討中）。
-1/8（Issue #1072）の節を埋め、依存の検査（#1075）と暗号の向き（#1078）は各 Issue で節を足す。
+1/8（Issue #1072）と 4/8（依存の検査。#1075）の節を埋め、暗号の向き（#1078）は各 Issue で節を足す。
 
 この文書は時点の記録で、規則の正本ではない。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 `LIB-15` の判定の記録にも、置き場の移し替えの確認（`D-2026-12-03-20` の (4)(c)(i)）の記録にも当たらない。
@@ -98,5 +98,101 @@ feature の指定は無し（`PROD_FEATURES` が空の場合に当たる）。
 | 本体の依存に HTTP クライアントの具象 crate を足していない | 3・7 |
 
 この記録は、`HOST-7`・`DPOL-46` を満たしたことを示さない。通信で確かめる試験は未実装である。
+
+判定: （空。人が記入する）
+
+## 4/8 features と逆依存の検査（#1075）
+
+### 1. 目的と範囲
+
+- 段階 1 の crate の feature つきの依存の木・重複版・`openssl`・`native-tls`・`rsa` の逆依存を調べ、`TASK-680` の 4 検査の結果を引く。
+- 2026-12-22 の決定による読み替え（1/8 の 1 章）を正とする。範囲外は暗号の向き（#1078。`ring`・`aws-lc-rs` の現状もそこで扱う）、HTTP クライアントの選定、依存の更新。
+- 段階 1 の crate は `core`・`secret`・`db-tests`・`client`・`plugin-oidc` の 5 つ。うち本体は `plugin-oidc` を除く 4 つ（`LIB-14`。`scripts/check-lib-deps.sh` の `BODY_PKGS`）。
+
+### 2. 基準
+
+- 対象: commit `709ec8a1`。blob は `Cargo.lock` `f4332209`、`crates/trial-deps/fuzz/Cargo.lock` `91248f83`、`deny.toml` `02903d47`。spec の pin は `e28b49f5`。
+- cargo 1.100.0（`3acc79c0c` 2026-11-05）、rustc 1.100.0（`0ef1bc386` 2026-11-09）、cargo-deny 0.19.8。2026-12-23 に測った。
+
+### 3. 測り方
+
+`cargo tree --locked --target all` を、`-p` に 5 crate か本体 4 crate を並べて流した。`PROD_FEATURES` は未設定。
+
+| 記号 | 対象と指定 | 終了コード・結果 | 扱い |
+| --- | --- | --- | --- |
+| A | 5 crate、`-e features,normal,build`（有効な feature は crate ごとの `--prefix none -f "{p} [{f}]"` で読んだ） | 0 | 合否の材料 |
+| B | 5 crate、`-d -e normal,build` | 0。stdout は空、stderr は `nothing to print` | 記録 |
+| C・D | `-e normal,build -i <名前>`。C は 5 crate、D は本体 4 crate | 6 章 | 合否の材料 |
+| E | B・C・D に `dev` を足す | 5・6 章 | 参考 |
+| F | A・C に `--all-features` を足す | 4・6 章 | 参考（合否に使わない。`DPOL-31`） |
+| G | 2 つの `Cargo.lock` の `name = "<名前>"` の項を数える | 6 章 | 参考 |
+
+既存の検査も新規に流した。`make lib-deps`・`make ssl-roots`・`make ssl-direct`・`make no-vendored`・`make rsa-absent` はいずれも終了コード 0 だった。
+
+### 4. 結果: features
+
+A の木（通常と build の依存）。内部の crate どうしの辺は除いて書く。どの crate にも、有効な feature の付くものは無かった。
+
+| crate | 外部 crate（版） | 有効な feature |
+| --- | --- | --- |
+| `secret`・`client` | 無し | 無し |
+| `core`・`db-tests`・`plugin-oidc` | `psl` 2.1.278、`psl-types` 2.0.11、`subtle` 2.6.1（`db-tests`・`plugin-oidc` は `core` 経由） | 3 つとも一覧は空（`psl-types` は木の辺に `feature "default"` と出る） |
+
+参考の F では、`secret` の `serde` feature が有効になり、`serde` 1.0.230（`alloc`）と `serde_core`、派生マクロ系の `serde_derive`・`syn`・`quote`・`proc-macro2`・`unicode-ident` が増える。
+crate を 1 つずつ指定して `--all-features` を流すと、`secret` 以外の 4 crate の外部 crate は A と同じだった。
+
+### 5. 結果: 重複版
+
+- 通常と build の依存（B）: 5 crate の範囲で重複版は 0 件。
+- 参考（dev を含む）: `getrandom` の 2 版（0.2.17・0.4.3）が出る。どちらも dev-dependencies からの経路である。
+- workspace 全体の件数は数え直さない。`docs/records/task-682-dep-update.md` の 2/4（同じ lock の blob）を引く。
+
+### 6. 結果: 逆依存
+
+| 名前 | 本体 4 crate（D） | 5 crate（C） | 参考（E・F） | 2 つの `Cargo.lock` の項（G） |
+| --- | --- | --- | --- | --- |
+| `openssl` | 0 件 | 0 件 | 0 件 | 0 |
+| `openssl-sys` | 0 件 | 0 件 | 0 件 | 0 |
+| `native-tls` | 0 件 | 0 件 | 0 件 | 0 |
+| `rsa` | 0 件 | 0 件 | 0 件 | 0 |
+
+- C・D・E・F の 0 件は、全て終了コード 101・`did not match any packages` の形だった（stdout は空）。`rsa` では似た名前の crate（`psl`）を示す help の行も出た。
+- `openssl-sys` は Issue の名指しに無いが、`openssl` の下回りとして足した（`docs/records/task-665-openssl-deps.md` と同じ）。
+
+### 7. `TASK-680` の 4 検査の結果（引用）
+
+監査の run は新しく起動していない。`main` への push の run 51375294009（`42b47d88`、conclusion は success）のジョブのログを、2026-12-23 16:30Z 頃に読んだ。
+対象の commit の run は未完了で、その間の commit の run は取り消しか実行中だったので、この run を引く。
+`42b47d88` と `709ec8a1` の間で、`Cargo.toml`・`Cargo.lock`・`crates/*/Cargo.toml`・`crates/trial-deps/fuzz`・`deny.toml`・`scripts` の差は無い（`git diff --stat` の出力が空）。
+
+- `deps-audit`（job 158736538437、success）: advisory DB `6c06395c`。`exception expiry`・`deny settings`・`exception basis` は ok、`invariant: unchanged`、`result: ok`。
+- `lint`（job 158736538946、success）: `check-rsa-absent.sh`（B1 0、T1 `NONE`）・`check-lib-deps.sh`・`check-openssl-roots.sh`・`check-openssl-direct.sh`・`check-openssl-vendored.sh` が ok。
+
+| 検査 | ルート（exit・errors・warnings） | fuzz（exit・errors・warnings） |
+| --- | --- | --- |
+| advisories | 0・0・0 | 0・0・0 |
+| bans | 0・0・4 | 0・0・0 |
+| licenses | 0・0・3 | 0・0・8 |
+| sources | 0・0・0 | 0・0・0 |
+
+- 5 つ目の `cargo-audit` は、両方とも exit 0・vulnerabilities 0・warnings 0。
+- これらは workspace 全体と fuzz が対象で、段階 1 の crate だけの結果ではない。advisory DB の 1 時点の結果である。
+- ジョブの表示名は「tool install only」を含むが、実際には検査を流している（`docs/records/task-680-deps-audit-ci.md` の 2/6）。
+
+### 8. 限界
+
+- 名前の一致で見るので、別名の crate や、crate に同梱されて静的に取り込まれるものは見えない。
+- 0 件は検査の検出力を示さない。陰性対照は既存の検査の自己試験が持つ。
+- 組込み先の最終のバイナリと、組込み先が選ぶ TLS の実装は対象外である。
+- 依存を更新すると結果は変わりうる。
+
+### 9. 受け入れ条件との対応と判定
+
+| 読み替え後の受け入れ条件 | 対応する節 |
+| --- | --- |
+| 段階 1 の crate の feature つきの木・重複版・`openssl`・`native-tls`・`rsa` の逆依存を調べて記録する（本体の通常の依存で 0 件） | 3〜6 |
+| `TASK-680` の 4 検査の結果を既存の入口から引用する | 7 |
+
+この記録は、`DPOL-46` を満たしたことを示さない。
 
 判定: （空。人が記入する）
