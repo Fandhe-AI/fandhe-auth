@@ -5,6 +5,8 @@
 //! - 独立した Provider は無いので、これがあっても `SIGN-51` を満たしたことにはならない（ACPT-7）。
 //! - 値は全て合成。鍵とトークンを持つ型は `Debug` を実装しない（SECR-23・SECR-32）。
 
+use std::time::Duration;
+
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{
@@ -23,6 +25,7 @@ use crate::access_claims::sid::constancy_tests::{KeyMaterial, RingSidMac};
 use crate::access_claims::sid::{SidLineageId, derive_sid};
 use crate::access_claims::sub::issuance_tests::RingSubMac;
 use crate::access_claims::sub::{SubjectSector, derive_sub};
+use crate::auth_config::AuthConfig;
 use crate::db_contract::PrincipalId;
 use crate::logout_token::{
     LogoutTokenClaimParts, LogoutTokenClaims, LogoutTokenLifetime, issue_logout_token,
@@ -110,7 +113,10 @@ pub(crate) fn issue_provider_tokens(per_cell: usize) -> IssuedSet {
     let sub_mac = RingSubMac::random();
     let sid_mac = RingSidMac::new(&KeyMaterial::random());
     let rng = FixedRng::new(1);
-    let lifetime = LogoutTokenLifetime::from_secs(LIFETIME_SECS).expect("non zero");
+    // 既定の許容幅のまま、アクセス・ID の `exp` と同じ長さにする。
+    let config =
+        AuthConfig::new().with_logout_token_lifetime(Duration::from_secs(u64::from(LIFETIME_SECS)));
+    let lifetime = LogoutTokenLifetime::from_config(&config).expect("accepted");
     let exp = ISSUED_AT + u64::from(LIFETIME_SECS);
     let now_ms = i64::try_from(ISSUED_AT * 1000).expect("time");
 
