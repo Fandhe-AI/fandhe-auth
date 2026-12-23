@@ -80,6 +80,17 @@ impl Destination {
 
 /// 1 つの接続の宛先の許可リスト（`HOST-8`）。作る道は [`new`](Self::new) だけで、後から変えられない。
 ///
+/// 使う側の契約（照合の粒度と受け付ける形は〔提案〕で、人の確認待ち）:
+/// - 照合の単位は URL ごとで、host・実効 port（既定 443）・path の完全一致。前方一致・ワイルドカード・
+///   ホスト単位の許可は無い。大文字小文字を畳むのは scheme と host だけ。
+/// - path は畳まない。空の path（`https://idp.example`）と `/`（`https://idp.example/`）は別の宛先になる。
+/// - 受け付けない形: https でない scheme、userinfo、クエリ、fragment、IP リテラル（IPv4 と読みうる host を含む）、
+///   localhost の名前、ドットセグメントを持つ path（`%2e` の形を含む）など。登録なら
+///   [`OutboundAllowlistError::InvalidDestination`]、[`check`](Self::check) なら [`OutboundError::Denied`] になる。
+///   クエリを持つ宛先は登録できない。
+/// - 登録するのは実際に要求する URL。OIDC の issuer は、issuer の値そのものではなく discovery の取得 URL
+///   （`/.well-known/openid-configuration` まで）で登録する。
+///
 /// `Debug` は接続 ID だけを出し、URL を出さない（`SECR-23`）。
 ///
 /// ```
