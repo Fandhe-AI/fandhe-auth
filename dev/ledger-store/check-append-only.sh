@@ -52,7 +52,7 @@ cleanup() {
   local rc=$? left
   trap - EXIT
   # 信号は副シェルにも届くので、片付けは本体のプロセスだけで行う。
-  [ "${BASHPID}" = "$$" ] || exit "${rc}"
+  [ "${BASH_SUBSHELL}" -eq 0 ] || exit "${rc}"
   # 中断時は実行中のコマンドのリダイレクトが残るので、元の出力先へ戻す。
   exec 1>&3 2>&4
   set +e
@@ -314,8 +314,8 @@ for k in "${kinds[@]}"; do
     { update_row "${t}" "${k}-ctl-${who}-upd"; delete_row "${t}" "${k}-ctl-${who}-del"; } |
       as_role "${name}" "${var}" >"${work}/ctl" 2>/dev/null || true
     n="$(count_lines "${work}/ctl" '^R 00000 1$')"
-    upd="$(admin -c "select count(*) from ${t} where event_id = '${k}-ctl-${who}-upd' and payload = 'changed'")" || upd=""
-    del="$(admin -c "select count(*) from ${t} where event_id = '${k}-ctl-${who}-del'")" || del=""
+    upd="$(printf '%s\n' "SELECT count(*) FROM ${t} WHERE event_id = \$1 AND payload = \$2 \\bind '${k}-ctl-${who}-upd' 'changed' \\g" | admin)" || upd=""
+    del="$(printf '%s\n' "SELECT count(*) FROM ${t} WHERE event_id = \$1 \\bind '${k}-ctl-${who}-del' \\g" | admin)" || del=""
     out "control: ${name} ${k} update+delete succeeded=${n}/2 read-back changed=${upd} deleted-row-left=${del}"
     [ "${n}" -eq 2 ] && [ "${upd}" = 1 ] && [ "${del}" = 0 ] || bad "control ${who} ${k}"
   done
