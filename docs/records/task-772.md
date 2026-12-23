@@ -14,7 +14,7 @@
 1. 画面ごとに `ScreenScripting` を選ぶ。`LoadsWebAuthnWasm` は `CSRF-29` の前提の画面（登録・ログイン・再認証）で wasm を読むものだけ。`UISF-36` の画面群では、新しい passkey を登録する段だけ。迷ったら `Standard`。
 2. 承認画面は `Standard`。wasm も `fetch` も使わず（`D-2026-12-11-1` の (3)(問1)）、スクリプトは 0 個（`D-2026-12-22-9` の (3)(e)）。最近の認証が古いときは再認証の画面へ移る。
 3. `ContentSecurityPolicy::for_screen` と `SecurityHeaders::new` で組む。`StyleSrcMode` は明示して選ぶ。
-4. `required_headers()` の全てを、全ての画面の応答に 1 つずつ付ける。前段や中継が同じ名前のヘッダを足さないようにする。
+4. `required_headers()` の全てを、全ての画面の応答（リダイレクトと誤りの応答を含む）に 1 つずつ付ける。前段や中継が同じ名前のヘッダを足さないようにする。
 5. 組込み先の試験で、実際の応答の全ヘッダを `check_response` に渡す。規則は、その画面に選んだ種類で作る。
 6. 指令の組を自前で持つときは `from_directives_for_screen` を通す。
 
@@ -33,7 +33,7 @@
 - `check_response` の `Ok` は次を意味しない。
   - `Cache-Control`・`Vary`（`CSRF-24`・`UISF-23`・`UISF-36`）。どの型が持つかは未決（`TASK-530`・#2101）。要求は有効で、組込み先が付ける。
   - HSTS（`CSRF-53`）と CORS の非サポート（`CSRF-54`。どちらも `TASK-813`・#6484）。
-  - 状態を変える操作が `POST` だけであること（`CSRF-4`）。
+  - 状態を変える操作が `POST` だけであること（`CSRF-4`・`UISF-36`）。
   - スクリプトの数。
 - 値は完全一致で比べ、CSP は指令の並び順にも依る。同じ値でも重複は拒否する。Report-Only のヘッダは数えない。名前は大文字小文字を区別しない。
 - 本体は、画面と `ScreenScripting` の対応を検査しない。選び違いは組込み先の試験で見る。
@@ -52,7 +52,7 @@
 | `UISF-10`（`CSRF-28`〜`CSRF-30`・`CSRF-51`） | `security_headers.rs`: `standard_policy_has_required_directives`・`missing_each_required_directive_fails`・`wasm_policy_has_exactly_the_two_exceptions`・`wasm_requires_both_exceptions_exactly` | 全画面の表示と操作、`/static/*` の配信 | 暫定の許可（#3772）。検討中 |
 | `UISF-22`（`CSRF-31`） | `security_headers.rs`: `frame_ancestors_must_be_none`、`security_headers_response.rs`: `each_missing_header_fails`・`different_values_fail` | 実際の応答へ付けること、`iframe` の実機の試験 | 実機は未実施（`CSRF-12`）。検討中 |
 | `UISF-23`（`CSRF-29`） | `security_headers.rs`: `standard_rejects_poc9_csp_shape`・`connect_src_is_not_allowed_in_standard`、`security_headers_scan`: `hs7_*` | 描画後の `script` 要素、画面のソース、`Cache-Control` | 組込み先が描く画面は本体から見えない |
-| `UISF-36`（`CSRF-31`・`CSRF-32`） | `security_headers_response.rs`: `csp_of_the_other_screen_fails`・`csp_missing_one_directive_fails`・`csp_with_loosened_value_fails`・`standard_rejects_added_connect_src`・`report_only_csp_does_not_count`・`duplicate_headers_fail_and_first_violation_wins` | 画面群の各状態の応答ヘッダ、素の form POST、別 origin の form、`iframe`、`Referer` | `no-store`・`Vary`（`TASK-530`）。検討中 |
+| `UISF-36`（`CSRF-31`・`CSRF-32`） | `security_headers_response.rs`: `csp_of_the_other_screen_fails`・`csp_missing_one_directive_fails`・`csp_with_loosened_value_fails`・`standard_rejects_added_connect_src`・`report_only_csp_does_not_count`・`duplicate_headers_fail_and_first_violation_wins` | 画面群の各状態の応答ヘッダ、素の form POST、別 origin の form、`iframe`、`Referer`、状態を変える操作を `POST` だけで受け、`GET` では状態が変わらないこと（`CSRF-4`） | `no-store`・`Vary`（`TASK-530`）。検討中 |
 
 全行に共通して `security_headers_scan` の `production_sources_have_no_violations`・`scan_covers_production_members` と、変異の試験 `hs1_*`〜`hs7_*` がある。
 
