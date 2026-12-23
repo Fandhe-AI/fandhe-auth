@@ -550,6 +550,17 @@ fn scan_flags_synthetic_exits() {
     ] {
         assert_eq!(with(CORE, public), [format!("E5 {CORE}")], "{public}");
     }
+    // 表にある関数が欠けた側（改名）も違反。
+    let mut renamed = real();
+    let (_, src) = renamed.iter_mut().find(|(p, _)| p == PG).expect("PG");
+    *src = src.replace("fn stored_sub(", "fn renamed_sub(");
+    assert_eq!(
+        check(&renamed).expect("読める形"),
+        [
+            format!("E2 {PG} -stored_sub"),
+            format!("E2 {PG} renamed_sub")
+        ]
+    );
 }
 
 #[test]
