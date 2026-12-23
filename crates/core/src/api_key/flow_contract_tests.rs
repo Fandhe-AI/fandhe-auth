@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::audit::{ApiKeyEventDetail, ApiKeyReason, verify_api_key_recorded};
+use super::audit::{ApiKeyEventDetail, ApiKeyReason};
 use super::expiry::{ApiKeyLifetimePolicy, RequestedExpiry};
 use super::expiry_tests::expiry;
 use super::flow::{
@@ -23,6 +23,7 @@ use super::memory_store::{Flaw, MemoryApiKeyStore};
 use super::plaintext_scan::{MIN_NEEDLE, contains, hex, needles, std_b64};
 use super::principal::ApiKeyPrincipal;
 use super::reject::ApiKeyRejected;
+use super::scope_tests::{granted, verify_allowing};
 use super::session_gate_tests::{FakeSessions, presented, principal};
 use super::store::*;
 use super::store_contract_tests::run;
@@ -136,9 +137,11 @@ impl Env {
         let new = NewApiKey::new(
             &k,
             ApiKeyId::from_bytes([id; 16]),
-            principal(who),
+            granted(
+                principal(who),
+                ApiKeyScope::new(["read".to_owned()]).unwrap(),
+            ),
             ApiKeyName::new("ci").unwrap(),
-            ApiKeyScope::new(["read".to_owned()]).unwrap(),
             expiry(0, EXP),
         );
         run(self.keys.issue_api_key(new.into_recorded())).unwrap();
@@ -146,15 +149,8 @@ impl Env {
     }
 
     fn verify(&self, raw: &str) -> Result<ApiKeyPrincipal, ApiKeyRejected> {
-        run(verify_api_key_recorded(
-            &self.keys,
-            &self.sink,
-            raw,
-            &self.prefix,
-            &self.sha,
-            NOW,
-        ))
-        .0
+        // 照合の問いは専用の許可の fake に送り、`host` の呼び出しの記録と混ぜない。
+        verify_allowing(&self.keys, &self.sink, raw, &self.sha, NOW).0
     }
 
     fn accepts(&self, raw: &str) -> bool {
@@ -433,8 +429,10 @@ fn case_issue_allowed<F: FlowUnderTest>(f: &F, flaw: Flaw) -> Result<(), Violati
             return Err(Violation::AllowedButRefused);
         };
         ensure(e.accepts(&plain(&mut k)), Violation::AllowedButRefused)?;
+        let (actor, _, _) = expected_request(1, AdminAction::IssueApiKey, 1)?;
+        let scope = (actor, AdminAction::DelegateApiKeyScope, "read".to_owned());
         ensure(
-            requests_of(&e) == vec![expected_request(1, AdminAction::IssueApiKey, 1)?],
+            requests_of(&e) == vec![expected_request(1, AdminAction::IssueApiKey, 1)?, scope],
             Violation::HostRequestMismatch,
         )?;
         ensure(
@@ -492,6 +490,7 @@ struct Scenario {
 fn run_scenario<F: FlowUnderTest>(f: &F, flaw: Flaw) -> Result<Scenario, Violation> {
     let host = FakeHostAuthorizer::scripted([
         HostInjected::Respond(Decision::Allow), // 発行
+        HostInjected::Respond(Decision::Allow), // 発行の scope
         HostInjected::Respond(Decision::Deny),  // 発行（拒否）
         HostInjected::Respond(Decision::Allow), // 未知のキー (1, 99) に対する revoke_others
     ]);
