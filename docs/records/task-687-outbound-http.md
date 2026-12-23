@@ -47,8 +47,8 @@ feature の指定は無し（`PROD_FEATURES` が空の場合に当たる）。
 
 | 条件 | 根拠 ID | 今の所在 | 通信で確かめる試験の追跡先（未実装） |
 |---|---|---|---|
-| (1) 信頼する CA は設定で渡されたものだけにし、OS のストアを使わない | `HOST-7` の (1)・`DPOL-46`・`RVPG-50` | `OutboundHttp` の rustdoc の義務 1。失敗の種別は `OutboundError::Tls` | 契約テスト（#1269 の下の #1271、#5271、`HOST-24`） |
-| (2) リダイレクトを追わない | `HOST-7` の (2)・`DPOL-46`・`RVPG-51` | 同 義務 2。呼び出し側の `plugin-oidc` の GET は `Location` を読まない | #5266・#5269・#1272 |
+| (1) 信頼する CA は設定で渡されたものだけにし、OS のストアを使わない | `HOST-7` の (1)・`DPOL-46`・`RVPG-50` | `OutboundHttp` の rustdoc の義務 1。失敗の種別は `OutboundError::Tls` | 契約テスト（#1269 の下の #1271・#1276、#5271、`HOST-24`） |
+| (2) リダイレクトを追わない | `HOST-7` の (2)・`DPOL-46`・`RVPG-51` | 同 義務 2。呼び出し側の `plugin-oidc` の GET は `Location` を読まない | #5266・#5269・#1272・#1277 |
 | (3) 打ち切り時間を持つ。値は設定で、境界は `HOST-17` の検査関数が持つ。値はここに書かない | `HOST-7` の (3)・`DPOL-46`・`HOST-17` | 同 義務 3。失敗の種別は `OutboundError::Timeout`。`core` の設定の型に、この打ち切り時間の項目は見当たらない | #1270・#1274 |
 | (4) 失効の通知の送信器と JWKS の取得で同じ設定を使う | `DPOL-46`・`RVPG-50`・`OCL-32`・`HOST-8` | `OutboundHttp` の rustdoc は、送出の口も義務 1〜3 を共有すると書く。型では保証していない | 実装する側（組込み先）の義務。追跡先の issue は特定していない |
 
@@ -57,8 +57,8 @@ feature の指定は無し（`PROD_FEATURES` が空の場合に当たる）。
 | 口 | 掛かる条件 | 今の所在 |
 |---|---|---|
 | Plugin に渡す口（外部 IdP との通信） | (1)〜(3) と、接続ごとの宛先の許可リストと宛先の拒否（`HOST-7` の (4)・`HOST-8`） | `OutboundHttp` の rustdoc の義務 4・5。`plugin-oidc` の discovery と JWKS の取得がこの trait を通す。公開の口 `JwksFetch`（`jwks.rs`）の rustdoc は、本体の口を通す・リダイレクトを追わない・打ち切り時間を持つを実装の義務に書き、実装は `OutboundJwksFetch`。絞る型と検査は #5264・#5265 |
-| 本体の外部ログインのコード交換の口 `CodeExchangePort`（外部 IdP へ `code_verifier` つきで送る） | Plugin の外部 IdP との通信（`HOST-7` のコード交換）なので、前の行と同じ (1)〜(4) | `crates/core/src/external_login/pkce_exchange.rs`（`pub(crate)`）。本番の実装は結線されていない |
-| 失効の通知の送出の口 | (1)〜(3) だけを共有する。許可リストの (4) は掛けず、宛先の規則は `RVPG-24`・`RVPG-26`・`RVPG-27`・`RVPG-63`・`RVPG-64` | コードに無い。下書きは `docs/records/` の `TASK-787` の記録（`OutboundHttp` との境目は同記録の論点 7 で未決） |
+| 本体の外部ログインのコード交換の口 `CodeExchangePort`（外部 IdP へ `code_verifier` つきで送る） | Plugin の外部 IdP との通信（`HOST-7` のコード交換）なので、前の行と同じ (1)〜(3) と、接続ごとの宛先の許可リストと宛先の拒否（`HOST-7` の (4)・`HOST-8`） | `crates/core/src/external_login/pkce_exchange.rs`（`pub(crate)`）。本番の実装は結線されていない |
+| 失効の通知の送出の口 | (1)〜(3) を共有し、4 章の (4)（JWKS の取得と同じ設定）も掛かる。許可リストと宛先の拒否（`HOST-7` の (4)・`HOST-8`）は掛けず、宛先の規則は `RVPG-24`・`RVPG-26`・`RVPG-27`・`RVPG-63`・`RVPG-64` | コードに無い。下書きは `docs/records/` の `TASK-787` の記録（`OutboundHttp` との境目は同記録の論点 7 で未決） |
 | 登録済みの自社クライアントの JWKS の取得 | `OCL-32`・`DPOL-46`。送出の口と同じ設定 | コードに無い |
 | `client` の `ProviderMetadataSource`・`CodeExchangePort` | rustdoc が、TLS の検証・リダイレクトを追わない・有限の時間・CA の限定を実装の義務に書く（CA の限定は、同じ条件を当てる読み） | `crates/client/src/authorization_start/`。本番の実装は無い |
 | `client` の `JwksSource` | rustdoc が、設定した発行者だけから取ることと、有限の時間を書く | `crates/client/src/thin_verifier/jwks_refresh.rs`。本番の実装は無い |
