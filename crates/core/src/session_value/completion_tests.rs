@@ -54,12 +54,13 @@ fn block_on<F: Future>(f: F) -> F::Output {
 }
 
 /// 行の識別子。値のハッシュの 16 進（値と `SessionId` の関係は未決の仮置き）。
-fn row_id(hash: [u8; 32]) -> String {
-    hash.iter().map(|b| format!("{b:02x}")).collect()
+fn row_id(hash: [u8; 32]) -> SessionId {
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    SessionId::new(hex).expect("non-empty")
 }
 
 struct Row {
-    id: String,
+    id: SessionId,
     lineage: Vec<u8>,
     principal: PrincipalId,
     expires_at_ms: i64,
@@ -122,7 +123,10 @@ impl SessionStore for Model {
         let mut rows = self.rows.lock().unwrap();
         let result = if let Some(e) = self.insert_error {
             Err(e)
-        } else if rows.iter().any(|r| r.id == id || r.lineage == lineage) {
+        } else if rows
+            .iter()
+            .any(|r| r.id.expose() == id.expose() || r.lineage == lineage)
+        {
             Err(StoreError::Rejected(Rejection::AlreadyRegistered))
         } else {
             rows.push(Row {
@@ -153,11 +157,8 @@ impl SessionStore for Model {
             .lock()
             .unwrap()
             .iter()
-            .find(|r| r.id == id && !r.revoked && now_ms < r.expires_at_ms)
-            .map(|r| {
-                let session = SessionId::new(r.id.clone()).unwrap();
-                AuthenticatedSession::new(session, r.principal.clone())
-            });
+            .find(|r| r.id.expose() == id.expose() && !r.revoked && now_ms < r.expires_at_ms)
+            .map(|r| AuthenticatedSession::new(r.id.clone(), r.principal.clone()));
         ready(match self.authenticate_error {
             Some(e) => Err(e),
             None => Ok(found),
@@ -230,7 +231,7 @@ impl RevocationStore for Model {
         let mut rows = self.rows.lock().unwrap();
         let row = rows
             .iter_mut()
-            .find(|r| r.id == change.id().expose() && !r.revoked);
+            .find(|r| r.id.expose() == change.id().expose() && !r.revoked);
         let result = match (self.revoke_error, row) {
             (Some(e), _) => Err(e),
             (None, Some(row)) => {
