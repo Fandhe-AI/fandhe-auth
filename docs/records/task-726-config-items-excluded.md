@@ -13,7 +13,7 @@
 
 ## D3 固定の形・長さ・定数で、設定にしない
 
-`AAUD-19`、`AGCR-27`、`AMTH-17`、`CLM-4`、`CLM-9`、`CLM-12`、`CLM-14`、`CLM-34`、`CLM-35`、`CLM-39`、`DGRT-23`、`HAPR-9`、`HAPR-10`、`IRUI-23`、`RVPG-13`、`SECR-4`、`SECR-34`、`SIGN-16`、`SIGN-17`、`TKEX-8`
+`AAUD-19`、`AGCR-27`、`AMTH-17`、`CLM-4`、`CLM-9`、`CLM-12`、`CLM-14`、`CLM-34`、`CLM-35`、`CLM-39`、`DGRT-17`、`DGRT-23`、`HAPR-9`、`HAPR-10`、`IRUI-23`、`RVPG-13`、`SECR-4`、`SECR-34`、`SIGN-16`、`SIGN-17`、`TKEX-8`
 
 ## D4 実行時の規則（期限の頭打ち・境界の判定・保持）で、設定の値は他の行が持つ
 

@@ -25,7 +25,7 @@
 ## 2. 共通の規則と記法
 
 - 本体は新しい境界を作らない。出典が本体の行の数値だけを置く（`HOST-17`・`HOST-19`）。
-- 既定値は本体が持つ。緩めるのは組込み先が設定で明示したときだけで、行ごとの上端を超える値・0・無制限は拒否する。締める側はいつでも設定できる。上端の無い行は締める側だけ（`D-2026-12-08-3` の (3)(e)）。
+- 既定値は本体が持つ。緩めるのは組込み先が設定で明示したときだけで、行ごとの上端を超える値・0・無制限は拒否する。締める側はいつでも設定できる。上端の値は行ごとの決定による（`D-2026-12-08-3` の (3)(e)）。決定の無い行は表 B で「向き未決」と書く。
 - 値が未決で既定値の無い項目は、未設定なら拒否する（起動しない。`HOST-17`・`IDLK-22`・`RVPG-62`・`D-2026-12-19-2` の (3)(b)(ii)）。「未決」は「制限なし」ではない。
 - 誤りは項目名つきで、秘密値を含めない（`HOST-17`・`HOST-20`）。
 
@@ -47,16 +47,16 @@
 
 | # | 欄 | 根拠 | 既定 | 型 | 関係 | 既存の検査 | 置き場の予定 | 受け持ち |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| A1 | `notice_retry_cutoff`（R） | `RVPG-30` | 7 日（初期値） | 下限 F。0・無期限を拒否。上端は置かない（`D-2026-12-08-5` の (3)(h)） | C1 | 無し | core | #5295 |
-| A2 | `change_feed_retention`（F） | `RVPG-30`・`RVPG-43` | 7 日（初期値） | 下限 B。0・無期限を拒否。上端は置かない | C1 | 無し | core | #5295 |
-| A3 | `max_partition`（B） | `RVPG-30`・`HOST-19` | 無し（未設定は拒否） | 値は組込み先。式の右辺 | C1 | 無し | core | #5294・#5295 |
-| A4 | `first_passkey_grant_ttl` | `IDLK-22`・`D-2026-12-18-5` の (3)(c) | 無し（未設定は拒否） | 範囲 5 分〜1 時間 | C9 | 無し | core | #5295 |
+| A1 | `notice_retry_cutoff`（R） | `RVPG-30` | 7 日（初期値） | 下限 F。0・無期限を拒否。上端は置かない（`D-2026-12-08-5` の (3)(h)） | C1 | 検索で見つからず | core | #5295 |
+| A2 | `change_feed_retention`（F） | `RVPG-30`・`RVPG-43` | 7 日（初期値） | 下限 B。0・無期限を拒否。上端は置かない | C1 | 検索で見つからず | core | #5295 |
+| A3 | `max_partition`（B） | `RVPG-30`・`HOST-19` | 無し（未設定は拒否） | 値は組込み先。式の右辺 | C1 | 検索で見つからず | core | #5294・#5295 |
+| A4 | `first_passkey_grant_ttl` | `IDLK-22`・`D-2026-12-18-5` の (3)(c) | 無し（未設定は拒否） | 範囲 5 分〜1 時間 | C9 | 検索で見つからず | core | #5295 |
 | A5 | `status_probe_interval` | `RVPG-62` | 無し（未設定は拒否） | 境界未決（式だけ） | C2 | `StatusTiming::from_config` | core | #5295 |
 | A6 | `status_snapshot_max_age` | `RVPG-62` | 無し（未設定は拒否） | 下限は A5 の値 | C2 | 同上 | core | #5295 |
 | A7 | `external_login_flow_ttl` | `PLG-4`・`AUDB-73` | 無し（未設定は拒否） | 境界未決（`FlowTtl` はミリ秒で表せない値と 0 になる値を拒否する形） | — | `FlowTtl::from_config` | core | #5295 |
 | A8 | `outbox_lease` | `AUDB-22`・`AUDB-23` | 無し（未設定は拒否） | 境界未決 | — | `outbox_lease_ms`（`db_contract/revocation.rs`） | core | #5295 |
-| A9 | `delivered_code_length` | `AMTH-8`・`LIFE-63`・`D-2026-12-19-5` | 6 | 下限 6。上限は spec に値が無い | — | `CodeFormat::from_config` | core | #5297 |
-| A10 | `delivered_code_alphabet` | `AMTH-8` | 数字だけ | 固定（数字以外を拒否） | — | 同上 | core | #5297 |
+| A9 | `delivered_code_length` | `AMTH-8`・`LIFE-63`・`D-2026-12-19-5` | 6 | 下限 6。上限は spec に値が無い | — | `CodeFormat::from_config` | 生成は core・対応表は方式の別 crate | #5297 |
+| A10 | `delivered_code_alphabet` | `AMTH-8` | 数字だけ | 固定（数字以外を拒否） | — | 同上 | 生成は core・対応表は方式の別 crate | #5297 |
 
 A5〜A8 の既存の検査が境界のどこまでを見るかは、各段で負の試験を足して確かめる（#5300）。
 
@@ -112,7 +112,7 @@ spec から一覧へ:
 コードから一覧へ:
 
 - `AuthConfig` の 10 欄は表 A に全て載せた。
-- `crates/core`・`plugin-oidc` の設定の型と境界の定数（`TSkew`・`ApiKeyLifetimePolicy`・`DpopLimits`・`ProofLengthLimits`・`JtiRetention`・`LogoutTokenLifetime`・`CommonLifetimeMax`・`FirstPartyRpLifetimeMax`・`StatelessExceptionLifetimeMax`・`ClockSkewTolerance`・`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`・`RpConfig`・`RS256_MIN_MODULUS_BITS`・表示名の長さの定数）は表 B に対応させた。
+- `crates/core`・`plugin-oidc` の設定の型と境界の定数（`TSkew`・`ApiKeyLifetimePolicy`・`DpopLimits`・`ProofLengthLimits`・`LogoutTokenLifetime`・`CommonLifetimeMax`・`FirstPartyRpLifetimeMax`・`StatelessExceptionLifetimeMax`・`ClockSkewTolerance`・`PendingAuthzCapacity`・`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`・`RpConfig`・`RS256_MIN_MODULUS_BITS`・表示名の長さの定数）は表 B に対応させた。
 - `adapter-pg` と試験用の crate の定数は、本体の設定の型ではないので対象外にした。
 
 検索は語に依存する発見的なもので、漏れが 0 件である証明ではない。
