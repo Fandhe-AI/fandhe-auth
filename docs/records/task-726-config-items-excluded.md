@@ -19,6 +19,11 @@
 
 `ADLG-21`、`ADLG-29`、`AUDB-9`、`AUDB-13`、`AUDB-16`、`AUDB-27`、`AUDB-29`、`AUDB-65`、`AUDB-71`、`AUDB-76`、`AUDB-79`、`AUDB-82`、`HOST-1`、`HOST-6`、`OPRV-26`、`OPRV-47`、`RVPG-6`、`RVPG-31`、`RVPG-60`、`SESS-4`、`SESS-12`、`SESS-16`、`SESS-17`、`SESS-21`、`SESS-22`、`SESS-23`、`SESS-38`、`SESS-42`、`SESS-43`、`SESS-44`、`UISF-5`
 
+このうち `OPRV-26`・`OPRV-47` は、`D-2026-12-09-2` の (3)(V-02) の (2) で締める側だけの設定の口を足す向きの 5 行に入る（他の 3 行は表 A〜C に載せた。以下は記録者の読み）。
+
+- `OPRV-47`: 値は `SESS-18` の絶対期限（表 B の T1）に従い、口も T1 の値が対象。
+- `OPRV-26`: 行に既定値が無く（`max_age` の 600 秒・3,600 秒は試験の値）、口の対象の値は本節の見出しのように他の行が持つとは読めない。未決の点は `task-726-config-items.md` の 7 章の項 11。
+
 ## D5 振る舞いの試験・画面・記録の行（数値は試験の条件・PoC の値・引用元の行の値で、設定項目を定めない）
 
 `DVUI-2`、`UISF-6`、`AAUD-9`、`ADLG-1`、`ADLG-2`、`ADLG-3`、`ADLG-5`、`ADLG-7`、`ADLG-13`、`ADLG-16`、`ADLG-25`、`AGCR-3`、`AGCR-7`、`AGCR-20`、`AGCR-31`、`AGCR-44`、`AGCR-49`、`AGCR-55`、`AMTH-25`、`AUDB-4`、`AUDB-26`、`AUDB-54`、`AUDB-55`、`AUDB-66`、`AUDB-80`、`AUDB-81`、`CSRF-15`、`CSRF-25`、`CSRF-36`、`DGRT-3`、`DGRT-14`、`DGRT-34`、`DPOL-28`、`DPOL-31`、`DPOL-49`、`DVUI-15`、`HAPR-12`、`HAPR-13`、`HAPR-14`、`HOST-24`、`IDLK-13`、`IDLK-14`、`IDLK-15`、`IDLK-26`、`LIB-13`、`LIFE-2`、`LIFE-5`、`LIFE-6`、`LIFE-8`、`LIFE-29`、`LIFE-39`、`LIFE-42`、`OCL-35`、`OCL-44`、`OCL-49`、`OCL-50`、`OPRV-19`、`OPRV-20`、`OPRV-35`、`PKEY-11`、`PKEY-13`、`PKEY-23`、`PKEY-28`、`PKEY-32`、`PKEY-42`、`PLG-33`、`RVPG-14`、`RVPG-16`、`RVPG-18`、`RVPG-28`、`RVPG-36`、`RVPG-54`、`SESS-37`、`SIGN-5`、`SIGN-29`、`SIGN-31`、`SIGN-36`、`SIGN-37`、`SIGN-45`、`SIGN-46`、`SIGN-53`、`SIGN-58`、`SIGN-61`、`UISF-31`、`UISF-34`
