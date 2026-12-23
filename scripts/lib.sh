@@ -122,6 +122,8 @@ secret_scan_fixed_diagnostics() {
     'secret-scan: failed to read diff; aborting' \
     'secret-scan: failed to resolve the empty tree; aborting' \
     'secret-scan: internal error; aborting' \
+    'secret-scan: line prefilter failed; aborting' \
+    'secret-scan: line prefilter is out of date with the rules; aborting' \
     'secret-scan: mktemp failed; aborting' \
     'secret-scan: not inside a git work tree; aborting' \
     'secret-scan: self-test failed (regex engine / locale mismatch?); aborting' \

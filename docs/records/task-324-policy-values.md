@@ -132,3 +132,64 @@
 
 - 読んだ spec の版: この段の実装では spec の本文を読んでいない。根拠の ID は計画・issue・1/6 と 2/6 の節から引いた。
 - 判定者・日付・結果: （空。人が記入する）
+
+## 4/6 iss・aud・typ の組み立て（#1231）
+
+### 1. 組み立ての形
+
+`PolicyValues` はアクセストークン専用にした。型は全て `pub(crate)`（欄は非公開）で、公開 API は変えていない。
+
+| 値 | 形 |
+| --- | --- |
+| `iss` | `VerifiedIssuer`（仮称）だけを受ける。`ProviderMetadata::verify` が、メタデータの `issuer` と設定の発行者のバイト列の一致を確かめた後に作る |
+| `typ` | 引数にせず、`TokenKind::Access` の固定値。綴りを書くのは `TokenKind::typ` の 1 箇所 |
+| `aud` | 必須の引数 `ExpectedAudience`。既定値は持たず、`client_id` やメタデータから補わない |
+| 署名方式 | 2/6 のまま（`RegisteredAlgs`） |
+
+`PolicyValues` へ渡すのは発行者だけの型で、メタデータ全体は渡さない（`SIGN-6`）。
+
+前の節から変わった点: 2/6 の節の「全種別」にわたる確かめは、種別の引数が無くなったのでアクセストークンだけになった。
+1/6 の節の「全種別の空の許可リストの拒否・`typ` の固定値」も同じ。3/6 の節の D11 の表には `VerifiedIssuer(` の行が増えた。
+走査の D3 の対象に `VerifiedIssuer` を足した（`for VerifiedIssuer` の外から作る trait の実装と、`Default`・`Deserialize` の derive）。
+2/6 の節が引く `sign50_from_registration_keeps_iss_aud_typ` は、`sign50_iss_aud_typ_do_not_depend_on_the_registered_algs`（ES256 の場合が同じ確かめを含む）に置き換えた。
+
+### 2. 受け入れ条件と試験
+
+| 見るもの | 試験 |
+| --- | --- |
+| 取得と照合を通った発行者から 4 つの値を組み立てる（`SIGN-50`・`OCL-54`） | `sign50_policy_values_are_built_from_the_verified_issuer` |
+| `aud` はサービスごとの値 | `sign50_each_service_keeps_only_its_own_audience` |
+| 登録の方式を変えても `iss`・`aud`・`typ` は変わらない | `sign50_iss_aud_typ_do_not_depend_on_the_registered_algs` |
+| 発行者の不一致では値を作れない | `issuer_must_match_byte_for_byte`（既存） |
+| `https` でない発行者は作れない | `sign50_issuer_production_entry_accepts_https_only`（既存） |
+| 空の `aud` は作れない | `audience_must_be_non_empty`（既存） |
+| `VerifiedIssuer` を作る本番の箇所は 1 件（D11） | `ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table` |
+| `typ` の綴りを別に写さない（D13） | `sign50_d13_access_typ_is_spelled_in_one_place` と陽性対照 |
+
+### 3. 記録者の読み（人の確認待ち）
+
+- `iss` は照合済みの値なので、出どころを discovery と読んでも設定と読んでも同じ値になる。
+- `typ` は種別で固定し、`aud` は引数で受けた。`D-2026-10-17-61` の (3) は `iss`・`aud`・`typ` を discovery からと書く（`OCL-54`・`SIGN-50` の引用として読んだ）ので、`typ`・`aud` には字句との差が残る。
+
+### 4. 未決（ここでは決めない）
+
+渡す署名方式の本数、`typ`・`aud` の出どころの確定、`REQ-16` への依存の形、`VerifierPolicy` との一本化（6/6）。
+
+### 5. 申し送り
+
+- `ExpectedIssuer::new_development` の `cfg(test)` を外すときは、`http` の localhost の発行者がこの経路に入らないかを見直す（契約の外。`OCL-53`）。
+- 6/6 は、`PolicyValues` がアクセストークン専用である前提で結ぶ。
+
+### 6. 限界
+
+- 本番の呼び出し元は無い。
+- `client_id` の値を `aud` に渡す誤りは、型では防げない。
+- 走査は発見的で、人のレビュー（`TASK-83`）の代わりにならない。`OCL-54`・`SIGN-50` を満たしたとは言わない（`ACPT-7`・`CG-2`）。
+- D11 は `VerifiedIssuer` の構築を `VerifiedIssuer(` の綴りと、`provider_metadata.rs` の `Self(`（期待は 0 件）で数える。`Self { 0: .. }` や型の別名を経て作る形は数えない。
+- 試験は実装の担当が自分で書いた。
+- この段で `security-auditor` の監査は流していない（未実施）。OWASP Top 10 の観点の確かめは実装の担当が自分で行った。
+
+### 7. 判定
+
+- 読んだ spec の版: この repo の pin（`e28b49f`）の `SIGN-50`・`OCL-54`・`OCL-59` の行と、`05-tasks.md` の `TASK-324` の項。`D-2026-10-17-61` の決定の本文は読んでいない。
+- 判定者・日付・結果: （空。人が記入する）

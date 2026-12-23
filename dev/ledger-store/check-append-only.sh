@@ -25,13 +25,7 @@ ledger_start fa-ledger-chk
 ledger_up
 
 # --- 環境の記録と同期の成立 ---
-ready=""
-for _ in $(seq 1 60); do
-  n="$(admin -c "select count(*) from pg_stat_replication where application_name in ('s1','s2') and state = 'streaming' and sync_state = 'quorum'")" || n=""
-  if [ "${n}" = "2" ]; then ready=1; break; fi
-  sleep 1
-done
-[ -n "${ready}" ] || die "synchronous standbys not ready"
+wait_standbys
 out "env: image=$(awk '$1 == "image:" {print $2}' dev/ledger-store/compose.yaml)"
 for s in server_version synchronous_standby_names synchronous_commit max_connections wal_sender_timeout; do
   out "env: primary ${s}=$(admin -c "show ${s}")"
@@ -62,24 +56,10 @@ run_as() { # <kind> [psql args...]
   shift
   as_role "$(role_of "${k}")" "$(pwvar_of "${k}")" "$@"
 }
-# 1 文ごとに結果の行 "R <SQLSTATE> <件数>" を出す psql の入力を作る。
-echo_result() { printf '%s\n' '\echo R :SQLSTATE :ROW_COUNT'; }
-# 時刻は呼び出し側が UTC ミリ秒の整数で渡す（AUDB-16・AUDB-36）。試験用の固定値。
-recorded_at_ms=1767225600000
-insert_row() { # <table> <event_id>
-  printf '%s\n' "INSERT INTO $1 (event_id, payload, recorded_at) VALUES (\$1, \$2, \$3) \\bind '$2' 'payload-$2' '${recorded_at_ms}' \\g"
-  echo_result
-}
-update_row() { # <table> <event_id>
-  printf '%s\n' "UPDATE $1 SET payload = \$1 WHERE event_id = \$2 \\bind 'changed' '$2' \\g"
-  echo_result
-}
 delete_row() { # <table> <event_id>
   printf '%s\n' "DELETE FROM $1 WHERE event_id = \$1 \\bind '$2' \\g"
   echo_result
 }
-count_lines() { awk -v re="$2" '$0 ~ re {n++} END {print n + 0}' "$1"; }
-
 # --- 種まきと前の写し ---
 for k in "${kinds[@]}"; do
   [ "$(run_as "${k}" -c 'show synchronous_commit')" = "on" ] || die "synchronous_commit is not on for ${k}"
@@ -228,11 +208,6 @@ for k in "${kinds[@]}"; do
 done
 
 # --- 操作 5: 前後の比較と正しい追記 ---
-compare() { # <before> <after> → "changed missing added"
-  awk -F '|' 'NR == FNR {b[$1] = $0; next}
-    {if (!($1 in b)) a++; else {if (b[$1] != $0) c++; delete b[$1]}}
-    END {for (i in b) m++; print c + 0, m + 0, a + 0}' "$1" "$2"
-}
 for k in "${kinds[@]}"; do
   snapshot "${k}" "${work}/after.${k}"
   read -r changed missing added <<<"$(compare "${work}/before.${k}" "${work}/after.${k}")"
