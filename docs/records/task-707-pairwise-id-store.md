@@ -67,3 +67,48 @@ AI の作業の記録で、人のレビュー（`TASK-83`）の代わりにな�
 - この節の形と「扱い」の語の使い方は Claude の案で、採否は人が決める。
 
 判定: （人が記入）
+
+## 5/8 6 通りの契約テスト（#1085）
+
+基準の commit: `fb143878`。実行日: 2026-12-23。spec は pin の `AUDB-72` の行と `TASK-707` を引いた。
+上の 4/8 の表の「5/8（#1085）の範囲。`crates/db-tests` には未作成」は 4/8 の時点の記録で、書き換えない。
+`fandhe-db` 向けは流しておらず、**未充足** のまま。
+
+### ケースと対応
+
+対象の種類は 4 つ（`sub` の登録の sector・`client_id` のみなし、`sid` の認証セッションの系譜・エージェントの登録の系譜）。
+
+| 通り | ケース id・枠 | 参照実装に流す試験 |
+| --- | --- | --- |
+| (a) 同時の初回 | `AUDB-72/concurrent-first` | `pairwise_id_contract_pg.rs`（1 インスタンス × 64 並列と、別プールの 2 インスタンス × 32） |
+| (b) 2 プロセス × 32 接続 | `pairwise_id::race`（ケース表でなく枠と判定） | `pairwise_id_multiprocess_pg.rs`（種類ごとに 10 試行） |
+| (c) 保存と使用の間・後の失敗 | `AUDB-72/saved-before-use` | `pairwise_id_contract_pg.rs` |
+| (d) 保存済みに別の候補 | `AUDB-72/keeps-first-value` | 同上 |
+| (e) 別の組は別の行 | `AUDB-72/distinct-keys` | 同上 |
+| (f) 更新・削除の拒否 | `AUDB-72/change-refused` | 同上（`SET ROLE` したアプリ用ロール。広い権限のロールと管理の主体は不合格になる対照。`TRUNCATE` の拒否も見る） |
+
+受け入れ条件との対応は次のとおり。
+
+- 両方の系譜: (a)・(b)・(c)・(d)・(e)・(f) の全てで 2 種の系譜を通す。
+- 同時の保存で全員に先の値: (a)・(b) は、返った値が保存値と違う件数 0 と、保存した呼び出し元の候補が保存値であることを見る。
+
+### 確かめ
+
+| コマンド | 終了コードと結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-db-tests --locked` | 0（偽の実装の `pairwise_id_fake` 5 件を含む） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test pairwise_id_contract_pg -- --ignored` | 0（3 件） |
+| 同じ形の `pairwise_id_multiprocess_pg` | 0（2 件。子の入口の 1 件を含む） |
+| 同じ形の既存の `pairwise_id_pg`・`pairwise_id_store_pg` | 0（1 件・7 件） |
+| `make check`・`make lint`・`make build`・`make test`・`make crate-deps` | 0 |
+| `make non-exhaustive` | 2（既存の型の違反で失敗する。`pairwise` を含む行は 0 件） |
+
+### 限界と未決
+
+- DB の試験は CI では流れない（`#[ignore]`）。合格は参照実装の結果で、組込み先の合格に数えず、`AUDB-72` を満たした・確定したとはしない（AUDB-6・ACPT-7）。
+- (c) の「値を使う処理」は試験の中の台帳で代えた。実際の発行・通知との結線は `TASK-708`。
+- 壊した実装（変異）の検知は 7/8（#1087）。照会の口・更新と削除の操作の走査は 6/8（#1086）。結果のまとめは 8/8（#1088）。
+- 行数だけを返す `PairwiseIdReadBack`（`db-tests` の公開の trait）、ケース id・型・関数の名前、(b) の試行数と (f) の試行回数は Claude の案で、採否は人が決める。
+- 鍵に区分を含める読み、「保存済み」の返し方（この段は `Ok(AlreadyStored)`）、`D-2026-12-19-2` の (5)(c) は未決のまま。
+
+判定: （人が記入）
