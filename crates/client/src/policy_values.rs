@@ -1,8 +1,9 @@
 //! `REQ-16` のポリシーへ渡す 4 つの値の型（`TASK-324` 1/6・2/6。`OCL-54`・`SIGN-50`・`OCL-59`）。
 //! 値を持つだけで、署名の検証・暗号の計算は持たない。
-//! 組み立ての経路は、許可する署名方式を RP の登録の設定から作るものだけを持つ。
+//! 組み立ての経路は、照合済みの発行者・サービスの `aud`・RP の登録の署名方式を受けるものだけを持つ。
 //! 型の名前は仮称で、crate の外へ出さない。行の要求を満たしたとは言わない（`ACPT-7`）。
 
+use crate::authorization_start::VerifiedIssuer;
 use crate::thin_verifier::{
     AllowedAlg, ExpectedAudience, ExpectedIssuer, PolicyRejected, TokenKind,
 };
@@ -22,33 +23,31 @@ impl RegisteredAlgs {
     }
 }
 
-/// `iss`・`aud`・`typ`・許可する署名方式。全て必須の引数で受け、既定値は持たない（`OCL-59`）。
+/// アクセストークン用の `iss`・`aud`・`typ`・許可する署名方式（`SIGN-50`）。既定値は持たない（`OCL-59`）。
 /// `iss`・`aud` は秘密値ではない。長さの上限は契約の外なので持たない。
 #[derive(Debug, Clone)]
 pub(crate) struct PolicyValues {
     issuer: ExpectedIssuer,
     audience: ExpectedAudience,
-    kind: TokenKind,
     allowed: Vec<AllowedAlg>,
 }
 
 impl PolicyValues {
     /// 登録の方式をそのまま許可する方式にする。方式を足さず、未設定を既定で補わない（`OCL-59`）。
+    /// - 前提: `audience` はトークンを検証するサービスの値（`client_id` を流用しない）
     /// - エラー: 登録の方式が空なら [`PolicyRejected::NoAllowedAlg`]
     pub(crate) fn from_registration(
-        issuer: ExpectedIssuer,
+        issuer: VerifiedIssuer,
         audience: ExpectedAudience,
-        kind: TokenKind,
         registered: RegisteredAlgs,
     ) -> Result<Self, PolicyRejected> {
-        Self::new(issuer, audience, kind, registered.0)
+        Self::new(issuer.into_expected(), audience, registered.0)
     }
 
     /// - エラー: `allowed` が空なら [`PolicyRejected::NoAllowedAlg`]
     fn new(
         issuer: ExpectedIssuer,
         audience: ExpectedAudience,
-        kind: TokenKind,
         allowed: Vec<AllowedAlg>,
     ) -> Result<Self, PolicyRejected> {
         if allowed.is_empty() {
@@ -57,7 +56,6 @@ impl PolicyValues {
         Ok(Self {
             issuer,
             audience,
-            kind,
             allowed,
         })
     }
@@ -72,9 +70,9 @@ impl PolicyValues {
         &self.audience
     }
 
-    /// 期待する `typ`。種別ごとの固定値（`SIGN-9`・`SIGN-10`）。
+    /// 期待する `typ`。アクセストークンの固定値（`SIGN-9`・`SIGN-10`）。
     pub(crate) fn typ(&self) -> &'static str {
-        self.kind.typ()
+        TokenKind::Access.typ()
     }
 
     /// 許可する署名方式。

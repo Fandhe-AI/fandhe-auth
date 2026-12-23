@@ -18,7 +18,8 @@
 //! 上限つきで最初から再試行するループも同じ crate に置く（TASK-605 2/8。AUDB-29。既定値は TASK-605 7/8 の値）。
 //! 外部ログインの進行中の状態の参照実装も同じ crate に置く（TASK-793 4/6。AUDB-73。core の trait にはまだつないでいない）。
 //! 本人の登録状態の参照実装も同じ crate に置く（TASK-758 2/6。AUDB-79。credential を保存する文と同じ文で更新する）。
-//! pairwise の `sub`・`sid` の保存の表と参照実装も同じ crate に置く（TASK-707 2/8・3/8。AUDB-72。契約テストはまだ無い）。
+//! pairwise の `sub`・`sid` の保存の表と参照実装も同じ crate に置く（TASK-707 2/8・3/8。AUDB-72。
+//! 6 通りの契約テストは `tests/pairwise_id_contract_pg.rs`・`tests/pairwise_id_multiprocess_pg.rs`）。
 //! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-18・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-29・AUDB-48・AUDB-49・AUDB-50・AUDB-54・AUDB-55・AUDB-59・AUDB-72・AUDB-73・AUDB-79 の確定にもならない（ACPT-7）。
 
 #![forbid(unsafe_code)]

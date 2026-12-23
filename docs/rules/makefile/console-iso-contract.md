@@ -2,7 +2,7 @@
 
 `.claude/rules/makefile.md` の「ターゲットの契約」の表の索引先。名前は暫定で、人が決める。
 
-検査のみ。認証側の crate の `Cargo.toml`・Rust のソース・SQL に、console 固有の表の参照と console の stub への依存、認証セッションの識別子と AI の会話 session の識別子の混同が 0 件かを発見的に走査する（TASK-239 1/4〜2/4・SESS-41・SESS-42）。自己試験と、実物の陽性対照（`it-harness` を検査対象に入れると依存・名前・会話 session の語が出る。期待する名前の集合を空にすると `core` で C2・C3 が出る）を毎回先に流す。python3 3.11 以上と git が要り、cargo は使わない。
+検査のみ。認証側の crate の `Cargo.toml`・Rust のソース・SQL に、console 固有の表の参照と console の stub への依存、認証セッションの識別子と AI の会話 session の識別子の混同が 0 件かを発見的に走査する（TASK-239 1/4〜3/4・SESS-41・SESS-42）。自己試験と、実物の陽性対照（`it-harness` を検査対象に入れると依存・名前・会話 session の語が出る。期待する名前の集合を空にすると `core` で C2・C3 が出る）を毎回先に流す。python3 3.11 以上と git が要り、cargo は使わない。`make check`（CI の `check` ジョブ）からも呼ばれる（TASK-239 3/4）。結線と違反の対照の回帰テストは `scripts/hooks/test-hooks-35.sh`。結果の記録と `TASK-88` への引き継ぎは `docs/records/task-239-console-iso.md`。
 
 ## 規則
 

@@ -40,14 +40,44 @@ pub(crate) trait ProviderMetadataSource {
     ) -> impl Future<Output = Result<ProviderMetadata, MetadataFetchFailed>> + Send;
 }
 
+/// 設定の発行者とメタデータの `issuer` がバイト列で一致した発行者。[`ProviderMetadata::verify`] だけで作る。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VerifiedIssuer(ExpectedIssuer);
+
+impl VerifiedIssuer {
+    pub(crate) fn into_expected(self) -> ExpectedIssuer {
+        self.0
+    }
+}
+
+/// 試験用の作り方。架空のメタデータを本番の検査に通す。
+#[cfg(test)]
+impl VerifiedIssuer {
+    pub(crate) fn for_test(issuer: &ExpectedIssuer) -> Self {
+        let metadata = ProviderMetadata {
+            issuer: issuer.as_str().to_owned(),
+            authorization_endpoint: "https://issuer.example/authorize".to_owned(),
+            token_endpoint: "https://issuer.example/token".to_owned(),
+            code_challenge_methods: vec!["S256".to_owned()],
+        };
+        metadata.verify(issuer).unwrap().issuer
+    }
+}
+
 /// 検査を通ったメタデータ。[`ProviderMetadata::verify`] だけで作る。
 #[derive(Debug)]
 pub(crate) struct VerifiedMetadata {
+    issuer: VerifiedIssuer,
     authorization_endpoint: String,
     token_endpoint: String,
 }
 
 impl VerifiedMetadata {
+    /// 照合を通った発行者。
+    pub(crate) fn issuer(&self) -> &VerifiedIssuer {
+        &self.issuer
+    }
+
     pub(crate) fn authorization_endpoint(&self) -> &str {
         &self.authorization_endpoint
     }
@@ -81,6 +111,7 @@ impl ProviderMetadata {
             return Err(StartRejected::S256NotSupported);
         }
         Ok(VerifiedMetadata {
+            issuer: VerifiedIssuer(expected.clone()),
             authorization_endpoint: endpoint,
             token_endpoint,
         })
