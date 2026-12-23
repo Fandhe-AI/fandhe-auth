@@ -79,7 +79,8 @@ for s in server_version synchronous_standby_names synchronous_commit max_connect
   out "env: primary ${s}=${value}"
 done
 
-: >"${work}/load"
+# 子プロセスの作成前に道具が止まっても秘密値の検査が読めるように、読む対象を先に空で作る。
+for f in load load.err A.log A.err B.log B.err; do : >"${work}/${f}"; done
 # 中断時に片付けの前で止められるよう、子プロセスにして待つ。
 python3 -B "${load}" --mode "${mode}" --port "${FANDHE_AUTH_LEDGER_PG_PORT}" \
   --work "${work}" --report "${work}/load" 2>"${work}/load.err" &
