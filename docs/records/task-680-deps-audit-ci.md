@@ -162,6 +162,7 @@ main（Claude）は、`deny.toml` の行の日付・決定 ID・項と、対象�
 
 - fuzz の licenses は `libfuzzer-sys` の例外で通る（`D-2026-12-22-1` の (3)(a)、`D-2026-12-22-4` の (3)(c)）。ルートが例外なしで通ったことは同 (3)(c) の条件の材料で、この時点の使い捨ての対照である。
 - `cargo-audit` は yanked を確かめられなくても終了コードと件数が変わらない。`audit-run` は stderr を出さないので、CI の行だけでは `cargo-audit` の yanked の確認の成否は分からない（#7500）。手元の 0 行は CI の run には及ばない。
+- `cargo-audit` が crates.io の索引そのものを開けないときは、`--json` だと終了コード 0・stderr 0 行・vulnerability 0・warning 0 になる（`cargo --version` を失敗させて両 lockfile で確かめた。同じ条件の `--color=never` は `couldn't open crates.io index` の警告を出す）。`audit-run` は `--json` を使い、手元の 0 行だけでは索引を引けたことを示さない。
 - `cargo-deny` が実行時に新しい索引を読んだことの直接の確認と、索引が無いときの `cargo-deny` の挙動は未検証。
 - `cargo-deny` は `all-features` の依存の木を、`cargo-audit` は lockfile 全体を見る。
 - sources の検査は path 依存、`[patch]` の path、source の置換を見ない。
