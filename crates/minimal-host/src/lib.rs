@@ -3,9 +3,9 @@
 //!
 //! 役割: 組込み先を使わずに本体を試験で動かすための部品（`LIB-4`〜`LIB-7`）を 1 か所に置く。
 //! 呼び出し元は試験（試験ビルド）だけ。TASK-7・TASK-10 の本体側の受け皿でもある。
-//! 2/10 で起動・停止の骨組み（`host`）を置いた。ポート・メモリ実装・模擬 Plugin は 3/10 以降（#5204〜#5208）。
+//! 起動・停止の骨組み（`host`）とポートの代替実装（`ports`）を置く。メモリ実装・模擬 Plugin は後続（#5205〜#5208）。
 //!
-//! 範囲外: 3/10〜10/10 の中身、組込み先の実行（HTTP の受付・DB の実装）。
+//! 範囲外: 後続の段の中身、組込み先の実行（HTTP の受付・DB の実装）。
 //!
 //! 依存の向き: 本番の crate・Plugin からは依存されない（`LIB-2`・`LIB-4`）。この crate から依存してよいのは
 //! 本体の公開 API へ一方向だけで、実 Plugin・stub・組込み先の crate には依存しない（この crate の方針。2026-12-01 の利用者の決定）。
@@ -17,5 +17,9 @@
 #![forbid(unsafe_code)]
 
 mod host;
+mod ports;
 
 pub use host::{HostError, HostState, MinimalHost};
+pub use ports::{
+    FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink, StubSecrets,
+};
