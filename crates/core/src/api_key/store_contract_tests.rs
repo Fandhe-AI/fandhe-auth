@@ -18,6 +18,7 @@ use super::expiry_tests::expiry;
 use super::format_tests::Recording;
 use super::memory_store::{Flaw, MemoryApiKeyStore};
 use super::plaintext_scan::{self as scan, Form};
+use super::scope_tests::granted;
 use super::store::*;
 use super::{ApiKeyPrefix, IssuedApiKey, issue};
 use crate::db_contract::{ChangeKind, PrincipalId, Recorded, Rejection, StoreError};
@@ -148,9 +149,8 @@ fn put<S: ApiKeyStore>(
     let new = NewApiKey::new(
         k,
         id_of(id),
-        owner(who),
+        granted(owner(who), scope(sc)),
         ApiKeyName::new(name).unwrap(),
-        scope(sc),
         expiry(at, exp),
     );
     run(s.issue_api_key(new.into_recorded()))
