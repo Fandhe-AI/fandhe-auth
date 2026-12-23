@@ -6,6 +6,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use super::expiry::{ApiKeyLifetimePolicy, RequestedExpiry};
 use super::flow::{
     AdminRevokeRequest, ApiKeyOperationRejected, FlowDeps, IssueRequest, OpFailure, RevokeRequest,
     issue_api_key_with_session, revoke_api_key_with_session, revoke_others_api_key_with_session,
@@ -113,7 +114,8 @@ fn issue_req<'a>(
         prefix: pre,
         name: ApiKeyName::new("ci").unwrap(),
         scope: ApiKeyScope::new(["read".to_owned()]).unwrap(),
-        expires_at_ms: exp,
+        expiry: RequestedExpiry::AtMs(exp),
+        lifetime: ApiKeyLifetimePolicy::default(),
         now_ms: NOW,
         window: w,
     }
@@ -864,4 +866,59 @@ fn host14_mark_for_another_owner_is_refused_before_the_store() {
     });
     assert!(out.0.is_err());
     assert!(verify(&rig.keys.inner, &raw, NOW).is_ok());
+}
+
+#[test]
+fn amth19_issue_with_expiry_out_of_range_has_no_side_effects() {
+    let pre = prefix();
+    let sess = FakeSessions::ok(1, NOW);
+    let p = presented();
+    let sha = Recording::new();
+    let over = NOW + 366 * 24 * 60 * 60 * 1_000 + 1;
+    for exp in [over, i64::MAX, NOW, NOW - 1, 0] {
+        let keys = Counting::new();
+        let sink = FakeAuthEventSink::always(Injected::Accept);
+        let r = rng();
+        let deps = FlowDeps {
+            keys: &keys,
+            sessions: &sess,
+            sink: &sink,
+            host: &allow(),
+            rng: &r,
+            sha: &sha,
+        };
+        let (out, _) = run(issue_api_key_with_session(
+            &deps,
+            issue_req(&p, window(), exp, &pre),
+        ));
+        let e = out.err().unwrap();
+        assert_eq!(e.to_string(), "api key operation rejected");
+        assert_eq!(keys.writes(), 0);
+        assert_eq!(r.1.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            codes(&sink),
+            vec![("issue".to_owned(), Some("invalid_expiry".to_owned()), false)]
+        );
+    }
+}
+
+#[test]
+fn amth19_issue_stores_the_checked_expiry() {
+    let pre = prefix();
+    let sess = FakeSessions::ok(1, NOW);
+    let p = presented();
+    let day = 24 * 60 * 60 * 1_000;
+    for (requested, stored) in [
+        (RequestedExpiry::AtMs(NOW + 366 * day), NOW + 366 * day),
+        (RequestedExpiry::UseDefault, NOW + 30 * day),
+    ] {
+        let rig = Rig::new();
+        let mut req = issue_req(&p, window(), EXP, &pre);
+        req.expiry = requested;
+        let (out, _) = run(issue_api_key_with_session(&rig.deps(&sess, &allow()), req));
+        assert!(out.is_ok());
+        let list = run(rig.keys.list_api_keys(&principal(1))).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].expires_at_ms(), stored);
+    }
 }

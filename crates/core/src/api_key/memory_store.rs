@@ -277,6 +277,7 @@ impl ApiKeyStore for MemoryApiKeyStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api_key::expiry_tests::expiry;
     use crate::api_key::format_tests::Recording;
     use crate::api_key::{ApiKeyPrefix, issue};
     use crate::ports::fixed::FixedRng;
@@ -313,10 +314,8 @@ mod tests {
             owner,
             ApiKeyName::new("poison").unwrap(),
             ApiKeyScope::new(["read".to_owned()]).unwrap(),
-            0,
-            10,
-        )
-        .unwrap();
+            expiry(0, 10),
+        );
         assert_eq!(s.issue(new.into_recorded()), Err(StoreError::Unknown));
     }
 }

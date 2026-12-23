@@ -1,5 +1,7 @@
 //! 保存の契約の型の性質の試験（`AUDB-77`）。振る舞いの契約テストは 6/10。
 
+use super::expiry::{ApiKeyLifetimePolicy, RequestedExpiry};
+use super::expiry_tests::expiry;
 use super::format_tests::{FailingRng, Recording};
 use super::store::*;
 use super::*;
@@ -36,7 +38,7 @@ fn scope() -> ApiKeyScope {
     ApiKeyScope::new(["read".to_owned()]).unwrap()
 }
 
-fn new_key(k: &IssuedApiKey, issued_at: i64, exp: i64) -> Option<NewApiKey<'_>> {
+fn new_key(k: &IssuedApiKey, issued_at: i64, exp: i64) -> NewApiKey<'_> {
     let id = ApiKeyId::generate(&FixedRng::new(9)).unwrap();
     NewApiKey::new(
         k,
@@ -44,8 +46,7 @@ fn new_key(k: &IssuedApiKey, issued_at: i64, exp: i64) -> Option<NewApiKey<'_>> 
         owner(),
         ApiKeyName::new("ci").unwrap(),
         scope(),
-        issued_at,
-        exp,
+        expiry(issued_at, exp),
     )
 }
 
@@ -73,24 +74,24 @@ fn audb77_empty_values_are_rejected() {
 
 #[test]
 fn audb77_expiry_must_be_after_issue() {
-    let k = issued();
-    assert!(new_key(&k, 100, 100).is_none());
-    assert!(new_key(&k, 100, 99).is_none());
-    assert!(new_key(&k, 100, 101).is_some());
+    let at = |exp| ApiKeyLifetimePolicy::default().resolve(100, RequestedExpiry::AtMs(exp));
+    assert!(at(100).is_err());
+    assert!(at(99).is_err());
+    assert!(at(101).is_ok());
 }
 
 #[test]
 fn audb77_new_key_carries_hash_even_after_plaintext_taken() {
     let mut k = issued();
     let _ = k.take_plaintext();
-    let n = new_key(&k, 1, 2).unwrap();
+    let n = new_key(&k, 1, 2);
     assert_eq!(n.hash().as_bytes(), k.hash().as_bytes());
 }
 
 #[test]
 fn audb77_recorded_kinds_are_fixed() {
     let k = issued();
-    let (_, recs) = new_key(&k, 1, 2).unwrap().into_recorded().into_parts();
+    let (_, recs) = new_key(&k, 1, 2).into_recorded().into_parts();
     assert_eq!(recs.len(), 1);
     assert_eq!(recs[0].kind(), ChangeKind::Issuance);
     let rev = ApiKeyRevocation::new(owner(), ApiKeyId::from_bytes([7; 16]), 5);
@@ -102,7 +103,7 @@ fn audb77_recorded_kinds_are_fixed() {
 #[test]
 fn audb77_debug_is_fixed() {
     let k = issued();
-    let n = new_key(&k, 1, 2).unwrap();
+    let n = new_key(&k, 1, 2);
     let id = ApiKeyId::from_bytes([0xAB; 16]);
     let name = ApiKeyName::new("secret-name-xyz").unwrap();
     let sc = ApiKeyScope::new(["scope-xyz".to_owned()]).unwrap();

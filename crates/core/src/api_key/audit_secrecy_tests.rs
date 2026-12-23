@@ -12,6 +12,7 @@ use super::audit::{
     ApiKeyEventDetail, IssueFailure, issue_failure_event, revoke_failure_event, revoke_gate_event,
     verify_api_key_recorded,
 };
+use super::expiry_tests::expiry;
 use super::format_tests::Recording;
 use super::memory_store::MemoryApiKeyStore;
 use super::plaintext_scan::{Form, MIN_NEEDLE, contains, hex, needles, random_bytes, std_b64};
@@ -140,10 +141,8 @@ fn put_key(
             owner(),
             ApiKeyName::new("ci").unwrap(),
             ApiKeyScope::new(["read".to_owned()]).unwrap(),
-            0,
-            EXP,
-        )
-        .unwrap();
+            expiry(0, EXP),
+        );
         let rec = new.into_recorded();
         for r in rec.records() {
             surface.push(format!("{r:?}").into_bytes());
