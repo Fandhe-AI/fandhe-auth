@@ -107,10 +107,11 @@ new_profile() {
 # browse <HOME> <URL> [<期待する失敗の名前>]: profile を使って 1 回開き、DOM を dom、標準エラーを err に置く。
 # 戻り値 0 = 観測あり（模擬の上流の本文か、指定した失敗の名前）、1 = 観測なし。
 # 読み込みに失敗すると DOM は空で、失敗の名前は標準エラーに出る
+# 環境のプロキシ設定は使わない（要求を loopback の外に出さない）
 browse() {
   timeout -k 5 "${LIMIT_SECONDS}" env -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME \
     HOME="$1" "${chrome}" --headless=new --user-data-dir="${profile}" --no-first-run \
-    --disable-background-networking --host-resolver-rules="MAP *.example.test 127.0.0.1" \
+    --disable-background-networking --no-proxy-server --host-resolver-rules="MAP *.example.test 127.0.0.1" \
     --dump-dom "$2" >"${work}/dom" 2>"${work}/err" </dev/null || true
   grep -q 'peer=' "${work}/dom" && return 0
   [ -n "${3:-}" ] && grep -q -- "$3" "${work}/dom" "${work}/err"
