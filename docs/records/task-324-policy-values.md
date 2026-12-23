@@ -137,7 +137,7 @@
 
 ### 1. 組み立ての形
 
-`PolicyValues` はアクセストークン専用にした。型と欄は全て `pub(crate)` で、公開 API は変えていない。
+`PolicyValues` はアクセストークン専用にした。型は全て `pub(crate)`（欄は非公開）で、公開 API は変えていない。
 
 | 値 | 形 |
 | --- | --- |
@@ -159,6 +159,8 @@
 | `aud` はサービスごとの値 | `sign50_each_service_keeps_only_its_own_audience` |
 | 登録の方式を変えても `iss`・`aud`・`typ` は変わらない | `sign50_iss_aud_typ_do_not_depend_on_the_registered_algs` |
 | 発行者の不一致では値を作れない | `issuer_must_match_byte_for_byte`（既存） |
+| `https` でない発行者は作れない | `sign50_issuer_production_entry_accepts_https_only`（既存） |
+| 空の `aud` は作れない | `audience_must_be_non_empty`（既存） |
 | `VerifiedIssuer` を作る本番の箇所は 1 件（D11） | `ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table` |
 | `typ` の綴りを別に写さない（D13） | `sign50_d13_access_typ_is_spelled_in_one_place` と陽性対照 |
 
@@ -181,6 +183,8 @@
 - 本番の呼び出し元は無い。
 - `client_id` の値を `aud` に渡す誤りは、型では防げない。
 - 走査は発見的で、人のレビュー（`TASK-83`）の代わりにならない。`OCL-54`・`SIGN-50` を満たしたとは言わない（`ACPT-7`・`CG-2`）。
+- D11 は `VerifiedIssuer(` の綴りだけを数える。`provider_metadata.rs` の中で `Self(` で作る形は数えない。
+- 試験は実装の担当が自分で書いた。
 - この段で `security-auditor` の監査は流していない（未実施）。OWASP Top 10 の観点の確かめは実装の担当が自分で行った。
 
 ### 7. 判定
