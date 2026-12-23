@@ -22,12 +22,12 @@
 pub mod refresh_coalesce;
 mod url_syntax;
 
-// REQ-16 のポリシーへ渡す値の型（TASK-324。OCL-54・SIGN-50）。呼び出し元が付くまでは未使用。
+// REQ-16 のポリシーへ渡す値の型と、薄い検証部への受け渡し（TASK-324。OCL-54・SIGN-50）。呼び出し元が付くまでは未使用。
 #[cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "wired by the policy assembly path and the thin verifier (TASK-324)"
+        reason = "wired by the public API and the production ports (TASK-320, TASK-685, TASK-672)"
     )
 )]
 mod policy_values;
@@ -56,4 +56,3 @@ mod authorization_start;
 // TODO(TASK-714): 本体のサーバー側へ依存しないことの検査を置く（LIB-16）。
 // TODO(TASK-685): compact JWS の base64url・JSON の読み取りの置き場を決めて置く。
 // TODO(TASK-672): 署名の口の本番の実装・暗号 crate の採否・RSA の鍵長の下限（人の記録待ち）。
-// TODO(TASK-324): REQ-16 のポリシーの値の組み立ての経路（OCL-54）。

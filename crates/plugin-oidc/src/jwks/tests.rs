@@ -7,7 +7,8 @@ use core::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundRequest, OutboundResponse,
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundRequest,
+    OutboundResponse,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -61,8 +62,10 @@ fn fetched(connection_id: &str, http: &Serve) -> ConnectionJwks {
         ConnectionId::new(connection_id).unwrap(),
         JwksUri::new(URI, &JwksUriLimits::new(2048)).unwrap(),
     );
+    let allowlist = OutboundAllowlist::new(source.connection_id().clone(), [URI]).unwrap();
+    let scoped = ConnectionOutbound::new(&allowlist, http);
     // 上限は試験用の仮の値。
-    let fetcher = OutboundJwksFetch::new(http, JwksFetchLimits::new(4096));
+    let fetcher = OutboundJwksFetch::new(&scoped, JwksFetchLimits::new(4096));
     block_on(fetch_connection_jwks(&source, &fetcher)).unwrap()
 }
 

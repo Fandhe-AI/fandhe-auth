@@ -1,10 +1,10 @@
 # 前段のリバースプロキシの下書き
 
-`TASK-97` 2/8（#249）〜5/8（#252）の [nginx.conf](./nginx.conf)・模擬の上流の [upstream-stub.conf](./upstream-stub.conf)・失効の通知の受け口の模擬の [notice-receiver.conf](./notice-receiver.conf)・送り手の設定の模擬の [notice-sender.curlrc](./notice-sender.curlrc) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
+`TASK-97` 2/8（#249）〜6/8（#253）の [nginx.conf](./nginx.conf)・模擬の上流の [upstream-stub.conf](./upstream-stub.conf)・失効の通知の受け口の模擬の [notice-receiver.conf](./notice-receiver.conf)・送り手の設定の模擬の [notice-sender.curlrc](./notice-sender.curlrc) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)、まとめて起動して確かめる [check-connect.sh](./check-connect.sh)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
 本番で Docker を必須にしない（`TASK-97`）。この構成も Docker を使わず、nginx をそのまま動かす。
 設計は [設計の記録](../../docs/records/task-97-proxy-design.md) の 2 章・4 章・5 章・6 章、確かめの結果は [記録](../../docs/records/task-97-front-proxy.md)。置き場（`dev/front-proxy/`）は Claude の案。
 
-`127.0.0.1` だけで、https（`18443`）と、https への転送だけの http（`18080`）を待ち受ける。loopback の外に使わない。ポートは上流の `18081` を含めて仮称で、上流の実体は持たない（あるのは許可リストを確かめる模擬だけ）。
+`127.0.0.1` だけで、https（`18443`）と、https への転送だけの http（`18080`）を待ち受ける。loopback の外に使わない。ポートは上流の `18081` を含めて仮称で、上流の実体は持たない（あるのは許可リストと結合を確かめる模擬だけ）。
 TLS は 1.2 と 1.3 で、前段から上流までは loopback の http のまま。HTTP/2 は無効、0-RTT（`ssl_early_data`）は既定の off のままである。
 
 ## 版と入手（案。決めるのは人）
@@ -127,6 +127,20 @@ grep -c '/moved-target' "$work/notice-access.log"
 - 受け口のログ（`notice-access.log`）はポート・メソッド・パス・状態コードだけを残す。拒否した宛先の行は増えない。
 - 本文は意味の無い固定値にする。トークンの形の値を送らない。`curl -v` の出力は証明書の内容を含むので、記録・PR に貼らない。
 
+## 結合して疎通を確かめる
+
+前段・模擬の上流・通知の受け口の 3 つをまとめて起動し、https 経由の到達、転送ヘッダ、応答ヘッダ、通知の宛先の検証を確かめて停止する。証明書は実行のたびに repo の外の作業ディレクトリに作り、終了時に消す。
+
+```bash
+dev/front-proxy/check-connect.sh "$ngx"   # 引数を省くと PATH の nginx
+```
+
+- nginx の入手は「インストールせずに試す（案 A）」の節。`curl`・`openssl` も要る。
+- 終了コード: 0 = 全て期待どおり、1 = 期待に反する結果、2 = 誤用・環境や起動の失敗（判定不能。合格にしない）。
+- ポート `18080`・`18081`・`18443`〜`18446` を使う。どれかが使用中なら 2 で止まる。
+- 確かめるのは手元の loopback と模擬の上流の範囲だけで、ブラウザの結果でも安全の確認でもない。CI では流さない。
+- 確認の一覧はスクリプトと [記録](../../docs/records/task-97-front-proxy.md) の 6/8。
+
 ## 前段が変えないもの
 
 設計の記録の 4 章の表に対応する設定は次のとおり。
@@ -169,4 +183,4 @@ grep -c '/moved-target' "$work/notice-access.log"
 - 7/8（#254）: HSTS を覚えたブラウザは、http を https に直すとき 80 以外の明示ポートを保つ（RFC 6797 §8.3）。`18443` を開いた後の `http://auth.example.test:18080/` は平文の待ち受けへの https になり失敗するので、301 は HSTS を覚える前に確かめる（ブラウザでは未確認）。
 - HTTP/2 を無効にしているので、本番の負荷分散との差になりうる。
 - 上流が受ける `X-Forwarded-For` の区切りは `, `（コンマと空白）。
-- 6/8（#253）: 上流のポートと実体を差し替える。
+- 上流の実体は未決のままで、`18081` は模擬である。実体が決まったら `upstream app` のポートと実体を差し替える。

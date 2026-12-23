@@ -1,5 +1,6 @@
 //! 完了で値を新しくし旧い値を終わらせる入口の単体試験（`SESS-10`・`SESS-11`）。値は実行時に作る。
-//! 模擬の保存先は〔モック〕で、契約の充足や確定の根拠にしない。拒否の試験（`rejection_tests`・`api_key` 側）と共有する。
+//! 模擬の保存先は〔モック〕で、契約の充足や確定の根拠にしない（`ACPT-7`）。
+//! 拒否の試験（`rejection_tests`・`recovery_rejection_tests`・`api_key` 側）と共有する。
 
 use std::future::{Future, ready};
 use std::sync::Mutex;
@@ -7,13 +8,16 @@ use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_secret::SecretString;
 
-use super::{CompletedLogin, SessionAuthError, SessionCreateError};
+use super::record_passkey_reauthentication;
+use super::{CompletedLogin, SessionAuthError, SessionCreateError, SessionReauthError};
 use super::{authenticate_presented_session, complete_login_session, session_value_hash};
 use crate::db_contract::{
-    AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
-    Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
-    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
-    SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+    AuthenticatedSession, ChangeKind, CredentialId, NewCredential, NewRecoveryCode,
+    PresentedRecoveryCode, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
+    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
+    SessionAuthentication, SessionId, SessionLineageId, SessionOriginRevocation,
+    SessionReauthentication, SessionRecord, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, StoreError,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
@@ -40,7 +44,7 @@ impl Rng for FailingRng {
 
 pub(crate) const EXPIRY: i64 = 10_000;
 
-fn block_on<F: Future>(f: F) -> F::Output {
+pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
@@ -92,6 +96,10 @@ pub(crate) struct Model {
     ignores_revocation: bool,
     /// 行の無い提示値を新しい本人の行として採用する（セッション固定の陰性対照）。
     adopts_presented: bool,
+    /// 復旧のスコープを通常と読ませる（スコープの検査の陰性対照）。
+    reads_recovery_as_standard: bool,
+    /// 再認証の記録で復旧のスコープを通常に書き換える（再認証の陰性対照）。
+    widens_on_reauthentication: bool,
 }
 
 impl Model {
@@ -107,6 +115,26 @@ impl Model {
             adopts_presented: true,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn reading_recovery_as_standard() -> Self {
+        Self {
+            reads_recovery_as_standard: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn widening_on_reauthentication() -> Self {
+        Self {
+            widens_on_reauthentication: true,
+            ..Self::default()
+        }
+    }
+
+    /// ほかの陰性対照に失効の無視を重ねる。
+    pub(crate) fn also_ignoring_revocation(mut self) -> Self {
+        self.ignores_revocation = true;
+        self
     }
 
     fn record(&self, call: Call) {
@@ -263,11 +291,31 @@ impl SessionStore for Model {
         ready(Err(StoreError::Unknown))
     }
 
+    // 有効な行の `auth_time` だけを大きい方へ進める。期限・値は変えず、スコープは陰性対照の指定時だけ変える。
     fn record_session_reauthentication(
         &self,
-        _: Recorded<SessionReauthentication>,
+        reauthentication: Recorded<SessionReauthentication>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (a, _) = reauthentication.into_parts();
+        let result = match self
+            .rows
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r.id.expose() == a.id().expose() && r.live(a.at_ms()))
+        {
+            Some(r) => {
+                r.auth_time_ms = r.auth_time_ms.max(a.at_ms());
+                if self.widens_on_reauthentication
+                    && r.scope == Some(SessionScope::RecoveryPasskeyRegistration)
+                {
+                    r.scope = Some(SessionScope::Standard);
+                }
+                Ok(())
+            }
+            None => Err(StoreError::Rejected(Rejection::Expired)),
+        };
+        ready(result)
     }
 
     // 次の 2 操作は `calls` に記録しない（呼び出し列の検査の対象外）。
@@ -282,7 +330,17 @@ impl SessionStore for Model {
             .unwrap()
             .iter()
             .find(|r| r.id.expose() == id.expose() && r.live(now_ms))
-            .map(|r| SessionAuthentication::new(r.auth_time_ms, r.scope));
+            .map(|r| {
+                let scope = match r.scope {
+                    Some(SessionScope::RecoveryPasskeyRegistration)
+                        if self.reads_recovery_as_standard =>
+                    {
+                        Some(SessionScope::Standard)
+                    }
+                    other => other,
+                };
+                SessionAuthentication::new(r.auth_time_ms, scope)
+            });
         ready(Ok(found))
     }
 
@@ -298,6 +356,8 @@ impl SessionStore for Model {
             .iter_mut()
             .find(|r| r.id.expose() == a.id().expose() && r.live(a.at_ms()))
         {
+            // スコープは 1 回だけ保存する（`AUDB-49`・`LIFE-29`）。
+            Some(r) if r.scope.is_some() => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
             Some(r) => {
                 r.scope = Some(a.scope());
                 Ok(())
@@ -315,6 +375,90 @@ impl SessionStore for Model {
     ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
+}
+
+/// 復旧の開始と完了の模擬。復旧セッションの行の発行と使用済み化だけを持つ。
+/// コードの消費・passkey・他のセッションの失効・通知は模擬しない（`AUDB-54` の契約テストの範囲）。
+#[cfg(test)]
+impl RecoveryFlowStore for Model {
+    fn start_recovery(
+        &self,
+        start: Recorded<RecoveryStart>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (start, _) = start.into_parts();
+        let mut rows = self.rows.lock().unwrap();
+        let lineage = vec![202, rows.len() as u8];
+        rows.push(Row {
+            id: start.session().clone(),
+            lineage,
+            principal: PrincipalId::new(start.code().principal().as_bytes().to_vec()).unwrap(),
+            expires_at_ms: start.expires_at_ms(),
+            revoked: false,
+            auth_time_ms: start.at_ms(),
+            scope: Some(SessionScope::RecoveryPasskeyRegistration),
+        });
+        ready(Ok(()))
+    }
+
+    // 使用済みは失効と同じ印で表す（未決。`recovery_flow` の契約の未決の項）。
+    fn complete_recovery(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (c, _) = completion.into_parts();
+        let principal = c.credential().principal().as_bytes();
+        let result = match self.rows.lock().unwrap().iter_mut().find(|r| {
+            r.id.expose() == c.session().expose()
+                && r.principal.as_bytes() == principal
+                && r.scope == Some(SessionScope::RecoveryPasskeyRegistration)
+                && r.live(c.at_ms())
+        }) {
+            Some(r) => {
+                r.revoked = !self.ignores_revocation;
+                Ok(())
+            }
+            None => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+        };
+        ready(result)
+    }
+}
+
+/// 復旧コードの秘密部に使う値の seed の始まり。
+const CODE_SEED: u64 = 30_000;
+
+/// `value` を復旧セッションの値として開始する。
+pub(crate) fn begin_recovery(model: &Model, value: &SecretString, principal: u8, at_ms: i64) {
+    let code = PresentedRecoveryCode::new(
+        person(principal),
+        RecoveryCodeId::new(vec![principal]).expect("code id"),
+        foreign_value(CODE_SEED + u64::from(principal)),
+    )
+    .expect("code");
+    let session = Model::presented_row(&presented(value));
+    let start = RecoveryStart::new(code, session, EXPIRY, at_ms).expect("start");
+    block_on(model.start_recovery(Recorded::new(start, ChangeKind::Issuance))).expect("started");
+}
+
+/// `value` の復旧セッションで、本人 `principal` の復旧を完了する。
+pub(crate) fn finish_recovery(
+    model: &Model,
+    value: &SecretString,
+    principal: u8,
+    at_ms: i64,
+) -> Result<(), StoreError> {
+    let credential = NewCredential::new(
+        person(principal),
+        CredentialId::new(vec![principal; 8]).expect("credential id"),
+    );
+    let code = NewRecoveryCode::new(
+        RecoveryCodeId::new(vec![100, principal]).expect("code id"),
+        foreign_value(CODE_SEED + 100 + u64::from(principal)),
+    )
+    .expect("code");
+    let session = Model::presented_row(&presented(value));
+    let completion =
+        RecoveryCompletion::new(session, credential, vec![code], at_ms).expect("completion");
+    block_on(model.complete_recovery(Recorded::new(completion, ChangeKind::Revocation)))
 }
 
 pub(crate) fn person(n: u8) -> PrincipalId {
@@ -404,14 +548,40 @@ pub(crate) fn grant_standard(model: &Model, value: &SecretString, now_ms: i64) {
         .expect("assigned");
 }
 
+/// `value` で認証し、本番の入口で再認証の時刻の記録を試みる。
+pub(crate) fn attempt_reauthentication(
+    model: &Model,
+    value: &SecretString,
+    at_ms: i64,
+) -> Result<(), SessionReauthError> {
+    let value = presented(value);
+    let session =
+        block_on(authenticate_presented_session(model, Some(&value), at_ms)).expect("live");
+    block_on(record_passkey_reauthentication(model, &session, at_ms))
+}
+
+/// `value` の行の認証時刻とスコープ。
+pub(crate) fn authentication_of(
+    model: &Model,
+    value: &SecretString,
+    now_ms: i64,
+) -> SessionAuthentication {
+    let id = Model::presented_row(&presented(value));
+    block_on(model.session_authentication(&id, now_ms))
+        .expect("read")
+        .expect("live")
+}
+
 fn rejected(model: &Model, value: &SecretString) -> bool {
     authenticated(model, value) == Err(SessionAuthError::Invalid)
 }
 
 /// 完了を続けて行い、毎回値が新しく、最新の値だけが認証できれば `true`。
 fn each_completion_renews(model: &Model) -> bool {
+    // seed は系譜 ID も兼ねるので `u8`。
+    const ROUNDS: u8 = 100;
     let mut values: Vec<SecretString> = Vec::new();
-    for seed in 1..=4u8 {
+    for seed in 1..=ROUNDS {
         let new = complete(model, values.last(), seed).expect("completed");
         if values.iter().any(|v| v.expose() == new.expose()) {
             return false;
