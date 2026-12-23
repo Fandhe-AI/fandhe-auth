@@ -42,6 +42,8 @@ enum Mode {
     PendingAsStored,
     /// 写しでなく転送待ちの値を行の欄と比べる。
     PendingAsCopy,
+    /// 再び転送するたびに、送り済みの写しを行の現在の欄で上書きする。
+    RetransferOverwrites,
     Skips(Field),
     FirstFindingOnly,
     WrongKey,
@@ -125,6 +127,8 @@ impl AuditCopyTamperProbe for Broken {
         for row in self.rows.lock().expect("lock").iter_mut() {
             if row.copy.is_none() {
                 row.copy = Some(row.pending.clone());
+            } else if self.mode == Mode::RetransferOverwrites {
+                row.copy = Some(row.columns.clone());
             }
         }
         std::future::ready(Ok(()))
@@ -258,6 +262,7 @@ fn expectations() -> Vec<(Mode, &'static [&'static str])> {
         (Mode::NoFindings, &REWRITES),
         (Mode::PendingAsStored, &[COLUMNS]),
         (Mode::PendingAsCopy, &[PENDING]),
+        (Mode::RetransferOverwrites, &REWRITES),
         (Mode::FirstFindingOnly, &REWRITES),
         (Mode::WrongKey, &REWRITES),
         (Mode::ReportsMissingInCopy, &REWRITES),

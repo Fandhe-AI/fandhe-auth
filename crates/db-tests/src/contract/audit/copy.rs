@@ -31,6 +31,7 @@ pub enum AuditCopyRewriteScope {
 /// 試験の確認専用の口（仮称。人の確認待ち）。契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait AuditCopyTamperProbe: Send + Sync {
     /// 今ある行を全部写しへ送り終える。書き込みと同時に送る実装は何もせず `Ok`。
+    /// 表は書き換えの後にも呼ぶ。送り済みの行の写しは変えない。
     fn transfer_audit_copy(&self) -> impl Future<Output = Result<(), StoreError>> + Send;
 
     /// DB の管理者役で、`(kind, at_ms)` に当たるちょうど 1 行を `entry` の内容に差し替え、その行のキーを返す。
@@ -285,7 +286,7 @@ fn rewrite_with_pending<S: AuditStore + AuditCopyReconciler + AuditCopyTamperPro
     Box::pin(rewrite_run(store, AuditCopyRewriteScope::ColumnsAndPending))
 }
 
-/// 書き換えの前は差 0 件、後は書き換えた行だけが `Mismatch` で 1 件ずつ出ることを確かめる。
+/// 書き換えの前は差 0 件、後は再び転送しても書き換えた行だけが `Mismatch` で 1 件ずつ出ることを確かめる。
 async fn rewrite_run<S: AuditStore + AuditCopyReconciler + AuditCopyTamperProbe>(
     store: &S,
     scope: AuditCopyRewriteScope,
@@ -320,6 +321,11 @@ async fn rewrite_run<S: AuditStore + AuditCopyReconciler + AuditCopyTamperProbe>
             keys.len()
         ));
     }
+
+    store
+        .transfer_audit_copy()
+        .await
+        .map_err(|_| "transfer after rewrite failed".to_owned())?;
 
     let report = reconcile(store, "after rewrite", all.len()).await?;
     let missed: Vec<&str> = targets
