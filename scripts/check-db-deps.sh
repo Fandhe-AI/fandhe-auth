@@ -6,7 +6,9 @@
 # 走査（合否）: gate の crate ごとに `cargo tree --locked --all-features -e normal,build,dev --target all` を流し、推移の依存も含めて
 #   表（db-impl: fandhe-auth-db と fandhe-auth-db-*、storage-impl: adapter-pg・minimal-host、db: check-lib-deps.sh の区分 db を source して導く）と照合する。
 #   dev の辺・全 feature を合否に入れるのは厳しい側の案で、人が決める（check-lib-deps.sh は dev・全 feature を見ない）。
-# 実行のたびに自己試験（陰性対照 D1〜D12）を先に流す。出力は crate 名・件数・分類名だけ（cargo の生の出力・標準エラーは絶対パスを含み得るため出さない）。
+# 群 2（DPOL-37・TASK-684 4/8）: 契約テストの本体 db-tests も同じ木と表で照合する（根の行は除く）。gate（dpol7_class）には入れない
+#   （表の prefix の行が db-tests 自身に当たる）。dev の辺・全 feature まで見るのは厳しい側の案で、人が決める。試験専用の adapter-pg の sqlx は対象外。
+# 実行のたびに自己試験（陰性対照 D1〜D13）を先に流す。出力は crate 名・件数・分類名だけ（cargo の生の出力・標準エラーは絶対パスを含み得るため出さない）。
 # 限界: 組込み先の最終バイナリ・crates/trial-deps/fuzz は対象外。表への書き込みの走査は scripts/check-db-writes.sh（3/4）、CI へは scripts/lint.sh（`make lint`・lint ジョブ）から呼ばれる。
 # 検査を外す引数・環境変数は作らない（DPOL-30〜32）。呼び出し元: `make db-deps`（名前は暫定）。
 #
@@ -82,11 +84,33 @@ tree_of() {
   printf '%s\n' "${out}"
 }
 
+# strip_root <木> <根の crate 名>: 根の行を除いた木を出す。
+strip_root() { printf '%s\n' "$1" | grep -v "^$2 v" || true; }
+
+# scan_pkg <crate 名>: 推移の依存を表と照合して違反と件数を出し、件数を SCAN_N に置く。
+# 検査不能は exit 2 で止まるため、$( ) で包まずに呼ぶ。
+SCAN_N=0
+scan_pkg() {
+  local pkg="$1" tree viol v
+  tree="$(tree_of "${ROOT_DIR}" locked "${pkg}")" || exit 2
+  tree="$(strip_root "${tree}" "${pkg}")"
+  viol="$(find_violations "${tree}")"
+  SCAN_N=0
+  if [ -n "${viol}" ]; then
+    SCAN_N="$(printf '%s\n' "${viol}" | wc -l | tr -d ' ')"
+    printf '%s\n' "${viol}" >"${WORK}/viol"
+    while IFS= read -r v; do
+      log "violation: ${pkg} -> ${v%%|*} [${v#*|}]"
+    done <"${WORK}/viol"
+  fi
+  log "scan ${pkg}: ${SCAN_N}"
+}
+
 # 自己試験用: 表に当たる名前の数（根の crate 自身は除く）を eq0|ge1 で確かめる。
 check_tree() {
   local label="$1" tree="$2" want="$3" name="${4-}" root
   root="${tree%% *}"
-  tree="$(printf '%s\n' "${tree}" | grep -v "^${root} v" || true)"
+  tree="$(strip_root "${tree}" "${root}")"
   expect_viol "${label}" "${tree}" "${want}" ${name:+"${name}"}
 }
 
@@ -155,7 +179,13 @@ selftest() {
   for n in fandhe-auth-dbx fandhe-auth-core fandhe-auth-client fandhe-auth-secret; do
     if match_forbidden "${n}" >/dev/null; then log "FAIL selftest D12: false positive (${n})"; exit 1; fi
   done
-  log "selftest ok (D1-D12)"
+  # D13: 群 2 の根の行の除き方（実の表。cargo を使わない）
+  local r="fandhe-auth-db-tests"
+  check_tree D13 "${r} v0.0.0" eq0
+  for n in fandhe-auth-adapter-pg fandhe-auth-db-pg sqlx sqlx-postgres; do
+    check_tree D13 "${r} v0.0.0"$'\n'"${n} v0.0.0" ge1 "${n}"
+  done
+  log "selftest ok (D1-D13)"
 }
 
 # require_class <crate 名>: 区分の表に無ければ検査不能（2）。
@@ -166,7 +196,7 @@ require_class() {
 cleanup() { rm -rf "${WORK}" 2>/dev/null || true; }
 
 main() {
-  local c members m cls pkg tree viol n v total=0 inspected=0 list
+  local c members m cls pkg total=0 inspected=0 list body_total=0 body_found=0
   reject_args "$(basename "$0")" "$@"
   for c in cargo mktemp mkdir rm grep dirname basename wc tr; do
     require_cmd "${c}" || exit 2
@@ -199,40 +229,40 @@ main() {
     m="${m%% *}"
     [ -n "${m}" ] || continue
     require_class "${m}"
+    [ "${m}" = fandhe-auth-db-tests ] && body_found=1
     cls="$(dpol7_class "${m}")"
     [ "${cls}" = gate ] && gate_found="${gate_found}${m} "
   done <"${list}"
 
   case "${gate_found}" in *" fandhe-auth-client "*) ;; *) log "error: fandhe-auth-client not in workspace; cannot inspect"; exit 2 ;; esac
+  [ "${body_found}" -eq 1 ] || { log "error: fandhe-auth-db-tests not in workspace; cannot inspect"; exit 2; }
   for pkg in fandhe-auth-client fandhe-auth-rp-stub fandhe-auth-types fandhe-auth-frontend; do
     case "${gate_found}" in
       *" ${pkg} "*) ;;
       *) log "scan ${pkg}: not present (not inspected)"; continue ;;
     esac
-    tree="$(tree_of "${ROOT_DIR}" locked "${pkg}")" || exit 2
+    scan_pkg "${pkg}"
     inspected=$((inspected + 1))
-    tree="$(printf '%s\n' "${tree}" | grep -v "^${pkg} v" || true)"
-    viol="$(find_violations "${tree}")"
-    n=0
-    if [ -n "${viol}" ]; then
-      n="$(printf '%s\n' "${viol}" | wc -l | tr -d ' ')"
-      printf '%s\n' "${viol}" >"${WORK}/viol"
-      while IFS= read -r v; do
-        log "violation: ${pkg} -> ${v%%|*} [${v#*|}]"
-      done <"${WORK}/viol"
-    fi
-    log "scan ${pkg}: ${n}"
-    total=$((total + n))
+    total=$((total + SCAN_N))
   done
   if [ "${inspected}" -eq 0 ]; then
     log "error: no gate crate inspected; cannot inspect"
     exit 2
   fi
+  scan_pkg fandhe-auth-db-tests
+  body_total="${SCAN_N}"
+  # 両方を走査し終えてから終了コードを決め、片方の違反がもう片方を隠さないようにする。
   if [ "${total}" -ne 0 ]; then
     log "FAIL: storage implementation dependency in DPOL-7 crates (DPOL-7)"
-    exit 1
+  else
+    log "ok: no storage implementation dependency in DPOL-7 crates (DPOL-7)"
   fi
-  log "ok: no storage implementation dependency in DPOL-7 crates (DPOL-7)"
+  if [ "${body_total}" -ne 0 ]; then
+    log "FAIL: db implementation or driver dependency in the contract test crate (DPOL-37)"
+  else
+    log "ok: no db implementation or driver dependency in the contract test crate (DPOL-37)"
+  fi
+  [ "$((total + body_total))" -eq 0 ] || exit 1
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
