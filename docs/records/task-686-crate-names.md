@@ -17,7 +17,7 @@
 
 ### 2. 基準
 
-- base: `origin/main` の `15e555be`。
+- base: `origin/main` の `2678f547`。
 - spec の pin: `e28b49f`（`docs/spec`）。引いた行は `DPOL-41`・`LIB-14` と、その日付付きの追記。
 - `cargo 1.100.0`。
 
