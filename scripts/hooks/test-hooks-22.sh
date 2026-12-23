@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 22（TASK-663 (4/4)・DPOL-7）。
 # check-db-writes.sh と check-db-deps.sh を使い捨ての workspace・git の木で実際に流し、依存・書き込みを足すと失敗することを固定する（検出力の対照）。
+# db-deps は契約テストの本体 db-tests の依存の対照（DT0〜DT6。DPOL-37・TASK-684 4/8）も持つ。
 # 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。db-deps の節は cargo が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
 # 作業場所は repo の target/ の下（共有の /tmp の親の .cargo/config.toml を別の利用者に置かれて任意のコードが走るのを防ぐ。part 12 と同じ理由）。
 # 判定は終了コードと出力の断片の両方で行い、検査不能（2）を違反（1）・合格（0）と取り違えない。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
@@ -180,5 +181,36 @@ dd_run "DD6 prepare lock" 0 "scan fandhe-auth-client: 0"
 dp_crate "${dd}" client '[dependencies]
 fandhe-auth-db-tests = { path = "../db-tests" }'
 dd_run "DD6 stale lock -> 2 (cannot inspect)" 2 "cannot" nolock
+
+# DT: 契約テストの本体（db-tests。DPOL-37・TASK-684 4/8）。client の走査は 0 のままなので、違反はこの群だけから出る。
+dt_ok="ok: no db implementation or driver dependency in the contract test crate (DPOL-37)"
+dd_reset
+dd_run "DT0 db-tests without dependency -> 0" 0 "scan fandhe-auth-db-tests: 0"
+dd_run "DT0 ok line" 0 "${dt_ok}"
+dp_crate "${dd}" db-tests '[dependencies]
+sqlx = { path = "../../../ext/sqlx" }'
+dd_run "DT1 db-tests normal db driver -> 1" 1 "violation: fandhe-auth-db-tests -> sqlx [db]"
+dp_crate "${dd}" db-tests '[dev-dependencies]
+sqlx = { path = "../../../ext/sqlx" }'
+dd_run "DT2 db-tests dev-only db driver -> 1" 1 "violation: fandhe-auth-db-tests -> sqlx [db]"
+dp_crate "${dd}" db-tests '[features]
+x = ["dep:sqlx"]
+[dependencies]
+sqlx = { path = "../../../ext/sqlx", optional = true }'
+dd_run "DT3 db-tests optional db driver behind a non-default feature -> 1" 1 "violation: fandhe-auth-db-tests -> sqlx [db]"
+dp_crate "${dd}" db-tests '[dev-dependencies]
+fandhe-auth-minimal-host = { path = "../minimal-host" }'
+dd_run "DT4 db-tests dev storage implementation -> 1" 1 "violation: fandhe-auth-db-tests -> fandhe-auth-minimal-host [storage-impl]"
+dp_crate "${dd}" db-tests '[dependencies]
+fandhe-auth-core = { path = "../core" }'
+dp_crate "${dd}" core '[dependencies]
+sqlx = { path = "../../../ext/sqlx" }'
+dd_run "DT5 db-tests transitive db driver -> 1" 1 "violation: fandhe-auth-db-tests -> sqlx [db]"
+dd_reset
+sed -i.bak '/"crates\/db-tests",/d' "${dd}/Cargo.toml"
+dd_run "DT6 db-tests not in the workspace -> 2" 2 "fandhe-auth-db-tests not in workspace; cannot inspect"
+mv "${dd}/Cargo.toml.bak" "${dd}/Cargo.toml"
+dd_reset
+dd_run "DT6 members restored -> 0" 0 "scan fandhe-auth-db-tests: 0"
 
 finish "part 22"

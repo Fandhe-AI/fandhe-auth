@@ -70,8 +70,8 @@ core-deps: ## 認証コア（fandhe-auth-core）の依存に DPOL-1 の禁止の
 core-calls: ## 認証コアの本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しと検索・LLM の呼び出し（SECR-28）が 0 件かの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-core-calls.sh
 	@scripts/check-core-calls.sh
 
-# db-deps は暫定の名前（人が確定する）。TASK-663 (2/4)・DPOL-7。lint から呼ばれる（4/4）。
-db-deps: ## RP 向け・共有型・frontend の crate が DB 実装に依存しない（0 件）ことの検査（cargo tree。dev・全 feature を含む。陰性対照つき。検査のみ）。直接: scripts/check-db-deps.sh
+# db-deps は暫定の名前（人が確定する）。TASK-663 (2/4)・DPOL-7（契約テストの本体は DPOL-37・TASK-684 4/8）。lint から呼ばれる（4/4）。
+db-deps: ## RP 向け・共有型・frontend の crate と契約テストの本体（db-tests。DPOL-37）が DB 実装に依存しない（0 件）ことの検査（cargo tree。dev・全 feature を含む。陰性対照つき。検査のみ）。直接: scripts/check-db-deps.sh
 	@scripts/check-db-deps.sh
 # db-writes は暫定の名前（人が確定する）。TASK-663 (3/4)・DPOL-7。check から呼ばれる（4/4）。
 db-writes: ## RP 向け・共有型・frontend の crate に表への書き込み（SQL の書き込み・DDL）とストレージ契約の名指しが無い（0 件）ことの走査（陰性対照つき。検査のみ）。直接: scripts/check-db-writes.sh
