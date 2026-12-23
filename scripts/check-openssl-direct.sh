@@ -362,7 +362,10 @@ main() {
       mgate=$((mgate + 1))
       log "violation: metadata ${name} ${p}"
     fi
-  done <<<"${mhits}"
+  done <<<"${mhits}" || {
+    log "error: cannot read the metadata hits; cannot inspect"
+    exit 2
+  }
 
   log "scan A openssl/openssl-sys direct declarations: $((gate + mgate))"
   log "scan info (test-only members, other workspace; not gated): $((info + minfo))"

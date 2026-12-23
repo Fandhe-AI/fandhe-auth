@@ -1,8 +1,9 @@
-//! passkey の操作の開始の条件（`UISF-7`・`PKEY-1`）の試験。
+//! passkey の操作の開始の条件（`UISF-7`・`PKEY-1`）の試験と契約テスト（TASK-774 7/8・#5828）。
+//! 検査は本番の判定・別に書いた参照実装・表の 1 セルを誤らせた変異に掛ける。
+//! 「代替実装」は試験の中の参照実装と読む（Claude の読み。決定ではない）。
+//! 〔仮想〕の確認で、確定にしない（`ACPT-7`）。人のレビュー（TASK-83）の代わりにならない。
 
 use super::{ConditionalUi, PasskeyStart, PersonAction, decide};
-
-type Decide = fn(Option<PersonAction>, ConditionalUi) -> PasskeyStart;
 
 const UI: [ConditionalUi; 2] = [ConditionalUi::Unused, ConditionalUi::Used];
 
@@ -22,10 +23,17 @@ const TABLE: [(Option<PersonAction>, ConditionalUi, PasskeyStart); 6] = {
 };
 
 /// 表と食い違う入力を返す。
-fn violations(f: Decide) -> Vec<(Option<PersonAction>, ConditionalUi)> {
+fn violations(
+    f: impl Fn(Option<PersonAction>, ConditionalUi) -> PasskeyStart,
+) -> Vec<(Option<PersonAction>, ConditionalUi)> {
     TABLE
         .iter()
-        .filter(|(a, c, expected)| f(*a, *c) != *expected)
+        .filter(|(a, c, expected)| {
+            let first = f(*a, *c);
+            // DPOL-1: 同じ入力は同じ結果。
+            let second = f(*a, *c);
+            first != *expected || second != first
+        })
         .map(|(a, c, _)| (*a, *c))
         .collect()
 }
@@ -74,4 +82,63 @@ fn loosened_implementations_are_detected() {
         violations(drops_button),
         [(Some(PersonAction::Button), ConditionalUi::Used)]
     );
+}
+
+// 別に書いた参照実装。本番の `decide` を呼ばない。
+fn reference(action: Option<PersonAction>, conditional: ConditionalUi) -> PasskeyStart {
+    let used = conditional == ConditionalUi::Used;
+    let Some(action) = action else {
+        return if used {
+            PasskeyStart::WaitForCandidate
+        } else {
+            PasskeyStart::DoNotStart
+        };
+    };
+    if action == PersonAction::Button || used {
+        PasskeyStart::Start
+    } else {
+        PasskeyStart::DoNotStart
+    }
+}
+
+#[test]
+fn contract_holds_for_reference_impl() {
+    assert_eq!(violations(reference), []);
+}
+
+#[test]
+fn every_wrong_cell_is_detected() {
+    use PasskeyStart::{DoNotStart, Start, WaitForCandidate};
+    let mut mutants = 0;
+    for (action, conditional, expected) in TABLE {
+        for wrong in [DoNotStart, WaitForCandidate, Start] {
+            if wrong == expected {
+                continue;
+            }
+            let found = violations(|a, c| {
+                if (a, c) == (action, conditional) {
+                    wrong
+                } else {
+                    reference(a, c)
+                }
+            });
+            assert_eq!(found, [(action, conditional)]);
+            mutants += 1;
+        }
+    }
+    assert_eq!(mutants, 12);
+}
+
+#[test]
+fn unstable_implementation_is_detected() {
+    let flip = std::cell::Cell::new(false);
+    let found = violations(|a, c| {
+        flip.set(!flip.get());
+        if flip.get() {
+            reference(a, c)
+        } else {
+            PasskeyStart::DoNotStart
+        }
+    });
+    assert!(found.contains(&(Some(PersonAction::Button), ConditionalUi::Used)));
 }

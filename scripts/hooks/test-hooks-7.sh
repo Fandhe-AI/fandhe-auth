@@ -538,7 +538,7 @@ EOF
   install_msrv_run "" "${ro_env}"
   if [ "${run_rc}" -eq 2 ] && [ "${run_calls}" = "${want_calls}" ] \
     && grep -qF "could not write RUSTUP_TOOLCHAIN to GITHUB_ENV" "${work_dir}/out" \
-    && ! grep -qF "active toolchain is" "${work_dir}/out"; then
+    && grep_absent -F "active toolchain is" "${work_dir}/out"; then
     pass "install-msrv: an unwritable GITHUB_ENV exits 2 after installing"
   else
     fail "install-msrv: an unwritable GITHUB_ENV exits 2 after installing" "exit ${run_rc} (expected 2), rustup calls: ${run_calls} (expected: ${want_calls})" "stderr: $(cat "${work_dir}/out")"
@@ -660,7 +660,7 @@ stage plain.txt "ok"
 rm -f "${work_dir}/gitlog"
 rc=0
 PATH="${shim_dir}:${PATH}" LOG_GIT_INDEX="${work_dir}/gitlog" LC_ALL="${utf8_locale}" "${HOOK_BASH}" "${same_bin}" > "${work_dir}/out" 2>&1 || rc=$?
-if [ "${rc}" -eq 0 ] && [ -s "${work_dir}/gitlog" ] && ! grep -qF ":(literal,top)" "${work_dir}/gitlog"; then
+if [ "${rc}" -eq 0 ] && [ -s "${work_dir}/gitlog" ] && grep_absent -F ":(literal,top)" "${work_dir}/gitlog"; then
   pass "secret-scan: no dropped name means no extra body diff"
 else
   fail "secret-scan: no dropped name means no extra body diff" "log: $(cat "${work_dir}/gitlog" 2> /dev/null)"
@@ -674,7 +674,7 @@ stage plain.txt "ok"
 rm -f "${work_dir}/gitlog"
 rc=0
 PATH="${shim_dir}:${PATH}" LOG_GIT_INDEX="${work_dir}/gitlog" LC_ALL="${utf8_locale}" "${HOOK_BASH}" "${same_bin}" > "${work_dir}/out" 2>&1 || rc=$?
-if [ "${rc}" -eq 0 ] && [ -s "${work_dir}/gitlog" ] && ! grep -qF ":(literal,top)" "${work_dir}/gitlog"; then
+if [ "${rc}" -eq 0 ] && [ -s "${work_dir}/gitlog" ] && grep_absent -F ":(literal,top)" "${work_dir}/gitlog"; then
   pass "secret-scan: a name added only to the working tree adds no extra body diff"
 else
   fail "secret-scan: a name added only to the working tree adds no extra body diff" "exit ${rc}" "log: $(cat "${work_dir}/gitlog" 2> /dev/null)"
@@ -743,7 +743,7 @@ audit_has() {
   if grep -qF -- "$2" "${work_dir}/out"; then pass "audit-config: $1"; else fail "audit-config: $1" "missing: $2" "output: $(cat "${work_dir}/out")"; fi
 }
 audit_lacks() {
-  if grep -qF -- "$2" "${work_dir}/out"; then fail "audit-config: $1" "unexpected: $2"; else pass "audit-config: $1"; fi
+  if grep_absent -F -- "$2" "${work_dir}/out"; then pass "audit-config: $1"; else fail "audit-config: $1" "unexpected (or unreadable output): $2"; fi
 }
 audit_ignore_toml='[advisories]
 ignore = ["RUSTSEC-2099-0001"]'
@@ -984,10 +984,12 @@ cdpath_case() { # name expected-text env-and-command...
   local name="$1" want="$2" rc=0 out
   shift 2
   out="$(cd "${cdpath_root}" && env CDPATH=. "$@" 2>&1)" || rc=$?
-  # 「含まれない」は grep の終了コードが 1 のときだけ（2 以上の読み取りの失敗を合格にしない）
-  local nf_rc=0
-  grep -q 'No such file or directory' < <(printf '%s' "${out}") || nf_rc=$?
-  if [ "${rc}" -eq 2 ] && grep -qF -- "${want}" < <(printf '%s' "${out}") && [ "${nf_rc}" -eq 1 ]; then
+  local ok=0
+  case "${out}" in
+    *"No such file or directory"*) ;;
+    *"${want}"*) ok=1 ;;
+  esac
+  if [ "${rc}" -eq 2 ] && [ "${ok}" -eq 1 ]; then
     pass "cdpath: ${name} resolves DIR under CDPATH=."
   else
     fail "cdpath: ${name} resolves DIR under CDPATH=." "expected exit 2 with '${want}' and no source failure, got ${rc}" "output: ${out}"
@@ -1017,7 +1019,7 @@ cp "${cdpath_src}/scripts/lib.sh" "${work_dir}/cdpath-old/scripts/lib.sh"
 sed '/^unset CDPATH$/d' "${cdpath_src}/scripts/help.sh" > "${work_dir}/cdpath-old/scripts/help.sh"
 cdpath_rc=0
 cdpath_out="$(cd "${work_dir}/cdpath-old" && CDPATH=. "${HOOK_BASH}" scripts/help.sh --cdpath-probe 2>&1)" || cdpath_rc=$?
-if [ "${cdpath_rc}" -eq 1 ] && grep -q 'No such file or directory' < <(printf '%s' "${cdpath_out}"); then
+if [ "${cdpath_rc}" -eq 1 ] && case "${cdpath_out}" in *"No such file or directory"*) true ;; *) false ;; esac; then
   pass "cdpath: negative control (without unset CDPATH the source fails)"
 else
   fail "cdpath: negative control (without unset CDPATH the source fails)" "expected exit 1 with a source failure, got ${cdpath_rc}" "output: ${cdpath_out}"
@@ -1078,5 +1080,45 @@ cls_mut "moving a member from prod to test-only (html)" h 's/^PROD_DIRS=(core se
 cls_mut "appending to a table with += (html)" h '$a\
 PROD_DIRS+=(extra)'
 rm -rf "${cls_work}"
+
+# ---- grep_absent の対照: 一致なしだけが成功。一致あり・読めないは失敗
+ga_f="${work_dir}/grep-absent"
+printf 'alpha\n' > "${ga_f}"
+if grep_absent -F "beta" "${ga_f}"; then pass "grep_absent: succeeds without a match"; else fail "grep_absent: succeeds without a match"; fi
+if grep_absent -F "alpha" "${ga_f}"; then fail "grep_absent: fails on a match"; else pass "grep_absent: fails on a match"; fi
+if grep_absent -F "beta" "${ga_f}.missing" 2> /dev/null; then
+  fail "grep_absent: fails when the file cannot be read"
+else
+  pass "grep_absent: fails when the file cannot be read"
+fi
+
+# ---- check-openssl-direct.sh: metadata の結果の読み取りに失敗したら 2（0 件のまま進まない）。cargo は使わない
+# 手元の bash 5 では here-string の失敗を起こせないため、該当のループを取り出し、入力元だけを無いファイルに差し替える。
+od_loop="$(awk 'index($0, "while read -r name p; do") { on = 1 } on { print } on && /^  done/ { getline; print; getline; print; getline; print; exit }' "${HOOKS_DIR}/../check-openssl-direct.sh")"
+# od_run <ループの本文>: 前置きを付けて流し、od_rc と od_out に入れる
+# shellcheck disable=SC2016 # 前置きは取り出したループと一緒にファイルへ書き、そのシェルで展開させる
+od_run() {
+  {
+    printf '%s\n' 'set -euo pipefail' 'log() { echo "$*"; }' 'TEST_ONLY_PKGS=(t)' 'mgate=0 minfo=0' \
+      "mhits='fandhe-auth-core openssl'" "$1" 'echo "mgate=${mgate}"'
+  } > "${work_dir}/od-loop.sh"
+  od_rc=0
+  od_out="$(MISSING="${work_dir}/od-no-such-file" "${HOOK_BASH}" "${work_dir}/od-loop.sh" 2>&1)" || od_rc=$?
+}
+# shellcheck disable=SC2016 # 差し替える前後の文字列は展開せずにそのまま扱う
+{ od_from='done <<<"${mhits}"'; od_to='done <"${MISSING}"'; }
+od_broken="${od_loop/"${od_from}"/${od_to}}"
+od_run "${od_loop}"
+if [ -n "${od_loop}" ] && [ "${od_rc}" -eq 0 ] && [[ "${od_out}" == *"mgate=1"* ]]; then
+  pass "check-openssl-direct: the metadata loop counts a violation"
+else
+  fail "check-openssl-direct: the metadata loop counts a violation" "exit ${od_rc}" "output: ${od_out}"
+fi
+od_run "${od_broken}"
+if [ -n "${od_loop}" ] && [ "${od_broken}" != "${od_loop}" ] && [ "${od_rc}" -eq 2 ] && [[ "${od_out}" == *"cannot inspect"* ]]; then
+  pass "check-openssl-direct: a failed read of the metadata hits exits 2"
+else
+  fail "check-openssl-direct: a failed read of the metadata hits exits 2" "exit ${od_rc}" "output: ${od_out}"
+fi
 
 finish "part 7"

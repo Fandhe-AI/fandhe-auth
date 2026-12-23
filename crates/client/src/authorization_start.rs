@@ -18,6 +18,7 @@ use std::fmt;
 use fandhe_auth_secret::SecretString;
 
 pub(crate) use callback::IdTokenVerifyPort;
+pub(crate) use provider_metadata::VerifiedIssuer;
 
 use crate::thin_verifier::ExpectedIssuer;
 use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};

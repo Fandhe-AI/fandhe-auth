@@ -2,10 +2,11 @@
 
 use super::audit::{
     ApiKeyOperation, ApiKeyReason, IssueFailure, issue_failure_event, revoke_failure_event,
-    verify_api_key_recorded, verify_event,
+    verify_event,
 };
 use super::expiry_tests::expiry;
 use super::memory_store::MemoryApiKeyStore;
+use super::scope_tests::{granted, verify_allowing};
 use super::store::*;
 use super::store_contract_tests::run;
 use super::verify_tests::{EXP, Failing, mint, plain, prefix, put};
@@ -29,7 +30,7 @@ fn verify_recorded<S: ApiKeyStore>(
     now: i64,
 ) -> (bool, Result<(), SinkError>) {
     let sha = super::format_tests::Recording::new();
-    let (res, rec) = run(verify_api_key_recorded(s, sink, raw, &prefix(), &sha, now));
+    let (res, rec) = verify_allowing(s, sink, raw, &sha, now);
     (res.is_ok(), rec)
 }
 
@@ -178,9 +179,11 @@ fn amth22_issue_and_revoke_success_are_recorded_in_contract() {
     let dup = NewApiKey::new(
         &k,
         ApiKeyId::from_bytes([5; 16]),
-        PrincipalId::new(vec![1]).unwrap(),
+        granted(
+            PrincipalId::new(vec![1]).unwrap(),
+            ApiKeyScope::new(["read".to_owned()]).unwrap(),
+        ),
         ApiKeyName::new("ci").unwrap(),
-        ApiKeyScope::new(["read".to_owned()]).unwrap(),
         expiry(0, EXP),
     );
     assert!(run(store.issue_api_key(dup.into_recorded())).is_err());
@@ -225,7 +228,8 @@ fn secr23_aaud42_detail_debug_hides_values() {
         &super::format_tests::Recording::new(),
         5,
     ));
-    let ev = verify_event(&res, 5);
+    let res = res.unwrap();
+    let ev = verify_event(Ok(res.id()), 5);
     let out = format!("{ev:?}{ev:#?}");
     assert_eq!(out, "ApiKeyAcceptedApiKeyAccepted");
     let d = detail(&ev).0;

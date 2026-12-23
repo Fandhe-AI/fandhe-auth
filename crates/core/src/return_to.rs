@@ -14,7 +14,7 @@
 //!
 //! ステータス: `UISF-6` の確定の範囲は旧構成の PoC-12 であり、新しい構成では確かめていない（`D-2026-10-30-2`、`ACPT-7`）。
 //! 置き場: `CSRF-33`〜`CSRF-35` の置き場は core の module とする案で、2026-12-02 に利用者が選んだ主エージェントの案。
-//! 決定ではなく spec に記録なし（`D-2026-11-20-3` で未決）。負の試験は `tests/return_to_negative.rs`。後続: 契約テストは #5828、文書は #5829。
+//! 決定ではなく spec に記録なし（`D-2026-11-20-3` で未決）。負の試験は `tests/return_to_negative.rs`、契約テストは `tests/return_to_contract.rs`。使い方は `docs/records/task-774.md`。
 
 // TODO(TASK-533): 型（CSRF-33〜35）の置き場が決まったら `is_same_origin_path` を一本化する。
 
@@ -62,6 +62,18 @@ impl ReturnToDecision {
 }
 
 /// 戻り先の候補を検査する（`UISF-6`・`CSRF-33`）。失敗の種類は外に出さない。
+///
+/// 返った値はそのまま使う（`CSRF-35`）。下の既定値 `/` は例で、本番の値ではない。
+///
+/// ```
+/// use fandhe_auth_core::return_to::{ReturnTo, validate_return_to};
+///
+/// let default = ReturnTo::default_destination("/").expect("same-origin path");
+/// let ok = validate_return_to(Some("/a/b%20c"), &default);
+/// assert_eq!(ok.target().as_str(), "/a/b%20c");
+/// let ng = validate_return_to(Some("//evil.example"), &default);
+/// assert_eq!(ng.target().as_str(), "/");
+/// ```
 #[must_use]
 pub fn validate_return_to(candidate: Option<&str>, default: &ReturnTo) -> ReturnToDecision {
     match candidate {

@@ -1,4 +1,4 @@
-//! discovery の取得と照合の試験（`PLG-30`・`PLG-31`・`PLG-38`。TASK-739 2/10）。公開 API だけを使う。
+//! discovery の取得と照合の試験（`PLG-30`・`PLG-31`・`PLG-38`。TASK-739 2/10・3/10）。公開 API だけを使う。
 
 use core::future::Future;
 use core::pin::pin;
@@ -107,8 +107,10 @@ fn key_source(id: &str, jwks_uri: &str) -> ConnectionKeySource {
 }
 
 // 上限は試験用の仮の値（本番の値ではない）。
+const LIMIT: usize = 4096;
+
 fn limits() -> DiscoveryLimits {
-    DiscoveryLimits::new(4096)
+    DiscoveryLimits::new(LIMIT)
 }
 
 fn run(issuer_value: &str, fake: &Fake) -> Result<DiscoveryVerified, PluginError> {
@@ -293,6 +295,175 @@ fn plg_31_accepts_only_status_200() {
         assert_eq!(run(ISSUER, &fake).unwrap_err(), want, "{status}");
         assert_eq!(fake.urls(), vec![DISCOVERY]);
     }
+}
+
+// 正しい文書から 1 点だけ変えた本文が、期待の種別で拒否され、送信は取得先への 1 回だけであることを確かめる。
+fn assert_rejected(case: &str, body: String, want: PluginError) {
+    // 上限の超過による拒否と取り違えない。
+    assert!(body.len() <= LIMIT, "{case}: over the limit");
+    let fake = Fake::reply(200, body);
+    assert_eq!(run(ISSUER, &fake).unwrap_err(), want, "{case}");
+    assert_eq!(fake.urls(), vec![DISCOVERY], "{case}");
+}
+
+fn assert_baseline_accepted() {
+    run(ISSUER, &Fake::reply(200, document(ISSUER, JWKS))).unwrap();
+    // with_extra の形自体は受理される（拒否が本文の組み立て誤りによる空振りでないことの対照）。
+    run(ISSUER, &Fake::reply(200, with_extra("\"x\":\"ok\""))).unwrap();
+}
+
+// 正しい 2 項目の後ろに、使わないメンバーなどを足した本文。
+fn with_extra(extra: &str) -> String {
+    format!("{{\"issuer\":\"{ISSUER}\",\"jwks_uri\":\"{JWKS}\",{extra}}}")
+}
+
+#[test]
+fn plg_30_rejects_every_truncated_document() {
+    assert_baseline_accepted();
+    let body = document(ISSUER, JWKS);
+    for end in 0..body.len() {
+        assert_rejected(
+            &format!("prefix of {end} bytes"),
+            body[..end].to_owned(),
+            PluginError::InvalidResponse,
+        );
+    }
+}
+
+#[test]
+fn plg_30_rejects_malformed_json_text() {
+    assert_baseline_accepted();
+    let body = document(ISSUER, JWKS);
+    let inner = &body[..body.len() - 1];
+    for (case, bad) in [
+        ("whitespace only", " \t\r\n".to_owned()),
+        ("trailing garbage", format!("{body}x")),
+        ("two objects", format!("{body}{body}")),
+        ("trailing raw NUL", format!("{body}\u{0}")),
+        ("leading BOM", format!("\u{feff}{body}")),
+        ("leading NBSP", format!("\u{a0}{body}")),
+        ("comment", format!("{inner}/* c */}}")),
+        ("trailing comma", format!("{inner},}}")),
+        ("single quotes", body.replace('"', "'")),
+    ] {
+        assert_rejected(case, bad, PluginError::InvalidResponse);
+    }
+}
+
+#[test]
+fn plg_30_rejects_duplicate_top_level_keys() {
+    assert_baseline_accepted();
+    let other = "https://other.example/jwks";
+    for (case, bad) in [
+        (
+            "issuer twice with the same value",
+            with_extra(&format!("\"issuer\":\"{ISSUER}\"")),
+        ),
+        (
+            "jwks_uri, expected value first",
+            with_extra(&format!("\"jwks_uri\":\"{other}\"")),
+        ),
+        (
+            "jwks_uri, expected value last",
+            format!("{{\"issuer\":\"{ISSUER}\",\"jwks_uri\":\"{other}\",\"jwks_uri\":\"{JWKS}\"}}"),
+        ),
+        (
+            "jwks_uri, escaped name",
+            with_extra(&format!("\"\\u006awks_uri\":\"{other}\"")),
+        ),
+        ("unused key", with_extra("\"x\":1,\"x\":2")),
+    ] {
+        assert_rejected(case, bad, PluginError::InvalidResponse);
+    }
+}
+
+#[test]
+fn plg_30_rejects_invalid_string_encoding() {
+    assert_baseline_accepted();
+    // 使わないメンバーに置き、期待値の不一致ではなく文字列の検査で拒否されることを見る。
+    for (case, value) in [
+        ("lone high surrogate escape", "\\ud800"),
+        ("lone low surrogate escape", "\\udc00"),
+        ("high surrogate without low", "\\ud800\\u0041"),
+        ("raw control character", "\u{1}"),
+        ("raw newline", "\n"),
+        ("undefined escape", "\\q"),
+        ("short unicode escape", "\\u12"),
+    ] {
+        let bad = with_extra(&format!("\"x\":\"{value}\""));
+        assert_rejected(case, bad, PluginError::InvalidResponse);
+    }
+}
+
+#[test]
+fn plg_30_rejects_lookalike_values_and_names() {
+    assert_baseline_accepted();
+    // (ケース名, 元の値を近い値に変える関数)
+    type Change = fn(&str) -> String;
+    let variants: [(&str, Change); 6] = [
+        ("escaped NUL suffix", |v| format!("{v}\\u0000")),
+        ("U+FFFD suffix", |v| format!("{v}\u{fffd}")),
+        ("zero width space", |v| format!("{v}\u{200b}")),
+        ("cyrillic lookalike", |v| v.replacen('i', "\u{456}", 1)),
+        ("leading space", |v| format!(" {v}")),
+        ("trailing space", |v| format!("{v} ")),
+    ];
+    for (case, change) in variants {
+        assert_rejected(
+            &format!("issuer: {case}"),
+            document(&change(ISSUER), JWKS),
+            PluginError::Issuer,
+        );
+        assert_rejected(
+            &format!("jwks_uri: {case}"),
+            document(ISSUER, &change(JWKS)),
+            PluginError::InvalidResponse,
+        );
+    }
+    let body = document(ISSUER, JWKS);
+    for (case, bad, want) in [
+        (
+            "name: Issuer",
+            body.replace("\"issuer\"", "\"Issuer\""),
+            PluginError::Issuer,
+        ),
+        (
+            "name: issuer with escaped NUL",
+            body.replace("\"issuer\"", "\"issuer\\u0000\""),
+            PluginError::Issuer,
+        ),
+        (
+            "name: JWKS_URI",
+            body.replace("\"jwks_uri\"", "\"JWKS_URI\""),
+            PluginError::InvalidResponse,
+        ),
+        (
+            "members one level down",
+            format!("{{\"metadata\":{body}}}"),
+            PluginError::Issuer,
+        ),
+        ("empty object", "{}".to_owned(), PluginError::Issuer),
+    ] {
+        assert_rejected(case, bad, want);
+    }
+}
+
+#[test]
+fn plg_30_rejects_unclosed_deep_nesting_without_panic() {
+    assert_baseline_accepted();
+    let body = with_extra(&format!("\"x\":{}", "[".repeat(100_000)));
+    // 配列は閉じないので、拒否の理由は文法の誤りで、深さの上限ではない。深い入力でパニックしないことを見る。
+    // 本文の上限はこの試験だけの仮の値。大きさの超過で拒否されないようにする。
+    let limits = DiscoveryLimits::new(body.len());
+    let fake = Fake::reply(200, body);
+    let r = block_on(verify_connection_discovery(
+        &issuer("a", ISSUER),
+        &key_source("a", JWKS),
+        &limits,
+        &fake,
+    ));
+    assert_eq!(r.unwrap_err(), PluginError::InvalidResponse);
+    assert_eq!(fake.urls(), vec![DISCOVERY]);
 }
 
 #[test]

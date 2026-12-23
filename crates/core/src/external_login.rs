@@ -598,6 +598,8 @@ pub(crate) enum BeginRejectReason {
     NonceProtectUnavailable,
     /// 状態を保存できなかった（鍵の口の失敗・保存の失敗・鍵の重複。`PLG-3`）。種別は残さない。
     StateStoreUnavailable,
+    /// 接続の秘密を使えなかった（`HOST-5`。`connection_secrets`）。種別は残さない。
+    SecretUnavailable,
 }
 
 /// 開始の拒否。`Display`・`Debug` とも理由によらず同じで、要求された ID を出さない（`PLG-32` の考え方・`THRT-25`）。
@@ -778,6 +780,7 @@ pub(crate) fn begin_external_login(
 }
 
 mod binding;
+mod connection_secrets;
 mod flow_store;
 mod flow_ttl;
 mod nonce;
@@ -808,6 +811,8 @@ mod binding_tests;
 mod completion_negative_tests;
 #[cfg(test)]
 mod connection_race_tests;
+#[cfg(test)]
+mod connection_secrets_tests;
 #[cfg(test)]
 mod connection_status_tests;
 #[cfg(test)]
