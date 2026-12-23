@@ -8,7 +8,7 @@
 use core::fmt;
 
 use super::flow::principal_ref;
-use super::store::{ApiKeyRecord, ApiKeyScope};
+use super::store::{ApiKeyId, ApiKeyRecord, ApiKeyScope};
 use crate::db_contract::PrincipalId;
 use crate::host_authorizer::{
     ActorId, AdminAction, AdminDenyReason, HostAuthorizer, ResourceId, authorize_admin_action,
@@ -42,13 +42,17 @@ impl fmt::Debug for GrantedScope {
     }
 }
 
-/// 使用時の再判定を通った scope。呼び出しで要るとした要素だけを持つ。
-pub(crate) struct CurrentScope(ApiKeyScope);
+/// 使用時の再判定を通った行と scope の組。別のキーの行と組み合わせられないように分けずに渡す。
+/// scope は呼び出しで要るとした要素だけを持つ。
+pub(crate) struct CurrentScope {
+    record: ApiKeyRecord,
+    scope: ApiKeyScope,
+}
 
 impl CurrentScope {
-    /// 認証結果の型（`principal`）へ渡すための取り出し。
-    pub(super) fn into_scope(self) -> ApiKeyScope {
-        self.0
+    /// 認証結果の型（`principal`）へ渡すための分解。
+    pub(super) fn into_parts(self) -> (ApiKeyRecord, ApiKeyScope) {
+        (self.record, self.scope)
     }
 }
 
@@ -77,17 +81,23 @@ pub(crate) async fn check_grant<H: HostAuthorizer>(
 /// 使用時の再判定。付与者（キーの持ち主）の権限が減っていれば拒否する。結果はキャッシュしない。
 ///
 /// - 前提: `record` は照合を通った行。
-/// - エラー: `required` がキーの scope の外なら、組込み先に問わず `NotInKey`。
+/// - 戻り値: `record` を束ねた値。
+/// - エラー: `required` がキーの scope の外なら、組込み先に問わず `NotInKey`。拒否には記録に使うキーの内部 ID を添える。
 pub(crate) async fn recheck_for_use<H: HostAuthorizer>(
     host: &H,
-    record: &ApiKeyRecord,
+    record: ApiKeyRecord,
     required: ApiKeyScope,
-) -> Result<CurrentScope, ScopeRefusal> {
+) -> Result<CurrentScope, (ScopeRefusal, ApiKeyId)> {
     if !required.items().is_subset(record.scope().items()) {
-        return Err(ScopeRefusal::NotInKey);
+        return Err((ScopeRefusal::NotInKey, record.into_parts().0));
     }
-    ask_all(host, record.owner(), &required).await?;
-    Ok(CurrentScope(required))
+    if let Err(e) = ask_all(host, record.owner(), &required).await {
+        return Err((e, record.into_parts().0));
+    }
+    Ok(CurrentScope {
+        record,
+        scope: required,
+    })
 }
 
 async fn ask_all<H: HostAuthorizer>(

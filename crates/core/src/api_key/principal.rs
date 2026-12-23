@@ -9,7 +9,7 @@
 use core::fmt;
 
 use super::scope::CurrentScope;
-use super::store::{ApiKeyId, ApiKeyRecord, ApiKeyScope};
+use super::store::{ApiKeyId, ApiKeyScope};
 use crate::db_contract::PrincipalId;
 
 /// 照合を通った API Key の結果。`Clone`・`Default`・`Display`・変換を持たない。
@@ -20,13 +20,14 @@ pub(crate) struct ApiKeyPrincipal {
 }
 
 impl ApiKeyPrincipal {
-    /// 受理した行から作る。呼ぶのは照合の受理の分岐だけ（`audit::verify_api_key_recorded`）。
-    pub(super) fn from_accepted(record: ApiKeyRecord, current: CurrentScope) -> Self {
+    /// 再判定を通った行と scope の組から作る。呼ぶのは照合の受理の分岐だけ（`audit::verify_api_key_recorded`）。
+    pub(super) fn from_accepted(current: CurrentScope) -> Self {
+        let (record, scope) = current.into_parts();
         let (key_id, owner) = record.into_parts();
         Self {
             key_id,
             owner,
-            scope: current.into_scope(),
+            scope,
         }
     }
 

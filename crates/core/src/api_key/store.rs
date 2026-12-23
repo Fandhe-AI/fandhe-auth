@@ -231,7 +231,7 @@ impl ApiKeyRecord {
         self.revoked
     }
 
-    /// 認証結果の型（`principal`）を作るためだけの分解。ほかの用途に使わない。
+    /// 認証結果の型（`principal`）を作る分解と、再判定の拒否を記録する内部 ID の取り出しだけに使う。
     pub(super) fn into_parts(self) -> (ApiKeyId, PrincipalId) {
         (self.id, self.owner)
     }

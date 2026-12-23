@@ -361,17 +361,14 @@ where
 {
     let found = verify_api_key(deps.store, raw, deps.prefix, deps.sha, now_ms).await;
     let (event, outward) = match found {
-        Ok(record) => match recheck_for_use(deps.host, &record, required).await {
-            Ok(current) => (
-                verify_event(Ok(record.id()), now_ms),
-                Ok(ApiKeyPrincipal::from_accepted(record, current)),
-            ),
-            Err(e) => {
+        Ok(record) => match recheck_for_use(deps.host, record, required).await {
+            Ok(current) => {
+                let principal = ApiKeyPrincipal::from_accepted(current);
+                (verify_event(Ok(principal.key_id()), now_ms), Ok(principal))
+            }
+            Err((e, id)) => {
                 let e = ApiKeyVerifyError::Scope(e);
-                (
-                    verify_event(Err((e, Some(record.id()))), now_ms),
-                    Err(e.fold()),
-                )
+                (verify_event(Err((e, Some(&id))), now_ms), Err(e.fold()))
             }
         },
         Err(e) => (verify_event(Err((e, None)), now_ms), Err(e.fold())),
