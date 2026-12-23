@@ -93,8 +93,8 @@ secret-expose: ## 秘密値の取り出し（expose・reveal 系）の呼び出�
 set-cookie: ## Set-Cookie を組み立てる箇所が認証 Cookie の発行と消去の部品の中だけかの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-set-cookie.sh
 	@scripts/check-set-cookie.sh
 
-# console-iso は暫定の名前（人が確定する）。TASK-239 1/4・SESS-41。check への結線は後続（#1143）。
-console-iso: ## console 固有の表と console の stub への依存が無い（0 件）ことの走査（TASK-239 1/4・SESS-41。発見的。自己試験つき。検査のみ）。直接: scripts/check-console-iso.sh
+# console-iso は暫定の名前（人が確定する）。TASK-239 1/4〜2/4・SESS-41・SESS-42。check への結線は後続（#1143）。
+console-iso: ## console 固有の表・stub への依存と会話 session の識別子との混同が無い（0 件）ことの走査（TASK-239 1/4〜2/4・SESS-41・SESS-42。発見的。自己試験つき。検査のみ）。直接: scripts/check-console-iso.sh
 	@scripts/check-console-iso.sh
 
 # no-vendored は暫定の名前（人が確定する）。DPOL-13・TASK-667。lint からも呼ばれる。
