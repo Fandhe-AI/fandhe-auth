@@ -40,10 +40,11 @@ fn saved_before_use<S: PairwiseIdStore + PairwiseIdReadBack>(store: &S) -> CaseF
 
 /// 呼び出し元 1 回ぶん。全ての組を保存してから使う。戻り値は注入した失敗で止まったか。
 ///
-/// `saved` は組ごとの先に保存された値。あれば `AlreadyStored` でその値が返ることを求める。
+/// `n` は一覧の組の番号。`saved` は組ごとの先に保存された値。あれば `AlreadyStored` でその値が返ることを求める。
 async fn flow<S: PairwiseIdStore + PairwiseIdReadBack>(
     store: &S,
     keys: &[PairwiseKey],
+    n: u64,
     saved: &mut [Option<String>],
     attempt: usize,
     fail: Option<FailAt>,
@@ -54,7 +55,8 @@ async fn flow<S: PairwiseIdStore + PairwiseIdReadBack>(
         if fail == Some(FailAt::MidList) && i == SAVED_BEFORE_MID {
             return Ok(true);
         }
-        let candidate = race::candidate_of(i as u64, attempt, i);
+        // 別の組に同じ値を渡さない（値の一意を保つ実装も合格する）。
+        let candidate = race::candidate_of(n, attempt, i);
         let (value, outcome) = obtain(store, key, candidate.clone(), NOW)
             .await
             .map_err(|_| format!("pair {i}: obtain failed"))?;
@@ -85,18 +87,19 @@ async fn flow<S: PairwiseIdStore + PairwiseIdReadBack>(
 async fn trial<S: PairwiseIdStore + PairwiseIdReadBack>(
     store: &S,
     keys: Vec<PairwiseKey>,
+    n: u64,
     fail: FailAt,
     at: &str,
 ) -> Result<usize, String> {
     let mut saved = vec![None; keys.len()];
     let mut ledger = Vec::new();
-    let stopped = flow(store, &keys, &mut saved, 0, Some(fail), &mut ledger)
+    let stopped = flow(store, &keys, n, &mut saved, 0, Some(fail), &mut ledger)
         .await
         .map_err(|e| format!("{at}: {e}"))?;
     if !stopped {
         return Err(format!("{at}: failure was not injected"));
     }
-    flow(store, &keys, &mut saved, 1, None, &mut ledger)
+    flow(store, &keys, n, &mut saved, 1, None, &mut ledger)
         .await
         .map_err(|e| format!("{at} retry: {e}"))?;
     for (n, (i, value)) in ledger.iter().enumerate() {
@@ -115,9 +118,10 @@ async fn saved_before_use_run<S: PairwiseIdStore + PairwiseIdReadBack>(
             .into_iter()
             .enumerate()
         {
-            let keys = vec![target.key(number(4, target, p))];
+            let n = number(4, target, p);
+            let keys = vec![target.key(n)];
             let at = format!("issue {} {fail:?}", target.label());
-            used += trial(store, keys, fail, &at).await?;
+            used += trial(store, keys, n, fail, &at).await?;
         }
     }
     if used != 12 {
@@ -135,7 +139,7 @@ async fn saved_before_use_run<S: PairwiseIdStore + PairwiseIdReadBack>(
             let n = number(5, target, p);
             let keys = CLIENTS.iter().map(|c| target.sid_key_of(n, c)).collect();
             let at = format!("notify {} {fail:?}", target.label());
-            used += trial(store, keys, fail, &at).await?;
+            used += trial(store, keys, n, fail, &at).await?;
         }
     }
     if used != 24 {

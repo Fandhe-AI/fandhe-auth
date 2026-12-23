@@ -64,22 +64,33 @@ fn sid_key(key: &PairwiseSidKey) -> Key {
     (kind, lineage, key.client().as_str().to_owned())
 }
 
-/// 1 回のロックの中で「無ければ入れる」偽の実装。`allow_change` は更新・削除を通してしまう対照。
+/// 1 回のロックの中で「無ければ入れる」偽の実装。
+///
+/// - `allow_change`: 更新・削除を通してしまう対照。
+/// - `unique_values`: 別の組に同じ値を保存しない実装。
 #[derive(Default)]
 struct Fake {
     rows: Mutex<HashMap<Key, String>>,
     allow_change: bool,
+    unique_values: bool,
 }
 
 impl Fake {
-    async fn put(&self, key: Key, candidate: String) -> (String, ObtainOutcome) {
+    async fn put(
+        &self,
+        key: Key,
+        candidate: String,
+    ) -> Result<(String, ObtainOutcome), StoreError> {
         yield_once().await;
         let mut rows = self.rows.lock().expect("rows");
         match rows.get(&key) {
-            Some(v) => (v.clone(), ObtainOutcome::AlreadyStored),
+            Some(v) => Ok((v.clone(), ObtainOutcome::AlreadyStored)),
+            None if self.unique_values && rows.values().any(|v| *v == candidate) => {
+                Err(StoreError::Unknown)
+            }
             None => {
                 rows.insert(key, candidate.clone());
-                (candidate, ObtainOutcome::Inserted)
+                Ok((candidate, ObtainOutcome::Inserted))
             }
         }
     }
@@ -110,7 +121,9 @@ impl PairwiseIdStore for Fake {
         candidate: &PairwiseSub,
         _: i64,
     ) -> Result<ObtainedSub, StoreError> {
-        let (value, outcome) = self.put(sub_key(key), candidate.as_str().to_owned()).await;
+        let (value, outcome) = self
+            .put(sub_key(key), candidate.as_str().to_owned())
+            .await?;
         let value = PairwiseSub::new(value).ok_or(StoreError::Unknown)?;
         Ok(ObtainedSub::new(value, outcome))
     }
@@ -128,7 +141,9 @@ impl PairwiseIdStore for Fake {
         candidate: &PairwiseSid,
         _: i64,
     ) -> Result<ObtainedSid, StoreError> {
-        let (value, outcome) = self.put(sid_key(key), candidate.as_str().to_owned()).await;
+        let (value, outcome) = self
+            .put(sid_key(key), candidate.as_str().to_owned())
+            .await?;
         let value = PairwiseSid::new(value).ok_or(StoreError::Unknown)?;
         Ok(ObtainedSid::new(value, outcome))
     }
@@ -175,13 +190,24 @@ fn counts(report: &Report) -> (usize, usize) {
 
 #[test]
 fn every_table_passes_on_the_correct_fake() {
-    for (table, expected) in [
-        (cases::<Fake>(), 3),
-        (use_order_cases::<Fake>(), 1),
-        (tamper_cases::<Fake>(), 1),
-    ] {
-        let report = block_on(run_cases("fake", Fake::default, &table));
-        assert_eq!(counts(&report), (expected, 0), "{report:?}");
+    // 値の一意の制約を足した実装も正しい実装として合格する。
+    for unique_values in [false, true] {
+        let make = || Fake {
+            unique_values,
+            ..Fake::default()
+        };
+        for (table, expected) in [
+            (cases::<Fake>(), 3),
+            (use_order_cases::<Fake>(), 1),
+            (tamper_cases::<Fake>(), 1),
+        ] {
+            let report = block_on(run_cases("fake", make, &table));
+            assert_eq!(
+                counts(&report),
+                (expected, 0),
+                "{unique_values}: {report:?}"
+            );
+        }
     }
 }
 
