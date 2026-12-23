@@ -2,6 +2,7 @@
 //!
 //! 平文を返す経路は発行の戻り値 `IssuedApiKey` の 1 回だけ（`AMTH-16`）。保存の形は `ApiKeyHash`（鍵なしの SHA-256。`AMTH-17`・`SECR-34`）で、照合（`verify_api_key`）は `verify` に置く（7/10）。
 //! 保存の契約（`ApiKeyStore`）は `store` に置く（`AUDB-77`）。発行時の期限の既定と上限の検査は `expiry`、scope と付与者の権限の照合は `scope` に置く（`AMTH-19`）。
+//! 照合の期限は `Clock` の時刻で、引き当ての前と認可の後に確かめる（`audit`。`AMTH-19`）。
 //! 乱数は `Rng`、SHA-256 は口で受け、暗号を自作しない（`DPOL-47`・`LIB-21`）。
 //! 乱数部は 128 ビットの固定で、下げる設定も長くする口も置かない（`D-2026-12-08-4`・`D-2026-12-09-2`）。
 //! 名前・置き場・区切り・チェックサムの長さは仮称で人の確認待ち（`crate-amth` の予定だが `LIB-15` の判定まで core の crate 内）。
@@ -373,6 +374,8 @@ mod store_contract_tests;
 #[cfg(test)]
 mod store_tests;
 mod verify;
+#[cfg(test)]
+mod verify_expiry_tests;
 #[cfg(test)]
 mod verify_tests;
 

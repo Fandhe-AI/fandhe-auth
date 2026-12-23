@@ -56,7 +56,7 @@ pub(crate) async fn verify_api_key<S: ApiKeyStore>(
         .ok_or(ApiKeyVerifyError::NotAccepted)?;
     // 期限・失効は引き当て側の責務だが、欠陥のあるストアが期限切れ・失効済みの行を返しても受理しない（多層防御）。
     // 失効の状態そのものを偽るストアは防げず、契約テスト（`store_contract_tests`）の責務。
-    if !record.is_revoked() && now_ms < record.expires_at_ms() && record.matches(&hash) {
+    if !record.is_revoked() && record.is_unexpired_at(now_ms) && record.matches(&hash) {
         Ok(record)
     } else {
         Err(ApiKeyVerifyError::NotAccepted)

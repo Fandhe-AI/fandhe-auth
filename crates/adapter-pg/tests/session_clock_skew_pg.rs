@@ -1,5 +1,5 @@
-//! 1 インスタンスの時計をずらした段ごとの、セッションの絶対期限の判定の記録（`AVLB-31`・`SESS-18`・TASK-554 5/6）。
-//! 参照実装の今の挙動の記録で、要件でも「食い違い 0 件」の確かめでもない。数値は試験の値（`ACPT-7`）。
+//! 1 インスタンスの時計をずらした段ごとの、セッションの絶対期限の判定の記録と食い違いの数え上げ（`AVLB-31`・`SESS-18`・TASK-554）。
+//! 参照実装の今の挙動の記録。0 件を確かめるのは期限から T_skew を超えて離れた事例だけで、行を満たした記録ではない。数値は試験の値。
 //! Docker が要るので `#[ignore]`。値・ID・接続情報は出力しない（`SECR-23`）。
 
 mod common;
@@ -12,7 +12,9 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{PresentedSession, PrincipalId, SessionStore};
 use fandhe_auth_it_harness::fault::{ClockSkewInjector, SkewedClock};
 use fandhe_auth_it_harness::record::UtcTimestamp;
-use fandhe_auth_it_harness::{Database, DatabaseConfig, FaultTimeline, Harness, HarnessConfig};
+use fandhe_auth_it_harness::{
+    Database, DatabaseConfig, FaultTimeline, Harness, HarnessConfig, RunningHarness,
+};
 use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 
@@ -63,9 +65,71 @@ async fn judge(store: &PgSessionStore, value: &SecretString, now_ms: i64) -> Ses
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn avlb31_session_expiry_results_are_recorded_stage_by_stage() {
+struct Setup {
+    stores: Vec<PgSessionStore>,
+    seeds: PgRevocationStore,
+    me: PrincipalId,
+    _running: RunningHarness,
+}
+
+impl Setup {
+    /// 指定の期限のセッションを 1 件作り、提示する値を返す。
+    async fn seed(&self, expires_at_ms: i64) -> SecretString {
+        let value = SecretString::new(common::rand_secret());
+        let id = self.stores[0].session_id_for_presented(&presented(&value));
+        let created = expires_at_ms - LIFETIME_MS;
+        self.stores[0]
+            .seed_session(&id, created, created, expires_at_ms)
+            .await
+            .expect("seed");
+        self.seeds
+            .seed_session_principal(&id, &self.me)
+            .await
+            .expect("owner");
+        value
+    }
+
+    /// `target` の時計だけを段ごとにずらして判定し、`[段][値][インスタンス]` の結果を返す。
+    async fn run_stages(
+        &self,
+        target: usize,
+        stages: &[i64],
+        values: &[SecretString],
+    ) -> Vec<Vec<Vec<Session>>> {
+        // 注入器は 1 つの実行に 1 つなので、呼び出しごとに記録と注入器を作る。
+        let mut injectors: Vec<_> = (0..INSTANCES)
+            .map(|_| ClockSkewInjector::with_base_clock(base_time))
+            .collect();
+        let clocks: Vec<_> = injectors.iter().map(ClockSkewInjector::clock).collect();
+        let mut timeline =
+            FaultTimeline::start(Instant::now(), SystemTime::now()).expect("timeline");
+        let mut seen = Vec::new();
+        for &skew in stages {
+            // 0 の段は注入しない（`apply` は 0 を拒否する）。
+            if skew != 0 {
+                injectors[target].apply(&mut timeline, skew).expect("apply");
+            }
+            let mut stage = Vec::new();
+            for value in values {
+                let mut row = Vec::new();
+                for (store, clock) in self.stores.iter().zip(&clocks) {
+                    row.push(judge(store, value, now_ms(clock)).await);
+                }
+                stage.push(row);
+            }
+            if skew != 0 {
+                injectors[target].release(&mut timeline).expect("release");
+            }
+            seen.push(stage);
+        }
+        let at = UtcTimestamp::from_system_time(SystemTime::now()).expect("timestamp");
+        let record = injectors[target].finish(timeline, at).expect("finish");
+        assert_eq!(record.unreleased_count(), 0);
+        seen
+    }
+}
+
+async fn setup() -> Setup {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
@@ -91,6 +155,18 @@ async fn avlb31_session_expiry_results_are_recorded_stage_by_stage() {
 
     let me = PrincipalId::new(vec![1; 8]).expect("principal");
     seeds.seed_principal(&me).await.expect("principal row");
+    Setup {
+        stores,
+        seeds,
+        me,
+        _running: running,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn avlb31_session_expiry_results_are_recorded_stage_by_stage() {
+    let setup = setup().await;
 
     let mut cases = Vec::new();
     for case in [
@@ -143,51 +219,17 @@ async fn avlb31_session_expiry_results_are_recorded_stage_by_stage() {
             target: [Dead, Dead, Dead, Dead, Dead, Dead, Live, Live, Dead],
         },
     ] {
-        let value = SecretString::new(common::rand_secret());
-        let id = stores[0].session_id_for_presented(&presented(&value));
-        let created = case.expires_at_ms - LIFETIME_MS;
-        stores[0]
-            .seed_session(&id, created, created, case.expires_at_ms)
-            .await
-            .expect("seed");
-        seeds.seed_session_principal(&id, &me).await.expect("owner");
+        let value = setup.seed(case.expires_at_ms).await;
         cases.push((case, value));
     }
+    let (cases, values): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
 
-    // 対象を順に替える。注入器は 1 つの実行に 1 つなので、対象ごとに記録と注入器を作り直す。
+    // 対象を順に替える。
     for target in 0..INSTANCES {
-        let mut injectors: Vec<_> = (0..INSTANCES)
-            .map(|_| ClockSkewInjector::with_base_clock(base_time))
-            .collect();
-        let clocks: Vec<_> = injectors.iter().map(ClockSkewInjector::clock).collect();
-        let mut timeline =
-            FaultTimeline::start(Instant::now(), SystemTime::now()).expect("timeline");
-        let mut seen = Vec::new();
-        for skew in STAGES {
-            // 0 の段は注入しない（`apply` は 0 を拒否する）。
-            if skew != 0 {
-                injectors[target].apply(&mut timeline, skew).expect("apply");
-            }
-            let mut stage = Vec::new();
-            for (_, value) in &cases {
-                let mut row = Vec::new();
-                for (store, clock) in stores.iter().zip(&clocks) {
-                    row.push(judge(store, value, now_ms(clock)).await);
-                }
-                stage.push(row);
-            }
-            if skew != 0 {
-                injectors[target].release(&mut timeline).expect("release");
-            }
-            seen.push(stage);
-        }
-        let at = UtcTimestamp::from_system_time(SystemTime::now()).expect("timestamp");
-        let record = injectors[target].finish(timeline, at).expect("finish");
-        assert_eq!(record.unreleased_count(), 0);
-
+        let seen = setup.run_stages(target, &STAGES, &values).await;
         for ((stage, results), skew) in seen.iter().enumerate().zip(STAGES) {
             assert_eq!(results.len(), cases.len());
-            for ((case, _), row) in cases.iter().zip(results) {
+            for (case, row) in cases.iter().zip(results) {
                 let expected: Vec<_> = (0..INSTANCES)
                     .map(|i| {
                         if i == target {
@@ -205,5 +247,75 @@ async fn avlb31_session_expiry_results_are_recorded_stage_by_stage() {
             }
         }
     }
-    drop(running);
+}
+
+// 食い違いを数える段。ずれは T_skew の内だけ。
+const AGREE_STAGES: [i64; 7] = [0, 2_500, 5_000, 0, -2_500, -5_000, 0];
+
+/// 期限と基準の時刻の距離ごとに、3 インスタンスの結果が揃わない（ずれ, 距離）の列と、調べた組の数を返す。
+async fn disagreements(
+    setup: &Setup,
+    target: usize,
+    distances: &[i64],
+    values: &[SecretString],
+) -> (Vec<(i64, i64)>, usize) {
+    let seen = setup.run_stages(target, &AGREE_STAGES, values).await;
+    let mut split = Vec::new();
+    let mut examined = 0;
+    for (rows, skew) in seen.iter().zip(AGREE_STAGES) {
+        for (row, &distance) in rows.iter().zip(distances) {
+            examined += 1;
+            if row.iter().any(|r| *r != row[0]) {
+                split.push((skew, distance));
+            }
+        }
+    }
+    (split, examined)
+}
+
+async fn seed_distances(setup: &Setup, distances: &[i64]) -> Vec<SecretString> {
+    let mut values = Vec::new();
+    for distance in distances {
+        values.push(setup.seed(BASE_MS + distance).await);
+    }
+    values
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn avlb31_no_session_disagreement_when_expiry_is_farther_than_t_skew() {
+    let distances = [-50_000, -10_000, -5_001, 5_001, 10_000, 50_000];
+    let setup = setup().await;
+    let values = seed_distances(&setup, &distances).await;
+    for target in 0..INSTANCES {
+        let (split, examined) = disagreements(&setup, target, &distances, &values).await;
+        assert_eq!(examined, 42, "対象 {target}");
+        assert_eq!(split, [], "対象 {target}");
+    }
+}
+
+// 今の挙動の記録: T_skew の内のずれでも、期限の近くでは結果が分かれる。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn avlb31_session_disagreements_remain_near_expiry() {
+    let distances = [-5_000, -2_500, -1, 0, 1, 2_500, 5_000];
+    let expected = [
+        (2_500, 1),
+        (2_500, 2_500),
+        (5_000, 1),
+        (5_000, 2_500),
+        (5_000, 5_000),
+        (-2_500, -1),
+        (-2_500, 0),
+        (-5_000, -2_500),
+        (-5_000, -1),
+        (-5_000, 0),
+    ];
+    let setup = setup().await;
+    let values = seed_distances(&setup, &distances).await;
+    for target in 0..INSTANCES {
+        let (split, examined) = disagreements(&setup, target, &distances, &values).await;
+        assert_eq!(examined, 49, "対象 {target}");
+        assert_eq!(split, expected, "対象 {target}");
+    }
 }
