@@ -252,3 +252,51 @@ CI の経路は `ci.yml` の `build-test` ジョブ → `make test`。暗号の�
 
 - 読んだ spec の版: この作業ツリーの submodule は未取得。メインの作業コピーの `docs/spec`（HEAD `9d9f12c`）の `OCL-54` の行と `05-tasks.md` の `TASK-324` の項を読んだ。この repo の pin（`e28b49f`）の版は読み直していない。
 - 判定者・日付・結果: （空。人が記入する）
+
+## 6/6 薄い検証部への受け渡し（#1233）
+
+### 1. 受け渡しの形
+
+- `PolicyValues::into_verifier_policy`（仮称。`pub(crate)`）が `VerifierPolicy` を作る。種別は `TokenKind::Access` に固定し、`max_token_len` は呼び出し側が渡す（既定値なし。0 は `MaxLenZero`）。
+- 一本化せず受け渡すだけにした（〔提案〕で、決定ではない）。`VerifierPolicy` は ID・Logout にも使って 4 つの値の外の長さの上限を持ち、`PolicyValues` は `REQ-16` へ渡す値としても残る。
+- `lib.rs` の `TODO(TASK-324)` は消した。`expect(dead_code)` は本番の呼び出し元が無いので残した。
+
+### 2. 受け入れ条件と試験
+
+試験は `thin_verifier/tests/policy_values_wiring.rs`。値は全て `from_registration` で作る。
+
+| 見るもの | 試験 |
+| --- | --- |
+| 組み立てた値が欠けず変わらず渡る | `ocl54_sign50_values_reach_the_verifier_policy_unchanged` |
+| 登録にある方式だけが通る（無い方式は口を呼ばない） | `ocl54_sign6_only_registered_algs_pass_the_wired_policy` |
+| 別の発行者・別のサービスの `aud` の拒否 | `sign50_wired_policy_rejects_other_issuer_and_audience` |
+| ID・Logout のトークンの拒否 | `sign50_wired_policy_rejects_other_token_kinds` |
+| 長さの上限が必須 | `ocl59_wired_policy_requires_a_nonzero_length_limit` |
+
+D11 の期待の表は、`VerifierPolicy::new` に `policy_values.rs` の 1 件を足した。渡す値は `from_registration` が作ったものだけである（人の確認待ち）。`into_verifier_policy` の本番の呼び出しは 0 件の行を足した。
+
+### 3. 陰性の確かめ（手元で変えて戻した。コミットしていない。client crate の lib の試験）
+
+| 変えた内容 | 失敗した試験 |
+| --- | --- |
+| 種別を `TokenKind::Id` にする | 受け渡しの 4 件 |
+| 許可する方式を常に両方にする | 受け渡しの 2 件と D12 |
+| `max_token_len` を固定値にする | 受け渡しの 2 件 |
+| `policy_values.rs` に `VerifierPolicy::new` の呼び出しを足す | D11 |
+
+### 4. 位置づけ・未決・限界
+
+- `SIGN-49`・`OCL-54` の追記では固定した版の `REQ-16` が第一で、薄い検証部は通らない区分を包む・補う場合に限る。この結線はどちらを主体にするかの判定ではない。`REQ-16` を流した結果は `task-370-req16-run.md`。
+- 未決: 渡す方式の本数、`typ`・`aud` の出どころ、`REQ-16` への依存の形、`max_token_len` の値、差し替えの時期。
+- 本番の呼び出し元は無く、署名と解析は偽の口〔モック〕。署名の口は 1 方式なので、2 方式を登録したときの口の選び分けは未実装。
+- `OCL-54`・`SIGN-49`・`SIGN-50` を満たしたとは言わない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録と `LIB-15` の判定に当たらない。
+
+### 5. 申し送り
+
+- 起動の口への結線と `REQ-16` への差し替え（`TASK-372`）。`task-672-thin-verifier.md` が挙げる `TODO(TASK-324)` はこの段で消えた。残る結線の追跡先の振り直しは人が決める。
+
+### 6. 判定
+
+- 試験は実装の担当が自分で書いた。この段で `security-auditor` の監査は流していない（未実施）。OWASP Top 10 の観点の確かめは実装の担当が自分で行った。
+- 読んだ spec の版: この段の実装では spec の本文を読んでいない。根拠の ID は計画・issue・前の節から引いた。
+- 判定者・日付・結果: （空。人が記入する）

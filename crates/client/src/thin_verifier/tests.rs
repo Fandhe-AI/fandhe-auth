@@ -17,6 +17,7 @@ mod issuer_development;
 mod issuer_production;
 mod jwks_refresh;
 mod logout_token_length;
+mod policy_values_wiring;
 mod redaction;
 mod rejection_matrix;
 mod settings_required;
