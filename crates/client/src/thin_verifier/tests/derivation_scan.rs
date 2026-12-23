@@ -642,13 +642,22 @@ fn ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table() {
         let found: Vec<(&str, usize)> = found.iter().map(|(f, n)| (f.as_str(), *n)).collect();
         assert_eq!(found, expected, "D11 {word}");
     }
-    // 型の中では型名を書かずに作れるので、定義のファイルは `Self` の形も数える。
-    let own: Vec<_> = all
-        .into_iter()
-        .filter(|(rel, _)| rel == Path::new("policy_values.rs"))
-        .collect();
-    for word in ["Self(", "Self::new("] {
-        let found = counts(&own, |lines| d11(lines, word, None));
+    // 型の中では型名を書かずに作れるので、型を定義するファイルは `Self` の形も数える。
+    // `Self(` は他の型の構築にも当たるため、`policy_values.rs` だけを見る。
+    let own_files: [(&str, &[&str]); 2] = [
+        ("Self(", &["policy_values.rs"]),
+        (
+            "Self::new(",
+            &[
+                "policy_values.rs",
+                "thin_verifier.rs",
+                "thin_verifier/id_token.rs",
+            ],
+        ),
+    ];
+    for (word, files) in own_files {
+        let mut found = counts(&all, |lines| d11(lines, word, None));
+        found.retain(|(f, _)| files.contains(&f.as_str()));
         assert_eq!(found, [("policy_values.rs".to_owned(), 1)], "D11 {word}");
     }
 }

@@ -91,9 +91,10 @@
 | 許可する方式・方針を作る入口の呼び出し（D11） | `ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table` |
 | 名前と `AllowedAlg` の対応が 1 箇所（D12） | `ocl54_sign6_d12_alg_names_are_mapped_in_one_place` |
 | メタデータに署名方式の欄が無い | `ocl54_sign6_metadata_has_no_signing_alg_field` |
-| 登録から作った方式が広告で変わらない・対照 | `thin_verifier/tests/allowed_alg_source.rs` の 2 件 |
+| 対照: 同じ型に広告の列を渡すと結果が広告に従う（型だけでは防げない） | `ocl54_sign6_control_advertised_algs_would_follow_the_advertisement` |
 
-- D11 の期待の表（定義の行・コメント行・`#[cfg(test)]` の項目を除く）: `RegisteredAlgs::new`・`RegisteredAlgs(`・`from_registration`・`PolicyValues::new`・`IdTokenVerifier::new` は 0 件。`VerifierPolicy::new` は `thin_verifier/id_token.rs` の 1 件。`policy_values.rs` の中の `Self(` と `Self::new(` は各 1 件。
+- `thin_verifier/tests/allowed_alg_source.rs` の `ocl54_sign6_registered_algs_do_not_follow_the_advertisement` は受け入れ条件の根拠に数えない。登録の入口は広告を引数に取らないので、広告への依存では失敗しない。登録の値との一致は `policy_values/tests.rs` の `ocl54_sign6_allowed_algs_are_exactly_the_registered_ones` と重なる。
+- D11 の期待の表（定義の行・コメント行・`#[cfg(test)]` の項目を除く）: `RegisteredAlgs::new`・`RegisteredAlgs(`・`from_registration`・`PolicyValues::new`・`IdTokenVerifier::new` は 0 件。`VerifierPolicy::new` は `thin_verifier/id_token.rs` の 1 件。`policy_values.rs` の中の `Self(` と `Self::new(` は各 1 件。`thin_verifier.rs`・`thin_verifier/id_token.rs` の `Self::new(` は 0 件。
 - D12 の期待の表: `::Es256`・`::Rs256`・`"ES256"`・`"RS256"` は `thin_verifier.rs` の各 1 件。`AllowedAlg::{`・`AllowedAlg::*` は 0 件。
 
 ### 3. 陰性の確かめ（手元で変えて戻した。コミットしていない）
@@ -102,12 +103,14 @@
 | --- | --- |
 | `policy_values.rs` に `RegisteredAlgs::new` の呼び出しを足す | D11 の 1 件が失敗（194 件成功） |
 | `policy_values.rs` に `"ES256"` の別の対応を足す | D12 の 1 件が失敗（194 件成功） |
+| `thin_verifier.rs`・`thin_verifier/id_token.rs` のそれぞれに、型の中の `Self::new(` の呼び出しを足す | D11 の 1 件が失敗（194 件成功） |
 | `ProviderMetadata` に署名方式の欄を足す | 試験のコンパイルが失敗。欄の固定の分解（E0027）のほか、既にある 2 箇所の構築の式（E0063）も失敗する |
 | `policy_values.rs` の文字列に discovery の署名方式の欄の名前を足す | D1 の 1 件が失敗（194 件成功） |
 
 ### 4. 限界
 
 - 発見的な走査で、`Ok(Self { .. })`・マクロ・行をまたぐ式・別名の import は見ない。
+- `Self(` の件数は `policy_values.rs`、`Self::new(` の件数は D11 に挙げた 3 ファイルだけを見る。
 - client crate だけを見る。core は `TASK-353`。
 - 人のレビュー（`TASK-83`）の代わりにならない。試験と走査の合格は安全の確定ではない（`CG-2`）。
 - 試験は実装の担当が自分で書いた。この段で `security-auditor` の監査は流していない（未実施）。
@@ -119,6 +122,7 @@
 ### 6. 申し送り
 
 - 4/6・6/6 と登録の設定の読み込みで入口の呼び出しが増えたら、値の出どころを確かめてから D11 の表を直す。
+- D12 は `::Es256`・`::Rs256`・`"ES256"`・`"RS256"` の出現数を固定するので、後続の段で本番の行にこれらを書くと失敗する。対応を書く場所が増える理由を確かめてから表を直す。
 - 自前の署名検証の走査と CI は 5/6。
 
 ### 7. 判定
