@@ -9,7 +9,9 @@ use fandhe_auth_core::db_contract::{
     ChangeKind, PrincipalId, Recorded, Rejection, SessionId, SessionOrigin,
     SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
 };
-use fandhe_auth_db_tests::contract::session::{SessionLineageSeed, SessionSeed};
+use fandhe_auth_db_tests::contract::session::{
+    SessionLineageSeed, SessionRevocationEffects, SessionRevocationReadBack, SessionSeed,
+};
 use std::future::Future;
 use std::sync::Mutex;
 
@@ -39,16 +41,43 @@ struct Entry {
     lineage: Option<Option<i64>>,
 }
 
+/// 接続 ID での失効の振る舞い。正しい 2 つと、表の検知力を見る欠陥。試験の中だけに置く（DPOL-28〜32）。
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Revoking {
+    /// 通知の記録を書かない正しい版。
+    #[default]
+    Correct,
+    /// 新しく失効した行にだけ通知の記録を書く正しい版。
+    Notifying,
+    /// 欠陥: 対象が 0 件でも変更の記録を書く。
+    RecordsNoChange,
+    /// 欠陥: 失効済みの行にも通知の記録を書く。
+    NotifiesRevoked,
+    /// 欠陥: 失効済みの行の失効時刻を上書きする。
+    OverwritesTime,
+}
+
 /// 接続 ID（確立の手段）をセッションごとに保持するメモリ実装。
 #[derive(Default)]
 pub struct MemorySessionStore {
     rows: Mutex<Vec<Entry>>,
-    records: Mutex<Vec<ChangeKind>>,
+    /// 変更の記録の（種別, 時刻）。
+    records: Mutex<Vec<(ChangeKind, i64)>>,
+    /// 通知の記録の宛先のセッション。
+    notices: Mutex<Vec<Key>>,
+    revoking: Revoking,
 }
 
 impl MemorySessionStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn revoking(revoking: Revoking) -> Self {
+        Self {
+            revoking,
+            ..Self::default()
+        }
     }
 
     /// 同じ鍵が既にあれば何も変えず `false`（確立の手段を上書きしない）。
@@ -158,7 +187,7 @@ impl SessionStore for MemorySessionStore {
                 self.records
                     .lock()
                     .expect("lock")
-                    .extend(recs.iter().map(|c| c.kind()));
+                    .extend(recs.iter().map(|c| (c.kind(), rev.at_ms())));
                 Ok(())
             }
             None => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
@@ -176,19 +205,33 @@ impl SessionStore for MemorySessionStore {
         let mut changed = 0usize;
         for e in g.iter_mut() {
             let principal_ok = rev.principal().is_none_or(|p| p == &e.principal);
-            if e.revoked_at_ms.is_none() && e.origin == *rev.origin() && principal_ok {
+            if e.origin != *rev.origin() || !principal_ok {
+                continue;
+            }
+            let fresh = e.revoked_at_ms.is_none();
+            if fresh || self.revoking == Revoking::OverwritesTime {
                 e.revoked_at_ms = Some(rev.at_ms());
+            }
+            if fresh {
                 if let Some(l) = e.lineage.as_mut() {
                     l.get_or_insert(rev.at_ms());
                 }
                 changed += 1;
             }
+            let notifies = match self.revoking {
+                Revoking::Notifying => fresh,
+                Revoking::NotifiesRevoked => true,
+                _ => false,
+            };
+            if notifies {
+                self.notices.lock().expect("lock").push(e.key.clone());
+            }
         }
-        if changed > 0 {
+        if changed > 0 || self.revoking == Revoking::RecordsNoChange {
             self.records
                 .lock()
                 .expect("lock")
-                .extend(recs.iter().map(|c| c.kind()));
+                .extend(recs.iter().map(|c| (c.kind(), rev.at_ms())));
         }
         std::future::ready(Ok(()))
     }
@@ -264,5 +307,43 @@ impl SessionLineageSeed for MemorySessionStore {
             _ => Err(StoreError::Unknown),
         };
         std::future::ready(r)
+    }
+}
+
+// 試験専用の読み返し。状態は変えない。
+impl SessionRevocationReadBack for MemorySessionStore {
+    fn revocation_effects(
+        &self,
+        sessions: &[SessionId],
+        at_ms: i64,
+    ) -> impl Future<Output = Result<SessionRevocationEffects, StoreError>> + Send {
+        let g = self.rows.lock().expect("lock");
+        let records = self
+            .records
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|(k, t)| *k == ChangeKind::Revocation && *t == at_ms)
+            .count();
+        let notices = self
+            .notices
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|k| sessions.iter().any(|s| s.expose() == k.0))
+            .count();
+        let revoked_at = sessions
+            .iter()
+            .map(|s| {
+                g.iter()
+                    .find(|e| e.key.0 == s.expose())
+                    .and_then(|e| e.revoked_at_ms)
+            })
+            .collect();
+        std::future::ready(Ok(SessionRevocationEffects {
+            records,
+            notices,
+            revoked_at,
+        }))
     }
 }

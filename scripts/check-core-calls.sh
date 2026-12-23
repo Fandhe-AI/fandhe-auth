@@ -1730,7 +1730,7 @@ def main():
     sys.exit(2 if errors else (1 if total else 0))
 
 
-# check-secret-expose.sh が字句の部品を import するため、直接起動のときだけ走らせる
+# check-secret-expose.sh・check-set-cookie.sh が字句の部品を import するため、直接起動のときだけ走らせる
 if __name__ == "__main__":
     main()
 PY

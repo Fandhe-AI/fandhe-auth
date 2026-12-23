@@ -59,6 +59,8 @@ use core::future::Future;
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 
+use crate::https_url::is_plain_https_url;
+
 /// `JwksUri` の検査の設定。長さの上限（バイト）は未決の値で、本番のコードには置かず、
 /// 組込み先（検査済みの接続の設定。`TASK-743`）が渡す（`DPOL-32`）。既定の値は持たない。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,17 +89,7 @@ impl JwksUri {
     /// 上の条件（長さは `limits` の上限）を満たさないなら `None`。
     pub fn new(value: impl Into<String>, limits: &JwksUriLimits) -> Option<Self> {
         let value = value.into();
-        let rest = value.strip_prefix("https://")?;
-        if value.len() > limits.max_len
-            || value.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return None;
-        }
-        if rest.contains(['?', '#']) {
-            return None;
-        }
-        let authority = rest.split('/').next().unwrap_or("");
-        if authority.is_empty() || authority.contains('@') || authority.starts_with(':') {
+        if value.len() > limits.max_len || !is_plain_https_url(&value) {
             return None;
         }
         Some(Self(value))

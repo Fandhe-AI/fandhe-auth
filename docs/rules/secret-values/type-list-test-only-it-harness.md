@@ -1,0 +1,18 @@
+# 秘密値を持つ型の一覧（試験専用の入れ物・`fandhe-auth-it-harness`）
+
+`fandhe-auth-it-harness` の試験専用の入れ物の行（SECR-10・SECR-29）。`type-list-test-only.md` が 30 KB を超えないように分けた（`.claude/rules/context-budget.md`）。`fandhe-auth-it-harness` の試験専用の入れ物を足すときはここへ 1 行足す。
+
+- `fandhe-auth-it-harness` の `RegistryEntry`（`crates/it-harness/src/scan_registry.rs`。試験専用。実行時に生成した秘密値を 16 進の `SecretString` で持つ。`Debug` は種類・段だけ。TASK-500 2/6・SECR-10・SECR-11・SECR-32。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `ValueRegistry`（`crates/it-harness/src/scan_registry.rs`。試験専用。`RegistryEntry` を `Vec` で束ねて保持し、値は各 entry の `SecretString` のまま。追加だけで上書き・削除の口を持たない。`Debug` は件数だけ。TASK-500 2/6・SECR-10・SECR-11・SECR-29・SECR-32。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `Surface`（`crates/it-harness/src/secret_scan.rs`。試験専用。走査する面の種類と中身。メモリ上の本文は 16 進の `SecretString` で持ち、読むときだけ局所に戻す。`Debug` は種類だけ。TASK-500 3/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `Needle`・`Index`（`crates/it-harness/src/secret_scan/needle.rs`。crate 内。針を 16 進の `SecretString` で持ち、生バイトは照合の間だけ局所に置く。索引の鍵は先頭 8 バイトのハッシュ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。TASK-500 3/6・SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `PowerControl`（`crates/it-harness/src/secret_scan/control.rs`。試験専用。対照用の登録簿と構成ごとの面を持つ入れ物で、値は `ValueRegistry` の `SecretString` のまま。`Debug` は面の数だけ。TASK-500 4/6・SECR-10・SECR-11・SECR-32。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `CaptureBuffer`（`crates/it-harness/src/secret_scan/collect.rs`。試験専用。ログの経路で捕まえた片を 16 進の `SecretString` で貯め、生の本文の欄を持たない。`Debug` は固定の文字列だけ。TASK-518 2/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `LogCapture`（`crates/it-harness/src/secret_scan/collect.rs`。試験専用。経路ごとの `CaptureBuffer` を束ねる。値は各受け口の `SecretString` のまま。`Debug` は固定の文字列だけ。TASK-518 2/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `ErrorSamples`（`crates/it-harness/src/secret_scan/collect.rs`。試験専用。誤りの応答の見本を 16 進の `SecretString` で貯める。`Debug` は件数だけ。TASK-518 2/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `RecordSamples`（`crates/it-harness/src/secret_scan/collect_store.rs`。試験専用。監査の応答と受け口の stub の記録を欄ごとに書き出し、16 進の `SecretString` で貯める。生の本文の欄を持たない。`Debug` は件数と取りこぼしの有無だけ。TASK-518 3/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `ReceivedRecorder`（`crates/it-harness/src/secret_scan/collect_console.rs`。公開。試験専用。console の stub の口を包み、返った答え（introspection の本文・発行の答えの文字列の欄）だけを欄ごとに `RecordSamples` へ貯める。借りた token・`device_code`・proof・要求は保持しない。`Debug` は件数と取りこぼしの有無だけ。TASK-518 5/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `Received`（同ファイル。公開。試験専用。`ReceivedRecorder` が貯めた行を `RecordSamples` で持つ。`Debug` は件数だけ。TASK-518 5/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `Emission`（`crates/it-harness/src/secret_scan/collect.rs`。試験専用。陽性対照が経路へ流す中身の列挙で、`Leak(SecretString)` は実行時の乱数から作る試験用の見本の値を含む 1 行を 16 進の `SecretString` で持ち、送出の直前だけ `leak_line()` で生のバイトへ局所に復元する（保持しない）。本番の秘密値ではなく、保存・複製・永続化をせず、`Debug` は固定の文字列だけ。TASK-518 2/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
+- `crates/it-harness/tests/secret_scan_surfaces.rs` の `Material`・`OnePort`・`Collected`・`Planting`（試験の非公開の型。`Material` は実行時に作った鍵の 16 進と値を、`OnePort`・`Collected` は実行が実際に送った `client_assertion` と、`Collected` は console の stub に通した借りた値（`console_values`）を `SecretString` で持ち、`Planting` は植え込む値を `Option<SecretString>` で持ち、`expose` は登録簿への登録と植える直前だけ。`Debug` は実装しない。TASK-518 4/6・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/it-harness/tests/secret_scan_collect_store.rs` の `FixedBody`（試験の非公開の型。固定の本文のバイト列を 16 進にして `SecretString` で持ち、`expose` は本文を返す直前だけ。`Debug` は実装しない。TASK-518 5/6・SECR-10・SECR-29・SECR-32。試験専用の入れ物）

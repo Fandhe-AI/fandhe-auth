@@ -1013,7 +1013,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 42] = [
+const EXTERNAL: [(&str, bool, &str); 43] = [
     (
         "AdminOperationEffect",
         false,
@@ -1110,6 +1110,11 @@ const EXTERNAL: [(&str, bool, &str); 42] = [
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
     (
+        "OutboundHttp",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
         "RefreshReuseReadBack",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
@@ -1132,7 +1137,7 @@ const EXTERNAL: [(&str, bool, &str); 42] = [
     (
         "RevocationStore",
         false,
-        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+        "port の trait。失効の記録を引数で受けるが、自由文は運ばない。実装は組込み先・別 crate が持つ",
     ),
     (
         "Rs256SignPort",
@@ -1754,7 +1759,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 62] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 63] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1878,6 +1883,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 62] = [
         "JwksDocument",
         "PUBLIC",
         "公開鍵の集合。`Debug` は中身を出さない",
+    ),
+    (
+        "JwksUri",
+        "PUBLIC",
+        "接続の登録の `jwks_uri`。https の URL の形だけを受け、完全一致の比較に使う。`Debug` は値を出さない",
     ),
     (
         "LogoutTokenClaims",

@@ -106,8 +106,13 @@ impl Rig {
     }
 
     pub(super) fn start(&self, flow: &str) -> BeginOutcome {
+        self.start_for(flow, FlowPurpose::Login)
+    }
+
+    /// 開始の口は連結・step-up を拒否する（`TASK-752` まで）ので、保存の前に目的を差し替える〔仮想〕。
+    pub(super) fn start_for(&self, flow: &str, purpose: FlowPurpose) -> BeginOutcome {
         let req = BeginRequest::new(conn("corp-idp"), FlowPurpose::Login, bind("b-1"));
-        let out = begin_external_login(
+        let mut out = begin_external_login(
             &req,
             &One,
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
@@ -122,6 +127,7 @@ impl Rig {
             },
         )
         .unwrap();
+        out.flow_state.purpose = purpose;
         run(store_flow_state(&out, &self.keys, &self.store)).unwrap();
         out
     }
@@ -133,9 +139,19 @@ impl Rig {
         callback: &ConnectionId,
         lookup: &dyn ConnectionStatusLookup,
     ) -> Result<(), CompleteError> {
+        self.complete_for(state, callback, FlowPurpose::Login, lookup)
+    }
+
+    pub(super) fn complete_for(
+        &self,
+        state: &SecretString,
+        callback: &ConnectionId,
+        purpose: FlowPurpose,
+        lookup: &dyn ConnectionStatusLookup,
+    ) -> Result<(), CompleteError> {
         let flow = run(consume_flow_state(state, EXP - 1, &self.keys, &self.store))?;
         let verified = verify_browser_binding(&flow, Some(&bind("b-1")), &self.port)?;
-        let target = verify_completion_target(&verified, callback, FlowPurpose::Login)?;
+        let target = verify_completion_target(&verified, callback, purpose)?;
         let active = verify_connection_active(&target, lookup)?;
         assert_eq!(active.flow_state().connection_id().as_str(), "corp-idp");
         assert_eq!(format!("{active:?}"), "ConnectionActiveVerified");
