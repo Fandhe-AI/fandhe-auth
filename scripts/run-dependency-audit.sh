@@ -7,8 +7,10 @@
 #   記録の様式は 3/4。ここの出力は記録の様式ではない。引数・argv を変える環境変数は取らない（DPOL-30〜32）。
 # 限界: 前後の比較のため、途中で変わって戻った変化・1 回の実行の最中の変化（TOCTOU）は見えない。同じ内容での書き直しは不変と扱う。
 #   HOME の差し替え・偽の git リポジトリ・DB の git 設定の細工は防げない。DB のロックは取らない。変化は直さず戻さない。
-# deny.toml の例外の期限は check-deny-expiry.sh で確かめ、期限切れ・承認の根拠の行の欠けなどは findings（1）に畳む（TASK-671 2/4・4/4）。
-# 出力は版・件数・advisory ID・期限の確認の固定の語だけ。道具の生の出力と絶対パスは出さない（SECR-23）。
+# deny.toml の例外の期限（check-deny-expiry.sh）・設定の値（check-deny-settings.sh）・例外の前提（check-license-exceptions.sh。cargo・jq が要る）も
+#   流し、違反は findings（1）、検査不能は 2 に畳む。
+# crates.io の index が読めず yanked を確かめられない実行は、道具の終了コードが 0 でも 2 にする。
+# 出力は版・件数・advisory ID・3 つの検査の固定の語だけ。道具の生の出力と絶対パスは出さない（SECR-23）。
 # 終了コード: 0 全て合格 / 1 検出あり / 2 事前の条件の失敗・検査不能・実行の前後で DB か Cargo.lock が変わった（fail-closed。1 より優先）。
 set -euo pipefail
 unset CDPATH
@@ -92,6 +94,8 @@ fi
 # 3b: 例外の期限の確認（検査を外す口は無い）。道具の実行は止めず、結果を worst に畳み込む。
 expiry_rc=0
 "${DIR}/check-deny-expiry.sh" > /dev/null 2>&1 || expiry_rc=$?
+settings_rc=0
+"${DIR}/check-deny-settings.sh" > /dev/null 2>&1 || settings_rc=$?
 
 # 4: 2 つの DB が clean・main ブランチ上・同じ commit
 audit_db="${HOME}/.cargo/advisory-db"
@@ -166,6 +170,10 @@ for rd in "${RUN_DIRS[@]}"; do
   lock_before+=("${sum}")
 done
 
+# 6b: 例外の前提の確認。cargo metadata を流すので、Cargo.lock の控えの後に置く（前後の不変の照合に含める）。
+basis_rc=0
+"${DIR}/check-license-exceptions.sh" > /dev/null 2>&1 || basis_rc=$?
+
 tmp_dir="$(mktemp -d)"
 # shellcheck disable=SC2329 # trap から呼ばれる
 cleanup() {
@@ -181,6 +189,7 @@ import json, re, sys
 kind, rc = sys.argv[1], int(sys.argv[2])
 out_p, err_p = sys.argv[3], sys.argv[4]
 ids = set()
+index_failures = 0
 def clean(s):
     return s if isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9-]{1,40}", s) else None
 try:
@@ -202,6 +211,9 @@ try:
                 elif o.get("type") == "diagnostic":
                     fl = o.get("fields", {})
                     sev = fl.get("severity")
+                    # index を読めないと yanked を確かめられない（severity によらず数える）
+                    if fl.get("code") in ("index-failure", "index-cache-load-failure"):
+                        index_failures += 1
                     if sev == "error":
                         errors += 1
                     elif sev == "warning":
@@ -234,8 +246,17 @@ try:
             else:
                 raise ValueError("unreadable warnings")
         label = "vulnerabilities"
+        # cargo-audit は index の失敗を終了コードにも JSON にも出さず、stderr にだけ書く
+        with open(err_p, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+                if line.startswith("error:") or "crates.io index" in line:
+                    index_failures += 1
 except Exception:
     print("exit %d, unreadable output" % rc)
+    sys.exit(2)
+if index_failures:
+    print("exit %d, index unavailable %d, %s %d, warnings %d, advisories: %s" % (rc, index_failures, label, n, w, ",".join(sorted(ids)) or "none"))
     sys.exit(2)
 print("exit %d, %s %d, warnings %d, advisories: %s" % (rc, label, n, w, ",".join(sorted(ids)) or "none"))
 if rc == 0 and n == 0:
@@ -285,6 +306,26 @@ case "${expiry_rc}" in
     worst=2
     ;;
 esac
+# fold <判定>: 0・1 以外は検査不能として worst に畳む（2 が 1 より優先）。
+fold() {
+  case "$1" in
+    0) ;;
+    1) [ "${worst}" -eq 2 ] || worst=1 ;;
+    *) worst=2 ;;
+  esac
+}
+case "${settings_rc}" in
+  0) echo "audit-run: deny settings: ok" ;;
+  1) echo "audit-run: deny settings: findings (exit 1)" ;;
+  *) echo "audit-run: deny settings: error (exit ${settings_rc})" ;;
+esac
+fold "${settings_rc}"
+case "${basis_rc}" in
+  0) echo "audit-run: exception basis: ok" ;;
+  1) echo "audit-run: exception basis: findings (exit 1)" ;;
+  *) echo "audit-run: exception basis: error (exit ${basis_rc})" ;;
+esac
+fold "${basis_rc}"
 for rd in "${RUN_DIRS[@]}"; do
   if [ "${rd}" = "." ]; then label="<root>"; else label="<root>/${rd}"; fi
   for chk in advisories bans licenses sources; do

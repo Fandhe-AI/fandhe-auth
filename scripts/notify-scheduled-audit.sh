@@ -58,7 +58,7 @@ import hashlib, json, os, re, sys
 
 (step, tmp, repo, run_id, attempt, job, status, stage, target, db, fetched, checks, drill) = sys.argv[1:]
 ID = r"(?:RUSTSEC-[0-9]{4}-[0-9]{4}|OTHER)"
-NAME = r"(?:(?:root|fuzz)/(?:advisories|bans|licenses|sources|cargo-audit)|advisories-ignore|config|expiry|invariant|drill)"
+NAME = r"(?:(?:root|fuzz)/(?:advisories|bans|licenses|sources|cargo-audit)|advisories-ignore|config|expiry|settings|basis|invariant|drill)"
 TOKEN = re.compile(r"(%s):(findings|error):([0-9]{1,6}):(-|%s(?:,%s)*)" % (NAME, ID, ID))
 mode = "drill" if drill == "true" else "normal"
 
