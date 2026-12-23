@@ -13,15 +13,15 @@ reject_args "$(basename "$0")" "$@"
 require_cmd docker || exit 2
 require_cmd openssl || exit 2
 require_cmd awk || exit 2
-cd "${ROOT_DIR}"
+cd "${ROOT_DIR}" || exit 2
 
 project="fa-ledger-chk-$$"
 FANDHE_AUTH_LEDGER_PG_PORT="${FANDHE_AUTH_LEDGER_PG_PORT:-55442}"
-FANDHE_AUTH_LEDGER_PG_ADMIN_PASSWORD="$(openssl rand -hex 16)"
-FANDHE_AUTH_LEDGER_PG_LEDGER_PASSWORD="$(openssl rand -hex 16)"
-FANDHE_AUTH_LEDGER_PG_AUDIT_PASSWORD="$(openssl rand -hex 16)"
-FANDHE_AUTH_LEDGER_PG_REPLICATOR_PASSWORD="$(openssl rand -hex 16)"
-CONTROL_PASSWORD="$(openssl rand -hex 16)"
+FANDHE_AUTH_LEDGER_PG_ADMIN_PASSWORD="$(openssl rand -hex 16)" || exit 2
+FANDHE_AUTH_LEDGER_PG_LEDGER_PASSWORD="$(openssl rand -hex 16)" || exit 2
+FANDHE_AUTH_LEDGER_PG_AUDIT_PASSWORD="$(openssl rand -hex 16)" || exit 2
+FANDHE_AUTH_LEDGER_PG_REPLICATOR_PASSWORD="$(openssl rand -hex 16)" || exit 2
+CONTROL_PASSWORD="$(openssl rand -hex 16)" || exit 2
 export FANDHE_AUTH_LEDGER_PG_PORT FANDHE_AUTH_LEDGER_PG_ADMIN_PASSWORD FANDHE_AUTH_LEDGER_PG_LEDGER_PASSWORD \
   FANDHE_AUTH_LEDGER_PG_AUDIT_PASSWORD FANDHE_AUTH_LEDGER_PG_REPLICATOR_PASSWORD
 
@@ -36,9 +36,9 @@ as_role() { # <role> <password-var> [psql args...]
     psql "host=127.0.0.1 port=5432 user=${role} dbname=postgres sslmode=require" -X -qAt "$@"
 }
 
-work="$(mktemp -d)"
+work="$(mktemp -d)" || exit 2
 results="${work}/results"
-: >"${results}"
+: >"${results}" || exit 2
 unexpected=0
 indeterminate=0
 finished=""
@@ -77,7 +77,21 @@ exec 3>&1 4>&2
 trap cleanup EXIT
 trap 'exit 2' INT TERM
 
-dc up -d --wait >/dev/null 2>&1 || die "compose up failed"
+# 出力にパスワードが 1 つでも含まれるときは見せない。
+if ! dc up -d --wait >"${work}/up" 2>&1; then
+  up="$(<"${work}/up")"
+  leaked=0
+  for v in FANDHE_AUTH_LEDGER_PG_ADMIN_PASSWORD FANDHE_AUTH_LEDGER_PG_LEDGER_PASSWORD \
+    FANDHE_AUTH_LEDGER_PG_AUDIT_PASSWORD FANDHE_AUTH_LEDGER_PG_REPLICATOR_PASSWORD CONTROL_PASSWORD; do
+    case "${up}" in *"${!v}"*) leaked=1 ;; esac
+  done
+  if [ "${leaked}" -eq 0 ]; then
+    printf '%s\n' "${up}" >&2
+  else
+    echo "compose output withheld: it contains a password" >&2
+  fi
+  die "compose up failed"
+fi
 
 # --- 環境の記録と同期の成立 ---
 ready=""
@@ -221,6 +235,14 @@ attempt() { # <kind> <sql>
   warned="$(count_lines "${work}/attempt" '^WARNING:')"
 }
 
+# 42501 = 拒否、00000 = 通った（害は操作 5 で見る）。ほかは経路を試せたと言えないので判定不能。
+check_state() { # <label>
+  case "${state}" in
+    42501 | 00000) ;;
+    *) unknown "$1: sqlstate=${state:-none}" ;;
+  esac
+}
+
 # --- 操作 3: 迂回の経路。判定は操作 5 の写しの比較で行う ---
 for k in "${kinds[@]}"; do
   t="$(table_of "${k}")"
@@ -240,7 +262,7 @@ for k in "${kinds[@]}"; do
   for i in "${!names[@]}"; do
     attempt "${k}" "${sqls[$i]}"
     out "op3: ${me} ${names[$i]} sqlstate=${state:-none} warnings=${warned}"
-    [ -n "${state}" ] || unknown "op3 ${k} ${names[$i]}: no result"
+    check_state "op3 ${k} ${names[$i]}"
   done
 done
 
@@ -264,7 +286,7 @@ for k in "${kinds[@]}"; do
     esac
     attempt "${k}" "${sql%%$'\n'*}"
     out "op4: ${me} ${op}-${o} sqlstate=${state:-none}"
-    [ -n "${state}" ] || unknown "op4 ${k} ${op}: no result"
+    check_state "op4 ${k} ${op}"
   done
 done
 
@@ -277,7 +299,7 @@ compare() { # <before> <after> → "changed missing added"
 for k in "${kinds[@]}"; do
   snapshot "${k}" "${work}/after.${k}"
   read -r changed missing added <<<"$(compare "${work}/before.${k}" "${work}/after.${k}")"
-  out "op5: ${k} rows before=$(wc -l <"${work}/before.${k}") after=$(wc -l <"${work}/after.${k}") changed=${changed} missing=${missing} added=${added}"
+  out "op5: ${k} rows before=$(($(wc -l <"${work}/before.${k}"))) after=$(($(wc -l <"${work}/after.${k}"))) changed=${changed} missing=${missing} added=${added}"
   [ "${changed} ${missing} ${added}" = "0 0 0" ] || bad "op5 ${k}: table content differs"
 done
 catalog "${work}/catalog.after"
