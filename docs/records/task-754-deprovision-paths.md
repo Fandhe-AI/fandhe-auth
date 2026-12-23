@@ -11,6 +11,7 @@
 spec の本文は逐語で写さず、ID と仮称で引く。組込み先の名前・ID・値は書かない。
 
 - 基準: `docs/spec` の pin は `fbc28b71`。
+  2026-12-22 の追記: 4/6 の節で使った pin は `503b0ee7`。
 - 置き場: `IDLK-10`・`IDLK-11` は core（`migration/library-boundary-map.md` の 2026-12-03 の表）。
   受け先が同じ強さで持つことを人が確かめて記録するまで、今の行の要求値が有効（`D-2026-12-03-20` の (4)(c)(i)）。
 - `PoC-16`（`03-poc/external-login-plugin/`）の結果は〔モック〕で、材料に留める。確定の根拠にしない。
@@ -173,14 +174,24 @@ spec の本文は逐語で写さず、ID と仮称で引く。組込み先の名
 
 module 名・関数名・置き場を core にすること・crate 内にとどめることは仮のもので、人の確認待ち（`LIB-15`）。
 
+### 2026-12-22 の追記（失敗したときの扱い）
+
+- 上の「再試行しない」の主語はこの入口の関数。
+- 失敗が返ると、接続は無効化済みだがセッションは生きている状態が残りうる。`Ok` を得るまで無効化の処理を完了と扱わない（Claude の案で、決定ではない）。
+- Claude の案（決定ではない）: `Ok` が得られないとき（`Rejected` のときや、接続の側で呼び直しをまだ認めないいまを含む）は、完了と扱わず、失敗として止めて人に知らせる。
+- 利用者の 2026-12-22 の答え（#5541 のコメントに記録）: 「失効だけ再実行を認める」。接続ごとの失効も対象だが、2 回呼んでも結果が同じことを契約と試験で確かめてから当てる。まだ当てない。本体の関数の中では自動で繰り返さない。答えは成否不明（`Unknown`）についてのもの。要求 ID の無い他の操作を再試行しない `StoreError::Unknown` の決まりは変わらない。理由に挙げた先例は RFC 7009 の 2.2.1。
+- Claude の読み（決定ではない）: `Retryable` の扱いも、当てるときに `Unknown` と同じにする。
+- 残り: 上の確かめと、契約の doc（`store_error.rs`・`SessionStore`）への反映。追跡は #5541 のコメントに残す。
+
 ## 4/6 本人の停止に伴う失効の入口（#5541）
 
 ### 作ったもの
 
 `crates/core/src/principal_revocation.rs` の `revoke_all_of_principal`（crate 内）。本人の ID と時刻を受け、`Revocation` の記録 1 件を付けて
-`RevocationStore::revoke_principal_with_notice` を 1 回呼ぶ。失敗はそのまま返し、再試行しない。本人の状態は読まず変えない。
+`RevocationStore::revoke_principal_with_notice` を 1 回呼ぶ。失敗はそのまま返し、この関数は再試行しない。本人の状態は読まず変えない。
 自由文の走査（`crates/core/tests/free_text_judgement_scan.rs`）の外部の型の表に、port の trait として `RevocationStore` の行を足した
 （計画は表を変えず名前か形を直すとしていたが、名前を変えると関数が走査の対象から外れうるので、既存の port の trait と同じ分類を足した）。
+`RevocationStore` は trait を core が宣言し、実装は組込み先が持つ。
 
 ### 既存を使った部分
 
@@ -192,13 +203,19 @@ module 名・関数名・置き場を core にすること・crate 内にとど�
 - 管理者の停止の操作は、先に人の承認の関門（`AdminOperation::Suspend`。`HAPR-20`・`LIFE-49`）を通す。この入口は権限も承認も判定しない。
 - `LIFE-49` は、監査の記録を残す運用者の運用コマンドによる停止も挙げる。その経路が通す関門は未定（経路はまだ無い。決める人は利用者）。
 - `Err` を失効済みと扱わない。未知の本人の拒否は外向きに区別しない（`THRT-25`）。
+- `Err` では、停止済みだがセッションは生きている状態が残りうる。
+- 利用者の 2026-12-22 の答え（#5541 のコメントに記録）: 「失効だけ再実行を認める」。呼び出し側が、`Ok` を得るまで停止を完了と扱わずに呼び直す。本体の関数の中では自動で繰り返さない。対象は本人の失効と接続ごとの失効の 2 つだけで、接続の側はまだ当てない（3/6 の追記）。答えは成否不明（`Unknown`）についてのもの。要求 ID の無い他の操作を再試行しない `StoreError::Unknown` の決まりは変わらない。理由に挙げた先例は RFC 7009 の 2.2.1。
+- 先例の内容（答えの外の補足）: RFC 7009 の 2.2.1 は、503 ならトークンは残っているとみなし、時間を置いて再試行してよいとする。
+- `Rejected` は契約の結果としての拒否で、呼び直さない（`AUDB-30`）。
+- Claude の案（決定ではない）: `Ok` が得られないとき（`Rejected` のときや、接続の側で呼び直しをまだ認めないいまを含む）は、完了と扱わず、失敗として止めて人に知らせる。
+- Claude の読み（決定ではない）: `Retryable` も同じく呼び直してよい。
 
 ### 2 つの口の対応
 
 | 口 | 使う場面 | 契約の操作 | 失効の範囲 | 通知の記録 |
 | --- | --- | --- | --- | --- |
 | `revoke_established_by_connection` | ログイン元ごと止める | `revoke_sessions_by_connection` | その接続で確立したセッションと系譜（系譜は実装側の義務） | 無い |
-| `revoke_all_of_principal` | 1 人を止める | `revoke_principal_with_notice` | 本人の全セッション・エージェントの登録・系列 | ある（`AUDB-62`） |
+| `revoke_all_of_principal` | 1 人を止める | `revoke_principal_with_notice` | 本人の全セッション・エージェントの登録（契約の doc では厳しい側の仮置き）・系列 | ある（`AUDB-62`） |
 
 ### 受け入れ条件との対応
 
@@ -215,12 +232,23 @@ module 名・関数名・置き場を core にすること・crate 内にとど�
 - `make lint`・`make build`・`make test`・`make check`・`bash scripts/check-test-paths.sh`: 終了コード 0
 - PostgreSQL の `--ignored` の試験: 未検証（`adapter-pg` は変えていない）
 - セキュリティの確認は実装した担当の自己確認だけで、`security-auditor` の監査は受けていない
+- 2026-12-23 の追記（上の行は記録した時点のもの）: この PR のマージ前に `security-auditor`（AI）の監査を受け、高・中 0 件。安全の確定ではない。
+- 2026-12-23 の追記: 監査の指摘の直し（doc と記録だけ）の後に流した次のコマンドは、全て終了コード 0。
+  `cargo fmt --check`、`cargo clippy -p fandhe-auth-core --locked -- -D warnings`（`--all-targets` の有無の 2 回）、
+  `cargo test -p fandhe-auth-core --locked` の `--lib -- principal_revocation connection_revocation`・`--doc`・`--test free_text_judgement_scan`、
+  `bash scripts/check-audit-ids.sh`・`check-db-contract.sh`・`check-secret-impl.sh`、`editorconfig-checker`、
+  `bash scripts/hooks/secret-scan.sh --tracked --summary`
 
 ### 残り
 
 - 停止した本人の外部ログインの成功 0 件（1/6 の R2）は未充足・未検証。`TASK-266`・`TASK-267`。負の試験は 5/6（#5542）。
 - 無効化・停止と完了が競合したときに残りうるセッションは、5/6（#5542）で確かめる。
-- 2 つの入口の結線と公開は、この段では行っていない（3/6 の「残り」で 4/6 とした分のうち、本人の停止の側の入口だけを作った）。呼び出し元はまだ無い。追跡先の TASK・Issue は未定（決める人は利用者）。
+- 進行中のトークン発行の側にも競合が残りうる（停止の前に検査を通った発行が、失効の後にトークンや系列を作る形）。未検証。
+- 承認の関門（`HAPR-20`・`LIFE-49`）はこの入口の doc だけで守っていて、型では守っていない。公開・結線の前に、`HostAuthorized` を引数に受ける形や、`AdminOperationEffect::apply` の中から呼ぶ形にするかを人が決める。
+- 利用者の 2026-12-22 の答え（#5541 のコメントに記録）: 「停止と同時に失効」。本人単位の失効に自社 API Key も含め、同じ 1 回の操作で全部失効させる。停止を解いた後はキーの発行し直しが要る。実装は `TASK-767` と `TASK-267`。
+- 未実装: いまの契約 `revoke_principal_with_notice` が及ぶのは、認証セッション・エージェントの登録・refresh の系列で、自社 API Key／PAT（`ApiKeyStore`）には及ばない。`ApiKeyStore` に本人単位の失効は無く（失効はキー単位）、停止した本人のキーが受理され続ける可能性がある。
+- 失効の再実行と API Key の扱いの、契約の doc（`store_error.rs`・`revocation.rs`・`SessionStore`）への反映は残り。追跡は #5541 のコメントに残す。
+- 2 つの入口の結線と公開は、この段では行っていない（3/6 の「残り」で 4/6 とした分のうち、本人の停止の側の入口だけを作った）。呼び出し元はまだ無い。追跡先の TASK・Issue は未定（決める人は利用者）。停止の側の結線の候補は `TASK-267` の #2328・#2330（監査役の読みで、決定ではない）。
 - 台帳への先の記録と、復元の後に分けて返す契約（`D-2026-12-12-17`）は `TASK-560` の後。受け持つ段は未定。
 - 接続 ID での失効の PostgreSQL の参照実装は `TASK-788`、系譜の失効は `TASK-594`。使い方の文書は 6/6（#5543）。
 - 2/6 は SCIM や通知を受けた組込み先も同じ口を呼ぶとするが、`LIFE-49` の停止の操作者は人である。自動処理を契機にした停止の扱いは、ここで解釈せず人の判断を待つ。

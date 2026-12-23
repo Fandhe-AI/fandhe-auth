@@ -100,7 +100,7 @@ mod client_registry;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no caller yet (publicity and wiring are undecided)"
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no caller yet (publicity and wiring are undecided; see the TASK-754 record in docs/records)"
     )
 )]
 mod connection_revocation;
@@ -207,7 +207,7 @@ pub mod ports;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no caller yet (publicity and wiring are undecided)"
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no caller yet (publicity and wiring are undecided; wiring candidate, not decided: TASK-267 #2328 #2330; see the TASK-754 record in docs/records)"
     )
 )]
 mod principal_revocation;
