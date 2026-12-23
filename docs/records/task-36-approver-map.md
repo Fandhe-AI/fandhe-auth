@@ -202,7 +202,7 @@ ID の接頭辞とファイル（`04-behavior/` の下）の対応:
 | H3 | `LIFE-2` | operator 段 1、止める場合 | 本体 |
 | H3 | `LIFE-3` | operator 止める場合 | 本体 |
 | H3 | `HAPR-7`（移管） | operator 段 3 | 組込み先 |
-| H3 | `ORST-38`（移管） | operator 段 3、README の共通の規則 | 組込み先 |
+| H3 | `ORST-38`（移管） | operator 段 3・7、README の共通の規則 | 組込み先 |
 | R2 | `D-2026-10-15-23`、`Q-2026-10-15-3` | operator 段 2 | 人の決定 |
 | H5 | `LIFE-40` | admin 段 1・3・5 | 本体・組込み先 |
 | H5 | `LIFE-41` | admin 段 7 | 本体・組込み先 |
