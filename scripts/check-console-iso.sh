@@ -59,20 +59,22 @@ QUOTE = r'(?:\\?")?'
 IDENT = QUOTE + r"[A-Za-z_][A-Za-z0-9_]*" + QUOTE
 EXISTS = r"(?:IF" + SEP + r"+(?:NOT" + SEP + r"+)?EXISTS" + SEP + r"+)?"
 # 開き括弧は表参照を括れる語の後だけ許す（`USING (列)`・`ON (条件)` を当てないため）。
+# 語の前の境界。`\n` `\t` `\r` の表記は末尾が英字でも区切りとみなす。
+HEAD = r"(?:(?<![A-Za-z0-9_])|(?<=\\[ntr]))"
 KEYWORDS = (
     r"(?:(?:FROM|JOIN|ONLY)" + SEP + r"+(?:\(" + SEP + r"*)*"
     + r"|(?:INTO|UPDATE|TABLE|REFERENCES|TRUNCATE|COPY|ON|USING|LOCK|ANALYZE|VACUUM|OWNED" + SEP + r"+BY)"
     + SEP + r"+)")
 T1 = re.compile(
-    r"(?<![A-Za-z0-9_])" + KEYWORDS + EXISTS + r"(?:ONLY" + SEP + r"+)?"
+    HEAD + KEYWORDS + EXISTS + r"(?:ONLY" + SEP + r"+)?"
     + r"(?:" + IDENT + SEP + r"*\." + SEP + r"*)?" + QUOTE + r"(" + TABLES + r")(?![A-Za-z0-9_])",
     re.I | re.S)
 N1 = re.compile(r"console[-_]?stub", re.I)
 CREATE = re.compile(
-    r"(?<![A-Za-z0-9_])CREATE" + SEP + r"+(?:(?:GLOBAL|LOCAL|TEMP|TEMPORARY|UNLOGGED)" + SEP + r"+)*TABLE"
+    HEAD + r"CREATE" + SEP + r"+(?:(?:GLOBAL|LOCAL|TEMP|TEMPORARY|UNLOGGED)" + SEP + r"+)*TABLE"
     + SEP + r"+" + EXISTS + r"(?:" + IDENT + r"\." + r")?" + QUOTE + r"[A-Za-z_]", re.I | re.S)
-# `concat!` で分けた文字列の境目。
-SPLIT = re.compile(r'"\s*,\s*"')
+# `concat!` で分けた文字列の境目（raw 文字列の `r"…"`・`r#"…"#` を含む）。
+SPLIT = re.compile(r'"#*\s*,\s*(?:r#*)?"')
 
 
 class Cannot(Exception):
@@ -380,6 +382,14 @@ def selftest():
             ("raw-quoted", 'q(r#"SELECT * FROM "public"."questions""#);'),
             ("concat", 'concat!("SELECT * FROM ", "delegations");'),
             ("concat-space", 'concat!("SELECT * FROM", " memberships");'),
+            ("concat-raw", 'concat!("SELECT * ", "FROM ", r"answers");'),
+            ("concat-raw-hash", 'concat!(r#"SELECT * FROM "#, r#"answers"#);'),
+            # 改行・タブの表記の直後の語。
+            ("after-lf", 'q("SELECT id\\nFROM answers");'),
+            ("after-space-lf", 'q("SELECT id \\nFROM answers");'),
+            ("after-tab", 'q("SELECT id\\tFROM\\tanswers");'),
+            ("after-crlf", 'q("BEGIN;\\r\\nUPDATE answers SET a=1");'),
+            ("after-cr", 'q("x\\rFROM answers");'),
             ("create", 'q("CREATE TABLE IF NOT EXISTS memberships (a int)");'),
             ("references", 'q("a text REFERENCES questions(id)");'),
             # 語ごとに、その語だけで当たる形（語を落とすと自己試験が失敗する）。
@@ -431,6 +441,7 @@ def selftest():
     f["crates/adapter-pg/Cargo.toml"] += dev_link
     expect("D3 reference", f, 0, "D3")
     expect("neg registration_attempts", src('q("SELECT * FROM registration_attempts");'), 0)
+    expect("neg registration_attempts after newline", src('q("SELECT * FROM\\nregistration_attempts");'), 0)
     expect("neg identifiers", src("let attempts = x.attempts(); stable answers;"), 0)
     expect("neg format", src('format!("attempts={n}");'), 0)
     expect("neg using columns", src('q("SELECT * FROM a JOIN b USING (attempts)");'), 0)
@@ -464,6 +475,7 @@ def selftest():
     expect("member glob", f, 2)
     expect("unlisted path dependency", add("core", '[dependencies]\nx = { path = "../x" }\n'), 2)
     expect("symlink", fixture(), 2, links=(("crates/core/src/l.rs", "lib.rs"),))
+    expect("CREATE after newline", src('q("x;\\nCREATE TABLE a (id text)");', "crates/adapter-pg/src/lib.rs"), 0)
     expect("no CREATE TABLE", src("// none", "crates/adapter-pg/src/lib.rs"), 2)
 
 
