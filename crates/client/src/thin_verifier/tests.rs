@@ -12,6 +12,7 @@ mod derivation_scan;
 mod discovery_control;
 mod downstream_negative_cases;
 mod downstream_negative_run;
+mod downstream_positive_data;
 mod id_token;
 pub(crate) mod id_token_fakes;
 mod issuer_development;

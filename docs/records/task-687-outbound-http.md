@@ -200,3 +200,14 @@ crate を 1 つずつ指定して `--all-features` を流すと、`secret` 以�
 この記録は、`DPOL-46` を満たしたことを示さない。
 
 判定: （空。人が記入する）
+
+## 追記: 接続に絞った口（2026-12-23。TASK-723 3/10・#5265）
+
+上の文は記録した時点のもので、書き換えない。
+
+- Plugin に渡す口の型として core に `ConnectionOutbound` を足した（名前・置き場は〔提案〕で人の確認待ち）。`send` の前に `OutboundAllowlist::check` を通し、外れた要求は内側の口を呼ばない。
+- `plugin-oidc` の discovery と JWKS の取得はこの型だけを受け、取得する接続と口の接続 ID が違えば送らない。
+- `plugin-*` の `src` と `Cargo.toml` に直接通信の手段の語が無いことは、`crates/core/tests/plugin_stateless/network.rs` が走査する。
+- `cargo tree --locked -p fandhe-auth-plugin-oidc -e normal,build --target all --prefix none` の重複を除いた結果は 6 件（`fandhe-auth-core`・`fandhe-auth-plugin-oidc`・`fandhe-auth-secret`・`psl`・`psl-types`・`subtle`）で、HTTP クライアントの具象 crate は 0 件。
+- 限界: 走査は語の照合で、推移の依存・マクロ・外部 crate の中は見えない。型は誤りを防ぐ絞り込みで、悪意のあるコードからの隔離ではない（`PLG-22`）。`ExternalLoginPlugin` の trait はまだ無く（`TASK-714`）、ほかの Plugin が絞っていない口を受ける形は型で止められない。名前解決の結果の検査（#5267）とリダイレクトの扱い（#5266）は含まない。
+- 判定は書かない。この追記は `HOST-8`・`HOST-9` を満たしたことを示さない（`ACPT-7`）。
