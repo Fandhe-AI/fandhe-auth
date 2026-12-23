@@ -151,9 +151,10 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 | 履歴の `*Cargo.toml`・`Cargo.lock` の package 名と、今の manifest の名前の差（`comm`） | 履歴 16・今 15（`trial-deps-fuzz` を含む）。今に無い名前 1 |
 | その旧名の `git grep -il`（ハイフン形・下線形。`docs/spec` を除く） | どちらも 0 ファイル |
 | `git log origin/main --reverse -G'fandhe-auth-<名前>([^a-z0-9-]\|$)' -- scripts deny.toml Makefile lefthook.yml .github` | 表 1 の名前ごとの最初の commit。前後の比べに要る分を 4 節に載せた |
+| `git log 815a6f37 --reverse -G'fandhe(-auth-<名前>\|_auth_<下線形>)([^A-Za-z0-9_-]\|$)' -- 'crates/*.rs'` を表 1 の名前と試験専用の 8 件ごとに | 0。今あるメンバー 14 件は、`.rs` の最初の commit が 4 節の manifest の時点より前のものは 0 件。未作成の名前で現れるのは `db-contract` の 1 件（4 節） |
 | `make crate-deps` | 0 |
 
-数え方: 「名前が入った」は、git で追跡する `Cargo.toml` の package 名・`members`、`Cargo.lock`、検査スクリプトの表に現れること。
+数え方: 「名前が入った」は、git で追跡する `Cargo.toml` の package 名・`members`、`Cargo.lock`、検査スクリプトの表、`crates/` の Rust ソース（`*.rs`。コメント・文字列を含む）に現れること。
 自己試験の合成の名前と、一時ファイル・記録の接頭辞は crate 名に数えない。
 
 ### 3. 決定との照合
@@ -178,6 +179,7 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 | `totp` | `D-2026-12-22-11` の (3)(b) | 入っていない | 決定が先 |
 | `frontend`・`types` | `D-2026-10-27-8` | crate は無い。検査の表に `a91f8fcc`（2026-12-19） | 決定が先 |
 | `db-pg`・`db-fandhe`・`db-migrate`・`server` | `D-2026-10-27-8` | crate は無い。禁止の表に `a9a02de9`（2026-11-27） | 決定が先 |
+| `db-contract` | `D-2026-10-27-8` | crate は無い。`crates/core/src/db_contract.rs` のコメントに `b5f071ca`（2026-12-02） | 決定が先 |
 | `webauthn-wasm` ほかの未作成の名前 | 1/6 の表 1 | 2 節の範囲に現れない | 入っていない |
 
 試験専用の 8 件は 2026-11-19 から 12-14 の間に入った。`rp-stub` は `D-2026-12-05-3` の (3)(e) が仮称の改名を利用者の決定として記録する（`7d634547` と同じ日付で、日付だけでは前後を比べられない）。
@@ -195,7 +197,7 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 ### 6. 読みが分かれる点（どちらを取るかは決めない）
 
 - `plugin-oidc` が決定より先に仮称で入ったことを、「入る前に決まる」に照らしてどう扱うか。
-- `D-2026-12-22-7` の (3)(m) が試験専用の 8 件を含むか。含む場合、`rp-stub` を除く 7 件は名前が先になり、上の 1 件の名前替えは (3)(m) より前になる。含まない場合、7 件は仮称のままで前後を比べられない。
+- `D-2026-12-22-7` の (3)(m) が試験専用の 8 件を含むか。含む場合、`rp-stub` を除く 7 件は名前が先になり、上の 1 件の名前替えは (3)(m) より前になる。含まない場合、7 件は仮称のままで前後を比べられない。同じ決定の (4)(l) は、(3)(m) を `D-2026-10-23-8`・`D-2026-10-27-8` で決まった値を最終として記録し直したものと読む（記録者の読みで、決定ではない）。
 - 試験専用の仮称の名前替えを「付け替え」に数えるか。
 
 ### 7. 判定の欄（人が記入）
@@ -209,4 +211,5 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 ### 8. 限界と残り
 
 - squash merge のため、PR の中の途中の名前替えは見えない。決定の日付は決定 ID によるもので、spec への記録の commit 時刻ではない。spec の全ての決定は走査していない。
+- `.rs` の走査は `fandhe-auth-<名前>` と `fandhe_auth_<下線形>` の形だけで、接頭辞の無い呼び方は数えていない。
 - 3 節の `coding-rust.md`・`docs/interim/README.md` の記述は、この段では直していない。直すかは利用者に伺う。
