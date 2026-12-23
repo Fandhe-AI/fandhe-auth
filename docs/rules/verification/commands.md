@@ -27,7 +27,7 @@
 | HTML の出力の SafeHtml への限定 | `make html-scan` | `crates/` の本番メンバーで H0〜H11 が 0 件（終了コード 0）。発見的な走査で、人のレビュー（TASK-83）の代わりにならない。`make check` への結線は #5802（UISF-2・UISF-18・TASK-771。名前は暫定） |
 | 秘密値の型の実装の数 | `make secret-impl` | S1 がちょうど 1 件（`crates/secret`）・S2 が 0 件（終了コード 0）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、SECR-31 を確定にしない。`make check` にも入る（TASK-511 8/8。SECR-15・TASK-511。名前は暫定） |
 | 試験の後処理の走査 | `make scan-report` | 対照合格（生 1/1・変種 3/3・陰性 2/2）で `exit: 0` の要約の区画が 1 つ（終了コード 0）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、AAUD-30・AAUD-31 を確定にしない。CI の `build-test` にも入る（TASK-500 5/6。名前は暫定） |
-| 契約テストの本体の語・DB 契約の trait の形（`crates/db-tests/`・`crates/core/src/db_contract*`） | `make db-contract` | W1・G1〜G3 が 0 件で検査不能も無い（終了コード 0）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、AUDB-1・AUDB-3 を確定にしない。`make check` にも入る（TASK-584 8/8。名前は暫定） |
+| 契約テストの本体の語・契約 trait の crate の SQL／ロック／誤りコード・DB 契約の trait の形（`crates/db-tests/`・`crates/core/src/`） | `make db-contract` | W1・W2・G1〜G3 が 0 件で検査不能も無い（終了コード 0）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、AUDB-1・AUDB-3・DPOL-37 を確定にしない。`make check` にも入る（TASK-584 8/8。名前は暫定） |
 | 監査の記録が持つ内部 ID の外への出口（`crates/*/src/`） | `make audit-ids` | R1〜R3 が 0 件で検査不能も無い（終了コード 0。1 = 違反か自己試験の失敗、2 = 検査不能）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、AAUD-42 を確定にしない。`make check` にも入る（TASK-785 4/4。名前は暫定） |
 | 試験用の経路・検証を無効にできる入力の経路 | `make test-paths` | 自己試験が通り、本番メンバーの F1〜F5・E1〜E6 が 0 件で、検査不能も無い（終了コード 0。1 = 違反か自己試験の失敗、2 = 検査不能）。`list I4`〜`I7` は一覧で合否に入れない（`list I5` が環境変数の読み取りの一覧）。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、DPOL-28・DPOL-30・DPOL-32 を確定にしない。`make check` にも入る（TASK-676 8/8。名前は暫定） |
 | Plugin の引数の範囲 | `make plugin-args` | 自己試験が通り、`crates/` の P1〜P3 が 0 件（終了コード 0。1 = 違反か自己試験の失敗、2 = 検査不能。trait が無い間は 2 で、合格として扱わない）。発見的な走査で、人のレビュー（TASK-83）の代わりにならない。`make check` には入れない（PLG-20・TASK-737 2/6。名前は暫定） |
