@@ -78,8 +78,8 @@
 | `UISF-5`・`UISF-2` | `tests/pending_authz_display.rs`・`pending_authz_display_contract.rs`、module 内の単体試験 | 検討中。画面と案内は組込み先 |
 | `UISF-20` | `view_carries_only_client_and_redirect_uri`、`PendingAuthzView` の `login_hint` の `compile_fail` | 検討中。画面の試験は #3833 |
 | `UISF-7`・`PKEY-1` | `src/passkey_start/tests.rs` | `UISF-7` は検討中。画面を開いて待つ確認は組込み先 |
-| `UISF-9`・`SESS-37`・`LIFE-29`・`AUDB-16`・`AUDB-28` | `src/session_list_display/tests.rs`・`contract_tests.rs` | `UISF-9` は検討中。行ごとの不透明な識別子は #1495（`SESS-29`）、ブラウザと OS の名前・国は欄が無い |
-| `UISF-21`・`SESS-36`・`CSRF-26` | `src/session_list_display/revoke_others_tests.rs` | 確定の範囲は広げない。ページの走査は #1497・#2082 |
+| `UISF-9`・`SESS-37`・`LIFE-29`・`AUDB-16`・`AUDB-28`・`AUDB-47` | `src/session_list_display/tests.rs`・`contract_tests.rs` | `UISF-9` は検討中。行ごとの不透明な識別子は #1495（`SESS-29`）、ブラウザと OS の名前・国は欄が無い |
+| `UISF-21`・`SESS-36`・`CSRF-26` | `src/session_list_display/revoke_others_tests.rs` | ステータスは未確認。〔モック〕の確認で、確定の根拠にしない。ページの走査は #1497・#2082 |
 | `UISF-39` | なし | #6452。この段では扱わない |
 
 ## 限界
