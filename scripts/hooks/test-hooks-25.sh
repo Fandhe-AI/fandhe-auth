@@ -424,11 +424,11 @@ ra_scan() { # 標準入力の行から、起動の形（直後にフラグが続
   local n=0 line
   while IFS= read -r line; do
     case "${line}" in '#'* | *'--version'*) continue ;; esac
-    if printf '%s\n' "${line}" | grep -Eq '(^|[ (])cargo[- ]deny --'; then
+    if grep -Eq '(^|[ (])cargo[- ]deny --' < <(printf '%s\n' "${line}"); then
       case "${line}" in *--locked*--disable-fetch* | *--disable-fetch*--locked*) ;; *) n=$((n + 1)) ;; esac
-    elif printf '%s\n' "${line}" | grep -Eq '(^|[ (])cargo audit( |$)'; then
+    elif grep -Eq '(^|[ (])cargo audit( |$)' < <(printf '%s\n' "${line}"); then
       n=$((n + 1))
-    elif printf '%s\n' "${line}" | grep -Eq '(^|[ (])cargo-audit audit'; then
+    elif grep -Eq '(^|[ (])cargo-audit audit' < <(printf '%s\n' "${line}"); then
       case "${line}" in *--no-fetch*) ;; *) n=$((n + 1)) ;; esac
     fi
   done
@@ -478,5 +478,33 @@ ra_fx
 printf '[advisories]\nignore = [ { id = "A" }, { id = "B" } ]\n' > "${fa_root}/deny.toml"
 ra_run "unreadable exception form exits 2" 2
 fa_has "expiry: error line" "audit-run: exception expiry: error (exit 2)"
+
+
+# check-rsa-absent.sh の判定（#7537）: 一致の行の後に長い出力が続いても見落とさない。パイプで grep -q に流すと書き手が Broken pipe になり、一致が「なし」に化ける。
+# script を source し（直接起動でなければ本体は走らない）、cargo-deny を呼ぶ関数を差し替える。長さはパイプの容量（64 KiB）を大きく超える約 2 MiB。
+bp_rsa="${HOOKS_DIR}/../check-rsa-absent.sh"
+bp_pad="awk 'BEGIN { for (i = 0; i < 40000; i++) print \"INFO pad warning 000000000000000000000000000000\" }'"
+# bp_run <名前> <期待の終了コード> <source の後に流す本文>
+bp_run() {
+  local rc=0 out
+  out="$("${HOOK_BASH}" -c "source \"\$1\"; WORK=\"\$2\"; pad() { ${bp_pad}; }; $3" _ "${bp_rsa}" "${work_dir}" 2>&1)" || rc=$?
+  if [ "${rc}" -eq "$2" ]; then
+    pass "$1"
+  else
+    fail "$1" "want exit $2, got ${rc}: ${out:0:400}"
+  fi
+}
+bp_run "rsa-absent: rb_check finds an early bans error in a long output (1)" 1 \
+  'run_bans() { RC=0; }; judge_bans() { printf "BANNED 0\nINFO x error 1\n"; pad; }; rb_check d e >/dev/null'
+bp_run "rsa-absent: rb_check passes a long output without an error line (0)" 0 \
+  'run_bans() { RC=0; }; judge_bans() { printf "BANNED 0\n"; pad; }; rb_check d e >/dev/null'
+bp_run "rsa-absent: rb_expect finds its early lines in a long output (0)" 0 \
+  'rb_check() { printf "BANNED 0\nINFO banned error 1\n"; pad; }; rb_expect BP d 0 0 "INFO banned error 1"'
+bp_run "rsa-absent: rb_expect still fails when the expected line is absent (1)" 1 \
+  'rb_check() { printf "BANNED 0\n"; pad; }; rb_expect BP d 0 0 "INFO banned error 1"'
+# main の末尾の「ほかの bans の error が残る」の分岐だけを取り出して流す。
+# shellcheck disable=SC2016 # 別のシェルの中で展開させるため単引用符のままにする
+bp_run "rsa-absent: the remaining-bans-error message survives a long summary (0)" 0 \
+  'b_info="$(printf "x error 1\n"; pad)"; log() { case "$*" in *"DPOL-18 is not satisfied"*) exit 0 ;; *) exit 1 ;; esac; }; eval "$(awk "/^  if .*b_info.* error /,/^  fi\$/" "$1")"; exit 1'
 
 finish "part 25"

@@ -38,7 +38,8 @@ archive="${deny_dir}.tar.gz"
 curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
   --connect-timeout 20 --max-time 60 -o "${work_dir}/${archive}" \
   "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${archive}"
-(cd "${work_dir}" && echo "${CARGO_DENY_SHA256}  ${archive}" | sha256sum -c -)
+# bash 3.2 は、サブシェルの中の失敗で親を止めないことがある。照合の失敗は明示して止める。
+(cd "${work_dir}" && echo "${CARGO_DENY_SHA256}  ${archive}" | sha256sum -c -) || die2 "checksum mismatch"
 tar -xzf "${work_dir}/${archive}" -C "${work_dir}" "${deny_dir}/cargo-deny"
 install -m 0755 "${work_dir}/${deny_dir}/cargo-deny" "${bin_dir}/cargo-deny"
 
