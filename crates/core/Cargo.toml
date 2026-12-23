@@ -36,9 +36,14 @@ proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # （D-2026-12-14-1 の (3)(c) の常設の承認。期限 2027-06-14）。
 serde = { version = "1.0.230", default-features = false }
 # 試験専用: 戻り先の負の試験（UISF-6・CSRF-35）で、受け付けた値を WHATWG の URL として解決し、別の origin を指さないことを確かめる
-# （解決を試験側で自作しない）。既に Cargo.lock にある版。範囲は fandhe-auth-core の dev-dependencies だけで、本番の依存の木に入れない
+# （解決を試験側で自作しない）。宛先の許可リストの対照（HOST-8）でも使い、受け付けた host・port・path の読みが食い違わないことを確かめる。
+# 既に Cargo.lock にある版。範囲は fandhe-auth-core の dev-dependencies だけで、本番の依存の木に入れない
 # （D-2026-12-14-1 の (3)(c) の常設の承認。期限 2027-06-14）。
 url = { version = "2.5.9", default-features = false }
+# 試験専用: 発行経路のトークンに RS256 の実署名をする口で、鍵を実行時に生成する（ring は RSA の鍵を作れない。SIGN-51）。
+# 本番の署名 crate の採用ではなく D-2026-12-17-5 の (3)(c)(i) の実施でもない（1.19.0 は Cargo.lock にある版。版と feature は crates/trial-deps と同じ）。
+# 範囲は fandhe-auth-core の dev-dependencies だけで、本番の依存の木に入れない（D-2026-12-14-1 の (3)(c) の常設の承認。期限 2027-06-14）。
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 
 [lints]
 workspace = true

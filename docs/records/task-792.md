@@ -1,0 +1,111 @@
+# TASK-792 署名鍵の部品の依存の検査と、外部 IdP の JWT の拒否の記録
+
+`TASK-792` の記録の置き場。根拠は `SIGN-62`・`SIGN-63`（どちらも検討中）。6 段のうち、今は 2/6（#5342）の節だけがある。
+3/6〜6/6（#5343〜#5346）は各 Issue でこのファイルに節を足す。
+
+この文書は時点の記録で、規則の正本ではない。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
+`LIB-15` の判定の記録にも、置き場の移し替えの確認（`D-2026-12-03-20` の (4)(c)(i)）の記録にも当たらない。
+spec の本文は転記せず ID で引く。
+
+## 2/6 依存の検査の結果（#5342）
+
+### 1. 目的と範囲
+
+- 1/6 で入れた依存の検査（`make sign-deps`。契約は `docs/rules/makefile/sign-deps-contract.md`）を流し、結果と対象の部品の一覧を記録する。
+- 関連する ID: `SIGN-41`・`SIGN-42`・`DPOL-1`・`LIB-2`。
+- 範囲外: `SIGN-63` の試験（#5343〜#5345）、検査と試験の文書化と全体の実行（#5346）。
+
+### 2. 基準
+
+- 実行した日: 2026-12-23。
+- base: `origin/main` の `f805e5e2`。
+- spec の pin: `e28b49f5e2c91de86b8f8f6541a26b7ee8ae07a7`（`docs/spec`）。`SIGN-62` の行と `TASK-356`・`TASK-792` の見出しは、この ref を GitHub の API で読んだ。
+- ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、rustc 1.100.0 (0ef1bc386 2026-11-09)。
+
+### 3. 実行したコマンドと結果
+
+| 順 | 対象 | コマンド | 終了コード・結果 |
+|---|---|---|---|
+| 1 | `gate` の 4 crate の依存 | `make sign-deps` | 0。自己試験 G1〜G8 合格、各 crate 0 件 |
+| 2 | `core` の木（補助の照合） | `cargo tree --locked -p fandhe-auth-core --all-features -e normal,build --target all --prefix none` | 0。該当 0 件 |
+| 3 | `db-tests` の木 | 同上（`-p fandhe-auth-db-tests`） | 0。該当 0 件 |
+| 4 | `adapter-pg` の木 | 同上（`-p fandhe-auth-adapter-pg`） | 0。該当 0 件 |
+| 5 | `minimal-host` の木 | 同上（`-p fandhe-auth-minimal-host`） | 0。該当 0 件 |
+| 6 | workspace の member | `cargo tree --locked --workspace --depth 0 --prefix none --format '{p}'` | 0。14 件 |
+
+順 2〜5 は script と別の数え方で、各行の 1 列目（crate 名）を、`scripts/check-lib-deps.sh` の区分 `http` の名前
+（完全一致 12 件と接頭辞 `fandhe-backend-` の 1 件）に照らして数えた。script は `-e features,normal,build` で流す。
+
+順 1 の出力（全行）:
+
+```text
+[check-sign-deps.sh] selftest ok (G1-G8)
+[check-sign-deps.sh] scan fandhe-auth-core: 0
+[check-sign-deps.sh] scan fandhe-auth-db-tests: 0
+[check-sign-deps.sh] scan fandhe-auth-adapter-pg: 0
+[check-sign-deps.sh] scan fandhe-auth-minimal-host: 0
+[check-sign-deps.sh] ok: no HTTP framework dependency in signing key crates (SIGN-62)
+```
+
+### 4. 対象の部品の一覧
+
+`SIGN-62` の仮称（`KeyStore`・`SigningKeyProvider`）と下の型名の対応は、書き手の読みで、決定ではない。
+
+(A) script の所在の表（`SENTINELS`）にある 7 件。順 1 で、表の全ファイルと固定の文字列があることも確かめられている。
+
+| crate | ファイル（`src/` から） | 部品 | 役割 |
+|---|---|---|---|
+| `core` | `db_contract/signing_key.rs` | `SigningKeyStore`（ほかに `NewSigningKey`・`SigningKeyId`） | 登録・有効な鍵の切り替え・有効な kid の読み取りの契約 |
+| `core` | `es256_sign.rs` | `Es256SignPort`・`sign_es256` | ES256 の署名の口 |
+| `core` | `rs256_sign.rs` | `Rs256SignPort`・`Rs256SigningKey`・`sign_rs256` | RS256 の署名の口 |
+| `core` | `jws_issue.rs` | `issue_compact`・`IssueKeys`・`issue_for_client` | 署名の口を使う発行の組み立て |
+| `db-tests` | `contract/signing_key.rs` | `cases<S: SigningKeyStore>` | 契約テスト |
+| `adapter-pg` | `signing_key.rs` | `PgSigningKeyStore`・`install_signing_key_schema` | PostgreSQL での実装 |
+| `minimal-host` | `memory_store/ops.rs` | `impl SigningKeyStore for MemoryStore` | メモリでの実装 |
+
+(B) 所在の表に無いが、`gate` の crate にあるため依存の検査の範囲に入るもの（例で、網羅ではない）。
+
+- `minimal-host` の `memory_store/signing.rs`（登録と切り替えの状態変更の中身）
+- `core` の `signing_alg.rs`（`SigningAlg`）
+
+(C) `out` の crate にある、名前の似たもの（区分は変えていない。見直すかは人が決める）。
+
+- `rp-stub` の `AssertionSigningKey`: RP の側のアサーションの鍵を持つ試験用の代役
+- `client`・`plugin-oidc` の JWKS: 検証側の公開鍵
+
+(D) まだ無いもの。この結果はそれらを含まない。
+
+- 本番の署名の口の実装（コード内の印は `TODO(#436)`。#436 は閉じている）
+- JWKS の公開（`TASK-356`）
+
+### 5. crate の区分
+
+| 区分 | 件数 | crate（接頭辞 `fandhe-auth-` を除く） |
+|---|---|---|
+| `gate`（合否に入れる） | 4 | `core`・`db-tests`・`adapter-pg`・`minimal-host` |
+| `out`（対象外） | 10 | `secret`・`client`・`plugin-oidc`・`rp-stub`・`console-stub`・`it-harness`・`e2e-harness`・`load-harness`・`trial-deps`・`backend` |
+
+正は `docs/rules/makefile/sign-deps-contract.md`。区分は暫定で、理由は同ファイルにある。
+
+### 6. 限界
+
+- 見たのは依存の有無だけ。`SIGN-62` のうち、拡張点の中の DB・ネットワークへの接触の走査と、状態変更を鍵管理部だけが行うことは見ていない。
+  関係する Issue は `TASK-348` の #1187・#1188（実行した日にどちらも open）。受け先とするかは人が決める。
+- 表に無い名前の枠組み、dev の依存、組込み先の実装と最終バイナリは見えない。
+- `--all-features` は解決を見るだけで、本番の構成の監査ではない（`DPOL-31`）。
+- 署名と鍵の置き場の予定は任意の別 crate だが、今の行が有効なまま（`D-2026-12-03-20` の (4)(c)）。
+- 合格は `SIGN-62` を確定にせず（`ACPT-7`）、人のレビュー（`TASK-83`）の代わりにもならない。
+
+### 7. 気づき（この段では直さない）
+
+- 本番の署名の口の実装を指す `TODO(#436)` の追跡先（#436）は閉じている。付け替えるかは人が決める。
+
+### 8. 受け入れ条件との対応
+
+| 受け入れ条件（#5342） | 対応 |
+|---|---|
+| 検査が通る | 3 章の順 1（終了コード 0） |
+| 結果の出力を記録している | 3 章の出力 |
+| 対象の部品が一覧になっている | 4 章 |
+
+判定: （空。人が記入する）

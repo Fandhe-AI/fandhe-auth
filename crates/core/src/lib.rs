@@ -11,7 +11,7 @@
 //! 次の module のうち `rp_config` 以外は、置き場と名前が提案で、人の確認待ち（`db_contract` の特記は下のとおり）。
 //! - [`ports`]（時刻・乱数の口）・[`external_assertion`]（外部ログインの検証結果の型。`PLG-11`）・[`auth_config`]（設定の型と既定値。`HOST-17`）・
 //!   [`external_login`]（外部ログインの開始の入口）・[`plugin_registry`]（Plugin の登録簿の入口）・[`host_authorizer`]（組込み先の認可のポートの契約と誤りの型）・
-//!   [`outbound_http`]（外向き通信の口の契約と誤りの型）・[`auth_event_sink`]（イベント・監査の送出のポート）・[`signing_alg`]（署名方式
+//!   [`outbound_http`]（外向き通信の口の契約・誤りの型と接続ごとの宛先の許可リスト・接続に絞った口）・[`auth_event_sink`]（イベント・監査の送出のポート）・[`signing_alg`]（署名方式
 //!   〔ES256 既定・RS256 互換〕の型と登録の指定からの選択）・[`ui_safety`]（画面が守る安全条件の型。描画そのものは持たない。LIB-1）。
 //!   検証部の設定の型は crate 内の `jws_verify` に置く（仮称・人の確認待ち。TASK-353 1/8）。
 //! - [`db_contract`]: 認証 DB の契約 trait の置き場。core の module とする案は 2026-12-01 に利用者から委任を受けた主エージェントの案で、
@@ -22,7 +22,7 @@
 //! - `provider_profile`: 開発プロファイルの選択と localhost の判定（`OPRV-73`・`DPOL-32`）。crate 内にとどめる。
 //! - `csrf_gate`: CSRF の Gate の判定（`CSRF-1`）の入出力の型・判定（パス除外の完全一致を含む）・判定表。置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名は仮称で、名前の確定は人が行う（TASK-523）。2026-12-21 の追記: 公開に変えた（`TASK-524` 3/8。#627 のコメントの決定で、spec に記録なし）。
 //! - `unicode_text`: 表示名の検査に使う Unicode 18.0.0 の判定（拒否する符号位置・前後の空白・NFC）。crate 内にとどめる。
-//! - `logout_token`: Logout Token のクレームの組み立てと署名への接続（`RVPG-7`・`RVPG-9`。TASK-379 1/8・5/8。置き場は core で、本体で先に作り送出の実行は組込み先とする `D-2026-12-19-4`）。crate 内にとどめ、`LIB-15` の判定は未記録。
+//! - `logout_token`: Logout Token のクレームの組み立てと署名への接続（`RVPG-7`・`RVPG-9`。TASK-379 1/8・5/8・6/8。置き場は core で、本体で先に作り送出の実行は組込み先とする `D-2026-12-19-4`）。crate 内にとどめ、`LIB-15` の判定は未記録。
 //!
 
 //! ログイン・ログアウトの戻り先 `return_to` の検査は [`return_to`] に置く（置き場は core の module とする案で、2026-12-02 に利用者が選んだ主エージェントの案。決定ではなく spec に記録なし。`D-2026-11-20-3` で未決。CSRF-33〜35）。

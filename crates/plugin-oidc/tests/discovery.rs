@@ -8,7 +8,8 @@ use std::sync::Mutex;
 use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
+    OutboundRequest, OutboundResponse,
 };
 use fandhe_auth_plugin_oidc::discovery::{
     DiscoveryLimits, DiscoveryVerified, verify_connection_discovery,
@@ -113,12 +114,22 @@ fn limits() -> DiscoveryLimits {
     DiscoveryLimits::new(LIMIT)
 }
 
+// issuer の値ごとに、実際の取得先を登録する。取得先を作れない値の試験は、固定の取得先を登録する。
+fn allowlist(id: &str, issuer_value: &str) -> OutboundAllowlist {
+    let base = issuer_value.strip_suffix('/').unwrap_or(issuer_value);
+    let url = format!("{base}/.well-known/openid-configuration");
+    let id = ConnectionId::new(id).unwrap();
+    OutboundAllowlist::new(id.clone(), [url.as_str()])
+        .unwrap_or_else(|_| OutboundAllowlist::new(id, [DISCOVERY]).unwrap())
+}
+
 fn run(issuer_value: &str, fake: &Fake) -> Result<DiscoveryVerified, PluginError> {
+    let list = allowlist("a", issuer_value);
     block_on(verify_connection_discovery(
         &issuer("a", issuer_value),
         &key_source("a", JWKS),
         &limits(),
-        fake,
+        &ConnectionOutbound::new(&list, fake),
     ))
 }
 
@@ -246,11 +257,12 @@ fn plg_30_compares_values_after_unescaping() {
 #[test]
 fn plg_30_refuses_to_send_for_other_connection_or_unsafe_issuer() {
     let fake = Fake::reply(200, document(ISSUER, JWKS));
+    let list = allowlist("a", ISSUER);
     let r = block_on(verify_connection_discovery(
         &issuer("a", ISSUER),
         &key_source("b", JWKS),
         &limits(),
-        &fake,
+        &ConnectionOutbound::new(&list, &fake),
     ));
     assert_eq!(r.unwrap_err(), PluginError::Issuer);
     for bad in [
@@ -456,11 +468,12 @@ fn plg_30_rejects_unclosed_deep_nesting_without_panic() {
     // 本文の上限はこの試験だけの仮の値。大きさの超過で拒否されないようにする。
     let limits = DiscoveryLimits::new(body.len());
     let fake = Fake::reply(200, body);
+    let list = allowlist("a", ISSUER);
     let r = block_on(verify_connection_discovery(
         &issuer("a", ISSUER),
         &key_source("a", JWKS),
         &limits,
-        &fake,
+        &ConnectionOutbound::new(&list, &fake),
     ));
     assert_eq!(r.unwrap_err(), PluginError::InvalidResponse);
     assert_eq!(fake.urls(), vec![DISCOVERY]);
@@ -471,11 +484,12 @@ fn plg_30_enforces_body_limit() {
     let body = document(ISSUER, JWKS);
     for (limit, ok) in [(body.len(), true), (body.len() - 1, false)] {
         let fake = Fake::reply(200, body.clone());
+        let list = allowlist("a", ISSUER);
         let r = block_on(verify_connection_discovery(
             &issuer("a", ISSUER),
             &key_source("a", JWKS),
             &DiscoveryLimits::new(limit),
-            &fake,
+            &ConnectionOutbound::new(&list, &fake),
         ));
         match r {
             Ok(_) => assert!(ok),
@@ -493,11 +507,13 @@ fn secr_23_debug_and_display_do_not_leak_values() {
     let value = format!("https://idp.example/{S}");
     let jwks_uri = format!("https://idp.example/{S}/jwks");
     let body = format!("{{\"issuer\":\"{value}\",\"jwks_uri\":\"{jwks_uri}\",\"note\":\"{S}\"}}");
+    let list = allowlist("a", &value);
+    let fake = Fake::reply(200, body.clone());
     let ok = block_on(verify_connection_discovery(
         &issuer("a", &value),
         &key_source("a", &jwks_uri),
         &limits(),
-        &Fake::reply(200, body.clone()),
+        &ConnectionOutbound::new(&list, &fake),
     ))
     .unwrap();
     let err = run(&value, &Fake::reply(200, body)).unwrap_err();
@@ -511,7 +527,39 @@ fn discovery_future_is_send() {
     fn send<T: Send>(_: &T) {}
     let fake = Fake::reply(200, document(ISSUER, JWKS));
     let (i, k, l) = (issuer("a", ISSUER), key_source("a", JWKS), limits());
-    let future = verify_connection_discovery(&i, &k, &l, &fake);
+    let list = allowlist("a", ISSUER);
+    let scoped = ConnectionOutbound::new(&list, &fake);
+    let future = verify_connection_discovery(&i, &k, &l, &scoped);
     send(&future);
     block_on(future).unwrap();
+}
+
+// 送信前の拒否は種別だけでは通信の失敗と区別できないので、内側の口の送信回数で確かめる。
+#[test]
+fn host_9_refuses_to_send_outside_the_allowlist_or_for_another_connection() {
+    for (case, list, want_ok) in [
+        ("same connection", allowlist("a", ISSUER), true),
+        (
+            "not in the allowlist",
+            allowlist("a", "https://other.example"),
+            false,
+        ),
+        // 取得先は両方の許可リストにある。拒否の理由は接続の取り違えだけ。
+        ("another connection", allowlist("b", ISSUER), false),
+    ] {
+        let fake = Fake::reply(200, document(ISSUER, JWKS));
+        let got = block_on(verify_connection_discovery(
+            &issuer("a", ISSUER),
+            &key_source("a", JWKS),
+            &limits(),
+            &ConnectionOutbound::new(&list, &fake),
+        ));
+        if want_ok {
+            got.unwrap();
+            assert_eq!(fake.urls(), vec![DISCOVERY], "{case}");
+        } else {
+            assert_eq!(got.unwrap_err(), PluginError::IdpUnavailable, "{case}");
+            assert!(fake.urls().is_empty(), "{case}");
+        }
+    }
 }

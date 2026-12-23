@@ -22,6 +22,7 @@ use crate::access_claims::sid::constancy_tests::{KeyMaterial, RingSidMac};
 use crate::access_claims::sid::{SidLineageId, derive_sid};
 use crate::access_claims::sub::issuance_tests::RingSubMac;
 use crate::access_claims::sub::{SubjectSector, derive_sub};
+use crate::auth_config::AuthConfig;
 use crate::db_contract::{OutboxJti, PrincipalId};
 use crate::dpop::base64url;
 use crate::dpop::json_shape::{decode_string, top_level_members};
@@ -41,7 +42,7 @@ const ISSUED_AT: u64 = 1_700_000_000;
 const REVOKED_AT: u64 = ISSUED_AT + 60;
 /// 合成の期限の長さ。要求値ではない。
 const TOKEN_LIFETIME: u64 = 600;
-const LOGOUT_LIFETIME: u32 = 100;
+const LOGOUT_LIFETIME: u64 = 100;
 /// 検証側・発行側の定数と共有しない期待値。
 const EXPECTED_EVENTS: &str = "{\"http://schemas.openid.net/event/backchannel-logout\":{}}";
 
@@ -292,7 +293,9 @@ fn notify(
     })
     .expect("logout claims");
     let now_ms = i64::try_from(REVOKED_AT * 1000).expect("now");
-    let lifetime = LogoutTokenLifetime::from_secs(LOGOUT_LIFETIME).expect("non zero");
+    let config = AuthConfig::new()
+        .with_logout_token_lifetime(std::time::Duration::from_secs(LOGOUT_LIFETIME));
+    let lifetime = LogoutTokenLifetime::from_config(&config).expect("accepted");
     let token = issue_logout_token(&claims, now_ms, lifetime, None, keys).expect("issue");
     tally.issued += 1;
 

@@ -1,6 +1,6 @@
 //! 試験専用の口・JWKS・生成器（5/8〜7/8 が使い回す）。
 //! ES256 は試験専用の `ring`（本番の依存の木に入らない。DPOL-10・K7）で実署名する。鍵は実行時に作り、固定値を置かない。
-//! RS256 は合成の値（暗号として正しい署名ではない〔モック〕）。実鍵での検証は TODO(#436)。
+//! このファイルの RS256 は合成の値（暗号として正しい署名ではない〔モック〕）。実鍵の口は `issued_tokens`、本番の口は TODO(#436)。
 //! JWKS の形は試験用で、本番の形の決定ではない（TASK-356）。
 
 use std::cell::Cell;
@@ -166,6 +166,16 @@ pub(crate) fn kid(s: &str) -> SigningKeyId {
 }
 
 pub(crate) fn test_jwks(es: &RingEs256, es_kid: &SigningKeyId, rs_kid: &SigningKeyId) -> TestJwks {
+    test_jwks_with_modulus(es, es_kid, rs_kid, &SyntheticRs256::modulus())
+}
+
+/// RSA の公開の modulus を引数で受ける形。指数は 65537。
+pub(crate) fn test_jwks_with_modulus(
+    es: &RingEs256,
+    es_kid: &SigningKeyId,
+    rs_kid: &SigningKeyId,
+    modulus: &[u8],
+) -> TestJwks {
     let pubkey = es.public();
     TestJwks {
         keys: vec![
@@ -183,10 +193,7 @@ pub(crate) fn test_jwks(es: &RingEs256, es_kid: &SigningKeyId, rs_kid: &SigningK
                 kid: rs_kid.as_str().to_owned(),
                 kty: "RSA",
                 alg: "RS256",
-                params: vec![
-                    ("n", base64url::encode(&SyntheticRs256::modulus())),
-                    ("e", "AQAB".to_owned()),
-                ],
+                params: vec![("n", base64url::encode(modulus)), ("e", "AQAB".to_owned())],
             },
         ],
     }
