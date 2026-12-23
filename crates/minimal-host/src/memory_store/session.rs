@@ -61,6 +61,10 @@ impl SessionRow {
     }
 
     /// トークンの持ち主になれるか。復旧セッションはならない（`LIFE-29`）。
+    ///
+    /// スコープ未保存（`None`）の行も持ち主にする。`assign_session_scope` が未実装で、ログインの行は全て `None` のため。
+    // TODO(TASK-716): スコープの保存を入れるとき（#5201。担当の段は未定）に、`None` の扱いを見直す
+    // （契約の `session_authentication` は `None` を制限の無いセッションとして扱わないことを求める）。
     pub(super) fn serves_tokens(&self, now_ms: i64) -> bool {
         self.valid(now_ms) && self.scope != Some(SessionScope::RecoveryPasskeyRegistration)
     }
