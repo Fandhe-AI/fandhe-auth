@@ -1,21 +1,28 @@
-//! 本体の外向き通信の口で GET を 1 回送り、応答を受けられる形かまで確かめる（`PLG-22`・`HOST-9`）。
+//! 接続に絞った外向き通信の口で GET を 1 回送り、応答を受けられる形かまで確かめる（`PLG-22`・`HOST-9`）。
 
-use fandhe_auth_core::external_login::PluginError;
+use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+    ConnectionOutbound, OutboundError, OutboundHttp, OutboundMethod, OutboundRequest,
+    OutboundResponse,
 };
 
 /// `url` へ本文・ヘッダの無い GET を 1 回だけ送る。再試行せず、`Location` は読まない。
 ///
+/// - 前提: `connection_id` は取得する接続の ID。`http` の接続と違えば送らない（`IdpUnavailable`）。
 /// - 戻り値: 状態が 200 で、本文が `max_body_len` バイト以下の応答。
 /// - エラー: 通信の失敗と 5xx は `IdpUnavailable`。それ以外の状態・大きさの超過・受けられない形は `InvalidResponse`。
 ///
 /// 大きさの検査は受信の後で、受信中の上限と打ち切り時間は `http` の実装が持つ。
 pub(crate) async fn get_once<H: OutboundHttp + ?Sized>(
-    http: &H,
+    http: &ConnectionOutbound<'_, H>,
+    connection_id: &ConnectionId,
     url: String,
     max_body_len: usize,
 ) -> Result<OutboundResponse, PluginError> {
+    // 別の接続の口との取り違えは、許可リスト外と同じく送信前に拒否する（`HOST-8`）。
+    if http.connection_id() != connection_id {
+        return Err(plugin_error(OutboundError::Denied));
+    }
     let response = http
         .send(OutboundRequest::new(OutboundMethod::Get, url))
         .await
