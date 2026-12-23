@@ -4,6 +4,7 @@
 //! 失敗の表示に出るのは case id・種別・方式・件数・理由だけで、トークンとクレームの値は出さない。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{BuildHasher, RandomState};
 
 use super::downstream_negative_cases::{PER_CELL, Row, rows};
 use super::*;
@@ -11,10 +12,9 @@ use super::*;
 const KID: &str = "k1";
 const MAX_LEN: usize = 4_096;
 
-#[derive(Debug, Clone)]
 enum Val {
-    Str(String),
-    Arr(String),
+    Str(SecretString),
+    Arr(SecretString),
     Int(i64),
     Events,
 }
@@ -37,19 +37,19 @@ fn valid_claims(kind: TokenKind, n: usize) -> Claims {
         .iter()
         .map(|&name| {
             let v = match name {
-                "iss" => Val::Str(ISS.into()),
-                "aud" if n.is_multiple_of(2) => Val::Str(AUD.into()),
-                "aud" => Val::Arr(AUD.into()),
+                "iss" => Val::Str(SecretString::new(ISS)),
+                "aud" if n.is_multiple_of(2) => Val::Str(SecretString::new(AUD)),
+                "aud" => Val::Arr(SecretString::new(AUD)),
                 "exp" => Val::Int(NOW + 10),
                 "iat" => Val::Int(NOW - 10),
                 "events" => Val::Events,
-                _ => Val::Str(format!("{name}-{n}")),
+                _ => Val::Str(SecretString::new(format!("{name}-{n}"))),
             };
             (name, v)
         })
         .collect();
     if kind == TokenKind::Logout {
-        c.push(("sid", Val::Str(format!("sid-{n}"))));
+        c.push(("sid", Val::Str(SecretString::new(format!("sid-{n}")))));
     }
     c
 }
@@ -60,21 +60,31 @@ fn set(claims: &mut Claims, name: &'static str, value: Val) {
 }
 
 /// 署名の印。鍵の名前と署名の対象の両方に結び付く。
-fn stamp(signer: &str, signing_input: &str) -> String {
-    format!("sig:{signer}:{}", signing_input.replace('.', ":"))
+fn stamp(signer: &str, signing_input: &str) -> SecretString {
+    SecretString::new(format!("sig:{signer}:{}", signing_input.replace('.', ":")))
 }
 
 fn header_part(alg: &str, typ: &str, kid: &str) -> String {
     format!("alg={alg};typ={typ};kid={kid}")
 }
 
-fn payload_part(claims: &Claims) -> String {
-    format!("{claims:?}").replace('.', "~")
+/// クレームの名前・型・値を 1 本の部分にする。区切りの `.` は含めない。
+fn payload_part(claims: &Claims) -> SecretString {
+    let parts: Vec<String> = claims
+        .iter()
+        .map(|(name, v)| match v {
+            Val::Str(x) => format!("{name}=s:{}", x.expose()),
+            Val::Arr(x) => format!("{name}=a:{}", x.expose()),
+            Val::Int(x) => format!("{name}=i:{x}"),
+            Val::Events => format!("{name}=events"),
+        })
+        .collect();
+    SecretString::new(parts.join(";").replace('.', "~"))
 }
 
 /// 提示する 1 件と、その件の鍵・署名の口の方式・検証時刻。
 struct Input {
-    token: String,
+    token: SecretString,
     decoder: ExactDecoder,
     policy: VerifierPolicy,
     keys: Vec<JwkEntry>,
@@ -84,8 +94,8 @@ struct Input {
 
 /// 提示されるヘッダ・ペイロードが用意したものと一致するときだけ解析の結果を返す偽の口。
 struct ExactDecoder {
-    header: String,
-    payload: String,
+    header: SecretString,
+    payload: SecretString,
     alg: String,
     typ: String,
     kid: String,
@@ -100,7 +110,7 @@ impl JwsDecodePort for ExactDecoder {
         payload: &SecretString,
     ) -> Result<DecodedSegments, DecodeFailed> {
         self.calls.set(self.calls.get() + 1);
-        if header.expose() != self.header || payload.expose() != self.payload {
+        if header.expose() != self.header.expose() || payload.expose() != self.payload.expose() {
             return Err(DecodeFailed);
         }
         let claims = self
@@ -108,8 +118,8 @@ impl JwsDecodePort for ExactDecoder {
             .iter()
             .map(|(name, v)| {
                 let v = match v {
-                    Val::Str(x) => s(x),
-                    Val::Arr(x) => ClaimValue::StrArray(vec![SecretString::new(x.as_str())]),
+                    Val::Str(x) => ClaimValue::Str(x.clone()),
+                    Val::Arr(x) => ClaimValue::StrArray(vec![x.clone()]),
                     Val::Int(x) => ClaimValue::Int(*x),
                     Val::Events => {
                         ClaimValue::Object(vec![SecretString::new(BACKCHANNEL_LOGOUT_EVENT)])
@@ -143,7 +153,7 @@ impl ThinJwsVerifyPort for StampPort {
         signature: &SecretString,
     ) -> Result<(), SignatureRejected> {
         self.calls.set(self.calls.get() + 1);
-        if signature.expose() == stamp(&key.kid, signing_input.expose()) {
+        if signature.expose() == stamp(&key.kid, signing_input.expose()).expose() {
             Ok(())
         } else {
             Err(SignatureRejected)
@@ -187,16 +197,21 @@ impl Parts {
         let payload = payload_part(&self.claims);
         let signed_header = header_part(self.alg, self.typ, &self.kid);
         let signature = if self.empty_signature {
-            String::new()
+            SecretString::new("")
         } else {
-            stamp(&self.signer, &format!("{signed_header}.{payload}"))
+            let signing_input = format!("{signed_header}.{}", payload.expose());
+            stamp(&self.signer, &signing_input)
         };
         let shown_alg = self.rewritten_alg.unwrap_or(self.alg);
         let header = header_part(shown_alg, self.typ, &self.kid);
         Input {
-            token: format!("{header}.{payload}.{signature}"),
+            token: SecretString::new(format!(
+                "{header}.{}.{}",
+                payload.expose(),
+                signature.expose()
+            )),
             decoder: ExactDecoder {
-                header,
+                header: SecretString::new(header),
                 payload,
                 alg: shown_alg.into(),
                 typ: self.typ.into(),
@@ -250,13 +265,13 @@ fn negative(row: &Row, from: TokenKind, to: TokenKind, alg: AllowedAlg, n: usize
                 "http://issuer.example",
                 "https://ISSUER.example",
             ][n % 4];
-            set(&mut p.claims, "iss", Val::Str(iss.into()));
+            set(&mut p.claims, "iss", Val::Str(SecretString::new(iss)));
         }
         "aud_mismatch" => {
             let aud = match n % 3 {
-                0 => Val::Str("other".into()),
-                1 => Val::Arr("other".into()),
-                _ => Val::Str(format!("{AUD}x")),
+                0 => Val::Str(SecretString::new("other")),
+                1 => Val::Arr(SecretString::new("other")),
+                _ => Val::Str(SecretString::new(format!("{AUD}x"))),
             };
             set(&mut p.claims, "aud", aud);
         }
@@ -276,7 +291,8 @@ fn negative(row: &Row, from: TokenKind, to: TokenKind, alg: AllowedAlg, n: usize
             p.claims = valid_claims(from, n);
             // ID の形は `nonce` の有無を交互にし、禁止と必須の欠けの両方を通す。
             if from == TokenKind::Id && n.is_multiple_of(2) {
-                p.claims.push(("nonce", Val::Str(format!("nonce-{n}"))));
+                let nonce = SecretString::new(format!("nonce-{n}"));
+                p.claims.push(("nonce", Val::Str(nonce)));
             }
         }
         unknown => panic!("unknown case id {unknown}"),
@@ -296,7 +312,7 @@ fn run_input(input: &Input) -> Outcome {
         alg: input.port_alg,
         calls: Cell::new(0),
     };
-    let token = PresentedToken::new(SecretString::new(input.token.as_str()));
+    let token = PresentedToken::new(input.token.clone());
     let result = (|| {
         let jws = check_shape(&input.policy, token)?.decode(&input.decoder)?;
         let header = check_header(&input.policy, jws)?;
@@ -329,13 +345,13 @@ fn downstream_run_accepts_none_of_the_listed_inputs() {
                 kind_of(row.from)
             };
             for alg in ALGS {
+                // 重複の検査はハッシュで行い、トークンを集めて持たない。
+                let hasher = RandomState::new();
                 let mut tokens = BTreeSet::new();
-                let mut count = 0;
                 for n in 0..PER_CELL {
                     let input = negative(&row, from, to, alg, n);
                     let out = run_input(&input);
-                    tokens.insert(input.token);
-                    count += 1;
+                    tokens.insert(hasher.hash_one(input.token.expose()));
                     let at = (row.case_id, to, alg, n);
                     let Err(reason) = out.result else {
                         row_accepted += 1;
@@ -357,15 +373,14 @@ fn downstream_run_accepts_none_of_the_listed_inputs() {
                     assert_eq!(out.signature_calls, want, "{at:?} {reason}");
                     *reasons.entry(reason).or_default() += 1;
                 }
-                assert_eq!(count, 100, "{} {to:?} {alg:?}", row.case_id);
-                assert_eq!(tokens.len(), count, "{} {to:?} {alg:?}", row.case_id);
+                assert_eq!(tokens.len(), PER_CELL, "{} {to:?} {alg:?}", row.case_id);
                 cells += 1;
-                row_total += count;
+                row_total += PER_CELL;
             }
         }
         // ID の形を流す 2 行は、片方の経路だけで通らないように内訳も固定する。
         if ["shape_id_to_access", "shape_id_to_logout"].contains(&row.case_id) {
-            let want = BTreeMap::from([("forbidden_claim", 100), ("missing_claim", 100)]);
+            let want = BTreeMap::from([("forbidden_claim", PER_CELL), ("missing_claim", PER_CELL)]);
             assert_eq!(reasons, want, "{}", row.case_id);
         }
         println!(
