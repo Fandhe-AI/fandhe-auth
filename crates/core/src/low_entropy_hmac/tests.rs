@@ -115,7 +115,7 @@ fn eight_digits(rng: &FixedRng) -> String {
 }
 
 fn user_code_like(rng: &FixedRng) -> String {
-    const A: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
+    use crate::device_authorization::user_code::USER_CODE_ALPHABET as A;
     let mut b = [0u8; 8];
     rng.fill(&mut b).expect("fixed rng does not fail");
     let s: String = b
