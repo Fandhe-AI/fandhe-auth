@@ -20,6 +20,8 @@
 | 道具の版 | `cargo-deny --version`・`cargo-audit audit --version` の出力 |
 | 実行の結果 | `audit-run: result: ` の値。参考結果で、中身の判定は人が行う（`DPOL-35`） |
 | 例外の期限の確認 | `audit-run: exception expiry: ` の行（`ok`／`findings (exit 1)`／`error (exit N)`）。行が無いときは「未確認」 |
+| deny.toml の設定の確認 | `audit-run: deny settings: ` の行（`ok`／`findings (exit 1)`／`error (exit N)`）。行が無いときは「未確認」 |
+| 例外の前提の確認 | `audit-run: exception basis: ` の行（同上）。行が無いときは「未確認」 |
 | 実行の前後で DB・Cargo.lock が不変か | `audit-run: invariant: ` の行（`unchanged`／`changed (...)`／`unreadable`）。行が無いときは「未確認」 |
 
 ## 未記録の規則
@@ -59,6 +61,8 @@
 | 実行の段 | `<no-fetch／無し>` |
 | 道具の版 | `<cargo-deny の版>`・`<cargo-audit の版>` |
 | 実行の結果 | `<ok／findings／error>` |
+| deny.toml の設定の確認 | `<ok／findings (exit 1)／error (exit N)／未確認>` |
+| 例外の前提の確認 | `<ok／findings (exit 1)／error (exit N)／未確認>` |
 | 実行の前後で DB・Cargo.lock が不変か | 未確認（4/4 #373） |
 
 ## 例外を外した厳格版での流し直しの記録（TASK-670 1/2・#351）
