@@ -31,7 +31,7 @@ pub(crate) enum DbTimeError {
 pub(crate) trait DbTimeSource: Send + Sync {
     /// DB のホストの読み取り時点の時刻を、UTC ミリ秒で返す（`AUDB-36`）。
     ///
-    /// トランザクションの開始時刻は返さない（PostgreSQL なら `now()` でなく `clock_timestamp()`）。
+    /// トランザクションの開始時刻は返さない。時刻の取得の手段はこの契約では指定せず、組込み先の実装が持つ。
     /// この値を期限の判定に使わない（期限の比較は引数の時刻で行う）。
     fn read_db_time_ms(&self) -> impl Future<Output = Result<i64, DbTimeError>> + Send;
 }
