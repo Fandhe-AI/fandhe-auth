@@ -99,8 +99,13 @@ port_format='{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostPort}}
 network_format='{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
 # shellcheck disable=SC2016
 tmpfs_format='{{range $p, $o := .HostConfig.Tmpfs}}{{$p}} {{end}}'
-differ published-port "$(inspect "${l_id}" "${port_format}")" "$(inspect "${b_id}" "${port_format}")"
-differ network "$(inspect "${l_id}" "${network_format}")" "$(inspect "${b_id}" "${network_format}")"
+# 引数の中の置換では inspect の失敗が値に化けるので、代入で止める。
+l_port="$(inspect "${l_id}" "${port_format}")"
+b_port="$(inspect "${b_id}" "${port_format}")"
+differ published-port "${l_port}" "${b_port}"
+l_network="$(inspect "${l_id}" "${network_format}")"
+b_network="$(inspect "${b_id}" "${network_format}")"
+differ network "${l_network}" "${b_network}"
 volume_format='{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}'
 l_volume="$(inspect "${l_id}" '{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/var/lib/postgresql/data")}}{{.Name}}{{end}}{{end}}')"
 b_volumes="$(inspect "${b_id}" "${volume_format}")"
@@ -197,14 +202,16 @@ snapshot_ledger() { # <label>
   for t in "${ledger_tables[@]}"; do
     admin -F '|' -c "select event_id, payload, recorded_at from ${t} order by event_id" >"${work}/$1.${t}" ||
       die "snapshot L ${t}"
-    [ -s "${work}/$1.${t}" ] || die "snapshot L ${t} is empty"
+    # 復元の後が空なのは全消失なので、止めずに比較で数える。
+    [ "$1" != held ] || [ -s "${work}/$1.${t}" ] || die "snapshot L ${t} is empty"
   done
 }
 rows() { echo $(($(wc -l <"$1"))); }
-last_number() { # <写し>
+last_number() { # <写し> （空の写しは 0）
   local last
   last="$(awk -F '|' 'END {print $1}' "$1")"
-  echo $((10#${last##*-}))
+  last="${last##*-}"
+  echo $((10#${last:-0}))
 }
 digest() { openssl dgst -sha256 <"$1" | awk '{print $NF}'; }
 
