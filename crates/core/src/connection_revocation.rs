@@ -10,7 +10,7 @@ use crate::db_contract::{
 use crate::external_login::ConnectionId;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// 失効の失敗。どちらも失効済みと読まない。値を持たない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,8 +24,20 @@ pub(crate) enum ConnectionRevokeError {
 /// `connection` で確立したセッションを、本人で絞らずに失効させる。
 ///
 /// - 前提: 接続を無効にした状態を確定させた後に呼ぶ。先に呼ぶと、その間に確立したセッションが残る。
+/// - 競合: 無効化の前に検査を通った処理が、失効の後にセッションを確立しうる（確かめるのは #5542。未検証）。
 /// - 戻り値: 対象が 0 件でも `Ok`。連結の行には触れない（`IDLK-10`）。時刻は引数だけ（`AUDB-16`）。
 /// - エラー: 失効が済んだものとして扱わない。
+///   [`ConnectionRevokeError::Store`] の「再試行しない」の主語はこの関数。
+/// - 呼び出し側の義務: `Err` では「無効化済みだがセッションは生きている」状態が残りうる。`Ok` を得るまで無効化の処理を
+///   完了と扱わない（Claude の案で、決定ではない）。
+/// - Claude の案（決定ではない）: `Ok` が得られないとき（`Rejected` のときや、呼び直しをまだ認めないいまを含む）は、
+///   完了と扱わず、失敗として止めて人に知らせる。
+/// - 呼び直し（利用者の 2026-12-22 の答え。#5541 のコメントに記録）: この失効も失効だけの再実行の対象だが、2 回呼んでも
+///   結果が同じことを契約と試験で確かめてから当てる。まだ当てないので、いまは呼び直しを認めた扱いにしない。
+///   答えは成否不明（[`StoreError::Unknown`]）についてのもので、要求 ID の無い他の操作を再試行しない決まりは変わらない。
+///   先例は RFC 7009 の 2.2.1。
+/// - Claude の読み（決定ではない）: [`StoreError::Retryable`] の扱いも、当てるときに `Unknown` と同じにする。
+/// - 残り: 上の確かめと、契約の doc（`StoreError`・`SessionStore`）への反映。
 /// - 系譜の資格情報を同じ単位で失効させるのは契約の実装側の義務（`AUDB-78`）。
 pub(crate) async fn revoke_established_by_connection<S: SessionStore>(
     store: &S,

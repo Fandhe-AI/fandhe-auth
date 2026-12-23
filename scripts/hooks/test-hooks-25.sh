@@ -228,9 +228,18 @@ fa_ok "run-dependency-audit: cargo-audit version matches check-audit-config.sh" 
 fa_ok "run-dependency-audit: db directory name matches" test "${ra_dirname}" = "${fa_dirname}"
 fa_ok "run-dependency-audit: run dirs match check-audit-config.sh" test -n "${ra_dirs}" -a "${ra_dirs}" = "${cfg_dirs}"
 
+# ra_base_deny: repo の deny.toml からコメントと licenses の例外を除いた見本（期限の日付で将来落ちないようにする）
+ra_base_deny() {
+  awk '/^[[:space:]]*#/ { next } /^\[\[licenses\.exceptions\]\]/ { skip = 1; next } /^\[/ { skip = 0 } !skip' "${HOOKS_DIR}/../../deny.toml"
+}
 ra_fx() {
   fa_fx
-  cp "${ra_src}" "${HOOKS_DIR}/../check-deny-expiry.sh" scripts/
+  cp "${ra_src}" "${HOOKS_DIR}/../check-deny-expiry.sh" "${HOOKS_DIR}/../check-deny-settings.sh" scripts/
+  ra_base_deny > deny.toml
+  # 例外の前提の検査はスタブ（見本の manifest は本物の cargo metadata を通らない）
+  # shellcheck disable=SC2016 # スタブの中で展開させる
+  printf '#!/bin/sh\nexit "${FAKE_BASIS_RC:-0}"\n' > scripts/check-license-exceptions.sh
+  chmod +x scripts/check-license-exceptions.sh
   mkdir -p "${fa_root}/crates/trial-deps/fuzz"
   for d in . crates/trial-deps/fuzz; do
     printf '[package]\nname = "x"\n' > "${d}/Cargo.toml"
@@ -243,6 +252,16 @@ ra_fx() {
 for last; do :; done
 echo "deny|\$(basename "\$(pwd)")|\$*" >> "${fa_tlog}"
 [ -z "\${FAKE_DENY_HOOK:-}" ] || sh -c "\$FAKE_DENY_HOOK"
+if [ -n "\${FAKE_DENY_INDEX:-}" ] && [ "\$last" = advisories ]; then
+  if [ "\$FAKE_DENY_INDEX" = index-failure ]; then
+    echo '{"fields":{"severity":"warning","code":"index-failure"},"type":"diagnostic"}' >&2
+    echo '{"fields":{"advisories":{"errors":0}},"type":"summary"}' >&2
+    exit 0
+  fi
+  echo "{\"fields\":{\"severity\":\"error\",\"code\":\"\$FAKE_DENY_INDEX\"},\"type\":\"diagnostic\"}" >&2
+  echo '{"fields":{"advisories":{"errors":1}},"type":"summary"}' >&2
+  exit 1
+fi
 if [ "\${FAKE_DENY_FAIL:-}" = "\$last" ]; then
   echo '{"fields":{"severity":"error","code":"vulnerability","advisory":{"id":"RUSTSEC-2099-0001"}},"type":"diagnostic"}' >&2
   echo '{"fields":{"advisories":{"errors":1}},"type":"summary"}' >&2
@@ -259,6 +278,7 @@ FAKE
 [ "\$2" = "--version" ] && { echo "cargo-audit-audit \${FAKE_AUDIT_VER:-${fa_audit_ver}}"; exit 0; }
 echo "audit|\$(basename "\$(pwd)")|\$*" >> "${fa_tlog}"
 [ -z "\${FAKE_AUDIT_HOOK:-}" ] || [ "\$(basename "\$(pwd)")" != fuzz ] || sh -c "\$FAKE_AUDIT_HOOK"
+[ -z "\${FAKE_AUDIT_STDERR:-}" ] || printf '%b\\n' "\$FAKE_AUDIT_STDERR" >&2
 if [ -n "\${FAKE_AUDIT_VULN:-}" ]; then
   echo '{"vulnerabilities":{"count":1,"list":[{"advisory":{"id":"RUSTSEC-2099-0001"}}]},"warnings":{}}'
   exit 1
@@ -424,11 +444,11 @@ ra_scan() { # 標準入力の行から、起動の形（直後にフラグが続
   local n=0 line
   while IFS= read -r line; do
     case "${line}" in '#'* | *'--version'*) continue ;; esac
-    if printf '%s\n' "${line}" | grep -Eq '(^|[ (])cargo[- ]deny --'; then
+    if grep -Eq '(^|[ (])cargo[- ]deny --' < <(printf '%s\n' "${line}"); then
       case "${line}" in *--locked*--disable-fetch* | *--disable-fetch*--locked*) ;; *) n=$((n + 1)) ;; esac
-    elif printf '%s\n' "${line}" | grep -Eq '(^|[ (])cargo audit( |$)'; then
+    elif grep -Eq '(^|[ (])cargo audit( |$)' < <(printf '%s\n' "${line}"); then
       n=$((n + 1))
-    elif printf '%s\n' "${line}" | grep -Eq '(^|[ (])cargo-audit audit'; then
+    elif grep -Eq '(^|[ (])cargo-audit audit' < <(printf '%s\n' "${line}"); then
       case "${line}" in *--no-fetch*) ;; *) n=$((n + 1)) ;; esac
     fi
   done
@@ -450,11 +470,13 @@ fa_ok "record form: run stage line" rf_line run-dependency-audit.sh "audit-run: 
 fa_ok "record form: run invariant line" rf_line run-dependency-audit.sh "audit-run: invariant: "
 fa_ok "record form: run result line" rf_line run-dependency-audit.sh "audit-run: result: "
 fa_ok "record form: run exception expiry line" rf_line run-dependency-audit.sh "audit-run: exception expiry: "
+fa_ok "record form: run deny settings line" rf_line run-dependency-audit.sh "audit-run: deny settings: "
+fa_ok "record form: run exception basis line" rf_line run-dependency-audit.sh "audit-run: exception basis: "
 fa_ok "record form: positive control rejects an unknown line" test "$(rf_line fetch-advisory-db.sh "fetch-advisory-db: no-such-line: " && echo y || echo n)" = "n"
 
 # 例外の期限（TASK-671 2/4）。fixture の deny.toml は例外 0 件で、上の事例の数は変わらない
 ra_exc() { # <期限> : 例外 1 件の deny.toml を置く
-  printf '[advisories]\nversion = 2\n[licenses]\nallow = []\n# 理由: x\n# 期限: %s x\n# 承認の根拠: 利用者の決定（2026-12-19。D-2099-01-01-1 の (3)）。\n[[licenses.exceptions]]\ncrate = "a@=1.0.0"\nallow = ["MIT"]\n' "$1" > "${fa_root}/deny.toml"
+  { ra_base_deny; printf '# 理由: x\n# 期限: %s x\n# 承認の根拠: 利用者の決定（2026-12-19。D-2099-01-01-1 の (3)）。\n[[licenses.exceptions]]\ncrate = "a@=1.0.0"\nallow = ["MIT"]\n' "$1"; } > "${fa_root}/deny.toml"
 }
 ra_fx
 ra_exc 2000-01-01
@@ -478,5 +500,78 @@ ra_fx
 printf '[advisories]\nignore = [ { id = "A" }, { id = "B" } ]\n' > "${fa_root}/deny.toml"
 ra_run "unreadable exception form exits 2" 2
 fa_has "expiry: error line" "audit-run: exception expiry: error (exit 2)"
+
+# 合格の行の形は変わらない（scheduled-audit.sh が完全一致で読む）
+ra_fx
+ra_run "new checks pass" 0
+fa_ok "settings: ok line" grep -qxF 'audit-run: deny settings: ok' "${work_dir}/out"
+fa_ok "basis: ok line" grep -qxF 'audit-run: exception basis: ok' "${work_dir}/out"
+fa_ok "pass line shape is unchanged" grep -qxF 'audit-run: <root> cargo-deny advisories: exit 0, errors 0, warnings 0, advisories: none' "${work_dir}/out"
+
+# index を読めず yanked を確かめられない実行は、道具が 0 でも 2（#7500）
+ra_fx
+ra_run "cargo-deny index-failure warning with exit 0 exits 2" 2 FAKE_DENY_INDEX=index-failure
+fa_has "deny index: line" "cargo-deny advisories: exit 0, index unavailable 1, errors 0, warnings 1, advisories: none"
+fa_ok "deny index: all 10 runs still happen" test "$(ra_count '.')" = "10"
+ra_fx
+ra_run "cargo-deny index-cache-load-failure error exits 2" 2 FAKE_DENY_INDEX=index-cache-load-failure
+fa_has "deny index cache: line" "index unavailable 1, errors 1"
+ra_fx
+ra_run "cargo-audit yanked check failure on stderr exits 2" 2 FAKE_AUDIT_STDERR="\\033[0m\\033[1m\\033[31merror:\\033[0m couldn't check if the package is yanked: x"
+fa_has "audit index: line" "cargo-audit: exit 0, index unavailable 1, vulnerabilities 0, warnings 0, advisories: none"
+ra_fx
+ra_run "cargo-audit index warning on stderr exits 2" 2 FAKE_AUDIT_STDERR="warning: couldn't open crates.io index: x"
+ra_fx
+ra_run "a finding and an index failure together exit 2" 2 FAKE_AUDIT_VULN=1 FAKE_AUDIT_STDERR="error: couldn't check if the package is yanked: x"
+fa_has "audit index with a finding: id is kept" "index unavailable 1, vulnerabilities 1, warnings 0, advisories: RUSTSEC-2099-0001"
+
+# deny.toml の緩和（期限と承認の行が正しい ignore を含む）は findings
+ra_fx
+{
+  ra_base_deny | sed '/^ignore = \[\]$/d' | awk '{ print } /^\[advisories\]/ { print "ignore = ["; print "  # 期限: 2099-01-01"; print "  # 承認の根拠: 利用者の決定（2026-12-19。D-2099-01-01-1 の (3)）。"; print "  \"RUSTSEC-2099-0001\","; print "]" }'
+} > deny.toml
+ra_run "a well formed ignore entry exits 1" 1
+fa_has "ignore: expiry is fine" "audit-run: exception expiry: ok"
+fa_has "ignore: settings findings" "audit-run: deny settings: findings (exit 1)"
+fa_ok "ignore: all 10 runs still happen" test "$(ra_count '.')" = "10"
+ra_fx
+ra_base_deny | sed 's/^yanked = "deny"$/yanked = "warn"/' > deny.toml
+ra_run "a relaxed yanked value exits 1" 1
+fa_has "yanked: settings findings" "audit-run: deny settings: findings (exit 1)"
+ra_fx
+ra_run "exception basis violation exits 1" 1 FAKE_BASIS_RC=1
+fa_has "basis: findings line" "audit-run: exception basis: findings (exit 1)"
+fa_ok "basis findings: all 10 runs still happen" test "$(ra_count '.')" = "10"
+ra_fx
+ra_run "exception basis unusable exits 2" 2 FAKE_BASIS_RC=2
+fa_has "basis: error line" "audit-run: exception basis: error (exit 2)"
+
+
+# check-rsa-absent.sh の判定（#7537）: 一致の行の後に長い出力が続いても見落とさない。パイプで grep -q に流すと書き手が Broken pipe になり、一致が「なし」に化ける。
+# script を source し（直接起動でなければ本体は走らない）、cargo-deny を呼ぶ関数を差し替える。長さはパイプの容量（64 KiB）を大きく超える約 2 MiB。
+bp_rsa="${HOOKS_DIR}/../check-rsa-absent.sh"
+bp_pad="awk 'BEGIN { for (i = 0; i < 40000; i++) print \"INFO pad warning 000000000000000000000000000000\" }'"
+# bp_run <名前> <期待の終了コード> <source の後に流す本文>
+bp_run() {
+  local rc=0 out
+  out="$("${HOOK_BASH}" -c "source \"\$1\"; WORK=\"\$2\"; pad() { ${bp_pad}; }; $3" _ "${bp_rsa}" "${work_dir}" 2>&1)" || rc=$?
+  if [ "${rc}" -eq "$2" ]; then
+    pass "$1"
+  else
+    fail "$1" "want exit $2, got ${rc}: ${out:0:400}"
+  fi
+}
+bp_run "rsa-absent: rb_check finds an early bans error in a long output (1)" 1 \
+  'run_bans() { RC=0; }; judge_bans() { printf "BANNED 0\nINFO x error 1\n"; pad; }; rb_check d e >/dev/null'
+bp_run "rsa-absent: rb_check passes a long output without an error line (0)" 0 \
+  'run_bans() { RC=0; }; judge_bans() { printf "BANNED 0\n"; pad; }; rb_check d e >/dev/null'
+bp_run "rsa-absent: rb_expect finds its early lines in a long output (0)" 0 \
+  'rb_check() { printf "BANNED 0\nINFO banned error 1\n"; pad; }; rb_expect BP d 0 0 "INFO banned error 1"'
+bp_run "rsa-absent: rb_expect still fails when the expected line is absent (1)" 1 \
+  'rb_check() { printf "BANNED 0\n"; pad; }; rb_expect BP d 0 0 "INFO banned error 1"'
+# main の末尾の「ほかの bans の error が残る」の分岐だけを取り出して流す。
+# shellcheck disable=SC2016 # 別のシェルの中で展開させるため単引用符のままにする
+bp_run "rsa-absent: the remaining-bans-error message survives a long summary (0)" 0 \
+  'b_info="$(printf "x error 1\n"; pad)"; log() { case "$*" in *"DPOL-18 is not satisfied"*) exit 0 ;; *) exit 1 ;; esac; }; eval "$(awk "/^  if .*b_info.* error /,/^  fi\$/" "$1")"; exit 1'
 
 finish "part 25"

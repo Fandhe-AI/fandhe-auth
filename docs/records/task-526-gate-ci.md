@@ -145,3 +145,153 @@ spec の本文は転記せず ID で引く。
 - 対照が成立しないときに失敗させる仕組みと、黙って流れなくなる形（`#[ignore]`・試験の削除・`#![cfg(unix)]`）の検知は #636。
 - 契機・周期・実行時間は #637。専用のジョブ・`make` の入口・必須チェックの登録を足すか。
 - 判定: （人が記入）
+
+## 3/4 対照が成立しないときの失敗（#636）
+
+### 1. 目的と範囲
+
+- Gate 無しの対照の攻撃が成功しなければ試験が失敗すること、対照が黙って流れなくなる形を検知することを試験にする（`CSRF-8`。関連: `CSRF-7`）。
+- 変えたのは `crates/e2e-harness/tests/` と `crates/core/tests/csrf_gate_switch_scan/` だけ。`.github/`・`Makefile`・`scripts/`・`Cargo.toml`・`Cargo.lock`・`crates/*/src/` は変えていない。`GateMode`・feature・環境変数は足していない。
+
+### 2. 基準
+
+- base: `origin/main` の `1ad6caa7`。`docs/spec` の pin: `503b0ee7826cea8a3341ec5391b6b693cd381ced`。
+
+### 3. 仕組み
+
+- 対照の照合を関数にし（応答 200・状態の変化・`Ungated` の記録の 1 件）、3 種の form で成功することと、攻撃が成功しない形（`Gated`・`Observe`・偽の Cookie・想定と違う `Sec-Fetch-Site` で記録が一致しない形）で失敗を返すことを常設の試験にした。
+- ブラウザの対照の集計を純粋な関数に切り出し、`runs = 0` と件数の欠けを失敗にした。ブラウザ無しの試験で確かめる。
+- 走査 K6（`control.rs`）: 必須の試験 6 件が `#[test]` だけの属性で最上位に 1 件ずつあり、`assert` を持ち `return` を持たないこと、内側の属性が `cfg(unix)` だけであること、ハーネスが workspace と試験の対象から外れないことを固定する。読めないときは失敗する。K6 の名前は提案で、人の確認待ち。
+
+### 4. 実行の結果（手元）
+
+| コマンド | 終了コード | 結果 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-e2e-harness --locked --test csrf_attack_env` | 0 | 28 passed・0 failed・0 ignored（base は 25） |
+| `cargo test -p fandhe-auth-core --locked --test csrf_gate_switch_scan` | 0 | 20 passed・0 failed・0 ignored（base は 17） |
+| `make lint`・`make build`・`make check` | 0 | — |
+| `make test` | 0 | 5079 passed・0 failed・246 ignored |
+| `cargo test -p fandhe-auth-e2e-harness --locked --test chrome_csrf_attack_env -- --ignored --test-threads=1 csrf_same_site_attack_succeeds_ungated` | 0 | 1 passed（Chrome の Gate 無しの対照 10 回） |
+
+- ブラウザの試験はほかを流していない。Firefox は未検証。
+- この記録を含む PR 自身の CI は未検証。
+
+### 5. 陽性対照（〔仮想〕）
+
+手元の一時の変更で流し、各ケースの後に戻した。コミットしていない。
+
+| 一時の変更 | 流した試験 | 終了コード | 結果 |
+| --- | --- | --- | --- |
+| `Ungated` で状態を変える処理を呼ばない | `csrf_attack_env` | 101 | `same_request_is_rejected_when_gated_and_changes_state_when_ungated`・`ungated_control_succeeds_for_every_form`・`ungated_three_attacks_in_order_all_change_state` が失敗 |
+| 照合の関数が常に成功を返す | `csrf_attack_env` | 101 | `control_check_reports_failure_when_the_attack_does_not_succeed` が失敗 |
+| 照合の関数の記録の照合を外す | `csrf_attack_env` | 101 | `control_check_reports_failure_when_the_attack_does_not_succeed` が失敗 |
+| 対照の 1 件に `#[ignore]` | 走査 | 101 | K6 が失敗 |
+| 同上 | `csrf_attack_env` | 0 | 27 成功・1 ignored |
+| 対照の 1 件を消す | 走査 | 101 | K6 が失敗 |
+| `#![cfg(unix)]` を `#![cfg(windows)]` にする | 走査 | 101 | K6 が失敗 |
+| 同上 | `csrf_attack_env` | 0 | 0 件で成功 |
+| `csrf_attack_env.rs` を消す | 走査 | 101 | K6 が読めないとして失敗 |
+
+### 6. 受け入れ条件との対応（事実だけ）
+
+- Gate 無しの構成への攻撃が成功しない変更では、試験が失敗した（5 節の 1 行目）。
+- 対照が流れない形のうち、`#[ignore]`・削除・`cfg` の変更・ファイルの削除は走査が失敗した（5 節）。
+
+### 7. 限界と未決（人が決める）
+
+- 結果は〔仮想〕。組込み先の本番の経路・実機の確認に数えず、走査は人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。
+- 走査で捕まらない形: `Makefile`・`ci.yml` で試験を絞る変更（`--exclude`・`--skip` など）、走査自身の削除、名前と `assert` を残した中身の骨抜き、Unix 以外の環境。
+- 1/4 の 6 節の 3 形（core の Gate の単体試験の削除・`#[ignore]`・`#[test]` の欠け）は今回の範囲に入れていない。足すかは人が決める。
+- ブラウザの対照を CI に載せるか、契機・周期・実行時間は #637。専用のジョブ・必須チェックの登録を足すか。
+- 判定: （人が記入）
+
+## 4/4 流す契機・周期・実行時間（#637）
+
+### 1. 目的と範囲
+
+- Gate の単体試験・Gate 無しの対照の契機・周期・実行時間を、`TASK-66` の決定と並べて記録する（`CSRF-8`。関連: `ACPT-44`）。
+- 変えたのはこの記録だけ。`.github/`・`Makefile`・`scripts/`・`crates/` は変えていない。
+
+### 2. 基準
+
+- base: `origin/main` の `46aeb0f1`。`docs/spec` の pin: `503b0ee7826cea8a3341ec5391b6b693cd381ced`。
+- 決定は `docs/records/task-66-ci-budget.md` の 9 節から引く。
+- 9 節の決定（CI の時間の予算と周期）を spec に記録したのが `D-2026-12-22-7` の (3)(a) で、残る論点は同 (5)(g) にある。
+- `D-2026-12-22-7` は上の pin に無い。spec の main の `01-brainstorm.md` で確かめた。
+
+### 3. 決定と今の設定の対応
+
+| 項目 | 決定 | 今の設定 |
+| --- | --- | --- |
+| 契機 | `ACPT-44` は軽いものを PR ごと | `pull_request` と main への `push` で `build-test` が流す |
+| 周期 | 軽いものに定期の指定は無い | 定期の系統（`scheduled.yml`）には置いていない |
+| 実行時間 | PR ごと: 壁時計 600 秒・ジョブ合計 1800 秒。main への push: 1200 秒・3600 秒（`ci.yml` 全体の予算） | Gate 専用のジョブは無く、`make test` の中。`build-test` の `timeout-minutes` は 15 |
+
+- 「Gate の試験と対照は軽いものに当たる」は Claude の読みで、決定ではない。根拠は、追加のビルドの形が要らず `make test` の中で流れることと、4 節の時間。`task-66-acpt-44.md` の 8.3 の (c) の (3) も同じ置き方（案で、決定ではない）。
+- 「検査に関わるコードを書き換えた後に流し直す」は、PR の契機に `paths` の絞りが無いため、PR ごとの実行で当たると読む（Claude の読み）。
+- main への push の run は、後続に置き換わって `cancelled` になることがある（確かめた 2 件 `51152986382`・`51148644626` はジョブが 0 件）。PR の側の実行が先にある。
+
+### 4. 実行時間の記録
+
+CI の run のログ（`make build + make test` ジョブ）で数えた。`finished in` は試験の実行だけで、ビルドとリンクを含まない。
+
+| 対象 | PR の run `51176910809`（#636 の head `ae4af09b`） | main への push の run `51178973158`（`46aeb0f1`） |
+| --- | --- | --- |
+| `csrf_gate::` の単体試験 | 51 件 ok | 51 件 ok |
+| `csrf_gate_switch_scan`（K6 を含む） | 20 passed・0 ignored・0.41 秒 | 20 passed・0 ignored・0.53 秒 |
+| `csrf_attack_env` | 28 passed・0 ignored・0.02 秒 | 28 passed・0 ignored・0.03 秒 |
+| ブラウザの対照 2 件（Chrome・Firefox） | `ignored` | `ignored` |
+
+- どちらの run も結果は success。`csrf_gate::` の単体試験は core の lib の試験の一部で、所要時間は個別には測っていない。
+
+`ci.yml` 全体の時間（Gate の試験だけの時間ではなく、増減の原因も分けていない）。取得は 2026-12-22T22:47Z、`gh` 2.107.0・`jq` 1.8.1。単位は秒。実行したコマンドは系統ごとに次のとおり。
+
+```bash
+scripts/ci-timing.sh fetch --workflow ci.yml --event pull_request --limit 30 | scripts/ci-timing.sh summary
+scripts/ci-timing.sh fetch --workflow ci.yml --event push --branch main --limit 30 | scripts/ci-timing.sh summary
+```
+
+| 系統 | 件数 | 量 | 中央値 / p90 / 最大 | 予算 |
+| --- | --- | --- | --- | --- |
+| `pull_request` | 30（除外 0） | 壁時計 | 505 / 546 / 597 | 600 |
+| `pull_request` | 同上 | ジョブ合計 | 1175 / 1307 / 1538 | 1800 |
+| `push`（main） | 21（30 件中 9 件を除外） | 壁時計 | 659 / 1093 / 1215 | 1200 |
+| `push`（main） | 同上 | ジョブ合計 | 2039 / 3202 / 3304 | 3600 |
+
+- `make build + make test` ジョブの実行時間（中央値 / p90 / 最大）は、`pull_request` が 485 / 530 / 572、`push` が 492 / 513 / 591。
+- この標本には、3/4 の試験を含まない run が多い。
+
+### 5. 検討中の点（人が決める）
+
+- `CSRF-8`・`ACPT-44` は検討中のまま。決定が出ていても「確定」にはしない（`ACPT-7`）。
+- ブラウザの対照（Chrome・Firefox）を CI に載せるか、載せるなら契機と周期。
+- 別のビルドが要る形の契機、変異・故障の追加、「検査に関わるコード」の範囲（`TASK-124`。契機は #4302）。
+- 予算を超えたときの手段の順。定期の予算は仮の値（`TASK-681` の後に測り直す）。
+- 専用のジョブ・`make` の入口・必須チェックの登録を足すか。
+- `CSRF-8` の CI への組み込みは、置き場が組込み先へ動く予定。受け先を人が確かめて記録するまで、今の行の要求を守る（`D-2026-12-03-20` の (4)(c)(i)）。
+
+### 6. 決定が変わったとき・残りが決まったときに設定を合わせる手順
+
+1. 決定の記録（`D-` の ID と `task-66-ci-budget.md` の該当の節）を確かめる。記録が無い間は設定を変えず、検討中の注記を残す。
+2. 今の設定との差を、契機・周期・実行時間の 3 点で出す。
+3. 差に応じて直す場所を選ぶ。
+
+    | 決定の内容 | 直す場所 |
+    | --- | --- |
+    | PR ごとのまま | 変えない。この節に日付付きで追記する |
+    | PR で流す別のジョブを足す | `Makefile`・`scripts/` に入口を置き、`ci.yml` にジョブを足して `ci-complete` の `needs` に加える。`make ci-needs` の許可リストで止まるキー・`if:`・`uses:`・`runs-on` を使うときは `scripts/check-ci-complete.sh` も同じ PR で直す |
+    | 定期に足す | `scheduled.yml`。2026-12-22 の例外の承認は依存の監査に限るため、先に利用者の承認が要る。PR ごとの実行の代わりにしない |
+    | 時間の上限を変える | `timeout-minutes`。予算の超過を理由に Gate の試験・対照を PR から外すかは利用者の判断 |
+
+4. `.claude/rules/github-actions.md` のチェックリストに従う。必須チェックの登録（ruleset）は人が行う。
+5. `make check`（`ci-needs` を含む）・`actionlint`・`make test`・PR 上の実際の CI で確かめ、変更の前後で `make ci-timing` を取る。
+6. CI のログで、4 節の 1 つ目の表の試験が実際に流れ、件数が減っていないことを確かめる。走査 K6 は `Makefile`・`ci.yml` の絞り込み（`--skip`・`--exclude` など）を捕まえないため、省かない。
+7. この記録に、決定の ID・変更・実測を日付付きで追記する。前の文は書き換えない。
+
+### 7. 受け入れ条件との対応と限界（事実だけ）
+
+- 決定が出ていない点は 5 節に「検討中」・未決として書いた。
+- 決定の後に設定を合わせる手順は 6 節にある。
+- 結果は〔仮想〕で、組込み先の本番の経路の確認に数えない。人のレビュー（`TASK-83`）の代わりにならない（`CG-2`）。
+- この記録を含む PR 自身の CI は未検証。
+- 判定: （人が記入）

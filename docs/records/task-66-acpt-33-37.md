@@ -40,7 +40,7 @@
 
 - 推奨は (c)。変更ごとの対応を重く見るなら (b)。
 - 再現性（同じ構成を繰り返した差の記録）の取り方は 2 案を並べる。(ア) 定期の実行の結果どうしを比べる。(イ) 週 1 回は各構成を 2 回流す。選ぶのは利用者。
-- 実装は `TASK-112`（Provider の実装が前提）。`schedule` を有効にするには `TASK-681` の例外の見直しと人の承認が要る（今の `scheduled.yml` は `workflow_dispatch` だけ）。この段では workflow を変えない。
+- 実装は `TASK-112`（Provider の実装が前提）。`schedule` を有効にするには `TASK-681` の例外の見直しと人の承認が要る（今の `scheduled.yml` は `workflow_dispatch` だけ）。この段では workflow を変えない。（→ 2026-12-22: `TASK-681` の見直しは依存の監査だけを認めた。この検査の `schedule` は含まないと読む〔Claude の読み〕。今の `scheduled.yml` は依存の監査が `schedule`・`workflow_dispatch` で動く）
 - suite のイメージは digest で固定する。Docker とブラウザの自動化が GitHub ホステッドの runner で動くかは未確認。fork からの PR で重いジョブや秘密を使うジョブを動かさない。
 - 置き場は予定で、シナリオ・合否の基準・ハーネスはこの repo の行が持つ。実施の担当は組込み先に寄る予定で、受け先が同じ強さで持つと人が確かめて記録するまでは、今の行の要求を守る（`D-2026-12-03-20`。`.claude/rules/library-boundary.md`）。
 

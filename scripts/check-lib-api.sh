@@ -75,7 +75,7 @@ self_case() {
   [ -s "${fx}/list.txt" ] || die2 "self-test ${name}: cargo public-api produced no list"
   out="$(libapi_judge "${fx}/classes.txt" core "${fx}/list.txt" | libapi_verdict)" || rc=$?
   log "self-test ${name}: exit=${rc} expected=${want}"
-  if [ "${rc}" != "${want}" ] || { [ -n "${frag}" ] && ! printf '%s\n' "${out}" | grep -qF -- "${frag}"; }; then
+  if [ "${rc}" != "${want}" ] || { [ -n "${frag}" ] && [[ "${out}" != *"${frag}"* ]]; }; then
     echo "error: self-test ${name} mismatch (detector abnormal)" >&2
     exit 1
   fi

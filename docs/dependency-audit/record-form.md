@@ -20,6 +20,8 @@
 | 道具の版 | `cargo-deny --version`・`cargo-audit audit --version` の出力 |
 | 実行の結果 | `audit-run: result: ` の値。参考結果で、中身の判定は人が行う（`DPOL-35`） |
 | 例外の期限の確認 | `audit-run: exception expiry: ` の行（`ok`／`findings (exit 1)`／`error (exit N)`）。行が無いときは「未確認」 |
+| deny.toml の設定の確認 | `audit-run: deny settings: ` の行（`ok`／`findings (exit 1)`／`error (exit N)`）。行が無いときは「未確認」 |
+| 例外の前提の確認 | `audit-run: exception basis: ` の行（同上）。行が無いときは「未確認」 |
 | 実行の前後で DB・Cargo.lock が不変か | `audit-run: invariant: ` の行（`unchanged`／`changed (...)`／`unreadable`）。行が無いときは「未確認」 |
 
 ## 未記録の規則
@@ -43,6 +45,8 @@
 
 未決（人が決める）。CI での記録は `TASK-680`、定期の実行ごとの取得日は `TASK-681`（`DPOL-35`）。
 
+2026-12-22 の追記（上の文は記録した時点のもので、書き換えない）: 定期の実行（`scheduled.yml`）は、上の欄を実行のログと job summary に自動で残す（Claude の案で、決定ではない）。残る期間と限界は `docs/records/task-681-scheduled-audit.md` の「記録の置き場」。
+
 ## 空の表
 
 | 欄 | 値 |
@@ -57,6 +61,8 @@
 | 実行の段 | `<no-fetch／無し>` |
 | 道具の版 | `<cargo-deny の版>`・`<cargo-audit の版>` |
 | 実行の結果 | `<ok／findings／error>` |
+| deny.toml の設定の確認 | `<ok／findings (exit 1)／error (exit N)／未確認>` |
+| 例外の前提の確認 | `<ok／findings (exit 1)／error (exit N)／未確認>` |
 | 実行の前後で DB・Cargo.lock が不変か | 未確認（4/4 #373） |
 
 ## 例外を外した厳格版での流し直しの記録（TASK-670 1/2・#351）

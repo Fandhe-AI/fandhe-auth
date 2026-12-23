@@ -5,6 +5,8 @@
 # やむを得ず足すときは、理由・期限・対象の範囲を同じ場所に書き、人が承認・記録する。様式は docs/dependency-audit/exception-form.md。
 # 期限切れは make deny-expiry（make audit-run からも呼ぶ。TASK-671 2/4）が検出する。
 
+# [licenses] の allow・exceptions 以外の値は scripts/check-deny-settings.sh（make deny-settings）が固定している。
+# 値を変えるときは、人の承認・記録と同じ PR でその検査の期待値も直す。
 [graph]
 # TASK-668・DPOL-16 が求める cargo-deny のグラフの設定。試験用 feature を含む上位集合で見る。
 # cargo tree の本番の木の検査で --all-features を使わない規則とは別である。
