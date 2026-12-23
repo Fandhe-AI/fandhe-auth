@@ -52,7 +52,6 @@ mod thin_verifier;
 )]
 mod authorization_start;
 
-// TODO(TASK-320): ID トークンの検証の本体を置く。
 // TODO(TASK-538): state に結び付ける Cookie の扱いを決めて置く。
 // TODO(TASK-714): 本体のサーバー側へ依存しないことの検査を置く（LIB-16）。
 // TODO(TASK-685): compact JWS の base64url・JSON の読み取りの置き場を決めて置く。
