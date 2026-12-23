@@ -93,11 +93,13 @@
 | メタデータに署名方式の欄が無い | `ocl54_sign6_metadata_has_no_signing_alg_field` |
 | 対照: 同じ型に広告の列を渡すと結果が広告に従う（型だけでは防げない） | `ocl54_sign6_control_advertised_algs_would_follow_the_advertisement` |
 
-- `thin_verifier/tests/allowed_alg_source.rs` の `ocl54_sign6_registered_algs_do_not_follow_the_advertisement` は受け入れ条件の根拠に数えない。登録の入口は広告を引数に取らないので、広告への依存では失敗しない。登録の値との一致は `policy_values/tests.rs` の `ocl54_sign6_allowed_algs_are_exactly_the_registered_ones` と重なる。
+- 登録の値がそのまま許可する方式になることは、2/6 の `ocl54_sign6_allowed_algs_are_exactly_the_registered_ones` が見る。登録の入口は広告を引数に取らないので、広告を変える側の試験は置かない。
 - D11 の期待の表（定義の行・コメント行・`#[cfg(test)]` の項目を除く）: `RegisteredAlgs::new`・`RegisteredAlgs(`・`from_registration`・`PolicyValues::new`・`IdTokenVerifier::new` は 0 件。`VerifierPolicy::new` は `thin_verifier/id_token.rs` の 1 件。`policy_values.rs` の中の `Self(` と `Self::new(` は各 1 件。`thin_verifier.rs`・`thin_verifier/id_token.rs` の `Self::new(` は 0 件。
 - D12 の期待の表: `::Es256`・`::Rs256`・`"ES256"`・`"RS256"` は `thin_verifier.rs` の各 1 件。`AllowedAlg::{`・`AllowedAlg::*` は 0 件。
 
 ### 3. 陰性の確かめ（手元で変えて戻した。コミットしていない）
+
+件数は、重複していた試験 1 件を削る前の時点のもの。
 
 | 変えた内容 | 結果（client crate の lib の試験） |
 | --- | --- |
@@ -111,6 +113,7 @@
 
 - 発見的な走査で、`Ok(Self { .. })`・マクロ・行をまたぐ式・別名の import は見ない。
 - `Self(` の件数は `policy_values.rs`、`Self::new(` の件数は D11 に挙げた 3 ファイルだけを見る。
+- D11 の語のうち `(` を含むものは、構築子を関数値として渡す形（`.map(Self)`・`.map(Self::new)`・`.map(RegisteredAlgs)`）を数えない。人のレビューで見る。
 - client crate だけを見る。core は `TASK-353`。
 - 人のレビュー（`TASK-83`）の代わりにならない。試験と走査の合格は安全の確定ではない（`CG-2`）。
 - 試験は実装の担当が自分で書いた。この段で `security-auditor` の監査は流していない（未実施）。
