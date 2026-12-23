@@ -253,6 +253,8 @@ PR #7455（マージ済み）の途中の head の `pull_request` の run を、
 
 ### 読みと限界（書き手の読み）
 
+- 定期の結果を `DPOL-35` の確かめに使う条件（`task-681-scheduled-audit.md` の (m)。同じ commit の `lint` の `license-exceptions` の合格）は、引用した定期の run では未確認である。`53e97135` の `main` への push の CI の run（51214378610）は cancelled・ジョブ 0 件で、その commit の check-runs に `lint` は無い。`lint` が合格した commit での定期の監査（訓練を除く）の成功の run は、`scheduled.yml` の run の一覧を読んだ時点で無かった。
+- `TASK-680` の 2 件（51287000796・51288601358）は、同じ run の `lint` ジョブが success だった。
 - `schedule` による起動は、読んだ時点で 0 件（`gh run list --workflow scheduled.yml --event schedule`）。毎日の自動の起動（cron は 20:23 UTC）は未検証。
 - 引用した定期の run は、#7500 の検査（PR #7577）が入る前の版で、ログに `deny settings`・`exception basis` の行が無い。PR と push の run にはある。
 - `main` への push の run には、取り消されたものがある（例: 51282444371、`981a1635`、ジョブ 0 件で cancelled）。その commit の push の run では `deps-audit` が走っていない。`ci.yml` の `concurrency` は `main` の実行中の run を取り消さないので、待っている run が後の run に取り消されたと読む。
