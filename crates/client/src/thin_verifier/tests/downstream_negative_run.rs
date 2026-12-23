@@ -21,6 +21,19 @@ enum Val {
 
 type Claims = Vec<(&'static str, Val)>;
 
+/// 秘密値を持つ試験の入れ物の `Debug` は固定の文字列だけを出す（SECR-11・SECR-30）。
+macro_rules! redacted_debug {
+    ($($name:ident),+) => {$(
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($name), "(<redacted>)"))
+            }
+        }
+    )+};
+}
+
+redacted_debug!(Val, Input, ExactDecoder, Parts);
+
 fn kind_of(name: &str) -> TokenKind {
     match name {
         "id" => TokenKind::Id,
@@ -306,7 +319,7 @@ struct Outcome {
     signature_calls: usize,
 }
 
-/// 段 1 から 5 を通しで流す。
+/// 形・解析・ヘッダ・鍵の選び・署名・クレームの 6 段を通しで流す。
 fn run_input(input: &Input) -> Outcome {
     let port = StampPort {
         alg: input.port_alg,
@@ -325,6 +338,27 @@ fn run_input(input: &Input) -> Outcome {
         decode_calls: input.decoder.calls.get(),
         signature_calls: port.calls.get(),
     }
+}
+
+/// 記録（`task-371-acceptance.md` の 2/8）の表の、行ごとの拒否の理由と件数。
+fn expected_reasons(case_id: &str, total: usize) -> BTreeMap<&'static str, usize> {
+    let reason = match case_id {
+        // ID の形を流す 2 行は、禁止と必須の欠けを半分ずつ通す。
+        "shape_id_to_access" | "shape_id_to_logout" => {
+            return BTreeMap::from([("forbidden_claim", PER_CELL), ("missing_claim", PER_CELL)]);
+        }
+        "alg_none" | "alg_hs256" | "alg_rewritten" | "alg_outside_allowlist" => "alg_not_allowed",
+        "key_alg_mismatch" => "key_alg_mismatch",
+        "unknown_kid" => "unknown_kid",
+        "foreign_signature" => "bad_signature",
+        "iss_mismatch" => "iss_mismatch",
+        "aud_mismatch" => "aud_mismatch",
+        "expired_past" | "exp_equal_now" => "expired",
+        id if id.starts_with("typ_") => "typ_mismatch",
+        id if id.starts_with("shape_") => "forbidden_claim",
+        unknown => panic!("unknown case id {unknown}"),
+    };
+    BTreeMap::from([(reason, total)])
 }
 
 #[test]
@@ -353,6 +387,8 @@ fn downstream_run_accepts_none_of_the_listed_inputs() {
                     let out = run_input(&input);
                     tokens.insert(hasher.hash_one(input.token.expose()));
                     let at = (row.case_id, to, alg, n);
+                    // 解析はヘッダ・鍵の検査より前の段なので、一覧の全ての入力で 1 回呼ばれる。
+                    assert_eq!(out.decode_calls, 1, "{at:?}");
                     let Err(reason) = out.result else {
                         row_accepted += 1;
                         continue;
@@ -378,11 +414,9 @@ fn downstream_run_accepts_none_of_the_listed_inputs() {
                 row_total += PER_CELL;
             }
         }
-        // ID の形を流す 2 行は、片方の経路だけで通らないように内訳も固定する。
-        if ["shape_id_to_access", "shape_id_to_logout"].contains(&row.case_id) {
-            let want = BTreeMap::from([("forbidden_claim", PER_CELL), ("missing_claim", PER_CELL)]);
-            assert_eq!(reasons, want, "{}", row.case_id);
-        }
+        // 記録の表の内訳を全ての行で固定し、別の理由の拒否で通らないようにする。
+        let want = expected_reasons(row.case_id, row_total);
+        assert_eq!(reasons, want, "{}", row.case_id);
         println!(
             "{} total={row_total} accepted={row_accepted} {reasons:?}",
             row.case_id
@@ -434,4 +468,29 @@ fn downstream_run_rejects_alg_none_with_empty_signature() {
     }
     println!("empty_signature total={total} rejected={rejected}");
     assert_eq!((total, rejected), (600, 600));
+}
+
+/// 秘密値を持つ入れ物の `Debug` は固定の文字列と完全に一致し、値・長さ・ハッシュが出ない。
+#[test]
+fn downstream_containers_debug_is_fixed() {
+    // SECR-11・SECR-13・SECR-30
+    fn assert_fixed(value: &dyn std::fmt::Debug, want: &str) {
+        // 失敗の表示に出力を載せない。
+        assert!(format!("{value:?}") == want, "{want}");
+        assert!(format!("{value:#?}") == want, "{want}");
+    }
+    let secret = || SecretString::new("MARKVALUE");
+    for val in [
+        Val::Str(secret()),
+        Val::Arr(secret()),
+        Val::Int(NOW),
+        Val::Events,
+    ] {
+        assert_fixed(&val, "Val(<redacted>)");
+    }
+    let parts = || Parts::valid(TokenKind::Id, AllowedAlg::Es256, 0);
+    assert_fixed(&parts(), "Parts(<redacted>)");
+    let input = parts().build(TokenKind::Id, AllowedAlg::Es256);
+    assert_fixed(&input, "Input(<redacted>)");
+    assert_fixed(&input.decoder, "ExactDecoder(<redacted>)");
 }
