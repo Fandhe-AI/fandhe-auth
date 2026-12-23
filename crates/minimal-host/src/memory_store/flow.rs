@@ -1,141 +1,155 @@
-//! WebAuthn state・認可コード・認可の保留・デバイス認可・復旧の領域。全ての操作が `Err(StoreError::Unknown)`。
+//! WebAuthn state・認可コード・認可の保留・デバイス認可・復旧の領域の trait の実装。
+//! 中身は領域ごとの module にある。復旧の開始と完了は `Err(StoreError::Unknown)`。
 
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, DeviceRequestId,
-    DeviceRequestState, DeviceRequestStore, HeldPendingAuthz, IssuedTokenSet, NewAuthCode,
-    NewDeviceRequest, NewPendingAuthz, PendingAuthzCapacity, PendingAuthzKey, PendingAuthzStore,
-    PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
-    RecoveryCodeRevocation, RecoveryCodeStore, RecoveryCompletion, RecoveryFlowStore,
-    RecoveryStart, StoreError, UserCodeHmac, WebauthnState, WebauthnStateId, WebauthnStateStore,
+    DeviceRequestState, DeviceRequestStep, DeviceRequestStore, HeldPendingAuthz, IssuedTokenSet,
+    NewAuthCode, NewDeviceRequest, NewPendingAuthz, PendingAuthzCapacity, PendingAuthzKey,
+    PendingAuthzStore, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
+    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RecoveryCompletion,
+    RecoveryFlowStore, RecoveryStart, StoreError, UserCodeHmac, WebauthnState, WebauthnStateId,
+    WebauthnStateStore,
 };
 use fandhe_auth_secret::SecretString;
 
 use super::MemoryStore;
 
-// TODO(#5206): 一度だけの消費と、状態と記録の同じ単位の書き込みを入れる。
 impl WebauthnStateStore for MemoryStore {
-    async fn issue_webauthn_state(&self, _: &WebauthnState) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn issue_webauthn_state(&self, state: &WebauthnState) -> Result<(), StoreError> {
+        self.put_webauthn(state)
     }
 
     async fn consume_webauthn_state(
         &self,
-        _: &WebauthnStateId,
-        _: i64,
+        id: &WebauthnStateId,
+        now_ms: i64,
     ) -> Result<Option<WebauthnState>, StoreError> {
-        Err(StoreError::Unknown)
+        self.take_webauthn(id, now_ms)
     }
 }
 
 impl AuthCodeStore for MemoryStore {
-    async fn issue_auth_code(&self, _: &NewAuthCode) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn issue_auth_code(&self, code: &NewAuthCode) -> Result<(), StoreError> {
+        self.put_auth_code(code)
     }
 
     async fn exchange_auth_code(
         &self,
-        _: &AuthCodeValue,
-        _: &AuthCodeBinding,
-        _: i64,
-        _: Recorded<&IssuedTokenSet>,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
     ) -> Result<AuthCodeGrant, StoreError> {
-        Err(StoreError::Unknown)
+        self.redeem_auth_code(code, presented, now_ms, issued, None)
     }
 }
 
 impl PendingAuthzStore for MemoryStore {
     async fn hold_pending_authz(
         &self,
-        _: &NewPendingAuthz,
-        _: PendingAuthzCapacity,
+        pending: &NewPendingAuthz,
+        capacity: PendingAuthzCapacity,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        self.put_pending(pending, capacity)
     }
 
     async fn find_pending_authz(
         &self,
-        _: &PendingAuthzKey,
-        _: i64,
+        key: &PendingAuthzKey,
+        now_ms: i64,
     ) -> Result<Option<HeldPendingAuthz>, StoreError> {
-        Err(StoreError::Unknown)
+        self.read_pending(key, now_ms)
     }
 
     async fn resume_pending_authz(
         &self,
-        _: &PendingAuthzKey,
-        _: i64,
+        key: &PendingAuthzKey,
+        now_ms: i64,
     ) -> Result<Option<HeldPendingAuthz>, StoreError> {
-        Err(StoreError::Unknown)
+        self.take_pending(key, now_ms)
     }
 
-    async fn purge_expired_pending_authz(&self, _: i64) -> Result<u64, StoreError> {
-        Err(StoreError::Unknown)
+    async fn purge_expired_pending_authz(&self, now_ms: i64) -> Result<u64, StoreError> {
+        self.drop_expired_pending(now_ms)
     }
 }
 
 impl DeviceRequestStore for MemoryStore {
-    async fn start_device_request(&self, _: &NewDeviceRequest) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn start_device_request(&self, request: &NewDeviceRequest) -> Result<(), StoreError> {
+        self.put_device(request, None)
     }
 
     async fn insert_unique_user_code(
         &self,
-        _: &NewDeviceRequest,
-        _: &UserCodeHmac,
-        _: i64,
+        request: &NewDeviceRequest,
+        user_code: &UserCodeHmac,
+        now_ms: i64,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        self.put_device(request, Some((user_code, now_ms)))
     }
 
-    async fn approve_device_request(&self, _: &DeviceRequestId, _: i64) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn approve_device_request(
+        &self,
+        id: &DeviceRequestId,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.step_device(id, now_ms, DeviceRequestStep::Approve)
     }
 
-    async fn deny_device_request(&self, _: &DeviceRequestId, _: i64) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn deny_device_request(
+        &self,
+        id: &DeviceRequestId,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.step_device(id, now_ms, DeviceRequestStep::Deny)
     }
 
-    async fn exchange_device_request(&self, _: &DeviceRequestId, _: i64) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn exchange_device_request(
+        &self,
+        id: &DeviceRequestId,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.step_device(id, now_ms, DeviceRequestStep::Exchange)
     }
 
     async fn device_request_state(
         &self,
-        _: &DeviceRequestId,
-        _: i64,
+        id: &DeviceRequestId,
+        now_ms: i64,
     ) -> Result<Option<DeviceRequestState>, StoreError> {
-        Err(StoreError::Unknown)
+        self.read_device(id, now_ms)
     }
 }
 
 impl RecoveryCodeStore for MemoryStore {
-    async fn consume_recovery_code(&self, _: &PresentedRecoveryCode) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn consume_recovery_code(&self, code: &PresentedRecoveryCode) -> Result<(), StoreError> {
+        self.spend_recovery_code(code)
     }
 
     async fn find_recovery_code_owner(
         &self,
-        _: &RecoveryCodeId,
-        _: &SecretString,
+        id: &RecoveryCodeId,
+        secret: &SecretString,
     ) -> Result<Option<PrincipalId>, StoreError> {
-        Err(StoreError::Unknown)
+        self.owner_of_recovery_code(id, secret)
     }
 
     async fn revoke_unused_recovery_codes(
         &self,
-        _: Recorded<RecoveryCodeRevocation>,
+        revocation: Recorded<RecoveryCodeRevocation>,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        self.retire_recovery_codes(revocation)
     }
 
     async fn reissue_recovery_codes(
         &self,
-        _: Recorded<RecoveryCodeReissue>,
+        reissue: Recorded<RecoveryCodeReissue>,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        self.replace_recovery_codes(reissue, None)
     }
 }
 
+// TODO(#5207): 復旧の開始と完了を入れる。
 impl RecoveryFlowStore for MemoryStore {
     async fn start_recovery(&self, _: Recorded<RecoveryStart>) -> Result<(), StoreError> {
         Err(StoreError::Unknown)

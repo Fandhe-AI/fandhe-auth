@@ -1,28 +1,62 @@
-//! ストレージ契約（`fandhe_auth_core::db_contract`）のメモリ実装の骨組み（`LIB-6`・`TASK-716`）。
+//! ストレージ契約（`fandhe_auth_core::db_contract`）のメモリ実装（`LIB-6`・`TASK-716`）。
 //!
 //! 役割: 組込み先の DB を使わずに本体を試験で動かすための代替アダプター。呼び出し元は試験だけ。
 //! 領域ごとの trait を 1 つの型 [`MemoryStore`] が実装し、状態は 1 つのロックで守る。
 //!
-//! - 中身があるのは `ExternalStore` だけ。ほかの必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
+//! - 書き込みは全て `atomically` を通し、状態の変更と記録を 1 単位で確定する（`AUDB-2`・`HOST-11`）。
+//! - 秘密値は SHA-256 で持つ（`SECR-34`）。応答で返す `state`・`nonce`・WebAuthn の本体と、ユーザーコードの HMAC は core の型のまま持つ。
+//! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
 //! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
+//! - `seed_*`・`count_*`・`*_interrupted` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
 //!
-//! 契約テストは未実施。名前と module の分け方は仮称で、人が確定する（`ACPT-7`）。
+//! 同じプロセスのロックで守るだけで、プロセスをまたぐ原子性の証拠にならない。契約テストは未実施。
+//! 名前と module の分け方は仮称で、人が確定する（`ACPT-7`）。
 
+pub(crate) mod auth_code;
+mod device;
+mod digest;
 mod flow;
 mod identity;
 mod ops;
+mod pending;
+pub(crate) mod records;
+pub(crate) mod recovery;
+pub(crate) mod redemption;
+pub(crate) mod refresh;
 mod session;
+mod webauthn;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
-use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, Rejection, StoreError};
+use fandhe_auth_core::db_contract::{
+    DeviceRequestId, ExternalRegistration, ExternalStore, HeldPendingAuthz, PrincipalId,
+    RecoveryCodeId, Rejection, StoreError, WebauthnStateId,
+};
 
-/// ロックで守る状態。
-#[derive(Default)]
+use digest::Digest;
+
+/// ロックで守る状態。書き込みは写しに対して行うので `Clone`。
+#[derive(Clone, Default)]
 struct State {
     connections: Vec<ExternalRegistration>,
+    webauthn: HashMap<WebauthnStateId, webauthn::WebauthnRow>,
+    devices: HashMap<DeviceRequestId, device::DeviceRow>,
+    pending: HashMap<Digest, HeldPendingAuthz>,
+    recovery: HashMap<RecoveryCodeId, recovery::RecoveryRow>,
+    sessions: HashMap<Digest, auth_code::SessionRow>,
+    auth_codes: HashMap<Digest, auth_code::AuthCodeRow>,
+    invitations: HashMap<Digest, redemption::InvitationRow>,
+    principals: HashMap<PrincipalId, redemption::PrincipalRow>,
+    attempts: HashMap<WebauthnStateId, redemption::AttemptRow>,
+    lineages: HashMap<u64, refresh::LineageRow>,
+    refreshes: HashMap<Digest, refresh::RefreshRow>,
+    /// 失効の通知の記録（系列の番号）。貸出は未実装。
+    // TODO(#5207): outbox の貸出で読む。
+    notices: Vec<u64>,
+    changes: Vec<records::ChangeEntry>,
 }
 
 /// ストレージ契約のメモリ実装（試験専用）。
@@ -41,6 +75,34 @@ impl MemoryStore {
     /// 毒されたロックは成否不明に倒す。
     fn lock(&self) -> Result<MutexGuard<'_, State>, StoreError> {
         self.state.lock().map_err(|_| StoreError::Unknown)
+    }
+
+    /// 1 回のロックの中で写しを書き換え、`Ok` のときだけ差し替える。`Err` は何も残さない。
+    ///
+    /// 拒否を返しつつ書き込みを確定する経路は、`f` が `Ok` で返して呼び出し側が戻り値へ写す。
+    fn atomically<T>(
+        &self,
+        f: impl FnOnce(&mut State) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut guard = self.lock()?;
+        let mut staged = guard.clone();
+        let out = f(&mut staged)?;
+        *guard = staged;
+        Ok(out)
+    }
+}
+
+/// 契約の結果としての拒否。
+fn rejected(kind: Rejection) -> StoreError {
+    StoreError::Rejected(kind)
+}
+
+/// 指定の点で失敗させる（試験の注入）。契約の操作は `None` を渡す。
+fn fail_at<P: PartialEq>(stop: Option<P>, here: P) -> Result<(), StoreError> {
+    if stop == Some(here) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
     }
 }
 
@@ -93,6 +155,27 @@ mod tests {
             Poll::Ready(v) => v,
             Poll::Pending => panic!("not ready"),
         }
+    }
+
+    // AUDB-2: 途中の失敗は何も残さず、成功は全部を反映する。
+    #[test]
+    fn atomically_commits_only_on_ok() {
+        let store = MemoryStore::new();
+        let failed: Result<(), StoreError> = store.atomically(|s| {
+            s.notices.push(1);
+            s.notices.push(2);
+            Err(StoreError::Unknown)
+        });
+        assert_eq!(failed, Err(StoreError::Unknown));
+        assert!(store.lock().unwrap().notices.is_empty());
+        store
+            .atomically(|s| {
+                s.notices.push(1);
+                s.notices.push(2);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.lock().unwrap().notices, [1, 2]);
     }
 
     // AUDB-5: 毒されたロックは成功と読まない。

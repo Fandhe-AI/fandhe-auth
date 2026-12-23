@@ -1,4 +1,5 @@
-//! セッション・トークン・失効・発行の領域。必須の操作は全て `Err(StoreError::Unknown)`。
+//! セッション・トークン・失効・発行の領域。中身があるのは refresh の回転だけで、
+//! ほかの必須の操作は `Err(StoreError::Unknown)`。
 
 use std::num::NonZeroU32;
 
@@ -14,7 +15,7 @@ use fandhe_auth_core::db_contract::{
 
 use super::MemoryStore;
 
-// TODO(#5206): 消費と同じ単位の書き込みを入れる。TODO(#5207): 失効の即時の可視性を入れる。
+// TODO(#5207): 認証・延長・失効と、失効の即時の可視性を入れる。
 impl SessionStore for MemoryStore {
     async fn authenticate_session(
         &self,
@@ -74,9 +75,9 @@ impl SessionStore for MemoryStore {
 impl TokenStore for MemoryStore {
     async fn rotate_refresh(
         &self,
-        _: Recorded<RefreshRotation>,
+        rotation: Recorded<RefreshRotation>,
     ) -> Result<RefreshRotationOutcome, StoreError> {
-        Err(StoreError::Unknown)
+        self.rotate(rotation, None)
     }
 
     async fn revoke_refresh_lineage(
@@ -87,6 +88,7 @@ impl TokenStore for MemoryStore {
     }
 }
 
+// TODO(#5207): 失効と通知・outbox の貸出を入れる。
 impl RevocationStore for MemoryStore {
     async fn lease_outbox_notice(
         &self,
@@ -137,6 +139,7 @@ impl RevocationStore for MemoryStore {
     }
 }
 
+// TODO(#5201): 冪等な発行を入れる。
 impl IssuanceStore for MemoryStore {
     async fn issue_with_request_id(&self, _: &NewIssuance) -> Result<IssuanceOutcome, StoreError> {
         Err(StoreError::Unknown)

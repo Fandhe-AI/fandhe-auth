@@ -1,4 +1,5 @@
-//! 本人・資格情報・登録・連結・pairwise ID・招待の領域。必須の操作は全て `Err(StoreError::Unknown)`。
+//! 本人・資格情報・登録・連結・pairwise ID・招待の領域。中身があるのは登録状態の読み取りと招待の消費だけで、
+//! ほかの必須の操作は `Err(StoreError::Unknown)`。
 
 use fandhe_auth_core::db_contract::{
     ContactRegistration, CredentialEnrollment, CredentialId, CredentialName, CredentialStore,
@@ -11,7 +12,7 @@ use fandhe_auth_core::db_contract::{
 
 use super::MemoryStore;
 
-// TODO(#5206): 単純な登録・参照と、一度だけの消費・状態と記録の同じ単位の書き込みを入れる。
+// TODO(#5201): 単純な登録・参照、再招待の消費、登録の冪等の記録の単独の口と照合を入れる。
 impl PrincipalStore for MemoryStore {
     async fn register_principal_contact(
         &self,
@@ -63,9 +64,9 @@ impl CredentialStore for MemoryStore {
 impl EnrollmentStore for MemoryStore {
     async fn credential_enrollment(
         &self,
-        _: &PrincipalId,
+        principal: &PrincipalId,
     ) -> Result<Option<CredentialEnrollment>, StoreError> {
-        Err(StoreError::Unknown)
+        Ok(self.lock()?.principals.get(principal).map(|p| p.enrollment))
     }
 }
 
@@ -129,10 +130,10 @@ impl PairwiseIdStore for MemoryStore {
 impl InvitationStore for MemoryStore {
     async fn redeem_invitation(
         &self,
-        _: Recorded<InvitationRedemption>,
-        _: i64,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        self.redeem(redemption, now_ms, None)
     }
 
     async fn redeem_reinvitation(

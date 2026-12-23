@@ -1,0 +1,237 @@
+//! 認可コードの発行と交換、再提示による発行物の失効（`AUDB-10`・`AUDB-11`・`AUDB-48`・`AUDB-52`）。
+//!
+//! 保存した refresh は `IssuedTokenSet` に `RefreshJti` が無いので回転の表へつながず、提示すると拒否になる。
+
+use fandhe_auth_core::db_contract::{
+    AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet,
+    NewAuthCode, Recorded, Rejection, SessionId, StoreError,
+};
+
+use super::digest::{Digest, sha256, sha256_session};
+use super::records::{ChangeEntry, Target, check_kinds};
+use super::{MemoryStore, fail_at, rejected};
+
+#[derive(Clone)]
+pub(super) struct SessionRow {
+    pub(super) expires_at_ms: i64,
+    pub(super) revoked: bool,
+}
+
+impl SessionRow {
+    pub(super) fn valid(&self, now_ms: i64) -> bool {
+        !self.revoked && now_ms < self.expires_at_ms
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct AuthCodeRow {
+    grant: AuthCodeGrant,
+    session: Digest,
+    expires_at_ms: i64,
+    consumed: bool,
+    issued: Option<IssuedRow>,
+}
+
+/// 最初の交換の発行物。
+#[derive(Clone, PartialEq, Eq)]
+struct IssuedRow {
+    refresh: Digest,
+    access_jti: AccessTokenJti,
+    refresh_expires_at_ms: i64,
+    access_expires_at_ms: i64,
+    revoked: bool,
+}
+
+/// 認可コードの交換の失敗の注入点（試験専用。仮称）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExchangeInjection {
+    /// 成功の経路: コードの消費の後。
+    AfterConsume,
+    /// 成功の経路: 発行物の保存の後。
+    AfterIssue,
+    /// 成功の経路: 発行の記録の後。
+    AfterIssueRecord,
+    /// 再提示の経路: 発行物の失効の後。
+    AfterRevoke,
+    /// 再提示の経路: 失効の記録の後。
+    AfterRevocationRecord,
+}
+
+/// 発行物の件数（試験の読み返し。値・jti は持たない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IssuedCounts {
+    /// 保存された発行物の件数。
+    pub stored: usize,
+    /// 失効していない refresh の件数。
+    pub live_refresh: usize,
+    /// 失効していないアクセストークンの jti の件数。
+    pub live_access_jti: usize,
+}
+
+/// コード 1 つに紐付く変更の記録の件数（試験の読み返し）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordCounts {
+    /// 発行の記録の件数。
+    pub issuance: usize,
+    /// 失効の記録の件数。
+    pub revocation: usize,
+}
+
+impl MemoryStore {
+    /// 発行の時点ではセッションの有効性を条件にしない（`AUDB-11`）。
+    pub(super) fn put_auth_code(&self, code: &NewAuthCode) -> Result<(), StoreError> {
+        let key = sha256(code.value().secret());
+        let row = AuthCodeRow {
+            grant: code.grant().clone(),
+            session: sha256_session(code.session()),
+            expires_at_ms: code.expires_at_ms(),
+            consumed: false,
+            issued: None,
+        };
+        self.atomically(|s| {
+            if s.auth_codes.contains_key(&key) {
+                return Err(rejected(Rejection::AlreadyRegistered));
+            }
+            s.auth_codes.insert(key, row);
+            Ok(())
+        })
+    }
+
+    pub(super) fn redeem_auth_code(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+        stop: Option<ExchangeInjection>,
+    ) -> Result<AuthCodeGrant, StoreError> {
+        let (issued, records) = issued.into_parts();
+        check_kinds(&records, &[ChangeKind::Issuance, ChangeKind::Revocation])?;
+        let key = sha256(code.secret());
+        // `None` は「拒否だが書き込みは確定する」経路。
+        let grant = self.atomically(|s| {
+            let row = s
+                .auth_codes
+                .get_mut(&key)
+                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            if row.consumed {
+                if let Some(first) = row.issued.as_mut().filter(|i| !i.revoked) {
+                    first.revoked = true;
+                    fail_at(stop, ExchangeInjection::AfterRevoke)?;
+                    s.changes.push(ChangeEntry {
+                        target: Target::AuthCode(key),
+                        kind: ChangeKind::Revocation,
+                        at_ms: now_ms,
+                    });
+                    fail_at(stop, ExchangeInjection::AfterRevocationRecord)?;
+                }
+                return Ok(None);
+            }
+            let session_valid = s
+                .sessions
+                .get(&row.session)
+                .is_some_and(|x| x.valid(now_ms));
+            if now_ms >= row.expires_at_ms || !session_valid {
+                return Err(rejected(Rejection::Expired));
+            }
+            row.consumed = true;
+            fail_at(stop, ExchangeInjection::AfterConsume)?;
+            if !row.grant.matches(presented) {
+                return Ok(None);
+            }
+            row.issued = Some(IssuedRow {
+                refresh: sha256(issued.refresh()),
+                access_jti: issued.access_jti().clone(),
+                refresh_expires_at_ms: issued.refresh_expires_at_ms(),
+                access_expires_at_ms: issued.access_expires_at_ms(),
+                revoked: false,
+            });
+            let grant = row.grant.clone();
+            fail_at(stop, ExchangeInjection::AfterIssue)?;
+            s.changes.push(ChangeEntry {
+                target: Target::AuthCode(key),
+                kind: ChangeKind::Issuance,
+                at_ms: now_ms,
+            });
+            fail_at(stop, ExchangeInjection::AfterIssueRecord)?;
+            Ok(Some(grant))
+        })?;
+        grant.ok_or_else(|| rejected(Rejection::AlreadyConsumed))
+    }
+
+    /// 試験の準備専用: 未失効のセッションを 1 件置く（契約の操作ではない）。
+    ///
+    /// # Errors
+    /// 同じ ID があれば `AlreadyRegistered`。
+    pub async fn seed_session_with_expiry(
+        &self,
+        id: &SessionId,
+        _created_at_ms: i64,
+        _auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let key = sha256_session(id);
+        self.atomically(|s| {
+            if s.sessions.contains_key(&key) {
+                return Err(rejected(Rejection::AlreadyRegistered));
+            }
+            let row = SessionRow {
+                expires_at_ms,
+                revoked: false,
+            };
+            s.sessions.insert(key, row);
+            Ok(())
+        })
+    }
+
+    /// 試験専用: `at` で失敗させる交換。契約の操作と同じ経路を通る。
+    ///
+    /// # Errors
+    /// 注入点で [`StoreError::Unknown`]。それより前の拒否は契約の操作と同じ。
+    pub async fn exchange_auth_code_interrupted(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+        at: ExchangeInjection,
+    ) -> Result<AuthCodeGrant, StoreError> {
+        self.redeem_auth_code(code, presented, now_ms, issued, Some(at))
+    }
+
+    /// 試験の読み返し: コードの最初の交換で保存した発行物の件数。
+    ///
+    /// # Errors
+    /// ロックが毒されていれば `Unknown`。
+    pub async fn count_issued(&self, code: &AuthCodeValue) -> Result<IssuedCounts, StoreError> {
+        let key = sha256(code.secret());
+        let state = self.lock()?;
+        let issued = state.auth_codes.get(&key).and_then(|r| r.issued.as_ref());
+        let live = usize::from(issued.is_some_and(|i| !i.revoked));
+        Ok(IssuedCounts {
+            stored: usize::from(issued.is_some()),
+            live_refresh: live,
+            live_access_jti: live,
+        })
+    }
+
+    /// 試験の読み返し: コードに紐付く記録の件数。
+    ///
+    /// # Errors
+    /// ロックが毒されていれば `Unknown`。
+    pub async fn count_records(&self, code: &AuthCodeValue) -> Result<RecordCounts, StoreError> {
+        let target = Target::AuthCode(sha256(code.secret()));
+        let state = self.lock()?;
+        let count = |kind| {
+            state
+                .changes
+                .iter()
+                .filter(|c| c.target == target && c.kind == kind)
+                .count()
+        };
+        Ok(RecordCounts {
+            issuance: count(ChangeKind::Issuance),
+            revocation: count(ChangeKind::Revocation),
+        })
+    }
+}
