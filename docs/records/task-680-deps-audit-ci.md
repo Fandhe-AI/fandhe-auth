@@ -134,10 +134,13 @@ main（Claude）は、`deny.toml` の行の日付・決定 ID・項と、対象�
 
 ### 条件ごと
 
-CI の欄は、`deps-audit`（`audit-run` の 10 行が上の表と同じ件数）と `lint`（`license-exceptions`・`rsa-absent` が合格）が成功した run。
+「見たものと件数」の列のうち監査と検査の件数は、`deps-audit`（`audit-run` の 10 行が上の表と同じ件数）と `lint`（`license-exceptions`・`rsa-absent` が合格）が成功した次の run で確かめた。lockfile の `rsa`・`source =` の数は手元で数えた。
 
 - run 51214666927（main への push、`6f978104`。job 158191991552・158191991600。記録の時点で run 全体は実行中）
-- run 51211984010（`pull_request`、PR の head `23d92e57`。job 158180912631・158180912960。監査の入力とスクリプトは `6f978104` と差なし）
+- run 51211984010（`pull_request`、PR の head `23d92e57`。job 158180912631・158180912960）
+  - `deps-audit` は head を、`lint` は `90a35bd0` との merge commit `fd2e55e` を checkout した。
+  - 2 つの lockfile、`deny.toml`、`run-dependency-audit.sh`・`fetch-advisory-db.sh`・`check-audit-config.sh`・`check-deny-expiry.sh`・`check-license-exceptions.sh`・`check-rsa-absent.sh` は、head と `6f978104` で差がない。
+  - `lint` が `make rsa-absent` の前に呼ぶ `scripts/install-cargo-deny.sh` には差がある（`6f978104` の側は #7542 で checksum の照合の失敗を明示して止める）。
 
 どちらの run の advisory DB も `29d9e4e8`。
 
