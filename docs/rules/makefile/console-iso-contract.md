@@ -10,7 +10,7 @@
 | --- | --- |
 | T1 | SQL の語（`FROM`・`JOIN`・`INTO`・`UPDATE`・`TABLE`・`REFERENCES`・`ONLY`・`TRUNCATE`・`COPY`・`ON`・`USING`・`LOCK`・`ANALYZE`・`VACUUM`・`OWNED BY`）の直後の表名（`.` の前後の空白を許す修飾名を含む。`FROM`・`JOIN`・`ONLY` は空白を挟んだ開き括弧も許す）が `questions`・`answers`・`attempts`・`delegations`・`memberships`（`*.rs`・`*.sql`。コメントや英文も当たる）。語の前が文字列内の `\n`・`\t`・`\r` の表記でも見る。`concat!` で分けた通常・raw の文字列は、間のコメントを飛ばしてつないでも見る。 |
 | N1 | `console[-_]?stub`（大文字小文字を区別しない。`*.rs`・`*.sql` の全文） |
-| N2 | 同じ語が検査対象の `Cargo.toml` のキー・値にある（コメントは除く） |
+| N2 | 同じ語が検査対象の `Cargo.toml` とルートの `Cargo.toml` のキー・値にある（コメントは除く。ルートは `workspace.members`・`workspace.exclude` の値を除く） |
 | D1 | console の stub への直接の依存の宣言（normal・build・dev・`target` 別） |
 | D2 | workspace 内の normal・build の辺をたどった推移の依存 |
 | D3 | 起点だけ dev の辺も含む推移の依存 |

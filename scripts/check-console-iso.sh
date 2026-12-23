@@ -3,7 +3,8 @@
 # 発見的な走査で、人のレビュー（TASK-83）の代わりにならない（CG-2）。SESS-41 の確定の範囲を広げない（ACPT-7）。
 # 区分（EXCLUDED・REFERENCE）と stub の語は Claude の案で、人が決める。表に無い member は検査対象（本番）。
 # 検査を外す引数・環境変数・許可リストは作らない（DPOL-30〜32）。
-# 規則: T1 5 つの表名の SQL の参照（*.rs・*.sql）/ N1 stub の名前（同）/ N2 同じ語が Cargo.toml のキー・値 /
+# 規則: T1 5 つの表名の SQL の参照（*.rs・*.sql）/ N1 stub の名前（同）/ N2 同じ語が Cargo.toml のキー・値
+#   （ルートは members・exclude の値を除く）/
 #   D1 直接の依存 / D2 normal・build の推移の依存 / D3 起点だけ dev も含む推移（REFERENCE は参考）。
 # 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能。出力は行の中身と絶対パスを出さない。
 # 限界: 実行時に組み立てる SQL・マクロが作るコード・カンマ区切りの 2 つ目以降の表・語の一覧に無い文は見ない。
@@ -263,7 +264,9 @@ def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE):
             for m in members}
     edges = {names[m]: {n for k, n in deps[m] if k != "dev"} for m in members}
 
-    bad, ref = [], []
+    # ルートは members・exclude の列挙（stub の置き場を含む）だけを除いて N2 を当てる。
+    rest = {k: v for k, v in ws.items() if k not in ("members", "exclude")}
+    bad, ref = n2_hits("Cargo.toml", dict(top, workspace=rest)), []
     for m in members:
         if m in excluded:
             direct = sum(1 for _, n in deps[m] if n == stub)
@@ -435,6 +438,14 @@ def selftest():
     f = add("core", "[dependencies]\nalias = { workspace = true }\n")
     f["Cargo.toml"] += '[workspace.dependencies]\nalias = { package = "console-stub", path = "crates/console-stub" }\n'
     expect("D1 workspace", f, 1, "D1")
+    f = fixture()
+    f["Cargo.toml"] += 'exclude = ["crates/console-stub/fuzz"]\n'
+    expect("neg root members and exclude", f, 0)
+    for label, tail in (("dependency", '[workspace.dependencies]\nconsole-stub = { path = "crates/console-stub" }\n'),
+                        ("metadata", '[workspace.metadata.it]\ndb = "console_stub_db"\n')):
+        f = fixture()
+        f["Cargo.toml"] += tail
+        expect("N2 root " + label, f, 1, "N2")
     link = '[dependencies]\nit-harness = { path = "../it-harness" }\n'
     chain = add("it-harness", '[dependencies]\nconsole-stub = { path = "../console-stub" }\n')
     expect("out-of-scope dependency", chain, 0, "out-of-scope")
