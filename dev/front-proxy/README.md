@@ -1,8 +1,8 @@
 # 前段のリバースプロキシの下書き
 
-`TASK-97` 2/8（#249）〜6/8（#253）の [nginx.conf](./nginx.conf)・模擬の上流の [upstream-stub.conf](./upstream-stub.conf)・失効の通知の受け口の模擬の [notice-receiver.conf](./notice-receiver.conf)・送り手の設定の模擬の [notice-sender.curlrc](./notice-sender.curlrc) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)、まとめて起動して確かめる [check-connect.sh](./check-connect.sh)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
+`TASK-97` 2/8（#249）〜7/8（#254）の [nginx.conf](./nginx.conf)・模擬の上流の [upstream-stub.conf](./upstream-stub.conf)・失効の通知の受け口の模擬の [notice-receiver.conf](./notice-receiver.conf)・送り手の設定の模擬の [notice-sender.curlrc](./notice-sender.curlrc) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)、まとめて起動して確かめる [check-connect.sh](./check-connect.sh)、ブラウザで確かめる [check-browser.sh](./check-browser.sh) とその送信元の模擬の [cross-site-stub.conf](./cross-site-stub.conf)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
 本番で Docker を必須にしない（`TASK-97`）。この構成も Docker を使わず、nginx をそのまま動かす。
-設計は [設計の記録](../../docs/records/task-97-proxy-design.md) の 2 章・4 章・5 章・6 章、確かめの結果は [記録](../../docs/records/task-97-front-proxy.md)。置き場（`dev/front-proxy/`）は Claude の案。
+設計は [設計の記録](../../docs/records/task-97-proxy-design.md) の 2 章・4 章・5 章・6 章、確かめの結果は [記録](../../docs/records/task-97-front-proxy.md) と [検証の記録](../../docs/records/task-97-verification.md)。置き場（`dev/front-proxy/`）は Claude の案。
 
 `127.0.0.1` だけで、https（`18443`）と、https への転送だけの http（`18080`）を待ち受ける。loopback の外に使わない。ポートは上流の `18081`、ブラウザの確かめで使う送信元の模擬の `18090`（http）・`18091`（https）を含めて仮称で、上流の実体は持たない（あるのは許可リストと結合を確かめる模擬だけ）。
 TLS は 1.2 と 1.3 で、前段から上流までは loopback の http のまま。HTTP/2 は無効、0-RTT（`ssl_early_data`）は既定の off のままである。
