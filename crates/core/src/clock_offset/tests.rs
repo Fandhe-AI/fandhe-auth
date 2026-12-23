@@ -5,8 +5,11 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 
+use super::threshold::{AlertReason, TSkew, ThresholdJudgment, judge};
 use super::*;
 use crate::ports::fixed::FixedRng;
+
+mod alert;
 
 /// 2 つの時計の状態。インスタンスの時刻は「DB の時刻 + ずれ」。
 #[derive(Default)]
@@ -251,4 +254,65 @@ fn avlb31_sample_future_is_send() {
     let recorder = recorder(&world, 1);
     let future = recorder.sample();
     assert_send(&future);
+}
+
+fn judged(recorder: &Recorder) -> ThresholdJudgment {
+    judge(TSkew::INITIAL, record(recorder).offset())
+}
+
+#[test]
+fn avlb31_tightened_t_skew_alerts_the_recorded_skew() {
+    let world = World::new(10_000, 1_001);
+    let offset = record(&recorder(&world, 1)).offset();
+    let tightened = TSkew::new(2_000).expect("範囲内の値");
+    assert_eq!(judge(TSkew::INITIAL, offset), ThresholdJudgment::Within);
+    assert_eq!(
+        judge(tightened, offset),
+        ThresholdJudgment::Alert(AlertReason::Exceeded)
+    );
+}
+
+#[test]
+fn avlb31_only_the_instance_over_half_of_t_skew_alerts() {
+    let skewed = World::new(10_000, 2_501);
+    let aligned = World::new(10_000, 0);
+    assert_eq!(
+        judged(&recorder(&skewed, 1)),
+        ThresholdJudgment::Alert(AlertReason::Exceeded)
+    );
+    assert_eq!(judged(&recorder(&aligned, 2)), ThresholdJudgment::Within);
+}
+
+#[test]
+fn avlb31_judgment_follows_the_recorded_skew() {
+    let world = World::new(10_000, 2_500);
+    let recorder = recorder(&world, 1);
+    for (skew, expected) in [
+        (2_500, ThresholdJudgment::Within),
+        (2_501, ThresholdJudgment::Alert(AlertReason::Exceeded)),
+        (0, ThresholdJudgment::Within),
+    ] {
+        world.skew_ms.store(skew, Ordering::SeqCst);
+        assert_eq!(judged(&recorder), expected, "ずれ {skew}");
+    }
+}
+
+#[test]
+fn avlb31_round_trip_across_the_threshold_may_exceed() {
+    let world = World::new(10_000, 2_490);
+    world.latency_ms.store(20, Ordering::SeqCst);
+    assert_eq!(
+        judged(&recorder(&world, 1)),
+        ThresholdJudgment::Alert(AlertReason::MayExceed)
+    );
+}
+
+#[test]
+fn avlb31_db_failure_is_not_judged_within() {
+    let world = World::new(10_000, 0);
+    world.fail(Some(DbTimeError::Error));
+    assert_eq!(
+        judged(&recorder(&world, 1)),
+        ThresholdJudgment::Unknown(UnknownReason::DbError)
+    );
 }

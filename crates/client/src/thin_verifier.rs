@@ -1,6 +1,6 @@
 //! RP 向けの自前の薄い検証部の骨格（TASK-672 2/6。`DPOL-21`・`OCL-54`・`OCL-55`）。
 //!
-//! 署名の検証以外の検査（長さと形・`alg`・`typ`・`kid`・`iss`・`aud`・`exp`・種別ごとのクレーム）を持つ。
+//! 署名の検証以外の検査（長さと形・`alg`・`typ`・`kid`・`iss`・`aud`・`exp`・`nbf`・種別ごとのクレーム）を持つ。
 //! 署名の計算は既存の crate に任せ、ここには口（[`ThinJwsVerifyPort`]）だけを置く（`DPOL-4`・`DPOL-47`）。
 //! 段は前の段の成功だけが次の入力型を作れる鎖で、検証を外す設定・feature は置かない（`DPOL-28`）。
 //! `REQ-16` の固定した版を補う下流向けの検証部（`SIGN-49`・`SIGN-50`）の骨組みを兼ねる。第一は固定した版で、
@@ -16,10 +16,11 @@ use crate::url_syntax;
 
 mod claims;
 pub(crate) use claims::{ClaimSet, ClaimValue};
-mod jwks_refresh;
+pub(crate) mod id_token;
+pub(crate) mod jwks_refresh;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Back-Channel Logout のイベントのキー（OpenID Connect Back-Channel Logout 1.0 の 2.4）。
 const BACKCHANNEL_LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
@@ -96,6 +97,8 @@ pub(crate) enum PolicyRejected {
     AudienceEmpty,
     NoAllowedAlg,
     MaxLenZero,
+    /// 署名の口の方式が登録の方式と違う。
+    SignaturePortAlgMismatch,
 }
 
 /// 期待する `iss`。`https://` で始まり後ろが空でない値だけ（`SIGN-50`）。固定値は置かない（`DPOL-48`）。
@@ -240,6 +243,8 @@ pub(crate) enum Rejection {
     IssMismatch,
     AudMismatch,
     Expired,
+    /// `nbf` が未来（`now < nbf`。許容 0。`SIGN-16`）。
+    NotYetValid,
     MissingClaim,
     ForbiddenClaim,
 }
@@ -258,6 +263,7 @@ impl Rejection {
             Rejection::IssMismatch => "iss_mismatch",
             Rejection::AudMismatch => "aud_mismatch",
             Rejection::Expired => "expired",
+            Rejection::NotYetValid => "not_yet_valid",
             Rejection::MissingClaim => "missing_claim",
             Rejection::ForbiddenClaim => "forbidden_claim",
         }
@@ -286,9 +292,7 @@ impl fmt::Debug for PresentedToken {
 }
 
 /// 段 1 の成功の印。形を通ったトークンを運び、この関数の成功でしか作れない（`DPOL-28`）。
-/// 解析部（`TASK-685`）はこの型を受けて [`DecodedJws`] を作る。
 pub(crate) struct ShapeChecked {
-    #[allow(dead_code)] // TODO(TASK-685): 解析部が受け取る。
     token: PresentedToken,
 }
 
@@ -317,8 +321,64 @@ pub(crate) fn check_shape(
     }
 }
 
-/// 解析済みの JWS の部品。作るのは JWS の解析部だけの想定で、本番の作り方はまだ無い。
-// TODO(TASK-685): compact JWS の base64url・JSON の読み取りを置き、ここへ渡す。
+/// 解析の口が返すヘッダとペイロードの値。署名の対象と署名は含めない。
+pub(crate) struct DecodedSegments {
+    pub(crate) alg: String,
+    pub(crate) typ: Option<String>,
+    pub(crate) kid: Option<String>,
+    pub(crate) claims: ClaimSet,
+}
+
+impl fmt::Debug for DecodedSegments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DecodedSegments(<redacted>)")
+    }
+}
+
+/// 解析の失敗。値は運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DecodeFailed;
+
+/// compact JWS のヘッダとペイロードの解析の口。引数は base64url のままの 2 部分。
+///
+/// 実装の義務（型では保証できない）: パディングなしの base64url を厳格に読む・JSON の重複キーは失敗・
+/// `crit`・`jku`・`x5u`・`jwk`・`x5c` があれば失敗（`SIGN-16`）・値を保持も記録もしない。
+/// 既定の実装は置かない（`HOST-23`）。
+// TODO(TASK-685): 本番の実装の置き場を決めて置く。
+pub(crate) trait JwsDecodePort {
+    fn decode(
+        &self,
+        header: &SecretString,
+        payload: &SecretString,
+    ) -> Result<DecodedSegments, DecodeFailed>;
+}
+
+impl ShapeChecked {
+    /// 解析して [`DecodedJws`] を作る（本番の作り方はこれだけ）。署名の対象（最後の `.` より前）と
+    /// 署名は提示されたトークンから切り出し、口には作らせない。失敗は `malformed`。
+    pub(crate) fn decode(self, port: &dyn JwsDecodePort) -> Result<DecodedJws, Rejection> {
+        let (signing_input, signature) = self
+            .token
+            .0
+            .expose()
+            .rsplit_once('.')
+            .ok_or(Rejection::Malformed)?;
+        let (header, payload) = signing_input.split_once('.').ok_or(Rejection::Malformed)?;
+        let segments = port
+            .decode(&SecretString::new(header), &SecretString::new(payload))
+            .map_err(|_| Rejection::Malformed)?;
+        Ok(DecodedJws {
+            alg: segments.alg,
+            typ: segments.typ,
+            kid: segments.kid,
+            claims: segments.claims,
+            signing_input: SecretString::new(signing_input),
+            signature: SecretString::new(signature),
+        })
+    }
+}
+
+/// 解析済みの JWS の部品。本番では [`ShapeChecked::decode`] だけが作る。
 pub(crate) struct DecodedJws {
     alg: String,
     typ: Option<String>,
@@ -529,8 +589,9 @@ impl fmt::Debug for AcceptedClaims {
 }
 
 /// 段 5: クレーム。方針は段 2 で結び付いたものだけを使う。`now` は UNIX 秒で、時計は直接読まない。`exp <= now` は拒否し許容は置かない（`SIGN-17`）。
-// TODO(TASK-672): ID トークンの `aud` が複数要素のときの `azp` の検査（OIDC Core 3.1.3.7）。3/6 以降で実装する。
-// TODO(TASK-672): 未来の `iat` の拒否（許容幅の扱いを決めてから 3/6 以降で実装する）。
+/// `nbf` は任意で、あるなら整数の秒に限り `now < nbf` を拒む。許容は置かない（全種別。`SIGN-16`）。
+/// ID トークンは、他の `aud` と、`client_id` でない `azp` も拒否する（OIDC Core 3.1.3.7。信頼する追加の `aud` は無い）。
+// TODO(TASK-320): 未来の `iat` の拒否（許容幅の扱いが未決）。
 pub(crate) fn check_claims(
     accepted: SignatureAccepted,
     now: i64,
@@ -562,10 +623,19 @@ pub(crate) fn check_claims(
         Some(ClaimValue::Str(_) | ClaimValue::StrArray(_)) => return Err(Rejection::AudMismatch),
         _ => return Err(Rejection::Malformed),
     }
+    if kind == TokenKind::Id {
+        check_sole_audience(&claims, &policy.audience.0)?;
+    }
     match claims.get("exp") {
         Some(ClaimValue::Int(exp)) if *exp > now => {}
         Some(ClaimValue::Int(_)) => return Err(Rejection::Expired),
         _ => return Err(Rejection::Malformed),
+    }
+    match claims.get("nbf") {
+        None => {}
+        Some(ClaimValue::Int(nbf)) if *nbf <= now => {}
+        Some(ClaimValue::Int(_)) => return Err(Rejection::NotYetValid),
+        Some(_) => return Err(Rejection::Malformed),
     }
     // `iat` は整数、文字列のクレームは空でない文字列に限る（クレームの形。あるものだけ見る）。
     if !matches!(claims.get("iat"), Some(ClaimValue::Int(_))) {
@@ -591,4 +661,24 @@ pub(crate) fn check_claims(
         }
     }
     Ok(AcceptedClaims { claims })
+}
+
+/// ID トークンの `aud` と `azp`。`aud` に `client_id` が含まれることは呼び出し元が確かめる。
+/// - `aud`: `client_id` 以外の要素があれば拒否
+/// - `azp`: あれば `client_id` と完全一致。`aud` が複数要素なら必須
+fn check_sole_audience(claims: &ClaimSet, client_id: &str) -> Result<(), Rejection> {
+    let multiple = match claims.get("aud") {
+        Some(ClaimValue::StrArray(v)) => {
+            if v.iter().any(|a| a.expose() != client_id) {
+                return Err(Rejection::AudMismatch);
+            }
+            v.len() > 1
+        }
+        _ => false,
+    };
+    match claims.get("azp") {
+        Some(ClaimValue::Str(s)) if s.expose() == client_id => Ok(()),
+        None if !multiple => Ok(()),
+        _ => Err(Rejection::AudMismatch),
+    }
 }
