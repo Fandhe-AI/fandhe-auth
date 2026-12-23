@@ -171,6 +171,7 @@ spec の本文は写さず ID で引く。基準: spec の pin は `e28b49f`、�
 - 600 件は全て異なり、署名は JWKS の公開鍵での実検証で全て通った。ペイロードの差し替え・署名の 1 バイトの改変・鍵の除去・別の鍵の JWKS と、合成の RS256 の署名は合格 0 件。
 - RS256 は署名と検証が同じ `aws-lc-rs` で、別の実装での検証ではない。
 - 実行: `cargo test -p fandhe-auth-core --locked --lib -- jws_issue:: jws_verify::`（終了コード 0）。`--nocapture` の出力にトークンの先頭の形は 0 件。
+- 依存の監査は未検証: `make audit-fetch` と `make audit-run` は、手元の advisory DB が clean でなく終了コード 2（検査不能）。DB は消していない。CI の `deps-audit` で確かめる。
 - 試験が効くことの確認: RS256 の口を合成の口に替える、登録の方式を取り違える、RS256 の検証の補助を常に合格にする、の 3 つを一時的に 1 つずつ入れ、どれも失敗することを見てから戻した。
 - 依存: core の dev-dependencies に `aws-lc-rs` 1.19.0 を足した（`D-2026-12-14-1` の (3)(c)）。本番の依存の木には現れない。本番の署名 crate の採用ではなく、`D-2026-12-17-5` の (3)(c)(i) の実施でもない。
   2/8 の「実署名のための暗号 crate は足さない」は client の試験の範囲の案で、これは core の dev だけ。`task-32-crypto-backend.md` の当時の記録（`aws-lc-rs` の根は `trial-deps` の dev だけ）から、core の dev の辺が増えた。
@@ -184,6 +185,7 @@ spec の本文は写さず ID で引く。基準: spec の pin は `e28b49f`、�
 
 6/8（#1240）への引き継ぎ:
 
+- Logout の `jti` は件目から作るので、ES256 と RS256 の区画で同じ値が現れる。`jti` の一意性を数える確認には使わない。
 - `issue_provider_tokens` を使い、core の `jws_verify` の全段に通す。`Rs256VerifyPort` の実検証の口は 6/8 で足す。
 - client の薄い検証部と `REQ-16` には、このトークンを渡せていない。残りは `TASK-685`・`TASK-672`・`TASK-125`・`ACPT-45`。
 - ID のクレームの形を `SIGN-12` と照合しても、試験側で組んだものを試験で見る循環になるので合格に数えず、`TASK-284` の後に流し直す。

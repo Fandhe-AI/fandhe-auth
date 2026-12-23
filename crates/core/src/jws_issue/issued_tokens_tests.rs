@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use fandhe_auth_secret::SecretString;
+
 use super::issued_tokens::*;
 use super::test_support::*;
 use super::*;
@@ -18,21 +20,27 @@ fn verify(jwks: &TestJwks, alg: SigningAlg, token: &str) -> bool {
     }
 }
 
-fn passed(jwks: &TestJwks, alg: SigningAlg, tokens: &[String]) -> usize {
-    tokens.iter().filter(|t| verify(jwks, alg, t)).count()
+fn passed(jwks: &TestJwks, alg: SigningAlg, tokens: &[SecretString]) -> usize {
+    tokens
+        .iter()
+        .filter(|t| verify(jwks, alg, t.expose()))
+        .count()
 }
 
-fn of_alg(set: &IssuedSet, alg: SigningAlg) -> Vec<String> {
+fn of_alg(set: &IssuedSet, alg: SigningAlg) -> Vec<SecretString> {
     set.tokens
         .iter()
         .filter(|t| t.alg == alg)
-        .map(|t| t.token.expose().to_owned())
+        .map(|t| t.token.clone())
         .collect()
 }
 
-fn payload_of(token: &str) -> String {
+fn payload_of(token: &str) -> SecretString {
     let part = token.split('.').nth(1).expect("payload part");
-    String::from_utf8(base64url::decode(part.as_bytes()).expect("b64")).expect("utf-8")
+    let bytes = base64url::decode(part.as_bytes()).expect("b64");
+    // `FromUtf8Error` の `Debug` は中身を出すので、借用の形で読む。
+    let text = std::str::from_utf8(&bytes).expect("utf-8");
+    SecretString::new(text.to_owned())
 }
 
 #[test]
@@ -59,6 +67,7 @@ fn sign51_issues_six_cells_with_expected_headers_and_payload_values() {
                 let header_ok = header_fields(t.token.expose())
                     .is_some_and(|h| h.alg == alg_name && h.kid == kid && h.typ == typ);
                 let payload = payload_of(t.token.expose());
+                let payload = payload.expose();
                 let payload_ok = payload.contains(&format!("\"iss\":\"{}\"", set.iss))
                     && payload.contains(&format!("\"iat\":{},", set.issued_at))
                     && payload.contains(&aud);
@@ -87,26 +96,26 @@ fn sign51_every_signature_verifies_with_the_jwks_key() {
 }
 
 /// ペイロードを同じ方式の次の件のものに差し替える。
-fn swap_payloads(tokens: &[String]) -> Vec<String> {
+fn swap_payloads(tokens: &[SecretString]) -> Vec<SecretString> {
     tokens
         .iter()
         .zip(tokens.iter().cycle().skip(1))
         .map(|(a, b)| {
-            let a: Vec<&str> = a.split('.').collect();
-            let b: Vec<&str> = b.split('.').collect();
-            format!("{}.{}.{}", a[0], b[1], a[2])
+            let a: Vec<&str> = a.expose().split('.').collect();
+            let b: Vec<&str> = b.expose().split('.').collect();
+            SecretString::new(format!("{}.{}.{}", a[0], b[1], a[2]))
         })
         .collect()
 }
 
-fn flip_signature_byte(tokens: &[String]) -> Vec<String> {
+fn flip_signature_byte(tokens: &[SecretString]) -> Vec<SecretString> {
     tokens
         .iter()
         .map(|t| {
-            let (head, sig) = t.rsplit_once('.').expect("signature part");
+            let (head, sig) = t.expose().rsplit_once('.').expect("signature part");
             let mut sig = base64url::decode(sig.as_bytes()).expect("b64");
             sig[0] ^= 0x01;
-            format!("{head}.{}", base64url::encode(&sig))
+            SecretString::new(format!("{head}.{}", base64url::encode(&sig)))
         })
         .collect()
 }
@@ -144,11 +153,11 @@ fn sign51_tampered_tokens_and_wrong_keys_do_not_verify() {
 #[test]
 fn sign51_synthetic_rs256_signature_does_not_verify() {
     let set = issue_provider_tokens(1);
-    let synthetic: Vec<String> = issue_matrix(PER_CELL_ISSUED)
+    let synthetic: Vec<SecretString> = issue_matrix(PER_CELL_ISSUED)
         .records
         .iter()
         .filter(|r| r.alg == SigningAlg::Rs256)
-        .map(|r| r.token.expose().to_owned())
+        .map(|r| r.token.clone())
         .collect();
     assert_eq!(synthetic.len(), 3 * PER_CELL_ISSUED, "synthetic count");
     assert_eq!(
