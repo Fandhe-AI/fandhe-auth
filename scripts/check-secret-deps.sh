@@ -179,7 +179,7 @@ def selftest(work):
             f.write("{" if data is None else json.dumps(data))
         if run(path, root)[0] != expected:
             return 1, ["FAIL selftest metadata: %s" % label]
-    return 0, []
+    return 0, ["metadata selftest passed"]
 
 
 try:
@@ -196,14 +196,17 @@ PY
 }
 
 # run_meta_checker <引数...>: 判定を流し、行をログに出して終了コードを返す。起動の失敗など 0・1・2 以外は 2。
+# 0 は判定が出した目印の行があるときだけ合格（何もせず 0 で終わる python3 を合格にしない）。
 run_meta_checker() {
-  local rc=0 line
+  local rc=0 line marker='packages named '
+  [ "$1" != --selftest ] || marker='metadata selftest passed'
   python3 -I "${WORK}/meta.py" "$@" >"${WORK}/meta.out" 2>/dev/null || rc=$?
   while IFS= read -r line; do
     log "${line}"
   done <"${WORK}/meta.out"
   case "${rc}" in
-    0 | 2) return "${rc}" ;;
+    0) grep -q "^${marker}" "${WORK}/meta.out" && return 0 ;;
+    2) return 2 ;;
     # 1 は判定の行があるときだけ違反と読む。
     1) [ -s "${WORK}/meta.out" ] && return 1 ;;
   esac

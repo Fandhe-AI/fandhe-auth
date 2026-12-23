@@ -511,6 +511,18 @@ if command -v python3 > /dev/null 2>&1; then
   sd_reset; sd_lock
   sd_check "OK: backend without an edge is reported only" 0 "reference fandhe-auth-backend: no edge (not counted as a pass)"
   sd_check "cannot inspect: arguments are rejected" 2 "usage:" extra
+  # 何も出さず 0 で終わる python3 は合格にしない。
+  sd_fake="${ld_root}/secret-deps-fake"
+  mkdir -p "${sd_fake}"
+  printf '#!/bin/sh\nexit 0\n' > "${sd_fake}/python3"
+  chmod +x "${sd_fake}/python3"
+  sd_rc=0
+  sd_out="$(cd "${sd_fx}" && env HOME="${real_home}" PATH="${sd_fake}:${PATH}" "${HOOK_BASH}" scripts/check-secret-deps.sh 2>&1)" || sd_rc=$?
+  if [ "${sd_rc}" -eq 2 ] && [[ "${sd_out}" == *"metadata checker did not run"* ]]; then
+    pass "secret-deps: cannot inspect: silent python3"
+  else
+    fail "secret-deps: cannot inspect: silent python3" "got ${sd_rc}: ${sd_out}"
+  fi
 
   sd_reset
   sd_pkg crates/secret fandhe-auth-secret '[dependencies]
