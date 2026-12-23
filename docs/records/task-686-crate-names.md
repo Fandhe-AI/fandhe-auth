@@ -57,7 +57,7 @@
 | `fandhe-auth-server` | `D-2026-10-27-8` | 組込み先の担当 | 無い | 0・0・0 |
 
 - 置き場所の根拠は `D-2026-10-17-35` の (1)。「`fandhe-auth-backend` の workspace」は `D-2026-10-29-1` で `fandhe-auth` の repo と読む。
-- `fandhe-auth-totp`: 最初の公開に含めるのは利用者の決定（同 (3)(b)）で、実際に公開するかは別に決める。
+- `fandhe-auth-totp`: 最初の公開に含めるのは利用者の決定（`D-2026-12-22-11` の (3)(b)）で、実際に公開するかは別に決める。
   `LIB-15` の判定は同 (3)(a) に記録がある。この記録で crate を足す条件を満たすと扱うかは同 (5)(c) で未決。
 - `db-contract` の所在は `ls crates/core/src/db_contract.rs crates/core/src/db_contract` と `crates/core/src/lib.rs` の `pub mod db_contract` による。
 - `crates/backend` の中身は、`lib.rs` と `interim` module の枠（子 module 4 件）で、各子 module は中身を持たない（`lib.rs`・`interim/mod.rs` の doc コメント）。
@@ -90,6 +90,12 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 | A | 表の全ての名前が 1 つの workspace に収まる | 組込み先の担当の 4 件は当てはまらない |
 | B | 本体の crate に限る（`DPOL-41` の 2026-10-30 の追記） | 今あるメンバーは 1 つの workspace にある。未作成の名前は、作るときの予定の置き場だけがある |
 
+読みの出所は次のとおり。
+
+- A は、`05-tasks.md` の `TASK-686` の内容が置き場所を「全て」1 つの workspace とする文と、Issue #1065 の受け入れ条件の「全て」に当たる。
+- `04-behavior/` の `DPOL-41` の今の期待（2026-11-04 改訂）は、組込み先へ移る crate と段階 2 の crate を、本体の workspace の最初のリリースのメンバーに含めない。
+  「全 crate が workspace にある」は、同じ行の中で 2026-11-04 より前の期待（履歴）とされている。
+
 読み B で数える「本体」の範囲にも未決がある。`fandhe-auth-totp` を本体に含めるかは `D-2026-12-22-11` の (5)(b) で未決。
 
 ### 7. 判定の欄（人が記入）
@@ -110,7 +116,7 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 
 重なる内容は写さず引く。
 
-- DB の層: `docs/records/task-684-db-crates.md` の 1/8 の 4 節。`TASK-824` の担当表の記録（`docs/records/`。store の契約の担当）。
+- DB の層: `docs/records/task-684-db-crates.md` の 1/8 の 4 節。`TASK-824` の担当表の記録（`docs/records/task-824-*.md`。store の契約の担当。ファイル名の全体は秘密情報の検査の既知の誤検知（#6293）に当たるため書かない）。
 - crate の段階: `docs/records/task-714-crate-stages.md` の 5/8（メンバーが 12 件だった時点の分類）。雛形の確認は `docs/records/task-3-build-check.md`。
 - `-types`: `docs/records/task-685-shared-types.md`。TOTP の置き場の材料: `docs/records/task-762-crate-split.md`（利用者の欄は空欄）。
 - `LIB-15` の記入欄: `docs/interim/README.md`。
