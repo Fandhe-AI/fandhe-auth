@@ -166,7 +166,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 
 - 許す値を増やす記録。`SIGN-8`・`OCL-15` の期待を直すのは人（`D-2026-12-08-7`・`D-2026-12-08-8`、`D-2026-12-09-2` の (3)(V-01)）。
 - 受け手のライブラリの対応と PoC の合否。`Ed25519` は `TASK-822`（`task-822-ed25519-check.md`）。
-- `Ed25519` を足すときは、識別子を `Ed25519` とし、`EdDSA` は出さない（`SIGN-8`・`SIGN-53` の行の追記。`D-2026-12-08-7` の (3)）。合否の基準は 3 つで、相互の署名と検証が通る・`EdDSA` を出していない・`SIGN-5` の 10 区分で受理 0 件（`D-2026-12-08-8` の (3)）。
+- `Ed25519` を足すときは、識別子を `Ed25519` とし、`EdDSA` は出さない（`SIGN-8`・`SIGN-53` の行の追記。`D-2026-12-08-6` の (3)(c)）。合否の基準は 3 つで、相互の署名と検証が通る・`EdDSA` を出していない・`SIGN-5` の 10 区分で受理 0 件（`D-2026-12-08-8` の (3)(c)）。
 - `SIGN-5` の区分と件数の数え方を、足す方式にどう当てるか（未決）。
 - 暗号の crate の採否と版（`DPOL-4`・`DPOL-47`・`LIB-21`。自作しない）と、本番の口の置き場（`LIB-15`）。
 - 鍵の種類と長さの下限（RS256 の `SIGN-3` に当たるもの）と、`at_hash` に使うハッシュ。
@@ -176,7 +176,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 
 | 順 | すること | 守る行 |
 |---|---|---|
-| 1 | `SigningAlg` に列挙子を 1 つ足し、`ALL`・`header_name` を伸ばす。綴りは JOSE の登録名の完全な形。`DEFAULT` は変えない | `SIGN-1`・`SIGN-8` |
+| 1 | `SigningAlg` に列挙子を 1 つ足し、`ALL`・`header_name` を伸ばす。綴りは JOSE の登録名の完全な形（`Ed25519` は 14 章）。`DEFAULT` は変えない | `SIGN-1`・`SIGN-8` |
 | 2 | 方式専用の署名の口を足す。既定の実装と、検証を省く設定・feature は置かない | `HOST-23`・`DPOL-30`〜`DPOL-32` |
 | 3 | **鍵**: 方式専用の鍵を 1 本用意し、流用しない。`IssueKey`・`IssueKeys` に欄を足し、`kid` は全ての組で比べる。既存の作成関数は新しい方式を拒否側に置き、食い違いは口を呼ぶ前に拒む | `SIGN-4` |
 | 4 | 方式ごとに有効な鍵 1 本の契約（`SigningKeyStore`）を満たす。参照実装の `alg` の CHECK を伸ばす。本番の表の移行は組込み先 | `SIGN-4`・`AUDB-24` |
@@ -204,6 +204,8 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 | `find(..!= ..)` で別の方式を選ぶ試験（`key_mixup`・`cross_verifier_agreement`・`derived_allowlist_control`・`forged_alg`・`typ_match`） | 最初の 1 つとしか組まない |
 | `alg == Es256` かどうかの 2 択で分ける試験（core の `key_mixup`・`allowlist`・`claim_presence_matrix`・`claim_shape_confusion`・`org_id_policy`、client の `confidential_hs`・`discovery_control`） | 分岐で、新しい方式を RS256 の側に扱う |
 | `alg == Rs256` かどうかで分ける試験（core の `claim_presence_matrix`・`org_id_policy`・`id_nonce_at_hash`・`logout_token_length`、client の `discovery_control`） | 分岐で、新しい方式を ES256 の側に扱うか、RS256 だけの確認を飛ばす |
+| 方式で記録を絞り、RS256 の口の既知の署名を組む準備（core の `claims_mismatch`・`exp_boundary`・`typ_confusion`・`claim_shape_confusion`・`cross_verifier_agreement`・`derived_allowlist_control`・`key_mixup`） | 新しい方式の分は組まれない。その方式の検証をモックにするなら、同じ準備が要る |
+| 方式ごとに書いた発行の試験（`jws_issue/tests`） | 新しい方式の分の試験が無いまま通る |
 | 値・件数を固定した試験（core の `alg_allowlist`・`header_jwks`・`key_binding`・`jws_issue` の `tests`、client の `sign50_policy_values`・`stages`・`settings_required`） | 通ったまま、新しい方式を試さないものがある |
 | 2 方式を並べた client の定数・構成（`thin_verifier/tests.rs`、`thin_verifier/tests/` の `id_token`・`confidential_hs`・`allowed_alg_source`、`authorization_start/callback/tests/id_token_wiring`、`policy_values/tests`） | 定数を回す試験は、通ったまま新しい方式を試さない |
 | 「2 つだけ」と書く doc コメント | 説明が実装と食い違う |
@@ -211,7 +213,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 洗い出しは次の検索から始める。表と検索は網羅を保証しない（本記録の読み）。
 
 ```bash
-git grep -nE '(==|!=) *(SigningAlg|AllowedAlg)::|\[(SigningAlg|AllowedAlg); *2\]|AllowedAlg::Es256, *AllowedAlg::Rs256|SigningAlg::ALL' -- crates
+git grep -nE '(==|!=) *(SigningAlg|AllowedAlg)::|\[(SigningAlg|AllowedAlg); *2\]|AllowedAlg::Es256, *AllowedAlg::Rs256|SigningAlg::ALL|"ES256", *"RS256"' -- crates
 ```
 
 別の経路の DPoP の proof（`AGCR-15`）・`plugin-oidc` の `ConnectionAlg`・`rp-stub` の assertion は、連動して広げない。
