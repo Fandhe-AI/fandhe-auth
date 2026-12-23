@@ -99,3 +99,86 @@ spec の本文は写さない。道具の生の出力・絶対パス・ホスト
 ### 7. 残り
 
 重複版の件数は #1052、方針の案は #1053、方針の決定は #1054、実際の更新の継続は `TASK-120`。
+
+## 2/4 重複版の件数（#1052）
+
+### 1. 基準
+
+| 項目 | 値 |
+| --- | --- |
+| 実行日時（UTC。`cargo-deny` の主と補足の実行） | 2026-12-23T15:12:09Z 〜 2026-12-23T15:12:11Z |
+| 対象の repo の commit | `d7b484b07e8956c9f21c3ab9974f47243be0c4e5` |
+| `Cargo.lock` の blob | `f4332209569f06bc88f704694c610b361a59c4b8`（1/4 と同じ） |
+| `crates/trial-deps/fuzz/Cargo.lock` の blob | `91248f83baba770f52e3c644adc2c49f24c67423`（1/4 と同じ） |
+| `deny.toml` の blob | `02903d472ee4a771b80c599bbaf31ca45bcd95c3` |
+| 道具 | cargo-deny 0.19.8、cargo 1.100.0（`3acc79c0c` 2026-11-05） |
+| 終了コード | 主・補足とも、2 つの workspace で 0 |
+| 2 つの `Cargo.lock` の sha256 | 実行の前後で一致 |
+
+対象の commit を `git archive` で repo の外の `<tmp>` に展開し、ルートと `crates/trial-deps/fuzz` のそれぞれを cwd にして、
+`scripts/run-dependency-audit.sh` の bans の検査と同じ引数で流した。
+
+```bash
+cargo-deny --locked --format json check --config "<tmp>/deny.toml" --disable-fetch bans
+```
+
+### 2. 数え方
+
+- 件数は、`code` が `duplicate` の診断の数。crate 名ごとに 1 件で、版の数ではない。`docs/records/task-101-strict-rerun.md` の `duplicate` と同じ呼び名である。
+- どの実行も、この件数は集計行の bans の `warnings` と一致した。
+- `deny.toml` の `[graph]` に `targets` の指定は無い。
+- `cargo tree -d` の行数は件数に使っていない。
+
+### 3. 件数
+
+| lockfile | `duplicate`（主の件数） | errors | 終了コード |
+| --- | --- | --- | --- |
+| `Cargo.lock` | 4 | 0 | 0 |
+| `crates/trial-deps/fuzz/Cargo.lock` | 0 | 0 | 0 |
+
+### 4. 一覧（`Cargo.lock`）
+
+直接の依存元は `cargo tree --locked --workspace --all-features --target all -i <crate>@<版>` の 1 段目。
+
+| crate | 版 | 古い側の版を直接引く crate | 新しい側の版を直接引く crate |
+| --- | --- | --- | --- |
+| getrandom | 0.2.17／0.4.3 | ring | jobserver・jsonwebtoken・rand |
+| hashbrown | 0.16.1／0.17.2 | hashlink・sqlx-core | indexmap |
+| syn | 2.0.119／3.0.10 | zeroize_derive | serde_derive・thiserror-impl・tokio-macros などの複数 |
+| windows-sys | 0.52.0／0.61.2 | ring | etcetera・mio・socket2・tokio |
+
+`Cargo.lock` の対象を Linux の 1 target（`x86_64-unknown-linux-gnu`）に絞った一時の設定では、`windows-sys` は現れなかった。
+
+### 5. 補足: dev-dependencies を含めた件数
+
+`<tmp>` の `deny.toml` の写しの `[bans]` に `multiple-versions-include-dev = true` を足した設定の件数。repo の `deny.toml` は変えていない。
+主の件数には足さない。
+
+| lockfile | `duplicate` | errors | 終了コード |
+| --- | --- | --- | --- |
+| `Cargo.lock` | 6 | 0 | 0 |
+| `crates/trial-deps/fuzz/Cargo.lock` | 0 | 0 | 0 |
+
+主の件数から増えるのは次の 2 件。
+
+| crate | 版 | `crates/trial-deps` の dev-dependencies からだけ入る版 |
+| --- | --- | --- |
+| base64 | 0.22.1／0.23.1 | 0.23.1（jsonwebtoken・pem 経由） |
+| untrusted | 0.7.1／0.9.0 | 0.7.1（aws-lc-rs 経由） |
+
+### 6. 違反に数えていないこと
+
+重複版の 4 件は違反に数えていない。
+
+- 診断の `severity` は `warning` で、errors は 0、終了コードは 0 だった。
+- `deny.toml` の `[bans]` の `multiple-versions` は `warn` で、`scripts/check-deny-settings.sh` はこの値が `warn` であることを検査する。
+- `scripts/run-dependency-audit.sh` は、cargo-deny の合否を終了コードと errors の件数で決める。warnings の件数は表示するだけである。
+
+### 7. 読み方と限界
+
+- 件数は実行時点の `Cargo.lock` の値で、依存を更新すると変わりうる。1/4 の更新の差を当てた後の件数は測っていない。
+- `multiple-versions` を `deny` に上げるかは未決で、人が決める（`docs/records/task-680-deps-audit-ci.md` の (d)）。
+
+### 8. 残り
+
+方針の案は #1053、方針の決定は #1054、実際の更新の継続は `TASK-120`。
