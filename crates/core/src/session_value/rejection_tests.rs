@@ -95,11 +95,11 @@ pub(crate) fn complete_presenting(model: &Model, sent: &SecretString, trial: u64
 
 /// 分類ごとの集計。件数は試行の単位。
 #[derive(Default, PartialEq, Eq, Debug)]
-struct Tally {
-    sent_succeeded: u64,
-    current_succeeded: u64,
-    issued_differs: u64,
-    other_refusals: u64,
+pub(super) struct Tally {
+    pub(super) sent_succeeded: u64,
+    pub(super) current_succeeded: u64,
+    pub(super) issued_differs: u64,
+    pub(super) other_refusals: u64,
 }
 
 fn tally(kind: Sent, trials: u64, make: impl Fn() -> Model) -> Tally {

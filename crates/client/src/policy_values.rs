@@ -1,11 +1,12 @@
 //! `REQ-16` のポリシーへ渡す 4 つの値の型（`TASK-324` 1/6・2/6。`OCL-54`・`SIGN-50`・`OCL-59`）。
 //! 値を持つだけで、署名の検証・暗号の計算は持たない。
 //! 組み立ての経路は、照合済みの発行者・サービスの `aud`・RP の登録の署名方式を受けるものだけを持つ。
+//! 薄い検証部へは [`PolicyValues::into_verifier_policy`] で渡す（依存はこの module からの一方向）。
 //! 型の名前は仮称で、crate の外へ出さない。行の要求を満たしたとは言わない（`ACPT-7`）。
 
 use crate::authorization_start::VerifiedIssuer;
 use crate::thin_verifier::{
-    AllowedAlg, ExpectedAudience, ExpectedIssuer, PolicyRejected, TokenKind,
+    AllowedAlg, ExpectedAudience, ExpectedIssuer, PolicyRejected, TokenKind, VerifierPolicy,
 };
 
 #[cfg(test)]
@@ -58,6 +59,22 @@ impl PolicyValues {
             audience,
             allowed,
         })
+    }
+
+    /// 薄い検証部の方針へ値を渡す（`OCL-54`・`SIGN-49`）。種別はアクセストークンに固定する。
+    /// - `max_token_len`: バイト長の上限。4 つの値の外なので呼び出し側が渡す（既定値なし）
+    /// - エラー: `max_token_len` が 0 なら [`PolicyRejected::MaxLenZero`]
+    pub(crate) fn into_verifier_policy(
+        self,
+        max_token_len: usize,
+    ) -> Result<VerifierPolicy, PolicyRejected> {
+        VerifierPolicy::new(
+            self.issuer,
+            self.audience,
+            TokenKind::Access,
+            self.allowed,
+            max_token_len,
+        )
     }
 
     /// 期待する `iss`。
