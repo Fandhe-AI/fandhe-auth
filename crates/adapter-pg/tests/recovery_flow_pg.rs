@@ -12,9 +12,9 @@ use fandhe_auth_adapter_pg::{
     install_recovery_flow_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, NewCredential, NewRecoveryCode, PresentedRecoveryCode, PrincipalId,
-    Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
-    SessionId, StoreError,
+    ChangeKind, CredentialId, NewCredential, NewRecoveryCode, PresentedRecoveryCode,
+    PresentedSession, PrincipalId, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore,
+    RecoveryStart, Rejection, SessionId, SessionScope, SessionStore, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -480,5 +480,76 @@ async fn start_consumes_code_and_issues_one_recovery_session() {
     }
     assert_eq!(okc, 1);
     assert_eq!(snapshot(&pool).await[0], before[0] + 1);
+    running.stop().expect("stops");
+}
+
+// SESS-10・AUDB-54: 復旧の完了の後は、復旧セッションの値で認証できない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn completed_recovery_value_no_longer_authenticates() {
+    let (running, pool) = setup().await;
+    let s = secrets();
+    seed_principal(&pool, 1, &s).await;
+    let sessions = PgSessionStore::new(pool.clone());
+    let flow = PgRecoveryFlowStore::new(pool.clone());
+    let value = PresentedSession::new(SecretString::new(rand_secret())).expect("value");
+    let sid = sessions.session_id_for_presented(&value);
+    let st = RecoveryStart::new(presented(1, 1, &s[0]), sid.clone(), EXPIRES, T0).expect("start");
+    flow.start_recovery(rec(st)).await.expect("start ok");
+
+    let owner = sessions
+        .authenticate_session(&value, T0 + 1)
+        .await
+        .expect("authenticate");
+    assert!(
+        owner.is_some_and(|a| a.principal().as_bytes() == pid(1).as_bytes()),
+        "live before the completion"
+    );
+    let auth = sessions
+        .session_authentication(&sid, T0 + 1)
+        .await
+        .expect("read")
+        .expect("live");
+    assert!(
+        auth.scope() == Some(SessionScope::RecoveryPasskeyRegistration),
+        "recovery scope"
+    );
+    // 別の本人の完了は使用済みの印を付けない。
+    assert_eq!(
+        flow.complete_recovery(completion(&sid, 2, 80, new_codes(7, 3)))
+            .await,
+        REJECTED
+    );
+    assert!(
+        sessions
+            .authenticate_session(&value, T0 + 10)
+            .await
+            .expect("authenticate")
+            .is_some(),
+        "still live"
+    );
+
+    flow.complete_recovery(completion(&sid, 1, 81, new_codes(8, 3)))
+        .await
+        .expect("complete");
+    // 完了の時刻と、期限内の後の時刻。
+    for at in [T0 + 10, EXPIRES - 1] {
+        assert!(
+            sessions
+                .authenticate_session(&value, at)
+                .await
+                .expect("authenticate")
+                .is_none(),
+            "no authentication"
+        );
+        assert!(
+            sessions
+                .session_authentication(&sid, at)
+                .await
+                .expect("read")
+                .is_none(),
+            "no scope"
+        );
+    }
     running.stop().expect("stops");
 }

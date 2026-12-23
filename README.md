@@ -45,7 +45,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `scripts/hooks/` | lefthook から呼ばれる Git hooks の実体 |
 | `dev/postgres/` | 開発・検証用 PostgreSQL の Docker 構成（`TASK-5`）。契約テストを流す参照実装向けで、本番では Docker を必須にしない。手順は [dev/postgres/README.md](./dev/postgres/README.md) |
 | `dev/ledger-store/` | 台帳と監査の保存先の候補を手元で確かめる Docker 構成（`TASK-27`・`ORST-2`）。試験用で、CI では流さない。手順は [dev/ledger-store/README.md](./dev/ledger-store/README.md) |
-| `dev/front-proxy/` | 前段のリバースプロキシ（nginx。TLS の終端と https）と、信頼するプロキシの許可リストを確かめる模擬の上流、失効の通知の受け口と送り手の設定の模擬の、検証用の設定の下書き（`TASK-97`）。Docker を使わず、本番の製品の決定ではない。CI では流さない。手順は [dev/front-proxy/README.md](./dev/front-proxy/README.md) |
+| `dev/front-proxy/` | 前段のリバースプロキシ（nginx。TLS の終端と https）と、信頼するプロキシの許可リストを確かめる模擬の上流、失効の通知の受け口と送り手の設定の模擬の、検証用の設定の下書きと、まとめて起動して疎通を確かめるスクリプト（`TASK-97`）。Docker を使わず、本番の製品の決定ではない。CI では流さない。手順は [dev/front-proxy/README.md](./dev/front-proxy/README.md) |
 | `lefthook.yml` | Git hooks 定義（pre-commit / commit-msg） |
 | `.editorconfig`・`.editorconfig-checker.json` | 文字コード・改行・インデントの宣言と、その検査の除外設定（ライセンス本文は除外） |
 | `.shellcheckrc` | shellcheck が `source` 先（`scripts/lib.sh`）を追って検査するための設定 |
