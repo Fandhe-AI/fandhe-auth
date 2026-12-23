@@ -5,6 +5,8 @@
 //! `TASK-708` で呼び出し元を結線するときは E1 の一覧を意図して更新する（E2〜E5 は緩めない）。
 //!
 //! 限界: マクロが作るコード・`include!`・`#[path]`・依存先の crate・組込み先の実装は見えない。
+//! 値を持つ公開の欄・列挙子と、それを包む型を返す関数は見ない。`impl`・`trait` の頭の境界は E3 に数えない。
+//! E5 は core と adapter-pg の 2 ファイルだけで、試験専用の `minimal-host` は E1〜E4 だけで見る。
 //! 〔仮想〕の静的な走査で、`AUDB-72`・`CLM-41`・`AAUD-42` を確定にせず（`ACPT-7`・`CG-2`）、人のレビュー（`TASK-83`）の代わりにならない。
 //! 規則 ID と表の形は提案で人の確認待ち。失敗の文言は規則・相対パス・識別子だけを出す。
 
@@ -26,9 +28,11 @@ const STORE: &str = "PairwiseIdStore";
 
 const CORE: &str = "core/src/db_contract/pairwise_id.rs";
 const PG: &str = "adapter-pg/src/pairwise_id.rs";
+/// 試験専用のメモリ実装（`TASK-716`）。
+const MEMORY: &str = "minimal-host/src/memory_store/identity.rs";
 
 /// E1: 型を名指してよいファイル。
-const FILES: [&str; 7] = [
+const FILES: [&str; 8] = [
     "core/src/db_contract.rs",
     CORE,
     PG,
@@ -36,10 +40,11 @@ const FILES: [&str; 7] = [
     "db-tests/src/contract/pairwise_id/race.rs",
     "db-tests/src/contract/pairwise_id/tamper.rs",
     "db-tests/src/contract/pairwise_id/use_order.rs",
+    MEMORY,
 ];
 
 /// E2: 値を返す関数（重複は同じ名前の別の型の関数）。
-const RETURNS: [(&str, &str); 20] = [
+const RETURNS: [(&str, &str); 24] = [
     (CORE, "new"),
     (CORE, "new"),
     (CORE, "new"),
@@ -60,16 +65,22 @@ const RETURNS: [(&str, &str); 20] = [
     (PG, "find_pairwise_sub"),
     (PG, "obtain_pairwise_sid"),
     (PG, "find_pairwise_sid"),
+    (MEMORY, "obtain_pairwise_sub"),
+    (MEMORY, "find_pairwise_sub"),
+    (MEMORY, "obtain_pairwise_sid"),
+    (MEMORY, "find_pairwise_sid"),
 ];
 
 /// E3: 値を引数に取る関数（候補の受け取りと結果の組み立てだけ）。
-const TAKES: [(&str, &str); 6] = [
+const TAKES: [(&str, &str); 8] = [
     (CORE, "new"),
     (CORE, "new"),
     (CORE, "obtain_pairwise_sub"),
     (CORE, "obtain_pairwise_sid"),
     (PG, "obtain_pairwise_sub"),
     (PG, "obtain_pairwise_sid"),
+    (MEMORY, "obtain_pairwise_sub"),
+    (MEMORY, "obtain_pairwise_sid"),
 ];
 
 /// E5: 外から呼べる関数（`pub`・公開 trait の宣言・trait の実装）。出現順。
@@ -224,6 +235,28 @@ struct Parsed {
     conversions: Vec<String>,
 }
 
+/// `i` の項目の直前が `pub`・`pub(..)`（修飾子は読み飛ばす。`extern` の ABI は字句に残らない）。
+fn is_public(t: &[String], i: usize) -> bool {
+    let mut head = i;
+    while head > 0
+        && matches!(
+            t[head - 1].as_str(),
+            "async" | "const" | "unsafe" | "extern"
+        )
+    {
+        head -= 1;
+    }
+    if head > 0 && t[head - 1] == ")" {
+        // `pub(in a::b)` は長さが決まらないので、対応する `(` まで戻る。
+        let Some(open) = t[..head - 1].iter().rposition(|x| x == "(") else {
+            return false;
+        };
+        head = open + 1;
+        return head >= 2 && t[head - 2] == "pub";
+    }
+    head > 0 && t[head - 1] == "pub"
+}
+
 fn parse(t: &[String]) -> Result<Parsed, String> {
     let sensitive: Vec<&str> = VALUES.iter().chain(&KEYS).copied().collect();
     let mut out = Parsed::default();
@@ -257,8 +290,7 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
                     start: open,
                     end: closing(t, open)?,
                     owner,
-                    exported: for_at.is_some()
-                        || (trait_decl && i > 0 && matches!(t[i - 1].as_str(), "pub" | ")")),
+                    exported: for_at.is_some() || (trait_decl && is_public(t, i)),
                 });
             }
         }
@@ -314,7 +346,9 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
         let close = until(t, open + 1, &[")"])?;
         let mut end = until(t, close + 1, &["{", ";", "where"])?;
         let output_end = end;
-        let mut input: Vec<String> = t[open + 1..close].to_vec();
+        // 型引数の境界（`<T: AsRef<..>>`）も受ける側に数える。
+        let mut input: Vec<String> = t[i + 2..open].to_vec();
+        input.extend_from_slice(&t[open + 1..close]);
         if t[end] == "where" {
             end = until(t, end + 1, &["{", ";"])?;
             input.extend_from_slice(&t[output_end..end]);
@@ -331,17 +365,9 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
                 }
             }
         }
-        let mut head = i;
-        while head > 0 && matches!(t[head - 1].as_str(), "async" | "const" | "unsafe") {
-            head -= 1;
-        }
-        // `pub` と `pub(crate)` 等。
-        let public = head > 0
-            && (t[head - 1] == "pub"
-                || (t[head - 1] == ")" && t[head.saturating_sub(4)..head].contains(&"pub".into())));
         out.funcs.push(Func {
             name,
-            exported: public || block.is_some_and(|b| b.exported),
+            exported: is_public(t, i) || block.is_some_and(|b| b.exported),
             input,
             output,
         });
@@ -485,6 +511,11 @@ fn scan_flags_synthetic_exits() {
     // where 節で値を受ける形。
     let bound = "fn owner_by<T>(v: T) -> u8 where T: AsRef<PairwiseSid> { 0 }\n";
     assert_eq!(with(PG, bound), [format!("E3 {PG} owner_by")]);
+    // 型引数の境界で値を受ける形と、値から作る形。
+    let inline = "fn owner_by<T: AsRef<PairwiseSid>>(v: T) -> u8 { 0 }\n";
+    assert_eq!(with(PG, inline), [format!("E3 {PG} owner_by")]);
+    let made = "fn leak<T: From<PairwiseSub>>() -> T { todo!() }\n";
+    assert_eq!(with(PG, made), [format!("E3 {PG} leak")]);
     let many = "fn all() -> Vec<(SidClientId, PairwiseSid)> { Vec::new() }\n";
     assert_eq!(
         with(PG, many),
@@ -511,8 +542,14 @@ fn scan_flags_synthetic_exits() {
         with(PG, "use x::PairwiseSid as Shown;\n"),
         [format!("E4 {PG} alias PairwiseSid")]
     );
-    let public = "pub fn text() -> String { String::new() }\n";
-    assert_eq!(with(CORE, public), [format!("E5 {CORE}")]);
+    for public in [
+        "pub fn text() -> String { String::new() }\n",
+        "pub unsafe trait Text { fn text(&self) -> String; }\n",
+        "pub extern \"C\" fn text() {}\n",
+        "pub(in crate::db_contract) fn text() {}\n",
+    ] {
+        assert_eq!(with(CORE, public), [format!("E5 {CORE}")], "{public}");
+    }
 }
 
 #[test]

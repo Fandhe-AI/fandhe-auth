@@ -23,25 +23,9 @@ const READS: [&str; 2] = [
     "select sid from pairwise_sids where lineage_kind = $1 and lineage_id = $2 and client_id = $3",
 ];
 
-/// コメントを除いたコードと、文字列リテラルの中身の一覧。行末の `\` の継続は先に畳む。
+/// コメントを除いたコードと、文字列リテラルの中身の一覧。行末の `\` の継続は文字列の中だけで畳む。
 fn split(src: &str) -> Result<(String, Vec<String>), String> {
-    let mut folded = String::new();
-    let mut joining = false;
-    for line in src.lines() {
-        let line = if joining { line.trim_start() } else { line };
-        match line.strip_suffix('\\') {
-            Some(head) => {
-                folded.push_str(head);
-                joining = true;
-            }
-            None => {
-                folded.push_str(line);
-                folded.push('\n');
-                joining = false;
-            }
-        }
-    }
-    let c: Vec<char> = folded.chars().collect();
+    let c: Vec<char> = src.chars().collect();
     let at = |i: usize| c.get(i).copied().unwrap_or('\0');
     let (mut code, mut literals) = (String::new(), Vec::new());
     let mut i = 0;
@@ -64,14 +48,26 @@ fn split(src: &str) -> Result<(String, Vec<String>), String> {
         } else if c[i] == '"' {
             let start = i + 1;
             i = start;
+            let mut text = String::new();
             while i < c.len() && c[i] != '"' {
-                i += if c[i] == '\\' { 2 } else { 1 };
+                if c[i] == '\\' && at(i + 1) == '\n' {
+                    i += 2;
+                    while at(i).is_whitespace() {
+                        i += 1;
+                    }
+                    continue;
+                }
+                let len = if c[i] == '\\' { 2 } else { 1 };
+                text.extend(c.iter().skip(i).take(len));
+                i += len;
             }
             if i >= c.len() {
                 return Err("文字列が閉じない".into());
             }
-            literals.push(normalize(&c[start..i].iter().collect::<String>()));
-            code.extend(&c[start - 1..=i]);
+            literals.push(normalize(&text));
+            code.push('"');
+            code.push_str(&text);
+            code.push('"');
             i += 1;
         } else {
             code.push(c[i]);
@@ -264,6 +260,11 @@ fn scan_flags_synthetic_statements() {
             "{sql} {got:?}"
         );
     }
+    // 行末が `\` のコメントは、次の行を取り込まない。
+    let marker = "#[cfg(test)]\nmod tests {";
+    let hidden = "// note \\\nconst X: &str = \"DELETE FROM pairwise_subs\";";
+    let got = replaced(marker, &format!("{hidden}\n{marker}"));
+    assert_eq!(got, ["T2 pairwise_subs"]);
     let key = "principal_id = $1 AND sector_kind = $2 AND sector = $3";
     for (from, to) in [
         (key, "principal_id = $1 AND sector_kind = $2"),
