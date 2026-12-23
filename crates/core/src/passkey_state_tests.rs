@@ -136,6 +136,7 @@ fn secr23_debug_hides_values() {
     assert_eq!(dbg, "StateId(..)");
     let t = a.expose();
     assert!(!dbg.contains(&t[..8]));
+    assert_eq!(format!("{a:#?}"), "StateId(..)");
     let b = format!("{:?}", StateBinding::Reauth(pid()));
     assert!(!b.contains("09") && !b.contains('7'));
 }

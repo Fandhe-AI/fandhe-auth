@@ -9,6 +9,8 @@ use super::threshold::{AlertReason, TSkew, ThresholdJudgment, judge};
 use super::*;
 use crate::ports::fixed::FixedRng;
 
+mod alert;
+
 /// 2 つの時計の状態。インスタンスの時刻は「DB の時刻 + ずれ」。
 #[derive(Default)]
 struct World {

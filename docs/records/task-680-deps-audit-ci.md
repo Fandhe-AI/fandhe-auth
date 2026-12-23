@@ -229,3 +229,29 @@ PR #7455（マージ済み）の途中の head の `pull_request` の run を、
 
 - 使い捨ての draft PR で GitHub の上の失敗を見るか（決める人は利用者。違反の lockfile が public の repo の履歴に残る）。この作業では作っていない。
 - マージが拒否されることの確認は 5/6（#1043）。
+
+## 監査の検査の抜けを塞ぐ（#7500）
+
+2026-12-23 の記録。名前・規則・固定する値は〔提案〕・暫定で、決めるのは人。`DPOL-*` を満たした・確定したと述べない（ACPT-7・CG-2）。
+
+足したもの:
+
+- `scripts/check-deny-settings.sh`（`make deny-settings`。規則 V1〜V4）。`deny.toml` の licenses の例外以外の設定を固定する。
+- `scripts/run-dependency-audit.sh`。crates.io の index の失敗（cargo-deny の `index-failure`・`index-cache-load-failure`、cargo-audit の stderr の `error:` の行と `crates.io index` を含む行）を 2 にする。設定の値と例外の前提の検査も呼ぶ。
+- `scripts/check-license-exceptions.sh` の規則 G1。追跡された `Cargo.toml`（`.agents/` の見本を除く）が検査する workspace の外にあれば違反。
+
+直す前は通ることの確かめ（使い捨ての写し。直す前のスクリプトは `6f978104` のもの）:
+
+| 見本 | 直す前 | 直した後 |
+| --- | --- | --- |
+| 期限と承認の行の形が合う `ignore` 1 件と、`yanked` などの緩和 | `check-deny-expiry.sh`・`check-license-exceptions.sh` は 0 | `check-deny-settings.sh` は 1 |
+| `exclude` に足した `Cargo.lock` の無い crate | `check-license-exceptions.sh`・`check-crate-deps.sh`・`check-lib-deps.sh` は 0 | `check-license-exceptions.sh` は 1（G1） |
+| cargo-deny の `index-failure`（偽の道具） | `run-dependency-audit.sh` は 0 | 2 |
+
+残る限界:
+
+- 監査の入口と `deny.toml` は PR の head の版で動く。検査と期待値を一緒に書き換える PR は止まらず、レビューで見つける（`deps-audit-trust-shape.md`）。
+- cargo-audit は index を開けないとき、`--json` では何も出さずに yanked の確認を飛ばす（ソースの読み。再現はしていない）。直前の cargo-deny が同じ index を読むが、lockfile にだけある crate は見えない。
+- 手元の index の cache が古いと、後から yanked になった版は見えない。
+- `.agents/` の見本と、追跡されていない `Cargo.toml` は照合の対象外。
+- runner の上で cargo-audit の stderr が正常時に空かは、PR の `deps-audit` のログで確かめる（未確認）。
