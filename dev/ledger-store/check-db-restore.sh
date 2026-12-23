@@ -90,7 +90,8 @@ differ() { # <項目名> <L の値> <B の値>
   fi
 }
 # inspect は必要な欄だけを取る（環境変数を含む出力を作らない）。
-inspect() { docker inspect -f "$2" "$1" || die "inspect"; } # <id> <format>
+# 置換の中で die すると理由の行が変数に取り込まれるので、止めるのは呼び出し側の代入で行う。
+inspect() { docker inspect -f "$2" "$1"; } # <id> <format>
 differ container "${l_id}" "${b_id}"
 # docker inspect の書式の $ は展開しない。
 # shellcheck disable=SC2016
@@ -100,16 +101,16 @@ network_format='{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
 # shellcheck disable=SC2016
 tmpfs_format='{{range $p, $o := .HostConfig.Tmpfs}}{{$p}} {{end}}'
 # 引数の中の置換では inspect の失敗が値に化けるので、代入で止める。
-l_port="$(inspect "${l_id}" "${port_format}")"
-b_port="$(inspect "${b_id}" "${port_format}")"
+l_port="$(inspect "${l_id}" "${port_format}")" || die "inspect"
+b_port="$(inspect "${b_id}" "${port_format}")" || die "inspect"
 differ published-port "${l_port}" "${b_port}"
-l_network="$(inspect "${l_id}" "${network_format}")"
-b_network="$(inspect "${b_id}" "${network_format}")"
+l_network="$(inspect "${l_id}" "${network_format}")" || die "inspect"
+b_network="$(inspect "${b_id}" "${network_format}")" || die "inspect"
 differ network "${l_network}" "${b_network}"
 volume_format='{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}'
-l_volume="$(inspect "${l_id}" '{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/var/lib/postgresql/data")}}{{.Name}}{{end}}{{end}}')"
-b_volumes="$(inspect "${b_id}" "${volume_format}")"
-b_tmpfs="$(inspect "${b_id}" "${tmpfs_format}")"
+l_volume="$(inspect "${l_id}" '{{range .Mounts}}{{if and (eq .Type "volume") (eq .Destination "/var/lib/postgresql/data")}}{{.Name}}{{end}}{{end}}')" || die "inspect"
+b_volumes="$(inspect "${b_id}" "${volume_format}")" || die "inspect"
+b_tmpfs="$(inspect "${b_id}" "${tmpfs_format}")" || die "inspect"
 if [ "${l_volume}" = "${project}_primary_data" ] && [ -z "${b_volumes}" ] && [ "${b_tmpfs}" = "/var/lib/postgresql/data " ]; then
   out "unit: data location L=named-volume-of-own-project B=tmpfs-no-volume"
 else
@@ -135,15 +136,16 @@ for _ in $(seq 1 30); do
 done
 case "${prefix}" in *%e*) ;; *) die "log_line_prefix not reloaded" ;; esac
 auth_failures() {
-  dc logs --no-color primary >"${work}/l-log" 2>&1 || die "collect L logs"
+  dc logs --no-color primary >"${work}/l-log" 2>&1 || return 1
   count_lines "${work}/l-log" ' 28P01 FATAL:'
 }
-before_failures="$(auth_failures)"
+before_failures="$(auth_failures)" || die "collect L logs"
 entered=""
 as_role postgres FANDHE_AUTH_DEV_PG_PASSWORD -c 'select 1' >/dev/null 2>&1 && entered=1
 delta=0
 for _ in $(seq 1 10); do
-  delta=$(($(auth_failures) - before_failures))
+  now_failures="$(auth_failures)" || die "collect L logs"
+  delta=$((now_failures - before_failures))
   [ "${delta}" -ge 1 ] && break
   sleep 1
 done
