@@ -61,7 +61,7 @@ mod access_claims;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; plaintext return landed in TASK-766 3/10; hash storage form landed in 4/10; store contract landed in 5/10; memory impl and contract tests landed in 6/10; constant-time verification landed in 7/10; uniform outward rejection landed in 8/10; session gate for issue and revoke landed in TASK-768 4/6; host authorization for issue and revoke landed in TASK-768 5/6; issuance expiry default and limit landed in TASK-767 1/8; scope check against the grantor landed in TASK-767 2/8"
+        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; plaintext return landed in TASK-766 3/10; hash storage form landed in 4/10; store contract landed in 5/10; memory impl and contract tests landed in 6/10; constant-time verification landed in 7/10; uniform outward rejection landed in 8/10; session gate for issue and revoke landed in TASK-768 4/6; host authorization for issue and revoke landed in TASK-768 5/6; issuance expiry default and limit landed in TASK-767 1/8; scope check against the grantor landed in TASK-767 2/8; expiry check with the Clock port landed in TASK-767 3/8"
     )
 )]
 mod api_key;

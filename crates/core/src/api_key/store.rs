@@ -226,6 +226,10 @@ impl ApiKeyRecord {
     pub(crate) fn expires_at_ms(&self) -> i64 {
         self.expires_at_ms
     }
+    /// `now_ms` の時点で期限内か。期限の時刻ちょうどは期限切れ（`HOST-1`）。
+    pub(crate) fn is_unexpired_at(&self, now_ms: i64) -> bool {
+        now_ms < self.expires_at_ms
+    }
     /// 保存された失効の状態（仮称。人の確認待ち）。
     pub(crate) fn is_revoked(&self) -> bool {
         self.revoked
