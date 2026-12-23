@@ -1,5 +1,5 @@
 //! 完了で値を新しくし旧い値を終わらせる入口の単体試験（`SESS-10`・`SESS-11`）。値は実行時に作る。
-//! 模擬の保存先は〔モック〕で、契約の充足や確定の根拠にしない。
+//! 模擬の保存先は〔モック〕で、契約の充足や確定の根拠にしない。拒否の試験（`rejection_tests`・`api_key` 側）と共有する。
 
 use std::future::{Future, ready};
 use std::sync::Mutex;
@@ -13,7 +13,7 @@ use crate::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
     SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
-    SessionScopeAssignment, SessionStore, StoreError,
+    SessionScope, SessionScopeAssignment, SessionStore, StoreError,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
@@ -38,7 +38,7 @@ impl Rng for FailingRng {
     }
 }
 
-const EXPIRY: i64 = 10_000;
+pub(crate) const EXPIRY: i64 = 10_000;
 
 fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
@@ -62,6 +62,14 @@ struct Row {
     principal: PrincipalId,
     expires_at_ms: i64,
     revoked: bool,
+    auth_time_ms: i64,
+    scope: Option<SessionScope>,
+}
+
+impl Row {
+    fn live(&self, now_ms: i64) -> bool {
+        !self.revoked && now_ms < self.expires_at_ms
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,16 +83,32 @@ enum Call {
 const ROTATE: Call = Call::Rotate([ChangeKind::Issuance, ChangeKind::Revocation]);
 
 #[derive(Default)]
-struct Model {
+pub(crate) struct Model {
     rows: Mutex<Vec<Row>>,
     calls: Mutex<Vec<Call>>,
     insert_error: Option<StoreError>,
     rotate_error: Option<StoreError>,
     /// 失効を無視する（陰性対照）。
     ignores_revocation: bool,
+    /// 行の無い提示値を新しい本人の行として採用する（セッション固定の陰性対照）。
+    adopts_presented: bool,
 }
 
 impl Model {
+    pub(crate) fn ignoring_revocation() -> Self {
+        Self {
+            ignores_revocation: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn adopting_presented() -> Self {
+        Self {
+            adopts_presented: true,
+            ..Self::default()
+        }
+    }
+
     fn record(&self, call: Call) {
         self.calls.lock().unwrap().push(call);
     }
@@ -103,6 +127,8 @@ impl Model {
             principal: person(principal),
             expires_at_ms,
             revoked,
+            auth_time_ms: 100,
+            scope: None,
         });
     }
 }
@@ -124,6 +150,8 @@ impl Model {
             principal: PrincipalId::new(row.principal().as_bytes().to_vec()).unwrap(),
             expires_at_ms: row.expires_at_ms(),
             revoked: false,
+            auth_time_ms: row.created_at_ms(),
+            scope: None,
         });
         Ok(())
     }
@@ -173,10 +201,25 @@ impl SessionStore for Model {
             let now_ms = row.created_at_ms();
             if let Some(r) = rows
                 .iter_mut()
-                .find(|r| r.id.expose() == old.expose() && !r.revoked && now_ms < r.expires_at_ms)
+                .find(|r| r.id.expose() == old.expose() && r.live(now_ms))
             {
                 r.revoked = true;
             }
+        }
+        if result.is_ok()
+            && self.adopts_presented
+            && !rows.iter().any(|r| r.id.expose() == old.expose())
+        {
+            let lineage = vec![201, rows.len() as u8];
+            rows.push(Row {
+                id: old,
+                lineage,
+                principal: person(250),
+                expires_at_ms: EXPIRY,
+                revoked: false,
+                auth_time_ms: row.created_at_ms(),
+                scope: None,
+            });
         }
         ready(result)
     }
@@ -193,7 +236,7 @@ impl SessionStore for Model {
             .lock()
             .unwrap()
             .iter()
-            .find(|r| r.id.expose() == id.expose() && !r.revoked && now_ms < r.expires_at_ms)
+            .find(|r| r.id.expose() == id.expose() && r.live(now_ms))
             .map(|r| AuthenticatedSession::new(r.id.clone(), r.principal.clone()));
         ready(Ok(found))
     }
@@ -227,19 +270,41 @@ impl SessionStore for Model {
         ready(Err(StoreError::Unknown))
     }
 
+    // 次の 2 操作は `calls` に記録しない（呼び出し列の検査の対象外）。
     fn session_authentication(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let found = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|r| r.id.expose() == id.expose() && r.live(now_ms))
+            .map(|r| SessionAuthentication::new(r.auth_time_ms, r.scope));
+        ready(Ok(found))
     }
 
     fn assign_session_scope(
         &self,
-        _: Recorded<SessionScopeAssignment>,
+        assignment: Recorded<SessionScopeAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (a, _) = assignment.into_parts();
+        let result = match self
+            .rows
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r.id.expose() == a.id().expose() && r.live(a.at_ms()))
+        {
+            Some(r) => {
+                r.scope = Some(a.scope());
+                Ok(())
+            }
+            None => Err(StoreError::Rejected(Rejection::Expired)),
+        };
+        ready(result)
     }
 
     fn list_principal_sessions(
@@ -252,29 +317,29 @@ impl SessionStore for Model {
     }
 }
 
-fn person(n: u8) -> PrincipalId {
+pub(crate) fn person(n: u8) -> PrincipalId {
     PrincipalId::new(vec![n]).expect("principal id")
 }
 
-fn presented(value: &SecretString) -> PresentedSession {
+pub(crate) fn presented(value: &SecretString) -> PresentedSession {
     PresentedSession::new(SecretString::new(value.expose().to_owned())).expect("non-empty")
 }
 
 /// 保存先に行を持たない値を作る（未知の値・攻撃者が決めた値の代わり）。
-fn foreign_value(seed: u64) -> SecretString {
+pub(crate) fn foreign_value(seed: u64) -> SecretString {
     let mut issued = super::issue_session_value(&FixedRng::new(seed), &RingSha).expect("issued");
     issued.take_plaintext().expect("plaintext once")
 }
 
-struct Request<'a> {
-    rng: &'a dyn Rng,
-    lineage: u8,
-    principal: u8,
-    at_ms: i64,
-    expires_at_ms: i64,
+pub(crate) struct Request<'a> {
+    pub(crate) rng: &'a dyn Rng,
+    pub(crate) lineage: u8,
+    pub(crate) principal: u8,
+    pub(crate) at_ms: i64,
+    pub(crate) expires_at_ms: i64,
 }
 
-fn run(
+pub(crate) fn run(
     model: &Model,
     old: Option<&SecretString>,
     request: Request<'_>,
@@ -314,10 +379,29 @@ fn complete(
     )
 }
 
-fn authenticated(model: &Model, value: &SecretString) -> Result<PrincipalId, SessionAuthError> {
+pub(crate) fn authenticated_at(
+    model: &Model,
+    value: &SecretString,
+    now_ms: i64,
+) -> Result<PrincipalId, SessionAuthError> {
     let value = presented(value);
-    block_on(authenticate_presented_session(model, Some(&value), 100))
+    block_on(authenticate_presented_session(model, Some(&value), now_ms))
         .map(|s| s.principal().clone())
+}
+
+fn authenticated(model: &Model, value: &SecretString) -> Result<PrincipalId, SessionAuthError> {
+    authenticated_at(model, value, 100)
+}
+
+/// 認証して得たセッションに通常のスコープを保存する（完了の入口は保存しない）。
+pub(crate) fn grant_standard(model: &Model, value: &SecretString, now_ms: i64) {
+    let value = presented(value);
+    let session =
+        block_on(authenticate_presented_session(model, Some(&value), now_ms)).expect("live");
+    let assignment =
+        SessionScopeAssignment::new(session.session().clone(), SessionScope::Standard, now_ms);
+    block_on(model.assign_session_scope(Recorded::new(assignment, ChangeKind::Issuance)))
+        .expect("assigned");
 }
 
 fn rejected(model: &Model, value: &SecretString) -> bool {
