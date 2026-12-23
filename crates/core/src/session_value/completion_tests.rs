@@ -8,7 +8,8 @@ use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_secret::SecretString;
 
-use super::{CompletedLogin, SessionAuthError, SessionCreateError};
+use super::record_passkey_reauthentication;
+use super::{CompletedLogin, SessionAuthError, SessionCreateError, SessionReauthError};
 use super::{authenticate_presented_session, complete_login_session, session_value_hash};
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, CredentialId, NewCredential, NewRecoveryCode,
@@ -97,6 +98,8 @@ pub(crate) struct Model {
     adopts_presented: bool,
     /// 復旧のスコープを通常と読ませる（スコープの検査の陰性対照）。
     reads_recovery_as_standard: bool,
+    /// 再認証の記録で復旧のスコープを通常に書き換える（再認証の陰性対照）。
+    widens_on_reauthentication: bool,
 }
 
 impl Model {
@@ -117,6 +120,13 @@ impl Model {
     pub(crate) fn reading_recovery_as_standard() -> Self {
         Self {
             reads_recovery_as_standard: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn widening_on_reauthentication() -> Self {
+        Self {
+            widens_on_reauthentication: true,
             ..Self::default()
         }
     }
@@ -281,11 +291,31 @@ impl SessionStore for Model {
         ready(Err(StoreError::Unknown))
     }
 
+    // 有効な行の `auth_time` だけを大きい方へ進める。期限・値は変えず、スコープは陰性対照の指定時だけ変える。
     fn record_session_reauthentication(
         &self,
-        _: Recorded<SessionReauthentication>,
+        reauthentication: Recorded<SessionReauthentication>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (a, _) = reauthentication.into_parts();
+        let result = match self
+            .rows
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r.id.expose() == a.id().expose() && r.live(a.at_ms()))
+        {
+            Some(r) => {
+                r.auth_time_ms = r.auth_time_ms.max(a.at_ms());
+                if self.widens_on_reauthentication
+                    && r.scope == Some(SessionScope::RecoveryPasskeyRegistration)
+                {
+                    r.scope = Some(SessionScope::Standard);
+                }
+                Ok(())
+            }
+            None => Err(StoreError::Rejected(Rejection::Expired)),
+        };
+        ready(result)
     }
 
     // 次の 2 操作は `calls` に記録しない（呼び出し列の検査の対象外）。
@@ -516,6 +546,30 @@ pub(crate) fn grant_standard(model: &Model, value: &SecretString, now_ms: i64) {
         SessionScopeAssignment::new(session.session().clone(), SessionScope::Standard, now_ms);
     block_on(model.assign_session_scope(Recorded::new(assignment, ChangeKind::Issuance)))
         .expect("assigned");
+}
+
+/// `value` で認証し、本番の入口で再認証の時刻の記録を試みる。
+pub(crate) fn attempt_reauthentication(
+    model: &Model,
+    value: &SecretString,
+    at_ms: i64,
+) -> Result<(), SessionReauthError> {
+    let value = presented(value);
+    let session =
+        block_on(authenticate_presented_session(model, Some(&value), at_ms)).expect("live");
+    block_on(record_passkey_reauthentication(model, &session, at_ms))
+}
+
+/// `value` の行の認証時刻とスコープ。
+pub(crate) fn authentication_of(
+    model: &Model,
+    value: &SecretString,
+    now_ms: i64,
+) -> SessionAuthentication {
+    let id = Model::presented_row(&presented(value));
+    block_on(model.session_authentication(&id, now_ms))
+        .expect("read")
+        .expect("live")
 }
 
 fn rejected(model: &Model, value: &SecretString) -> bool {
