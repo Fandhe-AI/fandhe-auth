@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# console 固有の表と stub への依存、会話 session の識別子との混同が 0 件かを走査する（TASK-239 1/4〜2/4・SESS-41・SESS-42）。
-# 入口は `make console-iso`。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、確定にしない（CG-2・ACPT-7）。
+# console 固有の表と stub への依存、会話 session の識別子との混同が 0 件かを走査する（TASK-239 1/4〜3/4・SESS-41・SESS-42）。
+# 入口は `make console-iso` と `make check`。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、確定にしない（CG-2・ACPT-7）。
 # 区分（EXCLUDED・REFERENCE・NAME_REFERENCE）と語は Claude の案で、人が決める。表に無い member は検査対象（本番）。
 # 検査を外す引数・環境変数・除外の一覧は作らない（DPOL-30〜32）。C2・C3 は期待する名前の集合を固定で持つ。
 # 規則: T1 5 つの表名の SQL の参照 / N1・N2 stub の名前（全文・Cargo.toml）/ D1〜D3 stub への依存 /
