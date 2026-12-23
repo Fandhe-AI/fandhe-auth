@@ -1,5 +1,6 @@
-//! `REQ-16` のポリシーへ渡す 4 つの値の型（`TASK-324` 1/6。`OCL-54`・`SIGN-50`）。
-//! 値を持つだけで、署名の検証・暗号の計算は持たない。組み立ての経路は持たない。
+//! `REQ-16` のポリシーへ渡す 4 つの値の型（`TASK-324` 1/6・2/6。`OCL-54`・`SIGN-50`・`OCL-59`）。
+//! 値を持つだけで、署名の検証・暗号の計算は持たない。
+//! 組み立ての経路は、許可する署名方式を RP の登録の設定から作るものだけを持つ。
 //! 型の名前は仮称で、crate の外へ出さない。行の要求を満たしたとは言わない（`ACPT-7`）。
 
 use crate::thin_verifier::{
@@ -8,6 +9,18 @@ use crate::thin_verifier::{
 
 #[cfg(test)]
 mod tests;
+
+/// RP の登録の設定が挙げる署名方式（`OCL-54`）。
+/// メタデータ・JWKS・ヘッダの値から作らない（`SIGN-6`）。空は未設定を表し、組み立てで拒否する。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RegisteredAlgs(Vec<AllowedAlg>);
+
+impl RegisteredAlgs {
+    /// - 前提: `algs` は RP の登録の設定の値
+    pub(crate) fn new(algs: Vec<AllowedAlg>) -> Self {
+        Self(algs)
+    }
+}
 
 /// `iss`・`aud`・`typ`・許可する署名方式。全て必須の引数で受け、既定値は持たない（`OCL-59`）。
 /// `iss`・`aud` は秘密値ではない。長さの上限は契約の外なので持たない。
@@ -20,9 +33,19 @@ pub(crate) struct PolicyValues {
 }
 
 impl PolicyValues {
-    /// - 前提: `allowed` は RP の登録の設定から作った列（discovery・ヘッダから導かない。`SIGN-6`）
+    /// 登録の方式をそのまま許可する方式にする。方式を足さず、未設定を既定で補わない（`OCL-59`）。
+    /// - エラー: 登録の方式が空なら [`PolicyRejected::NoAllowedAlg`]
+    pub(crate) fn from_registration(
+        issuer: ExpectedIssuer,
+        audience: ExpectedAudience,
+        kind: TokenKind,
+        registered: RegisteredAlgs,
+    ) -> Result<Self, PolicyRejected> {
+        Self::new(issuer, audience, kind, registered.0)
+    }
+
     /// - エラー: `allowed` が空なら [`PolicyRejected::NoAllowedAlg`]
-    pub(crate) fn new(
+    fn new(
         issuer: ExpectedIssuer,
         audience: ExpectedAudience,
         kind: TokenKind,
