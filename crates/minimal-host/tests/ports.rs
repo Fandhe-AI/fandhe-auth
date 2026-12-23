@@ -142,7 +142,7 @@ async fn sink_is_accepted_by_record_attempt<R: RefusedOutcome + Send>(
 }
 
 #[test]
-fn lib5_host25_substitutes_satisfy_core_ports() {
+fn lib5_substitutes_satisfy_core_ports() {
     fn rng<T: Rng>() {}
     fn http<T: OutboundHttp>() {}
     fn secrets<T: SecretProvider>() {}
