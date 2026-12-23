@@ -169,6 +169,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 - `SIGN-5` の区分と件数の数え方を、足す方式にどう当てるか（未決）。
 - 暗号の crate の採否と版（`DPOL-4`・`DPOL-47`・`LIB-21`。自作しない）と、本番の口の置き場（`LIB-15`）。
 - 鍵の種類と長さの下限（RS256 の `SIGN-3` に当たるもの）と、`at_hash` に使うハッシュ。
+- 2 方式を名指す行の扱い。`SIGN-50` も許可する方式を ES256・RS256 と書き、`SIGN-4` の件数は 2 方式が前提。直すかは人が決める（未決。本記録の読み）。
 
 ## 15. 手順
 
@@ -199,8 +200,8 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 | `adapter-pg` の `SCHEMA` の CHECK | DB が登録を拒む。`schema_check_lists_every_alg_name` が検出する |
 | `ALL[i % 2]` の試験（`db-tests`・`adapter-pg` の署名鍵） | 3 つ目を試さない |
 | `find(..!= ..)` で別の方式を選ぶ試験（`key_mixup`・`cross_verifier_agreement`・`derived_allowlist_control`・`forged_alg`・`typ_match`） | 最初の 1 つとしか組まない |
-| `if alg == Es256 .. else` の試験（`key_mixup`） | 新しい方式を RS256 として扱う |
-| 値・件数を固定した試験（core の `signing_alg`・`alg_allowlist`・`header_jwks`・`key_binding`・`jws_issue` の `tests`・`allowlist`、client の `sign50_policy_values`・`stages`・`settings_required`） | 通ったまま、新しい方式を試さないものがある |
+| `if alg == Es256 .. else` の試験（`key_mixup`・`allowlist`） | 新しい方式を RS256 として扱う |
+| 値・件数を固定した試験（core の `alg_allowlist`・`header_jwks`・`key_binding`・`jws_issue` の `tests`、client の `sign50_policy_values`・`stages`・`settings_required`） | 通ったまま、新しい方式を試さないものがある |
 | 「2 つだけ」と書く doc コメント | 説明が実装と食い違う |
 
 別の経路の DPoP の proof（`AGCR-15`）・`plugin-oidc` の `ConnectionAlg`・`rp-stub` の assertion は、連動して広げない。
