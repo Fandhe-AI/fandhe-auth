@@ -289,4 +289,7 @@ async fn create_login_session<S: SessionStore>(
 mod tests;
 
 #[cfg(test)]
-mod completion_tests;
+pub(crate) mod completion_tests;
+
+#[cfg(test)]
+pub(crate) mod rejection_tests;
