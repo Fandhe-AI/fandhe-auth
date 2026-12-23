@@ -62,7 +62,7 @@
 | PoC-3 | U-3（任意） | CG1-12 |
 | PoC-3 | U-4 | CG1-7 |
 | PoC-4 | U-1 | CG1-1、CG1-9、CG1-10。起動は [preparation.md](preparation.md)「画面とサーバーの用意」 |
-| PoC-4 | U-2 | CG1-7、CG1-9、CG1-10 |
+| PoC-4 | U-2 | CG1-7、CG1-8、CG1-9、CG1-10 |
 | PoC-6 | U-1（任意） | CG1-11 |
 | PoC-8 | 手順 8 | CG1-12 |
 | PoC-8 | U-0 | [preparation.md](preparation.md)「画面とサーバーの用意」。コンソールの操作は「画面に置き換えられない操作」 |
