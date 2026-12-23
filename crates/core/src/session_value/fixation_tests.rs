@@ -6,12 +6,9 @@ use fandhe_auth_secret::SecretString;
 
 use super::SessionAuthError;
 use super::completion_tests::{Model, authenticated_at, grant_standard, person};
-use super::rejection_tests::{Sent, Tally, finish, prepare};
+use super::rejection_tests::{DONE, LATER, Sent, Tally, finish, prepare};
 use crate::session_cookie::{SameSite, SessionCookieAttributes};
 
-/// 完了の時刻と、その後の時刻。
-const DONE: i64 = 100;
-const LATER: i64 = 9_000;
 /// 1 分類あたりの試行回数。
 const TRIALS: u64 = 100;
 
@@ -76,20 +73,7 @@ fn tally(kind: Sent, make: fn() -> Model, complete: Complete) -> (Tally, Vec<Sec
         let current = read_back(&complete(&model, presented.as_ref(), trial * 4 + 3));
 
         let attacker = read(&[&pair(&sent)]).expect("readable");
-        let results = [DONE, LATER].map(|at| authenticated_at(&model, &attacker, at));
-        // どの本人として通っても成功と数える。
-        t.sent_succeeded += u64::from(results.iter().any(Result::is_ok));
-        t.other_refusals += u64::from(
-            results
-                .iter()
-                .any(|r| matches!(r, Err(e) if *e != SessionAuthError::Invalid)),
-        );
-        t.current_succeeded += u64::from(
-            [DONE, LATER]
-                .iter()
-                .all(|at| authenticated_at(&model, &current, *at) == Ok(person(1))),
-        );
-        t.issued_differs += u64::from(current.expose() != sent.expose());
+        t.count(&model, &attacker, &current);
         issued.push(current);
     }
     (t, issued)
@@ -159,7 +143,8 @@ fn layouts(attacker: &str, victim: &str) -> [Vec<String>; 4] {
 }
 
 // SESS-4・SESS-11: 同名が 2 本の要求は「提示なし」の完了になり、どの値も採用しない。
-// 旧い行が失効しないのは今の挙動の記録で、望ましい扱いは未決（決める人は利用者）。
+// 旧い行が失効しないのは今の挙動の記録で、望ましい扱いは未定。これを決める TASK-N は無く、
+// 利用者に伺う事項（`TASK-217` は認証の確認とページの扱いで、完了時の失効を含まない）。
 #[test]
 fn duplicate_cookies_complete_as_not_presented() {
     for kind in [Sent::UnregisteredShape, Sent::AttackerSession] {
