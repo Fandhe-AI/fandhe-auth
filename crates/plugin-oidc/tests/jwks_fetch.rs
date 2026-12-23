@@ -7,7 +7,8 @@ use std::sync::Mutex;
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
+    OutboundRequest, OutboundResponse,
 };
 use fandhe_auth_plugin_oidc::jwks::{
     ConnectionJwks, ConnectionKeySource, JwksFetchLimits, JwksUri, JwksUriLimits,
@@ -92,8 +93,14 @@ fn source(uri: &str) -> ConnectionKeySource {
     )
 }
 
+fn allowlist(id: &str, url: &str) -> OutboundAllowlist {
+    OutboundAllowlist::new(ConnectionId::new(id).unwrap(), [url]).unwrap()
+}
+
 fn run_with(limit: usize, fake: &Fake) -> Result<ConnectionJwks, PluginError> {
-    let fetcher = OutboundJwksFetch::new(fake, JwksFetchLimits::new(limit));
+    let allowlist = allowlist("a", JWKS);
+    let scoped = ConnectionOutbound::new(&allowlist, fake);
+    let fetcher = OutboundJwksFetch::new(&scoped, JwksFetchLimits::new(limit));
     block_on(fetch_connection_jwks(&source(JWKS), &fetcher))
 }
 
@@ -200,13 +207,17 @@ fn secr_23_debug_and_display_do_not_leak_values() {
     let uri = format!("https://idp.example/{S}");
     let body = format!(r#"{{"keys":[{{"kid":"{S}"}}]}}"#);
     let ok_fake = Fake::reply(200, body);
-    let fetcher = OutboundJwksFetch::new(&ok_fake, JwksFetchLimits::new(LIMIT));
+    let allowlist = allowlist("a", &uri);
+    let ok_scoped = ConnectionOutbound::new(&allowlist, &ok_fake);
+    let fetcher = OutboundJwksFetch::new(&ok_scoped, JwksFetchLimits::new(LIMIT));
     let ok = block_on(fetch_connection_jwks(&source(&uri), &fetcher)).unwrap();
     let bad_fake = Fake::reply(200, S);
-    let bad = OutboundJwksFetch::new(&bad_fake, JwksFetchLimits::new(LIMIT));
+    let bad_scoped = ConnectionOutbound::new(&allowlist, &bad_fake);
+    let bad = OutboundJwksFetch::new(&bad_scoped, JwksFetchLimits::new(LIMIT));
     let err = block_on(fetch_connection_jwks(&source(&uri), &bad)).unwrap_err();
     for s in [
         format!("{fetcher:?}"),
+        format!("{ok_scoped:?}"),
         format!("{ok:?}"),
         format!("{err:?}"),
         format!("{err}"),
@@ -219,9 +230,38 @@ fn secr_23_debug_and_display_do_not_leak_values() {
 fn jwks_fetch_future_is_send() {
     fn send<T: Send>(_: &T) {}
     let fake = Fake::reply(200, BODY);
-    let fetcher = OutboundJwksFetch::new(&fake, JwksFetchLimits::new(LIMIT));
+    let allowlist = allowlist("a", JWKS);
+    let scoped = ConnectionOutbound::new(&allowlist, &fake);
+    let fetcher = OutboundJwksFetch::new(&scoped, JwksFetchLimits::new(LIMIT));
     let src = source(JWKS);
     let future = fetch_connection_jwks(&src, &fetcher);
     send(&future);
     block_on(future).unwrap();
+}
+
+// 送信前の拒否は種別だけでは通信の失敗と区別できないので、内側の口の送信回数で確かめる。
+fn fetch_through(list: &OutboundAllowlist, fake: &Fake) -> Result<ConnectionJwks, PluginError> {
+    let scoped = ConnectionOutbound::new(list, fake);
+    let fetcher = OutboundJwksFetch::new(&scoped, JwksFetchLimits::new(LIMIT));
+    block_on(fetch_connection_jwks(&source(JWKS), &fetcher))
+}
+
+#[test]
+fn host_9_refuses_to_send_outside_the_allowlist_or_for_another_connection() {
+    for (case, list, want_ok) in [
+        ("same connection", allowlist("a", JWKS), true),
+        ("not in the allowlist", allowlist("a", OTHER), false),
+        // 取得先は両方の許可リストにある。拒否の理由は接続の取り違えだけ。
+        ("another connection", allowlist("b", JWKS), false),
+    ] {
+        let fake = Fake::reply(200, BODY);
+        let got = fetch_through(&list, &fake);
+        if want_ok {
+            got.unwrap();
+            assert_eq!(fake.urls(), vec![JWKS], "{case}");
+        } else {
+            assert_eq!(got.unwrap_err(), PluginError::IdpUnavailable, "{case}");
+            assert!(fake.urls().is_empty(), "{case}");
+        }
+    }
 }

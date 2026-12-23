@@ -188,3 +188,11 @@ base は `3324db6e`。cargo 1.100.0・rustc 1.100.0。9/10 の変異の確認は
 - 補足（問いでは示していない。Claude が足した）: `b64` を使うときは `crit` に含めることが必須（RFC 7797 の 6）なので、`crit` の拒否と向きがそろう。`typ` の照合は大文字小文字を区別しない（`parse_header`）。
 - 代償として示したこと: `typ` に `application/jwt` と書く提供元や、種類の違う鍵に同じ `kid` を付ける提供元は使えない。つなぎたくなったら改めて伺う。
 - 伺う時期は `TASK-739` の着手の前だったが、1/10 の着手の後になった。コードは伺う前からこの形で、この記録では変えていない。
+
+### 追記: 鍵の取得の口の引数と絞った口（2026-12-23。TASK-723 3/10・#5265）
+
+上の文は記録した時点のもので、書き換えない。
+
+- 「限界・残り」の受け先のうち結線は、core の `ConnectionOutbound` を `verify_connection_discovery` と `OutboundJwksFetch` が受ける形で足した。
+- `JwksFetch::fetch` の引数は `&JwksUri` から `&ConnectionKeySource` に変わった。使い方は、接続の許可リストから `ConnectionOutbound::new` を作って渡す。
+- 登録時に `jwks_uri` が許可リスト内かの検査と、登録から許可リストを作る結線は `TASK-743` のまま。

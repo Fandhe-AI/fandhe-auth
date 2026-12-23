@@ -1769,7 +1769,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 63] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 64] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1872,6 +1872,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 63] = [
         "解析済みの JWS の部品。トークン由来の値で、Debug は値を出さない",
     ),
     ("DeviceRequestId", "ID", "不透明な識別子"),
+    (
+        "Destination",
+        "PUBLIC",
+        "接続の登録値の宛先。判定には使わない",
+    ),
     ("ExpectedAudience", "PUBLIC", "登録の設定の aud。空を拒む"),
     (
         "ExpectedIssuer",
