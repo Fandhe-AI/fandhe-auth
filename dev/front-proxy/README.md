@@ -1,10 +1,10 @@
 # 前段のリバースプロキシの下書き
 
-`TASK-97` 2/8（#249）・3/8（#250）の [nginx.conf](./nginx.conf) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
+`TASK-97` 2/8（#249）〜4/8（#251）の [nginx.conf](./nginx.conf)・模擬の上流の [upstream-stub.conf](./upstream-stub.conf) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
 本番で Docker を必須にしない（`TASK-97`）。この構成も Docker を使わず、nginx をそのまま動かす。
-設計は [記録](../../docs/records/task-97-front-proxy.md) の 2 章・4 章。置き場（`dev/front-proxy/`）は Claude の案。
+設計は [設計の記録](../../docs/records/task-97-proxy-design.md) の 2 章・4 章・5 章、確かめの結果は [記録](../../docs/records/task-97-front-proxy.md)。置き場（`dev/front-proxy/`）は Claude の案。
 
-`127.0.0.1` だけで、https（`18443`）と、https への転送だけの http（`18080`）を待ち受ける。loopback の外に使わない。ポートは上流の `18081` を含めて仮称で、上流の実体は持たない。
+`127.0.0.1` だけで、https（`18443`）と、https への転送だけの http（`18080`）を待ち受ける。loopback の外に使わない。ポートは上流の `18081` を含めて仮称で、上流の実体は持たない（あるのは許可リストを確かめる模擬だけ）。
 TLS は 1.2 と 1.3 で、前段から上流までは loopback の http のまま。HTTP/2 は無効、0-RTT（`ssl_early_data`）は既定の off のままである。
 
 ## 版と入手（案。決めるのは人）
@@ -52,9 +52,40 @@ curl --cacert "$work/ca.crt" --resolve auth.example.test:18443:127.0.0.1 https:/
 - `curl -v`・`openssl s_client` の出力は証明書の内容を含むので、記録・PR に貼らない。
 - 試験用の CA を OS やふだん使うブラウザの信頼ストアに入れない。終わったら `$work` ごと消す。
 
+## 信頼するプロキシの許可リストの確かめ
+
+[upstream-stub.conf](./upstream-stub.conf) は、許可リストを持つ模擬の上流である（nginx の `realip` モジュール。`nginx -V` に `--with-http_realip_module` が要る）。本番の構成でも `CSRF-40`・`CSRF-41` の実装でもない。
+前段を起動したまま、別のシェルで同じ `$repo`・`$work`・`$ngx` を指して次を流す。
+
+```bash
+ln -s "$repo/dev/front-proxy/upstream-stub.conf" "$work/upstream-stub.conf"
+"$ngx" -p "$work" -c upstream-stub.conf            # 起動（前面。Ctrl+C で停止）
+```
+
+さらに別のシェルから確かめる。応答は `peer=`（実の接続元）・`client=`（採った値）・`xff=`（受けた値）である。
+
+```bash
+# 偽の値を足した https。client=127.0.0.1 になる
+curl --cacert "$work/ca.crt" --resolve auth.example.test:18443:127.0.0.1 \
+  -H 'X-Forwarded-For: 203.0.113.9' https://auth.example.test:18443/
+# 許可リスト外からの直接の接続。ヘッダを読まず client=127.0.0.1 になる
+curl -H 'X-Forwarded-For: 203.0.113.9' http://127.0.0.1:18081/
+# 前段と同じ接続元からの直接の接続。client=192.0.2.10 になる
+curl --interface 127.0.0.2 -H 'X-Forwarded-For: 203.0.113.9,192.0.2.10,198.51.100.1' http://127.0.0.1:18081/
+```
+
+| 許可リスト | 役割 |
+| --- | --- |
+| `127.0.0.2` | 前段の上流への接続元 |
+| `198.51.100.1`・`2001:db8::1` | 模擬の負荷分散（文書用の範囲） |
+
+- 範囲ではなく単独のアドレスだけにする。`127.0.0.1` は手元の curl・ブラウザの接続元なので入れない（入れると偽の値が採られる）。
+- 負荷分散のアドレス（`198.51.100.1`）が欠けると、全員が `client=198.51.100.1` になる。
+- 接続元が許可リストに入ると値を偽れる。`realip` と設計の規則との差は [記録](../../docs/records/task-97-front-proxy.md) の 4/8。
+
 ## 前段が変えないもの
 
-記録の 4 章の表に対応する設定は次のとおり。
+設計の記録の 4 章の表に対応する設定は次のとおり。
 
 | 対象 | 設定 |
 | --- | --- |
@@ -73,7 +104,8 @@ curl --cacert "$work/ca.crt" --resolve auth.example.test:18443:127.0.0.1 https:/
 - 許可していない `Host`（ホスト名の食い違い。要求行の絶対形式のホスト名との食い違いを含む）は 421 で、上流に渡さない。ポートは照合しないため、ポートだけが違う値は通り、`Host` は受けた値のまま上流に届く。
 - 上流の応答ヘッダの大きさには上限がある。`proxy_buffer_size 16k`・`proxy_buffers 8 16k`（値は案）を超える応答ヘッダは、上流が成功を返しても前段の 502 になる。`error_log` が `emerg` なので理由はログに残らない。
 - `X-Forwarded-For` は「受けた値、接続元、`198.51.100.1`」の順にする。3 つ目は負荷分散の並びを模した定数である〔モック〕。
-- `Forwarded`・`X-Real-IP`・`X-Forwarded-Host` は偽の値のまま上流に届く。上流はこれらを判定に使わない前提で、4/8 で確かめる。
+- `Forwarded`・`X-Real-IP`・`X-Forwarded-Host` は偽の値のまま上流に届く。上流はこれらを判定に使わない前提で、確かめたのは模擬の上流だけである。
+- 上流への接続元は `127.0.0.2`（`proxy_bind`）にする。Linux の loopback を前提にする（ほかの OS は未確認）。
 - nginx は上流の `Server`・`Date`・`X-Accel-*` を既定で自分のものに置き換えるか解釈して渡さない。
 
 ## ログ
@@ -92,5 +124,5 @@ curl --cacert "$work/ca.crt" --resolve auth.example.test:18443:127.0.0.1 https:/
 - ブラウザでの `Secure`・`__Host-` の Cookie の保存と送信は未確認（7/8 #254）。
 - 7/8（#254）: HSTS を覚えたブラウザは、http を https に直すとき 80 以外の明示ポートを保つ（RFC 6797 §8.3）。`18443` を開いた後の `http://auth.example.test:18080/` は平文の待ち受けへの https になり失敗するので、301 は HSTS を覚える前に確かめる（ブラウザでは未確認）。
 - HTTP/2 を無効にしているので、本番の負荷分散との差になりうる。
-- 4/8（#251）: 上流が受ける `X-Forwarded-For` の区切りは `, `（コンマと空白）。loopback から試すと並びが全て許可リストに入りうる。
+- 上流が受ける `X-Forwarded-For` の区切りは `, `（コンマと空白）。
 - 6/8（#253）: 上流のポートと実体を差し替える。
