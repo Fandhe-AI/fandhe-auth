@@ -276,13 +276,13 @@ crate はどちらも自身と `fandhe-auth-core`・`fandhe-auth-secret`・`psl`
 
 `scripts/check-db-deps.sh` に `db-tests` の走査（群 2）と自己試験 D13 を足した。足す前の `db-deps` は
 `db-tests` を走査せず、dev だけの `sqlx` や既定でない feature の後ろの `sqlx` を足しても失敗しない形だった。`scripts/hooks/test-hooks-22.sh` の DT0〜DT6 は、
-変更前の script では 9 件が失敗し、変更後は成功した。dev・全 feature まで合否に入れる範囲は Claude の案で、決定ではない。
+変更前の script では 9 件が失敗し、変更後は成功した。両群が同時に違反する対照の DT7（2 件）も足し、変更後の script で成功した。dev・全 feature まで合否に入れる範囲は Claude の案で、決定ではない。
 
 | コマンド | 終了コード | 要点 |
 |---|---|---|
 | `make db-deps` | 0 | `selftest ok (D1-D13)`、`scan fandhe-auth-db-tests: 0`、`DPOL-37` の ok の行 |
 | `make lib-deps`・`crate-deps`・`core-deps`・`db-contract` | 0 | |
-| `make test-hooks` | 0 | 成功 4146・失敗 0 |
+| `make test-hooks` | 0 | 成功 4148・失敗 0 |
 | `make lint`・`check`・`build` | 0 | |
 | `make test` | 0 | 成功 5352・失敗 0・無視 247 |
 
