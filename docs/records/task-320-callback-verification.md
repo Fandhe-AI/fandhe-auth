@@ -192,6 +192,9 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 
 ### 読み（Claude の読み・案。決定ではない）
 
+- `TASK-322` の設定を前提にする（#1169 の受け入れ条件。Claude の読み）: 方針は `VerifierPolicy::new` だけで作り、空の許可リストは拒否、
+  `typ` は `TokenKind::Id` に固定する。`issuer`・`client_id`・登録の署名方式は呼び出し側から受け、discovery から導かない。
+  文字列の設定から方式を作る経路は `TASK-324`。
 - 許可する署名方式は登録の 1 つだけを受ける（`SIGN-5` の読み）。署名の口の方式が違えば作らない。長さの上限は呼び出し側の必須の引数で、値は置かない。
 - 作成時と違う `issuer`・`client_id` は、どの口も呼ばずに `IssMismatch`・`AudMismatch` にする（別の発行者の鍵で検証しないため）。
 - 時刻が得られないときは `Expired` にする。
@@ -227,6 +230,8 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 - `PartiallyMatched` は、本番の口と `state` の一度だけの使用が無いため、セッションの発行の根拠にしない。
 - 専用の監査エージェント（`security-auditor`）による監査は実行していない。行ったのは実装者の自己点検だけで、
   人のセキュリティレビュー（`TASK-83`）の代わりにならない。実行したら、日付と結果をこの節に追記する。
+  2026-12-23 の追記: 中断した作業の引き継ぎで、実装エージェントが OWASP Top 10 の観点の自己点検を行い、直す点は見つけなかった
+  （監査エージェントによる監査ではなく、上の「実行していない」は変わらない）。
 
 ### 範囲外
 
@@ -242,7 +247,7 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 - `issuer`・`client_id` の取り違えを `IssMismatch`・`AudMismatch` に含めること（#1172 で区別が要るか）。
 - `IdTokenVerifyPort` は crate 内の差し替え口として残る。公開 API にするときは外から差し替えられない形にする（`OCL-59` の (a)）。
 - `TokenKind::Id` の必須・禁止のクレームは〔提案〕のまま。
-- `aud` の追加の要素を全て拒むことと、`azp` の扱い。`scripts/secret-expose-list.txt` に足した 1 行（`SECR-16`）。
+- `aud` の追加の要素を全て拒むことと、`azp` の扱い。`scripts/secret-expose-list.txt` に足した 2 行（`check_sole_audience` と `ShapeChecked::decode`。`SECR-16`）。
 - 型・module・区分の名前と置き場。
 
 判定者:
