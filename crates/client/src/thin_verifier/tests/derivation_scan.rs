@@ -307,7 +307,7 @@ fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
             assert!(hits.is_empty(), "D6 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 3, "D6 target files");
+    assert_eq!(seen, 4, "D6 target files");
 }
 
 #[test]
@@ -318,6 +318,143 @@ fn ocl54_d6_positive_controls() {
     assert_eq!(d6(&numbered("id_token_signing_alg: String,")).len(), 1);
     assert_eq!(d6(&numbered("meta.alg_values")).len(), 1);
     assert_eq!(d6(&numbered("// AllowedAlg")).len(), 0);
+}
+
+/// D7（`TASK-320`。`OCL-59` の (a)）: 照合に関わる型・口の名前。
+const CALLBACK_TYPES: [&str; 9] = [
+    "RequestState",
+    "Nonce",
+    "CodeVerifier",
+    "PendingAuthorization",
+    "CallbackParams",
+    "CodeExchange",
+    "ExchangedTokens",
+    "PartiallyMatched",
+    "IdTokenVerifyPort",
+];
+
+/// D7: 素の `pub`（`pub(..)` は除く）の行が、照合の型・口の名前を出す。
+fn d7_bare_pub(lines: &[(usize, String)]) -> Vec<usize> {
+    lines
+        .iter()
+        .filter(|(_, l)| {
+            l.trim_start().starts_with("pub ") && CALLBACK_TYPES.iter().any(|t| l.contains(t))
+        })
+        .map(|(n, _)| *n)
+        .collect()
+}
+
+/// D7: 公開のモジュールの行が、照合の値・型に触れる。
+fn d7_public_module(lines: &[(usize, String)]) -> Vec<usize> {
+    lines
+        .iter()
+        .filter(|(_, l)| {
+            ["nonce", "code_verifier"]
+                .iter()
+                .chain(CALLBACK_TYPES.iter())
+                .any(|w| l.contains(w))
+        })
+        .map(|(n, _)| *n)
+        .collect()
+}
+
+/// D7: crate の公開の口の宣言。
+fn d7_exports(lines: &[(usize, String)]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|(_, l)| l.trim())
+        .filter(|l| l.starts_with("pub mod ") || l.starts_with("pub use "))
+        .collect()
+}
+
+#[test]
+fn ocl59_d7_callback_matching_is_not_exposed() {
+    let mut public_files = 0;
+    for (rel, lines) in scan_all() {
+        let hits = d7_bare_pub(&lines);
+        assert!(hits.is_empty(), "D7 {} lines={hits:?}", rel.display());
+        if rel == Path::new("lib.rs") {
+            assert_eq!(
+                d7_exports(&lines),
+                ["pub mod refresh_coalesce;"],
+                "D7 exports"
+            );
+        }
+        if rel == Path::new("refresh_coalesce.rs") || rel.starts_with("refresh_coalesce") {
+            public_files += 1;
+            let hits = d7_public_module(&lines);
+            assert!(hits.is_empty(), "D7 {} lines={hits:?}", rel.display());
+        }
+    }
+    assert_eq!(public_files, 2, "D7 public module files");
+}
+
+#[test]
+fn ocl59_d7_positive_controls() {
+    assert_eq!(
+        d7_bare_pub(&numbered("pub trait CodeExchangePort {")).len(),
+        1
+    );
+    assert_eq!(
+        d7_bare_pub(&numbered("    pub fn f(p: PendingAuthorization)")).len(),
+        1
+    );
+    assert_eq!(
+        d7_bare_pub(&numbered("pub(crate) trait CodeExchangePort {")).len(),
+        0
+    );
+    assert_eq!(d7_public_module(&numbered("fn f(nonce: &str) {}")).len(), 1);
+    assert_eq!(d7_public_module(&numbered("fn f(value: &str) {}")).len(), 0);
+    let exports = numbered("pub mod a;\npub use b::C;\nmod d;");
+    assert_eq!(d7_exports(&exports), ["pub mod a;", "pub use b::C;"]);
+}
+
+/// D8（`TASK-320`。`OCL-59` の (a)）: 照合と口の呼び出しの形。
+const CALLBACK_CALLS: [&str; 6] = [
+    ".state.matches(",
+    ".issuer.as_str()",
+    "at_hash(&",
+    ".nonce.matches(",
+    ".exchange(",
+    ".verify_id_token(",
+];
+
+fn d8(lines: &[(usize, String)], call: &str) -> usize {
+    lines.iter().filter(|(_, l)| l.contains(call)).count()
+}
+
+/// 期待の表: 各呼び出しは `callback.rs` の 1 件だけ。増えたら人のレビューでこの表を直すまで失敗する。
+#[test]
+fn ocl59_d8_matching_call_sites_match_the_expected_table() {
+    let all = scan_all();
+    for call in CALLBACK_CALLS {
+        let found: Vec<(String, usize)> = all
+            .iter()
+            .map(|(rel, lines)| (rel.display().to_string(), d8(lines, call)))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        assert_eq!(
+            found,
+            [("authorization_start/callback.rs".to_owned(), 1)],
+            "D8 {call}"
+        );
+    }
+}
+
+#[test]
+fn ocl59_d8_positive_controls() {
+    let lines = numbered("x.exchange(r);\ny.exchange(r);\nfn exchange(&self);\n// z.exchange(r)");
+    assert_eq!(d8(&lines, ".exchange("), 2);
+    assert_eq!(d8(&numbered("a.compare_exchange(0, 1)"), ".exchange("), 0);
+    assert_eq!(
+        d8(&numbered("v != self.issuer.as_str()"), ".issuer.as_str()"),
+        1
+    );
+    assert_eq!(d8(&numbered("let e = at_hash(&t, s);"), "at_hash(&"), 1);
+    assert_eq!(
+        d8(&numbered("fn at_hash(access_token: &S) {}"), "at_hash(&"),
+        0
+    );
 }
 
 fn numbered(src: &str) -> Vec<(usize, String)> {

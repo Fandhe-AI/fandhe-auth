@@ -3,6 +3,7 @@
 # 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。単体でも実行できる。
 # 準備・helper・例示値は test-hooks-lib.sh が持つ。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-lib.sh"
 
@@ -328,7 +329,7 @@ new_repo; stage src/app.txt "x = ${token}"
 head_sha="$(git rev-parse HEAD)"
 : > "${work_dir}/gitlog"
 LOG_GIT_FILE="${work_dir}/gitlog" PATH="${shim_dir}:${PATH}" SCAN_BIN="${det_ok}" check_scan "staged: a scan from another checkout succeeds with the pinned id" 1 src/app.txt
-if grep -E "(^| )diff( |$)" "${work_dir}/gitlog" | grep -q "${head_sha}"; then
+if grep -q "${head_sha}" < <(grep -E "(^| )diff( |$)" "${work_dir}/gitlog"); then
   pass "secret-scan: the staged diff of another checkout uses the pinned HEAD commit id"
 else
   fail "secret-scan: the staged diff of another checkout uses the pinned HEAD commit id" "git calls: $(cat "${work_dir}/gitlog")"

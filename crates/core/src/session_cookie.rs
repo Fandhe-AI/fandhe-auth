@@ -1,6 +1,6 @@
 //! 認証 Cookie の属性を、安全な組でしか作れない形で持つ（`SESS-1`。`HttpOnly` は `SESS-3` にも掛かる）。
 //!
-//! 値は扱わない。`Set-Cookie` を応答に付ける実行は組込み先。
+//! `Set-Cookie` の値は子の `set_cookie_value` が発行と消去の 2 つだけで作る。応答に付ける実行は組込み先。
 //! 置き場は未決（`LIB-15`）で、名前は仮称。
 //! この型を置いただけで `SESS-1` を満たしたことにはならない（`ACPT-7`）。
 
@@ -58,7 +58,7 @@ impl SessionCookieAttributes {
     }
 
     /// `Set-Cookie` の名前と値の後ろに `; ` で続ける属性の並び。
-    pub(crate) fn attributes(&self) -> &'static str {
+    fn attributes(&self) -> &'static str {
         ATTRIBUTES
     }
 }
@@ -67,5 +67,11 @@ fn is_tchar(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
+mod set_cookie_value;
+
+#[cfg(test)]
+mod cookie_receiver;
+#[cfg(test)]
+mod response_tests;
 #[cfg(test)]
 mod tests;

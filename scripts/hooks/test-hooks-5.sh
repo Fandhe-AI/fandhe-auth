@@ -3,6 +3,7 @@
 # 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。単体でも実行できる。
 # 準備・helper・例示値は test-hooks-lib.sh が持つ。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-lib.sh"
 
@@ -315,7 +316,7 @@ cp -- "${work_dir}/idx-a/index" "${work_dir}/idx-b/index"
 cp -- "${work_dir}/idx-a/index" "${work_dir}/idx-c/index"
 printf '%s\n' "x = ${token}" > leak.txt
 GIT_INDEX_FILE="${work_dir}/idx-b/index" git add -- leak.txt
-if GIT_INDEX_FILE="${work_dir}/idx-b/index" git diff --cached --name-only HEAD | grep -qxF "leak.txt"; then
+if grep -qxF "leak.txt" < <(GIT_INDEX_FILE="${work_dir}/idx-b/index" git diff --cached --name-only HEAD); then
   pass "secret-scan: the swap target index really contains the leak (precondition)"
 else
   fail "secret-scan: the swap target index really contains the leak (precondition)" "leak.txt not staged in idx-b"
@@ -452,7 +453,9 @@ else
   fail "secret-scan: an unlisted fixed diagnostic in the detector is caught by the allowlist check" "check exit ${rc}"
 fi
 # 陰性対照（逆向き）: 許可リストの先頭の 1 行のリテラルを検出器の複製から取り除くと、古い行の残りとして照合に失敗する（#6170）
-diag_first="$(secret_scan_fixed_diagnostics | head -n 1)"
+diag_first="$(secret_scan_fixed_diagnostics)"
+nl=$'\n'
+diag_first="${diag_first%%"${nl}"*}"
 diag_stub2="${work_dir}/diag-stub2.sh"
 grep_rc=0
 LC_ALL=C grep -avF -- "\"${diag_first}\"" "${SECRET_SCAN}" > "${diag_stub2}" || grep_rc=$?

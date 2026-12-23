@@ -3,12 +3,12 @@
 #
 # 一時ディレクトリに使い捨ての git リポジトリを作り、secret-scan.sh の検出・許可ケースと
 # commit-msg-check.sh の OK / NG ケースを実際のスクリプトで検証する。
-# 基本の外部依存は bash と git（part 16 の ci-needs は awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename も使う。test-hooks.sh 自身は mktemp・rm も使う）。part 13（ci-timing）と part 15（pr-base-check）は jq も要り、無ければ CI では失敗、ローカルでは skip する。msrv・install-msrv の節は cargo・jq・tomllib を持つ python3（3.11 以上）も要し、
+# 基本の外部依存は bash と git（part 16 の ci-needs は awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename も使う。test-hooks.sh 自身は mktemp・rm・mkdir・chmod・cat・wc・tail・tr・sleep も使い、getconf・ps・awk は無くても動く）。part 13（ci-timing）と part 15（pr-base-check）は jq も要り、無ければ CI では失敗、ローカルでは skip する。msrv・install-msrv の節は cargo・jq・tomllib を持つ python3（3.11 以上）も要し、
 # 前提が足りなければ CI（CI か GITHUB_ACTIONS が設定されている）では失敗、ローカルでは skip する。
 # secret-scan の /dev/tcp 風のパスの試験（part 8 の T10）も python3 と bash の /dev/tcp のリダイレクトを要し、前提の扱いは同じ（CI では失敗、ローカルでは skip）。
 # ルートは権限（chmod 000 等）を迂回するため、その権限に頼る試験（part 3・part 8 の T4・T7・T18 と check-safe-html.sh の S403）は、CI では失敗、ローカルでは理由を出して skip する（#6175）。
 # 中断の試験（part 11。shellcheck-staged）の HUP の回は、HUP を trap できるシェルを前提とし、無ければ CI では失敗、ローカルでは skip する。
-# vendored（check-openssl-vendored.sh）の節と test-paths の節（part 23）と core-calls の節（part 24）は tomllib を持つ python3（3.11 以上）を要し、前提が無ければ CI では失敗、ローカルでは skip する。
+# vendored（check-openssl-vendored.sh）の節と test-paths の節（part 23）と core-calls の節（part 24）と secret-expose の節（part 32）は tomllib を持つ python3（3.11 以上）を要し、前提が無ければ CI では失敗、ローカルでは skip する。
 # crate-deps の節（part 7）と check-lib-deps の節（part 12）と check-non-exhaustive の節（part 21。clippy も要る）と check-db-deps の節（part 22）は cargo が要り、無ければ CI では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。フックではなく CI で実行する（.claude/rules/git-hooks.md）。
 #
 # 回帰ケースは過去に見つかった fail-open の不具合クラスに対応する:
@@ -24,7 +24,9 @@
 #
 # 本ファイルは入口で、試験の本体は part（test-hooks-1.sh 〜 test-hooks-N.sh）と共有部（test-hooks-core.sh・test-hooks-lib.sh・test-hooks-sc-lib.sh）に分けてある。
 # 検査（shellcheck）の時間を縮めるため、バッチに分けて並列に流せる大きさに分けてある（lefthook の pre-commit の時間予算。
-# .claude/rules/git-hooks.md。TASK-6）。part は別の bash として順に起動し、計数を合算する。
+# .claude/rules/git-hooks.md。TASK-6）。part は別の bash として起動し、計数を合算する。
+# part は並列に流し、出力は part ごとに受けて番号の順に出す（#7505）。並列数は CPU の数（上限 8。取れなければ 2）で決め、
+# TEST_HOOKS_JOBS（1〜16 の整数。1 は番号の順に 1 本ずつ）で変えられる。それ以外の値は終了コード 2。
 # part の間で状態（変数・関数・cwd）は引き継がない。part を足したら下の parts にも足す。
 #
 # 検出させる例示値はすべて実行時に組み立て、本ファイル自体のコミットが secret-scan に
@@ -38,7 +40,7 @@ source "${HOOKS_DIR}/../lib.sh"
 
 reject_args "$(basename "$0")" "$@"
 
-parts="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30"
+parts="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33"
 
 # parts が実在する part のファイル（test-hooks-<数字>.sh）と一致しなければ失敗にする（足した part の起動漏れ・消した part の素通りを防ぐ）
 part_files=0
@@ -69,43 +71,268 @@ if [ "${parts_listed}" -ne "${part_files}" ]; then
   exit 1
 fi
 
+# 並列のときに、ほかの part と重ねず単独で流す part（先に 1 本ずつ流す）。
+# 10: 偽の shellcheck の障壁が約 10 秒で打ち切り、同時に進んだ数を見る。起動が遅れると誤って落ちる。
+# 11: 中断（TERM・HUP）の試験。固定の眠り（0.3〜0.5 秒）での同期、秒数の上限、ps の観測があり、負荷で不安定になる。
+solo_parts="10 11"
+
+jobs_cap=8
+if [ -n "${TEST_HOOKS_JOBS+set}" ]; then
+  case "${TEST_HOOKS_JOBS}" in
+    [1-9] | 1[0-6]) max_jobs="${TEST_HOOKS_JOBS}" ;;
+    *)
+      echo "test-hooks: TEST_HOOKS_JOBS must be an integer from 1 to 16" >&2
+      exit 2
+      ;;
+  esac
+else
+  # getconf _NPROCESSORS_ONLN は Linux と macOS の両方にある。取れない・数でないときは小さい値にする。
+  ncpu="$(getconf _NPROCESSORS_ONLN 2> /dev/null)" || ncpu=""
+  case "${ncpu}" in
+    '' | *[!0-9]* | 0*) max_jobs=2 ;;
+    [1-9]) max_jobs="${ncpu}" ;;
+    *) max_jobs="${jobs_cap}" ;;
+  esac
+  if [ "${max_jobs}" -gt "${jobs_cap}" ]; then
+    max_jobs="${jobs_cap}"
+  fi
+fi
+if [ "${max_jobs}" -eq 1 ]; then
+  solo_parts=""
+fi
+
+# part ごとの計数（counts.N）・出力（out.N）・一時領域（tmp.N）を置く。相対の TMPDIR でも part が cd した後に届くよう、絶対パスにする。
 counts_dir="$(mktemp -d "${TMPDIR:-/tmp}/test-hooks-counts.XXXXXX")"
-trap 'rm -rf "${counts_dir}"' EXIT
-# part が計数を追記する先。計数を書かずに終わった part（途中で止まった・早期に 0 で抜けた）は失敗として扱う。
-export TEST_HOOKS_COUNTS_FILE="${counts_dir}/counts"
-: > "${TEST_HOOKS_COUNTS_FILE}"
+# 終了の後始末。set -e の途中終了でも、実行中の part を止めてから一時領域を消す（中断の後に重ねて呼んでも、止める対象が無いだけ）。
+cleanup() {
+  trap '' INT TERM HUP
+  kill_parts || true
+  chmod -R u+rwx "${counts_dir}" 2> /dev/null || true
+  rm -rf "${counts_dir}"
+}
+trap cleanup EXIT
+counts_dir="$(cd "${counts_dir}" && pwd)"
 
-crashed=0
-exit_mismatch=0
-for part in ${parts}; do
-  before="$(wc -l < "${TEST_HOOKS_COUNTS_FILE}")"
-  part_rc=0
-  if "${BASH}" "${HOOKS_DIR}/test-hooks-${part}.sh"; then
-    part_rc=0
-  else
-    part_rc=$?
+# members <プロセスグループの並び>: そのグループに属するプロセスと、その子孫を「pid pgid」で 1 行ずつ出す。
+members() {
+  ps -A -o pid= -o ppid= -o pgid= 2> /dev/null | awk -v groups="$1" -v self="$$" '
+    BEGIN { n = split(groups, a, " "); for (i = 1; i <= n; i++) group[a[i]] = 1 }
+    { parent[$1] = $2; pgid[$1] = $3; if ($3 in group) want[$1] = 1 }
+    END {
+      do {
+        changed = 0
+        for (p in parent) if (!(p in want) && (parent[p] in want)) { want[p] = 1; changed = 1 }
+      } while (changed)
+      for (p in want) if (p != self) print p, pgid[p]
+    }'
+}
+
+# signal_parts <信号> <実行中の part の pid> <members の出力>: part 本体を先に、残りを後に、1 プロセスに 1 回だけ送る。
+# ps が使えず members の出力が空のときは、part のプロセスグループ宛てに送る。停止中のプロセスは CONT が無いと TERM を処理できない。
+signal_parts() {
+  local sig="$1" roots="$2" list="$3" pid rest
+  if [ -z "${list}" ]; then
+    for pid in ${roots}; do
+      kill -"${sig}" -- "-${pid}" 2> /dev/null || true
+      kill -CONT -- "-${pid}" 2> /dev/null || true
+    done
+    return 0
   fi
-  after="$(wc -l < "${TEST_HOOKS_COUNTS_FILE}")"
-  if [ "${after}" -ne $((before + 1)) ]; then
-    echo "not ok - test-hooks: part ${part} ended without reporting its counts (exit ${part_rc})"
-    crashed=$((crashed + 1))
-  elif [ "${part_rc}" -ne 0 ]; then
-    # 計数のあとに非 0 で終わった part。失敗を報告した part（finish が 1 で終わる）は計数に入っているので足さず、
-    # 失敗 0 を報告したのに非 0 で終わったときだけ、計数と終了コードの不一致を 1 件の失敗として足す。
-    last_counts="$(tail -n 1 "${TEST_HOOKS_COUNTS_FILE}")"
-    if [ "${last_counts##* }" = "0" ]; then
-      echo "not ok - test-hooks: part ${part} exited ${part_rc} after reporting no failures"
-      exit_mismatch=$((exit_mismatch + 1))
+  for pid in ${roots}; do
+    kill -"${sig}" "${pid}" 2> /dev/null || true
+    kill -CONT "${pid}" 2> /dev/null || true
+  done
+  while read -r pid rest; do
+    case " ${roots} " in
+      *" ${pid} "*) continue ;;
+    esac
+    kill -"${sig}" "${pid}" 2> /dev/null || true
+    kill -CONT "${pid}" 2> /dev/null || true
+  done <<< "${list}"
+}
+
+# live_jobs: 実行中・停止中のジョブ（part のプロセスグループの先頭）の pid を roots に入れる。
+# 終わったジョブの pid は、番号が再利用されうるため含めない。
+live_jobs() {
+  { jobs -pr; jobs -ps; } > "${counts_dir}/jobs" 2> /dev/null || true
+  roots="$(tr '\n' ' ' < "${counts_dir}/jobs")"
+}
+
+# 起動した part（背景ジョブ）とその子孫を止める。TERM で part の EXIT トラップに後始末をさせ、残れば KILL する。
+# 独自のプロセスグループを作る孫（part 8 の set -m 等）は、ps の親子関係で辿り、そのグループも控える。
+# 後の確認と KILL は ps を取り直し、控えたグループに今も属するプロセスとその子孫だけを対象にする（控えた pid へは送らない）。
+kill_parts() {
+  local roots="" list groups pid rest waited=0 alive
+  live_jobs
+  [ -n "${roots// /}" ] || return 0
+  list="$(members "${roots}")" || list=""
+  groups="${roots}"
+  while read -r pid rest; do
+    if [ -n "${rest}" ]; then
+      groups="${groups} ${rest}"
     fi
+  done <<< "${list}"
+  signal_parts TERM "${roots}" "${list}"
+  while :; do
+    sleep 0.1
+    waited=$((waited + 1))
+    list="$(members "${groups}")" || list=""
+    alive="${list}"
+    for pid in ${groups}; do
+      if kill -0 -- "-${pid}" 2> /dev/null; then alive=1; fi
+    done
+    [ -n "${alive}" ] || return 0
+    [ "${waited}" -lt 100 ] || break
+  done
+  live_jobs
+  if [ -n "${list}" ]; then
+    signal_parts KILL "${roots}" "${list}"
+  else
+    signal_parts KILL "${groups}" ""
   fi
-done
+}
 
+# print_output <part>: part の出力を出す。改行で終わらない出力の後ろに、次の行が連結されないようにする。
+print_output() {
+  local out="${counts_dir}/out.$1"
+  cat "${out}"
+  if [ -s "${out}" ] && [ -n "$(tail -c 1 "${out}")" ]; then
+    echo
+  fi
+}
+
+# part_rc[<part>]: 終わった part の終了コード。running: 実行中の「pid:part」の並び。
+part_rc=()
+running=""
+running_count=0
+ordered=()
+for part in ${parts}; do
+  ordered+=("${part}")
+done
+next_report=0
+reported=0
 passed=0
 failed=0
-while read -r part_passed part_failed; do
-  passed=$((passed + part_passed))
-  failed=$((failed + part_failed))
-done < "${TEST_HOOKS_COUNTS_FILE}"
+crashed=0
+exit_mismatch=0
+
+on_signal() {
+  local i
+  trap '' INT TERM HUP
+  echo "test-hooks: interrupted; stopping the running parts" >&2
+  kill_parts || true
+  # まだ出していない出力（終わって順番待ちの part と、止めた part の途中まで）を、消す前に番号の順に出す
+  i="${next_report}"
+  while [ "${i}" -lt "${#ordered[@]}" ]; do
+    if [ -e "${counts_dir}/out.${ordered[${i}]}" ]; then
+      print_output "${ordered[${i}]}" || true
+    fi
+    i=$((i + 1))
+  done
+  exit "$1"
+}
+trap 'on_signal 130' INT
+trap 'on_signal 143' TERM
+trap 'on_signal 129' HUP
+
+# start_part <part>: part を背景で起動する。set -m で独立したプロセスグループにする
+# （中断のときにグループごと止められる。また、ジョブ制御なしの背景では INT が無視された状態で始まる）。
+start_part() {
+  mkdir "${counts_dir}/tmp.$1"
+  : > "${counts_dir}/counts.$1"
+  set -m
+  TEST_HOOKS_COUNTS_FILE="${counts_dir}/counts.$1" TMPDIR="${counts_dir}/tmp.$1" \
+    "${BASH}" "${HOOKS_DIR}/test-hooks-$1.sh" < /dev/null > "${counts_dir}/out.$1" 2>&1 &
+  running="${running} $!:$1"
+  set +m
+  running_count=$((running_count + 1))
+}
+
+# report_part <part>: 終わった part の出力を出し、計数を合算する。計数のファイルは、ちょうど 1 行の「passed failed」でなければならない。
+report_part() {
+  local part="$1" rc="${part_rc[$1]}" file="${counts_dir}/counts.$1"
+  local lines part_passed="" part_failed="" rest=""
+  print_output "${part}"
+  lines="$(wc -l < "${file}")"
+  if [ "${lines}" -eq 1 ]; then
+    read -r part_passed part_failed rest < "${file}" || true
+  fi
+  case "${part_passed}:${part_failed}:${rest}" in
+    :* | *::* | *[!0-9:]* | *:*[0-9])
+      echo "not ok - test-hooks: part ${part} ended without reporting its counts (exit ${rc})"
+      crashed=$((crashed + 1))
+      ;;
+    *)
+      passed=$((passed + part_passed))
+      failed=$((failed + part_failed))
+      # 計数のあとに非 0 で終わった part。失敗を報告した part（finish が 1 で終わる）は計数に入っているので足さず、
+      # 失敗 0 を報告したのに非 0 で終わったときだけ、計数と終了コードの不一致を 1 件の失敗として足す。
+      if [ "${rc}" -ne 0 ] && [ "${part_failed}" = "0" ]; then
+        echo "not ok - test-hooks: part ${part} exited ${rc} after reporting no failures"
+        exit_mismatch=$((exit_mismatch + 1))
+      fi
+      ;;
+  esac
+  reported=$((reported + 1))
+}
+
+# wait_one: どれかの part が終わるまで待ち、終了コードを控える。番号の順に、出せるところまで出力する（wait -n は bash 3.2 に無い）。
+wait_one() {
+  local entry pid part rc still finished=0
+  while [ "${finished}" -eq 0 ]; do
+    still=""
+    for entry in ${running}; do
+      pid="${entry%%:*}"
+      part="${entry##*:}"
+      if kill -0 "${pid}" 2> /dev/null; then
+        still="${still} ${entry}"
+      else
+        rc=0
+        wait "${pid}" || rc=$?
+        part_rc[part]="${rc}"
+        running_count=$((running_count - 1))
+        finished=1
+      fi
+    done
+    running="${still}"
+    [ "${finished}" -eq 1 ] || sleep 0.1
+  done
+  while [ "${next_report}" -lt "${#ordered[@]}" ]; do
+    part="${ordered[${next_report}]}"
+    [ -n "${part_rc[${part}]:-}" ] || break
+    report_part "${part}"
+    next_report=$((next_report + 1))
+  done
+}
+
+for part in ${parts}; do
+  case " ${solo_parts} " in
+    *" ${part} "*) ;;
+    *) continue ;;
+  esac
+  start_part "${part}"
+  while [ "${running_count}" -gt 0 ]; do
+    wait_one
+  done
+done
+for part in ${parts}; do
+  case " ${solo_parts} " in
+    *" ${part} "*) continue ;;
+  esac
+  while [ "${running_count}" -ge "${max_jobs}" ]; do
+    wait_one
+  done
+  start_part "${part}"
+done
+while [ "${running_count}" -gt 0 ]; do
+  wait_one
+done
+
+# 出力していない part が残れば（起動していない・終了を取れていない）失敗にする
+if [ "${reported}" -ne "${parts_listed}" ]; then
+  echo "not ok - test-hooks: reported ${reported} of ${parts_listed} part(s)"
+  crashed=$((crashed + 1))
+fi
 
 # 計数を報告せずに終わった part・計数のあとに非 0 で終わった part は、それぞれ 1 件の失敗として足す（not ok の行は上で出した）
 failed=$((failed + crashed + exit_mismatch))

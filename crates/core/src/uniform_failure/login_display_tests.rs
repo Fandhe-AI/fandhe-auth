@@ -44,14 +44,13 @@ fn uisf_4_reauth_display_surface_matches_login() {
     assert_eq!(reauth[0], surface(LOGIN_REASONS[0].fold()));
 }
 
-// 陰性対照: 理由で割れる射影（試験の中だけ。audit_label を表示に使う道ではない）を渡すと 4 種類（決定済みの 4 つの理由。種類の取り違えは専用の語が決まるまでラベルが state 不正と同じ。#7042）になる。
+// 陰性対照: 理由で割れる射影（試験の中だけ。audit_label を表示に使う道ではない）を渡すと理由の数の 5 種類になる。
 #[test]
 fn uisf_4_surface_comparison_detects_a_reason_dependent_projection() {
     let n = distinct(
         LOGIN_REASONS
             .iter()
-            .filter(|r| **r != LoginFailureReason::StateKindMismatch)
             .map(|r| surface_with(r.fold(), Some(r.audit_label()))),
     );
-    assert_eq!(n, 4);
+    assert_eq!(n, 5);
 }

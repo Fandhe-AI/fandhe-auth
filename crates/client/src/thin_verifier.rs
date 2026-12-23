@@ -11,6 +11,9 @@ use std::fmt;
 
 use fandhe_auth_secret::SecretString;
 
+#[cfg(test)]
+use crate::url_syntax;
+
 mod claims;
 pub(crate) use claims::{ClaimSet, ClaimValue};
 mod jwks_refresh;
@@ -130,7 +133,7 @@ impl ExpectedIssuer {
 
 /// 発行者の URL が、scheme `http`/`https`・userinfo 無し・正しい port の localhost か。
 ///
-/// 写しの元は core の `provider_profile::issuer_host_is_localhost`（URL の分解は `url_syntax`。`DPOL-32`・`OPRV-73`）。
+/// 写しの元は core の `provider_profile::issuer_host_is_localhost`（`DPOL-32`・`OPRV-73`）。
 /// client は core に依存できない（`LIB-16`）。
 /// どちらかを変えるときは、もう一方と両方の試験の値も同じ変更でそろえる。
 #[cfg(test)]
@@ -141,41 +144,22 @@ fn issuer_host_is_localhost(iss: &str) -> bool {
     if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
         return false;
     }
-    if !iss.bytes().all(|b| {
-        b.is_ascii_graphic()
-            && !matches!(
-                b,
-                b'\\' | b'"' | b'<' | b'>' | b'^' | b'`' | b'{' | b'|' | b'}'
-            )
-    }) {
+    if !iss.bytes().all(url_syntax::char_ok) {
         return false;
     }
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(end);
-    let tb = tail.as_bytes();
-    let pct_ok = tb.iter().enumerate().all(|(i, &c)| {
-        c != b'%'
-            || tb
-                .get(i + 1..i + 3)
-                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
-    });
-    if !pct_ok || authority.contains('@') || authority.starts_with('[') {
+    if !url_syntax::percent_encoding_ok(tail)
+        || authority.contains('@')
+        || authority.starts_with('[')
+    {
         return false;
     }
     let (host, port) = match authority.split_once(':') {
         Some((h, p)) => (h, Some(p)),
         None => (authority, None),
     };
-    port.is_none_or(port_ok) && is_localhost_host(host)
-}
-
-/// port。数字だけで 1〜65535（先頭ゼロは認める）。
-/// 写しの元は core の `url_syntax::port_ok`（`DPOL-32`）。開始の URL の検査も使う。
-pub(crate) fn port_ok(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes().all(|b| b.is_ascii_digit())
-        && s.trim_start_matches('0').len() <= 5
-        && s.parse::<u16>().is_ok_and(|p| p != 0)
+    port.is_none_or(url_syntax::port_ok) && is_localhost_host(host)
 }
 
 /// 生の host が localhost か。`localhost` か `.localhost` で終わる完全なラベルで、ASCII のみ。
@@ -183,12 +167,7 @@ pub(crate) fn port_ok(s: &str) -> bool {
 /// 写しの元は core の `provider_profile::is_localhost_host`（ラベルの検査は `url_syntax::host_ok`）。
 #[cfg(test)]
 fn is_localhost_host(host: &str) -> bool {
-    let labels_ok = !host.is_empty()
-        && host.is_ascii()
-        && host
-            .split('.')
-            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
-    if !labels_ok {
+    if !url_syntax::host_ok(host) {
         return false;
     }
     let lower = host.to_ascii_lowercase();
@@ -550,7 +529,6 @@ impl fmt::Debug for AcceptedClaims {
 }
 
 /// 段 5: クレーム。方針は段 2 で結び付いたものだけを使う。`now` は UNIX 秒で、時計は直接読まない。`exp <= now` は拒否し許容は置かない（`SIGN-17`）。
-// TODO(TASK-320): nonce・at_hash・コールバックの `iss` パラメータの照合。
 // TODO(TASK-672): ID トークンの `aud` が複数要素のときの `azp` の検査（OIDC Core 3.1.3.7）。3/6 以降で実装する。
 // TODO(TASK-672): 未来の `iat` の拒否（許容幅の扱いを決めてから 3/6 以降で実装する）。
 pub(crate) fn check_claims(

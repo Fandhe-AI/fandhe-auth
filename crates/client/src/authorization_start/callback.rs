@@ -1,0 +1,238 @@
+//! コールバックの `state`・`iss`・`nonce`・`at_hash`・PKCE の照合（`OCL-47`・`OCL-48`・`OCL-59` の (a)）。
+//!
+//! 期待値は [`PendingAuthorization`] と交換の結果からだけ読み、照合を利用側の口や引数に委ねない。
+//! `code_verifier` は RP では比べられないので交換の要求に結び付け、比較は Provider が行う。
+//! HTTP と ID トークンの検証は trait で受ける。名前は仮称。
+
+use std::fmt;
+use std::future::Future;
+
+use fandhe_auth_secret::SecretString;
+
+use super::PendingAuthorization;
+use super::request_values::{CodeVerifier, Sha256Port, at_hash};
+use crate::thin_verifier::{AcceptedClaims, ClaimValue, ExpectedIssuer, PresentedToken, Rejection};
+
+#[cfg(test)]
+mod tests;
+
+/// コールバックの、復号済みの値。重複したパラメータと `error` 応答はここでは扱わない。
+pub(crate) struct CallbackParams {
+    state: Option<SecretString>,
+    /// RFC 9207 の `iss`。秘密値ではないが、未検証の値なので表示しない型で持つ。
+    iss: Option<SecretString>,
+    code: Option<SecretString>,
+}
+
+impl CallbackParams {
+    pub(crate) fn new(
+        state: Option<SecretString>,
+        iss: Option<SecretString>,
+        code: Option<SecretString>,
+    ) -> Self {
+        Self { state, iss, code }
+    }
+}
+
+impl fmt::Debug for CallbackParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CallbackParams(<redacted>)")
+    }
+}
+
+/// コールバックの拒否の区分。値は運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallbackRejected {
+    StateMismatch,
+    /// 認可応答の `iss` パラメータが無い。
+    IssParamMissing,
+    /// 認可応答の `iss` パラメータが開始時の発行者と違う。
+    IssParamMismatch,
+    CodeMissing,
+    /// Provider が交換を拒んだ（`code_verifier` の不一致を含む。原因はここでは区別しない）。
+    CodeExchangeRejected,
+    CodeExchangeUnavailable,
+    IdToken(Rejection),
+    NonceMismatch,
+    /// ID トークンに `at_hash` が無い。
+    AtHashMissing,
+    /// ID トークンの `at_hash` がアクセストークンと合わない。
+    AtHashMismatch,
+}
+
+/// コードの交換の要求。[`PendingAuthorization::complete`] だけが作る。
+pub(crate) struct CodeExchangeRequest<'a> {
+    token_endpoint: &'a str,
+    client_id: &'a str,
+    redirect_uri: &'a str,
+    code: &'a SecretString,
+    code_verifier: &'a CodeVerifier,
+}
+
+impl<'a> CodeExchangeRequest<'a> {
+    pub(crate) fn token_endpoint(&self) -> &'a str {
+        self.token_endpoint
+    }
+
+    pub(crate) fn client_id(&self) -> &'a str {
+        self.client_id
+    }
+
+    pub(crate) fn redirect_uri(&self) -> &'a str {
+        self.redirect_uri
+    }
+
+    pub(crate) fn code(&self) -> &'a SecretString {
+        self.code
+    }
+
+    /// 送信の直前だけで呼び、ログ・記録に渡さない。
+    pub(crate) fn expose_code_verifier(&self) -> &'a str {
+        self.code_verifier.expose()
+    }
+}
+
+impl fmt::Debug for CodeExchangeRequest<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CodeExchangeRequest(<redacted>)")
+    }
+}
+
+/// 交換で得たトークン。
+pub(crate) struct ExchangedTokens {
+    id_token: PresentedToken,
+    access_token: SecretString,
+}
+
+impl ExchangedTokens {
+    pub(crate) fn new(id_token: PresentedToken, access_token: SecretString) -> Self {
+        Self {
+            id_token,
+            access_token,
+        }
+    }
+}
+
+impl fmt::Debug for ExchangedTokens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ExchangedTokens(<redacted>)")
+    }
+}
+
+/// 交換の失敗。値は運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodeExchangeFailed {
+    Rejected,
+    Unavailable,
+}
+
+/// コードの交換の口。既定の実装は置かない（`HOST-23`）。
+///
+/// 実装の義務（型では保証できない）: `token_endpoint` だけへ POST の本文で送る（URL に載せない）・
+/// TLS を検証しリダイレクトを追わない・有限の時間で返す・値を保持も記録もしない。
+/// 信頼する CA は設定で渡されたものだけにし、OS の信頼ストアは使わない
+/// （`HOST-7` の (1)・`DPOL-46`。どちらもこの口を名指ししていないので、同じ条件を当てる読み）。
+// TODO(TASK-685): 本番の実装。クライアント認証は TASK-323。
+pub(crate) trait CodeExchangePort {
+    fn exchange(
+        &self,
+        request: CodeExchangeRequest<'_>,
+    ) -> impl Future<Output = Result<ExchangedTokens, CodeExchangeFailed>> + Send;
+}
+
+/// ID トークンの検証の口。既定の実装は置かない（`HOST-23`）。
+///
+/// 実装の義務: 期待する `iss`・`aud` に渡された `issuer`・`client_id` を使い、種別は ID トークンに固定する。
+// TODO(TASK-320): 本体（方針の組み立てと薄い検証部の結線）。
+pub(crate) trait IdTokenVerifyPort {
+    fn verify_id_token(
+        &self,
+        id_token: PresentedToken,
+        issuer: &ExpectedIssuer,
+        client_id: &str,
+    ) -> impl Future<Output = Result<AcceptedClaims, Rejection>> + Send;
+}
+
+/// コールバックの照合を通った結果。ID トークンの検証の本体は未結線のため、
+/// セッションの発行の根拠にしない。
+pub(crate) struct PartiallyMatched {
+    claims: AcceptedClaims,
+    access_token: SecretString,
+}
+
+impl PartiallyMatched {
+    pub(crate) fn claims(&self) -> &AcceptedClaims {
+        &self.claims
+    }
+
+    pub(crate) fn access_token(&self) -> &SecretString {
+        &self.access_token
+    }
+}
+
+impl fmt::Debug for PartiallyMatched {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PartiallyMatched(<redacted>)")
+    }
+}
+
+impl PendingAuthorization {
+    /// コールバックを照合する。成否によらず `self` を消費する。
+    /// `state` か `iss` が合わなければ、交換も ID トークンの検証も呼ばない。
+    /// `iss` と `at_hash` は欠落も拒否する。
+    pub(crate) async fn complete<E: CodeExchangePort, V: IdTokenVerifyPort>(
+        self,
+        params: CallbackParams,
+        sha256: &(dyn Sha256Port + Sync),
+        exchange: &E,
+        verifier: &V,
+    ) -> Result<PartiallyMatched, CallbackRejected> {
+        let state_matches = params
+            .state
+            .is_some_and(|presented| self.state.matches(&presented, sha256));
+        if !state_matches {
+            return Err(CallbackRejected::StateMismatch);
+        }
+        // RFC 9207: コードと `code_verifier` を送る前に、応答の発行者を完全一致で確かめる。
+        let iss = params.iss.ok_or(CallbackRejected::IssParamMissing)?;
+        if iss.expose() != self.issuer.as_str() {
+            return Err(CallbackRejected::IssParamMismatch);
+        }
+        let code = params
+            .code
+            .filter(|code| !code.expose().is_empty())
+            .ok_or(CallbackRejected::CodeMissing)?;
+        let request = CodeExchangeRequest {
+            token_endpoint: &self.token_endpoint,
+            client_id: &self.client_id,
+            redirect_uri: &self.redirect_uri,
+            code: &code,
+            code_verifier: &self.code_verifier,
+        };
+        let tokens = exchange.exchange(request).await.map_err(|e| match e {
+            CodeExchangeFailed::Rejected => CallbackRejected::CodeExchangeRejected,
+            CodeExchangeFailed::Unavailable => CallbackRejected::CodeExchangeUnavailable,
+        })?;
+        let claims = verifier
+            .verify_id_token(tokens.id_token, &self.issuer, &self.client_id)
+            .await
+            .map_err(CallbackRejected::IdToken)?;
+        let nonce_matches = match claims.claims().get("nonce") {
+            Some(ClaimValue::Str(presented)) => self.nonce.matches(presented, sha256),
+            _ => false,
+        };
+        if !nonce_matches {
+            return Err(CallbackRejected::NonceMismatch);
+        }
+        let expected = at_hash(&tokens.access_token, sha256);
+        match claims.claims().get("at_hash") {
+            None => return Err(CallbackRejected::AtHashMissing),
+            Some(ClaimValue::Str(presented)) if presented.expose() == expected => {}
+            Some(_) => return Err(CallbackRejected::AtHashMismatch),
+        }
+        Ok(PartiallyMatched {
+            claims,
+            access_token: tokens.access_token,
+        })
+    }
+}

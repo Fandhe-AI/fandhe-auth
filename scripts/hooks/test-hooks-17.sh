@@ -2,6 +2,7 @@
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 17（TASK-717 追記・#6330）。lib-api-lib.sh の判定を、道具を使わずに fixture の一覧と対応表で流す。
 # LIB-1 の分類（区分の無い項目）と LIB-3 の走査の負の試験。cargo は要らない。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 # shellcheck source=../lib-api-lib.sh
@@ -42,7 +43,7 @@ EOT
 la_run() {
   local name="$1" want="$2" list="$3" classes="$4" frag="${5:-}" out rc=0
   out="$( { libapi_judge "${classes}" core "${list}"; } | libapi_verdict)" || rc=$?
-  if [ "${rc}" = "${want}" ] && { [ -z "${frag}" ] || printf '%s\n' "${out}" | grep -qF -- "${frag}"; }; then
+  if [ "${rc}" = "${want}" ] && { [ -z "${frag}" ] || grep -qF -- "${frag}" < <(printf '%s\n' "${out}"); }; then
     pass "lib-api: ${name} -> ${want}"
   else
     fail "lib-api: ${name} -> ${want}" "got ${rc}"
@@ -95,5 +96,21 @@ la_cls "F10 wrong field count" 2 'core|.|state|d\n'
 la_run "F5 empty list" 2 "${la_dir}/empty.txt" "${la_dir}/classes.txt"
 printf 'pub struct fandhe_auth_core::alpha::Thing\n' >"${la_dir}/noroot.txt"
 la_run "F11 list without the crate root module" 2 "${la_dir}/noroot.txt" "${la_dir}/classes.txt"
+
+# check-lib-api.sh の自己試験の照合（#7537）: 出力がパイプの容量を大きく超え、探す断片が先頭にあっても合格と判定する。関数 self_case だけを取り出して流す（本体は cargo-public-api が要る）。
+# パイプで grep -q に流すと書き手が Broken pipe になり、一致が「なし」に化ける。
+# bp_la_run <名前> <期待の終了コード> <探す断片>
+bp_la_run() {
+  local rc=0 out
+  # shellcheck disable=SC2016 # 別のシェルの中で展開させるため単引用符のままにする
+  out="$("${HOOK_BASH}" -c 'set -euo pipefail; eval "$(awk "index(\$0, \"self_case() {\") == 1 {p = 1} p {print} p && \$0 == \"}\" {p = 0}" "$1")"; TMP="$2/bp"; mkdir -p "${TMP}"; log() { :; }; die2() { exit 2; }; fixture_src() { :; }; list_for() { echo x; }; libapi_judge() { :; }; libapi_verdict() { printf "needle here\n"; awk "BEGIN { for (i = 0; i < 40000; i++) print \"pad 000000000000000000000000000000000000000\" }"; }; self_case t base "" 0 "$3"' _ "${HOOKS_DIR}/../check-lib-api.sh" "${work_dir}" "$3" 2>&1)" || rc=$?
+  if [ "${rc}" -eq "$2" ]; then
+    pass "$1"
+  else
+    fail "$1" "want exit $2, got ${rc}: ${out:0:400}"
+  fi
+}
+bp_la_run "lib-api: self_case finds an early fragment in a long output" 0 "needle here"
+bp_la_run "lib-api: self_case still fails on a missing fragment" 1 "no such text"
 
 finish "part 17"

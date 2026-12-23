@@ -39,11 +39,25 @@ fn random_hex<const N: usize>(random: &dyn RandomSource) -> Result<SecretString,
     Ok(SecretString::new(hex))
 }
 
+/// 長さと SHA-256 が一致した後で値を比べる。値の直接の比較に進むのはダイジェストが一致したときだけで、
+/// 結果の正しさは `sha256` の実装に頼らない。定数時間比較は自作せず（`DPOL-47`）、時間差は測っていない。
+fn digest_eq(expected: &SecretString, presented: &SecretString, sha256: &dyn Sha256Port) -> bool {
+    let (expected, presented) = (expected.expose(), presented.expose());
+    expected.len() == presented.len()
+        && sha256.digest(expected.as_bytes()) == sha256.digest(presented.as_bytes())
+        && expected == presented
+}
+
 pub(crate) struct RequestState(SecretString);
 
 impl RequestState {
     pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
         random_hex::<STATE_BYTES>(random).map(Self)
+    }
+
+    /// 提示された値がこの要求の値と同じか。
+    pub(super) fn matches(&self, presented: &SecretString, sha256: &dyn Sha256Port) -> bool {
+        digest_eq(&self.0, presented, sha256)
     }
 
     pub(super) fn expose(&self) -> &str {
@@ -62,6 +76,11 @@ pub(crate) struct Nonce(SecretString);
 impl Nonce {
     pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
         random_hex::<NONCE_BYTES>(random).map(Self)
+    }
+
+    /// 提示された値がこの要求の値と同じか。
+    pub(super) fn matches(&self, presented: &SecretString, sha256: &dyn Sha256Port) -> bool {
+        digest_eq(&self.0, presented, sha256)
     }
 
     pub(super) fn expose(&self) -> &str {
@@ -96,6 +115,12 @@ impl fmt::Debug for CodeVerifier {
 /// `S256` の `code_challenge`（RFC 7636 の 4.2）。
 pub(super) fn code_challenge(verifier: &CodeVerifier, sha256: &dyn Sha256Port) -> String {
     base64url(&sha256.digest(verifier.expose().as_bytes()))
+}
+
+/// ID トークンの `at_hash` の期待値。SHA-256 の左半分で、許可する署名方式はどちらも SHA-256 を使う。
+/// 結果の正しさは `sha256` の実装に頼る。
+pub(super) fn at_hash(access_token: &SecretString, sha256: &dyn Sha256Port) -> String {
+    base64url(&sha256.digest(access_token.expose().as_bytes())[..16])
 }
 
 /// パディングなし・URL safe の符号化。写しの元は core の `dpop::base64url::encode`

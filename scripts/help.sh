@@ -18,7 +18,7 @@ cat <<'EOF'
   help        scripts/help.sh                この一覧を表示する
   doctor      scripts/doctor.sh              開発環境を診断する（読み取りのみ。何も導入・修復しない）
   setup       scripts/setup.sh               Git hooks 有効化と .env 雛形の配置（再実行しても安全）
-  check       scripts/check.sh               editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語と汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths）+ 認証コアの直接の呼び出しの走査（core-calls）+ ブラウザ側のストレージ API の使用の走査（storage-api）+ 値の SQL への埋め込みの走査（sql-embed）（ソースは変更しない）
+  check       scripts/check.sh               editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語と汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths）+ 認証コアの直接の呼び出しの走査（core-calls）+ ブラウザ側のストレージ API の使用の走査（storage-api）+ 値の SQL への埋め込みの走査（sql-embed）+ 秘密値の取り出しの呼び出し箇所と一覧の照合（secret-expose）（ソースは変更しない）
   test-hooks  scripts/hooks/test-hooks.sh    フックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps（python3 の tomllib も要る）と part 12 の lib-deps と part 22 の db-deps と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）
   secret-scan scripts/hooks/secret-scan.sh --tracked   追跡ファイル全体の秘密情報の混入検査（検査のみ。値は出さず件数で判定）
   scan-canary scripts/secret-scan-canary.sh   secret-scan の陰性対照（ダミーで検出器が 1 を返し、集計行が期待と完全に一致し、ダミー値が出ないことを確かめる。何も変更しない）
@@ -34,6 +34,7 @@ cat <<'EOF'
   db-writes   scripts/check-db-writes.sh     RP 向け・共有型・frontend の crate に表への書き込み（SQL の書き込み・DDL）とストレージ契約の名指しが無い（0 件）ことの走査（陰性対照つき。検査のみ）
   storage-api scripts/check-storage-api.sh   crates/ のコードとアセットにブラウザ側のストレージ API の使用が無い（0 件）ことの走査（発見的。自己試験つき。検査のみ）
   sql-embed   scripts/check-sql-embed.sh     sqlx に依存する crate の SQL に値を文字列で埋め込める口（AssertSqlSafe・leak・QueryBuilder・生の文の API）が無い（0 件）ことの走査（発見的。自己試験つき。検査のみ）
+  secret-expose scripts/check-secret-expose.sh 秘密値の取り出し（expose・reveal 系）の呼び出し箇所が一覧と一致するかの照合（発見的。自己試験つき。検査のみ）
   console-iso scripts/check-console-iso.sh   console 固有の表と console の stub への依存が無い（0 件）ことの走査（TASK-239 1/4・SESS-41。発見的。自己試験つき。検査のみ）
   no-vendored scripts/check-openssl-vendored.sh openssl-sys の vendored の検査（合否は本番メンバーの normal・build 依存で、既定 feature と PROD_FEATURES で明示した feature だけ。全 feature の走査は参考（警告）。静的リンクを強いる設定の検出を含む。検査のみ）
   ssl-roots   scripts/check-openssl-roots.sh openssl の逆依存の根が許可表（webauthn-rs 系の正確な名前）の中だけかの検査（直接の親の規則・openssl-sys も合否・来源は crates.io に限る・範囲は no-vendored の走査 A と同じ。許可表と読みは〔提案〕で暫定。自己試験つき。検査のみ）
@@ -77,6 +78,9 @@ CI 向けに直接実行するコマンド:
   scripts/install-msrv.sh [COMPONENT...]  CI 向け。Cargo.toml の MSRV（scripts/msrv.sh が読む。終了コード 2 = 読めない）の toolchain を rustup で入れて既定にし、後続のステップへ RUSTUP_TOOLCHAIN で渡す（配布元の変数が設定済みなら 2。component は引数で渡す）
   scripts/install-api-diff-tools.sh     CI 向け（api-diff ジョブ）。cargo-semver-checks だけを版と SHA256 を検証して入れ、PATH に足す（env の宣言が要る。0 以外の失敗は全て 2）
   scripts/install-cargo-deny.sh         CI 向け（lint ジョブ。make rsa-absent が使う）。cargo-deny を版と SHA256 を検証して入れ、PATH に足す（env の宣言が要る。0 以外の失敗は全て 2）
+  scripts/install-audit-tools.sh        CI 向け（scheduled.yml の audit ジョブ）。cargo-deny・cargo-audit を、ci.yml の env の版と SHA256 で検証して入れ、PATH に足す（0 以外の失敗は全て 2）
+  scripts/scheduled-audit.sh [--drill]  CI 向け（scheduled.yml の audit ジョブ）。audit-fetch と audit-run の実体を続けて流し、advisory DB の commit と取得日時をログ・job summary・出力に写す（--drill は一時の lockfile での訓練。0 = 合格、1 = 検出あり、2 = 検査不能）
+  scripts/notify-scheduled-audit.sh [--dry-run]  CI 向け（scheduled.yml の notify ジョブ）。定期の監査の状態が変わったときだけ issue で知らせる（gh が要る。入力は環境変数。--dry-run と main 以外の ref では書き込まない。0 = 済んだか不要、2 = 失敗）
   scripts/secret-scan-ci.sh [PATH]      CI 向けの入口（PATH は走査対象のリポジトリのルート）。HEAD の tree から作った一時 index を --summary（件数のみ公開）で走査し、続けて陰性対照を実行。作業中の index は読まない。終了コード 0 = 検出なし / 1 = 検出、または陰性対照の失敗（検出器の異常）/ 2 = 検査不能
   scripts/ci-changes.sh                 CI 向け（check ジョブ）。フックに関わる変更の有無を macos=true / macos=false の 1 行で出す（main 向けの PR でフックに関わるファイルが変わっていないときだけ false。判定できなければ true。2026-12-08 から出力は macOS の 2 ジョブの起動の条件に使っていない）
   scripts/pr-base-check.sh              CI 向け（pr-title.yml）。PR の timeline の最新の base の付け替えの後に、head で ci.yml の run が作られたかを確かめる（gh・jq が要る。入力は環境変数。終了コード 0 = 付け替えなしか run あり / 1 = run なし / 2 = 検査不能）

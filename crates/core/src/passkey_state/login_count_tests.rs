@@ -159,11 +159,10 @@ fn d_2026_12_11_1_kind_mismatch_folds_to_single_outward_failure() {
 }
 
 #[test]
-fn pkey36_kind_mismatch_audit_label_uses_existing_word() {
-    // TODO(#7042): 専用の語を足すかは人が決める。決まったらこの期待を直す。
+fn pkey36_kind_mismatch_audit_label_is_state_kind() {
     let l = LoginFailureReason::StateKindMismatch.audit_label();
-    assert_eq!(l, "auth_rejected:ceremony_state_invalid");
-    assert_eq!(l, LoginFailureReason::CeremonyStateInvalid.audit_label());
+    assert_eq!(l, "auth_rejected:state_kind");
+    assert_ne!(l, LoginFailureReason::CeremonyStateInvalid.audit_label());
 }
 
 #[test]

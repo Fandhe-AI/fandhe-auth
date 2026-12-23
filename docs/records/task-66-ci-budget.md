@@ -27,7 +27,7 @@ spec の本文は写さない。数値は `task-6-ci-timing.md` の §4（初回
 | --- | --- | --- |
 | PR ごと | `ci.yml` / `pull_request`、`pr-title.yml` / `pull_request`、`ai-review.yml` / `pull_request` | 初回の時点では PR タイトルの検査は `ci.yml` のジョブだった（2026-11-30 に `pr-title.yml` へ移動） |
 | main への push | `ci.yml` / `push`（`main`） | `.claude/rules/github-actions.md` は PR ごとと定期の振り分けで main への push を PR の側に含め、`task-6-ci-timing.md` §1 は別の行に置く。どちらの群に数えるかはここでは決めない |
-| 定期 | `scheduled.yml` / `workflow_dispatch`、`update-external.yml` / `schedule` | `scheduled.yml` は今は手動起動だけの枠で、検査は結線されていない（`TASK-681`）。2 回目の 1 run は手動起動のもので、検査を結線していない枠の時間である。`update-external.yml` は参考の系統 |
+| 定期 | `scheduled.yml` / `workflow_dispatch`、`update-external.yml` / `schedule` | `scheduled.yml` は今は手動起動だけの枠で、検査は結線されていない（`TASK-681`）。2 回目の 1 run は手動起動のもので、検査を結線していない枠の時間である。`update-external.yml` は参考の系統（→ 2026-12-22: `scheduled.yml` は `schedule`・`workflow_dispatch` で依存の監査を流す形に結線した。GitHub の上の実行は未確認。`docs/records/task-681-scheduled-audit.md`）。定期の時間は未計測 |
 | 集計の系統に無い | `main-red-notify.yml`（`workflow_run`） | 品質ゲートではなく、`scripts/ci-timing.sh report` の対象に入っていない。計測していない |
 
 ## 3. 集計表
@@ -227,3 +227,25 @@ spec の本文は写さない。数値は `task-6-ci-timing.md` の §4（初回
 ## 8. ACPT-44 の流し直しの契機と追加の対象の案（5/6。Issue #215）
 
 本文は 30 KB の予算のため `docs/records/task-66-acpt-44.md` に置いた（原文のまま）。
+
+## 9. 利用者の決定（6/6。2026-12-22。Issue #216）
+
+選択肢への回答で、伺ったのは Claude、問いと説明の文も Claude が書いた。選ばれたのは「案どおり・定期は仮」。上の節の文は記録した時点のもので、書き換えない。
+
+- **予算**: 5.3 の推奨の値。
+
+| 群（`ci.yml`） | 壁時計 | ジョブ合計 |
+| --- | --- | --- |
+| PR ごと | 600 秒 | 1800 秒 |
+| main への push | 1200 秒 | 3600 秒 |
+| 定期（仮の値） | 1 ジョブの実行時間 3600 秒 | 1 回 18000 秒 |
+
+- **定期の値は仮**で、検査を結線した後（`TASK-681`）に測り直す。
+- **5 項目の周期**: `ACPT-33` は日次とリリースの前（6.3 の (c)）、`ACPT-37` は日次（6.4.1 の (b)）、`ACPT-38` は日次で 6 対象 × 30 分（7.3 の (b)）、`ACPT-39` は週次の別の起動（7.4.2 の (b)）、`ACPT-44` は軽いものを PR ごと。別のビルドが要る形の置き場は、案の 8.3 の (c) のとおりと読む（Claude の読み）。
+- Claude の読み（決定ではない）: 次の 3 点は、伺いで名指ししなかったが推奨の側で読む。「1 回あたり」は 5.2 の (iii)（壁時計とジョブ合計の両方）、`pr-title.yml` は 120 秒、`ai-review.yml`・`update-external.yml` は予算に数えない。
+- **決めていないこと**: 5.6 と、6〜8 節の本文の 6.6・7.7・8.7 の論点のうち、上の予算と周期で答えていないものは全て未決。主なもの:
+  - fuzz に使う nightly を CI でどう扱うか（7.7）。日次の fuzz を結線する前に伺う。
+  - 定期の「1 回」を 1 回の起動と読むか、1 日の合計と読むか（7.5・7.7）。週次が日次と重なる日は、1 日の合計なら 18000 秒を超える。
+  - 上限を超えたときの手段の順、`.claude/rules/github-actions.md` のチェックリスト 11（2 分以内の目安）の直し。
+  - 足す試験の順と採否、`ACPT-39` の 5 番目の入口の担当、「検査に関わるコード」の範囲。
+- 行のステータスと要求値は変えない（`ACPT-7`）。workflow はこの決定だけでは変えない。

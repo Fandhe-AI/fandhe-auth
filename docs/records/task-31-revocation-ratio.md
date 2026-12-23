@@ -313,3 +313,7 @@ ratio_candidate: D parallel=2 class=measured n=100 min_ns=1245694 max_ns=7145599
 ratio_limit: R class=undecided value=none refs=AUDB-33
 judgment:
 ```
+
+## 4/6・5/6（2026-12-22）
+
+利用者の決定（R = 3）と `AUDB-33` の更新案は、30 KB の予算のため `docs/records/task-31-r-decision.md` に置いた。

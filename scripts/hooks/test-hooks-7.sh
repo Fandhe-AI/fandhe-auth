@@ -3,6 +3,7 @@
 # 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。単体でも実行できる。
 # 準備・helper・例示値は test-hooks-lib.sh が持つ。part の間で状態は引き継がない。
 set -euo pipefail
+# grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-lib.sh"
 
@@ -131,6 +132,17 @@ if [ "${rc}" -ne 0 ] && [[ "${doctor_out}" == *"miss cargo-fmt"* ]]; then
   pass "doctor: NG: cargo fmt --version failure is reported as missing"
 else
   fail "doctor: NG: cargo fmt --version failure is reported as missing" "expected non-zero exit and 'miss cargo-fmt', got ${rc}"
+fi
+
+# ---------------------------------------------------------------- check-crate-deps: map_category（#7537。cargo 不要）
+# 表がパイプの容量を大きく超え、一致の行が先頭でも、区分を返して 0 で終わる（awk が途中で exit すると書き手の printf が Broken pipe になる）。関数だけを取り出して流す。
+cm_rc=0
+# shellcheck disable=SC2016 # 別のシェルの中で展開させるため単引用符のままにする
+"${HOOK_BASH}" -c 'set -euo pipefail; eval "$(awk "index(\$0, \"map_category() {\") == 1 {p = 1} p {print} p && \$0 == \"}\" {p = 0}" "$1")"; map_rows="$(printf "core\tcrates/core\n"; awk "BEGIN { for (i = 0; i < 40000; i++) printf \"x\\tcrates/pad-%030d\\n\", i }")"; map_category crates/core > "$2"; [ "$(cat "$2")" = core ]' _ "${HOOKS_DIR}/../check-crate-deps.sh" "${work_dir}/map-out" > /dev/null 2>&1 || cm_rc=$?
+if [ "${cm_rc}" -eq 0 ]; then
+  pass "crate-deps: map_category reads a long table to the end"
+else
+  fail "crate-deps: map_category reads a long table to the end" "got ${cm_rc}"
 fi
 
 # ---------------------------------------------------------------- check-crate-deps: dev 限定の許可
@@ -811,7 +823,8 @@ chmod +x "${audit_root}/bin/grep"
 audit_case "error: failing grep (empty count) exits 2" 2
 audit_has "record: reason (cannot count nested)" "cannot count nested"
 audit_lacks "record: no ok result when count is unreadable" "audit-config: result: ok"
-printf '#!/bin/sh\necho abc\nexit 0\n' > "${audit_root}/bin/grep"
+# 偽の grep はパイプの入力を読み切ってから終わる（読まずに終わると書き手の printf が Broken pipe になり、別の理由の行が出る。#7537）。
+printf '#!/bin/sh\n[ -p /dev/stdin ] && cat >/dev/null\necho abc\nexit 0\n' > "${audit_root}/bin/grep"
 audit_case "error: non-numeric count exits 2" 2
 audit_has "record: reason (cannot read the nested count)" "cannot read the nested"
 
@@ -971,7 +984,10 @@ cdpath_case() { # name expected-text env-and-command...
   local name="$1" want="$2" rc=0 out
   shift 2
   out="$(cd "${cdpath_root}" && env CDPATH=. "$@" 2>&1)" || rc=$?
-  if [ "${rc}" -eq 2 ] && printf '%s' "${out}" | grep -qF -- "${want}" && ! printf '%s' "${out}" | grep -q 'No such file or directory'; then
+  # 「含まれない」は grep の終了コードが 1 のときだけ（2 以上の読み取りの失敗を合格にしない）
+  local nf_rc=0
+  grep -q 'No such file or directory' < <(printf '%s' "${out}") || nf_rc=$?
+  if [ "${rc}" -eq 2 ] && grep -qF -- "${want}" < <(printf '%s' "${out}") && [ "${nf_rc}" -eq 1 ]; then
     pass "cdpath: ${name} resolves DIR under CDPATH=."
   else
     fail "cdpath: ${name} resolves DIR under CDPATH=." "expected exit 2 with '${want}' and no source failure, got ${rc}" "output: ${out}"
@@ -1001,7 +1017,7 @@ cp "${cdpath_src}/scripts/lib.sh" "${work_dir}/cdpath-old/scripts/lib.sh"
 sed '/^unset CDPATH$/d' "${cdpath_src}/scripts/help.sh" > "${work_dir}/cdpath-old/scripts/help.sh"
 cdpath_rc=0
 cdpath_out="$(cd "${work_dir}/cdpath-old" && CDPATH=. "${HOOK_BASH}" scripts/help.sh --cdpath-probe 2>&1)" || cdpath_rc=$?
-if [ "${cdpath_rc}" -eq 1 ] && printf '%s' "${cdpath_out}" | grep -q 'No such file or directory'; then
+if [ "${cdpath_rc}" -eq 1 ] && grep -q 'No such file or directory' < <(printf '%s' "${cdpath_out}"); then
   pass "cdpath: negative control (without unset CDPATH the source fails)"
 else
   fail "cdpath: negative control (without unset CDPATH the source fails)" "expected exit 1 with a source failure, got ${cdpath_rc}" "output: ${cdpath_out}"
