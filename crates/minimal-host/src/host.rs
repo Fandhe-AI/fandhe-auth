@@ -4,10 +4,9 @@
 //! 後で it-harness の `Component` が `start`/`stop` の語で包む。
 //! 1 つの値は 1 回だけ起動する（試験ごとに作り直す）。
 //!
-//! ポートは構築時に全て受ける（[`HostPorts`]）。受け付け状態との結び付けはまだ無い。
+//! ポートは構築時に全て受け（[`HostPorts`]）、空の [`MemoryStore`] を持つ。どちらも受け付け状態との結び付けはまだ無い。
 //!
 //! 後続の受け口（本段では置かない）:
-//! - TODO(#5205): メモリ実装を持たせる
 //! - TODO(#5208): 模擬 Plugin を登録する
 //! - TODO(#5209): 受け付け中だけ流れを通す
 //!
@@ -16,6 +15,7 @@
 
 use std::fmt;
 
+use crate::memory_store::MemoryStore;
 use crate::ports::HostPorts;
 
 /// 組込み先の状態。
@@ -59,6 +59,7 @@ impl std::error::Error for HostError {}
 pub struct MinimalHost {
     state: HostState,
     ports: HostPorts,
+    store: MemoryStore,
 }
 
 impl MinimalHost {
@@ -68,6 +69,7 @@ impl MinimalHost {
         Self {
             state: HostState::Built,
             ports,
+            store: MemoryStore::new(),
         }
     }
 
@@ -75,6 +77,12 @@ impl MinimalHost {
     #[must_use]
     pub fn ports(&self) -> &HostPorts {
         &self.ports
+    }
+
+    /// ストレージ契約のメモリ実装。
+    #[must_use]
+    pub fn store(&self) -> &MemoryStore {
+        &self.store
     }
 
     /// 今の状態。
