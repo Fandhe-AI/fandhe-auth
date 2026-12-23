@@ -6,8 +6,9 @@
 //! `jti` の重複の集計も後者の試験にある。
 //! 初回・再送・pull の送出ごとの `iat`・`exp` の試験は `jws_verify/logout_token_resend_tests.rs`。
 //! 期限の長さは [`LogoutTokenLifetime::from_config`] の検査を通した値だけを使う（`RVPG-9`・`CLM-20`）。
-//! 範囲外: `jti` の本番の採番・事象への固定・`OutboxJti` からの写し（TASK-380・#1260）、
-//! 配送の形（#1257）。時計と乱数は読まない（DPOL-3）。
+//! 送出の要求の形と成功の応答は [`delivery`]（`RVPG-10`）。
+//! 範囲外: `jti` の本番の採番・事象への固定・`OutboxJti` からの写し（TASK-380・#1260）。
+//! 時計と乱数は読まない（DPOL-3）。
 //! この部品があっても `RVPG-7`・`RVPG-9` を満たしたことにはならない（ACPT-7）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`）。
 
@@ -21,6 +22,8 @@ use crate::auth_config::{AuthConfig, DEFAULT_LOGOUT_TOKEN_LIFETIME};
 use crate::clock_offset::TSkew;
 use crate::jws_issue::{IssueKeys, JwsIssueError, TokenKind, issue_for_client};
 use crate::signing_alg::SigningAlg;
+
+pub(crate) mod delivery;
 
 /// `events` のメンバー名（OpenID Connect Back-Channel Logout 1.0 の 2.4）。検証側の定数とは共有しない。
 pub(crate) const BACKCHANNEL_LOGOUT_EVENT: &str =
