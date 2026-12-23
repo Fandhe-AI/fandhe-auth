@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::audit::{ApiKeyEventDetail, ApiKeyReason, verify_api_key_recorded};
+use super::expiry::{ApiKeyLifetimePolicy, RequestedExpiry};
+use super::expiry_tests::expiry;
 use super::flow::{
     AdminRevokeRequest, ApiKeyOperationRejected, FlowDeps, IssueRequest, RevokeRequest, authorize,
     identifiers, issue_api_key_with_session, revoke_api_key_with_session,
@@ -137,10 +139,8 @@ impl Env {
             principal(who),
             ApiKeyName::new("ci").unwrap(),
             ApiKeyScope::new(["read".to_owned()]).unwrap(),
-            0,
-            EXP,
-        )
-        .unwrap();
+            expiry(0, EXP),
+        );
         run(self.keys.issue_api_key(new.into_recorded())).unwrap();
         plain(&mut k)
     }
@@ -200,7 +200,8 @@ fn real_issue<H: HostAuthorizer, K: AuthEventSink>(
         prefix: &e.prefix,
         name: ApiKeyName::new("ci").unwrap(),
         scope: ApiKeyScope::new(["read".to_owned()]).unwrap(),
-        expires_at_ms: EXP,
+        expiry: RequestedExpiry::AtMs(EXP),
+        lifetime: ApiKeyLifetimePolicy::default(),
         now_ms: NOW,
         window: w,
     };

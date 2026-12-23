@@ -27,19 +27,22 @@
 
 //! ログイン・ログアウトの戻り先 `return_to` の検査は [`return_to`] に置く（置き場は core の module とする案で、2026-12-02 に利用者が選んだ主エージェントの案。決定ではなく spec に記録なし。`D-2026-11-20-3` で未決。CSRF-33〜35）。
 
+//! 保留した認可要求の表示の判定は [`pending_authz_display`] に置く（仮称・人の確認待ち。`UISF-5` の本体の部分を参照。TASK-774）。
 //! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(#7173)）。
+//! passkey の操作を始めてよいかの判定は `passkey_start` に置く（仮称・crate 内・人の確認待ち。`UISF-7` の本体の部分。TASK-774 4/8）。
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
 //! 監査の種類の列挙と `AuditStore` の上の書き手は `audit_writer` に置く（仮称・crate 内・人の確認待ち。TASK-477 2/8）。
 //! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
-//! インスタンスと DB の時計の差の記録は `clock_offset` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AVLB-31`・TASK-554 1/6）。
+//! インスタンスと DB の時計の差の記録は `clock_offset` に置く。閾値の判定と組込み先へ知らせる口はその子 module（名前・置き場は仮称で人の確認待ち。crate 内。`AVLB-31`・TASK-554 1/6〜3/6）。
 //! 登録済みの本人に最初の登録のモードを使わせない規則は `first_enrollment` に置く（仮称・crate 内・人の確認待ち。TASK-758 4/6。結線は TASK-782）。
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
-//! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。
+//! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。発行時の期限の既定と上限の検査（`AMTH-19`）もここに置く（TASK-767 1/8）。
 //! メール・SMS で届けるコードの生成部は `delivered_code` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-764 1/10）。
-//! 認証 Cookie の属性を組み立てる部品は `session_cookie` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-1`・TASK-214 1/8）。
+//! 認証 Cookie の属性を組み立てる部品は `session_cookie` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-1`・TASK-214 1/8）。Cookie の読み取りと同名重複の拒否も同じ module（`SESS-4`。TASK-214 3/8）。
 //! 接続の無効化に伴う失効の入口は `connection_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-10`・TASK-754 3/6）。
 //! 本人の停止に伴う失効の入口は `principal_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-11`・TASK-754 4/6）。
+//! 本人のセッションの一覧に出してよい値の判定は `session_list_display` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`UISF-9`・TASK-774）。
 //! 認証セッションの値の生成と保存用ハッシュは `session_value` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-213 2/8）。
 //! 高エントロピーの値を鍵なしの SHA-256 で保存する形は `keyless_hash` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 2/8）。
 //! 低エントロピーの値を HMAC-SHA-256 で保存する形は `low_entropy_hmac` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 3/8）。
@@ -58,7 +61,7 @@ mod access_claims;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; plaintext return landed in TASK-766 3/10; hash storage form landed in 4/10; store contract landed in 5/10; memory impl and contract tests landed in 6/10; constant-time verification landed in 7/10; uniform outward rejection landed in 8/10; session gate for issue and revoke landed in TASK-768 4/6; host authorization for issue and revoke landed in TASK-768 5/6"
+        reason = "crate-private until placement (LIB-15 / crate-amth) and publicity are decided by a human; plaintext return landed in TASK-766 3/10; hash storage form landed in 4/10; store contract landed in 5/10; memory impl and contract tests landed in 6/10; constant-time verification landed in 7/10; uniform outward rejection landed in 8/10; session gate for issue and revoke landed in TASK-768 4/6; host authorization for issue and revoke landed in TASK-768 5/6; issuance expiry default and limit landed in TASK-767 1/8"
     )
 )]
 mod api_key;
@@ -101,7 +104,7 @@ mod client_registry;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement and publicity are decided by a human; the threshold check lands in #654"
+        reason = "crate-private until placement and publicity are decided by a human; no caller yet"
     )
 )]
 mod clock_offset;
@@ -204,12 +207,21 @@ pub mod outbound_http;
     not(test),
     expect(
         dead_code,
+        reason = "crate-private until placement (LIB-15 / crate-passkey) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod passkey_start;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "crate-private until callers land in later TASK-190 steps and TASK-191 onward; placement and publicity are decided by a human"
     )
 )]
 mod passkey_state;
 #[cfg(test)]
 mod passkey_state_tests;
+pub mod pending_authz_display;
 pub mod plugin_registry;
 pub mod ports;
 #[cfg_attr(
@@ -256,6 +268,14 @@ pub mod security_headers;
     )
 )]
 mod session_cookie;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod session_list_display;
 #[cfg_attr(
     not(test),
     expect(

@@ -14,7 +14,7 @@ use super::flow_store_tests::presented;
 use super::{CompleteError, ConnectionId};
 use fandhe_auth_secret::SecretString;
 
-type Seen = Vec<(u64, ConnectionStatus)>;
+pub(super) type Seen = Vec<(u64, ConnectionStatus)>;
 type Run = (Rig, SecretString, u64, Result<(), CompleteError>, Seen);
 
 const ROUNDS: usize = 100;
@@ -26,17 +26,17 @@ struct Inner {
 }
 
 /// 状態と論理時計を 1 つの錠で守る共有の口の本体。
-struct RaceLookup(Mutex<Inner>);
+pub(super) struct RaceLookup(Mutex<Inner>);
 
 impl RaceLookup {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(Mutex::new(Inner {
             status: ConnectionStatus::Enabled,
             tick: 0,
         }))
     }
     /// 戻った時点を無効化の確定とし、その印を返す。
-    fn disable(&self) -> u64 {
+    pub(super) fn disable(&self) -> u64 {
         let mut g = self.0.lock().unwrap();
         g.status = ConnectionStatus::Disabled;
         g.tick += 1;
@@ -47,7 +47,7 @@ impl RaceLookup {
         g.status = s;
         g.tick += 1;
     }
-    fn now(&self) -> u64 {
+    pub(super) fn now(&self) -> u64 {
         let mut g = self.0.lock().unwrap();
         g.tick += 1;
         g.tick
@@ -55,21 +55,21 @@ impl RaceLookup {
 }
 
 /// 流れごとの見え方。読んだ（印, 状態）を積む。
-struct View<'a> {
+pub(super) struct View<'a> {
     shared: &'a RaceLookup,
     seen: Mutex<Seen>,
     disable_after_read: bool,
 }
 
 impl<'a> View<'a> {
-    fn new(shared: &'a RaceLookup) -> Self {
+    pub(super) fn new(shared: &'a RaceLookup) -> Self {
         Self {
             shared,
             seen: Mutex::new(Vec::new()),
             disable_after_read: false,
         }
     }
-    fn seen(&self) -> Seen {
+    pub(super) fn seen(&self) -> Seen {
         self.seen.lock().unwrap().clone()
     }
 }

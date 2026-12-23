@@ -70,14 +70,10 @@ case "${ct_rows}" in
   *"pending"*"-"*"-"*"-"*) pass "ci-timing: rows marks missing times" ;;
   *) fail "ci-timing: rows marks missing times" "${ct_rows}" ;;
 esac
-# 合格は grep の終了コードが 1（一致なし）のときだけ（2 以上の失敗を合格にしない）
-ct_grc=0
-grep -q 'MARK-' < <(printf '%s' "${ct_rows}") || ct_grc=$?
-if [ "${ct_grc}" -eq 1 ]; then
-  pass "ci-timing: rows excludes runner, label, step and url"
-else
-  fail "ci-timing: rows excludes runner, label, step and url" "marker leaked or grep failed (grep exit ${ct_grc})"
-fi
+case "${ct_rows}" in
+  *"MARK-"*) fail "ci-timing: rows excludes runner, label, step and url" "marker leaked" ;;
+  *) pass "ci-timing: rows excludes runner, label, step and url" ;;
+esac
 
 # (2) summary: 既知の値から分位を確かめる
 printf '%s\n' "${ct_rows}" > "${ct_in}/rows.tsv"

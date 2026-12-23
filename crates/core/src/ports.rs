@@ -15,7 +15,7 @@
 //!
 //! やらないことと受け先:
 //! - 固定時計・固定乱数の代替アダプターは `fixed`（`#[cfg(test)]`。試験ビルドだけ）。crate の外から使える形は未定で、
-//!   `Clock` の公開の形（#5234）と一緒に決める
+//!   `Clock` の公開の形（#5234）と一緒に決める。1 インスタンスだけをずらす時計は `skewed`（同じく試験ビルドだけ）
 //! - 契約テスト（非減少・長さ分の充填・変異）は `contract_tests`（`#[cfg(test)]`）。使い方の文書: #5252
 //!
 //! 乱数の供給元が使えないときは `Err` を返し、呼び出し側は処理を始めずに失敗を返す。
@@ -114,6 +114,8 @@ impl std::error::Error for RngError {}
 mod contract_tests;
 #[cfg(test)]
 pub(crate) mod fixed;
+#[cfg(test)]
+pub(crate) mod skewed;
 
 #[cfg(test)]
 mod tests {

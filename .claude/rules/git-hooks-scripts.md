@@ -14,7 +14,7 @@ description: >
 
 秘密情報検査のように「検出できなかった = 合格」になる検査は、検査そのものの失敗を合格と取り違えると
 黙って素通りする（fail-open）。以下は過去に実際に見つかった不具合クラスであり、`scripts/hooks/` を
-書く・変える際は必ず守る。各項目には `scripts/hooks/test-hooks-N.sh`（`test-hooks.sh` が順に起動する part）に回帰ケースがある。
+書く・変える際は必ず守る。各項目には `scripts/hooks/test-hooks-N.sh`（`test-hooks.sh` が並列に起動し、出力を番号の順に出す part）に回帰ケースがある。
 
 - (a) 検査エラーを「一致なし」と同一視しない（fail-closed）
   - `grep` の終了状態は 0 = 一致・1 = 不一致・2 以上 = エラー。`if grep -q ...` / `grep ... || true` は

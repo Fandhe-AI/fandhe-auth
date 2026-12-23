@@ -1,0 +1,84 @@
+# 台帳と監査の保存先の第一候補を手元で確かめるための構成（TASK-27・ORST-2）。試験用で、本番の構成の案ではない。
+# 名前・ポートはすべて仮称。資格情報は書かず、実行時に環境から compose の secrets へ渡す（README.md）。
+name: fandhe-auth-ledger-store
+
+x-postgres: &postgres
+  # 版と digest は dev/postgres/compose.yaml と同じ。
+  image: postgres:17.12@sha256:b60e90042aa6b8dbecd58e224b3e36114dbf8ad754465264c2476ad58a86e45c
+  restart: "no"
+
+x-healthcheck: &healthcheck
+  test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
+  interval: 2s
+  timeout: 3s
+  retries: 30
+  start_period: 5s
+
+x-standby: &standby
+  <<: *postgres
+  user: postgres
+  entrypoint: ["bash", "/opt/ledger-store/start.sh"]
+  volumes:
+    - &start_script ./standby/start.sh:/opt/ledger-store/start.sh:ro
+  secrets:
+    - replicator_password
+  healthcheck: *healthcheck
+
+services:
+  primary:
+    <<: *postgres
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    # max_connections は確認手順の試験の条件で、要件の値ではない。
+    command: ["postgres", "-c", "max_connections=300"]
+    ports:
+      - "127.0.0.1:${FANDHE_AUTH_LEDGER_PG_PORT:-55442}:5432"
+    volumes:
+      - ./primary/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+      # 複製の停止と再開を確かめられるよう tmpfs にしない。down --volumes で消す。
+      - primary_data:/var/lib/postgresql/data
+    secrets:
+      - postgres_password
+      - ledger_password
+      - audit_password
+      - replicator_password
+    healthcheck: *healthcheck
+
+  standby1:
+    <<: *standby
+    environment:
+      STANDBY_NAME: s1
+    volumes:
+      - *start_script
+      - standby1_data:/var/lib/postgresql/data
+    depends_on:
+      primary:
+        condition: service_healthy
+
+  standby2:
+    <<: *standby
+    environment:
+      STANDBY_NAME: s2
+    volumes:
+      - *start_script
+      - standby2_data:/var/lib/postgresql/data
+    # 2 つの pg_basebackup を同時に流さず、順に作る。
+    depends_on:
+      standby1:
+        condition: service_healthy
+
+volumes:
+  primary_data:
+  standby1_data:
+  standby2_data:
+
+secrets:
+  postgres_password:
+    environment: FANDHE_AUTH_LEDGER_PG_ADMIN_PASSWORD
+  ledger_password:
+    environment: FANDHE_AUTH_LEDGER_PG_LEDGER_PASSWORD
+  audit_password:
+    environment: FANDHE_AUTH_LEDGER_PG_AUDIT_PASSWORD
+  replicator_password:
+    environment: FANDHE_AUTH_LEDGER_PG_REPLICATOR_PASSWORD

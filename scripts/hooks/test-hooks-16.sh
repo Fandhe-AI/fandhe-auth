@@ -2162,13 +2162,14 @@ cc_real_awk="$(command -v awk)"
 cat > "${cc_bp}/bin/awk" <<FAKE
 #!/bin/sh
 o="${cc_bp}/o.\$\$"
+trap 'rm -f "\$o"' EXIT
+trap 'exit 1' INT TERM HUP PIPE
 rc=0
 "${cc_real_awk}" "\$@" > "\$o" || rc=\$?
 cat "\$o"
 if grep -q -e '^E ' -e '^M\$' "\$o"; then
   "${cc_real_awk}" 'BEGIN { for (i = 0; i < 40000; i++) print "Z 000000000000000000000000000000000000000000000000" }'
 fi
-rm -f "\$o"
 exit \$rc
 FAKE
 chmod +x "${cc_bp}/bin/awk"
