@@ -48,12 +48,13 @@
 //!     async fn authorize(
 //!         &self,
 //!         actor: &ActorId,
-//!         _: AdminAction,
+//!         action: AdminAction,
 //!         _: &ResourceId,
 //!     ) -> Result<Decision, AuthorizeError> {
-//!         match actor.as_str() {
-//!             "actor-1" => Ok(Decision::Allow),
-//!             "actor-2" => Ok(Decision::Deny),
+//!         match (actor.as_str(), action) {
+//!             ("actor-1", AdminAction::Invite) => Ok(Decision::Allow),
+//!             // 許可を決めていない操作（後から足される操作を含む）は拒否する。
+//!             ("actor-1" | "actor-2", _) => Ok(Decision::Deny),
 //!             _ => Err(AuthorizeError::Unavailable),
 //!         }
 //!     }
@@ -71,6 +72,7 @@
 //! let ok = ActorId::new("actor-1").unwrap();
 //! let mark = run(authorize_admin_action(&MyAuthorizer, &ok, AdminAction::Invite, &res)).unwrap();
 //! assert_eq!(mark.actor().as_str(), "actor-1");
+//! assert!(run(authorize_admin_action(&MyAuthorizer, &ok, AdminAction::Delete, &res)).is_err());
 //! for other in ["actor-2", "actor-3"] {
 //!     let a = ActorId::new(other).unwrap();
 //!     assert!(run(authorize_admin_action(&MyAuthorizer, &a, AdminAction::Invite, &res)).is_err());
@@ -246,6 +248,8 @@ pub enum AdminAction {
     /// 削除。
     Delete,
     /// `actor` が、`resource`（API Key の scope の要素の文字列。内部 ID ではない）の権限を今持つか（`AMTH-19`）。
+    ///
+    /// 発行時だけでなくキーの使用のたびに問う。`actor` はキーの持ち主で、その時点で操作している本人とは限らない。
     DelegateApiKeyScope,
 }
 
