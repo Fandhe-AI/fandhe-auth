@@ -218,29 +218,37 @@ fn every_byte_at_every_position_passes_the_inspection() {
     assert_eq!(found.malformed, 0);
 }
 
-// DGRT-5: 検査が崩れた値を数えることの対照。値は生成したコードではない。
+// DGRT-5: 検査が崩れた値を数えることの対照。固定のコード文字列を持たず、実行時に組む。
 #[test]
 fn inspection_counts_broken_codes() {
+    let letters: String = Inspection::new().allowed.iter().take(8).collect();
+    let (head, tail) = letters.split_at(4);
+    let valid = format!("{head}-{tail}");
+    let replaced = |c: char| -> String {
+        let mut chars: Vec<char> = valid.chars().collect();
+        chars[0] = c;
+        chars.into_iter().collect()
+    };
     // (入力, outside の増分, malformed の増分)
-    let cases: [(&str, usize, usize); 14] = [
-        ("BCDF-GHJK", 0, 0),
-        ("ACDF-GHJK", 1, 0),
-        ("BCDF-GHJY", 1, 0),
-        ("bCDF-GHJK", 1, 0),
-        ("BCD1-GHJK", 1, 0),
-        ("\u{FF22}CDF-GHJK", 1, 0),
-        ("BCD--GHJK", 1, 0),
-        ("BCDFGHJK", 0, 1),
-        ("BCD-FGHJK", 0, 1),
-        ("BCDF-GHJ", 0, 1),
-        ("BCDF-GHJKL", 0, 1),
-        ("", 0, 1),
-        ("BCDF-GHJK ", 1, 1),
-        ("BCDFAGHJK", 1, 1),
+    let cases = [
+        (valid.clone(), 0, 0),
+        (replaced('A'), 1, 0),
+        (replaced('Y'), 1, 0),
+        (replaced('b'), 1, 0),
+        (replaced('1'), 1, 0),
+        (replaced('\u{FF22}'), 1, 0),
+        (replaced('-'), 1, 0),
+        (letters.clone(), 0, 1),
+        (format!("{}-{}{tail}", &head[..3], &head[3..]), 0, 1),
+        (valid[..8].to_owned(), 0, 1),
+        (format!("{valid}{}", &tail[..1]), 0, 1),
+        (String::new(), 0, 1),
+        (format!("{valid} "), 1, 1),
+        (format!("{head}A{tail}"), 1, 1),
     ];
     for (index, (code, outside, malformed)) in cases.into_iter().enumerate() {
         let mut found = Inspection::new();
-        found.inspect(code);
+        found.inspect(&code);
         assert_eq!(
             (found.total, found.outside, found.malformed),
             (1, outside, malformed),
