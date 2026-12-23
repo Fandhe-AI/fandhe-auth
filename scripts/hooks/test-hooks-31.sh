@@ -49,6 +49,32 @@ th_run() {
 }
 # th_tmp_empty: 入口の TMPDIR に何も残っていないこと
 th_tmp_empty() { [ -z "$(ls -A "${th_dir}/tmp")" ]; }
+# 偽の part の中で pid を開始時刻と一緒に控える関数。
+th_note='note() { echo "$1 $(ps -p "$1" -o lstart= 2> /dev/null)" >> "${ST}/pids"; }'
+th_squeeze() { sed -e 's/  */ /g' -e 's/^ //' -e 's/ $//'; }
+# th_reap_left: 控えた pid のうち残っているものを th_left、控えた数を th_count に入れる。
+# KILL は、開始時刻を取り直して空でなく記録と一致するときだけ送る（番号が再利用されうる。確かめられなければ偽物の眠りが終わるのに任せる）。
+th_reap_left() {
+  local p start now i
+  th_left=""
+  th_count=0
+  [ -e "${th_dir}/state/pids" ] || return 0
+  while read -r p start; do
+    th_count=$((th_count + 1))
+    i=0
+    while kill -0 "${p}" 2> /dev/null && [ "${i}" -lt 30 ]; do
+      sleep 0.1
+      i=$((i + 1))
+    done
+    if kill -0 "${p}" 2> /dev/null; then
+      th_left="${th_left} ${p}"
+      now="$(ps -p "${p}" -o lstart= 2> /dev/null | th_squeeze)" || now=""
+      if [ -n "${now}" ] && [ "${now}" = "$(printf '%s\n' "${start}" | th_squeeze)" ]; then
+        kill -9 "${p}" 2> /dev/null || true
+      fi
+    fi
+  done < "${th_dir}/state/pids"
+}
 # th_check <説明> <期待の終了コード> <期待の出力の全体>
 th_check() {
   if [ "${th_rc}" -eq "$2" ] && [ "${th_out}" = "$3" ] && th_tmp_empty; then
@@ -135,6 +161,22 @@ not ok - test-hooks: part 4 ended without reporting its counts (exit 0)
 not ok - test-hooks: part 5 ended without reporting its counts (exit 0)
 # passed: 1, failed: 4"
 
+  # 算術に渡せない語（区切りの文字・8 進と読まれる 0・負の数・桁あふれ）は、入口を落とさず 1 件の失敗にする
+  th_fixture "1 2 3 4 5 6" ""
+  th_part 1 "${th_ok}"
+  th_i=2
+  for th_line in "1 0 0:" "1:2 0" "08 0" "-1 0" "1000000000 0"; do
+    th_part "${th_i}" "echo '${th_line}' >> \"\${TEST_HOOKS_COUNTS_FILE}\""
+    th_i=$((th_i + 1))
+  done
+  th_run "${th_j}"
+  th_check "malformed counts are a failure and do not stop the entry (jobs ${th_j})" 1 "not ok - test-hooks: part 2 ended without reporting its counts (exit 0)
+not ok - test-hooks: part 3 ended without reporting its counts (exit 0)
+not ok - test-hooks: part 4 ended without reporting its counts (exit 0)
+not ok - test-hooks: part 5 ended without reporting its counts (exit 0)
+not ok - test-hooks: part 6 ended without reporting its counts (exit 0)
+# passed: 1, failed: 5"
+
   # 計数の後に非 0。失敗を報告済みなら足さない
   th_fixture "1 2" ""
   th_part 1 "${th_ok}; exit 3"
@@ -166,9 +208,9 @@ th_mismatch "a part listed twice is a failure" "1 1" "1 2" "test-hooks: part 1 i
 # part 2 の孫は TERM を無視する（猶予の後の KILL まで届くこと。TERM の回だけ）。
 th_hang='t="$(mktemp -d "${TMPDIR}/own.XXXXXX")"; printf "%s\n" "${t}" > "${ST}/tmp$N"; trap "rm -rf \"\${t}\"; : > \"\${ST}/cleaned$N\"" EXIT
 if [ "$N" = 2 ] && [ -e "${ST}/stubborn" ]; then "${BASH}" -c "trap \"\" TERM; exec sleep 60" & else sleep 60 & fi
-echo "$!" >> "${ST}/pids"
-set -m; sleep 60 & echo "$!" >> "${ST}/pids"; set +m
-echo "$$" >> "${ST}/pids"; echo "partial-$N"; : > "${ST}/ready$N"; wait'
+note "$!"
+set -m; sleep 60 & note "$!"; set +m
+note "$$"; echo "partial-$N"; : > "${ST}/ready$N"; wait'
 for th_sig in TERM INT HUP; do
   case "${th_sig}" in
     TERM) th_want=143 ;;
@@ -192,7 +234,7 @@ for th_sig in TERM INT HUP; do
   fi
   th_fixture "1 2 3" ""
   for th_i in 1 2; do
-    th_part "${th_i}" "N=${th_i}; ${th_hang}"
+    th_part "${th_i}" "${th_note}; N=${th_i}; ${th_hang}"
   done
   th_part 3 ": > \"\${ST}/ran3\"; ${th_ok}"
   if [ "${th_sig}" = TERM ]; then
@@ -227,22 +269,7 @@ for th_sig in TERM INT HUP; do
   fi
   th_rc=0
   wait "${th_pid}" || th_rc=$?
-  th_left=""
-  th_count=0
-  if [ -e "${th_dir}/state/pids" ]; then
-    while read -r th_p; do
-      th_count=$((th_count + 1))
-      th_i=0
-      while kill -0 "${th_p}" 2> /dev/null && [ "${th_i}" -lt 30 ]; do
-        sleep 0.1
-        th_i=$((th_i + 1))
-      done
-      if kill -0 "${th_p}" 2> /dev/null; then
-        th_left="${th_left} ${th_p}"
-        kill -9 "${th_p}" 2> /dev/null || true
-      fi
-    done < "${th_dir}/state/pids"
-  fi
+  th_reap_left
   # 中断の前に part が書いた出力は、消す前に番号の順に出る
   th_partial="$(grep '^partial-' "${th_dir}/out" | tr '\n' ' ' || true)"
   if [ "${th_ready}" -eq 1 ] && [ "${th_partial}" = "partial-1 partial-2 " ] && [ "${th_rc}" -eq "${th_want}" ] && [ "${th_count}" -eq 6 ] && [ -z "${th_left}" ] \
@@ -256,31 +283,67 @@ for th_sig in TERM INT HUP; do
 done
 
 # ---- 入口が set -e で途中終了しても、実行中の part を残さない（part 2 が、part 3 の一時領域の名前を先にふさいで入口の mkdir を失敗させる）
-th_fixture "1 2 3" ""
-th_part 1 'sleep 60 & echo "$!" >> "${ST}/pids"; echo "$$" >> "${ST}/pids"; : > "${ST}/ready1"; wait'
-th_part 2 'i=0; while [ ! -e "${ST}/ready1" ] && [ "${i}" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done; mkdir "${TMPDIR%/*}/tmp.3"; echo "1 0" >> "${TEST_HOOKS_COUNTS_FILE}"'
-th_part 3 ": > \"\${ST}/ran3\"; ${th_ok}"
-th_run 2
-th_left=""
-th_count=0
-if [ -e "${th_dir}/state/pids" ]; then
-  while read -r th_p; do
-    th_count=$((th_count + 1))
-    th_i=0
-    while kill -0 "${th_p}" 2> /dev/null && [ "${th_i}" -lt 30 ]; do
-      sleep 0.1
-      th_i=$((th_i + 1))
-    done
-    if kill -0 "${th_p}" 2> /dev/null; then
-      th_left="${th_left} ${th_p}"
-      kill -9 "${th_p}" 2> /dev/null || true
-    fi
-  done < "${th_dir}/state/pids"
-fi
-if [ "${th_rc}" -ne 0 ] && [ "${th_count}" -eq 2 ] && [ -z "${th_left}" ] && [ ! -e "${th_dir}/state/ran3" ] && th_tmp_empty; then
-  pass "test-hooks entry: an early exit of the entry stops the running parts"
+# 2 回目は、入口の一時領域に jobs という名前のディレクトリもふさぐ（停止の対象の一覧が一時ファイルの書き込みに依存しないこと）。
+for th_block in "" 'mkdir "${TMPDIR%/*}/jobs"; '; do
+  th_name="an early exit of the entry stops the running parts"
+  if [ -n "${th_block}" ]; then
+    th_name="${th_name} even when a temp file cannot be written"
+  fi
+  th_fixture "1 2 3" ""
+  th_part 1 "${th_note}"'; sleep 60 & note "$!"; note "$$"; : > "${ST}/ready1"; wait'
+  th_part 2 'i=0; while [ ! -e "${ST}/ready1" ] && [ "${i}" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done; '"${th_block}"'mkdir "${TMPDIR%/*}/tmp.3"; echo "1 0" >> "${TEST_HOOKS_COUNTS_FILE}"'
+  th_part 3 ": > \"\${ST}/ran3\"; ${th_ok}"
+  th_run 2
+  th_reap_left
+  if [ "${th_rc}" -ne 0 ] && [ "${th_count}" -eq 2 ] && [ -z "${th_left}" ] && [ ! -e "${th_dir}/state/ran3" ] && th_tmp_empty; then
+    pass "test-hooks entry: ${th_name}"
+  else
+    fail "test-hooks entry: ${th_name}" "exit ${th_rc}, pids ${th_count}, still running:${th_left:- none}" "temp left: $(ls -A "${th_dir}/tmp")" "output: ${th_out}"
+  fi
+done
+
+# ---- 入口の関数を取り出して流す（番号の再利用は実際には起こせないため、kill 等を差し替えて見立てる）
+# th_func <関数名>: 入口の本物から関数の定義を取り出す。
+th_func() {
+  awk -v head="$1() {" 'index($0, head) == 1 { on = 1 } on { print } on && $0 == "}" { exit }' "${HOOKS_DIR}/test-hooks.sh"
+}
+# th_harness <行...>: 前置きを付けて流し、th_rc と th_out に入れる。
+th_harness() {
+  printf '%s\n' 'set -euo pipefail' "$@" > "${work_dir}/harness.sh"
+  th_rc=0
+  th_out="$("${HOOK_BASH}" "${work_dir}/harness.sh" 2>&1)" || th_rc=$?
+}
+
+# グループ 200 は一度空になり、後で同じ番号が「生きている」に戻る。最後の KILL の対象に入らないこと
+th_kp="$(th_func kill_parts)"
+th_harness 'roots="" ticks=0' \
+  'live_jobs() { roots="100 200"; }' \
+  'members() { :; }' \
+  'signal_parts() { echo "signal $1:$(printf " %s" $2)"; }' \
+  'sleep() { ticks=$((ticks + 1)); [ "${ticks}" -le 200 ] || exit 3; }' \
+  'kill() { case "$*" in "-0 -- -200") [ "${ticks}" -gt 5 ] ;; *) return 0 ;; esac; }' \
+  "${th_kp}" 'kill_parts'
+if [ -n "${th_kp}" ] && [ "${th_rc}" -eq 0 ] && [ "${th_out}" = "signal TERM: 100 200
+signal KILL: 100" ]; then
+  pass "test-hooks entry: a process group that became empty is never signalled again"
 else
-  fail "test-hooks entry: an early exit of the entry stops the running parts" "exit ${th_rc}, pids ${th_count}, still running:${th_left:- none}" "temp left: $(ls -A "${th_dir}/tmp")" "output: ${th_out}"
+  fail "test-hooks entry: a process group that became empty is never signalled again" "exit ${th_rc}" "output: ${th_out}"
+fi
+
+# kill -0 が常に成功しても（番号の再利用）、終わった子を回収して終了コードを控える
+th_lj="$(th_func live_jobs)"
+th_wo="$(th_func wait_one)"
+th_harness 'ticks=0 part_rc=() next_report=0 running_count=1' 'ordered=(1)' \
+  'report_part() { :; }' \
+  'kill() { return 0; }' \
+  'sleep() { ticks=$((ticks + 1)); [ "${ticks}" -le 50 ] || exit 3; command sleep "$@"; }' \
+  "${th_lj}" "${th_wo}" \
+  '(exit 7) &' 'running=" $!:1"' 'wait_one' \
+  'echo "rc=${part_rc[1]} count=${running_count} running=[${running}]"'
+if [ -n "${th_lj}" ] && [ -n "${th_wo}" ] && [ "${th_rc}" -eq 0 ] && [ "${th_out}" = "rc=7 count=0 running=[]" ]; then
+  pass "test-hooks entry: a finished part is collected even if its pid number looks alive"
+else
+  fail "test-hooks entry: a finished part is collected even if its pid number looks alive" "exit ${th_rc}" "output: ${th_out}"
 fi
 
 finish "part 31"
