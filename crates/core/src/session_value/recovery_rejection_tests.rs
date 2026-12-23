@@ -8,7 +8,7 @@ use super::completion_tests::{
     Model, authenticated_at, begin_recovery, block_on, finish_recovery, foreign_value, person,
     presented,
 };
-use super::rejection_tests::finish;
+use super::rejection_tests::{Tally, finish};
 use super::{SessionAuthError, authenticate_presented_session};
 use crate::db_contract::{
     ChangeKind, PrincipalId, Recorded, Rejection, SessionScope, SessionScopeAssignment,
@@ -72,17 +72,8 @@ pub(crate) fn login_on_path(
     finish(model, old, trial * 4 + 1, 1, 1)
 }
 
-/// 経路ごとの集計。件数は試行の単位。
-#[derive(Default, PartialEq, Eq, Debug)]
-pub(crate) struct Tally {
-    pub(crate) sent_succeeded: u64,
-    pub(crate) current_succeeded: u64,
-    pub(crate) issued_differs: u64,
-    pub(crate) other_refusals: u64,
-}
-
 /// `path` を `trials` 回行い、復旧の値と現在の値の認証を数える。
-pub(crate) fn tally(path: EndingPath, trials: u64, make: impl Fn() -> Model) -> Tally {
+fn tally(path: EndingPath, trials: u64, make: impl Fn() -> Model) -> Tally {
     let mut t = Tally::default();
     for trial in 0..trials {
         let model = make();
