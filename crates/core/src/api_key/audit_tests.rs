@@ -4,6 +4,7 @@ use super::audit::{
     ApiKeyOperation, ApiKeyReason, IssueFailure, issue_failure_event, revoke_failure_event,
     verify_api_key_recorded, verify_event,
 };
+use super::expiry_tests::expiry;
 use super::memory_store::MemoryApiKeyStore;
 use super::store::*;
 use super::store_contract_tests::run;
@@ -180,10 +181,8 @@ fn amth22_issue_and_revoke_success_are_recorded_in_contract() {
         PrincipalId::new(vec![1]).unwrap(),
         ApiKeyName::new("ci").unwrap(),
         ApiKeyScope::new(["read".to_owned()]).unwrap(),
-        0,
-        EXP,
-    )
-    .unwrap();
+        expiry(0, EXP),
+    );
     assert!(run(store.issue_api_key(dup.into_recorded())).is_err());
     assert_eq!(store.change_kinds().len(), 1);
     let owner = PrincipalId::new(vec![1]).unwrap();

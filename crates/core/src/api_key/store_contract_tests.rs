@@ -14,6 +14,7 @@ use std::task::{Context, Waker};
 
 use fandhe_auth_secret::SecretString;
 
+use super::expiry_tests::expiry;
 use super::format_tests::Recording;
 use super::memory_store::{Flaw, MemoryApiKeyStore};
 use super::plaintext_scan::{self as scan, Form};
@@ -150,10 +151,8 @@ fn put<S: ApiKeyStore>(
         owner(who),
         ApiKeyName::new(name).unwrap(),
         scope(sc),
-        at,
-        exp,
-    )
-    .unwrap();
+        expiry(at, exp),
+    );
     run(s.issue_api_key(new.into_recorded()))
 }
 
