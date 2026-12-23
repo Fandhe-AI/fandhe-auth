@@ -168,3 +168,64 @@ main（Claude）は、`deny.toml` の行の日付・決定 ID・項と、対象�
 - sources の検査は path 依存、`[patch]` の path、source の置換を見ない。
 - 0 件は検出力を示さない。失敗する変更での確認は 4/6（#1042）。
 - DB と索引の 1 時点の結果で、別の日には変わりうる。
+
+## 4/6 失敗する変更の確認（#1042）
+
+違反する依存を検査が検出して非 0 で終わるかを見た参考結果で、`DPOL-34` を満たした・確定したとは述べない。判定は人が行う（ACPT-7）。
+根拠は 2 種類で、A は GitHub の上の既にある run（わざと作った変更ではない）、B は repo の外の使い捨ての clone（GitHub の run ではない）。
+
+### A. CI で実際に失敗した run
+
+PR #7455（マージ済み）の途中の head の `pull_request` の run を、ジョブのログから読んだ。
+
+| run | head | `deps-audit` の job | `ci-complete` の job |
+| --- | --- | --- | --- |
+| 50899904877 | `141601a3` | 157117424539（failure） | 157123165355（failure） |
+| 50902210939 | `0d477ae5` | 157125290163（failure） | 157130140955（failure） |
+
+- どちらも advisory DB は `068bac9e`、`exception expiry: ok`、`invariant: unchanged`。
+- 落ちた行は 10 行のうち `<root>/crates/trial-deps/fuzz cargo-deny licenses: exit 4, errors 1, warnings 8` の 1 行だけで、ほかの 9 行は exit 0。`result: findings` の後、step は `exit code 2`。
+- ほかのジョブは success（macOS の hook の 2 ジョブは skipped）。
+- ログの行は crate 名を出さない。原因を `libfuzzer-sys` の `NCSA` とするのは、両 head の `deny.toml` にその例外が無いことと 1/6 の残り (a) からの読み。今は版を限った例外があり（`D-2026-12-22-1` の (3)(a)）、同じ形では落ちない。
+
+### B. 使い捨ての構成
+
+- 基準: commit `356a68a8`。blob: `Cargo.lock` `4baba620`、`crates/trial-deps/fuzz/Cargo.lock` `91248f83`、`deny.toml` `29c61c53`。
+- advisory DB: `29d9e4e8`（取得 2026-12-23T02:48:49Z、取得は 1 回）。cargo 1.100.0、cargo-deny 0.19.8、cargo-audit 0.22.2。
+- `<tmp>` の clone で、`HOME` を `<tmp>` に分け、`CARGO_HOME` は未設定。`deny.toml` と `scripts/` は変えていない。`cargo build`・`cargo test` は流していない。
+- 違反は 1 種類ずつ足し、毎回戻した。manifest に足した先は `crates/client/Cargo.toml`。`cargo update -w`（yanked を除く）と `cargo fetch --locked` の後に `make audit-run` を流した。
+- code と crate 名は、同じ `HOME` で `run-dependency-audit.sh` と同じ argv を直接流して取った。
+
+表の終了コードは道具のもので、書いていないルートの行は exit 0。
+
+| 構成 | 足したもの | 落ちた行（ルートの lockfile） | code・対象 | 判定 |
+| --- | --- | --- | --- | --- |
+| 陰性の対照 | なし | なし。`result: ok`、`make` 0 | — | |
+| 脆弱性と `rsa` | `rsa = { version = "=0.9.10", default-features = false }` | advisories exit 1（error 1）、bans exit 2（error 1）、cargo-audit exit 1（vulnerability 1） | `RUSTSEC-2023-0071`、`banned`（`rsa` 0.9.10） | |
+| 許可リスト外 | `libfuzzer-sys = "=0.4.12"`（例外は `=0.4.13` だけ） | licenses exit 4（error 1） | `rejected`（`libfuzzer-sys` 0.4.12） | |
+| unmaintained・unsound | `atty = "=0.2.14"` | advisories exit 1（error 2）。cargo-audit は exit 0、warning 2 | `RUSTSEC-2024-0375`・`RUSTSEC-2021-0145` | |
+| yanked | manifest は変えず、`Cargo.lock` の `cfg-if` を yank 済みの 1.0.2 と索引の checksum に書き換えた | advisories exit 1（error 1）。cargo-audit は exit 0、warning 1 | `yanked`（`cargo-audit` の対象は `cfg-if` 1.0.2） | |
+| crates.io 外の取得元 | `<tmp>` の git の crate への `file://` の依存（`version` 付き） | sources exit 8（error 1） | `source-not-allowed` | |
+
+違反を足した 5 構成はどれも `result: findings`・`invariant: unchanged`、`make` の終了コードは 2、fuzz の 5 行は全て exit 0 だった。
+
+### 受け入れ条件との対応
+
+| 条件 | 見たもの | 残り |
+| --- | --- | --- |
+| 違反する依存の変更を作り、CI が失敗する | GitHub の上の失敗は A の licenses だけ。B は 5 検査とも、CI と同じ入口（`make audit-fetch` で取得した後の `make audit-run`）が非 0 | わざと作った変更で GitHub の CI が落ちることと、advisories・bans・sources・cargo-audit の GitHub の上の失敗は未検証 |
+| 確かめた出力が記録に残る | この節（ログの行の写しと件数） | — |
+
+### 読みと限界（書き手の読み）
+
+- `make` の終了コードは検出あり（入口の 1）でも検査不能（入口の 2）でも 2 になる。検出は `result: findings` と該当の行で読んだ。
+- unmaintained・unsound・yanked は `cargo-audit` では warning に留まり、止めたのは cargo-deny の advisories だけである。`-D warnings` を付けるかは 1/6 の残り (c) のまま人の判断を待つ。
+- B はルートの lockfile への違反だけを見た。fuzz の側の失敗は A の licenses だけである。
+- B は依存の名指しが 1 件ずつの構成で、推移依存だけに違反が入る形などの全ての入り方は見ていない。
+- 監査の入口と `deny.toml` は PR の head の版で動くので、PR がそれらを緩めた場合の検出は示さない（#7500、`docs/records/deps-audit-trust-shape.md`）。
+- DB と索引の 1 時点の結果で、別の日には変わりうる。
+
+### 残り
+
+- 使い捨ての draft PR で GitHub の上の失敗を見るか（決める人は利用者。違反の lockfile が public の repo の履歴に残る）。この作業では作っていない。
+- マージが拒否されることの確認は 5/6（#1043）。
