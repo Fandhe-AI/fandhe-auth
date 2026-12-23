@@ -45,6 +45,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `scripts/hooks/` | lefthook から呼ばれる Git hooks の実体 |
 | `dev/postgres/` | 開発・検証用 PostgreSQL の Docker 構成（`TASK-5`）。契約テストを流す参照実装向けで、本番では Docker を必須にしない。手順は [dev/postgres/README.md](./dev/postgres/README.md) |
 | `dev/ledger-store/` | 台帳と監査の保存先の候補を手元で確かめる Docker 構成（`TASK-27`・`ORST-2`）。試験用で、CI では流さない。手順は [dev/ledger-store/README.md](./dev/ledger-store/README.md) |
+| `dev/front-proxy/` | 前段のリバースプロキシ（nginx）の検証用の設定の下書き（`TASK-97`）。Docker を使わず、本番の製品の決定ではない。CI では流さない。手順は [dev/front-proxy/README.md](./dev/front-proxy/README.md) |
 | `lefthook.yml` | Git hooks 定義（pre-commit / commit-msg） |
 | `.editorconfig`・`.editorconfig-checker.json` | 文字コード・改行・インデントの宣言と、その検査の除外設定（ライセンス本文は除外） |
 | `.shellcheckrc` | shellcheck が `source` 先（`scripts/lib.sh`）を追って検査するための設定 |
@@ -53,6 +54,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `docs/spec/` | 仕様・フェーズ文書（private の submodule。前述の「仕様」） |
 | `docs/security-review/` | 人のセキュリティレビュー（`TASK-83`）の資料・記録票（`TASK-82`）。範囲の各行と対応ビヘイビア ID の表など |
 | `docs/human-evaluation/` | 人の評価（`TASK-127`）の手順書と記録票（様式）。観察と評価は人が行い、AI・自動処理に代えない |
+| `docs/approver-procedures/` | 承認者の手順書（`TASK-36`。下書き）。承認と判断は人が行い、AI・自動処理に代えない |
 | `docs/real-device/` | Safari と実機の authenticator での確認（CG-1。`TASK-75`）の手順書と準備。実施・記入・判定は人が行う |
 | `docs/records/` | TASK ごとの確認・走査の記録（判定は人が記録する） |
 | `docs/interim/` | 暫定の実装の置き場と差し替え対象の台帳（`TASK-9`） |
