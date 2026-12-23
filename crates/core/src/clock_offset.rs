@@ -6,7 +6,7 @@
 //! - 差は「インスタンス − DB」で、正はインスタンスが進んでいる。読めないときは 0 にせず不明にする。
 //! - 測った差で認証・期限の判定を補正しない。
 //!
-//! 作らないもの: 周期・タイマー（`DPOL-1`）、閾値の判定、警報、履歴の保存（持つのは最新の 1 件）。
+//! 作らないもの: 周期・タイマー（`DPOL-1`）、警報の送出、履歴の保存（持つのは最新の 1 件）。閾値の判定は `threshold`。
 //!
 //! 状態: 名前・形・置き場は仮称で人の確認待ち。差を crate の外へ出さない。
 //! 型と口は全て `pub(crate)` のため、公開の可否が決まるまで組込み先からは実装も呼び出しもできない（上の契約は公開した場合の形）。
@@ -18,6 +18,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::ports::Clock;
 use crate::status_observer::InstanceId;
+
+mod threshold;
 
 /// DB の時刻の読み取りの失敗の種別。欄・文字列・原因を持たない（`SECR-23`）。期限は組込み先が持ち、超えたら `Timeout`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
