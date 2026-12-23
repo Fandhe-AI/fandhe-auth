@@ -147,9 +147,10 @@ fn a_rejected_recovery_value_presented_again_revives_nothing() {
     }
 }
 
-// LIFE-29・AUDB-49: 復旧セッションは通常のスコープに広げられない。
+// 模擬の保存先が「スコープの保存は 1 回だけ」（`LIFE-29`・`AUDB-49`）に合うことだけを確かめる。
+// 拒否は模擬の分岐で、製品の保証ではない（契約テストは `db-tests` の `AUDB-49/scope-once-not-widened`）。
 #[test]
-fn a_recovery_session_cannot_be_widened() {
+fn the_model_refuses_to_widen_a_recovery_scope() {
     let model = Model::default();
     let sent = prepare_recovery(&model, 0);
     let sent = presented(&sent);
