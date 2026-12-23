@@ -98,6 +98,8 @@ pub(crate) struct Model {
     adopts_presented: bool,
     /// 復旧のスコープを通常と読ませる（スコープの検査の陰性対照）。
     reads_recovery_as_standard: bool,
+    /// 再認証の記録で復旧のスコープを通常に書き換える（再認証の陰性対照）。
+    widens_on_reauthentication: bool,
 }
 
 impl Model {
@@ -118,6 +120,13 @@ impl Model {
     pub(crate) fn reading_recovery_as_standard() -> Self {
         Self {
             reads_recovery_as_standard: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn widening_on_reauthentication() -> Self {
+        Self {
+            widens_on_reauthentication: true,
             ..Self::default()
         }
     }
@@ -282,7 +291,7 @@ impl SessionStore for Model {
         ready(Err(StoreError::Unknown))
     }
 
-    // 有効な行の `auth_time` だけを大きい方へ進める。スコープ・期限・値は変えない。
+    // 有効な行の `auth_time` だけを大きい方へ進める。期限・値は変えず、スコープは陰性対照の指定時だけ変える。
     fn record_session_reauthentication(
         &self,
         reauthentication: Recorded<SessionReauthentication>,
@@ -297,6 +306,11 @@ impl SessionStore for Model {
         {
             Some(r) => {
                 r.auth_time_ms = r.auth_time_ms.max(a.at_ms());
+                if self.widens_on_reauthentication
+                    && r.scope == Some(SessionScope::RecoveryPasskeyRegistration)
+                {
+                    r.scope = Some(SessionScope::Standard);
+                }
                 Ok(())
             }
             None => Err(StoreError::Rejected(Rejection::Expired)),

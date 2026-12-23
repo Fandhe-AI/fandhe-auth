@@ -302,8 +302,15 @@ fn life29_a_reauthentication_attempt_does_not_widen_a_recovery_session() {
     for op in ALL_OPS {
         let (sessions, keys) = (Model::default(), Fixture::new());
         let sent = prepare_recovery(&sessions, 0);
-        // 復旧セッションの再認証を受けるか拒むかは `TASK-219` が決めるので、結果は確かめない。
-        let _ = attempt_reauthentication(&sessions, &sent, REAUTH_AT);
+        let before = authentication_of(&sessions, &sent, NOW).auth_time_ms();
+        // 受けるか拒むかは `TASK-219` が決める。受けても `acr` は切り替えず新しいログインを求める
+        // （`SESS-12` の (6)・`LIFE-29`）ので、ここは結果ごとの `auth_time` だけを確かめる。
+        let expected = match attempt_reauthentication(&sessions, &sent, REAUTH_AT) {
+            Ok(()) => REAUTH_AT,
+            Err(_) => before,
+        };
+        let after = authentication_of(&sessions, &sent, NOW).auth_time_ms();
+        assert!(before < REAUTH_AT && after == expected, "{op:?}: auth_time");
         let scope = authentication_of(&sessions, &sent, NOW).scope();
         assert!(
             scope == Some(SessionScope::RecoveryPasskeyRegistration),
@@ -333,13 +340,21 @@ fn life29_control_a_standard_session_is_reauthenticated_and_operates() {
     }
 }
 
-// 陰性対照: 復旧のスコープを通常と読む保存先では、再認証の試みの後の操作が成功する。
+// 陰性対照: 再認証の記録で復旧のスコープを広げる保存先では、上の検査（スコープ・拒否）が破れる。
 #[test]
 fn life29_control_a_widened_recovery_session_is_detected_after_reauthentication() {
     for op in ALL_OPS {
-        let (sessions, keys) = (Model::reading_recovery_as_standard(), Fixture::new());
+        let (sessions, keys) = (Model::widening_on_reauthentication(), Fixture::new());
         let sent = prepare_recovery(&sessions, 0);
-        let _ = attempt_reauthentication(&sessions, &sent, REAUTH_AT);
+        let scope = authentication_of(&sessions, &sent, NOW).scope();
+        assert!(
+            scope == Some(SessionScope::RecoveryPasskeyRegistration),
+            "{op:?}: scope before"
+        );
+        let out = attempt_reauthentication(&sessions, &sent, REAUTH_AT);
+        assert!(out.is_ok(), "{op:?}: reauthentication");
+        let scope = authentication_of(&sessions, &sent, NOW).scope();
+        assert!(scope == Some(SessionScope::Standard), "{op:?}: scope after");
         let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));
         assert!(out.is_ok(), "{op:?}");
         assert!(keys.took_effect(op, 1), "{op:?}: effect");
