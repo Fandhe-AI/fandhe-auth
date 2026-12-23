@@ -79,7 +79,7 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 
 事実。
 
-- 今あるメンバー 14 件は、全て repo ルートの 1 つの workspace にある。例外は、メンバーではない別の workspace の `crates/trial-deps/fuzz` 1 件。
+- 今あるメンバー 14 件は、全て repo ルートの 1 つの workspace にある。`crates/` の下の例外は、メンバーではない別の workspace の `crates/trial-deps/fuzz` 1 件。
 - 表 1 の 18 件のうち 4 件（`db-pg`・`db-fandhe`・`db-migrate`・`server`）は組込み先の担当で、本体の workspace のメンバーにしない（`DPOL-41` の追記・`LIB-14`）。
 
 `DPOL-41` の「置き場所」の照合には、次の 2 つの読みがある。どちらを取るかはこの段で決めない。
@@ -102,6 +102,7 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 ### 8. 限界
 
 - 表 1 は `DPOL-41`・`LIB-14` と関係する決定の ID で組んだもので、spec の全ての決定を走査していない。
+- 6 節の「同じ決定」は、spec の `05-tasks.md` の `TASK-686` の節、`01-brainstorm.md` の `TASK-686` の語の検索（0 件）、Issue #1064・#1065 の本文とコメント（コメントは無かった）の範囲で探した。
 - crates.io の名前の空きは、この段では照会していない（`D-2026-10-27-8` の (3) の時点の確認は一部の名前だけ）。
 - 件数は base の時点のもの。`fandhe-auth-totp` の承認（#6325）の今の状態は確かめていない。
 
