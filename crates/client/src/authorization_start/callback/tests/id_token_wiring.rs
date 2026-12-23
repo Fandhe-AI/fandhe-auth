@@ -28,7 +28,7 @@ fn run(
     let rig = setup.build().unwrap();
     let state = param(&started, "state");
     let got = ready(started.pending.complete(
-        params(Some(&state), Some("code")),
+        params(Some(&state), Some(&runtime_value("code"))),
         &FakeSha,
         &exchange,
         &rig.verifier,

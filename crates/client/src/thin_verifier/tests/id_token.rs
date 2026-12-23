@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
-use super::id_token_fakes::{FLOOR, MAX_STALE, NOW, Rig, Setup, TOKEN, Val};
+use super::id_token_fakes::{FLOOR, MAX_STALE, NOW, Rig, Setup, Val};
 use crate::authorization_start::IdTokenVerifyPort;
 use crate::thin_verifier::{
     AcceptedClaims, AllowedAlg, ExpectedIssuer, PolicyRejected, PresentedToken, Rejection,
@@ -32,7 +32,7 @@ fn verify_as(rig: &Rig, token: &str, iss: &str, aud: &str) -> Result<AcceptedCla
 }
 
 fn verify(rig: &Rig) -> Result<AcceptedClaims, Rejection> {
-    verify_as(rig, TOKEN, ISS, AUD)
+    verify_as(rig, rig.token.compact.expose(), ISS, AUD)
 }
 
 type Change = fn(&mut Setup);
@@ -85,7 +85,11 @@ fn text(v: &str) -> Option<Val> {
 fn each_defect_is_rejected_with_its_reason() {
     use Rejection as R;
     let cases: &[Case] = &[
-        (|s| s.max_token_len = TOKEN.len() - 1, R::TooLong, 0),
+        (
+            |s| s.max_token_len = s.token.compact.expose().len() - 1,
+            R::TooLong,
+            0,
+        ),
         (|s| s.segments.fails = true, R::Malformed, 0),
         (|s| s.segments.alg = "RS256".into(), R::AlgNotAllowed, 0),
         (|s| s.segments.alg = "none".into(), R::AlgNotAllowed, 0),
@@ -201,10 +205,17 @@ fn untrusted_audiences_and_authorized_parties_are_rejected() {
 
 #[test]
 fn a_token_without_three_parts_is_not_decoded() {
-    for token in ["a.b", "a.b.c.d", "a..c"] {
+    for case in 0..3 {
         let rig = setup().build().unwrap();
-        let got = verify_as(&rig, token, ISS, AUD);
-        assert_eq!(got.unwrap_err(), Rejection::Malformed, "{token}");
+        let t = &rig.token;
+        let header = t.header.expose();
+        let token = SecretString::new(match case {
+            0 => t.signing_input.expose().to_owned(),
+            1 => format!("{}.{header}", t.compact.expose()),
+            _ => format!("{header}..{}", t.signature.expose()),
+        });
+        let got = verify_as(&rig, token.expose(), ISS, AUD);
+        assert_eq!(got.unwrap_err(), Rejection::Malformed, "{case}");
         assert!(rig.decoded.lock().unwrap().is_empty());
     }
 }
@@ -251,7 +262,7 @@ fn different_expectations_are_rejected_before_any_port() {
     ];
     for (iss, aud, expected) in cases {
         let rig = setup().build().unwrap();
-        let got = verify_as(&rig, TOKEN, iss, aud);
+        let got = verify_as(&rig, rig.token.compact.expose(), iss, aud);
         assert_eq!(got.unwrap_err(), expected);
         assert!(rig.decoded.lock().unwrap().is_empty());
         assert!(rig.signed.lock().unwrap().is_empty());

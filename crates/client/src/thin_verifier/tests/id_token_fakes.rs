@@ -22,8 +22,6 @@ use crate::thin_verifier::{
 
 pub(crate) const NOW: i64 = 1_000;
 pub(crate) const KID: &str = "k1";
-/// 単体の試験が提示する偽のトークン。偽の口は、渡された値がこの切り出しと一致するかだけを残す。
-pub(crate) const TOKEN: &str = "head.load.sig";
 pub(crate) const FLOOR: Duration = Duration::from_secs(10);
 pub(crate) const MAX_STALE: Duration = Duration::from_secs(300);
 
@@ -62,10 +60,40 @@ pub(crate) fn alg_name(alg: AllowedAlg) -> &'static str {
     }
 }
 
-/// 呼び出しごとの、引数が [`TOKEN`] の切り出しと一致したか。回数は長さで数える。値は残さない。
+/// 偽のトークンの部分を実行時に作る（固定値を置かない。`SECR-23`・`SECR-24`）。
+fn runtime_part(label: &str) -> SecretString {
+    SecretString::new(format!("{label}-{}", std::process::id()))
+}
+
+/// 偽のトークンの部分と、そこから組んだ値。偽の口は、渡された値がこれと一致するかだけを残す。
+#[derive(Clone)]
+pub(crate) struct FakeToken {
+    pub(crate) header: SecretString,
+    pub(crate) payload: SecretString,
+    pub(crate) signature: SecretString,
+    pub(crate) signing_input: SecretString,
+    pub(crate) compact: SecretString,
+}
+
+impl FakeToken {
+    fn generate() -> Self {
+        let [header, payload, signature] = ["head", "load", "sig"].map(runtime_part);
+        let input = format!("{}.{}", header.expose(), payload.expose());
+        let compact = SecretString::new(format!("{input}.{}", signature.expose()));
+        Self {
+            header,
+            payload,
+            signature,
+            signing_input: SecretString::new(input),
+            compact,
+        }
+    }
+}
+
+/// 呼び出しごとの、引数が [`FakeToken`] の部分と一致したか。回数は長さで数える。値は残さない。
 pub(crate) type Calls = Arc<Mutex<Vec<bool>>>;
 
-struct Decoder(Segments, Calls);
+struct Decoder(Segments, FakeToken, Calls);
 
 impl JwsDecodePort for Decoder {
     fn decode(
@@ -73,8 +101,10 @@ impl JwsDecodePort for Decoder {
         header: &SecretString,
         payload: &SecretString,
     ) -> Result<DecodedSegments, DecodeFailed> {
-        let matches = header.expose() == "head" && payload.expose() == "load";
-        self.1.lock().unwrap().push(matches);
+        let expected = &self.1;
+        let matches = header.expose() == expected.header.expose()
+            && payload.expose() == expected.payload.expose();
+        self.2.lock().unwrap().push(matches);
         if self.0.fails {
             return Err(DecodeFailed);
         }
@@ -98,6 +128,7 @@ impl JwsDecodePort for Decoder {
 struct Signature {
     alg: AllowedAlg,
     accepts: bool,
+    token: FakeToken,
     calls: Calls,
 }
 
@@ -112,7 +143,8 @@ impl ThinJwsVerifyPort for Signature {
         signing_input: &SecretString,
         signature: &SecretString,
     ) -> Result<(), SignatureRejected> {
-        let matches = signing_input.expose() == "head.load" && signature.expose() == "sig";
+        let matches = signing_input.expose() == self.token.signing_input.expose()
+            && signature.expose() == self.token.signature.expose();
         self.calls.lock().unwrap().push(matches);
         self.accepts.then_some(()).ok_or(SignatureRejected)
     }
@@ -182,6 +214,7 @@ pub(crate) struct Setup {
     pub(crate) max_token_len: usize,
     pub(crate) fetched: bool,
     pub(crate) segments: Segments,
+    pub(crate) token: FakeToken,
 }
 
 impl Setup {
@@ -211,6 +244,7 @@ impl Setup {
                 claims: claims.map(|(n, v)| (n.to_owned(), v)).into(),
                 fails: false,
             },
+            token: FakeToken::generate(),
         }
     }
 
@@ -223,10 +257,15 @@ impl Setup {
         };
         let (decoded, signed) = (Calls::default(), Calls::default());
         let ports = IdTokenPorts {
-            decoder: Box::new(Decoder(self.segments, Arc::clone(&decoded))),
+            decoder: Box::new(Decoder(
+                self.segments,
+                self.token.clone(),
+                Arc::clone(&decoded),
+            )),
             signature: Box::new(Signature {
                 alg: self.port_alg,
                 accepts: self.signature_accepts,
+                token: self.token.clone(),
                 calls: Arc::clone(&signed),
             }),
             clock: Box::new(clock.clone()),
@@ -241,6 +280,7 @@ impl Setup {
         )?;
         let mut rig = Rig {
             verifier,
+            token: self.token,
             clock,
             decoded,
             signed,
@@ -260,6 +300,7 @@ impl Setup {
 /// 組み立てた検証部と、偽の口の観測点。
 pub(crate) struct Rig {
     pub(crate) verifier: IdTokenVerifier,
+    pub(crate) token: FakeToken,
     pub(crate) clock: FakeClock,
     pub(crate) decoded: Calls,
     pub(crate) signed: Calls,
