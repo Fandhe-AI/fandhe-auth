@@ -22,7 +22,7 @@ type Gate = fn(Scope) -> Result<(), SessionListDisplay>;
 
 const NOW: i64 = 1_000;
 
-fn block_on<F: Future>(f: F) -> F::Output {
+pub(super) fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
@@ -32,15 +32,15 @@ fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
-fn principal(n: u8) -> PrincipalId {
+pub(super) fn principal(n: u8) -> PrincipalId {
     PrincipalId::new(vec![n]).expect("principal id")
 }
 
-fn session(id: &str) -> SessionId {
+pub(super) fn session(id: &str) -> SessionId {
     SessionId::new(id).expect("session id")
 }
 
-fn viewer(id: &str, p: u8) -> AuthenticatedSession {
+pub(super) fn viewer(id: &str, p: u8) -> AuthenticatedSession {
     AuthenticatedSession::new(session(id), principal(p))
 }
 
@@ -181,7 +181,7 @@ impl SessionStore for Fake {
     }
 }
 
-fn shown(result: SessionListDisplay) -> SessionListView {
+pub(super) fn shown(result: SessionListDisplay) -> SessionListView {
     match result {
         SessionListDisplay::Shown(view) => view,
         other => panic!("not shown: {other:?}"),

@@ -1,6 +1,6 @@
 # 秘密値を持つ型の一覧（試験専用の入れ物）
 
-`./type-list.md` から原文のまま移した試験専用の入れ物の行（SECR-10・SECR-29）。`type-list.md` が 30 KB を超えたため分けた（`.claude/rules/context-budget.md`）。試験専用の入れ物を足すときはここへ 1 行足す。
+`./type-list.md` から原文のまま移した試験専用の入れ物の行（SECR-10・SECR-29）。`type-list.md` が 30 KB を超えたため分けた（`.claude/rules/context-budget.md`）。試験専用の入れ物を足すときはここへ 1 行足す。`fandhe-auth-it-harness` の行は、このファイルが 30 KB を超えないように `./type-list-test-only-it-harness.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。
 
 - `fandhe-auth-e2e-harness` の `SessionId`（`crates/e2e-harness/src/webdriver.rs`。非公開。`SecretString` を持つ）と、それを持つ `WebDriverSession`（SECR-10・SECR-29。試験専用の入れ物）
 - `fandhe-auth-e2e-harness` の `LoginTarget`（`crates/e2e-harness/src/conformance_login.rs`。公開。POST の欄の値を `SecretString` で持ち、`expose` は送信の直前だけ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。SECR-10・SECR-29・SECR-30。試験専用の入れ物）
@@ -21,6 +21,7 @@
 - `crates/core/tests/db_contract_recovery_code_reissue.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-610 1/8・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_token.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-594・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_principal_sessions.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` は実装しない。TASK-608 2/8・SECR-10・SECR-29・SECR-32）
+- `crates/core/src/session_list_display/revoke_others_tests.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` は実装しない。TASK-774・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_session_principal.rs` の `Row`・`Model`（`Row` は提示された値を `SecretString`、識別子を `SessionId` で持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` を実装しない。TASK-625 1/6・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_first_passkey_grant.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` を実装しない。TASK-796 2/6・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/recovery_flow.rs` の `RecoveryFlowFixture`（非公開。旧い復旧コードの秘密部を実行時に作って `SecretString` で持つ試験専用の入れ物。`Debug` は固定の文字列の手書き。TASK-621 3/6・SECR-10・SECR-29・SECR-32）
@@ -66,24 +67,10 @@
 - `fandhe-auth-core` の `RingEs256`・`IssuedRecord`・`Matrix`（`crates/core/src/jws_issue/test_support.rs`。試験専用の `pub(crate)` の型。`RingEs256` は試験の実行時に作る ES256 の署名鍵を持つ入れ物、`IssuedRecord` は発行した `SecretString` のトークンを持ち、`Matrix` は `IssuedRecord` の束と公開鍵の集合を持つ。`Debug` は実装しない。TASK-347 4/8・SECR-10・SECR-29・SECR-32）
 - `fandhe-auth-core` の `KeyMaterial`・`RingSidMac`（`crates/core/src/access_claims/sid/constancy_tests.rs`。試験専用の `pub(crate)` の型。`KeyMaterial` は実行時の乱数で作る鍵の材料を `SecretString`（16 進）で持ち、取り出しは `RingSidMac::new` の HMAC 初期化の直前だけ。`RingSidMac` は HMAC の鍵を持つ。どちらも `Debug` は固定の文字列の手書きで、同ファイルの試験で値が出ないことを確かめる。TASK-335 2/6・SECR-10・SECR-29・SECR-30・SECR-32・SECR-33。試験専用の入れ物）
 - `fandhe-auth-e2e-harness` の `Shared`・`CodeEntry`・`SsoHost`（`crates/e2e-harness/tests/support/sso_host.rs`。試験専用の非公開の型。`Shared` は `sub`・`sid` を `SecretString` で持つ。OP のセッション値・認可コード（`sessions`・`codes`・`CodeEntry.session`・配送の記録のセッション値）も `SecretString` で持ち、比較は `expose()` で行う。`Debug` は実装しない。TASK-330 6/8・SECR-10・SECR-29・SECR-30・SECR-32・SECR-33。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `RegistryEntry`（`crates/it-harness/src/scan_registry.rs`。試験専用。実行時に生成した秘密値を 16 進の `SecretString` で持つ。`Debug` は種類・段だけ。TASK-500 2/6・SECR-10・SECR-11・SECR-32。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `ValueRegistry`（`crates/it-harness/src/scan_registry.rs`。試験専用。`RegistryEntry` を `Vec` で束ねて保持し、値は各 entry の `SecretString` のまま。追加だけで上書き・削除の口を持たない。`Debug` は件数だけ。TASK-500 2/6・SECR-10・SECR-11・SECR-29・SECR-32。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `Surface`（`crates/it-harness/src/secret_scan.rs`。試験専用。走査する面の種類と中身。メモリ上の本文は 16 進の `SecretString` で持ち、読むときだけ局所に戻す。`Debug` は種類だけ。TASK-500 3/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `Needle`・`Index`（`crates/it-harness/src/secret_scan/needle.rs`。crate 内。針を 16 進の `SecretString` で持ち、生バイトは照合の間だけ局所に置く。索引の鍵は先頭 8 バイトのハッシュ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。TASK-500 3/6・SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `PowerControl`（`crates/it-harness/src/secret_scan/control.rs`。試験専用。対照用の登録簿と構成ごとの面を持つ入れ物で、値は `ValueRegistry` の `SecretString` のまま。`Debug` は面の数だけ。TASK-500 4/6・SECR-10・SECR-11・SECR-32。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `CaptureBuffer`（`crates/it-harness/src/secret_scan/collect.rs`。試験専用。ログの経路で捕まえた片を 16 進の `SecretString` で貯め、生の本文の欄を持たない。`Debug` は固定の文字列だけ。TASK-518 2/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `LogCapture`（`crates/it-harness/src/secret_scan/collect.rs`。試験専用。経路ごとの `CaptureBuffer` を束ねる。値は各受け口の `SecretString` のまま。`Debug` は固定の文字列だけ。TASK-518 2/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `ErrorSamples`（`crates/it-harness/src/secret_scan/collect.rs`。試験専用。誤りの応答の見本を 16 進の `SecretString` で貯める。`Debug` は件数だけ。TASK-518 2/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `RecordSamples`（`crates/it-harness/src/secret_scan/collect_store.rs`。試験専用。監査の応答と受け口の stub の記録を欄ごとに書き出し、16 進の `SecretString` で貯める。生の本文の欄を持たない。`Debug` は件数と取りこぼしの有無だけ。TASK-518 3/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `ReceivedRecorder`（`crates/it-harness/src/secret_scan/collect_console.rs`。公開。試験専用。console の stub の口を包み、返った答え（introspection の本文・発行の答えの文字列の欄）だけを欄ごとに `RecordSamples` へ貯める。借りた token・`device_code`・proof・要求は保持しない。`Debug` は件数と取りこぼしの有無だけ。TASK-518 5/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `Received`（同ファイル。公開。試験専用。`ReceivedRecorder` が貯めた行を `RecordSamples` で持つ。`Debug` は件数だけ。TASK-518 5/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
-- `fandhe-auth-it-harness` の `Emission`（`crates/it-harness/src/secret_scan/collect.rs`。試験専用。陽性対照が経路へ流す中身の列挙で、`Leak(SecretString)` は実行時の乱数から作る試験用の見本の値を含む 1 行を 16 進の `SecretString` で持ち、送出の直前だけ `leak_line()` で生のバイトへ局所に復元する（保持しない）。本番の秘密値ではなく、保存・複製・永続化をせず、`Debug` は固定の文字列だけ。TASK-518 2/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）
 - `crates/core/src/low_entropy_hmac/tests.rs` の `RingMac`（HMAC の鍵を `ring::hmac::Key` で持つ試験専用の口。鍵は実行時に作る。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-504 3/8・SECR-10・SECR-29・SECR-32）
 - `crates/core/src/low_entropy_hmac/tests.rs` の `RecordingMac`（`SecretString` で期待する値を持つ試験専用の代替の口。呼び出しごとの一致の真偽だけを記録し、入力は残さない。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-504 3/8・SECR-10・SECR-29・SECR-32）
 - `crates/core/src/delivered_code/store_tests.rs` の `RingMac`（HMAC の鍵を `ring::hmac::Key` で持つ試験専用の口。鍵は実行時に作る。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-764 2/10・SECR-10・SECR-29・SECR-32）
 - `crates/core/src/delivered_code/store_tests.rs` の `RecordingMac`（`SecretString` で期待するコードを持つ試験専用の代替の口。呼び出しごとの一致の真偽だけを記録し、入力は残さない。`Debug`・`Display`・`Clone` は実装せず、型の検査で確かめる。試験 module 内の非公開の型。TASK-764 2/10・SECR-10・SECR-29・SECR-32）
-- `crates/it-harness/tests/secret_scan_surfaces.rs` の `Material`・`OnePort`・`Collected`・`Planting`（試験の非公開の型。`Material` は実行時に作った鍵の 16 進と値を、`OnePort`・`Collected` は実行が実際に送った `client_assertion` と、`Collected` は console の stub に通した借りた値（`console_values`）を `SecretString` で持ち、`Planting` は植え込む値を `Option<SecretString>` で持ち、`expose` は登録簿への登録と植える直前だけ。`Debug` は実装しない。TASK-518 4/6・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
-- `crates/it-harness/tests/secret_scan_collect_store.rs` の `FixedBody`（試験の非公開の型。固定の本文のバイト列を 16 進にして `SecretString` で持ち、`expose` は本文を返す直前だけ。`Debug` は実装しない。TASK-518 5/6・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/e2e-harness/tests/support/csrf_attack_env.rs` の `Shared`・`Resp`（試験の非公開の型。`Shared` は発行したセッション値を `SecretString` で `sessions` に持ち、`Resp` はセッション値を含む Set-Cookie の行を `SecretString` で `extra` に持つ。展開（`expose`）は送信の直前だけで、`Debug` は実装しない。TASK-524 1/8・SECR-10・SECR-29・SECR-30・SECR-32・SECR-33。試験専用の入れ物）
   2026-12-21 の追記（TASK-524 3/8）: `Gated` の環境では、始めに入れる別のセッション値も `SecretString` で `sessions` に持つ。
   2026-12-22 の追記（TASK-524 5/8）: Gate 無しの対照の環境でも、始めの別セッション値は同じ `sessions` に `SecretString` で持つ。

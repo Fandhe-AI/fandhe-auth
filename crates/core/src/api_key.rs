@@ -364,6 +364,8 @@ mod scope;
 mod scope_tests;
 mod session_gate;
 #[cfg(test)]
+mod session_gate_skew_tests;
+#[cfg(test)]
 mod session_gate_tests;
 mod store;
 #[cfg(test)]
