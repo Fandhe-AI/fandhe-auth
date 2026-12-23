@@ -254,7 +254,10 @@ DB の層の独立 repo は 0 個（下の証拠の範囲で）。
 2. `crates/db-tests/src/contract/` に契約のケースを足し、`crates/db-tests/tests/` の偽の実装と変異の試験を合わせる。
 3. `crates/adapter-pg/src/` の参照実装を合わせ、`crates/adapter-pg/tests/` の `*_contract_pg.rs` で契約のケースを流す。
     参照実装が無い領域では、この段が無いことを PR に書く。
-4. `make lint`・`make build`・`make test`・`make db-contract` を流す。Docker のある環境では `make it-db` も流し、流していなければ未検証と書く。
+4. `make lint`・`make build`・`make test`・`make db-contract`・`API_BASELINE_REV=<基準の rev> make api-diff`（公開 API の差分検査）を流す。
+    Docker のある環境では `make it-db` も流し、流していなければ未検証と書く。
+    版が基準と同じ crate の破壊的変更は `api-diff` が終了コード 1 になる（`D-2026-12-17-2`・`D-2026-12-17-3`）。版を上げる変更は人のリリース PR に限る
+    （`D-2026-12-17-4` の (3)(b)）。`D-2026-12-21-1` の例外は PR #7295 に限るので、破壊的変更を含むときは版の扱いを人に伺う。
 5. 1〜3 を同じ PR に入れる。件名の破壊的変更の印は `.claude/rules/conventional-commits.md` の「破壊的変更」に従う。
 
 3 つの crate は同じ workspace のメンバーで、依存の指定は `path`。参照実装のある trait に既定の実装の無いメソッドを足し、
