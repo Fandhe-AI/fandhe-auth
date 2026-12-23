@@ -4,7 +4,7 @@
 本番で Docker を必須にしない（`TASK-97`）。この構成も Docker を使わず、nginx をそのまま動かす。
 設計は [設計の記録](../../docs/records/task-97-proxy-design.md) の 2 章・4 章・5 章・6 章、確かめの結果は [記録](../../docs/records/task-97-front-proxy.md)。置き場（`dev/front-proxy/`）は Claude の案。
 
-`127.0.0.1` だけで、https（`18443`）と、https への転送だけの http（`18080`）を待ち受ける。loopback の外に使わない。ポートは上流の `18081` を含めて仮称で、上流の実体は持たない（あるのは許可リストと結合を確かめる模擬だけ）。
+`127.0.0.1` だけで、https（`18443`）と、https への転送だけの http（`18080`）を待ち受ける。loopback の外に使わない。ポートは上流の `18081`、ブラウザの確かめで使う送信元の模擬の `18090`（http）・`18091`（https）を含めて仮称で、上流の実体は持たない（あるのは許可リストと結合を確かめる模擬だけ）。
 TLS は 1.2 と 1.3 で、前段から上流までは loopback の http のまま。HTTP/2 は無効、0-RTT（`ssl_early_data`）は既定の off のままである。
 
 ## 版と入手（案。決めるのは人）
@@ -141,6 +141,22 @@ dev/front-proxy/check-connect.sh "$ngx"   # 引数を省くと PATH の nginx
 - 確かめるのは手元の loopback と模擬の上流の範囲だけで、ブラウザの結果でも安全の確認でもない。CI では流さない。
 - 確認の一覧はスクリプトと [記録](../../docs/records/task-97-front-proxy.md) の 6/8。
 
+## ブラウザで確かめる
+
+前段・模擬の上流・送信元の模擬（[cross-site-stub.conf](./cross-site-stub.conf)）を起動し、headless の Chromium で Cookie・`Origin`・`Sec-Fetch-Site`・HSTS の振る舞いを確かめて停止する。
+
+```bash
+# nginx の入手は上の節。certutil は nginx と同じ形で展開できる
+(cd "$pkg" && apt-get download libnss3-tools && dpkg-deb -x libnss3-tools_*.deb root)
+dev/front-proxy/check-browser.sh "$ngx" <Chromium の実体の絶対パス> "$pkg/root/usr/bin/certutil"
+```
+
+- snap の Chromium は `/snap/bin/chromium` でなく実体（`/snap/chromium/current/usr/lib/chromium-browser/chrome`）を指定する。`openssl`・`timeout` も要る。
+- 試験用の CA は作業ディレクトリの中の `HOME` にだけ入れる。利用者の `HOME` と OS の信頼ストアには触れない。証明書の検証やサンドボックスを外す引数は使わない（`DPOL-30`）。
+- 終了コード: 0 = 全て期待どおり、1 = 期待に反する結果、2 = 誤用・道具なし・起動の失敗・観測なし（判定不能。合格にしない）。観測が空のときだけ、上限まで新しいプロファイルでやり直す。
+- ポート `18080`・`18081`・`18090`・`18091`・`18443` を使う。CI では流さない。
+- 確認の一覧と結果は [検証の記録](../../docs/records/task-97-verification.md)。
+
 ## 前段が変えないもの
 
 設計の記録の 4 章の表に対応する設定は次のとおり。
@@ -179,8 +195,8 @@ dev/front-proxy/check-connect.sh "$ngx"   # 引数を省くと PATH の nginx
 
 - `add_header` は内側の階層に 1 つでもあると外側の指定が引き継がれない。上流へ転送する `location` を足すときは、HSTS の `add_header` と `proxy_hide_header Strict-Transport-Security` の両方を書く（後者が無いと、上流の値の行が前段の行より先に残る）。`no-store` と `error_page` も引き継がれないので、前段が返す誤りの扱いも合わせて書く。
 - https の server の階層に `error_page` を置かない。長すぎる要求行（414）や版の誤り（505）が 500 になる。
-- ブラウザでの `Secure`・`__Host-` の Cookie の保存と送信は未確認（7/8 #254）。
-- 7/8（#254）: HSTS を覚えたブラウザは、http を https に直すとき 80 以外の明示ポートを保つ（RFC 6797 §8.3）。`18443` を開いた後の `http://auth.example.test:18080/` は平文の待ち受けへの https になり失敗するので、301 は HSTS を覚える前に確かめる（ブラウザでは未確認）。
+- ブラウザでの `Secure`・`__Host-` の Cookie の保存と送信は、Chromium とダミーの Cookie の範囲で観測した（[検証の記録](../../docs/records/task-97-verification.md)）。Firefox・Safari・実機は未確認。
+- HSTS を覚えたブラウザは、http を https に直すとき 80 以外の明示ポートを保つ（RFC 6797 §8.3）。`18443` を開いた後の `http://auth.example.test:18080/` は平文の待ち受けへの https になり失敗するので、301 は HSTS を覚える前に確かめる（Chromium で観測した）。
 - HTTP/2 を無効にしているので、本番の負荷分散との差になりうる。
 - 上流が受ける `X-Forwarded-For` の区切りは `, `（コンマと空白）。
 - 上流の実体は未決のままで、`18081` は模擬である。実体が決まったら `upstream app` のポートと実体を差し替える。
