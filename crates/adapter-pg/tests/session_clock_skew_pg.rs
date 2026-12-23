@@ -118,6 +118,30 @@ async fn avlb31_session_expiry_results_are_recorded_stage_by_stage() {
             aligned: Dead,
             target: [Dead, Dead, Dead, Dead, Dead, Live, Live, Live, Dead],
         },
+        Case {
+            name: "期限が +5_000 の境",
+            expires_at_ms: BASE_MS + 5_000,
+            aligned: Live,
+            target: [Live, Live, Dead, Dead, Live, Live, Live, Live, Live],
+        },
+        Case {
+            name: "期限が +5_001 の境",
+            expires_at_ms: BASE_MS + 5_001,
+            aligned: Live,
+            target: [Live, Live, Live, Dead, Live, Live, Live, Live, Live],
+        },
+        Case {
+            name: "期限が -5_000 の境",
+            expires_at_ms: BASE_MS - 5_000,
+            aligned: Dead,
+            target: [Dead, Dead, Dead, Dead, Dead, Dead, Dead, Live, Dead],
+        },
+        Case {
+            name: "期限が -2_500 の境",
+            expires_at_ms: BASE_MS - 2_500,
+            aligned: Dead,
+            target: [Dead, Dead, Dead, Dead, Dead, Dead, Live, Live, Dead],
+        },
     ] {
         let value = SecretString::new(common::rand_secret());
         let id = stores[0].session_id_for_presented(&presented(&value));

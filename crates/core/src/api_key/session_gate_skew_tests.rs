@@ -77,6 +77,30 @@ fn avlb31_recent_auth_results_are_recorded_stage_by_stage() {
                 Reauth, Reauth, Reauth, Reauth, Reauth, Pass, Pass, Pass, Reauth,
             ],
         },
+        Case {
+            name: "窓の終わりが +5_000 の境",
+            auth_time_ms: 905_000,
+            aligned: Pass,
+            target: [Pass, Pass, Reauth, Reauth, Pass, Pass, Pass, Pass, Pass],
+        },
+        Case {
+            name: "窓の終わりが +5_001 の境",
+            auth_time_ms: 905_001,
+            aligned: Pass,
+            target: [Pass, Pass, Pass, Reauth, Pass, Pass, Pass, Pass, Pass],
+        },
+        Case {
+            name: "認証が -5_000 の境",
+            auth_time_ms: 995_000,
+            aligned: Pass,
+            target: [Pass, Pass, Pass, Pass, Pass, Pass, Pass, Reauth, Pass],
+        },
+        Case {
+            name: "認証が -2_500 の境",
+            auth_time_ms: 997_500,
+            aligned: Pass,
+            target: [Pass, Pass, Pass, Pass, Pass, Pass, Reauth, Reauth, Pass],
+        },
     ];
     let mut fleet = ClockFleet::new(BASE_MS, INSTANCES);
     // 対象を順に替え、特定の番号に依存しないことを見る。
