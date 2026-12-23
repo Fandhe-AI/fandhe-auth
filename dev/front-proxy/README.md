@@ -1,6 +1,6 @@
 # 前段のリバースプロキシの下書き
 
-`TASK-97` 2/8（#249）〜4/8（#251）の [nginx.conf](./nginx.conf)・模擬の上流の [upstream-stub.conf](./upstream-stub.conf) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
+`TASK-97` 2/8（#249）〜5/8（#252）の [nginx.conf](./nginx.conf)・模擬の上流の [upstream-stub.conf](./upstream-stub.conf)・失効の通知の受け口の模擬の [notice-receiver.conf](./notice-receiver.conf)・送り手の設定の模擬の [notice-sender.curlrc](./notice-sender.curlrc) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
 本番で Docker を必須にしない（`TASK-97`）。この構成も Docker を使わず、nginx をそのまま動かす。
 設計は [設計の記録](../../docs/records/task-97-proxy-design.md) の 2 章・4 章・5 章、確かめの結果は [記録](../../docs/records/task-97-front-proxy.md)。置き場（`dev/front-proxy/`）は Claude の案。
 
@@ -39,8 +39,8 @@ ln -s "$repo/dev/front-proxy/nginx.conf" "$work/nginx.conf"
 
 ## 試験用の証明書と https の確かめ
 
-`gen-test-certs.sh <出力先>` は、`ca.crt`・`server.crt`・`server.key` を作る。要るのは OpenSSL 3 系以上。出力先は git の作業ツリーの外の既存のディレクトリに限り、同じ名前のファイルがあれば上書きせず失敗する。
-CA の秘密鍵は署名の直後に消す。CA は `example.test` の下の名前に制約し、サーバー証明書の名前は `auth.example.test`、有効日数は 30 日（いずれも開発用の設定で、要件の値ではない）。
+`gen-test-certs.sh <出力先>` は、前段の `ca.crt`・`server.crt`・`server.key` と、通知の受け口の模擬の `notice-ca.crt`・`notice{,-other-ca,-wrong-name}.{crt,key}` を作る。要るのは OpenSSL 3 系以上。出力先は git の作業ツリーの外の既存のディレクトリに限り、同じ名前のファイルがあれば上書きせず失敗する。
+CA の秘密鍵は署名の直後に消す。CA は `example.test` の下の名前に制約し、前段のサーバー証明書の名前は `auth.example.test`、有効日数は 30 日（いずれも開発用の設定で、要件の値ではない）。
 
 別のシェルから、同じ `$work` を指して次を流す。
 
@@ -82,6 +82,40 @@ curl --interface 127.0.0.2 -H 'X-Forwarded-For: 203.0.113.9,192.0.2.10,198.51.10
 - 範囲ではなく単独のアドレスだけにする。`127.0.0.1` は手元の curl・ブラウザの接続元なので入れない（入れると偽の値が採られる）。
 - 負荷分散のアドレス（`198.51.100.1`）が欠けると、全員が `client=198.51.100.1` になる。
 - 接続元が許可リストに入ると値を偽れる。`realip` と設計の規則との差は [記録](../../docs/records/task-97-front-proxy.md) の 4/8。
+
+## 失効の通知の宛先の信頼する CA
+
+[notice-receiver.conf](./notice-receiver.conf) は通知の宛先の模擬（nginx）、[notice-sender.curlrc](./notice-sender.curlrc) は送り手の設定の模擬（curl）である。
+送り手は、設定で渡した CA だけを信頼し、リダイレクトを追わず、打ち切り時間を持つ（`DPOL-46`・`HOST-7`）。本体の実装でも実クライアントの選定でもない。
+
+| ポート（仮称） | 受け口の証明書 | 送り手の期待 |
+| --- | --- | --- |
+| `18444` | 渡す CA（`notice-ca.crt`）が発行、名前は `rp.example.test` | 204 |
+| `18445` | 別の CA（前段の `ca.crt`）が発行 | 拒否（終了コード 60） |
+| `18446` | 渡す CA が発行、名前違い | 拒否（終了コード 60） |
+
+上の節と同じ `$repo`・`$work`・`$ngx` で、証明書を作った後に流す。
+
+```bash
+ln -s "$repo/dev/front-proxy/notice-receiver.conf" "$work/notice-receiver.conf"
+mkdir "$work/notice-capath"                        # 空のまま使う
+"$ngx" -p "$work" -c notice-receiver.conf          # 起動（前面。Ctrl+C で停止）
+```
+
+別のシェルから、`$work` をカレントディレクトリにして送る（設定の相対パスの基準）。
+
+```bash
+(cd "$work" && for port in 18444 18445 18446; do
+  curl -q -K "$repo/dev/front-proxy/notice-sender.curlrc" -o /dev/null -w "$port %{http_code}\n" \
+    --resolve "rp.example.test:$port:127.0.0.1" -d test=1 "https://rp.example.test:$port/notice"
+  echo "exit=$?"
+done)
+```
+
+- `-q` は先頭に置く。`~/.curlrc` を読ませないためである。
+- `cacert` と `capath` の行はどちらも消さない。`cacert` が無いと OS の CA の束に、`capath` が無いと OS の CA のディレクトリに戻り、どちらも誤りにならない。
+- 受け口のログ（`notice-access.log`）はポート・メソッド・パス・状態コードだけを残す。拒否した宛先の行は増えない。
+- 本文は意味の無い固定値にする。トークンの形の値を送らない。`curl -v` の出力は証明書の内容を含むので、記録・PR に貼らない。
 
 ## 前段が変えないもの
 
