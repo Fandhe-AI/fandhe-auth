@@ -1,13 +1,14 @@
 //! API Key／PAT の照合を通った結果の型（`AMTH-23` の型の分離だけ）。
 //!
 //! 人の本人の結果（`AuthenticatedSession`）とは別の独立した型で、共通の列挙子にも変換にもしない。
-//! 作れるのは受理の分岐（`from_accepted`）だけで、失効済み・期限切れの行から作る道は無い。
+//! 作れるのは受理の分岐（`from_accepted`）だけで、scope の再判定を通った値（`CurrentScope`）が要る。
 //! 持ち主の `PrincipalId` を返す読み取りは置かない。`&PrincipalId` を受ける人の操作へ渡せてしまうため。
-//! 持ち主の渡し方は未決（`Q-2026-10-30-17`）。scope の検査は `TASK-767`（`AMTH-19`）。
+//! 持ち主の渡し方は未決（`Q-2026-10-30-17`）。
 //! 名前・置き場は仮称（spec の `Principal::ApiKey` とずれる）で人の確認待ち。確定を意味しない（`LIB-15`・`ACPT-7`）。
 
 use core::fmt;
 
+use super::scope::CurrentScope;
 use super::store::{ApiKeyId, ApiKeyRecord, ApiKeyScope};
 use crate::db_contract::PrincipalId;
 
@@ -20,12 +21,12 @@ pub(crate) struct ApiKeyPrincipal {
 
 impl ApiKeyPrincipal {
     /// 受理した行から作る。呼ぶのは照合の受理の分岐だけ（`audit::verify_api_key_recorded`）。
-    pub(super) fn from_accepted(record: ApiKeyRecord) -> Self {
-        let (key_id, owner, scope) = record.into_parts();
+    pub(super) fn from_accepted(record: ApiKeyRecord, current: CurrentScope) -> Self {
+        let (key_id, owner) = record.into_parts();
         Self {
             key_id,
             owner,
-            scope,
+            scope: current.into_scope(),
         }
     }
 
@@ -33,6 +34,7 @@ impl ApiKeyPrincipal {
         &self.key_id
     }
 
+    /// この呼び出しで要るとして再判定した scope だけを返す（キーの持つ scope の全部ではない）。
     pub(crate) fn scope(&self) -> &ApiKeyScope {
         &self.scope
     }

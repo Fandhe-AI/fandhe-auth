@@ -2,6 +2,7 @@
 
 use super::expiry_tests::expiry;
 use super::format_tests::{FailingRng, Recording};
+use super::scope_tests::granted;
 use super::store::*;
 use super::*;
 use crate::db_contract::{ChangeKind, PrincipalId, Recorded, StoreError};
@@ -42,9 +43,8 @@ fn new_key(k: &IssuedApiKey, issued_at: i64, exp: i64) -> NewApiKey<'_> {
     NewApiKey::new(
         k,
         id,
-        owner(),
+        granted(owner(), scope()),
         ApiKeyName::new("ci").unwrap(),
-        scope(),
         expiry(issued_at, exp),
     )
 }
