@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 22（TASK-663 (4/4)・DPOL-7）。
 # check-db-writes.sh と check-db-deps.sh を使い捨ての workspace・git の木で実際に流し、依存・書き込みを足すと失敗することを固定する（検出力の対照）。
-# db-deps は契約テストの本体 db-tests の依存の対照（DT0〜DT6。DPOL-37・TASK-684 4/8）も持つ。
+# db-deps は契約テストの本体 db-tests の依存の対照（DT0〜DT7。DPOL-37・TASK-684 4/8）も持つ。
 # 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。db-deps の節は cargo が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
 # 作業場所は repo の target/ の下（共有の /tmp の親の .cargo/config.toml を別の利用者に置かれて任意のコードが走るのを防ぐ。part 12 と同じ理由）。
 # 判定は終了コードと出力の断片の両方で行い、検査不能（2）を違反（1）・合格（0）と取り違えない。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
@@ -212,5 +212,12 @@ dd_run "DT6 db-tests not in the workspace -> 2" 2 "fandhe-auth-db-tests not in w
 mv "${dd}/Cargo.toml.bak" "${dd}/Cargo.toml"
 dd_reset
 dd_run "DT6 members restored -> 0" 0 "scan fandhe-auth-db-tests: 0"
+# DT7: 両群が同時に違反する。片方の FAIL の直後に終了して、もう片方の報告が隠れないことを FAIL の行 2 つで確かめる。
+for dd_c in client db-tests; do
+  dp_crate "${dd}" "${dd_c}" '[dependencies]
+sqlx = { path = "../../../ext/sqlx" }'
+done
+dd_run "DT7 both groups violate -> 1 (DPOL-7 reported)" 1 "FAIL: storage implementation dependency in DPOL-7 crates (DPOL-7)"
+dd_run "DT7 both groups violate -> 1 (DPOL-37 reported)" 1 "FAIL: db implementation or driver dependency in the contract test crate (DPOL-37)" nolock
 
 finish "part 22"
