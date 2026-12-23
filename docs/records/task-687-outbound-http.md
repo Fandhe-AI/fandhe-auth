@@ -251,7 +251,7 @@ crate を 1 つずつ指定して `--all-features` を流すと、`secret` 以�
 3. 間接の依存も合わせる。backend を feature で選ぶ crate は `default-features = false` にして `aws-lc-rs` の側だけを有効にする。`jsonwebtoken` を使う場合は `aws_lc_rs` だけで、`rust_crypto` は有効にしない（`DPOL-17`。採否は人が決める）。
 4. 本体の依存に TLS の実装を足さない。
 5. 署名に `aws-lc-rs` を使う場合は `D-2026-12-17-5` の (3)(c) の条件（版の下限と固定、更新時の確かめ、DRBG の運用の条件、jitter の設定）に従う。確かめの手順の置き場と FIPS の任意の feature は同 (5)(c) で未決なので、その時点で伺う。
-6. `dependency-policy.md` の「依存を足す・更新するときの確認手順」を流し、`make lib-deps`・`make jwt-backend`・`make rsa-absent` と 4 章の逆引きも流す。`ring` が通常・build の木に現れないことは、逆引きの出力を読んで確かめる。非既定の feature を足すなら `PROD_FEATURES` も更新する。
+6. `dependency-policy.md` の「依存を足す・更新するときの確認手順」を流し、`make lib-deps`・`make jwt-backend`・`make jwt-features`（`DPOL-17`）・`make rsa-absent` と 4 章の逆引きも流す。非既定の feature を足すなら `PROD_FEATURES` も更新し、これらの確認もその値を付けて流す。`ring` が通常・build の木に現れないことは、`cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i ring` の出力で確かめる。試験専用 crate の根は出るので、段階 1 の crate がどの経路にも出ないことを読む（4 章の逆引きは `PROD_FEATURES` が未設定の値で、この確認の代わりにしない）。
 7. 承認の所在・理由・範囲・確かめの結果を `Cargo.toml` のコメントと PR 本文に書く。この節は書き換えず、日付を付けて追記する。`DPOL-46` のステータスは変えず、spec の更新が要るなら利用者に知らせる。
 
 この向きは、今の要求を緩めない。`rsa`・`openssl`・`native-tls` の禁止、`DPOL-10`・`DPOL-11`・`DPOL-17`、暗号の自作の禁止（`DPOL-47`）は、そのまま守る。
