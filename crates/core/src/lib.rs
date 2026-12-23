@@ -37,7 +37,7 @@
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
 //! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。
 //! メール・SMS で届けるコードの生成部は `delivered_code` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-764 1/10）。
-//! 認証 Cookie の属性を組み立てる部品は `session_cookie` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-1`・TASK-214 1/8）。
+//! 認証 Cookie の属性を組み立てる部品は `session_cookie` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-1`・TASK-214 1/8）。Cookie の読み取りと同名重複の拒否も同じ module（`SESS-4`。TASK-214 3/8）。
 //! 接続の無効化に伴う失効の入口は `connection_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-10`・TASK-754 3/6）。
 //! 本人の停止に伴う失効の入口は `principal_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-11`・TASK-754 4/6）。
 //! 認証セッションの値の生成と保存用ハッシュは `session_value` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-213 2/8）。
