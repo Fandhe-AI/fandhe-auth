@@ -369,6 +369,7 @@ version = "0.0.1"
 dependencies = [
  "fandhe-auth-core",
  "fandhe-auth-secret",
+ "ring",
 ]
 
 [[package]]

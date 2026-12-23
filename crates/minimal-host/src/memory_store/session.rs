@@ -1,4 +1,5 @@
-//! セッション・トークン・失効・発行の領域。必須の操作は全て `Err(StoreError::Unknown)`。
+//! セッション・トークン・失効・発行の領域。中身があるのは refresh の回転と冪等な発行で、
+//! ほかの必須の操作は `Err(StoreError::Unknown)`。
 
 use std::num::NonZeroU32;
 
@@ -14,7 +15,8 @@ use fandhe_auth_core::db_contract::{
 
 use super::MemoryStore;
 
-// TODO(#5206): 消費と同じ単位の書き込みを入れる。TODO(#5207): 失効の即時の可視性を入れる。
+// TODO(#5207): 認証・延長・失効と、失効の即時の可視性を入れる。
+// TODO(#5201): 再認証とスコープの記録（状態と記録の同じ単位）を入れる。担当の段は未定。
 impl SessionStore for MemoryStore {
     async fn authenticate_session(
         &self,
@@ -71,12 +73,13 @@ impl SessionStore for MemoryStore {
     }
 }
 
+// TODO(#5207): 系列 1 本の失効を入れる。
 impl TokenStore for MemoryStore {
     async fn rotate_refresh(
         &self,
-        _: Recorded<RefreshRotation>,
+        rotation: Recorded<RefreshRotation>,
     ) -> Result<RefreshRotationOutcome, StoreError> {
-        Err(StoreError::Unknown)
+        self.rotate(rotation, None)
     }
 
     async fn revoke_refresh_lineage(
@@ -87,6 +90,7 @@ impl TokenStore for MemoryStore {
     }
 }
 
+// TODO(#5207): 失効と通知・outbox の貸出を入れる。
 impl RevocationStore for MemoryStore {
     async fn lease_outbox_notice(
         &self,
@@ -138,18 +142,21 @@ impl RevocationStore for MemoryStore {
 }
 
 impl IssuanceStore for MemoryStore {
-    async fn issue_with_request_id(&self, _: &NewIssuance) -> Result<IssuanceOutcome, StoreError> {
-        Err(StoreError::Unknown)
+    async fn issue_with_request_id(
+        &self,
+        issuance: &NewIssuance,
+    ) -> Result<IssuanceOutcome, StoreError> {
+        self.put_issuance(issuance, None)
     }
 
-    async fn issuance_exists(&self, _: &IssuanceRequestId) -> Result<bool, StoreError> {
-        Err(StoreError::Unknown)
+    async fn issuance_exists(&self, id: &IssuanceRequestId) -> Result<bool, StoreError> {
+        self.has_issuance(id)
     }
 
     async fn issued_clients_of_principal(
         &self,
-        _: &PrincipalId,
+        principal: &PrincipalId,
     ) -> Result<Vec<IssuedClientId>, StoreError> {
-        Err(StoreError::Unknown)
+        self.clients_of(principal)
     }
 }
