@@ -44,6 +44,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `scripts/` | 処理の実体（`help` / `doctor` / `setup` / `check` / `lint` / `check-crate-deps` / `check-lib-deps` / `check-core-deps` / `check-core-calls` / `check-db-deps` / `check-db-writes` / `check-storage-api` / `check-sql-embed` / `check-secret-expose` / `check-set-cookie` / `check-openssl-vendored` / `check-openssl-roots` / `check-openssl-direct` / `check-test-paths` / `check-jwt-backend` / `check-jwt-features` / `check-rsa-absent` / `check-license-exceptions` / `check-deny-expiry` / `check-deny-settings` / `check-crypto-primitives` / `check-safe-html` / `check-plugin-args` / `check-method-addition` / `check-secret-impl` / `check-db-contract` / `check-audit-ids` / `check-ci-complete` / `spec-status-count` / `dev-pg-check` / `it-db` / `it-db-ci` / `e2e-chrome`）。Make なしでも直接実行できる |
 | `scripts/hooks/` | lefthook から呼ばれる Git hooks の実体 |
 | `dev/postgres/` | 開発・検証用 PostgreSQL の Docker 構成（`TASK-5`）。契約テストを流す参照実装向けで、本番では Docker を必須にしない。手順は [dev/postgres/README.md](./dev/postgres/README.md) |
+| `dev/ledger-store/` | 台帳と監査の保存先の候補を手元で確かめる Docker 構成（`TASK-27`・`ORST-2`）。試験用で、CI では流さない。手順は [dev/ledger-store/README.md](./dev/ledger-store/README.md) |
 | `lefthook.yml` | Git hooks 定義（pre-commit / commit-msg） |
 | `.editorconfig`・`.editorconfig-checker.json` | 文字コード・改行・インデントの宣言と、その検査の除外設定（ライセンス本文は除外） |
 | `.shellcheckrc` | shellcheck が `source` 先（`scripts/lib.sh`）を追って検査するための設定 |
