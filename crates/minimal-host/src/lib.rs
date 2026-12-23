@@ -3,7 +3,7 @@
 //!
 //! 役割: 組込み先を使わずに本体を試験で動かすための部品（`LIB-4`〜`LIB-7`）を 1 か所に置く。
 //! 呼び出し元は試験（試験ビルド）だけ。TASK-7・TASK-10 の本体側の受け皿でもある。
-//! 起動・停止の骨組み（`host`）とポートの代替実装（`ports`）を置く。メモリ実装・模擬 Plugin は後続（#5205〜#5208）。
+//! 起動・停止の骨組み（`host`）・ポートの代替実装（`ports`）・メモリ実装の骨組み（`memory_store`）を置く。模擬 Plugin などは後続（#5206〜#5208）。
 //!
 //! 範囲外: 後続の段の中身、組込み先の実行（HTTP の受付・DB の実装）。
 //!
@@ -17,9 +17,11 @@
 #![forbid(unsafe_code)]
 
 mod host;
+mod memory_store;
 mod ports;
 
 pub use host::{HostError, HostState, MinimalHost};
+pub use memory_store::MemoryStore;
 pub use ports::{
     FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink, StubSecrets,
 };
