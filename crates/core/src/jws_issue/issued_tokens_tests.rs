@@ -153,8 +153,18 @@ fn sign51_tampered_tokens_and_wrong_keys_do_not_verify() {
 #[test]
 fn sign51_synthetic_rs256_signature_does_not_verify() {
     let set = issue_provider_tokens(1);
-    let synthetic: Vec<SecretString> = issue_matrix(PER_CELL_ISSUED)
-        .records
+    let records = issue_matrix(PER_CELL_ISSUED).records;
+    // ヘッダの不一致でなく署名の検証で拒否されることを保つ。
+    let unmatched = records
+        .iter()
+        .filter(|r| r.alg == SigningAlg::Rs256)
+        .filter(|r| {
+            !header_fields(r.token.expose())
+                .is_some_and(|h| h.alg == "RS256" && h.kid == RS_KID && h.typ == r.kind.typ())
+        })
+        .count();
+    assert_eq!(unmatched, 0, "synthetic header");
+    let synthetic: Vec<SecretString> = records
         .iter()
         .filter(|r| r.alg == SigningAlg::Rs256)
         .map(|r| r.token.clone())
