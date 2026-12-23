@@ -375,6 +375,8 @@ mod key_mixup_tests;
 #[cfg(test)]
 mod logout_claim_set_tests;
 #[cfg(test)]
+mod logout_token_delivery_tests;
+#[cfg(test)]
 mod logout_token_issue_tests;
 #[cfg(test)]
 mod logout_token_length_tests;
