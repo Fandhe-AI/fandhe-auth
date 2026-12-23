@@ -126,8 +126,8 @@ fn idlk_10_deterministic_interleavings_of_completion_and_revocation() {
     );
     assert_eq!(store.state().len(), BEFORE.len());
 
-    // (c) 検査の通過 → 無効化 → 失効 → 確立: 未失効の行が 1 件残る。
-    // 検査と確立の間の窓が残ることの記録で、合格を「窓が無い」と読まない。
+    // (c) 検査の通過 → 無効化 → 失効 → 確立: 手順の順序の写し（確立は未結線）。
+    // 行は試験が置くので常に未失効で、窓の固定ではない。本番で窓を塞いでもこの確かめは落ちない。
     let store = Fake::new(Behavior::Matching, &BEFORE);
     let (rig, lk) = (Rig::new(), enabled());
     let st = presented(&rig.start("flow-1"));
@@ -135,7 +135,10 @@ fn idlk_10_deterministic_interleavings_of_completion_and_revocation() {
     lk.set(Answer::Status(ConnectionStatus::Disabled));
     revoke(&store);
     let row = store.establish(Some(conn(C)), 3);
-    assert!(store.state()[row].is_none(), "the window remains");
+    assert!(
+        store.state()[row].is_none(),
+        "the row placed by this test is not revoked"
+    );
 }
 
 struct Completion {
