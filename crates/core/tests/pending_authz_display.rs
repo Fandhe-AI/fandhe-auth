@@ -12,14 +12,23 @@ use fandhe_auth_secret::SecretString;
 
 const EXPIRES: i64 = 2_000;
 
+/// SECR-23: 秘密値の型に入れる値は固定せず、実行時に組み立てる。`MARK` は漏れを見つける目印。
+fn runtime_secret() -> SecretString {
+    use std::hash::{BuildHasher, Hasher};
+    let tag = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    SecretString::new(format!("MARK-{tag:x}"))
+}
+
 fn held(redirect_uri: &str) -> HeldPendingAuthz {
     let request = PendingAuthzRequest::new(
         AuthCodeClientId::new(b"MARK-client".to_vec()).unwrap(),
         AuthCodeRedirectUri::new(redirect_uri.to_owned()).unwrap(),
         PkceS256Challenge::new(&[0; 32]).unwrap(),
         AuthCodeScope::new(["MARK-scope".to_owned()]).unwrap(),
-        PendingAuthzNonce::new(SecretString::new("MARK-nonce")),
-        PendingAuthzState::new(SecretString::new("MARK-state")),
+        PendingAuthzNonce::new(runtime_secret()),
+        PendingAuthzState::new(runtime_secret()),
         None,
         None,
     );
