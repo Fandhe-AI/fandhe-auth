@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_rotation_cases`（5 件）と、試験専用の `SessionNoticeTargetSeed`・`SessionInterruptedRotate`・`SessionRotateInjection`・`SessionRotationFixture` を追加した（`TASK-218`・`SESS-10`・`AUDB-2`・`LIB-12`）。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 認証セッションの保存を実装する側は、新しい表を流すなら `SessionNoticeTargetSeed` と `SessionInterruptedRotate`（加えて既存の `SessionValueHashSource`・`SessionLineageSeed`・`SessionRevocationReadBack`）を実装する（既定の実装は無い）。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::pairwise_id`（`cases`〔3 件〕・`use_order::use_order_cases`・`tamper::tamper_cases`・複数プロセスの枠 `race` と、試験専用の `PairwiseIdReadBack`・`PairwiseTamperProbe`）を追加した（`TASK-707` 5/8・`AUDB-72`・`LIB-12`）。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: `sub`・`sid` の保存を実装する側は、新しい表を流すなら `PairwiseIdReadBack` を実装し、更新・削除の拒否の表（`tamper_cases`）も流すなら `PairwiseTamperProbe` も実装する（既定の実装は無い）。流さなければ変更は不要。

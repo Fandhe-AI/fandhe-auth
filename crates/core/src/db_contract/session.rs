@@ -335,7 +335,8 @@ pub trait SessionStore: Send + Sync {
     /// - 誤り: 成否不明は `Unknown` で、成功と読まず再試行しない（`AUDB-28`・`AUDB-30`）。DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` と `ChangeKind::Revocation` を含める（型では縛れない）。
-    /// 原子性は実装の義務で、型では縛れない。契約テストのケースと参照実装はまだ無い（`TASK-218`）。
+    /// 原子性は実装の義務で、型では縛れない。契約テストのケースは `fandhe-auth-db-tests` の
+    /// `session_rotation_cases`、試験専用の参照実装は `adapter-pg` にある（`TASK-218`）。
     ///
     /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
     fn rotate_session_with_notice(

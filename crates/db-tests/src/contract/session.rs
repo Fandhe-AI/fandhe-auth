@@ -11,6 +11,7 @@ mod insert;
 mod race;
 mod reauth;
 mod revocation_records;
+mod rotate;
 mod times;
 
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
@@ -19,6 +20,10 @@ pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_rac
 pub use reauth::reauthentication_cases;
 pub use revocation_records::{
     SessionRevocationEffects, SessionRevocationReadBack, connection_revocation_record_cases,
+};
+pub use rotate::{
+    SessionInterruptedRotate, SessionNoticeTargetSeed, SessionRotateInjection,
+    SessionRotationFixture, session_rotation_cases,
 };
 pub use times::{SessionValueHashSource, session_times_cases};
 

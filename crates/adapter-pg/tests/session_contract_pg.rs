@@ -2,22 +2,29 @@
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-21` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値だけを見る。行数の確認はここだけが持つ。
 
+mod common;
+use common::rand_secret;
+
 use fandhe_auth_adapter_pg::{
-    PgRevocationStore, PgSessionStore, install_revocation_schema, install_session_schema,
+    PgRevocationStore, PgSessionStore, SessionRotationFault, install_revocation_schema,
+    install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    Recorded, Rejection, SessionId, SessionOriginRevocation, SessionRecord, SessionRevocation,
-    SessionStore, SessionValueHash, StoreError,
+    NewRefresh, PresentedSession, Recorded, RefreshJti, Rejection, SessionId,
+    SessionOriginRevocation, SessionRecord, SessionRevocation, SessionStore, SessionValueHash,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
     session::{
-        SessionExpirySeed, SessionPausedTouch, SessionPresentedSeed, SessionValueHashSource,
-        TouchPause,
+        SessionExpirySeed, SessionInterruptedRotate, SessionLineageSeed, SessionNoticeTargetSeed,
+        SessionPausedTouch, SessionPresentedSeed, SessionRevocationEffects,
+        SessionRevocationReadBack, SessionRotateInjection, SessionValueHashSource, TouchPause,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
@@ -40,6 +47,23 @@ impl Store {
 
 const LIVE: &str = "SELECT 1 FROM auth_sessions \
     WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
+
+fn sha256(bytes: &[u8]) -> Vec<u8> {
+    // SECR-23: 平文は DB へ送らず、SHA-256 だけを送る。
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .to_vec()
+}
+
+const LINEAGE_REVOKED: &str = "SELECT l.revoked_at_ms IS NOT NULL FROM refresh_lineages l \
+    JOIN refresh_lineage_owners o ON o.lineage_id = l.lineage_id \
+    JOIN auth_sessions s ON s.row_id = o.session_row_id WHERE s.session_id_sha256 = $1";
+const RECORDS_AT: &str = "SELECT \
+    (SELECT count(*) FROM revocation_change_records WHERE kind = 'revocation' AND at_ms = $1) \
+    + (SELECT count(*) FROM session_change_records WHERE kind = 'revocation' AND at_ms = $1)";
+const NOTICES_FOR: &str = "SELECT count(*) FROM revocation_notice_targets t \
+    JOIN auth_sessions s ON s.row_id = t.session_row_id WHERE s.session_id_sha256 = ANY($1::bytea[])";
+const REVOKED_AT: &str = "SELECT revoked_at_ms FROM auth_sessions WHERE session_id_sha256 = $1";
 
 impl SessionExpirySeed for Store {
     fn seed_session_with_expiry(
@@ -100,6 +124,13 @@ impl SessionStore for Store {
         record: Recorded<SessionRecord>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.insert_session(record)
+    }
+    fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.rotate_session_with_notice(presented, record)
     }
     fn authenticate_session(
         &self,
@@ -168,6 +199,109 @@ impl SessionStore for Store {
         assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.assign_session_scope(assignment)
+    }
+}
+
+impl SessionInterruptedRotate for Store {
+    fn rotate_session_with_notice_interrupted(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+        at: SessionRotateInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let at = match at {
+            SessionRotateInjection::AfterRevoke => SessionRotationFault::AfterRevoke,
+            SessionRotateInjection::AfterNotice => SessionRotationFault::AfterNotice,
+            SessionRotateInjection::AfterSave => SessionRotationFault::AfterSave,
+        };
+        self.inner
+            .rotate_session_with_notice_interrupted(presented, record, at)
+    }
+}
+
+impl SessionNoticeTargetSeed for Store {
+    fn seed_notice_target(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let owners = PgRevocationStore::new(self.pool.clone());
+        let session = session.clone();
+        async move { owners.seed_session_client(&session, b"client-a").await }
+    }
+}
+
+/// 系列の準備と読み出し。系列はセッションの失効から導かず、系列の行の印を読む。
+impl SessionLineageSeed for Store {
+    fn seed_lineage_credential(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let owners = PgRevocationStore::new(self.pool.clone());
+        let session = session.clone();
+        async move {
+            let jti = RefreshJti::new(rand_secret().into_bytes()).ok_or(StoreError::Unknown)?;
+            let first = NewRefresh::new(jti, SecretString::new(rand_secret()), 1_000_000_000)
+                .ok_or(StoreError::Unknown)?;
+            owners.seed_session_lineage(&session, &first).await
+        }
+    }
+
+    fn lineage_credential_revoked(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let hash = sha256(session.expose().as_bytes());
+        async move {
+            let rows: Vec<bool> = sqlx::query_scalar(LINEAGE_REVOKED)
+                .bind(hash)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            match rows.as_slice() {
+                [revoked] => Ok(*revoked),
+                _ => Err(StoreError::Unknown),
+            }
+        }
+    }
+}
+
+/// 失効の記録は両方の表を数える（二重の記録を見逃さない）。
+impl SessionRevocationReadBack for Store {
+    fn revocation_effects(
+        &self,
+        sessions: &[SessionId],
+        at_ms: i64,
+    ) -> impl Future<Output = Result<SessionRevocationEffects, StoreError>> + Send {
+        let hashes: Vec<Vec<u8>> = sessions
+            .iter()
+            .map(|s| sha256(s.expose().as_bytes()))
+            .collect();
+        async move {
+            let records: i64 = sqlx::query_scalar(RECORDS_AT)
+                .bind(at_ms)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            let notices: i64 = sqlx::query_scalar(NOTICES_FOR)
+                .bind(&hashes)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            let mut revoked_at = Vec::with_capacity(hashes.len());
+            for hash in &hashes {
+                let at: Option<i64> = sqlx::query_scalar(REVOKED_AT)
+                    .bind(hash)
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(|_| StoreError::Unknown)?;
+                revoked_at.push(at);
+            }
+            Ok(SessionRevocationEffects {
+                records: usize::try_from(records).map_err(|_| StoreError::Unknown)?,
+                notices: usize::try_from(notices).map_err(|_| StoreError::Unknown)?,
+                revoked_at,
+            })
+        }
     }
 }
 
@@ -367,6 +501,47 @@ async fn session_times_cases_pass_on_reference_impl() {
     .await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (2, 0));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 入れ替えの契約ケース（SESS-10・AUDB-2。TASK-218）を流す。参照実装の合格で、組込み先の合格・確定に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_rotation_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(16)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::session_rotation_cases(),
+    )
+    .await;
+    let failures: Vec<_> = report
+        .outcomes
+        .iter()
+        .filter_map(|o| o.failure.clone())
+        .collect();
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (5, 0), "{failures:?}");
 
     pool.close().await;
     running.stop().expect("stops");

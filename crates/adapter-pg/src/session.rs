@@ -12,7 +12,31 @@ use fandhe_auth_core::db_contract::{
     SessionReauthentication, SessionRecord, SessionRevocation, SessionScope,
     SessionScopeAssignment, SessionStore, StoreError,
 };
-use sqlx::{PgPool, Row};
+use sqlx::postgres::PgArguments;
+use sqlx::query::Query;
+use sqlx::{PgPool, Postgres, Row, Transaction};
+
+use crate::revocation::revoke_presented_in;
+
+/// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れる。
+/// 検証を外さず、止めた誤りは必ず rollback して `Unknown` で返す（DPOL-30〜32）。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionRotationFault {
+    /// 旧い行の失効の後、通知の記録の前。
+    AfterRevoke,
+    /// 通知の記録の後。
+    AfterNotice,
+    /// 新しい行の保存の後、commit の前。
+    AfterSave,
+}
+
+/// 入れ替えの注入の指定。既定の build では常に何も止めない。
+#[cfg(feature = "fault-injection")]
+pub(crate) type RotationStop = Option<SessionRotationFault>;
+#[cfg(not(feature = "fault-injection"))]
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RotationStop;
 
 const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
 const LINEAGE_UNIQUE_KEY: &str = "auth_sessions_session_lineage_id_key";
@@ -153,6 +177,50 @@ fn row_key_from_value_hash(hash: &SessionRecord) -> Vec<u8> {
         .to_vec()
 }
 
+/// [`INSERT_SESSION`] の束縛。`names` は記録の種別名。
+fn insert_query(row: &SessionRecord, names: Vec<String>) -> Query<'static, Postgres, PgArguments> {
+    sqlx::query(INSERT_SESSION)
+        .bind(row_key_from_value_hash(row))
+        .bind(row.lineage().as_bytes().to_vec())
+        .bind(row.created_at_ms())
+        .bind(row.auth_time_ms())
+        .bind(row.expires_at_ms())
+        .bind(row.last_active_at_ms())
+        .bind(row.revoked_at_ms())
+        .bind(row.principal().as_bytes().to_vec())
+        .bind(names)
+}
+
+/// 入れ替えの記録は発行と失効が 1 件ずつのときだけ受け付ける（参照実装の仮置き。HOST-11・HOST-12）。
+fn is_rotation_record_pair(kinds: &[ChangeKind]) -> bool {
+    matches!(
+        kinds,
+        [ChangeKind::Issuance, ChangeKind::Revocation]
+            | [ChangeKind::Revocation, ChangeKind::Issuance]
+    )
+}
+
+/// 入れ替えの文の並び。旧い行の失効・記録・通知の後に新しい行を書く。commit は呼び出し側。
+async fn rotate_statements(
+    tx: &mut Transaction<'static, Postgres>,
+    presented_hash: &[u8],
+    row: &SessionRecord,
+    stop: RotationStop,
+) -> Result<(), StoreError> {
+    revoke_presented_in(tx, presented_hash, row.created_at_ms(), stop).await?;
+    // 失効の記録は上で書くので、新しい行の記録は発行だけ。
+    let r = insert_query(row, vec!["issuance".to_owned()])
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    inserted_from_rows(r.rows_affected(), 1)?;
+    #[cfg(feature = "fault-injection")]
+    if stop == Some(SessionRotationFault::AfterSave) {
+        return Err(StoreError::Unknown);
+    }
+    Ok(())
+}
+
 /// 作成の挿入行数（記録の件数ぶん）から契約の結果へ。種別 0 件・件数の不一致は成功にしない（HOST-11・AUDB-28）。
 fn inserted_from_rows(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
     if kinds_len != 0 && rows == kinds_len as u64 {
@@ -290,6 +358,46 @@ impl PgSessionStore {
             .map_err(|e| classify_sqlx(&e))
     }
 
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    #[cfg(feature = "fault-injection")]
+    pub fn rotate_session_with_notice_interrupted(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+        at: SessionRotationFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.rotate_with(presented, record, Some(at))
+    }
+
+    // 旧い行の失効・通知と新しい行の保存を 1 つのトランザクションで書く（SESS-10・AUDB-2・AUDB-62）。
+    // `install_revocation_schema` で表を作ってあることが前提。試験専用で、合格は確定に数えない（ACPT-7）。
+    fn rotate_with(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+        stop: RotationStop,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let hash = session_id_sha256(&presented_session_id(presented));
+        let (row, records) = record.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        async move {
+            // HOST-11・HOST-12: 記録の欠け・余分は DB に触れず失敗にする。
+            if !is_rotation_record_pair(&kinds) {
+                return Err(StoreError::Unknown);
+            }
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            match rotate_statements(&mut tx, &hash, &row, stop).await {
+                Ok(()) => tx.commit().await.map_err(|e| classify_sqlx(&e)),
+                Err(e) => {
+                    // rollback の完了を待つ。drop だけに任せない（AUDB-62）。
+                    let _ = tx.rollback().await;
+                    Err(e)
+                }
+            }
+        }
+    }
+
     /// 試験の準備専用: 提示された値に対応する `SessionId`（`seed_session` などに渡す）。契約の操作ではない。
     pub fn session_id_for_presented(&self, presented: &PresentedSession) -> SessionId {
         presented_session_id(presented)
@@ -309,7 +417,6 @@ impl SessionStore for PgSessionStore {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         let pool = self.pool.clone();
         let (row, records) = record.into_parts();
-        let key = row_key_from_value_hash(&row);
         let names: Option<Vec<String>> = records
             .iter()
             .map(|r| kind_name(r.kind()).map(str::to_owned))
@@ -321,21 +428,20 @@ impl SessionStore for PgSessionStore {
             if n == 0 {
                 return Err(StoreError::Unknown);
             }
-            sqlx::query(INSERT_SESSION)
-                .bind(key)
-                .bind(row.lineage().as_bytes().to_vec())
-                .bind(row.created_at_ms())
-                .bind(row.auth_time_ms())
-                .bind(row.expires_at_ms())
-                .bind(row.last_active_at_ms())
-                .bind(row.revoked_at_ms())
-                .bind(row.principal().as_bytes().to_vec())
-                .bind(names)
+            insert_query(&row, names)
                 .execute(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))
                 .and_then(|r| inserted_from_rows(r.rows_affected(), n))
         }
+    }
+
+    fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.rotate_with(presented, record, RotationStop::default())
     }
 
     fn authenticate_session(
@@ -647,6 +753,23 @@ mod tests {
         );
         assert!(ia.expose() != v.expose());
         assert_eq!(session_id_sha256(&ia).len(), 32);
+    }
+
+    #[test]
+    fn rotation_record_pair_requires_exactly_both() {
+        use ChangeKind::{Issuance, Link, Revocation};
+        assert!(is_rotation_record_pair(&[Issuance, Revocation]));
+        assert!(is_rotation_record_pair(&[Revocation, Issuance]));
+        for bad in [
+            &[][..],
+            &[Issuance],
+            &[Revocation],
+            &[Issuance, Issuance],
+            &[Issuance, Link],
+            &[Issuance, Revocation, Link],
+        ] {
+            assert!(!is_rotation_record_pair(bad), "{bad:?}");
+        }
     }
 
     #[test]

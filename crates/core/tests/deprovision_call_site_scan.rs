@@ -36,7 +36,7 @@ const MIN_FILES: usize = 100;
 
 /// `(ファイル, 語, 件数)`。宣言・定義・実装と、入口の中の呼び出し。
 /// `api_key/memory_store.rs` は試験専用の module だが、ファイル名が試験の形でないので走査して固定する。
-const EXPECTED: [(&str, &str, usize); 40] = [
+const EXPECTED: [(&str, &str, usize); 41] = [
     (
         "adapter-pg/src/recovery_code.rs",
         "revoke_unused_recovery_codes",
@@ -68,6 +68,8 @@ const EXPECTED: [(&str, &str, usize); 40] = [
         1,
     ),
     ("adapter-pg/src/session.rs", "revoke_session", 1),
+    // 試験専用の参照実装の trait の実装（定義の行だけ）。
+    ("adapter-pg/src/session.rs", "rotate_session_with_notice", 1),
     (
         "adapter-pg/src/session.rs",
         "revoke_sessions_by_connection",
