@@ -15,6 +15,10 @@ use fandhe_auth_core::db_contract::{
     SessionStore, SigningKeyId, SigningKeyStore, StoreError, TokenStore, WebauthnState,
     WebauthnStateId, WebauthnStateStore,
 };
+use fandhe_auth_core::db_contract::{
+    ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSid, PairwiseSidKey, PairwiseSub,
+    PairwiseSubKey,
+};
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::audit::{
@@ -31,6 +35,10 @@ use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
     RedeemInjection, RedemptionEffects, ReinvitationSeed,
+};
+use fandhe_auth_db_tests::contract::pairwise_id::PairwiseIdReadBack;
+use fandhe_auth_db_tests::contract::pairwise_id::tamper::{
+    PairwiseTamperOp, PairwiseTamperOutcome, PairwiseTamperProbe,
 };
 use fandhe_auth_db_tests::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
@@ -955,6 +963,67 @@ impl IssuanceStore for Unit {
     }
 }
 
+impl PairwiseIdStore for Unit {
+    fn obtain_pairwise_sub(
+        &self,
+        _: &PairwiseSubKey,
+        _: &PairwiseSub,
+        _: i64,
+    ) -> impl Future<Output = Result<ObtainedSub, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn find_pairwise_sub(
+        &self,
+        _: &PairwiseSubKey,
+    ) -> impl Future<Output = Result<Option<PairwiseSub>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn obtain_pairwise_sid(
+        &self,
+        _: &PairwiseSidKey,
+        _: &PairwiseSid,
+        _: i64,
+    ) -> impl Future<Output = Result<ObtainedSid, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn find_pairwise_sid(
+        &self,
+        _: &PairwiseSidKey,
+    ) -> impl Future<Output = Result<Option<PairwiseSid>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl PairwiseIdReadBack for Unit {
+    fn count_sub_rows(
+        &self,
+        _: &PairwiseSubKey,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn count_sid_rows(
+        &self,
+        _: &PairwiseSidKey,
+    ) -> impl Future<Output = Result<u64, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl PairwiseTamperProbe for Unit {
+    fn try_tamper_sub(
+        &self,
+        _: &PairwiseSubKey,
+        _: PairwiseTamperOp,
+    ) -> impl Future<Output = PairwiseTamperOutcome> + Send {
+        std::future::ready(PairwiseTamperOutcome::Failed)
+    }
+    fn try_tamper_sid(
+        &self,
+        _: &PairwiseSidKey,
+        _: PairwiseTamperOp,
+    ) -> impl Future<Output = PairwiseTamperOutcome> + Send {
+        std::future::ready(PairwiseTamperOutcome::Failed)
+    }
+}
+
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(Waker::noop());
@@ -1314,5 +1383,18 @@ fn grant_suite_covers_exactly_the_five_tables() {
     assert!(ids.windows(2).all(|w| w[0] != w[1]), "duplicate case id");
     for table in contract::grant_suite::TABLES {
         assert!(!contract::grant_suite::ids_of(table).is_empty(), "{table}");
+    }
+}
+
+#[test]
+fn pairwise_id_tables_have_five_cases_and_unknown_is_a_failure() {
+    // 保存の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    for (table, n) in [
+        (contract::pairwise_id::cases(), 3),
+        (contract::pairwise_id::use_order::use_order_cases(), 1),
+        (contract::pairwise_id::tamper::tamper_cases(), 1),
+    ] {
+        let (report, calls) = run(table);
+        assert_eq!((report.executed(), report.failed(), calls), (n, n, n));
     }
 }
