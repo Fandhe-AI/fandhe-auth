@@ -159,7 +159,7 @@ sd_reset
 sd_lock || fail "sign-deps: SD14 prepare lock" "cannot generate lockfile"
 sd_crate core "[dependencies]
 ${sd_axum}"
-sd_check "SD14 stale lock -> 2" 2 "cannot"
+sd_check "SD14 stale lock -> 2" 2 "cannot list workspace members"
 sd_reset
 sd_lock || fail "sign-deps: SD15 prepare lock" "cannot generate lockfile"
 sed "/^  'http|/d" "${HOOKS_DIR}/../check-lib-deps.sh" > "${sd}/scripts/check-lib-deps.sh"
@@ -168,5 +168,11 @@ cp "${HOOKS_DIR}/../check-lib-deps.sh" "${sd}/scripts/check-lib-deps.sh"
 sd_args=(--skip)
 sd_check "SD16 any argument -> 2" 2 "check-sign-deps.sh"
 sd_args=()
+# 代表名の確認の 2 つの失敗（代表名に当たらない・当たってはならない名前に当たる）。写しの表の行を消す・差し替える。
+sed "/^  'http|exact|axum'\$/d" "${HOOKS_DIR}/../check-lib-deps.sh" > "${sd}/scripts/check-lib-deps.sh"
+sd_check "SD17 representative not matched -> 2" 2 "HTTP representative not matched (axum)"
+sed "s/^  'http|exact|axum-core'\$/  'http|exact|tokio'/" "${HOOKS_DIR}/../check-lib-deps.sh" > "${sd}/scripts/check-lib-deps.sh"
+sd_check "SD18 table matches a name that must not match -> 2" 2 "derived table matches a name that must not match (tokio)"
+cp "${HOOKS_DIR}/../check-lib-deps.sh" "${sd}/scripts/check-lib-deps.sh"
 
 finish "part 36"
