@@ -221,7 +221,7 @@ crate を 1 つずつ指定して `--all-features` を流すと、`secret` 以�
 
 ### 2. 基準
 
-- 対象: `origin/main` の `a1d4e302`。`Cargo.lock` の blob は `f4332209`。cargo 1.100.0、rustc 1.100.0。2026-12-23 に測った。
+- 対象: `origin/main` の `289e5cd7`。`Cargo.lock` の blob は `5a583edd`。cargo 1.100.0、rustc 1.100.0。2026-12-23 に測った。
 - spec の pin: `e28b49f5`。GitHub の API で読んだ。`D-2026-12-19-4`・`D-2026-12-17-5` は 01 の決定の記録を、`D-2026-12-22-5` の (3)(a) は `DPOL-46` の追記と `05-tasks.md` の扱いの行を読んだ。
 
 ### 3. 決まっている向き
@@ -252,7 +252,7 @@ crate を 1 つずつ指定して `--all-features` を流すと、`secret` 以�
 | `make lib-deps` | 0。本体 4 crate の禁止の依存は 0 件（禁止の表に `ring`・`aws-lc-rs` は無い） |
 | `make jwt-backend` | 0。出力は `jwt crates=0`・`backends=0`。本番の木に JWT の crate が無いための合格で、backend を確かめた結果ではない |
 
-- `ring` の根は 2/4-4 の表と同じ形である。通常の依存は試験専用の `adapter-pg`・`rp-stub`、dev の直接の依存は `core`・`plugin-oidc`・`it-harness`・`load-harness`。ほかに `rustls` と `rustls-webpki`（`sqlx` 経由）からの辺がある。
+- `ring` の根は、2/4-4 の表に無い `minimal-host`（試験専用）の通常の直接の依存が加わった。ほかは表と同じ形である。通常の依存は試験専用の `adapter-pg`・`minimal-host`・`rp-stub`、dev の直接の依存は `core`・`plugin-oidc`・`it-harness`・`load-harness`。ほかに `rustls` と `rustls-webpki`（`sqlx` 経由）からの辺がある。
 - 段階 1 の 5 crate の通常と build の依存に、`ring`・`aws-lc-rs`・`rustls` は現れない。
 
 ### 5. 本体に署名などの crate を足すときの手順
@@ -272,7 +272,7 @@ crate を 1 つずつ指定して `--all-features` を流すと、`secret` 以�
 
 ### 6. 限界と気づき
 
-- 通常・build の依存に `ring` が入ることを止める専用の検査は無い。`make jwt-backend` が許す backend は `aws-lc-rs` と `ring` の両方である。レビューで見る。検査を足すかは人が決める。
+- 通常・build の依存に `ring` が入ることを止める専用の検査は無い。`make jwt-backend` が許す backend は `aws-lc-rs` と `ring` の両方である。`make secret-deps` の許可の表は `secret` だけに掛かる。レビューで見る。検査を足すかは人が決める。
 - `Cargo.lock` の `aws-lc-rs` は 1.19.0（`trial-deps` の dev だけ）で、`D-2026-12-17-5` の (3)(c)(i) の下限 1.20.0 より前の版である。この段では上げない。
 - 組込み先の最終のバイナリは対象外である。
 - CI は `PROD_FEATURES` を設定していないので、これを読む検査は、非既定の feature を自動では合否の対象にしない。手順の 6 の指定は手で行う。
