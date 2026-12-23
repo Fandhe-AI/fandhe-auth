@@ -189,6 +189,59 @@ fn plg_30_rejects_invalid_document() {
 }
 
 #[test]
+fn plg_30_rejects_wrong_value_types() {
+    for raw in ["123", "null", "true", "{}", "[\"https://idp.example\"]"] {
+        let body = format!("{{\"issuer\":{raw},\"jwks_uri\":\"{JWKS}\"}}");
+        let fake = Fake::reply(200, body);
+        assert_eq!(
+            run(ISSUER, &fake).unwrap_err(),
+            PluginError::Issuer,
+            "issuer: {raw}"
+        );
+    }
+    for raw in [
+        "123",
+        "null",
+        "true",
+        "{}",
+        "[\"https://idp.example/jwks\"]",
+    ] {
+        let body = format!("{{\"issuer\":\"{ISSUER}\",\"jwks_uri\":{raw}}}");
+        let fake = Fake::reply(200, body);
+        assert_eq!(
+            run(ISSUER, &fake).unwrap_err(),
+            PluginError::InvalidResponse,
+            "jwks_uri: {raw}"
+        );
+    }
+}
+
+#[test]
+fn plg_30_rejects_duplicate_issuer_key_and_non_object() {
+    let other = "https://other.example";
+    for body in [
+        format!("{{\"issuer\":\"{ISSUER}\",\"jwks_uri\":\"{JWKS}\",\"issuer\":\"{other}\"}}"),
+        // エスケープを解くと同じ名前になる形。
+        format!("{{\"issuer\":\"{ISSUER}\",\"jwks_uri\":\"{JWKS}\",\"\\u0069ssuer\":\"{other}\"}}"),
+        format!("[{}]", document(ISSUER, JWKS)),
+    ] {
+        let fake = Fake::reply(200, body.clone());
+        assert_eq!(
+            run(ISSUER, &fake).unwrap_err(),
+            PluginError::InvalidResponse,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn plg_30_compares_values_after_unescaping() {
+    let body = document(r"https:\/\/idp.example", r"https:\/\/idp.example\/jwks");
+    let fake = Fake::reply(200, body);
+    run(ISSUER, &fake).unwrap();
+}
+
+#[test]
 fn plg_30_refuses_to_send_for_other_connection_or_unsafe_issuer() {
     let fake = Fake::reply(200, document(ISSUER, JWKS));
     let r = block_on(verify_connection_discovery(
