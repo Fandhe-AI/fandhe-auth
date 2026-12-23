@@ -296,3 +296,6 @@ pub(crate) mod rejection_tests;
 
 #[cfg(test)]
 pub(crate) mod recovery_rejection_tests;
+
+#[cfg(test)]
+mod fixation_tests;
