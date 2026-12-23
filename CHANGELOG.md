@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::pairwise_id`（`cases`〔3 件〕・`use_order::use_order_cases`・`tamper::tamper_cases`・複数プロセスの枠 `race` と、試験専用の `PairwiseIdReadBack`・`PairwiseTamperProbe`）を追加した（`TASK-707` 5/8・`AUDB-72`・`LIB-12`）。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: `sub`・`sid` の保存を実装する側は、新しい表を流すなら `PairwiseIdReadBack` を実装し、更新・削除の拒否の表（`tamper_cases`）も流すなら `PairwiseTamperProbe` も実装する（既定の実装は無い）。流さなければ変更は不要。
 - `fandhe-auth-core` の `SecretError` に `Unavailable`（接続障害）・`Timeout`（時間切れ。応答なしを含む）・`PermissionDenied`（権限なし）を追加した（`TASK-722` 2/8・`HOST-5`）。名前は仮称で人の確認待ち。`non_exhaustive` の列挙への追加で、互換を保つ（破壊的変更ではない）。
 - **破壊的変更**: `fandhe-auth-core` に、戻り先・保留した認可要求の表示・passkey の操作の開始・本人のセッションの一覧の 4 つの判定の契約テストを追加した（`TASK-774` 7/8・`LIB-12`。試験の中だけ）。
   公開 API と既存の判定は変えない。組込み先が流す公開の契約の部品は作っていない。契約テストの追加は印を付ける側に倒した。
