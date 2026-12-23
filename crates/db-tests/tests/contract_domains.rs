@@ -1349,10 +1349,10 @@ fn session_times_table_has_two_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn session_rotation_table_has_five_cases_and_unknown_is_a_failure() {
+fn session_rotation_table_has_six_cases_and_unknown_is_a_failure() {
     // 準備と操作の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::session_rotation_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
+    assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
 }
 
 #[test]

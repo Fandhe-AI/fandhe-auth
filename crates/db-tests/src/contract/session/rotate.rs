@@ -98,7 +98,8 @@ impl<T> SessionRotationFixture for T where
 
 /// 入れ替えの契約のケース表。
 /// [0] 旧い値は拒否され新しい値だけが通る、[1] 一致なしは新しい行だけ、[2] 重複は旧い行も変えない、
-/// [3] 途中の失敗は何も変えない、[4] 同じ旧い値の並行の呼び出し。
+/// [3] 途中の失敗は何も変えない、[4] 同じ旧い値の並行の呼び出し、[5] 追加の記録を持つ入れ替えも成功する。
+/// [5] が見るのは受け付けと発行・失効の効果だけで、追加の記録が残ることは読み返しの口が無いので確かめない。
 pub fn session_rotation_cases<S: SessionRotationFixture>() -> Vec<Case<S>> {
     vec![
         Case {
@@ -120,6 +121,10 @@ pub fn session_rotation_cases<S: SessionRotationFixture>() -> Vec<Case<S>> {
         Case {
             id: "SESS-10/rotate-concurrent",
             run: concurrent::<S>,
+        },
+        Case {
+            id: "HOST-11/rotate-extra-record",
+            run: extra_record::<S>,
         },
     ]
 }
@@ -576,6 +581,38 @@ fn concurrent<S: SessionRotationFixture>(store: &S) -> CaseFuture<'_> {
                 for new in news.iter().take(live) {
                     accepted(store, stage, new, &who, at).await?;
                 }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 必須の 2 種別に記録を足した入れ替え。一致ありと一致なしの両方を流す。
+fn extra_record<S: SessionRotationFixture>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        const CASE: u8 = 5;
+        for (n, matched, stage) in [(0u16, true, "matched"), (1, false, "without match")] {
+            let at = rotate_at(CASE, n);
+            let who = owner(CASE, n, 0)?;
+            let old = if matched {
+                Some(seed(store, CASE, n, 0, who.clone(), EXPIRES).await?)
+            } else {
+                None
+            };
+            // 一致なしの側で渡す、どの行にも無い値。
+            let unknown = value(CASE, n, 2)?;
+            let new = value(CASE, n, 1)?;
+            let record = row(store, mark(CASE, n, 1), &who, &new, at, EXPIRES)?;
+            let target = old.as_ref().map_or(&unknown, |o| &o.value);
+            store
+                .rotate_session_with_notice(target, rotation(record).with_kind(ChangeKind::Link))
+                .await
+                .map_err(|_| format!("{stage}: rotate not ok"))?;
+            accepted(store, stage, &new, &who, at).await?;
+            issued(store, stage, at, 1).await?;
+            match &old {
+                Some(old) => revoked_once(store, stage, old, at).await?,
+                None => effects(store, stage, &[], at, 0, 0, &[]).await?,
             }
         }
         Ok(())

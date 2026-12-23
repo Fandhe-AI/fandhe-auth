@@ -56,6 +56,7 @@ enum Mode {
     KeepsLineage,
     DropsIssuance,
     IssuanceBeforeCommit,
+    RejectsExtraRecord,
 }
 
 fn mark_of(bytes: &[u8]) -> u64 {
@@ -163,27 +164,33 @@ impl Rotations {
         old: u64,
         new: u64,
         record: SessionRecord,
+        kinds: usize,
         stop: Option<SessionRotateInjection>,
     ) -> Result<(), StoreError> {
         use SessionRotateInjection::{AfterNotice, AfterRevoke, AfterSave};
         let (mode, at_ms) = (self.mode, record.created_at_ms());
         yield_once().await;
+        if mode == Mode::RejectsExtraRecord && kinds > 2 {
+            return Err(StoreError::Unknown);
+        }
         match mode {
-            Mode::Control | Mode::InclusiveExpiry | Mode::KeepsLineage | Mode::DropsIssuance => {
-                self.tx(|s| {
-                    let found = s.live(old, at_ms, mode);
-                    if let Some(i) = found {
-                        s.revoke(i, at_ms, mode);
-                    }
-                    stop_at(stop, AfterRevoke)?;
-                    if let Some(i) = found {
-                        s.notify(i);
-                    }
-                    stop_at(stop, AfterNotice)?;
-                    s.save(&record, new, mode)?;
-                    stop_at(stop, AfterSave)
-                })
-            }
+            Mode::Control
+            | Mode::InclusiveExpiry
+            | Mode::KeepsLineage
+            | Mode::DropsIssuance
+            | Mode::RejectsExtraRecord => self.tx(|s| {
+                let found = s.live(old, at_ms, mode);
+                if let Some(i) = found {
+                    s.revoke(i, at_ms, mode);
+                }
+                stop_at(stop, AfterRevoke)?;
+                if let Some(i) = found {
+                    s.notify(i);
+                }
+                stop_at(stop, AfterNotice)?;
+                s.save(&record, new, mode)?;
+                stop_at(stop, AfterSave)
+            }),
             Mode::SaveAfterRevokeCommit => {
                 self.tx(|s| {
                     let found = s.live(old, at_ms, mode);
@@ -286,9 +293,9 @@ impl Rotations {
         stop: Option<SessionRotateInjection>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let old = mark_of(&self.session_value_hash(presented).expose()[..]);
-        let (record, _) = record.into_parts();
+        let (record, records) = record.into_parts();
         let new = mark_of(&record.value_hash().expose()[..]);
-        self.run(old, new, record, stop)
+        self.run(old, new, record, records.len(), stop)
     }
 }
 
@@ -489,6 +496,7 @@ const C1: &str = "SESS-10/rotate-without-live-match";
 const C2: &str = "SESS-10/rotate-duplicate-keeps-old";
 const C3: &str = "AUDB-2/rotate-injection";
 const C4: &str = "SESS-10/rotate-concurrent";
+const C5: &str = "HOST-11/rotate-extra-record";
 
 macro_rules! spec {
     ($id:literal, $shape:ident, $mode:ident, $targets:expr, $failed:expr) => {
@@ -505,7 +513,7 @@ macro_rules! spec {
     };
 }
 
-const SPECS: [Spec; 8] = [
+const SPECS: [Spec; 9] = [
     spec!(
         "rotate-save-after-revoke-commit",
         SeparateAutocommit,
@@ -546,14 +554,14 @@ const SPECS: [Spec; 8] = [
         SkipsLineageRevocation,
         KeepsLineage,
         &[C0],
-        &[C0, C1, C3, C4]
+        &[C0, C1, C3, C4, C5]
     ),
     spec!(
         "rotate-drops-issuance",
         SkipsIssuanceRecord,
         DropsIssuance,
         &[C0],
-        &[C0, C1, C3, C4]
+        &[C0, C1, C3, C4, C5]
     ),
     spec!(
         "rotate-issuance-before-commit",
@@ -561,6 +569,13 @@ const SPECS: [Spec; 8] = [
         IssuanceBeforeCommit,
         &[C2, C3],
         &[C2, C3, C4]
+    ),
+    spec!(
+        "rotate-rejects-extra-record",
+        RejectsExtraRecord,
+        RejectsExtraRecord,
+        &[C5],
+        &[C5]
     ),
 ];
 
@@ -576,10 +591,10 @@ fn control_passes_rotation_table() {
         .iter()
         .filter_map(|o| o.failure.clone())
         .collect();
-    assert_eq!((r.executed(), r.failed()), (5, 0), "{failures:?}");
+    assert_eq!((r.executed(), r.failed()), (6, 0), "{failures:?}");
     assert_eq!(
         r.outcomes.iter().map(|o| o.id).collect::<Vec<_>>(),
-        [C0, C1, C2, C3, C4]
+        [C0, C1, C2, C3, C4, C5]
     );
 }
 

@@ -191,13 +191,23 @@ fn insert_query(row: &SessionRecord, names: Vec<String>) -> Query<'static, Postg
         .bind(names)
 }
 
-/// 入れ替えの記録は発行と失効が 1 件ずつのときだけ受け付ける（参照実装の仮置き。HOST-11・HOST-12）。
-fn is_rotation_record_pair(kinds: &[ChangeKind]) -> bool {
-    matches!(
-        kinds,
-        [ChangeKind::Issuance, ChangeKind::Revocation]
-            | [ChangeKind::Revocation, ChangeKind::Issuance]
-    )
+/// 入れ替えで新しい行に書く記録の種別名（渡された順）。`Revocation` は旧い行の失効と一緒に書くので含めない。
+///
+/// `Issuance` か `Revocation` の欠け・未知の種別は `None`（HOST-11・HOST-12）。
+/// `Revocation` の重複も `None`（契約に定めが無いので参照実装の仮置き）。ほかの追加の記録は落とさない（HOST-11・AUDB-2）。
+fn rotation_new_row_kind_names(kinds: &[ChangeKind]) -> Option<Vec<String>> {
+    let revocations = kinds
+        .iter()
+        .filter(|k| **k == ChangeKind::Revocation)
+        .count();
+    if revocations != 1 || !kinds.contains(&ChangeKind::Issuance) {
+        return None;
+    }
+    kinds
+        .iter()
+        .filter(|k| **k != ChangeKind::Revocation)
+        .map(|k| kind_name(*k).map(str::to_owned))
+        .collect()
 }
 
 /// 入れ替えの文の並び。旧い行の失効・記録・通知の後に新しい行を書く。commit は呼び出し側。
@@ -205,15 +215,17 @@ async fn rotate_statements(
     tx: &mut Transaction<'static, Postgres>,
     presented_hash: &[u8],
     row: &SessionRecord,
+    names: Vec<String>,
     stop: RotationStop,
 ) -> Result<(), StoreError> {
     revoke_presented_in(tx, presented_hash, row.created_at_ms(), stop).await?;
-    // 失効の記録は上で書くので、新しい行の記録は発行だけ。
-    let r = insert_query(row, vec!["issuance".to_owned()])
+    // 失効の記録は上で書く。残りの記録は、旧い行の一致の有無によらず新しい行に書く。
+    let n = names.len();
+    let r = insert_query(row, names)
         .execute(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
-    inserted_from_rows(r.rows_affected(), 1)?;
+    inserted_from_rows(r.rows_affected(), n)?;
     #[cfg(feature = "fault-injection")]
     if stop == Some(SessionRotationFault::AfterSave) {
         return Err(StoreError::Unknown);
@@ -382,12 +394,10 @@ impl PgSessionStore {
         let (row, records) = record.into_parts();
         let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         async move {
-            // HOST-11・HOST-12: 記録の欠け・余分は DB に触れず失敗にする。
-            if !is_rotation_record_pair(&kinds) {
-                return Err(StoreError::Unknown);
-            }
+            // HOST-11・HOST-12: 受け付けない記録の組は DB に触れず失敗にする。
+            let names = rotation_new_row_kind_names(&kinds).ok_or(StoreError::Unknown)?;
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-            match rotate_statements(&mut tx, &hash, &row, stop).await {
+            match rotate_statements(&mut tx, &hash, &row, names, stop).await {
                 Ok(()) => tx.commit().await.map_err(|e| classify_sqlx(&e)),
                 Err(e) => {
                     // rollback の完了を待つ。drop だけに任せない（AUDB-62）。
@@ -756,19 +766,28 @@ mod tests {
     }
 
     #[test]
-    fn rotation_record_pair_requires_exactly_both() {
+    fn rotation_records_require_both_and_keep_extras() {
         use ChangeKind::{Issuance, Link, Revocation};
-        assert!(is_rotation_record_pair(&[Issuance, Revocation]));
-        assert!(is_rotation_record_pair(&[Revocation, Issuance]));
+        for (kinds, want) in [
+            (&[Issuance, Revocation][..], &["issuance"][..]),
+            (&[Revocation, Issuance], &["issuance"]),
+            (&[Issuance, Revocation, Link], &["issuance", "link"]),
+            (&[Link, Revocation, Issuance], &["link", "issuance"]),
+            (&[Issuance, Issuance, Revocation], &["issuance", "issuance"]),
+        ] {
+            let names = rotation_new_row_kind_names(kinds).expect("accepted");
+            assert_eq!(names, want, "{kinds:?}");
+        }
         for bad in [
             &[][..],
             &[Issuance],
             &[Revocation],
             &[Issuance, Issuance],
             &[Issuance, Link],
-            &[Issuance, Revocation, Link],
+            &[Revocation, Link],
+            &[Issuance, Revocation, Revocation],
         ] {
-            assert!(!is_rotation_record_pair(bad), "{bad:?}");
+            assert_eq!(rotation_new_row_kind_names(bad), None, "{bad:?}");
         }
     }
 

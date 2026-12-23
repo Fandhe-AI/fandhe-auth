@@ -83,6 +83,8 @@ pub enum Shape {
     FindIgnoresBinding,
     /// 入れ替えで新しい行の発行の記録を書かない（SESS-10・AUDB-2）。
     SkipsIssuanceRecord,
+    /// 入れ替えで必須の 2 種別より多い記録を持つ要求を拒否する（HOST-11・AUDB-2）。
+    RejectsExtraRecord,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

@@ -10,9 +10,9 @@ use fandhe_auth_adapter_pg::{
     install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    NewRefresh, PresentedSession, Recorded, RefreshJti, Rejection, SessionId,
-    SessionOriginRevocation, SessionRecord, SessionRevocation, SessionStore, SessionValueHash,
-    StoreError,
+    ChangeKind, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection,
+    SessionId, SessionLineageId, SessionOriginRevocation, SessionRecord, SessionRevocation,
+    SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -557,7 +557,140 @@ async fn session_rotation_cases_pass_on_reference_impl() {
         .filter_map(|o| o.failure.clone())
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (5, 0), "{failures:?}");
+    assert_eq!((report.executed(), report.failed()), (6, 0), "{failures:?}");
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 行の鍵に結び付く記録の種別（名前順）。
+const KINDS_OF_ROW: &str = "SELECT r.kind FROM session_change_records r \
+    JOIN auth_sessions s ON s.row_id = r.session_row_id \
+    WHERE s.session_id_sha256 = $1 ORDER BY r.kind";
+const ROWS_OF_KEY: &str = "SELECT count(*) FROM auth_sessions WHERE session_id_sha256 = $1";
+
+/// 入れ替えに足した記録は、旧い行の一致の有無によらず新しい行に残る（AUDB-2・HOST-11）。
+/// 必須の記録を欠く入れ替えは、何も変えず誤りになる（HOST-11・HOST-12）。
+/// 契約の読み返しは発行と失効しか数えないので、ここで行ごとの種別を読む。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn rotation_keeps_extra_records_on_new_row() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let store = Store::new(&pool);
+    let presented =
+        || PresentedSession::new(SecretString::new(rand_secret())).expect("presented value");
+    let record = |lineage: u8, p: &PresentedSession, at_ms: i64| {
+        SessionRecord::at_login(
+            SessionLineageId::new(vec![0xE7, lineage]).expect("lineage"),
+            PrincipalId::new(vec![0xE7]).expect("principal"),
+            store.session_value_hash(p),
+            at_ms,
+            1_000_000,
+        )
+    };
+    let kinds_of = async |p: &PresentedSession| -> Vec<String> {
+        let id = store.inner.session_id_for_presented(p);
+        sqlx::query_scalar(KINDS_OF_ROW)
+            .bind(sha256(id.expose().as_bytes()))
+            .fetch_all(&pool)
+            .await
+            .expect("kinds")
+    };
+    let rotation = |r: SessionRecord| {
+        Recorded::new(r, ChangeKind::Issuance)
+            .with_kind(ChangeKind::Revocation)
+            .with_kind(ChangeKind::Link)
+    };
+
+    let (old, new) = (presented(), presented());
+    store
+        .insert_session(Recorded::new(record(0, &old, 1_000), ChangeKind::Issuance))
+        .await
+        .expect("setup");
+    store
+        .rotate_session_with_notice(&old, rotation(record(1, &new, 2_000)))
+        .await
+        .expect("rotate matched");
+    assert_eq!(kinds_of(&new).await, ["issuance", "link"]);
+    // 旧い行の失効の記録は別の表なので、ここに増えた種別が無いことだけを見る。
+    assert_eq!(kinds_of(&old).await, ["issuance"]);
+    let old_id = store.inner.session_id_for_presented(&old);
+    let effects = store
+        .revocation_effects(std::slice::from_ref(&old_id), 2_000)
+        .await
+        .expect("effects");
+    assert_eq!(
+        (effects.records, effects.revoked_at),
+        (1, vec![Some(2_000)])
+    );
+
+    let fresh = presented();
+    store
+        .rotate_session_with_notice(&presented(), rotation(record(2, &fresh, 3_000)))
+        .await
+        .expect("rotate without match");
+    assert_eq!(kinds_of(&fresh).await, ["issuance", "link"]);
+    let effects = store.revocation_effects(&[], 3_000).await.expect("effects");
+    assert_eq!(effects.records, 0);
+
+    // 通知の件数が常に 0 にならないよう、旧い行に通知の宛先を置く。
+    let kept = presented();
+    store
+        .insert_session(Recorded::new(record(3, &kept, 1_000), ChangeKind::Issuance))
+        .await
+        .expect("setup");
+    let kept_id = store.inner.session_id_for_presented(&kept);
+    store.seed_notice_target(&kept_id).await.expect("target");
+    let observed = async |at_ms: i64| {
+        let e = store
+            .revocation_effects(std::slice::from_ref(&kept_id), at_ms)
+            .await
+            .expect("effects");
+        (e.records, e.notices, e.revoked_at)
+    };
+    for (lineage, only, at_ms) in [
+        (4, ChangeKind::Issuance, 4_000),
+        (5, ChangeKind::Revocation, 5_000),
+    ] {
+        let next = presented();
+        let result = store
+            .rotate_session_with_notice(&kept, Recorded::new(record(lineage, &next, at_ms), only))
+            .await;
+        assert_eq!(result, Err(StoreError::Unknown), "{only:?}");
+        let next_id = store.inner.session_id_for_presented(&next);
+        let rows: i64 = sqlx::query_scalar(ROWS_OF_KEY)
+            .bind(sha256(next_id.expose().as_bytes()))
+            .fetch_one(&pool)
+            .await
+            .expect("rows");
+        assert_eq!(rows, 0, "{only:?}");
+        assert_eq!(observed(at_ms).await, (0, 0, vec![None]), "{only:?}");
+        let live = store.authenticate_session(&kept, at_ms).await;
+        assert!(matches!(live, Ok(Some(_))), "{only:?}");
+    }
+    // 陽性対照: 同じ旧い行は、揃った組では失効の記録と通知が 1 件ずつ増える。
+    store
+        .rotate_session_with_notice(&kept, rotation(record(6, &presented(), 6_000)))
+        .await
+        .expect("rotate kept");
+    assert_eq!(observed(6_000).await, (1, 1, vec![Some(6_000)]));
 
     pool.close().await;
     running.stop().expect("stops");
