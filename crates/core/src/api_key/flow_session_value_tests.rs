@@ -20,11 +20,14 @@ use super::store_contract_tests::run;
 use super::verify_tests::{EXP, mint, plain, prefix, put, verify};
 use crate::auth_event_sink::AuthEvent;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected};
+use crate::db_contract::SessionScope;
 use crate::host_authorizer::Decision;
 use crate::host_authorizer::fake::{FakeHostAuthorizer, Injected as HostInjected};
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
-use crate::session_value::completion_tests::{Model, grant_standard, person, presented};
+use crate::session_value::completion_tests::{
+    Model, attempt_reauthentication, authentication_of, grant_standard, person, presented,
+};
 use crate::session_value::recovery_rejection_tests::{
     ALL_PATHS, EndingPath, complete_if_on_path, login_on_path, prepare_recovery,
 };
@@ -287,5 +290,73 @@ fn a_store_widening_recovery_sessions_is_detected() {
         let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));
         assert!(out.is_ok(), "completed {op:?}");
         assert!(keys.took_effect(op, 1), "completed {op:?}: effect");
+    }
+}
+
+/// 再認証を試みる時刻。復旧の開始・完了の後で、要求の時刻より前。
+const REAUTH_AT: i64 = 150;
+
+// LIFE-29・SESS-12: 再認証を試みた復旧セッションは広がらず、各操作は拒否され副作用は 0 件。
+#[test]
+fn life29_a_reauthentication_attempt_does_not_widen_a_recovery_session() {
+    for op in ALL_OPS {
+        let (sessions, keys) = (Model::default(), Fixture::new());
+        let sent = prepare_recovery(&sessions, 0);
+        let before = authentication_of(&sessions, &sent, NOW).auth_time_ms();
+        // 受けるか拒むかは `TASK-219` が決める。受けても `acr` は切り替えず新しいログインを求める
+        // （`SESS-12` の (6)・`LIFE-29`）ので、ここは結果ごとの `auth_time` だけを確かめる。
+        let expected = match attempt_reauthentication(&sessions, &sent, REAUTH_AT) {
+            Ok(()) => REAUTH_AT,
+            Err(_) => before,
+        };
+        let after = authentication_of(&sessions, &sent, NOW).auth_time_ms();
+        assert!(before < REAUTH_AT && after == expected, "{op:?}: auth_time");
+        let scope = authentication_of(&sessions, &sent, NOW).scope();
+        assert!(
+            scope == Some(SessionScope::RecoveryPasskeyRegistration),
+            "{op:?}: scope"
+        );
+        keys.assert_session_refused(op, &sessions, &sent, &format!("{op:?}"));
+    }
+}
+
+// 陽性対照: 通常のセッションでは、同じ再認証で `auth_time` が進み、操作が成功する。
+#[test]
+fn life29_control_a_standard_session_is_reauthenticated_and_operates() {
+    for op in ALL_OPS {
+        let (sessions, keys) = (Model::default(), Fixture::new());
+        let sent = prepare(&sessions, Sent::Previous, 0);
+        let before = authentication_of(&sessions, &sent, NOW).auth_time_ms();
+        let out = attempt_reauthentication(&sessions, &sent, REAUTH_AT);
+        assert!(out.is_ok(), "{op:?}: reauthentication");
+        let after = authentication_of(&sessions, &sent, NOW).auth_time_ms();
+        assert!(
+            before < REAUTH_AT && after == REAUTH_AT,
+            "{op:?}: auth_time"
+        );
+        let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));
+        assert!(out.is_ok(), "{op:?}");
+        assert!(keys.took_effect(op, 1), "{op:?}: effect");
+    }
+}
+
+// 陰性対照: 再認証の記録で復旧のスコープを広げる保存先では、上の検査（スコープ・拒否）が破れる。
+#[test]
+fn life29_control_a_widened_recovery_session_is_detected_after_reauthentication() {
+    for op in ALL_OPS {
+        let (sessions, keys) = (Model::widening_on_reauthentication(), Fixture::new());
+        let sent = prepare_recovery(&sessions, 0);
+        let scope = authentication_of(&sessions, &sent, NOW).scope();
+        assert!(
+            scope == Some(SessionScope::RecoveryPasskeyRegistration),
+            "{op:?}: scope before"
+        );
+        let out = attempt_reauthentication(&sessions, &sent, REAUTH_AT);
+        assert!(out.is_ok(), "{op:?}: reauthentication");
+        let scope = authentication_of(&sessions, &sent, NOW).scope();
+        assert!(scope == Some(SessionScope::Standard), "{op:?}: scope after");
+        let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));
+        assert!(out.is_ok(), "{op:?}");
+        assert!(keys.took_effect(op, 1), "{op:?}: effect");
     }
 }

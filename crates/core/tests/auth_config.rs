@@ -34,6 +34,14 @@ fn new_has_default_delivered_code_format() {
     assert_eq!(c.delivered_code_alphabet(), "0123456789");
 }
 
+/// RVPG-9・CLM-20: `logout_token` の期限の既定は 120 秒、受け手の許容幅の既定は 5 秒。
+#[test]
+fn new_has_default_logout_token_times() {
+    let c = AuthConfig::new();
+    assert_eq!(c.logout_token_lifetime(), Duration::from_secs(120));
+    assert_eq!(c.logout_receiver_clock_skew(), Duration::from_secs(5));
+}
+
 #[test]
 fn default_equals_new() {
     assert_eq!(AuthConfig::default(), AuthConfig::new());
@@ -80,6 +88,17 @@ fn with_setters_change_only_their_field() {
     let c = base.clone().with_delivered_code_length(8);
     assert_eq!(c.delivered_code_length(), 8);
     assert_eq!(c.delivered_code_alphabet(), "0123456789");
+
+    let c = base.clone().with_logout_token_lifetime(d);
+    assert_eq!(c.logout_token_lifetime(), d);
+    assert_eq!(c.with_logout_token_lifetime(Duration::from_secs(120)), base);
+
+    let c = base.clone().with_logout_receiver_clock_skew(d);
+    assert_eq!(c.logout_receiver_clock_skew(), d);
+    assert_eq!(
+        c.with_logout_receiver_clock_skew(Duration::from_secs(5)),
+        base
+    );
 
     let c = base.with_delivered_code_alphabet("abc");
     assert_eq!(c.delivered_code_alphabet(), "abc");

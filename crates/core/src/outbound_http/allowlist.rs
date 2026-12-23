@@ -5,7 +5,7 @@
 //! 正規化は scheme と host の大文字小文字、既定 port だけで、path は畳まない。
 //! ドットセグメントを持つ path は、URL の実装が畳んで別の宛先へ送りうるため、登録でも要求でも認めない。
 //! issuer は、実際に取得する discovery の URL（`/.well-known/openid-configuration` まで）で登録する。
-//! 名前解決の結果が内部向けかは確かめない（#5267）。`send` の前に検査を必ず通す口は #5265。
+//! 名前解決の結果が内部向けかは確かめない（#5267）。`send` の前に検査を必ず通す口は [`ConnectionOutbound`](super::ConnectionOutbound)。
 
 use std::fmt;
 
@@ -146,7 +146,7 @@ impl OutboundAllowlist {
         })
     }
 
-    /// この許可リストを持つ接続の ID。要求を出す接続との照合は呼び出し側が行う。
+    /// この許可リストを持つ接続の ID。要求を出す接続との照合は、絞った口を受け取る側が行う。
     pub fn connection_id(&self) -> &ConnectionId {
         &self.connection_id
     }
