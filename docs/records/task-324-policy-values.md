@@ -208,7 +208,7 @@
 | --- | --- | --- | --- |
 | 錨 | 口の trait・`verify_signature`・2 つの成功の型の定義 | `thin_verifier.rs` に各 1 件 | `ocl54_signature_scan_anchors_are_present` |
 | D14 | `ThinJwsVerifyPort` の実装と別名の取り込み | 0 件 | `ocl54_d14_signature_port_has_no_production_impl` |
-| D15 | `SignatureAccepted`・`AcceptedClaims` の構築、別名、`SignatureAccepted` の inherent impl | 構築は各型 `thin_verifier.rs` の 1 件。ほかは 0 件 | `ocl54_d15_accepted_marks_are_built_in_one_place` |
+| D15 | `SignatureAccepted`・`AcceptedClaims` の構築、trait の実装、derive、別名、2 つの型の impl 内の `Self {`、`SignatureAccepted` の inherent impl | 構築と Debug の実装は各型 `thin_verifier.rs` の 1 件。ほかは 0 件 | `ocl54_d15_accepted_marks_are_built_in_one_place` |
 | D16 | `port.verify(`・`signature.expose`・`signing_input.expose` | `thin_verifier.rs` の 1 件・1 件・0 件 | `ocl54_d16_signature_value_stays_behind_the_port` |
 | D17 | 検証を組み立てる演算の語（語の表は試験の `ARITHMETIC_WORDS`） | 0 件 | `dpol4_d17_no_verification_arithmetic_in_production` |
 
@@ -228,12 +228,15 @@ CI の経路は `ci.yml` の `build-test` ジョブ → `make test`。暗号の�
 | 口を呼ばずに `SignatureAccepted` を返す関数 | D15 の構築が 3 件（期待 1。値で返す戻り値の型の行も数える） |
 | `signing_input.expose()` を読む関数 | D16 の署名の対象が 1 件 |
 | `modpow` という名前の関数 | D17 の `modpow` が 1 件 |
+| `From<ClaimSet>` の `AcceptedClaims` への実装 | D15 の trait の実装が 1 件 |
+| `Default` の `SignatureAccepted` への実装 | D15 の trait の実装が 1 件 |
+| `impl AcceptedClaims` の中の `Self { .. }` を返す関数 | D15 の `Self {` が 2 件（値で返す戻り値の型の行も数える） |
 
 ### 4. 限界
 
 - 字句の発見的な走査で、名前を変えた実装・マクロで生成したコード・型の別名（`type`）を経た構築・構築子を経ない演算は見落としうる。
 - 行の途中のコメントをはさんだ綴りは、空白を除いても一致しない。
-- `impl AcceptedClaims` の中の `Self { .. }` による構築は数えない。
+- trait の実装・inherent impl の頭は、型名の直前のパスが `crate::`・`super::`・`self::`・`thin_verifier::` の組み合わせのときだけ見分ける。ほかのパス（再公開した別の module 経由など）・型引数の中の型名・`where` 句をはさむ impl の中の `Self {` は見落としうる。
 - 対象は client crate の `.rs` だけで、`plugin-oidc` と `core` は含まない。
 - 合格は安全の確定ではなく、人のレビュー（`TASK-83`）の代わりにならない。`OCL-54` を満たしたとは言わない（`ACPT-7`・`CG-2`）。
 - 試験は実装の担当が自分で書いた。

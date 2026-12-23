@@ -164,7 +164,7 @@ fn d4(lines: &[(usize, String)]) -> Vec<usize> {
 }
 
 /// derive の直後の型定義が `targets` のいずれかかを見る（対象外の型は拒否しない）。
-fn derive_target_is(rest: &[(usize, String)], targets: &[&str]) -> bool {
+pub(super) fn derive_target_is(rest: &[(usize, String)], targets: &[&str]) -> bool {
     for (_, l) in rest {
         let t = l.trim_start();
         if let Some(pos) = t.find("struct ").or_else(|| t.find("enum ")) {

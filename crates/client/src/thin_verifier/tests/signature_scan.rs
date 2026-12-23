@@ -4,7 +4,7 @@
 //! 発見的な走査で、人のレビュー（`TASK-83`）の代わりにならず、通っても `OCL-54` を満たしたことにならない
 //! （`ACPT-7`・`CG-2`）。失敗の表示は規則 ID・語・パス・件数だけにする。
 
-use super::derivation_scan::{counts, numbered, scan_all, without_spaces};
+use super::derivation_scan::{counts, derive_target_is, numbered, scan_all, without_spaces};
 
 /// 成功の印の型。
 const ACCEPTED_TYPES: [&str; 2] = ["SignatureAccepted", "AcceptedClaims"];
@@ -56,12 +56,64 @@ fn d15_constructions(lines: &[(usize, String)], ty: &str) -> usize {
         .count()
 }
 
-/// D15: trait を持たない `impl`（`Self` で構築できる）と、別名の取り込みの数。
-fn d15_side_doors(lines: &[(usize, String)], ty: &str) -> [usize; 2] {
-    [
-        occurrences(lines, &format!("impl{ty}{{")),
-        occurrences(lines, &format!("{ty}as")),
-    ]
+/// D15: 別名の取り込みの数。
+fn d15_aliases(lines: &[(usize, String)], ty: &str) -> usize {
+    occurrences(lines, &format!("{ty}as"))
+}
+
+/// 開き波括弧から始まる文字列の、対応する閉じまで。
+fn brace_block(text: &str) -> &str {
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 {
+            return &text[..=i];
+        }
+    }
+    text
+}
+
+/// D15: `ty` への impl を [Debug の実装, ほかの trait の実装, inherent impl, impl 内の `Self {`] で数える。
+/// `impl` の中では型名を書かずに構築できるので、trait の実装は Debug だけを期待の表に載せる。
+fn d15_impls(lines: &[(usize, String)], ty: &str) -> [usize; 4] {
+    const PATHS: [&str; 4] = ["crate::", "super::", "self::", "thin_verifier::"];
+    let text = without_spaces(lines);
+    let mut found = [0; 4];
+    for (at, _) in text.match_indices(ty) {
+        let rest = &text[at + ty.len()..];
+        if rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let mut head = &text[..at];
+        while let Some(shorter) = PATHS.iter().find_map(|p| head.strip_suffix(p)) {
+            head = shorter;
+        }
+        let kind = if head.ends_with("implfmt::Debugfor") {
+            0
+        } else if head.ends_with("for") {
+            1
+        } else if head.ends_with("impl") {
+            2
+        } else {
+            continue;
+        };
+        found[kind] += 1;
+        if rest.starts_with('{') {
+            found[3] += brace_block(rest).matches("Self{").count();
+        }
+    }
+    found
+}
+
+/// D15: `ty` の定義に付く derive の数（`cfg_attr` 経由を含む）。
+fn d15_derives(lines: &[(usize, String)], ty: &str) -> usize {
+    (0..lines.len())
+        .filter(|&i| lines[i].1.contains("derive(") && derive_target_is(&lines[i..], &[ty]))
+        .count()
 }
 
 /// D16: 口の呼び出し、署名の値の取り出し、署名の対象の取り出し。
@@ -104,8 +156,9 @@ fn ocl54_d14_signature_port_has_no_production_impl() {
     assert!(found.is_empty(), "D14 {found:?}");
 }
 
-/// 期待の表: 各型の構築は `thin_verifier.rs` の 1 件。`SignatureAccepted` の inherent impl と
-/// 別名は 0 件（`AcceptedClaims` は読み取りの impl を持つので、impl は数えない）。
+/// 期待の表: 各型の構築と Debug の実装は `thin_verifier.rs` の各 1 件。ほかの trait の実装・derive・
+/// 別名・impl 内の `Self {` と、`SignatureAccepted` の inherent impl は 0 件（`AcceptedClaims` は
+/// 読み取りの impl を持つので、inherent impl の数は見ない）。
 /// 増えたら、検証を通らずに作れないことを人のレビューで確かめて直すまで失敗する。
 #[test]
 fn ocl54_d15_accepted_marks_are_built_in_one_place() {
@@ -113,10 +166,18 @@ fn ocl54_d15_accepted_marks_are_built_in_one_place() {
     for ty in ACCEPTED_TYPES {
         let built = counts(&all, |l| d15_constructions(l, ty));
         assert_eq!(built, only_thin_verifier(), "D15 {ty}");
-        let alias = counts(&all, |l| d15_side_doors(l, ty)[1]);
+        let debug = counts(&all, |l| d15_impls(l, ty)[0]);
+        assert_eq!(debug, only_thin_verifier(), "D15 {ty} debug");
+        let traits = counts(&all, |l| d15_impls(l, ty)[1]);
+        assert!(traits.is_empty(), "D15 {ty} trait impl {traits:?}");
+        let self_built = counts(&all, |l| d15_impls(l, ty)[3]);
+        assert!(self_built.is_empty(), "D15 {ty} self {self_built:?}");
+        let derives = counts(&all, |l| d15_derives(l, ty));
+        assert!(derives.is_empty(), "D15 {ty} derive {derives:?}");
+        let alias = counts(&all, |l| d15_aliases(l, ty));
         assert!(alias.is_empty(), "D15 {ty} alias {alias:?}");
     }
-    let inherent = counts(&all, |l| d15_side_doors(l, "SignatureAccepted")[0]);
+    let inherent = counts(&all, |l| d15_impls(l, "SignatureAccepted")[2]);
     assert!(inherent.is_empty(), "D15 impl {inherent:?}");
 }
 
@@ -186,12 +247,40 @@ fn ocl54_d15_controls() {
         for src in &allowed {
             assert_eq!(d15_constructions(&numbered(src), ty), 0, "D15 {ty}");
         }
-        let impl_block = numbered(&format!("impl\n{ty} {{}}"));
-        assert_eq!(d15_side_doors(&impl_block, ty), [1, 0], "D15 {ty}");
+        let impls = |src: String| d15_impls(&numbered(&src), ty);
+        assert_eq!(impls(format!("impl\n{ty} {{}}")), [0, 0, 1, 0], "D15 {ty}");
+        assert_eq!(
+            impls(format!("impl fmt::Debug for {ty} {{}}")),
+            [1, 0, 0, 0]
+        );
+        for head in [
+            format!("impl From<ClaimSet> for {ty}"),
+            format!("impl Default\nfor {ty}"),
+            format!("impl Clone for crate::thin_verifier::{ty}"),
+        ] {
+            let src = format!("{head} {{ fn f() -> Self {{ Self {{ claims }} }} }}");
+            // 戻り値の型の行（`-> Self {`）も数える（止める側に倒す）。
+            assert_eq!(impls(src), [0, 1, 0, 2], "D15 {ty}");
+        }
+        let inherent = format!("impl super::{ty} {{ fn f() {{ let _ = Self {{ claims }}; }} }}");
+        assert_eq!(impls(inherent), [0, 0, 1, 1], "D15 {ty}");
+        let other =
+            format!("impl {ty}Other {{ fn f() {{ Self {{}}; }} }}\n// impl Default for {ty}");
+        assert_eq!(impls(other), [0; 4], "D15 {ty}");
+
+        for derive in [
+            "#[derive(Default)]",
+            "#[derive(\n    Clone,\n)]",
+            "#[cfg_attr(feature = \"x\", derive(Clone))]",
+        ] {
+            let src = format!("{derive}\npub(crate) struct {ty} {{}}");
+            assert_eq!(d15_derives(&numbered(&src), ty), 1, "D15 {ty}");
+        }
+        let other = format!("#[derive(Clone)]\nstruct Other;\nstruct {ty} {{}}");
+        assert_eq!(d15_derives(&numbered(&other), ty), 0, "D15 {ty}");
+
         let alias = numbered(&format!("use super::{ty} as Mark;"));
-        assert_eq!(d15_side_doors(&alias, ty), [0, 1], "D15 {ty}");
-        let debug = numbered(&format!("impl fmt::Debug for {ty} {{}}"));
-        assert_eq!(d15_side_doors(&debug, ty), [0, 0], "D15 {ty}");
+        assert_eq!(d15_aliases(&alias, ty), 1, "D15 {ty}");
     }
 }
 
