@@ -45,7 +45,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `scripts/hooks/` | lefthook から呼ばれる Git hooks の実体 |
 | `dev/postgres/` | 開発・検証用 PostgreSQL の Docker 構成（`TASK-5`）。契約テストを流す参照実装向けで、本番では Docker を必須にしない。手順は [dev/postgres/README.md](./dev/postgres/README.md) |
 | `dev/ledger-store/` | 台帳と監査の保存先の候補を手元で確かめる Docker 構成（`TASK-27`・`ORST-2`）。試験用で、CI では流さない。手順は [dev/ledger-store/README.md](./dev/ledger-store/README.md) |
-| `dev/front-proxy/` | 前段のリバースプロキシ（nginx。TLS の終端と https）と、信頼するプロキシの許可リストを確かめる模擬の上流、失効の通知の受け口と送り手の設定の模擬の、検証用の設定の下書き（`TASK-97`）。Docker を使わず、本番の製品の決定ではない。CI では流さない。手順は [dev/front-proxy/README.md](./dev/front-proxy/README.md) |
+| `dev/front-proxy/` | 前段のリバースプロキシ（nginx。TLS の終端と https）と、信頼するプロキシの許可リストを確かめる模擬の上流、失効の通知の受け口と送り手の設定の模擬の、検証用の設定の下書きと、まとめて起動して疎通を確かめるスクリプト（`TASK-97`）。Docker を使わず、本番の製品の決定ではない。CI では流さない。手順は [dev/front-proxy/README.md](./dev/front-proxy/README.md) |
 | `lefthook.yml` | Git hooks 定義（pre-commit / commit-msg） |
 | `.editorconfig`・`.editorconfig-checker.json` | 文字コード・改行・インデントの宣言と、その検査の除外設定（ライセンス本文は除外） |
 | `.shellcheckrc` | shellcheck が `source` 先（`scripts/lib.sh`）を追って検査するための設定 |
@@ -123,7 +123,7 @@ workspace の members は 14 crate で、ルートの `Cargo.toml` に明示し�
 - `load-harness`（計測・負荷のハーネスの計測・集計・負荷の生成・対象の呼び出し・段階を変える実行・記録の出力の部品。`TASK-12`）: 試験専用で、どの crate からも依存されません。試験（dev）だけ `it-harness`・`rp-stub`・`secret`・`ring` に依存します。構成は `docs/harness/load.md` です。
 - `trial-deps`（依存選定の試し実装。`TASK-4`・#35）: 試験専用で、どの crate からも依存されません。`crates/trial-deps/fuzz` は別 workspace で、`exclude` に入れています。
 - `adapter-pg`（credential 登録・復旧コード消費の PostgreSQL 参照実装。`TASK-587`・`TASK-590`）: 試験専用（`publish = false`）で、本番の crate からは依存されません。本番の DB 実装・migration ではありません。名前と置き場は仮称で、人が確定します。
-- `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、本番の crate・Plugin からは依存されません（試験専用の crate からの辺は後続で足しうる）。依存は `core`・`secret` で、依存ポートの代替実装（固定値と失敗の注入）を持ちます。名前と置き場は仮称で、人が確定します。
+- `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、本番の crate・Plugin からは依存されません（試験専用の crate からの辺は後続で足しうる）。依存は `core`・`secret` で、依存ポートの代替実装（固定値と失敗の注入）を持ちます。ストレージ契約のメモリ実装 `MemoryStore` は骨組みで、中身があるのは `ExternalStore` だけです（ほかの必須の操作は `Err(StoreError::Unknown)` を返します）。名前と置き場は仮称で、人が確定します。
 
 crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` にあります（判定は人が行います）。
 

@@ -293,3 +293,6 @@ pub(crate) mod completion_tests;
 
 #[cfg(test)]
 pub(crate) mod rejection_tests;
+
+#[cfg(test)]
+pub(crate) mod recovery_rejection_tests;
