@@ -1,4 +1,4 @@
-//! 本人・資格情報・登録・連結・pairwise ID・招待の領域。全ての操作が `Err(StoreError::Unknown)`。
+//! 本人・資格情報・登録・連結・pairwise ID・招待の領域。必須の操作は全て `Err(StoreError::Unknown)`。
 
 use fandhe_auth_core::db_contract::{
     ContactRegistration, CredentialEnrollment, CredentialId, CredentialName, CredentialStore,
