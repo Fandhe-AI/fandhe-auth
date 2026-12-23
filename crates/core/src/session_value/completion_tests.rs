@@ -83,6 +83,8 @@ struct Model {
     insert_error: Option<StoreError>,
     /// 失効を無視する（陰性対照）。
     ignores_revocation: bool,
+    /// 照会が行を返した直後に、その行を別の要求が失効させる。
+    revokes_after_lookup: bool,
 }
 
 impl Model {
@@ -156,9 +158,12 @@ impl SessionStore for Model {
             .rows
             .lock()
             .unwrap()
-            .iter()
+            .iter_mut()
             .find(|r| r.id.expose() == id.expose() && !r.revoked && now_ms < r.expires_at_ms)
-            .map(|r| AuthenticatedSession::new(r.id.clone(), r.principal.clone()));
+            .map(|r| {
+                r.revoked = self.revokes_after_lookup;
+                AuthenticatedSession::new(r.id.clone(), r.principal.clone())
+            });
         ready(match self.authenticate_error {
             Some(e) => Err(e),
             None => Ok(found),
@@ -305,15 +310,18 @@ fn foreign_value(seed: u64) -> SecretString {
 
 struct Request<'a> {
     rng: &'a dyn Rng,
-    presented: Option<&'a SecretString>,
     lineage: u8,
     principal: u8,
     at_ms: i64,
     expires_at_ms: i64,
 }
 
-fn run(model: &Model, request: Request<'_>) -> Result<SecretString, SessionCreateError> {
-    let old = request.presented.map(presented);
+fn run(
+    model: &Model,
+    old: Option<&SecretString>,
+    request: Request<'_>,
+) -> Result<SecretString, SessionCreateError> {
+    let old = old.map(presented);
     let login = CompletedLogin {
         lineage: SessionLineageId::new(vec![request.lineage]).expect("lineage"),
         principal: person(request.principal),
@@ -338,9 +346,9 @@ fn complete(
 ) -> Result<SecretString, SessionCreateError> {
     run(
         model,
+        old,
         Request {
             rng: &FixedRng::new(u64::from(seed)),
-            presented: old,
             lineage: seed,
             principal: 1,
             at_ms: 100,
@@ -491,12 +499,23 @@ fn unconfirmed_end_of_the_old_session_issues_nothing() {
 #[test]
 fn already_revoked_in_parallel_still_completes() {
     let model = Model {
-        revoke_error: Some(StoreError::Rejected(Rejection::AlreadyConsumed)),
+        revokes_after_lookup: true,
         ..Model::default()
     };
     let old = foreign_value(63);
     model.add(&old, 1, EXPIRY, false);
-    assert!(complete(&model, Some(&old), 1).is_ok(), "completed");
+    let new = complete(&model, Some(&old), 1).expect("completed");
+    assert!(
+        model.take_calls()
+            == [
+                Call::Authenticate,
+                Call::Revoke(ChangeKind::Revocation),
+                Call::Insert(ChangeKind::Issuance),
+            ],
+        "order"
+    );
+    assert!(rejected(&model, &old), "old value");
+    assert!(authenticated(&model, &new) == Ok(person(1)), "new value");
 }
 
 #[test]
@@ -505,26 +524,27 @@ fn rng_failure_and_inverted_window_keep_the_old_session() {
     let old = foreign_value(64);
     model.add(&old, 1, EXPIRY, false);
     let fixed = FixedRng::new(1);
-    let cases: [(&dyn Rng, i64); 2] = [(&FailingRng, EXPIRY), (&fixed, 100)];
-    for (rng, expires_at_ms) in cases {
+    let cases: [(&dyn Rng, i64, SessionCreateError); 2] = [
+        (
+            &FailingRng,
+            EXPIRY,
+            SessionCreateError::Random(RngError::Unavailable),
+        ),
+        (&fixed, 100, SessionCreateError::Window),
+    ];
+    for (rng, expires_at_ms, want) in cases {
         let r = run(
             &model,
+            Some(&old),
             Request {
                 rng,
-                presented: Some(&old),
                 lineage: 1,
                 principal: 1,
                 at_ms: 100,
                 expires_at_ms,
             },
         );
-        assert!(
-            matches!(
-                r,
-                Err(SessionCreateError::Random(_) | SessionCreateError::Window)
-            ),
-            "rejected"
-        );
+        assert!(r.err() == Some(want), "rejected");
         assert!(model.take_calls().is_empty(), "store untouched");
     }
     assert!(authenticated(&model, &old) == Ok(person(1)), "still valid");

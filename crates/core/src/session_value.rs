@@ -152,35 +152,6 @@ async fn store_session<S: SessionStore>(
         .map_err(SessionCreateError::Store)
 }
 
-/// 値を発行し、ハッシュだけを `insert_session` で保存し、成功したときだけ平文を返す（`SESS-2`・`SESS-13`・`HOST-11`）。
-///
-/// - 提示された旧い値を終わらせないので、この module の外には出さない。完了の入口は `complete_login_session`。
-/// - 戻り値: Cookie に載せる平文。ストアが失敗したら返さず捨てる。成否不明（`Unknown`）で行が残っても、値を誰も持たず使えない。
-/// - 記録の種別は `Issuance`。スコープは保存しない（`assign_session_scope` の範囲）。
-///
-/// # Errors
-///
-/// 期限の逆転・乱数の失敗・ストアの失敗。
-async fn create_login_session<S: SessionStore>(
-    store: &S,
-    rng: &dyn Rng,
-    sha: &dyn Sha256Port,
-    lineage: SessionLineageId,
-    principal: PrincipalId,
-    created_at_ms: i64,
-    expires_at_ms: i64,
-) -> Result<SecretString, SessionCreateError> {
-    let login = CompletedLogin {
-        lineage,
-        principal,
-        completed_at_ms: created_at_ms,
-        expires_at_ms,
-    };
-    let (record, plaintext) = prepare_session(rng, sha, login)?;
-    store_session(store, record).await?;
-    Ok(plaintext)
-}
-
 /// 提示された旧いセッションを終わらせてから、新しいセッション値を渡す（`SESS-10`・`SESS-11`）。
 ///
 /// - 前提: セッションを確立する完了だけで呼ぶ。招待の登録と再招待の完了は作らない（`IRUI-6`・`LIFE-60`）。再認証には使わない（`SESS-12`）。
@@ -292,6 +263,36 @@ pub(crate) async fn record_passkey_reauthentication<S: SessionStore>(
         Err(StoreError::Rejected(Rejection::Expired)) => Err(SessionReauthError::Invalid),
         Err(e) => Err(SessionReauthError::Store(e)),
     }
+}
+
+/// 値を発行し、ハッシュだけを `insert_session` で保存し、成功したときだけ平文を返す（`SESS-2`・`SESS-13`・`HOST-11`）。
+///
+/// - 試験専用（提示値の無い発行と保存の確認）。提示された旧い値を終わらせないので、完了の入口は `complete_login_session`。
+/// - 戻り値: Cookie に載せる平文。ストアが失敗したら返さず捨てる。成否不明（`Unknown`）で行が残っても、値を誰も持たず使えない。
+/// - 記録の種別は `Issuance`。スコープは保存しない（`assign_session_scope` の範囲）。
+///
+/// # Errors
+///
+/// 期限の逆転・乱数の失敗・ストアの失敗。
+#[cfg(test)]
+async fn create_login_session<S: SessionStore>(
+    store: &S,
+    rng: &dyn Rng,
+    sha: &dyn Sha256Port,
+    lineage: SessionLineageId,
+    principal: PrincipalId,
+    created_at_ms: i64,
+    expires_at_ms: i64,
+) -> Result<SecretString, SessionCreateError> {
+    let login = CompletedLogin {
+        lineage,
+        principal,
+        completed_at_ms: created_at_ms,
+        expires_at_ms,
+    };
+    let (record, plaintext) = prepare_session(rng, sha, login)?;
+    store_session(store, record).await?;
+    Ok(plaintext)
 }
 
 #[cfg(test)]
