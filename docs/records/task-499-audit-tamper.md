@@ -236,7 +236,7 @@ S3 と E3 のように、署名の系と外部の系を組む形がある。ど�
 | 採否の決定 | 2/6（#575） | #575 のコメント・`D-2026-12-22-9` の (3)(g) | 利用者が決定 |
 | 受け口の型 | 3/6（#576・PR #7529） | `crates/core/src/db_contract/audit_copy.rs` | マージ済み。名前と形は人の確認待ち |
 | 試験用のメモリ実装 | 4/6（#577・PR #7544） | `crates/db-tests/tests/audit_copy_memory/` | 同上 |
-| 契約テストと壊れた照合の試験 | 5/6（#578・PR #7571） | `crates/db-tests/src/contract/audit/copy.rs`・同上の `broken.rs` | 同上 |
+| 契約テストと壊れた照合の試験 | 5/6（#578・PR #7571） | `crates/db-tests/src/contract/audit/copy.rs`・`crates/db-tests/tests/audit_copy_memory/broken.rs` | 同上 |
 
 ### 契約テストの結果
 
