@@ -207,6 +207,7 @@ impl PrincipalSessionSummary {
 /// TASK-608 2/8 で `list_principal_sessions` も同じ形の必須メソッドとして足した。
 /// TASK-625 1/6 で `authenticate_session` も同じ形の必須メソッドとして足した。
 /// TASK-213 3/8 で `insert_session` を既定の実装つき（未対応の誤り）で足した。
+/// TASK-218 1/6 で `rotate_session_with_notice` を同じ形（既定の実装は未対応の誤り）で足した。
 ///
 /// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
 ///
@@ -316,6 +317,34 @@ pub trait SessionStore: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         async move {
             let _ = record;
+            Err(StoreError::unsupported())
+        }
+    }
+
+    /// 提示された値の旧いセッションの失効と、新しいセッション行の保存を 1 つの操作で行う（`SESS-10`・`SESS-11`・`AUDB-2`）。
+    ///
+    /// - 原子性: 旧い行の失効・通知の記録・新しい行の保存・[`Recorded`] の記録を 1 つの原子的な操作で書く。
+    ///   どれかを書けなければ全体を失敗にし、何も変えない。旧い行を読んでから失効・保存を別に書く形にしない（`AUDB-2`・`HOST-11`・`HOST-12`）。
+    /// - 旧い行: 提示値に一致する未失効で `record.created_at_ms() < expires_at` の行。本人が新しい行と違っても失効させる。
+    ///   失効の時刻は `record.created_at_ms()` で、DB の時計を読まない（`AUDB-16`）。
+    /// - 失効の範囲: [`RevocationStore::revoke_session_with_notice`](super::RevocationStore::revoke_session_with_notice) と同じ
+    ///   （outbox の通知と refresh の系列を含む。`AUDB-62`・`AUDB-18`）。
+    /// - 一致なし（未知・失効済み・期限切れ）: 何も失効させず新しい行だけを保存し、`Revocation` の記録と通知は書かない。
+    ///   一致の有無は戻り値で区別しない（`THRT-25`）。
+    /// - 新しい行: [`SessionStore::insert_session`] と同じ条件。重複は [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) で、旧い行も変えない。
+    /// - 誤り: 成否不明は `Unknown` で、成功と読まず再試行しない（`AUDB-28`・`AUDB-30`）。DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
+    ///
+    /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` と `ChangeKind::Revocation` を含める（型では縛れない）。
+    /// 原子性は実装の義務で、型では縛れない。契約テストのケースと参照実装はまだ無い（`TASK-218`）。
+    ///
+    /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
+    fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let _ = (presented, record);
             Err(StoreError::unsupported())
         }
     }
