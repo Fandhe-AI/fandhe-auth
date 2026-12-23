@@ -1,4 +1,7 @@
-//! ユーザーコードの文字集合と生成の試験（`DGRT-5`・`DGRT-17`）。生成した全件の記録は含まない。
+//! ユーザーコードの文字集合と生成の試験（`DGRT-5`・`DGRT-17`）。
+//! 全件検査の件数の記録は `docs/records/task-413-user-code.md`。
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use ring::rand::{SecureRandom, SystemRandom};
 
@@ -111,21 +114,138 @@ fn refills_and_continues_when_bytes_run_short() {
     assert!(got == display_form([0, 1, 2, 3, 4, 5, 6, 7]));
 }
 
-// DGRT-5: どの乱数でも形と文字集合が保たれる。
+/// 全件検査の集計。件数だけを持ち、コードの値は持たない（`SECR-11`）。
+struct Inspection {
+    /// 判定の集合。生成側の定数の誤りも見つけるため、定数を使わずに組む。
+    allowed: BTreeSet<char>,
+    total: usize,
+    /// 集合外の文字を含むコードの数。
+    outside: usize,
+    /// 4 文字・`-`・4 文字でないコードの数。
+    malformed: usize,
+}
+
+impl Inspection {
+    fn new() -> Self {
+        Self {
+            allowed: ('A'..='Z').filter(|c| !"AEIOUY".contains(*c)).collect(),
+            total: 0,
+            outside: 0,
+            malformed: 0,
+        }
+    }
+
+    fn inspect(&mut self, code: &str) {
+        let shaped = code.chars().count() == 9 && code.chars().nth(4) == Some('-');
+        // 形が正しければ区切りの位置だけを除く。崩れていれば `-` を全て区切りと見なす。
+        let outside = code.chars().enumerate().any(|(i, c)| {
+            let separator = if shaped { i == 4 } else { c == '-' };
+            !separator && !self.allowed.contains(&c)
+        });
+        self.total += 1;
+        self.outside += usize::from(outside);
+        self.malformed += usize::from(!shaped);
+    }
+
+    /// 件数だけを 1 行で出す。
+    fn report(&self, source: &str) {
+        println!(
+            "user_code_inspection source={source} total={} outside={} malformed={}",
+            self.total, self.outside, self.malformed
+        );
+    }
+}
+
+/// 区切りを除く 8 文字。
+fn symbols(code: &str) -> impl Iterator<Item = char> + '_ {
+    code.chars()
+        .enumerate()
+        .filter(|&(i, _)| i != 4)
+        .map(|(_, c)| c)
+}
+
+// DGRT-5・DGRT-17: 生成した全件を、抜き取らずに検査する。
 #[test]
-fn system_random_codes_always_have_the_display_form() {
+fn every_system_random_code_passes_the_inspection() {
+    // 仮置きの件数で、要件の値ではない。
+    const COUNT: usize = 100_000;
     let rng = SystemRng(SystemRandom::new());
-    for _ in 0..10_000 {
-        let code = generated(&rng);
-        let ok = code.chars().count() == 9
-            && code.chars().enumerate().all(|(i, c)| {
-                if i == 4 {
-                    c == '-'
-                } else {
-                    is_user_code_char(c)
-                }
-            });
-        assert!(ok, "malformed user code");
+    let mut found = Inspection::new();
+    let mut seen: [BTreeSet<char>; 8] = Default::default();
+    for _ in 0..COUNT {
+        let code = generate_user_code(&rng).expect("generate");
+        let value = code.as_secret().expose();
+        found.inspect(value);
+        for (set, c) in seen.iter_mut().zip(symbols(value)) {
+            set.insert(c);
+        }
+    }
+    found.report("system_random");
+    assert_eq!(found.total, COUNT);
+    assert_eq!(found.outside, 0);
+    assert_eq!(found.malformed, 0);
+    // 空振りの防止: どの位置にも 20 文字が全て現れる。
+    assert!(seen.iter().all(|set| set.len() == 20));
+}
+
+// DGRT-5・DGRT-17: 8 つの位置のそれぞれに乱数の 1 バイトの全 256 値を入れて検査する。
+#[test]
+fn every_byte_at_every_position_passes_the_inspection() {
+    let mut found = Inspection::new();
+    for position in 0..8 {
+        let mut counts = BTreeMap::new();
+        for byte in 0..=u8::MAX {
+            let mut bytes = [0u8; 32];
+            bytes[position] = byte;
+            let code = generate_user_code(&ScriptedRng::new(&bytes)).expect("generate");
+            let value = code.as_secret().expose();
+            found.inspect(value);
+            // 240 以上は捨てられ、次のバイトで埋まるため数えない。
+            if byte < 240
+                && let Some(c) = symbols(value).nth(position)
+            {
+                *counts.entry(c).or_insert(0) += 1;
+            }
+        }
+        assert!(
+            counts.len() == 20 && counts.values().all(|&n| n == 12),
+            "biased position {position}"
+        );
+    }
+    found.report("position_by_byte");
+    assert_eq!(found.total, 8 * 256);
+    assert_eq!(found.outside, 0);
+    assert_eq!(found.malformed, 0);
+}
+
+// DGRT-5: 検査が崩れた値を数えることの対照。値は生成したコードではない。
+#[test]
+fn inspection_counts_broken_codes() {
+    // (入力, outside の増分, malformed の増分)
+    let cases: [(&str, usize, usize); 14] = [
+        ("BCDF-GHJK", 0, 0),
+        ("ACDF-GHJK", 1, 0),
+        ("BCDF-GHJY", 1, 0),
+        ("bCDF-GHJK", 1, 0),
+        ("BCD1-GHJK", 1, 0),
+        ("\u{FF22}CDF-GHJK", 1, 0),
+        ("BCD--GHJK", 1, 0),
+        ("BCDFGHJK", 0, 1),
+        ("BCD-FGHJK", 0, 1),
+        ("BCDF-GHJ", 0, 1),
+        ("BCDF-GHJKL", 0, 1),
+        ("", 0, 1),
+        ("BCDF-GHJK ", 1, 1),
+        ("BCDFAGHJK", 1, 1),
+    ];
+    for (index, (code, outside, malformed)) in cases.into_iter().enumerate() {
+        let mut found = Inspection::new();
+        found.inspect(code);
+        assert_eq!(
+            (found.total, found.outside, found.malformed),
+            (1, outside, malformed),
+            "case {index}"
+        );
     }
 }
 
