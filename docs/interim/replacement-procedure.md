@@ -1,6 +1,6 @@
 # 暫定の実装の差し替えの手順（TASK-9）
 
-[README.md](README.md) から原文のまま移した節。本文の「台帳」「版の固定の記録の形式」「backend の切り出しの記録」は `README.md` の節を指す。
+[README.md](README.md) から原文のまま移した節。本文の「台帳」「版の固定の記録の形式」「backend の切り出しの記録」「frontend の枠」「db の枠」は `README.md` の節を指す。
 
 ## 差し替えの手順（#86）
 
