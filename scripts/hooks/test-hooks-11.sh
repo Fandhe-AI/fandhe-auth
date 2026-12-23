@@ -345,7 +345,8 @@ sc_write_kill_env() {
 }
 # sc_signal_child <信号> <pid> <親>: 送る直前に、pid が今も親の直接の子で、引数が親と同じことを確かめ直してから送る。
 sc_signal_child() {
-  sc_same_args_children "$3" | grep -qx "$2" || return 1
+  sc_sib_list="$(sc_same_args_children "$3")" || return 1
+  grep -qx "$2" < <(printf '%s\n' "${sc_sib_list}") || return 1
   kill -"$1" "$2" 2> /dev/null
 }
 
@@ -519,7 +520,7 @@ sc_hold_case() {
   else
     # 信号の処理が済むのを待ち、バッチの子がまだ生きている（早い trap が旗を立て、待ちを続けている）ことを確かめる
     sleep 0.3
-    if ! sc_same_args_children "${sc_script_pid}" | grep -qx "${sc_batch_pid}"; then
+    if ! { sc_alive="$(sc_same_args_children "${sc_script_pid}")" && grep -qx "${sc_batch_pid}" < <(printf '%s\n' "${sc_alive}"); }; then
       sc_early_err="the batch child did not survive the TERM (it died by the default action)"
     fi
   fi

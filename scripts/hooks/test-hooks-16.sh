@@ -2153,4 +2153,50 @@ cc_pt extra-job-pr-title-name 2 "${cc_ptf}" m_append '  dup:
     runs-on: ubuntu-latest'
 
 
+# ---- #7537: E・M の行の後に長い出力が続いても見落とさない ----
+# 実物の awk の読みは E・M を最後の行に出すため、入力の工夫では長い後続を作れない。PATH の先頭の偽の awk が、実物の出力に E か M の行があるときだけ、後ろに約 2 MiB の行を足す。
+# パイプで grep -q に流すと書き手が Broken pipe になり、一致が「なし」に化ける。
+cc_bp="${cc_dir}/bp"
+mkdir -p "${cc_bp}/bin"
+cc_real_awk="$(command -v awk)"
+cat > "${cc_bp}/bin/awk" <<FAKE
+#!/bin/sh
+o="${cc_bp}/o.\$\$"
+rc=0
+"${cc_real_awk}" "\$@" > "\$o" || rc=\$?
+cat "\$o"
+if grep -q -e '^E ' -e '^M\$' "\$o"; then
+  "${cc_real_awk}" 'BEGIN { for (i = 0; i < 40000; i++) print "Z 000000000000000000000000000000000000000000000000" }'
+fi
+rm -f "\$o"
+exit \$rc
+FAKE
+chmod +x "${cc_bp}/bin/awk"
+# cc_bp_expect <ケース名> <期待の終了コード> <ci.yml のパス> <期待する出力の断片>
+cc_bp_expect() {
+  local rc=0 out
+  out="$(PATH="${cc_bp}/bin:${PATH}" "${HOOK_BASH}" "${cc}" "$3" 2>&1 < /dev/null)" || rc=$?
+  if [ "${rc}" -eq "$2" ] && [[ "${out}" == *"$4"* ]]; then
+    pass "ci-needs: $1"
+  else
+    fail "ci-needs: $1" "want rc=$2 frag='$4', got rc=${rc}: ${out:0:400}"
+  fi
+}
+d="${cc_bp}/missing"
+mkdir -p "${d}"
+cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+awk '/^  ci-complete:/ { exit } { print }' "${cc_dir}/ok.yml" > "${d}/ci.yml"
+cc_bp_expect "an early 'ci-complete is missing' line followed by long output is seen" 1 "${d}/ci.yml" "violation: ci-complete job is missing"
+d="${cc_bp}/unsup"
+mkdir -p "${d}"
+cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+printf 'jobs:\n\tx:\n' > "${d}/ci.yml"
+cc_bp_expect "an early parse error line followed by long output is seen" 2 "${d}/ci.yml" "cannot interpret the workflow file (unsupported job key line"
+d="${cc_bp}/other"
+mkdir -p "${d}"
+cp "${cc_dir}/pr-title.yml" "${d}/pr-title.yml"
+cp "${cc_dir}/ok.yml" "${d}/ci.yml"
+printf 'jobs:\n  other:\n    strategy:\n      matrix: {}\n' > "${d}/other.yml"
+cc_bp_expect "an early parse error line of another workflow file followed by long output is seen" 2 "${d}/ci.yml" "job-level strategy in another workflow file"
+
 finish "part 16"

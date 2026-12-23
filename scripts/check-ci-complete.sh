@@ -730,11 +730,13 @@ bad() {
 }
 rc=0
 
-if printf '%s\n' "${parsed}" | grep -q '^E '; then
+# 有無の判定は case で行う（パイプで grep -q に流すと、書き手が Broken pipe になったとき一致を見落とす。#7537。here-string は一時ファイルに失敗すると見落とす側に倒れるため使わない）。
+nl=$'\n'
+if case "${nl}${parsed}" in *"${nl}E "*) true ;; *) false ;; esac; then
   cannot "$(printf '%s\n' "${parsed}" | grep '^E ' | head -n 1 | cut -c3-)"
 fi
 
-if printf '%s\n' "${parsed}" | grep -qx 'M'; then
+if case "${nl}${parsed}${nl}" in *"${nl}M${nl}"*) true ;; *) false ;; esac; then
   bad "ci-complete job is missing"
   exit 1
 fi
@@ -1049,7 +1051,7 @@ for f in "${wfdir}"/* "${wfdir}"/.[!.]* "${wfdir}"/..?*; do
   fi
   scan_file "${f}"
   oparsed="$(awk "${yaml_fn}${other_awk}" < "${f}")" || cannot "cannot parse another workflow file"
-  if printf '%s\n' "${oparsed}" | grep -q '^E '; then
+  if case "${nl}${oparsed}" in *"${nl}E "*) true ;; *) false ;; esac; then
     cannot "$(printf '%s\n' "${oparsed}" | grep '^E ' | head -n 1 | cut -c3-) in another workflow file"
   fi
   while IFS= read -r line; do
