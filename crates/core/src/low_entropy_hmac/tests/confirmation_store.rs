@@ -12,7 +12,7 @@ use super::{
 use crate::ports::Rng;
 use crate::ports::fixed::FixedRng;
 
-const ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
+use crate::device_authorization::user_code::USER_CODE_ALPHABET as ALPHABET;
 const N: u64 = 1000;
 
 /// `LIFE-16` の 20 文字の集合で 8 文字の代わりの値（本物の生成・正規化ではない）。
