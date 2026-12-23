@@ -77,7 +77,6 @@ impl Fake {
         }
     }
 
-    /// 行ごとのセッションの失効時刻。系譜は扱わない（確かめは `db-tests` の `AUDB-78/lineage`）。
     /// 行を後から 1 件置き、行の番号を返す（確立を模す）。
     pub(crate) fn establish(&self, connection: Option<ConnectionId>, principal: u8) -> usize {
         let mut rows = self.rows.lock().unwrap();
@@ -89,6 +88,7 @@ impl Fake {
         rows.len() - 1
     }
 
+    /// 行ごとのセッションの失効時刻。系譜は扱わない（確かめは `db-tests` の `AUDB-78/lineage`）。
     pub(crate) fn state(&self) -> Vec<Option<i64>> {
         let rows = self.rows.lock().unwrap();
         rows.iter().map(|r| r.revoked_at).collect()

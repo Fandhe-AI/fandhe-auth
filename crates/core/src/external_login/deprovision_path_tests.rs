@@ -4,7 +4,7 @@
 //! 停止した本人の拒否は、本人の状態の型が無いので確かめていない（`TASK-266`・`TASK-267`）。
 //! 前後は時刻やスリープでなく `RaceLookup` の論理時計で判定する。繰り返しの回数は要件の値ではない。
 
-use std::sync::Barrier;
+use std::sync::{Barrier, mpsc};
 
 use super::complete_error::CompleteRejectReason as R;
 use super::connection_race_tests::{RaceLookup, Seen, View};
@@ -154,23 +154,28 @@ struct Observed {
 }
 
 /// 完了 `WORKERS` 本と「無効化の確定 → 失効の入口」を同時に出す。
-fn race(behavior: Behavior) -> Observed {
+/// 無効化は完了の検査が `gate` 本戻るまで待つ（`gate` 本の成功が時刻に頼らず起きる）。
+fn race(behavior: Behavior, gate: usize) -> Observed {
     let store = Fake::new(behavior, &BEFORE);
     let shared = RaceLookup::new();
     let rigs: Vec<Rig> = (0..WORKERS).map(|_| Rig::new()).collect();
     let states: Vec<_> = rigs.iter().map(|r| presented(&r.start("flow-1"))).collect();
     let barrier = Barrier::new(WORKERS + 1);
+    let (done, checked) = mpsc::channel();
     let (confirmed, revoked, completions) = std::thread::scope(|sc| {
         let hs: Vec<_> = rigs
             .iter()
             .zip(&states)
             .map(|(rig, st)| {
                 let (shared, barrier, store) = (&shared, &barrier, &store);
+                let done = done.clone();
                 sc.spawn(move || {
                     let view = View::new(shared);
                     barrier.wait();
                     let started = shared.now();
                     let result = rig.complete(st, &conn(C), &view).map_err(|e| e.reason());
+                    // 待つ側が先に終われば送り先は無い。
+                    let _ = done.send(());
                     let row = result.is_ok().then(|| store.establish(Some(conn(C)), 3));
                     Completion {
                         started,
@@ -181,10 +186,16 @@ fn race(behavior: Behavior) -> Observed {
                 })
             })
             .collect();
-        let d = sc.spawn(|| {
+        // 完了側が全て落ちたら `recv` が失敗し、待ち続けない。
+        drop(done);
+        let (shared, barrier, store) = (&shared, &barrier, &store);
+        let d = sc.spawn(move || {
             barrier.wait();
+            for _ in 0..gate {
+                checked.recv().expect("completion");
+            }
             let confirmed = shared.disable();
-            let revoked = run(revoke_established_by_connection(&store, conn(C), AT_MS));
+            let revoked = run(revoke_established_by_connection(store, conn(C), AT_MS));
             (confirmed, revoked)
         });
         let (confirmed, revoked) = d.join().unwrap();
@@ -231,14 +242,67 @@ fn judge(o: &Observed) -> Result<(), &'static str> {
 
 #[test]
 fn idlk_10_concurrent_completion_and_revocation_keep_the_invariants() {
-    for _ in 0..ROUNDS {
-        assert_eq!(judge(&race(Behavior::Matching)), Ok(()));
+    for round in 0..ROUNDS {
+        // 0 は全てが競合する回。
+        let gate = round % WORKERS;
+        let observed = race(Behavior::Matching, gate);
+        assert_eq!(judge(&observed), Ok(()));
+        let succeeded = observed.completions.iter().filter(|c| c.result.is_ok());
+        assert!(succeeded.count() >= gate, "successes before the disable");
     }
 }
 
 #[test]
 fn idlk_10_the_judgement_rejects_broken_revocations() {
     for behavior in [Behavior::NoOp, Behavior::All] {
-        assert_eq!(judge(&race(behavior)), Err("sessions before the race"));
+        assert_eq!(judge(&race(behavior, 0)), Err("sessions before the race"));
+    }
+}
+
+/// 確定の印を 5 とした、完了 1 本分の観測。
+fn observed(
+    started: u64,
+    result: Result<(), R>,
+    seen: Seen,
+    row: Option<usize>,
+    added: &[Option<i64>],
+) -> Observed {
+    Observed {
+        confirmed: 5,
+        completions: vec![Completion {
+            started,
+            result,
+            seen,
+            row,
+        }],
+        state: [&AFTER[..], added].concat(),
+    }
+}
+
+#[test]
+fn idlk_10_the_judgement_rejects_each_broken_observation() {
+    let enabled_read = || vec![(1, ConnectionStatus::Enabled)];
+    let row = Some(BEFORE.len());
+    let valid = observed(1, Ok(()), enabled_read(), row, &[None]);
+    assert_eq!(judge(&valid), Ok(()));
+    for (broken, want) in [
+        (
+            observed(6, Ok(()), enabled_read(), row, &[None]),
+            "success after the disable was confirmed",
+        ),
+        (
+            observed(1, Err(R::StateConsumed), Vec::new(), None, &[]),
+            "unexpected rejection reason",
+        ),
+        (
+            observed(1, Ok(()), Vec::new(), row, &[None]),
+            "surviving session without an earlier enabled read",
+        ),
+        (
+            observed(1, Ok(()), enabled_read(), None, &[]),
+            "session count",
+        ),
+    ] {
+        assert_eq!(judge(&broken), Err(want));
     }
 }

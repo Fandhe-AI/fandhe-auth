@@ -270,8 +270,8 @@ module 名・関数名・置き場を core にすること・crate 内にとど�
 | --- | --- |
 | 無効化した接続はログイン・連結・step-up の完了の検査を通らない（R5）。連結・step-up は開始が未対応で、目的を差し替えた状態で流す | `external_login::deprovision_path_tests` |
 | 無効化と失効の後は C のセッションだけが失効し、再有効化で戻らない（R5） | 同上 |
-| 完了と「無効化＋失効」の競合（100 回 × 8 本。試験の値）と、壊れた失効の対照 | 同上 |
-| 失効の入口と契約の操作の呼び出し元の固定（R1） | `tests/deprovision_call_site_scan.rs` |
+| 完了と「無効化＋失効」の競合（100 回 × 8 本。試験の値。回ごとに 0〜7 本の検査の戻りを待って無効化し、成功を含める）と、判定の分岐ごとの対照 | 同上 |
+| 失効の入口 2 つと契約の失効の操作の全ての呼び出し元の固定（R1。語は手で列挙） | `tests/deprovision_call_site_scan.rs` |
 | 呼び直し・同時 64 本で記録・通知・失効時刻が二重にならない | `db-tests` の `connection_revocation_record_cases`（メモリ実装と欠陥 3 種） |
 
 無効化後の完了の拒否と応答の同形は `connection_status_tests`・`connection_race_tests`、本人単位の 2 回目は `principal_scope` の表が持つ。

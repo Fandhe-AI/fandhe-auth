@@ -2,6 +2,7 @@
 //!
 //! 外部の状態の変化を見て自動で失効・停止を呼ぶ経路が本体に 0 件であることを、出現の場所と件数で確かめる。
 //! 対象は `crates/*/src/`。`db-tests` は契約テストが操作を呼ぶのが役目なので対象外。
+//! 語は失効の入口 2 つと、ストレージ契約の失効の操作の全て。契約に操作を足したら語も足す（自動では拾わない）。
 //! 発見的な走査で（別名・マクロ経由は見えない）、人のレビュー（`TASK-83`）の代わりにならない。
 //! 正当な結線（`TASK-267` など）を足すときは、期待の表を意図して更新する。許可を外す引数・環境変数は置かない。
 
@@ -9,9 +10,16 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const WORDS: [&str; 4] = [
+const WORDS: [&str; 11] = [
     "revoke_sessions_by_connection",
     "revoke_principal_with_notice",
+    "revoke_principal_sessions_with_notice",
+    "revoke_session",
+    "revoke_session_with_notice",
+    "revoke_credential_with_notice",
+    "revoke_agent_registration_with_notice",
+    "revoke_refresh_lineage",
+    "revoke_unused_recovery_codes",
     "revoke_established_by_connection",
     "revoke_all_of_principal",
 ];
@@ -20,17 +28,44 @@ const EXCLUDED_CRATES: [&str; 1] = ["db-tests"];
 const MIN_FILES: usize = 100;
 
 /// `(ファイル, 語, 件数)`。宣言・定義・実装と、入口の中の呼び出し 1 件ずつ。
-const EXPECTED: [(&str, &str, usize); 8] = [
+const EXPECTED: [(&str, &str, usize); 22] = [
+    (
+        "adapter-pg/src/recovery_code.rs",
+        "revoke_unused_recovery_codes",
+        1,
+    ),
+    (
+        "adapter-pg/src/revocation.rs",
+        "revoke_agent_registration_with_notice",
+        1,
+    ),
+    (
+        "adapter-pg/src/revocation.rs",
+        "revoke_credential_with_notice",
+        1,
+    ),
+    (
+        "adapter-pg/src/revocation.rs",
+        "revoke_principal_sessions_with_notice",
+        1,
+    ),
     (
         "adapter-pg/src/revocation.rs",
         "revoke_principal_with_notice",
         1,
     ),
     (
+        "adapter-pg/src/revocation.rs",
+        "revoke_session_with_notice",
+        1,
+    ),
+    ("adapter-pg/src/session.rs", "revoke_session", 1),
+    (
         "adapter-pg/src/session.rs",
         "revoke_sessions_by_connection",
         1,
     ),
+    ("adapter-pg/src/token.rs", "revoke_refresh_lineage", 1),
     (
         "core/src/connection_revocation.rs",
         "revoke_established_by_connection",
@@ -42,15 +77,42 @@ const EXPECTED: [(&str, &str, usize); 8] = [
         1,
     ),
     (
+        "core/src/db_contract/recovery_code.rs",
+        "revoke_unused_recovery_codes",
+        1,
+    ),
+    (
+        "core/src/db_contract/revocation.rs",
+        "revoke_agent_registration_with_notice",
+        1,
+    ),
+    (
+        "core/src/db_contract/revocation.rs",
+        "revoke_credential_with_notice",
+        1,
+    ),
+    (
+        "core/src/db_contract/revocation.rs",
+        "revoke_principal_sessions_with_notice",
+        1,
+    ),
+    (
         "core/src/db_contract/revocation.rs",
         "revoke_principal_with_notice",
         1,
     ),
     (
+        "core/src/db_contract/revocation.rs",
+        "revoke_session_with_notice",
+        1,
+    ),
+    ("core/src/db_contract/session.rs", "revoke_session", 1),
+    (
         "core/src/db_contract/session.rs",
         "revoke_sessions_by_connection",
         1,
     ),
+    ("core/src/db_contract/token.rs", "revoke_refresh_lineage", 1),
     (
         "core/src/principal_revocation.rs",
         "revoke_all_of_principal",
