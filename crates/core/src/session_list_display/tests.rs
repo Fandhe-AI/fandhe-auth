@@ -335,15 +335,13 @@ fn row_carries_only_the_listed_items() {
 fn debug_has_no_identifier() {
     let marker = ["marker", "session"].join("-");
     let who = PrincipalId::new(vec![201, 202, 203]).expect("principal id");
-    let viewer = AuthenticatedSession::new(session(&marker), who);
+    let unknown = AuthenticatedSession::new(session(&marker), who);
     let store = Fake::default();
-    let empty = block_on(session_list_display(&store, &viewer, NOW));
-    let listed = decide(Ok(vec![summary(5, NOW + 1, true)]), NOW);
-    for text in [
-        format!("{empty:?}{empty:#?}"),
-        format!("{listed:?}{listed:#?}"),
-    ] {
-        assert!(!text.contains(&marker), "no session id");
-        assert!(!text.contains("201"), "no principal id");
-    }
+    let empty = block_on(session_list_display(&store, &unknown, NOW));
+    let own = block_on(session_list_display(&store, &viewer("p1-b", 1), NOW));
+    assert!(matches!(own, SessionListDisplay::Shown(_)), "shown case");
+    let text = format!("{empty:?}{empty:#?}{own:?}{own:#?}");
+    assert!(!text.contains(&marker), "no session id");
+    assert!(!text.contains("p1-b"), "no session id of a shown row");
+    assert!(!text.contains("201"), "no principal id");
 }
