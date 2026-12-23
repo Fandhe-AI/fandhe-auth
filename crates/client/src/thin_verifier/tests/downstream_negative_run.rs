@@ -151,7 +151,7 @@ impl ThinJwsVerifyPort for StampPort {
     }
 }
 
-/// 正しい入力の部品。負の入力はここから 1 か所だけ変える。
+/// 正しい入力の部品。負の入力は 1 区分につき 1 つの観点だけを変え、関係する欄はまとめて変える。
 struct Parts {
     alg: &'static str,
     typ: &'static str,
@@ -362,6 +362,11 @@ fn downstream_run_accepts_none_of_the_listed_inputs() {
                 cells += 1;
                 row_total += count;
             }
+        }
+        // ID の形を流す 2 行は、片方の経路だけで通らないように内訳も固定する。
+        if ["shape_id_to_access", "shape_id_to_logout"].contains(&row.case_id) {
+            let want = BTreeMap::from([("forbidden_claim", 100), ("missing_claim", 100)]);
+            assert_eq!(reasons, want, "{}", row.case_id);
         }
         println!(
             "{} total={row_total} accepted={row_accepted} {reasons:?}",
