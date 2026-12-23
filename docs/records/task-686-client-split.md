@@ -23,7 +23,7 @@
 | 依存の書き方 | `crates/client/Cargo.toml` | `path` と `version = "=0.0.1"` の併記。版は workspace で共通 |
 | repo 内で `client` に依存する crate | `cargo metadata --no-deps --format-version 1 --locked` の dependencies | 0 件 |
 | `client` のファイルを読む他 crate の試験 | `git grep -nE '\.\./client/' -- crates ':!crates/client'` | `crates/core/tests/` の 8 ファイル。6 つは `../client/src` の走査、2 つは共有の表の同期（`cross_verifier_table_sync.rs`・`url_syntax_table_sync.rs`） |
-| `client` が crate の外を読む箇所 | `git grep -nE` で `crates/client` の `include_str!`・`CARGO_MANIFEST_DIR`・`../` を走査 | ファイルの読み取りは crate の中だけ。外を指すのは `Cargo.toml` の `../secret` だけ |
+| `client` が crate の外を読む箇所 | `git grep -nE '\.\./' -- crates/client` と、`include_str!`・`CARGO_MANIFEST_DIR` の走査 | ファイルの読み取りは crate の中だけ。外を指すのは `Cargo.toml` の `../secret` だけ |
 | crate 名を持つ他 crate のファイル | `git grep -l 'fandhe-auth-client' -- crates ':!crates/client'` | `crates/e2e-harness/tests/` の 2 ファイル（本番の構成の走査の対象の一覧）と、`crates/plugin-oidc/src/lib.rs` の doc コメント |
 | crate 名・パスを持つ検査 | `git grep -lE 'fandhe-auth-client\|crates/client' -- scripts` | 17 件。`scripts/` 直下 11 件（`secret-expose-list.txt` を含む）、`scripts/hooks/` 6 件 |
 | 公開 API | `client` の `src/` の `pub` 項目と `lib.rs` の `mod` 宣言 | 公開の module は `refresh_coalesce` と子の `shared` だけ。検証部・認可の開始・ポリシーの値は非公開 |
@@ -32,7 +32,7 @@
 
 ## 4. 切り出しの形（優劣は付けない）
 
-根拠は `Q-2026-10-16-1` の選択肢と `D-2026-10-17-35` の (1)。
+根拠は `Q-2026-10-16-1` の選択肢と `D-2026-10-17-35` の (1)。記号はこの記録のもので、`Q-2026-10-16-1` の記号とは対応しない。
 
 | 形 | 各サービスの依存先 | 版の揃え方 | 公開の順番 | この repo で直すもの |
 |---|---|---|---|---|
@@ -41,7 +41,7 @@
 | (c1) 別の repo に移し、crates.io へ公開 | crates.io の版 | repo の間で版を揃える手順が要る | `secret`（この repo）が先、次に `client` | 検査と試験の結合（S8）、`path` の依存の置き換え（S3） |
 | (c2) 別の repo に移し、公開しない | 移した先の repo | 同上 | 無し | 同上。`client` から `secret` をどう引くかが別に要る（S3） |
 
-(a) の「公開しない」は今の状態で、公開については `D-2026-12-03-19` の (3)(j) が、条件を満たした後に公開すると決めている（S1）。
+(a) の「公開しない」は今の状態で、公開については `D-2026-12-03-19` の (3)(j) が、条件を満たした後に公開すると決めている（S1）。(c2) の「公開しない」も同じで、同項には crates.io に出さず git の依存などで配る選択肢が、選ばれなかったものとして記録されている。
 
 ## 5. 論点
 
@@ -58,7 +58,7 @@
 | S7 | 公開 API の成熟 | 今の公開項目は更新の束ねだけ。名前を仮称とする扱いと、変える前に伺う規則がある。最初の公開の版番号は未決（`task-717-versioning.md`） | `D-2026-12-11-1` の (3)(問3)・`LIB-8` | |
 | S8 | この repo の検査と試験との結合 | 3 章の件数。別の repo に移すと、`core` の試験の走査と表の同期が `../client/` を読めなくなり、`api-diff`・`lib-deps`・`crate-deps`・`secret-deps` などの対象の指定も合わなくなる。移した先で同じ強さで持つ手段が要る。移すことを理由に要求値は緩めない | `LIB-2`・`LIB-16`・`LIB-21`・`DPOL-4`・`DPOL-47` | |
 | S9 | 切り出しの基準の当てはめ | `LIB-15` の 4 基準を、既にある crate の別の repo への移動にも当てるかで読みが分かれる。基準ごとの判定は書かない | `LIB-15` | |
-| S10 | 公開の名前 | 名前は `fandhe-auth-client` に決まっている。後の決定は今ある crate の名前を最終とする（記録者の読みは、前に決まった値の記録し直し）。一方、切り出しのときに改めて伺う定めがある。後の決定がこの伺いも閉じたと読むかは決めない | `D-2026-10-27-8`・`D-2026-12-22-7` の (3)(m)・(4)(m)・`D-2026-10-17-60` | |
+| S10 | 公開の名前 | 名前は `fandhe-auth-client` に決まっている。後の決定は今ある crate の名前を最終とする（記録者の読みは、前に決まった値の記録し直し）。一方、切り出しのときに改めて伺う定めがある。後の決定がこの伺いも閉じたと読むかは決めない | `D-2026-10-27-8`・`D-2026-12-22-7` の (3)(m)・(4)(l)・`D-2026-10-17-60` | |
 | S11 | コールバックの担当（どの形でも変わらない前提） | OIDC のコールバックは各サービスの RP 向け crate が担い、発行者は処理しない | `D-2026-10-17-44` の (3)・`LIB-16` | |
 | S12 | 段階 1 のメンバーの期待との関係 | `DPOL-41` と `LIB-14` の期待は、`client` をこの workspace の段階 1 の crate に挙げる。別の repo に移す場合に、この期待をどう扱うかの記載は見当たらない | `DPOL-41`・`LIB-14` | |
 
@@ -69,7 +69,7 @@
 | 対象 | 一方の記載 | 他方の記載 |
 |---|---|---|
 | `client` の置き場が未決か | `crates/client/src/lib.rs` の doc と `LIB-16` は未決（`Q-2026-10-30-7`） | `Q-2026-10-30-7` には、`D-2026-10-30-3` が推奨どおりに決めたとする 2026-12-09 の印がある（印は包括の答えで、個々の中身の突き合わせではないと書く） |
-| crates.io へ公開するか | ルート `Cargo.toml` の `publish` の注記と `task-717-versioning.md` は別に決めると書く。`.claude/rules/coding-rust.md`・`library-boundary.md`・`core-builder.md`・`crates/plugin-oidc` には、`plugin-oidc` について同じ記載がある | `D-2026-12-03-19` の (3)(j) と `DPOL-41` の 2026-12-03 の追記は、公開すると決めたと書く（後の記載との関係は S1） |
+| crates.io へ公開するか | ルート `Cargo.toml` の `publish` の注記と `task-717-versioning.md` は別に決めると書く。`.claude/rules/coding-rust.md`・`.claude/rules/library-boundary.md`・`.claude/agents/implement/core-builder.md`・`crates/plugin-oidc` には、`plugin-oidc` について同じ記載がある | `D-2026-12-03-19` の (3)(j) と `DPOL-41` の 2026-12-03 の追記は、公開すると決めたと書く（後の記載との関係は S1） |
 
 ## 7. 利用者に伺う項目（#1069 への申し送り）
 
