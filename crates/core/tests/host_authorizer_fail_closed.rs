@@ -11,7 +11,7 @@ use fandhe_auth_core::host_authorizer::{
     authorize_admin_action,
 };
 
-const ACTIONS: [AdminAction; 7] = [
+const ACTIONS: [AdminAction; 8] = [
     AdminAction::Invite,
     AdminAction::Reinvite,
     AdminAction::Suspend,
@@ -19,6 +19,7 @@ const ACTIONS: [AdminAction; 7] = [
     AdminAction::RevokeApiKey,
     AdminAction::Resume,
     AdminAction::Delete,
+    AdminAction::DelegateApiKeyScope,
 ];
 
 struct Host {

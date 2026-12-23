@@ -1,6 +1,7 @@
 //! 発行・失効を、有効な本人のセッションと最近の認証の門（`session_gate`）と組込み先の認可の後ろに置く流れ（`AMTH-24`。`TASK-768` 4/6・5/6）。
 //!
 //! 順序は 発行・他の本人のキーの失効: セッション → 組込み先の認可 → 窓 → 副作用（乱数・保存）。
+//! 発行は副作用の前に、期限の検査と scope の検査（`scope`）を通す。
 //! 自分のキーの失効だけは認可を呼ばず、セッション → 窓 → 保存（`AMTH-24` の例外。持ち主は常にセッションの本人で、保存の持ち主の束縛が他の本人のキーを拒否する）。
 //! 認可の後の副作用は `HostAuthorized` の印を引数に要る関数だけが持つ（`HOST-14`）。認可の拒否・応答なし・打ち切り・誤りは全て拒否（`HOST-15`）。
 //! 持ち主・actor はセッションの本人から取り、引数では受けない。失敗は 1 件だけ記録し、外向きは 1 種類（`THRT-25`）。
@@ -12,6 +13,7 @@ use std::time::Duration;
 
 use super::audit::{IssueFailure, issue_failure_event, revoke_failure_event, revoke_gate_event};
 use super::expiry::{ApiKeyLifetimePolicy, RequestedExpiry};
+use super::scope::{ScopeRefusal, check_grant};
 use super::session_gate::{GateRefusal, check_recent_auth, resolve_session};
 use super::store::{ApiKeyId, ApiKeyName, ApiKeyRevocation, ApiKeyScope, ApiKeyStore, NewApiKey};
 use super::{ApiKeyPrefix, IssuedApiKey, issue};
@@ -36,6 +38,7 @@ pub(crate) struct ApiKeyOperationRejected {
 pub(crate) enum OpFailure {
     Gate(GateRefusal),
     InvalidExpiry,
+    Scope(ScopeRefusal),
     Rng(RngError),
     Store(StoreError),
 }
@@ -44,9 +47,11 @@ impl OpFailure {
     /// 外向きの値へ畳む唯一の道。wildcard を使わず、列挙子を足すとここがコンパイルで落ちる。
     fn fold(self) -> ApiKeyOperationRejected {
         match self {
-            Self::Gate(_) | Self::InvalidExpiry | Self::Rng(_) | Self::Store(_) => {
-                ApiKeyOperationRejected { reason: self }
-            }
+            Self::Gate(_)
+            | Self::InvalidExpiry
+            | Self::Scope(_)
+            | Self::Rng(_)
+            | Self::Store(_) => ApiKeyOperationRejected { reason: self },
         }
     }
 }
@@ -123,7 +128,7 @@ pub(crate) struct AdminRevokeRequest<'a> {
 }
 
 /// 本人の ID を認可へ渡す不透明な識別子（base64url。パディングなし）にする。内部 ID だけを渡す（`HOST-13`・`LIB-3`）。
-fn principal_ref(p: &PrincipalId) -> String {
+pub(super) fn principal_ref(p: &PrincipalId) -> String {
     base64url::encode(p.as_bytes())
 }
 
@@ -203,7 +208,7 @@ where
     issue_after_authorization(deps, req, holder.into_principal(), &mark).await
 }
 
-/// 認可の印を受けた後の副作用（乱数・保存）。印が発行のものでなければ何も呼ばず拒否する。
+/// 認可の印を受けた後の検査と副作用（乱数・保存）。印が発行のものでなければ何も呼ばず拒否する。
 pub(super) async fn issue_after_authorization<A, S, K, H>(
     deps: &FlowDeps<'_, A, S, K, H>,
     req: IssueRequest<'_>,
@@ -224,6 +229,10 @@ where
     let Ok(expiry) = req.lifetime.resolve(now, req.expiry) else {
         return issue_fail(deps.sink, OpFailure::InvalidExpiry, None, now).await;
     };
+    let granted = match check_grant(deps.host, owner, req.scope).await {
+        Ok(g) => g,
+        Err(e) => return issue_fail(deps.sink, OpFailure::Scope(e), None, now).await,
+    };
     let id = match ApiKeyId::generate(deps.rng) {
         Ok(id) => id,
         Err(e) => return issue_fail(deps.sink, OpFailure::Rng(e), None, now).await,
@@ -235,9 +244,8 @@ where
     let new = NewApiKey::new(
         &issued,
         ApiKeyId::from_bytes(*id.as_bytes()),
-        owner,
+        granted,
         req.name,
-        req.scope,
         expiry,
     );
     match deps.keys.issue_api_key(new.into_recorded()).await {
@@ -350,6 +358,7 @@ fn to_issue_failure(f: OpFailure) -> IssueFailure {
     match f {
         OpFailure::Gate(e) => IssueFailure::Gate(e),
         OpFailure::InvalidExpiry => IssueFailure::InvalidExpiry,
+        OpFailure::Scope(e) => IssueFailure::Scope(e),
         OpFailure::Rng(e) => IssueFailure::Rng(e),
         OpFailure::Store(e) => IssueFailure::Store(e),
     }
