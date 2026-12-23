@@ -400,7 +400,10 @@ out "control: args canary found=${canary_hits}/1"
 for s in standby1 standby2; do
   conf=/var/lib/postgresql/data/postgresql.auto.conf
   face "${s} auto.conf" in_container dc "${s}" "${conf}"
-  with_passfile="$(dc exec -T "${s}" grep -c "^primary_conninfo = .*passfile=" "${conf}" </dev/null)" || with_passfile=0
+  # exec の失敗を「一致なし」の 0 にしない。
+  rc=0
+  with_passfile="$(dc exec -T "${s}" grep -c "^primary_conninfo = .*passfile=" "${conf}" </dev/null)" || rc=$?
+  [[ "${rc}" -le 1 && "${with_passfile}" =~ ^[0-9]+$ ]] || die "${s}: read auto.conf"
   rc=0
   with_password="$(dc exec -T "${s}" grep -c "^primary_conninfo = .*[ ']password=" "${conf}" </dev/null)" || rc=$?
   [[ "${rc}" -le 1 && "${with_password}" =~ ^[0-9]+$ ]] || die "${s}: read auto.conf"
