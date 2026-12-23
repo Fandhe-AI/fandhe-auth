@@ -296,6 +296,9 @@ module 名・関数名・置き場を core にすること・crate 内にとど�
 - PostgreSQL の `--ignored` の試験: 未検証（`adapter-pg` は変えていない）
 - セキュリティの確認は実装した担当の自己確認だけで、`security-auditor` の監査は受けていない
 
+`origin/main`（`17cc8701`）の取り込み後（上の記録は取り込み前の時点）: `make lint`・`make build`・`make test`・`make check` は終了コード 0。
+`make non-exhaustive` は終了コード非 0 で残り 59 件（この段で足した型は含まない）。
+
 ## 6/6
 
 未記入（#5543 で埋める）。
