@@ -1,6 +1,7 @@
 //! 秘密を得られないときの拒否の試験（`TASK-722` 3/8。`HOST-5`）。
 //! 開始は「開始の判定 → 秘密の確かめ → 保存」、完了は「消費 → 結び付け → 接続・目的 → 接続の状態 → 秘密」の順に流す。
-//! 代替の口は試験ファイルの中だけに置く（DPOL-28〜32）。秘密値は実行時に作り、失敗の文言に出さない（`SECR-23`）。
+//! 契約に反する振る舞い（空・別の ID）はこのファイルの `Secrets`、契約どおりの振る舞いは共用の
+//! `secret_provider::fake` を差し込む。どちらも試験ビルドだけに置く（DPOL-28〜32）。秘密値は実行時に作り、失敗の文言に出さない（`SECR-23`）。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -34,6 +35,7 @@ use super::{
     ConnectionId, ConnectionLookup, FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection,
     begin_external_login,
 };
+use crate::secret_provider::fake::{ALL_FAILURES, FakeSecretProvider, Injected};
 use crate::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 
 const A: &str = "corp-idp";
@@ -180,7 +182,11 @@ impl Rig {
         )
     }
 
-    fn start(&self, connection: &str, secrets: &Secrets) -> Result<BeginOutcome, BeginError> {
+    fn start(
+        &self,
+        connection: &str,
+        secrets: &impl SecretProvider,
+    ) -> Result<BeginOutcome, BeginError> {
         let out = self.begin(connection)?;
         run(require_secrets_for_begin(&out, secrets))?;
         run(store_flow_state(&out, &self.keys, &self.store))?;
@@ -217,7 +223,7 @@ impl Rig {
         &self,
         out: &BeginOutcome,
         connection: &str,
-        secrets: &Secrets,
+        secrets: &impl SecretProvider,
     ) -> Result<ConnectionSecrets, CompleteError> {
         self.with_active(out, connection, &enabled(), |active| {
             run(secrets_for_complete(active, secrets))
@@ -398,4 +404,62 @@ fn host25_futures_are_send() {
         Ok(())
     })
     .unwrap();
+}
+
+/// A と B を登録した共用の代替アダプター。
+fn shared_fake() -> FakeSecretProvider {
+    FakeSecretProvider::new([
+        (conn(A), SecretString::new(format!("val-{}", 6 * 7))),
+        (conn(B), SecretString::new(format!("val-{}", 7 * 8))),
+    ])
+}
+
+#[test]
+fn lib7_shared_fake_passes_begin_and_completion() {
+    let rig = Rig::new();
+    let secrets = shared_fake();
+    let out = rig.start(A, &secrets).unwrap();
+    let got = rig.complete(&out, A, &secrets).unwrap();
+    assert_eq!(got.connection_id().as_str(), A);
+    assert_eq!(secrets.requests(), [conn(A), conn(A)]);
+}
+
+#[test]
+fn host5_shared_fake_failures_reject_and_other_connection_continues() {
+    for failure in ALL_FAILURES {
+        let want = match failure {
+            Injected::Fail(SecretError::Missing) => SecretRejectReason::Missing,
+            Injected::Fail(SecretError::Unavailable) => SecretRejectReason::Unavailable,
+            Injected::Fail(SecretError::Timeout) => SecretRejectReason::Timeout,
+            Injected::Fail(SecretError::PermissionDenied) => SecretRejectReason::PermissionDenied,
+            Injected::Provide | Injected::NoResponse => panic!("not an immediate failure"),
+        };
+        let secrets = shared_fake();
+        secrets.set_outcome(&conn(A), failure);
+        let got = run(fetch_connection_secrets(&secrets, &conn(A)));
+        assert_eq!(got.err(), Some(want));
+
+        let rig = Rig::new();
+        let err = rig.start(A, &secrets).unwrap_err();
+        assert_eq!(err.reason(), BeginRejectReason::SecretUnavailable);
+        assert_eq!(rig.store.puts.load(Ordering::SeqCst), 0);
+
+        let out = rig.stored(A);
+        let err = rig.complete(&out, A, &secrets).unwrap_err();
+        assert_eq!(err.reason(), CompleteRejectReason::DependencyUnavailable);
+
+        let rig = Rig::new();
+        let out = rig.start(B, &secrets).unwrap();
+        assert!(rig.complete(&out, B, &secrets).is_ok());
+    }
+}
+
+#[test]
+fn host5_shared_fake_no_response_never_passes_begin() {
+    let rig = Rig::new();
+    let secrets = shared_fake();
+    secrets.set_outcome(&conn(A), Injected::NoResponse);
+    let out = rig.begin(A).unwrap();
+    let mut begin = std::pin::pin!(require_secrets_for_begin(&out, &secrets));
+    assert!(poll_once(begin.as_mut()).is_pending());
 }
