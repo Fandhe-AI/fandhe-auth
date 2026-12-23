@@ -139,6 +139,7 @@ A の木（通常と build の依存）。内部の crate どうしの辺は除�
 | `core`・`db-tests`・`plugin-oidc` | `psl` 2.1.278、`psl-types` 2.0.11、`subtle` 2.6.1（`db-tests`・`plugin-oidc` は `core` 経由） | 3 つとも一覧は空（`psl-types` は木の辺に `feature "default"` と出る） |
 
 参考の F では、`secret` の `serde` feature が有効になり、`serde` 1.0.230（`alloc`）と `serde_core`、派生マクロ系の `serde_derive`・`syn`・`quote`・`proc-macro2`・`unicode-ident` が増える。
+派生マクロ系が木に出るのは、`serde_core` 1.0.230 の `[target."cfg(any())".dependencies.serde_derive]`（どの target でも成立しない指定）を `--target all` が拾うためで、`--target all` を外した `cargo tree --locked --all-features -e normal,build -p fandhe-auth-secret` で増えるのは `serde` と `serde_core` だけであり、派生マクロ系はビルドされない。
 crate を 1 つずつ指定して `--all-features` を流すと、`secret` 以外の 4 crate の外部 crate は A と同じだった。
 
 ### 5. 結果: 重複版
