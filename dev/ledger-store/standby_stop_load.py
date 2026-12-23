@@ -47,6 +47,10 @@ def error_name(exc):
     return type(exc).__name__
 
 
+class ToolError(RuntimeError):
+    """道具が投げる固定文の失敗。接続先を含まないので文をそのまま出せる。"""
+
+
 class Report:
     def __init__(self, path):
         self.log = open(path, "a", encoding="utf-8")
@@ -138,13 +142,13 @@ class Run:
     async def inspect(self, name, fmt):
         rc, out = await self.docker("inspect", "-f", fmt, self.standbys[name][1])
         if rc != 0:
-            raise RuntimeError("docker inspect failed")
+            raise ToolError("docker inspect failed")
         return out
 
     async def address(self, name):
         ip = await self.inspect(name, "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}")
         if not ip:
-            raise RuntimeError("container has no address")
+            raise ToolError("container has no address")
         return ip
 
     async def connect(self, target, role="ledger_appender", var="FANDHE_AUTH_LEDGER_PG_LEDGER_PASSWORD"):
@@ -172,6 +176,10 @@ class Run:
     async def setup(self):
         for name in self.standbys:
             self.ips[name] = await self.address(name)
+        # 停止の時点と命令の開始の間に待ちを入れないよう、先に取る。
+        self.network = await self.inspect(
+            self.target, "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}"
+        )
         await self.open_pool("append", "primary", APPEND_POOL)
         for target in self.reads:
             await self.open_pool("read:" + target, target, POOL)
@@ -182,13 +190,13 @@ class Run:
             row = await (await conn.raw.execute("SHOW synchronous_commit")).fetchone()
             pool.put_nowait(conn)
             if row[0] != "on":
-                raise RuntimeError("synchronous_commit is not on")
+                raise ToolError("synchronous_commit is not on")
         seed = self.next_id()
         conn = pool.get_nowait()
         await self.insert(conn.raw, seed)
         pool.put_nowait(conn)
         if conn.warned:
-            raise RuntimeError("seed append was not clean")
+            raise ToolError("seed append was not clean")
         self.succeeded.append(seed)
         self.latest = seed
 
@@ -328,16 +336,12 @@ class Run:
         """止める操作を流し、実際に起きたことを確かめる。"""
         how = self.args.how
         service, container = self.standbys[self.target]
-        network = await self.inspect(
-            self.target, "{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}"
-        )
-        self.network = network
         if how == "stop":
             rc, _ = await self.docker("stop", "-t", "60", container)
         elif how == "kill":
             rc, _ = await self.docker("kill", "-s", "KILL", container)
         else:
-            rc, _ = await self.docker("network", "disconnect", network, container)
+            rc, _ = await self.docker("network", "disconnect", self.network, container)
         took = time.monotonic() - self.stop_at
         if how == "disconnect":
             state = await self.inspect(self.target, "{{.State.Running}} {{len .NetworkSettings.Networks}}")
@@ -360,7 +364,7 @@ class Run:
         else:
             rc, _ = await self.docker("start", container)
         if rc != 0:
-            raise RuntimeError("could not restore the standby")
+            raise ToolError("could not restore the standby")
 
     async def catch_up(self, names, label, sync=None):
         row = await (await self.admin.raw.execute("SELECT pg_current_wal_lsn()::text")).fetchone()
@@ -500,6 +504,8 @@ async def main(args, report):
     run = Run(args, report)
     try:
         await run.execute()
+    except ToolError as exc:
+        report.unknown(f"run aborted: {exc}")
     except Exception as exc:  # noqa: BLE001
         # libpq の文はアドレスを含みうるので、型名と SQLSTATE だけを出す。
         report.unknown(f"run aborted: {type(exc).__name__} sqlstate={getattr(exc, 'sqlstate', None)}")
