@@ -599,14 +599,16 @@ fn secr11_d10_positive_controls() {
     assert_eq!(d10(&numbered("write!(hex, \"{b:02x}\")?;")).len(), 0);
 }
 
-/// D11（`TASK-324` 3/6。`OCL-54`・`SIGN-6`）: 許可する方式・方針を作る入口。(語, その定義の行の語)。
-const ENTRY_WORDS: [(&str, Option<&str>); 6] = [
+/// D11（`TASK-324` 3/6・4/6。`OCL-54`・`SIGN-6`・`SIGN-50`）: 許可する方式・方針と照合済みの発行者を作る入口。
+/// (語, その定義の行の語)。
+const ENTRY_WORDS: [(&str, Option<&str>); 7] = [
     ("RegisteredAlgs::new", None),
     ("RegisteredAlgs(", Some("struct RegisteredAlgs")),
     ("from_registration", Some("fn from_registration")),
     ("PolicyValues::new", None),
     ("IdTokenVerifier::new", None),
     ("VerifierPolicy::new", None),
+    ("VerifiedIssuer(", Some("struct VerifiedIssuer")),
 ];
 
 /// D11: 定義の行を除き、語を含む行の数。
@@ -629,6 +631,7 @@ fn counts(
 }
 
 /// 期待の表: 方針を作る本番の呼び出しは、登録の方式 1 つを引数で受ける `id_token.rs` の 1 件だけ。
+/// `VerifiedIssuer(` の構築は、発行者を照合する `provider_metadata.rs` の 1 件だけ。
 /// 増えたら、渡す値の出どころが登録の設定かを人のレビューで確かめて表を直すまで失敗する。
 #[test]
 fn ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table() {
@@ -637,6 +640,7 @@ fn ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table() {
         let found = counts(&all, |lines| d11(lines, word, definition));
         let expected: &[(&str, usize)] = match word {
             "VerifierPolicy::new" => &[("thin_verifier/id_token.rs", 1)],
+            "VerifiedIssuer(" => &[("authorization_start/provider_metadata.rs", 1)],
             _ => &[],
         };
         let found: Vec<(&str, usize)> = found.iter().map(|(f, n)| (f.as_str(), *n)).collect();
@@ -716,6 +720,32 @@ fn ocl54_sign6_d12_positive_controls() {
         assert_eq!(d12(&imports, word), 1, "{word}");
     }
     assert_eq!(d12(&numbered("// AllowedAlg::Es256"), "::Es256"), 0);
+}
+
+/// D13（`TASK-324` 4/6。`SIGN-50`）: アクセストークンの `typ` の綴りを書く語。
+const ACCESS_TYP_WORD: &str = "\"at+jwt\"";
+
+fn d13(lines: &[(usize, String)]) -> usize {
+    lines
+        .iter()
+        .map(|(_, l)| l.matches(ACCESS_TYP_WORD).count())
+        .sum()
+}
+
+/// 期待の表: 綴りは `TokenKind::typ` の 1 件だけ。他の本番の行に契約の値の写しを置かない。
+#[test]
+fn sign50_d13_access_typ_is_spelled_in_one_place() {
+    let found = counts(&scan_all(), d13);
+    assert_eq!(found, [("thin_verifier.rs".to_owned(), 1)], "D13");
+}
+
+#[test]
+fn sign50_d13_positive_controls() {
+    let copy = "const TYP: &str = \"at+jwt\";";
+    assert_eq!(d13(&numbered(copy)), 1);
+    assert_eq!(d13(&numbered(&format!("// {copy}"))), 0);
+    let gated = format!("#[cfg(test)]\nfn t() {{\n    {copy}\n}}\n");
+    assert_eq!(d13(&numbered(&gated)), 0);
 }
 
 fn numbered(src: &str) -> Vec<(usize, String)> {
