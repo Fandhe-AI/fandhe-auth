@@ -118,7 +118,8 @@ header() { # <名前> <ヘッダ名> <値>。同名が 1 行で値が一致
   local all same
   tr -d '\r' <"${work}/headers" >"${work}/headers.lf"
   all="$(grep -ci -- "^$2:" "${work}/headers.lf" || true)"
-  same="$(grep -ciFx -- "$2: $3" "${work}/headers.lf" || true)"
+  # 大小文字を無視するのはヘッダ名だけ。値は区別する（Cookie の __Host- 接頭辞などの変質を見逃さない）
+  same="$(grep -i -- "^$2:" "${work}/headers.lf" | cut -d: -f2- | grep -cFx -- " $3" || true)"
   check "$1" "1 1" "${all} ${same}"
 }
 hsts="max-age=63072000; includeSubDomains"
