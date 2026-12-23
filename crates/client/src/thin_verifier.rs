@@ -1,6 +1,6 @@
 //! RP 向けの自前の薄い検証部の骨格（TASK-672 2/6。`DPOL-21`・`OCL-54`・`OCL-55`）。
 //!
-//! 署名の検証以外の検査（長さと形・`alg`・`typ`・`kid`・`iss`・`aud`・`exp`・種別ごとのクレーム）を持つ。
+//! 署名の検証以外の検査（長さと形・`alg`・`typ`・`kid`・`iss`・`aud`・`exp`・`nbf`・種別ごとのクレーム）を持つ。
 //! 署名の計算は既存の crate に任せ、ここには口（[`ThinJwsVerifyPort`]）だけを置く（`DPOL-4`・`DPOL-47`）。
 //! 段は前の段の成功だけが次の入力型を作れる鎖で、検証を外す設定・feature は置かない（`DPOL-28`）。
 //! `REQ-16` の固定した版を補う下流向けの検証部（`SIGN-49`・`SIGN-50`）の骨組みを兼ねる。第一は固定した版で、
@@ -243,6 +243,8 @@ pub(crate) enum Rejection {
     IssMismatch,
     AudMismatch,
     Expired,
+    /// `nbf` が未来（`now < nbf`。許容 0。`SIGN-16`）。
+    NotYetValid,
     MissingClaim,
     ForbiddenClaim,
 }
@@ -261,6 +263,7 @@ impl Rejection {
             Rejection::IssMismatch => "iss_mismatch",
             Rejection::AudMismatch => "aud_mismatch",
             Rejection::Expired => "expired",
+            Rejection::NotYetValid => "not_yet_valid",
             Rejection::MissingClaim => "missing_claim",
             Rejection::ForbiddenClaim => "forbidden_claim",
         }
@@ -586,6 +589,7 @@ impl fmt::Debug for AcceptedClaims {
 }
 
 /// 段 5: クレーム。方針は段 2 で結び付いたものだけを使う。`now` は UNIX 秒で、時計は直接読まない。`exp <= now` は拒否し許容は置かない（`SIGN-17`）。
+/// `nbf` は任意で、あるなら整数の秒に限り `now < nbf` を拒む。許容は置かない（全種別。`SIGN-16`）。
 /// ID トークンは、他の `aud` と、`client_id` でない `azp` も拒否する（OIDC Core 3.1.3.7。信頼する追加の `aud` は無い）。
 // TODO(TASK-320): 未来の `iat` の拒否（許容幅の扱いが未決）。
 pub(crate) fn check_claims(
@@ -626,6 +630,12 @@ pub(crate) fn check_claims(
         Some(ClaimValue::Int(exp)) if *exp > now => {}
         Some(ClaimValue::Int(_)) => return Err(Rejection::Expired),
         _ => return Err(Rejection::Malformed),
+    }
+    match claims.get("nbf") {
+        None => {}
+        Some(ClaimValue::Int(nbf)) if *nbf <= now => {}
+        Some(ClaimValue::Int(_)) => return Err(Rejection::NotYetValid),
+        Some(_) => return Err(Rejection::Malformed),
     }
     // `iat` は整数、文字列のクレームは空でない文字列に限る（クレームの形。あるものだけ見る）。
     if !matches!(claims.get("iat"), Some(ClaimValue::Int(_))) {

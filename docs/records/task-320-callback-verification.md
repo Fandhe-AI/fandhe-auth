@@ -200,14 +200,18 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 - 時刻が得られないときは `Expired` にする。
 - 署名の対象と署名は crate が提示されたトークンから切り出し、解析の口には作らせない。
 - `nonce` の照合は 2/8 のまま `complete` が行う。
+- `nbf` は任意のクレームで、あるなら整数の秒に限り `now < nbf` を `not_yet_valid` で拒む（許容 0。core の `jws_verify` に揃える。
+  `SIGN-16` は検討中で、満たしたとは言わない）。薄い検証部の `check_claims` に置くので、アクセストークンと `logout_token` にも当たる。
 - ID トークンの `aud` は `client_id` 以外の要素を拒む。信頼する追加の `aud` の設定は無いため（OIDC Core 3.1.3.7 の安全側の読み）。
-  `azp` はあれば `client_id` との一致を求め、`aud` が複数要素なら必須にする。拒否は `AudMismatch`。アクセストークンと `logout_token` の判定は変えていない。
+  `azp` はあれば `client_id` との一致を求め、`aud` が複数要素なら必須にする。拒否は `AudMismatch`。この `aud`・`azp` の扱いでは、アクセストークンと `logout_token` の判定は変えていない。
 
 ### 足した試験（全て偽の口〔モック〕）
 
 - `thin_verifier/tests/id_token.rs`: 作れない設定、ES256・RS256 の受理、署名の口に渡る文字列、拒否の理由の表と署名の口の回数、
   `max_stale`、時刻の不明、知らない `kid` だけが取り直しを促すこと、期待値の取り違え、`Debug`。
 - 同じファイルの `untrusted_audiences_and_authorized_parties_are_rejected`: `aud` と `azp` の組の受理と拒否。
+- `nbf`: 同じファイルの拒否の表（未来・整数でない値・`exp` が先）と `a_not_before_up_to_now_is_accepted`、
+  `thin_verifier/tests.rs` の `nbf_is_checked_for_every_kind`（3 種別）。
 - `authorization_start/callback/tests/id_token_wiring.rs`: 本物の `IdTokenVerifier` を `complete` に渡し、受理、拒否の理由、`nonce`、署名と `nonce` の順。
 - 偽の口は `thin_verifier/tests/id_token_fakes.rs`（2 つの試験で共有するため、`mod tests` を `cfg(test)` のまま crate 内に見せた）。
 
@@ -247,6 +251,7 @@ spec の本文は写さず ID で引く。型・module・関数の名前は仮�
 - `issuer`・`client_id` の取り違えを `IssMismatch`・`AudMismatch` に含めること（#1172 で区別が要るか）。
 - `IdTokenVerifyPort` は crate 内の差し替え口として残る。公開 API にするときは外から差し替えられない形にする（`OCL-59` の (a)）。
 - `TokenKind::Id` の必須・禁止のクレームは〔提案〕のまま。
+- `nbf` の許容 0、区分の綴り `not_yet_valid`、アクセストークンと `logout_token` にも当てること。
 - `aud` の追加の要素を全て拒むことと、`azp` の扱い。`scripts/secret-expose-list.txt` に足した 2 行（`check_sole_audience` と `ShapeChecked::decode`。`SECR-16`）。
 - 型・module・区分の名前と置き場。
 

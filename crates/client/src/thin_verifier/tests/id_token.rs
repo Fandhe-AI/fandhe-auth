@@ -125,6 +125,22 @@ fn each_defect_is_rejected_with_its_reason() {
             R::Expired,
             1,
         ),
+        // SIGN-16: 未来の `nbf` と整数でない `nbf` は拒む（許容 0）。
+        (
+            |s| s.segments.set("nbf", Some(Val::Int(NOW + 1))),
+            R::NotYetValid,
+            1,
+        ),
+        (|s| s.segments.set("nbf", text("1")), R::Malformed, 1),
+        // `exp` と `nbf` がともに不正なら `exp` を先に返す。
+        (
+            |s| {
+                s.segments.set("exp", Some(Val::Int(NOW)));
+                s.segments.set("nbf", Some(Val::Int(NOW + 1)));
+            },
+            R::Expired,
+            1,
+        ),
         // 種別は ID トークンに固定する（`sid` は必須、`scope` は禁止）。
         (|s| s.segments.set("sid", None), R::MissingClaim, 1),
         (
@@ -139,6 +155,16 @@ fn each_defect_is_rejected_with_its_reason() {
         let rig = s.build().unwrap();
         assert_eq!(verify(&rig).unwrap_err(), *expected, "{case}");
         assert_eq!(rig.signed.lock().unwrap().len(), *signed, "{case}");
+    }
+}
+
+// SIGN-16: `nbf` は現在以前なら通す。
+#[test]
+fn a_not_before_up_to_now_is_accepted() {
+    for nbf in [NOW, NOW - 1] {
+        let mut s = setup();
+        s.segments.set("nbf", Some(Val::Int(nbf)));
+        assert!(verify(&s.build().unwrap()).is_ok(), "{nbf}");
     }
 }
 
