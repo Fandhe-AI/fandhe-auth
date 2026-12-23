@@ -58,9 +58,9 @@ SEP = r"(?:\s|\\\r?\n|\\[ntr]|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|--(?:(?!\\n)[^\n])*
 QUOTE = r'(?:\\?")?'
 IDENT = QUOTE + r"[A-Za-z_][A-Za-z0-9_]*" + QUOTE
 EXISTS = r"(?:IF" + SEP + r"+(?:NOT" + SEP + r"+)?EXISTS" + SEP + r"+)?"
-# 開き括弧は表参照を括れる語の後だけ許す（`USING (列)`・`ON (条件)` を当てないため）。
 # 語の前の境界。`\n` `\t` `\r` の表記は末尾が英字でも区切りとみなす。
 HEAD = r"(?:(?<![A-Za-z0-9_])|(?<=\\[ntr]))"
+# 開き括弧は表参照を括れる語の後だけ許す（`USING (列)`・`ON (条件)` を当てないため）。
 KEYWORDS = (
     r"(?:(?:FROM|JOIN|ONLY)" + SEP + r"+(?:\(" + SEP + r"*)*"
     + r"|(?:INTO|UPDATE|TABLE|REFERENCES|TRUNCATE|COPY|ON|USING|LOCK|ANALYZE|VACUUM|OWNED" + SEP + r"+BY)"

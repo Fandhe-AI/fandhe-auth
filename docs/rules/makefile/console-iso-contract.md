@@ -8,7 +8,7 @@
 
 | ID | 内容 |
 | --- | --- |
-| T1 | SQL の語（語の前が文字列内の `\n`・`\t`・`\r` の表記でも見る。`concat!` で分けた通常・raw の文字列はつないでも見る。`FROM`・`JOIN`・`INTO`・`UPDATE`・`TABLE`・`REFERENCES`・`ONLY`・`TRUNCATE`・`COPY`・`ON`・`USING`・`LOCK`・`ANALYZE`・`VACUUM`・`OWNED BY`）の直後の表名（`.` の前後の空白を許す修飾名を含む。`FROM`・`JOIN`・`ONLY` は空白を挟んだ開き括弧も許す）が `questions`・`answers`・`attempts`・`delegations`・`memberships`（`*.rs`・`*.sql`。コメントや英文も当たる） |
+| T1 | SQL の語（`FROM`・`JOIN`・`INTO`・`UPDATE`・`TABLE`・`REFERENCES`・`ONLY`・`TRUNCATE`・`COPY`・`ON`・`USING`・`LOCK`・`ANALYZE`・`VACUUM`・`OWNED BY`）の直後の表名（`.` の前後の空白を許す修飾名を含む。`FROM`・`JOIN`・`ONLY` は空白を挟んだ開き括弧も許す）が `questions`・`answers`・`attempts`・`delegations`・`memberships`（`*.rs`・`*.sql`。コメントや英文も当たる）。語の前が文字列内の `\n`・`\t`・`\r` の表記でも見る。`concat!` で分けた通常・raw の文字列はつないでも見る。 |
 | N1 | `console[-_]?stub`（大文字小文字を区別しない。`*.rs`・`*.sql` の全文） |
 | N2 | 同じ語が検査対象の `Cargo.toml` のキー・値にある（コメントは除く） |
 | D1 | console の stub への直接の依存の宣言（normal・build・dev・`target` 別） |
