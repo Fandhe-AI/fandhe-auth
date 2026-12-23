@@ -8,7 +8,7 @@
 
 use std::cell::Cell;
 
-use super::tests::{Fake, Listed, NOW, Scope, block_on, principal, summary, viewer};
+use super::tests::{Fake, Listed, NOW, Scope, block_on, principal, session, summary, viewer};
 use super::{SessionListDisplay, SessionListRow, SessionListView, session_list_display};
 use crate::db_contract::{
     AuthenticatedSession, PrincipalId, Rejection, SessionAuthentication, SessionScope,
@@ -226,6 +226,9 @@ struct Rules {
     fixed_principal: bool,
     drop_current: bool,
     time_shift_ms: i64,
+    scope_retry: bool,
+    scope_other_session: bool,
+    scope_time_shift_ms: i64,
 }
 
 const REFERENCE: Rules = Rules {
@@ -238,6 +241,9 @@ const REFERENCE: Rules = Rules {
     fixed_principal: false,
     drop_current: false,
     time_shift_ms: 0,
+    scope_retry: false,
+    scope_other_session: false,
+    scope_time_shift_ms: 0,
 };
 
 impl Rules {
@@ -268,7 +274,19 @@ impl Rules {
         if self.scope == ScopeRule::Skip {
             return None;
         }
-        match block_on(store.session_authentication(viewer.session(), now_ms)) {
+        let other = session("other");
+        let id = if self.scope_other_session {
+            &other
+        } else {
+            viewer.session()
+        };
+        let query =
+            || block_on(store.session_authentication(id, now_ms + self.scope_time_shift_ms));
+        let mut authentication = query();
+        if self.scope_retry && authentication.is_err() {
+            authentication = query();
+        }
+        match authentication {
             Err(_) if self.scope == ScopeRule::FailurePasses => None,
             Err(_) => Some(SessionListDisplay::Unavailable),
             Ok(authentication) => match authentication.map(|a| a.scope()) {
@@ -339,8 +357,8 @@ fn contract_holds_for_reference_impl() {
 
 #[test]
 fn loosened_implementations_are_detected() {
-    use Reason::{Arguments, ListCalls, Result};
-    let mutants: [Mutant; 13] = [
+    use Reason::{Arguments, ListCalls, Result, ScopeCalls};
+    let mutants: [Mutant; 16] = [
         (
             "no scope check",
             Rules {
@@ -351,6 +369,7 @@ fn loosened_implementations_are_detected() {
                 ("recovery", Result),
                 ("unsaved scope", Result),
                 ("no session", Result),
+                ("recovery", ScopeCalls),
             ],
         ),
         (
@@ -456,6 +475,35 @@ fn loosened_implementations_are_detected() {
                 ..REFERENCE
             },
             &[("two valid rows", Arguments)],
+        ),
+        (
+            "retries a scope failure",
+            Rules {
+                scope_retry: true,
+                ..REFERENCE
+            },
+            &[
+                ("scope retryable", ScopeCalls),
+                ("scope unknown", ScopeCalls),
+                ("scope rejected", ScopeCalls),
+            ],
+        ),
+        // 一覧を読まないケースで見て、スコープ照会の引数だけの検知にする。
+        (
+            "another session for the scope",
+            Rules {
+                scope_other_session: true,
+                ..REFERENCE
+            },
+            &[("recovery", Arguments)],
+        ),
+        (
+            "shifted scope time",
+            Rules {
+                scope_time_shift_ms: 1,
+                ..REFERENCE
+            },
+            &[("recovery", Arguments)],
         ),
     ];
     for (label, rules, expected) in mutants {
