@@ -2,7 +2,7 @@
 
 `TASK-97` 2/8（#249）〜5/8（#252）の [nginx.conf](./nginx.conf)・模擬の上流の [upstream-stub.conf](./upstream-stub.conf)・失効の通知の受け口の模擬の [notice-receiver.conf](./notice-receiver.conf)・送り手の設定の模擬の [notice-sender.curlrc](./notice-sender.curlrc) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
 本番で Docker を必須にしない（`TASK-97`）。この構成も Docker を使わず、nginx をそのまま動かす。
-設計は [設計の記録](../../docs/records/task-97-proxy-design.md) の 2 章・4 章・5 章、確かめの結果は [記録](../../docs/records/task-97-front-proxy.md)。置き場（`dev/front-proxy/`）は Claude の案。
+設計は [設計の記録](../../docs/records/task-97-proxy-design.md) の 2 章・4 章・5 章・6 章、確かめの結果は [記録](../../docs/records/task-97-front-proxy.md)。置き場（`dev/front-proxy/`）は Claude の案。
 
 `127.0.0.1` だけで、https（`18443`）と、https への転送だけの http（`18080`）を待ち受ける。loopback の外に使わない。ポートは上流の `18081` を含めて仮称で、上流の実体は持たない（あるのは許可リストを確かめる模擬だけ）。
 TLS は 1.2 と 1.3 で、前段から上流までは loopback の http のまま。HTTP/2 は無効、0-RTT（`ssl_early_data`）は既定の off のままである。
@@ -39,7 +39,7 @@ ln -s "$repo/dev/front-proxy/nginx.conf" "$work/nginx.conf"
 
 ## 試験用の証明書と https の確かめ
 
-`gen-test-certs.sh <出力先>` は、前段の `ca.crt`・`server.crt`・`server.key` と、通知の受け口の模擬の `notice-ca.crt`・`notice{,-other-ca,-wrong-name}.{crt,key}` を作る。要るのは OpenSSL 3 系以上。出力先は git の作業ツリーの外の既存のディレクトリに限り、同じ名前のファイルがあれば上書きせず失敗する。
+`gen-test-certs.sh <出力先>` は、前段の `ca.crt`・`server.crt`・`server.key` と、通知の受け口の模擬の `notice-ca.crt`・`notice{,-untrusted,-wrong-name}.{crt,key}` を作る。要るのは OpenSSL 3 系以上。出力先は git の作業ツリーの外の既存のディレクトリに限り、同じ名前のファイルがあれば上書きせず失敗する。
 CA の秘密鍵は署名の直後に消す。CA は `example.test` の下の名前に制約し、前段のサーバー証明書の名前は `auth.example.test`、有効日数は 30 日（いずれも開発用の設定で、要件の値ではない）。
 
 別のシェルから、同じ `$work` を指して次を流す。
@@ -111,6 +111,16 @@ mkdir "$work/notice-capath"                        # 空のまま使う
   echo "exit=$?"
 done)
 ```
+
+リダイレクトを追わないことは、307 を返すパスへ送って確かめる。出力が `307` で、受け口のログに `/moved-target` の行が無い（`grep -c` は `0`）ことを見る。
+
+```bash
+(cd "$work" && curl -q -K "$repo/dev/front-proxy/notice-sender.curlrc" -o /dev/null -w "%{http_code}\n" \
+  --resolve rp.example.test:18444:127.0.0.1 -d test=1 https://rp.example.test:18444/moved)
+grep -c '/moved-target' "$work/notice-access.log"
+```
+
+打ち切りは、受け口の worker を止めて確かめた（方法と結果は [記録](../../docs/records/task-97-front-proxy.md) の 5/8）。
 
 - `-q` は先頭に置く。`~/.curlrc` を読ませないためである。
 - `cacert` と `capath` の行はどちらも消さない。`cacert` が無いと OS の CA の束に、`capath` が無いと OS の CA のディレクトリに戻り、どちらも curl は設定の誤りとして知らせない。

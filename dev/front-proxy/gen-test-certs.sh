@@ -3,7 +3,7 @@
 # 使い方: gen-test-certs.sh <output-dir>
 # 出力先は git の作業ツリーの外の既存のディレクトリに限る（秘密鍵を repo に入れない）。
 # 作るのは前段の ca.crt・server.{crt,key} と、失効の通知の受け口の模擬の notice-ca.crt・
-# notice{,-other-ca,-wrong-name}.{crt,key}。CA の鍵は残さない。標準出力はファイル名だけ。
+# notice{,-untrusted,-wrong-name}.{crt,key}。CA の鍵は残さない。標準出力はファイル名だけ。
 set -euo pipefail
 umask 077
 unset CDPATH
@@ -37,7 +37,7 @@ done
 readonly OUTPUTS=(
   ca.crt server.crt server.key
   notice-ca.crt notice.crt notice.key
-  notice-other-ca.crt notice-other-ca.key
+  notice-untrusted.crt notice-untrusted.key
   notice-wrong-name.crt notice-wrong-name.key
 )
 
@@ -86,7 +86,7 @@ verify_cert() {
 make_ca ca "fandhe-auth dev front proxy CA"
 make_server_cert ca server "${HOST_NAME}"
 # 通知の送り手が信頼しない CA の組。前段の CA を使い、受信用の CA が送り手の信頼に入らないことも示す
-make_server_cert ca notice-other-ca "${NOTICE_HOST_NAME}"
+make_server_cert ca notice-untrusted "${NOTICE_HOST_NAME}"
 rm -f -- "${out}/ca.key"
 
 make_ca notice-ca "fandhe-auth dev notice receiver CA"
@@ -95,7 +95,7 @@ make_server_cert notice-ca notice-wrong-name "${WRONG_HOST_NAME}"
 rm -f -- "${out}/notice-ca.key"
 
 verify_cert ca server "${HOST_NAME}"
-verify_cert ca notice-other-ca "${NOTICE_HOST_NAME}"
+verify_cert ca notice-untrusted "${NOTICE_HOST_NAME}"
 verify_cert notice-ca notice "${NOTICE_HOST_NAME}"
 verify_cert notice-ca notice-wrong-name "${WRONG_HOST_NAME}"
 
