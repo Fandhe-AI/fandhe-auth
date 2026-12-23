@@ -85,7 +85,66 @@ DB の時刻の口の実装、周期の実行、記録の保存、警報の道�
 
 ## 2/6 閾値の判定（#654）
 
-未着手。
+原文の確認は実装の計画の段の記述（`AVLB-31`・`CLM-20`・`D-2026-10-17-19` の (2)(3)・`D-2026-12-08-3` の (3)(e)(h)）による。
+実装の段では `docs/spec` を読んでおらず、確かめ直していない。両方の行は検討中で、ステータスは変えない。
+
+### 作ったもの
+
+`crates/core/src/clock_offset/threshold.rs` の `judge`（名前は全て仮称。`pub(crate)`。I/O と状態を持たない）。
+T_skew の初期値は 5 秒で、閾値はその半分（2,500 ms）。超えたら警報の対象。閾値は引数・設定で受けない。
+
+| 入力 | 結果 |
+| --- | --- |
+| 幅の全体が閾値の外 | `Alert(Exceeded)` |
+| 幅の全体が閾値の内（ちょうど 2,500 ms を含む） | `Within` |
+| 幅が閾値をまたぐ | `Alert(MayExceed)` |
+| 不明のうち `OutOfRange` | `Alert(MayExceed)` |
+| ほかの不明（DB の失敗・期限切れ・時計の逆行） | `Unknown(理由)` |
+
+受け入れ条件の「警報の対象になる」は、この判定が警報を返すことと読んでいる。知らせる口は 3/6。
+
+次は Claude の案で、決定ではない: またぐ幅と `OutOfRange` を警報に含める、不明を別の結果にする、T_skew の定数をこの module に置く。
+
+### 試験と観点の対応
+
+単体は `clock_offset/threshold/tests.rs`、記録器とつなぐ試験は `clock_offset/tests.rs`。
+
+| 観点 | 試験 |
+| --- | --- |
+| 閾値は T_skew の半分 | `avlb31_threshold_is_half_of_t_skew` |
+| ちょうど半分は超えていない | `avlb31_exactly_half_is_within` |
+| 進み・遅れの両方の超過 | `avlb31_over_half_alerts_for_both_signs` |
+| 閾値をまたぐ幅 | `avlb31_range_across_the_threshold_may_exceed`・`avlb31_round_trip_across_the_threshold_may_exceed` |
+| `i64` の端と `OutOfRange` | `avlb31_extreme_values_do_not_overflow`・`avlb31_out_of_range_alerts` |
+| 不明を差なしにしない | `avlb31_unknown_is_neither_within_nor_alert`・`avlb31_db_failure_is_not_judged_within` |
+| `Debug` に値が出ない | `avlb31_judgment_debug_has_no_value` |
+| 超えた側のインスタンスだけが警報（受け入れ条件） | `avlb31_only_the_instance_over_half_of_t_skew_alerts` |
+| ずれの変化に判定が追随する | `avlb31_judgment_follows_the_recorded_skew` |
+
+### 検証
+
+- `cargo test -p fandhe-auth-core --lib --locked clock_offset`: 23 件合格。
+- `make lint`・`make build`・`make test`・`make check`: 終了コード 0。
+- 検出力: 次の一時的な変更ではいずれも試験が失敗し、戻した。`>` を `>=` にする（3 件）、`max < -閾値` の側を消す（2 件）、
+  またぐ幅を `Within` にする（3 件）、不明を `Within` にする（2 件）。
+- セキュリティの確認は実装した agent の自己確認だけで、`security-auditor` の監査と人のレビューは受けていない。
+
+### 限界
+
+- 本番の呼び手は無い。実物の DB の時刻では未検証で、合格は偽物を使った単体試験だけ。
+- DB の応答が遅いと幅が広がり、誤警報があり得る。
+- 不明が続く間は超過を検出できない。
+
+### 未決（人が決める）
+
+1. T_skew の定数の最終の置き場（`CLM-20` の予定の置き場は任意の別 crate）。
+2. 締める側の設定の口と関係式の検査を受け持つ TASK。
+3. またぐ幅と `OutOfRange` を警報に含めるか。
+
+### 3/6 への申し送り
+
+- `Unknown` をどう知らせるか、同じ状態が続くときの重複をどう扱うかを決める。
+- `latest()` の古さは `measured_at_ms` で見る。`SequenceExhausted` の扱いも決める。古さの上限は推測で置かない。
 
 ## 3/6 知らせる口（#655）
 
