@@ -20,6 +20,7 @@ source "${DIR}/lib.sh"
 
 secret_vars+=(CONTROL_PASSWORD)
 ledger_start fa-ledger-chk
+# 任意の引数を省いて呼ぶので、引数の渡し忘れの指摘（SC2119）は当たらない。
 # shellcheck disable=SC2119
 ledger_up
 
@@ -280,6 +281,7 @@ for k in "${kinds[@]}"; do
 done
 out "observation: the admin principal can rewrite and delete records (limit of the first candidate)"
 
+# 任意の引数を省いて呼ぶので、引数の渡し忘れの指摘（SC2119）は当たらない。
 # shellcheck disable=SC2119
 ledger_check_secrets
 
