@@ -1,10 +1,11 @@
 # 前段のリバースプロキシの下書き
 
-`TASK-97` 2/8（#249）の [nginx.conf](./nginx.conf)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
+`TASK-97` 2/8（#249）・3/8（#250）の [nginx.conf](./nginx.conf) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
 本番で Docker を必須にしない（`TASK-97`）。この構成も Docker を使わず、nginx をそのまま動かす。
 設計は [記録](../../docs/records/task-97-front-proxy.md) の 2 章・4 章。置き場（`dev/front-proxy/`）は Claude の案。
 
-今は平文の http を `127.0.0.1` だけで待ち受ける。loopback の外に使わない。前段のポート `18080` と上流のポート `18081` は仮称で、上流の実体は持たない。
+`127.0.0.1` だけで、https（`18443`）と、https への転送だけの http（`18080`）を待ち受ける。loopback の外に使わない。ポートは上流の `18081` を含めて仮称で、上流の実体は持たない。
+TLS は 1.2 と 1.3 で、前段から上流までは loopback の http のまま。HTTP/2 は無効、0-RTT（`ssl_early_data`）は既定の off のままである。
 
 ## 版と入手（案。決めるのは人）
 
@@ -27,11 +28,29 @@ work=$(mktemp -d)  # 作業ディレクトリ（ログ・pid・一時ファイ�
 ngx="$pkg/root/usr/sbin/nginx"
 
 "$ngx" -v
-"$ngx" -t -p "$work" -c "$repo/dev/front-proxy/nginx.conf"  # 構文の検査
-"$ngx" -p "$work" -c "$repo/dev/front-proxy/nginx.conf"     # 起動（前面。Ctrl+C で停止）
+# 証明書の相対パスは設定ファイルのあるディレクトリが基準なので、作業ディレクトリにリンクを置く
+ln -s "$repo/dev/front-proxy/nginx.conf" "$work/nginx.conf"
+"$repo/dev/front-proxy/gen-test-certs.sh" "$work"  # 試験用の CA とサーバー証明書
+"$ngx" -t -p "$work" -c nginx.conf                 # 構文の検査
+"$ngx" -p "$work" -c nginx.conf                    # 起動（前面。Ctrl+C で停止）
 ```
 
 実行に要る共有ライブラリ（PCRE2・OpenSSL・zlib など）は OS にあるものを使う。`error_log` の組み込みの出力先が `stderr` でないビルド（`nginx -V` の `--error-log-path`）では、`-e stderr` を付ける。終わったら、自分が作った 2 つのディレクトリを消す。
+
+## 試験用の証明書と https の確かめ
+
+`gen-test-certs.sh <出力先>` は、`ca.crt`・`server.crt`・`server.key` を作る。要るのは OpenSSL 3 系以上。出力先は git の作業ツリーの外の既存のディレクトリに限り、同じ名前のファイルがあれば上書きせず失敗する。
+CA の秘密鍵は署名の直後に消す。CA は `example.test` の下の名前に制約し、サーバー証明書の名前は `auth.example.test`、有効日数は 30 日（いずれも開発用の設定で、要件の値ではない）。
+
+別のシェルから、同じ `$work` を指して次を流す。
+
+```bash
+curl --cacert "$work/ca.crt" --resolve auth.example.test:18443:127.0.0.1 https://auth.example.test:18443/
+```
+
+- 上流が無ければ前段の 502 が返る。`-k`（検証を外す指定）は使わない。
+- `curl -v`・`openssl s_client` の出力は証明書の内容を含むので、記録・PR に貼らない。
+- 試験用の CA を OS やふだん使うブラウザの信頼ストアに入れない。終わったら `$work` ごと消す。
 
 ## 前段が変えないもの
 
@@ -41,12 +60,15 @@ ngx="$pkg/root/usr/sbin/nginx"
 | --- | --- |
 | `Host` | `proxy_set_header Host $http_host`（書かないと上流の名前に置き換わる） |
 | `Origin`・`Sec-Fetch-Site`・`Cookie` | 指定しない（受けた値が渡る） |
-| `Set-Cookie`・CSP・`Cache-Control`・`Vary` | 応答のヘッダを足さず、隠さない（`add_header` は前段が作る応答だけ） |
+| `Set-Cookie`・CSP・`Cache-Control`・`Vary` | 上流の値を足さず、隠さない（足すのは下の HSTS だけ） |
 | `Location` | `proxy_redirect off` |
 | 上流の誤りの応答 | `proxy_intercept_errors off` |
 | キャッシュ | `proxy_cache off` |
 
-- 前段が自分で返す誤りには `no-store` を付ける。名前が合う server は `@front_error`、それ以外（server の選択前の誤りを含む）は `default_server` の `add_header` で付ける。
+- HSTS は例外で、前段が全ての https の応答に 1 行だけ付け、上流の値は `proxy_hide_header` で落とす。値は `CSRF-53` の下限（`max-age=63072000; includeSubDomains`）で、平文の http の応答には付けない。
+- 前段が自分で返す応答には `no-store` を付ける。上流へ転送中の誤りは `@front_error`、それより前（`location` を選ぶ前の誤り）と http の転送は server の階層の `add_header` で付ける。
+- http の要求は上流へ渡さず、`https://auth.example.test:18443` への 301 にする。ホストは固定し、パスとクエリは受けたまま引き継ぐ。
+- SNI が無い・合わない TLS の接続は、ハンドシェイクで拒否する。
 - 許可していない `Host`（ホスト名の食い違い。要求行の絶対形式のホスト名との食い違いを含む）は 421 で、上流に渡さない。ポートは照合しないため、ポートだけが違う値は通り、`Host` は受けた値のまま上流に届く。
 - 上流の応答ヘッダの大きさには上限がある。`proxy_buffer_size 16k`・`proxy_buffers 8 16k`（値は案）を超える応答ヘッダは、上流が成功を返しても前段の 502 になる。`error_log` が `emerg` なので理由はログに残らない。
 - `X-Forwarded-For` は「受けた値、接続元、`198.51.100.1`」の順にする。3 つ目は負荷分散の並びを模した定数である〔モック〕。
@@ -64,8 +86,9 @@ ngx="$pkg/root/usr/sbin/nginx"
 
 ## 後続の段への注意
 
-- 3/8（#250）: `add_header` は内側の階層に 1 つでもあると外側の指定が引き継がれない。HSTS は `default_server`・`@front_error`・上流へ転送する応答の全部に付くように置く。
-- 3/8: TLS で SNI を使うと、要求行の解釈前の誤りが名前つきの server で処理されうる。そこでは `@front_error` へ移れず 500 になりうるので、400・414・505 を流し直す（未確認）。
-- 3/8: 今は平文の http なので、`Secure` の Cookie の保存と送信は確かめられない。
+- `add_header` は内側の階層に 1 つでもあると外側の指定が引き継がれない。`location` を足すときは HSTS も書く。
+- https の server の階層に `error_page` を置かない。長すぎる要求行（414）や版の誤り（505）が 500 になる。
+- ブラウザでの `Secure`・`__Host-` の Cookie の保存と送信は未確認（7/8 #254）。
+- HTTP/2 を無効にしているので、本番の負荷分散との差になりうる。
 - 4/8（#251）: 上流が受ける `X-Forwarded-For` の区切りは `, `（コンマと空白）。loopback から試すと並びが全て許可リストに入りうる。
 - 6/8（#253）: 上流のポートと実体を差し替える。
