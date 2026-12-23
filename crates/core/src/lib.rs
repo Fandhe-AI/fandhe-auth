@@ -11,7 +11,7 @@
 //! 次の module のうち `rp_config` 以外は、置き場と名前が提案で、人の確認待ち（`db_contract` の特記は下のとおり）。
 //! - [`ports`]（時刻・乱数の口）・[`external_assertion`]（外部ログインの検証結果の型。`PLG-11`）・[`auth_config`]（設定の型と既定値。`HOST-17`）・
 //!   [`external_login`]（外部ログインの開始の入口）・[`plugin_registry`]（Plugin の登録簿の入口）・[`host_authorizer`]（組込み先の認可のポートの契約と誤りの型）・
-//!   [`outbound_http`]（外向き通信の口の契約・誤りの型と接続ごとの宛先の許可リスト）・[`auth_event_sink`]（イベント・監査の送出のポート）・[`signing_alg`]（署名方式
+//!   [`outbound_http`]（外向き通信の口の契約・誤りの型と接続ごとの宛先の許可リスト・接続に絞った口）・[`auth_event_sink`]（イベント・監査の送出のポート）・[`signing_alg`]（署名方式
 //!   〔ES256 既定・RS256 互換〕の型と登録の指定からの選択）・[`ui_safety`]（画面が守る安全条件の型。描画そのものは持たない。LIB-1）。
 //!   検証部の設定の型は crate 内の `jws_verify` に置く（仮称・人の確認待ち。TASK-353 1/8）。
 //! - [`db_contract`]: 認証 DB の契約 trait の置き場。core の module とする案は 2026-12-01 に利用者から委任を受けた主エージェントの案で、

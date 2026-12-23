@@ -381,8 +381,8 @@ fn plg_21_scan_detects_each_forbidden_word() {
     assert!(scan("// Mutex と File の説明\nlet x = 1;").is_empty());
 }
 
-#[test]
-fn plg_21_plugin_sources_have_no_persistent_state() {
+/// `crates/plugin-*` のディレクトリと、その `src` の `*.rs`。0 件の空振りでは失敗する。
+fn plugin_crates() -> (Vec<PathBuf>, Vec<PathBuf>) {
     let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates ディレクトリが無い");
@@ -407,6 +407,12 @@ fn plg_21_plugin_sources_have_no_persistent_state() {
         crates.len(),
         files.len()
     );
+    (crates, files)
+}
+
+#[test]
+fn plg_21_plugin_sources_have_no_persistent_state() {
+    let (_, files) = plugin_crates();
     let mut found = Vec::new();
     for f in &files {
         let src = fs::read_to_string(f).unwrap_or_else(|_| panic!("{} を読めない", f.display()));
@@ -423,3 +429,6 @@ fn plg_21_plugin_sources_have_no_persistent_state() {
 
 #[path = "plugin_stateless/mutations.rs"]
 mod mutations;
+
+#[path = "plugin_stateless/network.rs"]
+mod network;
