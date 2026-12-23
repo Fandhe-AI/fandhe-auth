@@ -29,7 +29,7 @@ use crate::db_contract::PrincipalId;
 use crate::dpop::thumbprint::Sha256Port;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected as HostInjected};
 use crate::host_authorizer::{AdminAction, AdminDenyReason, Decision, HostAuthorizer};
-use crate::ports::fixed::FixedRng;
+use crate::ports::fixed::{FixedClock, FixedRng};
 use crate::ports::{Rng, RngError};
 
 assert_not_impl!(GrantedScope: Clone);
@@ -67,20 +67,16 @@ pub(super) fn verify_allowing<S: ApiKeyStore>(
     Result<ApiKeyPrincipal, ApiKeyRejected>,
     Result<(), SinkError>,
 ) {
-    let (host, prefix) = (allow(), prefix());
+    let (host, prefix, clock) = (allow(), prefix(), FixedClock::new(now_ms));
     let deps = VerifyDeps {
         store,
         sink,
         host: &host,
         prefix: &prefix,
         sha,
+        clock: &clock,
     };
-    run(verify_api_key_recorded(
-        &deps,
-        raw,
-        scope_of(&["read"]),
-        now_ms,
-    ))
+    run(verify_api_key_recorded(&deps, raw, scope_of(&["read"])))
 }
 
 fn owner() -> PrincipalId {
@@ -209,19 +205,16 @@ fn verify_with<H: HostAuthorizer>(
     now_ms: i64,
 ) -> Result<ApiKeyPrincipal, ApiKeyRejected> {
     let (pre, sha) = (prefix(), Recording::new());
+    let clock = FixedClock::new(now_ms);
     let deps = VerifyDeps {
         store,
         sink,
         host,
         prefix: &pre,
         sha: &sha,
+        clock: &clock,
     };
-    let (out, rec) = run(verify_api_key_recorded(
-        &deps,
-        raw,
-        scope_of(required),
-        now_ms,
-    ));
+    let (out, rec) = run(verify_api_key_recorded(&deps, raw, scope_of(required)));
     rec.unwrap();
     out
 }
@@ -386,14 +379,16 @@ fn host15_use_refuses_every_failure_and_stays_pending_without_an_answer() {
     let sink = FakeAuthEventSink::always(Injected::Accept);
     let host = FakeHostAuthorizer::always(HostInjected::NoResponse);
     let (pre, sha) = (prefix(), Recording::new());
+    let clock = FixedClock::new(5);
     let deps = VerifyDeps {
         store: &store,
         sink: &sink,
         host: &host,
         prefix: &pre,
         sha: &sha,
+        clock: &clock,
     };
-    let mut f = pin!(verify_api_key_recorded(&deps, &raw, scope_of(&["read"]), 5));
+    let mut f = pin!(verify_api_key_recorded(&deps, &raw, scope_of(&["read"])));
     let mut cx = Context::from_waker(Waker::noop());
     for _ in 0..3 {
         assert!(f.as_mut().poll(&mut cx).is_pending());
