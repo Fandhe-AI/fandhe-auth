@@ -29,7 +29,6 @@
 #   G3（範囲 C の trait 本体の fn）: 引数名に table・column・sql・query・filter など選ぶ口の語、メソッドの型引数、impl／dyn の引数、
 #       署名に Any・Value・Row・Entity・Table・Column の識別子か serde_json。
 #   G0: crates/core/src/db_contract.rs が無い、または範囲 C に trait が 0 個なら検査不能（2）。
-#   終了コードは群 A と群 B で合わせ、どちらかが 1 なら 1、検査不能があれば 2。
 #   限界: マクロが作る trait・include!・#[path]・語の一覧の外の汎用の名前は見えない。where 句は見ない。BSD awk は未検証。
 #
 # 群 C（DPOL-37・DPOL-38。範囲と規則は Claude の案で、決定ではない。誤検出は走査を緩めず名前・形を直すか人に伺う）:
