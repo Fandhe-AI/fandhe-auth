@@ -19,11 +19,16 @@ const _: () = assert!(CODE_VERIFIER_BYTES * 2 >= 43 && CODE_VERIFIER_BYTES * 2 <
 pub(crate) struct RandomFailed;
 
 /// 乱数の口。実装は暗号論的な乱数で `buf` 全体を埋め、できなければ失敗を返す（`HOST-2`）。
+///
+/// 実装の義務（型では保証できない）: 作った値を保持も記録もしない。
 pub(crate) trait RandomSource: Send + Sync {
     fn fill(&self, buf: &mut [u8]) -> Result<(), RandomFailed>;
 }
 
 /// SHA-256 の口。実装は既存の crate で計算する（`DPOL-4`）。
+///
+/// 実装の義務（型では保証できない）: 受けた値（`state`・`nonce`・`code_verifier`・アクセストークン）と
+/// 計算した値を保持も記録もしない。
 pub(crate) trait Sha256Port {
     fn digest(&self, input: &[u8]) -> [u8; 32];
 }

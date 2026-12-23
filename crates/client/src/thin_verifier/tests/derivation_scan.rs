@@ -108,11 +108,16 @@ fn d3(lines: &[(usize, String)]) -> Vec<usize> {
         .enumerate()
         .filter(|(i, (_, l))| {
             let imp = l.contains("impl")
-                && (l.contains("for AllowedAlg") || l.contains("for VerifierPolicy"))
+                && (l.contains("for AllowedAlg")
+                    || l.contains("for VerifierPolicy")
+                    || l.contains("for PolicyValues"))
                 && TRAITS.iter().any(|t| l.contains(t));
             let der = l.contains("#[derive(")
                 && (l.contains("Deserialize") || l.contains("Default"))
-                && derive_target_is(&lines[*i..], &["AllowedAlg", "VerifierPolicy"]);
+                && derive_target_is(
+                    &lines[*i..],
+                    &["AllowedAlg", "VerifierPolicy", "PolicyValues"],
+                );
             imp || der
         })
         .map(|(_, (n, _))| *n)
@@ -282,9 +287,10 @@ fn ocl53_d5_positive_controls() {
 /// D6（`TASK-320`）: 認可の開始の本番ファイルが、許可リストと鍵の型・署名方式の欄に触れない。
 /// D1 の語を使わずにメタデータから方式を導く形を数える（`OCL-54`・`SIGN-6`）。
 fn d6(lines: &[(usize, String)]) -> Vec<usize> {
-    const WORDS: [&str; 5] = [
+    const WORDS: [&str; 6] = [
         "AllowedAlg",
         "VerifierPolicy",
+        "PolicyValues",
         "JwkEntry",
         "_alg",
         "alg_values",
@@ -296,11 +302,16 @@ fn d6(lines: &[(usize, String)]) -> Vec<usize> {
         .collect()
 }
 
+/// 認可の開始の本番ファイルか。
+fn is_authorization_start(rel: &Path) -> bool {
+    rel.starts_with("authorization_start") || rel == Path::new("authorization_start.rs")
+}
+
 #[test]
 fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
     let mut seen = 0;
     for (rel, lines) in scan_all() {
-        if rel.starts_with("authorization_start") || rel == Path::new("authorization_start.rs") {
+        if is_authorization_start(&rel) {
             seen += 1;
             assert!(!lines.is_empty());
             let hits = d6(&lines);
@@ -314,6 +325,7 @@ fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
 fn ocl54_d6_positive_controls() {
     assert_eq!(d6(&numbered("let a: AllowedAlg;")).len(), 1);
     assert_eq!(d6(&numbered("p: VerifierPolicy,")).len(), 1);
+    assert_eq!(d6(&numbered("v: PolicyValues,")).len(), 1);
     assert_eq!(d6(&numbered("keys: Vec<JwkEntry>,")).len(), 1);
     assert_eq!(d6(&numbered("id_token_signing_alg: String,")).len(), 1);
     assert_eq!(d6(&numbered("meta.alg_values")).len(), 1);
@@ -457,6 +469,127 @@ fn ocl59_d8_positive_controls() {
     );
 }
 
+/// 改行の位置で結果が変わらないように、空白を除いてつなげる。
+fn without_spaces(lines: &[(usize, String)]) -> String {
+    lines
+        .iter()
+        .flat_map(|(_, l)| l.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// D9（`TASK-320`）: `RequestState`・`Nonce` の `expose` の呼び出しは、認可要求の URL の引数の 2 箇所だけ。
+/// 比較用の `digest_eq` が内側の値を取り出す箇所は、D9 の対象外。
+/// 例外の範囲は `docs/records/authz-request-url-state-nonce-exception.md`。増やすなら範囲の見直しが要る。
+/// 別名の変数からの取り出しは見えない（件数の増加は `make secret-expose` が受け持つ）。`TASK-83` の代わりにならない。
+fn d9_uses(lines: &[(usize, String)]) -> usize {
+    const WORDS: [&str; 4] = [
+        "state.expose",
+        "nonce.expose",
+        "RequestState::expose",
+        "Nonce::expose",
+    ];
+    let src = without_spaces(lines);
+    WORDS.iter().map(|w| src.matches(w).count()).sum()
+}
+
+/// D9: URL の引数の名前と値の対が、それぞれ出る数。
+fn d9_arguments(lines: &[(usize, String)]) -> [usize; 2] {
+    let src = without_spaces(lines);
+    [r#"("state",state.expose())"#, r#"("nonce",nonce.expose())"#].map(|w| src.matches(w).count())
+}
+
+#[test]
+fn ocl47_d9_state_and_nonce_are_exposed_only_for_the_url_parameters() {
+    let all = scan_all();
+    let found: Vec<(String, usize)> = all
+        .iter()
+        .map(|(rel, lines)| (rel.display().to_string(), d9_uses(lines)))
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    assert_eq!(found, [("authorization_start.rs".to_owned(), 2)], "D9");
+    let arguments: Vec<[usize; 2]> = all
+        .iter()
+        .filter(|(rel, _)| rel == Path::new("authorization_start.rs"))
+        .map(|(_, lines)| d9_arguments(lines))
+        .collect();
+    assert_eq!(arguments, [[1, 1]], "D9 arguments");
+}
+
+#[test]
+fn ocl47_d9_positive_controls() {
+    let ok = numbered(
+        "(\"state\", state.expose()),\n(\"nonce\",\n    nonce\n    .expose()),\n// state.expose()",
+    );
+    assert_eq!(d9_uses(&ok), 2);
+    assert_eq!(d9_arguments(&ok), [1, 1]);
+    let third = numbered(
+        "(\"state\", state.expose()),\n(\"nonce\", nonce.expose()),\nlet s = self.state.expose();",
+    );
+    assert_eq!(d9_uses(&third), 3);
+    let swapped = numbered("(\"state\", nonce.expose()),\n(\"nonce\", state.expose()),");
+    assert_eq!(d9_arguments(&swapped), [0, 0]);
+    assert_eq!(d9_uses(&numbered("RequestState::expose(&s)")), 1);
+    assert_eq!(d9_uses(&numbered("Nonce::expose(&n)")), 1);
+    assert_eq!(d9_uses(&numbered("code_verifier.expose()")), 0);
+    assert_eq!(
+        d9_uses(&numbered("#[cfg(test)]\nfn t() {\n    state.expose();\n}")),
+        0
+    );
+}
+
+/// D10（`TASK-320`。`SECR-11`）: 認可の開始の本番ファイルに、ログと標準出力への書き出しが無い。
+fn d10(lines: &[(usize, String)]) -> Vec<usize> {
+    const WORDS: [&str; 13] = [
+        "tracing", "log::", "log!", "print!", "println!", "dbg!", "trace!", "debug!", "info!",
+        "warn!", "error!", "stdout", "stderr",
+    ];
+    lines
+        .iter()
+        .filter(|(_, l)| WORDS.iter().any(|w| l.contains(w)))
+        .map(|(n, _)| *n)
+        .collect()
+}
+
+#[test]
+fn secr11_d10_authorization_start_writes_no_log() {
+    let mut seen = 0;
+    for (rel, lines) in scan_all() {
+        if is_authorization_start(&rel) {
+            seen += 1;
+            assert!(!lines.is_empty());
+            let hits = d10(&lines);
+            assert!(hits.is_empty(), "D10 {} lines={hits:?}", rel.display());
+        }
+    }
+    assert_eq!(seen, 4, "D10 target files");
+}
+
+#[test]
+fn secr11_d10_positive_controls() {
+    for line in [
+        "use tracing::Level;",
+        "log::logger();",
+        "log!(l, s);",
+        "print!(s);",
+        "println!(s);",
+        "eprint!(s);",
+        "eprintln!(s);",
+        "dbg!(s);",
+        "trace!(s);",
+        "debug!(s);",
+        "info!(s);",
+        "warn!(s);",
+        "error!(s);",
+        "std::io::stdout();",
+        "std::io::stderr();",
+    ] {
+        assert_eq!(d10(&numbered(line)).len(), 1, "{line}");
+    }
+    assert_eq!(d10(&numbered("// println!(s)")).len(), 0);
+    assert_eq!(d10(&numbered("write!(hex, \"{b:02x}\")?;")).len(), 0);
+}
+
 fn numbered(src: &str) -> Vec<(usize, String)> {
     production_lines(src)
 }
@@ -494,6 +627,18 @@ fn detectors_flag_positive_controls() {
     assert_eq!(
         d3(&numbered(
             "#[derive(Default)]\n#[non_exhaustive]\npub struct VerifierPolicy {"
+        ))
+        .len(),
+        1
+    );
+    assert_eq!(
+        d3(&numbered("impl From<Settings> for PolicyValues {")).len(),
+        1
+    );
+    assert_eq!(d3(&numbered("impl PolicyValues {")).len(), 0);
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Default)]\npub(crate) struct PolicyValues {"
         ))
         .len(),
         1
