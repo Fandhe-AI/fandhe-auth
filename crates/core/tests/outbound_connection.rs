@@ -26,11 +26,12 @@ fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
+// ヘッダの値と本文は記録せず、期待した固定の値と一致したかだけを持つ（`SECR-30`）。
 struct Sent {
     method: OutboundMethod,
     url: String,
-    headers: Vec<(String, String)>,
-    body: Option<String>,
+    header_ok: bool,
+    body_ok: bool,
 }
 
 /// 送信を記録する模擬の口。`error` があれば返し、なければ 302 と許可外の `location` を返す。
@@ -51,12 +52,8 @@ impl OutboundHttp for Recorder {
         self.sent.lock().unwrap().push(Sent {
             method: req.method(),
             url: req.url().to_owned(),
-            headers: req
-                .headers()
-                .iter()
-                .map(|(n, v)| (n.clone(), v.expose().to_owned()))
-                .collect(),
-            body: req.body().map(|b| b.expose().to_owned()),
+            header_ok: matches!(req.headers(), [(n, v)] if n == "x-test" && v.expose() == "h"),
+            body_ok: req.body().is_some_and(|b| b.expose() == "b"),
         });
         if let Some(error) = self.error {
             return Err(error);
@@ -94,8 +91,8 @@ fn host_9_passes_the_allowed_request_through_once() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].method, OutboundMethod::Post);
     assert_eq!(sent[0].url, TOKEN_A);
-    assert_eq!(sent[0].headers, vec![("x-test".to_owned(), "h".to_owned())]);
-    assert_eq!(sent[0].body.as_deref(), Some("b"));
+    assert!(sent[0].header_ok);
+    assert!(sent[0].body_ok);
 }
 
 #[test]

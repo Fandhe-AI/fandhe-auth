@@ -1875,7 +1875,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 64] = [
     (
         "Destination",
         "PUBLIC",
-        "接続の登録値の宛先。判定には使わない",
+        "登録した宛先。秘密値も自由文も持たない",
     ),
     ("ExpectedAudience", "PUBLIC", "登録の設定の aud。空を拒む"),
     (
