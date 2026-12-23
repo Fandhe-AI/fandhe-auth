@@ -7,7 +7,8 @@
 #   D1 直接の依存 / D2 normal・build の推移の依存 / D3 起点だけ dev も含む推移（REFERENCE は参考）。
 # 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能。出力は行の中身と絶対パスを出さない。
 # 限界: 実行時に組み立てる SQL・マクロが作るコード・カンマ区切りの 2 つ目以降の表・語の一覧に無い文は見ない。
-#   コメントや英文も当たる（厳しい側）。起動中の DB は照会しない。詳細は docs/rules/makefile/console-iso-contract.md。
+#   エスケープ（`\x20` 等）の区切り・入れ子のコメントは見ない。コメントや英文も当たる（厳しい側）。起動中の DB は照会しない。
+#   詳細は docs/rules/makefile/console-iso-contract.md。
 set -euo pipefail
 unset CDPATH
 export LC_ALL=C
@@ -67,14 +68,16 @@ KEYWORDS = (
     + SEP + r"+)")
 T1 = re.compile(
     HEAD + KEYWORDS + EXISTS + r"(?:ONLY" + SEP + r"+)?"
-    + r"(?:" + IDENT + SEP + r"*\." + SEP + r"*)?" + QUOTE + r"(" + TABLES + r")(?![A-Za-z0-9_])",
+    + r"(?:" + IDENT + SEP + r"*\." + SEP + r"*)*" + QUOTE + r"(" + TABLES + r")(?![A-Za-z0-9_])",
     re.I | re.S)
 N1 = re.compile(r"console[-_]?stub", re.I)
 CREATE = re.compile(
     HEAD + r"CREATE" + SEP + r"+(?:(?:GLOBAL|LOCAL|TEMP|TEMPORARY|UNLOGGED)" + SEP + r"+)*TABLE"
     + SEP + r"+" + EXISTS + r"(?:" + IDENT + r"\." + r")?" + QUOTE + r"[A-Za-z_]", re.I | re.S)
-# `concat!` で分けた文字列の境目（raw 文字列の `r"…"`・`r#"…"#` を含む）。
-SPLIT = re.compile(r'"#*\s*,\s*(?:r#*)?"')
+# `concat!` で分けた文字列の境目（raw 文字列の `r"…"`・`r#"…"#` を含む）。間の Rust のコメントも飛ばす。
+# SEP と同じく切り分け方が 1 通りの形にする。
+GAP = r"(?:\s|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)*"
+SPLIT = re.compile('"#*' + GAP + "," + GAP + '(?:r#*)?"')
 
 
 class Cannot(Exception):
@@ -384,6 +387,11 @@ def selftest():
             ("concat-space", 'concat!("SELECT * FROM", " memberships");'),
             ("concat-raw", 'concat!("SELECT * ", "FROM ", r"answers");'),
             ("concat-raw-hash", 'concat!(r#"SELECT * FROM "#, r#"answers"#);'),
+            ("concat-line-comment", 'concat!("SELECT * FROM ", // c\n "answers");'),
+            ("concat-block-comment", 'concat!("SELECT * FROM " /* c */, /* d */ "answers");'),
+            ("concat-comment-before-comma", 'concat!("SELECT * FROM " // c\n , // d\n r"answers");'),
+            ("three-part", 'q("SELECT * FROM db.public.answers");'),
+            ("three-part-quoted", 'q(r#"SELECT * FROM "db" . "public" . "answers""#);'),
             # 改行・タブの表記の直後の語。
             ("after-lf", 'q("SELECT id\\nFROM answers");'),
             ("after-space-lf", 'q("SELECT id \\nFROM answers");'),
@@ -453,6 +461,9 @@ def selftest():
     for label, unit in (("block", "/* a */ "), ("line", "-- a\\n"), ("mixed", "/* a */ -- b\\n")):
         for head in ('"SELECT * FROM ', '"CREATE ', '"SELECT * FROM (", "', '"SELECT * FROM public . '):
             expect("neg many comments " + label, src(head + unit * 200 + 'x";'), 0)
+    for label, unit in (("block", "/* a */ "), ("line", "// a\n")):
+        expect("neg many concat comments " + label, src('concat!("SELECT * FROM ", ' + unit * 200 + 'x);'), 0)
+    expect("neg many qualifiers", src('q("SELECT * FROM ' + "a . " * 200 + 'x");'), 0)
     for label, path, want, rule in (("unlisted manifest", "crates/core/fuzz/Cargo.toml", 1, "D1"),
                                     ("unlisted out-of-scope", "crates/it-harness/fuzz/Cargo.toml", 0, None)):
         f = fixture()
