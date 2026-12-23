@@ -68,6 +68,8 @@ PR #7455 の `4655dbf2` を読んだ。監査と検査はこの記録のため�
 | その他の `deny.toml` の検査 | `advisories` の `db-path`・`db-urls` があれば検査不能（2）。`yanked` などの値の緩和を固定する検査は、読んだ範囲に無い（追跡は #7500） | `scripts/run-dependency-audit.sh` |
 | 定期の系統 | `scheduled.yml` の起動は `workflow_dispatch` だけで、定期の監査（`TASK-681`）は結線していない | `.github/workflows/scheduled.yml` |
 
+→ 2026-12-22: `scheduled.yml` は `schedule`・`workflow_dispatch` で依存の監査を流す形に結線した。GitHub の上の実行は未確認。`docs/records/task-681-scheduled-audit.md`。上の表は記録した時点のもの。
+
 ## 停止条件
 
 利用者の決定に由来する項（止めて伺う扱いは Claude の案）:
