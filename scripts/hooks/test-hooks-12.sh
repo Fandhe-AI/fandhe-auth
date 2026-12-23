@@ -538,6 +538,22 @@ serde = { path = "../../ext/serde" }'
   sd_lock
   sd_check "NG: transitive unlisted dependency" 1 "violation: fandhe-auth-secret -> fx-extra"
 
+  # 許可の表の名前（木に出るがビルドされないもの）でも、直接の宣言と serde の derive は落とす。
+  sd_reset
+  sd_pkg ext/syn syn ""
+  sd_pkg crates/secret fandhe-auth-secret '[dependencies]
+syn = { path = "../../ext/syn" }'
+  sd_lock
+  sd_check "NG: direct declaration of a listed name" 1 "fandhe-auth-secret declares syn directly"
+
+  sd_reset
+  sd_pkg ext/serde serde '[features]
+derive = []'
+  sd_pkg crates/secret fandhe-auth-secret '[dependencies]
+serde = { path = "../../ext/serde", features = ["derive"] }'
+  sd_lock
+  sd_check "NG: serde derive feature" 1 "enables an unlisted feature of serde"
+
   sd_reset
   sd_pkg ext/tokio tokio ""
   sd_pkg crates/secret fandhe-auth-secret '[dependencies]

@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # 秘密値の型の crate（fandhe-auth-secret）の依存と参照を検査する（TASK-686 (3/6)・DPOL-41・SECR-15・SECR-31。記録は docs/records/task-686-crate-names.md）。
-#   A: 全 feature の normal・build の依存（全 target・推移）が許可の表 SMALL_DEPS の名前だけで、FORBIDDEN が 0 件
+#   A: 全 feature の normal・build の依存（全 target・推移）が許可の表 SMALL_DEPS の名前だけで、FORBIDDEN が 0 件。
+#      表には「木に出るがビルドされない」名前があるため、crates/secret の直接の normal・build の宣言が serde（features に挙げるのは alloc だけ）
+#      に限られ、[features] が依存の feature を有効にしないことも見る（全 target）
 #   B: 同名の package が crates/secret の 1 件だけで、member の依存の宣言が全てそこを指し、別名のなりすましが無い
 #   C: core・client・db-tests に無条件の normal の辺がある。backend は結果を出すだけで合否に入れない
 # 実装が 1 つかは check-secret-impl.sh が見る。呼び出し元: make secret-deps（名前は暫定）・lint.sh の末尾。
 # 検査を外す引数・環境変数は作らない（DPOL-30〜32）。出力は crate 名・件数・分類だけ（cargo・python の生の出力は出さない）。
-# 限界: dev の依存・別 workspace の crates/trial-deps/fuzz・組込み先の最終バイナリは対象外。合格を DPOL-41・SECR-31 の
+# 限界: serde・serde_core の新しい版が表の名前を実際にビルドする形に変わった場合は見つけない。
+# dev の依存・別 workspace の crates/trial-deps/fuzz・組込み先の最終バイナリは対象外。合格を DPOL-41・SECR-31 の
 # 確定の根拠にしない。人のレビュー（TASK-83）の代わりにならない。
 #
 # 終了コード: 0 合格 / 1 違反または自己試験の異常 / 2 検査不能（fail-closed）。
@@ -71,6 +74,8 @@ import sys
 TARGET = "fandhe-auth-secret"
 MUST_REFER = ("fandhe-auth-core", "fandhe-auth-client", "fandhe-auth-db-tests")
 REPORT_ONLY = "fandhe-auth-backend"
+# crates/secret が直接宣言してよい normal・build の依存と、その feature。
+DIRECT_DEPS = {"serde": {"alloc"}}
 
 
 def norm(name):
@@ -96,6 +101,16 @@ def judge(data, root):
         manifest = os.path.realpath(p["manifest_path"])
         if p["source"] is not None or manifest != os.path.join(want, "Cargo.toml"):
             bad.append("violation: a %s package is not the workspace crate" % TARGET)
+        # 検査 A の補い: 全 target の木では、ビルドされないので許す名前と実際の依存を区別できない。
+        for d in p["dependencies"]:
+            if d["kind"] == "dev":
+                continue
+            if d["name"] not in DIRECT_DEPS:
+                bad.append("violation: %s declares %s directly" % (TARGET, d["name"]))
+            elif set(d["features"]) - DIRECT_DEPS[d["name"]]:
+                bad.append("violation: %s enables an unlisted feature of %s" % (TARGET, d["name"]))
+        if any("/" in v for values in p["features"].values() for v in values):
+            bad.append("violation: a feature of %s enables a dependency feature" % TARGET)
     for name, p in sorted(members.items()):
         for d in p["dependencies"]:
             if norm(d["name"]) == TARGET:
@@ -139,20 +154,23 @@ def selftest(work):
     def dep(name=TARGET, **over):
         d = {
             "name": name, "source": None, "path": home, "kind": None,
-            "rename": None, "optional": False, "target": None,
+            "rename": None, "optional": False, "target": None, "features": [],
         }
         d.update(over)
         return d
 
     def pkg(name, deps, **over):
         manifest = os.path.join(root, "crates", name[len("fandhe-auth-"):], "Cargo.toml")
-        p = {"id": name, "name": name, "source": None, "dependencies": deps, "manifest_path": manifest}
+        p = {
+            "id": name, "name": name, "source": None, "dependencies": deps,
+            "features": {}, "manifest_path": manifest,
+        }
         p.update(over)
         return p
 
-    def meta(client=None, extra=()):
+    def meta(client=None, extra=(), own=(), features=None):
         ms = [
-            pkg(TARGET, [dep(kind="dev")]),
+            pkg(TARGET, [dep(kind="dev")] + list(own), features=features or {}),
             pkg("fandhe-auth-core", [dep()]),
             pkg("fandhe-auth-client", [dep()] if client is None else client),
             pkg("fandhe-auth-db-tests", [dep()]),
@@ -170,6 +188,14 @@ def selftest(work):
         ("no edge", meta(client=[]), 1),
         ("dev edge only", meta(client=[dep(kind="dev")]), 1),
         ("optional edge only", meta(client=[dep(optional=True)]), 1),
+        ("target edge only", meta(client=[dep(target="cfg(unix)")]), 1),
+        ("direct serde", meta(own=[dep("serde", features=["alloc"])]), 0),
+        ("direct listed name", meta(own=[dep("syn")]), 1),
+        ("direct build dependency", meta(own=[dep("quote", kind="build")]), 1),
+        ("direct target dependency", meta(own=[dep("syn", target="cfg(windows)")]), 1),
+        ("serde derive", meta(own=[dep("serde", features=["derive"])]), 1),
+        ("serde_derive feature", meta(own=[dep("serde", features=["serde_derive"])]), 1),
+        ("feature table", meta(features={"x": ["serde/derive"]}), 1),
         ("no secret package", {"packages": [pkg("x", [])], "workspace_members": ["x"]}, 2),
         ("broken", None, 2),
     ]
