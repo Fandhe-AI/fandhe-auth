@@ -39,10 +39,10 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `B` のアプリ用 | `biz_app`（道具が作る試験用の仮の主体） | 道具のシェル変数。`B` には照合子 | 道具が生成し、`createuser` の標準入力で設定。接続時は `PGPASSWORD` | 道具のプロセス（接続時は子プロセスの環境に渡り、同じ利用者と特権者が読みうる） | 〔未実行〕 | 照合子が `pg_dumpall` に入る |
 | `B` の管理用 | `postgres` | 環境変数 `FANDHE_AUTH_DEV_PG_PASSWORD` → コンテナの `POSTGRES_PASSWORD`。`B` には照合子 | compose の環境変数 | 上に加え、Docker を操作できる者（`docker inspect`） | 〔未実行〕 | コンテナの定義の情報、照合子 |
-| `L` の台帳の追記用 | `ledger_appender` | 道具の環境変数 → compose の secrets（`/run/secrets`）。`L` には照合子 | 初期化が secrets を読み `createuser` の標準入力で設定。接続時は `PGPASSWORD` | `primary` のコンテナに入れる者（ファイルは 444・root 所有） | 〔未実行〕 | secrets のファイル、照合子 |
+| `L` の台帳の追記用 | `ledger_appender` | 道具の環境変数 → compose の secrets（`/run/secrets`）。`L` には照合子 | 初期化が secrets を読み `createuser` の標準入力で設定。接続時は `PGPASSWORD` | `primary` のコンテナに入れる者（ファイルは 444・root 所有）と、道具の環境を読める者 | 〔未実行〕 | secrets のファイル、照合子 |
 | `L` の監査の追記用 | `audit_appender` | 同上 | 同上 | 同上 | 〔未実行〕 | 同上 |
 | `L` の管理用 | `postgres` | 同上 | image が secrets のファイルを読む | 同上 | 〔未実行〕 | 同上 |
-| 複製用 | `replicator` | compose の secrets（`primary`・`S1`・`S2`）と、`S1`・`S2` の passfile（600・`postgres` 所有） | 起動の script が passfile を作り、`primary_conninfo` は passfile を参照する | 3 つのコンテナに入れる者 | 〔未実行〕 | secrets のファイル、passfile、照合子 |
+| 複製用 | `replicator` | compose の secrets（`primary`・`S1`・`S2`）と、`S1`・`S2` の passfile（600・`postgres` 所有） | 起動の script が passfile を作り、`primary_conninfo` は passfile を参照する | 3 つのコンテナに入れる者と、道具の環境を読める者 | 〔未実行〕 | secrets のファイル、passfile、照合子 |
 | バックアップ用 | `B`: `biz_backup`（仮の主体）。`L`: 専用の主体は未定で、手元の物理バックアップは複製用を使った | `B`: 道具のシェル変数。`L`: 複製用と同じ | `B`: アプリ用と同じ | 同上 | 〔未実行〕 | バックアップの成果物（下の項 4） |
 
 ## 実行の記録
@@ -75,7 +75,7 @@
 | 5 | a1 15・a2 14・a3 3・b 8 | 全て拒否（`28P01`） |
 | 5 | c 8 | 全て拒否（`28000`） |
 
-項 4 のバックアップの成果物。
+項 4 のバックアップの成果物。`pg_dumpall` は、コンテナ内の unix socket（`trust`）から管理の主体で、資格情報を使わずに流した（バックアップ用の主体の出力ではない）。
 
 | 成果物 | 平文 | 照合子 |
 | --- | --- | --- |
@@ -114,6 +114,8 @@
 ### 逸脱と経緯
 
 - 手順と期待は変えていない。
+- 「共通の決まり」の環境の記録のうち、道具は `synchronous_standby_names` と `synchronous_commit` の値を読んでいない。前者の `ANY 1 (s1, s2)` は `primary/init.sh`（blob `b7bb6eded110387315ebdfe9bde6eaa67389d06f`）の定義からで、道具は `quorum` の複製が 2 つ揃うことだけを確かめた。後者は記録していない。
+- 実行の基点は `main` の `22ab79ef`。項 1 の `secret-scan.sh` と、道具が読む `scripts/lib.sh` はこの時点のもの。
 - 証拠に数えない試し流しで、PostgreSQL の動作（拒否の SQLSTATE、`%u`、`-R` の書き出し）を先に確かめた。
 - 道具の最初の 1 回（blob `0ec20b64f5f25a88cf87dadc185cf1348a6a4638`）は終了コード 2・`indeterminate=3` で、無効とする。標本の対象のプロセスを 0 と数えた（`docker top` の引数はクライアントを絶対パスで表示する）。数え方の正規表現を直してから、上の 2 回を流した。この回のほかの項目の件数は、後の 2 回と食い違わなかったが、証拠に数えない。
 - 「道具側の決まり」の節は、この無効な回の後、証拠の 2 回の前に書いた。
