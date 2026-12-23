@@ -2,7 +2,6 @@
 //! 模擬の保存先は〔モック〕で、契約の充足や確定の根拠にしない。
 
 use std::future::{Future, ready};
-use std::num::NonZeroU32;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
@@ -11,12 +10,10 @@ use fandhe_auth_secret::SecretString;
 use super::{CompletedLogin, SessionAuthError, SessionCreateError};
 use super::{authenticate_presented_session, complete_login_session, session_value_hash};
 use crate::db_contract::{
-    AgentRegistrationRevocation, AuthenticatedSession, ChangeKind, CredentialRevocation,
-    LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalId,
-    PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, Recorded, Rejection,
-    RevocationStore, SessionAuthentication, SessionId, SessionLineageId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
-    SessionStore, StoreError,
+    AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
+    Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
+    SessionScopeAssignment, SessionStore, StoreError,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
@@ -70,21 +67,21 @@ struct Row {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Call {
     Authenticate,
-    Revoke(ChangeKind),
     Insert(ChangeKind),
+    /// 1 操作の回転。記録の種別を順に持つ。
+    Rotate([ChangeKind; 2]),
 }
+
+const ROTATE: Call = Call::Rotate([ChangeKind::Issuance, ChangeKind::Revocation]);
 
 #[derive(Default)]
 struct Model {
     rows: Mutex<Vec<Row>>,
     calls: Mutex<Vec<Call>>,
-    authenticate_error: Option<StoreError>,
-    revoke_error: Option<StoreError>,
     insert_error: Option<StoreError>,
+    rotate_error: Option<StoreError>,
     /// 失効を無視する（陰性対照）。
     ignores_revocation: bool,
-    /// 照会が行を返した直後に、その行を別の要求が失効させる。
-    revokes_after_lookup: bool,
 }
 
 impl Model {
@@ -110,6 +107,36 @@ impl Model {
     }
 }
 
+impl Model {
+    /// 新しい行を足す。重複は拒否し、何も足さない。
+    fn push_row(rows: &mut Vec<Row>, row: &SessionRecord) -> Result<(), StoreError> {
+        let id = row_id(row.value_hash().expose());
+        let lineage = row.lineage().as_bytes().to_vec();
+        if rows
+            .iter()
+            .any(|r| r.id.expose() == id.expose() || r.lineage == lineage)
+        {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        rows.push(Row {
+            id,
+            lineage,
+            principal: PrincipalId::new(row.principal().as_bytes().to_vec()).unwrap(),
+            expires_at_ms: row.expires_at_ms(),
+            revoked: false,
+        });
+        Ok(())
+    }
+
+    fn presented_row(presented: &PresentedSession) -> SessionId {
+        row_id(
+            session_value_hash(presented.secret(), &RingSha)
+                .expect("non-empty")
+                .expose(),
+        )
+    }
+}
+
 #[cfg(test)]
 impl SessionStore for Model {
     fn insert_session(
@@ -120,26 +147,37 @@ impl SessionStore for Model {
         for r in &records {
             self.record(Call::Insert(r.kind()));
         }
-        let id = row_id(row.value_hash().expose());
-        let lineage = row.lineage().as_bytes().to_vec();
-        let mut rows = self.rows.lock().unwrap();
-        let result = if let Some(e) = self.insert_error {
-            Err(e)
-        } else if rows
-            .iter()
-            .any(|r| r.id.expose() == id.expose() || r.lineage == lineage)
-        {
-            Err(StoreError::Rejected(Rejection::AlreadyRegistered))
-        } else {
-            rows.push(Row {
-                id,
-                lineage,
-                principal: PrincipalId::new(row.principal().as_bytes().to_vec()).unwrap(),
-                expires_at_ms: row.expires_at_ms(),
-                revoked: false,
-            });
-            Ok(())
+        let result = match self.insert_error {
+            Some(e) => Err(e),
+            None => Self::push_row(&mut self.rows.lock().unwrap(), &row),
         };
+        ready(result)
+    }
+
+    // 失効と保存を 1 回のロックの中で行い、失敗なら何も変えない。
+    fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (row, records) = record.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        self.record(Call::Rotate(kinds.try_into().expect("two records")));
+        let old = Self::presented_row(presented);
+        let mut rows = self.rows.lock().unwrap();
+        let result = match self.rotate_error {
+            Some(e) => Err(e),
+            None => Self::push_row(&mut rows, &row),
+        };
+        if result.is_ok() && !self.ignores_revocation {
+            let now_ms = row.created_at_ms();
+            if let Some(r) = rows
+                .iter_mut()
+                .find(|r| r.id.expose() == old.expose() && !r.revoked && now_ms < r.expires_at_ms)
+            {
+                r.revoked = true;
+            }
+        }
         ready(result)
     }
 
@@ -149,25 +187,15 @@ impl SessionStore for Model {
         now_ms: i64,
     ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
         self.record(Call::Authenticate);
-        let id = row_id(
-            session_value_hash(presented.secret(), &RingSha)
-                .expect("non-empty")
-                .expose(),
-        );
+        let id = Self::presented_row(presented);
         let found = self
             .rows
             .lock()
             .unwrap()
-            .iter_mut()
+            .iter()
             .find(|r| r.id.expose() == id.expose() && !r.revoked && now_ms < r.expires_at_ms)
-            .map(|r| {
-                r.revoked = self.revokes_after_lookup;
-                AuthenticatedSession::new(r.id.clone(), r.principal.clone())
-            });
-        ready(match self.authenticate_error {
-            Some(e) => Err(e),
-            None => Ok(found),
-        })
+            .map(|r| AuthenticatedSession::new(r.id.clone(), r.principal.clone()));
+        ready(Ok(found))
     }
 
     fn touch_session(
@@ -220,76 +248,6 @@ impl SessionStore for Model {
         _: Option<&SessionId>,
         _: i64,
     ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
-    }
-}
-
-impl RevocationStore for Model {
-    fn revoke_session_with_notice(
-        &self,
-        revocation: Recorded<SessionRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let (change, records) = revocation.into_parts();
-        for r in &records {
-            self.record(Call::Revoke(r.kind()));
-        }
-        let mut rows = self.rows.lock().unwrap();
-        let row = rows
-            .iter_mut()
-            .find(|r| r.id.expose() == change.id().expose() && !r.revoked);
-        let result = match (self.revoke_error, row) {
-            (Some(e), _) => Err(e),
-            (None, Some(row)) => {
-                row.revoked = !self.ignores_revocation;
-                Ok(())
-            }
-            (None, None) => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
-        };
-        ready(result)
-    }
-
-    fn revoke_principal_sessions_with_notice(
-        &self,
-        _: Recorded<PrincipalSessionsRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
-    }
-
-    fn lease_outbox_notice(
-        &self,
-        _: &OutboxSenderId,
-        _: i64,
-        _: NonZeroU32,
-    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
-    }
-
-    fn complete_outbox_notice(
-        &self,
-        _: &OutboxEntryId,
-        _: i64,
-    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
-    }
-
-    fn revoke_principal_with_notice(
-        &self,
-        _: Recorded<PrincipalRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
-    }
-
-    fn revoke_credential_with_notice(
-        &self,
-        _: Recorded<CredentialRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
-    }
-
-    fn revoke_agent_registration_with_notice(
-        &self,
-        _: Recorded<AgentRegistrationRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
 }
@@ -423,31 +381,21 @@ fn unusable_presented_values_are_not_adopted() {
     for (seed, old) in (1u8..).zip([&unknown, &expired, &revoked]) {
         let new = complete(&model, Some(old), seed).expect("completed");
         assert!(new.expose() != old.expose(), "new value");
-        assert!(
-            model.take_calls() == [Call::Authenticate, Call::Insert(ChangeKind::Issuance)],
-            "nothing to revoke"
-        );
+        assert!(model.take_calls() == [ROTATE], "one operation");
         assert!(rejected(&model, old), "old value stays unusable");
         model.take_calls();
     }
 }
 
 // 復旧の後のログインは、復旧セッションに見立てた行の値を提示した完了で表す。
+// AUDB-2: 照会してから失効・保存を分けず、1 操作だけを呼ぶ。
 #[test]
-fn presented_session_is_revoked_before_the_new_row_is_stored() {
+fn presented_session_is_rotated_in_one_operation() {
     let model = Model::default();
     let old = foreign_value(60);
     model.add(&old, 1, EXPIRY, false);
     let new = complete(&model, Some(&old), 1).expect("completed");
-    assert!(
-        model.take_calls()
-            == [
-                Call::Authenticate,
-                Call::Revoke(ChangeKind::Revocation),
-                Call::Insert(ChangeKind::Issuance),
-            ],
-        "order"
-    );
+    assert!(model.take_calls() == [ROTATE], "one operation");
     assert!(rejected(&model, &old), "old value");
     assert!(authenticated(&model, &new) == Ok(person(1)), "new value");
 }
@@ -463,58 +411,6 @@ fn another_principals_presented_session_is_revoked() {
         authenticated(&model, &new) == Ok(person(1)),
         "this principal"
     );
-}
-
-#[test]
-fn unconfirmed_end_of_the_old_session_issues_nothing() {
-    for e in [
-        StoreError::Unknown,
-        StoreError::Retryable,
-        StoreError::Rejected(Rejection::Expired),
-    ] {
-        for at_revoke in [false, true] {
-            let model = Model {
-                authenticate_error: (!at_revoke).then_some(e),
-                revoke_error: at_revoke.then_some(e),
-                ..Model::default()
-            };
-            let old = foreign_value(62);
-            model.add(&old, 1, EXPIRY, false);
-            let r = complete(&model, Some(&old), 1);
-            assert!(
-                r.err() == Some(SessionCreateError::Previous(e)),
-                "previous error"
-            );
-            let want: &[Call] = if at_revoke {
-                &[Call::Authenticate, Call::Revoke(ChangeKind::Revocation)]
-            } else {
-                &[Call::Authenticate]
-            };
-            assert!(model.take_calls() == want, "no retry and no insert");
-        }
-    }
-}
-
-#[test]
-fn already_revoked_in_parallel_still_completes() {
-    let model = Model {
-        revokes_after_lookup: true,
-        ..Model::default()
-    };
-    let old = foreign_value(63);
-    model.add(&old, 1, EXPIRY, false);
-    let new = complete(&model, Some(&old), 1).expect("completed");
-    assert!(
-        model.take_calls()
-            == [
-                Call::Authenticate,
-                Call::Revoke(ChangeKind::Revocation),
-                Call::Insert(ChangeKind::Issuance),
-            ],
-        "order"
-    );
-    assert!(rejected(&model, &old), "old value");
-    assert!(authenticated(&model, &new) == Ok(person(1)), "new value");
 }
 
 #[test]
@@ -550,23 +446,133 @@ fn rng_failure_and_inverted_window_keep_the_old_session() {
 }
 
 #[test]
-fn insert_failure_returns_no_value_and_leaves_the_old_one_ended() {
+fn failed_rotation_issues_nothing_and_changes_nothing() {
+    for e in [
+        StoreError::Unknown,
+        StoreError::Retryable,
+        StoreError::Rejected(Rejection::AlreadyRegistered),
+    ] {
+        let model = Model {
+            rotate_error: Some(e),
+            ..Model::default()
+        };
+        let old = foreign_value(65);
+        model.add(&old, 1, EXPIRY, false);
+        let r = complete(&model, Some(&old), 1);
+        assert!(r.err() == Some(SessionCreateError::Store(e)), "store error");
+        assert!(model.take_calls() == [ROTATE], "no retry and no fallback");
+        assert!(authenticated(&model, &old) == Ok(person(1)), "unchanged");
+    }
+}
+
+#[test]
+fn insert_failure_without_a_presented_value_returns_no_value() {
     let model = Model {
         insert_error: Some(StoreError::Unknown),
         ..Model::default()
     };
-    let old = foreign_value(65);
-    model.add(&old, 1, EXPIRY, false);
-    let r = complete(&model, Some(&old), 1);
+    let r = complete(&model, None, 1);
     assert!(
         r.err() == Some(SessionCreateError::Store(StoreError::Unknown)),
         "store error"
     );
-    assert!(rejected(&model, &old), "old value");
 }
 
+/// 回転の操作を持たない保存先（既定の実装）。
+struct Unsupported(Model);
+
+#[cfg(test)]
+impl SessionStore for Unsupported {
+    fn insert_session(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.insert_session(record)
+    }
+
+    fn authenticate_session(
+        &self,
+        presented: &PresentedSession,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+        self.0.authenticate_session(presented, now_ms)
+    }
+
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.touch_session(id, now_ms)
+    }
+
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.revoke_session(revocation)
+    }
+
+    fn revoke_sessions_by_connection(
+        &self,
+        revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.revoke_sessions_by_connection(revocation)
+    }
+
+    fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.record_session_reauthentication(reauthentication)
+    }
+
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+        self.0.session_authentication(id, now_ms)
+    }
+
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.0.assign_session_scope(assignment)
+    }
+
+    fn list_principal_sessions(
+        &self,
+        principal: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+        self.0.list_principal_sessions(principal, current, now_ms)
+    }
+}
+
+// HOST-23: 回転を実装しない保存先では、提示値のある完了は何も発行せず失敗する。
 #[test]
-fn previous_error_debug_has_no_value() {
-    let e = SessionCreateError::Previous(StoreError::Unknown);
-    assert!(format!("{e:?}") == "Previous(Unknown)", "fixed debug");
+fn a_store_without_rotation_fails_closed() {
+    let store = Unsupported(Model::default());
+    let old = foreign_value(66);
+    store.0.add(&old, 1, EXPIRY, false);
+    let old_presented = presented(&old);
+    let login = CompletedLogin {
+        lineage: SessionLineageId::new(vec![1]).expect("lineage"),
+        principal: person(1),
+        completed_at_ms: 100,
+        expires_at_ms: EXPIRY,
+    };
+    let r = block_on(complete_login_session(
+        &store,
+        &FixedRng::new(1),
+        &RingSha,
+        Some(&old_presented),
+        login,
+    ));
+    assert!(matches!(r, Err(SessionCreateError::Store(_))), "rejected");
+    assert!(store.0.take_calls().is_empty(), "nothing written");
+    assert!(authenticated(&store.0, &old) == Ok(person(1)), "unchanged");
 }

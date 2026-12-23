@@ -14,8 +14,8 @@ use fandhe_auth_secret::SecretString;
 
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, Recorded, Rejection,
-    RevocationStore, SessionLineageId, SessionReauthentication, SessionRecord, SessionRevocation,
-    SessionStore, SessionValueHash, StoreError,
+    SessionLineageId, SessionReauthentication, SessionRecord, SessionStore, SessionValueHash,
+    StoreError,
 };
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
@@ -103,9 +103,7 @@ pub(crate) enum SessionCreateError {
     Window,
     /// 乱数の失敗。ストアは呼ばない（`HOST-2`）。
     Random(RngError),
-    /// 提示された旧いセッションを終わらせたと確かめられない。何も発行しない。再試行しない（`AUDB-28`・`AUDB-30`）。
-    Previous(StoreError),
-    /// 新しい行の保存の拒否・失敗。再試行しない（`AUDB-30`）。
+    /// 新しい行の保存（旧いセッションがあれば失効を含む）の拒否・失敗。再試行しない（`AUDB-28`・`AUDB-30`）。
     Store(StoreError),
 }
 
@@ -152,46 +150,38 @@ async fn store_session<S: SessionStore>(
         .map_err(SessionCreateError::Store)
 }
 
-/// 提示された旧いセッションを終わらせてから、新しいセッション値を渡す（`SESS-10`・`SESS-11`）。
+/// 提示された旧いセッションを終わらせ、新しいセッション値を渡す（`SESS-10`・`SESS-11`）。
 ///
 /// - 前提: セッションを確立する完了だけで呼ぶ。招待の登録と再招待の完了は作らない（`IRUI-6`・`LIFE-60`）。再認証には使わない（`SESS-12`）。
-/// - 順序: 新旧が同時に有効にならないよう、旧い行の失効を確かめてから保存する。旧い行の本人が違っても失効させる。
-/// - 保存先: 照会・失効・保存は同じ `store` に対して行う。2 つの trait が同じ行を指すことは実装の義務で、型では確かめない。
-/// - 戻り値: 新しい平文。提示値からは作らない。保存に失敗すると旧い値も使えず、ログインし直しになる。
+/// - 原子性: 提示値があれば、旧い行の失効と新しい行の保存を `rotate_session_with_notice` の 1 操作で行う（`AUDB-2`）。
+///   提示値が無ければ `insert_session` で保存だけを行う。
+/// - 戻り値: 新しい平文。提示値からは作らない。失敗したら渡さない（成否不明で行が残っても値を誰も持たない）。
 /// - エラー: 失敗の区別は内部用で、外向きの理由を分けない（`THRT-25`）。
-/// - 未決: 失効と保存の原子性、名前と置き場（`LIB-15`）。置いただけで `SESS-10` を満たしたことにはならない（`ACPT-7`）。
+/// - 未決: 名前と置き場（`LIB-15`）。置いただけで `SESS-10` を満たしたことにはならない（`ACPT-7`）。
 ///
 /// # Errors
 ///
-/// 期限の逆転・乱数の失敗・旧いセッションの照会か失効の失敗・保存の失敗。
-pub(crate) async fn complete_login_session<S: SessionStore + RevocationStore>(
+/// 期限の逆転・乱数の失敗・ストアの失敗。
+pub(crate) async fn complete_login_session<S: SessionStore>(
     store: &S,
     rng: &dyn Rng,
     sha: &dyn Sha256Port,
     presented: Option<&PresentedSession>,
     login: CompletedLogin,
 ) -> Result<SecretString, SessionCreateError> {
-    let now_ms = login.completed_at_ms;
     // 乱数と期限の失敗では旧いセッションを残すため、ストアより先に作る。
     let (record, plaintext) = prepare_session(rng, sha, login)?;
-    if let Some(presented) = presented {
-        let previous = store
-            .authenticate_session(presented, now_ms)
-            .await
-            .map_err(SessionCreateError::Previous)?;
-        if let Some(previous) = previous {
-            let revocation = SessionRevocation::new(previous.session().clone(), now_ms);
-            match store
-                .revoke_session_with_notice(Recorded::new(revocation, ChangeKind::Revocation))
+    match presented {
+        Some(presented) => {
+            let change =
+                Recorded::new(record, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
+            store
+                .rotate_session_with_notice(presented, change)
                 .await
-            {
-                // 並行して先に失効していた場合も、旧い行は残らない。
-                Ok(()) | Err(StoreError::Rejected(Rejection::AlreadyConsumed)) => {}
-                Err(e) => return Err(SessionCreateError::Previous(e)),
-            }
+                .map_err(SessionCreateError::Store)?;
         }
+        None => store_session(store, record).await?,
     }
-    store_session(store, record).await?;
     Ok(plaintext)
 }
 
