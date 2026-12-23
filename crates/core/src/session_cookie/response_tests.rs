@@ -3,6 +3,8 @@
 //! 期待は実装の定数を参照せず独立に書く。値を含む比較は失敗の出力に値を出さない形にする。
 //! 結果は〔仮想〕。字句の計数は発見的で、人のレビュー（`TASK-83`）の代わりにならない。
 
+use std::collections::HashSet;
+
 use fandhe_auth_secret::SecretString;
 use ring::rand::{SecureRandom, SystemRandom};
 
@@ -208,6 +210,106 @@ fn checkers_reject_broken_responses() {
     ] {
         assert!(!is_single_clear(&bad));
     }
+}
+
+/// (検査した件数, 違反の件数)。状態コードの不一致か `check` の不合格を違反 1 件と数え、飛ばさない。
+fn count_violations(
+    responses: &[(u16, SecretString)],
+    status: u16,
+    check: fn(&str) -> bool,
+) -> (usize, usize) {
+    let violations = responses
+        .iter()
+        .filter(|(got, head)| *got != status || !check(head.expose()))
+        .count();
+    (responses.len(), violations)
+}
+
+// SESS-1・SESS-5: ログインとログアウトの応答を各 100 回検査する。〔仮想〕
+#[test]
+fn login_and_logout_responses_have_no_violation_in_100_each() {
+    // 受付は 1 つだけ作る。作り直すと同じ乱数列になり、同じ応答を見るだけになる。
+    let receiver = Receiver::new(cookie());
+    let (mut logins, mut logouts) = (Vec::new(), Vec::new());
+    for _ in 0..100 {
+        for (path, responses) in [("/login/complete", &mut logins), ("/logout", &mut logouts)] {
+            let response = receiver.handle(path);
+            responses.push((response.status, response.head()));
+        }
+    }
+    assert_eq!(count_violations(&logins, 200, is_single_issue), (100, 0));
+    assert_eq!(count_violations(&logouts, 204, is_single_clear), (100, 0));
+    // 同じ応答の使い回しでないこと。失敗の出力に値を出さない。
+    let values: HashSet<&str> = logins
+        .iter()
+        .flat_map(|(_, head)| set_cookie_lines(head.expose()))
+        .filter_map(|line| split_cookie(line).map(|(value, _)| value))
+        .collect();
+    assert!(values.len() == 100, "login values are not distinct");
+}
+
+// SESS-1・SESS-5: 対照。壊れた応答を混ぜると、混ぜた数だけ違反になる。
+#[test]
+fn violation_count_detects_broken_responses() {
+    let value = random_value();
+    let issue = format!("{NAME}={value}; Path=/; Secure; HttpOnly; SameSite=Lax");
+    let clear = format!("{NAME}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
+    let response = |status: u16, lines: &[&str]| {
+        let mut head = format!("HTTP/1.1 {status}\r\n");
+        for line in lines {
+            head.push_str(&format!("Set-Cookie: {line}\r\n"));
+        }
+        head.push_str("\r\n");
+        (status, SecretString::new(head))
+    };
+    // 発行と消去に共通の壊し方。
+    let broken = |status: u16, good: &str| {
+        let changed = [
+            good.replace("; HttpOnly", ""),
+            good.replace("; Secure", ""),
+            good.replace("SameSite=Lax", "SameSite=None"),
+            format!("{good}; Domain=a.test"),
+            good.replace("Path=/", "Path=/a"),
+            good.replace("__Host-", ""),
+        ];
+        let mut responses: Vec<_> = changed
+            .iter()
+            .map(|line| {
+                assert!(line != good, "control did not change the line");
+                response(status, &[line])
+            })
+            .collect();
+        responses.push(response(status, &[good, good]));
+        responses.push(response(status, &[]));
+        responses.push(response(401, &[good]));
+        responses
+    };
+
+    let mut issued = broken(200, &issue);
+    let failed = Receiver::new(cookie()).issue_response(SecretString::new(format!("{value};")));
+    assert_eq!(failed.status, 500);
+    issued.push((failed.status, failed.head()));
+    let mixed = issued.len();
+    issued.push(response(200, &[&issue]));
+    assert_eq!(mixed, 10);
+    assert_eq!(
+        count_violations(&issued, 200, is_single_issue),
+        (mixed + 1, mixed)
+    );
+
+    let mut cleared = broken(204, &clear);
+    cleared.push(response(204, &[&clear.replace("; Max-Age=0", "")]));
+    cleared.push(response(
+        204,
+        &[&clear.replace(&format!("{NAME}="), &format!("{NAME}={value}"))],
+    ));
+    let mixed = cleared.len();
+    cleared.push(response(204, &[&clear]));
+    assert_eq!(mixed, 11);
+    assert_eq!(
+        count_violations(&cleared, 204, is_single_clear),
+        (mixed + 1, mixed)
+    );
 }
 
 /// コメント行を除き、空白を除いた本文。

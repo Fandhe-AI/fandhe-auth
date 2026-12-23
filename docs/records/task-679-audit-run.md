@@ -127,3 +127,7 @@ git でリモートから 1 回だけ取得し（clone か fetch と fast-forwar
 - `Cargo.toml`・`deny.toml` も比較するか
 - 行の文言と名前
 - 記入済みの記録の置き場（`TASK-680`・`TASK-681`）
+
+## 追記（#7500）
+
+2026-12-23 の追記（上の文は記録した時点のもので、書き換えない）: 上の「`check-license-exceptions.sh` を入口から呼ぶか」は、#7500 で呼ぶ形にした（Claude の案で、決定ではない）。入口は `check-deny-settings.sh` も呼び、`cargo`・`jq` が要る。

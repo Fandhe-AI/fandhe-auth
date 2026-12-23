@@ -18,14 +18,14 @@ cat <<'EOF'
   help        scripts/help.sh                この一覧を表示する
   doctor      scripts/doctor.sh              開発環境を診断する（読み取りのみ。何も導入・修復しない）
   setup       scripts/setup.sh               Git hooks 有効化と .env 雛形の配置（再実行しても安全）
-  check       scripts/check.sh               editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語と汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths）+ 認証コアの直接の呼び出しの走査（core-calls）+ ブラウザ側のストレージ API の使用の走査（storage-api）+ 値の SQL への埋め込みの走査（sql-embed）+ 秘密値の取り出しの呼び出し箇所と一覧の照合（secret-expose）（ソースは変更しない）
+  check       scripts/check.sh               editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語と汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths）+ 認証コアの直接の呼び出しの走査（core-calls）+ ブラウザ側のストレージ API の使用の走査（storage-api）+ 値の SQL への埋め込みの走査（sql-embed）+ 秘密値の取り出しの呼び出し箇所と一覧の照合（secret-expose）+ Set-Cookie を組み立てる箇所の走査（set-cookie）（ソースは変更しない）
   test-hooks  scripts/hooks/test-hooks.sh    フックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps（python3 の tomllib も要る）と part 12 の lib-deps と part 22 の db-deps と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）
   secret-scan scripts/hooks/secret-scan.sh --tracked   追跡ファイル全体の秘密情報の混入検査（検査のみ。値は出さず件数で判定）
   scan-canary scripts/secret-scan-canary.sh   secret-scan の陰性対照（ダミーで検出器が 1 を返し、集計行が期待と完全に一致し、ダミー値が出ないことを確かめる。何も変更しない）
   build       cargo build --workspace --locked   workspace 全体をビルドする（--locked。--all-features は使わない）
   test        cargo test --workspace --locked    workspace 全体の試験を流す
   fmt         cargo fmt --all                rustfmt で整形を適用する（ソースを書き換える）
-  lint        scripts/lint.sh                rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ ライセンスの例外 2 件（r-efi・libfuzzer-sys）の前提の検査（license-exceptions）+ 認証コアの禁止の依存の検査（core-deps。ソースは変更しない）
+  lint        scripts/lint.sh                rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ ライセンスの例外 2 件（r-efi・libfuzzer-sys）の前提の検査（license-exceptions）+ deny.toml の設定の値の検査（deny-settings）+ 認証コアの禁止の依存の検査（core-deps。ソースは変更しない）
   crate-deps  scripts/check-crate-deps.sh    crate 間の依存の向きの検査（許可表との照合）
   lib-deps    scripts/check-lib-deps.sh      本体の crate の通常の依存の禁止 crate の検査（cargo tree。陰性対照つき。検査のみ）
   core-deps   scripts/check-core-deps.sh     認証コア（fandhe-auth-core）の依存に DPOL-1 の禁止の crate と検索・LLM の禁止（SECR-28。scripts/search-llm-deny.txt）が 0 件かの検査（cargo tree。自己試験つき。検査のみ）
@@ -35,6 +35,7 @@ cat <<'EOF'
   storage-api scripts/check-storage-api.sh   crates/ のコードとアセットにブラウザ側のストレージ API の使用が無い（0 件）ことの走査（発見的。自己試験つき。検査のみ）
   sql-embed   scripts/check-sql-embed.sh     sqlx に依存する crate の SQL に値を文字列で埋め込める口（AssertSqlSafe・leak・QueryBuilder・生の文の API）が無い（0 件）ことの走査（発見的。自己試験つき。検査のみ）
   secret-expose scripts/check-secret-expose.sh 秘密値の取り出し（expose・reveal 系）の呼び出し箇所が一覧と一致するかの照合（発見的。自己試験つき。検査のみ）
+  set-cookie  scripts/check-set-cookie.sh    Set-Cookie を組み立てる箇所が認証 Cookie の発行と消去の部品の中だけかの走査（発見的。自己試験つき。検査のみ）
   no-vendored scripts/check-openssl-vendored.sh openssl-sys の vendored の検査（合否は本番メンバーの normal・build 依存で、既定 feature と PROD_FEATURES で明示した feature だけ。全 feature の走査は参考（警告）。静的リンクを強いる設定の検出を含む。検査のみ）
   ssl-roots   scripts/check-openssl-roots.sh openssl の逆依存の根が許可表（webauthn-rs 系の正確な名前）の中だけかの検査（直接の親の規則・openssl-sys も合否・来源は crates.io に限る・範囲は no-vendored の走査 A と同じ。許可表と読みは〔提案〕で暫定。自己試験つき。検査のみ）
   ssl-direct  scripts/check-openssl-direct.sh openssl の直接宣言（依存の表・別名 package・workspace.dependencies・patch・replace）が本番の Cargo.toml に 0 件かの検査（tomllib で構造として読み、cargo metadata の依存名も照合。試験専用メンバー・別 workspace は参考の警告。名前・節・規則は〔提案〕で暫定。自己試験つき。検査のみ）
@@ -42,8 +43,9 @@ cat <<'EOF'
   jwt-backend scripts/check-jwt-backend.sh JWT の署名・検証が aws-lc-rs か ring に限られることの検査（本番の木で JWT の crate 以下の推移閉包に openssl 系・別の暗号 backend が無く、aws-lc-rs か ring があること。JWT の crate の表の外・本番メンバーの直接の別 backend も違反。参考の B・C は警告。名前・規則は〔提案〕で暫定。自己試験つき。検査のみ）
   jwt-features scripts/check-jwt-features.sh jsonwebtoken の暗号 backend の feature が aws_lc_rs だけの検査（本番の木で rust_crypto が無く aws_lc_rs があること。許可の表の外の feature も違反。参考の B・C・D は警告。jsonwebtoken が 0 件でも合格だが DPOL-17 を満たしたとは言わない。名前・規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。自己試験つき。検査のみ）
   rsa-absent scripts/check-rsa-absent.sh bans と `cargo tree -i rsa` の両方で本番 crate 全体に rsa が 0 件の検査（bans の banned 診断を JSON で数え、本番の木の逆引きは「一致なし」または「出力なし」だけ合格。deny.toml の rsa の項目と graph の形も検査。workspace 全体の bans の rsa 以外の error は参考の件数で、残る間は DPOL-18 を満たしたとは言わない。規則は〔提案〕で暫定。RP 向け crate が走査の範囲に無ければ検査不能（2）。RP 向け crate を根にした bans の error（全 code）が 1 件以上なら違反（DPOL-21・TASK-370 6/8）。自己試験つき。検査のみ）
-  license-exceptions scripts/check-license-exceptions.sh deny.toml の例外（r-efi の LGPL・libfuzzer-sys の NCSA）の前提の検査（cargo metadata と Cargo.lock で出所・版・式の一致、libfuzzer-sys が fuzz の workspace の外に無いこと、例外がこの 2 件だけであること、[licenses] の節の形と allow への追加。自己試験つき。検査のみ）
+  license-exceptions scripts/check-license-exceptions.sh deny.toml の例外（r-efi の LGPL・libfuzzer-sys の NCSA）の前提の検査（cargo metadata と Cargo.lock で出所・版・式の一致、libfuzzer-sys が fuzz の workspace の外に無いこと、例外がこの 2 件だけであること、[licenses] の節の形と allow への追加、追跡された Cargo.toml が検査する workspace の外に無いこと。自己試験つき。検査のみ）
   deny-expiry scripts/check-deny-expiry.sh   deny.toml の例外の期限切れ・期限の欠け・承認の根拠の行の欠けの検査（例外ごとの `# 期限: YYYY-MM-DD` を UTC の今日と比べ、`# 承認の根拠:` の行の形を見る。自己試験つき。0 合格・1 違反・2 検査不能。検査のみ）
+  deny-settings scripts/check-deny-settings.sh deny.toml の licenses の例外以外の設定が認めた値のままかの検査（ignore・skip の追加、値の緩和、未知のキー。自己試験つき。0 合格・1 違反・2 検査不能。検査のみ）
   crypto-scan scripts/check-crypto-primitives.sh 自作の暗号処理の走査（合否は本番メンバーの C1〜C5。試験専用 crate と N1・N2 は参考の警告。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）
   ci-needs    scripts/check-ci-complete.sh   ci-complete の needs と ci.yml の全ジョブの一致・if: always()・skipped の許容の対の検査（ci-complete の本文と、ci.yml と同じディレクトリの pr-title.yml のファイル全体は正規形と照合し、解釈できない・不正な UTF-8・シンボリックリンクは終了コード 2。同じディレクトリの別の workflow ファイルのジョブの check 名が `ci-complete`・`pr-title.yml` の check 名と同じ形（ジョブ ID が `ci-complete` なら `name` の値によらず。`ci.yml` 内の `pr-title.yml` と同名のジョブを含む。大文字小文字・空白の連なりを畳む）と、照合できない形（名前の式・`~`／`null` の `name`・閉じない引用符やフロー形式（深い行を含む）・`strategy`・読めない構造）も終了コード 2。発見的な行の走査で YAML を完全には解釈せず、限界は script の冒頭に書いてある。make check からも呼ばれる。検査のみ）
   html-scan   scripts/check-safe-html.sh     HTML の出力が SafeHtml に限られることの走査（合否は本番メンバーの H0〜H11。試験専用 crate は参考の警告。発見的で人のレビューの代わりにならない。検査のみ）
@@ -55,7 +57,7 @@ cat <<'EOF'
   audit-cfg   scripts/check-audit-config.sh fetch  cargo-audit が読む設定が無いこと（承認済みは無し）の検査。取得の前の段（CARGO_HOME は既定のみ。cargo-audit 0.22.2 の読み込み先。検査のみ）
   audit-cfg-nofetch scripts/check-audit-config.sh no-fetch  audit-cfg の取得なしの段（cargo-audit --no-fetch の前。advisory-db の状態の検査を加える。検査のみ）
   audit-fetch scripts/fetch-advisory-db.sh  advisory DB の取得を 1 回に固定する入口（git で 1 回取得し、2 つの道具の DB を同じ commit にそろえる。変更のある DB は消さず 2 で止める。通信する）
-  audit-run   scripts/run-dependency-audit.sh  取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。例外の期限の確認も含む。0 全て合格・1 検出あり・2 検査不能）
+  audit-run   scripts/run-dependency-audit.sh  取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。deny.toml の例外の期限・設定の値・例外の前提の確認も含み、index を読めない実行は 2。0 全て合格・1 検出あり・2 検査不能）
   pg-check    scripts/dev-pg-check.sh        開発・検証用 PostgreSQL の起動の確かめ（起動中が対象。起動・停止はしない。CI 外）
   it-db       scripts/it-db.sh               ハーネスの DB 結合試験（Docker 必須・#[ignore] の試験を流す。CI 外）
   it-db-ci    scripts/it-db-ci.sh            CI の DB ジョブの入口（Docker・Docker Compose・openssl 必須・枠の試験だけを流す。0 件は失敗）

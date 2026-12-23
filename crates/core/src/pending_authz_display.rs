@@ -6,6 +6,8 @@
 //! - [`PendingAuthzView::redirect_uri_html`] は文字の表示専用で、`href`・`src`・`Location` に使わない
 //!   （`SafeHtml` は URL の scheme を守らない）。
 //! - 結果は遷移先を持たない。戻り先は `return_to::validate_return_to` が判定する（`UISF-6`）。
+//! - `login_hint` は保留にも結果にも持たない。組込み先は認可要求の `login_hint` でハンドル欄を埋めず、画面にも出さない
+//!   （`UISF-20`・`OPRV-13`）。`UISF-20` は検討中で、欄が無いことは画面の確認の代わりにならない（`ACPT-7`）。
 //!
 //! 持たないもの: 案内の文言・描画・HTTP（組込み先。LIB-1）、時刻の取得と I/O（DPOL-1）。
 //! `UISF-5` は検討中で、確定ではない（`ACPT-7`）。名前と置き場は仮称で人の確認待ち。
@@ -81,6 +83,13 @@ impl fmt::Debug for PendingAuthzDisplay {
 /// use fandhe_auth_core::pending_authz_display::PendingAuthzView;
 /// fn f(v: &PendingAuthzView) {
 ///     let _ = v.nonce();
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_core::pending_authz_display::PendingAuthzView;
+/// fn f(v: &PendingAuthzView) {
+///     let _ = v.login_hint();
 /// }
 /// ```
 pub struct PendingAuthzView {
@@ -191,6 +200,20 @@ mod tests {
                 .expect("non-empty"),
         };
         view.client_name_html(loaded.get("c").expect("loaded").client_name())
+    }
+
+    // UISF-20: 欄を足すとこの分解がコンパイルできなくなる。足すときは `login_hint` を持たないことを見直す。
+    #[test]
+    fn view_carries_only_client_and_redirect_uri() {
+        let view = PendingAuthzView {
+            client: AuthCodeClientId::new(vec![1]).expect("non-empty"),
+            redirect_uri: AuthCodeRedirectUri::new("https://x.example/cb".to_owned())
+                .expect("non-empty"),
+        };
+        let PendingAuthzView {
+            client: _,
+            redirect_uri: _,
+        } = view;
     }
 
     // UISF-2: 登録の表示名はエスケープして出す。期待は試験側のリテラル。

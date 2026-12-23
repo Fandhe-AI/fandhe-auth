@@ -3,7 +3,7 @@
 //! 保存・引き当てはハッシュだけで行い、平文を受ける引数は持たない（`AMTH-17`・`SECR-34`）。
 //! 発行と失効は `Recorded` で記録と同じ単位にする（`HOST-11`）。時刻は引数、乱数は `Rng` で受ける（`DPOL-1`・`DPOL-3`）。
 //! 原子性・単調な失効・期限の境界は型では縛れず、契約テスト（`store_contract_tests`）に頼る。
-//! 台帳を先に書く失効・scope と期限の上限は `TASK-767`。この契約を置いても `AUDB-77`・`AMTH-*` を満たしたことにはならない。
+//! 台帳を先に書く失効と scope の共通範囲は `TASK-767`（期限の上限は `expiry`）。この契約を置いても `AUDB-77`・`AMTH-*` を満たしたことにはならない。
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -12,6 +12,7 @@ use std::future::Future;
 use super::ApiKeyHash;
 use super::IssuedApiKey;
 use super::ct::ct_eq;
+use super::expiry::ApiKeyExpiry;
 use crate::db_contract::{ChangeKind, PrincipalId, Recorded, StoreError};
 use crate::ports::{Rng, RngError};
 
@@ -100,31 +101,28 @@ pub(crate) struct NewApiKey<'a> {
     owner: PrincipalId,
     name: ApiKeyName,
     scope: ApiKeyScope,
-    issued_at_ms: i64,
-    expires_at_ms: i64,
+    expiry: ApiKeyExpiry,
     hash: &'a ApiKeyHash,
 }
 
 impl<'a> NewApiKey<'a> {
-    /// `expires_at_ms <= issued_at_ms` は `None`（期限なしの発行を作らない。上限・既定の値は `TASK-767`）。
+    /// 期限は検査済みの [`ApiKeyExpiry`] だけを受ける（期限なし・上限超の発行を作らない。`AMTH-19`）。
     pub(crate) fn new(
         issued: &'a IssuedApiKey,
         id: ApiKeyId,
         owner: PrincipalId,
         name: ApiKeyName,
         scope: ApiKeyScope,
-        issued_at_ms: i64,
-        expires_at_ms: i64,
-    ) -> Option<Self> {
-        (expires_at_ms > issued_at_ms).then(|| Self {
+        expiry: ApiKeyExpiry,
+    ) -> Self {
+        Self {
             id,
             owner,
             name,
             scope,
-            issued_at_ms,
-            expires_at_ms,
+            expiry,
             hash: issued.hash(),
-        })
+        }
     }
 
     /// 発行の記録（種別は `Issuance` に固定）。
@@ -145,10 +143,10 @@ impl<'a> NewApiKey<'a> {
         &self.scope
     }
     pub(crate) fn issued_at_ms(&self) -> i64 {
-        self.issued_at_ms
+        self.expiry.issued_at_ms()
     }
     pub(crate) fn expires_at_ms(&self) -> i64 {
-        self.expires_at_ms
+        self.expiry.expires_at_ms()
     }
     /// 保存してよい唯一の形。
     pub(crate) fn hash(&self) -> &ApiKeyHash {

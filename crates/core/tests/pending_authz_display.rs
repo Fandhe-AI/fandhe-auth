@@ -1,8 +1,9 @@
-//! 保留した認可要求の表示の判定の公開 API の試験（`UISF-5`・`UISF-6`・`UISF-2` を参照。TASK-774）。
+//! 保留した認可要求の表示の判定の公開 API の試験（`UISF-5`・`UISF-6`・`UISF-2`・`UISF-20` を参照。TASK-774）。
 
 use fandhe_auth_core::db_contract::{
     AuthCodeClientId, AuthCodeRedirectUri, AuthCodeScope, HeldPendingAuthz, PendingAuthzNonce,
-    PendingAuthzRequest, PendingAuthzState, PkceS256Challenge, Rejection, StoreError,
+    PendingAuthzPrompt, PendingAuthzRequest, PendingAuthzState, PkceS256Challenge, Rejection,
+    StoreError,
 };
 use fandhe_auth_core::pending_authz_display::{
     PendingAuthzDisplay, PendingAuthzView, pending_authz_display,
@@ -11,6 +12,19 @@ use fandhe_auth_core::return_to::{ReturnTo, ReturnToDecision, validate_return_to
 use fandhe_auth_secret::SecretString;
 
 const EXPIRES: i64 = 2_000;
+
+// UISF-20: 保留の項目を足すとここで止まる。足すときは `login_hint` を受けないことを見直して型を直す。
+type NewPendingAuthzRequest = fn(
+    AuthCodeClientId,
+    AuthCodeRedirectUri,
+    PkceS256Challenge,
+    AuthCodeScope,
+    Option<PendingAuthzNonce>,
+    Option<PendingAuthzState>,
+    Option<u32>,
+    Option<PendingAuthzPrompt>,
+) -> PendingAuthzRequest;
+const _: NewPendingAuthzRequest = PendingAuthzRequest::new;
 
 /// SECR-23: 秘密値の型に入れる値は固定せず、実行時に組み立てる。`MARK` は漏れを見つける目印。
 fn runtime_secret() -> SecretString {

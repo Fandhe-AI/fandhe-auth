@@ -1,0 +1,40 @@
+//! 本体の外向き通信の口で GET を 1 回送り、応答を受けられる形かまで確かめる（`PLG-22`・`HOST-9`）。
+
+use fandhe_auth_core::external_login::PluginError;
+use fandhe_auth_core::outbound_http::{
+    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+};
+
+/// `url` へ本文・ヘッダの無い GET を 1 回だけ送る。再試行せず、`Location` は読まない。
+///
+/// - 戻り値: 状態が 200 で、本文が `max_body_len` バイト以下の応答。
+/// - エラー: 通信の失敗と 5xx は `IdpUnavailable`。それ以外の状態・大きさの超過・受けられない形は `InvalidResponse`。
+///
+/// 大きさの検査は受信の後で、受信中の上限と打ち切り時間は `http` の実装が持つ。
+pub(crate) async fn get_once<H: OutboundHttp + ?Sized>(
+    http: &H,
+    url: String,
+    max_body_len: usize,
+) -> Result<OutboundResponse, PluginError> {
+    let response = http
+        .send(OutboundRequest::new(OutboundMethod::Get, url))
+        .await
+        .map_err(plugin_error)?;
+    match response.status() {
+        200 => {}
+        500..=599 => return Err(PluginError::IdpUnavailable),
+        _ => return Err(PluginError::InvalidResponse),
+    }
+    if response.body().expose().len() > max_body_len {
+        return Err(PluginError::InvalidResponse);
+    }
+    Ok(response)
+}
+
+// `OutboundError` は `non_exhaustive`。未知の種別も必ず誤りにする。
+fn plugin_error(error: OutboundError) -> PluginError {
+    match error {
+        OutboundError::InvalidResponse => PluginError::InvalidResponse,
+        _ => PluginError::IdpUnavailable,
+    }
+}

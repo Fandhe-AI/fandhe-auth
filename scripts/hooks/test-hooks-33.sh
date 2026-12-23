@@ -272,10 +272,14 @@ sa_fx() {
   sa_log="${work_dir}/sa-${sa_n}/tool.log"
   local d f
   mkdir -p "${sa_root}/scripts" "${sa_root}/bin" "${sa_root}/crates/trial-deps/fuzz" "${sa_home}" "${sa_up}/crates/x"
-  for f in lib.sh fetch-advisory-db.sh run-dependency-audit.sh check-audit-config.sh check-deny-expiry.sh scheduled-audit.sh; do
+  for f in lib.sh fetch-advisory-db.sh run-dependency-audit.sh check-audit-config.sh check-deny-expiry.sh check-deny-settings.sh scheduled-audit.sh; do
     cp "${sa_scripts}/${f}" "${sa_root}/scripts/${f}"
   done
-  printf '[advisories]\nversion = 2\n' > "${sa_root}/deny.toml"
+  # repo の deny.toml からコメントと licenses の例外を除いた見本
+  awk '/^[[:space:]]*#/ { next } /^\[\[licenses\.exceptions\]\]/ { skip = 1; next } /^\[/ { skip = 0 } !skip' "${sa_scripts}/../deny.toml" > "${sa_root}/deny.toml"
+  # 例外の前提の検査はスタブ（見本の manifest は本物の cargo metadata を通らない）
+  printf '#!/bin/sh\nexit "${FAKE_BASIS_RC:-0}"\n' > "${sa_root}/scripts/check-license-exceptions.sh"
+  chmod +x "${sa_root}/scripts/check-license-exceptions.sh"
   for d in . crates/trial-deps/fuzz; do
     printf '[package]\nname = "x"\n' > "${sa_root}/${d}/Cargo.toml"
     printf 'version = 4\n' > "${sa_root}/${d}/Cargo.lock"
@@ -304,6 +308,11 @@ FAKE
 for last; do :; done
 echo "deny \$last" >> "${sa_log}"
 [ "\${FAKE_DENY_BROKEN:-}" != "\$last" ] || exit 2
+if [ -n "\${FAKE_DENY_INDEX:-}" ] && [ "\$last" = advisories ]; then
+  echo '{"fields":{"severity":"warning","code":"index-failure"},"type":"diagnostic"}' >&2
+  echo '{"fields":{"advisories":{"errors":0}},"type":"summary"}' >&2
+  exit 0
+fi
 if { [ "\$last" = advisories ] && grep -q '^version = "1.6.0"' Cargo.lock; } || [ "\${FAKE_DENY_FAIL:-}" = "\$last" ]; then
   echo "{\"fields\":{\"severity\":\"error\",\"code\":\"vulnerability\",\"advisory\":{\"id\":\"\${FAKE_ID:-RUSTSEC-2021-0003}\"}},\"type\":\"diagnostic\"}" >&2
   echo '{"fields":{"advisories":{"errors":1}},"type":"summary"}' >&2
@@ -459,12 +468,41 @@ sa_canned "a check line is repeated in place of another" 2 '' "s/^${sa_l1}/${sa_
 sa_canned "an extra failed check line" 2 '' "/^${sa_l1}/{p;s/exit 0, errors 0/exit 1, errors 1/;}"
 sa_canned "the result line says findings" 2 '' 's/^audit-run: result: ok$/audit-run: result: findings/'
 sa_canned "the expiry line is missing" 2 '' '/^audit-run: exception expiry: /d'
+sa_canned "the deny settings line is missing" 2 '' '/^audit-run: deny settings: /d'
+sa_canned "the exception basis line is missing" 2 '' '/^audit-run: exception basis: /d'
 sa_canned "the invariant line is missing" 2 '' '/^audit-run: invariant: /d'
 sa_canned "the no-fetch stage line is missing" 2 '' '/^audit-run: stage: /d'
 sa_canned "the fetch date is missing" 2 '/^fetch-advisory-db: fetched at /d' ''
 sa_canned "both DB commits are missing" 2 '/^fetch-advisory-db: commit: /d' '/^audit-run: db commit: /d'
 sa_canned "the DB commits differ" 2 '' "s/^audit-run: db commit: .*/audit-run: db commit: $(printf 'b%.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40)/"
 sa_canned "no target commit" 2 '' ''
+
+# deny.toml の設定・例外の前提の結果と、index の失敗が出力に写る（#7500）
+sa_fx
+sa_run "an exception basis violation" 1 - FAKE_BASIS_RC=1
+ok "basis findings: reported" test "$(get status) $(get checks)" = "findings basis:findings:0:-"
+sa_fx
+sa_run "an unusable exception basis check" 2 - FAKE_BASIS_RC=2
+ok "basis error: reported" test "$(get status) $(get checks)" = "error basis:error:0:-"
+sa_fx
+sed 's/^yanked = "deny"$/yanked = "warn"/' "${sa_root}/deny.toml" > "${sa_root}/deny.toml.new" && mv "${sa_root}/deny.toml.new" "${sa_root}/deny.toml"
+sa_run "a relaxed deny.toml" 1 -
+ok "settings findings: reported" test "$(get status) $(get checks)" = "findings settings:findings:0:-"
+has "settings findings: in the summary" "| deny.toml の設定の確認 | findings (exit 1) |" "${sa_sum}"
+sa_fx
+printf '[advisories\n' > "${sa_root}/deny.toml"
+sa_run "a broken deny.toml" 2 -
+sa_fx
+sa_run "an unreadable crates.io index" 2 - FAKE_DENY_INDEX=1
+ok "index failure: reported as error" test "$(get status) $(get checks)" = "error fuzz/advisories:error:0:- root/advisories:error:0:-"
+
+# 監査の入口が呼ぶスクリプトは、訓練の木の写しの一覧に全部ある
+sa_called="$(sed -n 's/.*"\${DIR}\/\([a-z0-9-]*\.sh\)".*/\1/p' "${sa_scripts}/run-dependency-audit.sh" | sort -u)"
+sa_copied="$(sed -n 's/^  for f in \(lib\.sh .*\); do$/\1/p' "${sa_scripts}/scheduled-audit.sh")"
+ok "drill: the called scripts are found" test "$(printf '%s\n' "${sa_called}" | grep -c .)" -ge 4
+for sa_f in ${sa_called}; do
+  ok "drill: ${sa_f} is copied into the drill tree" test "${sa_copied/${sa_f}/}" != "${sa_copied}"
+done
 
 # 脆弱性の例外は認めない（D-2026-12-22-10 の (3)(m)）。監査のスクリプトが 0 で終わっても合格にしない
 sa_ignore() { # <名前> <期待の終了コード> <deny.toml の中身>
@@ -542,6 +580,11 @@ nt_item() {
   python3 -I -c 'import json,sys; print(json.dumps({"number": int(sys.argv[1]), "login": sys.argv[2], "type": sys.argv[3], "pr": sys.argv[4] == "1", "body": sys.stdin.read()}))' "$@"
 }
 nt_ok=(AUDIT_RESULT=success AUDIT_STATUS=ok AUDIT_CHECKS=)
+
+nt_reset
+nt_run "settings and basis names are accepted" 0 --dry-run AUDIT_CHECKS="basis:error:0:- settings:findings:0:-"
+has "notify: settings row" "| \`settings\` | 検出 |"
+has "notify: basis row" "| \`basis\` | 検査不能 |"
 
 nt_reset
 nt_run "clean with no open issue" 0 - "${nt_ok[@]}"
