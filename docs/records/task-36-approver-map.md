@@ -192,3 +192,4 @@ ID の接頭辞とファイル（`04-behavior/` の下）の対応:
 ## 9. 以降の照合
 
 9 章（2/8）以降の各段の照合は [task-36-approver-checks.md](task-36-approver-checks.md) に移した（章番号は変えない）。
+13 章以降は [task-36-checks-2.md](task-36-checks-2.md) に置く。

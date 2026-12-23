@@ -1,6 +1,7 @@
 # 運用担当の手順書（TASK-36）
 
 下書き。共通の規則と表の読み方は [README.md](README.md)。
+警報の後の判断・クライアント・Runbook の手順は [operator-alerts-runbook.md](operator-alerts-runbook.md)。
 
 ## 初期の管理者（bootstrap）の発行
 
