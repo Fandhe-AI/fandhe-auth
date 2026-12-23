@@ -265,7 +265,7 @@ crate を 1 つずつ指定して `--all-features` を流すと、`secret` 以�
 3. 間接の依存も合わせる。backend を feature で選ぶ crate は `default-features = false` にして `aws-lc-rs` の側だけを有効にする。`jsonwebtoken` を使う場合は `aws_lc_rs` だけで、`rust_crypto` は有効にしない（`DPOL-17`。採否は人が決める）。
 4. 本体の依存に TLS の実装を足さない。
 5. 署名に `aws-lc-rs` を使う場合は `D-2026-12-17-5` の (3)(c) の条件（版の下限と固定、更新時の確かめ、DRBG の運用の条件、jitter の設定）に従う。確かめの手順の置き場と FIPS の任意の feature は同 (5)(c) で未決なので、その時点で伺う。
-6. `dependency-policy.md` の「依存を足す・更新するときの確認手順」を流し、`make lib-deps`・`make jwt-backend`・`make jwt-features`（`DPOL-17`）・`make rsa-absent` と 4 章の逆引きも流す。非既定の feature を足すなら `PROD_FEATURES` にその `<crate>/<feature>` を指定し、これらの確認もその値を付けて流す。`ring` が通常・build の木に現れないことは、`cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i ring` の出力で確かめる。試験専用 crate の根は出るので、段階 1 の crate がどの経路にも出ないことを読む（4 章の逆引きは `PROD_FEATURES` が未設定の値で、この確認の代わりにしない）。
+6. `dependency-policy.md` の「依存を足す・更新するときの確認手順」を流し、`make lib-deps`・`make jwt-backend`・`make jwt-features`（`DPOL-17`）・`make rsa-absent` と 4 章の逆引きも流す。非既定の feature を足すなら `PROD_FEATURES` にその `<crate>/<feature>` を指定し、これらの確認もその値を付けて流す。ただし `make lib-deps` に渡す `PROD_FEATURES` は本体の 4 crate（`core`・`secret`・`db-tests`・`client`）の要素だけにする。`plugin-oidc` などほかの crate の要素が混じると検査不能（2）になる。残る要素が無ければ、`PROD_FEATURES` を空にして流す。`ring` が通常・build の木に現れないことは、`cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i ring` の出力で確かめる。試験専用 crate の根は出るので、段階 1 の crate がどの経路にも出ないことを読む（4 章の逆引きは `PROD_FEATURES` が未設定の値で、この確認の代わりにしない）。
 7. 承認の所在・理由・範囲・確かめの結果を `Cargo.toml` のコメントと PR 本文に書く。この節は書き換えず、日付を付けて追記する。`DPOL-46` のステータスは変えず、spec の更新が要るなら利用者に知らせる。
 
 この向きは、今の要求を緩めない。`rsa`・`openssl`・`native-tls` の禁止、`DPOL-10`・`DPOL-11`・`DPOL-17`、暗号の自作の禁止（`DPOL-47`）は、そのまま守る。
@@ -273,6 +273,7 @@ crate を 1 つずつ指定して `--all-features` を流すと、`secret` 以�
 ### 6. 限界と気づき
 
 - 通常・build の依存に `ring` が入ることを止める専用の検査は無い。`make jwt-backend` が許す backend は `aws-lc-rs` と `ring` の両方である。`make secret-deps` の許可の表は `secret` だけに掛かる。レビューで見る。検査を足すかは人が決める。
+- `make lib-deps` が検査するのは本体の 4 crate だけで、`plugin-oidc` とその feature は対象外である（`scripts/check-lib-deps.sh` の限界）。検査を広げるかは人が決める。
 - `Cargo.lock` の `aws-lc-rs` は 1.19.0（`trial-deps` の dev だけ）で、`D-2026-12-17-5` の (3)(c)(i) の下限 1.20.0 より前の版である。この段では上げない。
 - 組込み先の最終のバイナリは対象外である。
 - CI は `PROD_FEATURES` を設定していないので、これを読む検査は、非既定の feature を自動では合否の対象にしない。手順の 6 の指定は手で行う。
