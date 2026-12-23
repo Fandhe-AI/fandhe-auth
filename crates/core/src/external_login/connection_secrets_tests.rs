@@ -39,8 +39,8 @@ use super::{
 use crate::secret_provider::fake::{ALL_FAILURES, FakeSecretProvider, Injected};
 use crate::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 
-const A: &str = "corp-idp";
-const B: &str = "other-idp";
+pub(super) const A: &str = "corp-idp";
+pub(super) const B: &str = "other-idp";
 
 /// 代替の口が接続ごとに返すもの。
 #[derive(Clone, Copy)]
@@ -128,9 +128,9 @@ impl ConnectionLookup for Both {
 
 /// 保存の回数を数える保存先。
 #[derive(Default)]
-struct CountingStore {
+pub(super) struct CountingStore {
     inner: MemoryFlowStateStore,
-    puts: AtomicUsize,
+    pub(super) puts: AtomicUsize,
 }
 
 impl FlowStateStore for CountingStore {
@@ -148,15 +148,15 @@ impl FlowStateStore for CountingStore {
     }
 }
 
-struct Rig {
+pub(super) struct Rig {
     keys: KeyMap,
     port: MapPort,
-    store: CountingStore,
+    pub(super) store: CountingStore,
     seq: Seq,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             keys: KeyMap::default(),
             port: MapPort::new(),
@@ -165,7 +165,7 @@ impl Rig {
         }
     }
 
-    fn begin(&self, connection: &str) -> Result<BeginOutcome, BeginError> {
+    pub(super) fn begin(&self, connection: &str) -> Result<BeginOutcome, BeginError> {
         let req = BeginRequest::new(conn(connection), FlowPurpose::Login, bind("b-1"));
         begin_external_login(
             &req,
@@ -183,7 +183,7 @@ impl Rig {
         )
     }
 
-    fn start(
+    pub(super) fn start(
         &self,
         connection: &str,
         secrets: &impl SecretProvider,
@@ -201,7 +201,7 @@ impl Rig {
         out
     }
 
-    fn with_active<T>(
+    pub(super) fn with_active<T>(
         &self,
         out: &BeginOutcome,
         connection: &str,
@@ -220,7 +220,7 @@ impl Rig {
         f(&active)
     }
 
-    fn complete(
+    pub(super) fn complete(
         &self,
         out: &BeginOutcome,
         connection: &str,
@@ -233,7 +233,7 @@ impl Rig {
 }
 
 /// 1 回だけ poll する（`run` は `Pending` で回り続ける）。
-fn poll_once<F: Future>(f: Pin<&mut F>) -> Poll<F::Output> {
+pub(super) fn poll_once<F: Future>(f: Pin<&mut F>) -> Poll<F::Output> {
     f.poll(&mut Context::from_waker(Waker::noop()))
 }
 
@@ -408,7 +408,7 @@ fn host25_futures_are_send() {
 }
 
 /// A と B を登録した共用の代替アダプター。
-fn shared_fake() -> FakeSecretProvider {
+pub(super) fn shared_fake() -> FakeSecretProvider {
     FakeSecretProvider::new([
         (conn(A), SecretString::new(format!("val-{}", 6 * 7))),
         (conn(B), SecretString::new(format!("val-{}", 7 * 8))),
