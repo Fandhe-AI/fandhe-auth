@@ -118,7 +118,7 @@ main（`2678f547`）を取り込んだ後の HEAD（`88a852ec`）で、2026-12-2
 
 ## 6/8 保存した値を外へ返す口が無いことの走査（#1086）
 
-基準の commit: `ddec008b`（取り込んだ main。#7646 の `minimal-host` のメモリ実装を含む）。実行日: 2026-12-23。spec は pin（`e28b49f`）の `AUDB-72` の行と `TASK-707` を引いた。
+基準の commit: `d981af2d`（取り込んだ main。#7646 の `minimal-host` のメモリ実装を含む）。実行日: 2026-12-23。spec は pin（`e28b49f`）の `AUDB-72` の行と `TASK-707` を引いた。
 走査は `make test`（CI の `build-test`）で流れる Rust の試験 2 本で、Docker は要らない。`crates/*/src/` は変えていない。
 
 ### 規則と件数
@@ -157,7 +157,7 @@ E5（外から呼べる名前の固定）には含めない（試験専用で、
 | `cargo test -p fandhe-auth-core --locked --test db_contract_pairwise_id --test db_contract_write_ops` | 0 |
 | `make lint`・`make build`・`make test`・`make check` | 0 |
 
-実物の `adapter-pg/src/pairwise_id.rs` に一時的に違反を入れて戻した。値を受ける関数は E3 で、`DELETE FROM` の文は T2 で、どちらも終了コード 101。
+実物の `adapter-pg/src/pairwise_id.rs` に一時的に違反を入れて戻した（基準の commit を取り込んだ状態）。値を受ける関数は E3 で、`DELETE FROM` の文は T2 で、どちらも終了コード 101。
 
 DB を使う `#[ignore]` の試験は流していない（`src/` を変えていない）。監査は実装した担当の OWASP Top 10 の自己確認だけで、
 `security-auditor` と人のレビュー（`TASK-83`）は行っていない。
