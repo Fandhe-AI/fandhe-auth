@@ -647,9 +647,16 @@ fn ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table() {
         assert_eq!(found, expected, "D11 {word}");
     }
     // 型の中では型名を書かずに作れるので、型を定義するファイルは `Self` の形も数える。
-    // `Self(` は他の型の構築にも当たるため、`policy_values.rs` だけを見る。
+    // `Self(` は他の型の構築にも当たるため、対象のファイルを絞る。期待は `policy_values.rs` の 1 件だけで、
+    // `VerifiedIssuer` を定義する `provider_metadata.rs` は 0 件（照合を通らない構築子を足すと落ちる）。
     let own_files: [(&str, &[&str]); 2] = [
-        ("Self(", &["policy_values.rs"]),
+        (
+            "Self(",
+            &[
+                "policy_values.rs",
+                "authorization_start/provider_metadata.rs",
+            ],
+        ),
         (
             "Self::new(",
             &[

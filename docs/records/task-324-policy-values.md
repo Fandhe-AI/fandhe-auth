@@ -184,7 +184,7 @@
 - 本番の呼び出し元は無い。
 - `client_id` の値を `aud` に渡す誤りは、型では防げない。
 - 走査は発見的で、人のレビュー（`TASK-83`）の代わりにならない。`OCL-54`・`SIGN-50` を満たしたとは言わない（`ACPT-7`・`CG-2`）。
-- D11 は `VerifiedIssuer(` の綴りだけを数える。`provider_metadata.rs` の中で `Self(` で作る形は数えない。
+- D11 は `VerifiedIssuer` の構築を `VerifiedIssuer(` の綴りと、`provider_metadata.rs` の `Self(`（期待は 0 件）で数える。`Self { 0: .. }` や型の別名を経て作る形は数えない。
 - 試験は実装の担当が自分で書いた。
 - この段で `security-auditor` の監査は流していない（未実施）。OWASP Top 10 の観点の確かめは実装の担当が自分で行った。
 
