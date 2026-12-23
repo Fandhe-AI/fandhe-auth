@@ -1,0 +1,125 @@
+# TASK-686 crate の置き場所と名前の記録
+
+`TASK-686`（親 Issue #1064）の記録の置き場。対象のビヘイビアは `DPOL-41`（検討中）。
+1/6（Issue #1065）の節を持ち、後続の段は節を足す。
+
+この文書は時点の記録で、規則の正本ではない。実行したコマンドと出力の事実を書き、判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
+「検証済み」とは書かない。判定の欄は空けてある。`LIB-15` の判定の記録にも、置き場の移し替えの確認（`D-2026-12-03-20` の (4)(c)(i)）の記録にも当たらない。
+`DPOL-41`・`LIB-14` のステータスは変えない。spec の本文は転記せず ID で引く。出力中の絶対パスは書かない。
+
+## 1/6 置き場所と名前の照合表（#1065）
+
+### 1. 目的と範囲
+
+- 利用者が決めた crate の名前と置き場所を 1 つの表に並べ、今の workspace と照合する。
+- 範囲外: 食い違いと付け替えの判定（#1066）、秘密値の型の crate の依存の検査（#1067）、切り出しの判断（#1068 以降）。
+  crate の作成・移動・名前の変更、許可表・規約・spec の変更はしない。
+
+### 2. 基準
+
+- base: `origin/main` の `15e555be`。
+- spec の pin: `e28b49f`（`docs/spec`）。引いた行は `DPOL-41`・`LIB-14` と、その日付付きの追記。
+- `cargo 1.100.0`。
+
+### 3. 測り方
+
+| 手順 | コマンド | 終了コードと結果 |
+|---|---|---|
+| 1 | `cargo metadata --no-deps --format-version 1 --locked` の package 名とディレクトリ | 0。14 件。全件で「接頭辞 `fandhe-auth-` を除いた名前 = `crates/` 直下の名前」 |
+| 2 | ルート `Cargo.toml` の `members`・`exclude`、`ls crates` | `members` 14 件、`exclude` は `crates/trial-deps/fuzz` の 1 件 |
+| 3 | 表 1 の名前ごとの `grep -c '"crates/<名前>"' Cargo.toml`・`ls crates \| grep -cx <名前>`・`grep -c 'name = "fandhe-auth-<名前>"' Cargo.lock` | 下の表 1 の「件数」の列（0 件の `grep -c` は終了コード 1） |
+| 4 | `make crate-deps` | 0。member 14・区分の表の行 14・`publish` を見た manifest 14 |
+
+### 4. 表 1: `DPOL-41` の名前と、後の決定で加わった名前（18 件）
+
+ディレクトリは接頭辞 `fandhe-auth-` を除いた `crates/<名前>`（`D-2026-10-27-8`）。
+件数は members・`crates/` 直下・`Cargo.lock` の順。段階の区分は spec 上〔提案〕で、決まっているのは名前（`LIB-14`）。
+
+| 名前 | 名前の決定 | 区分 | 今の所在 | 件数 |
+|---|---|---|---|---|
+| `fandhe-auth-core` | `D-2026-10-27-8` | 段階 1 | `crates/core` | 1・1・1 |
+| `fandhe-auth-secret` | `D-2026-10-27-8` | 段階 1 | `crates/secret` | 1・1・1 |
+| `fandhe-auth-db-tests` | `D-2026-10-27-8`（`DPOL-38`） | 段階 1 | `crates/db-tests` | 1・1・1 |
+| `fandhe-auth-client` | `D-2026-10-27-8` | 段階 1 | `crates/client` | 1・1・1 |
+| `fandhe-auth-plugin-oidc` | `D-2026-11-20-2` | 段階 1（同梱の Plugin。本体に含めない） | `crates/plugin-oidc` | 1・1・1 |
+| `fandhe-auth-totp` | `D-2026-12-22-11` の (3)(b) | 段階 1（`totp-rs` の別の人の承認〔#6325〕の後に作る） | 無い | 0・0・0 |
+| `fandhe-auth-backend` | `D-2026-10-29-2` | 段階 2（`D-2026-11-20-1` の暫定の置き場） | `crates/backend` | 1・1・1 |
+| `fandhe-auth-frontend` | `D-2026-10-27-8` | 段階 2 | 無い | 0・0・0 |
+| `fandhe-auth-webauthn-wasm` | `D-2026-10-28-1`（`DPOL-40`） | 段階 2 | 無い | 0・0・0 |
+| `fandhe-auth-db-contract` | `D-2026-10-27-8`（`DPOL-38`） | 位置が未定（独立か core の中か） | 独立の crate は無い。契約 trait は core の `db_contract` | 0・0・0 |
+| `fandhe-auth-types` | `D-2026-10-27-8` | 位置が未定（`DPOL-39`） | 無い | 0・0・0 |
+| `fandhe-auth-webauthn` | `D-2026-10-27-8` | 位置が未定 | 無い | 0・0・0 |
+| `fandhe-auth-provider` | `D-2026-10-27-8` | 位置が未定 | 無い | 0・0・0 |
+| `fandhe-auth-keys` | `D-2026-10-27-8` | 位置が未定 | 無い | 0・0・0 |
+| `fandhe-auth-db-pg` | `D-2026-10-27-8`（`DPOL-38`） | 組込み先の担当 | 無い | 0・0・0 |
+| `fandhe-auth-db-fandhe` | `D-2026-10-27-8`（`DPOL-38`） | 組込み先の担当 | 無い | 0・0・0 |
+| `fandhe-auth-db-migrate` | `D-2026-10-27-8`（`DPOL-38`） | 組込み先の担当 | 無い | 0・0・0 |
+| `fandhe-auth-server` | `D-2026-10-27-8` | 組込み先の担当 | 無い | 0・0・0 |
+
+- 置き場所の根拠は `D-2026-10-17-35` の (1)。「`fandhe-auth-backend` の workspace」は `D-2026-10-29-1` で `fandhe-auth` の repo と読む。
+- `fandhe-auth-totp`: 最初の公開に含めるのは利用者の決定（同 (3)(b)）で、実際に公開するかは別に決める。
+  `LIB-15` の判定は同 (3)(a) に記録がある。この記録で crate を足す条件を満たすと扱うかは同 (5)(c) で未決。
+- `db-contract` の所在は `ls crates/core/src/db_contract.rs crates/core/src/db_contract` と `crates/core/src/lib.rs` の `pub mod db_contract` による。
+- `crates/backend` の中身は、`lib.rs` と `interim` module の枠（子 module 4 件）で、各子 module は中身を持たない（`lib.rs`・`interim/mod.rs` の doc コメント）。
+
+### 5. 表 2: 表 1 の外にあるもの
+
+名前や置き場が決まったものとして扱わない。
+
+| もの | 事実 |
+|---|---|
+| 試験専用のメンバー 8 件: `rp-stub`・`console-stub`・`it-harness`・`e2e-harness`・`load-harness`・`trial-deps`・`minimal-host`・`adapter-pg`（名前は接頭辞 `fandhe-auth-` 付き） | 名前・置き場は仮称（`.claude/rules/coding-rust.md`・ルート `Cargo.toml` の注記） |
+| `crates/trial-deps/fuzz`（`fandhe-auth-trial-deps-fuzz`） | ルートの `exclude` に入る別の workspace。`cargo metadata` の 14 件に出ない |
+| `crate-provider`・`crate-passkey`・`crate-amth`・`crate-web` | 仮の呼び名で crate 名ではない。名前と段階は `D-2026-12-03-20` の (5)(d)。`crate-amth` のうち TOTP の分は `D-2026-12-22-11` で答えが出た |
+| SAML の Plugin、ID トークンを使わない SNS の OAuth の Plugin | 名前は未決 |
+
+workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`・`backend`）と表 2 の試験専用 8 件に、1 回ずつ現れる。
+
+### 6. 1 つの workspace に収まるか
+
+事実。
+
+- 今あるメンバー 14 件は、全て repo ルートの 1 つの workspace にある。例外は、メンバーではない別の workspace の `crates/trial-deps/fuzz` 1 件。
+- 表 1 の 18 件のうち 4 件（`db-pg`・`db-fandhe`・`db-migrate`・`server`）は組込み先の担当で、本体の workspace のメンバーにしない（`DPOL-41` の追記・`LIB-14`）。
+
+`DPOL-41` の「置き場所」の照合には、次の 2 つの読みがある。どちらを取るかはこの段で決めない。
+`TASK-684` には範囲を本体に絞る利用者の決定がある（`D-2026-12-22-5` の (3)(c)）。`TASK-686` について同じ決定は、調べた範囲では見つからない。
+
+| 読み | 内容 | 今の状態との対応 |
+|---|---|---|
+| A | 表の全ての名前が 1 つの workspace に収まる | 組込み先の担当の 4 件は当てはまらない |
+| B | 本体の crate に限る（`DPOL-41` の 2026-10-30 の追記） | 今あるメンバーは 1 つの workspace にある。未作成の名前は、作るときの予定の置き場だけがある |
+
+読み B で数える「本体」の範囲にも未決がある。`fandhe-auth-totp` を本体に含めるかは `D-2026-12-22-11` の (5)(b) で未決。
+
+### 7. 判定の欄（人が記入）
+
+| 項目 | 判定 | 記入者 | 日付 |
+|---|---|---|---|
+| 受け入れ条件の「1 つの workspace」の読み（A・B） | | | |
+| 表 1 が利用者の決めた名前と置き場所に食い違わない | | | |
+
+### 8. 限界
+
+- 表 1 は `DPOL-41`・`LIB-14` と関係する決定の ID で組んだもので、spec の全ての決定を走査していない。
+- crates.io の名前の空きは、この段では照会していない（`D-2026-10-27-8` の (3) の時点の確認は一部の名前だけ）。
+- 件数は base の時点のもの。`fandhe-auth-totp` の承認（#6325）の今の状態は確かめていない。
+
+### 9. 関連する記録と後続への申し送り
+
+重なる内容は写さず引く。
+
+- DB の層: `docs/records/task-684-db-crates.md` の 1/8 の 4 節。`TASK-824` の担当表の記録（`docs/records/`。store の契約の担当）。
+- crate の段階: `docs/records/task-714-crate-stages.md` の 5/8（メンバーが 12 件だった時点の分類）。雛形の確認は `docs/records/task-3-build-check.md`。
+- `-types`: `docs/records/task-685-shared-types.md`。TOTP の置き場の材料: `docs/records/task-762-crate-split.md`（利用者の欄は空欄）。
+- `LIB-15` の記入欄: `docs/interim/README.md`。
+
+| 宛先 | 申し送り（この段では直さない） |
+|---|---|
+| #1066 | `.claude/rules/coding-rust.md` の表に、名前 `fandhe-auth-totp` の行は無い。同じ表の「予定（未作成）」の行は TOTP を名前が未決の群に含んでいる |
+| #1066 | 試験専用の stub には `rp-stub` への名前替えの記録がある（`task-714-crate-stages.md` の冒頭。仮称の範囲） |
+| #1066 | `docs/interim/README.md` は契約 trait の置き場を未定としている |
+| #1067 | 秘密値の型の crate の依存と、各 crate が同じ crate を参照しているかの検査 |
+| #1068・#1069 | RP 向け crate（`fandhe-auth-client`）の切り出しと公開の名前 |
+| #1070 | 表現の確認の依頼の下書き |
+| 人 | 6 節の読み（A・B） |
