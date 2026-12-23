@@ -10,7 +10,7 @@ use crate::db_contract::{
 use crate::external_login::ConnectionId;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// 失効の失敗。どちらも失効済みと読まない。値を持たない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
