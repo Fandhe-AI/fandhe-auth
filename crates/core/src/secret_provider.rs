@@ -276,22 +276,21 @@ mod tests {
         assert!(!h.contains(p.a.expose()));
     }
 
-    const ALL: [SecretError; 4] = [
-        SecretError::Missing,
-        SecretError::Unavailable,
-        SecretError::Timeout,
-        SecretError::PermissionDenied,
-    ];
+    // 種別の一覧はここ 1 か所。ALL と wildcard なしの match を同じ列挙から作るため、
+    // 種別を足してここに足さなければ match がコンパイルで落ち、足せば ALL にも入る。
+    macro_rules! all_kinds {
+        ($($kind:ident),+ $(,)?) => {
+            const ALL: [SecretError; [$(stringify!($kind)),+].len()] = [$(SecretError::$kind),+];
 
-    // wildcard なしの match。種別を足すとここがコンパイルで落ち、ALL と試験の見直しを強いる。
-    fn index(e: SecretError) -> usize {
-        match e {
-            SecretError::Missing => 0,
-            SecretError::Unavailable => 1,
-            SecretError::Timeout => 2,
-            SecretError::PermissionDenied => 3,
-        }
+            // 同じ名前の重複は unreachable_patterns で落とす。
+            #[deny(unreachable_patterns)]
+            const _: fn(SecretError) = |e| match e {
+                $(SecretError::$kind => (),)+
+            };
+        };
     }
+
+    all_kinds!(Missing, Unavailable, Timeout, PermissionDenied);
 
     macro_rules! assert_not_impl {
         ($t:ty: $($bound:tt)+) => {
@@ -314,19 +313,9 @@ mod tests {
     assert_not_impl!(SecretError: From<std::io::Error>);
 
     #[test]
-    fn host5_secret_error_lists_each_kind_once() {
-        let mut seen = [false; ALL.len()];
-        for e in ALL {
-            let i = index(e);
-            assert!(!seen[i], "duplicate kind");
-            seen[i] = true;
-        }
-        assert!(seen.iter().all(|s| *s));
-    }
-
-    #[test]
     fn host5_secret_error_display_and_debug_are_fixed() {
-        let expected = [
+        // 長さを ALL に揃える（zip の黙った切り捨てを防ぐ）。
+        let expected: [(&str, &str); ALL.len()] = [
             ("connection secret missing", "Missing"),
             ("connection secret store unavailable", "Unavailable"),
             ("connection secret request timed out", "Timeout"),
