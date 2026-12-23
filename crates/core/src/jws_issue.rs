@@ -10,6 +10,7 @@
 //! 発行の出力の `typ` の種別ごとの集計は試験（`typ_tally_tests`。〔モック〕）にある（TASK-351 の 2/6）。
 //! 発行したヘッダ `(kid, alg)` と JWKS の照合は試験（`header_jwks_tests`。〔モック〕）にある（6/8）。
 //! 許可外の `alg` の件数は試験（`alg_allowlist_tests`。〔モック〕）にある（7/8）。
+//! 実署名の ES256・RS256 のトークンを得る試験用の生成器は `issued_tokens`（TASK-371 の 5/8）。
 //! TODO(#436): 本番の口の実装と、RS256 の実鍵での検証（TASK-347 の親）。
 //! この部品があっても SIGN-1・SIGN-2・SIGN-4 を満たしたことにはならない（ACPT-7）。置き場と名前は提案で、人の確認待ち。
 
@@ -226,6 +227,10 @@ pub(crate) fn issue_for_client(
 mod alg_allowlist_tests;
 #[cfg(test)]
 mod header_jwks_tests;
+#[cfg(test)]
+pub(crate) mod issued_tokens;
+#[cfg(test)]
+mod issued_tokens_tests;
 #[cfg(test)]
 mod key_binding_tests;
 #[cfg(test)]
