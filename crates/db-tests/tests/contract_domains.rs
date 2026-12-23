@@ -40,8 +40,9 @@ use fandhe_auth_db_tests::contract::revocation::notice::{
     RevocationNoticeSeed, RevokeInjection as RevokeAt,
 };
 use fandhe_auth_db_tests::contract::session::{
-    SessionExpirySeed, SessionLineageSeed, SessionPausedTouch, SessionPresentedSeed, SessionSeed,
-    SessionValueHashSource, TouchPause,
+    SessionExpirySeed, SessionLineageSeed, SessionPausedTouch, SessionPresentedSeed,
+    SessionRevocationEffects, SessionRevocationReadBack, SessionSeed, SessionValueHashSource,
+    TouchPause,
 };
 use fandhe_auth_db_tests::contract::token::agent_reuse::{
     AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack, agent_reuse_cases,
@@ -826,6 +827,16 @@ impl SessionSeed for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl SessionRevocationReadBack for Unit {
+    fn revocation_effects(
+        &self,
+        _sessions: &[SessionId],
+        _at_ms: i64,
+    ) -> impl std::future::Future<Output = Result<SessionRevocationEffects, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl SessionLineageSeed for Unit {
     fn seed_lineage_credential(
         &self,
@@ -995,6 +1006,13 @@ fn session_connection_revocation_table_has_four_cases_and_unknown_is_a_failure()
     // seed の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::connection_revocation_cases());
     assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+}
+
+#[test]
+fn session_revocation_record_table_has_two_cases_and_unknown_is_a_failure() {
+    // seed の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::connection_revocation_record_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 
 #[test]

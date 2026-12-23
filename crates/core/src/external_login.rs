@@ -811,6 +811,8 @@ mod connection_race_tests;
 #[cfg(test)]
 mod connection_status_tests;
 #[cfg(test)]
+mod deprovision_path_tests;
+#[cfg(test)]
 mod flow_expiry_tests;
 #[cfg(test)]
 mod flow_state_tests;

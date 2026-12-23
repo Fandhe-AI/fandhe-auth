@@ -74,3 +74,61 @@
 - 読んだ spec の版: この repo の pin（`e28b49f`）の `04-behavior/` の `OCL-54`・`OCL-59`（冒頭の一部）・`SIGN-1`・`SIGN-5`・`SIGN-6`・`SIGN-50`。
   `D-2026-10-17-61` の (3) は、これらの行の引用として読んだだけで、決定の本文は読んでいない。
 - 判定者・日付・結果: （空。人が記入する）
+
+## 3/6 discovery から導く経路の確かめ（#1230）
+
+試験と記録だけの段で、本番の `.rs` は変えていない。
+
+### 1. 読み
+
+- 既にある走査（`thin_verifier/tests/derivation_scan.rs`）: D1（本番の discovery のメタデータの名指し 0 件）・D2（文字列から `AllowedAlg` を作る呼び出し 1 件）・D3（外から作る trait と derive 0 件）・D6（認可の開始が許可リストと署名方式の欄に触れない）。受け入れ条件の字句は D1 と D6 で数えていた。
+- この段で足した確かめ: 登録の型へ別の出どころの値を渡す呼び出し（D11）、名前と方式の対応を別に書く形（D12）、D1・D6 の語を避けた名前の欄を `ProviderMetadata` に足す形（欄の固定）、出どころを変える対照の試験。D2 は型名を問わない検出に広げた。
+
+### 2. 受け入れ条件と試験
+
+| 見るもの | 試験 |
+| --- | --- |
+| 許可する方式・方針を作る入口の呼び出し（D11） | `ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table` |
+| 名前と `AllowedAlg` の対応が 1 箇所（D12） | `ocl54_sign6_d12_alg_names_are_mapped_in_one_place` |
+| メタデータに署名方式の欄が無い | `ocl54_sign6_metadata_has_no_signing_alg_field` |
+| 対照: 同じ型に広告の列を渡すと結果が広告に従う（型だけでは防げない） | `ocl54_sign6_control_advertised_algs_would_follow_the_advertisement` |
+
+- 登録の値がそのまま許可する方式になることは、2/6 の `ocl54_sign6_allowed_algs_are_exactly_the_registered_ones` が見る。登録の入口は広告を引数に取らないので、広告を変える側の試験は置かない。
+- D11 の期待の表（定義の行・コメント行・`#[cfg(test)]` の項目を除く）: `RegisteredAlgs::new`・`RegisteredAlgs(`・`from_registration`・`PolicyValues::new`・`IdTokenVerifier::new` は 0 件。`VerifierPolicy::new` は `thin_verifier/id_token.rs` の 1 件。`policy_values.rs` の中の `Self(` と `Self::new(` は各 1 件。`thin_verifier.rs`・`thin_verifier/id_token.rs` の `Self::new(` は 0 件。
+- D12 の期待の表: `::Es256`・`::Rs256`・`"ES256"`・`"RS256"` は `thin_verifier.rs` の各 1 件。`AllowedAlg::{`・`AllowedAlg::*` は 0 件。
+
+### 3. 陰性の確かめ（手元で変えて戻した。コミットしていない）
+
+件数は、重複していた試験 1 件を削る前の時点のもの。
+
+| 変えた内容 | 結果（client crate の lib の試験） |
+| --- | --- |
+| `policy_values.rs` に `RegisteredAlgs::new` の呼び出しを足す | D11 の 1 件が失敗（194 件成功） |
+| `policy_values.rs` に `"ES256"` の別の対応を足す | D12 の 1 件が失敗（194 件成功） |
+| `thin_verifier.rs`・`thin_verifier/id_token.rs` のそれぞれに、型の中の `Self::new(` の呼び出しを足す | D11 の 1 件が失敗（194 件成功） |
+| `ProviderMetadata` に署名方式の欄を足す | 試験のコンパイルが失敗。欄の固定の分解（E0027）のほか、既にある 2 箇所の構築の式（E0063）も失敗する |
+| `policy_values.rs` の文字列に discovery の署名方式の欄の名前を足す | D1 の 1 件が失敗（194 件成功） |
+
+### 4. 限界
+
+- 発見的な走査で、`Ok(Self { .. })`・マクロ・行をまたぐ式・別名の import は見ない。
+- `Self(` の件数は `policy_values.rs`、`Self::new(` の件数は D11 に挙げた 3 ファイルだけを見る。
+- D11 の語のうち `(` を含むものは、構築子を関数値として渡す形（`.map(Self)`・`.map(Self::new)`・`.map(RegisteredAlgs)`）を数えない。人のレビューで見る。
+- client crate だけを見る。core は `TASK-353`。
+- 人のレビュー（`TASK-83`）の代わりにならない。試験と走査の合格は安全の確定ではない（`CG-2`）。
+- 試験は実装の担当が自分で書いた。この段で `security-auditor` の監査は流していない（未実施）。
+
+### 5. 未決（ここでは決めない）
+
+`iss`・`aud`・`typ` の出どころ。`TASK-370` の記録にある読みの差のまま残す。
+
+### 6. 申し送り
+
+- 4/6・6/6 と登録の設定の読み込みで入口の呼び出しが増えたら、値の出どころを確かめてから D11 の表を直す。
+- D12 は `::Es256`・`::Rs256`・`"ES256"`・`"RS256"` の出現数を固定するので、後続の段で本番の行にこれらを書くと失敗する。対応を書く場所が増える理由を確かめてから表を直す。
+- 自前の署名検証の走査と CI は 5/6。
+
+### 7. 判定
+
+- 読んだ spec の版: この段の実装では spec の本文を読んでいない。根拠の ID は計画・issue・1/6 と 2/6 の節から引いた。
+- 判定者・日付・結果: （空。人が記入する）

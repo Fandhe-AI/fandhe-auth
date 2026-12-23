@@ -2,6 +2,7 @@
 //! 〔モック〕の確認で、AUDB-78 の充足・確定の根拠にしない（ACPT-7）。
 
 mod by_connection;
+mod repeat_records;
 mod store;
 
 use fandhe_auth_core::db_contract::{
