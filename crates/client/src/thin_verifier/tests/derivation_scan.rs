@@ -84,10 +84,11 @@ fn d1(lines: &[(usize, String)]) -> Vec<usize> {
 }
 
 /// D2: 文字列から `AllowedAlg` を作る呼び出し（定義の行は数えない）。
+/// `Self::`・型の別名を経る呼び出しも拾うため、型名を問わない。
 fn d2(lines: &[(usize, String)]) -> Vec<usize> {
     lines
         .iter()
-        .filter(|(_, l)| l.contains("AllowedAlg::from_exact_name"))
+        .filter(|(_, l)| l.contains("from_exact_name") && !l.contains("fn from_exact_name"))
         .map(|(n, _)| *n)
         .collect()
 }
@@ -598,6 +599,116 @@ fn secr11_d10_positive_controls() {
     assert_eq!(d10(&numbered("write!(hex, \"{b:02x}\")?;")).len(), 0);
 }
 
+/// D11（`TASK-324` 3/6。`OCL-54`・`SIGN-6`）: 許可する方式・方針を作る入口。(語, その定義の行の語)。
+const ENTRY_WORDS: [(&str, Option<&str>); 6] = [
+    ("RegisteredAlgs::new", None),
+    ("RegisteredAlgs(", Some("struct RegisteredAlgs")),
+    ("from_registration", Some("fn from_registration")),
+    ("PolicyValues::new", None),
+    ("IdTokenVerifier::new", None),
+    ("VerifierPolicy::new", None),
+];
+
+/// D11: 定義の行を除き、語を含む行の数。
+fn d11(lines: &[(usize, String)], word: &str, definition: Option<&str>) -> usize {
+    lines
+        .iter()
+        .filter(|(_, l)| l.contains(word) && !definition.is_some_and(|d| l.contains(d)))
+        .count()
+}
+
+/// (ファイル, 件数) のうち、件数が 0 でないもの。
+fn counts(
+    all: &[(PathBuf, Vec<(usize, String)>)],
+    count: impl Fn(&[(usize, String)]) -> usize,
+) -> Vec<(String, usize)> {
+    all.iter()
+        .map(|(rel, lines)| (rel.display().to_string(), count(lines)))
+        .filter(|(_, n)| *n > 0)
+        .collect()
+}
+
+/// 期待の表: 方針を作る本番の呼び出しは、登録の方式 1 つを引数で受ける `id_token.rs` の 1 件だけ。
+/// 増えたら、渡す値の出どころが登録の設定かを人のレビューで確かめて表を直すまで失敗する。
+#[test]
+fn ocl54_sign6_d11_allowlist_entry_points_match_the_expected_table() {
+    let all = scan_all();
+    for (word, definition) in ENTRY_WORDS {
+        let found = counts(&all, |lines| d11(lines, word, definition));
+        let expected: &[(&str, usize)] = match word {
+            "VerifierPolicy::new" => &[("thin_verifier/id_token.rs", 1)],
+            _ => &[],
+        };
+        let found: Vec<(&str, usize)> = found.iter().map(|(f, n)| (f.as_str(), *n)).collect();
+        assert_eq!(found, expected, "D11 {word}");
+    }
+    // 型の中では型名を書かずに作れるので、定義のファイルは `Self` の形も数える。
+    let own: Vec<_> = all
+        .into_iter()
+        .filter(|(rel, _)| rel == Path::new("policy_values.rs"))
+        .collect();
+    for word in ["Self(", "Self::new("] {
+        let found = counts(&own, |lines| d11(lines, word, None));
+        assert_eq!(found, [("policy_values.rs".to_owned(), 1)], "D11 {word}");
+    }
+}
+
+#[test]
+fn ocl54_sign6_d11_positive_controls() {
+    for (word, definition) in ENTRY_WORDS {
+        let call = format!("let x = {word}(v);");
+        assert_eq!(d11(&numbered(&call), word, definition), 1, "{word}");
+        let comment = format!("// {call}");
+        assert_eq!(d11(&numbered(&comment), word, definition), 0, "{word}");
+        let gated = format!("#[cfg(test)]\nfn t() {{\n    {call}\n}}\n");
+        assert_eq!(d11(&numbered(&gated), word, definition), 0, "{word}");
+        if let Some(d) = definition {
+            let line = format!("pub(crate) {d}(x: u8)");
+            assert_eq!(d11(&numbered(&line), word, definition), 0, "{word}");
+        }
+    }
+    // 関数値として渡す形
+    let passed = numbered("xs.map(RegisteredAlgs::new)");
+    assert_eq!(d11(&passed, "RegisteredAlgs::new", None), 1);
+}
+
+/// D12（`TASK-324` 3/6。`OCL-54`・`SIGN-6`）: 名前と `AllowedAlg` の対応を書く語。
+const ALG_WORDS: [&str; 4] = ["::Es256", "::Rs256", "\"ES256\"", "\"RS256\""];
+
+/// D12: 列挙子を取り込んで型名なしで書く形。
+const ALG_IMPORTS: [&str; 2] = ["AllowedAlg::{", "AllowedAlg::*"];
+
+fn d12(lines: &[(usize, String)], word: &str) -> usize {
+    lines.iter().map(|(_, l)| l.matches(word).count()).sum()
+}
+
+/// 期待の表: 各語は `from_exact_name` の本体の 1 件だけ。取り込みは 0 件。
+#[test]
+fn ocl54_sign6_d12_alg_names_are_mapped_in_one_place() {
+    let all = scan_all();
+    for word in ALG_WORDS {
+        let found = counts(&all, |lines| d12(lines, word));
+        assert_eq!(found, [("thin_verifier.rs".to_owned(), 1)], "D12 {word}");
+    }
+    for word in ALG_IMPORTS {
+        let found = counts(&all, |lines| d12(lines, word));
+        assert!(found.is_empty(), "D12 {word} sites={found:?}");
+    }
+}
+
+#[test]
+fn ocl54_sign6_d12_positive_controls() {
+    let mapping = numbered("\"ES256\" => AllowedAlg::Es256,\n\"RS256\" => Self::Rs256,");
+    for word in ALG_WORDS {
+        assert_eq!(d12(&mapping, word), 1, "{word}");
+    }
+    let imports = numbered("use x::AllowedAlg::{Es256};\nuse x::AllowedAlg::*;");
+    for word in ALG_IMPORTS {
+        assert_eq!(d12(&imports, word), 1, "{word}");
+    }
+    assert_eq!(d12(&numbered("// AllowedAlg::Es256"), "::Es256"), 0);
+}
+
 fn numbered(src: &str) -> Vec<(usize, String)> {
     production_lines(src)
 }
@@ -617,6 +728,8 @@ fn detectors_flag_positive_controls() {
         1
     );
     assert_eq!(d2(&numbered("fn from_exact_name(name: &str)")).len(), 0);
+    assert_eq!(d2(&numbered("Self::from_exact_name(x)")).len(), 1);
+    assert_eq!(d2(&numbered("Alg::from_exact_name(x)")).len(), 1);
     // 関数値渡し・改行を挟む呼び出しも検出する
     assert_eq!(
         d2(&numbered("xs.filter_map(AllowedAlg::from_exact_name)")).len(),
