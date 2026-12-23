@@ -133,9 +133,13 @@ fn cases() -> Vec<(&'static str, Input, i64, Kind, Option<&'static str>)> {
 }
 
 fn same(a: &Observed, b: &Observed) -> bool {
-    let texts =
-        |o: &Observed| -> Vec<String> { o.texts.iter().map(|t| t.expose().to_owned()).collect() };
-    a.kind == b.kind && a.client == b.client && texts(a) == texts(b)
+    // SECR-10: 比較のために中身を生の `String` へ写さない。
+    a.kind == b.kind
+        && a.client == b.client
+        && a.texts
+            .iter()
+            .map(SecretString::expose)
+            .eq(b.texts.iter().map(SecretString::expose))
 }
 
 /// 違反した（ケース名, 理由）。文字列の並びは完全一致で見るため、`nonce`・`state`・scope が混ざると違反になる。
@@ -210,10 +214,10 @@ fn core_impl(found: Found, now_ms: i64) -> Observed {
 }
 
 /// 有効な結果にだけ、保留の値を 1 つ足す変異。
-fn leaks(pick: fn(&HeldPendingAuthz) -> String) -> impl Fn(Found, i64) -> Observed {
+fn leaks(pick: fn(&HeldPendingAuthz) -> SecretString) -> impl Fn(Found, i64) -> Observed {
     move |found, now_ms| {
         let extra = match &found {
-            Ok(Some(held)) => Some(SecretString::new(pick(held))),
+            Ok(Some(held)) => Some(pick(held)),
             _ => None,
         };
         let mut out = reference(found, now_ms);
@@ -349,17 +353,17 @@ fn wrong_contents_of_a_valid_result_are_detected() {
     let shown = [("just before expiry", Reason::Texts)];
     assert_detects(
         "leaks nonce",
-        leaks(|h| h.request().nonce().expect("nonce").expose().to_owned()),
+        leaks(|h| SecretString::new(h.request().nonce().expect("nonce").expose())),
         &shown,
     );
     assert_detects(
         "leaks state",
-        leaks(|h| h.request().state().expect("state").expose().to_owned()),
+        leaks(|h| SecretString::new(h.request().state().expect("state").expose())),
         &shown,
     );
     assert_detects(
         "leaks scope",
-        leaks(|h| h.request().scope().iter().collect()),
+        leaks(|h| SecretString::new(h.request().scope().iter().collect::<String>())),
         &shown,
     );
     // 強すぎる側。

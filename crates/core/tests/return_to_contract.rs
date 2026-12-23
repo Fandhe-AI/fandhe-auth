@@ -8,6 +8,7 @@
 //! 限界: 〔仮想〕の確認で、UISF-6・CSRF-33〜35 の確定の範囲を広げない（ACPT-7）。人のレビュー（TASK-83）の代わりにならない。
 
 use std::cell::Cell;
+use std::collections::BTreeSet;
 
 use fandhe_auth_core::return_to::{ReturnTo, ReturnToDecision, validate_return_to};
 
@@ -182,12 +183,13 @@ fn rewriting(rewrite: fn(&str) -> String) -> impl Fn(Option<&str>, &str) -> Outc
 }
 
 fn assert_detects(label: &str, f: impl Fn(Option<&str>, &str) -> Outcome, expected_cases: &[&str]) {
-    let found = decision_violations(f);
-    for case in expected_cases {
-        for default in DEFAULTS {
-            assert!(found.contains(&(*case, default)), "{label}: {case}");
-        }
-    }
+    let found: BTreeSet<_> = decision_violations(f).into_iter().collect();
+    // 期待のケースが含まれるだけでなく、違反の集合の一致を見る。
+    let expected: BTreeSet<_> = expected_cases
+        .iter()
+        .flat_map(|case| DEFAULTS.map(|default| (*case, default)))
+        .collect();
+    assert_eq!(found, expected, "{label}");
 }
 
 #[test]
@@ -249,7 +251,16 @@ fn removed_conditions_are_detected() {
                 c1: false,
                 ..REFERENCE
             },
-            &["tab", "del", "c1"],
+            &[
+                "tab",
+                "nul",
+                "unit separator",
+                "crlf",
+                "del",
+                "c1 first",
+                "c1",
+                "c1 last",
+            ],
         ),
         (
             "no c0",
@@ -322,7 +333,14 @@ fn loosened_implementations_are_detected() {
     assert_detects(
         "rejects percent",
         |c, d| REFERENCE.decide(c.filter(|v| !v.contains('%')), d),
-        &["encoded space"],
+        &[
+            "encoded space",
+            "encoded backslash",
+            "encoded slashes",
+            "encoded tab",
+            "encoded lf",
+            "encoded cr",
+        ],
     );
     assert_detects(
         "rejects raw space",
@@ -358,7 +376,7 @@ fn loosened_implementations_are_detected() {
             Outcome::Default(value) => Outcome::Requested(value),
             passed => passed,
         },
-        &["missing", "protocol relative"],
+        &FAILING.map(|(name, _)| name),
     );
 
     let ignores_default = decision_violations(|c, _| REFERENCE.decide(c, "/"));
