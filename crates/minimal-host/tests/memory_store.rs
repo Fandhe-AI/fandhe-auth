@@ -139,5 +139,6 @@ fn unimplemented_operations_are_unknown() {
 fn debug_does_not_show_contents() {
     let store = MemoryStore::new();
     run(store.put_connection_registration(&registration("conn-marker", "plugin-a"))).expect("put");
-    assert!(!format!("{store:?}").contains("marker"));
+    // 中の型の `Debug` に頼らず、出力全体を固定する（derive に変えると失敗する）。
+    assert_eq!(format!("{store:?}"), "MemoryStore { .. }");
 }
