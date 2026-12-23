@@ -166,6 +166,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 
 - 許す値を増やす記録。`SIGN-8`・`OCL-15` の期待を直すのは人（`D-2026-12-08-7`・`D-2026-12-08-8`、`D-2026-12-09-2` の (3)(V-01)）。
 - 受け手のライブラリの対応と PoC の合否。`Ed25519` は `TASK-822`（`task-822-ed25519-check.md`）。
+- `Ed25519` を足すときは、識別子を `Ed25519` とし、`EdDSA` は出さない（`SIGN-8`・`SIGN-53` の行の追記。`D-2026-12-08-7` の (3)）。合否の基準は 3 つで、相互の署名と検証が通る・`EdDSA` を出していない・`SIGN-5` の 10 区分で受理 0 件（`D-2026-12-08-8` の (3)）。
 - `SIGN-5` の区分と件数の数え方を、足す方式にどう当てるか（未決）。
 - 暗号の crate の採否と版（`DPOL-4`・`DPOL-47`・`LIB-21`。自作しない）と、本番の口の置き場（`LIB-15`）。
 - 鍵の種類と長さの下限（RS256 の `SIGN-3` に当たるもの）と、`at_hash` に使うハッシュ。
@@ -197,12 +198,21 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 | `issue_compact` の `String::with_capacity` | 長い署名で再確保が起きる（`SECR-22`） |
 | `AllowedAlg::from_exact_name`（`_ => None`） | client が新しい方式を拒み続ける |
 | client の `at_hash`（SHA-256 に固定） | ハッシュが違う方式で期待値がずれる |
-| `adapter-pg` の `SCHEMA` の CHECK | DB が登録を拒む。`schema_check_lists_every_alg_name` が検出する |
+| `adapter-pg` の `SCHEMA` の CHECK | DB が登録を拒む。`schema_check_lists_every_alg_name` は `ALL` を回すので、`ALL` も伸ばしていれば検出する |
+| `SigningAlg::ALL`（手書きの `[SigningAlg; 2]`） | 列挙子を足しても伸ばし忘れはコンパイルが通る。`ALL` を回す試験と上の CHECK の試験は新しい方式を見ない。`core/tests/signing_alg.rs` の `ALL.len()` の 2 も通ったままになる（同じ試験の `match` は腕の追加が要るが、件数は直らない） |
 | `ALL[i % 2]` の試験（`db-tests`・`adapter-pg` の署名鍵） | 3 つ目を試さない |
 | `find(..!= ..)` で別の方式を選ぶ試験（`key_mixup`・`cross_verifier_agreement`・`derived_allowlist_control`・`forged_alg`・`typ_match`） | 最初の 1 つとしか組まない |
-| `if alg == Es256 .. else` の試験（`key_mixup`・`allowlist`） | 新しい方式を RS256 として扱う |
+| `alg == Es256` かどうかの 2 択で分ける試験（core の `key_mixup`・`allowlist`・`claim_presence_matrix`・`claim_shape_confusion`・`org_id_policy`、client の `confidential_hs`・`discovery_control`） | 分岐で、新しい方式を RS256 の側に扱う |
+| `alg == Rs256` かどうかで分ける試験（core の `claim_presence_matrix`・`org_id_policy`・`id_nonce_at_hash`・`logout_token_length`、client の `discovery_control`） | 分岐で、新しい方式を ES256 の側に扱うか、RS256 だけの確認を飛ばす |
 | 値・件数を固定した試験（core の `alg_allowlist`・`header_jwks`・`key_binding`・`jws_issue` の `tests`、client の `sign50_policy_values`・`stages`・`settings_required`） | 通ったまま、新しい方式を試さないものがある |
+| 2 方式を並べた client の定数・構成（`thin_verifier/tests.rs`、`thin_verifier/tests/` の `id_token`・`confidential_hs`・`allowed_alg_source`、`authorization_start/callback/tests/id_token_wiring`、`policy_values/tests`） | 定数を回す試験は、通ったまま新しい方式を試さない |
 | 「2 つだけ」と書く doc コメント | 説明が実装と食い違う |
+
+洗い出しは次の検索から始める。表と検索は網羅を保証しない（本記録の読み）。
+
+```bash
+git grep -nE '(==|!=) *(SigningAlg|AllowedAlg)::|\[(SigningAlg|AllowedAlg); *2\]|AllowedAlg::Es256, *AllowedAlg::Rs256|SigningAlg::ALL' -- crates
+```
 
 別の経路の DPoP の proof（`AGCR-15`）・`plugin-oidc` の `ConnectionAlg`・`rp-stub` の assertion は、連動して広げない。
 
