@@ -17,9 +17,10 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::{
     self,
     session::{
-        SessionExpirySeed, SessionInterruptedRotate, SessionLineageSeed, SessionNoticeTargetSeed,
-        SessionPausedTouch, SessionPresentedSeed, SessionRevocationEffects,
-        SessionRevocationReadBack, SessionRotateInjection, SessionValueHashSource, TouchPause,
+        SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
+        SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed,
+        SessionRevocationEffects, SessionRevocationReadBack, SessionRotateInjection,
+        SessionValueHashSource, TouchPause,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -61,6 +62,9 @@ const LINEAGE_REVOKED: &str = "SELECT l.revoked_at_ms IS NOT NULL FROM refresh_l
 const RECORDS_AT: &str = "SELECT \
     (SELECT count(*) FROM revocation_change_records WHERE kind = 'revocation' AND at_ms = $1) \
     + (SELECT count(*) FROM session_change_records WHERE kind = 'revocation' AND at_ms = $1)";
+const ISSUED_AT: &str = "SELECT \
+    (SELECT count(*) FROM revocation_change_records WHERE kind = 'issuance' AND at_ms = $1) \
+    + (SELECT count(*) FROM session_change_records WHERE kind = 'issuance' AND at_ms = $1)";
 const NOTICES_FOR: &str = "SELECT count(*) FROM revocation_notice_targets t \
     JOIN auth_sessions s ON s.row_id = t.session_row_id WHERE s.session_id_sha256 = ANY($1::bytea[])";
 const REVOKED_AT: &str = "SELECT revoked_at_ms FROM auth_sessions WHERE session_id_sha256 = $1";
@@ -302,6 +306,18 @@ impl SessionRevocationReadBack for Store {
                 revoked_at,
             })
         }
+    }
+}
+
+/// 発行の記録も両方の表を数える。
+impl SessionIssuanceReadBack for Store {
+    async fn issuance_records(&self, at_ms: i64) -> Result<usize, StoreError> {
+        let n: i64 = sqlx::query_scalar(ISSUED_AT)
+            .bind(at_ms)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| StoreError::Unknown)?;
+        usize::try_from(n).map_err(|_| StoreError::Unknown)
     }
 }
 

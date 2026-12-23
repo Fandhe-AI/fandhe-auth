@@ -81,6 +81,8 @@ pub enum Shape {
     KeepsOldGrantOnReissue,
     /// 許可の読み取りが `sid` の結び付きを見ない（AUDB-79）。
     FindIgnoresBinding,
+    /// 入れ替えで新しい行の発行の記録を書かない（SESS-10・AUDB-2）。
+    SkipsIssuanceRecord,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。

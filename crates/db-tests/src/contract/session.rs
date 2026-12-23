@@ -22,8 +22,8 @@ pub use revocation_records::{
     SessionRevocationEffects, SessionRevocationReadBack, connection_revocation_record_cases,
 };
 pub use rotate::{
-    SessionInterruptedRotate, SessionNoticeTargetSeed, SessionRotateInjection,
-    SessionRotationFixture, session_rotation_cases,
+    SessionInterruptedRotate, SessionIssuanceReadBack, SessionNoticeTargetSeed,
+    SessionRotateInjection, SessionRotationFixture, session_rotation_cases,
 };
 pub use times::{SessionValueHashSource, session_times_cases};
 

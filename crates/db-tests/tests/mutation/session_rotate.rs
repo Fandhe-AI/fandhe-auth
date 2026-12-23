@@ -13,7 +13,7 @@ use fandhe_auth_core::db_contract::{
     StoreError,
 };
 use fandhe_auth_db_tests::contract::session::{
-    SessionInterruptedRotate, SessionLineageSeed, SessionNoticeTargetSeed,
+    SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed, SessionNoticeTargetSeed,
     SessionRevocationEffects, SessionRevocationReadBack, SessionRotateInjection,
     SessionValueHashSource, session_rotation_cases,
 };
@@ -41,6 +41,8 @@ struct State {
     records: Vec<i64>,
     /// 通知の宛先の行の印。
     notices: Vec<u64>,
+    /// 発行の記録の時刻。
+    issuances: Vec<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,8 @@ enum Mode {
     ReadThenRevoke,
     InclusiveExpiry,
     KeepsLineage,
+    DropsIssuance,
+    IssuanceAfterCommit,
 }
 
 fn mark_of(bytes: &[u8]) -> u64 {
@@ -106,7 +110,8 @@ impl State {
         }
     }
 
-    fn save(&mut self, record: &SessionRecord, mark: u64) -> Result<(), StoreError> {
+    /// 行と発行の記録。発行の記録の変異では `mode` に応じて記録を書かない。
+    fn save(&mut self, record: &SessionRecord, mark: u64, mode: Mode) -> Result<(), StoreError> {
         let lineage = record.lineage().as_bytes().to_vec();
         if self
             .rows
@@ -124,6 +129,9 @@ impl State {
             lineage_revoked: None,
             has_target: false,
         });
+        if !matches!(mode, Mode::DropsIssuance | Mode::IssuanceAfterCommit) {
+            self.issuances.push(record.created_at_ms());
+        }
         Ok(())
     }
 }
@@ -161,19 +169,21 @@ impl Rotations {
         let (mode, at_ms) = (self.mode, record.created_at_ms());
         yield_once().await;
         match mode {
-            Mode::Control | Mode::InclusiveExpiry | Mode::KeepsLineage => self.tx(|s| {
-                let found = s.live(old, at_ms, mode);
-                if let Some(i) = found {
-                    s.revoke(i, at_ms, mode);
-                }
-                stop_at(stop, AfterRevoke)?;
-                if let Some(i) = found {
-                    s.notify(i);
-                }
-                stop_at(stop, AfterNotice)?;
-                s.save(&record, new)?;
-                stop_at(stop, AfterSave)
-            }),
+            Mode::Control | Mode::InclusiveExpiry | Mode::KeepsLineage | Mode::DropsIssuance => {
+                self.tx(|s| {
+                    let found = s.live(old, at_ms, mode);
+                    if let Some(i) = found {
+                        s.revoke(i, at_ms, mode);
+                    }
+                    stop_at(stop, AfterRevoke)?;
+                    if let Some(i) = found {
+                        s.notify(i);
+                    }
+                    stop_at(stop, AfterNotice)?;
+                    s.save(&record, new, mode)?;
+                    stop_at(stop, AfterSave)
+                })
+            }
             Mode::SaveAfterRevokeCommit => {
                 self.tx(|s| {
                     let found = s.live(old, at_ms, mode);
@@ -189,13 +199,13 @@ impl Rotations {
                 stop_at(stop, AfterNotice)?;
                 yield_once().await;
                 self.tx(|s| {
-                    s.save(&record, new)?;
+                    s.save(&record, new, mode)?;
                     stop_at(stop, AfterSave)
                 })
             }
             Mode::RevokeAfterSaveCommit => {
                 self.tx(|s| {
-                    s.save(&record, new)?;
+                    s.save(&record, new, mode)?;
                     stop_at(stop, AfterSave)
                 })?;
                 yield_once().await;
@@ -218,7 +228,7 @@ impl Rotations {
                         s.revoke(i, at_ms, mode);
                     }
                     stop_at(stop, AfterRevoke)?;
-                    s.save(&record, new)?;
+                    s.save(&record, new, mode)?;
                     stop_at(stop, AfterSave)?;
                     Ok(found)
                 })?;
@@ -228,6 +238,25 @@ impl Rotations {
                         s.notify(i);
                     }
                     stop_at(stop, AfterNotice)
+                })
+            }
+            Mode::IssuanceAfterCommit => {
+                self.tx(|s| {
+                    let found = s.live(old, at_ms, mode);
+                    if let Some(i) = found {
+                        s.revoke(i, at_ms, mode);
+                    }
+                    stop_at(stop, AfterRevoke)?;
+                    if let Some(i) = found {
+                        s.notify(i);
+                    }
+                    stop_at(stop, AfterNotice)?;
+                    s.save(&record, new, mode)
+                })?;
+                yield_once().await;
+                self.tx(|s| {
+                    s.issuances.push(at_ms);
+                    stop_at(stop, AfterSave)
                 })
             }
             Mode::ReadThenRevoke => {
@@ -242,7 +271,7 @@ impl Rotations {
                         s.notify(i);
                     }
                     stop_at(stop, AfterNotice)?;
-                    s.save(&record, new)?;
+                    s.save(&record, new, mode)?;
                     stop_at(stop, AfterSave)
                 })
             }
@@ -282,7 +311,7 @@ impl SessionStore for Rotations {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (record, _) = record.into_parts();
         let mark = mark_of(&record.value_hash().expose()[..]);
-        ready(self.tx(|s| s.save(&record, mark)))
+        ready(self.tx(|s| s.save(&record, mark, Mode::Control)))
     }
 
     fn rotate_session_with_notice(
@@ -414,6 +443,15 @@ impl SessionNoticeTargetSeed for Rotations {
     }
 }
 
+impl SessionIssuanceReadBack for Rotations {
+    fn issuance_records(
+        &self,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        ready(self.tx(|s| Ok(s.issuances.iter().filter(|&&t| t == at_ms).count())))
+    }
+}
+
 impl SessionRevocationReadBack for Rotations {
     fn revocation_effects(
         &self,
@@ -466,7 +504,7 @@ macro_rules! spec {
     };
 }
 
-const SPECS: [Spec; 6] = [
+const SPECS: [Spec; 8] = [
     spec!(
         "rotate-save-after-revoke-commit",
         SeparateAutocommit,
@@ -508,6 +546,20 @@ const SPECS: [Spec; 6] = [
         KeepsLineage,
         &[C0],
         &[C0, C1, C3, C4]
+    ),
+    spec!(
+        "rotate-drops-issuance",
+        SkipsIssuanceRecord,
+        DropsIssuance,
+        &[C0],
+        &[C0, C1, C3, C4]
+    ),
+    spec!(
+        "rotate-issuance-after-commit",
+        SeparateAutocommit,
+        IssuanceAfterCommit,
+        &[C3],
+        &[C3]
     ),
 ];
 

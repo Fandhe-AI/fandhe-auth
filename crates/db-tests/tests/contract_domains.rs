@@ -48,9 +48,10 @@ use fandhe_auth_db_tests::contract::revocation::notice::{
     RevocationNoticeSeed, RevokeInjection as RevokeAt,
 };
 use fandhe_auth_db_tests::contract::session::{
-    SessionExpirySeed, SessionInterruptedRotate, SessionLineageSeed, SessionNoticeTargetSeed,
-    SessionPausedTouch, SessionPresentedSeed, SessionRevocationEffects, SessionRevocationReadBack,
-    SessionRotateInjection, SessionSeed, SessionValueHashSource, TouchPause,
+    SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
+    SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed, SessionRevocationEffects,
+    SessionRevocationReadBack, SessionRotateInjection, SessionSeed, SessionValueHashSource,
+    TouchPause,
 };
 use fandhe_auth_db_tests::contract::token::agent_reuse::{
     AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack, agent_reuse_cases,
@@ -569,6 +570,14 @@ impl SessionPresentedSeed for Unit {
         _auth_time_ms: i64,
         _expires_at_ms: i64,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl SessionIssuanceReadBack for Unit {
+    fn issuance_records(
+        &self,
+        _at_ms: i64,
+    ) -> impl std::future::Future<Output = Result<usize, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }

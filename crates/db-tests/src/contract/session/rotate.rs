@@ -1,6 +1,6 @@
 //! 領域「認証セッション」の入れ替え（`rotate_session_with_notice`）の契約テストの本体（TASK-218。SESS-10・SESS-11・AUDB-2・AUDB-62）。
 //!
-//! 旧い行の失効・失効の記録・通知・新しい行の保存が 1 つの操作であることを、戻り値と試験専用の読み返しで判定する。
+//! 旧い行の失効・失効の記録・通知・新しい行の保存・発行の記録が 1 つの操作であることを、戻り値と試験専用の読み返しで判定する。
 //! 通知の件数は渡したセッション宛てだけを数え、系列宛ての通知は含めない。
 //! 一致なしは戻り値で区別しない契約（THRT-25）なので、新しい行が別々の並行の呼び出しは全て `Ok` になる。
 //! `Unknown`・`Retryable`・読み返しの `Err` は不合格（AUDB-28・AUDB-30）。時計は読まない（AUDB-16）。
@@ -36,6 +36,15 @@ pub trait SessionNoticeTargetSeed: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
+/// 発行の記録の試験専用の読み返し（仮称・人の確認待ち・観測専用）。既定の実装は置かない（HOST-23）。
+pub trait SessionIssuanceReadBack: Send + Sync {
+    /// `at_ms` の発行の記録の数。状態は変えない。
+    fn issuance_records(
+        &self,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send;
+}
+
 /// 入れ替えの途中で失敗させる位置（仮称）。文の順ではなく契約の意味で決める。
 ///
 /// `non_exhaustive` を付けない理由: 足したときに実装する側が網羅の誤りで気付けるようにするため。
@@ -45,7 +54,7 @@ pub enum SessionRotateInjection {
     AfterRevoke,
     /// 通知の記録の後。
     AfterNotice,
-    /// 新しい行の保存の後、確定の前。
+    /// 新しい行と発行の記録の保存の後、確定の前。
     AfterSave,
 }
 
@@ -69,6 +78,7 @@ pub trait SessionRotationFixture:
     + SessionValueHashSource
     + SessionLineageSeed
     + SessionRevocationReadBack
+    + SessionIssuanceReadBack
     + SessionNoticeTargetSeed
     + SessionInterruptedRotate
 {
@@ -79,6 +89,7 @@ impl<T> SessionRotationFixture for T where
         + SessionValueHashSource
         + SessionLineageSeed
         + SessionRevocationReadBack
+        + SessionIssuanceReadBack
         + SessionNoticeTargetSeed
         + SessionInterruptedRotate
 {
@@ -208,6 +219,20 @@ async fn effects<S: SessionRevocationReadBack>(
     Ok(())
 }
 
+/// `at_ms` の発行の記録の数を照合する。
+async fn issued<S: SessionIssuanceReadBack>(
+    store: &S,
+    stage: &str,
+    at_ms: i64,
+    want: usize,
+) -> Result<(), String> {
+    match store.issuance_records(at_ms).await {
+        Ok(n) if n == want => Ok(()),
+        Ok(n) => Err(format!("{stage}: issuance={n} want={want}")),
+        Err(_) => Err(format!("{stage}: issuance indeterminate")),
+    }
+}
+
 async fn lineage_is<S: SessionLineageSeed>(
     store: &S,
     stage: &str,
@@ -255,7 +280,7 @@ async fn seed<S: SessionRotationFixture>(
     Ok(Old { value: p, who, id })
 }
 
-/// 旧い行が操作の前のままで、この時刻の失効の記録と通知が無いこと。
+/// 旧い行が操作の前のままで、この時刻の発行・失効の記録と通知が無いこと。
 async fn untouched<S: SessionRotationFixture>(
     store: &S,
     stage: &str,
@@ -274,7 +299,8 @@ async fn untouched<S: SessionRotationFixture>(
         &[None],
     )
     .await?;
-    lineage_is(store, stage, &id, false).await
+    lineage_is(store, stage, &id, false).await?;
+    issued(store, stage, at_ms, 0).await
 }
 
 /// 旧い行の失効の効果がちょうど 1 回分あること。
@@ -319,6 +345,7 @@ fn old_rejected_new_accepted<S: SessionRotationFixture>(store: &S) -> CaseFuture
             )
             .await?;
             lineage_is(store, "before rotate", &old.id, false).await?;
+            issued(store, "before rotate", at, 0).await?;
 
             let new = value(CASE, n, 2)?;
             let record = row(store, mark(CASE, n, 2), &new_who, &new, at, EXPIRES)?;
@@ -327,6 +354,7 @@ fn old_rejected_new_accepted<S: SessionRotationFixture>(store: &S) -> CaseFuture
                 .await
                 .map_err(|_| format!("attempt {n}: rotate not ok"))?;
 
+            issued(store, "after rotate", at, 1).await?;
             revoked_once(store, "old after rotate", &old, at).await?;
             accepted(store, "new after rotate", &new, &new_who, at).await?;
             let ids = [old.id.clone(), other.id.clone()];
@@ -353,6 +381,7 @@ fn without_live_match<S: SessionRotationFixture>(store: &S) -> CaseFuture<'_> {
             .map_err(|_| "unknown value: rotate not ok".to_owned())?;
         accepted(store, "unknown value: new", &new, &who, at).await?;
         effects(store, "unknown value", &[], at, 0, 0, &[]).await?;
+        issued(store, "unknown value", at, 1).await?;
 
         // 失効済み。先に入れ替えで失効させ、通知が 1 件ある状態にする。
         let at = rotate_at(CASE, 1);
@@ -366,6 +395,7 @@ fn without_live_match<S: SessionRotationFixture>(store: &S) -> CaseFuture<'_> {
             .await
             .map_err(|_| "revoked: first rotate not ok".to_owned())?;
         revoked_once(store, "revoked: first", &old, revoked_time).await?;
+        issued(store, "revoked: first", revoked_time, 1).await?;
         let new = value(CASE, 1, 2)?;
         let record = row(store, mark(CASE, 1, 2), &who, &new, at, EXPIRES)?;
         store
@@ -376,6 +406,7 @@ fn without_live_match<S: SessionRotationFixture>(store: &S) -> CaseFuture<'_> {
         denied(store, "revoked: old", &old.value, at).await?;
         let ids = std::slice::from_ref(&old.id);
         effects(store, "revoked", ids, at, 0, 1, &[Some(revoked_time)]).await?;
+        issued(store, "revoked", at, 1).await?;
 
         // 期限ちょうど・期限後は一致せず、期限の 1ms 前は一致する（対照）。
         for (n, offset, live, stage) in [
@@ -393,6 +424,7 @@ fn without_live_match<S: SessionRotationFixture>(store: &S) -> CaseFuture<'_> {
                 .await
                 .map_err(|_| format!("{stage}: rotate not ok"))?;
             accepted(store, stage, &new, &who, at).await?;
+            issued(store, stage, at, 1).await?;
             let ids = std::slice::from_ref(&old.id);
             if live {
                 revoked_once(store, stage, &old, at).await?;
@@ -473,6 +505,7 @@ fn injection<S: SessionRotationFixture>(store: &S) -> CaseFuture<'_> {
                     .await
                     .map_err(|_| format!("{stage} attempt {i}: rotate not ok"))?;
                 revoked_once(store, stage, &old, at).await?;
+                issued(store, stage, at, 1).await?;
                 accepted(store, stage, &new, &who, at).await?;
             }
         }
@@ -538,6 +571,7 @@ fn concurrent<S: SessionRotationFixture>(store: &S) -> CaseFuture<'_> {
                 }
                 revoked_once(store, stage, &old, at).await?;
                 let live = if same { 1 } else { PARALLEL };
+                issued(store, stage, at, live).await?;
                 for new in news.iter().take(live) {
                     accepted(store, stage, new, &who, at).await?;
                 }
