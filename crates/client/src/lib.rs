@@ -22,6 +22,16 @@
 pub mod refresh_coalesce;
 mod url_syntax;
 
+// REQ-16 のポリシーへ渡す値の型（TASK-324。OCL-54・SIGN-50）。呼び出し元が付くまでは未使用。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired by the policy assembly path and the thin verifier (TASK-324)"
+    )
+)]
+mod policy_values;
+
 // 薄い検証部の骨格（TASK-672 2/6。DPOL-21・OCL-54・OCL-55）。呼び出し元が付くまでは未使用。
 #[cfg_attr(
     not(test),

@@ -230,4 +230,75 @@ cp "${de_real_deny}" "${de_root}/deny.toml"
 de_run "real deny.toml passes on its deadline day" 0 2027-06-12
 de_run "real deny.toml fails the day after" 1 2027-06-13
 
+# ---- check-deny-settings.sh（`make deny-settings`。#7500） ----
+ds_src="${HOOKS_DIR}/../check-deny-settings.sh"
+ds_fx() {
+  de_fx
+  cp "${ds_src}" "${de_root}/scripts/"
+  cp "${de_real_deny}" "${de_root}/deny.toml"
+}
+ds_run() { # <名前> <期待の終了コード> [引数...]
+  local name="$1" want="$2" rc=0
+  shift 2
+  "${HOOK_BASH}" scripts/check-deny-settings.sh ${@+"$@"} > "${work_dir}/out" 2> "${work_dir}/err" || rc=$?
+  if [ "${rc}" -eq "${want}" ]; then
+    pass "check-deny-settings: ${name}"
+  else
+    fail "check-deny-settings: ${name}" "exit ${rc} (expected ${want})" "stdout: $(cat "${work_dir}/out")" "stderr: $(cat "${work_dir}/err")"
+  fi
+}
+ds_edit() { # <sed の式>
+  sed "$1" "${de_real_deny}" > "${de_root}/deny.toml"
+}
+
+ds_fx
+ds_run "the deny.toml of this repo passes" 0
+ds_run "arguments are rejected" 2 extra
+# repo の deny.toml を 1 か所だけ緩め、期待する規則の行が出ることまで見る（編集の失敗で空になった deny.toml の 1 を合格にしない）
+ds_rule() { # <名前> <期待する規則の行の一部>
+  ds_run "relaxation is rejected: $1" 1
+  if grep -qF -- "deny-settings: violation: $2" "${work_dir}/out"; then
+    pass "check-deny-settings: rule line: $1"
+  else
+    fail "check-deny-settings: rule line: $1" "missing: $2" "stdout: $(cat "${work_dir}/out")"
+  fi
+}
+ds_sub() { # <名前> <規則> <sed の式>
+  ds_edit "$3"
+  ds_rule "$1" "$2"
+}
+# 行の追加は sed の置換の改行が BSD と GNU で違うため awk で行う
+ds_add() { # <名前> <規則> <この行の直後> <足す行>
+  awk -v at="$3" -v add="$4" '{ print } $0 == at { print add }' "${de_real_deny}" > "${de_root}/deny.toml"
+  ds_rule "$1" "$2"
+}
+ds_w='wildcards = "deny"'
+ds_sub "ignore added" "V3 advisories.ignore count=1" 's/^ignore = \[\]$/ignore = ["RUSTSEC-2099-0001"]/'
+ds_add "skip added" "V4 bans.skip" "${ds_w}" 'skip = ["a@1.0.0"]'
+ds_add "skip-tree added" "V4 bans.skip-tree" "${ds_w}" 'skip-tree = ["a"]'
+ds_sub "yanked" "V1 advisories.yanked" 's/^yanked = "deny"$/yanked = "warn"/'
+ds_sub "unmaintained" "V1 advisories.unmaintained" 's/^unmaintained = "all"$/unmaintained = "none"/'
+ds_sub "unsound" "V1 advisories.unsound" 's/^unsound = "all"$/unsound = "none"/'
+ds_sub "unknown-git" "V1 sources.unknown-git" 's/^unknown-git = "deny"$/unknown-git = "allow"/'
+ds_sub "unknown-registry" "V1 sources.unknown-registry" 's/^unknown-registry = "deny"$/unknown-registry = "allow"/'
+ds_sub "wildcards" "V1 bans.wildcards" 's/^wildcards = "deny"$/wildcards = "allow"/'
+ds_sub "confidence" "V1 licenses.confidence-threshold" 's/^confidence-threshold = 0.8$/confidence-threshold = 0.1/'
+ds_sub "allow-git" "V1 sources.allow-git" 's|^allow-git = \[\]$|allow-git = ["https://example.invalid/x"]|'
+ds_add "allow-wildcard-paths" "V2 count=1" "${ds_w}" 'allow-wildcard-paths = true'
+ds_add "graph exclude" "V2 count=1" 'all-features = true' 'exclude = ["x"]'
+ds_sub "missing value" "V1 advisories.yanked" '/^yanked = "deny"$/d'
+ds_add "unknown key" "V2 count=1" "${ds_w}" 'secret-crate-name = true'
+if grep -qF -e secret-crate-name -e "${de_root}" "${work_dir}/out" "${work_dir}/err"; then
+  fail "check-deny-settings: output has no name from deny.toml or path" "$(cat "${work_dir}/out")"
+else
+  pass "check-deny-settings: output has no name from deny.toml or path"
+fi
+printf '[advisories\n' > "${de_root}/deny.toml"
+ds_run "broken TOML is unusable" 2
+rm -f "${de_root}/deny.toml"
+ds_run "missing deny.toml is unusable" 2
+cp "${de_real_deny}" "${de_root}/real.toml"
+ln -s real.toml "${de_root}/deny.toml"
+ds_run "symlinked deny.toml is unusable" 2
+
 finish "part 26"

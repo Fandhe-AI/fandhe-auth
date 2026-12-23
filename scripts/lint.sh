@@ -8,6 +8,7 @@
 # JWT の backend の feature の検査（check-jwt-features.sh。DPOL-17・TASK-669 4/4）も末尾で流す。rsa の検査（`make rsa-absent`。DPOL-18）は cargo-deny が要るため、CI の lint ジョブの別 step で流す。
 # deny.toml のライセンスの例外 2 件（r-efi@=6.0.0 の LGPL・libfuzzer-sys@=0.4.13 の NCSA）の前提（crates.io の出所・版・式・置き場・例外の形・[licenses] の節の形）の検査（check-license-exceptions.sh。DPOL-22・DPOL-24・TASK-673 3/6）も末尾で流す
 # （`cargo metadata` は解決を見るだけでビルドしない）。
+# deny.toml の設定の値の検査（check-deny-settings.sh。DPOL-20）もその後で流す。
 # 認証コアの DPOL-1 の禁止の依存の検査（check-core-deps.sh。DPOL-1・TASK-659 5/8）も末尾で流す（`cargo tree` は解決を見るだけでビルドしない）。
 # --all-features は使わない（DPOL-31。`cargo metadata` での読み取りは除く。TASK-673 の記録 §3）。CI の lint ジョブが `make lint` 経由で呼ぶ（TASK-6）。
 # 呼び出し元: `make lint`。
@@ -40,4 +41,5 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 "${DIR}/check-jwt-backend.sh"
 "${DIR}/check-jwt-features.sh"
 "${DIR}/check-license-exceptions.sh"
+"${DIR}/check-deny-settings.sh"
 "${DIR}/check-core-deps.sh"

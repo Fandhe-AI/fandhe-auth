@@ -56,28 +56,60 @@ fn constructors_reject_empty_and_bad_ranges() {
     assert!(HeldPendingAuthz::new(r, 10, 11).is_some());
 }
 
+// SECR-23: 認可の途中で持つ値は、整形出力を含む `Debug` に出ない。
 #[test]
 fn debug_never_shows_values() {
-    let nonce = format!("nonce-{}", rand_tag());
-    let r = request(&nonce);
-    let k =
-        PendingAuthzKey::new(SecretString::new(format!("key-{}-pad", rand_tag()))).expect("key");
-    let k_text = format!("{k:?}");
+    let mark = |name: &str| format!("MARK-{name}-{}", rand_tag());
+    let client = mark("client");
+    let uri = format!("https://rp.example/{}", mark("uri"));
+    let scope = mark("scope");
+    let nonce = mark("nonce");
+    let state = mark("state");
+    let prompt = mark("prompt");
+    let key = mark("key");
+    let r = PendingAuthzRequest::new(
+        AuthCodeClientId::new(client.clone().into_bytes()).expect("client"),
+        AuthCodeRedirectUri::new(uri.clone()).expect("uri"),
+        PkceS256Challenge::new(&[7; 32]).expect("pkce"),
+        AuthCodeScope::new([scope.clone()]).expect("scope"),
+        PendingAuthzNonce::new(SecretString::new(nonce.clone())),
+        PendingAuthzState::new(SecretString::new(state.clone())),
+        None,
+        PendingAuthzPrompt::new([prompt.clone()]),
+    );
+    let k = PendingAuthzKey::new(SecretString::new(key.clone())).expect("key");
+    // 陽性対照: 目印が実際に入力へ入っている。
+    assert_eq!(r.client().as_bytes(), client.as_bytes());
+    assert_eq!(r.redirect_uri().as_str(), uri);
+    assert!(r.scope().iter().eq([scope.as_str()]));
+    assert_eq!(r.nonce().map(|n| n.expose()), Some(nonce.as_str()));
+    assert_eq!(r.state().map(|s| s.expose()), Some(state.as_str()));
+    assert!(r.prompt().is_some_and(|p| p.iter().eq([prompt.as_str()])));
+    assert_eq!(k.secret().expose(), key);
+
+    let k_text = format!("{k:?}{k:#?}");
     let new = NewPendingAuthz::new(k, r.clone(), 1, 2).expect("new");
     let held = HeldPendingAuthz::new(r.clone(), 1, 2).expect("held");
     let all = format!(
-        "{:?}{:?}{:?}{:?}{:?}{:?}{k_text}",
-        r,
-        new,
-        held,
+        "{k_text}{r:?}{r:#?}{new:?}{new:#?}{held:?}{held:#?}{:?}{:?}{:?}",
         r.nonce(),
         r.state(),
         r.prompt()
     );
-    assert!(!all.contains(&nonce));
-    assert!(!all.contains("st-"));
-    assert!(!all.contains("login"));
-    assert!(!all.contains("key-"));
+    // client は内部 ID が `Vec<u8>` の表示になる場合も検出する。
+    let client_bytes = format!("{:?}", client.as_bytes());
+    for secret in [
+        &client,
+        &client_bytes,
+        &uri,
+        &scope,
+        &nonce,
+        &state,
+        &prompt,
+        &key,
+    ] {
+        assert!(!all.contains(secret.as_str()), "{secret}");
+    }
 }
 
 #[test]

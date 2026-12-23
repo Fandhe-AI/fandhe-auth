@@ -38,6 +38,38 @@
 //! `CSRF-24` のキャッシュのヘッダは、spec では仮称 `ResponsePolicy`（`CSRF-24` の 2026-10-30 の追記）が持つ。
 //! `SecurityHeaders` に入れるかは未決で人が決める（`TASK-530`）。
 //!
+//! # 使い方（組込み先）
+//!
+//! 画面の種類を選んで規則を組み、`required_headers` の全てを応答に付け、実際の応答の全ヘッダを `check_response` に渡す。
+//! 手順・`Ok` が意味しないこと・行と試験の対応は `docs/records/task-772.md`。
+//!
+//! ```
+//! use fandhe_auth_core::security_headers::{
+//!     ContentSecurityPolicy, HeaderRuleError, ScreenHeader, ScreenScripting, SecurityHeaders,
+//!     StyleSrcMode,
+//! };
+//!
+//! fn rules(screen: ScreenScripting) -> SecurityHeaders {
+//!     SecurityHeaders::new(ContentSecurityPolicy::for_screen(screen, StyleSrcMode::SelfOnly))
+//! }
+//!
+//! // wasm を読まない画面（承認画面を含む）。
+//! let standard = rules(ScreenScripting::Standard);
+//! let sent = standard.required_headers();
+//! let observed: Vec<(&str, &str)> = sent.iter().map(|(h, v)| (h.name(), v.as_str())).collect();
+//! assert_eq!(standard.check_response(&observed), Ok(()));
+//! // 1 つ欠けると失敗する。
+//! assert_eq!(
+//!     standard.check_response(&observed[1..]),
+//!     Err(HeaderRuleError::MissingHeader(ScreenHeader::ContentSecurityPolicy))
+//! );
+//! // 別の種類の画面の規則では通らない。
+//! assert_eq!(
+//!     rules(ScreenScripting::LoadsWebAuthnWasm).check_response(&observed),
+//!     Err(HeaderRuleError::UnexpectedValue(ScreenHeader::ContentSecurityPolicy))
+//! );
+//! ```
+//!
 //! # 型の制約の確認
 //!
 //! 各 `compile_fail` は陽性対照で、直後の通る例が陰性対照。`SecurityHeaders` の対は同じ形の式で、
