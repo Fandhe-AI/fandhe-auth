@@ -157,7 +157,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 ## 13. 4/6 の基準と範囲（#1247）
 
 - base: `origin/main` の `5f37dab2`。spec の pin: `e28b49f5`。実施日: 2026-12-23。
-- 読んだ範囲: `token-signing.md` の `SIGN-4`・`SIGN-5`・`SIGN-9`・`SIGN-53` と関わる行。決定 ID は `SIGN-8`・`SIGN-53` の行の追記の記述で読んだ。ほかに引く ID は pin に行があることだけを確かめた。
+- 読んだ範囲: `token-signing.md` の `SIGN-4`・`SIGN-5`・`SIGN-9`・`SIGN-53` と関わる行、`api-oidc-provider.md` の `OPRV-58`、`oidc-clients.md` の `OCL-15`。決定 ID は `SIGN-8`・`SIGN-53` の行の追記の記述で読んだ。ほかに引く ID は pin に行があることだけを確かめた。
 - 14〜17 章は `SIGN-53` に向けた手順の〔提案〕で、行を確定にしない（`ACPT-7`）。方式は足さず、今の要求（`SIGN-8`・`OCL-15`）は変えない。
 
 ## 14. 足す前に人の記録が要るもの
@@ -170,7 +170,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 - `SIGN-5` の区分と件数の数え方を、足す方式にどう当てるか（未決）。
 - 暗号の crate の採否と版（`DPOL-4`・`DPOL-47`・`LIB-21`。自作しない）と、本番の口の置き場（`LIB-15`）。
 - 鍵の種類と長さの下限（RS256 の `SIGN-3` に当たるもの）と、`at_hash` に使うハッシュ。
-- 2 方式を名指す行の扱い。`SIGN-50` も許可する方式を ES256・RS256 と書き、`SIGN-4` の件数は 2 方式が前提。直すかは人が決める（未決。本記録の読み）。
+- 2 方式を名指す行の扱い。`SIGN-50` も許可する方式を ES256・RS256 と書き、`SIGN-4` の件数は 2 方式が前提。`OPRV-58`（discovery の方式の一覧）と `OCL-15` の 2026-11-04 追記（方式ごとの現行の鍵の検査。`AuthConfig::validate`）も同じ。直すかは人が決める（未決。本記録の読み）。
 
 ## 15. 手順
 
@@ -208,6 +208,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 | 方式ごとに書いた発行の試験（`jws_issue/tests`） | 新しい方式の分の試験が無いまま通る |
 | 値・件数を固定した試験（core の `alg_allowlist`・`header_jwks`・`key_binding`・`jws_issue` の `tests`、client の `sign50_policy_values`・`stages`・`settings_required`） | 通ったまま、新しい方式を試さないものがある |
 | 2 方式を並べた client の定数・構成（`thin_verifier/tests.rs`、`thin_verifier/tests/` の `id_token`・`confidential_hs`・`allowed_alg_source`、`authorization_start/callback/tests/id_token_wiring`、`policy_values/tests`） | 定数を回す試験は、通ったまま新しい方式を試さない |
+| 文字列から方式を作る腕の走査（core の `jws_verify/allowlist_tests` の `arm_lines`〔core の本番部〕、`config_tests` の `ARMS`〔`jws_verify.rs`〕。client の `derivation_scan` の `ALG_WORDS`。`ES256`・`RS256` の名前に固定） | 新しい名前の腕が走査を通る（`SIGN-6`）。腕の綴りと陽性対照を手で足す |
 | 「2 つだけ」と書く doc コメント | 説明が実装と食い違う |
 
 洗い出しは次の検索から始める。表と検索は網羅を保証しない（本記録の読み）。
