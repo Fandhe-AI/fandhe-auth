@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 秘密値の型の crate（fandhe-auth-secret）の依存と参照を検査する（TASK-686 (3/6)・DPOL-41・SECR-15・SECR-31。記録は docs/records/task-686-crate-names.md）。
 #   A: 全 feature の normal・build の依存（全 target・推移）が許可の表 SMALL_DEPS の名前だけで、FORBIDDEN が 0 件。
-#      表には「木に出るがビルドされない」名前があるため、crates/secret の直接の normal・build の宣言が serde（features に挙げるのは alloc だけ）
+#      表には「木に出るがビルドされない」名前があるため、crates/secret の直接の normal・build の宣言が serde（default-features = false で、features に挙げるのは alloc だけ）
 #      に限られ、[features] が依存の feature を有効にしないことも見る（全 target）
 #   B: 同名の package が crates/secret の 1 件だけで、member の依存の宣言が全てそこを指し、別名のなりすましが無い
 #   C: core・client・db-tests に無条件の normal の辺がある。backend は結果を出すだけで合否に入れない
@@ -74,7 +74,7 @@ import sys
 TARGET = "fandhe-auth-secret"
 MUST_REFER = ("fandhe-auth-core", "fandhe-auth-client", "fandhe-auth-db-tests")
 REPORT_ONLY = "fandhe-auth-backend"
-# crates/secret が直接宣言してよい normal・build の依存と、その feature。
+# crates/secret が直接宣言してよい normal・build の依存と、その feature（既定の feature は有効にしない）。
 DIRECT_DEPS = {"serde": {"alloc"}}
 
 
@@ -107,7 +107,7 @@ def judge(data, root):
                 continue
             if d["name"] not in DIRECT_DEPS:
                 bad.append("violation: %s declares %s directly" % (TARGET, d["name"]))
-            elif set(d["features"]) - DIRECT_DEPS[d["name"]]:
+            elif d["uses_default_features"] or set(d["features"]) - DIRECT_DEPS[d["name"]]:
                 bad.append("violation: %s enables an unlisted feature of %s" % (TARGET, d["name"]))
         if any("/" in v for values in p["features"].values() for v in values):
             bad.append("violation: a feature of %s enables a dependency feature" % TARGET)
@@ -155,6 +155,7 @@ def selftest(work):
         d = {
             "name": name, "source": None, "path": home, "kind": None,
             "rename": None, "optional": False, "target": None, "features": [],
+            "uses_default_features": False,
         }
         d.update(over)
         return d
@@ -193,6 +194,7 @@ def selftest(work):
         ("direct listed name", meta(own=[dep("syn")]), 1),
         ("direct build dependency", meta(own=[dep("quote", kind="build")]), 1),
         ("direct target dependency", meta(own=[dep("syn", target="cfg(windows)")]), 1),
+        ("serde default features", meta(own=[dep("serde", features=["alloc"], uses_default_features=True)]), 1),
         ("serde derive", meta(own=[dep("serde", features=["derive"])]), 1),
         ("serde_derive feature", meta(own=[dep("serde", features=["serde_derive"])]), 1),
         ("feature table", meta(features={"x": ["serde/derive"]}), 1),

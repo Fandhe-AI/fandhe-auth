@@ -251,7 +251,7 @@ workspace の 14 件は、表 1 の 6 件（`core`・`secret`・`db-tests`・`cl
 
 後ろの 5 件は、`serde_core` の manifest の常に偽の `cfg(any())` の下の依存で木に出るだけで、ビルドされない。検査の許可の表はこの 7 件（〔提案〕・暫定）。
 
-表の名前だけを見ると、後ろの 5 件が実際にビルドされる形で足されても区別できない。このため検査は `cargo metadata` で、`crates/secret` の直接の normal・build の宣言が `serde`（`features` に挙げるのは `alloc` だけ）に限られることと、`[features]` が依存の feature を有効にしないことも見る。
+表の名前だけを見ると、後ろの 5 件が実際にビルドされる形で足されても区別できない。このため検査は `cargo metadata` で、`crates/secret` の直接の normal・build の宣言が `serde`（`default-features = false` で、`features` に挙げるのは `alloc` だけ）に限られることと、`[features]` が依存の feature を有効にしないことも見る。
 
 ### 4. workspace のメンバーから `fandhe-auth-secret` への辺
 
