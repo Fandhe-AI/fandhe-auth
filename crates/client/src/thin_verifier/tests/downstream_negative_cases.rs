@@ -1,6 +1,6 @@
 //! 下流の受け入れ試験の負の入力の一覧（`downstream_negative_cases.txt`。TASK-371・SIGN-48）の形と網羅の検査。
 //! 検証部には流さない（流すのは後の段）。合格しても SIGN-48 を満たしたことにしない（ACPT-7）。
-//! 失敗の表示は case id と行番号だけ。
+//! 失敗の表示に出るのは、一覧の綴り（case id・spec ID・種別・理由）と行番号・件数だけ。
 
 use std::collections::BTreeSet;
 
@@ -85,6 +85,16 @@ fn sign5_ten_categories_are_listed_with_reasons() {
 }
 
 #[test]
+fn sign17_exp_boundary_is_listed() {
+    let listed: Vec<_> = rows()
+        .iter()
+        .filter(|r| r.spec_id == "SIGN-17")
+        .map(|r| (r.case_id, r.from, r.to, r.reasons))
+        .collect();
+    assert_eq!(listed, [("exp_equal_now", "each", "each", "expired")]);
+}
+
+#[test]
 fn sign10_six_typ_directions_are_listed() {
     let rows = rows();
     let typ: Vec<&Row> = rows.iter().filter(|r| r.spec_id == "SIGN-10").collect();
@@ -139,7 +149,7 @@ fn case_ids_are_unique_and_reasons_are_known() {
     ]
     .map(Rejection::as_str);
     let rows = rows();
-    assert_eq!(rows.len(), 22);
+    assert_eq!(rows.len(), 23);
     let mut ids = BTreeSet::new();
     for r in &rows {
         assert!(ids.insert(r.case_id), "{}: duplicate case id", r.case_id);
@@ -158,6 +168,6 @@ fn initial_counts_match_cells() {
             kinds * ALGS.len()
         })
         .sum();
-    assert_eq!(cells, 84);
-    assert_eq!(cells * PER_CELL, 8_400);
+    assert_eq!(cells, 90);
+    assert_eq!(cells * PER_CELL, 9_000);
 }

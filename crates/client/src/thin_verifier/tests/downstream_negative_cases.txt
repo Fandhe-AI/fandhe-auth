@@ -11,6 +11,8 @@ foreign_signature SIGN-5 each each bad_signature
 iss_mismatch SIGN-5 each each iss_mismatch
 aud_mismatch SIGN-5 each each aud_mismatch
 expired_past SIGN-5 each each expired
+# 期限の境界: 検証時刻を exp と同じ値に固定して流す。
+exp_equal_now SIGN-17 each each expired
 # typ の取り違え: from は発行した種別、to は検証側の種別。
 typ_id_to_access SIGN-10 id access typ_mismatch
 typ_access_to_logout SIGN-10 access logout typ_mismatch
