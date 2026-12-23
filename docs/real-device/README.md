@@ -31,7 +31,10 @@ spec の本文は写さず ID で引く。正は spec repo の `04-behavior/` �
 |---|---|---|
 | `README.md` | 入口・目次・全体の様式 | 作成済み（#225） |
 | [preparation.md](preparation.md) | 構成の準備 | 骨子を作成済み（#225）。機材の節は未作成（#228） |
-| `procedures.md` | 画面向けの手順 | 未作成（#226） |
+| [procedures.md](procedures.md) | 画面向けの手順の入口（共通の決まり、統合の方針、出典の対応表） | 作成済み（#226） |
+| [procedures/passkey.md](procedures/passkey.md) | Cookie と passkey の手順 | 作成済み（#226） |
+| [procedures/sso-session-csrf.md](procedures/sso-session-csrf.md) | SSO・適合性テスト・セッション・CSRF の手順 | 作成済み（#226） |
+| [procedures/recovery-agent.md](procedures/recovery-agent.md) | 買い替え・復旧・エージェントの承認の手順 | 作成済み（#226） |
 | `record-form.md` | 記録票の様式 | 未作成（#227） |
 
 ## 手順の様式
@@ -51,7 +54,7 @@ spec の本文は写さず ID で引く。正は spec repo の `04-behavior/` �
 | 記録する欄 | `record-form.md`（未作成。#227）の欄 |
 | 成り立たないときの扱い | 記録の仕方と、次に進むかどうか |
 
-雛形（実際の手順は `procedures.md` に書く）:
+雛形（実際の手順は `procedures/` のファイルに書く）:
 
 | 項目 | 記入 |
 |---|---|
@@ -78,7 +81,7 @@ spec の本文は写さず ID で引く。正は spec repo の `04-behavior/` �
 
 ## 項目を足すタスク
 
-- `TASK-295`（SSO）と `TASK-345`（再認証）は、「手順の様式」に沿って `procedures.md` と記録票（`record-form.md`。#227）に項目を足す。
+- `TASK-295`（SSO）と `TASK-345`（再認証）は、「手順の様式」に沿って `procedures/` の該当するファイル（`TASK-295` は `sso-session-csrf.md` の CG1-9、`TASK-345` は同じファイルの CG1-10）と記録票（`record-form.md`。#227）に項目を足す。
 - [../harness/handle-less-login.md](../harness/handle-less-login.md) の 14 節はこの手順書に未差し込みで、差し込みは人の作業として残る。
 - `TASK-155`・`TASK-173`・`TASK-189`・`TASK-242`・`TASK-537` は移管済みで、この repo では足さない。
 
