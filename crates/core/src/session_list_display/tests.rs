@@ -1,0 +1,349 @@
+//! `session_list_display` の試験（`UISF-9`・`SESS-37`・`AUDB-47`）。
+//! 模擬の store は〔モック〕で、契約の充足の根拠にしない（契約の確かめは `db-tests`）。
+
+use std::future::Future;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+use super::{SessionListDisplay, SessionListRow, SessionListView, decide, session_list_display};
+use crate::db_contract::{
+    AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
+    Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
+    SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+};
+
+type Listed = Result<Vec<PrincipalSessionSummary>, StoreError>;
+type Decide = fn(Listed, i64) -> SessionListDisplay;
+
+const NOW: i64 = 1_000;
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+fn principal(n: u8) -> PrincipalId {
+    PrincipalId::new(vec![n]).expect("principal id")
+}
+
+fn session(id: &str) -> SessionId {
+    SessionId::new(id).expect("session id")
+}
+
+fn viewer(id: &str, p: u8) -> AuthenticatedSession {
+    AuthenticatedSession::new(session(id), principal(p))
+}
+
+fn summary(created: i64, expires: i64, current: bool) -> PrincipalSessionSummary {
+    PrincipalSessionSummary::new(created, created + 1, created + 2, expires, current)
+}
+
+struct Row {
+    id: &'static str,
+    principal: u8,
+    created_at_ms: i64,
+    expires_at_ms: i64,
+    revoked: bool,
+}
+
+const fn row(id: &'static str, principal: u8, created: i64, expires: i64, revoked: bool) -> Row {
+    Row {
+        id,
+        principal,
+        created_at_ms: created,
+        expires_at_ms: expires,
+        revoked,
+    }
+}
+
+/// 本人 1 は有効 2・失効済み 1・期限切れ 1、本人 2 は有効 1。作成時刻で行を見分ける。
+const ROWS: [Row; 5] = [
+    row("p1-a", 1, 10, 2_000, false),
+    row("p1-b", 1, 20, 2_000, false),
+    row("p1-revoked", 1, 30, 2_000, true),
+    row("p1-expired", 1, 40, NOW, false),
+    row("p2-a", 2, 50, 2_000, false),
+];
+
+struct Call {
+    principal: PrincipalId,
+    current: Option<String>,
+    now_ms: i64,
+}
+
+#[derive(Default)]
+struct Fake {
+    calls: Mutex<Vec<Call>>,
+}
+
+impl Fake {
+    fn list(&self, who: &PrincipalId, current: Option<&SessionId>, now_ms: i64) -> Listed {
+        self.calls.lock().unwrap().push(Call {
+            principal: who.clone(),
+            current: current.map(|c| c.expose().to_owned()),
+            now_ms,
+        });
+        Ok(ROWS
+            .iter()
+            .filter(|r| principal(r.principal) == *who)
+            .filter(|r| !r.revoked && now_ms < r.expires_at_ms)
+            .map(|r| {
+                let is_current = current.is_some_and(|c| c.expose() == r.id);
+                summary(r.created_at_ms, r.expires_at_ms, is_current)
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+impl SessionStore for Fake {
+    fn list_principal_sessions(
+        &self,
+        principal: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
+    ) -> impl Future<Output = Listed> + Send {
+        std::future::ready(self.list(principal, current, now_ms))
+    }
+
+    fn authenticate_session(
+        &self,
+        _presented: &PresentedSession,
+        _now_ms: i64,
+    ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn touch_session(
+        &self,
+        _id: &SessionId,
+        _now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn revoke_session(
+        &self,
+        _revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn revoke_sessions_by_connection(
+        &self,
+        _revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn record_session_reauthentication(
+        &self,
+        _r: Recorded<SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn session_authentication(
+        &self,
+        _id: &SessionId,
+        _now_ms: i64,
+    ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn assign_session_scope(
+        &self,
+        _a: Recorded<SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+fn shown(result: SessionListDisplay) -> SessionListView {
+    match result {
+        SessionListDisplay::Shown(view) => view,
+        other => panic!("not shown: {other:?}"),
+    }
+}
+
+fn created(view: &SessionListView) -> Vec<i64> {
+    let mut all: Vec<i64> = view.rows().iter().map(|r| r.created_at_ms()).collect();
+    all.sort_unstable();
+    all
+}
+
+// UISF-9・SESS-37: 本人の有効な行だけが出て、操作中の印は 1 件。
+#[test]
+fn shows_only_valid_rows_of_the_viewer() {
+    let store = Fake::default();
+    let view = shown(block_on(session_list_display(
+        &store,
+        &viewer("p1-b", 1),
+        NOW,
+    )));
+    assert!(created(&view) == [10, 20], "own valid rows only");
+    let current: Vec<i64> = view
+        .rows()
+        .iter()
+        .filter(|r| r.is_current())
+        .map(|r| r.created_at_ms())
+        .collect();
+    assert!(current == [20], "exactly the current session");
+}
+
+#[test]
+fn queries_once_with_the_viewer_and_the_given_time() {
+    let store = Fake::default();
+    let _ = block_on(session_list_display(&store, &viewer("p1-a", 1), 77));
+    let calls = store.calls.lock().unwrap();
+    assert!(calls.len() == 1, "one call");
+    assert!(calls[0].principal == principal(1), "viewer principal");
+    assert!(
+        calls[0].current.as_deref() == Some("p1-a"),
+        "viewer session"
+    );
+    assert!(calls[0].now_ms == 77, "time as given");
+}
+
+#[test]
+fn session_of_another_principal_shows_nothing() {
+    let store = Fake::default();
+    let got = block_on(session_list_display(&store, &viewer("p2-a", 1), NOW));
+    assert!(got == SessionListDisplay::Invalid, "mismatched pair");
+}
+
+/// 表示する行の作成時刻か、表示しない結果。
+type Expected = Result<Vec<i64>, SessionListDisplay>;
+
+/// 表の行: 名前・照会の結果・期待。
+fn cases() -> Vec<(&'static str, Listed, Expected)> {
+    use SessionListDisplay::{Invalid, Unavailable};
+    let live = |c, current| summary(c, NOW + 1, current);
+    let dead = |c, current| summary(c, NOW, current);
+    vec![
+        ("one current", Ok(vec![live(1, true)]), Ok(vec![1])),
+        (
+            "expired rows are dropped",
+            Ok(vec![
+                live(1, true),
+                dead(2, false),
+                summary(3, NOW - 1, false),
+            ]),
+            Ok(vec![1]),
+        ),
+        (
+            "expired current does not count twice",
+            Ok(vec![live(1, true), dead(2, true)]),
+            Ok(vec![1]),
+        ),
+        (
+            "current row expired",
+            Ok(vec![dead(1, true), live(2, false)]),
+            Err(Invalid),
+        ),
+        ("empty", Ok(vec![]), Err(Invalid)),
+        ("no current", Ok(vec![live(1, false)]), Err(Invalid)),
+        (
+            "two current",
+            Ok(vec![live(1, true), live(2, true)]),
+            Err(Unavailable),
+        ),
+        ("retryable", Err(StoreError::Retryable), Err(Unavailable)),
+        ("unknown", Err(StoreError::Unknown), Err(Unavailable)),
+        (
+            "rejected",
+            Err(StoreError::Rejected(Rejection::Expired)),
+            Err(Unavailable),
+        ),
+    ]
+}
+
+/// 表と食い違う行の名前を返す。
+fn violations(f: Decide) -> Vec<&'static str> {
+    cases()
+        .into_iter()
+        .filter_map(|(name, listed, expected)| {
+            let got = match f(listed, NOW) {
+                SessionListDisplay::Shown(view) => Ok(created(&view)),
+                other => Err(other),
+            };
+            (got != expected).then_some(name)
+        })
+        .collect()
+}
+
+#[test]
+fn decision_table_holds() {
+    assert_eq!(violations(decide), [""; 0]);
+}
+
+// 陰性対照: 緩めた実装を表の検査が違反にする。
+#[test]
+fn loosened_implementations_are_detected() {
+    fn keeps_expired(listed: Listed, _now_ms: i64) -> SessionListDisplay {
+        decide(listed, i64::MIN)
+    }
+    fn failure_as_empty(listed: Listed, now_ms: i64) -> SessionListDisplay {
+        match listed {
+            Ok(rows) => decide(Ok(rows), now_ms),
+            Err(_) => SessionListDisplay::Shown(SessionListView { rows: Vec::new() }),
+        }
+    }
+    fn ignores_current_count(listed: Listed, now_ms: i64) -> SessionListDisplay {
+        let Ok(listed) = listed else {
+            return SessionListDisplay::Unavailable;
+        };
+        let rows = listed
+            .iter()
+            .filter(|s| now_ms < s.expires_at_ms())
+            .map(|s| SessionListRow {
+                created_at_ms: s.created_at_ms(),
+                last_active_at_ms: s.last_active_at_ms(),
+                is_current: s.is_current(),
+            })
+            .collect();
+        SessionListDisplay::Shown(SessionListView { rows })
+    }
+    assert!(violations(keeps_expired).contains(&"expired rows are dropped"));
+    assert!(violations(failure_as_empty).contains(&"unknown"));
+    assert!(violations(ignores_current_count).contains(&"two current"));
+}
+
+// UISF-9: 行の欄を固定する。欄を足すとこの分解がコンパイルできなくなる。
+#[test]
+fn row_carries_only_the_listed_items() {
+    let view = shown(decide(Ok(vec![summary(5, NOW + 1, true)]), NOW));
+    let [row] = view.rows() else {
+        panic!("one row");
+    };
+    let SessionListRow {
+        created_at_ms,
+        last_active_at_ms,
+        is_current,
+    } = *row;
+    assert!(created_at_ms == 5 && last_active_at_ms == 7 && is_current);
+    assert!(row.created_at_ms() == 5 && row.last_active_at_ms() == 7 && row.is_current());
+}
+
+// SECR-23: 結果の `Debug` にセッション ID と本人 ID が出ない。
+#[test]
+fn debug_has_no_identifier() {
+    let marker = ["marker", "session"].join("-");
+    let who = PrincipalId::new(vec![201, 202, 203]).expect("principal id");
+    let viewer = AuthenticatedSession::new(session(&marker), who);
+    let store = Fake::default();
+    let empty = block_on(session_list_display(&store, &viewer, NOW));
+    let listed = decide(Ok(vec![summary(5, NOW + 1, true)]), NOW);
+    for text in [
+        format!("{empty:?}{empty:#?}"),
+        format!("{listed:?}{listed:#?}"),
+    ] {
+        assert!(!text.contains(&marker), "no session id");
+        assert!(!text.contains("201"), "no principal id");
+    }
+}
