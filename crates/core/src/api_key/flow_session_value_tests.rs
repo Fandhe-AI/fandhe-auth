@@ -194,35 +194,34 @@ fn live_sessions_change_state_before_the_completion() {
     }
 }
 
-/// `current` に通常のスコープを保存して操作し、成功して保存先に現れたかを返す。
-fn current_value_takes_effect(
+/// `current` に通常のスコープを保存して操作し、成功して保存先に現れることを確かめる。
+fn assert_current_value_takes_effect(
     keys: &Fixture,
     op: Op,
     sessions: &Model,
     current: &SecretString,
-) -> bool {
+    label: &str,
+) {
     grant_standard(sessions, current, NOW);
     let out = keys.call(op, sessions, current, &FixedRng::new(11));
-    out.is_ok() && keys.took_effect(op, 1)
+    assert!(out.is_ok(), "{label}: current value");
+    assert!(keys.took_effect(op, 1), "{label}: effect");
 }
 
-// SESS-10・SESS-11: 送った値の成功と副作用は 0 件で、現在の値は成功する。分類と操作ごとに数える。
+// SESS-10・SESS-11: 送った値の成功と副作用は 0 件で、現在の値は成功する。分類と操作ごとに各試行で確かめる。
 #[test]
 fn stale_and_attacker_chosen_values_change_nothing() {
     let mut outward = BTreeSet::new();
     for kind in ALL_SENT {
         for op in ALL_OPS {
-            let (mut refused, mut succeeded) = (0, 0);
             for trial in 0..TRIALS {
                 let (sessions, keys) = (Model::default(), Fixture::new());
                 let sent = prepare(&sessions, kind, trial);
                 let current = complete_presenting(&sessions, &sent, trial);
                 let label = format!("{kind:?} {op:?} #{trial}");
                 outward.insert(keys.assert_session_refused(op, &sessions, &sent, &label));
-                refused += 1;
-                succeeded += u64::from(current_value_takes_effect(&keys, op, &sessions, &current));
+                assert_current_value_takes_effect(&keys, op, &sessions, &current, &label);
             }
-            assert_eq!((refused, succeeded), (TRIALS, TRIALS), "{kind:?} {op:?}");
         }
     }
     assert_eq!(outward.len(), 1, "THRT-25");
@@ -248,18 +247,14 @@ fn ignored_revocation_lets_the_old_value_change_state() {
 fn a_recovery_value_changes_nothing() {
     let mut outward = BTreeSet::new();
     for op in ALL_OPS {
-        let mut refused = 0;
         for trial in 0..TRIALS {
             let (sessions, keys) = (Model::default(), Fixture::new());
             let sent = prepare_recovery(&sessions, trial);
             let label = format!("live {op:?} #{trial}");
             outward.insert(keys.assert_session_refused(op, &sessions, &sent, &label));
-            refused += 1;
         }
-        assert_eq!(refused, TRIALS, "live {op:?}");
 
         for path in ALL_PATHS {
-            let (mut refused, mut succeeded) = (0, 0);
             for trial in 0..TRIALS {
                 let (sessions, keys) = (Model::default(), Fixture::new());
                 let sent = prepare_recovery(&sessions, trial);
@@ -267,10 +262,8 @@ fn a_recovery_value_changes_nothing() {
                 let current = login_on_path(&sessions, path, &sent, trial);
                 let label = format!("{path:?} {op:?} #{trial}");
                 outward.insert(keys.assert_session_refused(op, &sessions, &sent, &label));
-                refused += 1;
-                succeeded += u64::from(current_value_takes_effect(&keys, op, &sessions, &current));
+                assert_current_value_takes_effect(&keys, op, &sessions, &current, &label);
             }
-            assert_eq!((refused, succeeded), (TRIALS, TRIALS), "{path:?} {op:?}");
         }
     }
     assert_eq!(outward.len(), 1, "THRT-25");

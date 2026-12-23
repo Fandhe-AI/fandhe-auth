@@ -75,9 +75,11 @@ pub(crate) fn prepare(model: &Model, kind: Sent, trial: u64) -> SecretString {
             v
         }
         Sent::UnregisteredShape => foreign_value(SENT_SEED + trial),
+        // 2 文字目に `trial` の上の桁を置き、長さ 2 以上は試行ごとに異なる値にする（長さ 1 は 26 通りまで）。
         Sent::Arbitrary(len) => SecretString::new(
             (0..len as u64)
-                .map(|i| char::from(b'a' + ((i + trial) % 26) as u8))
+                .map(|i| if i == 1 { trial / 26 } else { i + trial })
+                .map(|n| char::from(b'a' + (n % 26) as u8))
                 .collect::<String>(),
         ),
         Sent::AttackerSession => {
