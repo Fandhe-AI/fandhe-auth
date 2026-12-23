@@ -110,13 +110,19 @@ fn d3(lines: &[(usize, String)]) -> Vec<usize> {
             let imp = l.contains("impl")
                 && (l.contains("for AllowedAlg")
                     || l.contains("for VerifierPolicy")
-                    || l.contains("for PolicyValues"))
+                    || l.contains("for PolicyValues")
+                    || l.contains("for RegisteredAlgs"))
                 && TRAITS.iter().any(|t| l.contains(t));
             let der = l.contains("#[derive(")
                 && (l.contains("Deserialize") || l.contains("Default"))
                 && derive_target_is(
                     &lines[*i..],
-                    &["AllowedAlg", "VerifierPolicy", "PolicyValues"],
+                    &[
+                        "AllowedAlg",
+                        "VerifierPolicy",
+                        "PolicyValues",
+                        "RegisteredAlgs",
+                    ],
                 );
             imp || der
         })
@@ -287,10 +293,11 @@ fn ocl53_d5_positive_controls() {
 /// D6（`TASK-320`）: 認可の開始の本番ファイルが、許可リストと鍵の型・署名方式の欄に触れない。
 /// D1 の語を使わずにメタデータから方式を導く形を数える（`OCL-54`・`SIGN-6`）。
 fn d6(lines: &[(usize, String)]) -> Vec<usize> {
-    const WORDS: [&str; 6] = [
+    const WORDS: [&str; 7] = [
         "AllowedAlg",
         "VerifierPolicy",
         "PolicyValues",
+        "RegisteredAlgs",
         "JwkEntry",
         "_alg",
         "alg_values",
@@ -326,6 +333,7 @@ fn ocl54_d6_positive_controls() {
     assert_eq!(d6(&numbered("let a: AllowedAlg;")).len(), 1);
     assert_eq!(d6(&numbered("p: VerifierPolicy,")).len(), 1);
     assert_eq!(d6(&numbered("v: PolicyValues,")).len(), 1);
+    assert_eq!(d6(&numbered("r: RegisteredAlgs,")).len(), 1);
     assert_eq!(d6(&numbered("keys: Vec<JwkEntry>,")).len(), 1);
     assert_eq!(d6(&numbered("id_token_signing_alg: String,")).len(), 1);
     assert_eq!(d6(&numbered("meta.alg_values")).len(), 1);
@@ -639,6 +647,18 @@ fn detectors_flag_positive_controls() {
     assert_eq!(
         d3(&numbered(
             "#[derive(Default)]\npub(crate) struct PolicyValues {"
+        ))
+        .len(),
+        1
+    );
+    assert_eq!(
+        d3(&numbered("impl From<Vec<AllowedAlg>> for RegisteredAlgs {")).len(),
+        1
+    );
+    assert_eq!(d3(&numbered("impl RegisteredAlgs {")).len(), 0);
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Default)]\npub(crate) struct RegisteredAlgs(Vec<AllowedAlg>);"
         ))
         .len(),
         1
