@@ -176,7 +176,12 @@ impl Jwk {
     }
 }
 
-// TODO(TASK-743): 本文長と keys 件数の上限を、取得の口（検査済みの長さの上限つきの形）で受けて超過時に InvalidResponse で拒否する。
+/// 取得した本文が、検証で読める形の JWKS かだけを確かめる（形の誤りは `InvalidResponse`）。
+pub(crate) fn ensure_key_set(text: &str) -> Result<(), PluginError> {
+    parse_jwks(text).map(drop)
+}
+
+// TODO(TASK-743): keys の件数の上限を受けて、超過を InvalidResponse で拒否する（本文の上限は取得の実装が見る）。
 fn parse_jwks(text: &str) -> Result<Vec<Jwk>, PluginError> {
     let bad = PluginError::InvalidResponse;
     let top = json::top_level_members(text).ok_or(bad)?;
