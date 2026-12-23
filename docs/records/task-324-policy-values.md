@@ -150,6 +150,7 @@
 
 前の節から変わった点: 2/6 の節の「全種別」にわたる確かめは、種別の引数が無くなったのでアクセストークンだけになった。
 1/6 の節の「全種別の空の許可リストの拒否・`typ` の固定値」も同じ。3/6 の節の D11 の表には `VerifiedIssuer(` の行が増えた。
+走査の D3 の対象に `VerifiedIssuer` を足した（`for VerifiedIssuer` の外から作る trait の実装と、`Default`・`Deserialize` の derive）。
 2/6 の節が引く `sign50_from_registration_keeps_iss_aud_typ` は、`sign50_iss_aud_typ_do_not_depend_on_the_registered_algs`（ES256 の場合が同じ確かめを含む）に置き換えた。
 
 ### 2. 受け入れ条件と試験

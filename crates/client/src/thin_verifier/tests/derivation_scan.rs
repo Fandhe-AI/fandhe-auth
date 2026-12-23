@@ -93,7 +93,7 @@ fn d2(lines: &[(usize, String)]) -> Vec<usize> {
         .collect()
 }
 
-/// D3: 許可リスト・方針を外から作る trait の実装と derive。
+/// D3: 許可リスト・方針・照合済みの発行者を外から作る trait の実装と derive。
 fn d3(lines: &[(usize, String)]) -> Vec<usize> {
     const TRAITS: [&str; 7] = [
         "Default",
@@ -112,7 +112,8 @@ fn d3(lines: &[(usize, String)]) -> Vec<usize> {
                 && (l.contains("for AllowedAlg")
                     || l.contains("for VerifierPolicy")
                     || l.contains("for PolicyValues")
-                    || l.contains("for RegisteredAlgs"))
+                    || l.contains("for RegisteredAlgs")
+                    || l.contains("for VerifiedIssuer"))
                 && TRAITS.iter().any(|t| l.contains(t));
             let der = l.contains("#[derive(")
                 && (l.contains("Deserialize") || l.contains("Default"))
@@ -123,6 +124,7 @@ fn d3(lines: &[(usize, String)]) -> Vec<usize> {
                         "VerifierPolicy",
                         "PolicyValues",
                         "RegisteredAlgs",
+                        "VerifiedIssuer",
                     ],
                 );
             imp || der
@@ -822,6 +824,15 @@ fn detectors_flag_positive_controls() {
         .len(),
         1
     );
+    assert_eq!(
+        d3(&numbered("impl From<ExpectedIssuer> for VerifiedIssuer {")).len(),
+        1
+    );
+    assert_eq!(d3(&numbered("impl VerifiedIssuer {")).len(), 0);
+    for der in ["Default", "Deserialize"] {
+        let src = format!("#[derive({der})]\npub(crate) struct VerifiedIssuer(ExpectedIssuer);");
+        assert_eq!(d3(&numbered(&src)).len(), 1, "{der}");
+    }
     // 対象外の型の derive は拒否しない
     assert_eq!(
         d3(&numbered(
