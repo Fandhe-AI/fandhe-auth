@@ -129,8 +129,9 @@ if [ -n "${map_dup}" ]; then
 fi
 map_count="$(printf '%s\n' "${map_rows}" | wc -l | tr -d ' ')"
 # map_category <crates/名前>: 表の区分を返す。無ければ失敗する。
+# awk は途中で exit しない（書き手の printf が Broken pipe になる。#7537）。ディレクトリの重複は上で 2 にしているので、一致は高々 1 件。
 map_category() {
-  printf '%s\n' "${map_rows}" | awk -F'\t' -v d="$1" '$2 == d { print $1; found = 1; exit } END { exit found ? 0 : 1 }'
+  printf '%s\n' "${map_rows}" | awk -F'\t' -v d="$1" '$2 == d { print $1; found = 1 } END { exit found ? 0 : 1 }'
 }
 
 members_out="$(cargo tree "${TREE_ARGS[@]}" --workspace --depth 0)"

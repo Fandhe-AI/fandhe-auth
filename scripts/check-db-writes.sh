@@ -66,7 +66,7 @@ package_name() {
 
 # derive_traits <core の src ディレクトリ>: ストレージ契約の pub trait の名前を 1 行ずつ出す。無い・0 件・必須の名前が欠ければ 2。
 derive_traits() {
-  local src="$1" files=() f out t
+  local src="$1" files=() f out t nl=$'\n'
   [ -f "${src}/db_contract.rs" ] || return 2
   files=("${src}/db_contract.rs")
   if [ -d "${src}/db_contract" ]; then
@@ -76,7 +76,8 @@ derive_traits() {
     sed -E 's/^[[:space:]]*pub[[:space:]]+trait[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*$/\1/' | sort -u)" || true
   [ -n "${out}" ] || return 2
   for t in ${MUST_TRAITS[@]+"${MUST_TRAITS[@]}"}; do
-    printf '%s\n' "${out}" | grep -qx "${t}" || return 2
+    # パイプで grep -q に流さない（先に終わると書き手が Broken pipe になり、pipefail で判定が化ける。#7537）。
+    case "${nl}${out}${nl}" in *"${nl}${t}${nl}"*) ;; *) return 2 ;; esac
   done
   printf '%s\n' "${out}"
 }

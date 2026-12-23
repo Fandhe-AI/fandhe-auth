@@ -134,6 +134,17 @@ else
   fail "doctor: NG: cargo fmt --version failure is reported as missing" "expected non-zero exit and 'miss cargo-fmt', got ${rc}"
 fi
 
+# ---------------------------------------------------------------- check-crate-deps: map_category（#7537。cargo 不要）
+# 表がパイプの容量を大きく超え、一致の行が先頭でも、区分を返して 0 で終わる（awk が途中で exit すると書き手の printf が Broken pipe になる）。関数だけを取り出して流す。
+cm_rc=0
+# shellcheck disable=SC2016 # 別のシェルの中で展開させるため単引用符のままにする
+"${HOOK_BASH}" -c 'set -euo pipefail; eval "$(awk "index(\$0, \"map_category() {\") == 1 {p = 1} p {print} p && \$0 == \"}\" {p = 0}" "$1")"; map_rows="$(printf "core\tcrates/core\n"; awk "BEGIN { for (i = 0; i < 40000; i++) printf \"x\\tcrates/pad-%030d\\n\", i }")"; map_category crates/core > "$2"; [ "$(cat "$2")" = core ]' _ "${HOOKS_DIR}/../check-crate-deps.sh" "${work_dir}/map-out" > /dev/null 2>&1 || cm_rc=$?
+if [ "${cm_rc}" -eq 0 ]; then
+  pass "crate-deps: map_category reads a long table to the end"
+else
+  fail "crate-deps: map_category reads a long table to the end" "got ${cm_rc}"
+fi
+
 # ---------------------------------------------------------------- check-crate-deps: dev 限定の許可
 # load-harness -> it-harness・rp-stub は dev の辺に限って許可する。normal・build に移したら拒否する。
 # 使い捨ての workspace を作って実際のスクリプトで検証する（cargo が無い環境では実行しない）。
@@ -812,7 +823,8 @@ chmod +x "${audit_root}/bin/grep"
 audit_case "error: failing grep (empty count) exits 2" 2
 audit_has "record: reason (cannot count nested)" "cannot count nested"
 audit_lacks "record: no ok result when count is unreadable" "audit-config: result: ok"
-printf '#!/bin/sh\necho abc\nexit 0\n' > "${audit_root}/bin/grep"
+# 偽の grep はパイプの入力を読み切ってから終わる（読まずに終わると書き手の printf が Broken pipe になり、別の理由の行が出る。#7537）。
+printf '#!/bin/sh\n[ -p /dev/stdin ] && cat >/dev/null\necho abc\nexit 0\n' > "${audit_root}/bin/grep"
 audit_case "error: non-numeric count exits 2" 2
 audit_has "record: reason (cannot read the nested count)" "cannot read the nested"
 

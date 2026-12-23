@@ -3,7 +3,7 @@
 `.claude/rules/github-actions.md` の同名の節を移した（元は原文。冒頭と契約 6・10 の結線の記述だけ 2/6 で直した）。文中の `./<rule>.md` は `.claude/rules/<rule>.md`。
 
 `ci.yml` の `deps-audit` は、cargo-deny・cargo-audit を版固定 + SHA256 検証で導入して版を照合し、監査の対象の commit を取得したうえで、TASK-679 の入口 `make audit-fetch`・`make audit-run` により 5 つの検査を 2 つの lockfile で流す（TASK-680 2/6。#1040）。
-緑は 5 つの実行の成功を表すだけで、DPOL-34 の確定ではない（ACPT-7）。ジョブ名の「frame」は利用者の指示待ちで残している。結線の前提は TASK-668・TASK-679 で、定期の系統の枠は `scheduled.yml`（#54）で、定期の監査の結線は TASK-681（#1046）。
+緑は 5 つの実行の成功を表すだけで、DPOL-34 の確定ではない（ACPT-7）。ジョブ名の「frame」は利用者の指示待ちで残している。結線の前提は TASK-668・TASK-679 で、定期の系統の枠は `scheduled.yml`（#54）で、定期の監査の結線は TASK-681（#1046）。（→ 2026-12-22: `scheduled.yml` は `schedule`・`workflow_dispatch` で依存の監査を流す形に結線した。GitHub の上の実行は未確認。`docs/records/task-681-scheduled-audit.md`）
 結線の契約は次のとおり。値は spec の ID で引き、本文は写さない。
 
 1. ジョブ ID `deps-audit` を変えず、`ci-complete` の `needs` から外さない。`if:` による skip・`continue-on-error`・`paths` フィルタを付けない（DPOL-34）。
