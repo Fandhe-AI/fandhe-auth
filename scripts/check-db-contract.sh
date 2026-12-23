@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 群 A: 契約テストの本体に DB 固有の語が 0 件であることを数える（TASK-584 (6/8)・AUDB-3・AUDB-81）。
 # 群 B: 汎用 CRUD の trait が 0 個であることを数える（TASK-584 (7/8)・AUDB-1。下の「群 B」）。
+# 群 C: 契約 trait の crate が SQL・ロック・誤りコードを持たないことを数える（TASK-684 (3/8)・DPOL-37・DPOL-38。下の「群 C」）。
 # 入口は `make db-contract`。`make check`（scripts/check.sh）からも呼ばれる（TASK-584 8/8）。
 # 発見的な走査で、人のレビュー（TASK-83）の代わりにならない。合格を AUDB-3 の確定の根拠にしない（CG-2・ACPT-7）。
 # 検査を外す引数・環境変数・個別ファイルの除外・例外の許可リストは作らない（DPOL-30〜32）。
@@ -30,6 +31,15 @@
 #   G0: crates/core/src/db_contract.rs が無い、または範囲 C に trait が 0 個なら検査不能（2）。
 #   終了コードは群 A と群 B で合わせ、どちらかが 1 なら 1、検査不能があれば 2。
 #   限界: マクロが作る trait・include!・#[path]・語の一覧の外の汎用の名前は見えない。where 句は見ない。BSD awk は未検証。
+#
+# 群 C（DPOL-37・DPOL-38。範囲と規則は Claude の案で、決定ではない。誤検出は走査を緩めず名前・形を直すか人に伺う）:
+#   範囲: crates/core/src/ の全 *.rs（契約 trait を今置いている crate）。除くのはコメントと `#[cfg(test)]` の項目の 2 つだけ（群 A と同じ）。
+#   W2（合否）: W1 と同じ語の一覧（sqlstate を含む）を範囲の全体で。引用符で囲んだ 5 文字のコードは
+#       crates/core/src/db_contract.rs と db_contract/ の下だけ（外は署名方式の名前と区別できないので X3 の参考の件数）。
+#   X1・X2・X3（参考。合否に数えない）。db_contract.rs が無い・対象 0 件は検査不能（2）。
+#   限界: 上の群 A の限界と同じ。一覧に無いロックの語と、db_contract の外のコードの直書きは見えない。
+#       合格を DPOL-37 の確定の根拠にしない。依存の検査（lib-deps・core-deps）の代わりにならない。
+# 終了コードは群 A〜C を合わせ、どれかが 1 なら 1、検査不能があれば 2。
 # 出力は規則 ID・件数・相対パス:行・当たった語だけ（ソースの行の中身・絶対パスは出さない）。
 set -euo pipefail
 unset CDPATH
@@ -135,8 +145,8 @@ AWK
 
 AWK_A="$(
   cat <<'AWK'
-# hits(text, tag, loc): 語の一覧と SQLSTATE のコードに当たったものを「tag \t loc \t 語」で出す。
-function hits(text, tag, loc,   k, t, rest, m, s, has) {
+# hits(text, tag, ctag, loc): 語の一覧に当たれば「tag \t loc \t 語」、SQLSTATE の形のコードは ctag で出す。
+function hits(text, tag, ctag, loc,   k, rest, s) {
   if (text !~ /[A-Za-z_"]/) return
   for (k = 1; k <= NW; k++)
     if (index(text, WORDS[k]) > 0) print tag "\t" loc "\t" WLABEL[k]
@@ -144,7 +154,7 @@ function hits(text, tag, loc,   k, t, rest, m, s, has) {
   rest = text
   while (match(rest, /"[0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][\\]?"/)) {
     s = substr(rest, RSTART + 1, 5)
-    if (s ~ /[0-9]/) print tag "\t" loc "\tsqlstate-code"
+    if (s ~ /[0-9]/) print ctag "\t" loc "\tsqlstate-code"
     rest = substr(rest, RSTART + 1)
   }
 }
@@ -173,7 +183,7 @@ function find_end(i, col,   j, s, k, n, c, d, bo) {
   return 0
 }
 
-function finish(f,   i, t, o1, c1, o2, c2, o3, c3, j, loc) {
+function finish(f,   i, t, o1, c1, o2, c2, o3, c3, j, loc, w, c) {
   if (blk > 0 || instr || inraw) { print "ERR\t" f "\tunclosed"; return }
   o1 = c1 = o2 = c2 = o3 = c3 = 0
   for (i = 1; i <= NL; i++) {
@@ -188,14 +198,20 @@ function finish(f,   i, t, o1, c1, o2, c2, o3, c3, j, loc) {
     if (match(AS[i], /^[ \t]*#\[cfg\(test\)\]/) && find_end(i, RLENGTH + 1))
       for (j = i; j <= ENDL; j++) EX[j] = 1
   }
+  w = "W1"; c = "W1"
+  if (GROUP == "C") {
+    w = "W2"; c = (f == CFILE || index(f, CDIR) == 1) ? "W2" : "X3"
+    if (f == CFILE) print "SENTINEL\t" f
+  }
   for (i = 1; i <= NL; i++) {
     loc = f ":" i
-    hits(AM[i], "X1", loc)
-    hits(AC[i], EX[i] ? "X2" : "W1", loc)
+    hits(AM[i], "X1", "X1", loc)
+    hits(AC[i], EX[i] ? "X2" : w, EX[i] ? "X2" : c, loc)
   }
 }
 
 BEGIN {
+  CFILE = "crates/core/src/db_contract.rs"; CDIR = "crates/core/src/db_contract/"
   for (c = 32; c < 127; c++) PR = PR sprintf("%c", c)
   NW = split("FOR UPDATE|SKIP LOCKED|ON CONFLICT|RETURNING|pg_|sqlx|postgres|SELECT |INSERT |UPDATE |DELETE |BEGIN", WORDS, "|")
   for (k = 1; k <= NW; k++) { WLABEL[k] = WORDS[k]; sub(/ $/, "", WLABEL[k]); gsub(/ /, "_", WLABEL[k]) }
@@ -418,6 +434,14 @@ scan() {
   awk "${AWK_PROG}" "$@" >"${out}" || return 2
 }
 
+# scan_c <出力先> <file>...: 群 C（契約 trait の crate の SQL・ロック・誤りコード）の走査。
+scan_c() {
+  local out="$1"
+  shift
+  [ "$#" -gt 0 ] || return 2
+  awk -v GROUP=C "${AWK_PROG}" "$@" >"${out}" || return 2
+}
+
 # scan_b <出力先> <file>...: 群 B（汎用 CRUD の trait）の走査。
 scan_b() {
   local out="$1"
@@ -444,15 +468,35 @@ verdict_b() {
   fi
 }
 
-# combine <A の終了コード> <B の終了コード>: 1 を 2 より優先する。
-combine() {
-  if [ "$1" -eq 1 ] || [ "$2" -eq 1 ]; then
-    echo 1
-  elif [ "$1" -ne 0 ] || [ "$2" -ne 0 ]; then
-    echo 2
+V_W2=0 V_X1C=0 V_X2C=0 V_X3=0 V_ERRC=0 V_CODE_C=2
+# verdict_c <群 C の走査の出力>: 件数と V_CODE_C（0/1/2）を決める。db_contract.rs を走査していなければ検査不能。
+verdict_c() {
+  local counts seen
+  counts="$(awk -F'\t' '
+    $1 == "W2" { w++ } $1 == "X1" { x1++ } $1 == "X2" { x2++ } $1 == "X3" { x3++ } $1 == "ERR" { er++ }
+    $1 == "SENTINEL" { sn++ }
+    END { print w + 0, x1 + 0, x2 + 0, x3 + 0, er + 0, sn + 0 }' "$1")" || return 2
+  read -r V_W2 V_X1C V_X2C V_X3 V_ERRC seen <<<"${counts}"
+  if [ "${V_W2}" -ge 1 ]; then
+    V_CODE_C=1
+  elif [ "${V_ERRC}" -ge 1 ] || [ "${seen}" -lt 1 ]; then
+    V_CODE_C=2
   else
-    echo 0
+    V_CODE_C=0
   fi
+}
+
+# combine <終了コード>...: 1 を 2 より優先する。
+combine() {
+  local c r=0
+  for c in "$@"; do
+    case "${c}" in
+      0) ;;
+      1) r=1 ;;
+      *) [ "${r}" -eq 1 ] || r=2 ;;
+    esac
+  done
+  echo "${r}"
 }
 
 V_W1=0 V_X1=0 V_X2=0 V_ERR=0 V_CODE=2
@@ -608,12 +652,78 @@ pub trait Third { type Row; type Error; }'
     st_runb b_prio 1 1 0 0
   )
   (
-    if [ "$(combine 1 2)" != 1 ] || [ "$(combine 2 0)" != 2 ] || [ "$(combine 0 0)" != 0 ]; then st_fail "selftest combine"; fi
+    if [ "$(combine 1 2 0)" != 1 ] || [ "$(combine 0 2 1)" != 1 ] || [ "$(combine 0 0 2)" != 2 ] || [ "$(combine 0 0 0)" != 0 ]; then
+      st_fail "selftest combine"
+    fi
+  )
+}
+
+# st_runc <ラベル> <期待の終了コード> <期待の W2> <X1 の下限> <X2 の下限> <X3 の下限>: 群 C の自己試験。
+st_runc() {
+  local label="$1" want="$2" w2="$3" x1="$4" x2="$5" x3="$6" out files=() f
+  out="$(mktemp "${TMP_DIR}/outc.XXXXXX")"
+  while IFS= read -r f; do files[${#files[@]}]="${f#./}"; done < <(find . -type f -name '*.rs' | sort)
+  if ! scan_c "${out}" "${files[@]}"; then
+    st_fail "selftest ${label}: scan failed"
+    return 0
+  fi
+  verdict_c "${out}" || V_CODE_C=2
+  if [ "${V_CODE_C}" -ne "${want}" ] || [ "${V_W2}" -ne "${w2}" ] || [ "${V_X1C}" -lt "${x1}" ] || [ "${V_X2C}" -lt "${x2}" ] || [ "${V_X3}" -lt "${x3}" ]; then
+    st_fail "selftest ${label}: code=${V_CODE_C} W2=${V_W2} X1=${V_X1C} X2=${V_X2C} X3=${V_X3} (want ${want}/${w2}/>=${x1}/>=${x2}/>=${x3})"
+  fi
+}
+
+selftest_c() {
+  (
+    st_case c_ok
+    st_sentinel
+    st_cfile ok '// FOR UPDATE in a comment
+pub const S: &str = "select ";
+#[cfg(test)]
+mod t {
+    const C: &str = "40P01 SKIP LOCKED";
+}'
+    printf 'pub const A: &str = "ES256";\n' >crates/core/src/sign.rs
+    st_runc c_ok 0 0 1 1 1
+  )
+  (
+    st_case c_bad
+    st_sentinel
+    st_cfile sql 'pub const Q: &str = "SELECT id FROM t";'
+    st_cfile code 'pub const E: &str = "40P01";'
+    printf 'pub const L: &str = "x FOR UPDATE";\npub struct SqlState;\n' >crates/core/src/lib.rs
+    st_runc c_bad 1 4 0 0 0
+  )
+  (
+    st_case c_rootcode
+    mkdir -p crates/core/src
+    printf 'pub const E: &str = "23505";\n' >crates/core/src/db_contract.rs
+    st_runc c_rootcode 1 1 0 0 0
+  )
+  (
+    st_case c_nosent
+    mkdir -p crates/core/src
+    printf 'pub fn f() {}\n' >crates/core/src/lib.rs
+    st_runc c_nosent 2 0 0 0 0
+  )
+  (
+    st_case c_unbal
+    st_sentinel
+    st_cfile bad 'pub fn f() {'
+    st_runc c_unbal 2 0 0 0 0
+  )
+  (
+    st_case c_prio
+    st_sentinel
+    st_cfile bad 'pub fn f() {'
+    printf 'pub const Q: &str = "BEGIN";\n' >crates/core/src/lib.rs
+    st_runc c_prio 1 1 0 0 0
   )
 }
 
 selftest() {
   selftest_b
+  selftest_c
   (
     st_case excluded
     cat >src/lib.rs <<'EOF'
@@ -774,6 +884,9 @@ rs_files=(${LIST_RS_OUT[@]+"${LIST_RS_OUT[@]}"})
 all_rs=()
 list_rs 'crates/'
 all_rs=(${LIST_RS_OUT[@]+"${LIST_RS_OUT[@]}"})
+core_rs=()
+list_rs 'crates/core/src/'
+core_rs=(${LIST_RS_OUT[@]+"${LIST_RS_OUT[@]}"})
 
 if [ "${#rs_files[@]}" -eq 0 ] || ! sentinel_ok "${SENTINEL}"; then
   log "error: no target files or ${SENTINEL} is missing; cannot inspect"
@@ -816,10 +929,29 @@ else
   fi
 fi
 
-code="$(combine "${V_CODE}" "${V_CODE_B}")"
+# 群 C: 契約 trait の crate の SQL・ロック・誤りコード（DPOL-37）。
+V_CODE_C=2
+if [ "${#core_rs[@]}" -eq 0 ] || ! sentinel_ok "${CSENTINEL}"; then
+  log "error: no files under crates/core/src/ or ${CSENTINEL} is missing; cannot inspect"
+else
+  log "scope C: all *.rs under crates/core/src/ (words); quoted 5-char codes only in ${CSCOPE}; exclude=comments and #[cfg(test)] items"
+  outc="${TMP_DIR}/scan-c.out"
+  if ! scan_c "${outc}" "${core_rs[@]}"; then
+    log "error: scan failed; cannot inspect"
+  elif ! verdict_c "${outc}"; then
+    log "error: cannot read the scan result"
+    V_CODE_C=2
+  else
+    log "W2 (SQL, lock words and error codes in the contract trait crate): ${V_W2}; scan errors: ${V_ERRC}; files: ${#core_rs[@]}"
+    awk -F'\t' '$1 == "W2" || $1 == "ERR" { print "  " $1 ": " $2 ($3 != "" ? " " $3 : "") }' "${outc}" >&2
+    log "reference only (not counted): X1 (comments)=${V_X1C} X2 (#[cfg(test)] items)=${V_X2C} X3 (quoted codes outside db_contract)=${V_X3}"
+  fi
+fi
+
+code="$(combine "${V_CODE}" "${V_CODE_B}" "${V_CODE_C}")"
 case "${code}" in
-  0) log "ok: no DB-specific words in the contract test body; no generic CRUD trait" ;;
-  1) log "violation: DB-specific words or a generic CRUD trait found" ;;
+  0) log "ok: no DB-specific words in the contract test body or the contract trait crate; no generic CRUD trait" ;;
+  1) log "violation: DB-specific words (W1 or W2) or a generic CRUD trait found" ;;
   *) log "cannot inspect: the scan was incomplete" ;;
 esac
 exit "${code}"

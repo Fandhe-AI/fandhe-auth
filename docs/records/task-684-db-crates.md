@@ -283,3 +283,61 @@ DB の層の独立 repo は 0 個（下の証拠の範囲で）。
 - 参照実装は試験専用で、組込み先の実装の代わりにならない。組込み先の側は見ていない。
 - 契約の変更を 1 つの PR に入れることを規約にするか、機械の検査を置くかは、この段では決めていない。
 - `DPOL-37`・`DPOL-38` のステータスは変えない（`ACPT-7`・`CG-2`）。
+
+## 3/8 契約 trait の crate の依存の確かめ（#1058）
+
+### 1. 目的と範囲
+
+- 契約 trait を置く crate が SQL・ロック・誤りコードを持たないことを、検査の結果で示す（`DPOL-37`。分け方は `DPOL-38`）。
+- 対象は、Issue の読み替えの節（2026-12-22 の利用者の決定）に従い、契約 trait を今置いている `fandhe-auth-core`。
+- 範囲外: 契約テストの依存と `Ops` を公開する条件（#1059）。
+
+### 2. 基準
+
+- 実行時の base: `origin/main` の `d564dfb9`。
+- spec の pin: `e28b49f5`（`docs/spec`）。
+- ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、rustc 1.100.0 (0ef1bc386 2026-11-09)。
+
+### 3. 測り方と結果
+
+| 順 | コマンド | 終了コード | 出力の要点 |
+|---|---|---|---|
+| 1 | `scripts/check-db-contract.sh`（変更前） | 0 | W1・G1〜G3 が 0、約 9 秒 |
+| 2 | `scripts/check-db-contract.sh`（群 C を足した後） | 0 | W1・W2・G1〜G3 が 0、走査の誤り 0。W2 の対象 428 ファイル。参考は X1=5・X2=13・X3=147。約 19 秒 |
+| 3 | `make lib-deps` | 0 | 本体の crate の依存に禁止の crate が無い |
+| 4 | `make core-deps` | 0 | core の依存の検査 |
+| 5 | `cargo tree --locked -p fandhe-auth-core -e normal,build --target all --depth 1 --prefix none` | 0 | 直接の依存は `fandhe-auth-secret`・`psl`・`subtle` |
+| 6 | `make check`・`make lint`・`make build` | 0 | 警告の行は `build` で 0 件 |
+| 7 | `make test` | 0 | 成功 5313・失敗 0・無視 247。`store_error` の単体試験を含む |
+
+### 4. 見る点と検査の対応
+
+| 見る点 | 検査 | この段の変更 |
+|---|---|---|
+| DB ドライバー・非同期ランタイムへの依存（推移を含む） | `make lib-deps`・`make core-deps`（`make lint` からも流れる） | なし（結果を引く） |
+| trait の形（汎用 CRUD、SQL を指す引数名・型） | `make db-contract` の G1〜G3 | なし（結果を引く） |
+| `StoreError`・`Rejection` の表示に DB の語が出ない | `crates/core/src/db_contract/store_error.rs` の単体試験（`make test`） | なし（結果を引く） |
+| core のソースに SQL・ロック・SQLSTATE の直書きが無い | `make db-contract` の W2 | 足した |
+
+W1 の範囲（`AUDB-81`）は広げず、規則の ID を W2 に分けた。W2 の語の一覧は W1 と同じものを使う。
+引用符で囲んだ 5 文字のコードは `db_contract` の下だけを合否に入れる。外の 147 件は参考（X3）で、1 件ずつの分類は記録していない。
+
+### 5. 陰性対照
+
+`crates/core/src/db_contract/audit.rs` の末尾に `"SKIP LOCKED"` を含む定数を一時的に足すと、W2 が 1 件（`SKIP_LOCKED`）で
+終了コード 1 になった。戻した後、`crates/` の差は無い状態を確かめてから作業を続けた。
+違反・合格・検査不能の見本は、script の自己試験が毎回流す。
+
+### 6. 判定の欄（人が記入）
+
+| 照合 | 判定 | 記入者・日付 |
+|---|---|---|
+| 契約 trait の crate が SQL・ロック・誤りコードを持たない | | |
+| 依存の検査で確かめている | | |
+
+### 7. 限界と残り
+
+- W2 は発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない。行をまたぐ語、`concat!`・マクロ・連結、小文字の SQL、
+  引用符の無いコード、一覧に無いロックの語、`db_contract` の外のコードの直書きは見えない。
+- W2 の範囲と語の一覧は Claude の案で、人の確認は未実施。
+- 残り: #1059。`DPOL-37`・`DPOL-38` のステータスは変えない（`ACPT-7`・`CG-2`）。

@@ -163,8 +163,8 @@ html-scan: ## HTML の出力が SafeHtml に限られることの走査（合否
 secret-impl: ## 秘密値の型の実装の数の走査（合否は S1 がちょうど 1 件で crates/secret の下・S2 が 0 件。R1・R2 は参考。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-secret-impl.sh
 	@scripts/check-secret-impl.sh
 
-# db-contract は暫定の名前（人が決める）。make check（CI の check ジョブ）からも呼ばれる（TASK-584 8/8）。AUDB-1・AUDB-3・TASK-584 (6/8・7/8)。
-db-contract: ## 契約テストの本体の DB 固有の語（W1）と汎用 CRUD の trait（G1〜G3）の走査（合否は W1・G1〜G3 が 0 件。X1・X2 は参考。自己試験つき。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-db-contract.sh
+# db-contract は暫定の名前（人が決める）。make check（CI の check ジョブ）からも呼ばれる（TASK-584 8/8）。AUDB-1・AUDB-3・TASK-584 (6/8・7/8)。W2 は DPOL-37・TASK-684 (3/8)。
+db-contract: ## 契約テストの本体の DB 固有の語（W1）・契約 trait の crate の SQL・ロック・誤りコード（W2）・汎用 CRUD の trait（G1〜G3）の走査（合否は W1・W2・G1〜G3 が 0 件。X1〜X3 は参考。自己試験つき。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-db-contract.sh
 	@scripts/check-db-contract.sh
 
 # audit-ids は暫定の名前（人が決める）。make check（CI の check ジョブ）からも呼ばれる（TASK-785 4/4）。AAUD-42・TASK-785 (2/4)。
