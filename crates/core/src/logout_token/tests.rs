@@ -1,15 +1,18 @@
 //! Logout Token の組み立ての試験（`RVPG-7`。〔モック〕）。通っても確定にしない（ACPT-7）。
 
 use super::*;
+use crate::auth_config::AuthConfig;
 use crate::dpop::json_shape::top_level_members;
 use crate::purity_frame::{Generated, config, same_output};
 use proptest::prelude::*;
+use std::time::Duration;
 
 const NOW_MS: i64 = 1_700_000_000_000;
 
-/// 合成の期限の長さ。要求値でも既定値でもない。
-fn lifetime(secs: u32) -> LogoutTokenLifetime {
-    LogoutTokenLifetime::from_secs(secs).expect("non zero")
+/// 既定の許容幅のまま、期限の長さだけを変えた設定から作る。
+fn lifetime(secs: u64) -> LogoutTokenLifetime {
+    let config = AuthConfig::new().with_logout_token_lifetime(Duration::from_secs(secs));
+    LogoutTokenLifetime::from_config(&config).expect("accepted")
 }
 
 fn payload_of(claims: &LogoutTokenClaims, now_ms: i64) -> SecretString {
@@ -69,8 +72,7 @@ fn empty_string_fields_are_rejected() {
 }
 
 #[test]
-fn zero_lifetime_and_negative_time_are_rejected() {
-    assert!(LogoutTokenLifetime::from_secs(0).is_err());
+fn negative_time_is_rejected() {
     let claims = LogoutTokenClaims::new(parts()).unwrap();
     for now_ms in [-1, i64::MIN] {
         assert!(claims.to_json_payload(now_ms, lifetime(120)).is_err());
@@ -91,7 +93,7 @@ fn iat_is_floor_of_send_time_and_exp_adds_lifetime() {
 fn extreme_times_do_not_panic() {
     let claims = LogoutTokenClaims::new(parts()).unwrap();
     for now_ms in [0, i64::MAX] {
-        assert!(claims.to_json_payload(now_ms, lifetime(u32::MAX)).is_ok());
+        assert!(claims.to_json_payload(now_ms, lifetime(120)).is_ok());
     }
 }
 
@@ -101,7 +103,7 @@ proptest! {
     /// `DPOL-3`・`RVPG-9`: 時刻は引数だけで決まり、作った時点で期限切れにならない。
     #[test]
     fn dpol3_send_times_depend_only_on_arguments(
-        g in (0i64.., 1u32..).prop_map(Generated)
+        g in (0i64.., 10u64..=120).prop_map(Generated)
     ) {
         let (now_ms, secs) = g.0;
         let claims = LogoutTokenClaims::new(parts()).unwrap();
@@ -159,4 +161,71 @@ fn debug_does_not_show_values() {
     let c = LogoutTokenClaims::new(parts()).unwrap();
     let shown = format!("{c:?}");
     assert!(!shown.contains("user-1") && !shown.contains("sid-1"));
+}
+
+/// 期限と許容幅を設定して検査する。`None` は既定のまま。
+fn check(
+    lifetime: Option<Duration>,
+    skew: Option<Duration>,
+) -> Result<u64, LogoutTokenLifetimeError> {
+    let mut config = AuthConfig::new();
+    if let Some(value) = lifetime {
+        config = config.with_logout_token_lifetime(value);
+    }
+    if let Some(value) = skew {
+        config = config.with_logout_receiver_clock_skew(value);
+    }
+    LogoutTokenLifetime::from_config(&config).map(|l| l.0)
+}
+
+fn secs(value: u64) -> Option<Duration> {
+    Some(Duration::from_secs(value))
+}
+
+fn millis(value: u64) -> Option<Duration> {
+    Some(Duration::from_millis(value))
+}
+
+/// `RVPG-9`: 既定は 120 秒で、短くする側だけを受ける。〔モック〕
+#[test]
+fn rvpg9_lifetime_is_120_by_default_and_only_shortens() {
+    use LogoutTokenLifetimeError::{NotWholeSeconds, TooLong, TooShort};
+    assert_eq!(check(None, None), Ok(120));
+    assert_eq!(check(secs(120), None), Ok(120));
+    assert_eq!(check(secs(121), None), Err(TooLong));
+    assert_eq!(check(millis(120_500), None), Err(TooLong));
+    assert_eq!(check(Some(Duration::MAX), None), Err(TooLong));
+    assert_eq!(check(secs(10), None), Ok(10));
+    assert_eq!(check(secs(9), None), Err(TooShort));
+    assert_eq!(check(secs(0), None), Err(TooShort));
+    assert_eq!(check(millis(10_500), None), Err(NotWholeSeconds));
+}
+
+/// `RVPG-9`・`CLM-20`: 許容幅は 5 秒以上で、期限は許容幅の 2 倍以上。〔モック〕
+#[test]
+fn rvpg9_receiver_skew_bounds_the_lifetime() {
+    use LogoutTokenLifetimeError::{ReceiverSkewTooShort, TooShort};
+    assert_eq!(check(None, millis(4_999)), Err(ReceiverSkewTooShort));
+    assert_eq!(check(None, secs(0)), Err(ReceiverSkewTooShort));
+    assert_eq!(check(secs(12), secs(6)), Ok(12));
+    assert_eq!(check(secs(11), secs(6)), Err(TooShort));
+    assert_eq!(check(secs(11), millis(5_501)), Err(TooShort));
+    assert_eq!(check(None, secs(60)), Ok(120));
+    assert_eq!(check(None, millis(60_001)), Err(TooShort));
+    assert_eq!(check(None, Some(Duration::MAX)), Err(TooShort));
+}
+
+#[test]
+fn lifetime_error_does_not_show_values() {
+    let cases = [
+        check(secs(987_654), None),
+        check(None, millis(4_321)),
+        check(millis(10_987), None),
+        check(None, secs(876_543)),
+    ];
+    for case in cases {
+        let error = case.expect_err("rejected");
+        let shown = format!("{error:?} {error}");
+        assert!(!shown.chars().any(|c| c.is_ascii_digit()), "value shown");
+    }
 }

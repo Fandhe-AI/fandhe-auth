@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の設定の型 `AuthConfig` に `logout_token_lifetime`（`exp − iat`。既定 120 秒）と `logout_receiver_clock_skew`（受け手の時計のずれの許容幅。既定は T_skew の初期値）を足し、`with_logout_token_lifetime`・`with_logout_receiver_clock_skew` と同名の読み出しを公開した（`TASK-379` 6/8・`RVPG-9`・`CLM-20`）。名前は仮称で人の確認待ち。
+  欄は非公開で既定値があり、既存の利用側のコードは変えずに済む。設定の型の変更は互換を保つ追加の対象外に含めないため、印を付ける側に倒した。設定値の検査はまだ `validate` から呼ばない（#5294）。
+  移行: 不要。
 - `fandhe-auth-core` の `outbound_http` に、接続に絞った外向き通信の口 `ConnectionOutbound` を追加した（`TASK-723` 3/10・`HOST-8`・`HOST-9`・`PLG-22`）。`send` の前に接続の許可リストを通し、外れた要求は内側の口を呼ばずに `Denied` を返す。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::pairwise_id`（`cases`〔3 件〕・`use_order::use_order_cases`・`tamper::tamper_cases`・複数プロセスの枠 `race` と、試験専用の `PairwiseIdReadBack`・`PairwiseTamperProbe`）を追加した（`TASK-707` 5/8・`AUDB-72`・`LIB-12`）。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
