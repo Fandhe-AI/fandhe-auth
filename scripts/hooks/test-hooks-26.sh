@@ -230,4 +230,63 @@ cp "${de_real_deny}" "${de_root}/deny.toml"
 de_run "real deny.toml passes on its deadline day" 0 2027-06-12
 de_run "real deny.toml fails the day after" 1 2027-06-13
 
+# ---- check-deny-settings.sh（`make deny-settings`。#7500） ----
+ds_src="${HOOKS_DIR}/../check-deny-settings.sh"
+ds_fx() {
+  de_fx
+  cp "${ds_src}" "${de_root}/scripts/"
+  cp "${de_real_deny}" "${de_root}/deny.toml"
+}
+ds_run() { # <名前> <期待の終了コード> [引数...]
+  local name="$1" want="$2" rc=0
+  shift 2
+  "${HOOK_BASH}" scripts/check-deny-settings.sh ${@+"$@"} > "${work_dir}/out" 2> "${work_dir}/err" || rc=$?
+  if [ "${rc}" -eq "${want}" ]; then
+    pass "check-deny-settings: ${name}"
+  else
+    fail "check-deny-settings: ${name}" "exit ${rc} (expected ${want})" "stdout: $(cat "${work_dir}/out")" "stderr: $(cat "${work_dir}/err")"
+  fi
+}
+ds_edit() { # <sed の式>
+  sed "$1" "${de_real_deny}" > "${de_root}/deny.toml"
+}
+
+ds_fx
+ds_run "the deny.toml of this repo passes" 0
+ds_run "arguments are rejected" 2 extra
+# <名前>|<sed の式>。repo の deny.toml を 1 か所だけ緩める
+while IFS='|' read -r ds_name ds_expr; do
+  ds_edit "${ds_expr}"
+  ds_run "relaxation is rejected: ${ds_name}" 1
+done <<'CASES'
+ignore added|s/^ignore = \[\]$/ignore = ["RUSTSEC-2099-0001"]/
+skip added|s/^wildcards = "deny"$/&\nskip = ["a@1.0.0"]/
+skip-tree added|s/^wildcards = "deny"$/&\nskip-tree = ["a"]/
+yanked|s/^yanked = "deny"$/yanked = "warn"/
+unmaintained|s/^unmaintained = "all"$/unmaintained = "none"/
+unsound|s/^unsound = "all"$/unsound = "none"/
+unknown-git|s/^unknown-git = "deny"$/unknown-git = "allow"/
+unknown-registry|s/^unknown-registry = "deny"$/unknown-registry = "allow"/
+wildcards|s/^wildcards = "deny"$/wildcards = "allow"/
+confidence|s/^confidence-threshold = 0.8$/confidence-threshold = 0.1/
+allow-git|s|^allow-git = \[\]$|allow-git = ["https://example.invalid/x"]|
+allow-wildcard-paths|s/^wildcards = "deny"$/&\nallow-wildcard-paths = true/
+graph exclude|s/^all-features = true$/&\nexclude = ["x"]/
+missing value|/^yanked = "deny"$/d
+CASES
+ds_edit 's/^wildcards = "deny"$/&\nsecret-crate-name = true/'
+ds_run "an unknown key is rejected" 1
+if grep -qF -e secret-crate-name -e "${de_root}" "${work_dir}/out" "${work_dir}/err"; then
+  fail "check-deny-settings: output has no name from deny.toml or path" "$(cat "${work_dir}/out")"
+else
+  pass "check-deny-settings: output has no name from deny.toml or path"
+fi
+printf '[advisories\n' > "${de_root}/deny.toml"
+ds_run "broken TOML is unusable" 2
+rm -f "${de_root}/deny.toml"
+ds_run "missing deny.toml is unusable" 2
+cp "${de_real_deny}" "${de_root}/real.toml"
+ln -s real.toml "${de_root}/deny.toml"
+ds_run "symlinked deny.toml is unusable" 2
+
 finish "part 26"
