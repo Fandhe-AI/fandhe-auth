@@ -30,7 +30,7 @@ spec の本文は写さず ID で引く。正は spec repo の `04-behavior/` �
 | ファイル | 内容 | 状態 |
 |---|---|---|
 | `README.md` | 入口・目次・全体の様式 | 作成済み（#225） |
-| [preparation.md](preparation.md) | 構成の準備 | 骨子を作成済み（#225）。機材の節は未作成（#228） |
+| [preparation.md](preparation.md) | 構成の準備 | 骨子を作成済み（#225）。機材の節を作成済み（#228） |
 | [procedures.md](procedures.md) | 画面向けの手順の入口（共通の決まり、統合の方針、出典の対応表） | 作成済み（#226） |
 | [procedures/passkey.md](procedures/passkey.md) | Cookie と passkey の手順 | 作成済み（#226） |
 | [procedures/sso-session-csrf.md](procedures/sso-session-csrf.md) | SSO・適合性テスト・セッション・CSRF の手順 | 作成済み（#226） |
@@ -78,6 +78,7 @@ spec の本文は写さず ID で引く。正は spec repo の `04-behavior/` �
 - 記録の欄は [../status-change/record-format.md](../status-change/record-format.md) の〔人の操作〕の欄と食い違わせない。欄の定義は [record-form.md](record-form.md) が持つ。
 - 組込み先が流す実施の記録の原本は、次の 6 項目を持つ（`D-2026-12-07-6`・`D-2026-12-07-7`）: 固定した本体の版（commit）、段ごとの ID と合否、ブラウザと authenticator の組と組ごとの回数、〔仮想〕〔人の操作〕〔実機〕の印、実施日、受け取りの記録の置き場。
 - auth の照合の記録は、本体の版・段ごとの合否・照合の日付・判定者の 4 項目である（`D-2026-12-07-7`）。印は合否の値に添える（`D-2026-12-07-8`。書き方は `D-2026-12-08-3` と `D-2026-12-09-2` の (3)(Z-04)）。[record-form.md](record-form.md) は組込み先の原本の 6 項目に当たる欄と印の欄を持つ。照合の記録の照合の日付と判定者の欄は置かない（同「受け取りの記録との対応」）。
+  - この 4 項目は照合の記録（置き場は `D-2026-12-09-2` の (3)(Z-02)）の側が持つ。そちらで落とさない。
 
 ## 項目を足すタスク
 
