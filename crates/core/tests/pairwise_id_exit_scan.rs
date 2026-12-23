@@ -6,7 +6,7 @@
 //! `TASK-708` で呼び出し元を結線するときは E1 と E6 の表を意図して更新する（E2〜E5 は緩めない）。
 //!
 //! 限界: マクロが作るコード・`include!`・`#[path]`・依存先の crate・組込み先の実装は見えない。
-//! 値を持つ公開の欄・列挙子と、それを包む型を返す関数は見ない。`impl`・`trait` の頭の境界は `self` の無い関数で E3 に数えない。
+//! 値を持つ公開の欄・列挙子と、それを包む型を返す関数は見ない。`trait` の頭と、`self` の無い関数での `impl` の頭の境界は E3 に数えない。
 //! E5 は core と adapter-pg の 2 ファイルだけで、試験専用の `minimal-host` は E1〜E4 と E6 だけで見る。
 //! E6 は名前の照合で、鍵や store を包む型・`PairwiseIdStore` を継ぐ別の trait だけを名指して受ける関数と、
 //! 具体の実装の型だけを受ける関数は見ない。
@@ -74,7 +74,7 @@ const RETURNS: [(&str, &str); 24] = [
     (MEMORY, "find_pairwise_sid"),
 ];
 
-/// E3: 値を引数に取る関数（候補の受け取り・結果の組み立て・値の型の固有メソッド）。
+/// E3: 値を引数に取る関数（候補の受け取り・結果の組み立て・値の型の `impl` の `self`）。
 const TAKES: [(&str, &str); 18] = [
     (CORE, "new"),
     (CORE, "new"),
@@ -417,7 +417,7 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
                 }
             }
         }
-        // 値の型の固有メソッドの `self` は値の引数（値からの逆引きの口になりうる）。
+        // 値の型の `impl` の中の `self` は値の引数（値からの逆引きの口になりうる）。
         if let Some(b) = block
             && VALUES.contains(&b.owner.as_str())
             && input.iter().any(|x| x == "self")
