@@ -313,14 +313,14 @@ fn negative(row: &Row, from: TokenKind, to: TokenKind, alg: AllowedAlg, n: usize
     p.build(to, alg)
 }
 
-struct Outcome {
-    result: Result<(), Rejection>,
-    decode_calls: usize,
-    signature_calls: usize,
+pub(super) struct Outcome {
+    pub(super) result: Result<(), Rejection>,
+    pub(super) decode_calls: usize,
+    pub(super) signature_calls: usize,
 }
 
 /// 形・解析・ヘッダ・鍵の選び・署名・クレームの 6 段を通しで流す。
-fn run_input(input: &Input) -> Outcome {
+pub(super) fn run_input(input: &Input) -> Outcome {
     let port = StampPort {
         alg: input.port_alg,
         calls: Cell::new(0),
