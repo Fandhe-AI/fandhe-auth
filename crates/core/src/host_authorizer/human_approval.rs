@@ -83,7 +83,8 @@ const fn judge_conditions(action: AdminAction, input: HumanApprovalInput) -> Hum
         | AdminAction::Resume
         | AdminAction::Delete
         | AdminAction::IssueApiKey
-        | AdminAction::RevokeApiKey => false,
+        | AdminAction::RevokeApiKey
+        | AdminAction::DelegateApiKeyScope => false,
     };
     // 方法の種類は可否を変えない。
     let method_met = match method {
@@ -157,7 +158,7 @@ mod tests {
     assert_not_impl!(HumanApprovalOutcome: From<Decision>);
     assert_not_impl!(HumanApprovalInput: Default);
 
-    const ACTIONS: [AdminAction; 7] = [
+    const ACTIONS: [AdminAction; 8] = [
         AdminAction::Invite,
         AdminAction::Reinvite,
         AdminAction::Suspend,
@@ -165,6 +166,7 @@ mod tests {
         AdminAction::RevokeApiKey,
         AdminAction::Resume,
         AdminAction::Delete,
+        AdminAction::DelegateApiKeyScope,
     ];
     const METHODS: [Option<HumanConfirmationMethod>; 4] = [
         None,
@@ -240,8 +242,8 @@ mod tests {
                 passed += usize::from(got);
             }
         }
-        // 再招待 3、ほか 6 操作が各 4。
-        assert_eq!(passed, 27);
+        // 再招待 3、ほか 7 操作が各 4。
+        assert_eq!(passed, 31);
     }
 
     #[test]

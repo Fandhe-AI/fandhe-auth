@@ -86,3 +86,4 @@
 - `crates/core/src/jws_verify/logout_token_length_tests.rs` の `Built`（試験 module 内の非公開の型。署名済みの Logout Token を `SecretString` で持ち、取り出しは `expose` で検証の直前だけ。`Debug` は実装しない。TASK-355 5/6・SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
 - `fandhe-auth-adapter-pg` の `SessionRun`（`crates/adapter-pg/tests/common/storage_dump_session.rs`。試験用の型。手つかずの 1 件のセッション値と復号前の 32 バイトの 16 進を `SecretString` で持ち、`expose` は陽性対照の計算と束縛の直前だけ。`Debug` は実装しない。TASK-213 7/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/core/src/session_cookie/cookie_receiver.rs` の `Response`（ヘッダ値を `SecretString` で持つ。`Debug` なし。TASK-214 2/8・SECR-10・SECR-29。試験専用の入れ物）
+- `crates/core/tests/pending_authz_display_contract.rs` の `Observed`（試験の非公開の型。判定が出した表示の文字列を `SecretString` で持つ。`Debug` は実装しない。TASK-774 7/8・SECR-10・SECR-23・SECR-29。試験専用の入れ物）

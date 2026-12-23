@@ -15,12 +15,12 @@ use crate::db_contract::{
     SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
 };
 
-type Listed = Result<Vec<PrincipalSessionSummary>, StoreError>;
+pub(super) type Listed = Result<Vec<PrincipalSessionSummary>, StoreError>;
 type Decide = fn(Listed, i64) -> SessionListDisplay;
-type Scope = Result<Option<SessionAuthentication>, StoreError>;
+pub(super) type Scope = Result<Option<SessionAuthentication>, StoreError>;
 type Gate = fn(Scope) -> Result<(), SessionListDisplay>;
 
-const NOW: i64 = 1_000;
+pub(super) const NOW: i64 = 1_000;
 
 pub(super) fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
@@ -44,7 +44,7 @@ pub(super) fn viewer(id: &str, p: u8) -> AuthenticatedSession {
     AuthenticatedSession::new(session(id), principal(p))
 }
 
-fn summary(created: i64, expires: i64, current: bool) -> PrincipalSessionSummary {
+pub(super) fn summary(created: i64, expires: i64, current: bool) -> PrincipalSessionSummary {
     PrincipalSessionSummary::new(created, created + 1, created + 2, expires, current)
 }
 
@@ -75,22 +75,24 @@ const ROWS: [Row; 5] = [
     row("p2-a", 2, 50, 2_000, false),
 ];
 
-struct Call {
-    principal: PrincipalId,
+pub(super) struct Call {
+    pub(super) principal: PrincipalId,
     /// 渡されたセッションが期待どおりか。値は持たない。
-    current_is_expected: bool,
-    now_ms: i64,
+    pub(super) current_is_expected: bool,
+    pub(super) now_ms: i64,
 }
 
 #[derive(Default)]
-struct Fake {
-    calls: Mutex<Vec<Call>>,
+pub(super) struct Fake {
+    pub(super) calls: Mutex<Vec<Call>>,
     /// スコープの読み出しごとの（渡されたセッションが期待どおりか, 時刻）。
-    scope_calls: Mutex<Vec<(bool, i64)>>,
+    pub(super) scope_calls: Mutex<Vec<(bool, i64)>>,
     /// 2 つの照会で期待するセッション ID。
-    expected_current: &'static str,
+    pub(super) expected_current: &'static str,
     /// スコープの読み出しの結果。`None` は通常のスコープ。
-    scope: Option<Scope>,
+    pub(super) scope: Option<Scope>,
+    /// 一覧の照会の結果の差し替え。`None` は `ROWS` から返す。
+    pub(super) listed: Option<Listed>,
 }
 
 impl Fake {
@@ -100,6 +102,9 @@ impl Fake {
             current_is_expected: current.is_some_and(|c| c.expose() == self.expected_current),
             now_ms,
         });
+        if let Some(listed) = &self.listed {
+            return listed.clone();
+        }
         Ok(ROWS
             .iter()
             .filter(|r| principal(r.principal) == *who)

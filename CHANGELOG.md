@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` に、戻り先・保留した認可要求の表示・passkey の操作の開始・本人のセッションの一覧の 4 つの判定の契約テストを追加した（`TASK-774` 7/8・`LIB-12`。試験の中だけ）。
+  公開 API と既存の判定は変えない。組込み先が流す公開の契約の部品は作っていない。契約テストの追加は印を付ける側に倒した。
+  移行: 不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::connection_revocation_record_cases`（2 件）と、試験専用の読み返し `SessionRevocationReadBack`・`SessionRevocationEffects` を追加した（`TASK-754` 5/6・`AUDB-78`・`LIB-12`）。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 認証セッションの保存を実装する側は、新しい表を流すなら `SessionRevocationReadBack` を実装する（既定の実装は無い）。流さなければ変更は不要。
@@ -35,6 +38,10 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `AdminAction` に `DelegateApiKeyScope` を足し、`HostAuthorizer` を実装する側の義務に「知らない操作には `Ok(Decision::Allow)` を返さない」を足した（`TASK-767` 2/8・`AMTH-19`・`HOST-14`・`HOST-15`）。
+  この操作に限り、`ResourceId` は内部 ID ではなく API Key の scope の要素の文字列を持つ（`ResourceId` の「内部 ID に限る」の例外）。
+  `AdminAction` は `non_exhaustive` で、外の crate の `match` はそのままコンパイルできるが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。API Key の発行と照合の流れはまだ公開していない。
+  移行: `HostAuthorizer` の実装は、catch-all の腕が `Allow` を返していないかを確かめ、返していれば拒否に変える。`resource` を内部 ID として扱う処理（引き当て・記録など）があれば、`DelegateApiKeyScope` を分ける。scope を許可するときは、`actor` がその権限を今持つ場合だけ `Allow` を返す。
 - `fandhe-auth-core` の `DeviceRequestStore::start_device_request` の doc に、ユーザーコードの保存には `insert_unique_user_code` を使うことと、この口が HMAC の一意性を検査しないことを明記した（`TASK-504`・`DGRT-23`。シグネチャ・契約の変更なし）。
 - **破壊的変更**: workspace の版（`[workspace.package] version`。全 crate が従う）を `0.0.0` から `0.0.1` に上げた（`TASK-504` 4/8・`LIB-8`・`D-2026-12-17-3`。利用者の決定）。
   理由は、`DeviceRequestStore` に必須のメソッド `insert_unique_user_code` を足した破壊的変更を、`make api-diff` が版を上げた変更として通すため（`0.0.x` の上げは cargo の読みで major）。

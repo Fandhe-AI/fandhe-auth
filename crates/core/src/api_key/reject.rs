@@ -40,12 +40,12 @@ impl std::error::Error for ApiKeyRejected {}
 
 impl ApiKeyVerifyError {
     /// 外向きの値へ畳む唯一の道。wildcard を使わず、列挙子を足すとここがコンパイルで落ちる。
-    // TODO(TASK-767): scope 不足（AMTH-19）の拒否ができたら同じ形に畳む（AMTH-18）。
     pub(crate) fn fold(self) -> ApiKeyRejected {
         match self {
             Self::Format(ApiKeyFormatError::Shape | ApiKeyFormatError::Checksum)
             | Self::NotAccepted
-            | Self::Store(_) => ApiKeyRejected { reason: self },
+            | Self::Store(_)
+            | Self::Scope(_) => ApiKeyRejected { reason: self },
         }
     }
 }

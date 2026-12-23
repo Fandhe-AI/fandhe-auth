@@ -2,11 +2,13 @@
 
 use super::memory_store::{Flaw, MemoryApiKeyStore};
 use super::reject::ApiKeyRejected;
+use super::scope::ScopeRefusal;
 use super::store::*;
 use super::verify::ApiKeyVerifyError;
 use super::verify_tests::{EXP, Failing, mint, plain, prefix, put, verify};
 use super::*;
 use crate::db_contract::StoreError;
+use crate::host_authorizer::AdminDenyReason;
 
 assert_not_impl!(ApiKeyRejected: PartialEq);
 assert_not_impl!(ApiKeyRejected: Eq);
@@ -76,13 +78,14 @@ fn owner_id() -> crate::db_contract::PrincipalId {
     crate::db_contract::PrincipalId::new(vec![1]).unwrap()
 }
 
-const INTERNAL_NAMES: [&str; 6] = [
+const INTERNAL_NAMES: [&str; 7] = [
     "Format",
     "Shape",
     "Checksum",
     "NotAccepted",
     "Store",
     "Unknown",
+    "Scope",
 ];
 
 #[test]
@@ -123,6 +126,7 @@ fn amth18_internal_reasons_stay_distinct() {
             ApiKeyVerifyError::Format(ApiKeyFormatError::Checksum) => 1,
             ApiKeyVerifyError::NotAccepted => 2,
             ApiKeyVerifyError::Store(_) => 3,
+            ApiKeyVerifyError::Scope(_) => 4,
         };
         if !kinds.contains(&k) {
             kinds.push(k);
@@ -144,6 +148,8 @@ fn amth18_fold_covers_every_internal_variant() {
         ApiKeyVerifyError::NotAccepted,
         ApiKeyVerifyError::Store(StoreError::Unknown),
         ApiKeyVerifyError::Store(StoreError::Retryable),
+        ApiKeyVerifyError::Scope(ScopeRefusal::NotInKey),
+        ApiKeyVerifyError::Scope(ScopeRefusal::Host(AdminDenyReason::Denied)),
     ];
     let texts: Vec<String> = all.iter().map(|e| e.fold().to_string()).collect();
     assert!(texts.iter().all(|t| *t == texts[0]));
