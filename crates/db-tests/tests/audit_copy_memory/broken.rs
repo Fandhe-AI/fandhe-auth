@@ -3,8 +3,8 @@
 
 use fandhe_auth_core::db_contract::{
     AuditCopyDifference, AuditCopyFinding, AuditCopyKey, AuditCopyReconcileError,
-    AuditCopyReconciler, AuditCopyReport, AuditKind, AuditRecordFields, AuditStore, NewAuditEntry,
-    StoreError,
+    AuditCopyReconciler, AuditCopyReport, AuditKind, AuditRecordFields, AuditSource, AuditStore,
+    NewAuditEntry, StoreError,
 };
 use fandhe_auth_db_tests::contract::audit::copy::{
     AuditCopyRewriteScope, AuditCopyTamperProbe, copy_cases,
@@ -30,6 +30,8 @@ enum Field {
     Target,
     Detail,
     Source,
+    /// 接続元のうちクライアントのアドレスだけ。
+    SourceClient,
     Issuance,
     Confirmation,
 }
@@ -45,6 +47,8 @@ enum Mode {
     /// 再び転送するたびに、送り済みの写しを行の現在の欄で上書きする。
     RetransferOverwrites,
     Skips(Field),
+    /// その欄が行か写しの片側に無いときだけ比べない。
+    SkipsOneSided(Field),
     FirstFindingOnly,
     WrongKey,
     ReportsMissingInCopy,
@@ -91,7 +95,10 @@ fn compared_bytes(mode: Mode, e: &NewAuditEntry) -> Vec<u8> {
     if let Some(v) = detail.as_ref().filter(|_| !skips(Field::Detail)) {
         f = f.with_detail(v.as_str());
     }
-    if let Some(v) = e.source().filter(|_| !skips(Field::Source)) {
+    let source = e
+        .source()
+        .map(|s| AuditSource::new(s.peer(), s.client().filter(|_| !skips(Field::SourceClient))));
+    if let Some(v) = source.as_ref().filter(|_| !skips(Field::Source)) {
         f = f.with_source(v);
     }
     if let Some(v) = e.issuance().filter(|_| !skips(Field::Issuance)) {
@@ -101,6 +108,28 @@ fn compared_bytes(mode: Mode, e: &NewAuditEntry) -> Vec<u8> {
         f = f.with_confirmation(v);
     }
     f.canonical_bytes().as_bytes().to_vec()
+}
+
+/// 任意の欄を持つか。種別と時刻は常にある。
+fn has(field: Field, e: &NewAuditEntry) -> bool {
+    match field {
+        Field::Kind | Field::AtMs => true,
+        Field::Actor => e.actor().is_some(),
+        Field::Target => e.target().is_some(),
+        Field::Detail => e.detail().is_some(),
+        Field::Source => e.source().is_some(),
+        Field::SourceClient => e.source().is_some_and(|s| s.client().is_some()),
+        Field::Issuance => e.issuance().is_some(),
+        Field::Confirmation => e.confirmation().is_some(),
+    }
+}
+
+fn differs(mode: Mode, stored: &NewAuditEntry, copied: &NewAuditEntry) -> bool {
+    let mode = match mode {
+        Mode::SkipsOneSided(f) if has(f, stored) != has(f, copied) => Mode::Skips(f),
+        other => other,
+    };
+    compared_bytes(mode, stored) != compared_bytes(mode, copied)
 }
 
 impl AuditStore for Broken {
@@ -182,8 +211,7 @@ impl Broken {
                 Mode::PendingAsCopy => &row.pending,
                 _ => copy,
             };
-            let differs = compared_bytes(mode, stored) != compared_bytes(mode, copied);
-            if differs || mode == Mode::AllMismatch {
+            if differs(mode, stored, copied) || mode == Mode::AllMismatch {
                 let difference = match mode {
                     Mode::ReportsMissingInCopy => AuditCopyDifference::MissingInCopy,
                     _ => AuditCopyDifference::Mismatch,
@@ -238,20 +266,76 @@ fn failed_ids(report: &Report) -> Vec<&'static str> {
 }
 
 /// 比べ忘れる欄と、理由に出るはずの組のラベル。
-const SKIPPED: [(Field, &[&str]); 8] = [
+const SKIPPED: [(Field, &[&str]); 9] = [
     (Field::Kind, &["kind"]),
     (Field::AtMs, &["at_ms"]),
-    (Field::Actor, &["actor"]),
-    (Field::Target, &["target_id", "target_variant"]),
-    (Field::Detail, &["detail"]),
-    (Field::Source, &["source_peer", "source_client"]),
+    (Field::Actor, &["actor", "actor_removed", "actor_added"]),
+    (
+        Field::Target,
+        &[
+            "target_id",
+            "target_variant",
+            "target_removed",
+            "target_added",
+        ],
+    ),
+    (Field::Detail, &["detail", "detail_removed", "detail_added"]),
+    (
+        Field::Source,
+        &[
+            "source_peer",
+            "source_client",
+            "source_removed",
+            "source_added",
+            "source_client_removed",
+            "source_client_added",
+        ],
+    ),
+    (
+        Field::SourceClient,
+        &[
+            "source_client",
+            "source_client_removed",
+            "source_client_added",
+        ],
+    ),
     (
         Field::Issuance,
-        &["client_id", "sid", "authn_internal", "authn_sector"],
+        &[
+            "client_id",
+            "sid",
+            "authn_internal",
+            "authn_sector",
+            "issuance_removed",
+            "issuance_added",
+        ],
     ),
     (
         Field::Confirmation,
-        &["confirmed", "confirm_method", "confirm_id"],
+        &[
+            "confirmed",
+            "confirm_method",
+            "confirm_id",
+            "confirmation_removed",
+            "confirmation_added",
+        ],
+    ),
+];
+
+/// 片側に無いと比べ忘れる欄と、理由に出るはずの組のラベル。
+const SKIPPED_ONE_SIDED: [(Field, &[&str]); 7] = [
+    (Field::Actor, &["actor_removed", "actor_added"]),
+    (Field::Target, &["target_removed", "target_added"]),
+    (Field::Detail, &["detail_removed", "detail_added"]),
+    (Field::Source, &["source_removed", "source_added"]),
+    (
+        Field::SourceClient,
+        &["source_client_removed", "source_client_added"],
+    ),
+    (Field::Issuance, &["issuance_removed", "issuance_added"]),
+    (
+        Field::Confirmation,
+        &["confirmation_removed", "confirmation_added"],
     ),
 ];
 
@@ -272,6 +356,7 @@ fn expectations() -> Vec<(Mode, &'static [&'static str])> {
         (Mode::AppendUnknown, &ALL),
     ];
     v.extend(SKIPPED.map(|(f, _)| (Mode::Skips(f), &REWRITES[..])));
+    v.extend(SKIPPED_ONE_SIDED.map(|(f, _)| (Mode::SkipsOneSided(f), &REWRITES[..])));
     v
 }
 
@@ -285,13 +370,15 @@ fn aaud_29_broken_reconcilers_fail_the_expected_cases() {
 
 #[test]
 fn aaud_29_a_skipped_field_is_named_in_the_reason() {
-    for (field, labels) in SKIPPED {
+    let skipped = SKIPPED.map(|(f, labels)| (Mode::Skips(f), labels));
+    let one_sided = SKIPPED_ONE_SIDED.map(|(f, labels)| (Mode::SkipsOneSided(f), labels));
+    for (mode, labels) in skipped.into_iter().chain(one_sided) {
         let want = format!(
             "after rewrite: not reported as one mismatch {labels:?}, differences on other records 0"
         );
-        for outcome in run(Mode::Skips(field)).outcomes {
+        for outcome in run(mode).outcomes {
             if outcome.id != UNTOUCHED {
-                assert_eq!(outcome.failure.as_deref(), Some(want.as_str()), "{field:?}");
+                assert_eq!(outcome.failure.as_deref(), Some(want.as_str()), "{mode:?}");
             }
         }
     }

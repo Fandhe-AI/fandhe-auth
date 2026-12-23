@@ -87,6 +87,19 @@ struct Rewrite {
     rewritten: NewAuditEntry,
 }
 
+/// 行に付けない任意の欄。
+#[derive(Clone, Copy, PartialEq)]
+enum Omitted {
+    Actor,
+    Target,
+    Detail,
+    Source,
+    /// 接続元のうちクライアントのアドレスだけ。
+    SourceClient,
+    Issuance,
+    Confirmation,
+}
+
 /// 全ての欄を持つ行の、差し替えられる部分。
 #[derive(Clone)]
 struct Parts {
@@ -102,6 +115,7 @@ struct Parts {
     confirmed: bool,
     method: AuditConfirmationMethod,
     confirm_id: &'static str,
+    omitted: Option<Omitted>,
 }
 
 impl Parts {
@@ -118,31 +132,47 @@ impl Parts {
             confirmed: true,
             method: AuditConfirmationMethod::InPerson,
             confirm_id: "conf-copy",
+            omitted: None,
         }
     }
 
     fn entry(&self) -> NewAuditEntry {
+        let has = |field| self.omitted != Some(field);
         let [client, sid, internal, sector] = self.issuance;
-        NewAuditEntry::new(self.kind, self.at_ms)
-            .with_actor(AuditActor::Principal(
+        let mut e = NewAuditEntry::new(self.kind, self.at_ms);
+        if has(Omitted::Actor) {
+            e = e.with_actor(AuditActor::Principal(
                 PrincipalId::new(self.actor.to_vec()).expect("principal id"),
-            ))
-            .with_target(self.target.clone())
-            .with_detail(self.detail)
-            .with_source(src(self.peer, Some(self.client)))
-            .with_issuance(AuditIssuance::new(
+            ));
+        }
+        if has(Omitted::Target) {
+            e = e.with_target(self.target.clone());
+        }
+        if has(Omitted::Detail) {
+            e = e.with_detail(self.detail);
+        }
+        if has(Omitted::Source) {
+            let client = has(Omitted::SourceClient).then_some(self.client);
+            e = e.with_source(src(self.peer, client));
+        }
+        if has(Omitted::Issuance) {
+            e = e.with_issuance(AuditIssuance::new(
                 AuditClientId::new(vec![0x10, client]).expect("id"),
                 AuditSid::new(vec![0x20, sid]).expect("id"),
                 AuditAuthnEventPair::new(
                     AuditAuthnEventId::new(vec![0x30, internal]).expect("id"),
                     AuditSectorAuthnEventId::new(vec![0x40, sector]).expect("id"),
                 ),
-            ))
-            .with_confirmation(AuditConfirmation::new(
+            ));
+        }
+        if has(Omitted::Confirmation) {
+            e = e.with_confirmation(AuditConfirmation::new(
                 self.confirmed,
                 self.method,
                 AuditConfirmationId::new(self.confirm_id).expect("id"),
-            ))
+            ));
+        }
+        e
     }
 }
 
@@ -175,9 +205,30 @@ const SINGLE_FIELD_CHANGES: [Change; 15] = [
     ("confirm_id", |p| p.confirm_id = "conf-copy-rewritten"),
 ];
 
+/// 任意の欄を 1 つだけ消す組と足す組のラベル、その欄、変わる項目の数。
+const OPTIONAL_FIELDS: [(&str, &str, Omitted, usize); 7] = [
+    ("actor_removed", "actor_added", Omitted::Actor, 1),
+    ("target_removed", "target_added", Omitted::Target, 1),
+    ("detail_removed", "detail_added", Omitted::Detail, 1),
+    ("source_removed", "source_added", Omitted::Source, 2),
+    (
+        "source_client_removed",
+        "source_client_added",
+        Omitted::SourceClient,
+        1,
+    ),
+    ("issuance_removed", "issuance_added", Omitted::Issuance, 4),
+    (
+        "confirmation_removed",
+        "confirmation_added",
+        Omitted::Confirmation,
+        3,
+    ),
+];
+
 const REWRITE_BASE_MS: i64 = 1_700_000_100_000;
 
-/// 書き換えの 17 組。1 欄ずつの 15 組と、任意の欄を全部消す組・全部足す組。
+/// 書き換えの 31 組。値を 1 欄ずつ変える 15 組、任意の欄を 1 つだけ消す・足す 14 組、全部消す組・全部足す組。
 fn rewrites() -> Vec<Rewrite> {
     let mut at_ms = REWRITE_BASE_MS;
     let mut out = Vec::new();
@@ -191,6 +242,24 @@ fn rewrites() -> Vec<Rewrite> {
             rewritten: rewritten.entry(),
         });
         at_ms += 1;
+    }
+    for (removed, added, field, _) in OPTIONAL_FIELDS {
+        for (label, remove) in [(removed, true), (added, false)] {
+            let full = Parts::base(at_ms);
+            let mut lacking = full.clone();
+            lacking.omitted = Some(field);
+            let (original, rewritten) = if remove {
+                (full, lacking)
+            } else {
+                (lacking, full)
+            };
+            out.push(Rewrite {
+                label,
+                original: original.entry(),
+                rewritten: rewritten.entry(),
+            });
+            at_ms += 1;
+        }
     }
     out.push(Rewrite {
         label: "cleared",
@@ -374,9 +443,9 @@ mod tests {
     #[test]
     fn rewrite_samples_are_distinct_and_single_field() {
         let targets = rewrites();
-        assert_eq!(targets.len(), 17);
+        assert_eq!(targets.len(), 31);
         let labels: HashSet<&str> = targets.iter().map(|r| r.label).collect();
-        assert_eq!(labels.len(), 17);
+        assert_eq!(labels.len(), 31);
 
         let others = untouched_entries();
         assert_eq!(others.len(), 16);
@@ -395,7 +464,10 @@ mod tests {
             let want = if matches!(r.label, "cleared" | "filled") {
                 12
             } else {
-                1
+                OPTIONAL_FIELDS
+                    .iter()
+                    .find(|(removed, added, ..)| [*removed, *added].contains(&r.label))
+                    .map_or(1, |f| f.3)
             };
             assert_eq!(changed, want, "{}", r.label);
         }
