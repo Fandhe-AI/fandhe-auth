@@ -146,3 +146,7 @@ base の木で、対象は core・secret・db-tests・client・plugin-oidc の `
 - 人が決めること: 載せ先（check か lint か）・ターゲット名・規則 ID・境界 B・T の判定、`AuditReadBack` を合否に入れるか、`AuthEvent` に内部 ID の欄を足すとき（`TASK-752`）の扱い。
 
 2026-12-15 の追記（上の表 B は記録した時点の文で、書き換えない）: `TASK-478` で内部の認証イベント ID の型（`AuditAuthnEventId`）ができ、4/4（#1365）で走査の T に固定の名前で足した。詳細は `task-478-dual-auth-event.md` の 4/4 の節。
+
+2026-12-22 の追記（上の文は記録した時点のもので、書き換えない）: `TASK-499` の 3/6（#576）で、内部 ID を運ぶ保存の側の口が増えた。
+`NewAuditEntry::canonical_bytes()`・`AuditRecordFields::canonical_bytes()` と `AuditCanonicalBytes::as_bytes()`（監査の写しの保存先へ渡す正規のバイト列。置き場は境界 B の `db_contract`）。
+`make audit-ids` は型名で見るため、バイト列の中の内部 ID は検出しない。この口の扱いは人のレビュー（`TASK-83`）の対象で、判定は（人）のまま。

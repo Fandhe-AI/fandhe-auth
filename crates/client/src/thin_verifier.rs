@@ -529,7 +529,6 @@ impl fmt::Debug for AcceptedClaims {
 }
 
 /// 段 5: クレーム。方針は段 2 で結び付いたものだけを使う。`now` は UNIX 秒で、時計は直接読まない。`exp <= now` は拒否し許容は置かない（`SIGN-17`）。
-// TODO(TASK-320): nonce・at_hash・コールバックの `iss` パラメータの照合。
 // TODO(TASK-672): ID トークンの `aud` が複数要素のときの `azp` の検査（OIDC Core 3.1.3.7）。3/6 以降で実装する。
 // TODO(TASK-672): 未来の `iat` の拒否（許容幅の扱いを決めてから 3/6 以降で実装する）。
 pub(crate) fn check_claims(

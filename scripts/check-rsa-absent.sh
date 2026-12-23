@@ -131,14 +131,16 @@ pkg_dir() {
 
 # rb_check <根にする crate の dir> <errfile>: judge_bans の行を出す。0 合格 / 1 違反（banned か error が 1 件以上）/ 2 読めない。
 rb_check() {
-  local out b
+  local out b nl=$'\n' re
   run_bans "$1" "$2"
   out="$(judge_bans "${RC}" "$2")" || return 2
   b="$(printf '%s\n' "${out}" | sed -n 's/^BANNED //p')"
   case "${b}" in '' | *[!0-9]*) return 2 ;; esac
   printf '%s\n' "${out}"
   [ "${b}" -eq 0 ] || return 1
-  if printf '%s\n' "${out}" | grep -q '^INFO [^ ]* error '; then return 1; fi
+  # パイプで grep -q に流さない（先に終わると書き手が Broken pipe になり、pipefail で判定が化ける。#7537）。
+  re="(^|${nl})INFO [^ ${nl}]* error "
+  if [[ "${out}" =~ ${re} ]]; then return 1; fi
 }
 
 # classify_tree <終了コード> <stdout のファイル> <stderr のファイル>: HIT / ABSENT / NONE を出す。それ以外は 2。
@@ -366,10 +368,14 @@ rb_fixture() {
 
 # rb_expect <id> <根の dir> <期待の終了コード> <期待の banned の件数> [期待の行]
 rb_expect() {
-  local got rc=0
+  local got rc=0 nl=$'\n' miss=0
   got="$(rb_check "$2" "${WORK}/rb.err")" || rc=$?
-  if [ "${rc}" -ne "$3" ] || ! printf '%s\n' "${got}" | grep -qx "BANNED $4" ||
-    { [ -n "${5-}" ] && ! printf '%s\n' "${got}" | grep -qx "$5"; }; then
+  # パイプで grep -q に流さない（先に終わると書き手が Broken pipe になり、pipefail で判定が化ける。#7537）。
+  case "${nl}${got}${nl}" in *"${nl}BANNED $4${nl}"*) ;; *) miss=1 ;; esac
+  if [ -n "${5-}" ]; then
+    case "${nl}${got}${nl}" in *"${nl}$5${nl}"*) ;; *) miss=1 ;; esac
+  fi
+  if [ "${rc}" -ne "$3" ] || [ "${miss}" -ne 0 ]; then
     log "FAIL selftest $1: rc=${rc} (expected rc=$3 banned=$4)"
     exit 1
   fi
@@ -539,7 +545,7 @@ main() {
   if [ "${unfit}" -ne 0 ]; then
     exit 2
   fi
-  if [ -n "${b_info}" ] && printf '%s\n' "${b_info}" | grep -q ' error '; then
+  if [[ "${b_info}" == *' error '* ]]; then
     log "ok: rsa is absent in bans and production tree; other bans errors remain, so DPOL-18 is not satisfied"
   else
     log "ok: rsa is absent in bans and production tree"
