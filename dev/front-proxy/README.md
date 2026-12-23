@@ -65,8 +65,9 @@ curl --cacert "$work/ca.crt" --resolve auth.example.test:18443:127.0.0.1 https:/
 | 上流の誤りの応答 | `proxy_intercept_errors off` |
 | キャッシュ | `proxy_cache off` |
 
-- HSTS は例外で、前段が全ての https の応答に 1 行だけ付け、上流の値は `proxy_hide_header` で落とす。値は `CSRF-53` の下限（`max-age=63072000; includeSubDomains`）で、平文の http の応答には付けない。
+- HSTS は例外で、前段が https の応答に 1 行だけ付け（版の無い要求を除く）、上流の値は `proxy_hide_header` で落とす。値は `CSRF-53` の下限（`max-age=63072000; includeSubDomains`）で、平文の http の応答には付けない。
 - 前段が自分で返す応答には `no-store` を付ける。上流へ転送中の誤りは `@front_error`、それより前（`location` を選ぶ前の誤り）と http の転送は server の階層の `add_header` で付ける。
+- 版の無い要求（HTTP/0.9）への応答は状態行もヘッダも持てないため、https でも HSTS と `no-store` が付かない（例外）。上の 2 項はこれを除く。
 - http の要求は上流へ渡さず、`https://auth.example.test:18443` への 301 にする。ホストは固定し、パスとクエリは受けたまま引き継ぐ。
 - SNI が無い・合わない TLS の接続は、ハンドシェイクで拒否する。
 - 許可していない `Host`（ホスト名の食い違い。要求行の絶対形式のホスト名との食い違いを含む）は 421 で、上流に渡さない。ポートは照合しないため、ポートだけが違う値は通り、`Host` は受けた値のまま上流に届く。
@@ -86,7 +87,7 @@ curl --cacert "$work/ca.crt" --resolve auth.example.test:18443:127.0.0.1 https:/
 
 ## 後続の段への注意
 
-- `add_header` は内側の階層に 1 つでもあると外側の指定が引き継がれない。`location` を足すときは HSTS も書く。
+- `add_header` は内側の階層に 1 つでもあると外側の指定が引き継がれない。上流へ転送する `location` を足すときは、HSTS の `add_header` と `proxy_hide_header Strict-Transport-Security` の両方を書く（後者が無いと、上流の値の行が前段の行より先に残る）。`no-store` と `error_page` も引き継がれないので、前段が返す誤りの扱いも合わせて書く。
 - https の server の階層に `error_page` を置かない。長すぎる要求行（414）や版の誤り（505）が 500 になる。
 - ブラウザでの `Secure`・`__Host-` の Cookie の保存と送信は未確認（7/8 #254）。
 - 7/8（#254）: HSTS を覚えたブラウザは、http を https に直すとき 80 以外の明示ポートを保つ（RFC 6797 §8.3）。`18443` を開いた後の `http://auth.example.test:18080/` は平文の待ち受けへの https になり失敗するので、301 は HSTS を覚える前に確かめる（ブラウザでは未確認）。
