@@ -14,7 +14,7 @@
 
 - `crates/core/src/logout_token/delivery.rs` は、POST、`application/x-www-form-urlencoded`、本文は `logout_token` の 1 項目とする。成功は HTTP 200 だけである。
 - これは `RVPG-10` が求める Back-Channel Logout 1.0 の 2.5 の形を保つもので、準拠の主張ではない。
-- core は通信しない。HTTP の送出と応答の記録は組込み先が行う（`D-2026-12-19-4`）。
+- core は通信しない。HTTP の送出と応答の記録は組込み先が行う（`D-2026-10-30-1`。`RVPG-10` の追記）。
 - 204 を成功に含めるかは未決である（`D-2026-12-19-4` の (5)(e)）。
 - `TASK-379` の 1/8〜7/8 の試験は〔モック〕の範囲で、適合性テスト（`ACPT-33`）の結果ではない。
 
@@ -26,8 +26,8 @@
 | 項目 | 作成時点の状態 | 根拠・受け持ち |
 | --- | --- | --- |
 | RFC 8935 の push 配送の準拠 | 配送の形を寄せていない。`application/secevent+jwt`・202 は使わない | `RVPG-10`・`D-2026-10-16-12` の (4)・除外事項 16 |
-| Back-Channel Logout 1.0 の「再送しない」勧めから外れる再送 | core には、送出ごとに `iat`・`exp` を取り直す発行の関数（`logout_token.rs`。`RVPG-9`）と、送信 outbox の貸し出し・完了の保存の契約（`db_contract/revocation.rs`）がある。送出と再送を実行する送信器は core に無い | `RVPG-10`・`RVPG-28`。`TASK-390`（#2710）・`TASK-391`（#2834） |
-| 標準に無い変更のフィード | core にあるのは保持期間の設定（`AuthConfig`）で、フィードの項目を読む契約は確認できていない。試験用の RP の stub に取得の模擬がある | `RVPG-10`・`RVPG-38`。`TASK-396`（#2701） |
+| Back-Channel Logout 1.0 の「再送しない」勧めから外れる再送 | core には、送出ごとに `iat`・`exp` を取り直す発行の関数（`logout_token.rs`。`RVPG-9`）、送信 outbox の貸し出し・完了の保存の契約（`db_contract/revocation.rs`）、再送の打ち切りと貸し出し期間の設定（`AuthConfig`）がある。失効の通知の送信器は、確かめた範囲では core に見つからない | `RVPG-10`・`RVPG-28`。`TASK-390`（#2710）・`TASK-391`（#2834） |
+| 標準に無い変更のフィード | core にあるのは保持期間の設定（`AuthConfig`）で、フィードの項目を読む契約は確かめた範囲では見つからない。試験用の RP の stub に取得の模擬がある | `RVPG-10`・`RVPG-38`。`TASK-396`（#2701） |
 | `logout_token` の `events` に足す独自のメンバー | 今の発行が `events` に入れるのは標準のイベント 1 つで、独自のメンバーは出さない。足した後も主張の外である | `RVPG-10`・`RVPG-13`。`TASK-381`・`TASK-382` |
 
 ## この記録に書かないもの
