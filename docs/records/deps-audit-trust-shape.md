@@ -46,6 +46,8 @@ main（Claude）は #7455 の `4655dbf2` の `ci.yml` の `deps-audit`、`Makefi
 
 説明文のとおり、CI のジョブは期限で自動では止まらない。`TASK-681` の追跡先は #1046（`TASK-681` 1/4）。
 
+2026-12-22 の追記（上の文と、この記録のほかの節の期限の記述は記録した時点のもので、書き換えない）: 利用者は、この形を `TASK-681` の結線の後も同じ範囲で 2027-06-12 まで続けると決めた（#1040 の issuecomment-7962236402。伺ったのは Claude で、問いと説明の文も Claude が書いた。spec の `D-2026-12-22-10` の (3)(j)）。期限は 2027-06-12 だけになり、結線では失効しない。範囲は変えない（`deps-audit` ジョブだけ。権限と秘密値を渡さず、`pull_request_target` を使わない）。期限を過ぎたら失効し、改めて伺う。弱まる防御: PR が監査の入口と `deny.toml` を自分の版に書き換えられる形が、結線の後も 2027-06-12 まで続き、結線のときの再判断は無くなった。これは利用者の決定による受け入れで、AI やランの判断ではない。残る危険の正は下の「残る危険」の節で、防御の喪失の報告は `AGENTS.md` の項の手順（Claude の案）のまま表の区分で続ける。毎日の監査は `main` の版で流れるので、マージされた緩和はその監査でもそのまま使われ、PR の段階の代わりにならない（Claude の読み）。
+
 記録者の補足: 2027-06-12 は、#7455 の head の `deny.toml` にあるライセンスの例外 2 件の期限と同じ日である。
 
 ## main（Claude）がコードを読んで確かめた事実（2026-12-22。人の確認ではない）
@@ -65,6 +67,8 @@ PR #7455 の `4655dbf2` を読んだ。監査と検査はこの記録のため�
 | `rsa` の検査 | `check-rsa-absent.sh` の C1 が、`[bans] deny` の `rsa` の要素の形と `[graph]`（`all-features = true` だけ）を固定する。呼ぶのは `lint` ジョブの `make rsa-absent` | `scripts/check-rsa-absent.sh`、`ci.yml` の `lint` |
 | その他の `deny.toml` の検査 | `advisories` の `db-path`・`db-urls` があれば検査不能（2）。`yanked` などの値の緩和を固定する検査は、読んだ範囲に無い（追跡は #7500） | `scripts/run-dependency-audit.sh` |
 | 定期の系統 | `scheduled.yml` の起動は `workflow_dispatch` だけで、定期の監査（`TASK-681`）は結線していない | `.github/workflows/scheduled.yml` |
+
+→ 2026-12-22: `scheduled.yml` は `schedule`・`workflow_dispatch` で依存の監査を流す形に結線した。GitHub の上の実行は未確認。`docs/records/task-681-scheduled-audit.md`。上の表は記録した時点のもの。
 
 ## 停止条件
 

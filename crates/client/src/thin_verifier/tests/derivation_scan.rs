@@ -410,8 +410,10 @@ fn ocl59_d7_positive_controls() {
 }
 
 /// D8（`TASK-320`。`OCL-59` の (a)）: 照合と口の呼び出しの形。
-const CALLBACK_CALLS: [&str; 4] = [
+const CALLBACK_CALLS: [&str; 6] = [
     ".state.matches(",
+    ".issuer.as_str()",
+    "at_hash(&",
     ".nonce.matches(",
     ".exchange(",
     ".verify_id_token(",
@@ -444,6 +446,15 @@ fn ocl59_d8_positive_controls() {
     let lines = numbered("x.exchange(r);\ny.exchange(r);\nfn exchange(&self);\n// z.exchange(r)");
     assert_eq!(d8(&lines, ".exchange("), 2);
     assert_eq!(d8(&numbered("a.compare_exchange(0, 1)"), ".exchange("), 0);
+    assert_eq!(
+        d8(&numbered("v != self.issuer.as_str()"), ".issuer.as_str()"),
+        1
+    );
+    assert_eq!(d8(&numbered("let e = at_hash(&t, s);"), "at_hash(&"), 1);
+    assert_eq!(
+        d8(&numbered("fn at_hash(access_token: &S) {}"), "at_hash(&"),
+        0
+    );
 }
 
 fn numbered(src: &str) -> Vec<(usize, String)> {

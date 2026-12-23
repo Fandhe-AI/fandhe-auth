@@ -210,14 +210,16 @@ fx() { # fx <dir> <relpath>（本文は標準入力）
   cat >"$1/$2"
 }
 expect() { # expect <case> <rc> <rule|-> <dir>
-  local id="$1" want="$2" rule="$3" d="$4" out rc=0
+  local id="$1" want="$2" rule="$3" d="$4" out rc=0 nl=$'\n' found=0
   out="$(scan "${d}")" || rc=$?
   if [ "${rc}" -ne "${want}" ]; then
     log "self-test ${id}: expected exit ${want}, got ${rc}"
     FAILS=$((FAILS + 1))
     return 0
   fi
-  if [ "${rule}" != "-" ] && ! printf '%s\n' "${out}" | grep -q "^${rule} "; then
+  # パイプで grep -q に流さない（先に終わると書き手が Broken pipe になり、pipefail で判定が化ける。#7537）。
+  case "${nl}${out}" in *"${nl}${rule} "*) found=1 ;; esac
+  if [ "${rule}" != "-" ] && [ "${found}" -eq 0 ]; then
     log "self-test ${id}: expected a ${rule} finding"
     FAILS=$((FAILS + 1))
   fi

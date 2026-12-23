@@ -9,7 +9,10 @@ use std::fmt;
 use std::future::Future;
 use std::net::IpAddr;
 
-use super::{CredentialId, DeviceRequestId, PrincipalId, SigningKeyId, StoreError};
+use super::{
+    AuditCanonicalBytes, AuditRecordFields, CredentialId, DeviceRequestId, PrincipalId,
+    SigningKeyId, StoreError,
+};
 
 /// コードの文字種の検査（先頭 `[a-z]`、残り `[a-z0-9_:]`、長さ 1〜64）。種別と詳細で共有する。
 const fn valid_code(code: &str) -> bool {
@@ -111,14 +114,14 @@ pub enum AuditActor {
     Principal(PrincipalId),
 }
 
-/// 接続元（実の接続元とクライアントのアドレス。AUDB-50・CSRF-46。仮称）。欄は private。
+/// 接続元（実の接続元とクライアントのアドレス。AUDB-50・CSRF-46。仮称）。欄は crate の外へ公開しない。
 ///
 /// 転送ヘッダからクライアントのアドレスを求める実行は組込み先の担当で（CSRF-40・CSRF-41。移管済み）、
 /// 本体は受け取った値を運ぶだけ。個人に結び付きうるので `Debug` はアドレスを出さない。
 #[derive(Clone, PartialEq, Eq)]
 pub struct AuditSource {
-    peer: IpAddr,
-    client: Option<IpAddr>,
+    pub(super) peer: IpAddr,
+    pub(super) client: Option<IpAddr>,
 }
 
 impl AuditSource {
@@ -229,8 +232,8 @@ audit_bytes_id!(
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditAuthnEventPair {
-    internal: AuditAuthnEventId,
-    sector: AuditSectorAuthnEventId,
+    pub(super) internal: AuditAuthnEventId,
+    pub(super) sector: AuditSectorAuthnEventId,
 }
 
 impl AuditAuthnEventPair {
@@ -264,9 +267,9 @@ impl AuditAuthnEventPair {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditIssuance {
-    client: AuditClientId,
-    sid: AuditSid,
-    auth_event: AuditAuthnEventPair,
+    pub(super) client: AuditClientId,
+    pub(super) sid: AuditSid,
+    pub(super) auth_event: AuditAuthnEventPair,
 }
 
 impl AuditIssuance {
@@ -360,9 +363,9 @@ impl fmt::Debug for AuditConfirmationId {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditConfirmation {
-    confirmed: bool,
-    method: AuditConfirmationMethod,
-    id: AuditConfirmationId,
+    pub(super) confirmed: bool,
+    pub(super) method: AuditConfirmationMethod,
+    pub(super) id: AuditConfirmationId,
 }
 
 impl AuditConfirmation {
@@ -391,7 +394,7 @@ impl AuditConfirmation {
     }
 }
 
-/// 追記する監査の 1 件（仮称）。欄は private。
+/// 追記する監査の 1 件（仮称）。欄は crate の外へ公開しない。
 ///
 /// 種別と時刻は必須。actor・対象・詳細・接続元は省ける（運用コマンドなど接続の無い事象がある）。
 /// どの種別でどの欄を必須にするかは AAUD-2・AAUD-3・TASK-477 の側で決める（未決）。
@@ -402,14 +405,14 @@ impl AuditConfirmation {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAuditEntry {
-    kind: AuditKind,
-    actor: Option<AuditActor>,
-    target: Option<AuditTarget>,
-    detail: Option<AuditDetail>,
-    source: Option<AuditSource>,
-    issuance: Option<AuditIssuance>,
-    confirmation: Option<AuditConfirmation>,
-    at_ms: i64,
+    pub(super) kind: AuditKind,
+    pub(super) actor: Option<AuditActor>,
+    pub(super) target: Option<AuditTarget>,
+    pub(super) detail: Option<AuditDetail>,
+    pub(super) source: Option<AuditSource>,
+    pub(super) issuance: Option<AuditIssuance>,
+    pub(super) confirmation: Option<AuditConfirmation>,
+    pub(super) at_ms: i64,
 }
 
 impl NewAuditEntry {
@@ -507,6 +510,11 @@ impl NewAuditEntry {
     /// 事象の時刻（UTC Unix ミリ秒）。
     pub fn at_ms(&self) -> i64 {
         self.at_ms
+    }
+
+    /// 写しの保存先へ渡す正規のバイト列（[`AuditRecordFields`](super::AuditRecordFields) と同じ作り）。
+    pub fn canonical_bytes(&self) -> AuditCanonicalBytes {
+        AuditRecordFields::from(self).canonical_bytes()
     }
 }
 

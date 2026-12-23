@@ -67,6 +67,8 @@
 
 ジョブの名前の変更と required の context の差し替え（(c)）は、この決定に含まれない。
 
+2026-12-22 の追記（上の表は記録した時点のもので、書き換えない）: 信頼の形の期限は 2027-06-12 だけになり、`TASK-681` の結線では失効しない（`docs/records/deps-audit-trust-shape.md` の追記）。弱まる防御: PR が監査の入口と `deny.toml` を自分の版に書き換えられる形が、結線の後も 2027-06-12 まで続き、結線のときの再判断は無くなった（利用者の決定。残る危険は同記録）。
+
 反映（Claude の案で、決定ではない）:
 
 - `scripts/check-license-exceptions.sh` は、例外がこの 2 件だけであること、`libfuzzer-sys` の出所・版・式の一致、`crates/trial-deps/fuzz` の外に現れないこと（M1）を確かめる。
@@ -77,7 +79,7 @@
 
 `DPOL-34` の「例外を含まない厳格版の設定」と、crate を限った licenses の例外（`r-efi`・`libfuzzer-sys`）の関係（`D-2026-12-22-1` の (5)(c)）は、利用者が 2026-12-22 に「条件付きで認める」と答えた（#1040 の issuecomment-7946554927。spec の `D-2026-12-22-4` の (3)(c)）。例外 2 件を持つ `deny.toml` のまま監査してよい。条件は、本番の依存で例外が 1 件も効いていないことを CI の検査で確かめ続けること（`libfuzzer-sys` が fuzz の workspace の外に現れたら落ち、`r-efi` の式が変わったら落ちる）。
 
-条件の検査は `make lint` の中の `license-exceptions` で、CI の `lint` ジョブで走る。検査が見るのは出所・版・式・置き場で、例外を抜いた監査を流し直すものではない。結果を `DPOL-34` の確かめに使えるのは、条件の 2 つの検査が CI で動き、両方に合格している間に限る（同 (4)(c)。記録者の読み）。`DPOL-35`（定期の実行）と `DPOL-19` に及ぶかは未決（同 (5)(b)）。これは `DPOL-34` を満たした・確定したという記録ではない（ACPT-7）。
+条件の検査は `make lint` の中の `license-exceptions` で、CI の `lint` ジョブで走る。検査が見るのは出所・版・式・置き場で、例外を抜いた監査を流し直すものではない。結果を `DPOL-34` の確かめに使えるのは、条件の 2 つの検査が CI で動き、両方に合格している間に限る（同 (4)(c)。記録者の読み）。`DPOL-35`（定期の実行）と `DPOL-19` に及ぶかは未決（同 (5)(b)）。（→ 2026-12-22: 定期の実行は、利用者が同じ条件で認めた。#1045 の issuecomment-7963135604。spec の `D-2026-12-22-10` の (3)(m)。`D-2026-12-22-4` の (5)(b) の `DPOL-35` の分への答えとするのは `D-2026-12-22-10` の (4)(l)（記録者の読み）。`DPOL-19` は未決のまま）これは `DPOL-34` を満たした・確定したという記録ではない（ACPT-7）。
 
 #### 例外の追加と承認の行の書き写し（2026-12-22 の決定）
 
@@ -103,3 +105,66 @@
 5. 利用者が例外を足す作業を認めた（issuecomment-7950376446。同日 12:12 UTC に記録）。既に足した 1 件を含む。
 
 main（Claude）は、`deny.toml` の行の日付・決定 ID・項と、対象・期限を、spec の main（`7bf6de4`）の `D-2026-12-22-1` の (3)(a) と照合し、一致していた。人の確認ではない。spec は private なので、public の側からは決定 ID の実在を確かめられない（`exception-form.md` の限界と同じ）。これで `DPOL-20`・`ACPT-41` を満たした・確定したとは言えない（ACPT-7）。
+
+## 3/6 成功の条件の確認（#1041）
+
+`DPOL-34` の条件ごとの 0 件を測った参考結果で、満たした・確定したとは述べない。判定は人が行う。
+
+### 基準
+
+- 対象: commit `6f978104`。blob: `Cargo.lock` `4baba620`、`crates/trial-deps/fuzz/Cargo.lock` `91248f83`、`deny.toml` `29c61c53`。
+- advisory DB: `29d9e4e8`（取得 2026-12-23T01:12:53Z）。cargo 1.100.0、cargo-deny 0.19.8、cargo-audit 0.22.2。
+- `HOME` を `<tmp>` に分け、`CARGO_HOME` は未設定で `make audit-fetch`・`make audit-run` を流した（どちらも終了コード 0、`invariant: unchanged`、`exception expiry: ok`）。
+- 条件ごとの内訳は、同じ `HOME` で lockfile ごとに `run-dependency-audit.sh` と同じ argv を直接流して取った。
+
+### 結果
+
+| lockfile | 検査 | 終了コード | error・vulnerability | warning（code） |
+| --- | --- | --- | --- | --- |
+| ルート | advisories | 0 | 0 | 0 |
+| ルート | bans | 0 | 0 | 4（`duplicate`） |
+| ルート | licenses | 0 | 0 | 3（`license-not-encountered` 2、`license-exception-not-encountered` 1） |
+| ルート | sources | 0 | 0 | 0 |
+| ルート | cargo-audit | 0 | 0 | 0 |
+| fuzz | advisories | 0 | 0 | 0 |
+| fuzz | bans | 0 | 0 | 0 |
+| fuzz | licenses | 0 | 0 | 8（`license-not-encountered`） |
+| fuzz | sources | 0 | 0 | 0 |
+| fuzz | cargo-audit | 0 | 0 | 0 |
+
+### 条件ごと
+
+「見たものと件数」の列のうち監査と検査の件数は、`deps-audit`（`audit-run` の 10 行が上の表と同じ件数）と `lint`（`license-exceptions`・`rsa-absent` が合格）が成功した次の run で確かめた。lockfile の `rsa`・`source =` の数は手元で数えた。
+
+- run 51214666927（main への push、`6f978104`。job 158191991552・158191991600。記録の時点で run 全体は実行中）
+- run 51211984010（`pull_request`、PR の head `23d92e57`。job 158180912631・158180912960）
+  - `deps-audit` は head を、`lint` は `90a35bd0` との merge commit `fd2e55e` を checkout した。
+  - 2 つの lockfile、`deny.toml`、`run-dependency-audit.sh`・`fetch-advisory-db.sh`・`check-audit-config.sh`・`check-deny-expiry.sh`・`check-license-exceptions.sh`・`check-rsa-absent.sh` は、head と `6f978104` で差がない。
+  - `lint` が `make rsa-absent` の前に呼ぶ `scripts/install-cargo-deny.sh` には差がある（`6f978104` の側は #7542 で checksum の照合の失敗を明示して止める）。
+
+どちらの run の advisory DB も `29d9e4e8`。
+
+| 条件 | 見たものと件数（2 つの lockfile） | 手元で流した補助 | 判定 |
+| --- | --- | --- | --- |
+| 未対応の advisory 0 件 | advisories の error 0、`cargo-audit` の `vulnerabilities.count` 0 | `ignore = []`、`settings.ignore` は空 | |
+| unmaintained・unsound 0 件 | `"all"` の設定で advisories の診断 0、`cargo-audit` の `warnings` は空 | — | |
+| yanked 0 件 | `yanked = "deny"` で診断 0（`yanked`・`index-failure` とも無し） | `cargo-audit` の stderr は 0 行 | |
+| `rsa` 0 件 | bans の `banned` 0、lockfile の `rsa` 0 | `make rsa-absent` 終了コード 0（B1 0、T1 NONE） | |
+| 許可リスト外 0 件 | licenses の `rejected` 0（例外 2 件を持つ `deny.toml`） | `make license-exceptions` 終了コード 0 | |
+| crates.io のみ | sources の診断 0、crates.io の registry 以外の `source =` 0（全 194 行・13 行） | — | |
+
+### 対照（repo の外の使い捨て）
+
+- `deny.toml` の写しから `[[licenses.exceptions]]` 2 件だけを除いた（差分で確認）。licenses はルートが終了コード 0・error 0、fuzz が終了コード 4・`rejected` 1（`libfuzzer-sys@0.4.13`）。
+- crates.io の索引を退避した `cargo-audit` は、両 lockfile とも終了コード 0・vulnerability 0・warning 0 のまま、stderr に `couldn't check if the package is yanked` を 194 行・13 行出した。
+
+### 読みと限界（書き手の読み）
+
+- fuzz の licenses は `libfuzzer-sys` の例外で通る（`D-2026-12-22-1` の (3)(a)、`D-2026-12-22-4` の (3)(c)）。ルートが例外なしで通ったことは同 (3)(c) の条件の材料で、この時点の使い捨ての対照である。
+- `cargo-audit` は yanked を確かめられなくても終了コードと件数が変わらない。`audit-run` は stderr を出さないので、CI の行だけでは `cargo-audit` の yanked の確認の成否は分からない（#7500）。手元の 0 行は CI の run には及ばない。
+- `cargo-audit` が crates.io の索引そのものを開けないときは、`--json` だと終了コード 0・stderr 0 行・vulnerability 0・warning 0 になる（`cargo --version` を失敗させて両 lockfile で確かめた。同じ条件の `--color=never` は `couldn't open crates.io index` の警告を出す）。`audit-run` は `--json` を使い、手元の 0 行だけでは索引を引けたことを示さない。
+- `cargo-deny` が実行時に新しい索引を読んだことの直接の確認と、索引が無いときの `cargo-deny` の挙動は未検証。
+- `cargo-deny` は `all-features` の依存の木を、`cargo-audit` は lockfile 全体を見る。
+- sources の検査は path 依存、`[patch]` の path、source の置換を見ない。
+- 0 件は検出力を示さない。失敗する変更での確認は 4/6（#1042）。
+- DB と索引の 1 時点の結果で、別の日には変わりうる。

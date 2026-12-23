@@ -3,7 +3,7 @@
 `.claude/rules/github-actions.md` の同名の節を移した（元は原文。冒頭と契約 6・10 の結線の記述だけ 2/6 で直した）。文中の `./<rule>.md` は `.claude/rules/<rule>.md`。
 
 `ci.yml` の `deps-audit` は、cargo-deny・cargo-audit を版固定 + SHA256 検証で導入して版を照合し、監査の対象の commit を取得したうえで、TASK-679 の入口 `make audit-fetch`・`make audit-run` により 5 つの検査を 2 つの lockfile で流す（TASK-680 2/6。#1040）。
-緑は 5 つの実行の成功を表すだけで、DPOL-34 の確定ではない（ACPT-7）。ジョブ名の「frame」は利用者の指示待ちで残している。結線の前提は TASK-668・TASK-679 で、定期の系統の枠は `scheduled.yml`（#54）で、定期の監査の結線は TASK-681（#1046）。
+緑は 5 つの実行の成功を表すだけで、DPOL-34 の確定ではない（ACPT-7）。ジョブ名の「frame」は利用者の指示待ちで残している。結線の前提は TASK-668・TASK-679 で、定期の系統の枠は `scheduled.yml`（#54）で、定期の監査の結線は TASK-681（#1046）。（→ 2026-12-22: `scheduled.yml` は `schedule`・`workflow_dispatch` で依存の監査を流す形に結線した。GitHub の上の実行は未確認。`docs/records/task-681-scheduled-audit.md`）
 結線の契約は次のとおり。値は spec の ID で引き、本文は写さない。
 
 1. ジョブ ID `deps-audit` を変えず、`ci-complete` の `needs` から外さない。`if:` による skip・`continue-on-error`・`paths` フィルタを付けない（DPOL-34）。
@@ -30,12 +30,12 @@
 10. 監査の対象の commit は、PR では `github.event.pull_request.head.sha`、push では `github.sha` とし、merge commit を監査しない（`crates/trial-deps/README.md` の「依存の監査」。DPOL-34。#6032）。
     - 取得は `actions/checkout` の `ref` を使わず、secret-scan と同じ匿名の `git fetch --depth=1` で行う（secret-scan が作業ツリーを展開するのは trusted の main の先端だけで、PR の head は `update-ref` でオブジェクトだけを取る。deps-audit は PR の head の作業ツリーを展開する点が違う。`scripts/check-ci-complete.sh` の `with_ok` が `ref` を許さず、`permissions: {}` を保つため。取得の前にはリポジトリが無いので `scripts/` には置けない）。
     - 取得した commit の sha を固定の書式（`deps-audit target: <sha> (event: ...)`）でログに出し、入力の sha と一致しなければ失敗にする。契約の 4 の両方の lockfile は、この同じ commit から読む（取得の step が存在を確かめる）。
-    - 監査の入口と `deny.toml` は PR の head の版が走り、PR が書き換えられる（secret-scan の trusted の方式とは違う）。2/6（#1040）は PR の head の版のまま結線した。2026-12-22 の利用者の決定（`D-2026-12-22-1` の (3)(b)）で、監査の入口と `deny.toml` は PR の head の版で動かし、ジョブの `permissions: {}` を保つ。PR が設定を緩める変更のうち、検査で止まるのは一部だけで、残りはレビューで見つける（検査を足すのは #7500）。範囲・期限（過ぎたら失効して伺い直す）・残る危険の正は `docs/records/deps-audit-trust-shape.md`。
-    - 定期の系統（TASK-681）の対象の commit は未定（TASK-681 で決める）。
+    - 監査の入口と `deny.toml` は PR の head の版が走り、PR が書き換えられる（secret-scan の trusted の方式とは違う）。2/6（#1040）は PR の head の版のまま結線した。2026-12-22 の利用者の決定（`D-2026-12-22-1` の (3)(b)）で、監査の入口と `deny.toml` は PR の head の版で動かし、ジョブの `permissions: {}` を保つ。PR が設定を緩める変更のうち、検査で止まるのは一部だけで、残りはレビューで見つける（検査を足すのは #7500）。範囲・期限（過ぎたら失効して伺い直す）・残る危険の正は `docs/records/deps-audit-trust-shape.md`。（→ 2026-12-22: `TASK-681` の結線の後も続け、期限は 2027-06-12 だけ。同記録の追記。弱まる防御: PR が監査の入口と `deny.toml` を自分の版に書き換えられる形が、結線の後も 2027-06-12 まで続き、結線のときの再判断は無くなった〔利用者の決定〕）
+    - 定期の系統（TASK-681）の対象の commit は未定（TASK-681 で決める）。（→ 2026-12-22: 利用者の決定で `main` の版を監査する。#1045 の issuecomment-7962235124）
 
 ## 2/6 結線時点の未決と、その後の決定（#1040）
 
 - fuzz の licenses の `libfuzzer-sys` の NCSA は、2026-12-22 の利用者の決定（`D-2026-12-22-1` の (3)(a)）で crate と版を限った例外にした（`deny.toml`。期限 2027-06-12）。承認の行はこの決定を指す。
-- licenses の例外 2 件（`r-efi`・`libfuzzer-sys`）を持つ `deny.toml` のまま監査してよい（利用者の決定 2026-12-22。条件付き。#1040 の issuecomment-7946554927。spec の `D-2026-12-22-4` の (3)(c)）。条件は、本番の依存で例外が 1 件も効いていないことを CI の検査で確かめ続けること（`libfuzzer-sys` が fuzz の workspace の外に現れたら落ち、`r-efi` の式が変わったら落ちる）。条件の検査は `make lint` の中の `license-exceptions` で、CI の `lint` ジョブで走る。検査が見るのは出所・版・式・置き場で、例外を抜いた監査を流し直すものではない。結果を `DPOL-34` の確かめに使えるのは、条件の 2 つの検査が CI で動き、両方に合格している間に限る（同 (4)(c)。記録者の読み）。`DPOL-35`（定期の実行）と `DPOL-19` に及ぶかは未決（同 (5)(b)）。これは `DPOL-34` を満たした・確定したという記録ではない（ACPT-7）。
+- licenses の例外 2 件（`r-efi`・`libfuzzer-sys`）を持つ `deny.toml` のまま監査してよい（利用者の決定 2026-12-22。条件付き。#1040 の issuecomment-7946554927。spec の `D-2026-12-22-4` の (3)(c)）。条件は、本番の依存で例外が 1 件も効いていないことを CI の検査で確かめ続けること（`libfuzzer-sys` が fuzz の workspace の外に現れたら落ち、`r-efi` の式が変わったら落ちる）。条件の検査は `make lint` の中の `license-exceptions` で、CI の `lint` ジョブで走る。検査が見るのは出所・版・式・置き場で、例外を抜いた監査を流し直すものではない。結果を `DPOL-34` の確かめに使えるのは、条件の 2 つの検査が CI で動き、両方に合格している間に限る（同 (4)(c)。記録者の読み）。`DPOL-35`（定期の実行）と `DPOL-19` に及ぶかは未決（同 (5)(b)）。（→ 2026-12-22: 毎日の監査も、同じ条件で例外を持つ `deny.toml` のまま流してよい〔利用者の決定。#1045 の issuecomment-7963135604。spec の `D-2026-12-22-10` の (3)(m)。`D-2026-12-22-4` の (5)(b) の `DPOL-35` の分への答えとするのは `D-2026-12-22-10` の (4)(l)（記録者の読み）〕。`advisories.ignore` は認めない。`DPOL-19` は未決のまま）これは `DPOL-34` を満たした・確定したという記録ではない（ACPT-7）。
 - 信頼の形は 2026-12-22 に決まった（上の契約 10）。
 - `CARGO_HOME` が runner で設定されていると入口は 2 で止まる。止まったときは理由をコメントに書いたうえで直す。

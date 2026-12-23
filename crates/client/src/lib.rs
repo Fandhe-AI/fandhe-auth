@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 pub mod refresh_coalesce;
+mod url_syntax;
 
 // 薄い検証部の骨格（TASK-672 2/6。DPOL-21・OCL-54・OCL-55）。呼び出し元が付くまでは未使用。
 #[cfg_attr(
@@ -41,7 +42,7 @@ mod thin_verifier;
 )]
 mod authorization_start;
 
-// TODO(TASK-320): コールバックの `iss`・`at_hash` の照合と、ID トークンの検証の本体を置く。
+// TODO(TASK-320): ID トークンの検証の本体を置く。
 // TODO(TASK-538): state に結び付ける Cookie の扱いを決めて置く。
 // TODO(TASK-714): 本体のサーバー側へ依存しないことの検査を置く（LIB-16）。
 // TODO(TASK-685): compact JWS の base64url・JSON の読み取りの置き場を決めて置く。

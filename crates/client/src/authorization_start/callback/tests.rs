@@ -10,7 +10,7 @@ use std::task::{Context, Poll, Waker};
 use super::super::provider_metadata::{
     MetadataFetchFailed, ProviderMetadata, ProviderMetadataSource,
 };
-use super::super::request_values::{RandomFailed, RandomSource, base64url};
+use super::super::request_values::{RandomFailed, RandomSource, at_hash, base64url};
 use super::super::{AuthorizationSettings, AuthorizationStarter, StartedAuthorization};
 use super::*;
 use crate::thin_verifier::{
@@ -108,6 +108,11 @@ fn runtime_value(label: &str) -> String {
     format!("{label}-{}", std::process::id())
 }
 
+/// 本番の関数を使わずに作る `at_hash` の期待値。
+fn left_half(access_token: &str) -> String {
+    base64url(&FakeSha.digest(access_token.as_bytes())[..16])
+}
+
 /// 偽の Provider の交換。`code_verifier` が開始時の `code_challenge` に合わなければ拒む。
 struct Exchange {
     challenge: String,
@@ -158,8 +163,8 @@ impl CodeExchangePort for Exchange {
     }
 }
 
-/// ID トークンの `nonce` のクレームの形。
-enum NonceClaim {
+/// ID トークンの文字列のクレーム（`nonce`・`at_hash`）の形。
+enum TestClaim {
     Str(SecretString),
     Int,
     Absent,
@@ -184,22 +189,24 @@ impl ThinJwsVerifyPort for AcceptAll {
 /// 偽の検証部。署名と解析だけを偽り、段の鎖は本物を通して [`AcceptedClaims`] を作る。
 /// クレームは固定の設定値、期待値は渡された引数にするので、結線の取り違えは拒否になる。
 struct Verifier {
-    nonce: NonceClaim,
+    nonce: TestClaim,
+    at_hash: TestClaim,
     exp: i64,
     calls: AtomicUsize,
 }
 
 impl Verifier {
-    fn with(nonce: NonceClaim) -> Self {
+    fn with(nonce: TestClaim) -> Self {
         Self {
             nonce,
+            at_hash: TestClaim::Str(SecretString::new(left_half(&runtime_value("access")))),
             exp: NOW + 10,
             calls: AtomicUsize::new(0),
         }
     }
 
     fn for_request(started: &StartedAuthorization) -> Self {
-        Self::with(NonceClaim::Str(SecretString::new(param(started, "nonce"))))
+        Self::with(TestClaim::Str(SecretString::new(param(started, "nonce"))))
     }
 
     fn count(&self) -> usize {
@@ -220,10 +227,12 @@ impl Verifier {
             ("iat".to_owned(), ClaimValue::Int(NOW - 10)),
             ("sid".to_owned(), text("session")),
         ];
-        match &self.nonce {
-            NonceClaim::Str(v) => claims.push(("nonce".to_owned(), text(v.expose()))),
-            NonceClaim::Int => claims.push(("nonce".to_owned(), ClaimValue::Int(1))),
-            NonceClaim::Absent => {}
+        for (name, claim) in [("nonce", &self.nonce), ("at_hash", &self.at_hash)] {
+            match claim {
+                TestClaim::Str(v) => claims.push((name.to_owned(), text(v.expose()))),
+                TestClaim::Int => claims.push((name.to_owned(), ClaimValue::Int(1))),
+                TestClaim::Absent => {}
+            }
         }
         let policy = VerifierPolicy::new(
             issuer.clone(),
@@ -258,8 +267,17 @@ impl IdTokenVerifyPort for Verifier {
     }
 }
 
+/// 正しい `iss` を載せたコールバック。
 fn params(state: Option<&str>, code: Option<&str>) -> CallbackParams {
-    CallbackParams::new(state.map(SecretString::new), code.map(SecretString::new))
+    params_with_iss(state, Some(ISSUER), code)
+}
+
+fn params_with_iss(state: Option<&str>, iss: Option<&str>, code: Option<&str>) -> CallbackParams {
+    CallbackParams::new(
+        state.map(SecretString::new),
+        iss.map(SecretString::new),
+        code.map(SecretString::new),
+    )
 }
 
 fn complete(
@@ -444,11 +462,11 @@ fn nonce_mismatch_is_rejected() {
         let [started, other] = start();
         let exchange = Exchange::for_request(&started);
         let claim = match case {
-            0 => NonceClaim::Str(SecretString::new(param(&other, "nonce"))),
-            1 => NonceClaim::Str(SecretString::new("")),
-            2 => NonceClaim::Str(SecretString::new(format!("{}0", param(&started, "nonce")))),
-            3 => NonceClaim::Int,
-            _ => NonceClaim::Absent,
+            0 => TestClaim::Str(SecretString::new(param(&other, "nonce"))),
+            1 => TestClaim::Str(SecretString::new("")),
+            2 => TestClaim::Str(SecretString::new(format!("{}0", param(&started, "nonce")))),
+            3 => TestClaim::Int,
+            _ => TestClaim::Absent,
         };
         let verifier = Verifier::with(claim);
         let state = param(&started, "state");
@@ -461,6 +479,108 @@ fn nonce_mismatch_is_rejected() {
         assert_eq!(got.unwrap_err(), CallbackRejected::NonceMismatch, "{case}");
         assert_eq!(verifier.count(), 1, "{case}");
     }
+}
+
+// OCL-48: `iss` の欠落と不一致は、コードを送る前に拒否する。比較は正規化しない。
+#[test]
+fn iss_parameter_missing_or_mismatch_stops_before_any_port() {
+    let slash = format!("{ISSUER}/");
+    let upper = ISSUER.to_uppercase();
+    let longer = format!("{ISSUER}x");
+    let cases = [
+        None,
+        Some("https://other.example"),
+        Some(slash.as_str()),
+        Some(upper.as_str()),
+        Some(longer.as_str()),
+        Some(""),
+    ];
+    for (case, iss) in cases.into_iter().enumerate() {
+        // `code` の有無によらず、`iss` の拒否が先になる。
+        for code in [Some("code"), None] {
+            let [started] = start();
+            let (exchange, verifier) = (
+                Exchange::for_request(&started),
+                Verifier::for_request(&started),
+            );
+            let state = param(&started, "state");
+            let got = complete(
+                started.pending,
+                params_with_iss(Some(&state), iss, code),
+                &exchange,
+                &verifier,
+            );
+            let expected = match iss {
+                None => CallbackRejected::IssParamMissing,
+                Some(_) => CallbackRejected::IssParamMismatch,
+            };
+            assert_eq!(got.unwrap_err(), expected, "{case}");
+            assert_eq!((exchange.count(), verifier.count()), (0, 0), "{case}");
+        }
+    }
+}
+
+#[test]
+fn state_is_checked_before_the_iss_parameter() {
+    let [started] = start();
+    let (exchange, verifier) = (
+        Exchange::for_request(&started),
+        Verifier::for_request(&started),
+    );
+    let got = complete(
+        started.pending,
+        params_with_iss(Some("other"), None, Some("code")),
+        &exchange,
+        &verifier,
+    );
+    assert_eq!(got.unwrap_err(), CallbackRejected::StateMismatch);
+}
+
+// OCL-48: `at_hash` の欠落と不一致を拒否する。
+#[test]
+fn at_hash_missing_or_mismatch_is_rejected() {
+    let access = runtime_value("access");
+    let digest = FakeSha.digest(access.as_bytes());
+    let good = left_half(&access);
+    let (head, last) = good.split_at(good.len() - 1);
+    let text = |v: String| TestClaim::Str(SecretString::new(v));
+    let claims = [
+        TestClaim::Absent,
+        text(left_half(&runtime_value("other"))),
+        text(base64url(&digest)),
+        text(base64url(&digest[16..])),
+        text(format!("{good}==")),
+        text(format!("{head}{}", if last == "A" { "Q" } else { "A" })),
+        text(String::new()),
+        TestClaim::Int,
+    ];
+    for (case, claim) in claims.into_iter().enumerate() {
+        let [started] = start();
+        let exchange = Exchange::for_request(&started);
+        let mut verifier = Verifier::for_request(&started);
+        let expected = match claim {
+            TestClaim::Absent => CallbackRejected::AtHashMissing,
+            _ => CallbackRejected::AtHashMismatch,
+        };
+        verifier.at_hash = claim;
+        let state = param(&started, "state");
+        let got = complete(
+            started.pending,
+            params(Some(&state), Some("code")),
+            &exchange,
+            &verifier,
+        );
+        assert_eq!(got.unwrap_err(), expected, "{case}");
+        assert_eq!(verifier.count(), 1, "{case}");
+    }
+}
+
+#[test]
+fn at_hash_is_the_left_half_of_the_digest() {
+    let access = runtime_value("access");
+    let got = at_hash(&SecretString::new(access.as_str()), &FakeSha);
+    assert_eq!(got.len(), 22);
+    assert!(got == left_half(&access), "at_hash differs");
 }
 
 // OCL-59 の (a): 2 つの要求の値は入れ替えても通らない。
@@ -495,8 +615,11 @@ fn debug_output_shows_no_values() {
         started.pending.code_verifier.expose().to_owned(),
         runtime_value("code"),
         runtime_value("access"),
+        left_half(&runtime_value("access")),
+        runtime_value("iss"),
     ];
     let callback = params(Some(&secrets[0]), Some(&secrets[3]));
+    let unverified = params_with_iss(None, Some(&secrets[6]), None);
     let code = SecretString::new(secrets[3].as_str());
     let request = CodeExchangeRequest {
         token_endpoint: TOKEN_ENDPOINT,
@@ -511,6 +634,7 @@ fn debug_output_shows_no_values() {
     );
     let mut shown =
         format!("{callback:?}{callback:#?}{request:?}{request:#?}{tokens:?}{tokens:#?}");
+    shown.push_str(&format!("{unverified:?}{unverified:#?}"));
     let matched = complete(started.pending, callback, &exchange, &verifier).unwrap();
     shown.push_str(&format!("{matched:?}{matched:#?}"));
     for secret in &secrets {
