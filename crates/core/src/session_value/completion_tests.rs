@@ -524,8 +524,10 @@ fn rejected(model: &Model, value: &SecretString) -> bool {
 
 /// 完了を続けて行い、毎回値が新しく、最新の値だけが認証できれば `true`。
 fn each_completion_renews(model: &Model) -> bool {
+    // seed は系譜 ID も兼ねるので `u8`。
+    const ROUNDS: u8 = 100;
     let mut values: Vec<SecretString> = Vec::new();
-    for seed in 1..=4u8 {
+    for seed in 1..=ROUNDS {
         let new = complete(model, values.last(), seed).expect("completed");
         if values.iter().any(|v| v.expose() == new.expose()) {
             return false;

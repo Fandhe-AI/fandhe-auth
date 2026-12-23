@@ -63,6 +63,9 @@ feature の指定は無し（`PROD_FEATURES` が空の場合に当たる）。
 | `client` の `ProviderMetadataSource`・`CodeExchangePort` | rustdoc が、TLS の検証・リダイレクトを追わない・有限の時間・CA の限定を実装の義務に書く（CA の限定は、同じ条件を当てる読み） | `crates/client/src/authorization_start/`。本番の実装は無い |
 | `client` の `JwksSource` | rustdoc が、設定した発行者だけから取ることと、有限の時間を書く | `crates/client/src/thin_verifier/jwks_refresh.rs`。本番の実装は無い |
 
+（→ 2026-12-23 追記。上の 1 章と表は記録した時点のもので、書き換えない。Claude の記録で、決定ではない）
+受け先に挙げた #5264 は、許可リストの型と検査を足すまでで、口への結線はしない。残りの受け先は #5265（結線）と `TASK-743`（登録の検査）。
+
 ### 6. 実クライアントの選定の所在
 
 - 実クライアントの選定は組込み先が行う（`D-2026-11-20-4`・`D-2026-11-20-11`・`D-2026-12-22-7` の (3)(l)）。本体が持つのは口と契約テスト（契約テストは未実装）。

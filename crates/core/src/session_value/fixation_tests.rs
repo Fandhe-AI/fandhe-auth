@@ -6,11 +6,8 @@ use fandhe_auth_secret::SecretString;
 
 use super::SessionAuthError;
 use super::completion_tests::{Model, authenticated_at, grant_standard, person};
-use super::rejection_tests::{DONE, LATER, Sent, Tally, finish, prepare};
+use super::rejection_tests::{DONE, LATER, Sent, TRIALS, Tally, finish, prepare};
 use crate::session_cookie::{SameSite, SessionCookieAttributes};
-
-/// 1 分類あたりの試行回数。
-const TRIALS: u64 = 100;
 
 /// 攻撃者が決められる値の分類。本人の旧い値は `rejection_tests` の範囲。
 const ATTACKER_CHOSEN: [Sent; 5] = [
