@@ -213,7 +213,7 @@ PR #7455（マージ済み）の途中の head の `pull_request` の run を、
 
 | 条件 | 見たもの | 残り |
 | --- | --- | --- |
-| 違反する依存の変更を作り、CI が失敗する | GitHub の上の失敗は A の licenses だけ。B は 5 検査とも CI と同じ入口（`make audit-fetch`・`make audit-run`）が非 0 | わざと作った変更で GitHub の CI が落ちることと、advisories・bans・sources・cargo-audit の GitHub の上の失敗は未検証 |
+| 違反する依存の変更を作り、CI が失敗する | GitHub の上の失敗は A の licenses だけ。B は 5 検査とも、CI と同じ入口（`make audit-fetch` で取得した後の `make audit-run`）が非 0 | わざと作った変更で GitHub の CI が落ちることと、advisories・bans・sources・cargo-audit の GitHub の上の失敗は未検証 |
 | 確かめた出力が記録に残る | この節（ログの行の写しと件数） | — |
 
 ### 読みと限界（書き手の読み）
