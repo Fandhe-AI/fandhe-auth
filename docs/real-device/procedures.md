@@ -17,6 +17,8 @@
 | [procedures/sso-session-csrf.md](procedures/sso-session-csrf.md) | CG1-9〜CG1-11、CG1-20〜CG1-23（SSO、適合性テスト、セッション、CSRF） |
 | [procedures/recovery-agent.md](procedures/recovery-agent.md) | CG1-12〜CG1-19（端末の買い替え、復旧、エージェントの承認） |
 
+各手順は [README.md](README.md)「手順の様式」の 10 項目を、同じ順の箇条書きで書く。
+
 ## 共通の決まり
 
 - 始める前に [preparation.md](preparation.md) の「画面とサーバーの用意」と「動作の確かめ」を済ませる。各手順の「前提」は、これに加わるものを書く。
@@ -25,6 +27,7 @@
 - Cookie の属性、origin の許可リスト、RP ID を手順のために弱めない。
 - 記録の共通の欄は、成否、ブラウザと版、authenticator の種類、日付、実施者（役）である。欄の定義は `record-form.md`（未作成。#227）が持つ。
 - 結果はブラウザと authenticator の組ごとに記録する。
+- 対応 ID の行のうち、その手順の操作に無い分は確かめていない。未実施とし、合格に数えない。
 - できなかった手順は「未実施」と書き、合格に数えない。期待と違う結果は、期待を緩めずにそのまま記録する。
 - 「数える件数」で「実機の組での読み方は未定」とした行は、ID の行の回数が仮想の確認で定まったものを含む。回数を減らして読まず、決める人（利用者）に確かめる。
 
@@ -71,7 +74,7 @@
 | PoC-9 | U-2 | CG1-16 |
 | PoC-9 | U-3 | CG1-17。転送ヘッダの読み方は範囲外（`TASK-98`） |
 | PoC-9 | U-4 | CG1-19 |
-| PoC-12 | 手順 12 | Safari の分は CG1-1、CG1-20、CG1-21。本番の前段・TLS・実物の部品の分は範囲外（`TASK-98`） |
+| PoC-12 | 手順 12 | Safari の分は CG1-1、CG1-20、CG1-21。本番の前段・TLS の分は CG-1 の範囲外（`TASK-98`）。実物の部品・本番のドメインの分は CG-1 の範囲外で、扱う先は未確認 |
 | PoC-12 | U-1 | CG1-1、CG1-20、CG1-21。後片付けは [preparation.md](preparation.md)「後片付け」 |
 | QP-1（R-19） | U-1 | CG1-1、CG1-22。起動は [preparation.md](preparation.md)「画面とサーバーの用意」 |
 | QP-1（R-19） | U-2 | CG1-22 |

@@ -9,7 +9,7 @@
 - 出典: PoC-3 U-0b・U-1、PoC-4 U-1、PoC-8 U-2、PoC-12 手順 12・U-1、QP-1 U-1
 - 対応 ID: `ACPT-9`、`SESS-1`、`SESS-7`（移管済み）、`LGUI-37`（移管済み）
 - 前提: [../preparation.md](../preparation.md)「Cookie の保存の確かめ」の段取りに沿う
-- 使う組: Safari と、その Mac の authenticator
+- 使う組: Safari と、その端末の authenticator
 - 操作:
   1. Safari でログインの画面を開き、ログインまで進める。
   2. 「Cookie の保存の確かめ」の 2・3 を行う。
