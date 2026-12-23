@@ -115,3 +115,55 @@ main（`2678f547`）を取り込んだ後の HEAD（`88a852ec`）で、2026-12-2
 - 鍵に区分を含める読み、「保存済み」の返し方（この段は `Ok(AlreadyStored)`）、`D-2026-12-19-2` の (5)(c) は未決のまま。
 
 判定: （人が記入）
+
+## 6/8 保存した値を外へ返す口が無いことの走査（#1086）
+
+基準の commit: `fe07ea5a`。実行日: 2026-12-23。spec は pin（`e28b49f`）の `AUDB-72` の行と `TASK-707` を引いた。
+走査は `make test`（CI の `build-test`）で流れる Rust の試験 2 本で、Docker は要らない。`crates/*/src/` は変えていない。
+
+### 規則と件数
+
+規則 ID・語の一覧・固定の表の形・ファイル名は Claude の案で、採否は人が決める。
+
+| 規則 | 見るもの | 件数 |
+| --- | --- | --- |
+| E1 | 値・鍵の型と `PairwiseIdStore` を名指すファイル | 7 ファイル |
+| E2 | 値を戻り値に含む関数（`impl` の中の `Self` は型に読み替える） | core 12・adapter-pg 8 |
+| E3 | 値を引数に含む関数 | core 4・adapter-pg 2 |
+| E4 | 集まり・タプルで返す、`Debug` 以外の trait 実装、許可外の derive、別名 | 0 |
+| E5 | 外から呼べる関数の名前の列 | core 37・adapter-pg 7 |
+| T1 | 保存の表の名前が現れる `src/` のファイル | 1 |
+| T2 | 表ごとの出現（作成 1・挿入 1・`FROM … WHERE` 1・一意制約の名前 2） | 2 表 |
+| T3 | 読み取りの文（値の 1 列、鍵の 3 列の等値） | 2 |
+| T4 | 書き込みの文（`DO NOTHING RETURNING`） | 2 |
+
+`db-tests` の試験の確認専用の口（`PairwiseIdReadBack`・`PairwiseTamperProbe`）は 2 trait・4 操作で、戻り値が行数と試行の結果だけであることを
+`pairwise_id_exit_scan.rs` の別の試験で固定した。合否に入れるかは人が決める。
+
+### 受け入れ条件との対応
+
+- 照会できる口が 0 件: E2〜E5・T1・T3。
+- 更新・削除の操作を持たない: T2・T4 と、既存の `db_contract_pairwise_id.rs` の P1・P2。
+
+### 確かめ
+
+| コマンド | 終了コードと結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --test pairwise_id_exit_scan` | 0（5 件） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test pairwise_id_table_scan` | 0（4 件。ignored 0） |
+| `cargo test -p fandhe-auth-core --locked --test db_contract_pairwise_id --test db_contract_write_ops` | 0 |
+| `make lint`・`make build`・`make test`・`make check` | 0 |
+
+実物の `adapter-pg/src/pairwise_id.rs` に一時的に違反を入れて戻した。値を受ける関数は E3 で、`DELETE FROM` の文は T2 で、どちらも終了コード 101。
+
+DB を使う `#[ignore]` の試験は流していない（`src/` を変えていない）。監査は実装した担当の OWASP Top 10 の自己確認だけで、
+`security-auditor` と人のレビュー（`TASK-83`）は行っていない。
+
+### 限界と残り
+
+- マクロが作るコード・`include!`・`#[path]`・実行時に組み立てる SQL・依存先の crate・組込み先の実装は見えない。`crates/*/tests/` は範囲外。
+- 監査の記録の `AuditSid` は `TASK-785` の走査の範囲で、ここでは数えない。
+- 発行・通知へ結線した後の口の確認は `TASK-708`。変異の検知は 7/8（#1087）、結果のまとめは 8/8（#1088）。`fandhe-db` 向けは **未充足** のまま。
+- `AUDB-72`・`CLM-41`・`AAUD-42` を満たした・確定したとはしない（ACPT-7）。
+
+判定: （人が記入）

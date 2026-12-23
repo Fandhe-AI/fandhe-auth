@@ -1,0 +1,574 @@
+//! 保存した `sub`・`sid` を外へ返す口が増えていないことの走査（`TASK-707` 6/8。`AUDB-72`・`AAUD-42`・`CLM-41`）。Docker 不要。
+//!
+//! 範囲は `crates/*/src/` の全ファイル（`#[cfg(test)]` も含む）。固定の表との照合で、外す口は置かない。
+//! E1 値と鍵の型を名指すファイル。E2 値を返す関数。E3 値を受ける関数。E4 まとめて返す形・変換・別名。E5 外から呼べる関数の名前。
+//! `TASK-708` で呼び出し元を結線するときは E1 の一覧を意図して更新する（E2〜E5 は緩めない）。
+//!
+//! 限界: マクロが作るコード・`include!`・`#[path]`・依存先の crate・組込み先の実装は見えない。
+//! 〔仮想〕の静的な走査で、`AUDB-72`・`CLM-41`・`AAUD-42` を確定にせず（`ACPT-7`・`CG-2`）、人のレビュー（`TASK-83`）の代わりにならない。
+//! 規則 ID と表の形は提案で人の確認待ち。失敗の文言は規則・相対パス・識別子だけを出す。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// 保存する値の型。
+const VALUES: [&str; 4] = ["PairwiseSub", "PairwiseSid", "ObtainedSub", "ObtainedSid"];
+/// 鍵の型。
+const KEYS: [&str; 6] = [
+    "PairwiseSubKey",
+    "PairwiseSidKey",
+    "PairwiseSector",
+    "SidLineage",
+    "SidClientId",
+    "PairwiseKey",
+];
+const STORE: &str = "PairwiseIdStore";
+
+const CORE: &str = "core/src/db_contract/pairwise_id.rs";
+const PG: &str = "adapter-pg/src/pairwise_id.rs";
+
+/// E1: 型を名指してよいファイル。
+const FILES: [&str; 7] = [
+    "core/src/db_contract.rs",
+    CORE,
+    PG,
+    "db-tests/src/contract/pairwise_id.rs",
+    "db-tests/src/contract/pairwise_id/race.rs",
+    "db-tests/src/contract/pairwise_id/tamper.rs",
+    "db-tests/src/contract/pairwise_id/use_order.rs",
+];
+
+/// E2: 値を返す関数（重複は同じ名前の別の型の関数）。
+const RETURNS: [(&str, &str); 20] = [
+    (CORE, "new"),
+    (CORE, "new"),
+    (CORE, "new"),
+    (CORE, "new"),
+    (CORE, "sub"),
+    (CORE, "into_sub"),
+    (CORE, "sid"),
+    (CORE, "into_sid"),
+    (CORE, "obtain_pairwise_sub"),
+    (CORE, "find_pairwise_sub"),
+    (CORE, "obtain_pairwise_sid"),
+    (CORE, "find_pairwise_sid"),
+    (PG, "stored_sub"),
+    (PG, "stored_sid"),
+    (PG, "read_sub"),
+    (PG, "read_sid"),
+    (PG, "obtain_pairwise_sub"),
+    (PG, "find_pairwise_sub"),
+    (PG, "obtain_pairwise_sid"),
+    (PG, "find_pairwise_sid"),
+];
+
+/// E3: 値を引数に取る関数（候補の受け取りと結果の組み立てだけ）。
+const TAKES: [(&str, &str); 6] = [
+    (CORE, "new"),
+    (CORE, "new"),
+    (CORE, "obtain_pairwise_sub"),
+    (CORE, "obtain_pairwise_sid"),
+    (PG, "obtain_pairwise_sub"),
+    (PG, "obtain_pairwise_sid"),
+];
+
+/// E5: 外から呼べる関数（`pub`・公開 trait の宣言・trait の実装）。出現順。
+const CORE_EXPORTS: &str = "from_registered_sector client_id_deemed kind as_str fmt new principal \
+    sector new as_str fmt session agent_registration kind as_bytes fmt new as_str fmt new lineage \
+    client new as_str fmt new sub into_sub outcome new sid into_sid outcome \
+    obtain_pairwise_sub find_pairwise_sub obtain_pairwise_sid find_pairwise_sid";
+const PG_EXPORTS: &str = "install_pairwise_id_schema new fmt obtain_pairwise_sub \
+    find_pairwise_sub obtain_pairwise_sid find_pairwise_sid";
+
+/// コメントと文字列・文字の中身を除いた字句の列。`->` と `::` は 1 字句。
+fn tokens(src: &str) -> Result<Vec<String>, String> {
+    let c: Vec<char> = src.chars().collect();
+    let at = |i: usize| c.get(i).copied().unwrap_or('\0');
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if ch == '/' && at(i + 1) == '/' {
+            while i < c.len() && c[i] != '\n' {
+                i += 1;
+            }
+        } else if ch == '/' && at(i + 1) == '*' {
+            let mut depth = 0;
+            loop {
+                if i >= c.len() {
+                    return Err("コメントが閉じない".into());
+                }
+                if c[i] == '/' && at(i + 1) == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if c[i] == '*' && at(i + 1) == '/' {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        } else if ch == '"' {
+            i += 1;
+            while i < c.len() && c[i] != '"' {
+                i += if c[i] == '\\' { 2 } else { 1 };
+            }
+            if i >= c.len() {
+                return Err("文字列が閉じない".into());
+            }
+            i += 1;
+        } else if ch == '\'' && (at(i + 1) == '\\' || at(i + 2) == '\'') {
+            i += if at(i + 1) == '\\' { 3 } else { 2 };
+            while i < c.len() && c[i] != '\'' {
+                i += 1;
+            }
+            i += 1;
+        } else if ident(ch) {
+            let s = i;
+            while ident(at(i)) {
+                i += 1;
+            }
+            let word: String = c[s..i].iter().collect();
+            let mut hashes = 0;
+            while at(i + hashes) == '#' {
+                hashes += 1;
+            }
+            if (word == "r" || word == "br" || word == "cr") && at(i + hashes) == '"' {
+                i += hashes + 1;
+                while i < c.len() && !(c[i] == '"' && (1..=hashes).all(|k| at(i + k) == '#')) {
+                    i += 1;
+                }
+                if i >= c.len() {
+                    return Err("raw 文字列が閉じない".into());
+                }
+                i += hashes + 1;
+            } else {
+                out.push(word);
+            }
+        } else if (ch == '-' && at(i + 1) == '>') || (ch == ':' && at(i + 1) == ':') {
+            out.push([ch, at(i + 1)].iter().collect());
+            i += 2;
+        } else {
+            if !ch.is_whitespace() {
+                out.push(ch.to_string());
+            }
+            i += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn step(depth: &mut i32, t: &str) {
+    match t {
+        "(" | "[" | "<" | "{" => *depth += 1,
+        ")" | "]" | ">" | "}" => *depth -= 1,
+        _ => {}
+    }
+}
+
+/// `from` から、深さ 0 で `stop` のどれかに当たる位置。閉じない形は `Err`。
+fn until(t: &[String], from: usize, stop: &[&str]) -> Result<usize, String> {
+    let mut depth = 0;
+    for (i, tok) in t.iter().enumerate().skip(from) {
+        if depth == 0 && stop.contains(&tok.as_str()) {
+            return Ok(i);
+        }
+        step(&mut depth, tok);
+    }
+    Err("閉じない宣言".into())
+}
+
+/// `open` の `{` に対応する `}`。本体の中の比較の `<`・`>` は数えない。
+fn closing(t: &[String], open: usize) -> Result<usize, String> {
+    let mut depth = 0;
+    for (i, tok) in t.iter().enumerate().skip(open) {
+        match tok.as_str() {
+            "{" => depth += 1,
+            "}" => depth -= 1,
+            _ => continue,
+        }
+        if depth == 0 {
+            return Ok(i);
+        }
+    }
+    Err("閉じない本体".into())
+}
+
+fn has(t: &[String], names: &[&str]) -> bool {
+    t.iter().any(|x| names.contains(&x.as_str()))
+}
+
+struct Func {
+    name: String,
+    exported: bool,
+    input: Vec<String>,
+    output: Vec<String>,
+}
+
+/// `impl`・`trait` の本体の範囲と、`Self` の指す型・外から呼べるか。
+struct Block {
+    start: usize,
+    end: usize,
+    owner: String,
+    exported: bool,
+}
+
+#[derive(Default)]
+struct Parsed {
+    funcs: Vec<Func>,
+    /// E4 の違反した識別子。
+    conversions: Vec<String>,
+}
+
+fn parse(t: &[String]) -> Result<Parsed, String> {
+    let sensitive: Vec<&str> = VALUES.iter().chain(&KEYS).copied().collect();
+    let mut out = Parsed::default();
+    let mut blocks: Vec<Block> = Vec::new();
+    for i in 0..t.len() {
+        let item_start = i == 0 || matches!(t[i - 1].as_str(), "}" | ";" | "]" | "{" | "unsafe");
+        let trait_decl = t[i] == "trait";
+        if (t[i] == "impl" && item_start) || trait_decl {
+            let open = until(t, i + 1, &["{", ";"])?;
+            let header = &t[i + 1..open];
+            let for_at = header.iter().position(|x| x == "for");
+            let owner = if trait_decl {
+                header.first().cloned().unwrap_or_default()
+            } else {
+                let ty = &header[for_at.map_or(0, |p| p + 1)..];
+                ty.iter()
+                    .find(|x| sensitive.contains(&x.as_str()))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            if let Some(p) = for_at
+                && has(header, &sensitive)
+                && !header[..p].iter().any(|x| x == "Debug")
+            {
+                let named = header.iter().find(|x| sensitive.contains(&x.as_str()));
+                out.conversions
+                    .push(format!("impl {}", named.map_or("", |n| n.as_str())));
+            }
+            if t[open] == "{" {
+                blocks.push(Block {
+                    start: open,
+                    end: closing(t, open)?,
+                    owner,
+                    exported: for_at.is_some()
+                        || (trait_decl && i > 0 && matches!(t[i - 1].as_str(), "pub" | ")")),
+                });
+            }
+        }
+        // 属性の中だけを見る（`cfg_attr` の中の derive も数える）。同名の関数は数えない。
+        let attribute = i >= 2
+            && t[i - 1] == "["
+            && t[i - 2] == "#"
+            && matches!(t[i].as_str(), "derive" | "cfg_attr");
+        if attribute {
+            let end = until(t, i + 1, &["]"])?;
+            let Some(at) = t[i..end].iter().position(|x| x == "derive") else {
+                continue;
+            };
+            let open = i + at + 1;
+            let close = until(t, open + 1, &[")"])?;
+            let item = t[end..]
+                .iter()
+                .position(|x| matches!(x.as_str(), "struct" | "enum"))
+                .ok_or("derive の対象が無い")?;
+            let name = t.get(end + item + 1).cloned().unwrap_or_default();
+            let allowed = ["Debug", "Clone", "Copy", "PartialEq", "Eq", "Hash"];
+            if sensitive.contains(&name.as_str())
+                && t[open + 1..close]
+                    .iter()
+                    .any(|x| x != "," && !allowed.contains(&x.as_str()))
+            {
+                out.conversions.push(format!("derive {name}"));
+            }
+        }
+        if t[i] == "type" {
+            let end = until(t, i + 1, &[";", "{"])?;
+            if let Some(eq) = t[i..end].iter().position(|x| x == "=")
+                && has(&t[i + eq..end], &sensitive)
+            {
+                out.conversions.push(format!("alias {}", t[i + 1]));
+            }
+        }
+        // 戻り値の `use<..>`（捕捉の指定）は use 宣言ではない。
+        if t[i] == "use" && t.get(i + 1).is_some_and(|n| n != "<") {
+            let end = until(t, i + 1, &[";"])?;
+            for w in t[i..end].windows(2) {
+                if w[1] == "as" && sensitive.contains(&w[0].as_str()) {
+                    out.conversions.push(format!("alias {}", w[0]));
+                }
+            }
+        }
+        // `fn(` の形（関数ポインタ型）は名前が無いので数えない。
+        if t[i] != "fn" || t.get(i + 1).is_none_or(|n| n == "(") {
+            continue;
+        }
+        let name = t[i + 1].clone();
+        let open = until(t, i + 2, &["("])?;
+        let close = until(t, open + 1, &[")"])?;
+        let mut end = until(t, close + 1, &["{", ";", "where"])?;
+        let output_end = end;
+        let mut input: Vec<String> = t[open + 1..close].to_vec();
+        if t[end] == "where" {
+            end = until(t, end + 1, &["{", ";"])?;
+            input.extend_from_slice(&t[output_end..end]);
+        }
+        let mut output = t[close + 1..output_end].to_vec();
+        let block = blocks
+            .iter()
+            .filter(|b| b.start < i && i < b.end)
+            .max_by_key(|b| b.start);
+        if let Some(b) = block {
+            for x in input.iter_mut().chain(output.iter_mut()) {
+                if x == "Self" {
+                    x.clone_from(&b.owner);
+                }
+            }
+        }
+        let mut head = i;
+        while head > 0 && matches!(t[head - 1].as_str(), "async" | "const" | "unsafe") {
+            head -= 1;
+        }
+        // `pub` と `pub(crate)` 等。
+        let public = head > 0
+            && (t[head - 1] == "pub"
+                || (t[head - 1] == ")" && t[head.saturating_sub(4)..head].contains(&"pub".into())));
+        out.funcs.push(Func {
+            name,
+            exported: public || block.is_some_and(|b| b.exported),
+            input,
+            output,
+        });
+    }
+    Ok(out)
+}
+
+/// 戻り値が集まりの形（`(` はタプル）。
+fn collects(output: &[String]) -> bool {
+    const MANY: [&str; 9] = [
+        "Vec", "VecDeque", "HashMap", "BTreeMap", "HashSet", "BTreeSet", "Stream", "Iterator", "[",
+    ];
+    has(output, &MANY) || output.iter().any(|x| x == "(")
+}
+
+/// 固定の表との差を `規則 パス 識別子` にする（多い側も欠けた側も違反）。
+fn diff(rule: &str, found: &[(String, String)], want: &[(&str, &str)], bad: &mut Vec<String>) {
+    let mut rest: Vec<(&str, &str)> = want.to_vec();
+    for (f, n) in found {
+        match rest.iter().position(|w| *w == (f.as_str(), n.as_str())) {
+            Some(p) => {
+                rest.remove(p);
+            }
+            None => bad.push(format!("{rule} {f} {n}")),
+        }
+    }
+    bad.extend(rest.iter().map(|(f, n)| format!("{rule} {f} -{n}")));
+}
+
+/// 違反の列。`files` は `(crates/ からの相対パス, ソース)`。対象の欠け・読めない形は `Err`（fail-closed）。
+fn check(files: &[(String, String)]) -> Result<Vec<String>, String> {
+    if let Some(f) = FILES.iter().find(|f| !files.iter().any(|(p, _)| p == *f)) {
+        return Err(format!("必須のファイルが無い {f}"));
+    }
+    let mut bad = Vec::new();
+    let (mut returns, mut takes) = (Vec::new(), Vec::new());
+    for (path, src) in files {
+        let t = tokens(src).map_err(|e| format!("{path}: {e}"))?;
+        if (has(&t, &VALUES) || has(&t, &KEYS) || has(&t, &[STORE]))
+            && !FILES.contains(&path.as_str())
+        {
+            bad.push(format!("E1 {path}"));
+        }
+        let parsed = parse(&t).map_err(|e| format!("{path}: {e}"))?;
+        bad.extend(parsed.conversions.iter().map(|c| format!("E4 {path} {c}")));
+        for f in &parsed.funcs {
+            if has(&f.output, &VALUES) {
+                returns.push((path.clone(), f.name.clone()));
+            }
+            if has(&f.input, &VALUES) {
+                takes.push((path.clone(), f.name.clone()));
+            }
+            if (has(&f.output, &VALUES) || has(&f.output, &KEYS)) && collects(&f.output) {
+                bad.push(format!("E4 {path} {}", f.name));
+            }
+        }
+        for (file, want) in [(CORE, CORE_EXPORTS), (PG, PG_EXPORTS)] {
+            if path == file {
+                let got: Vec<&str> = parsed
+                    .funcs
+                    .iter()
+                    .filter(|f| f.exported)
+                    .map(|f| f.name.as_str())
+                    .collect();
+                if got != want.split_whitespace().collect::<Vec<_>>() {
+                    bad.push(format!("E5 {path}"));
+                }
+            }
+        }
+    }
+    diff("E2", &returns, &RETURNS, &mut bad);
+    diff("E3", &takes, &TAKES, &mut bad);
+    bad.sort_unstable();
+    bad.dedup();
+    Ok(bad)
+}
+
+fn crates_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn collect(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) {
+    for e in fs::read_dir(dir).unwrap_or_else(|_| panic!("{rel} を読めない")) {
+        let e = e.expect("エントリ");
+        let name = format!("{rel}/{}", e.file_name().to_string_lossy());
+        if e.path().is_dir() {
+            collect(&e.path(), &name, out);
+        } else if name.ends_with(".rs") {
+            let src = fs::read_to_string(e.path()).unwrap_or_else(|_| panic!("{name} を読めない"));
+            out.push((name, src));
+        }
+    }
+}
+
+/// `crates/*/src` の全 `*.rs`。crate の一覧は固定しない。
+fn real() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(crates_dir()).expect("crates") {
+        let e = e.expect("エントリ");
+        let src = e.path().join("src");
+        if src.is_dir() {
+            let rel = format!("{}/src", e.file_name().to_string_lossy());
+            collect(&src, &rel, &mut out);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 実物の 1 ファイルの末尾に足す（無ければ新しいファイルにする）。
+fn with(path: &str, extra: &str) -> Vec<String> {
+    let mut files = real();
+    match files.iter_mut().find(|(p, _)| p == path) {
+        Some((_, s)) => s.push_str(extra),
+        None => files.push((path.to_owned(), extra.to_owned())),
+    }
+    check(&files).expect("読める形")
+}
+
+#[test]
+fn no_exit_for_stored_values() {
+    assert_eq!(check(&real()).expect("読める形"), Vec::<String>::new());
+}
+
+#[test]
+fn scan_flags_synthetic_exits() {
+    let new_file = "client/src/extra.rs";
+    assert_eq!(
+        with(new_file, "use x::PairwiseSid;\n"),
+        [format!("E1 {new_file}")]
+    );
+    // 別の trait に値を返す操作を足す。
+    let other = "trait Peek { fn peek(&self, k: &PairwiseSubKey) -> Option<PairwiseSub>; }\n";
+    assert_eq!(with(PG, other), [format!("E2 {PG} peek")]);
+    // 固有メソッド（公開）。
+    let inherent = "impl PgPairwiseIdStore { pub async fn dump(&self) -> String { todo!() } }\n";
+    assert_eq!(with(PG, inherent), [format!("E5 {PG}")]);
+    // 値からの逆引き。
+    let reverse = "fn owner_of(v: &PairwiseSub) -> Option<PrincipalId> { None }\n";
+    assert_eq!(with(PG, reverse), [format!("E3 {PG} owner_of")]);
+    // where 節で値を受ける形。
+    let bound = "fn owner_by<T>(v: T) -> u8 where T: AsRef<PairwiseSid> { 0 }\n";
+    assert_eq!(with(PG, bound), [format!("E3 {PG} owner_by")]);
+    let many = "fn all() -> Vec<(SidClientId, PairwiseSid)> { Vec::new() }\n";
+    assert_eq!(
+        with(PG, many),
+        [format!("E2 {PG} all"), format!("E4 {PG} all")]
+    );
+    let display = "impl std::fmt::Display for PairwiseSub {}\n";
+    assert_eq!(with(PG, display), [format!("E4 {PG} impl PairwiseSub")]);
+    let from = "impl From<PairwiseSidKey> for String {}\n";
+    assert_eq!(with(PG, from), [format!("E4 {PG} impl PairwiseSidKey")]);
+    let derive = "#[derive(Debug, Serialize)]\nstruct SidClientId(String);\n";
+    assert_eq!(with(PG, derive), [format!("E4 {PG} derive SidClientId")]);
+    let cfg_derive = "#[cfg_attr(unix, derive(Serialize))]\nstruct PairwiseSid(String);\n";
+    assert_eq!(
+        with(PG, cfg_derive),
+        [format!("E4 {PG} derive PairwiseSid")]
+    );
+    let crate_trait = "pub(crate) trait Text { fn text(&self) -> String; }\n";
+    assert_eq!(with(CORE, crate_trait), [format!("E5 {CORE}")]);
+    assert_eq!(
+        with(PG, "type Shown = PairwiseSub;\n"),
+        [format!("E4 {PG} alias Shown")]
+    );
+    assert_eq!(
+        with(PG, "use x::PairwiseSid as Shown;\n"),
+        [format!("E4 {PG} alias PairwiseSid")]
+    );
+    let public = "pub fn text() -> String { String::new() }\n";
+    assert_eq!(with(CORE, public), [format!("E5 {CORE}")]);
+}
+
+#[test]
+fn scan_ignores_comments_literals_and_similar_names() {
+    let extra = "// fn a(v: PairwiseSub)\n/* PairwiseSid /* nested */ */\n\
+        const S: &str = \"PairwiseSub\";\nconst R: &str = r#\"a \" PairwiseSid\"#;\n\
+        fn k<'a>(v: &'a SidLineageKind, s: PairwiseSectorKind) -> char { '\"' }\n";
+    assert_eq!(with("client/src/extra.rs", extra), Vec::<String>::new());
+}
+
+#[test]
+fn scan_fails_closed() {
+    assert!(check(&[]).is_err());
+    let mut missing = real();
+    missing.retain(|(p, _)| p != PG);
+    assert!(check(&missing).is_err());
+    for broken in ["fn f(a: u8", "/* open", "const S: &str = \"open"] {
+        let mut files = real();
+        files.push(("client/src/broken.rs".into(), broken.into()));
+        assert!(check(&files).is_err(), "{broken}");
+    }
+}
+
+/// `db-tests` の試験の確認専用の口（本番メンバーの `src/` にある）。行数と試行の結果だけを返す形を固定する。
+/// 合否に入れるかは人が決める。
+#[test]
+fn test_only_ports_return_counts_and_outcomes_only() {
+    let base = crates_dir().join("db-tests/src/contract");
+    for (file, name, ret, ops) in [
+        (
+            "pairwise_id.rs",
+            "PairwiseIdReadBack",
+            "u64",
+            ["count_sub_rows", "count_sid_rows"],
+        ),
+        (
+            "pairwise_id/tamper.rs",
+            "PairwiseTamperProbe",
+            "PairwiseTamperOutcome",
+            ["try_tamper_sub", "try_tamper_sid"],
+        ),
+    ] {
+        let src = fs::read_to_string(base.join(file)).expect(file);
+        let t = tokens(&src).expect("字句");
+        let at = t
+            .windows(2)
+            .position(|w| w[0] == "trait" && w[1] == name)
+            .expect(name);
+        let open = until(&t, at, &["{"]).expect("開き");
+        let end = closing(&t, open).expect("閉じ");
+        let funcs = parse(&t[at - 1..=end]).expect("宣言").funcs;
+        let names: Vec<&str> = funcs.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ops, "{name}");
+        for f in &funcs {
+            let banned = ["String", "Vec", "PairwiseSub", "PairwiseSid", "PrincipalId"];
+            assert!(has(&f.output, &[ret]) && !has(&f.output, &banned), "{name}");
+        }
+    }
+}
