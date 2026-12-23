@@ -5,7 +5,7 @@ use super::*;
 
 /// 知らせの口の偽物の状態。
 #[derive(Default)]
-struct Inbox {
+pub(super) struct Inbox {
     notices: Mutex<Vec<ClockNotice>>,
     failure: Mutex<Option<ClockNoticeError>>,
     /// 立っている間、口は応答しない。
@@ -17,13 +17,13 @@ impl Inbox {
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = failure;
     }
 
-    fn notices(&self) -> Vec<ClockNotice> {
+    pub(super) fn notices(&self) -> Vec<ClockNotice> {
         let notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
         notices.clone()
     }
 }
 
-struct FakePort(Arc<Inbox>);
+pub(super) struct FakePort(pub(super) Arc<Inbox>);
 
 impl ClockNoticePort for FakePort {
     fn notify(
