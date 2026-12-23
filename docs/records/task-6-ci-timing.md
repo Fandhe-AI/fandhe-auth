@@ -12,7 +12,7 @@ spec の本文は写さない。
 - 系統の対応:
   - PR ごと: `ci.yml`・`pr-title.yml`・`ai-review.yml` の `pull_request`（`pr-title.yml` は 2026-11-30 に `ci.yml` から PR タイトルの検査を移した workflow。それより前の記録では、`PR title (Conventional Commits)` は `ci.yml` の系統に出る）
   - main への push: `ci.yml` の `push`（`main`）
-  - 定期: `scheduled.yml`（今は `workflow_dispatch` だけの枠。`TASK-681`）
+  - 定期: `scheduled.yml`（今は `workflow_dispatch` だけの枠。`TASK-681`）（→ 2026-12-22: `scheduled.yml` は `schedule`・`workflow_dispatch` で依存の監査を流す形に結線した。GitHub の上の実行は未確認。`docs/records/task-681-scheduled-audit.md`）
   - 参考: `update-external.yml` の `schedule`
 
 ## 2. 記録の形式

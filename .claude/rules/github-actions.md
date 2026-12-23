@@ -25,7 +25,7 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 | `ci.yml` | `make check (...)` / `make build + make test` / `make lint (...)` / `secret scan (tracked files)` / `make it-db-ci (DB integration frame)` / `deps audit frame (tool install only; ...)`（5 つの検査を結線済み。TASK-680 2/6） / `make api-diff (cargo-semver-checks)` / `hook script tests (ubuntu-latest)` / `hook script tests (macos-latest)` / `hook script tests (macOS bash 3.2)` / `ci-complete` | `pull_request`（`opened` / `synchronize` / `reopened`。`edited` は持たない〔「PR タイトルの検査（`pr-title.yml`）」の節〕。job 単位の `if:` で skip するのは、例外 1 の macOS の 2 ジョブを PR で省くときだけ）・`push`（`main` のみ） | `ubuntu-latest`（`secret-scan`・`ci-complete` のみ `gha-light-public`〔「例外 3」。`check` は shellcheck が軽量 runner のメモリ上限で落ちるため `ubuntu-latest`〕、`test-hooks-macos` と `test-hooks-bash32` のみ `macos-latest`） |
 | `pr-title.yml` | `PR title (Conventional Commits)`（ジョブ `pr-title` の 1 つだけ） | `pull_request`（`opened` / `synchronize` / `reopened` / `edited`。`push` は持たない） | `gha-light-public`（「例外 3」） |
 | `ai-review.yml` | `ai-review / ai-review-gate`（集約。必須はこの 1 本）と、provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *`・local LLM の `ai-review / local-llm / *`（Fandhe-AI/actions の `ai-review-multi.yml` を呼ぶ） | `pull_request`（base が `main`。`opened` / `synchronize` / `reopened`） | preflight・post_feedback・gate は `ubuntu-latest`（wrapper で `post-feedback-runner`・`gate-runner` に `gha-light-public` を指定してよい。「例外 3」）、review は provider ごとの self-hosted（ラベルは provider 名。local LLM は `llm`。「例外 2」） |
-| `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない） | `gha-light-public`（「例外 3」） |
+| `scheduled.yml` | `scheduled frame (no checks wired; TASK-681)` | `workflow_dispatch` のみ（`schedule` は持たない。足すときに例外を見直す（TASK-681）。`pull_request`・`push` は持たない）（→ 2026-12-22: 実装の PR で変わる。「PR ごとの実行と定期の実行の振り分け」の「承認の記録」の 2026-12-22 追記） | `gha-light-public`（「例外 3」）（→ 2026-12-22: 結線後の check 名は `scheduled dependency audit`・`scheduled dependency audit notification`、トリガーは `schedule`・`workflow_dispatch`、runs-on はどちらも `ubuntu-latest`。「PR ごとの実行と定期の実行の振り分け」の「承認の記録」の 2026-12-22 の結線の追記） |
 | `update-external.yml` | `update-external / *`（Fandhe-AI/actions の reusable workflow） | `schedule`（毎日 01:47 UTC）・`workflow_dispatch` | `ubuntu-latest`（`runner-json` で指定） |
 | `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を `@latest` で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `gha-light-public`（「例外 3」） |
 
@@ -42,16 +42,16 @@ MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・
   例外は PR タイトルの検査で、`pr-title.yml` に置く（「PR タイトルの検査（`pr-title.yml`）」の節）。
   `ci-complete` の集約は `ci.yml` 内のジョブに限る。`ai-review / ai-review-gate` の必須ステータスチェック・`pr-title.yml` の `PR title (Conventional Commits)` は別に要求される（「必須チェックと集約ジョブ」の節を参照）。
   依存の変更ごとの監査（DPOL-34）も PR の系統の `deps-audit` が持つ（TASK-680）。
-- 定期の系統は `scheduled.yml`（今は `workflow_dispatch` のみ。`schedule` は持たない。足すときは下の例外を見直す）。コードが変わらなくても結果が変わりうる検査を置き、マージは止めない。PR の系統の代わりにしない。
-  今は検査を結線しない枠で、緑でも DPOL-35 を満たしたことにならない。結線・advisory DB の取得日の記録・警報は TASK-681（#1046）、警報の経路は組込み先。
+- 定期の系統は `scheduled.yml`（今は `workflow_dispatch` のみ。`schedule` は持たない。足すときは下の例外を見直す）。コードが変わらなくても結果が変わりうる検査を置き、マージは止めない。PR の系統の代わりにしない。（→ 2026-12-22: `schedule` を足して結線した。「PR ごとの実行と定期の実行の振り分け」の「承認の記録」の 2026-12-22 の結線の追記）
+  今は検査を結線しない枠で、緑でも DPOL-35 を満たしたことにならない。結線・advisory DB の取得日の記録・警報は TASK-681（#1046）、警報の経路は組込み先。（→ 2026-12-22: 実装の PR で変わるのは結線の有無と取得日の記録だけ。緑の意味と、警報の経路が組込み先であることは変わらない。「PR ごとの実行と定期の実行の振り分け」の「承認の記録」の 2026-12-22 追記）（→ 2026-12-22: 結線した。「PR ごとの実行と定期の実行の振り分け」の「承認の記録」の 2026-12-22 の結線の追記）
 - 定期のジョブも `make`・`scripts/` の同じ入口を呼び、CI 側に検査のロジックを書かない。
-- 道具の版と SHA256 を宣言するのは `ci.yml` の `env` の 1 か所だけ。定期の系統で共有する方法（`workflow_call` か宣言の移設）は未定（TASK-681 で決める）。
+- 道具の版と SHA256 を宣言するのは `ci.yml` の `env` の 1 か所だけ。定期の系統で共有する方法（`workflow_call` か宣言の移設）は未定（TASK-681 で決める）。（→ 2026-12-22: `scripts/install-audit-tools.sh` が同じ checkout の `ci.yml` の `env` から読む。宣言は 1 か所のまま。この方式は Claude の設計）
 - 例外: PR の検査を担わない定期ジョブに限り、`scheduled.yml` を `ci-complete` の `needs` に入れず、required にも登録しない。
   この例外は利用者が承認した（2026-11-26。承認は人が行う。ACPT-7）。承認の範囲は、`scheduled.yml` が `workflow_dispatch` だけで動く間に限る。
   例外の根拠は 2 点に分ける。
   (1) 集約できない理由: `needs` は同一ワークフロー内のジョブしか参照できず、別ワークフローの `scheduled.yml` のジョブを `ci.yml` の `ci-complete` に直接束ねられない（GitHub Actions の仕様）。
   (2) required に登録しない理由: `scheduled.yml` は PR で起動しないため、required に登録するとチェックの結果が報告されないこと自体がマージを妨げる。
-  `schedule` などの発火を足すとき（TASK-681）は、承認の範囲の外なので、この例外を見直す。見直して承認が記録されるまで `schedule` は有効にしない。
+  `schedule` などの発火を足すとき（TASK-681）は、承認の範囲の外なので、この例外を見直す。見直して承認が記録されるまで `schedule` は有効にしない。（→ 2026-12-22: 見直しの承認を下の「承認の記録」の 2026-12-22 追記に記録した。この条件は、その範囲の中で満たされる）
   チェックリスト 2 は追加ジョブを `ci-complete` に含めるよう求めるが、`scheduled.yml` はこの承認の範囲で例外とする。PR の検査を担うジョブを足すときは `ci.yml` に置く。
   - 承認の記録
     - 根拠: 定期ジョブは PR を検査しないため、`ci-complete` に入れても PR の判定に使われず、失敗が無関係な PR を止める
@@ -60,11 +60,20 @@ MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・
     - 承認者: 利用者
     - 承認日: 2026-11-26
     - 見直し: `schedule` などの発火を足すとき（TASK-681）
-  - `ci-complete` で束ねない代わりの失敗の検知経路: 今は実装に在る経路は無く、GitHub の既定の通知だけ（下の「失敗の通知」の項。失敗時の通知・Issue 起票の結線は `scheduled.yml` に無い）。運用の警報への結線は TASK-681 で、結線までは定期ジョブの失敗を人が Actions の画面で確かめる。この経路で足りるかは、見直しのときに人が判断する
+    - 2026-12-22 追記（見直しの承認。上の行は記録した時点のもので、書き換えない）
+      - 承認者: 利用者。承認日: 2026-12-22。根拠: #1045 の issuecomment-7962235124（変える範囲）・issuecomment-7963263853（required に入れない定期実行）・issuecomment-7963135604（例外を持つ設定）。問いと説明の文は Claude が書いた。spec の `D-2026-12-22-10` の (3)(i)・(m)・(q)
+      - 適用範囲: `scheduled.yml` のジョブだけ。依存の監査を 1 日 1 回、`main` の版で流し、advisory のデータの取得日を残す。`ci-complete` の `needs` と required に入れず、PR の検査を担うジョブには広げない。変えてよいのは `scheduled.yml` だけ。これは workflow の中での限定と読み、監査と通知の入口の `scripts/`・その試験・文書は含めてよいと読む（Claude の読み）。足す発火は日次の `schedule` だけ。手動の `workflow_dispatch` は残し、ほかの発火は範囲の外（Claude の読み）。失敗は issue で知らせ、書き込みの権限は知らせるジョブの issue だけ。実装は Claude が個別の PR で作り、implement-issue-tree のランに任せない。依存の監査でない検査を定期実行することは、この承認に明示が無く、範囲の外として扱う（Claude の読み）
+      - 期限: 2027-06-12。過ぎたら見直す（示されたのは issuecomment-7963263853。同 (3)(q)。変える範囲と例外の扱いにも掛けるのは Claude の案）
+      - 代償（利用者が承知）: 監査が赤でもマージは止まらない。動かなかった日は知らせが出ない
+      - 例外を持つ `deny.toml`（ライセンスの `r-efi`・`libfuzzer-sys` の 2 件）のまま流してよい。条件は、本番の依存で例外が 1 件も効いていないことを CI の検査で確かめ続けること。2 つの検査が合格している間だけ結果を `DPOL-35` の確かめに使う。`advisories.ignore` は認めない。advisory の扱いは人が決める（`DPOL-35`）。認めるのは今の 2 件だけで、例外の追加には及ばない（同 (4)(l)。記録者の読み）。`deny.toml` のほかの緩和にも及ばない（Claude の読み）
+      - issue での知らせは、組込み先の警報の経路の代わりに数えない（同 (4)(i)。記録者の読み）
+      - 人が安全を確認した記録でも、`DPOL-35` を満たした記録でもない（ACPT-7）
+    - 2026-12-22 追記（結線。この追記を足した PR がマージされた時点の状態）: 結線した形の記録で、承認ではない。承認の範囲は上の追記のまま。ジョブの構成と `drill` は Claude の設計。`scheduled.yml` は `audit`（`scheduled dependency audit`。`ubuntu-latest`、`contents: read`）と `notify`（`scheduled dependency audit notification`。`ubuntu-latest`、`contents: read`・`issues: write`、`if: always()`）の 2 ジョブで、`schedule`（`23 20 * * *`、UTC。時刻は暫定）と `workflow_dispatch`（入力 `drill`）で起動する。監査の対象は起動した ref の先端で、`schedule` では `main`。`main` 以外の ref で起動した通知は書き込まない。GitHub の上の実行（`schedule`・手動・訓練）はまだ確かめていない。詳細は `docs/records/task-681-scheduled-audit.md`
+  - `ci-complete` で束ねない代わりの失敗の検知経路: 今は実装に在る経路は無く、GitHub の既定の通知だけ（下の「失敗の通知」の項。失敗時の通知・Issue 起票の結線は `scheduled.yml` に無い）。運用の警報への結線は TASK-681 で、結線までは定期ジョブの失敗を人が Actions の画面で確かめる。この経路で足りるかは、見直しのときに人が判断する（→ 2026-12-22: 利用者の決定は issue で知らせる形。結線は実装の PR で、それまで上の記述が今の状態）（→ 2026-12-22: issue で知らせる経路を結線した。通知のジョブ自体の失敗と、`schedule` が動かなかった日は知らせが出ない）
 - `workflow_dispatch` は、ワークフローのファイルがデフォルトブランチ（main）にあるときだけ起動できる（GitHub の公式の手順書。PR ブランチにしか `scheduled.yml` が無いあいだは手動で起動できない）。起動できる状態では main 以外の ref も指定して流せる。check 名は必須のものと違うのでマージの判定には使われない（読み。〔実機〕では未確認）。
-- 失敗の通知は GitHub の既定だけで、運用の警報には結線していない。
+- 失敗の通知は GitHub の既定だけで、運用の警報には結線していない。（→ 2026-12-22: 監査が合格しない状態は `notify` が issue で知らせる。運用の警報への結線は無いまま）
 - schedule は default ブランチ（main）の定義で動く。活動の無い public の repo では GitHub が止めることがある。
-- cron の時刻と頻度は暫定で、人が決める（TASK-681）。頻度の上限は下の「schedule は日次以下」の項の規則のままで、`scheduled.yml` に足すときの候補（日次）だけが暫定。
+- cron の時刻と頻度は暫定で、人が決める（TASK-681）。頻度の上限は下の「schedule は日次以下」の項の規則のままで、`scheduled.yml` に足すときの候補（日次）だけが暫定。（→ 2026-12-22: 頻度は 1 日 1 回に決まった。時刻は暫定のまま）（→ 2026-12-22: cron は `23 20 * * *` で、時刻は Claude の提案）
 
 ## main の赤の通知（`main-red-notify.yml`）
 
@@ -286,7 +295,7 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
 - 軽量の job の `runs-on: gha-light-public`（条件は Fandhe-AI/actions の `docs/runner-policy.md` §3。承認済み 2026-12-10）。
   `runs-on` は**単独のラベル**で書き、`self-hosted` や配列（`[self-hosted, gha-light-public]`）は書かない（割り当たらない）。
   この repo で移してよい job は `ci.yml` の `check`・`ci-complete`・`secret-scan`、`pr-title.yml` の `pr-title`、
-  `scheduled.yml` の `scheduled-frame`、`main-red-notify.yml` の `notify` だけで、他の job は GitHub ホステッドのまま。
+  `scheduled.yml` の `scheduled-frame`、`main-red-notify.yml` の `notify` だけで、他の job は GitHub ホステッドのまま。（→ 2026-12-22: `scheduled-frame` は結線で無くなった。後継の 2 ジョブは `ubuntu-latest` で、この一覧に含めない。移してよい job は残りの 5 つ）
   `scripts/check-ci-complete.sh`（`make check`）が、`secret-scan`・`ci-complete`・`pr-title` の `runs-on` を単独の `gha-light-public` に、`check` を `ubuntu-latest` に固定する。
   `check` は shellcheck が軽量 runner のメモリ上限（384 MiB）で落ちたため `ubuntu-latest` のまま（2026-12-10 の PR の run で確認）
   （`runs_ok` と `ci-complete`・`pr-title.yml` の正規形。`ubuntu-latest`・`self-hosted`・配列・他のラベルと、他の job の `gha-light-public` は検査不能〔2〕）
@@ -447,18 +456,18 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
   - 現状の `ci.yml` で job 単位の `if:` で skip するのは、分単価の高い macOS の 2 ジョブを PR で省くときだけで、変更検知には依らない（例外 1。2026-12-08）。ほかのジョブは全体で数十秒のため導入していない（費用対効果が見合う重いジョブを足した時に検討する）
 - draft PR の skip は現状入れていない。入れる場合は `if: github.event.pull_request.draft == false` とし、
   trigger の `types` に `ready_for_review` を加える（加えないと ready にしても CI が走らない）
-- schedule は日次以下の頻度にする（`update-external.yml` は 01:47 UTC の 1 回。repo ごとに時刻を分散、2026-12-09。`scheduled.yml` に足すときの候補は日次で、暫定。決めるのは TASK-681）
+- schedule は日次以下の頻度にする（`update-external.yml` は 01:47 UTC の 1 回。repo ごとに時刻を分散、2026-12-09。`scheduled.yml` に足すときの候補は日次で、暫定。決めるのは TASK-681）（→ 2026-12-22: 頻度は 1 日 1 回に決まった。時刻は暫定のまま）
 
 ## ジョブ・ワークフローを追加するときのチェックリスト
 
 1. 新規ワークフローを作らず、まず既存の `ci.yml` へのジョブ追加で済むか検討する（同じトリガーなら `ci.yml` に集約）
-    - 例外: `scheduled.yml`。トリガーが `schedule`・`workflow_dispatch` の定期の系統は別にする（「PR ごとの実行と定期の実行の振り分け」。例外は利用者が承認済み。2026-11-26。範囲は `workflow_dispatch` だけで動く間。`schedule` を足すときは見直す〔TASK-681〕）
+    - 例外: `scheduled.yml`。トリガーが `schedule`・`workflow_dispatch` の定期の系統は別にする（「PR ごとの実行と定期の実行の振り分け」。例外は利用者が承認済み。2026-11-26。範囲は `workflow_dispatch` だけで動く間。`schedule` を足すときは見直す〔TASK-681〕）（→ 2026-12-22: 見直した。範囲と期限は「PR ごとの実行と定期の実行の振り分け」の「承認の記録」の 2026-12-22 追記）
     - 例外: `main-red-notify.yml`。トリガーが `workflow_run` の通知は別にする（「main の赤の通知」の節。例外は利用者が承認済み。2026-11-28。範囲は `main-red-notify.yml` の 1 本だけ。見直しは同じ節）
     - 例外: `pr-title.yml`。`edited` で PR タイトルの検査だけを走らせ直すため、トリガーが `ci.yml` と違う（「PR タイトルの検査（`pr-title.yml`）」の節。利用者の決定。2026-11-30。範囲は `pr-title.yml` の 1 本・ジョブ `pr-title` の 1 つだけ）
 2. 追加したジョブを `ci-complete` の `needs` に必ず加える（漏れると未検査のままマージ可能になる。`needs` の漏れ・余り・`if: always()`・skipped の許容の対は `make check`〔`scripts/check-ci-complete.sh`、`make ci-needs`〕が検出する。`ci-complete` の本文を変えるときは、同じ PR で `scripts/check-ci-complete.sh` の正規形も直す（本文が正規形と一致しないと検査不能の 2 で止まる。ジョブを足して `needs` に加えるだけなら正規形は直さない。`ci-complete` の本文と同じく、`check` の `outputs:` と `id: changes` のステップを変えるときも、同じ PR で `scripts/check-ci-complete.sh` の正規形〔`canon_o`・`canon_s`〕を直す。一致しないと 2 で止まる。`scripts/ci-changes.sh` の中身は PR の版が走るため、この検査では見ない。`check` のジョブの他のキー・他のステップの中身も照合しない。`ci.yml` の `ci-complete` 以外の全ジョブについて、ステップ単位の `continue-on-error`・`shell`・`defaults`、ジョブ単位の `defaults`、最上位の `defaults` は値によらず検査不能の 2 にし、ステップの `if:` は（ジョブ ID・step の name・式）の完全一致の許可リスト〔`scripts/check-ci-complete.sh` の `allow_if`。今は cache の保存の 2 step だけ〕にあるものだけを認めて他は 2 にする。`if:` を許す step は、step の中身（`run`・`uses`・`with` の入力と値）も正規形と完全一致で照合する（name と `if` だけを合わせて中身を差し替えられないようにする。ブロックスカラーの `run`・`env`・`id`・追加のキーは 2）〔#6241 の 2 番目〕。ステップの `if:` を足すときは、同じ PR で許可リストにも足す（許可リストへの追加は例外の承認が要る。人が決める）。ステップ単位の `env:` はキー名を許可リスト（`check-ci-complete.sh` の `env_ok`。今の `ci.yml` の step の env にある 9 個の名前。`ci-complete` は canon で照合するため含めない）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・引用符・フロー形式・アンカー・`<<`・重複・入れ子・値の後の深い行は 2 にする（`BASH_ENV`・`MAKEFLAGS` 等で失敗を 0 にされないため）。値は照合しない。`env:` の名前を足すときは、同じ PR で `env_ok` にも足す（人が決める）。`ci.yml` のジョブ単位の `uses:`（reusable workflow）は 2 にする。ステップの `uses:` は許可リスト（`uses_ok`。今の `ci.yml` にある `名前@40 桁の sha` の 3 つの完全一致）だけを認め、path 付きの action（どの repo でも）・タグ・ブランチ・別の sha・`./…`・`docker://…` は 2 にする（sha を上げるときは、同じ PR で `uses_ok` も直す。canon と同じ）。step のキー名は `env`・`id`・`if`・`name`・`run`・`uses`・`with` の 7 つだけで、他は 2 にする。ジョブ単位のキー名は `name`・`needs`・`if`・`runs-on`・`timeout-minutes`・`permissions`・`outputs`（`check` だけ）・`steps` の 8 つだけで、`services`・`container`・`strategy`・`env`・未知のキーは 2 にする（足すときは、同じ PR で `job_ok` も直す）。`runs-on` は（ジョブ ID|値）の完全一致（`runs_ok`。許可リストに無いジョブ ID は、足したジョブ・ID を変えたジョブも含めて `ubuntu-latest` だけ。`needs` は canon で固定されないため）、`permissions` は最上位が必須で `contents: read`・ジョブ単位が `{}` だけを認める。`allow_if` の 2 step を除いて、`run` の中身と `with` の値（checkout の `persist-credentials: false` を含む）は見ない（レビュー〔#5985〕が見る）。素の `run`・`uses`・`id` の値の後に深い行（継続行）が続く形は 2 にする。ステップの `with:` は（action 名:入力キー）の許可リスト（`with_ok`。今の `ci.yml` にある組）で照合し、値は照合しない（レビュー〔#5985〕が見る）。足すときは、検査・取得の対象を変える入力（`ref`・`repository`・`token` 等）でないことを確かめる。steps の中のタブも 2 にする。許可した `if:` の式は `always()`・`failure()`・`cancelled()` などの状態の関数を含まない（足すときは確かめる）。ステップ単位の `working-directory:` も 2 にする（ディレクトリの Makefile 等で `run:` に触れずに失敗を 0 にできるため）。`run:` の中の `|| true` 等は行の走査では見ない（`run:` の中身と同じ類で、この規約とレビュー〔#5985〕で持つ）。`pr-title.yml` は、検査する `ci.yml` と同じディレクトリのものを、ファイル全体で正規形（`scripts/check-ci-complete.sh` の `canon_p`。末尾の空白・空行・コメントだけの行〔ブロックスカラーの中を除く。`run: |` の中でも空行と行末の空白は落ちる〕を落とした形）と完全一致で照合し、一致しない・無い・読めない・シンボリックリンク・正しい UTF-8 でない・タブを除く制御文字を含む・ブロックの中の浅い `#` 行の後に深い行が続くときは 2 にする（`ci.yml` 自体がシンボリックリンク・正しい UTF-8 でないときも 2。`.gitattributes` の `working-tree-encoding` 等による作業ツリーの変換で、変換後も正しい UTF-8 になる形は防げない。わざとの迂回の類で、レビュー〔#5985〕に任せる。2026-11-30 に利用者が限界として受け入れた）（ジョブ単位の `if:`・check 名の変更・`continue-on-error`・step の `if:`・検査の step の削除・action の版の移し替え・ジョブの追加等を止める。`pr-title.yml` を変えるときは同じ PR で `canon_p` も直す。PR の版が走るため、`pr-title.yml` と `canon_p` を同時に書き換える迂回はレビュー〔#5985〕が見る。#6241 の 3 番目）。別の workflow ファイルの同名ジョブは #6241 の 4 番目で、同じ script の (f) が見る（`ci-complete` と、`pr-title.yml` のジョブの check 名〔`canon_p` の `name:` の値〕を守る名前とし、検査する `ci.yml` と同じディレクトリの他の `*.yml`・`*.yaml`〔`ci.yml`・`pr-title.yml` を除く〕と `ci.yml` の中の別のジョブが、同じ check 名〔`name:` の値、無ければジョブ ID。大文字小文字・空白の連なりを畳む〕を出す形、名前の式〔`${{`〕・`strategy`・読めない構造など照合できない形、他のファイルのシンボリックリンク・不正な UTF-8 を、検査不能の 2 にする。同名の check run が 2 つあると required がどちらで判定するか分からないための予防で、GitHub の数え方は確かめていない。他のファイルのジョブ単位の `uses:`〔reusable workflow〕は 2 にしない〔check 名は「呼び出し側 / 呼ばれ側」の形になると読む。未確認〕。ジョブを足すとき、名前を `ci-complete`・`PR title (Conventional Commits)` にしない）。ジョブ単位の `env`・`container`、step 単位・最上位の `env` の `BASH_ENV` は今の検査で 2 にする。前のステップの `run:` から `GITHUB_ENV`・`GITHUB_PATH` へ書く形と、`run:` で `scripts/ci-changes.sh` を上書きする形は検査に入れない〔2026-12-01 の利用者の決定。#6247。`run:` の中身を見ない限界で、`ci-changes.sh` が PR の版で走るのと同じ類。`|| true` と同じく規約とレビュー〔#5985〕で持つ〕）。required の登録との照合は、ネットワークが要るため検出しない。記録: `docs/records/task-6-required-checks.md`）。条件付きで skip
     するジョブは、許容する条件を `ci-complete` の jq 式に明示する
     - `ci.yml` の PR の検査のジョブは、必須チェックにも個別に登録する（2026-11-28 の変更。「必須チェックと集約ジョブ」の節）。登録は ruleset の変更で、上の承認の範囲（G0 で止まった、`ci.yml` に PR の検査のジョブを足す PR）を除き、利用者の指示を待つ。登録するまで PR の自動マージの G0 で止まりうる
-    - 例外: `scheduled.yml` は `needs` に入れない（PR を検査しない。利用者が承認済み。2026-11-26。範囲は `workflow_dispatch` だけで動く間）
+    - 例外: `scheduled.yml` は `needs` に入れない（PR を検査しない。利用者が承認済み。2026-11-26。範囲は `workflow_dispatch` だけで動く間）（→ 2026-12-22: 見直した。範囲と期限は「PR ごとの実行と定期の実行の振り分け」の「承認の記録」の 2026-12-22 追記）
     - 例外: `main-red-notify.yml` は `needs` にも required にも入れない（PR を検査しない通知。利用者が承認済み。2026-11-28。範囲は `main-red-notify.yml` の 1 本だけ。理由・見直しは「main の赤の通知」の節）
     - 例外: `pr-title.yml` の `pr-title` は `needs` に入れない（別の workflow で参照できない）。required には個別に登録済みの context で入る（利用者の決定。2026-11-30。理由・範囲・見直しは「PR タイトルの検査（`pr-title.yml`）」の節）
 3. 処理は `make <target>` / `scripts/*.sh` を呼ぶ。CI 側に複数行のロジックを書かない
@@ -509,7 +518,7 @@ GitHub Actions のキャッシュ（`actions/cache`・`actions/setup-node` の `
 - パス: cargo の registry（index・cache）・cargo の取得元 DB・`target/`。`target/tmp`（試験の一時ファイル・記録）は保存から外す
 - 入れる前の計測（手元の cold ビルド）: `Compiling` は build で 33 件・test の build で 32 件、`target/` は約 780 MB、registry の index と cache は約 370 MB。
   1 件約 1.2 GB 以下 × 3 ジョブ × 1 OS で 10 GB に収まる見積もり。手元は速く CI の runner の秒数とは別で、導入後の hit の効果は未検証（main への merge 後に測る。効果が無ければ撤去を人が判定する）
-- 入れていないもの: toolchain（毎回の導入は約 10 秒）・Docker のイメージ・依存の検査の advisory DB（TASK-680・TASK-681 の結線のときに考える）。
+- 入れていないもの: toolchain（毎回の導入は約 10 秒）・Docker のイメージ・依存の検査の advisory DB（TASK-680・TASK-681 の結線のときに考える）。（→ 2026-12-22: 定期の監査はキャッシュの復元も保存もしない）
   ほかのツールは `env` に宣言した版を SHA256 で検証して毎回導入する方式（チェックリストの 9）
 
 ### 信頼の境界と汚染を疑ったとき（cargo のキャッシュ。この repo の運用）
@@ -519,7 +528,7 @@ registry と `target/` をジョブ間で共有する方式は、そのまま受
 - `main` のスコープでキャッシュに書ける workflow は、すべて信頼の境界になる。`ci.yml` の `main` への push だけでなく、
   `update-external.yml`（`schedule` で動き、可変タグと外部の道具を使う）も含む。ここで任意のコードが動くと、
   `restore-keys` の前方一致に合う項目を作れる。復元した `target/` の依存は再ビルドされないため、混入した成果物がそのまま使われる。
-  キャッシュに書ける workflow を足す・発火を変えるときは、この境界に入るかを見る（`scheduled.yml` に `schedule` を足す TASK-681 も同じ）
+  キャッシュに書ける workflow を足す・発火を変えるときは、この境界に入るかを見る（`scheduled.yml` に `schedule` を足す TASK-681 も同じ）（→ 2026-12-22: `scheduled.yml` は `actions/cache` を使わないが、`main` の上で `schedule` でも動くので、この境界に入るとして扱う〔Claude の読み〕）
 - 汚染を疑ったときの手順:
     1. `main` スコープの `cargo-*-v1-*` のキャッシュを消す（`gh cache list -L 100 --ref refs/heads/main --key cargo- --json id,key` で確かめ、`gh cache delete <id>`）
     2. `ci.yml` の key と restore-keys の版のセグメント（`v1`）を同時に上げる。上げないと、消す前に作られた項目や、消した後の `main` の push が同じ世代を作り直す

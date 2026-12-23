@@ -27,7 +27,7 @@ spec の本文は写さない。数値は `task-6-ci-timing.md` の §4（初回
 | --- | --- | --- |
 | PR ごと | `ci.yml` / `pull_request`、`pr-title.yml` / `pull_request`、`ai-review.yml` / `pull_request` | 初回の時点では PR タイトルの検査は `ci.yml` のジョブだった（2026-11-30 に `pr-title.yml` へ移動） |
 | main への push | `ci.yml` / `push`（`main`） | `.claude/rules/github-actions.md` は PR ごとと定期の振り分けで main への push を PR の側に含め、`task-6-ci-timing.md` §1 は別の行に置く。どちらの群に数えるかはここでは決めない |
-| 定期 | `scheduled.yml` / `workflow_dispatch`、`update-external.yml` / `schedule` | `scheduled.yml` は今は手動起動だけの枠で、検査は結線されていない（`TASK-681`）。2 回目の 1 run は手動起動のもので、検査を結線していない枠の時間である。`update-external.yml` は参考の系統 |
+| 定期 | `scheduled.yml` / `workflow_dispatch`、`update-external.yml` / `schedule` | `scheduled.yml` は今は手動起動だけの枠で、検査は結線されていない（`TASK-681`）。2 回目の 1 run は手動起動のもので、検査を結線していない枠の時間である。`update-external.yml` は参考の系統（→ 2026-12-22: `scheduled.yml` は `schedule`・`workflow_dispatch` で依存の監査を流す形に結線した。GitHub の上の実行は未確認。`docs/records/task-681-scheduled-audit.md`）。定期の時間は未計測 |
 | 集計の系統に無い | `main-red-notify.yml`（`workflow_run`） | 品質ゲートではなく、`scripts/ci-timing.sh report` の対象に入っていない。計測していない |
 
 ## 3. 集計表
