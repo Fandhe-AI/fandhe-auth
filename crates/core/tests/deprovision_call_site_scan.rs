@@ -36,7 +36,7 @@ const MIN_FILES: usize = 100;
 
 /// `(ファイル, 語, 件数)`。宣言・定義・実装と、入口の中の呼び出し。
 /// `api_key/memory_store.rs` は試験専用の module だが、ファイル名が試験の形でないので走査して固定する。
-const EXPECTED: [(&str, &str, usize); 31] = [
+const EXPECTED: [(&str, &str, usize); 40] = [
     (
         "adapter-pg/src/recovery_code.rs",
         "revoke_unused_recovery_codes",
@@ -149,6 +149,52 @@ const EXPECTED: [(&str, &str, usize); 31] = [
     // ログインの完了で、提示された旧いセッションを終わらせる（外部の状態の変化は見ない。`SESS-10`）。
     ("core/src/session_value.rs", "complete_login_session", 1),
     ("core/src/session_value.rs", "rotate_session_with_notice", 1),
+    // 試験専用のメモリ実装の trait の実装（定義だけで、どれも呼び出さず失敗を返す）。
+    (
+        "minimal-host/src/memory_store/flow.rs",
+        "revoke_unused_recovery_codes",
+        1,
+    ),
+    (
+        "minimal-host/src/memory_store/session.rs",
+        "revoke_agent_registration_with_notice",
+        1,
+    ),
+    (
+        "minimal-host/src/memory_store/session.rs",
+        "revoke_credential_with_notice",
+        1,
+    ),
+    (
+        "minimal-host/src/memory_store/session.rs",
+        "revoke_principal_sessions_with_notice",
+        1,
+    ),
+    (
+        "minimal-host/src/memory_store/session.rs",
+        "revoke_principal_with_notice",
+        1,
+    ),
+    (
+        "minimal-host/src/memory_store/session.rs",
+        "revoke_refresh_lineage",
+        1,
+    ),
+    (
+        "minimal-host/src/memory_store/session.rs",
+        "revoke_session",
+        1,
+    ),
+    (
+        "minimal-host/src/memory_store/session.rs",
+        "revoke_session_with_notice",
+        1,
+    ),
+    (
+        "minimal-host/src/memory_store/session.rs",
+        "revoke_sessions_by_connection",
+        1,
+    ),
 ];
 
 fn crates_dir() -> PathBuf {

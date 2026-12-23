@@ -10,7 +10,7 @@
 //! 変異の試験は、既定で無効の feature か別 crate に閉じ、環境変数だけで有効になる経路を
 //! 作らない（DPOL-31・AUDB-4）。メモリ実装は試験用で、本番のビルドの依存に現れない（LIB-6）。
 //! 変異の検知の枠は当面 `tests/mutation/` の中だけに置く（TASK-585。公開の形は TASK-718 で人が決める）。
-//! メモリ実装の置き場と名前は未定。契約 trait は core の `db_contract` にある（TASK-584）。
+//! メモリ実装の置き場は `crates/minimal-host`（名前は仮称）。契約 trait は core の `db_contract` にある（TASK-584）。
 //!
 //! 期待を緩めて試験を通さない（AUDB-6・AUDB-69）。
 //!
@@ -23,5 +23,4 @@ pub mod contract;
 pub mod runner;
 
 // 語と汎用 CRUD の trait の走査は `scripts/check-db-contract.sh`（`make db-contract`・`make check`）。
-// TODO(TASK-716): メモリの代替アダプターの置き場（試験用 feature または別 crate）を決める。
 // TODO(TASK-718): dev-dependencies で流せる提供形と変異を置く。
