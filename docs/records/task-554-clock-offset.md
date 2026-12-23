@@ -158,7 +158,92 @@ T_skew は検査済みの型 `TSkew`（仮称）を引数で受ける。受け�
 
 ## 3/6 知らせる口（#655）
 
-未着手。
+範囲は #652 の注（2026-12-22 の利用者の決定）と `task-17-decision.md` による。作るのは条件の判定・知らせる口・試験までで、
+具体の道具への接続は作らない。行の原文（`AVLB-31`・`CLM-20`・`HOST-23`）は実装の段では確かめていない。ステータスは変えない。
+
+### 作ったもの
+
+`crates/core/src/clock_offset/alert.rs`（名前は全て仮称。`pub(crate)`）。
+
+- `ClockNoticePort`: 知らせを受ける口。実装は組込み先で、渡せなかったら `Err` を返し、期限を持つ。既定の実装は無い。
+- `ClockNotice`: インスタンス ID と、次のどれか。差・閾値・時刻の値と文字列を持たない。
+
+| 種別 | 意味 | 持つもの |
+| --- | --- | --- |
+| `Alert` | 超過、または超過の可能性 | 連番と `AlertReason` |
+| `Unmeasured` | 差が不明で、超過の有無を言えない | 連番と `UnknownReason` |
+| `SequenceExhausted` | 連番が尽きて記録できない | インスタンス ID だけ |
+
+- `ClockOffsetAlerter::check`: 測定・判定・知らせを 1 回で行う。結果は `Skipped`・`Within`・`Reported`（知らせと `delivery`）。
+
+2/6 の申し送りへの扱い（Claude の案で、決定ではない）:
+
+- 不明は警報と別の種別で必ず知らせ、`Within` に畳まない。
+- 重複は抑えず、`Within` でない測定のたびに知らせる。受け手は（インスタンス ID・連番）で重複を除き、順を並べる。
+- 知らせの失敗は `delivery` で呼び手に返す。待ち行列と再送は持たない。
+- `check` は `latest()` を使わず、その回の記録だけを判定する。古さの上限の値は置かない。
+- `SequenceExhausted` は毎回知らせ、古い記録を判定し直さない。
+
+### 運用担当へ届く経路（下書き・未検証）
+
+| 段 | 内容 | 担当 | この repo の状態 |
+| --- | --- | --- | --- |
+| 1 | タイマーが周期で `check` を呼ぶ（周期は未決） | 組込み先 | 無い |
+| 2 | 測定・記録・判定 | 本体 | 作成済み（`pub(crate)`） |
+| 3 | `ClockNoticePort` へ知らせる | 口は本体、実装は組込み先 | 口だけ作成済み |
+| 4 | 口の実装が運用の監視へ渡す | 組込み先 | 未作成 |
+| 5 | 監視の警報の経路から運用担当（人）へ届く | 組込み先 | 未作成・未検証 |
+
+- インスタンス ID は不透明な値で、実際のインスタンスを引く手段は組込み先が持つ。
+- 具体の道具への接続は、配備先と監視の道具の決定（`task-17-decision.md`）の後に組込み先が行い、この repo では作らない。
+- 題名の「接続」のうち、できたのは口と経路の下書きまで。警報が運用担当に届くことは示していない。
+
+### 試験と観点の対応
+
+試験は `clock_offset/tests/alert.rs`。名前の接頭辞 `avlb31_`・`clm20_` は省く。
+
+| 観点 | 試験 |
+| --- | --- |
+| 超えたインスタンスだけ知らせる | `only_the_instance_over_the_threshold_is_notified` |
+| ちょうど半分は知らせない | `exactly_half_is_not_notified` |
+| 進み・遅れの両方 | `both_directions_are_notified` |
+| 閾値をまたぐ幅 | `range_across_the_threshold_is_notified_as_may_exceed` |
+| 締めた T_skew | `tightened_t_skew_notifies_a_smaller_skew` |
+| 不明を理由つきで知らせる | `unmeasured_offset_is_notified_with_its_reason` |
+| 続く超過は毎回、戻れば知らせない | `continuing_state_is_notified_every_time_and_recovery_is_silent` |
+| 知らせの失敗と次の回 | `failed_notice_is_returned_and_the_next_check_notifies_again` |
+| 応答しない口でも測定は続く | `unresponsive_port_does_not_stop_the_next_measurement` |
+| 知らせの途中の取り消し | `dropped_check_during_notice_keeps_the_record` |
+| 測定の実行中は知らせない | `overlapping_check_is_skipped_without_notice` |
+| 連番の終わり | `exhausted_sequence_is_notified_without_judging_the_old_record` |
+| `Debug` に値が出ない・future が `Send` | `notice_debug_has_no_offset_or_time`・`check_future_is_send` |
+
+### 検証
+
+- `cargo test -p fandhe-auth-core --lib --locked clock_offset`: 40 件合格。
+- `cargo test -p fandhe-auth-core --locked`（3,023 件、失敗 0）・`make lint`・`make build`・`make test`（5,208 件、失敗 0）: 終了コード 0。
+- `make check`: 終了コード 0。
+- 検出力（一時的に変えて戻した）: 不明を知らせない（1 件失敗）、口の `Err` を `Ok` にする（1 件）、`Within` でも知らせる（4 件）、
+  `SequenceExhausted` で `latest()` を判定する（1 件）。
+- セキュリティの確認は実装した agent の自己確認だけで、`security-auditor` の監査と人のレビューは受けていない。
+
+### 限界
+
+- 本番の呼び手は無く、口の実装も無い。合格は偽物を使った単体試験だけ。
+- 知らせに失敗した直後に差が戻ると、その警報は `delivery` の失敗としてだけ残る。
+- DB の読み取りが応答しない間は `Skipped` が続き、知らせは出ない（期限は組込み先が持つ）。
+- `check` が呼ばれないことは本体から検出できない。組込み先が知らせの途絶とは別に見る。
+
+### 未決（人が決める）
+
+1. 専用の口にするか、`AuthEventSink` の種別にするか。公開の可否。
+2. 重複を抑えるか。
+3. 不明を急ぎの警報に含めるか。
+4. 知らせに失敗した分を保持するか。
+
+### 4/6 への申し送り
+
+- 段階的にずらす注入では、`check` の結果で段ごとの知らせを見られる。
 
 ## 4/6 段階的にずらす注入（#656）
 
