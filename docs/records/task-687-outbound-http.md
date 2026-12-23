@@ -1,7 +1,7 @@
 # TASK-687 外向き通信の口の記録
 
 `TASK-687`（親 Issue #1071）の記録の置き場。根拠は `DPOL-46`・`HOST-7`（どちらも検討中）。
-1/8（Issue #1072）と 4/8（依存の検査。#1075）の節を埋め、暗号の向き（#1078）は各 Issue で節を足す。
+1/8（Issue #1072）・4/8（依存の検査。#1075）・7/8（暗号の向き。#1078）の 3 件の節を持つ。
 
 この文書は時点の記録で、規則の正本ではない。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 `LIB-15` の判定の記録にも、置き場の移し替えの確認（`D-2026-12-03-20` の (4)(c)(i)）の記録にも当たらない。
@@ -193,6 +193,81 @@ crate を 1 つずつ指定して `--all-features` を流すと、`secret` 以�
 | --- | --- |
 | 段階 1 の crate の feature つきの木・重複版・`openssl`・`native-tls`・`rsa` の逆依存を調べて記録する（本体の通常の依存で 0 件） | 3〜6 |
 | `TASK-680` の 4 検査の結果を既存の入口から引用する | 7 |
+
+この記録は、`DPOL-46` を満たしたことを示さない。
+
+判定: （空。人が記入する）
+
+## 7/8 暗号 backend の向き（#1078）
+
+### 1. 目的と範囲
+
+- #1078 の元の受け入れ条件は、2026-12-22 の利用者の決定（`D-2026-12-22-7` の (3)(l)。経緯は #1071）による読み替えを正とする。向きの 4 点と、署名などの crate を足すときの反映の手順を記録する。
+- 範囲外: 署名の crate の追加・版の更新、HTTP クライアントと TLS の実装の選定、`DPOL-46` の変更。
+
+### 2. 基準
+
+- 対象: `origin/main` の `a1d4e302`。`Cargo.lock` の blob は `f4332209`。cargo 1.100.0、rustc 1.100.0。2026-12-23 に測った。
+- spec の pin: `e28b49f5`。GitHub の API で読んだ。`D-2026-12-19-4`・`D-2026-12-22-7`・`D-2026-12-17-5` は 01 の決定の記録を、`D-2026-12-22-5` の (3)(a) は `DPOL-46` の追記と `05-tasks.md` の扱いの行を読んだ。
+
+### 3. 決まっている向き
+
+詳細は `task-32-crypto-backend.md` の 2/4-4・3/4・「fandhe-backend 0.8.1 での確かめ直し」の節を引く。
+
+| 点 | 内容 | 根拠 |
+| --- | --- | --- |
+| 本体の向き | 暗号の backend の向きは `aws-lc-rs` | `D-2026-12-19-4` の (3)(f) |
+| TLS | 実装は組込み先が選び、本体は固定しない | 同上 |
+| 試験専用の `ring` | 残す | 同上 |
+| `fandhe-backend` の部品 | `ring` を使うので、完全に 1 つになるとは限らない。版・宣言は写さない | 同上、`task-32-crypto-backend.md` の 1/4・0.8.1 の節 |
+
+今の状態: 向きは決定済みで、`TASK-32` の成果は受け入れ済み（`D-2026-12-22-5` の (3)(a)）。`DPOL-46` は検討中で、今の行が有効である。
+
+### 4. 測り方と今の状態
+
+逆引きは `cargo tree --locked --target all -i <名前>` に下の指定を足した。`PROD_FEATURES` は未設定。
+
+| 指定と名前 | 終了コード・結果 |
+| --- | --- |
+| `--workspace -e normal,build,dev`、`ring` | 0。根は下の 1 つ目 |
+| 同、`aws-lc-rs` | 0。根は `trial-deps` の dev だけ（直接と `jsonwebtoken` 経由） |
+| 同、`rustls` | 0。根は `adapter-pg` の `sqlx`（`sqlx-core`）だけ |
+| `-p` に段階 1 の crate、`-e normal,build`、`ring` | `core`・`plugin-oidc` は 0（`nothing to print`）。`secret`・`db-tests`・`client` は 101（`did not match any packages`） |
+| 同、`aws-lc-rs`・`rustls` | 5 crate とも 101（`did not match any packages`） |
+| `--workspace -e features`、`rustls` | 0。`rustls` の feature `ring` が有効 |
+| `make lib-deps` | 0。本体 4 crate の禁止の依存は 0 件（禁止の表に `ring`・`aws-lc-rs` は無い） |
+| `make jwt-backend` | 0。出力は `jwt crates=0`・`backends=0`。本番の木に JWT の crate が無いための合格で、backend を確かめた結果ではない |
+
+- `ring` の根は 2/4-4 の表と同じ形である。通常の依存は試験専用の `adapter-pg`・`rp-stub`、dev の直接の依存は `core`・`plugin-oidc`・`it-harness`・`load-harness`。ほかに `rustls` と `rustls-webpki`（`sqlx` 経由）からの辺がある。
+- 段階 1 の 5 crate の通常と build の依存に、`ring`・`aws-lc-rs`・`rustls` は現れない。
+
+### 5. 本体に署名などの crate を足すときの手順
+
+この手順は Claude の案で、規則の正本ではない。食い違うときは spec と `.claude/rules/dependency-policy.md` を正とする。
+対象は、段階 1 の crate の通常・build の依存に、署名・検証・MAC・ハッシュなどの暗号の crate を足す変更である。
+
+1. 足す前に伺う。本体の本番依存の新規は利用者の承認が要る（2026-12-14 の常設の承認は本番のビルドに入らないものが対象）。置き場（`LIB-15` の判定）が未決なら、それも先に伺う。
+2. 暗号の backend は `aws-lc-rs` を選び、`ring` を通常・build の依存に足さない。`aws-lc-rs` で満たせないときは `ring` を黙って選ばず、理由を添えて伺う。今の試験専用の `ring` は、この手順では置き換えない。
+3. 間接の依存も合わせる。backend を feature で選ぶ crate は `default-features = false` にして `aws-lc-rs` の側だけを有効にする。`jsonwebtoken` を使う場合は `aws_lc_rs` だけで、`rust_crypto` は有効にしない（`DPOL-17`。採否は人が決める）。
+4. 本体の依存に TLS の実装を足さない。
+5. 署名に `aws-lc-rs` を使う場合は `D-2026-12-17-5` の (3)(c) の条件（版の下限と固定、更新時の確かめ、DRBG の運用の条件、jitter の設定）に従う。確かめの手順の置き場と FIPS の任意の feature は同 (5)(c) で未決なので、その時点で伺う。
+6. `dependency-policy.md` の「依存を足す・更新するときの確認手順」を流し、`make lib-deps`・`make jwt-backend`・`make rsa-absent` と 4 章の逆引きも流す。`ring` が通常・build の木に現れないことは、逆引きの出力を読んで確かめる。非既定の feature を足すなら `PROD_FEATURES` も更新する。
+7. 承認の所在・理由・範囲・確かめの結果を `Cargo.toml` のコメントと PR 本文に書く。この節は書き換えず、日付を付けて追記する。`DPOL-46` のステータスは変えず、spec の更新が要るなら利用者に知らせる。
+
+この向きは、今の要求を緩めない。`rsa`・`openssl`・`native-tls` の禁止、`DPOL-10`・`DPOL-11`・`DPOL-17`、暗号の自作の禁止（`DPOL-47`）は、そのまま守る。
+
+### 6. 限界と気づき
+
+- 通常・build の依存に `ring` が入ることを止める専用の検査は無い。`make jwt-backend` が許す backend は `aws-lc-rs` と `ring` の両方である。レビューで見る。検査を足すかは人が決める。
+- `Cargo.lock` の `aws-lc-rs` は 1.19.0（`trial-deps` の dev だけ）で、`D-2026-12-17-5` の (3)(c)(i) の下限 1.20.0 より前の版である。この段では上げない。
+- 組込み先の最終のバイナリは対象外である。
+
+### 7. 受け入れ条件との対応と判定
+
+| 読み替え後の受け入れ条件 | 対応する節 |
+| --- | --- |
+| 向きは `aws-lc-rs`・TLS は組込み先が選ぶ・試験専用の `ring` は残る・`fandhe-backend` の部品は `ring` を使うことを記録する | 3・4 |
+| 本体に署名などの crate を足すときに、この向きを反映する手順がある | 5 |
 
 この記録は、`DPOL-46` を満たしたことを示さない。
 
