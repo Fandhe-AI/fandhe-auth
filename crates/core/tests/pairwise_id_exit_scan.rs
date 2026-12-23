@@ -1,12 +1,12 @@
 //! 保存した `sub`・`sid` を外へ返す口が増えていないことの走査（`TASK-707` 6/8。`AUDB-72`・`AAUD-42`・`CLM-41`）。Docker 不要。
 //!
 //! 範囲は `crates/*/src/` の全ファイル（`#[cfg(test)]` も含む）。固定の表との照合で、外す口は置かない。
-//! E1 値と鍵の型を名指すファイル。E2 値を返す関数。E3 値を受ける関数。E4 まとめて返す形・変換・別名。E5 外から呼べる関数の名前。
+//! E1 値と鍵の型を名指すファイル。E2 値を返す関数。E3 値を受ける関数（値の型の `self` も）。E4 まとめて返す形・変換・別名。E5 外から呼べる関数の名前。
 //! E6 鍵の型か `PairwiseIdStore` を受ける関数（引数・型引数の境界・`where`・囲む `impl`／`trait` の頭）。
 //! `TASK-708` で呼び出し元を結線するときは E1 と E6 の表を意図して更新する（E2〜E5 は緩めない）。
 //!
 //! 限界: マクロが作るコード・`include!`・`#[path]`・依存先の crate・組込み先の実装は見えない。
-//! 値を持つ公開の欄・列挙子と、それを包む型を返す関数は見ない。`impl`・`trait` の頭の境界は E3 に数えない。
+//! 値を持つ公開の欄・列挙子と、それを包む型を返す関数は見ない。`impl`・`trait` の頭の境界は `self` の無い関数で E3 に数えない。
 //! E5 は core と adapter-pg の 2 ファイルだけで、試験専用の `minimal-host` は E1〜E4 と E6 だけで見る。
 //! E6 は名前の照合で、鍵や store を包む型・`PairwiseIdStore` を継ぐ別の trait だけを名指して受ける関数と、
 //! 具体の実装の型だけを受ける関数は見ない。
@@ -74,12 +74,22 @@ const RETURNS: [(&str, &str); 24] = [
     (MEMORY, "find_pairwise_sid"),
 ];
 
-/// E3: 値を引数に取る関数（候補の受け取りと結果の組み立てだけ）。
-const TAKES: [(&str, &str); 8] = [
+/// E3: 値を引数に取る関数（候補の受け取り・結果の組み立て・値の型の固有メソッド）。
+const TAKES: [(&str, &str); 18] = [
     (CORE, "new"),
     (CORE, "new"),
     (CORE, "obtain_pairwise_sub"),
     (CORE, "obtain_pairwise_sid"),
+    (CORE, "as_str"),
+    (CORE, "fmt"),
+    (CORE, "sub"),
+    (CORE, "into_sub"),
+    (CORE, "outcome"),
+    (CORE, "as_str"),
+    (CORE, "fmt"),
+    (CORE, "sid"),
+    (CORE, "into_sid"),
+    (CORE, "outcome"),
     (PG, "obtain_pairwise_sub"),
     (PG, "obtain_pairwise_sid"),
     (MEMORY, "obtain_pairwise_sub"),
@@ -407,6 +417,13 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
                 }
             }
         }
+        // 値の型の固有メソッドの `self` は値の引数（値からの逆引きの口になりうる）。
+        if let Some(b) = block
+            && VALUES.contains(&b.owner.as_str())
+            && input.iter().any(|x| x == "self")
+        {
+            input.push(b.owner.clone());
+        }
         let keyed_block = blocks.iter().any(|b| b.keyed && b.start < i && i < b.end);
         out.funcs.push(Func {
             accepts: keyed_block || has(&input, &KEYS) || has(&input, &[STORE]),
@@ -590,6 +607,19 @@ fn scan_flags_synthetic_exits() {
     // 値からの逆引き。
     let reverse = "fn owner_of(v: &PairwiseSub) -> Option<PrincipalId> { None }\n";
     assert_eq!(with(PG, reverse), [format!("E3 {PG} owner_of")]);
+    // 値の型の固有メソッドは `self` が値の引数。
+    let methods = "impl PairwiseSub { pub fn reveal(&self) -> String { todo!() } \
+        pub fn owner(self) -> Option<PrincipalId> { None } }\n";
+    for path in [
+        "core/src/db_contract.rs",
+        "db-tests/src/contract/pairwise_id.rs",
+        MEMORY,
+    ] {
+        assert_eq!(
+            with(path, methods),
+            [format!("E3 {path} owner"), format!("E3 {path} reveal")]
+        );
+    }
     // where 節で値を受ける形。
     let bound = "fn owner_by<T>(v: T) -> u8 where T: AsRef<PairwiseSid> { 0 }\n";
     assert_eq!(with(PG, bound), [format!("E3 {PG} owner_by")]);

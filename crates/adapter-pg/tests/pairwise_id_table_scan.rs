@@ -4,7 +4,7 @@
 //! T1 表の名前が現れるのは保存の実装の 1 ファイルだけ。T2 表の名前の出現は、作成・挿入・`FROM … WHERE`・一意制約の名前だけ。
 //! T3 読み取りは鍵の 3 列が全て等値の 2 文だけ。T4 書き込みは `DO NOTHING RETURNING` の 2 文だけ。
 //!
-//! 限界: マクロが作るコード・`include!`・実行時に組み立てる SQL・依存先の crate・組込み先の実装は見えない。
+//! 限界: マクロが作るコード・`include!`・`include_str!`・実行時に組み立てる SQL・依存先の crate・組込み先の実装は見えない。
 //! `crates/*/tests/` は範囲外（更新・削除を試す文が意図してある）。
 //! 〔仮想〕の静的な走査で、`AUDB-72`・`CLM-41`・`AAUD-42` を確定にせず（`ACPT-7`・`CG-2`）、人のレビュー（`TASK-83`）の代わりにならない。
 //! 規則 ID と許す形は提案で人の確認待ち。失敗の文言は規則・相対パス・識別子だけを出す。
@@ -45,6 +45,11 @@ fn split(src: &str) -> Result<(String, Vec<String>), String> {
         } else if c[i] == 'r' && (at(i + 1) == '"' || at(i + 1) == '#') {
             // この 2 表の実装は raw 文字列を使わない。読み違えないよう失敗にする。
             return Err("raw 文字列は扱わない".into());
+        } else if c[i] == '\''
+            && (at(i + 1) == '"' && at(i + 2) == '\'' || at(i + 1) == '\\' && at(i + 2) == '"')
+        {
+            // 文字列の開始と読み違えないよう失敗にする。
+            return Err("文字リテラルの引用符は扱わない".into());
         } else if c[i] == '"' {
             let start = i + 1;
             i = start;
@@ -318,5 +323,14 @@ fn scan_fails_closed() {
         format!("const S: &str = \"open;\n{}", good.replace('"', "'")),
     ] {
         assert!(check(&[(PG.to_owned(), broken)]).is_err());
+    }
+    // `"` を含む文字リテラルは区切りを読み違えるので扱わない（偶数個なら文字列は閉じる）。
+    for literal in [r#"'"'"#, r#"'\"'"#] {
+        let src = format!("const C: [char; 2] = [{literal}, {literal}];\n{good}");
+        assert_eq!(
+            check(&[(PG.to_owned(), src)]),
+            Err("文字リテラルの引用符は扱わない".into()),
+            "{literal}"
+        );
     }
 }

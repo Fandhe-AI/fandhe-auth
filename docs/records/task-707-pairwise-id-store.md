@@ -129,7 +129,7 @@ main（`2678f547`）を取り込んだ後の HEAD（`88a852ec`）で、2026-12-2
 | --- | --- | --- |
 | E1 | 値・鍵の型と `PairwiseIdStore` を名指すファイル | 8 ファイル |
 | E2 | 値を戻り値に含む関数（`impl` の中の `Self` は型に読み替える） | core 12・adapter-pg 8・minimal-host 4 |
-| E3 | 値を引数に含む関数 | core 4・adapter-pg 2・minimal-host 2 |
+| E3 | 値を引数に含む関数（値の型の固有メソッドの `self` を含む） | core 14・adapter-pg 2・minimal-host 2 |
 | E4 | 集まり・タプルで返す、`Debug` 以外の trait 実装、許可外の derive、別名 | 0 |
 | E5 | 外から呼べる関数の名前の列 | core 37・adapter-pg 7 |
 | E6 | 鍵の型か `PairwiseIdStore` を受ける関数（引数・型引数の境界・`where`・囲む `impl`／`trait` の頭） | core 24・adapter-pg 6・db-tests 27・minimal-host 4 |
@@ -165,8 +165,8 @@ DB を使う `#[ignore]` の試験は流していない（`src/` を変えてい
 
 ### 限界と残り
 
-- マクロが作るコード・`include!`・`#[path]`・実行時に組み立てる SQL・依存先の crate・組込み先の実装は見えない。`crates/*/tests/` は範囲外。
-- 値を持つ公開の欄・列挙子と、それを包む型を返す関数（`Vec<Dump>` など）は E2・E4 で検出しない。`impl`・`trait` の頭の型引数の境界と `where` は E3 に数えない。
+- マクロが作るコード・`include!`・`include_str!`（読み込む SQL）・`#[path]`・実行時に組み立てる SQL・依存先の crate・組込み先の実装は見えない。`crates/*/tests/` は範囲外。
+- 値を持つ公開の欄・列挙子と、それを包む型を返す関数（`Vec<Dump>` など）は E2・E4 で検出しない。`impl`・`trait` の頭の型引数の境界と `where` は、`self` を受けない関数では E3 に数えない。
 - `minimal-host` は E5 の対象外。値を型で返さず・受けず、鍵の型も `PairwiseIdStore` も名指さない固有の関数（具体の実装の型だけを受ける形）は検出しない。
 - E6 は名前の照合で、鍵や store を包む型、`PairwiseIdStore` を継ぐ別の trait だけを名指して受ける関数は検出しない。E6 の表は関数の名前を固定するだけで、戻り値の形と本体は見ない。
 - 監査の記録の `AuditSid` は `TASK-785` の走査の範囲で、ここでは数えない。
