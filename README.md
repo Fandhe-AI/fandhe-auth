@@ -124,7 +124,7 @@ workspace の members は 14 crate で、ルートの `Cargo.toml` に明示し�
 - `load-harness`（計測・負荷のハーネスの計測・集計・負荷の生成・対象の呼び出し・段階を変える実行・記録の出力の部品。`TASK-12`）: 試験専用で、どの crate からも依存されません。試験（dev）だけ `it-harness`・`rp-stub`・`secret`・`ring` に依存します。構成は `docs/harness/load.md` です。
 - `trial-deps`（依存選定の試し実装。`TASK-4`・#35）: 試験専用で、どの crate からも依存されません。`crates/trial-deps/fuzz` は別 workspace で、`exclude` に入れています。
 - `adapter-pg`（credential 登録・復旧コード消費の PostgreSQL 参照実装。`TASK-587`・`TASK-590`）: 試験専用（`publish = false`）で、本番の crate からは依存されません。本番の DB 実装・migration ではありません。名前と置き場は仮称で、人が確定します。
-- `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、本番の crate・Plugin からは依存されません（試験専用の crate からの辺は後続で足しうる）。依存は `core`・`secret` で、依存ポートの代替実装（固定値と失敗の注入）を持ちます。ストレージ契約のメモリ実装 `MemoryStore` は骨組みで、中身があるのは `ExternalStore` だけです（ほかの必須の操作は `Err(StoreError::Unknown)` を返します）。名前と置き場は仮称で、人が確定します。
+- `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、本番の crate・Plugin からは依存されません（試験専用の crate からの辺は後続で足しうる）。依存は `core`・`secret`・`ring`（保存する秘密値の SHA-256 用）で、依存ポートの代替実装（固定値と失敗の注入）を持ちます。ストレージ契約のメモリ実装 `MemoryStore` は、外部接続の登録と、一度だけの消費（WebAuthn の state・デバイスコード・認可の保留・復旧コード・認可コード・招待と再招待・refresh の回転と再利用の検知）、登録の冪等の記録と照合、復旧の開始と復旧コードの失効・再発行、要求 ID つきの冪等な発行、署名鍵の登録と切り替え、本人の credential の登録状態の読み取りを持ちます（ほかの必須の操作は `Err(StoreError::Unknown)` を返します。契約テストは未実施です）。名前と置き場は仮称で、人が確定します。
 
 crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` にあります（判定は人が行います）。
 

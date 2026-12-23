@@ -1,4 +1,4 @@
-//! メモリ実装の骨組みの試験（`LIB-6`・`AUDB-1`。〔仮想〕で、確定に数えない）。契約テストの本体は流していない。
+//! メモリ実装の型・外部接続の登録・未実装の操作の試験（`LIB-6`・`AUDB-1`。〔仮想〕で、確定に数えない）。契約テストの本体は流していない。
 
 mod common;
 
@@ -11,7 +11,6 @@ use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::external_login::{ConnectionId, PluginId};
 use fandhe_auth_core::host_authorizer::Decision;
 use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
-use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_minimal_host::{MemoryStore, MinimalHost};
 use fandhe_auth_secret::SecretString;
 
@@ -110,13 +109,12 @@ fn state_is_not_shared_between_instances() {
 fn unimplemented_operations_are_unknown() {
     let store = MemoryStore::new();
     let principal = PrincipalId::new(b"principal-marker".to_vec()).expect("principal");
-    assert_eq!(
-        run(store.active_signing_keys(SigningAlg::Es256)).map(|v| v.len()),
-        Err(StoreError::Unknown)
+    let credential = NewCredential::new(
+        principal.clone(),
+        CredentialId::new(vec![1]).expect("credential"),
     );
-    let state_id = WebauthnStateId::new(vec![1]).expect("state id");
     assert_eq!(
-        run(store.consume_webauthn_state(&state_id, 0)).map(|v| v.is_some()),
+        run(store.register_credential(&credential)),
         Err(StoreError::Unknown)
     );
     let session = PresentedSession::new(SecretString::new("marker")).expect("session");
@@ -140,5 +138,16 @@ fn debug_does_not_show_contents() {
     let store = MemoryStore::new();
     run(store.put_connection_registration(&registration("conn-marker", "plugin-a"))).expect("put");
     // 中の型の `Debug` に頼らず、出力全体を固定する（derive に変えると失敗する）。
+    assert_eq!(format!("{store:?}"), "MemoryStore { .. }");
+    // 秘密値を入れた後も同じ。
+    let code = NewRecoveryCode::new(
+        RecoveryCodeId::new(vec![1]).expect("id"),
+        SecretString::new("marker"),
+    )
+    .expect("code");
+    let owner = PrincipalId::new(vec![1]).expect("owner");
+    let reissue = RecoveryCodeReissue::new(owner, vec![code], 0).expect("reissue");
+    let reissue = Recorded::new(reissue, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
+    run(store.reissue_recovery_codes(reissue)).expect("reissue");
     assert_eq!(format!("{store:?}"), "MemoryStore { .. }");
 }
