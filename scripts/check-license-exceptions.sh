@@ -19,14 +19,14 @@
 #   E1 cargo-deny が自動で読む別の例外のファイル（deny.exceptions.toml・.deny.exceptions.toml・.cargo/deny.exceptions.toml）がある。検査する workspace のディレクトリから
 #      リポジトリのルートまでの各ディレクトリで、存在だけで違反にする（未追跡・シンボリックリンク・ディレクトリも含む）。cargo-deny 0.19.8 は --config を渡しても、
 #      manifest のディレクトリとその上位の全てのディレクトリにあるこの 3 つの名前を読む（実行で確かめた。リポジトリの外の上位は見ない）。
+#   G1 追跡されている Cargo.toml（.agents/ の見本を除く）が、ルートの Cargo.toml でも検査する workspace のメンバーでもない
+#      （exclude した Cargo.lock の無い crate など、どの依存の検査も見ないもの）。まだ git add していないものは見ない。
 # 例外の対象が依存に 1 つも無いときは合格（例外は使われないだけで、緩みにならない。無いことは情報として出す）。
 # 範囲: ルートの workspace と crates/trial-deps/fuzz（別 workspace）。git が追跡する Cargo.lock（.agents/ の見本を除く）がこの 2 つ以外にあれば検査不能（2）。
 # 毎回、先に自己試験を流す。出力は規則名・crate 名・版・件数だけ（license・source・パスは出さない。ただし E1 は固定の 3 つの名前の相対パスを出す）。
 # 限界: `cargo deny` 単独の実行では例外がそのまま効く（この検査は make lint の中で並べて見る）。.cargo/config の source 置換（vendoring 等）の出所の置換は metadata に出ず見えない（式が変われば
 #       L3 で検知する。式が三重のまま中身だけ違う差し替えは残る）。リポジトリの外の上位のディレクトリの例外のファイルは見ない。
 #       checksum の値そのものは固定せず形だけ見る。期限（2027-06-12）の切れは make deny-expiry が検出する。発見的な検査で、人のレビュー（TASK-83）の代わりにならない。
-#   G1 追跡されている Cargo.toml（.agents/ の見本を除く）が、ルートの Cargo.toml でも検査する workspace のメンバーでもない
-#      （exclude した Cargo.lock の無い crate など、どの依存の検査も見ないもの）。まだ git add していないものは見ない。
 # 終了コード: 0 合格 / 1 違反または自己試験の失敗 / 2 検査不能（fail-closed）。
 set -euo pipefail
 unset CDPATH
