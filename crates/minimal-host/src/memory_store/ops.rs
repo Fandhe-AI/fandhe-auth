@@ -1,4 +1,4 @@
-//! 監査・署名鍵・試行の制限の領域。操作は全て `Err(StoreError::Unknown)`。
+//! 監査・署名鍵・試行の制限の領域。中身があるのは署名鍵だけで、監査の追記は `Err(StoreError::Unknown)`。
 
 use fandhe_auth_core::db_contract::{
     AuditStore, NewAuditEntry, NewSigningKey, RateLimitStore, SigningKeyId, SigningKeyStore,
@@ -8,7 +8,7 @@ use fandhe_auth_core::signing_alg::SigningAlg;
 
 use super::MemoryStore;
 
-// TODO(#5201): 監査の追記と署名鍵の操作を入れる（記録と同じ単位の書き込みを含む）。追跡の issue は未起票で、起票は人が決める。
+// TODO(#5201): 監査の追記を入れる（1 件で完結する単独の追記で、消費や複数の行の単位は持たない）。
 impl AuditStore for MemoryStore {
     async fn append_audit_entry(&self, _: &NewAuditEntry) -> Result<(), StoreError> {
         Err(StoreError::Unknown)
@@ -16,16 +16,20 @@ impl AuditStore for MemoryStore {
 }
 
 impl SigningKeyStore for MemoryStore {
-    async fn register_signing_key(&self, _: &NewSigningKey) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn register_signing_key(&self, key: &NewSigningKey) -> Result<(), StoreError> {
+        self.add_standby_key(key)
     }
 
-    async fn switch_active_signing_key(&self, _: &NewSigningKey, _: i64) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn switch_active_signing_key(
+        &self,
+        key: &NewSigningKey,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.switch_key(key, now_ms, None)
     }
 
-    async fn active_signing_keys(&self, _: SigningAlg) -> Result<Vec<SigningKeyId>, StoreError> {
-        Err(StoreError::Unknown)
+    async fn active_signing_keys(&self, alg: SigningAlg) -> Result<Vec<SigningKeyId>, StoreError> {
+        self.active_keys(alg)
     }
 }
 

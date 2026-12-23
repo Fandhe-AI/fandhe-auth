@@ -12,7 +12,8 @@ use fandhe_auth_core::db_contract::{
 
 use super::MemoryStore;
 
-// TODO(#5201): 単純な登録・参照と、最初の passkey の許可の 3 操作（連結・接続の状態が要る）を入れる。
+// TODO(#5201): 単純な登録・参照を入れる。
+// TODO(TASK-796): 最初の passkey の許可の 3 操作を入れる（連結・接続・本人の有効性の状態が要る）。
 impl PrincipalStore for MemoryStore {
     async fn register_principal_contact(
         &self,

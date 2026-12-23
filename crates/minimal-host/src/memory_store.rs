@@ -7,7 +7,7 @@
 //! - 秘密値は SHA-256 で持つ（`SECR-34`）。応答で返す `state`・`nonce`・WebAuthn の本体と、ユーザーコードの HMAC は core の型のまま持つ。
 //! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
 //! - 一度だけの消費・原子性の操作のうち未実装のもの: 復旧の完了（失効と通知を含む。#5207）、最初の passkey の許可の
-//!   発行・消費・照会（trait の既定の実装のまま）、監査の追記、署名鍵の登録と切り替え、refresh の系列の開始。
+//!   発行・消費・照会（trait の既定の実装のまま）、監査の追記、refresh の系列の開始。
 //! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
 //! - `seed_*`・`count_*`・`*_interrupted` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
@@ -29,6 +29,7 @@ pub(crate) mod redemption;
 pub(crate) mod refresh;
 pub(crate) mod reinvitation;
 mod session;
+pub(crate) mod signing;
 mod webauthn;
 
 use std::collections::{HashMap, HashSet};
@@ -59,6 +60,7 @@ struct State {
     recovery_sessions: HashMap<Digest, recovery::RecoverySessionRow>,
     issuance_requests: HashSet<IssuanceRequestId>,
     issued_clients: HashSet<(PrincipalId, IssuedClientId)>,
+    signing_keys: Vec<signing::SigningKeyRow>,
     lineages: HashMap<u64, refresh::LineageRow>,
     refreshes: HashMap<Digest, refresh::RefreshRow>,
     /// 失効の通知の記録（系列の番号）。貸出は未実装。

@@ -28,6 +28,7 @@ pub use memory_store::recovery::{RecoveryStartInjection, ReissueInjection};
 pub use memory_store::redemption::{RedeemInjection, RedemptionEffects};
 pub use memory_store::refresh::{RefreshReuseEffects, RotateInjection};
 pub use memory_store::reinvitation::ReinvitationInjection;
+pub use memory_store::signing::SwitchInjection;
 pub use ports::{
     FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink, StubSecrets,
 };

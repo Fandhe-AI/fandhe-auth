@@ -11,7 +11,6 @@ use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::external_login::{ConnectionId, PluginId};
 use fandhe_auth_core::host_authorizer::Decision;
 use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
-use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_minimal_host::{MemoryStore, MinimalHost};
 use fandhe_auth_secret::SecretString;
 
@@ -110,10 +109,6 @@ fn state_is_not_shared_between_instances() {
 fn unimplemented_operations_are_unknown() {
     let store = MemoryStore::new();
     let principal = PrincipalId::new(b"principal-marker".to_vec()).expect("principal");
-    assert_eq!(
-        run(store.active_signing_keys(SigningAlg::Es256)).map(|v| v.len()),
-        Err(StoreError::Unknown)
-    );
     let credential = NewCredential::new(
         principal.clone(),
         CredentialId::new(vec![1]).expect("credential"),

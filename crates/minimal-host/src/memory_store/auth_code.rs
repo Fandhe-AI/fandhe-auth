@@ -2,7 +2,7 @@
 //!
 //! 保存した refresh は `IssuedTokenSet` に `RefreshJti` が無いので回転の表へつながず、提示すると拒否になる。
 //! 契約の「系列の開始」のうち回転できる系列は作れていない（未実装）。
-// TODO(#5201): `IssuedTokenSet` の形（TASK-594 との共有は未決）が決まったら系列へつなぐ。追跡の issue は未起票で、起票は人が決める。
+// TODO(TASK-594): `IssuedTokenSet` の形（共有は未決）が決まったら系列へつなぐ。
 
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet,
