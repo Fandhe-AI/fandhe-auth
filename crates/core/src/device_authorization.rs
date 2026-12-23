@@ -20,6 +20,7 @@
 mod form;
 pub(crate) mod record;
 mod success;
+pub(crate) mod user_code;
 mod verification_uri;
 
 use std::collections::BTreeMap;
