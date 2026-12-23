@@ -1,0 +1,61 @@
+//! `REQ-16` のポリシーへ渡す 4 つの値の型（`TASK-324` 1/6。`OCL-54`・`SIGN-50`）。
+//! 値を持つだけで、署名の検証・暗号の計算は持たない。組み立ての経路は持たない。
+//! 型の名前は仮称で、crate の外へ出さない。行の要求を満たしたとは言わない（`ACPT-7`）。
+
+use crate::thin_verifier::{
+    AllowedAlg, ExpectedAudience, ExpectedIssuer, PolicyRejected, TokenKind,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// `iss`・`aud`・`typ`・許可する署名方式。全て必須の引数で受け、既定値は持たない（`OCL-59`）。
+/// `iss`・`aud` は秘密値ではない。長さの上限は契約の外なので持たない。
+#[derive(Debug, Clone)]
+pub(crate) struct PolicyValues {
+    issuer: ExpectedIssuer,
+    audience: ExpectedAudience,
+    kind: TokenKind,
+    allowed: Vec<AllowedAlg>,
+}
+
+impl PolicyValues {
+    /// - 前提: `allowed` は RP の登録の設定から作った列（discovery・ヘッダから導かない。`SIGN-6`）
+    /// - エラー: `allowed` が空なら [`PolicyRejected::NoAllowedAlg`]
+    pub(crate) fn new(
+        issuer: ExpectedIssuer,
+        audience: ExpectedAudience,
+        kind: TokenKind,
+        allowed: Vec<AllowedAlg>,
+    ) -> Result<Self, PolicyRejected> {
+        if allowed.is_empty() {
+            return Err(PolicyRejected::NoAllowedAlg);
+        }
+        Ok(Self {
+            issuer,
+            audience,
+            kind,
+            allowed,
+        })
+    }
+
+    /// 期待する `iss`。
+    pub(crate) fn issuer(&self) -> &ExpectedIssuer {
+        &self.issuer
+    }
+
+    /// 期待する `aud`。
+    pub(crate) fn audience(&self) -> &ExpectedAudience {
+        &self.audience
+    }
+
+    /// 期待する `typ`。種別ごとの固定値（`SIGN-9`・`SIGN-10`）。
+    pub(crate) fn typ(&self) -> &'static str {
+        self.kind.typ()
+    }
+
+    /// 許可する署名方式。
+    pub(crate) fn allowed(&self) -> &[AllowedAlg] {
+        &self.allowed
+    }
+}
