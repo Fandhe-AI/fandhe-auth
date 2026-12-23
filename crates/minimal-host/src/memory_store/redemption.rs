@@ -25,7 +25,6 @@ pub(super) struct PrincipalRow {
     pub(super) enrollment: CredentialEnrollment,
 }
 
-/// 本人の認証手段の行。失効しても行は残し、同じ ID を登録し直せないようにする。
 #[cfg(test)]
 impl PrincipalRow {
     /// 試験の準備専用: 登録済みで認証手段を 1 件持つ本人の行。
@@ -39,6 +38,7 @@ impl PrincipalRow {
     }
 }
 
+/// 本人の認証手段の行。失効しても行は残し、同じ ID を登録し直せないようにする。
 #[derive(Clone)]
 pub(super) struct CredentialRow {
     pub(super) id: CredentialId,

@@ -1,15 +1,21 @@
 //! refresh の回転・再利用・系列の失効の契約テスト（`AUDB-18`・`AUDB-48`・`AUDB-55`）。
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, NewRefresh, PrincipalId, Recorded, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, SessionId, StoreError,
+    AgentRegistrationId, ChangeKind, NewRecoveryCode, NewRefresh, PresentedRecoveryCode,
+    PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeStore, RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshRotation,
+    RefreshRotationOutcome, Rejection, SessionId, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::token;
 use fandhe_auth_db_tests::contract::token::agent_reuse::{self, injection};
-use fandhe_auth_db_tests::contract::token::session_validity;
+use fandhe_auth_db_tests::contract::token::session_validity::{self, SessionOwnedRefreshSeed};
+use fandhe_auth_secret::SecretString;
 
 use super::MemoryStore;
-use super::contract_tests::run_table;
+use super::contract_tests::{block_on, run_table};
 use super::digest::sha256_session;
 use super::outbox::NoticeTarget;
 use super::refresh::{LineageOwner, RotateInjection, add_lineage};
@@ -179,4 +185,57 @@ fn audb_55_agent_reuse() {
 #[test]
 fn audb_55_agent_reuse_injection() {
     run_table(injection::agent_reuse_injection_cases());
+}
+
+/// 呼ぶたびに違う値の文字列（秘密値を固定で置かない。`SECR-26`）。
+fn plain() -> String {
+    let part = || RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", part(), part())
+}
+
+/// `session` が持ち主の系列を置いて 1 回だけ回転する。
+fn rotate_owned_by(
+    store: &MemoryStore,
+    session: &SessionId,
+    now_ms: i64,
+) -> Result<RefreshRotationOutcome, StoreError> {
+    let jti = || RefreshJti::new(plain().into_bytes()).unwrap();
+    let first = plain();
+    let new = NewRefresh::new(jti(), SecretString::new(&first), i64::MAX).unwrap();
+    block_on(store.seed_session_refresh(session, &new)).unwrap();
+    let next = NewRefresh::new(jti(), SecretString::new(plain()), i64::MAX).unwrap();
+    let presented = PresentedRefresh::new(SecretString::new(&first)).unwrap();
+    let change = RefreshRotation::new(presented, next, now_ms).unwrap();
+    let change = Recorded::new(change, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
+    block_on(store.rotate_refresh(change))
+}
+
+#[test]
+fn life_29_recovery_session_owned_lineage_does_not_rotate() {
+    const NOW: i64 = 1_000;
+    const EXP: i64 = 2_000;
+    let store = MemoryStore::new();
+    let principal = PrincipalId::new(vec![1]).unwrap();
+    let code_id = RecoveryCodeId::new(vec![1]).unwrap();
+    let code = plain();
+    let new = NewRecoveryCode::new(code_id.clone(), SecretString::new(&code)).unwrap();
+    let reissue = RecoveryCodeReissue::new(principal.clone(), vec![new], NOW).unwrap();
+    let reissue = Recorded::new(reissue, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
+    block_on(store.reissue_recovery_codes(reissue)).unwrap();
+    let presented =
+        PresentedRecoveryCode::new(principal, code_id, SecretString::new(&code)).unwrap();
+    let recovery = SessionId::new(plain()).unwrap();
+    let start = RecoveryStart::new(presented, recovery.clone(), EXP, NOW).unwrap();
+    block_on(store.start_recovery(Recorded::new(start, ChangeKind::Issuance))).unwrap();
+
+    let normal = SessionId::new(plain()).unwrap();
+    block_on(store.seed_session_with_expiry(&normal, NOW, NOW, EXP)).unwrap();
+    assert_eq!(
+        rotate_owned_by(&store, &normal, NOW),
+        Ok(RefreshRotationOutcome::Rotated)
+    );
+    assert_eq!(
+        rotate_owned_by(&store, &recovery, NOW),
+        Err(StoreError::Rejected(Rejection::Expired))
+    );
 }

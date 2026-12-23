@@ -99,6 +99,35 @@ fn adb_3_code_exchange_is_refused_right_after_the_revocation() {
 }
 
 #[test]
+fn life_29_recovery_session_cannot_exchange_a_code() {
+    let store = MemoryStore::new();
+    let code = plain();
+    run(store.reissue_recovery_codes(reissue(1, &[(1, &code)]))).unwrap();
+    let session = plain();
+    run(store.start_recovery(recovery_start(1, &code, &session))).unwrap();
+    let recovery = SessionId::new(session).unwrap();
+    // 復旧セッション自体は有効（拒否の理由を失効・期限切れにしない）。
+    assert!(
+        run(store.session_authentication(&recovery, NOW))
+            .unwrap()
+            .is_some()
+    );
+    let issue = |id: &SessionId| {
+        let code = plain();
+        let new = NewAuthCode::new(code_value(&code), auth_code_grant(), id.clone(), EXP);
+        run(store.issue_auth_code(&new)).unwrap();
+        code
+    };
+    let (_, normal) = login(&store, 1);
+    let (refused, accepted) = (issue(&recovery), issue(&normal));
+    assert_eq!(
+        exchange(&store, &refused, 1, NOW).map(|_| ()),
+        rejected(Rejection::Expired)
+    );
+    exchange(&store, &accepted, 1, NOW).expect("positive control");
+}
+
+#[test]
 fn audb_47_principal_revocation_ends_every_owner_of_that_principal_only() {
     let store = MemoryStore::new();
     let (value, id) = login(&store, 1);
