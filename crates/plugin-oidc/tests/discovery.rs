@@ -447,10 +447,11 @@ fn plg_30_rejects_lookalike_values_and_names() {
 }
 
 #[test]
-fn plg_30_rejects_deep_nesting_without_panic() {
+fn plg_30_rejects_unclosed_deep_nesting_without_panic() {
     assert_baseline_accepted();
     let body = with_extra(&format!("\"x\":{}", "[".repeat(100_000)));
-    // この試験だけの仮の上限。大きさではなく解析で拒否されることを見る。
+    // 配列は閉じないので、拒否の理由は文法の誤りで、深さの上限ではない。深い入力でパニックしないことを見る。
+    // 本文の上限はこの試験だけの仮の値。大きさの超過で拒否されないようにする。
     let limits = DiscoveryLimits::new(body.len());
     let fake = Fake::reply(200, body);
     let r = block_on(verify_connection_discovery(
