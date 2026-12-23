@@ -22,7 +22,7 @@ enum Outcome {
 const DEFAULTS: [&str; 2] = ["/", "/home"];
 
 /// 入力のバイト列のまま通る値（CSRF-34・CSRF-35）。
-const PASSING: [(&str, &str); 13] = [
+const PASSING: [(&str, &str); 16] = [
     ("root", "/"),
     ("query", "/home?tab=1"),
     ("encoded space", "/a/b%20c"),
@@ -36,10 +36,13 @@ const PASSING: [(&str, &str); 13] = [
     ("dot segment current", "/.//evil.example"),
     ("double slash inside", "/a//b"),
     ("url in query", "/x?u=https://evil.example/"),
+    ("raw space", "/a b"),
+    ("no-break space", "/a\u{a0}b"),
+    ("non ascii", "/設定"),
 ];
 
 /// 既定に落ちる値（CSRF-33）。条件ごとの変異が見分けられるよう、当たる条件を絞る。
-const FAILING: [(&str, Option<&str>); 16] = [
+const FAILING: [(&str, Option<&str>); 17] = [
     ("missing", None),
     ("empty", Some("")),
     ("absolute url", Some("https://evil.example/")),
@@ -54,6 +57,7 @@ const FAILING: [(&str, Option<&str>); 16] = [
     ("unit separator", Some("/a\u{1f}b")),
     ("crlf", Some("/ok\r\nSet-Cookie: x=1")),
     ("del", Some("/a\u{7f}b")),
+    ("c1 first", Some("/a\u{80}b")),
     ("c1", Some("/a\u{85}b")),
     ("c1 last", Some("/a\u{9f}b")),
 ];
@@ -269,7 +273,7 @@ fn removed_conditions_are_detected() {
                 c1: false,
                 ..REFERENCE
             },
-            &["c1", "c1 last"],
+            &["c1 first", "c1", "c1 last"],
         ),
     ];
     for (label, rules, cases) in mutants {
@@ -319,6 +323,34 @@ fn loosened_implementations_are_detected() {
         "rejects percent",
         |c, d| REFERENCE.decide(c.filter(|v| !v.contains('%')), d),
         &["encoded space"],
+    );
+    assert_detects(
+        "rejects raw space",
+        |c, d| REFERENCE.decide(c.filter(|v| !v.contains(' ')), d),
+        &["raw space"],
+    );
+    assert_detects(
+        "widens c1 to no-break space",
+        |c, d| REFERENCE.decide(c.filter(|v| !v.contains('\u{a0}')), d),
+        &["no-break space"],
+    );
+    assert_detects(
+        "requires ascii",
+        |c, d| REFERENCE.decide(c.filter(|v| v.is_ascii()), d),
+        &["no-break space", "non ascii"],
+    );
+    // C1 の下端を U+0081 に狭めた変異。
+    assert_detects(
+        "starts c1 at U+0081",
+        |c, d| {
+            let rules = Rules {
+                c1: false,
+                ..REFERENCE
+            };
+            let narrowed = c.filter(|v| !v.chars().any(|ch| ('\u{81}'..='\u{9f}').contains(&ch)));
+            rules.decide(narrowed, d)
+        },
+        &["c1 first"],
     );
     assert_detects(
         "labels the fallback as requested",
