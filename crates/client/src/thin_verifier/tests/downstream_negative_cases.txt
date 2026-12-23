@@ -1,0 +1,27 @@
+# 下流の受け入れ試験の負の入力の一覧（TASK-371・SIGN-48）。方式（ES256・RS256）は全行に掛ける。
+# 列: case_id spec_id from to reasons。from・to は id|access|logout|each（全種別で from と to は同じ）。
+# 1 区画の件数と TASK-125 の扱いは docs/records/task-371-acceptance.md。
+alg_none SIGN-5 each each alg_not_allowed
+alg_hs256 SIGN-5 each each alg_not_allowed
+alg_rewritten SIGN-5 each each alg_not_allowed
+alg_outside_allowlist SIGN-5 each each alg_not_allowed
+key_alg_mismatch SIGN-5 each each key_alg_mismatch
+unknown_kid SIGN-5 each each unknown_kid
+foreign_signature SIGN-5 each each bad_signature
+iss_mismatch SIGN-5 each each iss_mismatch
+aud_mismatch SIGN-5 each each aud_mismatch
+expired_past SIGN-5 each each expired
+# typ の取り違え: from は発行した種別、to は検証側の種別。
+typ_id_to_access SIGN-10 id access typ_mismatch
+typ_access_to_logout SIGN-10 access logout typ_mismatch
+typ_logout_to_access SIGN-10 logout access typ_mismatch
+typ_id_to_logout SIGN-10 id logout typ_mismatch
+typ_logout_to_id SIGN-10 logout id typ_mismatch
+typ_access_to_id SIGN-10 access id typ_mismatch
+# クレームの形の取り違え: from はクレームの形、to は検証側の種別（typ は to に合わせる）。
+shape_id_to_access SIGN-11 id access forbidden_claim|missing_claim
+shape_logout_to_access SIGN-11 logout access forbidden_claim|missing_claim
+shape_access_to_id SIGN-12 access id forbidden_claim|missing_claim
+shape_logout_to_id SIGN-12 logout id forbidden_claim|missing_claim
+shape_id_to_logout SIGN-12 id logout forbidden_claim|missing_claim
+shape_access_to_logout SIGN-12 access logout forbidden_claim|missing_claim
