@@ -1013,7 +1013,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 48] = [
+const EXTERNAL: [(&str, bool, &str); 49] = [
     (
         "AdminOperationEffect",
         false,
@@ -1238,6 +1238,7 @@ const EXTERNAL: [(&str, bool, &str); 48] = [
         true,
         "マクロ生成の不透明な ID・値（バイト列か SecretString を包む）。マクロの中身は見えないので数える側に置く",
     ),
+    ("IpAddr", false, "std の型。IP の値だけで文字列を運ばない"),
 ];
 
 /// 型を絞らない境界。これだけの総称型は文字列を保持し得る。
