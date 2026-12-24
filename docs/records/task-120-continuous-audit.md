@@ -287,3 +287,53 @@ DPOL から引き直すと次のとおり。
 ### 判定
 
 判定者・日付・結果: （空。人が記入する）
+
+## 4/6 `advisories.ignore` を空に保つ検査の確かめ（#1094）
+
+### 0. 基準
+
+| 項目 | 値 |
+| --- | --- |
+| `origin/main` | `e8fc2130` |
+| spec の pin / 読んだ spec の版 | `09d2bfa4` / `898c5c97`（GitHub の上で読んだ） |
+| 確認の日時 | 2026-12-24T09:52Z 前後 |
+
+文書だけの段。`deny.toml`・script・workflow は変えていない。
+
+### 1. 既存の検査で足りるとする照合〔提案〕
+
+題は「検査を足す」だが、同じものを見る検査が既にあるので足さない。
+
+| 仕組み | 見るもの | 走る所 |
+| --- | --- | --- |
+| `check-deny-settings.sh` の V3 | `advisories.ignore` が空でなければ違反 | `lint.sh`（CI の `lint`）と `run-dependency-audit.sh`（`deps-audit`・定期） |
+| `scheduled-audit.sh` | `ignore` が空でなければ合格にしない | `scheduled.yml` |
+| `check-deny-expiry.sh` の X・A の規則 | 例外の期限と承認の行の形 | `audit-run` |
+
+手順は `docs/dependency-audit/exception-form.md` にあり、この段で数え方の追記を足した。
+
+### 2. 対照の結果
+
+`deny.toml`・`check-deny-settings.sh`・`lib.sh` の repo の外の写しで流した。
+
+| 写し | 終了コード | 出力 |
+| --- | --- | --- |
+| そのまま | 0 | `deny-settings: ok` |
+| `ignore` に架空の ID を 1 件足す | 1 | `violation: V3 advisories.ignore count=1` |
+
+### 3. 受け入れ条件との対応
+
+| 条件 | 見た事実 | 残り | 判定（人） |
+| --- | --- | --- | --- |
+| `ignore` が既定で空であることを検査で確かめる | 1・2 のとおり。main の `deny.toml` の 12 版でも 0 件 | PR は検査の script も書き換えられる |  |
+| 例外の追加は理由と期限つきで人の承認が要る旨が手順にある | `exception-form.md` の様式と「人の承認の記録」の節 | 承認が人のものかと決定 ID の実在は機械で確かめられない |  |
+| 自動処理が追加した件数が 0 件 | 材料は `task-671-deny-exceptions.md` の「例外の追加の件数の材料」 | 数えていない。#7145 の扱いと、各追加の主体の確かめが残る |  |
+
+### 4. 残り
+
+- base と head の差で例外の追加を見る検査は無い（要否は人が決める）。
+- `ACPT-41` の操作 (4) を誰がいつ行うかは、この段で決めない。
+
+### 判定
+
+判定者・日付・結果: （空。人が記入する）
