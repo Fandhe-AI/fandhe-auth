@@ -44,7 +44,7 @@
 #       ジョブ単位のキー名は name・needs・if・runs-on・timeout-minutes・permissions・outputs（check だけ）・steps の 8 つだけ（job_ok。services・container・strategy・env・未知のキーは 2）。
 #       runs-on の値は（ジョブ ID|値）の完全一致（runs_ok。許可リストに無いジョブ ID〔足したジョブ・ID を変えたジョブ。needs は canon で固定されないのでここにも掛かる〕は ubuntu-latest だけ。値は ^[a-z0-9-]+$ の 1 語。フロー形式・式・引用符・次の行へ回る値・深い行は 2）。
 #       軽量の job（secret-scan と、正規形で固定する ci-complete・pr-title。check は shellcheck が軽量ランナーのメモリ上限で落ちるため ubuntu-latest のまま。Fandhe-AI/actions の docs/runner-policy.md §3、.claude/rules/github-actions.md の例外 3。承認済み 2026-12-10）は単独の gha-light-public だけを認め、ubuntu-latest・self-hosted・配列・他のラベルは 2。許可リストに無いジョブ ID が gha-light-public を使うのも 2。
-#       permissions は、最上位が必須で `contents: read` の 1 行との完全一致（無ければ 2）、ジョブ単位が `{}` だけ（ブロック形式・他の値は 2）。step のキー名は env・id・if・name・run・uses・with の 7 つだけ（step_ok。それ以外の timeout-minutes・未知のキー等は 2）。
+#       permissions は、最上位が必須で `contents: read` の 1 行との完全一致（無ければ 2）、ジョブ単位が `{}` だけ（ブロック形式・他の値は 2。例外は scheduled-liveness の `{ actions: read, contents: read }` の 1 行と、そのジョブの step の env の GH_TOKEN だけ。#7724）。step のキー名は env・id・if・name・run・uses・with の 7 つだけ（step_ok。それ以外の timeout-minutes・未知のキー等は 2）。
 #       ステップの `with:` は（action 名:入力キー）の許可リスト（with_ok。今の ci.yml にある組）で照合し、無い組・`uses` の無い with・env と同じ形の外れたキー・値の後の深い行（ブロックスカラーの本文を除く）は 2。値は照合しない（値の書き換えは `run:` の中身と同じ類で、レビュー〔#5985〕が見る）。
 #       ステップ単位の `env:` は、キー名を許可リスト（awk の env_ok。ci-complete 以外の step の env にある名前）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・
 #       引用符・フロー形式・アンカー・`<<`・重複・値の後に深い行が続く形は 2（BASH_ENV・MAKEFLAGS 等で run と shell に触れずに失敗を 0 にできるため、名前の拒否リストにしない）。
@@ -564,7 +564,8 @@ parsed="$(awk "${yaml_fn}"'
       if (ind != genvind) bad("unsupported step env")
       if (stext !~ /^[A-Z_][A-Z0-9_]*:([ \t]|$)/) bad("unsupported step env")
       ek = stext; sub(/:.*$/, "", ek)
-      if (index(env_ok, " " ek " ") == 0) bad("step env name is not in the accepted list")
+      # GH_TOKEN は scheduled-liveness（読み取りの token で定期の実行の一覧を読む。#7724）の step だけに認める。
+      if (index(env_ok, " " ek " ") == 0 && !(ek == "GH_TOKEN" && cur == "scheduled-liveness")) bad("step env name is not in the accepted list")
       if (index(genvseen, " " ek " ") > 0) bad("duplicate step env name")
       genvseen = genvseen " " ek " "
       next
@@ -665,11 +666,12 @@ parsed="$(awk "${yaml_fn}"'
       else if (rv != "ubuntu-latest") bad("unsupported runs-on")
       vpend = 1
     }
-    # ジョブ単位の permissions は `{}` だけ（今の値。ブロック形式・他の値は 2）。
+    # ジョブ単位の permissions は `{}` だけ（今の値。ブロック形式・他の値は 2）。例外は scheduled-liveness の読み取り 2 つで、
+    # このジョブ ID と 1 行の形の完全一致だけを認める（checkout の contents と、実行の一覧の actions。#7724）。
     if (lk == "permissions") {
       pv = trim(prest)
       if (pv !~ /["\047]/) { sub(/[ \t]+#.*$/, "", pv); pv = trim(pv) }
-      if (pv != "{}") bad("unsupported job permissions")
+      if (pv != "{}" && !(cur == "scheduled-liveness" && pv == "{ actions: read, contents: read }")) bad("unsupported job permissions")
       vpend = 1
     }
     # steps のキーは素の `steps:`（値なし）だけを認める（引用符付き・大文字小文字違い・フロー形式・別名は steps ごと走査から隠れるため検査不能）。
@@ -764,7 +766,7 @@ ci-complete:
           to_entries
           | map(select((
               .value.result == "success"
-              or ((.key == "test-hooks-macos" or .key == "test-hooks-bash32") and .value.result == "skipped"
+              or ((.key == "test-hooks-macos" or .key == "test-hooks-bash32" or .key == "scheduled-liveness") and .value.result == "skipped"
                   and $ev == "pull_request")
             ) | not))
           | length == 0' > /dev/null

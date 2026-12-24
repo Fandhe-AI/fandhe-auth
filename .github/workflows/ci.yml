@@ -633,11 +633,33 @@ jobs:
       - name: Public API diff against the base
         run: API_DIFF_SEMVER_ONLY=1 API_BASELINE_REV="$(git rev-parse --verify HEAD^1)" make api-diff
 
+  # 定期の監査（scheduled.yml）の途絶の検査（TASK-120。#7724。利用者の決定 2026-12-24）。main への push だけで流し、PR は止めない
+  # （PR では skipped で、ci-complete が pull_request のときだけ許容する）。定期の実行の最後の成功が 48 時間を超えたら失敗し、
+  # main の赤の通知（main-red-notify.yml）の対象になる。判定は scripts/ に置き、ここは呼ぶだけ。token は読み取りだけ。
+  # permissions は scripts/check-ci-complete.sh がこのジョブに限ってこの 1 行の形だけを認める。required には登録していない。
+  scheduled-liveness:
+    name: "scheduled audit liveness (main push only)"
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: read, contents: read }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require a recent scheduled success of scheduled.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: scripts/check-scheduled-liveness.sh
+
   # 必須チェックの集約ジョブ。ruleset の required status checks には本ジョブを登録し、PR の検査のジョブも個別に登録する
   # （`.claude/rules/github-actions.md` の「必須チェックと集約ジョブ」）。
   # ジョブを追加したら必ず needs へも追加すること（漏れると未検査のままマージ可能になる）。
-  # fail-closed: success 以外は失敗とし、skipped は条件付きジョブ（macOS の hook 試験の 2 ジョブ）が
-  # 本来 skip されるべき状況（pull_request）でのみ明示的に許容する（main への push では 2 ジョブの skipped・失敗で落ちる）。PR タイトルの検査（pr-title.yml）は別の workflow のため
+  # fail-closed: success 以外は失敗とし、skipped は条件付きジョブ（macOS の hook 試験の 2 ジョブと scheduled-liveness）が
+  # 本来 skip されるべき状況（pull_request）でのみ明示的に許容する（main への push ではこの 3 ジョブの skipped・失敗で落ちる）。PR タイトルの検査（pr-title.yml）は別の workflow のため
   # needs に入れられず、required の個別の登録だけで効く（.claude/rules/github-actions.md の「PR タイトルの検査（pr-title.yml）」の節）。
   ci-complete:
     name: ci-complete
@@ -656,18 +678,19 @@ jobs:
       - secret-scan
       - deps-audit
       - api-diff
+      - scheduled-liveness
     steps:
       - name: 全ジョブ結果の検証
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
-        # skipped を許容するのは、macOS の hook 試験の 2 ジョブの pull_request のときだけ（.claude/rules/github-actions.md の例外 1）
+        # skipped を許容するのは、macOS の hook 試験の 2 ジョブ（.claude/rules/github-actions.md の例外 1）と scheduled-liveness の pull_request のときだけ
         run: |
           echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" '
             to_entries
             | map(select((
                 .value.result == "success"
-                or ((.key == "test-hooks-macos" or .key == "test-hooks-bash32") and .value.result == "skipped"
+                or ((.key == "test-hooks-macos" or .key == "test-hooks-bash32" or .key == "scheduled-liveness") and .value.result == "skipped"
                     and $ev == "pull_request")
               ) | not))
             | length == 0' > /dev/null
