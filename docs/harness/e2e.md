@@ -268,6 +268,8 @@ PKEY の振る舞いを満たしたとは主張しない。
   元の記録は「未決・人の確認待ち」の節の 4/6 の項を見る。5/6（#105）で足した実行の記録の保存・停止後の `finish()` を含む版での Chrome の実行は、この文書と repo の記録から確かめられず未確認。
   Firefox は作業環境に geckodriver・Firefox が無く未実行（未検証）。どちらも実機・Safari の結果ではない。
 
+追記（2026-12-23。#7614）: Firefox 158.0.1 と geckodriver 0.37.1 で流した記録（〔仮想〕）は `docs/records/task-524-csrf-e2e.md` の「Firefox の実行」の節を見る。この節の上の文は記録した時点のもので、書き換えない。
+
 ## 試験用ページと origin の置き場（人が決める）
 
 本体は画面も HTTP の受付も持たない（`library-boundary.md`）。候補は次の 3 つ。
@@ -303,6 +305,8 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
   （capabilities の `moz:firefoxOptions.prefs` で渡す。geckodriver が起動する Firefox に届く）。この repo の `make e2e-firefox` では未実行。
   geckodriver 0.34.0 で対応が入ったが、0.36.0 の変更履歴は使用を避けるよう勧める（`02-poc-plan.md`）ため、上の組み合わせを試す。
   これより古い版・上の 2 つで足りない版の可否は未確認で、追加の設定を推測で足さない（足すなら人に確かめる）。
+
+追記（2026-12-23。#7614）: Firefox 158.0.1 と geckodriver 0.37.1 で流した記録（〔仮想〕）は `docs/records/task-524-csrf-e2e.md` の「Firefox の実行」の節を見る。この節の上の文は記録した時点のもので、書き換えない。
 
 ### 起動・停止の契約（2/6）
 
@@ -369,6 +373,8 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 - Chrome の起動 flag は `--headless=new` だけ（`DPOL-30` の走査語に掛かる flag は足していない）
 - it-harness・最小の組込み先への辺（足す段で許可表を人に確かめる）
 
+追記（2026-12-23。#7614）: Firefox 158.0.1 と geckodriver 0.37.1 で流した記録（〔仮想〕）は `docs/records/task-524-csrf-e2e.md` の「Firefox の実行」の節を見る。この節の上の文は記録した時点のもので、書き換えない。
+
 ## 招待の開始の試験（#416。TASK-246 6/6 の段階 A）
 
 - 目的: 使用済みの招待の再使用をブラウザから試す土台。段階 A は、2 つのブラウザのセッションから `POST /invite/start` が試験用の受付へ届くことの確認だけで、`LIFE-4`・`LIFE-9` の合格に数えない（ACPT-7）。
@@ -382,6 +388,8 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 - `make e2e-chrome`（Chrome 159・chromedriver）を新規に実行し、`1 passed; 0 failed`・終了コード 0（〔仮想〕。段階 A は固定の応答で、`LIFE-4`・`LIFE-9` の合格に数えない）。
 - `make lint` を実行し、終了コード 0。
 - `make e2e-firefox` は未検証（geckodriver・Firefox が作業環境に無い。人の作業）。
+
+追記（2026-12-23。#7614）: Firefox 158.0.1 と geckodriver 0.37.1 で流した記録（〔仮想〕）は `docs/records/task-524-csrf-e2e.md` の「Firefox の実行」の節を見る。この節の上の文は記録した時点のもので、書き換えない。
 
 ## 依存
 
