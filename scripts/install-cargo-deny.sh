@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# cargo-deny を CI の lint ジョブで入れる（TASK-669 (4/4)・DPOL-18。`make rsa-absent` が使う）。呼び出し元: CI の lint ジョブ（Make のターゲットは無い）。
-# 版と SHA256 は ci.yml の env（CARGO_DENY_VERSION・CARGO_DENY_SHA256。deps-audit ジョブと共用）で宣言し、検証してから導入する。新しい例外は作らない。
+# cargo-deny を CI で入れる（TASK-669 (4/4)・DPOL-18）。呼び出し元: CI の lint ジョブ（`make rsa-absent` が使う）と、
+#   install-audit-tools.sh（ci.yml の deps-audit・scheduled.yml の audit。#7550）。Make のターゲットは無い。
+# 版と SHA256 は ci.yml の env（CARGO_DENY_VERSION・CARGO_DENY_SHA256）の 1 か所で宣言し、検証してから導入する。新しい例外は作らない。
 # 必要な環境変数: CARGO_DENY_VERSION・CARGO_DENY_SHA256・RUNNER_TEMP・GITHUB_PATH。
 # 終了コード: 0 導入と版の確認が済んだ / 2 誤用・環境の誤り・取得や検証の失敗など、0 以外になる全ての失敗（fail-closed）。
 set -Eeuo pipefail

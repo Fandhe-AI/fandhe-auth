@@ -578,33 +578,9 @@ jobs:
           echo "deps-audit lockfiles: Cargo.lock crates/trial-deps/fuzz/Cargo.lock"
 
       - name: Install pinned dependency audit tools
-        # 版固定 + SHA256 検証済みのプリビルトバイナリを導入する。URL は env の固定値だけから組み立てる。
-        run: |
-          set -euo pipefail
-          bin_dir="${RUNNER_TEMP}/deps-tools/bin"
-          work_dir="${RUNNER_TEMP}/deps-tools/work"
-          mkdir -p "${bin_dir}" "${work_dir}"
-          cd "${work_dir}"
-
-          deny_dir="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
-          deny_archive="${deny_dir}.tar.gz"
-          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
-            --connect-timeout 20 --max-time 60 -o "${deny_archive}" \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${deny_archive}"
-          echo "${CARGO_DENY_SHA256}  ${deny_archive}" | sha256sum -c -
-          tar -xzf "${deny_archive}" "${deny_dir}/cargo-deny"
-          install -m 0755 "${deny_dir}/cargo-deny" "${bin_dir}/cargo-deny"
-
-          audit_dir="cargo-audit-x86_64-unknown-linux-musl-v${CARGO_AUDIT_VERSION}"
-          audit_archive="${audit_dir}.tgz"
-          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
-            --connect-timeout 20 --max-time 60 -o "${audit_archive}" \
-            "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${CARGO_AUDIT_VERSION}/${audit_archive}"
-          echo "${CARGO_AUDIT_SHA256}  ${audit_archive}" | sha256sum -c -
-          tar -xzf "${audit_archive}" "${audit_dir}/cargo-audit"
-          install -m 0755 "${audit_dir}/cargo-audit" "${bin_dir}/cargo-audit"
-
-          echo "${bin_dir}" >> "${GITHUB_PATH}"
+        # 定期の監査（scheduled.yml）と同じスクリプトで、版固定 + SHA256 検証済みのプリビルトバイナリを導入する（#7550。利用者の決定 2026-12-22）。
+        # 版と SHA256 は、上の step で取得した commit の ci.yml の最上位の env から読む（宣言は 1 か所）。
+        run: scripts/install-audit-tools.sh
 
       - name: Show tool versions
         # 導入した版が env の宣言と一致することを確認する（不一致は失敗させる）
