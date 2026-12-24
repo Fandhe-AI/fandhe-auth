@@ -28,7 +28,8 @@ pub(super) enum Behavior {
     /// 要求を読み、この応答を返して閉じる。
     Answer(Vec<u8>),
     /// 要求を読み、この応答を返して、`close_notify` を送らずに切る。
-    #[cfg(test)]
+    /// 組み立てるのはクレート内の試験だけ。
+    #[cfg_attr(not(test), expect(dead_code))]
     CutWithoutCloseNotify(Vec<u8>),
     /// 接続を受けて、握手をせず黙る。
     SilentBeforeHandshake,
@@ -172,7 +173,6 @@ fn serve(
         Behavior::SilentBeforeHandshake => {}
         Behavior::SilentAfterRequest => counters.hold(),
         Behavior::Answer(response) => secured.write_all(response)?,
-        #[cfg(test)]
         Behavior::CutWithoutCloseNotify(response) => {
             secured.write_all(response)?;
             return secured.flush();
