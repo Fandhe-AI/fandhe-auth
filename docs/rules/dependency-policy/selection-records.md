@@ -1,0 +1,12 @@
+# 依存の選定の記録（feature と道具）
+
+`.claude/rules/dependency-policy.md` から原文のまま移した部分（「依存を足す・更新するときの確認手順」の節の「選定の結果」のうち、「版と feature の選び方」の続き以降（元の行 148〜155））。「上の」「下の」などの位置の表現は、元の「依存を足す・更新するときの確認手順」の節の順序で読む。文中の `./<rule>.md` は `.claude/rules/<rule>.md`。文中の「(4)(a)」は `D-2026-11-20-14` の (4)(a)。
+
+    口は `tracing` が `std` だけ・`metrics` が既定。試験の道具は `tracing-subscriber` が `fmt` だけ・`proptest` が `std` だけ（`fork`・`timeout` を外す）・`syn` が `full`・`parsing` だけ・`libfuzzer-sys` が既定
+    試験の道具の feature は試し実装（`crates/trial-deps`）で選んだ組で、`log` の記録は `fmt` だけでは捕獲に届かない。`TASK-518` で `log` を捕まえるために要る feature（例: `tracing-subscriber` の `tracing-log`。または試験専用の別の捕獲の経路）は、(4)(a) の「要るものだけを足す」として足してよい。足すときは K11 の 4 つで確かめる。`tracing-log` を採る場合、feature を足すだけでは `log` から `tracing` への転送は始まらない（試し実装の捕獲は `with_default` の局所の subscriber）。試験の中で転送を初期化し、`log` を経由した陽性対照が捕獲先に届くことを確かめる（SECR-23・AAUD-30・AAUD-31。経路ごとの陽性対照は `./coding-rust.md` の TASK-518 の箇条）
+  - ログの出す口 `tracing`・計測の出す口 `metrics`（本体の依存）。`tracing-subscriber` は dev-dependencies だけ（`D-2026-11-20-8`）
+  - property test は `proptest`、fuzz は `cargo-fuzz`（`libfuzzer-sys` を使う）。いずれも本番の依存の木に入れない（K7）。
+    fuzz の nightly は日付で固定せず最新を追う。実行の記録に nightly の版を残すかは **未定**（`D-2026-11-20-9`）
+  - `SECR-21` の構文木の走査は `syn` を使う自前の検査（`D-2026-11-20-10`）。置き場は spec に記録が無く **未定**。
+    マクロ呼び出しの中の型を見落とすかは `TASK-514` の試し実装で確かめる（main の読み）
+  - 最小の試し実装（TASK-4 の成果物）は実装 repo に入った（`crates/trial-deps`。`D-2026-11-20-14` の (1)）。引き継ぎ先の TASK は spec の `TASK-4` の追記で引く
