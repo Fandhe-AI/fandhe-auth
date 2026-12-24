@@ -29,6 +29,9 @@ tp_tree() {
   printf '[workspace]\nmembers = [%s]\n' "${members%, }" > "${root}/Cargo.toml"
   printf '[package]\nname = "x-secret"\nversion = "0.0.0"\n[dependencies]\nserde = { version = "1", optional = true }\n[features]\nserde = ["dep:serde"]\n' > "${root}/crates/secret/Cargo.toml"
   printf '%s\n' '#[cfg(feature = "serde")]' 'pub fn s() {}' > "${root}/crates/secret/src/lib.rs"
+  # E4 の例外の 3 語は実体が要る（無いと検査不能）
+  printf '%s\n' 'mod outbound;' >> "${root}/crates/plugin-oidc/src/lib.rs"
+  printf '%s\n' 'pub const H: [&str; 3] = ["content-type", "accept", "authorization"];' > "${root}/crates/plugin-oidc/src/outbound.rs"
   printf '%s' "${root}"
 }
 
@@ -373,6 +376,29 @@ t="$(tp_tree m2)"; tp_add "${t}" crates/core/src/lib.rs '#[cfg(test)]' 'mod t { 
 tp_run "M2 POC_MUTATION in cfg(test) is not a production hit" "${t}" 0 "${P} production 0" "${P} T read crates/core/src/lib.rs:3 POC_MUTATION"
 t="$(tp_tree m3)"; tp_add "${t}" crates/core/src/lib.rs 'pub fn m() { let _ = std::env::var("POC_MUTATION"); }' 'pub fn n() { let _ = std::env::var("POC_MUTATION"); }'
 tp_viol "M3 two read sites are two E1" "${t}" E1=2
+
+# X E4 の例外（1 ファイル・3 語の完全一致）。当たった件数を出し、外れた形は落ちる
+P="[check-test-paths.sh]"
+ob=crates/plugin-oidc/src/outbound.rs
+t="$(tp_tree x1)"
+tp_run "X1 exception is counted" "${t}" 0 "${P} E4: 0" "${P} E4 exempted: 3" "${P} exempt: E4 ${ob}:1 authorization"
+for x_f in crates/core/src/lib.rs crates/plugin-oidc/src/lib.rs; do
+  t="$(tp_tree "x2-${x_f//\//-}")"
+  tp_add "${t}" "${x_f}" 'pub const I: [&str; 3] = ["content-type", "accept", "authorization"];'
+  tp_viol "X2 same names in ${x_f} fail" "${t}" E4=3
+done
+t="$(tp_tree x3)"; tp_add "${t}" "${ob}" 'pub const C: [&str; 2] = ["cookie", "x-forwarded-for"];' 'pub const D: &str = "x-authorization";'
+tp_viol "X3 other names in the excepted file fail" "${t}" E4=3
+t="$(tp_tree x4)"; tp_add "${t}" "${ob}" 'pub const C: [&str; 3] = ["Authorization", "Content-Type", "ACCEPT"];' 'pub fn h(_m: HeaderMap) {}'
+tp_viol "X4 other case and header type in the excepted file fail" "${t}" E4=4
+t="$(tp_tree x8)"; tp_add "${t}" "${ob}" 'pub const B: &[u8] = b"authorization";' 'pub const R: &str = r#"accept"#;' 'pub const S: &str = r"accept";' 'pub const X: &str = "\x61uthorization";' 'pub const C: &core::ffi::CStr = c"content-type";'
+tp_viol "X8 prefixed or escaped literals in the excepted file fail" "${t}" E4=5
+t="$(tp_tree x5)"; printf '%s\n' 'pub const H: [&str; 2] = ["content-type", "accept"];' > "${t}/${ob}"
+tp_run "X5 unused exception name is not inspectable" "${t}" 2 "${P} error: ${ob}: e4-exception-unused authorization" "${P} E4 exempted: 2"
+t="$(tp_tree x6)"; rm "${t}/${ob}"; printf '%s\n' 'pub fn a() -> u8 { 0 }' > "${t}/crates/plugin-oidc/src/lib.rs"
+tp_run "X6 missing excepted file is not inspectable" "${t}" 2 "${P} error: ${ob}: e4-exception-unused accept" "${P} E4 exempted: 0"
+t="$(tp_tree x7)"; printf '%s\n' '#[cfg(test)]' 'pub const H: [&str; 3] = ["content-type", "accept", "authorization"];' > "${t}/${ob}"
+tp_run "X7 names only under cfg(test) do not satisfy the exception" "${t}" 2 "${P} E4 exempted: 0" "${P} T:E4: 3"
 
 # C7 引数を渡すと 2（外す口を作らない）
 c7_rc=0

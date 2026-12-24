@@ -5,8 +5,8 @@
 use super::binding::verify_browser_binding;
 use super::binding_tests::MapPort;
 use super::complete_error::CompleteRejectReason as R;
-use super::flow_store::{consume_flow_state, store_flow_state};
-use super::flow_store_tests::{EXP, KeyMap, One, run};
+use super::flow_store::consume_flow_state;
+use super::flow_store_tests::{EXP, KeyMap, One, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce::{
     IdTokenNonceVerified, IssuedNonce, NONCE_ENTROPY_BYTES, NonceDigest, NonceDigestPort,
@@ -208,7 +208,7 @@ fn audb73_stored_digest_compares_but_never_yields_plaintext() {
     let (cipher, port) = (MapCipher::new(), MapNoncePort::new());
     let (store, keys) = (MemoryFlowStateStore::default(), KeyMap::default());
     let out = begin(&Seq::new(), &registry_of(&["plugin-a"]), &cipher, &port).unwrap();
-    run(store_flow_state(&out, &keys, &store)).unwrap();
+    run(store_checked(&out, &keys, &store)).unwrap();
     let key_src = SecretString::new(out.state().expose().to_string());
     let got = run(consume_flow_state(&key_src, EXP - 1, &keys, &store)).unwrap();
     let stored = got.nonce_digest().expect("digest survives the store");
@@ -227,7 +227,7 @@ fn plg5_audb73_secr_no_plaintext_nonce_in_stored_forms() {
     let (store, keys) = (MemoryFlowStateStore::default(), KeyMap::default());
     let out = begin(&Seq::new(), &registry_of(&["plugin-a"]), &cipher, &port).unwrap();
     let s = out.nonce().unwrap().expose().to_string();
-    run(store_flow_state(&out, &keys, &store)).unwrap();
+    run(store_checked(&out, &keys, &store)).unwrap();
     let key_src = SecretString::new(out.state().expose().to_string());
     let got = run(consume_flow_state(&key_src, EXP - 1, &keys, &store)).unwrap();
     let bytes: Vec<u8> = (0..s.len())

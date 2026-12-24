@@ -145,7 +145,7 @@
 ### 足したもの
 
 - `token_exchange`（公開）: client secret の送り方の型、接続ごとの設定、`exchange_code`、応答の検証、`ExchangedIdToken`。
-- `authorization_request`（crate 内）: 認可要求の引数の組。`id_token_verify::verify_exchanged_id_token`（crate 内）: 交換で得た ID トークンを検証へ渡す口。
+- `authorization_request`（crate 内）: 認可要求の引数の組と、それを URL にする段（URL は秘密値の型で持つ。認可エンドポイントはクエリの無い `https` だけを受ける）。`id_token_verify::verify_exchanged_id_token`（crate 内）: 交換で得た ID トークンを検証へ渡す口。
 - `google::AUTHORIZATION_ENDPOINT`・`TOKEN_ENDPOINT`（公開 discovery を 2026-12-24 に取得して照らした）。`OUTBOUND_DESTINATIONS` は変えない。
 
 ### 形の理由（Claude の案で、人の確認待ち）
@@ -158,21 +158,14 @@
 
 ### 残り
 
-- 認可要求の引数の組を URL の文字列にする段は未実装。`state`・`nonce` を URL のクエリに載せる例外（`authz-request-url-state-nonce-exception.md`）は `crates/client` の開始の処理だけが対象で、この crate に広げる利用者の決定が要る。#7757 の受け入れ条件の 1 つ目は「URL」の部分が残る。
-- `make check` の `test-paths` の走査は、`crates/plugin-oidc/src/outbound.rs` の外向きの要求のヘッダ名 3 件（`content-type`・`accept`・`authorization`）を規則 E4 として数え、失敗する。この走査は許可リストを持たず、分類は人が行う（`task-676-scan-stages.md`）。扱いが決まるまで `make check` は通らない。
-- 結線（`TASK-714`・`TASK-793`・#7168）、接続の登録時の検査（`TASK-743`）、署名の検証の本番の実装（#7561）、通しの試験（#5719）、実物の Google（`TASK-747`）。`PLG-6`・`PLG-27`・`PLG-42` は検討中のまま。
+- 実装の依頼にあった「`state`・`nonce` を呼び出し側から文字列で受けず、要求ごとに作った core の型から受ける」形は未達。core の `nonce` の型（`IssuedNonce`）と `BeginOutcome::nonce` は crate 内限定（公開は #7788）で、`StateToken` は公開だが作れる公開の口が無い。URL の段は crate 内の `&SecretString` で受け、要求ごとに新しい値であることは型で縛れず、値を作って渡す側で照合する。
+- 外部の提供元への認可要求の URL に `state`・`nonce` を載せる例外は、利用者が 2026-12-24 に認めた（`D-2026-12-24-7`）。`authz-request-url-state-nonce-exception.md` と規約の範囲への反映は #7787 で反映済み。`state` の一度だけの使用とブラウザへの結び付けは、この入口には結線していない。
+- `make check` の `test-paths` の規則 E4 に、`crates/plugin-oidc/src/outbound.rs` の `content-type`・`accept`・`authorization` だけの例外を足した（利用者の決定。2026-12-24。`D-2026-12-24-7`）。当たった件数を出力に出し、どれかが実体に無ければ検査不能にする。数えないのは通常の文字列リテラル（接頭辞・エスケープの無いもの）だけ。このファイルで同じ 3 語を受け取る側に使っても、この走査では気づけない。規約と `task-676-scan-stages.md` への記録は #7787 が持つ。`makefile.md` と `README.md` の行はこの変更で直した。
+- 結線（#7788・#7168）、接続の登録時の検査（`TASK-743`）、署名の検証の本番の実装（#7561）、通しの試験（#5719）、実物の Google（`TASK-747`）。`PLG-6`・`PLG-27`・`PLG-42` は検討中のまま。
+- ID トークンの無い応答は必ず拒否するので、ID トークンを使わない OAuth だけの接続のコード交換は未実装（送り方の決まりは同じものを当てる）。
 
 ### 限界
 
 - 受信中の上限と打ち切り時間は `OutboundHttp` の実装が持つ。組み立ての途中の `String` の消去は最善努力にとどまる。
 - アクセストークンを残さないので `at_hash` は照合しない。
-
-### 実行した確認
-
-| コマンド | 終了コード |
-|---|---|
-| `cargo test -p fandhe-auth-plugin-oidc --locked` | 0 |
-| `make lint`・`make build`・`make test`・`make secret-scan` | 0 |
-| `make check` | 2（`test-paths` の E4 の 3 件） |
-| `cargo semver-checks check-release -p fandhe-auth-plugin-oidc --release-type patch`（基準は `origin/main`） | 0 |
-| `scripts/check-plugin-args.sh`（違反 13 件と検査不能 1 件。13 件の P3 はこの変更で触れていない試験の 2 ファイルで、本番コードは 0 件。合格ではない） | 1 |
+- 応答の `Content-Type` は見ず、本文の形だけで判定する。

@@ -271,8 +271,9 @@ impl std::error::Error for OutboundError {}
 /// 4. Plugin に渡す口は接続ごとの許可リストで絞る（`HOST-7` の (4)・`HOST-8`。型は [`OutboundAllowlist`]、絞った口は [`ConnectionOutbound`]）。
 /// 5. Plugin に渡す口は、許可リストとは独立に、ループバック・リンクローカル・私設のアドレス・
 ///    クラウドのメタデータの宛先へ送らない（`HOST-8` の原文はここまで。(4) は書き手の追加の提案）。
-///    〔提案〕許可リストに載っていても、名前解決の結果がこれらに当たれば送らず [`OutboundError::Denied`] を返す
-///    （`HOST-8` の原文に無い、この repo の提案。[`OutboundAllowlist`] は IP リテラルと localhost の名前を登録させないだけ）。
+///    許可リストに載っていても、名前解決の結果が [`check_plugin_resolution`] の拒否する範囲に当たれば、
+///    送らず [`OutboundError::Denied`] を返す（`HOST-8`・`D-2026-12-24-5`。範囲は同関数の doc）。
+///    [`OutboundAllowlist`] は IP リテラルと localhost の名前を登録させないだけ。
 ///    そのための実装の義務（〔提案〕）:
 ///    - 接続のたびに名前を解決し、全件を [`check_plugin_resolution`] に渡す。
 ///    - `Err` なら接続せず、その `Denied` を返す。

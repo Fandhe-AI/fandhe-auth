@@ -12,6 +12,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::binding_tests::MapPort;
 use super::complete_error::CompleteRejectReason;
+use super::connection_secrets::require_secrets_for_begin;
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, StateKeyPort,
     StateKeyPortFailed, consume_flow_state, store_flow_state,
@@ -19,10 +20,11 @@ use super::flow_store::{
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
-    BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, ConnectionId,
-    ConnectionLookup, FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection,
+    BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
+    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, FlowState, PluginId, RegisteredConnection,
     begin_external_login,
 };
+use crate::secret_provider::fake::FakeSecretProvider;
 
 pub(super) fn run<T>(f: impl Future<Output = T>) -> T {
     let mut f = pin!(f);
@@ -62,6 +64,15 @@ impl StateKeyPort for KeyMap {
     }
 }
 
+/// 鍵を作れない代替の口。
+pub(super) struct FailingKeys;
+
+impl StateKeyPort for FailingKeys {
+    fn derive(&self, _: &SecretString) -> Result<StateKey, StateKeyPortFailed> {
+        Err(StateKeyPortFailed)
+    }
+}
+
 pub(super) struct One;
 
 impl ConnectionLookup for One {
@@ -98,9 +109,26 @@ pub(super) fn begin(seq: &Seq, binding: &str) -> BeginOutcome {
     .unwrap()
 }
 
+/// `out` の接続の秘密を持つ代替の口。秘密値は実行時に作る。
+fn provider_for(out: &BeginOutcome) -> FakeSecretProvider {
+    let conn = out.pinned().connection_id().clone();
+    FakeSecretProvider::new([(conn, SecretString::new(format!("val-{}", 6 * 7)))])
+}
+
+/// 本物の秘密の確かめを通してから保存する（印を偽造する道は作らない）。
+pub(super) async fn store_checked(
+    out: &BeginOutcome,
+    keys: &dyn StateKeyPort,
+    store: &impl FlowStateStore,
+) -> Result<(), BeginError> {
+    let provider = provider_for(out);
+    let verified = require_secrets_for_begin(out, &provider).await.unwrap();
+    store_flow_state(&verified, keys, store).await
+}
+
 fn stored(store: &MemoryFlowStateStore, keys: &KeyMap) -> BeginOutcome {
     let out = begin(&Seq::new(), "b-1");
-    run(store_flow_state(&out, keys, store)).unwrap();
+    run(store_checked(&out, keys, store)).unwrap();
     out
 }
 
@@ -149,7 +177,7 @@ fn plg3_consumed_state_stays_consumed_after_a_later_step_fails() {
         MapPort::new(),
     );
     let out = begin_with_port(&port);
-    run(store_flow_state(&out, &keys, &store)).unwrap();
+    run(store_checked(&out, &keys, &store)).unwrap();
     let got = run(consume_flow_state(&presented(&out), 1, &keys, &store)).unwrap();
     let wrong = BrowserBinding::new(SecretString::new("other".to_string()));
     assert!(verify_browser_binding(&got, Some(&wrong), &port).is_err());
@@ -263,7 +291,7 @@ fn put_never_overwrites_pending_or_consumed() {
     assert_eq!(after, PutOutcome::AlreadyExists);
     let e = run(consume_flow_state(&p, 1, &keys, &store)).unwrap_err();
     assert_eq!(e.reason(), CompleteRejectReason::StateConsumed);
-    let dup = run(store_flow_state(&out, &keys, &store)).unwrap_err();
+    let dup = run(store_checked(&out, &keys, &store)).unwrap_err();
     assert_eq!(dup.reason(), BeginRejectReason::StateStoreUnavailable);
 }
 
@@ -309,7 +337,7 @@ fn port_and_store_failures_are_rejected_fail_closed() {
     let p = presented(&out);
     let v = out.state().expose().to_string();
     for err in [FlowStoreError::Retryable, FlowStoreError::Unknown] {
-        let b = run(store_flow_state(&out, &keys, &Broken(err))).unwrap_err();
+        let b = run(store_checked(&out, &keys, &Broken(err))).unwrap_err();
         assert_eq!(b.reason(), BeginRejectReason::StateStoreUnavailable);
         // PLG-32・SECR-11: 保存の失敗の表示は他の理由と同じ形で、秘密値を含まない。
         for s in [b.to_string(), format!("{b:?}"), format!("{b:#?}")] {
@@ -321,7 +349,7 @@ fn port_and_store_failures_are_rejected_fail_closed() {
     }
     keys.fail.store(true, Ordering::Relaxed);
     let store = MemoryFlowStateStore::default();
-    let b = run(store_flow_state(&out, &keys, &store)).unwrap_err();
+    let b = run(store_checked(&out, &keys, &store)).unwrap_err();
     assert_eq!(b.reason(), BeginRejectReason::StateStoreUnavailable);
     let c = run(consume_flow_state(&p, 1, &keys, &store)).unwrap_err();
     assert_eq!(c.reason(), CompleteRejectReason::DependencyUnavailable);
@@ -350,7 +378,7 @@ fn plg4_core_rechecks_expiry_even_if_the_store_does_not() {
     let keys = KeyMap::default();
     let store = IgnoresExpiry(Mutex::new(None));
     let out = begin(&Seq::new(), "b-1");
-    run(store_flow_state(&out, &keys, &store)).unwrap();
+    run(store_checked(&out, &keys, &store)).unwrap();
     let e = run(consume_flow_state(&presented(&out), EXP, &keys, &store)).unwrap_err();
     assert_eq!(e.reason(), CompleteRejectReason::StateExpired);
 }
@@ -413,7 +441,9 @@ fn futures_are_send() {
     let (store, keys) = (MemoryFlowStateStore::default(), KeyMap::default());
     let out = begin(&Seq::new(), "b-1");
     let p = presented(&out);
-    assert_send(&store_flow_state(&out, &keys, &store));
+    let provider = provider_for(&out);
+    let verified = run(require_secrets_for_begin(&out, &provider)).unwrap();
+    assert_send(&store_flow_state(&verified, &keys, &store));
     assert_send(&consume_flow_state(&p, 1, &keys, &store));
 }
 

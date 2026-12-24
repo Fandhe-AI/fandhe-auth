@@ -28,7 +28,7 @@ pub mod token_exchange;
     not(test),
     expect(
         dead_code,
-        reason = "called by the begin entry point once the plugin trait (TASK-714) exists"
+        reason = "called by the begin entry point once the plugin trait is wired (#7788)"
     )
 )]
 mod authorization_request;
@@ -41,7 +41,7 @@ mod claims;
     not(test),
     expect(
         dead_code,
-        reason = "called once the production port (#7561) and the plugin trait (TASK-714) exist"
+        reason = "called once the production port (#7561) and the plugin trait (#7788) exist"
     )
 )]
 mod id_token_verify;
@@ -54,7 +54,7 @@ mod jose;
     not(test),
     expect(
         dead_code,
-        reason = "code_challenge is called once the plugin trait (TASK-714) exists"
+        reason = "code_challenge is called once the plugin trait is wired (#7788)"
     )
 )]
 mod pkce;
