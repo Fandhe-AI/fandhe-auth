@@ -8,7 +8,7 @@ use super::completion_tests::{
     Model, authenticated_at, begin_recovery, block_on, finish_recovery, foreign_value, person,
     presented,
 };
-use super::rejection_tests::{Tally, finish};
+use super::rejection_tests::{TRIALS, Tally, finish};
 use super::{SessionAuthError, authenticate_presented_session};
 use crate::db_contract::{
     ChangeKind, PrincipalId, Recorded, Rejection, SessionScope, SessionScopeAssignment,
@@ -20,8 +20,6 @@ const DONE: i64 = 100;
 const LATER: i64 = 9_000;
 /// 復旧セッションの値の seed の始まり。ログインの seed と重ねない。
 const RECOVERY_SEED: u64 = 20_000;
-/// 1 経路あたりの試行回数。
-const TRIALS: u64 = 4;
 
 /// 復旧の値を終わらせる経路。失敗の表示にはこの名前だけを出し、値は出さない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,7 +191,7 @@ fn another_principals_completion_leaves_the_recovery_value_live() {
 fn a_store_ignoring_revocation_is_detected() {
     for path in ALL_PATHS {
         assert!(
-            tally(path, TRIALS, Model::ignoring_revocation).sent_succeeded > 0,
+            tally(path, TRIALS, Model::ignoring_revocation).sent_succeeded == TRIALS,
             "{path:?}"
         );
     }

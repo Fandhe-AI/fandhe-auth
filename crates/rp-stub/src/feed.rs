@@ -359,6 +359,7 @@ fn parse_entry(item: &Value) -> Option<FeedEntry> {
 }
 
 /// push（`logout_token`）とフィードの両方から届いた失効を `jti` で 1 回と数えた一覧（受理順。RVPG-38）。
+/// 本人単位の項目の `jti` も含むため、適用の回数には `apply::RevocationApplier`（同項目は対象外）を使う。
 pub fn applied_jtis_across(
     receiver: &LogoutTokenReceiver,
     fetcher: &ChangeFeedFetcher,

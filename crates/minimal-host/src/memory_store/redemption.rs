@@ -19,10 +19,39 @@ pub(super) struct InvitationRow {
 
 #[derive(Clone)]
 pub(super) struct PrincipalRow {
-    pub(super) credentials: Vec<CredentialId>,
+    pub(super) credentials: Vec<CredentialRow>,
     contact: Option<Contact>,
     role: Option<PrincipalRole>,
     pub(super) enrollment: CredentialEnrollment,
+}
+
+#[cfg(test)]
+impl PrincipalRow {
+    /// 試験の準備専用: 登録済みで認証手段を 1 件持つ本人の行。
+    pub(super) fn with_credential(id: CredentialId) -> Self {
+        Self {
+            credentials: vec![CredentialRow::new(id)],
+            contact: None,
+            role: None,
+            enrollment: CredentialEnrollment::Enrolled,
+        }
+    }
+}
+
+/// 本人の認証手段の行。失効しても行は残し、同じ ID を登録し直せないようにする。
+#[derive(Clone)]
+pub(super) struct CredentialRow {
+    pub(super) id: CredentialId,
+    pub(super) revoked_at_ms: Option<i64>,
+}
+
+impl CredentialRow {
+    pub(super) fn new(id: CredentialId) -> Self {
+        Self {
+            id,
+            revoked_at_ms: None,
+        }
+    }
 }
 
 /// 登録の冪等の記録。
@@ -114,11 +143,13 @@ impl MemoryStore {
 
             if s.principals
                 .values()
-                .any(|p| p.credentials.contains(&credential))
+                .any(|p| p.credentials.iter().any(|c| c.id == credential))
             {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
-            created.credentials.push(credential.clone());
+            created
+                .credentials
+                .push(CredentialRow::new(credential.clone()));
             created.enrollment = CredentialEnrollment::Enrolled;
             fail_at(stop, RedeemInjection::AfterCredential)?;
 

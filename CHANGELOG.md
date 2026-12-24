@@ -9,6 +9,17 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_cases`（4 件）と、試験専用の読み返し `SessionStateReadBack`・`SessionStateSnapshot` を追加した（`TASK-219` 2/8・`SESS-12`・`LIB-12`）。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 認証セッションの保存を実装する側は、新しい表を流すなら `renew_session_value` を上書きし、`SessionStateReadBack` と既存の `SessionValueHashSource` を実装する。流さなければ変更は不要。
+- `fandhe-auth-core` の `SessionStore` に引き継ぐ再認証の値の入れ替え `renew_session_value` と、その引数の型 `SessionRenewal` を追加した（`TASK-219` 1/8・`SESS-12`）。名前は仮称で人の確認待ち。既定の実装は何も書かず未対応の誤りを返し（`HOST-23`）、互換を保つ追加で、破壊的変更ではない。
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_rotation_cases`（6 件）と、試験専用の `SessionNoticeTargetSeed`・`SessionIssuanceReadBack`・`SessionInterruptedRotate`・`SessionRotateInjection`・`SessionRotationFixture` を追加した（`TASK-218`・`SESS-10`・`AUDB-2`・`LIB-12`）。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 認証セッションの保存を実装する側は、新しい表を流すなら `SessionNoticeTargetSeed`・`SessionIssuanceReadBack`・`SessionInterruptedRotate`（加えて既存の `SessionValueHashSource`・`SessionLineageSeed`・`SessionRevocationReadBack`）を実装する（既定の実装は無い）。流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-core` の設定の型 `AuthConfig` に `logout_token_lifetime`（`exp − iat`。既定 120 秒）と `logout_receiver_clock_skew`（受け手の時計のずれの許容幅。既定は T_skew の初期値）を足し、`with_logout_token_lifetime`・`with_logout_receiver_clock_skew` と同名の読み出しを公開した（`TASK-379` 6/8・`RVPG-9`・`CLM-20`）。名前は仮称で人の確認待ち。
+  欄は非公開で既定値があり、既存の利用側のコードは変えずに済む。設定の型の変更は互換を保つ追加の対象外に含めないため、印を付ける側に倒した。設定値の検査はまだ `validate` から呼ばない（#5294）。
+  移行: 不要。
+- `fandhe-auth-core` の `outbound_http` に、接続に絞った外向き通信の口 `ConnectionOutbound` を追加した（`TASK-723` 3/10・`HOST-8`・`HOST-9`・`PLG-22`）。`send` の前に接続の許可リストを通し、外れた要求は内側の口を呼ばずに `Denied` を返す。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::pairwise_id`（`cases`〔3 件〕・`use_order::use_order_cases`・`tamper::tamper_cases`・複数プロセスの枠 `race` と、試験専用の `PairwiseIdReadBack`・`PairwiseTamperProbe`）を追加した（`TASK-707` 5/8・`AUDB-72`・`LIB-12`）。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: `sub`・`sid` の保存を実装する側は、新しい表を流すなら `PairwiseIdReadBack` を実装し、更新・削除の拒否の表（`tamper_cases`）も流すなら `PairwiseTamperProbe` も実装する（既定の実装は無い）。流さなければ変更は不要。
@@ -42,6 +53,8 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-plugin-oidc` の通信の入口は `ConnectionOutbound` だけを受ける（`TASK-723` 3/10・`HOST-8`・`HOST-9`・`PLG-22`）。`verify_connection_discovery` と `OutboundJwksFetch::new` の引数の型が変わり、`JwksFetch::fetch` の引数は `&JwksUri` から `&ConnectionKeySource` になった。別の接続の口と許可リスト外の取得先は、送らずに `IdpUnavailable` になる。
+  移行: 接続ごとに `OutboundAllowlist`（issuer は discovery の取得 URL、ほかに `jwks_uri`）を作り、`ConnectionOutbound::new(&allowlist, &http)` を渡す。`JwksFetch` を実装する側は `source.jwks_uri()` を取得先にし、`source.connection_id()` の許可リストだけに接続する。
 - **破壊的変更**: `fandhe-auth-core` の `AdminAction` に `DelegateApiKeyScope` を足し、`HostAuthorizer` を実装する側の義務に「知らない操作には `Ok(Decision::Allow)` を返さない」を足した（`TASK-767` 2/8・`AMTH-19`・`HOST-14`・`HOST-15`）。
   この操作に限り、`ResourceId` は内部 ID ではなく API Key の scope の要素の文字列を持つ（`ResourceId` の「内部 ID に限る」の例外）。
   `AdminAction` は `non_exhaustive` で、外の crate の `match` はそのままコンパイルできるが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。API Key の発行と照合の流れはまだ公開していない。

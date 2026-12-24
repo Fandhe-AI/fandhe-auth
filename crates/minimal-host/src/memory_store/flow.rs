@@ -149,7 +149,7 @@ impl RecoveryCodeStore for MemoryStore {
     }
 }
 
-// TODO(#5207): 復旧の完了を入れる（旧いセッション等の失効と通知が同じ単位に要る）。
+// TODO(#5201): 復旧の完了を入れる（旧いセッション等の失効と通知が同じ単位に要る）。担当の段は未定。
 impl RecoveryFlowStore for MemoryStore {
     async fn start_recovery(&self, start: Recorded<RecoveryStart>) -> Result<(), StoreError> {
         self.begin_recovery(start, None)
