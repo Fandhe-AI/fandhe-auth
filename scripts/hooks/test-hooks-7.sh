@@ -281,6 +281,91 @@ fandhe-auth-secret = { path = "../secret" }'
   cm_run "NG: category not allowed in workspace" 1 "must not be in the workspace: fandhe-auth-core"
   cm_table "${cm_fx}" "試験専用|crates/secret" "段階 1|crates/core"
   cm_run "NG: non-test crate -> test-only crate (allowed by the table)" 1 "forbidden dependency by category: fandhe-auth-core (段階 1) -> fandhe-auth-secret"
+  # 試験専用の crate の混入（LIB-4・LIB-6・TASK-716 (9/10)）。直接の辺と、fandhe-auth-* でない crate を経由する推移の到達。
+  rc_fx="${work_dir}/crate-deps-reach-fx"
+  mkdir -p "${rc_fx}/scripts" "${rc_fx}/ext/bridge/src"
+  cp "${HOOKS_DIR}/../check-crate-deps.sh" "${HOOKS_DIR}/../lib.sh" "${rc_fx}/scripts/"
+  # ext は member にしない（member にすると別の理由で失敗し、推移の検査を見ない）。
+  printf '[workspace]\nresolver = "2"\nmembers = ["crates/*"]\nexclude = ["ext"]\n\n[workspace.package]\npublish = false\n' > "${rc_fx}/Cargo.toml"
+  : > "${rc_fx}/ext/bridge/src/lib.rs"
+  printf '[package]\nname = "bridge"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n[dependencies]\nfandhe-auth-minimal-host = { path = "../../crates/minimal-host" }\n' > "${rc_fx}/ext/bridge/Cargo.toml"
+  # rc_write <名前> <publish の行> <依存の節>
+  rc_write() {
+    mkdir -p "${rc_fx}/crates/$1/src"
+    printf '[package]\nname = "fandhe-auth-%s"\nversion = "0.0.0"\nedition = "2021"\n%s\n%s\n' "$1" "$2" "$3" > "${rc_fx}/crates/$1/Cargo.toml"
+    : > "${rc_fx}/crates/$1/src/lib.rs"
+  }
+  rc_run() {
+    local label="$1" want="$2" frag="${3-}" rc=0 out
+    rm -f "${rc_fx}/Cargo.lock"
+    out="$(cd "${rc_fx}" && HOME="${real_home}" cargo generate-lockfile --offline 2>&1 && HOME="${real_home}" "${HOOK_BASH}" scripts/check-crate-deps.sh 2>&1)" || rc=$?
+    if [ "${rc}" -eq "${want}" ] && { [ -z "${frag}" ] || [[ "${out}" == *"${frag}"* ]]; }; then
+      pass "crate-deps: reach: ${label}"
+    else
+      fail "crate-deps: reach: ${label}" "expected exit ${want} with '${frag}', got ${rc}: ${out}"
+    fi
+  }
+  rc_wsp='publish.workspace = true'
+  rc_secret_dep='fandhe-auth-secret = { path = "../secret" }'
+  cm_table "${rc_fx}" "段階 1|crates/secret" "段階 1|crates/core" "試験専用|crates/minimal-host"
+  rc_write secret "${rc_wsp}" ""
+  rc_write minimal-host 'publish = false' ""
+  rc_write core "${rc_wsp}" "[dependencies]
+${rc_secret_dep}"
+  rc_run "OK: no test-only crate" 0 "test-only reachability: 2 crates"
+  # 検査できないときは 2（推移の検査の cargo tree〔-p があり --depth が無い呼び出し〕だけを、指定の crate で失敗させるか、起点の行が無い出力にする偽の cargo。他は実物へ渡す）。
+  rc_fake="${work_dir}/crate-deps-reach-fakebin"
+  mkdir -p "${rc_fake}"
+  cat > "${rc_fake}/cargo" <<'FAKE'
+#!/bin/sh
+pkg= prev= depth=
+for arg in "$@"; do
+  [ "${prev}" = "-p" ] && pkg="${arg}"
+  [ "${arg}" = "--depth" ] && depth=1
+  prev="${arg}"
+done
+[ "$1" = "tree" ] && [ -z "${depth}" ] && [ "${pkg}" = "${FAKE_CARGO_FAIL_PKG}" ] && exit 101
+[ "$1" = "tree" ] && [ -z "${depth}" ] && [ "${pkg}" = "${FAKE_CARGO_NOROOT_PKG}" ] && { echo "unrelated v0.0.0"; exit 0; }
+exec "${REAL_CARGO}" "$@"
+FAKE
+  chmod +x "${rc_fake}/cargo"
+  rc_real_cargo="$(command -v cargo)"
+  PATH="${rc_fake}:${PATH}" REAL_CARGO="${rc_real_cargo}" FAKE_CARGO_FAIL_PKG=fandhe-auth-minimal-host \
+    rc_run "NG: positive control cannot be inspected" 2 "test-only reachability inspection failed (positive control: fandhe-auth-minimal-host)"
+  PATH="${rc_fake}:${PATH}" REAL_CARGO="${rc_real_cargo}" FAKE_CARGO_FAIL_PKG=fandhe-auth-core \
+    rc_run "NG: member cannot be inspected" 2 "test-only reachability inspection failed: fandhe-auth-core"
+  # 陽性対照ではなく member で試す（陽性対照は名前の照合でも 2 になり、起点の行の判定を分けて確かめられない）。
+  PATH="${rc_fake}:${PATH}" REAL_CARGO="${rc_real_cargo}" FAKE_CARGO_NOROOT_PKG=fandhe-auth-core \
+    rc_run "NG: member output has no root line" 2 "test-only reachability inspection failed: fandhe-auth-core"
+  for rc_section in dependencies dev-dependencies build-dependencies; do
+    rc_write core "${rc_wsp}" "[${rc_section}]
+fandhe-auth-minimal-host = { path = \"../minimal-host\" }"
+    rc_run "NG: direct as ${rc_section}" 1 "forbidden dependency: fandhe-auth-core -> fandhe-auth-minimal-host"
+    rc_write core "${rc_wsp}" "[${rc_section}]
+bridge = { path = \"../../ext/bridge\" }"
+    rc_run "NG: via bridge as ${rc_section}" 1 "test-only crate is reachable from a non-test crate: fandhe-auth-core -> ... -> fandhe-auth-minimal-host"
+  done
+  rc_write core "${rc_wsp}" '[features]
+extra = ["dep:bridge"]
+[dependencies]
+bridge = { path = "../../ext/bridge", optional = true }'
+  rc_run "NG: via bridge as optional dependency" 1 "test-only crate is reachable from a non-test crate: fandhe-auth-core -> ... -> fandhe-auth-minimal-host"
+  # 正の対照: 試験専用の crate が bridge を経由して試験専用の crate に届く形は拒否しない。
+  rc_write core "${rc_wsp}" "[dependencies]
+${rc_secret_dep}"
+  cm_table "${rc_fx}" "段階 1|crates/secret" "段階 1|crates/core" "試験専用|crates/minimal-host" "試験専用|crates/it-harness"
+  rc_write it-harness 'publish = false' '[dependencies]
+bridge = { path = "../../ext/bridge" }'
+  rc_run "OK: test-only -> bridge -> test-only" 0
+  rm -rf "${rc_fx}/crates/it-harness"
+  # 区分による拒否: 許可表で許される core -> secret を、secret が試験専用の表で dev・build に置く（normal は map の試験）。
+  cm_table "${rc_fx}" "試験専用|crates/secret" "段階 1|crates/core" "試験専用|crates/minimal-host"
+  rc_write secret 'publish = false' ""
+  for rc_section in dev-dependencies build-dependencies; do
+    rc_write core "${rc_wsp}" "[${rc_section}]
+${rc_secret_dep}"
+    rc_run "NG: by category as ${rc_section}" 1 "forbidden dependency by category: fandhe-auth-core (段階 1) -> fandhe-auth-secret"
+  done
   # publish の形の照合（#6510。D-2026-12-09-2 の (3)(P-20)・LIB-14）。段階 1 は継承、それ以外は publish = false の直書きだけが合格。
   pb_fx="${work_dir}/crate-deps-publish-fx"
   mkdir -p "${pb_fx}/scripts"
