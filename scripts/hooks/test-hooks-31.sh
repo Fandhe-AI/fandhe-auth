@@ -37,7 +37,14 @@ th_part() {
   } > "${th_dir}/scripts/hooks/test-hooks-$1.sh"
 }
 th_ok='echo "1 0" >> "${TEST_HOOKS_COUNTS_FILE}"'
-# th_run <並列数（- は未設定）>: 入口を流し、終了コードを th_rc、出力を th_out に入れる。
+# th_drop_setpgid <入口のパス>: 入口が背景の part を起動するときに bash 3.2（macOS）がまれに出す setpgid の警告の行だけを除く（#7811）。
+# 行の全体が一致するときに限る。ほかの行は残し、呼び出し側の比較を失敗させる。
+th_drop_setpgid() {
+  TH_P="$1: child setpgid (" awk '
+    index($0, ENVIRON["TH_P"]) == 1 && substr($0, length(ENVIRON["TH_P"]) + 1) ~ /^[0-9]+ to [0-9]+\): Operation not permitted$/ { next }
+    { print }'
+}
+# th_run <並列数（- は未設定）>: 入口を流し、終了コードを th_rc、出力（上の警告を除く）を th_out に入れる。
 th_run() {
   local jobs=(env "TEST_HOOKS_JOBS=$1")
   if [ "$1" = "-" ]; then
@@ -45,7 +52,7 @@ th_run() {
   fi
   th_rc=0
   TMPDIR="${th_dir}/tmp" "${jobs[@]}" "${HOOK_BASH}" "${th_dir}/scripts/hooks/test-hooks.sh" > "${th_dir}/out" 2>&1 || th_rc=$?
-  th_out="$(cat "${th_dir}/out")"
+  th_out="$(th_drop_setpgid "${th_dir}/scripts/hooks/test-hooks.sh" < "${th_dir}/out")"
 }
 # th_tmp_empty: 入口の TMPDIR に何も残っていないこと
 th_tmp_empty() { [ -z "$(ls -A "${th_dir}/tmp")" ]; }
@@ -117,6 +124,51 @@ th_check "an unset TEST_HOOKS_JOBS decides the number of jobs itself" 0 "p1
 p2
 p3
 # passed: 3, failed: 0"
+
+# ---- setpgid の警告の行だけを除く。偽の part が同じ行を出し、入口の出力に混ぜる
+th_fixture "1" ""
+th_entry="${th_dir}/scripts/hooks/test-hooks.sh"
+th_warn="${th_entry}: child setpgid (4288 to 4288): Operation not permitted"
+printf '%s\n' "${th_warn}" p1 "${th_warn}" > "${th_dir}/state/lines"
+th_part 1 "cat \"\${ST}/lines\"; ${th_ok}"
+th_run 1
+th_check "the setpgid warning of the entry is ignored in its output" 0 "p1
+# passed: 1, failed: 0"
+
+# 似ているが別の行は、入口の出力の道でも残る
+th_fixture "1" ""
+th_entry="${th_dir}/scripts/hooks/test-hooks.sh"
+th_warn="${th_entry}: child setpgid (4288 to 4288): Operation not permitted"
+th_kept="x${th_warn}
+${th_warn}x
+${th_entry}: child setpgid (4288 to 4288): No such process"
+printf '%s\n' "${th_kept}" p1 > "${th_dir}/state/lines"
+th_part 1 "cat \"\${ST}/lines\"; ${th_ok}"
+th_run 1
+th_check "other lines in the output of the entry are not ignored" 0 "${th_kept}
+p1
+# passed: 1, failed: 0"
+
+# 似ているが別の行は残る（関数を直接）
+th_near="$(printf '%s\n' \
+  "x${th_warn}" \
+  " ${th_warn}" \
+  "${th_warn}x" \
+  "${th_warn} " \
+  "${th_entry}: child setpgid (4288 to 4288): No such process" \
+  "${th_entry}: child setpgid (4288 to x): Operation not permitted" \
+  "${th_entry}: child setpgid ( to 4288): Operation not permitted" \
+  "${th_entry}: child setpgid (x4288 to 4288): Operation not permitted" \
+  "${th_entry}: fork: Operation not permitted" \
+  "${th_dir}/scripts/hooks/test-hooks-1.sh: child setpgid (4288 to 4288): Operation not permitted" \
+  "${th_dir}/scripts/hooks/test-hookz.sh: child setpgid (4288 to 4288): Operation not permitted" \
+  "child setpgid (4288 to 4288): Operation not permitted")"
+th_out="$(printf '%s\n' "${th_warn}" "${th_near}" "${th_warn}" | th_drop_setpgid "${th_entry}")"
+if [ "${th_out}" = "${th_near}" ]; then
+  pass "test-hooks entry: lines that only resemble the setpgid warning are kept"
+else
+  fail "test-hooks entry: lines that only resemble the setpgid warning are kept" "want: ${th_near}" "got: ${th_out}"
+fi
 
 # ---- 単独の part は、ほかの part と重ならない
 th_alone='mkdir "${ST}/run.$N"; sleep 0.3; for f in "${ST}"/run.*; do if [ "${f}" != "${ST}/run.$N" ]; then if [ "$N" = 2 ] || [ "${f}" = "${ST}/run.2" ]; then : > "${ST}/overlap"; fi; fi; done; sleep 0.1; rmdir "${ST}/run.$N"'
