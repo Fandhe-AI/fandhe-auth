@@ -17,10 +17,10 @@ pub(super) const MAX_BODY: usize = 64 * 1024;
 /// 呼び出し側に指定させないヘッダ（長さと接続はここで決める）。
 const RESERVED: [&str; 4] = ["host", "content-length", "transfer-encoding", "connection"];
 
-/// 送る形にした要求。秘密値を含むので `Debug` を持たない。
+/// 送る形にした要求。ヘッダの値と本文を含むので、全体を秘密値の型で持つ（`SECR-30`）。
 pub(super) struct Encoded {
     pub(super) host: String,
-    pub(super) bytes: Vec<u8>,
+    pub(super) message: SecretString,
 }
 
 struct Target<'a> {
@@ -81,11 +81,10 @@ pub(super) fn encode(req: &OutboundRequest) -> Result<Encoded, OutboundError> {
         OutboundMethod::Post => "POST",
         _ => return Err(OutboundError::Denied),
     };
-    let mut bytes = format!(
+    let mut message = format!(
         "{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
         target.path_and_query, target.authority
-    )
-    .into_bytes();
+    );
     for (name, value) in req.headers() {
         if !is_token(name) || RESERVED.iter().any(|r| name.eq_ignore_ascii_case(r)) {
             return Err(OutboundError::Denied);
@@ -94,21 +93,20 @@ pub(super) fn encode(req: &OutboundRequest) -> Result<Encoded, OutboundError> {
         if has_line_break_or_nul(value) {
             return Err(OutboundError::Denied);
         }
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.extend_from_slice(b": ");
-        bytes.extend_from_slice(value.as_bytes());
-        bytes.extend_from_slice(b"\r\n");
+        for part in [name.as_str(), ": ", value, "\r\n"] {
+            message.push_str(part);
+        }
     }
     let body = req.body().map(SecretString::expose);
     if body.is_some() || req.method() == OutboundMethod::Post {
         let length = body.map_or(0, str::len);
-        bytes.extend_from_slice(format!("Content-Length: {length}\r\n").as_bytes());
+        message.push_str(&format!("Content-Length: {length}\r\n"));
     }
-    bytes.extend_from_slice(b"\r\n");
-    bytes.extend_from_slice(body.unwrap_or_default().as_bytes());
+    message.push_str("\r\n");
+    message.push_str(body.unwrap_or_default());
     Ok(Encoded {
         host: target.host.to_owned(),
-        bytes,
+        message: SecretString::new(message),
     })
 }
 

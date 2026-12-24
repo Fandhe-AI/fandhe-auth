@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundRequest, OutboundResponse,
 };
+use fandhe_auth_secret::SecretString;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
 
@@ -107,7 +108,7 @@ impl TestOutboundClient {
         let guard = Deliver(Arc::clone(&slot));
         thread::Builder::new()
             .spawn(move || {
-                let result = exchange(tls, name, address, &encoded.bytes, deadline);
+                let result = exchange(tls, name, address, &encoded.message, deadline);
                 guard.set(result);
             })
             .map_err(|_| OutboundError::Unavailable)?;
@@ -225,7 +226,7 @@ fn exchange(
     tls: Arc<ClientConfig>,
     name: ServerName<'static>,
     address: SocketAddr,
-    request: &[u8],
+    request: &SecretString,
     deadline: Instant,
 ) -> Result<OutboundResponse, OutboundError> {
     let fail = |error: io::Error| classify(&error, deadline);
@@ -237,7 +238,9 @@ fn exchange(
     let mut socket = Deadlined { stream, deadline };
     let mut connection = ClientConnection::new(tls, name).map_err(|_| OutboundError::Tls)?;
     let mut secured = rustls::Stream::new(&mut connection, &mut socket);
-    secured.write_all(request).map_err(fail)?;
+    secured
+        .write_all(request.expose().as_bytes())
+        .map_err(fail)?;
     secured.flush().map_err(fail)?;
     let response = wire::read_response(&mut secured, deadline, fail)?;
     // 期限の後に届き終えた応答は成功にしない。
