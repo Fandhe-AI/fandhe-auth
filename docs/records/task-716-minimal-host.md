@@ -81,7 +81,7 @@
 | `memory_store` | `MemoryStore` と、失敗の注入・読み返しの型（`*Injection`・`*Counts`・`*Effects`） | ストレージ契約のメモリ実装 |
 | `mock_plugin` | `MockPlugin`・`MockCompletion` | 模擬の外部ログイン Plugin（OIDC 型・OAuth 型） |
 
-依存は `core`・`secret`・`ring`、試験だけ `db-tests`。
+依存は `core`・`secret`・`ring`・`rustls`、試験だけ `db-tests`。
 本番の crate・Plugin からは依存されない（`dev-dependencies` も含む）。守る検査は上の「9/10」の節。
 
 ### 使い方

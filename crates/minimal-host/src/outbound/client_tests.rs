@@ -14,7 +14,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::cert::TestCa;
 use super::peer::{Behavior, OK_RESPONSE, Peer};
-use super::wire::{MAX_BODY, MAX_HEAD};
+use super::wire::{self, MAX_BODY, MAX_HEAD};
 use super::{OutboundClientError, OutboundSettings, TestOutboundClient};
 
 const HOST: &str = "peer.test";
@@ -66,13 +66,41 @@ fn answer(response: &[u8]) -> Result<OutboundResponse, OutboundError> {
 }
 
 #[test]
-fn post_with_headers_and_body_reaches_the_peer() {
+fn post_with_headers_and_body_is_accepted_by_the_peer() {
     let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
     let request = OutboundRequest::new(OutboundMethod::Post, url(&peer))
         .with_header("x-test", SecretString::new("v"))
         .with_body(SecretString::new("a=1"));
     assert_eq!(send(&settings, request).map(|r| r.status()), Ok(200));
     assert_eq!((peer.handshakes(), peer.requests()), (1, 1));
+}
+
+#[test]
+fn encoded_message_matches_the_expected_bytes() {
+    let cases = [
+        (
+            OutboundRequest::new(OutboundMethod::Post, "https://peer.test:8443/p?q=1")
+                .with_header("x-test", SecretString::new("v"))
+                .with_header("x-other", SecretString::new("w"))
+                .with_body(SecretString::new("a=1")),
+            "POST /p?q=1 HTTP/1.1\r\nHost: peer.test:8443\r\nConnection: close\r\n\
+            x-test: v\r\nx-other: w\r\nContent-Length: 3\r\n\r\na=1",
+        ),
+        (
+            OutboundRequest::new(OutboundMethod::Post, "https://peer.test"),
+            "POST / HTTP/1.1\r\nHost: peer.test\r\nConnection: close\r\n\
+            Content-Length: 0\r\n\r\n",
+        ),
+        (
+            OutboundRequest::new(OutboundMethod::Get, "https://peer.test?q=1"),
+            "GET /?q=1 HTTP/1.1\r\nHost: peer.test\r\nConnection: close\r\n\r\n",
+        ),
+    ];
+    for (request, expected) in cases {
+        let encoded = wire::encode(&request).expect("encode");
+        assert_eq!(encoded.host, "peer.test");
+        assert_eq!(encoded.message.expose(), expected);
+    }
 }
 
 #[test]
