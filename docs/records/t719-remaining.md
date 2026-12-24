@@ -33,7 +33,7 @@
 | --- | --- | --- | --- | --- |
 | `build-test` | `make build`・`make test`・`make scan-report` | (3)（4 章の `make test` で流れる分） | `LIB-11`・`LIB-13` | `TASK-6`・`TASK-718` |
 | `lint` | `make lint`・`make rsa-absent` | (1) の一部（禁止の依存） | `LIB-2`・`DPOL-13`・`DPOL-18` | `TASK-6`・`TASK-714` |
-| `deps-audit` | `make audit-fetch`・`make audit-run` | (1) | `DPOL-33`・`DPOL-34` | `TASK-680` |
+| `deps-audit` | `make audit-fetch`・`make audit-run` | (1) | `DPOL-33`・`DPOL-34` | `TASK-679`・`TASK-680` |
 | `api-diff` | `make api-diff`（`API_DIFF_SEMVER_ONLY=1`） | (2) | `LIB-8` | `TASK-717` |
 | `check` | `make check` | 名指しの外（走査の一部は本体の行を持つ） | `LIB-21` ほか | `TASK-6`・`TASK-715` |
 | `it-db-ci` | `make it-db-ci` | 名指しの外（枠の試験 `db_job_frame` だけ。契約テストは流さない） | - | `TASK-6` |
@@ -63,7 +63,7 @@
 ### 組込み先の repo・環境に頼らないこと（読み取り）
 
 - `ci.yml` に `secrets.` の参照と submodule の取得は無い。`REPOSITORY` の値はこの repo 自身（`github.repository`）。
-- `secrets.` を使うのは `update-external.yml` だけ。
+- `secrets.` の参照は `update-external.yml` だけ。`main-red-notify.yml`・`pr-title.yml`・`scheduled.yml` は `github.token` を使う。
 - `ai-review.yml`・`main-red-notify.yml`・`update-external.yml` は同じ組織の共有の action・workflow を使う。`ci.yml` の外の話。
 - `Cargo.lock` に git の取得元と `fandhe-backend`・`fandhe-db`・`fandhe-frontend` の名前は無い。
 
@@ -76,7 +76,7 @@ workspace の `publish` は `false`。組込み先が契約テストを取得す
 | --- | --- | --- | --- | --- | --- |
 | ストレージ契約 | `crates/db-tests`（`contract`・`runner::run_cases`） | `make test`（偽の実装・変異・メモリ実装） | 公開のケース表はある。表ごとに要る準備の trait がある | `LIB-11`・`LIB-13` | `TASK-718` |
 | 第三者に見立てた crate からの利用 | `db-tests` に依るのは `crates/minimal-host`・`crates/adapter-pg`。`LIB-11` の操作の別の試験用 crate は見つけていない | - | 欠け | `LIB-11` | `TASK-718` |
-| PostgreSQL の参照実装 | `crates/adapter-pg/tests` | Docker が要る `#[ignore]` の試験は `make it-db`（手元）。CI の `it-db-ci` では流れない。`#[ignore]` でない試験は `make test` で流れる | 参照実装の試験で、組込み先向けの口ではない | `LIB-11` | `TASK-797` ほか |
+| PostgreSQL の参照実装 | `crates/adapter-pg/tests` | Docker が要る `#[ignore]` の試験は `make it-db`（手元）。CI の `it-db-ci` では流れない。`#[ignore]` でない試験は `make test` で流れる | 参照実装の試験で、組込み先向けの口ではない | `LIB-11` | - |
 | 依存ポートの契約 | `crates/core/src` の `ports`・`secret_provider`・`outbound_http`・`auth_event_sink`・`host_authorizer` の `*contract_tests`（`cfg(test)`） | `make test` | 流せない | `LIB-12`・`HOST-24` | `TASK-718` |
 | 外部ログイン Plugin の契約の組 | 組と実行器は無い（模擬 Plugin は `crates/minimal-host/src/mock_plugin.rs`。版の表の試験は別にある） | 無い | 無い | `LIB-12`・`PLG-36`・`PLG-44`・`LIB-10` | `TASK-718`・`TASK-743` |
 | 同居と分離の比較 | `crates/minimal-host/tests/placement.rs`（2/6） | `make test` | 本体の repo の試験。流したのは一部の表だけ | `LIB-17` | `TASK-719` |
@@ -92,7 +92,7 @@ workspace の `publish` は `false`。組込み先が契約テストを取得す
 | 中心 | `observe`・`probe` と観測の型（名前は仮称） | `crates/core/src/status_observer.rs`。module は非公開。`auth_event_sink` を経て公開されるのは `InstanceId`・`HaltEventDetail` だけ | `RVPG-62` | `TASK-786`（#5685） |
 | 中心 | 発行の停止の観測とイベント | 同上と `auth_event_sink` の停止の開始・終了の種別 | `AVLB-39` | `TASK-786` |
 | 中心の契約テスト | `status_observer/contract_tests.rs`（`cfg(test)`） | `make test`。外からは流せない | `RVPG-62`・`AVLB-39` | `TASK-786`・`TASK-718` |
-| 関連 | 停止の間の観測が返ること | 専用の置き場は確かめていない | `AVLB-24` | `TASK-786` |
+| 関連 | 停止の間の観測が返ること | 専用の置き場は確かめていない | `AVLB-24` | 確かめていない |
 | 関連 | イベントの口と、出してよい情報 | `pub mod auth_event_sink` | `HOST-10`〜`HOST-13` | `TASK-724` |
 
 本体は観測できる事実を返すところまで。HTTP の表現・途絶の検知・警報・集計は組込み先の担当。
@@ -104,10 +104,10 @@ workspace の `publish` は `false`。組込み先が契約テストを取得す
 
 | 項目 | 行の ID | 追う TASK |
 | --- | --- | --- |
-| (A) 依存の監査と禁止の依存 | `LIB-18`・`LIB-2`・`DPOL-33`〜`DPOL-35` | `TASK-680`・`TASK-681`・`TASK-714` |
+| (A) 依存の監査と禁止の依存 | `LIB-18`・`LIB-2`・`DPOL-33`〜`DPOL-35` | `TASK-679`〜`TASK-681`・`TASK-714` |
 | (A) 公開 API の互換性 | `LIB-18`・`LIB-8`〜`LIB-10`・`LIB-22` | `TASK-717` |
 | (B) 契約テスト | `LIB-18`・`LIB-11`〜`LIB-13`・`HOST-24`・`PLG-36`・`PLG-44` | `TASK-718`・`TASK-743` |
-| (C) 観測の契約 | `RVPG-62`・`AVLB-39`・`AVLB-24`・`HOST-10`〜`HOST-13` | `TASK-786`・`TASK-724` |
+| (C) 観測の契約 | `RVPG-62`・`AVLB-39`・`AVLB-24`・`HOST-10`〜`HOST-13` | `TASK-786`・`TASK-724`（`AVLB-24` は確かめていない） |
 | 配備の形に依らないこと | `LIB-17` | `TASK-719` |
 
 行の中で本体と組込み先に分かれる行（`RVPG-62`・`AVLB-24`・`DPOL-34`・`DPOL-35` など）は「本体の要求。実行は組込み先」と読む。
