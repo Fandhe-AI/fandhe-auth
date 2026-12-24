@@ -841,6 +841,63 @@ mod tests {
         sqlx::Error::Database(Box::new(FakeDbError(code)))
     }
 
+    /// 上限を超える失敗の列。順に 1 件ずつ使い、尽きたら先頭へ戻る。
+    const EXHAUSTING: [&[&str]; 5] = [
+        &["40P01"],
+        &["40001"],
+        &["55P03"],
+        &["25P02"],
+        &["40P01", "40001", "55P03", "25P02"],
+    ];
+
+    /// `25P02` は元の誤り `40P01` を持たせる。
+    fn failure(code: &'static str, fallback: StoreError) -> AttemptError {
+        AttemptError::from_sqlx(&db_err(code), fallback).with_origin(Some(&db_err("40P01")))
+    }
+
+    #[tokio::test]
+    async fn audb82_exhausted_reason_is_uniform() {
+        let fallbacks = [
+            StoreError::Unknown,
+            StoreError::Rejected(Rejection::Expired),
+            StoreError::Retryable,
+        ];
+        let mut shown = std::collections::BTreeSet::new();
+        for codes in EXHAUSTING {
+            for fallback in fallbacks {
+                for limit in [1u32, 2, 3, 10] {
+                    let (r, s) = run::<u32>(&policy(limit), |n| {
+                        let code = codes[(n as usize - 1) % codes.len()];
+                        Err(failure(code, fallback))
+                    })
+                    .await;
+                    assert_eq!(r.attempts().get(), limit, "{codes:?}");
+                    assert_eq!(s.len() as u32, limit - 1, "{codes:?}");
+                    let e = r.into_result().expect_err("exhausted");
+                    assert_eq!(e, StoreError::Retryable, "{codes:?}");
+                    shown.insert((format!("{e:?}"), e.to_string()));
+                }
+            }
+        }
+        assert_eq!(shown.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn audb82_last_attempt_non_retryable_keeps_its_error() {
+        for fallback in [
+            StoreError::Unknown,
+            StoreError::Rejected(Rejection::Expired),
+        ] {
+            let (r, _) = run::<u32>(&policy(3), |n| {
+                let code = if n < 3 { "40P01" } else { "23505" };
+                Err(failure(code, fallback))
+            })
+            .await;
+            assert_eq!(r.attempts().get(), 3);
+            assert_eq!(r.into_result(), Err(fallback));
+        }
+    }
+
     #[tokio::test]
     async fn audb29_commit_ok_returns_body_value() {
         let r = settle_attempt(Ok(7), || async { Ok(()) }).await;
