@@ -71,3 +71,42 @@
 | 時刻の読み取りを鍵の取得の前へ移す | `plg_10_a_token_that_expires_during_the_key_fetch_is_rejected` |
 | 接続 ID の照合を外す | `plg_21_expected_values_of_another_connection_do_not_fetch` |
 | `aud` の照合を飛ばす | `plg_9_and_10_each_claim_check_is_in_the_chain` |
+
+## 7/10（#5717）: Google の設定を共通部品の設定として置く
+
+### 足したもの
+
+- module `google`: `ISSUER`・`JWKS_URI`・`SIGNING_ALG`・`REQUIRED_SCOPE`・`OUTBOUND_DESTINATIONS`。既存の設定の型へそのまま渡す（名前・置き場は〔提案〕）。
+- `tests/google_settings.rs`（〔モック〕。公開 discovery の一部の写しを応答にする）。依存の追加は無い。
+
+### 値と出どころ
+
+- `issuer`・`jwks_uri`・署名方式（`RS256` だけ）は `https://accounts.google.com/.well-known/openid-configuration`（2026-12-24 取得）。
+- scope と `iss` の表記の説明は `https://developers.google.com/identity/openid-connect/openid-connect`（同日取得）。
+
+### 形を選んだ理由と、安全側の扱い（Claude の案で、人の確認待ち）
+
+- 接続の設定の束の型は作らない（本体が持つ型で、`TASK-743`）。Google 用の分岐・処理も作らない。
+- issuer は `https` の表記 1 つだけ。Google の文書はスキーム無しの表記もあるとするが、受けない（`PLG-9`。実物の確認は `PLG-45`・`TASK-747`）。
+- `REQUIRED_SCOPE` は `openid` だけ（本人の識別は `sub`）。Google の文書は `openid` に続けて `profile`・`email` の一方か両方を含めるとする。足すかは組込み先が決める。
+- 許可する宛先は discovery と JWKS の 2 件。認可・トークンのエンドポイントは、使う処理を足す段で加える。
+- `iss` の固定値の禁止（`DPOL-48`）は本体が発行者になる場合の行で、外部 IdP の接続の設定は別と読む。
+
+### 限界と残り
+
+- `PLG-27` は検討中のまま。模擬 IdP の通しの正常系（#5719）、SDK に依存しないことの自動の検査（#5718）、実物の Google（`TASK-747`）は未実施。
+- RS256 の本番の署名の検証は無い（#7561）。認可要求の組み立てとコード交換は未実装で、`REQUIRED_SCOPE` を使う本番コードはまだ無い。
+- 公開 API の互換を保つ追加として、破壊的変更の印は付けない（人の確認待ち）。
+
+### 実行した確認
+
+| コマンド | 終了コード |
+|---|---|
+| `cargo test -p fandhe-auth-plugin-oidc --locked` | 0 |
+| `make lint`・`make build`・`make test`・`make check`・`make secret-scan` | 0 |
+| `cargo tree -p fandhe-auth-plugin-oidc -e normal,build --target all --locked`（Google の SDK の行は 0 件） | 0 |
+| `cargo semver-checks check-release -p fandhe-auth-plugin-oidc --release-type patch`（基準は `af5a1cd4`） | 0 |
+
+- `make api-diff` は `cargo-public-api` が手元に無く未実行（終了コード 2）。CI の結果で確かめる。
+- 定数 5 つを 1 つずつ一時的に壊し（`OUTBOUND_DESTINATIONS` は追加と削除の 2 通り）、`tests/google_settings.rs` が失敗することを確かめて戻した。
+

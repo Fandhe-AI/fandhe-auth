@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-plugin-oidc` に、Google の接続を共通部品の設定として表す定数の module `google`（`ISSUER`・`JWKS_URI`・`SIGNING_ALG`・`REQUIRED_SCOPE`・`OUTBOUND_DESTINATIONS`）を追加した（`TASK-739` 7/10・`PLG-27`）。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-core` の設定の型 `AuthConfig` に `session_absolute_lifetime`（認証セッションの絶対期限の長さ。既定 24 時間）を足し、`with_session_absolute_lifetime` と同名の読み出しを公開した（`TASK-223` 1/8・`SESS-18`）。名前は仮称で人の確認待ち。
   欄は非公開で既定値があり、既存の利用側のコードは変えずに済む。設定の型の変更は互換を保つ追加の対象外に含めないため、印を付ける側に倒した。設定値の検査はまだ `validate` から呼ばない（#5294）。
   移行: 不要。
