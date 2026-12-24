@@ -96,6 +96,12 @@ pub(crate) struct Model {
     insert_error: Option<StoreError>,
     rotate_error: Option<StoreError>,
     renew_error: Option<StoreError>,
+    /// 認証の照会の失敗。
+    pub(super) authenticate_error: Option<StoreError>,
+    /// 認証時刻とスコープの読み取りの失敗。
+    pub(super) scope_read_error: Option<StoreError>,
+    /// 認証時刻とスコープの読み取りの回数（`calls` には入れない）。
+    scope_reads: Mutex<usize>,
     /// 値の入れ替えで行を足す（新しい行を作らないことの陰性対照）。
     adds_row_on_renewal: bool,
     /// 値の入れ替えの後も旧い値を未失効の行として残す（旧い値の拒否の陰性対照）。
@@ -172,6 +178,31 @@ impl Model {
 
     pub(super) fn take_calls(&self) -> Vec<Call> {
         std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+
+    pub(super) fn take_scope_reads(&self) -> usize {
+        std::mem::take(&mut *self.scope_reads.lock().unwrap())
+    }
+
+    /// 通常のスコープを保存済みの行を足す。
+    pub(super) fn add_standard(
+        &self,
+        value: &SecretString,
+        principal: u8,
+        expires_at_ms: i64,
+        revoked: bool,
+    ) {
+        self.add(value, principal, expires_at_ms, revoked);
+        let mut rows = self.rows.lock().unwrap();
+        rows.last_mut().expect("added").scope = Some(SessionScope::Standard);
+    }
+
+    /// 入口を通さず、保存先の再認証の記録を直接呼ぶ（陰性対照用）。
+    pub(crate) fn record_reauthentication_directly(&self, value: &SecretString, at_ms: i64) {
+        let id = Self::presented_row(&presented(value));
+        let reauth = SessionReauthentication::new(id, at_ms);
+        block_on(self.record_session_reauthentication(Recorded::new(reauth, ChangeKind::Issuance)))
+            .expect("recorded");
     }
 
     /// 行の系譜 ID（行の順）。行数の確認にも使う。
@@ -360,7 +391,10 @@ impl SessionStore for Model {
             .iter()
             .find(|r| r.id.expose() == id.expose() && r.live(now_ms))
             .map(|r| AuthenticatedSession::new(r.id.clone(), r.principal.clone()));
-        ready(Ok(found))
+        ready(match self.authenticate_error {
+            Some(e) => Err(e),
+            None => Ok(found),
+        })
     }
 
     fn touch_session(
@@ -418,6 +452,7 @@ impl SessionStore for Model {
         id: &SessionId,
         now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+        *self.scope_reads.lock().unwrap() += 1;
         let found = self
             .rows
             .lock()
@@ -435,7 +470,10 @@ impl SessionStore for Model {
                 };
                 SessionAuthentication::new(r.auth_time_ms, scope)
             });
-        ready(Ok(found))
+        ready(match self.scope_read_error {
+            Some(e) => Err(e),
+            None => Ok(found),
+        })
     }
 
     fn assign_session_scope(

@@ -66,3 +66,36 @@
 - 公開の契約表は「同じ単位で書くこと」を直接は判定できない。途中の失敗の確認は参照実装の試験だけが持つ。
 - 未決（決める人は利用者）: 監査の記録を `Recorded` と `AuditEvent` のどちらで満たすか（`TASK-480` の発行の記録の未決 (c)）。`TASK-480` の先例に倣い `Recorded` で進めた。種別の名前も仮称。
 - 範囲外: `AuditEventKind` への `reauth_ok` の追加と監査の項目（`TASK-487`）、`record_passkey_reauthentication` の記録の種別（`Issuance` の仮置きのまま。追跡先は未定で、決める人は利用者）、復旧セッションの拒否（#1119）、行・通知・監査の前後の件数をまとめる試験（#1120）。
+
+---
+
+# TASK-219 復旧で入ったセッションの再認証を拒む（6/8。#1119）
+
+上の 1〜8 節は 4/8・5/8 の時点の記録で、書き換えない（2・4・8 節の「結線しない」「復旧セッションの拒否はまだ無い」は、この節が扱う範囲だけが変わる）。
+実行したものは〔モック〕で、`SESS-12`・`LIFE-29` を満たした・確定したことにはならない（`ACPT-7`）。
+
+## 9. 入れたもの
+
+- `reauthenticate_session` と `record_passkey_reauthentication` は、書き込みの前にスコープを読み、保存済みの `Standard` だけを通す。
+- 復旧セッション・未保存・該当なしは区別せず `Invalid`（`THRT-25`）で、何も書かない。呼び出し側は新しいログインを求める（`SESS-12` の (6)）。
+- `record_passkey_reauthentication` にも同じ条件を置いたのは、実装側の読み（厳しい側）である。
+
+## 10. 確かめた範囲
+
+- `cargo test -p fandhe-auth-core --locked session_value`・`flow_session_value`（〔モック〕）。
+- 陰性対照: 復旧のスコープを通常と読む保存先では、拒否の検査が違反になる。
+- 門の呼び出し 2 か所を一時的に外すと、`session_value` で絞った試験のうち 10 件が不合格になることを確かめて戻した。
+- `make lint`・`make build`・`make test`・`make check` が成功した。
+- 呼び出し側は先に `assign_session_scope` で `Standard` を保存する必要がある（ログインの完了の入口は保存しない）。
+
+## 11. 未検証
+
+- `acr` の実際の発行（`TASK-341`）。見たのはスコープが復旧のままであることまで。
+- 再認証・新しいログインの前後の `sid`（`TASK-336`）、自社 RP の step-up の拒否（`CLM-37`）、HTTP の経路（`TASK-194`）。
+- DB を使う試験（`--ignored`）は流していない。参照実装は変えていない。
+
+## 12. 未決（決める人は利用者）
+
+- 保存先の契約（`renew_session_value`・`record_session_reauthentication`）にも、復旧の行を拒否する条件を足すか。
+- `LIFE-64` と `SESS-12` の (6)・`CLM-37` の読み合わせ。
+- ステータスは変えていない。

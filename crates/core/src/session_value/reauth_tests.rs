@@ -5,13 +5,18 @@ use fandhe_auth_secret::SecretString;
 
 use super::completion_tests::{
     Call, EXPIRY, Model, Request, Unsupported, authenticated_at, authentication_of, block_on,
-    foreign_value, person, presented, renew_by_reauthentication, run,
+    foreign_value, grant_standard, person, presented, renew_by_reauthentication, run,
+};
+use super::recovery_rejection_tests::{
+    EndingPath, complete_if_on_path, login_on_path, prepare_recovery,
 };
 use super::rejection_tests::TRIALS;
 use super::{
     ReauthTrigger, SessionAuthError, SessionReauthError, reauthenticate_session, session_value_hash,
 };
-use crate::db_contract::{ChangeKind, Rejection, SessionRenewal, SessionStore, StoreError};
+use crate::db_contract::{
+    ChangeKind, Rejection, SessionRenewal, SessionScope, SessionStore, StoreError,
+};
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
@@ -19,6 +24,11 @@ use crate::ports::{Rng, RngError};
 const TRIGGERS: [ReauthTrigger; 2] = [ReauthTrigger::MaxAgeZero, ReauthTrigger::LoginRequested];
 /// 再認証の時刻。`Model::add` の行の認証時刻（100）より後。
 const VERIFIED_AT: i64 = 500;
+/// 成功と書き込みの失敗の呼び出し列（照会 1 回と入れ替え 1 回）。
+const RENEWED: [Call; 2] = [
+    Call::Authenticate,
+    Call::Renew([ChangeKind::Reauthentication]),
+];
 
 struct RingSha;
 
@@ -57,7 +67,7 @@ fn reauth<S: SessionStore>(
 
 fn model_with(value: &SecretString) -> Model {
     let model = Model::default();
-    model.add(value, 1, EXPIRY, false);
+    model.add_standard(value, 1, EXPIRY, false);
     model
 }
 
@@ -75,8 +85,8 @@ fn both_triggers_renew_without_a_new_session() {
         let before = model.lineages();
         let new = reauth(&model, trigger, &old, VERIFIED_AT).expect("renewed");
         assert!(
-            model.take_calls() == [Call::Renew([ChangeKind::Reauthentication])],
-            "one renewal only"
+            model.take_calls() == RENEWED,
+            "one lookup and one renewal only"
         );
         assert!(keeps_rows(&model, &before), "no new row");
         assert!(new.expose() != old.expose(), "new value");
@@ -100,7 +110,7 @@ fn both_triggers_renew_without_a_new_session() {
 fn a_store_that_adds_a_row_is_detected() {
     let old = foreign_value(81);
     let model = Model::adding_row_on_renewal();
-    model.add(&old, 1, EXPIRY, false);
+    model.add_standard(&old, 1, EXPIRY, false);
     let before = model.lineages();
     reauth(&model, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT).expect("renewed");
     assert!(!keeps_rows(&model, &before), "must be detected");
@@ -124,15 +134,12 @@ fn the_completion_entry_is_detected_as_a_new_session() {
         },
     )
     .expect("completed");
-    assert!(
-        model.take_calls() != [Call::Renew([ChangeKind::Reauthentication])],
-        "not a renewal"
-    );
+    assert!(model.take_calls() != RENEWED, "not a renewal");
     assert!(!keeps_rows(&model, &before), "new row");
 }
 
 #[test]
-fn rng_failure_does_not_call_the_store() {
+fn rng_failure_writes_nothing() {
     let old = foreign_value(83);
     let model = model_with(&old);
     let r = block_on(reauthenticate_session(
@@ -147,7 +154,10 @@ fn rng_failure_does_not_call_the_store() {
         r.err() == Some(SessionReauthError::Random(RngError::Unavailable)),
         "rng error"
     );
-    assert!(model.take_calls().is_empty(), "store untouched");
+    assert!(
+        model.take_calls() == [Call::Authenticate],
+        "nothing written"
+    );
     assert!(
         authentication_of(&model, &old, VERIFIED_AT).auth_time_ms() == 100,
         "unchanged"
@@ -160,8 +170,8 @@ fn unusable_sessions_are_invalid_and_stay_unchanged() {
     let revoked = foreign_value(85);
     let expired = foreign_value(86);
     let model = Model::default();
-    model.add(&revoked, 1, EXPIRY, true);
-    model.add(&expired, 1, VERIFIED_AT, false);
+    model.add_standard(&revoked, 1, EXPIRY, true);
+    model.add_standard(&expired, 1, VERIFIED_AT, false);
     let before = model.lineages();
     for old in [&unknown, &revoked, &expired] {
         let r = reauth(&model, ReauthTrigger::LoginRequested, old, VERIFIED_AT);
@@ -196,13 +206,10 @@ fn store_failures_return_no_value_and_are_not_retried() {
     ] {
         let old = foreign_value(88);
         let model = Model::failing_renewal(e);
-        model.add(&old, 1, EXPIRY, false);
+        model.add_standard(&old, 1, EXPIRY, false);
         let r = reauth(&model, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT);
         assert!(r.err() == Some(SessionReauthError::Store(e)), "store error");
-        assert!(
-            model.take_calls() == [Call::Renew([ChangeKind::Reauthentication])],
-            "no retry and no fallback"
-        );
+        assert!(model.take_calls() == RENEWED, "no retry and no fallback");
         assert!(
             authenticated_at(&model, &old, VERIFIED_AT) == Ok(person(1)),
             "unchanged"
@@ -215,10 +222,16 @@ fn store_failures_return_no_value_and_are_not_retried() {
 fn a_store_without_renewal_fails_closed() {
     let old = foreign_value(89);
     let store = Unsupported(Model::default());
-    store.0.add(&old, 1, EXPIRY, false);
+    store.0.add_standard(&old, 1, EXPIRY, false);
     let r = reauth(&store, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT);
-    assert!(matches!(r, Err(SessionReauthError::Store(_))), "rejected");
-    assert!(store.0.take_calls().is_empty(), "nothing written");
+    assert!(
+        r.err() == Some(SessionReauthError::Store(StoreError::Unknown)),
+        "rejected"
+    );
+    assert!(
+        store.0.take_calls() == [Call::Authenticate],
+        "nothing written"
+    );
     assert!(
         authenticated_at(&store.0, &old, VERIFIED_AT) == Ok(person(1)),
         "unchanged"
@@ -258,7 +271,7 @@ fn old_value_tally(
         let model = make();
         let seed = COUNT_SEED + trial * 4;
         let first = foreign_value(seed);
-        model.add(&first, 1, EXPIRY, false);
+        model.add_standard(&first, 1, EXPIRY, false);
         let renew = |value: &SecretString, seed: u64, at_ms: i64| {
             block_on(reauthenticate_session(
                 &model,
@@ -324,7 +337,7 @@ fn a_store_keeping_old_values_is_detected() {
 fn every_reauthentication_in_a_row_ends_all_older_values() {
     let model = Model::default();
     let mut values = vec![foreign_value(COUNT_SEED - 1)];
-    model.add(&values[0], 1, EXPIRY, false);
+    model.add_standard(&values[0], 1, EXPIRY, false);
     for n in 0..TRIALS {
         let latest = values.last().expect("non-empty");
         let new = renew_by_reauthentication(&model, latest, COUNT_SEED + 1_000 + n, VERIFIED_AT);
@@ -339,5 +352,132 @@ fn every_reauthentication_in_a_row_ends_all_older_values() {
             "#{n}: older"
         );
         values.push(new);
+    }
+}
+
+/// 有効な復旧セッションの再認証を試み、拒否されて何も変わらなければ `true`。
+fn recovery_is_rejected_unchanged(model: &Model, trigger: ReauthTrigger) -> bool {
+    let sent = prepare_recovery(model, 0);
+    let before = model.lineages();
+    let auth_time = authentication_of(model, &sent, VERIFIED_AT).auth_time_ms();
+    model.take_calls();
+    let r = reauth(model, trigger, &sent, VERIFIED_AT);
+    // 通った場合は旧い値が消えるので、行を読む前に打ち切る。
+    if r.err() != Some(SessionReauthError::Invalid) {
+        return false;
+    }
+    let calls = model.take_calls();
+    let auth = authentication_of(model, &sent, VERIFIED_AT);
+    calls == [Call::Authenticate]
+        && keeps_rows(model, &before)
+        && auth.scope() == Some(SessionScope::RecoveryPasskeyRegistration)
+        && auth.auth_time_ms() == auth_time
+        // 元の値は passkey の登録に使うので、生きたまま。
+        && authenticated_at(model, &sent, VERIFIED_AT) == Ok(person(1))
+}
+
+// SESS-12・LIFE-29: 復旧セッションの再認証は、どちらのきっかけでも拒否して何も変えない。
+#[test]
+fn a_recovery_session_is_not_reauthenticated() {
+    for trigger in TRIGGERS {
+        assert!(
+            recovery_is_rejected_unchanged(&Model::default(), trigger),
+            "{trigger:?}"
+        );
+    }
+}
+
+// 陰性対照: 復旧のスコープを通常と読む保存先では、上の検査が違反になる。
+#[test]
+fn a_store_reading_recovery_as_standard_is_detected() {
+    for trigger in TRIGGERS {
+        let model = Model::reading_recovery_as_standard();
+        assert!(
+            !recovery_is_rejected_unchanged(&model, trigger),
+            "{trigger:?}"
+        );
+    }
+}
+
+// 拒否するセッションのために値を作らない（乱数の失敗より先に拒否する）。
+#[test]
+fn a_recovery_session_is_rejected_before_the_rng() {
+    let model = Model::default();
+    let sent = prepare_recovery(&model, 0);
+    let r = block_on(reauthenticate_session(
+        &model,
+        &FailingRng,
+        &RingSha,
+        ReauthTrigger::MaxAgeZero,
+        &presented(&sent),
+        VERIFIED_AT,
+    ));
+    assert!(r.err() == Some(SessionReauthError::Invalid), "invalid");
+}
+
+// AUDB-49: スコープ未保存のセッションは制限の無いセッションとして扱わない。
+#[test]
+fn a_session_without_a_scope_is_rejected() {
+    let old = foreign_value(91);
+    let model = Model::default();
+    model.add(&old, 1, EXPIRY, false);
+    let r = reauth(&model, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT);
+    assert!(r.err() == Some(SessionReauthError::Invalid), "invalid");
+    assert!(
+        model.take_calls() == [Call::Authenticate],
+        "nothing written"
+    );
+}
+
+// SESS-12・LIFE-29: passkey の登録が完了した後も、復旧の値は再認証できない。
+#[test]
+fn a_completed_recovery_session_is_not_reauthenticated() {
+    for model in [Model::default(), Model::ignoring_revocation()] {
+        let sent = prepare_recovery(&model, 0);
+        complete_if_on_path(&model, EndingPath::Completed, &sent);
+        model.take_calls();
+        let r = reauth(&model, ReauthTrigger::LoginRequested, &sent, VERIFIED_AT);
+        assert!(r.err() == Some(SessionReauthError::Invalid), "invalid");
+        assert!(
+            model.take_calls() == [Call::Authenticate],
+            "nothing written"
+        );
+    }
+}
+
+// SESS-12 の (6): 復旧の後は新しいログインで、別の系譜・別の値になり、そのセッションは再認証できる。
+#[test]
+fn a_new_login_after_recovery_can_be_reauthenticated() {
+    let model = Model::default();
+    let sent = prepare_recovery(&model, 0);
+    complete_if_on_path(&model, EndingPath::CompletedThenLogin, &sent);
+    let before = model.lineages();
+    let current = login_on_path(&model, EndingPath::CompletedThenLogin, &sent, 0);
+    assert!(model.lineages().len() == before.len() + 1, "new lineage");
+    assert!(current.expose() != sent.expose(), "new value");
+    grant_standard(&model, &current, VERIFIED_AT);
+    reauth(&model, ReauthTrigger::MaxAgeZero, &current, VERIFIED_AT).expect("renewed");
+}
+
+// AUDB-28・AUDB-30: 書き込み前の読み取りの失敗は、書き込みへ進まず再試行しない。
+#[test]
+fn read_failures_write_nothing_and_are_not_retried() {
+    for e in [StoreError::Unknown, StoreError::Retryable] {
+        for on_lookup in [true, false] {
+            let old = foreign_value(92);
+            let mut model = model_with(&old);
+            if on_lookup {
+                model.authenticate_error = Some(e);
+            } else {
+                model.scope_read_error = Some(e);
+            }
+            let r = reauth(&model, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT);
+            assert!(r.err() == Some(SessionReauthError::Store(e)), "store error");
+            assert!(model.take_calls() == [Call::Authenticate], "no write");
+            assert!(
+                model.take_scope_reads() == usize::from(!on_lookup),
+                "no retry"
+            );
+        }
     }
 }

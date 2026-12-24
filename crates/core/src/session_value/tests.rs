@@ -697,8 +697,8 @@ mod reauthenticate {
     use crate::db_contract::{
         AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
         Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
-        SessionReauthentication, SessionRecord, SessionRevocation, SessionScopeAssignment,
-        SessionStore, StoreError,
+        SessionReauthentication, SessionRecord, SessionRevocation, SessionScope,
+        SessionScopeAssignment, SessionStore, StoreError,
     };
     use crate::session_value::{SessionReauthError, record_passkey_reauthentication};
 
@@ -718,6 +718,9 @@ mod reauthenticate {
     struct ReauthFake {
         result: Result<(), StoreError>,
         seen: Mutex<Vec<(SessionReauthentication, Vec<ChangeKind>)>>,
+        /// 書き込みの前の読み取りの応答と、受けた識別子・時刻。
+        read: Result<Option<SessionAuthentication>, StoreError>,
+        reads: Mutex<Vec<(SessionId, i64)>>,
         others: AtomicUsize,
     }
 
@@ -726,6 +729,11 @@ mod reauthenticate {
             Self {
                 result,
                 seen: Mutex::new(Vec::new()),
+                read: Ok(Some(SessionAuthentication::new(
+                    0,
+                    Some(SessionScope::Standard),
+                ))),
+                reads: Mutex::new(Vec::new()),
                 others: AtomicUsize::new(0),
             }
         }
@@ -780,12 +788,14 @@ mod reauthenticate {
         }
         fn session_authentication(
             &self,
-            _: &SessionId,
-            _: i64,
+            id: &SessionId,
+            at_ms: i64,
         ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send
         {
-            self.other()
+            self.reads.lock().unwrap().push((id.clone(), at_ms));
+            std::future::ready(self.read)
         }
+
         fn assign_session_scope(
             &self,
             _: Recorded<SessionScopeAssignment>,
@@ -825,6 +835,10 @@ mod reauthenticate {
         assert!(row.id().expose() == id.expose(), "same id");
         assert!(row.at_ms() == 4_242, "time passed through");
         assert!(kinds == &[ChangeKind::Issuance], "one record");
+        let reads = store.reads.lock().unwrap();
+        assert!(reads.len() == 1, "one read");
+        assert!(reads[0].0.expose() == id.expose(), "read id");
+        assert!(reads[0].1 == 4_242, "read time");
         assert!(
             store.others.load(Ordering::SeqCst) == 0,
             "no other operation"
@@ -872,6 +886,40 @@ mod reauthenticate {
         ] {
             let r = format!("{:?}", run(&ReauthFake::new(Err(e)), &runtime_id(), 1));
             assert!(r == want, "fixed debug");
+        }
+    }
+
+    // SESS-12・LIFE-29・AUDB-49: 通常のスコープでなければ、何も書かない。
+    #[test]
+    fn a_session_without_the_standard_scope_is_not_recorded() {
+        let auth = |scope| Some(SessionAuthentication::new(0, scope));
+        for read in [
+            None,
+            auth(None),
+            auth(Some(SessionScope::RecoveryPasskeyRegistration)),
+        ] {
+            let mut store = ReauthFake::new(Ok(()));
+            store.read = Ok(read);
+            assert!(
+                run(&store, &runtime_id(), 1) == Err(SessionReauthError::Invalid),
+                "invalid"
+            );
+            assert!(store.seen.lock().unwrap().is_empty(), "nothing written");
+        }
+    }
+
+    // AUDB-28・AUDB-30: 読み取りの失敗は通過と読まず、再試行しない。
+    #[test]
+    fn a_read_error_writes_nothing() {
+        for e in [StoreError::Unknown, StoreError::Retryable] {
+            let mut store = ReauthFake::new(Ok(()));
+            store.read = Err(e);
+            assert!(
+                run(&store, &runtime_id(), 1) == Err(SessionReauthError::Store(e)),
+                "failed"
+            );
+            assert!(store.seen.lock().unwrap().is_empty(), "nothing written");
+            assert!(store.reads.lock().unwrap().len() == 1, "no retry");
         }
     }
 }

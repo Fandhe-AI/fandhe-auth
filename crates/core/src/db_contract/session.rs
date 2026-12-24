@@ -368,6 +368,7 @@ pub trait SessionStore: Send + Sync {
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Reauthentication` をちょうど 1 件含め、`ChangeKind::Revocation` を含めない
     /// （型では縛れない）。実装は渡された記録を 1 件ずつ残し、拒否・失敗では残さない（`AAUD-36`）。
+    /// この操作はスコープを判定しないので、呼び出し側は先に `session_authentication` で `Standard` を確かめる（`LIFE-29`）。
     ///
     /// 未決（決める人は利用者）: 名前、値・`SessionId`・系譜 ID の関係（`TASK-213`）。
     /// `SessionId` を値から導く実装では入れ替えで `SessionId` も変わり、旧い値に結び付いた認可コードは交換できなくなる。

@@ -25,6 +25,7 @@ use crate::host_authorizer::Decision;
 use crate::host_authorizer::fake::{FakeHostAuthorizer, Injected as HostInjected};
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
+use crate::session_value::SessionReauthError;
 use crate::session_value::completion_tests::{
     Model, attempt_reauthentication, authentication_of, grant_standard, person, presented,
     renew_by_reauthentication,
@@ -304,14 +305,10 @@ fn life29_a_reauthentication_attempt_does_not_widen_a_recovery_session() {
         let (sessions, keys) = (Model::default(), Fixture::new());
         let sent = prepare_recovery(&sessions, 0);
         let before = authentication_of(&sessions, &sent, NOW).auth_time_ms();
-        // 受けるか拒むかは `TASK-219` が決める。受けても `acr` は切り替えず新しいログインを求める
-        // （`SESS-12` の (6)・`LIFE-29`）ので、ここは結果ごとの `auth_time` だけを確かめる。
-        let expected = match attempt_reauthentication(&sessions, &sent, REAUTH_AT) {
-            Ok(()) => REAUTH_AT,
-            Err(_) => before,
-        };
+        let out = attempt_reauthentication(&sessions, &sent, REAUTH_AT);
+        assert!(out == Err(SessionReauthError::Invalid), "{op:?}: refused");
         let after = authentication_of(&sessions, &sent, NOW).auth_time_ms();
-        assert!(before < REAUTH_AT && after == expected, "{op:?}: auth_time");
+        assert!(before < REAUTH_AT && after == before, "{op:?}: auth_time");
         let scope = authentication_of(&sessions, &sent, NOW).scope();
         assert!(
             scope == Some(SessionScope::RecoveryPasskeyRegistration),
@@ -377,21 +374,28 @@ fn a_store_keeping_the_replaced_value_is_detected() {
     }
 }
 
-// 陰性対照: 再認証の記録で復旧のスコープを広げる保存先では、上の検査（スコープ・拒否）が破れる。
+// 陰性対照: 再認証の記録でスコープを広げる保存先は、入口を通すと呼ばれない。直接呼ぶと広がり、上の検査が破れる。
 #[test]
 fn life29_control_a_widened_recovery_session_is_detected_after_reauthentication() {
     for op in ALL_OPS {
         let (sessions, keys) = (Model::widening_on_reauthentication(), Fixture::new());
         let sent = prepare_recovery(&sessions, 0);
-        let scope = authentication_of(&sessions, &sent, NOW).scope();
+        let scope = || authentication_of(&sessions, &sent, NOW).scope();
         assert!(
-            scope == Some(SessionScope::RecoveryPasskeyRegistration),
+            scope() == Some(SessionScope::RecoveryPasskeyRegistration),
             "{op:?}: scope before"
         );
         let out = attempt_reauthentication(&sessions, &sent, REAUTH_AT);
-        assert!(out.is_ok(), "{op:?}: reauthentication");
-        let scope = authentication_of(&sessions, &sent, NOW).scope();
-        assert!(scope == Some(SessionScope::Standard), "{op:?}: scope after");
+        assert!(out == Err(SessionReauthError::Invalid), "{op:?}: refused");
+        assert!(
+            scope() == Some(SessionScope::RecoveryPasskeyRegistration),
+            "{op:?}: scope after the entry"
+        );
+        sessions.record_reauthentication_directly(&sent, REAUTH_AT);
+        assert!(
+            scope() == Some(SessionScope::Standard),
+            "{op:?}: scope after the store"
+        );
         let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));
         assert!(out.is_ok(), "{op:?}");
         assert!(keys.took_effect(op, 1), "{op:?}: effect");
