@@ -33,6 +33,7 @@
 - `fandhe-auth-core` の `IssuedNonce`・`NonceDigest`（`crates/core/src/external_login/nonce.rs`。crate 内。`SecretString` を持つ。OIDC の `nonce` の平文と比較用の保存形。`NonceDigest` は `FlowState` が持ち、`IssuedNonce` は `BeginOutcome` が持つ。`PLG-7`・`PLG-5`・`AUDB-73`・`HOST-13`。SECR-10・SECR-29）
 - `fandhe-auth-core` の `SealedCodeVerifier`（`crates/core/src/external_login/pkce.rs`。crate 内。`SecretString` を持つ。暗号化した `code_verifier` の保存形。`FlowState` が持つ。`PLG-6`・`AUDB-73`。SECR-10・SECR-29）
 - `fandhe-auth-core` の `StateToken`（`crates/core/src/external_login.rs`。`SecretString` を持つ。外部ログインの `state`。PLG-5・HOST-4）と、それを持つ `BeginOutcome`（SECR-10・SECR-29）
+- `fandhe-auth-core` の `BeginSecretsVerified`（`crates/core/src/external_login/connection_secrets.rs`。crate 内。`BeginOutcome` を参照で指す。`Debug` は固定の文字列。SECR-10・SECR-29）
 - `fandhe-auth-core` の `StateKey`（`crates/core/src/external_login/flow_store.rs`。crate 内。`SecretString` を持つ。進行中の状態の保存の鍵。`Debug` は固定の文字列。SECR-10・SECR-29・SECR-34）と、`FlowState` を運ぶ `ConsumeOutcome`（同ファイル。`Debug` は固定の文字列。SECR-10・SECR-29）
 - `fandhe-auth-core` の `ConnectionSecrets`（`crates/core/src/secret_provider.rs`。`SecretString` を持つ。SECR-10・SECR-29）
 - `fandhe-auth-core` の `ApiKeyValue`（`crates/core/src/api_key.rs`。crate 内限定の `pub(crate)`。API Key の値を `SecretString` で持ち、`Debug` は固定の文字列。TASK-766 1/10・SECR-10・SECR-29・SECR-30）
