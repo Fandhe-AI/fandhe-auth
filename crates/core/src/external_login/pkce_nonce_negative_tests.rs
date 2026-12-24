@@ -13,8 +13,8 @@ use fandhe_auth_secret::SecretString;
 use super::binding::verify_browser_binding;
 use super::binding_tests::MapPort;
 use super::complete_error::CompleteRejectReason as R;
-use super::flow_store::{consume_flow_state, store_flow_state};
-use super::flow_store_tests::{EXP, KeyMap, One, presented, run};
+use super::flow_store::consume_flow_state;
+use super::flow_store_tests::{EXP, KeyMap, One, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::nonce::{NonceDigestPort, verify_id_token_nonce};
 use super::nonce_tests::{MapNoncePort, oauth_registry};
@@ -261,7 +261,7 @@ fn run_exchanges(mode: &Mode) -> (usize, Vec<CompleteError>, usize) {
     };
     let outs = begin_flows(ports, &registry_of(&["plugin-a"]), ROUNDS);
     for out in &outs {
-        run(store_flow_state(out, &keys, &store)).unwrap();
+        run(store_checked(out, &keys, &store)).unwrap();
     }
     let planted: Vec<SecretString> = (0..ROUNDS)
         .map(|i| SecretString::new(format!("{:02x}", i % 100).repeat(32)))
