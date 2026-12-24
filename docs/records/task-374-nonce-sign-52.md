@@ -181,7 +181,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 | 3 | **鍵**: 方式専用の鍵を 1 本用意し、流用しない。`IssueKey`・`IssueKeys` に欄を足し、`kid` は全ての組で比べる。既存の作成関数は新しい方式を拒否側に置き、食い違いは口を呼ぶ前に拒む | `SIGN-4` |
 | 4 | 方式ごとに有効な鍵 1 本の契約（`SigningKeyStore`）を満たす。参照実装の `alg` の CHECK を伸ばす。本番の表の移行は組込み先 | `SIGN-4`・`AUDB-24` |
 | 5 | core の検証部の `Material`・`VerifyKey`・`VerifyPorts`・署名の長さの検査を足す。`AlgAllowlist` は登録の方式 1 つのままで、ヘッダ・JWKS・discovery から導かない | `SIGN-5`・`SIGN-6` |
-| 6 | client の `AllowedAlg`・`from_exact_name`・署名の口を足し、`at_hash` のハッシュを確かめる | `SIGN-5`・`SIGN-50`・`OCL-54` |
+| 6 | client の `AllowedAlg`・`from_exact_name`・署名の検証の口を足し、`at_hash` のハッシュを確かめる | `SIGN-5`・`SIGN-50`・`OCL-54` |
 | 7 | 登録の `id_token_alg` は 1 つに固定し、指定なしは ES256 のまま。文字列からの変換は未実装で、`TASK-303` の側で許す値を合わせる | `SIGN-5`・`OCL-14`・`OCL-15` |
 | 8 | **`typ`**: `TokenKind::typ` を変えず、方式ごとの綴りを足さない。種別ごとの 3 つの綴りを新しい方式でもそのまま出し、検証の照合も同じにする | `SIGN-9`・`SIGN-10` |
 | 9 | 16 章の試験を直す。期待は人の記録に合わせて手で直し、列挙から導く形に変えない。core と client の `cross_verifier_cases.txt` は同じ内容に保つ | `SIGN-4`・`SIGN-5`・`SIGN-8`・`SIGN-9` |
@@ -207,6 +207,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 | 方式で記録を絞り、RS256 の口の既知の署名を組む準備（core の `claims_mismatch`・`exp_boundary`・`typ_confusion`・`claim_shape_confusion`・`cross_verifier_agreement`・`derived_allowlist_control`・`key_mixup`） | 新しい方式の分は組まれない。その方式の検証をモックにするなら、同じ準備が要る |
 | 方式ごとに書いた発行の試験（`jws_issue/tests`） | 新しい方式の分の試験が無いまま通る |
 | 値・件数を固定した試験（core の `alg_allowlist`・`header_jwks`・`key_binding`・`jws_issue` の `tests`、client の `sign50_policy_values`・`stages`・`settings_required`） | 通ったまま、新しい方式を試さないものがある |
+| 発行に使う方式を手書きの並びで回す試験（core の `jws_issue/typ_tally_tests`・`jws_verify/logout_token_issue_tests`） | 並びを伸ばさなければ、新しい方式の `typ`（`SIGN-9`）と発行を試さないまま通る。前者は件数も固定。後者は網羅の `match` でコンパイルが止まるが、腕を足しても並びは伸びない |
 | 2 方式を並べた client の定数・構成（`thin_verifier/tests.rs`、`thin_verifier/tests/` の `id_token`・`confidential_hs`・`allowed_alg_source`、`authorization_start/callback/tests/id_token_wiring`、`policy_values/tests`） | 定数を回す試験は、通ったまま新しい方式を試さない |
 | 文字列から方式を作る腕の走査（core の `jws_verify/allowlist_tests` の `arm_lines`〔core の本番部〕、`config_tests` の `ARMS`〔`jws_verify.rs`〕。client の `derivation_scan` の `ALG_WORDS`。`ES256`・`RS256` の名前に固定） | 新しい名前の腕が走査を通る（`SIGN-6`）。腕の綴りと陽性対照を手で足す |
 | 「2 つだけ」と書く doc コメント | 説明が実装と食い違う |
@@ -214,7 +215,7 @@ AI の整理は安全の確定ではない（`CG-2`・`TASK-83`）。
 洗い出しは次の検索から始める。表と検索は網羅を保証しない（本記録の読み）。
 
 ```bash
-git grep -nE '(==|!=) *(SigningAlg|AllowedAlg)::|\[(SigningAlg|AllowedAlg); *2\]|AllowedAlg::Es256, *AllowedAlg::Rs256|SigningAlg::ALL|"ES256", *"RS256"' -- crates
+git grep -nE '(==|!=) *(SigningAlg|AllowedAlg)::|\[(SigningAlg|AllowedAlg); *2\]|AllowedAlg::Es256, *AllowedAlg::Rs256|Some\((SigningAlg|AllowedAlg)::|SigningAlg::ALL|"ES256", *"RS256"' -- crates
 ```
 
 別の経路の DPoP の proof（`AGCR-15`）・`plugin-oidc` の `ConnectionAlg`・`rp-stub` の assertion は、連動して広げない。
@@ -231,3 +232,14 @@ git grep -nE '(==|!=) *(SigningAlg|AllowedAlg)::|\[(SigningAlg|AllowedAlg); *2\]
 
 - 範囲外: 方式の追加そのもの、ダミーの試験（#1248）、EdDSA を初期に発行しない旨と条件（#1249）、`AGCR-15` を広げるか、spec の編集。
 - RFC 8725 3.2 の SHOULD から外れる理由の文面は未決のまま。12 章は #1247 の着手前に伺うとしたが、本段は質問できない自動実行のため伺っていない。手順はこの文面に依存しない。
+
+### 追記（2026-12-24。RFC 8725 3.2 の SHOULD から外れる理由の文面）
+
+上の「未決のまま」と 12 章の最初の項は記録した時点のもので、書き換えない。利用者は、Claude が示した次の文面を推奨のとおり記録すると答えた（#1247 の 2026-12-24 のコメント。ほかの問いと合わせた一括の答えで、範囲は示した文面まで）。
+
+> 採用する署名の crate `aws-lc-rs` は決定的な方式ではなく、署名の計算は自作しないため外れる。署名ごとの値は、安全な乱数に秘密鍵とメッセージのダイジェストを混ぜて作られる（資料の読み）。crate の版を上げるたびに、この作りが変わっていないことを読み直す。
+
+- 根拠は資料とソースの読みまで（2〜4 章）で、署名の実行では確かめていない。
+- 残る差: `SIGN-52` の 2026-12-03 の追記は、理由として hedged の利点と、乱数が取れないときに止まる扱いの 2 つを挙げる。上の文面は、前者は作り方の説明にとどまり、後者に触れていない。
+- この文面を `D-2026-12-03-15` の (5)(c) への答えと読むのは記録者の読みで、差の扱いは spec に入れる前に利用者へ伺う。
+- spec への追記はまだ行っていない。`SIGN-52`・`ACPT-43` は検討中のまま（`ACPT-7`）。
