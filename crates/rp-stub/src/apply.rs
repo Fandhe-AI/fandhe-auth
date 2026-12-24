@@ -5,6 +5,7 @@
 //!
 //! 契約:
 //! - 冪等キーは `jti` の文字列の完全一致だけ。形は前提にしない（CLM-35）。中身が違っても比べない。
+//! - 例外は検出力の確認の対照 [`RevocationApplier::without_idempotency_key`] だけで、同じ `jti` も毎回適用する。
 //! - キーの登録は受理の後だけ。拒否・取得の失敗ではキーもログも変わらない。
 //! - 本人単位の項目（RVPG-41）は `jti` があっても適用の対象外。
 //!
@@ -52,6 +53,8 @@ impl std::fmt::Debug for AppliedRevocation {
 pub struct RevocationApplier {
     applied_jtis: HashSet<String>,
     log: Vec<AppliedRevocation>,
+    /// `true` は対照だけ。`Default` が冪等のままになる向きの名前にしている。
+    ignore_key: bool,
 }
 
 impl std::fmt::Debug for RevocationApplier {
@@ -68,6 +71,14 @@ impl std::fmt::Debug for RevocationApplier {
 impl RevocationApplier {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 検出力を確かめる対照専用。同じ `jti` を届いた回数だけ適用する。通常の試験では [`Self::new`] を使う（RVPG-8）。
+    pub fn without_idempotency_key() -> Self {
+        Self {
+            ignore_key: true,
+            ..Self::default()
+        }
     }
 
     /// push の通知を適用する。
@@ -104,7 +115,8 @@ impl RevocationApplier {
     }
 
     fn apply(&mut self, jti: &str, path: NoticePath) -> ApplyOutcome {
-        if !self.applied_jtis.insert(jti.to_owned()) {
+        let seen = !self.applied_jtis.insert(jti.to_owned());
+        if seen && !self.ignore_key {
             return ApplyOutcome::AlreadyApplied;
         }
         self.log.push(AppliedRevocation {
