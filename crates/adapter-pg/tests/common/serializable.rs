@@ -46,6 +46,15 @@ impl RetryDistribution {
             .sum()
     }
 
+    /// 最初の試行を除く、やり直した回数の合計。
+    pub fn restarts(&self) -> u64 {
+        let m = self.0.lock().expect("dist");
+        m.values()
+            .flat_map(|d| d.attempts.iter())
+            .map(|(n, c)| u64::from(n.saturating_sub(1)) * (*c as u64))
+            .sum()
+    }
+
     pub fn exhausted(&self) -> usize {
         self.0
             .lock()
