@@ -23,6 +23,11 @@
 成果物の置き場:
 
 - ポートの契約と誤りの型: `crates/core/src/secret_provider.rs`
+- 本体の取得の関数（`pub(crate)`）: `crates/core/src/external_login/connection_secrets.rs`
+- 代替アダプター（試験専用）: `crates/core/src/secret_provider/fake.rs`
+- 契約テストと変異（試験専用）: `crates/core/src/secret_provider/contract_tests.rs`
+- 本体の扱いの試験: `crates/core/src/external_login/connection_secrets_tests.rs`
+- ログと記録の検査: `crates/core/src/external_login/connection_secrets_secrecy_tests.rs`
 - 回転中の流れの試験: `crates/core/src/external_login/connection_secrets_rotation_tests.rs`
 
 ## 使い方（組込み先向け）
@@ -42,12 +47,12 @@
 
 | 組込み先で起きたこと | 返す種別 |
 |---|---|
-| 欠落。存在しない・無効化された接続 ID（無効の接続をここに写すのは〔提案〕） | `Missing` |
+| 欠落。存在しない・無効化された接続 ID（これらの接続 ID をここに写すのは〔提案〕） | `Missing` |
 | 保管先に接続できない・途中で切れた | `Unavailable` |
 | 期限切れ・応答なし（応答なしをここにまとめるのは Claude の読みで、決定ではない） | `Timeout` |
 | 保管先が権限なしとして拒んだ | `PermissionDenied` |
 
-保管先の誤りの文字列・パス・名前は捨てる。`SecretError` は種別だけを持つ。組込み先のログ・監査にも保管先の誤りの本文や秘密の値を残さない。
+保管先の誤りの文字列・パス・名前は捨てる。`SecretError` は種別だけを持つ。組込み先のログ・監査にも、秘密の名前・保管先のパス・保管先の誤りの本文・秘密の値を残さない。
 
 ### 本体の扱い
 
@@ -91,9 +96,9 @@
 
 | 行 | 本体で確かめたこと | 残り |
 |---|---|---|
-| `HOST-3` | `secret_provider::tests` の `host3_returns_only_requested_connection`・`host3_unknown_connection_is_err`、`fake::tests` の `host3_each_connection_gets_only_its_own_secret`・`host3_unregistered_and_empty_are_missing`、`contract_tests` の `host3_implementations_return_only_the_requested_connection`、`crates/minimal-host/tests/ports.rs` の `lib7_host3_secrets_only_for_registered_connection` | 「公開 API に保管全体への参照を渡す型が 0 件」を公開 API の全体で数える専用の走査は見当たらない（`make plugin-args` は Plugin の trait の引数だけを見る）。鍵の材料の口 |
-| `HOST-4` | `secret_provider::tests` の `host4_debug_is_fixed`、module doc の `compile_fail`（`Display` なし）、`connection_secrets_secrecy_tests` の `host4_secr18_container_output_is_clean_over_100_trials` | `tracing`・`log` の経路と実環境のログ・ダンプ |
-| `HOST-5` | `secret_provider::tests` の `host5_secret_error_kind_reaches_caller`・`host5_secret_error_display_and_debug_are_fixed`・`host5_secret_error_carries_no_value_or_source`、`fake::tests` の `host5_every_failure_reaches_caller`・`host5_failure_stays_on_its_connection`、`connection_secrets_tests` の `host5_every_failure_rejects_begin_and_stores_nothing`・`host5_every_failure_rejects_completion`・`host5_unresolved_provider_never_succeeds`・`host5_thrt25_rejections_look_the_same_outside`・`host5_other_connection_continues_and_failure_is_not_remembered`、`contract_tests` の `host5_host24_implementations_report_failures`、`connection_secrets_secrecy_tests` の `host5_secr23_host_log_of_secret_flows_is_clean` | passkey のログインと既存のセッションが続くことは、ここの試験では確かめていない（確かめたのは別の接続の継続） |
+| `HOST-3` | `secret_provider::tests` の `host3_returns_only_requested_connection`・`host3_unknown_connection_is_err`、`fake::tests` の `host3_each_connection_gets_only_its_own_secret`・`host3_unregistered_and_empty_are_missing`、`contract_tests` の `host3_implementations_return_only_the_requested_connection`、`crates/minimal-host/tests/ports.rs` の `lib7_host3_secrets_only_for_registered_connection` | 「公開 API に保管全体への参照を渡す型が 0 件」を公開 API の全体で数える専用の走査は見当たらない（`make plugin-args` は Plugin の trait の引数だけを見る）。鍵の材料の口。無効化された接続 ID の要求が誤りになることは、ポートの試験（`contract_tests`・`fake`）に無い（見ているのは未登録・未知の ID）。本体側で無効の接続なら完了の前にポートを呼ばないことは、`connection_secrets_tests` の `host5_provider_is_not_called_when_an_earlier_check_fails` が見ている |
+| `HOST-4` | `secret_provider::tests` の `host4_debug_is_fixed`、module doc の `compile_fail`（`Display` なし）、`connection_secrets_secrecy_tests` の `host4_secr18_container_output_is_clean_over_100_trials`、同 module の `ConnectionSecrets` が `serde::Serialize` を持たない静的な確認。`ConnectionSecrets` は型の一覧（`docs/rules/secret-values/type-list.md`）に載っている | 一覧に無い秘密の型の追加を CI で失敗させること（`SECR-32`）。該当の検査は `scripts/`・`Makefile`・`.github/workflows/` に見当たらない。`tracing`・`log` の経路と実環境のログ・ダンプ |
+| `HOST-5` | `secret_provider::tests` の `host5_secret_error_kind_reaches_caller`・`host5_secret_error_display_and_debug_are_fixed`・`host5_secret_error_carries_no_value_or_source`、`fake::tests` の `host5_every_failure_reaches_caller`・`host5_failure_stays_on_its_connection`、`connection_secrets_tests` の `host5_every_failure_rejects_begin_and_stores_nothing`・`host5_every_failure_rejects_completion`・`host5_unresolved_provider_never_succeeds`・`host5_thrt25_rejections_look_the_same_outside`・`host5_other_connection_continues_and_failure_is_not_remembered`、`contract_tests` の `host5_host24_implementations_report_failures`、`connection_secrets_secrecy_tests` の `host5_secr23_host_log_of_secret_flows_is_clean` | passkey のログインと既存のセッションが続くことは、ここの試験では確かめていない（確かめたのは別の接続の継続）。監査の記録に秘密の名前・保管先の情報・値が出ないことは試験していない（試験は模擬のログ `HostLog` だけで、本体は未結線で監査のイベントを出さない） |
 | `HOST-6` | `fake::tests` の `host6_replace_changes_only_later_calls_of_that_connection`・`host6_call_made_before_replace_keeps_previous_value`、`connection_secrets_rotation_tests` の `host6_` で始まる 8 件（更新の前後の開始と完了、取得の回数、保持の走査）、`contract_tests` の `host6_implementations_follow_rotation` | 保持 0 件は字句の走査で、実行時のメモリは見ない。型名を書かず型推論で受ける呼び出し元は見ない |
 | `HOST-24` | `contract_tests` の `host24_every_mutant_is_detected_with_its_violations`・`host5_host24_implementations_report_failures`、`fake::tests` の `host24_no_response_stays_pending` | 組込み先が流せる形（`TASK-718`） |
 | `HOST-25` | `secret_provider::tests` の `host25_future_is_send`、`fake::tests` の `host25_send_sync`、`connection_secrets_tests` の `host25_futures_are_send`、`contract_tests` の `host25_implementations_do_not_mix_connections` | 全ポートの並行の試験（`TASK-727`） |
@@ -111,7 +116,7 @@
 
 - 型・module の名前と置き場。
 - `SecretError` の種別の集合（応答なしを分けるかを含む）。
-- 無効の接続の写し方。
+- 存在しない・無効化された接続 ID の写し方。
 - 鍵の材料の口の残り。
 - `TASK-722` の完了の判定。
 
