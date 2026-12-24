@@ -247,7 +247,7 @@ fn secr26_failure_messages_of_secret_tests_are_clean() {
 }
 
 /// 値を印字するマクロ。
-const PRINTING: [&str; 10] = [
+const PRINTING: [&str; 13] = [
     "assert_eq!",
     "assert_ne!",
     "debug_assert_eq!",
@@ -258,9 +258,12 @@ const PRINTING: [&str; 10] = [
     "eprintln!",
     "dbg!",
     "panic!",
+    "unreachable!",
+    "todo!",
+    "unimplemented!",
 ];
 
-/// `open` で始まる括弧の中身。閉じなければ `None`。文字列と文字の中の括弧は数えない。
+/// 先頭の括弧から対応する閉じ括弧までの部分。閉じなければ `None`。文字列と文字の中の括弧は数えない。
 fn delimited(code: &str) -> Option<&str> {
     let bytes = code.as_bytes();
     let (mut depth, mut i) = (0usize, 0);
@@ -315,6 +318,7 @@ fn secr26_tests_do_not_print_exposed_values() {
     let sources = [
         include_str!("../secret_provider.rs"),
         include_str!("../secret_provider/fake.rs"),
+        include_str!("connection_secrets.rs"),
         include_str!("connection_secrets_tests.rs"),
         include_str!("connection_secrets_rotation_tests.rs"),
     ];

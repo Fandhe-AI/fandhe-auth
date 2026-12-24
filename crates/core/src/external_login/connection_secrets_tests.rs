@@ -62,7 +62,7 @@ pub(super) struct Secrets {
 }
 
 impl Secrets {
-    pub(super) fn new(a: Behave) -> Self {
+    fn new(a: Behave) -> Self {
         Self::with_values(
             a,
             SecretString::new(format!("val-{}", 6 * 7)),
