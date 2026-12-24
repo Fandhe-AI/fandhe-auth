@@ -307,7 +307,7 @@ impl AuthConfig {
         self
     }
 
-    /// passkey の state の有効期間（4 種で同じ値。`PKEY-12`）を設定する。`options.timeout` もここから出す。
+    /// passkey の state の有効期間（4 種で同じ値。`PKEY-12`）を設定する。`options.timeout` もここから出す予定（`PKEY-12`）。
     /// 上限は 5 分。5 分より締めると WebAuthn の推奨範囲の外になる（`D-2026-12-09-2` の (3)(V-06)）。
     #[must_use]
     pub fn with_passkey_state_ttl(mut self, value: Duration) -> Self {

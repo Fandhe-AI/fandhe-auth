@@ -154,10 +154,12 @@ spec から一覧へ:
 | C4・C6 | 欄は 1 つ（`passkey_state_ttl`・`reauth_window`） | 欄の一覧（`compile_fail` の例） |
 | C9 | `time_rules.rs`（公開 API からは範囲が先に拒否する） | 比較の補助関数の単体試験 |
 | C8 の T_skew | `TSkew::from_config` | `threshold/tests.rs` |
-| C7 | `client_registry/lifetime_limit`（`load_registrations` が呼ぶ） | `ocl7_loader_rejects_lifetime_over_declared_max`・`ocl7_loader_rejects_declared_max_over_common_max` |
+| C7 | `client_registry/lifetime_limit`（`load_registrations` が呼ぶ。本番の呼び出し元は無い） | `ocl7_loader_rejects_lifetime_over_declared_max`・`ocl7_loader_rejects_declared_max_over_common_max` |
 
 限界と残り:
 
-- C7 は `AuthConfig::validate` から呼ばれない。`OPRV-39`・`OCL-7` の結線は済んでいない（#5297）。
+- C7 は `AuthConfig::validate` から呼ばれない。`OPRV-39`・`OCL-7` の結線は済んでいない（#5297）。`load_registrations` の再公開は `#[cfg(test)]` だけで本番の呼び出し元は無く、起動時の拒否にもなっていない。
+- 追跡先の付け替え: 外部ログインの開始の入口の公開と、`external_login_flow_ttl`・`outbox_lease` の数値の境界を指す TODO・`dead_code` の理由（`external_login`・`db_contract/revocation.rs`）を #5295 から #5297 にした。C7 の結線の追跡先も #5297（9 章）。`task-722-secret-provider.md` の「公開は #5295」は記録した時点の文で、書き換えない。
+- #5297 の Issue 本文（残りの項目の検査）には、入口の公開は挙がっていない（2026-12-24 に確認）。
 - 次の表の項目はこの段で扱っていない: T7〜T9・T13・P3・P8〜P15・G6・G7・M2・M4、C12・C13・C15・C16。理由は、欄や使う側が無い、向きが未決、値が RP の側にある、別の型の検査がある、のいずれか。C16 は C7 と一緒に扱う。受け手は #5297 とする案（Claude の案で、決定ではない）。
 - `external_login_flow_ttl`・`outbox_lease` の数値の境界は未決のままで、値を置いていない。
