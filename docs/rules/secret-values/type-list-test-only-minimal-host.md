@@ -1,0 +1,6 @@
+# 秘密値を持つ型の一覧（試験専用の入れ物・`fandhe-auth-minimal-host`）
+
+`fandhe-auth-minimal-host` の試験専用の入れ物の行（SECR-10・SECR-29）。`type-list-test-only.md` が 30 KB を超えないように分けた（`.claude/rules/context-budget.md`）。`fandhe-auth-minimal-host` の試験専用の入れ物を足すときはここへ 1 行足す。
+
+- `fandhe-auth-minimal-host` の `WebauthnRow`・`DeviceRow`・`State`・`MemoryStore`（`crates/minimal-host/src/memory_store`。非公開の行は core の秘密値の型〔`WebauthnState`・`UserCodeHmac`・`HeldPendingAuthz` の `nonce`・`state`〕を持ち、ほかの秘密値は SHA-256 だけを持つ。ハッシュだけを持つ行は `SessionRow`・`AuthCodeRow`・`IssuedRow`・`RecoveryRow`・`InvitationRow`・`AttemptRow`・`LineageRow`・`RefreshRow`・`ReinvitationRow`。`SessionRow` は復旧セッションも持ち、本人 ID・クライアント ID などの識別子を持つ。失効と通知の行〔`AgentRow`・`CredentialRow`・`NoticeRow`〕は識別子だけで秘密値を持たない。`expose` はハッシュ化とユーザーコードの HMAC の比較の直前だけ。行と `State` は `Debug` を実装せず、`MemoryStore` の `Debug` は固定の文字列で、試験で値が出ないことを確かめる。TASK-716 5/10・6/10・SECR-10・SECR-29・SECR-30・SECR-34。試験専用の入れ物）
+- `fandhe-auth-minimal-host` の `W`・`Pipe`・`Remote`・`Traced`（`crates/minimal-host/tests/placement_rpc`。同居と分離の比較の試験の型。`W` は送る行の欄を、`Pipe` は受けた行を `SecretString` で持ち、`Remote` は `Pipe` を持つ。`Traced` は `MemoryStore` か `Remote` を包む。行は stdin・stdout のパイプだけに出し、`Debug` は実装しない。TASK-719 2/6・SECR-10・SECR-29・SECR-30・SECR-32。試験専用の入れ物）
