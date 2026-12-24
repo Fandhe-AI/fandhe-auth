@@ -2,16 +2,18 @@
 
 `.claude/rules/makefile.md` の「ターゲットの契約」の表の索引先。名前・表は暫定で、人が決める。
 
-検査のみ。OIDC 共通部品が接続先ごとの SDK に依存しないことを `cargo tree` で確かめる（TASK-739 8/10・`PLG-27`。関連 `LIB-2`）。`make lint` の末尾から流れる。cargo が要るため `make check` には入れない。回帰テストは `scripts/hooks/test-hooks-38.sh`。
+検査のみ。本体の 4 crate と OIDC 共通部品が接続先ごとの SDK に依存しないことを `cargo tree` で確かめる（TASK-739 8/10・`PLG-27`。関連 `LIB-2`）。`make lint` の末尾から流れる。cargo が要るため `make check` には入れない。回帰テストは `scripts/hooks/test-hooks-38.sh`。
 
 ## 対象と分担
 
 | crate | 見る検査 |
 | --- | --- |
 | `fandhe-auth-plugin-oidc` | `plugin-sdk` |
-| 本体の 4 crate（`core`・`secret`・`db-tests`・`client`） | `lib-deps`（区分 `sdk`。既定でない feature の後ろの依存は参考の警告だけ） |
+| 本体の 4 crate（`core`・`secret`・`db-tests`・`client`） | `plugin-sdk` と `lib-deps`（区分 `sdk`） |
 
-`fandhe-auth-plugin-` で始まる member が対象の一覧（script の `TARGET_PKGS`）に無いとき、`plugin-oidc` が workspace に無いときは検査不能（2）。
+本体の 4 crate の名前は `check-lib-deps.sh` の `BODY_PKGS` を使う。`lib-deps` は変えていない。区分 `sdk` の名前は両方が見るが、`plugin-sdk` は全 feature と dev の依存も合否に入れる分、厳しい（`lib-deps` は既定でない feature の後ろは参考の警告だけで、dev は見ない）。補いの行に当たる名前を見るのは `plugin-sdk` だけ。
+
+`fandhe-auth-plugin-` で始まる member が対象の一覧（script の `TARGET_PKGS`）に無いとき、本体の 4 crate か `plugin-oidc` が workspace に無いときは検査不能（2）。
 
 ## 禁止の表
 

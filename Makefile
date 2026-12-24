@@ -52,7 +52,7 @@ fmt: ## rustfmt で整形を適用する（ソースを書き換える）。直�
 	@cargo fmt --all
 
 # CI の lint ジョブがこれを呼ぶ（TASK-6）。clippy の警告・整形の差分は非 0 で失敗する。
-lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ ライセンスの例外 2 件（r-efi・libfuzzer-sys）の前提の検査（license-exceptions）+ deny.toml の設定の値の検査（deny-settings）+ 認証コアの禁止の依存の検査（core-deps）+ 秘密値の型の crate の依存と参照の検査（secret-deps）+ 署名鍵の部品の HTTP の枠組みへの依存の検査（sign-deps）+ 共通部品の接続先ごとの SDK への依存の検査（plugin-sdk）（ソースは変更しない）。直接: scripts/lint.sh
+lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ ライセンスの例外 2 件（r-efi・libfuzzer-sys）の前提の検査（license-exceptions）+ deny.toml の設定の値の検査（deny-settings）+ 認証コアの禁止の依存の検査（core-deps）+ 秘密値の型の crate の依存と参照の検査（secret-deps）+ 署名鍵の部品の HTTP の枠組みへの依存の検査（sign-deps）+ 本体と共通部品の接続先ごとの SDK への依存の検査（plugin-sdk）（ソースは変更しない）。直接: scripts/lint.sh
 	@scripts/lint.sh
 
 crate-deps: ## crate 間の依存の向きの検査（許可表との照合）。直接: scripts/check-crate-deps.sh
@@ -83,7 +83,7 @@ sign-deps: ## 署名鍵の部品を持つ crate の依存に HTTP の枠組み�
 	@scripts/check-sign-deps.sh
 
 # plugin-sdk は暫定の名前（人が決める）。TASK-739 (8/10)・PLG-27。cargo が要り check には入れない。lint の末尾から呼ばれる。
-plugin-sdk: ## OIDC 共通部品の依存に接続先ごとの SDK が 0 件かの検査（cargo tree。全 feature・dev を含む。自己試験つき。検査のみ）。直接: scripts/check-plugin-sdk.sh
+plugin-sdk: ## 本体と OIDC 共通部品の依存に接続先ごとの SDK が 0 件かの検査（cargo tree。全 feature・dev を含む。自己試験つき。検査のみ）。直接: scripts/check-plugin-sdk.sh
 	@scripts/check-plugin-sdk.sh
 # db-writes は暫定の名前（人が確定する）。TASK-663 (3/4)・DPOL-7。check から呼ばれる（4/4）。
 db-writes: ## RP 向け・共有型・frontend の crate に表への書き込み（SQL の書き込み・DDL）とストレージ契約の名指しが無い（0 件）ことの走査（陰性対照つき。検査のみ）。直接: scripts/check-db-writes.sh

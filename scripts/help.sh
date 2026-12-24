@@ -25,7 +25,7 @@ cat <<'EOF'
   build       cargo build --workspace --locked   workspace 全体をビルドする（--locked。--all-features は使わない）
   test        cargo test --workspace --locked    workspace 全体の試験を流す
   fmt         cargo fmt --all                rustfmt で整形を適用する（ソースを書き換える）
-  lint        scripts/lint.sh                rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ ライセンスの例外 2 件（r-efi・libfuzzer-sys）の前提の検査（license-exceptions）+ deny.toml の設定の値の検査（deny-settings）+ 認証コアの禁止の依存の検査（core-deps）+ 秘密値の型の crate の依存と参照の検査（secret-deps）+ 署名鍵の部品の HTTP の枠組みへの依存の検査（sign-deps）+ 共通部品の接続先ごとの SDK への依存の検査（plugin-sdk）（ソースは変更しない）
+  lint        scripts/lint.sh                rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ ライセンスの例外 2 件（r-efi・libfuzzer-sys）の前提の検査（license-exceptions）+ deny.toml の設定の値の検査（deny-settings）+ 認証コアの禁止の依存の検査（core-deps）+ 秘密値の型の crate の依存と参照の検査（secret-deps）+ 署名鍵の部品の HTTP の枠組みへの依存の検査（sign-deps）+ 本体と共通部品の接続先ごとの SDK への依存の検査（plugin-sdk）（ソースは変更しない）
   crate-deps  scripts/check-crate-deps.sh    crate 間の依存の向きの検査（許可表との照合）
   lib-deps    scripts/check-lib-deps.sh      本体の crate の通常の依存の禁止 crate の検査（cargo tree。陰性対照つき。検査のみ）
   core-deps   scripts/check-core-deps.sh     認証コア（fandhe-auth-core）の依存に DPOL-1 の禁止の crate と検索・LLM の禁止（SECR-28。scripts/search-llm-deny.txt）が 0 件かの検査（cargo tree。自己試験つき。検査のみ）
@@ -33,7 +33,7 @@ cat <<'EOF'
   core-calls  scripts/check-core-calls.sh    認証コアの本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しと検索・LLM の呼び出し（SECR-28）が 0 件かの走査（発見的。自己試験つき。検査のみ）
   db-deps     scripts/check-db-deps.sh       RP 向け・共有型・frontend の crate と契約テストの本体（db-tests。DPOL-37）が DB 実装に依存しない（0 件）ことの検査（cargo tree。dev・全 feature を含む。陰性対照つき。検査のみ）
   sign-deps   scripts/check-sign-deps.sh     署名鍵の部品を持つ crate の依存に HTTP の枠組みが 0 件かの検査（cargo tree。全 feature。自己試験つき。検査のみ）
-  plugin-sdk  scripts/check-plugin-sdk.sh    OIDC 共通部品の依存に接続先ごとの SDK が 0 件かの検査（cargo tree。全 feature・dev を含む。自己試験つき。検査のみ）
+  plugin-sdk  scripts/check-plugin-sdk.sh    本体と OIDC 共通部品の依存に接続先ごとの SDK が 0 件かの検査（cargo tree。全 feature・dev を含む。自己試験つき。検査のみ）
   db-writes   scripts/check-db-writes.sh     RP 向け・共有型・frontend の crate に表への書き込み（SQL の書き込み・DDL）とストレージ契約の名指しが無い（0 件）ことの走査（陰性対照つき。検査のみ）
   storage-api scripts/check-storage-api.sh   crates/ のコードとアセットにブラウザ側のストレージ API の使用が無い（0 件）ことの走査（発見的。自己試験つき。検査のみ）
   sql-embed   scripts/check-sql-embed.sh     sqlx に依存する crate の SQL に値を文字列で埋め込める口（AssertSqlSafe・leak・QueryBuilder・生の文の API）が無い（0 件）ことの走査（発見的。自己試験つき。検査のみ）

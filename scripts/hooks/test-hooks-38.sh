@@ -37,7 +37,7 @@ ps="${ps_root}/ps"
 mkdir -p "${ps}/scripts"
 cp "${HOOKS_DIR}/../lib.sh" "${HOOKS_DIR}/../check-lib-deps.sh" "${HOOKS_DIR}/../check-plugin-sdk.sh" "${ps}/scripts/"
 # 偽の crate は workspace の外に置く（中に置くと member になる）。
-for ps_c in yup-oauth2 gcloud-zz googletest gcloudx; do
+for ps_c in yup-oauth2 gcloud-zz google_zz googletest gcloudx; do
   mkdir -p "${ps_root}/ext/${ps_c}/src"
   printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2021"\n' "${ps_c}" > "${ps_root}/ext/${ps_c}/Cargo.toml"
   : > "${ps_root}/ext/${ps_c}/src/lib.rs"
@@ -54,11 +54,14 @@ ps_crate() {
 ps_members() {
   printf '[workspace]\nresolver = "2"\nmembers = [%s]\n' "$1" > "${ps}/Cargo.toml"
 }
+ps_body='"crates/core", "crates/secret", "crates/db-tests", "crates/client"'
+ps_base="${ps_body}, \"crates/plugin-oidc\""
 ps_reset() {
   rm -rf "${ps:?}/crates"
-  ps_members '"crates/core", "crates/plugin-oidc"'
-  ps_crate core ""
-  ps_crate plugin-oidc ""
+  ps_members "${ps_base}"
+  for ps_b in core secret db-tests client plugin-oidc; do
+    ps_crate "${ps_b}" ""
+  done
 }
 ps_lock() {
   rm -f "${ps}/Cargo.lock"
@@ -97,8 +100,9 @@ ps_viol="violation: fandhe-auth-plugin-oidc -> yup-oauth2 [sdk]"
 ps_reset
 ps_run "PS0 no dependency -> 0" 0 "scan fandhe-auth-plugin-oidc: 0"
 ps_reset
-ps_crate core "[dependencies]
+ps_crate other "[dependencies]
 ${ps_yup}"
+ps_members "${ps_base}, \"crates/other\""
 ps_run "PS1 dependency only in an out-of-scope crate -> 0" 0 "ok: no connector SDK dependency"
 ps_plugin "PS2 near names only -> 0" 0 '[dependencies]
 googletest = { path = "../../../ext/googletest" }
@@ -124,15 +128,31 @@ yup-oauth2 = { path = "../../../ext/yup-oauth2", optional = true }' "${ps_viol}"
 ps_plugin "PS8 extra row (gcloud-) -> 1" 1 '[dependencies]
 gcloud-zz = { path = "../../../ext/gcloud-zz" }' "violation: fandhe-auth-plugin-oidc -> gcloud-zz [sdk]"
 
+# 本体の 4 crate にも同じ表・同じ範囲が掛かる
+ps_reset
+ps_crate client '[dependencies]
+google_zz = { path = "../../../ext/google_zz" }'
+ps_run "PS17 extra row (google_) in a body crate -> 1" 1 "violation: fandhe-auth-client -> google_zz [sdk]"
+ps_reset
+ps_crate db-tests '[features]
+x = ["dep:gcloud-zz"]
+[dependencies]
+gcloud-zz = { path = "../../../ext/gcloud-zz", optional = true }'
+ps_run "PS18 non-default feature in a body crate -> 1" 1 "violation: fandhe-auth-db-tests -> gcloud-zz [sdk]"
+
 # 2 になる形（検査不能）
 ps_reset
 ps_crate plugin-zz ""
-ps_members '"crates/core", "crates/plugin-oidc", "crates/plugin-zz"'
+ps_members "${ps_base}, \"crates/plugin-zz\""
 ps_run "PS9 unlisted plugin crate -> 2" 2 "plugin crate not in the inspected list (fandhe-auth-plugin-zz)"
 ps_reset
 rm -rf "${ps:?}/crates/plugin-oidc"
-ps_members '"crates/core"'
+ps_members "${ps_body}"
 ps_run "PS10 target crate not in the workspace -> 2" 2 "fandhe-auth-plugin-oidc not in workspace"
+ps_reset
+rm -rf "${ps:?}/crates/client"
+ps_members '"crates/core", "crates/secret", "crates/db-tests", "crates/plugin-oidc"'
+ps_run "PS19 body crate not in the workspace -> 2" 2 "fandhe-auth-client not in workspace"
 ps_reset
 ps_lock || fail "plugin-sdk: PS11 prepare lock" "cannot generate lockfile"
 ps_crate plugin-oidc "[dependencies]

@@ -123,7 +123,7 @@
 - 名前 `plugin-sdk`・`check-plugin-sdk.sh`。
 - 補いの行（`gcloud-`・`google_`・`firestore`）をこのスクリプトに持つか、共有の `FORBIDDEN` に移すか。
 - dev の依存と全 feature を合否に入れること。
-- 本体の 4 crate は `lib-deps` に任せる分担（既定でない feature の後ろの SDK は、今も参考の警告だけ）。
+- 本体の 4 crate にも同じ表・同じ範囲（全 feature と dev）を当てること。`lib-deps` と重なり、区分 `sdk` の名前は `lib-deps` より厳しくなる（`lib-deps` と共有の `FORBIDDEN` は変えていない）。
 
 ### 限界と残り
 
@@ -136,6 +136,6 @@
 |---|---|
 | `make plugin-sdk`（自己試験 S1〜S10 合格、`plugin-oidc` は 0 件） | 0 |
 | `make lint`・`make build`・`make test`・`make check`・`make secret-scan` | 0 |
-| `make test-hooks`（passed 4320・failed 0） | 0 |
+| `make test-hooks`（passed 4324・failed 0） | 0 |
 
 - `scripts/lint.sh` の呼び出しの行を一時的に消すと、part 12 と part 38 が失敗することを確かめて戻した。

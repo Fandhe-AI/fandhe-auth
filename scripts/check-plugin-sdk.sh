@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# OIDC 共通部品（plugin-oidc）が接続先ごとの SDK に依存しないことを `cargo tree` で検査する（TASK-739 (8/10)・PLG-27。関連 LIB-2）。
+# 本体の 4 crate と OIDC 共通部品（plugin-oidc）が接続先ごとの SDK に依存しないことを `cargo tree` で検査する（TASK-739 (8/10)・PLG-27。関連 LIB-2）。
 # 禁止の名前は check-lib-deps.sh の FORBIDDEN の区分 sdk の行と、このスクリプトの補いの行（EXTRA_ROWS）。表・限界は docs/rules/makefile/plugin-sdk-contract.md（名前・表は暫定）。
 # 走査: 対象の crate ごとに全 feature・normal,build,dev・全 target。`--all-features` は解決を見るだけでビルドしない（DPOL-31 の本番の監査ではない）。
-# 本体の 4 crate の sdk の行は check-lib-deps.sh が見る。限界: 名前の照合だけで、表に無い名前の SDK・改名・ソースへの写し込みは見えない。
+# 本体の 4 crate（BODY_PKGS）も同じ表・同じ範囲で見る（check-lib-deps.sh より厳しい。そちらは変えない）。限界: 名前の照合だけで、表に無い名前の SDK・改名・ソースへの写し込みは見えない。
 # 出力は crate 名・件数・区分だけ（cargo の生の出力は絶対パスを含み得る）。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
 # 呼び出し元: `make plugin-sdk` と lint.sh の末尾。
 #
@@ -15,7 +15,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${DIR}/check-lib-deps.sh"
 LIB_FORBIDDEN=(${FORBIDDEN[@]+"${FORBIDDEN[@]}"})
 
-# 検査の対象。workspace に fandhe-auth-plugin- で始まる member がここに無ければ検査不能（2）。
+# Plugin 側の対象（本体は BODY_PKGS）。workspace に fandhe-auth-plugin- で始まる member がここに無ければ検査不能（2）。
 TARGET_PKGS=(
   fandhe-auth-plugin-oidc
 )
@@ -155,14 +155,14 @@ main() {
     require_listed "${m}"
     found="${found}${m} "
   done <"${WORK}/members"
-  for pkg in "${TARGET_PKGS[@]}"; do
+  for pkg in "${BODY_PKGS[@]}" "${TARGET_PKGS[@]}"; do
     case "${found}" in
       *" ${pkg} "*) ;;
       *) log "error: ${pkg} not in workspace; cannot inspect"; exit 2 ;;
     esac
   done
 
-  for pkg in "${TARGET_PKGS[@]}"; do
+  for pkg in "${BODY_PKGS[@]}" "${TARGET_PKGS[@]}"; do
     tree="$(scan_tree "${ROOT_DIR}" locked "${pkg}")" || exit 2
     viol="$(find_violations "${tree}")"
     n=0
@@ -177,10 +177,10 @@ main() {
     total=$((total + n))
   done
   if [ "${total}" -ne 0 ]; then
-    log "FAIL: connector SDK dependency in plugin crates (PLG-27)"
+    log "FAIL: connector SDK dependency in body or plugin crates (PLG-27)"
     exit 1
   fi
-  log "ok: no connector SDK dependency in plugin crates (PLG-27)"
+  log "ok: no connector SDK dependency in body or plugin crates (PLG-27)"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
