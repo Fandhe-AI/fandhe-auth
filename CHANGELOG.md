@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_count_cases`（2 件）を追加した（`TASK-219` 7/8・`SESS-12`・`OPRV-25`・`OPRV-26`・`LIB-12`）。値の入れ替えの前後の行・`auth_time`・通知・再認証と失効と発行の記録の件数を同じ保存先で比べる。`max_age` の判定と認可コードの発行は見ない。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 新しい表を流すなら、既存の読み返しの trait（`SessionStateReadBack`・`SessionReauthRecordReadBack`・`SessionRevocationReadBack`・`SessionIssuanceReadBack`）と準備の trait（`SessionValueHashSource`・`SessionLineageSeed`・`SessionNoticeTargetSeed`）、`RevocationStore` を実装する（新しい trait は無い）。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に件数の欄 3 つ（`pending_authz_capacity`・`authz_requests_per_source`・`delivered_code_max_failures`）と `with_*`・読み出しを足し、`validate` が 0 と上限超過を拒否するようにした（`TASK-726` 5/10・`HOST-17`・`HOST-18`・`OPRV-24`・`THRT-30`・`AMTH-9`・`LIFE-63`）。`ConfigErrorKind` に `TooSmall`・`TooLarge` を追加した。名前は仮称で人の確認待ち。
   既定値は上限でもある。欄を読む側はまだ無く、`THRT-26` の回数・窓は検査しない。
   移行: 既定値のままなら不要。上限を超える値と 0 は拒否される。
