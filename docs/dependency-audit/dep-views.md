@@ -9,7 +9,7 @@
 - `task-811-dep-recheck.md` の 1 章の `cargo tree --locked` のコマンドと、2 章の区分（A1・A2・B1・B2）を使う。本番の crate が増えた・減ったときは、対象の crate の範囲を書き手の読みとして記録に書く。
 - `libfuzzer-sys` の版は `crates/trial-deps/fuzz/Cargo.lock`、`cargo-fuzz` の版は `docs/records/task-732-fuzz.md` から取る。
 - 前回の一覧と比べて、足された・消えた・版が変わった依存を書く。
-- まだ採っていない候補（承認の依頼に載る `totp-rs`・`aws-lc-rs` など）は `TASK-811` の依頼の範囲とし、ここでは数えない。
+- 本番の依存にまだ採っていない候補（承認の依頼に載る `totp-rs`・`aws-lc-rs` など）は `TASK-811` の依頼の範囲とし、ここでは数えない。
 
 ## 2. 取得元と取り方
 
