@@ -446,6 +446,17 @@ async fn session_reauthentication_and_scope() {
         .expect("some");
     assert_eq!((a.auth_time_ms(), a.scope()), (90, None));
 
+    // LIFE-29: スコープ未保存の行は再認証しない。
+    assert_eq!(
+        store.record_session_reauthentication(reauth(400)).await,
+        Err(REJECT_EXPIRED)
+    );
+    assert_eq!(
+        store
+            .assign_session_scope(assign(&id, SessionScope::Standard, 450))
+            .await,
+        Ok(())
+    );
     assert_eq!(
         watched(
             &pool,
@@ -473,7 +484,7 @@ async fn session_reauthentication_and_scope() {
             .fetch_one(&pool)
             .await
             .expect("row");
-    assert_eq!(row, (1_000, 100, None));
+    assert_eq!(row, (1_000, 100, Some("standard".to_owned())));
     // 期限ちょうどは拒否され、読み取りも `None`。
     assert_eq!(
         store.record_session_reauthentication(reauth(1_000)).await,
@@ -482,22 +493,41 @@ async fn session_reauthentication_and_scope() {
     assert_eq!(store.session_authentication(&id, 1_000).await, Ok(None));
 
     // スコープは 1 度だけ。同じ値でも上書きしない。
+    let recovery = SessionId::new(rand_secret()).expect("id");
+    store
+        .seed_session(&recovery, 100, 90, 1_000)
+        .await
+        .expect("seed");
     let r = watched(
         &pool,
         SESSION,
         &seen,
-        store.assign_session_scope(assign(&id, SessionScope::RecoveryPasskeyRegistration, 600)),
+        store.assign_session_scope(assign(
+            &recovery,
+            SessionScope::RecoveryPasskeyRegistration,
+            600,
+        )),
     )
     .await;
     assert_eq!(r, Ok(()));
     assert_eq!(
         store
-            .assign_session_scope(assign(&id, SessionScope::Standard, 650))
+            .assign_session_scope(assign(&recovery, SessionScope::Standard, 650))
             .await,
         Err(REJECT_REGISTERED)
     );
+    // LIFE-29: 復旧のスコープの行は再認証しない。
+    assert_eq!(
+        store
+            .record_session_reauthentication(Recorded::new(
+                SessionReauthentication::new(recovery.clone(), 660),
+                ChangeKind::Issuance,
+            ))
+            .await,
+        Err(REJECT_EXPIRED)
+    );
     let a = store
-        .session_authentication(&id, 700)
+        .session_authentication(&recovery, 700)
         .await
         .expect("read")
         .expect("some");
@@ -733,6 +763,14 @@ async fn whole_flow_writes_only_contract_tables() {
         .seed_session(&s2_id, 100, 90, 1_000)
         .await
         .expect("seed");
+    // LIFE-29: 再認証は通常のスコープの行だけを書く。
+    sessions
+        .assign_session_scope(Recorded::new(
+            SessionScopeAssignment::new(s_id.clone(), SessionScope::Standard, 100),
+            ChangeKind::Issuance,
+        ))
+        .await
+        .expect("assign scope");
     let (c1, c2, c9) = (rand_secret(), rand_secret(), rand_secret());
     codes
         .seed_recovery_code(&present(2, 1, &c1))
