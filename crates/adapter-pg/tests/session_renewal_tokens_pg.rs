@@ -1,0 +1,311 @@
+//! 入れ替えの後の refresh と発行済みトークンの契約ケース（TASK-219 3/8。SESS-12）を PostgreSQL 参照実装に流す。
+//! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の合格にも `SESS-12` の確定にも数えない（ACPT-7）。
+
+use fandhe_auth_adapter_pg::{
+    PgAuthCodeStore, PgRevocationStore, PgSessionStore, PgTokenStore, install_auth_code_schema,
+    install_session_schema, install_token_schema,
+};
+use fandhe_auth_core::db_contract::{
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, AuthenticatedSession,
+    IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession, PrincipalId,
+    PrincipalSessionSummary, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
+    RefreshRotationOutcome, SessionAuthentication, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, TokenStore,
+};
+use fandhe_auth_db_tests::contract::{
+    auth_code::{AuthCodeIssuedReadBack, IssuedCounts},
+    session::SessionValueHashSource,
+    token::session_renewal::session_renewal_token_cases,
+    token::session_validity::SessionOwnedRefreshSeed,
+    token::{RefreshReuseEffects, RefreshReuseReadBack},
+};
+use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use std::future::Future;
+
+/// 孤児規則のための包み。契約の操作は参照実装へ委譲し、読み返しは表を数える。
+struct Store {
+    inner: PgSessionStore,
+    tokens: PgTokenStore,
+    revocation: PgRevocationStore,
+    codes: PgAuthCodeStore,
+    pool: PgPool,
+}
+
+impl Store {
+    fn new(pool: &PgPool) -> Self {
+        Self {
+            inner: PgSessionStore::new(pool.clone()),
+            tokens: PgTokenStore::new(pool.clone()),
+            revocation: PgRevocationStore::new(pool.clone()),
+            codes: PgAuthCodeStore::new(pool.clone()),
+            pool: pool.clone(),
+        }
+    }
+}
+
+fn sha256(s: &str) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, s.as_bytes())
+        .as_ref()
+        .to_vec()
+}
+
+impl SessionOwnedRefreshSeed for Store {
+    fn seed_session_refresh(
+        &self,
+        session: &SessionId,
+        first: &NewRefresh,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.seed_session_lineage(session, first)
+    }
+}
+
+impl SessionValueHashSource for Store {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        // SECR-16: expose はハッシュ化の直前だけ。参照実装の `authenticate_session` が引ける形（値の SHA-256）。
+        let digest = ring::digest::digest(
+            &ring::digest::SHA256,
+            presented.secret().expose().as_bytes(),
+        );
+        let mut out = [0u8; 32];
+        out.copy_from_slice(digest.as_ref());
+        SessionValueHash::new(out)
+    }
+}
+
+impl SessionStore for Store {
+    fn insert_session(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.insert_session(record)
+    }
+
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.renew_session_value(presented, renewal)
+    }
+
+    fn authenticate_session(
+        &self,
+        presented: &PresentedSession,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+        self.inner.authenticate_session(presented, now_ms)
+    }
+
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_session(revocation)
+    }
+
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.touch_session(id, now_ms)
+    }
+
+    fn revoke_sessions_by_connection(
+        &self,
+        revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_sessions_by_connection(revocation)
+    }
+
+    fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.record_session_reauthentication(reauthentication)
+    }
+
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+        self.inner.session_authentication(id, now_ms)
+    }
+
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.assign_session_scope(assignment)
+    }
+
+    fn list_principal_sessions(
+        &self,
+        principal: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+        self.inner
+            .list_principal_sessions(principal, current, now_ms)
+    }
+}
+
+impl TokenStore for Store {
+    fn rotate_refresh(
+        &self,
+        rotation: Recorded<RefreshRotation>,
+    ) -> impl Future<Output = Result<RefreshRotationOutcome, StoreError>> + Send {
+        self.tokens.rotate_refresh(rotation)
+    }
+
+    fn revoke_refresh_lineage(
+        &self,
+        revocation: Recorded<RefreshLineageRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.tokens.revoke_refresh_lineage(revocation)
+    }
+}
+
+impl AuthCodeStore for Store {
+    fn issue_auth_code(
+        &self,
+        code: &NewAuthCode,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.codes.issue_auth_code(code)
+    }
+
+    fn exchange_auth_code(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        self.codes
+            .exchange_auth_code(code, presented, now_ms, issued)
+    }
+}
+
+/// 読み返し（試験専用）。`$n` 束縛だけで、時刻は引数で渡す（AUDB-16）。誤りは `Unknown` に畳む（AUDB-5）。
+impl RefreshReuseReadBack for Store {
+    async fn count_refresh_effects(
+        &self,
+        jtis: &[RefreshJti],
+        now_ms: i64,
+    ) -> Result<RefreshReuseEffects, StoreError> {
+        let ids: Vec<Vec<u8>> = jtis.iter().map(|j| j.as_bytes().to_vec()).collect();
+        let count = |sql: &'static str, with_now: bool| {
+            let ids = ids.clone();
+            let pool = self.pool.clone();
+            async move {
+                let mut q = sqlx::query_scalar::<_, i64>(sql).bind(ids);
+                if with_now {
+                    q = q.bind(now_ms);
+                }
+                let c = q.fetch_one(&pool).await.map_err(|_| StoreError::Unknown)?;
+                usize::try_from(c).map_err(|_| StoreError::Unknown)
+            }
+        };
+        Ok(RefreshReuseEffects {
+            stored: count(
+                "SELECT count(*) FROM refresh_tokens WHERE jti = ANY($1)",
+                false,
+            )
+            .await?,
+            active: count(
+                concat!(
+                    "SELECT count(*) FROM refresh_tokens t ",
+                    "JOIN refresh_lineages l ON l.lineage_id = t.lineage_id ",
+                    "WHERE t.jti = ANY($1) AND t.consumed_at_ms IS NULL ",
+                    "AND l.revoked_at_ms IS NULL AND $2 < t.expires_at_ms"
+                ),
+                true,
+            )
+            .await?,
+            revoked_records: count(
+                concat!(
+                    "SELECT count(DISTINCT jti) FROM refresh_change_records ",
+                    "WHERE kind = 'revocation' AND jti = ANY($1)"
+                ),
+                false,
+            )
+            .await?,
+        })
+    }
+}
+
+/// refresh と jti は同じ行・同じ失効の列なので、2 つの件数は同じ値になる（仮置きの表の形）。
+const COUNT: &str = "SELECT count(*), count(*) FILTER (WHERE revoked_at_ms IS NULL) \
+    FROM auth_code_issued_tokens WHERE code_sha256 = $1";
+
+impl AuthCodeIssuedReadBack for Store {
+    fn count_issued(
+        &self,
+        code: &AuthCodeValue,
+    ) -> impl Future<Output = Result<IssuedCounts, StoreError>> + Send {
+        // 平文は DB へ送らない（SECR-23）。
+        let hash = sha256(code.secret().expose());
+        async move {
+            let (stored, live): (i64, i64) = sqlx::query_as(COUNT)
+                .bind(hash)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            let (stored, live) = (
+                usize::try_from(stored).map_err(|_| StoreError::Unknown)?,
+                usize::try_from(live).map_err(|_| StoreError::Unknown)?,
+            );
+            Ok(IssuedCounts {
+                stored,
+                live_refresh: live,
+                live_access_jti: live,
+            })
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_renewal_token_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("session schema");
+    install_token_schema(&pool).await.expect("token schema");
+    install_auth_code_schema(&pool).await.expect("code schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &session_renewal_token_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (3, 0),
+        "{:?}",
+        report.outcomes
+    );
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
