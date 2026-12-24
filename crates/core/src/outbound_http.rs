@@ -22,6 +22,8 @@
 mod allowlist;
 mod connection;
 #[cfg(test)]
+mod contract_support;
+#[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
 pub(crate) mod fake;

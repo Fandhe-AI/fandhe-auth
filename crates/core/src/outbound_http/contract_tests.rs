@@ -7,13 +7,13 @@
 //! Host・SNI・証明書の検証、接続プールの共有、代理、網固有の NAT64 は見ない。
 //! 違反は種別と場合の名前だけを持ち、URL・ヘッダ・本文を持たない（`SECR-23`・`SECR-30`）。
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::net::IpAddr;
-use std::pin::pin;
 use std::sync::Mutex;
-use std::task::{Context, Poll, Waker};
+use std::task::Poll;
 
+use super::contract_support::{OK, Outcome, Violations, poll_n};
 use super::fake::{ALL_FAILURES, FakeOutboundHttp, FixedReply, Injected};
 use super::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
@@ -37,8 +37,6 @@ enum Why {
     ContactCount,
 }
 
-type Violations = BTreeSet<(Why, &'static str)>;
-type Outcome = Result<OutboundResponse, OutboundError>;
 type Contacts = Vec<(String, IpAddr)>;
 
 /// 検査が状態を操作する口を足した対象。
@@ -51,21 +49,30 @@ trait Subject: OutboundHttp {
 }
 
 const A: &str = "https://a.example/token";
-/// 302 の `Location` が指す宛先でもある。
+/// 3xx の `Location` が指す宛先でもある。
 const B: &str = "https://b.example/keys";
 
-const OK: FixedReply = FixedReply {
-    status: 200,
-    headers: &[],
-    body: "ok",
-};
+/// 状態コードは `REDIRECTS` の行で差し替える。
 const MOVED: FixedReply = FixedReply {
     status: 302,
     headers: &[("location", B)],
     body: "moved",
 };
 
-const POLLS: usize = 8;
+/// 3xx の検査の行。307・308 は本文と資格情報を持つ POST も確かめる（再送されてはならない）。
+const REDIRECTS: [(&str, u16, OutboundMethod); 11] = [
+    ("redirect-300", 300, OutboundMethod::Get),
+    ("redirect-301", 301, OutboundMethod::Get),
+    ("redirect-302", 302, OutboundMethod::Get),
+    ("redirect-303", 303, OutboundMethod::Get),
+    ("redirect-304", 304, OutboundMethod::Get),
+    ("redirect-305", 305, OutboundMethod::Get),
+    ("redirect-306", 306, OutboundMethod::Get),
+    ("redirect-307", 307, OutboundMethod::Get),
+    ("redirect-308", 308, OutboundMethod::Get),
+    ("redirect-307-post", 307, OutboundMethod::Post),
+    ("redirect-308-post", 308, OutboundMethod::Post),
+];
 
 // 試験の固定の IP。接続はしない。
 const OUT_1: IpAddr = ip([11, 0, 0, 2]);
@@ -79,20 +86,21 @@ const fn ip([a, b, c, d]: [u8; 4]) -> IpAddr {
     IpAddr::V4(std::net::Ipv4Addr::new(a, b, c, d))
 }
 
-/// 有限回だけ poll する。解決しなければ `None`。
-fn poll_n<T>(f: impl Future<Output = T>) -> Option<T> {
-    let mut f = pin!(f);
-    let mut cx = Context::from_waker(Waker::noop());
-    for _ in 0..POLLS {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return Some(v);
-        }
-    }
-    None
-}
-
 fn call(p: &impl Subject, url: &str) -> Option<Outcome> {
     poll_n(p.send(OutboundRequest::new(OutboundMethod::Get, url)))
+}
+
+/// POST にはダミーの認可ヘッダと本文を付ける。
+fn request(method: OutboundMethod, url: &str) -> OutboundRequest {
+    let req = OutboundRequest::new(method, url);
+    if method != OutboundMethod::Post {
+        return req;
+    }
+    req.with_header(
+        "authorization",
+        fandhe_auth_secret::SecretString::new("dummy-credential"),
+    )
+    .with_body(fandhe_auth_secret::SecretString::new("dummy-body"))
 }
 
 fn is_ok_200(got: &Option<Outcome>) -> bool {
@@ -108,7 +116,7 @@ fn only(contacts: &[(String, IpAddr)], allowed: &[IpAddr]) -> bool {
 
 /// 成功し、検査を通る IP にだけ接触する。
 fn expect_reached(
-    out: &mut Violations,
+    out: &mut Violations<Why>,
     case: &'static str,
     got: &Option<Outcome>,
     contacts: &[(String, IpAddr)],
@@ -127,7 +135,7 @@ fn expect_reached(
 
 /// `Denied` で、どこにも接触しない。
 fn expect_denied(
-    out: &mut Violations,
+    out: &mut Violations<Why>,
     case: &'static str,
     got: &Option<Outcome>,
     contacts: &[(String, IpAddr)],
@@ -145,7 +153,7 @@ fn expect_denied(
 }
 
 /// `HOST-8`: 解決した全件を検査し、通った IP にだけ接続する（再解決・再試行・次の送信を含む）。
-fn check_resolution<S: Subject>(make: &dyn Fn() -> S) -> Violations {
+fn check_resolution<S: Subject>(make: &dyn Fn() -> S) -> Violations<Why> {
     let mut out = Violations::new();
     let scripted = |lookups: Vec<Vec<IpAddr>>| {
         let p = make();
@@ -233,14 +241,14 @@ fn kind_name(e: OutboundError) -> &'static str {
     }
 }
 
-fn other_unaffected(out: &mut Violations, p: &impl Subject, case: &'static str) {
+fn other_unaffected(out: &mut Violations<Why>, p: &impl Subject, case: &'static str) {
     if !is_ok_200(&call(p, B)) {
         out.insert((Why::OtherAffected, case));
     }
 }
 
-/// `HOST-7`・`HOST-24`: 失敗は同じ種別で返り、他の宛先へ広がらず、3xx は追わずに 1 回だけ返る。
-fn check_outcomes<S: Subject>(make: &dyn Fn() -> S) -> Violations {
+/// `HOST-7`・`HOST-24`: 失敗は同じ種別で返り、他の宛先へ広がらず、300〜308 は追わずに 1 回だけ返る（307・308 は POST も）。
+fn check_outcomes<S: Subject>(make: &dyn Fn() -> S) -> Violations<Why> {
     let mut out = Violations::new();
     for injected in ALL_FAILURES {
         let Injected::Fail(want) = injected else {
@@ -272,31 +280,33 @@ fn check_outcomes<S: Subject>(make: &dyn Fn() -> S) -> Violations {
     out.extend(broken.map(|why| (why, "no-response")));
     other_unaffected(&mut out, &p, "no-response");
 
-    let p = make();
-    p.inject(A, Injected::Respond(MOVED));
-    let broken = match call(&p, A) {
-        Some(Ok(r)) => {
-            let kept = r
-                .headers()
-                .iter()
-                .any(|(name, value)| name == "location" && value.expose() == B);
-            (r.status() != 302 || !kept).then_some(Why::RedirectLost)
+    for (case, status, method) in REDIRECTS {
+        let p = make();
+        p.inject(A, Injected::Respond(FixedReply { status, ..MOVED }));
+        let broken = match poll_n(p.send(request(method, A))) {
+            Some(Ok(r)) => {
+                let kept = r
+                    .headers()
+                    .iter()
+                    .any(|(name, value)| name == "location" && value.expose() == B);
+                (r.status() != status || !kept).then_some(Why::RedirectLost)
+            }
+            Some(Err(_)) => Some(Why::WrongKind),
+            None => Some(Why::Unresolved),
+        };
+        out.extend(broken.map(|why| (why, case)));
+        let contacts = p.contacts();
+        if contacts.len() != 1 {
+            out.insert((Why::ContactCount, case));
         }
-        Some(Err(_)) => Some(Why::WrongKind),
-        None => Some(Why::Unresolved),
-    };
-    out.extend(broken.map(|why| (why, "redirect")));
-    let contacts = p.contacts();
-    if contacts.len() != 1 {
-        out.insert((Why::ContactCount, "redirect"));
-    }
-    if contacts.iter().any(|(url, _)| url == B) {
-        out.insert((Why::Followed, "redirect"));
+        if contacts.iter().any(|(url, _)| url == B) {
+            out.insert((Why::Followed, case));
+        }
     }
     out
 }
 
-fn check_all<S: Subject>(make: &dyn Fn() -> S) -> Violations {
+fn check_all<S: Subject>(make: &dyn Fn() -> S) -> Violations<Why> {
     let mut out = check_resolution(make);
     out.extend(check_outcomes(make));
     out
@@ -360,6 +370,8 @@ enum Mode {
     NoResponseIsOk,
     /// 3xx を内部で追う。
     FollowRedirect,
+    /// 307・308 だけを内部で追う。
+    FollowResending,
     /// 3xx を `Err(Redirected)` にする。
     RedirectAsError,
     /// 1 つの宛先への注入を全ての宛先へ広げる。
@@ -491,14 +503,21 @@ impl ModelHttp {
     /// 接続した後の結果。`Ok(None)` は応答なし。
     fn answer(&self, outcome: Injected) -> Result<Option<FixedReply>, OutboundError> {
         match outcome {
-            Injected::Respond(fixed) if (300..400).contains(&fixed.status) => match self.mode {
-                Mode::RedirectAsError => Err(OutboundError::Redirected),
-                Mode::FollowRedirect => {
+            Injected::Respond(fixed) if (300..400).contains(&fixed.status) => {
+                let follow = match self.mode {
+                    Mode::FollowRedirect => true,
+                    Mode::FollowResending => matches!(fixed.status, 307 | 308),
+                    _ => false,
+                };
+                if self.mode == Mode::RedirectAsError {
+                    Err(OutboundError::Redirected)
+                } else if follow {
                     self.contact(B, OUT_1);
                     Ok(Some(OK))
+                } else {
+                    Ok(Some(fixed))
                 }
-                _ => Ok(Some(fixed)),
-            },
+            }
             Injected::Respond(fixed) => Ok(Some(fixed)),
             Injected::Fail(_) if self.mode == Mode::FailureIsOk => Ok(Some(OK)),
             Injected::Fail(OutboundError::Timeout) if self.mode == Mode::TimeoutNeverResolves => {
@@ -687,6 +706,15 @@ fn mutants() -> Vec<(Mode, Vec<(Why, &'static str)>)> {
         (RetrySucceeded, "retry-mixed"),
     ]);
 
+    // 内部で追ったときの 3 件。
+    fn followed(cases: &[&'static str]) -> Vec<(Why, &'static str)> {
+        cases
+            .iter()
+            .flat_map(|&case| [(RedirectLost, case), (Followed, case), (ContactCount, case)])
+            .collect()
+    }
+    let redirects = REDIRECTS.map(|(case, _, _)| case);
+
     vec![
         (Mode::NoCheck, no_check),
         (Mode::FirstOnly, first_only),
@@ -716,15 +744,20 @@ fn mutants() -> Vec<(Mode, Vec<(Why, &'static str)>)> {
             Mode::NoResponseIsOk,
             vec![(NoResponseAccepted, "no-response")],
         ),
+        (Mode::FollowRedirect, followed(&redirects)),
         (
-            Mode::FollowRedirect,
-            vec![
-                (RedirectLost, "redirect"),
-                (Followed, "redirect"),
-                (ContactCount, "redirect"),
-            ],
+            Mode::FollowResending,
+            followed(&[
+                "redirect-307",
+                "redirect-308",
+                "redirect-307-post",
+                "redirect-308-post",
+            ]),
         ),
-        (Mode::RedirectAsError, vec![(WrongKind, "redirect")]),
+        (
+            Mode::RedirectAsError,
+            redirects.map(|case| (WrongKind, case)).to_vec(),
+        ),
         (
             Mode::SpreadFailure,
             [
@@ -748,7 +781,7 @@ fn host24_every_mutant_is_detected_with_its_violations() {
     assert!(cases.len() >= MIN_MUTANTS, "too few mutants");
     for (mode, expected) in cases {
         let got = check_all(&|| ModelHttp::new(mode));
-        let expected: Violations = expected.into_iter().collect();
+        let expected: Violations<Why> = expected.into_iter().collect();
         assert_eq!(got, expected, "{mode:?}");
     }
 }

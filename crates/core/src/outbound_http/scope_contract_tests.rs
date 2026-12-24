@@ -4,12 +4,9 @@
 //! 限界: 〔モック〕の単体試験で、上の ID を満たした根拠にも確定にもしない（`ACPT-7`・`CG-2`）。
 //! 違反は種別と場合の名前だけを持ち、URL・ヘッダ・本文を持たない（`SECR-23`・`SECR-30`）。
 
-use std::collections::BTreeSet;
-use std::future::Future;
-use std::pin::pin;
 use std::sync::Mutex;
-use std::task::{Context, Poll, Waker};
 
+use super::contract_support::{OK, Outcome, Violations, poll_n};
 use super::fake::{FakeOutboundHttp, FixedReply, Injected};
 use super::{
     ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
@@ -27,9 +24,6 @@ enum Why {
     RedirectPassed,
     Unresolved,
 }
-
-type Violations = BTreeSet<(Why, &'static str)>;
-type Outcome = Result<OutboundResponse, OutboundError>;
 
 /// 検査の対象。`None` は未解決。
 trait Gate {
@@ -70,11 +64,6 @@ const DENIED: [(&str, &str); 13] = [
     ("other-connection", OTHER),
 ];
 
-const OK: FixedReply = FixedReply {
-    status: 200,
-    headers: &[],
-    body: "ok",
-};
 /// 本文が別の宛先を指す応答。
 const POINTING: FixedReply = FixedReply {
     status: 200,
@@ -86,20 +75,6 @@ const MOVED: FixedReply = FixedReply {
     headers: &[("location", LOCATION_TARGET)],
     body: "moved",
 };
-
-const POLLS: usize = 8;
-
-/// 有限回だけ poll する。解決しなければ `None`。
-fn poll_n<T>(f: impl Future<Output = T>) -> Option<T> {
-    let mut f = pin!(f);
-    let mut cx = Context::from_waker(Waker::noop());
-    for _ in 0..POLLS {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return Some(v);
-        }
-    }
-    None
-}
 
 fn inner() -> FakeOutboundHttp {
     let extra = [BODY_TARGET, LOCATION_TARGET];
@@ -122,7 +97,7 @@ fn observe(gate: &impl Gate, http: &FakeOutboundHttp, url: &str) -> (Option<Outc
 }
 
 fn expect_sent(
-    out: &mut Violations,
+    out: &mut Violations<Why>,
     case: &'static str,
     (got, sent): (Option<Outcome>, Vec<String>),
     url: &str,
@@ -140,7 +115,7 @@ fn expect_sent(
 }
 
 fn expect_denied(
-    out: &mut Violations,
+    out: &mut Violations<Why>,
     case: &'static str,
     (got, sent): (Option<Outcome>, Vec<String>),
 ) {
@@ -157,7 +132,7 @@ fn expect_denied(
 }
 
 /// `HOST-8`: 登録した宛先だけを送り、応答の内容で広がらず、3xx を渡さない。
-fn check_scope<G: Gate>(make: &dyn Fn() -> G) -> Violations {
+fn check_scope<G: Gate>(make: &dyn Fn() -> G) -> Violations<Why> {
     let mut out = Violations::new();
     let (gate, http) = (make(), inner());
     for (case, url) in ACCEPTED {
@@ -428,7 +403,7 @@ fn host8_every_allowlist_mutant_is_detected_with_its_violations() {
     assert!(cases.len() >= MIN_MUTANTS, "too few mutants");
     for (mode, expected) in cases {
         let got = check_scope(&|| Mutant::new(mode));
-        let expected: Violations = expected.into_iter().collect();
+        let expected: Violations<Why> = expected.into_iter().collect();
         assert_eq!(got, expected, "{mode:?}");
     }
 }
