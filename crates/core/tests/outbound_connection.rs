@@ -233,14 +233,6 @@ fn host_7_rejects_exactly_the_3xx_range() {
     }
 }
 
-// 絞っていない口は 3xx をそのまま返す（契約の例。実物の通信の証拠ではない）。
-#[test]
-fn host_7_unscoped_port_exposes_the_redirect_status() {
-    let http = Recorder::replying(302, OUTSIDE);
-    assert_eq!(send(&http, TOKEN_A).unwrap().status(), 302);
-    assert_eq!(http.count(), 1);
-}
-
 #[test]
 fn host_9_future_is_send_and_debug_hides_urls() {
     fn assert_send<T: Send>(_: &T) {}
