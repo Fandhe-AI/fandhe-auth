@@ -155,7 +155,7 @@ spec の本文は転記せず ID で引く。
 | 4 | `cargo test -p fandhe-auth-core --locked jws_verify` | 0。162 件合格、失敗 0 |
 | 5 | `make lint`・`make build`・`make test`・`make check` | いずれも 0 |
 | 6 | `make secret-scan` | 0。検出 0 件 |
-| 7 | `make html-scan` | 2。違反 242 件で、この段の変更を外した `049c5582` と同じ件数。この段のファイルは出ない |
+| 7 | `make html-scan` | make は 2（走査の script は 1 = 違反あり）。違反 242 件で、この段の変更を外した `049c5582` と同じ件数。この段のファイルは出ない |
 
 ### 5. 限界と残り
 
