@@ -303,16 +303,19 @@ fn secr11_begin_proof_debug_is_fixed() {
 const PUT_CALLS: [&str; 2] = [".put(", "::put("];
 const STORE_CALL: [&str; 1] = ["store_flow_state("];
 
-/// `(相対パス, 本文)` のうち、注記でない行に `needles` のどれかを含むファイル。
-fn files_calling<'a>(sources: &'a [(String, String)], needles: &[&str]) -> Vec<&'a str> {
+/// `(相対パス, 本文)` ごとの、注記でない行に `needles` が現れる件数。0 件のファイルは除く。
+fn calls_by_file<'a>(sources: &'a [(String, String)], needles: &[&str]) -> Vec<(&'a str, usize)> {
     sources
         .iter()
-        .filter(|(_, src)| {
-            src.lines()
+        .map(|(name, src)| {
+            let count = src
+                .lines()
                 .filter(|l| !l.trim_start().starts_with("//"))
-                .any(|l| needles.iter().any(|n| l.contains(n)))
+                .map(|l| needles.iter().map(|n| l.matches(n).count()).sum::<usize>())
+                .sum();
+            (name.as_str(), count)
         })
-        .map(|(name, _)| name.as_str())
+        .filter(|(_, count)| *count > 0)
         .collect()
 }
 
@@ -339,26 +342,33 @@ fn production_sources() -> Vec<(String, String)> {
     out
 }
 
-// HOST-5: 型で縛れない `put` の直接の呼び出しが本番に増えていないことを固定する。
+// HOST-5: 型で縛れない `put` の直接の呼び出しが本番に増えていないことを、ファイルごとの件数で固定する。
+// `store_flow_state(` の `flow_store.rs` の 1 件は定義の行。
 // 限界: 字句の走査で、別名の取り込み・マクロ・関数の値渡しを経た呼び出しは見ない。
 #[test]
 fn host5_only_the_checked_path_reaches_put() {
     let mut sources = production_sources();
-    assert_eq!(files_calling(&sources, &PUT_CALLS), ["flow_store.rs"]);
+    assert_eq!(calls_by_file(&sources, &PUT_CALLS), [("flow_store.rs", 1)]);
     assert_eq!(
-        files_calling(&sources, &STORE_CALL),
-        ["flow_store.rs", "start.rs"]
+        calls_by_file(&sources, &STORE_CALL),
+        [("flow_store.rs", 1), ("start.rs", 1)]
     );
+    // 陽性対照: 既に呼んでいるファイルに足した 2 件目と、別のファイルの呼び出し。
+    for (name, src) in &mut sources {
+        if name == "flow_store.rs" || name == "start.rs" {
+            src.push_str("\nstore.put(&k, s);\nstore_flow_state(&v, k, s);");
+        }
+    }
     sources.push((
         "planted.rs".to_string(),
-        "store.put(&k, s);\nstore_flow_state(&v, k, s);".to_string(),
+        "FlowStateStore::put(&store, &k, s);\nstore_flow_state(&v, k, s);".to_string(),
     ));
     assert_eq!(
-        files_calling(&sources, &PUT_CALLS),
-        ["flow_store.rs", "planted.rs"]
+        calls_by_file(&sources, &PUT_CALLS),
+        [("flow_store.rs", 2), ("start.rs", 1), ("planted.rs", 1)]
     );
     assert_eq!(
-        files_calling(&sources, &STORE_CALL),
-        ["flow_store.rs", "start.rs", "planted.rs"]
+        calls_by_file(&sources, &STORE_CALL),
+        [("flow_store.rs", 2), ("start.rs", 2), ("planted.rs", 1)]
     );
 }

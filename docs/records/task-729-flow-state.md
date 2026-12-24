@@ -48,7 +48,7 @@ spec の本文・Issue 本文は写さず、ID で引く。
 
 1. 開始: 登録済みの接続だけを選べる（`PLG-1`）。`state` は 128 ビット以上（`PLG-5`）。期限は `FlowTtl::from_config` の検査を通した `FlowExpiry` だけを受ける（`HOST-17`・`PLG-4`）。
 2. `store_flow_state` が成功してから IdP へリダイレクトする。保存できない・既存の鍵は全て拒否（fail-closed）。
-  - 2026-12-24 追記（#7776）: `store_flow_state` は保存の前に秘密の確かめの印 `BeginSecretsVerified` が要る（`HOST-5`。順序は `external_login/start.rs`）。
+    - 2026-12-24 追記（#7776）: `store_flow_state` は保存の前に秘密の確かめの印 `BeginSecretsVerified` が要る（`HOST-5`。順序は `external_login/start.rs`）。
 3. 完了: `consume_flow_state` を先に行い、1 回だけにする（`PLG-3`）。期限は `now < expires_at` のときだけ有効。後段で失敗しても消費は戻らない。
 4. `verify_browser_binding` で結び付けを照合する（`PLG-2` の (1)）。
 5. `verify_completion_target` で接続・目的を照合する（`PLG-1`・`PLG-2` の (3)(4)）。
