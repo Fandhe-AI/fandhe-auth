@@ -5,13 +5,16 @@
 use std::future::{Future, ready};
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
+use super::lifetime::SessionAbsoluteLifetime;
 use super::record_passkey_reauthentication;
 use super::{CompletedLogin, SessionAuthError, SessionCreateError, SessionReauthError};
 use super::{ReauthTrigger, authenticate_presented_session, reauthenticate_session};
 use super::{complete_login_session, session_value_hash};
+use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, CredentialId, NewCredential, NewRecoveryCode,
     PresentedRecoveryCode, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
@@ -44,6 +47,17 @@ impl Rng for FailingRng {
 }
 
 pub(crate) const EXPIRY: i64 = 10_000;
+
+/// 本番の検査（`from_config`）を通した長さ。
+pub(crate) fn lifetime_of_ms(millis: u64) -> SessionAbsoluteLifetime {
+    let config = AuthConfig::new().with_session_absolute_lifetime(Duration::from_millis(millis));
+    SessionAbsoluteLifetime::from_config(&config).expect("within the limit")
+}
+
+/// 作成時刻が `at_ms` の行の期限が `EXPIRY` になる長さ。
+pub(crate) fn lifetime_until_expiry(at_ms: i64) -> SessionAbsoluteLifetime {
+    lifetime_of_ms(u64::try_from(EXPIRY - at_ms).expect("before the expiry"))
+}
 
 pub(crate) fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
@@ -194,6 +208,14 @@ impl Model {
         self.add(value, principal, expires_at_ms, revoked);
         let mut rows = self.rows.lock().unwrap();
         rows.last_mut().expect("added").scope = Some(SessionScope::Standard);
+    }
+
+    /// `value` の行の絶対期限（試験の読み出し）。
+    fn expiry_of(&self, value: &SecretString) -> i64 {
+        let id = Self::presented_row(&presented(value));
+        let rows = self.rows.lock().unwrap();
+        let row = rows.iter().find(|r| r.id.expose() == id.expose());
+        row.expect("row").expires_at_ms
     }
 
     /// 行の系譜 ID（行の順）。行数の確認にも使う。
@@ -596,7 +618,7 @@ pub(crate) struct Request<'a> {
     pub(crate) lineage: u8,
     pub(crate) principal: u8,
     pub(crate) at_ms: i64,
-    pub(crate) expires_at_ms: i64,
+    pub(crate) lifetime: SessionAbsoluteLifetime,
 }
 
 pub(crate) fn run(
@@ -609,7 +631,7 @@ pub(crate) fn run(
         lineage: SessionLineageId::new(vec![request.lineage]).expect("lineage"),
         principal: person(request.principal),
         completed_at_ms: request.at_ms,
-        expires_at_ms: request.expires_at_ms,
+        lifetime: request.lifetime,
     };
     block_on(complete_login_session(
         model,
@@ -634,7 +656,7 @@ fn complete(
             lineage: seed,
             principal: 1,
             at_ms: 100,
-            expires_at_ms: EXPIRY,
+            lifetime: lifetime_until_expiry(100),
         },
     )
 }
@@ -785,6 +807,32 @@ fn presented_session_is_rotated_in_one_operation() {
     assert!(authenticated(&model, &new) == Ok(person(1)), "new value");
 }
 
+// SESS-18: 回転で作る行の期限は今回の完了時刻 + S_max で、旧い行の期限・再認証の時刻を起点にしない。
+#[test]
+fn rotated_row_expires_from_its_own_creation() {
+    // 旧い行の期限が、新しい期限より前と後の両方。
+    for old_expiry in [2_000, 50_000_000] {
+        let model = Model::default();
+        let first = foreign_value(62);
+        model.add_standard(&first, 1, old_expiry, false);
+        let old = renew_by_reauthentication(&model, &first, 63, 700);
+        let new = run(
+            &model,
+            Some(&old),
+            Request {
+                rng: &FixedRng::new(1),
+                lineage: 1,
+                principal: 1,
+                at_ms: 1_500,
+                lifetime: lifetime_of_ms(3_600_000),
+            },
+        )
+        .expect("completed");
+        assert!(model.expiry_of(&new) == 3_601_500, "from this completion");
+        assert!(model.expiry_of(&old) == old_expiry, "old row unchanged");
+    }
+}
+
 #[test]
 fn another_principals_presented_session_is_revoked() {
     let model = Model::default();
@@ -807,12 +855,12 @@ fn rng_failure_and_inverted_window_keep_the_old_session() {
     let cases: [(&dyn Rng, i64, SessionCreateError); 2] = [
         (
             &FailingRng,
-            EXPIRY,
+            100,
             SessionCreateError::Random(RngError::Unavailable),
         ),
-        (&fixed, 100, SessionCreateError::Window),
+        (&fixed, i64::MAX, SessionCreateError::Window),
     ];
-    for (rng, expires_at_ms, want) in cases {
+    for (rng, at_ms, want) in cases {
         let r = run(
             &model,
             Some(&old),
@@ -820,8 +868,8 @@ fn rng_failure_and_inverted_window_keep_the_old_session() {
                 rng,
                 lineage: 1,
                 principal: 1,
-                at_ms: 100,
-                expires_at_ms,
+                at_ms,
+                lifetime: lifetime_of_ms(1),
             },
         );
         assert!(r.err() == Some(want), "rejected");
@@ -948,7 +996,7 @@ fn a_store_without_rotation_fails_closed() {
         lineage: SessionLineageId::new(vec![1]).expect("lineage"),
         principal: person(1),
         completed_at_ms: 100,
-        expires_at_ms: EXPIRY,
+        lifetime: lifetime_until_expiry(100),
     };
     let r = block_on(complete_login_session(
         &store,

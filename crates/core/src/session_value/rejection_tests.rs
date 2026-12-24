@@ -5,7 +5,8 @@ use fandhe_auth_secret::SecretString;
 
 use super::SessionAuthError;
 use super::completion_tests::{
-    EXPIRY, Model, Request, authenticated_at, foreign_value, grant_standard, person, run,
+    Model, Request, authenticated_at, foreign_value, grant_standard, lifetime_until_expiry, person,
+    run,
 };
 use crate::ports::fixed::FixedRng;
 
@@ -53,7 +54,7 @@ pub(crate) fn finish(
             lineage,
             principal,
             at_ms: DONE,
-            expires_at_ms: EXPIRY,
+            lifetime: lifetime_until_expiry(DONE),
         },
     )
     .expect("completed")

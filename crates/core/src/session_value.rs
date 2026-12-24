@@ -7,7 +7,7 @@
 //! 要求ごとの照会の入口は `authenticate_presented_session`（TASK-213 4/8。`SESS-9`）。
 //! 再認証の時刻の記録の入口は `record_passkey_reauthentication`（TASK-213 5/8。`SESS-13`）。
 //! 引き継ぐ再認証で値を替える入口は `reauthenticate_session`（TASK-219 1/8。`SESS-12`）。
-//! 絶対期限の長さの検査は `lifetime`（TASK-223 1/8。`SESS-18`）。
+//! 絶対期限の長さの検査と期限の計算は `lifetime`（TASK-223。`SESS-18`）。
 //! 復旧で入ったセッションは引き継ぐ形の対象外で、保存先の書き込みが通常のスコープだけを受ける（`SESS-12` の (6)・`LIFE-29`）。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
 
@@ -26,6 +26,8 @@ use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
 use crate::keyless_hash::{HighEntropyKind, KeylessSha256Hash};
 use crate::ports::{Rng, RngError};
+
+use self::lifetime::SessionAbsoluteLifetime;
 
 /// 乱数部のバイト数。仮の値で決める人は利用者（spec が定めるのは 128 ビット以上まで。`SECR-34`）。
 // TODO(TASK-213): 長さは仮の値。人の決定待ち。
@@ -104,7 +106,7 @@ pub(crate) fn session_value_hash(
 /// ログイン直後のセッション作成の失敗。値は持たない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionCreateError {
-    /// 期限が作成時刻以前。乱数もストアも使わずに拒否する（fail-closed）。
+    /// 期限の時刻を表せない（桁あふれ）。乱数もストアも使わずに拒否する（fail-closed）。
     Window,
     /// 乱数の失敗。ストアは呼ばない（`HOST-2`）。
     Random(RngError),
@@ -117,7 +119,8 @@ pub(crate) struct CompletedLogin {
     pub(crate) lineage: SessionLineageId,
     pub(crate) principal: PrincipalId,
     pub(crate) completed_at_ms: i64,
-    pub(crate) expires_at_ms: i64,
+    /// 検査済みの S_max。期限の時刻は受けず、`completed_at_ms` から計算する（`SESS-18`）。
+    pub(crate) lifetime: SessionAbsoluteLifetime,
 }
 
 /// 保存する行と、保存に成功したときだけ渡す平文を作る。ストアは呼ばない。
@@ -126,9 +129,10 @@ fn prepare_session(
     sha: &dyn Sha256Port,
     login: CompletedLogin,
 ) -> Result<(SessionRecord, SecretString), SessionCreateError> {
-    if login.expires_at_ms <= login.completed_at_ms {
-        return Err(SessionCreateError::Window);
-    }
+    let expires_at_ms = login
+        .lifetime
+        .expires_at_ms(login.completed_at_ms)
+        .ok_or(SessionCreateError::Window)?;
     let mut issued = issue_session_value(rng, sha).map_err(SessionCreateError::Random)?;
     // 平文は 1 回だけ取り出せる。到達しない `None` は値を作らず失敗に畳む（fail-closed）。
     let plaintext = issued
@@ -139,7 +143,7 @@ fn prepare_session(
         login.principal,
         issued.into_hash(),
         login.completed_at_ms,
-        login.expires_at_ms,
+        expires_at_ms,
     );
     Ok((record, plaintext))
 }
@@ -166,7 +170,7 @@ async fn store_session<S: SessionStore>(
 ///
 /// # Errors
 ///
-/// 期限の逆転・乱数の失敗・ストアの失敗。
+/// 期限の桁あふれ・乱数の失敗・ストアの失敗。
 pub(crate) async fn complete_login_session<S: SessionStore>(
     store: &S,
     rng: &dyn Rng,
@@ -323,7 +327,7 @@ pub(crate) async fn reauthenticate_session<S: SessionStore>(
 ///
 /// # Errors
 ///
-/// 期限の逆転・乱数の失敗・ストアの失敗。
+/// 期限の桁あふれ・乱数の失敗・ストアの失敗。
 #[cfg(test)]
 async fn create_login_session<S: SessionStore>(
     store: &S,
@@ -332,13 +336,13 @@ async fn create_login_session<S: SessionStore>(
     lineage: SessionLineageId,
     principal: PrincipalId,
     created_at_ms: i64,
-    expires_at_ms: i64,
+    lifetime: SessionAbsoluteLifetime,
 ) -> Result<SecretString, SessionCreateError> {
     let login = CompletedLogin {
         lineage,
         principal,
         completed_at_ms: created_at_ms,
-        expires_at_ms,
+        lifetime,
     };
     let (record, plaintext) = prepare_session(rng, sha, login)?;
     store_session(store, record).await?;
