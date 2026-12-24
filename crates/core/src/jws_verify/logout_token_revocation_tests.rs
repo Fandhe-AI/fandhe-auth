@@ -2,7 +2,7 @@
 //! 照合の相手は、同じクライアントのアクセストークンと ID トークンの検証を通ったペイロードから読み戻した値。
 //! ID トークンは試験の中で作る最小の形で、本番の発行の経路（TASK-284）ではない。失効は試験の中の状態の遷移で表す。
 //! `jti` は失効の時点で通知ごとに乱数 16 バイトで採番し、検証後に読み戻した値の重複を数える。
-//! この採番と文字列への写しは試験の中だけのもの。本番の採番・事象への固定・再送での不変は TASK-380。
+//! この採番は試験の中だけのもの。文字列への写しは本体の組み立てで、再送での不変は `logout_token_resend_tests.rs`。
 //! 範囲外: 期限の長さ・送出・保存した `sid`・`sub` を引く経路（`CLM-41`。結線は TASK-708。通知の側は同じ鍵から導き直す）。
 //! 合格しても `RVPG-7` を満たしたことにはならない（ACPT-7）。失敗の表示は件数と固定のラベルだけ（SECR-23）。
 
@@ -283,12 +283,11 @@ fn notify(
     let sid = derive_sid(&session.lineage, value_client, &side.sid_port).expect("sid");
     let sector = SubjectSector::ClientIdDeemed(value_client);
     let sub = derive_sub(&session.principal, &sector, &side.sub_port).expect("sub");
-    let jti = base64url::encode(jtis[client_index].as_bytes());
     let claims = LogoutTokenClaims::new(LogoutTokenClaimParts {
         iss: ISS,
         sub: sub.as_str(),
         aud,
-        jti: &jti,
+        jti: &jtis[client_index],
         sid: sid.as_str(),
     })
     .expect("logout claims");
@@ -327,7 +326,8 @@ fn notify(
     tally.sub_vs_id += usize::from(notice.sub != tokens.id.sub);
 
     let read_jti = decode_string(member(&payload, "jti")).expect("jti");
-    tally.jti_mismatch += usize::from(read_jti != jti);
+    let expected_jti = base64url::encode(jtis[client_index].as_bytes());
+    tally.jti_mismatch += usize::from(read_jti != expected_jti);
     Some(read_jti)
 }
 

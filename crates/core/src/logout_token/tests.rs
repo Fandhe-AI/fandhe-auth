@@ -2,12 +2,15 @@
 
 use super::*;
 use crate::auth_config::AuthConfig;
-use crate::dpop::json_shape::top_level_members;
+use crate::db_contract::OutboxJti;
+use crate::dpop::json_shape::{decode_string, top_level_members};
 use crate::purity_frame::{Generated, config, same_output};
 use proptest::prelude::*;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 const NOW_MS: i64 = 1_700_000_000_000;
+static JTI: LazyLock<OutboxJti> = LazyLock::new(|| OutboxJti::new(b"jti-1".to_vec()).expect("jti"));
 
 /// 既定の許容幅のまま、期限の長さだけを変えた設定から作る。
 fn lifetime(secs: u64) -> LogoutTokenLifetime {
@@ -35,7 +38,7 @@ fn parts() -> LogoutTokenClaimParts<'static> {
         iss: "https://issuer.example",
         sub: "user-1",
         aud: "client-a",
-        jti: "jti-1",
+        jti: &JTI,
         sid: "sid-1",
     }
 }
@@ -57,11 +60,10 @@ fn builds_with_valid_parts() {
 
 #[test]
 fn empty_string_fields_are_rejected() {
-    let cases: [fn(&mut LogoutTokenClaimParts<'static>); 5] = [
+    let cases: [fn(&mut LogoutTokenClaimParts<'static>); 4] = [
         |p| p.iss = "",
         |p| p.sub = "",
         |p| p.aud = "",
-        |p| p.jti = "",
         |p| p.sid = "",
     ];
     for f in cases {
@@ -69,6 +71,41 @@ fn empty_string_fields_are_rejected() {
         f(&mut p);
         assert_eq!(LogoutTokenClaims::new(p).err(), Some(LogoutTokenBuildError));
     }
+}
+
+/// 指定のバイト列の `jti` で組み立て、ペイロードから読み戻す。
+fn jti_claim_of(bytes: &[u8]) -> String {
+    let jti = OutboxJti::new(bytes.to_vec()).expect("jti");
+    let claims = LogoutTokenClaims::new(LogoutTokenClaimParts {
+        jti: &jti,
+        ..parts()
+    })
+    .unwrap();
+    let json = payload_of(&claims, NOW_MS);
+    let members = top_level_members(json.expose()).unwrap();
+    let raw = members.iter().find(|m| m.key == "jti").unwrap().raw;
+    decode_string(raw).expect("jti")
+}
+
+/// `RVPG-8`: 同じバイト列からは同じ `jti` になり、違うバイト列は区別される。
+#[test]
+fn rvpg8_jti_claim_is_determined_by_the_outbox_jti() {
+    assert!(jti_claim_of(b"jti-1") == "anRpLTE", "fixed spelling");
+    assert!(jti_claim_of(b"jti-1") == jti_claim_of(b"jti-1"), "same");
+    assert!(jti_claim_of(b"jti-1") != jti_claim_of(b"jti-2"), "distinct");
+}
+
+/// パディングありの base64 で `+`・`/` になるバイト列と引用符も、base64url の文字だけになる。
+#[test]
+fn jti_claim_uses_only_the_base64url_alphabet() {
+    assert!(jti_claim_of(&[0xfb, 0xff, 0x22]) == "-_8i", "url safe");
+    let all: Vec<u8> = (0..=u8::MAX).collect();
+    assert!(
+        jti_claim_of(&all)
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "alphabet"
+    );
 }
 
 #[test]
