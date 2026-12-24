@@ -1,6 +1,6 @@
 //! 設定の検査関数の入口（`HOST-17`・`D-2026-12-19-2` の (3)(b)(ii)）。
 //!
-//! 未設定の項目と、各領域の既存の検査が拒否する値を、項目名つきで拒否する。I/O はしない（`HOST-22`）。
+//! 未設定の項目、各領域の検査が拒否する値、時間の境界と関係式（`time_rules`）を破る値を、項目名つきで拒否する。I/O はしない（`HOST-22`）。
 //! 拒否された設定で起動しないことの実行は組込み先の担当で、本体は `Result` を返すまで。
 //! 名前・置き場・最初の 1 件だけを返す形は仮称・〔提案〕で、人の確認待ち。
 //!
@@ -9,7 +9,8 @@
 
 use core::fmt;
 
-use super::AuthConfig;
+use super::{AuthConfig, time_rules};
+use crate::clock_offset::{TSkew, TSkewError};
 use crate::db_contract::{OutboxLeaseError, outbox_lease_ms};
 use crate::delivered_code::{CodeFormat, CodeFormatError};
 use crate::external_login::flow_ttl::{FlowTtl, FlowTtlError};
@@ -19,7 +20,7 @@ use crate::status_observer::timing::{StatusTiming, StatusTimingError};
 
 /// [`AuthConfig::validate`] を通った設定（仮称）。欄は非公開で、`validate` でしか作れない。
 ///
-/// まだ検査していない境界がある（`TODO(#5295)`〜`TODO(#5297)`）。この型があることは `HOST-17` を
+/// まだ検査していない境界がある（`TODO(#5296)`・`TODO(#5297)`。登録の寿命の上限もここでは見ない）。この型があることは `HOST-17` を
 /// 満たしたことを意味しない（`ACPT-7`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
@@ -96,40 +97,51 @@ impl std::error::Error for ConfigError {}
 impl AuthConfig {
     /// 設定を検査する（仮称）。範囲の外は丸めず、既定値で埋めずに拒否する（fail-closed。`HOST-17`）。
     ///
-    /// `Ok` でも、R・F・B の関係式と `first_passkey_grant_ttl` の範囲はまだ検査していない（`TODO(#5295)`）。
-    /// `max_partition`・`status_probe_interval` などの長さ 0 の拒否もまだ（`TODO(#5295)`）。
+    /// `Ok` でも、試行の制限と、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`）は検査していない（`TODO(#5296)`・`TODO(#5297)`）。
     ///
     /// # Errors
     ///
-    /// 未設定か、各領域の検査が拒否する値があるとき。最初に見つけた 1 件の [`ConfigError`] を返す。
+    /// 未設定か、範囲・関係式を破る値があるとき。未設定を先に見て、最初に見つけた 1 件の [`ConfigError`] を返す。
     pub fn validate(&self) -> Result<ValidConfig, ConfigError> {
         // `..` を使わない。欄を足したら、ここの検査の見直しをコンパイルで強いる。
         let Self {
-            // TODO(#5295): R ≥ F ≥ B。
             notice_retry_cutoff: _,
-            // TODO(#5295): R ≥ F ≥ B。
             change_feed_retention: _,
             max_partition,
             first_passkey_grant_ttl,
-            status_probe_interval: _,
-            status_snapshot_max_age: _,
-            external_login_flow_ttl: _,
-            outbox_lease: _,
+            status_probe_interval,
+            status_snapshot_max_age,
+            external_login_flow_ttl,
+            outbox_lease,
             delivered_code_length: _,
             delivered_code_alphabet: _,
             logout_token_lifetime: _,
             logout_receiver_clock_skew: _,
             session_absolute_lifetime: _,
+            session_idle_timeout: _,
+            session_touch_interval: _,
+            reauth_window: _,
+            passkey_state_ttl: _,
+            pending_authz_ttl: _,
+            clock_skew: _,
+            rp_iat_future_tolerance,
         } = self;
 
         require("max_partition", *max_partition)?;
         require("first_passkey_grant_ttl", *first_passkey_grant_ttl)?;
+        require("status_probe_interval", *status_probe_interval)?;
+        require("status_snapshot_max_age", *status_snapshot_max_age)?;
+        require("external_login_flow_ttl", *external_login_flow_ttl)?;
+        require("outbox_lease", *outbox_lease)?;
+        require("rp_iat_future_tolerance", *rp_iat_future_tolerance)?;
         StatusTiming::from_config(self).map_err(status_error)?;
         FlowTtl::from_config(self).map_err(flow_error)?;
         outbox_lease_ms(self).map_err(outbox_error)?;
         CodeFormat::from_config(self).map_err(code_error)?;
         LogoutTokenLifetime::from_config(self).map_err(logout_error)?;
         SessionAbsoluteLifetime::from_config(self).map_err(session_error)?;
+        TSkew::from_config(self).map_err(skew_error)?;
+        time_rules::check(self)?;
 
         Ok(ValidConfig {
             config: self.clone(),
@@ -137,11 +149,11 @@ impl AuthConfig {
     }
 }
 
-fn require<T>(item: &'static str, value: Option<T>) -> Result<T, ConfigError> {
+pub(super) fn require<T>(item: &'static str, value: Option<T>) -> Result<T, ConfigError> {
     value.ok_or(rejected(item, ConfigErrorKind::Unset))
 }
 
-fn rejected(item: &'static str, kind: ConfigErrorKind) -> ConfigError {
+pub(super) fn rejected(item: &'static str, kind: ConfigErrorKind) -> ConfigError {
     ConfigError { item, kind }
 }
 
@@ -150,6 +162,7 @@ fn status_error(error: StatusTimingError) -> ConfigError {
     match error {
         StatusTimingError::ProbeIntervalUnset => rejected("status_probe_interval", Unset),
         StatusTimingError::MaxAgeUnset => rejected("status_snapshot_max_age", Unset),
+        StatusTimingError::ProbeIntervalTooShort => rejected("status_probe_interval", TooShort),
         StatusTimingError::MaxAgeShorterThanProbeInterval => {
             rejected("status_snapshot_max_age", TooShort)
         }
@@ -203,4 +216,12 @@ fn session_error(error: SessionAbsoluteLifetimeError) -> ConfigError {
         SessionAbsoluteLifetimeError::TooShort => ConfigErrorKind::TooShort,
     };
     rejected("session_absolute_lifetime", kind)
+}
+
+fn skew_error(error: TSkewError) -> ConfigError {
+    let kind = match error {
+        TSkewError::TooLong => ConfigErrorKind::TooLong,
+        TSkewError::TooShort => ConfigErrorKind::TooShort,
+    };
+    rejected("clock_skew", kind)
 }
