@@ -8,7 +8,7 @@
 //! - キーの登録は受理の後だけ。拒否・取得の失敗ではキーもログも変わらない。
 //! - 本人単位の項目（RVPG-41）は `jti` があっても適用の対象外。
 //!
-//! この stub の試験の合格で RVPG-8 は確定にならない（ACPT-7・A-2026-10-28-9）。実物との差は `docs/stubs/rp-stub.md`。
+//! この stub の試験の合格は RVPG-8 の確定の範囲を広げない（ACPT-7・A-2026-10-28-9）。実物との差は `docs/stubs/rp-stub.md`。
 
 use std::collections::HashSet;
 
