@@ -173,3 +173,70 @@ spec・issue の本文は写さず ID で引く（`CSRF-2`・`CSRF-3`・`D-2026-
 - Gate 無しの構成での別サイトからのブラウザ試行は流していない（5/8 から引き継ぎ）。
 - 結果は〔仮想〕。実機・Safari・組込み先の本番の経路・Gate の登録の確認に数えない。`CSRF-2`・`CSRF-3`・`CSRF-6` を満たした・確定とは書かない
   （ACPT-7・ACPT-8・`D-2026-12-19-11`）。
+
+## Firefox の実行（2026-12-23。#624・#7614）
+
+使い捨ての Docker コンテナの中で Firefox の E2E を流した記録（利用者の許可による）。結果は〔仮想〕の認証器でのもので、実機・Safari・組込み先の本番の経路に数えない（`ACPT-7`・`ACPT-8`）。
+受け入れの判定は人が行う（`ACPT-7`）。この節は判定を記録しない。上の節の「Firefox は未実行（未検証）」は各記録の時点の文で、書き換えない。
+
+### 版と照合
+
+| 対象 | 版 | 照合 |
+| --- | --- | --- |
+| Firefox | 158.0.1（linux-x86_64） | Mozilla の release の `SHA256SUMS` と一致。`SHA256SUMS.asc` の署名を確かめた（署名の副鍵の指紋は Mozilla のセキュリティブログ、主鍵の指紋は keys.openpgp.org の値と一致） |
+| geckodriver | 0.37.1（linux64） | GitHub の release の asset の digest と一致（`sha256:e815130ea95983e162ae91843b48d3a3ce991735635fce83a647afde21e09f7e`） |
+| Rust のイメージ | `rust:1.100.0` | `sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254` |
+
+geckodriver は `.asc` の署名では確かめられず、digest だけで照合した（署名した副鍵は、鍵の漏えいを理由に失効している）。digest は配布元と同じ GitHub が出す値である。
+
+コンテナは CPU 4・メモリ 8 GiB・共有メモリ 2 GiB、root でない利用者、ポートの公開なし。Docker の中では Firefox の sandbox の一部が使えなかった
+（`firefox --version` で `Sandbox: CanCreateUserNamespace() clone() failure: EPERM` が出た）。検証を外す引数・pref は足していない。
+
+### 直す前（コミット `028f6926`）
+
+`scripts/e2e-firefox.sh` を 3 回流し、3 回とも終了コード 101（止まった試験は `firefox_registration`・`firefox_conformance_login`・`firefox_registration`）。
+ハーネスの id の検査が `_` を受けず、geckodriver が返す base64url の仮想認証器の ID を拒否していたと読んだ
+（手で 200 個作ると 109 個が `_` を含んだ。ハーネスは拒否した値を出さないので、拒否そのものは直接見ていない）。
+panic した失敗は、認証器を作る箇所の `CommandFailed` だった。30 モジュールの試験で落ちたモジュール（上の 2 回目の実行では 15 件）は種類（`CommandFailed`）だけが出て場所は出ず、同じ原因と読んだ。
+
+スクリプトとは別に、直す前に target ごとに 3 巡流した（同じ `cargo test`）。21 回中 9 回が終了コード 101（`firefox_registration` 3・`firefox_conformance_login` 3・`firefox_nojs` 2・`firefox_authentication` 1）。
+
+### 直した後（コミット `ed79d346` に #7614 の `webdriver.rs` の変更を当てた状態。ファイルの blob は `fcbed7a8`）
+
+`scripts/e2e-firefox.sh` を 3 回流し、3 回とも終了コード 0。版と照合は上の表と同じ。
+この後に `webdriver.rs` のコメントと単体テストを直した（記録の時点の blob との差はコメントと `#[cfg(test)]` の中だけで、Firefox も Chrome も流し直していない）。
+既定から変えて渡した環境変数は `CARGO_TARGET_DIR`・`CARGO_BUILD_JOBS=4`・`CARGO_HOME`（コンテナは `--init` 付き）。直す前の実行も同じ。
+
+| target | 件数 | 1 回目 | 2 回目 | 3 回目 |
+| --- | --- | --- | --- | --- |
+| `firefox_registration` | 1 | 1 passed | 1 passed | 1 passed |
+| `firefox_authentication` | 2 | 2 passed | 2 passed | 2 passed |
+| `firefox_conformance_login` | 2 | 2 passed | 2 passed | 2 passed |
+| `firefox_invite_start` | 1 | 1 passed | 1 passed | 1 passed |
+| `firefox_sso_sub_sid` | 1 | 1 passed | 1 passed | 1 passed |
+| `firefox_csrf_attack_env` | 6 | 6 passed | 6 passed | 6 passed |
+| `firefox_nojs` | 1 | 1 passed | 1 passed | 1 passed |
+
+`firefox_csrf_attack_env` の 6 件は、上の「8/8 全体の実行」の表の 6 項目の Firefox の試験である。
+
+### スクリプトの対象外（別に各 1 回。`cargo test -p fandhe-auth-e2e-harness --locked --test <名前>`）
+
+- `firefox_component`（1 回目）: `--ignored` を付けて流し、0 passed・5 filtered out（終了コード 0。試験は流れていない）。
+- `firefox_component`（`#[ignore]` の試験は無いので、`--ignored` を付けずに流し直した）: 5 passed。
+- `firefox_handle_less`（`-- --ignored --test-threads=1 --show-output`）: 終了コード 101。6 passed・1 failed。
+  失敗は `h3_conditional_handle_less_login_firefox` で、登録は 10/10 成功、conditional の認証は 10/10 が `harness_timeout`（応答がハーネスの 10 秒の期限内に返らない）。
+- `h4_h3_non_resident_conditional_is_not_accepted_firefox` は通ったが、handle なしの認証は 10/10 が `harness_timeout` だった（対照のハンドル入力の認証は 10/10 成功）。
+  conditional の認証が H3 でも返らないため、この結果は Firefox が拒否したことを示さない。
+
+### 同じ状態の Chrome（コンテナの外）
+
+`make e2e-chrome` は終了コード 0（7 target の合計 14 passed・0 failed。`chromedriver --version` の出力は ChromeDriver 159.0.8154.58）。
+
+### 人に伺ったこと
+
+次の 2 点は `docs/harness/e2e.md` の決まりにより人に伺い、利用者が 2026-12-24 にどちらも認めた（#7614 の同日のコメント。ほかの問いと合わせた一括の答え）。伺う前に検査を直して流したので、順序は決まりのとおりではなかった。
+
+- ID の検査に `_` を足すこと。`/`・`.`・`%` などは今までどおり拒否する。
+- 環境変数（`CARGO_BUILD_JOBS`・`CARGO_HOME`・`CARGO_TARGET_DIR`）を既定から変えて流した「直した後」の 3 回を、記録に数えること。コメントの言い方は「並列数と置き場の設定」で、変数名への当てはめは記録者の読み。
+
+`firefox_handle_less` の失敗は、この答えの対象ではない。記録に数えることは、成果の受け入れの判定ではない（`ACPT-7`）。
