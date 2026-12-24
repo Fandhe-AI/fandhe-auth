@@ -331,3 +331,59 @@ fn lifetime_error_does_not_show_values() {
         assert!(!shown.chars().any(|c| c.is_ascii_digit()), "value shown");
     }
 }
+
+/// 最上位か `events` のメンバー名に PoC の仮の接頭辞があるか。`iss` の後ろに付く形も見る。
+fn has_poc_member_name(json: &str) -> bool {
+    names(json)
+        .into_iter()
+        .chain(names(events_of(json)))
+        .any(|n| n.to_ascii_lowercase().contains("urn:fandhe:poc"))
+}
+
+/// `RVPG-13`: 発行するペイロードに PoC の仮の名前が無い。〔モック〕
+#[test]
+fn rvpg13_issued_notice_has_no_poc_names() {
+    for iss in ["https://issuer.example", "https://other.example/tenant"] {
+        let p = LogoutTokenClaimParts { iss, ..parts() };
+        let json = payload_of(&LogoutTokenClaims::new(p).unwrap(), NOW_MS);
+        assert!(!has_poc_member_name(json.expose()), "PoC member name");
+        assert!(
+            !json
+                .expose()
+                .to_ascii_lowercase()
+                .contains("urn:fandhe:poc"),
+            "PoC name in payload"
+        );
+    }
+}
+
+/// `RVPG-13`: 独自のイベント名は標準のイベント名と別のメンバーになる。重複があれば [`names`] が落ちる。〔モック〕
+#[test]
+fn rvpg13_own_event_does_not_collide_with_the_standard_event() {
+    const STANDARD: &str = "http://schemas.openid.net/event/backchannel-logout";
+    let json = payload_of(&LogoutTokenClaims::new(parts()).unwrap(), NOW_MS);
+    let events = names(events_of(json.expose()));
+    assert!(events.len() == 2, "member count");
+    assert!(events[0] != events[1], "distinct");
+    let own: Vec<&str> = events
+        .iter()
+        .map(String::as_str)
+        .filter(|n| *n != STANDARD)
+        .collect();
+    assert!(
+        own == ["https://issuer.example/event/session-revoked"],
+        "own event name"
+    );
+}
+
+#[test]
+fn rvpg13_poc_name_detector_finds_a_poc_member() {
+    for json in [
+        r#"{"events":{"urn:fandhe:poc:made-up":{}}}"#,
+        r#"{"events":{"https://issuer.example/URN:Fandhe:PoC:made-up":{}}}"#,
+        r#"{"urn:fandhe:poc:made-up":1,"events":{}}"#,
+    ] {
+        assert!(has_poc_member_name(json), "not detected");
+    }
+    assert!(!has_poc_member_name(r#"{"events":{"made-up":{}}}"#));
+}
