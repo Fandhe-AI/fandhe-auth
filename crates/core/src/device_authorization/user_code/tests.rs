@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use ring::rand::{SecureRandom, SystemRandom};
 
 use super::{
-    GenerateUserCodeError, USER_CODE_ALPHABET, generate_user_code, is_user_code_char, symbol,
+    CODE_LEN, GenerateUserCodeError, USER_CODE_ALPHABET, generate_user_code, is_user_code_char,
+    symbol,
 };
 use crate::ports::fixed::{FixedRng, ScriptedRng};
 use crate::ports::{Rng, RngError};
@@ -361,5 +362,44 @@ fn representative_chars_outside_the_alphabet_are_rejected() {
         'A', 'E', 'I', 'O', 'U', 'Y', 'b', 'z', '0', '1', '-', ' ', '\u{FF22}', '\u{0142}',
     ] {
         assert!(!is_user_code_char(c), "accepted U+{:04X}", u32::from(c));
+    }
+}
+
+/// 本人ごと・有効期間あたりの失敗の上限（`D-2026-12-03-4`）。試験の入力で、実行は組込み先。
+const FAILURE_LIMIT: u128 = 5;
+
+/// `symbols` 文字・`len` 桁で作れるコードの総数。
+fn code_space(symbols: usize, len: usize) -> u128 {
+    let symbols = u128::try_from(symbols).expect("symbols");
+    let len = u32::try_from(len).expect("len");
+    symbols.checked_pow(len).expect("code space")
+}
+
+/// `attempts / space <= 2^-32` を、割り算を使わず判定する（`DGRT-17`）。
+fn within_guess_bound(attempts: u128, space: u128) -> bool {
+    attempts
+        .checked_mul(1 << 32)
+        .is_some_and(|scaled| scaled <= space)
+}
+
+// DGRT-17: 有効な要求が 1 件のとき、1 人の本人が当てる確率は 2^-32 を超えない。
+#[test]
+fn guess_probability_for_one_request_is_within_bound() {
+    let space = code_space(USER_CODE_ALPHABET.len(), CODE_LEN);
+    println!("user_code_guess space={space} attempts={FAILURE_LIMIT}");
+    assert_eq!(space, 25_600_000_000);
+    assert!(within_guess_bound(FAILURE_LIMIT, space));
+}
+
+// DGRT-17: 回数・文字数・桁数のどれか 1 つが崩れると上限を超えることの対照。
+#[test]
+fn guess_probability_check_rejects_weaker_inputs() {
+    // (回数, 文字数, 桁数)
+    let cases = [(6, 20, 8), (FAILURE_LIMIT, 19, 8), (FAILURE_LIMIT, 20, 7)];
+    for (attempts, symbols, len) in cases {
+        assert!(
+            !within_guess_bound(attempts, code_space(symbols, len)),
+            "attempts={attempts} symbols={symbols} len={len}"
+        );
     }
 }
