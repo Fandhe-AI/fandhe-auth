@@ -21,6 +21,8 @@ use crate::status_observer::timing::{StatusTiming, StatusTimingError};
 ///
 /// まだ検査していない境界がある（`TODO(#5295)`〜`TODO(#5297)`）。この型があることは `HOST-17` を
 /// 満たしたことを意味しない（`ACPT-7`）。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidConfig {
     config: AuthConfig,
@@ -35,6 +37,8 @@ impl ValidConfig {
 }
 
 /// 設定の拒否（仮称）。項目名と種類だけを持ち、設定の値を持たない（`HOST-17`・`SECR-23`）。
+///
+/// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfigError {
     item: &'static str,
