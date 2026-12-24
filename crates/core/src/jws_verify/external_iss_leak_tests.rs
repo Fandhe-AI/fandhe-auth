@@ -206,7 +206,14 @@ mod source_scan {
             if line.ends_with('{') {
                 // 字下げした `{` は、項目の閉じが列 0 に来るとは限らない。
                 assert!(!line.starts_with(' '), "unsupported test item shape");
-                assert!(lines.any(|l| l == "}" || l == "};"), "unclosed test item");
+                // 列 0 の最初の閉じより先は読み飛ばさない。`})` のように続く形は失敗にする。
+                let close = lines
+                    .find(|l| l.starts_with('}'))
+                    .expect("unclosed test item");
+                assert!(
+                    close == "}" || close.ends_with(';'),
+                    "unsupported test item shape"
+                );
                 return;
             }
             if line.ends_with(';') || line.ends_with('}') {
@@ -278,18 +285,21 @@ mod source_scan {
             "fn h(\n    a: u8,\n) -> u8 {\n    a\n}",
             "fn h<T>(a: T)\nwhere\n    T: Copy,\n{\n}",
             "const C: [u8; 2] =\n    [1, 2];",
+            "static S: F = F::new(|| {\n    a\n});",
             "#[allow(\n    dead_code\n)]\nfn h() {\n}",
         ];
-        for head in &heads[..3] {
+        for head in &heads[..4] {
             let src = format!("#[cfg(test)]\n{head}\nfn p() {{\n    println!(x);\n}}\n");
             assert!(output_hits(&src) == 1, "code after multi-line item: {head}");
         }
         // 決められない形は黙って読み飛ばさずに失敗する。
-        let unknown = format!("#[cfg(test)]\n{}\nfn p() {{\n}}\n", heads[3]);
-        assert!(
-            std::panic::catch_unwind(|| output_hits(&unknown)).is_err(),
-            "unsupported shape passed"
-        );
+        for head in [heads[4], "static S: F = F::new(|| {\n    a\n})\n.b();"] {
+            let unknown = format!("#[cfg(test)]\n{head}\nfn p() {{\n}}\n");
+            assert!(
+                std::panic::catch_unwind(|| output_hits(&unknown)).is_err(),
+                "unsupported shape passed: {head}"
+            );
+        }
         let clean = "use logout::x;\n// println!\nfn my_tracing_id() {}\nuse catalog::f;\n";
         assert!(output_hits(clean) == 0, "false positive");
     }
