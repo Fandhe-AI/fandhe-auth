@@ -15,7 +15,7 @@
 | D2 | workspace 内の normal・build の辺をたどった推移の依存 |
 | D3 | 起点だけ dev の辺も含む推移の依存 |
 | C1 | 会話 session の語（大文字小文字を区別しない。区切りは `-`・`_`・空白・なし）: `conversation` / `chat`・`dialog`・`dialogue` + `session`・`thread`・`id` / `ai`・`llm`・`assistant`・`agent`・`console` + `session`・`chat`・`thread`（`ai` は前の境界が要る） / `thread_id`・`thread-id`・`threadId`（std の `ThreadId` は当てない）。`*.rs`・`*.sql`（コメント・試験も含む）・`crates/` の `*.json`・`Cargo.toml` のキー・値（範囲は N2 と同じ）。日本語の語は見ない |
-| C2 | 1 語の文字列（通常・raw・バイト・`\"…\"`）が `sid`・`sids`、または `session(s)`（+ `id`・`ref`・`key`・`token`・`value`・`handle`・`state`・`index`・`uuid` と、その末尾に `s` を足した形）で終わり、`sid` でも `/claims/sessions`（完全一致。下の「C2 で認める通知のクレーム名」）でもない（外に出る名前。クレーム名・form の引数名・JSON のキー）。member の `src/` の `*.rs`・`*.json` |
+| C2 | 1 語の文字列（通常・raw・バイト・`\"…\"`）が `sid`・`sids`、または `session(s)`（+ `id`・`ref`・`key`・`token`・`value`・`handle`・`state`・`index`・`uuid` と、その末尾に `s` を足した形）で終わり、`sid` でない（例外は下の「C2 で認める通知のクレーム名」の 1 つ）（外に出る名前。クレーム名・form の引数名・JSON のキー）。member の `src/` の `*.rs`・`*.json` |
 | C3 | 欄・引数の名前に `sid`・`sids`・`session`・`sessions` の区切りがあり、型が `String`・`str`・`SecretString`・`Vec<u8>`・`[u8]`・`Cow`・`Box<str>`・`Arc<str>`・`impl Into<…>`・`impl AsRef<…>`（`Option`・参照・スライス・`Vec`・`VecDeque`・`HashSet`・`BTreeSet`・`Box`・`Arc`・`Rc` で包んだ形を含む）で、名前が `sid`・`session_value` でない。member の `src/` の `*.rs` |
 
 C1〜C3 の語・期待する名前・試験のファイルの判定は Claude の案で、人が決める。
@@ -34,7 +34,9 @@ C2・C3 の試験のファイルは除く。判定はパスで、`tests/` の下
 
 - C3 は変えない。
 - この名前は走査の起点にしない。無くても検査不能にせず、`sid` の起点の代わりにもしない。
-- 許可は場所を限らず、全 member の `src/` に効く。
+- 許可の場所は、名前の定数を置く `crates/core/src/logout_token/notice_names.rs` の 1 ファイルに限る。ほかのファイルでは違反にする（試験のファイルは元から C2 の対象外）。
+- このファイルでは、この名前で始まる別の 1 語の文字列（`/claims/sessions/`・`/claims/sessions/x` など）も違反にする。`concat!` などで組み立てた形は見ない（発見的な走査の限界）。ほかのファイルの判定は変えない。
+- 見直しの契機は、`RVPG-13` の名前が変わるとき、許可の場所か名前を足すとき、この定数を消すとき。日付の期限は利用者が指定していないので置かない。
 
 認める例と違反のままの例は、走査の自己試験が固定する。
 
