@@ -9,6 +9,12 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::token::session_renewal::session_renewal_token_cases`（3 件）を追加した（`TASK-219` 3/8・`SESS-12`・`LIB-12`）。値の入れ替えの後も refresh の系列と発行済みトークンが失効せず、系列がセッションの失効と絶対期限に従うことを見る。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 新しい表を流すなら `renew_session_value` を上書きし、`SessionValueHashSource`・`SessionOwnedRefreshSeed`・`RefreshReuseReadBack`・`AuthCodeIssuedReadBack` を実装する（新しい trait は無い）。流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-core` の設定の型 `AuthConfig` に `session_absolute_lifetime`（認証セッションの絶対期限の長さ。既定 24 時間）を足し、`with_session_absolute_lifetime` と同名の読み出しを公開した（`TASK-223` 1/8・`SESS-18`）。名前は仮称で人の確認待ち。
+  欄は非公開で既定値があり、既存の利用側のコードは変えずに済む。設定の型の変更は互換を保つ追加の対象外に含めないため、印を付ける側に倒した。設定値の検査はまだ `validate` から呼ばない（#5294）。
+  移行: 不要。
 - `fandhe-auth-core` の `outbound_http` に、名前解決の結果が内部向けなら拒否する判定 `check_plugin_resolution` を追加した（`TASK-723` 5/10・`HOST-8`）。解決した IP の全件を渡し、空か 1 件でも拒否する範囲に当たれば `Denied` を返す。名前解決の結果への適用と、拒否する範囲は〔提案〕で人の確認待ち。呼び出すのは組込み先の実装。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-core` に `SecretProvider` の契約テストと変異を追加した（`TASK-722` 7/8・`HOST-3`・`HOST-5`・`HOST-6`・`HOST-24`・`HOST-25`・`LIB-13`。試験の中だけ）。
   公開 API と本番の振る舞いは変えない。組込み先が流す公開の契約の部品は作っていない。契約テストの追加は印を付ける側に倒した。

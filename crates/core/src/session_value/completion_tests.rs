@@ -10,7 +10,8 @@ use fandhe_auth_secret::SecretString;
 
 use super::record_passkey_reauthentication;
 use super::{CompletedLogin, SessionAuthError, SessionCreateError, SessionReauthError};
-use super::{authenticate_presented_session, complete_login_session, session_value_hash};
+use super::{ReauthTrigger, authenticate_presented_session, reauthenticate_session};
+use super::{complete_login_session, session_value_hash};
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, CredentialId, NewCredential, NewRecoveryCode,
     PresentedRecoveryCode, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
@@ -97,6 +98,8 @@ pub(crate) struct Model {
     renew_error: Option<StoreError>,
     /// 値の入れ替えで行を足す（新しい行を作らないことの陰性対照）。
     adds_row_on_renewal: bool,
+    /// 値の入れ替えの後も旧い値を未失効の行として残す（旧い値の拒否の陰性対照）。
+    keeps_old_on_renewal: bool,
     /// 失効を無視する（陰性対照）。
     ignores_revocation: bool,
     /// 行の無い提示値を新しい本人の行として採用する（セッション固定の陰性対照）。
@@ -125,6 +128,13 @@ impl Model {
     pub(super) fn adding_row_on_renewal() -> Self {
         Self {
             adds_row_on_renewal: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn keeping_old_on_renewal() -> Self {
+        Self {
+            keeps_old_on_renewal: true,
             ..Self::default()
         }
     }
@@ -304,7 +314,7 @@ impl SessionStore for Model {
             (None, None) => Err(StoreError::Rejected(Rejection::Expired)),
             (None, Some(_)) if duplicate => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
             (None, Some(i)) => {
-                rows[i].id = new;
+                let previous = std::mem::replace(&mut rows[i].id, new);
                 rows[i].auth_time_ms = rows[i].auth_time_ms.max(renewal.at_ms());
                 if self.adds_row_on_renewal {
                     let extra = Row {
@@ -317,6 +327,18 @@ impl SessionStore for Model {
                         scope: None,
                     };
                     rows.push(extra);
+                }
+                if self.keeps_old_on_renewal {
+                    let kept = Row {
+                        id: previous,
+                        lineage: vec![204, rows.len() as u8],
+                        principal: rows[i].principal.clone(),
+                        expires_at_ms: rows[i].expires_at_ms,
+                        revoked: false,
+                        auth_time_ms: rows[i].auth_time_ms,
+                        scope: rows[i].scope,
+                    };
+                    rows.push(kept);
                 }
                 Ok(())
             }
@@ -618,6 +640,24 @@ pub(crate) fn grant_standard(model: &Model, value: &SecretString, now_ms: i64) {
         SessionScopeAssignment::new(session.session().clone(), SessionScope::Standard, now_ms);
     block_on(model.assign_session_scope(Recorded::new(assignment, ChangeKind::Issuance)))
         .expect("assigned");
+}
+
+/// 本番の入口の引き継ぐ再認証で値を入れ替え、新しい値を返す。`seed` は新しい値の乱数の seed。
+pub(crate) fn renew_by_reauthentication(
+    model: &Model,
+    value: &SecretString,
+    seed: u64,
+    at_ms: i64,
+) -> SecretString {
+    block_on(reauthenticate_session(
+        model,
+        &FixedRng::new(seed),
+        &RingSha,
+        ReauthTrigger::MaxAgeZero,
+        &presented(value),
+        at_ms,
+    ))
+    .expect("renewed")
 }
 
 /// `value` で認証し、本番の入口で再認証の時刻の記録を試みる。

@@ -9,6 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::task::Wake;
 
+use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_core::outbound_http::{
     ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundRequest,
@@ -17,7 +18,11 @@ use fandhe_auth_core::outbound_http::{
 use fandhe_auth_secret::SecretString;
 
 use super::ConnectionJwksCache;
-use crate::id_token::{ConnectionAlg, IdToken, SignatureInput};
+use crate::id_token::{
+    ClockSkewTolerance, ConnectionAlg, ConnectionClientId, ConnectionIssuer, IdToken,
+    SignatureInput,
+};
+use crate::id_token_verify::{IdTokenExpectation, verify_id_token};
 use crate::jwks::{
     ConnectionJwks, ConnectionKeySource, JwksDocument, JwksFetch, JwksFetchLimits, JwksUri,
     JwksUriLimits, OutboundJwksFetch,
@@ -854,4 +859,86 @@ fn plg_21_cache_and_its_future_cross_threads() {
     let fetcher = fetcher(&idp);
     let clock = || 0;
     send(&cache.keys_for("k1", &fetcher, &clock));
+}
+
+const ISS: &str = "https://idp.example";
+
+/// 入口（`id_token_verify`）に通す。接続は `a`。
+fn verify_entry<F: JwksFetch>(
+    cache: &ConnectionJwksCache,
+    token: &str,
+    fetcher: &F,
+    now_unix_ms: &(impl Fn() -> i64 + Sync),
+) -> Result<(), PluginError> {
+    let id = ConnectionId::new("a").unwrap();
+    let alg = ConnectionAlg::new("ES256").unwrap();
+    let issuer = ConnectionIssuer::new(id.clone(), AssertionIssuer::new(ISS).unwrap());
+    let client_id = ConnectionClientId::new(id, "client-a").unwrap();
+    let tolerance = ClockSkewTolerance::default();
+    let expected = IdTokenExpectation {
+        alg: &alg,
+        issuer: &issuer,
+        client_id: &client_id,
+        tolerance: &tolerance,
+    };
+    let token = IdToken::new(SecretString::new(token)).unwrap();
+    run(verify_id_token(
+        &token,
+        &expected,
+        cache,
+        &RingEs256,
+        fetcher,
+        now_unix_ms,
+    ))
+    .map(drop)
+}
+
+fn id_token(pair: &Pair, exp_s: i64) -> String {
+    let payload = format!(r#"{{"iss":"{ISS}","aud":"client-a","exp":{exp_s},"iat":0}}"#);
+    pair.sign(r#"{"alg":"ES256","kid":"k1"}"#, &payload)
+}
+
+/// 取得の間に時計を進める口。
+struct Slow<'a> {
+    idp: &'a Idp,
+    clock: &'a Mutex<i64>,
+    arrives_at_ms: i64,
+}
+
+impl JwksFetch for Slow<'_> {
+    async fn fetch(&self, source: &ConnectionKeySource) -> Result<JwksDocument, PluginError> {
+        *self.clock.lock().unwrap() = self.arrives_at_ms;
+        Via(self.idp).fetch(source).await
+    }
+}
+
+#[test]
+fn plg_10_a_token_that_expires_during_the_key_fetch_is_rejected() {
+    let pair = Pair::new();
+    let idp = Idp::new(keys(&pair, &["k1"]));
+    let clock = Mutex::new(0);
+    let slow = Slow {
+        idp: &idp,
+        clock: &clock,
+        arrives_at_ms: 20_000,
+    };
+    let now = || *clock.lock().unwrap();
+    let got = verify_entry(&cache(), &id_token(&pair, 10), &slow, &now);
+    assert_eq!(got, Err(PluginError::Claim));
+    assert_eq!(idp.sends(), 1);
+}
+
+#[test]
+fn plg_21_a_second_verification_uses_the_held_keys() {
+    let pair = Pair::new();
+    let idp = Idp::new(keys(&pair, &["k1"]));
+    let cache = cache();
+    let token = id_token(&pair, 3600);
+    for _ in 0..2 {
+        assert_eq!(
+            verify_entry(&cache, &token, &fetcher(&idp), &|| 1_000),
+            Ok(())
+        );
+    }
+    assert_eq!(idp.sends(), 1);
 }
