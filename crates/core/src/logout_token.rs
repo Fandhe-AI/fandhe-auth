@@ -7,9 +7,9 @@
 //! 初回・再送・pull の送出ごとの `iat`・`exp` の試験は `jws_verify/logout_token_resend_tests.rs`。
 //! 期限の長さは [`LogoutTokenLifetime::from_config`] の検査を通した値だけを使う（`RVPG-9`・`CLM-20`）。
 //! 送出の要求の形と成功の応答は [`delivery`]（`RVPG-10`）。
-//! 範囲外: `jti` の本番の採番・事象への固定・`OutboxJti` からの写し（TASK-380・#1260）。
+//! `jti` は [`OutboxJti`] からだけ作る（`RVPG-8`）。採番は失効を記録するストアの実装の義務（仮置き）で、base64url の形は提案。
 //! 時計と乱数は読まない（DPOL-3）。
-//! この部品があっても `RVPG-7`・`RVPG-9` を満たしたことにはならない（ACPT-7）。
+//! この部品があっても `RVPG-7`・`RVPG-8`・`RVPG-9` を満たしたことにはならない（ACPT-7）。
 //! 置き場と名前は提案で、人の確認待ち（`LIB-15`）。
 
 use std::fmt;
@@ -20,6 +20,8 @@ use fandhe_auth_secret::SecretString;
 use crate::access_claims::payload::write_json_string;
 use crate::auth_config::{AuthConfig, DEFAULT_LOGOUT_TOKEN_LIFETIME};
 use crate::clock_offset::TSkew;
+use crate::db_contract::OutboxJti;
+use crate::dpop::base64url;
 use crate::jws_issue::{IssueKeys, JwsIssueError, TokenKind, issue_for_client};
 use crate::signing_alg::SigningAlg;
 
@@ -30,11 +32,12 @@ pub(crate) const BACKCHANNEL_LOGOUT_EVENT: &str =
     "http://schemas.openid.net/event/backchannel-logout";
 
 /// Logout Token の値の入力。`aud` は宛先のクライアント 1 つ。
+/// `jti` は失効の記録が持つ値を渡し、送り直しで作り直さない（型では防げない、呼び出し元の義務）。
 pub(crate) struct LogoutTokenClaimParts<'a> {
     pub(crate) iss: &'a str,
     pub(crate) sub: &'a str,
     pub(crate) aud: &'a str,
-    pub(crate) jti: &'a str,
+    pub(crate) jti: &'a OutboxJti,
     pub(crate) sid: &'a str,
 }
 
@@ -124,9 +127,9 @@ pub(crate) struct LogoutTokenClaims {
 }
 
 impl LogoutTokenClaims {
-    /// 欄のどれかが空なら拒否する。長さ・形は検めない。
+    /// 文字列の欄のどれかが空なら拒否する。長さ・形は検めない。`jti` はパディングなしの base64url にする。
     pub(crate) fn new(parts: LogoutTokenClaimParts<'_>) -> Result<Self, LogoutTokenBuildError> {
-        let strs = [parts.iss, parts.sub, parts.aud, parts.jti, parts.sid];
+        let strs = [parts.iss, parts.sub, parts.aud, parts.sid];
         if strs.iter().any(|s| s.is_empty()) {
             return Err(LogoutTokenBuildError);
         }
@@ -134,7 +137,7 @@ impl LogoutTokenClaims {
             iss: parts.iss.to_owned(),
             sub: parts.sub.to_owned(),
             aud: parts.aud.to_owned(),
-            jti: parts.jti.to_owned(),
+            jti: base64url::encode(parts.jti.as_bytes()),
             sid: parts.sid.to_owned(),
         })
     }

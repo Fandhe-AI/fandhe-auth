@@ -26,7 +26,7 @@ use crate::access_claims::sid::{SidLineageId, derive_sid};
 use crate::access_claims::sub::issuance_tests::RingSubMac;
 use crate::access_claims::sub::{SubjectSector, derive_sub};
 use crate::auth_config::AuthConfig;
-use crate::db_contract::PrincipalId;
+use crate::db_contract::{OutboxJti, PrincipalId};
 use crate::logout_token::{
     LogoutTokenClaimParts, LogoutTokenClaims, LogoutTokenLifetime, issue_logout_token,
 };
@@ -172,7 +172,7 @@ pub(crate) fn issue_provider_tokens(per_cell: usize) -> IssuedSet {
             )
             .expect("id");
 
-            let logout_jti = format!("logout-jti-{n}");
+            let logout_jti = OutboxJti::new(format!("logout-jti-{n}").into_bytes()).expect("jti");
             let logout_claims = LogoutTokenClaims::new(LogoutTokenClaimParts {
                 iss: ISS,
                 sub: sub.as_str(),

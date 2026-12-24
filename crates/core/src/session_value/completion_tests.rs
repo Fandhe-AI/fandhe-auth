@@ -16,7 +16,7 @@ use crate::db_contract::{
     PresentedRecoveryCode, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
     SessionAuthentication, SessionId, SessionLineageId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRevocation, SessionScope,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
     SessionScopeAssignment, SessionStore, StoreError,
 };
 use crate::dpop::thumbprint::Sha256Port;
@@ -77,11 +77,13 @@ impl Row {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Call {
+pub(super) enum Call {
     Authenticate,
     Insert(ChangeKind),
     /// 1 操作の回転。記録の種別を順に持つ。
     Rotate([ChangeKind; 2]),
+    /// 引き継ぐ再認証の値の入れ替え。
+    Renew([ChangeKind; 1]),
 }
 
 const ROTATE: Call = Call::Rotate([ChangeKind::Issuance, ChangeKind::Revocation]);
@@ -92,6 +94,9 @@ pub(crate) struct Model {
     calls: Mutex<Vec<Call>>,
     insert_error: Option<StoreError>,
     rotate_error: Option<StoreError>,
+    renew_error: Option<StoreError>,
+    /// 値の入れ替えで行を足す（新しい行を作らないことの陰性対照）。
+    adds_row_on_renewal: bool,
     /// 失効を無視する（陰性対照）。
     ignores_revocation: bool,
     /// 行の無い提示値を新しい本人の行として採用する（セッション固定の陰性対照）。
@@ -106,6 +111,20 @@ impl Model {
     pub(crate) fn ignoring_revocation() -> Self {
         Self {
             ignores_revocation: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn failing_renewal(e: StoreError) -> Self {
+        Self {
+            renew_error: Some(e),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn adding_row_on_renewal() -> Self {
+        Self {
+            adds_row_on_renewal: true,
             ..Self::default()
         }
     }
@@ -141,11 +160,23 @@ impl Model {
         self.calls.lock().unwrap().push(call);
     }
 
-    fn take_calls(&self) -> Vec<Call> {
+    pub(super) fn take_calls(&self) -> Vec<Call> {
         std::mem::take(&mut *self.calls.lock().unwrap())
     }
 
-    fn add(&self, value: &SecretString, principal: u8, expires_at_ms: i64, revoked: bool) {
+    /// 行の系譜 ID（行の順）。行数の確認にも使う。
+    pub(super) fn lineages(&self) -> Vec<Vec<u8>> {
+        let rows = self.rows.lock().unwrap();
+        rows.iter().map(|r| r.lineage.clone()).collect()
+    }
+
+    pub(super) fn add(
+        &self,
+        value: &SecretString,
+        principal: u8,
+        expires_at_ms: i64,
+        revoked: bool,
+    ) {
         let hash = session_value_hash(value, &RingSha).expect("non-empty");
         let mut rows = self.rows.lock().unwrap();
         let lineage = vec![200, rows.len() as u8];
@@ -249,6 +280,47 @@ impl SessionStore for Model {
                 scope: None,
             });
         }
+        ready(result)
+    }
+
+    // 照合・重複の確認・入れ替えを 1 回のロックの中で行い、失敗なら何も変えない。
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (renewal, records) = renewal.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        self.record(Call::Renew(kinds.try_into().expect("one record")));
+        let old = Self::presented_row(presented);
+        let new = row_id(renewal.value_hash().expose());
+        let mut rows = self.rows.lock().unwrap();
+        let duplicate = rows.iter().any(|r| r.id.expose() == new.expose());
+        let found = rows
+            .iter()
+            .position(|r| r.id.expose() == old.expose() && r.live(renewal.at_ms()));
+        let result = match (self.renew_error, found) {
+            (Some(e), _) => Err(e),
+            (None, None) => Err(StoreError::Rejected(Rejection::Expired)),
+            (None, Some(_)) if duplicate => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
+            (None, Some(i)) => {
+                rows[i].id = new;
+                rows[i].auth_time_ms = rows[i].auth_time_ms.max(renewal.at_ms());
+                if self.adds_row_on_renewal {
+                    let extra = Row {
+                        id: old,
+                        lineage: vec![203, rows.len() as u8],
+                        principal: rows[i].principal.clone(),
+                        expires_at_ms: rows[i].expires_at_ms,
+                        revoked: true,
+                        auth_time_ms: renewal.at_ms(),
+                        scope: None,
+                    };
+                    rows.push(extra);
+                }
+                Ok(())
+            }
+        };
         ready(result)
     }
 
@@ -729,8 +801,8 @@ fn insert_failure_without_a_presented_value_returns_no_value() {
     );
 }
 
-/// 回転の操作を持たない保存先（既定の実装）。
-struct Unsupported(Model);
+/// 回転と値の入れ替えの操作を持たない保存先（既定の実装）。
+pub(super) struct Unsupported(pub(super) Model);
 
 #[cfg(test)]
 impl SessionStore for Unsupported {

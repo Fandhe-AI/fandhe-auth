@@ -8,6 +8,7 @@ use super::signature_stage::*;
 use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify, key_set_from};
 use super::*;
 use crate::auth_config::AuthConfig;
+use crate::db_contract::OutboxJti;
 use crate::dpop::base64url;
 use crate::dpop::json_shape::top_level_members;
 use crate::jws_issue::test_support::{
@@ -86,12 +87,16 @@ pub(super) fn top_level_names(checked: &ClaimsChecked<'_>) -> Vec<String> {
     names
 }
 
+fn jti() -> OutboxJti {
+    OutboxJti::new(b"jti-1".to_vec()).expect("jti")
+}
+
 fn claims() -> LogoutTokenClaims {
     LogoutTokenClaims::new(LogoutTokenClaimParts {
         iss: "https://issuer.example",
         sub: "user-1",
         aud: "svc-a",
-        jti: "jti-1",
+        jti: &jti(),
         sid: "sid-1",
     })
     .unwrap()
@@ -213,7 +218,7 @@ fn claim_values_cannot_inject_forbidden_claim() {
         iss: "https://issuer.example",
         sub: injected,
         aud: "svc-a",
-        jti: "jti-1",
+        jti: &jti(),
         sid: injected,
     })
     .unwrap();
