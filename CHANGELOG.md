@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に件数の欄 3 つ（`pending_authz_capacity`・`authz_requests_per_source`・`delivered_code_max_failures`）と `with_*`・読み出しを足し、`validate` が 0 と上限超過を拒否するようにした（`TASK-726` 5/10・`HOST-17`・`HOST-18`・`OPRV-24`・`THRT-30`・`AMTH-9`・`LIFE-63`）。`ConfigErrorKind` に `TooSmall`・`TooLarge` を追加した。名前は仮称で人の確認待ち。
+  既定値は上限でもある。欄を読む側はまだ無く、`THRT-26` の回数・窓は検査しない。
+  移行: 既定値のままなら不要。上限を超える値と 0 は拒否される。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に時間の欄 7 つ（`session_idle_timeout`・`session_touch_interval`・`reauth_window`・`passkey_state_ttl`・`pending_authz_ttl`・`clock_skew`・`rp_iat_future_tolerance`）と `with_*`・読み出しを足し、`validate` が時間の範囲と関係式（`R ≥ F ≥ B` ほか）を検査するようにした（`TASK-726` 4/10・`HOST-17`・`HOST-18`・`RVPG-30`・`IDLK-22`）。名前は仮称で人の確認待ち。
   `rp_iat_future_tolerance` は既定値の無い必須の項目で、ほかの 6 欄は初期値を持ち、締める側だけを受ける。登録ごとの寿命の上限（`OCL-7`）はまだ `validate` から呼ばない。
   移行: `with_rp_iat_future_tolerance` で RP の受理側の許容を設定する。初期値より長い値、ミリ秒で 0 になる値、関係式を破る値は拒否される。`first_passkey_grant_ttl` は 5 分〜1 時間（両端を含む）の外も新たに拒否される（`IDLK-22`）。

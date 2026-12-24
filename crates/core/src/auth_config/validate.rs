@@ -1,15 +1,16 @@
 //! 設定の検査関数の入口（`HOST-17`・`D-2026-12-19-2` の (3)(b)(ii)）。
 //!
-//! 未設定の項目、各領域の検査が拒否する値、時間の境界と関係式（`time_rules`）を破る値を、項目名つきで拒否する。I/O はしない（`HOST-22`）。
+//! 未設定の項目、各領域の検査が拒否する値、時間の境界と関係式（`time_rules`）や件数の上限（`limit_rules`）を破る値を、
+//! 項目名つきで拒否する。I/O はしない（`HOST-22`）。
 //! 拒否された設定で起動しないことの実行は組込み先の担当で、本体は `Result` を返すまで。
 //! 名前・置き場・最初の 1 件だけを返す形は仮称・〔提案〕で、人の確認待ち。
 //!
-//! TODO(#5296): 試行の制限の項目。
+//! TODO(TASK-476): `THRT-26` の回数・窓・待ち時間の検査。
 //! TODO(#5297): 残りの項目の検査と登録の結線。
 
 use core::fmt;
 
-use super::{AuthConfig, time_rules};
+use super::{AuthConfig, limit_rules, time_rules};
 use crate::clock_offset::{TSkew, TSkewError};
 use crate::db_contract::{OutboxLeaseError, outbox_lease_ms};
 use crate::delivered_code::{CodeFormat, CodeFormatError};
@@ -20,8 +21,8 @@ use crate::status_observer::timing::{StatusTiming, StatusTimingError};
 
 /// [`AuthConfig::validate`] を通った設定（仮称）。欄は非公開で、`validate` でしか作れない。
 ///
-/// まだ検査していない境界がある（`TODO(#5296)`・`TODO(#5297)`。登録の寿命の上限もここでは見ない）。この型があることは `HOST-17` を
-/// 満たしたことを意味しない（`ACPT-7`）。
+/// `THRT-26` の回数・窓・待ち時間と、登録ごとの寿命の上限は検査していない（`TODO(TASK-476)`・`TODO(#5297)`）。
+/// この型があることは `HOST-17` を満たしたことを意味しない（`ACPT-7`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +71,10 @@ pub enum ConfigErrorKind {
     TooShort,
     /// 長すぎる。
     TooLong,
+    /// 回数・件数が小さすぎる。
+    TooSmall,
+    /// 回数・件数が大きすぎる。
+    TooLarge,
     /// 内部の表現に収まらない。
     NotRepresentable,
     /// 秒未満の端数がある。
@@ -84,6 +89,8 @@ impl fmt::Display for ConfigError {
             ConfigErrorKind::Unset => "unset",
             ConfigErrorKind::TooShort => "too short",
             ConfigErrorKind::TooLong => "too long",
+            ConfigErrorKind::TooSmall => "too small",
+            ConfigErrorKind::TooLarge => "too large",
             ConfigErrorKind::NotRepresentable => "not representable",
             ConfigErrorKind::NotWholeSeconds => "not whole seconds",
             ConfigErrorKind::NotAllowed => "not allowed",
@@ -97,7 +104,8 @@ impl std::error::Error for ConfigError {}
 impl AuthConfig {
     /// 設定を検査する（仮称）。範囲の外は丸めず、既定値で埋めずに拒否する（fail-closed。`HOST-17`）。
     ///
-    /// `Ok` でも、試行の制限と、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`）は検査していない（`TODO(#5296)`・`TODO(#5297)`）。
+    /// `Ok` でも、`THRT-26` の回数・窓・待ち時間と、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`）は検査していない
+    /// （`TODO(TASK-476)`・`TODO(#5297)`）。
     ///
     /// # Errors
     ///
@@ -125,6 +133,9 @@ impl AuthConfig {
             pending_authz_ttl: _,
             clock_skew: _,
             rp_iat_future_tolerance,
+            pending_authz_capacity: _,
+            authz_requests_per_source: _,
+            delivered_code_max_failures: _,
         } = self;
 
         require("max_partition", *max_partition)?;
@@ -142,6 +153,7 @@ impl AuthConfig {
         SessionAbsoluteLifetime::from_config(self).map_err(session_error)?;
         TSkew::from_config(self).map_err(skew_error)?;
         time_rules::check(self)?;
+        limit_rules::check(self)?;
 
         Ok(ValidConfig {
             config: self.clone(),
