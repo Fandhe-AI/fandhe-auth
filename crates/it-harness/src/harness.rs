@@ -178,19 +178,40 @@ impl RunningHarness {
         self.stop_all()
     }
 
+    /// Database 以外を逆順に停止し、`post` を 1 回呼んでから Database を停止する。
+    ///
+    /// - 用途: Host・stub の停止時の書き込みまで含む DB を、停止の前に取り出す。
+    /// - 戻り値: `post` の結果と、停止の最初の誤り。先の停止が失敗しても `post` と残りの停止は行う。
+    /// - `post` が panic しても `Drop` が Database を停止する。
+    pub fn stop_with<T>(mut self, post: impl FnOnce() -> T) -> (T, Result<(), HarnessError>) {
+        let (database, mut others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.components)
+            .into_iter()
+            .partition(|c| c.kind() == ComponentKind::Database);
+        self.components = database;
+        let first = stop_reversed(&mut others);
+        let out = post();
+        let rest = self.stop_all();
+        (out, first.and(rest))
+    }
+
     fn stop_all(&mut self) -> Result<(), HarnessError> {
         if self.stopped {
             return Ok(());
         }
         self.stopped = true;
-        let mut first = None;
-        for c in self.components.iter_mut().rev() {
-            if let Err(e) = c.stop() {
-                first.get_or_insert(e);
-            }
-        }
-        first.map_or(Ok(()), Err)
+        stop_reversed(&mut self.components)
     }
+}
+
+/// 起動順の並びを逆順に停止する。最初の失敗を返しつつ、残りも停止を試みる。
+fn stop_reversed(components: &mut [Box<dyn Component>]) -> Result<(), HarnessError> {
+    let mut first = None;
+    for c in components.iter_mut().rev() {
+        if let Err(e) = c.stop() {
+            first.get_or_insert(e);
+        }
+    }
+    first.map_or(Ok(()), Err)
 }
 
 impl Drop for RunningHarness {

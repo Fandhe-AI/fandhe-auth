@@ -7,32 +7,43 @@
 //! - 秘密値は SHA-256 で持つ（`SECR-34`）。応答で返す `state`・`nonce`・WebAuthn の本体と、ユーザーコードの HMAC は core の型のまま持つ。
 //! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
 //! - 一度だけの消費・原子性の操作のうち未実装のもの:
-//!   - #5207: 復旧の完了（失効と通知を含む）、refresh の系列 1 本の失効（`revoke_refresh_lineage`）。
 //!   - TASK-796: 最初の passkey の許可の発行・消費・照会（trait の既定の実装のまま）。
-//!   - `TASK-716`（#5201。担当の段は未定）: 外部の本人の連結（`link_external_identity`）、本人のロールと連絡先の登録
+//!   - `TASK-716`（#5201。担当の段は未定）: 復旧の完了（失効と通知を含む）、値の回転（`rotate_session_with_notice`）、外部の本人の連結（`link_external_identity`）、本人のロールと連絡先の登録
 //!     （`assign_principal_role`・`register_principal_contact`）、pairwise の `sub`・`sid` の確定
-//!     （`obtain_pairwise_sub`・`obtain_pairwise_sid`）、セッションの再認証とスコープの記録
-//!     （`record_session_reauthentication`・`assign_session_scope`）、監査の追記、refresh の系列の開始。
+//!     （`obtain_pairwise_sub`・`obtain_pairwise_sid`）、セッションの再認証の記録
+//!     （`record_session_reauthentication`）、監査の追記、refresh の系列の開始。
 //! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
 //! - `seed_*`・`count_*`・`*_interrupted` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
 //!
-//! 同じプロセスのロックで守るだけで、プロセスをまたぐ原子性の証拠にならない。契約テストは未実施。
+//! 参照は毎回ロックを取って状態を読むので、失効の操作が返った直後の参照・更新は失効後の状態を見る（`SESS-9`）。
+//! 契約テストは認証セッション・refresh・失効と outbox・コード交換のセッションの有効性の表を流す（ほかの表は未実施）。
+//! 同じプロセスのロックで守るだけで、プロセスをまたぐ原子性の証拠にならない。
 //! 名前と module の分け方は仮称で、人が確定する（`ACPT-7`）。
 
 pub(crate) mod auth_code;
+#[cfg(test)]
+mod contract_revocation_tests;
+#[cfg(test)]
+mod contract_session_tests;
+#[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
+mod contract_token_tests;
 mod device;
 mod digest;
 mod flow;
 mod identity;
 pub(crate) mod issuance;
 mod ops;
+mod outbox;
 mod pending;
 pub(crate) mod records;
 pub(crate) mod recovery;
 pub(crate) mod redemption;
 pub(crate) mod refresh;
 pub(crate) mod reinvitation;
+mod revocation;
 mod session;
 pub(crate) mod signing;
 mod webauthn;
@@ -42,8 +53,9 @@ use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
 use fandhe_auth_core::db_contract::{
-    DeviceRequestId, ExternalRegistration, ExternalStore, HeldPendingAuthz, IssuanceRequestId,
-    IssuedClientId, PrincipalId, RecoveryCodeId, Rejection, StoreError, WebauthnStateId,
+    AgentRegistrationId, DeviceRequestId, ExternalRegistration, ExternalStore, HeldPendingAuthz,
+    IssuanceRequestId, IssuedClientId, PrincipalId, RecoveryCodeId, Rejection, StoreError,
+    WebauthnStateId,
 };
 
 use digest::Digest;
@@ -56,21 +68,21 @@ struct State {
     devices: HashMap<DeviceRequestId, device::DeviceRow>,
     pending: HashMap<Digest, HeldPendingAuthz>,
     recovery: HashMap<RecoveryCodeId, recovery::RecoveryRow>,
-    sessions: HashMap<Digest, auth_code::SessionRow>,
+    sessions: HashMap<Digest, session::SessionRow>,
+    agents: HashMap<AgentRegistrationId, revocation::AgentRow>,
     auth_codes: HashMap<Digest, auth_code::AuthCodeRow>,
     invitations: HashMap<Digest, redemption::InvitationRow>,
     principals: HashMap<PrincipalId, redemption::PrincipalRow>,
     attempts: HashMap<WebauthnStateId, redemption::AttemptRow>,
     reinvitations: HashMap<Digest, reinvitation::ReinvitationRow>,
-    recovery_sessions: HashMap<Digest, recovery::RecoverySessionRow>,
     issuance_requests: HashSet<IssuanceRequestId>,
     issued_clients: HashSet<(PrincipalId, IssuedClientId)>,
     signing_keys: Vec<signing::SigningKeyRow>,
     lineages: HashMap<u64, refresh::LineageRow>,
     refreshes: HashMap<Digest, refresh::RefreshRow>,
-    /// 失効の通知の記録（系列の番号）。貸出は未実装。
-    // TODO(#5207): outbox の貸出で読む。
-    notices: Vec<u64>,
+    notices: Vec<outbox::NoticeRow>,
+    /// 通知の ID と `jti` に使う連番。
+    notice_seq: u64,
     changes: Vec<records::ChangeEntry>,
 }
 
@@ -177,21 +189,18 @@ mod tests {
     #[test]
     fn atomically_commits_only_on_ok() {
         let store = MemoryStore::new();
+        let write = |s: &mut State| {
+            outbox::push_notice(s, outbox::NoticeTarget::Lineage(1))?;
+            outbox::push_notice(s, outbox::NoticeTarget::Lineage(2))
+        };
         let failed: Result<(), StoreError> = store.atomically(|s| {
-            s.notices.push(1);
-            s.notices.push(2);
+            write(s)?;
             Err(StoreError::Unknown)
         });
         assert_eq!(failed, Err(StoreError::Unknown));
         assert!(store.lock().unwrap().notices.is_empty());
-        store
-            .atomically(|s| {
-                s.notices.push(1);
-                s.notices.push(2);
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(store.lock().unwrap().notices, [1, 2]);
+        store.atomically(write).unwrap();
+        assert_eq!(store.lock().unwrap().notices.len(), 2);
     }
 
     // AUDB-5: 毒されたロックは成功と読まない。

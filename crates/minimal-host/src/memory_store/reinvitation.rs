@@ -8,6 +8,7 @@ use fandhe_auth_core::db_contract::{
 use super::digest::{Digest, sha256};
 use super::records::{ChangeEntry, Target, check_kinds};
 use super::redemption::AttemptRow;
+use super::redemption::CredentialRow;
 use super::{MemoryStore, fail_at, rejected};
 
 #[derive(Clone)]
@@ -54,7 +55,7 @@ impl MemoryStore {
             fail_at(stop, ReinvitationInjection::AfterConsume)?;
             if s.principals
                 .values()
-                .any(|p| p.credentials.contains(&credential))
+                .any(|p| p.credentials.iter().any(|c| c.id == credential))
             {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
@@ -62,7 +63,9 @@ impl MemoryStore {
                 .principals
                 .get_mut(&principal)
                 .ok_or(StoreError::Unknown)?;
-            owner.credentials.push(credential.clone());
+            owner
+                .credentials
+                .push(CredentialRow::new(credential.clone()));
             owner.enrollment = CredentialEnrollment::Enrolled;
             fail_at(stop, ReinvitationInjection::AfterCredential)?;
             for kind in kinds {

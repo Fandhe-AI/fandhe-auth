@@ -68,6 +68,7 @@ cat <<'EOF'
   e2e-firefox scripts/e2e-firefox.sh         ハーネスの Firefox の E2E（geckodriver・Firefox 必須（記録のある組み合わせは Firefox 156〜158 + geckodriver 0.37.1。詳細は scripts/e2e-firefox.sh）・#[ignore] の試験を流す。CI 外）
   load-trial  scripts/load-trial.sh          計測・負荷のハーネスの小さな試し実行（Docker 不要・stub が相手・記録の本文を標準出力に出す・0 件は失敗。CI 外）
   scan-report scripts/scan-report.sh         試験の後処理の走査の結果の要約（固定の語彙と件数だけ・対照つき・0 件の合格は要約が揃うときだけ）
+  jwt-accept  scripts/jwt-accept.sh          下流を接続する前の受け入れ試験を流し件数だけを出す（0 件は失敗。同じ試験は make test でも流れる。SIGN-48・SIGN-51 の確定ではない）
   ci-timing   scripts/ci-timing.sh report    CI のジョブごとの実行時間の記録を取る（読み取りのみ。gh の認証・jq・ネットワークが要る。CI 外）
   spec-count  scripts/spec-status-count.sh   spec の 04-behavior の振る舞いの行を数え、README のステータスサマリーの表と突き合わせる（一致は材料で判定ではない。読むだけ。spec 未取得なら 2。make check・CI には入れない）
   spec-check  scripts/spec-status-check.sh   spec の 04-behavior の確定の根拠・仮想の合格・確定の記録を数える全行の検査（該当ありは 1・検査不能は 2。読むだけ。変更の検査は直接 scripts/spec-status-check.sh --base <base> <head>。make check・CI には入れない）
