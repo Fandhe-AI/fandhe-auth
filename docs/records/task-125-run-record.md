@@ -57,7 +57,7 @@ ID の 2 区画も出力の行は失敗・不一致などが 0 だが、ペイ�
 | --- | --- | --- | --- |
 | `cargo test -p fandhe-auth-core --locked --lib -- provider_token_bulk --show-output` | 0 | 3 / 0 / 0（5.72 秒） | 0 |
 | `cargo test -p fandhe-auth-core --locked --lib -- provider_token_claim_shape --show-output` | 0 | 3 / 0 / 0（8.08 秒） | 0 |
-| `make jwt-accept` | 0 | core の必須の試験の passed は 10 | 0 |
+| `make jwt-accept` | 0 | core の passed は 10 | 0 |
 | `make lint` | 0 | - | 0 |
 | `make build` | 0 | - | 0 |
 | `make test` | 0 | 5844 / 0 / 264 | 0 |
@@ -79,7 +79,7 @@ ID の 2 区画も出力の行は失敗・不一致などが 0 だが、ペイ�
 ## 5. 限界・未検証
 
 - `REQ-16` のアクセス 2 区画（関数・ゲート・キャッシュ）: 未検証。渡し方 (a)（2/6 の 2 章）は人の採否待ちで、
-  版・型の置き場・型の渡し忘れの防ぎ方は未決である（#5099 の前に伺う。`D-2026-12-24-3` の (3)(d)）。
+  版・型の置き場・型の渡し忘れの防ぎ方は未決である（`D-2026-12-22-4` の (5)(a)。#5099 の本文では、着手の前に利用者へ伺う）。
 - `SIGN-48` の検証部での ID・Logout の 4 区画: 未検証。
 - 独立した Provider と本番の署名の口: 無い。
 - client の薄い検証部: 解析・署名の口の本番の実装が無く、発行したトークンを流していない（`TASK-685`・`TASK-672`）。
