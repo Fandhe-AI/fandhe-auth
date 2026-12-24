@@ -2,28 +2,21 @@
 //!
 //! 保存した refresh は `IssuedTokenSet` に `RefreshJti` が無いので回転の表へつながず、提示すると拒否になる。
 //! 契約の「系列の開始」のうち回転できる系列は作れていない（未実装）。
+//!
+//! 系列につないでいなくても、セッションの失効はその発行物に届く（[`revoke_issued_of_sessions`]）。
 // TODO(TASK-594): `IssuedTokenSet` の形（共有は未決）が決まったら系列へつなぐ。
+
+use std::collections::HashSet;
 
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet,
-    NewAuthCode, Recorded, Rejection, SessionId, StoreError,
+    NewAuthCode, Recorded, Rejection, SessionId, SessionScope, StoreError,
 };
 
 use super::digest::{Digest, sha256, sha256_session};
 use super::records::{ChangeEntry, Target, check_kinds};
-use super::{MemoryStore, fail_at, rejected};
-
-#[derive(Clone)]
-pub(super) struct SessionRow {
-    pub(super) expires_at_ms: i64,
-    pub(super) revoked: bool,
-}
-
-impl SessionRow {
-    pub(super) fn valid(&self, now_ms: i64) -> bool {
-        !self.revoked && now_ms < self.expires_at_ms
-    }
-}
+use super::session::SessionRow;
+use super::{MemoryStore, State, fail_at, rejected};
 
 #[derive(Clone)]
 pub(super) struct AuthCodeRow {
@@ -79,6 +72,23 @@ pub struct RecordCounts {
     pub revocation: usize,
 }
 
+/// 失効させるセッションのコード交換の発行物を失効させ、再提示の経路と同じ失効の記録を残す。
+pub(super) fn revoke_issued_of_sessions(state: &mut State, sessions: &HashSet<Digest>, at_ms: i64) {
+    for (key, row) in &mut state.auth_codes {
+        if !sessions.contains(&row.session) {
+            continue;
+        }
+        if let Some(issued) = row.issued.as_mut().filter(|i| !i.revoked) {
+            issued.revoked = true;
+            state.changes.push(ChangeEntry {
+                target: Target::AuthCode(*key),
+                kind: ChangeKind::Revocation,
+                at_ms,
+            });
+        }
+    }
+}
+
 impl MemoryStore {
     /// 発行の時点ではセッションの有効性を条件にしない（`AUDB-11`）。
     pub(super) fn put_auth_code(&self, code: &NewAuthCode) -> Result<(), StoreError> {
@@ -132,7 +142,7 @@ impl MemoryStore {
             let session_valid = s
                 .sessions
                 .get(&row.session)
-                .is_some_and(|x| x.valid(now_ms));
+                .is_some_and(|x| x.serves_tokens(now_ms));
             if now_ms >= row.expires_at_ms || !session_valid {
                 return Err(rejected(Rejection::Expired));
             }
@@ -149,6 +159,15 @@ impl MemoryStore {
                 revoked: false,
             });
             let grant = row.grant.clone();
+            // 失効の通知の宛先として、交換したクライアントをセッションに残す。
+            let session = s
+                .sessions
+                .get_mut(&row.session)
+                .ok_or(StoreError::Unknown)?;
+            let client = grant.client().as_bytes();
+            if !session.clients.iter().any(|c| c.as_slice() == client) {
+                session.clients.push(client.to_vec());
+            }
             fail_at(stop, ExchangeInjection::AfterIssue)?;
             s.changes.push(ChangeEntry {
                 target: Target::AuthCode(key),
@@ -161,15 +180,15 @@ impl MemoryStore {
         grant.ok_or_else(|| rejected(Rejection::AlreadyConsumed))
     }
 
-    /// 試験の準備専用: 未失効のセッションを 1 件置く（契約の操作ではない）。
+    /// 試験の準備専用: 未失効で通常のスコープのセッションを 1 件置く（契約の操作ではない）。
     ///
     /// # Errors
     /// 同じ ID があれば `AlreadyRegistered`。
     pub async fn seed_session_with_expiry(
         &self,
         id: &SessionId,
-        _created_at_ms: i64,
-        _auth_time_ms: i64,
+        created_at_ms: i64,
+        auth_time_ms: i64,
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         let key = sha256_session(id);
@@ -178,8 +197,9 @@ impl MemoryStore {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
             let row = SessionRow {
-                expires_at_ms,
-                revoked: false,
+                auth_time_ms,
+                scope: Some(SessionScope::Standard),
+                ..SessionRow::new(None, created_at_ms, expires_at_ms)
             };
             s.sessions.insert(key, row);
             Ok(())
@@ -194,7 +214,7 @@ impl MemoryStore {
         let key = sha256_session(id);
         self.atomically(|s| {
             let row = s.sessions.get_mut(&key).ok_or(StoreError::Unknown)?;
-            row.revoked = true;
+            row.end(row.created_at_ms);
             Ok(())
         })
     }

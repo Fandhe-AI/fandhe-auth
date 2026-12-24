@@ -19,6 +19,7 @@ use crate::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 mod builtin;
 mod collect;
 mod collect_console;
+mod collect_db;
 mod collect_store;
 mod control;
 mod encode;
@@ -29,6 +30,7 @@ mod surface;
 pub use builtin::builtin_control;
 pub use collect::{CaptureBuffer, Emission, ErrorSamples, LogCapture, LogPath, route_control};
 pub use collect_console::{Received, ReceivedRecorder, collect_console_store};
+pub use collect_db::collect_db_dump;
 pub use collect_store::{RecordSamples, collect_console_session, collect_rp_session};
 pub use control::{
     CheckedScan, ControlFailure, ControlOutcome, ControlReport, PowerControl, checked_scan,

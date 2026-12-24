@@ -369,6 +369,7 @@ name = "fandhe-auth-minimal-host"
 version = "0.0.1"
 dependencies = [
  "fandhe-auth-core",
+ "fandhe-auth-db-tests",
  "fandhe-auth-secret",
  "ring",
 ]
