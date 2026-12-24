@@ -124,3 +124,14 @@ spec から一覧へ:
 2026-12-24 の直しでは、`e28b49f` から `065b6c2` の差で `04-behavior/` の表に足された行は 0 件だったので、上の検索は流し直していない。一覧にある ID の行の追記を読み、値か境界に関わるものを表に当てた（追記の抜粋で読んだ行がある）。コードは、`550aff38` で定数の宣言を前の版と比べた範囲で、型の「検索で見つからず」は全件を流し直していない。
 
 検索は語に依存する発見的なもので、漏れが 0 件である証明ではない。
+
+## 9. 検査関数の骨組み（3/10）
+
+`AuthConfig::validate` を `crates/core/src/auth_config/validate.rs` に置いた（名前・置き場は仮称で人の確認待ち）。上の 1〜8 章は記録した時点のもので、書き換えない。
+
+- 欄の数: コードの `AuthConfig` は 13 欄。表 A は 12 欄の時点で、増えた `session_absolute_lifetime` は表 B の T1 に当たる。
+- 未設定を拒否する欄: `max_partition`・`first_passkey_grant_ttl`・`status_probe_interval`・`status_snapshot_max_age`・`external_login_flow_ttl`・`outbox_lease`。
+- 結線した既存の検査: `StatusTiming`・`FlowTtl`・`outbox_lease_ms`・`CodeFormat`・`LogoutTokenLifetime`・`SessionAbsoluteLifetime`。
+- まだ検査しない項目: `notice_retry_cutoff`・`change_feed_retention` を含む時間の境界と関係式（#5295）、試行の制限（#5296）、残りの項目と登録の結線（#5297）。`Ok` はこれらを保証しない。
+- 誤りは最初の 1 件だけを返す仮の形。
+- `client_registry` の結線は `AuthConfig` の欄ではなく公開の範囲も人の判断待ちのため、追跡先を #5297 に付け替えた。

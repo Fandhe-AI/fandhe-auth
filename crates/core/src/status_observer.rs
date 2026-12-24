@@ -389,7 +389,7 @@ pub(crate) trait AuthStatusObserver: Send + Sync {
 }
 
 mod probe;
-mod timing;
+pub(crate) mod timing;
 
 #[cfg(test)]
 mod contract_tests;

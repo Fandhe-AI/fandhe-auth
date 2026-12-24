@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の設定の型に検査関数 `AuthConfig::validate` と、戻り値の型 `ValidConfig`、誤りの型 `ConfigError`・`ConfigErrorKind` を追加した（`TASK-726` 3/10・`HOST-17`）。名前は仮称で人の確認待ち。
+  未設定の項目と、既存の各領域の検査が拒否する値を、項目名つきで拒否する。R・F・B の関係式などはまだ検査しない（#5295〜#5297）。欄と既定値は変えず、既存の利用側のコードは変えずに済むが、設定の型に関わる変更は印を付ける側に倒した。
+  移行: 不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::token::session_renewal::session_renewal_token_cases`（3 件）を追加した（`TASK-219` 3/8・`SESS-12`・`LIB-12`）。値の入れ替えの後も refresh の系列と発行済みトークンが失効せず、系列がセッションの失効と絶対期限に従うことを見る。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 新しい表を流すなら `renew_session_value` を上書きし、`SessionValueHashSource`・`SessionOwnedRefreshSeed`・`RefreshReuseReadBack`・`AuthCodeIssuedReadBack` を実装する（新しい trait は無い）。流さなければ変更は不要。
