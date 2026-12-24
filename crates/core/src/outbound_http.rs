@@ -20,6 +20,8 @@
 
 mod allowlist;
 mod connection;
+#[cfg(test)]
+pub(crate) mod fake;
 mod resolution;
 
 use std::fmt;

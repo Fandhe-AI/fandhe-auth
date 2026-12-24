@@ -2,7 +2,7 @@
 //!
 //! 読み方: 本体 4 crate（`core`・`secret`・`db-tests`・`client`）の `src/` の全 `.rs`（コメントを除く。`#[cfg(test)]` も数える）と `Cargo.toml` を、
 //! 規則 RL1〜RL8 で数える（0 件で合格）。RL1 待ち受け・RL2 シグナル・RL3 監視と更新時刻・RL4 再読み込みの名前・
-//! RL5 登録の `&mut self`・RL6 登録の内部の可変性とファイル・環境変数・RL7 `AuthConfig` の `&mut self`（空白・ライフタイム付きも）・RL8 監視系の直接の依存。
+//! RL5 登録の `&mut self`・RL6 登録の内部の可変性とファイル・環境変数・RL7 `AuthConfig` の `&mut self`（空白・ライフタイム付きも。`auth_config.rs` と `auth_config/` 配下の本番ファイル）・RL8 監視系の直接の依存。
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。誤検出は語の一覧か名前を直して解く。
 //!
 //! 限界: 一覧に無い名前、マクロで組む名前、推移の依存（runtime・HTTP は `make lib-deps`）、組込み先の実行時の経路は見えない。
@@ -75,6 +75,7 @@ const RL8: [&str; 7] = [
 const REGISTRY: &str = "core/src/client_registry.rs";
 const REGISTRY_LOAD: &str = "core/src/client_registry/load.rs";
 const AUTH_CONFIG: &str = "core/src/auth_config.rs";
+const AUTH_CONFIG_DIR: &str = "core/src/auth_config/";
 
 fn crates_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -638,6 +639,16 @@ fn check(
             .into_iter()
             .map(|l| format!("RL7 {AUTH_CONFIG}:{l}")),
     );
+    // `auth_config/` 配下の本番ファイルも全て数える（0 件でもよい。`OCL-8`）。
+    for (name, t) in &texts {
+        if name.starts_with(AUTH_CONFIG_DIR) && !is_test_file(name) {
+            v.extend(
+                find_mut_self(prod_part(t))
+                    .into_iter()
+                    .map(|l| format!("RL7 {name}:{l}")),
+            );
+        }
+    }
     for (name, text) in manifests {
         v.extend(manifest_violations(name, text));
     }
@@ -870,6 +881,32 @@ fn rl7_detects_mut_self_in_auth_config_but_not_consuming_builders() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn rl7_detects_mut_self_in_files_under_auth_config_dir() {
+    for name in [
+        "core/src/auth_config/validate.rs",
+        "core/src/auth_config/nested/more.rs",
+    ] {
+        let v = with_file(
+            name,
+            "impl AuthConfig {\n    pub fn update(&mut self) {}\n}\n",
+        );
+        assert_eq!(v, vec![format!("RL7 {name}:2")]);
+    }
+    // 項目単位の `#[cfg(test)]` の後ろの本番コードも数える。
+    let v = with_file(
+        "core/src/auth_config/validate.rs",
+        "#[cfg(test)]\nfn t() {}\nimpl AuthConfig {\n    fn s(&'a mut self) {}\n}\n",
+    );
+    assert_eq!(rules(&v), vec!["RL7"], "{v:?}");
+    // 値を消費する組み立てと読み出し、試験の部分は数えない。
+    let ok = with_file(
+        "core/src/auth_config/validate.rs",
+        "impl AuthConfig {\n    pub fn w(mut self) -> Self { self }\n    pub fn r(&self) {}\n}\n#[cfg(test)]\nmod t { fn s(&mut self) {} }\n",
+    );
+    assert!(ok.is_empty(), "{ok:?}");
 }
 
 #[test]
