@@ -53,6 +53,8 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の接続に絞った口 `ConnectionOutbound::send` が、内側の応答の状態が 300〜399 なら応答を捨てて新しい種別 `OutboundError::Redirected` を返すようにした（`TASK-723` 4/10・`HOST-7`・`HOST-8`・`DPOL-46`）。`OutboundHttp` の契約に、3xx を追わず状態のまま `Ok` で返すことを書いた。`Err` で返す形と名前は提案で人の確認待ち。種別の追加は互換だが、`send` の意味が変わる。
+  移行: 絞った口の 3xx を `Ok` の状態で見分けていた箇所は `OutboundError::Redirected` を見る。口を実装する側は 3xx をそのまま返す。
 - **破壊的変更**: `fandhe-auth-plugin-oidc` の通信の入口は `ConnectionOutbound` だけを受ける（`TASK-723` 3/10・`HOST-8`・`HOST-9`・`PLG-22`）。`verify_connection_discovery` と `OutboundJwksFetch::new` の引数の型が変わり、`JwksFetch::fetch` の引数は `&JwksUri` から `&ConnectionKeySource` になった。別の接続の口と許可リスト外の取得先は、送らずに `IdpUnavailable` になる。
   移行: 接続ごとに `OutboundAllowlist`（issuer は discovery の取得 URL、ほかに `jwks_uri`）を作り、`ConnectionOutbound::new(&allowlist, &http)` を渡す。`JwksFetch` を実装する側は `source.jwks_uri()` を取得先にし、`source.connection_id()` の許可リストだけに接続する。
 - **破壊的変更**: `fandhe-auth-core` の `AdminAction` に `DelegateApiKeyScope` を足し、`HostAuthorizer` を実装する側の義務に「知らない操作には `Ok(Decision::Allow)` を返さない」を足した（`TASK-767` 2/8・`AMTH-19`・`HOST-14`・`HOST-15`）。

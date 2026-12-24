@@ -3,6 +3,7 @@
 # 入口は `make console-iso` と `make check`。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、確定にしない（CG-2・ACPT-7）。
 # 区分（EXCLUDED・REFERENCE・NAME_REFERENCE）と語は Claude の案で、人が決める。表に無い member は検査対象（本番）。
 # 検査を外す引数・環境変数・除外の一覧は作らない（DPOL-30〜32）。C2・C3 は期待する名前の集合を固定で持つ。
+# C2 は別に、通知のクレーム名 1 つだけを完全一致で認める（RVPG-13・Issue #1265 の 2026-12-24 の決定）。場所は定数の 1 ファイル。
 # 規則: T1 5 つの表名の SQL の参照 / N1・N2 stub の名前（全文・Cargo.toml）/ D1〜D3 stub への依存 /
 #   C1 会話 session の語 / C2 `sid` でないセッションの識別子の名前の文字列 /
 #   C3 `sid`・`session_value` でない、生の型で受ける識別子の欄・引数。
@@ -105,6 +106,10 @@ RAW_FIELD = re.compile(
 ID_SEGMENTS = {"sid", "sids", "session", "sessions"}
 C2_ALLOWED = frozenset({"sid"})
 C3_ALLOWED = frozenset({"sid", "session_value"})
+# C2 で認めるだけで、走査の起点にはしない名前（通知のクレーム名。RVPG-13・#1265）。定数を置く 1 ファイルの完全一致だけ。
+# そのファイルでは、この名前で始まる別の文字列（後ろに `/` が続く形など）も C2 の違反にする。
+NOTICE_FILE = "crates/core/src/logout_token/notice_names.rs"
+NOTICE_NAME = "/claims/sessions"
 TEST_FILE = re.compile(r"(?:^|/)(?:tests/|tests\.rs$|test_[^/]*$)|_tests?\.rs$|_test_support\.rs$")
 # 走査の起点。core の定義が消えたら、空振りを合格にせず検査不能にする。
 ANCHORS = (
@@ -377,6 +382,12 @@ def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE, allowed=(C2_ALL
                             seen.add((kind, name))
         expected = {"C2": allowed[0], "C3": allowed[1]}
         id_names = [h for h in id_names if h[2] not in expected[h[0]]]
+        if p == NOTICE_FILE:
+            line = line_of(text)
+            id_names = [h for h in id_names if not (h[0] == "C2" and h[2].startswith(NOTICE_NAME))]
+            id_names += [
+                ("C2", line(m.start()), m.group(0)) for m in LITERAL.finditer(text)
+                if m.group(0).startswith(NOTICE_NAME) and m.group(0) != NOTICE_NAME]
         if owner in excluded:
             for rule, _, _ in list(hits) + id_names:
                 ref_hits[(owner, rule)] = ref_hits.get((owner, rule), 0) + 1
@@ -622,6 +633,22 @@ def selftest_ids():
             ("plural", 'h("session_ids");'), ("plural-camel", 'h("sessionIds");'), ("sids", 'h("sids");'),
             ("sids-camel", 'h("opSids");')):
         expect("C2 " + label, src(body), 1, "C2")
+    # 通知のクレーム名は、置き場の 1 ファイルでの完全一致だけ認める。
+    path = NOTICE_FILE
+    body = 'const N: &str = "%s"; h("{\\"%s\\":1}");' % (NOTICE_NAME, NOTICE_NAME)
+    expect("neg notice claim", src(body, path), 0)
+    for other in ("crates/core/src/lib.rs", "crates/core/src/notice_names.rs",
+                  "crates/client/src/logout_token/notice_names.rs"):
+        expect("C2 notice claim elsewhere " + other, src(body, other), 1, "C2")
+    for name in (
+            "/claims/session", "claims/sessions", "sessions", "/claims/sessions_id", "/claims/sessions_x",
+            "/claims/sessions/", "/claims/sessions/x", "/claims/Sessions", "x/claims/sessions",
+            "/x/claims/sessions", "//claims/sessions"):
+        expect("C2 near notice claim " + name, src('h("%s");' % name, path), 1, "C2")
+    # 認める名前は、`sid` の起点の代わりにならない。
+    f = src(body, path)
+    f[ANCHOR_FILE] = f[ANCHOR_FILE].replace('"sid"', '"x"')
+    expect("notice claim is not the sid anchor", f, 2)
     expect("C2 json", dict(fixture(), **{"crates/core/src/x.json": '{"session_key": 1}\n'}), 1, "C2")
     for label, body in (
             ("string", "struct S { session_id: String }"), ("option", "fn f(session_ref: Option<&'a str>) {}"),
