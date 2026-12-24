@@ -27,6 +27,9 @@ const READ_LIMIT: Duration = Duration::from_secs(10);
 pub(super) enum Behavior {
     /// 要求を読み、この応答を返して閉じる。
     Answer(Vec<u8>),
+    /// 要求を読み、この応答を返して、`close_notify` を送らずに切る。
+    #[cfg(test)]
+    CutWithoutCloseNotify(Vec<u8>),
     /// 接続を受けて、握手をせず黙る。
     SilentBeforeHandshake,
     /// 要求を読んで黙る。
@@ -169,6 +172,11 @@ fn serve(
         Behavior::SilentBeforeHandshake => {}
         Behavior::SilentAfterRequest => counters.hold(),
         Behavior::Answer(response) => secured.write_all(response)?,
+        #[cfg(test)]
+        Behavior::CutWithoutCloseNotify(response) => {
+            secured.write_all(response)?;
+            return secured.flush();
+        }
         Behavior::Drip { interval } => {
             secured.write_all(DRIP_HEAD)?;
             secured.flush()?;
@@ -196,7 +204,11 @@ fn read_request(source: &mut impl Read) -> io::Result<()> {
         if let Some(at) = received.windows(4).position(|w| w == b"\r\n\r\n") {
             let length = String::from_utf8_lossy(&received[..at])
                 .split("\r\n")
-                .find_map(|line| line.strip_prefix("Content-Length: ")?.parse::<usize>().ok())
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())?
+                })
                 .unwrap_or(0);
             if received.len() >= at + 4 + length {
                 return Ok(());
@@ -207,5 +219,20 @@ fn read_request(source: &mut impl Read) -> io::Result<()> {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         received.extend_from_slice(&chunk[..count]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lowercase_content_length_reads_the_whole_body() {
+        let head: &[u8] = b"POST / HTTP/1.1\r\ncontent-length: 3\r\n\r\n";
+        let mut source = head.chain(&b"a=1"[..]);
+        read_request(&mut source).expect("request");
+        let mut rest = Vec::new();
+        source.read_to_end(&mut rest).expect("rest");
+        assert!(rest.is_empty());
     }
 }

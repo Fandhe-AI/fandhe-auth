@@ -153,6 +153,19 @@ fn response_without_length_is_read_until_close() {
 }
 
 #[test]
+fn response_without_length_cut_without_close_notify_is_not_a_success() {
+    let (_ca, peer, settings) = setup(Behavior::CutWithoutCloseNotify(
+        b"HTTP/1.1 200 OK\r\n\r\nok".to_vec(),
+    ));
+    let request = OutboundRequest::new(OutboundMethod::Get, url(&peer));
+    assert_eq!(
+        send(&settings, request).err(),
+        Some(OutboundError::Unavailable)
+    );
+    assert_eq!(peer.requests(), 1);
+}
+
+#[test]
 fn malformed_or_oversized_responses_are_rejected() {
     let mut oversized = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
     oversized.resize(oversized.len() + MAX_BODY + 1, b'a');
