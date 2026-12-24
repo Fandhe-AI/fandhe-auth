@@ -178,7 +178,60 @@ impl Jwk {
 
 /// 取得した本文が、検証で読める形の JWKS かだけを確かめる（形の誤りは `InvalidResponse`）。
 pub(crate) fn ensure_key_set(text: &str) -> Result<(), PluginError> {
-    parse_jwks(text).map(drop)
+    key_ids(text).map(drop)
+}
+
+/// 検証で読める形の JWKS にある `kid` の一覧（形の誤りは `InvalidResponse`）。`use`・`alg` で使えない鍵も含む。
+pub(crate) fn key_ids(text: &str) -> Result<Vec<String>, PluginError> {
+    let keys = parse_jwks(text)?;
+    Ok(keys
+        .iter()
+        .filter_map(|k| k.kid().map(str::to_owned))
+        .collect())
+}
+
+/// 鍵を選ぶ前の検査を通ったトークンの部分。どれも署名の検証の前で、信頼しない値。
+struct Checked<'a> {
+    signing_input: &'a str,
+    kid: String,
+    alg: String,
+    payload: SecretString,
+    signature: Vec<u8>,
+}
+
+/// 分割 → 復号 → ヘッダの検査 → ヘッダの `alg` と固定値の一致。
+fn check_token<'a>(token: &'a str, fixed_alg: &str) -> Option<Checked<'a>> {
+    let parts = split_compact(token)?;
+    let header = decode_segment(parts.header)?;
+    let payload = decode_segment(parts.payload)?;
+    let signature = decode_segment(parts.signature)?;
+    let Header { kid, alg } = parse_header(&header)?;
+    if alg != fixed_alg {
+        return None;
+    }
+    Some(Checked {
+        signing_input: parts.signing_input,
+        kid,
+        alg,
+        payload: SecretString::new(String::from_utf8(payload).ok()?),
+        signature,
+    })
+}
+
+/// 鍵の取得を起こしてよいトークンなら、その `kid` を返す。それ以外は `Signature`。
+///
+/// 返る `kid` は未検証の値で、鍵の一覧との完全一致にだけ使う（取得先・ログ・誤りに使わない）。
+pub(crate) fn requested_kid<P: JwsVerifyPort + ?Sized>(
+    input: &SignatureInput<'_>,
+    port: &P,
+) -> Result<String, PluginError> {
+    let rejected = PluginError::Signature;
+    let fixed_alg = input.alg().as_str();
+    if fixed_alg != port.alg() {
+        return Err(rejected);
+    }
+    let checked = check_token(input.token().expose(), fixed_alg).ok_or(rejected)?;
+    Ok(checked.kid)
 }
 
 // TODO(TASK-743): keys の件数の上限を受けて、超過を InvalidResponse で拒否する（本文の上限は取得の実装が見る）。
@@ -239,15 +292,13 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
         return Err(rejected);
     }
     let token = input.token().expose();
-    let parts = split_compact(token).ok_or(rejected)?;
-    let header = decode_segment(parts.header).ok_or(rejected)?;
-    let payload = decode_segment(parts.payload).ok_or(rejected)?;
-    let signature = decode_segment(parts.signature).ok_or(rejected)?;
-    let Header { kid, alg } = parse_header(&header).ok_or(rejected)?;
-    if alg != input.alg().as_str() {
-        return Err(rejected);
-    }
-    let payload = String::from_utf8(payload).map_err(|_| rejected)?;
+    let Checked {
+        signing_input,
+        kid,
+        alg,
+        payload,
+        signature,
+    } = check_token(token, input.alg().as_str()).ok_or(rejected)?;
     let keys = parse_jwks(jwks.document().as_str())?;
     let mut matches = keys.iter().filter(|k| k.kid() == Some(kid.as_str()));
     let key = matches.next().ok_or(rejected)?;
@@ -263,12 +314,12 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
     {
         return Err(rejected);
     }
-    port.verify(&selected, parts.signing_input.as_bytes(), &signature)
+    port.verify(&selected, signing_input.as_bytes(), &signature)
         .map_err(|_| rejected)?;
     Ok(VerifiedSignature {
         connection_id: input.connection_id().clone(),
         alg,
-        payload: SecretString::new(payload),
+        payload,
     })
 }
 
