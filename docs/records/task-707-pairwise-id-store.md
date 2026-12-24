@@ -128,7 +128,7 @@ main（`2678f547`）を取り込んだ後の HEAD（`88a852ec`）で、2026-12-2
 | 規則 | 見るもの | 件数 |
 | --- | --- | --- |
 | E1 | 値・鍵の型と `PairwiseIdStore` を名指すファイル | 8 ファイル |
-| E2 | 値を戻り値に含む関数（`impl` の中の `Self` は型に読み替える） | core 12・adapter-pg 8・minimal-host 4 |
+| E2 | 値か鍵の型を戻り値に含む関数（`impl` の中の `Self` は型に読み替える） | core 23・adapter-pg 8・db-tests 8・minimal-host 4 |
 | E3 | 値を引数に含む関数（値の型の `impl` の中で `self` を受ける関数を含む） | core 14・adapter-pg 2・minimal-host 2 |
 | E4 | 集まり・タプルで返す、`Debug` 以外の trait 実装、許可外の derive、値・鍵の型か `PairwiseIdStore` の別名、それらを型に名指す `static`・`const` | 0 |
 | E5 | 外から呼べる関数の名前の列 | core 37・adapter-pg 7 |
@@ -168,13 +168,16 @@ main（`2858fa28`）を取り込んだ後の HEAD（`7b542cd5`）で、2026-12-2
 その後、E4 が `PairwiseIdStore` の別名（`type`・`use … as`）も数えるようにし（解析は 1 回にした）、main（`87918f0a`）を取り込んだ `ef1ce136` で
 2026-12-24 に上の表の 4 行を流し直した。いずれも終了コード 0（走査の試験は core 5 件・adapter-pg 4 件、`make test` は失敗 0・ignored 269）。一時的な違反の確認は流し直していない。
 
+push 前の Review の指摘を受け、E2 が鍵の型を返す関数も数えるようにし（文字列から鍵を返す逆引きの形）、E4 が 1 つの `cfg_attr` の 2 つ目以降の `derive` も見るようにした。
+直した後に 2026-12-24 に上の表の 4 行を流し直し、いずれも終了コード 0（走査の試験は core 5 件・adapter-pg 4 件）。一時的な違反の確認は流し直していない。
+
 DB を使う `#[ignore]` の試験は流していない（`src/` を変えていない）。監査は実装した担当の OWASP Top 10 の自己確認だけで、
 `security-auditor` と人のレビュー（`TASK-83`）は行っていない。
 
 ### 限界と残り
 
 - マクロが作るコード・`include!`・`include_str!`（読み込む SQL）・`#[path]`・実行時に組み立てる SQL・依存先の crate・組込み先の実装は見えない。`crates/*/tests/` は範囲外。
-- 値を持つ公開の欄・列挙子と、それを包む型を返す関数（`Vec<Dump>` など）は E2・E4 で検出しない。`trait` の頭の型引数の境界と `where`、および `self` を受けない関数での `impl` の頭のものは E3 に数えない。
+- 値・鍵を持つ公開の欄・列挙子と、それを包む型を返す関数（`Vec<Dump>` など）は E2・E4 で検出しない。`trait` の頭の型引数の境界と `where`、および `self` を受けない関数での `impl` の頭のものは E3 に数えない。
 - `minimal-host` は E5 の対象外。値を型で返さず・受けず、鍵の型も `PairwiseIdStore` も名指さない固有の関数（具体の実装の型だけを受ける形）は検出しない。
 - E6 は名前の照合で、鍵や store を包む型、`PairwiseIdStore` を継ぐ別の trait だけを名指して受ける関数は検出しない。E6 の表は関数の名前を固定するだけで、戻り値の形と本体は見ない。
 - `static`・`const` は宣言の型の名前だけを見る。初期化式と、値・鍵・store を包む別の型で宣言する形は検出しない。

@@ -1,12 +1,12 @@
 //! 保存した `sub`・`sid` を外へ返す口が増えていないことの走査（`TASK-707` 6/8。`AUDB-72`・`AAUD-42`・`CLM-41`）。Docker 不要。
 //!
 //! 範囲は `crates/*/src/` の全ファイル（`#[cfg(test)]` も含む）。固定の表との照合で、外す口は置かない。
-//! E1 値・鍵の型か `PairwiseIdStore` を名指すファイル。E2 値を返す関数。E3 値を受ける関数（値の型の `self` も）。E4 まとめて返す形・変換と、値・鍵・store の別名、それらを型に名指す `static`／`const`。
+//! E1 値・鍵の型か `PairwiseIdStore` を名指すファイル。E2 値か鍵を返す関数。E3 値を受ける関数（値の型の `self` も）。E4 まとめて返す形・変換と、値・鍵・store の別名、それらを型に名指す `static`／`const`。
 //! E5 外から呼べる関数の名前。E6 鍵の型か `PairwiseIdStore` を受ける関数（引数・型引数の境界・`where`・囲む `impl`／`trait` の頭）。
 //! `TASK-708` で呼び出し元を結線するときは E1 と E6 の表を意図して更新する（E2〜E5 は緩めない）。
 //!
 //! 限界: マクロが作るコード・`include!`・`#[path]`・依存先の crate・組込み先の実装は見えない。
-//! 値を持つ公開の欄・列挙子、それを包む型を返す関数と `static`／`const`、初期化式は見ない。
+//! 値・鍵を持つ公開の欄・列挙子、それを包む型を返す関数と `static`／`const`、初期化式は見ない。
 //! `trait` の頭と、`self` の無い関数での `impl` の頭の境界は E3 に数えない。
 //! E5 は core と adapter-pg の 2 ファイルだけで、試験専用の `minimal-host` は E1〜E4 と E6 だけで見る。
 //! E6 は名前の照合で、鍵や store を包む型・`PairwiseIdStore` を継ぐ別の trait だけを名指して受ける関数と、
@@ -48,8 +48,10 @@ const FILES: [&str; 8] = [
     MEMORY,
 ];
 
-/// E2: 値を返す関数（重複は同じ名前の別の型の関数）。
-const RETURNS: [(&str, &str); 24] = [
+const CASES: &str = "db-tests/src/contract/pairwise_id.rs";
+
+/// E2: 値か鍵を返す関数（重複は同じ名前の別の型の関数）。
+const RETURNS: [(&str, &str); 43] = [
     (CORE, "new"),
     (CORE, "new"),
     (CORE, "new"),
@@ -62,6 +64,27 @@ const RETURNS: [(&str, &str); 24] = [
     (CORE, "find_pairwise_sub"),
     (CORE, "obtain_pairwise_sid"),
     (CORE, "find_pairwise_sid"),
+    // ここから鍵を返すもの（構築子と参照）。
+    (CORE, "from_registered_sector"),
+    (CORE, "client_id_deemed"),
+    (CORE, "make"),
+    (CORE, "new"),
+    (CORE, "new"),
+    (CORE, "new"),
+    (CORE, "sector"),
+    (CORE, "session"),
+    (CORE, "agent_registration"),
+    (CORE, "lineage"),
+    (CORE, "client"),
+    // 契約テストが鍵を組み立てる関数。
+    (CASES, "key"),
+    (CASES, "sid_key_of"),
+    (CASES, "registered"),
+    (CASES, "deemed"),
+    (CASES, "session"),
+    (CASES, "agent"),
+    (CASES, "sub_key"),
+    (CASES, "sid_key"),
     (PG, "stored_sub"),
     (PG, "stored_sid"),
     (PG, "read_sub"),
@@ -355,23 +378,22 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
             && matches!(t[i].as_str(), "derive" | "cfg_attr");
         if attribute {
             let end = until(t, i + 1, &["]"])?;
-            let Some(at) = t[i..end].iter().position(|x| x == "derive") else {
-                continue;
-            };
-            let open = i + at + 1;
-            let close = until(t, open + 1, &[")"])?;
-            let item = t[end..]
-                .iter()
-                .position(|x| matches!(x.as_str(), "struct" | "enum"))
-                .ok_or("derive の対象が無い")?;
-            let name = t.get(end + item + 1).cloned().unwrap_or_default();
-            let allowed = ["Debug", "Clone", "Copy", "PartialEq", "Eq", "Hash"];
-            if sensitive.contains(&name.as_str())
-                && t[open + 1..close]
+            // 1 つの `cfg_attr` に `derive` は複数置けるので、全部を見る。
+            for at in (i..end).filter(|k| t[*k] == "derive") {
+                let close = until(t, at + 2, &[")"])?;
+                let item = t[end..]
                     .iter()
-                    .any(|x| x != "," && !allowed.contains(&x.as_str()))
-            {
-                out.conversions.push(format!("derive {name}"));
+                    .position(|x| matches!(x.as_str(), "struct" | "enum"))
+                    .ok_or("derive の対象が無い")?;
+                let name = t.get(end + item + 1).cloned().unwrap_or_default();
+                let allowed = ["Debug", "Clone", "Copy", "PartialEq", "Eq", "Hash"];
+                if sensitive.contains(&name.as_str())
+                    && t[at + 2..close]
+                        .iter()
+                        .any(|x| x != "," && !allowed.contains(&x.as_str()))
+                {
+                    out.conversions.push(format!("derive {name}"));
+                }
             }
         }
         if t[i] == "type" {
@@ -527,7 +549,8 @@ fn judge(files: &[&Scan]) -> Result<Vec<String>, String> {
         }
         bad.extend(parsed.conversions.iter().map(|c| format!("E4 {path} {c}")));
         for f in &parsed.funcs {
-            if has(&f.output, &VALUES) {
+            // 鍵を返す形は逆引きの口になりうるので、値と同じ表で照合する。
+            if has(&f.output, &VALUES) || has(&f.output, &KEYS) {
                 returns.push((path.clone(), f.name.clone()));
             }
             if f.accepts {
@@ -699,6 +722,18 @@ fn scan_flags_synthetic_exits() {
     // 値からの逆引き。
     let reverse = "fn owner_of(v: &PairwiseSub) -> Option<PrincipalId> { None }\n";
     assert_eq!(with(PG, reverse), [format!("E3 {PG} owner_of")]);
+    // 文字列から鍵を返す逆引き（trait の操作と自由関数）。
+    let owner = "pub trait Lookup { fn owner(&self, sub: &str) -> Option<PairwiseSubKey>; }\n";
+    let owner_of_sid = "pub fn owner_of_sid(sid: &str) -> Option<PairwiseSidKey> { None }\n";
+    for path in [
+        "core/src/db_contract.rs",
+        "db-tests/src/contract/pairwise_id.rs",
+        MEMORY,
+    ] {
+        for (extra, name) in [(owner, "owner"), (owner_of_sid, "owner_of_sid")] {
+            assert_eq!(with(path, extra), [format!("E2 {path} {name}")], "{extra}");
+        }
+    }
     // 値の型の固有メソッドは `self` が値の引数。
     let methods = "impl PairwiseSub { pub fn reveal(&self) -> String { todo!() } \
         pub fn owner(self) -> Option<PrincipalId> { None } }\n";
@@ -747,6 +782,15 @@ fn scan_flags_synthetic_exits() {
         with(PG, cfg_derive),
         [format!("E4 {PG} derive PairwiseSid")]
     );
+    // 1 つの `cfg_attr` の 2 つ目以降の `derive` も見る。
+    let second =
+        "#[cfg_attr(unix, derive(Debug), derive(Serialize))]\nstruct PairwiseSid(String);\n";
+    for path in ["core/src/db_contract.rs", MEMORY, PG] {
+        assert_eq!(
+            with(path, second),
+            [format!("E4 {path} derive PairwiseSid")]
+        );
+    }
     let crate_trait = "pub(crate) trait Text { fn text(&self) -> String; }\n";
     assert_eq!(with(CORE, crate_trait), [format!("E5 {CORE}")]);
     assert_eq!(
