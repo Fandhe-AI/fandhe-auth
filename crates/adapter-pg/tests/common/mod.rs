@@ -13,6 +13,7 @@ pub mod issuance_stop;
 pub mod issuance_stop_run;
 #[cfg(unix)]
 pub mod outbox_proc;
+pub mod pairwise_mutant;
 pub mod refresh;
 pub mod serializable;
 pub mod storage_dump;

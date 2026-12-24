@@ -87,14 +87,14 @@ async fn session_dump_has_no_issued_value() {
         .await,
         2 * GROUP as i64
     );
-    // 作成と再認証の記録。
+    // 作成と、再認証の組のスコープの保存と再認証の記録。
     assert_eq!(
         count(
             &pool,
             "SELECT count(*) FROM session_change_records WHERE kind = 'issuance'"
         )
         .await,
-        (TOTAL + GROUP) as i64
+        (TOTAL + 2 * GROUP) as i64
     );
 
     // 全表がダンプに入っている。

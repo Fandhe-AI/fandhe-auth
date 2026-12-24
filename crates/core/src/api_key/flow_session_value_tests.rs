@@ -25,6 +25,7 @@ use crate::host_authorizer::Decision;
 use crate::host_authorizer::fake::{FakeHostAuthorizer, Injected as HostInjected};
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
+use crate::session_value::SessionReauthError;
 use crate::session_value::completion_tests::{
     Model, attempt_reauthentication, authentication_of, grant_standard, person, presented,
     renew_by_reauthentication,
@@ -304,14 +305,10 @@ fn life29_a_reauthentication_attempt_does_not_widen_a_recovery_session() {
         let (sessions, keys) = (Model::default(), Fixture::new());
         let sent = prepare_recovery(&sessions, 0);
         let before = authentication_of(&sessions, &sent, NOW).auth_time_ms();
-        // 受けるか拒むかは `TASK-219` が決める。受けても `acr` は切り替えず新しいログインを求める
-        // （`SESS-12` の (6)・`LIFE-29`）ので、ここは結果ごとの `auth_time` だけを確かめる。
-        let expected = match attempt_reauthentication(&sessions, &sent, REAUTH_AT) {
-            Ok(()) => REAUTH_AT,
-            Err(_) => before,
-        };
+        let out = attempt_reauthentication(&sessions, &sent, REAUTH_AT);
+        assert!(out == Err(SessionReauthError::Invalid), "{op:?}: refused");
         let after = authentication_of(&sessions, &sent, NOW).auth_time_ms();
-        assert!(before < REAUTH_AT && after == expected, "{op:?}: auth_time");
+        assert!(before < REAUTH_AT && after == before, "{op:?}: auth_time");
         let scope = authentication_of(&sessions, &sent, NOW).scope();
         assert!(
             scope == Some(SessionScope::RecoveryPasskeyRegistration),

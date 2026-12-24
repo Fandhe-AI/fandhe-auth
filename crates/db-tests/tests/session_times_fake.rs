@@ -4,8 +4,8 @@
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    SessionRecord, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
+    SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
@@ -55,6 +55,7 @@ struct Row {
     auth: i64,
     active: i64,
     expires: i64,
+    standard: bool,
 }
 
 struct Fake {
@@ -108,6 +109,7 @@ impl SessionStore for Fake {
             auth: r.auth_time_ms() + shift,
             active: r.last_active_at_ms(),
             expires: r.expires_at_ms(),
+            standard: false,
         });
         ready(Ok(()))
     }
@@ -164,7 +166,7 @@ impl SessionStore for Fake {
             .position(|x| id_of(&x.hash) == change.id().expose());
         let out = match target {
             _ if self.mode == Mode::Unknown => Err(StoreError::Unknown),
-            Some(i) if at < rows[i].expires => {
+            Some(i) if at < rows[i].expires && rows[i].standard => {
                 let who = rows[i].principal.clone();
                 for (j, x) in rows.iter_mut().enumerate() {
                     let all = self.mode == Mode::ReauthUpdatesAllOfPrincipal && x.principal == who;
@@ -231,9 +233,16 @@ impl SessionStore for Fake {
     }
     fn assign_session_scope(
         &self,
-        _: Recorded<SessionScopeAssignment>,
+        assignment: Recorded<SessionScopeAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (change, _) = assignment.into_parts();
+        let mut rows = self.rows.lock().unwrap();
+        let out = rows
+            .iter_mut()
+            .find(|x| id_of(&x.hash) == change.id().expose())
+            .map(|x| x.standard = change.scope() == SessionScope::Standard)
+            .ok_or(StoreError::Rejected(Rejection::Expired));
+        ready(out)
     }
 }
 

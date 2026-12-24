@@ -287,6 +287,21 @@ fn duplicate_applications_counts_repeats() {
     assert_eq!(duplicate_applications(&log), 1);
 }
 
+/// RVPG-8: `default` は冪等のまま。対照だけが同じ `jti` を毎回適用する。
+#[test]
+fn only_control_applies_same_jti_again() {
+    let mut rp = Rp::new();
+    rp.applier = RevocationApplier::default();
+    rp.push("j1");
+    assert_eq!(rp.push("j1"), ApplyOutcome::AlreadyApplied);
+
+    let mut rp = Rp::new();
+    rp.applier = RevocationApplier::without_idempotency_key();
+    rp.push("j1");
+    assert_eq!(rp.push("j1"), ApplyOutcome::Applied);
+    assert_eq!(rp.applier.log().len(), 2);
+}
+
 /// SECR-23〜27: `Debug` に `jti` の値が出ない。
 #[test]
 fn debug_output_does_not_contain_jti() {

@@ -174,6 +174,28 @@ impl Model {
         std::mem::take(&mut *self.calls.lock().unwrap())
     }
 
+    /// 再認証の 2 操作が書いてよい行か（通常のスコープだけ。変異では復旧も通す）。
+    fn reauthenticable(&self, r: &Row) -> bool {
+        match r.scope {
+            Some(SessionScope::Standard) => true,
+            Some(SessionScope::RecoveryPasskeyRegistration) => self.reads_recovery_as_standard,
+            None => false,
+        }
+    }
+
+    /// 通常のスコープを保存済みの行を足す。
+    pub(super) fn add_standard(
+        &self,
+        value: &SecretString,
+        principal: u8,
+        expires_at_ms: i64,
+        revoked: bool,
+    ) {
+        self.add(value, principal, expires_at_ms, revoked);
+        let mut rows = self.rows.lock().unwrap();
+        rows.last_mut().expect("added").scope = Some(SessionScope::Standard);
+    }
+
     /// 行の系譜 ID（行の順）。行数の確認にも使う。
     pub(super) fn lineages(&self) -> Vec<Vec<u8>> {
         let rows = self.rows.lock().unwrap();
@@ -306,9 +328,9 @@ impl SessionStore for Model {
         let new = row_id(renewal.value_hash().expose());
         let mut rows = self.rows.lock().unwrap();
         let duplicate = rows.iter().any(|r| r.id.expose() == new.expose());
-        let found = rows
-            .iter()
-            .position(|r| r.id.expose() == old.expose() && r.live(renewal.at_ms()));
+        let found = rows.iter().position(|r| {
+            r.id.expose() == old.expose() && r.live(renewal.at_ms()) && self.reauthenticable(r)
+        });
         let result = match (self.renew_error, found) {
             (Some(e), _) => Err(e),
             (None, None) => Err(StoreError::Rejected(Rejection::Expired)),
@@ -391,13 +413,13 @@ impl SessionStore for Model {
         reauthentication: Recorded<SessionReauthentication>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (a, _) = reauthentication.into_parts();
-        let result = match self
-            .rows
-            .lock()
-            .unwrap()
-            .iter_mut()
-            .find(|r| r.id.expose() == a.id().expose() && r.live(a.at_ms()))
-        {
+        let result = match self.rows.lock().unwrap().iter_mut().find(|r| {
+            let widened = self.widens_on_reauthentication
+                && r.scope == Some(SessionScope::RecoveryPasskeyRegistration);
+            r.id.expose() == a.id().expose()
+                && r.live(a.at_ms())
+                && (widened || self.reauthenticable(r))
+        }) {
             Some(r) => {
                 r.auth_time_ms = r.auth_time_ms.max(a.at_ms());
                 if self.widens_on_reauthentication

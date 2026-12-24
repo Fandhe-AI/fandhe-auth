@@ -4,7 +4,10 @@
 //! - 呼び手は `Within` 以外を「差なし」と扱わない。判定は差で認証・期限を補正しない。
 //! - 名前・置き場は仮称で人の確認待ち。知らせる口は `alert`。
 
+use std::time::Duration;
+
 use super::{ClockOffset, UnknownReason};
+use crate::auth_config::AuthConfig;
 
 /// T_skew の初期値（ミリ秒。`CLM-20`）。緩める上端は無いので、受け付ける値の上限でもある。
 ///
@@ -15,7 +18,7 @@ const _: () = assert!(INITIAL_T_SKEW_MS > 0);
 
 /// 検査済みの T_skew（ミリ秒）。初期値より緩い値と 0 以下の値は持てない（`CLM-20`・`DPOL-32`）。
 ///
-/// 組込み先の設定からの受け渡しと、ほかの値との関係式の検査はここに無い（TASK-726 の範囲と読む）。
+/// 設定からは `from_config` で作る。ほかの値との関係式は `auth_config` の検査が持つ。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TSkew(i64);
 
@@ -32,6 +35,20 @@ impl TSkew {
         }
     }
 
+    /// 設定の `clock_skew` を検査して作る。初期値を超える値は、切り捨てる前に拒否する。
+    ///
+    /// # Errors
+    ///
+    /// 初期値を超える値と、ミリ秒で 0 になる値。
+    pub(crate) fn from_config(config: &AuthConfig) -> Result<Self, TSkewError> {
+        let skew = config.clock_skew();
+        if skew > Duration::from_millis(Self::INITIAL.as_millis()) {
+            return Err(TSkewError::TooLong);
+        }
+        let ms = i64::try_from(skew.as_millis()).map_err(|_| TSkewError::TooLong)?;
+        Self::new(ms).ok_or(TSkewError::TooShort)
+    }
+
     /// 値（ミリ秒。型の不変条件により正）。
     pub(crate) const fn as_millis(self) -> u64 {
         self.0.unsigned_abs()
@@ -43,6 +60,13 @@ impl TSkew {
     const fn alert_threshold_ms(self) -> i64 {
         self.0 / 2
     }
+}
+
+/// T_skew の設定の拒否の理由。値は持たない（`SECR-23`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TSkewError {
+    TooLong,
+    TooShort,
 }
 
 /// 値を出さない（`SECR-23`）。
