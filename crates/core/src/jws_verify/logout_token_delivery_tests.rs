@@ -4,6 +4,7 @@
 use super::logout_token_issue_tests::{verify_es256_only, with_keys};
 use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify};
 use crate::auth_config::AuthConfig;
+use crate::db_contract::OutboxJti;
 use crate::jws_issue::IssueKeys;
 use crate::logout_token::delivery::LogoutDelivery;
 use crate::logout_token::{
@@ -15,11 +16,12 @@ use fandhe_auth_secret::SecretString;
 const NOW_MS: i64 = 1_700_000_000_000;
 
 fn issue(registered: Option<SigningAlg>, keys: &IssueKeys<'_>) -> SecretString {
+    let jti = OutboxJti::new(b"jti-1".to_vec()).expect("jti");
     let claims = LogoutTokenClaims::new(LogoutTokenClaimParts {
         iss: "https://issuer.example",
         sub: "user-1",
         aud: "svc-a",
-        jti: "jti-1",
+        jti: &jti,
         sid: "sid-1",
     })
     .expect("claims");

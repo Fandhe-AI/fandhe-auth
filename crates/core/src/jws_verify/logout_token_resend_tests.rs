@@ -1,4 +1,5 @@
-//! 初回・再送・pull の各送出で `iat`・`exp` を取り直し、期限切れを送らないことの試験（TASK-379 の 5/8。`RVPG-9`）。〔モック〕
+//! 初回・再送・pull の各送出で `iat`・`exp` を取り直し、期限切れを送らないこと（TASK-379 の 5/8。`RVPG-9`）と、
+//! `jti` が変わらないこと（TASK-380 の 1/4。`RVPG-8`）の試験。〔モック〕
 //! 受け口は模擬で、pull は同じ関数を呼ぶ 1 回の送出として表す。実際の送出はしない。
 //! 合格しても確定にしない（ACPT-7）。失敗の表示は件数と固定のラベルだけ（SECR-23）。
 
@@ -10,6 +11,7 @@ use super::signature_stage::*;
 use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify};
 use super::*;
 use crate::auth_config::AuthConfig;
+use crate::db_contract::OutboxJti;
 use crate::dpop::base64url;
 use crate::dpop::json_shape::{decode_string, top_level_members};
 use crate::logout_token::{
@@ -22,6 +24,12 @@ const EXPECTED_SPAN_SECS: i64 = 120;
 const FIRST_SEND_MS: i64 = 1_700_000_000_750;
 /// 最初のトークンの `exp`（秒の切り捨て + 期限の長さ）のミリ秒。
 const FIRST_EXP_MS: i64 = 1_700_000_120_000;
+/// 失効の記録が持つ `jti` のバイト列と、クレームに出る綴りの期待値（本体の写しを通さない固定の値）。
+const EVENT_JTIS: [(&[u8], &str); 3] = [
+    (b"jti-1", "anRpLTE"),
+    (b"jti-2", "anRpLTI"),
+    (b"jti-3", "anRpLTM"),
+];
 /// 初回・再送・最初の `exp` ちょうどの再送・pull。
 const SEND_TIMES_MS: [i64; 4] = [
     FIRST_SEND_MS,
@@ -31,11 +39,17 @@ const SEND_TIMES_MS: [i64; 4] = [
 ];
 
 fn claims() -> LogoutTokenClaims {
+    claims_with(EVENT_JTIS[0].0)
+}
+
+/// 保存した `jti` のバイト列を読み直して組み立てる（送信器の取り直しの模擬）。
+fn claims_with(stored: &[u8]) -> LogoutTokenClaims {
+    let jti = OutboxJti::new(stored.to_vec()).expect("jti");
     LogoutTokenClaims::new(LogoutTokenClaimParts {
         iss: "https://issuer.example",
         sub: "user-1",
         aud: "svc-a",
-        jti: "jti-1",
+        jti: &jti,
         sid: "sid-1",
     })
     .expect("claims")
@@ -96,6 +110,7 @@ struct Receiver {
     bad_jti: usize,
     bad_span: usize,
     windows: HashSet<(i64, i64)>,
+    jtis: HashSet<String>,
 }
 
 impl Receiver {
@@ -105,9 +120,10 @@ impl Receiver {
                 self.accepted += 1;
                 self.bad_iat += usize::from(read.iat != now_ms / 1000);
                 self.bad_exp += usize::from(read.exp * 1000 <= now_ms);
-                self.bad_jti += usize::from(read.jti != "jti-1");
+                self.bad_jti += usize::from(read.jti != EVENT_JTIS[0].1);
                 self.bad_span += usize::from(read.exp - read.iat != EXPECTED_SPAN_SECS);
                 self.windows.insert((read.iat, read.exp));
+                self.jtis.insert(read.jti);
             }
             Err(VerifyRejection::Expired) => self.expired += 1,
             Err(_) => {}
@@ -136,6 +152,53 @@ fn rvpg9_every_send_takes_new_iat_and_exp_and_none_is_expired() {
         );
         assert_eq!(receiver.windows.len(), sends, "distinct iat/exp pairs");
         assert_eq!(receiver.bad_span, 0, "exp - iat");
+    });
+}
+
+/// `RVPG-8`: 事象ごとに、送出を繰り返しても `jti` は 1 種類で、変わるのは `iat`・`exp` だけ。〔モック〕
+#[test]
+fn rvpg8_jti_is_fixed_to_the_revocation_across_sends() {
+    with_keys(|keys, _, set| {
+        let sends = SEND_TIMES_MS.len();
+        let mut all_jtis = HashSet::new();
+        for (stored, expected) in EVENT_JTIS {
+            let mut receiver = Receiver::default();
+            for now_ms in SEND_TIMES_MS {
+                let token = send(&claims_with(stored), now_ms, keys);
+                receiver.accept(&token, set, now_ms);
+            }
+            assert_eq!(
+                (receiver.accepted, receiver.expired),
+                (sends, 0),
+                "accepted, expired"
+            );
+            assert_eq!(
+                (receiver.jtis.len(), receiver.windows.len()),
+                (1, sends),
+                "distinct jti, iat/exp pairs"
+            );
+            assert!(receiver.jtis.contains(expected), "jti spelling");
+            all_jtis.extend(receiver.jtis);
+        }
+        assert_eq!(all_jtis.len(), EVENT_JTIS.len(), "distinct jti over events");
+    });
+}
+
+/// 対照: 送出のたびに別の `OutboxJti` を使うと、`jti` の種類が送出の回数になる。
+#[test]
+fn rvpg8_counter_detects_new_jti_per_send() {
+    with_keys(|keys, _, set| {
+        let mut receiver = Receiver::default();
+        for (n, now_ms) in (0u8..).zip(SEND_TIMES_MS) {
+            let token = send(&claims_with(&[b'n', n]), now_ms, keys);
+            receiver.accept(&token, set, now_ms);
+        }
+        let sends = SEND_TIMES_MS.len();
+        assert_eq!(
+            (receiver.accepted, receiver.jtis.len()),
+            (sends, sends),
+            "accepted, distinct jti"
+        );
     });
 }
 
