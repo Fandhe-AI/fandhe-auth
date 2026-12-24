@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # 試験用の経路を示す feature 定義・cfg の分岐（2/8・#362）と、環境変数・設定・引数・ヘッダの入力の経路（3/8・#363）を走査する（TASK-676・DPOL-28・DPOL-30・DPOL-32・HOST-22）。
-# 呼び出し元: `make test-paths` と `make check`（CI の `check` ジョブ。8/8・#368）。検査を外す引数・環境変数・個別ファイルの除外は作らない。
-# 規則 ID・語の表・既知の cfg 名の表・名前は〔提案〕で暫定（Claude の案。決めるのは人。ACPT-7）。許可リストは作らない（承認は人の記録の後）。
+# 呼び出し元: `make test-paths` と `make check`（CI の `check` ジョブ。8/8・#368）。検査を外す引数・環境変数・個別ファイルの除外は、下の E4 の 1 件のほかは作らない。
+# 規則 ID・語の表・既知の cfg 名の表・名前は〔提案〕で暫定（Claude の案。決めるのは人。ACPT-7）。許可リストは、利用者が認めた下の 1 件だけ（承認は人の記録の後）。
+# E4 の例外（利用者の決定。2026-12-24。D-2026-12-24-7）: 外へ送る側の crates/plugin-oidc/src/outbound.rs の本番の通常の文字列リテラル（接頭辞・エスケープの無いもの）
+#   content-type・accept・authorization だけを E4 に数えない。パスと名前の完全一致で、当たった件数と位置を出す。どれかが実体に無ければ検査不能（2）にする。
+#   期限は置かず、ファイルを移す・名前を足す・この規則を変えるときに人が見直す。
 #   F1 feature の定義名・値・`features = [...]`・暗黙の feature の名前が語の表に当たる（V・L・S・M の語は部分一致、一般の語は `-` 区切りの完全一致）
 #   F2 cfg の述語の `feature = "x"` の x が語の表に当たる
 #   F3 ソースの `feature = "x"` の x が、そのメンバーの feature として未定義（RUSTFLAGS の --cfg で入れられる経路になる）
@@ -68,6 +71,10 @@ IDS = re.compile(r"[^\W\d]\w*")
 
 
 ESC = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", "0": "\0", "'": "'", '"': '"'}
+class Plain(str):
+    """接頭辞（b・c・r）もエスケープも無い通常の文字列リテラルの中身の印（E4 の例外だけが見る）。"""
+
+
 ESC_RE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F_]{1,11})\}|\r?\n[ \t\r\n]*|(.))", re.S)
 
 
@@ -139,7 +146,8 @@ def lex(src):
                     i += 1
         elif c == '"':
             j, ln = string_end(i + 1, line)
-            toks.append(("str", unescape(src[i + 1:j]), line))
+            body = src[i + 1:j]
+            toks.append(("str", unescape(body) if "\\" in body else Plain(body), line))
             line, i = ln, j + 1
         elif c == "'":
             if i + 1 < n and src[i + 1] == "\\":
@@ -470,6 +478,9 @@ HDR_NAMES = {"host", "authorization", "cookie", "origin", "referer", "user-agent
 RESP_ONLY = {"x-frame-options", "x-content-type-options", "x-xss-protection", "x-permitted-cross-domain-policies",
     "x-download-options", "x-dns-prefetch-control", "x-robots-tag"}
 XHDR = re.compile(r"x-[a-z0-9-]+")
+# E4 の例外（利用者の決定。上の注記）。引数・環境変数・ファイルから足せない定数だけにする。
+E4_SENDER_FILE = "crates/plugin-oidc/src/outbound.rs"
+E4_SENDER_NAMES = ("accept", "authorization", "content-type")
 I4_SUFFIX = ("Config", "Profile", "Mode", "Policy", "Settings", "Options")
 ITEM_KW = {"fn", "mod", "impl", "struct", "enum", "trait", "union"}
 
@@ -677,6 +688,11 @@ def path_rules(a):
             seen.add(r)
             out.append((r, nm))
     return out
+
+
+def e4_exempt(rel, rule, tok):
+    """E4 の例外に当たるか。通常の文字列リテラルの完全一致で、型（HeaderMap 等）・大文字の形・b／c／r の接頭辞やエスケープのある形は当てない。"""
+    return rule == "E4" and rel == E4_SENDER_FILE and tok[0] == "str" and isinstance(tok[1], Plain) and tok[1] in E4_SENDER_NAMES
 
 
 def scan_e(toks, mp):
@@ -1116,6 +1132,18 @@ def selftest():
     ):
         toks = lex(src)
         chk(label, in_ranges(regions(toks, match_map(toks))[1], 0) == want)
+    f = E4_SENDER_FILE
+    for name in ("content-type", "accept", "authorization"):
+        chk("E4 exception " + name, e4_exempt(f, "E4", ("str", Plain(name), 1)))
+        for other in ("crates/plugin-oidc/src/lib.rs", "crates/core/src/outbound.rs", f + ".bak", "x/" + f):
+            chk("E4 exception elsewhere " + other, not e4_exempt(other, "E4", ("str", Plain(name), 1)))
+        chk("E4 exception other rule", not e4_exempt(f, "E1", ("str", Plain(name), 1)))
+    for name in ("cookie", "x-forwarded-for", "x-prefixed", "host", "Authorization", "Content-Type"):
+        chk("E4 exception other name " + name, not e4_exempt(f, "E4", ("str", Plain(name), 1)))
+    chk("E4 exception not a type", not e4_exempt(f, "E4", ("id", "HeaderMap", 1)))
+    chk("E4 exception plain literal", e4_exempt(f, "E4", lex('"authorization"')[0]))
+    for src in ('b"authorization"', 'c"authorization"', 'r"authorization"', 'r#"authorization"#', '"\\x61uthorization"'):
+        chk("E4 exception not a plain literal " + src, not e4_exempt(f, "E4", lex(src)[0]))
     toks = lex('pub struct AuthConfig { pub strict: bool }\npub fn f(dev: bool) {}\npub(crate) struct XConfig;')
     chk("I4 list", [(k, nm) for _i, _l, k, nm in list_i4(toks, match_map(toks))] == [("type", "AuthConfig"), ("bool-field", "strict"), ("bool-arg", "f.dev")])
     for label, src in (("bad use", "use std::{env"), ("bad use 2", "use ;")):
@@ -1148,6 +1176,7 @@ def scan(root, files, prod, test_only):
     cache, i4_lines = {}, []
     i5_p, i5_t, i5_tb = [], [], {}
     i6_p, i6_t = [], 0
+    exempted = []
     i7_p, i7_t = [], 0
     i7_w = {(c, w): [0, 0] for c, w in I7_WORDS}
 
@@ -1381,6 +1410,8 @@ def scan(root, files, prod, test_only):
                     r = "E5"
                 if ec == "T" or whole or in_ranges(ranges, idx):
                     counts[("T", r)] += 1
+                elif e4_exempt(rel, r, toks[idx]):
+                    exempted.append((rel, ln, toks[idx][1]))
                 else:
                     emit("G", r, rel, ln, nm)
             is_b = rel in build_scripts or base == "build.rs"
@@ -1457,6 +1488,13 @@ def scan(root, files, prod, test_only):
     for (c, w), (np_, nt) in sorted(i7_w.items()):
         out.append("list I7 word %s %s %d %d" % (c, w, np_, nt))
     out.extend(sorted("list I7 P %s %s %s %s %s" % (c, kind, loc, ",".join(sorted(ws)), nm) for (c, kind, loc, nm), ws in i7_g.items()))
+    # 例外の項目が実体に無くなったら、残った例外に気づけるように検査不能にする
+    for name in E4_SENDER_NAMES:
+        if not any(n == name for _r, _l, n in exempted):
+            errors.append("%s: e4-exception-unused %s" % (E4_SENDER_FILE, name))
+    for rel, ln, name in sorted(exempted):
+        out.append("exempt: E4 %s:%d %s" % (rel, ln, name))
+    out.append("E4 exempted: %d" % len(exempted))
     for e in errors:
         out.append("error: %s" % e)
     for r in RULES:
