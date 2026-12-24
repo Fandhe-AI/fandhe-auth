@@ -346,6 +346,55 @@ fn unset_is_reported_before_other_violations() {
         .filter(|(name, _)| *name != "rp_iat_future_tolerance")
         .fold(AuthConfig::new(), |config, (_, set)| set(config))
         .with_status_snapshot_max_age(MINUTE / 2)
-        .with_notice_retry_cutoff(MS);
+        .with_notice_retry_cutoff(MS)
+        .with_pending_authz_capacity(0);
     assert_rejected(&config, "rp_iat_future_tolerance", ConfigErrorKind::Unset);
+}
+
+type LimitSetter = fn(AuthConfig, u32) -> AuthConfig;
+
+const LIMITS: [(&str, LimitSetter, u32); 3] = [
+    (
+        "pending_authz_capacity",
+        AuthConfig::with_pending_authz_capacity,
+        60_000,
+    ),
+    (
+        "authz_requests_per_source",
+        AuthConfig::with_authz_requests_per_source,
+        1_000,
+    ),
+    (
+        "delivered_code_max_failures",
+        AuthConfig::with_delivered_code_max_failures,
+        5,
+    ),
+];
+
+/// HOST-18・OPRV-24・THRT-30・AMTH-9・LIFE-63: 件数は 1 から上限までを受け、超過と 0 を拒否する。
+#[test]
+fn count_limits_accept_the_bound_and_reject_beyond() {
+    use ConfigErrorKind::{TooLarge, TooSmall};
+
+    for (item, set, max) in LIMITS {
+        for ok in [1, max - 1, max] {
+            assert_accepted(&set(complete(), ok));
+        }
+        for large in [max + 1, u32::MAX] {
+            assert_rejected(&set(complete(), large), item, TooLarge);
+        }
+        assert_rejected(&set(complete(), 0), item, TooSmall);
+    }
+}
+
+/// HOST-17・SECR-23: 件数の誤りは項目名と種類だけを表示する。
+#[test]
+fn count_limit_errors_do_not_carry_the_value() {
+    for (item, set, _) in LIMITS {
+        let large = rejection(&set(complete(), 123_456_789));
+        assert_eq!(large.to_string(), format!("invalid {item}: too large"));
+        assert!(!format!("{large:?}").contains("123456789"));
+        let small = rejection(&set(complete(), 0));
+        assert_eq!(small.to_string(), format!("invalid {item}: too small"));
+    }
 }
