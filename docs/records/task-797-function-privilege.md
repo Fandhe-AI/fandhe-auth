@@ -1,12 +1,13 @@
 # TASK-797 関数の実行権限の点検の記録
 
 `TASK-797`（親 Issue #5354）の記録の置き場。対象のビヘイビアは `AUDB-80`（Must・検討中）。
-1/4（Issue #5355）の節を埋めた。2/4〜4/4 は後続の段が追記する。
+1/4（Issue #5355）と 2/4（Issue #5356）の節を埋めた。3/4・4/4 は後続の段が追記する。
 
 この文書は洗い出しの整理であり、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。
 `AUDB-80` は検討中のままで、この文書は充足を主張しない。
 
 - 基準: spec の pin は作業した worktree に `docs/spec` が無く、ID の実在と操作・期待の番号は原文で確かめていない（未検証）。
+  2026-12-24 の注（上の文は 1/4 の時点のもので、書き換えない）: 2/4 の段で spec の `origin/main` の `AUDB-80`・`TASK-797` の原文と照合した（2/4 の節）。
 - 置き場（`D-2026-12-03-20`）: 規則（契約の検査）は本体に残り、移行ファイルの点検の実行と組込み先の移行での確認は組込み先へ移る予定。
   受け先の行が同じ強さで持つことを人が確かめて記録するまでは、行の要求値は全て有効（同 (4)(c)(i)）。
 - spec の本文・PoC の script は逐語で写さず、ID と操作・期待の番号で引く。
@@ -86,7 +87,61 @@ sub-issue の題名・条件は目安で、正は spec。
 
 ## 2/4 点検の自動化（#5356）
 
-後続の段が追記する。
+2026-12-24 に書いた。作業した worktree に `docs/spec` は無いが、spec の `origin/main` の `04-behavior/db-contract.md` の `AUDB-80` と `05-tasks.md` の `TASK-797` を読んで照合した。
+参照実装の合格は組込み先の合格に数えず、`AUDB-80` は検討中のままである（`ACPT-7`）。
+
+### 構成と置き場
+
+| 層 | 内容 | 自動で走る場所 |
+| --- | --- | --- |
+| A 静的な検査（Docker 不要） | `ALL_DDL` の関数の作成と `REVOKE` の対応、`src/` の関数の作成・関数への `PUBLIC` の付与・`ALTER DEFAULT PRIVILEGES` が `ALL_DDL` の外に無いこと。置き場は `crates/adapter-pg/src/ddl_function_privilege.rs` | `make test`（CI の `build-test`） |
+| B カタログの点検（正の確かめ） | 実 PostgreSQL で V1〜V4。置き場は `crates/adapter-pg/tests/function_privilege_pg.rs` | `make it-db`（手で起動）。CI には載せていない |
+
+| 項目 | 試験 |
+| --- | --- |
+| V1・V3 | `no_public_execute_after_each_install`（適用を 1 つ足すごとに 0 件を確かめる）。適用の一覧の足し忘れは `every_install_fn_is_in_the_list`（Docker 不要） |
+| V2 | `direct_call_is_denied_without_grant` |
+| V4 | `revoke_omissions_are_detected` |
+
+層 A は発見的な走査である。引数の型は読まないため、同じ名前の 2 つ目の作成と、作成済みの名前への `DROP FUNCTION IF EXISTS` は不合格に倒す。
+`E'…'` の文字列と、`grant` と `public` の両方を含むリテラル（`DO` や関数の本体を含む）も、中を読まずに不合格に倒す。
+実行時に組み立てる SQL（語を分けて連結する形を含む）は見えず、`src/` との突き合わせは出現数だけで、どの定数かは照合しない。
+層 A は定数の適用の有無と定数の間の順を見ない（一覧の並びと `install_*` の順が違っても合格する）。層 B で確かめる。
+既存の試験 `all_ddl_lists_every_schema_const` の先頭語の許可は `CREATE `・`ALTER ` のまま。関数を足すときは `REVOKE` を作成と同じ定数に書き
+（今の `install_*` は `sqlx::query` で 1 文だけなので、その適用は `sqlx::raw_sql` に替える）、別の定数が要るときは人に確かめて許可を足す。
+
+### 実行と結果
+
+| コマンド | 終了コード | 結果 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-adapter-pg --lib --locked ddl_` | 0 | 10 件が成功（名前に `ddl_` を含む絞り込み） |
+| `cargo test -p fandhe-auth-adapter-pg --test function_privilege_pg --locked -- --include-ignored --nocapture` | 0 | 4 件が成功 |
+
+- V1・V3: `install_*` を 17 個適用。表 39、対象の関数 0、`PUBLIC` に `EXECUTE` が残る関数 0。参照実装は関数を作らないので、検知の力は V4 で確かめる。
+- V2: 100 回の試行の対象は試験が作る 2 つの関数（通常・トリガ）で、参照実装の関数ではない。あわせて利用者の関数の全件で、付与の無いロールの
+  `has_function_privilege` が偽であることを確かめた。参照実装の関数は今は 0 件で、全件は試験用の 2 件である（付与したロールでは 2 件が真）。
+  付与の無いロールは通常・トリガとも 100 回中 `42501` が 100。付与したロールは通常の関数が 100 回成功、トリガ関数は `0A000` が 100（成功に数えない）。
+- V4: 対照は対象 2・残り 0。`REVOKE` なし（通常）・`REVOKE` なし（トリガ）・`PUBLIC` への再付与・引用付きの `"public"` への再付与・作り直しは、それぞれ残り 1 でその関数の名前を返した。
+- 一時的な変異（コミットしていない）: `REVOKE` の無い関数を `src/` の DDL と `ALL_DDL` に足すと、層 A の 1 件と層 B の V1・V2・V4 が失敗した。
+  適用の一覧から 1 つ外すと、呼び忘れの試験が失敗した。
+  `ALL_DDL` の外に `PUBLIC` への付与と `ALTER DEFAULT PRIVILEGES` の定数を足すと層 A の突き合わせが失敗し、
+  付与の無いロールに `GRANT` を足すと層 B の V2 が失敗した。
+
+### 1/4 への補足
+
+- トリガ関数の直接の呼び出しは、付与の有無を SQLSTATE（`42501` と `0A000`）で区別できた。1/4 の案の `has_function_privilege` は前提の確かめにも使った。
+- `make db-contract` が見るのは `crates/db-tests` と `crates/core` の契約で、`crates/adapter-pg` は見ない。カタログの問い合わせは `adapter-pg` の試験にだけ置いた（`AUDB-3`）。
+
+### 人が決める点（決定はしない）
+
+- P1〜P3 は未決のまま。この段で使った範囲（`install_*` の DDL を移行と読む、非システムの全スキーマ、拡張の関数は除く、`prokind = 'f'`）は読みで、決定ではない。
+- P3 の材料: 集約（`prokind = 'a'`）は、遷移関数の実行権限が呼び出し元ではなく集約の所有者で確かめられる可能性があり、未実測である。
+- P4: 層 B を CI の DB ジョブ（`make it-db-ci`）に載せるか。決める人は利用者。案は `scripts/it-db-ci.sh` に
+  `-p fandhe-auth-adapter-pg --test function_privilege_pg` を、既存と同じ「一致 0 件は失敗」の確かめ付きで足すこと。
+  影響は sqlx のビルド時間（ジョブの時間の上限に収まるかは未確認）と、「枠の試験だけ」と書いた記述（`ci.yml`・`Makefile`・`scripts/help.sh`・`README.md` など）の更新。
+- P5: `AUDB-80` の操作 (2) はトリガ関数を直接呼ぶ形で、期待には明示して付けたロールの成功がある。PostgreSQL ではトリガ関数の直接の呼び出しは権限があっても
+  `0A000` で失敗するため、この段は付けたロールの成功を通常の関数で確かめ、トリガ関数は `42501` にならないことと `has_function_privilege` で確かめた。この読みでよいかは利用者が決める。
+- 限界: `SET ROLE` は主体の分離の証明ではない。プロシージャと `PUBLIC` 以外の広い付与は行の範囲外。
 
 ## 3/4 契約テストへの割り当ての案（#5357）
 
