@@ -15,7 +15,7 @@
 | `scripts/hooks/`・`lefthook.yml` | `make test-hooks` | フックスクリプト自体の回帰テスト（CI の `test-hooks` ジョブと同一） |
 | Rust のソース・`Cargo.toml` | `make lint` | `cargo fmt --check`・clippy `-D warnings`・crate 間の依存の向き・vendored の検査・本体の禁止の依存の検査（`lib-deps`）・DB 実装への依存の検査（`db-deps`。DPOL-7・TASK-663 4/4）・openssl の根・直接宣言・JWT の backend の検査（`ssl-roots`・`ssl-direct`・`jwt-backend`。DPOL-10・DPOL-11・TASK-665 5/6）・JWT の feature の検査（`jwt-features`。DPOL-17・TASK-669 4/4）・ライセンスの例外 2 件（`r-efi`・`libfuzzer-sys`）の前提の検査（`license-exceptions`。TASK-673 3/6）・秘密値の型の crate の依存と参照の検査（`secret-deps`。DPOL-41・TASK-686 3/6）・署名鍵の部品の HTTP の枠組みへの依存の検査（`sign-deps`。SIGN-62・TASK-792 1/6）（CI の `lint` ジョブと同一。TASK-6・#5164） |
 | Rust のソース・crate の構成 | `make build`・`make test` | `cargo build`・`cargo test`（`--workspace --locked`。CI の `build-test` ジョブと同一。TASK-6。名前は暫定） |
-| crate 間の依存 | `make crate-deps` | 許可表との照合（`scripts/check-crate-deps.sh`） |
+| crate 間の依存 | `make crate-deps` | 許可表との照合と、試験専用でない crate の依存解決に試験専用の crate が推移でも現れないことの検査（`scripts/check-crate-deps.sh`） |
 | 本体の crate の依存 | `make lib-deps` | 禁止の crate が 0 件の検査（`scripts/check-lib-deps.sh`。LIB-2・TASK-714。`make lint` の末尾からも呼ぶ〔#5164〕。名前は暫定） |
 | 秘密値の型の crate の依存と参照 | `make secret-deps` | 自己試験が通り、`fandhe-auth-secret` の依存が許可の表と直接の宣言の範囲で禁止の依存が 0 件、同名の package が 1 件、`core`・`client`・`db-tests` に normal の辺がある（終了コード 0。1 = 違反か自己試験の失敗、2 = 検査不能）。`make lint` の末尾でも流れる。人のレビュー（TASK-83）の代わりにならない（DPOL-41・TASK-686 3/6。名前は暫定） |
 | 署名鍵の部品の HTTP の枠組みへの非依存 | `make sign-deps` | 自己試験が通り、4 crate の依存に HTTP の枠組みが 0 件（終了コード 0。1 = 違反か自己試験の失敗、2 = 検査不能）。依存の有無だけを見て、人のレビュー（TASK-83）の代わりにならず、SIGN-62 を確定にしない。`make lint` にも入る（TASK-792 1/6。名前は暫定） |
