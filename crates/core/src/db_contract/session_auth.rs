@@ -4,7 +4,9 @@
 //! 名前・値の集合・置き場はすべて仮称で人の確認待ち。型を置いただけで AUDB-49（検討中）を満たしたことにはならない（ACPT-7）。
 //! 鮮度の窓 W の判定と関門は TASK-236・TASK-237 の担当で、ここには置かない。
 
-use super::SessionId;
+use std::fmt;
+
+use super::{SessionId, SessionValueHash};
 
 /// セッションのスコープ（仮称。値の集合は未決で、決める人は利用者）。
 ///
@@ -52,6 +54,37 @@ impl SessionReauthentication {
     /// 再認証の時刻（UTC ミリ秒）。
     pub fn at_ms(&self) -> i64 {
         self.at_ms
+    }
+}
+
+/// 引き継ぐ再認証での値の入れ替え 1 件（仮称。`SESS-12`）。欄は private で、平文の値は持たない（`SESS-2`）。
+///
+/// `at_ms` は [`SessionReauthentication`] と同じく assertion の検証を終えた時刻（UTC ミリ秒）。`Debug` は固定の文字列（`SECR-11`）。
+pub struct SessionRenewal {
+    value_hash: SessionValueHash,
+    at_ms: i64,
+}
+
+impl SessionRenewal {
+    /// 新しい値のハッシュと再認証の時刻（UTC ミリ秒）から作る。
+    pub fn new(value_hash: SessionValueHash, at_ms: i64) -> Self {
+        Self { value_hash, at_ms }
+    }
+
+    /// 新しい値の保存の形。
+    pub fn value_hash(&self) -> &SessionValueHash {
+        &self.value_hash
+    }
+
+    /// 再認証の時刻（UTC ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+impl fmt::Debug for SessionRenewal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionRenewal(..)")
     }
 }
 
