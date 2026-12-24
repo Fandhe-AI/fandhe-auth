@@ -7,14 +7,13 @@
 //! 期限の値と数値の下限・上限は未決で、ここでは決めない（`PLG-4`・`AUDB-73` は値を定めていない。`HOST-17` は出典の無い数値を禁じる）。
 //! 試験の数値は要件の値ではない。この module があることは `PLG-4` を満たしたことを意味しない（`ACPT-7`）。
 //!
-//! TODO(#5294): `validate` からこの項目の検査を呼び、拒否された設定で起動しない。
 //! TODO(#5295): 数値の下限・上限。名前・形は仮称で crate の外に出さない。
 
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "no validate entry calls this yet (#5294, #5295); only tests call these"
+        reason = "no caller derives the expiry time until the entry point is published (#5295); only tests call these"
     )
 )]
 

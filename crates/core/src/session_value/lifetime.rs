@@ -30,7 +30,6 @@ impl SessionAbsoluteLifetime {
     /// # Errors
     ///
     /// 24 時間超は `TooLong`、1 ミリ秒未満は `TooShort`。
-    // TODO(#5294): `validate` から呼び、拒否された設定で起動しない。
     pub(crate) fn from_config(config: &AuthConfig) -> Result<Self, SessionAbsoluteLifetimeError> {
         let value: Duration = config.session_absolute_lifetime();
         if value > DEFAULT_SESSION_ABSOLUTE_LIFETIME {
