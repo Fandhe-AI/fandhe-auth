@@ -739,7 +739,7 @@ fn apply_atomic(m: &mut MemStore, r: Recorded<u8>, f: Fail) -> Result<(), ()> {
 }
 
 /// 列挙子を足すとここが落ち、一覧の見直しを強いる。
-fn all_kinds() -> [ChangeKind; 7] {
+fn all_kinds() -> [ChangeKind; 8] {
     let all = [
         ChangeKind::Issuance,
         ChangeKind::Revocation,
@@ -748,6 +748,7 @@ fn all_kinds() -> [ChangeKind; 7] {
         ChangeKind::PrincipalCreation,
         ChangeKind::FirstPasskeyGrantIssuance,
         ChangeKind::FirstPasskeyGrantConsumption,
+        ChangeKind::Reauthentication,
     ];
     for k in all {
         match k {
@@ -757,7 +758,8 @@ fn all_kinds() -> [ChangeKind; 7] {
             | ChangeKind::Unlink
             | ChangeKind::PrincipalCreation
             | ChangeKind::FirstPasskeyGrantIssuance
-            | ChangeKind::FirstPasskeyGrantConsumption => {}
+            | ChangeKind::FirstPasskeyGrantConsumption
+            | ChangeKind::Reauthentication => {}
         }
     }
     all
@@ -766,7 +768,7 @@ fn all_kinds() -> [ChangeKind; 7] {
 fn check_unit(apply: &Apply) -> BTreeSet<Violation> {
     let mut out = BTreeSet::new();
     for (i, k) in all_kinds().into_iter().enumerate() {
-        let other = all_kinds()[(i + 1) % 7];
+        let other = all_kinds()[(i + 1) % all_kinds().len()];
         for multi in [false, true] {
             for f in [Fail::Never, Fail::Mid, Fail::End] {
                 let (rec, want) = if multi {

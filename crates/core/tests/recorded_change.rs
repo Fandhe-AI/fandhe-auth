@@ -126,6 +126,7 @@ fn violations(imp: Impl) -> usize {
         ChangeKind::PrincipalCreation,
         ChangeKind::FirstPasskeyGrantIssuance,
         ChangeKind::FirstPasskeyGrantConsumption,
+        ChangeKind::Reauthentication,
     ];
     let mut bad = 0;
     for fail in [

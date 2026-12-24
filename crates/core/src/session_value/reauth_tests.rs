@@ -66,7 +66,7 @@ fn keeps_rows(model: &Model, before: &[Vec<u8>]) -> bool {
     model.lineages() == before
 }
 
-// SESS-12: どちらのきっかけでも、行を作らない操作を 1 回だけ呼ぶ。記録に失効を含まない。
+// SESS-12・AAUD-36: どちらのきっかけでも、行を作らない操作を 1 回だけ呼ぶ。記録は再認証の 1 件だけで、失効・発行を含まない。
 #[test]
 fn both_triggers_renew_without_a_new_session() {
     for trigger in TRIGGERS {
@@ -75,7 +75,7 @@ fn both_triggers_renew_without_a_new_session() {
         let before = model.lineages();
         let new = reauth(&model, trigger, &old, VERIFIED_AT).expect("renewed");
         assert!(
-            model.take_calls() == [Call::Renew([ChangeKind::Issuance])],
+            model.take_calls() == [Call::Renew([ChangeKind::Reauthentication])],
             "one renewal only"
         );
         assert!(keeps_rows(&model, &before), "no new row");
@@ -125,7 +125,7 @@ fn the_completion_entry_is_detected_as_a_new_session() {
     )
     .expect("completed");
     assert!(
-        model.take_calls() != [Call::Renew([ChangeKind::Issuance])],
+        model.take_calls() != [Call::Renew([ChangeKind::Reauthentication])],
         "not a renewal"
     );
     assert!(!keeps_rows(&model, &before), "new row");
@@ -200,7 +200,7 @@ fn store_failures_return_no_value_and_are_not_retried() {
         let r = reauth(&model, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT);
         assert!(r.err() == Some(SessionReauthError::Store(e)), "store error");
         assert!(
-            model.take_calls() == [Call::Renew([ChangeKind::Issuance])],
+            model.take_calls() == [Call::Renew([ChangeKind::Reauthentication])],
             "no retry and no fallback"
         );
         assert!(
