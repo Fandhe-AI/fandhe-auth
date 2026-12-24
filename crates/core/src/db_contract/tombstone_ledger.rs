@@ -178,7 +178,7 @@ impl LedgerReapplyBatch {
 /// 再適用の結果。
 ///
 /// 残り: 接続の「無効にし直す」「有効に戻す」の 2 つの一覧（ORST-4 の案）はまだ持たない。
-/// 足すときは `new` の引数を変えず、足すメソッドにする（TODO(#867)）。
+/// 足すと構築の形が変わる。形は TODO(#867) で決める。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerReapplyReport {
     applied_seq: Option<LedgerSeq>,
@@ -308,7 +308,7 @@ pub trait LedgerApplicationStore: Send + Sync {
     /// - 前提: `batch` に渡すのは、適用済みの番号（かそれより前）を `after` にして
     ///   [`TombstoneLedger::read_ledger_records_after`] で読んだ結果を、先頭も途中も抜かさないものに限る。
     ///   実装と呼び出し元は、この前提を満たさない並びで適用済みの番号を進めない（抜けた失効・削除が再適用されなくなる）。
-    /// - 前提: 呼び出し元は、復元か書き込みの失敗かの判定の結果か、運用担当の記録を固定するまで本操作を呼ばない
+    /// - 前提: 呼び出し元は、復元か書き込みの失敗かの判定の結果か、運用担当の記録を DB の外に固定するまで本操作を呼ばない
     ///   （手動でも自動でも。ORST-13・AUDB-70）。先に番号が進むと見分ける手掛かりが消え、古い許可が残ったまま発行が再開しうる。
     /// - 未決（決める人は利用者）: 業務側の記録を同じ単位で残す形（[`super::Recorded`] で受けるか。HOST-11）。
     fn reapply_ledger_records(
