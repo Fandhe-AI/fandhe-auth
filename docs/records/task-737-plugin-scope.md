@@ -338,10 +338,12 @@ static_mut       scan=1
   `plg_21_plugin_sources_have_no_persistent_state` の例外にする。ほかのファイル・ほかの語には広げない。
 - 当て方: `crates/core/tests/plugin_stateless.rs` の `ALLOWED` に、`crates/` からの相対パスと語の組を 4 つ置く（`plugin-oidc/src/jwks/cache.rs` と
   `plugin-oidc/src/jwks/cache/tests.rs`）。完全一致で、ワイルドカードは無い。
+- 決定の文は「鍵の一覧を保持するファイル 1 つ（とその試験）」で、パスの特定は Claude の具体化。
 - 代償: この 2 ファイルの中で同じ型の余計な状態が増えても、この検査では見つけられない。
 - 試験: `plg_21_state_exception_is_limited_to_path_and_word`（合成の例で、別のパス・別の語は数える）と
   `plg_21_state_exception_is_still_used`（実木で使われない例外が残ると落ちる）。
-- 例外の 2 ファイルでは、`static`（寿命の `'static` を除く）も 0 件とする（同じ試験が確かめる）。
+- 例外の 2 ファイルでは、`static`（寿命の `'static` を除く）も 0 件とする（Claude の案。同じ試験が確かめる）。
+- 見直しの契機は、対象のファイルか語を足すときと、ファイルを移すか消すとき。日付の期限は、利用者が指定していないので置かない（どちらも Claude の案）。
 - 結線の前に決めること（`PLG-21`・`PLG-31`）: 先頭の取得の future が破棄されると待つ側が全て失敗し、30 秒は取得しない。
   待つ側へ取得を引き継ぐか、取得を要求の寿命から切り離すことを契約に書くか。動きは変えていない。
 - キャッシュの分離・期限・取り直しの試験は `plugin-oidc/src/jwks/cache/tests.rs`〔モック〕。`PLG-21` は検討中のまま。
