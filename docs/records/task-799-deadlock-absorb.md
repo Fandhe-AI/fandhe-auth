@@ -165,6 +165,13 @@ summary shape=mutant trials=20 deadlock_detected_total=1181 trials_with_errors=2
   2 並列の trial 0 で失敗した（理由の表明。判定は後段の `losers are not all reuse detected` に変わる）。戻した後、`src/` の差分は無い。
 - 2/6 の吸収の試験の再実行は終了コード 0（64 並列の `40P01` 1222 件）。`make lint`・`make build`・`make test`・`make check` は終了コード 0。
 
+レビューでの再実行（同じコマンドを 5 回。上の 3 回とは別で、件数はレビューの観測値）では、負荷の前提が満たされず失敗する実行があった。
+
+- 1 回目は終了コード 101。変異の 20 試行で `deadlock_detected_total=0`（12.37 秒）で、`load precondition: no 40P01 surfaced to the caller` の表明で失敗した。0 件を合格と読まない作りによる（`AUDB-6`）。
+- 残り 4 回は終了コード 0。変異の `40P01` は 215・249・317・392 件、不合格の試行は 6・9・9・10。
+- 当時の load average は約 18〜32（論理 CPU 10）。同時に観測しただけで、原因とは確かめていない。
+- 表明と、実行の前に固定した値（試行回数・`deadlock_timeout`・待ちの上限など）は変えていない。
+
 ### 残り（3/6 の時点）
 
 - 変異と対照の負荷に直す前の形を使ってよいかは未決のまま（決める人は利用者）。暫定で使い、承認は得ていない。
