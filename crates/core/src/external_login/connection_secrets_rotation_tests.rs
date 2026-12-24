@@ -30,7 +30,7 @@ fn rotated(generation: u32) -> SecretString {
     SecretString::new(format!("rot-{generation}"))
 }
 
-fn assert_secret(got: &ConnectionSecrets, want: &SecretString) {
+pub(super) fn assert_secret(got: &ConnectionSecrets, want: &SecretString) {
     assert!(
         got.client_secret().expose() == want.expose(),
         "secret differs from the expected generation"
