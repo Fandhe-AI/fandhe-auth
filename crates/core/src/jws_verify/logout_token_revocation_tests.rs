@@ -44,7 +44,8 @@ const REVOKED_AT: u64 = ISSUED_AT + 60;
 const TOKEN_LIFETIME: u64 = 600;
 const LOGOUT_LIFETIME: u64 = 100;
 /// 検証側・発行側の定数と共有しない期待値。
-const EXPECTED_EVENTS: &str = "{\"http://schemas.openid.net/event/backchannel-logout\":{}}";
+const EXPECTED_EVENTS: &str = "{\"http://schemas.openid.net/event/backchannel-logout\":{},\
+    \"https://issuer.example/event/session-revoked\":{}}";
 
 struct Session {
     principal: PrincipalId,
