@@ -34,14 +34,36 @@ struct Sent {
     body_ok: bool,
 }
 
-/// 送信を記録する模擬の口。`error` があれば返し、なければ 302 と許可外の `location` を返す。
-#[derive(Default)]
+const OUTSIDE: &str = "https://evil.example/token";
+
+/// 送信を記録する模擬の口。`error` があれば返し、なければ `status`（既定 200）と `location` を返す。
 struct Recorder {
     sent: Mutex<Vec<Sent>>,
     error: Option<OutboundError>,
+    status: u16,
+    location: &'static str,
+}
+
+impl Default for Recorder {
+    fn default() -> Self {
+        Self {
+            sent: Mutex::default(),
+            error: None,
+            status: 200,
+            location: OUTSIDE,
+        }
+    }
 }
 
 impl Recorder {
+    fn replying(status: u16, location: &'static str) -> Self {
+        Self {
+            status,
+            location,
+            ..Self::default()
+        }
+    }
+
     fn count(&self) -> usize {
         self.sent.lock().unwrap().len()
     }
@@ -58,11 +80,12 @@ impl OutboundHttp for Recorder {
         if let Some(error) = self.error {
             return Err(error);
         }
-        let headers = vec![(
-            "location".to_owned(),
-            SecretString::new("https://evil.example/token"),
-        )];
-        Ok(OutboundResponse::new(302, headers, SecretString::new("")))
+        let headers = vec![("location".to_owned(), SecretString::new(self.location))];
+        Ok(OutboundResponse::new(
+            self.status,
+            headers,
+            SecretString::new(""),
+        ))
     }
 }
 
@@ -86,7 +109,7 @@ fn host_9_passes_the_allowed_request_through_once() {
     let req = OutboundRequest::new(OutboundMethod::Post, TOKEN_A)
         .with_header("x-test", SecretString::new("h"))
         .with_body(SecretString::new("b"));
-    assert_eq!(block_on(scoped.send(req)).unwrap().status(), 302);
+    assert_eq!(block_on(scoped.send(req)).unwrap().status(), 200);
     let sent = http.sent.lock().unwrap();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].method, OutboundMethod::Post);
@@ -157,6 +180,7 @@ fn host_9_returns_inner_errors_as_is() {
         OutboundError::Timeout,
         OutboundError::Unavailable,
         OutboundError::InvalidResponse,
+        OutboundError::Redirected,
     ] {
         let http = Recorder {
             error: Some(error),
@@ -164,6 +188,47 @@ fn host_9_returns_inner_errors_as_is() {
         };
         let scoped = ConnectionOutbound::new(&list, &http);
         assert_eq!(send(&scoped, TOKEN_A).unwrap_err(), error);
+        assert_eq!(http.count(), 1);
+    }
+}
+
+#[test]
+fn host_7_does_not_follow_redirect() {
+    let (list, http) = (allowlist("a", TOKEN_A), Recorder::replying(302, OUTSIDE));
+    let scoped = ConnectionOutbound::new(&list, &http);
+    assert_eq!(
+        send(&scoped, TOKEN_A).unwrap_err(),
+        OutboundError::Redirected
+    );
+    let sent = http.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].url, TOKEN_A);
+}
+
+#[test]
+fn host_7_does_not_follow_redirect_into_the_allowlist() {
+    let id = ConnectionId::new("a").unwrap();
+    let list = OutboundAllowlist::new(id, [TOKEN_A, TOKEN_B]).unwrap();
+    let http = Recorder::replying(302, TOKEN_B);
+    let scoped = ConnectionOutbound::new(&list, &http);
+    assert_eq!(
+        send(&scoped, TOKEN_A).unwrap_err(),
+        OutboundError::Redirected
+    );
+    assert_eq!(http.count(), 1);
+}
+
+#[test]
+fn host_7_rejects_exactly_the_3xx_range() {
+    let list = allowlist("a", TOKEN_A);
+    for (status, redirected) in [(299, false), (300, true), (399, true), (400, false)] {
+        let http = Recorder::replying(status, OUTSIDE);
+        let result = send(&ConnectionOutbound::new(&list, &http), TOKEN_A);
+        if redirected {
+            assert_eq!(result.unwrap_err(), OutboundError::Redirected, "{status}");
+        } else {
+            assert_eq!(result.unwrap().status(), status);
+        }
         assert_eq!(http.count(), 1);
     }
 }

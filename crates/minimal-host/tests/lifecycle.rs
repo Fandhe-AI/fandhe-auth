@@ -45,6 +45,19 @@ fn lib5_skeleton_stop_is_idempotent_and_no_restart() {
 }
 
 #[test]
+fn lib5_accept_only_while_accepting_and_keeps_state() {
+    let mut h = new_host();
+    assert_eq!(h.accept().err(), Some(HostError::NotStarted));
+    assert_eq!(h.state(), HostState::Built);
+    h.start().unwrap();
+    assert!(h.accept().is_ok());
+    assert_eq!(h.state(), HostState::Accepting);
+    h.stop().unwrap();
+    assert_eq!(h.accept().err(), Some(HostError::Stopped));
+    assert_eq!(h.state(), HostState::Stopped);
+}
+
+#[test]
 fn lib5_skeleton_error_shows_kind_only() {
     assert_eq!(
         HostError::AlreadyStarted.to_string(),

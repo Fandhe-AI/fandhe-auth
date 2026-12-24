@@ -12,6 +12,7 @@ use crate::external_login::ConnectionId;
 ///
 /// - 組込み先が作って Plugin に渡す。内側の口と許可リストは取り出せない。
 /// - [`send`](OutboundHttp::send) は許可リスト外なら内側を呼ばず [`OutboundError::Denied`] を返す。内側の誤りはそのまま返す。
+/// - 内側の応答が 300〜399 なら応答を捨てて [`OutboundError::Redirected`] を返す。再送しない。
 /// - 要求を出す接続との照合は、受け取る側が [`connection_id`](Self::connection_id) で行う。
 /// - `Debug` は接続 ID だけを出す（`SECR-23`）。
 ///
@@ -68,7 +69,12 @@ impl<'a, H: OutboundHttp + ?Sized> ConnectionOutbound<'a, H> {
 impl<H: OutboundHttp + ?Sized> OutboundHttp for ConnectionOutbound<'_, H> {
     async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
         self.allowlist.check(&req)?;
-        self.http.send(req).await
+        let response = self.http.send(req).await?;
+        // `Location` を Plugin に渡すと、許可リストの外へ追える。
+        if (300..=399).contains(&response.status()) {
+            return Err(OutboundError::Redirected);
+        }
+        Ok(response)
     }
 }
 
