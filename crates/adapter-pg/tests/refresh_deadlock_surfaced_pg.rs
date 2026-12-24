@@ -108,7 +108,7 @@ async fn run_mutant(opts: &PgConnectOptions) {
     let load = load_pool(opts).await;
     let store = CountingPreFixStore::new(&load);
     let config = config();
-    let (mut deadlocks, mut surfaced, mut rejected) = (0u64, 0u32, 0u32);
+    let (mut deadlocks, mut rejected_with_errors) = (0u64, 0u32);
     let mut one_success_with_error = 0u32;
     for trial in 0..config.trials() {
         let before = store.snapshot();
@@ -133,11 +133,10 @@ async fn run_mutant(opts: &PgConnectOptions) {
             assert_eq!(verdict, Ok(()), "trial without aborted attempts");
             continue;
         }
-        surfaced += 1;
         // 別の理由の不合格は検知と読まない。
         let e = verdict.expect_err("surfaced errors must be rejected");
         assert!(e.ends_with(REJECTED_OR_FAILED), "{e}");
-        rejected += 1;
+        rejected_with_errors += 1;
         if tally.rotated() == 1 {
             one_success_with_error += 1;
         }
@@ -145,12 +144,11 @@ async fn run_mutant(opts: &PgConnectOptions) {
     eprintln!(
         concat!(
             "refresh-deadlock-surfaced summary shape=mutant trials={} deadlock_detected_total={} ",
-            "trials_with_errors={} trials_rejected={} one_success_with_errors={}"
+            "trials_rejected_with_errors={} one_success_with_errors={}"
         ),
         config.trials(),
         deadlocks,
-        surfaced,
-        rejected,
+        rejected_with_errors,
         one_success_with_error
     );
     drop(store);
@@ -170,8 +168,6 @@ async fn run_control(opts: &PgConnectOptions) {
     let load = load_pool(opts).await;
     let store = AbsorbingPreFixStore::new(&load, RetryPolicy::new(MAX_ATTEMPTS, RETRY_INTERVAL));
     let config = config();
-    let mut surfaced = 0u32;
-    let mut rejected = 0u32;
     for trial in 0..config.trials() {
         let before = store.snapshot();
         let started = Instant::now();
@@ -183,8 +179,6 @@ async fn run_control(opts: &PgConnectOptions) {
         let d = store.snapshot().since(&before);
         let verdict = judge_exactly_one_rotation(&config, trial, &tally);
         report("control", trial, &d, &tally, &verdict, ms);
-        surfaced += u32::from(tally.failed() != 0);
-        rejected += u32::from(verdict.is_err());
         assert_eq!(verdict, Ok(()), "control trial");
         assert_eq!(store.distribution().exhausted(), 0, "retry limit reached");
         assert_eq!(d.other_db_error, 0, "unexpected db error");
@@ -194,12 +188,10 @@ async fn run_control(opts: &PgConnectOptions) {
     eprintln!(
         concat!(
             "refresh-deadlock-surfaced summary shape=control trials={} deadlock_detected_total={} ",
-            "trials_with_errors={} trials_rejected={} restarted_calls={}"
+            "restarted_calls={}"
         ),
         config.trials(),
         store.snapshot().deadlock_detected,
-        surfaced,
-        rejected,
         restarted
     );
     drop(store);

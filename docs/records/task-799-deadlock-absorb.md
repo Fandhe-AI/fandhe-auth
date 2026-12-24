@@ -145,15 +145,15 @@ pg_stat_deadlocks_delta=Some(320) counted_64=320 counted_2=0
 
 実行日 2026-12-24。PostgreSQL 17.12（Docker）・`max_connections=300`・論理 CPU 10。3 回とも終了コード 0、1 passed。
 
-| 回 | 変異の 40P01 | 変異の誤りが出た試行 / 不合格 | 対照の 40P01（内部） | 対照の不合格 | 全体の時間 |
+| 回 | 変異の 40P01 | 変異の誤りが出た試行（全て不合格。表明で保証） | 対照の 40P01（内部） | 対照の不合格 | 全体の時間 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 1181 | 20 / 20 | 1176 | 0 | 約 74 秒 |
-| 2 | 1183 | 20 / 20 | 1093 | 0 | 約 69 秒 |
-| 3 | 446 | 10 / 10 | 1208 | 0 | 約 68 秒 |
+| 1 | 1181 | 20 | 1176 | 0 | 約 74 秒 |
+| 2 | 1183 | 20 | 1093 | 0 | 約 69 秒 |
+| 3 | 446 | 10 | 1208 | 0 | 約 68 秒 |
 
 3 回目は変異の 20 試行のうち 10 試行で `40P01` が 0 件だった（それらは合格）。
 
-1 回目の出力（抜粋）:
+1 回目の出力（抜粋。summary の欄をまとめる前の形の出力で、今の試験は `trials_rejected_with_errors` の 1 欄を出す）:
 
 ```
 shape=mutant trial=0 deadlock_detected=34 rotated=1 reuse_detected=29 rejected=0 failed=34 verdict=parallel 64 trial 0: rejected or failed outcome
