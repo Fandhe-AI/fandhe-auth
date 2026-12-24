@@ -15,6 +15,7 @@
 # 区分が試験専用でない member から試験専用の member への辺は、許可表に関わらず 1（許可表を緩めない）。
 # #6510（TASK-714 の追記。D-2026-12-09-2 の (3)(P-20)・LIB-14）: publish の形も区分と照合する。段階 1 は publish.workspace = true の継承だけ、
 # それ以外の区分は各 Cargo.toml の publish = false の直書きだけを合格にし、未知の形は全て 1。python3（tomllib）が無い・manifest が読めないときは 2。
+# 推移の到達（LIB-6・TASK-716 (9/10)）: 段階 1・2 の member の依存解決（全深さ）に試験専用の crate が現れたら 1。検査できなければ 2。
 # DB 非依存（DPOL-7・TASK-663）の検査は scripts/check-db-deps.sh（lint から呼ぶ）と scripts/check-db-writes.sh（check から呼ぶ）
 set -euo pipefail
 # 相対パスの cd が CDPATH に左右されない（CDPATH=. で cd が移動先を標準出力へ出し DIR が 2 行になる）ように、DIR の解決より前に外す（#6173）。
@@ -315,8 +316,49 @@ for member in "${members[@]}"; do
   done <<<"${deps_out}"
 done
 
+# 推移の到達の検査（LIB-4・LIB-6。形は Claude の案）。上の直接の辺の検査は fandhe-auth-* でない crate の経由を見ない。
+test_only=" "
+non_test=()
+for member in "${members[@]}"; do
+  case "$(category_of_crate "${member}" || true)" in
+    "試験専用") test_only="${test_only}${member} " ;;
+    "段階 1" | "段階 2") non_test+=("${member}") ;;
+  esac
+done
+# reachable_test_only <crate>: 依存解決に現れる試験専用の crate 名を 1 行ずつ返す。cargo の失敗・起点の行が無い出力は失敗。
+# awk は途中で exit しない（#7537）。
+reachable_test_only() {
+  local out
+  out="$(cargo tree "${TREE_ARGS[@]}" -p "$1")" || return 2
+  printf '%s\n' "${out}" | awk -v want="${test_only}" -v root="$1" '
+    BEGIN { n = split(want, w, " "); for (i = 1; i <= n; i++) t[w[i]] = 1 }
+    $1 == root { found = 1 }
+    ($1 in t) && !($1 in seen) { seen[$1] = 1; print $1 }
+    END { exit found ? 0 : 2 }'
+}
+# 陽性対照: 試験専用の crate を起点にすると自分の名前が返る（名前の照合が働くことだけを確かめる）。
+control="${test_only# }"
+control="${control%% *}"
+if [ -n "${control}" ]; then
+  if ! hits="$(reachable_test_only "${control}")" || [[ " ${hits//$'\n'/ } " != *" ${control} "* ]]; then
+    log "error: test-only reachability inspection failed (positive control: ${control})"
+    exit 2
+  fi
+fi
+for member in ${non_test[@]+"${non_test[@]}"}; do
+  if ! hits="$(reachable_test_only "${member}")"; then
+    log "error: test-only reachability inspection failed: ${member}"
+    exit 2
+  fi
+  # hits は crate 名だけ（空白・glob の文字を含まない）。
+  for dep in ${hits}; do
+    log "error: test-only crate is reachable from a non-test crate: ${member} -> ... -> ${dep}"
+    violations=$((violations + 1))
+  done
+done
+
 if [ "${violations}" -ne 0 ]; then
   log "crate dependency direction check failed (${violations} violation(s))"
   exit 1
 fi
-log "crate dependency direction ok (${#members[@]} members, crate mapping table: ${map_count} rows, publish: $((${#publish_args[@]} / 2)) manifests)"
+log "crate dependency direction ok (${#members[@]} members, crate mapping table: ${map_count} rows, publish: $((${#publish_args[@]} / 2)) manifests, test-only reachability: ${#non_test[@]} crates)"
