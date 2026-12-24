@@ -134,7 +134,7 @@
 
 | コマンド | 終了コード |
 |---|---|
-| `make plugin-sdk`（自己試験 S1〜S10 合格、`plugin-oidc` は 0 件） | 0 |
+| `make plugin-sdk`（自己試験 S1〜S10 合格、本体の 4 crate と `plugin-oidc` は各 0 件） | 0 |
 | `make lint`・`make build`・`make test`・`make check`・`make secret-scan` | 0 |
 | `make test-hooks`（passed 4324・failed 0） | 0 |
 
