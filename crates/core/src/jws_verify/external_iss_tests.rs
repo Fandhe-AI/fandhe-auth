@@ -1,12 +1,12 @@
 //! 外部 IdP の `iss` を持つ JWT の負の試験の入力と、その自己検査（SIGN-63 の (a)。TASK-792 の 3/6）。
-//! 入力は `iss` だけが自社の値と違う。検証部に掛けて拒否を確かめるのは 4/6 で、この段は行わない。
+//! 入力は `iss` だけが自社の値と違う。検証部に掛けて拒否を確かめる試験は `external_iss_rejection_tests`（4/6）。
 //! ES256 は試験専用 `ring` の実署名、RS256 は合成の署名と既知の組の口〔モック〕。合格しても SIGN-63 を確定にしない（ACPT-7）。
 //! トークンと鍵は実行時に作る。失敗の表示は case id・種別・方式・件数だけで、トークンを出さない（SECR-23）。
 
 use std::collections::BTreeSet;
 
 use super::signature_stage::VerifyPorts;
-use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify, key_set_from};
+use super::signature_stage_tests::{ExactRs256Verify, RingEs256Verify, Triple, key_set_from};
 use super::*;
 use crate::dpop::base64url;
 use crate::jws_issue::test_support::{
@@ -73,6 +73,20 @@ fn payload_of(r: &IssuedRecord) -> String {
     String::from_utf8(bytes).expect("utf8")
 }
 
+/// RS256 の口〔モック〕に渡す既知の組。
+pub(super) fn known_rs256<'a>(records: impl Iterator<Item = &'a IssuedRecord>) -> Vec<Triple> {
+    records
+        .filter(|r| r.alg == SigningAlg::Rs256)
+        .map(|r| {
+            (
+                SyntheticRs256::modulus(),
+                format!("{}.{}", part(r, 0), part(r, 1)).into_bytes(),
+                base64url::decode(part(r, 2).as_bytes()).expect("b64"),
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn sign63_external_iss_cases_are_well_formed() {
     assert!(CASES.len() >= 3, "case count {}", CASES.len());
@@ -133,18 +147,7 @@ fn sign63_inputs_differ_from_own_only_in_iss() {
 fn sign63_control_passes_and_inputs_reach_claims_stage() {
     let (jwks, control, sets) = inputs(PER_CELL);
     let keys = key_set_from(&jwks);
-    let known: Vec<_> = control
-        .iter()
-        .chain(sets.iter().flatten())
-        .filter(|r| r.alg == SigningAlg::Rs256)
-        .map(|r| {
-            (
-                SyntheticRs256::modulus(),
-                format!("{}.{}", part(r, 0), part(r, 1)).into_bytes(),
-                base64url::decode(part(r, 2).as_bytes()).expect("b64"),
-            )
-        })
-        .collect();
+    let known = known_rs256(control.iter().chain(sets.iter().flatten()));
     let (es_v, rs_v) = (RingEs256Verify::new(), ExactRs256Verify::new(known));
     let ports = VerifyPorts {
         es256: &es_v,
