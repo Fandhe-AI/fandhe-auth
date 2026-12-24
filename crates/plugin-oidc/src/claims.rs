@@ -240,8 +240,8 @@ impl fmt::Debug for ExpiryVerified {
 /// 最上位の `exp`（UTC 秒の整数）が `now_unix_ms`（UTC ミリ秒。`Clock::now` と同じ単位）より後のときだけ通す
 /// （`PLG-10`・`AUDB-16`: `now < exp`。ちょうどは拒否）。
 ///
-/// - 時刻は呼び出し側が渡す値だけで決め、OS の時刻を読まない。本番の入口で `Clock` から 1 回読んで渡す結線は
-///   `TODO(TASK-739)`（`Clock` の公開の形は #5234）。この引数の形は〔提案〕。
+/// - 時刻は呼び出し側が渡す値だけで決め、OS の時刻を読まない。`id_token_verify` が 1 回読んで渡す
+///   （`Clock` の公開の形は #5234）。この引数の形は〔提案〕。
 /// - 時刻のずれの許容は当てない（`D-2026-12-19-13` の (3)(a)。許容は `iat`・`nbf` だけ）。
 /// - `exp` は JSON 整数の字句だけを受ける（小数・指数・文字列は拒否。〔提案〕）。比較は `i128` で行い桁あふれしない。
 /// - エラー: 欠落・型違い・期限切れは [`PluginError::Claim`]。非 object・重複キーは [`PluginError::InvalidResponse`]。
@@ -292,12 +292,11 @@ impl fmt::Debug for IssuedAtVerified {
 /// 最上位の `iat`（必須）と `nbf`（任意）が `now_unix_ms + tolerance` を越えて未来なら拒否する
 /// （`PLG-10`・`D-2026-12-19-4` の (3)(b)・`D-2026-12-19-13` の (3)(a)）。許容ちょうどは通し、1 ms でも越えれば拒否する。
 ///
-/// - 時刻は引数だけで決め、OS の時刻を読まない（結線は `TODO(TASK-739)`）。名前・引数の形は〔提案〕。
+/// - 時刻は引数だけで決め、OS の時刻を読まない（`id_token_verify` が渡す）。名前・引数の形は〔提案〕。
 /// - `iat` の欠落・非整数は拒否する。`nbf` は無ければ通すが、あるのに整数でない値（`null` を含む）は拒否する。
 /// - 過去側の下限は置かない。比較は `i128` で行い桁あふれしない。
 /// - エラー: 欠落・型違い・未来は [`PluginError::Claim`]。非 object・重複キーは [`PluginError::InvalidResponse`]。
 ///   値は運ばない（`SECR-23`）。通っても受理ではない（本体の照合は `TASK-743`。`ACPT-7`）。
-// TODO(TASK-739): `Clock` から読んだ時刻を渡す結線。
 pub(crate) fn verify_id_token_issued_at(
     verified: ExpiryVerified,
     now_unix_ms: i64,
