@@ -366,3 +366,5 @@ Claude の案として進め方に含めるもの（個別には問うていな�
 ## 更新の記録: `getrandom` と `r-efi`（2026-12-24）
 
 詳細は [task-682-update-01.md](task-682-update-01.md)。
+
+2026-12-24 の追記: 更新を続けて流す手順は [update-procedure.md](../dependency-audit/update-procedure.md)、記録票は [update-record-form.md](../dependency-audit/update-record-form.md)（#1095。どちらも〔提案〕）。
