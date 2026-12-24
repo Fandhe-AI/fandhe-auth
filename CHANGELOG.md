@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に件数の欄 3 つ（`pending_authz_capacity`・`authz_requests_per_source`・`delivered_code_max_failures`）と `with_*`・読み出しを足し、`validate` が 0 と上限超過を拒否するようにした（`TASK-726` 5/10・`HOST-17`・`HOST-18`・`OPRV-24`・`THRT-30`・`AMTH-9`・`LIFE-63`）。`ConfigErrorKind` に `TooSmall`・`TooLarge` を追加した。名前は仮称で人の確認待ち。
+  既定値は上限でもある。欄を読む側はまだ無く、`THRT-26` の回数・窓は検査しない。
+  移行: 既定値のままなら不要。上限を超える値と 0 は拒否される。
 - **破壊的変更**: `fandhe-auth-plugin-oidc` に認可コードの交換の module `token_exchange`（`exchange_code`・`ClientSecretMethod`・`ConnectionTokenClient`・`TokenEndpoint`・`RedirectUri`・`TokenExchangeLimits`・`ExchangedIdToken`）と、`google::AUTHORIZATION_ENDPOINT`・`google::TOKEN_ENDPOINT` を追加した（`TASK-739`・`PLG-6`・`PLG-38`・`PLG-42`）。client secret の送り方は `client_secret_basic` か `client_secret_post` を必ず指定し、既定は無い。`google::OUTBOUND_DESTINATIONS` は変えていないので、コード交換を使う組込み先は `TOKEN_ENDPOINT` を自分で許可リストに足す。名前・置き場は仮称で人の確認待ち。型の追加だが、接続の設定の型を足すので印を付ける側に倒した。
   移行: 既存の利用側に要る作業は無い。コード交換を使う組込み先は `TOKEN_ENDPOINT` を許可リストに足す。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に時間の欄 7 つ（`session_idle_timeout`・`session_touch_interval`・`reauth_window`・`passkey_state_ttl`・`pending_authz_ttl`・`clock_skew`・`rp_iat_future_tolerance`）と `with_*`・読み出しを足し、`validate` が時間の範囲と関係式（`R ≥ F ≥ B` ほか）を検査するようにした（`TASK-726` 4/10・`HOST-17`・`HOST-18`・`RVPG-30`・`IDLK-22`）。名前は仮称で人の確認待ち。
