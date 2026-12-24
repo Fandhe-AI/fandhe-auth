@@ -16,6 +16,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// 保存する値の型。
 const VALUES: [&str; 4] = ["PairwiseSub", "PairwiseSid", "ObtainedSub", "ObtainedSid"];
@@ -375,7 +376,8 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
         if t[i] == "type" {
             let end = until(t, i + 1, &[";", "{"])?;
             if let Some(eq) = t[i..end].iter().position(|x| x == "=")
-                && has(&t[i + eq..end], &sensitive)
+                // store の別名も E6 を素通りするので数える。
+                && (has(&t[i + eq..end], &sensitive) || has(&t[i + eq..end], &[STORE]))
             {
                 out.conversions.push(format!("alias {}", t[i + 1]));
             }
@@ -481,21 +483,47 @@ fn diff(rule: &str, found: &[(String, String)], want: &[(&str, &str)], bad: &mut
     bad.extend(rest.iter().map(|(f, n)| format!("{rule} {f} -{n}")));
 }
 
+/// 1 ファイル分の解析結果。
+struct Scan {
+    path: String,
+    /// 値・鍵の型か store を名指す（E1）。
+    named: bool,
+    parsed: Parsed,
+}
+
+fn scan(path: &str, src: &str) -> Result<Scan, String> {
+    let t = tokens(src).map_err(|e| format!("{path}: {e}"))?;
+    Ok(Scan {
+        path: path.to_owned(),
+        named: has(&t, &VALUES) || has(&t, &KEYS) || has(&t, &[STORE]),
+        parsed: parse(&t).map_err(|e| format!("{path}: {e}"))?,
+    })
+}
+
 /// 違反の列。`files` は `(crates/ からの相対パス, ソース)`。対象の欠け・読めない形は `Err`（fail-closed）。
 fn check(files: &[(String, String)]) -> Result<Vec<String>, String> {
-    if let Some(f) = FILES.iter().find(|f| !files.iter().any(|(p, _)| p == *f)) {
+    let scans = files
+        .iter()
+        .map(|(p, s)| scan(p, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    judge(&scans.iter().collect::<Vec<_>>())
+}
+
+fn judge(files: &[&Scan]) -> Result<Vec<String>, String> {
+    if let Some(f) = FILES.iter().find(|f| !files.iter().any(|s| s.path == **f)) {
         return Err(format!("必須のファイルが無い {f}"));
     }
     let mut bad = Vec::new();
     let (mut returns, mut takes, mut accepts) = (Vec::new(), Vec::new(), Vec::new());
-    for (path, src) in files {
-        let t = tokens(src).map_err(|e| format!("{path}: {e}"))?;
-        if (has(&t, &VALUES) || has(&t, &KEYS) || has(&t, &[STORE]))
-            && !FILES.contains(&path.as_str())
-        {
+    for Scan {
+        path,
+        named,
+        parsed,
+    } in files.iter().copied()
+    {
+        if *named && !FILES.contains(&path.as_str()) {
             bad.push(format!("E1 {path}"));
         }
-        let parsed = parse(&t).map_err(|e| format!("{path}: {e}"))?;
         bad.extend(parsed.conversions.iter().map(|c| format!("E4 {path} {c}")));
         for f in &parsed.funcs {
             if has(&f.output, &VALUES) {
@@ -554,34 +582,62 @@ fn collect(dir: &Path, rel: &str, out: &mut Vec<(String, String)>) {
     }
 }
 
-/// `crates/*/src` の全 `*.rs`。crate の一覧は固定しない。
-fn real() -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for e in fs::read_dir(crates_dir()).expect("crates") {
-        let e = e.expect("エントリ");
-        let src = e.path().join("src");
-        if src.is_dir() {
-            let rel = format!("{}/src", e.file_name().to_string_lossy());
-            collect(&src, &rel, &mut out);
+/// `crates/*/src` の全 `*.rs`。crate の一覧は固定しない。読むのは 1 回だけ。
+fn real() -> &'static [(String, String)] {
+    static REAL: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    REAL.get_or_init(|| {
+        let mut out = Vec::new();
+        for e in fs::read_dir(crates_dir()).expect("crates") {
+            let e = e.expect("エントリ");
+            let src = e.path().join("src");
+            if src.is_dir() {
+                let rel = format!("{}/src", e.file_name().to_string_lossy());
+                collect(&src, &rel, &mut out);
+            }
         }
-    }
-    out.sort();
-    out
+        out.sort();
+        out
+    })
 }
 
-/// 実物の 1 ファイルの末尾に足す（無ければ新しいファイルにする）。
+/// 実物の解析結果。合成例は書き換えた 1 ファイルだけを解析し直す。
+fn scanned() -> &'static [Scan] {
+    static SCANNED: OnceLock<Vec<Scan>> = OnceLock::new();
+    SCANNED.get_or_init(|| {
+        real()
+            .iter()
+            .map(|(p, s)| scan(p, s).expect("読める形"))
+            .collect()
+    })
+}
+
+/// 実物の `path` を `src` に差し替えた違反の列（無ければ新しいファイルにする）。
+fn replaced(path: &str, src: &str) -> Vec<String> {
+    let changed = scan(path, src).expect("読める形");
+    let mut files: Vec<&Scan> = scanned().iter().filter(|s| s.path != path).collect();
+    files.push(&changed);
+    judge(&files).expect("読める形")
+}
+
+fn source(path: &str) -> Option<&'static str> {
+    real()
+        .iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, s)| s.as_str())
+}
+
+/// 実物の 1 ファイルの末尾に足す。
 fn with(path: &str, extra: &str) -> Vec<String> {
-    let mut files = real();
-    match files.iter_mut().find(|(p, _)| p == path) {
-        Some((_, s)) => s.push_str(extra),
-        None => files.push((path.to_owned(), extra.to_owned())),
-    }
-    check(&files).expect("読める形")
+    replaced(
+        path,
+        &format!("{}{extra}", source(path).unwrap_or_default()),
+    )
 }
 
 #[test]
 fn no_exit_for_stored_values() {
-    assert_eq!(check(&real()).expect("読める形"), Vec::<String>::new());
+    let files: Vec<&Scan> = scanned().iter().collect();
+    assert_eq!(judge(&files).expect("読める形"), Vec::<String>::new());
 }
 
 #[test]
@@ -627,6 +683,18 @@ fn scan_flags_synthetic_exits() {
         with(PG, store_alias),
         [format!("E4 {PG} alias PairwiseIdStore")]
     );
+    for (extra, found) in [
+        ("type Shown = dyn PairwiseIdStore;\n", "Shown"),
+        ("type Held = std::sync::Arc<dyn PairwiseIdStore>;\n", "Held"),
+    ] {
+        for path in [PG, "core/src/db_contract.rs"] {
+            assert_eq!(
+                with(path, extra),
+                [format!("E4 {path} alias {found}")],
+                "{extra}"
+            );
+        }
+    }
     // 値からの逆引き。
     let reverse = "fn owner_of(v: &PairwiseSub) -> Option<PrincipalId> { None }\n";
     assert_eq!(with(PG, reverse), [format!("E3 {PG} owner_of")]);
@@ -717,11 +785,11 @@ fn scan_flags_synthetic_exits() {
         }
     }
     // 表にある関数が欠けた側（改名）も違反。
-    let mut renamed = real();
-    let (_, src) = renamed.iter_mut().find(|(p, _)| p == PG).expect("PG");
-    *src = src.replace("fn stored_sub(", "fn renamed_sub(");
+    let renamed = source(PG)
+        .expect("PG")
+        .replace("fn stored_sub(", "fn renamed_sub(");
     assert_eq!(
-        check(&renamed).expect("読める形"),
+        replaced(PG, &renamed),
         [
             format!("E2 {PG} -stored_sub"),
             format!("E2 {PG} renamed_sub")
@@ -748,11 +816,11 @@ fn scan_ignores_comments_literals_and_similar_names() {
 #[test]
 fn scan_fails_closed() {
     assert!(check(&[]).is_err());
-    let mut missing = real();
+    let mut missing = real().to_vec();
     missing.retain(|(p, _)| p != PG);
     assert!(check(&missing).is_err());
     for broken in ["fn f(a: u8", "/* open", "const S: &str = \"open"] {
-        let mut files = real();
+        let mut files = real().to_vec();
         files.push(("client/src/broken.rs".into(), broken.into()));
         assert!(check(&files).is_err(), "{broken}");
     }
