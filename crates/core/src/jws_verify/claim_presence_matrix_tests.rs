@@ -19,9 +19,9 @@ use crate::rs256_sign::accept_rs256_key;
 const PER_CELL: usize = 100;
 const NOW_MS: i64 = 1_700_000_000_000;
 const NOW_S: i64 = NOW_MS / 1000;
-const LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
+pub(super) const LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
 
-const ACCESS_REQ: [&str; 9] = [
+pub(super) const ACCESS_REQ: [&str; 9] = [
     "iss",
     "sub",
     "aud",
@@ -32,12 +32,12 @@ const ACCESS_REQ: [&str; 9] = [
     "scope",
     "sid",
 ];
-const ACCESS_FORB: [&str; 3] = ["events", "nonce", "at_hash"];
-const ID_REQ: [&str; 6] = ["iss", "sub", "aud", "exp", "iat", "sid"];
-const ID_FORB: [&str; 4] = ["events", "scope", "client_id", "jti"];
-const LOGOUT_REQ: [&str; 6] = ["iss", "aud", "exp", "iat", "jti", "events"];
-const LOGOUT_FORB: [&str; 4] = ["nonce", "scope", "at_hash", "client_id"];
-const LOGOUT_ONE_OF: [&str; 2] = ["sub", "sid"];
+pub(super) const ACCESS_FORB: [&str; 3] = ["events", "nonce", "at_hash"];
+pub(super) const ID_REQ: [&str; 6] = ["iss", "sub", "aud", "exp", "iat", "sid"];
+pub(super) const ID_FORB: [&str; 4] = ["events", "scope", "client_id", "jti"];
+pub(super) const LOGOUT_REQ: [&str; 6] = ["iss", "aud", "exp", "iat", "jti", "events"];
+pub(super) const LOGOUT_FORB: [&str; 4] = ["nonce", "scope", "at_hash", "client_id"];
+pub(super) const LOGOUT_ONE_OF: [&str; 2] = ["sub", "sid"];
 
 fn config(kind: TokenKind, alg: SigningAlg) -> VerifierConfig {
     VerifierConfig::new(

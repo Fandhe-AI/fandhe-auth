@@ -74,6 +74,46 @@ pub(super) fn audience(set: &IssuedSet, kind: TokenKind) -> &'static str {
     }
 }
 
+/// 方式・種別・`iss`・`aud` を発行側の値で固定した検証の設定。
+fn config(set: &IssuedSet, of: &IssuedToken, aud: &str) -> VerifierConfig {
+    VerifierConfig::new(
+        VerifyIssuer::new(set.iss).expect("iss"),
+        VerifyAudience::new(aud).expect("aud"),
+        of.kind,
+        of.alg,
+    )
+}
+
+/// 署名の段だけを通す。受理ではなく、クレームの段は見ない。
+pub(super) fn verify_signature<'t>(
+    set: &IssuedSet,
+    of: &IssuedToken,
+    token: &'t str,
+    aud: &str,
+    keys: &VerifyKeySet,
+    ports: &Ports,
+) -> Result<SignatureChecked<'t>, VerifyRejection> {
+    let ports = VerifyPorts {
+        es256: &ports.es,
+        rs256: &ports.rs,
+    };
+    config(set, of, aud)
+        .allowlist()
+        .verify_compact(token, keys, &ports)
+}
+
+/// 署名の段を通ったものをクレームの段に通す。
+pub(super) fn check_stage<'t>(
+    set: &IssuedSet,
+    of: &IssuedToken,
+    aud: &str,
+    checked: SignatureChecked<'t>,
+    now_secs: u64,
+) -> Result<ClaimsChecked<'t>, VerifyRejection> {
+    let now_ms = i64::try_from(now_secs * 1000).expect("time");
+    config(set, of, aud).check_claims(checked, now_ms)
+}
+
 pub(super) fn verify<'t>(
     set: &IssuedSet,
     of: &IssuedToken,
@@ -83,20 +123,8 @@ pub(super) fn verify<'t>(
     ports: &Ports,
     now_secs: u64,
 ) -> Result<ClaimsChecked<'t>, VerifyRejection> {
-    let cfg = VerifierConfig::new(
-        VerifyIssuer::new(set.iss).expect("iss"),
-        VerifyAudience::new(aud).expect("aud"),
-        of.kind,
-        of.alg,
-    );
-    let ports = VerifyPorts {
-        es256: &ports.es,
-        rs256: &ports.rs,
-    };
-    let now_ms = i64::try_from(now_secs * 1000).expect("time");
-    cfg.allowlist()
-        .verify_compact(token, keys, &ports)
-        .and_then(|c| cfg.check_claims(c, now_ms))
+    verify_signature(set, of, token, aud, keys, ports)
+        .and_then(|c| check_stage(set, of, aud, c, now_secs))
 }
 
 pub(super) fn cell_label(t: &IssuedToken) -> (&'static str, &'static str) {

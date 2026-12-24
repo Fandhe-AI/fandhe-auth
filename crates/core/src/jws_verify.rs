@@ -397,6 +397,8 @@ mod org_id_policy_tests;
 mod parse_panic_tests;
 #[cfg(test)]
 mod provider_token_bulk_tests;
+#[cfg(test)]
+mod provider_token_claim_shape_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;
