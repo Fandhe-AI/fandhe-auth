@@ -5,6 +5,7 @@
 //! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・ID を出さない（SECR-23〜27）。
 //! 名前・ケース id は仮称で人の確認待ち。合格は確定にも組込み先の合格にも数えない（ACPT-7）。
 
+use super::assign_standard_scope;
 use super::authenticate::presented;
 use super::{SessionIssuanceReadBack, SessionRevocationReadBack, SessionValueHashSource};
 use crate::runner::{Case, CaseFuture};
@@ -78,6 +79,7 @@ async fn login<S: SessionStore + SessionValueHashSource>(
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
         .map_err(|_| "setup insert not ok".to_owned())?;
+    assign_standard_scope(store, &p, created_at_ms).await?;
     Ok(p)
 }
 

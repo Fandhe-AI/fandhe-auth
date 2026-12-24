@@ -201,7 +201,10 @@ mod create {
     use std::sync::Mutex;
     use std::task::{Context, Poll, Waker};
 
-    use super::{FailingRng, RingSha, SessionValueHash};
+    use std::time::Duration;
+
+    use super::{FailingRng, RingSha, SecretString, SessionValueHash};
+    use crate::auth_config::AuthConfig;
     use crate::db_contract::{
         AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
         Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
@@ -209,6 +212,7 @@ mod create {
         SessionScopeAssignment, SessionStore, StoreError,
     };
     use crate::ports::fixed::FixedRng;
+    use crate::session_value::lifetime::SessionAbsoluteLifetime;
     use crate::session_value::{SessionCreateError, create_login_session, session_value_hash};
 
     fn block_on<F: Future>(f: F) -> F::Output {
@@ -314,18 +318,31 @@ mod create {
         store: &Fake,
         rng: &dyn crate::ports::Rng,
         created: i64,
-        expires: i64,
-    ) -> Result<fandhe_auth_secret::SecretString, SessionCreateError> {
+        lifetime_ms: u64,
+    ) -> Result<SecretString, SessionCreateError> {
+        let config =
+            AuthConfig::new().with_session_absolute_lifetime(Duration::from_millis(lifetime_ms));
+        create_with(store, rng, created, &config)
+    }
+
+    /// 長さは本番の検査（`from_config`）を通して作る。
+    fn create_with(
+        store: &Fake,
+        rng: &dyn crate::ports::Rng,
+        created: i64,
+        config: &AuthConfig,
+    ) -> Result<SecretString, SessionCreateError> {
+        let lifetime = SessionAbsoluteLifetime::from_config(config).expect("within the limit");
         let (l, p) = ids();
         block_on(create_login_session(
-            store, rng, &RingSha, l, p, created, expires,
+            store, rng, &RingSha, l, p, created, lifetime,
         ))
     }
 
     #[test]
     fn stores_only_the_hash_and_returns_the_plaintext() {
         let store = Fake::new(Ok(()));
-        let plain = create(&store, &FixedRng::new(11), 1_000, 5_000).expect("created");
+        let plain = create(&store, &FixedRng::new(11), 1_000, 4_000).expect("created");
         let seen = store.seen.lock().unwrap();
         assert!(seen.len() == 1, "exactly one insert");
         let (row, kinds) = &seen[0];
@@ -338,7 +355,7 @@ mod create {
         assert!(row.created_at_ms() == 1_000, "created");
         assert!(row.auth_time_ms() == 1_000, "auth_time at login");
         assert!(row.last_active_at_ms() == 1_000, "last_active at login");
-        assert!(row.expires_at_ms() == 5_000, "expiry as given");
+        assert!(row.expires_at_ms() == 5_000, "created + lifetime");
         assert!(row.revoked_at_ms().is_none(), "not revoked");
     }
 
@@ -350,7 +367,7 @@ mod create {
             StoreError::Rejected(Rejection::AlreadyRegistered),
         ] {
             let store = Fake::new(Err(e));
-            let r = create(&store, &FixedRng::new(12), 1, 2);
+            let r = create(&store, &FixedRng::new(12), 1, 1);
             assert!(
                 r.err() == Some(SessionCreateError::Store(e)),
                 "store error passes through"
@@ -362,17 +379,35 @@ mod create {
     #[test]
     fn rng_failure_does_not_call_the_store() {
         let store = Fake::new(Ok(()));
-        let r = create(&store, &FailingRng, 1, 2);
+        let r = create(&store, &FailingRng, 1, 1);
         assert!(matches!(r, Err(SessionCreateError::Random(_))), "rng error");
         assert!(store.seen.lock().unwrap().is_empty(), "store untouched");
     }
 
+    // SESS-18: 既定の設定の行は、作成時刻から 24 時間で切れる。
     #[test]
-    fn inverted_window_is_rejected_before_rng_and_store() {
+    fn default_expiry_is_one_day_after_creation() {
         let store = Fake::new(Ok(()));
-        for (c, e) in [(5, 5), (5, 4)] {
-            let r = create(&store, &FailingRng, c, e);
-            assert!(r.err() == Some(SessionCreateError::Window), "window");
+        let config = AuthConfig::new();
+        create_with(&store, &FixedRng::new(14), 1_700_000_000_000, &config).expect("created");
+        let seen = store.seen.lock().unwrap();
+        let row = &seen[0].0;
+        assert!(row.created_at_ms() == 1_700_000_000_000, "created");
+        assert!(row.auth_time_ms() == 1_700_000_000_000, "auth_time");
+        assert!(row.last_active_at_ms() == 1_700_000_000_000, "last_active");
+        assert!(row.expires_at_ms() == 1_700_086_400_000, "created + 24h");
+    }
+
+    // SESS-18: 期限を表せない作成時刻は、乱数とストアより先に拒否する。
+    #[test]
+    fn overflowing_expiry_is_rejected_before_rng_and_store() {
+        let store = Fake::new(Ok(()));
+        for (created, lifetime_ms) in [(i64::MAX, 1), (i64::MAX - 86_400_000 + 1, 86_400_000)] {
+            let r = create(&store, &FailingRng, created, lifetime_ms);
+            assert!(
+                r.err() == Some(SessionCreateError::ExpiryOverflow),
+                "expiry overflow"
+            );
         }
         assert!(store.seen.lock().unwrap().is_empty(), "store untouched");
     }
@@ -380,7 +415,7 @@ mod create {
     #[test]
     fn error_debug_has_no_value() {
         let store = Fake::new(Err(StoreError::Unknown));
-        let r = create(&store, &FixedRng::new(13), 1, 2);
+        let r = create(&store, &FixedRng::new(13), 1, 1);
         assert!(format!("{r:?}") == "Err(Store(Unknown))", "fixed debug");
     }
 }

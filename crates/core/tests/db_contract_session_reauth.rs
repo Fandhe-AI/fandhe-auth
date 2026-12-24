@@ -110,7 +110,9 @@ impl SessionStore for Model {
         let (r, recs) = reauthentication.into_parts();
         let mut g = self.rows.lock().unwrap();
         let out = match g.get_mut(r.id().expose()) {
-            Some(row) if Self::live(row, r.at_ms()) => {
+            Some(row)
+                if Self::live(row, r.at_ms()) && row.scope == Some(SessionScope::Standard) =>
+            {
                 row.auth_time_ms = row.auth_time_ms.max(r.at_ms());
                 *self.records.lock().unwrap() += recs.len();
                 Ok(())
@@ -175,6 +177,15 @@ fn setup() -> Model {
         "s2".into(),
         Row {
             revoked_at_ms: Some(50),
+            scope: Some(SessionScope::Standard),
+            ..base
+        },
+    );
+    // `s1` はスコープ未保存。再認証が通るのは `s3` だけ。
+    g.insert(
+        "s3".into(),
+        Row {
+            scope: Some(SessionScope::Standard),
             ..base
         },
     );
@@ -203,9 +214,9 @@ fn read(m: &Model, id: &SessionId, now: i64) -> Option<SessionAuthentication> {
 #[test]
 fn reauth_moves_only_auth_time_sess13_sess18() {
     let m = setup();
-    assert_eq!(reauth(&m, sid(1), 500), Ok(()));
-    assert_eq!(read(&m, &sid(1), 600).unwrap().auth_time_ms(), 500);
-    let r = m.rows.lock().unwrap()["s1"];
+    assert_eq!(reauth(&m, sid(3), 500), Ok(()));
+    assert_eq!(read(&m, &sid(3), 600).unwrap().auth_time_ms(), 500);
+    let r = m.rows.lock().unwrap()["s3"];
     assert_eq!(
         (r.created_at_ms, r.expires_at_ms, r.last_active_at_ms),
         (10, 1_000, 100)
@@ -215,9 +226,9 @@ fn reauth_moves_only_auth_time_sess13_sess18() {
 #[test]
 fn reauth_never_moves_auth_time_backwards() {
     let m = setup();
-    assert_eq!(reauth(&m, sid(1), 500), Ok(()));
-    assert_eq!(reauth(&m, sid(1), 200), Ok(()));
-    assert_eq!(read(&m, &sid(1), 600).unwrap().auth_time_ms(), 500);
+    assert_eq!(reauth(&m, sid(3), 500), Ok(()));
+    assert_eq!(reauth(&m, sid(3), 200), Ok(()));
+    assert_eq!(read(&m, &sid(3), 600).unwrap().auth_time_ms(), 500);
 }
 
 #[test]
@@ -225,11 +236,13 @@ fn reauth_rejects_unknown_revoked_expired_alike_thrt25_audb16() {
     let m = setup();
     let want = Err(StoreError::Rejected(Rejection::Expired));
     assert_eq!(reauth(&m, sid(9), 500), want);
+    // LIFE-29: スコープ未保存も同じ拒否。
+    assert_eq!(reauth(&m, sid(1), 500), want);
     assert_eq!(reauth(&m, sid(2), 500), want);
-    assert_eq!(reauth(&m, sid(1), 1_000), want);
-    assert_eq!(reauth(&m, sid(1), 1_001), want);
+    assert_eq!(reauth(&m, sid(3), 1_000), want);
+    assert_eq!(reauth(&m, sid(3), 1_001), want);
     assert_eq!(*m.records.lock().unwrap(), 0);
-    assert_eq!(m.rows.lock().unwrap()["s1"].auth_time_ms, 10);
+    assert_eq!(m.rows.lock().unwrap()["s3"].auth_time_ms, 10);
 }
 
 #[test]
@@ -285,15 +298,20 @@ fn scope_assign_rejects_unknown_revoked_expired_alike() {
 }
 
 #[test]
-fn reauth_keeps_scope_life29() {
+fn reauth_rejects_the_recovery_scope_life29() {
     let m = setup();
     assert_eq!(
         assign(&m, sid(1), SessionScope::RecoveryPasskeyRegistration, 500),
         Ok(())
     );
-    assert_eq!(reauth(&m, sid(1), 600), Ok(()));
     assert_eq!(
-        read(&m, &sid(1), 601).unwrap().scope(),
+        reauth(&m, sid(1), 600),
+        Err(StoreError::Rejected(Rejection::Expired))
+    );
+    let after = read(&m, &sid(1), 601).unwrap();
+    assert_eq!(after.auth_time_ms(), 10);
+    assert_eq!(
+        after.scope(),
         Some(SessionScope::RecoveryPasskeyRegistration)
     );
 }
@@ -301,7 +319,7 @@ fn reauth_keeps_scope_life29() {
 #[test]
 fn records_only_on_success_host11() {
     let m = setup();
-    assert_eq!(reauth(&m, sid(1), 500), Ok(()));
+    assert_eq!(reauth(&m, sid(3), 500), Ok(()));
     assert_eq!(assign(&m, sid(1), SessionScope::Standard, 500), Ok(()));
     assert_eq!(*m.records.lock().unwrap(), 2);
     let _ = reauth(&m, sid(9), 500);

@@ -137,3 +137,30 @@ spec から一覧へ:
 - `client_registry` の結線は `AuthConfig` の欄ではなく公開の範囲も人の判断待ちのため、追跡先を #5297 に付け替えた。
 - 数値の境界ではない構造の検査（対象外の一覧の D2）は、この段では結線していない。受け手は #5297 と各行の TASK。
 - ほかの記録（`task-298-config-reload.md`・`task-296-client-reg.md` など）が #5294 を引く箇所のうち、登録の検査の結線は #5297、時間の境界は #5295 が受ける。元の文は書き換えない。
+
+## 10. 時間の境界と関係式（4/10。#5295）
+
+上の 1〜9 章は記録した時点のもので、書き換えない。名前・置き場は仮称で人の確認待ち。
+
+- 欄は 13 から 20 になった。足したのは `session_idle_timeout`・`session_touch_interval`・`reauth_window`（T2〜T4）、`passkey_state_ttl`（T11）、`pending_authz_ttl`（P1）、`clock_skew`（P5）、`rp_iat_future_tolerance`。
+- passkey・Provider・RP の側の欄（T11・P1・`rp_iat_future_tolerance`）を足すことと、その名前は Claude の案で、人の確認待ち（1 章。`LIB-15` の判定ではない）。
+- `rp_iat_future_tolerance` は既定値の無い必須の欄にした（C8 の形。7 章 5。Claude の案で、決定ではない）。
+- 締める側だけを受ける上限は各行の初期値。C1 の上端は置かない。ミリ秒で 0 の周期は `StatusTiming` が拒否する。
+
+| 関係 | 実装 | 試験 |
+| --- | --- | --- |
+| C1・C3・C5・C8 | `auth_config/time_rules.rs` | `tests/auth_config_validate.rs` |
+| C2 | `StatusTiming::from_config` | `timing_tests.rs` |
+| C4・C6 | 欄は 1 つ（`passkey_state_ttl`・`reauth_window`） | 欄の一覧（`compile_fail` の例） |
+| C9 | `time_rules.rs`（公開 API からは範囲が先に拒否する） | 比較の補助関数の単体試験 |
+| C8 の T_skew | `TSkew::from_config` | `threshold/tests.rs` |
+| C7 | `client_registry/lifetime_limit`（`load_registrations` が呼ぶ。本番の呼び出し元は無い） | `ocl7_loader_rejects_lifetime_over_declared_max`・`ocl7_loader_rejects_declared_max_over_common_max` |
+
+限界と残り:
+
+- C7 は `AuthConfig::validate` から呼ばれない。`OPRV-39`・`OCL-7` の結線は済んでいない（#5297）。`load_registrations` の再公開は `#[cfg(test)]` だけで本番の呼び出し元は無く、起動時の拒否にもなっていない。
+- このため #5295 の受け入れ条件の 4 つ目（5 点の関係式）は、`OPRV-39`／`OCL-7` が未充足。`validate` は検査せず、公開 API からの起動時の拒否の負の試験も無い。#5295 を完了扱いにしない（PR は `Closes` を使わず `Refs` にする）。#5297 の Issue 本文にこの関係式は明記されていない（2026-12-24 に確認）。#5297 への追記か受け先の確定は利用者の承認が要る。
+- 追跡先の付け替え: 外部ログインの開始の入口の公開と、`external_login_flow_ttl`・`outbox_lease` の数値の境界を指す TODO・`dead_code` の理由（`external_login`・`db_contract/revocation.rs`）を #5295 から #5297 にした。C7 の結線の追跡先も #5297（9 章）。`task-722-secret-provider.md` の「公開は #5295」は記録した時点の文で、書き換えない。
+- #5297 の Issue 本文（残りの項目の検査）には、入口の公開は挙がっていない（2026-12-24 に確認）。
+- 次の表の項目はこの段で扱っていない: T7〜T9・T13・P3・P8〜P15・G6・G7・M2・M4、C12・C13・C15・C16。理由は、欄や使う側が無い、向きが未決、値が RP の側にある、別の型の検査がある、のいずれか。C16 は C7 と一緒に扱う。受け手は #5297 とする案（Claude の案で、決定ではない）。
+- `external_login_flow_ttl`・`outbox_lease` の数値の境界は未決のままで、値を置いていない。

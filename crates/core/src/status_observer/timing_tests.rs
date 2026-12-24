@@ -38,6 +38,15 @@ fn rvpg62_j_default_config_has_no_defaults_and_is_rejected() {
 }
 
 #[test]
+fn host17_zero_millisecond_probe_interval_is_rejected() {
+    for interval in [Duration::ZERO, Duration::from_micros(999)] {
+        let r = StatusTiming::from_config(&cfg(Some(interval), Some(ms(3_000))));
+        assert_eq!(r, Err(StatusTimingError::ProbeIntervalTooShort));
+    }
+    assert!(StatusTiming::from_config(&cfg(Some(ms(1)), Some(ms(1)))).is_ok());
+}
+
+#[test]
 fn rvpg62_5_max_age_below_interval_is_rejected() {
     let r = StatusTiming::from_config(&cfg(Some(ms(1_000)), Some(ms(999))));
     assert_eq!(r, Err(StatusTimingError::MaxAgeShorterThanProbeInterval));
@@ -75,6 +84,7 @@ fn host17_errors_name_the_item_and_hide_values() {
     let errors = [
         StatusTimingError::ProbeIntervalUnset,
         StatusTimingError::MaxAgeUnset,
+        StatusTimingError::ProbeIntervalTooShort,
         StatusTimingError::MaxAgeShorterThanProbeInterval,
     ];
     for e in errors {

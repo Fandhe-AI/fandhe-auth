@@ -6,6 +6,7 @@
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `SESS-12` の確定にも数えない（ACPT-7）。
 
 use super::SessionValueHashSource;
+use super::assign_standard_scope;
 use super::authenticate::presented;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -114,7 +115,21 @@ fn value(case: u8, n: u8) -> Result<PresentedSession, String> {
     presented(TAG, usize::from(case), n).ok_or_else(|| "presented".to_owned())
 }
 
+/// ログインの行を足し、`Standard` のスコープを保存する。
 async fn login<S: SessionStore + SessionValueHashSource>(
+    store: &S,
+    case: u8,
+    n: u8,
+    who: &PrincipalId,
+    created_at_ms: i64,
+) -> Result<PresentedSession, String> {
+    let p = insert(store, case, n, who, created_at_ms).await?;
+    assign_standard_scope(store, &p, created_at_ms).await?;
+    Ok(p)
+}
+
+/// スコープを保存せずに行を足す。
+async fn insert<S: SessionStore + SessionValueHashSource>(
     store: &S,
     case: u8,
     n: u8,
@@ -262,11 +277,6 @@ where
 
         // 4 時刻と入れ替えの時刻を全て違う値にして、欄の取り違えを見えるようにする。
         let id = expect_live(store, &old, &who, CREATED + 1, "setup").await?;
-        let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, CREATED + 1);
-        store
-            .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "setup scope not ok".to_owned())?;
         reauth(store, &id, FIRST_AUTH).await?;
         if store.touch_session(&id, TOUCHED).await.is_err() {
             return Err("setup touch not ok".to_owned());
@@ -346,9 +356,19 @@ where
             .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
             .await
             .map_err(|_| "setup revoke not ok".to_owned())?;
+        // LIFE-29・AUDB-49: 復旧のスコープとスコープ未保存の行は、有効でも入れ替えない。
+        let unscoped = insert(store, CASE, 3, &who, CREATED_OTHER).await?;
+        let recovery = insert(store, CASE, 4, &who, CREATED_OTHER).await?;
+        let id = expect_live(store, &recovery, &who, CREATED_OTHER + 1, "setup").await?;
+        let scope = SessionScope::RecoveryPasskeyRegistration;
+        let assignment = SessionScopeAssignment::new(id, scope, CREATED_OTHER + 1);
+        store
+            .assign_session_scope(Recorded::new(assignment, ChangeKind::Issuance))
+            .await
+            .map_err(|_| "setup scope not ok".to_owned())?;
         let unknown = value(CASE, 2)?;
         let before = states(store, &who).await?;
-        if before.len() != 2 {
+        if before.len() != 4 {
             return Err(format!("setup: {} states", before.len()));
         }
 
@@ -357,6 +377,8 @@ where
             ("revoked", &revoked, TOUCHED),
             ("at expiry", &live, EXPIRES),
             ("after expiry", &live, EXPIRES + 1),
+            ("unassigned scope", &unscoped, TOUCHED),
+            ("recovery scope", &recovery, TOUCHED),
         ];
         for (n, (stage, old, at_ms)) in (10u8..).zip(attempts) {
             let new = value(CASE, n)?;

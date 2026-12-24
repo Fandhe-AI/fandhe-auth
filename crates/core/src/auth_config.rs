@@ -4,8 +4,8 @@
 //! （仮称 [`AuthConfig::validate`]）を呼ぶ。実際の値の保持と読み込み（環境変数・ファイル）は組込み先の担当で、本体は行わない
 //! （`HOST-17`・`HOST-22`・`A-2026-10-30-6`・`D-2026-10-30-1`・`LIB-1`）。
 //! 本体に置く数値は、出典が本体の各領域の ID を持つものだけ（`HOST-17` の線引き）。想定する最大の分断の長さ B は
-//! 組込み先の値で複製しない（`HOST-19`）。未決の値（`IDLK-22` の期限・`RVPG-62` の周期と有効期間・`PLG-4` の外部ログインの期限・`AUDB-23` の outbox の貸出の期限）は
-//! 既定値を置かず未設定（`None`）で表し、未設定のまま検査に渡れば拒否される。
+//! 組込み先の値で複製しない（`HOST-19`）。組込み先や RP の側の値と未決の値（`IDLK-22` の期限・`RVPG-62` の周期と有効期間・
+//! `PLG-4`・`AUDB-23` の期限・RP の受理側の許容）は既定値を置かず未設定（`None`）で表し、未設定のまま検査に渡れば拒否される。
 //!
 //! この型の値は検証前のデータで、境界の合格を意味しない。秘密値は持たず、接続 ID などの参照で表して
 //! `SecretProvider`（仮称）が解決する。この型に秘密の欄を足さない（`HOST-20`）。
@@ -14,7 +14,6 @@
 //! この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! 境界と関係式を持つ全項目の一覧（`HOST-18`）は `docs/records/task-726-config-items.md`。
-//! TODO(#5295): 時間の境界と関係式（`R ≥ F ≥ B`・有効期間 ≥ 周期）。
 //! TODO(#5298): 初期値の照合（`HOST-19`）。
 //! TODO(#5299): 秘密値の走査（`HOST-20`）。
 //! ```
@@ -25,7 +24,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 13 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 20 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -44,6 +43,13 @@
 //!     logout_token_lifetime: std::time::Duration::ZERO,
 //!     logout_receiver_clock_skew: std::time::Duration::ZERO,
 //!     session_absolute_lifetime: std::time::Duration::ZERO,
+//!     session_idle_timeout: std::time::Duration::ZERO,
+//!     session_touch_interval: std::time::Duration::ZERO,
+//!     reauth_window: std::time::Duration::ZERO,
+//!     passkey_state_ttl: std::time::Duration::ZERO,
+//!     pending_authz_ttl: std::time::Duration::ZERO,
+//!     clock_skew: std::time::Duration::ZERO,
+//!     rp_iat_future_tolerance: None,
 //! };
 //! ```
 //! 検査を通った [`ValidConfig`] は [`AuthConfig::validate`] でしか作れない（`HOST-17`）。
@@ -58,7 +64,8 @@
 //!     .with_status_probe_interval(minute)
 //!     .with_status_snapshot_max_age(minute * 2)
 //!     .with_external_login_flow_ttl(minute * 5)
-//!     .with_outbox_lease(minute);
+//!     .with_outbox_lease(minute)
+//!     .with_rp_iat_future_tolerance(minute);
 //! let valid: ValidConfig = config.validate().expect("all items are set");
 //! assert_eq!(valid.config(), &config);
 //! assert!(AuthConfig::new().validate().is_err());
@@ -74,6 +81,7 @@
 //! let _ = ValidConfig::default();
 //! ```
 
+mod time_rules;
 mod validate;
 
 use std::time::Duration;
@@ -108,6 +116,20 @@ const _: () =
 /// 見直す（`D-2026-12-03-16`）。
 pub(crate) const DEFAULT_SESSION_ABSOLUTE_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
+// 次の 6 つは初期値で、要件の値として確かめたものではない。今は上限でもある（締める側だけを受ける）。
+/// 無操作の期限（`SESS-19`）。
+const DEFAULT_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// 最後の操作の時刻の更新の間引き T_touch（`SESS-20`）。
+const DEFAULT_SESSION_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
+/// 重要な操作の再認証の窓 W（`SESS-39`・`SESS-47`）。
+const DEFAULT_REAUTH_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// passkey の state の有効期間（`PKEY-12`）。
+const DEFAULT_PASSKEY_STATE_TTL: Duration = Duration::from_secs(5 * 60);
+/// 保留した認可要求の有効期間 T（`OPRV-24`）。
+const DEFAULT_PENDING_AUTHZ_TTL: Duration = Duration::from_secs(10 * 60);
+/// 時計のずれの許容 T_skew（`CLM-20`）。
+const DEFAULT_CLOCK_SKEW: Duration = Duration::from_millis(TSkew::INITIAL.as_millis());
+
 /// 本体の設定（仮称）。組込み先が起動時に値を入れ、[`AuthConfig::validate`] で検査する。
 ///
 /// 欄は非公開で、`#[non_exhaustive]` は付けない（`LIB-22` が付けない型に求める理由）。
@@ -128,12 +150,20 @@ pub struct AuthConfig {
     logout_token_lifetime: Duration,
     logout_receiver_clock_skew: Duration,
     session_absolute_lifetime: Duration,
+    session_idle_timeout: Duration,
+    session_touch_interval: Duration,
+    reauth_window: Duration,
+    passkey_state_ttl: Duration,
+    pending_authz_ttl: Duration,
+    clock_skew: Duration,
+    rp_iat_future_tolerance: Option<Duration>,
 }
 
 impl AuthConfig {
     /// 既定値の設定を返す。R・F は 7 日、コードは 6 桁の数字、`logout_token` の期限は 120 秒、受け手の許容幅は
-    /// T_skew の初期値、認証セッションの絶対期限は 24 時間。他の 6 欄は未設定
-    /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`）。
+    /// T_skew の初期値、認証セッションの絶対期限は 24 時間、無操作の期限は 1 時間、T_touch は 1 分、再認証の窓と
+    /// passkey の state は 5 分、保留の認可要求は 10 分、時計のずれの許容は T_skew の初期値。他の 7 欄は未設定
+    /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -150,17 +180,24 @@ impl AuthConfig {
             logout_token_lifetime: DEFAULT_LOGOUT_TOKEN_LIFETIME,
             logout_receiver_clock_skew: Duration::from_millis(TSkew::INITIAL.as_millis()),
             session_absolute_lifetime: DEFAULT_SESSION_ABSOLUTE_LIFETIME,
+            session_idle_timeout: DEFAULT_SESSION_IDLE_TIMEOUT,
+            session_touch_interval: DEFAULT_SESSION_TOUCH_INTERVAL,
+            reauth_window: DEFAULT_REAUTH_WINDOW,
+            passkey_state_ttl: DEFAULT_PASSKEY_STATE_TTL,
+            pending_authz_ttl: DEFAULT_PENDING_AUTHZ_TTL,
+            clock_skew: DEFAULT_CLOCK_SKEW,
+            rp_iat_future_tolerance: None,
         }
     }
 
-    /// 再送の打ち切りの時間 R を設定する（`RVPG-30`）。
+    /// 再送の打ち切りの時間 R を設定する（`RVPG-30`）。長くすると識別子を持つ期間も延びる（`D-2026-12-08-7`）。
     #[must_use]
     pub fn with_notice_retry_cutoff(mut self, value: Duration) -> Self {
         self.notice_retry_cutoff = value;
         self
     }
 
-    /// 変更のフィードの保持期間 F を設定する（`RVPG-30`）。
+    /// 変更のフィードの保持期間 F を設定する（`RVPG-30`）。長くすると識別子を持つ期間も延びる（`D-2026-12-08-7`）。
     #[must_use]
     pub fn with_change_feed_retention(mut self, value: Duration) -> Self {
         self.change_feed_retention = value;
@@ -249,6 +286,57 @@ impl AuthConfig {
         self
     }
 
+    /// 無操作の期限（`SESS-19`）を設定する。1 時間を超える値と T_touch 以下の値は検査で拒否される。
+    #[must_use]
+    pub fn with_session_idle_timeout(mut self, value: Duration) -> Self {
+        self.session_idle_timeout = value;
+        self
+    }
+
+    /// 最後の操作の時刻の更新の間引き T_touch（`SESS-20`）を設定する。上限は 1 分。
+    #[must_use]
+    pub fn with_session_touch_interval(mut self, value: Duration) -> Self {
+        self.session_touch_interval = value;
+        self
+    }
+
+    /// 重要な操作の再認証の窓 W を設定する。承認の窓と同じ 1 つの値（`SESS-39`・`SESS-47`）。上限は 5 分。
+    #[must_use]
+    pub fn with_reauth_window(mut self, value: Duration) -> Self {
+        self.reauth_window = value;
+        self
+    }
+
+    /// passkey の state の有効期間（4 種で同じ値。`PKEY-12`）を設定する。`options.timeout` もここから出す予定（`PKEY-12`）。
+    /// 上限は 5 分。5 分より締めると WebAuthn の推奨範囲の外になる（`D-2026-12-09-2` の (3)(V-06)）。
+    #[must_use]
+    pub fn with_passkey_state_ttl(mut self, value: Duration) -> Self {
+        self.passkey_state_ttl = value;
+        self
+    }
+
+    /// 保留した認可要求の有効期間 T（`OPRV-24`）を設定する。上限は 10 分で、passkey の state より短くできない。
+    #[must_use]
+    pub fn with_pending_authz_ttl(mut self, value: Duration) -> Self {
+        self.pending_authz_ttl = value;
+        self
+    }
+
+    /// 時計のずれの許容 T_skew（`CLM-20`）を設定する。初期値を超える値は検査で拒否される。
+    /// 警報の閾値はこの半分（`AVLB-31`）。
+    #[must_use]
+    pub fn with_clock_skew(mut self, value: Duration) -> Self {
+        self.clock_skew = value;
+        self
+    }
+
+    /// RP の受理側の `iat` の未来側の許容（`CLM-20`。RP の側の値で `HOST-19`）を設定する。T_skew より短い値は拒否される。
+    #[must_use]
+    pub fn with_rp_iat_future_tolerance(mut self, value: Duration) -> Self {
+        self.rp_iat_future_tolerance = Some(value);
+        self
+    }
+
     /// 再送の打ち切りの時間 R。
     #[must_use]
     pub fn notice_retry_cutoff(&self) -> Duration {
@@ -326,6 +414,48 @@ impl AuthConfig {
     #[must_use]
     pub fn session_absolute_lifetime(&self) -> Duration {
         self.session_absolute_lifetime
+    }
+
+    /// 無操作の期限。
+    #[must_use]
+    pub fn session_idle_timeout(&self) -> Duration {
+        self.session_idle_timeout
+    }
+
+    /// 最後の操作の時刻の更新の間引き T_touch。
+    #[must_use]
+    pub fn session_touch_interval(&self) -> Duration {
+        self.session_touch_interval
+    }
+
+    /// 重要な操作の再認証の窓 W（承認の窓と同じ）。
+    #[must_use]
+    pub fn reauth_window(&self) -> Duration {
+        self.reauth_window
+    }
+
+    /// passkey の state の有効期間。
+    #[must_use]
+    pub fn passkey_state_ttl(&self) -> Duration {
+        self.passkey_state_ttl
+    }
+
+    /// 保留した認可要求の有効期間 T。
+    #[must_use]
+    pub fn pending_authz_ttl(&self) -> Duration {
+        self.pending_authz_ttl
+    }
+
+    /// 時計のずれの許容 T_skew。
+    #[must_use]
+    pub fn clock_skew(&self) -> Duration {
+        self.clock_skew
+    }
+
+    /// RP の受理側の `iat` の未来側の許容。未設定は `None`。
+    #[must_use]
+    pub fn rp_iat_future_tolerance(&self) -> Option<Duration> {
+        self.rp_iat_future_tolerance
     }
 }
 

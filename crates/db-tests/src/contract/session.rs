@@ -388,3 +388,22 @@ async fn lineage_count<S: SessionLineageSeed>(
     }
     Ok(())
 }
+
+/// 提示値の行へ `Standard` のスコープを保存する準備（再認証の 2 操作は通常のスコープの行だけを書く。LIFE-29）。
+pub(crate) async fn assign_standard_scope<S: fandhe_auth_core::db_contract::SessionStore>(
+    store: &S,
+    presented: &fandhe_auth_core::db_contract::PresentedSession,
+    at_ms: i64,
+) -> Result<(), String> {
+    use fandhe_auth_core::db_contract::{
+        ChangeKind, Recorded, SessionScope, SessionScopeAssignment,
+    };
+    let Ok(Some(a)) = store.authenticate_session(presented, at_ms).await else {
+        return Err("setup: value not accepted".to_owned());
+    };
+    let scope = SessionScopeAssignment::new(a.session().clone(), SessionScope::Standard, at_ms);
+    store
+        .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
+        .await
+        .map_err(|_| "setup scope not ok".to_owned())
+}
