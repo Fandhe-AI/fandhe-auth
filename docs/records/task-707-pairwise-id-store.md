@@ -130,7 +130,7 @@ main（`2678f547`）を取り込んだ後の HEAD（`88a852ec`）で、2026-12-2
 | E1 | 値・鍵の型と `PairwiseIdStore` を名指すファイル | 8 ファイル |
 | E2 | 値を戻り値に含む関数（`impl` の中の `Self` は型に読み替える） | core 12・adapter-pg 8・minimal-host 4 |
 | E3 | 値を引数に含む関数（値の型の `impl` の中で `self` を受ける関数を含む） | core 14・adapter-pg 2・minimal-host 2 |
-| E4 | 集まり・タプルで返す、`Debug` 以外の trait 実装、許可外の derive、別名 | 0 |
+| E4 | 集まり・タプルで返す、`Debug` 以外の trait 実装、許可外の derive、別名、値・鍵の型か `PairwiseIdStore` を型に名指す `static`・`const` | 0 |
 | E5 | 外から呼べる関数の名前の列 | core 37・adapter-pg 7 |
 | E6 | 鍵の型か `PairwiseIdStore` を受ける関数（引数・型引数の境界・`where`・囲む `impl`／`trait` の頭） | core 24・adapter-pg 6・db-tests 27・minimal-host 4 |
 | T1 | 保存の表の名前が現れる `src/` のファイル | 1 |
@@ -163,6 +163,8 @@ main（`2858fa28`）を取り込んだ後の HEAD（`7b542cd5`）で、2026-12-2
 
 実物の `adapter-pg/src/pairwise_id.rs` に一時的に違反を入れて戻した（基準の commit を取り込んだ状態）。値を受ける関数は E3 で、`DELETE FROM` の文は T2 で、どちらも終了コード 101。
 
+2026-12-24 に E4 へ `static`・`const` の宣言を足し、`pairwise_id_exit_scan` の試験（終了コード 0、5 件）と `make lint`・`make build`・`make test`・`make check`（いずれも終了コード 0）を流した。
+
 DB を使う `#[ignore]` の試験は流していない（`src/` を変えていない）。監査は実装した担当の OWASP Top 10 の自己確認だけで、
 `security-auditor` と人のレビュー（`TASK-83`）は行っていない。
 
@@ -172,6 +174,7 @@ DB を使う `#[ignore]` の試験は流していない（`src/` を変えてい
 - 値を持つ公開の欄・列挙子と、それを包む型を返す関数（`Vec<Dump>` など）は E2・E4 で検出しない。`trait` の頭の型引数の境界と `where`、および `self` を受けない関数での `impl` の頭のものは E3 に数えない。
 - `minimal-host` は E5 の対象外。値を型で返さず・受けず、鍵の型も `PairwiseIdStore` も名指さない固有の関数（具体の実装の型だけを受ける形）は検出しない。
 - E6 は名前の照合で、鍵や store を包む型、`PairwiseIdStore` を継ぐ別の trait だけを名指して受ける関数は検出しない。E6 の表は関数の名前を固定するだけで、戻り値の形と本体は見ない。
+- `static`・`const` は宣言の型の名前だけを見る。初期化式と、値・鍵・store を包む別の型で宣言する形は検出しない。
 - 監査の記録の `AuditSid` は `TASK-785` の走査の範囲で、ここでは数えない。
 - 発行・通知へ結線した後の口の確認は `TASK-708`。変異の検知は 7/8（#1087）、結果のまとめは 8/8（#1088）。`fandhe-db` 向けは **未充足** のまま。
 - `AUDB-72`・`CLM-41`・`AAUD-42` を満たした・確定したとはしない（ACPT-7）。

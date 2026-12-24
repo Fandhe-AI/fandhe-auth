@@ -1,12 +1,13 @@
 //! 保存した `sub`・`sid` を外へ返す口が増えていないことの走査（`TASK-707` 6/8。`AUDB-72`・`AAUD-42`・`CLM-41`）。Docker 不要。
 //!
 //! 範囲は `crates/*/src/` の全ファイル（`#[cfg(test)]` も含む）。固定の表との照合で、外す口は置かない。
-//! E1 値と鍵の型を名指すファイル。E2 値を返す関数。E3 値を受ける関数（値の型の `self` も）。E4 まとめて返す形・変換・別名。E5 外から呼べる関数の名前。
-//! E6 鍵の型か `PairwiseIdStore` を受ける関数（引数・型引数の境界・`where`・囲む `impl`／`trait` の頭）。
+//! E1 値と鍵の型を名指すファイル。E2 値を返す関数。E3 値を受ける関数（値の型の `self` も）。E4 まとめて返す形・変換・別名と、値・鍵・store を型に名指す `static`／`const`。
+//! E5 外から呼べる関数の名前。E6 鍵の型か `PairwiseIdStore` を受ける関数（引数・型引数の境界・`where`・囲む `impl`／`trait` の頭）。
 //! `TASK-708` で呼び出し元を結線するときは E1 と E6 の表を意図して更新する（E2〜E5 は緩めない）。
 //!
 //! 限界: マクロが作るコード・`include!`・`#[path]`・依存先の crate・組込み先の実装は見えない。
-//! 値を持つ公開の欄・列挙子と、それを包む型を返す関数は見ない。`trait` の頭と、`self` の無い関数での `impl` の頭の境界は E3 に数えない。
+//! 値を持つ公開の欄・列挙子、それを包む型を返す関数と `static`／`const`、初期化式は見ない。
+//! `trait` の頭と、`self` の無い関数での `impl` の頭の境界は E3 に数えない。
 //! E5 は core と adapter-pg の 2 ファイルだけで、試験専用の `minimal-host` は E1〜E4 と E6 だけで見る。
 //! E6 は名前の照合で、鍵や store を包む型・`PairwiseIdStore` を継ぐ別の trait だけを名指して受ける関数と、
 //! 具体の実装の型だけを受ける関数は見ない。
@@ -379,6 +380,28 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
                 out.conversions.push(format!("alias {}", t[i + 1]));
             }
         }
+        if matches!(t[i].as_str(), "static" | "const") {
+            // `'static`（字句は `'` と `static`）と const 引数（`<const N`・`, const N`）は宣言でない。
+            let parameter = i > 0 && matches!(t[i - 1].as_str(), "'" | "<" | ",");
+            let at = i + 1 + usize::from(t.get(i + 1).is_some_and(|x| x == "mut"));
+            // `名前 :` の形だけが宣言（`const fn`・`*const T`・`const {}` は外れる）。
+            if !parameter && t.get(at + 1).is_some_and(|x| x == ":") {
+                let end = until(t, at + 2, &["=", ";"])?;
+                let mut ty = t[at + 2..end].to_vec();
+                if let Some(b) = blocks
+                    .iter()
+                    .filter(|b| b.start < i && i < b.end)
+                    .max_by_key(|b| b.start)
+                {
+                    for x in ty.iter_mut().filter(|x| *x == "Self") {
+                        x.clone_from(&b.owner);
+                    }
+                }
+                if has(&ty, &sensitive) || has(&ty, &[STORE]) {
+                    out.conversions.push(format!("{} {}", t[i], t[at]));
+                }
+            }
+        }
         // 戻り値の `use<..>`（捕捉の指定）は use 宣言ではない。
         if t[i] == "use" && t.get(i + 1).is_some_and(|n| n != "<") {
             let end = until(t, i + 1, &[";"])?;
@@ -662,6 +685,37 @@ fn scan_flags_synthetic_exits() {
     ] {
         assert_eq!(with(CORE, public), [format!("E5 {CORE}")], "{public}");
     }
+    // `static`／`const` も値の出口になる。
+    for (extra, found) in [
+        (
+            "pub static LAST: std::sync::Mutex<Option<PairwiseSub>> = Mutex::new(None);\n",
+            "static LAST",
+        ),
+        (
+            "pub static DUMP: fn(&PairwiseSubKey) -> Option<String> = |_| None;\n",
+            "static DUMP",
+        ),
+        (
+            "static mut HELD: Option<PairwiseSid> = None;\n",
+            "static HELD",
+        ),
+        (
+            "pub(crate) const SECTORS: [PairwiseSector; 0] = [];\n",
+            "const SECTORS",
+        ),
+        (
+            "const OPEN: Option<&dyn PairwiseIdStore> = None;\n",
+            "const OPEN",
+        ),
+        (
+            "impl PairwiseSub { pub const EMPTY: Option<Self> = None; }\n",
+            "const EMPTY",
+        ),
+    ] {
+        for path in [PG, CORE] {
+            assert_eq!(with(path, extra), [format!("E4 {path} {found}")], "{extra}");
+        }
+    }
     // 表にある関数が欠けた側（改名）も違反。
     let mut renamed = real();
     let (_, src) = renamed.iter_mut().find(|(p, _)| p == PG).expect("PG");
@@ -681,6 +735,14 @@ fn scan_ignores_comments_literals_and_similar_names() {
         const S: &str = \"PairwiseSub\";\nconst R: &str = r#\"a \" PairwiseSid\"#;\n\
         fn k<'a>(v: &'a SidLineageKind, s: PairwiseSectorKind) -> char { '\"' }\n";
     assert_eq!(with("client/src/extra.rs", extra), Vec::<String>::new());
+    // 値を名指していても `static`／`const` の宣言でない形。
+    let not_items = "fn g<const N: usize>(s: &'static str, p: *const u8) {}\n\
+        impl<T, const N: usize> W<T, N> {}\n\
+        const fn h() -> Option<PairwiseSub> { None }\n\
+        fn i(s: &'static PairwiseSid, p: *const PairwiseSub) {}\n\
+        static NAMES: [&str; 1] = [\"a\"];\n";
+    let parsed = parse(&tokens(not_items).expect("字句")).expect("読める形");
+    assert_eq!(parsed.conversions, Vec::<String>::new());
 }
 
 #[test]
