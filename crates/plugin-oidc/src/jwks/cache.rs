@@ -26,9 +26,9 @@ use fandhe_auth_core::external_login::PluginError;
 use super::{ConnectionJwks, ConnectionKeySource, JwksFetch, fetch_connection_jwks};
 use crate::signature::key_ids;
 
-/// 保持の上限。経過がこの値に達したら期限切れ。
+/// 保持の上限。経過がこの値に達したら期限切れ（`D-2026-12-23-3` の (3)(b): 最大 10 分）。
 const MAX_AGE_MS: i64 = 600_000;
-/// 取得の開始どうしの最小の間隔。
+/// 取得の開始どうしの最小の間隔（`D-2026-12-23-3` の (3)(b): 未知の `kid` の取り直しは 30 秒以上あける）。
 const REFETCH_INTERVAL_MS: i64 = 30_000;
 
 /// 取得に成功した一覧。

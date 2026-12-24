@@ -190,32 +190,24 @@ pub(crate) fn key_ids(text: &str) -> Result<Vec<String>, PluginError> {
         .collect())
 }
 
-/// 鍵を選ぶ前の検査を通ったトークンの部分。どれも署名の検証の前で、信頼しない値。
-struct Checked<'a> {
-    signing_input: &'a str,
-    kid: String,
-    alg: String,
-    payload: SecretString,
-    signature: Vec<u8>,
-}
+/// [`check_token`] の戻り値。欄を持つ型は作らず、呼び出し側のローカルへ分けて受ける。
+type Checked<'a> = (Header, SecretString, &'a str, Vec<u8>);
 
-/// 分割 → 復号 → ヘッダの検査 → ヘッダの `alg` と固定値の一致。
+/// 分割 → 復号 → ヘッダの検査 → ヘッダの `alg` と固定値の一致。返すのはヘッダ・ペイロード・
+/// 受け取ったままの `header.payload`・署名で、どれも署名の検証の前の信頼しない値。
+///
+/// ペイロードは復号の直後に秘密値の型で包み（`SECR-33`）、後の拒否でも drop で消去する
+/// （最善努力。`SECR-22`）。
 fn check_token<'a>(token: &'a str, fixed_alg: &str) -> Option<Checked<'a>> {
     let parts = split_compact(token)?;
     let header = decode_segment(parts.header)?;
-    let payload = decode_segment(parts.payload)?;
+    let payload = SecretString::new(String::from_utf8(decode_segment(parts.payload)?).ok()?);
     let signature = decode_segment(parts.signature)?;
-    let Header { kid, alg } = parse_header(&header)?;
-    if alg != fixed_alg {
+    let header = parse_header(&header)?;
+    if header.alg != fixed_alg {
         return None;
     }
-    Some(Checked {
-        signing_input: parts.signing_input,
-        kid,
-        alg,
-        payload: SecretString::new(String::from_utf8(payload).ok()?),
-        signature,
-    })
+    Some((header, payload, parts.signing_input, signature))
 }
 
 /// 鍵の取得を起こしてよいトークンなら、その `kid` を返す。それ以外は `Signature`。
@@ -230,8 +222,10 @@ pub(crate) fn requested_kid<P: JwsVerifyPort + ?Sized>(
     if fixed_alg != port.alg() {
         return Err(rejected);
     }
-    let checked = check_token(input.token().expose(), fixed_alg).ok_or(rejected)?;
-    Ok(checked.kid)
+    let (header, payload, ..) = check_token(input.token().expose(), fixed_alg).ok_or(rejected)?;
+    // この経路はペイロードを使わない。ここで捨てる（秘密値の型の drop が消去する）。
+    drop(payload);
+    Ok(header.kid)
 }
 
 // TODO(TASK-743): keys の件数の上限を受けて、超過を InvalidResponse で拒否する（本文の上限は取得の実装が見る）。
@@ -292,13 +286,8 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
         return Err(rejected);
     }
     let token = input.token().expose();
-    let Checked {
-        signing_input,
-        kid,
-        alg,
-        payload,
-        signature,
-    } = check_token(token, input.alg().as_str()).ok_or(rejected)?;
+    let (Header { kid, alg }, payload, signing_input, signature) =
+        check_token(token, input.alg().as_str()).ok_or(rejected)?;
     let keys = parse_jwks(jwks.document().as_str())?;
     let mut matches = keys.iter().filter(|k| k.kid() == Some(kid.as_str()));
     let key = matches.next().ok_or(rejected)?;
