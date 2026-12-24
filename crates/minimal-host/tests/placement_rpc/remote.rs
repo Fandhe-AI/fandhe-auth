@@ -11,11 +11,13 @@ use std::time::Duration;
 
 use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::signing_alg::SigningAlg;
+use fandhe_auth_minimal_host::MemoryStore;
 use fandhe_auth_secret::SecretString;
+use ring::rand::{SecureRandom, SystemRandom};
 
 use super::codec::{self, R, W};
-use super::local::{Counts, Prep};
-use super::{CHILD_TEST, CaseLog, MARK};
+use super::local::{Counts, Prep, Traced};
+use super::{CHILD_TEST, CaseLog, MARK, block_on};
 
 /// 応答を待つ上限。
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
@@ -36,11 +38,25 @@ struct Pipe {
     dead: bool,
 }
 
+// SECR-11・SECR-13: 中の値を出さない固定の文字列にする。
+impl std::fmt::Debug for Pipe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pipe").finish_non_exhaustive()
+    }
+}
+
 pub struct Remote {
     child: Mutex<Child>,
     pipe: Mutex<Pipe>,
     fault: Fault,
     log: Arc<CaseLog>,
+}
+
+// SECR-11・SECR-13: 中の値を出さない固定の文字列にする。
+impl std::fmt::Debug for Remote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Remote").finish_non_exhaustive()
+    }
 }
 
 impl Remote {
@@ -520,4 +536,46 @@ impl Prep for Remote {
         });
         self.call(w.num(now_ms), counts)
     }
+}
+
+// SECR-13・SECR-21・SECR-32: 秘密値を持たせた入れ物の `Debug` は固定の文字列だけを出す。
+// 出力全体を固定するので、値・長さ・ハッシュのどれが混ざっても失敗する。
+#[test]
+fn secr13_secr32_secret_holders_debug_is_fixed() {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new().fill(&mut bytes).expect("random");
+    let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let check = |value: &dyn std::fmt::Debug, expected: &str| {
+        assert_eq!(format!("{value:?}"), expected);
+        assert_eq!(format!("{value:#?}"), expected);
+    };
+
+    let w = W::new("put").word(&secret);
+    check(&w, "W { .. }");
+    let line = w.finish();
+    check(&R::new(line.expose()), "R { .. }");
+
+    let store = MemoryStore::new();
+    let code = NewRecoveryCode::new(
+        RecoveryCodeId::new(vec![1]).expect("id"),
+        SecretString::new(secret.as_str()),
+    )
+    .expect("code");
+    let owner = PrincipalId::new(vec![1]).expect("owner");
+    let reissue = RecoveryCodeReissue::new(owner, vec![code], 0).expect("reissue");
+    let reissue = Recorded::new(reissue, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
+    block_on(store.reissue_recovery_codes(reissue)).expect("reissue");
+    check(&Traced::new(store, Arc::default()), "Traced { .. }");
+
+    // 受けた行に秘密値が残っている状態の `Pipe` と `Remote`。
+    let remote = Remote::spawn(Fault::None, Arc::default());
+    let (send, lines) = channel();
+    send.send(SecretString::new(secret.as_str())).expect("send");
+    {
+        let mut pipe = remote.pipe.lock().expect("pipe");
+        pipe.lines = lines;
+        check(&*pipe, "Pipe { .. }");
+    }
+    check(&remote, "Remote { .. }");
+    check(&Traced::new(remote, Arc::default()), "Traced { .. }");
 }

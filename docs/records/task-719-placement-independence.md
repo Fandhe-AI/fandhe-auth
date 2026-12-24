@@ -239,7 +239,7 @@ B の子の入口は先例に合わせる。
 
 | 項目 | 値 |
 | --- | --- |
-| 日時・base の commit・spec の pin | 2026-12-24・`cdc7d158`・`09d2bfa` |
+| 日時・base の commit・spec の pin | 2026-12-24。契約テストと判定の流れは `fa42b78f` を取り込んだこのブランチで流し直した（下の集計の行は同じ）。走査は最初の記録（base `cdc7d158`）のままで流し直していない。spec の pin は `09d2bfa` |
 | コマンドと終了コード | `cargo test -p fandhe-auth-minimal-host --test placement --locked -- --nocapture`（0） |
 | 流した表と件数（同居・分離） | 15 表・49 / 49 件 |
 | 流していない表と理由 | 下の「流していない表」 |

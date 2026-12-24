@@ -12,7 +12,7 @@ use super::codec::{self, R, W};
 use super::local::Prep;
 use super::{MARK, block_on, flow_cases};
 
-/// 子の入口の本体。親の無い `--ignored` の一括実行では stdin の終端ですぐ戻る。
+/// 子の入口の本体。呼ぶのは、argv に自分の名前があるときの `placement_child_entry` だけ。
 pub fn serve() {
     let store = MemoryStore::new();
     for line in std::io::stdin().lock().lines() {

@@ -17,6 +17,13 @@ use fandhe_auth_secret::SecretString;
 /// 行の組み立て。
 pub struct W(Vec<SecretString>);
 
+// SECR-11・SECR-13: 中の値を出さない固定の文字列にする。
+impl std::fmt::Debug for W {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("W").finish_non_exhaustive()
+    }
+}
+
 impl W {
     pub fn new(word: &str) -> Self {
         Self(vec![SecretString::new(word)])
@@ -60,6 +67,13 @@ impl W {
 
 /// 行の読み取り。
 pub struct R<'a>(SplitAsciiWhitespace<'a>);
+
+// SECR-11・SECR-13: 中の値を出さない固定の文字列にする。
+impl std::fmt::Debug for R<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("R").finish_non_exhaustive()
+    }
+}
 
 impl<'a> R<'a> {
     pub fn new(line: &'a str) -> Self {

@@ -79,6 +79,13 @@ pub struct Traced<S> {
     log: Arc<CaseLog>,
 }
 
+// SECR-11・SECR-13: 中の値を出さない固定の文字列にする。
+impl<S> std::fmt::Debug for Traced<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Traced").finish_non_exhaustive()
+    }
+}
+
 impl<S> Traced<S> {
     pub fn new(inner: S, log: Arc<CaseLog>) -> Self {
         Self { inner, log }
