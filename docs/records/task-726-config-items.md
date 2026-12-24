@@ -4,7 +4,7 @@
 
 この文書は ID と値の対応だけを書く。spec の本文は転記しない。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 一覧があることは `HOST-18` を満たしたことを意味しない。名前（`AuthConfig`・各欄・型）は仮称。根拠の行の多くは検討中である。
-読んだ spec は `docs/spec` の commit `e28b49f`。読みが分かれる点は厳しい側で書き、「記録者の読み」と付けた（利用者の決定ではない）。
+突き合わせは `docs/spec` の commit `e28b49f` で行い、2026-12-24 に `065b6c2` までの差（`D-2026-12-23-*`・`D-2026-12-24-*`）と実装 repo の `550aff38` の `crates/core`・`plugin-oidc` を読んで直した（8 章）。読みが分かれる点は厳しい側で書き、「記録者の読み」と付けた（利用者の決定ではない）。
 
 ## 1. 構成と読み方
 
@@ -43,7 +43,7 @@
 
 ## 3. 表 A: `AuthConfig` の欄
 
-`crates/core/src/auth_config.rs`。受け持ちの `#n` は Issue 番号。
+`crates/core/src/auth_config.rs`（`550aff38` の版。行番号は引かない）。受け持ちの `#n` は Issue 番号。
 
 | # | 欄 | 根拠 | 既定 | 型 | 関係 | 既存の検査 | 置き場の予定 | 受け持ち |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -57,6 +57,8 @@
 | A8 | `outbox_lease` | `AUDB-22`・`AUDB-23` | 無し（未設定は拒否） | 境界未決 | — | `outbox_lease_ms`（`db_contract/revocation.rs`） | core | #5295 |
 | A9 | `delivered_code_length` | `AMTH-8`・`LIFE-63`・`D-2026-12-19-5` | 6 | 下限 6。上限は spec に値が無い | — | `CodeFormat::from_config` | 生成は core・対応表は方式の別 crate | #5297 |
 | A10 | `delivered_code_alphabet` | `AMTH-8` | 数字だけ | 固定（数字以外を拒否） | — | 同上 | 生成は core・対応表は方式の別 crate | #5297 |
+| A11 | `logout_token_lifetime`（`exp − iat`） | `RVPG-9`・`D-2026-12-19-4` の (3)(d) | 120 秒（初期値） | 範囲は C11 の下限〜120 秒。秒未満の端数を拒否 | C11 | `LogoutTokenLifetime::from_config` | provider の別 crate | `TASK-379` |
+| A12 | `logout_receiver_clock_skew`（受け手の許容幅） | `RVPG-9`・`CLM-20` | T_skew の初期値 | 下限 T_skew の初期値。上は C11 | C11 | 同上 | provider の別 crate | `TASK-379` |
 
 A5〜A8 の既存の検査が境界のどこまでを見るかは、各段で負の試験を足して確かめる（#5300）。
 
@@ -76,7 +78,7 @@ A5〜A8 の既存の検査が境界のどこまでを見るかは、各段で負
 | C8 ※ | 受理側の `iat` の未来側の許容 W ≥ T_skew。`AVLB-31` の警報の閾値は T_skew の半分（設定にしない） | `CLM-20`・`AVLB-31`・`D-2026-12-09-2` の (3)(V-02) | 「連動」を本体の設定の検査でどう表すか（W を設定で受けるか）は spec に形が無い（7 章） | #5295 |
 | C9 | 最初の passkey の許可の期限 ≥ 登録の state の有効期間 | `IDLK-22`・`PKEY-12` | 拒否 | #5295 |
 | C10 | bearer の登録の絶対期限 ≤ 認証セッションの絶対期限 | `AGCR-4`・`SESS-18` | 拒否。`AGCR-5` にも当て、`AGCR-6` には当てない | `TASK-424`（`D-2026-12-19-3` の (3)(c)） |
-| C11 | `logout_token` の `exp − iat` ≥ 受け手の許容幅 × 2。許容幅 ≥ T_skew。`exp − iat` は 10 秒を下回らない | `RVPG-9`・`D-2026-12-19-4` の (3)(d) | 拒否。許容幅の既定は T_skew | `TASK-379` |
+| C11 | `logout_token` の `exp − iat` ≥ 受け手の許容幅 × 2。許容幅 ≥ T_skew。`exp − iat` は 10 秒を下回らない | `RVPG-9`・`D-2026-12-19-4` の (3)(d) | 拒否。許容幅の既定は T_skew。`LogoutTokenLifetime::from_config` に検査がある | `TASK-379` |
 | C12 | R ≤ 取得の周期 ≤ `max-age` ≤ min(自社 RP の TTL, 周期の上限)、`max_stale` ≥ R | `SIGN-20`・`SIGN-47`・`D-2026-12-09-2` の (3)(V-09) | `max-age` < R は起動を拒否。この R は JWKS の取り直しの下限で、C1 の R とは別の量 | #5295 |
 | C13 | 事前公開 ≥ 取得の周期 + 取得の間隔の下限。退役の時期 ≥ 本人トークンの最大の寿命 + JWKS のキャッシュの TTL | `SIGN-33`・`SIGN-34` | 拒否。取得の周期・下限・TTL は自社 RP の値 | #5295 |
 | C14 | 使用済み `jti` の保持 ≥ `iat` の窓（過去 + 未来） | `AGCR-26`・`AGCR-56` | 拒否。`DpopLimits::new` に検査がある | #5297 |
@@ -94,12 +96,14 @@ A5〜A8 の既存の検査が境界のどこまでを見るかは、各段で負
 3. #5297 の「一覧の全項目に検査がある」は、置き場が未決の項目まで `AuthConfig` に足す意味にも読める。範囲は人の確認が要る。
 4. passkey の state を 1 時間より長くした構成は、`IDLK-22` の上限と C9 を同時に満たせない（`IDLK-22` の追記の記録者の読み）。
 5. C8 の W は自社 RP の受理側の値で、本体の設定の検査にどう渡すかの形が決まっていない。
-6. 次の型は境界の検査が無いか一部だけである。`LogoutTokenLifetime`（0 の拒否だけ。`RVPG-9` の上限と C11 は未実装）、`ProofLengthLimits`（値を検査しない）、`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`（値が未決）、`RefreshIntervals`（0 の拒否だけ。`SIGN-47` の上限と C12 は未実装）、`IatWindow`（`new` は任意の値を受け、`DpopLimits::new` が見るのは保持と窓の関係だけ。表 B の G3 の上限は未検査）。
+6. 次の型は境界の検査が無いか一部だけである。`ProofLengthLimits`（値を検査しない）、`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`（値が未決）、`RefreshIntervals`（0 の拒否だけ。`SIGN-47` の上限と C12 は未実装）、`IatWindow`（`new` は任意の値を受け、`DpopLimits::new` が見るのは保持と窓の関係だけ。表 B の G3 の上限は未検査）。
 7. 表 B で「向き未決」とした行は、締める側・緩める側の決定が行に無い。厳しい側（短く・少なくする側だけ受ける）で実装するかは、各 TASK の着手前に人に伺う。
-8. 試行の制限の行は組込み先の前段へ移る予定で、受け先の確認の記録が行に無いものは今の要求値が効く（`D-2026-12-03-20` の (4)(c)(i)）。#5296 は着手の時点の移管の状態を行ごとに確かめる。
+8. 試行の制限の行は組込み先の前段へ移る予定で、受け先の確認の記録が行に無いものは今の要求値が効く（`D-2026-12-03-20` の (4)(c)(i)）。#5296 は着手の時点の移管の状態を行ごとに確かめる。表 B の R1・R3〜R5 には「決まった値だけ確認する」の答えがある（`D-2026-12-23-3` の (3)(d)）が、規則 1 の記録に数えるかは未決（同 (5)(d)）。
 9. `THRT-26` の (c) を本体に残すかは未決（`D-2026-12-10-4` の (5)(b)）。
 10. `crates/core` の `client_secret.rs` にある argon2id の形の長さの上限は、出典の行が見当たらないコード内部の定数で、設定ではない。
 11. `OPRV-26` は `D-2026-12-09-2` の (3)(V-02) の (2) で締める側だけの設定の口を足す向きの行だが、口の対象の値がどれかは行から読めない（記録者の読み）。値は置かず、表 B に行を足していない。値が未決の点は、関わる TASK に着手する前に伺う（同 (3)(V-02) の (4)(5)）。
+12. 認可要求の値は `D-2026-12-23-3` の (3)(e) と `D-2026-12-23-4` の (3)(g) で決まった（表 B の P2・P21〜P23）。固定の窓か滑る窓か、掃除の周期と T の関係は `docs/records/` の `TASK-23` の記録の 4/4-5 で未決。
+13. 外部ログインの鍵の一覧の 10 分と 30 秒（表 B の M9・M10）を、設定の型で受けるか定数のままにするかは未決（`D-2026-12-24-2` の (5)(a)。決める人は利用者）。
 
 ## 8. 突き合わせの手順と件数
 
@@ -112,9 +116,11 @@ spec から一覧へ:
 
 コードから一覧へ:
 
-- `AuthConfig` の 10 欄は表 A に全て載せた。
-- `crates/core`・`plugin-oidc`・`client` の設定の型と境界の定数（`TSkew`・`ApiKeyLifetimePolicy`・`DpopLimits`・`ProofLengthLimits`・`LogoutTokenLifetime`・`CommonLifetimeMax`・`FirstPartyRpLifetimeMax`・`StatelessExceptionLifetimeMax`・`ClockSkewTolerance`・`PendingAuthzCapacity`・`JtiRetention`・`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`・`RpConfig`・`RS256_MIN_MODULUS_BITS`・表示名の長さの定数・`RefreshIntervals`）は表 B に対応させた。
+- `AuthConfig` の 12 欄は表 A に全て載せた（`550aff38`）。
+- `crates/core`・`plugin-oidc`・`client` の設定の型と境界の定数（`TSkew`・`ApiKeyLifetimePolicy`・`DpopLimits`・`ProofLengthLimits`・`LogoutTokenLifetime`・`CommonLifetimeMax`・`FirstPartyRpLifetimeMax`・`StatelessExceptionLifetimeMax`・`ClockSkewTolerance`・`PendingAuthzCapacity`・`JtiRetention`・`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`・`RpConfig`・`RS256_MIN_MODULUS_BITS`・表示名の長さの定数・`RefreshIntervals`）は表 B に対応させた。`LogoutTokenLifetime` は表 A の A11・A12 に移した。後で足された `plugin-oidc` の `jwks/cache.rs` の定数は表 B の M9・M10。ユーザーコードの長さ・字母の定数は固定（表 D の D3 の `DGRT-17`）。`api_key.rs` の `RANDOM_BYTES` は表 B の T10。`SID_MAX_CHARS`（`sid` の文字数の上限）と `PENDING_AUTHZ_KEY_MIN_CHARS`（保留の鍵の最短の文字数。仮の値で人の確認待ち）は、設定の型ではないコードの定数なので、表に行を足していない（書き手の読み）。
 - `client` の `VerifierPolicy` の `max_token_len`（0 の拒否だけ）は、境界の数値を持つ行を確かめていないため、表 B に行を足していない。
 - `adapter-pg` と試験用の crate の定数は、本体の設定の型ではないので対象外にした。
+
+2026-12-24 の直しでは、`e28b49f` から `065b6c2` の差で `04-behavior/` の表に足された行は 0 件だったので、上の検索は流し直していない。一覧にある ID の行の追記を読み、値か境界に関わるものを表に当てた（追記の抜粋で読んだ行がある）。コードは、`550aff38` で定数の宣言を前の版と比べた範囲で、型の「検索で見つからず」は全件を流し直していない。
 
 検索は語に依存する発見的なもので、漏れが 0 件である証明ではない。
