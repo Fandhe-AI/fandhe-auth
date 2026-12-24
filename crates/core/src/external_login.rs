@@ -31,6 +31,8 @@
 //! `state`（TASK-729 3/10）は [`StateToken`] で、`Rng` ポートから 128 ビット以上を作る（`PLG-5`・`HOST-2`）。乱数が使えなければ状態を作らず失敗を返す。
 //! `FlowState` には持たせず `BeginOutcome` で返す。保存の鍵は組込み先の口で `state` から作る（`flow_store`）。
 //!
+//! 開始の順序（固定 → 秘密の確かめ → 状態の保存）は `start` module が持つ（`HOST-5`。crate 内だけ）。
+//!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8、暗号化した保存と交換での利用は 4/8、`nonce` の比較用の形での保管は 5/8 で crate 内に置いた。ID トークンとの照合は 6/8 で `nonce::verify_id_token_nonce` に置いた。公開は `TASK-793`）／
@@ -675,7 +677,7 @@ pub(crate) struct BeginPorts<'a> {
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the bounds land (#5295); only tests call this yet"
+        reason = "crate-private until the bounds land (#5295); only `start` and tests call this yet"
     )
 )]
 pub(crate) fn begin_external_login(
@@ -800,6 +802,7 @@ mod plugin_error;
 pub use plugin_error::PluginError;
 mod reauth;
 mod reauth_check;
+mod start;
 pub use reauth::ReauthRequirement;
 mod registration;
 pub use registration::ExternalRegistration;
@@ -855,6 +858,8 @@ mod reauth_tests;
 mod secrecy_mutation_tests;
 #[cfg(test)]
 mod secrecy_scan;
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod state_tests;
 

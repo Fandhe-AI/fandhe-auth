@@ -9,8 +9,8 @@ use super::binding::verify_browser_binding;
 use super::binding_tests::MapPort;
 use super::complete_error::CompleteRejectReason as R;
 use super::completion_target::verify_completion_target;
-use super::flow_store::{consume_flow_state, store_flow_state};
-use super::flow_store_tests::{EXP, KeyMap, One, presented, run};
+use super::flow_store::consume_flow_state;
+use super::flow_store_tests::{EXP, KeyMap, One, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
@@ -65,7 +65,7 @@ impl Rig {
             },
         )
         .unwrap();
-        run(store_flow_state(&out, &self.keys, &self.store)).unwrap();
+        run(store_checked(&out, &self.keys, &self.store)).unwrap();
         out
     }
 

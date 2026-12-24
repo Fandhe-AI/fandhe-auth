@@ -1,5 +1,5 @@
 //! 秘密を得られないときの拒否の試験（`TASK-722` 3/8。`HOST-5`）。
-//! 開始は「開始の判定 → 秘密の確かめ → 保存」、完了は「消費 → 結び付け → 接続・目的 → 接続の状態 → 秘密」の順に流す。
+//! 開始は `start_external_login`（固定 → 秘密の確かめ → 保存）、完了は「消費 → 結び付け → 接続・目的 → 接続の状態 → 秘密」の順に流す。
 //! 契約に反する振る舞い（空・別の ID）はこのファイルの `Secrets` で作る。契約どおりの振る舞いは、名前に
 //! `shared_fake` を含む試験が共用の `secret_provider::fake`、ほかの試験が `Secrets` を差し込む。
 //! どちらも試験ビルドだけに置く（DPOL-28〜32）。秘密値は実行時に作り、失敗の文言に出さない（`SECR-23`）。
@@ -25,11 +25,11 @@ use super::connection_status::{
 use super::connection_status_tests::{Answer, SwitchLookup, bind, conn, enabled};
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, PutOutcome, StateKey, consume_flow_state,
-    store_flow_state,
 };
-use super::flow_store_tests::{EXP, KeyMap, presented, run};
+use super::flow_store_tests::{EXP, KeyMap, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::secrecy_scan::error_surface;
+use super::start::{StartPorts, start_external_login};
 use super::state_tests::Seq;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, CompleteError,
@@ -197,16 +197,32 @@ impl Rig {
         connection: &str,
         secrets: &impl SecretProvider,
     ) -> Result<BeginOutcome, BeginError> {
-        let out = self.begin(connection)?;
-        run(require_secrets_for_begin(&out, secrets))?;
-        run(store_flow_state(&out, &self.keys, &self.store))?;
-        Ok(out)
+        let req = BeginRequest::new(conn(connection), FlowPurpose::Login, bind("b-1"));
+        run(start_external_login(
+            &req,
+            &Both,
+            &super::plugin_check_tests::registry_of(&["plugin-a"]),
+            FlowId::new("flow-1").unwrap(),
+            super::flow_ttl_tests::expiry_at(EXP),
+            StartPorts {
+                begin: BeginPorts {
+                    rng: &self.seq,
+                    binding: &self.port,
+                    digest: &super::pkce_tests::NullDigest,
+                    verifier_cipher: &super::pkce_tests::MapCipher::new(),
+                    nonce: &super::nonce_tests::MapNoncePort::new(),
+                },
+                secrets,
+                keys: &self.keys,
+                store: &self.store,
+            },
+        ))
     }
 
-    /// 秘密の確かめを通さずに保存する（完了の側だけを失敗させる準備）。
+    /// 呼び出し側の秘密の口を使わずに保存する（完了の側だけを失敗させる準備）。
     pub(super) fn stored(&self, connection: &str) -> BeginOutcome {
         let out = self.begin(connection).unwrap();
-        run(store_flow_state(&out, &self.keys, &self.store)).unwrap();
+        run(store_checked(&out, &self.keys, &self.store)).unwrap();
         out
     }
 
