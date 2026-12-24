@@ -158,6 +158,9 @@ E5（外から呼べる名前の固定）には含めない（試験専用で、
 | `cargo test -p fandhe-auth-core --locked --test db_contract_pairwise_id --test db_contract_write_ops` | 0 |
 | `make lint`・`make build`・`make test`・`make check` | 0 |
 
+main（`2858fa28`）を取り込んだ後の HEAD（`7b542cd5`）で、2026-12-24 に上の 4 行を流し直し、終了コードと走査の試験の件数は同じ
+（`make test` は失敗 0・ignored 258）。次の一時的な違反の確認は流し直していない。
+
 実物の `adapter-pg/src/pairwise_id.rs` に一時的に違反を入れて戻した（基準の commit を取り込んだ状態）。値を受ける関数は E3 で、`DELETE FROM` の文は T2 で、どちらも終了コード 101。
 
 DB を使う `#[ignore]` の試験は流していない（`src/` を変えていない）。監査は実装した担当の OWASP Top 10 の自己確認だけで、
