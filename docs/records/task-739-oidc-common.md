@@ -107,6 +107,6 @@
 | `cargo tree -p fandhe-auth-plugin-oidc -e normal,build --target all --locked`（Google の SDK の行は 0 件） | 0 |
 | `cargo semver-checks check-release -p fandhe-auth-plugin-oidc --release-type patch`（基準は `af5a1cd4`） | 0 |
 
-- `make api-diff` は `cargo-public-api` が手元に無く未実行（終了コード 2）。CI の結果で確かめる。
-- 定数 5 つを 1 つずつ一時的に壊し（`OUTBOUND_DESTINATIONS` は追加と削除の 2 通り）、`tests/google_settings.rs` が失敗することを確かめて戻した。
+- `plugin-oidc` は `make api-diff` の比較対象（`scripts/check-api-diff.sh` の `TARGET_PKGS`）に含まれず、CI でも比較されない（手元の `make api-diff` は `cargo-public-api` が無く終了コード 2）。公開 API の互換の確認の根拠は、上の表の `cargo semver-checks`。
+- 定数 5 つを 1 つずつ一時的に壊し（`OUTBOUND_DESTINATIONS` は追加と削除の 2 通りで、中身を discovery と JWKS の 2 件と比べる `plg_27_allowlist_is_exactly_discovery_and_jwks` が失敗する）、`tests/google_settings.rs` が失敗することを確かめて戻した。
 

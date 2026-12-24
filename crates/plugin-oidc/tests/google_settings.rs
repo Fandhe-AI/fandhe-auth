@@ -134,6 +134,11 @@ fn plg_27_jwks_is_fetched_from_the_configured_uri() {
 }
 
 #[test]
+fn plg_27_allowlist_is_exactly_discovery_and_jwks() {
+    assert_eq!(google::OUTBOUND_DESTINATIONS, &[DISCOVERY_URL, JWKS_URL]);
+}
+
+#[test]
 fn plg_27_other_google_hosts_are_denied() {
     let fake = Fake::reply(DOCUMENT);
     let list = allowlist();

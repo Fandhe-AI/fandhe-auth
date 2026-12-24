@@ -1,7 +1,7 @@
 //! Google の接続を共通部品の設定だけで表すための定数（`PLG-27`。`TASK-739` 7/10。名前・置き場は〔提案〕）。
 //!
-//! - 値は Google が公開する discovery の文書のもの。変わった場合は
-//!   [`verify_connection_discovery`](crate::discovery::verify_connection_discovery) が不一致として拒否し、追随はしない。
+//! - 値は Google が公開する文書のもの。[`verify_connection_discovery`](crate::discovery::verify_connection_discovery)
+//!   が照合するのは discovery の `issuer` と `jwks_uri` だけで、変わった場合は拒否し、追随はしない。他の値は照合しない。
 //! - `client_id`・接続 ID・長さと本文の上限は組込み先が渡す。client secret は扱わない。
 //! - 実物の Google との確認は `PLG-45`（`TASK-747`）。定数を置いたことは `PLG-27` の充足を意味しない（`ACPT-7`）。
 //!
