@@ -9,6 +9,7 @@
 //! 監査の追記の参照実装も同じ crate に置く（TASK-611 2/4。AUDB-50）。契約テストは #846、更新・削除の拒否は #847。
 //! 認証セッションの延長・失効の参照実装も同じ crate に置く（TASK-598 2/4。AUDB-21）。
 //! セッションの値から 1 回で引く参照実装も同じ crate に置く（TASK-625 2/6。AUDB-59）。
+//! セッションの入れ替え（旧い行の失効・通知と新しい行の保存）の参照実装も同じ crate に置く（TASK-218。SESS-10・AUDB-62）。
 //! 認可コードの発行の参照実装も同じ crate に置く（TASK-589 2/8。AUDB-10・AUDB-11）。交換・発行物の保存・再提示の失効・契約テストは実装済みで、結果は `docs/records/task-589-auth-code.md` にある。系列（TASK-594）との結び付けは未充足。
 //! refresh の回転の参照実装も同じ crate に置く（TASK-594 2/6。AUDB-17）。再利用の検知・系列の失効・失効の通知の記録（#780）と失敗の注入（3/6）は実装済み。再利用で持ち主の登録も同じトランザクションで失効する（TASK-622 2/6。AUDB-55）。ロックは登録の行、系列の順にそろえた（3/6）。通知の宛先と内容は未充足。
 //! 追加した操作（復旧コードの所有者・失効・再発行、再招待、登録の冪等、再認証・スコープ、連絡先・role）の参照実装も同じ crate に置く（TASK-610 5/8。AUDB-49。検討中のまま）。契約テストは #840・#841、一連の流れの結果は `docs/records/task-610-profile-ops.md`（#842）。
@@ -77,6 +78,8 @@ pub use retry_class::{RetryClass, reclassify_aborted, retry_class};
 #[cfg(feature = "fault-injection")]
 pub use revocation::RevocationFault;
 pub use revocation::{PgRevocationStore, install_revocation_schema};
+#[cfg(feature = "fault-injection")]
+pub use session::SessionRotationFault;
 pub use session::{PgSessionStore, install_session_schema};
 pub use signing_key::{PgSigningKeyStore, install_signing_key_schema};
 pub use token::{PgTokenStore, install_token_schema};

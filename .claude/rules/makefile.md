@@ -62,12 +62,14 @@ description: >
 | `build` | `cargo build --workspace --locked`（直書き） | ソースを変更しない。`--locked` で `Cargo.lock` の外を解決しない。`--all-features` は付けない（DPOL-31）。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
 | `test` | `cargo test --workspace --locked`（直書き） | ソースを変更しない。`--locked`・`--all-features` なし。CI の `build-test` ジョブと同一（TASK-6）。名前は暫定 |
 | `fmt` | `cargo fmt --all`（直書き） | rustfmt を適用する（ソースを書き換える唯一の make ターゲット） |
-| `lint` | `scripts/lint.sh` | 検査のみ。`cargo fmt --check`・clippy `-D warnings`・`crate-deps`・`no-vendored`・`lib-deps`・`db-deps`（末尾。TASK-663 4/4）・`ssl-roots`・`ssl-direct`・`jwt-backend`（末尾。TASK-665 5/6）・`jwt-features`（末尾。669 4/4）・`core-deps`（末尾。TASK-659 5/8）。CI の `lint` ジョブと同一（TASK-6） |
+| `lint` | `scripts/lint.sh` | 検査のみ。`cargo fmt --check`・clippy `-D warnings`・`crate-deps`・`no-vendored`・`lib-deps`・`db-deps`（末尾。TASK-663 4/4）・`ssl-roots`・`ssl-direct`・`jwt-backend`（末尾。TASK-665 5/6）・`jwt-features`（末尾。669 4/4）・`core-deps`（末尾。TASK-659 5/8）・`secret-deps`・`sign-deps`（末尾）。CI の `lint` ジョブと同一（TASK-6） |
 | `crate-deps` | `scripts/check-crate-deps.sh` | 検査のみ。crate 間の依存の向きを許可表と照合する。表に無い member・辺は失敗（fail-closed） |
 | `lib-deps` | `scripts/check-lib-deps.sh` | 検査のみ。本体の crate の通常の依存に禁止の crate が 0 件かを `cargo tree` と陰性対照で確かめる（LIB-2・TASK-714）。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。名前は暫定 |
 | `core-deps` | `scripts/check-core-deps.sh` | 検査のみ。`fandhe-auth-core` の依存に DPOL-1 の禁止の crate と検索・LLM の禁止（SECR-28）が 0 件かを `cargo tree` と自己試験で確かめる（DPOL-1・TASK-659 2/8・4/8）。cargo が要り `check` には入れない（check ジョブに Rust が無い）。`lint` の末尾から呼ばれる（#1673）。終了コードの 1・2 の区別は直接実行に適用される。名前は暫定 |
+| `secret-deps` | `scripts/check-secret-deps.sh` | 検査のみ。秘密値の型の crate の依存と参照（TASK-686 3/6。詳細は README）。名前は暫定 |
 | `core-calls` | `scripts/check-core-calls.sh` | 検査のみ。`fandhe-auth-core` の本番ソースに時刻・乱数・ファイル・ネットワークの直接の呼び出しと検索・LLM の呼び出し（K7。SECR-28）が 0 件かを字句で走査する（DPOL-1・TASK-659 3/8・4/8）。git と python3 3.11 以上が要る。自己試験つき。終了コードの 1・2 の区別は直接実行に適用される。`check` からも呼ばれる（4/8）。名前は暫定 |
 | `db-deps` | `scripts/check-db-deps.sh` | 検査のみ。RP 向け・共有型・frontend の crate と契約テストの本体（`db-tests`。DPOL-37）の推移の依存（dev・全 feature を含む）に DB 実装・DB ドライバーが 0 件かを `cargo tree` と陰性対照で確かめる（DPOL-7・TASK-663 2/4）。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。`lint` の末尾から呼ばれる（4/4）。名前は暫定 |
+| `sign-deps` | `scripts/check-sign-deps.sh` | 契約は `docs/rules/makefile/sign-deps-contract.md`。変える前に読む |
 | `db-writes` | `scripts/check-db-writes.sh` | 検査のみ。RP 向け・共有型・frontend の crate のソースに、SQL の書き込み・DDL（W1。表の名前は問わない）・ストレージ契約の名指し（W2）・`*.sql`（W3）が 0 件かを走査と陰性対照で確かめる（DPOL-7・TASK-663 3/4）。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。`check` の末尾から呼ばれる（4/4）。名前は暫定 |
 | `storage-api` | `scripts/check-storage-api.sh` | 検査のみ。`crates/` の全ファイルにブラウザ側のストレージ API の使用（B1〜B3。PKEY-9・TASK-190 6/8）が 0 件かを発見的に走査する。自己試験つき。終了コードは 0 合格・1 違反・2 検査不能（直接実行のとき）。`check` からも呼ばれる。人のレビュー（TASK-83）の代わりにならない。名前は暫定 |
 | `sql-embed` | `scripts/check-sql-embed.sh` | 検査のみ。sqlx に依存する crate の `*.rs` に値を SQL へ埋め込める口（Q1〜Q4。AUDB-44・TASK-632 1/6）が 0 件かを発見的に走査する。自己試験つき。終了コードは 0 合格・1 違反・2 検査不能。`check` からも呼ばれる。AUDB-43 を確定にしない。 |

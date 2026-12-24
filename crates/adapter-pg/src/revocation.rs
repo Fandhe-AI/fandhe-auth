@@ -17,6 +17,7 @@ use fandhe_auth_core::db_contract::{
 use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
+use crate::session::RotationStop;
 use crate::{credential, invitation, session, token};
 
 /// 表の定義。時刻は UTC ミリ秒の整数で、時刻の関数は使わない（AUDB-16・AUDB-36）。
@@ -132,6 +133,9 @@ const SEED_AGENT: &str = "INSERT INTO agent_registrations (registration_id, prin
 /// 失効の確定。最初の文は条件付き更新で、読んでから書かない（AUDB-2）。
 const REVOKE_SESSION: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
     WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL RETURNING row_id";
+/// 入れ替えで提示値の旧い行を失効させる。未失効で `$2`（新しい行の作成時刻）が期限より前の行だけ。先に読まない（AUDB-2）。
+const REVOKE_PRESENTED_SESSION: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms RETURNING row_id";
 const REVOKE_PRINCIPAL_SESSIONS: &str = "UPDATE auth_sessions s SET revoked_at_ms = $2 \
     FROM session_principals p \
     WHERE p.session_row_id = s.row_id AND p.principal_id = $1 AND s.revoked_at_ms IS NULL \
@@ -957,6 +961,17 @@ async fn revoke_session_statements(
         1 => {}
         _ => return Err(StoreError::Unknown),
     }
+    finish_session_revocation(tx, rows, at_ms, kinds, stop).await
+}
+
+/// 失効した 1 行の系列の失効・記録・通知。`rows` は失効した行の `row_id` でちょうど 1 件。commit は呼び出し側。
+async fn finish_session_revocation(
+    tx: &mut Tx,
+    rows: Vec<i64>,
+    at_ms: i64,
+    kinds: &[&'static str],
+    stop: Stop,
+) -> Result<(), StoreError> {
     // 失効したセッションの系列も同じトランザクションで失効させる（ロックの順: セッション → 系列）。
     let row_id = *rows.first().ok_or(StoreError::Unknown)?;
     let lineages = revoke_session_lineages(tx, row_id, at_ms, stop).await?;
@@ -966,6 +981,53 @@ async fn revoke_session_statements(
         lineages,
     };
     record_and_notify(tx, "session", kinds, at_ms, &revoked, stop).await
+}
+
+/// 入れ替えのトランザクションの中で、提示値の旧い行を失効させる（SESS-10・AUDB-62）。
+///
+/// - 前提: commit・rollback は呼び出し側。`hash` はセッション ID の SHA-256、`at_ms` は新しい行の作成時刻
+/// - 戻り値: 一致する生きた行が無ければ何も書かず `Ok`（拒否しない。THRT-25）
+/// - エラー: 2 行以上は `Unknown`
+pub(crate) async fn revoke_presented_in(
+    tx: &mut Tx,
+    hash: &[u8],
+    at_ms: i64,
+    rotation_stop: RotationStop,
+) -> Result<(), StoreError> {
+    let stop = stop_of_rotation(rotation_stop);
+    let rows: Vec<i64> = sqlx::query_scalar(REVOKE_PRESENTED_SESSION)
+        .bind(hash)
+        .bind(at_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    match rows.len() {
+        0 => {
+            // 一致なしでも注入の位置では止める。
+            inject(stop, Point::AfterRevoke)?;
+            inject(stop, Point::AfterNotice)
+        }
+        1 => {
+            let kinds = ["revocation"];
+            finish_session_revocation(tx, rows, at_ms, &kinds, stop).await
+        }
+        _ => Err(StoreError::Unknown),
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+fn stop_of_rotation(at: RotationStop) -> Stop {
+    use crate::SessionRotationFault as F;
+    match at? {
+        F::AfterRevoke => Some(RevocationFault::AfterRevoke),
+        F::AfterNotice => Some(RevocationFault::AfterNotice),
+        F::AfterSave => None,
+    }
+}
+
+#[cfg(not(feature = "fault-injection"))]
+fn stop_of_rotation(_: RotationStop) -> Stop {
+    Stop
 }
 
 async fn revoke_principal_statements(
@@ -1197,6 +1259,17 @@ pub(crate) async fn revoke_registration_of_lineage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presented_revocation_requires_unrevoked_and_unexpired() {
+        let q = REVOKE_PRESENTED_SESSION.to_ascii_lowercase();
+        assert!(q.starts_with("update auth_sessions set revoked_at_ms = $2 "));
+        assert!(q.contains("revoked_at_ms is null"));
+        assert!(q.contains("$2 < expires_at_ms"));
+        for w in ["select", "now()", "current_timestamp", ";"] {
+            assert!(!q.contains(w), "{w}");
+        }
+    }
 
     #[test]
     fn agent_of_lineage_statement_binds_and_uses_no_db_clock() {

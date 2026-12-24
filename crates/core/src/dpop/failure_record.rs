@@ -69,7 +69,7 @@ pub(super) fn random_bytes(n: usize) -> Vec<u8> {
 }
 
 fn user_code(n: usize) -> String {
-    const CONSONANTS: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
+    use crate::device_authorization::user_code::USER_CODE_ALPHABET as CONSONANTS;
     random_bytes(n)
         .iter()
         .map(|b| char::from(CONSONANTS[usize::from(*b) % CONSONANTS.len()]))

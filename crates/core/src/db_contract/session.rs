@@ -335,7 +335,9 @@ pub trait SessionStore: Send + Sync {
     /// - 誤り: 成否不明は `Unknown` で、成功と読まず再試行しない（`AUDB-28`・`AUDB-30`）。DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` と `ChangeKind::Revocation` を含める（型では縛れない）。
-    /// 原子性は実装の義務で、型では縛れない。契約テストのケースと参照実装はまだ無い（`TASK-218`）。
+    /// 再認証では呼ばない（`SESS-12`。引き継ぐ形の回転は `TASK-219`）。
+    /// 原子性は実装の義務で、型では縛れない。契約テストのケースは `fandhe-auth-db-tests` の
+    /// `session_rotation_cases`、試験専用の参照実装は `adapter-pg` にある（`TASK-218`）。
     ///
     /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
     fn rotate_session_with_notice(
@@ -446,7 +448,7 @@ pub trait SessionStore: Send + Sync {
     ///
     /// 呼び出し側の義務: UV を伴う assertion の検証の後にだけ呼ぶ。最初の passkey の登録（PKEY-42・IDLK-24）と
     /// 外部ログインの step-up（IDLK-5・IDLK-17）では呼ばない。再認証は本人の操作で、AI・自動処理が代わりに呼ぶ経路を作らない
-    /// （SESS-38・HAPR-1・HAPR-3）。値の回転（SESS-10・SESS-12）はこの操作の範囲外。
+    /// （SESS-38・HAPR-1・HAPR-3）。値の回転（SESS-10・SESS-12）はこの操作の範囲外（`TASK-219`）。
     ///
     /// 未決（決める人は利用者）: 拒否の種別（`Expired` は仮置き）、`Recorded` で受けるかと記録の種別。
     /// 鮮度の窓の判定は TASK-236・TASK-237 で、ここでは行わない。AUDB-49 は検討中で、この宣言だけで充足にしない（ACPT-7）。

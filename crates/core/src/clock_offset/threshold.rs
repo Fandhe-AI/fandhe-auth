@@ -32,6 +32,11 @@ impl TSkew {
         }
     }
 
+    /// 値（ミリ秒。型の不変条件により正）。
+    pub(crate) const fn as_millis(self) -> u64 {
+        self.0.unsigned_abs()
+    }
+
     /// 警報の閾値。T_skew の半分（`AVLB-31`）。
     ///
     /// 差は整数のミリ秒なので、奇数の T_skew の切り捨ては判定の結果を変えない（締める向きにも緩む向きにも）。
