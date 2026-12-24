@@ -17,10 +17,12 @@
 //! （`private_key_jwt` の assertion で口を呼ぶ）、[`logout::LogoutTokenReceiver`]（失効の通知 `logout_token`）、
 //! [`feed::ChangeFeedFetcher`]（変更のフィードの取得）、[`heartbeat::HeartbeatReceiver`]（生存確認）、
 //! [`jwks::RpJwksEndpoint`]（RP の JWKS を返す）、[`jwks::AuthJwksFetcher`]（`fandhe-auth` の JWKS の取得）、
-//! [`fault::RpFaultInjector`]（応答の遅れ・拒否の注入）。実物との差は `docs/stubs/rp-stub.md`。
+//! [`fault::RpFaultInjector`]（応答の遅れ・拒否の注入）、[`apply::RevocationApplier`]（失効の適用を `jti` で 1 回にする）。
+//! 実物との差は `docs/stubs/rp-stub.md`。
 
 #![forbid(unsafe_code)]
 
+pub mod apply;
 pub mod assertion;
 pub mod config;
 pub mod fault;
