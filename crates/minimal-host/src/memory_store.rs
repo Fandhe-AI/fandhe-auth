@@ -8,7 +8,7 @@
 //! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
 //! - 一度だけの消費・原子性の操作のうち未実装のもの:
 //!   - TASK-796: 最初の passkey の許可の発行・消費・照会（trait の既定の実装のまま）。
-//!   - `TASK-716`（#5201。担当の段は未定）: 復旧の完了（失効と通知を含む）、値の回転（`rotate_session_with_notice`）、外部の本人の連結（`link_external_identity`）、本人のロールと連絡先の登録
+//!   - `TASK-716`（#5201。担当の段は未定）: 復旧の完了（失効と通知を含む）、値の回転（`rotate_session_with_notice`）、引き継ぐ再認証の値の入れ替え（`renew_session_value`）、外部の本人の連結（`link_external_identity`）、本人のロールと連絡先の登録
 //!     （`assign_principal_role`・`register_principal_contact`）、pairwise の `sub`・`sid` の確定
 //!     （`obtain_pairwise_sub`・`obtain_pairwise_sid`）、セッションの再認証の記録
 //!     （`record_session_reauthentication`）、監査の追記、refresh の系列の開始。

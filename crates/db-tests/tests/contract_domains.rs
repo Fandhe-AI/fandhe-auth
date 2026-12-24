@@ -50,8 +50,8 @@ use fandhe_auth_db_tests::contract::revocation::notice::{
 use fandhe_auth_db_tests::contract::session::{
     SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
     SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed, SessionRevocationEffects,
-    SessionRevocationReadBack, SessionRotateInjection, SessionSeed, SessionValueHashSource,
-    TouchPause,
+    SessionRevocationReadBack, SessionRotateInjection, SessionSeed, SessionStateReadBack,
+    SessionStateSnapshot, SessionValueHashSource, TouchPause,
 };
 use fandhe_auth_db_tests::contract::token::agent_reuse::{
     AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack, agent_reuse_cases,
@@ -578,6 +578,15 @@ impl SessionIssuanceReadBack for Unit {
         &self,
         _at_ms: i64,
     ) -> impl std::future::Future<Output = Result<usize, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl SessionStateReadBack for Unit {
+    fn session_states(
+        &self,
+        _principal: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<Vec<SessionStateSnapshot>, StoreError>> + Send
+    {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -1353,6 +1362,13 @@ fn session_rotation_table_has_six_cases_and_unknown_is_a_failure() {
     // 準備と操作の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::session_rotation_cases());
     assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
+}
+
+#[test]
+fn session_renewal_table_has_four_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::session_renewal_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
 }
 
 #[test]
