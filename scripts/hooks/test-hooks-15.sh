@@ -4,6 +4,7 @@
 # 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。jq が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
 # API は PATH の先頭に置いた偽の gh で返し、REST は GET だけ・GraphQL は照会だけを使うことを確かめる。
 # 取得の失敗・形の誤りが必ず 0 以外（fail-closed）になることを確かめる。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
+# 末尾の節は、main-red-notify.yml の担当者を付ける step（#7724）の run の本文を取り出して、偽の gh で流す（同じく jq が要る）。
 set -euo pipefail
 # grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
@@ -287,5 +288,108 @@ case "${pb_out}" in
   *"MARK-"*) fail "pr-base-check: output excludes names, titles and branches" "${pb_out}" ;;
   *) pass "pr-base-check: output excludes names, titles and branches" ;;
 esac
+
+# ---- main-red-notify.yml の担当者を付ける step（#7724） ----
+mr_wf="${HOOKS_DIR}/../../.github/workflows/main-red-notify.yml"
+mr_dir="${work_dir}/mr"
+mkdir -p "${mr_dir}/bin"
+# step の run の本文（ファイルの末尾の step。10 桁の字下げを外す）
+awk 'on && /^          / { print substr($0, 11); next } on && /^$/ { print; next } on { on = 0 } /^        run: [|]$/ { on = 1 }' "${mr_wf}" > "${mr_dir}/run.sh"
+cat > "${mr_dir}/bin/gh" << 'FAKE'
+#!/bin/bash
+echo "$*" >> "${MR_DIR}/calls"
+post=0
+filter=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -X) post=1; shift ;;
+    --jq) filter="$2"; shift ;;
+  esac
+  shift
+done
+if [ "${post}" -eq 1 ]; then
+  [ -z "${FAKE_POST_FAIL:-}" ] || { echo "secret-looking error" >&2; exit 1; }
+  jq -r "${filter}" "${MR_DIR}/assigned"
+else
+  [ -z "${FAKE_GET_FAIL:-}" ] || { echo "secret-looking error" >&2; exit 1; }
+  # FAKE_GET_LAG: 最初の N 回の読み取りは、一覧にまだ出ていない（空）を返す
+  if [ "$(awk '$2 != "-X"' "${MR_DIR}/calls" | wc -l)" -le "${FAKE_GET_LAG:-0}" ]; then
+    echo '[]' | jq -r "${filter}"
+  else
+    jq -r "${filter}" "${MR_DIR}/issues"
+  fi
+fi
+FAKE
+# shellcheck disable=SC2016 # 偽の sleep の本文で、ここでは展開させない
+printf '#!/bin/bash\necho "$*" >> "${MR_DIR}/sleeps"\n' > "${mr_dir}/bin/sleep"
+chmod +x "${mr_dir}/bin/gh" "${mr_dir}/bin/sleep"
+# mr_issue <番号> [担当者の人数] [1 行目] [login] [pr]
+mr_issue() {
+  jq -cn --argjson n "$1" --argjson a "${2:-0}" --arg first "${3:-<!-- main-red-issue:399642103 -->}" --arg login "${4:-github-actions[bot]}" --argjson pr "${5:-false}" \
+    '{number: $n, user: {login: $login}, body: ($first + "\r\nMARK-BODY"), assignees: [range($a) | {login: "someone"}]} + (if $pr then {pull_request: {}} else {} end)'
+}
+mr_issues() {
+  local IFS=,
+  printf '[%s]' "$*" > "${mr_dir}/issues"
+}
+printf '{"assignees":[{"login":"Fandhe-Nancy"}]}' > "${mr_dir}/assigned"
+mr_run() { # <名前> <期待する POST の path（無ければ空）> <期待する出力の断片> [env...]
+  local name="$1" want="$2" frag="$3" rc=0 posted
+  shift 3
+  : > "${mr_dir}/calls"
+  : > "${mr_dir}/sleeps"
+  mr_out="$(env PATH="${mr_dir}/bin:${PATH}" MR_DIR="${mr_dir}" GH_REPO=o/r ${@+"$@"} "${HOOK_BASH}" --noprofile --norc -e -o pipefail "${mr_dir}/run.sh" 2>&1 < /dev/null)" || rc=$?
+  posted="$(awk '$2 == "-X" { print $4 }' "${mr_dir}/calls")"
+  if [ "${rc}" -eq 0 ] && [ "${posted}" = "${want}" ] && [[ "${mr_out}" == *"${frag}"* ]] && [[ "${mr_out}" != *MARK* ]] && [[ "${mr_out}" != *secret-looking* ]]; then
+    pass "main-red-assign: ${name}"
+  else
+    fail "main-red-assign: ${name}" "rc=${rc} posted='${posted}': ${mr_out}"
+  fi
+}
+mr_to="repos/o/r/issues/7/assignees"
+mr_reads() { # <名前> <読み取りの回数> <5 秒の待ちの回数>
+  local gets waits
+  gets="$(awk '$2 != "-X"' "${mr_dir}/calls" | wc -l | tr -d ' ')"
+  waits="$(grep -cx 5 "${mr_dir}/sleeps" || true)"
+  if [ "${gets}" = "$2" ] && [ "${waits}" = "$3" ]; then
+    pass "main-red-assign: $1"
+  else
+    fail "main-red-assign: $1" "reads=${gets} waits=${waits}"
+  fi
+}
+mr_issues "$(mr_issue 7)"
+mr_run "an unassigned red issue is assigned" "${mr_to}" "assigned Fandhe-Nancy"
+if [[ "$(cat "${mr_dir}/calls")" == "api repos/o/r/issues?state=open&labels=main-red%3A399642103&creator=github-actions%5Bbot%5D&sort=created&direction=asc&per_page=100 --jq "*"assignees[]=Fandhe-Nancy"* ]]; then
+  pass "main-red-assign: lists open bot issues with the label and posts the login"
+else
+  fail "main-red-assign: lists open bot issues with the label and posts the login" "$(cat "${mr_dir}/calls")"
+fi
+mr_issues "$(mr_issue 9)" "$(mr_issue 7)"
+mr_run "only the smallest numbered issue is assigned" "${mr_to}" "assigned Fandhe-Nancy"
+mr_issues "$(mr_issue 7 1)" "$(mr_issue 9)"
+mr_run "an issue with an assignee is left as it is" "" ""
+mr_issues
+mr_run "no managed issue warns and writes nothing" "" "::warning::main-red-assign: no open main-red issue was found"
+mr_issues "$(mr_issue 7 0 "text before")" "$(mr_issue 8 0 "<!-- main-red-issue:1 -->")" "$(mr_issue 9 0 "" someone)" "$(mr_issue 10 0 "" "" true)" \
+  "$(mr_issue 11 0 "<!-- main-red-issue:399642103 --> x")"
+mr_run "issues without the marker, by others, or pull requests are ignored" "" "no open main-red issue was found"
+mr_issues "$(mr_issue 7)"
+mr_run "a failed read does not fail the job" "" "::warning::main-red-assign: could not read" FAKE_GET_FAIL=1
+mr_reads "a failing read is tried 3 times with 2 waits" 3 2
+mr_run "an issue listed on the second read is assigned" "${mr_to}" "assigned Fandhe-Nancy" FAKE_GET_LAG=1
+mr_reads "the second read ends the retries" 2 1
+mr_run "a failed assignment warns" "${mr_to}" "::warning::main-red-assign: could not assign Fandhe-Nancy" FAKE_POST_FAIL=1
+printf '{"assignees":[]}' > "${mr_dir}/assigned"
+mr_run "a silently ignored assignment warns" "${mr_to}" "::warning::main-red-assign: could not assign Fandhe-Nancy"
+# step の形: 前の step の結果が open の issue を示すときだけ動き、checkout と式の展開を持たない
+mr_shape() { # <名前> <コマンド...>
+  local name="$1"
+  shift
+  if "$@"; then pass "main-red-assign: ${name}"; else fail "main-red-assign: ${name}" "unexpected main-red-notify.yml"; fi
+}
+mr_shape "runs only when an open issue is expected" grep -qxF "        if: contains(fromJSON('[\"opened\",\"already-open\",\"updated\"]'), steps.red.outputs.result)" "${mr_wf}"
+mr_shape "no expression is expanded in the script" test -z "$(grep -F '{{' "${mr_dir}/run.sh" || true)"
+mr_shape "no checkout" test -z "$(grep -E '^ +(- )?uses: actions/' "${mr_wf}" || true)"
+mr_shape "the workflow id in the script is the one watched" test "$(grep -o '399642103' "${mr_dir}/run.sh" | wc -l | tr -d ' ')" = 2
 
 finish "part 15"

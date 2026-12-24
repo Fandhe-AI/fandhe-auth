@@ -101,6 +101,14 @@ MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・
 - 監視する `ci.yml` の `on.push` は `branches` で絞り、`tags` を持たせない（`main-red-issue` の前提）
 - Issue: ラベル `main-red:<workflow_id>` が付き、作成者は `github-actions[bot]`。最新の run が success になると自動で close される。
   赤のまま手で close しない（管理対象から外れ、次の赤で新しく起票される）
+- 2026-12-24 の追記（利用者の決定。#7724 の issuecomment-8022618313・spec の `D-2026-12-24-3` の (3)(i)）: open の通知の Issue に担当者 `Fandhe-Nancy` を付ける
+  step を、`main-red-notify.yml` に 1 つ足す。以下は実装（Claude）の形で、利用者の決定の範囲ではない。action の後の短い `run:` にする
+  （checkout すると第三者の action と repo のファイルが `issues: write` のジョブに入るため）。action の結果が `opened`・`already-open`・`updated` の回に、
+  番号が最小の 1 件に担当者が 0 人のときだけ付ける。API が失敗を返して付けられないときは job は成功し、警告だけが残る。
+  応答が返らないときはジョブの時間切れになりうるが、知らせの Issue は前の step で作成済み。見分け（ラベル・作成者・本文の 1 行目の目印）は
+  上流の写しなので、上流が形を変えると付かなくなる（警告が出る）。試験は `scripts/hooks/test-hooks-15.sh`
+  この `run:` は約 17 行の直書きで、チェックリスト 3 の「CI 側に複数行のロジックを書かない」から外れる。これは Claude の実装の判断
+  （理由は、checkout を足さず、権限と信頼の境界を広げないため）で、利用者が決めたのは「担当者を付ける手順を 1 つ足す」まで。直書きの形は利用者の決定ではない
 - 例外: `main-red-notify.yml` を `ci.yml` の外の workflow に置き、`ci-complete` の `needs` にも required にも入れない
   （チェックリスト 1・2 の例外）。この例外は利用者が承認した（2026-11-28。承認は人が行う。ACPT-7）。
   - 承認の記録
