@@ -550,7 +550,7 @@ licenses = 1'}"
     done
   done
   selftest_manifests
-  log "selftest ok (S1-S103, E1 x 72)"
+  log "selftest ok (S1-S104, E1 x 72)"
 }
 
 # G1 の自己試験。使い捨ての git repo と path だけの workspace で、本物の git・cargo metadata を使う。

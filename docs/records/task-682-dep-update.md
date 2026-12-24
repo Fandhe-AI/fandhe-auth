@@ -365,34 +365,4 @@ Claude の案として進め方に含めるもの（個別には問うていな�
 
 ## 更新の記録: `getrandom` と `r-efi`（2026-12-24）
 
-2 package だけの更新で、ほかの依存はこの更新では上げていない。`Cargo.toml` は変えていない。
-
-| crate | 旧 | 新（公開日 UTC） | ライセンスの式 | 対象の lockfile |
-| --- | --- | --- | --- | --- |
-| `getrandom` | 0.4.3 | 0.4.4（2026-12-07） | `MIT OR Apache-2.0` | ルートと fuzz |
-| `r-efi` | 6.0.0 | 7.2.0（2026-11-13） | `MIT OR Apache-2.0 OR LGPL-2.1-or-later`（旧版と同じ） | ルートと fuzz |
-
-- コマンド: 各 workspace で `cargo update -p getrandom@0.4.3 --precise 0.4.4`。`r-efi` は連れて上がった。`r-efi` だけの更新は、`getrandom` 0.4.3 の要求が `^6` で解決できなかった。
-- 2 つの lockfile の差は、上の 2 package の版・checksum と、依存の行の `getrandom` の版だけ。
-- 当てはめ（Claude の読み。決定ではない）: `getrandom` の更新は上の 4/4 の通常の更新の方針（公開から 7 日待ち）の範囲。`r-efi` の例外の決定（`D-2026-12-24-2` の (3)(j)。#1090・#1054 の 2026-12-24 のコメント）は、依存の更新で `r-efi` が 7.2.0 に上がる場面を対象にしており、この形が当たる。`jsonwebtoken`・`openidconnect` の版は動かない。
-
-`getrandom` の変更点（2 版の `.crate` の差分と CHANGELOG を読んだ。checksum は lockfile と一致。展開した中身はビルドも実行もしていない）:
-
-- Linux: 取得の経路のファイル（`linux_android_with_fallback.rs`・`sys_fill_exact.rs`）は同一。`use_file.rs` の差は定数の書き方とコメント。
-- macOS: 取得が `getentropy`（256 バイトずつ）から `CCRandomGenerateBytes`（一度に全部）に変わった。失敗時は、errno の OS エラーではなく内部コードのエラーを返す（`Err` を返す点は同じ）。
-- そのほか: Redox の取得の経路、NuttX・QNX の対応、`r-efi` の要求 `^7`、`libc` の下限（lockfile の 0.2.191 は満たす）、`wasi_p1` の誤りの値の判定、`esp_idf` の関数の署名、内部のエラーコードの番号の振り直し、`extern_impl` の `u32`・`u64` の属性の削除。弱い値を成功として返す向きの変更は見つからなかった。
-- 「検証済み」の判定（`DPOL-47`）: `docs/records/task-715-crypto-deps.md` の利用者の判定は 0.2.17 と 0.4.3 が対象で、0.4.4 には当てない。0.4.4 の判定は利用者に残る。材料は、出所（crates.io）が一致、advisory は下の CI の結果待ち、保守の状況は調べ直していない。
-- `r-efi` は UEFI で `getrandom_backend = "efi_rng"` を指定したときだけの依存で、`cargo tree` では `--target all` にだけ現れ、Linux・macOS・Windows の木には 0 件。`r-efi` の 2 版の中身の差分は読んでいない。
-
-例外と検査: `deny.toml` の例外と `scripts/check-license-exceptions.sh` の対象を 7.2.0 だけに替えた（期限は同じ 2027-06-12）。自己試験は 6.0.0 を違反にする 1 件（S104）を足した。cargo-deny 0.19.8 の使い捨ての構成（path の package）で、例外が 7.2.0・7.2.0+x の単独 LGPL に当たり、6.0.0・7.0.0・7.1.0・7.2.1・8.0.0 の単独 LGPL は拒否（終了コード 4）になることを確かめた。
-
-検査の結果（手元）:
-
-| 検査 | 終了コード |
-| --- | --- |
-| `make license-exceptions`・`deny-expiry`・`deny-settings`・`lint`・`build` | 0 |
-| `cargo deny check licenses bans sources`（2 つの workspace。`--locked --disable-fetch`） | 0 |
-| `make audit-fetch`・`make audit-run` | 2 |
-
-- advisory の監査は**実行失敗**。手元の共有の advisory DB に未追跡のファイルが 1 件あり、取得の前の確認で止まった（DB は消していない）。cargo-deny の advisories と cargo-audit の結果は無い。PR の CI の `deps-audit` で確かめ、成功するまでマージしない（`DPOL-34`）。
-- 補足（監査の代わりではない）: advisory DB を一時ディレクトリに取り直した写し（commit `b935532369496f94343cd356147c9516516e0f42`）に、`getrandom`・`r-efi` のディレクトリは無かった。
+詳細は [task-682-update-01.md](task-682-update-01.md)。
