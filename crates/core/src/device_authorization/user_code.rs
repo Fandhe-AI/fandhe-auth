@@ -25,7 +25,7 @@ const CODE_LEN: usize = 8;
 /// この文字数の後に `-` を入れる。
 const GROUP_LEN: usize = 4;
 
-/// 入力欄の最大の長さ（文字）。組込み先の入力欄もこの値を使う（`DGRT-18`）。
+/// 入力欄の最大の長さは 32 文字（`DGRT-18`）。
 pub(crate) const USER_CODE_INPUT_MAX_LEN: usize = 32;
 
 /// 1 バイトを採る上限。これ以上は捨てて、剰余の偏りを除く。
