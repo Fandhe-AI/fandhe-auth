@@ -85,6 +85,12 @@ pub enum Shape {
     SkipsIssuanceRecord,
     /// 入れ替えで必須の 2 種別より多い記録を持つ要求を拒否する（HOST-11・AUDB-2）。
     RejectsExtraRecord,
+    /// 組ごとの一意の制約を外し、有無の確認と追加の間に割り込める形にする（AUDB-72・AUDB-2）。
+    DropsPairUniqueness,
+    /// 保存済みの組で、保存値でなく呼び出し元の候補を返す（AUDB-72）。
+    ReturnsOwnCandidate,
+    /// 保存済みの組の値を呼び出し元の候補で上書きする（AUDB-72）。
+    OverwritesFirstValue,
 }
 
 /// 壊した実装の記述。`targets` はこの変異を捕まえるべきケースの id（AUDB-4）。
