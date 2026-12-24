@@ -9,12 +9,18 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の設定の型に検査関数 `AuthConfig::validate` と、戻り値の型 `ValidConfig`、誤りの型 `ConfigError`・`ConfigErrorKind` を追加した（`TASK-726` 3/10・`HOST-17`）。名前は仮称で人の確認待ち。
+  未設定の項目と、既存の各領域の検査が拒否する値を、項目名つきで拒否する。R・F・B の関係式などはまだ検査しない（#5295〜#5297）。欄と既定値は変えず、既存の利用側のコードは変えずに済むが、設定の型に関わる変更は印を付ける側に倒した。
+  移行: 不要。
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_notice_cases`（2 件）を追加した（`TASK-219` 4/8・`SESS-12`・`LIB-12`）。値の入れ替えが、送出に回る通知・失効の記録・系列の失効を増やさないことを見る。変更のフィードと `logout_token` の実際の送出は見ない。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 新しい表を流すなら `renew_session_value` を上書きし、`RevocationStore`・`SessionValueHashSource`・`SessionLineageSeed`・`SessionNoticeTargetSeed`・`SessionRevocationReadBack` を実装する（新しい trait は無い）。流さなければ変更は不要。
 - `fandhe-auth-plugin-oidc` に、Google の接続を共通部品の設定として表す定数の module `google`（`ISSUER`・`JWKS_URI`・`SIGNING_ALG`・`REQUIRED_SCOPE`・`OUTBOUND_DESTINATIONS`）を追加した（`TASK-739` 7/10・`PLG-27`）。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::token::session_renewal::session_renewal_token_cases`（3 件）を追加した（`TASK-219` 3/8・`SESS-12`・`LIB-12`）。値の入れ替えの後も refresh の系列と発行済みトークンが失効せず、系列がセッションの失効と絶対期限に従うことを見る。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 新しい表を流すなら `renew_session_value` を上書きし、`SessionValueHashSource`・`SessionOwnedRefreshSeed`・`RefreshReuseReadBack`・`AuthCodeIssuedReadBack` を実装する（新しい trait は無い）。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-core` の設定の型 `AuthConfig` に `session_absolute_lifetime`（認証セッションの絶対期限の長さ。既定 24 時間）を足し、`with_session_absolute_lifetime` と同名の読み出しを公開した（`TASK-223` 1/8・`SESS-18`）。名前は仮称で人の確認待ち。
-  欄は非公開で既定値があり、既存の利用側のコードは変えずに済む。設定の型の変更は互換を保つ追加の対象外に含めないため、印を付ける側に倒した。設定値の検査はまだ `validate` から呼ばない（#5294）。
+  欄は非公開で既定値があり、既存の利用側のコードは変えずに済む。設定の型の変更は互換を保つ追加の対象外に含めないため、印を付ける側に倒した。
   移行: 不要。
 - `fandhe-auth-core` の `outbound_http` に、名前解決の結果が内部向けなら拒否する判定 `check_plugin_resolution` を追加した（`TASK-723` 5/10・`HOST-8`）。解決した IP の全件を渡し、空か 1 件でも拒否する範囲に当たれば `Denied` を返す。名前解決の結果への適用と、拒否する範囲は〔提案〕で人の確認待ち。呼び出すのは組込み先の実装。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-core` に `SecretProvider` の契約テストと変異を追加した（`TASK-722` 7/8・`HOST-3`・`HOST-5`・`HOST-6`・`HOST-24`・`HOST-25`・`LIB-13`。試験の中だけ）。
@@ -28,7 +34,7 @@
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 認証セッションの保存を実装する側は、新しい表を流すなら `SessionNoticeTargetSeed`・`SessionIssuanceReadBack`・`SessionInterruptedRotate`（加えて既存の `SessionValueHashSource`・`SessionLineageSeed`・`SessionRevocationReadBack`）を実装する（既定の実装は無い）。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-core` の設定の型 `AuthConfig` に `logout_token_lifetime`（`exp − iat`。既定 120 秒）と `logout_receiver_clock_skew`（受け手の時計のずれの許容幅。既定は T_skew の初期値）を足し、`with_logout_token_lifetime`・`with_logout_receiver_clock_skew` と同名の読み出しを公開した（`TASK-379` 6/8・`RVPG-9`・`CLM-20`）。名前は仮称で人の確認待ち。
-  欄は非公開で既定値があり、既存の利用側のコードは変えずに済む。設定の型の変更は互換を保つ追加の対象外に含めないため、印を付ける側に倒した。設定値の検査はまだ `validate` から呼ばない（#5294）。
+  欄は非公開で既定値があり、既存の利用側のコードは変えずに済む。設定の型の変更は互換を保つ追加の対象外に含めないため、印を付ける側に倒した。
   移行: 不要。
 - `fandhe-auth-core` の `outbound_http` に、接続に絞った外向き通信の口 `ConnectionOutbound` を追加した（`TASK-723` 3/10・`HOST-8`・`HOST-9`・`PLG-22`）。`send` の前に接続の許可リストを通し、外れた要求は内側の口を呼ばずに `Denied` を返す。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::pairwise_id`（`cases`〔3 件〕・`use_order::use_order_cases`・`tamper::tamper_cases`・複数プロセスの枠 `race` と、試験専用の `PairwiseIdReadBack`・`PairwiseTamperProbe`）を追加した（`TASK-707` 5/8・`AUDB-72`・`LIB-12`）。

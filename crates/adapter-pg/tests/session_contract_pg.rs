@@ -10,9 +10,11 @@ use fandhe_auth_adapter_pg::{
     install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection,
-    SessionId, SessionLineageId, SessionOriginRevocation, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionStore, SessionValueHash, StoreError,
+    AgentRegistrationRevocation, ChangeKind, CredentialRevocation, LeasedOutboxNotice, NewRefresh,
+    OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RefreshJti, Rejection, RevocationStore, SessionId,
+    SessionLineageId, SessionOriginRevocation, SessionRecord, SessionRenewal, SessionRevocation,
+    SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -29,11 +31,13 @@ use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
+use std::num::NonZeroU32;
 
 /// 孤児規則のための包み。準備と延長・失効は参照実装へ委譲する。
 /// 止められる延長は「判定の SELECT、合図、参照実装と同じ条件付き UPDATE」を別々の文で行う（トランザクションで包まない）。
 struct Store {
     inner: PgSessionStore,
+    revocation: PgRevocationStore,
     pool: PgPool,
 }
 
@@ -41,6 +45,7 @@ impl Store {
     fn new(pool: &PgPool) -> Self {
         Self {
             inner: PgSessionStore::new(pool.clone()),
+            revocation: PgRevocationStore::new(pool.clone()),
             pool: pool.clone(),
         }
     }
@@ -210,6 +215,63 @@ impl SessionStore for Store {
         assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.assign_session_scope(assignment)
+    }
+}
+
+impl RevocationStore for Store {
+    fn lease_outbox_notice(
+        &self,
+        sender: &OutboxSenderId,
+        now_ms: i64,
+        lease_ms: NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        self.revocation
+            .lease_outbox_notice(sender, now_ms, lease_ms)
+    }
+
+    fn complete_outbox_notice(
+        &self,
+        entry_id: &OutboxEntryId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        self.revocation.complete_outbox_notice(entry_id, now_ms)
+    }
+
+    fn revoke_session_with_notice(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_session_with_notice(revocation)
+    }
+
+    fn revoke_principal_with_notice(
+        &self,
+        revocation: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_principal_with_notice(revocation)
+    }
+
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        revocation: Recorded<PrincipalSessionsRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_principal_sessions_with_notice(revocation)
+    }
+
+    fn revoke_credential_with_notice(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_credential_with_notice(revocation)
+    }
+
+    fn revoke_agent_registration_with_notice(
+        &self,
+        revocation: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_agent_registration_with_notice(revocation)
     }
 }
 
@@ -644,6 +706,47 @@ async fn session_renewal_cases_pass_on_reference_impl() {
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (4, 0), "{failures:?}");
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 値の入れ替えが失効の通知を出さない契約ケース（SESS-12。TASK-219）を流す。参照実装の合格で、組込み先の合格・確定に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_renewal_notice_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::session_renewal_notice_cases(),
+    )
+    .await;
+    let failures: Vec<_> = report
+        .outcomes
+        .iter()
+        .filter_map(|o| o.failure.clone())
+        .collect();
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0), "{failures:?}");
 
     pool.close().await;
     running.stop().expect("stops");

@@ -121,6 +121,7 @@ description: >
         （→ 2026-12-19（#370。TASK-679 1/4）: part 25 を足した（part 24 は別の変更が使う）。`fetch-advisory-db.sh`（`make audit-fetch`）を、偽の git・cargo-deny・cargo-audit で通信せずに流す。リモートの取得がちょうど 1 回であること・2 つの DB の HEAD の一致・変更のある DB の停止（2）・取得の失敗（2）・設定の違反（1）を固定する）
       （→ 2026-12-23（#7519）: part 31 は、入口 `test-hooks.sh` の複写に偽の part を流す試験で、並列の順序・単独の part・計数の検証・中断・途中終了を見る。固定の眠りでの待ちと中断の信号があるため、part 10・11 と同じく `solo_parts`（単独で流す part）に入れた（Claude の案。決定ではない）。上の文は記録した時点のもので、書き換えない）
         （→ 2026-12-23（#5341）: part 36 を足した。`check-sign-deps.sh` を使い捨ての workspace で流し、HTTP の枠組みへの依存を足すと 1・検査不能は 2 になる対照と、`lint.sh` の結線の試験を持つ（cargo が要る。結線の試験を除き、無ければ CI では失敗、ローカルでは SKIP）。part 12 の `lint.sh` の試験にも `check-sign-deps.sh` を足した。上の文は記録した時点のもので、書き換えない）
+        （→ 2026-12-24（#5718）: part 38（`check-plugin-sdk.sh` の対照と `lint.sh` の結線の試験）を足し、part 12 の `lint.sh` の試験にもスタブを足した。cargo の扱いは part 36 と同じ）
 5. 編集後に以下を実行し、summary の合計時間をユーザーへ報告する（1 秒以上なら構成を見直す）
 
 ```bash

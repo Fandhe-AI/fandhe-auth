@@ -110,3 +110,32 @@
 - `plugin-oidc` は `make api-diff` の比較対象（`scripts/check-api-diff.sh` の `TARGET_PKGS`）に含まれず、CI でも比較されない（手元の `make api-diff` は `cargo-public-api` が無く終了コード 2）。公開 API の互換の確認の根拠は、上の表の `cargo semver-checks`。
 - 定数 5 つを 1 つずつ一時的に壊し（`OUTBOUND_DESTINATIONS` は追加と削除の 2 通りで、中身を discovery と JWKS の 2 件と比べる `plg_27_allowlist_is_exactly_discovery_and_jwks` が失敗する）、`tests/google_settings.rs` が失敗することを確かめて戻した。
 
+
+## 8/10（#5718）: SDK に依存しないことの検査
+
+### 足したもの
+
+- `scripts/check-plugin-sdk.sh`（`make plugin-sdk`。`make lint` の末尾からも呼ぶ）と回帰テスト `scripts/hooks/test-hooks-38.sh`。
+- 対象・表・走査・限界は `docs/rules/makefile/plugin-sdk-contract.md`。
+
+### 人の確認待ち（名前・表・区分は Claude の案）
+
+- 名前 `plugin-sdk`・`check-plugin-sdk.sh`。
+- 補いの行（`gcloud-`・`google_`・`firestore`）をこのスクリプトに持つか、共有の `FORBIDDEN` に移すか。
+- dev の依存と全 feature を合否に入れること。
+- 本体の 4 crate にも同じ表・同じ範囲（全 feature と dev）を当てること。`lib-deps` と重なり、区分 `sdk` の名前は `lib-deps` より厳しくなる（`lib-deps` と共有の `FORBIDDEN` は変えていない）。
+
+### 限界と残り
+
+- 合格は「表の名前が 0 件」という証拠で、`PLG-27` は検討中のまま。人のレビュー（`TASK-83`）の代わりにならない。
+- 模擬 IdP の通しの正常系（#5719）、使い方の文書（#5720）、実物の Google（`TASK-747`）、RS256 の本番の署名の検証（#7561）は未実施。
+
+### 実行した確認
+
+| コマンド | 終了コード |
+|---|---|
+| `make plugin-sdk`（自己試験 S1〜S10 合格、本体の 4 crate と `plugin-oidc` は各 0 件） | 0 |
+| `make lint`・`make build`・`make test`・`make check`・`make secret-scan` | 0 |
+| `make test-hooks`（passed 4324・failed 0） | 0 |
+
+- `scripts/lint.sh` の呼び出しの行を一時的に消すと、part 12 と part 38 が失敗することを確かめて戻した。

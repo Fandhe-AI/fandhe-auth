@@ -62,7 +62,7 @@ BODY_PKGS=(
 # 組込み先のサービス名を表に書かないため）。照合は先勝ちで、既存の行の区分名を変えないよう表の末尾に置く（fandhe-backend は http のまま）。
 # 足した 5 行（http-client・browser）は family の行より前に置く。
 # 照合は先勝ちのため、db の tokio-postgres は runtime の tokio- より上に置く。async-trait・futures-core・futures-util は当たらない（dyn の取り方の選定を塞がない）。
-# 配送事業者の SDK は TASK-765（AMTH-14）・TASK-761（AMTH-1）に委ねる。plugin-oidc の依存の検査（PLG-27）は TASK-739。
+# 配送事業者の SDK は TASK-765（AMTH-14）・TASK-761（AMTH-1）に委ねる。plugin-oidc の依存の検査（PLG-27）は TASK-739（check-plugin-sdk.sh）。
 FORBIDDEN=(
   'plugin|prefix|fandhe-auth-plugin-'
   'plugin|exact|openidconnect'

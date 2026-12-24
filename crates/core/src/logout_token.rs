@@ -85,7 +85,6 @@ impl LogoutTokenLifetime {
     ///
     /// - 許容幅の下限は常に T_skew の初期値で、締めた T_skew とは比べない（期限の下限が下がるため）。
     /// - `exp`・`iat` は整数の秒なので、秒未満の端数は受けない。
-    // TODO(#5294): `validate` から呼び、拒否された設定で起動しない。
     pub(crate) fn from_config(config: &AuthConfig) -> Result<Self, LogoutTokenLifetimeError> {
         let lifetime = config.logout_token_lifetime();
         let skew = config.logout_receiver_clock_skew();
