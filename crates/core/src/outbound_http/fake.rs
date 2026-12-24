@@ -4,7 +4,8 @@
 //! 解決結果の全件を `check_plugin_resolution` に通し、3xx は追わず `Ok` のまま返す（検査を省く口は持たない）。
 //! 試験ビルドだけの module で、公開 API にも feature にも出さない（`DPOL-28`）。
 //! 名前・置き場・未登録と毒されたロックの種別は〔提案〕で人の確認待ち（`ACPT-7`）。〔モック〕の合格を確定に数えない。
-//! ヘッダの値と本文は記録しない（`SECR-30`）。`Debug`・`Default`・`Clone` は持たない。
+//! `FakeOutboundHttp` はヘッダの値と本文を記録せず（`SECR-30`）、`Debug`・`Default`・`Clone` を持たない。
+//! `FixedReply`・`Injected` の `Debug` は値と本文を出すので、秘密値を入れない。
 
 use std::collections::HashMap;
 use std::future::Future;
