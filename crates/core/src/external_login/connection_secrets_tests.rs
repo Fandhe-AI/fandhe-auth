@@ -44,7 +44,7 @@ pub(super) const B: &str = "other-idp";
 
 /// 代替の口が接続ごとに返すもの。
 #[derive(Clone, Copy)]
-enum Behave {
+pub(super) enum Behave {
     Ok,
     Fail(SecretError),
     Empty,
@@ -54,7 +54,7 @@ enum Behave {
 }
 
 /// 接続 A の振る舞いを切り替えられる代替の口。B は常に成功する。
-struct Secrets {
+pub(super) struct Secrets {
     a: Mutex<Behave>,
     value_a: SecretString,
     value_b: SecretString,
@@ -63,10 +63,19 @@ struct Secrets {
 
 impl Secrets {
     fn new(a: Behave) -> Self {
+        Self::with_values(
+            a,
+            SecretString::new(format!("val-{}", 6 * 7)),
+            SecretString::new(format!("val-{}", 7 * 8)),
+        )
+    }
+
+    /// 接続 A・B の秘密を呼び出し側が渡す（走査の登録簿の値を流すため）。
+    pub(super) fn with_values(a: Behave, value_a: SecretString, value_b: SecretString) -> Self {
         Self {
             a: Mutex::new(a),
-            value_a: SecretString::new(format!("val-{}", 6 * 7)),
-            value_b: SecretString::new(format!("val-{}", 7 * 8)),
+            value_a,
+            value_b,
             asked: Mutex::new(Vec::new()),
         }
     }
@@ -195,7 +204,7 @@ impl Rig {
     }
 
     /// 秘密の確かめを通さずに保存する（完了の側だけを失敗させる準備）。
-    fn stored(&self, connection: &str) -> BeginOutcome {
+    pub(super) fn stored(&self, connection: &str) -> BeginOutcome {
         let out = self.begin(connection).unwrap();
         run(store_flow_state(&out, &self.keys, &self.store)).unwrap();
         out
@@ -238,7 +247,7 @@ pub(super) fn poll_once<F: Future>(f: Pin<&mut F>) -> Poll<F::Output> {
 }
 
 /// 使えない秘密の全ての形と、期待する内部の理由。
-fn failures() -> Vec<(Behave, SecretRejectReason)> {
+pub(super) fn failures() -> Vec<(Behave, SecretRejectReason)> {
     // wildcard なしの match。種別を足すと落ちるので、下の一覧も見直す。
     let reason = |e: SecretError| match e {
         SecretError::Missing => SecretRejectReason::Missing,
