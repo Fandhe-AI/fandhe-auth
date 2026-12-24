@@ -70,7 +70,7 @@ pub fn revoked_authentication_cases<S: SessionStore + SessionPresentedSeed>() ->
 }
 
 /// 実行時に作る提示値（SECR-26・SECR-27）。ソースにコミットしない。試験専用の疑似乱数で、暗号用ではない。
-fn presented(tag: u8, attempt: usize, sub: u8) -> Option<PresentedSession> {
+pub(super) fn presented(tag: u8, attempt: usize, sub: u8) -> Option<PresentedSession> {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     let part = |salt: u64| {
