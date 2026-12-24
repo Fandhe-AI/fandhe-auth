@@ -47,3 +47,8 @@
 | [operator-alerts-runbook.md](operator-alerts-runbook.md) | 運用の監視の警報を受けた後の判断 | 6/8（#2519） | 下書き |
 | [operator-alerts-runbook.md](operator-alerts-runbook.md) | クライアントの登録・変更・無効化 | 6/8（#2519） | 下書き |
 | [operator-alerts-runbook.md](operator-alerts-runbook.md) | Runbook の実行 | 6/8（#2519） | 下書き |
+
+## 追記（2026-12-24。8/8・#2521）
+
+利用者は、この 5 本を受け入れると答えた（本人の手順を含む）。未決の箇所は、運用の形が決まるまで「手順を止めて人が判断する」という今の書き方で受け入れ、決め方は後で 1 つずつ伺う。
+手順の実施の確認ではない（`ACPT-7`）。上の「確認は 8/8 で行う」は記録した時点のもの。一覧の「状態」の欄を改めるかと、暫定のディレクトリ名・ファイル名の確定は、答えに無い。照合記録は `docs/records/task-36-checks-2.md` の 15 章。

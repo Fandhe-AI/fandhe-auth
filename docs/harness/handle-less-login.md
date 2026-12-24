@@ -145,6 +145,8 @@ cargo test -p fandhe-auth-e2e-harness --locked --test firefox_handle_less -- --i
 
 守っていること: 認証（handle なし）は `userHandle`・署名・`authenticatorData`・credential ID を Rust へ返さない（比較はページ内で、返すのは真偽・長さ・失敗の名前だけ）。登録は credential ID を後続のハンドル入力の認証用に不透明な `CredentialRef` としてだけ渡し、`Debug` や記録へ出さない。RP ID は試験用 origin のホストとの完全一致に限る。結果は〔仮想〕で、実機・Safari に数えず、サーバー側の検証（`TASK-716` 待ち）は主張しない。
 
+追記（2026-12-23。#7614）: Firefox 158.0.1 と geckodriver 0.37.1 で流した記録（〔仮想〕）は `docs/records/task-524-csrf-e2e.md` の「Firefox の実行」の節を見る。この節の上の文は記録した時点のもので、書き換えない。
+
 ## 12. Chrome での実行（3/8、#392。追記）
 
 1〜11 節は書き換えていない。この節は 5 節の表の Chrome の行に当たる値を置く。結果は〔仮想〕（`Evidence::Virtual`。`counts_as_real_device`・`counts_as_safari` は false）で、実機・Safari に数えない（`ACPT-7`・`ACPT-8`）。サーバー側の検証は `TASK-716` 待ちで主張しない。判定・「確定」ではなく、`PKEY-30` は検討中のまま。
@@ -225,6 +227,8 @@ cargo test -p fandhe-auth-e2e-harness --locked --test firefox_handle_less -- --i
 
 未決（人が決める。Claude は決めない）: Firefox の実行そのもの、結果の判定と成立しないブラウザの扱い、`PKEY-30` に H2 と H3 のどちらを当てるか、ケース B の作り方の確定、make の入口、`REQ-18` との関係（6/8）、Safari・実機（5/8）。
 
+追記（2026-12-23。#7614）: Firefox 158.0.1 と geckodriver 0.37.1 で流した記録（〔仮想〕）は `docs/records/task-524-csrf-e2e.md` の「Firefox の実行」の節を見る。この節の上の文は記録した時点のもので、書き換えない。
+
 ## 14. Safari・実機の手順に足す版（5/8、#394。追記）
 
 1〜13 節は書き換えていない。この節は `TASK-76`・`TASK-78` の手順に足す項目と、〔実機〕〔人の操作〕の記録欄を置く。実施・結果の記入・判定は人が行う。**この節は手順書へ未差し込み**で、手順書と記録票の様式（`TASK-75`）ができた後の残りとして、差し込みは人の作業に残る。ハーネスは Safari・実機を扱わない（7 節）。判定・「確定」は書かず、`PKEY-30` は検討中のまま（`ACPT-7`）。
@@ -290,3 +294,5 @@ cargo test -p fandhe-auth-e2e-harness --locked --test firefox_handle_less -- --i
 引き継ぐ開示: 9 節・11 節の事前確認の記録が見当たらないまま流した（12・13 節）。サーバー側の検証は `TASK-716` 待ちで主張しない（8 節）。`REQ-18` との関係は 15 節。
 
 8/8（#397）へ渡す未決（人が決める。Claude は決めない）: `PKEY-30` に H2 と H3 のどちらを当てるか、ケース B の作り方の確定、make の入口、Firefox の実行、Safari・実機の実施と記入済みの結果の置き場、実機の回数、15 節の「外部依存」の行の選択。
+
+追記（2026-12-23。#7614）: Firefox 158.0.1 と geckodriver 0.37.1 で流した記録（〔仮想〕）は `docs/records/task-524-csrf-e2e.md` の「Firefox の実行」の節を見る。この節の上の文は記録した時点のもので、書き換えない。
