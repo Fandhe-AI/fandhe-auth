@@ -5,6 +5,7 @@
 //! 試験ビルドだけの module で、公開 API にも feature にも出さない（`DPOL-28`）。
 //! 名前・置き場・ロックが毒されたときの種別は〔提案〕で人の確認待ち（`ACPT-7`）。〔モック〕の合格を確定に数えない。
 //! `Debug`・`Default`・`Clone` を持たず、毒されたロックは成功に倒さない。
+//! この型に掛ける契約テストと変異は `contract_tests` が持つ。
 
 use std::collections::HashMap;
 use std::future::Future;
