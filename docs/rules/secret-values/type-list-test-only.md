@@ -1,6 +1,6 @@
 # 秘密値を持つ型の一覧（試験専用の入れ物）
 
-`./type-list.md` から原文のまま移した試験専用の入れ物の行（SECR-10・SECR-29）。`type-list.md` が 30 KB を超えたため分けた（`.claude/rules/context-budget.md`）。試験専用の入れ物を足すときはここへ 1 行足す。`fandhe-auth-it-harness` の行は、このファイルが 30 KB を超えないように `./type-list-test-only-it-harness.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。
+`./type-list.md` から原文のまま移した試験専用の入れ物の行（SECR-10・SECR-29）。`type-list.md` が 30 KB を超えたため分けた（`.claude/rules/context-budget.md`）。試験専用の入れ物を足すときはここへ 1 行足す。`fandhe-auth-it-harness` の行は、このファイルが 30 KB を超えないように `./type-list-test-only-it-harness.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。`fandhe-auth-db-tests` の認証セッションの値の入れ替えの偽の実装の行は `./type-list-test-only-db-tests.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。
 
 - `fandhe-auth-e2e-harness` の `SessionId`（`crates/e2e-harness/src/webdriver.rs`。非公開。`SecretString` を持つ）と、それを持つ `WebDriverSession`（SECR-10・SECR-29。試験専用の入れ物）
 - `fandhe-auth-e2e-harness` の `LoginTarget`（`crates/e2e-harness/src/conformance_login.rs`。公開。POST の欄の値を `SecretString` で持ち、`expose` は送信の直前だけ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。SECR-10・SECR-29・SECR-30。試験専用の入れ物）
@@ -94,4 +94,3 @@
 - `crates/core/src/secret_provider/fake.rs` の `FakeSecretProvider`・`Entry`（crate 内の試験 module の型。`FakeSecretProvider` は crate 内の公開、`Entry` は非公開で、接続ごとの秘密を `SecretString` で持ち、`replace_secret` で差し替える。`Debug` は実装しない。TASK-722 4/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）。これを借りて持つ `crates/core/src/external_login/connection_secrets_rotation_tests.rs` の `YieldOnce`（非公開で `Debug` は実装しない。TASK-722 5/8）
 - `fandhe-auth-core` の `Secrets`（`crates/core/src/external_login/connection_secrets_tests.rs`。接続 A・B の秘密を `SecretString` で持つ代替の口。`Debug` は実装しない。TASK-722 3/8・6/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `fandhe-auth-core` の `Holder`（`crates/core/src/external_login/connection_secrets_secrecy_tests.rs`。`host4_secr18_container_output_is_clean_over_100_trials` の中の非公開の型で、`ConnectionSecrets` を包み `Debug` を derive する。TASK-722 6/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
-- `crates/db-tests/tests/session_renewal_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人を持ち、値は持たない。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-219 2/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）

@@ -5,8 +5,9 @@ use fandhe_auth_secret::SecretString;
 
 use super::completion_tests::{
     Call, EXPIRY, Model, Request, Unsupported, authenticated_at, authentication_of, block_on,
-    foreign_value, person, presented, run,
+    foreign_value, person, presented, renew_by_reauthentication, run,
 };
+use super::rejection_tests::TRIALS;
 use super::{
     ReauthTrigger, SessionAuthError, SessionReauthError, reauthenticate_session, session_value_hash,
 };
@@ -231,4 +232,109 @@ fn debug_output_is_fixed() {
     assert!(format!("{renewal:?}") == "SessionRenewal(..)", "fixed");
     let error = SessionReauthError::Random(RngError::Unavailable);
     assert!(format!("{error:?}") == "Random(Unavailable)", "fixed");
+}
+
+/// 件数の試験の seed の始まり。`reauth` の固定の seed と他の試験の値に重ねない。
+const COUNT_SEED: u64 = 200_000;
+
+/// 旧い値の件数。単位は試行。
+#[derive(Default, PartialEq, Eq, Debug)]
+struct OldValueTally {
+    old_succeeded: u64,
+    other_refusals: u64,
+    current_succeeded: u64,
+    renewed_differs: u64,
+}
+
+/// `renewals` 回の再認証の後に、最初の値で認証と再認証を試みる。
+fn old_value_tally(
+    trigger: ReauthTrigger,
+    renewals: u64,
+    make: impl Fn() -> Model,
+) -> OldValueTally {
+    const LATER_AT: i64 = 9_000;
+    let mut t = OldValueTally::default();
+    for trial in 0..TRIALS {
+        let model = make();
+        let seed = COUNT_SEED + trial * 4;
+        let first = foreign_value(seed);
+        model.add(&first, 1, EXPIRY, false);
+        let mut current = renew_by_reauthentication(&model, &first, seed + 1, VERIFIED_AT);
+        for n in 2..=renewals {
+            current = renew_by_reauthentication(&model, &current, seed + n, VERIFIED_AT);
+        }
+        t.renewed_differs += u64::from(current.expose() != first.expose());
+        t.current_succeeded += u64::from(
+            [VERIFIED_AT, LATER_AT]
+                .iter()
+                .all(|at| authenticated_at(&model, &current, *at) == Ok(person(1))),
+        );
+        let auth = [VERIFIED_AT, LATER_AT].map(|at| authenticated_at(&model, &first, at));
+        let again = block_on(reauthenticate_session(
+            &model,
+            &FixedRng::new(seed + 3),
+            &RingSha,
+            trigger,
+            &presented(&first),
+            LATER_AT,
+        ));
+        t.old_succeeded += u64::from(auth.iter().any(Result::is_ok) || again.is_ok());
+        t.other_refusals += u64::from(
+            auth.iter()
+                .any(|r| matches!(r, Err(e) if *e != SessionAuthError::Invalid))
+                || matches!(&again, Err(e) if *e != SessionReauthError::Invalid),
+        );
+    }
+    t
+}
+
+// SESS-12・THRT-25: 再認証の後、1 回前と 2 回前の値の成功は 0 件で、現在の値は成功する。
+#[test]
+fn old_values_never_succeed_after_reauthentication() {
+    let want = OldValueTally {
+        old_succeeded: 0,
+        other_refusals: 0,
+        current_succeeded: TRIALS,
+        renewed_differs: TRIALS,
+    };
+    for trigger in TRIGGERS {
+        for renewals in [1, 2] {
+            let got = old_value_tally(trigger, renewals, Model::default);
+            assert!(got == want, "{trigger:?} {renewals}: {got:?}");
+        }
+    }
+}
+
+// 陰性対照: 旧い値を残す保存先では、同じ集計が旧い値の成功を数える。
+#[test]
+fn a_store_keeping_old_values_is_detected() {
+    for trigger in TRIGGERS {
+        for renewals in [1, 2] {
+            let got = old_value_tally(trigger, renewals, Model::keeping_old_on_renewal);
+            assert!(got.old_succeeded == TRIALS, "{trigger:?} {renewals}");
+        }
+    }
+}
+
+// SESS-12: 同じセッションで再認証を続けても、毎回、最新の値だけが通る。
+#[test]
+fn every_reauthentication_in_a_row_ends_all_older_values() {
+    let model = Model::default();
+    let mut values = vec![foreign_value(COUNT_SEED - 1)];
+    model.add(&values[0], 1, EXPIRY, false);
+    for n in 0..TRIALS {
+        let latest = values.last().expect("non-empty");
+        let new = renew_by_reauthentication(&model, latest, COUNT_SEED + 1_000 + n, VERIFIED_AT);
+        assert!(
+            authenticated_at(&model, &new, VERIFIED_AT) == Ok(person(1)),
+            "#{n}: latest"
+        );
+        assert!(
+            values.iter().all(|v| {
+                authenticated_at(&model, v, VERIFIED_AT) == Err(SessionAuthError::Invalid)
+            }),
+            "#{n}: older"
+        );
+        values.push(new);
+    }
 }
