@@ -103,6 +103,15 @@ pub(super) enum Call {
 
 const ROTATE: Call = Call::Rotate([ChangeKind::Issuance, ChangeKind::Revocation]);
 
+/// 照会の期限の判定を崩す陰性対照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExpiryFlaw {
+    /// 期限ちょうどを有効と読む。
+    Inclusive,
+    /// 期限を見ない。
+    Ignored,
+}
+
 #[derive(Default)]
 pub(crate) struct Model {
     rows: Mutex<Vec<Row>>,
@@ -122,6 +131,8 @@ pub(crate) struct Model {
     reads_recovery_as_standard: bool,
     /// 再認証の記録で復旧のスコープを通常に書き換える（再認証の陰性対照）。
     widens_on_reauthentication: bool,
+    /// 照会の期限の判定を崩す（境界の試験の陰性対照）。
+    expiry_flaw: Option<ExpiryFlaw>,
 }
 
 impl Model {
@@ -171,6 +182,22 @@ impl Model {
         Self {
             widens_on_reauthentication: true,
             ..Self::default()
+        }
+    }
+
+    pub(super) fn with_expiry_flaw(flaw: ExpiryFlaw) -> Self {
+        Self {
+            expiry_flaw: Some(flaw),
+            ..Self::default()
+        }
+    }
+
+    /// 照会が行を通すか。どの陰性対照でも失効済みの行は通さない。
+    fn answers(&self, r: &Row, now_ms: i64) -> bool {
+        match self.expiry_flaw {
+            None => r.live(now_ms),
+            Some(ExpiryFlaw::Inclusive) => !r.revoked && now_ms <= r.expires_at_ms,
+            Some(ExpiryFlaw::Ignored) => !r.revoked,
         }
     }
 
@@ -402,7 +429,7 @@ impl SessionStore for Model {
             .lock()
             .unwrap()
             .iter()
-            .find(|r| r.id.expose() == id.expose() && r.live(now_ms))
+            .find(|r| r.id.expose() == id.expose() && self.answers(r, now_ms))
             .map(|r| AuthenticatedSession::new(r.id.clone(), r.principal.clone()));
         ready(Ok(found))
     }

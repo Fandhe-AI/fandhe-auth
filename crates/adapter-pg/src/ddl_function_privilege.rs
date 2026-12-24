@@ -122,7 +122,7 @@ fn function_ref(t: &[Lexeme], i: usize) -> Option<(&str, usize)> {
     Some((name, next))
 }
 
-/// 関数を作る文の名前の位置。
+/// 関数か集約を作る文の名前の位置。
 fn create_function_name_at(t: &[Lexeme]) -> Option<usize> {
     if word(t, 0) != Some("create") {
         return None;
@@ -132,10 +132,10 @@ fn create_function_name_at(t: &[Lexeme]) -> Option<usize> {
     } else {
         1
     };
-    (word(t, i) == Some("function")).then_some(i + 1)
+    matches!(word(t, i), Some("function" | "aggregate")).then_some(i + 1)
 }
 
-/// 文字列としての「関数を作る」の出現数（大文字小文字・空白・行の継続の違いは数えに含める）。
+/// 文字列としての「関数・集約を作る」の出現数（大文字小文字・空白・行の継続の違いは数えに含める）。
 fn count_create_function(text: &str) -> usize {
     let joined = text
         .to_ascii_lowercase()
@@ -144,7 +144,15 @@ fn count_create_function(text: &str) -> usize {
         .replace("\\\r\n", " ")
         .replace("\\\n", " ");
     let flat = joined.split_whitespace().collect::<Vec<_>>().join(" ");
-    flat.matches("create function").count() + flat.matches("create or replace function").count()
+    [
+        "create function",
+        "create or replace function",
+        "create aggregate",
+        "create or replace aggregate",
+    ]
+    .iter()
+    .map(|form| flat.matches(form).count())
+    .sum()
 }
 
 /// 突き合わせる出現数。順に、関数を作る・関数への `PUBLIC` の付与・既定の権限の変更。
@@ -238,7 +246,7 @@ impl State {
             return;
         }
         match verb {
-            Some("drop") if word(t, 1) == Some("function") => {
+            Some("drop") if matches!(word(t, 1), Some("function" | "aggregate")) => {
                 let at = if word(t, 2) == Some("if") { 4 } else { 2 };
                 match function_ref(t, at) {
                     // 1 文で複数を落とす形は、残りの名前が「残る」側のままになる。
@@ -253,7 +261,7 @@ impl State {
                 }
             }
             Some("alter")
-                if matches!(word(t, 1), Some("function" | "routine"))
+                if matches!(word(t, 1), Some("function" | "aggregate" | "routine"))
                     && (has("rename") || has("schema")) =>
             {
                 self.unreadable.push("alter function".to_string());
@@ -352,6 +360,34 @@ fn revoked_after_create_passes() {
     assert!(exposed_functions(&[dollar]).is_empty());
     let after = "SELECT $$ ' $$; GRANT EXECUTE ON FUNCTION f(integer) TO PUBLIC; SELECT $q$ ' $q$";
     assert_eq!(exposed_functions(&[CREATE, REVOKE, after]), ["f"]);
+}
+
+const AGGREGATE: &str = "CREATE AGGREGATE f(integer) (SFUNC = int4pl, STYPE = integer)";
+
+// 集約は `CREATE AGGREGATE` で作り、権限は `ON FUNCTION` で外す（P3。`CREATE FUNCTION … WINDOW` は関数の形で拾う）。
+#[test]
+fn aggregates_are_checked_like_functions() {
+    let drop = "DROP AGGREGATE f(integer)";
+    let replace = "CREATE OR REPLACE AGGREGATE f(integer) (SFUNC = int4pl, STYPE = integer)";
+    for case in [
+        &[AGGREGATE][..],
+        &[replace],
+        &[AGGREGATE, REVOKE, drop, AGGREGATE],
+    ] {
+        assert_eq!(exposed_functions(case), ["f"], "{case:?}");
+    }
+    assert!(exposed_functions(&[AGGREGATE, REVOKE]).is_empty());
+    assert!(exposed_functions(&[AGGREGATE, REVOKE, drop]).is_empty());
+    for case in [
+        &[AGGREGATE, REVOKE, "ALTER AGGREGATE f(integer) RENAME TO g"][..],
+        &["DO $$ BEGIN EXECUTE 'CREATE AGGREGATE h() ...'; END $$"],
+    ] {
+        assert!(!exposed_functions(case).is_empty(), "{case:?}");
+    }
+    assert_eq!(
+        count_create_function("CREATE AGGREGATE a; create or replace\\naggregate b"),
+        2
+    );
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! refresh の回転が再試行の上限を超えたときの、戻り値と DB の状態の確認（TASK-799 4/6・AUDB-82・AUDB-29）。
 //! Docker が要るので `#[ignore]`（`make it-db`）。
 //!
+//! - 対象は直す前の形 `AbsorbingPreFixStore` で、`PgTokenStore` ではない。失効の記録と通知の巻き戻しは見ない。
 //! - 失敗の注入はこのファイルの中の DDL（trigger）だけで行う（DPOL-30〜32）。`40P01` は実際のデッドロックではない。
 //! - 上限・間隔・コードの組は試験の値で、要件の値ではない（AUDB-23）。
 //! - 出力は件数・注入点の名前・設定値だけ（SECR-23〜27）。
@@ -83,23 +84,23 @@ fn jti(case: u32, seq: u8) -> RefreshJti {
     RefreshJti::new(v).expect("jti")
 }
 
-fn new_refresh(value: &str, case: u32, seq: u8) -> NewRefresh {
-    NewRefresh::new(
-        jti(case, seq),
-        SecretString::new(value.to_owned()),
-        EXPIRES_MS,
-    )
-    .expect("new refresh")
+/// 試験ごとの refresh の値。生成の直後から `SecretString` で持つ（SECR-10）。
+fn secret_value() -> SecretString {
+    SecretString::new(rand_secret())
+}
+
+fn new_refresh(value: &SecretString, case: u32, seq: u8) -> NewRefresh {
+    NewRefresh::new(jti(case, seq), value.clone(), EXPIRES_MS).expect("new refresh")
 }
 
 async fn rotate(
     store: &AbsorbingPreFixStore,
-    presented: &str,
-    next: &str,
+    presented: &SecretString,
+    next: &SecretString,
     case: u32,
     seq: u8,
 ) -> Result<RefreshRotationOutcome, StoreError> {
-    let presented = PresentedRefresh::new(SecretString::new(presented.to_owned())).expect("p");
+    let presented = PresentedRefresh::new(presented.clone()).expect("p");
     let rotation =
         RefreshRotation::new(presented, new_refresh(next, case, seq), NOW_MS).expect("rotation");
     store
@@ -140,24 +141,24 @@ async fn hits(pool: &PgPool) -> i64 {
 }
 
 /// 保存の読み返し。`None` は行が無い。
-async fn consumed(pool: &PgPool, value: &str) -> Option<bool> {
+async fn consumed(pool: &PgPool, value: &SecretString) -> Option<bool> {
     sqlx::query_scalar(
         "SELECT consumed_at_ms IS NOT NULL FROM refresh_tokens WHERE refresh_sha256 = $1",
     )
-    .bind(sha256(value))
+    .bind(sha256(value.expose()))
     .fetch_optional(pool)
     .await
     .expect("consumed")
 }
 
 /// 値の属する系列の（行の件数, 失効しているか）。
-async fn lineage(pool: &PgPool, value: &str) -> (i64, bool) {
+async fn lineage(pool: &PgPool, value: &SecretString) -> (i64, bool) {
     sqlx::query_as(concat!(
         "SELECT (SELECT count(*) FROM refresh_tokens s WHERE s.lineage_id = l.lineage_id), ",
         "l.revoked_at_ms IS NOT NULL FROM refresh_lineages l ",
         "JOIN refresh_tokens t ON t.lineage_id = l.lineage_id WHERE t.refresh_sha256 = $1"
     ))
-    .bind(sha256(value))
+    .bind(sha256(value.expose()))
     .fetch_one(pool)
     .await
     .expect("lineage")
@@ -170,15 +171,15 @@ async fn prepare(
     store: &AbsorbingPreFixStore,
     point: Point,
     case: u32,
-) -> (String, String, Option<String>) {
+) -> (SecretString, SecretString, Option<SecretString>) {
     clear_plan(pool).await;
-    let (presented, next) = (rand_secret(), rand_secret());
+    let (presented, next) = (secret_value(), secret_value());
     store
         .seed_refresh(&new_refresh(&presented, case, 0))
         .await
         .expect("seed");
     let winner = if point == Point::Revoke {
-        let winner = rand_secret();
+        let winner = secret_value();
         let out = rotate(store, &presented, &winner, case, 1).await;
         assert_eq!(out, Ok(RefreshRotationOutcome::Rotated), "setup rotation");
         Some(winner)
@@ -191,9 +192,9 @@ async fn prepare(
 /// 呼び出しの前から何も変わっていないこと。
 async fn assert_unchanged(
     pool: &PgPool,
-    presented: &str,
-    next: &str,
-    winner: Option<&str>,
+    presented: &SecretString,
+    next: &SecretString,
+    winner: Option<&SecretString>,
     label: &str,
 ) {
     assert_eq!(consumed(pool, next).await, None, "{label}: next stored");
@@ -214,8 +215,8 @@ async fn assert_unchanged(
 async fn assert_resolves(
     pool: &PgPool,
     store: &AbsorbingPreFixStore,
-    presented: &str,
-    next: &str,
+    presented: &SecretString,
+    next: &SecretString,
     point: Point,
     case: u32,
     label: &str,
@@ -228,7 +229,7 @@ async fn assert_resolves(
     } else {
         assert_eq!(out, Ok(RefreshRotationOutcome::Rotated), "{label}");
         assert_eq!(lineage(pool, presented).await, (2, false), "{label}");
-        let again = rotate(store, presented, &rand_secret(), case, 3).await;
+        let again = rotate(store, presented, &secret_value(), case, 3).await;
         assert_eq!(again, Ok(RefreshRotationOutcome::ReuseDetected), "{label}");
         assert_eq!(lineage(pool, presented).await, (2, true), "{label}");
     }
@@ -240,7 +241,7 @@ async fn exhaustion_cases(pool: &PgPool, store: &AbsorbingPreFixStore, case: &mu
     for point in POINTS {
         for codes in CODE_SETS {
             *case += 1;
-            let label = format!("exhaust point={} codes={}", point.name(), codes.len());
+            let label = format!("exhaust point={} codes={}", point.name(), codes.join(","));
             let (presented, next, winner) = prepare(pool, store, point, *case).await;
             set_plan(pool, point, codes, limit).await;
             let before = store.snapshot();
@@ -271,7 +272,7 @@ async fn exhaustion_cases(pool: &PgPool, store: &AbsorbingPreFixStore, case: &mu
             assert_eq!(d.deadlock_detected, expected("40P01"), "{label}");
             assert_eq!(d.serialization_failure, expected("40001"), "{label}");
             assert_eq!(d.total(), u64::from(limit), "{label}: other errors");
-            assert_unchanged(pool, &presented, &next, winner.as_deref(), &label).await;
+            assert_unchanged(pool, &presented, &next, winner.as_ref(), &label).await;
             assert_resolves(pool, store, &presented, &next, point, *case, &label).await;
         }
     }
@@ -343,7 +344,7 @@ async fn not_retried_cases(pool: &PgPool, store: &AbsorbingPreFixStore, case: &m
         assert_eq!(store.distribution().exhausted(), exhausted, "{label}");
         let d = store.snapshot().since(&before);
         assert_eq!((d.other_db_error, d.total()), (1, 1), "{label}");
-        assert_unchanged(pool, &presented, &next, winner.as_deref(), &label).await;
+        assert_unchanged(pool, &presented, &next, winner.as_ref(), &label).await;
     }
 }
 

@@ -1,6 +1,6 @@
 # 秘密値を持つ型の一覧（試験専用の入れ物）
 
-`./type-list.md` から原文のまま移した試験専用の入れ物の行（SECR-10・SECR-29）。`type-list.md` が 30 KB を超えたため分けた（`.claude/rules/context-budget.md`）。試験専用の入れ物を足すときはここへ 1 行足す。`fandhe-auth-it-harness` の行は、このファイルが 30 KB を超えないように `./type-list-test-only-it-harness.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。`fandhe-auth-db-tests` の認証セッションの値の入れ替えの偽の実装の行は `./type-list-test-only-db-tests.md` に原文のまま分けた（`fandhe-auth-db-tests` の新しい試験専用の入れ物もそちらへ 1 行足す）。`fandhe-auth-minimal-host` の行は `./type-list-test-only-minimal-host.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。
+`./type-list.md` から原文のまま移した試験専用の入れ物の行（SECR-10・SECR-29）。`type-list.md` が 30 KB を超えたため分けた（`.claude/rules/context-budget.md`）。試験専用の入れ物を足すときはここへ 1 行足す。`fandhe-auth-it-harness` の行は、このファイルが 30 KB を超えないように `./type-list-test-only-it-harness.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。`fandhe-auth-db-tests` の認証セッションの値の入れ替えの偽の実装の行は `./type-list-test-only-db-tests.md` に原文のまま分けた（`fandhe-auth-db-tests` の新しい試験専用の入れ物もそちらへ 1 行足す）。`fandhe-auth-minimal-host` の行は `./type-list-test-only-minimal-host.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。`fandhe-auth-plugin-oidc` の行は `./type-list-test-only-plugin-oidc.md` へ。
 
 - `fandhe-auth-e2e-harness` の `SessionId`（`crates/e2e-harness/src/webdriver.rs`。非公開。`SecretString` を持つ）と、それを持つ `WebDriverSession`（SECR-10・SECR-29。試験専用の入れ物）
 - `fandhe-auth-e2e-harness` の `LoginTarget`（`crates/e2e-harness/src/conformance_login.rs`。公開。POST の欄の値を `SecretString` で持ち、`expose` は送信の直前だけ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。SECR-10・SECR-29・SECR-30。試験専用の入れ物）

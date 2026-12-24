@@ -187,6 +187,7 @@ summary shape=mutant trials=20 deadlock_detected_total=1181 trials_with_errors=2
 
 - 試験: `crates/adapter-pg/tests/refresh_retry_exhausted_pg.rs`（Docker）と `crates/adapter-pg/src/retry.rs` の単体試験（Docker 不要。`audb82_*`）。
 - コマンド: `cargo test -p fandhe-auth-adapter-pg --locked --test refresh_retry_exhausted_pg -- --ignored --nocapture`、`cargo test -p fandhe-auth-adapter-pg --locked --lib retry`。
+- 対象は試験専用の直す前の形（`AbsorbingPreFixStore`）で、今の参照実装 `PgTokenStore` ではない。この形は失効の記録と通知を書かないので、それらの巻き戻しは確かめていない。
 - 失敗は試験ファイルの DDL（trigger）で注入する。`40P01` は実際のデッドロックではなく、`pg_stat_database.deadlocks` は数えない。
 - 条件（試験の値。要件の値ではない。`AUDB-23`）: 総数の上限 3、間隔 1 ms、全体の待ちの上限 60 秒。
 - 注入点は、旧い値の消費・新しい値の保存の後・commit の時点・再利用の系列の失効の 4 つ。コードの組は `40P01`・`40001`・交互の 3 つ。
@@ -205,6 +206,7 @@ summary shape=mutant trials=20 deadlock_detected_total=1181 trials_with_errors=2
 
 実行日 2026-12-24。Docker の試験は 3 回とも終了コード 0、1 passed（上限を超える 12 ケース、理由 1 種類、全 20 ケース）。
 
+- レビューの指摘で試験の値の持ち方（生成の直後から `SecretString`）とラベルを直した後も、Docker の試験を 3 回流し直し、3 回とも終了コード 0、1 passed。
 - 判定が空振りしないことの手元の確認（コミットしない一時的な変更。上限到達の戻り値を `Unknown` にする）: Docker の試験は最初の上限超過のケースで失敗し、単体試験は `audb82_exhausted_reason_is_uniform` を含む 5 件が失敗した。戻した後、本番側の行の差分は無い。
 
 ### 残り（4/6 の時点）
