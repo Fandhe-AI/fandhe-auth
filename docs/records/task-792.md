@@ -261,28 +261,33 @@ spec の本文は転記せず ID で引く。
 - 応答の材料は全件 `iss_mismatch`、拒否の `Debug` は `IssMismatch`。署名の段の印の `Debug` は種別 × 方式で決まり、
   外部の `iss` の行に依らない。鍵とトークンを作り直しても同じ。理由が区分ごとに違うことは `SIGN-5` のとおりで、変えていない。
 - ソースの走査の試験は、本番ソースを取り込むので `#[cfg(test)]` の範囲（`mod source_scan`）に置く。
-- 走査は `jws_verify.rs`・`signature_stage.rs`・`claims_stage.rs`・`claim_sets.rs`・`claim_sets/logout.rs`・`org_id_policy.rs` が対象。
-  行頭の `#[cfg(test)]` の付く項目とコメント行を除く。本番の子モジュールが対象の一覧に無いと失敗する。
+- 走査は `jws_verify.rs`・`signature_stage.rs`・`claims_stage.rs`・`claim_sets.rs`・`claim_sets/logout.rs`・`org_id_policy.rs` と、
+  バイト列を渡す先の `dpop/base64url.rs`・`dpop/json_shape.rs`・`dpop/claims.rs` が対象。
+  行頭の `#[cfg(test)]` の付く項目とコメント行を除く。項目の終わりを字面で決められない形は失敗にする。
+  本番の子モジュール（可視性の指定は問わない）が対象の一覧に無いと失敗する。
 - 走査の検出力は、同じ登録簿で漏れる形（トークンの文字列・バイト列、各識別子を入れた文言）を試験の中だけで作って確かめる（`AAUD-31`）。
 
 ### 4. 実行したコマンドと結果
 
 | 順 | コマンド | 終了コード・結果 |
 |---|---|---|
-| 1 | `cargo test -p fandhe-auth-core --locked external_iss` | 0。9 件合格 |
+| 1 | `cargo test -p fandhe-auth-core --locked external_iss` | 0。10 件合格 |
 | 2 | 順 1 で署名の段の印の `Debug` にペイロードの部を足した場合（戻した） | 101。ログの代役の試験と固定値の試験が失敗 |
 | 3 | 順 1 で `claims_stage.rs` に `eprintln!` を足した場合（戻した） | 101。ソースの走査の試験が失敗 |
-| 4 | `cargo test -p fandhe-auth-core --locked jws_verify` | 0。174 件合格、失敗 0 |
+| 4 | `cargo test -p fandhe-auth-core --locked jws_verify` | 0。175 件合格、失敗 0 |
 | 5 | `cargo test -p fandhe-auth-core --locked external_login` | 0。232 件合格、失敗 0 |
 | 6 | `make lint`・`make build`・`make test`・`make check` | いずれも 0 |
 | 7 | `make secret-scan` | 0。検出 0 件 |
 | 8 | `make html-scan` | make は 2（走査の script は 1 = 違反あり）。違反 254 件で base `cdc7d158` と同じ件数。この段のファイルは参考の警告（`T:`）だけで、合否に入らない |
+| 9 | 順 1 で `dpop/json_shape.rs` に `eprintln!` を足した場合（戻した） | 101。ソースの走査の試験が失敗 |
 
 ### 5. 限界と残り
 
 - ログの代役は〔モック〕で、`tracing`・`log` の実経路と実環境のログ・ダンプは見ていない。RS256 は合成の署名と既知の組の口〔モック〕。
 - 署名部は base64url の文字列として照合し、復号したバイト列の形では照合していない。
 - ソースの走査は字句だけで、`panic!`・`expect` の文言や、一覧の外の出力の手段は見えない。
+  一覧のファイルが `use` する先は自動では辿らない。
+- 復号した JSON を文字列の `Debug` で出すと引用符がエスケープされ、ヘッダとペイロードの生の形には一致しない。
 - 値の一部だけの漏れは走査では拾えず、面が固定値であることで見ている。
 - `SIGN-63` の (b)・(c) と `client` の薄い検証部は、この段で確かめていない。
 - `security-auditor` による監査はこの段の実装者からは呼べず、行っていない。実装者の自己確認だけである。

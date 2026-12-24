@@ -3,7 +3,7 @@
 //! core はログも応答も持たないので、組込み先が戻り値をそのまま書くログを代役で模す〔モック〕。
 //! 失敗の表示は case id・種別・方式・件数・`Finding` だけで、トークンや面の本文を出さない。
 //! 限界: `tracing`・`log` の実経路と実環境のログは見ない。署名は base64url の文字列として照合する。
-//! ソースの走査は字句だけで、`panic!`・`expect` の文言は対象外。
+//! ソースの走査は字句だけで、`panic!`・`expect` の文言と、一覧のファイルが `use` する先は対象外。
 //! 合格しても SIGN-63・SECR-23 を確定にしない（ACPT-7）。
 
 use std::collections::BTreeSet;
@@ -156,13 +156,17 @@ fn sign63_rejection_material_is_fixed() {
 #[cfg(test)]
 mod source_scan {
     /// 拒否の経路の本番ソース（モジュール名, 中身）。
-    const REJECTION_SOURCES: [(&str, &str); 6] = [
+    const REJECTION_SOURCES: [(&str, &str); 9] = [
         ("jws_verify", include_str!("../jws_verify.rs")),
         ("signature_stage", include_str!("signature_stage.rs")),
         ("claims_stage", include_str!("claims_stage.rs")),
         ("claim_sets", include_str!("claim_sets.rs")),
         ("logout", include_str!("claim_sets/logout.rs")),
         ("org_id_policy", include_str!("org_id_policy.rs")),
+        // トークンとペイロードのバイト列を渡す先の補助モジュール。
+        ("dpop/base64url", include_str!("../dpop/base64url.rs")),
+        ("dpop/json_shape", include_str!("../dpop/json_shape.rs")),
+        ("dpop/claims", include_str!("../dpop/claims.rs")),
     ];
 
     const OUTPUT_WORDS: [&str; 9] = [
@@ -187,16 +191,44 @@ mod source_scan {
                 else {
                     break;
                 };
-                if head.ends_with('{') {
-                    lines.find(|l| *l == "}" || *l == "};");
-                } else if !head.ends_with(';') && !head.ends_with('}') {
-                    lines.find(|l| l.ends_with(';'));
-                }
+                skip_item(head, &mut lines);
             } else if !line.trim_start().starts_with("//") {
                 out.push(line);
             }
         }
         out
+    }
+
+    /// 項目の残りを読み飛ばす。終わりを字面で決められない形は、本番の行を落とさないよう失敗にする。
+    fn skip_item<'a>(head: &str, lines: &mut impl Iterator<Item = &'a str>) {
+        let mut line = head;
+        loop {
+            if line.ends_with('{') {
+                // 字下げした `{` は、項目の閉じが列 0 に来るとは限らない。
+                assert!(!line.starts_with(' '), "unsupported test item shape");
+                assert!(lines.any(|l| l == "}" || l == "};"), "unclosed test item");
+                return;
+            }
+            if line.ends_with(';') || line.ends_with('}') {
+                return;
+            }
+            line = lines.next().expect("unterminated test item");
+            // rustfmt が項目の途中で列 0 に置く行だけを続きとみなす。
+            let continues = line.starts_with([' ', ')', ']', '>', '{', '}']) || line == "where";
+            assert!(continues, "unsupported test item shape");
+        }
+    }
+
+    /// 子モジュールの宣言なら名前を返す。可視性の指定は問わない。
+    fn child_module(line: &str) -> Option<&str> {
+        let line = line.trim_start();
+        let decl = match line.strip_prefix("pub") {
+            Some(rest) if rest.starts_with('(') => rest.split_once(')')?.1,
+            Some(rest) if rest.starts_with(' ') => rest,
+            _ => line,
+        };
+        let (name, _) = decl.trim_start().strip_prefix("mod ")?.split_once(';')?;
+        Some(name)
     }
 
     /// 出力の語の件数。直前が識別子の一部なら数えない。
@@ -222,8 +254,7 @@ mod source_scan {
             assert!(hits == 0, "{name}: {hits} output word(s)");
             // 本番の子モジュールが一覧から漏れていないこと。
             for line in production_lines(src) {
-                let decl = line.strip_prefix("pub(crate) ").unwrap_or(line);
-                if let Some(child) = decl.strip_prefix("mod ").and_then(|r| r.strip_suffix(';')) {
+                if let Some(child) = child_module(line) {
                     assert!(
                         REJECTION_SOURCES.iter().any(|(n, _)| *n == child),
                         "{name}: module {child} is not scanned"
@@ -242,8 +273,36 @@ mod source_scan {
         // 試験の項目より後ろの本番のコードも見る。
         let after = "#[cfg(test)]\nmod t;\n#[cfg(test)]\nimpl A {\n    fn g() { dbg!(1); }\n}\nfn f() {\n    dbg!(1);\n}\n";
         assert!(output_hits(after) == 1, "code after test item");
+        // 複数行の項目の後ろも見る。
+        let heads = [
+            "fn h(\n    a: u8,\n) -> u8 {\n    a\n}",
+            "fn h<T>(a: T)\nwhere\n    T: Copy,\n{\n}",
+            "const C: [u8; 2] =\n    [1, 2];",
+            "#[allow(\n    dead_code\n)]\nfn h() {\n}",
+        ];
+        for head in &heads[..3] {
+            let src = format!("#[cfg(test)]\n{head}\nfn p() {{\n    println!(x);\n}}\n");
+            assert!(output_hits(&src) == 1, "code after multi-line item: {head}");
+        }
+        // 決められない形は黙って読み飛ばさずに失敗する。
+        let unknown = format!("#[cfg(test)]\n{}\nfn p() {{\n}}\n", heads[3]);
+        assert!(
+            std::panic::catch_unwind(|| output_hits(&unknown)).is_err(),
+            "unsupported shape passed"
+        );
         let clean = "use logout::x;\n// println!\nfn my_tracing_id() {}\nuse catalog::f;\n";
         assert!(output_hits(clean) == 0, "false positive");
+    }
+
+    #[test]
+    fn sign63_source_scan_finds_child_modules() {
+        for vis in ["", "pub ", "pub(crate) ", "pub(super) ", "pub(in a::b) "] {
+            let line = format!("{vis}mod x;");
+            assert!(child_module(&line) == Some("x"), "not found: {line}");
+        }
+        for line in ["pub(crate) use a::mod_x;", "pub fn f();", "mod x {"] {
+            assert!(child_module(line).is_none(), "false positive: {line}");
+        }
     }
 }
 
@@ -261,6 +320,27 @@ fn sign63_scan_detects_leaking_shapes() {
             .iter()
             .any(|f: &Finding| f.kind == kind && f.form == form)
     };
+
+    // 各部: ヘッダとペイロードは復号した JSON と base64url、署名部は base64url の形。
+    let value = |kind: Kind| {
+        let (_, v) = reg.iter().find(|(k, _)| *k == kind).expect("kind");
+        v.expose().to_owned()
+    };
+    let parts: Vec<&str> = token.split('.').collect();
+    for (kind, part) in [(HEADER, parts[0]), (PAYLOAD, parts[1])] {
+        assert!(
+            found(value(kind), Some(kind), Form::Raw),
+            "decoded {kind:?}"
+        );
+        assert!(
+            found(part.to_owned(), Some(kind), Form::B64Url),
+            "encoded {kind:?}"
+        );
+    }
+    assert!(
+        found(parts[2].to_owned(), Some(SIGNATURE), Form::Raw),
+        "signature part"
+    );
 
     let with_token = format!("{:?}", (VerifyRejection::IssMismatch, token.to_owned()));
     assert!(
