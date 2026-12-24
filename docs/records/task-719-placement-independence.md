@@ -291,7 +291,8 @@ flow cases=34 diff=0 incomparable=0
 | 0 件の表（合格にしない） | `audit::cases`・`rate_limit::cases`・`revocation::cases`・`session::cases`・`token::cases` |
 | 途中で止める trait を要る | `auth_code::session_validity_cases`・`session::revocation_race_cases` |
 | `MemoryStore` の操作が未実装（読みで、この段では流していない） | `credential::cases`・`credential::counter_race_cases`・`identity_link::cases`・`identity_link::summary_cases` |
-| 上の 2 行以外で、この比較の包みに無い準備・読み返し・注入などの trait を要る（非公開の実装に頼るものを含む。公開の口で満たせるかは確かめていないものがある） | 下の一覧 |
+| 要る trait は足りるが、この比較の包みが送らない操作（再認証の記録など）を呼ぶ | `session::reauth::reauthentication_cases` |
+| 上の 3 行以外で、この比較の包みに無い準備・読み返し・注入などの trait を要る（非公開の実装に頼るものを含む。公開の口で満たせるかは確かめていないものがある） | 下の一覧 |
 
 最後の行の表:
 
@@ -303,7 +304,7 @@ flow cases=34 diff=0 incomparable=0
 - `pairwise_id` の `cases`・`tamper::tamper_cases`・`use_order::use_order_cases`、`principal::cases`
 - `recovery_code::cases`、`recovery_flow` の `cases`・`race::race_cases`・`start::start_cases`
 - `revocation` の `outbox_lease_cases`・`credential_delete::credential_delete_cases`・`notice::notice_cases`・`principal_injection::principal_injection_cases`・`principal_notice::principal_notice_cases`・`principal_notice_only::principal_notice_only_cases`・`principal_scope::principal_scope_cases`
-- `session` の `connection_revocation_cases`・`lineage_revocation_cases`・`authenticate::revoked_authentication_cases`・`reauth::reauthentication_cases`・`renew::session_renewal_cases`・`renew_notice::session_renewal_notice_cases`・`renew_record::session_renewal_record_cases`・`revocation_records::connection_revocation_record_cases`・`rotate::session_rotation_cases`・`times::session_times_cases`
+- `session` の `connection_revocation_cases`・`lineage_revocation_cases`・`authenticate::revoked_authentication_cases`・`renew::session_renewal_cases`・`renew_notice::session_renewal_notice_cases`・`renew_record::session_renewal_record_cases`・`revocation_records::connection_revocation_record_cases`・`rotate::session_rotation_cases`・`times::session_times_cases`
 - `token` の `agent_reuse::agent_reuse_cases`・`agent_reuse::injection::agent_reuse_injection_cases`・`session_renewal::session_renewal_token_cases`・`session_validity::session_validity_cases`
 
 ### 前提の記述の走査（参考）
