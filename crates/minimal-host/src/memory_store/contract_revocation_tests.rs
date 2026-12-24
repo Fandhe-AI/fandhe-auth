@@ -2,7 +2,8 @@
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialRevocation, OutboxEntryId, OutboxJti,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, SessionRevocation, StoreError,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, SessionRevocation, SessionScope,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract::revocation::{
     self, credential_delete, notice, principal_injection, principal_notice, principal_notice_only,
@@ -51,6 +52,7 @@ impl notice::RevocationNoticeSeed for MemoryStore {
             for (session, client) in fx.sessions().iter().zip(fx.client_ids()) {
                 let row = SessionRow {
                     clients: vec![client.clone()],
+                    scope: Some(SessionScope::Standard),
                     ..SessionRow::new(Some(fx.principal().clone()), 0, i64::MAX)
                 };
                 s.sessions.insert(sha256_session(session), row);
@@ -181,7 +183,10 @@ impl principal_scope::PrincipalScopeSeed for MemoryStore {
                 let mut owners = Vec::new();
                 for session in fx.sessions(who) {
                     let key = sha256_session(session);
-                    let row = SessionRow::new(Some(principal.clone()), 0, i64::MAX);
+                    let row = SessionRow {
+                        scope: Some(SessionScope::Standard),
+                        ..SessionRow::new(Some(principal.clone()), 0, i64::MAX)
+                    };
                     s.sessions.insert(key, row);
                     owners.push(LineageOwner::Session(key));
                 }

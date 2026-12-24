@@ -2,7 +2,8 @@
 //!
 //! - 参照は毎回 1 回のロックで状態を読み、結果を持ち越さない（`SESS-9`）。
 //! - 識別子は提示値の SHA-256 の 16 進で、値との関係は仮置き（未定。`TASK-213`・`TASK-504`）。
-//! - 再認証とスコープの記録は未実装で `Err(StoreError::Unknown)`。
+//! - 再認証の記録は未実装で `Err(StoreError::Unknown)`。
+//! - トークンの持ち主になれるのは、スコープに通常を保存したセッションだけ（`SESS-40`・`LIFE-29`）。
 
 use std::num::NonZeroU32;
 
@@ -60,13 +61,11 @@ impl SessionRow {
         self.revoked_at_ms.is_none() && now_ms < self.expires_at_ms
     }
 
-    /// トークンの持ち主になれるか。復旧セッションはならない（`LIFE-29`）。
+    /// トークンの持ち主になれるか。通常のスコープを保存した行だけがなる。
     ///
-    /// スコープ未保存（`None`）の行も持ち主にする。`assign_session_scope` が未実装で、ログインの行は全て `None` のため。
-    // TODO(TASK-716): スコープの保存を入れるとき（#5201。担当の段は未定）に、`None` の扱いを見直す
-    // （契約の `session_authentication` は `None` を制限の無いセッションとして扱わないことを求める）。
+    /// 復旧セッションと、スコープ未保存の行はならない（`LIFE-29`。未保存を制限なしと読まない）。
     pub(super) fn serves_tokens(&self, now_ms: i64) -> bool {
-        self.valid(now_ms) && self.scope != Some(SessionScope::RecoveryPasskeyRegistration)
+        self.valid(now_ms) && self.scope == Some(SessionScope::Standard)
     }
 
     /// 失効の印を立てる。最初の時刻を保つ。
@@ -103,6 +102,29 @@ impl MemoryStore {
             }
             s.sessions.insert(key, row);
             record_change(s, &Target::Session(key), &kinds, record.created_at_ms());
+            Ok(())
+        })
+    }
+
+    /// 未保存の有効な行にだけスコープと記録を同じ単位で書く。上書きしない（`LIFE-29`）。
+    fn put_session_scope(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> Result<(), StoreError> {
+        let (assignment, records) = assignment.into_parts();
+        let kinds = check_kinds(&records, &[ChangeKind::Issuance])?;
+        let key = sha256_session(assignment.id());
+        self.atomically(|s| {
+            let row = s
+                .sessions
+                .get_mut(&key)
+                .filter(|r| r.valid(assignment.at_ms()))
+                .ok_or_else(|| rejected(Rejection::Expired))?;
+            if row.scope.is_some() {
+                return Err(rejected(Rejection::AlreadyRegistered));
+            }
+            row.scope = Some(assignment.scope());
+            record_change(s, &Target::Session(key), &kinds, assignment.at_ms());
             Ok(())
         })
     }
@@ -162,7 +184,7 @@ impl SessionStore for MemoryStore {
         self.end_connection_sessions(revocation)
     }
 
-    // TODO(#5201): 再認証とスコープの記録（状態と記録の同じ単位）を入れる。担当の段は未定。
+    // TODO(#5201): 再認証の記録（状態と記録の同じ単位）を入れる。担当の段は未定。
     async fn record_session_reauthentication(
         &self,
         _: Recorded<SessionReauthentication>,
@@ -186,9 +208,9 @@ impl SessionStore for MemoryStore {
 
     async fn assign_session_scope(
         &self,
-        _: Recorded<SessionScopeAssignment>,
+        assignment: Recorded<SessionScopeAssignment>,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        self.put_session_scope(assignment)
     }
 
     async fn list_principal_sessions(

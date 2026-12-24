@@ -9,8 +9,20 @@ use fandhe_auth_core::db_contract::*;
 use fandhe_auth_minimal_host::MemoryStore;
 use support::*;
 
-/// ログインで作る形のセッションを 1 件置き、提示する値と識別子を返す。
+/// ログインで作り、通常のスコープを保存したセッションを 1 件置き、提示する値と識別子を返す。
 fn login(store: &MemoryStore, who: u8) -> (String, SessionId) {
+    let (value, id) = login_unscoped(store, who);
+    run(store.assign_session_scope(standard(&id))).unwrap();
+    (value, id)
+}
+
+fn standard(id: &SessionId) -> Recorded<SessionScopeAssignment> {
+    let change = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, NOW);
+    Recorded::new(change, ChangeKind::Issuance)
+}
+
+/// ログイン直後のスコープ未保存のセッションを 1 件置く。
+fn login_unscoped(store: &MemoryStore, who: u8) -> (String, SessionId) {
     let value = plain();
     let mut hash = [0; 32];
     hash.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, value.as_bytes()).as_ref());
@@ -177,6 +189,64 @@ fn life_29_recovery_session_cannot_exchange_a_code() {
         rejected(Rejection::Expired)
     );
     exchange(&store, &accepted, 1, NOW).expect("positive control");
+}
+
+// SESS-40・LIFE-29: スコープ未保存は制限なしと読まない。拒否は認可コードを消費しない。
+#[test]
+fn life_29_unscoped_session_cannot_exchange_a_code_until_assigned() {
+    let store = MemoryStore::new();
+    let (_, id) = login_unscoped(&store, 1);
+    assert_eq!(
+        run(store.session_authentication(&id, NOW))
+            .unwrap()
+            .map(|a| a.scope()),
+        Some(None)
+    );
+    let code = plain();
+    let new = NewAuthCode::new(code_value(&code), auth_code_grant(), id.clone(), EXP);
+    run(store.issue_auth_code(&new)).unwrap();
+    assert_eq!(
+        exchange(&store, &code, 1, NOW).map(|_| ()),
+        rejected(Rejection::Expired)
+    );
+    run(store.assign_session_scope(standard(&id))).unwrap();
+    exchange(&store, &code, 1, NOW).expect("positive control");
+}
+
+#[test]
+fn life_29_scope_is_assigned_once_and_only_to_a_live_session() {
+    let store = MemoryStore::new();
+    let assign = |id: &SessionId, scope, at_ms| {
+        let change = SessionScopeAssignment::new(id.clone(), scope, at_ms);
+        run(store.assign_session_scope(Recorded::new(change, ChangeKind::Issuance)))
+    };
+    let scope_of = |id: &SessionId| {
+        run(store.session_authentication(id, NOW))
+            .unwrap()
+            .and_then(|a| a.scope())
+    };
+    let recovery = SessionScope::RecoveryPasskeyRegistration;
+    let (_, id) = login_unscoped(&store, 1);
+    assign(&id, recovery, NOW).unwrap();
+    for scope in [SessionScope::Standard, recovery] {
+        assert_eq!(
+            assign(&id, scope, NOW),
+            rejected(Rejection::AlreadyRegistered)
+        );
+    }
+    assert_eq!(scope_of(&id), Some(recovery));
+
+    let (_, revoked) = login_unscoped(&store, 1);
+    run(store.revoke_session(revocation(&revoked))).unwrap();
+    let (_, expired) = login_unscoped(&store, 1);
+    let unknown = SessionId::new(plain()).unwrap();
+    for (id, at_ms) in [(&unknown, NOW), (&revoked, NOW), (&expired, FAR)] {
+        assert_eq!(
+            assign(id, SessionScope::Standard, at_ms),
+            rejected(Rejection::Expired)
+        );
+    }
+    assert_eq!(scope_of(&expired), None);
 }
 
 #[test]

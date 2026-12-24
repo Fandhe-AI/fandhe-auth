@@ -1,9 +1,12 @@
 //! 認証セッションとコード交換の契約テスト（`AUDB-21`・`AUDB-47`・`AUDB-59`・`AUDB-78`・`SESS-9`）。
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet, NewRefresh,
     PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection, SessionId, SessionOrigin,
-    SessionStore, StoreError,
+    SessionScope, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::auth_code::{self, ExchangePause};
 use fandhe_auth_db_tests::contract::session::{self, TouchPause};
@@ -52,6 +55,7 @@ impl session::SessionSeed for MemoryStore {
     ) -> Result<(), StoreError> {
         let row = SessionRow {
             origin: origin.clone(),
+            scope: Some(SessionScope::Standard),
             ..SessionRow::new(Some(principal.clone()), 0, i64::MAX)
         };
         self.put_row(id, row)
@@ -62,11 +66,12 @@ impl session::SessionLineageSeed for MemoryStore {
     async fn seed_lineage_credential(&self, id: &SessionId) -> Result<(), StoreError> {
         let owner = LineageOwner::Session(sha256_session(id));
         self.atomically(|s| {
-            // 値と jti は系列の件数から作り、試験の中だけで一意にする。
+            // jti は系列の件数から作って試験の中だけで一意にし、値は実行時に作る（`SECR-26`）。
             let n = s.lineages.len();
+            let value = RandomState::new().build_hasher().finish();
             let first = RefreshJti::new(format!("lineage-jti-{n}").into_bytes())
                 .and_then(|jti| {
-                    let secret = SecretString::new(format!("lineage-value-{n}"));
+                    let secret = SecretString::new(format!("{value:016x}-{n}"));
                     NewRefresh::new(jti, secret, i64::MAX)
                 })
                 .ok_or(StoreError::Unknown)?;
@@ -85,6 +90,7 @@ impl session::SessionLineageSeed for MemoryStore {
     }
 }
 
+// 通常のスコープで置く（回転・交換の表の前提）。未保存を前提にする再認証の表（`AUDB-49`）は流していない。
 impl session::SessionExpirySeed for MemoryStore {
     async fn seed_session_with_expiry(
         &self,
@@ -111,6 +117,7 @@ impl session::SessionPresentedSeed for MemoryStore {
             super::digest::session_id_of(sha256(presented.secret())).ok_or(StoreError::Unknown)?;
         let row = SessionRow {
             auth_time_ms,
+            scope: Some(SessionScope::Standard),
             ..SessionRow::new(Some(principal.clone()), created_at_ms, expires_at_ms)
         };
         self.put_row(&id, row)

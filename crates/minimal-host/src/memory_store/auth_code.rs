@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet,
-    NewAuthCode, Recorded, Rejection, SessionId, StoreError,
+    NewAuthCode, Recorded, Rejection, SessionId, SessionScope, StoreError,
 };
 
 use super::digest::{Digest, sha256, sha256_session};
@@ -180,7 +180,7 @@ impl MemoryStore {
         grant.ok_or_else(|| rejected(Rejection::AlreadyConsumed))
     }
 
-    /// 試験の準備専用: 未失効のセッションを 1 件置く（契約の操作ではない）。
+    /// 試験の準備専用: 未失効で通常のスコープのセッションを 1 件置く（契約の操作ではない）。
     ///
     /// # Errors
     /// 同じ ID があれば `AlreadyRegistered`。
@@ -198,6 +198,7 @@ impl MemoryStore {
             }
             let row = SessionRow {
                 auth_time_ms,
+                scope: Some(SessionScope::Standard),
                 ..SessionRow::new(None, created_at_ms, expires_at_ms)
             };
             s.sessions.insert(key, row);

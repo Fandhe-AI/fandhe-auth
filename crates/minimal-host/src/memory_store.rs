@@ -10,8 +10,8 @@
 //!   - TASK-796: 最初の passkey の許可の発行・消費・照会（trait の既定の実装のまま）。
 //!   - `TASK-716`（#5201。担当の段は未定）: 復旧の完了（失効と通知を含む）、値の回転（`rotate_session_with_notice`）、外部の本人の連結（`link_external_identity`）、本人のロールと連絡先の登録
 //!     （`assign_principal_role`・`register_principal_contact`）、pairwise の `sub`・`sid` の確定
-//!     （`obtain_pairwise_sub`・`obtain_pairwise_sid`）、セッションの再認証とスコープの記録
-//!     （`record_session_reauthentication`・`assign_session_scope`）、監査の追記、refresh の系列の開始。
+//!     （`obtain_pairwise_sub`・`obtain_pairwise_sid`）、セッションの再認証の記録
+//!     （`record_session_reauthentication`）、監査の追記、refresh の系列の開始。
 //! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
 //! - `seed_*`・`count_*`・`*_interrupted` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。

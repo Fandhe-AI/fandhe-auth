@@ -7,7 +7,8 @@ use fandhe_auth_core::db_contract::{
     AgentRegistrationId, ChangeKind, NewRecoveryCode, NewRefresh, PresentedRecoveryCode,
     PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
     RecoveryCodeStore, RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, Rejection, SessionId, StoreError, TokenStore,
+    RefreshRotationOutcome, Rejection, SessionId, SessionScope, SessionScopeAssignment,
+    SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::token;
 use fandhe_auth_db_tests::contract::token::agent_reuse::{self, injection};
@@ -20,6 +21,7 @@ use super::digest::sha256_session;
 use super::outbox::NoticeTarget;
 use super::refresh::{LineageOwner, RotateInjection, add_lineage};
 use super::revocation::record_jtis;
+use super::session::SessionRow;
 
 impl token::RefreshSeed for MemoryStore {
     async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
@@ -238,4 +240,30 @@ fn life_29_recovery_session_owned_lineage_does_not_rotate() {
         rotate_owned_by(&store, &recovery, NOW),
         Err(StoreError::Rejected(Rejection::Expired))
     );
+}
+
+// SESS-40・LIFE-29: スコープ未保存のセッションの系列は回転せず、refresh を消費しない。
+#[test]
+fn life_29_unscoped_session_owned_lineage_does_not_rotate_until_assigned() {
+    let store = MemoryStore::new();
+    let session = SessionId::new(plain()).unwrap();
+    let principal = PrincipalId::new(vec![1]).unwrap();
+    let row = SessionRow::new(Some(principal), 0, i64::MAX);
+    store.put_row(&session, row).unwrap();
+    let jti = || RefreshJti::new(plain().into_bytes()).unwrap();
+    let (first, next) = (plain(), plain());
+    let new = NewRefresh::new(jti(), SecretString::new(&first), i64::MAX).unwrap();
+    block_on(store.seed_session_refresh(&session, &new)).unwrap();
+    let next_jti = jti();
+    let rotate = || {
+        let next = NewRefresh::new(next_jti.clone(), SecretString::new(&next), i64::MAX).unwrap();
+        let presented = PresentedRefresh::new(SecretString::new(&first)).unwrap();
+        let change = RefreshRotation::new(presented, next, 0).unwrap();
+        let change = Recorded::new(change, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
+        block_on(store.rotate_refresh(change))
+    };
+    assert_eq!(rotate(), Err(StoreError::Rejected(Rejection::Expired)));
+    let scope = SessionScopeAssignment::new(session, SessionScope::Standard, 0);
+    block_on(store.assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))).unwrap();
+    assert_eq!(rotate(), Ok(RefreshRotationOutcome::Rotated));
 }

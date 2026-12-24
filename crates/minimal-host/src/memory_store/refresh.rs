@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, ChangeKind, NewRefresh, Recorded, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, Rejection, StoreError,
+    RefreshRotationOutcome, Rejection, SessionScope, StoreError,
 };
 
 use super::digest::{Digest, sha256};
@@ -256,7 +256,10 @@ impl MemoryStore {
             if s.sessions.contains_key(&key) {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
-            let mut owner = SessionRow::new(None, 0, owner_expires_at_ms);
+            let mut owner = SessionRow {
+                scope: Some(SessionScope::Standard),
+                ..SessionRow::new(None, 0, owner_expires_at_ms)
+            };
             if owner_revoked {
                 owner.end(0);
             }

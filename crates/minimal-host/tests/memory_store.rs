@@ -117,13 +117,13 @@ fn unimplemented_operations_are_unknown() {
         run(store.register_credential(&credential)),
         Err(StoreError::Unknown)
     );
-    let scope = SessionScopeAssignment::new(
-        SessionId::new("marker").expect("session"),
-        SessionScope::Standard,
-        0,
-    );
+    let reauthentication =
+        SessionReauthentication::new(SessionId::new("marker").expect("session"), 0);
     assert_eq!(
-        run(store.assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))),
+        run(store.record_session_reauthentication(Recorded::new(
+            reauthentication,
+            ChangeKind::Issuance
+        ))),
         Err(StoreError::Unknown)
     );
     // 未知の提示値は、誤りではなく「該当なし」。
