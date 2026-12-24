@@ -27,6 +27,7 @@ use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
 use crate::session_value::completion_tests::{
     Model, attempt_reauthentication, authentication_of, grant_standard, person, presented,
+    renew_by_reauthentication,
 };
 use crate::session_value::recovery_rejection_tests::{
     ALL_PATHS, EndingPath, complete_if_on_path, login_on_path, prepare_recovery,
@@ -335,6 +336,42 @@ fn life29_control_a_standard_session_is_reauthenticated_and_operates() {
             "{op:?}: auth_time"
         );
         let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));
+        assert!(out.is_ok(), "{op:?}");
+        assert!(keys.took_effect(op, 1), "{op:?}: effect");
+    }
+}
+
+/// 引き継ぐ再認証で作る値の seed の始まり。完了の seed と重ねない。
+const RENEW_SEED: u64 = 500_000;
+
+// SESS-12・THRT-25: 引き継ぐ再認証の後、旧い値の操作の成功と副作用は 0 件で、新しい値は成功する。
+#[test]
+fn a_value_replaced_by_reauthentication_changes_nothing() {
+    let mut outward = BTreeSet::new();
+    for op in ALL_OPS {
+        for trial in 0..TRIALS {
+            let (sessions, keys) = (Model::default(), Fixture::new());
+            let old = prepare(&sessions, Sent::Previous, trial);
+            let new = renew_by_reauthentication(&sessions, &old, RENEW_SEED + trial, REAUTH_AT);
+            let label = format!("{op:?} #{trial}");
+            outward.insert(keys.assert_session_refused(op, &sessions, &old, &label));
+            // 入れ替えはスコープを保つので、保存し直さずに操作する。
+            let out = keys.call(op, &sessions, &new, &FixedRng::new(11));
+            assert!(out.is_ok(), "{label}: new value");
+            assert!(keys.took_effect(op, 1), "{label}: effect");
+        }
+    }
+    assert_eq!(outward.len(), 1, "THRT-25");
+}
+
+// 陰性対照: 旧い値を残す保存先では、旧い値の操作が成功し、上の検査が違反になる。
+#[test]
+fn a_store_keeping_the_replaced_value_is_detected() {
+    for op in ALL_OPS {
+        let (sessions, keys) = (Model::keeping_old_on_renewal(), Fixture::new());
+        let old = prepare(&sessions, Sent::Previous, 0);
+        renew_by_reauthentication(&sessions, &old, RENEW_SEED, REAUTH_AT);
+        let out = keys.call(op, &sessions, &old, &FixedRng::new(11));
         assert!(out.is_ok(), "{op:?}");
         assert!(keys.took_effect(op, 1), "{op:?}: effect");
     }
