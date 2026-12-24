@@ -47,6 +47,8 @@
 
 2026-12-22 の追記（上の文は記録した時点のもので、書き換えない）: 定期の実行（`scheduled.yml`）は、上の欄を実行のログと job summary に自動で残す（Claude の案で、決定ではない）。残る期間と限界は `docs/records/task-681-scheduled-audit.md` の「記録の置き場」。
 
+2026-12-24 の追記（上の文は記録した時点のもので、書き換えない）: 定期の実行の記録の置き場と残る期間は `D-2026-12-24-1` の (3)(l) で決まった。PR と push の側の記入済みの記録の置き場は未決のまま。定期の job summary には、上の欄のほかに「実行の種類」「起動した ref」「合格しなかった検査」が付く。記録から実行を引く形は、`docs/records/` にある `TASK-120` の継続監査の記録の 2/6 を見る（Claude の案）。
+
 ## 空の表
 
 | 欄 | 値 |
@@ -61,9 +63,10 @@
 | 実行の段 | `<no-fetch／無し>` |
 | 道具の版 | `<cargo-deny の版>`・`<cargo-audit の版>` |
 | 実行の結果 | `<ok／findings／error>` |
+| 例外の期限の確認 | `<ok／findings (exit 1)／error (exit N)／未確認>` |
 | deny.toml の設定の確認 | `<ok／findings (exit 1)／error (exit N)／未確認>` |
 | 例外の前提の確認 | `<ok／findings (exit 1)／error (exit N)／未確認>` |
-| 実行の前後で DB・Cargo.lock が不変か | 未確認（4/4 #373） |
+| 実行の前後で DB・Cargo.lock が不変か | `<unchanged／changed (...)／unreadable／未確認>` |
 
 ## 例外を外した厳格版での流し直しの記録（TASK-670 1/2・#351）
 

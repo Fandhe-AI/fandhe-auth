@@ -88,6 +88,7 @@ CI 向けに直接実行するコマンド:
   scripts/notify-scheduled-audit.sh [--dry-run]  CI 向け（scheduled.yml の notify ジョブ）。定期の監査の状態が変わったときだけ issue で知らせる（gh が要る。入力は環境変数。--dry-run と main 以外の ref では書き込まない。0 = 済んだか不要、2 = 失敗）
   scripts/secret-scan-ci.sh [PATH]      CI 向けの入口（PATH は走査対象のリポジトリのルート）。HEAD の tree から作った一時 index を --summary（件数のみ公開）で走査し、続けて陰性対照を実行。作業中の index は読まない。終了コード 0 = 検出なし / 1 = 検出、または陰性対照の失敗（検出器の異常）/ 2 = 検査不能
   scripts/ci-changes.sh                 CI 向け（check ジョブ）。フックに関わる変更の有無を macos=true / macos=false の 1 行で出す（main 向けの PR でフックに関わるファイルが変わっていないときだけ false。判定できなければ true。2026-12-08 から出力は macOS の 2 ジョブの起動の条件に使っていない）
+  scripts/assign-main-red-issue.sh      CI 向け（main-red-notify.yml）。main の赤の通知の open の issue に担当者がいなければ付ける（gh が要る。入力は環境変数。GitHub の読み書きの失敗は警告だけ。0 = 済んだか不要、2 = 入力の誤り）
   scripts/pr-base-check.sh              CI 向け（pr-title.yml）。PR の timeline の最新の base の付け替えの後に、head で ci.yml の run が作られたかを確かめる（gh・jq が要る。入力は環境変数。終了コード 0 = 付け替えなしか run あり / 1 = run なし / 2 = 検査不能）
 
 Git hooks（lefthook.yml から呼ばれる。直接実行も可）:

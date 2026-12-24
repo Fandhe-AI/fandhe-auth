@@ -8,7 +8,7 @@
 //! - 信頼の範囲: この crate は本体と同じプロセスで動く信頼済みのコードで、本体と同じ依存監査・レビューの対象にする。
 //!   本体の型が渡すものを絞るのは誤りを防ぐためで、悪意のあるコードからの隔離ではない（`PLG-22`）。
 //! - 外向きの通信は本体の外向き通信の口を通し、独自の HTTP クライアントを持たない（`PLG-22`・`HOST-9`）。
-//! - Google は共通部品の設定として扱い、専用の SDK に依存しない（`PLG-27`）。
+//! - Google は共通部品の設定として扱い、専用の SDK に依存しない（`PLG-27`。定数は `google`）。
 //! - 署名・暗号は検証済みの既存実装に任せ、自前で実装しない（`DPOL-47`・`PLG-8`）。
 //! - 置き場: Plugin の入口は `plugin`、ID トークンの検証は `id_token`・`id_token_verify`・`signature`・`claims`・`jose`、
 //!   discovery の照合は `discovery`、鍵の取得と保持は `jwks`、PKCE は `pkce`、再認証は `reauth`。
@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod discovery;
+pub mod google;
 pub mod id_token;
 pub mod jwks;
 pub mod plugin;
@@ -59,7 +60,6 @@ mod outbound;
 #[cfg(test)]
 mod id_token_negative_tests;
 
-// TODO(TASK-739): Google の設定を実装する（PLG-27。#5717）。
 // TODO(TASK-730): 認可コードフローの PKCE と nonce を実装する。
 // TODO(TASK-743): 1/10 で入力（id_token）と鍵の取得の口（jwks）、2/10 で署名の検証（signature）、3/10（#5467）で alg の接続の固定値との照合、4/10（#5468）で iss、5/10（#5469）で aud、6/10（#5470）で azp、7/10（#5471）で exp、8/10（#5472）で iat・nbf の照合（claims）を置き、9/10（#5473）で全段を通す負の試験（PLG-8〜PLG-10）を置いた。残りの受け先は
 // 本体の照合と候補の集合（G10）が TASK-743。
