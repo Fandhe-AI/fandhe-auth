@@ -4,12 +4,18 @@
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
+use std::hash::{BuildHasher, RandomState};
 
 use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
+use fandhe_auth_core::outbound_http::{
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundRequest,
+    OutboundResponse,
+};
+use fandhe_auth_core::secret_provider::ConnectionSecrets;
 use fandhe_auth_secret::SecretString;
 
-use super::{IdTokenExpectation, verify_id_token};
+use super::{IdTokenExpectation, verify_exchanged_id_token, verify_id_token};
 use crate::id_token::{
     ClockSkewTolerance, ConnectionAlg, ConnectionClientId, ConnectionIssuer, IdToken,
 };
@@ -17,6 +23,10 @@ use crate::jose::base64url::encode;
 use crate::jwks::cache::ConnectionJwksCache;
 use crate::jwks::{ConnectionKeySource, JwksDocument, JwksFetch, JwksUri, JwksUriLimits};
 use crate::signature::{Pair, RingEs256, jwks_of};
+use crate::token_exchange::{
+    ClientSecretMethod, ConnectionTokenClient, ExchangedIdToken, RedirectUri, TokenEndpoint,
+    TokenExchangeLimits, exchange_code,
+};
 
 const ISS: &str = "https://idp.example.com";
 const NOW_S: i64 = 1_700_000_000;
@@ -270,4 +280,83 @@ fn plg_21_the_future_is_send() {
     send(&verify_id_token(
         &token, &expected, &keys, &RingEs256, &Never, &now,
     ));
+}
+
+/// 接続 `id` のコード交換が `id_token` を返したことにする。偽の口は状態を持たない。
+fn exchanged(id: &str, id_token: &str) -> ExchangedIdToken {
+    struct Reply(SecretString);
+    impl OutboundHttp for Reply {
+        async fn send(&self, _: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+            Ok(OutboundResponse::new(
+                200,
+                Vec::new(),
+                SecretString::new(self.0.expose()),
+            ))
+        }
+    }
+    let endpoint = "https://idp.example.com/token";
+    let client = ConnectionTokenClient::new(
+        client_of(id),
+        TokenEndpoint::new(endpoint).unwrap(),
+        RedirectUri::new("https://app.example.com/callback").unwrap(),
+        ClientSecretMethod::ClientSecretPost,
+    );
+    // 秘密値は実行時に組み立てる（`SECR-23`）。
+    let made = |label: &str| format!("{label}-{:016x}", RandomState::new().hash_one(label));
+    let secrets = ConnectionSecrets::new(conn(id), SecretString::new(made("secret")));
+    let code = SecretString::new(made("code"));
+    let verifier = SecretString::new(made("ver") + &"~".repeat(43));
+    let http = Reply(SecretString::new(format!(
+        r#"{{"token_type":"Bearer","access_token":"{}","id_token":"{id_token}"}}"#,
+        made("access")
+    )));
+    let list = OutboundAllowlist::new(conn(id), [endpoint]).unwrap();
+    run(exchange_code(
+        &client,
+        &secrets,
+        &code,
+        &verifier,
+        &TokenExchangeLimits::new(8192),
+        &ConnectionOutbound::new(&list, &http),
+    ))
+    .unwrap()
+}
+
+fn verify_exchanged<F: JwksFetch>(
+    exchanged: ExchangedIdToken,
+    fetcher: &F,
+) -> Result<(), PluginError> {
+    let setup = Setup::new();
+    let tolerance = ClockSkewTolerance::default();
+    let expected = IdTokenExpectation {
+        alg: &setup.alg,
+        issuer: &setup.issuer,
+        client_id: &setup.client_id,
+        tolerance: &tolerance,
+    };
+    let uri = JwksUri::new("https://idp.example.com/jwks", &JwksUriLimits::new(2048)).unwrap();
+    let keys = ConnectionJwksCache::new(ConnectionKeySource::new(conn("conn-a"), uri));
+    let now = || NOW_MS;
+    run(verify_exchanged_id_token(
+        exchanged, &expected, &keys, &RingEs256, fetcher, &now,
+    ))
+    .map(drop)
+}
+
+#[test]
+fn plg_8_an_exchanged_token_goes_through_the_whole_chain() {
+    let pair = Pair::new();
+    let token = pair.sign(HEADER, &good());
+    let ok = verify_exchanged(exchanged("conn-a", &token), &serves(&pair));
+    assert_eq!(ok, Ok(()));
+    let other = Pair::new().sign(HEADER, &good());
+    let bad = verify_exchanged(exchanged("conn-a", &other), &serves(&pair));
+    assert_eq!(bad, Err(PluginError::Signature));
+}
+
+#[test]
+fn plg_21_an_exchange_of_another_connection_does_not_fetch() {
+    let token = Pair::new().sign(HEADER, &good());
+    let got = verify_exchanged(exchanged("conn-b", &token), &Never);
+    assert_eq!(got, Err(PluginError::Claim));
 }

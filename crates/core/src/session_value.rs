@@ -195,6 +195,7 @@ pub(crate) async fn complete_login_session<S: SessionStore>(
 }
 
 /// 要求ごとのセッション認証の失敗。値を持たない（`SECR-23`）。外向きの拒否は 1 種類に畳むのが呼び出し側の義務（`THRT-25`）。
+/// 呼び出し側は `Missing` と `Invalid` をどちらも「認証なし」として同じに扱う（`Store` は含めない。`SESS-18`・`THRT-25`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionAuthError {
     /// 値が提示されていない。ストアは呼ばない。
@@ -209,6 +210,7 @@ pub(crate) enum SessionAuthError {
 ///
 /// - 前提: 呼び出し側は要求ごとに呼び、結果をキャッシュしない。値の形だけで有効と判断しない。
 /// - 戻り値: 行が引けたときだけ `Ok`。スコープは保証しないので、重要な操作は `session_authentication` で確かめる（`LIFE-29`）。
+/// - 期限: 有効なのは `now_ms < expires_at` の間だけで、ちょうどは期限切れ。判定は保存先の契約が持ち、この入口は時計を読まない（`SESS-18`・`AUDB-16`）。
 /// - 未決: ハッシュ化の置き場、値と `SessionId` の関係（TASK-213・TASK-504）、名前と置き場（`LIB-15`）。
 ///   置いただけで `SESS-2`・`SESS-9` を満たしたことにはならない（`ACPT-7`）。
 ///
@@ -369,3 +371,6 @@ mod reauth_tests;
 
 #[cfg(test)]
 mod lifetime_tests;
+
+#[cfg(test)]
+mod expiry_boundary_tests;
