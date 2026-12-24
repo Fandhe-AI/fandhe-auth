@@ -115,3 +115,77 @@ main（`2678f547`）を取り込んだ後の HEAD（`88a852ec`）で、2026-12-2
 - 鍵に区分を含める読み、「保存済み」の返し方（この段は `Ok(AlreadyStored)`）、`D-2026-12-19-2` の (5)(c) は未決のまま。
 
 判定: （人が記入）
+
+## 6/8 保存した値を外へ返す口が無いことの走査（#1086）
+
+基準の commit: `d981af2d`（取り込んだ main。#7646 の `minimal-host` のメモリ実装を含む）。実行日: 2026-12-23。spec は pin（`e28b49f`）の `AUDB-72` の行と `TASK-707` を引いた。
+走査は `make test`（CI の `build-test`）で流れる Rust の試験 2 本で、Docker は要らない。`crates/*/src/` は変えていない。
+
+### 規則と件数
+
+規則 ID・語の一覧・固定の表の形・ファイル名は Claude の案で、採否は人が決める。
+
+| 規則 | 見るもの | 件数 |
+| --- | --- | --- |
+| E1 | 値・鍵の型と `PairwiseIdStore` を名指すファイル | 8 ファイル |
+| E2 | 値か鍵の型を戻り値に含む関数（`impl` の中の `Self` は型に読み替える） | core 23・adapter-pg 8・db-tests 8・minimal-host 4 |
+| E3 | 値を引数に含む関数（値の型の `impl` の中で `self` を受ける関数を含む） | core 14・adapter-pg 2・minimal-host 2 |
+| E4 | 集まり・タプルで返す、`Debug` 以外の trait 実装、許可外の derive、値・鍵の型か `PairwiseIdStore` の別名、それらを型に名指す `static`・`const` | 0 |
+| E5 | 外から呼べる関数の名前の列 | core 37・adapter-pg 7 |
+| E6 | 鍵の型か `PairwiseIdStore` を受ける関数（引数・型引数の境界・`where`・囲む `impl`／`trait` の頭） | core 24・adapter-pg 6・db-tests 27・minimal-host 4 |
+| T1 | 保存の表の名前が現れる `src/` のファイル | 1 |
+| T2 | 表ごとの出現（作成 1・挿入 1・`FROM … WHERE` 1・一意制約の名前 2） | 2 表 |
+| T3 | 読み取りの文（値の 1 列、鍵の 3 列の等値） | 2 |
+| T4 | 書き込みの文（`DO NOTHING RETURNING`） | 2 |
+
+`minimal-host` の分は試験専用のメモリ実装（`memory_store/identity.rs`）で、4 操作とも `Err(StoreError::Unknown)` を返すだけで値を保持しないことを読んで確かめた。
+E5（外から呼べる名前の固定）には含めない（試験専用で、同じファイルにほかの領域の操作があるため。Claude の案で、採否は人が決める）。
+
+`db-tests` の試験の確認専用の口（`PairwiseIdReadBack`・`PairwiseTamperProbe`）は 2 trait・4 操作で、戻り値が行数と試行の結果だけであることを
+`pairwise_id_exit_scan.rs` の別の試験で、戻り値の字句列の完全一致で固定した（引数は見ない）。合否に入れるかは人が決める。
+
+### 受け入れ条件との対応
+
+- 照会できる口が 0 件: E2〜E6・T1・T3。E6 は、値を型で返さない形（文字列にして返す・引数へ書き出す等）の関数が鍵や store を受けて増えることを、固定の表との差で検出する。
+- 更新・削除の操作を持たない: T2・T4 と、既存の `db_contract_pairwise_id.rs` の P1・P2。
+
+### 確かめ
+
+| コマンド | 終了コードと結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --test pairwise_id_exit_scan` | 0（5 件） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test pairwise_id_table_scan` | 0（4 件。ignored 0） |
+| `cargo test -p fandhe-auth-core --locked --test db_contract_pairwise_id --test db_contract_write_ops` | 0 |
+| `make lint`・`make build`・`make test`・`make check` | 0 |
+
+main（`2858fa28`）を取り込んだ後の HEAD（`7b542cd5`）で、2026-12-24 に上の 4 行を流し直し、終了コードと走査の試験の件数は同じ
+（`make test` は失敗 0・ignored 258）。次の一時的な違反の確認は流し直していない。
+
+実物の `adapter-pg/src/pairwise_id.rs` に一時的に違反を入れて戻した（基準の commit を取り込んだ状態）。値を受ける関数は E3 で、`DELETE FROM` の文は T2 で、どちらも終了コード 101。
+
+2026-12-24 に E4 へ `static`・`const` の宣言を足し、`pairwise_id_exit_scan` の試験（終了コード 0、5 件）と `make lint`・`make build`・`make test`・`make check`（いずれも終了コード 0）を流した。
+
+その後、E4 が `PairwiseIdStore` の別名（`type`・`use … as`）も数えるようにし（解析は 1 回にした）、main（`87918f0a`）を取り込んだ `ef1ce136` で
+2026-12-24 に上の表の 4 行を流し直した。いずれも終了コード 0（走査の試験は core 5 件・adapter-pg 4 件、`make test` は失敗 0・ignored 269）。一時的な違反の確認は流し直していない。
+
+push 前の Review の指摘を受け、E2 が鍵の型を返す関数も数えるようにし（文字列から鍵を返す逆引きの形）、E4 が 1 つの `cfg_attr` の 2 つ目以降の `derive` も見るようにした。
+直した後に 2026-12-24 に上の表の 4 行を流し直し、いずれも終了コード 0（走査の試験は core 5 件・adapter-pg 4 件）。一時的な違反の確認は流し直していない。
+
+PR の指摘を受け、T1〜T4 が文字列のエスケープを復号して照合し（保存の実装の扱わないエスケープは失敗にする）、入れ子のブロックコメントを数え、
+確認専用の口の戻り値を完全一致にした。直した後の 2026-12-24 に、走査の試験 2 本（core 5 件・adapter-pg 5 件）と `make lint`・`make build`・`make test`・`make check` を流し、いずれも終了コード 0。
+
+DB を使う `#[ignore]` の試験は流していない（`src/` を変えていない）。監査は実装した担当の OWASP Top 10 の自己確認だけで、
+`security-auditor` と人のレビュー（`TASK-83`）は行っていない。
+
+### 限界と残り
+
+- マクロが作るコード・`include!`・`include_str!`（読み込む SQL）・`#[path]`・実行時に組み立てる SQL・依存先の crate・組込み先の実装は見えない。`crates/*/tests/` は範囲外。
+- 値・鍵を持つ公開の欄・列挙子と、それを包む型を返す関数（`Vec<Dump>` など）は E2・E4 で検出しない。`trait` の頭の型引数の境界と `where`、および `self` を受けない関数での `impl` の頭のものは E3 に数えない。
+- `minimal-host` は E5 の対象外。値を型で返さず・受けず、鍵の型も `PairwiseIdStore` も名指さない固有の関数（具体の実装の型だけを受ける形）は検出しない。
+- E6 は名前の照合で、鍵や store を包む型、`PairwiseIdStore` を継ぐ別の trait だけを名指して受ける関数は検出しない。E6 の表は関数の名前を固定するだけで、戻り値の形と本体は見ない。
+- `static`・`const` は宣言の型の名前だけを見る。初期化式と、値・鍵・store を包む別の型で宣言する形は検出しない。
+- 監査の記録の `AuditSid` は `TASK-785` の走査の範囲で、ここでは数えない。
+- 発行・通知へ結線した後の口の確認は `TASK-708`。変異の検知は 7/8（#1087）、結果のまとめは 8/8（#1088）。`fandhe-db` 向けは **未充足** のまま。
+- `AUDB-72`・`CLM-41`・`AAUD-42` を満たした・確定したとはしない（ACPT-7）。
+
+判定: （人が記入）
