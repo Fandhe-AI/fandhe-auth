@@ -814,6 +814,8 @@ mod connection_race_tests;
 #[cfg(test)]
 mod connection_secrets_rotation_tests;
 #[cfg(test)]
+mod connection_secrets_secrecy_tests;
+#[cfg(test)]
 mod connection_secrets_tests;
 #[cfg(test)]
 mod connection_status_tests;
