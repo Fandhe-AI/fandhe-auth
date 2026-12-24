@@ -184,3 +184,14 @@ fn plg_27_alg_and_scope_are_fixed() {
     assert!(ConnectionAlg::new(google::SIGNING_ALG).is_some());
     assert_eq!(google::REQUIRED_SCOPE, "openid");
 }
+
+#[test]
+fn plg_27_endpoints_match_the_published_document() {
+    for (name, value) in [
+        ("authorization_endpoint", google::AUTHORIZATION_ENDPOINT),
+        ("token_endpoint", google::TOKEN_ENDPOINT),
+    ] {
+        let line = format!(r#""{name}": "{value}""#);
+        assert!(DOCUMENT.contains(&line), "{name}");
+    }
+}

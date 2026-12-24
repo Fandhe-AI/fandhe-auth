@@ -12,6 +12,8 @@
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_count_cases`（2 件）を追加した（`TASK-219` 7/8・`SESS-12`・`OPRV-25`・`OPRV-26`・`LIB-12`）。値の入れ替えの前後の行・`auth_time`・通知・再認証と失効と発行の記録の件数を同じ保存先で比べる。`max_age` の判定と認可コードの発行は見ない。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 新しい表を流すなら、既存の読み返しの trait（`SessionStateReadBack`・`SessionReauthRecordReadBack`・`SessionRevocationReadBack`・`SessionIssuanceReadBack`）と準備の trait（`SessionValueHashSource`・`SessionLineageSeed`・`SessionNoticeTargetSeed`）、`RevocationStore` を実装する（新しい trait は無い）。流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-plugin-oidc` に認可コードの交換の module `token_exchange`（`exchange_code`・`ClientSecretMethod`・`ConnectionTokenClient`・`TokenEndpoint`・`RedirectUri`・`TokenExchangeLimits`・`ExchangedIdToken`）と、`google::AUTHORIZATION_ENDPOINT`・`google::TOKEN_ENDPOINT` を追加した（`TASK-739`・`PLG-6`・`PLG-38`・`PLG-42`）。client secret の送り方は `client_secret_basic` か `client_secret_post` を必ず指定し、既定は無い。`google::OUTBOUND_DESTINATIONS` は変えていないので、コード交換を使う組込み先は `TOKEN_ENDPOINT` を自分で許可リストに足す。名前・置き場は仮称で人の確認待ち。型の追加だが、接続の設定の型を足すので印を付ける側に倒した。
+  移行: 既存の利用側に要る作業は無い。コード交換を使う組込み先は `TOKEN_ENDPOINT` を許可リストに足す。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に時間の欄 7 つ（`session_idle_timeout`・`session_touch_interval`・`reauth_window`・`passkey_state_ttl`・`pending_authz_ttl`・`clock_skew`・`rp_iat_future_tolerance`）と `with_*`・読み出しを足し、`validate` が時間の範囲と関係式（`R ≥ F ≥ B` ほか）を検査するようにした（`TASK-726` 4/10・`HOST-17`・`HOST-18`・`RVPG-30`・`IDLK-22`）。名前は仮称で人の確認待ち。
   `rp_iat_future_tolerance` は既定値の無い必須の項目で、ほかの 6 欄は初期値を持ち、締める側だけを受ける。登録ごとの寿命の上限（`OCL-7`）はまだ `validate` から呼ばない。
   移行: `with_rp_iat_future_tolerance` で RP の受理側の許容を設定する。初期値より長い値、ミリ秒で 0 になる値、関係式を破る値は拒否される。`first_passkey_grant_ttl` は 5 分〜1 時間（両端を含む）の外も新たに拒否される（`IDLK-22`）。

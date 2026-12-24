@@ -61,7 +61,7 @@ pub(super) fn base64_with(v: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
 
 /// 秘密値の種類。登録簿を位置でなく種類で引く。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     ClientSecret,
     Code,
     Nonce,
@@ -76,7 +76,7 @@ pub(super) enum Kind {
 
 /// 照合の形。`JwtLike` は値に依らない形の照合。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Form {
+pub(crate) enum Form {
     Raw,
     B64Pad,
     B64NoPad,
@@ -98,15 +98,15 @@ pub(super) const VALUE_FORMS: [Form; 7] = [
     Form::Decimal,
 ];
 
-pub(super) type Registry = Vec<(Kind, SecretString)>;
+pub(crate) type Registry = Vec<(Kind, SecretString)>;
 
 /// 検出 1 件。値も出力本文も持たない。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Finding {
-    pub(super) surface: usize,
-    pub(super) kind: Option<Kind>,
-    pub(super) form: Form,
-    pub(super) count: usize,
+pub(crate) struct Finding {
+    pub(crate) surface: usize,
+    pub(crate) kind: Option<Kind>,
+    pub(crate) form: Form,
+    pub(crate) count: usize,
 }
 
 /// `v` を `form` で表した文字列。
@@ -192,7 +192,7 @@ pub(super) fn get(reg: &Registry, kind: Kind) -> &SecretString {
 }
 
 /// 登録簿の全ての値を全ての形で、全ての面から探す。空の登録簿・空の値・出力 0 件は失敗にする。
-pub(super) fn scan(outputs: &[String], reg: &Registry) -> Vec<Finding> {
+pub(crate) fn scan(outputs: &[String], reg: &Registry) -> Vec<Finding> {
     assert!(
         !reg.is_empty() && reg.iter().all(|(_, s)| !s.expose().is_empty()),
         "scan: empty registry or empty value"
@@ -236,7 +236,7 @@ pub(super) fn scan(outputs: &[String], reg: &Registry) -> Vec<Finding> {
 }
 
 /// 検出 0 件を確かめる。失敗の文言には面の番号・種類・形・件数だけを出す。
-pub(super) fn assert_clean(label: &str, outputs: &[String], reg: &Registry) {
+pub(crate) fn assert_clean(label: &str, outputs: &[String], reg: &Registry) {
     let findings = scan(outputs, reg);
     assert!(
         findings.is_empty(),
@@ -245,7 +245,7 @@ pub(super) fn assert_clean(label: &str, outputs: &[String], reg: &Registry) {
     );
 }
 
-pub(super) fn dumps<T: std::fmt::Debug>(v: &T) -> [String; 2] {
+pub(crate) fn dumps<T: std::fmt::Debug>(v: &T) -> [String; 2] {
     [format!("{v:?}"), format!("{v:#?}")]
 }
 

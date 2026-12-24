@@ -5,7 +5,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::completion_tests::{
     Call, EXPIRY, Model, Request, Unsupported, authenticated_at, authentication_of, block_on,
-    foreign_value, grant_standard, lifetime_until_expiry, person, presented,
+    foreign_value, grant_standard, lifetime_of_ms, lifetime_until_expiry, person, presented,
     renew_by_reauthentication, run,
 };
 use super::recovery_rejection_tests::{
@@ -456,7 +456,9 @@ fn oprv25_both_triggers_advance_auth_time_and_leave_one_record() {
             lineage: 11,
             principal: 1,
             at_ms: CREATED_AT,
-            expires_at_ms: ABSOLUTE_EXPIRY,
+            lifetime: lifetime_of_ms(
+                u64::try_from(ABSOLUTE_EXPIRY - CREATED_AT).expect("positive"),
+            ),
         };
         let old = run(&model, None, request).expect("completed");
         grant_standard(&model, &old, CREATED_AT);
@@ -473,6 +475,15 @@ fn oprv25_both_triggers_advance_auth_time_and_leave_one_record() {
         assert!(
             auth_time < after && after == LATER_AT,
             "{trigger:?}: auth_time advanced to the completion"
+        );
+        // SESS-12・SESS-18: 絶対期限は作成時刻が起点のままで、再認証で延びも縮みもしない。
+        assert!(
+            authenticated_at(&model, &new, ABSOLUTE_EXPIRY - 1) == Ok(person(1)),
+            "{trigger:?}: valid before the expiry"
+        );
+        assert!(
+            authenticated_at(&model, &new, ABSOLUTE_EXPIRY) == Err(SessionAuthError::Invalid),
+            "{trigger:?}: expired at the original expiry"
         );
     }
 }
