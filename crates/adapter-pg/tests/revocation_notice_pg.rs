@@ -2,6 +2,7 @@
 //! 正常系だけ。失敗の注入は #802、変異 M13-1 は db-tests の `tests/mutation/revocation_notice_m13_1.rs`（PG の全数は TASK-627）。参照実装での合格で、組込み先の合格にも `AUDB-62` の確定にも数えない（ACPT-7）。
 //! 試験の数値は要件の値ではない。失敗メッセージに ID・`jti` の値を出さない（SECR-23〜27）。
 
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 
 mod common;
@@ -12,9 +13,9 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
-    CredentialRevocation, CredentialStore, NewCredential, OutboxSenderId, PrincipalId,
-    PrincipalRevocation, Recorded, Rejection, RevocationStore, SessionId, SessionRevocation,
-    StoreError,
+    CredentialRevocation, CredentialStore, NewCredential, OutboxEntryId, OutboxJti, OutboxSenderId,
+    PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore, SessionId,
+    SessionRevocation, StoreError,
 };
 use fandhe_auth_core::db_contract::{PrincipalSessionsRevocation, SessionStore};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -64,6 +65,22 @@ async fn counts(pool: &PgPool) -> (i64, i64, i64, i64) {
         count(pool, "outbox_notices").await,
         count(pool, "revocation_notice_targets").await,
     )
+}
+
+/// 貸し出せる通知が無くなるまで取り出し、`entry_id` と `jti` の対応を返す。
+async fn drain_leases(store: &PgRevocationStore, now_ms: i64) -> HashMap<OutboxEntryId, OutboxJti> {
+    let sender = OutboxSenderId::new(vec![1]).expect("sender");
+    let lease = NonZeroU32::new(60_000).expect("lease");
+    let mut seen = HashMap::new();
+    while let Some(notice) = store
+        .lease_outbox_notice(&sender, now_ms, lease)
+        .await
+        .expect("lease")
+    {
+        let old = seen.insert(notice.entry_id().clone(), notice.jti().clone());
+        assert!(old.is_none(), "leased twice");
+    }
+    seen
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -266,7 +283,7 @@ async fn revoke_with_notice_happy_paths() {
     );
     assert_eq!(counts(&pool).await, (2, 6, 8, 8));
 
-    // (f) 通知は既存の貸出で取り出せ、jti は outbox に保存した値と一致する。
+    // (f) 通知は既存の貸出で取り出せ、jti は outbox に保存した値と一致し、取り直しで変わらない（RVPG-8）。
     let leased = store
         .lease_outbox_notice(
             &OutboxSenderId::new(vec![1]).expect("sender"),
@@ -284,6 +301,13 @@ async fn revoke_with_notice_happy_paths() {
             .await
             .expect("stored");
     assert_eq!(stored, 1);
+    let mut first = drain_leases(&store, 1_000).await;
+    first.insert(leased.entry_id().clone(), leased.jti().clone());
+    // 期限切れの後に全件を取り直す。取り出す順序は保証されないので対応表で比べる。
+    let again = drain_leases(&store, 61_000).await;
+    assert_eq!((first.len(), again.len()), (8, 8));
+    assert!(first == again, "jti changed on re-lease");
+    assert_eq!(again.values().collect::<HashSet<_>>().len(), 8);
 
     // (g) どの表にも平文のセッション ID の列が無い。
     let plain: i64 = sqlx::query_scalar(concat!(

@@ -357,6 +357,8 @@ mod encoding_negative_tests;
 #[cfg(test)]
 mod exp_boundary_tests;
 #[cfg(test)]
+mod external_iss_tests;
+#[cfg(test)]
 mod external_typ_tests;
 #[cfg(test)]
 mod forbidden_header_tests;
@@ -367,11 +369,15 @@ mod header_stage_tests;
 #[cfg(test)]
 mod id_nonce_at_hash_tests;
 #[cfg(test)]
+mod issued_tokens_acceptance_tests;
+#[cfg(test)]
 mod issued_typ_acceptance_tests;
 #[cfg(test)]
 mod key_mixup_tests;
 #[cfg(test)]
 mod logout_claim_set_tests;
+#[cfg(test)]
+mod logout_token_delivery_tests;
 #[cfg(test)]
 mod logout_token_issue_tests;
 #[cfg(test)]

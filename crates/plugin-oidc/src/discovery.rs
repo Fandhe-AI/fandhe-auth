@@ -2,7 +2,7 @@
 //!
 //! - 応答は信頼しない入力で、値は採用しない。JWKS の取得先は登録済みの `jwks_uri` のまま（`HOST-8`・`PLG-30`）。
 //! - 照らすのは `issuer` と `jwks_uri` だけで、バイト単位の完全一致（正規化しない）。
-//! - 渡す `http` は、組込み先が接続ごとの許可リストで絞った口であること（`HOST-7`・`HOST-8`）。ここでは許可リストを検査しない。
+//! - 通信は接続ごとの許可リストで絞った口（`ConnectionOutbound`）だけを受ける（`HOST-7`〜`HOST-9`）。
 //! - 本番の経路には結線していない。呼ぶ時機とキャッシュは後続の段で決める。
 //!
 //! 照合の結果は、照合の関数の成功だけが作る。
@@ -35,7 +35,7 @@
 use core::fmt;
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
-use fandhe_auth_core::outbound_http::OutboundHttp;
+use fandhe_auth_core::outbound_http::{ConnectionOutbound, OutboundHttp};
 
 use crate::https_url::is_plain_https_url;
 use crate::id_token::ConnectionIssuer;
@@ -81,21 +81,20 @@ impl fmt::Debug for DiscoveryVerified {
 /// - 前提: `issuer` と `key_source` は同じ接続の登録済みの値で、`http` はその接続に絞った口。
 /// - 送信しない拒否（`Issuer`）: 接続 ID の取り違え、issuer が素の `https` の URL でない。
 /// - `Issuer`: 応答の `issuer` の欠落・型違い・不一致。`InvalidResponse`: `jwks_uri` の同じ失敗、
-///   200 と 5xx 以外の状態、大きさの超過、JSON の不正・重複キー。`IdpUnavailable`: 通信の失敗と 5xx。
-// TODO(#5264): 許可リストの検査（HOST-8）。
-// TODO(#5265): 接続ごとに絞った口を渡す（HOST-9・PLG-22）。
+///   200 と 5xx 以外の状態、大きさの超過、JSON の不正・重複キー。
+/// - `IdpUnavailable`: 通信の失敗と 5xx。送信しない拒否として、別の接続の口と許可リスト外の取得先。
 pub async fn verify_connection_discovery<H: OutboundHttp + ?Sized>(
     issuer: &ConnectionIssuer,
     key_source: &ConnectionKeySource,
     limits: &DiscoveryLimits,
-    http: &H,
+    http: &ConnectionOutbound<'_, H>,
 ) -> Result<DiscoveryVerified, PluginError> {
     if issuer.connection_id() != key_source.connection_id() {
         return Err(PluginError::Issuer);
     }
     let expected_issuer = issuer.issuer().as_str();
     let url = discovery_url(expected_issuer).ok_or(PluginError::Issuer)?;
-    let response = get_once(http, url, limits.max_body_len).await?;
+    let response = get_once(http, issuer.connection_id(), url, limits.max_body_len).await?;
     let members =
         json::top_level_members(response.body().expose()).ok_or(PluginError::InvalidResponse)?;
     let matches = |name: &str, expected: &str| {

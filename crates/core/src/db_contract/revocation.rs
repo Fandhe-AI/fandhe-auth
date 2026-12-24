@@ -47,6 +47,7 @@ opaque_id!(
 );
 opaque_id!(
     /// 通知の冪等キー `jti`（仮称）。受け側はこれで冪等にする（AUDB-22・AUDB-23）。`Debug` は値を出さない。
+    /// 値は失効の記録のときに決め、貸出・再送・pull で変えない（`RVPG-8`）。
     OutboxJti
 );
 opaque_id!(

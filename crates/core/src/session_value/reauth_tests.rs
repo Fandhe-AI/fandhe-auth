@@ -1,0 +1,234 @@
+//! 引き継ぐ再認証の入口の単体試験（`SESS-12`）。値は実行時に作り、失敗の文言に出さない。
+//! 模擬の保存先は〔モック〕で、`SESS-12` の充足や確定の根拠にしない（`ACPT-7`）。
+
+use fandhe_auth_secret::SecretString;
+
+use super::completion_tests::{
+    Call, EXPIRY, Model, Request, Unsupported, authenticated_at, authentication_of, block_on,
+    foreign_value, person, presented, run,
+};
+use super::{
+    ReauthTrigger, SessionAuthError, SessionReauthError, reauthenticate_session, session_value_hash,
+};
+use crate::db_contract::{ChangeKind, Rejection, SessionRenewal, SessionStore, StoreError};
+use crate::dpop::thumbprint::Sha256Port;
+use crate::ports::fixed::FixedRng;
+use crate::ports::{Rng, RngError};
+
+const TRIGGERS: [ReauthTrigger; 2] = [ReauthTrigger::MaxAgeZero, ReauthTrigger::LoginRequested];
+/// 再認証の時刻。`Model::add` の行の認証時刻（100）より後。
+const VERIFIED_AT: i64 = 500;
+
+struct RingSha;
+
+impl Sha256Port for RingSha {
+    fn digest(&self, input: &[u8]) -> [u8; 32] {
+        let d = ring::digest::digest(&ring::digest::SHA256, input);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(d.as_ref());
+        out
+    }
+}
+
+struct FailingRng;
+
+impl Rng for FailingRng {
+    fn fill(&self, _: &mut [u8]) -> Result<(), RngError> {
+        Err(RngError::Unavailable)
+    }
+}
+
+fn reauth<S: SessionStore>(
+    store: &S,
+    trigger: ReauthTrigger,
+    old: &SecretString,
+    at_ms: i64,
+) -> Result<SecretString, SessionReauthError> {
+    block_on(reauthenticate_session(
+        store,
+        &FixedRng::new(7),
+        &RingSha,
+        trigger,
+        &presented(old),
+        at_ms,
+    ))
+}
+
+fn model_with(value: &SecretString) -> Model {
+    let model = Model::default();
+    model.add(value, 1, EXPIRY, false);
+    model
+}
+
+/// 行が増えず系譜 ID が変わらなければ `true`。
+fn keeps_rows(model: &Model, before: &[Vec<u8>]) -> bool {
+    model.lineages() == before
+}
+
+// SESS-12: どちらのきっかけでも、行を作らない操作を 1 回だけ呼ぶ。記録に失効を含まない。
+#[test]
+fn both_triggers_renew_without_a_new_session() {
+    for trigger in TRIGGERS {
+        let old = foreign_value(80);
+        let model = model_with(&old);
+        let before = model.lineages();
+        let new = reauth(&model, trigger, &old, VERIFIED_AT).expect("renewed");
+        assert!(
+            model.take_calls() == [Call::Renew([ChangeKind::Issuance])],
+            "one renewal only"
+        );
+        assert!(keeps_rows(&model, &before), "no new row");
+        assert!(new.expose() != old.expose(), "new value");
+        assert!(
+            authenticated_at(&model, &new, VERIFIED_AT) == Ok(person(1)),
+            "new value works"
+        );
+        assert!(
+            authenticated_at(&model, &old, VERIFIED_AT) == Err(SessionAuthError::Invalid),
+            "old value is rejected"
+        );
+        assert!(
+            authentication_of(&model, &new, VERIFIED_AT).auth_time_ms() == VERIFIED_AT,
+            "auth_time advanced"
+        );
+    }
+}
+
+// 陰性対照: 行を足す保存先は、上の「行が増えない」検査で捕まる。
+#[test]
+fn a_store_that_adds_a_row_is_detected() {
+    let old = foreign_value(81);
+    let model = Model::adding_row_on_renewal();
+    model.add(&old, 1, EXPIRY, false);
+    let before = model.lineages();
+    reauth(&model, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT).expect("renewed");
+    assert!(!keeps_rows(&model, &before), "must be detected");
+}
+
+// 陰性対照: 完了の入口（新しいセッション）を通すと、呼び出し列と行の検査が捉える。
+#[test]
+fn the_completion_entry_is_detected_as_a_new_session() {
+    let old = foreign_value(82);
+    let model = model_with(&old);
+    let before = model.lineages();
+    run(
+        &model,
+        Some(&old),
+        Request {
+            rng: &FixedRng::new(7),
+            lineage: 9,
+            principal: 1,
+            at_ms: VERIFIED_AT,
+            expires_at_ms: EXPIRY,
+        },
+    )
+    .expect("completed");
+    assert!(
+        model.take_calls() != [Call::Renew([ChangeKind::Issuance])],
+        "not a renewal"
+    );
+    assert!(!keeps_rows(&model, &before), "new row");
+}
+
+#[test]
+fn rng_failure_does_not_call_the_store() {
+    let old = foreign_value(83);
+    let model = model_with(&old);
+    let r = block_on(reauthenticate_session(
+        &model,
+        &FailingRng,
+        &RingSha,
+        ReauthTrigger::MaxAgeZero,
+        &presented(&old),
+        VERIFIED_AT,
+    ));
+    assert!(
+        r.err() == Some(SessionReauthError::Random(RngError::Unavailable)),
+        "rng error"
+    );
+    assert!(model.take_calls().is_empty(), "store untouched");
+    assert!(
+        authentication_of(&model, &old, VERIFIED_AT).auth_time_ms() == 100,
+        "unchanged"
+    );
+}
+
+#[test]
+fn unusable_sessions_are_invalid_and_stay_unchanged() {
+    let unknown = foreign_value(84);
+    let revoked = foreign_value(85);
+    let expired = foreign_value(86);
+    let model = Model::default();
+    model.add(&revoked, 1, EXPIRY, true);
+    model.add(&expired, 1, VERIFIED_AT, false);
+    let before = model.lineages();
+    for old in [&unknown, &revoked, &expired] {
+        let r = reauth(&model, ReauthTrigger::LoginRequested, old, VERIFIED_AT);
+        assert!(r.err() == Some(SessionReauthError::Invalid), "invalid");
+        assert!(keeps_rows(&model, &before), "no new row");
+    }
+    assert!(
+        authentication_of(&model, &expired, VERIFIED_AT - 1).auth_time_ms() == 100,
+        "unchanged"
+    );
+}
+
+// 同じ旧い値での 2 回目は拒否される。
+#[test]
+fn the_old_value_cannot_be_used_twice() {
+    let old = foreign_value(87);
+    let model = model_with(&old);
+    reauth(&model, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT).expect("first");
+    let second = reauth(&model, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT);
+    assert!(
+        second.err() == Some(SessionReauthError::Invalid),
+        "rejected"
+    );
+}
+
+#[test]
+fn store_failures_return_no_value_and_are_not_retried() {
+    for e in [
+        StoreError::Unknown,
+        StoreError::Retryable,
+        StoreError::Rejected(Rejection::AlreadyRegistered),
+    ] {
+        let old = foreign_value(88);
+        let model = Model::failing_renewal(e);
+        model.add(&old, 1, EXPIRY, false);
+        let r = reauth(&model, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT);
+        assert!(r.err() == Some(SessionReauthError::Store(e)), "store error");
+        assert!(
+            model.take_calls() == [Call::Renew([ChangeKind::Issuance])],
+            "no retry and no fallback"
+        );
+        assert!(
+            authenticated_at(&model, &old, VERIFIED_AT) == Ok(person(1)),
+            "unchanged"
+        );
+    }
+}
+
+// HOST-23: 操作を上書きしない保存先では失敗し、値を渡さない。
+#[test]
+fn a_store_without_renewal_fails_closed() {
+    let old = foreign_value(89);
+    let store = Unsupported(Model::default());
+    store.0.add(&old, 1, EXPIRY, false);
+    let r = reauth(&store, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT);
+    assert!(matches!(r, Err(SessionReauthError::Store(_))), "rejected");
+    assert!(store.0.take_calls().is_empty(), "nothing written");
+    assert!(
+        authenticated_at(&store.0, &old, VERIFIED_AT) == Ok(person(1)),
+        "unchanged"
+    );
+}
+
+#[test]
+fn debug_output_is_fixed() {
+    let hash = session_value_hash(&foreign_value(90), &RingSha).expect("non-empty");
+    let renewal = SessionRenewal::new(hash, VERIFIED_AT);
+    assert!(format!("{renewal:?}") == "SessionRenewal(..)", "fixed");
+    let error = SessionReauthError::Random(RngError::Unavailable);
+    assert!(format!("{error:?}") == "Random(Unavailable)", "fixed");
+}

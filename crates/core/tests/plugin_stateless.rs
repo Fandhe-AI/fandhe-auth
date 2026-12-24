@@ -8,6 +8,7 @@
 //!
 //! 限界: 模擬の合格は照合の仕組みが動くことの確認で、実物の Plugin の証拠ではない（未検証）。
 //! 走査は語の照合で、ブロックコメント・マクロ生成・外部 crate 内の状態は見えない。
+//! 例外の表 `ALLOWED` にあるファイルと語の組は数えないため、その中で増えた状態も見えない。
 //! 100 回は `PLG-21` の操作の回数で、要件の値ではない。〔モック〕の合格を確定の根拠にしない（`ACPT-7`）。
 //! 人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 
@@ -310,6 +311,45 @@ const DB_WORDS: [&str; 6] = [
     "rusqlite",
 ];
 
+/// 走査の例外（`crates/` からの相対パス, 語）。どちらも完全一致で、ワイルドカードは持たない。
+/// 根拠は Issue #5715 の 2026-12-24 の利用者の決定（JWKS の保持に使う型）。
+/// 期限の日付は置かず、対象のファイル・部品を足すとき、移すか消すとき、もとの仕様の行が変わるときに伺う（issuecomment-8018409772）。
+/// 代償: このファイルの中で同じ型の余計な状態が増えても、この検査では見つけられない。
+const ALLOWED: [(&str, &str); 4] = [
+    ("plugin-oidc/src/jwks/cache.rs", "Mutex"),
+    ("plugin-oidc/src/jwks/cache.rs", "AtomicU64"),
+    ("plugin-oidc/src/jwks/cache/tests.rs", "Mutex"),
+    ("plugin-oidc/src/jwks/cache/tests.rs", "AtomicU64"),
+];
+
+/// `rel`（`crates/` からの相対パス）のソースにある、例外を除いた禁止の語。
+/// 例外のファイルでは `static`（寿命の `'static` を除く）も数え、プロセス全体の状態を許さない。
+fn violations(rel: &str, src: &str) -> Vec<(String, usize)> {
+    let mut hits = scan(src);
+    hits.retain(|(w, _)| !ALLOWED.iter().any(|(p, a)| *p == rel && *a == w.as_str()));
+    if ALLOWED.iter().any(|(p, _)| *p == rel) {
+        // `static mut` は `scan` が数えた分と重なってもよい（0 件かだけを見る）。
+        let statics = words(src)
+            .into_iter()
+            .filter(|(w, _, lifetime)| w == "static" && !*lifetime);
+        hits.extend(statics.map(|(w, line, _)| (w, line)));
+    }
+    hits
+}
+
+fn crates_dir() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates ディレクトリが無い")
+}
+
+/// `crates/` からの相対パス（区切りは `/`）。
+fn relative(file: &Path) -> String {
+    let rel = file.strip_prefix(crates_dir()).expect("crates の外のパス");
+    let parts: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+    parts.join("/")
+}
+
 /// 識別子の列（語, 行番号, 直前が `'` か）。行頭が `//` の行は読み飛ばす。行をまたいで並べる。
 fn words(src: &str) -> Vec<(String, usize, bool)> {
     let mut out = Vec::new();
@@ -381,12 +421,9 @@ fn plg_21_scan_detects_each_forbidden_word() {
     assert!(scan("// Mutex と File の説明\nlet x = 1;").is_empty());
 }
 
-#[test]
-fn plg_21_plugin_sources_have_no_persistent_state() {
-    let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("crates ディレクトリが無い");
-    let mut crates: Vec<PathBuf> = fs::read_dir(crates_dir)
+/// `crates/plugin-*` のディレクトリと、その `src` の `*.rs`。0 件の空振りでは失敗する。
+fn plugin_crates() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut crates: Vec<PathBuf> = fs::read_dir(crates_dir())
         .expect("crates を読めない")
         .map(|e| e.expect("読めない項目").path())
         .filter(|p| {
@@ -407,10 +444,16 @@ fn plg_21_plugin_sources_have_no_persistent_state() {
         crates.len(),
         files.len()
     );
+    (crates, files)
+}
+
+#[test]
+fn plg_21_plugin_sources_have_no_persistent_state() {
+    let (_, files) = plugin_crates();
     let mut found = Vec::new();
     for f in &files {
         let src = fs::read_to_string(f).unwrap_or_else(|_| panic!("{} を読めない", f.display()));
-        for (w, line) in scan(&src) {
+        for (w, line) in violations(&relative(f), &src) {
             found.push(format!("{}:{line} {w}", f.display()));
         }
     }
@@ -421,5 +464,71 @@ fn plg_21_plugin_sources_have_no_persistent_state() {
     );
 }
 
+#[test]
+fn plg_21_state_exception_is_limited_to_path_and_word() {
+    const CACHE: &str = "plugin-oidc/src/jwks/cache.rs";
+    const TESTS: &str = "plugin-oidc/src/jwks/cache/tests.rs";
+    // 例外を増やすときは、この期待も直す必要がある。
+    let pairs = [
+        (CACHE, "Mutex"),
+        (CACHE, "AtomicU64"),
+        (TESTS, "Mutex"),
+        (TESTS, "AtomicU64"),
+    ];
+    assert_eq!(ALLOWED, pairs);
+    let allowed_src = "use std::sync::Mutex;\nuse core::sync::atomic::AtomicU64;";
+    for rel in [CACHE, TESTS] {
+        assert_eq!(violations(rel, allowed_src), [], "{rel}");
+    }
+    // 別のファイルへは広がらない。
+    for rel in [
+        "plugin-oidc/src/lib.rs",
+        "plugin-oidc/src/jwks.rs",
+        "plugin-oidc/src/cache.rs",
+        "plugin-oidc/src/jwks/cache/more.rs",
+        "plugin-oidc/src/jwks/cache.rs.rs",
+        "plugin-other/src/jwks/cache.rs",
+        "x/plugin-oidc/src/jwks/cache.rs",
+    ] {
+        assert_eq!(violations(rel, allowed_src).len(), 2, "{rel}");
+    }
+    // 例外のファイルでも、ほかの語は数える。
+    let others = STATE_WORDS
+        .iter()
+        .chain(DB_WORDS.iter())
+        .filter(|w| **w != "Mutex")
+        .chain(["AtomicU32", "AtomicBool", "AtomicUsize"].iter());
+    for w in others {
+        let src = format!("use x::{w};");
+        assert_eq!(violations(CACHE, &src).len(), 1, "{w}");
+    }
+    for rel in [CACHE, TESTS] {
+        for src in [
+            "static N: Mutex<u32> = Mutex::new(0);",
+            "pub(crate) static\n    N: AtomicU64 = AtomicU64::new(0);",
+            "static mut N: u32 = 0;",
+        ] {
+            assert!(!violations(rel, src).is_empty(), "{rel}: {src}");
+        }
+        assert_eq!(violations(rel, "fn f(x: &'static str) {}"), [], "{rel}");
+    }
+}
+
+#[test]
+fn plg_21_state_exception_is_still_used() {
+    // 使われなくなった例外（ファイルの移動・削除を含む）は残さない。
+    for (rel, word) in ALLOWED {
+        let src = fs::read_to_string(crates_dir().join(rel))
+            .unwrap_or_else(|_| panic!("{rel} を読めない"));
+        assert!(
+            scan(&src).iter().any(|(w, _)| w == word),
+            "{rel} の例外 {word} は使われていない"
+        );
+    }
+}
+
 #[path = "plugin_stateless/mutations.rs"]
 mod mutations;
+
+#[path = "plugin_stateless/network.rs"]
+mod network;

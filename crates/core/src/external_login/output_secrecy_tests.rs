@@ -186,6 +186,7 @@ fn exchange_surface(reg: &Registry) -> Vec<String> {
         OutboundError::Timeout,
         OutboundError::Unavailable,
         OutboundError::InvalidResponse,
+        OutboundError::Redirected,
     ] {
         // wildcard なしの網羅 match: 列挙子が増えたらここがコンパイルで失敗し、走査の漏れを検知する。
         match e {
@@ -193,7 +194,8 @@ fn exchange_surface(reg: &Registry) -> Vec<String> {
             | OutboundError::Tls
             | OutboundError::Timeout
             | OutboundError::Unavailable
-            | OutboundError::InvalidResponse => {}
+            | OutboundError::InvalidResponse
+            | OutboundError::Redirected => {}
         }
         outs.extend(error_surface(&e));
     }

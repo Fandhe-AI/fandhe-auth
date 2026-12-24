@@ -9,10 +9,34 @@ use std::fmt;
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
-use sqlx::{PgPool, Row};
+use sqlx::postgres::PgArguments;
+use sqlx::query::Query;
+use sqlx::{PgPool, Postgres, Row, Transaction};
+
+use crate::revocation::revoke_presented_in;
+
+/// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れる。
+/// 検証を外さず、止めた誤りは必ず rollback して `Unknown` で返す（DPOL-30〜32）。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionRotationFault {
+    /// 旧い行の失効の後、通知の記録の前。
+    AfterRevoke,
+    /// 通知の記録の後。
+    AfterNotice,
+    /// 新しい行の保存の後、commit の前。
+    AfterSave,
+}
+
+/// 入れ替えの注入の指定。既定の build では常に何も止めない。
+#[cfg(feature = "fault-injection")]
+pub(crate) type RotationStop = Option<SessionRotationFault>;
+#[cfg(not(feature = "fault-injection"))]
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RotationStop;
 
 const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
 const LINEAGE_UNIQUE_KEY: &str = "auth_sessions_session_lineage_id_key";
@@ -82,6 +106,15 @@ const REAUTH: &str = "WITH upd AS (\
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
     SELECT upd.row_id, k, $2 FROM upd CROSS JOIN unnest($3::text[]) AS k";
 
+/// 引き継ぐ再認証の値の入れ替えと記録を 1 文で書く。替えるのはハッシュと `auth_time`（小さくしない）だけ（SESS-12・SESS-18）。
+/// 提示値の鍵が条件なので、旧い値の 2 回目は 0 行。新旧が同じ鍵も 0 行（旧い値が残る成功を作らない）。
+const RENEW: &str = "WITH upd AS (\
+    UPDATE auth_sessions SET session_id_sha256 = $2, auth_time_ms = GREATEST(auth_time_ms, $3) \
+    WHERE session_id_sha256 = $1 AND $2::bytea <> $1::bytea \
+    AND revoked_at_ms IS NULL AND $3 < expires_at_ms RETURNING row_id) \
+    INSERT INTO session_change_records (session_row_id, kind, at_ms) \
+    SELECT upd.row_id, k, $3 FROM upd CROSS JOIN unnest($4::text[]) AS k";
+
 /// 読み取り専用。未失効かつ期限内の行だけ（AUDB-16）。
 const READ_AUTH: &str = "SELECT auth_time_ms, scope FROM auth_sessions \
     WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
@@ -140,17 +173,68 @@ pub(crate) fn presented_session_id(presented: &PresentedSession) -> SessionId {
 ///
 /// `presented_session_id` と同じ値になる（`SHA-256(hex(値の SHA-256))`）ので、作った行は提示値から既存の経路で引ける。
 /// 値と `SessionId` の関係（未決。TASK-213）を決めるものではない。平文も平文の 16 進も保存しない（SESS-2・SECR-23）。
-fn row_key_from_value_hash(hash: &SessionRecord) -> Vec<u8> {
+fn row_key_from_value_hash(hash: &SessionValueHash) -> Vec<u8> {
     // SECR-16: expose はハッシュ化の直前だけ。
-    let hex: String = hash
-        .value_hash()
-        .expose()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex: String = hash.expose().iter().map(|b| format!("{b:02x}")).collect();
     ring::digest::digest(&ring::digest::SHA256, hex.as_bytes())
         .as_ref()
         .to_vec()
+}
+
+/// [`INSERT_SESSION`] の束縛。`names` は記録の種別名。
+fn insert_query(row: &SessionRecord, names: Vec<String>) -> Query<'static, Postgres, PgArguments> {
+    sqlx::query(INSERT_SESSION)
+        .bind(row_key_from_value_hash(row.value_hash()))
+        .bind(row.lineage().as_bytes().to_vec())
+        .bind(row.created_at_ms())
+        .bind(row.auth_time_ms())
+        .bind(row.expires_at_ms())
+        .bind(row.last_active_at_ms())
+        .bind(row.revoked_at_ms())
+        .bind(row.principal().as_bytes().to_vec())
+        .bind(names)
+}
+
+/// 入れ替えで新しい行に書く記録の種別名（渡された順）。`Revocation` は旧い行の失効と一緒に書くので含めない。
+///
+/// `Issuance` か `Revocation` の欠け・未知の種別は `None`（HOST-11・HOST-12）。
+/// `Revocation` の重複も `None`（契約に定めが無いので参照実装の仮置き）。ほかの追加の記録は落とさない（HOST-11・AUDB-2）。
+fn rotation_new_row_kind_names(kinds: &[ChangeKind]) -> Option<Vec<String>> {
+    let revocations = kinds
+        .iter()
+        .filter(|k| **k == ChangeKind::Revocation)
+        .count();
+    if revocations != 1 || !kinds.contains(&ChangeKind::Issuance) {
+        return None;
+    }
+    kinds
+        .iter()
+        .filter(|k| **k != ChangeKind::Revocation)
+        .map(|k| kind_name(*k).map(str::to_owned))
+        .collect()
+}
+
+/// 入れ替えの文の並び。旧い行の失効・記録・通知の後に新しい行を書く。commit は呼び出し側。
+async fn rotate_statements(
+    tx: &mut Transaction<'static, Postgres>,
+    presented_hash: &[u8],
+    row: &SessionRecord,
+    names: Vec<String>,
+    stop: RotationStop,
+) -> Result<(), StoreError> {
+    revoke_presented_in(tx, presented_hash, row.created_at_ms(), stop).await?;
+    // 失効の記録は上で書く。残りの記録は、旧い行の一致の有無によらず新しい行に書く。
+    let n = names.len();
+    let r = insert_query(row, names)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    inserted_from_rows(r.rows_affected(), n)?;
+    #[cfg(feature = "fault-injection")]
+    if stop == Some(SessionRotationFault::AfterSave) {
+        return Err(StoreError::Unknown);
+    }
+    Ok(())
 }
 
 /// 作成の挿入行数（記録の件数ぶん）から契約の結果へ。種別 0 件・件数の不一致は成功にしない（HOST-11・AUDB-28）。
@@ -290,6 +374,44 @@ impl PgSessionStore {
             .map_err(|e| classify_sqlx(&e))
     }
 
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    #[cfg(feature = "fault-injection")]
+    pub fn rotate_session_with_notice_interrupted(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+        at: SessionRotationFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.rotate_with(presented, record, Some(at))
+    }
+
+    // 旧い行の失効・通知と新しい行の保存を 1 つのトランザクションで書く（SESS-10・AUDB-2・AUDB-62）。
+    // `install_revocation_schema` で表を作ってあることが前提。試験専用で、合格は確定に数えない（ACPT-7）。
+    fn rotate_with(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+        stop: RotationStop,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let hash = session_id_sha256(&presented_session_id(presented));
+        let (row, records) = record.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        async move {
+            // HOST-11・HOST-12: 受け付けない記録の組は DB に触れず失敗にする。
+            let names = rotation_new_row_kind_names(&kinds).ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            match rotate_statements(&mut tx, &hash, &row, names, stop).await {
+                Ok(()) => tx.commit().await.map_err(|e| classify_sqlx(&e)),
+                Err(e) => {
+                    // rollback の完了を待つ。drop だけに任せない（AUDB-62）。
+                    let _ = tx.rollback().await;
+                    Err(e)
+                }
+            }
+        }
+    }
+
     /// 試験の準備専用: 提示された値に対応する `SessionId`（`seed_session` などに渡す）。契約の操作ではない。
     pub fn session_id_for_presented(&self, presented: &PresentedSession) -> SessionId {
         presented_session_id(presented)
@@ -309,7 +431,6 @@ impl SessionStore for PgSessionStore {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         let pool = self.pool.clone();
         let (row, records) = record.into_parts();
-        let key = row_key_from_value_hash(&row);
         let names: Option<Vec<String>> = records
             .iter()
             .map(|r| kind_name(r.kind()).map(str::to_owned))
@@ -321,20 +442,52 @@ impl SessionStore for PgSessionStore {
             if n == 0 {
                 return Err(StoreError::Unknown);
             }
-            sqlx::query(INSERT_SESSION)
-                .bind(key)
-                .bind(row.lineage().as_bytes().to_vec())
-                .bind(row.created_at_ms())
-                .bind(row.auth_time_ms())
-                .bind(row.expires_at_ms())
-                .bind(row.last_active_at_ms())
-                .bind(row.revoked_at_ms())
-                .bind(row.principal().as_bytes().to_vec())
-                .bind(names)
+            insert_query(&row, names)
                 .execute(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))
                 .and_then(|r| inserted_from_rows(r.rows_affected(), n))
+        }
+    }
+
+    fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        self.rotate_with(presented, record, Default::default())
+    }
+
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let old_key = session_id_sha256(&presented_session_id(presented));
+        let (change, records) = renewal.into_parts();
+        let new_key = row_key_from_value_hash(change.value_hash());
+        let at_ms = change.at_ms();
+        let names: Option<Vec<String>> = records
+            .iter()
+            .map(|r| kind_name(r.kind()).map(str::to_owned))
+            .collect();
+        async move {
+            // HOST-12・HOST-11: 未知の種別・記録 0 件は DB に触れず失敗にする。
+            let names = names.ok_or(StoreError::Unknown)?;
+            let n = names.len();
+            if n == 0 {
+                return Err(StoreError::Unknown);
+            }
+            sqlx::query(RENEW)
+                .bind(old_key)
+                .bind(new_key)
+                .bind(at_ms)
+                .bind(names)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))
+                .and_then(|r| recorded_update_from_rows(r.rows_affected(), n))
         }
     }
 
@@ -650,6 +803,32 @@ mod tests {
     }
 
     #[test]
+    fn rotation_records_require_both_and_keep_extras() {
+        use ChangeKind::{Issuance, Link, Revocation};
+        for (kinds, want) in [
+            (&[Issuance, Revocation][..], &["issuance"][..]),
+            (&[Revocation, Issuance], &["issuance"]),
+            (&[Issuance, Revocation, Link], &["issuance", "link"]),
+            (&[Link, Revocation, Issuance], &["link", "issuance"]),
+            (&[Issuance, Issuance, Revocation], &["issuance", "issuance"]),
+        ] {
+            let names = rotation_new_row_kind_names(kinds).expect("accepted");
+            assert_eq!(names, want, "{kinds:?}");
+        }
+        for bad in [
+            &[][..],
+            &[Issuance],
+            &[Revocation],
+            &[Issuance, Issuance],
+            &[Issuance, Link],
+            &[Revocation, Link],
+            &[Issuance, Revocation, Revocation],
+        ] {
+            assert_eq!(rotation_new_row_kind_names(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn classify_branches() {
         assert_eq!(
             classify(Some("23505"), Some(UNIQUE_KEY)),
@@ -770,6 +949,31 @@ mod tests {
         }
         assert!(ASSIGN_SCOPE.contains("scope IS NULL"));
         assert!(!READ_AUTH.contains("UPDATE"));
+    }
+
+    #[test]
+    fn renew_sql_changes_only_value_hash_and_auth_time() {
+        let set = RENEW
+            .split("SET ")
+            .nth(1)
+            .unwrap()
+            .split(" WHERE")
+            .next()
+            .unwrap();
+        assert_eq!(
+            set,
+            "session_id_sha256 = $2, auth_time_ms = GREATEST(auth_time_ms, $3)"
+        );
+        for cond in [
+            "session_id_sha256 = $1",
+            "$2::bytea <> $1::bytea",
+            "revoked_at_ms IS NULL",
+            "$3 < expires_at_ms",
+        ] {
+            assert!(RENEW.contains(cond), "{cond}");
+        }
+        assert!(!RENEW.contains("now()"));
+        assert!(!RENEW.contains(';'));
     }
 
     #[test]

@@ -4,11 +4,11 @@
 //! `HOST-23`・`DPOL-47`。鍵は接続に登録した `jwks_uri` からだけ得る。トークンのヘッダの `jku`・`jwk`・
 //! `x5u`・`x5c` から取得先や鍵を作る口は、この crate のどこにも置かない。取得した鍵の集まりは取得元の接続に結ぶ。
 //!
-//! 満たさない部分: 取得先が許可リスト（`HOST-8`）の中にあることの検査は #5264（保留中）が受け持ち、
-//! この段では満たさない。この口は本番の経路に結線されておらず、結線の前に #5264 の検査と `TASK-743` の
-//! 検査済みの接続の型が要る（`RVPG-24`・`RVPG-26`・`RVPG-27`）。外向き通信の口を使う取得は
-//! [`OutboundJwksFetch`]、署名の検証と `kid` での選択は `signature`。
-//! 未知の `kid` は拒否する。取り直し（`D-2026-12-23-3`）の実装は #5715。
+//! 外向き通信の口を使う取得は [`OutboundJwksFetch`]（接続に絞った口だけを受け、送信の前に許可リストを通す。
+//! `HOST-8`）、署名の検証と `kid` での選択は `signature`。満たさない部分: 登録時に `jwks_uri` が許可リストの
+//! 中にあることの検査は `TASK-743`。この口は本番の経路に結線されておらず、結線の前にその検査済みの接続の型が要る
+//! （`RVPG-24`・`RVPG-26`・`RVPG-27`）。
+//! 保持・期限・未知の `kid` の取り直し（`D-2026-12-23-3`）は子 module `cache`（検証への結線は #5716。未実装）。
 //! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! ```
@@ -59,7 +59,7 @@ use core::fmt;
 use core::future::Future;
 
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
-use fandhe_auth_core::outbound_http::OutboundHttp;
+use fandhe_auth_core::outbound_http::{ConnectionOutbound, OutboundHttp};
 
 use crate::https_url::is_plain_https_url;
 use crate::outbound::get_once;
@@ -84,8 +84,7 @@ impl JwksUriLimits {
 /// （登録値に秘密値を載せる形を許さない）（`HOST-7` の TLS の前提と `SECR-25` に沿った、
 /// この repo の〔提案〕の締め。spec の値ではない）。許可リストの検査（`HOST-8`）は含まない。
 /// `FromStr`・`TryFrom<&str>`・`Deserialize` は実装しない。
-// TODO(#5264): 許可リストの検査（HOST-8）。
-// TODO(TASK-743): 検査を通した OIDC の接続の設定からだけ作る形にする。
+// TODO(TASK-743): 検査を通した OIDC の接続の設定（`jwks_uri` が許可リスト内。`PLG-42`・`HOST-8`）からだけ作る形にする。
 #[derive(Clone, PartialEq, Eq)]
 pub struct JwksUri(String);
 
@@ -224,21 +223,21 @@ impl fmt::Debug for ConnectionJwks {
 /// 鍵の取得の口。既定の実装つきのメソッドは置かない（`HOST-23`）。
 ///
 /// 実装する側の義務:
-/// 1. 渡された `uri` からだけ取得し、ほかの宛先へ送らない。応答の中身から宛先を足さない（`HOST-8`）。
+/// 1. 渡された `source` の `jwks_uri` からだけ取得し、ほかの宛先へ送らない。応答の中身から宛先を足さない（`HOST-8`）。
 /// 2. 本体の外向き通信の口を通し、独自の HTTP クライアントを持たない（`HOST-9`・`PLG-22`。隔離の保証ではない）。
 /// 3. リダイレクトを追わない（`HOST-7`）。
 /// 4. 打ち切り時間と応答サイズの上限を持ち、超えたら `Err` にする（`HOST-7` の (3)）。
-/// 5. 許可リスト内の宛先だけに接続する（`HOST-8`。検査は #5264 が受け持つまで実装側の義務）。
+/// 5. `source` の接続の許可リスト内の宛先だけに接続する（`HOST-8`。別の接続の口では送らない）。
 /// 6. 失敗は必ず `Err` で返し、空の集まりを成功として返さない。通信の失敗は
 ///    [`PluginError::IdpUnavailable`]、受けられない形の応答は [`PluginError::InvalidResponse`]（`PLG-31`・`PLG-38`）。
 ///
 /// トークンのヘッダの `jku`・`jwk`・`x5u`・`x5c` を取得先や鍵に使う口は置かない。
 // `dyn` での持ち方は `TASK-714` で未決。
 pub trait JwksFetch: Send + Sync {
-    /// `uri` から JWKS を取得する。
+    /// `source` の `jwks_uri` から JWKS を取得する。
     fn fetch(
         &self,
-        uri: &JwksUri,
+        source: &ConnectionKeySource,
     ) -> impl Future<Output = Result<JwksDocument, PluginError>> + Send;
 }
 
@@ -267,19 +266,18 @@ impl JwksFetchLimits {
 
 /// 外向き通信の口で JWKS を取得する [`JwksFetch`] の実装。GET を 1 回だけ送り、再試行もキャッシュもしない。
 ///
-/// - 前提: `http` は接続ごとの許可リストで絞った口（`HOST-8`）で、打ち切り時間と受信中の上限を持つ。
+/// - 前提: `http` は取得する接続に絞った口で、内側の実装が打ち切り時間と受信中の上限を持つ。
 /// - 戻り値: 200 で上限内の、鍵が 1 件以上ある JWKS の形の本文。
 /// - エラー: 通信の失敗と 5xx は `IdpUnavailable`。ほかの状態・大きさの超過・形の誤り・`kid` の重複は `InvalidResponse`。
-// TODO(#5264): 許可リストの検査（HOST-8）。
-// TODO(#5265): 接続ごとに絞った口を渡す（HOST-9・PLG-22）。
+///   別の接続の口と許可リスト外の取得先は、送らずに `IdpUnavailable`。
 pub struct OutboundJwksFetch<'a, H: ?Sized> {
-    http: &'a H,
+    http: &'a ConnectionOutbound<'a, H>,
     limits: JwksFetchLimits,
 }
 
 impl<'a, H: OutboundHttp + ?Sized> OutboundJwksFetch<'a, H> {
     /// 外向き通信の口と上限を指定して作る。
-    pub fn new(http: &'a H, limits: JwksFetchLimits) -> Self {
+    pub fn new(http: &'a ConnectionOutbound<'a, H>, limits: JwksFetchLimits) -> Self {
         Self { http, limits }
     }
 }
@@ -293,9 +291,10 @@ impl<H: ?Sized> fmt::Debug for OutboundJwksFetch<'_, H> {
 }
 
 impl<H: OutboundHttp + ?Sized> JwksFetch for OutboundJwksFetch<'_, H> {
-    async fn fetch(&self, uri: &JwksUri) -> Result<JwksDocument, PluginError> {
-        let url = uri.as_str().to_owned();
-        let response = get_once(self.http, url, self.limits.max_body_len).await?;
+    async fn fetch(&self, source: &ConnectionKeySource) -> Result<JwksDocument, PluginError> {
+        let url = source.jwks_uri().as_str().to_owned();
+        let max = self.limits.max_body_len;
+        let response = get_once(self.http, source.connection_id(), url, max).await?;
         let text = response.body().expose();
         // 壊れた応答や空の集まりを成功として返さない。
         ensure_key_set(text)?;
@@ -308,12 +307,18 @@ pub async fn fetch_connection_jwks<F: JwksFetch + ?Sized>(
     source: &ConnectionKeySource,
     fetcher: &F,
 ) -> Result<ConnectionJwks, PluginError> {
-    let document = fetcher.fetch(source.jwks_uri()).await?;
+    let document = fetcher.fetch(source).await?;
     Ok(ConnectionJwks {
         connection_id: source.connection_id().clone(),
         document,
     })
 }
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used once the verifier is wired (TASK-739)")
+)]
+mod cache;
 
 #[cfg(test)]
 mod tests;

@@ -49,6 +49,7 @@ fn host7_send_returns_each_error_kind() {
         OutboundError::Timeout,
         OutboundError::Unavailable,
         OutboundError::InvalidResponse,
+        OutboundError::Redirected,
     ] {
         assert_eq!(block_on(Failing(k).send(req())).unwrap_err(), k);
     }
@@ -82,6 +83,10 @@ fn outbound_error_display_has_kind_only() {
     assert_eq!(
         OutboundError::Timeout.to_string(),
         "outbound request timed out"
+    );
+    assert_eq!(
+        OutboundError::Redirected.to_string(),
+        "outbound response was a redirect"
     );
     assert_eq!(format!("{:?}", OutboundError::Denied), "Denied");
     fn is_err<E: std::error::Error + Send + Sync + 'static>() {}

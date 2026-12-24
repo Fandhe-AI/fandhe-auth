@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 12（TASK-714 (1/8)）。check-lib-deps.sh を使い捨ての workspace で実際に流す。
-# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。cargo が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
+# 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。cargo が要る（secret-deps の試験は python3 も）。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
 # 作業場所は repo の target/ の下（共有の /tmp の親の .cargo/config.toml を別の利用者に置かれて任意のコードが走るのを防ぐ。本体の check-lib-deps.sh と同じ理由）。
 # check-core-deps.sh（TASK-659 2/8）の試験も含む。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
@@ -63,7 +63,7 @@ ld_expect db sqlx-zz-synthetic
 ld_expect runtime tokio-zz-synthetic
 ld_expect host fandhe-zz-synthetic
 ld_expect "" aws-sdkx google faceboo twitte xaws-sdk-a xgoogle-a xfacebook xtwitter xazure_a xfandhe-auth-plugin-a xfandhe-backend-a xsqlx-a xtokio-a
-# lint.sh の実行の試験（#5164）: cargo と各検査（check-crate-deps.sh・check-openssl-vendored.sh・check-lib-deps.sh・check-db-deps.sh・check-openssl-roots.sh・check-openssl-direct.sh・check-jwt-backend.sh・check-jwt-features.sh・check-license-exceptions.sh・check-deny-settings.sh・check-core-deps.sh）をスタブにし、
+# lint.sh の実行の試験（#5164）: cargo と各検査（check-crate-deps.sh・check-openssl-vendored.sh・check-lib-deps.sh・check-db-deps.sh・check-openssl-roots.sh・check-openssl-direct.sh・check-jwt-backend.sh・check-jwt-features.sh・check-license-exceptions.sh・check-deny-settings.sh・check-core-deps.sh・check-secret-deps.sh・check-sign-deps.sh）をスタブにし、
 # どれも 0 なら lint.sh も 0、どれか 1 つが 1・2 を返すと lint.sh も失敗する。
 # 呼び出しが消える・`if false`・直前の `exit 0`・ヒアドキュメントで囲まれた形・`|| true` で効かなくなる変更を検出する。
 # `set +e` は検出しない（呼び出しが lint.sh の最後の行のとき、終了コードがそのまま返り挙動が変わらないため）。
@@ -71,7 +71,7 @@ ld_lint="${work_dir}/lint-fx"
 mkdir -p "${ld_lint}/scripts" "${ld_lint}/bin"
 cp "${HOOKS_DIR}/../lint.sh" "${HOOKS_DIR}/../lib.sh" "${ld_lint}/scripts/"
 # スタブは STUB_TARGET が自分の名前のときだけ STUB_RC で終わり、それ以外は 0 で終わる。
-for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-jwt-features check-license-exceptions check-deny-settings check-core-deps; do
+for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-jwt-features check-license-exceptions check-deny-settings check-core-deps check-secret-deps check-sign-deps; do
   # shellcheck disable=SC2016 # スタブ内で展開させるため単引用符のままにする
   printf '#!/usr/bin/env bash\n[ "${STUB_TARGET:-}" = "%s" ] && exit "${STUB_RC:-0}"\nexit 0\n' "${ld_s}" > "${ld_lint}/scripts/${ld_s}.sh"
 done
@@ -86,7 +86,7 @@ if [ "${ld_got}" -eq 0 ]; then
 else
   fail "lint.sh: all checks exit 0 -> lint.sh exit 0" "got ${ld_got}"
 fi
-for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-jwt-features check-license-exceptions check-deny-settings check-core-deps; do
+for ld_s in check-crate-deps check-openssl-vendored check-lib-deps check-db-deps check-openssl-roots check-openssl-direct check-jwt-backend check-jwt-features check-license-exceptions check-deny-settings check-core-deps check-secret-deps check-sign-deps; do
   for ld_rc in 1 2; do
     ld_got=0
     PATH="${ld_lint}/bin:${PATH}" STUB_TARGET="${ld_s}" STUB_RC="${ld_rc}" "${HOOK_BASH}" "${ld_lint}/scripts/lint.sh" > /dev/null 2>&1 || ld_got=$?
@@ -110,6 +110,13 @@ if grep -Fxq '"${DIR}/check-core-deps.sh"' "${HOOKS_DIR}/../lint.sh"; then
   pass "lint.sh calls check-core-deps.sh as a bare command line"
 else
   fail "lint.sh calls check-core-deps.sh as a bare command line" "line not found in scripts/lint.sh"
+fi
+# lint.sh が check-secret-deps.sh を呼ぶこと（TASK-686 3/6・DPOL-41）。上と同じ形（行全体の一致）。
+# shellcheck disable=SC2016 # lint.sh の行をそのまま（展開せず）探す
+if grep -Fxq '"${DIR}/check-secret-deps.sh"' "${HOOKS_DIR}/../lint.sh"; then
+  pass "lint.sh calls check-secret-deps.sh as a bare command line"
+else
+  fail "lint.sh calls check-secret-deps.sh as a bare command line" "line not found in scripts/lint.sh"
 fi
 # lint.sh が check-db-deps.sh を呼ぶこと（TASK-663 4/4・DPOL-7）。上と同じ形（行全体の一致）。
 # shellcheck disable=SC2016 # lint.sh の行をそのまま（展開せず）探す
@@ -460,5 +467,124 @@ rm -f "${ld_fx}/scripts/search-llm-deny.txt"
 cd_run "SECR-28 cannot inspect: deny table missing" 2 "deny table missing"
 cp "${HOOKS_DIR}/../search-llm-deny.txt" "${ld_fx}/scripts/"
 printf '[package]\nname = "mid"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n%s = { path = "../%s" }\n' "${ld_bad}" "${ld_bad}" > "${ld_fx}/crates/mid/Cargo.toml"
+
+# (10) check-secret-deps.sh（TASK-686 3/6・DPOL-41）: 専用の使い捨て workspace で本物のスクリプトを流す。python3 が要る。
+sd_fx="${ld_root}/secret-deps-fx"
+
+# sd_pkg <dir> <package 名> <追加の本文>
+sd_pkg() {
+  mkdir -p "${sd_fx}/$1/src"
+  printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2021"\n%s\n' "$2" "$3" > "${sd_fx}/$1/Cargo.toml"
+  : > "${sd_fx}/$1/src/lib.rs"
+}
+sd_edge='[dependencies]
+fandhe-auth-secret = { path = "../secret" }'
+# sd_reset: 合格する形の workspace を作り直す。
+sd_reset() {
+  local c
+  rm -rf "${sd_fx}"
+  mkdir -p "${sd_fx}/scripts"
+  cp "${HOOKS_DIR}/../lib.sh" "${HOOKS_DIR}/../check-lib-deps.sh" "${HOOKS_DIR}/../check-secret-deps.sh" "${sd_fx}/scripts/"
+  printf '[workspace]\nmembers = ["crates/*"]\nresolver = "3"\n' > "${sd_fx}/Cargo.toml"
+  sd_pkg crates/secret fandhe-auth-secret ""
+  for c in core client db-tests; do sd_pkg "crates/${c}" "fandhe-auth-${c}" "${sd_edge}"; done
+  sd_pkg crates/backend fandhe-auth-backend ""
+  sd_pkg ext/fx-extra fx-extra ""
+}
+sd_lock() {
+  rm -f "${sd_fx}/Cargo.lock"
+  (cd "${sd_fx}" && env HOME="${real_home}" cargo generate-lockfile --offline > /dev/null 2>&1)
+}
+# sd_check <名前> <期待の終了状態> <期待する出力の断片> [引数...]: Cargo.lock は作り直さない。
+sd_check() {
+  local name="$1" want="$2" frag="$3" rc=0 out
+  shift 3
+  out="$(cd "${sd_fx}" && env HOME="${real_home}" "${HOOK_BASH}" scripts/check-secret-deps.sh "$@" 2>&1)" || rc=$?
+  if [ "${rc}" -eq "${want}" ] && [[ "${out}" == *"${frag}"* ]]; then
+    pass "secret-deps: ${name}"
+  else
+    fail "secret-deps: ${name}" "expected exit ${want} with '${frag}', got ${rc}: ${out}"
+  fi
+}
+
+if command -v python3 > /dev/null 2>&1; then
+  sd_reset; sd_lock
+  sd_check "OK: backend without an edge is reported only" 0 "reference fandhe-auth-backend: no edge (not counted as a pass)"
+  sd_check "cannot inspect: arguments are rejected" 2 "usage:" extra
+  # 何も出さず 0 で終わる python3 は合格にしない。
+  sd_fake="${ld_root}/secret-deps-fake"
+  mkdir -p "${sd_fake}"
+  printf '#!/bin/sh\nexit 0\n' > "${sd_fake}/python3"
+  chmod +x "${sd_fake}/python3"
+  sd_rc=0
+  sd_out="$(cd "${sd_fx}" && env HOME="${real_home}" PATH="${sd_fake}:${PATH}" "${HOOK_BASH}" scripts/check-secret-deps.sh 2>&1)" || sd_rc=$?
+  if [ "${sd_rc}" -eq 2 ] && [[ "${sd_out}" == *"metadata checker did not run"* ]]; then
+    pass "secret-deps: cannot inspect: silent python3"
+  else
+    fail "secret-deps: cannot inspect: silent python3" "got ${sd_rc}: ${sd_out}"
+  fi
+
+  sd_reset
+  sd_pkg crates/secret fandhe-auth-secret '[dependencies]
+fx-extra = { path = "../../ext/fx-extra" }'
+  sd_lock
+  sd_check "NG: direct unlisted dependency" 1 "violation: fandhe-auth-secret -> fx-extra"
+
+  sd_reset
+  sd_pkg ext/serde serde '[dependencies]
+fx-extra = { path = "../fx-extra" }'
+  sd_pkg crates/secret fandhe-auth-secret '[dependencies]
+serde = { path = "../../ext/serde" }'
+  sd_lock
+  sd_check "NG: transitive unlisted dependency" 1 "violation: fandhe-auth-secret -> fx-extra"
+
+  # 許可の表の名前（木に出るがビルドされないもの）でも、直接の宣言と serde の derive は落とす。
+  sd_reset
+  sd_pkg ext/syn syn ""
+  sd_pkg crates/secret fandhe-auth-secret '[dependencies]
+syn = { path = "../../ext/syn" }'
+  sd_lock
+  sd_check "NG: direct declaration of a listed name" 1 "fandhe-auth-secret declares syn directly"
+
+  sd_reset
+  sd_pkg ext/serde serde '[features]
+derive = []'
+  sd_pkg crates/secret fandhe-auth-secret '[dependencies]
+serde = { path = "../../ext/serde", features = ["derive"] }'
+  sd_lock
+  sd_check "NG: serde derive feature" 1 "enables an unlisted feature of serde"
+
+  sd_reset
+  sd_pkg ext/tokio tokio ""
+  sd_pkg crates/secret fandhe-auth-secret '[dependencies]
+tokio = { path = "../../ext/tokio", optional = true }'
+  sd_lock
+  sd_check "NG: forbidden dependency behind a non-default feature" 1 "violation: fandhe-auth-secret -> tokio [runtime]"
+
+  sd_reset
+  sd_pkg crates/client fandhe-auth-client ""
+  sd_lock
+  sd_check "NG: missing edge from client" 1 "fandhe-auth-client has no normal dependency"
+
+  sd_reset
+  sd_pkg crates/client fandhe-auth-client '[dependencies]
+fandhe-auth-secret = { package = "fx-extra", path = "../../ext/fx-extra" }'
+  sd_lock
+  sd_check "NG: another package renamed to the secret crate" 1 "fandhe-auth-client renames fx-extra"
+
+  sd_reset; sd_lock
+  sd_pkg crates/secret fandhe-auth-secret '[dependencies]
+fx-extra = { path = "../../ext/fx-extra" }'
+  sd_check "cannot inspect: stale Cargo.lock" 2 "cannot inspect"
+
+  sd_reset
+  rm -rf "${sd_fx}/crates/db-tests"
+  sd_lock
+  sd_check "cannot inspect: db-tests is missing" 2 "fandhe-auth-db-tests not found"
+elif [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+  fail "secret-deps: python3 is required in CI" "missing prerequisite"
+else
+  echo "ok - secret-deps # SKIP python3 not found (not counted as a pass)"
+fi
 
 finish "part 12"

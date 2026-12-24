@@ -8,14 +8,15 @@ use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_secret::SecretString;
 
-use super::{CompletedLogin, SessionAuthError, SessionCreateError};
+use super::record_passkey_reauthentication;
+use super::{CompletedLogin, SessionAuthError, SessionCreateError, SessionReauthError};
 use super::{authenticate_presented_session, complete_login_session, session_value_hash};
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, CredentialId, NewCredential, NewRecoveryCode,
     PresentedRecoveryCode, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
     SessionAuthentication, SessionId, SessionLineageId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRevocation, SessionScope,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
     SessionScopeAssignment, SessionStore, StoreError,
 };
 use crate::dpop::thumbprint::Sha256Port;
@@ -76,11 +77,13 @@ impl Row {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Call {
+pub(super) enum Call {
     Authenticate,
     Insert(ChangeKind),
     /// 1 操作の回転。記録の種別を順に持つ。
     Rotate([ChangeKind; 2]),
+    /// 引き継ぐ再認証の値の入れ替え。
+    Renew([ChangeKind; 1]),
 }
 
 const ROTATE: Call = Call::Rotate([ChangeKind::Issuance, ChangeKind::Revocation]);
@@ -91,18 +94,37 @@ pub(crate) struct Model {
     calls: Mutex<Vec<Call>>,
     insert_error: Option<StoreError>,
     rotate_error: Option<StoreError>,
+    renew_error: Option<StoreError>,
+    /// 値の入れ替えで行を足す（新しい行を作らないことの陰性対照）。
+    adds_row_on_renewal: bool,
     /// 失効を無視する（陰性対照）。
     ignores_revocation: bool,
     /// 行の無い提示値を新しい本人の行として採用する（セッション固定の陰性対照）。
     adopts_presented: bool,
     /// 復旧のスコープを通常と読ませる（スコープの検査の陰性対照）。
     reads_recovery_as_standard: bool,
+    /// 再認証の記録で復旧のスコープを通常に書き換える（再認証の陰性対照）。
+    widens_on_reauthentication: bool,
 }
 
 impl Model {
     pub(crate) fn ignoring_revocation() -> Self {
         Self {
             ignores_revocation: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn failing_renewal(e: StoreError) -> Self {
+        Self {
+            renew_error: Some(e),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn adding_row_on_renewal() -> Self {
+        Self {
+            adds_row_on_renewal: true,
             ..Self::default()
         }
     }
@@ -121,6 +143,13 @@ impl Model {
         }
     }
 
+    pub(crate) fn widening_on_reauthentication() -> Self {
+        Self {
+            widens_on_reauthentication: true,
+            ..Self::default()
+        }
+    }
+
     /// ほかの陰性対照に失効の無視を重ねる。
     pub(crate) fn also_ignoring_revocation(mut self) -> Self {
         self.ignores_revocation = true;
@@ -131,11 +160,23 @@ impl Model {
         self.calls.lock().unwrap().push(call);
     }
 
-    fn take_calls(&self) -> Vec<Call> {
+    pub(super) fn take_calls(&self) -> Vec<Call> {
         std::mem::take(&mut *self.calls.lock().unwrap())
     }
 
-    fn add(&self, value: &SecretString, principal: u8, expires_at_ms: i64, revoked: bool) {
+    /// 行の系譜 ID（行の順）。行数の確認にも使う。
+    pub(super) fn lineages(&self) -> Vec<Vec<u8>> {
+        let rows = self.rows.lock().unwrap();
+        rows.iter().map(|r| r.lineage.clone()).collect()
+    }
+
+    pub(super) fn add(
+        &self,
+        value: &SecretString,
+        principal: u8,
+        expires_at_ms: i64,
+        revoked: bool,
+    ) {
         let hash = session_value_hash(value, &RingSha).expect("non-empty");
         let mut rows = self.rows.lock().unwrap();
         let lineage = vec![200, rows.len() as u8];
@@ -242,6 +283,47 @@ impl SessionStore for Model {
         ready(result)
     }
 
+    // 照合・重複の確認・入れ替えを 1 回のロックの中で行い、失敗なら何も変えない。
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (renewal, records) = renewal.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
+        self.record(Call::Renew(kinds.try_into().expect("one record")));
+        let old = Self::presented_row(presented);
+        let new = row_id(renewal.value_hash().expose());
+        let mut rows = self.rows.lock().unwrap();
+        let duplicate = rows.iter().any(|r| r.id.expose() == new.expose());
+        let found = rows
+            .iter()
+            .position(|r| r.id.expose() == old.expose() && r.live(renewal.at_ms()));
+        let result = match (self.renew_error, found) {
+            (Some(e), _) => Err(e),
+            (None, None) => Err(StoreError::Rejected(Rejection::Expired)),
+            (None, Some(_)) if duplicate => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
+            (None, Some(i)) => {
+                rows[i].id = new;
+                rows[i].auth_time_ms = rows[i].auth_time_ms.max(renewal.at_ms());
+                if self.adds_row_on_renewal {
+                    let extra = Row {
+                        id: old,
+                        lineage: vec![203, rows.len() as u8],
+                        principal: rows[i].principal.clone(),
+                        expires_at_ms: rows[i].expires_at_ms,
+                        revoked: true,
+                        auth_time_ms: renewal.at_ms(),
+                        scope: None,
+                    };
+                    rows.push(extra);
+                }
+                Ok(())
+            }
+        };
+        ready(result)
+    }
+
     fn authenticate_session(
         &self,
         presented: &PresentedSession,
@@ -281,11 +363,31 @@ impl SessionStore for Model {
         ready(Err(StoreError::Unknown))
     }
 
+    // 有効な行の `auth_time` だけを大きい方へ進める。期限・値は変えず、スコープは陰性対照の指定時だけ変える。
     fn record_session_reauthentication(
         &self,
-        _: Recorded<SessionReauthentication>,
+        reauthentication: Recorded<SessionReauthentication>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (a, _) = reauthentication.into_parts();
+        let result = match self
+            .rows
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r.id.expose() == a.id().expose() && r.live(a.at_ms()))
+        {
+            Some(r) => {
+                r.auth_time_ms = r.auth_time_ms.max(a.at_ms());
+                if self.widens_on_reauthentication
+                    && r.scope == Some(SessionScope::RecoveryPasskeyRegistration)
+                {
+                    r.scope = Some(SessionScope::Standard);
+                }
+                Ok(())
+            }
+            None => Err(StoreError::Rejected(Rejection::Expired)),
+        };
+        ready(result)
     }
 
     // 次の 2 操作は `calls` に記録しない（呼び出し列の検査の対象外）。
@@ -518,14 +620,40 @@ pub(crate) fn grant_standard(model: &Model, value: &SecretString, now_ms: i64) {
         .expect("assigned");
 }
 
+/// `value` で認証し、本番の入口で再認証の時刻の記録を試みる。
+pub(crate) fn attempt_reauthentication(
+    model: &Model,
+    value: &SecretString,
+    at_ms: i64,
+) -> Result<(), SessionReauthError> {
+    let value = presented(value);
+    let session =
+        block_on(authenticate_presented_session(model, Some(&value), at_ms)).expect("live");
+    block_on(record_passkey_reauthentication(model, &session, at_ms))
+}
+
+/// `value` の行の認証時刻とスコープ。
+pub(crate) fn authentication_of(
+    model: &Model,
+    value: &SecretString,
+    now_ms: i64,
+) -> SessionAuthentication {
+    let id = Model::presented_row(&presented(value));
+    block_on(model.session_authentication(&id, now_ms))
+        .expect("read")
+        .expect("live")
+}
+
 fn rejected(model: &Model, value: &SecretString) -> bool {
     authenticated(model, value) == Err(SessionAuthError::Invalid)
 }
 
 /// 完了を続けて行い、毎回値が新しく、最新の値だけが認証できれば `true`。
 fn each_completion_renews(model: &Model) -> bool {
+    // seed は系譜 ID も兼ねるので `u8`。
+    const ROUNDS: u8 = 100;
     let mut values: Vec<SecretString> = Vec::new();
-    for seed in 1..=4u8 {
+    for seed in 1..=ROUNDS {
         let new = complete(model, values.last(), seed).expect("completed");
         if values.iter().any(|v| v.expose() == new.expose()) {
             return false;
@@ -673,8 +801,8 @@ fn insert_failure_without_a_presented_value_returns_no_value() {
     );
 }
 
-/// 回転の操作を持たない保存先（既定の実装）。
-struct Unsupported(Model);
+/// 回転と値の入れ替えの操作を持たない保存先（既定の実装）。
+pub(super) struct Unsupported(pub(super) Model);
 
 #[cfg(test)]
 impl SessionStore for Unsupported {

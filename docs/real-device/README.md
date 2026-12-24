@@ -30,9 +30,12 @@ spec の本文は写さず ID で引く。正は spec repo の `04-behavior/` �
 | ファイル | 内容 | 状態 |
 |---|---|---|
 | `README.md` | 入口・目次・全体の様式 | 作成済み（#225） |
-| [preparation.md](preparation.md) | 構成の準備 | 骨子を作成済み（#225）。機材の節は未作成（#228） |
-| `procedures.md` | 画面向けの手順 | 未作成（#226） |
-| `record-form.md` | 記録票の様式 | 未作成（#227） |
+| [preparation.md](preparation.md) | 構成の準備 | 骨子を作成済み（#225）。機材の節を作成済み（#228） |
+| [procedures.md](procedures.md) | 画面向けの手順の入口（共通の決まり、統合の方針、出典の対応表） | 作成済み（#226） |
+| [procedures/passkey.md](procedures/passkey.md) | Cookie と passkey の手順 | 作成済み（#226） |
+| [procedures/sso-session-csrf.md](procedures/sso-session-csrf.md) | SSO・適合性テスト・セッション・CSRF の手順 | 作成済み（#226） |
+| [procedures/recovery-agent.md](procedures/recovery-agent.md) | 買い替え・復旧・エージェントの承認の手順 | 作成済み（#226） |
+| [record-form.md](record-form.md) | 記録票の様式（空欄） | 様式を作成済み（#227） |
 
 ## 手順の様式
 
@@ -48,10 +51,10 @@ spec の本文は写さず ID で引く。正は spec repo の `04-behavior/` �
 | 操作 | 人が行う操作 |
 | 期待 | ID で引く。緩めない |
 | 数える件数 | ID で引く |
-| 記録する欄 | `record-form.md`（未作成。#227）の欄 |
+| 記録する欄 | [record-form.md](record-form.md) の欄 |
 | 成り立たないときの扱い | 記録の仕方と、次に進むかどうか |
 
-雛形（実際の手順は `procedures.md` に書く）:
+雛形（実際の手順は `procedures/` のファイルに書く）:
 
 | 項目 | 記入 |
 |---|---|
@@ -72,13 +75,14 @@ spec の本文は写さず ID で引く。正は spec repo の `04-behavior/` �
 - できなかった手順は「未実施」と書き、合格に数えない。
 - 期待と違う結果は、期待を緩めずにそのまま記録する。逆戻りの提案の扱いは [../status-change/scope-rule.md](../status-change/scope-rule.md) を引く。
 - Safari で案 A の登録・ログインが成り立たないときの扱いは、`ACPT-8` と `PKEY-8`（移管済み）を引く。
-- 記録の欄は [../status-change/record-format.md](../status-change/record-format.md) の〔人の操作〕の欄と食い違わせない。欄の定義は記録票（#227）で行う。
+- 記録の欄は [../status-change/record-format.md](../status-change/record-format.md) の〔人の操作〕の欄と食い違わせない。欄の定義は [record-form.md](record-form.md) が持つ。
 - 組込み先が流す実施の記録の原本は、次の 6 項目を持つ（`D-2026-12-07-6`・`D-2026-12-07-7`）: 固定した本体の版（commit）、段ごとの ID と合否、ブラウザと authenticator の組と組ごとの回数、〔仮想〕〔人の操作〕〔実機〕の印、実施日、受け取りの記録の置き場。
-- auth の照合の記録は、本体の版・段ごとの合否・照合の日付・判定者の 4 項目である（`D-2026-12-07-7`）。印は合否の値に添える（`D-2026-12-07-8`。書き方は `D-2026-12-08-3` と `D-2026-12-09-2` の (3)(Z-04)）。記録票（#227）はこれらの項目と印を落とさない。
+- auth の照合の記録は、本体の版・段ごとの合否・照合の日付・判定者の 4 項目である（`D-2026-12-07-7`）。印は合否の値に添える（`D-2026-12-07-8`。書き方は `D-2026-12-08-3` と `D-2026-12-09-2` の (3)(Z-04)）。[record-form.md](record-form.md) は組込み先の原本の 6 項目に当たる欄と印の欄を持つ。照合の記録の照合の日付と判定者の欄は置かない（同「受け取りの記録との対応」）。
+  - この 4 項目は照合の記録（置き場は `D-2026-12-09-2` の (3)(Z-02)）の側が持つ。そちらで落とさない。
 
 ## 項目を足すタスク
 
-- `TASK-295`（SSO）と `TASK-345`（再認証）は、「手順の様式」に沿って `procedures.md` と記録票（`record-form.md`。#227）に項目を足す。
+- `TASK-295`（SSO）と `TASK-345`（再認証）は、「手順の様式」に沿って `procedures/` の該当するファイル（`TASK-295` は `sso-session-csrf.md` の CG1-9、`TASK-345` は同じファイルの CG1-10）と記録票（[record-form.md](record-form.md) の「手順ごとの追加の欄」）に項目を足す。
 - [../harness/handle-less-login.md](../harness/handle-less-login.md) の 14 節はこの手順書に未差し込みで、差し込みは人の作業として残る。
 - `TASK-155`・`TASK-173`・`TASK-189`・`TASK-242`・`TASK-537` は移管済みで、この repo では足さない。
 
