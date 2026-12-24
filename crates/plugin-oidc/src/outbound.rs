@@ -41,7 +41,8 @@ pub(crate) async fn get_once<H: OutboundHttp + ?Sized>(
 // `OutboundError` は `non_exhaustive`。未知の種別も必ず誤りにする。
 fn plugin_error(error: OutboundError) -> PluginError {
     match error {
-        OutboundError::InvalidResponse => PluginError::InvalidResponse,
+        // 絞った口は 3xx を `Redirected` で返す。5xx 以外の非 200 の応答と同じに扱う。
+        OutboundError::InvalidResponse | OutboundError::Redirected => PluginError::InvalidResponse,
         _ => PluginError::IdpUnavailable,
     }
 }

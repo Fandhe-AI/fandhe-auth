@@ -159,6 +159,7 @@ fn plg_31_maps_every_outbound_error() {
         (OutboundError::Timeout, PluginError::IdpUnavailable),
         (OutboundError::Unavailable, PluginError::IdpUnavailable),
         (OutboundError::InvalidResponse, PluginError::InvalidResponse),
+        (OutboundError::Redirected, PluginError::InvalidResponse),
     ] {
         let fake = Fake::fail(error);
         assert_eq!(run(&fake).unwrap_err(), want, "{error:?}");
