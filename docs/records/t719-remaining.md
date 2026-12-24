@@ -16,7 +16,7 @@
 | --- | --- | --- | --- | --- |
 | (1) 依存の監査 | 3 章の `deps-audit`・`scheduled.yml`・`lint` の中の依存の検査 | この段で手元でも流した（7 章） | 定期の監査の結果はマージを止めない | `TASK-680`・`TASK-681` |
 | (2) 互換性検査（`LIB-8`） | 3 章の `api-diff` と手元の検査 | CI は cargo-semver-checks だけ | 署名の変化の補完は CI に無い。未結線の検査がある | `TASK-717` |
-| (3) 契約テスト（`LIB-11`・`LIB-12`） | 4 章 | 一部は CI で流れる | `LIB-12` の 3 種類がそろって外から流せる形ではない | `TASK-718`・`TASK-743` |
+| (3) 契約テスト（`LIB-11`・`LIB-12`） | 4 章 | 一部は CI で流れる | `LIB-12` の 3 種類がそろって外から流せる形ではない。`crates/core` の中だけのストレージ契約・ポート契約は外から流せない（4 章） | `TASK-718`・`TASK-743` |
 | 本体の repo だけで流せる | 上の 3 つ | 7 章の範囲で流れた | 7 章の未検証 | - |
 | 運用を外へ移しても削除されない | 上の 3 つ | 今は repo にある | 将来の削除が無いことは一覧では示せない | - |
 
@@ -75,13 +75,16 @@ workspace の `publish` は `false`。組込み先が契約テストを取得す
 | 種類 | 置き場 | CI で流れるか | 組込み先が外から流せるか | 行の ID | 追う TASK |
 | --- | --- | --- | --- | --- | --- |
 | ストレージ契約 | `crates/db-tests`（`contract`・`runner::run_cases`） | `make test`（偽の実装・変異・メモリ実装） | 公開のケース表はある。表ごとに要る準備の trait がある | `LIB-11`・`LIB-13` | `TASK-718` |
+| `core` の中だけのストレージ契約（`ApiKeyStore`） | `crates/core/src/api_key/store_contract_tests.rs`（`cfg(test)`） | `make test` | 流せない（trait は `pub(crate)`） | `LIB-11`・`LIB-12` | `TASK-718` |
+| `core` の中だけのストレージ契約（進行中の状態の保存先 `FlowStateStore`） | `crates/core/src/external_login/flow_store_contract_tests.rs`（`cfg(test)`）。参照実装向けに同じケース ID の表を持つ試験が `crates/adapter-pg/tests/flow_state_contract_pg.rs`（core の trait にはつないでいない） | core 側は `make test`。参照実装側は `#[ignore]` で `make it-db`（手元） | 流せない（trait は `pub(crate)`） | `LIB-11`・`LIB-12` | `TASK-718` |
 | 第三者に見立てた crate からの利用 | `db-tests` に依るのは `crates/minimal-host`・`crates/adapter-pg`。`LIB-11` の操作の別の試験用 crate は見つけていない | - | 欠け | `LIB-11` | `TASK-718` |
 | PostgreSQL の参照実装 | `crates/adapter-pg/tests` | Docker が要る `#[ignore]` の試験は `make it-db`（手元）。CI の `it-db-ci` では流れない。`#[ignore]` でない試験は `make test` で流れる | 参照実装の試験で、組込み先向けの口ではない | `LIB-11` | - |
-| 依存ポートの契約 | `crates/core/src` の `ports`・`secret_provider`・`outbound_http`・`auth_event_sink`・`host_authorizer` の `*contract_tests`（`cfg(test)`） | `make test` | 流せない | `LIB-12`・`HOST-24` | `TASK-718` |
+| 依存ポートの契約 | `crates/core/src` の `ports`・`secret_provider`・`outbound_http`・`auth_event_sink`・`host_authorizer` の `*contract_tests` と、`dpop/port_contract_tests.rs`（DPoP の口。trait は `pub(crate)`）（いずれも `cfg(test)`） | `make test` | 流せない | `LIB-12`・`HOST-23`〜`HOST-25` | `TASK-718` |
 | 外部ログイン Plugin の契約の組 | 組と実行器は無い（模擬 Plugin は `crates/minimal-host/src/mock_plugin.rs`。版の表の試験は別にある） | 無い | 無い | `LIB-12`・`PLG-36`・`PLG-44`・`LIB-10` | `TASK-718`・`TASK-743` |
 | 同居と分離の比較 | `crates/minimal-host/tests/placement.rs`（2/6） | `make test` | 本体の repo の試験。流したのは一部の表だけ | `LIB-17` | `TASK-719` |
 
-`crates/core` の `*contract_tests` には上の 5 つの module 以外の内部の契約（`api_key`・`dpop`・`status_observer` ほか）もある。
+`crates/core` の `*contract_tests` には、上の表と 5 章の `status_observer` のほかに、`api_key/flow_contract_tests`・
+`approval_confirmation`・`session_list_display` のものがある。本体の中の流れ・判定の試験と読み、表の行に分けていない。外からは流せない。
 
 ## 5. 一覧 (C) 観測の契約
 
@@ -92,7 +95,7 @@ workspace の `publish` は `false`。組込み先が契約テストを取得す
 | 中心 | `observe`・`probe` と観測の型（名前は仮称） | `crates/core/src/status_observer.rs`。module は非公開。`auth_event_sink` を経て公開されるのは `InstanceId`・`HaltEventDetail` だけ | `RVPG-62` | `TASK-786`（#5685） |
 | 中心 | 発行の停止の観測とイベント | 同上と `auth_event_sink` の停止の開始・終了の種別 | `AVLB-39` | `TASK-786` |
 | 中心の契約テスト | `status_observer/contract_tests.rs`（`cfg(test)`） | `make test`。外からは流せない | `RVPG-62`・`AVLB-39` | `TASK-786`・`TASK-718` |
-| 関連 | 停止の間の観測が返ること | 専用の置き場は確かめていない | `AVLB-24` | 確かめていない |
+| 関連 | 停止の間の観測が返ること | 専用の置き場は確かめていない | `AVLB-24` | `TASK-552` |
 | 関連 | イベントの口と、出してよい情報 | `pub mod auth_event_sink` | `HOST-10`〜`HOST-13` | `TASK-724` |
 
 本体は観測できる事実を返すところまで。HTTP の表現・途絶の検知・警報・集計は組込み先の担当。
@@ -110,9 +113,9 @@ workspace の `publish` は `false`。組込み先が契約テストを取得す
 | 項目 | 行の ID | 追う TASK |
 | --- | --- | --- |
 | (A) 依存の監査と禁止の依存 | `LIB-18`・`LIB-2`・`DPOL-33`〜`DPOL-35` | `TASK-679`〜`TASK-681`・`TASK-714` |
-| (A) 公開 API の互換性 | `LIB-18`・`LIB-8`〜`LIB-10`・`LIB-22` | `TASK-717` |
-| (B) 契約テスト | `LIB-18`・`LIB-11`〜`LIB-13`・`HOST-24`・`PLG-36`・`PLG-44` | `TASK-718`・`TASK-743` |
-| (C) 観測の契約 | `RVPG-62`・`AVLB-39`・`AVLB-24`・`HOST-10`〜`HOST-13` | `TASK-786`・`TASK-724`（`AVLB-24` は確かめていない） |
+| (A) 公開 API の互換性 | `LIB-18`・`LIB-1`・`LIB-3`・`LIB-8`〜`LIB-10`・`LIB-22` | `TASK-717` |
+| (B) 契約テスト | `LIB-18`・`LIB-11`〜`LIB-13`・`HOST-23`〜`HOST-25`・`PLG-36`・`PLG-44` | `TASK-718`・`TASK-743` |
+| (C) 観測の契約 | `RVPG-62`・`AVLB-39`・`AVLB-24`・`HOST-10`〜`HOST-13` | `TASK-786`・`TASK-724`・`TASK-552`（`AVLB-24`） |
 | 配備の形に依らないこと | `LIB-17` | `TASK-719` |
 
 行の中で分かれる行には、行ごとに本体に残る部分と外へ移る部分がある。行の実行がすべて外へ移るとは読まない。
