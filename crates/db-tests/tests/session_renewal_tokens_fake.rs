@@ -6,7 +6,7 @@ use fandhe_auth_core::db_contract::{
     IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession, PrincipalId,
     PrincipalSessionSummary, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
     RefreshRotationOutcome, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
     SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
@@ -55,6 +55,7 @@ enum Mode {
 }
 
 struct Session {
+    standard: bool,
     hash: [u8; 32],
     /// 通るままになっている旧い値。
     stale: Option<[u8; 32]>,
@@ -161,12 +162,13 @@ impl Fake {
         let i = st
             .sessions
             .iter()
-            .position(|s| s.hash == old && s.live(at))
+            .position(|s| s.hash == old && s.live(at) && s.standard)
             .ok_or_else(expired)?;
         if self.mode == Mode::RevokeAndCopy {
             let row = &mut st.sessions[i];
             row.revoked = true;
             let copy = Session {
+                standard: true,
                 hash: new,
                 stale: None,
                 principal: row.principal.clone(),
@@ -284,6 +286,7 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, _) = record.into_parts();
         self.state.lock().unwrap().sessions.push(Session {
+            standard: false,
             hash: r.value_hash().expose(),
             stale: None,
             principal: r.principal().as_bytes().to_vec(),
@@ -357,9 +360,19 @@ impl SessionStore for Fake {
 
     fn assign_session_scope(
         &self,
-        _: Recorded<SessionScopeAssignment>,
+        assignment: Recorded<SessionScopeAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (change, _) = assignment.into_parts();
+        let out = self
+            .state
+            .lock()
+            .unwrap()
+            .sessions
+            .iter_mut()
+            .find(|r| id_of(r.hash) == change.id().expose())
+            .map(|r| r.standard = change.scope() == SessionScope::Standard)
+            .ok_or_else(expired);
+        ready(out)
     }
 
     fn session_authentication(

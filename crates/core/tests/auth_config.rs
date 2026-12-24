@@ -26,6 +26,57 @@ fn new_leaves_undecided_values_unset() {
     assert_eq!(c.outbox_lease(), None);
 }
 
+/// SESS-19・SESS-20・SESS-39・PKEY-12・OPRV-24・CLM-20: 時間の欄の初期値。
+#[test]
+fn new_has_default_time_values() {
+    let c = AuthConfig::new();
+    assert_eq!(c.session_idle_timeout(), Duration::from_secs(3_600));
+    assert_eq!(c.session_touch_interval(), Duration::from_secs(60));
+    assert_eq!(c.reauth_window(), Duration::from_secs(300));
+    assert_eq!(c.passkey_state_ttl(), Duration::from_secs(300));
+    assert_eq!(c.pending_authz_ttl(), Duration::from_secs(600));
+    assert_eq!(c.clock_skew(), Duration::from_secs(5));
+    assert_eq!(c.rp_iat_future_tolerance(), None);
+}
+
+/// 時間の欄の `with_*` は当該の欄だけを変える。
+#[test]
+fn time_setters_change_only_their_field() {
+    let d = Duration::from_secs(42);
+    let base = AuthConfig::new();
+
+    let c = base.clone().with_session_idle_timeout(d);
+    assert_eq!(c.session_idle_timeout(), d);
+    assert_eq!(
+        c.with_session_idle_timeout(Duration::from_secs(3_600)),
+        base
+    );
+
+    let c = base.clone().with_session_touch_interval(d);
+    assert_eq!(c.session_touch_interval(), d);
+    assert_eq!(c.with_session_touch_interval(Duration::from_secs(60)), base);
+
+    let c = base.clone().with_reauth_window(d);
+    assert_eq!(c.reauth_window(), d);
+    assert_eq!(c.with_reauth_window(Duration::from_secs(300)), base);
+
+    let c = base.clone().with_passkey_state_ttl(d);
+    assert_eq!(c.passkey_state_ttl(), d);
+    assert_eq!(c.with_passkey_state_ttl(Duration::from_secs(300)), base);
+
+    let c = base.clone().with_pending_authz_ttl(d);
+    assert_eq!(c.pending_authz_ttl(), d);
+    assert_eq!(c.with_pending_authz_ttl(Duration::from_secs(600)), base);
+
+    let c = base.clone().with_clock_skew(d);
+    assert_eq!(c.clock_skew(), d);
+    assert_eq!(c.with_clock_skew(Duration::from_secs(5)), base);
+
+    let c = base.with_rp_iat_future_tolerance(d);
+    assert_eq!(c.rp_iat_future_tolerance(), Some(d));
+    assert_eq!(c.max_partition(), None);
+}
+
 /// AMTH-8・LIFE-63: コードの長さの既定は 6、文字集合は数字だけ。
 #[test]
 fn new_has_default_delivered_code_format() {

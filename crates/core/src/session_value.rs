@@ -8,7 +8,7 @@
 //! 再認証の時刻の記録の入口は `record_passkey_reauthentication`（TASK-213 5/8。`SESS-13`）。
 //! 引き継ぐ再認証で値を替える入口は `reauthenticate_session`（TASK-219 1/8。`SESS-12`）。
 //! 絶対期限の長さの検査は `lifetime`（TASK-223 1/8。`SESS-18`）。
-//! 復旧で入ったセッションは引き継ぐ形の対象外（`SESS-12` の (6)・`LIFE-29`）で、その拒否はまだ無い。
+//! 復旧で入ったセッションは引き継ぐ形の対象外で、保存先の書き込みが通常のスコープだけを受ける（`SESS-12` の (6)・`LIFE-29`）。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
 
 pub(crate) mod lifetime;
@@ -227,7 +227,8 @@ pub(crate) async fn authenticate_presented_session<S: SessionStore>(
 /// 再認証の失敗。値を持たない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionReauthError {
-    /// 未知・失効済み・期限切れ（区別しない。`THRT-25`）。
+    /// 未知・失効済み・期限切れ・復旧セッション・スコープ未保存（区別しない。`THRT-25`）。
+    /// 引き継げないので、呼び出し側は新しいログインを求める（`SESS-12` の (6)）。
     Invalid,
     /// 新しい値の乱数の失敗。ストアは呼ばない（`HOST-2`）。
     Random(RngError),
@@ -240,12 +241,13 @@ pub(crate) enum SessionReauthError {
 /// - 前提: UV を伴う assertion の検証の後にだけ、その完了時刻を渡して呼ぶ（`PKEY-7`）。AI・自動処理が呼ぶ経路を作らない（`HAPR-1`・`HAPR-3`）。
 ///   検証した credential の本人が `session` の本人（`session.principal()`）と一致することは呼び出し側が確かめる（この関数は確かめない。`TASK-194`）。
 /// - 呼ばない場面: 最初の passkey の登録（`PKEY-42`・`IDLK-24`）と外部ログインの step-up（`IDLK-5`・`IDLK-17`）。
-/// - 不変: 値は回転せず（回転は `reauthenticate_session`）、スコープも確かめず、復旧セッションは通常に広がらない（`LIFE-29`）。
+/// - 不変: 値は回転しない（回転は `reauthenticate_session`）。通常のスコープ以外は保存先が同じ操作の中で拒否し、
+///   何も書かない（`LIFE-29`・`AUDB-2`）。
 /// - 未決: 記録の種別（`Issuance` は仮置き。追跡先は未定で決める人は利用者）、名前と置き場（`LIB-15`）。置いただけで `SESS-13` を満たしたことにはならない（`ACPT-7`）。
 ///
 /// # Errors
 ///
-/// 該当なし・ストアの失敗。
+/// 該当なし・通常のスコープでない・ストアの失敗。
 pub(crate) async fn record_passkey_reauthentication<S: SessionStore>(
     store: &S,
     session: &AuthenticatedSession,
@@ -275,14 +277,13 @@ pub(crate) enum ReauthTrigger {
 ///
 /// - 前提: UV を伴う assertion の検証の後にだけ呼ぶ（`PKEY-7`）。本人の一致は呼び出し側が確かめる。AI・自動処理が呼ぶ経路を作らない（`HAPR-1`・`HAPR-3`）。
 /// - 戻り値: 保存に成功したときだけ新しい平文。失敗・未対応の保存先では値を渡さず、再試行しない。
-/// - 結線の禁止: 復旧セッションの拒否はまだ無い。#1119 が済むまで本番の経路に結線しない（`LIFE-29`）。
+/// - スコープ: 保存先が保存済みの通常のスコープだけを入れ替える（`LIFE-29`）。ログインの完了は保存しないので、呼び出し側が先に保存する。
 /// - 記録: 同じ単位で `ChangeKind::Reauthentication` を 1 件渡す（`SESS-12`・`HOST-11`）。
 /// - 未決: 値と `SessionId` の関係（`TASK-213`）、名前と置き場（`LIB-15`）。置いただけで `SESS-12` を満たしたことにはならない（`ACPT-7`）。
 ///
 /// # Errors
 ///
-/// 乱数の失敗・該当なし・ストアの失敗。
-// TODO(TASK-219): 復旧セッションの拒否を足す（#1119）。
+/// 乱数の失敗・該当なし・通常のスコープでない・ストアの失敗。
 pub(crate) async fn reauthenticate_session<S: SessionStore>(
     store: &S,
     rng: &dyn Rng,

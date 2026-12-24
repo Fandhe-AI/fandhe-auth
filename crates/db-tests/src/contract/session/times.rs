@@ -6,6 +6,7 @@
 //! 失敗の理由は段の名前・件数だけで、提示値・ハッシュ・セッション ID・本人を出さない（SECR-23〜27）。
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `SESS-13` の確定にも数えない（ACPT-7）。
 
+use super::assign_standard_scope;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded, Rejection,
@@ -87,6 +88,7 @@ async fn login<S: SessionStore + SessionValueHashSource>(
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
         .map_err(|_| "insert not ok".to_owned())?;
+    assign_standard_scope(store, &p, created_at_ms).await?;
     Ok(p)
 }
 
