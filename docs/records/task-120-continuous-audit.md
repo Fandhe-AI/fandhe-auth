@@ -151,19 +151,23 @@ DPOL から引き直すと次のとおり。
 | 実行の段・道具の版 | job summary | ログの `audit-run: stage: no-fetch` と版の step | 足りる |
 | 実行の結果 | スクリプトが決めた値（`scheduled-audit: result: `）。`audit-run: result: ` の写しではない | `audit-run: result: ` | 足りる。どちらの行かを添える |
 | 期限・設定・前提の確認 | job summary | ログの `audit-run: ` の各行 | 足りる |
-| 不変 | `unchanged` 以外は「changed か unreadable（ログの行を見る）」にまとめる | ログの `audit-run: invariant: ` | 足りる |
+| 不変 | 行の値が `unchanged` だけなら `unchanged`、ほかの値があれば「changed か unreadable（ログの行を見る）」、行が無ければ「未確認」 | ログの `audit-run: invariant: ` | 足りる |
 | run ID・job ID・イベント | run の情報 | run の情報 | 様式に欄は無い。下の 3 で添える |
 
 - 定期の job summary には、様式に無い「実行の種類」「起動した ref」「合格しなかった検査」が付く。
-- 未記録の扱いに違いが 1 つある。様式は「必要な行が無い」ときに取得日を未記録とする。`scheduled-audit.sh` は、監査の段で `audit-run: db commit: ` の行が無いとき、取得の段の commit と取得日時を残す（この場合は合格にしない）。この段ではスクリプトを直さない。
+- 様式の「未記録の規則」と `scheduled-audit.sh` の扱いは次の点で違う（この段でスクリプトを読んだ範囲で、網羅は示さない）。この段ではスクリプトを直さない。
+  - 2 つの commit が一致しないときなどに、スクリプトが未記録にするのは取得の段の commit・取得日時・取得日。実行の段の DB の commit は、行の値が読めればそのまま出す。
+  - 監査の段で `audit-run: db commit: ` の行の値が読めないときは、取得の段の commit と取得日時を残す（この場合は合格にしない）。
+  - 様式は理由を 1 行添えるが、job summary は理由の行を書かない。
 - job summary が画面に出ることは未検証（根拠は `scheduled-audit.sh` と `scripts/hooks/test-hooks-33.sh`）。
 - `record-form.md` の「空の表」は、「例外の期限の確認」の行の欠けと、不変の行の古い値（未確認）を直した。
 
 ### 3. 実行を引く形〔提案〕
 
-`task-680-deps-audit-ci.md` の 6/6「引用した結果」の表に、同じ commit の `lint` の列を足す。
+`task-680-deps-audit-ci.md` の 6/6「引用した結果」の表にならい、advisory DB と取得日時の列を分け、同じ commit の `lint` の列を加えた形で引く（そのファイルは変えない）。
 
-- 引くのは根拠に使う run だけで、毎日の値を repo に書き写さない（`D-2026-12-24-1` の (3)(l)）。
+- 定期の記録は実行のログと実行の要約に残り、90 日より前の日ごとの記録は残さない（`D-2026-12-24-1` の (3)(l)）。
+- 引くのは根拠に使う run だけで、毎日の値を repo に書き写さない（Claude の案で、決定ではない）。
 - 訓練と、`main` 以外の ref で起動した定期の実行は、repo の定期の監査として引かない。
 - 「同じ commit の `lint`」は `D-2026-12-22-10` の (3)(m) の条件のための列で、確かめていなければ「未確認」と書く。条件の確かめは #1093 が行う。
 
