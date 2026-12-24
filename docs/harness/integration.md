@@ -60,6 +60,17 @@ console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentC
 - 接続情報は `EndpointHandle`（共有のハンドル）で渡す。試験が `Database::endpoint_handle()` を先に取り、Host へ
   構築時に渡す。起動前と停止後は `None`。URL の形（userinfo 付き）の接続文字列は作らない。
 
+## 後処理での DB 全体の取り出し（TASK-510 1/8）
+
+試験の後に認証 DB の全体をテキストで取り出し、秘密値の走査の面（`SurfaceKind::DbDump`）にする（`SECR-6`）。
+
+1. `Box` に入れる前に `Database::dump_handle()` を取る。
+2. 起動して試験を流し、試験が持つ接続プールを閉じる。
+3. `running.stop_with(|| collect_db_dump(&dump))` で面と停止の結果を受ける。Database 以外を停止した後、Database を停止する前に取り出す。
+
+停止の後・取り出しの失敗・途切れでは、面は検査不能（終了コード 2）になる。走査は呼び出し元が `secret_scan` の口で行う。
+範囲と限界は `docs/records/task-510-db-backup-scan.md`。
+
 ## CI との関係
 
 CI の runner に DB は無い。Docker を使う試験は `#[ignore]` にして `make test` から分け（「ignored」と数えられ、

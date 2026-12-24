@@ -23,6 +23,7 @@
 //! ログの経路別の捕獲と誤りの応答の見本の収集は [`secret_scan`] の `collect`（TASK-518 2/6。SECR-23・SECR-26）。
 //! 監査の応答と stub の記録の収集は [`secret_scan`] の `collect_store`（TASK-518 3/6。SECR-23・SECR-26）。
 //! console の stub の保存先（受けた答え・配送の記録・注入の記録）の収集は [`secret_scan`] の `collect_console`（TASK-518 5/6。SECR-23・SECR-26）。
+//! 認証 DB 全体のダンプの面は [`secret_scan`] の `collect_db_dump`（TASK-510 1/8。SECR-6）。後処理では `stop_with` から呼ぶ。
 //! 使い方と構成の下書きは `docs/harness/integration.md`、手順どおりのサンプルは `tests/sample.rs`。
 
 #![forbid(unsafe_code)]
