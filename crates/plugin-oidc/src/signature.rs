@@ -2,7 +2,7 @@
 //!
 //! 根拠: `PLG-8` の (1)(2)(5)(6)・`DPOL-47`・`SECR-11`。暗号の計算は口 [`JwsVerifyPort`] に任せ、この crate では書かない。
 //! 口・関数・結果の型は crate 内だけで、検証を外す実装を外から差し込めない。本番の口の実装は置かない
-//! （暗号 crate の採否と置き場は未決。`DPOL-10`・`DPOL-11`・`LIB-15`。受け先は `TASK-739`）。
+//! （暗号 crate の採否と置き場は未決。`DPOL-10`・`DPOL-11`・`LIB-15`。受け先は #7561）。
 //!
 //! 方式はトークンの `alg` から選ばない。口の実装が 1 つの方式に固定し、接続の設定の固定値（`SignatureInput::alg`）・
 //! 口・ヘッダの三者が完全一致するものだけ受ける。JWK の `alg` は、あれば一致を求める拒否にだけ使う。
@@ -178,7 +178,54 @@ impl Jwk {
 
 /// 取得した本文が、検証で読める形の JWKS かだけを確かめる（形の誤りは `InvalidResponse`）。
 pub(crate) fn ensure_key_set(text: &str) -> Result<(), PluginError> {
-    parse_jwks(text).map(drop)
+    key_ids(text).map(drop)
+}
+
+/// 検証で読める形の JWKS にある `kid` の一覧（形の誤りは `InvalidResponse`）。`use`・`alg` で使えない鍵も含む。
+pub(crate) fn key_ids(text: &str) -> Result<Vec<String>, PluginError> {
+    let keys = parse_jwks(text)?;
+    Ok(keys
+        .iter()
+        .filter_map(|k| k.kid().map(str::to_owned))
+        .collect())
+}
+
+/// [`check_token`] の戻り値。欄を持つ型は作らず、呼び出し側のローカルへ分けて受ける。
+type Checked<'a> = (Header, SecretString, &'a str, Vec<u8>);
+
+/// 分割 → 復号 → ヘッダの検査 → ヘッダの `alg` と固定値の一致。返すのはヘッダ・ペイロード・
+/// 受け取ったままの `header.payload`・署名で、どれも署名の検証の前の信頼しない値。
+///
+/// ペイロードは復号の直後に秘密値の型で包み（`SECR-33`）、後の拒否でも drop で消去する
+/// （最善努力。`SECR-22`）。
+fn check_token<'a>(token: &'a str, fixed_alg: &str) -> Option<Checked<'a>> {
+    let parts = split_compact(token)?;
+    let header = decode_segment(parts.header)?;
+    let payload = SecretString::new(String::from_utf8(decode_segment(parts.payload)?).ok()?);
+    let signature = decode_segment(parts.signature)?;
+    let header = parse_header(&header)?;
+    if header.alg != fixed_alg {
+        return None;
+    }
+    Some((header, payload, parts.signing_input, signature))
+}
+
+/// 鍵の取得を起こしてよいトークンなら、その `kid` を返す。それ以外は `Signature`。
+///
+/// 返る `kid` は未検証の値で、鍵の一覧との完全一致にだけ使う（取得先・ログ・誤りに使わない）。
+pub(crate) fn requested_kid<P: JwsVerifyPort + ?Sized>(
+    input: &SignatureInput<'_>,
+    port: &P,
+) -> Result<String, PluginError> {
+    let rejected = PluginError::Signature;
+    let fixed_alg = input.alg().as_str();
+    if fixed_alg != port.alg() {
+        return Err(rejected);
+    }
+    let (header, payload, ..) = check_token(input.token().expose(), fixed_alg).ok_or(rejected)?;
+    // この経路はペイロードを使わない。ここで捨てる（秘密値の型の drop が消去する）。
+    drop(payload);
+    Ok(header.kid)
 }
 
 // TODO(TASK-743): keys の件数の上限を受けて、超過を InvalidResponse で拒否する（本文の上限は取得の実装が見る）。
@@ -239,15 +286,8 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
         return Err(rejected);
     }
     let token = input.token().expose();
-    let parts = split_compact(token).ok_or(rejected)?;
-    let header = decode_segment(parts.header).ok_or(rejected)?;
-    let payload = decode_segment(parts.payload).ok_or(rejected)?;
-    let signature = decode_segment(parts.signature).ok_or(rejected)?;
-    let Header { kid, alg } = parse_header(&header).ok_or(rejected)?;
-    if alg != input.alg().as_str() {
-        return Err(rejected);
-    }
-    let payload = String::from_utf8(payload).map_err(|_| rejected)?;
+    let (Header { kid, alg }, payload, signing_input, signature) =
+        check_token(token, input.alg().as_str()).ok_or(rejected)?;
     let keys = parse_jwks(jwks.document().as_str())?;
     let mut matches = keys.iter().filter(|k| k.kid() == Some(kid.as_str()));
     let key = matches.next().ok_or(rejected)?;
@@ -263,12 +303,12 @@ pub(crate) fn verify_id_token_signature<P: JwsVerifyPort + ?Sized>(
     {
         return Err(rejected);
     }
-    port.verify(&selected, parts.signing_input.as_bytes(), &signature)
+    port.verify(&selected, signing_input.as_bytes(), &signature)
         .map_err(|_| rejected)?;
     Ok(VerifiedSignature {
         connection_id: input.connection_id().clone(),
         alg,
-        payload: SecretString::new(payload),
+        payload,
     })
 }
 

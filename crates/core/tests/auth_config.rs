@@ -42,6 +42,16 @@ fn new_has_default_logout_token_times() {
     assert_eq!(c.logout_receiver_clock_skew(), Duration::from_secs(5));
 }
 
+/// SESS-18: 認証セッションの絶対期限の既定値は 24 時間。
+#[test]
+fn new_has_default_session_absolute_lifetime() {
+    let c = AuthConfig::new();
+    assert_eq!(
+        c.session_absolute_lifetime(),
+        Duration::from_secs(24 * 60 * 60)
+    );
+}
+
 #[test]
 fn default_equals_new() {
     assert_eq!(AuthConfig::default(), AuthConfig::new());
@@ -97,6 +107,13 @@ fn with_setters_change_only_their_field() {
     assert_eq!(c.logout_receiver_clock_skew(), d);
     assert_eq!(
         c.with_logout_receiver_clock_skew(Duration::from_secs(5)),
+        base
+    );
+
+    let c = base.clone().with_session_absolute_lifetime(d);
+    assert_eq!(c.session_absolute_lifetime(), d);
+    assert_eq!(
+        c.with_session_absolute_lifetime(Duration::from_secs(24 * 60 * 60)),
         base
     );
 

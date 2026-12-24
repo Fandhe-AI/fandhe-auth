@@ -402,6 +402,7 @@ pub use revocation::{
     OutboxEntryId, OutboxJti, OutboxSenderId, PrincipalRevocation, PrincipalSessionsRevocation,
     RevocationStore, outbox_lease_expires_at_ms,
 };
+pub(crate) use revocation::{OutboxLeaseError, outbox_lease_ms};
 pub use session::{
     AuthenticatedSession, PresentedSession, PrincipalSessionSummary, SessionId, SessionRevocation,
     SessionStore,

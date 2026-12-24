@@ -5,6 +5,9 @@
 # （判定は起動元の run ではなく最新の run で行う。仕様は Fandhe-AI/actions の main-red-issue/README.md）。
 # success 以外は failure・cancelled・timed_out・skipped なども起票する（入力で抑止できない）。
 # CI の push の run は集約ジョブ `ci-complete` が `always()` で必ず動くため、run 全体が skipped にはならない。
+# action の後の checkout と呼び出しの 2 step で、open の通知の Issue に担当者がいなければ Fandhe-Nancy を付ける（処理は
+# scripts/assign-main-red-issue.sh。通知が人に届くように。#7724。利用者の決定 2026-12-24）。API が失敗を返して付けられないときは job は失敗させず、警告を残す。応答が返らないときはジョブの時間切れに
+# なりうるが、知らせの Issue は前の step で作成済み。checkout が失敗すると job は赤になる（付与は走らない）。担当者をわざと外しても、赤が続けば次の通知で付け直す。
 # 品質ゲートではないため ci-complete の needs にも required status checks にも入れない。
 # 規約上の位置づけ（ci.yml に置かない理由・needs に入れない理由）は .claude/rules/github-actions.md の
 # 「main の赤の通知（main-red-notify.yml）」の節。
@@ -13,10 +16,12 @@
 # - 特権トリガーを PR のコードと組み合わせない（AGENTS.md の workflow_run・pull_request_target の項）:
 #   workflow_run は既定ブランチ（main）の版のこのファイルで動く。ジョブの if で、監視する workflow の ID・
 #   起動元が push・ブランチが main・同じリポジトリの 4 つをすべて満たすときだけ動かす（PR・fork の PR・
-#   fork の main という名前のブランチ・schedule・workflow_dispatch の run の完了では動かない）。checkout をせず、
-#   PR・起動元の run の成果物・コードを取り込まない。外部入力を run: に展開しない（run: を持たない）。
+#   fork の main という名前のブランチ・schedule・workflow_dispatch の run の完了では動かない）。checkout するのは
+#   既定ブランチ（main）の版だけ（ref を渡さない。persist-credentials: false）で、PR・起動元の run の成果物・コードを
+#   取り込まない。run: は式（起動元の run・PR の値を含む）を展開せず、スクリプトが API から読む値で使うのは Issue の番号と
+#   担当者の有無だけ（本文は目印の 1 行目の照合にだけ使う）。
 # - 書き込み権限は最小（AGENTS.md の書き込み権限の過剰な付与の項）: トップは {}。ジョブは main-red-issue が
-#   要る 3 つだけ（actions: read = run の一覧、contents: read = ブランチの ref の読み取り、
+#   要る 3 つだけ（actions: read = run の一覧、contents: read = ブランチの ref の読み取りと checkout、
 #   issues: write = Issue とラベルの作成・更新・close）。contents・pull-requests への書き込みは与えない。
 #   secrets は使わない（github.token のみ）。
 # - アクションの参照（AGENTS.md のアクションを SHA で固定していない項）: 自組織の Fandhe-AI/actions は composite
@@ -24,18 +29,19 @@
 #   例外を撤回した）。入力は workflow-id（必須）・workflow-name・branch（既定 main）の 3 つで、
 #   Issue の操作に `gh` と github.token だけを使う。
 # - 信頼の境界（github-actions.md の「信頼の境界と汚染を疑ったとき」）: workflow_run は main のスコープで動くが、
-#   このジョブはキャッシュを復元も保存もしない。動くのは上の action だけ。
+#   このジョブはキャッシュを復元も保存もしない。動くのは上の action・actions/checkout・main の版のスクリプトだけ。
 #
 # 監視する workflow の ID は `gh api repos/Fandhe-AI/fandhe-auth/actions/workflows/ci.yml --jq '.id, .name, .path'`
-# で読んだ値（399642103 = `CI`。2026-11-28）。if と workflow-id の両方に同じ値を書く（起動元の ID を渡すと、
-# 同じ名前の別の workflow も通るため）。ci.yml を作り直して ID が変わったら両方を書き換え、ci.yml の `name:` を
+# で読んだ値（399642103 = `CI`。2026-11-28）。このファイルの 3 か所（ジョブの if・action の
+# workflow-id・付与の step の env の WORKFLOW_ID）に同じ値を書く（起動元の ID を渡すと、同じ名前の別の workflow も通るため。
+# スクリプトは ID を持たず env から受ける）。ci.yml を作り直して ID が変わったら 3 か所とも書き換え、ci.yml の `name:` を
 # 変えたら `workflows:` と `workflow-name` も同時に直す（名前で購読しているため、直さないと黙って起動しなくなる）。
 # 監視する ci.yml の on.push は branches: [main] で絞り、tags を持たない（main-red-issue の前提）。
 #
 # concurrency は付けない（待機枠の置き換えで新しい run の完了通知が取り消され、取りこぼすため）。
 # runs-on は org の軽量ランナーの public 用（gha-light-public）。GitHub ホステッドの同時実行の枠を空けるため（軽量の job に限る許可。
 # 条件は Fandhe-AI/actions の docs/runner-policy.md §3。承認済み 2026-12-10。.claude/rules/github-actions.md の例外 3）。
-# 使うのは gh と github.token だけで、secrets・checkout・PR のコードは扱わない。
+# 使うのは gh・github.token・main の版の checkout で、secrets と PR のコードは扱わない。
 
 name: main-red-notify
 
@@ -62,6 +68,22 @@ jobs:
       issues: write
     steps:
       - uses: Fandhe-AI/actions/main-red-issue@latest
+        id: red
         with:
           workflow-id: '399642103'
           workflow-name: CI
+      # 担当者を付けるスクリプトを、既定ブランチ（main）の版で取る。ref を渡さない（workflow_run の既定の checkout は main の先端で、
+      # 起動元の run の sha・PR の ref を使わない）。知らせの Issue は前の step で作成済みで、この step が失敗すると job は赤になる。
+      - name: Checkout
+        if: contains(fromJSON('["opened","already-open","updated"]'), steps.red.outputs.result)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assign the open main red issue
+        if: contains(fromJSON('["opened","already-open","updated"]'), steps.red.outputs.result)
+        shell: bash --noprofile --norc -p -e -o pipefail {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WORKFLOW_ID: '399642103' # 上の if・workflow-id と同じ値
+        run: bash -p scripts/assign-main-red-issue.sh

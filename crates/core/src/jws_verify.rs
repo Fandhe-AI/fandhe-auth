@@ -357,6 +357,10 @@ mod encoding_negative_tests;
 #[cfg(test)]
 mod exp_boundary_tests;
 #[cfg(test)]
+mod external_iss_rejection_tests;
+#[cfg(test)]
+mod external_iss_tests;
+#[cfg(test)]
 mod external_typ_tests;
 #[cfg(test)]
 mod forbidden_header_tests;
@@ -391,6 +395,10 @@ mod org_id_policy;
 mod org_id_policy_tests;
 #[cfg(test)]
 mod parse_panic_tests;
+#[cfg(test)]
+mod provider_token_bulk_tests;
+#[cfg(test)]
+mod provider_token_claim_shape_tests;
 mod signature_stage;
 #[cfg(test)]
 mod signature_stage_tests;

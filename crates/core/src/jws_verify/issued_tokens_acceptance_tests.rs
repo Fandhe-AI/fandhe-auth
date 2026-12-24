@@ -21,7 +21,7 @@ use crate::jws_issue::issued_tokens::{IssuedSet, IssuedToken, issue_provider_tok
 /// 1 区画の件数。要件の値ではない。
 const PER_CELL: usize = 100;
 /// 生成器の期限の長さ（秒）。期限切れの対照の時刻に使う。
-const LIFETIME_SECS: u64 = 120;
+pub(super) const LIFETIME_SECS: u64 = 120;
 
 /// `aws-lc-rs` で実際に検証する RS256 の口。呼び出しを数える。
 struct AwsLcRs256Verify {
@@ -46,13 +46,13 @@ impl Rs256VerifyPort for AwsLcRs256Verify {
     }
 }
 
-struct Ports {
+pub(super) struct Ports {
     es: RingEs256Verify,
     rs: AwsLcRs256Verify,
 }
 
 impl Ports {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             es: RingEs256Verify::new(),
             rs: AwsLcRs256Verify {
@@ -61,20 +61,60 @@ impl Ports {
         }
     }
 
-    fn calls(&self) -> (usize, usize) {
+    pub(super) fn calls(&self) -> (usize, usize) {
         (self.es.calls.get(), self.rs.calls.get())
     }
 }
 
 /// 種別ごとの期待する `aud`。
-fn audience(set: &IssuedSet, kind: TokenKind) -> &'static str {
+pub(super) fn audience(set: &IssuedSet, kind: TokenKind) -> &'static str {
     match kind {
         TokenKind::Access => set.api_audience,
         TokenKind::Id | TokenKind::Logout => set.client_id,
     }
 }
 
-fn verify<'t>(
+/// 方式・種別・`iss`・`aud` を発行側の値で固定した検証の設定。
+fn config(set: &IssuedSet, of: &IssuedToken, aud: &str) -> VerifierConfig {
+    VerifierConfig::new(
+        VerifyIssuer::new(set.iss).expect("iss"),
+        VerifyAudience::new(aud).expect("aud"),
+        of.kind,
+        of.alg,
+    )
+}
+
+/// 署名の段だけを通す。受理ではなく、クレームの段は見ない。
+pub(super) fn verify_signature<'t>(
+    set: &IssuedSet,
+    of: &IssuedToken,
+    token: &'t str,
+    aud: &str,
+    keys: &VerifyKeySet,
+    ports: &Ports,
+) -> Result<SignatureChecked<'t>, VerifyRejection> {
+    let ports = VerifyPorts {
+        es256: &ports.es,
+        rs256: &ports.rs,
+    };
+    config(set, of, aud)
+        .allowlist()
+        .verify_compact(token, keys, &ports)
+}
+
+/// 署名の段を通ったものをクレームの段に通す。
+pub(super) fn check_stage<'t>(
+    set: &IssuedSet,
+    of: &IssuedToken,
+    aud: &str,
+    checked: SignatureChecked<'t>,
+    now_secs: u64,
+) -> Result<ClaimsChecked<'t>, VerifyRejection> {
+    let now_ms = i64::try_from(now_secs * 1000).expect("time");
+    config(set, of, aud).check_claims(checked, now_ms)
+}
+
+pub(super) fn verify<'t>(
     set: &IssuedSet,
     of: &IssuedToken,
     token: &'t str,
@@ -83,23 +123,11 @@ fn verify<'t>(
     ports: &Ports,
     now_secs: u64,
 ) -> Result<ClaimsChecked<'t>, VerifyRejection> {
-    let cfg = VerifierConfig::new(
-        VerifyIssuer::new(set.iss).expect("iss"),
-        VerifyAudience::new(aud).expect("aud"),
-        of.kind,
-        of.alg,
-    );
-    let ports = VerifyPorts {
-        es256: &ports.es,
-        rs256: &ports.rs,
-    };
-    let now_ms = i64::try_from(now_secs * 1000).expect("time");
-    cfg.allowlist()
-        .verify_compact(token, keys, &ports)
-        .and_then(|c| cfg.check_claims(c, now_ms))
+    verify_signature(set, of, token, aud, keys, ports)
+        .and_then(|c| check_stage(set, of, aud, c, now_secs))
 }
 
-fn cell_label(t: &IssuedToken) -> (&'static str, &'static str) {
+pub(super) fn cell_label(t: &IssuedToken) -> (&'static str, &'static str) {
     let kind = match t.kind {
         TokenKind::Id => "id",
         TokenKind::Access => "access",
@@ -110,13 +138,13 @@ fn cell_label(t: &IssuedToken) -> (&'static str, &'static str) {
 
 /// 受理の件数と、拒否の理由ごとの件数。
 #[derive(Default)]
-struct Tally {
-    accepted: usize,
-    rejected: BTreeMap<&'static str, usize>,
+pub(super) struct Tally {
+    pub(super) accepted: usize,
+    pub(super) rejected: BTreeMap<&'static str, usize>,
 }
 
 impl Tally {
-    fn add(&mut self, result: Result<ClaimsChecked<'_>, VerifyRejection>) {
+    pub(super) fn add(&mut self, result: Result<ClaimsChecked<'_>, VerifyRejection>) {
         match result {
             Ok(_) => self.accepted += 1,
             Err(e) => *self.rejected.entry(e.reason()).or_default() += 1,
@@ -265,7 +293,7 @@ fn sign12_verified_id_tokens_have_the_test_built_claim_names() {
 }
 
 /// 署名の部の先頭の 1 バイトを反転する。
-fn flip_signature_byte(token: &str) -> SecretString {
+pub(super) fn flip_signature_byte(token: &str) -> SecretString {
     let (head, sig) = token.rsplit_once('.').expect("signature part");
     let mut sig = base64url::decode(sig.as_bytes()).expect("b64");
     sig[0] ^= 0x01;

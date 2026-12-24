@@ -93,7 +93,7 @@ impl FakeToken {
 /// 呼び出しごとの、引数が [`FakeToken`] の部分と一致したか。回数は長さで数える。値は残さない。
 pub(crate) type Calls = Arc<Mutex<Vec<bool>>>;
 
-struct Decoder(Segments, FakeToken, Calls);
+struct Decoder(Arc<Mutex<Segments>>, FakeToken, Calls);
 
 impl JwsDecodePort for Decoder {
     fn decode(
@@ -105,10 +105,11 @@ impl JwsDecodePort for Decoder {
         let matches = header.expose() == expected.header.expose()
             && payload.expose() == expected.payload.expose();
         self.2.lock().unwrap().push(matches);
-        if self.0.fails {
+        let segments = self.0.lock().unwrap();
+        if segments.fails {
             return Err(DecodeFailed);
         }
-        let claims = self.0.claims.iter().map(|(name, value)| {
+        let claims = segments.claims.iter().map(|(name, value)| {
             let value = match value {
                 Val::Str(v) => ClaimValue::Str(v.clone()),
                 Val::Arr(v) => ClaimValue::StrArray(v.clone()),
@@ -117,9 +118,9 @@ impl JwsDecodePort for Decoder {
             (name.clone(), value)
         });
         Ok(DecodedSegments {
-            alg: self.0.alg.clone(),
-            typ: self.0.typ.clone(),
-            kid: self.0.kid.clone(),
+            alg: segments.alg.clone(),
+            typ: segments.typ.clone(),
+            kid: segments.kid.clone(),
             claims: ClaimSet::new(claims.collect()).ok_or(DecodeFailed)?,
         })
     }
@@ -256,9 +257,10 @@ impl Setup {
             unix: Arc::new(Mutex::new(Some(NOW))),
         };
         let (decoded, signed) = (Calls::default(), Calls::default());
+        let segments = Arc::new(Mutex::new(self.segments));
         let ports = IdTokenPorts {
             decoder: Box::new(Decoder(
-                self.segments,
+                Arc::clone(&segments),
                 self.token.clone(),
                 Arc::clone(&decoded),
             )),
@@ -281,6 +283,7 @@ impl Setup {
         let mut rig = Rig {
             verifier,
             token: self.token,
+            segments,
             clock,
             decoded,
             signed,
@@ -301,6 +304,8 @@ impl Setup {
 pub(crate) struct Rig {
     pub(crate) verifier: IdTokenVerifier,
     pub(crate) token: FakeToken,
+    /// 偽の解析の口と共有する。組み立てた後にクレームを差し替える。
+    pub(crate) segments: Arc<Mutex<Segments>>,
     pub(crate) clock: FakeClock,
     pub(crate) decoded: Calls,
     pub(crate) signed: Calls,

@@ -9,10 +9,10 @@
 //!
 //! 接続ごとの宛先の許可リストの型と検査は [`OutboundAllowlist`]（`HOST-8`）。
 //! Plugin に渡す、接続に絞った口は [`ConnectionOutbound`]（`HOST-9`・`PLG-22`）。
+//! 名前解決の結果が内部向けでないかの判定は [`check_plugin_resolution`]（`HOST-8`）。
+//! 契約テストと変異（`HOST-24`・`LIB-13`）は試験ビルドだけの `contract_tests`・`scope_contract_tests` に置く。
 //!
 //! この段で持たないもの（受け先）:
-//! - 3xx の扱い（リダイレクトを追わない）: #5266
-//! - 内部向けの宛先の検査: #5267
 //! - `dyn` での持ち方（`D-2026-11-21-8` の D7）: `TASK-714`
 //! - 応答の大きさの上限・打ち切り時間の値（`HOST-17` の設定。未決）
 //!
@@ -21,6 +21,15 @@
 
 mod allowlist;
 mod connection;
+#[cfg(test)]
+mod contract_support;
+#[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
+pub(crate) mod fake;
+mod resolution;
+#[cfg(test)]
+mod scope_contract_tests;
 
 use std::fmt;
 use std::future::Future;
@@ -29,6 +38,7 @@ use fandhe_auth_secret::SecretString;
 
 pub use allowlist::{OutboundAllowlist, OutboundAllowlistError};
 pub use connection::ConnectionOutbound;
+pub use resolution::check_plugin_resolution;
 
 /// 要求の方法。`#[non_exhaustive]`（後から足せる）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,7 +232,7 @@ impl OutboundResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OutboundError {
-    /// 宛先が許されないため送らなかった（許可リスト外、または許可リストと独立の宛先拒否。`HOST-8`。使うのは [`OutboundAllowlist::check`]・#5267）。
+    /// 宛先が許されないため送らなかった（許可リスト外、または許可リストと独立の宛先拒否。`HOST-8`。使うのは [`OutboundAllowlist::check`]・[`check_plugin_resolution`]）。
     Denied,
     /// 証明書の検証の失敗（信頼しない CA・名前の不一致。`HOST-7` の (1)）。
     Tls,
@@ -232,6 +242,8 @@ pub enum OutboundError {
     Unavailable,
     /// 応答を受けたが本体に渡せる形でない（非 UTF-8 等）。
     InvalidResponse,
+    /// 応答が 3xx だった。[`ConnectionOutbound`] が返し、`Location` も本文も渡さない（`HOST-7` の (2)。〔提案〕）。
+    Redirected,
 }
 
 impl fmt::Display for OutboundError {
@@ -242,6 +254,7 @@ impl fmt::Display for OutboundError {
             Self::Timeout => "outbound request timed out",
             Self::Unavailable => "outbound destination unavailable",
             Self::InvalidResponse => "outbound response invalid",
+            Self::Redirected => "outbound response was a redirect",
         })
     }
 }
@@ -252,14 +265,24 @@ impl std::error::Error for OutboundError {}
 ///
 /// 実装する側の義務（`HOST-7`）:
 /// 1. 信頼する CA は設定で渡されたものだけにし、OS のストアを使わない。検証を緩める口を持たない。
-/// 2. リダイレクトを追わない（扱いの詳細は #5266）。
+/// 2. リダイレクトを追わない。`Location` の宛先へ送らず、3xx は受けた状態のまま `Ok` で 1 回だけ返す（〔提案〕）。
+///    絞った口 [`ConnectionOutbound`] は、この 3xx を [`OutboundError::Redirected`] にする。
 /// 3. 呼び出しごとの打ち切り時間を持ち、超えたら [`OutboundError::Timeout`] を返す（値は設定。`HOST-17`）。
 /// 4. Plugin に渡す口は接続ごとの許可リストで絞る（`HOST-7` の (4)・`HOST-8`。型は [`OutboundAllowlist`]、絞った口は [`ConnectionOutbound`]）。
 /// 5. Plugin に渡す口は、許可リストとは独立に、ループバック・リンクローカル・私設のアドレス・
 ///    クラウドのメタデータの宛先へ送らない（`HOST-8` の原文はここまで。(4) は書き手の追加の提案）。
 ///    〔提案〕許可リストに載っていても、名前解決の結果がこれらに当たれば送らず [`OutboundError::Denied`] を返す
-///    （`HOST-8` の原文に無い、この repo の提案。名前解決の結果の検査は #5267。
-///    [`OutboundAllowlist`] は IP リテラルと localhost の名前を登録させないだけ）。
+///    （`HOST-8` の原文に無い、この repo の提案。[`OutboundAllowlist`] は IP リテラルと localhost の名前を登録させないだけ）。
+///    そのための実装の義務（〔提案〕）:
+///    - 接続のたびに名前を解決し、全件を [`check_plugin_resolution`] に渡す。
+///    - `Err` なら接続せず、その `Denied` を返す。
+///    - 接続するのは検査を通った IP だけで、検査と接続の間に解決し直さない。
+///    - 再試行・別アドレスへの切り替えでも同じで、解決し直したら全件を検査し直す。
+///    - IP に固定しても、Host・SNI・証明書の検証は元のホスト名で行う。
+///    - 使い回すのは、この口が検査を通した IP に張った接続だけにする。絞りを掛けない口（失効の通知の送出など）と
+///      接続プールを共有しない。
+///    - 代理サーバーに名前を解決させない。環境の代理の設定を暗黙に使わない。
+///    - 網固有の NAT64 の接頭辞（`2000::/3` の中に置く形）は本体の判定を通るので、拒否する（締める向きだけ）。
 ///
 /// 許可リストの扱い（実装義務。`HOST-8`）: 接続ごとの宛先の許可リストは接続の登録時に確定し、外部 IdP の応答
 /// （discovery・JWKS・メタデータ等）の内容で拡張・追加しない。満たさない実装は契約に適合しない。
@@ -303,6 +326,7 @@ pub trait OutboundHttp: Send + Sync {
 ///         OutboundError::Timeout => 2,
 ///         OutboundError::Unavailable => 3,
 ///         OutboundError::InvalidResponse => 4,
+///         OutboundError::Redirected => 5,
 ///     }
 /// }
 /// ```

@@ -141,7 +141,9 @@ impl MockPlugin {
         let request = OutboundRequest::new(OutboundMethod::Post, Self::TOKEN_URL)
             .with_header("x-client-secret", secrets.client_secret().clone());
         let response = http.send(request).await.map_err(|error| match error {
-            OutboundError::InvalidResponse => PluginError::InvalidResponse,
+            OutboundError::InvalidResponse | OutboundError::Redirected => {
+                PluginError::InvalidResponse
+            }
             // `non_exhaustive`。未知の種別も必ず誤りにする。
             _ => PluginError::IdpUnavailable,
         })?;

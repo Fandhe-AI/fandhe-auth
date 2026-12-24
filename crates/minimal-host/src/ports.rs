@@ -111,13 +111,26 @@ impl OutboundHttp for FixedHttp {
 #[derive(Debug)]
 pub struct StubSecrets {
     connections: Vec<ConnectionId>,
+    failure: Option<SecretError>,
 }
 
 impl StubSecrets {
     /// `connections` を登録済みとして作る。
     #[must_use]
     pub fn new(connections: Vec<ConnectionId>) -> Self {
-        Self { connections }
+        Self {
+            connections,
+            failure: None,
+        }
+    }
+
+    /// 接続の登録の有無によらず、常に `failure` を返す（`HOST-5`）。
+    #[must_use]
+    pub fn failing(failure: SecretError) -> Self {
+        Self {
+            connections: Vec::new(),
+            failure: Some(failure),
+        }
     }
 }
 
@@ -126,6 +139,9 @@ impl SecretProvider for StubSecrets {
         &self,
         conn: &ConnectionId,
     ) -> Result<ConnectionSecrets, SecretError> {
+        if let Some(e) = self.failure {
+            return Err(e);
+        }
         if !self.connections.contains(conn) {
             return Err(SecretError::Missing);
         }

@@ -15,7 +15,7 @@
 | D2 | workspace 内の normal・build の辺をたどった推移の依存 |
 | D3 | 起点だけ dev の辺も含む推移の依存 |
 | C1 | 会話 session の語（大文字小文字を区別しない。区切りは `-`・`_`・空白・なし）: `conversation` / `chat`・`dialog`・`dialogue` + `session`・`thread`・`id` / `ai`・`llm`・`assistant`・`agent`・`console` + `session`・`chat`・`thread`（`ai` は前の境界が要る） / `thread_id`・`thread-id`・`threadId`（std の `ThreadId` は当てない）。`*.rs`・`*.sql`（コメント・試験も含む）・`crates/` の `*.json`・`Cargo.toml` のキー・値（範囲は N2 と同じ）。日本語の語は見ない |
-| C2 | 1 語の文字列（通常・raw・バイト・`\"…\"`）が `sid`・`sids`、または `session(s)`（+ `id`・`ref`・`key`・`token`・`value`・`handle`・`state`・`index`・`uuid` と、その末尾に `s` を足した形）で終わり、`sid` でない（外に出る名前。クレーム名・form の引数名・JSON のキー）。member の `src/` の `*.rs`・`*.json` |
+| C2 | 1 語の文字列（通常・raw・バイト・`\"…\"`）が `sid`・`sids`、または `session(s)`（+ `id`・`ref`・`key`・`token`・`value`・`handle`・`state`・`index`・`uuid` と、その末尾に `s` を足した形）で終わり、`sid` でない（例外は下の「C2 で認める通知のクレーム名」の 1 つ）（外に出る名前。クレーム名・form の引数名・JSON のキー）。member の `src/` の `*.rs`・`*.json` |
 | C3 | 欄・引数の名前に `sid`・`sids`・`session`・`sessions` の区切りがあり、型が `String`・`str`・`SecretString`・`Vec<u8>`・`[u8]`・`Cow`・`Box<str>`・`Arc<str>`・`impl Into<…>`・`impl AsRef<…>`（`Option`・参照・スライス・`Vec`・`VecDeque`・`HashSet`・`BTreeSet`・`Box`・`Arc`・`Rc` で包んだ形を含む）で、名前が `sid`・`session_value` でない。member の `src/` の `*.rs` |
 
 C1〜C3 の語・期待する名前・試験のファイルの判定は Claude の案で、人が決める。
@@ -23,6 +23,27 @@ C1〜C3 の語・期待する名前・試験のファイルの判定は Claude �
 C2・C3 の試験のファイルは除く。判定はパスで、`tests/` の下、`tests.rs`、`*_test.rs`・`*_tests.rs`、名前が `test_` で始まるファイル、`*_test_support.rs`。試験でないファイルの中の `cfg(test)` は合否に入る。
 
 `crates/` の下で members に無い `Cargo.toml`（対象外の member の下を除く）にも N2・C1 と D1 を当てる。依存が `workspace = true` なら検査不能。
+
+### C2 で認める通知のクレーム名
+
+2026-12-24 の追記。
+
+利用者の決定（Issue #1265。2026-12-24）:
+
+- C2 は、通知のクレーム名 `/claims/sessions`（`RVPG-13`）だけを完全一致で認める。似た名前は今までどおり違反にする（issuecomment-8016822153）。
+- 認める場所は、定数を置く 1 ファイルだけ。日付の期限は置かず、対象のファイル・名前を足すとき、移すか消すとき、もとの仕様の行が変わるときに改めて利用者に伺う（issuecomment-8018408833）。
+- 日付の期限を置かない理由として示されたもの（issuecomment-8018408833）: 一時しのぎではなく、仕様どおりの作りを検査が拾っているだけなので、期限が来ても外せない。
+- 代償（同じコメント）: 契機が来るまで、自動では見直されない。
+- spec の記録: 例外は `D-2026-12-24-1` の (3)(o)。期限を置かないことはその後の決定で、spec への記録はまだ。
+
+実装側の扱い（Claude の案）:
+
+- 定数を置くファイルは `crates/core/src/logout_token/notice_names.rs` とする（試験のファイルは元から C2 の対象外）。
+- C3 は変えない。
+- この名前は走査の起点にしない。無くても検査不能にせず、`sid` の起点の代わりにもしない。
+- このファイルでは、この名前で始まる別の 1 語の文字列（`/claims/sessions/`・`/claims/sessions/x` など）も違反にする。`concat!` などで組み立てた形は見ない（発見的な走査の限界）。ほかのファイルの判定は変えない。
+
+検査への結線と、認める例と違反のままの例を固定する自己試験は PR #7709 で入り、それまで検査は今までどおり違反にする。
 
 ## 走査の起点（SESS-42）
 
@@ -72,4 +93,4 @@ C2・C3 の試験のファイルは除く。判定はパスで、`tests/` の下
 - SESS-42 の失効の契機として受け付ける識別子は、本体の側を C2 が名前の範囲で見るだけ。実行の側（組込み先）の確認は残り
 - 実物の console との照合は `TASK-88`
 - `CREATE TABLE` の件数は文の数で、実際の DB の表の数ではない
-- 人のレビュー（`TASK-83`）の代わりにならず、`SESS-41` の確定の範囲を広げず、`SESS-42` を確定にしない（ACPT-7）。検査を外す引数・環境変数・除外の一覧は作らない（DPOL-30〜32）
+- 人のレビュー（`TASK-83`）の代わりにならず、`SESS-41` の確定の範囲を広げず、`SESS-42` を確定にしない（ACPT-7）。検査を外す引数・環境変数・除外の一覧は作らない（DPOL-30〜32）（2026-12-24 追記: C2 で認める 1 件は利用者の決定による例外で、ほかには足さない）

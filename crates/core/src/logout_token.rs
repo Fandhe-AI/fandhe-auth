@@ -7,6 +7,7 @@
 //! 初回・再送・pull の送出ごとの `iat`・`exp` の試験は `jws_verify/logout_token_resend_tests.rs`。
 //! 期限の長さは [`LogoutTokenLifetime::from_config`] の検査を通した値だけを使う（`RVPG-9`・`CLM-20`）。
 //! 送出の要求の形と成功の応答は [`delivery`]（`RVPG-10`）。
+//! 通知の独自の名前の定数は [`notice_names`]（`RVPG-13`。ペイロードへの結線は #1266）。
 //! `jti` は [`OutboxJti`] からだけ作る（`RVPG-8`）。採番は失効を記録するストアの実装の義務（仮置き）で、base64url の形は提案。
 //! 時計と乱数は読まない（DPOL-3）。
 //! この部品があっても `RVPG-7`・`RVPG-8`・`RVPG-9` を満たしたことにはならない（ACPT-7）。
@@ -26,6 +27,7 @@ use crate::jws_issue::{IssueKeys, JwsIssueError, TokenKind, issue_for_client};
 use crate::signing_alg::SigningAlg;
 
 pub(crate) mod delivery;
+pub(crate) mod notice_names;
 
 /// `events` のメンバー名（OpenID Connect Back-Channel Logout 1.0 の 2.4）。検証側の定数とは共有しない。
 pub(crate) const BACKCHANNEL_LOGOUT_EVENT: &str =
@@ -83,7 +85,6 @@ impl LogoutTokenLifetime {
     ///
     /// - 許容幅の下限は常に T_skew の初期値で、締めた T_skew とは比べない（期限の下限が下がるため）。
     /// - `exp`・`iat` は整数の秒なので、秒未満の端数は受けない。
-    // TODO(#5293): 項目の一覧。TODO(#5294): `validate` から呼び、拒否された設定で起動しない。
     pub(crate) fn from_config(config: &AuthConfig) -> Result<Self, LogoutTokenLifetimeError> {
         let lifetime = config.logout_token_lifetime();
         let skew = config.logout_receiver_clock_skew();

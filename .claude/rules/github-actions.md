@@ -29,6 +29,15 @@ CI 独自のロジックは持たず、ローカルと同じ `make` / `scripts/`
 | `update-external.yml` | `update-external / *`（Fandhe-AI/actions の reusable workflow） | `schedule`（毎日 01:47 UTC）・`workflow_dispatch` | `ubuntu-latest`（`runner-json` で指定） |
 | `main-red-notify.yml` | `notify`（Fandhe-AI/actions の composite action `main-red-issue` を `@latest` で呼ぶ。check-run は main の commit に付き、PR の HEAD には付かない） | `workflow_run`（`CI` の `completed`・`branches: [main]`。ジョブの `if` で main への push の run に限る） | `gha-light-public`（「例外 3」） |
 
+2026-12-24 追記（`scheduled-liveness` の例外。#7724。上の表と下の「macOS の 2 ジョブだけ」・ジョブ単位の `permissions` は `{}` だけ、の記述は記録した時点のもので、書き換えない）:
+
+- ジョブはまだ `main` に無く、`ci.yml` に足す PR（#7724）で入る。定期の実行（`scheduled.yml`）の成功が 48 時間より古い、または監査のジョブが success でなければ失敗する（`scripts/check-scheduled-liveness.sh`）。
+- 根拠は利用者の決定（2026-12-24。spec への記録は別の PR）。`main` への push の CI にこの検査を 1 つ足し、PR は止めない（#1090 の issuecomment-8021011587）。このジョブ 1 つだけに `actions`・`contents` の read と GitHub のトークンを渡す・PR では飛ばしてよい・日付の期限は置かず契機で見直す（#7724 の issuecomment-8022618313）。監査のジョブの確かめと、下の書き方の細部は Claude の実装。
+- 承知した代償: 1 日の監査が抜けると、次の成功まで `main` の CI が赤くなることがある。その間は、ほかの失敗に気づきにくい。
+- 範囲はこのジョブ 1 つだけ。`if: github.event_name == 'push'`、`ci-complete` の skipped の許容は `pull_request` のときだけ、ジョブ単位の `permissions` は `{ actions: read, contents: read }` の 1 行の形だけ（step の `env:` の `GH_TOKEN` もこのジョブに限る）。ほかのジョブに広げない。
+- required には登録しない（Claude の実装）。日付の期限は置かず、このジョブを消す・形や権限を変える・`scheduled.yml` を変えるときに見直す（利用者の決定）。
+- 範囲内の変更でも、権限の拡大と skipped の許容は `AGENTS.md` の表の区分で報告し、受け入れは人が判断する。AI の合格は安全の確定ではない（CG-2・TASK-83）。
+
 `ci.yml` の Rust のジョブ（`build-test`・`lint`・`it-db-ci`）は、toolchain を MSRV の版で入れて流す（利用者の指示、2026-11-20）。
 入れるのは `scripts/install-msrv.sh` で、版は `scripts/msrv.sh` が読む（ルートの `[workspace.package].rust-version` を TOML の構造どおりに読み、全 workspace メンバーの `rust-version` と一致するときだけ採る。食い違いは終了コード 2）。
 MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・edition・整形」を正とし、ここには写さない。
@@ -88,19 +97,30 @@ MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・
 - `ci-complete` の `needs` と required status checks に入れない理由（チェックリスト 2 の例外）: 別の workflow のジョブは
   `needs` で参照できない（GitHub Actions の仕様）。check-run は `main` の commit に付き、PR の HEAD には報告されないため、
   required に登録すると報告されないこと自体がマージを止める
-- 権限: トップ `{}`、ジョブに `actions: read`・`contents: read`・`issues: write` だけ（`main-red-issue` の前提条件の最小）。
+- 権限: トップ `{}`、ジョブに `actions: read`・`contents: read`・`issues: write` だけ（`main-red-issue` の前提条件の最小。`contents: read` は担当者の付与の checkout にも使う）。
   `contents`・`pull-requests` への書き込みと secrets は与えない
 - 特権トリガーの扱い: `workflow_run` は `main` の版のこのファイルで動く。ジョブの `if` で workflow ID・`event == 'push'`・
   `head_branch == 'main'`・`head_repository` が同じリポジトリの 4 つを確かめ、PR（fork を含む）の run の完了では動かさない。
-  checkout をせず、PR のコード・成果物を取り込まない（観点 1 の「特権トリガーを PR のコードと組み合わせる」に当たらない）
+  checkout するのは `main` の版だけで（担当者の付与のスクリプトを呼ぶため。下の 2026-12-24 の追記）、PR のコード・成果物を取り込まない（観点 1 の「特権トリガーを PR のコードと組み合わせる」に当たらない）
 - 参照: 自組織の `Fandhe-AI/actions` は composite action も `@latest`（チェックリスト 9。当初は SHA 固定だったが、2026-12-11 のオーナー判断で例外を撤回した）
 - 信頼の境界: `main` のスコープで動くが、キャッシュの復元・保存をしない（「信頼の境界と汚染を疑ったとき」の境界に入らない）
 - concurrency は付けない（待機枠の置き換えで新しい run の完了通知が取り消され、取りこぼすため）
-- ID が変わったとき: `ci.yml` を作り直して workflow ID が変わったら、ジョブの `if` と `workflow-id` を両方書き換える。
+- ID が変わったとき: `ci.yml` を作り直して workflow ID が変わったら、ジョブの `if`・`workflow-id`・付与の step の `env` の `WORKFLOW_ID` の 3 か所を書き換える。
   `ci.yml` の `name:` を変えたら `on.workflow_run.workflows` と `workflow-name` も同時に直す（名前で購読しているため、直さないと黙って起動しなくなる）
 - 監視する `ci.yml` の `on.push` は `branches` で絞り、`tags` を持たせない（`main-red-issue` の前提）
 - Issue: ラベル `main-red:<workflow_id>` が付き、作成者は `github-actions[bot]`。最新の run が success になると自動で close される。
   赤のまま手で close しない（管理対象から外れ、次の赤で新しく起票される）
+- 2026-12-24 の追記（利用者の決定。#7724 の issuecomment-8022618313・spec の `D-2026-12-24-3` の (3)(i)）: open の通知の Issue に担当者 `Fandhe-Nancy` を付ける
+  手順を、`main-red-notify.yml` に 1 つ足す（形は次の行の決定で変わった）。
+  - 利用者の決定（2026-12-24。#7724 の issuecomment-8024371501。「スクリプトへ移す (推奨)」）: 処理を `scripts/` のファイルに移し、`main` の版を
+    checkout して呼ぶ。手順は checkout と呼び出しの 2 つで、定期の監査の知らせ（`scheduled.yml` の `notify`）と同じ形。
+  - 代償: `issues: write` のジョブに、checkout の action と `main` の repo のファイルが入る。
+  - 以下は Claude の実装で、利用者の決定の範囲ではない。処理は `scripts/assign-main-red-issue.sh`。checkout は ref を渡さず
+    （`main` の先端。起動元の run の sha・PR の ref を使わない）、`persist-credentials: false`、SHA 固定で、2 つの step とも action の結果が
+    `opened`・`already-open`・`updated` の回だけ動く。番号が最小の 1 件に担当者が 0 人のときだけ付ける。API が失敗を返して付けられないときは
+    job は成功し、警告だけが残る。応答が返らないときはジョブの時間切れになりうる。checkout の失敗は job を赤にする。どの場合も知らせの Issue は
+    前の step で作成済み。見分け（ラベル・作成者・本文の 1 行目の目印）は上流の写しなので、上流が形を変えると付かなくなる（警告が出る）。
+    試験は `scripts/hooks/test-hooks-15.sh`
 - 例外: `main-red-notify.yml` を `ci.yml` の外の workflow に置き、`ci-complete` の `needs` にも required にも入れない
   （チェックリスト 1・2 の例外）。この例外は利用者が承認した（2026-11-28。承認は人が行う。ACPT-7）。
   - 承認の記録
@@ -427,6 +447,7 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
   skipped は明示的に許容したものに限る: 例外 1 の macOS の 2 ジョブ（`test-hooks-macos`・`test-hooks-bash32`）の
   `pull_request` のとき（2026-12-08。イベント名は env で渡す。`main` への push では 2 ジョブの skipped・失敗で落ちる）。
   `pr-title` は `pr-title.yml` に移して `needs` から外したため（2026-11-30。利用者の決定。「PR タイトルの検査（`pr-title.yml`）」の節）、push イベント時の `pr-title` の skipped の許容は持たない
+  2026-12-24 追記: `scheduled-liveness` の `pull_request` のときの skipped も許容する（上の「`scheduled-liveness` の例外」の追記）。
 - **終わった例外: `trust-root-secret-scan.yml` を `ci-complete` の `needs` に入れない**（2026-11-22 に利用者が承認。承認は人が行う。ACPT-7）。
   組織の ruleset が固定した commit SHA で要求する別の workflow だったため、`needs` で束ねなかった。承認の範囲は (a) 先行配置の期間と (b) 組織の ruleset が固定して要求している間の 2 つで、終了の条件の 1 つ目を「固定先の切り替えをやめて、`trust-root-secret-scan.yml` を消すとき」としていた
   - 2026-12-02: 組織の ruleset とこのファイルの廃止（利用者の決定 `D-2026-12-02-1`。ファイルは #6302 で削除）で、この終了の条件の 1 つ目に当たって終わった。対象のファイルが無いので、(a)(b) の条件・試験の記録・発火の経路の読みは削った（#6303）。
@@ -454,6 +475,7 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
   - ドキュメントのみの変更で重いジョブを省きたい場合は、ジョブ内の変更検知（`git diff` ベース等）で
     ジョブを skip し、`ci-complete` で「その条件での skipped」だけを許容する
   - 現状の `ci.yml` で job 単位の `if:` で skip するのは、分単価の高い macOS の 2 ジョブを PR で省くときだけで、変更検知には依らない（例外 1。2026-12-08）。ほかのジョブは全体で数十秒のため導入していない（費用対効果が見合う重いジョブを足した時に検討する）
+    2026-12-24 追記: `scheduled-liveness` も PR で skip する（「`scheduled-liveness` の例外」の追記）。
 - draft PR の skip は現状入れていない。入れる場合は `if: github.event.pull_request.draft == false` とし、
   trigger の `types` に `ready_for_review` を加える（加えないと ready にしても CI が走らない）
 - schedule は日次以下の頻度にする（`update-external.yml` は 01:47 UTC の 1 回。repo ごとに時刻を分散、2026-12-09。`scheduled.yml` に足すときの候補は日次で、暫定。決めるのは TASK-681）（→ 2026-12-22: 頻度は 1 日 1 回に決まった。時刻は暫定のまま）
@@ -466,6 +488,7 @@ fork PR で実行されない根拠（codex 単独だった時点の記録。Fan
     - 例外: `pr-title.yml`。`edited` で PR タイトルの検査だけを走らせ直すため、トリガーが `ci.yml` と違う（「PR タイトルの検査（`pr-title.yml`）」の節。利用者の決定。2026-11-30。範囲は `pr-title.yml` の 1 本・ジョブ `pr-title` の 1 つだけ）
 2. 追加したジョブを `ci-complete` の `needs` に必ず加える（漏れると未検査のままマージ可能になる。`needs` の漏れ・余り・`if: always()`・skipped の許容の対は `make check`〔`scripts/check-ci-complete.sh`、`make ci-needs`〕が検出する。`ci-complete` の本文を変えるときは、同じ PR で `scripts/check-ci-complete.sh` の正規形も直す（本文が正規形と一致しないと検査不能の 2 で止まる。ジョブを足して `needs` に加えるだけなら正規形は直さない。`ci-complete` の本文と同じく、`check` の `outputs:` と `id: changes` のステップを変えるときも、同じ PR で `scripts/check-ci-complete.sh` の正規形〔`canon_o`・`canon_s`〕を直す。一致しないと 2 で止まる。`scripts/ci-changes.sh` の中身は PR の版が走るため、この検査では見ない。`check` のジョブの他のキー・他のステップの中身も照合しない。`ci.yml` の `ci-complete` 以外の全ジョブについて、ステップ単位の `continue-on-error`・`shell`・`defaults`、ジョブ単位の `defaults`、最上位の `defaults` は値によらず検査不能の 2 にし、ステップの `if:` は（ジョブ ID・step の name・式）の完全一致の許可リスト〔`scripts/check-ci-complete.sh` の `allow_if`。今は cache の保存の 2 step だけ〕にあるものだけを認めて他は 2 にする。`if:` を許す step は、step の中身（`run`・`uses`・`with` の入力と値）も正規形と完全一致で照合する（name と `if` だけを合わせて中身を差し替えられないようにする。ブロックスカラーの `run`・`env`・`id`・追加のキーは 2）〔#6241 の 2 番目〕。ステップの `if:` を足すときは、同じ PR で許可リストにも足す（許可リストへの追加は例外の承認が要る。人が決める）。ステップ単位の `env:` はキー名を許可リスト（`check-ci-complete.sh` の `env_ok`。今の `ci.yml` の step の env にある 9 個の名前。`ci-complete` は canon で照合するため含めない）で照合し、無い名前・`^[A-Z_][A-Z0-9_]*$` に合わない名前・引用符・フロー形式・アンカー・`<<`・重複・入れ子・値の後の深い行は 2 にする（`BASH_ENV`・`MAKEFLAGS` 等で失敗を 0 にされないため）。値は照合しない。`env:` の名前を足すときは、同じ PR で `env_ok` にも足す（人が決める）。`ci.yml` のジョブ単位の `uses:`（reusable workflow）は 2 にする。ステップの `uses:` は許可リスト（`uses_ok`。今の `ci.yml` にある `名前@40 桁の sha` の 3 つの完全一致）だけを認め、path 付きの action（どの repo でも）・タグ・ブランチ・別の sha・`./…`・`docker://…` は 2 にする（sha を上げるときは、同じ PR で `uses_ok` も直す。canon と同じ）。step のキー名は `env`・`id`・`if`・`name`・`run`・`uses`・`with` の 7 つだけで、他は 2 にする。ジョブ単位のキー名は `name`・`needs`・`if`・`runs-on`・`timeout-minutes`・`permissions`・`outputs`（`check` だけ）・`steps` の 8 つだけで、`services`・`container`・`strategy`・`env`・未知のキーは 2 にする（足すときは、同じ PR で `job_ok` も直す）。`runs-on` は（ジョブ ID|値）の完全一致（`runs_ok`。許可リストに無いジョブ ID は、足したジョブ・ID を変えたジョブも含めて `ubuntu-latest` だけ。`needs` は canon で固定されないため）、`permissions` は最上位が必須で `contents: read`・ジョブ単位が `{}` だけを認める。`allow_if` の 2 step を除いて、`run` の中身と `with` の値（checkout の `persist-credentials: false` を含む）は見ない（レビュー〔#5985〕が見る）。素の `run`・`uses`・`id` の値の後に深い行（継続行）が続く形は 2 にする。ステップの `with:` は（action 名:入力キー）の許可リスト（`with_ok`。今の `ci.yml` にある組）で照合し、値は照合しない（レビュー〔#5985〕が見る）。足すときは、検査・取得の対象を変える入力（`ref`・`repository`・`token` 等）でないことを確かめる。steps の中のタブも 2 にする。許可した `if:` の式は `always()`・`failure()`・`cancelled()` などの状態の関数を含まない（足すときは確かめる）。ステップ単位の `working-directory:` も 2 にする（ディレクトリの Makefile 等で `run:` に触れずに失敗を 0 にできるため）。`run:` の中の `|| true` 等は行の走査では見ない（`run:` の中身と同じ類で、この規約とレビュー〔#5985〕で持つ）。`pr-title.yml` は、検査する `ci.yml` と同じディレクトリのものを、ファイル全体で正規形（`scripts/check-ci-complete.sh` の `canon_p`。末尾の空白・空行・コメントだけの行〔ブロックスカラーの中を除く。`run: |` の中でも空行と行末の空白は落ちる〕を落とした形）と完全一致で照合し、一致しない・無い・読めない・シンボリックリンク・正しい UTF-8 でない・タブを除く制御文字を含む・ブロックの中の浅い `#` 行の後に深い行が続くときは 2 にする（`ci.yml` 自体がシンボリックリンク・正しい UTF-8 でないときも 2。`.gitattributes` の `working-tree-encoding` 等による作業ツリーの変換で、変換後も正しい UTF-8 になる形は防げない。わざとの迂回の類で、レビュー〔#5985〕に任せる。2026-11-30 に利用者が限界として受け入れた）（ジョブ単位の `if:`・check 名の変更・`continue-on-error`・step の `if:`・検査の step の削除・action の版の移し替え・ジョブの追加等を止める。`pr-title.yml` を変えるときは同じ PR で `canon_p` も直す。PR の版が走るため、`pr-title.yml` と `canon_p` を同時に書き換える迂回はレビュー〔#5985〕が見る。#6241 の 3 番目）。別の workflow ファイルの同名ジョブは #6241 の 4 番目で、同じ script の (f) が見る（`ci-complete` と、`pr-title.yml` のジョブの check 名〔`canon_p` の `name:` の値〕を守る名前とし、検査する `ci.yml` と同じディレクトリの他の `*.yml`・`*.yaml`〔`ci.yml`・`pr-title.yml` を除く〕と `ci.yml` の中の別のジョブが、同じ check 名〔`name:` の値、無ければジョブ ID。大文字小文字・空白の連なりを畳む〕を出す形、名前の式〔`${{`〕・`strategy`・読めない構造など照合できない形、他のファイルのシンボリックリンク・不正な UTF-8 を、検査不能の 2 にする。同名の check run が 2 つあると required がどちらで判定するか分からないための予防で、GitHub の数え方は確かめていない。他のファイルのジョブ単位の `uses:`〔reusable workflow〕は 2 にしない〔check 名は「呼び出し側 / 呼ばれ側」の形になると読む。未確認〕。ジョブを足すとき、名前を `ci-complete`・`PR title (Conventional Commits)` にしない）。ジョブ単位の `env`・`container`、step 単位・最上位の `env` の `BASH_ENV` は今の検査で 2 にする。前のステップの `run:` から `GITHUB_ENV`・`GITHUB_PATH` へ書く形と、`run:` で `scripts/ci-changes.sh` を上書きする形は検査に入れない〔2026-12-01 の利用者の決定。#6247。`run:` の中身を見ない限界で、`ci-changes.sh` が PR の版で走るのと同じ類。`|| true` と同じく規約とレビュー〔#5985〕で持つ〕）。required の登録との照合は、ネットワークが要るため検出しない。記録: `docs/records/task-6-required-checks.md`）。条件付きで skip
     するジョブは、許容する条件を `ci-complete` の jq 式に明示する
+    - 2026-12-24 追記: ジョブ単位の `permissions` と step の `env:` の名前には、`scheduled-liveness` に限る例外がある（「`scheduled-liveness` の例外」の追記）。
     - `ci.yml` の PR の検査のジョブは、必須チェックにも個別に登録する（2026-11-28 の変更。「必須チェックと集約ジョブ」の節）。登録は ruleset の変更で、上の承認の範囲（G0 で止まった、`ci.yml` に PR の検査のジョブを足す PR）を除き、利用者の指示を待つ。登録するまで PR の自動マージの G0 で止まりうる
     - 例外: `scheduled.yml` は `needs` に入れない（PR を検査しない。利用者が承認済み。2026-11-26。範囲は `workflow_dispatch` だけで動く間）（→ 2026-12-22: 見直した。範囲と期限は「PR ごとの実行と定期の実行の振り分け」の「承認の記録」の 2026-12-22 追記）
     - 例外: `main-red-notify.yml` は `needs` にも required にも入れない（PR を検査しない通知。利用者が承認済み。2026-11-28。範囲は `main-red-notify.yml` の 1 本だけ。理由・見直しは「main の赤の通知」の節）

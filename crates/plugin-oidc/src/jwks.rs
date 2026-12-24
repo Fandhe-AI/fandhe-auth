@@ -8,7 +8,7 @@
 //! `HOST-8`）、署名の検証と `kid` での選択は `signature`。満たさない部分: 登録時に `jwks_uri` が許可リストの
 //! 中にあることの検査は `TASK-743`。この口は本番の経路に結線されておらず、結線の前にその検査済みの接続の型が要る
 //! （`RVPG-24`・`RVPG-26`・`RVPG-27`）。
-//! 未知の `kid` は拒否する。取り直し（`D-2026-12-23-3`）の実装は #5715。
+//! 保持・期限・未知の `kid` の取り直し（`D-2026-12-23-3`）は子 module `cache`。検証へは `id_token_verify` がつなぐ。
 //! 型があることは `PLG-8` を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! ```
@@ -161,10 +161,10 @@ impl JwksDocument {
         Self { body }
     }
 
-    // 署名の検証（`signature`）が使う。結線は TASK-739。
+    // 署名の検証（`signature`）が使う。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "used once the verifier is wired (TASK-739)")
+        expect(dead_code, reason = "used once the production port exists (#7561)")
     )]
     pub(crate) fn as_str(&self) -> &str {
         &self.body
@@ -202,10 +202,10 @@ impl ConnectionJwks {
         &self.connection_id
     }
 
-    // 署名の検証（`signature`）が使う。結線は TASK-739。
+    // 署名の検証（`signature`）が使う。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "used once the verifier is wired (TASK-739)")
+        expect(dead_code, reason = "used once the production port exists (#7561)")
     )]
     pub(crate) fn document(&self) -> &JwksDocument {
         &self.document
@@ -313,6 +313,12 @@ pub async fn fetch_connection_jwks<F: JwksFetch + ?Sized>(
         document,
     })
 }
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used once the production port exists (#7561)")
+)]
+pub(crate) mod cache;
 
 #[cfg(test)]
 mod tests;

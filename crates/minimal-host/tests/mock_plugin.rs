@@ -228,6 +228,7 @@ fn lib7_failures_never_succeed() {
             Err(OutboundError::InvalidResponse),
             PluginError::InvalidResponse,
         ),
+        (Err(OutboundError::Redirected), PluginError::InvalidResponse),
         (Ok(500), PluginError::IdpUnavailable),
         (Ok(599), PluginError::IdpUnavailable),
         (Ok(201), PluginError::InvalidResponse),
