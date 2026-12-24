@@ -49,6 +49,14 @@ enum Mode {
     RevokeAndRecreate,
     /// 拒否を返しつつ通知を積む。
     RejectedRenewNotifies,
+    /// 拒否を返しつつ失効の記録を書く。
+    RejectedRenewWritesRevocationRecord,
+    /// 重複ハッシュの拒否で、提示した行を失効させる。
+    RejectedRenewRevokesRow,
+    /// 重複ハッシュの拒否で、提示した行の系列を失効させる。
+    RejectedRenewRevokesLineage,
+    /// 重複ハッシュの拒否で、重なった相手の行の系列を失効させる。
+    RejectedRenewRevokesOtherLineage,
     /// 失効しても通知を積まない。
     RevokeWithoutNotice,
     /// 貸出が常に空を返す。
@@ -160,8 +168,19 @@ impl Fake {
             Some(_) => None,
         };
         if let Some(e) = rejection {
-            if self.mode == Mode::RejectedRenewNotifies {
-                s.notify(None);
+            // `target` があって拒否するのは重複ハッシュだけ。
+            let other = s.rows.iter().position(|r| r.hash == new);
+            match (self.mode, target, other) {
+                (Mode::RejectedRenewNotifies, _, _) => s.notify(None),
+                (Mode::RejectedRenewWritesRevocationRecord, _, _) => s.records.push(at),
+                (Mode::RejectedRenewRevokesRow, Some(i), _) => s.rows[i].revoked = Some(at),
+                (Mode::RejectedRenewRevokesLineage, Some(i), _) => {
+                    s.rows[i].lineage_revoked = Some(true);
+                }
+                (Mode::RejectedRenewRevokesOtherLineage, Some(_), Some(j)) => {
+                    s.rows[j].lineage_revoked = Some(true);
+                }
+                _ => {}
             }
             return Err(e);
         }
@@ -495,6 +514,10 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::RenewWritesRevocationRecord, &[0, 1]),
     (Mode::RevokeAndRecreate, &[0, 1]),
     (Mode::RejectedRenewNotifies, &[1]),
+    (Mode::RejectedRenewWritesRevocationRecord, &[1]),
+    (Mode::RejectedRenewRevokesRow, &[1]),
+    (Mode::RejectedRenewRevokesLineage, &[1]),
+    (Mode::RejectedRenewRevokesOtherLineage, &[1]),
     (Mode::RevokeWithoutNotice, &[0, 1]),
     (Mode::LeaseAlwaysEmpty, &[0, 1]),
     (Mode::LeaseNeverEnds, &[0, 1]),

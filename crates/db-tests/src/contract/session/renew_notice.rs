@@ -296,7 +296,7 @@ where
         // 旧い値を使い終えた状態を作る。
         let current = value(CASE, 10)?;
         let id = renew_without_effects(store, "setup renewal", &used, &current, at(1)).await?;
-        let ids = [id.clone(), short_id.clone(), other_id];
+        let ids = [id.clone(), short_id.clone(), other_id.clone()];
 
         let unknown = value(CASE, 11)?;
         let fresh = [value(CASE, 12)?, value(CASE, 13)?, value(CASE, 14)?];
@@ -317,6 +317,7 @@ where
         }
         expect_lineage(store, "after rejections", &id, false).await?;
         expect_lineage(store, "after rejections, short", &short_id, false).await?;
+        expect_lineage(store, "after rejections, other", &other_id, false).await?;
         let sent = drain(store, "after rejections", CASE, DRAIN_LIMIT).await?;
         if sent != 0 {
             return Err(format!("after rejections: {sent} notices to send"));
