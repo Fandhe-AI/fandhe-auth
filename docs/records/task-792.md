@@ -259,7 +259,7 @@ spec の本文は転記せず ID で引く。
 - 代役の行は、`reason()` と、拒否・署名の段の印の `{:?}`・`{:#?}`。84 件の全行を、件ごとの登録簿
   （トークン全体・復号したヘッダとペイロード・署名部・外部の `iss`・設定の `iss`・`aud`・`kid`）で走査して 0 件。
 - 応答の材料は全件 `iss_mismatch`、拒否の `Debug` は `IssMismatch`。署名の段の印の `Debug` は種別 × 方式で決まり、
-  外部の `iss` の行に依らない。鍵とトークンを作り直しても同じ。理由が区分ごとに違うことは `SIGN-5` のとおりで、変えていない。
+  外部の `iss` の行に依らない。ES256 の鍵と署名を作り直しても同じ（RS256 の合成の鍵・署名と `kid` は固定値）。理由が区分ごとに違うことは `SIGN-5` のとおりで、変えていない。
 - ソースの走査の試験は、本番ソースを取り込むので `#[cfg(test)]` の範囲（`mod source_scan`）に置く。
 - 走査は `jws_verify.rs`・`signature_stage.rs`・`claims_stage.rs`・`claim_sets.rs`・`claim_sets/logout.rs`・`org_id_policy.rs` と、
   バイト列を渡す先の `dpop/base64url.rs`・`dpop/json_shape.rs`・`dpop/claims.rs` が対象。

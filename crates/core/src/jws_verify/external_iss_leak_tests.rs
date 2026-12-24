@@ -141,14 +141,20 @@ fn sign63_rejection_material_is_fixed() {
     let fixed = |v: &str| BTreeSet::from([v.to_owned()]);
     assert!(first[0] == fixed("iss_mismatch"), "response material");
     assert!(first[1] == fixed("IssMismatch"), "rejection debug");
-    // `{:?}` と `{:#?}` が種別 × 方式ごとに 1 つずつで、外部の `iss` の行に依らない。
-    let cells = TokenKind::ALL.len() * SigningAlg::ALL.len();
-    assert!(
-        first[2].len() == 2 * cells,
-        "signature-checked debug: {} variants",
-        first[2].len()
-    );
-    // 鍵とトークンを作り直しても同じ。
+    // 値の一部の漏れは走査で拾えないので、面を文字列まで固定する。種別 × 方式だけで決まる。
+    let mut expected = BTreeSet::new();
+    for kind in TokenKind::ALL {
+        for alg in SigningAlg::ALL {
+            expected.insert(format!(
+                "SignatureChecked {{ alg: {alg:?}, kind: {kind:?}, .. }}"
+            ));
+            expected.insert(format!(
+                "SignatureChecked {{\n    alg: {alg:?},\n    kind: {kind:?},\n    ..\n}}"
+            ));
+        }
+    }
+    assert!(first[2] == expected, "signature-checked debug");
+    // ES256 の鍵と署名を作り直しても同じ（RS256 の合成の鍵・署名と `kid` は固定値）。
     assert!(distinct_surfaces() == first, "surfaces differ between runs");
 }
 
