@@ -988,14 +988,12 @@ mod tests {
             .next()
             .unwrap();
         assert!(set.starts_with("auth_time_ms = GREATEST("));
-        for col in [
-            "expires_at_ms =",
-            "created_at_ms =",
-            "last_active_at_ms =",
-            "scope =",
-        ] {
-            assert!(!set.contains(col), "{col}");
+        for col in ["expires_at_ms =", "created_at_ms =", "last_active_at_ms ="] {
+            assert!(!REAUTH.contains(col), "{col}");
         }
+        // `scope` は条件にだけ現れ、書き換えない。
+        assert!(!set.contains("scope"));
+        assert!(REAUTH.contains("AND scope = 'standard' RETURNING"));
         assert!(ASSIGN_SCOPE.contains("scope IS NULL"));
         assert!(!READ_AUTH.contains("UPDATE"));
     }
