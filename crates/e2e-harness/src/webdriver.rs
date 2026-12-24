@@ -5,7 +5,7 @@
 //! JSON は `serde_json` で扱う（2026-11-20 の利用者の決定）。
 //!
 //! 安全: 宛先は型で `127.0.0.1:<port>` に固定しホストを受けない・リダイレクトを追わない（A10）。path に埋める id は
-//! 英数字と `-` だけ（A03）。応答は上限を超えたら・chunked なら・形が合わなければ誤りにする（fail-closed）。
+//! 英数字・`-`・`_` だけ（A03）。応答は上限を超えたら・chunked なら・形が合わなければ誤りにする（fail-closed）。
 //! 誤りに URL・ポート・path・応答本文を載せない（SECR-11・SECR-23）。
 
 use std::fmt;
@@ -36,11 +36,13 @@ fn failed() -> E2eError {
     E2eError::new(E2eErrorKind::CommandFailed, E2eComponentKind::BrowserDriver)
 }
 
-/// path に埋める id。英数字と `-` だけを受ける（A03）。
+/// path に埋める id。英数字・`-`・`_` だけを受ける（A03）。`_` は geckodriver が base64url の ID を返すため。
 fn validated_id(raw: &str) -> Result<String, E2eError> {
     let ok = !raw.is_empty()
         && raw.len() <= 128
-        && raw.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if ok {
         Ok(raw.to_owned())
     } else {
@@ -115,7 +117,7 @@ impl fmt::Debug for AuthenticatorId {
 }
 
 impl AuthenticatorId {
-    /// 検証して作る。英数字と `-` 以外を含む値は拒否する。
+    /// 検証して作る。英数字・`-`・`_` 以外を含む値は拒否する。
     pub fn new(raw: &str) -> Result<Self, E2eError> {
         validated_id(raw).map(Self)
     }
@@ -653,7 +655,7 @@ impl WebDriverSession {
             &self.path("/webauthn/authenticator"),
             Some(&options.to_webdriver_json()),
         )?;
-        // chromedriver は文字列、geckodriver は数値で返しうる。両方を受理する。
+        // 文字列と数値の両方を受理する（chromedriver は文字列。geckodriver 0.37.1 と Firefox 158.0.1 の組でも文字列を観測した）。
         match &v {
             Value::String(s) => AuthenticatorId::new(s),
             // 負数・小数は authenticator の ID として受理しない（符号なし整数だけ）。
@@ -748,6 +750,47 @@ mod tests {
             assert!(shown.contains("<redacted>"), "{shown}");
         }
         assert!(u == u.clone());
+    }
+
+    #[test]
+    fn path_id_accepts_base64url_characters_and_rejects_the_rest() {
+        // A03: path に埋める id は英数字・`-`・`_` で 1〜128 文字だけを受ける。
+        let longest = "a".repeat(128);
+        for ok in ["a", "Ab0", "-", "_", "-xC3_7Ij9-", longest.as_str()] {
+            assert_eq!(validated_id(ok).unwrap(), ok);
+        }
+        let too_long = "a".repeat(129);
+        for bad in [
+            "",
+            too_long.as_str(),
+            "a/b",
+            ".",
+            "..",
+            "a%2f",
+            "a?b",
+            "a#b",
+            "a b",
+            "a\nb",
+            "a\r\nb",
+            "é",
+            "あ",
+        ] {
+            assert!(validated_id(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn path_id_accepts_exactly_64_ascii_characters() {
+        // A03: ASCII の 0〜127 を 1 文字ずつ照合し、受けるのが英数字・`-`・`_` の 64 文字だけであることを確かめる。
+        let accepted: String = (0u8..128)
+            .map(char::from)
+            .filter(|c| validated_id(&c.to_string()).is_ok())
+            .collect();
+        assert_eq!(
+            accepted,
+            "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+        );
+        assert_eq!(accepted.len(), 64);
     }
 
     #[test]
