@@ -556,7 +556,7 @@ mod tests {
     // 「DB 全体」: 表・スキーマ・データを絞る引数が足されたら落ちる（SECR-6）。
     #[test]
     fn dump_command_takes_the_whole_database() {
-        let pw = SecretString::new("0123456789abcdef0123456789abcdef");
+        let pw = generate_password().expect("password");
         let cmd = dump_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
         assert_eq!(
