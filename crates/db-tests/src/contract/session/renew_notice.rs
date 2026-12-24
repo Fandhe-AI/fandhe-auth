@@ -1,7 +1,8 @@
 //! 引き継ぐ再認証の値の入れ替え（`renew_session_value`）が失効の通知を出さないことの契約テスト（TASK-219 4/8。SESS-12）。
 //!
 //! 見るのは、送出に回る通知（送信者として貸出が `None` になるまで取り出して数える）・失効の記録・系列の失効。
-//! 0 件を空の合格にしないため、宛先と系列を置き、最後に同じセッションを失効させて通知が出ることを陽性対照にする（AUDB-6）。
+//! 0 件を空の合格にしないため、宛先と系列を置き、同じセッションを失効させて通知が出ることを陽性対照にする（AUDB-6）。
+//! 拒否のケースは対照の後に、失効済みの値の再提示が失効の記録と通知を積み直さないことも見る。
 //! 見ないもの: 変更のフィード、`logout_token` の実際の送出、記録の種別、同時実行、途中失敗。
 //! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・ID・`jti` を出さない（SECR-23〜27）。
 //! 名前・ケース id は仮称で人の確認待ち。合格は `SESS-12` の確定にも組込み先の合格にも数えない（ACPT-7）。
@@ -323,6 +324,48 @@ where
             return Err(format!("after rejections: {sent} notices to send"));
         }
 
-        revocation_is_noticed(store, CASE, &id, at(5)).await
+        revocation_is_noticed(store, CASE, &id, at(5)).await?;
+        let again = value(CASE, 15)?;
+        rejected_revoked_adds_nothing(store, CASE, &id, &current, &again, at(6)).await
     })
+}
+
+/// 失効済みのセッションの値の入れ替えが拒否され、失効の記録と通知が積み直されないこと。
+///
+/// 対照の失効の分が残るので、通知の件数と失効時刻は試みの前と比べる。
+async fn rejected_revoked_adds_nothing<S>(
+    store: &S,
+    case: u8,
+    id: &SessionId,
+    old: &PresentedSession,
+    new: &PresentedSession,
+    at_ms: i64,
+) -> Result<(), String>
+where
+    S: SessionStore + RevocationStore + SessionValueHashSource + SessionRevocationReadBack,
+{
+    const STAGE: &str = "revoked value";
+    let ids = std::slice::from_ref(id);
+    let before = effects(store, STAGE, ids, at_ms).await?;
+    if !matches!(
+        renew(store, old, new, at_ms).await,
+        Err(StoreError::Rejected(_))
+    ) {
+        return Err(format!("{STAGE}: not rejected"));
+    }
+    let after = effects(store, STAGE, ids, at_ms).await?;
+    if after.records != 0
+        || after.notices != before.notices
+        || after.revoked_at != before.revoked_at
+    {
+        return Err(format!(
+            "{STAGE}: records={} notices={} before={}",
+            after.records, after.notices, before.notices
+        ));
+    }
+    let sent = drain(store, STAGE, case, DRAIN_LIMIT).await?;
+    if sent != 0 {
+        return Err(format!("{STAGE}: {sent} notices to send"));
+    }
+    Ok(())
 }
