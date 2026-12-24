@@ -135,10 +135,10 @@ impl IdToken {
         Some(Self { value })
     }
 
-    // 署名の検証（`signature`）が使う。結線は TASK-739。
+    // 署名の検証（`signature`）が使う。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "used once the verifier is wired (TASK-739)")
+        expect(dead_code, reason = "used once the production port exists (#7561)")
     )]
     pub(crate) fn expose(&self) -> &str {
         self.value.expose()
@@ -290,10 +290,10 @@ impl<'a> SignatureInput<'a> {
         self.connection_id
     }
 
-    // 署名の検証（`signature`）が使う。結線は TASK-739。
+    // 署名の検証（`signature`）が使う。
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "used once the verifier is wired (TASK-739)")
+        expect(dead_code, reason = "used once the production port exists (#7561)")
     )]
     pub(crate) fn token(&self) -> &'a IdToken {
         self.token

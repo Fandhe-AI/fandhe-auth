@@ -21,7 +21,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::{Poll, Waker};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use fandhe_auth_core::external_login::PluginError;
+use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 
 use super::{ConnectionJwks, ConnectionKeySource, JwksFetch, fetch_connection_jwks};
 use crate::signature::key_ids;
@@ -288,6 +288,11 @@ impl ConnectionJwksCache {
             source,
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// このキャッシュを固定した接続の ID。
+    pub(crate) fn connection_id(&self) -> &ConnectionId {
+        self.source.connection_id()
     }
 
     /// `kid` を含む、期限内の鍵の集まりを返す。必要なら取得する（1 回の呼び出しで 1 回まで）。

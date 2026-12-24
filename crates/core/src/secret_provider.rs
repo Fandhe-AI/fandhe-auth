@@ -18,7 +18,7 @@
 //! 回転（`HOST-6`）の義務は [`SecretProvider`]、本体の振る舞いは上の `connection_secrets` module に書く。
 //! ログと試験の記録の走査（6/8）は試験ビルドだけの `external_login` の `connection_secrets_secrecy_tests` に置く。
 //! 契約テストと変異（`HOST-24`・`HOST-25`。7/8）は試験ビルドだけの `contract_tests` に置く。
-//! 扱わないもの（兄弟の段で扱う）: 文書（8/8）。
+//! 使い方・行と試験の対応・残りは `docs/records/task-722-secret-provider.md`。
 //!
 //! 使い方の例（同期の模擬実装。ランタイムなしで poll する）:
 //! ```

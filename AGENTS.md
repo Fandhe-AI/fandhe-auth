@@ -193,6 +193,8 @@
 
 表の観点・重大度は変えない。利用者の決定の記録で、人が確認した記録でも、安全の確定でもない（CG-2・TASK-83）。
 
+2026-12-24 追記（上の文と表は記録した時点のもので、書き換えない）: `ci.yml` の `scheduled-liveness` ジョブ（#7724。まだ `main` に無く、その PR で入る）は、利用者の決定（2026-12-24。#1090 の issuecomment-8021011587 と #7724 の issuecomment-8022618313。spec への記録は別の PR）で足す検査である。受け入れ済みの範囲は、このジョブ 1 つに限った次の形。`if: github.event_name == 'push'`、`ci-complete` の skipped の許容は `pull_request` のときだけ、`permissions` は `{ actions: read, contents: read }` の 1 行、step の `env:` の `GH_TOKEN` もこのジョブに限る、required には登録しない。日付の期限は置かず、ジョブを消す・形や権限を変える・`scheduled.yml` を変えるときに見直す（利用者の決定）。required に登録しないことと、`if` の式・1 行の書き方などの細部は Claude の実装で、利用者の決定ではない。範囲内の変更でも、権限の拡大と検査の許容の緩みは表の区分で報告し、この記録の範囲内であることと照合の結果を添える。受け入れは人が判断し、AI の合格は安全の確定ではない（CG-2・TASK-83）。この形から外れる変更・ほかのジョブへ広げる変更は P1。正は `.claude/rules/github-actions.md` の同日の追記。
+
 ## 観点 3: 再利用・アセット化
 
 根拠の本文は `.claude/rules/coding-rust.md`・`secret-values.md`・`code-comment-style.md`・`spec-reference.md`。
