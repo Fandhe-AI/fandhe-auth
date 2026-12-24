@@ -14,7 +14,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the begin and complete entry points are published (#5294, #5295); only tests call these yet"
+        reason = "crate-private until the begin and complete entry points are published (#5295); only tests call these yet"
     )
 )]
 
