@@ -89,8 +89,7 @@ description: >
 - HTTP クライアントの具象 crate（`reqwest` 等）は本体の依存に現れないことを `cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i reqwest` で確かめる（合格: 一致なし。HOST-7・HOST-9）。下の確認手順の bash ブロックにも入れてある。
   限界: 機械の検査は `reqwest` の 1 名前だけを見る。他の具象 crate（`hyper` の client・`ureq` 等）はレビューで見る。
   検査する名前の一覧と `deny.toml` の bans への追加は未定（TASK-668 で決める。利用者が決めるまで名前を bans に足さない）。
-  （→ 2026-12-12: 上の限界の「1 名前だけ」は `deny.toml` の bans と上の逆引きの話で、そのまま残る。本体の 4 crate（`core`・`secret`・`db-tests`・`client`）の本番の依存（`cargo tree -e features,normal,build --target all`）には、`scripts/check-lib-deps.sh` が `reqwest`・`ureq`・`isahc`・`surf`（区分 `http-client`）と `web-sys`（区分 `browser`）を完全一致で禁止する表の 5 行を足し、`make lint` の末尾から呼ぶ（#5164）。
-  利用者の 2026-12-12 の一括の答え（範囲は示した表の推奨の欄と補足の文まで。`D-2026-12-12-1` の (4)(a)。#6204・#6209・#6213）による。表の採用と 5 名の追加の出どころは `D-2026-12-12-1` の (3)(c)で、区分まで含むと読むのは記録者の読み（同 (4)(d)。新しい 2 区分は `D-2026-12-12-3` の (4)(f)）。`HOST-7`・`DPOL-1` を `TASK-714` の対象に足すのは `D-2026-12-12-3`。区分の名前は 2026-12-12 の答えで今の名前のまま（`D-2026-12-12-4`）。完全一致にすることは Claude の案。`wasm-bindgen`・`js-sys`・AWS の SDK の下回りは今は足さない（`D-2026-12-12-3` の (3)(b)。「誤検出のおそれ」などの理由は main の材料で、利用者の答えの範囲ではない）。#6204・#6209 の残りの候補も今は足さない（`D-2026-12-12-4` の (3)。`fandhe-` で始まる名前は `family` の行で今も当たる）。見直すのは `TASK-668` の一覧を作るとき、または当たる crate を足すとき（`D-2026-12-12-4` の (4)(c) の記録者の読み。早い方）。`deny.toml` の bans の一覧は `TASK-668` のまま、この 5 行は bans の代わりにならない。行の集合は〔提案〕のまま。上の文は記録した時点のもので、書き換えない）
+  2026-12-12 の注（本体の 4 crate の本番の依存では、`scripts/check-lib-deps.sh`〔`make lint`〕が `reqwest`・`ureq`・`isahc`・`surf`・`web-sys` を完全一致で禁止する。`deny.toml` の bans の代わりにはならない）は `docs/rules/dependency-policy/lib-deps-note.md` を読む。
 
 ## 依存を足す・更新するときの確認手順
 
@@ -122,11 +121,7 @@ cargo tree --locked --workspace --exclude fandhe-auth-webauthn-wasm -e normal,bu
 cargo tree --locked --workspace -e normal,build --target all --features "$PROD_FEATURES" -i reqwest     # 参考: 一致なし（HOST-7・HOST-9。名前は reqwest だけ。上の「feature」の限界を参照）
 ```
 
-- advisory DB の記録（DPOL-33）: DPOL-33 は Should で、使った DB の commit と取得日の両方の記録を求めるが、今は記録していない。取得日も DB の版も「未記録（TASK-679 で決める）」と書く。取得の開始ログ（`Fetching advisory database from` 等）・終了コード・DB の HEAD・取得元との照合（`ls-remote` 等）は、どれも取得や DB の版の根拠にしない。記録の手順は TASK-679 で決める。
-- advisory DB の取得の失敗（DPOL-33）: `cargo deny fetch` は、非 0 で終わったとき、または出力に DB の取得の誤りがあるときに取得の失敗とする（終了コード 0 でも失敗し得るため、出力も読む）。取得の失敗を PR 本文に書き、cargo deny の advisories の結果を「実行失敗」とする（手元に残った DB で得た「検出なし」を参考結果に入れない）。`cargo-audit audit --file Cargo.lock` は取得と監査を兼ね、advisory の検出でも非 0 で終わるため、終了コードだけで取得の失敗と読まない。出力に DB の取得の誤りがあるとき、または取得の誤りか検出かを出力から読み分けられないときに取得の失敗とし、取得の失敗を PR 本文に書き、cargo-audit の結果を「実行失敗」とする。非 0 の終了は、cargo-deny では取得の失敗の記録に使い、cargo-audit では出力と合わせて読む。どちらの道具でも、終了コード 0 や失敗の表示が無いことは取得の成功や DB の版の根拠にしない（上の記録の項。`dependency-auditor` Agent の Step 2 と同じ扱い）。
-- cargo-deny・cargo-audit の結果は、どの設定が読まれたかを確かめる手順が決まるまで（TASK-668・TASK-679）、すべて参考結果とする。DPOL-18・DPOL-20・DPOL-21・DPOL-22・DPOL-24・DPOL-25・DPOL-33・DPOL-34 の判定は未評価とする。cargo-deny が読まれ得る設定ファイルの名前は未確認の例として、`deny.toml`・`.deny.toml`・`.cargo/deny.toml` がある（確かめ方は決めていない。親ディレクトリの設定を探すかも未確認。TASK-668）。
-  cargo-audit が読む設定は 0.22.2 の実測で確かめ、`scripts/check-audit-config.sh fetch|no-fetch`（`make audit-cfg`・`make audit-cfg-nofetch`）で「承認済みは無し」と DB の置き場を検査する（暫定。DPOL-34・TASK-679）。実測: `<cwd>/.cargo/audit.toml` が読まれ、無いときに限り `$CARGO_HOME/audit.toml`（未設定・空なら `$HOME/.cargo/audit.toml`。相対パスの `CARGO_HOME` は cwd 基準）が読まれる。`<cwd>/audit.toml`・親ディレクトリ・`-f` の lockfile のディレクトリの `.cargo/audit.toml` は読まれない。設定の指定・無効化の CLI オプションは無い。壊れたシンボリックリンクは「無い」扱い、ディレクトリは誤りになる。版を上げたら測り直す。advisory DB の置き場は `$CARGO_HOME/advisory-db` で、どちらの段も `CARGO_HOME` が既定（未設定か空）であること、取得なしの前の段は DB が git の作業ツリー・advisory あり・変更なしであることを確かめる。HOME の差し替えと偽の git リポジトリ（作業ツリー・advisory 1 件以上・変更なしを満たす偽の DB）は防げない。DB の git の設定・index の細工（skip-worktree・assume-unchanged・sparse-checkout 等）も偽の git リポジトリと同じ種類で防げない（git status は `core.fsmonitor` を空にし、未追跡・無視されたファイルも出し、`--no-optional-locks` で流す）。限界として TASK-679 で追う（DPOL-33・DPOL-34）。
-  `.cargo/config.toml` の `[alias]` は `cargo audit` を覆い隠せるため、`cargo-audit audit` を直接起動する。
+- advisory DB の記録・取得の失敗・cargo-audit が読む設定（上のコマンドの注記の「下の記録の項」「下の取得の失敗の項」）は `docs/rules/dependency-policy/advisory-db-and-audit-settings.md` を読む。要点: 取得日と DB の版は「未記録（TASK-679 で決める）」と書く。取得の失敗は結果を「実行失敗」とし PR 本文に書く（`cargo deny fetch` は終了コード 0 でも出力を読む。`cargo-audit audit` は終了コードだけで取得の失敗と読まない）。取得の誤りか検出かを出力から読み分けられないときは取得の失敗とする。手元に残った DB で得た「検出なし」は参考結果に入れない。終了コード 0・失敗の表示が無いこと・取得の開始ログ・DB の HEAD は、取得の成功や DB の版の根拠にしない。cargo-deny・cargo-audit の結果は参考結果で、合否は未評価。`cargo-audit audit` は直接起動し（`cargo audit` は `[alias]` で覆われ得る）、`scripts/check-audit-config.sh` が非 0 なら流さない。
 - `cargo tree -i` は一致が無いとき `error: package ID specification ... did not match any packages` を出し、終了コードは
   0 にならない（cargo 1.100.0 で 101 を確認）。対象が `Cargo.lock` にあっても指定した依存の種類・feature のグラフに無いときは、終了コード 0 で `nothing to print` を出す。`--workspace` を付けないと、ルートが virtual manifest でない場合にルートの package の木しか見ない。他の誤りでも非 0 になるので、終了コードだけで合否を決めず、出力の文言を確かめる。
   「一致なし」と読むのは、stderr を取得でき、指定した `-i` の対象（例: `rsa`）についての `did not match any packages` の診断だけのとき、
@@ -145,14 +140,8 @@ cargo tree --locked --workspace -e normal,build --target all --features "$PROD_F
   最新の安定版・既知の advisory 0 件・feature は必要最小・依存の `rust-version` が MSRV 以下（MSRV は `D-2026-11-20-12`）。新しい crate を足すときも同じ 4 つで確かめる。
 - 選定の結果（`D-2026-11-20-6`〜`10`・`14`）。版は spec の記録時点のもので、版の固定の手順は spec に記録が無く未定:
   - 版と feature の選び方（`D-2026-11-20-14` の (4)(a)(b)(c)）: 版は、可能な限り安全な最新の安定版（pre-release を除く）。最新の安定版が依存の `rust-version` で MSRV（`D-2026-11-20-12`）を超える、または既知の advisory があるときは、条件を満たす旧版を勝手に選ばず、その crate を上げずに利用者へ確かめる（この場合の扱いは `D-2026-11-20-14` に定めが無く未定。決める人は利用者）。feature は `default-features = false` から要るものだけを足す。
-    口は `tracing` が `std` だけ・`metrics` が既定。試験の道具は `tracing-subscriber` が `fmt` だけ・`proptest` が `std` だけ（`fork`・`timeout` を外す）・`syn` が `full`・`parsing` だけ・`libfuzzer-sys` が既定
-    試験の道具の feature は試し実装（`crates/trial-deps`）で選んだ組で、`log` の記録は `fmt` だけでは捕獲に届かない。`TASK-518` で `log` を捕まえるために要る feature（例: `tracing-subscriber` の `tracing-log`。または試験専用の別の捕獲の経路）は、(4)(a) の「要るものだけを足す」として足してよい。足すときは K11 の 4 つで確かめる。`tracing-log` を採る場合、feature を足すだけでは `log` から `tracing` への転送は始まらない（試し実装の捕獲は `with_default` の局所の subscriber）。試験の中で転送を初期化し、`log` を経由した陽性対照が捕獲先に届くことを確かめる（SECR-23・AAUD-30・AAUD-31。経路ごとの陽性対照は `./coding-rust.md` の TASK-518 の箇条）
-  - ログの出す口 `tracing`・計測の出す口 `metrics`（本体の依存）。`tracing-subscriber` は dev-dependencies だけ（`D-2026-11-20-8`）
-  - property test は `proptest`、fuzz は `cargo-fuzz`（`libfuzzer-sys` を使う）。いずれも本番の依存の木に入れない（K7）。
-    fuzz の nightly は日付で固定せず最新を追う。実行の記録に nightly の版を残すかは **未定**（`D-2026-11-20-9`）
-  - `SECR-21` の構文木の走査は `syn` を使う自前の検査（`D-2026-11-20-10`）。置き場は spec に記録が無く **未定**。
-    マクロ呼び出しの中の型を見落とすかは `TASK-514` の試し実装で確かめる（main の読み）
-  - 最小の試し実装（TASK-4 の成果物）は実装 repo に入った（`crates/trial-deps`。`D-2026-11-20-14` の (1)）。引き継ぎ先の TASK は spec の `TASK-4` の追記で引く
+    2026-12-24 の追記（利用者の決定。#1054。上の文は記録した時点のもので、書き換えない）: 通常の更新は公開から 7 日（`psl` は 3 日）待った版を取り込む。この通常の待ちの間は最新の安定版を選ばないことを、上の「最新の安定版」を選ぶ扱いの例外とする。脆弱性への対応は待たず、期限は悪用が確認されたものか乗っ取りにつながるものが 3 日、ほかは 14 日。公開が取り下げられた（yank）版は 14 日以内に替える。これらは対応の期限で、`DPOL-34` の検査の合否と `DPOL-20` の例外の承認は変えない（記録者の読み）。待って選ぶ版にも、既知の advisory 0 件と `rust-version` が MSRV 以下であることを求める。最新の安定版が MSRV を超える・advisory があるときに利用者へ確かめる扱いと、新しい crate を足すときの K11 は変えない（記録者の読み）。出どころは利用者の一括の答えで、範囲は #1054 の表と箇条まで。spec には `D-2026-12-24-1` として出している PR が未マージ。頻度と期限の全体は `docs/records/task-682-dep-update.md`。
+  - 選定した feature と道具（`tracing`・`metrics`・`tracing-subscriber`・`proptest`・`cargo-fuzz`・`syn`・`SECR-21` の走査・`crates/trial-deps`。`TASK-518` で `log` を捕まえる feature の扱いを含む）は `docs/rules/dependency-policy/selection-records.md` を読む。`tracing-subscriber` は dev-dependencies だけで、`proptest`・`cargo-fuzz` は本番の依存の木に入れない（K7）。
   上の対象以外の依存は選定の記録に無いので、足す前に利用者へ確かめる。メール送信と外向き HTTP クライアントは選定の対象から外れた。本体は口と契約テストだけを持ち、具象は組込み先が選ぶ（`D-2026-11-20-4`・`HOST-7`・`AMTH-14`・`AAUD-40`・`DPOL-46`）ので、本体の依存に足さない。
 
 2026-12-14 の追記（利用者の常設の承認。会話での回答「推奨で / 入れた方がいい時は追加したいです」。spec の `D-2026-12-14-1`（Fandhe-AI/fandhe-auth-spec #171。2026-12-14 の利用者の回答の記録）の (3)(c)(d)(e) に記録された。上の文は記録した時点のもので、書き換えない）:
