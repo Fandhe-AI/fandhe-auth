@@ -19,7 +19,7 @@ cat <<'EOF'
   doctor      scripts/doctor.sh              開発環境を診断する（読み取りのみ。何も導入・修復しない）
   setup       scripts/setup.sh               Git hooks 有効化と .env 雛形の配置（再実行しても安全）
   check       scripts/check.sh               editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語・契約 trait の crate の SQL／ロック／誤りコード・汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths）+ 認証コアの直接の呼び出しの走査（core-calls）+ ブラウザ側のストレージ API の使用の走査（storage-api）+ 値の SQL への埋め込みの走査（sql-embed）+ 秘密値の取り出しの呼び出し箇所と一覧の照合（secret-expose）+ Set-Cookie を組み立てる箇所の走査（set-cookie）+ console の分離の走査（console-iso）（ソースは変更しない）
-  test-hooks  scripts/hooks/test-hooks.sh    フックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps（python3 の tomllib も要る）と part 12 の lib-deps（secret-deps の試験は python3 も要る）と part 22 の db-deps と part 36 の sign-deps と part 38 の plugin-sdk と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）
+  test-hooks  scripts/hooks/test-hooks.sh    フックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps（python3 の tomllib も要る）と part 12 の lib-deps（secret-deps の試験は python3 も要る）と part 22 の db-deps と part 36 の sign-deps と part 38 の plugin-sdk と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check と part 37 の scheduled-liveness だけ jq が要り、無ければローカルは SKIP、CI では失敗）
   secret-scan scripts/hooks/secret-scan.sh --tracked   追跡ファイル全体の秘密情報の混入検査（検査のみ。値は出さず件数で判定）
   scan-canary scripts/secret-scan-canary.sh   secret-scan の陰性対照（ダミーで検出器が 1 を返し、集計行が期待と完全に一致し、ダミー値が出ないことを確かめる。何も変更しない）
   build       cargo build --workspace --locked   workspace 全体をビルドする（--locked。--all-features は使わない）
@@ -64,7 +64,7 @@ cat <<'EOF'
   audit-run   scripts/run-dependency-audit.sh  取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。deny.toml の例外の期限・設定の値・例外の前提の確認も含み、index を読めない実行は 2。0 全て合格・1 検出あり・2 検査不能）
   pg-check    scripts/dev-pg-check.sh        開発・検証用 PostgreSQL の起動の確かめ（起動中が対象。起動・停止はしない。CI 外）
   it-db       scripts/it-db.sh               ハーネスの DB 結合試験（Docker 必須・#[ignore] の試験を流す。CI 外）
-  it-db-ci    scripts/it-db-ci.sh            CI の DB ジョブの入口（Docker・Docker Compose・openssl 必須・枠の試験だけを流す。0 件は失敗）
+  it-db-ci    scripts/it-db-ci.sh            CI の DB ジョブの入口（Docker・Docker Compose・openssl 必須・枠の試験と関数の実行権限の点検だけを流す。どちらかが 0 件なら失敗）
   e2e-chrome  scripts/e2e-chrome.sh          ハーネスの Chrome の E2E（chromedriver 必須・#[ignore] の試験を流す。CI 外）
   e2e-firefox scripts/e2e-firefox.sh         ハーネスの Firefox の E2E（geckodriver・Firefox 必須（記録のある組み合わせは Firefox 156〜158 + geckodriver 0.37.1。詳細は scripts/e2e-firefox.sh）・#[ignore] の試験を流す。CI 外）
   load-trial  scripts/load-trial.sh          計測・負荷のハーネスの小さな試し実行（Docker 不要・stub が相手・記録の本文を標準出力に出す・0 件は失敗。CI 外）
@@ -83,8 +83,8 @@ CI 向けに直接実行するコマンド:
 
   scripts/install-msrv.sh [COMPONENT...]  CI 向け。Cargo.toml の MSRV（scripts/msrv.sh が読む。終了コード 2 = 読めない）の toolchain を rustup で入れて既定にし、後続のステップへ RUSTUP_TOOLCHAIN で渡す（配布元の変数が設定済みなら 2。component は引数で渡す）
   scripts/install-api-diff-tools.sh     CI 向け（api-diff ジョブ）。cargo-semver-checks だけを版と SHA256 を検証して入れ、PATH に足す（env の宣言が要る。0 以外の失敗は全て 2）
-  scripts/install-cargo-deny.sh         CI 向け（lint ジョブ。make rsa-absent が使う）。cargo-deny を版と SHA256 を検証して入れ、PATH に足す（env の宣言が要る。0 以外の失敗は全て 2）
-  scripts/install-audit-tools.sh        CI 向け（scheduled.yml の audit ジョブ）。cargo-deny・cargo-audit を、ci.yml の env の版と SHA256 で検証して入れ、PATH に足す（0 以外の失敗は全て 2）
+  scripts/install-cargo-deny.sh         CI 向け（lint ジョブの make rsa-absent と install-audit-tools.sh が使う）。cargo-deny を版と SHA256 を検証して入れ、PATH に足す（env の宣言が要る。0 以外の失敗は全て 2）
+  scripts/install-audit-tools.sh        CI 向け（ci.yml の deps-audit ジョブと scheduled.yml の audit ジョブ）。cargo-deny・cargo-audit を、ci.yml の env の版と SHA256 で検証して入れ、PATH に足す（0 以外の失敗は全て 2）
   scripts/scheduled-audit.sh [--drill]  CI 向け（scheduled.yml の audit ジョブ）。audit-fetch と audit-run の実体を続けて流し、advisory DB の commit と取得日時をログ・job summary・出力に写す（--drill は一時の lockfile での訓練。0 = 合格、1 = 検出あり、2 = 検査不能）
   scripts/notify-scheduled-audit.sh [--dry-run]  CI 向け（scheduled.yml の notify ジョブ）。定期の監査の状態が変わったときだけ issue で知らせる（gh が要る。入力は環境変数。--dry-run と main 以外の ref では書き込まない。0 = 済んだか不要、2 = 失敗）
   scripts/secret-scan-ci.sh [PATH]      CI 向けの入口（PATH は走査対象のリポジトリのルート）。HEAD の tree から作った一時 index を --summary（件数のみ公開）で走査し、続けて陰性対照を実行。作業中の index は読まない。終了コード 0 = 検出なし / 1 = 検出、または陰性対照の失敗（検出器の異常）/ 2 = 検査不能
