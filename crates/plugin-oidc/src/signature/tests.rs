@@ -9,7 +9,10 @@ use ring::signature::{
     UnparsedPublicKey,
 };
 
-use super::{JwsVerifyPort, SelectedJwk, SignatureRejected, verify_id_token_signature};
+use super::{
+    JwsVerifyPort, SelectedJwk, SignatureRejected, key_ids, requested_kid,
+    verify_id_token_signature,
+};
 use crate::id_token::{ConnectionAlg, IdToken, SignatureInput};
 use crate::jose::base64url::encode;
 use crate::jwks::ConnectionJwks;
@@ -420,4 +423,52 @@ fn plg_8_sign_6_connection_alg_rejects_unsafe_values() {
     assert_eq!(ConnectionAlg::new("ES256").unwrap().as_str(), "ES256");
     assert!(ConnectionAlg::new("RS256").is_some());
     assert!(ConnectionAlg::new("éé").is_some());
+}
+
+fn kid_of<P: JwsVerifyPort>(alg: &str, token: &str, port: &P) -> Result<String, PluginError> {
+    let id = conn("conn-a");
+    let alg = ConnectionAlg::new(alg).unwrap();
+    let t = IdToken::new(SecretString::new(token)).unwrap();
+    requested_kid(&SignatureInput::new(&id, &alg, &t), port)
+}
+
+#[test]
+fn plg_8_requested_kid_rejects_tokens_that_must_not_start_a_fetch() {
+    let p = Pair::new();
+    let good = p.sign(HEADER, PAYLOAD);
+    assert_eq!(kid_of("ES256", &good, &MustNotBeCalled).unwrap(), "k1");
+    let (input, _) = good.rsplit_once('.').unwrap();
+    let cases = [
+        input.to_string(),
+        format!("{input}."),
+        format!("{good}.AAAA"),
+        p.sign(r#"{"alg":"ES256","kid":"k1","crit":["x"]}"#, PAYLOAD),
+        p.sign(r#"{"alg":"ES256","kid":"k1","b64":false}"#, PAYLOAD),
+        p.sign(r#"{"alg":"ES256","kid":"k1","typ":"at+jwt"}"#, PAYLOAD),
+        p.sign(r#"{"alg":"RS256","kid":"k1"}"#, PAYLOAD),
+        p.sign(r#"{"alg":"ES256"}"#, PAYLOAD),
+    ];
+    for (i, token) in cases.iter().enumerate() {
+        assert_eq!(
+            kid_of("ES256", token, &MustNotBeCalled).unwrap_err(),
+            PluginError::Signature,
+            "case {i}"
+        );
+    }
+    // 接続の固定値と口の方式が違う。
+    assert_eq!(
+        kid_of("ES256", &good, &Rs256Stub).unwrap_err(),
+        PluginError::Signature
+    );
+}
+
+#[test]
+fn plg_8_key_ids_lists_every_kid_including_unusable_keys() {
+    let p = Pair::new();
+    let body = jwks_of(&[p.jwk("k1", ""), p.jwk("k2", r#","use":"enc""#)]);
+    assert_eq!(key_ids(&body).unwrap(), ["k1", "k2"]);
+    assert_eq!(
+        key_ids(r#"{"keys":[]}"#).unwrap_err(),
+        PluginError::InvalidResponse
+    );
 }
