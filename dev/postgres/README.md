@@ -127,6 +127,6 @@ DB の主体の分離・初期設定は組込み先の担当で、ここでは�
 
 ## 持ち越し
 
-- `AUDB-80` の確かめの本体（カタログの点検・100 回の試行・変異）: `crates/adapter-pg/tests/function_privilege_pg.rs`（`make it-db`。`TASK-797`）。CI への搭載は未決で、決めるのは人。`AUDB-82` の `40P01` の吸収の試験: `TASK-799`
-- CI への搭載: DB ジョブの枠（`it-db-ci`。`#52`）は harness 経由で compose を起動する。`pg-check` は CI 外のまま。他の Docker の試験の搭載は人が決める（`TASK-6`）
+- `AUDB-80` の確かめの本体（カタログの点検・100 回の試行・変異）: `crates/adapter-pg/tests/function_privilege_pg.rs`（`make it-db`・CI の DB ジョブ `make it-db-ci`。`TASK-797`）。`AUDB-82` の `40P01` の吸収の試験: `TASK-799`
+- CI への搭載: DB ジョブ（`it-db-ci`。`#52`。枠の試験と `function_privilege_pg`）は harness 経由で compose を起動する。`pg-check` は CI 外のまま。他の Docker の試験の搭載は人が決める（`TASK-6`）
 - TLS 証明書の検証（`verify-full`。`AUDP-10`・`AUDP-11`）・`ssl_min_protocol_version` の引き上げ: 人が決める

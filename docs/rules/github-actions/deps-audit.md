@@ -2,7 +2,7 @@
 
 `.claude/rules/github-actions.md` の同名の節を移した（元は原文。冒頭と契約 6・10 の結線の記述だけ 2/6 で直した）。文中の `./<rule>.md` は `.claude/rules/<rule>.md`。
 
-`ci.yml` の `deps-audit` は、cargo-deny・cargo-audit を版固定 + SHA256 検証で導入して版を照合し、監査の対象の commit を取得したうえで、TASK-679 の入口 `make audit-fetch`・`make audit-run` により 5 つの検査を 2 つの lockfile で流す（TASK-680 2/6。#1040）。
+`ci.yml` の `deps-audit` は、cargo-deny・cargo-audit を版固定 + SHA256 検証で導入して版を照合し、監査の対象の commit を取得したうえで、TASK-679 の入口 `make audit-fetch`・`make audit-run` により 5 つの検査を 2 つの lockfile で流す（TASK-680 2/6。#1040）。（→ 2026-12-23: 導入は `scripts/install-audit-tools.sh` を呼ぶ形に替え、定期の監査と共通にした。版と SHA256 は、取得した commit の `ci.yml` の `env` から読む。#7550）
 緑は 5 つの実行の成功を表すだけで、DPOL-34 の確定ではない（ACPT-7）。ジョブ名の「frame」は利用者の指示待ちで残している。結線の前提は TASK-668・TASK-679 で、定期の系統の枠は `scheduled.yml`（#54）で、定期の監査の結線は TASK-681（#1046）。（→ 2026-12-22: `scheduled.yml` は `schedule`・`workflow_dispatch` で依存の監査を流す形に結線した。GitHub の上の実行は未確認。`docs/records/task-681-scheduled-audit.md`）
 結線の契約は次のとおり。値は spec の ID で引き、本文は写さない。
 
@@ -25,7 +25,7 @@
 6. 4 検査と cargo-audit の 5 つがすべて成功したときだけ緑にする（DPOL-34）。緑は DPOL-34 の合格を意味しない（判定は人。ACPT-7）。
     結線したらジョブ名から「frame」を外す見込みである（TASK-680 で名前が変わりうる）。ただし、このジョブの context は 2026-11-28 に ruleset の required へ個別に登録した（「必須チェックと集約ジョブ」の節）。名前を変えると、登録済みの古い context の削除と新しい context の追加になり、利用者の承認の範囲（同節）の外である。名前を変える PR を作る前に利用者の指示を待つ。
 7. 同じ入口を定期の実行（`scheduled.yml`・TASK-681）からも呼べる形に保つ（DPOL-35）。
-8. 道具の版は `env` の版と SHA256 を同時に更新する。現在の版は暫定で、人が確定する。
+8. 道具の版は `env` の版と SHA256 を同時に更新する。現在の版は暫定で、人が確定する。（→ 2026-12-23: 導入の手順を `ci.yml`・`scheduled.yml` に書かない。2 つとも `scripts/install-audit-tools.sh` を呼ぶことを `scripts/hooks/test-hooks-33.sh` が確かめる。#7550）
 9. 公開ログには版・件数・advisory ID 程度だけを出し、秘密値は出さない（SECR-23）。
 10. 監査の対象の commit は、PR では `github.event.pull_request.head.sha`、push では `github.sha` とし、merge commit を監査しない（`crates/trial-deps/README.md` の「依存の監査」。DPOL-34。#6032）。
     - 取得は `actions/checkout` の `ref` を使わず、secret-scan と同じ匿名の `git fetch --depth=1` で行う（secret-scan が作業ツリーを展開するのは trusted の main の先端だけで、PR の head は `update-ref` でオブジェクトだけを取る。deps-audit は PR の head の作業ツリーを展開する点が違う。`scripts/check-ci-complete.sh` の `with_ok` が `ref` を許さず、`permissions: {}` を保つため。取得の前にはリポジトリが無いので `scripts/` には置けない）。

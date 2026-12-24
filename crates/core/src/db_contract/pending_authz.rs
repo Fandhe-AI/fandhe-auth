@@ -291,6 +291,7 @@ impl fmt::Debug for HeldPendingAuthz {
 }
 
 /// 保留の全体の上限 N（仮称）。0 と無制限は表せず、既定値も置かない（OPRV-24）。
+/// この型は上限を検査しない。既定値と上限の検査は `AuthConfig` が持つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PendingAuthzCapacity(NonZeroU32);
 

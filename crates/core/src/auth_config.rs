@@ -24,7 +24,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 20 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 23 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -50,6 +50,9 @@
 //!     pending_authz_ttl: std::time::Duration::ZERO,
 //!     clock_skew: std::time::Duration::ZERO,
 //!     rp_iat_future_tolerance: None,
+//!     pending_authz_capacity: 1,
+//!     authz_requests_per_source: 1,
+//!     delivered_code_max_failures: 1,
 //! };
 //! ```
 //! 検査を通った [`ValidConfig`] は [`AuthConfig::validate`] でしか作れない（`HOST-17`）。
@@ -81,6 +84,7 @@
 //! let _ = ValidConfig::default();
 //! ```
 
+mod limit_rules;
 mod time_rules;
 mod validate;
 
@@ -130,6 +134,14 @@ const DEFAULT_PENDING_AUTHZ_TTL: Duration = Duration::from_secs(10 * 60);
 /// 時計のずれの許容 T_skew（`CLM-20`）。
 const DEFAULT_CLOCK_SKEW: Duration = Duration::from_millis(TSkew::INITIAL.as_millis());
 
+// 次の 3 つは初期値で、要件の値として確かめたものではない。今は上限でもある（下げる側だけを受ける）。
+/// 保留した認可要求の件数の上限（全体。`OPRV-24`・`D-2026-12-23-3` の (3)(e)）。
+const DEFAULT_PENDING_AUTHZ_CAPACITY: u32 = 60_000;
+/// 認可要求の送信元ごとの上限（`OPRV-24`・`THRT-30`・`D-2026-12-23-3` の (3)(e)）。
+const DEFAULT_AUTHZ_REQUESTS_PER_SOURCE: u32 = 1_000;
+/// 届けるコード 1 つを無効にする失敗の回数（`AMTH-9`・`LIFE-63`）。
+const DEFAULT_DELIVERED_CODE_MAX_FAILURES: u32 = 5;
+
 /// 本体の設定（仮称）。組込み先が起動時に値を入れ、[`AuthConfig::validate`] で検査する。
 ///
 /// 欄は非公開で、`#[non_exhaustive]` は付けない（`LIB-22` が付けない型に求める理由）。
@@ -157,12 +169,16 @@ pub struct AuthConfig {
     pending_authz_ttl: Duration,
     clock_skew: Duration,
     rp_iat_future_tolerance: Option<Duration>,
+    pending_authz_capacity: u32,
+    authz_requests_per_source: u32,
+    delivered_code_max_failures: u32,
 }
 
 impl AuthConfig {
     /// 既定値の設定を返す。R・F は 7 日、コードは 6 桁の数字、`logout_token` の期限は 120 秒、受け手の許容幅は
     /// T_skew の初期値、認証セッションの絶対期限は 24 時間、無操作の期限は 1 時間、T_touch は 1 分、再認証の窓と
-    /// passkey の state は 5 分、保留の認可要求は 10 分、時計のずれの許容は T_skew の初期値。他の 7 欄は未設定
+    /// passkey の state は 5 分、保留の認可要求は 10 分、時計のずれの許容は T_skew の初期値。件数は保留の認可要求が
+    /// 60,000、送信元ごとが 1,000、コードの失敗が 5 回。他の 7 欄は未設定
     /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`）。
     #[must_use]
     pub fn new() -> Self {
@@ -187,6 +203,9 @@ impl AuthConfig {
             pending_authz_ttl: DEFAULT_PENDING_AUTHZ_TTL,
             clock_skew: DEFAULT_CLOCK_SKEW,
             rp_iat_future_tolerance: None,
+            pending_authz_capacity: DEFAULT_PENDING_AUTHZ_CAPACITY,
+            authz_requests_per_source: DEFAULT_AUTHZ_REQUESTS_PER_SOURCE,
+            delivered_code_max_failures: DEFAULT_DELIVERED_CODE_MAX_FAILURES,
         }
     }
 
@@ -337,6 +356,31 @@ impl AuthConfig {
         self
     }
 
+    /// 保留した認可要求の件数の上限（全体。`OPRV-24`）を設定する。期限切れで未掃除の行を含む保存済みの行数を数える。
+    /// 0 と 60,000 を超える値は検査で拒否される。
+    #[must_use]
+    pub fn with_pending_authz_capacity(mut self, value: u32) -> Self {
+        self.pending_authz_capacity = value;
+        self
+    }
+
+    /// 認可要求の送信元ごとの上限（`OPRV-24`・`THRT-30`）を設定する。数える幅は直近 10 分で固定し、設定で変えられない。
+    /// 0 と 1,000 を超える値は検査で拒否される。
+    /// 計数の実行は組込み先の前段で、この値があることを前段の制限があることと読まない（`HOST-26`）。
+    #[must_use]
+    pub fn with_authz_requests_per_source(mut self, value: u32) -> Self {
+        self.authz_requests_per_source = value;
+        self
+    }
+
+    /// 届けるコード 1 つを無効にする失敗の回数（`AMTH-9`・`LIFE-63`）を設定する。0 と 5 を超える値は検査で拒否される。
+    /// コードごとの回数で、単位ごとの上限（`THRT-26`）の代わりにならない。
+    #[must_use]
+    pub fn with_delivered_code_max_failures(mut self, value: u32) -> Self {
+        self.delivered_code_max_failures = value;
+        self
+    }
+
     /// 再送の打ち切りの時間 R。
     #[must_use]
     pub fn notice_retry_cutoff(&self) -> Duration {
@@ -456,6 +500,24 @@ impl AuthConfig {
     #[must_use]
     pub fn rp_iat_future_tolerance(&self) -> Option<Duration> {
         self.rp_iat_future_tolerance
+    }
+
+    /// 保留した認可要求の件数の上限（全体）。
+    #[must_use]
+    pub fn pending_authz_capacity(&self) -> u32 {
+        self.pending_authz_capacity
+    }
+
+    /// 認可要求の送信元ごとの上限（直近 10 分）。
+    #[must_use]
+    pub fn authz_requests_per_source(&self) -> u32 {
+        self.authz_requests_per_source
+    }
+
+    /// 届けるコード 1 つを無効にする失敗の回数。
+    #[must_use]
+    pub fn delivered_code_max_failures(&self) -> u32 {
+        self.delivered_code_max_failures
     }
 }
 

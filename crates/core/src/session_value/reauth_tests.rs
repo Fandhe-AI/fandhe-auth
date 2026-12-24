@@ -5,7 +5,8 @@ use fandhe_auth_secret::SecretString;
 
 use super::completion_tests::{
     Call, EXPIRY, Model, Request, Unsupported, authenticated_at, authentication_of, block_on,
-    foreign_value, grant_standard, person, presented, renew_by_reauthentication, run,
+    foreign_value, grant_standard, lifetime_of_ms, lifetime_until_expiry, person, presented,
+    renew_by_reauthentication, run,
 };
 use super::recovery_rejection_tests::{
     EndingPath, complete_if_on_path, login_on_path, prepare_recovery,
@@ -124,7 +125,7 @@ fn the_completion_entry_is_detected_as_a_new_session() {
             lineage: 9,
             principal: 1,
             at_ms: VERIFIED_AT,
-            expires_at_ms: EXPIRY,
+            lifetime: lifetime_until_expiry(VERIFIED_AT),
         },
     )
     .expect("completed");
@@ -438,4 +439,51 @@ fn a_new_login_after_recovery_can_be_reauthenticated() {
     assert!(current.expose() != sent.expose(), "new value");
     grant_standard(&model, &current, VERIFIED_AT);
     reauth(&model, ReauthTrigger::MaxAgeZero, &current, VERIFIED_AT).expect("renewed");
+}
+
+// OPRV-25・SESS-12: `max_age=0` と `prompt=login` のどちらでも、完了の入口で作った行の `auth_time` が再認証の時刻へ進み、
+// 行は増えず、書き込みは再認証の記録 1 件を持つ 1 回だけ。画面・署名カウンタ・`max_age` の判定は見ない（TASK-281）。
+#[test]
+fn oprv25_both_triggers_advance_auth_time_and_leave_one_record() {
+    const CREATED_AT: i64 = 100;
+    const LATER_AT: i64 = CREATED_AT + 1_800_000;
+    const ABSOLUTE_EXPIRY: i64 = CREATED_AT + 3_600_000;
+    for trigger in TRIGGERS {
+        let model = Model::default();
+        // seed は `reauth` の固定値と重ねない（同じ値は重複で拒否される）。
+        let request = Request {
+            rng: &FixedRng::new(11),
+            lineage: 11,
+            principal: 1,
+            at_ms: CREATED_AT,
+            lifetime: lifetime_of_ms(
+                u64::try_from(ABSOLUTE_EXPIRY - CREATED_AT).expect("positive"),
+            ),
+        };
+        let old = run(&model, None, request).expect("completed");
+        grant_standard(&model, &old, CREATED_AT);
+        let before = model.lineages();
+        let auth_time = authentication_of(&model, &old, CREATED_AT).auth_time_ms();
+        model.take_calls();
+        let new = reauth(&model, trigger, &old, LATER_AT).expect("renewed");
+        assert!(
+            model.take_calls() == RENEWED,
+            "{trigger:?}: one record only"
+        );
+        assert!(keeps_rows(&model, &before), "{trigger:?}: no new row");
+        let after = authentication_of(&model, &new, LATER_AT).auth_time_ms();
+        assert!(
+            auth_time < after && after == LATER_AT,
+            "{trigger:?}: auth_time advanced to the completion"
+        );
+        // SESS-12・SESS-18: 絶対期限は作成時刻が起点のままで、再認証で延びも縮みもしない。
+        assert!(
+            authenticated_at(&model, &new, ABSOLUTE_EXPIRY - 1) == Ok(person(1)),
+            "{trigger:?}: valid before the expiry"
+        );
+        assert!(
+            authenticated_at(&model, &new, ABSOLUTE_EXPIRY) == Err(SessionAuthError::Invalid),
+            "{trigger:?}: expired at the original expiry"
+        );
+    }
 }

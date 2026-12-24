@@ -108,6 +108,11 @@ jobs:
     runs-on: macos-latest
     steps:
       - run: echo n
+  scheduled-liveness:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo s
   check:
     runs-on: ubuntu-latest
     outputs:
@@ -122,7 +127,7 @@ jobs:
         run: scripts/ci-changes.sh >> "${GITHUB_OUTPUT}"
 EOF
 cc_jobs_default="${cc_jobs_default%$'\n'}"
-cc_ids_ok="a b check test-hooks-macos test-hooks-bash32"
+cc_ids_ok="a b check test-hooks-macos test-hooks-bash32 scheduled-liveness"
 
 # cc_make <fixture 名> <needs の ID（空白区切り）> [変異の関数 引数...]: CC_JOBS（既定は cc_jobs_default）+ ci-complete の雛形 + 変異
 cc_make() {
@@ -210,6 +215,30 @@ cc_expect "a trailing comment on another job id passes" 0 norm7 "all covered"
 cc_make norm8 "${cc_ids_ok}" m_sub 's/^      - run: echo a$/      - if: always()\
         run: echo a/'
 cc_expect "a step-level if in another job that is not in the accepted list is cannot-inspect" 2 norm8 "step-level if"
+
+# ---- scheduled-liveness の例外（#7724）: 読み取りの permissions の 1 行と step の env の GH_TOKEN を、このジョブに限って認める ----
+cc_sl_perm='    runs-on: ubuntu-latest
+    permissions: { actions: read, contents: read }'
+cc_make slperm "${cc_ids_ok}" m_in scheduled-liveness '^    runs-on:' "${cc_sl_perm}"
+cc_expect "the read permissions of scheduled-liveness pass" 0 slperm "all covered"
+cc_make slwrite "${cc_ids_ok}" m_in scheduled-liveness '^    runs-on:' "${cc_sl_perm/actions: read/actions: write}"
+cc_expect "a write permission on scheduled-liveness is cannot-inspect" 2 slwrite "unsupported job permissions"
+cc_make slmore "${cc_ids_ok}" m_in scheduled-liveness '^    runs-on:' "${cc_sl_perm/contents: read/contents: read, issues: write}"
+cc_expect "an added permission on scheduled-liveness is cannot-inspect" 2 slmore "unsupported job permissions"
+cc_make slother "${cc_ids_ok}" m_in a '^    runs-on:' "${cc_sl_perm}"
+cc_expect "the same permissions on another job are cannot-inspect" 2 slother "unsupported job permissions"
+cc_sl_env='      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo'
+cc_make sltoken "${cc_ids_ok}" m_in scheduled-liveness '^      - run:' "${cc_sl_env} s"
+cc_expect "GH_TOKEN in a scheduled-liveness step passes" 0 sltoken "all covered"
+cc_make sltoken2 "${cc_ids_ok}" m_in a '^      - run:' "${cc_sl_env} a"
+cc_expect "GH_TOKEN in another job's step is cannot-inspect" 2 sltoken2 "step env name"
+cc_make slnoif "${cc_ids_ok}" m_del "^    if: github.event_name == 'push'$"
+cc_expect "scheduled-liveness without its job-level if fails" 1 slnoif "allows skipped for 'scheduled-liveness'"
+cc_make slneeds "a b check test-hooks-macos test-hooks-bash32"
+cc_expect "scheduled-liveness missing from needs fails" 1 slneeds "job 'scheduled-liveness' is not in ci-complete needs"
+cc_mut slallow 2 "removing the scheduled-liveness allowance is cannot-inspect" m_sub 's/ or [.]key == "scheduled-liveness"//'
 
 # ---- 陰性（違反＝1）: needs・許容の対 ----
 cc_make missing "a check test-hooks-macos test-hooks-bash32"

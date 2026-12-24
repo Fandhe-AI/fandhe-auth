@@ -103,6 +103,33 @@ fn new_has_default_session_absolute_lifetime() {
     );
 }
 
+/// OPRV-24・THRT-30・AMTH-9・LIFE-63: 件数の欄の初期値。
+#[test]
+fn new_has_default_limit_values() {
+    let c = AuthConfig::new();
+    assert_eq!(c.pending_authz_capacity(), 60_000);
+    assert_eq!(c.authz_requests_per_source(), 1_000);
+    assert_eq!(c.delivered_code_max_failures(), 5);
+}
+
+/// 件数の欄の `with_*` は当該の欄だけを変える。
+#[test]
+fn limit_setters_change_only_their_field() {
+    let base = AuthConfig::new();
+
+    let c = base.clone().with_pending_authz_capacity(2);
+    assert_eq!(c.pending_authz_capacity(), 2);
+    assert_eq!(c.with_pending_authz_capacity(60_000), base);
+
+    let c = base.clone().with_authz_requests_per_source(2);
+    assert_eq!(c.authz_requests_per_source(), 2);
+    assert_eq!(c.with_authz_requests_per_source(1_000), base);
+
+    let c = base.clone().with_delivered_code_max_failures(2);
+    assert_eq!(c.delivered_code_max_failures(), 2);
+    assert_eq!(c.with_delivered_code_max_failures(5), base);
+}
+
 #[test]
 fn default_equals_new() {
     assert_eq!(AuthConfig::default(), AuthConfig::new());

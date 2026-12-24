@@ -813,6 +813,47 @@ async fn session_renewal_record_cases_pass_on_reference_impl() {
     running.stop().expect("stops");
 }
 
+/// 再認証の前後の行・通知・監査の件数（TASK-219 7/8。SESS-12・OPRV-25・OPRV-26）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_renewal_count_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::session_renewal_count_cases(),
+    )
+    .await;
+    let failures: Vec<_> = report
+        .outcomes
+        .iter()
+        .filter_map(|o| o.failure.clone())
+        .collect();
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0), "{failures:?}");
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
 /// 入れ替えに足した記録は、旧い行の一致の有無によらず新しい行に残る（AUDB-2・HOST-11）。
 /// 必須の記録を欠く入れ替えは、何も変えず誤りになる（HOST-11・HOST-12）。
 /// 契約の読み返しは発行と失効しか数えないので、ここで行ごとの種別を読む。

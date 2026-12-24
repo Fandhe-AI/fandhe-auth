@@ -1,5 +1,6 @@
-//! TASK-380 (3/4): 分断の 3 場面で、再送・push・pull が重なっても、失効の取りこぼしと同じ `jti` の
+//! TASK-380 (3/4・4/4): 分断の 3 場面で、再送・push・pull が重なっても、失効の取りこぼしと同じ `jti` の
 //! 重複の適用が無いことを数える（RVPG-8・RVPG-28）。
+//! 冪等キーを使わない対照を同じ条件で流し、重複の適用が数えられることも確かめる。
 //!
 //! 〔モック〕。時刻は 1 秒刻みの論理時刻で、実際には待たない。送信器・outbox・フィードの口は試験側の模擬。
 //! この合格は RVPG-8 の確定の範囲を広げない（ACPT-7・A-2026-10-28-9）。
@@ -98,6 +99,10 @@ struct Tally {
     reread: usize,
     /// 打ち切りまでに push が 1 回も受け口へ届かなかった件数。
     not_pushed: usize,
+    /// 受信の件数と取り込みの件数の和（適用ログからは作らない）。
+    deliveries: usize,
+    /// push と pull の両方で届いた `jti` の件数。
+    crossed: usize,
 }
 
 impl Tally {
@@ -114,6 +119,8 @@ impl Tally {
         self.resent += other.resent;
         self.reread += other.reread;
         self.not_pushed += other.not_pushed;
+        self.deliveries += other.deliveries;
+        self.crossed += other.crossed;
     }
 }
 
@@ -178,7 +185,13 @@ fn rp_down() -> RpFaultConfig {
 
 /// 1 試行。決めた時刻で必ず終え、その時点で適用されていない失効を取りこぼしに数える。
 /// 受け口と適用側は停止の前後で同じもの（冪等キーが残る受け手の模擬）。
-fn run_trial(key: &EcdsaKeyPair, scene: Scene, trial: u64, window_secs: u64) -> Tally {
+fn run_trial(
+    key: &EcdsaKeyPair,
+    scene: Scene,
+    trial: u64,
+    window_secs: u64,
+    mut applier: RevocationApplier,
+) -> Tally {
     let mut receiver = receiver(key);
     let target = AssertionTarget {
         issuer: ISS.to_owned(),
@@ -186,7 +199,6 @@ fn run_trial(key: &EcdsaKeyPair, scene: Scene, trial: u64, window_secs: u64) -> 
     let signing = AssertionSigningKey::generate("k1").unwrap();
     let caller = RpAssertionCaller::new(&config(), target, signing);
     let mut fetcher = ChangeFeedFetcher::new(&config());
-    let mut applier = RevocationApplier::new();
     let faults = match scene.stopped {
         Stopped::Rp => rp_down(),
         Stopped::Sender => RpFaultConfig::baseline(),
@@ -290,6 +302,13 @@ fn run_trial(key: &EcdsaKeyPair, scene: Scene, trial: u64, window_secs: u64) -> 
     tally.reread = fetcher.entries().iter().filter(|e| e.duplicate).count();
     let received: HashSet<&str> = receiver.received().iter().map(|r| r.jti.as_str()).collect();
     tally.not_pushed = expected.difference(&received).count();
+    tally.deliveries = receiver.received().len() + fetcher.entries().len();
+    let fetched: HashSet<&str> = fetcher
+        .entries()
+        .iter()
+        .filter_map(|e| e.jti.as_deref())
+        .collect();
+    tally.crossed = received.intersection(&fetched).count();
     tally.sent_while_stopped = injector
         .log()
         .records()
@@ -307,7 +326,8 @@ fn run_scene(scene: Scene) -> Tally {
     let key = new_key();
     let mut total = Tally::default();
     for trial in 0..TRIALS {
-        total.add(&run_trial(&key, scene, trial, WINDOW_SECS));
+        let applier = RevocationApplier::new();
+        total.add(&run_trial(&key, scene, trial, WINDOW_SECS, applier));
     }
     assert_eq!(total.expected, 1_000, "{total:?}");
     assert_eq!(total.missing, 0, "{total:?}");
@@ -319,6 +339,35 @@ fn run_scene(scene: Scene) -> Tally {
     assert!(total.resent > 0, "{total:?}");
     assert!(total.reread > 0, "{total:?}");
     total
+}
+
+/// 同じ場面・同じ件数を冪等キーを使わない適用側で流し、届いた余分が重複として数えられることを確かめる。
+fn run_control(scene: Scene) {
+    let key = new_key();
+    let mut total = Tally::default();
+    for trial in 0..TRIALS {
+        let applier = RevocationApplier::without_idempotency_key();
+        total.add(&run_trial(&key, scene, trial, WINDOW_SECS, applier));
+    }
+    assert_eq!(total.expected, 1_000, "{total:?}");
+    assert_eq!(total.missing, 0, "{total:?}");
+    assert_eq!(total.unexpected, 0, "{total:?}");
+    assert!(total.duplicates > 0, "{total:?}");
+    assert_eq!(
+        total.duplicates,
+        total.deliveries - total.expected,
+        "{total:?}"
+    );
+    // 重複の 3 つの原因（受理後の再送・pull の読み直し・経路またぎ）がどれも数えられる。
+    assert!(
+        total.resent > 0 && total.reread > 0 && total.crossed > 0,
+        "{total:?}"
+    );
+    assert_eq!(
+        total.duplicates,
+        total.resent + total.reread + total.crossed,
+        "{total:?}"
+    );
 }
 
 fn assert_rp_outage(secs: u64) {
@@ -363,7 +412,34 @@ fn missing_is_counted_when_not_recovered() {
         stopped: Stopped::Rp,
         secs: 30,
     };
-    let tally = run_trial(&new_key(), scene, 0, 0);
+    let tally = run_trial(&new_key(), scene, 0, 0, RevocationApplier::new());
     assert_eq!(tally.expected, 50, "{tally:?}");
     assert_eq!(tally.missing, 50, "{tally:?}");
+}
+
+/// RVPG-8: 対照（RP の停止 30 秒）。
+#[test]
+fn control_without_key_repeats_when_rp_stopped_30s() {
+    run_control(Scene {
+        stopped: Stopped::Rp,
+        secs: 30,
+    });
+}
+
+/// RVPG-8: 対照（RP の停止 120 秒）。
+#[test]
+fn control_without_key_repeats_when_rp_stopped_120s() {
+    run_control(Scene {
+        stopped: Stopped::Rp,
+        secs: 120,
+    });
+}
+
+/// RVPG-8: 対照（送信の停止 60 秒）。
+#[test]
+fn control_without_key_repeats_when_sender_stopped_60s() {
+    run_control(Scene {
+        stopped: Stopped::Sender,
+        secs: 60,
+    });
 }

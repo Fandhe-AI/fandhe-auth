@@ -23,7 +23,7 @@
 | --- | --- |
 | `.github/workflows/scheduled.yml` の `audit` | 道具の導入 → toolchain → `scripts/scheduled-audit.sh`。権限は `contents: read` だけ。runner は `ci.yml` の `deps-audit` と同じ `ubuntu-latest`。キャッシュは使わない |
 | 同 `notify` | `scripts/notify-scheduled-audit.sh`。`audit` の結果によらず動く（`if: always()`）。権限は `contents: read` と `issues: write`。トークンは通知の step の `env` だけに渡す |
-| `scripts/install-audit-tools.sh` | 版と SHA256 を同じ checkout の `ci.yml` の `env` から読む（宣言は 1 か所のまま）。cargo-deny は既存の `install-cargo-deny.sh`、cargo-audit は `ci.yml` の手順の写し |
+| `scripts/install-audit-tools.sh` | 版と SHA256 を同じ checkout の `ci.yml` の `env` から読む（宣言は 1 か所のまま）。cargo-deny は既存の `install-cargo-deny.sh`、cargo-audit は `ci.yml` の手順の写し（→ 2026-12-23: 写しではなくなった。下の「写しと、ずれたときの検出」の追記） |
 | `scripts/scheduled-audit.sh` | PR の監査と同じ `fetch-advisory-db.sh`・`run-dependency-audit.sh`・`deny.toml`・2 つの lockfile を使い、結果の行を記録と出力に写す。`make` を通さないのは、終了コードの 1（検出あり）と 2（検査不能）を分けるため |
 
 - 監査の対象は、起動した ref の先端の commit。`schedule` は既定ブランチの最新の commit で動く（GitHub の公式の文書の「Events that trigger workflows」）。
@@ -44,11 +44,19 @@
 版と SHA256 は写していない。導入した実物が違えば、SHA256 の検証と、監査の入口の版の照合でも止まる。
 検出できないもの: `ci.yml` の step の `env:` の追加と、curl の再試行の指定などの違い。
 
+2026-12-23 の追記（#7550。上の文と表は記録した時点のもので、書き換えない）: 利用者の決定（2026-12-22。#1040 の issuecomment-7973764160）で、`ci.yml` の `deps-audit` の導入の 1 手順を `scripts/install-audit-tools.sh` の呼び出しに替えた。cargo-audit の導入の写しは無くなり、上の表の 1 行目の照合は、2 つの workflow が同じスクリプトを呼び、独自の導入手順を持たないことの照合に替えた。step の並び・toolchain・runner・`actions/checkout` の照合は残した。導入の step の `env:` の追加と curl の指定の違いも、導入についてはこの照合で落ちる。
+
 ## 頻度と見直し
 
 - 毎日 1 回（20:23 UTC）。1 日 1 回は初期値で、根拠は薄い。見直しは本番の開始から 3 か月の後（`DPOL-35`）。
 - 時刻は〔提案〕。毎時 0 分を避けたのは、GitHub の公式の文書が、混む時刻に毎時の初めを挙げ、別の分を勧めているため。遅れて始まることがあり、混み方によっては実行が落ちることもある（同じ文書）。
 - 依存の変更のたびの監査は `ci.yml` の `deps-audit`（TASK-680）が流す。
+
+2026-12-24 追記（#7724。上の文は記録した時点のもので、書き換えない）: 利用者の決定（#1090 のコメント）で、定期の実行の途絶は `ci.yml` の `scheduled-liveness` ジョブ（`scripts/check-scheduled-liveness.sh`）が main への push で見る。main 上の `schedule` の実行の最後の成功（再実行・手動実行・訓練は数えない。時刻は `created_at`）から 48 時間を超えた、成功が無い、読めないときは失敗し、main の赤の通知の対象になる。PR は止めない。main への push が長く無い間は気づけない。`DPOL-35` のステータスは変えない。
+  - 見るのは、最後に成功した定期の run と、その監査のジョブ（`scheduled dependency audit`）の success。GET は 3 回まで試し、3 回とも失敗なら検査不能。
+  - 赤になる条件と代償: 監査の検出あり・検査不能が 48 時間を超えて続くと、監査が動いていても赤になる。直しても、次の定期の実行が成功するまで赤が続く。手動の実行の成功は数えない。定期の成功が 1 日欠けると、次の定期の実行が終わるまで 48 時間を超える時間帯がある。最後の成功の run を再実行すると、その run は数えなくなる。
+  - 限界: 赤の行き先の main の赤の通知の issue（`main-red-notify.yml`）には、#7744 で担当者を付ける手順が入った（利用者の決定。#7724 の issuecomment-8022618313）。`main` が実際に赤くなったときに担当者が付き、通知が届くかは未確認で、次に赤くなったときに確かめる（利用者の決定。#7724 の issuecomment-8026794492）。
+  - 2 つ目の根拠は #7724 の issuecomment-8022618313（このジョブに読み取りの権限とトークンを渡す・PR で飛ばす・日付の期限を置かず契機で見直すのは利用者の決定）。監査のジョブの success まで見るのは Claude の実装。
 
 ## 記録の置き場（#1047）〔提案〕
 

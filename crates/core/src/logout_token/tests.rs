@@ -170,15 +170,80 @@ fn payload_has_exactly_the_eight_members() {
     );
 }
 
+/// ペイロードの `events` の値の JSON テキスト。
+fn events_of(json: &str) -> &str {
+    let members = top_level_members(json).expect("single object");
+    members
+        .iter()
+        .find(|m| m.key == "events")
+        .expect("events")
+        .raw
+}
+
+/// `RVPG-13`: 標準のメンバーと独自のメンバー 1 つで、値はどちらも空の object。〔モック〕
 #[test]
-fn events_has_the_backchannel_event_with_empty_object() {
+fn events_has_the_backchannel_and_session_revoked_events_with_empty_objects() {
     let json = payload_of(&LogoutTokenClaims::new(parts()).unwrap(), NOW_MS);
-    let members = top_level_members(json.expose()).unwrap();
-    let events = members.iter().find(|m| m.key == "events").unwrap();
     assert_eq!(
-        events.raw,
-        "{\"http://schemas.openid.net/event/backchannel-logout\":{}}"
+        events_of(json.expose()),
+        "{\"http://schemas.openid.net/event/backchannel-logout\":{},\
+        \"https://issuer.example/event/session-revoked\":{}}"
     );
+}
+
+/// `RVPG-13`・`DPOL-48`: 独自の名前は `iss` の下に作り、最上位の独自のクレームは増えない。〔モック〕
+#[test]
+fn rvpg13_own_event_name_follows_the_issuer() {
+    let cases = [
+        (
+            "https://issuer.example",
+            "https://issuer.example/event/session-revoked",
+        ),
+        (
+            "https://other.example/tenant",
+            "https://other.example/tenant/event/session-revoked",
+        ),
+    ];
+    for (iss, expected) in cases {
+        let p = LogoutTokenClaimParts { iss, ..parts() };
+        let json = payload_of(&LogoutTokenClaims::new(p).unwrap(), NOW_MS);
+        assert_eq!(
+            names(json.expose()),
+            ["aud", "events", "exp", "iat", "iss", "jti", "sid", "sub"]
+        );
+        assert_eq!(
+            names(events_of(json.expose())),
+            [
+                "http://schemas.openid.net/event/backchannel-logout",
+                expected
+            ]
+        );
+    }
+}
+
+/// 末尾が `/` の `iss` は補正せずに拒否する。
+#[test]
+fn issuer_with_trailing_slash_is_rejected() {
+    for iss in ["https://issuer.example/", "https://issuer.example/tenant/"] {
+        let p = LogoutTokenClaimParts { iss, ..parts() };
+        assert_eq!(LogoutTokenClaims::new(p).err(), Some(LogoutTokenBuildError));
+    }
+}
+
+/// `iss` はメンバー名の一部になるので、引用符などを含んでもメンバーは増えない。
+#[test]
+fn hostile_issuer_adds_no_members() {
+    let iss = "a\":{}},\"nonce\":\"x\\\n\u{1}";
+    let p = LogoutTokenClaimParts { iss, ..parts() };
+    let json = payload_of(&LogoutTokenClaims::new(p).unwrap(), NOW_MS);
+    assert_eq!(
+        names(json.expose()),
+        ["aud", "events", "exp", "iat", "iss", "jti", "sid", "sub"]
+    );
+    let events = names(events_of(json.expose()));
+    assert_eq!(events.len(), 2);
+    let own = format!("{iss}/event/session-revoked");
+    assert!(events.contains(&own), "own event name");
 }
 
 #[test]
@@ -265,4 +330,60 @@ fn lifetime_error_does_not_show_values() {
         let shown = format!("{error:?} {error}");
         assert!(!shown.chars().any(|c| c.is_ascii_digit()), "value shown");
     }
+}
+
+/// 最上位か `events` のメンバー名に PoC の仮の接頭辞があるか。`iss` の後ろに付く形も見る。
+fn has_poc_member_name(json: &str) -> bool {
+    names(json)
+        .into_iter()
+        .chain(names(events_of(json)))
+        .any(|n| n.to_ascii_lowercase().contains("urn:fandhe:poc"))
+}
+
+/// `RVPG-13`: 発行するペイロードに PoC の仮の名前が無い。〔モック〕
+#[test]
+fn rvpg13_issued_notice_has_no_poc_names() {
+    for iss in ["https://issuer.example", "https://other.example/tenant"] {
+        let p = LogoutTokenClaimParts { iss, ..parts() };
+        let json = payload_of(&LogoutTokenClaims::new(p).unwrap(), NOW_MS);
+        assert!(!has_poc_member_name(json.expose()), "PoC member name");
+        assert!(
+            !json
+                .expose()
+                .to_ascii_lowercase()
+                .contains("urn:fandhe:poc"),
+            "PoC name in payload"
+        );
+    }
+}
+
+/// `RVPG-13`: 独自のイベント名は標準のイベント名と別のメンバーになる。重複があれば [`names`] が落ちる。〔モック〕
+#[test]
+fn rvpg13_own_event_does_not_collide_with_the_standard_event() {
+    const STANDARD: &str = "http://schemas.openid.net/event/backchannel-logout";
+    let json = payload_of(&LogoutTokenClaims::new(parts()).unwrap(), NOW_MS);
+    let events = names(events_of(json.expose()));
+    assert!(events.len() == 2, "member count");
+    assert!(events[0] != events[1], "distinct");
+    let own: Vec<&str> = events
+        .iter()
+        .map(String::as_str)
+        .filter(|n| *n != STANDARD)
+        .collect();
+    assert!(
+        own == ["https://issuer.example/event/session-revoked"],
+        "own event name"
+    );
+}
+
+#[test]
+fn rvpg13_poc_name_detector_finds_a_poc_member() {
+    for json in [
+        r#"{"events":{"urn:fandhe:poc:made-up":{}}}"#,
+        r#"{"events":{"https://issuer.example/URN:Fandhe:PoC:made-up":{}}}"#,
+        r#"{"urn:fandhe:poc:made-up":1,"events":{}}"#,
+    ] {
+        assert!(has_poc_member_name(json), "not detected");
+    }
+    assert!(!has_poc_member_name(r#"{"events":{"made-up":{}}}"#));
 }

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# cargo-deny・cargo-audit を定期の監査（.github/workflows/scheduled.yml。TASK-681・DPOL-35）で入れる。Make のターゲットは無い。
+# cargo-deny・cargo-audit を依存の監査で入れる。呼び出し元: PR の監査（ci.yml の deps-audit。DPOL-34）と定期の監査（scheduled.yml の audit。TASK-681・DPOL-35）。
+# Make のターゲットは無い。
 # 版と SHA256 の宣言は ci.yml の最上位の env の 1 か所だけで、ここは同じ checkout の ci.yml から 4 つの値を読む（複製しない）。引数・環境変数では変えられない。
-# cargo-deny は install-cargo-deny.sh に任せる。cargo-audit の導入の手順は ci.yml の deps-audit ジョブの写しで、
-#   写しと ci.yml のずれ（URL・資産の名前・step の並び）は scripts/hooks/test-hooks-33.sh が落とす。
+# cargo-deny は install-cargo-deny.sh に任せる。導入の手順はこの 2 本だけに置く（#7550）。
+#   2 つの workflow がこのスクリプトを呼び、独自の導入手順を持たないことは scripts/hooks/test-hooks-33.sh が確かめる。
+# deps-audit では PR の head の版が動く（範囲と期限は docs/records/deps-audit-trust-shape.md）。
 # 必要な環境変数: RUNNER_TEMP・GITHUB_PATH。
 # 終了コード: 0 導入と版の確認が済んだ / 2 それ以外の全ての失敗（fail-closed）。
 set -Eeuo pipefail

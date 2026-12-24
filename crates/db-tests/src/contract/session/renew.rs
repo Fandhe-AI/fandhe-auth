@@ -204,7 +204,7 @@ async fn expect_denied<S: SessionStore>(
 }
 
 /// 読み返しを印の順にそろえる。
-async fn states<S: SessionStateReadBack>(
+pub(super) async fn states<S: SessionStateReadBack>(
     store: &S,
     who: &PrincipalId,
 ) -> Result<Vec<SessionStateSnapshot>, String> {
@@ -216,7 +216,7 @@ async fn states<S: SessionStateReadBack>(
     Ok(all)
 }
 
-async fn expect_states<S: SessionStateReadBack>(
+pub(super) async fn expect_states<S: SessionStateReadBack>(
     store: &S,
     who: &PrincipalId,
     want: &[SessionStateSnapshot],
@@ -235,7 +235,7 @@ async fn expect_states<S: SessionStateReadBack>(
 }
 
 /// 作成時刻が `created_at_ms` の 1 件だけ `auth_time` を差し替えた期待の状態。
-fn with_auth_time(
+pub(super) fn with_auth_time(
     before: &[SessionStateSnapshot],
     created_at_ms: i64,
     auth_time_ms: i64,
