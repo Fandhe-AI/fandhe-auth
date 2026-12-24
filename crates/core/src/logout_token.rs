@@ -1,13 +1,13 @@
 //! Logout Token のクレームの組み立てと署名への接続（TASK-379 の 1/8・5/8・6/8。`RVPG-7`・`SIGN-1`・`SIGN-9`・`D-2026-12-19-4`）。
 //!
-//! 固定の 5 つ（`iss`・`sub`・`aud`・`jti`・`sid`）と固定の `events` だけを持つ閉じた型で、禁止クレームを載せる口は無い。
+//! 固定の 5 つ（`iss`・`sub`・`aud`・`jti`・`sid`）と `events`（標準のメンバーと定数から作る独自の 1 つ）の閉じた型で、禁止クレームの口は無い。
 //! `iat`・`exp` は送出ごとに現在時刻から作る（`RVPG-9`）。
 //! 発行と検証をつなぐ試験は `jws_verify/logout_token_issue_tests.rs`、250 人 × 4 クライアントの照合は `logout_token_revocation_tests.rs`。
 //! `jti` の重複の集計も後者の試験にある。
 //! 初回・再送・pull の送出ごとの `iat`・`exp` の試験は `jws_verify/logout_token_resend_tests.rs`。
 //! 期限の長さは [`LogoutTokenLifetime::from_config`] の検査を通した値だけを使う（`RVPG-9`・`CLM-20`）。
 //! 送出の要求の形と成功の応答は [`delivery`]（`RVPG-10`）。
-//! 通知の独自の名前の定数は [`notice_names`]（`RVPG-13`。ペイロードへの結線は #1266）。
+//! 独自の名前の定数は [`notice_names`]（`RVPG-13`）。`sid` の通知に `session-revoked` を載せるのは `RVPG-11`・`RVPG-13` の読みで人の確認待ち。事由の載せ方は未定（`TASK-381`）。
 //! `jti` は [`OutboxJti`] からだけ作る（`RVPG-8`）。採番は失効を記録するストアの実装の義務（仮置き）で、base64url の形は提案。
 //! 時計と乱数は読まない（DPOL-3）。
 //! この部品があっても `RVPG-7`・`RVPG-8`・`RVPG-9` を満たしたことにはならない（ACPT-7）。
@@ -25,6 +25,7 @@ use crate::db_contract::OutboxJti;
 use crate::dpop::base64url;
 use crate::jws_issue::{IssueKeys, JwsIssueError, TokenKind, issue_for_client};
 use crate::signing_alg::SigningAlg;
+use notice_names::SESSION_REVOKED_EVENT;
 
 pub(crate) mod delivery;
 pub(crate) mod notice_names;
@@ -125,21 +126,24 @@ pub(crate) struct LogoutTokenClaims {
     aud: String,
     jti: String,
     sid: String,
+    own_event_name: String,
 }
 
 impl LogoutTokenClaims {
-    /// 文字列の欄のどれかが空なら拒否する。長さ・形は検めない。`jti` はパディングなしの base64url にする。
+    /// 文字列の欄のどれかが空か、`iss` の末尾が `/` なら拒否する。ほかの長さ・形は検めない。`jti` はパディングなしの base64url にする。
     pub(crate) fn new(parts: LogoutTokenClaimParts<'_>) -> Result<Self, LogoutTokenBuildError> {
         let strs = [parts.iss, parts.sub, parts.aud, parts.sid];
         if strs.iter().any(|s| s.is_empty()) {
             return Err(LogoutTokenBuildError);
         }
+        let own_event_name = SESSION_REVOKED_EVENT.under(parts.iss)?;
         Ok(Self {
             iss: parts.iss.to_owned(),
             sub: parts.sub.to_owned(),
             aud: parts.aud.to_owned(),
             jti: base64url::encode(parts.jti.as_bytes()),
             sid: parts.sid.to_owned(),
+            own_event_name,
         })
     }
 
@@ -170,6 +174,8 @@ impl LogoutTokenClaims {
         }
         out.push_str("\"events\":{");
         write_json_string(&mut out, BACKCHANNEL_LOGOUT_EVENT);
+        out.push_str(":{},");
+        write_json_string(&mut out, &self.own_event_name);
         out.push_str(":{}}}");
         Ok(SecretString::new(out))
     }
