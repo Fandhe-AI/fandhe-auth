@@ -76,15 +76,23 @@
 
 ## 9. 入れたもの
 
-- `reauthenticate_session` と `record_passkey_reauthentication` は、書き込みの前にスコープを読み、保存済みの `Standard` だけを通す。
-- 復旧セッション・未保存・該当なしは区別せず `Invalid`（`THRT-25`）で、何も書かない。呼び出し側は新しいログインを求める（`SESS-12` の (6)）。
-- `record_passkey_reauthentication` にも同じ条件を置いたのは、実装側の読み（厳しい側）である。
+- 保存先の契約の `renew_session_value` と `record_session_reauthentication` は、保存済みのスコープが `Standard` の行だけを書く。
+  条件は書き込みと同じ操作の中で判定し、core の入口は先に読まない（`AUDB-2`）。
+- 復旧のスコープ・未保存・該当なしは区別せず `Rejection::Expired`（入口では `Invalid`。`THRT-25`）で、何も書かない。呼び出し側は新しいログインを求める（`SESS-12` の (6)）。
+- `record_session_reauthentication` にも同じ条件を置いたのは、実装側の読み（厳しい側）である。
+- 契約の条件は、PR の AI レビューの指摘（保存先の契約だけでは復旧セッションを拒めない）を受けて足した。利用者の決定ではなく、形は人の確認待ちである。
+- 公開の trait の署名は変えていないが、実装に求める振る舞いは変わる。スコープを見ない実装は契約テストで不合格になる。
+- 参照実装（`adapter-pg`）の 2 文に `scope = 'standard'` を足した。契約テストは、復旧と未保存の行の拒否を
+  `AUDB-49/scope-once-not-widened` と `SESS-12/renew-dead-changes-nothing` で見る。ケースの数は変えていない。
 
 ## 10. 確かめた範囲
 
-- `cargo test -p fandhe-auth-core --locked session_value`・`flow_session_value`（〔モック〕）。
-- 陰性対照: 復旧のスコープを通常と読む保存先では、拒否の検査が違反になる。
-- 門の呼び出し 2 か所を一時的に外すと、`session_value` で絞った `fandhe-auth-core` の `--lib` の試験のうち 12 件が不合格になることを確かめて戻した（`session_value::` の 10 件と、名前の部分一致で含まれる `api_key` モジュールの `flow_session_value_tests` の 2 件）。
+- `cargo test --workspace --locked`（〔モック〕）。
+- 陰性対照: スコープを見ない偽の保存先（`session_renewal_fake`・`session_reauth_fake` の変異）は、該当のケースが不合格になる。
+  復旧のスコープを通常と読む core の模擬の保存先では、拒否の検査が違反になる。
+- 参照実装の `--ignored` の試験のうち、再認証・値の入れ替え・ダンプの走査に関わるもの（`session_contract_pg`・`session_insert_pg`・
+  `session_renewal_record_pg`・`session_renewal_tokens_pg`・`profile_ops_pg`・`session_dump_scan_pg`・`storage_dump_pg`・
+  `db_dump_surface_pg`・`token_contract_pg`・`auth_code_contract_pg`。PostgreSQL の範囲）。
 - `make lint`・`make build`・`make test`・`make check` が成功した。
 - 呼び出し側は先に `assign_session_scope` で `Standard` を保存する必要がある（ログインの完了の入口は保存しない）。
 
@@ -92,10 +100,10 @@
 
 - `acr` の実際の発行（`TASK-341`）。見たのはスコープが復旧のままであることまで。
 - 再認証・新しいログインの前後の `sid`（`TASK-336`）、自社 RP の step-up の拒否（`CLM-37`）、HTTP の経路（`TASK-194`）。
-- DB を使う試験（`--ignored`）は流していない。参照実装は変えていない。
+- `adapter-pg` の `--ignored` の試験の全体（上に挙げたもの以外は流していない）。組込み先の実装。
 
 ## 12. 未決（決める人は利用者）
 
-- 保存先の契約（`renew_session_value`・`record_session_reauthentication`）にも、復旧の行を拒否する条件を足すか。
+- 保存先の契約の条件の形（`Standard` だけを書くこと、拒否の種別を `Expired` にすること）。
 - `LIFE-64` と `SESS-12` の (6)・`CLM-37` の読み合わせ。
 - ステータスは変えていない。

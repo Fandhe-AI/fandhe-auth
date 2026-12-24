@@ -101,18 +101,21 @@ const REVOKE: &str = "WITH rev AS (\
     SELECT rev.row_id, k, $2 FROM rev CROSS JOIN unnest($3::text[]) AS k";
 
 /// 再認証の時刻の更新と記録を 1 文で書く。値は小さくせず、期限と `last_active_at_ms`・`scope` は変えない（SESS-13・SESS-18）。
+/// 復旧と未保存（NULL）のスコープは 0 行になる（LIFE-29）。
 const REAUTH: &str = "WITH upd AS (\
     UPDATE auth_sessions SET auth_time_ms = GREATEST(auth_time_ms, $2) \
-    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms RETURNING row_id) \
+    WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms \
+    AND scope = 'standard' RETURNING row_id) \
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
     SELECT upd.row_id, k, $2 FROM upd CROSS JOIN unnest($3::text[]) AS k";
 
 /// 引き継ぐ再認証の値の入れ替えと記録を 1 文で書く。替えるのはハッシュと `auth_time`（小さくしない）だけ（SESS-12・SESS-18）。
 /// 提示値の鍵が条件なので、旧い値の 2 回目は 0 行。新旧が同じ鍵も 0 行（旧い値が残る成功を作らない）。
+/// 復旧と未保存（NULL）のスコープも 0 行（LIFE-29）。
 const RENEW: &str = "WITH upd AS (\
     UPDATE auth_sessions SET session_id_sha256 = $2, auth_time_ms = GREATEST(auth_time_ms, $3) \
     WHERE session_id_sha256 = $1 AND $2::bytea <> $1::bytea \
-    AND revoked_at_ms IS NULL AND $3 < expires_at_ms RETURNING row_id) \
+    AND revoked_at_ms IS NULL AND $3 < expires_at_ms AND scope = 'standard' RETURNING row_id) \
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
     SELECT upd.row_id, k, $3 FROM upd CROSS JOIN unnest($4::text[]) AS k";
 
@@ -749,6 +752,14 @@ mod tests {
     use super::*;
     use fandhe_auth_secret::SecretString;
 
+    // LIFE-29: 再認証の 2 文は通常のスコープを条件に持つ。
+    #[test]
+    fn reauthentication_writes_require_the_standard_scope() {
+        for q in [REAUTH, RENEW] {
+            assert!(q.contains("AND scope = 'standard' RETURNING"));
+        }
+    }
+
     #[test]
     fn authenticate_is_one_read_only_statement() {
         let q = AUTHENTICATE.to_ascii_lowercase();
@@ -983,7 +994,7 @@ mod tests {
             "last_active_at_ms =",
             "scope =",
         ] {
-            assert!(!REAUTH.contains(col), "{col}");
+            assert!(!set.contains(col), "{col}");
         }
         assert!(ASSIGN_SCOPE.contains("scope IS NULL"));
         assert!(!READ_AUTH.contains("UPDATE"));

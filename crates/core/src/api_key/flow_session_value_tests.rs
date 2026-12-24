@@ -374,28 +374,21 @@ fn a_store_keeping_the_replaced_value_is_detected() {
     }
 }
 
-// 陰性対照: 再認証の記録でスコープを広げる保存先は、入口を通すと呼ばれない。直接呼ぶと広がり、上の検査が破れる。
+// 陰性対照: 再認証の記録で復旧のスコープを広げる保存先では、上の検査（スコープ・拒否）が破れる。
 #[test]
 fn life29_control_a_widened_recovery_session_is_detected_after_reauthentication() {
     for op in ALL_OPS {
         let (sessions, keys) = (Model::widening_on_reauthentication(), Fixture::new());
         let sent = prepare_recovery(&sessions, 0);
-        let scope = || authentication_of(&sessions, &sent, NOW).scope();
+        let scope = authentication_of(&sessions, &sent, NOW).scope();
         assert!(
-            scope() == Some(SessionScope::RecoveryPasskeyRegistration),
+            scope == Some(SessionScope::RecoveryPasskeyRegistration),
             "{op:?}: scope before"
         );
         let out = attempt_reauthentication(&sessions, &sent, REAUTH_AT);
-        assert!(out == Err(SessionReauthError::Invalid), "{op:?}: refused");
-        assert!(
-            scope() == Some(SessionScope::RecoveryPasskeyRegistration),
-            "{op:?}: scope after the entry"
-        );
-        sessions.record_reauthentication_directly(&sent, REAUTH_AT);
-        assert!(
-            scope() == Some(SessionScope::Standard),
-            "{op:?}: scope after the store"
-        );
+        assert!(out.is_ok(), "{op:?}: reauthentication");
+        let scope = authentication_of(&sessions, &sent, NOW).scope();
+        assert!(scope == Some(SessionScope::Standard), "{op:?}: scope after");
         let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));
         assert!(out.is_ok(), "{op:?}");
         assert!(keys.took_effect(op, 1), "{op:?}: effect");
