@@ -7,6 +7,7 @@
 //! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・ID・`jti` を出さない（SECR-23〜27）。
 //! 名前・ケース id は仮称で人の確認待ち。合格は `SESS-12` の確定にも組込み先の合格にも数えない（ACPT-7）。
 
+use super::assign_standard_scope;
 use super::authenticate::presented;
 use super::{
     SessionLineageSeed, SessionNoticeTargetSeed, SessionRevocationEffects,
@@ -24,7 +25,7 @@ use std::num::NonZeroU32;
 // 回数・時刻・件数の上限は試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
 /// 1 つのセッションで値の入れ替えを続ける回数。
 const RENEWALS: u16 = 100;
-const TAG: u8 = 0xC4;
+pub(super) const TAG: u8 = 0xC4;
 /// 失効の記録は時刻で数えるので、ケースと操作ごとに重ならない値にする。
 const NO_NOTICE_BASE: i64 = 250_000_000;
 const REJECTED_BASE: i64 = 500_000_000;
@@ -35,9 +36,9 @@ const SHORT_EXPIRES: i64 = REJECTED_BASE + 100 * STEP;
 const DRAIN_AT: i64 = 1_900_000_000_000;
 const LEASE_MS: u32 = 600_000;
 /// 測定の前にほかの表の残りを除くときの上限。
-const FLUSH_LIMIT: usize = 4_096;
+pub(super) const FLUSH_LIMIT: usize = 4_096;
 /// 測定の取り出しの上限（終わらない実装を止める）。
-const DRAIN_LIMIT: usize = 16;
+pub(super) const DRAIN_LIMIT: usize = 16;
 
 /// 再認証の値の入れ替えが失効の通知を出さないことの契約のケース表（SESS-12）。
 /// [0] 100 回の入れ替えで通知・失効の記録が増えない、[1] 拒否される入れ替えでも増えない。
@@ -62,12 +63,12 @@ where
     ]
 }
 
-fn value(case: u8, n: u16) -> Result<PresentedSession, String> {
+pub(super) fn value(case: u8, n: u16) -> Result<PresentedSession, String> {
     presented(TAG, usize::from(n), case).ok_or_else(|| "presented".to_owned())
 }
 
 /// 値が通ればそのセッション ID。
-async fn session_of<S: SessionStore>(
+pub(super) async fn session_of<S: SessionStore>(
     store: &S,
     stage: &str,
     p: &PresentedSession,
@@ -104,6 +105,7 @@ where
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
         .map_err(|_| "setup insert not ok".to_owned())?;
+    assign_standard_scope(store, &p, created_at_ms).await?;
     let id = session_of(store, "setup", &p, created_at_ms).await?;
     store
         .seed_notice_target(&id)
@@ -116,7 +118,7 @@ where
     Ok((p, id))
 }
 
-async fn renew<S: SessionStore + SessionValueHashSource>(
+pub(super) async fn renew<S: SessionStore + SessionValueHashSource>(
     store: &S,
     old: &PresentedSession,
     new: &PresentedSession,
@@ -129,7 +131,7 @@ async fn renew<S: SessionStore + SessionValueHashSource>(
 }
 
 /// 送信者として貸出が `None` になるまで取り出し、貸し出された件数を返す。
-async fn drain<S: RevocationStore>(
+pub(super) async fn drain<S: RevocationStore>(
     store: &S,
     stage: &str,
     case: u8,
@@ -147,7 +149,7 @@ async fn drain<S: RevocationStore>(
     Ok(out.sent())
 }
 
-async fn effects<S: SessionRevocationReadBack>(
+pub(super) async fn effects<S: SessionRevocationReadBack>(
     store: &S,
     stage: &str,
     ids: &[SessionId],
@@ -181,7 +183,7 @@ async fn expect_no_effects<S: SessionRevocationReadBack>(
     Ok(())
 }
 
-async fn expect_lineage<S: SessionLineageSeed>(
+pub(super) async fn expect_lineage<S: SessionLineageSeed>(
     store: &S,
     stage: &str,
     id: &SessionId,
@@ -216,7 +218,7 @@ where
 }
 
 /// 陽性対照: 同じセッションを失効させると、同じ数え方で通知が出ること。
-async fn revocation_is_noticed<S>(
+pub(super) async fn revocation_is_noticed<S>(
     store: &S,
     case: u8,
     id: &SessionId,

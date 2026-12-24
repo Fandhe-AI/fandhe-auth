@@ -13,8 +13,8 @@
 //! 呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
 //!
 //! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
-//! 通した `FlowExpiry` で受けるが、数値の境界（#5295）がまだ無く、保存の契約も crate 内のため、
-//! 公開し直すのは両方が決まってから（TODO(#5295)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
+//! 通した `FlowExpiry` で受けるが、数値の境界（#5297）がまだ無く、保存の契約も crate 内のため、
+//! 公開し直すのは両方が決まってから（TODO(#5297)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
 //! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
 //!
 //! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ち（ACPT-7）。この module があることは `PLG-1` を満たしたことを
@@ -30,6 +30,8 @@
 //!
 //! `state`（TASK-729 3/10）は [`StateToken`] で、`Rng` ポートから 128 ビット以上を作る（`PLG-5`・`HOST-2`）。乱数が使えなければ状態を作らず失敗を返す。
 //! `FlowState` には持たせず `BeginOutcome` で返す。保存の鍵は組込み先の口で `state` から作る（`flow_store`）。
+//!
+//! 開始の順序（固定 → 秘密の確かめ → 状態の保存）は `start` module が持つ（`HOST-5`。crate 内だけ）。
 //!
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
@@ -653,7 +655,7 @@ pub(crate) struct BeginPorts<'a> {
 
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
 ///
-/// `pub(crate)`: 数値の境界（#5295）が揃うまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
+/// `pub(crate)`: 数値の境界（#5297）が揃うまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
 ///
 /// 目的が [`FlowPurpose::Link`]・[`FlowPurpose::StepUp`] なら拒否する。本人（セッション）への結び付けが無いまま
 /// 状態を作らないため（`IDLK-5`・`PLG-2`。受け先は `TASK-752`）。外向きの形は他の拒否と同じ。
@@ -675,7 +677,7 @@ pub(crate) struct BeginPorts<'a> {
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the bounds land (#5295); only tests call this yet"
+        reason = "crate-private until the bounds land (#5297); only `start` and tests call this yet"
     )
 )]
 pub(crate) fn begin_external_login(
@@ -800,6 +802,7 @@ mod plugin_error;
 pub use plugin_error::PluginError;
 mod reauth;
 mod reauth_check;
+mod start;
 pub use reauth::ReauthRequirement;
 mod registration;
 pub use registration::ExternalRegistration;
@@ -854,7 +857,9 @@ mod reauth_tests;
 #[cfg(test)]
 mod secrecy_mutation_tests;
 #[cfg(test)]
-mod secrecy_scan;
+pub(crate) mod secrecy_scan;
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod state_tests;
 

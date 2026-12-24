@@ -6,6 +6,8 @@
 //! 境界: 鍵（鍵なし SHA-256。`SECR-34`）は組込み先が [`StateKeyPort`] で作る（`DPOL-47`）。保存の実装は組込み先で、
 //! 判定と消費済みの印を 1 つの条件付きの更新で行う（`AUDB-2`）。本体は I/O・時刻・ログを持たない（`DPOL-1`）。
 //!
+//! 順序: [`store_flow_state`] は秘密の確かめの印が要る。[`FlowStateStore::put`] は crate 内から直接呼べ、型では縛れない
+//! （本番の呼び出し元が 1 か所であることは `start_tests` の字句の走査で確かめる。契約の形は `TASK-793`）。
 //! 限界: 実装が原子的であることは型では縛れず、契約テストに頼る。この module があることは `PLG-3` を満たしたことを意味しない（`ACPT-7`）。
 //! 名前・形は仮称で crate の外に出さない。置き場・公開の範囲・誤りの型・組み立て直しの口は人の判断待ち
 //! （`TASK-793` の記録の 5 章 1〜4）。
@@ -14,7 +16,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the begin and complete entry points are published (#5295); only tests call these yet"
+        reason = "crate-private until the begin and complete entry points are published (#5297); no production caller yet"
     )
 )]
 
@@ -24,7 +26,8 @@ use std::future::Future;
 use fandhe_auth_secret::SecretString;
 
 use super::complete_error::CompleteRejectReason;
-use super::{BeginError, BeginOutcome, BeginRejectReason, CompleteError, FlowState};
+use super::connection_secrets::BeginSecretsVerified;
+use super::{BeginError, BeginRejectReason, CompleteError, FlowState};
 
 /// 保存の鍵。組込み先の口だけが作る。空は作れない。`Debug` は固定の文字列（`SECR-11`）。
 /// `Display`・`PartialEq`・`Hash`・`Default` は実装しない（`SECR-12`・`SECR-16`）。
@@ -139,13 +142,14 @@ pub(crate) trait FlowStateStore: Send + Sync {
     ) -> impl Future<Output = Result<ConsumeOutcome, FlowStoreError>> + Send;
 }
 
-/// 開始の結果の状態を保存する。`Ok` を得るまで IdP へリダイレクトしない（保存できない流れを始めない）。
+/// 秘密を確かめた開始の結果の状態を保存する。`Ok` を得るまで IdP へリダイレクトしない（保存できない流れを始めない）。
 /// 既存の鍵・口の失敗・保存の失敗は全て `StateStoreUnavailable`（fail-closed）。
 pub(crate) async fn store_flow_state(
-    outcome: &BeginOutcome,
+    verified: &BeginSecretsVerified<'_>,
     keys: &dyn StateKeyPort,
     store: &impl FlowStateStore,
 ) -> Result<(), BeginError> {
+    let outcome = verified.outcome();
     let fail = || BeginError {
         reason: BeginRejectReason::StateStoreUnavailable,
     };

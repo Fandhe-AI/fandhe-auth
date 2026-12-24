@@ -12,7 +12,7 @@ use super::{
 use crate::contract::auth_code::{
     AuthCodeIssuedReadBack, IssuedCounts, binding_for, recorded_issued, test_grant,
 };
-use crate::contract::session::SessionValueHashSource;
+use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
@@ -96,6 +96,9 @@ async fn login<S: SessionStore + SessionValueHashSource>(
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
         .map_err(|_| format!("attempt {attempt}: setup insert not ok"))?;
+    assign_standard_scope(store, &p, CREATED + 1)
+        .await
+        .map_err(|e| format!("attempt {attempt}: {e}"))?;
     let session = accepted(store, &p, &who, CREATED + 1)
         .await?
         .ok_or_else(|| format!("attempt {attempt}: setup value denied"))?;

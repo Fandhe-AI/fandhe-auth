@@ -11,6 +11,7 @@ mod insert;
 mod race;
 mod reauth;
 mod renew;
+mod renew_counts;
 mod renew_notice;
 mod renew_record;
 mod revocation_records;
@@ -22,6 +23,7 @@ pub use insert::insertion_cases;
 pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};
 pub use reauth::reauthentication_cases;
 pub use renew::{SessionStateReadBack, SessionStateSnapshot, session_renewal_cases};
+pub use renew_counts::session_renewal_count_cases;
 pub use renew_notice::session_renewal_notice_cases;
 pub use renew_record::{SessionReauthRecordReadBack, session_renewal_record_cases};
 pub use revocation_records::{
@@ -387,4 +389,23 @@ async fn lineage_count<S: SessionLineageSeed>(
         return Err(format!("lineage {}: revoked={revoked} of {total}", g.name));
     }
     Ok(())
+}
+
+/// 提示値の行へ `Standard` のスコープを保存する準備（再認証の 2 操作は通常のスコープの行だけを書く。LIFE-29）。
+pub(crate) async fn assign_standard_scope<S: fandhe_auth_core::db_contract::SessionStore>(
+    store: &S,
+    presented: &fandhe_auth_core::db_contract::PresentedSession,
+    at_ms: i64,
+) -> Result<(), String> {
+    use fandhe_auth_core::db_contract::{
+        ChangeKind, Recorded, SessionScope, SessionScopeAssignment,
+    };
+    let Ok(Some(a)) = store.authenticate_session(presented, at_ms).await else {
+        return Err("setup: value not accepted".to_owned());
+    };
+    let scope = SessionScopeAssignment::new(a.session().clone(), SessionScope::Standard, at_ms);
+    store
+        .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
+        .await
+        .map_err(|_| "setup scope not ok".to_owned())
 }

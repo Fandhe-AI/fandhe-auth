@@ -1,5 +1,5 @@
 //! 移行が作る関数の実行権限を `PUBLIC` に残さないことを、PostgreSQL 参照実装のカタログで点検する（TASK-797 2/4・AUDB-80）。
-//! Docker が要る試験は `#[ignore]`（`make it-db`）。参照実装の合格は組込み先の合格・AUDB-80 の確定に数えず、
+//! Docker が要る試験は `#[ignore]`（`make it-db`。CI の DB ジョブは `make it-db-ci`）。参照実装の合格は組込み先の合格・AUDB-80 の確定に数えず、
 //! `SET ROLE` は主体の分離の証明ではない（ACPT-7）。出力は関数名と件数だけ（SECR-23）。
 
 use std::collections::BTreeSet;
@@ -46,16 +46,16 @@ const INSTALLERS: &[(&str, Installer)] = installers![
     install_pairwise_id_schema,
 ];
 
-/// 利用者の関数（通常とトリガ）。拡張が持つ関数は除く。プロシージャは行の範囲外。
+/// 利用者の関数（通常・トリガの `f`、集約の `a`、ウィンドウの `w`）。拡張が持つ関数は除く。プロシージャは行の範囲外。
 const ALL_FUNCTIONS: &str = "SELECT p.oid::regprocedure::text FROM pg_proc p \
     JOIN pg_namespace n ON n.oid = p.pronamespace \
-    WHERE p.prokind = 'f' AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+    WHERE p.prokind IN ('f', 'a', 'w') AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
     AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass \
     AND d.objid = p.oid AND d.deptype = 'e') ORDER BY 1";
 /// 上のうち `PUBLIC`（grantee 0）に `EXECUTE` が残るもの。`proacl` が NULL なら既定の権限で読む。
 const PUBLIC_FUNCTIONS: &str = "SELECT p.oid::regprocedure::text FROM pg_proc p \
     JOIN pg_namespace n ON n.oid = p.pronamespace \
-    WHERE p.prokind = 'f' AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+    WHERE p.prokind IN ('f', 'a', 'w') AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
     AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass \
     AND d.objid = p.oid AND d.deptype = 'e') \
     AND EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a \
@@ -65,7 +65,7 @@ const PUBLIC_FUNCTIONS: &str = "SELECT p.oid::regprocedure::text FROM pg_proc p 
 const EXECUTABLE_BY: &str = "SELECT count(*), \
     count(*) FILTER (WHERE has_function_privilege($1::name, p.oid, 'EXECUTE')) FROM pg_proc p \
     JOIN pg_namespace n ON n.oid = p.pronamespace \
-    WHERE p.prokind = 'f' AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+    WHERE p.prokind IN ('f', 'a', 'w') AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
     AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass \
     AND d.objid = p.oid AND d.deptype = 'e')";
 // 以下は試験の中だけの関数とロール（使い捨ての DB。パスワードは作らない。SECR-6）。
@@ -83,6 +83,22 @@ const CREATE_GRANTED_ROLE: &str = "CREATE ROLE fa_priv_granted NOLOGIN";
 const CREATE_UNGRANTED_ROLE: &str = "CREATE ROLE fa_priv_ungranted NOLOGIN";
 const GRANT_PLAIN: &str = "GRANT EXECUTE ON FUNCTION public.fa_priv_plain() TO fa_priv_granted";
 const GRANT_TRIGGER: &str = "GRANT EXECUTE ON FUNCTION public.fa_priv_trigger() TO fa_priv_granted";
+const CREATE_AGG: &str =
+    "CREATE AGGREGATE public.fa_priv_agg(integer) (SFUNC = int4pl, STYPE = integer)";
+// ウィンドウの関数は、組込みの C の実装を `LANGUAGE internal` で参照すれば SQL だけで作れる（superuser）。
+const CREATE_WINDOW: &str = "CREATE FUNCTION public.fa_priv_window() RETURNS bigint \
+    LANGUAGE internal WINDOW AS 'window_row_number'";
+const REVOKE_AGG: &str = "REVOKE EXECUTE ON FUNCTION public.fa_priv_agg(integer) FROM PUBLIC";
+const REVOKE_WINDOW: &str = "REVOKE EXECUTE ON FUNCTION public.fa_priv_window() FROM PUBLIC";
+const GRANT_AGG: &str = "GRANT EXECUTE ON FUNCTION public.fa_priv_agg(integer) TO fa_priv_granted";
+const GRANT_WINDOW: &str = "GRANT EXECUTE ON FUNCTION public.fa_priv_window() TO fa_priv_granted";
+const DROP_AGG: &str = "DROP AGGREGATE IF EXISTS public.fa_priv_agg(integer)";
+const DROP_WINDOW: &str = "DROP FUNCTION IF EXISTS public.fa_priv_window()";
+/// 試験が作った関数の種類（検査の対象が狙った `prokind` であること）。
+const TEST_KINDS: &str =
+    "SELECT prokind::text FROM pg_proc WHERE starts_with(proname, 'fa_priv_') ORDER BY 1";
+const CALL_AGG: &str = "SELECT public.fa_priv_agg(x) FROM (VALUES (1), (2)) AS t(x)";
+const CALL_WINDOW: &str = "SELECT public.fa_priv_window() OVER ()";
 const CALL_PLAIN: &str = "SELECT public.fa_priv_plain()";
 const CALL_TRIGGER: &str = "SELECT public.fa_priv_trigger()";
 const WHOAMI: &str = "SELECT current_user::text, \
@@ -195,7 +211,7 @@ fn every_install_fn_is_in_the_list() {
 
 // V1・V3（AUDB-80 の (1)・(3)）。
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires docker (dev/postgres); run via make it-db"]
+#[ignore = "requires docker (dev/postgres); run via make it-db or make it-db-ci"]
 async fn no_public_execute_after_each_install() {
     let (running, _, admin) = connect().await;
     assert!(
@@ -226,7 +242,7 @@ async fn no_public_execute_after_each_install() {
 
 // V2（AUDB-80 の (2)）。
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires docker (dev/postgres); run via make it-db"]
+#[ignore = "requires docker (dev/postgres); run via make it-db or make it-db-ci"]
 async fn direct_call_is_denied_without_grant() {
     let (running, opts, admin) = connect().await;
     install_all(&admin).await;
@@ -242,15 +258,23 @@ async fn direct_call_is_denied_without_grant() {
             CREATE_UNGRANTED_ROLE,
             GRANT_PLAIN,
             GRANT_TRIGGER,
+            CREATE_AGG,
+            REVOKE_AGG,
+            GRANT_AGG,
+            CREATE_WINDOW,
+            REVOKE_WINDOW,
+            GRANT_WINDOW,
         ],
     )
     .await;
     assert!(names(&admin, PUBLIC_FUNCTIONS).await.is_empty());
 
+    assert_eq!(names(&admin, TEST_KINDS).await, ["a", "f", "f", "w"]);
+
     // 全件で、付与の無いロールは実行できない。参照実装の関数は今は 0 件なので、
-    // 試験用の 2 件が数えられ、付与したロールでは実行できると出ることで空振りでないと確かめる。
-    let total = i64::try_from(reference).expect("count") + 2;
-    for (role, executable) in [("fa_priv_ungranted", 0), ("fa_priv_granted", 2)] {
+    // 試験用の 4 件が数えられ、付与したロールでは実行できると出ることで空振りでないと確かめる。
+    let total = i64::try_from(reference).expect("count") + 4;
+    for (role, executable) in [("fa_priv_ungranted", 0), ("fa_priv_granted", 4)] {
         let counted: (i64, i64) = sqlx::query_as(EXECUTABLE_BY)
             .bind(role)
             .fetch_one(&admin)
@@ -296,7 +320,20 @@ async fn direct_call_is_denied_without_grant() {
             ..Tally::default()
         }
     );
-    println!("calls={CALLS} each: ungranted=42501 x2, granted plain=ok, granted trigger=0A000");
+    for sql in [CALL_AGG, CALL_WINDOW] {
+        assert_eq!(call(&ungranted, sql).await, denied, "{sql}");
+        assert_eq!(
+            call(&granted, sql).await,
+            Tally {
+                succeeded: CALLS,
+                ..Tally::default()
+            },
+            "{sql}"
+        );
+    }
+    println!(
+        "calls={CALLS} each: ungranted=42501 x4, granted plain/aggregate/window=ok, granted trigger=0A000"
+    );
     ungranted.close().await;
     granted.close().await;
     admin.close().await;
@@ -305,27 +342,33 @@ async fn direct_call_is_denied_without_grant() {
 
 // V4（AUDB-80 の (4)）。
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires docker (dev/postgres); run via make it-db"]
+#[ignore = "requires docker (dev/postgres); run via make it-db or make it-db-ci"]
 async fn revoke_omissions_are_detected() {
     let (running, _, admin) = connect().await;
     install_all(&admin).await;
     let base = names(&admin, ALL_FUNCTIONS).await.len();
     let plain = "fa_priv_plain()";
     let trigger = "fa_priv_trigger()";
-    let cases: &[(&str, &[&'static str], &[&str])] = &[
+    let aggregate = "fa_priv_agg(integer)";
+    let window = "fa_priv_window()";
+    // （ラベル、流す文、足される関数の数、`PUBLIC` に残る名前）
+    let cases: &[(&str, &[&'static str], usize, &[&str])] = &[
         (
             "control",
             &[CREATE_PLAIN, REVOKE_PLAIN, CREATE_TRIGGER, REVOKE_TRIGGER],
+            2,
             &[],
         ),
         (
             "plain without revoke",
             &[CREATE_PLAIN, CREATE_TRIGGER, REVOKE_TRIGGER],
+            2,
             &[plain],
         ),
         (
             "trigger without revoke",
             &[CREATE_PLAIN, REVOKE_PLAIN, CREATE_TRIGGER],
+            2,
             &[trigger],
         ),
         (
@@ -337,6 +380,7 @@ async fn revoke_omissions_are_detected() {
                 REVOKE_TRIGGER,
                 REGRANT_PLAIN,
             ],
+            2,
             &[plain],
         ),
         (
@@ -348,6 +392,7 @@ async fn revoke_omissions_are_detected() {
                 REVOKE_TRIGGER,
                 REGRANT_QUOTED,
             ],
+            2,
             &[plain],
         ),
         (
@@ -360,25 +405,116 @@ async fn revoke_omissions_are_detected() {
                 DROP_PLAIN,
                 CREATE_PLAIN,
             ],
+            2,
             &[plain],
         ),
+        (
+            "all kinds revoked",
+            &[
+                CREATE_PLAIN,
+                REVOKE_PLAIN,
+                CREATE_AGG,
+                REVOKE_AGG,
+                CREATE_WINDOW,
+                REVOKE_WINDOW,
+            ],
+            3,
+            &[],
+        ),
+        (
+            "aggregate without revoke",
+            &[CREATE_AGG, CREATE_WINDOW, REVOKE_WINDOW],
+            2,
+            &[aggregate],
+        ),
+        (
+            "window without revoke",
+            &[CREATE_AGG, REVOKE_AGG, CREATE_WINDOW],
+            2,
+            &[window],
+        ),
     ];
-    for &(label, statements, expected) in cases {
+    for &(label, statements, added, expected) in cases {
         run(&admin, statements).await;
         assert_eq!(
             names(&admin, ALL_FUNCTIONS).await.len(),
-            base + 2,
+            base + added,
             "{label}"
         );
         let left = names(&admin, PUBLIC_FUNCTIONS).await;
         assert_eq!(left, expected, "{label}");
         println!(
             "{label}: functions={} public_execute={}",
-            base + 2,
+            base + added,
             left.len()
         );
-        run(&admin, &[DROP_BOTH]).await;
+        run(&admin, &[DROP_BOTH, DROP_AGG, DROP_WINDOW]).await;
     }
+    admin.close().await;
+    running.stop().expect("stops");
+}
+
+const CREATE_OWNER_ROLE: &str = "CREATE ROLE fa_priv_owner NOLOGIN";
+const CREATE_CALLER_ROLE: &str = "CREATE ROLE fa_priv_caller NOLOGIN";
+const CREATE_SFUNC: &str = "CREATE FUNCTION public.fa_priv_sfunc(integer, integer) RETURNS integer \
+    LANGUAGE sql AS 'SELECT $1 + $2'";
+const REVOKE_SFUNC: &str =
+    "REVOKE EXECUTE ON FUNCTION public.fa_priv_sfunc(integer, integer) FROM PUBLIC";
+const CREATE_SUM: &str = "CREATE AGGREGATE public.fa_priv_sum(integer) \
+    (SFUNC = public.fa_priv_sfunc, STYPE = integer, INITCOND = '0')";
+const REVOKE_SUM: &str = "REVOKE EXECUTE ON FUNCTION public.fa_priv_sum(integer) FROM PUBLIC";
+const OWN_SUM: &str = "ALTER AGGREGATE public.fa_priv_sum(integer) OWNER TO fa_priv_owner";
+const GRANT_SUM: &str = "GRANT EXECUTE ON FUNCTION public.fa_priv_sum(integer) TO fa_priv_caller";
+const GRANT_SFUNC_OWNER: &str =
+    "GRANT EXECUTE ON FUNCTION public.fa_priv_sfunc(integer, integer) TO fa_priv_owner";
+const REVOKE_SFUNC_OWNER: &str =
+    "REVOKE EXECUTE ON FUNCTION public.fa_priv_sfunc(integer, integer) FROM fa_priv_owner";
+const GRANT_SFUNC_CALLER: &str =
+    "GRANT EXECUTE ON FUNCTION public.fa_priv_sfunc(integer, integer) TO fa_priv_caller";
+const CALL_SUM: &str = "SELECT public.fa_priv_sum(x) FROM (VALUES (1), (2)) AS t(x)";
+const CALL_SFUNC: &str = "SELECT public.fa_priv_sfunc(1, 2)";
+
+// 集約の遷移関数の権限が誰で確かめられるかの観察（P3 の材料）。呼び出し元ではなく集約の所有者だった。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db or make it-db-ci"]
+async fn aggregate_transition_function_is_checked_against_owner() {
+    let (running, opts, admin) = connect().await;
+    run(
+        &admin,
+        &[
+            CREATE_OWNER_ROLE,
+            CREATE_CALLER_ROLE,
+            CREATE_SFUNC,
+            REVOKE_SFUNC,
+            CREATE_SUM,
+            REVOKE_SUM,
+            OWN_SUM,
+            GRANT_SUM,
+            GRANT_SFUNC_OWNER,
+        ],
+    )
+    .await;
+    let caller = pool_as(&opts, "SET ROLE fa_priv_caller").await;
+    let denied = Tally {
+        denied: CALLS,
+        ..Tally::default()
+    };
+    let succeeded = Tally {
+        succeeded: CALLS,
+        ..Tally::default()
+    };
+
+    // 呼び出し元は遷移関数を直接は呼べないが、所有者が実行できれば集約の中では動く。
+    assert_eq!(call(&caller, CALL_SFUNC).await, denied);
+    assert_eq!(call(&caller, CALL_SUM).await, succeeded);
+
+    // 所有者から外すと、呼び出し元が遷移関数を実行できても拒否される。
+    run(&admin, &[REVOKE_SFUNC_OWNER, GRANT_SFUNC_CALLER]).await;
+    assert_eq!(call(&caller, CALL_SFUNC).await, succeeded);
+    assert_eq!(call(&caller, CALL_SUM).await, denied);
+    println!("transition function: owner granted=ok, owner revoked=42501 (caller grant not used)");
+
+    caller.close().await;
     admin.close().await;
     running.stop().expect("stops");
 }

@@ -7,8 +7,8 @@
 //! 要求ごとの照会の入口は `authenticate_presented_session`（TASK-213 4/8。`SESS-9`）。
 //! 再認証の時刻の記録の入口は `record_passkey_reauthentication`（TASK-213 5/8。`SESS-13`）。
 //! 引き継ぐ再認証で値を替える入口は `reauthenticate_session`（TASK-219 1/8。`SESS-12`）。
-//! 絶対期限の長さの検査は `lifetime`（TASK-223 1/8。`SESS-18`）。
-//! 復旧で入ったセッションは引き継ぐ形の対象外（`SESS-12` の (6)・`LIFE-29`）で、その拒否はまだ無い。
+//! 絶対期限の長さの検査と期限の計算は `lifetime`（TASK-223。`SESS-18`）。
+//! 復旧で入ったセッションは引き継ぐ形の対象外で、保存先の書き込みが通常のスコープだけを受ける（`SESS-12` の (6)・`LIFE-29`）。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
 
 pub(crate) mod lifetime;
@@ -26,6 +26,8 @@ use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
 use crate::keyless_hash::{HighEntropyKind, KeylessSha256Hash};
 use crate::ports::{Rng, RngError};
+
+use self::lifetime::SessionAbsoluteLifetime;
 
 /// 乱数部のバイト数。仮の値で決める人は利用者（spec が定めるのは 128 ビット以上まで。`SECR-34`）。
 // TODO(TASK-213): 長さは仮の値。人の決定待ち。
@@ -104,8 +106,8 @@ pub(crate) fn session_value_hash(
 /// ログイン直後のセッション作成の失敗。値は持たない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionCreateError {
-    /// 期限が作成時刻以前。乱数もストアも使わずに拒否する（fail-closed）。
-    Window,
+    /// 期限の時刻を表せない（桁あふれ）。乱数もストアも使わずに拒否する（fail-closed）。
+    ExpiryOverflow,
     /// 乱数の失敗。ストアは呼ばない（`HOST-2`）。
     Random(RngError),
     /// 新しい行の保存（旧いセッションがあれば失効を含む）の拒否・失敗。再試行しない（`AUDB-28`・`AUDB-30`）。
@@ -117,7 +119,8 @@ pub(crate) struct CompletedLogin {
     pub(crate) lineage: SessionLineageId,
     pub(crate) principal: PrincipalId,
     pub(crate) completed_at_ms: i64,
-    pub(crate) expires_at_ms: i64,
+    /// 検査済みの S_max。期限の時刻は受けず、`completed_at_ms` から計算する（`SESS-18`）。
+    pub(crate) lifetime: SessionAbsoluteLifetime,
 }
 
 /// 保存する行と、保存に成功したときだけ渡す平文を作る。ストアは呼ばない。
@@ -126,9 +129,10 @@ fn prepare_session(
     sha: &dyn Sha256Port,
     login: CompletedLogin,
 ) -> Result<(SessionRecord, SecretString), SessionCreateError> {
-    if login.expires_at_ms <= login.completed_at_ms {
-        return Err(SessionCreateError::Window);
-    }
+    let expires_at_ms = login
+        .lifetime
+        .expires_at_ms(login.completed_at_ms)
+        .ok_or(SessionCreateError::ExpiryOverflow)?;
     let mut issued = issue_session_value(rng, sha).map_err(SessionCreateError::Random)?;
     // 平文は 1 回だけ取り出せる。到達しない `None` は値を作らず失敗に畳む（fail-closed）。
     let plaintext = issued
@@ -139,7 +143,7 @@ fn prepare_session(
         login.principal,
         issued.into_hash(),
         login.completed_at_ms,
-        login.expires_at_ms,
+        expires_at_ms,
     );
     Ok((record, plaintext))
 }
@@ -166,7 +170,7 @@ async fn store_session<S: SessionStore>(
 ///
 /// # Errors
 ///
-/// 期限の逆転・乱数の失敗・ストアの失敗。
+/// 期限の桁あふれ・乱数の失敗・ストアの失敗。
 pub(crate) async fn complete_login_session<S: SessionStore>(
     store: &S,
     rng: &dyn Rng,
@@ -191,6 +195,7 @@ pub(crate) async fn complete_login_session<S: SessionStore>(
 }
 
 /// 要求ごとのセッション認証の失敗。値を持たない（`SECR-23`）。外向きの拒否は 1 種類に畳むのが呼び出し側の義務（`THRT-25`）。
+/// 呼び出し側は `Missing` と `Invalid` をどちらも「認証なし」として同じに扱う（`Store` は含めない。`SESS-18`・`THRT-25`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionAuthError {
     /// 値が提示されていない。ストアは呼ばない。
@@ -205,6 +210,7 @@ pub(crate) enum SessionAuthError {
 ///
 /// - 前提: 呼び出し側は要求ごとに呼び、結果をキャッシュしない。値の形だけで有効と判断しない。
 /// - 戻り値: 行が引けたときだけ `Ok`。スコープは保証しないので、重要な操作は `session_authentication` で確かめる（`LIFE-29`）。
+/// - 期限: 有効なのは `now_ms < expires_at` の間だけで、ちょうどは期限切れ。判定は保存先の契約が持ち、この入口は時計を読まない（`SESS-18`・`AUDB-16`）。
 /// - 未決: ハッシュ化の置き場、値と `SessionId` の関係（TASK-213・TASK-504）、名前と置き場（`LIB-15`）。
 ///   置いただけで `SESS-2`・`SESS-9` を満たしたことにはならない（`ACPT-7`）。
 ///
@@ -227,7 +233,8 @@ pub(crate) async fn authenticate_presented_session<S: SessionStore>(
 /// 再認証の失敗。値を持たない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionReauthError {
-    /// 未知・失効済み・期限切れ（区別しない。`THRT-25`）。
+    /// 未知・失効済み・期限切れ・復旧セッション・スコープ未保存（区別しない。`THRT-25`）。
+    /// 引き継げないので、呼び出し側は新しいログインを求める（`SESS-12` の (6)）。
     Invalid,
     /// 新しい値の乱数の失敗。ストアは呼ばない（`HOST-2`）。
     Random(RngError),
@@ -240,12 +247,13 @@ pub(crate) enum SessionReauthError {
 /// - 前提: UV を伴う assertion の検証の後にだけ、その完了時刻を渡して呼ぶ（`PKEY-7`）。AI・自動処理が呼ぶ経路を作らない（`HAPR-1`・`HAPR-3`）。
 ///   検証した credential の本人が `session` の本人（`session.principal()`）と一致することは呼び出し側が確かめる（この関数は確かめない。`TASK-194`）。
 /// - 呼ばない場面: 最初の passkey の登録（`PKEY-42`・`IDLK-24`）と外部ログインの step-up（`IDLK-5`・`IDLK-17`）。
-/// - 不変: 値は回転せず（回転は `reauthenticate_session`）、スコープも確かめず、復旧セッションは通常に広がらない（`LIFE-29`）。
+/// - 不変: 値は回転しない（回転は `reauthenticate_session`）。通常のスコープ以外は保存先が同じ操作の中で拒否し、
+///   何も書かない（`LIFE-29`・`AUDB-2`）。
 /// - 未決: 記録の種別（`Issuance` は仮置き。追跡先は未定で決める人は利用者）、名前と置き場（`LIB-15`）。置いただけで `SESS-13` を満たしたことにはならない（`ACPT-7`）。
 ///
 /// # Errors
 ///
-/// 該当なし・ストアの失敗。
+/// 該当なし・通常のスコープでない・ストアの失敗。
 pub(crate) async fn record_passkey_reauthentication<S: SessionStore>(
     store: &S,
     session: &AuthenticatedSession,
@@ -275,14 +283,13 @@ pub(crate) enum ReauthTrigger {
 ///
 /// - 前提: UV を伴う assertion の検証の後にだけ呼ぶ（`PKEY-7`）。本人の一致は呼び出し側が確かめる。AI・自動処理が呼ぶ経路を作らない（`HAPR-1`・`HAPR-3`）。
 /// - 戻り値: 保存に成功したときだけ新しい平文。失敗・未対応の保存先では値を渡さず、再試行しない。
-/// - 結線の禁止: 復旧セッションの拒否はまだ無い。#1119 が済むまで本番の経路に結線しない（`LIFE-29`）。
+/// - スコープ: 保存先が保存済みの通常のスコープだけを入れ替える（`LIFE-29`）。ログインの完了は保存しないので、呼び出し側が先に保存する。
 /// - 記録: 同じ単位で `ChangeKind::Reauthentication` を 1 件渡す（`SESS-12`・`HOST-11`）。
 /// - 未決: 値と `SessionId` の関係（`TASK-213`）、名前と置き場（`LIB-15`）。置いただけで `SESS-12` を満たしたことにはならない（`ACPT-7`）。
 ///
 /// # Errors
 ///
-/// 乱数の失敗・該当なし・ストアの失敗。
-// TODO(TASK-219): 復旧セッションの拒否を足す（#1119）。
+/// 乱数の失敗・該当なし・通常のスコープでない・ストアの失敗。
 pub(crate) async fn reauthenticate_session<S: SessionStore>(
     store: &S,
     rng: &dyn Rng,
@@ -322,7 +329,7 @@ pub(crate) async fn reauthenticate_session<S: SessionStore>(
 ///
 /// # Errors
 ///
-/// 期限の逆転・乱数の失敗・ストアの失敗。
+/// 期限の桁あふれ・乱数の失敗・ストアの失敗。
 #[cfg(test)]
 async fn create_login_session<S: SessionStore>(
     store: &S,
@@ -331,13 +338,13 @@ async fn create_login_session<S: SessionStore>(
     lineage: SessionLineageId,
     principal: PrincipalId,
     created_at_ms: i64,
-    expires_at_ms: i64,
+    lifetime: SessionAbsoluteLifetime,
 ) -> Result<SecretString, SessionCreateError> {
     let login = CompletedLogin {
         lineage,
         principal,
         completed_at_ms: created_at_ms,
-        expires_at_ms,
+        lifetime,
     };
     let (record, plaintext) = prepare_session(rng, sha, login)?;
     store_session(store, record).await?;
@@ -364,3 +371,6 @@ mod reauth_tests;
 
 #[cfg(test)]
 mod lifetime_tests;
+
+#[cfg(test)]
+mod expiry_boundary_tests;

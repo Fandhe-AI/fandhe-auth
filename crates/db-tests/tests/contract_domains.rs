@@ -1394,6 +1394,13 @@ fn session_renewal_record_table_has_two_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn session_renewal_count_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::session_renewal_count_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
 fn session_renewal_token_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::token::session_renewal::session_renewal_token_cases());

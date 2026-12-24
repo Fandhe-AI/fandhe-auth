@@ -1,4 +1,4 @@
-//! 認証セッションの絶対期限の長さ S_max の検査（`SESS-18`・`HOST-17`）。
+//! 認証セッションの絶対期限の長さ S_max の検査と、期限の時刻の計算（`SESS-18`・`HOST-17`）。
 //!
 //! 後続の段は、検査を通した型だけを使う。名前・置き場は仮称で人の確認待ち（`LIB-15`）。
 
@@ -46,6 +46,14 @@ impl SessionAbsoluteLifetime {
     /// 長さ（ミリ秒）。常に正。
     pub(crate) fn as_millis(self) -> i64 {
         self.millis
+    }
+
+    /// 期限の時刻（UTC ミリ秒）を「作成時刻 + 長さ」で計算する（`SESS-18`）。
+    ///
+    /// - 前提: 起点はセッションの作成時刻。再認証や最後の操作の時刻を渡さない。
+    /// - 戻り値: 表せない（桁あふれ）ときは `None`。飽和も折り返しもしない。
+    pub(crate) fn expires_at_ms(self, created_at_ms: i64) -> Option<i64> {
+        created_at_ms.checked_add(self.millis)
     }
 }
 

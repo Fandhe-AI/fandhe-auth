@@ -7,17 +7,19 @@
 //! 境界: 再試行・キャッシュ・ログを持たない（`DPOL-1`・`HOST-6`）。
 //! 回転（`HOST-6`）: 開始と完了のたびに引き直し、完了はその時点の秘密を使う。旧い秘密は持たず、戻さず、開始の値と比べない。
 //! 完了は `state` の消費の後に引くので、取得に失敗した流れはやり直しになる（`PLG-3`）。新旧 2 つを同時に受ける形は持たない。
-//! 限界: 開始の確かめは `flow_store::store_flow_state` の前に呼ぶ約束で、型では縛っていない。
+//! 順序: 開始の確かめを通した印 [`BeginSecretsVerified`] が無いと `flow_store::store_flow_state` を呼べない。
 //! 名前・形は仮称で人の確認待ち。この module があることは `HOST-5` を満たしたことを意味しない（`ACPT-7`）。
 
-// TODO(#7168): 完了の入口へ結線する。開始の側は公開の前提（#5295）が揃うまで呼び出し元が無い。
+// TODO(#7168): 完了の入口へ結線する。
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the begin and complete entry points land (#5295, #7168); only tests call these yet"
+        reason = "begin goes through `start`, which has no production caller until #5297; the callback side is unwired (#7168)"
     )
 )]
+
+use core::fmt;
 
 use super::complete_error::CompleteRejectReason;
 use super::connection_status::ConnectionActiveVerified;
@@ -61,14 +63,33 @@ pub(crate) async fn fetch_connection_secrets(
     Ok(secrets)
 }
 
-/// 開始の事前の確かめ。`Ok` を得るまで状態を保存せず、IdP へリダイレクトしない。
+/// 秘密を使えると確かめた開始の結果を指す印。作る道は [`require_secrets_for_begin`] の成功だけで、複製できない。
+/// 秘密の値は持たない（`HOST-6`）。
+pub(crate) struct BeginSecretsVerified<'a> {
+    outcome: &'a BeginOutcome,
+}
+
+impl<'a> BeginSecretsVerified<'a> {
+    /// 確かめた開始の結果。
+    pub(crate) fn outcome(&self) -> &'a BeginOutcome {
+        self.outcome
+    }
+}
+
+impl fmt::Debug for BeginSecretsVerified<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BeginSecretsVerified")
+    }
+}
+
+/// 開始の事前の確かめ。`Ok` の印を得るまで状態を保存せず、IdP へリダイレクトしない。
 /// 得た秘密はここで破棄する（`HOST-6`）。
-pub(crate) async fn require_secrets_for_begin(
-    outcome: &BeginOutcome,
+pub(crate) async fn require_secrets_for_begin<'a>(
+    outcome: &'a BeginOutcome,
     provider: &impl SecretProvider,
-) -> Result<(), BeginError> {
+) -> Result<BeginSecretsVerified<'a>, BeginError> {
     match fetch_connection_secrets(provider, outcome.pinned().connection_id()).await {
-        Ok(_) => Ok(()),
+        Ok(_) => Ok(BeginSecretsVerified { outcome }),
         Err(_) => Err(BeginError {
             reason: BeginRejectReason::SecretUnavailable,
         }),

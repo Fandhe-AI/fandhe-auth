@@ -10,6 +10,17 @@
 ### Added
 
 - `fandhe-auth-core` に墓標の台帳の契約 trait `TombstoneLedger`・`LedgerApplicationStore` と、その型（`LedgerSeq`・`LedgerEntryKind`・`NewLedgerEntry`・`LedgerRecord`・`LedgerReapplyBatch`・`LedgerReapplyReport`）を追加した（`TASK-616` 1/8・`AUDB-68`）。名前は仮称で人の確認待ち。操作の形だけで、実装と呼び出し元はまだ無い。互換を保つ追加で、破壊的変更ではない。
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_count_cases`（2 件）を追加した（`TASK-219` 7/8・`SESS-12`・`OPRV-25`・`OPRV-26`・`LIB-12`）。値の入れ替えの前後の行・`auth_time`・通知・再認証と失効と発行の記録の件数を同じ保存先で比べる。`max_age` の判定と認可コードの発行は見ない。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 新しい表を流すなら、既存の読み返しの trait（`SessionStateReadBack`・`SessionReauthRecordReadBack`・`SessionRevocationReadBack`・`SessionIssuanceReadBack`）と準備の trait（`SessionValueHashSource`・`SessionLineageSeed`・`SessionNoticeTargetSeed`）、`RevocationStore` を実装する（新しい trait は無い）。流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に件数の欄 3 つ（`pending_authz_capacity`・`authz_requests_per_source`・`delivered_code_max_failures`）と `with_*`・読み出しを足し、`validate` が 0 と上限超過を拒否するようにした（`TASK-726` 5/10・`HOST-17`・`HOST-18`・`OPRV-24`・`THRT-30`・`AMTH-9`・`LIFE-63`）。`ConfigErrorKind` に `TooSmall`・`TooLarge` を追加した。名前は仮称で人の確認待ち。
+  既定値は上限でもある。欄を読む側はまだ無く、`THRT-26` の回数・窓は検査しない。
+  移行: 既定値のままなら不要。上限を超える値と 0 は拒否される。
+- **破壊的変更**: `fandhe-auth-plugin-oidc` に認可コードの交換の module `token_exchange`（`exchange_code`・`ClientSecretMethod`・`ConnectionTokenClient`・`TokenEndpoint`・`RedirectUri`・`TokenExchangeLimits`・`ExchangedIdToken`）と、`google::AUTHORIZATION_ENDPOINT`・`google::TOKEN_ENDPOINT` を追加した（`TASK-739`・`PLG-6`・`PLG-38`・`PLG-42`）。client secret の送り方は `client_secret_basic` か `client_secret_post` を必ず指定し、既定は無い。`google::OUTBOUND_DESTINATIONS` は変えていないので、コード交換を使う組込み先は `TOKEN_ENDPOINT` を自分で許可リストに足す。名前・置き場は仮称で人の確認待ち。型の追加だが、接続の設定の型を足すので印を付ける側に倒した。
+  移行: 既存の利用側に要る作業は無い。コード交換を使う組込み先は `TOKEN_ENDPOINT` を許可リストに足す。
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に時間の欄 7 つ（`session_idle_timeout`・`session_touch_interval`・`reauth_window`・`passkey_state_ttl`・`pending_authz_ttl`・`clock_skew`・`rp_iat_future_tolerance`）と `with_*`・読み出しを足し、`validate` が時間の範囲と関係式（`R ≥ F ≥ B` ほか）を検査するようにした（`TASK-726` 4/10・`HOST-17`・`HOST-18`・`RVPG-30`・`IDLK-22`）。名前は仮称で人の確認待ち。
+  `rp_iat_future_tolerance` は既定値の無い必須の項目で、ほかの 6 欄は初期値を持ち、締める側だけを受ける。登録ごとの寿命の上限（`OCL-7`）はまだ `validate` から呼ばない。
+  移行: `with_rp_iat_future_tolerance` で RP の受理側の許容を設定する。初期値より長い値、ミリ秒で 0 になる値、関係式を破る値は拒否される。`first_passkey_grant_ttl` は 5 分〜1 時間（両端を含む）の外も新たに拒否される（`IDLK-22`）。
 - **破壊的変更**: `fandhe-auth-core` に外向き通信のポート（`OutboundHttp`・`ConnectionOutbound`）の契約テストと変異を追加した（`TASK-723` 9/10・`HOST-7`・`HOST-8`・`HOST-24`・`LIB-13`。試験の中だけ）。
   公開 API と本番の振る舞いは変えない。組込み先が流す公開の契約の部品は作っていない。契約テストの追加は印を付ける側に倒した。
   移行: 不要。
@@ -30,7 +41,7 @@
 - **破壊的変更**: `fandhe-auth-core` の設定の型 `AuthConfig` に `session_absolute_lifetime`（認証セッションの絶対期限の長さ。既定 24 時間）を足し、`with_session_absolute_lifetime` と同名の読み出しを公開した（`TASK-223` 1/8・`SESS-18`）。名前は仮称で人の確認待ち。
   欄は非公開で既定値があり、既存の利用側のコードは変えずに済む。設定の型の変更は互換を保つ追加の対象外に含めないため、印を付ける側に倒した。
   移行: 不要。
-- `fandhe-auth-core` の `outbound_http` に、名前解決の結果が内部向けなら拒否する判定 `check_plugin_resolution` を追加した（`TASK-723` 5/10・`HOST-8`）。解決した IP の全件を渡し、空か 1 件でも拒否する範囲に当たれば `Denied` を返す。名前解決の結果への適用と、拒否する範囲は〔提案〕で人の確認待ち。呼び出すのは組込み先の実装。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
+- `fandhe-auth-core` の `outbound_http` に、名前解決の結果が内部向けなら拒否する判定 `check_plugin_resolution` を追加した（`TASK-723` 5/10・`HOST-8`）。解決した IP の全件を渡し、空か 1 件でも拒否する範囲に当たれば `Denied` を返す。名前解決の結果への適用と、拒否する範囲は〔提案〕で人の確認待ち。呼び出すのは組込み先の実装。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。〔→ 2026-12-24（`TASK-723` 10/10）: 名前解決の結果への適用と拒否する範囲は `D-2026-12-24-5` で決まった。名前・置き場は人の確認待ちのまま。〕
 - **破壊的変更**: `fandhe-auth-core` に `SecretProvider` の契約テストと変異を追加した（`TASK-722` 7/8・`HOST-3`・`HOST-5`・`HOST-6`・`HOST-24`・`HOST-25`・`LIB-13`。試験の中だけ）。
   公開 API と本番の振る舞いは変えない。組込み先が流す公開の契約の部品は作っていない。契約テストの追加は印を付ける側に倒した。
   移行: 不要。

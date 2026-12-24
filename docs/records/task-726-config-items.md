@@ -137,3 +137,57 @@ spec から一覧へ:
 - `client_registry` の結線は `AuthConfig` の欄ではなく公開の範囲も人の判断待ちのため、追跡先を #5297 に付け替えた。
 - 数値の境界ではない構造の検査（対象外の一覧の D2）は、この段では結線していない。受け手は #5297 と各行の TASK。
 - ほかの記録（`task-298-config-reload.md`・`task-296-client-reg.md` など）が #5294 を引く箇所のうち、登録の検査の結線は #5297、時間の境界は #5295 が受ける。元の文は書き換えない。
+
+## 10. 時間の境界と関係式（4/10。#5295）
+
+上の 1〜9 章は記録した時点のもので、書き換えない。名前・置き場は仮称で人の確認待ち。
+
+- 欄は 13 から 20 になった。足したのは `session_idle_timeout`・`session_touch_interval`・`reauth_window`（T2〜T4）、`passkey_state_ttl`（T11）、`pending_authz_ttl`（P1）、`clock_skew`（P5）、`rp_iat_future_tolerance`。
+- passkey・Provider・RP の側の欄（T11・P1・`rp_iat_future_tolerance`）を足すことと、その名前は Claude の案で、人の確認待ち（1 章。`LIB-15` の判定ではない）。
+- `rp_iat_future_tolerance` は既定値の無い必須の欄にした（C8 の形。7 章 5。Claude の案で、決定ではない）。
+- 締める側だけを受ける上限は各行の初期値。C1 の上端は置かない。ミリ秒で 0 の周期は `StatusTiming` が拒否する。
+
+| 関係 | 実装 | 試験 |
+| --- | --- | --- |
+| C1・C3・C5・C8 | `auth_config/time_rules.rs` | `tests/auth_config_validate.rs` |
+| C2 | `StatusTiming::from_config` | `timing_tests.rs` |
+| C4・C6 | 欄は 1 つ（`passkey_state_ttl`・`reauth_window`） | 欄の一覧（`compile_fail` の例） |
+| C9 | `time_rules.rs`（公開 API からは範囲が先に拒否する） | 比較の補助関数の単体試験 |
+| C8 の T_skew | `TSkew::from_config` | `threshold/tests.rs` |
+| C7 | `client_registry/lifetime_limit`（`load_registrations` が呼ぶ。本番の呼び出し元は無い） | `ocl7_loader_rejects_lifetime_over_declared_max`・`ocl7_loader_rejects_declared_max_over_common_max` |
+
+限界と残り:
+
+- C7 は `AuthConfig::validate` から呼ばれない。`OPRV-39`・`OCL-7` の結線は済んでいない（#5297）。`load_registrations` の再公開は `#[cfg(test)]` だけで本番の呼び出し元は無く、起動時の拒否にもなっていない。
+- このため #5295 の受け入れ条件の 4 つ目（5 点の関係式）は、`OPRV-39`／`OCL-7` が未充足。`validate` は検査せず、公開 API からの起動時の拒否の負の試験も無い。#5295 を完了扱いにしない（PR は `Closes` を使わず `Refs` にする）。#5297 の Issue 本文にこの関係式は明記されていない（2026-12-24 に確認）。#5297 への追記か受け先の確定は利用者の承認が要る。
+- 追跡先の付け替え: 外部ログインの開始の入口の公開と、`external_login_flow_ttl`・`outbox_lease` の数値の境界を指す TODO・`dead_code` の理由（`external_login`・`db_contract/revocation.rs`）を #5295 から #5297 にした。C7 の結線の追跡先も #5297（9 章）。`task-722-secret-provider.md` の「公開は #5295」は記録した時点の文で、書き換えない。
+- #5297 の Issue 本文（残りの項目の検査）には、入口の公開は挙がっていない（2026-12-24 に確認）。
+- 次の表の項目はこの段で扱っていない: T7〜T9・T13・P3・P8〜P15・G6・G7・M2・M4、C12・C13・C15・C16。理由は、欄や使う側が無い、向きが未決、値が RP の側にある、別の型の検査がある、のいずれか。C16 は C7 と一緒に扱う。受け手は #5297 とする案（Claude の案で、決定ではない）。
+- `external_login_flow_ttl`・`outbox_lease` の数値の境界は未決のままで、値を置いていない。
+
+## 11. 回数と件数の上限（5/10。#5296）
+
+上の 1〜10 章は記録した時点のもので、書き換えない。名前（欄・種類）・`u32`・`AuthConfig` に置くことは Claude の案で、人の確認待ち（`LIB-15` の判定ではない）。
+
+- 欄は 20 から 23 になった。足したのは `pending_authz_capacity`・`authz_requests_per_source`・`delivered_code_max_failures`。
+- 下げる側だけを受ける（上限は初期値と同じ。0 と超過を拒否）。欄どうしの関係式は足していない。
+
+| 表 B | 扱い |
+| --- | --- |
+| P2・P21・M3 | 実装した（`auth_config/limit_rules.rs`。試験は `tests/auth_config_validate.rs`） |
+| P22 | 固定の値なので欄を作らない（P21 の doc に書く） |
+| P23 | 欄を作らない。設定で受けるのは件数だけと読む（`D-2026-12-24-3` の (3)(h)。Claude の読み）。実行は組込み先で、契約は `TASK-279` |
+| R1・R3〜R5 | 作らない。`THRT-26` の検査は保留中の `TASK-476`（R3 は `TASK-421` も）に残り、置き場の予定は組込み先の前段。外すのは Claude の読みで、利用者の決定ではない |
+| R2・R6 | 本体に残る未実装の検査（この段では作らない）。持ち主の予定は組込み先の前段だが、受け先が同じ強さで持つと人が記録するまでは、今の行の要求（検査を含む）が効き、本体から外さない（`D-2026-12-08-4` の (3)(b)）。追跡先は未定（下の「限界と残り」） |
+| R7〜R9 | 作らない。値が未決で、推測の値も必須欄の形も置かない |
+
+限界と残り:
+
+- 作らない行の要求値は今のまま有効で、`validate` の `Ok` はこれらを保証しない（`D-2026-12-03-20` の (4)(c)(i)）。
+- R2・R6 の検査は未実装で、利用者の確認が要る。どの TASK・Issue が持つか、#5297 で扱うか、残したまま #5296 を完了にするかは決まっていない。欄と値も足していない。
+  - R6 の問いは「送信回数などの上限の検査」なので、(3)(b) を R2 にも当てるのは Claude の読み。
+  - 行を対象に持つのは `TASK-257`（`LIFE-62`・`LIFE-63`）と `TASK-764`（`LIFE-63`・`AMTH-10`・`THRT-32`。値は置かない）で、どちらの内容・成果物にもこの検査は書かれていない。`TASK-476` の対象は `THRT-26` だけ。
+- R1・R3〜R5 の「決まった値だけ確認する」の答え（`D-2026-12-23-3` の (3)(d)）をこの段に当てるかは、利用者の確認が要る。#5297 の「一覧の全項目」に R の行を含めるかも同じ。
+- `PendingAuthzCapacity::new` は公開のままで、60,000 を超える値も作れる。`ValidConfig` からの受け渡しは `TASK-279` で、この段の欄を使う。
+- コードの失敗の回数が前段の単位ごとの上限以下かは、本体が前段の値を持たないので検査できない。
+- 3 欄を読む側はまだ無い。`OPRV-24`・`THRT-30`・`AMTH-9`・`LIFE-63` を満たしたことを意味せず、件数の値は実測していない初期値（`ACPT-7`）。
