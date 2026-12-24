@@ -31,8 +31,9 @@
 ### 後続への引き継ぎ
 
 - #6477・#6478: 検証の関数が `AttemptGate` を引数に取り、自分の中で `match` する。`free_text_judgement_scan.rs` の port の表は、引数に現れた段で足す。
-- #6479: 走査は、口の答えを返す・持つ公開の型と関数を違反にする。`AttemptGate::admit` の戻り値の `AttemptDecision` は口の答えの型として公開が避けられないので、port の trait の戻り値だけを除く扱いが要る。
+- #6479: 走査は、口の答えを返す・持つ公開の型と関数を違反にする。`AttemptGate::admit` の戻り値の `AttemptDecision` は口の答えの型として公開が避けられないので、port の trait の戻り値だけを除く扱いが要る（Claude の案）。`AttemptDecision::Allow` は誰でも作れる公開の値で、`D-2026-12-22-11` の「0 個」に数えるかは利用者の判定待ち。
 - #6481: 呼び出し回数と受け取った引数は `FakeAttemptGate` の `calls`・`requests` で読める。
+- 代替実装を足すときの注意: 型の別名を `Request` にすると、`make audit-ids` が別ファイルの同名の型と取り違えて R1a が出る。このため別名は `AdmitCall` にした。
 
 ### 限界
 
@@ -44,6 +45,6 @@
 
 - `make lint`・`make build`・`make test`・`make check`: 終了コード 0（`make test` は 5958 passed・0 failed）。
 - `cargo semver-checks -p fandhe-auth-core --release-type minor`（base は `origin/main`）: 208 checks 全て pass。
-- `make non-exhaustive`: 終了コード 2。指摘 60 件に `attempt_gate` のものは無い（base での件数は確かめていない）。
+- `make non-exhaustive`: 失敗（スクリプトの終了コード 1・make は 2）。指摘 60 件に `attempt_gate` のものは無い（base での件数は確かめていない）。
 - `make api-diff`・`make lib-api`: 未検証（`cargo-public-api` が無い）。
 - セキュリティの確認は実装した担当の自己確認だけで、`security-auditor` の監査は通していない。
