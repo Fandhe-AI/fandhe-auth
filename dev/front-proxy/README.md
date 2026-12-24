@@ -143,7 +143,7 @@ dev/front-proxy/check-connect.sh "$ngx"   # 引数を省くと PATH の nginx
 
 ## ブラウザで確かめる
 
-前段・模擬の上流・送信元の模擬（[cross-site-stub.conf](./cross-site-stub.conf)）を起動し、headless の Chromium で Cookie・`Origin`・`Sec-Fetch-Site`・HSTS の振る舞いを確かめて停止する。
+前段・模擬の上流・送信元の模擬（[cross-site-stub.conf](./cross-site-stub.conf)）を起動し、headless の Chromium で Cookie・`Origin`・`Sec-Fetch-Site`・HSTS の振る舞いを確かめて停止する。各 `location` の応答の CSP・`X-Frame-Options`・`nosniff`・`Referrer-Policy` は `curl` で確かめる。
 
 ```bash
 # nginx の入手は上の節。certutil は nginx と同じ形で展開できる
@@ -151,7 +151,7 @@ dev/front-proxy/check-connect.sh "$ngx"   # 引数を省くと PATH の nginx
 dev/front-proxy/check-browser.sh "$ngx" <Chromium の実体の絶対パス> "$pkg/root/usr/bin/certutil"
 ```
 
-- snap の Chromium は `/snap/bin/chromium` でなく実体（`/snap/chromium/current/usr/lib/chromium-browser/chrome`）を指定する。`openssl`・`timeout` も要る。
+- snap の Chromium は `/snap/bin/chromium` でなく実体（`/snap/chromium/current/usr/lib/chromium-browser/chrome`）を指定する。`curl`・`openssl`・`timeout` も要る。
 - 試験用の CA は作業ディレクトリの中の `HOME` にだけ入れる。利用者の `HOME` と OS の信頼ストアには触れない。証明書の検証やサンドボックスを外す引数は使わない（`DPOL-30`）。
 - 終了コード: 0 = 全て期待どおり、1 = 期待に反する結果、2 = 誤用・道具なし・起動の失敗・観測なし（判定不能。合格にしない）。観測が空のときだけ、上限まで新しいプロファイルでやり直す。
 - ポート `18080`・`18081`・`18090`・`18091`・`18443` を使う。CI では流さない。

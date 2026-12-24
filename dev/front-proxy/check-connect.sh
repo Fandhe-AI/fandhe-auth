@@ -146,8 +146,16 @@ line "05 Origin is passed through" "origin=[https://auth.example.test:18443]"
 line "05 Sec-Fetch-Site is passed through" "sec-fetch-site=[same-origin]"
 line "05 Cookie reaches the upstream" "cookie=present"
 
+# 別 origin の実際の値も書き換えずに渡る（ブラウザの確かめでは no-referrer のため null になる）
+for spec in "https://rp.example.test:18091 same-site" "http://127.0.0.1:18090 cross-site"; do
+  read -r from site <<<"${spec}"
+  front -H "Origin: ${from}" -H "Sec-Fetch-Site: ${site}"
+  line "05 ${site} Origin is passed through" "origin=[${from}]"
+done
+
 header "06 Set-Cookie is unchanged" Set-Cookie "__Host-stub=dummy; Path=/; Secure; HttpOnly; SameSite=Lax"
-header "06 Content-Security-Policy is unchanged" Content-Security-Policy "default-src 'none'"
+header "06 Content-Security-Policy is unchanged" Content-Security-Policy \
+  "default-src 'none'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 header "06 Vary is unchanged" Vary "Origin"
 header "06 Cache-Control is a single no-store" Cache-Control "no-store"
 header "06 HSTS is a single line" Strict-Transport-Security "${hsts}"

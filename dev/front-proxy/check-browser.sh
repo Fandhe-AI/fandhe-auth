@@ -27,6 +27,7 @@ done
 ngx="$1"
 chrome="$2"
 certutil="$3"
+require_cmd curl || exit 2
 require_cmd openssl || exit 2
 require_cmd mktemp || exit 2
 require_cmd timeout || exit 2
@@ -151,6 +152,43 @@ log_count() { # <アクセスログの "メソッド パス" 状態>
   grep -cF -- "$1" "${work}/access.log" || true
 }
 
+# 応答ヘッダの確かめ（CSRF-28・31・32・51）。CSP・X-Frame-Options・nosniff・Referrer-Policy が
+# それぞれ 1 行で値が一致すること。検証は外さない（-k を使わない）
+headers_are() { # <URL> <form-action の値> <Referrer-Policy の値>
+  local want name all same rc=0
+  curl -q --silent --noproxy '*' --max-time 5 --cacert "${work}/ca.crt" \
+    --resolve auth.example.test:18443:127.0.0.1 --resolve rp.example.test:18091:127.0.0.1 \
+    -D "${work}/headers" -o /dev/null "$1" || die "cannot fetch response headers"
+  tr -d '\r' <"${work}/headers" >"${work}/headers.lf"
+  for want in \
+    "Content-Security-Policy: default-src 'none'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action $2" \
+    "X-Frame-Options: DENY" "X-Content-Type-Options: nosniff" "Referrer-Policy: $3"; do
+    name="${want%%:*}"
+    all="$(grep -ci -- "^${name}:" "${work}/headers.lf" || true)"
+    same="$(grep -cFx -- "${want}" "${work}/headers.lf" || true)"
+    [ "${all} ${same}" = "1 1" ] || rc=1
+  done
+  total=$((total + 1))
+  if [ "${rc}" -eq 0 ]; then
+    echo "ok          H headers $1"
+  else
+    bad=$((bad + 1))
+    echo "UNEXPECTED  H headers $1"
+  fi
+}
+auth="https://auth.example.test:18443"
+headers_are "${auth}/connect" "'self'" no-referrer
+headers_are "${auth}/" "'self'" no-referrer
+headers_are "${auth}/browser/form" "'self'" same-origin
+for path in form-bad-cookie submit.js seed-same seed-cross; do
+  headers_are "${auth}/browser/${path}" "'self'" no-referrer
+done
+for origin in http://127.0.0.1:18090 https://rp.example.test:18091; do
+  headers_are "${origin}/send" "${auth}" no-referrer
+  headers_are "${origin}/submit.js" "'self'" no-referrer
+  headers_are "${origin}/missing" "'self'" no-referrer
+done
+
 observe "${work}/home-ca" "${https_url}"
 rc=0
 body_has "proto=[https]" "client=127.0.0.1" || rc=1
@@ -162,6 +200,8 @@ failed_with ERR_CERT_AUTHORITY_INVALID || rc=1
 report "B2 https without the test CA fails verification" "${rc}"
 
 # post <名前> <開くパス> <Origin> <Sec-Fetch-Site> <cookie>: form の自動送信の POST の結果を確かめる
+# B4〜B6 の送信元は Referrer-Policy が no-referrer のため Origin は null（前段が消した場合の空と区別する）。
+# 別 origin の実際の値を前段が通すことは check-connect.sh で確かめる
 post() {
   local before rc=0
   before="$(log_count ' POST "/connect" 200 ')"
@@ -174,12 +214,12 @@ self="https://auth.example.test:18443"
 post "B3 same-origin form POST sends Origin and the __Host- cookie" /browser/form \
   "${self}" same-origin present
 post "B4 __Host- cookie with Domain is not stored" /browser/form-bad-cookie \
-  "${self}" same-origin absent
+  null same-origin absent
 post "B5 cross-site POST does not send the Lax cookie" /browser/seed-cross \
-  "http://127.0.0.1:18090" cross-site absent
+  null cross-site absent
 # SameSite=Lax は同一サイトの別 origin を止めない。届き方の観測で、拒否の判定は Gate の側にある
 post "B6 same-site POST from a sibling origin sends the cookie" /browser/seed-same \
-  "https://rp.example.test:18091" same-site present
+  null same-site present
 
 before="$(log_count ' GET "/connect" 301 ')"
 observe "${work}/home-ca" "${http_url}"
