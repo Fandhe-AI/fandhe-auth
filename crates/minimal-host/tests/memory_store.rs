@@ -1,4 +1,4 @@
-//! メモリ実装の型・外部接続の登録・未実装の操作の試験（`LIB-6`・`AUDB-1`。〔仮想〕で、確定に数えない）。契約テストの本体は流していない。
+//! メモリ実装の型・外部接続の登録・未実装の操作の試験（`LIB-6`・`AUDB-1`。〔仮想〕で、確定に数えない）。契約テストは `src/memory_store` の下の試験が流す。
 
 mod common;
 
@@ -117,10 +117,20 @@ fn unimplemented_operations_are_unknown() {
         run(store.register_credential(&credential)),
         Err(StoreError::Unknown)
     );
-    let session = PresentedSession::new(SecretString::new("marker")).expect("session");
+    let reauthentication =
+        SessionReauthentication::new(SessionId::new("marker").expect("session"), 0);
     assert_eq!(
-        run(store.authenticate_session(&session, 0)).map(|v| v.is_some()),
+        run(store.record_session_reauthentication(Recorded::new(
+            reauthentication,
+            ChangeKind::Issuance
+        ))),
         Err(StoreError::Unknown)
+    );
+    // 未知の提示値は、誤りではなく「該当なし」。
+    let presented = PresentedSession::new(SecretString::new("marker")).expect("session");
+    assert_eq!(
+        run(store.authenticate_session(&presented, 0)).map(|v| v.is_some()),
+        Ok(false)
     );
     assert_eq!(
         run(store.list_credentials(&principal)).map(|v| v.len()),
