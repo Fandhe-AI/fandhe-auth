@@ -4,7 +4,10 @@
 //! argv・環境変数に置かない（SECR-6）。子の入口は argv に自分の名前があるときだけ動き、`--ignored` の全件の流しでは何もしない。
 //! 出力は件数と番号だけで、`sub`・`sid` の値を出さない（SECR-23〜27）。
 //! 試行数・待ちの上限は試験の値で要件の値ではない（AUDB-23）。参照実装での合格は `AUDB-72` の確定にも組込み先の合格にも数えない（ACPT-7）。
+//! 壊した実装（`common::pairwise_mutant`）の検知も同じ流れで確かめる（TASK-707 7/8）。
 #![cfg(unix)]
+
+mod common;
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -13,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use common::pairwise_mutant::{MutantStore, PairwiseMutation, drop_unique_constraints, truncate};
 use fandhe_auth_adapter_pg::{PgPairwiseIdStore, install_pairwise_id_schema};
 use fandhe_auth_core::db_contract::PairwiseIdStore;
 use fandhe_auth_db_tests::contract::consume_once::{CONNECTIONS_PER_PROCESS, PROCESSES};
@@ -32,6 +36,10 @@ const EV: &str = "pairwise-id-event ";
 const WAIT_LIMIT: Duration = Duration::from_secs(120);
 /// 対象の種類ごとの試行の回数。
 const TRIALS: u32 = 10;
+/// 対象の種類ごとの試行の回数（壊した実装）。
+const MUTANT_TRIALS: u32 = 3;
+/// 子に渡す、参照実装の名前。ほかは [`PairwiseMutation::label`]。
+const FIXED: &str = "fixed";
 const NOW: i64 = 1_000;
 
 fn push_hex(out: &mut String, bytes: &[u8]) {
@@ -59,7 +67,7 @@ fn emit(body: &str) {
 // ---------------------------------------------------------------- 子プロセス側
 
 /// 子の入口。stdin の 1 行目の設定（`host port user dbname password proc_no connections`。文字列は hex）で
-/// 接続を開き切って `ready` を出す。`prepare <試行> <対象> <番号>` で `armed`、`go` で 32 本を同時に保存して `tally` を出す。
+/// 接続を開き切って `ready` を出す。`prepare <試行> <対象> <番号> <実装>` で `armed`、`go` で 32 本を同時に保存して `tally` を出す。
 #[test]
 #[ignore = "child entry: spawned by the parent test"]
 fn pairwise_id_child() {
@@ -110,10 +118,9 @@ fn pairwise_id_child() {
             held.push(pool.acquire().await.expect("acquire"));
         }
         drop(held);
-        let store = PgPairwiseIdStore::new(pool.clone());
         emit("ready");
         let mut cmd = String::with_capacity(4096);
-        let mut armed: Option<(u32, u64, PairwiseKey)> = None;
+        let mut armed: Option<(u32, u64, PairwiseKey, MutantStore)> = None;
         loop {
             cmd.clear();
             if input.read_line(&mut cmd).unwrap_or(0) == 0 {
@@ -122,19 +129,24 @@ fn pairwise_id_child() {
             let mut parts = cmd.split_whitespace();
             match parts.next() {
                 Some("prepare") => {
-                    let (Some(trial), Some(target), Some(n)) = (
+                    let (Some(trial), Some(target), Some(n), Some(mutation)) = (
                         parts.next().and_then(|t| t.parse::<u32>().ok()),
                         parts.next().and_then(PairwiseTarget::from_label),
                         parts.next().and_then(|t| t.parse::<u64>().ok()),
+                        parts.next().and_then(|t| match t {
+                            FIXED => Some(None),
+                            other => PairwiseMutation::from_label(other).map(Some),
+                        }),
                     ) else {
                         emit("error bad-prepare");
                         std::process::exit(2);
                     };
-                    armed = Some((trial, n, target.key(n)));
+                    let store = MutantStore::new(&pool, &pool, mutation);
+                    armed = Some((trial, n, target.key(n), store));
                     emit(&format!("armed proc={proc_no} trial={trial}"));
                 }
                 Some("go") => {
-                    let Some((trial, n, key)) = armed.take() else {
+                    let Some((trial, n, key, store)) = armed.take() else {
                         emit("error go-before-prepare");
                         std::process::exit(2);
                     };
@@ -390,6 +402,59 @@ async fn stored_value(store: &PgPairwiseIdStore, key: &PairwiseKey) -> Option<St
     }
 }
 
+/// 「準備 → 武装 → 開始 → 集計」を 1 試行流し、全プロセスの件数の和を返す。`oses` には子の OS プロセス番号を足す。
+fn run_trial(
+    procs: &mut [Child],
+    trial: u32,
+    target: PairwiseTarget,
+    implementation: &str,
+    oses: &mut Vec<u32>,
+) -> ObtainTally {
+    let n = u64::from(trial);
+    for p in procs.iter_mut() {
+        {
+            let mut st = p.state.lock().expect("state");
+            st.armed = None;
+            st.tally = None;
+        }
+        p.send(&format!(
+            "prepare {trial} {} {n} {implementation}",
+            target.label()
+        ));
+    }
+    for p in procs.iter_mut() {
+        p.wait_until("armed", |s| s.armed == Some(trial));
+    }
+    for p in procs.iter_mut() {
+        p.send("go");
+    }
+    let mut merged = ObtainTally::default();
+    for (i, p) in procs.iter_mut().enumerate() {
+        p.wait_until("tally", |s| s.tally.is_some());
+        let r = p.state.lock().expect("state").tally.take().expect("tally");
+        assert_eq!((r.proc_no, r.trial), (i, trial), "tally of another trial");
+        oses.push(r.os);
+        merged.merge(&r.tally);
+    }
+    merged
+}
+
+fn spawn_ready_children(ep: &DatabaseEndpoint) -> Vec<Child> {
+    let mut procs: Vec<Child> = (0..PROCESSES).map(|p| spawn_child(ep, p)).collect();
+    for p in &mut procs {
+        p.wait_until("ready", |s| s.ready);
+    }
+    procs
+}
+
+/// 別々の OS プロセスで流したこと（この試験のプロセスとも別）。
+fn assert_distinct_processes(mut oses: Vec<u32>) {
+    oses.sort_unstable();
+    oses.dedup();
+    assert_eq!(oses.len(), PROCESSES, "distinct os processes");
+    assert!(!oses.contains(&std::process::id()), "child is not parent");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn two_os_processes_share_the_first_pairwise_id() {
@@ -401,10 +466,7 @@ async fn two_os_processes_share_the_first_pairwise_id() {
     install_pairwise_id_schema(&pool).await.expect("schema");
     let store = PgPairwiseIdStore::new(pool.clone());
 
-    let mut procs: Vec<Child> = (0..PROCESSES).map(|p| spawn_child(&ep, p)).collect();
-    for p in &mut procs {
-        p.wait_until("ready", |s| s.ready);
-    }
+    let mut procs = spawn_ready_children(&ep);
 
     let mut oses = Vec::new();
     let mut trial = 0;
@@ -412,28 +474,7 @@ async fn two_os_processes_share_the_first_pairwise_id() {
         for _ in 0..TRIALS {
             trial += 1;
             let n = u64::from(trial);
-            for p in &mut procs {
-                {
-                    let mut st = p.state.lock().expect("state");
-                    st.armed = None;
-                    st.tally = None;
-                }
-                p.send(&format!("prepare {trial} {} {n}", target.label()));
-            }
-            for p in &mut procs {
-                p.wait_until("armed", |s| s.armed == Some(trial));
-            }
-            for p in &mut procs {
-                p.send("go");
-            }
-            let mut merged = ObtainTally::default();
-            for (i, p) in procs.iter_mut().enumerate() {
-                p.wait_until("tally", |s| s.tally.is_some());
-                let r = p.state.lock().expect("state").tally.take().expect("tally");
-                assert_eq!((r.proc_no, r.trial), (i, trial), "tally of another trial");
-                oses.push(r.os);
-                merged.merge(&r.tally);
-            }
+            let merged = run_trial(&mut procs, trial, target, FIXED, &mut oses);
             // 全プロセスが 32 本ずつ呼び、保存がちょうど 1 件、失敗と不一致が 0。
             assert_eq!(judge_processes(&merged), Ok(()), "trial {trial}");
             // 保存値は、保存した呼び出し元の候補。
@@ -445,11 +486,7 @@ async fn two_os_processes_share_the_first_pairwise_id() {
             );
         }
     }
-    // 別々の OS プロセスで流したこと（この試験のプロセスとも別）。
-    oses.sort_unstable();
-    oses.dedup();
-    assert_eq!(oses.len(), PROCESSES, "distinct os processes");
-    assert!(!oses.contains(&std::process::id()), "child is not parent");
+    assert_distinct_processes(oses);
 
     // 組ごとに 1 行（`sub` と `sid` は 2 種の対象ずつ）。
     let (subs, sids): (i64, i64) = sqlx::query_as(concat!(
@@ -461,6 +498,76 @@ async fn two_os_processes_share_the_first_pairwise_id() {
     .expect("count");
     let per_table = i64::from(TRIALS * 2);
     assert_eq!((subs, sids), (per_table, per_table));
+
+    for p in &mut procs {
+        p.finish();
+    }
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// (b) に当てる変異は、並行でだけ破れる 2 つ。値だけを壊す 2 つは (a)(d) で並行によらず落ちる。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn two_os_processes_detect_the_split_and_dropped_unique_mutants() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let pool = connect_pool(&ep).await;
+    install_pairwise_id_schema(&pool).await.expect("schema");
+    let mut procs = spawn_ready_children(&ep);
+
+    let mut oses = Vec::new();
+    let mut trial = 0;
+    // 一意の制約は戻さないので、制約を外す変異を最後に流す。
+    for mutation in [
+        None,
+        Some(PairwiseMutation::Split),
+        Some(PairwiseMutation::DropUnique),
+    ] {
+        truncate(&pool).await;
+        if mutation == Some(PairwiseMutation::DropUnique) {
+            drop_unique_constraints(&pool).await;
+        }
+        let label = mutation.map_or(FIXED, PairwiseMutation::label);
+        for target in PairwiseTarget::ALL {
+            let (mut passed, mut detected, mut not_measured) = (0, 0, 0);
+            let mut inserted = Vec::new();
+            for _ in 0..MUTANT_TRIALS {
+                trial += 1;
+                let t = run_trial(&mut procs, trial, target, label, &mut oses);
+                inserted.push(t.inserted());
+                if t.failed() != 0 || !t.every_instance_called(PROCESSES, CONNECTIONS_PER_PROCESS) {
+                    not_measured += 1;
+                } else if judge_processes(&t).is_ok() {
+                    passed += 1;
+                } else if t.inserted() >= 2 {
+                    detected += 1;
+                }
+            }
+            eprintln!(
+                concat!(
+                    "pairwise-mutation-2proc id={} target={} trials={} passed={} ",
+                    "detected={} not_measured={} inserted={:?}"
+                ),
+                label,
+                target.label(),
+                MUTANT_TRIALS,
+                passed,
+                detected,
+                not_measured,
+                inserted
+            );
+            assert_eq!(not_measured, 0, "{label} {}", target.label());
+            if mutation.is_none() {
+                assert_eq!(passed, MUTANT_TRIALS, "{label} {}", target.label());
+            } else {
+                assert!(detected >= 1, "{label} {}: undetected", target.label());
+            }
+        }
+    }
+    assert_distinct_processes(oses);
 
     for p in &mut procs {
         p.finish();
