@@ -50,3 +50,130 @@
 ### 人の判定
 
 未記入。
+
+## 10/10 構成と使い方・全体の確かめ（#5211）
+
+### 目的と範囲
+
+`crates/minimal-host`（`fandhe-auth-minimal-host`。名前は仮称）の構成と使い方を書き、全体を流して確かめる。
+この段は文書と確かめだけで、Rust のコード・試験・検査のスクリプト・CI は変えない。根拠は `LIB-4`〜`LIB-7`。
+
+### 段ごとの対応
+
+| 段 | issue | PR | 置いたもの |
+| --- | --- | --- | --- |
+| 1/10 | #5202 | #6283 | crate の雛形 |
+| 2/10 | #5203 | #7458 | 起動・停止の骨組み |
+| 3/10 | #5204 | #7617 | 依存ポートの代替実装 |
+| 4/10 | #5205 | #7646 | メモリ実装の骨組み（外部接続の登録） |
+| 5/10 | #5206 | #7659 | メモリ実装の一度だけの消費と原子性 |
+| 6/10 | #5207 | #7690 | メモリ実装の失効の可視性と outbox、契約テストの一部の実行 |
+| 7/10 | #5208 | #7696 | 模擬の外部ログイン Plugin |
+| 8/10 | #5209 | #7718 | 代替だけで判定を続けて流す試験 |
+| 9/10 | #5210 | #7731 | 本番の依存解決への非混入の検査 |
+
+### 構成
+
+| module | 公開の型 | 役割 |
+| --- | --- | --- |
+| `host` | `MinimalHost`・`HostState`・`HostError` | 起動・停止・模擬 Plugin の登録・流れの開始 |
+| `ports` | `HostPorts`・`FixedClock`・`FixedRng`・`FixedHttp`・`StubSecrets`・`MemorySink`・`FixedAuthorizer` | 依存ポートの代替実装（固定値と失敗の注入） |
+| `memory_store` | `MemoryStore` と、失敗の注入・読み返しの型（`*Injection`・`*Counts`・`*Effects`） | ストレージ契約のメモリ実装 |
+| `mock_plugin` | `MockPlugin`・`MockCompletion` | 模擬の外部ログイン Plugin（OIDC 型・OAuth 型） |
+
+依存は `core`・`secret`・`ring`、試験だけ `db-tests`。
+本番の crate・Plugin からは依存されない（`dev-dependencies` も含む）。守る検査は上の「9/10」の節。
+
+### 使い方
+
+見本は `crates/minimal-host/tests/judgement_flow.rs` と `HostPorts` の doc 試験。コードはここに写さず、骨格だけを書く。
+
+1. `HostPorts::new` に 6 つのポートを全て渡す。既定値は無く、認可の結果なども呼ぶ側が明示する。
+2. `MinimalHost::new` で作る（状態は `Built`）。
+3. 起動の前に、要る模擬 Plugin（`MockPlugin::oidc`・`MockPlugin::oauth`）を `register_plugin` で登録する。
+4. `start` の後、流れは `accept` の戻り値から始める。`ports`・`store` は準備と読み返しの口で、状態を見ない。
+5. 時刻は `ports().clock().now_ms()` を、`now_ms` を引数に取る判定へ渡す。
+6. `stop` で止める。1 つの値は 1 回だけ起動できるので、試験ごとに作り直す。
+
+失敗の注入（`LIB-7`）は、`FixedRng::failing`・`StubSecrets::failing` を使うか、
+`FixedHttp::new`・`MemorySink::new`・`FixedAuthorizer::new` に `Err` を渡す。
+`MemoryStore` の `seed_*`・`count_*`・`*_interrupted` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
+
+守ること:
+
+- 試験専用で、本番で使わない。`FixedRng` は予測できる値を返す。
+- 秘密値は実行時に作り、`Debug`・誤りに出さない（`SECR-23`）。
+- 検証を外す feature・環境変数を足さない（`DPOL-28`・`DPOL-30`〜`DPOL-32`）。
+- 依存の辺を足すときは、許可表（`scripts/check-crate-deps.sh`）を人が確認する。
+
+流し方は `cargo test -p fandhe-auth-minimal-host --locked`（Docker は要らない。`make test` にも含まれる）。
+
+### `TASK-7`・`TASK-10` との受け皿の関係
+
+| TASK | 置き場 | 受け持つもの |
+| --- | --- | --- |
+| `TASK-716` | `crates/minimal-host` | 本体の公開の判定を最小の構成で動かす、本体の側の受け皿 |
+| `TASK-7` | `crates/rp-stub` | 組込み先の背後にいる相手側（RP）の模擬。`docs/stubs/rp-stub.md` |
+| `TASK-10` | `crates/it-harness` | minimal-host・DB・RP の stub・console の stub をつなぐ側。`ComponentKind::Host` が minimal-host を置く場所。`docs/harness/integration.md` |
+
+minimal-host は RP の検証用 stub の代わりではなく、stub も minimal-host の代わりではない。
+
+今の状態: `it-harness` から `minimal-host` への依存の辺も、Host の `Component` の実体も無く、実行の記録では `not_started` になる。
+Host と DB・stub の結線は未実施。minimal-host の側からは stub・`it-harness`・実 Plugin へ依存しない（辺を足すなら `it-harness` の側から）。
+
+### 結果
+
+2026-12-24 に、base の `f9f45703` にこの段の文書を足す作業ツリーで流した（コードの差は無い）。
+
+| コマンド | 終了コード | 件数 |
+| --- | --- | --- |
+| `make build` | 0 | - |
+| `make test` | 0 | passed 5790・failed 0・ignored 263 |
+| `make lint` | 0 | - |
+| `make crate-deps` | 0 | 14 members、推移の到達を調べた crate は 6 件 |
+| `cargo test -p fandhe-auth-minimal-host --locked` | 0 | passed 119・failed 0・ignored 0（doc 試験を含む） |
+| `make check` | 0 | この節を書いた後の作業ツリー |
+
+`ignored` の試験（DB を使うものなど）は流していない。
+
+### 受け入れ条件との対応
+
+| 条件 | 対応 |
+| --- | --- |
+| 使い方の文書がある | この節の「構成」「使い方」。`README.md` の `minimal-host` の項から引く |
+| `make check` が通る | 上の結果 |
+| `TASK-7` と `TASK-10` との受け皿の関係を書いている | 上の「`TASK-7`・`TASK-10` との受け皿の関係」 |
+
+### 限界・残り
+
+| 内容 | 追跡先 |
+| --- | --- |
+| 本体の外部ログインの開始から完了までの通し（`LIB-5`）は未実施。入口が非公開で、Plugin の trait の形は未決 | `TASK-743` など |
+| `Clock` の trait の実装が無い | #5234 |
+| `AuthEventSink` を本体の判定に通す試験が無い（`AuthEvent` を core の外で作れない） | 追跡先なし（人の確認待ち） |
+| 設定の検査による起動の拒否（`HOST-17`）が無い | #5294・#5295（core の側。minimal-host への結線の追跡先なし） |
+| `MemoryStore` の未実装の操作（`Err(StoreError::Unknown)`）。一覧は `memory_store.rs` の冒頭 | 最初の passkey の許可は `TASK-796`。ほかは担当の段が未定（#5201） |
+| 契約テストは一部の表（認証セッション・refresh・失効と outbox・コード交換のセッションの有効性）だけで、`LIB-6` の全ての合格は示していない | #5201（担当の段は未定） |
+| 認証セッションの保存先の失敗の注入の口が無い | 追跡先なし（人の確認待ち） |
+| `it-harness` の Host の結線と 2 サービスの SSO の発行者の実体（`component.rs`・`sso.rs`・`docs/harness/integration.md`） | 追跡先なし（人の確認待ち。`TASK-10` の親 #89 は閉じている） |
+| `it-harness` の障害注入の Host への結線（`src/fault/`・`docs/harness/fault-injection.md`） | 追跡先なし（人の確認待ち） |
+| 負荷の実物の経路（`load-harness`・`docs/harness/load.md`） | 追跡先なし（人の確認待ち） |
+| E2E の RelyingParty と WebAuthn のサーバー側の検証（`e2e-harness`・`docs/harness/` の `e2e.md`・`handle-less-login.md`） | 追跡先なし（人の確認待ち） |
+| Provider の実体（`docs/harness/conformance-login.md`） | 追跡先なし（人の確認待ち） |
+| 組込み先の graceful な停止（`crates/adapter-pg/tests/` の注） | 追跡先なし（人の確認待ち） |
+| 任意の別 crate なしで `LIB-5` を流せることを検査にする案（#5201 の注。材料で、決定ではない） | #5201 |
+
+「追跡先なし」は、この段で見た範囲で専用の issue が見つからなかったもの。
+
+- 名前・置き場・許可表の行は仮称で、人の確認待ち。人のセキュリティレビューは `TASK-83`。
+- 結果は同じプロセスの中の〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。プロセスをまたぐ原子性の証拠にもならない。
+
+### 人の判定
+
+未記入。親 #5201 の成果物が spec の記載とそろうかの判定も、人が行う。
+
+### 参照
+
+- spec の `05-tasks.md` の `TASK-7`・`TASK-10`・`TASK-716`
+- `04-behavior/library-boundary.md` の `LIB-4`〜`LIB-7`
+- `D-2026-12-12-1` の (3)(a)、`D-2026-12-19-2` の (3)(b)(iii)
