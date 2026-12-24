@@ -147,9 +147,12 @@ sed "/^  'sdk|exact|yup-oauth2'\$/d" "${HOOKS_DIR}/../check-lib-deps.sh" > "${ps
 ps_check "PS13 representative not matched -> 2" 2 "SDK representative not matched (yup-oauth2)"
 sed "s/^  'sdk|exact|egg-mode'\$/  'sdk|exact|ring'/" "${HOOKS_DIR}/../check-lib-deps.sh" > "${ps}/scripts/check-lib-deps.sh"
 ps_check "PS14 table matches a name that must not match -> 2" 2 "SDK table matches a name that must not match (ring)"
+# 導いた sdk の行に exact / prefix 以外の区分が混じる形（残りの行はあるので 0 件の枝とは別）。
+sed "s/^  'sdk|exact|egg-mode'\$/  'sdk|family|egg-mode'/" "${HOOKS_DIR}/../check-lib-deps.sh" > "${ps}/scripts/check-lib-deps.sh"
+ps_check "PS15 unsupported kind in sdk rows -> 2" 2 "unsupported kind in derived sdk rows"
 cp "${HOOKS_DIR}/../check-lib-deps.sh" "${ps}/scripts/check-lib-deps.sh"
 ps_args=(--skip)
-ps_check "PS15 any argument -> 2" 2 "check-plugin-sdk.sh"
+ps_check "PS16 any argument -> 2" 2 "check-plugin-sdk.sh"
 ps_args=()
 
 finish "part 38"
