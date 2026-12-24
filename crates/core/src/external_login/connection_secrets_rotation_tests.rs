@@ -241,7 +241,8 @@ fn naming_files(root: &Path, dir: &Path, found: &mut BTreeSet<String>) {
     }
 }
 
-// HOST-6: 入れ物を受け取れる本番のファイルを固定する。増やすときは、保持しないことを確かめてから直す。
+// HOST-6: 型名を書く本番のファイル（`crates/core/src`）を固定する。増やすときは、保持しないことを確かめてから直す。
+// 限界: 型名を書かず型推論で受けるだけの呼び出し元は見ない。
 #[test]
 fn host6_only_two_production_files_name_the_secret_container() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

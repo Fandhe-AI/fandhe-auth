@@ -165,7 +165,7 @@ impl Rig {
         }
     }
 
-    pub(super) fn begin(&self, connection: &str) -> Result<BeginOutcome, BeginError> {
+    fn begin(&self, connection: &str) -> Result<BeginOutcome, BeginError> {
         let req = BeginRequest::new(conn(connection), FlowPurpose::Login, bind("b-1"));
         begin_external_login(
             &req,
