@@ -8,8 +8,9 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::token::concurrent::{
     ConcurrentPresentConfig, DEFAULT_TRIALS, Parallelism, TimingDistribution,
-    check_relogin_required, check_revocation_records, present_all, present_and_judge_all,
-    present_and_judge_all_timed, present_once, present_once_timed, trial_jtis,
+    check_relogin_required, check_revocation_records, judge_exactly_one_rotation, present_all,
+    present_and_judge_all, present_and_judge_all_timed, present_once, present_once_timed,
+    trial_jtis,
 };
 use fandhe_auth_db_tests::contract::token::{
     RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
@@ -56,6 +57,10 @@ enum Mode {
     LoserRejected,
     /// 負けを再利用と返すが系列を失効しない。
     ReuseWithoutRevoke,
+    /// 成功は 1 件のまま、負けのうち系列ごとに先着 k 件が再試行できる失敗を返す。
+    LosersRetryable(usize),
+    /// 成功は 1 件のまま、負けのうち系列ごとに 1 件が成否不明を返す。
+    LoserUnknown,
 }
 
 /// 系列ごとの jti と失効の状態（読み返し用）。
@@ -63,6 +68,8 @@ enum Mode {
 struct Lineage {
     jtis: Vec<Vec<u8>>,
     revoked: bool,
+    /// 負けに誤りを返した件数。
+    surfaced: usize,
 }
 
 #[derive(Default)]
@@ -136,6 +143,7 @@ impl RefreshSeed for Fake {
             st.lineages.push(Lineage {
                 jtis: vec![jti.clone()],
                 revoked: false,
+                surfaced: 0,
             });
             st.by_digest
                 .insert(digest(first.secret().expose()), (id, jti));
@@ -174,6 +182,11 @@ impl TokenStore for Fake {
                         || matches!(self.mode, Mode::AllWin);
                     let mut st = self.state.lock().unwrap();
                     let owner = st.by_digest.get(&from).cloned();
+                    let surface = match self.mode {
+                        Mode::LosersRetryable(k) => Some((k, StoreError::Retryable)),
+                        Mode::LoserUnknown => Some((1, StoreError::Unknown)),
+                        _ => None,
+                    };
                     if first_time {
                         if let Some((id, jti)) = owner {
                             st.consumed_jti.insert(jti);
@@ -185,6 +198,12 @@ impl TokenStore for Fake {
                         Err(StoreError::Rejected(Rejection::AlreadyConsumed))
                     } else if matches!(self.mode, Mode::ReuseWithoutRevoke) {
                         Ok(RefreshRotationOutcome::ReuseDetected)
+                    } else if let Some((limit, error)) = surface
+                        && let Some((id, _)) = owner
+                        && st.lineages[id].surfaced < limit
+                    {
+                        st.lineages[id].surfaced += 1;
+                        Err(error)
                     } else {
                         if let Some((id, _)) = owner {
                             st.lineages[id].revoked = true;
@@ -385,6 +404,41 @@ fn judge_rejects_wrong_outcomes() {
             let e = block_on(present_and_judge_all(&fake, cfg(p, 2))).expect_err("must fail");
             assert!(e.contains(needle), "{e}");
             assert!(!e.contains("cc00") && !e.contains("cd00"), "{e}");
+        }
+    }
+}
+
+/// `AUDB-82`・`Q-2026-11-02-7` の (c): 成功がちょうど 1 件でも、誤りが 1 件でも返れば不合格。
+///
+/// 理由まで照合する。失敗の件数を許す緩和でも、後段の別の理由で `Err` になりうるため。
+#[test]
+fn one_surfaced_error_with_exactly_one_rotation_is_rejected() {
+    const REASON: &str = "rejected or failed outcome";
+    for p in Parallelism::ALL {
+        let count = p.count();
+        let mut cases = vec![
+            (Mode::LosersRetryable(1), 1),
+            (Mode::LosersRetryable(count - 1), count - 1),
+            (Mode::LoserUnknown, 1),
+        ];
+        // 2 並列では上の 2 つが同じ形になる。
+        if count == 2 {
+            cases.remove(1);
+        }
+        for (mode, k) in cases {
+            let fake = Fake::new(mode);
+            let c = cfg(p, 2);
+            for trial in 0..c.trials() {
+                let t = block_on(present_once(&fake, &c, trial)).expect("once");
+                assert_eq!(
+                    (t.rotated(), t.failed(), t.reuse_detected(), t.rejected()),
+                    (1, k, count - 1 - k, 0)
+                );
+                let e = judge_exactly_one_rotation(&c, trial, &t).expect_err("must fail");
+                assert!(e.ends_with(REASON), "{e}");
+            }
+            let e = block_on(present_and_judge_all(&Fake::new(mode), c)).expect_err("must fail");
+            assert!(e.ends_with(REASON), "{e}");
         }
     }
 }

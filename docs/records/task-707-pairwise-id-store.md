@@ -189,3 +189,159 @@ DB を使う `#[ignore]` の試験は流していない（`src/` を変えてい
 - `AUDB-72`・`CLM-41`・`AAUD-42` を満たした・確定したとはしない（ACPT-7）。
 
 判定: （人が記入）
+
+## 7/8 保存の変異の検知（#1087）
+
+基準の commit: `3e0beb1c`。実行日: 2026-12-24。spec の pin は `09d2bfa`。この段では spec を取得しておらず、行の原文は読み直していない。
+`AUDB-72`・`AUDB-2`・`AUDB-4`・`AUDB-6` は、実装の計画と上の節を経て ID で引く。変えたのは `tests/` とこの記録だけで、`crates/*/src/` と依存は変えていない。
+
+### 変異
+
+変異 ID は spec に無く、下の ID・`Shape` の名前・置き場は Claude の案で、採否は人が決める。
+
+| ID | 壊し方 | 不合格になったケース（PG） | 理由の語 |
+| --- | --- | --- | --- |
+| `audb72-split` | 読む文と、条件なしに上書きする文に分ける。一意の制約は残す | `concurrent-first` | `inserted=64` |
+| `audb72-drop-unique` | 一意の制約を外し、有無の確認と追加を 1 文で行う | `concurrent-first` | `inserted=64`（重複した組 1） |
+| `audb72-own-candidate` | 重複なら何もしないが、自分の候補を返す | `concurrent-first`・`keeps-first-value`・`saved-before-use` | `mismatched=32`・`value matches=false`・`not the first stored value` |
+| `audb72-overwrite` | 重複のとき自分の候補で上書きする | 同上 | 同上 |
+
+- 置き場: PG は `crates/adapter-pg/tests/` の `common/pairwise_mutant.rs`・`pairwise_id_mutation_pg.rs`（(a)(c)(d)(e)）・`pairwise_id_multiprocess_pg.rs`（(b)）。
+  模擬〔モック〕は `crates/db-tests/tests/mutation/pairwise_id_audb72.rs`。模擬の結果は検知の根拠にしない。
+- `distinct-keys` は 4 変異とも合格。ケースは最初の不合格で止まるため、対象の 4 種は同時の初回（64 並列）を別々に流して確かめた。
+- (f) の更新・削除の拒否は、5/8 の対照（広い権限のロールで不合格になる）が持つので、変異を足していない。
+- 切り替えは試験の中の型だけで、feature・環境変数・設定は足していない（DPOL-30〜32）。
+
+### 検知の出力
+
+`cargo test -p fandhe-auth-adapter-pg --locked --test pairwise_id_mutation_pg -- --include-ignored --nocapture`（終了コード 0、2 件）。
+次は出力の抜粋。`target=` の行は対象の 4 種（`sub-registered`・`sub-deemed`・`sid-session`・`sid-agent`）で数字が同じなので、1 種だけを写す。
+
+```text
+pairwise-mutation id=control cases=4 failed_cases=0
+pairwise-mutation id=control target=sub-registered calls=64 inserted=1 mismatched=0 failed=0
+pairwise-mutation id=audb72-split cases=4 failed_cases=1
+pairwise-mutation id=audb72-split case=AUDB-72/concurrent-first reason=sub-registered trial 0: inserted=64 (want 1)
+pairwise-mutation id=audb72-split target=sub-registered calls=64 inserted=64 mismatched=63 failed=0
+pairwise-mutation id=audb72-own-candidate cases=4 failed_cases=3
+pairwise-mutation id=audb72-own-candidate case=AUDB-72/concurrent-first reason=sub-registered trial 0: mismatched=32 (want 0)
+pairwise-mutation id=audb72-own-candidate case=AUDB-72/keeps-first-value reason=sub-registered repeat 1: outcome=AlreadyStored (want AlreadyStored), value matches=false
+pairwise-mutation id=audb72-own-candidate case=AUDB-72/saved-before-use reason=issue sub-registered BeforeUse retry: pair 0: not the first stored value
+pairwise-mutation id=audb72-own-candidate target=sub-registered calls=64 inserted=1 mismatched=63 failed=0
+pairwise-mutation id=audb72-overwrite cases=4 failed_cases=3
+pairwise-mutation id=audb72-overwrite case=AUDB-72/concurrent-first reason=sub-registered trial 0: mismatched=32 (want 0)
+pairwise-mutation id=audb72-overwrite case=AUDB-72/keeps-first-value reason=sub-registered repeat 1: outcome=AlreadyStored (want AlreadyStored), value matches=false
+pairwise-mutation id=audb72-overwrite case=AUDB-72/saved-before-use reason=issue sub-registered BeforeUse retry: pair 0: not the first stored value
+pairwise-mutation id=audb72-overwrite target=sub-registered calls=64 inserted=1 mismatched=63 failed=0
+pairwise-mutation id=audb72-drop-unique cases=4 failed_cases=1
+pairwise-mutation id=audb72-drop-unique case=AUDB-72/concurrent-first reason=sub-registered trial 0: inserted=64 (want 1)
+pairwise-mutation id=audb72-drop-unique duplicated_pairs=1
+pairwise-mutation id=audb72-drop-unique target=sub-registered calls=64 inserted=64 mismatched=63 failed=0
+pairwise-mutation executed=4 detected=4
+pairwise-mutation id=control cases=4 failed_cases=0
+```
+
+`pairwise_id_multiprocess_pg` を同じ形で流した（終了コード 0、3 件）。2 つの OS プロセス × 32 接続、対象の種類ごとに 3 試行。
+4 種とも数字が同じなので、1 種だけを写す。
+
+```text
+pairwise-mutation-2proc id=fixed target=sub-registered trials=3 passed=3 detected=0 not_measured=0 inserted=[1, 1, 1]
+pairwise-mutation-2proc id=audb72-split target=sub-registered trials=3 passed=0 detected=3 not_measured=0 inserted=[64, 64, 64]
+pairwise-mutation-2proc id=audb72-drop-unique target=sub-registered trials=3 passed=0 detected=3 not_measured=0 inserted=[64, 64, 64]
+```
+
+時間に依る変異があるので、上の 2 本はそれぞれ 3 回以上流し、どの回も終了コード 0 で 4 変異（(b) は 2 変異）を検知した。
+値だけを壊す 2 変異は並行によらず (a)(d) で不合格になるため、(b) には当てていない。
+
+### 確かめ
+
+| コマンド | 終了コードと結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-db-tests --locked --test mutation`・`--test pairwise_id_fake` | 0（206 件・5 件） |
+| `pairwise_id_contract_pg`・`pairwise_id_pg`・`pairwise_id_store_pg`（`--include-ignored`） | 0（3 件・1 件・7 件） |
+| `cargo test -p fandhe-auth-core --locked --test pairwise_id_exit_scan` | 0（5 件） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test pairwise_id_table_scan` | 0（5 件） |
+| `make check`・`make db-contract`・`make lint`・`make build`・`make test` | 0 |
+
+### 受け入れ条件との対応と限界
+
+- 一意の制約を外した形と、先に書かれた値を返さない形の検知: 上の出力（PostgreSQL の参照実装を壊した形）。(b) も実際に 2 つの OS プロセスで流した。
+- 検知の出力を記録に残す: 上の節。
+- DB の試験は CI で流れない（`#[ignore]`）。検知は試験の実行の記録で、`AUDB-72` を満たした・確定したとはしない（ACPT-7）。
+- 待ち 300ms・試行数は試験の値で要件の値ではない（AUDB-23）。全数の常設は `TASK-627`、結果のまとめは 8/8（#1088）。
+- `fandhe-db` 向けの変異は **未充足** のまま。
+- 監査は実装した担当の OWASP Top 10 の自己確認だけで、`security-auditor` と人のレビュー（`TASK-83`）は行っていない。
+
+判定: （人が記入）
+
+## 8/8 結果のまとめ（#1088）
+
+基準の commit: `1a6d46b7`。実行日: 2026-12-24。spec の pin は `09d2bfa`（この段では取得せず、行は実装の計画と前の節を経て ID で引く）。
+下の結果はこの段で新しく流したもの。判定ではない（ACPT-7・CG-2）。
+
+段: 1/8 契約 trait（#7461）、2/8 表（#7510）、3/8 書き込み（#7517）、4/8 `fandhe-db` 向けは **未充足**（#7608）、
+5/8 6 通り（#7640）、6/8 走査（#7785）、7/8 変異（#7795）。
+
+### 実行結果
+
+adapter-pg は `cargo test -p fandhe-auth-adapter-pg --locked --test <名前>`、ほかは表の crate に同じ形。`*` は `-- --include-ignored`（Docker）。
+
+| 流したもの | 終了コード | passed / failed / ignored |
+| --- | --- | --- |
+| `pairwise_id_contract_pg` * | 0 | 3 / 0 / 0 |
+| `pairwise_id_multiprocess_pg` *（`--nocapture`、3 回） | 3 回とも 0 | 各回 3 / 0 / 0 |
+| `pairwise_id_mutation_pg` *（`--nocapture`、3 回） | 3 回とも 0 | 各回 2 / 0 / 0 |
+| `pairwise_id_pg`・`pairwise_id_store_pg` * | 0 | 1・7 / 0 / 0 |
+| `pairwise_id_table_scan` | 0 | 5 / 0 / 0 |
+| core の `db_contract_pairwise_id`・`pairwise_id_exit_scan` | 0 | 7・5 / 0 / 0 |
+| db-tests の `mutation`・`pairwise_id_fake`〔モック〕 | 0 | 206・5 / 0 / 0 |
+| `make db-contract` | 0 | W1・W2・G1・G2・G3 が 0 件、検査不能 0 件 |
+| `make check`・`make secret-scan` | 0 | 秘密情報の検出 0 件 |
+
+`make lint`・`make build`・`make test` は流していない（コードは変えていない）。出力の代表の行は次のとおり（1 回目から抜粋）。
+
+```text
+pairwise-mutation executed=4 detected=4
+pairwise-mutation-2proc id=fixed target=sub-registered trials=3 passed=3 detected=0 not_measured=0 inserted=[1, 1, 1]
+pairwise-mutation-2proc id=audb72-split target=sub-registered trials=3 passed=0 detected=3 not_measured=0 inserted=[64, 64, 64]
+pairwise-mutation-2proc id=audb72-drop-unique target=sub-registered trials=3 passed=0 detected=3 not_measured=0 inserted=[64, 64, 64]
+```
+
+### 保存した `sub`・`sid` を複数のインスタンスで共有する前提
+
+契約が求める前提（`AUDB-72`・`D-2026-10-23-5`）:
+
+- 全てのインスタンスが同じ保存の表を使い、組ごとの一意は DB の制約が守る。プロセス内のロック・キャッシュ・インスタンスごとの保存では代えられない。
+- 候補がインスタンスごとに違っても、全員が先に書かれた値を使う。自分の候補は使わない。
+- 保存の commit は、値を使う処理より先（呼び出し元の義務。結線は `TASK-708`）。
+- 時刻は呼び出し元が引数で渡す（`AUDB-16`）。先着は時刻でなく一意の制約で決まる。
+
+確かめた形（PostgreSQL の参照実装だけ。共有先は 1 つの PostgreSQL）:
+
+- 同じプロセスの別プールの 2 インスタンス × 32 並列、対象 4 種 × 100 組（`two_instances_share_the_first_value`）。
+- 2 つの OS プロセス × 32 接続、対象 4 種 × 10 試行（`two_os_processes_share_the_first_pairwise_id`。別プロセスであることも検査する）。
+- どちらも候補は呼び出し元ごとに違い、保存 1 件・失敗 0・不一致 0 を判定する。
+- 参照実装の状態は接続プールだけ。保存済みの読み返しは別の文で、既定の分離レベル（READ COMMITTED）を前提にする。
+
+確かめていない形・注意:
+
+- ケース表 `cases` はケースごとに 1 つの store だけを流す。インスタンスごとに別々に保存する実装は `cases` だけでは見つからないと読める
+  （Claude の読み。その変異は流していない）。実装する側は `pairwise_id::race` の枠を、別々のインスタンス・プロセスから流す必要がある。
+- 遅れのある複製からの読み返し、別の分離レベル、外側のトランザクションの中での呼び出し、インスタンスの再起動は流していない。
+- 並列数・試行数は試験の値で、要件の値ではない（`AUDB-23`）。
+
+### 受け入れ条件との対応
+
+- 実行結果を出力の引用つきで残す: 「実行結果」の節。
+- 複数のインスタンスで共有される前提を残す: 直前の節。
+
+### 残りと未決
+
+- `fandhe-db` 向けの実装・契約テスト・変異: **未充足**（4/8 の節。追跡先は決まっていない可能性がある）。
+- 発行・通知への結線と commit の順の確認: `TASK-708`。鍵の回転・喪失の前後で値が変わらないこと（`CLM-41`）: `TASK-709`。
+- バックアップ・復元の後の欠け（`ORST-39`）: `TASK-710`〜`TASK-712`。変異の全数の常設: `TASK-627`。交換の経路: `TASK-809`。
+- 人の判断待ち: 鍵に区分を含める読み、「保存済み」の返し方、sector・`client_id` の長さの上限（鍵の型は空を拒むだけ。この項は実装の計画による）、型・関数・変異 ID の仮称、置き場（`LIB-15`）、`D-2026-12-19-2` の (5)(c)。
+- DB の試験は `#[ignore]` で CI では流れない。参照実装の合格を、組込み先・`fandhe-db` が契約を満たす根拠にしない（`AUDB-6`）。
+- `AUDB-72`・`CLM-15`・`CLM-41` を満たした・確定したとはしない。`security-auditor` と人のレビュー（`TASK-83`）は未実施で、担当の OWASP Top 10 の自己確認だけ。
+
+判定: （人が記入）

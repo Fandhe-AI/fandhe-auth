@@ -219,3 +219,111 @@ B の子の入口は先例に合わせる。
 ### 人の判定
 
 未記入。
+
+## 2/6 同居と分離の比較の実行（#5243）
+
+手順は 1/6 の節。この節の形の選び（分離は案 B、包みは `crates/minimal-host/tests/` の下、流す表の範囲）は Claude の案で、決定ではない。
+1/6 の「未決」は未決のまま（決める人は利用者）。結果は〔仮想〕〔モック〕で、`LIB-17` は検討中のまま（`ACPT-7`・`CG-2`）。
+
+### 固定した項目（試験のコードに固定）
+
+- 流す表と件数は下の「契約テストの結果」の 15 表・49 件。入力は各表の固定値と、表が実行時に作る値。
+- 判定の流れは `tests/placement_rpc/flow_cases.rs` の 34 件（正常 2 方式・未起動・停止済み・ポートの失敗 17・期限の境界 6・保留の保存先の失敗 6・再現性 1）。
+  保留の保存先の失敗の 6 件は、指定の誤りを返す試験の型を各側で使い、`MemoryStore` は通らない。
+- 比べる値は、ケースの合否と、操作ごとの名前と結果の種別・件数の列。突き合わせは表・表の中の順・ケース ID。
+- 正規化で除いた項目: 値・ID・ハッシュ・`kid`・時刻の戻り値は操作の記録に入れない（戻り値の中身の判定は各表の合否に任せる）。流した後に除外は増やしていない。
+- 分離の側は、ケースごとに子プロセスを起動し、子の `MemoryStore` を stdin・stdout の行で呼ぶ。記録の種別の列は全部送る。
+  この行と「比べる値」の行は契約テストの表の話で、判定の流れ 34 件は流れの全体が子プロセスの中で走り、境界を渡るのはケース名と要約の文字列だけ、比べるのもその文字列の一致だけ。
+
+### 記録の欄
+
+| 項目 | 値 |
+| --- | --- |
+| 日時・base の commit・spec の pin | 2026-12-24。契約テストと判定の流れは `fa42b78f` を取り込んだこのブランチで流し直した（下の集計の行は同じ）。走査は最初の記録（base `cdc7d158`）のままで流し直していない。spec の pin は `09d2bfa` |
+| コマンドと終了コード | `cargo test -p fandhe-auth-minimal-host --test placement --locked -- --nocapture`（0） |
+| 流した表と件数（同居・分離） | 15 表・49 / 49 件 |
+| 流していない表と理由 | 下の「流していない表」 |
+| 不合格の件数（同居・分離） | 0 / 0 |
+| 差の件数・比較不能の件数 | 0・0（判定の流れ 34 件も 0・0） |
+| 陽性対照（差を見つけたか） | 見つけた（下の「陽性対照」） |
+| 走査の当たりの件数（分類ごと） | 分類していない（下の「前提の記述の走査（参考）」） |
+
+### 契約テストの結果
+
+| 表 | 件数（同居 / 分離） | 不合格（同居 / 分離） | 差 | 比較不能 |
+| --- | --- | --- | --- | --- |
+| `session::insertion_cases` | 5 / 5 | 0 / 0 | 0 | 0 |
+| `auth_code::cases` | 3 / 3 | 0 / 0 | 0 | 0 |
+| `auth_code::binding_mismatch_cases` | 2 / 2 | 0 / 0 | 0 | 0 |
+| `auth_code::grant_reflection_cases` | 1 / 1 | 0 / 0 | 0 | 0 |
+| `token::rotation_cases` | 2 / 2 | 0 / 0 | 0 | 0 |
+| `token::reuse_cases` | 1 / 1 | 0 / 0 | 0 | 0 |
+| `token::lineage_revocation_cases` | 1 / 1 | 0 / 0 | 0 | 0 |
+| `pending_authz::cases` | 5 / 5 | 0 / 0 | 0 | 0 |
+| `webauthn_state::cases` | 2 / 2 | 0 / 0 | 0 | 0 |
+| `device_request::cases` | 4 / 4 | 0 / 0 | 0 | 0 |
+| `device_request::user_code_cases` | 4 / 4 | 0 / 0 | 0 | 0 |
+| `signing_key::cases` | 3 / 3 | 0 / 0 | 0 | 0 |
+| `issuance::cases` | 6 / 6 | 0 / 0 | 0 | 0 |
+| `external::cases` | 6 / 6 | 0 / 0 | 0 | 0 |
+| `recovery_code::reissue_cases` | 4 / 4 | 0 / 0 | 0 | 0 |
+
+集計の行（出力のまま）:
+
+```text
+total tables=15 local=49 remote=49 local_failed=0 remote_failed=0 diff=0 incomparable=0
+flow cases=34 diff=0 incomparable=0
+```
+
+「比べる観点」との対応: 正常な流れ・認可の拒否・ポートの失敗・期限の境界・未起動と停止済み・再現性は判定の流れの 34 件、
+保存先の拒否の種別と副作用の件数は契約テストの操作の記録と判定の流れの残ったセッションの件数で比べ、いずれも差は 0。
+
+### 陽性対照
+
+| 対照 | 出力 |
+| --- | --- |
+| 親の復号で `AlreadyRegistered` を `AlreadyConsumed` に取り違える（`session::insertion_cases`） | `local_failed=0 remote_failed=2 diff=2 incomparable=0` |
+| 子を起動の直後に止める（同じ表） | `remote_failed=0 diff=0 incomparable=5` |
+
+### 流していない表
+
+| 分け | 表 |
+| --- | --- |
+| 0 件の表（合格にしない） | `audit::cases`・`rate_limit::cases`・`revocation::cases`・`session::cases`・`token::cases` |
+| 途中で止める trait を要る | `auth_code::session_validity_cases`・`session::revocation_race_cases` |
+| `MemoryStore` の操作が未実装（読みで、この段では流していない） | `credential::cases`・`credential::counter_race_cases`・`identity_link::cases`・`identity_link::summary_cases` |
+| 要る trait は足りるが、この比較の包みが送らない操作（再認証の記録など）を呼ぶ | `session::reauth::reauthentication_cases` |
+| 上の 4 行以外で、この比較の包みに無い準備・読み返し・注入などの trait を要る（非公開の実装に頼るものを含む。公開の口で満たせるかは確かめていないものがある） | 下の一覧 |
+
+最後の行の表:
+
+- `audit` の `append_cases`・`sector_kinds_cases`・`append_only_cases`・`failure_cases`・`copy::copy_cases`、`type_roundtrip::cases`
+- `auth_code::injection::injection_cases`、`token::injection_cases`
+- `credential::lifecycle::lifecycle_cases`、`enrollment` の `cases`・`grant::grant_cases`・`grant::injection::grant_injection_cases`
+- `identity_link` の `boundary::boundary_cases`・`boundary::unlink_boundary_cases`・`unlink::unlink_cases`
+- `invitation` の `cases`・`reinvitation_cases`、`issuance::stop_race_cases`
+- `pairwise_id` の `cases`・`tamper::tamper_cases`・`use_order::use_order_cases`、`principal::cases`
+- `recovery_code::cases`、`recovery_flow` の `cases`・`race::race_cases`・`start::start_cases`
+- `revocation` の `outbox_lease_cases`・`credential_delete::credential_delete_cases`・`notice::notice_cases`・`principal_injection::principal_injection_cases`・`principal_notice::principal_notice_cases`・`principal_notice_only::principal_notice_only_cases`・`principal_scope::principal_scope_cases`
+- `session` の `connection_revocation_cases`・`lineage_revocation_cases`・`authenticate::revoked_authentication_cases`・`renew::session_renewal_cases`・`renew_notice::session_renewal_notice_cases`・`renew_record::session_renewal_record_cases`・`revocation_records::connection_revocation_record_cases`・`rotate::session_rotation_cases`・`times::session_times_cases`
+- `token` の `agent_reuse::agent_reuse_cases`・`agent_reuse::injection::agent_reuse_injection_cases`・`session_renewal::session_renewal_token_cases`・`session_validity::session_validity_cases`
+
+### 前提の記述の走査（参考）
+
+分類と人の確認はしていない。「配備の形の前提」の件数は出していない。担当の段は未決（1/6 の「未決」）で、スクリプトも作っていない。
+数えたのは一致した行の数で、`grep -rF --include='*.rs' --exclude='*_tests.rs' --exclude='tests.rs' --exclude-dir=tests -e <検索語>`。
+ファイル内の試験 module と通常のコメントは除けていない。公開 API の文書の通読はしていない。
+
+| 検索語 | `core`・`secret`・`db-tests`・`client` の `src` | `plugin-oidc` の `src` |
+| --- | --- | --- |
+| `process` / `std::process` / `ipc` / `socket` / `pipe` / `shared memory` / 「プロセス」 | 32 / 0 / 0 / 0 / 0 / 0 / 57 | 0 / 0 / 0 / 0 / 0 / 0 / 2 |
+| `://` / `localhost` / `127.0.0.1` / `.com` / `.example` / 「ドメイン」 | 273 / 168 / 7 / 68 / 124 / 8 | 19 / 0 / 0 / 3 / 11 / 0 |
+| `"/` / `/.well-known` / `path` / 「経路」 | 44 / 3 / 99 / 177 | 0 / 2 / 0 / 4 |
+| 「同居」/「分離」/「同じプロセス」/「別サービス」/ `in-process` / `same origin` /「同一オリジン」 | 0 / 4 / 4 / 0 / 0 / 0 / 2 | 0 / 0 / 1 / 0 / 0 / 0 / 0 |
+
+### 限界
+
+- 流したのは一部の表で、全ての契約テストの合格ではない。流していない表が残る状態を `LIB-17` の操作の達成とどう扱うかは未決。
+- 転送は同期で、1 ケースの中の並行の呼び出しは直列になる。境界をまたぐ同時実行・プロセスをまたぐ原子性は示さない。
+- HTTP・ネットワーク・外部 HTTP 契約・組込み先の分離の配備は確かめていない。
+- 両方の形が同じ `MemoryStore` を使うので、差 0 は転送の層を挟んでも結果が変わらないことまでを示す。

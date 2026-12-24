@@ -5,7 +5,8 @@ use fandhe_auth_secret::SecretString;
 
 use super::completion_tests::{
     Call, EXPIRY, Model, Request, Unsupported, authenticated_at, authentication_of, block_on,
-    foreign_value, grant_standard, person, presented, renew_by_reauthentication, run,
+    foreign_value, grant_standard, lifetime_until_expiry, person, presented,
+    renew_by_reauthentication, run,
 };
 use super::recovery_rejection_tests::{
     EndingPath, complete_if_on_path, login_on_path, prepare_recovery,
@@ -124,7 +125,7 @@ fn the_completion_entry_is_detected_as_a_new_session() {
             lineage: 9,
             principal: 1,
             at_ms: VERIFIED_AT,
-            expires_at_ms: EXPIRY,
+            lifetime: lifetime_until_expiry(VERIFIED_AT),
         },
     )
     .expect("completed");
