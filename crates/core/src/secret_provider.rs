@@ -15,7 +15,8 @@
 //!
 //! 失敗の扱い（`HOST-5`）は `external_login` の crate 内の `connection_secrets` module に置く。
 //! 代替アダプター（4/8）は試験ビルドだけの `fake` に置く。
-//! 扱わないもの（兄弟の段で扱う）: 回転（`HOST-6`。5/8）、ログ・記録の走査（6/8）、契約テスト（`HOST-24`・`HOST-25`。7/8）、文書（8/8）。
+//! 回転（`HOST-6`）の義務は [`SecretProvider`]、本体の振る舞いは上の `connection_secrets` module に書く。
+//! 扱わないもの（兄弟の段で扱う）: ログ・記録の走査（6/8）、契約テスト（`HOST-24`・`HOST-25`。7/8）、文書（8/8）。
 //!
 //! 使い方の例（同期の模擬実装。ランタイムなしで poll する）:
 //! ```
@@ -111,6 +112,9 @@ pub(crate) mod fake;
 /// - 存在しない・無効化された接続 ID には `Err` を返し、空の秘密で `Ok` を返さない。
 /// - 期限を自分で持ち、超えたら [`SecretError::Timeout`] を返す（`HOST-5` の追記）。
 /// - panic で失敗を表さない。
+/// - 回転（`HOST-6`）: 更新した後の呼び出しには更新後の秘密を返し、更新中に得られなければ `Err` を返す（`HOST-5`）。
+///   更新の前に取得済みの呼び出しは、その値のまま終わってよい。旧い秘密を IdP がいつまで受けるかは
+///   組込み先の運用で、本体は数値を持たない。
 ///
 /// 既定の実装つきのメソッドは置かない（`HOST-23` の追記に沿い、安全側の既定も置かない。この repo の選択）。
 pub trait SecretProvider: Send + Sync {
@@ -311,6 +315,9 @@ mod tests {
             };
         };
     }
+
+    // HOST-6: 入れ物を複製して呼び出しの後へ残す口を持たない。
+    assert_not_impl!(ConnectionSecrets: Clone);
 
     // HOST-5・SECR-23: 外部の文字列・原因から作れない。
     assert_not_impl!(SecretError: Default);

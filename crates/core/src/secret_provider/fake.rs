@@ -82,6 +82,19 @@ impl FakeSecretProvider {
         assert!(found, "connection is not registered in the fake");
     }
 
+    /// 登録済みの接続の秘密を差し替える（回転の代役）。結果の指定は変えない。未登録なら panic する。
+    pub(crate) fn replace_secret(&self, conn: &ConnectionId, secret: SecretString) {
+        let found = self
+            .entries
+            .lock()
+            .expect("fake entries lock poisoned")
+            .get_mut(conn)
+            .map(|entry| entry.secret = secret)
+            .is_some();
+        // guard を手放してから panic する（ロックを毒さない）。
+        assert!(found, "connection is not registered in the fake");
+    }
+
     /// 要求された接続 ID（呼ばれた順）。
     pub(crate) fn requests(&self) -> Vec<ConnectionId> {
         self.requests
@@ -212,6 +225,33 @@ mod tests {
     #[should_panic(expected = "connection is not registered in the fake")]
     fn set_outcome_rejects_unregistered_connection() {
         two().set_outcome(&id("zzz"), Injected::Provide);
+    }
+
+    fn returns(got: Result<ConnectionSecrets, SecretError>, n: u32) -> bool {
+        got.is_ok_and(|s| s.client_secret().expose() == value(n).expose())
+    }
+
+    #[test]
+    fn host6_replace_changes_only_later_calls_of_that_connection() {
+        let p = two();
+        p.replace_secret(&id("a"), value(9 * 9));
+        assert!(returns(run(p.connection_secrets(&id("a"))), 9 * 9));
+        assert!(returns(run(p.connection_secrets(&id("b"))), 7 * 8));
+    }
+
+    #[test]
+    fn host6_call_made_before_replace_keeps_previous_value() {
+        let p = two();
+        let a = id("a");
+        let earlier = p.connection_secrets(&a);
+        p.replace_secret(&a, value(9 * 9));
+        assert!(returns(run(earlier), 6 * 7));
+    }
+
+    #[test]
+    #[should_panic(expected = "connection is not registered in the fake")]
+    fn replace_secret_rejects_unregistered_connection() {
+        two().replace_secret(&id("zzz"), value(9 * 9));
     }
 
     #[test]

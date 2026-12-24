@@ -407,7 +407,8 @@ pub use session::{
     SessionStore,
 };
 pub use session_auth::{
-    SessionAuthentication, SessionReauthentication, SessionScope, SessionScopeAssignment,
+    SessionAuthentication, SessionReauthentication, SessionRenewal, SessionScope,
+    SessionScopeAssignment,
 };
 pub use session_origin::{SessionOrigin, SessionOriginRevocation};
 pub use session_record::{SessionLineageId, SessionRecord, SessionValueHash};

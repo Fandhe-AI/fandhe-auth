@@ -6,9 +6,8 @@
 //! 完了で旧い値を終わらせて新しい値を渡す入口は `complete_login_session`（TASK-218 1/6。`SESS-10`）。
 //! 要求ごとの照会の入口は `authenticate_presented_session`（TASK-213 4/8。`SESS-9`）。
 //! 再認証の時刻の記録の入口は `record_passkey_reauthentication`（TASK-213 5/8。`SESS-13`）。
-//! 再認証の値の回転は `TASK-219` が引き継ぐ形で足す前提（`SESS-12`）: `issue_session_value` の値で、同じ行の
-//! 値のハッシュと `auth_time` を 1 操作で替える。その契約の操作はまだ無く、値と `SessionId` の関係も未決。
-//! 復旧で入ったセッションは引き継ぐ形の対象外で、再認証しても広げず新しいログインを求める（`SESS-12` の (6)・`LIFE-29`）。
+//! 引き継ぐ再認証で値を替える入口は `reauthenticate_session`（TASK-219 1/8。`SESS-12`）。
+//! 復旧で入ったセッションは引き継ぐ形の対象外（`SESS-12` の (6)・`LIFE-29`）で、その拒否はまだ無い。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
 
 use core::fmt;
@@ -17,8 +16,8 @@ use fandhe_auth_secret::SecretString;
 
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, Recorded, Rejection,
-    SessionLineageId, SessionReauthentication, SessionRecord, SessionStore, SessionValueHash,
-    StoreError,
+    SessionLineageId, SessionReauthentication, SessionRecord, SessionRenewal, SessionStore,
+    SessionValueHash, StoreError,
 };
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
@@ -155,7 +154,7 @@ async fn store_session<S: SessionStore>(
 
 /// 提示された旧いセッションを終わらせ、新しいセッション値を渡す（`SESS-10`・`SESS-11`）。
 ///
-/// - 前提: セッションを確立する完了だけで呼ぶ。招待の登録と再招待の完了は作らない（`IRUI-6`・`LIFE-60`）。再認証には使わない（`TASK-219`。`SESS-12`）。
+/// - 前提: セッションを確立する完了だけで呼ぶ。招待の登録と再招待の完了は作らない（`IRUI-6`・`LIFE-60`）。再認証には使わない（`reauthenticate_session`。`SESS-12`）。
 /// - 原子性: 提示値があれば、旧い行の失効と新しい行の保存を `rotate_session_with_notice` の 1 操作で行う（`AUDB-2`）。
 ///   提示値が無ければ `insert_session` で保存だけを行う。
 /// - 戻り値: 新しい平文。提示値からは作らない。失敗したら渡さない（成否不明で行が残っても値を誰も持たない）。
@@ -227,6 +226,8 @@ pub(crate) async fn authenticate_presented_session<S: SessionStore>(
 pub(crate) enum SessionReauthError {
     /// 未知・失効済み・期限切れ（区別しない。`THRT-25`）。
     Invalid,
+    /// 新しい値の乱数の失敗。ストアは呼ばない（`HOST-2`）。
+    Random(RngError),
     /// ストアの失敗。更新済みと読まず、再試行しない（`AUDB-28`・`AUDB-30`）。
     Store(StoreError),
 }
@@ -236,7 +237,7 @@ pub(crate) enum SessionReauthError {
 /// - 前提: UV を伴う assertion の検証の後にだけ、その完了時刻を渡して呼ぶ（`PKEY-7`）。AI・自動処理が呼ぶ経路を作らない（`HAPR-1`・`HAPR-3`）。
 ///   検証した credential の本人が `session` の本人（`session.principal()`）と一致することは呼び出し側が確かめる（この関数は確かめない。`TASK-194`）。
 /// - 呼ばない場面: 最初の passkey の登録（`PKEY-42`・`IDLK-24`）と外部ログインの step-up（`IDLK-5`・`IDLK-17`）。
-/// - 不変: 値は回転せず（`TASK-219`。`SESS-12`）、スコープも確かめず、復旧セッションは通常に広がらない（`LIFE-29`）。
+/// - 不変: 値は回転せず（回転は `reauthenticate_session`）、スコープも確かめず、復旧セッションは通常に広がらない（`LIFE-29`）。
 /// - 未決: 記録の種別（`Issuance` は仮置き）、名前と置き場（`LIB-15`）。置いただけで `SESS-13` を満たしたことにはならない（`ACPT-7`）。
 ///
 /// # Errors
@@ -253,6 +254,54 @@ pub(crate) async fn record_passkey_reauthentication<S: SessionStore>(
         .await
     {
         Ok(()) => Ok(()),
+        Err(StoreError::Rejected(Rejection::Expired)) => Err(SessionReauthError::Invalid),
+        Err(e) => Err(SessionReauthError::Store(e)),
+    }
+}
+
+/// 引き継ぐ再認証のきっかけ（仮称。`SESS-12`）。要求の評価は呼び出し側が行う（`TASK-281`・`TASK-339`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReauthTrigger {
+    /// `max_age=0` による再認証。
+    MaxAgeZero,
+    /// 認可要求の `prompt=login` による再認証。
+    LoginRequested,
+}
+
+/// 引き継ぐ再認証の入口。新しいセッションを作らず、同じ行の値と `auth_time` を替える（`SESS-12`）。
+///
+/// - 前提: UV を伴う assertion の検証の後にだけ呼ぶ（`PKEY-7`）。本人の一致は呼び出し側が確かめる。AI・自動処理が呼ぶ経路を作らない（`HAPR-1`・`HAPR-3`）。
+/// - 戻り値: 保存に成功したときだけ新しい平文。失敗・未対応の保存先では値を渡さず、再試行しない。
+/// - 結線の禁止: 復旧セッションの拒否はまだ無い。#1115 と #1119 が済むまで本番の経路に結線しない（`LIFE-29`）。
+/// - 未決: 記録の種別（`Issuance` は仮置き）、名前と置き場（`LIB-15`）。置いただけで `SESS-12` を満たしたことにはならない（`ACPT-7`）。
+///
+/// # Errors
+///
+/// 乱数の失敗・該当なし・ストアの失敗。
+// TODO(TASK-219): 復旧セッションの拒否を足す（#1119）。
+pub(crate) async fn reauthenticate_session<S: SessionStore>(
+    store: &S,
+    rng: &dyn Rng,
+    sha: &dyn Sha256Port,
+    trigger: ReauthTrigger,
+    presented: &PresentedSession,
+    verified_at_ms: i64,
+) -> Result<SecretString, SessionReauthError> {
+    // ワイルドカードを置かない。きっかけが増えたら扱いを決めるまでコンパイルを止める。
+    match trigger {
+        ReauthTrigger::MaxAgeZero | ReauthTrigger::LoginRequested => {}
+    }
+    let mut issued = issue_session_value(rng, sha).map_err(SessionReauthError::Random)?;
+    // 到達しない `None` は値を作らず失敗に畳む（fail-closed）。
+    let plaintext = issued
+        .take_plaintext()
+        .ok_or(SessionReauthError::Random(RngError::Unavailable))?;
+    let renewal = SessionRenewal::new(issued.into_hash(), verified_at_ms);
+    match store
+        .renew_session_value(presented, Recorded::new(renewal, ChangeKind::Issuance))
+        .await
+    {
+        Ok(()) => Ok(plaintext),
         Err(StoreError::Rejected(Rejection::Expired)) => Err(SessionReauthError::Invalid),
         Err(e) => Err(SessionReauthError::Store(e)),
     }
@@ -302,3 +351,6 @@ pub(crate) mod recovery_rejection_tests;
 
 #[cfg(test)]
 mod fixation_tests;
+
+#[cfg(test)]
+mod reauth_tests;

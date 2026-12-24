@@ -665,6 +665,10 @@ mod authenticate {
             prod.contains("fn record_passkey_reauthentication"),
             "reauthentication entry point is in the scanned range"
         );
+        assert!(
+            prod.contains("fn reauthenticate_session"),
+            "rotating reauthentication entry point is in the scanned range"
+        );
         for w in [
             "static ",
             "OnceLock",
