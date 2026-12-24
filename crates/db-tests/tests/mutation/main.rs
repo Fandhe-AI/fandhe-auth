@@ -11,6 +11,7 @@
 //! issuance の M15-1 は `issuance_m15_1`（TASK-604 6/6）。
 //! session の M12-1 は `session_m12_1`（TASK-598 4/4）。
 //! session の A-C1 は `session_a_c1`（TASK-795 5/6）。
+//! セッションの入れ替えの変異は `session_rotate`（TASK-218。spec の変異 ID は無い）。
 //! invitation の M6-1 は `invitation_m6_1`（TASK-592 4/4）。
 //! external の変異は `external_m83`（TASK-800 5/6）。
 //! 外部 Identity の連結の変異は `identity_link_m74`（TASK-751 7/8）。
@@ -52,6 +53,7 @@ mod revocation_notice_m13_1;
 mod separate_autocommit;
 mod session_a_c1;
 mod session_m12_1;
+mod session_rotate;
 mod signing_key_m17;
 mod split_read_write;
 mod token_m9_m10;

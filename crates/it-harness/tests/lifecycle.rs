@@ -12,6 +12,7 @@ struct Fake {
     kind: ComponentKind,
     log: Log,
     fail_start: bool,
+    fail_stop: bool,
 }
 
 impl Component for Fake {
@@ -33,6 +34,9 @@ impl Component for Fake {
             .lock()
             .unwrap()
             .push(format!("stop {:?}", self.kind));
+        if self.fail_stop {
+            return Err(HarnessError::new(HarnessErrorKind::StopFailed, self.kind));
+        }
         Ok(())
     }
 }
@@ -42,7 +46,28 @@ fn fake(kind: ComponentKind, log: &Log, fail_start: bool) -> Box<dyn Component> 
         kind,
         log: log.clone(),
         fail_start,
+        fail_stop: false,
     })
+}
+
+fn failing_stop(kind: ComponentKind, log: &Log) -> Box<dyn Component> {
+    Box::new(Fake {
+        kind,
+        log: log.clone(),
+        fail_start: false,
+        fail_stop: true,
+    })
+}
+
+fn stops(log: &Log) -> Vec<String> {
+    entries(log)
+        .into_iter()
+        .filter(|e| !e.starts_with("start "))
+        .collect()
+}
+
+fn mark_post(log: &Log) {
+    log.lock().unwrap().push("post".to_string());
 }
 
 fn entries(log: &Log) -> Vec<String> {
@@ -126,4 +151,75 @@ fn error_shows_only_kinds() {
         format!("{e:?}"),
         "HarnessError { kind: StartFailed, component: Database }"
     );
+}
+
+#[test]
+fn stop_with_runs_post_between_other_components_and_database() {
+    let log: Log = Arc::default();
+    let running = Harness::start(all(&log, None)).unwrap();
+    let (value, stopped) = running.stop_with(|| {
+        mark_post(&log);
+        7
+    });
+    assert_eq!(value, 7);
+    stopped.unwrap();
+    assert_eq!(
+        stops(&log),
+        [
+            "stop ConsoleStub",
+            "stop RpStub",
+            "stop Host",
+            "post",
+            "stop Database",
+        ]
+    );
+}
+
+#[test]
+fn stop_with_continues_after_a_failure_and_returns_the_first_one() {
+    let log: Log = Arc::default();
+    let cfg = HarnessConfig::new()
+        .with(failing_stop(ComponentKind::Database, &log))
+        .with(failing_stop(ComponentKind::Host, &log));
+    let running = Harness::start(cfg).unwrap();
+    let ((), stopped) = running.stop_with(|| mark_post(&log));
+    let err = stopped.unwrap_err();
+    assert_eq!(err.kind(), HarnessErrorKind::StopFailed);
+    assert_eq!(err.component(), ComponentKind::Host);
+    assert_eq!(stops(&log), ["stop Host", "post", "stop Database"]);
+
+    // Database の停止だけが失敗した場合はその誤りを返す。
+    let log: Log = Arc::default();
+    let cfg = HarnessConfig::new().with(failing_stop(ComponentKind::Database, &log));
+    let ((), stopped) = Harness::start(cfg).unwrap().stop_with(|| mark_post(&log));
+    assert_eq!(stopped.unwrap_err().component(), ComponentKind::Database);
+    assert_eq!(stops(&log), ["post", "stop Database"]);
+}
+
+#[test]
+fn stop_with_stops_database_once_when_post_panics() {
+    let log: Log = Arc::default();
+    let running = Harness::start(all(&log, None)).unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        running.stop_with(|| -> () { panic!("post failed") })
+    }));
+    assert!(result.is_err());
+    assert_eq!(
+        stops(&log),
+        [
+            "stop ConsoleStub",
+            "stop RpStub",
+            "stop Host",
+            "stop Database",
+        ]
+    );
+}
+
+#[test]
+fn stop_with_runs_post_once_without_database() {
+    let log: Log = Arc::default();
+    let cfg = HarnessConfig::new().with(fake(ComponentKind::Host, &log, false));
+    let ((), stopped) = Harness::start(cfg).unwrap().stop_with(|| mark_post(&log));
+    stopped.unwrap();
+    assert_eq!(stops(&log), ["stop Host", "post"]);
 }

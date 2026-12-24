@@ -310,6 +310,7 @@ dependencies = [
 name = "fandhe-auth-core"
 version = "0.0.1"
 dependencies = [
+ "aws-lc-rs",
  "fandhe-auth-secret",
  "icu_properties",
  "proptest",
@@ -368,6 +369,7 @@ name = "fandhe-auth-minimal-host"
 version = "0.0.1"
 dependencies = [
  "fandhe-auth-core",
+ "fandhe-auth-db-tests",
  "fandhe-auth-secret",
  "ring",
 ]

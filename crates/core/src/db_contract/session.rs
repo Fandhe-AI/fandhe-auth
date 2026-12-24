@@ -14,7 +14,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::{
     PrincipalId, Recorded, SessionAuthentication, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionScopeAssignment, StoreError,
+    SessionRecord, SessionRenewal, SessionScopeAssignment, StoreError,
 };
 
 /// 認証セッションの内部識別子（不透明な文字列。仮称）。
@@ -208,6 +208,7 @@ impl PrincipalSessionSummary {
 /// TASK-625 1/6 で `authenticate_session` も同じ形の必須メソッドとして足した。
 /// TASK-213 3/8 で `insert_session` を既定の実装つき（未対応の誤り）で足した。
 /// TASK-218 1/6 で `rotate_session_with_notice` を同じ形（既定の実装は未対応の誤り）で足した。
+/// TASK-219 1/8 で `renew_session_value` を同じ形で足した。
 ///
 /// 原子的な単位: 延長は未失効のときだけの 1 つの条件付きの更新、失効も 1 更新（AUDB-21）。
 ///
@@ -335,8 +336,9 @@ pub trait SessionStore: Send + Sync {
     /// - 誤り: 成否不明は `Unknown` で、成功と読まず再試行しない（`AUDB-28`・`AUDB-30`）。DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` と `ChangeKind::Revocation` を含める（型では縛れない）。
-    /// 再認証では呼ばない（`SESS-12`。引き継ぐ形の回転は `TASK-219`）。
-    /// 原子性は実装の義務で、型では縛れない。契約テストのケースと参照実装はまだ無い（`TASK-218`）。
+    /// 再認証では呼ばない（`SESS-12`。引き継ぐ形の回転は [`SessionStore::renew_session_value`]）。
+    /// 原子性は実装の義務で、型では縛れない。契約テストのケースは `fandhe-auth-db-tests` の
+    /// `session_rotation_cases`、試験専用の参照実装は `adapter-pg` にある（`TASK-218`）。
     ///
     /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
     fn rotate_session_with_notice(
@@ -346,6 +348,30 @@ pub trait SessionStore: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         async move {
             let _ = (presented, record);
+            Err(StoreError::unsupported())
+        }
+    }
+
+    /// 引き継ぐ再認証で、同じ行の値のハッシュと `auth_time` を 1 つの操作で替える（`SESS-12`。検討中）。
+    ///
+    /// - 対象: 提示値に一致する未失効で `at_ms < expires_at` の 1 行。提示値が条件なので、同じ旧い値での 2 回目は拒否する。
+    /// - 変えるもの: 値のハッシュと `auth_time`（`max(auth_time, at_ms)`）だけ。
+    /// - 変えないもの: 行・系譜 ID・本人・作成時刻・絶対期限・`last_active_at`・スコープ。行を足さず、失効も通知もしない。
+    /// - 原子性: 状態と [`Recorded`] の記録を 1 つの原子的な操作で書く（`AUDB-2`・`HOST-11`・`HOST-12`）。型では縛れない実装の義務。
+    /// - 拒否: 未知・失効済み・期限切れは区別せず [`Rejection::Expired`](super::Rejection::Expired)（`THRT-25`）。
+    ///   新しいハッシュが他の行と重なれば [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) で、何も変えない。
+    /// - 誤り: 成否不明は `Unknown` で、成功と読まず再試行しない（`AUDB-28`・`AUDB-30`）。DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
+    /// - 時刻: 引数の値だけを使い、DB の時計を読まない（`AUDB-16`）。
+    ///
+    /// 未決（決める人は利用者）: 名前、値・`SessionId`・系譜 ID の関係（`TASK-213`）。
+    /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let _ = (presented, renewal);
             Err(StoreError::unsupported())
         }
     }
@@ -447,7 +473,7 @@ pub trait SessionStore: Send + Sync {
     ///
     /// 呼び出し側の義務: UV を伴う assertion の検証の後にだけ呼ぶ。最初の passkey の登録（PKEY-42・IDLK-24）と
     /// 外部ログインの step-up（IDLK-5・IDLK-17）では呼ばない。再認証は本人の操作で、AI・自動処理が代わりに呼ぶ経路を作らない
-    /// （SESS-38・HAPR-1・HAPR-3）。値の回転（SESS-10・SESS-12）はこの操作の範囲外（`TASK-219`）。
+    /// （SESS-38・HAPR-1・HAPR-3）。値の回転（SESS-10・SESS-12）はこの操作の範囲外（引き継ぐ形は `renew_session_value`）。
     ///
     /// 未決（決める人は利用者）: 拒否の種別（`Expired` は仮置き）、`Recorded` で受けるかと記録の種別。
     /// 鮮度の窓の判定は TASK-236・TASK-237 で、ここでは行わない。AUDB-49 は検討中で、この宣言だけで充足にしない（ACPT-7）。

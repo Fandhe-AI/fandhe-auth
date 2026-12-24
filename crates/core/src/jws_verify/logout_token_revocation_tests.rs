@@ -2,7 +2,7 @@
 //! 照合の相手は、同じクライアントのアクセストークンと ID トークンの検証を通ったペイロードから読み戻した値。
 //! ID トークンは試験の中で作る最小の形で、本番の発行の経路（TASK-284）ではない。失効は試験の中の状態の遷移で表す。
 //! `jti` は失効の時点で通知ごとに乱数 16 バイトで採番し、検証後に読み戻した値の重複を数える。
-//! この採番と文字列への写しは試験の中だけのもの。本番の採番・事象への固定・再送での不変は TASK-380。
+//! この採番は試験の中だけのもの。文字列への写しは本体の組み立てで、再送での不変は `logout_token_resend_tests.rs`。
 //! 範囲外: 期限の長さ・送出・保存した `sid`・`sub` を引く経路（`CLM-41`。結線は TASK-708。通知の側は同じ鍵から導き直す）。
 //! 合格しても `RVPG-7` を満たしたことにはならない（ACPT-7）。失敗の表示は件数と固定のラベルだけ（SECR-23）。
 
@@ -22,6 +22,7 @@ use crate::access_claims::sid::constancy_tests::{KeyMaterial, RingSidMac};
 use crate::access_claims::sid::{SidLineageId, derive_sid};
 use crate::access_claims::sub::issuance_tests::RingSubMac;
 use crate::access_claims::sub::{SubjectSector, derive_sub};
+use crate::auth_config::AuthConfig;
 use crate::db_contract::{OutboxJti, PrincipalId};
 use crate::dpop::base64url;
 use crate::dpop::json_shape::{decode_string, top_level_members};
@@ -41,7 +42,7 @@ const ISSUED_AT: u64 = 1_700_000_000;
 const REVOKED_AT: u64 = ISSUED_AT + 60;
 /// 合成の期限の長さ。要求値ではない。
 const TOKEN_LIFETIME: u64 = 600;
-const LOGOUT_LIFETIME: u32 = 100;
+const LOGOUT_LIFETIME: u64 = 100;
 /// 検証側・発行側の定数と共有しない期待値。
 const EXPECTED_EVENTS: &str = "{\"http://schemas.openid.net/event/backchannel-logout\":{}}";
 
@@ -282,17 +283,18 @@ fn notify(
     let sid = derive_sid(&session.lineage, value_client, &side.sid_port).expect("sid");
     let sector = SubjectSector::ClientIdDeemed(value_client);
     let sub = derive_sub(&session.principal, &sector, &side.sub_port).expect("sub");
-    let jti = base64url::encode(jtis[client_index].as_bytes());
     let claims = LogoutTokenClaims::new(LogoutTokenClaimParts {
         iss: ISS,
         sub: sub.as_str(),
         aud,
-        jti: &jti,
+        jti: &jtis[client_index],
         sid: sid.as_str(),
     })
     .expect("logout claims");
     let now_ms = i64::try_from(REVOKED_AT * 1000).expect("now");
-    let lifetime = LogoutTokenLifetime::from_secs(LOGOUT_LIFETIME).expect("non zero");
+    let config = AuthConfig::new()
+        .with_logout_token_lifetime(std::time::Duration::from_secs(LOGOUT_LIFETIME));
+    let lifetime = LogoutTokenLifetime::from_config(&config).expect("accepted");
     let token = issue_logout_token(&claims, now_ms, lifetime, None, keys).expect("issue");
     tally.issued += 1;
 
@@ -324,7 +326,8 @@ fn notify(
     tally.sub_vs_id += usize::from(notice.sub != tokens.id.sub);
 
     let read_jti = decode_string(member(&payload, "jti")).expect("jti");
-    tally.jti_mismatch += usize::from(read_jti != jti);
+    let expected_jti = base64url::encode(jtis[client_index].as_bytes());
+    tally.jti_mismatch += usize::from(read_jti != expected_jti);
     Some(read_jti)
 }
 

@@ -2,7 +2,7 @@
 //!
 //! 外部の状態の変化を見て自動で失効・停止を呼ぶ経路が本体に 0 件であることを、出現の場所と件数で確かめる。
 //! 対象は `crates/*/src/`。`db-tests` は契約テストが操作を呼ぶのが役目なので対象外。
-//! 語は失効の入口（接続・本人・API Key・ログインの完了）と、ストレージ契約・永続化の契約の失効の操作の全て。
+//! 語は失効の入口（接続・本人・API Key・ログインの完了・ログアウト）と、ストレージ契約・永続化の契約の失効の操作の全て。
 //! 入口や操作を足したら語も足す（自動では拾わない）。
 //! 発見的な走査で（別名・マクロ経由は見えない）、人のレビュー（`TASK-83`）の代わりにならない。
 //! 正当な結線（`TASK-267` など）を足すときは、期待の表を意図して更新する。許可を外す引数・環境変数は置かない。
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const WORDS: [&str; 17] = [
+const WORDS: [&str; 18] = [
     "revoke_sessions_by_connection",
     "revoke_principal_with_notice",
     "revoke_principal_sessions_with_notice",
@@ -29,6 +29,7 @@ const WORDS: [&str; 17] = [
     "revoke_after_authorization",
     "complete_login_session",
     "rotate_session_with_notice",
+    "revoke_current_session",
 ];
 const EXCLUDED_CRATES: [&str; 1] = ["db-tests"];
 /// 走査が空振りしていないことの下限（実数より十分小さい値）。
@@ -36,7 +37,7 @@ const MIN_FILES: usize = 100;
 
 /// `(ファイル, 語, 件数)`。宣言・定義・実装と、入口の中の呼び出し。
 /// `api_key/memory_store.rs` は試験専用の module だが、ファイル名が試験の形でないので走査して固定する。
-const EXPECTED: [(&str, &str, usize); 40] = [
+const EXPECTED: [(&str, &str, usize); 43] = [
     (
         "adapter-pg/src/recovery_code.rs",
         "revoke_unused_recovery_codes",
@@ -68,6 +69,8 @@ const EXPECTED: [(&str, &str, usize); 40] = [
         1,
     ),
     ("adapter-pg/src/session.rs", "revoke_session", 1),
+    // 試験専用の参照実装の trait の実装（定義の行だけ）。
+    ("adapter-pg/src/session.rs", "rotate_session_with_notice", 1),
     (
         "adapter-pg/src/session.rs",
         "revoke_sessions_by_connection",
@@ -144,6 +147,13 @@ const EXPECTED: [(&str, &str, usize); 40] = [
     (
         "core/src/principal_revocation.rs",
         "revoke_principal_with_notice",
+        1,
+    ),
+    // 本人が明示に行うログアウトで、外部の状態の変化を見て自動で呼ぶ経路ではない（`IDLK-11`・`SESS-27`）。
+    ("core/src/session_logout.rs", "revoke_current_session", 1),
+    (
+        "core/src/session_logout.rs",
+        "revoke_session_with_notice",
         1,
     ),
     // ログインの完了で、提示された旧いセッションを終わらせる（外部の状態の変化は見ない。`SESS-10`）。
