@@ -67,7 +67,8 @@ pub(crate) const SCHEMA_AGENT_REGISTRATIONS: &str = "CREATE TABLE IF NOT EXISTS 
 pub(crate) const SCHEMA_CHANGE_RECORDS: &str = "CREATE TABLE IF NOT EXISTS revocation_change_records (\
     operation text NOT NULL CHECK (operation IN ('session','principal','principal_sessions','credential','agent_registration')), \
     kind text NOT NULL CHECK (kind IN ('issuance','revocation','link','unlink',\
-'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption')), \
+'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption',\
+'reauthentication')), \
     at_ms bigint NOT NULL)";
 
 /// 通知 1 件がどの失効のどの宛先の分かを表す（`outbox_notices` の列は変えない）。
@@ -1363,6 +1364,7 @@ mod tests {
             ChangeKind::PrincipalCreation,
             ChangeKind::FirstPasskeyGrantIssuance,
             ChangeKind::FirstPasskeyGrantConsumption,
+            ChangeKind::Reauthentication,
         ];
         for k in all {
             let n = session::kind_name(k).expect("known kind");

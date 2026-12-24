@@ -12,6 +12,10 @@
 - **破壊的変更**: `fandhe-auth-core` に外向き通信のポート（`OutboundHttp`・`ConnectionOutbound`）の契約テストと変異を追加した（`TASK-723` 9/10・`HOST-7`・`HOST-8`・`HOST-24`・`LIB-13`。試験の中だけ）。
   公開 API と本番の振る舞いは変えない。組込み先が流す公開の契約の部品は作っていない。契約テストの追加は印を付ける側に倒した。
   移行: 不要。
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_record_cases`（2 件）と、試験専用の読み返し `SessionReauthRecordReadBack` を追加した（`TASK-219` 5/8・`SESS-12`・`AAUD-36`・`LIB-12`）。あわせて、値の入れ替えの既存の 3 表が `renew_session_value` に渡す記録の種別を `Issuance` から `Reauthentication` に変えた（合否の期待は同じ）。
+  `grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 認証セッションの保存を実装する側は、`ChangeKind::Reauthentication` を保存できるようにする。新しい表を流すなら `SessionReauthRecordReadBack`（と既存の `SessionValueHashSource`・`SessionRevocationReadBack`・`SessionIssuanceReadBack`）を実装する。
+- `fandhe-auth-core` の `ChangeKind` に再認証の完了の種別 `Reauthentication` を追加し、引き継ぐ再認証の入口が渡す種別を `Issuance` から替えた（`TASK-219` 5/8・`SESS-12`）。名前は仮称で人の確認待ち。`non_exhaustive` の列挙への追加で、互換を保つ（破壊的変更ではない）。
 - **破壊的変更**: `fandhe-auth-core` の設定の型に検査関数 `AuthConfig::validate` と、戻り値の型 `ValidConfig`、誤りの型 `ConfigError`・`ConfigErrorKind` を追加した（`TASK-726` 3/10・`HOST-17`）。名前は仮称で人の確認待ち。
   未設定の項目と、既存の各領域の検査が拒否する値を、項目名つきで拒否する。R・F・B の関係式などはまだ検査しない（#5295〜#5297）。欄と既定値は変えず、既存の利用側のコードは変えずに済むが、設定の型に関わる変更は印を付ける側に倒した。
   移行: 不要。

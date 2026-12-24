@@ -59,7 +59,8 @@ pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessio
 pub(crate) const SCHEMA_RECORDS: &str = "CREATE TABLE IF NOT EXISTS session_change_records (\
     session_row_id bigint NOT NULL REFERENCES auth_sessions (row_id), \
     kind text NOT NULL CHECK (kind IN ('issuance','revocation','link','unlink',\
-'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption')), \
+'principal_creation','first_passkey_grant_issuance','first_passkey_grant_consumption',\
+'reauthentication')), \
     at_ms bigint NOT NULL)";
 
 /// セッションの持ち主の本人（試験の準備で入れる。SESS-2 により平文の ID は持たず `row_id` で引く）。
@@ -256,8 +257,27 @@ pub(crate) fn kind_name(kind: ChangeKind) -> Option<&'static str> {
         ChangeKind::PrincipalCreation => "principal_creation",
         ChangeKind::FirstPasskeyGrantIssuance => "first_passkey_grant_issuance",
         ChangeKind::FirstPasskeyGrantConsumption => "first_passkey_grant_consumption",
+        ChangeKind::Reauthentication => "reauthentication",
         _ => return None,
     })
+}
+
+/// 値の入れ替えで書く記録の種別名（渡された順）。
+///
+/// `Reauthentication` がちょうど 1 件でないか、`Revocation` を含むか、未知の種別があれば `None`（HOST-11・HOST-12）。
+/// ほかの追加の記録は落とさない（AUDB-2）。
+fn renewal_kind_names(kinds: &[ChangeKind]) -> Option<Vec<String>> {
+    let reauthentications = kinds
+        .iter()
+        .filter(|k| **k == ChangeKind::Reauthentication)
+        .count();
+    if reauthentications != 1 || kinds.contains(&ChangeKind::Revocation) {
+        return None;
+    }
+    kinds
+        .iter()
+        .map(|k| kind_name(*k).map(str::to_owned))
+        .collect()
 }
 
 /// 延長の行数から契約の結果へ。失効済み・期限切れ・未知は区別しない（THRT-25・SESS-21）。
@@ -468,17 +488,11 @@ impl SessionStore for PgSessionStore {
         let (change, records) = renewal.into_parts();
         let new_key = row_key_from_value_hash(change.value_hash());
         let at_ms = change.at_ms();
-        let names: Option<Vec<String>> = records
-            .iter()
-            .map(|r| kind_name(r.kind()).map(str::to_owned))
-            .collect();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         async move {
-            // HOST-12・HOST-11: 未知の種別・記録 0 件は DB に触れず失敗にする。
-            let names = names.ok_or(StoreError::Unknown)?;
+            // HOST-11・HOST-12: 受け付けない記録の組は DB に触れず失敗にする。
+            let names = renewal_kind_names(&kinds).ok_or(StoreError::Unknown)?;
             let n = names.len();
-            if n == 0 {
-                return Err(StoreError::Unknown);
-            }
             sqlx::query(RENEW)
                 .bind(old_key)
                 .bind(new_key)
@@ -829,6 +843,29 @@ mod tests {
     }
 
     #[test]
+    fn renewal_records_require_one_reauthentication_and_no_revocation() {
+        use ChangeKind::{Issuance, Link, Reauthentication, Revocation};
+        for (kinds, want) in [
+            (&[Reauthentication][..], &["reauthentication"][..]),
+            (&[Reauthentication, Link], &["reauthentication", "link"]),
+            (&[Link, Reauthentication], &["link", "reauthentication"]),
+        ] {
+            let names = renewal_kind_names(kinds).expect("accepted");
+            assert_eq!(names, want, "{kinds:?}");
+        }
+        for bad in [
+            &[][..],
+            &[Issuance],
+            &[Link],
+            &[Revocation],
+            &[Reauthentication, Reauthentication],
+            &[Reauthentication, Revocation],
+        ] {
+            assert_eq!(renewal_kind_names(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn classify_branches() {
         assert_eq!(
             classify(Some("23505"), Some(UNIQUE_KEY)),
@@ -870,6 +907,7 @@ mod tests {
             ChangeKind::PrincipalCreation,
             ChangeKind::FirstPasskeyGrantIssuance,
             ChangeKind::FirstPasskeyGrantConsumption,
+            ChangeKind::Reauthentication,
         ];
         for k in all {
             let n = kind_name(k).expect("known kind");

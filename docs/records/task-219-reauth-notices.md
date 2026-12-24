@@ -41,3 +41,28 @@
 ## 5. ステータス
 
 `SESS-12`・`CLM-14`・`CLM-37`・`RVPG-5` のステータスは、この段では変えていない。変更は人が行う。
+
+---
+
+# TASK-219 再認証の完了の記録を値の入れ替えと同じ単位で残す（5/8。#1118）
+
+上の 1〜5 節は 4/8 の時点の記録で、書き換えない（2 節の「記録の種別（`reauth_ok`）」と途中失敗は、この節が扱う範囲だけが変わる）。
+実行したものは〔モック〕と試験専用の参照実装で、`SESS-12`・`AAUD-36`・`HOST-11` を満たした・確定したことにはならない（`ACPT-7`）。
+
+## 6. 入れたもの
+
+- `ChangeKind::Reauthentication`（仮称）を足し、入口 `reauthenticate_session` が `renew_session_value` に 1 件渡す。監査の種類 `reauth_ok` に当たる記録で、失効でも発行でもない。
+- 契約テスト `session_renewal_record_cases`（2 件）: 成功 1 回につき再認証の記録が 1 件で失効・発行が 0 件、拒否では再認証の記録が 0 件。
+- 参照実装: 再認証の記録がちょうど 1 件で失効を含まない入れ替えだけを受ける。
+
+## 7. 確かめた範囲
+
+- `cargo test -p fandhe-auth-db-tests --locked --test session_renewal_record_fake --test contract_domains`（〔モック〕。壊した実装が不合格になること）。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test session_contract_pg --test session_renewal_record_pg -- --ignored`（試験専用の PostgreSQL）。行と記録の `xmin` の一致、記録の INSERT の前後の失敗の注入（各 20 回。試験の条件）で入れ替えも残らないことを見る。
+- 成功した。参照実装と偽の実装の合格は、組込み先の合格に数えない。
+
+## 8. 限界と未決
+
+- 公開の契約表は「同じ単位で書くこと」を直接は判定できない。途中の失敗の確認は参照実装の試験だけが持つ。
+- 未決（決める人は利用者）: 監査の記録を `Recorded` と `AuditEvent` のどちらで満たすか（`TASK-480` の発行の記録の未決 (c)）。`TASK-480` の先例に倣い `Recorded` で進めた。種別の名前も仮称。
+- 範囲外: `AuditEventKind` への `reauth_ok` の追加と監査の項目（`TASK-487`）、`record_passkey_reauthentication` の記録の種別（`Issuance` の仮置きのまま。追跡先は未定で、決める人は利用者）、復旧セッションの拒否（#1119）、行・通知・監査の前後の件数をまとめる試験（#1120）。

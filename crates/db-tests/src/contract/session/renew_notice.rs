@@ -124,7 +124,7 @@ async fn renew<S: SessionStore + SessionValueHashSource>(
 ) -> Result<(), StoreError> {
     let renewal = SessionRenewal::new(store.session_value_hash(new), at_ms);
     store
-        .renew_session_value(old, Recorded::new(renewal, ChangeKind::Issuance))
+        .renew_session_value(old, Recorded::new(renewal, ChangeKind::Reauthentication))
         .await
 }
 
