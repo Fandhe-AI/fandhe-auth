@@ -116,3 +116,58 @@ pg_stat_deadlocks_delta=Some(320) counted_64=320 counted_2=0
 - `AUDB-82` の前提のうち、アダプターが内部の再試行の件数と種類を、DB に依らない種類の語と自由な文字列の詳細で道具へ返す形（`AUDB-81`）は含まない。この段は `AbsorbingPreFixStore` が SQLSTATE ごとの区分で数え、試験が表明に使って標準エラーに出すだけである。
 - 誤りを返すと失敗する試験（3/6）・上限超過（4/6）・材料のまとめ（5/6）・利用者の記録（6/6）は含まない。
 - 参照実装の結果は `AUDB-82` の確定にも組込み先の合格にも数えない（`ACPT-7`）。
+
+## 3/6 誤りを返すと失敗する試験
+
+`AUDB-82` の操作 (2) に当たる形を不合格にする試験。`Q-2026-11-02-7` の (c)（誤りを返す試行を期待として許すか）は
+「許さない」で決定済み（`D-2026-11-04-4`。`AUDB-82` の期待）で、誤りの件数の許容値は置いていない。
+判定の関数（`judge_exactly_one_rotation`）・`crates/db-tests/src/`・`crates/adapter-pg/src/` は変えていない。
+
+### 形と条件
+
+- Docker 不要: `crates/db-tests/tests/refresh_concurrent_frame.rs`。偽の store が、成功 1 件のまま負けの 1 件または「並列数 − 1」件に
+  再試行できる失敗を返す形と、1 件に成否不明を返す形。2・64 並列の全試行で、判定の理由が `rejected or failed outcome` になることを表明する。
+- PostgreSQL: `crates/adapter-pg/tests/refresh_deadlock_surfaced_pg.rs`（`#[ignore]`。CI は流さない）。
+  変異は再試行しない直す前の形（`CountingPreFixStore`。spec の変異 ID は無い）、対照は `AbsorbingPreFixStore`（総数 10・間隔 2 秒）。
+- 条件（試験の値。`AUDB-23`）: 64 並列 × 20 試行（実行の前に固定）、負荷用プール 70 本、負荷の接続だけ `deadlock_timeout=10ms`、全体の待ちの上限 450 秒。
+- コマンド: `cargo test -p fandhe-auth-adapter-pg --locked --test refresh_deadlock_surfaced_pg -- --ignored --nocapture`
+
+### 合否に使う項目と記録だけの項目
+
+- 変異: `other_db_error`・`non_db_error` が 0 件。`40P01`＋`40001` の件数が呼び出し側の失敗の件数と一致する。
+  その件数が 1 以上の試行は `rejected or failed outcome` で不合格、0 件の試行は合格。
+  成功ちょうど 1 件で誤りがある不合格の試行が 1 つ以上ある。
+- 変異の負荷の前提（契約の合否ではない。`AUDB-6`）: 呼び出し側に出た `40P01` が 1 件以上。
+- 対照: 全試行で合格、上限超過 0 件、`other_db_error`・`non_db_error` が 0 件。負荷の前提はやり直した呼び出しが 1 件以上。
+- 記録だけ: 件数・時間。
+
+### 実行の結果（事実。合否の判定ではない）
+
+実行日 2026-12-24。PostgreSQL 17.12（Docker）・`max_connections=300`・論理 CPU 10。3 回とも終了コード 0、1 passed。
+
+| 回 | 変異の 40P01 | 変異の誤りが出た試行 / 不合格 | 対照の 40P01（内部） | 対照の不合格 | 全体の時間 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 1181 | 20 / 20 | 1176 | 0 | 約 74 秒 |
+| 2 | 1183 | 20 / 20 | 1093 | 0 | 約 69 秒 |
+| 3 | 446 | 10 / 10 | 1208 | 0 | 約 68 秒 |
+
+3 回目は変異の 20 試行のうち 10 試行で `40P01` が 0 件だった（それらは合格）。
+
+1 回目の出力（抜粋）:
+
+```
+shape=mutant trial=0 deadlock_detected=34 rotated=1 reuse_detected=29 rejected=0 failed=34 verdict=parallel 64 trial 0: rejected or failed outcome
+shape=control trial=0 deadlock_detected=18 rotated=1 reuse_detected=63 rejected=0 failed=0 verdict=pass
+summary shape=mutant trials=20 deadlock_detected_total=1181 trials_with_errors=20 trials_rejected=20 one_success_with_errors=20
+```
+
+- 判定が空振りしないことの手元の確認（コミットしない一時的な変更。判定を「失敗 1 件までは許す」にする）: Docker 不要の試験が
+  2 並列の trial 0 で失敗した（理由の表明。判定は後段の `losers are not all reuse detected` に変わる）。戻した後、`src/` の差分は無い。
+- 2/6 の吸収の試験の再実行は終了コード 0（64 並列の `40P01` 1222 件）。`make lint`・`make build`・`make test`・`make check` は終了コード 0。
+
+### 残り（3/6 の時点）
+
+- 変異と対照の負荷に直す前の形を使ってよいかは未決のまま（決める人は利用者）。暫定で使い、承認は得ていない。
+- `AUDB-82` の規模（PostgreSQL 10 回・メモリ 3 回、各 100 試行）での実行、メモリの実装、`AUDB-81` の形での返却は含まない。
+- 上限超過（4/6）・材料のまとめ（5/6）・利用者の記録（6/6）は含まない。
+- 参照実装の結果は `AUDB-82` の確定にも組込み先の合格にも数えない（`ACPT-7`）。
