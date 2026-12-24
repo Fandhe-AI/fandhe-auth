@@ -91,7 +91,7 @@ dpkg-deb -f "$pkg"/libnss3-tools_*.deb Version
 
 ### 手順 5
 
-手で起動して見る場合は、次の節に進む（片付けの前に行う）。
+手で起動して見る場合は、次の節に進む（片付けの前に行う）。別のシェルを開くときは、同じ `$repo`・`$work`・`$ngx` を指す。
 
 - [前段の起動](#インストールせずに試す案-a)と[証明書と https](#試験用の証明書と-https-の確かめ)
 - [許可リスト](#信頼するプロキシの許可リストの確かめ)
@@ -127,7 +127,7 @@ ss -ltn | grep -E ':(18080|18081|18090|18091|1844[3-6]) '   # 何も出ないこ
 
 ## インストールせずに試す（案 A）
 
-repo の外の一時ディレクトリに展開する。root は要らない。各行は同じシェルで順に実行する。展開は[通しの手順](#通しの手順)の手順 1・2 で済ませておく。
+repo の外の一時ディレクトリに展開する。root は要らない。各行は同じシェルで順に実行する。展開は[通しの手順](#通しの手順)の「手順 1・2」で済ませておく。
 
 ```bash
 work=$(mktemp -d)  # 作業ディレクトリ（ログ・pid・一時ファイル）
@@ -138,7 +138,7 @@ ln -s "$repo/dev/front-proxy/nginx.conf" "$work/nginx.conf"
 "$ngx" -p "$work" -c nginx.conf                    # 起動（前面。Ctrl+C で停止）
 ```
 
-実行に要る共有ライブラリ（PCRE2・OpenSSL・zlib など）は OS にあるものを使う。`error_log` の組み込みの出力先が `stderr` でないビルド（`nginx -V` の `--error-log-path`）では、`-e stderr` を付ける。終わったら、自分が作った 2 つのディレクトリを消す（通しの手順の手順 6）。
+実行に要る共有ライブラリ（PCRE2・OpenSSL・zlib など）は OS にあるものを使う。`error_log` の組み込みの出力先が `stderr` でないビルド（`nginx -V` の `--error-log-path`）では、`-e stderr` を付ける。終わったら、自分が作った 2 つのディレクトリを消す（通しの手順の「手順 6」）。
 
 ## 試験用の証明書と https の確かめ
 
@@ -234,8 +234,8 @@ grep -c '/moved-target' "$work/notice-access.log"
 
 前段・模擬の上流・通知の受け口の 3 つをまとめて起動し、https 経由の到達、転送ヘッダ、応答ヘッダ、通知の宛先の検証を確かめて停止する。証明書は実行のたびに repo の外の作業ディレクトリに作り、終了時に消す。
 
-- 流し方は[通しの手順](#通しの手順)の手順 3。引数を省くと PATH の nginx を使う。
-- nginx の入手は通しの手順の手順 2。`curl`・`openssl` も要る。
+- 流し方は[通しの手順](#通しの手順)の「手順 3」。引数を省くと PATH の nginx を使う。
+- nginx の入手は通しの手順の「手順 2」。`curl`・`openssl` も要る。
 - 終了コード: 0 = 全て期待どおり、1 = 期待に反する結果、2 = 誤用・環境や起動の失敗（判定不能。合格にしない）。
 - ポート `18080`・`18081`・`18443`〜`18446` を使う。どれかが使用中なら 2 で止まる。
 - 確かめるのは手元の loopback と模擬の上流の範囲だけで、ブラウザの結果でも安全の確認でもない。CI では流さない。
@@ -245,7 +245,7 @@ grep -c '/moved-target' "$work/notice-access.log"
 
 前段・模擬の上流・送信元の模擬（[cross-site-stub.conf](./cross-site-stub.conf)）を起動し、headless の Chromium で Cookie・`Origin`・`Sec-Fetch-Site`・HSTS の振る舞いを確かめて停止する。各 `location` の応答の CSP・`X-Frame-Options`・`nosniff`・`Referrer-Policy` は `curl` で確かめる。
 
-- 流し方は[通しの手順](#通しの手順)の手順 4。`certutil` は nginx と同じ形で展開できる（通しの手順の手順 2）。引数は 3 つとも絶対パスで指定する。
+- 流し方は[通しの手順](#通しの手順)の「手順 4」。`certutil` は nginx と同じ形で展開できる（通しの手順の「手順 2」）。引数は 3 つとも絶対パスで指定する。
 - 試験用のページには応答ヘッダの受け入れ済みの例外がある。範囲と期限は [例外の記録](../../docs/records/csrf-32-51-exception-front-proxy.md) が正。
 - snap の Chromium は `/snap/bin/chromium` でなく実体（`/snap/chromium/current/usr/lib/chromium-browser/chrome`）を指定する。`curl`・`openssl`・`timeout` も要る。
 - 試験用の CA は作業ディレクトリの中の `HOME` にだけ入れる。利用者の `HOME` と OS の信頼ストアには触れない。証明書の検証やサンドボックスを外す引数は使わない（`DPOL-30`）。
