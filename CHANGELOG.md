@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-core` の `outbound_http` に、名前解決の結果が内部向けなら拒否する判定 `check_plugin_resolution` を追加した（`TASK-723` 5/10・`HOST-8`）。解決した IP の全件を渡し、空か 1 件でも拒否する範囲に当たれば `Denied` を返す。名前解決の結果への適用と、拒否する範囲は〔提案〕で人の確認待ち。呼び出すのは組込み先の実装。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_cases`（4 件）と、試験専用の読み返し `SessionStateReadBack`・`SessionStateSnapshot` を追加した（`TASK-219` 2/8・`SESS-12`・`LIB-12`）。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 認証セッションの保存を実装する側は、新しい表を流すなら `renew_session_value` を上書きし、`SessionStateReadBack` と既存の `SessionValueHashSource` を実装する。流さなければ変更は不要。
