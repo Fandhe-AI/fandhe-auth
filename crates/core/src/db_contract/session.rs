@@ -366,9 +366,12 @@ pub trait SessionStore: Send + Sync {
     /// - 誤り: 成否不明は `Unknown` で、成功と読まず再試行しない（`AUDB-28`・`AUDB-30`）。DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
     /// - 時刻: 引数の値だけを使い、DB の時計を読まない（`AUDB-16`）。
     ///
+    /// 呼び出し側の義務: 記録の種別に `ChangeKind::Reauthentication` をちょうど 1 件含め、`ChangeKind::Revocation` を含めない
+    /// （型では縛れない）。実装は渡された記録を 1 件ずつ残し、拒否・失敗では残さない（`AAUD-36`）。
+    ///
     /// 未決（決める人は利用者）: 名前、値・`SessionId`・系譜 ID の関係（`TASK-213`）。
     /// `SessionId` を値から導く実装では入れ替えで `SessionId` も変わり、旧い値に結び付いた認可コードは交換できなくなる。
-    /// 契約テストは `fandhe-auth-db-tests` の `session_renewal_cases`、参照実装は試験専用の PostgreSQL の crate。
+    /// 契約テストは `fandhe-auth-db-tests` の `session_renewal_cases`・`session_renewal_record_cases`、参照実装は試験専用の PostgreSQL の crate。
     /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
     fn renew_session_value(
         &self,

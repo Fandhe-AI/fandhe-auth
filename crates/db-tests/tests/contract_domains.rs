@@ -49,9 +49,9 @@ use fandhe_auth_db_tests::contract::revocation::notice::{
 };
 use fandhe_auth_db_tests::contract::session::{
     SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
-    SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed, SessionRevocationEffects,
-    SessionRevocationReadBack, SessionRotateInjection, SessionSeed, SessionStateReadBack,
-    SessionStateSnapshot, SessionValueHashSource, TouchPause,
+    SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed, SessionReauthRecordReadBack,
+    SessionRevocationEffects, SessionRevocationReadBack, SessionRotateInjection, SessionSeed,
+    SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource, TouchPause,
 };
 use fandhe_auth_db_tests::contract::token::agent_reuse::{
     AgentLineageSeed, AgentReuseEffects, AgentReuseReadBack, agent_reuse_cases,
@@ -581,6 +581,15 @@ impl SessionIssuanceReadBack for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl SessionReauthRecordReadBack for Unit {
+    fn reauthentication_records(
+        &self,
+        _: i64,
+    ) -> impl std::future::Future<Output = Result<usize, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl SessionStateReadBack for Unit {
     fn session_states(
         &self,
@@ -1375,6 +1384,12 @@ fn session_renewal_table_has_four_cases_and_unknown_is_a_failure() {
 fn session_renewal_notice_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::session_renewal_notice_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn session_renewal_record_table_has_two_cases_and_unknown_is_a_failure() {
+    let (report, calls) = run(contract::session::session_renewal_record_cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 

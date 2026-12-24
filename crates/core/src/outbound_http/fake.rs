@@ -7,7 +7,7 @@
 //! `FakeOutboundHttp` はヘッダの値と本文を記録せず（`SECR-30`）、`Debug`・`Default`・`Clone` を持たない。
 //! `FixedReply`・`Injected` の `Debug` は値と本文を出すので、秘密値を入れない。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -80,7 +80,8 @@ fn assert_adapter_outcome(outcome: Injected) {
 
 /// 宛先ごとの行。
 struct Route {
-    addrs: Vec<IpAddr>,
+    /// 解決 1 回ごとの結果の列。空にしない。最後の 1 つは残して繰り返す。
+    lookups: VecDeque<Vec<IpAddr>>,
     outcome: Injected,
 }
 
@@ -98,8 +99,8 @@ impl FakeOutboundHttp {
             .into_iter()
             .map(|(url, outcome)| {
                 assert_adapter_outcome(outcome);
-                let addrs = vec![DEFAULT_ADDR];
-                (url.to_owned(), Route { addrs, outcome })
+                let lookups = VecDeque::from([vec![DEFAULT_ADDR]]);
+                (url.to_owned(), Route { lookups, outcome })
             })
             .collect();
         Self {
@@ -117,7 +118,13 @@ impl FakeOutboundHttp {
 
     /// 登録済みの宛先の名前解決の結果を差し替える。未登録なら panic する。
     pub(crate) fn set_resolution(&self, url: &str, addrs: Vec<IpAddr>) {
-        self.update(url, |route| route.addrs = addrs);
+        self.update(url, |route| route.lookups = VecDeque::from([addrs]));
+    }
+
+    /// 解決の結果を 1 回ごとに変える台本を置く。列が空か、未登録なら panic する。
+    pub(crate) fn script_resolutions(&self, url: &str, lookups: Vec<Vec<IpAddr>>) {
+        assert!(!lookups.is_empty(), "the resolution script is empty");
+        self.update(url, |route| route.lookups = lookups.into());
     }
 
     fn update(&self, url: &str, change: impl FnOnce(&mut Route)) {
@@ -156,14 +163,23 @@ impl FakeOutboundHttp {
             .lock()
             .map_err(|_| poisoned)?
             .push((req.method(), req.url().to_owned()));
-        let routes = self.routes.lock().map_err(|_| poisoned)?;
-        let route = routes.get(req.url()).ok_or(OutboundError::Unavailable)?;
-        check_plugin_resolution(&route.addrs)?;
+        let mut routes = self.routes.lock().map_err(|_| poisoned)?;
+        let route = routes
+            .get_mut(req.url())
+            .ok_or(OutboundError::Unavailable)?;
+        // 解決は 1 回の `send` で 1 回だけ。同じ結果を検査と接続に使う。
+        let addrs = if route.lookups.len() > 1 {
+            route.lookups.pop_front()
+        } else {
+            route.lookups.front().cloned()
+        }
+        .ok_or(OutboundError::Denied)?;
+        check_plugin_resolution(&addrs)?;
         if route.outcome == Injected::Fail(OutboundError::Denied) {
             return Err(OutboundError::Denied);
         }
         // 接続するのは検査した IP だけで、解決し直さない。
-        let addr = *route.addrs.first().ok_or(OutboundError::Denied)?;
+        let addr = *addrs.first().ok_or(OutboundError::Denied)?;
         self.connections
             .lock()
             .map_err(|_| poisoned)?
@@ -305,6 +321,35 @@ mod tests {
         p.set_resolution(A, vec![outside, DEFAULT_ADDR]);
         assert_eq!(outcome_of(&p, A), Ok(200));
         assert_eq!(p.connections(), [(A.to_owned(), outside)]);
+    }
+
+    #[test]
+    fn host8_one_send_consumes_one_scripted_lookup() {
+        let [first, second] = [[11, 0, 0, 2], [11, 0, 0, 3]].map(IpAddr::from);
+        let p = two();
+        p.script_resolutions(A, vec![vec![first], vec![second]]);
+        assert_eq!(outcome_of(&p, A), Ok(200));
+        assert_eq!(p.connections(), [(A.to_owned(), first)]);
+        assert_eq!(outcome_of(&p, A), Ok(200));
+        assert_eq!(p.connections()[1], (A.to_owned(), second));
+    }
+
+    #[test]
+    fn host8_last_scripted_lookup_repeats() {
+        let inside = IpAddr::from([127, 0, 0, 1]);
+        let p = two();
+        p.script_resolutions(A, vec![vec![DEFAULT_ADDR], vec![inside]]);
+        assert_eq!(outcome_of(&p, A), Ok(200));
+        for _ in 0..2 {
+            assert_eq!(outcome_of(&p, A), Err(OutboundError::Denied));
+        }
+        assert_eq!(p.connections().len(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "the resolution script is empty")]
+    fn script_resolutions_rejects_empty_script() {
+        two().script_resolutions(A, vec![]);
     }
 
     #[test]

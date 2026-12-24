@@ -26,6 +26,9 @@ pub enum ChangeKind {
     FirstPasskeyGrantIssuance,
     /// 同じ許可の消費。
     FirstPasskeyGrantConsumption,
+    /// 引き継ぐ再認証の完了（監査の種類 `reauth_ok` に当たる。`SESS-12`）。失効でも発行でもない。
+    /// 名前は仮称で人の確認待ち。
+    Reauthentication,
 }
 
 /// 1 件の記録。`Recorded` からだけ得られる。
