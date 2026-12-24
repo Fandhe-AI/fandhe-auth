@@ -97,7 +97,7 @@ fn plg_6_query_pairs_are_always_s256() {
 
 #[test]
 fn plg_6_accepts_the_length_bounds_and_every_unreserved_mark() {
-    let marks = format!("{}-._~", random_verifier(39));
+    let marks = format!("{}-._~09AZaz", random_verifier(33));
     for verifier in [random_verifier(43), random_verifier(128), marks] {
         assert!(code_challenge(&secret(&verifier), &Fixed).is_ok());
     }
