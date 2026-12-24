@@ -84,7 +84,7 @@
 
 - `cargo test -p fandhe-auth-core --locked session_value`・`flow_session_value`（〔モック〕）。
 - 陰性対照: 復旧のスコープを通常と読む保存先では、拒否の検査が違反になる。
-- 門の呼び出し 2 か所を一時的に外すと、`session_value` で絞った試験のうち 10 件が不合格になることを確かめて戻した。
+- 門の呼び出し 2 か所を一時的に外すと、`session_value` で絞った `fandhe-auth-core` の `--lib` の試験のうち 12 件が不合格になることを確かめて戻した（`session_value::` の 10 件と、名前の部分一致で含まれる `api_key` モジュールの `flow_session_value_tests` の 2 件）。
 - `make lint`・`make build`・`make test`・`make check` が成功した。
 - 呼び出し側は先に `assign_session_scope` で `Standard` を保存する必要がある（ログインの完了の入口は保存しない）。
 
