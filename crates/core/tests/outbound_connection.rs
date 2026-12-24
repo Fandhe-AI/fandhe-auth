@@ -2,6 +2,7 @@
 //! 模擬の口の合格は、実物の通信の証拠ではない（`ACPT-7`）。
 
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
@@ -9,7 +10,7 @@ use std::task::{Context, Poll, Waker};
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::outbound_http::{
     ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
-    OutboundRequest, OutboundResponse,
+    OutboundRequest, OutboundResponse, check_plugin_resolution,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -244,4 +245,44 @@ fn host_9_future_is_send_and_debug_hides_urls() {
     let debug = format!("{scoped:?}");
     assert!(debug.contains("ConnectionOutbound"), "{debug}");
     assert!(!debug.contains("idp.example"), "{debug}");
+}
+
+/// 固定の解決結果を持ち、検査を通ったときだけ送信を数える模擬の口。
+struct Resolving {
+    addrs: Vec<IpAddr>,
+    sent: Mutex<u32>,
+}
+
+impl OutboundHttp for Resolving {
+    async fn send(&self, _req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        check_plugin_resolution(&self.addrs)?;
+        *self.sent.lock().unwrap() += 1;
+        Ok(OutboundResponse::new(200, vec![], SecretString::new("ok")))
+    }
+}
+
+#[test]
+fn host_8_allowlisted_name_resolving_inside_is_not_sent() {
+    let allowlist = OutboundAllowlist::new(ConnectionId::new("a").unwrap(), [TOKEN_A]).unwrap();
+    // 公開の範囲の任意の値を外向きの代表に使う（特定の宛先を指す意図は無い。接続はしない）。
+    let outside = IpAddr::from([11, 0, 0, 1]);
+    let metadata = IpAddr::from([169, 254, 169, 254]);
+    for (addrs, expected, sent) in [
+        (
+            vec![IpAddr::from([10, 0, 0, 1])],
+            Err(OutboundError::Denied),
+            0,
+        ),
+        (vec![outside, metadata], Err(OutboundError::Denied), 0),
+        (vec![outside], Ok(200), 1),
+    ] {
+        let http = Resolving {
+            addrs,
+            sent: Mutex::new(0),
+        };
+        let scoped = ConnectionOutbound::new(&allowlist, &http);
+        let got = block_on(scoped.send(OutboundRequest::new(OutboundMethod::Post, TOKEN_A)));
+        assert_eq!(got.map(|r| r.status()), expected);
+        assert_eq!(*http.sent.lock().unwrap(), sent);
+    }
 }
