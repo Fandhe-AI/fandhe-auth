@@ -566,6 +566,41 @@ impl PairwiseIdStore for Unit {
     }
 }
 
+impl TombstoneLedger for Unit {
+    fn append_ledger_entry(
+        &self,
+        _: &NewLedgerEntry,
+    ) -> impl std::future::Future<Output = Result<LedgerSeq, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn last_ledger_seq(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn read_ledger_records_after(
+        &self,
+        _: Option<LedgerSeq>,
+        _: std::num::NonZeroU32,
+    ) -> impl std::future::Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl LedgerApplicationStore for Unit {
+    fn applied_ledger_seq(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn reapply_ledger_records(
+        &self,
+        _: &LedgerReapplyBatch,
+    ) -> impl std::future::Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 fn assert_all<
     T: PrincipalStore
         + CredentialStore
@@ -586,7 +621,9 @@ fn assert_all<
         + IdentityLinkStore
         + EnrollmentStore
         + PairwiseIdStore
-        + RecoveryFlowStore,
+        + RecoveryFlowStore
+        + TombstoneLedger
+        + LedgerApplicationStore,
 >() {
 }
 

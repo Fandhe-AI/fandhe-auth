@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-core` に墓標の台帳の契約 trait `TombstoneLedger`・`LedgerApplicationStore` と、その型（`LedgerSeq`・`LedgerEntryKind`・`NewLedgerEntry`・`LedgerRecord`・`LedgerReapplyBatch`・`LedgerReapplyReport`）を追加した（`TASK-616` 1/8・`AUDB-68`）。名前は仮称で人の確認待ち。操作の形だけで、実装と呼び出し元はまだ無い。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-core` に外向き通信のポート（`OutboundHttp`・`ConnectionOutbound`）の契約テストと変異を追加した（`TASK-723` 9/10・`HOST-7`・`HOST-8`・`HOST-24`・`LIB-13`。試験の中だけ）。
   公開 API と本番の振る舞いは変えない。組込み先が流す公開の契約の部品は作っていない。契約テストの追加は印を付ける側に倒した。
   移行: 不要。

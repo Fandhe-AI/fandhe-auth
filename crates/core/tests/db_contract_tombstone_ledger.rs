@@ -1,0 +1,214 @@
+//! 墓標の台帳の型と操作の固定の列挙の確認（AUDB-68。名前は仮称で人の確認待ち）。
+//!
+//! 走査は `src/db_contract.rs` と `src/db_contract/*.rs` の `//` の行と 末尾の試験 module を除いた部分の文字列の照合で、
+//! マクロ生成は見えない。対象が 0 件・見出しが無い形は失敗にする。
+//! 〔仮想〕の確認で、AUDB-68 を確定にせず（ACPT-7・CG-2）、人のセキュリティレビュー（TASK-83）の代わりにならない。
+
+use fandhe_auth_core::db_contract::{LedgerReapplyBatch, LedgerReapplyReport, LedgerSeq};
+use std::fs;
+
+const LEDGER_FILE: &str = "tombstone_ledger.rs";
+const LEDGER_OPS: [&str; 3] = [
+    "append_ledger_entry",
+    "last_ledger_seq",
+    "read_ledger_records_after",
+];
+const APPLICATION_OPS: [&str; 2] = ["applied_ledger_seq", "reapply_ledger_records"];
+const MUTATION_WORDS: [&str; 8] = [
+    "update",
+    "delete",
+    "remove",
+    "purge",
+    "set",
+    "put",
+    "overwrite",
+    "truncate",
+];
+// 台帳へ書く・番号を採ることを名前にする語（`ledger`・`tombstone` を含む `fn` に当てる）。
+const WRITE_WORDS: [&str; 10] = [
+    "append", "write", "record", "insert", "add", "push", "allocate", "reserve", "assign", "next",
+];
+
+#[test]
+fn seq_starts_at_one_and_is_ordered() {
+    for bad in [i64::MIN, -1, 0] {
+        assert!(LedgerSeq::new(bad).is_none(), "{bad}");
+    }
+    let one = LedgerSeq::new(1).unwrap();
+    let max = LedgerSeq::new(i64::MAX).unwrap();
+    assert_eq!((one.get(), max.get()), (1, i64::MAX));
+    assert!(one < max);
+}
+
+#[test]
+fn batch_and_report_are_usable_from_outside() {
+    assert!(
+        LedgerReapplyBatch::new(Vec::new())
+            .unwrap()
+            .records()
+            .is_empty()
+    );
+    let seq = LedgerSeq::new(2).unwrap();
+    let report = LedgerReapplyReport::new(Some(seq), vec![seq]);
+    assert_eq!(report.applied_seq(), Some(seq));
+    assert_eq!(report.skipped_without_actor(), [seq]);
+}
+
+fn code(src: &str) -> String {
+    let body = src.split("#[cfg(test)]\nmod ").next().unwrap_or("");
+    body.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `fn` の名前と署名（`;` か `{` まで）。
+fn fns(code: &str) -> Vec<(String, String)> {
+    code.split("fn ")
+        .skip(1)
+        .filter_map(|rest| {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let sig = rest.split([';', '{']).next().unwrap_or("").to_string();
+            (!name.is_empty()).then_some((name, sig))
+        })
+        .collect()
+}
+
+fn trait_body<'a>(code: &'a str, name: &str) -> Result<&'a str, String> {
+    let head = format!("pub trait {name}: Send + Sync {{");
+    let rest = code
+        .split_once(&head)
+        .ok_or(format!("見出しが無い {name}"))?
+        .1;
+    Ok(rest
+        .split_once("\n}")
+        .ok_or(format!("閉じが無い {name}"))?
+        .0)
+}
+
+/// 違反は規則の番号で始まる文字列で返す。`files` は（ファイル名, 本文）。
+fn check(files: &[(String, String)]) -> Result<(), String> {
+    let ledger = files
+        .iter()
+        .find(|(f, _)| f == LEDGER_FILE)
+        .map(|(_, s)| code(s))
+        .ok_or("台帳のファイルが無い".to_string())?;
+
+    let store = fns(trait_body(&ledger, "TombstoneLedger")?);
+    let app = fns(trait_body(&ledger, "LedgerApplicationStore")?);
+    let names = |v: &[(String, String)]| v.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    // L2: 更新・削除の語。列挙の一致（L1）より先に見て、理由を分ける。
+    for (n, _) in &store {
+        if n.split('_').any(|w| MUTATION_WORDS.contains(&w)) {
+            return Err(format!("L2: 更新・削除の語 {n}"));
+        }
+    }
+    if names(&store) != LEDGER_OPS || names(&app) != APPLICATION_OPS {
+        return Err(format!("L1: 操作の列挙が違う {:?}", names(&store)));
+    }
+    // L3: 契約の全体で、台帳へ書く・番号を採る別の口が無い（同じ名前の 2 つ目の宣言も数える）。
+    let appends = files
+        .iter()
+        .flat_map(|(_, s)| fns(&code(s)))
+        .filter(|(n, _)| n == LEDGER_OPS[0])
+        .count();
+    if appends != 1 {
+        return Err(format!("L3: 追記の宣言が {appends} 個"));
+    }
+    for (f, s) in files {
+        for (n, _) in fns(&code(s)) {
+            let words: Vec<&str> = n.split('_').collect();
+            let about_ledger = words.iter().any(|w| ["ledger", "tombstone"].contains(w));
+            if about_ledger && n != LEDGER_OPS[0] && words.iter().any(|w| WRITE_WORDS.contains(w)) {
+                return Err(format!("L3: 台帳へ書く別の口 {f}: {n}"));
+            }
+        }
+    }
+    // L4: 呼び出し元が番号を指定できない。
+    let args = store[0].1.split("->").next().unwrap_or("");
+    if args.contains("LedgerSeq") {
+        return Err("L4: 追記の引数に番号".to_string());
+    }
+    Ok(())
+}
+
+fn sources() -> Vec<(String, String)> {
+    let root = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
+    let mut paths = vec![format!("{root}/db_contract.rs")];
+    for e in fs::read_dir(format!("{root}/db_contract")).expect("src/db_contract") {
+        let p = e.expect("entry").path();
+        assert!(p.is_file(), "下位ディレクトリは走査の対象外で、見落とす");
+        paths.push(p.to_str().expect("path").to_string());
+    }
+    paths
+        .iter()
+        .map(|p| {
+            let name = p.rsplit('/').next().unwrap_or(p).to_string();
+            (name, fs::read_to_string(p).expect("read"))
+        })
+        .collect()
+}
+
+/// 台帳のファイルの `from` を `to` に置き換えた合成の入力。
+fn mutated(from: &str, to: &str) -> Vec<(String, String)> {
+    let mut files = sources();
+    let ledger = files
+        .iter_mut()
+        .find(|(f, _)| f == LEDGER_FILE)
+        .expect("ledger");
+    assert!(ledger.1.contains(from), "置き換え元が無い {from}");
+    ledger.1 = ledger.1.replace(from, to);
+    files
+}
+
+fn violation(files: &[(String, String)]) -> String {
+    check(files).expect_err("違反を検出できない")
+}
+
+#[test]
+fn l1_l4_scan_passes_on_real_sources() {
+    check(&sources()).unwrap();
+}
+
+#[test]
+fn scan_detects_violations() {
+    const HEAD: &str = "    fn last_ledger_seq(";
+    let extra = mutated(HEAD, &format!("    fn fourth(&self);\n{HEAD}"));
+    assert!(violation(&extra).starts_with("L1"));
+
+    let upd = mutated(HEAD, &format!("    fn update_ledger_entry(&self);\n{HEAD}"));
+    assert!(violation(&upd).starts_with("L2"));
+
+    // 別のファイルに足した口（番号だけを採る・2 つ目の追記）。
+    for bad in [
+        "allocate_ledger_seq",
+        "record_tombstone",
+        "append_ledger_entry",
+    ] {
+        let mut files = sources();
+        files.push(("other.rs".to_string(), format!("fn {bad}(&self);\n")));
+        assert!(violation(&files).starts_with("L3"), "{bad}");
+    }
+
+    let seq_arg = mutated(
+        "entry: &NewLedgerEntry,",
+        "entry: &NewLedgerEntry,\n        seq: LedgerSeq,",
+    );
+    assert!(violation(&seq_arg).starts_with("L4"));
+
+    assert!(check(&[]).is_err());
+    assert!(check(&[(LEDGER_FILE.to_string(), "// nothing".to_string())]).is_err());
+}
+
+#[test]
+fn comment_lines_are_skipped_but_code_is_not() {
+    let after_cfg_item = "#[cfg(test)]\nfn helper() {}\nfn allocate_ledger_seq(&self);\n";
+    assert_eq!(fns(&code(after_cfg_item)).len(), 2);
+    let commented = "/// fn append_ledger_entry(&self);\n";
+    assert!(fns(&code(commented)).is_empty());
+    let real = "    fn append_ledger_entry(&self);\n";
+    assert_eq!(fns(&code(real)).len(), 1);
+}
