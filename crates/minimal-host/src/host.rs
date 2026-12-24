@@ -4,11 +4,9 @@
 //! 後で it-harness の `Component` が `start`/`stop` の語で包む。
 //! 1 つの値は 1 回だけ起動する（試験ごとに作り直す）。
 //!
-//! ポートは構築時に全て受け（[`HostPorts`]）、空の [`MemoryStore`] を持つ。どちらも受け付け状態との結び付けはまだ無い。
+//! ポートは構築時に全て受け（[`HostPorts`]）、空の [`MemoryStore`] を持つ。
+//! 流れは [`MinimalHost::accept`] の戻り値から始め、受け付け中だけ通す。`ports`・`store` は準備と読み返しの口で、状態を見ない。
 //! 模擬 Plugin は起動前にだけ明示的に登録する（`PLG-23`）。
-//!
-//! 後続の受け口（本段では置かない）:
-//! - TODO(#5209): 受け付け中だけ流れを通す
 //!
 //! 範囲外: 設定の検査による起動の拒否（`HOST-17`。core の検証の結線は後続）。
 //! 〔仮想〕の合格を確定に数えない（`ACPT-7`）。
@@ -40,9 +38,9 @@ pub enum HostState {
 pub enum HostError {
     /// 起動済みの値に、起動か Plugin の登録をした。
     AlreadyStarted,
-    /// 起動前に停止しようとした。
+    /// 起動前に停止するか、流れを始めようとした。
     NotStarted,
-    /// 停止済みの値に、起動か Plugin の登録をした。
+    /// 停止済みの値に、起動か Plugin の登録をしたか、流れを始めようとした。
     Stopped,
     /// 登録簿が Plugin の登録を拒否した。
     PluginRejected(PluginRegisterError),
@@ -135,6 +133,18 @@ impl MinimalHost {
     #[must_use]
     pub fn is_accepting(&self) -> bool {
         self.state == HostState::Accepting
+    }
+
+    /// 受け付け中のときだけ自分を返す。流れはこの戻り値から始める。認証・承認の判定ではない。
+    ///
+    /// # Errors
+    /// 起動前は `NotStarted`、停止後は `Stopped`。
+    pub fn accept(&self) -> Result<&Self, HostError> {
+        match self.state {
+            HostState::Built => Err(HostError::NotStarted),
+            HostState::Accepting => Ok(self),
+            HostState::Stopped => Err(HostError::Stopped),
+        }
     }
 
     /// `Built` から `Accepting` へ。失敗時は状態を変えない。
