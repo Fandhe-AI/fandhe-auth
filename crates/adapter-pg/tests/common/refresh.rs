@@ -11,8 +11,8 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::token::{
     RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
 };
-use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{PgConnection, PgPool};
 use std::future::Future;
 use std::time::Duration;
 
@@ -125,51 +125,93 @@ pub struct PreFixShareLockStore {
     pub seeder: PgTokenStore,
 }
 
+/// 直す前の形の 1 試行の入力。同じ入力で最初からやり直せる。平文は持たない（SECR-1・SECR-4・SECR-16）。
+pub struct PreFixRotation {
+    presented: Vec<u8>,
+    next_hash: Vec<u8>,
+    next_jti: Vec<u8>,
+    expires_at_ms: i64,
+    now_ms: i64,
+}
+
+impl PreFixRotation {
+    pub fn new(rotation: Recorded<RefreshRotation>) -> Self {
+        let (change, _records) = rotation.into_parts();
+        Self {
+            presented: sha256(change.presented().secret().expose()),
+            next_hash: sha256(change.next().secret().expose()),
+            next_jti: change.next().jti().as_bytes().to_vec(),
+            expires_at_ms: change.next().expires_at_ms(),
+            now_ms: change.now_ms(),
+        }
+    }
+}
+
 pub async fn pre_fix_rotate(
     pool: &PgPool,
     rotation: Recorded<RefreshRotation>,
 ) -> Result<Result<RefreshRotationOutcome, StoreError>, sqlx::Error> {
-    let (change, _records) = rotation.into_parts();
-    let presented = sha256(change.presented().secret().expose());
-    let next_hash = sha256(change.next().secret().expose());
-    let next_jti = change.next().jti().as_bytes().to_vec();
-    let now_ms = change.now_ms();
+    pre_fix_rotate_with(pool, &PreFixRotation::new(rotation)).await
+}
+
+/// 新しいトランザクションで 1 回試みる。失敗は `rollback` の完了を待ってから元の誤りを返す。
+pub async fn pre_fix_rotate_with(
+    pool: &PgPool,
+    input: &PreFixRotation,
+) -> Result<Result<RefreshRotationOutcome, StoreError>, sqlx::Error> {
     let mut tx = pool.begin().await?;
+    match pre_fix_statements(&mut tx, input).await {
+        Ok(Ok(outcome)) => {
+            tx.commit().await?;
+            Ok(Ok(outcome))
+        }
+        Ok(Err(rejected)) => {
+            tx.rollback().await?;
+            Ok(Err(rejected))
+        }
+        Err(e) => {
+            // 元の誤りを保つ。rollback の失敗で上書きしない。
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
+async fn pre_fix_statements(
+    conn: &mut PgConnection,
+    input: &PreFixRotation,
+) -> Result<Result<RefreshRotationOutcome, StoreError>, sqlx::Error> {
     let won: Vec<i64> = sqlx::query_scalar(PRE_FIX_CONSUME)
-        .bind(&presented)
-        .bind(now_ms)
-        .fetch_all(&mut *tx)
+        .bind(&input.presented)
+        .bind(input.now_ms)
+        .fetch_all(&mut *conn)
         .await?;
     let outcome = if let [lineage] = won.as_slice() {
         sqlx::query(PRE_FIX_INSERT)
-            .bind(&next_hash)
-            .bind(&next_jti)
+            .bind(&input.next_hash)
+            .bind(&input.next_jti)
             .bind(*lineage)
-            .bind(change.next().expires_at_ms())
-            .execute(&mut *tx)
+            .bind(input.expires_at_ms)
+            .execute(&mut *conn)
             .await?;
         RefreshRotationOutcome::Rotated
     } else {
         let row: Option<(bool, i64)> = sqlx::query_as(PRE_FIX_CLASSIFY)
-            .bind(&presented)
-            .fetch_optional(&mut *tx)
+            .bind(&input.presented)
+            .fetch_optional(&mut *conn)
             .await?;
         match row {
             Some((true, lineage)) => {
                 sqlx::query(PRE_FIX_REVOKE)
                     .bind(lineage)
-                    .bind(now_ms)
-                    .execute(&mut *tx)
+                    .bind(input.now_ms)
+                    .execute(&mut *conn)
                     .await?;
                 RefreshRotationOutcome::ReuseDetected
             }
-            _ => {
-                tx.rollback().await?;
-                return Ok(Err(StoreError::Rejected(Rejection::Expired)));
-            }
+            _ => return Ok(Err(StoreError::Rejected(Rejection::Expired))),
         }
     };
-    tx.commit().await?;
     Ok(Ok(outcome))
 }
 
