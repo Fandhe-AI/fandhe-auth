@@ -80,3 +80,136 @@ IPv4 を埋め込む IPv6 のうち既知の形（射影・互換・既知の接
 - 接触の一覧は対象の自己申告で、実際の通信を見ていない。
 - 独立の実装と変異は、試験の中の模型である。
 - 1 回の解決で全件が得られる形を前提にしている。
+
+## 5. 拒否する範囲の決定（2026-12-24 追記。`TASK-723` 10/10・#5272）
+
+上の文は記録した時点のもので、書き換えない。利用者の決定は `D-2026-12-24-5` の (3)(b)（`HOST-8` の 2026-12-24 追記。#5262 のコメント）。
+`docs/spec` の pin（`09d2bfa`）の外で、spec repo の `898c5c9`（PR #216）を GitHub の API で読んだ。submodule は更新していない。
+
+| 元の文 | 答え |
+| --- | --- |
+| 2 章の冒頭（名前解決の結果への適用・4 種を超える範囲・メタデータの当て方） | 決まった。当てる。公開の通信先にならない範囲も拒否する。表の 5 つのアドレスを当てる |
+| 2 章の表と、1 章・3 章が指す範囲の〔提案〕 | 決まった |
+| 2 章の末尾（埋め込まれた IPv4 の値を見ず接頭辞で拒否） | NAT64・6to4・Teredo を含めて拒否する範囲は決まった。`D-2026-12-11-1` を当てる読みは決定に含まれず、記録者の読みのまま |
+| 2 章の「この段では提供元の文書で確かめていない」 | 下の 3 つは確かめた。`100.100.100.200`・`192.0.0.192` は確かめていない |
+| 3 章の「緩めるかは利用者が決める」 | 使えないことを代償として受け入れた。緩めるかは未決（同 (5)(a)） |
+| 冒頭の「名前・置き場」の〔提案〕 | 答えは出ていない。人の確認待ちのまま |
+
+出所（#5262 のコメントによる。伺いの前に Claude が提供元の文書を読んだもので、この段では読み直していない）:
+
+- `169.254.169.254`・`fd00:ec2::254`: AWS <https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html>
+- `168.63.129.16`: Microsoft <https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16>
+
+確かめていない 2 つは、どちらも 4 種のほかに拒否する範囲に入る。提供元の文書で確かめるか、そのままとするかは `D-2026-12-24-5` の (5)(a) で未決。
+spec が記録者の案として置く伺う時期は、この追記（#5272）のときで、遅くとも `TASK-723` の成果を受け入れるかを伺うとき。この段は利用者に伺っていない。
+
+決定は接続ごとの Plugin に渡す口に限り、失効の通知の送出（`RVPG-26`・`RVPG-27`）には及ばない（spec の記録者の読み）。
+`HOST-8` は検討中のままで、決定は行の充足の判定・「確定」への変更・`LIB-15` の判定・規則 1 の確認の記録のいずれでもない。
+
+## 6. 使い方
+
+正は rustdoc（`fandhe_auth_core::outbound_http` の `OutboundHttp`・`OutboundAllowlist`・`ConnectionOutbound`・`check_plugin_resolution`、
+`fandhe-auth-plugin-oidc` の `google` module）。コンパイルされる例もそこにある。型と関数の名前は〔提案〕。
+
+### 6.1 使えない構成
+
+- **社内の網の IdP は使えない。** 名前が私設・内部向けのアドレスに解決される IdP は、Plugin の口で拒否する。
+- **NAT64 だけで外へ出る網では使えない。** IPv4 の宛先に届かない。解決の結果に既知の NAT64 の接頭辞のアドレスが 1 件でも混じれば、全体が `Denied`。
+- 拒否を外す引数・設定・feature は無い（`DPOL-32`）。絞っていない口を Plugin に渡して回避しない。
+- IP リテラルと localhost の名前は登録できない。手元の試験では `OutboundHttp` を代役に差し替える。
+
+### 6.2 役割の分担
+
+- 本体: 契約、許可リストの検査、3xx の拒否、IP の判定。
+- 組込み先: `OutboundHttp` の実装、許可リストの登録、口の組み立て、網の側の送信の制限。
+- Plugin: 渡された口だけを使う（`PLG-22`・`HOST-9`）。
+
+### 6.3 登録と口の組み立て
+
+- `OutboundAllowlist::new` に、接続の ID と実際に要求する URL を渡す。issuer は値そのものではなく discovery の取得 URL で登録する。
+- 照合は host・実効 port（既定 443）・path の完全一致。クエリを持つ宛先は登録できず、空の path と `/` は別の宛先。
+- 1 件でも不正なら全体が失敗し、空も失敗する。
+- 後から足す口は無く、discovery の応答では広がらない。宛先が変わったら登録し直す。
+- 接続ごとに `ConnectionOutbound::new(&allowlist, &adapter)` を作って Plugin に渡す。受け取る側は `connection_id` が要求の接続と同じことを確かめる。
+
+### 6.4 アダプター（`OutboundHttp` の実装）の確認表
+
+| 義務 | 内容 |
+| --- | --- |
+| 1 | 信頼する CA は設定で渡されたものだけにする。OS のストアを使わず、検証を緩める口を持たない |
+| 2 | リダイレクトを追わない。自動の再送も切る（再試行するなら下の検査をやり直す） |
+| 3 | 打ち切り時間を持ち、超えたら `Timeout` |
+| 4 | Plugin に渡す口は接続ごとの許可リストで絞る（6.3） |
+| 5 | 接続のたびに解決し、全件を `check_plugin_resolution` に渡し、検査を通した IP にだけ接続する。再試行・別アドレスでも検査し直す。Host・SNI・証明書の検証は元のホスト名。絞らない口と接続プールを共有しない。代理サーバーに名前を解決させず、環境の代理の設定を使わない。網固有の NAT64 の接頭辞は拒否する |
+
+応答の大きさの上限と打ち切り時間の値は本体に無い（`HOST-17`。未決）。`plugin-oidc` の大きさの検査は受信の後で、受信中の上限はアダプターが持つ。
+
+### 6.5 誤り
+
+| `OutboundError` | 意味 |
+| --- | --- |
+| `Denied` | 宛先が許されず送らなかった |
+| `Tls` | 証明書の検証の失敗 |
+| `Timeout` | 期限の内に応答が無い |
+| `Unavailable` | 接続できない・途中で切れた |
+| `InvalidResponse` | 本体に渡せる形でない応答 |
+| `Redirected` | 応答が 3xx（`ConnectionOutbound` が返す） |
+
+`non_exhaustive` なので、未知の種別も失敗にする。種別と URL をそのまま利用者に見せない（`THRT-25`・`SECR-23`）。
+`plugin-oidc` の取得では、`InvalidResponse`・`Redirected` は `PluginError::InvalidResponse`、ほかの種別は `IdpUnavailable` になる。
+
+### 6.6 本体が強制できないこと・この口を使わない通信
+
+- アダプターが検査を呼ぶことと、検査した IP にだけ接続することは強制できない。全体は 1・3・4 章。
+- 型は誤りを防ぐ絞り込みで、同じプロセスの悪意のあるコードからの隔離ではない（`PLG-22`）。
+- 失効の通知の送出は規則が違い、`check_plugin_resolution` を当てない（`RVPG-26`・`RVPG-27`）。
+- 契約テストは core の試験ビルドの中だけにある。組込み先が自分の実装に流せる形は `TASK-718`（#5230）。
+
+## 7. 全体の照合
+
+段と PR: #5263→#6286、#5264→#7663、#5265→#7671、#5266→#7717、#5267→#7726、#5268→#7747、#5269→#7752、#5270→#7763、#5271→#7777、#5272→この追記。
+
+| `TASK-723` の成果物 | 証拠（`crates/core/` の下） |
+| --- | --- |
+| ポートの契約 | `src/outbound_http.rs`・`src/outbound_http/connection.rs`、同じ場所の `contract_tests.rs`・`scope_contract_tests.rs` |
+| 許可リストの検査 | `src/outbound_http/allowlist.rs`、`tests/outbound_allowlist.rs`・`tests/outbound_connection.rs` |
+| 負の試験 | `tests/outbound_ssrf.rs`・`tests/outbound_redirect.rs`・`tests/outbound_resolution.rs`、直接通信の走査 `tests/plugin_stateless/network.rs` |
+
+残りと追跡先:
+
+| 残り | 追跡先 |
+| --- | --- |
+| 信頼しない CA・名前の不一致・応答しない受け口・3xx を実際の通信で確かめる試験 | `TASK-401`（#1269 の下） |
+| 接続プールの共有、代理サーバーの名前解決と環境の設定、網固有の NAT64 の確かめ | 未定 |
+| 組込み先が流せる契約テストの提供形 | `TASK-718` |
+| `core` の `CodeExchangePort`（`pub(crate)`）の公開の型への置き換え。本番の実装は結線されていない | コードの TODO は `TASK-714`。結線の追跡先は未定 |
+| 確かめていない 2 つのメタデータのアドレス | `D-2026-12-24-5` の (5)(a)。利用者への伺いが残る |
+| 失効の通知の送出のメタデータのアドレスを 5 つに合わせるか | 同 (5)(a)。#6327・#6328 の着手の前に伺う |
+| 名前・置き場・照合の粒度・3xx の扱い・誤りの種別の集合・義務 5 の実装の義務の一覧などの〔提案〕 | 人の確認待ち |
+
+この照合は `HOST-7`〜`HOST-9` を満たしたことを示さない（`ACPT-7`・`CG-2`）。親の #5262 を閉じるかは利用者が決める。
+
+## 8. 検証の記録
+
+base は `origin/main` の `87918f0a` に、この段の変更（コメントと文書だけ）を加えた作業ツリー。
+rustc 1.100.0 (0ef1bc386 2026-11-09)・cargo 1.100.0 (3acc79c0c 2026-11-05)。〔モック〕の試験を含む。
+
+| コマンド | 終了コード | passed / failed / ignored |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-core --locked` に `--test` で `outbound_allowlist`・`outbound_connection`・`outbound_http`・`outbound_redirect`・`outbound_resolution`・`outbound_ssrf`・`plugin_stateless` | 0 | 66 / 0 / 0（12・10・9・7・3・9・16） |
+| `cargo test -p fandhe-auth-core --locked --lib outbound_http` | 0 | 22 / 0 / 0 |
+| `cargo test -p fandhe-auth-core --locked --doc outbound_http` | 0 | 11 / 0 / 0 |
+| `cargo test -p fandhe-auth-plugin-oidc --locked` | 0 | 224 / 0 / 0 |
+| `make build` | 0 | |
+| `make test` | 0 | 5882 / 0 / 269 |
+| `make lint` | 0 | |
+| `make check`（この追記の後） | 0 | |
+| `make secret-scan`（この追記の後） | 0 | 検出 0 件 |
+
+未検証: ignored の試験、実際の名前解決と通信、実クライアントでの TLS とリダイレクト。
+
+| 判定 | 判定者 | 日付 |
+| --- | --- | --- |
+| | | |
+
+判定の欄は人が記入する。AI は埋めない。
