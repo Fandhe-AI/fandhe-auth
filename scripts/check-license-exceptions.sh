@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# deny.toml の例外（r-efi@=6.0.0 の LGPL と libfuzzer-sys@=0.4.13 の NCSA）が効く前提を `cargo metadata --locked --all-features` と Cargo.lock で確かめる（TASK-673 (3/6)・TASK-680 2/6・DPOL-22・DPOL-24）。
+# deny.toml の例外（r-efi@=7.2.0 の LGPL と libfuzzer-sys@=0.4.13 の NCSA）が効く前提を `cargo metadata --locked --all-features` と Cargo.lock で確かめる（TASK-673 (3/6)・TASK-680 2/6・DPOL-22・DPOL-24）。
 # 呼び出し元: `make license-exceptions`・scripts/run-dependency-audit.sh（`make audit-run`・定期の監査）。CI へは scripts/lint.sh（`make lint`・lint ジョブ）から呼ばれる。検査を外す引数・環境変数は作らない（DPOL-30〜32）。
 # 根拠: 利用者の決定（2026-12-19。AI レビューの P1 への対応の伺い。spec の D-2026-12-19-14 の (3) に記録済み）。cargo-deny の例外は名前と版だけを見るため、
 #       出所の差し替え（git・path・[patch]）や式の変化（単独 LGPL）を cargo deny 単独では止められない。ここで補う。
 #
 # 規則（Claude の読み・案で〔提案〕・暫定。決めるのは人。ACPT-7）。対象は deny.toml の例外の対象の package（名前 r-efi・libfuzzer-sys）を全部:
-#   L1 版が例外の版（6.0.0・0.4.13）と一致しない（ビルドメタデータ付き 6.0.0+x も不一致）。
+#   L1 版が例外の版（7.2.0・0.4.13）と一致しない（ビルドメタデータ付き 7.2.0+x も不一致）。
 #   L2 source が crates.io の registry でない（git・path・[patch] での差し替えは source が変わる）。
 #   L3 license が r-efi では `MIT OR Apache-2.0 OR LGPL-2.1-or-later` の 3 項だけの OR でない（順序の違いは許す。AND・別の項・欠落・license_file だけ・括弧は違反）。
 #      libfuzzer-sys では `(MIT OR Apache-2.0) AND NCSA` との完全一致でない。
 #   M1 libfuzzer-sys が crates/trial-deps/fuzz 以外の検査する workspace（metadata か Cargo.lock）にある（例外の理由は fuzz の道具に限る）。
 #   K1〜K3 Cargo.lock の同じ package で、版・source・checksum（64 桁の 16 進）が合わない。
-#   D1〜D6・D9 deny.toml の例外が r-efi@=6.0.0・LGPL-2.1-or-later と libfuzzer-sys@=0.4.13・NCSA の 2 件だけでない（増えた・減った・形が変わった・
+#   D1〜D6・D9 deny.toml の例外が r-efi@=7.2.0・LGPL-2.1-or-later と libfuzzer-sys@=0.4.13・NCSA の 2 件だけでない（増えた・減った・形が変わった・
 #          allow や clarify に LGPL〔D4〕・NCSA〔D9〕が入った・コメント以外の行にバックスラッシュがある。"\u004cGPL…" の形の逃げを塞ぐ）。
 #   D7・D8 deny.toml の [licenses] の節の想定外の行（allow の複数行の形・confidence-threshold 以外のキー・別の licenses の見出し・節の外の licenses の語）が D7、
 #          allow に既知の一覧（KNOWN_ALLOW）に無い項目があれば D8、allow の配列が閉じない形・配列中の見出しは ID を出さず 2 で止まる。allow の行が無い・2 つ以上ある形も D7。削除・並べ替えと confidence-threshold の値は見ない。
@@ -36,8 +36,8 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${DIR}/lib.sh"
 
 EXC_NAME="r-efi"
-EXC_VER="6.0.0"
-EXC_CRATE_LINE='crate = "r-efi@=6.0.0"'
+EXC_VER="7.2.0"
+EXC_CRATE_LINE='crate = "r-efi@=7.2.0"'
 EXC_ALLOW_LINE='allow = ["LGPL-2.1-or-later"]'
 EXC_REGISTRY='registry+https://github.com/rust-lang/crates.io-index'
 EXC_LIC_A="MIT"
@@ -276,23 +276,25 @@ selftest() {
   local TRI="MIT OR Apache-2.0 OR LGPL-2.1-or-later" T="${EXC_REGISTRY}" CK f="${WORK}/fx" i rc out base want
   CK="$(printf '%064d' 0)"
   # judge_meta（M）: 単独 LGPL・出所・AND・版違い・別の項・欠落・順序・無関係な package
-  mexpect S1 0 "" "$(pkj r-efi 6.0.0 "${T}" "${TRI}")"
-  mexpect S2 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "LGPL-2.1-or-later")"
-  mexpect S3 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "MIT AND LGPL-2.1-or-later")"
-  mexpect S4 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "MIT OR Apache-2.0 OR LGPL-2.1-or-later OR GPL-3.0-only")"
-  mexpect S5 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "MIT OR Apache-2.0")"
-  mexpect S6 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "null")"
-  mexpect S7 0 "L2 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "git+https://example.invalid/x#abc" "${TRI}")"
-  mexpect S8 0 "L2 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "null" "${TRI}")"
-  mexpect S9 0 $'L2 r-efi 6.0.0\nL3 r-efi 6.0.0' "$(pkj r-efi 6.0.0 "null" "LGPL-2.1-or-later")"
-  mexpect S10 0 "L1 r-efi 6.0.1" "$(pkj r-efi 6.0.1 "${T}" "${TRI}")"
-  mexpect S11 0 "L1 r-efi 6.0.0+x" "$(pkj r-efi "6.0.0+x" "${T}" "${TRI}")"
-  mexpect S12 0 "" "$(pkj r-efi 6.0.0 "${T}" "LGPL-2.1-or-later OR MIT OR Apache-2.0")"
-  mexpect S13 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "MIT OR MIT OR LGPL-2.1-or-later")"
-  mexpect S14 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "(MIT OR Apache-2.0) OR LGPL-2.1-or-later")"
+  mexpect S1 0 "" "$(pkj r-efi 7.2.0 "${T}" "${TRI}")"
+  mexpect S2 0 "L3 r-efi 7.2.0" "$(pkj r-efi 7.2.0 "${T}" "LGPL-2.1-or-later")"
+  mexpect S3 0 "L3 r-efi 7.2.0" "$(pkj r-efi 7.2.0 "${T}" "MIT AND LGPL-2.1-or-later")"
+  mexpect S4 0 "L3 r-efi 7.2.0" "$(pkj r-efi 7.2.0 "${T}" "MIT OR Apache-2.0 OR LGPL-2.1-or-later OR GPL-3.0-only")"
+  mexpect S5 0 "L3 r-efi 7.2.0" "$(pkj r-efi 7.2.0 "${T}" "MIT OR Apache-2.0")"
+  mexpect S6 0 "L3 r-efi 7.2.0" "$(pkj r-efi 7.2.0 "${T}" "null")"
+  mexpect S7 0 "L2 r-efi 7.2.0" "$(pkj r-efi 7.2.0 "git+https://example.invalid/x#abc" "${TRI}")"
+  mexpect S8 0 "L2 r-efi 7.2.0" "$(pkj r-efi 7.2.0 "null" "${TRI}")"
+  mexpect S9 0 $'L2 r-efi 7.2.0\nL3 r-efi 7.2.0' "$(pkj r-efi 7.2.0 "null" "LGPL-2.1-or-later")"
+  mexpect S10 0 "L1 r-efi 7.2.1" "$(pkj r-efi 7.2.1 "${T}" "${TRI}")"
+  mexpect S11 0 "L1 r-efi 7.2.0+x" "$(pkj r-efi "7.2.0+x" "${T}" "${TRI}")"
+  mexpect S12 0 "" "$(pkj r-efi 7.2.0 "${T}" "LGPL-2.1-or-later OR MIT OR Apache-2.0")"
+  mexpect S13 0 "L3 r-efi 7.2.0" "$(pkj r-efi 7.2.0 "${T}" "MIT OR MIT OR LGPL-2.1-or-later")"
+  mexpect S14 0 "L3 r-efi 7.2.0" "$(pkj r-efi 7.2.0 "${T}" "(MIT OR Apache-2.0) OR LGPL-2.1-or-later")"
   mexpect S15 0 "" "$(pkj r-efi-alloc 0.1.0 "${T}" "LGPL-2.1-or-later")" "$(pkj serde 1.0.0 "${T}" "MIT")"
-  mexpect S16 0 "L3 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "${TRI}")" "$(pkj r-efi 6.0.0 "${T}" "LGPL-2.1-or-later")"
+  mexpect S16 0 "L3 r-efi 7.2.0" "$(pkj r-efi 7.2.0 "${T}" "${TRI}")" "$(pkj r-efi 7.2.0 "${T}" "LGPL-2.1-or-later")"
   mexpect S17 0 "" "$(pkj serde 1.0.0 "${T}" "MIT")"
+  # 前の例外の版（6.0.0）は、式と出所が合っていても違反にする
+  mexpect S104 0 "L1 r-efi 6.0.0" "$(pkj r-efi 6.0.0 "${T}" "${TRI}")"
   printf '%s\n' '{"packages": []}' >"${WORK}/m.json"
   rc=0
   judge_meta "${WORK}/m.json" >/dev/null || rc=$?
@@ -313,11 +315,11 @@ selftest() {
   mexpect S78 0 "L3 libfuzzer-sys 0.4.13" "$(pkj libfuzzer-sys 0.4.13 "${T}" "MIT OR Apache-2.0 OR NCSA")"
   mexpect S79 0 "L3 libfuzzer-sys 0.4.13" "$(pkj libfuzzer-sys 0.4.13 "${T}" "null")"
   # judge_lock（K）
-  lexpect S20 0 "" "$(lockpkg r-efi 6.0.0 "${T}" "${CK}")"
-  lexpect S21 0 "K2 r-efi 6.0.0" "$(lockpkg r-efi 6.0.0 "git+https://example.invalid/x#abc" "${CK}")"
-  lexpect S22 0 $'K2 r-efi 6.0.0\nK3 r-efi 6.0.0' "$(lockpkg r-efi 6.0.0 - -)"
-  lexpect S23 0 "K3 r-efi 6.0.0" "$(lockpkg r-efi 6.0.0 "${T}" "abc")"
-  lexpect S24 0 "K1 r-efi 6.0.1" "$(lockpkg r-efi 6.0.1 "${T}" "${CK}")"
+  lexpect S20 0 "" "$(lockpkg r-efi 7.2.0 "${T}" "${CK}")"
+  lexpect S21 0 "K2 r-efi 7.2.0" "$(lockpkg r-efi 7.2.0 "git+https://example.invalid/x#abc" "${CK}")"
+  lexpect S22 0 $'K2 r-efi 7.2.0\nK3 r-efi 7.2.0' "$(lockpkg r-efi 7.2.0 - -)"
+  lexpect S23 0 "K3 r-efi 7.2.0" "$(lockpkg r-efi 7.2.0 "${T}" "abc")"
+  lexpect S24 0 "K1 r-efi 7.2.1" "$(lockpkg r-efi 7.2.1 "${T}" "${CK}")"
   lexpect S25 0 "" "$(lockpkg serde 1.0.0 "${T}" "${CK}")"
   lexpect S26 2 "" ""
   lexpect S80 0 "" "$(lockpkg libfuzzer-sys 0.4.13 "${T}" "${CK}")"
@@ -326,15 +328,15 @@ selftest() {
   # judge_deny（D）: 正しい形・増えた／減った例外・形の変化・allow や clarify への LGPL・NCSA
   local b1 b2 bh bt
   bh=$'[licenses]\nallow = [\n    "MIT",\n]\n\n# note'
-  b1=$'[[licenses.exceptions]]\ncrate = "r-efi@=6.0.0"\nallow = ["LGPL-2.1-or-later"]'
+  b1=$'[[licenses.exceptions]]\ncrate = "r-efi@=7.2.0"\nallow = ["LGPL-2.1-or-later"]'
   b2=$'[[licenses.exceptions]]\ncrate = "libfuzzer-sys@=0.4.13"\nallow = ["NCSA"]'
   bt=$'[bans]\nwildcards = "deny"'
   base="${bh}"$'\n'"${b1}"$'\n\n'"${b2}"$'\n\n'"${bt}"
   dexpect S27 0 "" "${base}"
   dexpect S28 0 $'D1\nD3\nD4' "${base}"$'\n\n[[licenses.exceptions]]\ncrate = "other"\nallow = ["LGPL-2.1-or-later"]'
   dexpect S29 0 $'D1\nD3' "${base}"$'\n[[licenses.exceptions]]\ncrate = "x"\nallow = ["MIT"]'
-  dexpect S30 0 "D3" "${base/@=6.0.0/@6.0.0}"
-  dexpect S31 0 "D3" "${base/@=6.0.0/}"
+  dexpect S30 0 "D3" "${base/@=7.2.0/@7.2.0}"
+  dexpect S31 0 "D3" "${base/@=7.2.0/}"
   dexpect S32 0 "D3" "${base/'allow = ["LGPL-2.1-or-later"]'/'allow = ["LGPL-2.1-or-later", "GPL-3.0-only"]'}"
   dexpect S33 0 "D4" "${base/'    "MIT",'/'    "MIT",
     "LGPL-2.1-or-later",'}"
@@ -353,7 +355,7 @@ selftest() {
   dexpect S91 0 $'D1\nD3\nD9' "${base}"$'\n\n'"${b2}"
   # crate 行と allow 行の組の取り違えは、数が全部合うので D3 だけが止める
   local x1 x2
-  x1=$'[[licenses.exceptions]]\ncrate = "r-efi@=6.0.0"\nallow = ["NCSA"]'
+  x1=$'[[licenses.exceptions]]\ncrate = "r-efi@=7.2.0"\nallow = ["NCSA"]'
   x2=$'[[licenses.exceptions]]\ncrate = "libfuzzer-sys@=0.4.13"\nallow = ["LGPL-2.1-or-later"]'
   dexpect S96 0 "D3" "${bh}"$'\n'"${x1}"$'\n\n'"${x2}"$'\n\n'"${bt}"
   # judge_scope（M1）: fuzz の workspace の外に現れたら違反
@@ -389,8 +391,8 @@ selftest() {
     log "error: cannot create selftest dir; cannot inspect"
     exit 2
   }
-  mkfix "${f}/q1" q1 0.1.0 MIT ../r1 && mkfix "${f}/r1" r-efi 6.0.0 "${TRI}" -
-  mkfix "${f}/q2" q2 0.1.0 MIT ../r2 && mkfix "${f}/r2" r-efi 6.0.0 "LGPL-2.1-or-later" -
+  mkfix "${f}/q1" q1 0.1.0 MIT ../r1 && mkfix "${f}/r1" r-efi 7.2.0 "${TRI}" -
+  mkfix "${f}/q2" q2 0.1.0 MIT ../r2 && mkfix "${f}/r2" r-efi 7.2.0 "LGPL-2.1-or-later" -
   mkfix "${f}/q3" q3 0.1.0 MIT - || exit 2
   for i in q1 q2 q3; do
     (cd "${f}/${i}" && cargo generate-lockfile --offline >/dev/null 2>&1) || {
@@ -413,22 +415,22 @@ selftest() {
   unset -f cargo
   rc=0
   out="$(judge_meta "${f}/q1.json")" || rc=$?
-  expect S39 0 "L2 r-efi 6.0.0" "${rc}" "${out}"
+  expect S39 0 "L2 r-efi 7.2.0" "${rc}" "${out}"
   rc=0
   out="$(judge_meta "${f}/q2.json")" || rc=$?
-  expect S40 0 $'L2 r-efi 6.0.0\nL3 r-efi 6.0.0' "${rc}" "${out}"
+  expect S40 0 $'L2 r-efi 7.2.0\nL3 r-efi 7.2.0' "${rc}" "${out}"
   rc=0
   out="$(judge_meta "${f}/q3.json")" || rc=$?
   expect S41 0 "" "${rc}" "${out}"
   rc=0
   out="$(judge_lock "${f}/q2/Cargo.lock")" || rc=$?
-  expect S42 0 $'K2 r-efi 6.0.0\nK3 r-efi 6.0.0' "${rc}" "${out}"
+  expect S42 0 $'K2 r-efi 7.2.0\nK3 r-efi 7.2.0' "${rc}" "${out}"
   # judge_deny（D6）: コメント以外の行のバックスラッシュ（"\u004cGPL…" の形の逃げ）。コメント行のものは読まない。
   dexpect S43 0 "D6" "${base/'    "MIT",'/'    "\u004cGPL-2.1-or-later",'}"
   dexpect S44 0 "" "${base/'# note'/'# note \u004c'}"
   # パイプの途中（sort）の失敗は検査不能（2）。関数 sort が PATH の sort より先に使われる。
-  printf '%s\n' "$(pkj r-efi 6.0.0 "${T}" "${TRI}")" | jq -cs '{packages: .}' >"${WORK}/m.json"
-  printf '%s\n' "$(lockpkg r-efi 6.0.0 "${T}" "${CK}")" >"${WORK}/l.lock"
+  printf '%s\n' "$(pkj r-efi 7.2.0 "${T}" "${TRI}")" | jq -cs '{packages: .}' >"${WORK}/m.json"
+  printf '%s\n' "$(lockpkg r-efi 7.2.0 "${T}" "${CK}")" >"${WORK}/l.lock"
   printf '%s\n' "${base}" >"${WORK}/d.toml"
   rc=0
   (
@@ -459,7 +461,7 @@ selftest() {
   expect S47 2 "" "${rc}" ""
   # judge_licenses（D7・D8）: 今の deny.toml と同じ形の見本。削除・並べ替えは見ない
   local lb la
-  lb=$'[graph]\nall-features = true\n\n[advisories]\nignore = []\n\n[licenses]\n# c\nallow = [\n    "MIT",\n    "Apache-2.0 WITH LLVM-exception",\n    "BSL-1.0",\n]\nconfidence-threshold = 0.8\n\n[[licenses.exceptions]]\ncrate = "r-efi@=6.0.0"\nallow = ["LGPL-2.1-or-later"]\n\n[bans]\ndeny = [{ crate = "rsa", reason = "x" }]\n\n[sources]\nallow-registry = ["https://example.invalid"]\nallow-git = []'
+  lb=$'[graph]\nall-features = true\n\n[advisories]\nignore = []\n\n[licenses]\n# c\nallow = [\n    "MIT",\n    "Apache-2.0 WITH LLVM-exception",\n    "BSL-1.0",\n]\nconfidence-threshold = 0.8\n\n[[licenses.exceptions]]\ncrate = "r-efi@=7.2.0"\nallow = ["LGPL-2.1-or-later"]\n\n[bans]\ndeny = [{ crate = "rsa", reason = "x" }]\n\n[sources]\nallow-registry = ["https://example.invalid"]\nallow-git = []'
   lexp() {
     local id="$1" rc="$2" want="$3" got grc=0 f="${WORK}/j.toml"
     printf '%s\n' "$4" >"${f}"
@@ -548,7 +550,7 @@ licenses = 1'}"
     done
   done
   selftest_manifests
-  log "selftest ok (S1-S103, E1 x 72)"
+  log "selftest ok (S1-S104, E1 x 72)"
 }
 
 # G1 の自己試験。使い捨ての git repo と path だけの workspace で、本物の git・cargo metadata を使う。

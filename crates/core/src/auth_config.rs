@@ -13,7 +13,7 @@
 //! （`std::time::Duration`）は仮称・〔提案〕で、人の確認待ち（spec に定めが無い）。根拠の行は検討中のものを含み、
 //! この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
-//! TODO(#5293): 全項目の一覧（`HOST-18`）。
+//! 境界と関係式を持つ全項目の一覧（`HOST-18`）は `docs/records/task-726-config-items.md`。
 //! TODO(#5294): `validate`・`ValidConfig`・`ConfigError` と未設定の拒否。ここでは作らない
 //! （検査を通らない `ValidConfig` の構築経路を 0 件に保つため。`HOST-17`）。
 //! TODO(#5295): 時間の境界と関係式（`R ≥ F ≥ B`・有効期間 ≥ 周期）。
