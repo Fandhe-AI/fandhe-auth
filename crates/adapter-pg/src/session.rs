@@ -9,8 +9,8 @@ use std::fmt;
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
@@ -106,6 +106,15 @@ const REAUTH: &str = "WITH upd AS (\
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
     SELECT upd.row_id, k, $2 FROM upd CROSS JOIN unnest($3::text[]) AS k";
 
+/// 引き継ぐ再認証の値の入れ替えと記録を 1 文で書く。替えるのはハッシュと `auth_time`（小さくしない）だけ（SESS-12・SESS-18）。
+/// 提示値の鍵が条件なので、旧い値の 2 回目は 0 行。新旧が同じ鍵も 0 行（旧い値が残る成功を作らない）。
+const RENEW: &str = "WITH upd AS (\
+    UPDATE auth_sessions SET session_id_sha256 = $2, auth_time_ms = GREATEST(auth_time_ms, $3) \
+    WHERE session_id_sha256 = $1 AND $2::bytea <> $1::bytea \
+    AND revoked_at_ms IS NULL AND $3 < expires_at_ms RETURNING row_id) \
+    INSERT INTO session_change_records (session_row_id, kind, at_ms) \
+    SELECT upd.row_id, k, $3 FROM upd CROSS JOIN unnest($4::text[]) AS k";
+
 /// 読み取り専用。未失効かつ期限内の行だけ（AUDB-16）。
 const READ_AUTH: &str = "SELECT auth_time_ms, scope FROM auth_sessions \
     WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms";
@@ -164,14 +173,9 @@ pub(crate) fn presented_session_id(presented: &PresentedSession) -> SessionId {
 ///
 /// `presented_session_id` と同じ値になる（`SHA-256(hex(値の SHA-256))`）ので、作った行は提示値から既存の経路で引ける。
 /// 値と `SessionId` の関係（未決。TASK-213）を決めるものではない。平文も平文の 16 進も保存しない（SESS-2・SECR-23）。
-fn row_key_from_value_hash(hash: &SessionRecord) -> Vec<u8> {
+fn row_key_from_value_hash(hash: &SessionValueHash) -> Vec<u8> {
     // SECR-16: expose はハッシュ化の直前だけ。
-    let hex: String = hash
-        .value_hash()
-        .expose()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex: String = hash.expose().iter().map(|b| format!("{b:02x}")).collect();
     ring::digest::digest(&ring::digest::SHA256, hex.as_bytes())
         .as_ref()
         .to_vec()
@@ -180,7 +184,7 @@ fn row_key_from_value_hash(hash: &SessionRecord) -> Vec<u8> {
 /// [`INSERT_SESSION`] の束縛。`names` は記録の種別名。
 fn insert_query(row: &SessionRecord, names: Vec<String>) -> Query<'static, Postgres, PgArguments> {
     sqlx::query(INSERT_SESSION)
-        .bind(row_key_from_value_hash(row))
+        .bind(row_key_from_value_hash(row.value_hash()))
         .bind(row.lineage().as_bytes().to_vec())
         .bind(row.created_at_ms())
         .bind(row.auth_time_ms())
@@ -452,6 +456,39 @@ impl SessionStore for PgSessionStore {
         record: Recorded<SessionRecord>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         self.rotate_with(presented, record, Default::default())
+    }
+
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let old_key = session_id_sha256(&presented_session_id(presented));
+        let (change, records) = renewal.into_parts();
+        let new_key = row_key_from_value_hash(change.value_hash());
+        let at_ms = change.at_ms();
+        let names: Option<Vec<String>> = records
+            .iter()
+            .map(|r| kind_name(r.kind()).map(str::to_owned))
+            .collect();
+        async move {
+            // HOST-12・HOST-11: 未知の種別・記録 0 件は DB に触れず失敗にする。
+            let names = names.ok_or(StoreError::Unknown)?;
+            let n = names.len();
+            if n == 0 {
+                return Err(StoreError::Unknown);
+            }
+            sqlx::query(RENEW)
+                .bind(old_key)
+                .bind(new_key)
+                .bind(at_ms)
+                .bind(names)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))
+                .and_then(|r| recorded_update_from_rows(r.rows_affected(), n))
+        }
     }
 
     fn authenticate_session(
@@ -912,6 +949,31 @@ mod tests {
         }
         assert!(ASSIGN_SCOPE.contains("scope IS NULL"));
         assert!(!READ_AUTH.contains("UPDATE"));
+    }
+
+    #[test]
+    fn renew_sql_changes_only_value_hash_and_auth_time() {
+        let set = RENEW
+            .split("SET ")
+            .nth(1)
+            .unwrap()
+            .split(" WHERE")
+            .next()
+            .unwrap();
+        assert_eq!(
+            set,
+            "session_id_sha256 = $2, auth_time_ms = GREATEST(auth_time_ms, $3)"
+        );
+        for cond in [
+            "session_id_sha256 = $1",
+            "$2::bytea <> $1::bytea",
+            "revoked_at_ms IS NULL",
+            "$3 < expires_at_ms",
+        ] {
+            assert!(RENEW.contains(cond), "{cond}");
+        }
+        assert!(!RENEW.contains("now()"));
+        assert!(!RENEW.contains(';'));
     }
 
     #[test]
