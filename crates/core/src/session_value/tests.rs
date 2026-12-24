@@ -404,7 +404,10 @@ mod create {
         let store = Fake::new(Ok(()));
         for (created, lifetime_ms) in [(i64::MAX, 1), (i64::MAX - 86_400_000 + 1, 86_400_000)] {
             let r = create(&store, &FailingRng, created, lifetime_ms);
-            assert!(r.err() == Some(SessionCreateError::Window), "window");
+            assert!(
+                r.err() == Some(SessionCreateError::ExpiryOverflow),
+                "expiry overflow"
+            );
         }
         assert!(store.seen.lock().unwrap().is_empty(), "store untouched");
     }

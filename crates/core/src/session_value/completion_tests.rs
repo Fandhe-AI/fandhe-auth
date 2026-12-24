@@ -847,7 +847,7 @@ fn another_principals_presented_session_is_revoked() {
 }
 
 #[test]
-fn rng_failure_and_inverted_window_keep_the_old_session() {
+fn rng_failure_and_expiry_overflow_keep_the_old_session() {
     let model = Model::default();
     let old = foreign_value(64);
     model.add(&old, 1, EXPIRY, false);
@@ -858,7 +858,7 @@ fn rng_failure_and_inverted_window_keep_the_old_session() {
             100,
             SessionCreateError::Random(RngError::Unavailable),
         ),
-        (&fixed, i64::MAX, SessionCreateError::Window),
+        (&fixed, i64::MAX, SessionCreateError::ExpiryOverflow),
     ];
     for (rng, at_ms, want) in cases {
         let r = run(

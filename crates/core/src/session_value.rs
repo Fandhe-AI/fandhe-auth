@@ -107,7 +107,7 @@ pub(crate) fn session_value_hash(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionCreateError {
     /// 期限の時刻を表せない（桁あふれ）。乱数もストアも使わずに拒否する（fail-closed）。
-    Window,
+    ExpiryOverflow,
     /// 乱数の失敗。ストアは呼ばない（`HOST-2`）。
     Random(RngError),
     /// 新しい行の保存（旧いセッションがあれば失効を含む）の拒否・失敗。再試行しない（`AUDB-28`・`AUDB-30`）。
@@ -132,7 +132,7 @@ fn prepare_session(
     let expires_at_ms = login
         .lifetime
         .expires_at_ms(login.completed_at_ms)
-        .ok_or(SessionCreateError::Window)?;
+        .ok_or(SessionCreateError::ExpiryOverflow)?;
     let mut issued = issue_session_value(rng, sha).map_err(SessionCreateError::Random)?;
     // 平文は 1 回だけ取り出せる。到達しない `None` は値を作らず失敗に畳む（fail-closed）。
     let plaintext = issued
