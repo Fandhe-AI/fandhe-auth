@@ -83,6 +83,16 @@ fn values_outside_existing_checks_are_rejected() {
 
     let cases = [
         (
+            complete().with_status_probe_interval(Duration::ZERO),
+            "status_probe_interval",
+            TooShort,
+        ),
+        (
+            complete().with_status_probe_interval(Duration::from_micros(999)),
+            "status_probe_interval",
+            TooShort,
+        ),
+        (
             complete().with_status_snapshot_max_age(MINUTE / 2),
             "status_snapshot_max_age",
             TooShort,
