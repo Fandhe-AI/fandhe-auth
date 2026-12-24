@@ -357,6 +357,8 @@ mod encoding_negative_tests;
 #[cfg(test)]
 mod exp_boundary_tests;
 #[cfg(test)]
+mod external_iss_tests;
+#[cfg(test)]
 mod external_typ_tests;
 #[cfg(test)]
 mod forbidden_header_tests;
