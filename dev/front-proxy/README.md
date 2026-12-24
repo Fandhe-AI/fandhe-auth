@@ -54,6 +54,7 @@ ss -ltn | grep -E ':(18080|18081|18090|18091|1844[3-6]) '
 ```bash
 repo=$(git rev-parse --show-toplevel)
 pkg=$(mktemp -d)   # 展開先
+unset work         # 引き継いだ値を手順 6 で消さない
 ```
 
 ### 手順 2
@@ -75,7 +76,7 @@ dpkg-deb -f "$pkg"/libnss3-tools_*.deb Version
 
 ### 手順 3
 
-結合の確かめを流す。期待は終了コード 0 で、最後の行が `check-connect: 29 checks, 0 unexpected`（件数は 2026-12-24 時点）。
+結合の確かめを流す。期待は終了コード 0 で、`exit=0` の直前の行が `check-connect: 29 checks, 0 unexpected`（件数は 2026-12-24 時点）。
 
 ```bash
 "$repo/dev/front-proxy/check-connect.sh" "$ngx"; echo "exit=$?"
@@ -83,7 +84,7 @@ dpkg-deb -f "$pkg"/libnss3-tools_*.deb Version
 
 ### 手順 4
 
-ブラウザの確かめを流す。期待は終了コード 0 で、最後の行が `check-browser: 21 checks, 0 unexpected`（件数は 2026-12-24 時点）。合否は件数でなく、終了コードと `0 unexpected` で見る。
+ブラウザの確かめを流す。期待は終了コード 0 で、`exit=0` の直前の行が `check-browser: 21 checks, 0 unexpected`（件数は 2026-12-24 時点）。合否は件数でなく、終了コードと `0 unexpected` で見る。
 
 ```bash
 "$repo/dev/front-proxy/check-browser.sh" "$ngx" "$chrome" "$certutil"; echo "exit=$?"
