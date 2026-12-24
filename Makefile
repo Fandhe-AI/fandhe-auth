@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help scan-report jwt-accept doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps core-deps secret-deps core-calls db-deps sign-deps db-writes storage-api sql-embed secret-expose set-cookie console-iso no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry deny-settings crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count spec-check
+.PHONY: help scan-report jwt-accept doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps core-deps secret-deps core-calls db-deps sign-deps plugin-sdk db-writes storage-api sql-embed secret-expose set-cookie console-iso no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry deny-settings crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count spec-check
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -30,7 +30,7 @@ setup: ## Git hooks を有効化し .env を雛形から作成する（再実行
 check: ## editorconfig-checker + shellcheck + 暗号の自作の走査（crypto-scan）+ ci-complete の needs の検査（ci-needs）+ 秘密値の型の実装の数の走査（secret-impl）+ 契約テストの語・契約 trait の crate の SQL／ロック／誤りコード・汎用 CRUD の trait の走査（db-contract）+ 監査の記録の内部 ID の走査（audit-ids）+ 表への書き込みの走査（db-writes）+ 試験用の経路と入力の経路の走査（test-paths）+ 認証コアの直接の呼び出しの走査（core-calls）+ ブラウザ側のストレージ API の使用の走査（storage-api）+ 値の SQL への埋め込みの走査（sql-embed）+ 秘密値の取り出しの呼び出し箇所と一覧の照合（secret-expose）+ Set-Cookie を組み立てる箇所の走査（set-cookie）+ console の分離の走査（console-iso）（ソースは変更しない）。直接: scripts/check.sh
 	@scripts/check.sh
 
-test-hooks: ## scripts/hooks/ のフックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps（python3 の tomllib も要る）と part 12 の lib-deps（secret-deps の試験は python3 も要る）と part 22 の db-deps と part 36 の sign-deps と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）。直接: scripts/hooks/test-hooks.sh
+test-hooks: ## scripts/hooks/ のフックスクリプト自体の回帰テスト（bash + git が基本。part 7 の crate-deps（python3 の tomllib も要る）と part 12 の lib-deps（secret-deps の試験は python3 も要る）と part 22 の db-deps と part 36 の sign-deps と part 38 の plugin-sdk と part 21 の non-exhaustive（clippy も要る）だけ cargo、part 13 の ci-timing と part 15 の pr-base-check だけ jq が要り、無ければローカルは SKIP、CI では失敗）。直接: scripts/hooks/test-hooks.sh
 	@scripts/hooks/test-hooks.sh
 
 # secret-scan は暫定の名前（人が確定する）。scripts/secret-scan-ci.sh（--tracked --summary と scan-canary 相当）は CI の secret scan ジョブが呼ぶ（#51。TASK-6）。
@@ -52,7 +52,7 @@ fmt: ## rustfmt で整形を適用する（ソースを書き換える）。直�
 	@cargo fmt --all
 
 # CI の lint ジョブがこれを呼ぶ（TASK-6）。clippy の警告・整形の差分は非 0 で失敗する。
-lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ ライセンスの例外 2 件（r-efi・libfuzzer-sys）の前提の検査（license-exceptions）+ deny.toml の設定の値の検査（deny-settings）+ 認証コアの禁止の依存の検査（core-deps）+ 秘密値の型の crate の依存と参照の検査（secret-deps）+ 署名鍵の部品の HTTP の枠組みへの依存の検査（sign-deps）（ソースは変更しない）。直接: scripts/lint.sh
+lint: ## rustfmt の差分検査 + clippy -D warnings + crate 間の依存の向き + vendored 検査 + 本体の禁止の依存の検査 + DB 実装への依存の検査（db-deps）+ openssl の根・直接宣言・JWT の backend・JWT の feature の検査（ssl-roots・ssl-direct・jwt-backend・jwt-features。rsa-absent は cargo-deny が要るため CI の別 step）+ ライセンスの例外 2 件（r-efi・libfuzzer-sys）の前提の検査（license-exceptions）+ deny.toml の設定の値の検査（deny-settings）+ 認証コアの禁止の依存の検査（core-deps）+ 秘密値の型の crate の依存と参照の検査（secret-deps）+ 署名鍵の部品の HTTP の枠組みへの依存の検査（sign-deps）+ 共通部品の接続先ごとの SDK への依存の検査（plugin-sdk）（ソースは変更しない）。直接: scripts/lint.sh
 	@scripts/lint.sh
 
 crate-deps: ## crate 間の依存の向きの検査（許可表との照合）。直接: scripts/check-crate-deps.sh
@@ -81,6 +81,10 @@ db-deps: ## RP 向け・共有型・frontend の crate と契約テストの本�
 # sign-deps は暫定の名前（人が決める）。TASK-792 (1/6)・SIGN-62。cargo が要り check には入れない。lint の末尾から呼ばれる。
 sign-deps: ## 署名鍵の部品を持つ crate の依存に HTTP の枠組みが 0 件かの検査（cargo tree。全 feature。自己試験つき。検査のみ）。直接: scripts/check-sign-deps.sh
 	@scripts/check-sign-deps.sh
+
+# plugin-sdk は暫定の名前（人が決める）。TASK-739 (8/10)・PLG-27。cargo が要り check には入れない。lint の末尾から呼ばれる。
+plugin-sdk: ## OIDC 共通部品の依存に接続先ごとの SDK が 0 件かの検査（cargo tree。全 feature・dev を含む。自己試験つき。検査のみ）。直接: scripts/check-plugin-sdk.sh
+	@scripts/check-plugin-sdk.sh
 # db-writes は暫定の名前（人が確定する）。TASK-663 (3/4)・DPOL-7。check から呼ばれる（4/4）。
 db-writes: ## RP 向け・共有型・frontend の crate に表への書き込み（SQL の書き込み・DDL）とストレージ契約の名指しが無い（0 件）ことの走査（陰性対照つき。検査のみ）。直接: scripts/check-db-writes.sh
 	@scripts/check-db-writes.sh
