@@ -583,7 +583,8 @@ nt_run() { # <名前> <期待の終了コード> <引数（- は無し）> [env.
     AUDIT_STAGE=audit AUDIT_TARGET="${nt_c40}" AUDIT_DB_COMMIT="${nt_c40}" AUDIT_FETCHED_AT=2026-12-22T00:00:00Z \
     AUDIT_CHECKS=root/advisories:findings:1:RUSTSEC-2021-0003 AUDIT_DRILL=false ${@+"$@"} "${HOOK_BASH}" "${sa_scripts}/notify-scheduled-audit.sh"
   [ "${arg}" = "-" ] || set -- "$@" "${arg}"
-  "$@" > "${sa_out}" 2>&1 || rc=$?
+  "$@" > "${sa_out}" 2> "${nt_dir}/stderr" || rc=$?
+  cat "${nt_dir}/stderr" >> "${sa_out}"
   ok "notify: ${name} exits ${want}" test "${rc}" -eq "${want}"
 }
 nt_posts() { ok "notify: $1" test "$(cat "${nt_dir}/posts")" = "$2"; }
@@ -663,7 +664,7 @@ nt_posts "the comment run still comments" "repos/o/r/issues/7/comments"
 ok "notify: assigns before commenting" test "$(grep -- '-X POST' "${nt_dir}/calls" | awk '{print $4}' | tr '\n' ' ')" = "repos/o/r/issues/7/assignees repos/o/r/issues/7/comments "
 nt_run "a failed assignment on a comment run" 0 - "${nt_ok[@]}" FAKE_ASSIGN_FAIL=1
 nt_posts "a failed assignment does not stop the comment" "repos/o/r/issues/7/comments"
-has "a failed assignment is logged on a comment run" "::warning::notify-scheduled-audit: could not assign Fandhe-Nancy"
+has "a failed assignment is logged on a comment run" "::warning::notify-scheduled-audit: could not assign Fandhe-Nancy to issue #7;"
 nt_run "an unassigned issue in dry-run" 0 --dry-run
 nt_assigns "dry-run assigns nothing" ""
 has "dry-run: the pending assignment is shown" "notify-scheduled-audit: dry-run: assign Fandhe-Nancy (issue: 7)"
@@ -780,16 +781,17 @@ nt_run "a failed write" 2 - FAKE_GH_POST_FAIL=1
 lacks "failed write: no success line" "created"
 nt_assigns "a failed create assigns nothing" ""
 # 担当者を付けられないときも知らせは作り、終了コードは 0 のまま、固定の警告だけを残す
-nt_fail_assign() { # <名前> <env>
+nt_fail_assign() { # <名前> <env> <警告の中の宛先>
   nt_run "$1" 0 - "$2"
   nt_posts "$1: the issue is still created" "repos/o/r/issues"
-  has "$1: logged" "::warning::notify-scheduled-audit: could not assign Fandhe-Nancy"
+  has "$1: logged" "::warning::notify-scheduled-audit: could not assign Fandhe-Nancy to $3;"
   lacks "$1: no success line" "notify-scheduled-audit: assigned"
+  ok "notify: $1: the warning is on stdout" test -z "$(grep -F -- '::warning::' "${nt_dir}/stderr" || true)"
   lacks "$1: the gh error is not shown" "secret-looking"
 }
-nt_fail_assign "assignment call fails" FAKE_ASSIGN_FAIL=1
-nt_fail_assign "assignment silently ignored" FAKE_ASSIGN_RESULT=false
-nt_fail_assign "create response without a number" "FAKE_CREATE_RESULT=null https://example.invalid/1"
+nt_fail_assign "assignment call fails" FAKE_ASSIGN_FAIL=1 "issue #1"
+nt_fail_assign "assignment silently ignored" FAKE_ASSIGN_RESULT=false "issue #1"
+nt_fail_assign "create response without a number" "FAKE_CREATE_RESULT=null https://example.invalid/1" "the issue"
 nt_run "an invalid repository" 2 - 'REPOSITORY=o/r?x=1'
 nt_run "an invalid run id" 2 - RUN_ID=0
 nt_run "an unknown argument" 2 --force

@@ -191,7 +191,9 @@ gh_write() {
 # assign <issue の番号> : 担当者を付ける。失敗しても知らせは止めない（固定の警告だけ。応答の本文・エラーはログに出さない）。
 # この API は、割り当てられない login を黙って無視して成功を返すことがあるため、応答の担当者の一覧に入ったことまで確かめる。
 assign() {
-  local result=""
+  local result="" target="the issue"
+  # 警告に出すのは、形を確かめた番号だけ。
+  [[ "$1" =~ ^[1-9][0-9]*$ ]] && target="issue #$1"
   if [[ "$1" =~ ^[1-9][0-9]*$ ]] &&
     printf '{"assignees":["%s"]}\n' "${ASSIGNEE}" > "${tmp_dir}/assign.json" &&
     result="$(gh api -X POST "repos/${REPOSITORY}/issues/$1/assignees" --input "${tmp_dir}/assign.json" \
@@ -199,7 +201,7 @@ assign() {
     [ "${result}" = "true" ]; then
     echo "notify-scheduled-audit: assigned ${ASSIGNEE}"
   else
-    echo "::warning::notify-scheduled-audit: could not assign ${ASSIGNEE} to the issue; the notification may not reach anyone" >&2
+    echo "::warning::notify-scheduled-audit: could not assign ${ASSIGNEE} to ${target}; the notification may not reach anyone"
   fi
 }
 
