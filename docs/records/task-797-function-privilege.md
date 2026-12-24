@@ -163,7 +163,7 @@ sub-issue の題名・条件は目安で、正は spec。
 | (4) | V4 | `revoke_omissions_are_detected` |
 
 - 試験は全て `crates/adapter-pg/tests/function_privilege_pg.rs`（層 B。正の確かめ）。層 A（`src/ddl_function_privilege.rs`。`make test`）は発見的な補助で、単独では割り当ての充足に数えない。
-- 層 B の入口は `make it-db`（手で起動）。`every_install_fn_is_in_the_list` は Docker が要らず `make test` でも流れる。
+- 層 B の入口は `make it-db`（手で起動）。`every_install_fn_is_in_the_list` は Docker が要らず、`make it-db` ではなく `make test`（CI の `build-test`）で流れる。
   CI の DB ジョブへの搭載と、集約・ウィンドウの関数の追加は #7753 で行う（この節を書いた 2026-12-24 の時点で未マージ）。
   それまで、V3 の「足す・変えるたびに流す」は、層 B については手で起動する運用に依る。
 - 参照実装の定義が作る関数は 0 件である。V1 の 0 件だけを根拠にせず、V4 の検知とあわせて見る（`AUDB-6`）。
