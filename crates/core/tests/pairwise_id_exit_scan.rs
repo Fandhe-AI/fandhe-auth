@@ -1,7 +1,7 @@
 //! 保存した `sub`・`sid` を外へ返す口が増えていないことの走査（`TASK-707` 6/8。`AUDB-72`・`AAUD-42`・`CLM-41`）。Docker 不要。
 //!
 //! 範囲は `crates/*/src/` の全ファイル（`#[cfg(test)]` も含む）。固定の表との照合で、外す口は置かない。
-//! E1 値と鍵の型を名指すファイル。E2 値を返す関数。E3 値を受ける関数（値の型の `self` も）。E4 まとめて返す形・変換と、値・鍵・store の別名、それらを型に名指す `static`／`const`。
+//! E1 値・鍵の型か `PairwiseIdStore` を名指すファイル。E2 値を返す関数。E3 値を受ける関数（値の型の `self` も）。E4 まとめて返す形・変換と、値・鍵・store の別名、それらを型に名指す `static`／`const`。
 //! E5 外から呼べる関数の名前。E6 鍵の型か `PairwiseIdStore` を受ける関数（引数・型引数の境界・`where`・囲む `impl`／`trait` の頭）。
 //! `TASK-708` で呼び出し元を結線するときは E1 と E6 の表を意図して更新する（E2〜E5 は緩めない）。
 //!
@@ -331,7 +331,8 @@ fn parse(t: &[String]) -> Result<Parsed, String> {
             };
             if let Some(p) = for_at
                 && has(header, &sensitive)
-                && !header[..p].iter().any(|x| x == "Debug")
+                // 除くのは実装する trait が `Debug` のときだけ（型引数の境界の `Debug` は見ない）。
+                && header[..p].last().is_none_or(|x| x != "Debug")
             {
                 let named = header.iter().find(|x| sensitive.contains(&x.as_str()));
                 out.conversions
@@ -728,6 +729,17 @@ fn scan_flags_synthetic_exits() {
     assert_eq!(with(PG, display), [format!("E4 {PG} impl PairwiseSub")]);
     let from = "impl From<PairwiseSidKey> for String {}\n";
     assert_eq!(with(PG, from), [format!("E4 {PG} impl PairwiseSidKey")]);
+    // 型引数の境界の `Debug` は除外の理由にしない。
+    for extra in [
+        "impl<T: std::fmt::Debug> From<PairwiseSub> for W<T> {}\n",
+        "impl<T: core::fmt::Debug> Shown<T> for PairwiseSub {}\n",
+    ] {
+        assert_eq!(
+            with(PG, extra),
+            [format!("E4 {PG} impl PairwiseSub")],
+            "{extra}"
+        );
+    }
     let derive = "#[derive(Debug, Serialize)]\nstruct SidClientId(String);\n";
     assert_eq!(with(PG, derive), [format!("E4 {PG} derive SidClientId")]);
     let cfg_derive = "#[cfg_attr(unix, derive(Serialize))]\nstruct PairwiseSid(String);\n";
