@@ -3,6 +3,7 @@
 # 入口は `make console-iso` と `make check`。発見的な走査で、人のレビュー（TASK-83）の代わりにならず、確定にしない（CG-2・ACPT-7）。
 # 区分（EXCLUDED・REFERENCE・NAME_REFERENCE）と語は Claude の案で、人が決める。表に無い member は検査対象（本番）。
 # 検査を外す引数・環境変数・除外の一覧は作らない（DPOL-30〜32）。C2・C3 は期待する名前の集合を固定で持つ。
+# C2 は別に、通知のクレーム名 1 つだけを完全一致で認める（RVPG-13・Issue #1265 の 2026-12-24 の決定）。
 # 規則: T1 5 つの表名の SQL の参照 / N1・N2 stub の名前（全文・Cargo.toml）/ D1〜D3 stub への依存 /
 #   C1 会話 session の語 / C2 `sid` でないセッションの識別子の名前の文字列 /
 #   C3 `sid`・`session_value` でない、生の型で受ける識別子の欄・引数。
@@ -105,6 +106,8 @@ RAW_FIELD = re.compile(
 ID_SEGMENTS = {"sid", "sids", "session", "sessions"}
 C2_ALLOWED = frozenset({"sid"})
 C3_ALLOWED = frozenset({"sid", "session_value"})
+# C2 で認めるだけで、走査の起点にはしない名前（通知のクレーム名。RVPG-13・#1265）。文字列の全体が一致する形だけ。
+C2_PERMITTED = frozenset({"/claims/sessions"})
 TEST_FILE = re.compile(r"(?:^|/)(?:tests/|tests\.rs$|test_[^/]*$)|_tests?\.rs$|_test_support\.rs$")
 # 走査の起点。core の定義が消えたら、空振りを合格にせず検査不能にする。
 ANCHORS = (
@@ -285,7 +288,7 @@ def text_hits(text):
     return hits
 
 
-def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE, allowed=(C2_ALLOWED, C3_ALLOWED)):
+def inspect(root, files, excluded=EXCLUDED, reference=REFERENCE, allowed=(C2_ALLOWED | C2_PERMITTED, C3_ALLOWED)):
     """戻り値は (違反の行, 参考の行, 件数の dict)。検査できなければ Cannot。"""
     for p in files:
         if any(ord(c) < 32 or ord(c) == 127 for c in p):
@@ -622,6 +625,16 @@ def selftest_ids():
             ("plural", 'h("session_ids");'), ("plural-camel", 'h("sessionIds");'), ("sids", 'h("sids");'),
             ("sids-camel", 'h("opSids");')):
         expect("C2 " + label, src(body), 1, "C2")
+    # 通知のクレーム名は完全一致だけ認める。似た名前は違反のまま。
+    expect("neg notice claim", src('const N: &str = "/claims/sessions"; h("{\\"/claims/sessions\\":1}");'), 0)
+    for name in (
+            "/claims/session", "claims/sessions", "sessions", "/claims/sessions_id", "/claims/Sessions",
+            "x/claims/sessions", "/x/claims/sessions", "//claims/sessions"):
+        expect("C2 near notice claim " + name, src('h("%s");' % name), 1, "C2")
+    # 認める名前は、`sid` の起点の代わりにならない。
+    f = fixture()
+    f[ANCHOR_FILE] = f[ANCHOR_FILE].replace('"sid"', '"/claims/sessions"')
+    expect("notice claim is not the sid anchor", f, 2)
     expect("C2 json", dict(fixture(), **{"crates/core/src/x.json": '{"session_key": 1}\n'}), 1, "C2")
     for label, body in (
             ("string", "struct S { session_id: String }"), ("option", "fn f(session_ref: Option<&'a str>) {}"),
