@@ -1,6 +1,6 @@
 //! 墓標の台帳の型と操作の固定の列挙の確認（AUDB-68。名前は仮称で人の確認待ち）。
 //!
-//! 走査は `src/db_contract.rs` と `src/db_contract/*.rs` の `//` の行と 末尾の試験 module を除いた部分の文字列の照合で、
+//! 走査は `src/db_contract.rs` と `src/db_contract/*.rs` の `//` の行と末尾の試験 module を除いた部分の文字列の照合で、
 //! マクロ生成は見えない。対象が 0 件・見出しが無い形は失敗にする。
 //! 〔仮想〕の確認で、AUDB-68 を確定にせず（ACPT-7・CG-2）、人のセキュリティレビュー（TASK-83）の代わりにならない。
 
@@ -107,7 +107,11 @@ fn check(files: &[(String, String)]) -> Result<(), String> {
         }
     }
     if names(&store) != LEDGER_OPS || names(&app) != APPLICATION_OPS {
-        return Err(format!("L1: 操作の列挙が違う {:?}", names(&store)));
+        return Err(format!(
+            "L1: 操作の列挙が違う TombstoneLedger={:?} LedgerApplicationStore={:?}",
+            names(&store),
+            names(&app)
+        ));
     }
     // L3: 契約の全体で、台帳へ書く・番号を採る別の口が無い（同じ名前の 2 つ目の宣言も数える）。
     let appends = files
@@ -178,6 +182,14 @@ fn scan_detects_violations() {
     const HEAD: &str = "    fn last_ledger_seq(";
     let extra = mutated(HEAD, &format!("    fn fourth(&self);\n{HEAD}"));
     assert!(violation(&extra).starts_with("L1"));
+
+    const APP_HEAD: &str = "    fn applied_ledger_seq(";
+    let app_extra = mutated(APP_HEAD, &format!("    fn extra(&self);\n{APP_HEAD}"));
+    let reason = violation(&app_extra);
+    assert!(
+        reason.starts_with("L1") && reason.contains("extra"),
+        "{reason}"
+    );
 
     let upd = mutated(HEAD, &format!("    fn update_ledger_entry(&self);\n{HEAD}"));
     assert!(violation(&upd).starts_with("L2"));

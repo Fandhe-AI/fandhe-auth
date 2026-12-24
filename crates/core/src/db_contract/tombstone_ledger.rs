@@ -152,6 +152,9 @@ impl LedgerRecord {
 }
 
 /// 再適用に渡す記録の並び。番号は狭義の昇順（重複・逆順は作れない）。空は可。
+///
+/// 昇順は抜けが無いことを意味しない。欠番を許すので、型も並びだけを受ける実装も欠番と抜けを区別できない。
+/// 抜かさずに渡すのは呼び出し元の義務（[`LedgerApplicationStore::reapply_ledger_records`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerReapplyBatch {
     records: Vec<LedgerRecord>,
@@ -235,7 +238,7 @@ pub trait TombstoneLedger: Send + Sync {
     /// 1 件を採番して追記し、採番した番号を返す。
     ///
     /// - 採番と追記は保存先の 1 つの原子的な操作。番号は単調に増えて重複せず、欠番は許す。追記済みの記録は変えない（AUDB-2）。
-    /// - 保存先の形は TASK-27 の台帳の保存先の確かめの記録（`docs/records/`）の「利用者の決定」。
+    /// - 保存先の形は `docs/records/` の TASK-27 の記録のうち名前が `ledger-store-check.md` で終わるものの「利用者の決定」。
     /// - 呼び出し元は `Ok` を得てから DB を更新し、`Err` なら DB を更新せず失敗を返す（ORST-9）。
     /// - `Unknown` は書けたと読まず、そのまま繰り返さない（AUDB-28）。
     fn append_ledger_entry(
@@ -249,6 +252,7 @@ pub trait TombstoneLedger: Send + Sync {
 
     /// `after` より後の記録を番号の昇順で最大 `limit` 件返す（読み取りだけ。`None` は先頭から）。
     ///
+    /// - `after` の直後の記録から、番号の小さい順に、ある記録を抜かさずに返す。`limit` で切れるのは後ろだけ。
     /// - 返した最大の番号以下に、後から記録が増えない。
     /// - 失敗を空の並びに倒さず `Err` を返す。
     fn read_ledger_records_after(
@@ -294,6 +298,9 @@ pub trait LedgerApplicationStore: Send + Sync {
     /// - DB の更新と適用済みの番号の更新は 1 つのトランザクション（AUDB-68）。冪等で、同時に流しても二重に適用しない。
     /// - 同じ対象は番号が最大の記録に合わせ、削除は戻さない。より新しい番号が適用済みなら状態を戻さない（ORST-5）。
     /// - actor の無い記録は適用せず、番号を結果で返す。
+    /// - 前提: `batch` に渡すのは、適用済みの番号（かそれより前）を `after` にして
+    ///   [`TombstoneLedger::read_ledger_records_after`] で読んだ結果を、先頭も途中も抜かさないものに限る。
+    ///   実装と呼び出し元は、この前提を満たさない並びで適用済みの番号を進めない（抜けた失効・削除が再適用されなくなる）。
     /// - 未決（決める人は利用者）: 業務側の記録を同じ単位で残す形（[`super::Recorded`] で受けるか。HOST-11）。
     fn reapply_ledger_records(
         &self,
