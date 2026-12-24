@@ -22,6 +22,7 @@ use crate::status_observer::timing::{StatusTiming, StatusTimingError};
 /// [`AuthConfig::validate`] を通った設定（仮称）。欄は非公開で、`validate` でしか作れない。
 ///
 /// `THRT-26` の回数・窓・待ち時間と、登録ごとの寿命の上限は検査していない（`TODO(TASK-476)`・`TODO(#5297)`）。
+/// ほかにも検査していない項目があり、この型はそれらを保証しない。
 /// この型があることは `HOST-17` を満たしたことを意味しない（`ACPT-7`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
@@ -67,7 +68,7 @@ impl ConfigError {
 pub enum ConfigErrorKind {
     /// 未設定。
     Unset,
-    /// 短すぎる、または小さすぎる。
+    /// 長さ・時間が短すぎる。
     TooShort,
     /// 長すぎる。
     TooLong,
@@ -105,7 +106,7 @@ impl AuthConfig {
     /// 設定を検査する（仮称）。範囲の外は丸めず、既定値で埋めずに拒否する（fail-closed。`HOST-17`）。
     ///
     /// `Ok` でも、`THRT-26` の回数・窓・待ち時間と、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`）は検査していない
-    /// （`TODO(TASK-476)`・`TODO(#5297)`）。
+    /// （`TODO(TASK-476)`・`TODO(#5297)`）。ほかにも検査していない項目があり、`Ok` はそれらを保証しない。
     ///
     /// # Errors
     ///
