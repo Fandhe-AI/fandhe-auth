@@ -169,3 +169,17 @@
 - 受信中の上限と打ち切り時間は `OutboundHttp` の実装が持つ。組み立ての途中の `String` の消去は最善努力にとどまる。
 - アクセストークンを残さないので `at_hash` は照合しない。
 - 応答の `Content-Type` は見ず、本文の形だけで判定する。
+
+### 実行した確認
+
+測った版は、コミット `fe8e50d8` に `origin/main` の `dc278d74` を取り込んだ木（取り込みのコミットの前）。下の結果を書いた後の変更は、この節だけ。
+
+| コマンド | 終了コード | 件数 |
+|---|---|---|
+| `make lint`・`make build` | 0 | |
+| `make test` | 0 | 成功 5931・失敗 0・ignored 269 |
+| `make check` | 0 | `test-paths` の E4 は 0 件、例外 3 件、検査不能 0 件 |
+| `make test-hooks` | 0 | passed 4332・failed 0 |
+| `make secret-scan` | 0 | 0 件（追跡ファイル 4107） |
+| `cargo semver-checks check-release -p fandhe-auth-plugin-oidc --release-type patch --baseline-rev dc278d74` | 0 | 235 pass・44 skip |
+| `scripts/check-plugin-args.sh` | 1 | 違反 13 件と検査不能 1 件。13 件の P3 はこの変更で触れていない試験の 2 ファイルで、本番コードは 0 件。合格ではない |
