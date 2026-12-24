@@ -21,8 +21,9 @@ use fandhe_auth_db_tests::contract::{
     session::{
         SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
         SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed,
-        SessionRevocationEffects, SessionRevocationReadBack, SessionRotateInjection,
-        SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource, TouchPause,
+        SessionReauthRecordReadBack, SessionRevocationEffects, SessionRevocationReadBack,
+        SessionRotateInjection, SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource,
+        TouchPause,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -70,6 +71,8 @@ const RECORDS_AT: &str = "SELECT \
 const ISSUED_AT: &str = "SELECT \
     (SELECT count(*) FROM revocation_change_records WHERE kind = 'issuance' AND at_ms = $1) \
     + (SELECT count(*) FROM session_change_records WHERE kind = 'issuance' AND at_ms = $1)";
+const REAUTHENTICATED_AT: &str =
+    "SELECT count(*) FROM session_change_records WHERE kind = 'reauthentication' AND at_ms = $1";
 const NOTICES_FOR: &str = "SELECT count(*) FROM revocation_notice_targets t \
     JOIN auth_sessions s ON s.row_id = t.session_row_id WHERE s.session_id_sha256 = ANY($1::bytea[])";
 const REVOKED_AT: &str = "SELECT revoked_at_ms FROM auth_sessions WHERE session_id_sha256 = $1";
@@ -428,6 +431,17 @@ impl SessionIssuanceReadBack for Store {
     }
 }
 
+impl SessionReauthRecordReadBack for Store {
+    async fn reauthentication_records(&self, at_ms: i64) -> Result<usize, StoreError> {
+        let n: i64 = sqlx::query_scalar(REAUTHENTICATED_AT)
+            .bind(at_ms)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|_| StoreError::Unknown)?;
+        usize::try_from(n).map_err(|_| StoreError::Unknown)
+    }
+}
+
 impl SessionPausedTouch for Store {
     fn touch_session_paused(
         &self,
@@ -757,6 +771,47 @@ const KINDS_OF_ROW: &str = "SELECT r.kind FROM session_change_records r \
     JOIN auth_sessions s ON s.row_id = r.session_row_id \
     WHERE s.session_id_sha256 = $1 ORDER BY r.kind";
 const ROWS_OF_KEY: &str = "SELECT count(*) FROM auth_sessions WHERE session_id_sha256 = $1";
+
+/// 再認証の完了の記録（TASK-219 5/8。SESS-12・AAUD-36）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_renewal_record_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::session_renewal_record_cases(),
+    )
+    .await;
+    let failures: Vec<_> = report
+        .outcomes
+        .iter()
+        .filter_map(|o| o.failure.clone())
+        .collect();
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0), "{failures:?}");
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
 
 /// 入れ替えに足した記録は、旧い行の一致の有無によらず新しい行に残る（AUDB-2・HOST-11）。
 /// 必須の記録を欠く入れ替えは、何も変えず誤りになる（HOST-11・HOST-12）。

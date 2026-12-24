@@ -9,6 +9,10 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_record_cases`（2 件）と、試験専用の読み返し `SessionReauthRecordReadBack` を追加した（`TASK-219` 5/8・`SESS-12`・`AAUD-36`・`LIB-12`）。あわせて、値の入れ替えの既存の 3 表が `renew_session_value` に渡す記録の種別を `Issuance` から `Reauthentication` に変えた（合否の期待は同じ）。
+  `grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 認証セッションの保存を実装する側は、`ChangeKind::Reauthentication` を保存できるようにする。新しい表を流すなら `SessionReauthRecordReadBack`（と既存の `SessionValueHashSource`・`SessionRevocationReadBack`・`SessionIssuanceReadBack`）を実装する。
+- `fandhe-auth-core` の `ChangeKind` に再認証の完了の種別 `Reauthentication` を追加し、引き継ぐ再認証の入口が渡す種別を `Issuance` から替えた（`TASK-219` 5/8・`SESS-12`）。名前は仮称で人の確認待ち。`non_exhaustive` の列挙への追加で、互換を保つ（破壊的変更ではない）。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_notice_cases`（2 件）を追加した（`TASK-219` 4/8・`SESS-12`・`LIB-12`）。値の入れ替えが、送出に回る通知・失効の記録・系列の失効を増やさないことを見る。変更のフィードと `logout_token` の実際の送出は見ない。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 新しい表を流すなら `renew_session_value` を上書きし、`RevocationStore`・`SessionValueHashSource`・`SessionLineageSeed`・`SessionNoticeTargetSeed`・`SessionRevocationReadBack` を実装する（新しい trait は無い）。流さなければ変更は不要。

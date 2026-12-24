@@ -276,7 +276,8 @@ pub(crate) enum ReauthTrigger {
 /// - 前提: UV を伴う assertion の検証の後にだけ呼ぶ（`PKEY-7`）。本人の一致は呼び出し側が確かめる。AI・自動処理が呼ぶ経路を作らない（`HAPR-1`・`HAPR-3`）。
 /// - 戻り値: 保存に成功したときだけ新しい平文。失敗・未対応の保存先では値を渡さず、再試行しない。
 /// - 結線の禁止: 復旧セッションの拒否はまだ無い。#1119 が済むまで本番の経路に結線しない（`LIFE-29`）。
-/// - 未決: 記録の種別（`Issuance` は仮置き）、値と `SessionId` の関係（`TASK-213`）、名前と置き場（`LIB-15`）。置いただけで `SESS-12` を満たしたことにはならない（`ACPT-7`）。
+/// - 記録: 同じ単位で `ChangeKind::Reauthentication` を 1 件渡す（`SESS-12`・`HOST-11`）。
+/// - 未決: 値と `SessionId` の関係（`TASK-213`）、名前と置き場（`LIB-15`）。置いただけで `SESS-12` を満たしたことにはならない（`ACPT-7`）。
 ///
 /// # Errors
 ///
@@ -301,7 +302,10 @@ pub(crate) async fn reauthenticate_session<S: SessionStore>(
         .ok_or(SessionReauthError::Random(RngError::Unavailable))?;
     let renewal = SessionRenewal::new(issued.into_hash(), verified_at_ms);
     match store
-        .renew_session_value(presented, Recorded::new(renewal, ChangeKind::Issuance))
+        .renew_session_value(
+            presented,
+            Recorded::new(renewal, ChangeKind::Reauthentication),
+        )
         .await
     {
         Ok(()) => Ok(plaintext),
