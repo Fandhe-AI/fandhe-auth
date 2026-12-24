@@ -15,6 +15,7 @@ use super::super::{AuthorizationSettings, AuthorizationStarter, StartedAuthoriza
 use super::*;
 
 mod id_token_wiring;
+mod normal_callbacks;
 use crate::thin_verifier::{
     AllowedAlg, ClaimSet, DecodedJws, ExpectedAudience, JwkEntry, SignatureRejected,
     ThinJwsVerifyPort, TokenKind, VerifierPolicy, check_claims, check_header, select_key,
@@ -79,19 +80,23 @@ impl ProviderMetadataSource for Source {
     }
 }
 
-/// 同じ開始の口から `N` 件の要求を作る（値は全て異なる）。
-fn start<const N: usize>() -> [StartedAuthorization; N] {
+fn starter_for(client_id: &str, redirect_uri: &str) -> AuthorizationStarter {
     let settings = AuthorizationSettings::new(
         ExpectedIssuer::new(ISSUER).unwrap(),
-        CLIENT,
-        REDIRECT,
+        client_id,
+        redirect_uri,
         vec!["openid".to_owned()],
     )
     .unwrap();
-    let starter = ready(AuthorizationStarter::from_metadata_source(
+    ready(AuthorizationStarter::from_metadata_source(
         settings, &Source,
     ))
-    .unwrap();
+    .unwrap()
+}
+
+/// 同じ開始の口から `N` 件の要求を作る（値は全て異なる）。
+fn start<const N: usize>() -> [StartedAuthorization; N] {
+    let starter = starter_for(CLIENT, REDIRECT);
     let random = CountingRandom::default();
     std::array::from_fn(|_| starter.start(&random, &FakeSha).unwrap())
 }
@@ -119,6 +124,9 @@ fn left_half(access_token: &str) -> String {
 struct Exchange {
     challenge: String,
     failure: Option<CodeExchangeFailed>,
+    /// 成功の応答で返すトークン。
+    id_token: SecretString,
+    access_token: SecretString,
     /// 送り先・`client_id`・`redirect_uri` と認可コード。
     calls: Mutex<Vec<([String; 3], SecretString)>>,
 }
@@ -128,6 +136,15 @@ impl Exchange {
         Self {
             challenge: param(started, "code_challenge"),
             failure: None,
+            id_token: SecretString::new(
+                [
+                    runtime_value("id"),
+                    runtime_value("id"),
+                    runtime_value("id"),
+                ]
+                .join("."),
+            ),
+            access_token: SecretString::new(runtime_value("access")),
             calls: Mutex::default(),
         }
     }
@@ -157,8 +174,8 @@ impl CodeExchangePort for Exchange {
             Some(failure) => Err(failure),
             None if base64url(&digest) != self.challenge => Err(CodeExchangeFailed::Rejected),
             None => Ok(ExchangedTokens::new(
-                PresentedToken::new(SecretString::new("a.b.c")),
-                SecretString::new(runtime_value("access")),
+                PresentedToken::new(self.id_token.clone()),
+                self.access_token.clone(),
             )),
         };
         std::future::ready(reply)
