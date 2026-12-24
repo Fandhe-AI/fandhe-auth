@@ -857,7 +857,7 @@ mod reauth_tests;
 #[cfg(test)]
 mod secrecy_mutation_tests;
 #[cfg(test)]
-mod secrecy_scan;
+pub(crate) mod secrecy_scan;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]
