@@ -2,7 +2,8 @@
 //! （TASK-219 7/8。SESS-12・OPRV-25・OPRV-26）。
 //!
 //! 期待する差は、行の `auth_time` の更新と再認証の記録 1 件だけ。失効・発行の記録と通知は増えない。
-//! 0 件を空の合格にしないため、最後に同じセッションを失効させて同じ数え方で増えることを見る（AUDB-6）。
+//! 0 件を空の合格にしないため、準備で書いた発行の記録が読めること（0 件でないこと）と、最後に同じセッションを失効させて
+//! 同じ数え方で増えることを見る（AUDB-6）。
 //! 見ないもの: `max_age` の判定と認可コードの発行の有無、画面、署名カウンタ（`TASK-281`）、変更のフィード、
 //! `logout_token` の実際の送出、拒否される入れ替え、同時実行、途中失敗。
 //! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・ID を出さない（SECR-23〜27）。
@@ -170,6 +171,11 @@ where
     let at_ms = *subject.times.get(index).ok_or("time")?;
     let stage = format!("renewal {index}");
     let before = observe(store, &stage, subject, old.1).await?;
+    // 発行の記録の陽性対照。準備の記録が読めなければ、後の「増えない」は空の合格になる。
+    // 準備の書き込みは複数あるので、件数は固定しない。
+    if before.records.first().is_none_or(|r| r.issuance == 0) {
+        return Err(format!("{stage}: setup issuance record not read back"));
+    }
     if auth_time(store, &stage, old.1, at_ms).await? >= at_ms {
         return Err(format!("{stage}: auth_time already at the new time"));
     }

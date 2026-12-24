@@ -130,7 +130,7 @@
 ## 14. 確かめた範囲
 
 - `cargo test -p fandhe-auth-db-tests --locked`（`session_renewal_notice_fake`・`contract_domains`。〔モック〕）。
-  偽の実装の行・`auth_time`・監査の変異 9 件は件数の表の 2 ケースが不合格になる。通知の変異は通知の表と同じ位置で不合格になる。
+  偽の実装の行・`auth_time`・監査の変異 11 件は件数の表の 2 ケースが不合格になる。通知の変異は通知の表と同じ位置で不合格になる。
   拒否の入れ替えの変異は件数の表では検知しない（拒否を出さない。通知の表が持つ）。
 - `cargo test -p fandhe-auth-adapter-pg --locked --test session_contract_pg -- --ignored`（PostgreSQL の参照実装。10 件が合格）。
 - `cargo test -p fandhe-auth-core --locked reauth_tests`（〔モック〕）。

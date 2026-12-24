@@ -89,6 +89,10 @@ enum Mode {
     TwoReauthRecords,
     /// 再認証の記録を発行の種別で書く。
     IssuanceKindRecord,
+    /// 再認証の記録に加えて、発行の記録を書く。
+    ExtraIssuanceRecord,
+    /// 発行の記録の読み返しが常に 0 件。
+    IssuanceReadAlwaysZero,
     /// 再認証の記録を違う時刻で書く。
     WrongTimeRecord,
 }
@@ -250,6 +254,9 @@ impl Fake {
                 Mode::NoReauthRecord => {}
                 Mode::TwoReauthRecords => s.records.extend([(kind, at), (kind, at)]),
                 Mode::IssuanceKindRecord => s.record(ChangeKind::Issuance, at),
+                Mode::ExtraIssuanceRecord => {
+                    s.records.extend([(kind, at), (ChangeKind::Issuance, at)])
+                }
                 Mode::WrongTimeRecord => s.record(kind, at + 1),
                 _ => s.record(kind, at),
             }
@@ -437,7 +444,11 @@ impl SessionIssuanceReadBack for Fake {
         at_ms: i64,
     ) -> impl Future<Output = Result<usize, StoreError>> + Send {
         let s = self.state.lock().unwrap();
-        ready(Ok(s.count(ChangeKind::Issuance, at_ms)))
+        let n = s.count(ChangeKind::Issuance, at_ms);
+        ready(Ok(match self.mode {
+            Mode::IssuanceReadAlwaysZero => 0,
+            _ => n,
+        }))
     }
 }
 
@@ -715,6 +726,8 @@ const EXPECTED: &[(Mode, &[usize], &[usize])] = &[
     (Mode::NoReauthRecord, &[], &[0, 1]),
     (Mode::TwoReauthRecords, &[], &[0, 1]),
     (Mode::IssuanceKindRecord, &[], &[0, 1]),
+    (Mode::ExtraIssuanceRecord, &[], &[0, 1]),
+    (Mode::IssuanceReadAlwaysZero, &[], &[0, 1]),
     (Mode::WrongTimeRecord, &[], &[0, 1]),
 ];
 
