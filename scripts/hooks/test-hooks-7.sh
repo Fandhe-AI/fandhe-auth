@@ -313,6 +313,26 @@ fandhe-auth-secret = { path = "../secret" }'
   rc_write core "${rc_wsp}" "[dependencies]
 ${rc_secret_dep}"
   rc_run "OK: no test-only crate" 0 "test-only reachability: 2 crates"
+  # 検査できないときは 2（推移の検査の cargo tree〔-p があり --depth が無い呼び出し〕だけを、指定の crate で失敗させる偽の cargo。他は実物へ渡す）。
+  rc_fake="${work_dir}/crate-deps-reach-fakebin"
+  mkdir -p "${rc_fake}"
+  cat > "${rc_fake}/cargo" <<'FAKE'
+#!/bin/sh
+pkg= prev= depth=
+for arg in "$@"; do
+  [ "${prev}" = "-p" ] && pkg="${arg}"
+  [ "${arg}" = "--depth" ] && depth=1
+  prev="${arg}"
+done
+[ "$1" = "tree" ] && [ -z "${depth}" ] && [ "${pkg}" = "${FAKE_CARGO_FAIL_PKG}" ] && exit 101
+exec "${REAL_CARGO}" "$@"
+FAKE
+  chmod +x "${rc_fake}/cargo"
+  rc_real_cargo="$(command -v cargo)"
+  PATH="${rc_fake}:${PATH}" REAL_CARGO="${rc_real_cargo}" FAKE_CARGO_FAIL_PKG=fandhe-auth-minimal-host \
+    rc_run "NG: positive control cannot be inspected" 2 "test-only reachability inspection failed (positive control: fandhe-auth-minimal-host)"
+  PATH="${rc_fake}:${PATH}" REAL_CARGO="${rc_real_cargo}" FAKE_CARGO_FAIL_PKG=fandhe-auth-core \
+    rc_run "NG: member cannot be inspected" 2 "test-only reachability inspection failed: fandhe-auth-core"
   for rc_section in dependencies dev-dependencies build-dependencies; do
     rc_write core "${rc_wsp}" "[${rc_section}]
 fandhe-auth-minimal-host = { path = \"../minimal-host\" }"
