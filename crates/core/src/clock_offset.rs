@@ -23,7 +23,7 @@ use crate::status_observer::InstanceId;
 mod alert;
 mod threshold;
 
-pub(crate) use threshold::TSkew;
+pub(crate) use threshold::{TSkew, TSkewError};
 
 /// DB の時刻の読み取りの失敗の種別。欄・文字列・原因を持たない（`SECR-23`）。期限は組込み先が持ち、超えたら `Timeout`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

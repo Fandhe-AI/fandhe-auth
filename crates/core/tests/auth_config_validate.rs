@@ -1,6 +1,6 @@
 //! `AuthConfig::validate` の公開 API からの試験（TASK-726 の 3/10。`HOST-17`）。
 //!
-//! 試験の数値は要件の値ではない。後の段の境界（B は 7 日未満・許可の期限は 5 分〜1 時間の内側）に掛からない値を選ぶ。
+//! 試験の数値は要件の値ではない。境界の試験は、関係式に当たらない組を選ぶ。
 
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 type Setter = fn(AuthConfig) -> AuthConfig;
 
 /// 既定値の無い項目と、その設定の口。
-const REQUIRED: [(&str, Setter); 6] = [
+const REQUIRED: [(&str, Setter); 7] = [
     ("max_partition", |c| c.with_max_partition(MINUTE)),
     ("first_passkey_grant_ttl", |c| {
         c.with_first_passkey_grant_ttl(MINUTE * 10)
@@ -26,6 +26,9 @@ const REQUIRED: [(&str, Setter); 6] = [
         c.with_external_login_flow_ttl(MINUTE * 5)
     }),
     ("outbox_lease", |c| c.with_outbox_lease(MINUTE)),
+    ("rp_iat_future_tolerance", |c| {
+        c.with_rp_iat_future_tolerance(MINUTE)
+    }),
 ];
 
 fn complete() -> AuthConfig {
@@ -79,6 +82,16 @@ fn values_outside_existing_checks_are_rejected() {
     use ConfigErrorKind::{NotAllowed, NotRepresentable, NotWholeSeconds, TooLong, TooShort};
 
     let cases = [
+        (
+            complete().with_status_probe_interval(Duration::ZERO),
+            "status_probe_interval",
+            TooShort,
+        ),
+        (
+            complete().with_status_probe_interval(Duration::from_micros(999)),
+            "status_probe_interval",
+            TooShort,
+        ),
         (
             complete().with_status_snapshot_max_age(MINUTE / 2),
             "status_snapshot_max_age",
@@ -160,4 +173,179 @@ fn error_does_not_carry_the_value() {
         "invalid delivered_code_alphabet: not allowed"
     );
     assert!(!format!("{error:?}").contains(marker));
+}
+
+const NS: Duration = Duration::from_nanos(1);
+const MS: Duration = Duration::from_millis(1);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+fn assert_accepted(config: &AuthConfig) {
+    assert!(config.validate().is_ok(), "{:?}", config.validate().err());
+}
+
+type TimeSetter = fn(AuthConfig, Duration) -> AuthConfig;
+
+/// HOST-18: 上限つきの欄は、内側とちょうどを受け、上限の超過と 0 を拒否する。
+#[test]
+fn upper_bounded_items_accept_the_bound_and_reject_beyond() {
+    use ConfigErrorKind::{TooLong, TooShort};
+
+    // 上限を下げた欄が関係式に当たらないよう、相手側を短くしておく。
+    let base = complete()
+        .with_passkey_state_ttl(secs(1))
+        .with_session_touch_interval(secs(1));
+    let cases: [(&str, TimeSetter, u64); 6] = [
+        (
+            "session_idle_timeout",
+            AuthConfig::with_session_idle_timeout,
+            3_600,
+        ),
+        (
+            "session_touch_interval",
+            AuthConfig::with_session_touch_interval,
+            60,
+        ),
+        ("reauth_window", AuthConfig::with_reauth_window, 300),
+        ("passkey_state_ttl", AuthConfig::with_passkey_state_ttl, 300),
+        ("pending_authz_ttl", AuthConfig::with_pending_authz_ttl, 600),
+        ("clock_skew", AuthConfig::with_clock_skew, 5),
+    ];
+    for (item, set, max) in cases {
+        let max = secs(max);
+        assert_accepted(&set(base.clone(), max - NS));
+        assert_accepted(&set(base.clone(), max));
+        for long in [max + NS, Duration::MAX] {
+            assert_rejected(&set(base.clone(), long), item, TooLong);
+        }
+        for short in [Duration::ZERO, MS - NS] {
+            assert_rejected(&set(base.clone(), short), item, TooShort);
+        }
+    }
+}
+
+/// IDLK-22: 最初の passkey の許可の期限は 5 分〜1 時間。
+#[test]
+fn first_passkey_grant_ttl_has_a_range() {
+    for ok in [secs(300), secs(300) + NS, secs(3_600) - NS, secs(3_600)] {
+        assert_accepted(&complete().with_first_passkey_grant_ttl(ok));
+    }
+    assert_rejected(
+        &complete().with_first_passkey_grant_ttl(secs(300) - NS),
+        "first_passkey_grant_ttl",
+        ConfigErrorKind::TooShort,
+    );
+    assert_rejected(
+        &complete().with_first_passkey_grant_ttl(secs(3_600) + NS),
+        "first_passkey_grant_ttl",
+        ConfigErrorKind::TooLong,
+    );
+}
+
+fn retention(r: Duration, f: Duration, b: Duration) -> AuthConfig {
+    complete()
+        .with_notice_retry_cutoff(r)
+        .with_change_feed_retention(f)
+        .with_max_partition(b)
+}
+
+/// RVPG-30・RVPG-43: R ≥ F ≥ B。上端は置かない。
+#[test]
+fn retention_relation_is_checked() {
+    use ConfigErrorKind::{NotRepresentable, TooShort};
+
+    let h = secs(3_600);
+    assert_accepted(&retention(h, h, h));
+    assert_accepted(&retention(DAY * 30, DAY * 14, DAY * 8));
+
+    assert_rejected(&retention(h - MS, h, h), "notice_retry_cutoff", TooShort);
+    assert_rejected(&retention(h, h - MS, h), "change_feed_retention", TooShort);
+    // 切り捨てて比べるので、同じ端数つきの値は通らない。
+    let odd = h + NS;
+    assert_rejected(&retention(odd, odd, h), "notice_retry_cutoff", TooShort);
+
+    for (config, item) in [
+        (retention(Duration::ZERO, h, h), "notice_retry_cutoff"),
+        (retention(h, Duration::ZERO, h), "change_feed_retention"),
+        (retention(h, h, Duration::ZERO), "max_partition"),
+    ] {
+        assert_rejected(&config, item, TooShort);
+    }
+    let max = Duration::MAX;
+    for (config, item) in [
+        (retention(max, h, h), "notice_retry_cutoff"),
+        (retention(h, max, h), "change_feed_retention"),
+        (retention(h, h, max), "max_partition"),
+    ] {
+        assert_rejected(&config, item, NotRepresentable);
+    }
+}
+
+/// OPRV-24・PKEY-12: 保留の T は passkey の state の有効期間以上。
+#[test]
+fn pending_authz_ttl_covers_the_passkey_state() {
+    let base = complete().with_passkey_state_ttl(secs(120));
+    assert_accepted(&base.clone().with_pending_authz_ttl(secs(120)));
+    assert_accepted(&base.clone().with_pending_authz_ttl(secs(120) + MS));
+    assert_rejected(
+        &base.with_pending_authz_ttl(secs(120) - MS),
+        "pending_authz_ttl",
+        ConfigErrorKind::TooShort,
+    );
+}
+
+/// SESS-19・SESS-20: 無操作の期限は T_touch より長い。
+#[test]
+fn idle_timeout_is_longer_than_touch_interval() {
+    let base = complete().with_session_touch_interval(secs(30));
+    assert_accepted(&base.clone().with_session_idle_timeout(secs(30) + MS));
+    for idle in [secs(30), secs(30) - MS, secs(30) + MS - NS] {
+        assert_rejected(
+            &base.clone().with_session_idle_timeout(idle),
+            "session_idle_timeout",
+            ConfigErrorKind::TooShort,
+        );
+    }
+}
+
+/// CLM-20: RP の受理側の許容は T_skew 以上で、締めた T_skew に追従する。
+#[test]
+fn rp_iat_tolerance_is_at_least_clock_skew() {
+    use ConfigErrorKind::{NotRepresentable, TooShort};
+
+    for skew in [secs(5), secs(2)] {
+        let base = complete().with_clock_skew(skew);
+        assert_accepted(&base.clone().with_rp_iat_future_tolerance(skew));
+        assert_accepted(&base.clone().with_rp_iat_future_tolerance(skew + MS));
+        assert_rejected(
+            &base.with_rp_iat_future_tolerance(skew - MS),
+            "rp_iat_future_tolerance",
+            TooShort,
+        );
+    }
+    assert_rejected(
+        &complete().with_rp_iat_future_tolerance(Duration::ZERO),
+        "rp_iat_future_tolerance",
+        TooShort,
+    );
+    assert_rejected(
+        &complete().with_rp_iat_future_tolerance(Duration::MAX),
+        "rp_iat_future_tolerance",
+        NotRepresentable,
+    );
+}
+
+/// HOST-17: 未設定は、ほかの欄の範囲や関係式の違反より先に拒否する。
+#[test]
+fn unset_is_reported_before_other_violations() {
+    let config = REQUIRED
+        .iter()
+        .filter(|(name, _)| *name != "rp_iat_future_tolerance")
+        .fold(AuthConfig::new(), |config, (_, set)| set(config))
+        .with_status_snapshot_max_age(MINUTE / 2)
+        .with_notice_retry_cutoff(MS);
+    assert_rejected(&config, "rp_iat_future_tolerance", ConfigErrorKind::Unset);
 }

@@ -1,0 +1,125 @@
+//! 時間の欄の範囲と、項目をまたぐ関係式の検査（`HOST-17`・`HOST-18`。TASK-726 4/10）。
+//!
+//! 範囲を先、関係式を後に見る。丸めず、既定値で埋めず、検査を外す口は作らない（`DPOL-32`）。
+//! 上限は `Duration` のまま比べる。関係式は左辺だけを 1 ms 未満で切り捨てて比べる（厳しい側）。
+//! 写しの有効期間と周期は `StatusTiming`、T_skew の範囲は `TSkew`、`logout_token` は `LogoutTokenLifetime` が見る。
+//! 承認の窓（`SESS-47`）と `options.timeout`（`PKEY-12`）は別の欄を持たず、1 つの値を使う。
+
+use std::time::Duration;
+
+use super::AuthConfig;
+use super::validate::{ConfigError, ConfigErrorKind, rejected, require};
+
+/// 最初の passkey の登録の許可の期限の範囲（`IDLK-22`・`D-2026-12-18-5` の (3)(c)）。
+const MIN_FIRST_PASSKEY_GRANT_TTL: Duration = Duration::from_secs(5 * 60);
+const MAX_FIRST_PASSKEY_GRANT_TTL: Duration = Duration::from_secs(60 * 60);
+
+pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
+    let retry = config.notice_retry_cutoff();
+    let feed = config.change_feed_retention();
+    let partition = require("max_partition", config.max_partition())?;
+    let grant = require("first_passkey_grant_ttl", config.first_passkey_grant_ttl())?;
+    let tolerance = require("rp_iat_future_tolerance", config.rp_iat_future_tolerance())?;
+    let idle = config.session_idle_timeout();
+    let touch = config.session_touch_interval();
+    let state = config.passkey_state_ttl();
+    let pending = config.pending_authz_ttl();
+
+    finite("notice_retry_cutoff", retry)?;
+    finite("change_feed_retention", feed)?;
+    finite("max_partition", partition)?;
+    finite("rp_iat_future_tolerance", tolerance)?;
+    // 上限は各行の初期値で、緩める側は受けない（`SESS-19`・`SESS-20`・`SESS-39`・`PKEY-12`・`OPRV-24`）。
+    within(
+        "session_idle_timeout",
+        idle,
+        super::DEFAULT_SESSION_IDLE_TIMEOUT,
+    )?;
+    within(
+        "session_touch_interval",
+        touch,
+        super::DEFAULT_SESSION_TOUCH_INTERVAL,
+    )?;
+    within(
+        "reauth_window",
+        config.reauth_window(),
+        super::DEFAULT_REAUTH_WINDOW,
+    )?;
+    within("passkey_state_ttl", state, super::DEFAULT_PASSKEY_STATE_TTL)?;
+    within(
+        "pending_authz_ttl",
+        pending,
+        super::DEFAULT_PENDING_AUTHZ_TTL,
+    )?;
+    within(
+        "first_passkey_grant_ttl",
+        grant,
+        MAX_FIRST_PASSKEY_GRANT_TTL,
+    )?;
+    at_least(
+        "first_passkey_grant_ttl",
+        grant,
+        MIN_FIRST_PASSKEY_GRANT_TTL,
+    )?;
+
+    // R ≥ F ≥ B（`RVPG-30`・`RVPG-43`）。
+    at_least("notice_retry_cutoff", retry, feed)?;
+    at_least("change_feed_retention", feed, partition)?;
+    at_least("pending_authz_ttl", pending, state)?;
+    longer_than("session_idle_timeout", idle, touch)?;
+    at_least("rp_iat_future_tolerance", tolerance, config.clock_skew())?;
+    // 今の範囲では破れないが、行が求める式なので残す（`IDLK-22`）。
+    at_least("first_passkey_grant_ttl", grant, state)
+}
+
+fn truncated(value: Duration) -> Duration {
+    value - Duration::from_nanos(u64::from(value.subsec_nanos() % 1_000_000))
+}
+
+/// 上限を超える値と、ミリ秒で 0 になる値を拒否する。
+fn within(item: &'static str, value: Duration, max: Duration) -> Result<(), ConfigError> {
+    if value > max {
+        return Err(rejected(item, ConfigErrorKind::TooLong));
+    }
+    finite(item, value)
+}
+
+/// `i64` のミリ秒で表せない値と、ミリ秒で 0 になる値を拒否する。
+fn finite(item: &'static str, value: Duration) -> Result<(), ConfigError> {
+    match i64::try_from(value.as_millis()) {
+        Err(_) => Err(rejected(item, ConfigErrorKind::NotRepresentable)),
+        Ok(0) => Err(rejected(item, ConfigErrorKind::TooShort)),
+        Ok(_) => Ok(()),
+    }
+}
+
+fn at_least(item: &'static str, left: Duration, right: Duration) -> Result<(), ConfigError> {
+    if truncated(left) < right {
+        return Err(rejected(item, ConfigErrorKind::TooShort));
+    }
+    Ok(())
+}
+
+fn longer_than(item: &'static str, left: Duration, right: Duration) -> Result<(), ConfigError> {
+    if truncated(left) <= right {
+        return Err(rejected(item, ConfigErrorKind::TooShort));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 公開 API からは範囲で先に拒否される式（`IDLK-22`・`PKEY-12`）を、比較の単体で確かめる。
+    #[test]
+    fn relation_helpers_at_the_boundary() {
+        let second = Duration::from_secs(1);
+        let ns = Duration::from_nanos(1);
+        assert!(at_least("x", second, second).is_ok());
+        assert!(at_least("x", second - ns, second).is_err());
+        assert!(at_least("x", second + ns, second + ns).is_err());
+        assert!(longer_than("x", second, second).is_err());
+        assert!(longer_than("x", second + Duration::from_millis(1), second).is_ok());
+    }
+}
