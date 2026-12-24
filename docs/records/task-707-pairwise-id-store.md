@@ -295,7 +295,7 @@ adapter-pg は `cargo test -p fandhe-auth-adapter-pg --locked --test <名前>`�
 | `pairwise_id_table_scan` | 0 | 5 / 0 / 0 |
 | core の `db_contract_pairwise_id`・`pairwise_id_exit_scan` | 0 | 7・5 / 0 / 0 |
 | db-tests の `mutation`・`pairwise_id_fake`〔モック〕 | 0 | 206・5 / 0 / 0 |
-| `make db-contract` | 0 | G1・G2・G3・W2 が 0 件、検査不能 0 件 |
+| `make db-contract` | 0 | W1・W2・G1・G2・G3 が 0 件、検査不能 0 件 |
 | `make check`・`make secret-scan` | 0 | 秘密情報の検出 0 件 |
 
 `make lint`・`make build`・`make test` は流していない（コードは変えていない）。出力の代表の行は次のとおり（1 回目から抜粋）。
