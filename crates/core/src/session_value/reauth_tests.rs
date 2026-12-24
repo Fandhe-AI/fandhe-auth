@@ -259,9 +259,19 @@ fn old_value_tally(
         let seed = COUNT_SEED + trial * 4;
         let first = foreign_value(seed);
         model.add(&first, 1, EXPIRY, false);
-        let mut current = renew_by_reauthentication(&model, &first, seed + 1, VERIFIED_AT);
+        let renew = |value: &SecretString, seed: u64, at_ms: i64| {
+            block_on(reauthenticate_session(
+                &model,
+                &FixedRng::new(seed),
+                &RingSha,
+                trigger,
+                &presented(value),
+                at_ms,
+            ))
+        };
+        let mut current = renew(&first, seed + 1, VERIFIED_AT).expect("renewed");
         for n in 2..=renewals {
-            current = renew_by_reauthentication(&model, &current, seed + n, VERIFIED_AT);
+            current = renew(&current, seed + n, VERIFIED_AT).expect("renewed");
         }
         t.renewed_differs += u64::from(current.expose() != first.expose());
         t.current_succeeded += u64::from(
@@ -270,14 +280,7 @@ fn old_value_tally(
                 .all(|at| authenticated_at(&model, &current, *at) == Ok(person(1))),
         );
         let auth = [VERIFIED_AT, LATER_AT].map(|at| authenticated_at(&model, &first, at));
-        let again = block_on(reauthenticate_session(
-            &model,
-            &FixedRng::new(seed + 3),
-            &RingSha,
-            trigger,
-            &presented(&first),
-            LATER_AT,
-        ));
+        let again = renew(&first, seed + 3, LATER_AT);
         t.old_succeeded += u64::from(auth.iter().any(Result::is_ok) || again.is_ok());
         t.other_refusals += u64::from(
             auth.iter()

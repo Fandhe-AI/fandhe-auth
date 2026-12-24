@@ -71,7 +71,7 @@ impl Session {
 
 enum Owner {
     Row(usize),
-    ById(String),
+    ById(SessionId),
     Detached,
 }
 
@@ -89,7 +89,7 @@ struct RefreshRow {
 
 struct Code {
     grant: AuthCodeGrant,
-    session: String,
+    session: SessionId,
     consumed: bool,
     /// 保存した発行物があれば、失効していないか。
     issued_live: Option<bool>,
@@ -112,7 +112,7 @@ impl State {
             Owner::ById(id) => self
                 .sessions
                 .iter()
-                .any(|s| id_of(s.hash) == *id && s.live(now_ms)),
+                .any(|s| id_of(s.hash) == id.expose() && s.live(now_ms)),
             Owner::Detached => true,
         }
     }
@@ -202,7 +202,11 @@ impl Fake {
         }
         if self.mode == Mode::RevokesIssued {
             let old_id = id_of(old);
-            for code in st.codes.values_mut().filter(|c| c.session == old_id) {
+            for code in st
+                .codes
+                .values_mut()
+                .filter(|c| c.session.expose() == old_id)
+            {
                 code.issued_live = code.issued_live.map(|_| false);
             }
         }
@@ -257,7 +261,7 @@ impl Fake {
         if !st
             .sessions
             .iter()
-            .any(|s| id_of(s.hash) == stored.session && s.live(now_ms))
+            .any(|s| id_of(s.hash) == stored.session.expose() && s.live(now_ms))
         {
             return Err(expired());
         }
@@ -413,7 +417,7 @@ impl SessionOwnedRefreshSeed for Fake {
         let out = match row {
             Some(row) => {
                 let owner = if self.mode == Mode::OwnerKeyedById {
-                    Owner::ById(session.expose().to_owned())
+                    Owner::ById(session.clone())
                 } else {
                     Owner::Row(row)
                 };
@@ -473,7 +477,7 @@ impl AuthCodeStore for Fake {
             digest(code.value().secret().expose()),
             Code {
                 grant: code.grant().clone(),
-                session: code.session().expose().to_owned(),
+                session: code.session().clone(),
                 consumed: false,
                 issued_live: None,
             },
