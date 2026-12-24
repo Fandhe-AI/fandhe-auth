@@ -74,16 +74,16 @@ pub enum ConfigErrorKind {
     TooShort,
     /// 長すぎる。
     TooLong,
-    /// 回数・件数が小さすぎる。
-    TooSmall,
-    /// 回数・件数が大きすぎる。
-    TooLarge,
     /// 内部の表現に収まらない。
     NotRepresentable,
     /// 秒未満の端数がある。
     NotWholeSeconds,
     /// 受け付けない指定。
     NotAllowed,
+    /// 回数・件数が小さすぎる。
+    TooSmall,
+    /// 回数・件数が大きすぎる。
+    TooLarge,
 }
 
 impl fmt::Display for ConfigError {
