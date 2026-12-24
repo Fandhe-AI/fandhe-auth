@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の設定の型 `AuthConfig` に `session_absolute_lifetime`（認証セッションの絶対期限の長さ。既定 24 時間）を足し、`with_session_absolute_lifetime` と同名の読み出しを公開した（`TASK-223` 1/8・`SESS-18`）。名前は仮称で人の確認待ち。
+  欄は非公開で既定値があり、既存の利用側のコードは変えずに済む。設定の型の変更は互換を保つ追加の対象外に含めないため、印を付ける側に倒した。設定値の検査はまだ `validate` から呼ばない（#5294）。
+  移行: 不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_cases`（4 件）と、試験専用の読み返し `SessionStateReadBack`・`SessionStateSnapshot` を追加した（`TASK-219` 2/8・`SESS-12`・`LIB-12`）。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 認証セッションの保存を実装する側は、新しい表を流すなら `renew_session_value` を上書きし、`SessionStateReadBack` と既存の `SessionValueHashSource` を実装する。流さなければ変更は不要。

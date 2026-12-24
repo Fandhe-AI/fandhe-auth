@@ -27,7 +27,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 12 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 13 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -45,6 +45,7 @@
 //!     delivered_code_alphabet: String::new(),
 //!     logout_token_lifetime: std::time::Duration::ZERO,
 //!     logout_receiver_clock_skew: std::time::Duration::ZERO,
+//!     session_absolute_lifetime: std::time::Duration::ZERO,
 //! };
 //! ```
 
@@ -72,6 +73,12 @@ pub(crate) const DEFAULT_LOGOUT_TOKEN_LIFETIME: Duration = Duration::from_secs(1
 const _: () =
     assert!(DEFAULT_LOGOUT_TOKEN_LIFETIME.as_secs() * 1_000 >= 2 * TSkew::INITIAL.as_millis());
 
+/// 認証セッションの絶対期限の長さ S_max の既定値で、今は上限でもある（24 時間。`SESS-18`・`D-2026-12-08-3`）。
+///
+/// 初期値で、要件の値として確かめたものではない。本番の開始から 3 か月の後に、人のセキュリティレビューを経て
+/// 見直す（`D-2026-12-03-16`）。
+pub(crate) const DEFAULT_SESSION_ABSOLUTE_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// 本体の設定（仮称）。組込み先が起動時に値を入れ、検査（#5294）へ渡す。
 ///
 /// 欄は非公開で、`#[non_exhaustive]` は付けない（`LIB-22` が付けない型に求める理由）。
@@ -91,11 +98,13 @@ pub struct AuthConfig {
     delivered_code_alphabet: String,
     logout_token_lifetime: Duration,
     logout_receiver_clock_skew: Duration,
+    session_absolute_lifetime: Duration,
 }
 
 impl AuthConfig {
     /// 既定値の設定を返す。R・F は 7 日、コードは 6 桁の数字、`logout_token` の期限は 120 秒、受け手の許容幅は
-    /// T_skew の初期値。他の 6 欄は未設定（`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`）。
+    /// T_skew の初期値、認証セッションの絶対期限は 24 時間。他の 6 欄は未設定
+    /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -111,6 +120,7 @@ impl AuthConfig {
             delivered_code_alphabet: DEFAULT_DELIVERED_CODE_ALPHABET.to_owned(),
             logout_token_lifetime: DEFAULT_LOGOUT_TOKEN_LIFETIME,
             logout_receiver_clock_skew: Duration::from_millis(TSkew::INITIAL.as_millis()),
+            session_absolute_lifetime: DEFAULT_SESSION_ABSOLUTE_LIFETIME,
         }
     }
 
@@ -202,6 +212,14 @@ impl AuthConfig {
         self
     }
 
+    /// 認証セッションの絶対期限の長さ S_max を設定する（`SESS-18`）。
+    /// 24 時間を超える値と、ミリ秒で 0 になる値は検査で拒否される（`validate` への結線は #5294 で未実装）。
+    #[must_use]
+    pub fn with_session_absolute_lifetime(mut self, value: Duration) -> Self {
+        self.session_absolute_lifetime = value;
+        self
+    }
+
     /// 再送の打ち切りの時間 R。
     #[must_use]
     pub fn notice_retry_cutoff(&self) -> Duration {
@@ -272,6 +290,13 @@ impl AuthConfig {
     #[must_use]
     pub fn logout_receiver_clock_skew(&self) -> Duration {
         self.logout_receiver_clock_skew
+    }
+
+    /// 認証セッションの絶対期限の長さ S_max。既定の 24 時間は初期値で、本番の開始から 3 か月の後に、
+    /// 人のセキュリティレビューを経て見直す（`SESS-18`・`D-2026-12-03-16`）。
+    #[must_use]
+    pub fn session_absolute_lifetime(&self) -> Duration {
+        self.session_absolute_lifetime
     }
 }
 
