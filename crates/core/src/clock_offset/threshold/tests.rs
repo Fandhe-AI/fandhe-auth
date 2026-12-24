@@ -1,6 +1,7 @@
 //! 閾値の判定の単体試験（`AVLB-31`・`CLM-20`・TASK-554 2/6）。境界の値は直値で書く。
 
 use super::*;
+use crate::auth_config::AuthConfig;
 
 const WITHIN: ThresholdJudgment = ThresholdJudgment::Within;
 const EXCEEDED: ThresholdJudgment = ThresholdJudgment::Alert(AlertReason::Exceeded);
@@ -126,4 +127,32 @@ fn avlb31_judgment_debug_has_no_value() {
             "数字が出た: {text}"
         );
     }
+}
+
+fn skew_config(skew: Duration) -> AuthConfig {
+    AuthConfig::new().with_clock_skew(skew)
+}
+
+#[test]
+fn clm20_configured_t_skew_bounds() {
+    let max = Duration::from_secs(5);
+    let one_ns = Duration::from_nanos(1);
+    for ok in [Duration::from_millis(1), max - one_ns, max] {
+        assert!(TSkew::from_config(&skew_config(ok)).is_ok(), "{ok:?}");
+    }
+    for long in [max + one_ns, Duration::MAX] {
+        let result = TSkew::from_config(&skew_config(long));
+        assert_eq!(result, Err(TSkewError::TooLong), "{long:?}");
+    }
+    for short in [Duration::ZERO, Duration::from_micros(999)] {
+        let result = TSkew::from_config(&skew_config(short));
+        assert_eq!(result, Err(TSkewError::TooShort), "{short:?}");
+    }
+}
+
+/// `AVLB-31`: 締めた `clock_skew` に警報の閾値が追従する。
+#[test]
+fn avlb31_configured_t_skew_moves_the_threshold() {
+    let t_skew = TSkew::from_config(&skew_config(Duration::from_secs(2))).expect("範囲内の値");
+    assert_eq!(t_skew.alert_threshold_ms(), 1_000);
 }

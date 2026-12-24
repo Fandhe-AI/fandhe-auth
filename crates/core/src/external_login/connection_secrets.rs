@@ -15,7 +15,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "begin goes through `start`, which has no production caller until #5295; the callback side is unwired (#7168)"
+        reason = "begin goes through `start`, which has no production caller until #5297; the callback side is unwired (#7168)"
     )
 )]
 

@@ -20,12 +20,12 @@ const TEST_MAX_AGE: Duration = Duration::from_millis(3_000);
 /// 周期の試験値（PoC-15 の値。要件の値ではない）。
 const TEST_INTERVAL: Duration = Duration::from_millis(1_000);
 
-/// 有効期間が周期に満たない試験値では、関係を満たすよう周期を 0 にする。
+/// 有効期間が周期に満たない試験値では、関係を満たすよう周期を 1 ms にする。
 fn interval_for(max_age: Duration) -> Duration {
     if max_age >= TEST_INTERVAL {
         TEST_INTERVAL
     } else {
-        Duration::ZERO
+        Duration::from_millis(1)
     }
 }
 
@@ -686,9 +686,11 @@ fn rvpg62_clock_rewind_is_unknown() {
 }
 
 #[test]
-fn rvpg62_zero_max_age_only_exact_returns_values() {
-    let (o, _, clock) = build_aged(Duration::ZERO);
+fn rvpg62_minimum_max_age_expires_after_one_millisecond() {
+    let (o, _, clock) = build_aged(Duration::from_millis(1));
     run(o.probe());
+    assert_eq!(o.observe().db_state(), DbState::Ok);
+    clock.advance(1);
     assert_eq!(o.observe().db_state(), DbState::Ok);
     clock.advance(1);
     assert_all_unknown(&o.observe());
