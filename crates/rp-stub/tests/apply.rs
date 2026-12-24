@@ -149,6 +149,7 @@ impl Rp {
 }
 
 /// RVPG-8・RVPG-28: 同じ `jti` の push の再送は、受信を全て記録し、適用は 1 回。
+/// 応答が届かなかった後の再送を作り分けてはいない（docs/stubs/rp-stub.md §3.7）。
 #[test]
 fn resent_push_is_applied_once() {
     let mut rp = Rp::new();
@@ -245,15 +246,6 @@ fn refused_delivery_is_applied_on_resend() {
         .unwrap()
         .unwrap();
     assert_eq!(rp.applier.apply_push(&receipt), ApplyOutcome::Applied);
-    assert_eq!(rp.applier.log().len(), 1);
-}
-
-/// RVPG-28: 適用した後に応答が届かなかったと見なした再送は、適用しない。
-#[test]
-fn resend_after_lost_response_is_not_applied_again() {
-    let mut rp = Rp::new();
-    assert_eq!(rp.push("j1"), ApplyOutcome::Applied);
-    assert_eq!(rp.push("j1"), ApplyOutcome::AlreadyApplied);
     assert_eq!(rp.applier.log().len(), 1);
 }
 
