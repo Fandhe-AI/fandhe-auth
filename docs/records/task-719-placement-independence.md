@@ -44,8 +44,9 @@ B の子の入口は先例に合わせる。
 - `#[ignore]` の試験にし、`current_exe` を `--exact` つきで起動する。環境は `env_clear` する。
 - 要求と応答は 1 行 1 件で、試験の枠の出力と混ざらないように行頭の印で区別する。
 - 保存先の状態は子が持つ。`run_cases` の factory はケースごとに新しい子を起動する。
-- 本体の判定を呼ぶ executor はランタイムを持たず、`Pending` を待てない（`tests/support` の `run` は panic する）。
-  転送は future の中で同期に（応答が来るまで止めて）行う。
+- 本体はランタイムを持たない。`tests/support` の `run` は `Pending` を待てず panic し、`Pending` を待てる `block_on`
+  （`memory_store/contract_tests.rs`）は `pub(super)` なので、`tests/` の側は自前の executor が要る。
+- 転送は future の中で同期に（応答が来るまで止めて）行う（案）。
 
 ### 比較の対象
 
@@ -64,7 +65,7 @@ B の子の入口は先例に合わせる。
 | --- | --- | --- | --- | --- | --- |
 | `session::insertion_cases`（5） | `SessionStore` | 今流している | 可（署名まで） | 不要 | 1 |
 | `auth_code::cases`（3） | `AuthCodeStore` | 中身あり・未実行 | 未確認 | 公開の口で満たせる | 2 |
-| `token::rotation_cases`（2） | `TokenStore` | 今流している | 未確認（refresh の値を渡す） | 公開の口で満たせる | 2 |
+| `token.rs` の `rotation_cases`（2） | `TokenStore` | 今流している | 未確認（refresh の値を渡す） | 公開の口で満たせる | 2 |
 | `pending_authz::cases`（5） | `PendingAuthzStore` | 中身あり・未実行 | 未確認 | 不要 | 3 |
 | `webauthn_state::cases`（2） | `WebauthnStateStore` | 中身あり・未実行 | 未確認 | 不要 | 3 |
 | `device_request::cases`・`user_code_cases`（4・4） | `DeviceRequestStore` | 中身あり・未実行 | 未確認 | 不要 | 3 |
@@ -75,11 +76,11 @@ B の子の入口は先例に合わせる。
 
 流せない・後に回すもの:
 
-- `session::cases`・`token::cases`・`audit::cases`・`revocation::cases`・`rate_limit::cases` は 0 件の表。0 件は合格にしない。
+- `session.rs`・`token.rs`・`audit.rs`・`revocation.rs`・`rate_limit.rs` の `cases` は 0 件の表。0 件は合格にしない。
 - `credential::cases`・`identity_link::cases` は、`MemoryStore` の操作が `Err(StoreError::Unknown)` で、今のままでは通らない。
 - 今流している表のうち、非公開の準備用 trait の実装（`#[cfg(test)]` の中）に頼るもの（失効と通知、認証の引き方、接続の失効など）は、
   `tests/` の側の包みからは準備できない。
-- 途中で止める trait（`AuthCodePausedExchange`・`SessionPausedTouch`）を要る表は、同期の転送では停止と再開が噛み合わないので、初めは外す。
+- 途中で止める trait（`AuthCodePausedExchange`・`SessionPausedTouch`）を要る表は、同期の転送では停止と再開が噛み合わないおそれがあるので、初めは外す（案）。
 - ここに無い表は調べていない。2/6 で流す前に同じ列を埋める。
 
 包みの置き場は 2 案。
@@ -186,6 +187,9 @@ B の子の入口は先例に合わせる。
 | 差の件数・比較不能の件数 | |
 | 陽性対照（差を見つけたか） | |
 | 走査の当たりの件数（分類ごと） | |
+
+記録に残すのは件数・種別・ケース ID と上の欄の値だけにする。秘密値とそのハッシュ、ホームのパス、実機の名前、
+内部のアドレスは書かない。
 
 ### 限界
 
