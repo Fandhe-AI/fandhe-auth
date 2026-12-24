@@ -14,7 +14,8 @@ use core::time::Duration;
 
 use fandhe_auth_core::external_login::ReauthRequirement;
 
-// TODO(TASK-739): 認可要求の組み立て（TASK-730・TASK-739）で、この値を URL の引数に載せる。URL のエンコードは組み立ての側が行う。
+// この値は `authorization_request` が認可要求の引数に入れる。
+// TODO(TASK-739): 引数の組を URL の文字列にする段は未実装（#7757 の残り）。URL のエンコードはその段で行う。
 
 /// 認可要求に付ける再認証の引数。欄は非公開で、作る口は [`reauth_params`] だけ。
 #[derive(Debug, Clone, PartialEq, Eq)]

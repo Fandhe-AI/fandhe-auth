@@ -11,7 +11,8 @@
 //! - Google は共通部品の設定として扱い、専用の SDK に依存しない（`PLG-27`。定数は `google`）。
 //! - 署名・暗号は検証済みの既存実装に任せ、自前で実装しない（`DPOL-47`・`PLG-8`）。
 //! - 置き場: Plugin の入口は `plugin`、ID トークンの検証は `id_token`・`id_token_verify`・`signature`・`claims`・`jose`、
-//!   discovery の照合は `discovery`、鍵の取得と保持は `jwks`、PKCE は `pkce`、再認証は `reauth`。
+//!   discovery の照合は `discovery`、鍵の取得と保持は `jwks`、PKCE は `pkce`、再認証は `reauth`、
+//!   認可要求の引数は `authorization_request`、認可コードの交換は `token_exchange`。
 
 #![forbid(unsafe_code)]
 
@@ -21,7 +22,16 @@ pub mod id_token;
 pub mod jwks;
 pub mod plugin;
 pub mod reauth;
+pub mod token_exchange;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "called by the begin entry point once the plugin trait (TASK-714) exists"
+    )
+)]
+mod authorization_request;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "wired by the production port (#7561)")
@@ -44,7 +54,7 @@ mod jose;
     not(test),
     expect(
         dead_code,
-        reason = "used by the authorization request builder (TASK-739)"
+        reason = "code_challenge is called once the plugin trait (TASK-714) exists"
     )
 )]
 mod pkce;
@@ -54,6 +64,7 @@ mod pkce;
 )]
 mod signature;
 
+mod form;
 mod https_url;
 mod outbound;
 

@@ -139,3 +139,40 @@
 | `make test-hooks`（passed 4324・failed 0） | 0 |
 
 - `scripts/lint.sh` の呼び出しの行を一時的に消すと、part 12 と part 38 が失敗することを確かめて戻した。
+
+## 追記（#7757）: コード交換と認可要求の引数
+
+### 足したもの
+
+- `token_exchange`（公開）: client secret の送り方の型、接続ごとの設定、`exchange_code`、応答の検証、`ExchangedIdToken`。
+- `authorization_request`（crate 内）: 認可要求の引数の組。`id_token_verify::verify_exchanged_id_token`（crate 内）: 交換で得た ID トークンを検証へ渡す口。
+- `google::AUTHORIZATION_ENDPOINT`・`TOKEN_ENDPOINT`（公開 discovery を 2026-12-24 に取得して照らした）。`OUTBOUND_DESTINATIONS` は変えない。
+
+### 形の理由（Claude の案で、人の確認待ち）
+
+- 送り方の「必ず指定・既定なし・自動選択なし」は `D-2026-12-24-6` の (3)(a) と `PLG-42` の追記（この repo の submodule の pin `09d2bfa` より後の spec。pin は変えていない）。
+- 名前・置き場、誤りの対応付け（送らない拒否は `IdpUnavailable`、受けられない応答は `InvalidResponse`）、本文の上限を呼び出し元が渡すこと。
+- `redirect_uri`・トークンエンドポイントは、クエリの無い `https` だけを受ける。
+- 走査の表（`free_text_judgement_scan`）に `TokenEndpoint` を `PUBLIC` で足した。`RedirectUri` は別の crate の同じ名前の行で通っているので、行の分類がこの型にも合うかは人が確かめる。
+- 秘密値の取り出しの一覧（`scripts/secret-expose-list.txt`）を追随させた。承認は人が行う。
+
+### 残り
+
+- 認可要求の引数の組を URL の文字列にする段は未実装。`state`・`nonce` を URL のクエリに載せる例外（`authz-request-url-state-nonce-exception.md`）は `crates/client` の開始の処理だけが対象で、この crate に広げる利用者の決定が要る。#7757 の受け入れ条件の 1 つ目は「URL」の部分が残る。
+- `make check` の `test-paths` の走査は、`crates/plugin-oidc/src/outbound.rs` の外向きの要求のヘッダ名 3 件（`content-type`・`accept`・`authorization`）を規則 E4 として数え、失敗する。この走査は許可リストを持たず、分類は人が行う（`task-676-scan-stages.md`）。扱いが決まるまで `make check` は通らない。
+- 結線（`TASK-714`・`TASK-793`・#7168）、接続の登録時の検査（`TASK-743`）、署名の検証の本番の実装（#7561）、通しの試験（#5719）、実物の Google（`TASK-747`）。`PLG-6`・`PLG-27`・`PLG-42` は検討中のまま。
+
+### 限界
+
+- 受信中の上限と打ち切り時間は `OutboundHttp` の実装が持つ。組み立ての途中の `String` の消去は最善努力にとどまる。
+- アクセストークンを残さないので `at_hash` は照合しない。
+
+### 実行した確認
+
+| コマンド | 終了コード |
+|---|---|
+| `cargo test -p fandhe-auth-plugin-oidc --locked` | 0 |
+| `make lint`・`make build`・`make test`・`make secret-scan` | 0 |
+| `make check` | 2（`test-paths` の E4 の 3 件） |
+| `cargo semver-checks check-release -p fandhe-auth-plugin-oidc --release-type patch`（基準は `origin/main`） | 0 |
+| `make plugin-args`（trait が無く検査不能。新しい本番コードの P3 は 0 件） | 2 |

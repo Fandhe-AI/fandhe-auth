@@ -19,6 +19,7 @@ use crate::id_token::{
 use crate::jwks::JwksFetch;
 use crate::jwks::cache::ConnectionJwksCache;
 use crate::signature::{JwsVerifyPort, requested_kid, verify_id_token_signature};
+use crate::token_exchange::ExchangedIdToken;
 
 /// 接続の登録済みの設定から渡す期待値。トークン・discovery・JWKS から作らない。
 pub(crate) struct IdTokenExpectation<'a> {
@@ -67,6 +68,36 @@ where
     let now_ms = now_unix_ms();
     let verified = verify_id_token_expiry(verified, now_ms)?;
     verify_id_token_issued_at(verified, now_ms, expected.tolerance)
+}
+
+/// コード交換で得た ID トークンを検証へ渡す唯一の口。戻り値と前提は [`verify_id_token`] と同じ。
+///
+/// 交換した接続が `keys` の接続と違えば、鍵を取得せずに `Claim` で拒否する（`PLG-21`）。
+pub(crate) async fn verify_exchanged_id_token<P, F, N>(
+    exchanged: ExchangedIdToken,
+    expected: &IdTokenExpectation<'_>,
+    keys: &ConnectionJwksCache,
+    port: &P,
+    fetcher: &F,
+    now_unix_ms: &N,
+) -> Result<IssuedAtVerified, PluginError>
+where
+    P: JwsVerifyPort + Sync + ?Sized,
+    F: JwksFetch + ?Sized,
+    N: Fn() -> i64 + Sync + ?Sized,
+{
+    if exchanged.connection_id() != keys.connection_id() {
+        return Err(PluginError::Claim);
+    }
+    verify_id_token(
+        exchanged.id_token(),
+        expected,
+        keys,
+        port,
+        fetcher,
+        now_unix_ms,
+    )
+    .await
 }
 
 #[cfg(test)]

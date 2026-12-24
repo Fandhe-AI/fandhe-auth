@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-plugin-oidc` に認可コードの交換の module `token_exchange`（`exchange_code`・`ClientSecretMethod`・`ConnectionTokenClient`・`TokenEndpoint`・`RedirectUri`・`TokenExchangeLimits`・`ExchangedIdToken`）と、`google::AUTHORIZATION_ENDPOINT`・`google::TOKEN_ENDPOINT` を追加した（`TASK-739`・`PLG-6`・`PLG-38`・`PLG-42`）。client secret の送り方は `client_secret_basic` か `client_secret_post` を必ず指定し、既定は無い。`google::OUTBOUND_DESTINATIONS` は変えていないので、コード交換を使う組込み先は `TOKEN_ENDPOINT` を自分で許可リストに足す。名前・置き場は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-core` に外向き通信のポート（`OutboundHttp`・`ConnectionOutbound`）の契約テストと変異を追加した（`TASK-723` 9/10・`HOST-7`・`HOST-8`・`HOST-24`・`LIB-13`。試験の中だけ）。
   公開 API と本番の振る舞いは変えない。組込み先が流す公開の契約の部品は作っていない。契約テストの追加は印を付ける側に倒した。
   移行: 不要。
