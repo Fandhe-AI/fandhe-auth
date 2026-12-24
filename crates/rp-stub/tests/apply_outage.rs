@@ -56,7 +56,6 @@ struct Scene {
 /// 送信 outbox の 1 行の模擬。`jti` は失効の時に 1 回だけ決め、push とフィードが同じ値を使う。
 struct Notice {
     jti: String,
-    revoked_at: u64,
     next_send_at: u64,
     delivered: bool,
     /// 最初の受理の応答を送信器が受け取れない（受理後の再送を作る）。
@@ -93,6 +92,12 @@ struct Tally {
     sent_while_stopped: usize,
     by_push: usize,
     by_pull: usize,
+    /// 受け口が同じ `jti` を 2 回目以降に受けた件数（受理後の再送）。
+    resent: usize,
+    /// 取得側が同じ `jti` を 2 回目以降に取り込んだ件数（pull の読み直し）。
+    reread: usize,
+    /// 打ち切りまでに push が 1 回も受け口へ届かなかった件数。
+    not_pushed: usize,
 }
 
 impl Tally {
@@ -106,6 +111,9 @@ impl Tally {
         self.sent_while_stopped += other.sent_while_stopped;
         self.by_push += other.by_push;
         self.by_pull += other.by_pull;
+        self.resent += other.resent;
+        self.reread += other.reread;
+        self.not_pushed += other.not_pushed;
     }
 }
 
@@ -208,7 +216,6 @@ fn run_trial(key: &EcdsaKeyPair, scene: Scene, trial: u64, window_secs: u64) -> 
                 .push(json!({"jti": jti, "sid": format!("sid-of-{jti}")}));
             outbox.push(Notice {
                 jti,
-                revoked_at: now,
                 next_send_at: now,
                 delivered: false,
                 lose_first_ack: (i + trial).is_multiple_of(2),
@@ -225,7 +232,6 @@ fn run_trial(key: &EcdsaKeyPair, scene: Scene, trial: u64, window_secs: u64) -> 
                 .iter_mut()
                 .filter(|n| !n.delivered && n.next_send_at <= now)
             {
-                assert!(notice.revoked_at <= now, "sent before the revocation");
                 let token = logout_token(key, &notice.jti, now);
                 notice.next_send_at = now + RESEND_SECS;
                 match injector.receive_logout(&mut receiver, &token, now) {
@@ -280,6 +286,10 @@ fn run_trial(key: &EcdsaKeyPair, scene: Scene, trial: u64, window_secs: u64) -> 
         .iter()
         .filter(|&&jti| deliveries.get(jti).copied().unwrap_or(0) < 2)
         .count();
+    tally.resent = receiver.received().iter().filter(|r| r.duplicate).count();
+    tally.reread = fetcher.entries().iter().filter(|e| e.duplicate).count();
+    let received: HashSet<&str> = receiver.received().iter().map(|r| r.jti.as_str()).collect();
+    tally.not_pushed = expected.difference(&received).count();
     tally.sent_while_stopped = injector
         .log()
         .records()
@@ -305,6 +315,9 @@ fn run_scene(scene: Scene) -> Tally {
     assert_eq!(total.duplicates, 0, "{total:?}");
     // 全件が 2 回以上届いている（重複が起きないまま合格しないことの確認）。
     assert_eq!(total.delivered_once_or_less, 0, "{total:?}");
+    // 合算では push と pull の 1 回ずつでも満たせるため、重複を作る経路ごとにも確かめる（RVPG-8）。
+    assert!(total.resent > 0, "{total:?}");
+    assert!(total.reread > 0, "{total:?}");
     total
 }
 
@@ -339,6 +352,8 @@ fn sender_stopped_60s_loses_and_repeats_nothing() {
     assert_eq!(total.sent_while_stopped, 0, "{total:?}");
     assert_eq!(total.refused, 0, "{total:?}");
     assert!(total.by_pull > 0, "{total:?}");
+    // 停止中の分は先に pull で適用されるため、再開後の push は受信の記録で確かめる。
+    assert_eq!(total.not_pushed, 0, "{total:?}");
 }
 
 /// RVPG-8: 回復の前に打ち切れば、取りこぼしとして数える（数え方の検出力）。
