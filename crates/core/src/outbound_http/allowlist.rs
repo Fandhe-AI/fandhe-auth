@@ -5,7 +5,7 @@
 //! 正規化は scheme と host の大文字小文字、既定 port だけで、path は畳まない。
 //! ドットセグメントを持つ path は、URL の実装が畳んで別の宛先へ送りうるため、登録でも要求でも認めない。
 //! issuer は、実際に取得する discovery の URL（`/.well-known/openid-configuration` まで）で登録する。
-//! 名前解決の結果が内部向けかは確かめない（#5267）。`send` の前に検査を必ず通す口は [`ConnectionOutbound`](super::ConnectionOutbound)。
+//! 名前解決の結果が内部向けかはここでは確かめない（[`check_plugin_resolution`](super::check_plugin_resolution)）。`send` の前に検査を必ず通す口は [`ConnectionOutbound`](super::ConnectionOutbound)。
 
 use std::fmt;
 
