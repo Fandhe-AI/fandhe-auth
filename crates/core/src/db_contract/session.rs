@@ -375,7 +375,7 @@ pub trait SessionStore: Send + Sync {
     ///
     /// 未決（決める人は利用者）: 名前、値・`SessionId`・系譜 ID の関係（`TASK-213`）。
     /// `SessionId` を値から導く実装では入れ替えで `SessionId` も変わり、旧い値に結び付いた認可コードは交換できなくなる。
-    /// 契約テストは `fandhe-auth-db-tests` の `session_renewal_cases`・`session_renewal_record_cases`、参照実装は試験専用の PostgreSQL の crate。
+    /// 契約テストは `fandhe-auth-db-tests` の `session_renewal_cases`・`session_renewal_record_cases`・`session_renewal_count_cases`、参照実装は試験専用の PostgreSQL の crate。
     /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
     fn renew_session_value(
         &self,

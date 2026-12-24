@@ -1,20 +1,22 @@
-//! 値の入れ替えが失効の通知を出さないケース（`session_renewal_notice_cases`）の検知力を、試験専用の偽の実装で確かめる
-//! （TASK-219 4/8。SESS-12）。偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
+//! 値の入れ替えが失効の通知を出さないケース（`session_renewal_notice_cases`）と、前後の行・通知・監査の件数のケース
+//! （`session_renewal_count_cases`）の検知力を、試験専用の偽の実装で確かめる（TASK-219 4/8・7/8。SESS-12）。
+//! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, AuthenticatedSession, CredentialRevocation, LeasedOutboxNotice,
-    OutboxEntryId, OutboxJti, OutboxSenderId, PresentedSession, PrincipalId, PrincipalRevocation,
-    PrincipalSessionSummary, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore,
-    SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment,
-    SessionStore, SessionValueHash, StoreError,
+    AgentRegistrationRevocation, AuthenticatedSession, ChangeKind, CredentialRevocation,
+    LeasedOutboxNotice, OutboxEntryId, OutboxJti, OutboxSenderId, PresentedSession, PrincipalId,
+    PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, Recorded, Rejection,
+    RevocationStore, SessionAuthentication, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::{
-    SessionLineageSeed, SessionNoticeTargetSeed, SessionRevocationEffects,
-    SessionRevocationReadBack, SessionValueHashSource,
+    SessionIssuanceReadBack, SessionLineageSeed, SessionNoticeTargetSeed,
+    SessionReauthRecordReadBack, SessionRevocationEffects, SessionRevocationReadBack,
+    SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::num::NonZeroU32;
@@ -71,9 +73,32 @@ enum Mode {
     LeaseNeverEnds,
     /// 入れ替えが成否不明を返す。
     Unknown,
+    /// 入れ替えで行を足す。
+    AddsRow,
+    /// 入れ替えで作成時刻を動かす。
+    MovesCreated,
+    /// 入れ替えで絶対期限を延ばす。
+    ExtendsExpiry,
+    /// 入れ替えで `auth_time` を更新しない。
+    KeepsAuthTime,
+    /// 認証の状態の読み出しが、`auth_time` の代わりに作成時刻を返す。
+    ReportsCreatedAsAuthTime,
+    /// 再認証の記録を書かない。
+    NoReauthRecord,
+    /// 再認証の記録を 2 件書く。
+    TwoReauthRecords,
+    /// 再認証の記録を発行の種別で書く。
+    IssuanceKindRecord,
+    /// 再認証の記録を違う時刻で書く。
+    WrongTimeRecord,
 }
 
 struct Row {
+    marker: u64,
+    lineage: Vec<u8>,
+    created: i64,
+    auth: i64,
+    active: i64,
     standard: bool,
     hash: [u8; 32],
     principal: Vec<u8>,
@@ -95,8 +120,8 @@ struct Notice {
 struct State {
     rows: Vec<Row>,
     notices: Vec<Notice>,
-    /// 失効の記録の時刻。
-    records: Vec<i64>,
+    /// 監査の記録の種別と時刻。
+    records: Vec<(ChangeKind, i64)>,
 }
 
 impl State {
@@ -113,6 +138,14 @@ impl State {
             let r = &self.rows[i];
             r.revoked.is_none() && now_ms < r.expires
         })
+    }
+
+    fn record(&mut self, kind: ChangeKind, at_ms: i64) {
+        self.records.push((kind, at_ms));
+    }
+
+    fn count(&self, kind: ChangeKind, at_ms: i64) -> usize {
+        self.records.iter().filter(|r| **r == (kind, at_ms)).count()
     }
 
     fn position(&self, id: &SessionId) -> Option<usize> {
@@ -158,7 +191,13 @@ impl Fake {
         }
     }
 
-    fn renew(&self, old: [u8; 32], new: [u8; 32], at: i64) -> Result<(), StoreError> {
+    fn renew(
+        &self,
+        old: [u8; 32],
+        new: [u8; 32],
+        at: i64,
+        kinds: &[ChangeKind],
+    ) -> Result<(), StoreError> {
         if self.mode == Mode::Unknown {
             return Err(StoreError::Unknown);
         }
@@ -182,14 +221,18 @@ impl Fake {
                 .iter()
                 .position(|r| r.hash == old && r.revoked.is_some());
             match (self.mode, revoked) {
-                (Mode::RejectedRevokedRenewWritesRecord, Some(_)) => s.records.push(at),
+                (Mode::RejectedRevokedRenewWritesRecord, Some(_)) => {
+                    s.record(ChangeKind::Revocation, at);
+                }
                 (Mode::RejectedRevokedRenewNotifiesSession, Some(k)) => s.notify(Some(k)),
                 (Mode::RejectedRevokedRenewNotifiesLineage, Some(_)) => s.notify(None),
                 _ => {}
             }
             match (self.mode, target, other) {
                 (Mode::RejectedRenewNotifies, _, _) => s.notify(None),
-                (Mode::RejectedRenewWritesRevocationRecord, _, _) => s.records.push(at),
+                (Mode::RejectedRenewWritesRevocationRecord, _, _) => {
+                    s.record(ChangeKind::Revocation, at);
+                }
                 (Mode::RejectedRenewRevokesRow, Some(i), _) => s.rows[i].revoked = Some(at),
                 (Mode::RejectedRenewRevokesLineage, Some(i), _) => {
                     s.rows[i].lineage_revoked = Some(true);
@@ -202,16 +245,30 @@ impl Fake {
             return Err(e);
         }
         let i = target.ok_or_else(expired)?;
+        for &kind in kinds {
+            match self.mode {
+                Mode::NoReauthRecord => {}
+                Mode::TwoReauthRecords => s.records.extend([(kind, at), (kind, at)]),
+                Mode::IssuanceKindRecord => s.record(ChangeKind::Issuance, at),
+                Mode::WrongTimeRecord => s.record(kind, at + 1),
+                _ => s.record(kind, at),
+            }
+        }
         match self.mode {
             Mode::RenewNotifiesSession => s.notify(Some(i)),
             Mode::RenewNotifiesLineage => s.notify(None),
             Mode::RenewRevokesLineage => s.rows[i].lineage_revoked = Some(true),
-            Mode::RenewWritesRevocationRecord => s.records.push(at),
+            Mode::RenewWritesRevocationRecord => s.record(ChangeKind::Revocation, at),
             Mode::RevokeAndRecreate => {
                 s.rows[i].revoked = Some(at);
-                s.records.push(at);
+                s.record(ChangeKind::Revocation, at);
                 s.notify(Some(i));
                 let row = Row {
+                    marker: s.rows.len() as u64,
+                    lineage: s.rows[i].lineage.clone(),
+                    created: s.rows[i].created,
+                    auth: s.rows[i].auth.max(at),
+                    active: s.rows[i].active,
                     standard: true,
                     hash: new,
                     principal: s.rows[i].principal.clone(),
@@ -223,9 +280,32 @@ impl Fake {
                 s.rows.push(row);
                 return Ok(());
             }
+            Mode::AddsRow => {
+                // 追加の行はどの提示値にも一致しないハッシュを持つ。
+                let row = Row {
+                    marker: s.rows.len() as u64,
+                    lineage: s.rows[i].lineage.clone(),
+                    created: s.rows[i].created,
+                    auth: at,
+                    active: s.rows[i].active,
+                    standard: true,
+                    hash: [0; 32],
+                    principal: s.rows[i].principal.clone(),
+                    expires: s.rows[i].expires,
+                    revoked: None,
+                    target: false,
+                    lineage_revoked: None,
+                };
+                s.rows.push(row);
+            }
+            Mode::MovesCreated => s.rows[i].created += 1,
+            Mode::ExtendsExpiry => s.rows[i].expires += 1,
             _ => {}
         }
         s.rows[i].hash = new;
+        if self.mode != Mode::KeepsAuthTime {
+            s.rows[i].auth = s.rows[i].auth.max(at);
+        }
         Ok(())
     }
 
@@ -233,7 +313,7 @@ impl Fake {
         let mut s = self.state.lock().unwrap();
         let i = s.live(id, at).ok_or_else(expired)?;
         s.rows[i].revoked = Some(at);
-        s.records.push(at);
+        s.record(ChangeKind::Revocation, at);
         let lineage = s.rows[i].lineage_revoked.is_some();
         if lineage {
             s.rows[i].lineage_revoked = Some(true);
@@ -300,7 +380,7 @@ impl SessionRevocationReadBack for Fake {
         let rows: Option<Vec<usize>> = sessions.iter().map(|id| s.position(id)).collect();
         let out = rows
             .map(|rows| SessionRevocationEffects {
-                records: s.records.iter().filter(|&&t| t == at_ms).count(),
+                records: s.count(ChangeKind::Revocation, at_ms),
                 notices: s
                     .notices
                     .iter()
@@ -310,6 +390,54 @@ impl SessionRevocationReadBack for Fake {
             })
             .ok_or(StoreError::Unknown);
         ready(out)
+    }
+}
+
+impl SessionStateReadBack for Fake {
+    fn session_states(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<SessionStateSnapshot>, StoreError>> + Send {
+        let out = self
+            .state
+            .lock()
+            .unwrap()
+            .rows
+            .iter()
+            .filter(|r| r.principal == principal.as_bytes())
+            .map(|r| {
+                SessionStateSnapshot::new(
+                    r.marker.to_be_bytes().to_vec(),
+                    r.lineage.clone(),
+                    r.created,
+                    r.auth,
+                    r.active,
+                    r.expires,
+                    r.revoked,
+                )
+            })
+            .collect();
+        ready(Ok(out))
+    }
+}
+
+impl SessionReauthRecordReadBack for Fake {
+    fn reauthentication_records(
+        &self,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        let s = self.state.lock().unwrap();
+        ready(Ok(s.count(ChangeKind::Reauthentication, at_ms)))
+    }
+}
+
+impl SessionIssuanceReadBack for Fake {
+    fn issuance_records(
+        &self,
+        at_ms: i64,
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        let s = self.state.lock().unwrap();
+        ready(Ok(s.count(ChangeKind::Issuance, at_ms)))
     }
 }
 
@@ -408,7 +536,15 @@ impl SessionStore for Fake {
         record: Recorded<SessionRecord>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, _) = record.into_parts();
-        self.state.lock().unwrap().rows.push(Row {
+        let mut s = self.state.lock().unwrap();
+        s.record(ChangeKind::Issuance, r.created_at_ms());
+        let marker = s.rows.len() as u64;
+        s.rows.push(Row {
+            marker,
+            lineage: r.lineage().as_bytes().to_vec(),
+            created: r.created_at_ms(),
+            auth: r.auth_time_ms(),
+            active: r.last_active_at_ms(),
             standard: false,
             hash: r.value_hash().expose(),
             principal: r.principal().as_bytes().to_vec(),
@@ -425,9 +561,10 @@ impl SessionStore for Fake {
         presented: &PresentedSession,
         renewal: Recorded<SessionRenewal>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let (change, _) = renewal.into_parts();
+        let (change, records) = renewal.into_parts();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         let new = change.value_hash().expose();
-        ready(self.renew(fake_hash(presented), new, change.at_ms()))
+        ready(self.renew(fake_hash(presented), new, change.at_ms(), &kinds))
     }
 
     fn authenticate_session(
@@ -493,10 +630,20 @@ impl SessionStore for Fake {
 
     fn session_authentication(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let s = self.state.lock().unwrap();
+        let out = s.live(id, now_ms).map(|i| {
+            let r = &s.rows[i];
+            let auth = if self.mode == Mode::ReportsCreatedAsAuthTime {
+                r.created
+            } else {
+                r.auth
+            };
+            SessionAuthentication::new(auth, r.standard.then_some(SessionScope::Standard))
+        });
+        ready(Ok(out))
     }
 
     fn revoke_sessions_by_connection(
@@ -516,12 +663,16 @@ impl SessionStore for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
-    block_on(run_cases(
-        "fake",
-        || Fake::new(mode),
-        &contract::session::session_renewal_notice_cases(),
-    ))
+fn run(mode: Mode, cases: &[Case<Fake>]) -> Report {
+    block_on(run_cases("fake", || Fake::new(mode), cases))
+}
+
+fn run_notice(mode: Mode) -> Report {
+    run(mode, &contract::session::session_renewal_notice_cases())
+}
+
+fn run_count(mode: Mode) -> Report {
+    run(mode, &contract::session::session_renewal_count_cases())
 }
 
 /// 不合格になったケースの位置（表の順）。
@@ -535,31 +686,43 @@ fn failed_at(r: &Report) -> Vec<usize> {
         .collect()
 }
 
-const EXPECTED: &[(Mode, &[usize])] = &[
-    (Mode::Correct, &[]),
-    (Mode::RenewNotifiesSession, &[0, 1]),
-    (Mode::RenewNotifiesLineage, &[0, 1]),
-    (Mode::RenewRevokesLineage, &[0, 1]),
-    (Mode::RenewWritesRevocationRecord, &[0, 1]),
-    (Mode::RevokeAndRecreate, &[0, 1]),
-    (Mode::RejectedRenewNotifies, &[1]),
-    (Mode::RejectedRenewWritesRevocationRecord, &[1]),
-    (Mode::RejectedRenewRevokesRow, &[1]),
-    (Mode::RejectedRenewRevokesLineage, &[1]),
-    (Mode::RejectedRenewRevokesOtherLineage, &[1]),
-    (Mode::RejectedRevokedRenewWritesRecord, &[1]),
-    (Mode::RejectedRevokedRenewNotifiesSession, &[1]),
-    (Mode::RejectedRevokedRenewNotifiesLineage, &[1]),
-    (Mode::RevokeWithoutNotice, &[0, 1]),
-    (Mode::LeaseAlwaysEmpty, &[0, 1]),
-    (Mode::LeaseNeverEnds, &[0, 1]),
-    (Mode::Unknown, &[0, 1]),
+/// 変異ごとの、通知の表と件数の表で不合格になる位置。
+/// 件数の表は拒否される入れ替えを出さないので、拒否の変異は検知しない。
+const EXPECTED: &[(Mode, &[usize], &[usize])] = &[
+    (Mode::Correct, &[], &[]),
+    (Mode::RenewNotifiesSession, &[0, 1], &[0, 1]),
+    (Mode::RenewNotifiesLineage, &[0, 1], &[0, 1]),
+    (Mode::RenewRevokesLineage, &[0, 1], &[0, 1]),
+    (Mode::RenewWritesRevocationRecord, &[0, 1], &[0, 1]),
+    (Mode::RevokeAndRecreate, &[0, 1], &[0, 1]),
+    (Mode::RejectedRenewNotifies, &[1], &[]),
+    (Mode::RejectedRenewWritesRevocationRecord, &[1], &[]),
+    (Mode::RejectedRenewRevokesRow, &[1], &[]),
+    (Mode::RejectedRenewRevokesLineage, &[1], &[]),
+    (Mode::RejectedRenewRevokesOtherLineage, &[1], &[]),
+    (Mode::RejectedRevokedRenewWritesRecord, &[1], &[]),
+    (Mode::RejectedRevokedRenewNotifiesSession, &[1], &[]),
+    (Mode::RejectedRevokedRenewNotifiesLineage, &[1], &[]),
+    (Mode::RevokeWithoutNotice, &[0, 1], &[0, 1]),
+    (Mode::LeaseAlwaysEmpty, &[0, 1], &[0, 1]),
+    (Mode::LeaseNeverEnds, &[0, 1], &[0, 1]),
+    (Mode::Unknown, &[0, 1], &[0, 1]),
+    (Mode::AddsRow, &[], &[0, 1]),
+    (Mode::MovesCreated, &[], &[0, 1]),
+    (Mode::ExtendsExpiry, &[], &[0, 1]),
+    (Mode::KeepsAuthTime, &[], &[0, 1]),
+    (Mode::ReportsCreatedAsAuthTime, &[], &[0, 1]),
+    (Mode::NoReauthRecord, &[], &[0, 1]),
+    (Mode::TwoReauthRecords, &[], &[0, 1]),
+    (Mode::IssuanceKindRecord, &[], &[0, 1]),
+    (Mode::WrongTimeRecord, &[], &[0, 1]),
 ];
 
 #[test]
 fn each_broken_store_fails_the_expected_cases() {
-    for (mode, want) in EXPECTED {
-        assert_eq!(failed_at(&run(*mode)), *want, "{mode:?}");
+    for (mode, notice, count) in EXPECTED {
+        assert_eq!(failed_at(&run_notice(*mode)), *notice, "notice {mode:?}");
+        assert_eq!(failed_at(&run_count(*mode)), *count, "count {mode:?}");
     }
 }
 
@@ -567,16 +730,18 @@ fn each_broken_store_fails_the_expected_cases() {
 #[test]
 fn failure_reasons_carry_no_values() {
     let mut seen = 0;
-    for (mode, _) in EXPECTED {
-        for o in &run(*mode).outcomes {
-            let Some(reason) = &o.failure else { continue };
-            seen += 1;
-            let longest = reason
-                .split(|c: char| !c.is_ascii_hexdigit())
-                .map(str::len)
-                .max()
-                .unwrap_or(0);
-            assert!(longest < 16, "a failure reason carries a long hex run");
+    for (mode, _, _) in EXPECTED {
+        for report in [run_notice(*mode), run_count(*mode)] {
+            for o in &report.outcomes {
+                let Some(reason) = &o.failure else { continue };
+                seen += 1;
+                let longest = reason
+                    .split(|c: char| !c.is_ascii_hexdigit())
+                    .map(str::len)
+                    .max()
+                    .unwrap_or(0);
+                assert!(longest < 16, "a failure reason carries a long hex run");
+            }
         }
     }
     assert!(seen > 0, "no failure reason was checked");
