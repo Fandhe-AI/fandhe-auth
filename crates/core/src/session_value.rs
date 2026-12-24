@@ -241,7 +241,7 @@ pub(crate) enum SessionReauthError {
 ///   検証した credential の本人が `session` の本人（`session.principal()`）と一致することは呼び出し側が確かめる（この関数は確かめない。`TASK-194`）。
 /// - 呼ばない場面: 最初の passkey の登録（`PKEY-42`・`IDLK-24`）と外部ログインの step-up（`IDLK-5`・`IDLK-17`）。
 /// - 不変: 値は回転せず（回転は `reauthenticate_session`）、スコープも確かめず、復旧セッションは通常に広がらない（`LIFE-29`）。
-/// - 未決: 記録の種別（`Issuance` は仮置き）、名前と置き場（`LIB-15`）。置いただけで `SESS-13` を満たしたことにはならない（`ACPT-7`）。
+/// - 未決: 記録の種別（`Issuance` は仮置き。追跡先は未定で決める人は利用者）、名前と置き場（`LIB-15`）。置いただけで `SESS-13` を満たしたことにはならない（`ACPT-7`）。
 ///
 /// # Errors
 ///

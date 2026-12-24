@@ -65,4 +65,4 @@
 
 - 公開の契約表は「同じ単位で書くこと」を直接は判定できない。途中の失敗の確認は参照実装の試験だけが持つ。
 - 未決（決める人は利用者）: 監査の記録を `Recorded` と `AuditEvent` のどちらで満たすか（`TASK-480` の発行の記録の未決 (c)）。`TASK-480` の先例に倣い `Recorded` で進めた。種別の名前も仮称。
-- 範囲外: `AuditEventKind` への `reauth_ok` の追加と監査の項目（`TASK-487`）、`record_passkey_reauthentication` の記録の種別（`Issuance` の仮置きのまま）、復旧セッションの拒否（#1119）、行・通知・監査の前後の件数をまとめる試験（#1120）。
+- 範囲外: `AuditEventKind` への `reauth_ok` の追加と監査の項目（`TASK-487`）、`record_passkey_reauthentication` の記録の種別（`Issuance` の仮置きのまま。追跡先は未定で、決める人は利用者）、復旧セッションの拒否（#1119）、行・通知・監査の前後の件数をまとめる試験（#1120）。
