@@ -146,7 +146,7 @@ impl fmt::Debug for Trace {
     }
 }
 
-/// 段 4。保留して読み返し、表示の判定が `Shown` のときだけ進む。
+/// 保留して読み返し、表示の判定が `Shown` のときだけ進む。
 fn pending_step<S: PendingAuthzStore>(store: &S, now_ms: i64) -> Result<(), Stop> {
     let key = plain();
     let capacity = PendingAuthzCapacity::new(NonZeroU32::MIN);
@@ -250,7 +250,7 @@ fn flow(host: &MinimalHost, invite_expires_at_ms: i64) -> Result<Trace, Stop> {
     })
 }
 
-/// 段 6。模擬 Plugin の開始と完了を、秘密の提供と接続に絞った通信の口で流す。
+/// 模擬 Plugin の開始と完了を、秘密の提供と接続に絞った通信の口で流す。
 fn plugin_step(host: &MinimalHost) -> Result<(), Stop> {
     let id = PluginId::new(PLUGIN).unwrap();
     let plugin = host.plugin(&id).ok_or(Stop::Plugin)?;

@@ -32,7 +32,7 @@ pub enum HostState {
     Stopped,
 }
 
-/// 起動・停止・Plugin の登録の誤り。種別（登録簿の拒否の種別を含む）だけを持ち、値や文字列を載せない（`SECR-23`）。
+/// 起動・停止・Plugin の登録・流れの開始の誤り。種別（登録簿の拒否の種別を含む）だけを持ち、値や文字列を載せない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum HostError {
