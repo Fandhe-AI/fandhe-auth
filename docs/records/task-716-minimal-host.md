@@ -35,10 +35,10 @@
 ### 結果
 
 - `make crate-deps`: 終了コード 0（14 members、推移の到達を調べた crate は 6 件）
-- `bash scripts/hooks/test-hooks-7.sh`: `passed 276, failed 0`（終了コード 0）
-- `make lint`・`make check`: 終了コード 0。`make test-hooks`: `passed: 4226, failed: 0`（終了コード 0）
+- `bash scripts/hooks/test-hooks-7.sh`: `passed 277, failed 0`（終了コード 0）
+- `make lint`・`make check`: 終了コード 0。`make test-hooks`: `passed: 4227, failed: 0`（終了コード 0）
 - `cargo test -p fandhe-auth-minimal-host --locked`: 終了コード 0
-- 検査のスクリプトを追加前の版に戻して同じ試験を流すと、7 件が失敗した（経由の 4 件、検査できないときの 2 件、成功時の出力の文言を照合する 1 件）
+- 検査のスクリプトを追加前の版に戻して同じ試験を流すと、8 件が失敗した（経由の 4 件、検査できないときの 3 件、成功時の出力の文言を照合する 1 件）
 
 ### 限界
 
