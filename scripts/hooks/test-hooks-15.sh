@@ -4,7 +4,7 @@
 # 入口は test-hooks.sh（`make test-hooks`・CI の test-hooks ジョブ）。jq が要る。無ければ CI（CI か GITHUB_ACTIONS が設定）では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。
 # API は PATH の先頭に置いた偽の gh で返し、REST は GET だけ・GraphQL は照会だけを使うことを確かめる。
 # 取得の失敗・形の誤りが必ず 0 以外（fail-closed）になることを確かめる。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
-# 末尾の節は、main-red-notify.yml の担当者を付ける step（#7724）の run の本文を取り出して、偽の gh で流す（同じく jq が要る）。
+# 末尾の節は、main-red-notify.yml が呼ぶ scripts/assign-main-red-issue.sh（#7724）を偽の gh で流し、呼び出し側の形を確かめる（同じく jq が要る）。
 set -euo pipefail
 # grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
@@ -289,12 +289,11 @@ case "${pb_out}" in
   *) pass "pr-base-check: output excludes names, titles and branches" ;;
 esac
 
-# ---- main-red-notify.yml の担当者を付ける step（#7724） ----
+# ---- main の赤の issue に担当者を付けるスクリプト（#7724） ----
 mr_wf="${HOOKS_DIR}/../../.github/workflows/main-red-notify.yml"
+mr_script="${HOOKS_DIR}/../assign-main-red-issue.sh"
 mr_dir="${work_dir}/mr"
 mkdir -p "${mr_dir}/bin"
-# step の run の本文（ファイルの末尾の step。10 桁の字下げを外す）
-awk 'on && /^          / { print substr($0, 11); next } on && /^$/ { print; next } on { on = 0 } /^        run: [|]$/ { on = 1 }' "${mr_wf}" > "${mr_dir}/run.sh"
 cat > "${mr_dir}/bin/gh" << 'FAKE'
 #!/bin/bash
 echo "$*" >> "${MR_DIR}/calls"
@@ -338,7 +337,7 @@ mr_run() { # <名前> <期待する POST の path（無ければ空）> <期待�
   shift 3
   : > "${mr_dir}/calls"
   : > "${mr_dir}/sleeps"
-  mr_out="$(env PATH="${mr_dir}/bin:${PATH}" MR_DIR="${mr_dir}" GH_REPO=o/r ${@+"$@"} "${HOOK_BASH}" --noprofile --norc -e -o pipefail "${mr_dir}/run.sh" 2>&1 < /dev/null)" || rc=$?
+  mr_out="$(env PATH="${mr_dir}/bin:${PATH}" MR_DIR="${mr_dir}" GH_REPO=o/r WORKFLOW_ID=399642103 ${@+"$@"} "${HOOK_BASH}" -p "${mr_script}" 2>&1 < /dev/null)" || rc=$?
   posted="$(awk '$2 == "-X" { print $4 }' "${mr_dir}/calls")"
   if [ "${rc}" -eq 0 ] && [ "${posted}" = "${want}" ] && [[ "${mr_out}" == *"${frag}"* ]] && [[ "${mr_out}" != *MARK* ]] && [[ "${mr_out}" != *secret-looking* ]]; then
     pass "main-red-assign: ${name}"
@@ -381,15 +380,43 @@ mr_reads "the second read ends the retries" 2 1
 mr_run "a failed assignment warns" "${mr_to}" "::warning::main-red-assign: could not assign Fandhe-Nancy" FAKE_POST_FAIL=1
 printf '{"assignees":[]}' > "${mr_dir}/assigned"
 mr_run "a silently ignored assignment warns" "${mr_to}" "::warning::main-red-assign: could not assign Fandhe-Nancy"
-# step の形: 前の step の結果が open の issue を示すときだけ動き、checkout と式の展開を持たない
+mr_bad() { # <名前> <引数（- は無し）> [env...]
+  local name="$1" arg="$2" rc=0
+  shift 2
+  : > "${mr_dir}/calls"
+  set -- env PATH="${mr_dir}/bin:${PATH}" MR_DIR="${mr_dir}" GH_REPO=o/r WORKFLOW_ID=399642103 ${@+"$@"} "${HOOK_BASH}" -p "${mr_script}"
+  [ "${arg}" = "-" ] || set -- "$@" "${arg}"
+  "$@" > /dev/null 2>&1 < /dev/null || rc=$?
+  if [ "${rc}" -eq 2 ] && [ ! -s "${mr_dir}/calls" ]; then
+    pass "main-red-assign: ${name}"
+  else
+    fail "main-red-assign: ${name}" "rc=${rc}: $(cat "${mr_dir}/calls")"
+  fi
+}
+mr_bad "an argument is refused" --force
+mr_bad "a missing repository is refused" - GH_REPO=
+mr_bad "a malformed repository is refused" - 'GH_REPO=o/r?x=1'
+mr_bad "a missing workflow id is refused" - WORKFLOW_ID=
+mr_bad "a malformed workflow id is refused" - 'WORKFLOW_ID=1) or true'
+mkdir -p "${mr_dir}/empty"
+mr_bad "a missing gh is refused" - PATH="${mr_dir}/empty"
+# 呼び出し側の形: 前の step の結果が open の issue を示すときだけ main の版を checkout してスクリプトを呼び、式を展開しない
 mr_shape() { # <名前> <コマンド...>
   local name="$1"
   shift
-  if "$@"; then pass "main-red-assign: ${name}"; else fail "main-red-assign: ${name}" "unexpected main-red-notify.yml"; fi
+  if "$@"; then pass "main-red-assign: ${name}"; else fail "main-red-assign: ${name}" "unexpected main-red-notify.yml or script"; fi
 }
-mr_shape "runs only when an open issue is expected" grep -qxF "        if: contains(fromJSON('[\"opened\",\"already-open\",\"updated\"]'), steps.red.outputs.result)" "${mr_wf}"
-mr_shape "no expression is expanded in the script" test -z "$(grep -F '{{' "${mr_dir}/run.sh" || true)"
-mr_shape "no checkout" test -z "$(grep -E '^ +(- )?uses: actions/' "${mr_wf}" || true)"
-mr_shape "the workflow id in the script is the one watched" test "$(grep -o '399642103' "${mr_dir}/run.sh" | wc -l | tr -d ' ')" = 2
+mr_count() { grep -cxF -- "$1" "${mr_wf}" || true; }
+mr_shape "checkout and the call run only when an open issue is expected" test \
+  "$(mr_count "        if: contains(fromJSON('[\"opened\",\"already-open\",\"updated\"]'), steps.red.outputs.result)")" = 2
+mr_shape "the workflow calls the script" test "$(mr_count "        run: bash -p scripts/assign-main-red-issue.sh")" = 1
+mr_shape "the only run line is that call" test "$(grep -cE '^ +(- )?run:' "${mr_wf}" || true)" = 1
+mr_shape "the only checkout is the pinned actions/checkout" test "$(grep -E '^ +(- )?uses: actions/' "${mr_wf}" || true)" = \
+  "        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
+mr_shape "checkout gets no ref or repository" test -z "$(grep -E '^ +(ref|repository):' "${mr_wf}" || true)"
+mr_shape "checkout keeps no credentials" test "$(mr_count "          persist-credentials: false")" = 1
+mr_shape "the job if, the action input and the step env hold the same workflow id" test \
+  "$(mr_count "      github.event.workflow_run.workflow_id == 399642103 &&")$(mr_count "          workflow-id: '399642103'")$(mr_count "          WORKFLOW_ID: '399642103' # 上の if・workflow-id と同じ値")" = 111
+mr_shape "the script holds no workflow id" test -z "$(grep -F '399642103' "${mr_script}" || true)"
 
 finish "part 15"
