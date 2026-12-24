@@ -100,6 +100,10 @@ mod test_util {
     }
 }
 
+/// DDL の関数の実行権限の検査（AUDB-80。TASK-797）。
+#[cfg(test)]
+mod ddl_function_privilege;
+
 /// DDL の時刻の列の型の検査（AUDB-36・ADB-21。TASK-593 7/8）。Docker 不要で、`make test` で常に流れる。
 /// 発見的な走査で、PostgreSQL のカタログでの実測は `tests/type_roundtrip_pg.rs`。どちらも組込み先の実装の合格・AUDB-36 の確定に数えない（ACPT-7）。
 #[cfg(test)]
@@ -107,7 +111,7 @@ mod ddl_time_columns {
     use super::*;
 
     // DDL の定数を足すたびにこの一覧へ足す（走査の対象から外れないようにする）。
-    const ALL_DDL: &[&str] = &[
+    pub(crate) const ALL_DDL: &[&str] = &[
         audit::SCHEMA,
         auth_code::SCHEMA,
         auth_code::ISSUED_SCHEMA,
@@ -182,6 +186,8 @@ mod ddl_time_columns {
             declared += text.lines().filter(|l| declares_schema(l)).count();
         }
         // 件数が合っても中身が入れ替わっていないように、各要素が DDL であることを見る。
+        // 関数を足すときは `REVOKE` を作成と同じ定数に書く。今の `install_*` は `sqlx::query`（1 文だけ）なので、
+        // その適用は `sqlx::raw_sql` に替える。別の定数が要るときは人に確かめて許可を足す。
         for ddl in ALL_DDL {
             assert!(
                 ddl.starts_with("CREATE ") || ddl.starts_with("ALTER "),
