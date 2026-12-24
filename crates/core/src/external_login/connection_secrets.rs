@@ -10,12 +10,12 @@
 //! 限界: 開始の確かめは `flow_store::store_flow_state` の前に呼ぶ約束で、型では縛っていない。
 //! 名前・形は仮称で人の確認待ち。この module があることは `HOST-5` を満たしたことを意味しない（`ACPT-7`）。
 
-// TODO(#7168): 完了の入口へ結線する。開始の側は公開の前提（#5294・#5295）が揃うまで呼び出し元が無い。
+// TODO(#7168): 完了の入口へ結線する。開始の側は公開の前提（#5295）が揃うまで呼び出し元が無い。
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the begin and complete entry points land (#5294, #5295, #7168); only tests call these yet"
+        reason = "crate-private until the begin and complete entry points land (#5295, #7168); only tests call these yet"
     )
 )]
 
