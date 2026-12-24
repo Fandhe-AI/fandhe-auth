@@ -186,11 +186,11 @@ mod ddl_time_columns {
             declared += text.lines().filter(|l| declares_schema(l)).count();
         }
         // 件数が合っても中身が入れ替わっていないように、各要素が DDL であることを見る。
+        // 関数を足すときは `REVOKE` を作成と同じ定数に書く。今の `install_*` は `sqlx::query`（1 文だけ）なので、
+        // その適用は `sqlx::raw_sql` に替える。別の定数が要るときは人に確かめて許可を足す。
         for ddl in ALL_DDL {
             assert!(
-                ["CREATE ", "ALTER ", "REVOKE ", "GRANT "]
-                    .iter()
-                    .any(|p| ddl.starts_with(p)),
+                ddl.starts_with("CREATE ") || ddl.starts_with("ALTER "),
                 "not a DDL in ALL_DDL"
             );
         }

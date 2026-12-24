@@ -46,13 +46,25 @@ fn lex(sql: &str) -> Option<Vec<Lexeme>> {
                 }
             }
         } else if c == '\'' || c == '"' {
-            let end = rest[1..].find(c)? + 1;
+            // 引用符の二重書き（`''`・`""`）は区切りでなく 1 つの文字。
+            let mut text = String::new();
+            let mut body = &rest[1..];
+            loop {
+                let end = body.find(c)?;
+                text.push_str(&body[..end]);
+                body = &body[end + 1..];
+                let Some(after) = body.strip_prefix(c) else {
+                    break;
+                };
+                text.push(c);
+                body = after;
+            }
             out.push(if c == '\'' {
-                Lexeme::Literal(rest[1..end].to_string())
+                Lexeme::Literal(text)
             } else {
-                Lexeme::Word(rest[..=end].to_string())
+                Lexeme::Word(format!("\"{text}\""))
             });
-            rest = &rest[end + 1..];
+            rest = body;
         } else if let Some(tag) = dollar_tag(rest) {
             let body = &rest[tag.len()..];
             let end = body.find(tag)?;
@@ -333,6 +345,13 @@ fn revoked_after_create_passes() {
     let one = "create  or\nreplace function f() returns trigger language plpgsql \
         as $body$ begin return new; end $body$; revoke all privileges on function f() from public;";
     assert!(exposed_functions(&[one]).is_empty());
+    // ドル引用の中の `'` は区切りに数えない。
+    let dollar = "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql \
+        AS $tag$ BEGIN RAISE NOTICE 'x'; -- don't\n END $tag$; \
+        REVOKE EXECUTE ON FUNCTION f() FROM PUBLIC; SELECT 'a''b', $$ ' $$";
+    assert!(exposed_functions(&[dollar]).is_empty());
+    let after = "SELECT $$ ' $$; GRANT EXECUTE ON FUNCTION f(integer) TO PUBLIC; SELECT $q$ ' $q$";
+    assert_eq!(exposed_functions(&[CREATE, REVOKE, after]), ["f"]);
 }
 
 #[test]
@@ -407,6 +426,22 @@ fn unreadable_forms_fail_closed() {
         &[
             "CREATE FUNCTION g() RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE 'CREATE FUNCTION h() ...'; END $$",
             "REVOKE EXECUTE ON FUNCTION g() FROM PUBLIC",
+        ],
+        // 二重書きの引用符が `grant` と `public` の間にあっても 1 つのリテラルとして読む。
+        &[
+            CREATE,
+            REVOKE,
+            "DO 'BEGIN GRANT EXECUTE ON FUNCTION f(integer) /* it''s */ TO PUBLIC; END'",
+        ],
+        &[
+            CREATE,
+            REVOKE,
+            "DO 'BEGIN GRANT EXECUTE ON FUNCTION f(integer) /* x */ TO PUBLIC; END'",
+        ],
+        // `"a""b"` は `"a"` とは別の名前で、落としても `"a"` は残る。
+        &[
+            r#"CREATE FUNCTION "a"() RETURNS integer LANGUAGE sql AS 'SELECT 1'"#,
+            r#"DROP FUNCTION "a""b"()"#,
         ],
     ];
     let passed: Vec<usize> = (0..cases.len())
