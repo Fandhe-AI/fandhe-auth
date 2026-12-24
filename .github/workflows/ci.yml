@@ -2,7 +2,7 @@
 #
 # ローカル（`make check`）・Git hooks（lefthook.yml）・CI が同じコマンド契約を共有する。
 # CI 側で独自のチェックを定義せず、scripts/ の実体を呼ぶ（make スキルの「入口は複数でも
-# 実処理の定義は一つ」）。Rust のビルドと試験は build-test ジョブ、整形と lint は lint ジョブ、秘密情報の検査は secret-scan ジョブ、DB の結合試験の枠は it-db-ci ジョブで流す（TASK-6）。
+# 実処理の定義は一つ」）。Rust のビルドと試験は build-test ジョブ、整形と lint は lint ジョブ、秘密情報の検査は secret-scan ジョブ、DB の結合試験の枠と関数の実行権限の点検は it-db-ci ジョブで流す（TASK-6）。
 # 依存の検査（cargo-deny・cargo-audit）の枠は deps-audit ジョブで、道具の導入・監査の対象の commit の取得・5 つの検査の実行を置く（TASK-6 6/10・TASK-680 2/6）。
 # 公開 API の差分検査（make api-diff）は api-diff ジョブで流す（TASK-717 3/8。基準は PR の base の先端〔暫定〕）。
 # 言語固有のジョブを足すときは、必ず ci-complete の needs にも追加すること。
@@ -461,7 +461,7 @@ jobs:
   # DB を使う結合試験の枠（TASK-6 5/10。#52）。ローカルの `make it-db-ci` と同じ契約。
   # DB は試験プロセスの中で crates/it-harness の Database が起動・停止する（パスワードは試験プロセスの中で
   # 生成し、ステップ間・GITHUB_ENV・ファイルに渡さない。SECR-6）。services: は使わない（TLS の初期化
-  # スクリプトをマウントできず AUDP-9 の構成を再現できないため）。流すのは枠の試験だけで、他の #[ignore] は手で流す。
+  # スクリプトをマウントできず AUDP-9 の構成を再現できないため）。流すのは枠の試験と関数の実行権限の点検（AUDB-80）だけで、他の #[ignore] は手で流す。
   # 展開した値を出す docker compose config・docker inspect は呼ばない。キャッシュは build-test と同じ方式（#55）。
   # toolchain は MSRV の版（build-test・lint と同じ。scripts/install-msrv.sh）。
   it-db-ci:

@@ -2,7 +2,7 @@
 //!
 //! 役割: CI の DB 付きジョブ（`make it-db-ci`）が最低 1 件流す「空の DB 結合試験」。DB を使うケースの本体は
 //! まだ無く、ここで確かめるのは枠の成立（DB が起動して接続情報が渡り、停止で戻ること）だけである。
-//! CI の入口（`scripts/it-db-ci.sh`）はこの枠の試験だけを選んで流す。`scripts/it-db.sh`（`make it-db`）は同じ crate の
+//! CI の入口（`scripts/it-db-ci.sh`）はこの枠の試験と `adapter-pg` の `function_privilege_pg` だけを選んで流す。`scripts/it-db.sh`（`make it-db`）は同じ crate の
 //! `#[ignore]` の試験を対象指定なしで流すため、この枠の試験もローカルの全件実行に含まれる。`make test` からは分ける。Docker の有無で自動に飛ばす
 //! 分岐・feature・環境変数は作らない（DPOL-30〜32）。
 //!
@@ -23,7 +23,7 @@ fn db_job_frame_runs_empty_case() {
 
     // TODO(TASK-584): DB を使う結合試験のケースをここへ足す。
     // TODO(TASK-799): 同上（ケースの追加先）。
-    // TODO(TASK-797): 点検の実体は adapter-pg の `tests/function_privilege_pg.rs`（`make it-db`）。CI への搭載は人の判断待ち。
+    // TASK-797 の点検は `adapter-pg` の `tests/function_privilege_pg.rs` にあり、ここへは足さない。
 
     running.stop().expect("stops");
     assert!(handle.get().is_none(), "endpoint cleared after stop");
