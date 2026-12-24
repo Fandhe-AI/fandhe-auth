@@ -11,7 +11,7 @@
 
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に時間の欄 7 つ（`session_idle_timeout`・`session_touch_interval`・`reauth_window`・`passkey_state_ttl`・`pending_authz_ttl`・`clock_skew`・`rp_iat_future_tolerance`）と `with_*`・読み出しを足し、`validate` が時間の範囲と関係式（`R ≥ F ≥ B` ほか）を検査するようにした（`TASK-726` 4/10・`HOST-17`・`HOST-18`・`RVPG-30`・`IDLK-22`）。名前は仮称で人の確認待ち。
   `rp_iat_future_tolerance` は既定値の無い必須の項目で、ほかの 6 欄は初期値を持ち、締める側だけを受ける。登録ごとの寿命の上限（`OCL-7`）はまだ `validate` から呼ばない。
-  移行: `with_rp_iat_future_tolerance` で RP の受理側の許容を設定する。初期値より長い値、ミリ秒で 0 になる値、関係式を破る値は拒否される。
+  移行: `with_rp_iat_future_tolerance` で RP の受理側の許容を設定する。初期値より長い値、ミリ秒で 0 になる値、関係式を破る値は拒否される。`first_passkey_grant_ttl` は 5 分〜1 時間（両端を含む）の外も新たに拒否される（`IDLK-22`）。
 - **破壊的変更**: `fandhe-auth-core` に外向き通信のポート（`OutboundHttp`・`ConnectionOutbound`）の契約テストと変異を追加した（`TASK-723` 9/10・`HOST-7`・`HOST-8`・`HOST-24`・`LIB-13`。試験の中だけ）。
   公開 API と本番の振る舞いは変えない。組込み先が流す公開の契約の部品は作っていない。契約テストの追加は印を付ける側に倒した。
   移行: 不要。
