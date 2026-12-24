@@ -97,19 +97,30 @@ MSRV の値そのものは `.claude/rules/coding-rust.md` の「unsafe・MSRV・
 - `ci-complete` の `needs` と required status checks に入れない理由（チェックリスト 2 の例外）: 別の workflow のジョブは
   `needs` で参照できない（GitHub Actions の仕様）。check-run は `main` の commit に付き、PR の HEAD には報告されないため、
   required に登録すると報告されないこと自体がマージを止める
-- 権限: トップ `{}`、ジョブに `actions: read`・`contents: read`・`issues: write` だけ（`main-red-issue` の前提条件の最小）。
+- 権限: トップ `{}`、ジョブに `actions: read`・`contents: read`・`issues: write` だけ（`main-red-issue` の前提条件の最小。`contents: read` は担当者の付与の checkout にも使う）。
   `contents`・`pull-requests` への書き込みと secrets は与えない
 - 特権トリガーの扱い: `workflow_run` は `main` の版のこのファイルで動く。ジョブの `if` で workflow ID・`event == 'push'`・
   `head_branch == 'main'`・`head_repository` が同じリポジトリの 4 つを確かめ、PR（fork を含む）の run の完了では動かさない。
-  checkout をせず、PR のコード・成果物を取り込まない（観点 1 の「特権トリガーを PR のコードと組み合わせる」に当たらない）
+  checkout するのは `main` の版だけで（担当者の付与のスクリプトを呼ぶため。下の 2026-12-24 の追記）、PR のコード・成果物を取り込まない（観点 1 の「特権トリガーを PR のコードと組み合わせる」に当たらない）
 - 参照: 自組織の `Fandhe-AI/actions` は composite action も `@latest`（チェックリスト 9。当初は SHA 固定だったが、2026-12-11 のオーナー判断で例外を撤回した）
 - 信頼の境界: `main` のスコープで動くが、キャッシュの復元・保存をしない（「信頼の境界と汚染を疑ったとき」の境界に入らない）
 - concurrency は付けない（待機枠の置き換えで新しい run の完了通知が取り消され、取りこぼすため）
-- ID が変わったとき: `ci.yml` を作り直して workflow ID が変わったら、ジョブの `if` と `workflow-id` を両方書き換える。
+- ID が変わったとき: `ci.yml` を作り直して workflow ID が変わったら、ジョブの `if`・`workflow-id`・付与の step の `env` の `WORKFLOW_ID` の 3 か所を書き換える。
   `ci.yml` の `name:` を変えたら `on.workflow_run.workflows` と `workflow-name` も同時に直す（名前で購読しているため、直さないと黙って起動しなくなる）
 - 監視する `ci.yml` の `on.push` は `branches` で絞り、`tags` を持たせない（`main-red-issue` の前提）
 - Issue: ラベル `main-red:<workflow_id>` が付き、作成者は `github-actions[bot]`。最新の run が success になると自動で close される。
   赤のまま手で close しない（管理対象から外れ、次の赤で新しく起票される）
+- 2026-12-24 の追記（利用者の決定。#7724 の issuecomment-8022618313・spec の `D-2026-12-24-3` の (3)(i)）: open の通知の Issue に担当者 `Fandhe-Nancy` を付ける
+  手順を、`main-red-notify.yml` に 1 つ足す（形は次の行の決定で変わった）。
+  - 利用者の決定（2026-12-24。#7724 の issuecomment-8024371501。「スクリプトへ移す (推奨)」）: 処理を `scripts/` のファイルに移し、`main` の版を
+    checkout して呼ぶ。手順は checkout と呼び出しの 2 つで、定期の監査の知らせ（`scheduled.yml` の `notify`）と同じ形。
+  - 代償: `issues: write` のジョブに、checkout の action と `main` の repo のファイルが入る。
+  - 以下は Claude の実装で、利用者の決定の範囲ではない。処理は `scripts/assign-main-red-issue.sh`。checkout は ref を渡さず
+    （`main` の先端。起動元の run の sha・PR の ref を使わない）、`persist-credentials: false`、SHA 固定で、2 つの step とも action の結果が
+    `opened`・`already-open`・`updated` の回だけ動く。番号が最小の 1 件に担当者が 0 人のときだけ付ける。API が失敗を返して付けられないときは
+    job は成功し、警告だけが残る。応答が返らないときはジョブの時間切れになりうる。checkout の失敗は job を赤にする。どの場合も知らせの Issue は
+    前の step で作成済み。見分け（ラベル・作成者・本文の 1 行目の目印）は上流の写しなので、上流が形を変えると付かなくなる（警告が出る）。
+    試験は `scripts/hooks/test-hooks-15.sh`
 - 例外: `main-red-notify.yml` を `ci.yml` の外の workflow に置き、`ci-complete` の `needs` にも required にも入れない
   （チェックリスト 1・2 の例外）。この例外は利用者が承認した（2026-11-28。承認は人が行う。ACPT-7）。
   - 承認の記録
