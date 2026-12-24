@@ -229,18 +229,13 @@ fn rewrite(payload_part: &str, change: Change) -> SecretString {
     SecretString::new(format!("{{{}}}", body.join(",")))
 }
 
-/// 元の発行の署名の段を通ったペイロードを持つ 1 件。
-struct Original<'a> {
-    token: &'a IssuedToken,
-    payload: &'a str,
-}
-
-/// 試験の中で作った鍵と、その公開鍵の集合を持つ束で `f` を呼ぶ。生成器の鍵は外に出ないため。
-fn with_resigner(f: impl FnOnce(&[Original<'_>], &Resigner<'_>)) {
+/// 試験の中で作った鍵の束と、元の発行の（件、署名の段を通ったペイロードの部）で `f` を呼ぶ。
+/// 生成器の鍵は外に出ないため、鍵は作り直す。
+fn with_resigner(f: impl FnOnce(&[(&IssuedToken, &str)], &Resigner<'_>)) {
     let source = issue_provider_tokens(2);
     let source_keys = key_set_from(&source.jwks);
     let source_ports = Ports::new();
-    let originals: Vec<Original<'_>> = source
+    let originals: Vec<(&IssuedToken, &str)> = source
         .tokens
         .iter()
         .map(|t| {
@@ -248,10 +243,7 @@ fn with_resigner(f: impl FnOnce(&[Original<'_>], &Resigner<'_>)) {
             let token = t.token.expose();
             let checked = verify_signature(&source, t, token, aud, &source_keys, &source_ports)
                 .unwrap_or_else(|e| panic!("original: {}", e.reason()));
-            Original {
-                token: t,
-                payload: checked.payload_part(),
-            }
+            (t, checked.payload_part())
         })
         .collect();
 
@@ -355,10 +347,10 @@ fn sign11_sign12_shape_diff_reports_each_missing_and_forbidden_name() {
     assert_eq!(changes, 34, "changes");
     let mut cases = 0;
     with_resigner(|originals, resigner| {
-        for o in originals {
-            let label = cell_label(o.token);
-            for (change, diff, reason) in breaking_changes(o.token.kind) {
-                let (shape, full) = resigner.observe(o.token, &rewrite(o.payload, change));
+        for &(of, payload) in originals {
+            let label = cell_label(of);
+            for (change, diff, reason) in breaking_changes(of.kind) {
+                let (shape, full) = resigner.observe(of, &rewrite(payload, change));
                 assert_eq!(shape, Some((vec![diff], 0)), "{label:?} {change:?}");
                 assert_eq!(full, Err(reason), "{label:?} {change:?}");
                 cases += 1;
@@ -372,10 +364,10 @@ fn sign11_sign12_shape_diff_reports_each_missing_and_forbidden_name() {
 fn sign12_shape_diff_accepts_allowed_variants_and_counts_unlisted_names() {
     let mut cases = 0;
     with_resigner(|originals, resigner| {
-        for o in originals {
-            let label = cell_label(o.token);
+        for &(of, payload) in originals {
+            let label = cell_label(of);
             let mut allowed = vec![(Change::Keep, 0)];
-            match o.token.kind {
+            match of.kind {
                 TokenKind::Logout => {
                     allowed.push((Change::Drop("sub"), 0));
                     allowed.push((Change::Drop("sid"), 0));
@@ -384,7 +376,7 @@ fn sign12_shape_diff_accepts_allowed_variants_and_counts_unlisted_names() {
             }
             allowed.push((Change::Add("unlisted_name"), 1));
             for (change, unlisted) in allowed {
-                let (shape, full) = resigner.observe(o.token, &rewrite(o.payload, change));
+                let (shape, full) = resigner.observe(of, &rewrite(payload, change));
                 assert_eq!(shape, Some((vec![], unlisted)), "{label:?} {change:?}");
                 assert_eq!(full, Ok(()), "{label:?} {change:?}");
                 cases += 1;
