@@ -10,7 +10,9 @@
 spec に単位の定めは見つけていない。以下は Claude の案。
 
 - 単位は lockfile と package の組。同じ crate の 2 つの版は別に数える。
-- 対象は、更新の前の `cargo update --dry-run --verbose` で `Updating` の行に出た組と、`Unchanged ... (available: ...)` の行に出た組。`Adding`・`Removing` は差の件数にだけ数える。
+- 通常の回の対象は、更新の前の `cargo update --dry-run --verbose` で `Updating`・`Downgrading` の行に出た組と、`Unchanged ... (available: ...)` の行に出た組。`Adding`・`Removing` は差の件数にだけ数える。
+- `psl`・脆弱性・取り下げの回の対象は、[update-procedure.md](update-procedure.md) の 1 章の範囲の crate の組だけ。dry-run の行に出ない版（下げる版など）へ替える組も数える。範囲の外で一緒に動いた package は差の件数にだけ数える。
+- 版を下げる更新（`Downgrading`）も、上げる更新と同じく 4 つの結果に分ける。
 - 結果は次の 4 つに分け、混ぜない。
 
 | 結果 | 意味 |
@@ -40,10 +42,10 @@ spec に単位の定めは見つけていない。以下は Claude の案。
 
 ### 差の件数
 
-| lockfile | Updating | Adding | Removing |
-| --- | --- | --- | --- |
-| `Cargo.lock` | `<N>` | `<N>` | `<N>` |
-| `crates/trial-deps/fuzz/Cargo.lock` | `<N>` | `<N>` | `<N>` |
+| lockfile | Updating | Downgrading | Adding | Removing |
+| --- | --- | --- | --- | --- |
+| `Cargo.lock` | `<N>` | `<N>` | `<N>` | `<N>` |
+| `crates/trial-deps/fuzz/Cargo.lock` | `<N>` | `<N>` | `<N>` | `<N>` |
 
 ### crate ごと
 
@@ -62,6 +64,20 @@ spec に単位の定めは見つけていない。以下は Claude の案。
 
 PR の CI の `deps-audit`: head `<40 桁>`、run `<ID>`、job `<ID>`、結果 `<success／failure／未実施>`。
 
+### 依存の確認（逆引き）
+
+`.claude/rules/dependency-policy.md` の「依存を足す・更新するときの確認手順」の読み方による（参考の結果）。
+
+| 対象 | 結果（一致なし／検出あり／実行失敗） | 検出したときの逆依存の根 |
+| --- | --- | --- |
+| `rsa` | `<結果>` | `<根／なし>` |
+| `native-tls` |  |  |
+| `openssl` |  |  |
+| `web-sys` |  |  |
+| `reqwest`（workspace 全体） |  |  |
+
+未評価の DPOL: `<ID の列挙>`。
+
 ### 試験
 
 | コマンド | 更新前の終了コード | 更新後の終了コード | 失敗の数 |
@@ -71,6 +87,7 @@ PR の CI の `deps-audit`: head `<40 桁>`、run `<ID>`、job `<ID>`、結果 `
 | `make test` |  |  |  |
 | `make check` |  |  |  |
 | `make secret-scan` |  |  |  |
+| `make rsa-absent` |  |  |  |
 | fuzz の workspace（`<コマンド>`） |  |  |  |
 
 ### 重複版の件数（`duplicate`）
