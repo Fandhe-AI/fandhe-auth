@@ -8,6 +8,7 @@
 #[allow(dead_code)]
 mod support;
 
+use std::fmt;
 use std::future::{Future, ready};
 use std::num::NonZeroU32;
 
@@ -128,11 +129,21 @@ enum Stop {
 }
 
 /// 通り切った流れの結果。
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct Trace {
     before_revoke: AccessDecision,
     after_revoke: AccessDecision,
     value_hash: [u8; 32],
+}
+
+/// 失敗の表示にセッションの値のハッシュを出さない（`SECR-23`）。
+impl fmt::Debug for Trace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Trace")
+            .field("before_revoke", &self.before_revoke)
+            .field("after_revoke", &self.after_revoke)
+            .finish_non_exhaustive()
+    }
 }
 
 /// 段 4。保留して読み返し、表示の判定が `Shown` のときだけ進む。
@@ -458,5 +469,5 @@ fn lib7_dpol3_same_clock_and_seed_reproduce_the_trace() {
         flow(&setup.started(), EXP).unwrap()
     };
     assert_eq!(trace(1), trace(1));
-    assert_ne!(trace(1).value_hash, trace(9).value_hash);
+    assert!(trace(1).value_hash != trace(9).value_hash, "same hash");
 }
