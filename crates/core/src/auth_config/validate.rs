@@ -93,6 +93,7 @@ impl AuthConfig {
     /// 設定を検査する（仮称）。範囲の外は丸めず、既定値で埋めずに拒否する（fail-closed。`HOST-17`）。
     ///
     /// `Ok` でも、R・F・B の関係式と `first_passkey_grant_ttl` の範囲はまだ検査していない（`TODO(#5295)`）。
+    /// `max_partition`・`status_probe_interval` などの長さ 0 の拒否もまだ（`TODO(#5295)`）。
     ///
     /// # Errors
     ///

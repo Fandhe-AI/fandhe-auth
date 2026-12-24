@@ -90,9 +90,19 @@ fn values_outside_existing_checks_are_rejected() {
             TooShort,
         ),
         (
+            complete().with_external_login_flow_ttl(Duration::MAX),
+            "external_login_flow_ttl",
+            NotRepresentable,
+        ),
+        (
             complete().with_outbox_lease(Duration::MAX),
             "outbox_lease",
             NotRepresentable,
+        ),
+        (
+            complete().with_outbox_lease(Duration::ZERO),
+            "outbox_lease",
+            TooShort,
         ),
         (
             complete().with_delivered_code_length(5),
@@ -115,6 +125,11 @@ fn values_outside_existing_checks_are_rejected() {
             NotWholeSeconds,
         ),
         (
+            complete().with_logout_token_lifetime(Duration::from_secs(1)),
+            "logout_token_lifetime",
+            TooShort,
+        ),
+        (
             complete().with_logout_receiver_clock_skew(Duration::ZERO),
             "logout_receiver_clock_skew",
             TooShort,
@@ -123,6 +138,11 @@ fn values_outside_existing_checks_are_rejected() {
             complete().with_session_absolute_lifetime(Duration::from_secs(24 * 60 * 60 + 1)),
             "session_absolute_lifetime",
             TooLong,
+        ),
+        (
+            complete().with_session_absolute_lifetime(Duration::ZERO),
+            "session_absolute_lifetime",
+            TooShort,
         ),
     ];
     for (config, item, kind) in cases {
