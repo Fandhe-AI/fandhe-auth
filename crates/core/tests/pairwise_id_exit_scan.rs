@@ -882,8 +882,21 @@ fn scan_fails_closed() {
     }
 }
 
-/// `db-tests` の試験の確認専用の口（本番メンバーの `src/` にある）。行数と試行の結果だけを返す形を固定する。
-/// 合否に入れるかは人が決める。
+/// `src` の trait `name` の関数の (名前, 戻り値の字句列)。
+fn port_returns(src: &str, name: &str) -> Vec<(String, Vec<String>)> {
+    let t = tokens(src).expect("字句");
+    let at = t
+        .windows(2)
+        .position(|w| w[0] == "trait" && w[1] == name)
+        .expect(name);
+    let open = until(&t, at, &["{"]).expect("開き");
+    let end = closing(&t, open).expect("閉じ");
+    let funcs = parse(&t[at - 1..=end]).expect("宣言").funcs;
+    funcs.into_iter().map(|f| (f.name, f.output)).collect()
+}
+
+/// `db-tests` の試験の確認専用の口（本番メンバーの `src/` にある）。行数と試行の結果だけを返す形を、
+/// 戻り値の字句列の完全一致で固定する。合否に入れるかは人が決める。
 #[test]
 fn test_only_ports_return_counts_and_outcomes_only() {
     let base = crates_dir().join("db-tests/src/contract");
@@ -891,7 +904,7 @@ fn test_only_ports_return_counts_and_outcomes_only() {
         (
             "pairwise_id.rs",
             "PairwiseIdReadBack",
-            "u64",
+            "Result<u64, StoreError>",
             ["count_sub_rows", "count_sid_rows"],
         ),
         (
@@ -902,19 +915,20 @@ fn test_only_ports_return_counts_and_outcomes_only() {
         ),
     ] {
         let src = fs::read_to_string(base.join(file)).expect(file);
-        let t = tokens(&src).expect("字句");
-        let at = t
-            .windows(2)
-            .position(|w| w[0] == "trait" && w[1] == name)
-            .expect(name);
-        let open = until(&t, at, &["{"]).expect("開き");
-        let end = closing(&t, open).expect("閉じ");
-        let funcs = parse(&t[at - 1..=end]).expect("宣言").funcs;
-        let names: Vec<&str> = funcs.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ops, "{name}");
-        for f in &funcs {
-            let banned = ["String", "Vec", "PairwiseSub", "PairwiseSid", "PrincipalId"];
-            assert!(has(&f.output, &[ret]) && !has(&f.output, &banned), "{name}");
+        let shape = format!("-> impl Future<Output = {ret}> + Send");
+        let want = tokens(&shape).expect("字句");
+        let want: Vec<_> = ops.map(|op| (op.to_owned(), want.clone())).into();
+        assert_eq!(port_returns(&src, name), want, "{name}");
+        // 値を足した形や別の型へ替えた形は一致しない。
+        let from = format!("Output = {ret}>");
+        assert!(src.contains(&from), "{from}");
+        for other in [
+            format!("({ret}, String)"),
+            "Result<(u64, &str), StoreError>".to_owned(),
+            "Box<str>".to_owned(),
+        ] {
+            let changed = src.replacen(&from, &format!("Output = {other}>"), 1);
+            assert_ne!(port_returns(&changed, name), want, "{name} {other}");
         }
     }
 }

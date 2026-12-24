@@ -4,6 +4,8 @@
 //! T1 表の名前が現れるのは保存の実装の 1 ファイルだけ。T2 表の名前の出現は、作成・挿入・`FROM … WHERE`・一意制約の名前だけ。
 //! T3 読み取りは鍵の 3 列が全て等値の 2 文だけ。T4 書き込みは `DO NOTHING RETURNING` の 2 文だけ。
 //!
+//! 文字列のエスケープは復号して照合する。保存の実装の文字列で扱わない形は失敗にする。
+//!
 //! 限界: マクロが作るコード・`include!`・`include_str!`・実行時に組み立てる SQL・依存先の crate・組込み先の実装は見えない。
 //! `crates/*/tests/` は範囲外（更新・削除を試す文が意図してある）。
 //! 〔仮想〕の静的な走査で、`AUDB-72`・`CLM-41`・`AAUD-42` を確定にせず（`ACPT-7`・`CG-2`）、人のレビュー（`TASK-83`）の代わりにならない。
@@ -23,7 +25,52 @@ const READS: [&str; 2] = [
     "select sid from pairwise_sids where lineage_kind = $1 and lineage_id = $2 and client_id = $3",
 ];
 
-/// コメントを除いたコードと、文字列リテラルの中身の一覧。行末の `\` の継続は文字列の中だけで畳む。
+/// `\` の次の位置から 1 つのエスケープを読み、(文字, 読んだ数) を返す。行の継続は文字なし。扱わない形は `None`。
+fn escape(c: &[char]) -> Option<(Option<char>, usize)> {
+    let hex = |digits: &[char]| {
+        let text: String = digits.iter().filter(|d| **d != '_').collect();
+        u32::from_str_radix(&text, 16).ok().and_then(char::from_u32)
+    };
+    Some(match *c.first()? {
+        'n' => (Some('\n'), 1),
+        'r' => (Some('\r'), 1),
+        't' => (Some('\t'), 1),
+        '0' => (Some('\0'), 1),
+        q @ ('\\' | '\'' | '"') => (Some(q), 1),
+        'x' => (Some(hex(c.get(1..3)?)?), 3),
+        'u' if c.get(1) == Some(&'{') => {
+            let end = c.iter().position(|d| *d == '}')?;
+            (Some(hex(&c[2..end])?), end + 1)
+        }
+        '\n' | '\r' => {
+            let blank = |d: &&char| matches!(**d, ' ' | '\t' | '\n' | '\r');
+            (None, c.iter().take_while(blank).count())
+        }
+        _ => return None,
+    })
+}
+
+/// ソース全体のエスケープを復号する（T1 用）。文字列の外も復号するので、検出が増える側だけに働く。
+fn decoded(src: &str) -> String {
+    let c: Vec<char> = src.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        match (c[i] == '\\').then(|| escape(&c[i + 1..])).flatten() {
+            Some((ch, len)) => {
+                out.extend(ch);
+                i += 1 + len;
+            }
+            None => {
+                out.push(c[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// コメントを除いたコードと、エスケープを復号した文字列リテラルの中身の一覧。
 fn split(src: &str) -> Result<(String, Vec<String>), String> {
     let c: Vec<char> = src.chars().collect();
     let at = |i: usize| c.get(i).copied().unwrap_or('\0');
@@ -35,13 +82,25 @@ fn split(src: &str) -> Result<(String, Vec<String>), String> {
                 i += 1;
             }
         } else if c[i] == '/' && at(i + 1) == '*' {
-            while i < c.len() && !(c[i] == '*' && at(i + 1) == '/') {
-                i += 1;
+            // Rust のブロックコメントは入れ子になる。
+            let mut depth = 0;
+            loop {
+                if i >= c.len() {
+                    return Err("コメントが閉じない".into());
+                }
+                if c[i] == '/' && at(i + 1) == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if c[i] == '*' && at(i + 1) == '/' {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
             }
-            if i >= c.len() {
-                return Err("コメントが閉じない".into());
-            }
-            i += 2;
         } else if c[i] == 'r' && (at(i + 1) == '"' || at(i + 1) == '#') {
             // この 2 表の実装は raw 文字列を使わない。読み違えないよう失敗にする。
             return Err("raw 文字列は扱わない".into());
@@ -51,20 +110,17 @@ fn split(src: &str) -> Result<(String, Vec<String>), String> {
             // 文字列の開始と読み違えないよう失敗にする。
             return Err("文字リテラルの引用符は扱わない".into());
         } else if c[i] == '"' {
-            let start = i + 1;
-            i = start;
+            i += 1;
             let mut text = String::new();
             while i < c.len() && c[i] != '"' {
-                if c[i] == '\\' && at(i + 1) == '\n' {
-                    i += 2;
-                    while at(i).is_whitespace() {
-                        i += 1;
-                    }
-                    continue;
+                if c[i] == '\\' {
+                    let (ch, len) = escape(&c[i + 1..]).ok_or("扱わないエスケープ")?;
+                    text.extend(ch);
+                    i += 1 + len;
+                } else {
+                    text.push(c[i]);
+                    i += 1;
                 }
-                let len = if c[i] == '\\' { 2 } else { 1 };
-                text.extend(c.iter().skip(i).take(len));
-                i += len;
             }
             if i >= c.len() {
                 return Err("文字列が閉じない".into());
@@ -140,8 +196,9 @@ fn occurrences(code: &str, table: &str, constraint: &str, bad: &mut Vec<String>)
 fn check(files: &[(String, String)]) -> Result<Vec<String>, String> {
     let mut bad = Vec::new();
     for (path, src) in files {
-        let lower = src.to_lowercase();
-        if path != PG && TABLES.iter().any(|(t, _, _)| lower.contains(t)) {
+        let (raw, unescaped) = (src.to_lowercase(), decoded(src).to_lowercase());
+        let named = |(t, _, _): &(&str, &str, &str)| raw.contains(t) || unescaped.contains(t);
+        if path != PG && TABLES.iter().any(named) {
             bad.push(format!("T1 {path}"));
         }
     }
@@ -297,9 +354,39 @@ fn scan_flags_synthetic_statements() {
 }
 
 #[test]
+fn scan_decodes_escapes() {
+    for sql in [
+        r#""DELETE FROM \x70airwise_subs""#,
+        r#""DELETE FROM \u{7_0}airwise_subs""#,
+        "\"DELETE FROM pairwise_\\\n    subs\"",
+    ] {
+        let got = added(sql);
+        assert!(
+            got.contains(&"T2 pairwise_subs".to_owned()),
+            "{sql} {got:?}"
+        );
+        let mut files = real();
+        files.push(("client/src/extra.rs".into(), sql.into()));
+        assert_eq!(
+            check(&files),
+            Ok(vec!["T1 client/src/extra.rs".to_owned()]),
+            "{sql}"
+        );
+    }
+    let good = real().into_iter().find(|(p, _)| p == PG).expect("実装").1;
+    for escaped in [r#""\q""#, r#""\x7""#, r#""\u{d800}""#] {
+        let src = format!("const E: &str = {escaped};\n{good}");
+        assert_eq!(
+            check(&[(PG.to_owned(), src)]),
+            Err("扱わないエスケープ".into()),
+            "{escaped}"
+        );
+    }
+}
+
+#[test]
 fn scan_ignores_comments_and_test_module() {
-    let comment =
-        "// UPDATE pairwise_subs\n/* DELETE FROM pairwise_sids */\n#[cfg(test)]\nmod tests {";
+    let comment = "// UPDATE pairwise_subs\n/* /* \" */ DELETE FROM pairwise_sids */\n#[cfg(test)]\nmod tests {";
     assert_eq!(
         replaced("#[cfg(test)]\nmod tests {", comment),
         Vec::<String>::new()
