@@ -115,4 +115,4 @@
 
 上の `crates/plugin-oidc/tests/`（`support/mod.rs`・`mock_third_plugin`・`third_plugin_no_core_branch`）は記録した時点の置き場。利用者の決定（`D-2026-12-24-9` の (3)(g)。#7793）で
 `crates/core/tests/` へ移した。今の流し方は `cargo test -p fandhe-auth-core --locked --test mock_third_plugin --test third_plugin_no_core_branch`。
-`PLG-25` の変更 0 行を core について `src` だけで数えてよいかは未決（`D-2026-12-24-9` の (5)(j)）。「結果 2」と「3 種類目以降を足す人」の「本体の crate を変えずに」は、記録した時点の置き場での文。
+`PLG-25` の変更 0 行は、core について本番のコード（`src` と `Cargo.toml`）だけで数える（利用者の決定。`D-2026-12-24-10`）。`tests/` は数えない。「結果 2」と「3 種類目以降を足す人」の「本体の crate を変えずに」は、記録した時点の置き場での文。
