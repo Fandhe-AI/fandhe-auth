@@ -36,7 +36,7 @@
 - ストレージの変異の枠は `crates/db-tests/tests/mutation/` の中にあり、公開していない。上の表の core のポートの契約テストにも変異が既にあり、これも公開していない（#5238 の前提）。
 - `outbound_http` の契約テストは 2 本ある。`contract_tests` はアダプターの側、`scope_contract_tests` は本体の接続に絞った口（`ConnectionOutbound`）の検査である。
 - 代替アダプター（`fake`・`fixed`・`skewed`）は core の `#[cfg(test)]` にある。`minimal-host` にも固定値の代替実装がある。
-- `Clock` は `pub(crate)` で、形は人の判断待ち（`D-2026-11-21-8` の D8。#5234）。
+- `Clock` は `pub(crate)` で、形は人の判断待ち（記録時点。答えは `t718-items.md`）（`D-2026-11-21-8` の D8。#5234）。
 - `PluginRegistry::register` は記述子だけを受け、契約テストの合否を見ない。SAML は今は登録できない（`D-2026-12-02-4` の (3)(d)）。
 - `scripts/check-crate-deps.sh` は、試験専用でない区分の crate から試験専用の crate への辺を拒否する。core から db-tests への辺は、dev を含めて許可表に無い。
 - `scripts/check-lib-deps.sh` は、本体の 4 crate がその外の `fandhe-` で始まる crate に依存すると失敗にする。
@@ -80,7 +80,7 @@ spec の側の前提（ID で引く）:
 
 - **登録の口との関係**: F1・F2 では報告の型が core の外にあり、本番の `register` は報告を受け取れない。F3 で `register` に報告を求めると、試験と本番で形が変わる。だからどの案でも、流し直しと照合は試験のビルドで行い、本番の `register` に報告の引数を足さない（版などの値を受けるかは Q12 の答えによる）。
 - **core 自身の試験**: 契約テストを外の crate へ移すと、core の `#[cfg(test)]` の単体試験からは使えない（試験用にビルドした core と、外の crate が依存する core は別の型になる）。流す場所は `crates/core/tests/` か試験専用の crate（db-tests への dev の辺が既にある `minimal-host` など）になる。core に db-tests への dev の辺を足すなら、許可表の変更に人の確認が要る。
-- **代替アダプターの出所**: 組が使う固定の `Clock`・`Rng` と模擬の外向き通信は、core の `cfg(test)` と `minimal-host` にある。提供する crate は `minimal-host` に依存できないので、(a) 提供する crate の中に持つ、(b) core で公開する、(c) 組込み先が渡す、の 3 つがある。`Clock` の公開は #5234 の判断待ち。
+- **代替アダプターの出所**: 組が使う固定の `Clock`・`Rng` と模擬の外向き通信は、core の `cfg(test)` と `minimal-host` にある。提供する crate は `minimal-host` に依存できないので、(a) 提供する crate の中に持つ、(b) core で公開する、(c) 組込み先が渡す、の 3 つがある。`Clock` の公開は #5234 の判断待ち（記録時点。答えは `t718-items.md`）。
 - **変異の公開**: (a) 今どおり本体の試験の中だけに置く、(b) 既定で無効の feature か別 crate で公開する（`LIB-13`・`DPOL-31`）。
 
 Claude の案（決定ではない）: F1 か F2。実行器が本番の依存の crate に入らず、下限 2 を依存の辺だけで示せるため。F1 と F2 の間は、crate を増やさないことと、名前と中身を合わせることのどちらを重くみるかで分かれる。どちらでも、任意の別 crate の store の組は B-store の決定の形になる。
@@ -186,7 +186,7 @@ Q11 の代償と形:
 
 - **ストレージ**: 今の `runner::run_cases` と `contract` のケース表で書ける形である。並行は組込み先の接続プールで出す（`AUDB-2`）。
 - **Plugin**（未実装・仮称）: 共通の組と、記述子の方式の組の両方を流す。片方だけで合格にしない（`LIB-12`・`PLG-44`）。登録する組み立てを変えるたびに流し直し、5 章で選ばれた版の確かめを足す。SAML は人のコード確認の記録も要る（`PLG-36`）。
-- **ポート**（crate の外からは未実装）: ポートごとに流す（`HOST-24`）。遅延の注入を含む（今の `secret_provider` の検査は、解決しない実装も合格にする。2 章の残りは #5234 が受ける）。`Clock` は公開の形が決まった後。
+- **ポート**（crate の外からは未実装）: ポートごとに流す（`HOST-24`）。遅延の注入を含む（今の `secret_provider` の検査は、解決しない実装も合格にする。2 章の残りは #5234 が受ける）。`Clock` は公開の形が決まった後（記録時点。答えは `t718-items.md`）。
 
 ### 8. `LIB-11`〜`LIB-13` との対応
 
