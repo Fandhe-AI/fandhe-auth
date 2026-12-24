@@ -96,8 +96,14 @@ pub(crate) struct IssuedSet {
     pub(crate) tokens: Vec<IssuedToken>,
 }
 
-/// 3 種 × 2 方式 × `per_cell` 件を、登録の方式で鍵を選ぶ経路（ES256 は指定なし）で発行する。
+/// 固定の発行時刻で [`issue_provider_tokens_at`] を呼ぶ。
 pub(crate) fn issue_provider_tokens(per_cell: usize) -> IssuedSet {
+    issue_provider_tokens_at(per_cell, ISSUED_AT)
+}
+
+/// 3 種 × 2 方式 × `per_cell` 件を、登録の方式で鍵を選ぶ経路（ES256 は指定なし）で発行する。
+/// `issued_at` は秒で、トークン内の時刻と期限はすべてここから作る。
+pub(crate) fn issue_provider_tokens_at(per_cell: usize, issued_at: u64) -> IssuedSet {
     let es = RingEs256::new();
     let rs = AwsLcRs256::new();
     let rs_key = accept_rs256_key(&rs).expect("3072 bit modulus");
@@ -117,8 +123,13 @@ pub(crate) fn issue_provider_tokens(per_cell: usize) -> IssuedSet {
     let config =
         AuthConfig::new().with_logout_token_lifetime(Duration::from_secs(u64::from(LIFETIME_SECS)));
     let lifetime = LogoutTokenLifetime::from_config(&config).expect("accepted");
-    let exp = ISSUED_AT + u64::from(LIFETIME_SECS);
-    let now_ms = i64::try_from(ISSUED_AT * 1000).expect("time");
+    let exp = issued_at
+        .checked_add(u64::from(LIFETIME_SECS))
+        .expect("time");
+    let now_ms = issued_at
+        .checked_mul(1000)
+        .and_then(|ms| i64::try_from(ms).ok())
+        .expect("time");
 
     let mut tokens = Vec::with_capacity(per_cell * 6);
     for (registration, alg) in [
@@ -142,13 +153,13 @@ pub(crate) fn issue_provider_tokens(per_cell: usize) -> IssuedSet {
                 iss: Some(ISS),
                 sub: Some(sub.as_str()),
                 aud: Some(&[API_AUDIENCE]),
-                iat: Some(ISSUED_AT),
+                iat: Some(issued_at),
                 exp: Some(exp),
                 jti: Some(jti.as_str()),
                 sid: Some(sid.as_str()),
                 client_id: Some(CLIENT_ID),
                 scope: Some("scope-value-a"),
-                auth_time: ISSUED_AT,
+                auth_time: issued_at,
                 acr: "acr-value-a",
                 amr: &["amr-value-a"],
                 auth_event_id: "event-value-a",
@@ -198,7 +209,7 @@ pub(crate) fn issue_provider_tokens(per_cell: usize) -> IssuedSet {
         iss: ISS,
         api_audience: API_AUDIENCE,
         client_id: CLIENT_ID,
-        issued_at: ISSUED_AT,
+        issued_at,
         tokens,
     }
 }

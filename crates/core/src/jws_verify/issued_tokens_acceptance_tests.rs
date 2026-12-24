@@ -21,7 +21,7 @@ use crate::jws_issue::issued_tokens::{IssuedSet, IssuedToken, issue_provider_tok
 /// 1 区画の件数。要件の値ではない。
 const PER_CELL: usize = 100;
 /// 生成器の期限の長さ（秒）。期限切れの対照の時刻に使う。
-const LIFETIME_SECS: u64 = 120;
+pub(super) const LIFETIME_SECS: u64 = 120;
 
 /// `aws-lc-rs` で実際に検証する RS256 の口。呼び出しを数える。
 struct AwsLcRs256Verify {
@@ -46,13 +46,13 @@ impl Rs256VerifyPort for AwsLcRs256Verify {
     }
 }
 
-struct Ports {
+pub(super) struct Ports {
     es: RingEs256Verify,
     rs: AwsLcRs256Verify,
 }
 
 impl Ports {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             es: RingEs256Verify::new(),
             rs: AwsLcRs256Verify {
@@ -61,20 +61,20 @@ impl Ports {
         }
     }
 
-    fn calls(&self) -> (usize, usize) {
+    pub(super) fn calls(&self) -> (usize, usize) {
         (self.es.calls.get(), self.rs.calls.get())
     }
 }
 
 /// 種別ごとの期待する `aud`。
-fn audience(set: &IssuedSet, kind: TokenKind) -> &'static str {
+pub(super) fn audience(set: &IssuedSet, kind: TokenKind) -> &'static str {
     match kind {
         TokenKind::Access => set.api_audience,
         TokenKind::Id | TokenKind::Logout => set.client_id,
     }
 }
 
-fn verify<'t>(
+pub(super) fn verify<'t>(
     set: &IssuedSet,
     of: &IssuedToken,
     token: &'t str,
@@ -99,7 +99,7 @@ fn verify<'t>(
         .and_then(|c| cfg.check_claims(c, now_ms))
 }
 
-fn cell_label(t: &IssuedToken) -> (&'static str, &'static str) {
+pub(super) fn cell_label(t: &IssuedToken) -> (&'static str, &'static str) {
     let kind = match t.kind {
         TokenKind::Id => "id",
         TokenKind::Access => "access",
@@ -110,13 +110,13 @@ fn cell_label(t: &IssuedToken) -> (&'static str, &'static str) {
 
 /// 受理の件数と、拒否の理由ごとの件数。
 #[derive(Default)]
-struct Tally {
-    accepted: usize,
-    rejected: BTreeMap<&'static str, usize>,
+pub(super) struct Tally {
+    pub(super) accepted: usize,
+    pub(super) rejected: BTreeMap<&'static str, usize>,
 }
 
 impl Tally {
-    fn add(&mut self, result: Result<ClaimsChecked<'_>, VerifyRejection>) {
+    pub(super) fn add(&mut self, result: Result<ClaimsChecked<'_>, VerifyRejection>) {
         match result {
             Ok(_) => self.accepted += 1,
             Err(e) => *self.rejected.entry(e.reason()).or_default() += 1,
@@ -265,7 +265,7 @@ fn sign12_verified_id_tokens_have_the_test_built_claim_names() {
 }
 
 /// 署名の部の先頭の 1 バイトを反転する。
-fn flip_signature_byte(token: &str) -> SecretString {
+pub(super) fn flip_signature_byte(token: &str) -> SecretString {
     let (head, sig) = token.rsplit_once('.').expect("signature part");
     let mut sig = base64url::decode(sig.as_bytes()).expect("b64");
     sig[0] ^= 0x01;
