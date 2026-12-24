@@ -11,9 +11,8 @@ use super::binding_tests::MapPort;
 use super::complete_error::CompleteRejectReason;
 use super::flow_store::{
     ConsumeOutcome, FlowStateStore, FlowStoreError, StateKeyPort, consume_flow_state,
-    store_flow_state,
 };
-use super::flow_store_tests::{Broken, IgnoresExpiry, KeyMap, One, presented, run};
+use super::flow_store_tests::{Broken, IgnoresExpiry, KeyMap, One, presented, run, store_checked};
 use super::flow_ttl::FlowTtl;
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
@@ -67,7 +66,7 @@ fn expired_reason<S: FlowStateStore>(
 ) -> Option<CompleteRejectReason> {
     let (keys, port) = (KeyMap::default(), MapPort::new());
     let out = begin_at(start, "b-1", &port);
-    run(store_flow_state(&out, &keys, store)).unwrap();
+    run(store_checked(&out, &keys, store)).unwrap();
     match run(consume_flow_state(&presented(&out), now, &keys, store)) {
         Ok(_) => None,
         Err(e) => Some(e.reason()),
@@ -105,7 +104,7 @@ fn plg4_expired_state_is_never_accepted_on_repeat() {
     let (keys, port) = (KeyMap::default(), MapPort::new());
     let store = MemoryFlowStateStore::default();
     let out = begin_at(0, "b-1", &port);
-    run(store_flow_state(&out, &keys, &store)).unwrap();
+    run(store_checked(&out, &keys, &store)).unwrap();
     let accepted = (0..100)
         .filter(|_| run(consume_flow_state(&presented(&out), TTL_MS, &keys, &store)).is_ok())
         .count();
@@ -123,12 +122,12 @@ fn plg32_expired_looks_the_same_as_other_rejections_outside() {
     let p = presented(&out);
 
     let store = MemoryFlowStateStore::default();
-    run(store_flow_state(&out, &keys, &store)).unwrap();
+    run(store_checked(&out, &keys, &store)).unwrap();
     let expired = run(consume_flow_state(&p, TTL_MS, &keys, &store)).unwrap_err();
     assert_eq!(expired.reason(), CompleteRejectReason::StateExpired);
 
     let ignoring = IgnoresExpiry(Mutex::new(None));
-    run(store_flow_state(&out, &keys, &ignoring)).unwrap();
+    run(store_checked(&out, &keys, &ignoring)).unwrap();
     let expired_core = run(consume_flow_state(&p, TTL_MS, &keys, &ignoring)).unwrap_err();
 
     run(consume_flow_state(&p, 1, &keys, &store)).unwrap();
@@ -149,7 +148,7 @@ fn plg32_expired_looks_the_same_as_other_rejections_outside() {
     .unwrap_err();
 
     let fresh = MemoryFlowStateStore::default();
-    run(store_flow_state(&out, &keys, &fresh)).unwrap();
+    run(store_checked(&out, &keys, &fresh)).unwrap();
     let live = run(consume_flow_state(&p, 1, &keys, &fresh)).unwrap();
     let mismatch = verify_browser_binding(
         &live,
@@ -175,7 +174,7 @@ fn plg32_expired_output_does_not_depend_on_time_or_expiry() {
             let (keys, port) = (KeyMap::default(), MapPort::new());
             let store = MemoryFlowStateStore::default();
             let out = begin_at(start, "b-1", &port);
-            run(store_flow_state(&out, &keys, &store)).unwrap();
+            run(store_checked(&out, &keys, &store)).unwrap();
             let now = start + TTL_MS + over;
             let e = run(consume_flow_state(&presented(&out), now, &keys, &store)).unwrap_err();
             seen.push(surface(&e));
@@ -189,7 +188,7 @@ fn plg5_expired_path_leaves_no_state_or_binding_value() {
     let (keys, port) = (KeyMap::default(), MapPort::new());
     let store = MemoryFlowStateStore::default();
     let out = begin_at(0, "bind-secret-1", &port);
-    run(store_flow_state(&out, &keys, &store)).unwrap();
+    run(store_checked(&out, &keys, &store)).unwrap();
     let p = presented(&out);
     let err = run(consume_flow_state(&p, TTL_MS, &keys, &store)).unwrap_err();
     let key = keys.derive(&p).unwrap();

@@ -16,8 +16,8 @@ use super::connection_status::{
     ConnectionStatus, ConnectionStatusEntry, ConnectionStatusLookup, ConnectionStatusUnavailable,
     verify_connection_active,
 };
-use super::flow_store::{consume_flow_state, store_flow_state};
-use super::flow_store_tests::{EXP, KeyMap, One, presented, run};
+use super::flow_store::consume_flow_state;
+use super::flow_store_tests::{EXP, KeyMap, One, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::state_tests::Seq;
 use super::{
@@ -128,7 +128,7 @@ impl Rig {
         )
         .unwrap();
         out.flow_state.purpose = purpose;
-        run(store_flow_state(&out, &self.keys, &self.store)).unwrap();
+        run(store_checked(&out, &self.keys, &self.store)).unwrap();
         out
     }
 

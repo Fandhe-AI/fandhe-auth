@@ -119,7 +119,7 @@ fn host_8_ssrf_denies_name_resolving_to_loopback() {
     assert_each_denied_by_resolution(&[
         "127.0.0.1",
         "::1",
-        // 〔提案〕の範囲: 未指定アドレス（ループバックではない）。
+        // 4 種のほかの範囲（`D-2026-12-24-5`）: 未指定アドレス（ループバックではない）。
         "0.0.0.0",
         "::",
     ]);
@@ -143,7 +143,7 @@ fn host_8_ssrf_denies_name_resolving_to_private() {
 
 #[test]
 fn host_8_ssrf_denies_name_resolving_to_ipv6_embedding_ipv4() {
-    // 〔提案〕の範囲: 埋め込まれた IPv4 の値を見ず、接頭辞で拒否する。
+    // `D-2026-12-24-5` の範囲: 埋め込まれた IPv4 の値を見ず、接頭辞で拒否する。
     assert_each_denied_by_resolution(&[
         "::ffff:169.254.169.254",
         "::169.254.169.254",
