@@ -11,8 +11,8 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     ChangeKind, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection,
-    SessionId, SessionLineageId, SessionOriginRevocation, SessionRecord, SessionRevocation,
-    SessionStore, SessionValueHash, StoreError,
+    SessionId, SessionLineageId, SessionOriginRevocation, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -20,7 +20,7 @@ use fandhe_auth_db_tests::contract::{
         SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
         SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed,
         SessionRevocationEffects, SessionRevocationReadBack, SessionRotateInjection,
-        SessionValueHashSource, TouchPause,
+        SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource, TouchPause,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -135,6 +135,13 @@ impl SessionStore for Store {
         record: Recorded<SessionRecord>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.rotate_session_with_notice(presented, record)
+    }
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.renew_session_value(presented, renewal)
     }
     fn authenticate_session(
         &self,
@@ -305,6 +312,44 @@ impl SessionRevocationReadBack for Store {
                 notices: usize::try_from(notices).map_err(|_| StoreError::Unknown)?,
                 revoked_at,
             })
+        }
+    }
+}
+
+/// 本人の全ての行。`row_id` を行の印にする。
+const STATES_OF_PRINCIPAL: &str = "SELECT s.row_id, s.session_lineage_id, s.created_at_ms, \
+    s.auth_time_ms, s.last_active_at_ms, s.expires_at_ms, s.revoked_at_ms \
+    FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE p.principal_id = $1";
+
+type StateRow = (i64, Option<Vec<u8>>, i64, i64, i64, i64, Option<i64>);
+
+impl SessionStateReadBack for Store {
+    fn session_states(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<SessionStateSnapshot>, StoreError>> + Send {
+        let principal = principal.as_bytes().to_vec();
+        async move {
+            let rows: Vec<StateRow> = sqlx::query_as(STATES_OF_PRINCIPAL)
+                .bind(principal)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            Ok(rows
+                .into_iter()
+                .map(|(row, lineage, created, auth, active, expires, revoked)| {
+                    SessionStateSnapshot::new(
+                        row.to_be_bytes().to_vec(),
+                        lineage.unwrap_or_default(),
+                        created,
+                        auth,
+                        active,
+                        expires,
+                        revoked,
+                    )
+                })
+                .collect())
         }
     }
 }
@@ -558,6 +603,47 @@ async fn session_rotation_cases_pass_on_reference_impl() {
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (6, 0), "{failures:?}");
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 引き継ぐ再認証の値の入れ替えの契約ケース（SESS-12。TASK-219）を流す。参照実装の合格で、組込み先の合格・確定に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_renewal_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::session_renewal_cases(),
+    )
+    .await;
+    let failures: Vec<_> = report
+        .outcomes
+        .iter()
+        .filter_map(|o| o.failure.clone())
+        .collect();
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (4, 0), "{failures:?}");
 
     pool.close().await;
     running.stop().expect("stops");
