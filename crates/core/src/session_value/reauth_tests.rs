@@ -217,6 +217,17 @@ fn store_failures_return_no_value_and_are_not_retried() {
     }
 }
 
+// THRT-25: 読み取りの後に終わったセッションは、書き込みの拒否を同じ `Invalid` にする。
+#[test]
+fn an_expired_rejection_at_the_write_is_invalid() {
+    let old = foreign_value(93);
+    let model = Model::failing_renewal(StoreError::Rejected(Rejection::Expired));
+    model.add_standard(&old, 1, EXPIRY, false);
+    let r = reauth(&model, ReauthTrigger::MaxAgeZero, &old, VERIFIED_AT);
+    assert!(r.err() == Some(SessionReauthError::Invalid), "invalid");
+    assert!(model.take_calls() == RENEWED, "no retry");
+}
+
 // HOST-23: 操作を上書きしない保存先では失敗し、値を渡さない。
 #[test]
 fn a_store_without_renewal_fails_closed() {

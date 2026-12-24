@@ -854,6 +854,7 @@ mod reauthenticate {
             "invalid"
         );
         assert!(store.seen.lock().unwrap().len() == 1, "no retry");
+        assert!(store.reads.lock().unwrap().len() == 1, "one read");
     }
 
     // AUDB-28・AUDB-30: ストアの失敗は成功にせず、再試行しない。
@@ -870,6 +871,7 @@ mod reauthenticate {
                 "failed"
             );
             assert!(store.seen.lock().unwrap().len() == 1, "no retry");
+            assert!(store.reads.lock().unwrap().len() == 1, "one read");
             assert!(
                 store.others.load(Ordering::SeqCst) == 0,
                 "no other operation"
