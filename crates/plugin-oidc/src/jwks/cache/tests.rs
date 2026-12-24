@@ -5,6 +5,7 @@ use core::future::{Future, poll_fn};
 use core::pin::{Pin, pin};
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::{Context, Poll, Waker};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::task::Wake;
 
@@ -15,7 +16,7 @@ use fandhe_auth_core::outbound_http::{
 };
 use fandhe_auth_secret::SecretString;
 
-use super::{ConnectionJwksCache, FlightState};
+use super::ConnectionJwksCache;
 use crate::id_token::{ConnectionAlg, IdToken, SignatureInput};
 use crate::jwks::{
     ConnectionJwks, ConnectionKeySource, JwksDocument, JwksFetch, JwksFetchLimits, JwksUri,
@@ -205,12 +206,8 @@ fn plg_31_expired_keys_are_never_used_after_a_failed_fetch() {
         idp.set(reply);
         assert_eq!(err(get(&cache, &idp, "k1", 600_000)), expected, "case {i}");
         assert_eq!(idp.sends(), 2, "case {i}");
-        assert_eq!(
-            err(get(&cache, &idp, "k1", 600_001)),
-            PluginError::IdpUnavailable,
-            "case {i}"
-        );
-        assert_eq!(idp.sends(), 2, "case {i}");
+        assert_eq!(err(get(&cache, &idp, "k1", 600_001)), expected, "case {i}");
+        assert_eq!(idp.sends(), 3, "case {i}");
     }
 }
 
@@ -234,19 +231,16 @@ fn plg_8_unknown_kid_refetches_once_only_after_thirty_seconds() {
 }
 
 #[test]
-fn plg_31_failed_fetch_counts_as_the_previous_fetch() {
+fn plg_31_without_usable_keys_a_failed_fetch_is_retried_without_waiting() {
     let pair = Pair::new();
     let idp = Idp::new(Reply::Status(500));
     let cache = cache();
     assert_eq!(err(get(&cache, &idp, "k1", 0)), PluginError::IdpUnavailable);
-    idp.set(keys(&pair, &["k1"]));
-    assert_eq!(
-        err(get(&cache, &idp, "k1", 29_999)),
-        PluginError::IdpUnavailable
-    );
-    assert_eq!(idp.sends(), 1);
-    get(&cache, &idp, "k1", 30_000).unwrap();
+    assert_eq!(err(get(&cache, &idp, "k1", 0)), PluginError::IdpUnavailable);
     assert_eq!(idp.sends(), 2);
+    idp.set(keys(&pair, &["k1"]));
+    get(&cache, &idp, "k1", 1).unwrap();
+    assert_eq!(idp.sends(), 3);
 }
 
 #[test]
@@ -264,6 +258,8 @@ fn plg_31_failed_refetch_keeps_keys_without_extending_them() {
         get(&cache, &idp, "k1", 0).unwrap();
         idp.set(reply);
         assert_eq!(err(get(&cache, &idp, "k2", 30_000)), expected, "case {i}");
+        // 失敗した取り直しも 30 秒の起点に数える。
+        assert_eq!(err(get(&cache, &idp, "k2", 59_999)), PluginError::Signature);
         get(&cache, &idp, "k1", 599_999).unwrap();
         assert_eq!(idp.sends(), 2, "case {i}");
         assert_eq!(err(get(&cache, &idp, "k1", 600_000)), expected, "case {i}");
@@ -272,7 +268,7 @@ fn plg_31_failed_refetch_keeps_keys_without_extending_them() {
 }
 
 #[test]
-fn plg_31_expired_keys_are_rejected_inside_the_fetch_interval() {
+fn plg_31_expired_keys_are_refetched_without_waiting() {
     let pair = Pair::new();
     let idp = Idp::new(keys(&pair, &["k1"]));
     let cache = cache();
@@ -282,17 +278,15 @@ fn plg_31_expired_keys_are_rejected_inside_the_fetch_interval() {
         err(get(&cache, &idp, "k2", 590_000)),
         PluginError::IdpUnavailable
     );
-    // 期限は切れたが間隔の内なので、取得せずに拒否する。
-    idp.set(keys(&pair, &["k1"]));
-    for at in [600_000, 619_999] {
-        assert_eq!(
-            err(get(&cache, &idp, "k1", at)),
-            PluginError::IdpUnavailable
-        );
-    }
-    assert_eq!(idp.sends(), 2);
-    get(&cache, &idp, "k1", 620_000).unwrap();
+    // 直前の失敗から 30 秒以内でも取り直し、取れなければ拒否する。
+    assert_eq!(
+        err(get(&cache, &idp, "k1", 600_000)),
+        PluginError::IdpUnavailable
+    );
     assert_eq!(idp.sends(), 3);
+    idp.set(keys(&pair, &["k1"]));
+    get(&cache, &idp, "k1", 600_001).unwrap();
+    assert_eq!(idp.sends(), 4);
 }
 
 #[test]
@@ -393,45 +387,244 @@ fn plg_21_known_kid_does_not_wait_for_a_running_fetch() {
 fn waiter_count(cache: &ConnectionJwksCache) -> usize {
     let state = cache.state.lock().unwrap();
     let flight = state.flight.as_ref().unwrap();
-    match &*flight.state.lock().unwrap() {
-        FlightState::Running(waiters) => waiters.len(),
-        FlightState::Done(_) => panic!("the flight is done"),
+    flight.progress.lock().unwrap().waiters.len()
+}
+
+fn in_flight(cache: &ConnectionJwksCache) -> bool {
+    cache.state.lock().unwrap().flight.is_some()
+}
+
+#[test]
+fn plg_31_cancelled_leader_is_taken_over_by_exactly_one_waiter() {
+    let pair = Pair::new();
+    let cases = [
+        (keys(&pair, &["k1"]), None),
+        (Reply::Status(500), Some(PluginError::IdpUnavailable)),
+    ];
+    for (reply, expected) in cases {
+        let idp = Idp::new(reply);
+        idp.close();
+        let cache = cache();
+        let fetcher = fetcher(&idp);
+        let clock = || 0;
+        let mut leader = Box::pin(cache.keys_for("k1", &fetcher, &clock));
+        assert!(poll(leader.as_mut(), &Arc::default()).is_pending());
+        let mut waiters: Vec<_> = (0..3)
+            .map(|_| {
+                (
+                    Box::pin(cache.keys_for("k1", &fetcher, &clock)),
+                    Arc::<Woken>::default(),
+                )
+            })
+            .collect();
+        for (task, woken) in &mut waiters {
+            assert!(poll(task.as_mut(), woken).is_pending());
+        }
+        drop(leader);
+        for (i, (_, woken)) in waiters.iter().enumerate() {
+            assert_eq!(woken.0.load(Ordering::SeqCst), 1, "waiter {i}");
+        }
+        // 起きた順の最初の 1 つだけが取得し、ほかは同じ取得を待つ。
+        for (task, woken) in waiters.iter_mut().rev() {
+            assert!(poll(task.as_mut(), woken).is_pending());
+            assert_eq!(idp.sends(), 2);
+        }
+        assert_eq!(waiter_count(&cache), 2);
+        idp.open();
+        // 引き継いだ側（末尾）を先に終えると、残りの待つ側が起こされる。
+        for (i, (task, woken)) in waiters.iter_mut().enumerate().rev() {
+            if i < 2 {
+                assert_eq!(woken.0.load(Ordering::SeqCst), 2, "waiter {i}");
+            }
+            let Poll::Ready(r) = poll(task.as_mut(), woken) else {
+                panic!("still pending");
+            };
+            assert_eq!(r.map(drop).err(), expected);
+        }
+        assert_eq!(idp.sends(), 2);
+        assert!(!in_flight(&cache));
     }
 }
 
 #[test]
-fn plg_31_cancelled_leader_rejects_waiters_and_keeps_the_interval() {
+fn plg_31_cancelled_successor_is_taken_over_again() {
     let pair = Pair::new();
     let idp = Idp::new(keys(&pair, &["k1"]));
     idp.close();
     let cache = cache();
     let fetcher = fetcher(&idp);
     let clock = || 0;
-    let mut leader = Box::pin(cache.keys_for("k1", &fetcher, &clock));
+    let task = || Box::pin(cache.keys_for("k1", &fetcher, &clock));
+    let (mut a, mut b, mut c) = (task(), task(), task());
+    for t in [&mut a, &mut b, &mut c] {
+        assert!(poll(t.as_mut(), &Arc::default()).is_pending());
+    }
+    drop(a);
+    assert!(poll(b.as_mut(), &Arc::default()).is_pending());
+    let woken = Arc::<Woken>::default();
+    assert!(poll(c.as_mut(), &woken).is_pending());
+    drop(b);
+    assert_eq!(woken.0.load(Ordering::SeqCst), 1);
+    assert!(poll(c.as_mut(), &woken).is_pending());
+    assert_eq!(idp.sends(), 3);
+    idp.open();
+    let Poll::Ready(r) = poll(c.as_mut(), &woken) else {
+        panic!("still pending");
+    };
+    r.map(drop).unwrap();
+    assert!(!in_flight(&cache));
+}
+
+#[test]
+fn plg_8_takeover_ignores_the_interval_but_abandoned_fetch_keeps_it() {
+    let pair = Pair::new();
+    let idp = Idp::new(keys(&pair, &["k1"]));
+    let cache = cache();
+    get(&cache, &idp, "k1", 0).unwrap();
+    idp.close();
+    let fetcher = fetcher(&idp);
+    let clock = || 30_000;
+    let task = || Box::pin(cache.keys_for("k2", &fetcher, &clock));
+    // 期限内の一覧があっても、引き継ぎは間隔を待たない。
+    let (mut leader, mut waiter) = (task(), task());
+    assert!(poll(leader.as_mut(), &Arc::default()).is_pending());
+    assert!(poll(waiter.as_mut(), &Arc::default()).is_pending());
+    drop(leader);
+    assert!(poll(waiter.as_mut(), &Arc::default()).is_pending());
+    assert_eq!(idp.sends(), 3);
+    // 待つ側が居ない取り消しは取得を片付け、次の未知の `kid` には間隔が当たる。
+    drop(waiter);
+    assert!(!in_flight(&cache));
+    assert_eq!(err(get(&cache, &idp, "k3", 59_999)), PluginError::Signature);
+    assert_eq!(idp.sends(), 3);
+}
+
+#[test]
+fn plg_31_fetch_is_cleared_when_all_waiters_leave_without_taking_over() {
+    let pair = Pair::new();
+    let idp = Idp::new(keys(&pair, &["k1"]));
+    let cache = cache();
+    get(&cache, &idp, "k1", 0).unwrap();
+    idp.close();
+    let fetcher = fetcher(&idp);
+    let clock = || 30_000;
+    let task = || Box::pin(cache.keys_for("k2", &fetcher, &clock));
+    let (mut leader, mut b, mut c) = (task(), task(), task());
+    for t in [&mut leader, &mut b, &mut c] {
+        assert!(poll(t.as_mut(), &Arc::default()).is_pending());
+    }
+    drop(leader);
+    drop(b);
+    assert!(in_flight(&cache));
+    drop(c);
+    assert!(!in_flight(&cache));
+    assert_eq!(err(get(&cache, &idp, "k2", 30_001)), PluginError::Signature);
+    assert_eq!(idp.sends(), 2);
+}
+
+#[test]
+fn plg_8_cancelled_sole_leader_clears_the_fetch_and_keeps_the_interval() {
+    let pair = Pair::new();
+    let idp = Idp::new(keys(&pair, &["k1"]));
+    let cache = cache();
+    get(&cache, &idp, "k1", 0).unwrap();
+    idp.close();
+    let fetcher = fetcher(&idp);
+    let clock = || 30_000;
+    let mut leader = Box::pin(cache.keys_for("k2", &fetcher, &clock));
+    assert!(poll(leader.as_mut(), &Arc::default()).is_pending());
+    drop(leader);
+    assert!(!in_flight(&cache));
+    assert_eq!(err(get(&cache, &idp, "k2", 59_999)), PluginError::Signature);
+    assert_eq!(idp.sends(), 2);
+}
+
+/// 0 で取得した後、30,000 の未知の `kid` の取り直しを 45,000 に引き継いで終えた状態。
+fn taken_over_at_45_000(idp: &Idp) -> ConnectionJwksCache {
+    let cache = cache();
+    get(&cache, idp, "k1", 0).unwrap();
+    idp.close();
+    let fetcher = fetcher(idp);
+    let now = AtomicU64::new(30_000);
+    let clock = || i64::try_from(now.load(Ordering::SeqCst)).unwrap();
+    {
+        let mut leader = Box::pin(cache.keys_for("k2", &fetcher, &clock));
+        let mut waiter = pin!(cache.keys_for("k2", &fetcher, &clock));
+        assert!(poll(leader.as_mut(), &Arc::default()).is_pending());
+        assert!(poll(waiter.as_mut(), &Arc::default()).is_pending());
+        now.store(45_000, Ordering::SeqCst);
+        drop(leader);
+        assert!(poll(waiter.as_mut(), &Arc::default()).is_pending());
+        idp.open();
+        let Poll::Ready(r) = poll(waiter.as_mut(), &Arc::default()) else {
+            panic!("still pending");
+        };
+        assert_eq!(err(r), PluginError::Signature);
+    }
+    cache
+}
+
+#[test]
+fn plg_31_takeover_moves_the_expiry_and_the_interval_to_its_own_start() {
+    let pair = Pair::new();
+    let idp = Idp::new(keys(&pair, &["k1"]));
+    let cache = taken_over_at_45_000(&idp);
+    assert_eq!(idp.sends(), 3);
+    assert_eq!(err(get(&cache, &idp, "k3", 74_999)), PluginError::Signature);
+    assert_eq!(idp.sends(), 3);
+    assert_eq!(err(get(&cache, &idp, "k3", 75_000)), PluginError::Signature);
+    assert_eq!(idp.sends(), 4);
+
+    let idp = Idp::new(keys(&pair, &["k1"]));
+    let cache = taken_over_at_45_000(&idp);
+    get(&cache, &idp, "k1", 644_999).unwrap();
+    assert_eq!(idp.sends(), 3);
+    get(&cache, &idp, "k1", 645_000).unwrap();
+    assert_eq!(idp.sends(), 4);
+}
+
+/// `fail` が真になるまで待ち、panic する取得の口。
+struct Panics {
+    fail: Mutex<bool>,
+}
+
+impl JwksFetch for Panics {
+    async fn fetch(&self, _: &ConnectionKeySource) -> Result<JwksDocument, PluginError> {
+        poll_fn(|_| {
+            if *self.fail.lock().unwrap() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        panic!("fetch failed")
+    }
+}
+
+#[test]
+fn plg_31_panicked_leader_rejects_waiters_without_a_takeover() {
+    let cache = cache();
+    let fetcher = Panics {
+        fail: Mutex::new(false),
+    };
+    let clock = || 0;
+    let task = || Box::pin(cache.keys_for("k1", &fetcher, &clock));
+    let (mut leader, mut waiter) = (task(), task());
     assert!(poll(leader.as_mut(), &Arc::default()).is_pending());
     let woken = Arc::<Woken>::default();
-    let mut waiter = pin!(cache.keys_for("k1", &fetcher, &clock));
     assert!(poll(waiter.as_mut(), &woken).is_pending());
-    {
-        let mut dropped = Box::pin(cache.keys_for("k1", &fetcher, &clock));
-        assert!(poll(dropped.as_mut(), &Arc::default()).is_pending());
-        assert_eq!(waiter_count(&cache), 2);
-    }
-    assert_eq!(waiter_count(&cache), 1);
-    drop(leader);
+    *fetcher.fail.lock().unwrap() = true;
+    let panicked = catch_unwind(AssertUnwindSafe(move || {
+        poll(leader.as_mut(), &Arc::default()).is_pending()
+    }));
+    assert!(panicked.is_err());
     assert_eq!(woken.0.load(Ordering::SeqCst), 1);
     let Poll::Ready(r) = poll(waiter.as_mut(), &woken) else {
         panic!("the waiter is still pending");
     };
     assert_eq!(err(r), PluginError::IdpUnavailable);
-    idp.open();
-    assert_eq!(
-        err(get(&cache, &idp, "k1", 29_999)),
-        PluginError::IdpUnavailable
-    );
-    assert_eq!(idp.sends(), 1);
-    get(&cache, &idp, "k1", 30_000).unwrap();
-    assert_eq!(idp.sends(), 2);
+    assert!(!in_flight(&cache));
 }
 
 #[test]
@@ -466,12 +659,12 @@ fn plg_21_connections_do_not_share_keys_or_intervals() {
         assert_eq!(jwks.connection_id().as_str(), "a");
         assert_eq!(err(get(&b, &idp_b, "ka", i)), PluginError::IdpUnavailable);
     }
-    assert_eq!((idp_a.sends(), idp_b.sends()), (1, 1));
+    assert_eq!((idp_a.sends(), idp_b.sends()), (1, 100));
     idp_b.set(keys(&pb, &["kb"]));
-    let jwks = get(&b, &idp_b, "kb", 30_000).unwrap();
+    let jwks = get(&b, &idp_b, "kb", 100).unwrap();
     assert_eq!(jwks.connection_id().as_str(), "b");
     assert_eq!(err(get(&a, &idp_a, "kb", 1_000)), PluginError::Signature);
-    assert_eq!((idp_a.sends(), idp_b.sends()), (1, 2));
+    assert_eq!((idp_a.sends(), idp_b.sends()), (1, 101));
 }
 
 #[test]
@@ -532,17 +725,17 @@ fn plg_31_rewound_clock_discards_the_held_keys() {
     get(&cache, &idp, "k1", 500_000).unwrap();
     assert_eq!(idp.sends(), 1);
     idp.set(Reply::Transport);
-    // 戻った時刻では古い一覧を使わず、取り直す。
-    for at in [300_000, 300_001] {
+    // 戻った時刻では古い一覧を使わず、待たずに取り直す。
+    for (at, sends) in [(300_000, 2), (300_001, 3)] {
         assert_eq!(
             err(get(&cache, &idp, "k1", at)),
             PluginError::IdpUnavailable
         );
-        assert_eq!(idp.sends(), 2);
+        assert_eq!(idp.sends(), sends);
     }
     idp.set(keys(&pair, &["k1"]));
-    get(&cache, &idp, "k1", 330_000).unwrap();
-    assert_eq!(idp.sends(), 3);
+    get(&cache, &idp, "k1", 300_002).unwrap();
+    assert_eq!(idp.sends(), 4);
 }
 
 #[test]
@@ -574,42 +767,45 @@ fn plg_31_rewind_during_a_fetch_discards_its_result() {
 }
 
 #[test]
-fn plg_31_rewind_waits_thirty_seconds_and_not_the_rewound_width() {
+fn plg_31_rewind_refetches_at_once_and_restarts_the_interval() {
     let pair = Pair::new();
     let idp = Idp::new(keys(&pair, &["k1"]));
     let cache = cache();
     get(&cache, &idp, "k1", 1_000_000).unwrap();
-    for at in [500_000, 529_999] {
-        assert_eq!(
-            err(get(&cache, &idp, "k1", at)),
-            PluginError::IdpUnavailable
-        );
-        assert_eq!(idp.sends(), 1);
-    }
-    get(&cache, &idp, "k1", 530_000).unwrap();
+    get(&cache, &idp, "k1", 500_000).unwrap();
     assert_eq!(idp.sends(), 2);
+    assert_eq!(
+        err(get(&cache, &idp, "k2", 529_999)),
+        PluginError::Signature
+    );
+    assert_eq!(idp.sends(), 2);
+    assert_eq!(
+        err(get(&cache, &idp, "k2", 530_000)),
+        PluginError::Signature
+    );
+    assert_eq!(idp.sends(), 3);
 }
 
 #[test]
-fn plg_31_clock_going_backwards_is_rejected_without_a_fetch() {
+fn plg_31_keys_are_not_used_when_the_clock_goes_backwards_or_overflows() {
     let pair = Pair::new();
     let idp = Idp::new(keys(&pair, &["k1"]));
     let cache = cache();
     get(&cache, &idp, "k1", 1_000_000).unwrap();
+    let low = ConnectionJwksCache::new(source("a", URI));
+    get(&low, &idp, "k1", i64::MIN).unwrap();
+    idp.set(Reply::Transport);
     for at in [999_999, 0, i64::MIN] {
         assert_eq!(
             err(get(&cache, &idp, "k1", at)),
             PluginError::IdpUnavailable
         );
     }
-    assert_eq!(idp.sends(), 1);
-    let low = ConnectionJwksCache::new(source("a", URI));
-    get(&low, &idp, "k1", i64::MIN).unwrap();
     assert_eq!(
         err(get(&low, &idp, "k1", i64::MAX)),
         PluginError::IdpUnavailable
     );
-    assert_eq!(idp.sends(), 2);
+    assert_eq!(idp.sends(), 6);
 }
 
 #[test]

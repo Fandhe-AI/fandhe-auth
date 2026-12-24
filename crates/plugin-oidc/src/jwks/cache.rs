@@ -4,14 +4,16 @@
 //!
 //! - 1 接続 = 1 インスタンス。接続 ID と `jwks_uri` は作成時に固定し、設定が変わったら作り直す。
 //! - 保持は 10 分未満。期限切れの一覧は使わない。保持はメモリだけ。
-//! - 取得の開始は、前回の開始（成否を問わない）から 30 秒以上あける。同時の取得は 1 つに束ねる（1 プロセス内）。
+//! - 待たずに取り直すことと引き継ぎは、2026-12-24 の利用者の決定（#5715 の issuecomment-8017881159）。
+//! - 使える一覧（期限内）が無ければ、前回の取得を待たずに取り直す。期限内の一覧に無い `kid` の取り直しは、
+//!   前回の取得の開始（成否を問わない）から 30 秒以上あける。同時の取得は 1 つに束ねる（1 プロセス内）。
+//! - 代表して取得する future が結果なしに破棄されたら、待つ側の 1 つが取得を引き継ぐ（30 秒の間隔は当てない）。
+//!   panic では引き継がず、待つ側は全て失敗する（Claude の案。同じ panic の繰り返しを避ける）。
+//!   間隔を当てないのは、引き継ぎの決定に基づく Claude の読み。
+//! - 取得の頻度の限界は `docs/records/task-737-plugin-scope.md` の 2026-12-24 の追記。
 //! - 時刻は呼び出し側が渡す関数（UTC ミリ秒）で受ける。非減少は組込み先の義務（`HOST-1`）。
-//!   このキャッシュが直前に見た時刻より戻ったら一覧を捨て、進行中の取得の結果も使わない。次の取得は、
-//!   戻りを見た時刻から 30 秒以内に始められる。直前に見た時刻以上への戻りは検出できない。
-//! - 30 秒の間隔は、初回と期限切れの取得にも当てる（人の確認待ちの読み）。
-//!
-//! 結線の前に決めること（`PLG-21`・`PLG-31`）: 先頭の future が破棄されると待つ側が全て失敗し、30 秒は
-//! 取得しない。待つ側へ取得を引き継ぐか、取得を要求の寿命から切り離すことを契約に書くか。
+//!   このキャッシュが直前に見た時刻より戻ったら一覧を捨て、進行中の取得の結果も使わない。
+//!   直前に見た時刻以上への戻りは検出できない。
 
 use core::fmt;
 use core::future::poll_fn;
@@ -56,15 +58,20 @@ fn elapsed_ms(now_ms: i64, since_ms: i64) -> Option<i64> {
 
 type FlightResult = Result<Arc<HeldKeys>, PluginError>;
 
-enum FlightState {
-    /// 取得中。待つ側の登録 ID と `Waker`。
-    Running(Vec<(u64, Waker)>),
-    Done(FlightResult),
+/// 進行中の取得の状態。
+#[derive(Default)]
+struct Progress {
+    /// 待つ側の登録 ID と `Waker`（初回の poll の前は `None`）。
+    waiters: Vec<(u64, Option<Waker>)>,
+    /// 代表が取り消され、次の代表がまだ居ない。
+    vacant: bool,
+    result: Option<FlightResult>,
 }
 
-/// 進行中の 1 回の取得。
+/// 進行中の 1 回の取得（引き継ぎをまたぐ）。
+#[derive(Default)]
 struct Flight {
-    state: Mutex<FlightState>,
+    progress: Mutex<Progress>,
     next_waiter: AtomicU64,
 }
 
@@ -83,14 +90,14 @@ struct State {
 /// 次の動作。
 enum Step {
     Use(Arc<ConnectionJwks>),
-    Join(Arc<Flight>),
+    /// 進行中の取得を待つ。登録 ID を持つ。
+    Join(Arc<Flight>, u64),
     /// 先頭。開始の時刻と世代を持つ。
     Lead(Arc<Flight>, i64, u64),
 }
 
 impl State {
-    /// 時刻を記録する。直前に見た時刻より戻っていたら、一覧を捨てて世代を進め、前回の取得の開始を
-    /// 今の時刻以下にする（今から 30 秒で次の取得ができ、戻った幅だけ拒否が延びない）。
+    /// 時刻を記録する。直前に見た時刻より戻っていたら、一覧を捨てて世代を進める。
     fn observe(&mut self, now_ms: i64) {
         if self
             .last_seen_ms
@@ -99,11 +106,10 @@ impl State {
         {
             self.held = None;
             self.generation = self.generation.wrapping_add(1);
-            self.last_attempt_ms = self.last_attempt_ms.map(|last| last.min(now_ms));
         }
     }
 
-    /// 次の動作を決める。先頭になる場合は、返る前に開始の時刻と `flight` を記録する。
+    /// 次の動作を決める。先頭になる場合は開始の時刻と `flight` を、待つ場合は登録を、返る前に記録する。
     fn next_step(&mut self, kid: &str, now_ms: i64) -> Result<Step, PluginError> {
         self.observe(now_ms);
         let fresh = self.held.as_ref().filter(|h| h.is_fresh(now_ms));
@@ -113,107 +119,160 @@ impl State {
             return Ok(Step::Use(Arc::clone(&held.jwks)));
         }
         if let Some(flight) = &self.flight {
-            return Ok(Step::Join(Arc::clone(flight)));
+            let id = flight.next_waiter.fetch_add(1, Ordering::Relaxed);
+            lock(&flight.progress).waiters.push((id, None));
+            return Ok(Step::Join(Arc::clone(flight), id));
         }
-        if let Some(last) = self.last_attempt_ms
+        // 間隔は、使える一覧があるのに `kid` が無いときだけに当てる。
+        if fresh.is_some()
+            && let Some(last) = self.last_attempt_ms
             && elapsed_ms(now_ms, last).is_none_or(|e| e < REFETCH_INTERVAL_MS)
         {
-            return Err(match fresh {
-                Some(_) => PluginError::Signature,
-                None => PluginError::IdpUnavailable,
-            });
+            return Err(PluginError::Signature);
         }
-        let flight = Arc::new(Flight {
-            state: Mutex::new(FlightState::Running(Vec::new())),
-            next_waiter: AtomicU64::new(0),
-        });
+        let flight = Arc::new(Flight::default());
         self.last_attempt_ms = Some(now_ms);
         self.flight = Some(Arc::clone(&flight));
         Ok(Step::Lead(flight, now_ms, self.generation))
     }
 }
 
-// lock を持つ区間で呼ぶ利用者のコードは時刻の関数だけで、状態を書く前に呼ぶ。毒は無視して続ける。
+// lock の順は `State`、`Progress`。lock を持つ区間で呼ぶ利用者のコードは時刻の関数だけで、状態を書く前に呼ぶ。
+// `Waker` の複製・起床・drop は lock の外で行う。毒は無視して続ける。
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// 先頭の取得の後始末。drop で結果を公開する（取り消し・panic では `IdpUnavailable`）。
+/// 先頭の取得の後始末。結果があれば drop で公開する。結果なしの drop は、取り消しなら待つ側へ引き継ぎ、
+/// panic なら `IdpUnavailable` を公開する。
 struct Lead<'a> {
     cache: &'a ConnectionJwksCache,
     flight: Arc<Flight>,
     outcome: Option<FlightResult>,
 }
 
-impl Drop for Lead<'_> {
-    fn drop(&mut self) {
-        let result = self
-            .outcome
-            .take()
-            .unwrap_or(Err(PluginError::IdpUnavailable));
-        {
-            let mut state = lock(&self.cache.state);
-            // 失敗では保持中の一覧も期限も変えない。
-            if let Ok(held) = &result
-                && held.generation == state.generation
-            {
-                state.held = Some(Arc::clone(held));
-            }
-            state.flight = None;
-        }
-        let previous =
-            core::mem::replace(&mut *lock(&self.flight.state), FlightState::Done(result));
-        if let FlightState::Running(waiters) = previous {
-            waiters.into_iter().for_each(|(_, w)| w.wake());
+impl<'a> Lead<'a> {
+    fn new(cache: &'a ConnectionJwksCache, flight: Arc<Flight>) -> Self {
+        Self {
+            cache,
+            flight,
+            outcome: None,
         }
     }
 }
 
-/// 待つ側の登録。drop で自分の `Waker` を外す。
+impl Drop for Lead<'_> {
+    fn drop(&mut self) {
+        let outcome = self
+            .outcome
+            .take()
+            .or_else(|| std::thread::panicking().then_some(Err(PluginError::IdpUnavailable)));
+        let wake: Vec<Waker> = {
+            let mut state = lock(&self.cache.state);
+            let mut progress = lock(&self.flight.progress);
+            match outcome {
+                Some(result) => {
+                    // 失敗では保持中の一覧も期限も変えない。
+                    if let Ok(held) = &result
+                        && held.generation == state.generation
+                    {
+                        state.held = Some(Arc::clone(held));
+                    }
+                    state.flight = None;
+                    progress.result = Some(result);
+                    let waiters = core::mem::take(&mut progress.waiters);
+                    waiters.into_iter().filter_map(|(_, w)| w).collect()
+                }
+                // 引き継ぐ相手が居ない。
+                None if progress.waiters.is_empty() => {
+                    state.flight = None;
+                    Vec::new()
+                }
+                None => {
+                    progress.vacant = true;
+                    let waiters = progress.waiters.iter_mut();
+                    waiters.filter_map(|(_, w)| w.take()).collect()
+                }
+            }
+        };
+        wake.into_iter().for_each(Waker::wake);
+    }
+}
+
+/// 待つ側の登録。drop で登録を外し、引き継ぐ相手が居なくなった取得は片付ける。
 struct Waiting<'a> {
-    flight: &'a Flight,
+    cache: &'a ConnectionJwksCache,
+    flight: Arc<Flight>,
     id: u64,
 }
 
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
-        let removed = match &mut *lock(&self.flight.state) {
-            FlightState::Running(waiters) => waiters
+        let removed = {
+            let mut state = lock(&self.cache.state);
+            let mut progress = lock(&self.flight.progress);
+            let removed = progress
+                .waiters
                 .iter()
                 .position(|(id, _)| *id == self.id)
-                .map(|i| waiters.swap_remove(i)),
-            FlightState::Done(_) => None,
+                .map(|i| progress.waiters.swap_remove(i));
+            if progress.vacant && progress.waiters.is_empty() {
+                progress.vacant = false;
+                state.flight = None;
+            }
+            removed
         };
-        // `Waker` は lock の外で drop する。
         drop(removed);
     }
 }
 
-async fn join(flight: &Flight) -> FlightResult {
-    let waiting = Waiting {
-        flight,
-        id: flight.next_waiter.fetch_add(1, Ordering::Relaxed),
-    };
-    poll_fn(|cx| {
-        // `Waker` の複製と drop は lock の外で行う。
-        let waker = cx.waker().clone();
-        let (poll, unused) = match &mut *lock(&waiting.flight.state) {
-            FlightState::Done(result) => (Poll::Ready(result.clone()), Some(waker)),
-            FlightState::Running(waiters) => {
-                let old = match waiters.iter_mut().find(|(id, _)| *id == waiting.id) {
-                    Some((_, w)) => Some(core::mem::replace(w, waker)),
-                    None => {
-                        waiters.push((waiting.id, waker));
-                        None
-                    }
-                };
-                (Poll::Pending, old)
-            }
-        };
-        drop(unused);
-        poll
-    })
-    .await
+/// 待った結果。
+enum Joined<'a> {
+    Done(FlightResult),
+    /// 代表を引き継ぐ。後始末の役、開始の時刻と世代を持つ。
+    TakeOver(Lead<'a>, i64, u64),
+}
+
+impl<'a> Waiting<'a> {
+    /// 結果が出るか、代表を引き継ぐまで待つ。引き継ぐのは、空席を最初に見た 1 つだけ。
+    async fn join<N: Fn() -> i64 + Sync + ?Sized>(&self, now_unix_ms: &N) -> Joined<'a> {
+        poll_fn(|cx| {
+            let waker = cx.waker().clone();
+            let (claimed, done, unused) = {
+                let mut state = lock(&self.cache.state);
+                let mut progress = lock(&self.flight.progress);
+                let own = progress.waiters.iter().position(|(id, _)| *id == self.id);
+                if let Some(result) = &progress.result {
+                    (None, Some(result.clone()), (None, Some(waker)))
+                } else if progress.vacant {
+                    let now_ms = now_unix_ms();
+                    state.observe(now_ms);
+                    state.last_attempt_ms = Some(now_ms);
+                    progress.vacant = false;
+                    let old = own.and_then(|i| progress.waiters.swap_remove(i).1);
+                    (Some((now_ms, state.generation)), None, (old, Some(waker)))
+                } else {
+                    let slot = own.and_then(|i| progress.waiters.get_mut(i));
+                    let old = match slot {
+                        Some((_, w)) => w.replace(waker),
+                        None => Some(waker),
+                    };
+                    (None, None, (old, None))
+                }
+            };
+            // 後始末の役は `Waker` の drop より先に作る。drop の panic で代表の居ない取得を残さない。
+            let joined = match claimed {
+                Some((started_ms, generation)) => {
+                    let lead = Lead::new(self.cache, Arc::clone(&self.flight));
+                    Some(Joined::TakeOver(lead, started_ms, generation))
+                }
+                None => done.map(Joined::Done),
+            };
+            drop(unused);
+            joined.map_or(Poll::Pending, Poll::Ready)
+        })
+        .await
+    }
 }
 
 /// 1 つの接続の JWKS の保持。
@@ -257,9 +316,22 @@ impl ConnectionJwksCache {
         };
         let result = match step {
             Step::Use(jwks) => return Ok(jwks),
-            Step::Join(flight) => join(&flight).await,
+            Step::Join(flight, id) => {
+                let waiting = Waiting {
+                    cache: self,
+                    flight,
+                    id,
+                };
+                match waiting.join(now_unix_ms).await {
+                    Joined::Done(result) => result,
+                    Joined::TakeOver(lead, started_ms, generation) => {
+                        self.lead(lead, started_ms, generation, fetcher).await
+                    }
+                }
+            }
             Step::Lead(flight, started_ms, generation) => {
-                self.lead(flight, started_ms, generation, fetcher).await
+                let lead = Lead::new(self, flight);
+                self.lead(lead, started_ms, generation, fetcher).await
             }
         };
         let held = result?;
@@ -281,16 +353,11 @@ impl ConnectionJwksCache {
 
     async fn lead<F: JwksFetch + ?Sized>(
         &self,
-        flight: Arc<Flight>,
+        mut lead: Lead<'_>,
         started_ms: i64,
         generation: u64,
         fetcher: &F,
     ) -> FlightResult {
-        let mut lead = Lead {
-            cache: self,
-            flight,
-            outcome: None,
-        };
         let result = fetch_connection_jwks(&self.source, fetcher)
             .await
             .and_then(|jwks| {
