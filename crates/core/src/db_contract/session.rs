@@ -358,7 +358,7 @@ pub trait SessionStore: Send + Sync {
     /// - 変えるもの: 値のハッシュと `auth_time`（`max(auth_time, at_ms)`）だけ。
     /// - 変えないもの: 行・系譜 ID・本人・作成時刻・絶対期限・`last_active_at`・スコープ。行を足さず、失効も通知もしない。
     /// - 持ち主: 入れ替えの後も refresh の系列と発行済みトークンはこのセッションに属し、入れ替えを理由に失効させない（`SESS-12`）。
-    ///   契約テストは `fandhe-auth-db-tests` の `session_renewal_token_cases`。
+    ///   契約テストは `fandhe-auth-db-tests` の `session_renewal_token_cases`・`session_renewal_notice_cases`。
     /// - 原子性: 状態と [`Recorded`] の記録を 1 つの原子的な操作で書く（`AUDB-2`・`HOST-11`・`HOST-12`）。型では縛れない実装の義務。
     /// - 拒否: 未知・失効済み・期限切れは区別せず [`Rejection::Expired`](super::Rejection::Expired)（`THRT-25`）。
     ///   新しいハッシュが他の行と重なれば [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) で、何も変えない。

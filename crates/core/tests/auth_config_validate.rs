@@ -61,7 +61,7 @@ fn default_config_is_rejected() {
     );
 }
 
-/// HOST-17・HOST-19・IDLK-22・RVPG-62・PLG-4・AUDB-23: 未設定は 1 項目でも項目名つきで拒否する。
+/// 未設定は 1 項目でも項目名つきで拒否する（`HOST-17`・`IDLK-22`・`RVPG-62`、残りの項目は `D-2026-12-19-2` の (3)(b)(ii)）。
 #[test]
 fn each_missing_item_is_rejected_by_name() {
     for (missing, _) in REQUIRED {
