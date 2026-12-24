@@ -1,4 +1,4 @@
-//! 絶対期限の長さの検査の試験（TASK-223 1/8。`SESS-18`）。
+//! 絶対期限の長さの検査と期限の計算の試験（TASK-223。`SESS-18`）。
 
 use std::time::Duration;
 
@@ -59,4 +59,31 @@ fn lifetime_error_does_not_show_values() {
         let shown = format!("{error:?} {error}");
         assert!(!shown.chars().any(|c| c.is_ascii_digit()), "value shown");
     }
+}
+
+fn expires_at(value: Duration, created_at_ms: i64) -> Option<i64> {
+    let config = AuthConfig::new().with_session_absolute_lifetime(value);
+    let lifetime = SessionAbsoluteLifetime::from_config(&config).expect("within the limit");
+    lifetime.expires_at_ms(created_at_ms)
+}
+
+/// SESS-18: 期限は作成時刻に長さを足した値。締めた長さもそのまま足す。
+#[test]
+fn expiry_is_creation_time_plus_lifetime() {
+    assert_eq!(expires_at(DAY, 0), Some(86_400_000));
+    assert_eq!(expires_at(DAY, 1_000), Some(86_401_000));
+    assert_eq!(
+        expires_at(Duration::from_secs(3_600), 1_000),
+        Some(3_601_000)
+    );
+    assert_eq!(expires_at(Duration::from_millis(1), 1_000), Some(1_001));
+}
+
+/// SESS-18: 表せない期限は飽和も折り返しもしない。
+#[test]
+fn expiry_overflow_is_none() {
+    let last = i64::MAX - 86_400_000;
+    assert_eq!(expires_at(DAY, last), Some(i64::MAX));
+    assert_eq!(expires_at(DAY, last + 1), None);
+    assert_eq!(expires_at(Duration::from_millis(1), i64::MAX), None);
 }
