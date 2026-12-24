@@ -7,8 +7,7 @@
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/// 試験が署名や鍵を作るための符号化。出力は `decode` が受け入れる正準の形だけ。
-#[cfg(test)]
+/// パディングなし・URL safe の符号化。出力は `decode` が受け入れる正準の形だけ。
 pub(crate) fn encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len() / 3 * 4 + 3);
     for chunk in data.chunks(3) {
