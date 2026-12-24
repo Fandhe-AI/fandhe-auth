@@ -53,6 +53,8 @@ enum Mode {
     ScopeOverwrite,
     /// 再認証でスコープを消す。
     ReauthClearsScope,
+    /// 復旧と未保存のスコープの行も再認証する。
+    ReauthIgnoresScope,
     /// スコープの判定と保存の間で順を譲る。
     UnserializedScope,
     /// スコープの保存で、失効・未知・期限切れに別の拒否種別を返す（THRT-25）。
@@ -157,6 +159,9 @@ impl SessionStore for Fake {
             return Err(DEAD);
         };
         if !self.live(&rows[i], r.at_ms()) {
+            return Err(DEAD);
+        }
+        if rows[i].scope != Some(SessionScope::Standard) && self.mode != Mode::ReauthIgnoresScope {
             return Err(DEAD);
         }
         let row = &mut rows[i];
@@ -301,7 +306,12 @@ fn overwriting_the_scope_is_detected() {
 
 #[test]
 fn clearing_the_scope_on_reauth_is_detected() {
-    assert_eq!(failed_at(&run(Mode::ReauthClearsScope)), vec![0, 2]);
+    assert_eq!(failed_at(&run(Mode::ReauthClearsScope)), vec![0, 3]);
+}
+
+#[test]
+fn ignoring_the_scope_on_reauth_is_detected() {
+    assert_eq!(failed_at(&run(Mode::ReauthIgnoresScope)), vec![2]);
 }
 
 #[test]

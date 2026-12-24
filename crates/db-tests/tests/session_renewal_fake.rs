@@ -53,6 +53,8 @@ enum Mode {
     AcceptsRevoked,
     SkipsDuplicateCheck,
     AcceptsSameHash,
+    /// 復旧と未保存のスコープの行も入れ替える。
+    IgnoresScope,
     /// 拒否を返しつつ書く。
     RejectedRenewWrites,
     /// 成否不明を返す。
@@ -144,7 +146,8 @@ impl Fake {
                     .iter()
                     .enumerate()
                     .any(|(j, y)| j != i && y.hash == new);
-                if !in_time || !usable {
+                let standard = x.scope == Some(SessionScope::Standard);
+                if !in_time || !usable || (!standard && mode != Mode::IgnoresScope) {
                     Some(expired())
                 } else if (taken && mode != Mode::SkipsDuplicateCheck)
                     || (new == old && mode != Mode::AcceptsSameHash)
@@ -322,6 +325,7 @@ impl SessionStore for Fake {
         let (change, _) = reauthentication.into_parts();
         let mut rows = self.rows.lock().unwrap();
         let out = find(&mut rows, change.id(), change.at_ms())
+            .filter(|x| x.scope == Some(SessionScope::Standard))
             .map(|x| x.auth = x.auth.max(change.at_ms()))
             .ok_or_else(expired);
         ready(out)
@@ -397,11 +401,12 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::ChangesLastActive, &[0, 1, 2]),
     (Mode::ChangesScope, &[0]),
     (Mode::OverwritesAuthTime, &[1]),
-    (Mode::UpdatesSiblings, &[0]),
+    (Mode::UpdatesSiblings, &[0, 2]),
     (Mode::AcceptsAtExpiry, &[2]),
     (Mode::AcceptsRevoked, &[2]),
     (Mode::SkipsDuplicateCheck, &[3]),
     (Mode::AcceptsSameHash, &[3]),
+    (Mode::IgnoresScope, &[2]),
     (Mode::RejectedRenewWrites, &[2, 3]),
     (Mode::Unknown, &[0, 1, 2, 3]),
 ];

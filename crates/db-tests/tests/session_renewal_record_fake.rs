@@ -4,7 +4,7 @@
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
     SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
@@ -54,6 +54,7 @@ enum Mode {
 }
 
 struct Row {
+    standard: bool,
     hash: [u8; 32],
     principal: Vec<u8>,
     expires: i64,
@@ -119,7 +120,7 @@ impl Fake {
         let target = s
             .rows
             .iter()
-            .position(|r| r.hash == old && !r.revoked && at < r.expires);
+            .position(|r| r.hash == old && !r.revoked && at < r.expires && r.standard);
         let rejection = match target {
             None => Some(expired()),
             Some(_) if s.rows.iter().any(|r| r.hash == new) => {
@@ -211,6 +212,7 @@ impl SessionStore for Fake {
         let mut s = self.state.lock().unwrap();
         s.records.push((ChangeKind::Issuance, r.created_at_ms()));
         s.rows.push(Row {
+            standard: false,
             hash: r.value_hash().expose(),
             principal: r.principal().as_bytes().to_vec(),
             expires: r.expires_at_ms(),
@@ -291,9 +293,19 @@ impl SessionStore for Fake {
 
     fn assign_session_scope(
         &self,
-        _: Recorded<SessionScopeAssignment>,
+        assignment: Recorded<SessionScopeAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        unused()
+        let (change, _) = assignment.into_parts();
+        let out = self
+            .state
+            .lock()
+            .unwrap()
+            .rows
+            .iter_mut()
+            .find(|r| id_of(r.hash) == change.id().expose())
+            .map(|r| r.standard = change.scope() == SessionScope::Standard)
+            .ok_or_else(expired);
+        ready(out)
     }
 
     fn session_authentication(
