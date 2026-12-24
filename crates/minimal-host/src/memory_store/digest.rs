@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use fandhe_auth_core::db_contract::SessionId;
+use fandhe_auth_core::db_contract::{SessionId, SessionValueHash, StoreError};
 use fandhe_auth_secret::SecretString;
 
 /// SHA-256 の出力。`Debug` は固定の文字列（`SECR-11`）。
@@ -23,6 +23,21 @@ pub(super) fn sha256(secret: &SecretString) -> Digest {
 /// セッション ID のハッシュ。
 pub(super) fn sha256_session(id: &SessionId) -> Digest {
     of(id.expose())
+}
+
+/// `Digest` の小文字 16 進を識別子にする（仮置き。未定は `TASK-213`・`TASK-504`）。
+pub(super) fn session_id_of(digest: Digest) -> Option<SessionId> {
+    SessionId::new(hex(&digest.0))
+}
+
+/// 値のハッシュしか持たないセッションの行の鍵。提示値から作る鍵と同じになる。
+pub(super) fn sha256_value_hash(hash: &SessionValueHash) -> Result<Digest, StoreError> {
+    let id = SessionId::new(hex(&hash.expose())).ok_or(StoreError::Unknown)?;
+    Ok(sha256_session(&id))
+}
+
+fn hex(bytes: &[u8; 32]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn of(plain: &str) -> Digest {
