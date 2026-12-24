@@ -545,10 +545,22 @@ cat > "${nt_dir}/bin/gh" << FAKE
 echo "\$*" >> "${nt_dir}/calls"
 [ -z "\${FAKE_GH_FAIL:-}" ] || { echo "secret-looking error" >&2; exit 1; }
 if [ "\$2" = "-X" ]; then
+  case "\$4" in
+    */assignees)
+      echo "\$4" >> "${nt_dir}/assigns"
+      cp "\$6" "${nt_dir}/assign-payload"
+      [ -z "\${FAKE_ASSIGN_FAIL:-}" ] || { echo "secret-looking error" >&2; exit 1; }
+      echo "\${FAKE_ASSIGN_RESULT:-true}"
+      exit 0
+      ;;
+  esac
   [ -z "\${FAKE_GH_POST_FAIL:-}" ] || exit 1
   echo "\$4" >> "${nt_dir}/posts"
   cp "\$6" "${nt_dir}/payload"
-  echo "https://example.invalid/1"
+  case "\$4" in
+    */comments) echo "https://example.invalid/1" ;;
+    *) echo "\${FAKE_CREATE_RESULT-1 https://example.invalid/1}" ;;
+  esac
   exit 0
 fi
 case "\$3" in
@@ -563,6 +575,8 @@ nt_run() { # <名前> <期待の終了コード> <引数（- は無し）> [env.
   local name="$1" want="$2" arg="$3" rc=0
   shift 3
   : > "${nt_dir}/posts"
+  : > "${nt_dir}/assigns"
+  : > "${nt_dir}/assign-payload"
   : > "${nt_dir}/payload"
   : > "${nt_dir}/calls"
   set -- env PATH="${nt_dir}/bin:${PATH}" REPOSITORY=o/r REF=refs/heads/main RUN_ID=42 RUN_ATTEMPT=1 AUDIT_RESULT=failure AUDIT_STATUS=findings \
@@ -573,11 +587,12 @@ nt_run() { # <名前> <期待の終了コード> <引数（- は無し）> [env.
   ok "notify: ${name} exits ${want}" test "${rc}" -eq "${want}"
 }
 nt_posts() { ok "notify: $1" test "$(cat "${nt_dir}/posts")" = "$2"; }
+nt_assigns() { ok "notify: $1" test "$(cat "${nt_dir}/assigns")" = "$2"; }
 # nt_body: 直前の POST の本文を取り出す
 nt_body() { python3 -I -c 'import json,sys; sys.stdout.write(json.load(open(sys.argv[1], encoding="utf-8"))["body"])' "${nt_dir}/payload"; }
-# nt_item <番号> <login> <type> <pr> : 標準入力の本文を持つ 1 行の JSON を出す（gh の --jq の出力の形）
+# nt_item <番号> <login> <type> <pr> : 標準入力の本文を持つ 1 行の JSON を出す（gh の --jq の出力の形）。担当者の人数は NT_ASSIGNEES（既定 1）
 nt_item() {
-  python3 -I -c 'import json,sys; print(json.dumps({"number": int(sys.argv[1]), "login": sys.argv[2], "type": sys.argv[3], "pr": sys.argv[4] == "1", "body": sys.stdin.read()}))' "$@"
+  python3 -I -c 'import json,sys; print(json.dumps({"number": int(sys.argv[1]), "login": sys.argv[2], "type": sys.argv[3], "pr": sys.argv[4] == "1", "body": sys.stdin.read(), "assignees": int(sys.argv[5])}))' "$@" "${NT_ASSIGNEES:-1}"
 }
 nt_ok=(AUDIT_RESULT=success AUDIT_STATUS=ok AUDIT_CHECKS=)
 
@@ -604,8 +619,15 @@ has "dry-run: run url" "https://github.com/o/r/actions/runs/42 "
 has "dry-run: start a new run, not a re-run" "run の再実行（Re-run）ではなく、新しく起動する。"
 has "dry-run: people decide" "advisory の扱い（依存の更新・例外の追加など）は人が決める。"
 
+has "dry-run: assignee" "assignee: Fandhe-Nancy"
+nt_assigns "dry-run assigns nothing on create" ""
+
 nt_run "first finding" 0 -
 nt_posts "first finding creates one issue" "repos/o/r/issues"
+nt_assigns "the created issue is assigned" "repos/o/r/issues/1/assignees"
+ok "notify: the assignee payload" test "$(cat "${nt_dir}/assign-payload")" = '{"assignees":["Fandhe-Nancy"]}'
+has "the assignment is logged" "notify-scheduled-audit: assigned Fandhe-Nancy"
+has "the created url is logged" "https://example.invalid/1"
 ok "notify: created issue has a title and no label" test "$(python3 -I -c 'import json,sys; print(sorted(json.load(open(sys.argv[1], encoding="utf-8"))))' "${nt_dir}/payload")" = "['body', 'title']"
 nt_body > "${nt_dir}/first"
 nt_item 7 "github-actions[bot]" Bot 0 < "${nt_dir}/first" > "${nt_dir}/issues"
@@ -629,6 +651,27 @@ has "back to ok: people close" "close するかは人が決める" "${nt_dir}/th
 nt_item 0 "github-actions[bot]" Bot 0 < "${nt_dir}/third" >> "${nt_dir}/comments"
 nt_run "ok again" 0 - "${nt_ok[@]}"
 nt_posts "ok again writes nothing" ""
+# 担当者（#7724）: 対象の open の issue に担当者がいないときだけ付ける。コメントする回はコメントの前、何も書かない回も付け直す
+NT_ASSIGNEES=0 nt_item 7 "github-actions[bot]" Bot 0 < "${nt_dir}/first" > "${nt_dir}/issues"
+: > "${nt_dir}/comments"
+nt_run "the same state on an unassigned issue" 0 -
+nt_assigns "an unassigned issue is assigned on a quiet run" "repos/o/r/issues/7/assignees"
+nt_posts "the quiet run writes no comment" ""
+nt_run "a new state on an unassigned issue" 0 - "${nt_ok[@]}"
+nt_assigns "an unassigned issue is assigned on a comment run" "repos/o/r/issues/7/assignees"
+nt_posts "the comment run still comments" "repos/o/r/issues/7/comments"
+ok "notify: assigns before commenting" test "$(grep -- '-X POST' "${nt_dir}/calls" | awk '{print $4}' | tr '\n' ' ')" = "repos/o/r/issues/7/assignees repos/o/r/issues/7/comments "
+nt_run "a failed assignment on a comment run" 0 - "${nt_ok[@]}" FAKE_ASSIGN_FAIL=1
+nt_posts "a failed assignment does not stop the comment" "repos/o/r/issues/7/comments"
+has "a failed assignment is logged on a comment run" "::warning::notify-scheduled-audit: could not assign Fandhe-Nancy"
+nt_run "an unassigned issue in dry-run" 0 --dry-run
+nt_assigns "dry-run assigns nothing" ""
+has "dry-run: the pending assignment is shown" "notify-scheduled-audit: dry-run: assign Fandhe-Nancy (issue: 7)"
+nt_item 7 "github-actions[bot]" Bot 0 < "${nt_dir}/first" > "${nt_dir}/issues"
+nt_run "a new state on an assigned issue" 0 - "${nt_ok[@]}"
+nt_assigns "an assigned issue is left as it is" ""
+ok "notify: the assignee count is read from the list" grep -qF -- 'assignees: ((.assignees // []) | length)' "${nt_dir}/calls"
+
 # 別の人・PR・引用された目印は状態として扱わない
 nt_reset
 nt_item 7 someone User 0 < "${nt_dir}/first" > "${nt_dir}/issues"
@@ -668,11 +711,21 @@ nt_reset
 nt_item 7 "github-actions[bot]" Bot 0 < "${nt_dir}/first" > "${nt_dir}/issues"
 nt_run "drill while a real issue is open" 0 - AUDIT_DRILL=true
 nt_posts "a drill makes its own issue" "repos/o/r/issues"
+nt_assigns "a created drill issue is assigned" "repos/o/r/issues/1/assignees"
 nt_body | nt_item 5 "github-actions[bot]" Bot 0 > "${nt_dir}/issues"
 nt_run "a real finding while a drill issue is open" 0 -
 nt_posts "a drill issue does not hide a real finding" "repos/o/r/issues"
 nt_run "the second drill" 0 - AUDIT_DRILL=true
 nt_posts "the second drill writes nothing" ""
+# 担当者のいない訓練の issue が開いていても、本番の実行は訓練の issue に付与しない（本番の監査が不合格・合格の 2 通り。#7724）
+nt_reset
+nt_run "a drill body for the unassigned case" 0 - AUDIT_DRILL=true
+nt_body | NT_ASSIGNEES=0 nt_item 5 "github-actions[bot]" Bot 0 > "${nt_dir}/issues"
+nt_run "a real finding while an unassigned drill issue is open" 0 -
+nt_assigns "a failing real run assigns only its own new issue" "repos/o/r/issues/1/assignees"
+nt_run "a clean real run while an unassigned drill issue is open" 0 - "${nt_ok[@]}"
+nt_posts "a clean real run writes nothing to the drill issue" ""
+nt_assigns "a clean real run does not assign the drill issue" ""
 
 # fail-closed: 出力が無い・形が合わない・ジョブの結果と食い違うときも知らせ、値は載せない
 nt_bad() { # <名前> [env...]
@@ -725,6 +778,18 @@ nt_run "a failed read" 2 - FAKE_GH_FAIL=1
 lacks "failed read: the gh error is not shown" "secret-looking"
 nt_run "a failed write" 2 - FAKE_GH_POST_FAIL=1
 lacks "failed write: no success line" "created"
+nt_assigns "a failed create assigns nothing" ""
+# 担当者を付けられないときも知らせは作り、終了コードは 0 のまま、固定の警告だけを残す
+nt_fail_assign() { # <名前> <env>
+  nt_run "$1" 0 - "$2"
+  nt_posts "$1: the issue is still created" "repos/o/r/issues"
+  has "$1: logged" "::warning::notify-scheduled-audit: could not assign Fandhe-Nancy"
+  lacks "$1: no success line" "notify-scheduled-audit: assigned"
+  lacks "$1: the gh error is not shown" "secret-looking"
+}
+nt_fail_assign "assignment call fails" FAKE_ASSIGN_FAIL=1
+nt_fail_assign "assignment silently ignored" FAKE_ASSIGN_RESULT=false
+nt_fail_assign "create response without a number" "FAKE_CREATE_RESULT=null https://example.invalid/1"
 nt_run "an invalid repository" 2 - 'REPOSITORY=o/r?x=1'
 nt_run "an invalid run id" 2 - RUN_ID=0
 nt_run "an unknown argument" 2 --force
