@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` に `SecretProvider` の契約テストと変異を追加した（`TASK-722` 7/8・`HOST-3`・`HOST-5`・`HOST-6`・`HOST-24`・`HOST-25`・`LIB-13`。試験の中だけ）。
+  公開 API と本番の振る舞いは変えない。組込み先が流す公開の契約の部品は作っていない。契約テストの追加は印を付ける側に倒した。
+  移行: 不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_cases`（4 件）と、試験専用の読み返し `SessionStateReadBack`・`SessionStateSnapshot` を追加した（`TASK-219` 2/8・`SESS-12`・`LIB-12`）。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 認証セッションの保存を実装する側は、新しい表を流すなら `renew_session_value` を上書きし、`SessionStateReadBack` と既存の `SessionValueHashSource` を実装する。流さなければ変更は不要。

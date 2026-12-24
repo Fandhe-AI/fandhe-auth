@@ -318,6 +318,7 @@ fn secr26_tests_do_not_print_exposed_values() {
     let sources = [
         include_str!("../secret_provider.rs"),
         include_str!("../secret_provider/fake.rs"),
+        include_str!("../secret_provider/contract_tests.rs"),
         include_str!("connection_secrets.rs"),
         include_str!("connection_secrets_tests.rs"),
         include_str!("connection_secrets_rotation_tests.rs"),
