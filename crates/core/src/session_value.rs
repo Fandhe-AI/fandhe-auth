@@ -7,8 +7,11 @@
 //! 要求ごとの照会の入口は `authenticate_presented_session`（TASK-213 4/8。`SESS-9`）。
 //! 再認証の時刻の記録の入口は `record_passkey_reauthentication`（TASK-213 5/8。`SESS-13`）。
 //! 引き継ぐ再認証で値を替える入口は `reauthenticate_session`（TASK-219 1/8。`SESS-12`）。
+//! 絶対期限の長さの検査は `lifetime`（TASK-223 1/8。`SESS-18`）。
 //! 復旧で入ったセッションは引き継ぐ形の対象外（`SESS-12` の (6)・`LIFE-29`）で、その拒否はまだ無い。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
+
+pub(crate) mod lifetime;
 
 use core::fmt;
 
@@ -354,3 +357,6 @@ mod fixation_tests;
 
 #[cfg(test)]
 mod reauth_tests;
+
+#[cfg(test)]
+mod lifetime_tests;
