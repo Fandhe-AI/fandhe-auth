@@ -10,6 +10,7 @@
 //! 接続ごとの宛先の許可リストの型と検査は [`OutboundAllowlist`]（`HOST-8`）。
 //! Plugin に渡す、接続に絞った口は [`ConnectionOutbound`]（`HOST-9`・`PLG-22`）。
 //! 名前解決の結果が内部向けでないかの判定は [`check_plugin_resolution`]（`HOST-8`）。
+//! 契約テストと変異（`HOST-24`・`LIB-13`）は試験ビルドだけの `contract_tests`・`scope_contract_tests` に置く。
 //!
 //! この段で持たないもの（受け先）:
 //! - `dyn` での持ち方（`D-2026-11-21-8` の D7）: `TASK-714`
@@ -21,8 +22,14 @@
 mod allowlist;
 mod connection;
 #[cfg(test)]
+mod contract_support;
+#[cfg(test)]
+mod contract_tests;
+#[cfg(test)]
 pub(crate) mod fake;
 mod resolution;
+#[cfg(test)]
+mod scope_contract_tests;
 
 use std::fmt;
 use std::future::Future;
