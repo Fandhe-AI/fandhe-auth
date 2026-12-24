@@ -11,7 +11,7 @@
 //! - Google は共通部品の設定として扱い、専用の SDK に依存しない（`PLG-27`）。
 //! - 署名・暗号は検証済みの既存実装に任せ、自前で実装しない（`DPOL-47`・`PLG-8`）。
 //! - 置き場: Plugin の入口は `plugin`、ID トークンの検証は `id_token`・`signature`・`claims`・`jose`、
-//!   discovery の照合は `discovery`、鍵の取得は `jwks`、再認証は `reauth`。
+//!   discovery の照合は `discovery`、鍵の取得と保持は `jwks`、再認証は `reauth`。
 
 #![forbid(unsafe_code)]
 

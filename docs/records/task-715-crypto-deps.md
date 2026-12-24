@@ -530,3 +530,7 @@
 その後 #6164 で `crates/trial-deps` の dev 依存として `jsonwebtoken` 12.0.0・`aws-lc-rs` 1.19.0・`pem` が `Cargo.lock` に入った（`DPOL-14` の試験用）。
 これは試験専用（dev）として受け入れたもので、本体の crate の選定ではない（利用者の決定。署名の実装の選びと `jsonwebtoken` の採否は上の記録のとおり未定）。
 `rsa` は引き続き lock に入らない（`cargo tree --locked -i rsa` が 0 件）。
+
+## 追記（2026-12-24）: `getrandom` 0.4.4 の判定
+
+2/4 の 8 の判定は 0.2.17・0.4.3 が対象。0.4.4 は利用者が 2026-12-24 に試験専用の範囲で「検証済み」と判定した。材料と判定の記録は [task-682-update-01.md](task-682-update-01.md)。
