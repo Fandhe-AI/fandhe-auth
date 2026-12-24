@@ -67,6 +67,14 @@
 - 「状態を保存しない」は、開始の確かめを状態の保存より前に呼ぶという約束で、型では縛っていない。
 - 外向きの誤りは種別を区別しない（`HOST-5`・`THRT-25`）。
 
+2026-12-24 追記（#7776。上の文は記録した時点のもので、書き換えない）:
+
+- 開始の順序は型で縛った。`require_secrets_for_begin` の成功が返す印 `BeginSecretsVerified` が無いと `store_flow_state` を呼べない。固定 → 秘密の確かめ → 保存の順は `external_login/start.rs` の `start_external_login`（仮称。`pub(crate)`）が持つ。
+- 型で縛れない残り: `FlowStateStore::put` は crate 内から直接呼べる。本番の呼び出し元が `store_flow_state` だけであることは字句の走査（`start_tests` の `host5_only_the_checked_path_reaches_put`）で見る。別名の取り込み・マクロは見ない。契約の形は `TASK-793`。
+- 入口は crate の外に公開しておらず、本番の呼び出し元は無い（公開は #5295、完了の側の結線は #7168）。
+- 足した試験（`external_login::start_tests`）: `plg3_start_stores_once_after_asking_the_pinned_connection`・`host5_rejected_pin_asks_no_secret_and_stores_nothing`・`host5_no_response_keeps_start_pending_and_stores_nothing`・`thrt25_store_failures_look_like_other_rejections`・`host25_start_future_is_send_with_non_sync_pin_ports`・`secr11_begin_proof_debug_is_fixed`・`host5_only_the_checked_path_reaches_put`。`connection_secrets_tests` の開始の試験は `start_external_login` を通る。
+- これらは〔モック〕の範囲で、`HOST-5` を満たした根拠にも「確定」にもならない（`ACPT-7`）。
+
 ### 回転（`HOST-6`）
 
 - 秘密の更新の実行と、旧い秘密を IdP がいつまで受けるかは組込み先の担当で、本体は数値を持たない。
