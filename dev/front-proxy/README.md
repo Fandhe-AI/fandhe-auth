@@ -1,11 +1,120 @@
-# 前段のリバースプロキシの下書き
+# 前段の検証用の構成の手順書
 
-`TASK-97` 2/8（#249）〜7/8（#254）の [nginx.conf](./nginx.conf)・模擬の上流の [upstream-stub.conf](./upstream-stub.conf)・失効の通知の受け口の模擬の [notice-receiver.conf](./notice-receiver.conf)・送り手の設定の模擬の [notice-sender.curlrc](./notice-sender.curlrc) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)、まとめて起動して確かめる [check-connect.sh](./check-connect.sh)、ブラウザで確かめる [check-browser.sh](./check-browser.sh) とその送信元の模擬の [cross-site-stub.conf](./cross-site-stub.conf)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
+`TASK-97` 2/8（#249）〜8/8（#255）の [nginx.conf](./nginx.conf)・模擬の上流の [upstream-stub.conf](./upstream-stub.conf)・失効の通知の受け口の模擬の [notice-receiver.conf](./notice-receiver.conf)・送り手の設定の模擬の [notice-sender.curlrc](./notice-sender.curlrc) と、試験用の証明書を作る [gen-test-certs.sh](./gen-test-certs.sh)、まとめて起動して確かめる [check-connect.sh](./check-connect.sh)、ブラウザで確かめる [check-browser.sh](./check-browser.sh) とその送信元の模擬の [cross-site-stub.conf](./cross-site-stub.conf)。**検証用の構成の下書き**で、本番の製品・構成の決定ではない。本番の前段の製品・設置・運用は組込み先が担う（`LIB-1`・`D-2026-10-30-1`）。
 本番で Docker を必須にしない（`TASK-97`）。この構成も Docker を使わず、nginx をそのまま動かす。
 設計は [設計の記録](../../docs/records/task-97-proxy-design.md) の 2 章・4 章・5 章・6 章、確かめの結果は [記録](../../docs/records/task-97-front-proxy.md) と [検証の記録](../../docs/records/task-97-verification.md)。置き場（`dev/front-proxy/`）は Claude の案。
 
 `127.0.0.1` だけで、https（`18443`）と、https への転送だけの http（`18080`）を待ち受ける。loopback の外に使わない。ポートは上流の `18081`、ブラウザの確かめで使う送信元の模擬の `18090`（http）・`18091`（https）を含めて仮称で、上流の実体は持たない（あるのは許可リストと結合を確かめる模擬だけ）。
 TLS は 1.2 と 1.3 で、前段から上流までは loopback の http のまま。HTTP/2 は無効、0-RTT（`ssl_early_data`）は既定の off のままである。
+
+上から順に「この手順で再現できる範囲」「前提」「通しの手順」を読めば、構成を用意して確かめ、片付けられる。それより後の節は部品ごとの詳細である。
+
+## この手順で再現できる範囲
+
+再現するのは、設計の記録の 2 章の構成 V（手元の 1 台、loopback）だけである。本番の形 P との主な差は次のとおり。正は [設計の記録](../../docs/records/task-97-proxy-design.md) の 2 章と [検証の記録](../../docs/records/task-97-verification.md) の「V と P の差」。
+
+- TLS の終端は手元の nginx（P は負荷分散の案）で、証明書は実行のたびに作る試験用の CA が出す。
+- 上流までは前段 1 段で、負荷分散の並びは定数の〔モック〕である。
+- 台数は 1 つで健全性の判定が無く、HTTP/2 は無効である。
+- 上流は固定の応答を返す模擬で、実体は未決である。
+
+P-a／P-b と負荷分散の種類は未決で、本番の許可リストの値・証明書・ホスト名は組込み先の担当か未決であり、ここには書かない。
+V の合格は P の合格に数えない。`ACPT-20` は検討中のままで、通しの試験は `TASK-98` が持つ（`ACPT-7`）。
+ブラウザで確かめたのは headless の Chromium だけで、Firefox・Safari・実機は未確認である。
+
+## 前提
+
+確かめた環境は Ubuntu 26.04。`127.0.0.2` を使うため Linux の loopback を前提にし、ほかの OS は未確認である。Docker は要らない。下の nginx と `certutil` の取得・展開と実行に root は要らない。
+
+| 道具 | 用途 | 入手 |
+| --- | --- | --- |
+| nginx | 前段と模擬 | 手順 2（展開だけでインストールしない） |
+| `curl`・OpenSSL 3 系以上 | 確かめと試験用の証明書 | OS のパッケージ |
+| `timeout`・`ss` | ブラウザの打ち切り・ポートの確認 | OS のパッケージ（coreutils・iproute2） |
+| `git`・`apt-get`・`dpkg-deb` | repo の場所・取得と展開 | OS のパッケージ |
+| `certutil` | 試験用の CA を一時の `HOME` に入れる | 手順 2（`libnss3-tools`）。実行には OS の `libnss3` が要る |
+| Chromium | ブラウザの確かめ | snap（導入には管理者権限が要る）。snap 以外の入手は未確認 |
+
+snap の Chromium を使うときに指定するのは `/snap/bin/chromium` ではなく、実体（`/snap/chromium/current/usr/lib/chromium-browser/chrome`）である。
+
+使うポートは `18080`・`18081`・`18090`・`18091`・`18443`〜`18446` で、始める前に次が何も出さないことを確かめる。
+
+```bash
+ss -ltn | grep -E ':(18080|18081|18090|18091|1844[3-6]) '
+```
+
+## 通しの手順
+
+同じシェルで順に実行する。repo の中のディレクトリで始める（どの階層でもよい）。
+
+### 手順 1
+
+変数と展開先を作る。展開先は repo の外の一時ディレクトリである。
+
+```bash
+repo=$(git rev-parse --show-toplevel)
+pkg=$(mktemp -d)   # 展開先
+```
+
+### 手順 2
+
+nginx と `libnss3-tools` を取得して展開し、使う版を控える。`apt-get download` はその時点の版を取るので、下の件数を得た版と違いうる。取得に失敗するときは apt のパッケージ一覧が古い可能性がある（一覧の更新には管理者権限が要る）。
+
+```bash
+(cd "$pkg" && apt-get download nginx libnss3-tools &&
+  dpkg-deb -x nginx_*.deb root && dpkg-deb -x libnss3-tools_*.deb root)
+ngx="$pkg/root/usr/sbin/nginx"
+certutil="$pkg/root/usr/bin/certutil"
+chrome=/snap/chromium/current/usr/lib/chromium-browser/chrome
+
+"$ngx" -v
+dpkg-deb -f "$pkg"/nginx_*.deb Version
+dpkg-deb -f "$pkg"/libnss3-tools_*.deb Version
+"$chrome" --version
+```
+
+### 手順 3
+
+結合の確かめを流す。期待は終了コード 0 で、最後の行が `check-connect: 29 checks, 0 unexpected`（件数は 2026-12-24 時点）。
+
+```bash
+"$repo/dev/front-proxy/check-connect.sh" "$ngx"; echo "exit=$?"
+```
+
+### 手順 4
+
+ブラウザの確かめを流す。期待は終了コード 0 で、最後の行が `check-browser: 21 checks, 0 unexpected`（件数は 2026-12-24 時点）。合否は件数でなく、終了コードと `0 unexpected` で見る。
+
+```bash
+"$repo/dev/front-proxy/check-browser.sh" "$ngx" "$chrome" "$certutil"; echo "exit=$?"
+```
+
+### 手順 5
+
+手で起動して見る場合は、次の節に進む（片付けの前に行う）。
+
+- [前段の起動](#インストールせずに試す案-a)と[証明書と https](#試験用の証明書と-https-の確かめ)
+- [許可リスト](#信頼するプロキシの許可リストの確かめ)
+- [通知の宛先とリダイレクト](#失効の通知の宛先の信頼する-ca)
+
+### 手順 6
+
+片付ける。起動した nginx を `Ctrl+C` で停止してから、自分が作ったディレクトリだけを消し、ポートが残っていないことを確かめる。
+
+```bash
+rm -r -- "${pkg:?}"
+[ -z "${work:-}" ] || rm -r -- "$work"   # 手で起動して作業ディレクトリを作った場合
+ss -ltn | grep -E ':(18080|18081|18090|18091|1844[3-6]) '   # 何も出ないこと
+```
+
+## うまくいかないとき
+
+| 症状 | 終了コード | 見る所 |
+| --- | --- | --- |
+| `nginx did not start`（ポートの使用中など） | 2 | 「前提」の `ss` で使用中のポートを見る。自分が起動していないプロセスは止めない |
+| 道具のパスが相対・実行できない、`curl` などが無い | 2 | 出力の `error:` の行と「前提」の表 |
+| `no observation after 3 tries` | 2 | 判定不能で、合格にしない。Chromium に実体を指定したかを確かめる |
+| `UNEXPECTED` の行がある | 1 | 期待を緩めない。その行の名前を [前段の記録](../../docs/records/task-97-front-proxy.md) の 6/8 と [検証の記録](../../docs/records/task-97-verification.md) で引く |
 
 ## 版と入手（案。決めるのは人）
 
@@ -18,16 +127,10 @@ TLS は 1.2 と 1.3 で、前段から上流までは loopback の http のま�
 
 ## インストールせずに試す（案 A）
 
-repo の外の一時ディレクトリに展開する。root は要らない。各行は同じシェルで順に実行する。
+repo の外の一時ディレクトリに展開する。root は要らない。各行は同じシェルで順に実行する。展開は[通しの手順](#通しの手順)の手順 1・2 で済ませておく。
 
 ```bash
-repo=$(git rev-parse --show-toplevel)
-pkg=$(mktemp -d)   # 展開先
 work=$(mktemp -d)  # 作業ディレクトリ（ログ・pid・一時ファイル）
-(cd "$pkg" && apt-get download nginx && dpkg-deb -x nginx_*.deb root)
-ngx="$pkg/root/usr/sbin/nginx"
-
-"$ngx" -v
 # 証明書の相対パスは設定ファイルのあるディレクトリが基準なので、作業ディレクトリにリンクを置く
 ln -s "$repo/dev/front-proxy/nginx.conf" "$work/nginx.conf"
 "$repo/dev/front-proxy/gen-test-certs.sh" "$work"  # 試験用の CA とサーバー証明書
@@ -35,7 +138,7 @@ ln -s "$repo/dev/front-proxy/nginx.conf" "$work/nginx.conf"
 "$ngx" -p "$work" -c nginx.conf                    # 起動（前面。Ctrl+C で停止）
 ```
 
-実行に要る共有ライブラリ（PCRE2・OpenSSL・zlib など）は OS にあるものを使う。`error_log` の組み込みの出力先が `stderr` でないビルド（`nginx -V` の `--error-log-path`）では、`-e stderr` を付ける。終わったら、自分が作った 2 つのディレクトリを消す。
+実行に要る共有ライブラリ（PCRE2・OpenSSL・zlib など）は OS にあるものを使う。`error_log` の組み込みの出力先が `stderr` でないビルド（`nginx -V` の `--error-log-path`）では、`-e stderr` を付ける。終わったら、自分が作った 2 つのディレクトリを消す（通しの手順の手順 6）。
 
 ## 試験用の証明書と https の確かめ
 
@@ -131,11 +234,8 @@ grep -c '/moved-target' "$work/notice-access.log"
 
 前段・模擬の上流・通知の受け口の 3 つをまとめて起動し、https 経由の到達、転送ヘッダ、応答ヘッダ、通知の宛先の検証を確かめて停止する。証明書は実行のたびに repo の外の作業ディレクトリに作り、終了時に消す。
 
-```bash
-dev/front-proxy/check-connect.sh "$ngx"   # 引数を省くと PATH の nginx
-```
-
-- nginx の入手は「インストールせずに試す（案 A）」の節。`curl`・`openssl` も要る。
+- 流し方は[通しの手順](#通しの手順)の手順 3。引数を省くと PATH の nginx を使う。
+- nginx の入手は通しの手順の手順 2。`curl`・`openssl` も要る。
 - 終了コード: 0 = 全て期待どおり、1 = 期待に反する結果、2 = 誤用・環境や起動の失敗（判定不能。合格にしない）。
 - ポート `18080`・`18081`・`18443`〜`18446` を使う。どれかが使用中なら 2 で止まる。
 - 確かめるのは手元の loopback と模擬の上流の範囲だけで、ブラウザの結果でも安全の確認でもない。CI では流さない。
@@ -145,12 +245,8 @@ dev/front-proxy/check-connect.sh "$ngx"   # 引数を省くと PATH の nginx
 
 前段・模擬の上流・送信元の模擬（[cross-site-stub.conf](./cross-site-stub.conf)）を起動し、headless の Chromium で Cookie・`Origin`・`Sec-Fetch-Site`・HSTS の振る舞いを確かめて停止する。各 `location` の応答の CSP・`X-Frame-Options`・`nosniff`・`Referrer-Policy` は `curl` で確かめる。
 
-```bash
-# nginx の入手は上の節。certutil は nginx と同じ形で展開できる
-(cd "$pkg" && apt-get download libnss3-tools && dpkg-deb -x libnss3-tools_*.deb root)
-dev/front-proxy/check-browser.sh "$ngx" <Chromium の実体の絶対パス> "$pkg/root/usr/bin/certutil"
-```
-
+- 流し方は[通しの手順](#通しの手順)の手順 4。`certutil` は nginx と同じ形で展開できる（通しの手順の手順 2）。引数は 3 つとも絶対パスで指定する。
+- 試験用のページには応答ヘッダの受け入れ済みの例外がある。範囲と期限は [例外の記録](../../docs/records/csrf-32-51-exception-front-proxy.md) が正。
 - snap の Chromium は `/snap/bin/chromium` でなく実体（`/snap/chromium/current/usr/lib/chromium-browser/chrome`）を指定する。`curl`・`openssl`・`timeout` も要る。
 - 試験用の CA は作業ディレクトリの中の `HOME` にだけ入れる。利用者の `HOME` と OS の信頼ストアには触れない。証明書の検証やサンドボックスを外す引数は使わない（`DPOL-30`）。
 - 終了コード: 0 = 全て期待どおり、1 = 期待に反する結果、2 = 誤用・道具なし・起動の失敗・観測なし（判定不能。合格にしない）。観測が空のときだけ、上限まで新しいプロファイルでやり直す。
