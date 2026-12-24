@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_notice_cases`（2 件）を追加した（`TASK-219` 4/8・`SESS-12`・`LIB-12`）。値の入れ替えが、送出に回る通知・失効の記録・系列の失効を増やさないことを見る。変更のフィードと `logout_token` の実際の送出は見ない。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 新しい表を流すなら `renew_session_value` を上書きし、`RevocationStore`・`SessionValueHashSource`・`SessionLineageSeed`・`SessionNoticeTargetSeed`・`SessionRevocationReadBack` を実装する（新しい trait は無い）。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::token::session_renewal::session_renewal_token_cases`（3 件）を追加した（`TASK-219` 3/8・`SESS-12`・`LIB-12`）。値の入れ替えの後も refresh の系列と発行済みトークンが失効せず、系列がセッションの失効と絶対期限に従うことを見る。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 新しい表を流すなら `renew_session_value` を上書きし、`SessionValueHashSource`・`SessionOwnedRefreshSeed`・`RefreshReuseReadBack`・`AuthCodeIssuedReadBack` を実装する（新しい trait は無い）。流さなければ変更は不要。
