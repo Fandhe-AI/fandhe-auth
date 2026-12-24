@@ -175,4 +175,4 @@
 | `make lint`・`make build`・`make test`・`make secret-scan` | 0 |
 | `make check` | 2（`test-paths` の E4 の 3 件） |
 | `cargo semver-checks check-release -p fandhe-auth-plugin-oidc --release-type patch`（基準は `origin/main`） | 0 |
-| `make plugin-args`（trait が無く検査不能。新しい本番コードの P3 は 0 件） | 2 |
+| `scripts/check-plugin-args.sh`（違反 13 件と検査不能 1 件。13 件の P3 はこの変更で触れていない試験の 2 ファイルで、本番コードは 0 件。合格ではない） | 1 |
