@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-core` の `SessionStore` に引き継ぐ再認証の値の入れ替え `renew_session_value` と、その引数の型 `SessionRenewal` を追加した（`TASK-219` 1/8・`SESS-12`）。名前は仮称で人の確認待ち。既定の実装は何も書かず未対応の誤りを返し（`HOST-23`）、互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_rotation_cases`（6 件）と、試験専用の `SessionNoticeTargetSeed`・`SessionIssuanceReadBack`・`SessionInterruptedRotate`・`SessionRotateInjection`・`SessionRotationFixture` を追加した（`TASK-218`・`SESS-10`・`AUDB-2`・`LIB-12`）。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 認証セッションの保存を実装する側は、新しい表を流すなら `SessionNoticeTargetSeed`・`SessionIssuanceReadBack`・`SessionInterruptedRotate`（加えて既存の `SessionValueHashSource`・`SessionLineageSeed`・`SessionRevocationReadBack`）を実装する（既定の実装は無い）。流さなければ変更は不要。
