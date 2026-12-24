@@ -22,8 +22,8 @@ fn db_job_frame_runs_empty_case() {
     assert!(handle.get().is_some(), "endpoint after start");
 
     // TODO(TASK-584): DB を使う結合試験のケースをここへ足す。
-    // TODO(TASK-797): 同上（ケースの追加先）。
     // TODO(TASK-799): 同上（ケースの追加先）。
+    // TODO(TASK-797): 点検の実体は adapter-pg の `tests/function_privilege_pg.rs`（`make it-db`）。CI への搭載は人の判断待ち。
 
     running.stop().expect("stops");
     assert!(handle.get().is_none(), "endpoint cleared after stop");
