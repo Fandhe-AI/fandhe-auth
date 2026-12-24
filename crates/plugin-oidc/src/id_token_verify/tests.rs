@@ -4,6 +4,7 @@
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
+use std::hash::{BuildHasher, RandomState};
 
 use fandhe_auth_core::external_assertion::AssertionIssuer;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
@@ -283,13 +284,13 @@ fn plg_21_the_future_is_send() {
 
 /// 接続 `id` のコード交換が `id_token` を返したことにする。偽の口は状態を持たない。
 fn exchanged(id: &str, id_token: &str) -> ExchangedIdToken {
-    struct Reply(String);
+    struct Reply(SecretString);
     impl OutboundHttp for Reply {
         async fn send(&self, _: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
             Ok(OutboundResponse::new(
                 200,
                 Vec::new(),
-                SecretString::new(self.0.clone()),
+                SecretString::new(self.0.expose()),
             ))
         }
     }
@@ -300,12 +301,15 @@ fn exchanged(id: &str, id_token: &str) -> ExchangedIdToken {
         RedirectUri::new("https://app.example.com/callback").unwrap(),
         ClientSecretMethod::ClientSecretPost,
     );
-    let secrets = ConnectionSecrets::new(conn(id), SecretString::new("s".repeat(8)));
-    let code = SecretString::new("c".repeat(8));
-    let verifier = SecretString::new("v".repeat(43));
-    let http = Reply(format!(
-        r#"{{"token_type":"Bearer","access_token":"a","id_token":"{id_token}"}}"#
-    ));
+    // 秘密値は実行時に組み立てる（`SECR-23`）。
+    let made = |label: &str| format!("{label}-{:016x}", RandomState::new().hash_one(label));
+    let secrets = ConnectionSecrets::new(conn(id), SecretString::new(made("secret")));
+    let code = SecretString::new(made("code"));
+    let verifier = SecretString::new(made("ver") + &"~".repeat(43));
+    let http = Reply(SecretString::new(format!(
+        r#"{{"token_type":"Bearer","access_token":"{}","id_token":"{id_token}"}}"#,
+        made("access")
+    )));
     let list = OutboundAllowlist::new(conn(id), [endpoint]).unwrap();
     run(exchange_code(
         &client,

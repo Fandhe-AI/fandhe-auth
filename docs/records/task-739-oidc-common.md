@@ -158,7 +158,7 @@
 
 ### 残り
 
-- 実装の依頼にあった「`state`・`nonce` を呼び出し側から文字列で受けず、要求ごとに作った core の型から受ける」形は未達。core の `nonce` の型（`IssuedNonce`）と `BeginOutcome::nonce` は crate 内限定（公開は #7788）で、`StateToken` は公開だが作れる公開の口が無い。URL の段は crate 内の `&SecretString` で受け、要求ごとに新しい値であることは型で縛れず、値を作って渡す側で照合する。
+- 実装の依頼にあった「`state`・`nonce` を呼び出し側から文字列で受けず、要求ごとに作った core の型から受ける」形は未達。core の `nonce` の型（`IssuedNonce`）と `BeginOutcome::nonce` は crate 内限定（公開は #7788）で、`StateToken` は公開だが作れる公開の口が無い。URL の段は crate 内の `&SecretString` で受け、要求ごとに新しい値であることは型で縛れず、値を作って渡す側で照合する。#7788 で要求ごとに新しい値であることを型で縛るまで、本番の経路からこの組み立てを使わない。
 - 外部の提供元への認可要求の URL に `state`・`nonce` を載せる例外は、利用者が 2026-12-24 に認めた（`D-2026-12-24-7`）。`authz-request-url-state-nonce-exception.md` と規約の範囲への反映は #7787 で反映済み。`state` の一度だけの使用とブラウザへの結び付けは、この入口には結線していない。
 - `make check` の `test-paths` の規則 E4 に、`crates/plugin-oidc/src/outbound.rs` の `content-type`・`accept`・`authorization` だけの例外を足した（利用者の決定。2026-12-24。`D-2026-12-24-7`）。当たった件数を出力に出し、どれかが実体に無ければ検査不能にする。数えないのは通常の文字列リテラル（接頭辞・エスケープの無いもの）だけ。このファイルで同じ 3 語を受け取る側に使っても、この走査では気づけない。規約と `task-676-scan-stages.md` への記録は #7787 が持つ。`makefile.md` と `README.md` の行はこの変更で直した。
 - 結線（#7788・#7168）、接続の登録時の検査（`TASK-743`）、署名の検証の本番の実装（#7561）、通しの試験（#5719）、実物の Google（`TASK-747`）。`PLG-6`・`PLG-27`・`PLG-42` は検討中のまま。
@@ -172,14 +172,14 @@
 
 ### 実行した確認
 
-測った版は、コミット `fe8e50d8` に `origin/main` の `dc278d74` を取り込んだ木（取り込みのコミットの前）。下の結果を書いた後の変更は、この節だけ。
+測った版は、`bc44a094` に、レビューの指摘への直しを足した木。下の結果を書いた後の変更は、この節だけ。semver の基準は `origin/main` の `fa42b78f`。
 
 | コマンド | 終了コード | 件数 |
 |---|---|---|
 | `make lint`・`make build` | 0 | |
-| `make test` | 0 | 成功 5931・失敗 0・ignored 269 |
+| `make test` | 0 | 成功 5952・失敗 0・ignored 269 |
 | `make check` | 0 | `test-paths` の E4 は 0 件、例外 3 件、検査不能 0 件 |
 | `make test-hooks` | 0 | passed 4332・failed 0 |
-| `make secret-scan` | 0 | 0 件（追跡ファイル 4107） |
-| `cargo semver-checks check-release -p fandhe-auth-plugin-oidc --release-type patch --baseline-rev dc278d74` | 0 | 235 pass・44 skip |
+| `make secret-scan` | 0 | 0 件（追跡ファイル 4110） |
+| `cargo semver-checks check-release -p fandhe-auth-plugin-oidc --release-type patch --baseline-rev fa42b78f` | 0 | 235 pass・44 skip |
 | `scripts/check-plugin-args.sh` | 1 | 違反 13 件と検査不能 1 件。13 件の P3 はこの変更で触れていない試験の 2 ファイルで、本番コードは 0 件。合格ではない |

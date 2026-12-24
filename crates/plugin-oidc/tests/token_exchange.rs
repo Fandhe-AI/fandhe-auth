@@ -39,33 +39,39 @@ fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
+/// 実行時に組み立てる値。固定の秘密値を置かない（`SECR-23`）。
+fn made(label: &str) -> String {
+    format!("{label}-{}", std::process::id())
+}
+
 /// 記号・空白・非 ASCII・`:` を含む値。
 fn client_id() -> String {
     ["client", ":a ", "&=+%", "\u{e9}"].concat()
 }
 
 fn secret() -> String {
-    ["sec", ":r t", "&=+%/", "\u{e9}"].concat()
+    made("sec") + ":r t&=+%/\u{e9}"
 }
 
 fn code() -> String {
-    ["co", "de/+ ", "value"].concat()
+    made("code") + "/+ "
 }
 
+/// RFC 7636 の形（unreserved の 43〜128 文字）。
 fn verifier() -> String {
-    "v".repeat(20) + &"~".repeat(23)
+    made("ver") + &"~".repeat(43)
 }
 
 fn access() -> String {
-    ["acc", "ess-", "value"].concat()
+    made("access")
 }
 
 fn refresh() -> String {
-    ["ref", "resh-", "value"].concat()
+    made("refresh")
 }
 
 fn id_token() -> String {
-    ["head", ".body", ".sig"].concat()
+    [made("head"), made("body"), made("sig")].join(".")
 }
 
 fn good_body() -> String {
@@ -80,21 +86,21 @@ fn good_body() -> String {
 struct Sent {
     method: OutboundMethod,
     url: String,
-    headers: Vec<(String, String)>,
-    body: String,
+    headers: Vec<(String, SecretString)>,
+    body: SecretString,
     debug: String,
 }
 
 struct Fake {
     sent: Mutex<Vec<Sent>>,
-    reply: Result<(u16, String), OutboundError>,
+    reply: Result<(u16, SecretString), OutboundError>,
 }
 
 impl Fake {
     fn reply(status: u16, body: impl Into<String>) -> Self {
         Self {
             sent: Mutex::new(Vec::new()),
-            reply: Ok((status, body.into())),
+            reply: Ok((status, SecretString::new(body.into()))),
         }
     }
 
@@ -118,18 +124,17 @@ impl OutboundHttp for Fake {
             headers: req
                 .headers()
                 .iter()
-                .map(|(n, v)| (n.clone(), v.expose().to_owned()))
+                .map(|(n, v)| (n.clone(), SecretString::new(v.expose())))
                 .collect(),
-            body: req.body().map_or("", |b| b.expose()).to_owned(),
+            body: SecretString::new(req.body().map_or("", |b| b.expose())),
             debug: format!("{req:?} {req:#?}"),
         });
-        let (status, body) = self.reply.clone()?;
+        let (status, body) = match &self.reply {
+            Ok((status, body)) => (*status, SecretString::new(body.expose())),
+            Err(error) => return Err(*error),
+        };
         let headers = vec![("location".to_owned(), SecretString::new(OTHER))];
-        Ok(OutboundResponse::new(
-            status,
-            headers,
-            SecretString::new(body),
-        ))
+        Ok(OutboundResponse::new(status, headers, body))
     }
 }
 
@@ -152,9 +157,9 @@ struct Case {
     secrets_of: &'static str,
     outbound_of: &'static str,
     allowed: &'static str,
-    secret: String,
-    code: String,
-    verifier: String,
+    secret: SecretString,
+    code: SecretString,
+    verifier: SecretString,
     limit: usize,
 }
 
@@ -165,9 +170,9 @@ impl Case {
             secrets_of: "a",
             outbound_of: "a",
             allowed: ENDPOINT,
-            secret: secret(),
-            code: code(),
-            verifier: verifier(),
+            secret: SecretString::new(secret()),
+            code: SecretString::new(code()),
+            verifier: SecretString::new(verifier()),
             limit: LIMIT,
         }
     }
@@ -175,14 +180,14 @@ impl Case {
     fn run(&self, fake: &Fake) -> Result<ExchangedIdToken, PluginError> {
         let secrets = ConnectionSecrets::new(
             conn(self.secrets_of),
-            SecretString::new(self.secret.clone()),
+            SecretString::new(self.secret.expose()),
         );
         let list = OutboundAllowlist::new(conn(self.outbound_of), [self.allowed]).unwrap();
         block_on(exchange_code(
             &client(self.method),
             &secrets,
-            &SecretString::new(self.code.clone()),
-            &SecretString::new(self.verifier.clone()),
+            &self.code,
+            &self.verifier,
             &TokenExchangeLimits::new(self.limit),
             &ConnectionOutbound::new(&list, fake),
         ))
@@ -229,9 +234,9 @@ fn base64_decode(value: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
-fn header<'a>(sent: &'a Sent, name: &str) -> Option<&'a str> {
+fn header<'a>(sent: &'a Sent, name: &str) -> Option<&'a SecretString> {
     let mut found = sent.headers.iter().filter(|(n, _)| n == name);
-    let first = found.next().map(|(_, v)| v.as_str());
+    let first = found.next().map(|(_, v)| v);
     assert!(found.next().is_none(), "{name}");
     first
 }
@@ -257,17 +262,18 @@ fn plg_6_basic_sends_the_secret_only_in_the_header() {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].method, OutboundMethod::Post);
     assert_eq!(sent[0].url, ENDPOINT);
-    assert_eq!(form(&sent[0].body), base_fields());
+    assert!(form(sent[0].body.expose()) == base_fields(), "body");
+    let shown = |name: &str| header(&sent[0], name).map(SecretString::expose);
     assert_eq!(
-        header(&sent[0], "content-type"),
+        shown("content-type"),
         Some("application/x-www-form-urlencoded")
     );
-    assert_eq!(header(&sent[0], "accept"), Some("application/json"));
-    let value = header(&sent[0], "authorization").unwrap();
+    assert_eq!(shown("accept"), Some("application/json"));
+    let value = shown("authorization").unwrap();
     let pair = base64_decode(value.strip_prefix("Basic ").unwrap());
     let (id, password) = pair.split_once(':').unwrap();
-    assert_eq!(percent_decode(id), client_id());
-    assert_eq!(percent_decode(password), secret());
+    assert!(percent_decode(id) == client_id(), "client id");
+    assert!(percent_decode(password) == secret(), "client secret");
 }
 
 #[test]
@@ -276,11 +282,11 @@ fn plg_6_post_sends_the_secret_only_in_the_body() {
     Case::new(POST).run(&fake).unwrap();
     let sent = fake.sent.lock().unwrap();
     assert_eq!(sent.len(), 1);
-    assert_eq!(header(&sent[0], "authorization"), None);
+    assert!(header(&sent[0], "authorization").is_none());
     let mut want = base_fields();
     want.push(("client_id".to_owned(), client_id()));
     want.push(("client_secret".to_owned(), secret()));
-    assert_eq!(form(&sent[0].body), want);
+    assert!(form(sent[0].body.expose()) == want, "body");
     assert_eq!(sent[0].url, ENDPOINT);
 }
 
@@ -315,11 +321,14 @@ fn host_8_rejected_inputs_send_nothing() {
             c.outbound_of = "b";
         },
         |c| c.allowed = OTHER,
-        |c| c.secret = String::new(),
-        |c| c.code = String::new(),
-        |c| c.verifier = "v".repeat(42),
-        |c| c.verifier = "v".repeat(129),
-        |c| c.verifier = "v".repeat(42) + " ",
+        |c| c.secret = SecretString::new(String::new()),
+        |c| c.code = SecretString::new(String::new()),
+        |c| c.verifier = SecretString::new(&verifier()[..42]),
+        |c| {
+            let v = verifier();
+            c.verifier = SecretString::new(v.clone() + &"~".repeat(129 - v.len()));
+        },
+        |c| c.verifier = SecretString::new(verifier()[..42].to_owned() + " "),
     ];
     for (n, edit) in edits.iter().enumerate() {
         for method in [BASIC, POST] {
@@ -384,7 +393,7 @@ fn plg_38_malformed_or_incomplete_bodies_are_rejected() {
     let good = good_body();
     let without = |name: &str| good.replacen(&format!("\"{name}\""), "\"x\"", 1);
     let with = |from: &str, to: &str| {
-        assert!(good.contains(from), "{from}");
+        assert!(good.contains(from), "pattern not found");
         good.replacen(from, to, 1)
     };
     let access = format!("\"{}\"", access());
@@ -493,7 +502,7 @@ fn secr_23_no_value_appears_in_debug_or_errors() {
         ];
         values.extend([secret(), code(), client_id()].iter().map(|v| encoded(v)));
         if let Some(value) = header(&sent[0], "authorization") {
-            values.push(value.trim_start_matches("Basic ").to_owned());
+            values.push(value.expose().trim_start_matches("Basic ").to_owned());
         }
         for (n, value) in values.iter().enumerate() {
             assert!(!shown.contains(value.as_str()), "value {n}");

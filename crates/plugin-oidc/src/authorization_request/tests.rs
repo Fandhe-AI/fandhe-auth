@@ -1,6 +1,7 @@
 //! 認可要求の引数の組と URL の試験。合格は〔モック〕の範囲で、`PLG-6` を満たした証拠ではない（`ACPT-7`）。
 
 use core::time::Duration;
+use std::hash::{BuildHasher, RandomState};
 
 use fandhe_auth_core::external_login::{ConnectionId, ReauthRequirement};
 use fandhe_auth_secret::SecretString;
@@ -33,8 +34,18 @@ fn client() -> ConnectionTokenClient {
     )
 }
 
-fn challenge() -> CodeChallenge {
-    code_challenge(&SecretString::new("v".repeat(43)), &Fixed).unwrap()
+/// 実行時に組み立てる値（呼ぶたびに違う）。固定の秘密値を置かない（`SECR-23`）。
+/// unreserved だけなので符号化で変わらない。
+fn made(label: &str) -> String {
+    format!("{label}-{:016x}", RandomState::new().hash_one(label))
+}
+
+fn verifier() -> String {
+    made("ver") + &"~".repeat(43)
+}
+
+fn challenge(verifier: &str) -> CodeChallenge {
+    code_challenge(&SecretString::new(verifier), &Fixed).unwrap()
 }
 
 fn no_reauth() -> OidcReauthParams {
@@ -48,7 +59,7 @@ fn build(
     reauth: &OidcReauthParams,
 ) -> Result<Vec<(String, String)>, InvalidAuthorizationRequest> {
     let client = client();
-    let challenge = challenge();
+    let challenge = challenge(&verifier());
     let state = SecretString::new(state);
     let nonce = SecretString::new(nonce);
     let params =
@@ -69,41 +80,43 @@ fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 
 #[test]
 fn plg_6_required_parameters_appear_once_and_plain_never() {
-    let got = build(&["openid", "email"], "s-1", "n-1", &no_reauth()).unwrap();
-    let challenge = challenge();
+    let (state, nonce) = (made("state"), made("nonce"));
+    let got = build(&["openid", "email"], &state, &nonce, &no_reauth()).unwrap();
+    let challenge = challenge(&verifier());
     let want = owned(&[
         ("response_type", "code"),
         ("client_id", "client-a"),
         ("redirect_uri", "https://app.example/callback"),
         ("scope", "openid email"),
-        ("state", "s-1"),
-        ("nonce", "n-1"),
+        ("state", &state),
+        ("nonce", &nonce),
         ("code_challenge", challenge.as_str()),
         ("code_challenge_method", "S256"),
     ]);
-    assert_eq!(got, want);
+    assert!(got == want, "pairs");
     assert!(got.iter().all(|(_, v)| v != "plain"));
 }
 
 #[test]
 fn plg_39_reauth_pairs_are_appended() {
     let reauth = reauth_params(ReauthRequirement::Required, Some(Duration::from_secs(90)));
-    let got = build(&["openid"], "s", "n", &reauth).unwrap();
+    let got = build(&["openid"], &made("state"), &made("nonce"), &reauth).unwrap();
     let extra: Vec<(String, String)> = reauth
         .query_pairs()
         .into_iter()
         .map(|(n, v)| (n.to_owned(), v))
         .collect();
     assert_eq!(extra.len(), 2);
-    assert_eq!(&got[got.len() - 2..], extra.as_slice());
+    assert!(got[got.len() - 2..] == extra[..], "reauth pairs");
 }
 
 #[test]
 fn plg_6_empty_values_and_bad_scopes_are_rejected() {
     let none = no_reauth();
     let rejected = Err(InvalidAuthorizationRequest);
-    assert_eq!(build(&["openid"], "", "n", &none), rejected);
-    assert_eq!(build(&["openid"], "s", "", &none), rejected);
+    let (state, nonce) = (made("state"), made("nonce"));
+    assert!(build(&["openid"], "", &nonce, &none) == rejected);
+    assert!(build(&["openid"], &state, "", &none) == rejected);
     let scopes: [&[&str]; 7] = [
         &[],
         &["email"],
@@ -114,16 +127,16 @@ fn plg_6_empty_values_and_bad_scopes_are_rejected() {
         &["openid", "a\\b"],
     ];
     for bad in scopes {
-        assert_eq!(build(bad, "s", "n", &none), rejected, "{bad:?}");
+        assert!(build(bad, &state, &nonce, &none) == rejected, "{bad:?}");
     }
 }
 
 #[test]
 fn secr_11_debug_shows_no_value() {
     let client = client();
-    let challenge = challenge();
-    let state = SecretString::new("state-value");
-    let nonce = SecretString::new("nonce-value");
+    let challenge = challenge(&verifier());
+    let state = SecretString::new(made("state"));
+    let nonce = SecretString::new(made("nonce"));
     let params = AuthorizationRequestParams::new(
         &client,
         &["openid"],
@@ -140,8 +153,17 @@ fn secr_11_debug_shows_no_value() {
 }
 
 fn url(state: &str, nonce: &str, reauth: &OidcReauthParams) -> AuthorizationUrl {
+    url_for(&verifier(), state, nonce, reauth)
+}
+
+fn url_for(
+    verifier: &str,
+    state: &str,
+    nonce: &str,
+    reauth: &OidcReauthParams,
+) -> AuthorizationUrl {
     let client = client();
-    let challenge = challenge();
+    let challenge = challenge(verifier);
     let state = SecretString::new(state);
     let nonce = SecretString::new(nonce);
     let endpoint = AuthorizationEndpoint::new("https://idp.example/authorize").unwrap();
@@ -152,38 +174,46 @@ fn url(state: &str, nonce: &str, reauth: &OidcReauthParams) -> AuthorizationUrl 
 
 #[test]
 fn plg_6_url_has_required_parameters_once_and_no_plain_or_verifier() {
-    let url = url("s-1", "n-1", &no_reauth());
-    let challenge = challenge();
+    let (state, nonce) = (made("state"), made("nonce"));
+    let verifier = verifier();
+    let url = url_for(&verifier, &state, &nonce, &no_reauth());
+    let challenge = challenge(&verifier);
     let code_challenge = format!("code_challenge={}", challenge.as_str());
+    let state_field = format!("state={state}");
+    let nonce_field = format!("nonce={nonce}");
     let query = [
         "response_type=code",
         "client_id=client-a",
         "redirect_uri=https%3A%2F%2Fapp.example%2Fcallback",
         "scope=openid",
-        "state=s-1",
-        "nonce=n-1",
+        &state_field,
+        &nonce_field,
         &code_challenge,
         "code_challenge_method=S256",
     ]
     .join("&");
     let want = format!("https://idp.example/authorize?{query}");
-    assert_eq!(url.expose(), want);
+    assert!(url.expose() == want, "url");
     assert_eq!(url.expose().matches("code_challenge_method=").count(), 1);
     assert!(!url.expose().contains("plain"));
     assert!(!url.expose().contains("code_verifier"));
-    assert!(!url.expose().contains(&"v".repeat(43)));
+    assert!(!url.expose().contains(&verifier));
 }
 
 #[test]
 fn plg_6_url_values_cannot_add_parameters() {
+    let (state, nonce) = (made("state"), made("nonce"));
     let url = url(
-        "a&code_challenge_method=plain#f",
-        "b =\r\n\u{7}+%\u{e9}",
+        &format!("{state}&code_challenge_method=plain#f"),
+        &format!("{nonce} =\r\n\u{7}+%\u{e9}"),
         &no_reauth(),
     );
     let url = url.expose();
-    assert!(url.contains("&state=a%26code_challenge_method%3Dplain%23f&"));
-    assert!(url.contains("&nonce=b%20%3D%0D%0A%07%2B%25%C3%A9&"));
+    // 期待の側は手で書いた符号化で、本番の関数を使わない。
+    let want_state = format!("&state={state}%26code_challenge_method%3Dplain%23f&");
+    let want_nonce = format!("&nonce={nonce}%20%3D%0D%0A%07%2B%25%C3%A9&");
+    assert!(url.contains(&want_state), "state");
+    assert!(url.contains(&want_nonce), "nonce");
     assert_eq!(url.matches('&').count(), 7);
     assert!(!url.contains('#'));
     assert!(url.bytes().all(|b| b.is_ascii_graphic()));
@@ -192,7 +222,7 @@ fn plg_6_url_values_cannot_add_parameters() {
 #[test]
 fn plg_39_url_carries_reauth_pairs() {
     let reauth = reauth_params(ReauthRequirement::Required, Some(Duration::from_secs(90)));
-    let url = url("s", "n", &reauth);
+    let url = url(&made("state"), &made("nonce"), &reauth);
     assert!(url.expose().ends_with("&prompt=login&max_age=90"));
 }
 
@@ -219,7 +249,7 @@ fn plg_6_endpoint_with_query_or_unsafe_form_is_rejected() {
 
 #[test]
 fn secr_11_url_debug_shows_no_value() {
-    let url = url("state-value", "nonce-value", &no_reauth());
+    let url = url(&made("state"), &made("nonce"), &no_reauth());
     assert_eq!(format!("{url:?}"), "AuthorizationUrl(<redacted>)");
 }
 
