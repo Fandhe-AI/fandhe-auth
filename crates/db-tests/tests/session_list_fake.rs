@@ -1,4 +1,4 @@
-//! 一覧の範囲のケース（`session_list_cases`）を、試験専用の偽の実装で確かめる（TASK-231 1/8・3/8。SESS-37・SESS-36）。
+//! 一覧のケース（`session_list_cases`）を、試験専用の偽の実装で確かめる（TASK-231 1/8・3/8。SESS-37・SESS-36）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
