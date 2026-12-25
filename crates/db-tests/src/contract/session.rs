@@ -8,6 +8,7 @@
 
 mod authenticate;
 mod insert;
+mod list;
 mod race;
 mod reauth;
 mod renew;
@@ -21,6 +22,7 @@ mod times;
 
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
 pub use insert::insertion_cases;
+pub use list::session_list_cases;
 pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};
 pub use reauth::reauthentication_cases;
 pub use renew::{SessionStateReadBack, SessionStateSnapshot, session_renewal_cases};

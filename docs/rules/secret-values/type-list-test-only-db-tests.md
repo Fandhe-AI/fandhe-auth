@@ -8,3 +8,5 @@
 - `crates/db-tests/tests/session_renewal_record_fake.rs` の `Row`・`State`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人を持ち、値は持たない。`State` は `Row` を、`Fake` は `State` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-219 5/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/src/contract/session/renew_tabs.rs` の `TabAttempt`・`TabRace`（公開。`TabAttempt` は入れ替え先の値、`TabRace` は旧い値を `PresentedSession` で持ち、`TabRace` は `TabAttempt` を 2 件持つ。欄は private で、`Debug` は固定の文字列の手書き。値は実行時に作る。TASK-221 1/4・SECR-10・SECR-29・SECR-30。試験専用の入れ物）
 - `crates/db-tests/tests/session_renewal_tabs_fake.rs` の `Row`・`Arrival`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人を持ち、`Arrival` は印と時刻だけを持ち、どちらも値は持たない。`Fake` は両方を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-221 1/4・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/db-tests/tests/session_list_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人を持ち、値は持たない。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-231 1/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/db-tests/src/contract/session/list.rs` の `Ids`（非公開。`SecretString` を包む `SessionId` を 5 件持つ試験専用の入れ物。`Debug` は実装しない。TASK-231 1/8・SECR-10・SECR-29・SECR-32）
