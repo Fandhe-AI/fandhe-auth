@@ -1,5 +1,5 @@
 //! 入れ替えの後の refresh と発行済みトークンのケース（`session_renewal_token_cases`。TASK-219 3/8。SESS-12）と、
-//! 失効の前後を比べるケース（`session_revoked_token_cases`。TASK-232 1/4・2/4。SESS-30）の検知力を、試験専用の偽の実装で確かめる。
+//! 失効の前後を比べるケース（`session_revoked_token_cases`。TASK-232 1/4・2/4・3/4。SESS-30）の検知力を、試験専用の偽の実装で確かめる。
 //! 値は摘要だけを持つ。合格は組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -70,6 +70,14 @@ enum Mode {
     MarksIssuedOnly,
     /// セッションの読みが、失効後の最初の 1 回だけ無効を返す。
     ReadSeesRevocationOnce,
+    /// 失効したセッションの回転を、最初の 1 回だけ拒否する。
+    RotateSeesRevocationOnce,
+    /// 失効したセッションの回転を拒否するが、旧いものを消費済みにする。
+    ConsumesOnRejection,
+    /// 失効したセッションの回転を拒否するが、新しいものを保存する。
+    IssuesOnRejection,
+    /// 失効したセッションの回転を、未知の値と別の拒否で返す。
+    RejectsDifferently,
 }
 
 struct Session {
@@ -82,6 +90,8 @@ struct Session {
     revoked: bool,
     /// 失効した後に読んだ回数。
     revoked_reads: u32,
+    /// 失効した後に回転を受けた回数。
+    revoked_rotations: u32,
 }
 
 impl Session {
@@ -135,6 +145,26 @@ impl State {
                 .iter()
                 .any(|s| id_of(s.hash) == id.expose() && s.live(now_ms)),
             Owner::Detached => true,
+        }
+    }
+
+    /// 系列の持ち主の行が失効しているか。期限切れは含めない。
+    fn owner_revoked(&self, lineage: usize) -> bool {
+        matches!(self.lineages[lineage].owner, Owner::Row(i) if self.sessions[i].revoked)
+    }
+
+    /// 持ち主のセッションが失効後の回転を受けた回数を足し、2 回目以降かを返す。
+    fn already_rejected(&mut self, lineage: usize) -> bool {
+        let Owner::Row(i) = self.lineages[lineage].owner else {
+            return false;
+        };
+        self.sessions[i].revoked_rotations += 1;
+        self.sessions[i].revoked_rotations > 1
+    }
+
+    fn consume(&mut self, key: &[u8; 32]) {
+        if let Some(t) = self.tokens.get_mut(key) {
+            t.consumed = true;
         }
     }
 }
@@ -195,6 +225,7 @@ impl Fake {
                 expires: row.expires,
                 revoked: false,
                 revoked_reads: 0,
+                revoked_rotations: 0,
             };
             st.sessions.push(copy);
             return Ok(());
@@ -256,21 +287,32 @@ impl Fake {
         if !owner_live && self.mode == Mode::UnknownOnRevoked {
             return Err(StoreError::Unknown);
         }
-        if st.lineages[lineage].revoked || !owner_live || now >= expires {
-            return Err(expired());
-        }
-        if let Some(t) = st.tokens.get_mut(&key) {
-            t.consumed = true;
-        }
-        st.tokens.insert(
-            digest(change.next().secret().expose()),
-            RefreshRow {
+        let next = || {
+            let row = RefreshRow {
                 jti: change.next().jti().as_bytes().to_vec(),
                 lineage,
                 expires: change.next().expires_at_ms(),
                 consumed: false,
-            },
-        );
+            };
+            (digest(change.next().secret().expose()), row)
+        };
+        let mut seen_once = false;
+        if !owner_live && st.owner_revoked(lineage) {
+            match self.mode {
+                Mode::RotateSeesRevocationOnce => seen_once = st.already_rejected(lineage),
+                Mode::ConsumesOnRejection => st.consume(&key),
+                Mode::IssuesOnRejection => st.tokens.extend([next()]),
+                Mode::RejectsDifferently => {
+                    return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+                }
+                _ => {}
+            }
+        }
+        if st.lineages[lineage].revoked || !(owner_live || seen_once) || now >= expires {
+            return Err(expired());
+        }
+        st.consume(&key);
+        st.tokens.extend([next()]);
         Ok(RefreshRotationOutcome::Rotated)
     }
 
@@ -318,6 +360,7 @@ impl SessionStore for Fake {
             expires: r.expires_at_ms(),
             revoked: false,
             revoked_reads: 0,
+            revoked_rotations: 0,
         });
         ready(Ok(()))
     }
@@ -636,20 +679,25 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::UnknownOnRevoked, &[1]),
     (Mode::MarksIssuedOnly, &[]),
     (Mode::ReadSeesRevocationOnce, &[]),
+    (Mode::RotateSeesRevocationOnce, &[]),
+    (Mode::ConsumesOnRejection, &[1]),
+    (Mode::IssuesOnRejection, &[1]),
+    (Mode::RejectsDifferently, &[1]),
 ];
 
-/// 失効の前後を比べる表（2 件。表の順）の期待。`None` は合格、`Some` は不合格の理由の段。
-const REVOKED_EXPECTED: &[(Mode, [Option<&str>; 2])] = &[
-    (Mode::Correct, [None, None]),
+/// 失効の前後を比べる表（3 件。表の順）の期待。`None` は合格、`Some` は不合格の理由の段。
+const REVOKED_EXPECTED: &[(Mode, [Option<&str>; 3])] = &[
+    (Mode::Correct, [None, None, None]),
     (
         Mode::RevokeDoesNothing,
-        [Some(AFTER_PAIR), Some(AFTER_EACH)],
+        [Some(AFTER_PAIR), Some(AFTER_EACH), Some(AFTER_ROTATE)],
     ),
     (
         Mode::RevokesAllSessions,
         [
             Some("control session B changed"),
             Some("each read of control session B changed"),
+            Some("refresh each of control session B changed"),
         ],
     ),
     (
@@ -657,26 +705,43 @@ const REVOKED_EXPECTED: &[(Mode, [Option<&str>; 2])] = &[
         [
             Some("session A before revocation"),
             Some("each read before revocation"),
+            None,
         ],
     ),
     (
         Mode::ReadIgnoresRevocation,
-        [Some(AFTER_PAIR), Some(AFTER_EACH)],
+        [Some(AFTER_PAIR), Some(AFTER_EACH), None],
     ),
-    (Mode::RotateIgnoresRevocation, [Some(AFTER_PAIR), None]),
-    (Mode::UnknownOnRevoked, [Some("session A lineage 0"), None]),
-    (Mode::MarksIssuedOnly, [None, Some(AFTER_EACH)]),
-    (Mode::ReadSeesRevocationOnce, [None, Some(AFTER_EACH)]),
+    (
+        Mode::RotateIgnoresRevocation,
+        [Some(AFTER_PAIR), None, Some(AFTER_ROTATE)],
+    ),
+    (
+        Mode::UnknownOnRevoked,
+        [Some("session A lineage 0"), None, Some(FIRST_REFRESH)],
+    ),
+    (Mode::MarksIssuedOnly, [None, Some(AFTER_EACH), None]),
+    (Mode::ReadSeesRevocationOnce, [None, Some(AFTER_EACH), None]),
+    (
+        Mode::RotateSeesRevocationOnce,
+        [None, None, Some(AFTER_ROTATE)],
+    ),
+    (Mode::ConsumesOnRejection, [None, None, Some(ROWS_CHANGED)]),
+    (Mode::IssuesOnRejection, [None, None, Some(ROWS_CHANGED)]),
+    (Mode::RejectsDifferently, [None, None, Some(FIRST_REFRESH)]),
 ];
 
 const AFTER_PAIR: &str = "session A after revocation";
 const AFTER_EACH: &str = "each read after revocation";
+const AFTER_ROTATE: &str = "refresh each after revocation";
+const FIRST_REFRESH: &str = "session A refresh 0";
+const ROWS_CHANGED: &str = "rejected refresh rotation changed stored rows";
 
 #[test]
 fn each_broken_store_is_detected_by_the_revoked_session_cases() {
     for (mode, want) in REVOKED_EXPECTED {
         let r = run_revoked(*mode);
-        assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
+        assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
         let stages: Vec<_> = r
             .outcomes
             .iter()
@@ -694,6 +759,16 @@ fn a_single_invalid_read_is_counted_once() {
     assert_eq!(
         r.outcomes[1].failure.as_deref(),
         Some("each read after revocation: session A stored=20 valid=19 invalid=1")
+    );
+}
+
+/// 20 件中 1 件だけの拒否は合格にならない。
+#[test]
+fn a_single_rejected_rotation_is_counted_once() {
+    let r = run_revoked(Mode::RotateSeesRevocationOnce);
+    assert_eq!(
+        r.outcomes[2].failure.as_deref(),
+        Some("refresh each after revocation: session A rotated=19 rejected=1")
     );
 }
 
