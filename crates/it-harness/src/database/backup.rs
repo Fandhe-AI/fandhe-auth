@@ -2,16 +2,18 @@
 //!
 //! どのコマンドもコンテナの中で流し、バックアップはメモリのバイト列だけで扱う（ホストのファイルに書かない）。
 //! 復元は認証 DB を捨てる操作なので、読み取りだけの [`super::DumpHandle`] と型を分ける。
-//! 接続先と DB 名は固定で、引数で受けない。パスワードは環境変数にだけ載せる（SECR-6・SECR-11・SECR-23）。
+//! 接続先と DB 名は固定で、引数で受けない。
+//! パスワードは扱わない。コンテナ内の unix socket の `trust`（`dev/postgres/initdb/tls.sh` の管理用の設定）で接続し、
+//! TCP・TLS は通らない（SECR-6・SECR-16）。
 //! 名前と置き場は仮称で、人の確認待ち（LIB-15）。
 
 use std::fmt;
 use std::io::{ErrorKind, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use super::{
-    Database, DatabaseEndpoint, DumpError, EndpointHandle, dump_command, has_dump_end,
+    Database, DatabaseEndpoint, DumpError, EndpointHandle, PASSWORD_ENV, PORT_ENV, has_dump_end,
     has_dump_mark,
 };
 
@@ -19,18 +21,22 @@ use super::{
 const ARCHIVE_MARK: &[u8] = b"PGDMP";
 /// 固定の SQL と接続の文字列が指す DB 名。
 const DBNAME: &str = "postgres";
+/// compose の必須の補間を満たすだけの値。`exec` はコンテナを作り直さないので使われない。
+const UNUSED_PASSWORD: &str = "unused";
 
 const BACKUP_ARGS: &[&str] = &[
     "pg_dump",
     "--format=custom",
     "--encoding=UTF8",
-    "--dbname=host=127.0.0.1 port=5432 user=postgres dbname=postgres sslmode=require",
+    "--no-password",
+    "--dbname=host=/var/run/postgresql port=5432 user=postgres dbname=postgres",
 ];
 const TEXT_ARGS: &[&str] = &["pg_restore", "--format=custom", "--file=-"];
 /// `FORCE` は付けない。接続が残っていれば失敗にし、閉じ忘れを隠さない。
 const RECREATE_ARGS: &[&str] = &[
     "psql",
-    "host=127.0.0.1 port=5432 user=postgres dbname=template1 sslmode=require",
+    "host=/var/run/postgresql port=5432 user=postgres dbname=template1",
+    "--no-password",
     "-v",
     "ON_ERROR_STOP=1",
     "-q",
@@ -45,8 +51,25 @@ const RESTORE_ARGS: &[&str] = &[
     "--format=custom",
     "--exit-on-error",
     "--single-transaction",
-    "--dbname=host=127.0.0.1 port=5432 user=postgres dbname=postgres sslmode=require",
+    "--no-password",
+    "--dbname=host=/var/run/postgresql port=5432 user=postgres dbname=postgres",
 ];
+
+/// コンテナの中で `tool` を流す呼び出し。実際のパスワードはどこにも載せない。
+fn exec_command(compose_file: &Path, project: &str, port: u16, tool: &[&str]) -> Command {
+    let mut cmd = Command::new("docker");
+    cmd.arg("compose")
+        .arg("-f")
+        .arg(compose_file)
+        .arg("-p")
+        .arg(project)
+        .args(["exec", "-T", "postgres"])
+        .args(tool)
+        .env(PASSWORD_ENV, UNUSED_PASSWORD)
+        .env(PORT_ENV, port.to_string())
+        .stdin(Stdio::null());
+    cmd
+}
 
 /// `input` を標準入力へ流して終了を待つ。標準エラーは捨てる。
 /// `BrokenPipe` の成否は、呼び出し側が終了コードと出力で決める。
@@ -153,13 +176,7 @@ impl BackupHandle {
     }
 
     fn command(&self, ep: &DatabaseEndpoint, tool: &[&str]) -> Command {
-        dump_command(
-            &self.compose_file,
-            &self.project,
-            ep.port,
-            &ep.password,
-            tool,
-        )
+        exec_command(&self.compose_file, &self.project, ep.port, tool)
     }
 }
 
@@ -174,9 +191,7 @@ fn require_archive(backup: &[u8]) -> Result<(), DumpError> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use super::super::{DatabaseConfig, generate_password};
+    use super::super::DatabaseConfig;
     use super::*;
 
     const TOOLS: [&[&str]; 4] = [BACKUP_ARGS, TEXT_ARGS, RECREATE_ARGS, RESTORE_ARGS];
@@ -187,24 +202,29 @@ mod tests {
             .collect()
     }
 
-    // SECR-6: どの呼び出しもパスワードを argv に載せず、環境変数にだけ載せる。
+    fn command(tool: &[&str]) -> Command {
+        exec_command(Path::new("compose.yaml"), "fa-it-test", 40000, tool)
+    }
+
+    // SECR-6・SECR-16: パスワードをコンテナの中へ渡さず、compose の補間には固定の値を使う。
     #[test]
-    fn password_is_only_in_the_environment() {
-        let pw = generate_password().expect("password");
+    fn no_password_is_passed() {
         for tool in TOOLS {
-            let cmd = dump_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw, tool);
-            assert!(argv(&cmd).iter().all(|a| !a.contains(pw.expose())));
-            assert!(cmd.get_envs().any(|(k, _)| k == "PGPASSWORD"));
+            let cmd = command(tool);
+            assert!(argv(&cmd).iter().all(|a| !a.contains("PGPASSWORD")));
+            assert!(cmd.get_envs().all(|(k, _)| k != "PGPASSWORD"));
+            assert!(
+                cmd.get_envs()
+                    .any(|(k, v)| k == PASSWORD_ENV && v == Some(UNUSED_PASSWORD.as_ref()))
+            );
         }
     }
 
     // 表・スキーマ・データを絞る引数や FORCE が足されたら落ちる（SECR-6）。
     #[test]
     fn commands_take_and_restore_the_whole_database() {
-        let pw = generate_password().expect("password");
-        let cmd = dump_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw, &[]);
         assert_eq!(
-            argv(&cmd),
+            argv(&command(&[])),
             [
                 "compose",
                 "-f",
@@ -213,18 +233,16 @@ mod tests {
                 "fa-it-test",
                 "exec",
                 "-T",
-                "-e",
-                "PGPASSWORD",
                 "postgres",
             ]
         );
         assert_eq!(
             TOOLS.map(|t| t.join(" ")),
             [
-                "pg_dump --format=custom --encoding=UTF8 --dbname=host=127.0.0.1 port=5432 user=postgres dbname=postgres sslmode=require",
+                "pg_dump --format=custom --encoding=UTF8 --no-password --dbname=host=/var/run/postgresql port=5432 user=postgres dbname=postgres",
                 "pg_restore --format=custom --file=-",
-                "psql host=127.0.0.1 port=5432 user=postgres dbname=template1 sslmode=require -v ON_ERROR_STOP=1 -q -c DROP DATABASE postgres -c CREATE DATABASE postgres TEMPLATE template0",
-                "pg_restore --format=custom --exit-on-error --single-transaction --dbname=host=127.0.0.1 port=5432 user=postgres dbname=postgres sslmode=require",
+                "psql host=/var/run/postgresql port=5432 user=postgres dbname=template1 --no-password -v ON_ERROR_STOP=1 -q -c DROP DATABASE postgres -c CREATE DATABASE postgres TEMPLATE template0",
+                "pg_restore --format=custom --exit-on-error --single-transaction --no-password --dbname=host=/var/run/postgresql port=5432 user=postgres dbname=postgres",
             ]
         );
     }

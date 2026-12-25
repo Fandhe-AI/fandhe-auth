@@ -2,7 +2,7 @@
 
 `fandhe-auth-it-harness` の試験専用の入れ物の行（SECR-10・SECR-29）。`type-list-test-only.md` が 30 KB を超えないように分けた（`.claude/rules/context-budget.md`）。`fandhe-auth-it-harness` の試験専用の入れ物を足すときはここへ 1 行足す。
 
-- `fandhe-auth-it-harness` の `BackupHandle`（`crates/it-harness/src/database/backup.rs`。公開。試験専用。持つのは `EndpointHandle`（`SecretString` のパスワードを含む接続情報）で、`Debug` は固定の文字列。`expose` はコンテナの中の子プロセスの環境変数に入れる直前だけ。バックアップのバイト列は持たない。TASK-510 5/8・SECR-10・SECR-11・SECR-29・SECR-30。試験専用の入れ物）
+- `fandhe-auth-it-harness` の `BackupHandle`（`crates/it-harness/src/database/backup.rs`。公開。試験専用。持つのは `EndpointHandle`（`SecretString` のパスワードを含む接続情報）で、`Debug` は固定の文字列。`expose` は呼ばず、パスワードを子プロセスへ渡さない。バックアップのバイト列は持たない。TASK-510 5/8・SECR-10・SECR-11・SECR-29・SECR-30。試験専用の入れ物）
 - `fandhe-auth-it-harness` の `RegistryEntry`（`crates/it-harness/src/scan_registry.rs`。試験専用。実行時に生成した秘密値を 16 進の `SecretString` で持つ。`Debug` は種類・段だけ。TASK-500 2/6・SECR-10・SECR-11・SECR-32。試験専用の入れ物）
 - `fandhe-auth-it-harness` の `ValueRegistry`（`crates/it-harness/src/scan_registry.rs`。試験専用。`RegistryEntry` を `Vec` で束ねて保持し、値は各 entry の `SecretString` のまま。追加だけで上書き・削除の口を持たない。`Debug` は件数だけ。TASK-500 2/6・SECR-10・SECR-11・SECR-29・SECR-32。試験専用の入れ物）
 - `fandhe-auth-it-harness` の `Surface`（`crates/it-harness/src/secret_scan.rs`。試験専用。走査する面の種類と中身。メモリ上の本文は 16 進の `SecretString` で持ち、読むときだけ局所に戻す。`Debug` は種類だけ。TASK-500 3/6・SECR-10・SECR-11・SECR-30・SECR-33。試験専用の入れ物）

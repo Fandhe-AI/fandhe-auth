@@ -167,28 +167,28 @@ fn compose_command(
     cmd
 }
 
-/// プレーンの SQL を標準出力へ出すダンプ。圧縮形式は作らない。
-const PLAIN_DUMP_ARGS: &[&str] = &[
-    "pg_dump",
-    "--format=plain",
-    "--no-owner",
-    "--no-privileges",
-    "--encoding=UTF8",
-    "--dbname=host=127.0.0.1 port=5432 user=postgres dbname=postgres sslmode=require",
-];
-
-/// コンテナの中で `tool` を流す呼び出し（ダンプ・バックアップ・リストア）。
-/// パスワードは環境変数にだけ載せ、argv に載せない（SECR-6）。取り出しはここへ集める（SECR-16）。
-fn dump_command(
-    compose_file: &Path,
-    project: &str,
-    port: u16,
-    password: &SecretString,
-    tool: &[&str],
-) -> Command {
-    let mut args = vec!["exec", "-T", "-e", "PGPASSWORD", "postgres"];
-    args.extend_from_slice(tool);
-    let mut cmd = compose_command(compose_file, project, port, password, &args);
+/// ダンプを取る呼び出しを組み立てる。パスワードは環境変数にだけ載せ、argv に載せない（SECR-6）。
+/// 圧縮形式は作らず、プレーンの SQL だけを標準出力へ出す。
+fn dump_command(compose_file: &Path, project: &str, port: u16, password: &SecretString) -> Command {
+    let mut cmd = compose_command(
+        compose_file,
+        project,
+        port,
+        password,
+        &[
+            "exec",
+            "-T",
+            "-e",
+            "PGPASSWORD",
+            "postgres",
+            "pg_dump",
+            "--format=plain",
+            "--no-owner",
+            "--no-privileges",
+            "--encoding=UTF8",
+            "--dbname=host=127.0.0.1 port=5432 user=postgres dbname=postgres sslmode=require",
+        ],
+    );
     cmd.env("PGPASSWORD", password.expose());
     cmd
 }
@@ -252,13 +252,7 @@ impl DumpHandle {
     /// 先頭の印と末尾の完了の印が揃わない出力は `Failed`。
     pub fn plain_dump(&self) -> Result<Vec<u8>, DumpError> {
         let ep = self.endpoint.get().ok_or(DumpError::NotRunning)?;
-        let mut cmd = dump_command(
-            &self.compose_file,
-            &self.project,
-            ep.port,
-            &ep.password,
-            PLAIN_DUMP_ARGS,
-        );
+        let mut cmd = dump_command(&self.compose_file, &self.project, ep.port, &ep.password);
         cmd.stdout(Stdio::piped()).stderr(Stdio::null());
         let out = cmd.output().map_err(|_| DumpError::Failed)?;
         if out.status.success() && has_dump_mark(&out.stdout) && has_dump_end(&out.stdout) {
@@ -511,13 +505,7 @@ mod tests {
     #[test]
     fn dump_command_keeps_password_out_of_argv_and_is_plain() {
         let pw = generate_password().expect("password");
-        let cmd = dump_command(
-            Path::new("compose.yaml"),
-            "fa-it-test",
-            40000,
-            &pw,
-            PLAIN_DUMP_ARGS,
-        );
+        let cmd = dump_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw);
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
@@ -573,13 +561,7 @@ mod tests {
     #[test]
     fn dump_command_takes_the_whole_database() {
         let pw = generate_password().expect("password");
-        let cmd = dump_command(
-            Path::new("compose.yaml"),
-            "fa-it-test",
-            40000,
-            &pw,
-            PLAIN_DUMP_ARGS,
-        );
+        let cmd = dump_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw);
         let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy()).collect();
         assert_eq!(
             args,

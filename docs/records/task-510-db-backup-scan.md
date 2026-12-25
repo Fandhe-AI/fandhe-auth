@@ -190,7 +190,8 @@
 
 ### 口の契約（名前と置き場は仮称。`LIB-15`）
 
-`Database::backup_handle()` の `BackupHandle`（`crates/it-harness/src/database/backup.rs`）。どれもコンテナの中で流し、接続は `sslmode=require`。
+`Database::backup_handle()` の `BackupHandle`（`crates/it-harness/src/database/backup.rs`）。どれもコンテナの中で流す。接続はコンテナ内の unix socket（`dev/postgres/initdb/tls.sh` の
+`local all all trust`。`docker compose exec` での管理用）で、パスワード認証・TCP・TLS は通らない。
 
 | 口 | コマンド | 成功の条件 |
 | --- | --- | --- |
@@ -224,9 +225,8 @@
 - 戻らないもの: ロールなどクラスタ共通の情報、DB 単位の設定・権限と DB 自体のコメント。DB 単位の権限は `CREATE` の付与が戻らないことを手順の試験で確かめた。
 - 復元の前後の比較は行の多重集合で、行の順の違いは見ない。
 - バイト列は解放時に消去しない。復元に失敗すると DB は空か無い状態で残る。
-- 取り出し一覧（`scripts/secret-expose-list.txt`）は変えていない。バックアップと復元のコマンドは、`database.rs` の既存の取り出し箇所
-  （`dump_command`。流すコマンドを引数にした）を通り、同じ子プロセスの環境変数 `PGPASSWORD` に載せる。取り出し箇所の走査には現れない用途の広がり（バックアップと復元）は、
-  人の確認も承認も得ていない（`SECR-16`）。
+- 取り出し一覧（`scripts/secret-expose-list.txt`）と取り出し箇所の用途は変えていない。バックアップと復元のコマンドにはパスワードを渡さない
+  （compose の必須の補間には固定の値 `unused` を使う）。パスワード認証と TLS の経路の確認は、この手順には含まない（`SECR-16`）。
 - 手順の試験と運用の試験は、復元の前に認証 DB のクライアント接続が 0 になるのを待つ（`common/idle.rs`。上限 30 秒は試験の値）。
 - #1400 への引き渡し: custom 形式のバイト列は `PGDMP` の印で走査が検査不能にする。走査には `backup_text` の出力と復元後のダンプを渡し、走査の道具は緩めない。
 - 参照実装での〔仮想〕の結果で、`SECR-24`・`SECR-6` の確定の範囲を広げない。受入基準の充足の判定は人が行う（`ACPT-7`・`CG-2`）。
