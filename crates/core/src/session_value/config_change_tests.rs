@@ -189,11 +189,19 @@ fn logging_in_again_after_the_change_leaves_the_old_row_as_it_was() {
         let old = create(&model, None, 1, CREATED_AT, &config);
         let config = config.with_session_absolute_lifetime(after);
         let new = create(&model, Some(&old), 2, CHANGED_AT, &config);
-        assert_eq!(model.expiry_of(&new), CHANGED_AT + millis(after));
-        assert_eq!(model.expiry_of(&old), CREATED_AT + millis(before));
+        assert_eq!(
+            model.expiry_of(&new),
+            CHANGED_AT + millis(after),
+            "{after:?}"
+        );
+        assert_eq!(
+            model.expiry_of(&old),
+            CREATED_AT + millis(before),
+            "{after:?}"
+        );
         assert!(
             authenticated_at(&model, &old, CHANGED_AT) == Err(SessionAuthError::Invalid),
-            "old value"
+            "old value {after:?}"
         );
     }
 }
