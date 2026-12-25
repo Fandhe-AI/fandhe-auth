@@ -21,6 +21,7 @@ pub struct RenewedTokens {
 }
 
 impl RenewedTokens {
+    /// 新しいアクセストークンと refresh から組を作る。
     pub fn new(access_token: SecretString, refresh_token: SecretString) -> Self {
         RenewedTokens {
             access_token,
@@ -28,10 +29,12 @@ impl RenewedTokens {
         }
     }
 
+    /// 新しいアクセストークン。
     pub fn access_token(&self) -> &SecretString {
         &self.access_token
     }
 
+    /// 新しい refresh。
     pub fn refresh_token(&self) -> &SecretString {
         &self.refresh_token
     }
@@ -76,6 +79,7 @@ pub enum RefreshRequestFailed {
 /// - 有限の時間で返す。内部で同じ値を出し直さない（AUDB-19）。
 /// - 値を保持も記録もしない。
 pub trait RefreshRequestPort {
+    /// 提示した refresh で更新を 1 回求め、新しい組を返す。
     fn request_refresh(
         &self,
         refresh: &SecretString,
@@ -125,6 +129,7 @@ pub struct SessionRefresher<K, S, P> {
 }
 
 impl<K, S, P> SessionRefresher<K, S, P> {
+    /// 保存の口と Provider の口から入口を作る。
     pub fn new(store: S, port: P) -> Self {
         SessionRefresher {
             coalescer: SharedRefreshCoalescer::new(store),
@@ -145,6 +150,7 @@ where
     ///   進める（Provider へ出した後・保存の前に捨てると新しい値を失う）。
     /// - 戻り値: [`SharedRefresh::RenewedElsewhere`] なら記録を読み直す。値が無ければ更新できていない。
     /// - 誤り: 同じインスタンスの後続も先頭と同じ誤りを受ける。口の誤りの内容は返さない。
+    ///   `Rejected`・`Unavailable`・`StoreFailed` では世代が進まず、他のインスタンスで排他を待っていた要求は保存中の同じ refresh をもう一度 Provider へ出す（回転済みなら系列が失効しうる。AUDB-19）。
     pub async fn run(
         &self,
         key: K,

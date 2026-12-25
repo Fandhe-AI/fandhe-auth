@@ -55,6 +55,8 @@ impl SessionTokenStore<u32> for Store {
         &self,
         key: &u32,
     ) -> impl Future<Output = Result<Option<SecretString>, MockError>> {
+        // 読み出しは排他を持つ間だけ。
+        assert_eq!(self.lock.holders_of(*key), 1);
         std::future::ready(if self.faults.load.load(Ordering::SeqCst) {
             Err(MockError)
         } else if self.faults.missing.load(Ordering::SeqCst) {
@@ -69,6 +71,8 @@ impl SessionTokenStore<u32> for Store {
         key: &u32,
         tokens: &RenewedTokens,
     ) -> impl Future<Output = Result<(), MockError>> {
+        // 保存は解放の前。
+        assert_eq!(self.lock.holders_of(*key), 1);
         std::future::ready(if self.faults.store.load(Ordering::SeqCst) {
             Err(MockError)
         } else {

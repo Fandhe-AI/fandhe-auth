@@ -131,6 +131,12 @@ impl MemLock {
         self.0.st().max_held
     }
 
+    /// `key` の排他を今持っている数。
+    pub fn holders_of(&self, key: u32) -> usize {
+        let mut s = self.0.st();
+        self.0.slot(&mut s, key).holders
+    }
+
     pub fn held_now(&self) -> usize {
         self.0.st().held_now
     }
