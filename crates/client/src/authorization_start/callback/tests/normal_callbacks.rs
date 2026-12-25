@@ -30,7 +30,7 @@ pub(super) const CLIENTS: [Client; 3] = [
     ),
 ];
 
-pub(super) type Outcome = Result<PartiallyMatched, CallbackRejected>;
+type Outcome = Result<PartiallyMatched, CallbackRejected>;
 
 pub(super) fn access_token_of(name: &str, i: usize) -> String {
     runtime_value(&format!("access-{name}-{i}"))
