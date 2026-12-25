@@ -108,8 +108,13 @@ if [ "${SEMVER_ONLY}" -eq 0 ]; then
   mkdir -p "${pa_parent}" || die2 "cannot create the cargo public-api build directory"
   pa_parent="$(cd -P "${pa_parent}" && pwd -P)" || die2 "cannot resolve the cargo public-api build directory"
   pa_tmp="$(cd -P "${TMPDIR:-/tmp}" && pwd -P)" || die2 "cannot resolve TMPDIR"
+  # macOS の /tmp は別の場所へのリンクなので、実パスでも照合する。
+  pa_systmp="$(cd -P /tmp && pwd -P)" || die2 "cannot resolve /tmp"
+  # 末尾の / を付けてから照合する（実体が / のときも一致させ、拒否する）。
+  pa_tmp="${pa_tmp%/}/"
+  pa_systmp="${pa_systmp%/}/"
   case "${pa_parent}/" in
-    /tmp/* | "${pa_tmp%/}"/*) die2 "the cargo public-api build directory must not be under /tmp or TMPDIR" ;;
+    /tmp/* | "${pa_systmp}"* | "${pa_tmp}"*) die2 "the cargo public-api build directory must not be under /tmp or TMPDIR" ;;
   esac
   PA_ROOT="$(mktemp -d "${pa_parent}/api-diff.XXXXXX")" || die2 "cannot create the cargo public-api build directory"
 fi
