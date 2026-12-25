@@ -147,11 +147,45 @@
 
 ---
 
+# TASK-219 件数の表に固有の確認を落とす変異（#7812）
+
+上の 1〜15 節は前の時点の記録で、書き換えない（15 節の「固有の確認 3 つだけを落とす変異は無い」は、この節で変わる）。
+実行したものは〔モック〕と試験専用の参照実装で、`SESS-12`・`OPRV-25`・`OPRV-26` を満たした・確定したことにはならない（`ACPT-7`）。
+
+## 16. 入れたもの
+
+偽の実装（`session_renewal_notice_fake`）の変異 4 件。通知の表は 2 ケースとも合格し、件数の表の 1 ケースだけが次の理由で不合格になる（`AUDB-4`）。
+期限の境界は前後の 2 つの確認なので 2 件ある。名前は仮称。契約の表の期待は変えていない。
+
+| 変異 | 固有の確認 | 不合格の理由 |
+| --- | --- | --- |
+| `DeniedValueWritesReauthRecord` | 記録の合計 | `end: 1 rows and 6 reauthentication records` |
+| `LaterReadReportsCreated` | 後の時刻での読み直し | `read again: auth_time differs` |
+| `AuthenticatesAtExpiry` | 期限ちょうど | `at expiry: value not denied` |
+| `DeniesJustBeforeExpiry` | 期限の直前 | `before expiry: value not accepted` |
+
+理由の完全一致は試験 `count_table_own_checks_catch_their_broken_stores` が見る。
+
+## 17. 確かめた範囲
+
+- `cargo test -p fandhe-auth-db-tests --locked --test session_renewal_notice_fake`（3 件が合格。〔モック〕）。
+- 検知の感度: `renew_counts.rs` の 4 つの確認を 1 つずつ一時的に外すと、対応する変異が不合格 0 件になり試験が落ちた。外した変更は戻し、コミットしていない。
+- `make lint`・`make build`・`make test`（6011 passed・0 failed・276 ignored）・`make check` が終了コード 0。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test session_contract_pg -- --ignored`（PostgreSQL の参照実装。10 passed・0 failed）。
+
+## 18. 未検証
+
+- `end:` の確認は行数も見るが、行数だけを落とす変異は足していない。
+- 15 節のほかの未検証は変わらない。組込み先の実装は見ていない。
+- ステータスは変えていない。
+
+---
+
 # TASK-219 H-18 の流し直しの材料（8/8。#1121）
 
-上の 1〜15 節は前の時点の記録で、書き換えない。
+上の 1〜18 節は前の時点の記録で、書き換えない。
 
-## 16. 位置づけ
+## 19. 位置づけ
 
 - **未実施・未検証**の下書き。流すのは `TASK-122`（#5090。H-18 は #5095）で、条件は実行の前に固定する（#5092）。この下の条件と手順は固定の案（Claude の案）である。
 - H-18 は「再認証の前後の `sid` と失効の通知」の再検証の候補で、PoC では測っていない。`D-2026-10-16-11` の (2) と `D-2026-10-16-12` の (5) で再認証は `sid` を引き継いで失効を伝えない形に決まったので、流し直しはこの形の確認になる（`A-2026-10-16-13` の (a)）。
@@ -159,15 +193,15 @@
 - **結果の判定・実施の決定・「確定」への変更は人が行う（`ACPT-7`）**。AI・自動処理は、手順を流して件数を集めるところまで。
 - 対象は `SESS-12`・`CLM-14`・`RVPG-5`。spec は pin `09d2bfa` の版で確かめた（2026-12-24）。
 
-## 17. 流す前の条件
+## 20. 流す前の条件
 
-2026-12-24 に見た状態。流す前に取り直す。
+2026-12-25 に見た issue の状態。流す前に取り直す。
 
 | 前提 | 使う場面 | 状態 |
 | --- | --- | --- |
 | `TASK-121` の決定（#4993） | 実施の要否 | open |
-| `TASK-219`（#1113） | 値の入れ替えの本体 | open。1/8〜7/8（#1114〜#1120）は closed。残りはこの材料と #7812 |
-| #7812 | 件数の表に固有の確認を落とす変異 | open |
+| `TASK-219`（#1113） | 値の入れ替えの本体 | open。1/8〜7/8（#1114〜#1120）は closed。残りはこの材料 |
+| #7812 | 件数の表に固有の確認を落とす変異 | closed |
 | `TASK-336`（#1946） | 系譜 ID から `sid` への結線と、前後の `sid` の試験 | open |
 | `TASK-707`（#1080）・`TASK-708`（#4478） | 保存した `sid` を使う形（`CLM-14` の (4)） | #1080 は closed、#4478 は open |
 | `TASK-194`（#1918）・`TASK-339`（#1955）・`TASK-281`（#4158） | 再認証の API、`max_age`・`prompt=login` の判定 | open |
@@ -177,49 +211,56 @@
 | `TASK-341`（#2290） | `acr` の発行（`SESS-12` の (6)） | open |
 
 - 未完了の前提がある段は流さず、「未実施」と記録する。0 件や合格として扱わない。
+- 表は網羅ではない。h-4〜h-7 が要る本人トークンの発行・introspection・通知の配送（`TASK-376` など）のタスクは、流す前に洗い出す。
 - 気づいた点: `TASK-122` の前提タスクの一覧に、`RVPG-5` を持つ `TASK-377` と、フィードの `TASK-396`・`TASK-398` が無い。扱いは人が決める（spec はこの repo で編集しない）。
 
-## 18. 入力
+## 21. 入力
 
 - 版: 実行する commit、spec の pin、`Cargo.lock` の blob、道具と DB の版。
 - 本体の入口: `reauthenticate_session`（`crates/core/src/session_value.rs`。crate 内だけの公開で、本番の経路に未結線）、保存先の契約 `SessionStore::renew_session_value`、`derive_sid`（`crates/core/src/access_claims/sid.rs`）、`obtain_pairwise_sid`・`find_pairwise_sid`。
-- 契約の表 5 つ（`crates/db-tests`）: `session_renewal_cases`、`session_renewal_token_cases`、`session_renewal_notice_cases`、`session_renewal_record_cases`、`session_renewal_count_cases`。
+- 契約の表 6 つ（`crates/db-tests`）: `reauthentication_cases`、`session_renewal_cases`、`session_renewal_token_cases`、`session_renewal_notice_cases`、`session_renewal_record_cases`、`session_renewal_count_cases`。
 - 受け口の模擬（`crates/rp-stub`）: `LogoutTokenReceiver`、`ChangeFeedFetcher`、`RevocationApplier`。実物との差は `docs/stubs/rp-stub.md`。
 - 準備する状態: `passkey-uv` の通常のセッション 1 つ（スコープは `Standard` を保存済み）、クライアント C1・C2 への発行（本人トークンと refresh）、通知の宛先、別のブラウザ役の新しいログイン、復旧で入ったセッション。値は実行時に作り、固定の秘密値を置かない。
 - PoC-7 のハーネスは、再認証で `sid` を引き継ぐと決まる前の形（新しいセッションを作って旧いものを失効させる）なので、そのまま使えない（記録者の読み）。
 
-## 19. 手順
+## 22. 手順
 
-「今」は 2026-12-24 の時点で流せるか。流せる段も、条件の固定（h-0）の前に流した結果は H-18 の結果にしない。
+「今」は 2026-12-25 の時点で流せるか。流せる段も、条件の固定（h-0）の前に流した結果は H-18 の結果にしない。
 
 | 段 | 操作 | 期待 | 対象 | 今 |
 | --- | --- | --- | --- | --- |
 | h-0 | 条件・回数・commit を記入して固定する（#5092）。流した後に変えない | 記入済み | `ACPT-42` | 実施の決定の後 |
-| h-1 | core の単体試験と契約の表 5 つを〔モック〕で流す | 終了コード 0、失敗 0 件 | `SESS-12` (1)〜(5) の部品の段 | 可 |
+| h-1 | core の単体試験と契約の表 6 つを〔モック〕で流す | 終了コード 0、失敗 0 件 | `SESS-12` (1)〜(5) の部品の段 | 可 |
 | h-2 | 同じ表と記録の試験を、試験専用の PostgreSQL の参照実装で流す | 同上 | 同上 | 可（Docker が要る） |
-| h-3 | 再認証の前後で、行・系譜 ID・作成時刻・絶対期限・旧い値での成功・送信 outbox・フィード・監査の記録を数える | 差は値のハッシュ・`auth_time`・`reauth_ok` 1 件だけ。旧い値の成功・通知・`session_revoked` は 0 件 | `SESS-12` | フィードと `reauth_ok` の種別は不可 |
-| h-4 | 再認証の前後に C1・C2 へ発行して `(client_id, sid)` と `auth_time` を比べる。refresh の回転の前後も比べる | `sid` の不一致 0 件、`auth_time` だけ更新、導出し直し 0 件 | `CLM-14` (1)(3)(4) | 不可 |
+| h-3 | 再認証の前後で、行・系譜 ID・作成時刻・絶対期限・旧い値での成功・送信 outbox・フィード・監査の記録を数える | 差は値のハッシュ・`auth_time`・`reauth_ok` 1 件だけ。旧い値の成功・通知・`session_revoked` は 0 件 | `SESS-12` (1)(2)(3)(5) | フィードと `reauth_ok` の種別は不可 |
+| h-4 | 再認証の前後に C1・C2 へ発行して `(client_id, sid)` と `auth_time` を比べる。refresh の回転の前後も比べる。保存した `sid` は契約の `find_pairwise_sid` で読み、発行した値と比べる（Claude の案。`TASK-708` の結線の後） | `sid` の不一致 0 件（保存した値と発行した値を含む）、`auth_time` だけ更新 | `CLM-14` (1)(3) と (4) の再認証・refresh の分 | 不可 |
 | h-5 | 別のブラウザ役で新しくログインして発行する | `sid` が元の値と異なる | `CLM-14` (2) | 不可 |
 | h-6 | 再認証の前に発行した本人トークンを検証と introspection に送り、refresh を使う | 有効期限まで有効、refresh の拒否 0 件 | `SESS-12` (4)・`CLM-14` (1) | 部品の段だけ可 |
 | h-7 | `max_age=0` と `prompt=login` の再認証を合計 100 回行い、受け口の模擬が受けた通知を数える | 通知 0 件、ログアウトとしての受信 0 件 | `RVPG-5` | 不可 |
-| h-9 | 復旧で入ったセッションで passkey を登録し、再認証を試みる | 拒否。`acr` は切り替わらず、新しいログインで新しい `sid` | `SESS-12` (6) | 拒否まで可 |
-| h-8 | 陽性対照（最後に流す）: 同じセッションを明示に失効させ、同じ数え方で数える | 通知が 1 件以上 | h-3・h-7 の検出力 | 送信待ちの行まで可 |
+| h-8 | 復旧で入ったセッションで passkey を登録し、再認証を試みる | 拒否。`acr` は切り替わらず、新しいログインで新しい `sid` | `SESS-12` (6) | 拒否まで可 |
+| h-9 | 陽性対照（最後に流す）: 同じセッションを明示に失効させ、同じ数え方で数える | 通知が 1 件以上 | h-3・h-7 の検出力 | 送信待ちの行まで可 |
 
+- h-1・h-2 は部品の段だけを見る。フィード・`logout_token`・introspection・期限の判定・監査の種別としての `reauth_ok` は含まない。
+- `SESS-12` の (7)（再招待の後の着地）は `LIFE-60` が持つので、この材料の対象外とした（記録者の読み）。
 - 100 回は `RVPG-5` の操作にある回数。2 つのきっかけの合計と読むのは記録者の案で、内訳とほかの回数は h-0 で固定する。既存の試験の回数・時刻は試験の値で、要件の値ではない。
-- h-8 で通知が増えないときは数え方が働いていないので、h-3・h-7 の 0 件を結果に使わない。h-8 はセッションを終わらせるので h-9 の後に流す。
+- h-9 で通知が増えないときは数え方が働いていないので、h-3・h-7 の 0 件を結果に使わない。h-9 はセッションを終わらせるので最後に流す。
+- `CLM-14` の (4) のうち、別のインスタンスでの発行と、導出し直した件数は、h-4 の範囲外で未実施。発行の経路が保存した `sid` の取得に結線されておらず（`TASK-708`）、数え方が決まらない（範囲の限定は記録者の読み）。
+- h-8 の「拒否まで」に当たる試験: `session_value::reauth_tests` の `a_recovery_session_is_not_reauthenticated`・`a_completed_recovery_session_is_not_reauthenticated`、契約のケース `AUDB-49/scope-once-not-widened`（`reauthentication_cases`）・`SESS-12/renew-dead-changes-nothing`（`session_renewal_cases`）。`acr` と `sid` は見ない。
 - 自社 RP の実物での受理と、旧い `sid` に基づくトークンの受け手側での扱いは組込み先の試験の範囲で、ここでは測らない。
 
-h-1・h-2 のコマンド（件数の表は `session_renewal_notice_fake` の中で流れる。DB の試験の準備は `dev/postgres/README.md`）。
+h-1・h-2 のコマンド（件数の表は `session_renewal_notice_fake` の中で流れる）。h-2 は Docker（compose）と openssl があれば試験が `dev/postgres/compose.yaml` を起動・停止する（パスワードは生成し、ポートは空きを使う）。手動の起動と `export` は要らない。この 3 本は `make it-db` にも含まれる。
 
 ```bash
 # h-1
 cargo test -p fandhe-auth-core --locked --lib -- session_value::reauth_tests
-cargo test -p fandhe-auth-db-tests --locked --test session_renewal_fake --test session_renewal_tokens_fake --test session_renewal_notice_fake --test session_renewal_record_fake
+cargo test -p fandhe-auth-db-tests --locked --test session_renewal_fake --test session_renewal_tokens_fake --test session_renewal_notice_fake --test session_renewal_record_fake --test session_reauth_fake
 # h-2
 cargo test -p fandhe-auth-adapter-pg --locked --test session_contract_pg --test session_renewal_record_pg --test session_renewal_tokens_pg -- --ignored
 ```
 
-## 20. 記録の欄（空の様式）
+h-1 のコマンドは 2026-12-25 に、main（`9d48e501`）を取り込んだ commit 前のツリーで流した（H-18 の結果ではない）。core が 19 passed、db-tests が `session_reauth_fake` 11・`session_renewal_fake` 2・`session_renewal_notice_fake` 3・`session_renewal_record_fake` 2・`session_renewal_tokens_fake` 2 passed（いずれも 0 failed、終了コード 0）。h-2 は未実行で、`--list` で件数だけを見た（`session_contract_pg` 10・`session_renewal_record_pg` 3・`session_renewal_tokens_pg` 1）。
+
+## 23. 記録の欄（空の様式）
 
 | 項目 | 記入 |
 | --- | --- |
@@ -236,7 +277,7 @@ cargo test -p fandhe-auth-adapter-pg --locked --test session_contract_pg --test 
 
 - セッション値・`sid`・系譜 ID・トークン・鍵・接続文字列・生のログ・DB のダンプは書かない。件数と一致・不一致だけを書く。
 
-## 21. 段と issue の対応、扱い
+## 24. 段と issue の対応、扱い
 
 - h-0 は #5092、h-1〜h-9 は #5095、根拠欄の更新案は #5098（対応は Claude の案）。
 - 期待に合わないときは、試験の期待を緩めずに事実を記録し、利用者に知らせる。

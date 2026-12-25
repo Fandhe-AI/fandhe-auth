@@ -1,7 +1,7 @@
 //! 3 種類目の模擬 Plugin（`PLG-25`・`TASK-738`）。試験専用で、本番のビルドに入らない。
 //!
 //! Plugin の trait が未決のため、持つのは記述子だけ。公開 API だけで作って登録簿へ渡せることを示す。
-//! 置き場は暫定で、`minimal-host` へ移すかは人が決める。〔モック〕の合格を確定の根拠にしない（ACPT-7）。
+//! 使う側の組込み先の役の試験が、`crates/plugin-*/` では `make plugin-args` の P3 に当たるため、この crate の試験に置く。〔モック〕の合格を確定の根拠にしない（ACPT-7）。
 
 use std::collections::BTreeSet;
 
