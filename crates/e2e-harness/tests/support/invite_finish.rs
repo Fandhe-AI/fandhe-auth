@@ -134,7 +134,8 @@ impl Ledger {
 pub struct RunOutcome {
     pub start: InviteStartObservation,
     pub registration: RunResult,
-    pub finish: RegisterFinishObservation,
+    /// `None` は観測なし（手順がエラーで、完了を送ったか分からない）。
+    pub finish: Option<RegisterFinishObservation>,
     pub authentication: Option<RunResult>,
     /// (開始の受理, options, 完了の到達, 完了の受理)。
     pub counts: (usize, usize, usize, usize),
@@ -145,7 +146,7 @@ impl RunOutcome {
     pub fn established(&self) -> bool {
         self.start == InviteStartObservation::Accepted
             && self.registration == RunResult::Succeeded
-            && self.finish == RegisterFinishObservation::Accepted
+            && self.finish == Some(RegisterFinishObservation::Accepted)
             && self.authentication == Some(RunResult::Succeeded)
             && self.counts == (1, 1, 1, 1)
     }
@@ -204,13 +205,15 @@ impl FinishRecord {
             let auth = r
                 .authentication
                 .map_or_else(|| "not_run".to_string(), |a| a.to_string());
+            let finish = r
+                .finish
+                .map_or_else(|| "not_observed".to_string(), |f| format!("{f:?}"));
             let _ = writeln!(
                 o,
-                "run_{}: start={:?} registration={} finish={:?} authentication={auth}",
+                "run_{}: start={:?} registration={} finish={finish} authentication={auth}",
                 i + 1,
                 r.start,
-                r.registration,
-                r.finish
+                r.registration
             );
         }
         let _ = writeln!(o, "completed: {}", self.completed);
@@ -271,12 +274,10 @@ fn run_once<H: Deref<Target = DriverHandle>>(
 
     let started = post_invite_start_once(&handle, &origin, Some(&invite)).expect("invite start");
     let invited = register_invited_once(&handle, &origin);
-    let finish = invited
-        .as_ref()
-        .map_or(RegisterFinishObservation::NotSent, |o| o.finish());
+    let finish = invited.as_ref().ok().map(|o| o.finish());
     let result = invited.map(|o| o.registration().clone());
     let (registration, check_ok) = registration_run_result(&handle, &aid, &result);
-    let accepted = finish == RegisterFinishObservation::Accepted;
+    let accepted = finish == Some(RegisterFinishObservation::Accepted);
     let recorded = match registration {
         RunResult::Succeeded if !accepted => RunResult::CheckFailed,
         other => other,
@@ -331,7 +332,7 @@ pub fn other_challenge_is_not_established<H: Deref<Target = DriverHandle>>(
     let run = record.runs[0];
     assert_eq!(run.start, InviteStartObservation::Accepted);
     assert_eq!(run.registration, RunResult::Succeeded);
-    assert_eq!(run.finish, RegisterFinishObservation::RegisterFailed);
+    assert_eq!(run.finish, Some(RegisterFinishObservation::RegisterFailed));
     assert_eq!(run.counts, (1, 1, 1, 0));
     assert_eq!(record.established(), 0);
 }

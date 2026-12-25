@@ -253,12 +253,12 @@ fn the_record_counts_only_established_runs_and_carries_no_url() {
     let established = RunOutcome {
         start: InviteStartObservation::Accepted,
         registration: RunResult::Succeeded,
-        finish: RegisterFinishObservation::Accepted,
+        finish: Some(RegisterFinishObservation::Accepted),
         authentication: Some(RunResult::Succeeded),
         counts: (1, 1, 1, 1),
     };
     let refused = RunOutcome {
-        finish: RegisterFinishObservation::RegisterFailed,
+        finish: Some(RegisterFinishObservation::RegisterFailed),
         authentication: None,
         counts: (1, 1, 1, 0),
         ..established
@@ -266,14 +266,21 @@ fn the_record_counts_only_established_runs_and_carries_no_url() {
     let mut record = FinishRecord::new(Browser::Chrome, Expect::Issued);
     record.push(BrowserVersion::Unknown, established);
     record.push(BrowserVersion::Unknown, refused);
+    let unobserved = RunOutcome {
+        finish: None,
+        ..refused
+    };
+    record.push(BrowserVersion::Unknown, unobserved);
     let text = record.render();
     for want in [
         "evidence: Virtual",
         "counts_as_real_device: false",
         "completion: simulated",
         "webauthn_verification: none",
-        "runs: 2",
+        "runs: 3",
         "established: 1",
+        "finish=RegisterFailed",
+        "finish=not_observed",
         "completed: false",
     ] {
         assert!(text.contains(want), "{text}");
