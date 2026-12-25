@@ -175,18 +175,25 @@ fn gate_cases() -> Vec<SessCase> {
         ),
         (
             "scope unsaved",
-            with_info(Ok(Some((NOW, None)))),
+            with_info(Ok(Some((Some(NOW), None)))),
             window(),
             "session_invalid",
         ),
         (
             "recovery",
             with_info(Ok(Some((
-                NOW,
+                Some(NOW),
                 Some(SessionScope::RecoveryPasskeyRegistration),
             )))),
             window(),
             "session_invalid",
+        ),
+        // IDLK-24: 起点の無いセッションは、窓によらず通さない。
+        (
+            "no active authentication",
+            with_info(Ok(Some((None, Some(SessionScope::Standard))))),
+            window(),
+            "reauth_required",
         ),
         ("future", ok(NOW + 1), window(), "reauth_required"),
         ("elapsed = W", ok(NOW - W), window(), "reauth_required"),

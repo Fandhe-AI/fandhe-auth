@@ -6,9 +6,9 @@
 use fandhe_auth_adapter_pg::{
     install_audit_schema, install_auth_code_schema, install_device_request_schema,
     install_flow_state_schema, install_invitation_schema, install_issuance_schema,
-    install_pairwise_id_schema, install_pending_authz_schema, install_principal_schema,
-    install_recovery_code_schema, install_revocation_schema, install_schema,
-    install_session_schema, install_signing_key_schema, install_token_schema,
+    install_ledger_application_schema, install_pairwise_id_schema, install_pending_authz_schema,
+    install_principal_schema, install_recovery_code_schema, install_revocation_schema,
+    install_schema, install_session_schema, install_signing_key_schema, install_token_schema,
     install_tombstone_ledger_schema, install_webauthn_state_schema,
 };
 use fandhe_auth_core::db_contract::StoreError;
@@ -274,6 +274,9 @@ async fn time_columns_are_bigint_and_no_timestamp_types() {
     install_tombstone_ledger_schema(&pool)
         .await
         .expect("tombstone_ledger");
+    install_ledger_application_schema(&pool)
+        .await
+        .expect("ledger_application");
 
     let rows = sqlx::query(
         "SELECT table_name::text, column_name::text, data_type::text FROM information_schema.columns \

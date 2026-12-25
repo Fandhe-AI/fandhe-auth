@@ -85,6 +85,14 @@ impl OpenedStart {
         }
     }
 
+    /// 同じ招待で、結び付けだけが別の開始。state の ID は呼び出し側が入れる。
+    pub(super) fn another_with_same_invitation(&self) -> Self {
+        Self {
+            invitation: SecretString::new(self.invitation.expose()),
+            ..Self::new()
+        }
+    }
+
     pub(super) fn presented_binding(&self) -> Option<PresentedBinding> {
         PresentedBinding::new(SecretString::new(self.binding.expose()))
     }

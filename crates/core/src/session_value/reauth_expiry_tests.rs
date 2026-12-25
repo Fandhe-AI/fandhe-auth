@@ -67,7 +67,7 @@ fn create(model: &Model) -> SecretString {
 /// 再認証の前後の読み出しと、元の期限の前後の照会の結果。
 struct Observed {
     reauth_at: i64,
-    auth_time: [i64; 2],
+    auth_time: [Option<i64>; 2],
     expiry: [i64; 2],
     /// `OFFSETS` のうち受理された差。
     accepted: Vec<i64>,
@@ -102,7 +102,11 @@ fn reauthentication_advances_auth_time_but_not_the_expiry() {
     let original = CREATED_AT + default_lifetime().as_millis();
     for entry in ENTRIES {
         let got = reauth_after_23_hours(&Model::default(), entry);
-        assert_eq!(got.auth_time, [CREATED_AT, got.reauth_at], "{entry:?}");
+        assert_eq!(
+            got.auth_time,
+            [Some(CREATED_AT), Some(got.reauth_at)],
+            "{entry:?}"
+        );
         assert_eq!(got.expiry, [original; 2], "{entry:?}");
         assert_eq!(got.accepted, [-1_000, -1], "{entry:?}");
         assert_eq!(got.unexpected, 0, "{entry:?}");
@@ -120,7 +124,7 @@ fn repeated_reauthentication_keeps_the_expiry() {
         for (seed, at_ms) in (1_000..).zip(times) {
             value = entry.reauthenticate(&model, value, seed, at_ms);
             let auth_time = authentication_of(&model, &value, at_ms).auth_time_ms();
-            assert_eq!(auth_time, at_ms, "{entry:?}");
+            assert_eq!(auth_time, Some(at_ms), "{entry:?}");
             assert_eq!(model.expiry_of(&value), original, "{entry:?} {at_ms}");
         }
         for now_ms in [original, original + 1_000] {
@@ -148,7 +152,7 @@ fn recording_at_the_expiry_is_refused_and_keeps_auth_time_and_expiry() {
     let refused = block_on(record_passkey_reauthentication(&model, &session, original));
     assert!(refused == Err(SessionReauthError::Invalid), "refused");
     let auth_time = authentication_of(&model, &value, original - 1).auth_time_ms();
-    assert_eq!(auth_time, CREATED_AT);
+    assert_eq!(auth_time, Some(CREATED_AT));
     assert_eq!(model.expiry_of(&value), original);
 }
 

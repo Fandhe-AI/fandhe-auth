@@ -14,7 +14,14 @@
   移行: この表を流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に 9 欄（`session_country_retention`・`auth_code_ttl`・`client_assertion_max_lifetime`・`rp_jwks_max_stale`・`delivered_code_ttl`・`device_code_expires_in`・`device_poll_interval`・`api_key_default_lifetime`・`api_key_max_lifetime`）と検査を追加した（`TASK-726` 6/10・`HOST-17`・`HOST-18`）。
   `client_assertion_max_lifetime` は既定値が無く、未設定は `validate` が拒否する。名前は仮称で人の確認待ち。
-  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される（`client_assertion_max_lifetime` には数値の上限が無い）。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
+  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される（`client_assertion_max_lifetime` の上限は `Changed` の項）。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
+- `fandhe-auth-core` の `LedgerReapplyReport` に、接続の 2 つの一覧を持たせる `with_connection_changes` と、読み取りの `connections_to_disable`・`connections_to_reenable` を追加した（`TASK-616` 5/8・`ORST-4`・`AUDB-68`）。名前は仮称で人の確認待ち。`new` の一覧は空で、API の追加そのものは互換を保つ。
+- **破壊的変更**: `fandhe-auth-core` の `LedgerApplicationStore` の実装と呼び出し元に、接続の一覧の義務を足した（`TASK-616` 5/8・`ORST-4`・`D-2026-12-12-17`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。
+  移行: 実装は、並びにある接続を適用済みのものも含めて 2 つの一覧のどちらかに入れる。あわせて、この版で trait の doc に足した次の義務を満たす。(a) 適用した番号を 1 件ずつ記録し、番号の更新と同じトランザクションで書く（書き手の ID があれば添える）。(b) 適用しなかった（飛ばした）番号を越えて適用済みの番号を進めない。(c) 適用先の無い種類の記録と、同じトランザクションで状態を更新できない接続の記録は、済みにしない。(d) 台帳が受ける ID は、長さ・NUL を理由に並びを止めず適用できるようにする。`after` が適用済みの番号より大きい場合の誤りの値は、今は `StoreError::Unknown`（専用の種類を足すかは未決）。
+  呼び出し元は、適用した状態を認証・発行・鍵の登録と切替が拒否の条件として読むようにし、読む経路が無い種類があるうちは、`Ok` を理由に発行を再開しない。停止・削除・passkey の削除（復旧での全削除を含む）の適用で、既存のセッション・refresh・エージェントの登録を失効させることを定めていない（#7896 で未決）。それらが使えるまま残るうちは、`Ok` を理由に発行を再開しない。接続を有効に戻す処理は最後の並びまで一覧を積み上げた後に行う。また、並びを分けるなら一覧を積み上げ、処理が済む前に中断したら接続の記録より前の `after` から読み直す。
+- `fandhe-auth-core` の `LedgerReapplyReport` に、適用済みの番号が適用しなかった記録の手前で止まっていることを返す `halted_at_skipped` を追加した（`TASK-616` 5/8・`AUDB-68`・`ORST-13`）。名前は仮称で人の確認待ち。欄と構築子は変えず、API の追加そのものは互換を保つ。型に `#[must_use]` を付けたので、結果を捨てる呼び出しには警告が出る。
+- **破壊的変更**: `fandhe-auth-core` の `LedgerApplicationStore` の呼び出し元に、番号が止まった場合の義務を足した（`TASK-616` 5/8・`AUDB-68`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と置き方は人の確認待ち）。
+  移行: `halted_at_skipped` が `Some` の間は再適用が終わったと扱わず、発行を再開しない。残りは適用済みの番号を `after` にして、残り全部を 1 回の並びで渡す。止まった状態の解き方は未決（#2132）。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_send_invalid_to_sign_in` を追加した（`TASK-221` 4/4・`SESS-16`・`LIB-12`）。`race_tabs_keep_confirmed_auth_time` の判定を通したうえで、両タブがもう一度要求し、拒否されたタブの旧い値は全画面でログインの誘導へ、成功したタブの新しい値は描画へ進むことを判定する。画面の応答の実行は見ない。
   既存の型と関数の署名と判定は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この判定を流すなら `SessionStateReadBack` も実装し、同じ保存先では `race_tabs_keep_one_value`・`race_tabs_keep_confirmed_auth_time` と併せて流さない。流さなければ変更は不要。
@@ -121,6 +128,13 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` のセッションの認証時刻を「あるか、無いか」で持つ形にした（`TASK-236` 2/8・`SESS-38`・`IDLK-24`・`D-2026-12-25-3`）。passkey の UV を伴う認証が一度も無いセッションは値なしで、作成時刻などで埋めない。
+  - `SessionAuthentication::new` の第 1 引数と `auth_time_ms()`、`SessionRecord::auth_time_ms()`、`PrincipalSessionSummary::new` の第 2 引数と `auth_time_ms()` が `Option<i64>` になった。
+  - 値なしの行の構築子 `SessionRecord::at_login_without_active_auth`（仮称で人の確認待ち）を追加した。`at_login` は今までどおり作成時刻を持つ。
+  - `fandhe-auth-db-tests` の `SessionStateSnapshot::new` の `auth_time_ms` が `Option<i64>` になった。`insertion_cases` は 6 件、`session_times_cases` は 3 件、`session_renewal_cases` は 5 件、`session_rotation_cases` は 7 件になった（ケース id は仮称）。
+  - 移行: (1) 保存の `auth_time` の列を値なしを許す形にする。(2) 既存の行のうち、外部ログインだけで作った行に時刻を残さない。見分けられない行は値なしにすると再認証を求める安全側になる。(3) 構築子と取り出しの型を合わせ、値なしを 0 や作成時刻に置き換えない。(4) 再認証の記録と値の入れ替えで、値なしの行に渡した時刻が入ることを確かめる（SQL では `NULL` を含む最大値の扱いが DB ごとに違う）。(5) `session_rotation_cases` を流す実装は、`rotate_session_with_notice` が値なしの新しい行を旧い行の時刻や作成時刻で埋めず、`session_authentication` が保存した値を返すことを満たす。(6) 新しく作る行では、`at_login` は passkey の UV を伴う認証の直後だけに使い、無い確立（外部ログインだけなど）は `at_login_without_active_auth` を使う。
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig::validate` が受ける値を 3 欄で狭めた（`TASK-726`・`HOST-17`・`OCL-25`・`PLG-4`・`CLM-20`・`PLG-10`）。`client_assertion_max_lifetime` は 1 時間以上（ちょうどを含む）を、`external_login_flow_ttl` は 15 分を超える値を、`rp_iat_future_tolerance` は 300 秒を超える値を拒否する。どれも `TooLong`。公開の型と関数の署名は変えない。
+  移行: `with_client_assertion_max_lifetime` は 1 時間未満に、`with_external_login_flow_ttl` は 15 分以下に、`with_rp_iat_future_tolerance` は T_skew 以上 300 秒以下にする。これより長い値を通す設定の口は無い。表せない値は今までどおり `NotRepresentable`。
 - **破壊的変更**: `fandhe-auth-core` の接続に絞った口 `ConnectionOutbound::send` が、内側の応答の状態が 300〜399 なら応答を捨てて新しい種別 `OutboundError::Redirected` を返すようにした（`TASK-723` 4/10・`HOST-7`・`HOST-8`・`DPOL-46`）。`OutboundHttp` の契約に、3xx を追わず状態のまま `Ok` で返すことを書いた。`Err` で返す形と名前は提案で人の確認待ち。種別の追加は互換だが、`send` の意味が変わる。
   移行: 絞った口の 3xx を `Ok` の状態で見分けていた箇所は `OutboundError::Redirected` を見る。口を実装する側は 3xx をそのまま返す。
 - **破壊的変更**: `fandhe-auth-plugin-oidc` の通信の入口は `ConnectionOutbound` だけを受ける（`TASK-723` 3/10・`HOST-8`・`HOST-9`・`PLG-22`）。`verify_connection_discovery` と `OutboundJwksFetch::new` の引数の型が変わり、`JwksFetch::fetch` の引数は `&JwksUri` から `&ConnectionKeySource` になった。別の接続の口と許可リスト外の取得先は、送らずに `IdpUnavailable` になる。

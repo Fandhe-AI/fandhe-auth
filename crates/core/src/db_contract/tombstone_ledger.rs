@@ -8,6 +8,7 @@
 use super::{
     LedgerActor, LedgerChange, LedgerEntryError, LedgerTarget, LedgerWriterId, StoreError,
 };
+use crate::external_login::ConnectionId;
 use std::future::Future;
 use std::num::NonZeroU32;
 
@@ -221,7 +222,7 @@ impl NewLedgerEntry {
 /// 契約を通らずに足された行（actor なし・自動の actor・書き手の ID なし）も表せる。
 /// 再適用が適用しないのは、[`LedgerEntryKind::accepts_actor`] を満たさない行（`ORST-13`）。
 /// 書き手の ID が無いことは、ここでは適用しない条件にしない。書き手の ID は自動で再開してよいかの判定
-/// （`D-2026-12-12-17`）で扱う。TODO(#867)
+/// （`D-2026-12-12-17`）で扱う。TODO(#2128)
 /// 読む実装の義務: 知らない種別の actor を人の actor に写さない。読めない行は黙って落とさず `Err` にする。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerRecord {
@@ -318,12 +319,34 @@ impl LedgerReapplyBatch {
 
 /// 再適用の結果。
 ///
-/// 残り: 接続の「無効にし直す」「有効に戻す」の 2 つの一覧（ORST-4 の案）はまだ持たない。
-/// 足すと構築の形が変わる。形は TODO(#867) で決める。
+/// 接続の 2 つの一覧（ORST-4。名前は仮称）。義務の置き方は Claude の案。
+///
+/// - 実装の義務: 並びに [`LedgerEntryKind::accepts_actor`] を満たす接続の記録があれば、適用済みで今回は
+///   適用しなかった記録の接続も含め、適用後の状態でどちらか一方の一覧に必ず入れる。
+/// - 呼び出し元の義務: 一覧の接続の処理を行い、無効にし直す処理が済むまで発行を再開しない（`D-2026-12-12-17`）。
+/// - 呼び出し元の義務: 一覧に入るのは並びに含まれる接続だけ。並びを分けて呼ぶなら一覧を積み上げ、同じ接続は
+///   後の結果で置き換える。
+/// - 呼び出し元の義務: 有効に戻す処理は、最後の並びまで積み上げた後に行う。ページごとに処理すると、後ろのページで
+///   無効にされる接続が一時的に有効へ戻る。
+/// - 呼び出し元の義務: 処理が済む前に中断したら、[`LedgerApplicationStore::applied_ledger_seq`] からではなく、
+///   未処理の接続の記録より前の `after`（分からなければ `None`）から読み直して適用し直す。
+///
+/// 番号が止まった場合（[`Self::halted_at_skipped`] が `Some`）。置き方は Claude の案。
+///
+/// - 呼び出し元の義務: 止まっている間は再適用が終わったと扱わず、発行を再開しない。
+/// - 呼び出し元の義務: 残りは、適用済みの番号を `after` にした残り全部を 1 回の並びで渡す。
+///   ページ送りだけでは、同じページが返り続けて進まず、次のページの位置を `after` にすると
+///   [`LedgerApplicationStore::reapply_ledger_records`] が `Err` を返すので、ページの外の失効・停止・削除が適用されない。
+///   台帳の読み取りは分けてよく、読んだ番号を次の読み取りの `after` にして空になるまで読み、つないで 1 つの並びにする
+///   （並びの `after` は適用済みの番号のまま）。
+/// - 残り全部を渡しても番号は飛ばした記録を越えず、止まった状態のまま残る。解き方は未決（決める人は利用者）。TODO(#2132)
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "halted_at_skipped() が Some の間は再適用が終わっていない"]
 pub struct LedgerReapplyReport {
     applied_seq: Option<LedgerSeq>,
     skipped_without_actor: Vec<LedgerSeq>,
+    connections_to_disable: Vec<ConnectionId>,
+    connections_to_reenable: Vec<ConnectionId>,
 }
 
 impl LedgerReapplyReport {
@@ -332,7 +355,30 @@ impl LedgerReapplyReport {
         Self {
             applied_seq,
             skipped_without_actor,
+            connections_to_disable: Vec::new(),
+            connections_to_reenable: Vec::new(),
         }
+    }
+
+    /// 接続の 2 つの一覧を持たせる（実装する側が使う。[`Self::new`] では空）。
+    pub fn with_connection_changes(
+        mut self,
+        to_disable: Vec<ConnectionId>,
+        to_reenable: Vec<ConnectionId>,
+    ) -> Self {
+        self.connections_to_disable = to_disable;
+        self.connections_to_reenable = to_reenable;
+        self
+    }
+
+    /// 再適用の後に無効のままの接続（無効にし直す）。
+    pub fn connections_to_disable(&self) -> &[ConnectionId] {
+        &self.connections_to_disable
+    }
+
+    /// 再適用の後に有効な接続（有効に戻す）。
+    pub fn connections_to_reenable(&self) -> &[ConnectionId] {
+        &self.connections_to_reenable
     }
 
     /// 再適用の後の適用済みの番号（[`LedgerApplicationStore::applied_ledger_seq`] と同じ意味）。
@@ -344,6 +390,20 @@ impl LedgerReapplyReport {
     /// （今ある種類では actor なし・自動の actor）。
     pub fn skipped_without_actor(&self) -> &[LedgerSeq] {
         &self.skipped_without_actor
+    }
+
+    /// 適用済みの番号が、適用しなかった記録の手前で止まっていれば、その記録の番号。
+    ///
+    /// 適用済みの番号より大きい [`Self::skipped_without_actor`] の最小の番号で、残りの記録があるかもしれないことを示す
+    /// （並びの外は見ていない）。呼び出し元の義務は型の説明。`None` は、この並びで止まらなかったことだけを示し、
+    /// 台帳を最後まで適用したことは示さない。
+    pub fn halted_at_skipped(&self) -> Option<LedgerSeq> {
+        let applied = self.applied_seq;
+        self.skipped_without_actor
+            .iter()
+            .copied()
+            .filter(|&seq| Some(seq) > applied)
+            .min()
     }
 }
 
@@ -434,8 +494,10 @@ pub trait TombstoneLedger: Send + Sync {
 /// impl LedgerApplicationStore for Unit {}
 /// ```
 ///
-/// 残り: 通常の操作が適用済みの番号を進める口と、適用した番号を起動ごとの ID を添えて 1 件ずつ記録する形
-/// （`D-2026-12-12-17`）はまだ無い。TODO(#867)
+/// 実装の義務（`D-2026-12-12-17`）: 適用した番号を 1 件ずつ記録し、番号の更新と同じトランザクションで書く。
+/// 書き手の ID があれば添える。
+///
+/// 残り: 通常の操作が、状態の更新と同じトランザクションで適用済みの番号を進める口はまだ無い。TODO(#868)
 pub trait LedgerApplicationStore: Send + Sync {
     /// そこまでの全部が適用済みの最後の番号（単なる最大ではない）。減らない。失敗を `None` に倒さない。
     ///
@@ -449,14 +511,28 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///
     /// - 適用と同じトランザクションで、適用済みの番号が [`LedgerReapplyBatch::after`] 以上であることを確かめる
     ///   （`None` は最小）。満たさなければ何も適用せず、番号も進めず、`Err` を返す（fail-closed。DB が `after` より
-    ///   前に戻ると、間の失効・削除が抜けるため）。どの誤りの値にするかは未決。TODO(#867)
+    ///   前に戻ると、間の失効・削除が抜けるため）。今の誤りの値は [`StoreError::Unknown`]。
+    ///   専用の拒否の種類を足すかは未決（決める人は利用者）。TODO(#862)
     ///   `Err` の後にそのまま自動で再適用せず、下の判定の前提からやり直す（Claude の案）。
     /// - DB の更新と適用済みの番号の更新は 1 つのトランザクション（AUDB-68）。冪等で、同時に流しても二重に適用しない。
     /// - 同じ対象は番号が最大の記録に合わせ、削除は戻さない。より新しい番号が適用済みなら状態を戻さない（ORST-5）。
     /// - 適用してよいかは [`LedgerEntryKind::accepts_actor`] で判定する。満たさない記録（今ある種類では actor なし・
     ///   自動の actor）はどれも適用せず（`ORST-13`・`AUDB-68`）、番号を [`LedgerReapplyReport::skipped_without_actor`]
     ///   で返す。自動の actor の番号もこの結果に含めるのは Claude の読み（`ORST-13` の結果の文言は「actor のない記録」）。
-    ///   その番号を越えて進めるかは未決（[`LedgerApplicationStore::applied_ledger_seq`]）。TODO(#867)
+    ///   再適用はその番号を越えて適用済みの番号を進めない。警報の後に越えるかは未決
+    ///   （[`LedgerApplicationStore::applied_ledger_seq`]）。TODO(#2132)
+    ///   番号が止まったことは [`LedgerReapplyReport::halted_at_skipped`] で分かる。止まっている間、呼び出し元は
+    ///   再適用が終わったと扱わず、発行を再開せず、残り全部を 1 回の並びで渡す（[`LedgerReapplyReport`]）。
+    /// - 接続の状態を同じトランザクションで更新できない実装は、その記録を適用済みと数えない。
+    ///   適用先の無い種類の記録も同じで、済みにしない。
+    /// - 接続の記録を含む並びの結果と、呼び出し元の扱いの義務は [`LedgerReapplyReport`]。
+    /// - 台帳が受ける ID は、必ず適用できるようにする（長さ・NUL を理由に並びを止めない）。
+    /// - 呼び出し元の義務（`ORST-5`・`ORST-7`・`AUDB-68` の当てはめで、新しい決定ではない）: 適用した状態（停止・削除・
+    ///   API Key の失効・連絡先・接続・退役した `kid`）は、認証・発行・鍵の登録と切替が拒否の条件として読む。
+    ///   読む経路が無い種類があるうちは、`Ok` を理由に発行を再開しない。
+    /// - 同じく当てはめ（`AUDB-47`・`LIFE-32`・`SESS-33`）: 本操作は、停止・削除・passkey の削除（復旧での全削除を含む）の
+    ///   適用で、既存のセッション・refresh・エージェントの登録を失効させることを定めていない（未決。TODO(#7896)）。
+    ///   それらが使えるまま残るうちは、`Ok` を理由に発行を再開しない。
     /// - 前提（呼び出し元の義務）: `batch` は、適用済みの番号（かそれより前）を `after` にして
     ///   [`TombstoneLedger::read_ledger_records_after`] で読んだ結果を、同じ `after` で、先頭も途中も抜かさず渡したもの。
     ///   実装は途中と先頭の抜けを検出できない。抜けたまま番号が進むと、抜けた失効・削除が再適用されなくなる。
@@ -588,6 +664,31 @@ mod tests {
             assert_eq!((r.actor(), r.writer()), (actor.as_ref(), None));
             assert!(!r.kind().accepts_actor(r.actor()));
         }
+    }
+
+    #[test]
+    fn report_connection_lists_start_empty() {
+        let report = LedgerReapplyReport::new(None, Vec::new());
+        assert!(report.connections_to_disable().is_empty());
+        assert!(report.connections_to_reenable().is_empty());
+    }
+
+    #[test]
+    fn report_halts_only_at_a_skipped_number_above_the_applied_one() {
+        let seq = |n| LedgerSeq::new(n).unwrap();
+        let halted = |applied: Option<i64>, skipped: &[i64]| {
+            let skipped = skipped.iter().map(|&n| seq(n)).collect();
+            LedgerReapplyReport::new(applied.map(seq), skipped)
+                .halted_at_skipped()
+                .map(LedgerSeq::get)
+        };
+        assert_eq!(halted(None, &[]), None);
+        assert_eq!(halted(Some(5), &[]), None);
+        assert_eq!(halted(None, &[1]), Some(1));
+        assert_eq!(halted(Some(2), &[5, 3]), Some(3));
+        // 適用済みの番号以下の飛ばしは、止まった理由ではない。
+        assert_eq!(halted(Some(5), &[2, 5]), None);
+        assert_eq!(halted(Some(5), &[2, 6]), Some(6));
     }
 
     #[test]

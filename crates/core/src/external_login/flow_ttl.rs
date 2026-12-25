@@ -3,19 +3,20 @@
 //! 役割: [`AuthConfig`] の `external_login_flow_ttl` を [`FlowTtl::from_config`] で検査し、時刻 `now_ms`（引数で受ける。`DPOL-3`）
 //! から期限 [`FlowExpiry`] を作る。開始の入口は検査を通した [`FlowExpiry`] だけを受け、期限の直書きと検査の飛ばしを型で塞ぐ。
 //!
-//! 拒否するのは構造上の境界だけ（未設定・ミリ秒で 0 になる値・`i64` に収まらない値と桁あふれ）。既定値は置かない。
-//! 期限の値と数値の下限・上限は未決で、ここでは決めない（`PLG-4`・`AUDB-73` は値を定めていない。`HOST-17` は出典の無い数値を禁じる）。
+//! 拒否するのは、未設定・ミリ秒で 0 になる値・`i64` に収まらない値と桁あふれと、15 分を超える値。15 分ちょうどは受ける。既定値は置かない。
+//! 上限の出典は利用者の決定（2026-12-25 の一括の答え。#7894）で、spec の行（`PLG-4`・`AUDB-73`）は値を定めていない。
+//! 数値の下限は置いていない（`HOST-17` は出典の無い数値を禁じる）。
 //! 試験の数値は要件の値ではない。この module があることは `PLG-4` を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! 名前・形は仮称で crate の外に出さない。
 //!
-//! TODO(TASK-726): 数値の下限・上限（未決。持ち主の Issue は未定。`docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
+//! TODO(TASK-726): 数値の下限を置くかは #7916 で伺い中（答えはまだ無い。`docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
 
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "no caller derives the expiry time while the TTL bounds are undecided (TODO(TASK-726): no owner yet); only tests call these"
+        reason = "no production caller derives the expiry time while the entry points are unpublished (TODO(TASK-726): #7917); only tests call these"
     )
 )]
 
@@ -24,7 +25,10 @@ use std::time::Duration;
 
 use crate::auth_config::AuthConfig;
 
-/// 検査を通した期限の長さ（ミリ秒で 1 以上、`i64` に収まる）。欄は非公開で、`from_config` でしか作れない。
+/// 期限の長さの上限（ちょうどは受ける。`PLG-4`。2026-12-25 の一括の答え。#7894）。
+const MAX_FLOW_TTL: Duration = Duration::from_secs(15 * 60);
+
+/// 検査を通した期限の長さ（ミリ秒で 1 以上、15 分以下）。欄は非公開で、`from_config` でしか作れない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FlowTtl {
     millis: i64,
@@ -43,6 +47,8 @@ pub(crate) enum FlowTtlError {
     Unset,
     /// ミリ秒に切り捨てると 0 になる。
     TooShort,
+    /// 上限（15 分）を超える。
+    TooLong,
     /// `i64` のミリ秒に収まらない、または時刻との和が桁あふれする。
     NotRepresentable,
 }
@@ -57,6 +63,10 @@ impl FlowTtl {
         let millis = i64::try_from(ttl.as_millis()).map_err(|_| FlowTtlError::NotRepresentable)?;
         if millis == 0 {
             return Err(FlowTtlError::TooShort);
+        }
+        // 上限は切り捨ての前の値で比べる（厳しい側）。
+        if ttl > MAX_FLOW_TTL {
+            return Err(FlowTtlError::TooLong);
         }
         Ok(Self { millis })
     }
@@ -82,6 +92,7 @@ impl fmt::Display for FlowTtlError {
         let kind = match self {
             Self::Unset => "unset",
             Self::TooShort => "too short",
+            Self::TooLong => "too long",
             Self::NotRepresentable => "not representable",
         };
         write!(f, "invalid external_login_flow_ttl: {kind}")

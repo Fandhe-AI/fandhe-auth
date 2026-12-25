@@ -2,7 +2,7 @@
 //!
 //! PoC-8 が契約の外の表で補った 2 つ（再認証の時刻・セッションのスコープ）を、契約の操作の引数・戻り値として置く。
 //! 名前・値の集合・置き場はすべて仮称で人の確認待ち。型を置いただけで AUDB-49（検討中）を満たしたことにはならない（ACPT-7）。
-//! 鮮度の窓 W の判定と関門は TASK-236・TASK-237 の担当で、ここには置かない。
+//! 鮮度の窓 W の判定と関門はここには置かない（crate 内の関門。窓の設定は TASK-237）。
 
 use std::fmt;
 
@@ -121,29 +121,30 @@ impl SessionScopeAssignment {
 /// 読み出した再認証の時刻とスコープ（仮称）。欄は private。
 ///
 /// `auth_time_ms` はログインの認証時刻と再認証の時刻のうち新しい方（SESS-40）。
+/// passkey の UV を伴う認証が一度も無いセッションは `None`（IDLK-17・IDLK-24）。`None` を時刻で埋めず、重要な操作は拒否する。
 /// `scope` が `None`（未保存）のセッションを制限の無いセッションとして扱わない（fail-closed）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::SessionAuthentication;
-/// let _ = SessionAuthentication { auth_time_ms: 0, scope: None };
+/// let _ = SessionAuthentication { auth_time_ms: None, scope: None };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionAuthentication {
-    auth_time_ms: i64,
+    auth_time_ms: Option<i64>,
     scope: Option<SessionScope>,
 }
 
 impl SessionAuthentication {
-    /// 認証時刻（UTC ミリ秒）と保存済みのスコープから作る。
-    pub fn new(auth_time_ms: i64, scope: Option<SessionScope>) -> Self {
+    /// 認証時刻（UTC ミリ秒。無ければ `None`）と保存済みのスコープから作る。
+    pub fn new(auth_time_ms: Option<i64>, scope: Option<SessionScope>) -> Self {
         Self {
             auth_time_ms,
             scope,
         }
     }
 
-    /// 認証時刻（UTC ミリ秒）。
-    pub fn auth_time_ms(&self) -> i64 {
+    /// 認証時刻（UTC ミリ秒）。能動的な認証が無ければ `None`。
+    pub fn auth_time_ms(&self) -> Option<i64> {
         self.auth_time_ms
     }
 

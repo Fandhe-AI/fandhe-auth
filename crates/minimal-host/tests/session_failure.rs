@@ -52,7 +52,7 @@ struct Fixture {
 /// 状態の観測（一覧の時刻・スコープ・旧い値と新しい値が通るか）。
 #[derive(PartialEq, Eq, Debug)]
 struct Observed {
-    times: Vec<[i64; 4]>,
+    times: Vec<[Option<i64>; 4]>,
     scope: Option<SessionScope>,
     old_accepted: bool,
     next_accepted: bool,
@@ -165,10 +165,10 @@ fn observe(f: &Fixture) -> Observed {
         .iter()
         .map(|r| {
             [
-                r.created_at_ms(),
+                Some(r.created_at_ms()),
                 r.auth_time_ms(),
-                r.last_active_at_ms(),
-                r.expires_at_ms(),
+                Some(r.last_active_at_ms()),
+                Some(r.expires_at_ms()),
             ]
         })
         .collect();
