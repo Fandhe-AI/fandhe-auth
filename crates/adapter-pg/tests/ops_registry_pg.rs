@@ -69,6 +69,12 @@ fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// `bytea` の 16 進で出る形の SHA-256。失敗の文言に値が出ないよう、バイト列のまま計算する。
+#[cfg(unix)]
+fn sha256_hex(bytes: &[u8]) -> String {
+    to_hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+}
+
 /// `dump` の写しに `value` を `form` の形で 1 行足す。
 #[cfg(unix)]
 fn leaked(dump: &[u8], value: &[u8], form: Form) -> Vec<u8> {
@@ -178,9 +184,12 @@ fn a_missing_stage_is_never_a_pass() {
 fn a_dump_without_values_is_clean() {
     let run = collect(None).finish().expect("all stages");
     let mut dump = b"-- no secret\n".to_vec();
+    let checked = scan_ops_dump(&run.registry, dump.clone());
+    assert!(is_clean(&checked, dump.len()), "{}", checked.summary());
+
     for e in run.registry.entries() {
-        let text = String::from_utf8(decode_hex(e.hex_value().expose())).expect("text value");
-        dump.extend_from_slice(format!("\\x{}\n", to_hex(&common::sha256(&text))).as_bytes());
+        let hash = sha256_hex(&decode_hex(e.hex_value().expose()));
+        dump.extend_from_slice(format!("\\x{hash}\n").as_bytes());
     }
     let len = dump.len();
     let checked = scan_ops_dump(&run.registry, dump);
@@ -420,10 +429,7 @@ mod docker {
                     )
                 })
                 .filter(|e| {
-                    let value = SecretString::new(
-                        String::from_utf8(decode_hex(e.hex_value().expose())).expect("text value"),
-                    );
-                    let hash = to_hex(&common::sha256(value.expose()));
+                    let hash = sha256_hex(&decode_hex(e.hex_value().expose()));
                     dump.windows(hash.len()).any(|w| w == hash.as_bytes())
                 })
                 .count();
