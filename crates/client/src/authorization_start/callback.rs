@@ -60,6 +60,28 @@ pub(crate) enum CallbackRejected {
     AtHashMismatch,
 }
 
+impl CallbackRejected {
+    /// 拒否の理由の記録用の綴り（`OCL-55`。〔提案〕）。
+    ///
+    /// 記録にだけ使い、応答・画面に出さない。固定の綴り（`a-z`・`_`・`:`）だけを返し、値は足せない。
+    /// `code_exchange_rejected` は `code_verifier` の不一致以外でも返る。
+    pub(crate) fn record_label(self) -> &'static str {
+        match self {
+            Self::StateMismatch => "state_mismatch",
+            Self::IssParamMissing => "iss_param_missing",
+            Self::IssParamMismatch => "iss_param_mismatch",
+            Self::CodeMissing => "code_missing",
+            Self::CodeExchangeRejected => "code_exchange_rejected",
+            Self::CodeExchangeUnavailable => "code_exchange_unavailable",
+            // 接頭辞で、認可応答の `iss` パラメータと ID トークンのクレームの不一致を読み分ける。
+            Self::IdToken(reason) => reason.id_token_label(),
+            Self::NonceMismatch => "nonce_mismatch",
+            Self::AtHashMissing => "at_hash_missing",
+            Self::AtHashMismatch => "at_hash_mismatch",
+        }
+    }
+}
+
 /// コードの交換の要求。[`PendingAuthorization::complete`] だけが作る。
 pub(crate) struct CodeExchangeRequest<'a> {
     token_endpoint: &'a str,

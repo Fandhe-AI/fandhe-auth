@@ -38,6 +38,44 @@ const NOW: i64 = 1_000;
 const KINDS: [TokenKind; 3] = [TokenKind::Id, TokenKind::Access, TokenKind::Logout];
 const ALGS: [AllowedAlg; 2] = [AllowedAlg::Es256, AllowedAlg::Rs256];
 
+/// `Rejection` の全ての変種（試験で共用する）。
+pub(crate) const ALL_REJECTIONS: [Rejection; 14] = [
+    Rejection::TooLong,
+    Rejection::Malformed,
+    Rejection::AlgNotAllowed,
+    Rejection::MissingKid,
+    Rejection::UnknownKid,
+    Rejection::KeyAlgMismatch,
+    Rejection::TypMismatch,
+    Rejection::BadSignature,
+    Rejection::IssMismatch,
+    Rejection::AudMismatch,
+    Rejection::Expired,
+    Rejection::NotYetValid,
+    Rejection::MissingClaim,
+    Rejection::ForbiddenClaim,
+];
+
+// 変種を足したらこの match が壊れ、ALL_REJECTIONS の更新を促す。
+fn _exhaustive(r: Rejection) {
+    match r {
+        Rejection::TooLong
+        | Rejection::Malformed
+        | Rejection::AlgNotAllowed
+        | Rejection::MissingKid
+        | Rejection::UnknownKid
+        | Rejection::KeyAlgMismatch
+        | Rejection::TypMismatch
+        | Rejection::BadSignature
+        | Rejection::IssMismatch
+        | Rejection::AudMismatch
+        | Rejection::Expired
+        | Rejection::NotYetValid
+        | Rejection::MissingClaim
+        | Rejection::ForbiddenClaim => {}
+    }
+}
+
 fn policy_with(kind: TokenKind, allowed: Vec<AllowedAlg>) -> VerifierPolicy {
     VerifierPolicy::new(
         ExpectedIssuer::new(ISS).unwrap(),

@@ -350,6 +350,7 @@ contracts! {
         session::insertion_cases,
         session::revocation_race_cases,
         session::reauthentication_cases,
+        session::session_list_cases,
         session::session_renewal_cases,
         session::session_renewal_count_cases,
         session::session_renewal_notice_cases,
