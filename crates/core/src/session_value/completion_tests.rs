@@ -139,6 +139,10 @@ pub(crate) struct Model {
     insert_error: Option<StoreError>,
     rotate_error: Option<StoreError>,
     renew_error: Option<StoreError>,
+    /// 通知つきの失効を失敗させる。
+    revoke_error: Option<StoreError>,
+    /// 1 件の失効で同じ本人の全行を失効させる（他のセッションが残ることの陰性対照）。
+    revokes_whole_principal: bool,
     /// 値の入れ替えで行を足す（新しい行を作らないことの陰性対照）。
     adds_row_on_renewal: bool,
     /// 値の入れ替えの後も旧い値を未失効の行として残す（旧い値の拒否の陰性対照）。
@@ -163,6 +167,43 @@ impl Model {
             ignores_revocation: true,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn failing_revocation(e: StoreError) -> Self {
+        Self {
+            revoke_error: Some(e),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn revoking_whole_principal() -> Self {
+        Self {
+            revokes_whole_principal: true,
+            ..Self::default()
+        }
+    }
+
+    /// 通知つきの失効の模擬。未知の ID と失効済みは区別せず拒否し、何も変えない。
+    pub(crate) fn end_session(&self, id: &SessionId) -> Result<(), StoreError> {
+        let mut rows = self.rows.lock().unwrap();
+        if let Some(e) = self.revoke_error {
+            return Err(e);
+        }
+        if self.ignores_revocation {
+            return Ok(());
+        }
+        let owner = rows
+            .iter()
+            .find(|r| r.id.expose() == id.expose() && !r.revoked)
+            .map(|r| r.principal.clone())
+            .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+        for r in rows.iter_mut() {
+            let same_owner = r.principal.as_bytes() == owner.as_bytes();
+            if r.id.expose() == id.expose() || (self.revokes_whole_principal && same_owner) {
+                r.revoked = true;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn failing_renewal(e: StoreError) -> Self {
