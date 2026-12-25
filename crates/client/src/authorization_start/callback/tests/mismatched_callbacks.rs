@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use super::normal_callbacks::{CLIENTS, Client, Outcome, access_token_of};
+use super::normal_callbacks::{CLIENTS, Client, access_token_of};
 use super::*;
 use crate::thin_verifier::tests::id_token_fakes::{Rig, Setup, Val};
 
@@ -43,9 +43,9 @@ struct Harness<'a> {
     random: &'a CountingRandom,
 }
 
-/// 1 件の結果と口の呼び出し回数。
+/// 1 件の拒否の区分（成立は `None`）と口の呼び出し回数。
 struct Run {
-    outcome: Outcome,
+    rejected: Option<CallbackRejected>,
     exchanges: usize,
     decodes: usize,
     signatures: usize,
@@ -104,7 +104,7 @@ impl<'a> Harness<'a> {
             &self.rig.verifier,
         ));
         Run {
-            outcome,
+            rejected: outcome.err(),
             exchanges: exchange.count(),
             decodes: seen(&self.rig.decoded) - decoded,
             signatures: seen(&self.rig.signed) - signed,
@@ -129,8 +129,8 @@ fn ocl55_each_of_six_mismatches_fails_10_of_10_for_three_clients() {
         for (defect, expected, exchanges, verifications) in CASES {
             for i in 0..CASES_PER_DEFECT {
                 let run = harness.run(Some(defect), i, &mut issued);
-                let got = run.outcome.as_ref().err();
-                assert!(got == Some(&expected), "{name} {defect:?} {i}: {got:?}");
+                let got = run.rejected;
+                assert!(got == Some(expected), "{name} {defect:?} {i}: {got:?}");
                 assert_eq!(run.exchanges, exchanges, "{name} {defect:?} {i}");
                 assert_eq!(run.decodes, verifications, "{name} {defect:?} {i}");
                 assert_eq!(run.signatures, verifications, "{name} {defect:?} {i}");
@@ -154,7 +154,7 @@ fn ocl55_the_same_harness_without_a_defect_succeeds() {
         let harness = Harness::new(client, &random);
         for i in 0..CASES_PER_DEFECT {
             let run = harness.run(None, i, &mut HashSet::new());
-            let got = run.outcome.as_ref().err();
+            let got = run.rejected;
             assert!(got.is_none(), "{name} {i}: {got:?}");
             assert_eq!(
                 [run.exchanges, run.decodes, run.signatures],
