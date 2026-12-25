@@ -6,10 +6,10 @@
 
 use std::cell::{Cell, RefCell};
 
-use core::future::Future;
 use core::pin::pin;
-use core::task::{Context, Poll, Waker};
+use core::task::{Context, Waker};
 
+use super::{allow, run};
 use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
 use crate::attempt_gate::{AttemptDecision, AttemptKind};
 use crate::invitation::{
@@ -82,18 +82,6 @@ fn seeded(i: usize, state: InviteUseState, exp: i64, fail: bool) -> FakeLookup {
         vec![(valid_value(i), InviteRecordView::new(exp, state))],
         fail,
     )
-}
-
-fn run<T>(f: impl Future<Output = T>) -> T {
-    let mut f = pin!(f);
-    match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(v) => v,
-        Poll::Pending => panic!("not ready"),
-    }
-}
-
-fn allow() -> FakeAttemptGate {
-    FakeAttemptGate::always(Injected::Respond(AttemptDecision::Allow))
 }
 
 fn deny() -> FakeAttemptGate {

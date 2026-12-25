@@ -2,13 +2,11 @@
 //! 分かれないことを確かめる。文言・画面は組込み先の試験。値は実行時に組み立てる（SECR-23）。
 //! 招待の鍵とログインの鍵が等しいことは要求しない（画面の軸は未決。決める人は利用者で、追跡は #5810）。
 
-use core::future::Future;
 use core::hash::{Hash, Hasher};
-use core::pin::pin;
-use core::task::{Context, Poll, Waker};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 
+use super::{allow, run};
 use crate::attempt_gate::AttemptDecision;
 use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
 use crate::invitation::InviteValueChecked as Checked;
@@ -34,20 +32,8 @@ fn valid() -> SecretString {
     SecretString::new("k".repeat(10))
 }
 
-fn run<T>(f: impl Future<Output = T>) -> T {
-    let mut f = pin!(f);
-    match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(v) => v,
-        Poll::Pending => panic!("not ready"),
-    }
-}
-
 fn gate(d: AttemptDecision) -> FakeAttemptGate {
     FakeAttemptGate::always(Injected::Respond(d))
-}
-
-fn allow() -> FakeAttemptGate {
-    gate(AttemptDecision::Allow)
 }
 
 fn value_reason(
