@@ -27,11 +27,12 @@ const PROD_SRC: [&str; 6] = [
     "../plugin-oidc/src",
     "../backend/src",
 ];
-const REQUIRED_TARGETS: [&str; 4] = [
+const REQUIRED_TARGETS: [&str; 5] = [
     "src/uniform_failure.rs",
     "src/first_enrollment.rs",
     "src/invitation.rs",
     "src/invitation/binding.rs",
+    "src/invitation/finish.rs",
 ];
 // 書いた時点の実測の下限。空振りで通らない床で、緩めない。
 const MIN_REASON_TYPES: usize = 5;

@@ -263,6 +263,22 @@ impl fmt::Debug for RegistrationBindingError {
     }
 }
 
+/// [`RegistrationBinding::verify_reason`] の失敗。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegistrationBindingFailure {
+    /// 照合が通らない。理由は外へ出さない（`THRT-25`）。
+    Rejected(BindingRejectReason),
+    /// 照会の失敗（`AVLB-22`）。
+    LookupFailed,
+}
+
+impl fmt::Debug for RegistrationBindingFailure {
+    /// 列挙子名も出さない（`THRT-25`）。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegistrationBindingFailure")
+    }
+}
+
 /// 照会の結果と時刻から、結び付けの照合が通るかを決める。印を作る箇所はここだけ。
 ///
 /// 通るのは「見つかった・招待用・未使用・結び付けが一致・`now_ms < expires_at_ms`」だけ（`exp` ちょうども拒否。`AUDB-16`）。
@@ -302,7 +318,6 @@ impl RegistrationBinding {
     ///
     /// # Errors
     /// 照合が通らなければ [`RegistrationBindingError::Invalid`]、照会の失敗なら [`RegistrationBindingError::LookupFailed`]。
-    // TODO(TASK-247): 完了の側がこの印を要求する形で繋ぐ。
     // TODO(TASK-250): state の有効時間の値の宣言（本番の値を推測で置かない）。
     #[cfg_attr(
         not(test),
@@ -316,15 +331,31 @@ impl RegistrationBinding {
         lookup: &impl RegistrationStateLookup,
         now_ms: i64,
     ) -> Result<RegistrationBindingVerified, RegistrationBindingError> {
+        Self::verify_reason(presented, lookup, now_ms).map_err(|e| match e {
+            RegistrationBindingFailure::Rejected(r) => {
+                RegistrationBindingError::Invalid(InviteInvalid::from(r))
+            }
+            RegistrationBindingFailure::LookupFailed => RegistrationBindingError::LookupFailed,
+        })
+    }
+
+    /// [`Self::verify`] と同じ判定で、拒否の理由を crate 内に残す。
+    ///
+    /// # Errors
+    /// 照合が通らなければ理由つきの拒否、照会の失敗なら [`RegistrationBindingFailure::LookupFailed`]。
+    pub(crate) fn verify_reason(
+        presented: Option<&SecretString>,
+        lookup: &impl RegistrationStateLookup,
+        now_ms: i64,
+    ) -> Result<RegistrationBindingVerified, RegistrationBindingFailure> {
         let Some(value) = presented else {
-            return Err(RegistrationBindingError::Invalid(InviteInvalid::from(
+            return Err(RegistrationBindingFailure::Rejected(
                 BindingRejectReason::Missing,
-            )));
+            ));
         };
         let record = lookup
             .find(value)
-            .map_err(|_| RegistrationBindingError::LookupFailed)?;
-        decide_binding_reason(&record, now_ms)
-            .map_err(|r| RegistrationBindingError::Invalid(InviteInvalid::from(r)))
+            .map_err(|_| RegistrationBindingFailure::LookupFailed)?;
+        decide_binding_reason(&record, now_ms).map_err(RegistrationBindingFailure::Rejected)
     }
 }
