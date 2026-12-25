@@ -1,15 +1,14 @@
-//! 招待からの登録の完了（仮称。`TASK-247` の 1/8・2/8。`LIFE-9`〜`LIFE-11`・`PKEY-10`・`AUDB-14`・`AUDB-53`）。
+//! 招待からの登録の完了（仮称。`TASK-247`。`LIFE-9`〜`LIFE-11`・`PKEY-10`・`AUDB-14`・`AUDB-53`）。
 //!
-//! 役割: [`verify_registration_finish`] が結び付けと招待の照合・state の一度だけの消費・応答の検証を通し、
+//! 役割: [`verify_registration_finish`] が確定済みの再送の照合・結び付けと招待の照合・state の一度だけの消費・応答の検証を通し、
 //! [`complete_registration`] が招待の消費・本人の作成・最初の credential・記録を 1 操作で確定する。HTTP・Cookie・セッションは持たない（`LIB-1`）。
 //! WebAuthn の検証の中身は持たず、[`RegistrationVerifyPort`] で受ける（`DPOL-47`・`LIB-21`。本番の実装は無い）。
 //!
 //! 期限: state の期限は照合・消費・確定で確かめる（`LIFE-8`・`PKEY-11`・`AUDB-16`。時刻は呼び出し側が渡す）。
 //! 確定の時刻が照合より前に戻る場合の拒否は spec の要求ではなく選択で、外への応答は期限切れと同じになる。
 //!
-//! 限界: 再送に同じ本人を返す部分（`LIFE-11`）は未実装で、今の再送は拒否になる（`TASK-247` の 3/8・#1622）。
-//! `account_created` の通知の記録は無い（`TASK-254`・#2498）。失敗の写し方などは `docs/records/task-247-register-finish.md`。
-//! 名前・形は仮称で crate の外に出さない。この module があることは `LIFE-10`・`PKEY-13` を満たしたことを意味しない（`ACPT-7`）。
+//! 限界: `account_created` の通知の記録は無い（`TASK-254`・#2498）。失敗の写し方などは `docs/records/task-247-register-finish.md`。
+//! 名前・形は仮称で crate の外に出さない。この module があることは `LIFE-10`・`LIFE-11`・`PKEY-13` を満たしたことを意味しない（`ACPT-7`）。
 
 use core::fmt;
 
@@ -21,8 +20,8 @@ use super::binding::{
 };
 use crate::db_contract::{
     ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, RegistrationBinding, Rejection, StoreError, WebauthnStateId,
-    WebauthnStateStore,
+    PrincipalId, Recorded, RegistrationBinding, RegistrationReplay, Rejection, StoreError,
+    WebauthnStateId, WebauthnStateStore,
 };
 use crate::passkey_state::{
     FinishExpectation, FinishStateError, FinishStateRejection, StateId, consume_finish_state_id,
@@ -51,6 +50,25 @@ pub(crate) struct BoundRegistration {
 pub(crate) struct VerifiedRegistration {
     state: WebauthnStateId,
     credential: CredentialId,
+}
+
+/// 完了の要求の値。秘密値を含むので `Debug` は固定の文字列。
+pub(crate) struct RegisterFinishRequest {
+    pub(crate) state_id: Option<StateId>,
+    pub(crate) binding: Option<RegistrationBinding>,
+    pub(crate) invitation: PresentedInvitation,
+    /// 要求が名乗る未検証の ID。再送の照合の鍵だけに使い、保存しない。
+    pub(crate) claimed_credential: CredentialId,
+}
+
+/// [`verify_registration_finish`] の結果。
+#[must_use]
+pub(crate) enum RegisterFinishProgress {
+    /// 確定済みの要求の再送で、記録済みの本人（`LIFE-11`）。確定へ進まない。
+    /// 認証はしていないので、ログイン済みの根拠に使わない。
+    AlreadyCompleted(PrincipalId),
+    /// 初回。[`complete_registration`] へ渡す。
+    ReadyToComplete(BoundRegistration, VerifiedRegistration),
 }
 
 /// 外へは 1 種類に畳む拒否の、内部の理由。
@@ -111,6 +129,19 @@ impl fmt::Debug for VerifiedRegistration {
     }
 }
 
+impl fmt::Debug for RegisterFinishRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegisterFinishRequest")
+    }
+}
+
+impl fmt::Debug for RegisterFinishProgress {
+    /// 列挙子名も中身も出さない。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegisterFinishProgress")
+    }
+}
+
 impl fmt::Debug for RegisterFinishRejection {
     /// 列挙子名も出さない（`THRT-25`）。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -152,32 +183,55 @@ pub(crate) trait RegistrationVerifyPort {
     ) -> Result<CredentialId, RegistrationResponseRejection>;
 }
 
-/// 完了の要求を検証し、[`complete_registration`] の入力を返す。
+/// 完了の要求を検証し、再送なら記録済みの本人、初回なら [`complete_registration`] の入力を返す。
 ///
-/// 順序は「照合 → state の消費 → 応答の検証」で固定する。照合は未使用を条件にし、結び付けの無い要求に
-/// 他人の state を消費させない。検証の失敗では state は消費済みになる（`PKEY-10`）。
+/// 順序は「再送の照合 → 結び付けの照合 → state の消費 → 応答の検証」で固定する。
+/// - 再送の照合は 4 値の全一致だけを通し、state と招待の期限は見ない。
+/// - 結び付けの照合は未使用を条件にし、結び付けの無い要求に他人の state を消費させない。
+/// - 検証の失敗では state は消費済みになる（`PKEY-10`）。
 ///
 /// # Errors
 /// [`RegisterFinishError`]。`state_id` が `None` なら照会も store も呼ばない。store の失敗は再試行しない。
-pub(crate) async fn verify_registration_finish<S, V>(
+pub(crate) async fn verify_registration_finish<C, S, V>(
+    store: &C,
     states: &S,
     lookup: &impl RegistrationStateLookup,
     verifier: &V,
-    state_id: Option<StateId>,
-    presented: Option<RegistrationBinding>,
-    invitation: PresentedInvitation,
+    request: RegisterFinishRequest,
     now_ms: i64,
-) -> Result<(BoundRegistration, VerifiedRegistration), RegisterFinishError>
+) -> Result<RegisterFinishProgress, RegisterFinishError>
 where
+    C: InvitationStore + ?Sized,
     S: WebauthnStateStore + ?Sized,
     V: RegistrationVerifyPort + ?Sized,
 {
-    let Some(state_id) = state_id else {
+    let Some(state_id) = request.state_id else {
         return Err(RegisterFinishError::Rejected(
             RegisterFinishRejection::State(FinishStateRejection::InvalidState),
         ));
     };
     let state = store_id_from_text(state_id.expose()).ok_or(RegisterFinishError::Internal)?;
+    let (presented, invitation) = match request.binding {
+        None => (None, request.invitation),
+        Some(binding) => {
+            let replay = RegistrationReplay::new(
+                state.clone(),
+                request.invitation,
+                request.claimed_credential,
+                binding,
+            );
+            // LIFE-11: 確定済みの再送は、照会が使用済みを返すので、その前に記録と照らす。
+            if let Some(principal) = store
+                .match_registration_attempt(&replay)
+                .await
+                .map_err(replay_error)?
+            {
+                return Ok(RegisterFinishProgress::AlreadyCompleted(principal));
+            }
+            let (invitation, binding) = replay.into_presented();
+            (Some(binding), invitation)
+        }
+    };
     let bound = bind_registration(state, presented, invitation, lookup, now_ms)?;
     let consumed = consume_finish_state_id(states, &state_id, FinishExpectation::Register, now_ms)
         .await
@@ -192,7 +246,15 @@ where
         state: bound.state.clone(),
         credential,
     };
-    Ok((bound, verified))
+    Ok(RegisterFinishProgress::ReadyToComplete(bound, verified))
+}
+
+/// 照合の失敗は「記録なし」に倒さない（`AVLB-22`・`AUDB-28`）。拒否は契約が返さないはずの値。
+fn replay_error(error: StoreError) -> RegisterFinishError {
+    match error {
+        StoreError::Retryable | StoreError::Unknown => RegisterFinishError::Store(error),
+        StoreError::Rejected(_) => RegisterFinishError::Internal,
+    }
 }
 
 fn state_error(error: FinishStateError) -> RegisterFinishError {
