@@ -45,7 +45,12 @@ impl MemoryStore {
             let row = s
                 .reinvitations
                 .get_mut(&key)
-                .filter(|r| !r.consumed && s.principals.contains_key(&r.principal))
+                // 停止中・削除済みの本人は、ほかの不一致と同じ拒否で、再招待を消費しない（`LIFE-52`・`LIFE-54`）。
+                .filter(|r| {
+                    !r.consumed
+                        && s.principals.contains_key(&r.principal)
+                        && !s.inactive_principals.contains(&r.principal)
+                })
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             if now_ms >= row.expires_at_ms {
                 return Err(rejected(Rejection::Expired));

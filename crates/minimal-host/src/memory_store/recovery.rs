@@ -120,7 +120,13 @@ pub(super) fn code_counts(state: &State, principal: &PrincipalId) -> (usize, usi
 }
 
 /// 本人の一致する未使用のコードを消費済みにする。不一致の理由は区別しない。
+///
+/// 停止中・削除済みの本人のコードは、ほかの不一致と同じ拒否で、使用済みにしない
+/// （`LIFE-52`・`LIFE-54`・`D-2026-12-12-14`）。復旧の開始と単独の消費の両方がここを通る。
 fn consume(state: &mut State, code: &PresentedRecoveryCode) -> Result<(), StoreError> {
+    if state.inactive_principals.contains(code.principal()) {
+        return Err(rejected(Rejection::AlreadyConsumed));
+    }
     let secret = sha256(code.secret());
     let row = state
         .recovery
@@ -203,6 +209,10 @@ impl MemoryStore {
         let principal = change.credential().principal();
         let at_ms = change.at_ms();
         self.atomically(|s| {
+            // 開始の後に無効になった本人も、完了できない（`LIFE-52`・`LIFE-54`）。復旧セッションは使用済みにしない。
+            if s.inactive_principals.contains(principal) {
+                return Err(rejected(Rejection::AlreadyConsumed));
+            }
             let session = s
                 .sessions
                 .get_mut(&key)

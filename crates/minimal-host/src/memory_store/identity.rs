@@ -2,7 +2,8 @@
 //! pairwise ID もここに置く（値と鍵の型を名指してよい `minimal-host` のファイルは、core の出口の走査でこれだけ）。
 //! 最初の passkey の許可の 3 操作と連結の解除は trait の既定の実装のまま（`Err`・`Ok(Unsupported)`）。
 //!
-//! この実装は本人の無効化の状態を持たないので、連結で本人が有効かの判定はしていない（`AUDB-74`・`IDLK-20` は未充足）。
+//! 連結は無効な本人を拒否する（`AUDB-74`・`IDLK-20`）。無効化する契約の操作は core に無いので、状態は試験の準備だけが入れる。
+//! 本人の行の有無は条件にしない（契約テストは行を置かない本人の連結を成功とする）。
 
 use std::collections::HashMap;
 
@@ -66,6 +67,10 @@ impl MemoryStore {
         let kinds = check_kinds(&records, &[ChangeKind::Link])?;
         let (principal, key) = (change.principal(), change.key());
         self.atomically(|s| {
+            // 本人の有効性は同じロックの中で見る。拒否の種類は `AlreadyLinked` に寄せる（`THRT-25`）。
+            if s.inactive_principals.contains(principal) {
+                return Err(rejected(Rejection::AlreadyLinked));
+            }
             if let Some((_, owner)) = s.links.iter().find(|(k, _)| k == key) {
                 return if owner == principal {
                     Ok(IdentityLinkOutcome::Unchanged)
@@ -151,7 +156,7 @@ impl EnrollmentStore for MemoryStore {
     }
 }
 
-// TODO(#7904): 連結の解除と、無効な本人の拒否を入れる（本人の無効化の状態が要る）。
+// TODO(#7904): 連結の解除を入れる。
 impl IdentityLinkStore for MemoryStore {
     async fn link_external_identity(
         &self,

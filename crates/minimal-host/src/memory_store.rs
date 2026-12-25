@@ -9,7 +9,7 @@
 //! - 一度だけの消費・原子性の操作のうち未実装のもの:
 //!   - #7903: 最初の passkey の許可の発行・消費・照会（trait の既定の実装のまま）。
 //!   - #7905（決定）・#7906（実装）: コード交換からの refresh の系列の開始。
-//!   - #7904: 連結の解除（trait の既定の実装のまま）と、無効な本人への連結の拒否。
+//!   - #7904: 連結の解除（trait の既定の実装のまま）。
 //!   - #7772: 監査の追記。
 //! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
@@ -87,6 +87,8 @@ struct State {
     /// ハンドルと本人。書き込む契約の操作は無く、試験の準備だけが入れる。
     handles: Vec<(PrincipalHandle, PrincipalId)>,
     links: Vec<(ExternalIdentityKey, PrincipalId)>,
+    /// 無効な本人。無効化する契約の操作は無く、試験の準備だけが入れる。
+    inactive_principals: HashSet<PrincipalId>,
     pairwise: identity::PairwiseRows,
     attempts: HashMap<WebauthnStateId, redemption::AttemptRow>,
     reinvitations: HashMap<Digest, reinvitation::ReinvitationRow>,

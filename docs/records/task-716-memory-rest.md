@@ -22,6 +22,24 @@
 - 復旧の完了は、再発行と同じく本人の復旧コードの記録（`adapter-pg` の `store_reissued` に当たる）も同じ単位で残す。
 - 公開の型は足していない。
 
+## 本人の有効性を条件にする操作の確かめ
+
+core の契約の doc で、足した操作が本人の有効性を条件にするのは `link_external_identity` だけだった（`AUDB-74`・`IDLK-20`）。
+連結は同じ単位の中で無効な本人を拒否する（`AlreadyLinked` に寄せる）。本人の行の有無は条件にしない
+（契約テストは行を置かない本人の連結を成功とし、`db-tests` の偽の実装も行を見ない）。
+
+`PrincipalStore` の 2 操作は本人の行が要る（契約どおり）。`CredentialStore` の 5 操作・`PairwiseIdStore` の 4 操作・
+`find_linked_principal`・`list_external_identities` の doc に有効性の条件は無く、変えていない。
+「本人が有効」を条件にするもう 1 つの契約は、まだ足していない許可の消費（#7903）。
+
+復旧の開始と完了（`start_recovery`・`complete_recovery`）と、この変更より前からある復旧コード単独の消費（`consume_recovery_code`）・再招待の消費（`redeem_reinvitation`）も無効な本人を拒否する。
+この条件は契約の doc には無く、spec の `LIFE-52`・`LIFE-54` による。
+拒否はほかの不一致と同じ `AlreadyConsumed` で、コード（開始でも単独の消費でも）・復旧セッション・再招待のどれも使用済みにせず、何も書かない（停止中のコードは `D-2026-12-12-14`）。
+セッションの作成など停止の効果のほかの部分は、この保存先では見ていない（追跡先 #2327）。bootstrap の操作はこの保存先に無い。
+
+pairwise ID の 2 つの取得は `at_ms` を保存しない。契約の doc と `AUDB-72` が求めるのは時刻を引数で受けることで、保存した時刻を読む操作は無い
+（`adapter-pg` の参照実装は `stored_at_ms` の列に保存する）。
+
 ## 足さなかったもの
 
 | 内容 | 理由 | 追跡先 |
@@ -29,7 +47,7 @@
 | 最初の passkey の許可の 3 操作 | 差分の大きさで分けた。契約と契約テストはある（`contract::enrollment::grant`） | #7903 |
 | コード交換からの refresh の系列の開始 | `IssuedTokenSet` に `RefreshJti` が無く、回転できる系列の失効の記録（`AUDB-18` の jti の全件）を作れない。jti を保存先で作るか型を変えるかは人が決める。`adapter-pg` も未充足 | 決定は #7905・実装は #7906 |
 | 連結の解除 `unlink_external_identity` | trait の既定の実装（`Ok(Unsupported)`＝何も解除しない）のまま | #7904 |
-| 本人の無効化の状態と、連結でのその判定 | この保存先は無効化の状態を持たない。`AUDB-74`・`IDLK-20` の「無効な本人には連結しない」は未充足 | #7904 |
+| 本人を無効化する操作 | core に契約の操作が無い。無効な本人の状態は持ち、連結・復旧・再招待の消費は拒否するが、状態を入れるのは試験の準備の口だけ | 本人の状態と遷移は #1870、停止の効果は #2327 |
 | 監査の追記 | 別の担当 | #7772 |
 | 試行の制限 | 契約に操作が無い | `TASK-603` |
 
@@ -38,11 +56,11 @@
 | 表 | 試験の module |
 | --- | --- |
 | `principal::cases`・`credential::cases`・`counter_race_cases`・`lifecycle_cases`・`enrollment::cases` | `contract_identity_tests.rs` |
-| `identity_link::cases`・`summary_cases`・`boundary_cases` | 同上 |
+| `identity_link::cases`・`summary_cases`・`boundary_cases`・`unlink_cases` の `AUDB-74/link-inactive-principal-rejected`（1 件だけを選ぶ） | 同上 |
 | `pairwise_id::cases`・`use_order_cases` | `tests/pairwise_id.rs` |
 | `recovery_flow` の `start_cases`・`cases`・`race_cases` | `contract_recovery_tests.rs` |
 
-流していないもの: `unlink_cases`・`unlink_boundary_cases`（解除が無い。`unlink_cases` の中の `AUDB-74/link-inactive-principal-rejected` も流しておらず、無効化の状態が無いため）、`tamper_cases`（保存先の制約を直接破る口が要る）、許可の表（操作が無い）。
+流していないもの: `unlink_cases` のうち `AUDB-74/link-inactive-principal-rejected` を除く 11 件と `unlink_boundary_cases`（解除が無い）、`tamper_cases`（保存先の制約を直接破る口が要る）、許可の表（操作が無い）。
 `boundary_cases` が要る trait の `unlink_interrupted` は、呼ばれないので失敗を返すだけにした。
 `lifecycle_cases` の書き込みの監視は試験の側で状態の写しを比べる（中身を入れない表は「空でない」を書き込みと数える）。
 同時実行の表は、各操作が途中で待たないので順に実行され、読みと書きの割り込みは見ない。
@@ -55,6 +73,10 @@
 一時的に壊して `--lib` の試験が落ちることを見て戻した: カウンタの条件、ID の一意、失効済みの一覧からの除外、登録状態の更新、重なるハンドル、
 連絡先の一意、role の 1 回、接続ごとの 1 件、別の本人への付け替え、連結の記録、
 復旧の完了の期限・スコープ・本人・旧い認証手段・旧いコード・通知。
+無効な本人の拒否を外すと、`audb_74_link_inactive_principal_rejected` が落ちることを見て戻した。
+復旧の完了の拒否は、外すと `life_52_inactive_principal_cannot_recover` が落ちることを見て戻した。
+開始と単独の消費に共通の拒否は、外すと `life_52_inactive_principal_cannot_recover` と `life_52_inactive_principal_cannot_consume_recovery_code` が落ちることを見て戻した。
+再招待の消費の拒否は、外すと `life_52_inactive_principal_cannot_redeem_reinvitation` が落ちることを見て戻した。
 `sub`・`sid` の上書きは、同じく壊すと `--test pairwise_id` が落ちることを見て戻した。
 
 復旧の完了の失効の範囲は `audb_54_completion_cuts_lineages_agents_and_issued_tokens` が見る（refresh の回転の拒否・登録の失効・交換の発行物の失効・
@@ -67,10 +89,14 @@
 
 | コマンド | 終了コード | 件数 |
 | --- | --- | --- |
-| `cargo test -p fandhe-auth-minimal-host --locked` | 0 | 成功 158・失敗 0・ignored 1 |
-| `make test` | 0 | 成功 6276・失敗 0・ignored 285 |
-| `cargo fmt --check`・`make lint`・`make build`・`make crate-deps`・`make db-contract`・`make secret-impl`・`make secret-expose`・`make check` | 0 | - |
-| `make secret-scan` | 0 | 検出 0 件（追跡ファイル 4204） |
+| `cargo test -p fandhe-auth-minimal-host --locked` | 0 | 成功 167・失敗 0・ignored 1 |
+| `make test` | 0 | 成功 6302・失敗 0・ignored 285 |
+| `cargo fmt --check`・`make lint`・`make build`・`make crate-deps`・`make db-contract`・`make pid-exits`・`make secret-impl`・`make secret-expose`・`make check` | 0 | - |
+| `make secret-scan` | 0 | 検出 0 件（追跡ファイル 4208） |
+
+## 人の確認待ち
+
+- `register_credential` などの残りの足した操作は、無効な本人でも通る。契約の doc に条件が無く、直接禁じる行は見つけていない。
 
 ## 人の判定
 

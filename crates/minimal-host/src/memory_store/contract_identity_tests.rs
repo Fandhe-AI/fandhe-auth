@@ -7,12 +7,13 @@ use fandhe_auth_core::db_contract::{
     ExternalIdentityUnlink, PrincipalHandle, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
     Rejection, RoleAssignment, StoreError,
 };
+use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{self, WatchWindow};
 use fandhe_auth_db_tests::contract::credential::{self, counter_race};
 use fandhe_auth_db_tests::contract::identity_link::boundary::{
     self, IdentityLinkInjection, IdentityLinkRecordCounts,
 };
-use fandhe_auth_db_tests::contract::identity_link::{self, summary};
+use fandhe_auth_db_tests::contract::identity_link::{self, summary, unlink};
 use fandhe_auth_db_tests::contract::{enrollment, principal};
 
 use super::contract_tests::{block_on, run_table};
@@ -110,6 +111,7 @@ fn outside(window: WatchWindow, before: &State, now: &State) -> u64 {
         credentials,
         handles,
         links,
+        inactive_principals,
         pairwise,
         attempts,
         reinvitations,
@@ -133,6 +135,7 @@ fn outside(window: WatchWindow, before: &State, now: &State) -> u64 {
         invitations.is_empty(),
         principals.is_empty(),
         links.is_empty(),
+        inactive_principals.is_empty(),
         pairwise.is_empty(),
         attempts.is_empty(),
         reinvitations.is_empty(),
@@ -209,6 +212,28 @@ impl boundary::IdentityLinkInterrupted for MemoryStore {
     }
 }
 
+/// 流すのは無効な本人の 1 件だけなので、解除の判定材料は入れずに失敗を返す。
+impl unlink::IdentityLinkConditionSeed for MemoryStore {
+    async fn seed_passkey(&self, _: &PrincipalId) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn mark_connection_active(&self, _: &ConnectionId) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn mark_connection_inactive(&self, _: &ConnectionId) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn mark_principal_inactive(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            s.inactive_principals.insert(principal.clone());
+            Ok(())
+        })
+    }
+}
+
 impl boundary::IdentityLinkReadBack for MemoryStore {
     async fn link_record_counts(&self) -> Result<IdentityLinkRecordCounts, StoreError> {
         let state = self.lock()?;
@@ -250,6 +275,15 @@ fn audb_74_identity_link() {
     run_table(identity_link::cases());
     run_table(summary::summary_cases());
     run_table(boundary::boundary_cases());
+}
+
+// AUDB-74・IDLK-20: 解除の表のうち、無効な本人への連結の 1 件だけを流す（解除は未実装）。
+#[test]
+fn audb_74_link_inactive_principal_rejected() {
+    let mut table = unlink::unlink_cases::<MemoryStore>();
+    table.retain(|c| c.id == "AUDB-74/link-inactive-principal-rejected");
+    assert_eq!(table.len(), 1);
+    run_table(table);
 }
 
 fn pid(n: u8) -> PrincipalId {

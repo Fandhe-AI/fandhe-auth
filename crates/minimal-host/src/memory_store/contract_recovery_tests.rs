@@ -3,10 +3,11 @@
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AgentRegistrationId, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant,
     AuthCodeGrantId, AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind,
-    CredentialId, IssuedTokenSet, NewAuthCode, NewCredential, NewRecoveryCode, NewRefresh,
-    PkceS256Challenge, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId, RecoveryCompletion,
+    CredentialId, InvitationStore, IssuedTokenSet, NewAuthCode, NewCredential, NewRecoveryCode,
+    NewRefresh, PkceS256Challenge, PresentedRecoveryCode, PresentedRefresh, PresentedReinvitation,
+    PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeStore, RecoveryCompletion,
     RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome,
-    Rejection, SessionId, SessionScope, StoreError, TokenStore,
+    ReinvitationRedemption, Rejection, SessionId, SessionScope, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::recovery_flow;
 use fandhe_auth_secret::SecretString;
@@ -274,6 +275,130 @@ fn audb_54_completion_cuts_lineages_agents_and_issued_tokens() {
         let agent = AgentRegistrationId::new(vec![n; 16]).unwrap();
         assert_eq!(state.agents[&agent].revoked_at_ms.is_some(), cut);
     }
+}
+
+// LIFE-52・LIFE-54・THRT-25: 無効な本人は復旧を開始も完了もできず、何も変えない。拒否はほかの不一致と同じ。
+#[test]
+fn life_52_inactive_principal_cannot_recover() {
+    let store = MemoryStore::new();
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let code = |secret: &str| {
+        let id = RecoveryCodeId::new(vec![1]).unwrap();
+        PresentedRecoveryCode::new(owner.clone(), id, SecretString::new(secret)).unwrap()
+    };
+    let start = |secret: &str| {
+        let id = SessionId::new("started".to_owned()).unwrap();
+        let start = RecoveryStart::new(code(secret), id, 100, 1).unwrap();
+        block_on(store.start_recovery(Recorded::new(start, ChangeKind::Issuance)))
+    };
+    let session = SessionId::new("recovery".to_owned()).unwrap();
+    let complete = |session: &SessionId| {
+        let credential = NewCredential::new(owner.clone(), CredentialId::new(vec![2]).unwrap());
+        let new_code = NewRecoveryCode::new(
+            RecoveryCodeId::new(vec![2]).unwrap(),
+            SecretString::new("new"),
+        )
+        .unwrap();
+        let change =
+            RecoveryCompletion::new(session.clone(), credential, vec![new_code], 1).unwrap();
+        block_on(store.complete_recovery(Recorded::new(change, ChangeKind::Revocation)))
+    };
+    let key = sha256_session(&session);
+    let row = SessionRow {
+        scope: Some(SessionScope::RecoveryPasskeyRegistration),
+        ..SessionRow::new(Some(owner.clone()), 0, i64::MAX)
+    };
+    store
+        .atomically(|s| {
+            add_credential(s, &owner, &CredentialId::new(vec![1]).unwrap())?;
+            seed_code(s, &code("held"));
+            s.sessions.insert(key, row);
+            s.inactive_principals.insert(owner.clone());
+            Ok(())
+        })
+        .unwrap();
+
+    let rejected = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+    assert_eq!(start("held"), rejected);
+    assert_eq!(complete(&session), rejected);
+    // ほかの拒否（不一致の秘密部・知らないセッション）と同じ結果。
+    assert_eq!(start("wrong"), rejected);
+    assert_eq!(
+        complete(&SessionId::new("unknown".to_owned()).unwrap()),
+        rejected
+    );
+
+    let state = store.lock().unwrap();
+    assert_eq!(state.credentials.len(), 1);
+    assert_eq!(state.credentials[0].revoked_at_ms, None);
+    assert_eq!(code_counts(&state, &owner), (1, 0, 0));
+    assert_eq!(state.recovery.len(), 1);
+    assert_eq!(state.sessions.len(), 1);
+    assert_eq!(state.sessions[&key].revoked_at_ms, None);
+    assert!(state.changes.is_empty() && state.notices.is_empty());
+    drop(state);
+
+    // 有効に戻すと（試験の準備の口）、同じコードで開始できる。コードは使用済みになっていなかった（LIFE-52）。
+    store.lock().unwrap().inactive_principals.remove(&owner);
+    assert_eq!(start("held"), Ok(()));
+}
+
+// LIFE-52・LIFE-54: 無効な本人の復旧コードの単独の消費は拒否し、コードを未使用のまま残す。
+#[test]
+fn life_52_inactive_principal_cannot_consume_recovery_code() {
+    let store = MemoryStore::new();
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let code = || {
+        let id = RecoveryCodeId::new(vec![1]).unwrap();
+        PresentedRecoveryCode::new(owner.clone(), id, SecretString::new("held")).unwrap()
+    };
+    store
+        .atomically(|s| {
+            seed_code(s, &code());
+            s.inactive_principals.insert(owner.clone());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        block_on(store.consume_recovery_code(&code())),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(code_counts(&store.lock().unwrap(), &owner), (1, 0, 0));
+    store.lock().unwrap().inactive_principals.remove(&owner);
+    assert_eq!(block_on(store.consume_recovery_code(&code())), Ok(()));
+    assert_eq!(code_counts(&store.lock().unwrap(), &owner), (0, 1, 0));
+}
+
+// LIFE-52・LIFE-54: 無効な本人の再招待の消費は拒否し、再招待を消費せず、何も書かない。
+#[test]
+fn life_52_inactive_principal_cannot_redeem_reinvitation() {
+    let store = MemoryStore::new();
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let presented = || PresentedReinvitation::new(SecretString::new("again")).unwrap();
+    let redeem = || {
+        let id = CredentialId::new(vec![3]).unwrap();
+        let change = ReinvitationRedemption::new(presented(), id);
+        block_on(store.redeem_reinvitation(Recorded::new(change, ChangeKind::Issuance), 1))
+    };
+    block_on(store.seed_reinvitation(&presented(), &owner, i64::MAX)).unwrap();
+    store
+        .atomically(|s| {
+            s.principals.insert(owner.clone(), PrincipalRow::default());
+            s.inactive_principals.insert(owner.clone());
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        redeem(),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    {
+        let state = store.lock().unwrap();
+        assert!(state.credentials.is_empty() && state.enrollments.is_empty());
+        assert!(state.changes.is_empty());
+    }
+    store.lock().unwrap().inactive_principals.remove(&owner);
+    assert_eq!(redeem(), Ok(owner.clone()));
 }
 
 #[test]
