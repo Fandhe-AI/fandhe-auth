@@ -6,10 +6,12 @@
 use core::fmt;
 use std::time::Duration;
 
+use crate::auth_config::AuthConfig;
+
 /// 本体の既定（30 日）。
-const DEFAULT_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub(crate) const DEFAULT_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// 設定でも超えられない上限（366 日）。
-const LIFETIME_LIMIT: Duration = Duration::from_secs(366 * 24 * 60 * 60);
+pub(crate) const LIFETIME_LIMIT: Duration = Duration::from_secs(366 * 24 * 60 * 60);
 
 /// 検査を通した期限の設定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +21,18 @@ pub(crate) struct ApiKeyLifetimePolicy {
 }
 
 impl ApiKeyLifetimePolicy {
+    /// 設定の 2 欄から作る。拒否の条件は [`Self::new`] と同じ。
+    ///
+    /// # Errors
+    ///
+    /// [`Self::new`] を参照。
+    pub(crate) fn from_config(config: &AuthConfig) -> Result<Self, LifetimePolicyError> {
+        Self::new(
+            Some(config.api_key_default_lifetime()),
+            Some(config.api_key_max_lifetime()),
+        )
+    }
+
     /// `None` は本体の値（既定 30 日・上限 366 日）を使う指定で、無制限ではない。
     ///
     /// # Errors
