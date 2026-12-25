@@ -13,6 +13,7 @@ use std::sync::Arc;
 use fandhe_auth_e2e_harness::{
     Browser, BrowserVersion, InviteStartObservation, RegisterFinishObservation, RunResult,
 };
+use fandhe_auth_secret::SecretString;
 use serde_json::{Value, json};
 use support::invite_finish::{Expect, FinishRecord, Ledger, RunOutcome};
 use support::invite_host::{InviteHost, fresh_invite};
@@ -23,12 +24,13 @@ const FINISH: &str = "/invite/register/finish";
 struct Reply {
     status: u16,
     head: String,
-    body: String,
+    /// options の応答は state・challenge を含む（SECR-30）。
+    body: SecretString,
 }
 
 impl Reply {
     fn is_register_failed(&self) -> bool {
-        self.status == 401 && self.body == "{\"error\":\"register_failed\"}"
+        self.status == 401 && self.body.expose() == "{\"error\":\"register_failed\"}"
     }
 }
 
@@ -42,7 +44,7 @@ fn send(host: &InviteHost, raw: &str) -> Reply {
     Reply {
         status: status.expect("status"),
         head: head.to_ascii_lowercase(),
-        body: body.to_string(),
+        body: SecretString::new(body.to_string()),
     }
 }
 
@@ -83,7 +85,7 @@ fn issued(expect: Expect) -> (InviteHost, Arc<Ledger>, Value) {
     assert_eq!(post(&host, "/invite/start", &start).status, 200);
     let r = post(&host, OPTIONS, "{}");
     assert_eq!(r.status, 200);
-    let options = serde_json::from_str(&r.body).expect("json");
+    let options = serde_json::from_str(r.body.expose()).expect("json");
     (host, ledger, options)
 }
 

@@ -3,3 +3,4 @@
 `./type-list-test-only.md` が 30 KB に近いため分けた（`.claude/rules/context-budget.md`）。
 
 - `fandhe-auth-e2e-harness` の `Phase` と、それを持つ `Ledger`（`crates/e2e-harness/tests/support/invite_finish.rs`。模擬の台帳。出した state と期待する challenge を `SecretString` で持ち、`expose` は照合だけ。`Debug` は実装しない。TASK-247 7/8・SECR-10・SECR-29・SECR-30。試験専用の入れ物）
+- `fandhe-auth-e2e-harness` の `Reply`（`crates/e2e-harness/tests/invite_finish_host.rs`。非公開。options の応答（state・challenge を含む）の本文を `SecretString` で持ち、`expose` は解析と照合だけ。`Debug` は実装しない。TASK-247 7/8・SECR-10・SECR-29・SECR-30・SECR-33。試験専用の入れ物）
