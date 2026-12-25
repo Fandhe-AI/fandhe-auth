@@ -22,7 +22,8 @@
 
 表に無い最上位のディレクトリ、`dev/` の下の知らない場所、分類の無い workspace member は検査不能。
 member の分類は `scripts/check-crypto-primitives.sh` の表と同じ値にし、違えば検査不能。
-試験専用メンバーの中身を読めなかった件数は参考の件数（`reference cannot-inspect`）で、終了コードに効かない。
+中身を読むファイル（入口・`Cargo.toml`・`crates/` の `*.rs`）が読めない・UTF-8 でない場合は、場所によらず検査不能（2）。
+参考の件数（`reference cannot-inspect`。終了コードに効かない）になるのは、読めたが字句・構造を解けなかった試験専用メンバーの分だけ。
 試験専用の扱いは表の分類によるもので、各 `Cargo.toml` の `publish = false` は script が確かめていない。
 
 次も中身を見られないため検査不能（対象外の場所を除く）。
@@ -35,7 +36,7 @@ member の分類は `scripts/check-crypto-primitives.sh` の表と同じ値に�
 
 - `uses:` は script の定数 `USES_OK`（この repo がいま使う action と再利用 workflow。分類は提案）と照合し、無いもの（ローカルの `./…` を含む）と読めない形（フロー形式・次の行の値など）は検査不能。版（`@sha`）は `scripts/check-ci-complete.sh` の担当で見ない
 - `GNUmakefile`・`makefile`・`*.mk`・ルート以外の `Makefile`、ルートの `lefthook.yml` 以外の lefthook の設定の名前（`.lefthook.yml`・`lefthook-local.yml`・`lefthook.yaml` など）があれば検査不能
-- `Makefile` の `include`・`-include`・`sinclude`、`lefthook.yml` の行頭の `extends:`・`remotes:`（引用符つきのキーを含む）は検査不能
+- `Makefile` の `include`・`-include`・`sinclude`、`lefthook.yml` のコメントだけの行を除く行の `extends:`・`remotes:` のキー（字下げ・フロー形式・引用符つき・`?` の複合キーを問わない。多めに当たる側）は検査不能
 - 入口のファイルに、直後が LF でない CR、U+0085・U+2028・U+2029 があれば検査不能
 
 ## 規則
@@ -64,7 +65,7 @@ crates.io への公開は本体のライブラリの配布で、認証の運用�
 ## 出力と終了コード
 
 出力は規則 ID・相対パス:行・件数と、検査不能の理由だけ（行の中身・絶対パス・traceback は出さない）。想定外の例外は固定の文言と 2。0 合格 / 1 違反か自己試験の失敗 / 2 検査不能
-（読めない・UTF-8 でない・symlink・未分類・上の検査不能の項・python3 3.11 未満・`git ls-files` の失敗）。違反と検査不能が両方あれば 2。
+（読めない・UTF-8 でない〔試験専用メンバーを含め場所によらない〕・symlink・未分類・上の検査不能の項・python3 3.11 未満・`git ls-files` の失敗）。違反と検査不能が両方あれば 2。
 1・2 の区別は直接実行のとき。
 
 ## 限界
@@ -73,7 +74,7 @@ crates.io への公開は本体のライブラリの配布で、認証の運用�
 - マクロの展開、実行時に組み立てる文字列やコマンド、依存の中、`scripts/` の中の配備のコマンド、別の名前のファイルは見えない。
 - R2 は `std::thread::scope` の中の `spawn` のようなメソッド呼び出しを見ない。ファイルをまたぐ再公開（`pub use`）の別名は追わない。
 - R3 は `create user`・`grant` などを見ない（語を足すかは人が決める）。
-- W1 はフロー形式の `environment:`、変数での組み立て（`${DOCKER} push` など）、YAML の折り返し（`>`）で分かれたコマンド、配列の形の引数を見ない。`lefthook.yml` のフロー形式の `extends`・`remotes` は見ない。
+- W1 はフロー形式の `environment:`、変数での組み立て（`${DOCKER} push` など）、YAML の折り返し（`>`）で分かれたコマンド、配列の形の引数を見ない。`lefthook.yml` の `extends`・`remotes` は、エスケープした引用キー、タグやアンカーの付いた `?` のキー、`?` とキーが別の行の形、キーと `:` が別の行の形を見ない。
 - `uses:` は、エスケープした引用キーや `?` の複合キーの形を見ない。ignore されたファイル（利用者の手元の別名の設定など）は対象外。
 - 手順書は件数とパスを出すだけで、内容が運用の実装に当たるかは判定しない。
 - 専用の回帰テスト（`scripts/hooks/` の part）は無い。検出の対照は script の自己試験。

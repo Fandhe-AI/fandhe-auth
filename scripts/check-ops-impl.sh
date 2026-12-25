@@ -174,9 +174,10 @@ def entry_errors(path, text):
     if re.search(r"\r(?!\n)|[\x85\u2028\u2029]", text):
         out.append("%s: unsupported line break" % path)
     if path == "lefthook.yml":
-        ext = re.compile(r"""(["']?)(?:extends|remotes)\1\s*:""")
-        out.extend("%s:%d: extends or remotes" % (path, no)
-                    for no, line in enumerate(text.split("\n"), 1) if ext.match(line.lstrip("\ufeff")))
+        # 字下げ・フロー形式・`?` の複合キーを問わず当てる（多めに当たる側）。
+        ext = re.compile(r"""(?<![A-Za-z0-9_-])(["']?)(?:extends|remotes)\1\s*:|\?\s*["']?(?:extends|remotes)(?![A-Za-z0-9_-])""")
+        out.extend("%s:%d: extends or remotes" % (path, no) for no, line in enumerate(text.split("\n"), 1)
+                    if not line.lstrip("\ufeff \t").startswith("#") and ext.search(line))
     if is_workflow(path):
         for no, line in enumerate(text.split("\n"), 1):
             line = line.rstrip("\r")
@@ -512,6 +513,7 @@ def selftest():
         ("yaml-comment", {wf: "  # kubectl apply\n"}),
         ("dev-dep", cargo('[dev-dependencies]\nmetrics = "1"\n')),
         ("skipped", {".claude/Dockerfile": "", "docs/spec/a.sql": ""}),
+        ("lefthook-comment", {"lefthook.yml": "# extends: a\n  # remotes:\n"}),
         ("uses-ok", {wf: "    - uses: actions/checkout@0 # v1\n      uses: 'actions/cache/save@0'\n"}),
         ("docker-options", {"Makefile": "\tdocker --context p version\n\tdocker build .\n\tgit push\n"}),
         ("alias-cycle", lib("use a as b; use b as a; fn f() { a::c(); }")),
@@ -556,6 +558,11 @@ def selftest():
         ("nel", dict(extra={"Makefile": "#\x85\tkubectl apply\n"})),
         ("line-separator", dict(extra={"lefthook.yml": "#\u2028run: x\n"})),
         ("paragraph-separator", dict(extra={wf: "#\u2029run: x\n"})),
+        ("lefthook-indented", dict(extra={"lefthook.yml": "  extends:\n    - a.yml\n"})),
+        ("lefthook-flow", dict(extra={"lefthook.yml": "{min_version: 1, extends: [a.yml]}\n"})),
+        ("lefthook-flow-quoted", dict(extra={"lefthook.yml": '{"remotes": []}\n'})),
+        ("lefthook-complex-key", dict(extra={"lefthook.yml": "? extends\n: [a.yml]\n"})),
+        ("lefthook-dash", dict(extra={"lefthook.yml": "- remotes: []\n"})),
         ("lefthook-extends", dict(extra={"lefthook.yml": "extends:\n  - a.yml\n"})),
         ("lefthook-remotes", dict(extra={"lefthook.yml": '"remotes": []\n'})),
     ):
