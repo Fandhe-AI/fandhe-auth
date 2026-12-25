@@ -1,6 +1,7 @@
 //! 渡したポートで本体の公開の判定が動くことの試験（`LIB-5`・`LIB-7`。〔仮想〕で、確定に数えない）。
 
 mod common;
+mod host_config;
 
 use std::future::Future;
 use std::pin::pin;
@@ -38,7 +39,8 @@ fn run<T>(f: impl Future<Output = T>) -> T {
 }
 
 fn host(now_ms: i64, seed: u64, authz: Result<Decision, AuthorizeError>) -> MinimalHost {
-    MinimalHost::new(common::ports(now_ms, seed, authz))
+    MinimalHost::new(&host_config::config(), common::ports(now_ms, seed, authz))
+        .expect("test config is valid")
 }
 
 fn admin_allowed(host: &MinimalHost) -> bool {

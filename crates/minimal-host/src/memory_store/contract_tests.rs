@@ -24,8 +24,13 @@ pub(super) fn block_on<T>(f: impl Future<Output = T>) -> T {
 
 /// 表の全ケースが実行され、失敗が無いことを確かめる。空の表は合格にしない。
 pub(super) fn run_table(table: Vec<Case<MemoryStore>>) {
+    run_table_with(MemoryStore::new, table);
+}
+
+/// [`run_table`] を、試験の中の包みの保存先にも使う形。
+pub(super) fn run_table_with<S>(factory: fn() -> S, table: Vec<Case<S>>) {
     assert!(!table.is_empty(), "empty table");
-    let report = block_on(run_cases("memory", MemoryStore::new, &table));
+    let report = block_on(run_cases("memory", factory, &table));
     let failures: Vec<_> = report
         .outcomes
         .iter()

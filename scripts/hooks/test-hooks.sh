@@ -9,7 +9,7 @@
 # secret-scan の /dev/tcp 風のパスの試験（part 8 の T10）も python3 と bash の /dev/tcp のリダイレクトを要し、前提の扱いは同じ（CI では失敗、ローカルでは skip）。
 # ルートは権限（chmod 000 等）を迂回するため、その権限に頼る試験（part 3・part 8 の T4・T7・T18 と check-safe-html.sh の S403）は、CI では失敗、ローカルでは理由を出して skip する（#6175）。
 # 中断の試験（part 11。shellcheck-staged）の HUP の回は、HUP を trap できるシェルを前提とし、無ければ CI では失敗、ローカルでは skip する。
-# vendored（check-openssl-vendored.sh）の節と test-paths の節（part 23）と core-calls の節（part 24）と secret-expose の節（part 32）と set-cookie の節（part 34）と console-iso の節（part 35）と pid-exits の節（part 39）は tomllib を持つ python3（3.11 以上）を要し、前提が無ければ CI では失敗、ローカルでは skip する。
+# vendored（check-openssl-vendored.sh）の節と test-paths の節（part 23）と core-calls の節（part 24）と secret-expose の節（part 32）と set-cookie の節（part 34）と console-iso の節（part 35）と pid-exits の節（part 39。結線の試験を除く）は tomllib を持つ python3（3.11 以上）を要し、前提が無ければ CI では失敗、ローカルでは skip する。
 # crate-deps の節（part 7）と check-lib-deps の節（part 12）と check-non-exhaustive の節（part 21。clippy も要る）と check-db-deps の節（part 22）と check-sign-deps の節（part 36）と check-plugin-sdk の節（part 38）は cargo が要り、無ければ CI では失敗、ローカルでは TAP の `# SKIP`（合格に数えない）。part 12 の secret-deps の試験は python3 も要る（扱いは同じ）。フックではなく CI で実行する（.claude/rules/git-hooks.md）。
 #
 # 回帰ケースは過去に見つかった fail-open の不具合クラスに対応する:

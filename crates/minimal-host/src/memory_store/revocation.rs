@@ -43,11 +43,11 @@ pub(super) enum RevocationInjection {
 }
 
 /// 1 回の失効で変える対象。`sessions`・`agents` は未失効のものだけを入れる。
-struct Plan {
-    sessions: Vec<Digest>,
-    agents: Vec<AgentRegistrationId>,
+pub(super) struct Plan {
+    pub(super) sessions: Vec<Digest>,
+    pub(super) agents: Vec<AgentRegistrationId>,
     /// この持ち主の未失効の系列を失効させる。
-    owners: HashSet<LineageOwner>,
+    pub(super) owners: HashSet<LineageOwner>,
 }
 
 /// 持ち主が該当する未失効の系列に印を立て、新しく失効した系列の番号を返す。
@@ -90,7 +90,7 @@ pub(super) fn record_change(state: &mut State, target: &Target, kinds: &[ChangeK
 }
 
 /// 失効・記録と、`notify` のときは通知（セッション×クライアント・登録・系列ごと）を書く。
-fn apply(
+pub(super) fn apply(
     state: &mut State,
     plan: &Plan,
     record: &Target,
