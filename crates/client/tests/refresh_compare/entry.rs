@@ -354,6 +354,55 @@ fn store_failure_is_reported_without_a_second_send() {
 }
 
 #[test]
+fn a_waiting_instance_sends_again_after_a_provider_failure() {
+    for (failure, expected) in [
+        (
+            RefreshRequestFailed::Rejected,
+            SessionRefreshError::Rejected,
+        ),
+        (
+            RefreshRequestFailed::Unavailable,
+            SessionRefreshError::Unavailable,
+        ),
+    ] {
+        let fx = Fixture::new(FakeProvider::new().initial());
+        let (a, b) = (
+            fx.entry(Answer::Fail(failure)),
+            fx.entry(Answer::Fail(failure)),
+        );
+        let got = block_on(join_all(vec![req(&a, KEY, 0), req(&b, KEY, 0)]));
+        assert_eq!(got, vec![Got::Failed(expected), Got::Failed(expected)]);
+        assert_eq!(fx.calls(), 2);
+        assert_eq!(fx.store.lock.max_held(), 1);
+        fx.assert_untouched();
+    }
+}
+
+/// 回転後に保存できないと、待っていた側が消費済みの値を再提示して系列が失効する（AUDB-19）。
+#[test]
+fn a_waiting_instance_replays_the_consumed_refresh_after_a_store_failure() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store.faults.store.store(true, Ordering::SeqCst);
+    let (a, b) = (
+        fx.entry(Answer::Provider(&provider)),
+        fx.entry(Answer::Provider(&provider)),
+    );
+    let got = block_on(join_all(vec![req(&a, KEY, 0), req(&b, KEY, 0)]));
+    assert_eq!(
+        got,
+        vec![
+            Got::Failed(SessionRefreshError::StoreFailed),
+            Got::Failed(SessionRefreshError::Rejected),
+        ]
+    );
+    assert_eq!((fx.calls(), provider.arrivals()), (2, 2));
+    assert!(!provider.is_valid(fx.initial));
+    assert_eq!(fx.store.lock.max_held(), 1);
+    fx.assert_untouched();
+}
+
+#[test]
 fn a_dropped_leader_releases_the_exclusion_and_abandons_followers() {
     let fx = Fixture::new(FakeProvider::new().initial());
     let entry = fx.entry(Answer::Never);

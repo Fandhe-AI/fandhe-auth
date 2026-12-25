@@ -14,7 +14,6 @@ use super::CoalesceError;
 use super::shared::{SessionLock, SharedRefresh, SharedRefreshCoalescer};
 
 /// 更新で得た新しいトークンの組。`Debug` は固定の文字列で、値を出さない（SECR-11）。
-#[derive(Clone)]
 pub struct RenewedTokens {
     access_token: SecretString,
     refresh_token: SecretString,
@@ -130,6 +129,8 @@ pub struct SessionRefresher<K, S, P> {
 
 impl<K, S, P> SessionRefresher<K, S, P> {
     /// 保存の口と Provider の口から入口を作る。
+    ///
+    /// `store` は取り出せないので、`observed` は同じ記録を指す別のハンドルの [`SessionLock::generation`] で読む。
     pub fn new(store: S, port: P) -> Self {
         SessionRefresher {
             coalescer: SharedRefreshCoalescer::new(store),
@@ -146,11 +147,11 @@ where
 {
     /// `key` のセッションの refresh を更新し、新しいアクセストークンを返す。
     ///
-    /// - 前提: `observed` は更新が要ると判断した時点の世代。この future は要求の切断で捨てず最後まで
-    ///   進める（Provider へ出した後・保存の前に捨てると新しい値を失う）。
+    /// - 前提: `observed` は要否の判断時の世代。future は捨てず完了させる（保存前に捨てると新しい値を失う）。
     /// - 戻り値: [`SharedRefresh::RenewedElsewhere`] なら記録を読み直す。値が無ければ更新できていない。
-    /// - 誤り: 同じインスタンスの後続も先頭と同じ誤りを受ける。口の誤りの内容は返さない。
-    ///   `Rejected`・`Unavailable`・`StoreFailed` では世代が進まず、他のインスタンスで排他を待っていた要求は保存中の同じ refresh をもう一度 Provider へ出す（回転済みなら系列が失効しうる。AUDB-19）。
+    /// - 誤り: 口の誤りの内容は返さない。同じインスタンスの後続も先頭と同じ誤りを受ける。
+    /// - 失敗後: `Rejected`・`Unavailable`・`StoreFailed` では世代が進まない。
+    ///   排他を待つ他のインスタンスは同じ refresh を再び出す（回転済みなら系列が失効しうる。AUDB-19）。
     pub async fn run(
         &self,
         key: K,
