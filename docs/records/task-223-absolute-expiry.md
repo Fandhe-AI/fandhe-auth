@@ -66,6 +66,7 @@
 | --- | --- | --- |
 | 絶対期限の長さ・起点・境界・設定の変更の当て方 | `SESS-18`・`SESS-24` | `TASK-223` |
 | 時計の差の測定・閾値の判定・知らせる口と、ずれを当てた絶対期限の判定の試験 | `AVLB-31` | `TASK-554`（#652。`task-554-clock-offset.md`・`task-554-offset-alert.md`） |
+| ずれを当てた `auth_time` の窓の判定（`check_recent_auth`）の試験 | `AVLB-31`・`SESS-13`・`SESS-39` | `TASK-554`（#652。`task-554-clock-offset.md` の 5/6・6/6 と「利用者の決定」） |
 | ずれを当てた無操作の期限の判定 | `AVLB-31`・`SESS-19` | `TASK-224` |
 | ずれを当てた client assertion の判定 | `AVLB-31`・`OCL-26` | `TASK-307` |
 | 道具への接続と、警報が運用担当に届くことの確かめ | `AVLB-31` | 組込み先（未検証） |
