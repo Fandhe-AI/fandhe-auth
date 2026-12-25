@@ -2,12 +2,14 @@
 //!
 //! 対象は `core`・`client`・`secret`・`plugin-oidc` の `src/`。コメント・文字列の中身・`#[cfg(test)]` の項目・
 //! `tests/` の下・`tests.rs`・`*_tests.rs`・`test_support.rs` は除く。次が 0 件で合格する。
-//! - V1: 値を呼び出し側が渡す型（寿命の上限の 3 型と `RefreshIntervals`）の `::new`・`型名(..)`
+//! - V1: 値を呼び出し側が渡す型（寿命の上限の 3 型と `RefreshIntervals`）の `::new`・`型名(..)`・`型名 {..}`
 //! - V2: 既定値の無い欄の設定の口（`with_*`）の呼び出し
 //! - V3: V1 の型の `Default` の実装・derive、その型の `const`・`static`、`impl` の中の関連定数
+//! - U: `#[cfg(test)]` が項目（`mod`・`fn`・`impl` など）以外に付き、除く範囲を決められない（検査不能）
 //!
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。失敗の表示はファイル・行・規則名だけ。
-//! 限界: 数値の一致は見ない。別の名前の定数・マクロ・別名の型は見えない。
+//! 限界: 数値の一致は見ない。別の名前の定数・マクロ・別名の型・`Self(..)`・`Self {..}` は見えない。
+//! V1 は組込み先から渡された値を包むだけの組み立ても違反にする。
 //! 人のレビュー（`TASK-83`）の代わりにならず、`HOST-19` を確定にしない（`ACPT-7`）。
 
 use std::fs;
@@ -126,7 +128,61 @@ fn mask(src: &str) -> String {
     String::from_utf8(out).expect("whole characters are blanked")
 }
 
-/// 属性の直後の項目の終わり。`;` か、最初の `{` に対応する `}` まで。
+/// 閉じ括弧の次の位置。`from` は開き括弧の位置。
+fn after_group(m: &[u8], from: usize) -> usize {
+    let mut depth = 0usize;
+    for (i, &c) in m.iter().enumerate().skip(from) {
+        match c {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return i + 1;
+        }
+    }
+    panic!("unclosed group after cfg(test)");
+}
+
+fn skip_spaces(m: &[u8], mut i: usize) -> usize {
+    while m.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    i
+}
+
+fn word_end(m: &[u8], mut i: usize) -> usize {
+    while m.get(i).is_some_and(|&c| is_ident(c)) {
+        i += 1;
+    }
+    i
+}
+
+/// 属性の後が項目の先頭か（後続の属性と可視性は飛ばす）。欄・腕・引数・式は項目でない。
+fn starts_item(m: &[u8], from: usize) -> bool {
+    let mut i = skip_spaces(m, from);
+    while m.get(i) == Some(&b'#') {
+        i = skip_spaces(m, after_group(m, skip_spaces(m, i + 1)));
+    }
+    if &m[i..word_end(m, i)] == b"pub" {
+        i = skip_spaces(m, i + 3);
+        if m.get(i) == Some(&b'(') {
+            i = skip_spaces(m, after_group(m, i));
+        }
+    }
+    let end = word_end(m, i);
+    let next = m.get(skip_spaces(m, end));
+    match &m[i..end] {
+        b"mod" | b"fn" | b"impl" | b"static" | b"use" | b"struct" | b"enum" | b"trait"
+        | b"type" | b"extern" => true,
+        // `const {..}`・`unsafe {..}`・`async {..}` は式なので除く。
+        b"const" | b"unsafe" | b"async" => next != Some(&b'{'),
+        b"macro_rules" => next == Some(&b'!'),
+        _ => false,
+    }
+}
+
+/// 項目の終わり。`;` か、最初の `{` に対応する `}` まで。
 fn item_end(m: &[u8], from: usize) -> usize {
     let (mut braces, mut others) = (0usize, 0usize);
     for (i, &c) in m.iter().enumerate().skip(from) {
@@ -134,8 +190,6 @@ fn item_end(m: &[u8], from: usize) -> usize {
             b'(' | b'[' => others += 1,
             b')' | b']' => others = others.saturating_sub(1),
             b'{' => braces += 1,
-            // 欄や列挙子に付いた属性は、囲みの `}` の手前で止める。
-            b'}' if braces == 0 => return i,
             b'}' => {
                 braces -= 1;
                 if braces == 0 {
@@ -149,21 +203,27 @@ fn item_end(m: &[u8], from: usize) -> usize {
     panic!("end of a cfg(test) item not found");
 }
 
-/// 本番部（コメント・文字列・`#[cfg(test)]` の項目を除いたもの）。
-fn production(src: &str) -> String {
+/// 本番部（コメント・文字列・`#[cfg(test)]` の項目を除いたもの）と、検査不能の行。
+/// 項目でない形は除かずに残す。
+fn production(src: &str) -> (String, Vec<usize>) {
     let mut m = mask(src).into_bytes();
     let attr = b"#[cfg(test)]";
+    let mut unscannable = Vec::new();
     let mut i = 0;
     while i + attr.len() <= m.len() {
-        if &m[i..i + attr.len()] == attr {
+        if &m[i..i + attr.len()] != attr {
+            i += 1;
+        } else if starts_item(&m, i + attr.len()) {
             let end = item_end(&m, i + attr.len());
             blank(&mut m, i, end);
             i = end;
         } else {
-            i += 1;
+            unscannable.push(1 + m[..i].iter().filter(|&&c| c == b'\n').count());
+            i += attr.len();
         }
     }
-    String::from_utf8(m).expect("whole characters are blanked")
+    let code = String::from_utf8(m).expect("whole characters are blanked");
+    (code, unscannable)
 }
 
 /// 識別子と記号の並び（識別子は 1 語、`::` は 1 語）と行番号。
@@ -214,7 +274,8 @@ fn associated_consts(t: &[(&str, usize)]) -> Vec<usize> {
             match w {
                 "{" => depth += 1,
                 "}" => depth -= 1,
-                "const" | "static" if word(j + 1) != "fn" => lines.push(line),
+                // `'static` はライフタイムで、定数ではない。
+                "const" | "static" if word(j + 1) != "fn" && word(j - 1) != "'" => lines.push(line),
                 _ => {}
             }
             if depth == 0 {
@@ -227,10 +288,10 @@ fn associated_consts(t: &[(&str, usize)]) -> Vec<usize> {
 
 /// 違反の（規則, 行）。
 fn violations(src: &str) -> Vec<(&'static str, usize)> {
-    let code = production(src);
+    let (code, unscannable) = production(src);
     let t = tokens(&code);
     let word = |i: usize| t.get(i).map_or("", |(w, _)| *w);
-    let mut hits = Vec::new();
+    let mut hits: Vec<_> = unscannable.into_iter().map(|line| ("U", line)).collect();
     for (i, &(w, line)) in t.iter().enumerate() {
         let before = |n: usize| i.checked_sub(n).map_or("", word);
         if HOST_VALUE_SETTERS.contains(&w) && matches!(before(1), "." | "::") {
@@ -240,7 +301,11 @@ fn violations(src: &str) -> Vec<(&'static str, usize)> {
             continue;
         }
         let built = word(i + 1) == "(" && before(1) != "struct";
-        if built || (word(i + 1) == "::" && word(i + 2) == "new") {
+        // 定義・`impl`・戻り値の型の直後の `{` は組み立てではない。
+        let returned = before(1) == ">" && before(2) == "-";
+        let definition = returned || matches!(before(1), "struct" | "impl" | "for");
+        let literal = word(i + 1) == "{" && !definition;
+        if built || literal || (word(i + 1) == "::" && word(i + 2) == "new") {
             hits.push(("V1", line));
         }
         let default_impl = before(1) == "for" && before(2) == "Default";
@@ -271,6 +336,25 @@ fn is_test_file(path: &Path) -> bool {
         || name == "test_support.rs"
         || name.ends_with("_tests.rs")
         || path.components().any(|c| c.as_os_str() == "tests")
+}
+
+/// HOST-19: 走査する設定の口は、`AuthConfig` の既定値の無い欄の全てと一致する。欄を足して足さなければ失敗する。
+#[test]
+fn setters_match_the_fields_without_default() {
+    let body = include_str!("../src/auth_config.rs")
+        .split_once("pub struct AuthConfig {\n")
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .map(|(body, _)| body)
+        .expect("struct AuthConfig");
+    let mut fields: Vec<String> = body
+        .lines()
+        .filter_map(|l| l.trim().split_once(": Option<"))
+        .map(|(name, _)| format!("with_{name}"))
+        .collect();
+    let mut setters = HOST_VALUE_SETTERS.to_vec();
+    fields.sort_unstable();
+    setters.sort_unstable();
+    assert_eq!(fields, setters);
 }
 
 /// HOST-19: 本体の本番コードに、組込み先が持つ値を固定する箇所は 0 件。
@@ -313,6 +397,18 @@ fn each_rule_detects_its_violation() {
         );
         assert_eq!(rules(&format!("const X: {ty} = make();")), ["V3"]);
         assert_eq!(rules(&format!("fn f() {{ {ty}(1); }}")), ["V1"]);
+        assert_eq!(rules(&format!("fn f() {{ {ty} {{ v: 1 }}; }}")), ["V1"]);
+        let arm = format!("fn f() {{ match x {{ _ => {ty} {{ v: 1 }} }}; }}");
+        assert_eq!(rules(&arm), ["V1"]);
+        for definition in [
+            format!("struct {ty} {{ v: u64 }}"),
+            format!("impl {ty} {{}}"),
+            format!("impl Clone for {ty} {{}}"),
+            format!("fn f() -> {ty} {{ make() }}"),
+            format!("impl {ty} {{ fn f(s: &'static str) {{}} }}"),
+        ] {
+            assert!(rules(&definition).is_empty(), "{definition}");
+        }
         assert_eq!(
             rules(&format!("impl {ty} {{ const D: Self = Self(1); }}")),
             ["V3"]
@@ -340,6 +436,9 @@ fn only_production_code_is_counted() {
         format!("const S: &str = \"{hit}\"; const R: &str = r#\"\"{hit}\"#;"),
         format!("#[cfg(test)]\nmod tests {{ fn f() {{ {hit}; }} }}"),
         format!("#[cfg(test)]\npub(super) fn f(a: [u8; 2]) {{ {hit}; }}"),
+        format!("#[cfg(test)]\nimpl<S, C, K> T<S, C, K> {{ fn f() {{ {hit}; }} }}"),
+        format!("#[cfg(test)]\nmacro_rules! m {{ () => {{ {hit} }} }}"),
+        format!("#[cfg(test)]\n#[path = \"x.rs\"]\npub(in crate::a) async fn f() {{ {hit}; }}"),
     ] {
         assert!(rules(&src).is_empty(), "{src}");
     }
@@ -348,7 +447,6 @@ fn only_production_code_is_counted() {
         "#[cfg(test)]\nconst N: u32 = 1;",
         "#[cfg(test)]\nmod tests { const C: char = '}'; }",
         "#[cfg(test)]\nuse a::{b, c};",
-        "struct S { #[cfg(test)] probe: u8 }",
         "fn g<'a>(x: &'a str) -> char { '{' }",
     ] {
         assert_eq!(
@@ -356,5 +454,22 @@ fn only_production_code_is_counted() {
             ["V1"],
             "{head}"
         );
+    }
+}
+
+/// 走査の自己試験: 項目以外に付いた `#[cfg(test)]` は検査不能にし、後続の本番コードを除かない。
+#[test]
+fn cfg_test_on_a_non_item_is_unscannable() {
+    let field = "struct S { #[cfg(test)] probe: u8 }";
+    assert_eq!(rules(field), ["U"]);
+    for src in [
+        "fn f() { S { #[cfg(test)] p: 1, max: CommonLifetimeMax::new(1) }; }",
+        "fn f() { match x { #[cfg(test)] A => 1, _ => c.with_outbox_lease(d), }; }",
+        "fn f(#[cfg(test)] x: u8) { CommonLifetimeMax::new(1); }",
+        "fn f() { #[cfg(test)] unsafe { g() } CommonLifetimeMax::new(1); }",
+    ] {
+        let hits = rules(src);
+        assert_eq!(hits.len(), 2, "{src}");
+        assert_eq!(hits[0], "U", "{src}");
     }
 }

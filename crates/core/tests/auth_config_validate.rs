@@ -588,6 +588,7 @@ fn config_fields() -> Vec<(&'static str, &'static str)> {
 }
 
 /// HOST-19・HOST-17: 初期値から 1 欄だけを最小の単位で緩めた設定は、項目名つきで拒否する。
+/// 例外は `api_key_default_lifetime`。既定が境界でないので、最小の単位の増加は受理し、上限を超える値で拒否を見る。
 /// `notice_retry_cutoff`・`change_feed_retention` は長い側に境界が無いので表に入れない（下側は `retention_relation_is_checked`）。
 #[test]
 fn initial_values_cannot_be_loosened() {
@@ -711,6 +712,18 @@ fn initial_values_cannot_be_loosened() {
             TooLong,
         ),
     ];
+    // 欄を足して表にも除外にも足さなければ失敗する。
+    let mut covered: Vec<&str> = cases.iter().map(|(item, ..)| *item).collect();
+    covered.extend(["notice_retry_cutoff", "change_feed_retention"]);
+    let mut defaulted: Vec<&str> = config_fields()
+        .iter()
+        .filter(|(_, ty)| !ty.starts_with("Option<"))
+        .map(|(name, _)| *name)
+        .collect();
+    covered.sort_unstable();
+    defaulted.sort_unstable();
+    assert_eq!(covered, defaulted);
+
     for (item, config, kind) in cases {
         assert_rejected(&config, item, kind);
     }
