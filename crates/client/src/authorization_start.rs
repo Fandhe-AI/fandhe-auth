@@ -3,12 +3,13 @@
 //! `state`・`nonce`・PKCE の `code_verifier` は認可要求ごとにここで作り、呼び出し側から受ける口は置かない
 //! （`OCL-59` の (a) の開始側）。HTTP・乱数・SHA-256 は trait で受け、依存は足さない（`LIB-16`・`DPOL-4`）。
 //! 本番の `https` だけを扱う。名前は仮称で、満たしたとは言わない（`ACPT-7`）。
-// TODO(TASK-321): `state` の一度だけの使用。
-// TODO(TASK-538): 開始した値の保存と、ブラウザへの結び付け（Cookie）。
+// TODO(TASK-321): `state` の一度だけの使用と、ブラウザへの結び付けの Cookie の発行。
+// TODO(TASK-538): 開始した値の保存。
 
 mod callback;
 mod provider_metadata;
 mod request_values;
+mod state_cookie;
 
 #[cfg(test)]
 mod tests;
