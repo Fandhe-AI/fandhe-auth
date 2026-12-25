@@ -141,8 +141,12 @@ pub(crate) struct Model {
     renew_error: Option<StoreError>,
     /// 通知つきの失効を失敗させる。
     revoke_error: Option<StoreError>,
-    /// 1 件の失効で同じ本人の全行を失効させる（他のセッションが残ることの陰性対照）。
+    /// 失効で残すべき行も含めて同じ本人の全行を失効させる（残るセッションの陰性対照）。
     revokes_whole_principal: bool,
+    /// 本人単位の失効が他の本人の行にも及ぶ（陰性対照）。
+    reaches_other_principals: bool,
+    /// スコープの照会を失敗させる。
+    authentication_error: Option<StoreError>,
     /// 値の入れ替えで行を足す（新しい行を作らないことの陰性対照）。
     adds_row_on_renewal: bool,
     /// 値の入れ替えの後も旧い値を未失効の行として残す（旧い値の拒否の陰性対照）。
@@ -181,6 +185,53 @@ impl Model {
             revokes_whole_principal: true,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn reaching_other_principals() -> Self {
+        Self {
+            reaches_other_principals: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn failing_authentication(e: StoreError) -> Self {
+        Self {
+            authentication_error: Some(e),
+            ..Self::default()
+        }
+    }
+
+    /// 本人単位の失効の模擬。`keep` は本人の有効な行のときだけ残す。未知の本人は拒否し、何も変えない。
+    pub(crate) fn end_other_sessions(
+        &self,
+        principal: &PrincipalId,
+        keep: Option<&SessionId>,
+        at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let mut rows = self.rows.lock().unwrap();
+        if let Some(e) = self.revoke_error {
+            return Err(e);
+        }
+        if self.ignores_revocation {
+            return Ok(());
+        }
+        let owns = |r: &Row| r.principal.as_bytes() == principal.as_bytes();
+        if !rows.iter().any(owns) {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        let keep = keep.filter(|k| {
+            !self.revokes_whole_principal
+                && rows
+                    .iter()
+                    .any(|r| r.id.expose() == k.expose() && owns(r) && r.live(at_ms))
+        });
+        for r in rows.iter_mut() {
+            let kept = keep.is_some_and(|k| k.expose() == r.id.expose());
+            if (owns(r) || self.reaches_other_principals) && !kept {
+                r.revoked = true;
+            }
+        }
+        Ok(())
     }
 
     /// 通知つきの失効の模擬。未知の ID と失効済みは区別せず拒否し、何も変えない。
@@ -589,7 +640,10 @@ impl SessionStore for Model {
                 };
                 SessionAuthentication::new(r.auth_time_ms, scope)
             });
-        ready(Ok(found))
+        ready(match self.authentication_error {
+            Some(e) => Err(e),
+            None => Ok(found),
+        })
     }
 
     fn assign_session_scope(
