@@ -10,7 +10,7 @@ use std::thread::{self, Thread};
 use std::time::Duration;
 
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundRequest, OutboundResponse,
+    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
 };
 use fandhe_auth_minimal_host::{
     INITIAL_TIME_LIMIT, OutboundCase, OutboundReport, OutboundSettings, OutboundViolation,
@@ -57,6 +57,8 @@ enum Mutation {
     TimeoutAsOtherKind,
     NeverResolves,
     AlwaysTimeout,
+    ResendsOnTimeout,
+    RewritesStatus,
 }
 
 struct Mutant {
@@ -82,6 +84,19 @@ impl OutboundHttp for Mutant {
                 Err(OutboundError::Timeout) => Err(OutboundError::Unavailable),
                 other => other,
             },
+            // `inner` の打ち切り時間は半分にしてあり、2 回の合計が設定の時間になる。
+            Mutation::ResendsOnTimeout => {
+                let again = OutboundRequest::new(OutboundMethod::Get, req.url().to_owned());
+                match self.inner.send(req).await {
+                    Err(OutboundError::Timeout) => self.inner.send(again).await,
+                    other => other,
+                }
+            }
+            Mutation::RewritesStatus => self
+                .inner
+                .send(req)
+                .await
+                .map(|_| OutboundResponse::new(201, Vec::new(), SecretString::new(""))),
         }
     }
 }
@@ -90,6 +105,9 @@ fn run_mutant(mutation: Mutation) -> OutboundReport {
     block_on(run_outbound_contract(move |settings| {
         let settings = match mutation {
             Mutation::IgnoresTimeLimit => settings.clone().with_time_limit(Duration::from_secs(30)),
+            Mutation::ResendsOnTimeout => {
+                settings.clone().with_time_limit(settings.time_limit() / 2)
+            }
             _ => settings.clone(),
         };
         Mutant {
@@ -176,4 +194,23 @@ fn always_timing_out_is_detected() {
     for case in TIMEOUT_CASES {
         assert!(failures.contains(&(case, OutboundViolation::TimedOutTooEarly)));
     }
+}
+
+#[test]
+fn resending_on_timeout_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::ResendsOnTimeout).failures(),
+        expected(
+            &[OutboundCase::SilentAfterRequest],
+            OutboundViolation::RequestCount
+        )
+    );
+}
+
+#[test]
+fn rewriting_the_status_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::RewritesStatus).failures(),
+        expected(&[OutboundCase::Success], OutboundViolation::WrongStatus)
+    );
 }
