@@ -60,9 +60,10 @@ impl RevocationStore for Model {
 
     fn revoke_principal_sessions_with_notice(
         &self,
-        _: Recorded<PrincipalSessionsRevocation>,
+        revocation: Recorded<PrincipalSessionsRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let (r, _) = revocation.into_parts();
+        ready(self.end_other_sessions(r.principal(), r.keep_session(), r.at_ms()))
     }
 
     fn revoke_credential_with_notice(

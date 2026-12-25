@@ -1,8 +1,8 @@
-//! 領域「認証セッション」の一覧の範囲の契約テストの本体（TASK-231 1/8。SESS-37・SESS-36）。
+//! 領域「認証セッション」の一覧の契約テストの本体（TASK-231 1/8・3/8。SESS-37・SESS-36）。
 //!
-//! `insert_session` で作った行を失効させ、`list_principal_sessions` に本人の有効な行だけが出ることを戻り値で確かめる。
+//! `list_principal_sessions` の戻り値で、本人の有効な行だけが出ることと、各項目の時刻・操作中の印を確かめる。
 //! 一覧の行は識別子を持たず並び順も契約に無いため、作成時刻で行を見分けて整列して比べる。
-//! 無操作の期限（SESS-19）・復旧セッションの除外・一覧の項目は見ない（未決と後続の段）。
+//! 無操作の期限（SESS-19）・復旧セッションの除外は見ない（未決）。
 //! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・セッション ID・本人を出さない（SECR-23〜27）。
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-36`・`SESS-37` の確定にも数えない（ACPT-7）。
 
@@ -29,10 +29,16 @@ const AFTER_REVOKE: i64 = 8_000;
 /// 期限切れにする行の絶対期限。照会の時刻をここに置く。
 const SHORT_EXPIRES: i64 = 10_000;
 const EXPIRES: i64 = 3_600_000;
+/// 延長の時刻。他の本人の値を小さくして、本人の延長が他の本人へ漏れると値が変わるようにする。
+const TOUCHED_A: i64 = 601_000;
+const TOUCHED_OTHER: i64 = 301_000;
+/// 延長の後の照会の時刻。
+const LISTED: i64 = 1_203_000;
 const TAG: u8 = 0xE9;
 
-/// 一覧の範囲の契約のケース表（SESS-37・SESS-36）。
-/// [0] 本人の有効な行だけが出る、[1] 操作中の印は本人の有効な行だけに付く、[2] 他のセッションの失効の後は 1 件だけ残る。
+/// 一覧の契約のケース表（SESS-37・SESS-36）。
+/// [0] 本人の有効な行だけが出る、[1] 操作中の印は本人の有効な行だけに付く、[2] 他のセッションの失効の後は 1 件だけ残る、
+/// [3] 各項目の作成時刻・最後の操作の時刻・操作中の印。
 pub fn session_list_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore + RevocationStore + SessionValueHashSource,
@@ -49,6 +55,10 @@ where
         Case {
             id: "SESS-36/revoking-others-leaves-one",
             run: revoking_others::<S>,
+        },
+        Case {
+            id: "SESS-37/item-times-and-current-mark",
+            run: item_values::<S>,
         },
     ]
 }
@@ -220,5 +230,65 @@ where
         let after = [(CREATED_A, true)];
         expect(store, &p, Some(&keep), AFTER_REVOKE, &after, "after").await?;
         expect(store, &q, None, AFTER_REVOKE, &OTHER_VALID, "other after").await
+    })
+}
+
+/// 一覧の（作成時刻, 最後の操作の時刻, 操作中の印）を整列したものが `want` と一致すること。
+async fn expect_items<S: SessionStore>(
+    store: &S,
+    who: &PrincipalId,
+    current: Option<&SessionId>,
+    now_ms: i64,
+    want: &[(i64, i64, bool)],
+    stage: &str,
+) -> Result<(), String> {
+    let rows = store
+        .list_principal_sessions(who, current, now_ms)
+        .await
+        .map_err(|_| format!("{stage}: list failed"))?;
+    let mut got: Vec<(i64, i64, bool)> = rows
+        .iter()
+        .map(|r| (r.created_at_ms(), r.last_active_at_ms(), r.is_current()))
+        .collect();
+    got.sort_unstable();
+    if got != want {
+        return Err(format!(
+            "{stage}: unexpected items: got {}, want {}",
+            got.len(),
+            want.len()
+        ));
+    }
+    Ok(())
+}
+
+fn item_values<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore + RevocationStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let a = login(store, 3, P, CREATED_A, EXPIRES).await?;
+        let b = login(store, 3, P, CREATED_B, EXPIRES).await?;
+        let other = login(store, 3, Q, CREATED_OTHER, EXPIRES).await?;
+        let (p, q) = (principal(3, P)?, principal(3, Q)?);
+
+        let before = [(CREATED_A, CREATED_A, false), (CREATED_B, CREATED_B, true)];
+        expect_items(store, &p, Some(&b), BEFORE, &before, "items before touch").await?;
+
+        for (id, at) in [(&a, TOUCHED_A), (&other, TOUCHED_OTHER)] {
+            store
+                .touch_session(id, at)
+                .await
+                .map_err(|_| "touch not ok".to_owned())?;
+        }
+
+        // 操作中の行と最後に操作した行が違う場合と、同じ場合の両方を見る。
+        let current_b = [(CREATED_A, TOUCHED_A, false), (CREATED_B, CREATED_B, true)];
+        let stage = "items after touch";
+        expect_items(store, &p, Some(&b), LISTED, &current_b, stage).await?;
+        let current_a = [(CREATED_A, TOUCHED_A, true), (CREATED_B, CREATED_B, false)];
+        let stage = "items after touch, current touched";
+        expect_items(store, &p, Some(&a), LISTED, &current_a, stage).await?;
+        let others = [(CREATED_OTHER, TOUCHED_OTHER, false)];
+        expect_items(store, &q, None, LISTED, &others, "items of other").await
     })
 }

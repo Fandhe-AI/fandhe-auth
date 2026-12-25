@@ -216,7 +216,7 @@ pub(crate) enum SessionRouteKind {
 }
 
 impl SessionAuthError {
-    /// 「認証なし」の要求に当てる状態コード（`SESS-5`・`SESS-27`・`SESS-44`）。応答を返す実行は組込み先。
+    /// 「認証なし」の要求に当てる状態コード（`SESS-5`・`SESS-27`・`SESS-28`・`SESS-44`）。応答を返す実行は組込み先。
     ///
     /// 保存先の失敗は「認証なし」と扱わず `None`。`None` を成功と読まない（応答の形は `AVLB-22`）。
     // TODO(TASK-217): `screen_access` の `SessionState`・`AccessDecision` との関係（まとめるか変換するか）を決める。

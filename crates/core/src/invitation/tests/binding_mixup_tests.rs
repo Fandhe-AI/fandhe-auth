@@ -1,11 +1,12 @@
 //! 結び付けの取り違えを各 100 件流し、成功 0 件を確かめる試験（#415・`TASK-246` の 5/6。`LIFE-9`・`THRT-25`）。
 //! 〔仮想〕の単体試験で、`LIFE-9` の確定の範囲を広げない（`ACPT-7`）。値は実行時に生成する（`SECR-23`）。
 //! 試験内の `==` は仮の store の比較で、本番の照合（ハッシュ・比較）は組込み先の担当（`DPOL-47`・`TASK-718`）。
-//! 完了の入口は `TASK-247` で未実装のため、ここでは印が得られないことまでを確かめる。ブラウザの試験は #416。
+//! 完了の確定の段は `invitation::finish` にあるがハンドラと検証の配線は `TASK-247` で未実装のため、ここでは印が得られないことまでを確かめる。ブラウザの試験は #416。
 
 use core::cell::Cell;
 use std::collections::HashSet;
 
+use crate::db_contract::WebauthnStateId;
 use crate::invitation::InviteInvalid;
 use crate::invitation::binding::{
     BindingMatch, BindingRejectReason, RegistrationBinding, RegistrationBindingError,
@@ -18,6 +19,10 @@ const N: usize = 100;
 // 試験用の値。有効時間の本番の値は TASK-250 の担当。
 const EXP: i64 = 5_000;
 const NOW: i64 = 1_000;
+
+fn sid() -> WebauthnStateId {
+    WebauthnStateId::new(vec![1]).unwrap()
+}
 
 /// 添字から決まる、互いに異なる値（英小文字 32 文字の後ろに 4 桁の添字を連結する）。
 fn binding_value(i: usize) -> SecretString {
@@ -56,6 +61,7 @@ impl RegistrationStateLookup for CompletionLookup<'_> {
             Some(_) => BindingMatch::Mismatched,
         };
         Ok(RegistrationStateRecord::Found(RegistrationStateView::new(
+            sid(),
             s.kind,
             RegistrationStateUse::Unused,
             m,
@@ -107,7 +113,7 @@ fn own_binding_passes() {
     for i in 0..N {
         let l = lookup(&st, i);
         let v = binding_value(i);
-        if RegistrationBinding::verify(Some(&v), &l, NOW).is_ok() {
+        if RegistrationBinding::verify(&sid(), Some(&v), &l, NOW).is_ok() {
             ok += 1;
         }
         assert_eq!(l.calls.get(), 1);
@@ -122,7 +128,7 @@ fn no_binding_never_completes() {
     let (mut tried, mut ok, mut calls) = (0, 0, 0);
     for i in 0..N {
         let l = lookup(&st, i);
-        let r = RegistrationBinding::verify(None, &l, NOW);
+        let r = RegistrationBinding::verify(&sid(), None, &l, NOW);
         tried += 1;
         ok += usize::from(r.is_ok());
         assert!(is_invalid(&r));
@@ -144,7 +150,7 @@ fn unstored_binding_never_completes() {
     for i in 0..N {
         let l = lookup(&st, i);
         let v = binding_value(i);
-        let r = RegistrationBinding::verify(Some(&v), &l, NOW);
+        let r = RegistrationBinding::verify(&sid(), Some(&v), &l, NOW);
         tried += 1;
         ok += usize::from(r.is_ok());
         assert!(is_invalid(&r));
@@ -162,7 +168,7 @@ fn other_start_binding_never_completes() {
         for i in 0..N {
             let l = lookup(&st, i);
             let other = binding_value((i + shift) % N);
-            let r = RegistrationBinding::verify(Some(&other), &l, NOW);
+            let r = RegistrationBinding::verify(&sid(), Some(&other), &l, NOW);
             tried += 1;
             ok += usize::from(r.is_ok());
             assert!(is_invalid(&r));
@@ -181,7 +187,7 @@ fn add_credential_state_never_completes_invite() {
     for i in 0..N {
         let l = lookup(&st, i);
         let v = binding_value(i);
-        let r = RegistrationBinding::verify(Some(&v), &l, NOW);
+        let r = RegistrationBinding::verify(&sid(), Some(&v), &l, NOW);
         tried += 1;
         ok += usize::from(r.is_ok());
         assert!(is_invalid(&r));
@@ -191,7 +197,7 @@ fn add_credential_state_never_completes_invite() {
     // 陽性対照: 種類だけを招待用にすると通る。
     let inv = starts(RegistrationStateKind::InviteRegistration);
     let l = lookup(&inv, 0);
-    assert!(RegistrationBinding::verify(Some(&binding_value(0)), &l, NOW).is_ok());
+    assert!(RegistrationBinding::verify(&sid(), Some(&binding_value(0)), &l, NOW).is_ok());
 }
 
 // THRT-25: 取り違えの拒否は InviteInvalid の 1 種類で、理由も照会の失敗も運ばない。
@@ -204,9 +210,9 @@ fn mixups_collapse_to_single_kind() {
         let v = binding_value(i);
         let o = binding_value((i + 1) % N);
         for r in [
-            RegistrationBinding::verify(None, &lookup(&inv, i), NOW),
-            RegistrationBinding::verify(Some(&o), &lookup(&inv, i), NOW),
-            RegistrationBinding::verify(Some(&v), &lookup(&add, i), NOW),
+            RegistrationBinding::verify(&sid(), None, &lookup(&inv, i), NOW),
+            RegistrationBinding::verify(&sid(), Some(&o), &lookup(&inv, i), NOW),
+            RegistrationBinding::verify(&sid(), Some(&v), &lookup(&add, i), NOW),
         ] {
             assert!(is_invalid(&r));
             assert_eq!(format!("{r:?}"), "Err(RegistrationBindingError)");
