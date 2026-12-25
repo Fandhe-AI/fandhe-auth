@@ -4,10 +4,13 @@
 //! 参照実装の経路で実際に使う値（実経路）と、登録するだけの値（代役）を分けて数え、実経路が 0 件の段があれば失敗にする。
 //! 代役は走査の針になるだけで、保管や包みの経路の確認ではない。段・型の名前は仮称（`LIB-15`）。
 //! 集めた登録簿は `scan_ops_dump` で運用の後の DB 全体のダンプに掛け、`is_clean` で判定する（3/8。SECR-6・AAUD-30）。
+//! KEK と DB パスワードは `table_rows`・`scan_tables` で表の行に限っても確かめる（4/8）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
+#[cfg(unix)]
+use super::outbox_proc::unhex;
 use super::rand_secret;
 use super::storage_dump::STAGE as STORAGE_STAGE;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
@@ -16,13 +19,14 @@ use fandhe_auth_it_harness::secret_scan::{
 };
 use fandhe_auth_secret::SecretString;
 use ring::pkcs8::Document;
-use ring::rand::SystemRandom;
+use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING as KEY_ALG, EcdsaKeyPair};
 
 /// `ring` の P-256 の PKCS#8 の中のスカラーの先頭位置。正しさは `signing_scalar_matches` で毎回確かめる。
 pub const SCALAR_OFFSET: usize = 36;
 const SCALAR_LEN: usize = 32;
 const PUBLIC_LEN: usize = 65;
+const KEK_LEN: usize = 32;
 
 /// 段。準備と、運用の試験の 5 つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -121,6 +125,13 @@ impl OpsCollector {
         value
     }
 
+    /// KEK の代役を生のバイト列で作って登録する（符号化して保存した値にも針が当たる）。
+    pub fn issue_kek(&mut self, stage: OpsStage) {
+        let mut key = [0u8; KEK_LEN];
+        SystemRandom::new().fill(&mut key).expect("random");
+        self.stand_in_bytes(stage, RegistryKind::Kek, &key);
+    }
+
     /// 署名鍵の代役を 1 世代作り、PKCS#8 の全文とスカラーを別々に登録する。
     pub fn issue_signing_key(&mut self, stage: OpsStage) {
         let document = new_pkcs8();
@@ -208,4 +219,71 @@ pub fn is_clean(c: &CheckedScan, dump_len: usize) -> bool {
         && m.jwt_matches() == 0
         && m.total_matches() == 0
         && c.exit_code() == 0
+}
+
+/// プレーンのダンプを `COPY` のブロックごとの (`schema.table`, 行) に分ける。
+///
+/// 終端の欠け・読めない見出し・表が 0 個・同じ表が 2 回は `None`。行が 0 件の表も返す。
+pub fn table_rows(dump: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    let mut tables: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut open: Option<(String, Vec<u8>)> = None;
+    for line in dump.split_inclusive(|b| *b == b'\n') {
+        let text = line.strip_suffix(b"\n").unwrap_or(line);
+        match open.take() {
+            Some(table) if text == b"\\." => tables.push(table),
+            Some((name, mut rows)) => {
+                rows.extend_from_slice(line);
+                open = Some((name, rows));
+            }
+            None => {
+                let head = text
+                    .strip_prefix(b"COPY ")
+                    .and_then(|t| t.strip_suffix(b" FROM stdin;"));
+                if let Some(head) = head {
+                    let (name, _) = std::str::from_utf8(head).ok()?.split_once(" (")?;
+                    open = Some((name.to_owned(), Vec::new()));
+                }
+            }
+        }
+    }
+    let names: HashSet<&str> = tables.iter().map(|t| t.0.as_str()).collect();
+    let complete = open.is_none() && !tables.is_empty() && names.len() == tables.len();
+    complete.then_some(tables)
+}
+
+/// KEK と DB パスワードだけを、種類と段を保って写す。どちらかの種類が 0 件なら `None`。
+#[cfg(unix)]
+pub fn kek_and_db_password(registry: &ValueRegistry) -> Option<ValueRegistry> {
+    const KINDS: [RegistryKind; 2] = [RegistryKind::Kek, RegistryKind::DbPassword];
+    let mut picked = ValueRegistry::new();
+    for e in registry
+        .entries()
+        .iter()
+        .filter(|e| KINDS.contains(&e.kind()))
+    {
+        let bytes = unhex(e.hex_value().expose())?;
+        picked.record_bytes(e.kind(), e.stage(), &bytes).ok()?;
+    }
+    KINDS
+        .iter()
+        .all(|k| picked.entries().iter().any(|e| e.kind() == *k))
+        .then_some(picked)
+}
+
+/// KEK と DB パスワードを表の行に掛ける（SECR-6）。面の順は `rows` と同じ。種類が欠ければ `None`。
+///
+/// 空の表は許す。全ての表が空の場合は、呼び出し元が `is_clean` に行の合計バイト数を渡して落とす。
+#[cfg(unix)]
+pub fn scan_tables(registry: &ValueRegistry, rows: &[(String, Vec<u8>)]) -> Option<CheckedScan> {
+    let picked = kek_and_db_password(registry)?;
+    let plan = ScanPlan {
+        expected_stages: vec![OpsStage::Setup.stage(), OpsStage::KeyUpdate.stage()],
+        expected_surfaces: vec![SurfaceKind::DbDump],
+        registry_path: None,
+    };
+    let surfaces: Vec<Surface> = rows
+        .iter()
+        .map(|(_, r)| Surface::bytes(SurfaceKind::DbDump, r.clone()).allow_empty())
+        .collect();
+    Some(checked_scan(&picked, &plan, &surfaces, &builtin_control()))
 }
