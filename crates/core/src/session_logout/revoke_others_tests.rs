@@ -286,6 +286,7 @@ fn a_store_that_reaches_other_principals_is_detected() {
     assert!(got.current_kept == TRIALS && got.other_principal_kept == 0);
 }
 
+// SESS-28・AUDB-16: 本人と操作中を指定し、渡した時刻で失効の記録を 1 回だけ呼ぶ。
 #[test]
 fn calls_the_contract_once_for_the_current_principal_and_session() {
     let model = Model::default();
@@ -304,6 +305,7 @@ fn calls_the_contract_once_for_the_current_principal_and_session() {
     assert!(recorder.other_count() == 0, "no other operation");
 }
 
+// SESS-28: 失効させる他のセッションが無くても成功し、操作中は残る。
 #[test]
 fn nothing_left_to_revoke_is_still_ok() {
     let model = Model::default();
@@ -373,6 +375,7 @@ const STORE_ERRORS: [StoreError; 3] = [
     StoreError::Rejected(Rejection::AlreadyConsumed),
 ];
 
+// AUDB-28・AUDB-30: 照会の失敗は失敗のまま返し、何も失効させない。
 #[test]
 fn a_failed_scope_lookup_revokes_nothing() {
     for error in STORE_ERRORS {
@@ -388,6 +391,7 @@ fn a_failed_scope_lookup_revokes_nothing() {
     }
 }
 
+// AUDB-28・AUDB-30: 失効の失敗は成功にせず、再試行しない。
 #[test]
 fn a_failed_revocation_stays_a_failure_without_retry() {
     for error in STORE_ERRORS {

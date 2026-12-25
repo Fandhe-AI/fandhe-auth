@@ -5,7 +5,7 @@
 //! 操作中を残して本人の他の全セッションを失効させる入口は [`revoke_other_sessions`]（`SESS-28`）。
 //! 認証 Cookie の消去は指示（[`ClearSessionCookie`]）だけを返し、消去の値の組み立てと応答は持たない。
 //! HTTP は受けず、CSRF の検査も持たない。
-//! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。置いただけで `SESS-27` を満たしたことにはならない（`ACPT-7`）。
+//! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。置いただけで `SESS-27`・`SESS-28` を満たしたことにはならない（`ACPT-7`）。
 
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, PrincipalSessionsRevocation, Recorded, RevocationStore,
