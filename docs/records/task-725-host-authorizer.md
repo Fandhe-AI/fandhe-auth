@@ -174,3 +174,20 @@
 ## 判定
 
 （人が記入する。）
+
+## 追記（2026-12-25。#7174。上の文は記録した時点のもので、書き換えない）
+
+拒否の理由の監査への受け渡し（`HOST-15`・`HOST-13`）は `crates/core/src/host_authorizer/audit.rs` の `run_admin_operation_recorded` に置いた。関門の拒否のときだけ `record_attempt` で 1 回送り、記録の成否は外向きの結果と分けて返す（`HOST-12`）。
+本番の呼び出し箇所はまだ無く（`TASK-263`）、`HOST-15` を満たしたとは数えない。公開の `authorize_admin_action` を crate の外から直接使った拒否は、この道では記録されない。
+種別と語の扱いは `task-724-auth-event-sink.md` の同じ日の追記。
+
+| コマンド | 終了コード | 結果 |
+|---|---|---|
+| `cargo test -p fandhe-auth-core --locked --lib host_authorizer` | 0 | 103 passed・0 failed |
+| `cargo test -p fandhe-auth-core --locked --doc` | 0 | 375 passed・0 failed |
+| `make build`・`make lint`・`make check` | 0 | 指摘 0 |
+| `make test` | 0 | 402 件の `test result` の合計で 6181 passed・0 failed |
+| `make pid-exits`・`make secret-scan` | 0 | 違反 0 |
+| `make api-diff` | 2 | 未検証（`cargo-public-api` が無い） |
+
+ゲートの通過は「このコマンドがこの範囲で通った」証拠で、行の「確定」ではない（`ACPT-7`）。

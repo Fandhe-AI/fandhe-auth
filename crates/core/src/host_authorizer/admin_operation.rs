@@ -4,8 +4,8 @@
 //! 状態を変える側を呼ばない（fail-closed）。結果は副作用の戻り値だけで、持ち運べる「承認済み」の値は返さない。
 //! 外向きの拒否は理由を区別しない 1 種類（HOST-15・THRT-25）。
 //!
-//! 作らないもの: 承認の証拠の型、再認証の窓の判定（TODO(TASK-238)）、資格情報の種別の判別（TODO(TASK-781)・TODO(TASK-457)）、
-//! 監査への受け渡し（TODO(TASK-724)）。渡された `bool` が事実かは本体で確かめられない。
+//! 作らないもの: 承認の証拠の型、再認証の窓の判定（TODO(TASK-238)）、資格情報の種別の判別（TODO(TASK-781)・TODO(TASK-457)）。
+//! 拒否の監査への受け渡しは `audit`。渡された `bool` が事実かは本体で確かめられない。
 //! 名前・置き場は仮称で人の確認待ち（`D-2026-12-11-5` の (5)(c)。`ACPT-7`）。決まるまで `pub(crate)`。
 
 use core::fmt;
@@ -67,7 +67,7 @@ pub(crate) struct AdminOperationRefused {
 }
 
 impl AdminOperationRefused {
-    // TODO(TASK-724): 監査へ列挙子で渡す
+    /// 監査（`audit`）が列挙子のまま読む。
     pub(crate) fn reason(&self) -> AdminOperationRefusal {
         self.reason
     }

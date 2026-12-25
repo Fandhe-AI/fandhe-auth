@@ -12,11 +12,12 @@
 //! 認証方式の追加の種別は 7/10 で足した（欄は `TASK-768`）。API Key・TOTP の発行・失効・登録などの成功は `HOST-11` により契約の中で記録し、ここには置かない。
 //! 代替アダプターは `fake`（`#[cfg(test)]`。試験ビルドだけで、公開 API にも feature にも出さない）。
 //! 契約テストと記録の欠けの変異は `contract_tests`（`#[cfg(test)]`。`HOST-24`。TASK-724 9/10）。
-//! 扱わないもの: 発行の停止の 2 種と API Key の拒否・成功（`ApiKeyRejected`・`ApiKeyAccepted`）以外の `AuthEvent` の欄、`HostDeps`（`HOST-21`）。それらは `detail` 欄を持つ。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
+//! 管理操作の拒否の種別（`AdminActionRejected`。`HOST-15`）は欄を持つ（名前と語は仮称）。
+//! 扱わないもの: 発行の停止の 2 種・API Key の拒否と成功（`ApiKeyRejected`・`ApiKeyAccepted`）・`AdminActionRejected` 以外の `AuthEvent` の欄、`HostDeps`（`HOST-21`）。それらは `detail` 欄を持つ。`AAUD-30` の走査（`HOST-10` の操作の後半）も作らない。
 //! 契約の中で書く記録（`HOST-11`）は [`crate::db_contract::Recorded`] が受け持つ。
 //! この module があっても `HOST-10`〜`HOST-13` を満たしたことにはならない。
 //!
-//! 名前・置き場・種別の集合・`AuthEvent` の形（発行の停止の 2 種と API Key の拒否・成功は `detail` 欄を持ち、ほかは欄が無い）は提案で、人の確認待ち（ACPT-7）。
+//! 名前・置き場・種別の集合・`AuthEvent` の形（発行の停止の 2 種・API Key の拒否と成功・管理操作の拒否は `detail` 欄を持ち、ほかは欄が無い）は提案で、人の確認待ち（ACPT-7）。
 //!
 //! # 使い方（組込み先向け。#5283）
 //!
@@ -67,15 +68,17 @@ use std::fmt;
 use std::future::Future;
 
 pub use crate::api_key::ApiKeyEventDetail;
+pub use crate::host_authorizer::audit::AdminActionEventDetail;
 pub use crate::status_observer::{HaltEventDetail, InstanceId};
 pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 
 /// 送る内容の型。本体が所有する（`HOST-10`）。
 ///
 /// 種別の集合は提案で、人の確認待ち（ACPT-7）。出典は各列挙子の doc。
-/// `HOST-11` により契約の中で記録する本人の作成（`LIFE-15`）・連結・解除・方式の発行・失効・登録の成功と、spec に種別名の無い管理操作の拒否（`HOST-15`）は入れない。
+/// `HOST-11` により契約の中で記録する本人の作成（`LIFE-15`）・連結・解除・方式の発行・失効・登録の成功は入れない。
+/// 管理操作の拒否（`HOST-15`）は `AdminActionRejected` の 1 種類にまとめる（`D-2026-12-22-7` の (3)(n)。種別名は仮称）。
 ///
-/// 発行の停止の 2 種は欄 `detail`（`HaltEventDetail`）、`ApiKeyRejected`・`ApiKeyAccepted` は欄 `detail`（`ApiKeyEventDetail`。`AMTH-22`・`AAUD-42`）を持つ。ほかの列挙子は欄を持たない。どの列挙子も `#[non_exhaustive]` で crate の外から作れず、パターンは `..` が要るため、欄の追加は外の利用側のコードを壊さない（互換を保つ追加。`LIB-22`）。欄は追跡先の TASK で足す。
+/// 発行の停止の 2 種は欄 `detail`（`HaltEventDetail`）、`ApiKeyRejected`・`ApiKeyAccepted` は欄 `detail`（`ApiKeyEventDetail`。`AMTH-22`・`AAUD-42`）、`AdminActionRejected` は欄 `detail`（`AdminActionEventDetail`）を持つ。ほかの列挙子は欄を持たない。どの列挙子も `#[non_exhaustive]` で crate の外から作れず、パターンは `..` が要るため、欄の追加は外の利用側のコードを壊さない（互換を保つ追加。`LIB-22`）。欄は追跡先の TASK で足す。
 /// 欄は `HOST-13` の「含めてよい項目」に限り、秘密値の型・任意の `String`・JSON を持たない。識別子・理由コードは列挙された型で持つ（`SECR-23`）。
 /// 直列化・表示は実装しない。`Debug`（手書き）は列挙子名だけを出す。
 ///
@@ -107,6 +110,7 @@ pub use attempt::{AttemptOutcome, RefusedOutcome, record_attempt};
 ///         AuthEvent::DeliveredCodeSendRequested { .. } => 14,
 ///         AuthEvent::DeliveredCodeRejected { .. } => 15,
 ///         AuthEvent::ApiKeyAccepted { .. } => 16,
+///         AuthEvent::AdminActionRejected { .. } => 17,
 ///     }
 /// }
 /// ```
@@ -243,6 +247,11 @@ pub enum AuthEvent {
     // TODO(#7175): 本人の内部 ID・理由コードの欄
     #[non_exhaustive]
     DeliveredCodeRejected {},
+    /// 管理者の 5 操作の拒否（`HOST-13`・`HOST-15`・`HOST-16`）。失敗の試行。
+    ///
+    /// 欄は操作・理由の語・時刻。操作者と対象の識別子は置かない（置き方は人の確認待ち）。種別名と語は仮称。
+    #[non_exhaustive]
+    AdminActionRejected { detail: AdminActionEventDetail },
 }
 
 /// `Debug` は列挙子名だけを出す（欄の値を出さない。`SECR-23`）。
@@ -266,6 +275,7 @@ impl fmt::Debug for AuthEvent {
             Self::DeliveredCodeSendRequested { .. } => "DeliveredCodeSendRequested",
             Self::DeliveredCodeRejected { .. } => "DeliveredCodeRejected",
             Self::ApiKeyAccepted { .. } => "ApiKeyAccepted",
+            Self::AdminActionRejected { .. } => "AdminActionRejected",
         })
     }
 }
@@ -347,7 +357,7 @@ pub trait AuthEventSink: Send + Sync {
 mod tests {
     use super::*;
 
-    fn all_events() -> [AuthEvent; 17] {
+    fn all_events() -> [AuthEvent; 18] {
         [
             AuthEvent::Rejected {},
             AuthEvent::CounterRegression {},
@@ -374,6 +384,9 @@ mod tests {
             AuthEvent::ApiKeyAccepted {
                 detail: ApiKeyEventDetail::sample(),
             },
+            AuthEvent::AdminActionRejected {
+                detail: AdminActionEventDetail::sample(),
+            },
         ]
     }
 
@@ -398,6 +411,7 @@ mod tests {
             AuthEvent::TotpRejected {} => "AMTH-22/AMTH-3",
             AuthEvent::DeliveredCodeSendRequested {} => "HOST-13/AMTH-11",
             AuthEvent::DeliveredCodeRejected {} => "AMTH-22/AMTH-9",
+            AuthEvent::AdminActionRejected { .. } => "HOST-13/HOST-15",
         }
     }
 
@@ -433,6 +447,7 @@ mod tests {
             "DeliveredCodeSendRequested",
             "DeliveredCodeRejected",
             "ApiKeyAccepted",
+            "AdminActionRejected",
         ]) {
             assert_eq!(format!("{e:?}"), name);
             assert_eq!(format!("{e:#?}"), name);
