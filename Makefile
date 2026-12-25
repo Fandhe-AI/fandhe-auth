@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help scan-report jwt-accept doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps core-deps secret-deps core-calls db-deps sign-deps plugin-sdk db-writes storage-api sql-embed secret-expose set-cookie console-iso no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry deny-settings crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count spec-check
+.PHONY: help scan-report jwt-accept doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps core-deps secret-deps core-calls db-deps sign-deps plugin-sdk db-writes storage-api sql-embed secret-expose set-cookie console-iso ops-impl no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry deny-settings crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count spec-check
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -108,6 +108,10 @@ set-cookie: ## Set-Cookie を組み立てる箇所が認証 Cookie の発行と�
 # console-iso は暫定の名前（人が確定する）。TASK-239 1/4〜3/4・SESS-41・SESS-42。check から呼ばれる。
 console-iso: ## console 固有の表・stub への依存と会話 session の識別子との混同が無い（0 件）ことの走査（TASK-239 1/4〜3/4・SESS-41・SESS-42。発見的。自己試験つき。検査のみ）。直接: scripts/check-console-iso.sh
 	@scripts/check-console-iso.sh
+
+# ops-impl は暫定の名前（人が確定する）。TASK-719 4/6・LIB-18。check には結線していない。
+ops-impl: ## 運用の実装（配備・監視・SQL・常駐など）が本体の repo に無いことの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-ops-impl.sh
+	@scripts/check-ops-impl.sh
 
 # no-vendored は暫定の名前（人が確定する）。DPOL-13・TASK-667。lint からも呼ばれる。
 no-vendored: ## openssl-sys の vendored の検査（合否は本番メンバーの normal・build 依存で、既定 feature と PROD_FEATURES で明示した feature だけ。全 feature の走査は参考（警告）。静的リンクを強いる設定の検出を含む。検査のみ）。直接: scripts/check-openssl-vendored.sh
