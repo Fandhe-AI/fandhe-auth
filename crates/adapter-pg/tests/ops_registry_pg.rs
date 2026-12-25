@@ -11,6 +11,8 @@ use std::collections::HashSet;
 use common::ops_registry::{OpsCollector, OpsStage, SCALAR_OFFSET, signing_scalar_matches};
 #[cfg(unix)]
 use common::ops_registry::{is_clean, scan_ops_dump, scan_plan};
+#[cfg(unix)]
+use common::outbox_proc::{hex, unhex};
 use common::rand_secret;
 use common::storage_dump::STAGE as STORAGE_STAGE;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
@@ -52,27 +54,10 @@ fn entries(r: &ValueRegistry) -> Vec<(RegistryKind, &str, &str)> {
         .collect()
 }
 
-/// 登録簿の 16 進の欄を元のバイト列に戻す。
-#[cfg(unix)]
-fn decode_hex(hex: &str) -> Vec<u8> {
-    hex.as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let pair = std::str::from_utf8(pair).expect("hex");
-            u8::from_str_radix(pair, 16).expect("hex")
-        })
-        .collect()
-}
-
-#[cfg(unix)]
-fn to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// `bytea` の 16 進で出る形の SHA-256。失敗の文言に値が出ないよう、バイト列のまま計算する。
 #[cfg(unix)]
 fn sha256_hex(bytes: &[u8]) -> String {
-    to_hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
+    hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
 }
 
 /// `dump` の写しに `value` を `form` の形で 1 行足す。
@@ -85,7 +70,7 @@ fn leaked(dump: &[u8], value: &[u8], form: Form) -> Vec<u8> {
             .replace('_', "/")
             .into_bytes(),
         Form::Base64Url => common::base64url(value).into_bytes(),
-        Form::Hex => to_hex(value).into_bytes(),
+        Form::Hex => hex(value).into_bytes(),
     };
     [dump, b"\n", &encoded, b"\n"].concat()
 }
@@ -188,7 +173,7 @@ fn a_dump_without_values_is_clean() {
     assert!(is_clean(&checked, dump.len()), "{}", checked.summary());
 
     for e in run.registry.entries() {
-        let hash = sha256_hex(&decode_hex(e.hex_value().expose()));
+        let hash = sha256_hex(&unhex(e.hex_value().expose()).expect("hex"));
         dump.extend_from_slice(format!("\\x{hash}\n").as_bytes());
     }
     let len = dump.len();
@@ -210,7 +195,7 @@ fn a_leaked_value_is_detected_in_every_form() {
             .entries()
             .iter()
             .find(|e| e.stage().as_str() == stage.label())
-            .map(|e| decode_hex(e.hex_value().expose()))
+            .map(|e| unhex(e.hex_value().expose()).expect("hex"))
             .expect("value of stage");
         for form in Form::ALL {
             assert_detected(&run.registry, clean, &value, form);
@@ -221,7 +206,7 @@ fn a_leaked_value_is_detected_in_every_form() {
         .entries()
         .iter()
         .find(|e| e.kind() == RegistryKind::SigningKeyScalar)
-        .map(|e| decode_hex(e.hex_value().expose()))
+        .map(|e| unhex(e.hex_value().expose()).expect("hex"))
         .expect("scalar");
     assert_detected(&run.registry, clean, &scalar, Form::Hex);
 }
@@ -400,7 +385,7 @@ mod docker {
                 e.stage().as_str() == OpsStage::KeyUpdate.label()
                     && e.kind() == RegistryKind::RefreshToken
             })
-            .map(|e| decode_hex(e.hex_value().expose()))
+            .map(|e| unhex(e.hex_value().expose()).expect("hex"))
             .expect("refresh of key update");
         for form in Form::ALL {
             assert_detected(&run.registry, &bytes, &probe, form);
@@ -429,7 +414,7 @@ mod docker {
                     )
                 })
                 .filter(|e| {
-                    let hash = sha256_hex(&decode_hex(e.hex_value().expose()));
+                    let hash = sha256_hex(&unhex(e.hex_value().expose()).expect("hex"));
                     dump.windows(hash.len()).any(|w| w == hash.as_bytes())
                 })
                 .count();
