@@ -48,6 +48,26 @@ impl Rng for FailingRng {
 
 pub(crate) const EXPIRY: i64 = 10_000;
 
+/// 期限の試験で使うセッションの作成時刻。
+pub(super) const CREATED_AT: i64 = 1_700_000_000_000;
+
+/// 期限からの差（ミリ秒）。負だけが有効。
+pub(super) const OFFSETS: [i64; 5] = [-1_000, -1, 0, 1, 1_000];
+
+/// `expiry` の前後の照会で受理された差と、期待した本人の受理でも `Invalid` でもない件数。
+pub(super) fn probe(model: &Model, value: &SecretString, expiry: i64) -> (Vec<i64>, usize) {
+    let mut accepted = Vec::new();
+    let mut unexpected = 0;
+    for offset in OFFSETS {
+        match authenticated_at(model, value, expiry + offset) {
+            Ok(principal) if principal == person(1) => accepted.push(offset),
+            Err(SessionAuthError::Invalid) => {}
+            _ => unexpected += 1,
+        }
+    }
+    (accepted, unexpected)
+}
+
 /// 本番の検査（`from_config`）を通した長さ。
 pub(crate) fn lifetime_of_ms(millis: u64) -> SessionAbsoluteLifetime {
     let config = AuthConfig::new().with_session_absolute_lifetime(Duration::from_millis(millis));
@@ -252,6 +272,13 @@ impl Model {
         let rows = self.rows.lock().unwrap();
         let row = rows.iter().find(|r| r.id.expose() == id.expose());
         row.expect("row").expires_at_ms
+    }
+
+    /// 全ての行の期限を `delta_ms` ずらす（設定の変更を既存の行に当てる保存先の陰性対照）。
+    pub(super) fn shift_expiries(&self, delta_ms: i64) {
+        for r in self.rows.lock().unwrap().iter_mut() {
+            r.expires_at_ms += delta_ms;
+        }
     }
 
     /// 行の系譜 ID（行の順）。行数の確認にも使う。

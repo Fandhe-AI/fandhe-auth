@@ -13,6 +13,7 @@
 //! ヘッダの `jwk`・`jku`・`x5u`・`x5c` から取る口は置かない（SIGN-16）。`typ` は `alg` の次・`kid` の前に完全一致で照合する（TASK-351 の 3/6。SIGN-10・SIGN-14・SIGN-15）。範囲外: JWKS の解析・本番の口の実装（TODO(#436)）。
 //! クレームの段（TASK-353 の 5/8。`claims_stage`）: 署名の段を通ったペイロードの `iss`・`aud`・`exp` を照合する
 //! （`iss_mismatch`・`aud_mismatch`・`expired`。SIGN-5・SIGN-17）。`exp == now`（同じ秒の全ミリ秒）の拒否の境界は `exp_boundary_tests`（TASK-353 の 6/8）。
+//! ダミーの方式を足しても既存の 2 方式が変わらないことの試験（TASK-374 の 5/6。`SIGN-53`。`dummy_alg_tests`〔モック〕）。
 //! 導く構成との対照（TASK-353 の 7/8。`derived_allowlist_control_tests`）: 試験の中だけのモデルで、本番に導く経路は置かない（SIGN-6）。
 //! 検証部の間の一致（TASK-353 の 8/8。`cross_verifier_agreement_tests`）: client と同一の対照表で 78 組の判定を確かめる。下流の接続は TASK-371・ACPT-45。
 //! `typ` の取り違えの行列は `typ_confusion_tests`（SIGN-10。TASK-351 の 4/6）。外部の綴りの拒否の件数は `external_typ_tests`（SIGN-15。5/6）。
@@ -352,6 +353,8 @@ mod config_tests;
 mod cross_verifier_agreement_tests;
 #[cfg(test)]
 mod derived_allowlist_control_tests;
+#[cfg(test)]
+mod dummy_alg_tests;
 #[cfg(test)]
 mod encoding_negative_tests;
 #[cfg(test)]
