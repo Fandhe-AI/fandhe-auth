@@ -14,6 +14,7 @@ fn classify(k: u8) -> StoreError {
         6 => StoreError::Rejected(Rejection::AlreadyLinked),
         7 => StoreError::Rejected(Rejection::LastLoginMethod),
         8 => StoreError::Rejected(Rejection::Collision),
+        9 => StoreError::Rejected(Rejection::ActorNotAccepted),
         _ => StoreError::Unknown,
     }
 }
@@ -24,7 +25,7 @@ fn assert_plain<T: Copy + Send + Sync + 'static>() {}
 #[test]
 fn three_kinds_are_constructible_outside_crate() {
     assert_eq!(classify(0), StoreError::Retryable);
-    assert_eq!(classify(9), StoreError::Unknown);
+    assert_eq!(classify(10), StoreError::Unknown);
     assert_error::<StoreError>();
     assert_plain::<Rejection>();
 }
@@ -40,6 +41,7 @@ fn rejection_kinds_are_readable_outside_crate() {
         Rejection::AlreadyLinked,
         Rejection::LastLoginMethod,
         Rejection::Collision,
+        Rejection::ActorNotAccepted,
     ];
     for (i, w) in want.into_iter().enumerate() {
         let e = classify(u8::try_from(i + 1).unwrap());

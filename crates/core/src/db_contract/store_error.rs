@@ -103,6 +103,7 @@ pub enum StoreError {
 ///         Rejection::AlreadyLinked => 5,
 ///         Rejection::LastLoginMethod => 6,
 ///         Rejection::Collision => 7,
+///         Rejection::ActorNotAccepted => 8,
 ///     }
 /// }
 /// ```
@@ -139,6 +140,10 @@ pub enum Rejection {
     ///
     /// 再試行しない契約の結果（`AUDB-30`）。作り直すかは呼び出し元が決める（`TASK-414`）。値を運ばない。
     Collision,
+    /// 状態を変える台帳の記録を、actor なしか自動の actor で追記しようとした（`AUDB-68`。仮称）。
+    ///
+    /// DB の実装ではなく core の追記の入口が返す。再試行しない（`AUDB-30`）。値を運ばない。
+    ActorNotAccepted,
 }
 
 impl fmt::Display for Rejection {
@@ -153,6 +158,7 @@ impl fmt::Display for Rejection {
             Self::AlreadyLinked => "already linked",
             Self::LastLoginMethod => "last login method",
             Self::Collision => "collision",
+            Self::ActorNotAccepted => "actor not accepted",
         })
     }
 }
@@ -185,7 +191,7 @@ impl std::error::Error for StoreError {}
 mod tests {
     use super::*;
 
-    fn every_rejection() -> [Rejection; 8] {
+    fn every_rejection() -> [Rejection; 9] {
         // 網羅の match: 列挙子が増えるとここでコンパイルが止まる
         let probe = |r: Rejection| match r {
             Rejection::AlreadyRegistered
@@ -195,7 +201,8 @@ mod tests {
             | Rejection::CapacityReached
             | Rejection::AlreadyLinked
             | Rejection::LastLoginMethod
-            | Rejection::Collision => r,
+            | Rejection::Collision
+            | Rejection::ActorNotAccepted => r,
         };
         [
             probe(Rejection::AlreadyRegistered),
@@ -206,6 +213,7 @@ mod tests {
             probe(Rejection::AlreadyLinked),
             probe(Rejection::LastLoginMethod),
             probe(Rejection::Collision),
+            probe(Rejection::ActorNotAccepted),
         ]
     }
 
@@ -247,7 +255,7 @@ mod tests {
     #[test]
     fn variants_are_distinct() {
         let all = every_kind();
-        assert_eq!(all.len(), 10);
+        assert_eq!(all.len(), 11);
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a, b);
