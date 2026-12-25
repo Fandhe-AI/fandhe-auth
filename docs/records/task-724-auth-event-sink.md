@@ -145,3 +145,17 @@
 ## 追記（2026-12-15。TASK-786 8/10・#5693）
 
 `IssuanceHaltStarted`・`IssuanceHaltEnded` は欄 `detail`（`HaltEventDetail`）を持つ形に変えた（互換を保つ追加）。上の表の行は記録した時点のもので、書き換えない。詳細は `task-786-status-observer.md`。
+
+## 追記（2026-12-25。`TASK-725` の残り・#7174。上の文は記録した時点のもので、書き換えない）
+
+管理者の 5 操作の拒否は、種別 `AdminActionRejected`（欄 `AdminActionEventDetail`。操作の語・理由の語・時刻）を末尾に足して監査へ渡す形にした（互換を保つ追加。`HOST-13`・`HOST-15`）。種別を 1 つにし理由を固定の語で残すことは利用者の決定（`D-2026-12-22-7` の (3)(n)）で、上の「人に伺う」とした食い違いはこの形で受けた。
+
+未決で、次は Claude の案（仮称・人の確認待ち。同 (5)(m)）。
+
+- 種別名 `AdminActionRejected`。
+- 操作の語: `invite`・`reinvite`・`suspend`・`resume`・`delete`。操作を欄に持つことも案。
+- 理由の語: `host_denied`・`host_unavailable`・`host_timeout`・`host_failed`・`mark_mismatch`・`session_not_human`・`reauth_required`・`not_confirmed`・`method_missing`。
+- 操作者と対象の識別子は載せない。どちらも任意の文字列で、`HOST-10`・`HOST-13`・`AAUD-42` との関係が決まっていない。決定の「`HOST-13` の範囲」は上限と読んだ。
+
+`session_not_human` は、末尾が会話の識別子の名前に当たる語を避けた（`make console-iso` の C2。走査は変えていない）。
+API Key の操作の拒否は `ApiKeyRejected` のままで、この種別を使わない。
