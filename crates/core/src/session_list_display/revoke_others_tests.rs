@@ -44,7 +44,7 @@ pub(super) fn hex(b: &[u8]) -> String {
 pub(super) type Needles = Vec<(&'static str, SecretString)>;
 
 /// 値を 1 つ発行し、平文と探す形を返す。
-pub(super) fn issue(seed: u64) -> (SecretString, Needles) {
+fn issue(seed: u64) -> (SecretString, Needles) {
     let mut issued =
         issue_session_value(&FixedRng::new(seed), &RingSha).expect("session value is issued");
     let hash_base64url = base64url::encode(&issued.hash().expose());
