@@ -1014,7 +1014,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 51] = [
+const EXTERNAL: [(&str, bool, &str); 53] = [
     (
         "AdminOperationEffect",
         false,
@@ -1027,6 +1027,16 @@ const EXTERNAL: [(&str, bool, &str); 51] = [
     ),
     (
         "AuthEventSink",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "CredentialStore",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "RecoveryCodeStore",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -1788,7 +1798,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 72] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 73] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1952,6 +1962,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 72] = [
     ),
     ("ProofRequest", "STRUCT", "1 つの要求の文脈"),
     ("ProofSite", "STRUCT", "proof が提示された場所"),
+    (
+        "RecoveryCodeId",
+        "ID",
+        "復旧コードの識別部の不透明なバイト列",
+    ),
     (
         "RedirectUri",
         "PUBLIC",
