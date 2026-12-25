@@ -24,8 +24,7 @@ const SESSION_HANDLE_RANDOM_BYTES: usize = 16;
 const _: () = assert!(SESSION_HANDLE_RANDOM_BYTES * 8 >= 128);
 
 /// 一覧の 1 行を指す不透明な識別子。一覧に載せる値で認証には使わないが、ログには流さない。
-/// 値の取り出しは `expose` だけで、`Display`・`PartialEq` は実装しない（`SECR-16`）。
-#[derive(Clone)]
+/// 値の取り出しは `expose` だけで、`Clone`・`Display`・`PartialEq` は実装しない（`SECR-16`）。
 pub(crate) struct SessionHandle(SecretString);
 
 impl SessionHandle {
