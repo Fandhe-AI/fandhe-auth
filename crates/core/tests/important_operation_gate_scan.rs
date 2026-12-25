@@ -46,7 +46,7 @@ const ENTRIES: [Entry; 6] = [
         file: "contact_change.rs",
         function: "change_contact_with_session",
         gates: &["require_fresh("],
-        writes: &["= ContactChange {", ".apply("],
+        writes: &["ContactChange {", ".apply("],
     },
     // 鮮度の結果は認可の後の判定へ渡すので、`?` を求めるのはセッションの解決だけ。
     Entry {
@@ -193,6 +193,15 @@ fn count(src: &str, word: &str) -> usize {
         .count()
 }
 
+/// `ContactChange` の構築の数。宣言と `impl` の開き以外の `ContactChange {` を全部数える。
+fn constructions(src: &str) -> usize {
+    let declared: usize = ["struct ", "impl ", "for "]
+        .iter()
+        .map(|head| src.matches(&format!("{head}ContactChange {{")).count())
+        .sum();
+    src.matches("ContactChange {").count() - declared
+}
+
 #[test]
 fn sess_38_every_entry_passes_the_gate_first() {
     for entry in &ENTRIES {
@@ -230,12 +239,7 @@ fn sess_38_writes_have_no_other_call_site() {
         .map(|(word, file, n)| ((*word, (*file).to_owned()), *n))
         .collect();
     assert!(found == want, "{found:#?}");
-    assert!(
-        load("contact_change.rs")
-            .matches("= ContactChange {")
-            .count()
-            == 1
-    );
+    assert!(constructions(&load("contact_change.rs")) == 1);
 }
 
 #[test]
@@ -284,6 +288,10 @@ fn the_scan_detects_broken_copies() {
             );
         }
     }
+    // 代入でない形（引数・戻り値）の構築を足した写しも数える。
+    let src = load("contact_change.rs");
+    let extra = format!("{src}\nfn f() {{ g(ContactChange {{}}) }}");
+    assert!(constructions(&extra) == 2);
     let entry = &ENTRIES[0];
     let ignored = format!(
         "async fn {}<S>()\n{{\n    let _ = require_fresh(s).await;\n    issue_state(x);\n}}",
