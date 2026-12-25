@@ -114,12 +114,9 @@ fn state_is_not_shared_between_instances() {
 fn unimplemented_operations_are_unknown() {
     let store = MemoryStore::new();
     let principal = PrincipalId::new(b"principal-marker".to_vec()).expect("principal");
-    let credential = NewCredential::new(
-        principal.clone(),
-        CredentialId::new(vec![1]).expect("credential"),
-    );
+    let sid = SessionId::new("sid-marker".to_owned()).expect("sid");
     assert_eq!(
-        run(store.register_credential(&credential)),
+        run(store.find_pending_first_passkey_grant(&principal, &sid, 0)).map(|v| v.is_some()),
         Err(StoreError::Unknown)
     );
     // 未知の提示値は、誤りではなく「該当なし」。
@@ -127,15 +124,6 @@ fn unimplemented_operations_are_unknown() {
     assert_eq!(
         run(store.authenticate_session(&presented, 0)).map(|v| v.is_some()),
         Ok(false)
-    );
-    assert_eq!(
-        run(store.list_credentials(&principal)).map(|v| v.len()),
-        Err(StoreError::Unknown)
-    );
-    // 既定の実装（一覧の要約）も成功の空一覧にならない。
-    assert_eq!(
-        run(store.list_linked_identity_summaries(&principal)).map(|v| v.len()),
-        Err(StoreError::Unknown)
     );
 }
 
