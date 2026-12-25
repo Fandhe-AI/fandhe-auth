@@ -19,7 +19,7 @@ pub(crate) struct SessionHolder {
 }
 
 impl SessionHolder {
-    pub(super) fn into_principal(self) -> PrincipalId {
+    pub(crate) fn into_principal(self) -> PrincipalId {
         self.principal
     }
 

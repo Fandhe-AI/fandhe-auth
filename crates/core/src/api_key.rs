@@ -365,7 +365,7 @@ mod reject_tests;
 mod scope;
 #[cfg(test)]
 mod scope_tests;
-mod session_gate;
+pub(crate) mod session_gate;
 #[cfg(test)]
 mod session_gate_skew_tests;
 #[cfg(test)]

@@ -7,3 +7,4 @@
 - `crates/core/src/session_logout/revoke_others_tests.rs` の `Sessions`・`Recorder`（`Sessions` は実行時に作った平文の値を `SecretString` で持つ。`Recorder` は `Model` への参照と操作中の `AuthenticatedSession`（値のハッシュの 16 進の `SessionId` と本人 ID）を持つ。試験専用で非公開。`Debug` は実装しない。TASK-230 4/8・SECR-23）
 - `crates/core/src/session_list_display/revoke_others_tests.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。`Debug` は実装しない。TASK-774・SECR-10・SECR-29・SECR-32。TASK-231 4/8 の追加: `Model` と `setup` は同じ module の `page_tests.rs` からも使い（`pub(super)`）、`Model` は認証の照会とその失敗も模擬する。`issue` が返す `Needles` は探す形を `SecretString` で持つ）
 - `crates/core/src/session_list_display/page_tests.rs` の `Page`（試験専用のページ模型の応答。ヘッダの値と本文を `SecretString` で持つ。漏れの陰性対照では値が入る。非公開で `Debug` は実装しない。TASK-231 4/8・SECR-10・SECR-29・SECR-32）
+- `crates/core/src/passkey_delete/tests.rs` の `Credentials`（`Model` への参照を持つ試験専用の失効の模擬。平文の値も `SessionId` も持たない。非公開で `Debug` は実装しない。TASK-234 1/6・SECR-10・SECR-29・SECR-32）
