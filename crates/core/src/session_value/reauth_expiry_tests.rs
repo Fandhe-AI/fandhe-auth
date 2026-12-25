@@ -4,8 +4,8 @@
 use fandhe_auth_secret::SecretString;
 
 use super::completion_tests::{
-    Model, Request, attempt_reauthentication, authenticated_at, authentication_of, block_on,
-    grant_standard, person, presented, renew_by_reauthentication, run,
+    CREATED_AT, Model, OFFSETS, Request, attempt_reauthentication, authenticated_at,
+    authentication_of, block_on, grant_standard, presented, probe, renew_by_reauthentication, run,
 };
 use super::lifetime::SessionAbsoluteLifetime;
 use super::{
@@ -15,11 +15,7 @@ use super::{
 use crate::auth_config::AuthConfig;
 use crate::ports::fixed::FixedRng;
 
-const CREATED_AT: i64 = 1_700_000_000_000;
 const HOUR: i64 = 3_600_000;
-
-/// 期限からの差（ミリ秒）。負だけが有効。
-const OFFSETS: [i64; 5] = [-1_000, -1, 0, 1, 1_000];
 
 /// 値を替える入口（`Renew`）と、時刻だけを記録する入口（`Record`）。
 #[derive(Debug, Clone, Copy)]
@@ -90,15 +86,7 @@ fn reauth_after_23_hours(model: &Model, entry: Entry) -> Observed {
     let expiry_before = model.expiry_of(&value);
     let value = entry.reauthenticate(model, value, 1_000, reauth_at);
     let auth_after = authentication_of(model, &value, reauth_at).auth_time_ms();
-    let mut accepted = Vec::new();
-    let mut unexpected = 0;
-    for offset in OFFSETS {
-        match authenticated_at(model, &value, original + offset) {
-            Ok(principal) if principal == person(1) => accepted.push(offset),
-            Err(SessionAuthError::Invalid) => {}
-            _ => unexpected += 1,
-        }
-    }
+    let (accepted, unexpected) = probe(model, &value, original);
     Observed {
         reauth_at,
         auth_time: [auth_before, auth_after],
