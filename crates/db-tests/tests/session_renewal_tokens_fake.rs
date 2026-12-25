@@ -411,7 +411,7 @@ impl SessionStore for Fake {
             .find(|s| id_of(s.hash) == id.expose() && (ignores || s.live(now_ms)))
             .map(|s| {
                 let scope = s.standard.then_some(SessionScope::Standard);
-                SessionAuthentication::new(0, scope)
+                SessionAuthentication::new(Some(0), scope)
             });
         ready(Ok(found))
     }
