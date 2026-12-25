@@ -80,7 +80,7 @@
 
 - `make lint`・`make build`・`make check`: 終了コード 0。
 - `make test`: 終了コード 0（6184 passed・0 failed・281 ignored）。
-- `cargo test -p fandhe-auth-core --doc --locked`: 248 passed・0 failed。
+- `cargo test -p fandhe-auth-core --doc --locked`: 終了コード 0（2 組の実行で 127 passed と 248 passed、どちらも 0 failed）。
 - `cargo semver-checks -p fandhe-auth-core --baseline-rev origin/main --release-type minor`: 失敗（206 pass・2 fail）。指摘は `check_invite_value` の引数の数と型引数の数の 2 件で、どちらも意図した変更。
 - `make lib-api`・`make api-diff`: 未検証（`cargo-public-api` が無い）。
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
