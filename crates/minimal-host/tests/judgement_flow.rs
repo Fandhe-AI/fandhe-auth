@@ -6,6 +6,7 @@
 //! - 本体の認証の入口（crate の外に公開されていない）。セッションの保存先の失敗は、公開の契約と試験の接着部までを見る。
 
 mod flow;
+mod host_config;
 #[allow(dead_code)]
 mod support;
 

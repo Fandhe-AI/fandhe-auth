@@ -75,14 +75,16 @@ impl Setup {
             || StubSecrets::new(vec![ConnectionId::new(CONNECTION).unwrap()]),
             StubSecrets::failing,
         );
-        let mut host = MinimalHost::new(HostPorts::new(
+        let ports = HostPorts::new(
             FixedClock::new(self.now_ms),
             rng,
             FixedHttp::new(self.http),
             secrets,
             MemorySink::new(Ok(())),
             FixedAuthorizer::new(self.authz),
-        ));
+        );
+        let mut host =
+            MinimalHost::new(&crate::host_config::config(), ports).expect("test config is valid");
         let id = PluginId::new(PLUGIN).unwrap();
         let issuer = AssertionIssuer::new("https://idp.example").unwrap();
         let subject = ExternalSubject::new("subject").unwrap();

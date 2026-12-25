@@ -1,8 +1,8 @@
 # `pid-exits` の契約
 
-`.claude/rules/makefile.md` の「ターゲットの契約」の表の索引先。名前・規則 ID・境界は〔提案〕で、人が決める。
+`.claude/rules/makefile.md` の「ターゲットの契約」の表の索引先。名前・規則 ID・境界は〔提案〕で、人が決める（保存の契約の口が `PrincipalId` を受け渡す箇所を違反に数えず件数だけを残すことは、`D-2026-12-25-2` で決まった）。
 
-検査のみ。内部の本人 ID と保存した `sub`・`sid` が、公開 API の戻り値・ログ・イベント・エラーから出ないことを、型の名前で発見的に走査する（TASK-791 1/4・2/4・#7845・`CLM-42`。関連 `CLM-5`・`AAUD-42`）。`D-2026-12-09-2` の (3)(P-10) により、本体と全ての任意の別 crate に掛かる横断の走査とする。git と python3 3.11 以上が要り、cargo は使わない。字句の部品は `scripts/check-core-calls.sh` から借りる。毎回先に自己試験を流す。`make check` には未結線（#5339）。結果の記録は `docs/records/task-791-pid-exits.md`。
+検査のみ。内部の本人 ID と保存した `sub`・`sid` が、公開 API の戻り値・ログ・イベント・エラーから出ないことを、型の名前で発見的に走査する（TASK-791 1/4・2/4・#7845・`CLM-42`。関連 `CLM-5`・`AAUD-42`）。`D-2026-12-09-2` の (3)(P-10) により、本体と全ての任意の別 crate に掛かる横断の走査とする。git と python3 3.11 以上が要り、cargo は使わない。字句の部品は `scripts/check-core-calls.sh` から借りる。毎回先に自己試験を流す。`make check`（CI の `check` ジョブ）からも呼ぶ（TASK-791 4/4）。結果の記録は `docs/records/task-791-pid-exits.md`。
 
 ## 範囲
 
@@ -68,7 +68,7 @@
 
 ## `audit-ids`（`AAUD-42`）・`TASK-707` の走査との関係
 
-- `check-audit-ids.sh` の R1a・R1b も `PrincipalId` を含む型の公開の戻り値・欄を見る。重なりは承知のうえで分ける。根拠の行と起点の型が違い（向こうは監査の型も起点にする）、こちらは `mod` をたどって本番の範囲だけを見て、関連型・`const`・`static`・`PrincipalId` の trait の実装も見る。
+- `check-audit-ids.sh` の R1a・R1b も `PrincipalId` を含む型の公開の戻り値・欄を見る。2 本のまま続け、重なる範囲の規則を変えるときは 2 か所を直す（`D-2026-12-25-2`。利用者の決定）。根拠の行と起点の型が違い（向こうは監査の型も起点にする）、こちらは `mod` をたどって本番の範囲だけを見て、関連型・`const`・`static`・`PrincipalId` の trait の実装も見る。
 - `crates/core/tests/pairwise_id_exit_scan.rs`（`TASK-707` 6/8）は保存した `sub`・`sid` を直接返す口を固定の表で見る。値を包む型を返す形は見ないと書いており、そこを S1 が補う。
 
 ## 限界
