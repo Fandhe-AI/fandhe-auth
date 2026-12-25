@@ -31,3 +31,42 @@
 - 表とケース id の名前、一覧の並び順。
 - 無操作の期限（`SESS-19`）を条件に入れるか。
 - 復旧セッションとスコープ未保存の行を保存先の一覧から除くか（今の契約は除かない。入口は操作中のセッションのスコープだけを確かめる）。
+
+## 2/8: 不透明な識別子の生成
+
+### 足したもの
+
+- `crates/core/src/session_handle.rs`: crate 内の型 `SessionHandle` と `SessionHandle::generate`。引数は乱数の口 `Rng` だけ。
+- 16 バイト（仮の値）の乱数をパディングなしの base64url（22 文字）にする。依存・公開 API は変わらない。
+
+### 既存の値を使わない理由
+
+- `SessionId`: PostgreSQL 参照実装とメモリ実装では、提示された値の SHA-256 から導いている。
+- 行の鍵（値のハッシュ）: Cookie の値から導ける。
+- 系譜 ID: `sid` を導く元で、外へ返す口を作らない型。
+- PostgreSQL 参照実装の行の番号: 連番で乱数ではない。
+
+### 試験の対応
+
+| 見ること | 試験（`session_handle/tests.rs`） |
+| --- | --- |
+| 乱数の出力から作る。16 バイトを 1 回要求する | `sess37_handle_is_the_encoded_rng_output`・`sess37_requests_16_bytes_once` |
+| 乱数の失敗で値を作らない | `host2_rng_failure_makes_no_handle` |
+| 発行ごとに異なる（1,000 件。定数の口は陰性対照） | `sess37_handles_differ_per_generation` |
+| セッション値を変えても変わらず、自分の乱数だけに従う | `sess29_handle_does_not_follow_the_session_value` |
+| 値・ハッシュと部分列の関係を持たない | `sess29_handle_shares_nothing_with_value_or_hash` |
+| `Debug` が固定の文字列 | `debug_is_a_fixed_string` |
+
+試験が示すのは、値の出所が乱数の口だけで、セッション値を入力にしていないことまで。乱数の質は示さない（供給の義務は組込み先。`HOST-2`）。
+
+### 実行した結果
+
+- `cargo test -p fandhe-auth-core --locked --lib session_handle`: 合格（7 件）。
+- `make lint`・`make build`・`make test`・`make check`: いずれも終了コード 0。
+
+### 未検証と未決（決める人は利用者）
+
+- 組込み先の実装では流していない。本番の呼び出し元は無い。
+- 型と module の名前・置き場・公開（`LIB-15`）、長さと符号化。
+- 識別子を秘密値の型の一覧に含めるか。含めず `SecretString` で包まない分類は Claude の案で、人の確認待ち。
+- 残り: 識別子を行と一緒に保存し、一覧に載せ、照会に使う作業は、担当の段と公開の形が未定（個別失効の段で要る）。
