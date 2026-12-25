@@ -1,5 +1,5 @@
 //! 同じ DB を使う 2 インスタンス構成の起動、要求ごとの DB の照会、ログアウトと他の全セッションの失効の直後の拒否の確認
-//! （TASK-241 1/6〜4/6。`SESS-9`・`SESS-28`・`D-2026-12-19-2`）。
+//! （TASK-241 1/6〜5/6。`SESS-9`・`SESS-28`・`D-2026-12-19-2`）。失効の後の拒否は A→B と B→A の両方で見る。
 //! Docker が要る試験は `#[ignore]`。
 //! core の判定の入口は crate の外から呼べないので、公開の契約の操作で駆動する。
 //! 参照実装での合格で、組込み先の合格にも `SESS-9` の確定にも数えない（ACPT-7）。
@@ -330,12 +330,39 @@ async fn log_out(instance: &Instance, value: &PresentedSession) {
     assert_eq!(revoked, Ok(()));
 }
 
+/// 向きどおりの（操作する側, 確かめる側）。DB から見た接続の名前で照合し、取り違えは panic する。
+async fn oriented(two: &TwoInstances, direction: Direction) -> (&Instance, &Instance) {
+    let (a, b) = two.pair(Direction::AToB);
+    let expected = match direction {
+        Direction::AToB => (a.name(), b.name()),
+        Direction::BToA => (b.name(), a.name()),
+    };
+    let (writer, reader) = two.pair(direction);
+    let (writer_name, _) = probe(writer).await;
+    let (reader_name, _) = probe(reader).await;
+    let names = (writer_name.as_str(), reader_name.as_str());
+    assert_eq!(names, expected, "{direction:?}");
+    (writer, reader)
+}
+
 /// A の失効の commit の後、B で旧い値の認証が成功する件数は 0（`SESS-9` の期待の一部）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn logout_on_one_instance_rejects_the_old_value_on_the_other() {
+    check_logout(Direction::AToB).await;
+}
+
+/// B の失効の commit の後、A で旧い値の認証が成功する件数は 0（`SESS-9` の期待の一部）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn logout_on_b_rejects_the_old_value_on_a() {
+    check_logout(Direction::BToA).await;
+}
+
+/// `direction` の操作する側でログアウトし、確かめる側で旧い値の認証が成功しないことを見る。
+async fn check_logout(direction: Direction) {
     let two = TwoInstances::start().await;
-    let (writer, reader) = two.pair(Direction::AToB);
+    let (writer, reader) = oriented(&two, direction).await;
     let owner = PrincipalId::new(vec![0x31; 4]).expect("principal");
     let other = PrincipalId::new(vec![0x32; 4]).expect("principal");
 
@@ -351,7 +378,7 @@ async fn logout_on_one_instance_rejects_the_old_value_on_the_other() {
 
         // 陽性対照: 失効の前は確かめる側で全件が成功する。
         let before = granted_in_parallel(reader, &target, &owner).await;
-        assert_eq!(before, PARALLEL, "attempt #{attempt}");
+        assert_eq!(before, PARALLEL, "{direction:?} attempt #{attempt}");
 
         log_out(writer, &target).await;
         // `Ok`（commit の完了）の直後に出す。間に他の DB の操作を挟まない。
@@ -362,10 +389,13 @@ async fn logout_on_one_instance_rejects_the_old_value_on_the_other() {
         // 巻き込みがないこと（全てを拒否しているだけではない）。
         for (value, principal) in [(&sibling, &owner), (&stranger, &other)] {
             let kept = granted_in_parallel(reader, value, principal).await;
-            assert_eq!(kept, PARALLEL, "attempt #{attempt}: other session");
+            assert_eq!(
+                kept, PARALLEL,
+                "{direction:?} attempt #{attempt}: other session"
+            );
         }
     }
-    assert_eq!(granted, 0, "granted after logout");
+    assert_eq!(granted, 0, "{direction:?}: granted after logout");
     assert_eq!(requests, usize::from(ATTEMPTS) * PARALLEL);
 
     // 失効が別の接続からも見える。
@@ -376,7 +406,9 @@ async fn logout_on_one_instance_rejects_the_old_value_on_the_other() {
             .await
             .expect("count");
     assert_eq!(revoked, i64::from(ATTEMPTS));
-    println!("granted after logout: {granted} / {requests} requests in {ATTEMPTS} attempts");
+    println!(
+        "{direction:?}: granted after logout: {granted} / {requests} requests in {ATTEMPTS} attempts"
+    );
 
     two.stop().await.expect("stops");
 }
@@ -430,8 +462,20 @@ async fn end_others(instance: &Instance, value: &PresentedSession) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn revoking_others_on_one_instance_rejects_their_old_values_on_the_other() {
+    check_revoking_others(Direction::AToB).await;
+}
+
+/// B の失効の commit の後、残したセッション以外の旧い値で A の認証が成功する件数は 0（`SESS-9`・`SESS-28`）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn revoking_others_on_b_rejects_their_old_values_on_a() {
+    check_revoking_others(Direction::BToA).await;
+}
+
+/// `direction` の操作する側で他の全セッションを失効させ、確かめる側で旧い値の認証が成功しないことを見る。
+async fn check_revoking_others(direction: Direction) {
     let two = TwoInstances::start().await;
-    let (writer, reader) = two.pair(Direction::AToB);
+    let (writer, reader) = oriented(&two, direction).await;
     let stranger_owner = PrincipalId::new(vec![0x42; 4]).expect("principal");
 
     let (mut requests, mut granted) = (0, 0);
@@ -439,26 +483,27 @@ async fn revoking_others_on_one_instance_rejects_their_old_values_on_the_other()
         // 本人は試行ごとに新しくする（前の試行で残したセッションを巻き込まない）。
         let owner = PrincipalId::new(vec![0x41, attempt]).expect("principal");
         let (kept, kept_hash) = presented();
-        let (from_a, from_a_hash) = presented();
-        let (from_b, from_b_hash) = presented();
+        // 失効の対象は、操作する側と確かめる側が 1 件ずつ作る。
+        let (by_writer, by_writer_hash) = presented();
+        let (by_reader, by_reader_hash) = presented();
         let (stranger, stranger_hash) = presented();
         insert(writer, &[0x46, attempt, 0], &owner, kept_hash).await;
-        insert(writer, &[0x46, attempt, 1], &owner, from_a_hash).await;
-        insert(reader, &[0x46, attempt, 2], &owner, from_b_hash).await;
+        insert(writer, &[0x46, attempt, 1], &owner, by_writer_hash).await;
+        insert(reader, &[0x46, attempt, 2], &owner, by_reader_hash).await;
         insert(writer, &[0x46, attempt, 3], &stranger_owner, stranger_hash).await;
         assign_standard_scope(writer, &kept).await;
 
         // 陽性対照: 失効の前は確かめる側で全件が成功する。
-        for value in [&from_a, &from_b] {
+        for value in [&by_writer, &by_reader] {
             let before = granted_in_parallel(reader, value, &owner).await;
-            assert_eq!(before, PARALLEL, "attempt #{attempt}");
+            assert_eq!(before, PARALLEL, "{direction:?} attempt #{attempt}");
         }
 
         end_others(writer, &kept).await;
         // `Ok`（commit の完了）の直後に出す。間に他の DB の操作を挟まない。
         let (first, second) = tokio::join!(
-            granted_in_parallel(reader, &from_a, &owner),
-            granted_in_parallel(reader, &from_b, &owner),
+            granted_in_parallel(reader, &by_writer, &owner),
+            granted_in_parallel(reader, &by_reader, &owner),
         );
         granted += first + second;
         requests += 2 * PARALLEL;
@@ -466,10 +511,16 @@ async fn revoking_others_on_one_instance_rejects_their_old_values_on_the_other()
         // 残したセッションと別の本人には及ばないこと。
         for (value, principal) in [(&kept, &owner), (&stranger, &stranger_owner)] {
             let alive = granted_in_parallel(reader, value, principal).await;
-            assert_eq!(alive, PARALLEL, "attempt #{attempt}: untouched session");
+            assert_eq!(
+                alive, PARALLEL,
+                "{direction:?} attempt #{attempt}: untouched session"
+            );
         }
     }
-    assert_eq!(granted, 0, "granted after revoking other sessions");
+    assert_eq!(
+        granted, 0,
+        "{direction:?}: granted after revoking other sessions"
+    );
     assert_eq!(requests, usize::from(ATTEMPTS) * 2 * PARALLEL);
 
     // 失効が別の接続からも見える。
@@ -484,7 +535,7 @@ async fn revoking_others_on_one_instance_rejects_their_old_values_on_the_other()
     let expected = 2 * i64::from(ATTEMPTS);
     assert_eq!((revoked, live), (expected, expected));
     println!(
-        "granted after revoking other sessions: {granted} / {requests} requests in {ATTEMPTS} attempts"
+        "{direction:?}: granted after revoking other sessions: {granted} / {requests} requests in {ATTEMPTS} attempts"
     );
 
     two.stop().await.expect("stops");
