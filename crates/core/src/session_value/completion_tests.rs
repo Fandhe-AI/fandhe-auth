@@ -254,6 +254,13 @@ impl Model {
         row.expect("row").expires_at_ms
     }
 
+    /// 全ての行の期限を `delta_ms` ずらす（設定の変更を既存の行に当てる保存先の陰性対照）。
+    pub(super) fn shift_expiries(&self, delta_ms: i64) {
+        for r in self.rows.lock().unwrap().iter_mut() {
+            r.expires_at_ms += delta_ms;
+        }
+    }
+
     /// 行の系譜 ID（行の順）。行数の確認にも使う。
     pub(super) fn lineages(&self) -> Vec<Vec<u8>> {
         let rows = self.rows.lock().unwrap();
