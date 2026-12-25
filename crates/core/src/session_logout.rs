@@ -4,6 +4,7 @@
 //! 通知の記録を約束しない `SessionStore` の失効の操作は使わない。
 //! 操作中を残して本人の他の全セッションを失効させる入口は [`revoke_other_sessions`]（`SESS-28`）。
 //! 識別子で指した本人の 1 件を失効させる入口は [`revoke_own_session`]（`SESS-29`）。
+//! 失効は再認証の関門を通さない。`SESS-38` の 5 つの操作に入っておらず、`SESS-29` も再認証を求めないため。
 //! 認証 Cookie の消去は指示（[`ClearSessionCookie`]）だけを返し、消去の値の組み立てと応答は持たない。
 //! HTTP は受けず、CSRF の検査も持たない。呼び出し側は入口の前に `csrf_gate` の `decide` を当て、`Allow` の要求だけを通す。
 //! `NotChecked`（`rejection_status` は `None`）は通過を意味しないので通さない（`CSRF-1`・`CSRF-2`・`CSRF-4`）。

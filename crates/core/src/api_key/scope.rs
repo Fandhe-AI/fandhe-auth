@@ -7,11 +7,11 @@
 
 use core::fmt;
 
-use super::flow::principal_ref;
 use super::store::{ApiKeyId, ApiKeyRecord, ApiKeyScope};
 use crate::db_contract::PrincipalId;
 use crate::host_authorizer::{
     ActorId, AdminAction, AdminDenyReason, HostAuthorizer, ResourceId, authorize_admin_action,
+    principal_ref,
 };
 
 /// scope の拒否の内部の分類。監査にだけ使う（外向きは 1 種類。`THRT-25`）。

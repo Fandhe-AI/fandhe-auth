@@ -558,7 +558,7 @@ pub trait RevocationStore: Send + Sync {
     ///   通知は新しく失効した系列ごとに 1 件（数え方は仮置きで、決める人は利用者。契約ケース `AUDB-47/*-notices` が見る）。`keep_session` の系列と登録に属する系列は変えない。
     ///   `keep_session` が失効済みなら残す対象にならず、その系列も失効させる。
     /// - passkey の削除（SESS-33）はこの失効で表す（物理的な削除か失効の印かの語と形は仮置きで、決める人は利用者）。
-    ///   `keep_session` を残す形は SESS-34・TASK-234 が決める。契約ケース `AUDB-47/credential-delete-*` が全セッション失効の形を見る。
+    ///   契約ケース `AUDB-47/credential-delete-*` が、全セッション失効の形と、`keep_session` を残す形（SESS-34・検討中）の印と通知の件数を見る。
     /// - 登録状態の保存（`IDLK-21`・`IDLK-25`）: credential を取り除いても登録状態は変えない（登録済みのまま。件数から導かない）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     fn revoke_credential_with_notice(

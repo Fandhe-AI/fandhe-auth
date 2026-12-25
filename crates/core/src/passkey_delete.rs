@@ -31,26 +31,10 @@ pub(crate) struct PasskeyDeleteRequest<'a> {
 /// 拒否の内部の分類。値を持たない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PasskeyDeleteError {
-    /// 未知・失効・期限切れ・復旧・スコープ未保存（区別しない）。
-    SessionInvalid,
-    /// 鮮度の起点が無いか未来、または経過が窓以上。
-    ReauthRequired,
-    /// 窓の設定の誤り。再認証では直らない。
-    WindowInvalid,
-    /// 確認の照会の失敗。削除は始めていない。
-    SessionStore(StoreError),
+    /// 関門の拒否。削除は始めていない。専用のエラーは [`ReauthGateRefusal::fold`] で得る（`SESS-45`）。
+    Gate(ReauthGateRefusal),
     /// 契約の操作の失敗。`Unknown` は反映済みかもしれず、削除済みとも未削除とも扱わない。
     Delete(StoreError),
-}
-
-// 列挙子を全部書く。足されたらここでコンパイルが止まる（fail-closed）。
-fn refused(refusal: ReauthGateRefusal) -> PasskeyDeleteError {
-    match refusal {
-        ReauthGateRefusal::SessionInvalid => PasskeyDeleteError::SessionInvalid,
-        ReauthGateRefusal::SessionStore(e) => PasskeyDeleteError::SessionStore(e),
-        ReauthGateRefusal::ReauthRequired => PasskeyDeleteError::ReauthRequired,
-        ReauthGateRefusal::WindowInvalid => PasskeyDeleteError::WindowInvalid,
-    }
 }
 
 /// 再認証を確かめてから、本人の passkey を失効させ、通知を記録する。
@@ -71,7 +55,7 @@ pub(crate) async fn delete_passkey_with_session<S: SessionStore, R: RevocationSt
     } = request;
     let holder = require_fresh(sessions, presented, now_ms, window)
         .await
-        .map_err(refused)?;
+        .map_err(PasskeyDeleteError::Gate)?;
     // TODO(TASK-614): 最後の 1 つの拒否は契約の側で原子的に行う。一覧の件数を読んで判定しない。
     // TODO(TASK-234): 操作中のセッションを残す形（`SESS-34`）は #1511。
     let target = CredentialRevocation::new(holder.into_principal(), credential_id, None, now_ms);

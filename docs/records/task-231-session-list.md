@@ -176,6 +176,14 @@
 - `cargo test -p fandhe-auth-adapter-pg --locked -- --ignored`（Docker）: 試験の実行ファイル 107 本で失敗 0。`ops_registry_pg` は debug ビルドでは長くかかるため `--release` で流した（2 件合格）。
 - `make api-diff`: そのままでは終了コード 2（`fandhe-auth-db-tests` の `cargo public-api` が失敗する）。原因は、`scripts/check-api-diff.sh` が基準の木と HEAD で同じ target を使い、後から取り出した基準の木の `fandhe-auth-core` の成果物を HEAD が使うこと。`cargo-public-api` を包んで基準の木の側だけ別の target にすると終了コード 0（比較 4 crate、署名の変化 0 件、破壊的変更なし）。script はこの段では変えていない。
 
+`origin/main` の `c1ea30669a71fa665367451957a0dcb646d3a1ae` を取り込んだ後の結果（上は取り込みの前のもの）:
+
+- `make lint`・`make check`・`make secret-scan`: 終了コード 0。`make test`: 終了コード 0（合格 6479、失敗 0、ignored 311）。
+- 参照実装の `session_own_revoke_pg`・`session_contract_pg`・`session_pg`・`principal_scope_pg`（Docker）: 終了コード 0（合格 30、失敗 0）。
+- `make api-diff`: base は上の `c1ea3066…`。#7956 の直し（基準の木と今の側の target を分ける。この時点で未マージ）を入れた script の写しで流し、終了コード 0（比較 4 crate、署名の変化 0 件、破壊的変更の指摘 0 件）。版は上げていない。
+
+個別失効は再認証の関門を通さない。`SESS-38` の 5 つの操作に入っておらず、`SESS-29` も再認証を求めないため（Claude の読み）。
+
 ### 暫定の扱い（決める人は利用者）
 
 - 名前・置き場・公開（`LIB-15`）、識別子の長さと符号化。
