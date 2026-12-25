@@ -186,6 +186,7 @@ fn observe(f: &Fixture) -> Observed {
 }
 
 /// 読むだけの操作と、この準備では対象が 0 件の接続の失効は状態を変えない。
+/// 対象がある接続の失効は、crate 内の `contract_session_tests.rs` で確かめる。
 fn writes(op: Op) -> bool {
     !matches!(
         op,
