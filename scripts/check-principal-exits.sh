@@ -378,7 +378,8 @@ def walk(t, i, end, ctx, out):
 
 
 def impl_headers(t):
-    """`impl … for …` の頭を位置によらず拾う（fn の本体の中の impl も効くため）。[(trait の識別子, 型の識別子, 行)]。"""
+    """`impl … for …` の頭を位置によらず拾う（fn の本体の中の impl も効くため）。[(trait の識別子, 型の識別子, 行, trait 名)]。
+    trait 名は最初の `<` より前のパスの末尾（総称引数の中の識別子を取り違えない）。"""
     out = []
     for i in range(len(t)):
         if not isid(t, i, "impl"):
@@ -398,7 +399,8 @@ def impl_headers(t):
                 at = k
             k += 1
         if at is not None:
-            out.append((ids(t, j, at), ids(t, at + 1, k), t[i][2]))
+            path = ids(t, j, until(t, j, at, "<"))
+            out.append((ids(t, j, at), ids(t, at + 1, k), t[i][2], path[-1] if path else "?"))
     return out
 
 
@@ -491,12 +493,12 @@ def judge_rules(parsed, pid_set, val_set, aliases):
                 elif head == "derive":
                     viol.extend("P3 %s derive %s" % (where, x) for x in vals[1:]
                                 if re.fullmatch(r"\w+", x) and x not in PID_DERIVES)
-        for trait, self_ids, line in items["impls"]:
+        for trait, self_ids, line, trait_name in items["impls"]:
             name = next((x for x in trait if x in ("From", "TryFrom")), None)
             if name and aliases.intersection(trait[trait.index(name) + 1:]):
                 viol.append("P3 %s:%d %s<%s>" % (rel, line, name, PID))
-            elif aliases.intersection(self_ids) and (not trait or trait[-1] != "Debug"):
-                viol.append("P3 %s:%d impl %s for %s" % (rel, line, trait[-1] if trait else "?", PID))
+            elif aliases.intersection(self_ids) and trait_name != "Debug":
+                viol.append("P3 %s:%d impl %s for %s" % (rel, line, trait_name, PID))
         viol.extend("P3 %s:%d pub-fn %s::%s" % (rel, f["line"], PID, f["name"]) for f in items["fns"]
                     if f["kind"] == "impl" and f["trait"] is None and f["owner"] in aliases
                     and f["vis"] == "pub" and f["name"] not in PID_FNS)
@@ -679,6 +681,9 @@ def selftest():
         "deref": ("impl Deref for PrincipalId { type Target = [u8]; }", ["P3"]),
         "as-ref": ("impl<'a> AsRef<[u8]> for &'a PrincipalId {}", ["P3"]),
         "from": ("impl From<PrincipalId> for String { fn from(p: PrincipalId) -> Self { g() } }", ["P3"]),
+        "debug-in-dyn": ("impl AsRef<dyn fmt::Debug> for PrincipalId {}", ["P3"]),
+        "debug-in-path-arg": ("impl PartialEq<x::Debug> for PrincipalId {}", ["P3"]),
+        "debug-as-arg": ("impl Borrow<Debug> for PrincipalId {}", ["P3"]),
         "nested-impl": ("fn f() { impl fmt::Display for PrincipalId {} }", ["P3"]),
         "new-pub-fn": ("impl PrincipalId { pub fn to_text(&self) -> String { g() } }", ["P3"]),
         "value-wrapped": ("pub struct W { s: PairwiseSub }\npub fn f() -> Option<W> { None }", ["S1"]),
