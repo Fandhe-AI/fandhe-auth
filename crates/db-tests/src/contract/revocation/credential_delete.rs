@@ -53,7 +53,7 @@ impl<T> Stores for T where
 {
 }
 
-/// 認証手段の失効と全セッション失効の 1 操作のケース表（`AUDB-47`・`SESS-33`）。
+/// 認証手段の失効とセッション失効の 1 操作のケース表（`AUDB-47`・`SESS-33`・`SESS-34`）。
 pub fn credential_delete_cases<
     S: RevocationStore
         + PrincipalScopeSeed

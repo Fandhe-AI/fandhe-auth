@@ -305,3 +305,7 @@ fn list_principal_sessions(
 - 原因: 回転が持ち主のセッションの有効期限を求める条件（`AUDB-48`）が入った後も、`principal_scope_pg.rs` の準備のセッションの期限が回転の時刻より前のままで、本人 1 の系列の回転が `Rejected(Expired)` になり `lineages_are_unusable_recorded_and_notified_on_postgres` が落ちた。`#[ignore]` のため CI では見つからなかった。
 - 直し方: 準備のセッションの期限を回転の時刻より後の定数にした。試験の期待は変えていない（`AUDB-6`）。
 - 実測: `cargo test -p fandhe-auth-adapter-pg --locked --test principal_scope_pg -- --ignored`（Docker）は 12 件成功・終了コード 0。参照実装の合格は `AUDB-47`・`AUDB-48` の充足の根拠にしない。
+
+## 2026-12-25 の追記（#1510。一式の件数）
+
+- `TASK-234` 3/6 がケース `AUDB-47/credential-delete-keep-session` を足し、5/8 の表は 3 件から 4 件、8/8 の一式は 21 件から 22 件になった。上の件数は記録した時点のもので書き換えない（詳細は `task-234-passkey-delete.md` の 6 章）。
