@@ -5,6 +5,7 @@
 # commit-msg-check.sh の OK / NG ケースを実際のスクリプトで検証する。
 # 基本の外部依存は bash と git（part 16 の ci-needs は awk・sort・comm・uniq・grep・cut・head・tr・wc・od・dirname・basename も使う。test-hooks.sh 自身は mktemp・rm・mkdir・chmod・cat・wc・tail・sleep も使い、getconf・ps・awk は無くても動く）。part 13（ci-timing）と part 15（pr-base-check）と part 37（scheduled-liveness）は jq も要り、無ければ CI では失敗、ローカルでは skip する。msrv・install-msrv の節は cargo・jq・tomllib を持つ python3（3.11 以上）も要し、
 # 前提が足りなければ CI（CI か GITHUB_ACTIONS が設定されている）では失敗、ローカルでは skip する。
+# 出力先が閉じた後始末の試験（part 31）は python3 を要し、前提の扱いは同じ。
 # secret-scan の /dev/tcp 風のパスの試験（part 8 の T10）も python3 と bash の /dev/tcp のリダイレクトを要し、前提の扱いは同じ（CI では失敗、ローカルでは skip）。
 # ルートは権限（chmod 000 等）を迂回するため、その権限に頼る試験（part 3・part 8 の T4・T7・T18 と check-safe-html.sh の S403）は、CI では失敗、ローカルでは理由を出して skip する（#6175）。
 # 中断の試験（part 11。shellcheck-staged）の HUP の回は、HUP を trap できるシェルを前提とし、無ければ CI では失敗、ローカルでは skip する。
@@ -105,10 +106,30 @@ fi
 # part ごとの計数（counts.N）・出力（out.N）・一時領域（tmp.N）を置く。相対の TMPDIR でも part が cd した後に届くよう、絶対パスにする。
 counts_dir="$(mktemp -d "${TMPDIR:-/tmp}/test-hooks-counts.XXXXXX")"
 # 終了の後始末。set -e の途中終了でも、実行中の part を止めてから一時領域を消す（中断の後に重ねて呼んでも、止める対象が無いだけ）。
+# start.N（part の起動の間の入口の stderr）は、消す前に次の 2 つの場合だけ出す。
+# - out.N が普通のファイルでない part: fork かリダイレクトの失敗で、原因は start.N にしかない。
+#   out.N があれば part は起動できていて、合否は out.N・計数・終了コードで決まる。start.N に入りうるのは起動の警告・fork の再試行の文・
+#   bash -x の trace 等なので、失敗した part でも出さない（全出力の比較が揺れる）。
+# - 中断したときの、報告の前の part: 起動の最中の中断では interrupted の行が start.N に入る。
+# stderr が start.N を向いたまま後始末に入ることがあるので stdout へ出す。表示には fork を使わない（組み込みだけで読む）。
+# 出力先のパイプが閉じていても一時領域を消すよう、PIPE も無視する。書けなければ表示をやめる。
+# 表示の間の stderr は捨てる。start.N を向いたままだと、誤りの文や trace が読んでいるファイル自身に足されて終わらない。
+interrupted=""
 cleanup() {
-  trap '' INT TERM HUP
+  local part i=0 line=""
+  trap '' INT TERM HUP PIPE
   kill_parts || true
   chmod -R u+rwx "${counts_dir}" 2> /dev/null || true
+  for part in ${parts}; do
+    if [ ! -f "${counts_dir}/out.${part}" ] || { [ -n "${interrupted}" ] && [ "${i}" -ge "${next_report}" ]; }; then
+      if [ -s "${counts_dir}/start.${part}" ]; then
+        while IFS= read -r line || [ -n "${line}" ]; do
+          printf '%s\n' "${line}" || break
+        done 2> /dev/null < "${counts_dir}/start.${part}" || true
+      fi
+    fi
+    i=$((i + 1))
+  done
   rm -rf "${counts_dir}"
 }
 trap cleanup EXIT
@@ -232,6 +253,7 @@ exit_mismatch=0
 on_signal() {
   local i
   trap '' INT TERM HUP
+  interrupted=1
   echo "test-hooks: interrupted; stopping the running parts" >&2
   kill_parts || true
   # まだ出していない出力（終わって順番待ちの part と、止めた part の途中まで）を、消す前に番号の順に出す
@@ -250,15 +272,20 @@ trap 'on_signal 129' HUP
 
 # start_part <part>: part を背景で起動する。set -m で独立したプロセスグループにする
 # （中断のときにグループごと止められる。また、ジョブ制御なしの背景では INT が無視された状態で始まる）。
+# fork した子は、自分のリダイレクトを当てる前の警告（macOS の bash 3.2 の setpgid 等）を入口の stderr へ出すため、起動の間は start.N で受ける。
+# 先に start.N を作るのは、まとまりのリダイレクトの失敗では set -e が効かない bash があるため。
 start_part() {
   mkdir "${counts_dir}/tmp.$1"
   : > "${counts_dir}/counts.$1"
-  set -m
-  TEST_HOOKS_COUNTS_FILE="${counts_dir}/counts.$1" TMPDIR="${counts_dir}/tmp.$1" \
-    "${BASH}" "${HOOKS_DIR}/test-hooks-$1.sh" < /dev/null > "${counts_dir}/out.$1" 2>&1 &
-  running="${running} $!:$1"
-  set +m
-  running_count=$((running_count + 1))
+  : > "${counts_dir}/start.$1"
+  {
+    set -m
+    TEST_HOOKS_COUNTS_FILE="${counts_dir}/counts.$1" TMPDIR="${counts_dir}/tmp.$1" \
+      "${BASH}" "${HOOKS_DIR}/test-hooks-$1.sh" < /dev/null > "${counts_dir}/out.$1" 2>&1 &
+    running="${running} $!:$1"
+    set +m
+    running_count=$((running_count + 1))
+  } 2> "${counts_dir}/start.$1"
 }
 
 # is_count <語>: 算術に渡せる件数（9 桁以下の数字。先頭の余分な 0 は 8 進と読まれるので不可）。

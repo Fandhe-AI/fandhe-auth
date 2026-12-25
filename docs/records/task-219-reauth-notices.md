@@ -144,3 +144,37 @@
 - 監査の件数の 20 回の繰り返し（`AAUD-36`）は 5/8 の表が、同じトランザクションで書くことは `session_renewal_record_pg.rs` が持つ。この表の繰り返しは 3 回。
 - この表に固有の確認 3 つ（記録の合計・後の時刻での読み直し・期限の境界）だけを落とす変異は無い（`AUDB-4`）。#7812 で足す。
 - ステータスは変えていない。
+
+---
+
+# TASK-219 件数の表に固有の確認を落とす変異（#7812）
+
+上の 1〜15 節は前の時点の記録で、書き換えない（15 節の「固有の確認 3 つだけを落とす変異は無い」は、この節で変わる）。
+実行したものは〔モック〕と試験専用の参照実装で、`SESS-12`・`OPRV-25`・`OPRV-26` を満たした・確定したことにはならない（`ACPT-7`）。
+
+## 16. 入れたもの
+
+偽の実装（`session_renewal_notice_fake`）の変異 4 件。通知の表は 2 ケースとも合格し、件数の表の 1 ケースだけが次の理由で不合格になる（`AUDB-4`）。
+期限の境界は前後の 2 つの確認なので 2 件ある。名前は仮称。契約の表の期待は変えていない。
+
+| 変異 | 固有の確認 | 不合格の理由 |
+| --- | --- | --- |
+| `DeniedValueWritesReauthRecord` | 記録の合計 | `end: 1 rows and 6 reauthentication records` |
+| `LaterReadReportsCreated` | 後の時刻での読み直し | `read again: auth_time differs` |
+| `AuthenticatesAtExpiry` | 期限ちょうど | `at expiry: value not denied` |
+| `DeniesJustBeforeExpiry` | 期限の直前 | `before expiry: value not accepted` |
+
+理由の完全一致は試験 `count_table_own_checks_catch_their_broken_stores` が見る。
+
+## 17. 確かめた範囲
+
+- `cargo test -p fandhe-auth-db-tests --locked --test session_renewal_notice_fake`（3 件が合格。〔モック〕）。
+- 検知の感度: `renew_counts.rs` の 4 つの確認を 1 つずつ一時的に外すと、対応する変異が不合格 0 件になり試験が落ちた。外した変更は戻し、コミットしていない。
+- `make lint`・`make build`・`make test`（6011 passed・0 failed・276 ignored）・`make check` が終了コード 0。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test session_contract_pg -- --ignored`（PostgreSQL の参照実装。10 passed・0 failed）。
+
+## 18. 未検証
+
+- `end:` の確認は行数も見るが、行数だけを落とす変異は足していない。
+- 15 節のほかの未検証は変わらない。組込み先の実装は見ていない。
+- ステータスは変えていない。

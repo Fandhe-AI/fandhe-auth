@@ -247,3 +247,64 @@ fn rvpg13_collision_check_detects_a_suffix_match() {
         SESSION_REVOKED_EVENT
     ));
 }
+
+/// 定数は `/` で始まる `<iss>` に続く部分で、`//` も末尾の `/` も持たない。
+#[test]
+fn rvpg13_fixed_parts_have_no_double_slash() {
+    for name in NAMES {
+        assert!(name.0.starts_with('/'), "{}", name.0);
+        assert!(!name.0.contains("//"), "{}", name.0);
+        assert!(!name.0.ends_with('/'), "{}", name.0);
+    }
+}
+
+/// 判定は本体の検査関数に頼らず、試験の側でスキームを外して数える。
+#[test]
+fn rvpg13_built_names_have_no_double_slash_after_the_scheme() {
+    let issuers = [
+        ("https://", "issuer.example.test"),
+        ("https://", "issuer.example.test/tenant/a"),
+        ("https://", "issuer.example.test:8443"),
+        ("http://", "localhost:8080"),
+        ("HTTPS://", "issuer.example.test"),
+    ];
+    for (scheme, rest) in issuers {
+        for own in built(&format!("{scheme}{rest}")) {
+            let path = own.strip_prefix(scheme).expect("scheme");
+            assert!(!path.starts_with('/') && !path.contains("//"), "{own}");
+        }
+    }
+}
+
+#[test]
+fn rvpg13_issuer_that_makes_a_double_slash_is_rejected() {
+    let issuers = [
+        "https://issuer.example.test/a//b",
+        "https://issuer.example.test//tenant",
+        "http://localhost:8080//tenant",
+        "https:///x",
+        "a//b",
+        "https://a.example.test/x://y",
+    ];
+    for iss in issuers {
+        for name in NAMES {
+            assert!(name.under(iss).is_err(), "accepted {iss:?}");
+        }
+    }
+}
+
+#[test]
+fn rvpg13_double_slash_check_skips_only_the_scheme_separator() {
+    for name in ["https://a/b", "http://a/b", "HtTpS://a/b", "a/b", "/b"] {
+        assert!(!has_double_slash(name), "{name}");
+    }
+    for name in [
+        "https://a//b",
+        "https:///b",
+        "ftp://a/b",
+        "a//b",
+        "https://a/x://y",
+    ] {
+        assert!(has_double_slash(name), "{name}");
+    }
+}

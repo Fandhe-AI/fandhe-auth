@@ -27,6 +27,7 @@
 
 - 本体の crate（core・secret・db-tests・client）を変えずに足せる。個別の IdP 名で分岐を書かない。方式の列挙による分岐は数えない（`PLG-41`）。
 - 例は `crates/plugin-oidc/tests/support/mod.rs` の模擬 Plugin（置き場は暫定）。
+  - 2026-12-24 の追記: 例は `crates/core/tests/support/mod.rs` へ移した（#7793）。
 
 ### 試験・走査を流す人
 
@@ -57,6 +58,8 @@
 | `make build` | 0 | - |
 | `make lint` | 0 | - |
 | `make test` | 0 | 1636 / 0 / 17（129 の結果行の合計） |
+
+2026-12-24 の追記: `--test mock_third_plugin --test third_plugin_no_core_branch` の行は記録した時点のコマンド。今の package は `fandhe-auth-core`（#7793）。
 
 `make check`・`make secret-scan` の結果は PR の本文に記す（この文書の追加後に流す）。
 
@@ -92,6 +95,7 @@
 
 - 登録簿を起動後に凍結する型が要るか（#5421。選択肢は今のまま・`freeze(self)`・実行時のフラグ）。
 - 「3 種類目」の読み（別の `PluginId` の Plugin の種類と読んだ）と、模擬 Plugin の置き場（`plugin-oidc/tests/` か `minimal-host`）。
+  - 2026-12-24 の追記: 模擬 Plugin の置き場は `crates/core/tests/` になった（#7793）。
 - IdP の語の一覧と、試験用の名前のファイルの規約。
 - SAML を拒否する暫定（`D-2026-12-02-4`）・`CURRENT = 1.0`・登録順の保持・`PluginId` を正規化しないこと。
 - 型・module・試験の名前。
@@ -106,3 +110,9 @@
 | 使い方の文書 | 未記入 |
 | 結果の扱い | 未記入 |
 | 残りの扱い | 未記入 |
+
+## 追記 2026-12-24 模擬 Plugin と試験の置き場（#7793）
+
+上の `crates/plugin-oidc/tests/`（`support/mod.rs`・`mock_third_plugin`・`third_plugin_no_core_branch`）は記録した時点の置き場。利用者の決定（`D-2026-12-24-9` の (3)(g)。#7793）で
+`crates/core/tests/` へ移した。今の流し方は `cargo test -p fandhe-auth-core --locked --test mock_third_plugin --test third_plugin_no_core_branch`。
+`PLG-25` の変更 0 行は、core について本番のコード（`src` と `Cargo.toml`）だけで数える（利用者の決定。`D-2026-12-24-10`）。`tests/` は数えない。「結果 2」と「3 種類目以降を足す人」の「本体の crate を変えずに」は、記録した時点の置き場での文。
