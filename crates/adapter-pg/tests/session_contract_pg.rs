@@ -907,7 +907,7 @@ const AUTH_TIME_OF_PRINCIPAL: &str = "SELECT s.auth_time_ms FROM auth_sessions s
 /// 参照実装が合格しても、組込み先の合格にも `SESS-16` の確定にも数えない（ACPT-7）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn reauthentication_tab_race_keeps_one_value_and_auth_time_on_reference_impl() {
+async fn reauthentication_tab_race_sends_invalid_tab_to_sign_in_on_reference_impl() {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
