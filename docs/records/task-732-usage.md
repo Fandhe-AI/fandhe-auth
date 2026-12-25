@@ -72,6 +72,8 @@
 - `secrecy_tests.rs` の `INPUT_KINDS`・`EVIDENCE_KINDS`・`response`
 - `assembly_tests.rs` の `ALL_KINDS`・`covered`
 - `untrusted.rs` の試験の `KINDS`
+- `external_login/reauth_check_tests.rs` の根拠の種別の一覧と件数の期待（`assert_eq!(ok, 2)`。根拠の種別を足すとき）。
+  `external_login/reauth_check.rs` の `check_step_up_result` の `match` でも、新しい種別の扱いを選ぶ
 - `crates/trial-deps/fuzz/fuzz_targets/external_assertion_inputs.rs` の `INPUT_KINDS`・`EVIDENCE_KINDS`
 - `Debug` の伏せ字
 
@@ -82,7 +84,7 @@
 | 行 | 確かめたこと | 試験の所在 | 確かめていないこと |
 | --- | --- | --- | --- |
 | `PLG-11` | crate の外から作れない。4 項目が保たれる。空の値の拒否 | `external_assertion.rs` の `compile_fail` と単体試験、`assembly_tests.rs`、`external_assertion_negative.rs` | 完了の入口での受理 |
-| `PLG-12` | 検証前の型を検証後の型・識別の組へ変換する口が無い | `untrusted.rs` の `compile_fail`、fuzz の `external_assertion_inputs` | 完了の入口への直接の入力と、再発行の経路が 0 件であること |
+| `PLG-12` | 検証前の型を検証後の型・識別の組へ変換する口が無い | `untrusted.rs` の `compile_fail` | 完了の入口への直接の入力と、再発行の経路が 0 件であること |
 | `PLG-15` | 方式と出所の組の外の登録の拒否 | `plugin_registry.rs` の単体試験、`external_assertion_negative.rs`、fuzz の `plugin_registry_register` | 外部側のメール・ログイン名を変えた後の再ログイン、IdP が再割り当てしないこと |
 
 ## 7. 結果（新規に実行）
