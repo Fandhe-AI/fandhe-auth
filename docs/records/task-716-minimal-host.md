@@ -199,7 +199,8 @@ Host と DB・stub の結線は未実施。minimal-host の側からは stub・`
 `session_rotation_cases`・`session_renewal_cases`・`session_renewal_record_cases`・`session_renewal_notice_cases`・
 `session_renewal_count_cases`・`session_renewal_token_cases`・`session_times_cases`・`reauthentication_cases`。
 `reauthentication_cases` はスコープ未保存の行を前提にするので、試験の中の包みで流す。
-同時の再認証の表（`race_tabs_*`）は流していない（`SESS-16` の判定の扱いが進行中の段で、この段の範囲にしない）。
+同時の再認証の表（`race_tabs_*`）は流していない。`SESS-16` の判定は `TASK-221`（#1702）が段ごとに足している途中で、この段の範囲にしない。
+メモリ実装で流すことだけを追う issue は、この段で見た範囲では無い。
 
 ### 結果
 

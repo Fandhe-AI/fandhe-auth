@@ -1,6 +1,6 @@
 //! 値の回転・入れ替え・再認証の契約テスト（`SESS-10`〜`SESS-13`・`AUDB-49`・`AAUD-36`）と、表が見ない付け替えの試験。
 //!
-//! 同時の再認証の表（`race_tabs_*`）は流していない。
+//! 同時の再認証の表（`race_tabs_*`。`SESS-16`）は流していない。判定は TASK-221（#1702）の段で追加中。
 
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, AuthenticatedSession,
