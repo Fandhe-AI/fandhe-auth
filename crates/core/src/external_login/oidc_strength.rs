@@ -14,7 +14,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "no external login entry calls this yet (#7171, TASK-743); only tests call these"
+        reason = "no external login entry calls this yet (TASK-733, call site not assigned); only tests call these"
     )
 )]
 
@@ -25,7 +25,7 @@ use super::IdentifierError;
 use crate::external_assertion::{EvidenceKind, VerificationScope};
 
 // TODO(TASK-743): 接続の設定と認証根拠の欄を足し、ID トークンの JSON の型違いは `Unreadable` に写す。
-// TODO(#7171): 完了の処理から呼ぶ。
+// TODO(TASK-733): 完了の処理から呼ぶ。呼び出しを足す作業の受け先は未定（記録の 2/8 の節）。
 
 /// 自社の認証強度の値。本体は意味を読まず、順序も持たない。
 #[derive(Clone, PartialEq, Eq)]
