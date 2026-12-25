@@ -141,6 +141,12 @@ async fn appends_are_numbered_once_and_read_back_in_order() {
         Ok(Vec::new())
     );
 
+    // DDL を適用し直しても番号は戻らない。
+    install_tombstone_ledger_schema(&admin)
+        .await
+        .expect("schema again");
+    assert_eq!(store.last_ledger_seq().await, Ok(LedgerSeq::new(3)));
+
     // 別々のプール 2 つから同時に追記する。
     let a = tokio::spawn(append_many(PgTombstoneLedger::new(pool(&opts).await), 11));
     let b = tokio::spawn(append_many(PgTombstoneLedger::new(pool(&opts).await), 12));
@@ -208,7 +214,7 @@ async fn broken_counter_and_foreign_rows_fail_closed() {
         .await
         .expect("read");
 
-    // 管理の主体が番号を巻き戻すと一意制約が止め、適用し直しても番号は変わらない。
+    // 管理の主体が番号を巻き戻すと一意制約が止め、既存の行は変わらない。
     exec(
         &admin,
         "UPDATE public.tombstone_ledger_counter SET last_seq = 0",
