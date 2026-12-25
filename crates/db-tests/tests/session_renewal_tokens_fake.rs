@@ -1,5 +1,6 @@
-//! 入れ替えの後の refresh と発行済みトークンのケース（`session_renewal_token_cases`）の検知力を、試験専用の偽の実装で確かめる
-//! （TASK-219 3/8。SESS-12）。値は摘要だけを持つ。合格は組込み先の合格にも `SESS-12` の確定にも数えない（ACPT-7）。
+//! 入れ替えの後の refresh と発行済みトークンのケース（`session_renewal_token_cases`。TASK-219 3/8。SESS-12）と、
+//! 失効の前後を比べるケース（`session_revoked_token_cases`。TASK-232 1/4。SESS-30）の検知力を、試験専用の偽の実装で確かめる。
+//! 値は摘要だけを持つ。合格は組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, AuthenticatedSession,
@@ -12,6 +13,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
+use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
 use fandhe_auth_db_tests::contract::token::{RefreshReuseEffects, RefreshReuseReadBack};
 use fandhe_auth_db_tests::runner::{Report, run_cases};
@@ -52,6 +54,18 @@ enum Mode {
     OldStillValid,
     /// 成否不明を返す。
     Unknown,
+    /// セッションの失効が成功を返すだけで何も変えない。
+    RevokeDoesNothing,
+    /// 失効が全セッションに及ぶ。
+    RevokesAllSessions,
+    /// 交換が成功を返すが発行物を保存しない。
+    DropsIssued,
+    /// セッションの読みだけが失効を見ない。
+    ReadIgnoresRevocation,
+    /// 回転だけがセッションの失効を見ない。
+    RotateIgnoresRevocation,
+    /// 失効したセッションの回転を成否不明で返す。
+    UnknownOnRevoked,
 }
 
 struct Session {
@@ -231,7 +245,11 @@ impl Fake {
         if consumed {
             return Ok(RefreshRotationOutcome::ReuseDetected);
         }
-        if st.lineages[lineage].revoked || !st.owner_live(lineage, now) || now >= expires {
+        let owner_live = self.mode == Mode::RotateIgnoresRevocation || st.owner_live(lineage, now);
+        if !owner_live && self.mode == Mode::UnknownOnRevoked {
+            return Err(StoreError::Unknown);
+        }
+        if st.lineages[lineage].revoked || !owner_live || now >= expires {
             return Err(expired());
         }
         if let Some(t) = st.tokens.get_mut(&key) {
@@ -268,7 +286,7 @@ impl Fake {
             return Err(expired());
         }
         stored.consumed = true;
-        stored.issued_live = Some(true);
+        stored.issued_live = (self.mode != Mode::DropsIssued).then_some(true);
         Ok(stored.grant.clone())
     }
 }
@@ -334,12 +352,15 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (change, _) = revocation.into_parts();
         let mut st = self.state.lock().unwrap();
-        let out = st
+        let found = st
             .sessions
-            .iter_mut()
-            .find(|s| id_of(s.hash) == change.id().expose() && s.live(change.at_ms()))
-            .map(|s| s.revoked = true)
-            .ok_or_else(expired);
+            .iter()
+            .position(|s| id_of(s.hash) == change.id().expose() && s.live(change.at_ms()));
+        let out = found.ok_or_else(expired).map(|i| match self.mode {
+            Mode::RevokeDoesNothing => {}
+            Mode::RevokesAllSessions => st.sessions.iter_mut().for_each(|s| s.revoked = true),
+            _ => st.sessions[i].revoked = true,
+        });
         ready(out)
     }
 
@@ -377,10 +398,22 @@ impl SessionStore for Fake {
 
     fn session_authentication(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let ignores = self.mode == Mode::ReadIgnoresRevocation;
+        let found = self
+            .state
+            .lock()
+            .unwrap()
+            .sessions
+            .iter()
+            .find(|s| id_of(s.hash) == id.expose() && (ignores || s.live(now_ms)))
+            .map(|s| {
+                let scope = s.standard.then_some(SessionScope::Standard);
+                SessionAuthentication::new(Some(0), scope)
+            });
+        ready(Ok(found))
     }
 
     fn revoke_sessions_by_connection(
@@ -536,6 +569,14 @@ fn run(mode: Mode) -> Report {
     ))
 }
 
+fn run_revoked(mode: Mode) -> Report {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &session_revoked_token_cases(),
+    ))
+}
+
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &Report) -> Vec<usize> {
     assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
@@ -557,7 +598,41 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::RevokesIssued, &[2]),
     (Mode::OldStillValid, &[0]),
     (Mode::Unknown, &[0, 1, 2]),
+    (Mode::RevokeDoesNothing, &[1]),
+    (Mode::RevokesAllSessions, &[1]),
+    (Mode::DropsIssued, &[2]),
+    (Mode::ReadIgnoresRevocation, &[]),
+    (Mode::RotateIgnoresRevocation, &[1]),
+    (Mode::UnknownOnRevoked, &[1]),
 ];
+
+/// 失効の前後を比べる表（1 件）の期待。`None` は合格、`Some` は不合格の理由の段。
+const REVOKED_EXPECTED: &[(Mode, Option<&str>)] = &[
+    (Mode::Correct, None),
+    (Mode::RevokeDoesNothing, Some("session A after revocation")),
+    (Mode::RevokesAllSessions, Some("control session B changed")),
+    (Mode::DropsIssued, Some("session A before revocation")),
+    (
+        Mode::ReadIgnoresRevocation,
+        Some("session A after revocation"),
+    ),
+    (
+        Mode::RotateIgnoresRevocation,
+        Some("session A after revocation"),
+    ),
+    (Mode::UnknownOnRevoked, Some("session A lineage 0")),
+];
+
+#[test]
+fn each_broken_store_is_detected_by_the_revoked_session_case() {
+    for (mode, stage_want) in REVOKED_EXPECTED {
+        let r = run_revoked(*mode);
+        assert_eq!(r.executed(), 1, "0 件や欠けを合格と読まない（AUDB-6）");
+        let reason = r.outcomes[0].failure.as_deref();
+        let stage = reason.map(|r| r.split(':').next().unwrap_or(r));
+        assert_eq!(stage, *stage_want, "{mode:?}");
+    }
+}
 
 #[test]
 fn each_broken_store_fails_the_expected_cases() {
@@ -570,8 +645,9 @@ fn each_broken_store_fails_the_expected_cases() {
 #[test]
 fn failure_reasons_carry_no_values() {
     let mut seen = 0;
-    for (mode, _) in EXPECTED {
-        for o in &run(*mode).outcomes {
+    let revoked = REVOKED_EXPECTED.iter().map(|(mode, _)| run_revoked(*mode));
+    for r in EXPECTED.iter().map(|(mode, _)| run(*mode)).chain(revoked) {
+        for o in &r.outcomes {
             let Some(reason) = &o.failure else { continue };
             seen += 1;
             let longest = reason

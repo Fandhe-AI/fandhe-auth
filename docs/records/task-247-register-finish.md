@@ -132,3 +132,23 @@
 
 - 実 DB・HTTP・ブラウザ・実物の WebAuthn の検証は流していない。並列は見ていない。
 - 残り: 16 並列（#1624）、再送 3 回の件数（#1625）、ブラウザ（#1626）、外部通知の経路（#1627）。`LIFE-7` の再使用の試験は `TASK-245`（#1728）。
+
+## 5/8（#1624）16 並列で別の authenticator からの完了（`LIFE-11`・`AUDB-14`・`AUDB-2`・`AUDB-6`）
+
+本番のコード・契約の trait は変えていない。試験 `crates/core/src/invitation/tests/finish_count_tests.rs` に足した。
+招待 1 件に別々の開始を 16 個開き、16 本のスレッドから credential と本人の ID が全て異なる完了を同時に行う。これを 10 回繰り返す。
+
+### 確かめたこと（〔モック〕の単体試験。`LIFE-11` を満たしたとは読まない）
+
+- 前提: 各回で開始は 16/16 成立し、state は全て異なる。
+- 10 回とも成功はちょうど 1 件で、残り 15 件は `InvitationConsumed`。本人・credential・`PrincipalCreation` の記録・使用済みの招待は各 1 で、本人が 2 人以上できた回は 0/10。
+- 保存された本人と credential は、成功を返した要求のものと一致する。
+- 陰性対照（`AUDB-6`）: 消費の読みと書きの間でロックを放し、全員をそろえてから書く store では、成功が 16 件、本人が 16 人になる。
+- 手の変異（戻し済み）: 完了の `AlreadyConsumed` の写しを `Internal` に変える・完了が `AlreadyConsumed` を無視して成功を返す・上の試験の store を陰性対照の壊し方にする。3 つとも試験が落ちた。
+- 2026-12-25: 件数の試験 `finish_count_tests`（lib）は 20 回繰り返して 20 回とも通った。`make lint`・`make build`・`make test`・`make check`・`make secret-expose`・`make secret-scan` は終了コード 0。`make test` は成功 6330・失敗 0・無視 285。
+
+### 限界と残り
+
+- 1 プロセス内のスレッドの競合で、同時の消費を 1 件に絞るのは store の実装の義務である。DB での同時消費は契約テスト（`ADB-6/concurrent`・`AUDB-53/concurrent`）が持つが、core の完了の経路と DB をつないだ並列は流していない。
+- HTTP・ブラウザ・実物の authenticator・WebAuthn の検証は流していない。
+- 残り: 再送 3 回の件数（#1625）、ブラウザ（#1626）、外部通知の経路（#1627）。

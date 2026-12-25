@@ -13,6 +13,8 @@
 - 本番の前段を通した構成（`TASK-97`）
 - E2E（`TASK-11`。`docs/harness/e2e.md`）・計測と負荷（`TASK-12`）
 
+DB を共有する 2 つの呼び出し元で表す試験（`TASK-241`）は、このハーネスの構成には足さず `crates/adapter-pg/tests` に置く。起動手順は [task-241-revocation.md](../records/task-241-revocation.md)。
+
 ## 構成要素
 
 | 種類（`ComponentKind`） | 担当の段 | 実体 | 形 |
