@@ -25,6 +25,9 @@ use crate::session_value::completion_tests::{
 };
 use crate::session_value::rejection_tests::finish;
 
+#[cfg(test)]
+mod atomicity_tests;
+
 /// ログインの完了の時刻（`finish` が使う時刻と同じで、鮮度の起点）。
 const AUTH_AT: i64 = 100;
 const WINDOW_MS: i64 = 1_000;
@@ -58,6 +61,14 @@ struct Call {
     kinds: Vec<ChangeKind>,
 }
 
+/// 1 操作の契約を守らない形。`LostReply` は両方を反映して応答だけを失う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Split {
+    CredentialFirst,
+    SessionsFirst,
+    LostReply,
+}
+
 /// credential の行と呼び出しを持つ失効の側の模擬。
 struct Credentials<'a> {
     model: &'a Model,
@@ -65,6 +76,7 @@ struct Credentials<'a> {
     calls: Mutex<Vec<Call>>,
     other_operations: Mutex<usize>,
     fails_with: Option<StoreError>,
+    split: Option<Split>,
 }
 
 impl<'a> Credentials<'a> {
@@ -80,6 +92,7 @@ impl<'a> Credentials<'a> {
             calls: Mutex::default(),
             other_operations: Mutex::default(),
             fails_with: None,
+            split: None,
         }
     }
 
@@ -113,10 +126,19 @@ impl<'a> Credentials<'a> {
                     && person(c.principal).as_bytes() == r.principal().as_bytes()
             })
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+        if self.split == Some(Split::CredentialFirst) {
+            row.revoked = true;
+        }
         self.model
             .end_other_sessions(r.principal(), r.keep_session(), r.at_ms())?;
+        if self.split == Some(Split::SessionsFirst) {
+            return Err(StoreError::Unknown);
+        }
         row.revoked = true;
-        Ok(())
+        match self.split {
+            Some(Split::LostReply) => Err(StoreError::Unknown),
+            _ => Ok(()),
+        }
     }
 
     fn other<T>(&self) -> impl Future<Output = Result<T, StoreError>> + Send + use<T>

@@ -113,3 +113,51 @@ Plugin が返す `ExternalAssertion`（`crates/core/src/external_assertion.rs`�
 | 契約の形の下書きがある | 2・3 章 | 未記入 |
 | `PLG-18` に沿う | 4 章 | 未記入 |
 | 利用許可は組込み先が判定すると書いている | 1 章 | 未記入 |
+
+## 2/6 利用許可を含まない結果の型（#5477）
+
+2 章と 3 章の規則 1・2・7 の実装の記録。名前・置き場はすべて仮称で〔提案〕、判定は人が行う（`ACPT-7`・`CG-2`）。
+この節があることは `PLG-18` を満たしたことを意味しない。
+
+### 置いた型
+
+- `AcceptedLogin`・`AcceptedUser`（`crates/core/src/external_login/accepted_login.rs`）。2 章の表の 2 つの場合は、
+  認証根拠を持つ構造体と、本人の引き当ての結果の列挙（`Linked`・`NoLinkedUser`）で表した。
+- 作る口は `new` の 1 つで、検証済みの `ExternalAssertion` と引き当ての成功の値（`Option<PrincipalId>`）だけを受ける。
+  認証根拠は検証済みの結果から写す。引数の型は `StoreError` を受けないが、呼び出し元が
+  `.ok()` などで `None` に変えることは型では防げない（呼び出し元の責務。3/6）。
+- 完了の入口の検査を通ったことは、型では強制していない（3/6）。
+
+### 採った安全側の選択（人が変えられる）
+
+- 公開の範囲は `pub(crate)`（5 章の候補 (ア)）。公開 API は変わらない。
+- 本人なしの側に外部 Identity を持たせない。
+- `Default`・`Clone`・`PartialEq`・`Display`・直列化・`From` を実装しない。`Debug` は認証根拠の種別だけを出す。
+
+### 試験と検出力の確認
+
+| 試験 | 固定すること |
+| --- | --- |
+| `plg_18_result_has_only_user_and_evidence` | 欄と列挙子の網羅 |
+| `plg_18_linked_principal_and_evidence_are_kept`・`plg_18_no_linked_user_keeps_evidence_only` | 2 つの場合の値 |
+| `plg_18_constructor_takes_no_permission` | 作る口の引数の型 |
+| `assert_not_impl!` の並び | `Decision`・`HostAuthorized`・`bool` への変換（値と `'static` 参照から）、`Default`・`FromStr`・`Display`・serde が無い |
+| `idlk_18_debug_hides_principal_and_identity` | `Debug` に本人 ID・外部 Identity・本人の有無が出ない |
+| `plg_18_assertion_has_only_identity_and_evidence` | `ExternalAssertion`・`AuthEvidence` の欄の網羅 |
+
+検出力は 2026-12-25 に手元で確かめ、変更は戻した。`AcceptedLogin` に仮の欄を足すと E0027、
+`From<AcceptedLogin> for bool` を足すと E0283 で、試験のコンパイルが落ちた。
+
+### 残り
+
+- 契約テスト・成功から許可を導く変異の検知・保護された操作の `Deny` の試験・ソースの走査は 4/6（#5479）。
+- 引き当てと完了の入口への結線は 3/6（#5478。#7168 が前提）。
+- 5 章の未定の点は変わらない。
+
+### 受け入れ条件との対応
+
+| 条件（#5477） | 該当 | 人の判定 |
+| --- | --- | --- |
+| 成功の結果の型が許可を含まない | `plg_18_result_has_only_user_and_evidence` | 未記入 |
+| 判定が分離している | `assert_not_impl!`・`plg_18_constructor_takes_no_permission` | 未記入 |
+| 試験が通る | PR の検証の欄 | 未記入 |
