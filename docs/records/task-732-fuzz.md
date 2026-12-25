@@ -65,8 +65,9 @@ cargo +nightly fuzz run <対象> "$tmp/c" -- \
 
 - 欠陥（方式・出所・版・重複）が 1 つの入力では、誤りの種類がその欠陥のものと一致する。
 - SAML には許可の組が無いため、出所の欠陥は登録できる方式のときだけ数える。SAML だけが欠陥なら、出所によらず `MethodNotRegistrable` だけを受ける。
-- 欠陥が 2 つ以上の入力では、満たされない条件の誤りの種類のどれかであることを確かめる。1 つに決めない理由は、検査の順が spec に無く、
-  既存の試験（`crates/core/tests/plugin_registry_negative.rs` など）も順を固定していないため。
+- 欠陥が 2 つ以上の入力では、満たされない条件の誤りの種類のどれかであることを確かめる。1 つに決めない理由は、検査の順が spec に無いため。
+  既存の試験は、`crates/core/tests/plugin_registry_negative.rs`・`plugin_registry.rs` の欠陥が複数の場合は誤りの種類を固定していないが、
+  `plugin_descriptor_check.rs` の 1 件（重複と版の 2 欠陥）は、現在の実装に合わせて版の誤り（`UnsupportedContractVersion`）を期待している。
 
 回し直しの条件と結果は次のとおり。
 
