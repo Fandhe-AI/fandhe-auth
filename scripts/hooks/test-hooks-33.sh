@@ -193,7 +193,7 @@ printf '#!/bin/sh\necho "cargo-audit-audit ${FAKE_AUDIT_VERSION:-%s}"\n' "${sa_a
 chmod +x "${it_assets}/${it_deny_dir}/cargo-deny" "${it_assets}/${it_audit_dir}/cargo-audit"
 (cd "${it_assets}" && tar -czf "${it_deny_dir}.tar.gz" "${it_deny_dir}" && tar -czf "${it_audit_dir}.tgz" "${it_audit_dir}")
 it_n=0
-# it_fx: 偽の curl は引数の全部を argv に、URL を urls に残す。偽の sha256sum は照合の行を sums に残し、FAKE_SUM_FAIL_AT 回目だけ失敗する
+# it_fx: 偽の curl は引数の全部を argv に、URL を urls に残す。偽の sha256sum は照合の行を sums に残し、引数が -c - でないか FAKE_SUM_FAIL_AT 回目は失敗する
 it_fx() {
   it_n=$((it_n + 1))
   it_root="${work_dir}/it-${it_n}"
@@ -217,6 +217,7 @@ FAKE
 #!/bin/sh
 read -r line
 echo "\$line" >> "${it_root}/sums"
+[ "\$*" = "-c -" ] || exit 1
 [ "\$(grep -c . "${it_root}/sums")" != "\${FAKE_SUM_FAIL_AT:-0}" ]
 FAKE
   chmod +x "${it_root}/bin/curl" "${it_root}/bin/sha256sum"

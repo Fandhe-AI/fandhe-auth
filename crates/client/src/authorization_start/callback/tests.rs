@@ -17,6 +17,7 @@ use super::*;
 mod id_token_wiring;
 mod mismatched_callbacks;
 mod normal_callbacks;
+mod rejection_labels;
 use crate::thin_verifier::{
     AllowedAlg, ClaimSet, DecodedJws, ExpectedAudience, JwkEntry, SignatureRejected,
     ThinJwsVerifyPort, TokenKind, VerifierPolicy, check_claims, check_header, select_key,

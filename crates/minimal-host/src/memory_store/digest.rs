@@ -36,6 +36,12 @@ pub(super) fn sha256_value_hash(hash: &SessionValueHash) -> Result<Digest, Store
     Ok(sha256_session(&id))
 }
 
+/// 試験用: 値のハッシュの型にする（`sha256_value_hash` に通すと提示値の行の鍵と同じになる）。
+#[cfg(test)]
+pub(super) fn value_hash_of(digest: Digest) -> SessionValueHash {
+    SessionValueHash::new(digest.0)
+}
+
 fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

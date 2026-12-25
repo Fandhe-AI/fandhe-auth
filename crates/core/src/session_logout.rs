@@ -2,7 +2,8 @@
 //!
 //! 操作中の認証セッションを対象に、契約の操作 [`RevocationStore::revoke_session_with_notice`] を呼ぶ薄い入口。
 //! 通知の記録を約束しない `SessionStore` の失効の操作は使わない。
-//! HTTP は受けず、CSRF の検査・認証 Cookie の消去・応答は持たない。
+//! 認証 Cookie の消去は指示（[`ClearSessionCookie`]）だけを返し、消去の値の組み立てと応答は持たない。
+//! HTTP は受けず、CSRF の検査も持たない。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。置いただけで `SESS-27` を満たしたことにはならない（`ACPT-7`）。
 
 use crate::db_contract::{
@@ -12,19 +13,28 @@ use crate::db_contract::{
 #[cfg(test)]
 mod tests;
 
+/// 認証 Cookie を消去せよという呼び出し側への指示（`SESS-27`）。失効が成立したときだけ得られる。
+///
+/// 消去の値の組み立ては `session_cookie`、応答に付ける実行は組込み先。
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ClearSessionCookie(());
+
 /// `current` の認証セッションを失効させ、通知を記録する。
 ///
 /// - 前提: `current` は同じ要求の `SessionStore::authenticate_session` の戻り値。利用者の入力から組み立てた値を渡さない
 ///   （認可も持ち主の照合もせず、型でも縛れない）。
 /// - 時刻は引数の `at_ms` だけで扱う（`AUDB-16`）。
-/// - エラー: `Err` はログアウト済みと扱わない。この関数は再試行しない（`AUDB-28`・`AUDB-30`）。
+/// - エラー: `Err` はログアウト済みと扱わず、消去を指示しない。この関数は再試行しない（`AUDB-28`・`AUDB-30`）。
+/// - 未決（決める人は利用者）: 拒否（`StoreError::Rejected`）を「すでにログアウト済み」と読むか。暫定は指示しない。
 pub(crate) async fn revoke_current_session<S: RevocationStore>(
     store: &S,
     current: &AuthenticatedSession,
     at_ms: i64,
-) -> Result<(), StoreError> {
+) -> Result<ClearSessionCookie, StoreError> {
     let target = SessionRevocation::new(current.session().clone(), at_ms);
     store
         .revoke_session_with_notice(Recorded::new(target, ChangeKind::Revocation))
-        .await
+        .await?;
+    Ok(ClearSessionCookie(()))
 }
