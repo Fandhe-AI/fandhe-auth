@@ -544,3 +544,95 @@ async fn retirement_is_kept_when_the_key_row_is_missing() {
         "state changed"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn each_kind_writes_its_own_column_and_the_writer() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let mut records: Vec<LedgerRecord> = ten_changes()
+        .into_iter()
+        .zip(1..)
+        .map(|(change, n)| record(n, change))
+        .collect();
+    // 書き手の ID が無い記録。
+    let p5 = PrincipalId::new(vec![5]).expect("principal");
+    records.push(LedgerRecord::new(
+        LedgerSeq::new(11).expect("seq"),
+        LedgerChange::contact_change(p5),
+        Some(LedgerActor::Principal(principal())),
+        110,
+        None,
+    ));
+    assert_eq!(seq_of(&reapply(&store, &batch(0, records)).await), 11);
+
+    // 失敗の出力に ID や値を出さないように、条件に合う行の件数で比べる。
+    for (label, rows, sql) in [
+        (
+            "credential removal",
+            1,
+            "SELECT count(*) FROM credential_revocations \
+                WHERE credential_id = '\\x01'::bytea AND revoked_at_ms = 10",
+        ),
+        (
+            "recovery credential removal",
+            1,
+            "SELECT count(*) FROM credential_revocations \
+                WHERE credential_id = '\\x02'::bytea AND revoked_at_ms = 20",
+        ),
+        (
+            "suspension then reactivation",
+            1,
+            "SELECT count(*) FROM principal_ledger_states WHERE principal_id = '\\x01'::bytea \
+                AND state = 'active' AND state_seq = 4 AND api_keys_revoked_seq = 3 \
+                AND contact_reconfirm_seq IS NULL",
+        ),
+        (
+            "deletion",
+            1,
+            "SELECT count(*) FROM principal_ledger_states WHERE principal_id = '\\x02'::bytea \
+                AND state = 'deleted' AND state_seq = 5 AND api_keys_revoked_seq = 5 \
+                AND contact_reconfirm_seq IS NULL",
+        ),
+        (
+            "api keys revocation",
+            1,
+            "SELECT count(*) FROM principal_ledger_states WHERE principal_id = '\\x03'::bytea \
+                AND state IS NULL AND api_keys_revoked_seq = 6 AND contact_reconfirm_seq IS NULL",
+        ),
+        (
+            "contact change",
+            1,
+            "SELECT count(*) FROM principal_ledger_states WHERE principal_id = '\\x04'::bytea \
+                AND state IS NULL AND api_keys_revoked_seq IS NULL AND contact_reconfirm_seq = 7",
+        ),
+        (
+            "signing key retirement",
+            1,
+            "SELECT count(*) FROM signing_keys k JOIN signing_key_ledger_states l USING (kid) \
+                WHERE k.kid = 'k1' AND k.state = 'retired' AND k.retired_at = 80 \
+                AND l.retired_at = 80 AND l.seq = 8",
+        ),
+        (
+            "connections",
+            2,
+            "SELECT count(*) FROM connection_ledger_states \
+                WHERE (connection_id = 'c1' AND disabled AND seq = 9) \
+                OR (connection_id = 'c2' AND NOT disabled AND seq = 10)",
+        ),
+        (
+            "writer",
+            10,
+            "SELECT count(*) FROM ledger_applied_records \
+                WHERE seq <= 10 AND writer = decode(repeat('07', 16), 'hex')",
+        ),
+        (
+            "no writer",
+            1,
+            "SELECT count(*) FROM ledger_applied_records WHERE seq = 11 AND writer IS NULL",
+        ),
+    ] {
+        assert_eq!(number(&env.admin, sql).await, rows, "{label}");
+    }
+}
