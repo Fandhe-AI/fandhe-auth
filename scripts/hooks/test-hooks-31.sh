@@ -37,14 +37,7 @@ th_part() {
   } > "${th_dir}/scripts/hooks/test-hooks-$1.sh"
 }
 th_ok='echo "1 0" >> "${TEST_HOOKS_COUNTS_FILE}"'
-# th_drop_setpgid <入口のパス>: 入口が背景の part を起動するときに bash 3.2（macOS）がまれに出す setpgid の警告の行だけを除く（#7811）。
-# 行の全体が一致するときに限る。ほかの行は残し、呼び出し側の比較を失敗させる。
-th_drop_setpgid() {
-  TH_P="$1: child setpgid (" awk '
-    index($0, ENVIRON["TH_P"]) == 1 && substr($0, length(ENVIRON["TH_P"]) + 1) ~ /^[0-9]+ to [0-9]+\): Operation not permitted$/ { next }
-    { print }'
-}
-# th_run <並列数（- は未設定）>: 入口を流し、終了コードを th_rc、出力（上の警告を除く）を th_out に入れる。
+# th_run <並列数（- は未設定）>: 入口を流し、終了コードを th_rc、出力を th_out に入れる。
 th_run() {
   local jobs=(env "TEST_HOOKS_JOBS=$1")
   if [ "$1" = "-" ]; then
@@ -52,7 +45,7 @@ th_run() {
   fi
   th_rc=0
   TMPDIR="${th_dir}/tmp" "${jobs[@]}" "${HOOK_BASH}" "${th_dir}/scripts/hooks/test-hooks.sh" > "${th_dir}/out" 2>&1 || th_rc=$?
-  th_out="$(th_drop_setpgid "${th_dir}/scripts/hooks/test-hooks.sh" < "${th_dir}/out")"
+  th_out="$(cat "${th_dir}/out")"
 }
 # th_tmp_empty: 入口の TMPDIR に何も残っていないこと
 th_tmp_empty() { [ -z "$(ls -A "${th_dir}/tmp")" ]; }
@@ -125,51 +118,6 @@ p2
 p3
 # passed: 3, failed: 0"
 
-# ---- setpgid の警告の行だけを除く。偽の part が同じ行を出し、入口の出力に混ぜる
-th_fixture "1" ""
-th_entry="${th_dir}/scripts/hooks/test-hooks.sh"
-th_warn="${th_entry}: child setpgid (4288 to 4288): Operation not permitted"
-printf '%s\n' "${th_warn}" p1 "${th_warn}" > "${th_dir}/state/lines"
-th_part 1 "cat \"\${ST}/lines\"; ${th_ok}"
-th_run 1
-th_check "the setpgid warning of the entry is ignored in its output" 0 "p1
-# passed: 1, failed: 0"
-
-# 似ているが別の行は、入口の出力の道でも残る
-th_fixture "1" ""
-th_entry="${th_dir}/scripts/hooks/test-hooks.sh"
-th_warn="${th_entry}: child setpgid (4288 to 4288): Operation not permitted"
-th_kept="x${th_warn}
-${th_warn}x
-${th_entry}: child setpgid (4288 to 4288): No such process"
-printf '%s\n' "${th_kept}" p1 > "${th_dir}/state/lines"
-th_part 1 "cat \"\${ST}/lines\"; ${th_ok}"
-th_run 1
-th_check "other lines in the output of the entry are not ignored" 0 "${th_kept}
-p1
-# passed: 1, failed: 0"
-
-# 似ているが別の行は残る（関数を直接）
-th_near="$(printf '%s\n' \
-  "x${th_warn}" \
-  " ${th_warn}" \
-  "${th_warn}x" \
-  "${th_warn} " \
-  "${th_entry}: child setpgid (4288 to 4288): No such process" \
-  "${th_entry}: child setpgid (4288 to x): Operation not permitted" \
-  "${th_entry}: child setpgid ( to 4288): Operation not permitted" \
-  "${th_entry}: child setpgid (x4288 to 4288): Operation not permitted" \
-  "${th_entry}: fork: Operation not permitted" \
-  "${th_dir}/scripts/hooks/test-hooks-1.sh: child setpgid (4288 to 4288): Operation not permitted" \
-  "${th_dir}/scripts/hooks/test-hookz.sh: child setpgid (4288 to 4288): Operation not permitted" \
-  "child setpgid (4288 to 4288): Operation not permitted")"
-th_out="$(printf '%s\n' "${th_warn}" "${th_near}" "${th_warn}" | th_drop_setpgid "${th_entry}")"
-if [ "${th_out}" = "${th_near}" ]; then
-  pass "test-hooks entry: lines that only resemble the setpgid warning are kept"
-else
-  fail "test-hooks entry: lines that only resemble the setpgid warning are kept" "want: ${th_near}" "got: ${th_out}"
-fi
-
 # ---- 単独の part は、ほかの part と重ならない
 th_alone='mkdir "${ST}/run.$N"; sleep 0.3; for f in "${ST}"/run.*; do if [ "${f}" != "${ST}/run.$N" ]; then if [ "$N" = 2 ] || [ "${f}" = "${ST}/run.2" ]; then : > "${ST}/overlap"; fi; fi; done; sleep 0.1; rmdir "${ST}/run.$N"'
 th_fixture "1 2 3 4" "2"
@@ -237,6 +185,132 @@ not ok - test-hooks: part 6 ended without reporting its counts (exit 0)
   th_check "a non-zero exit after reporting no failures is a failure (jobs ${th_j})" 1 "not ok - test-hooks: part 1 exited 3 after reporting no failures
 # passed: 2, failed: 3"
 done
+
+# ---- 起動の間の入口の stderr（start.N）は、起動できなかった part と中断のときだけ出る。part は ${TMPDIR%/*}/start.N へ書き足して見立てる
+th_mark='echo "start-$N" >> "${TMPDIR%/*}/start.$N"; echo "p$N"'
+th_fixture "1 2 3 4" ""
+th_part 1 "N=1; ${th_mark}; ${th_ok}"
+th_part 2 "N=2; ${th_mark}; echo '0 1' >> \"\${TEST_HOOKS_COUNTS_FILE}\"; exit 1"
+th_part 3 "N=3; ${th_mark}; ${th_ok}; exit 3"
+th_part 4 "N=4; ${th_mark}"
+th_run 4
+th_check "what the entry printed while starting a part is not shown for a part that did start, even if it failed" 1 "p1
+p2
+p3
+not ok - test-hooks: part 3 exited 3 after reporting no failures
+p4
+not ok - test-hooks: part 4 ended without reporting its counts (exit 0)
+# passed: 2, failed: 3"
+
+# part 2 の出力先をふさいで、子のリダイレクトを失敗させる。入口は出力を読めず途中終了するが、シェルの誤りの行は残る
+th_fixture "1 2" ""
+th_part 1 'mkdir "${TMPDIR%/*}/out.2"; '"${th_ok}"
+th_part 2 ": > \"\${ST}/ran\"; ${th_ok}"
+th_run 1
+if [ "${th_rc}" -eq 1 ] && grep -q '/scripts/hooks/test-hooks\.sh: line [0-9]*: .*/out\.2: ' "${th_dir}/out" \
+  && [ ! -e "${th_dir}/state/ran" ] && th_tmp_empty; then
+  pass "test-hooks entry: the error of a part that could not be started is shown"
+else
+  fail "test-hooks entry: the error of a part that could not be started is shown" "exit ${th_rc}" "output: ${th_out}"
+fi
+
+# 中断のときは、報告の前の part の start.N が出る（1 本ずつなので、part 2 が動く時点で part 1 は報告済み）
+th_fixture "1 2" ""
+th_part 1 "N=1; ${th_mark}; ${th_ok}"
+th_part 2 'N=2; '"${th_mark}"'; : > "${ST}/ready"; sleep 60 & wait'
+set -m
+TMPDIR="${th_dir}/tmp" TEST_HOOKS_JOBS=1 "${HOOK_BASH}" "${th_dir}/scripts/hooks/test-hooks.sh" > "${th_dir}/out" 2>&1 &
+th_pid=$!
+set +m
+th_i=0
+while [ ! -e "${th_dir}/state/ready" ] && [ "${th_i}" -lt 300 ]; do
+  sleep 0.1
+  th_i=$((th_i + 1))
+done
+kill -TERM "${th_pid}" 2> /dev/null || true
+th_i=0
+while kill -0 "${th_pid}" 2> /dev/null && [ "${th_i}" -lt 400 ]; do
+  sleep 0.1
+  th_i=$((th_i + 1))
+done
+if kill -0 "${th_pid}" 2> /dev/null; then
+  kill -9 -- "-${th_pid}" 2> /dev/null || true
+  kill -9 "${th_pid}" 2> /dev/null || true
+fi
+th_rc=0
+wait "${th_pid}" || th_rc=$?
+if [ "${th_rc}" -eq 143 ] && grep -qx 'start-2' "${th_dir}/out" && ! grep -qx 'start-1' "${th_dir}/out" && th_tmp_empty; then
+  pass "test-hooks entry: what was printed while starting a part is shown when interrupted"
+else
+  fail "test-hooks entry: what was printed while starting a part is shown when interrupted" "exit ${th_rc}" "output: $(cat "${th_dir}/out")"
+fi
+
+# 起動の最中（stderr が start.N を向く間）の中断でも interrupted の行が出る。複写した入口の set を差し替え、起動の中で自分に TERM を送る
+th_fixture "1" ""
+th_part 1 "${th_ok}"
+th_entry="${th_dir}/scripts/hooks/test-hooks.sh"
+awk '$0 == "on_signal() {" { print "set() { builtin set \"$@\"; if [ \"$1\" = +m ]; then kill -TERM $$; fi; }" } { print }' \
+  "${th_entry}" > "${th_entry}.new"
+mv "${th_entry}.new" "${th_entry}"
+th_run 1
+if [ "${th_rc}" -eq 143 ] && grep -q 'test-hooks: interrupted; stopping the running parts' "${th_dir}/out" && th_tmp_empty; then
+  pass "test-hooks entry: an interrupt while starting a part still shows the interrupted line"
+else
+  fail "test-hooks entry: an interrupt while starting a part still shows the interrupted line" "exit ${th_rc}" "output: ${th_out}"
+fi
+# 同じ入口で、後始末の表示が終わり、一時領域を消すことを見る。
+# th_run_bounded <bash の引数...>: th_entry を SIGPIPE を既定に戻して流し、標準出力は fd 3 へ出す。終わらない不具合で
+# 領域を埋めないよう、ファイルの大きさ（ulimit -f）と時間（約 30 秒）の上限を置き、超えたら止める（終了コードが 143 でなくなる）
+th_run_bounded() {
+  local pid i=0
+  set -m
+  (
+    ulimit -f 2048
+    TMPDIR="${th_dir}/tmp" TEST_HOOKS_JOBS=1 exec python3 -I -c 'import os, signal, sys
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])' "${HOOK_BASH}" ${@+"$@"} "${th_entry}"
+  ) >&3 2> "${th_dir}/err" &
+  pid=$!
+  set +m
+  while kill -0 "${pid}" 2> /dev/null && [ "${i}" -lt 300 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if kill -0 "${pid}" 2> /dev/null; then
+    kill -9 -- "-${pid}" 2> /dev/null || true
+    kill -9 "${pid}" 2> /dev/null || true
+  fi
+  th_rc=0
+  wait "${pid}" || th_rc=$?
+}
+# th_cleanup_check <説明>
+th_cleanup_check() {
+  if [ "${th_rc}" -eq 143 ] && th_tmp_empty; then
+    pass "test-hooks entry: $1"
+  else
+    fail "test-hooks entry: $1" "exit ${th_rc}" "temp left: $(ls -A "${th_dir}/tmp")" "stderr (tail): $(tail -n 5 "${th_dir}/err")"
+  fi
+}
+if command -v python3 > /dev/null 2>&1; then
+  # 読み手の無い FIFO（閉じたパイプ）へ向ける
+  mkfifo "${th_dir}/pipe"
+  exec 4<> "${th_dir}/pipe"
+  exec 3> "${th_dir}/pipe"
+  exec 4>&-
+  th_run_bounded
+  exec 3>&-
+  th_cleanup_check "the temp files are removed even if the output pipe is closed"
+  # 後始末の表示の間に shell が stderr へ書く（trace）
+  exec 3> "${th_dir}/out"
+  th_run_bounded -x
+  exec 3>&-
+  th_cleanup_check "cleanup finishes even if the shell writes to stderr while it shows a start file"
+elif [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
+  fail "test-hooks entry: cleanup with a closed output pipe" "missing prerequisite: python3 (required in CI)"
+else
+  echo "ok - test-hooks entry: cleanup with a closed output pipe # SKIP python3 is not available (not counted as a pass)"
+fi
 
 # ---- parts の一覧と実在するファイルの不一致
 th_mismatch() { # <説明> <parts> <作る part の番号> <期待の出力>
@@ -396,6 +470,22 @@ if [ -n "${th_lj}" ] && [ -n "${th_wo}" ] && [ "${th_rc}" -eq 0 ] && [ "${th_out
   pass "test-hooks entry: a finished part is collected even if its pid number looks alive"
 else
   fail "test-hooks entry: a finished part is collected even if its pid number looks alive" "exit ${th_rc}" "output: ${th_out}"
+fi
+
+# 起動の間の入口の stderr は start.N に入る（set を差し替えて、起動の中で 1 行出させる）
+th_sp="$(th_func start_part)"
+mkdir "${work_dir}/launch"
+: > "${work_dir}/launch/test-hooks-1.sh"
+th_harness "counts_dir=$(printf '%q' "${work_dir}/launch") HOOKS_DIR=$(printf '%q' "${work_dir}/launch") running='' running_count=0" \
+  'set() { echo from-launch >&2; builtin set "$@"; }' \
+  "${th_sp}" 'start_part 1' 'wait'
+# 本物の起動を流すので、bash 3.2 の setpgid の警告も start.1 に入りうる（分けて書かれ、行の途中に挟まることもある）。出現の数だけを数える
+th_started="$(cat "${work_dir}/launch/start.1" 2> /dev/null || true)"
+th_lines="$(grep -o 'from-launch' "${work_dir}/launch/start.1" 2> /dev/null | wc -l | tr -d ' ' || true)"
+if [ -n "${th_sp}" ] && [ "${th_rc}" -eq 0 ] && [ -z "${th_out}" ] && [ "${th_lines}" = 2 ]; then
+  pass "test-hooks entry: the stderr of the entry while starting a part goes to its start file"
+else
+  fail "test-hooks entry: the stderr of the entry while starting a part goes to its start file" "exit ${th_rc}" "output: ${th_out}" "start file: ${th_started}"
 fi
 
 finish "part 31"
