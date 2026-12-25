@@ -50,7 +50,7 @@ LOG_MACROS = {"print", "println", "eprint", "eprintln", "dbg", "trace", "debug",
               "log", "span"}
 MSG_MACROS = {"panic", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne",
               "unreachable", "todo", "unimplemented", "format"}
-CAPTURE = re.compile(r"\{([^\W\d]\w*)(?=[:}])")
+CAPTURE = re.compile(r"\{([^\W\d]\w*)(?=\s*[:}])")
 
 
 def in_boundary(rel):
@@ -1119,6 +1119,10 @@ def selftest_exits(rules):
         "direct-sub": 'fn f(%s) { eprintln!("{}", s.as_str()); }' % sub,
         "capture-pid": 'fn f(%s) { dbg!(0); info!("who {p:?}"); }' % pid,
         "capture-sub": 'fn f(%s) { debug!("{s:?}"); }' % sub,
+        # 名前と `}`・`:` の間の空白（escape で書いた形を含む）は rustc が受け付ける。
+        "capture-space-pid": 'fn f(%s) { println!("{p }"); }' % pid,
+        "capture-space-sub": 'fn f(%s) { debug!("{s :?}"); }' % sub,
+        "capture-space-escape": 'fn f(%s) { info!("{p\\t}"); }' % pid,
         "let-pid": 'fn f(%s) { let a = p; let b = a.as_bytes(); print!("{:?}", b); }' % pid,
         "let-sub": 'fn f(%s) { if let Some(v) = Some(s.as_str()) { trace!("{v}"); } }' % sub,
         "let-struct": 'fn f(%s) { let a = H { x: p }; warn!("{:?}", a.x); }' % pid,
@@ -1190,7 +1194,7 @@ def selftest_exits(rules):
         if rules(**kw) != ["E1"]:
             bad.append("positive error-" + name)
     for name, src in {
-        "log-plain": 'fn f(%s, n: u8) { info!("ok {n} {{p}}"); println!("PrincipalId p"); }' % pid,
+        "log-plain": 'fn f(%s, n: u8) { info!("ok {n } {{p }}"); println!("PrincipalId p"); }' % pid,
         "log-text": '// println!("{p:?}")\nconst A: &str = "dbg!(p)";',
         "log-cfg-test": '#[cfg(test)]\nmod t { fn f(%s) { println!("{p:?}"); } }' % pid,
         "log-self-other": 'struct N(u8); impl N { fn f(o: &Self) { info!("{:?}", o.0) } }',
