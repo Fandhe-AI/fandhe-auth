@@ -82,7 +82,7 @@ struct AccessState {
     session_valid: bool,
 }
 
-/// refresh を系列ごとに 1 回ずつ回転した結果の件数。
+/// refresh を 1 件ずつ回転した結果の件数。
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct RefreshState {
     rotated: u32,
@@ -248,12 +248,11 @@ async fn refresh_state<S: TokenStore>(
 
 fn describe(access: AccessState, refresh: RefreshState) -> String {
     format!(
-        "stored={} unrevoked_marks={} session_valid={} rotated={} rejected={}",
+        "stored={} unrevoked_marks={} session_valid={} {}",
         access.stored,
         access.unrevoked_marks,
         access.session_valid,
-        refresh.rotated,
-        refresh.rejected
+        describe_rotation(refresh)
     )
 }
 
@@ -426,14 +425,7 @@ where
     })
 }
 
-/// 1 件ずつ回転した結果の件数。
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct EachRotation {
-    rotated: u32,
-    rejected: u32,
-}
-
-fn describe_rotation(out: EachRotation) -> String {
+fn describe_rotation(out: RefreshState) -> String {
     format!("rotated={} rejected={}", out.rotated, out.rejected)
 }
 
@@ -446,8 +438,8 @@ async fn rotate_each<S: TokenStore>(
     to: &[Refresh],
     base: StoreError,
     now_ms: i64,
-) -> Result<EachRotation, String> {
-    let mut out = EachRotation {
+) -> Result<RefreshState, String> {
+    let mut out = RefreshState {
         rotated: 0,
         rejected: 0,
     };
@@ -494,7 +486,7 @@ where
         }
 
         // 陽性対照: 失効の前は全件が回転できる（AUDB-6）。失効後は未消費の値を出す。
-        let usable = EachRotation {
+        let usable = RefreshState {
             rotated: ISSUED,
             rejected: 0,
         };
