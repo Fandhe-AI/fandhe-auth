@@ -22,7 +22,7 @@ use crate::status_observer::timing::{StatusTiming, StatusTimingError};
 
 /// [`AuthConfig::validate`] を通った設定（仮称）。欄は非公開で、`validate` でしか作れない。
 ///
-/// `THRT-26` の回数・窓、`LIFE-63` の回数、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`・`SESS-25`）、招待・開始・challenge・TOTP・
+/// `THRT-26` の回数・窓・待ち時間、`LIFE-63` の回数、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`・`SESS-25`）、招待・開始・challenge・TOTP・
 /// クライアント認証の上限などは検査せず、この型はそれらを保証しない（一覧は `docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
 /// この型があることは `HOST-17` を満たしたことを意味しない（`ACPT-7`）。
 ///
@@ -106,7 +106,7 @@ impl std::error::Error for ConfigError {}
 impl AuthConfig {
     /// 設定を検査する（仮称）。範囲の外は丸めず、既定値で埋めずに拒否する（fail-closed。`HOST-17`）。
     ///
-    /// `Ok` は、`THRT-26` の回数・窓、`LIFE-63` の回数、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`・`SESS-25`）、招待・開始・challenge・
+    /// `Ok` は、`THRT-26` の回数・窓・待ち時間、`LIFE-63` の回数、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`・`SESS-25`）、招待・開始・challenge・
     /// TOTP・クライアント認証の上限などを保証しない（一覧は `docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
     ///
     /// # Errors
