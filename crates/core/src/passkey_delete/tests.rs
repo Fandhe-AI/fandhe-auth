@@ -280,7 +280,7 @@ fn assert_untouched(
     );
 }
 
-// SESS-38・PKEY-26: 窓の内（端の 1 ms 前）は成功し、対象だけが有効から外れる（陽性対照）。
+// SESS-38・PKEY-26・SESS-34（検討中）: 窓の内（端の 1 ms 前）は成功し、対象だけが有効から外れ、操作中は残る。
 // SESS-40（検討中）: ログインだけのセッション（再認証なし）でも、窓の内なら通る。
 #[test]
 fn a_recent_authentication_deletes_the_target_only() {
@@ -292,15 +292,15 @@ fn a_recent_authentication_deletes_the_target_only() {
     assert!(store.active_ids() == [SPARE.1, STRANGER.1], "target only");
     assert!(store.other_count() == 0, "no other operation");
     assert!(
-        authenticated_at(&model, &value, FRESH).is_err(),
-        "current session ends"
+        authenticated_at(&model, &value, FRESH).is_ok(),
+        "current session stays"
     );
     let calls = store.calls.lock().unwrap();
     assert!(calls.len() == 1, "exactly once");
     let call = &calls[0];
     assert!(call.principal == Some(TARGET.0), "principal of the session");
     assert!(call.id == Some(TARGET.1), "requested credential");
-    assert!(!call.keeps_session, "no kept session");
+    assert!(call.keeps_session, "keeps the current session");
     assert!(call.at_ms == FRESH, "time as given");
     assert!(call.kinds == [ChangeKind::Revocation], "revocation record");
 }

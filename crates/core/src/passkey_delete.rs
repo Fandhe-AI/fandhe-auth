@@ -2,6 +2,7 @@
 //!
 //! 再認証の鮮度を確かめてから、契約の失効と通知の 1 操作を呼ぶ。確認で拒否した要求は保存先に書かない。
 //! 削除と他セッションの失効はこの 1 操作の原子性に任せ、2 回の呼び出しに分けない（`SESS-33`・`AUDB-47`）。
+//! 操作中のセッションは残す（`SESS-34`・検討中）。残す対象は関門の照会の結果からだけ取る。
 //! 再認証をしていなくても、ログインの `auth_time` が窓の内なら通る（`SESS-40`・検討中）。
 //! HTTP は受けず、CSRF の検査も持たない。呼び出し側は `csrf_gate` の `decide` が `Allow` を返した要求だけを通す（`CSRF-1`・`CSRF-2`）。
 //! 最後の 1 つの削除の拒否（`PKEY-28`・`AUDB-66`）が無いので、`TASK-614` の前に本番の経路へつながない。
@@ -40,7 +41,8 @@ pub(crate) enum PasskeyDeleteError {
 /// 再認証を確かめてから、本人の passkey を失効させ、通知を記録する。
 ///
 /// - 前提: CSRF の検査は呼び出し側。持ち主の照合は契約の操作が行う（他の本人と未知の credential は区別しない）。
-/// - セッション: 操作中を含む本人の全セッションが失効する。拒否ではセッションを失効させない（`SESS-45`）。
+/// - セッション: 操作中を残し、本人の他の全セッションが失効する。拒否ではどれも失効させない（`SESS-45`）。
+///   照会から書き込みまでに操作中が失効するか値が替わると、残らず全て失効しうる（安全側）。
 /// - エラー: `Err` は削除済みと扱わない。再試行しない（`AUDB-28`・`AUDB-30`）。
 pub(crate) async fn delete_passkey_with_session<S: SessionStore, R: RevocationStore>(
     sessions: &S,
@@ -57,8 +59,8 @@ pub(crate) async fn delete_passkey_with_session<S: SessionStore, R: RevocationSt
         .await
         .map_err(PasskeyDeleteError::Gate)?;
     // TODO(TASK-614): 最後の 1 つの拒否は契約の側で原子的に行う。一覧の件数を読んで判定しない。
-    // TODO(TASK-234): 操作中のセッションを残す形（`SESS-34`）は #1511。
-    let target = CredentialRevocation::new(holder.into_principal(), credential_id, None, now_ms);
+    let (principal, session) = holder.into_principal_and_session();
+    let target = CredentialRevocation::new(principal, credential_id, Some(session), now_ms);
     revocations
         .revoke_credential_with_notice(Recorded::new(target, ChangeKind::Revocation))
         .await
