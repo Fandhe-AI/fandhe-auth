@@ -10,11 +10,11 @@ use fandhe_auth_db_tests::contract::revocation::{
     principal_scope,
 };
 
+use super::contract_identity_tests::seed_enrolled;
 use super::contract_session_tests::is_operation;
 use super::contract_tests::run_table;
 use super::digest::{sha256, sha256_session};
 use super::outbox::{NoticeRow, NoticeTarget};
-use super::redemption::PrincipalRow;
 use super::refresh::{LineageOwner, add_lineage};
 use super::revocation::{AgentRow, RevocationInjection};
 use super::session::SessionRow;
@@ -57,8 +57,7 @@ impl notice::RevocationNoticeSeed for MemoryStore {
                 };
                 s.sessions.insert(sha256_session(session), row);
             }
-            let principal = PrincipalRow::with_credential(fx.credential().clone());
-            s.principals.insert(fx.principal().clone(), principal);
+            seed_enrolled(s, fx.principal(), fx.credential())?;
             let agent = AgentRow {
                 principal: fx.principal().clone(),
                 revoked_at_ms: None,
@@ -118,12 +117,11 @@ impl notice::RevocationNoticeReadBack for MemoryStore {
     ) -> Result<notice::RevocationEffects, StoreError> {
         let keys: Vec<_> = fx.sessions().iter().map(sha256_session).collect();
         let state = self.lock()?;
-        let credentials_revoked = state.principals.get(fx.principal()).map_or(0, |p| {
-            p.credentials
-                .iter()
-                .filter(|c| c.revoked_at_ms.is_some())
-                .count()
-        });
+        let credentials_revoked = state
+            .credentials
+            .iter()
+            .filter(|c| c.principal == *fx.principal() && c.revoked_at_ms.is_some())
+            .count();
         let related = |t: &super::records::Target| {
             use super::records::Target as T;
             match t {
@@ -173,8 +171,7 @@ impl principal_scope::PrincipalScopeSeed for MemoryStore {
         self.atomically(|s| {
             for who in 0..2 {
                 let principal = fx.principal(who);
-                let row = PrincipalRow::with_credential(fx.credential(who).clone());
-                s.principals.insert(principal.clone(), row);
+                seed_enrolled(s, principal, fx.credential(who))?;
                 let agent = AgentRow {
                     principal: principal.clone(),
                     revoked_at_ms: None,
@@ -334,9 +331,9 @@ impl credential_delete::CredentialDeleteReadBack for MemoryStore {
         let mut out = [false; 2];
         for (who, mark) in out.iter_mut().enumerate() {
             *mark = state
-                .principals
-                .get(fx.principal(who))
-                .and_then(|p| p.credentials.iter().find(|c| c.id == *fx.credential(who)))
+                .credentials
+                .iter()
+                .find(|c| c.principal == *fx.principal(who) && c.id == *fx.credential(who))
                 .ok_or(StoreError::Unknown)?
                 .revoked_at_ms
                 .is_some();
