@@ -1,4 +1,4 @@
-//! 一覧の範囲のケース（`session_list_cases`）を、試験専用の偽の実装で確かめる（TASK-231 1/8。SESS-37・SESS-36）。
+//! 一覧のケース（`session_list_cases`）を、試験専用の偽の実装で確かめる（TASK-231 1/8・3/8。SESS-37・SESS-36）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -49,12 +49,28 @@ enum Mode {
     OthersRevokesKept,
     OthersCrossesPrincipal,
     ListUnknown,
+    /// 最後の操作の時刻に作成時刻を返す。
+    ActiveIsCreated,
+    /// 作成時刻に最後の操作の時刻を返す。
+    CreatedIsActive,
+    TimesSwapped,
+    /// 最後の操作の時刻に照会の時刻を返す。
+    ActiveIsNow,
+    /// 延長が成功を返すだけで書かない。
+    TouchNoop,
+    TouchesAllOwn,
+    TouchesOtherPrincipals,
+    TouchWritesCreated,
+    TouchUnknown,
+    /// current があるとき、最後の操作が最も新しい行に印を付ける。
+    MarksNewestActive,
 }
 
 struct Row {
     hash: SessionValueHash,
     principal: Vec<u8>,
     created: i64,
+    active: i64,
     expires: i64,
     revoked: bool,
 }
@@ -104,6 +120,7 @@ impl SessionStore for Fake {
             hash: SessionValueHash::new(r.value_hash().expose()),
             principal: r.principal().as_bytes().to_vec(),
             created: r.created_at_ms(),
+            active: r.last_active_at_ms(),
             expires: r.expires_at_ms(),
             revoked: false,
         });
@@ -154,6 +171,7 @@ impl SessionStore for Fake {
         }
         let is = |x: &Row| current.is_some_and(|c| c.expose() == id_of(&x.hash));
         let matched = listed.iter().any(|x| is(x));
+        let newest = listed.iter().map(|x| x.active).max();
         let out: Vec<_> = listed
             .iter()
             .enumerate()
@@ -162,9 +180,17 @@ impl SessionStore for Fake {
                     Mode::MarksAll => true,
                     Mode::MarksNone => false,
                     Mode::MarksFirstWithoutMatch if !matched => i == 0,
+                    Mode::MarksNewestActive => current.is_some() && newest == Some(x.active),
                     _ => is(x),
                 };
-                PrincipalSessionSummary::new(x.created, x.created, x.created, x.expires, mark)
+                let (created, active) = match mode {
+                    Mode::ActiveIsCreated => (x.created, x.created),
+                    Mode::CreatedIsActive => (x.active, x.active),
+                    Mode::TimesSwapped => (x.active, x.created),
+                    Mode::ActiveIsNow => (x.created, now_ms),
+                    _ => (x.created, x.active),
+                };
+                PrincipalSessionSummary::new(created, x.created, active, x.expires, mark)
             })
             .collect();
         ready(if mode == Mode::ListUnknown {
@@ -197,10 +223,35 @@ impl SessionStore for Fake {
 
     fn touch_session(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        unknown()
+        let mode = self.mode;
+        let mut rows = self.rows.lock().unwrap();
+        let target = rows
+            .iter()
+            .find(|x| id_of(&x.hash) == id.expose() && !x.revoked && now_ms < x.expires)
+            .map(|x| x.principal.clone());
+        let out = match target {
+            _ if mode == Mode::TouchUnknown => Err(StoreError::Unknown),
+            None => Err(StoreError::Rejected(Rejection::Expired)),
+            Some(owner) => {
+                for x in rows.iter_mut() {
+                    let hit = id_of(&x.hash) == id.expose()
+                        || (mode == Mode::TouchesAllOwn && x.principal == owner)
+                        || (mode == Mode::TouchesOtherPrincipals && x.principal != owner);
+                    if !hit || mode == Mode::TouchNoop {
+                        continue;
+                    }
+                    x.active = x.active.max(now_ms);
+                    if mode == Mode::TouchWritesCreated {
+                        x.created = now_ms;
+                    }
+                }
+                Ok(())
+            }
+        };
+        ready(out)
     }
     fn revoke_sessions_by_connection(
         &self,
@@ -298,7 +349,7 @@ fn run(mode: Mode) -> Report {
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
-    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes
         .iter()
         .enumerate()
@@ -329,27 +380,27 @@ fn treating_the_expiry_instant_as_valid_is_detected() {
 
 #[test]
 fn listing_other_principals_is_detected() {
-    assert_eq!(failed_at(Mode::NoPrincipalFilter), vec![0, 1, 2]);
+    assert_eq!(failed_at(Mode::NoPrincipalFilter), vec![0, 1, 2, 3]);
 }
 
 #[test]
 fn dropping_a_valid_session_is_detected() {
-    assert_eq!(failed_at(Mode::DropsOne), vec![0, 1, 2]);
+    assert_eq!(failed_at(Mode::DropsOne), vec![0, 1, 2, 3]);
 }
 
 #[test]
 fn marking_every_row_is_detected() {
-    assert_eq!(failed_at(Mode::MarksAll), vec![0, 1, 2]);
+    assert_eq!(failed_at(Mode::MarksAll), vec![0, 1, 2, 3]);
 }
 
 #[test]
 fn marking_no_row_is_detected() {
-    assert_eq!(failed_at(Mode::MarksNone), vec![1, 2]);
+    assert_eq!(failed_at(Mode::MarksNone), vec![1, 2, 3]);
 }
 
 #[test]
 fn marking_the_first_row_without_a_match_is_detected() {
-    assert_eq!(failed_at(Mode::MarksFirstWithoutMatch), vec![0, 1, 2]);
+    assert_eq!(failed_at(Mode::MarksFirstWithoutMatch), vec![0, 1, 2, 3]);
 }
 
 #[test]
@@ -369,7 +420,37 @@ fn revoking_others_that_reaches_other_principals_is_detected() {
 
 #[test]
 fn indeterminate_list_is_a_failure() {
-    assert_eq!(failed_at(Mode::ListUnknown), vec![0, 1, 2]);
+    assert_eq!(failed_at(Mode::ListUnknown), vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn wrong_item_times_are_detected() {
+    for mode in [
+        Mode::ActiveIsCreated,
+        Mode::CreatedIsActive,
+        Mode::TimesSwapped,
+        Mode::ActiveIsNow,
+    ] {
+        assert_eq!(failed_at(mode), vec![3]);
+    }
+}
+
+#[test]
+fn wrong_touch_is_detected() {
+    for mode in [
+        Mode::TouchNoop,
+        Mode::TouchesAllOwn,
+        Mode::TouchesOtherPrincipals,
+        Mode::TouchWritesCreated,
+        Mode::TouchUnknown,
+    ] {
+        assert_eq!(failed_at(mode), vec![3]);
+    }
+}
+
+#[test]
+fn marking_the_most_recently_active_row_is_detected() {
+    assert_eq!(failed_at(Mode::MarksNewestActive), vec![1, 2, 3]);
 }
 
 /// 提示値・ハッシュ・セッション ID はどれも長い 16 進なので、理由に 16 桁以上の 16 進が無いことで確かめる。
@@ -381,6 +462,8 @@ fn failure_reasons_carry_no_values() {
         Mode::MarksFirstWithoutMatch,
         Mode::OthersNoop,
         Mode::ListUnknown,
+        Mode::ActiveIsNow,
+        Mode::TouchNoop,
     ];
     let mut seen = 0;
     for mode in modes {
@@ -393,6 +476,9 @@ fn failure_reasons_carry_no_values() {
                 .max()
                 .unwrap_or(0);
             assert!(longest < 16, "a failure reason carries a long hex run");
+            for time in ["601000", "301000", "1203000"] {
+                assert!(!reason.contains(time), "a failure reason carries a time");
+            }
         }
     }
     assert!(seen > 0, "no failure reason was checked");

@@ -643,7 +643,7 @@ async fn session_times_cases_pass_on_reference_impl() {
     running.stop().expect("stops");
 }
 
-/// 一覧の範囲の契約ケース（SESS-37・SESS-36。TASK-231 1/8）を流す。参照実装の合格で、組込み先の合格に数えない（ACPT-7）。
+/// 一覧の契約ケース（SESS-37・SESS-36。TASK-231 1/8・3/8）を流す。参照実装の合格で、組込み先の合格に数えない（ACPT-7）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn session_list_cases_pass_on_reference_impl() {
@@ -674,7 +674,7 @@ async fn session_list_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (3, 0));
+    assert_eq!((report.executed(), report.failed()), (4, 0));
 
     pool.close().await;
     running.stop().expect("stops");
