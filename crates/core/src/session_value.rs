@@ -120,6 +120,7 @@ pub(crate) struct CompletedLogin {
     pub(crate) principal: PrincipalId,
     pub(crate) completed_at_ms: i64,
     /// 検査済みの S_max。期限の時刻は受けず、`completed_at_ms` から計算する（`SESS-18`）。
+    /// 完了ごとにその時点の設定から作って渡す。設定の変更は後に作るセッションだけに当たる（`SESS-24`）。
     pub(crate) lifetime: SessionAbsoluteLifetime,
 }
 
@@ -377,3 +378,6 @@ mod expiry_boundary_tests;
 
 #[cfg(test)]
 mod reauth_expiry_tests;
+
+#[cfg(test)]
+mod config_change_tests;

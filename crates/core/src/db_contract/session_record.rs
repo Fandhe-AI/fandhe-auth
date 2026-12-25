@@ -140,7 +140,8 @@ impl SessionRecord {
         self.last_active_at_ms
     }
 
-    /// 絶対期限（UTC ミリ秒）。
+    /// 絶対期限（UTC ミリ秒）。作成時に決めた値。
+    /// 保存先はこの値のまま持ち、設定が変わっても書き換えず、判定のときに計算し直さない（`SESS-24`）。
     pub fn expires_at_ms(&self) -> i64 {
         self.expires_at_ms
     }
