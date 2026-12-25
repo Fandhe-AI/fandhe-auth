@@ -73,3 +73,40 @@ spec の原文は計画の段で pin `282746f` を読んだ。実装の段では
 
 2026-12-25 追記 2: その後 `origin/main`（`bccfc88a`。#7928）も取り込んだ。衝突は秘密値の型の一覧の 3 文書だけで、両側の行を残した。
 取り込み後の `make lint`・`make build`・`make check` は終了コード 0、`make test` は 6354 passed・0 failed（`check` はこの追記を置いた状態で流した）。
+
+## 5. 2/6: 削除と他セッションの失効がそろうことの試験（#1509）
+
+対象は `SESS-33`・`AUDB-47`（関連 `PKEY-26`・`AUDB-28`・`AUDB-30`）。base は `4161da26`。この節もどの行も満たした・確定したとは書かない。
+
+入口の処理は変えていない（module の doc に 1 行足した）。入口の試験 `crates/core/src/passkey_delete/tests/atomicity_tests.rs` を足した。
+2 章の「削除と失効の原子性の確かめ」は、次の 2 本の証拠に分ける。一方の合格をもう一方の証拠にしない。
+
+- A（入口は契約の 1 操作だけを呼び、結果をそのまま返す）: 上の core の試験。保存先は〔モック〕で、原子性の証拠ではない。
+  - 成功の後、操作中・通常・スコープ未保存・復旧の 4 件が通らず、対象の passkey だけが失効し、他の本人は残る（100 回）。
+  - セッションの段の失敗・他の本人と未知の credential の拒否では、両方が残る。応答を失った形は成功と返さない。
+  - 陰性対照: 失効を無視する保存先、認証手段だけ・セッションだけが先に確定する保存先を、同じ比較で検知する。
+- B（その 1 操作が原子的である）: 既存の契約ケース（`AUDB-47/credential-delete-*`）と PostgreSQL 参照実装の試験を流し直した（下の表）。
+  参照実装は試験用で、組込み先の保存先の合格には数えない。
+
+### 流したコマンドと結果
+
+| コマンド | 終了コード | 要約 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib passkey_delete` | 0 | 18 passed・0 failed |
+| `cargo test -p fandhe-auth-core --locked --test deprovision_call_site_scan` | 0 | 3 passed・0 failed（期待の表は変えていない） |
+| `cargo test -p fandhe-auth-db-tests --locked --test principal_scope_fake` | 0 | 30 passed・0 failed |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test principal_scope_pg -- --ignored` | 0 | 12 passed・0 failed（Docker の PostgreSQL。`credential_delete_cases_pass_on_postgres`・`credential_delete_writes_in_one_transaction_on_postgres`・`principal_injection_cases_pass_on_postgres`・`sessions_and_credential_injection_leave_no_rows_on_postgres` を含む） |
+| `make lint` | 0 | |
+| `make build` | 0 | |
+| `make test` | 0 | 6367 passed・0 failed・298 ignored |
+| `make check` | 0 | この節を置いた状態で流した |
+
+変異の確認: 入口が契約の操作の結果を捨てて `Ok(())` を返す形に一時的に変えると、18 件のうち 7 件が失敗した。元に戻して上の結果を得た。
+
+### 残り
+
+- 入口は crate 内の非公開（`LIB-15` の確認待ち）で、入口を通して実 DB に流す試験は無い。
+- 失効に伴う通知の件数は #1510、操作中のセッションを残す形は #1511、削除した passkey でのログインの拒否は #1512、一式の実行とエージェントの登録が対象外であることの明記は #1513。
+- 「両方か、どちらも無しか」は契約の操作の中だけを指す。鮮度の判定から書き込みまでの隙間（#1711）は含まない。
+
+`security-auditor` の監査はしていない（実装の担当がサブエージェントを起動できないため、担当自身の OWASP の観点の確認だけ）。
