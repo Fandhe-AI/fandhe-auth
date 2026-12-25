@@ -12,7 +12,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "no external login entry calls this yet (TASK-742, TASK-743); only tests call these"
+        reason = "no external login entry calls this yet (TASK-733, call site not assigned); only tests call these"
     )
 )]
 
@@ -26,6 +26,7 @@ use crate::external_assertion::{EvidenceKind, VerificationScope};
 
 // TODO(TASK-743): 認証根拠と接続の設定の欄を足す。
 // TODO(TASK-742): Assertion から `AuthnContextClassRef` と署名の範囲を読む。
+// TODO(TASK-733): 完了の処理から呼ぶ。呼び出しを足す作業の受け先は未定（記録の 2/8 の節）。
 
 /// 値を読んだ要素が、検証済みの署名の範囲の内か外か。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
