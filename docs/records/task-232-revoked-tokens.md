@@ -66,3 +66,31 @@
 - #1504 を閉じる条件。#1505 はこの issue を前提に持つ。
 - PostgreSQL 参照実装でセッションの失効が発行物の失効の印に届かない件は、直していない。
 - ここの合格は `SESS-30` の確定にも組込み先の合格にも数えない（ACPT-7）。
+
+## 3/4: 失効後の refresh の回転が 20 件とも拒否される
+
+### 追加したもの
+
+- 同じ表にケース `SESS-30/refresh-rejected-each` を足した（表は 3 件）。表の関数の境界に `RefreshReuseReadBack` が増えた。core の公開 API と trait の変更は無い。
+- 2 つのセッションに refresh の系列を各 20 本置き、失効前に全件を 1 回回転する（陽性対照）。失効後に出すのは未消費の値。
+- 判定: 失効後は対象の回転が成立 0・拒否 20。拒否に数えるのは未知の値の回転と同じ拒否だけで、別の拒否・再利用の検知・再試行可・成否不明はケースの失敗にする。対象の保存件数などは拒否の前後で同じ。対照は 20 件とも回転できる。
+- 偽の実装の壊し方を 4 つ足した。失効後の最初の回転だけ拒否する、拒否するが旧い値を消費する、拒否するが新しい値を保存する、未知の値と別の拒否を返す。どれも 1/4・2/4 のケースは合格し、追加のケースは不合格になる。
+
+### この確認の限界
+
+- 系列は準備の口で置いたもので、認可コードの交換で発行した refresh ではない（#7906）。
+- 確かめたのはストレージ契約の回転まで。HTTP の refresh grant が `rotate_refresh` を呼んで拒否を返すことは見ていない。
+- 20 件は同じ 1 つのセッションに属する。セッションを変えた繰り返しは `AUDB-48/rotate-revoked-session` が 1 件ずつ見る。
+
+### 実行した結果
+
+- `cargo test -p fandhe-auth-db-tests --locked --test session_renewal_tokens_fake --test contract_domains --test refresh_session_validity`: 合格（5 件・49 件・4 件）。
+- `cargo test -p fandhe-auth-minimal-host --locked`: 合格（メモリ実装）。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test session_renewal_tokens_pg --test token_contract_pg -- --ignored`: 合格（Docker。2 件と 1 件）。
+- `make db-contract`・`make lint`・`make build`・`make test`・`make check`: いずれも終了コード 0。
+
+### 未検証と未決（決める人は利用者）
+
+- 組込み先の実装では流していない。
+- case id は仮称。
+- ここの合格は `SESS-30` の確定にも組込み先の合格にも数えない（ACPT-7）。
