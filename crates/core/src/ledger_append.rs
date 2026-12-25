@@ -98,6 +98,7 @@ where
 /// passkey の削除の入口。本人と actor は `holder` からだけ取る。
 ///
 /// - 前提（呼び出し元の義務）: 直近の再認証（`SESS-38`）と CSRF の確認を済ませる。ここでは確かめない。
+///   本番の呼び出し元は `passkey_delete` の `delete_passkey_with_session`（再認証を確かめる削除の入口）だけにする。
 /// - 拒否: 通常のスコープでない、または本人の passkey でなければ、区別せず [`EntranceRefusal::Denied`]。
 /// - 本人の全セッション（操作中を含む）を失効させる。残す形は未決。TODO(TASK-234)
 /// - **外へつながない**: 最後の 1 つの保護（`AUDB-66`）が無い。並行の削除を DB が拒否すると記録が台帳に残り、
@@ -195,8 +196,10 @@ where
         let completion = completion
             .with_ledger_records(records)
             .ok_or(StoreError::Unknown)?;
-        flow.complete_recovery(Recorded::new(completion, ChangeKind::Revocation))
-            .await
+        // 完了は旧いものの失効と、新しいコード・passkey の発行の両方を記録する（`HOST-11`）。
+        let recorded =
+            Recorded::new(completion, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
+        flow.complete_recovery(recorded).await
     })
     .await
 }
@@ -238,4 +241,4 @@ fn refused(error: LedgerEntryError) -> StoreError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -39,7 +39,7 @@ const MIN_FILES: usize = 100;
 
 /// `(ファイル, 語, 件数)`。宣言・定義・実装と、入口の中の呼び出し。
 /// `api_key/memory_store.rs` は試験専用の module だが、ファイル名が試験の形でないので走査して固定する。
-const EXPECTED: [(&str, &str, usize); 49] = [
+const EXPECTED: [(&str, &str, usize); 48] = [
     (
         "adapter-pg/src/recovery_code.rs",
         "revoke_unused_recovery_codes",
@@ -161,11 +161,6 @@ const EXPECTED: [(&str, &str, usize); 49] = [
     (
         "core/src/passkey_delete.rs",
         "delete_passkey_with_session",
-        1,
-    ),
-    (
-        "core/src/passkey_delete.rs",
-        "revoke_credential_with_notice",
         1,
     ),
     // 本人が明示に行うログアウトで、外部の状態の変化を見て自動で呼ぶ経路ではない（`IDLK-11`・`SESS-27`）。

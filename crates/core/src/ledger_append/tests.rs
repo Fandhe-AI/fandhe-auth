@@ -5,12 +5,12 @@
 
 use super::*;
 use crate::db_contract::{
-    AgentRegistrationRevocation, AuthenticatedSession, CredentialName, LeasedOutboxNotice,
-    LedgerEntryKind, LedgerOperatorId, LedgerSeq, OutboxEntryId, OutboxSenderId, PresentedSession,
-    PrincipalHandle, PrincipalId, PrincipalRevocation, PrincipalSessionSummary,
-    PrincipalSessionsRevocation, RecoveryCodeId, RecoveryStart, SessionAuthentication, SessionId,
-    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
-    SessionScopeAssignment, SigningKeyId,
+    AgentRegistrationRevocation, AuthenticatedSession, ChangeRecord, CredentialName,
+    LeasedOutboxNotice, LedgerEntryKind, LedgerOperatorId, LedgerSeq, OutboxEntryId,
+    OutboxSenderId, PresentedSession, PrincipalHandle, PrincipalId, PrincipalRevocation,
+    PrincipalSessionSummary, PrincipalSessionsRevocation, RecoveryCodeId, RecoveryStart,
+    SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
+    SessionRecord, SessionRevocation, SessionScopeAssignment, SigningKeyId,
 };
 use crate::external_login::ConnectionId;
 use fandhe_auth_secret::SecretString;
@@ -35,7 +35,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
 
 /// 追記の呼び出しと残った記録を数える台帳。`failure` があれば何も残さず返す。
 #[derive(Default)]
-struct CountingLedger {
+pub(crate) struct CountingLedger {
     failure: Option<StoreError>,
     /// `failure` を返し始める呼び出しの番号。0 は最初から。
     failure_from: u32,
@@ -44,18 +44,18 @@ struct CountingLedger {
 }
 
 impl CountingLedger {
-    fn failing(failure: StoreError) -> Self {
+    pub(crate) fn failing(failure: StoreError) -> Self {
         Self {
             failure: Some(failure),
             ..Self::default()
         }
     }
 
-    fn calls(&self) -> u32 {
+    pub(crate) fn calls(&self) -> u32 {
         *self.calls.lock().unwrap()
     }
 
-    fn entries(&self) -> Vec<NewLedgerEntry> {
+    pub(crate) fn entries(&self) -> Vec<NewLedgerEntry> {
         self.entries.lock().unwrap().clone()
     }
 }
@@ -278,6 +278,8 @@ struct World {
     raced: Mutex<bool>,
     removals: Mutex<Vec<Option<LedgerRecord>>>,
     completions: Mutex<Vec<Option<Vec<LedgerRecord>>>>,
+    /// DB の操作が受けた種別（呼び出しごと）。
+    kinds: Mutex<Vec<Vec<ChangeKind>>>,
 }
 
 impl World {
@@ -291,7 +293,13 @@ impl World {
             raced: Mutex::new(false),
             removals: Mutex::default(),
             completions: Mutex::default(),
+            kinds: Mutex::default(),
         }
+    }
+
+    fn keep_kinds(&self, records: &[ChangeRecord]) {
+        let kinds = records.iter().map(ChangeRecord::kind).collect();
+        self.kinds.lock().unwrap().push(kinds);
     }
 
     fn db_calls(&self) -> usize {
@@ -465,7 +473,8 @@ impl RevocationStore for World {
         &self,
         revocation: Recorded<CredentialRevocation>,
     ) -> Result<(), StoreError> {
-        let (change, _) = revocation.into_parts();
+        let (change, records) = revocation.into_parts();
+        self.keep_kinds(&records);
         assert_eq!(change.principal(), &principal());
         assert!(change.keep_session().is_none());
         self.removals
@@ -493,7 +502,8 @@ impl RecoveryFlowStore for World {
         &self,
         completion: Recorded<RecoveryCompletion>,
     ) -> Result<(), StoreError> {
-        let (change, _) = completion.into_parts();
+        let (change, records) = completion.into_parts();
+        self.keep_kinds(&records);
         self.completions
             .lock()
             .unwrap()
@@ -568,6 +578,7 @@ fn orst9_removal_appends_then_updates_with_the_record() {
     let record = removals[0].as_ref().unwrap();
     assert_eq!(record.seq().get(), 1);
     assert_eq!(record.target(), entries[0].target());
+    assert_eq!(*world.kinds.lock().unwrap(), [[ChangeKind::Revocation]]);
 }
 
 #[test]
@@ -667,6 +678,9 @@ fn orst16_recovery_records_every_old_passkey() {
     let records = completions[0].as_ref().unwrap();
     let seqs: Vec<i64> = records.iter().map(|r| r.seq().get()).collect();
     assert_eq!(seqs, [1, 2, 3]);
+    // `HOST-11`: 新しいコードと passkey の発行も記録する。
+    let want = [ChangeKind::Revocation, ChangeKind::Issuance];
+    assert_eq!(*world.kinds.lock().unwrap(), [want]);
 }
 
 #[test]
