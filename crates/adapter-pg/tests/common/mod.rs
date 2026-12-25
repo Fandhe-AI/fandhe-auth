@@ -23,6 +23,7 @@ pub mod outbox_proc;
 pub mod pairwise_mutant;
 pub mod refresh;
 pub mod serializable;
+pub mod statement_log;
 pub mod storage_dump;
 pub mod storage_dump_recovery;
 pub mod storage_dump_session;

@@ -1,0 +1,198 @@
+//! 外部ログインの結果（仮称 `AcceptedLogin`）。本人（または本人なし）と認証根拠だけを持つ（`PLG-18`）。
+//!
+//! 役割: 外部 Identity の確認と、サービスの利用許可を型で分ける。利用許可は組込み先の判定で、この型から導かない。
+//! 所属・権限・組織・ロールの欄と、許可を表す値への変換を置かない。根拠は `PLG-18`・`PLG-11`・`IDLK-18`。
+//!
+//! 状態: 名前・置き場・公開の範囲は仮で〔提案〕。この module があることは `PLG-18` を満たしたことを意味しない（`ACPT-7`）。
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until the caller lands (#5478); only tests use this yet"
+    )
+)]
+
+use core::fmt;
+
+use crate::db_contract::PrincipalId;
+use crate::external_assertion::{AuthEvidence, ExternalAssertion};
+
+/// 本人の引き当ての結果。
+pub(crate) enum AcceptedUser {
+    /// 連結された本人がいる。
+    Linked(PrincipalId),
+    /// 本人なし。
+    NoLinkedUser,
+}
+
+/// 外部ログインの結果。
+///
+/// `Debug` は認証根拠の種別だけを出し、本人 ID と本人の有無は出さない（`IDLK-18`・`SECR-23`）。
+#[must_use]
+pub(crate) struct AcceptedLogin {
+    user: AcceptedUser,
+    evidence: AuthEvidence,
+}
+
+impl AcceptedLogin {
+    /// 検証済みの結果と引き当ての成功の値から作る。認証根拠は `assertion` から写す。
+    ///
+    /// `linked` の型は誤りを受けないが、呼び出し元が `.ok()` などで `None` に変えれば畳める。
+    /// 引き当ての誤り・成否不明を本人なしに畳まないことと、完了の入口の検査を通すことは、
+    /// どちらもこの関数は確かめない（呼び出し元の責務。#5478）。
+    pub(crate) fn new(assertion: &ExternalAssertion, linked: Option<PrincipalId>) -> Self {
+        let user = match linked {
+            Some(principal) => AcceptedUser::Linked(principal),
+            None => AcceptedUser::NoLinkedUser,
+        };
+        Self {
+            user,
+            evidence: assertion.evidence().clone(),
+        }
+    }
+
+    /// 本人の引き当ての結果。
+    pub(crate) fn user(&self) -> &AcceptedUser {
+        &self.user
+    }
+
+    /// 認証根拠。
+    pub(crate) fn evidence(&self) -> &AuthEvidence {
+        &self.evidence
+    }
+}
+
+impl fmt::Debug for AcceptedLogin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AcceptedLogin")
+            .field("evidence_kind", &self.evidence.kind())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::external_assertion::{
+        AssertionIssuer, ConnectionId, EvidenceKind, ExternalSubject, VerificationScope,
+    };
+    use crate::host_authorizer::{Decision, HostAuthorized};
+
+    // 実装があると候補が 2 つになり推論できずコンパイルが落ちる（complete_error の試験と同じ手法）。
+    macro_rules! assert_not_impl {
+        ($t:ty: $($bound:tt)+) => {
+            const _: fn() = || {
+                trait AmbiguousIfImpl<A> {
+                    fn some_item() {}
+                }
+                impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+                impl<T: ?Sized + $($bound)+> AmbiguousIfImpl<u8> for T {}
+                let _ = <$t as AmbiguousIfImpl<_>>::some_item;
+            };
+        };
+    }
+
+    // PLG-18: 許可を表す値へ変換できず、外から組み立てる口も直列化の口も持たない。
+    assert_not_impl!(AcceptedLogin: Into<Decision>);
+    assert_not_impl!(AcceptedLogin: Into<HostAuthorized<'static>>);
+    assert_not_impl!(AcceptedLogin: Into<bool>);
+    assert_not_impl!(&'static AcceptedLogin: Into<Decision>);
+    assert_not_impl!(&'static AcceptedLogin: Into<HostAuthorized<'static>>);
+    assert_not_impl!(&'static AcceptedLogin: Into<bool>);
+    assert_not_impl!(AcceptedLogin: Default);
+    assert_not_impl!(AcceptedLogin: core::str::FromStr);
+    assert_not_impl!(AcceptedLogin: fmt::Display);
+    assert_not_impl!(AcceptedLogin: serde::Serialize);
+    assert_not_impl!(AcceptedLogin: serde::de::DeserializeOwned);
+    assert_not_impl!(AcceptedUser: Into<Decision>);
+    assert_not_impl!(AcceptedUser: Into<HostAuthorized<'static>>);
+    assert_not_impl!(AcceptedUser: Into<bool>);
+    assert_not_impl!(&'static AcceptedUser: Into<Decision>);
+    assert_not_impl!(&'static AcceptedUser: Into<HostAuthorized<'static>>);
+    assert_not_impl!(&'static AcceptedUser: Into<bool>);
+    assert_not_impl!(AcceptedUser: Default);
+    assert_not_impl!(AcceptedUser: core::str::FromStr);
+    assert_not_impl!(AcceptedUser: fmt::Display);
+    assert_not_impl!(AcceptedUser: serde::Serialize);
+    assert_not_impl!(AcceptedUser: serde::de::DeserializeOwned);
+
+    const KINDS: [EvidenceKind; 3] = [EvidenceKind::Oidc, EvidenceKind::OAuth, EvidenceKind::Saml];
+
+    fn assertion(kind: EvidenceKind) -> ExternalAssertion {
+        ExternalAssertion::new(
+            &VerificationScope::new(),
+            ConnectionId::new("conn-marker-4b1a").unwrap(),
+            AssertionIssuer::new("iss-marker-6c2d").unwrap(),
+            ExternalSubject::new("subj-marker-8e3f").unwrap(),
+            AuthEvidence::new(kind),
+        )
+    }
+
+    fn principal() -> PrincipalId {
+        PrincipalId::new(b"princ-marker-2a9c".to_vec()).unwrap()
+    }
+
+    #[test]
+    fn plg_18_result_has_only_user_and_evidence() {
+        // `..` なしの分解と wildcard なしの match。欄・列挙子を足すとコンパイルが落ちる。
+        let AcceptedLogin { user, evidence } =
+            AcceptedLogin::new(&assertion(EvidenceKind::Oidc), Some(principal()));
+        let _: AuthEvidence = evidence;
+        match user {
+            AcceptedUser::Linked(id) => {
+                let _: PrincipalId = id;
+            }
+            AcceptedUser::NoLinkedUser => panic!("expected a linked user"),
+        }
+    }
+
+    #[test]
+    fn plg_18_linked_principal_and_evidence_are_kept() {
+        for kind in KINDS {
+            let result = AcceptedLogin::new(&assertion(kind), Some(principal()));
+            assert!(matches!(result.user(), AcceptedUser::Linked(id) if *id == principal()));
+            assert_eq!(result.evidence().kind(), kind);
+        }
+    }
+
+    #[test]
+    fn plg_18_no_linked_user_keeps_evidence_only() {
+        for kind in KINDS {
+            let result = AcceptedLogin::new(&assertion(kind), None);
+            assert!(matches!(result.user(), AcceptedUser::NoLinkedUser));
+            assert_eq!(result.evidence().kind(), kind);
+        }
+    }
+
+    #[test]
+    fn plg_18_constructor_takes_no_permission() {
+        let _: fn(&ExternalAssertion, Option<PrincipalId>) -> AcceptedLogin = AcceptedLogin::new;
+    }
+
+    #[test]
+    fn idlk_18_debug_hides_principal_and_identity() {
+        let linked = AcceptedLogin::new(&assertion(EvidenceKind::Oidc), Some(principal()));
+        let unlinked = AcceptedLogin::new(&assertion(EvidenceKind::Oidc), None);
+        // 本人 ID はバイト列なので、10 進の並びの形も見る。
+        let decimal = format!("{:?}", b"princ-marker-2a9c".to_vec());
+        let decimal = decimal.trim_matches(['[', ']']);
+        for (a, b) in [
+            (format!("{linked:?}"), format!("{unlinked:?}")),
+            (format!("{linked:#?}"), format!("{unlinked:#?}")),
+        ] {
+            assert_eq!(a, b);
+            assert!(a.contains("Oidc"));
+            let compact: String = a.chars().filter(|c| !c.is_whitespace()).collect();
+            assert!(!compact.contains(&decimal.replace(' ', "")));
+            for marker in [
+                "princ-marker-2a9c",
+                "subj-marker-8e3f",
+                "iss-marker-6c2d",
+                "conn-marker-4b1a",
+            ] {
+                assert!(!a.contains(marker));
+            }
+        }
+    }
+}
