@@ -219,6 +219,13 @@ def walk(t, i, end, ctx, out):
                 i += 2
             else:
                 break
+        # `[::] a::b::名前!` はパス付きのマクロ呼び出し。`!` で終わらないパスと `impl` は動かさない。
+        if not isid(t, i, "impl"):
+            m = i + 2 if isp(t, i, ":") and isp(t, i + 1, ":") else i
+            while isid(t, m) and isp(t, m + 1, ":") and isp(t, m + 2, ":"):
+                m += 3
+            if isid(t, m) and isp(t, m + 1, "!"):
+                i = m
         if not isid(t, i):
             raise Insp("item-form")
         word, line = t[i][1], t[i][2]
@@ -710,6 +717,8 @@ def selftest():
         "params-only": "pub fn f(p: &PrincipalId) -> bool { true }\npub trait T { fn g(&self, p: PrincipalId); }",
         "private-field": "pub struct W { p: PrincipalId }\nimpl W { pub fn ok(&self) -> bool { true } }",
         "assoc-self": "pub struct W { p: PrincipalId }\nimpl W { pub fn f() -> Self::Out { g() } }",
+        "path-macro": "std::thread_local! { static A: u8 = 0 }\n::tokio::task_local! { static B: u8; }\n"
+                      "bitflags::bitflags!(struct F: u8 {});",
     }
     for name, src in neg.items():
         if rules(other=src) != []:
@@ -731,6 +740,8 @@ def selftest():
         ("include", dict(other='include!("a");')),
         ("unclosed-generics", dict(other="pub fn f() -> Vec<u8 { g() }")),
         ("unknown-item", dict(other="extern \"C\" { fn f(); }")),
+        ("path-include", dict(other='::core::include!("a");')),
+        ("path-no-bang", dict(other="a::b {}")),
     ):
         if rules(**kw) != ["insp"]:
             bad.append("cannot-inspect " + name)
