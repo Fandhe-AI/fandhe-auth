@@ -70,3 +70,6 @@ spec の原文は計画の段で pin `282746f` を読んだ。実装の段では
 | `make check` | 0 | この追記の前の状態で流した |
 
 変異の確認: 入口の `require_fresh` を一時的に `resolve_session` に替えると、10 件のうち 4 件（窓の超過・再認証・窓の不正・認証時刻の無し）が失敗した。元に戻した。
+
+2026-12-25 追記 2: その後 `origin/main`（`bccfc88a`。#7928）も取り込んだ。衝突は秘密値の型の一覧の 3 文書だけで、両側の行を残した。
+取り込み後の `make lint`・`make build`・`make check` は終了コード 0、`make test` は 6354 passed・0 failed（`check` はこの追記を置いた状態で流した）。
