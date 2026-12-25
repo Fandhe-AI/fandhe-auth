@@ -110,3 +110,38 @@ spec の原文は計画の段で pin `282746f` を読んだ。実装の段では
 - 「両方か、どちらも無しか」は契約の操作の中だけを指す。鮮度の判定から書き込みまでの隙間（#1711）は含まない。
 
 `security-auditor` の監査はしていない（実装の担当がサブエージェントを起動できないため、担当自身の OWASP の観点の確認だけ）。
+
+## 6. 3/6: 操作中のセッションを残す形の通知の記録（#1510）
+
+対象は `SESS-33`・`SESS-34`（検討中）（関連 `RVPG-1`・`RVPG-3`・`AUDB-47`・`AUDB-62`）。base は `e65ef25c`。この節もどの行も満たした・確定したとは書かない。
+
+本番コードは変えていない（`revoke_credential_with_notice` の doc の 1 行を追随させた）。契約ケース `AUDB-47/credential-delete-keep-session` を足した（名前は仮称で人の確認待ち）。
+認証手段の失効で A のセッション 0 を `keep_session` に渡し、そのセッションと系列は失効も通知も無く、A のもう 1 つのセッションと系列は失効して通知が積まれ、登録・他の本人は変わらず、失効の記録が 1 件であることを見る。
+認証手段の一式は 4 件、本人の失効の一式（8/8・#1483）は 21 件から 22 件になった。
+
+条件ごとの扱い:
+
+- 失効した他のセッションの `sid` に通知が積まれる: 契約の操作で確かめた。
+- 操作中の `sid` の通知が 0 件: **契約の操作でだけ**確かめた。削除の入口は `keep_session = None` のままで操作中のセッションも失効し、通知も積まれる。入口を通して成り立つのは #1511 の後。
+
+### 流したコマンドと結果
+
+| コマンド | 終了コード | 要約 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-db-tests --locked --test principal_scope_fake` | 0 | 30 passed・0 failed（陰性対照 5 件の追加を含む） |
+| `cargo test -p fandhe-auth-minimal-host --locked audb_47` | 0 | 失敗 0（メモリ実装。全体は `make test`） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test principal_scope_pg -- --ignored` | 0 | 12 passed・0 failed（Docker の PostgreSQL） |
+| `cargo test -p fandhe-auth-core --locked --lib passkey_delete` | 0 | 18 passed・0 failed |
+| `make db-contract`・`make lint`・`make build` | 0 | |
+| `make test` | 0 | 6391 passed・0 failed・301 ignored |
+| `make check` | 0 | |
+
+変異の確認: 参照実装の認証手段の失効で、セッションの失効に渡す `keep` を一時的に `NULL` にすると、`credential_delete_cases_pass_on_postgres` が 4 件中 1 件の不合格になった。元に戻して上の結果を得た。
+
+### 限界と残り
+
+- 偽の実装・メモリ実装は〔モック〕、参照実装は〔仮想〕で、組込み先の合格にも `SESS-34`・`AUDB-47` の確定にも数えない（`ACPT-7`）。束はセッション 2 件・各 1 クライアントで、`RVPG-3` の前提より小さい。
+- 入口の結線と作成時刻・絶対期限は #1511。
+- 未決（決める人は利用者）: ケースの id、系列の通知の数え方。
+
+`security-auditor` の監査はしていない（実装の担当がサブエージェントを起動できないため、担当自身の OWASP の観点の確認だけ）。
