@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 17（TASK-717 追記・#6330）。lib-api-lib.sh の判定を、道具を使わずに fixture の一覧と対応表で流す。
-# LIB-1 の分類（区分の無い項目）と LIB-3 の走査の負の試験。cargo は要らない。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
+# LIB-1 の分類（区分の無い項目）と LIB-3 の走査の負の試験。末尾は api-diff の道具の導入（install-api-diff-tools.sh。#7536）の SHA256 の照合の試験。cargo は要らない。期待は緩めない（AUDB-6）。part の間で状態は引き継がない。
 set -euo pipefail
 # grep -q を pipe で受けると、先に終わった grep により書き手が SIGPIPE になり、pipefail で「一致なし」に化けるため、プロセス置換で渡す（#7505）。
 # shellcheck source=./test-hooks-core.sh
@@ -112,5 +112,72 @@ bp_la_run() {
 }
 bp_la_run "lib-api: self_case finds an early fragment in a long output" 0 "needle here"
 bp_la_run "lib-api: self_case still fails on a missing fragment" 1 "no such text"
+
+# ---- install-api-diff-tools.sh の SHA256 の照合（#7536）。curl・sha256sum・cargo は偽物で、通信しない ----
+ad_dir="${work_dir}/api-diff-install"
+ad_ver="1.2.3"
+ad_sha="$(printf '%064d' 0)"
+ad_archive="cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
+mkdir -p "${ad_dir}/assets" "${ad_dir}/bin"
+printf '#!/bin/sh\necho "cargo-semver-checks %s"\n' "${ad_ver}" > "${ad_dir}/assets/cargo-semver-checks"
+chmod +x "${ad_dir}/assets/cargo-semver-checks"
+(cd "${ad_dir}/assets" && tar -czf "${ad_archive}" cargo-semver-checks)
+cat > "${ad_dir}/bin/curl" << FAKE
+#!/bin/sh
+echo "\$*" >> "\${FAKE_ARGV}"
+[ -z "\${FAKE_CURL_FAIL}" ] || exit 22
+out=""
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in -o) out="\$2"; shift ;; esac
+  shift
+done
+cp "${ad_dir}/assets/${ad_archive}" "\${out}"
+FAKE
+# 照合の行を sums に残し、引数が -c - でないか FAKE_SUM_FAIL があれば失敗する
+cat > "${ad_dir}/bin/sha256sum" << FAKE
+#!/bin/sh
+read -r line
+echo "\$line" >> "\${FAKE_SUMS}"
+[ "\$*" = "-c -" ] || exit 1
+[ -z "\${FAKE_SUM_FAIL:-}" ]
+FAKE
+printf '#!/bin/sh\nexit 1\n' > "${ad_dir}/bin/cargo"
+chmod +x "${ad_dir}/bin/curl" "${ad_dir}/bin/sha256sum" "${ad_dir}/bin/cargo"
+ad_run() { # <実行の名前> [FAKE_SUM_FAIL の値] [FAKE_CURL_FAIL の値]: ad_root・ad_rc・ad_out を置く
+  ad_root="${ad_dir}/$1"
+  mkdir -p "${ad_root}"
+  : > "${ad_root}/path"
+  ad_rc=0
+  ad_out="$(env CARGO_SEMVER_CHECKS_VERSION="${ad_ver}" CARGO_SEMVER_CHECKS_SHA256="${ad_sha}" RUNNER_TEMP="${ad_root}" \
+    GITHUB_PATH="${ad_root}/path" FAKE_SUMS="${ad_root}/sums" FAKE_SUM_FAIL="${2:-}" \
+    FAKE_ARGV="${ad_root}/argv" FAKE_CURL_FAIL="${3:-}" PATH="${ad_dir}/bin:${PATH}" \
+    "${HOOK_BASH}" "${HOOKS_DIR}/../install-api-diff-tools.sh" 2>&1)" || ad_rc=$?
+}
+ad_ok() { # <名前> <コマンド...>
+  local name="install-api-diff-tools.sh: $1"
+  shift
+  if "$@"; then pass "${name}"; else fail "${name}" "got ${ad_rc}: ${ad_out}"; fi
+}
+ad_run match
+ad_ok "a matching archive -> exit 0" test "${ad_rc}" -eq 0
+# curl の引数の全文。https だけで、証明書の検証を外す指定（--insecure・-k 等）が入れば落ちる
+ad_curl="-fsSL --proto =https --proto-redir =https --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 --connect-timeout 20 --max-time 120 -o"
+ad_url="https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v${ad_ver}/${ad_archive}"
+ad_ok "the curl arguments are exactly the expected ones" test "$(cat "${ad_root}/argv")" = "${ad_curl} ${ad_root}/api-diff-tools/work/${ad_archive} ${ad_url}"
+ad_ok "the archive is verified with the declared sha256" test "$(cat "${ad_root}/sums")" = "${ad_sha}  ${ad_archive}"
+ad_ok "a matching archive is installed" test -x "${ad_root}/api-diff-tools/bin/cargo-semver-checks"
+ad_run mismatch 1
+ad_ok "a checksum mismatch -> exit 2" test "${ad_rc}" -eq 2
+# bash 5 は明示の終了が無くても ERR trap で 2 になるため、文言で明示の終了を固定する
+ad_ok "a checksum mismatch stops explicitly" grep -qxF "error: checksum mismatch" < <(printf '%s\n' "${ad_out}")
+ad_ok "the archive is not extracted on a mismatch" test ! -e "${ad_root}/api-diff-tools/work/cargo-semver-checks"
+ad_ok "nothing is installed on a mismatch" test ! -e "${ad_root}/api-diff-tools/bin/cargo-semver-checks"
+ad_ok "nothing is added to the path on a mismatch" test ! -s "${ad_root}/path"
+ad_run download "" 1
+ad_ok "a failed download -> exit 2" test "${ad_rc}" -eq 2
+ad_ok "the checksum is not run after a failed download" test ! -e "${ad_root}/sums"
+ad_ok "the archive is not extracted after a failed download" test ! -e "${ad_root}/api-diff-tools/work/cargo-semver-checks"
+ad_ok "nothing is installed after a failed download" test ! -e "${ad_root}/api-diff-tools/bin/cargo-semver-checks"
+ad_ok "nothing is added to the path after a failed download" test ! -s "${ad_root}/path"
 
 finish "part 17"
