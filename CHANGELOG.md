@@ -12,6 +12,7 @@
 - **破壊的変更**: `fandhe-auth-db-tests` に、契約ごとに全部の表を流す入口の module `suite`（`suite::<契約>`・`suite::<契約>_report`・`suite::Report`・`suite::TABLES`・`suite::EMPTY_TABLES`）を追加した。あわせて `runner::Report` を `runner::TableRun` に改名し、`TableRun`・`CaseOutcome` の欄を非公開にした（`TASK-718` 2/10・`LIB-8`・`LIB-11`・`LIB-12`・`AUDB-6`）。名前は仮称で人の確認待ち。
   入口は、不合格・表が 0・実行 0 件の表のどれかで試験を失敗させ、合格を表す値は返さない。ケースが 0 件の表（`EMPTY_TABLES`）と、表でない枠は流さない。
   移行: `runner::Report` を `runner::TableRun` に置き換える。欄の `implementation`・`outcomes`・`id`・`failure` は同じ名前の読み出し（`outcomes()`・`id()`・`failure() -> Option<&str>`）に置き換える。`TableRun`・`CaseOutcome` は外で組み立てられないので、要る場合は自前の表を `run_cases` に流して作る。契約を全部流すなら `suite` の入口を使う（表ごとの `run_cases` も残る）。
+- `fandhe-auth-core` の墓標の台帳の型に、actor・対象・変更・書き手の ID の型（`LedgerActor`・`LedgerTarget`・`LedgerChange`・`LedgerWriterId`・`LedgerOperatorId`・`LedgerEntryError`）、`NewLedgerEntry::new`・`LedgerRecord::new`、actor の規則 `LedgerEntryKind::accepts_actor` を追加した（`TASK-616` 2/8・`AUDB-68`・`ORST-4`）。名前は仮称で人の確認待ち。状態を変える記録は、人の actor が無ければ組み立てられない。実装と呼び出し元はまだ無い。構築子の無かった型への追加で、互換を保つ（破壊的変更ではない）。
 - **破壊的変更**: `fandhe-auth-db-tests` に 2 つのタブが同時に再認証を完了する場合を流す枠 `contract::session::race_tabs_once`・`race_tabs_all` と、その型（`ReauthTab`・`TabJitter`・`TabDelay`・`TabRaceConfig`・`TabOutcome`・`TabAttempt`・`TabRace`・`DEFAULT_TAB_TRIALS`・`MAX_TAB_JITTER_MS`）を追加した（`TASK-221` 1/4・`SESS-16`・`LIB-12`）。タブごとに 0〜5 ms 遅らせた `renew_session_value` を並行に出して戻り値を記録するだけで、合否は付けない。
   `grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この枠を流すなら `SessionStore::renew_session_value`・`SessionValueHashSource`・`TabDelay` を実装する。流さなければ変更は不要。
