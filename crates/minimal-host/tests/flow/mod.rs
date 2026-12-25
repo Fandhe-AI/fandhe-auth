@@ -6,9 +6,10 @@ use std::future::{Future, ready};
 use std::num::NonZeroU32;
 
 use crate::support::{FAR, NOW, pending, pending_key, plain, principal, run, secret};
+use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, HeldPendingAuthz, NewPendingAuthz, PendingAuthzCapacity,
-    PendingAuthzKey, PendingAuthzStore, PresentedSession, Recorded, SessionLineageId,
+    PendingAuthzKey, PendingAuthzStore, PresentedSession, PrincipalId, Recorded, SessionLineageId,
     SessionRecord, SessionRevocation, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ExternalSubject};
@@ -170,10 +171,29 @@ fn screen_step(
     Ok((found, Screen::Home.access_rule().decide(state)))
 }
 
+/// 前段の固定の答えを返す試験用の口（`HOST-26`）。前段の試行の制限そのものではない。
+pub struct FixedGate(pub AttemptDecision);
+
+impl AttemptGate for FixedGate {
+    async fn admit(&self, _: AttemptKind, _: Option<&PrincipalId>) -> AttemptDecision {
+        self.0
+    }
+}
+
+/// 前段が許可する [`flow_with_gate`]。
+pub fn flow(host: &MinimalHost, invite_expires_at_ms: i64) -> Result<Trace, Stop> {
+    let gate = FixedGate(AttemptDecision::Allow);
+    flow_with_gate(host, &gate, invite_expires_at_ms)
+}
+
 /// 各段は本体の公開 API の結果だけで進み、失敗した段で止まる。
 ///
 /// `invite_expires_at_ms` は招待の照会の結果の代わりに試験が渡す期限。
-pub fn flow(host: &MinimalHost, invite_expires_at_ms: i64) -> Result<Trace, Stop> {
+pub fn flow_with_gate(
+    host: &MinimalHost,
+    gate: &FixedGate,
+    invite_expires_at_ms: i64,
+) -> Result<Trace, Stop> {
     let host = host.accept().map_err(Stop::Accept)?;
     let ports = host.ports();
     let now_ms = ports.clock().now_ms();
@@ -191,7 +211,7 @@ pub fn flow(host: &MinimalHost, invite_expires_at_ms: i64) -> Result<Trace, Stop
     // 招待の値の形と、照会の結果・時刻の判定。
     let value = secret(&plain());
     let format = InviteValueFormat::new(1, 128).unwrap();
-    let checked = check_invite_value(Some(&value), &format).map_err(|_| Stop::Invite)?;
+    let checked = run(check_invite_value(gate, Some(&value), &format)).map_err(|_| Stop::Invite)?;
     let view = InviteRecordView::new(invite_expires_at_ms, InviteUseState::Unused);
     let _accepted = decide_invite_start(checked, &InviteRecord::Found(view), now_ms)
         .map_err(|_| Stop::Invite)?;

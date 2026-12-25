@@ -7,9 +7,11 @@
 //! 境界: 本体は判定の意味だけを持つ。`invite/start` の受付・値のハッシュ化・DB の照会・401 `invite_invalid` の出力・Cookie は
 //! 組込み先の担当（`LIB-1`・`LIB-3`・`D-2026-10-30-1`・`A-2026-10-30-12`）。I/O・時刻の読み取り・乱数を持たず、時刻は UTC の
 //! ミリ秒の整数で引数から受ける（`DPOL-1`・`DPOL-3`・`AUDB-16`）。ハッシュの計算は本体で行わない（`DPOL-47`。保存の形は `SECR-34`）。
+//! 前段の試行の制限は [`AttemptGate`] で問うだけで、計数・上限は組込み先が持つ（`HOST-26`）。
 //!
 //! 2 段の判定:
-//! 1. 第 1 段 [`check_invite_value`] は、値が無い・書式の外なら照会に進ませない（`Missing`・`Malformed`）。
+//! 1. 第 1 段 [`check_invite_value`] は、値を見る前に [`AttemptGate`] を 1 回呼ぶ。拒否なら検査せず、
+//!    値が無い・書式の外なら照会に進ませない（`NotAdmitted`・`Missing`・`Malformed`）。
 //! 2. 第 2 段 [`decide_invite_start`] は、呼び出し元が照会した [`InviteRecord`] と時刻から決める。進む腕は
 //!    「見つかった・未使用・`now < expires_at`」の 1 つだけで、他はすべて拒否する（fail-closed。`exp` ちょうども拒否）。
 //! 3. 入口 `redeem_invite_start`（`pub(crate)`）は 1・照会（`InviteLookup`）・2 を 1 つにまとめる（`Invitation::redeem` の開始の側。仮称）。
@@ -53,6 +55,22 @@
 //! use fandhe_auth_core::invitation::InviteValueChecked;
 //! let _ = InviteValueChecked { _private: () };
 //! ```
+//! `HOST-26`: 前段の口を渡さない呼び出しは作れない。
+//! ```
+//! // 陽性対照: 口を渡せば呼べる
+//! use fandhe_auth_core::attempt_gate::AttemptGate;
+//! use fandhe_auth_core::invitation::{InviteValueFormat, check_invite_value};
+//! async fn start(gate: &impl AttemptGate, format: &InviteValueFormat) {
+//!     let _ = check_invite_value(gate, None, format).await;
+//! }
+//! ```
+//! ```compile_fail
+//! use fandhe_auth_core::attempt_gate::AttemptGate;
+//! use fandhe_auth_core::invitation::{InviteValueFormat, check_invite_value};
+//! async fn start(gate: &impl AttemptGate, format: &InviteValueFormat) {
+//!     let _ = check_invite_value(None, format).await;
+//! }
+//! ```
 //! ```compile_fail
 //! // THRT-25: 内部の理由は crate の外に出ていない
 //! use fandhe_auth_core::invitation::InviteRejectReason;
@@ -70,6 +88,7 @@ use core::fmt;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use crate::uniform_failure::UniformFailure;
 
 /// 招待の値の書式（長さの範囲）。「不正な形」の判定にだけ使う。
@@ -212,6 +231,8 @@ impl fmt::Debug for InviteInvalid {
 // TODO(TASK-473): 応答の同形・時間の差の確かめ。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InviteRejectReason {
+    /// 前段の試行の制限が拒否した（`HOST-26`。名前は仮称）。
+    NotAdmitted,
     Missing,
     Malformed,
     Unknown,
@@ -239,7 +260,8 @@ impl InviteRejectReason {
     )]
     pub(crate) const fn fold(self) -> UniformFailure {
         match self {
-            Self::Missing
+            Self::NotAdmitted
+            | Self::Missing
             | Self::Malformed
             | Self::Unknown
             | Self::Consumed
@@ -256,10 +278,16 @@ impl From<InviteRejectReason> for InviteInvalid {
     }
 }
 
-pub(crate) fn check_value_reason(
+pub(crate) async fn check_value_reason<G: AttemptGate + ?Sized>(
+    gate: &G,
     presented: Option<&SecretString>,
     format: &InviteValueFormat,
 ) -> Result<InviteValueChecked, InviteRejectReason> {
+    // HOST-26: 値の有無・書式を見る前に 1 回だけ問う。許可はこの関数の外へ返さない。
+    match gate.admit(AttemptKind::Invitation, None).await {
+        AttemptDecision::Allow => {}
+        AttemptDecision::Deny => return Err(InviteRejectReason::NotAdmitted),
+    }
     let Some(secret) = presented else {
         return Err(InviteRejectReason::Missing);
     };
@@ -292,15 +320,21 @@ pub(crate) fn decide_reason(
     }
 }
 
-/// 招待の値の形を検査する（`LIFE-4`）。値が無い・書式の外なら照会に進ませない。
+/// 前段の口に問うてから、招待の値の形を検査する（`LIFE-4`・`HOST-26`）。照会の前に呼ぶ。
+///
+/// `gate` は値の有無・書式を見る前に 1 回だけ呼ぶ。拒否も [`InviteInvalid`] で返り、戻り値では招待の無効と区別できない。
+/// 前段の拒否の応答（429 など。`THRT-25`）を分ける組込み先は、要求ごとに作る `gate` の実装に自分の答えを持たせて見分ける。
 ///
 /// # Errors
 /// 理由を問わず [`InviteInvalid`] の 1 種類（`THRT-25`）。
-pub fn check_invite_value(
+pub async fn check_invite_value<G: AttemptGate + ?Sized>(
+    gate: &G,
     presented: Option<&SecretString>,
     format: &InviteValueFormat,
 ) -> Result<InviteValueChecked, InviteInvalid> {
-    check_value_reason(presented, format).map_err(InviteInvalid::from)
+    check_value_reason(gate, presented, format)
+        .await
+        .map_err(InviteInvalid::from)
 }
 
 /// 照会の結果と時刻から、登録の開始に進めるかを決める（`LIFE-4`）。
@@ -386,7 +420,7 @@ impl fmt::Debug for InviteRedeemError {
 
 /// 検査 → 照会 → 判定を 1 つにまとめた、登録の開始の入口（`LIFE-4`）。
 ///
-/// 形が不正・値が無いときは照会を呼ばない。照会には検査した値と同じ値を渡す。消費はしない（完了の側は `TASK-247`）。
+/// 前段の拒否・形が不正・値が無いときは照会を呼ばない。照会には検査した値と同じ値を渡す。消費はしない（完了の側は `TASK-247`）。
 ///
 /// # Errors
 /// 招待が無効なら [`InviteRedeemError::Invalid`]、照会の失敗なら [`InviteRedeemError::LookupFailed`]。
@@ -398,13 +432,15 @@ impl fmt::Debug for InviteRedeemError {
         reason = "kept crate-private until the redeem entry point is decided (TASK-584)"
     )
 )]
-pub(crate) fn redeem_invite_start(
+pub(crate) async fn redeem_invite_start<G: AttemptGate + ?Sized>(
+    gate: &G,
     presented: Option<&SecretString>,
     format: &InviteValueFormat,
     lookup: &impl InviteLookup,
     now_ms: i64,
 ) -> Result<InviteStartAccepted, InviteRedeemError> {
-    let checked = check_value_reason(presented, format)
+    let checked = check_value_reason(gate, presented, format)
+        .await
         .map_err(|r| InviteRedeemError::Invalid(InviteInvalid::from(r)))?;
     // check が通ったので presented は Some。同じ参照を照会に渡す。
     let Some(value) = presented else {
@@ -487,6 +523,7 @@ pub(crate) fn decide_registration_handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
 
     mod binding_mixup_tests;
     mod binding_tests;
@@ -508,8 +545,28 @@ mod tests {
             .collect()
     }
 
+    fn allow() -> FakeAttemptGate {
+        FakeAttemptGate::always(Injected::Respond(AttemptDecision::Allow))
+    }
+
+    fn run<T>(f: impl core::future::Future<Output = T>) -> T {
+        let mut f = core::pin::pin!(f);
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        match f.as_mut().poll(&mut cx) {
+            core::task::Poll::Ready(v) => v,
+            core::task::Poll::Pending => panic!("not ready"),
+        }
+    }
+
+    fn reason(
+        presented: Option<&SecretString>,
+        format: &InviteValueFormat,
+    ) -> Result<InviteValueChecked, InviteRejectReason> {
+        run(check_value_reason(&allow(), presented, format))
+    }
+
     fn checked() -> InviteValueChecked {
-        check_value_reason(Some(&SecretString::new(runtime_value(3))), &format()).unwrap()
+        reason(Some(&SecretString::new(runtime_value(3))), &format()).unwrap()
     }
 
     // 正しい書式の値の 1 文字を差し替えて、不正な形の入力を作る。
@@ -523,10 +580,7 @@ mod tests {
     #[test]
     fn reasons_by_input_kind() {
         let f = format();
-        assert_eq!(
-            check_value_reason(None, &f).err(),
-            Some(InviteRejectReason::Missing)
-        );
+        assert_eq!(reason(None, &f).err(), Some(InviteRejectReason::Missing));
         let valid = runtime_value(5);
         let too_short: String = valid.chars().take(7).collect();
         let too_long: String = valid.chars().cycle().take(17).collect();
@@ -541,7 +595,7 @@ mod tests {
             with_char_replaced('\u{3042}'),
         ] {
             assert_eq!(
-                check_value_reason(Some(&SecretString::new(bad.as_str())), &f).err(),
+                reason(Some(&SecretString::new(bad.as_str())), &f).err(),
                 Some(InviteRejectReason::Malformed)
             );
         }
@@ -583,8 +637,8 @@ mod tests {
     fn redeem_skips_lookup_on_bad_value() {
         let l = Counting(core::cell::Cell::new(0), Ok(InviteRecord::NotFound));
         let bad = SecretString::new("a b");
-        assert!(redeem_invite_start(None, &format(), &l, 0).is_err());
-        assert!(redeem_invite_start(Some(&bad), &format(), &l, 0).is_err());
+        assert!(run(redeem_invite_start(&allow(), None, &format(), &l, 0)).is_err());
+        assert!(run(redeem_invite_start(&allow(), Some(&bad), &format(), &l, 0)).is_err());
         assert_eq!(l.0.get(), 0);
     }
 
@@ -593,7 +647,7 @@ mod tests {
     fn redeem_lookup_failure() {
         let l = Counting(core::cell::Cell::new(0), Err(InviteLookupFailed));
         let v = SecretString::new(runtime_value(3));
-        let r = redeem_invite_start(Some(&v), &format(), &l, 0);
+        let r = run(redeem_invite_start(&allow(), Some(&v), &format(), &l, 0));
         assert_eq!(r.err(), Some(InviteRedeemError::LookupFailed));
         assert_eq!(l.0.get(), 1);
         assert_eq!(

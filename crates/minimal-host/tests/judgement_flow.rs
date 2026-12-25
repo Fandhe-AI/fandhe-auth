@@ -9,11 +9,13 @@ mod flow;
 #[allow(dead_code)]
 mod support;
 
+use fandhe_auth_core::attempt_gate::AttemptDecision;
 use fandhe_auth_core::db_contract::{Rejection, StoreError};
 use fandhe_auth_core::screen_access::AccessDecision;
 use fandhe_auth_minimal_host::HostError;
 use flow::{
-    FailingPending, Method, Setup, Stop, flow, pending_step, port_failure_cases, session_count,
+    FailingPending, FixedGate, Method, Setup, Stop, flow, flow_with_gate, pending_step,
+    port_failure_cases, session_count,
 };
 use support::{EXP, FAR, NOW};
 
@@ -34,6 +36,14 @@ fn lib5_flow_passes_with_all_substitutes() {
         );
         assert_eq!(session_count(&host), 0, "{method:?}");
     }
+}
+
+#[test]
+fn host26_denied_attempt_stops_at_the_invite_step() {
+    let host = Setup::normal().started();
+    let deny = FixedGate(AttemptDecision::Deny);
+    assert_eq!(flow_with_gate(&host, &deny, EXP), Err(Stop::Invite));
+    assert_eq!(session_count(&host), 0);
 }
 
 #[test]

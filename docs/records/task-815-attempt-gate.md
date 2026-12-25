@@ -50,3 +50,42 @@
 - `make non-exhaustive`: 失敗（スクリプトの終了コード 1・make は 2）。指摘は 62 件で `attempt_gate` のものは 0 件。この変更が触れるソースに指摘は無いが、base 単独では流していない。
 - `make api-diff`・`make lib-api`: 未検証（`cargo-public-api` が無い）。
 - セキュリティの確認は実装と継続を担当した側の自己確認だけで、`security-auditor` の監査は通していない。
+
+## 2/8 招待の検証への結線（#6477）
+
+### 形
+
+- `check_invite_value` は `gate: &G`（`G: AttemptGate + ?Sized`）を先頭に取る `async fn` になった。`decide_invite_start` は変えない。
+- 呼ぶのは crate 内の `check_value_reason` の 1 か所で、値の有無・書式を見る前に 1 回だけ `admit(Invitation, None)` を問う。
+- 第 1 段で呼ぶ理由: 組込み先の照会は第 1 段と第 2 段の間に入るので、照会の前を満たすのは第 1 段だけ。第 2 段は、外から作れず複製もできない `InviteValueChecked` を値で消費するので、第 1 段を通らずに進めない。
+- `async` にした公開の関数は 1 つ。両方で呼ぶと 1 回の試行で 2 回になる。
+- `redeem_invite_start`（`pub(crate)`）も `async` にし、同じ口を受ける。`InviteLookup` は同期のままで、この future が `Send` であることは確かめていない（`TASK-584` で照会の形を決めるときに見る）。
+
+### 拒否の返し方（Claude の案。人の確認待ち）
+
+- 内部の理由 `NotAdmitted`（仮称）を足し、外へは `InviteInvalid` の 1 種類に畳む。新しい公開の型は足さない。
+- 理由: 口の答えを返す・持つ公開の型と関数は #6479 の走査で違反になる（`D-2026-12-24-3` の (3)(b)）。
+- 代償: 戻り値では招待の無効と前段の拒否を区別できない。429 などに分けるのは組込み先で、要求ごとの実装に答えを持たせる。公開の区別を足すかは利用者の判断待ち。
+
+### 後続への引き継ぎ
+
+- #6479: `InviteValueChecked` は口の許可の後にしか得られない。これを「前段を通ったことを示す公開の型 0 個」（`D-2026-12-22-11` の (3)(c)）に数えるか、`decide_invite_start` を型の鎖で満たすと読むかは利用者の判定待ち。
+- #6481: 印は値にも試行にも結び付かない（同じ値であることは型で縛れない既存の限界）。
+
+### 版の扱い（利用者の判断待ち）
+
+引数が増える破壊的変更だが、workspace の版は上げていない（自動のランは版を上げない。`D-2026-12-17-4` の (3)(b)）。`api-diff` は赤になる見込み。
+
+### 検証の結果（2/8。`origin/main` の `bbf8b141` からの作業ツリーで実行）
+
+- `make lint`・`make build`・`make check`: 終了コード 0。
+- `make test`: 終了コード 0（6184 passed・0 failed・281 ignored）。
+- `cargo test -p fandhe-auth-core --doc --locked`: 248 passed・0 failed。
+- `cargo semver-checks -p fandhe-auth-core --baseline-rev origin/main --release-type minor`: 失敗（206 pass・2 fail）。指摘は `check_invite_value` の引数の数と型引数の数の 2 件で、どちらも意図した変更。
+- `make lib-api`・`make api-diff`: 未検証（`cargo-public-api` が無い）。
+- セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
+
+### 限界
+
+- 〔仮想〕の試験で、`HOST-26` を満たしたとは読まない。常に許可する実装を渡すことは型で防げない。
+- 招待以外の検証の関数は未結線（#6478）。

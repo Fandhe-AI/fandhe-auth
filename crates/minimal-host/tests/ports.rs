@@ -6,7 +6,9 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use fandhe_auth_core::auth_event_sink::{AuthEvent, AuthEventSink, RefusedOutcome, record_attempt};
+use fandhe_auth_core::db_contract::PrincipalId;
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AdminActionDenied, AuthorizeError, Decision, HostAuthorizer, ResourceId,
@@ -53,10 +55,19 @@ fn admin_allowed(host: &MinimalHost) -> bool {
     .is_ok()
 }
 
+/// 前段が常に許可する試験用の口（`HOST-26`）。前段の試行の制限そのものではない。
+struct AllowGate;
+
+impl AttemptGate for AllowGate {
+    async fn admit(&self, _: AttemptKind, _: Option<&PrincipalId>) -> AttemptDecision {
+        AttemptDecision::Allow
+    }
+}
+
 fn invite_starts(host: &MinimalHost) -> bool {
     let format = InviteValueFormat::new(1, 64).unwrap();
     let presented = SecretString::new(format!("v{}", 6 * 7));
-    let checked = check_invite_value(Some(&presented), &format).unwrap();
+    let checked = run(check_invite_value(&AllowGate, Some(&presented), &format)).unwrap();
     let record = InviteRecord::Found(InviteRecordView::new(EXPIRES_AT_MS, InviteUseState::Unused));
     decide_invite_start(checked, &record, host.ports().clock().now_ms()).is_ok()
 }

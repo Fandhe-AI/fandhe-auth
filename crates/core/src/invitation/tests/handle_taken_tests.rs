@@ -3,7 +3,12 @@
 //! 値は実行時に生成し、秘密値らしい固定の値をコミットしない（`SECR-23`）。
 
 use std::cell::Cell;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
+use crate::attempt_gate::AttemptDecision;
+use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
 use crate::invitation::{
     HandleState, HandleTaken, InviteRecord, InviteRecordView, InviteStartAccepted, InviteUseState,
     InviteValueFormat, check_value_reason, decide_reason, decide_registration_handle,
@@ -41,7 +46,13 @@ fn start(
     handle: HandleState,
     calls: &Cell<usize>,
 ) -> Result<(), Outcome> {
-    let checked = check_value_reason(value, &format()).map_err(|_| Outcome::InviteInvalid)?;
+    let gate = FakeAttemptGate::always(Injected::Respond(AttemptDecision::Allow));
+    let format = format();
+    let mut f = pin!(check_value_reason(&gate, value, &format));
+    let Poll::Ready(checked) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+        panic!("not ready");
+    };
+    let checked = checked.map_err(|_| Outcome::InviteInvalid)?;
     let accepted = decide_reason(checked, record, now).map_err(|_| Outcome::InviteInvalid)?;
     calls.set(calls.get() + 1);
     decide_registration_handle(&accepted, handle).map_err(|HandleTaken| Outcome::HandleTaken)
