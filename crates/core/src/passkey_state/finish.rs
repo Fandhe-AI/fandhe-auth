@@ -7,8 +7,8 @@
 //! 名前・形は仮称で人の確認待ち（ACPT-7）。login/finish は `login` が受け持つ。
 
 use super::{
-    ChallengeKind, StateBinding,
-    consume::{ConsumeStateError, consume_state_text},
+    ChallengeKind, StateBinding, StateId,
+    consume::{ConsumeStateError, consume_state},
     payload::DecodedState,
 };
 use crate::db_contract::{PrincipalId, StoreError, WebauthnStateStore};
@@ -84,18 +84,35 @@ impl std::fmt::Debug for CheckedFinishState {
     }
 }
 
-/// state を一度だけ消費し、期待した種類・本人のときだけ返す。時刻は `now_ms` で受ける（`AUDB-16`）。
+/// 文字列の `state_id` を解析してから [`consume_finish_state_id`] を呼ぶ。解析できなければ store を呼ばない。
 ///
 /// # Errors
 ///
-/// [`FinishStateError`] の各種別。どれも値を返さない。
+/// [`consume_finish_state_id`] と同じ。
 pub(crate) async fn consume_finish_state<S: WebauthnStateStore + ?Sized>(
     store: &S,
     text: &str,
     expected: FinishExpectation<'_>,
     now_ms: i64,
 ) -> Result<CheckedFinishState, FinishStateError> {
-    let decoded = match consume_state_text(store, text, now_ms).await {
+    let id = StateId::parse(text).ok_or(FinishStateError::Rejected(
+        FinishStateRejection::InvalidState,
+    ))?;
+    consume_finish_state_id(store, &id, expected, now_ms).await
+}
+
+/// state を一度だけ消費し、期待した種類・本人のときだけ返す。時刻は `now_ms` で受ける（`AUDB-16`）。
+///
+/// # Errors
+///
+/// [`FinishStateError`] の各種別。どれも値を返さない。
+pub(crate) async fn consume_finish_state_id<S: WebauthnStateStore + ?Sized>(
+    store: &S,
+    id: &StateId,
+    expected: FinishExpectation<'_>,
+    now_ms: i64,
+) -> Result<CheckedFinishState, FinishStateError> {
+    let decoded = match consume_state(store, id, now_ms).await {
         Ok(d) => d,
         Err(ConsumeStateError::StateInvalid(_)) => {
             return Err(FinishStateError::Rejected(
