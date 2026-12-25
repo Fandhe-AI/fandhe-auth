@@ -3,6 +3,7 @@
 //! 値は「作って（または受けて）登録してから使う」口だけで扱い、登録簿は追加だけ。鍵は世代ごとに別の 1 件になる。
 //! 参照実装の経路で実際に使う値（実経路）と、登録するだけの値（代役）を分けて数え、実経路が 0 件の段があれば失敗にする。
 //! 代役は走査の針になるだけで、保管や包みの経路の確認ではない。段・型の名前は仮称（`LIB-15`）。
+//! 集めた登録簿は `scan_ops_dump` で運用の後の DB 全体のダンプに掛け、`is_clean` で判定する（3/8。SECR-6・AAUD-30）。
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -10,7 +11,9 @@ use std::path::PathBuf;
 use super::rand_secret;
 use super::storage_dump::STAGE as STORAGE_STAGE;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
-use fandhe_auth_it_harness::secret_scan::{ScanPlan, SurfaceKind};
+use fandhe_auth_it_harness::secret_scan::{
+    CheckedScan, Form, ScanPlan, Surface, SurfaceKind, builtin_control, checked_scan,
+};
 use fandhe_auth_secret::SecretString;
 use ring::pkcs8::Document;
 use ring::rand::SystemRandom;
@@ -179,4 +182,30 @@ pub fn scan_plan(registry_path: Option<PathBuf>) -> ScanPlan {
         expected_surfaces: vec![SurfaceKind::DbDump],
         registry_path,
     }
+}
+
+/// 登録簿の全件を DB のダンプに掛け、検出力の対照つきの結果を返す（SECR-6・AAUD-30・AAUD-31）。
+///
+/// 全ての段の登録と非空のダンプが無ければ検査不能になる。出力には `summary()` だけを使う（SECR-23）。
+pub fn scan_ops_dump(registry: &ValueRegistry, dump: Vec<u8>) -> CheckedScan {
+    let surfaces = [Surface::bytes(SurfaceKind::DbDump, dump)];
+    checked_scan(registry, &scan_plan(None), &surfaces, &builtin_control())
+}
+
+/// 対照が通り、`dump_len` バイトの全てを読んで、どの形でも一致 0 件かつ検査不能が無いときだけ真。
+///
+/// `skipped_variants` は短く復号される値の報告なので条件にしない。
+pub fn is_clean(c: &CheckedScan, dump_len: usize) -> bool {
+    let m = &c.main;
+    c.controls.passed()
+        && m.needle_count > 0
+        && dump_len > 0
+        && m.bytes_scanned == dump_len
+        && m.unscannable_total() == 0
+        && Form::ALL.iter().all(|f| m.count_by_form(*f) == 0)
+        && m.detail_matches() == 0
+        && m.wrapped_matches() == 0
+        && m.jwt_matches() == 0
+        && m.total_matches() == 0
+        && c.exit_code() == 0
 }
