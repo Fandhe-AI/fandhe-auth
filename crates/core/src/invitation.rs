@@ -498,6 +498,7 @@ mod tests {
 
     mod binding_mixup_tests;
     mod binding_tests;
+    mod finish_count_tests;
     mod finish_tests;
     mod finish_verify_tests;
     mod handle_taken_tests;
