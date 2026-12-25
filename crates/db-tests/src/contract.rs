@@ -11,7 +11,7 @@
 //! - 一度だけの消費の同時呼び出しの枠は [`consume_once`]（AUDB-15。判定は `judge_exactly_one`、M7-1 の検知は adapter-pg の複数プロセスの試験と `tests/mutation/consume_once_m7_1.rs`）。
 //! - 渡す時刻で期限を判定する契約の試験の枠は [`expiry_boundary`]（AUDB-16。境界の判定は 5/8、変異 M8-1 は 6/8）。
 //! - 同じ refresh を同時に出す枠は [`token::concurrent`]（AUDB-19。判定は 5/8）。
-//! - 2 つのタブが同時に再認証を完了する場合の枠は [`session::race_tabs_all`]（SESS-16。TASK-221 1/4。判定は 2/4 以降。`grant_suite` には結線しない）。
+//! - 2 つのタブが同時に再認証を完了する場合の枠は [`session::race_tabs_all`]（SESS-16。TASK-221 1/4。有効な値と行が 1 つのままの判定は [`session::race_tabs_keep_one_value`]〔2/4〕。`auth_time`・遷移先は 3/4 以降。`grant_suite` には結線しない）。
 //! - DB の型の往復の枠と表は [`type_roundtrip`]（AUDB-36。表は `type_roundtrip::cases`、M21-2 の検知は `tests/mutation/type_roundtrip_m21_2.rs` と adapter-pg の `type_roundtrip_pg`）。
 //! - 契約テストを一式で流す対応表と照合は [`grant_suite`]（TASK-609 8/8。仮の対応づけで、充足の根拠にしない）。
 //! - `sub`・`sid` の保存の表は [`pairwise_id::cases`]・[`pairwise_id::use_order::use_order_cases`]・[`pairwise_id::tamper::tamper_cases`]、複数プロセスの枠は [`pairwise_id::race`]（TASK-707 5/8。AUDB-72。結線しない）。
