@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 内部の本人 ID と保存した sub・sid が、公開 API・ログ・イベント・エラーから出ないことを走査する（TASK-791・CLM-42。関連 CLM-5・AAUD-42）。
 # 規則: P0 番兵（欠けは 2）/ P1・P2・P3・S1 公開 API の戻り値・欄 / P4・S2 包む型の表示・書き出し / L1 ログ / D1 値の型の書式 / V1 イベント / E1 エラー / X1〜X5 参考。
-# 契約の本文（規則・境界・限界）: docs/rules/makefile/pid-exits-contract.md。呼び出し元: make pid-exits。
+# 契約の本文（規則・境界・限界）: docs/rules/makefile/pid-exits-contract.md。呼び出し元: make pid-exits と scripts/check.sh（make check）。
 # 規則 ID・名前・境界は〔提案〕（決めるのは人。ACPT-7）。引数・環境変数・除外の口は作らない（DPOL-30〜32）。
 # 型の名前による発見的な走査で、人のレビュー（TASK-83）の代わりにならず、CLM-42・AAUD-42 を確定にしない。
 # 出力は規則 ID・相対パス:行・識別子・件数だけ（ソースの行の中身・絶対パスは出さない）。毎回、先に自己試験を流す。
