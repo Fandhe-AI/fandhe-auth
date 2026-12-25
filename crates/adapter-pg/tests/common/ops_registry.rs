@@ -4,6 +4,7 @@
 //! 参照実装の経路で実際に使う値（実経路）と、登録するだけの値（代役）を分けて数え、実経路が 0 件の段があれば失敗にする。
 //! 代役は走査の針になるだけで、保管や包みの経路の確認ではない。段・型の名前は仮称（`LIB-15`）。
 //! 集めた登録簿は `scan_ops_dump` で運用の後の DB 全体のダンプに掛け、`is_clean` で判定する（3/8。SECR-6・AAUD-30）。
+//! バックアップのテキストと復元後のダンプも同じ口で掛ける（6/8。SECR-24）。
 //! KEK と DB パスワードは `table_rows`・`scan_tables` で表の行に限っても確かめる（4/8）。
 
 use std::collections::{BTreeMap, HashSet};
@@ -197,7 +198,8 @@ pub fn scan_plan(registry_path: Option<PathBuf>) -> ScanPlan {
 
 /// 登録簿の全件を DB のダンプに掛け、検出力の対照つきの結果を返す（SECR-6・AAUD-30・AAUD-31）。
 ///
-/// 全ての段の登録と非空のダンプが無ければ検査不能になる。出力には `summary()` だけを使う（SECR-23）。
+/// - 前提: `dump` はプレーンのテキスト。圧縮された custom 形式は検査不能になる。
+/// - 戻り値: 全ての段の登録と非空のダンプが無ければ検査不能。出力には `summary()` だけを使う（SECR-23）。
 pub fn scan_ops_dump(registry: &ValueRegistry, dump: Vec<u8>) -> CheckedScan {
     let surfaces = [Surface::bytes(SurfaceKind::DbDump, dump)];
     checked_scan(registry, &scan_plan(None), &surfaces, &builtin_control())
