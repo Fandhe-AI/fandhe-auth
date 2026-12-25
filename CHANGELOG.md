@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_list_cases`（3 件）を追加した（`TASK-231` 1/8・`SESS-37`・`SESS-36`・`LIB-12`）。本人の未失効かつ期限内の行だけが一覧に出ること、操作中の印の範囲、他のセッションの失効の後に 1 件残ることを見る。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 新しい表を流すなら `SessionStore`・`RevocationStore`・`SessionValueHashSource` を実装する（新しい trait は無い）。流さなければ変更は不要。
 - `fandhe-auth-core` に墓標の台帳の契約 trait `TombstoneLedger`・`LedgerApplicationStore` と、その型（`LedgerSeq`・`LedgerEntryKind`・`NewLedgerEntry`・`LedgerRecord`・`LedgerReapplyBatch`・`LedgerReapplyReport`）を追加した（`TASK-616` 1/8・`AUDB-68`）。名前は仮称で人の確認待ち。操作の形だけで、実装と呼び出し元はまだ無い。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_count_cases`（2 件）を追加した（`TASK-219` 7/8・`SESS-12`・`OPRV-25`・`OPRV-26`・`LIB-12`）。値の入れ替えの前後の行・`auth_time`・通知・再認証と失効と発行の記録の件数を同じ保存先で比べる。`max_age` の判定と認可コードの発行は見ない。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
