@@ -130,6 +130,76 @@ fn limit_setters_change_only_their_field() {
     assert_eq!(c.with_delivered_code_max_failures(5), base);
 }
 
+/// UISF-9・OPRV-36・OCL-34・AMTH-9・DGRT-21・AMTH-19・OCL-25: 6/10 で足した欄の初期値。
+#[test]
+fn new_has_default_values_of_the_later_items() {
+    let c = AuthConfig::new();
+    assert_eq!(
+        c.session_country_retention(),
+        Duration::from_secs(30 * 86_400)
+    );
+    assert_eq!(c.auth_code_ttl(), Duration::from_secs(60));
+    assert_eq!(c.client_assertion_max_lifetime(), None);
+    assert_eq!(c.rp_jwks_max_stale(), Duration::from_secs(3_600));
+    assert_eq!(c.delivered_code_ttl(), Duration::from_secs(600));
+    assert_eq!(c.device_code_expires_in(), Duration::from_secs(600));
+    assert_eq!(c.device_poll_interval(), Duration::from_secs(5));
+    assert_eq!(
+        c.api_key_default_lifetime(),
+        Duration::from_secs(30 * 86_400)
+    );
+    assert_eq!(c.api_key_max_lifetime(), Duration::from_secs(366 * 86_400));
+}
+
+/// 6/10 で足した欄の `with_*` は当該の欄だけを変える。
+#[test]
+fn later_setters_change_only_their_field() {
+    type Set = fn(AuthConfig, Duration) -> AuthConfig;
+    type Get = fn(&AuthConfig) -> Duration;
+    let base = AuthConfig::new();
+    let d = Duration::from_secs(42);
+    let cases: [(Set, Get); 8] = [
+        (
+            AuthConfig::with_session_country_retention,
+            AuthConfig::session_country_retention,
+        ),
+        (AuthConfig::with_auth_code_ttl, AuthConfig::auth_code_ttl),
+        (
+            AuthConfig::with_rp_jwks_max_stale,
+            AuthConfig::rp_jwks_max_stale,
+        ),
+        (
+            AuthConfig::with_delivered_code_ttl,
+            AuthConfig::delivered_code_ttl,
+        ),
+        (
+            AuthConfig::with_device_code_expires_in,
+            AuthConfig::device_code_expires_in,
+        ),
+        (
+            AuthConfig::with_device_poll_interval,
+            AuthConfig::device_poll_interval,
+        ),
+        (
+            AuthConfig::with_api_key_default_lifetime,
+            AuthConfig::api_key_default_lifetime,
+        ),
+        (
+            AuthConfig::with_api_key_max_lifetime,
+            AuthConfig::api_key_max_lifetime,
+        ),
+    ];
+    for (set, get) in cases {
+        let changed = set(base.clone(), d);
+        assert_eq!(get(&changed), d);
+        assert_eq!(set(changed, get(&base)), base);
+    }
+    let c = base.clone().with_client_assertion_max_lifetime(d);
+    assert_eq!(c.client_assertion_max_lifetime(), Some(d));
+    assert_ne!(c, base);
+    assert_eq!(c.rp_iat_future_tolerance(), None);
+}
+
 #[test]
 fn default_equals_new() {
     assert_eq!(AuthConfig::default(), AuthConfig::new());
