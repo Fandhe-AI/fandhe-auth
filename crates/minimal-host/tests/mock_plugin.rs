@@ -3,6 +3,7 @@
 //! 本体の開始から完了までの流れは通さない（入口が非公開）。〔モック〕の合格を確定に数えない（`ACPT-7`）。
 
 mod common;
+mod host_config;
 
 use std::future::Future;
 use std::pin::pin;
@@ -108,7 +109,11 @@ fn complete<H: OutboundHttp>(
 }
 
 fn host() -> MinimalHost {
-    MinimalHost::new(common::ports(0, 1, Ok(Decision::Deny)))
+    MinimalHost::new(
+        &host_config::config(),
+        common::ports(0, 1, Ok(Decision::Deny)),
+    )
+    .expect("test config is valid")
 }
 
 #[test]
