@@ -122,12 +122,12 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 複数プロセスにまたがる原子性（`AUDB-15`）は見ない（`TASK-793` と分担）。流す実装が本番の実装と同じことは型で防げない。
 - 組込み先の依存のどれかが通常の依存で `db-tests` を取ると本番に入りうる（確かめる手順の文書は #5240）。
 - `SessionExpirySeed` の置くセッションの前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は置いたままで交換・回転が通ることを前提にする（契約ごとに別の包みの型を渡してよい）。`session` の全部の表を 1 つの実装で流しての確認はしていない。
-- 受け入れ条件「メモリ実装で通る」は、`audit`・`session`・`token` の入口では満たしていない。足りないもの:
+- 受け入れ条件「メモリ実装で通る」は、`audit`・`session`・`token` の入口では満たしていない。足りないもの（少なくとも次。コードを読んだ結果で、3 つの入口を `MemoryStore` に流して確かめてはいない）:
   - `token`: `MemoryStore` に `SessionValueHashSource` と、`session_renewal` の表が呼ぶ `renew_session_value` が無い。後者は #7768。
-  - `session`: `MemoryStore` に `rotate_session_with_notice`・`renew_session_value`（#7768）と、`SessionRotationFixture`・`SessionValueHashSource`・`SessionStateReadBack`・`SessionNoticeTargetSeed`・`SessionReauthRecordReadBack` が無い。
+  - `session`: `MemoryStore` に `rotate_session_with_notice`・`renew_session_value`（#7768）と、`SessionRotationFixture`・`SessionValueHashSource`・`SessionStateReadBack`・`SessionNoticeTargetSeed`・`SessionReauthRecordReadBack` が無い。再認証の記録（`record_session_reauthentication`）も未実装。`MemoryStore` の準備の口は通常のスコープを置くので、再認証の表にはスコープ未保存で置く包みの型が要る。
   - `audit`: `MemoryStore` の監査の追記が未実装で、読み返し・改変・失敗の注入・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。
   - 上の #7768 が持たない分の追跡先は、親 #5230（`TASK-718`）の残り（別の issue は起票していない）。
-- 招待の照会の契約の公開と、その照合の試験（`LIFE-4`。`crates/core/src/invitation.rs` の `redeem_invite_start`）はしていない。公開は同ファイルの `TODO(TASK-584)` の判断の後で、追跡先は親 #5230。
+- 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」はしていない。招待の照会の口の公開は `crates/core/src/invitation.rs` の `TODO(TASK-584)` の判断を待つ。追跡先は親 #5230。
 - `MemoryStore` の残りの操作は #7768・#7769。core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。
 - 公開 API の破壊的変更のため、CI の `api-diff` は版の扱いの利用者の答えが要る。版は上げていない。
 
