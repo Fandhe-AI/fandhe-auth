@@ -16,7 +16,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: help scan-report jwt-accept doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps core-deps secret-deps core-calls db-deps sign-deps plugin-sdk db-writes storage-api sql-embed secret-expose set-cookie console-iso ops-impl no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry deny-settings crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count spec-check
+.PHONY: help scan-report jwt-accept doctor setup check test-hooks secret-scan scan-canary build test fmt lint crate-deps lib-deps core-deps secret-deps core-calls db-deps sign-deps plugin-sdk db-writes storage-api sql-embed secret-expose set-cookie console-iso ops-impl no-vendored ssl-roots ssl-direct test-paths jwt-backend jwt-features rsa-absent license-exceptions deny-expiry deny-settings crypto-scan ci-needs html-scan plugin-args method-add secret-impl db-contract audit-ids pid-exits audit-cfg audit-cfg-nofetch audit-fetch audit-run pg-check it-db it-db-ci e2e-chrome e2e-firefox load-trial fault-trial api-diff lib-api deprecation non-exhaustive ci-timing spec-count spec-check
 
 help: ## このヘルプを表示する（Make 非依存の一覧: scripts/help.sh）
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36mmake %-11s\033[0m %s\n", $$1, $$2}' $(firstword $(MAKEFILE_LIST))
@@ -190,6 +190,10 @@ db-contract: ## 契約テストの本体の DB 固有の語（W1）・契約 tra
 # audit-ids は暫定の名前（人が決める）。make check（CI の check ジョブ）からも呼ばれる（TASK-785 4/4）。AAUD-42・TASK-785 (2/4)。
 audit-ids: ## 監査の記録が持つ内部の ID（本人 ID・認証イベント ID）が、公開 API の戻り値（R1）・照会・エクスポートの口（R2）・カーソル（R3）に出ないことの走査（合否は R1〜R3 が 0 件。X2・試験専用メンバーは参考。自己試験つき。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-audit-ids.sh
 	@scripts/check-audit-ids.sh
+
+# pid-exits は暫定の名前（人が確定する）。TASK-791 1/4・CLM-42。check への結線は後続（#5339）。
+pid-exits: ## 公開 API の戻り値に内部の本人 ID が出ないことの走査（TASK-791 1/4・CLM-42。発見的。自己試験つき。検査のみ。make check への結線は #5339）。直接: scripts/check-principal-exits.sh
+	@scripts/check-principal-exits.sh
 
 # plugin-args は暫定の名前（人が決める）。make check・CI へは結線しない。PLG-20・TASK-737 (2/6)。
 plugin-args: ## Plugin の引数が当該の接続と流れに限られることの走査（合否は P1〜P3。trait が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-plugin-args.sh
