@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_list_cases`（3 件）を追加した（`TASK-231` 1/8・`SESS-37`・`SESS-36`・`LIB-12`）。本人の未失効かつ期限内の行だけが一覧に出ること、操作中の印の範囲、他のセッションの失効の後に 1 件残ることを見る。
+  既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: 新しい表を流すなら `SessionStore`・`RevocationStore`・`SessionValueHashSource` を実装する（新しい trait は無い）。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` の `contract::token::concurrent` に、64 並列の試験の実行時間の比の上限 R の判定（`RunTimeRatioLimit`・`RunTimeSample`・`RunTimeRatioVerdict`・`judge_run_time_ratio`）を追加した（`TASK-596` 1/2・`AUDB-33`・`AUDB-19`・`LIB-12`）。実行どうしの合計時間の最大 ÷ 最小が R 以内で、デッドロックが全ての回で 0 件のときだけ合格にする。R は引数で渡し、既定値は無い。
   既存の型と関数は変えない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この判定を流さなければ変更は不要。
