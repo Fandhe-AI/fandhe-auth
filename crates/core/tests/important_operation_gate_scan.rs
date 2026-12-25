@@ -58,7 +58,11 @@ const ENTRIES: [Entry; 6] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 8] = [
+const SITES: [(&str, &str, usize); 11] = [
+    // passkey の追加の state の発行と消費は、`issue_state` などが共用なので種類の値で数える。
+    ("StateBinding::AddPasskey", "passkey_add.rs", 1),
+    ("StateBinding::AddPasskey", "passkey_state/payload.rs", 2),
+    ("FinishExpectation::AddPasskey", "passkey_add.rs", 1),
     ("register_credential", "db_contract/credential.rs", 1),
     ("register_credential", "passkey_add.rs", 1),
     ("reissue_recovery_codes", "db_contract/recovery_code.rs", 1),
@@ -253,17 +257,19 @@ fn sess_38_the_gate_cannot_be_switched_off() {
     assert!(flags == want, "{flags:?}");
 }
 
-// 陰性対照: 関門を外した写し・結果を捨てた写し・順序を逆にした写し・切り替えを足した写しを検出する。
+// 陰性対照: 関門を 1 つずつ外した写し・結果を捨てた写し・順序を逆にした写し・切り替えを足した写しを検出する。
 #[test]
 fn the_scan_detects_broken_copies() {
     for entry in &ENTRIES {
         let src = load(entry.file);
-        let removed = src.replace(entry.gates[0], "no_gate(");
-        assert!(
-            check(&removed, entry) == Err("gate missing"),
-            "{}",
-            entry.function
-        );
+        for gate in entry.gates {
+            let removed = src.replace(gate, "no_gate(");
+            assert!(
+                check(&removed, entry) == Err("gate missing"),
+                "{}: {gate}",
+                entry.function
+            );
+        }
         // 書き込みの呼び出しを 1 つずつ関門の前に足す。
         let original = body(&src, entry.function).expect("body");
         for write in entry.writes {

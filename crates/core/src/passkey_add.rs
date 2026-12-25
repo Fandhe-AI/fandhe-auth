@@ -4,6 +4,7 @@
 //! 関門は state の発行・消費より前に置き、拒否では保存先・乱数・検証の口に触れない。
 //! HTTP は受けず、CSRF の検査も持たない。呼び出し側は `csrf_gate` の `decide` が `Allow` を返した要求だけを通す（`CSRF-1`）。
 //! 名前の保存と応答は `TASK-195`、state の有効期間の値は `TASK-192`。
+//! 追加の通知の記録（`LIFE-21`）と追加の記録（`AAUD-15`）を残さないので、`TASK-254`・`TASK-484` の前に本番の経路へつながない。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`・`ACPT-7`）。
 
 use std::time::Duration;
@@ -129,6 +130,8 @@ where
     let credential_id = verifier
         .verify_registration(state.body())
         .map_err(|_: RegistrationResponseRejection| PasskeyAddFinishError::ResponseInvalid)?;
+    // TODO(TASK-254): 追加の通知の記録を登録と合わせて残す（`LIFE-21`）。
+    // TODO(TASK-484): 追加の監査の記録を残す（`AAUD-15`）。
     credentials
         .register_credential(&NewCredential::new(principal, credential_id))
         .await
