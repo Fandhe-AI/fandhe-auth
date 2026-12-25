@@ -835,7 +835,7 @@ fn run_delete(mode: Mode) -> Report {
 fn correct_fake_passes_every_credential_delete_case() {
     let r = run_delete(Mode::Correct);
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((r.executed(), r.failed()), (3, 0));
+    assert_eq!((r.executed(), r.failed()), (4, 0));
 }
 
 #[test]
@@ -843,6 +843,7 @@ fn credential_delete_negative_controls_are_caught() {
     let all = "AUDB-47/credential-delete-all-sessions";
     let twice = "AUDB-47/credential-delete-twice";
     let rejected = "AUDB-47/credential-delete-rejected";
+    let keep = "AUDB-47/credential-delete-keep-session";
     for (mode, must_fail, must_pass) in [
         (Mode::CredentialMarkOnly, vec![all], vec![rejected]),
         (Mode::CredentialSkipsMark, vec![all], vec![rejected]),
@@ -850,6 +851,12 @@ fn credential_delete_negative_controls_are_caught() {
         (Mode::CredentialRevokesAgent, vec![all], vec![rejected]),
         (Mode::RejectedStillRevokes, vec![rejected], vec![all]),
         (Mode::CredentialRepeat, vec![twice], vec![all, rejected]),
+        // 操作中への通知は、残す形のケースだけが見つける。
+        (Mode::KeepNotice, vec![keep], vec![all, twice, rejected]),
+        (Mode::KeepLineage, vec![keep], vec![all, rejected]),
+        (Mode::NoSessionNotices, vec![all, keep], vec![rejected]),
+        (Mode::NoLineageNotices, vec![all, keep], vec![rejected]),
+        (Mode::NoRecord, vec![all, keep], vec![rejected]),
     ] {
         let r = run_delete(mode);
         let failed = failed_ids(&r);
@@ -992,7 +999,7 @@ fn partial_revoke_is_not_misread_as_notice_only() {
 }
 
 // 8/8: 5 つの表を一式で流す。
-const SUITE_IDS: [&str; 21] = [
+const SUITE_IDS: [&str; 22] = [
     "AUDB-47/principal-lineages",
     "AUDB-47/principal-sessions-lineages",
     "AUDB-47/revoked-owner-lineage",
@@ -1007,6 +1014,7 @@ const SUITE_IDS: [&str; 21] = [
     "AUDB-47/credential-delete-all-sessions",
     "AUDB-47/credential-delete-twice",
     "AUDB-47/credential-delete-rejected",
+    "AUDB-47/credential-delete-keep-session",
     "AUDB-47/principal-injection",
     "AUDB-47/principal-sessions-injection",
     "AUDB-47/credential-delete-injection",

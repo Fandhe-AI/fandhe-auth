@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の `credential_delete_cases` にケース `AUDB-47/credential-delete-keep-session` を追加した（`TASK-234` 3/6・`SESS-33`・`SESS-34`・`LIB-12`）。認証手段の失効で操作中のセッションを `keep_session` に渡し、そのセッションと系列は失効も通知も無く、他のセッションと系列は失効して通知が積まれることを確かめる。契約の操作までで、削除の入口は見ない。
+  表の件数は 3 件から 4 件になる。型・trait・署名は変えない。名前は仮称で人の確認待ち。
+  移行: この表を流している実装は、`keep_session` のセッションと系列を失効させずその通知を 0 件にし、他のセッションと系列の通知を積む必要がある（契約の doc に既にある義務）。
 - **破壊的変更**: `fandhe-auth-db-tests` の `session_revoked_token_cases` にケース `SESS-30/refresh-rejected-each` を追加した（`TASK-232` 3/4・`SESS-30`・`LIB-12`）。1 つのセッションに属する未消費の refresh 20 件の回転が、失効後は 20 件とも未知の値と同じ拒否になって行を変えず、別のセッションの 20 件は回転できることを確かめる。ストレージ契約の回転までで、HTTP の refresh grant の応答は見ない。
   表の件数は 2 件から 3 件になる。表の関数の境界に `RefreshReuseReadBack` が増える。名前は仮称で人の確認待ち。
   移行: この表を流している実装は、`RefreshReuseReadBack` を実装し、追加のケースも通す必要がある。
