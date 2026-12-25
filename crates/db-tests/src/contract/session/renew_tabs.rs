@@ -1,15 +1,18 @@
 //! 2 つのタブが同時に再認証を完了する場合を流す枠（SESS-16。TASK-221 1/4）。
 //!
 //! 同じ旧い値を提示する 2 本の `renew_session_value` を、タブごとに 0〜5 ms 遅らせて並行に出し、
-//! 戻り値をタブごとに記録する。合否は [`race_tabs_keep_one_value`] が付け、`auth_time`・遷移先は見ない（3/4 以降）。
+//! 戻り値をタブごとに記録する。合否は [`race_tabs_keep_one_value`] と、`auth_time` も見る
+//! [`race_tabs_keep_confirmed_auth_time`] が付け、遷移先は見ない（4/4）。
 //! 枠が動いたことは `SESS-16` の充足の根拠にならない（AUDB-6・ACPT-7）。
 //! 実ブラウザのタブは Cookie を共有するが、この枠は両タブが旧い値を送った場合だけを模す。
 //! ランタイムを持たないため、待ち方は呼び出し側が [`TabDelay`] で渡す。
 //! 失敗の理由は試行の番号と段の名前だけで、提示値・ハッシュ・ID を出さない（SECR-23〜27）。
 //! 名前・置き場は仮称で人の確認待ち。
 
+mod auth_time;
 mod one_value;
 
+pub use auth_time::race_tabs_keep_confirmed_auth_time;
 pub use one_value::race_tabs_keep_one_value;
 
 use super::SessionValueHashSource;
