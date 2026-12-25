@@ -268,6 +268,30 @@ impl Rejection {
             Rejection::ForbiddenClaim => "forbidden_claim",
         }
     }
+    /// ID トークンの拒否の記録用の綴り（`OCL-55`）。後ろは `as_str` と同じにする（試験で照合する）。
+    pub(crate) fn id_token_label(self) -> &'static str {
+        macro_rules! prefixed {
+            ($suffix:literal) => {
+                concat!("id_token", ":", $suffix)
+            };
+        }
+        match self {
+            Rejection::TooLong => prefixed!("too_long"),
+            Rejection::Malformed => prefixed!("malformed"),
+            Rejection::AlgNotAllowed => prefixed!("alg_not_allowed"),
+            Rejection::MissingKid => prefixed!("missing_kid"),
+            Rejection::UnknownKid => prefixed!("unknown_kid"),
+            Rejection::KeyAlgMismatch => prefixed!("key_alg_mismatch"),
+            Rejection::TypMismatch => prefixed!("typ_mismatch"),
+            Rejection::BadSignature => prefixed!("bad_signature"),
+            Rejection::IssMismatch => prefixed!("iss_mismatch"),
+            Rejection::AudMismatch => prefixed!("aud_mismatch"),
+            Rejection::Expired => prefixed!("expired"),
+            Rejection::NotYetValid => prefixed!("not_yet_valid"),
+            Rejection::MissingClaim => prefixed!("missing_claim"),
+            Rejection::ForbiddenClaim => prefixed!("forbidden_claim"),
+        }
+    }
 }
 
 impl fmt::Display for Rejection {
