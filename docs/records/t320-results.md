@@ -50,8 +50,8 @@
 | 期待の区分 | 示せたこと | 示せていないこと | 根拠の置き場 | 判定（人が記入） |
 |---|---|---|---|---|
 | (a) 照合が全て crate の中にある | 下の「(a) の内訳」 | 下の「(a) の内訳」 | `callback.rs`、走査 D7・D8 | |
-| (b) 許可する署名方式・`typ` が未設定のまま作る経路が無い | 方針を作る関数は `VerifierPolicy::new` で、値は全て必須の引数。空の許可リストと長さ 0 は拒否。呼ぶのは `IdTokenVerifier::new`（種別は ID トークン）と `PolicyValues::into_verifier_policy`（種別はアクセストークン）。外から作る実装 0 件 | 公開の「client を作る口」がまだ無い。「client を作る経路」を `VerifierPolicy::new` と読むのは記録者の読み | `settings_required.rs` の `ocl59_*`、`ocl59_wired_policy_requires_a_nonzero_length_limit`、`ocl59_empty_allowlist_is_rejected`、`ocl59_unset_registration_is_rejected_without_a_default`、走査 D3、記録「TASK-322 許可する署名方式と typ の設定の必須の記録」 | |
-| discovery から許可リストを導く経路が無い | 走査 D1・D2・D6・D11・D12 と `ocl54_sign6_*` の試験が通った | 発見的な走査で、語や形を変えた経路は見つけない | `derivation_scan.rs`、`policy_values_wiring.rs` | |
+| (b) 許可する署名方式・`typ` が未設定のまま作る経路が無い | 方針を作る関数は `VerifierPolicy::new` で、値は全て必須の引数。空の許可リストと長さ 0 は拒否。呼ぶのは `IdTokenVerifier::new`（種別は ID トークン）と `PolicyValues::into_verifier_policy`（種別はアクセストークン）。外から作る実装 0 件 | 公開の「client を作る口」がまだ無い。「client を作る経路」を `VerifierPolicy::new` と読むのは記録者の読み | `settings_required.rs` の `ocl59_*`、`policy_values_wiring.rs` の `ocl59_wired_policy_requires_a_nonzero_length_limit`、`policy_values/tests.rs` の `ocl59_empty_allowlist_is_rejected`・`ocl59_unset_registration_is_rejected_without_a_default`、走査 D3、記録「TASK-322 許可する署名方式と typ の設定の必須の記録」 | |
+| discovery から許可リストを導く経路が無い | 走査 D1・D2・D6・D11・D12 と `ocl54_sign6_*` の試験が通った | 発見的な走査で、語や形を変えた経路は見つけない | `derivation_scan.rs`、`policy_values_wiring.rs`、`allowed_alg_source.rs`、`authorization_start/tests.rs`、`policy_values/tests.rs` | |
 
 (a) の内訳。照合は `PendingAuthorization::complete` に下の順で並ぶ。
 
