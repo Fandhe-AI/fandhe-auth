@@ -9,3 +9,5 @@
 2026-12-24 追記（TASK-739 8/10）: part 38（plugin-sdk）も cargo が要る。前提の扱いと作業場所は part 36 と同じ。
 
 2026-12-25 追記（#7811）: part 31 の後始末の試験 2 件（閉じた出力先・`bash -x`）は python3 を要し、無ければ CI では失敗、手元では SKIP。
+
+2026-12-25 追記（#7760）: part 15 には、`pr-base-check` に加えて、`main` が赤いときの知らせの issue に担当者を付ける処理（`scripts/assign-main-red-issue.sh`。#7744）の試験もある。同じく jq が要り、無ければローカルは TAP の `# SKIP`、CI では失敗。
