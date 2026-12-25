@@ -3,6 +3,7 @@
 //! 4/8: KEK と DB パスワードは、全ての表の行に限った検査でも 0 件と種類・表の位置つきの検知を確かめる。
 //! 5/8: 運用の後の論理バックアップと、それを戻した DB のダンプが、元と同じ行を持つ（SECR-24）。
 //! 6/8: バックアップのテキストと復元後のダンプにも、同じ走査で一致が無い（SECR-24）。
+//! 7/8: その 2 つから取り出した列の値（`bytea` は復号する）にも、平文の資格情報が無い（SECR-24・SECR-6）。
 //!
 //! 駆動部を通す試験は Docker が要るので `#[ignore]`（`make it-db`）。
 //! 参照実装・〔仮想〕の結果は確定に数えない（ACPT-7・CG-2）。失敗の文言は固定の語だけ（SECR-23）。
@@ -11,6 +12,8 @@ mod common;
 
 use std::collections::HashSet;
 
+#[cfg(unix)]
+use common::backup_values::encoded;
 use common::ops_registry::{
     OpsCollector, OpsStage, SCALAR_OFFSET, signing_scalar_matches, table_rows,
 };
@@ -68,16 +71,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// `dump` の写しに `value` を `form` の形で 1 行足す。
 #[cfg(unix)]
 fn leaked(dump: &[u8], value: &[u8], form: Form) -> Vec<u8> {
-    let encoded = match form {
-        Form::Raw => value.to_vec(),
-        Form::Base64 => common::base64url(value)
-            .replace('-', "+")
-            .replace('_', "/")
-            .into_bytes(),
-        Form::Base64Url => common::base64url(value).into_bytes(),
-        Form::Hex => hex(value).into_bytes(),
-    };
-    [dump, b"\n", &encoded, b"\n"].concat()
+    [dump, b"\n", &encoded(value, form), b"\n"].concat()
 }
 
 /// 足した形で検知され、合格にならないことを確かめる。
@@ -466,6 +460,10 @@ fn registry_survives_a_file_round_trip() {
 #[cfg(unix)]
 mod docker {
     use super::*;
+    use common::backup_values::{
+        REQUIRED, assert_detected_in_table, bytea_field, extract_values, representative,
+        scan_values, value_bytes,
+    };
     use common::dump_lines::differing_lines;
     use common::idle::wait_sessions_gone;
     use common::issuance_stop::run_issuance_child;
@@ -617,6 +615,10 @@ mod docker {
         ] {
             assert_output_is_clean(&run.registry, label, output, &probe);
         }
+        for (label, output) in [("backup text", &text), ("restored dump", &restored)] {
+            assert_extracted_values_are_clean(&run.registry, label, output, &catalog);
+        }
+        assert_extraction_detects_leaks(&run.registry, &text);
         assert_archive_is_unscannable(&run.registry, archive);
 
         assert_kek_and_password_absent(&run.registry, &bytes, &catalog);
@@ -642,10 +644,10 @@ mod docker {
         .collect()
     }
 
-    /// ダンプに行が出ない入れ物（マテリアライズドビュー・外部表・保存される生成列）の数。
+    /// ダンプの表の行に値が出ない入れ物（マテリアライズドビュー・外部表・保存される生成列・ラージオブジェクト）の数。
     async fn containers_without_dumped_rows(pool: &PgPool) -> i64 {
         sqlx::query_scalar(concat!(
-            "SELECT count(*) FROM pg_class c ",
+            "SELECT count(*) + (SELECT count(*) FROM pg_largeobject_metadata) FROM pg_class c ",
             "JOIN pg_namespace n ON n.oid = c.relnamespace ",
             "LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 ",
             "AND NOT a.attisdropped AND a.attgenerated <> '' ",
@@ -695,6 +697,18 @@ mod docker {
 
     /// 0 件が空振りでないことの対照。実経路の値の SHA-256（`bytea` の 16 進）が段ごとの件数だけ入っている。
     fn assert_hashes_in_dump(registry: &ValueRegistry, dump: &[u8]) {
+        assert_hashes_present(registry, "dump", |hash| {
+            let text = hex(hash);
+            dump.windows(text.len()).any(|w| w == text.as_bytes())
+        });
+    }
+
+    /// 実経路の値の SHA-256 のうち `present` が真のものが、段ごとの件数だけある。
+    fn assert_hashes_present(
+        registry: &ValueRegistry,
+        label: &str,
+        present: impl Fn(&[u8]) -> bool,
+    ) {
         use RegistryKind as K;
         // 復元の段は、巻き戻しで消える 2 件を除く。
         for (stage, expected) in [
@@ -715,12 +729,60 @@ mod docker {
                     )
                 })
                 .filter(|e| {
-                    let hash = sha256_hex(&unhex(e.hex_value().expose()).expect("hex"));
-                    dump.windows(hash.len()).any(|w| w == hash.as_bytes())
+                    let value = unhex(e.hex_value().expose()).expect("hex");
+                    present(ring::digest::digest(&ring::digest::SHA256, &value).as_ref())
                 })
                 .count();
-            println!("hashes in dump {}: {found}", stage.label());
+            println!("hashes in {label} {}: {found}", stage.label());
             assert!(found == expected, "hash count of {}", stage.label());
+        }
+    }
+
+    /// 取り出した列の値に登録簿の値が無い（7/8。SECR-24・SECR-6）。
+    /// 表の集合がカタログと一致し、ハッシュの生のバイト列が取り出せていることで空振りを除く。
+    fn assert_extracted_values_are_clean(
+        registry: &ValueRegistry,
+        label: &str,
+        dump: &[u8],
+        catalog: &BTreeSet<String>,
+    ) {
+        let values = extract_values(dump).expect("values");
+        let tables: BTreeSet<String> = values.iter().map(|t| t.0.clone()).collect();
+        assert!(&tables == catalog, "{label}: tables differ from catalog");
+        for kind in REQUIRED {
+            let count = registry.entries().iter().filter(|e| e.kind() == kind);
+            let count = count.count();
+            println!("{label}: entries of {}={count}", kind.label());
+            assert!(count >= 1, "entries of {}", kind.label());
+        }
+        let checked = scan_values(registry, &values).expect("required kinds");
+        println!(
+            "{label}: tables={} value bytes={} needles={}\n{}",
+            values.len(),
+            value_bytes(&values),
+            checked.main.needle_count,
+            checked.summary()
+        );
+        assert!(
+            is_clean(&checked, value_bytes(&values)),
+            "{label}: {}",
+            checked.summary()
+        );
+        assert_hashes_present(registry, label, |hash| {
+            values
+                .iter()
+                .any(|(_, v)| v.windows(hash.len()).any(|w| w == hash))
+        });
+    }
+
+    /// 同じダンプの末尾の `bytea` の列に 5 種を足すと、形ごとに検知される（陽性対照）。
+    fn assert_extraction_detects_leaks(registry: &ValueRegistry, dump: &[u8]) {
+        for form in Form::ALL {
+            let fields: Vec<Vec<u8>> = REQUIRED
+                .iter()
+                .map(|k| bytea_field(&encoded(&representative(registry, *k), form)))
+                .collect();
+            assert_detected_in_table(registry, dump, &fields, &REQUIRED, form);
         }
     }
 }

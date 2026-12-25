@@ -4,6 +4,7 @@
 //! 流すのは一部の表だけで、結果は〔仮想〕〔モック〕（`ACPT-7`）。記録は `docs/records/` の TASK-719 の文書。
 
 mod flow;
+mod host_config;
 mod placement_rpc;
 #[allow(dead_code)]
 mod support;
