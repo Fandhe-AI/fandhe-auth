@@ -24,6 +24,7 @@ const LOCK_WAITERS: &str = "SELECT count(*) FROM pg_stat_activity \
     WHERE wait_event_type = 'Lock' AND query LIKE '%append_tombstone_ledger%' \
     AND pid <> pg_backend_pid()";
 const COUNT: &str = "SELECT count(*) FROM public.tombstone_ledger_records";
+const COUNTER: &str = "SELECT last_seq FROM public.tombstone_ledger_counter";
 
 async fn connect() -> (RunningHarness, PgConnectOptions, PgPool) {
     let db = Database::new(DatabaseConfig::new());
@@ -146,6 +147,12 @@ async fn appends_are_numbered_once_and_read_back_in_order() {
         .await
         .expect("schema again");
     assert_eq!(store.last_ledger_seq().await, Ok(LedgerSeq::new(3)));
+    // `last_ledger_seq` は記録の表を読むので、採番の行も直接確かめる。
+    let counter: i64 = sqlx::query_scalar(COUNTER)
+        .fetch_one(&admin)
+        .await
+        .expect("counter");
+    assert_eq!(counter, 3);
 
     // 別々のプール 2 つから同時に追記する。
     let a = tokio::spawn(append_many(PgTombstoneLedger::new(pool(&opts).await), 11));
