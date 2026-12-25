@@ -123,7 +123,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 組込み先の依存のどれかが通常の依存で `db-tests` を取ると本番に入りうる（確かめる手順の文書は #5240）。
 - `session`・`auth_code` は、表によって `SessionExpirySeed` の置くセッションの前提が同じかを、1 つの実装で全部流して確かめていない。
 - `MemoryStore` の残りの操作は #7768・#7769。core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。
-- 公開 API の破壊的変更のため、CI の `api-diff` は版の扱いの利用者の答えが要る（`D-2026-12-21-1` の (5)(a)）。版は上げていない。
+- 公開 API の破壊的変更のため、CI の `api-diff` は版の扱いの利用者の答えが要る。版は上げていない。
 
 ### 検証の記録（2/10）
 
@@ -134,12 +134,13 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `make build`・`make lint`・`make test` | 終了コード 0（`make test` は 6049 件合格・不合格 0・`#[ignore]` 276 件） |
 | `make check`・`make test-hooks`（4408 件合格）・`make secret-scan` | 終了コード 0 |
 | `make crate-deps`・`lib-deps`・`db-contract`・`secret-impl`・`crypto-scan`・`sign-deps`・`db-deps`・`audit-ids` | 終了コード 0（`no-vendored` も 0。`9d48e501` を取り込む前） |
-| `make html-scan` | 終了コード 2。取り込み前の版で、base でも 2（違反 260）、この変更で 261（base との差分のファイル一覧で増えたのは `tests/suite_entries.rs`。CI の結線は #5802） |
+| `make html-scan` | make の終了コード 2（script は 1 = 違反あり）。`9d48e501` で違反 260、この変更を載せて 262。増えた 2 件は `tests/suite_entries.rs` の 11 行目と 58 行目（CI の結線は #5802） |
+| 照合の負の確認（`suite` の一覧から表を 1 つ一時的に外す） | `tests/suite_entries.rs` の照合が失敗した（確認の後に戻した） |
 | 許可表の負の確認（第三者役の通常の依存に `db-tests` を一時的に置く） | `make crate-deps` が 1（確認の後に戻した） |
 | `cargo tree -p fandhe-auth-third-party-host -e normal,build --target all` | `fandhe-auth-db-tests` 0 件 |
 | `cargo semver-checks --release-type minor -p fandhe-auth-db-tests --baseline-rev d2fa54fd` | 終了コード 100。不合格 3 件（`runner::Report` の削除、`CaseOutcome` の `id`・`failure` の非公開化）で、意図した変更 |
 | `make api-diff` | 未検証（`cargo-public-api` が無い） |
-| adapter-pg の変えた試験ファイル 16 本の `#[ignore]` の試験（Docker） | 全て合格。取り込み前の版 |
+| adapter-pg の変えた試験ファイル 16 本の `#[ignore]` の試験（Docker） | 全て合格（`9d48e501` の上） |
 | `make it-db` の全体 | 未検証（10 分で打ち切り。打ち切りまで不合格 0） |
 
 ## 3/10 Plugin の契約テストの提供形（#5233）
