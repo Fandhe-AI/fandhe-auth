@@ -44,6 +44,7 @@ const INSTALLERS: &[(&str, Installer)] = installers![
     install_pending_authz_schema,
     install_flow_state_schema,
     install_pairwise_id_schema,
+    install_tombstone_ledger_schema,
 ];
 
 /// 利用者の関数（通常・トリガの `f`、集約の `a`、ウィンドウの `w`）。拡張が持つ関数は除く。プロシージャは行の範囲外。
@@ -271,7 +272,7 @@ async fn direct_call_is_denied_without_grant() {
 
     assert_eq!(names(&admin, TEST_KINDS).await, ["a", "f", "f", "w"]);
 
-    // 全件で、付与の無いロールは実行できない。参照実装の関数は今は 0 件なので、
+    // 全件で、付与の無いロールは実行できない。参照実装の関数（台帳の追記）はどちらのロールにも付与せず、
     // 試験用の 4 件が数えられ、付与したロールでは実行できると出ることで空振りでないと確かめる。
     let total = i64::try_from(reference).expect("count") + 4;
     for (role, executable) in [("fa_priv_ungranted", 0), ("fa_priv_granted", 4)] {
