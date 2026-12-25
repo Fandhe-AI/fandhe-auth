@@ -344,7 +344,7 @@ impl AuthConfig {
 
     /// 認証セッションの絶対期限の長さ S_max を設定する（`SESS-18`）。
     ///
-    /// - 24 時間を超える値と、ミリ秒で 0 になる値は検査で拒否される。
+    /// - この関数では拒否しない。24 時間を超える値と、ミリ秒で 0 になる値は [`AuthConfig::validate`] が拒否する。
     /// - 変更は、変更の後に作るセッションだけに当たる（`SESS-24`）。
     /// - 組込み先の値はこの設定で受け、本体には複製しない（`HOST-19`）。
     /// - 組込み先の ID は引かず、`SESS-18`・`SESS-24` で引く。
@@ -356,6 +356,8 @@ impl AuthConfig {
     }
 
     /// 無操作の期限（`SESS-19`）を設定する。1 時間を超える値と T_touch 以下の値は検査で拒否される。
+    ///
+    /// 無操作の期限の判定は未実装（`TASK-224`）で、設定してもまだ効かない。
     #[must_use]
     pub fn with_session_idle_timeout(mut self, value: Duration) -> Self {
         self.session_idle_timeout = value;
