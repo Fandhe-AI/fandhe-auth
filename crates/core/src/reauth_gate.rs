@@ -134,4 +134,6 @@ pub(crate) mod rejection;
 #[cfg(test)]
 pub(crate) mod fake_tests;
 #[cfg(test)]
+mod stale_session_tests;
+#[cfg(test)]
 mod tests;
