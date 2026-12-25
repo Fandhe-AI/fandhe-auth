@@ -387,3 +387,36 @@ fn rvpg13_poc_name_detector_finds_a_poc_member() {
     }
     assert!(!has_poc_member_name(r#"{"events":{"made-up":{}}}"#));
 }
+
+/// `RVPG-13`: 発行するイベント名は、スキームの後ろに `//` を持たない。〔モック〕
+#[test]
+fn rvpg13_issued_event_names_have_no_double_slash() {
+    let issuers = [
+        "https://issuer.example",
+        "https://other.example/tenant",
+        "http://localhost:8080",
+    ];
+    for iss in issuers {
+        let p = LogoutTokenClaimParts { iss, ..parts() };
+        let json = payload_of(&LogoutTokenClaims::new(p).unwrap(), NOW_MS);
+        for name in names(events_of(json.expose())) {
+            let (_, rest) = name.split_once("://").expect("scheme");
+            assert!(
+                !rest.starts_with('/') && !rest.contains("//"),
+                "double slash in event name"
+            );
+        }
+    }
+}
+
+/// `RVPG-13`: パスに `//` ができる `iss` は補正せずに拒否する。
+#[test]
+fn issuer_with_double_slash_in_path_is_rejected() {
+    for iss in [
+        "https://issuer.example/a//b",
+        "https://issuer.example//tenant",
+    ] {
+        let p = LogoutTokenClaimParts { iss, ..parts() };
+        assert_eq!(LogoutTokenClaims::new(p).err(), Some(LogoutTokenBuildError));
+    }
+}
