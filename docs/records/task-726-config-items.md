@@ -53,8 +53,8 @@
 | A4 | `first_passkey_grant_ttl` | `IDLK-22`・`D-2026-12-18-5` の (3)(c) | 無し（未設定は拒否） | 範囲 5 分〜1 時間 | C9 | 検索で見つからず | core | #5295 |
 | A5 | `status_probe_interval` | `RVPG-62` | 無し（未設定は拒否） | 境界未決（式だけ） | C2 | `StatusTiming::from_config` | core | #5295 |
 | A6 | `status_snapshot_max_age` | `RVPG-62` | 無し（未設定は拒否） | 下限は A5 の値 | C2 | 同上 | core | #5295 |
-| A7 | `external_login_flow_ttl` | `PLG-4`・`AUDB-73` | 無し（未設定は拒否） | 境界未決（`FlowTtl` はミリ秒で表せない値と 0 になる値を拒否する形） | — | `FlowTtl::from_config` | core | #5295 |
-| A8 | `outbox_lease` | `AUDB-22`・`AUDB-23` | 無し（未設定は拒否） | 境界未決 | — | `outbox_lease_ms`（`db_contract/revocation.rs`） | core | #5295 |
+| A7 | `external_login_flow_ttl` | `PLG-4`・`AUDB-73` | 無し（未設定は拒否） | 境界未決（`FlowTtl` はミリ秒で表せない値と 0 になる値を拒否する形） | — | `FlowTtl::from_config` | core | #5295 → 2026-12-25: `-checks` の 12.1・12.3 を見る |
+| A8 | `outbox_lease` | `AUDB-22`・`AUDB-23` | 無し（未設定は拒否） | 境界未決 | — | `outbox_lease_ms`（`db_contract/revocation.rs`） | core | #5295 → 2026-12-25: `-checks` の 12.1・12.3 を見る |
 | A9 | `delivered_code_length` | `AMTH-8`・`LIFE-63`・`D-2026-12-19-5` | 6 | 下限 6。上限は spec に値が無い | — | `CodeFormat::from_config` | 生成は core・対応表は方式の別 crate | #5297 |
 | A10 | `delivered_code_alphabet` | `AMTH-8` | 数字だけ | 固定（数字以外を拒否） | — | 同上 | 生成は core・対応表は方式の別 crate | #5297 |
 | A11 | `logout_token_lifetime`（`exp − iat`） | `RVPG-9`・`D-2026-12-19-4` の (3)(d) | 120 秒（初期値） | 範囲は C11 の下限〜120 秒。秒未満の端数を拒否 | C11 | `LogoutTokenLifetime::from_config` | provider の別 crate | `TASK-379` |
@@ -103,7 +103,7 @@ A5〜A8 の既存の検査が境界のどこまでを見るかは、各段で負
 10. `crates/core` の `client_secret.rs` にある argon2id の形の長さの上限は、出典の行が見当たらないコード内部の定数で、設定ではない。
 11. `OPRV-26` は `D-2026-12-09-2` の (3)(V-02) の (2) で締める側だけの設定の口を足す向きの行だが、口の対象の値がどれかは行から読めない（記録者の読み）。値は置かず、表 B に行を足していない。値が未決の点は、関わる TASK に着手する前に伺う（同 (3)(V-02) の (4)(5)）。
 12. 認可要求の値は `D-2026-12-23-3` の (3)(e) と `D-2026-12-23-4` の (3)(g) で決まった（表 B の P2・P21〜P23）。固定の窓か滑る窓か、掃除の周期と T の関係は `docs/records/` の `TASK-23` の記録の 4/4-5 で未決。
-13. 外部ログインの鍵の一覧の 10 分と 30 秒（表 B の M9・M10）を、設定の型で受けるか定数のままにするかは未決（`D-2026-12-24-2` の (5)(a)。決める人は利用者）。
+13. 外部ログインの鍵の一覧の 10 分と 30 秒（表 B の M9・M10）を、設定の型で受けるか定数のままにするかは未決（`D-2026-12-24-2` の (5)(a)。決める人は利用者）。→ 2026-12-25: `-checks` の 12.1・12.3 を見る
 
 ## 8. 突き合わせの手順と件数
 

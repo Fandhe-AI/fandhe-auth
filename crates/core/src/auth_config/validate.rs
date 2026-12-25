@@ -24,7 +24,7 @@ use crate::status_observer::timing::{StatusTiming, StatusTimingError};
 ///
 /// `THRT-26` の回数・窓・待ち時間、`LIFE-63` の回数、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`・`SESS-25`）、招待・開始・challenge・TOTP・
 /// クライアント認証の上限などは検査せず、この型はそれらを保証しない（一覧は `docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
-/// `client_assertion_max_lifetime` は 1 時間以上も通り、`OCL-25` の 1 時間の assertion の受理 0 件の期待も保証しない。
+/// `client_assertion_max_lifetime` は設定値が 1 時間未満であることを見るだけで、assertion の実行時の検査はしない（`OCL-25`）。
 /// この型があることは `HOST-17` を満たしたことを意味しない（`ACPT-7`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
@@ -109,8 +109,8 @@ impl AuthConfig {
     ///
     /// `Ok` は、`THRT-26` の回数・窓・待ち時間、`LIFE-63` の回数、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`・`SESS-25`）、招待・開始・challenge・
     /// TOTP・クライアント認証の上限などを保証しない（一覧は `docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
-    /// `client_assertion_max_lifetime` に数値の上限を置かないため 1 時間以上も受理し、`OCL-25` の
-    /// 「`exp − iat` が 1 時間の assertion の受理 0 件」の期待を保証しない。
+    /// `client_assertion_max_lifetime` は設定値が 1 時間未満であることを見るだけで、assertion の実行時の検査はせず、`OCL-25` の
+    /// 「`exp − iat` が 1 時間の assertion の受理 0 件」の期待は `Ok` だけでは保証されない。
     ///
     /// # Errors
     ///
@@ -217,6 +217,7 @@ fn flow_error(error: FlowTtlError) -> ConfigError {
     let kind = match error {
         FlowTtlError::Unset => ConfigErrorKind::Unset,
         FlowTtlError::TooShort => ConfigErrorKind::TooShort,
+        FlowTtlError::TooLong => ConfigErrorKind::TooLong,
         FlowTtlError::NotRepresentable => ConfigErrorKind::NotRepresentable,
     };
     rejected("external_login_flow_ttl", kind)

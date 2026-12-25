@@ -11,7 +11,7 @@
 
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に 9 欄（`session_country_retention`・`auth_code_ttl`・`client_assertion_max_lifetime`・`rp_jwks_max_stale`・`delivered_code_ttl`・`device_code_expires_in`・`device_poll_interval`・`api_key_default_lifetime`・`api_key_max_lifetime`）と検査を追加した（`TASK-726` 6/10・`HOST-17`・`HOST-18`）。
   `client_assertion_max_lifetime` は既定値が無く、未設定は `validate` が拒否する。名前は仮称で人の確認待ち。
-  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される（`client_assertion_max_lifetime` には数値の上限が無い）。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
+  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される（`client_assertion_max_lifetime` の上限は `Changed` の項）。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_send_invalid_to_sign_in` を追加した（`TASK-221` 4/4・`SESS-16`・`LIB-12`）。`race_tabs_keep_confirmed_auth_time` の判定を通したうえで、両タブがもう一度要求し、拒否されたタブの旧い値は全画面でログインの誘導へ、成功したタブの新しい値は描画へ進むことを判定する。画面の応答の実行は見ない。
   既存の型と関数の署名と判定は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この判定を流すなら `SessionStateReadBack` も実装し、同じ保存先では `race_tabs_keep_one_value`・`race_tabs_keep_confirmed_auth_time` と併せて流さない。流さなければ変更は不要。
@@ -118,6 +118,8 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig::validate` が受ける値を 3 欄で狭めた（`TASK-726`・`HOST-17`・`OCL-25`・`PLG-4`・`CLM-20`・`PLG-10`）。`client_assertion_max_lifetime` は 1 時間以上（ちょうどを含む）を、`external_login_flow_ttl` は 15 分を超える値を、`rp_iat_future_tolerance` は 300 秒を超える値を拒否する。どれも `TooLong`。公開の型と関数の署名は変えない。
+  移行: `with_client_assertion_max_lifetime` は 1 時間未満に、`with_external_login_flow_ttl` は 15 分以下に、`with_rp_iat_future_tolerance` は T_skew 以上 300 秒以下にする。これより長い値を通す設定の口は無い。表せない値は今までどおり `NotRepresentable`。
 - **破壊的変更**: `fandhe-auth-core` の接続に絞った口 `ConnectionOutbound::send` が、内側の応答の状態が 300〜399 なら応答を捨てて新しい種別 `OutboundError::Redirected` を返すようにした（`TASK-723` 4/10・`HOST-7`・`HOST-8`・`DPOL-46`）。`OutboundHttp` の契約に、3xx を追わず状態のまま `Ok` で返すことを書いた。`Err` で返す形と名前は提案で人の確認待ち。種別の追加は互換だが、`send` の意味が変わる。
   移行: 絞った口の 3xx を `Ok` の状態で見分けていた箇所は `OutboundError::Redirected` を見る。口を実装する側は 3xx をそのまま返す。
 - **破壊的変更**: `fandhe-auth-plugin-oidc` の通信の入口は `ConnectionOutbound` だけを受ける（`TASK-723` 3/10・`HOST-8`・`HOST-9`・`PLG-22`）。`verify_connection_discovery` と `OutboundJwksFetch::new` の引数の型が変わり、`JwksFetch::fetch` の引数は `&JwksUri` から `&ConnectionKeySource` になった。別の接続の口と許可リスト外の取得先は、送らずに `IdpUnavailable` になる。
