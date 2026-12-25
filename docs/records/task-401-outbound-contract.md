@@ -101,7 +101,15 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 - `make lib-deps`（禁止の依存 0 件）・`make crate-deps`（終了コード 0）
 - 行区切りの検査を LF だけ・CR だけにする、port の照合を外す、ヘッダの件数の上限を外す、要求の上限を外す変異で、対応する試験が失敗した
 
-`make audit-fetch`・`make audit-run` は、この取り込みと直しの後には流していない。以前の結果は commit `fcb016cd`（`main` の `d2fa54fd` を取り込み済み）でのものである。
+依存の監査（commit `63246d1b` の `Cargo.lock`。2026-12-25。cargo-deny 0.19.8・cargo-audit 0.22.2。取得はせず、手元の advisory-db を使った参考結果で、`DPOL-34` の合否は未評価）:
+
+- `make audit-cfg-nofetch`（終了コード 0。承認していない `audit.toml` は 0 件、advisory-db の変更は 0 件）
+- `cargo deny --locked check --disable-fetch`（終了コード 0。advisories・bans・licenses・sources とも ok。エラー 0 件・警告 7 件）
+- `cargo-audit audit --no-fetch --file Cargo.lock`（終了コード 0。依存 208 件を走査し、脆弱性の報告 0 件）
+- `make audit-run`（終了コード 0。`result: ok`。2 つの lockfile。advisory-db の commit は `bc59f0e1`）
+- `git diff --exit-code Cargo.lock`（終了コード 0）
+
+`make audit-fetch` は流していない（共有の advisory-db を更新しない）。CI では `ci.yml` の `deps-audit` ジョブが、取得のうえで同じ 5 つの検査を流す。
 
 ### 判定
 
