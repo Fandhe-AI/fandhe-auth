@@ -8,7 +8,7 @@
 //! 確定の時刻が照合より前に戻る場合の拒否は spec の要求ではなく選択で、外への応答は期限切れと同じになる。
 //!
 //! 限界: `account_created` の通知の記録は無い（`TASK-254`・#2498）。失敗の写し方などは `docs/records/task-247-register-finish.md`。
-//! 名前・形は仮称で crate の外に出さない。この module があることは `LIFE-10`・`LIFE-11` を満たしたことを意味しない（`ACPT-7`）。
+//! 名前・形は仮称で crate の外に出さない。この module があることは `LIFE-10`・`LIFE-11`・`PKEY-13` を満たしたことを意味しない（`ACPT-7`）。
 
 use core::fmt;
 
