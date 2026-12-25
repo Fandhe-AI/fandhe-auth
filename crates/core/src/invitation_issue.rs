@@ -94,6 +94,8 @@ where
     let actor = ActorId::new(principal_ref(holder.principal()))
         .map_err(|_| InvitationIssueError::Gate(ReauthGateRefusal::SessionInvalid))?;
     let approval = HumanApprovalInput {
+        // `resolve_session` が通すのはスコープが Standard の本人のセッションだけなので真とする。
+        // 資格情報の種別は型で判別できない（TODO(TASK-457)・TODO(TASK-781)）。
         human_session: true,
         recently_authenticated,
         human_confirmed: request.human_confirmed,

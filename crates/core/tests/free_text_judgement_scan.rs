@@ -1949,11 +1949,6 @@ const CARRIER_CLASSES: [(&str, &str, &str); 68] = [
         "検証用の公開鍵の材料（点・modulus・exponent）。判定は方式の列挙子で行い、文字列の中身では行わない",
     ),
     ("PluginId", "ID", "Plugin の識別子"),
-    (
-        "RecoveryCodeId",
-        "ID",
-        "復旧コードの識別部の不透明なバイト列",
-    ),
     ("PrincipalId", "ID", "本人の不透明な識別子"),
     (
         "PrincipalScopeFixture",
@@ -1967,6 +1962,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 68] = [
     ),
     ("ProofRequest", "STRUCT", "1 つの要求の文脈"),
     ("ProofSite", "STRUCT", "proof が提示された場所"),
+    (
+        "RecoveryCodeId",
+        "ID",
+        "復旧コードの識別部の不透明なバイト列",
+    ),
     (
         "RedirectUri",
         "PUBLIC",
