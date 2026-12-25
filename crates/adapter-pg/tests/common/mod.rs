@@ -2,6 +2,8 @@
 
 #![allow(dead_code)] // 統合試験ごとに使う補助が違う。
 
+#[cfg(unix)]
+pub mod backup_values;
 pub mod deadlock_absorb;
 pub mod dump_lines;
 pub mod idle;

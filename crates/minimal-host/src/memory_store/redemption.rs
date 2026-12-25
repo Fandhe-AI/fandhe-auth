@@ -2,10 +2,11 @@
 //! （`AUDB-14`・`AUDB-53`・`IDLK-21`・`IDLK-26`・`LIFE-10`）。
 
 use fandhe_auth_core::db_contract::{
-    Contact, CredentialEnrollment, CredentialId, InvitationRedemption, PresentedInvitation,
-    PrincipalId, PrincipalRole, Recorded, Rejection, StoreError,
+    Contact, CredentialId, InvitationRedemption, PresentedInvitation, PrincipalId, PrincipalRole,
+    Recorded, Rejection, StoreError,
 };
 
+use super::credential::add_credential;
 use super::digest::{Digest, sha256};
 use super::records::{ChangeEntry, Target, check_kinds};
 use super::{MemoryStore, fail_at, rejected};
@@ -17,41 +18,11 @@ pub(super) struct InvitationRow {
     contact: Option<Contact>,
 }
 
-#[derive(Clone)]
+/// 本人の行。認証手段と登録状態は別の表（[`super::credential`]）に持つ。
+#[derive(Clone, Default)]
 pub(super) struct PrincipalRow {
-    pub(super) credentials: Vec<CredentialRow>,
-    contact: Option<Contact>,
-    role: Option<PrincipalRole>,
-    pub(super) enrollment: CredentialEnrollment,
-}
-
-#[cfg(test)]
-impl PrincipalRow {
-    /// 試験の準備専用: 登録済みで認証手段を 1 件持つ本人の行。
-    pub(super) fn with_credential(id: CredentialId) -> Self {
-        Self {
-            credentials: vec![CredentialRow::new(id)],
-            contact: None,
-            role: None,
-            enrollment: CredentialEnrollment::Enrolled,
-        }
-    }
-}
-
-/// 本人の認証手段の行。失効しても行は残し、同じ ID を登録し直せないようにする。
-#[derive(Clone)]
-pub(super) struct CredentialRow {
-    pub(super) id: CredentialId,
-    pub(super) revoked_at_ms: Option<i64>,
-}
-
-impl CredentialRow {
-    pub(super) fn new(id: CredentialId) -> Self {
-        Self {
-            id,
-            revoked_at_ms: None,
-        }
-    }
+    pub(super) contact: Option<Contact>,
+    pub(super) role: Option<PrincipalRole>,
 }
 
 /// 登録の冪等の記録。
@@ -133,24 +104,10 @@ impl MemoryStore {
             if s.principals.contains_key(principal) {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
-            let mut created = PrincipalRow {
-                credentials: Vec::new(),
-                contact: None,
-                role: None,
-                enrollment: CredentialEnrollment::NotEnrolled,
-            };
+            let mut created = PrincipalRow::default();
             fail_at(stop, RedeemInjection::AfterPrincipal)?;
 
-            if s.principals
-                .values()
-                .any(|p| p.credentials.iter().any(|c| c.id == credential))
-            {
-                return Err(rejected(Rejection::AlreadyRegistered));
-            }
-            created
-                .credentials
-                .push(CredentialRow::new(credential.clone()));
-            created.enrollment = CredentialEnrollment::Enrolled;
+            add_credential(s, principal, &credential)?;
             fail_at(stop, RedeemInjection::AfterCredential)?;
 
             if s.principals
@@ -266,7 +223,11 @@ impl MemoryStore {
             .collect();
         Ok(RedemptionEffects {
             principals: rows.len(),
-            credentials: rows.iter().map(|r| r.credentials.len()).sum(),
+            credentials: state
+                .credentials
+                .iter()
+                .filter(|c| principals.contains(&c.principal))
+                .count(),
             records: state
                 .changes
                 .iter()

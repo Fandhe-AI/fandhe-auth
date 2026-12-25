@@ -1,4 +1,4 @@
-//! 登録の完了の配線の試験（`TASK-247` の 2/8。`PKEY-9`〜`PKEY-11`・`PKEY-13`・`LIFE-9`・`THRT-25`・`AVLB-22`）。
+//! 登録の完了の配線と再送の試験（`TASK-247` の 2/8・3/8。`PKEY-9`〜`PKEY-11`・`PKEY-13`・`LIFE-9`〜`LIFE-11`・`THRT-25`・`AVLB-22`）。
 //! 検証の口・照会・store は〔モック〕で、実物の WebAuthn の検証や契約の充足の根拠にしない。値は実行時に生成する（`SECR-23`）。
 
 use std::future::{Future, ready};
@@ -8,8 +8,8 @@ use fandhe_auth_secret::SecretString;
 
 use super::finish_tests::{MockStore, OpenedStart, STATE_EXP, block_on, principal, runtime_value};
 use crate::db_contract::{
-    CredentialId, PresentedInvitation, PrincipalId, StoreError, WebauthnState, WebauthnStateId,
-    WebauthnStateStore,
+    CredentialId, PresentedInvitation, PrincipalId, Rejection, StoreError, WebauthnState,
+    WebauthnStateId, WebauthnStateStore,
 };
 use crate::invitation::binding::{
     BindingMatch, BindingRejectReason, InvitationMatch, RegistrationStateKind,
@@ -17,8 +17,9 @@ use crate::invitation::binding::{
     RegistrationStateUse, RegistrationStateView,
 };
 use crate::invitation::finish::{
-    RegisterFinishError, RegisterFinishRejection, RegistrationResponseRejection,
-    RegistrationVerifyPort, bind_registration, complete_registration, verify_registration_finish,
+    RegisterFinishError, RegisterFinishProgress, RegisterFinishRejection, RegisterFinishRequest,
+    RegistrationResponseRejection, RegistrationVerifyPort, bind_registration,
+    complete_registration, verify_registration_finish,
 };
 use crate::passkey_state::consume_tests::MemStore;
 use crate::passkey_state::{
@@ -136,7 +137,59 @@ impl Flow {
         }
     }
 
-    /// 検証が通ったときだけ確定へ進む。
+    /// この開始の正しい要求。
+    fn request(&self) -> RegisterFinishRequest {
+        RegisterFinishRequest {
+            state_id: Some(self.id.clone()),
+            binding: self.start.presented_binding(),
+            invitation: self.start.presented_invitation(),
+            claimed_credential: claimed(7),
+        }
+    }
+
+    fn verify(
+        &self,
+        request: RegisterFinishRequest,
+        origin: &'static str,
+        now_ms: i64,
+    ) -> Result<RegisterFinishProgress, RegisterFinishError> {
+        let verifier = Verifier {
+            body: &self.body,
+            origin,
+            calls: &self.verifies,
+        };
+        block_on(verify_registration_finish(
+            &self.store,
+            &self.states,
+            &self.start,
+            &verifier,
+            request,
+            now_ms,
+        ))
+    }
+
+    /// 再送ならその本人を返し、初回は検証が通ったときだけ確定へ進む。
+    fn submit(
+        &self,
+        request: RegisterFinishRequest,
+        origin: &'static str,
+        now_ms: i64,
+        new_principal: u8,
+    ) -> Result<PrincipalId, RegisterFinishError> {
+        match self.verify(request, origin, now_ms)? {
+            RegisterFinishProgress::AlreadyCompleted(principal) => Ok(principal),
+            RegisterFinishProgress::ReadyToComplete(bound, verified) => {
+                block_on(complete_registration(
+                    &self.store,
+                    bound,
+                    verified,
+                    principal(new_principal),
+                    now_ms,
+                ))
+            }
+        }
+    }
+
     fn run(
         &self,
         state_id: Option<StateId>,
@@ -145,27 +198,13 @@ impl Flow {
         origin: &'static str,
         now_ms: i64,
     ) -> Result<PrincipalId, RegisterFinishError> {
-        let verifier = Verifier {
-            body: &self.body,
-            origin,
-            calls: &self.verifies,
-        };
-        let (bound, verified) = block_on(verify_registration_finish(
-            &self.states,
-            &self.start,
-            &verifier,
+        let request = RegisterFinishRequest {
             state_id,
-            binding.presented_binding(),
+            binding: binding.presented_binding(),
             invitation,
-            now_ms,
-        ))?;
-        block_on(complete_registration(
-            &self.store,
-            bound,
-            verified,
-            principal(9),
-            now_ms,
-        ))
+            claimed_credential: claimed(7),
+        };
+        self.submit(request, origin, now_ms, 9)
     }
 
     fn finish(
@@ -200,27 +239,194 @@ fn rejected(rejection: RegisterFinishRejection) -> Option<RegisterFinishError> {
     Some(RegisterFinishError::Rejected(rejection))
 }
 
+fn claimed(v: u8) -> CredentialId {
+    CredentialId::new(vec![v]).unwrap()
+}
+
 fn invalid_state() -> Option<RegisterFinishError> {
     rejected(RegisterFinishRejection::State(
         FinishStateRejection::InvalidState,
     ))
 }
 
-// PKEY-10・PKEY-13: 1 回だけ通る。口には保存した本体が渡り、再使用は検証にも確定にも届かない。
+// LIFE-10・LIFE-11: 同じ要求の再送は最初の本人を返し、消費・検証・書き込みが増えない。
 #[test]
-fn success_once_then_reuse_is_refused() {
+fn replay_returns_the_first_principal() {
+    for seed in 0..N {
+        let mut flow = Flow::new(seed);
+        assert!(flow.finish(ORIGIN, 1).is_ok_and(|p| p == principal(9)));
+        assert!(flow.store.is_one_complete_registration());
+        let written = flow.store.written();
+        // 確定の後の照会は使用済みを返す。
+        flow.start.use_state = RegistrationStateUse::Consumed;
+        let lookups = flow.start.lookups();
+        let again = flow.submit(flow.request(), ORIGIN, 1, 10);
+        assert!(again.is_ok_and(|p| p == principal(9)));
+        assert_eq!(flow.start.lookups(), lookups);
+        assert_eq!(flow.states.consumes(), 1);
+        assert_eq!(flow.verifies(), 1);
+        assert_eq!(flow.store.redeems(), 1);
+        assert_eq!(flow.store.written(), written);
+        assert_eq!(flow.store.rows.lock().unwrap().attempts.len(), 1);
+        assert!(flow.store.is_one_complete_registration());
+    }
+}
+
+// LIFE-11: state と招待の期限を過ぎた再送にも同じ本人を返す。
+#[test]
+fn replay_after_expiry_returns_the_same_principal() {
+    let flow = Flow::new(1);
+    assert!(flow.finish(ORIGIN, 1).is_ok());
+    for now in [STATE_EXP, STATE_EXP * 10] {
+        let again = flow.submit(flow.request(), ORIGIN, now, 10);
+        assert!(again.is_ok_and(|p| p == principal(9)));
+    }
+    assert_eq!(flow.store.redeems(), 1);
+}
+
+// PKEY-10・PKEY-13: 使用済みの state を別の credential の応答で出しても受理しない。
+#[test]
+fn used_state_with_another_credential_is_refused() {
     let mut accepted = 0;
     for seed in 0..N {
         let flow = Flow::new(seed);
-        assert!(flow.finish(ORIGIN, 1).is_ok_and(|p| p == principal(9)));
-        assert!(flow.store.is_one_complete_registration());
+        assert!(flow.finish(ORIGIN, 1).is_ok());
+        let written = flow.store.written();
+        let other = RegisterFinishRequest {
+            claimed_credential: claimed(8),
+            ..flow.request()
+        };
         // 照会は未使用を返すままでも、消費の段が拒否する。
-        accepted += usize::from(flow.finish(ORIGIN, 1).is_ok());
-        assert_eq!(flow.finish(ORIGIN, 1).err(), invalid_state());
+        let result = flow.submit(other, ORIGIN, 1, 10);
+        accepted += usize::from(result.is_ok());
+        assert_eq!(result.err(), invalid_state());
         assert_eq!(flow.verifies(), 1);
         assert_eq!(flow.store.redeems(), 1);
+        assert_eq!(flow.store.written(), written);
     }
     assert_eq!(accepted, 0);
+}
+
+// LIFE-9・LIFE-11・THRT-25: 4 つのうち 1 つでも違う再送は、同じ 1 種類の拒否になる。
+#[test]
+fn partially_matching_replays_are_refused() {
+    let mut flow = Flow::new(1);
+    assert!(flow.finish(ORIGIN, 1).is_ok());
+    flow.start.use_state = RegistrationStateUse::Consumed;
+    let written = flow.store.written();
+    let other = OpenedStart::new();
+    let requests = [
+        RegisterFinishRequest {
+            state_id: Some(Flow::new(2).id),
+            ..flow.request()
+        },
+        RegisterFinishRequest {
+            invitation: other.presented_invitation(),
+            ..flow.request()
+        },
+        RegisterFinishRequest {
+            binding: other.presented_binding(),
+            ..flow.request()
+        },
+        RegisterFinishRequest {
+            claimed_credential: claimed(8),
+            ..flow.request()
+        },
+    ];
+    for request in requests {
+        let Some(RegisterFinishError::Rejected(rejection)) =
+            flow.submit(request, ORIGIN, 1, 10).err()
+        else {
+            panic!("not refused");
+        };
+        assert!(rejection.fold() == RegisterFinishRejection::ResponseInvalid.fold());
+        assert_eq!(flow.store.redeems(), 1);
+        assert_eq!(flow.store.written(), written);
+    }
+}
+
+// AVLB-22・AUDB-28: 照合の失敗は記録なしに倒さず、state を消費しない。
+#[test]
+fn replay_match_failures_stop_before_the_state() {
+    let cases = [
+        (
+            StoreError::Retryable,
+            RegisterFinishError::Store(StoreError::Retryable),
+        ),
+        (
+            StoreError::Unknown,
+            RegisterFinishError::Store(StoreError::Unknown),
+        ),
+        (
+            StoreError::Rejected(Rejection::AlreadyRegistered),
+            RegisterFinishError::Internal,
+        ),
+    ];
+    for (error, expected) in cases {
+        let mut flow = Flow::new(1);
+        flow.store.fail_match = Some(error);
+        assert_eq!(flow.finish(ORIGIN, 1).err(), Some(expected));
+        assert_eq!(flow.store.matches(), 1);
+        assert_eq!(flow.start.lookups(), 0);
+        flow.assert_untouched();
+
+        flow.store.fail_match = None;
+        assert!(flow.finish(ORIGIN, 1).is_ok());
+    }
+}
+
+// AUDB-28・LIFE-11: 書き込みが残って結果が不明だった要求は、再送で同じ本人になる。
+#[test]
+fn replay_after_unknown_commit_returns_the_written_principal() {
+    let mut flow = Flow::new(1);
+    flow.store.fail_after_write = Some(StoreError::Unknown);
+    assert_eq!(
+        flow.finish(ORIGIN, 1).err(),
+        Some(RegisterFinishError::Store(StoreError::Unknown))
+    );
+    let again = flow.submit(flow.request(), ORIGIN, 1, 10);
+    assert!(again.is_ok_and(|p| p == principal(9)));
+    assert!(flow.store.is_one_complete_registration());
+}
+
+// AUDB-28・LIFE-11: 何も残らなかった確定の再送は成功にならない。
+#[test]
+fn replay_after_failed_commit_is_not_a_success() {
+    let mut flow = Flow::new(1);
+    flow.store.fail = Some(StoreError::Unknown);
+    assert!(flow.finish(ORIGIN, 1).is_err());
+    flow.store.fail = None;
+    assert_eq!(flow.finish(ORIGIN, 1).err(), invalid_state());
+    assert_eq!(flow.store.written(), 0);
+}
+
+// 名乗った ID は保存せず、検証を通った ID を保存する。
+#[test]
+fn claimed_credential_is_not_stored() {
+    let flow = Flow::new(1);
+    let request = RegisterFinishRequest {
+        claimed_credential: claimed(8),
+        ..flow.request()
+    };
+    assert!(flow.submit(request, ORIGIN, 1, 9).is_ok());
+    assert!(flow.store.credential_ids() == [claimed(7)]);
+}
+
+// SECR-11: 要求と結果の Debug は固定。
+#[test]
+fn request_and_progress_debug_are_fixed() {
+    let flow = Flow::new(1);
+    let request = flow.request();
+    for text in [format!("{request:?}"), format!("{request:#?}")] {
+        assert_eq!(text, "RegisterFinishRequest");
+    }
+    let progress = flow.verify(request, ORIGIN, 1).unwrap();
+    let done = RegisterFinishProgress::AlreadyCompleted(principal(9));
+    for value in [progress, done] {
+        for text in [format!("{value:?}"), format!("{value:#?}")] {
+            assert_eq!(text, "RegisterFinishProgress");
+        }
+    }
 }
 
 // PKEY-13: 異なる origin は受理せず、state は消費済みになって同じ state のやり直しも通らない。
@@ -296,6 +502,7 @@ fn missing_state_id_touches_nothing() {
     let result = flow.run(malformed, &flow.start, invitation, ORIGIN, 1);
     assert_eq!(result.err(), invalid_state());
     assert_eq!(flow.start.lookups(), 0);
+    assert_eq!(flow.store.matches(), 0);
     flow.assert_untouched();
 }
 
@@ -333,23 +540,15 @@ fn binding_and_invitation_rejections_keep_the_state() {
 #[test]
 fn missing_binding_keeps_the_state() {
     let flow = Flow::new(1);
-    let verifier = Verifier {
-        body: &flow.body,
-        origin: ORIGIN,
-        calls: &flow.verifies,
+    let request = RegisterFinishRequest {
+        binding: None,
+        ..flow.request()
     };
-    let result = block_on(verify_registration_finish(
-        &flow.states,
-        &flow.start,
-        &verifier,
-        Some(flow.id.clone()),
-        None,
-        flow.start.presented_invitation(),
-        1,
-    ));
+    let result = flow.verify(request, ORIGIN, 1);
     let missing = RegisterFinishRejection::Binding(BindingRejectReason::Missing);
     assert_eq!(result.err(), rejected(missing));
     assert_eq!(flow.start.lookups(), 0);
+    assert_eq!(flow.store.matches(), 0);
     flow.assert_untouched();
     assert!(flow.finish(ORIGIN, 1).is_ok());
 }
