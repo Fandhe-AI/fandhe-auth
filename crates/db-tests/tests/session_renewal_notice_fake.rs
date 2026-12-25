@@ -771,9 +771,9 @@ fn count_table_own_checks_catch_their_broken_stores() {
     for &(mode, want) in OWN_CHECKS {
         let report = run_count(mode);
         let reasons: Vec<&str> = report
-            .outcomes
+            .outcomes()
             .iter()
-            .filter_map(|o| o.failure.as_deref())
+            .filter_map(|o| o.failure())
             .collect();
         assert_eq!(reasons, [want], "{mode:?}");
     }
