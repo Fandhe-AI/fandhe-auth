@@ -23,7 +23,7 @@ use fandhe_auth_db_tests::contract::{
         SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed,
         SessionReauthRecordReadBack, SessionRevocationEffects, SessionRevocationReadBack,
         SessionRotateInjection, SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource,
-        TouchPause,
+        TabDelay, TabOutcome, TabRaceConfig, TouchPause,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -886,6 +886,72 @@ async fn session_renewal_count_cases_pass_on_reference_impl() {
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (2, 0), "{failures:?}");
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+struct TokioDelay;
+
+impl TabDelay for TokioDelay {
+    fn wait(&self, delay: std::time::Duration) -> impl Future<Output = ()> + Send {
+        tokio::time::sleep(delay)
+    }
+}
+
+/// 2 つのタブの再認証の枠（SESS-16。TASK-221 1/4）を流す。構造だけを確かめ、成功の件数は判定しない（2/4 以降）。
+/// 参照実装で動いても、組込み先の合格にも `SESS-16` の確定にも数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn reauthentication_tab_race_runs_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+    // 接続の確立の時間が遅れの差に混ざらないように、2 本を先に張る。
+    let warm = (
+        pool.acquire().await.expect("warm"),
+        pool.acquire().await.expect("warm"),
+    );
+    drop(warm);
+
+    let store = Store::new(&pool);
+    let config = TabRaceConfig::new();
+    let races = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        contract::session::race_tabs_all(&store, &TokioDelay, config),
+    )
+    .await
+    .expect("within the time limit")
+    .expect("races run");
+    assert_eq!(races.len(), config.trials() as usize);
+    let (mut renewed, mut rejected, mut failed) = (0, 0, 0);
+    for race in &races {
+        let jitter = contract::session::TabJitter::for_trial(race.trial());
+        for attempt in race.attempts() {
+            assert_eq!(attempt.delay_ms(), jitter.delay_ms(attempt.tab()));
+            match attempt.outcome() {
+                TabOutcome::Renewed => renewed += 1,
+                TabOutcome::Rejected => rejected += 1,
+                TabOutcome::Failed => failed += 1,
+            }
+        }
+    }
+    eprintln!("tab race: renewed={renewed} rejected={rejected} failed={failed}");
 
     pool.close().await;
     running.stop().expect("stops");
