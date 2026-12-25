@@ -243,5 +243,6 @@ git grep -nE '^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]+: *(Duration|u8|u16|u32|u6
 - `{:?}`・`{:#?}` の秘密値の照合は、秘密の欄が 0 件の間は対象が無い（合格として数えない）。欄を足すと S1 が止めるので、その時に出力の試験を足す。この扱いは Claude の案で、人の確認待ち。
 - 対象外: 一覧に載らない設定項目の走査（#5300）、crate 全体の生の型の秘密値（`SECR-21`・`TASK-514`）、他の module の設定に近い型。
 - 限界: 整数や時間に符号化した秘密、名前を付け替えた型、マクロで作る欄は見えない。`AuthConfig` の `Debug` は値を出すので、`delivered_code_alphabet` に秘密を渡すと検査の前は出る。組込み先の設定の型は組込み先が確かめる。人のレビュー（`TASK-83`）の代わりにならず、`HOST-20`・`SECR-30` は確定にしない（`ACPT-7`）。
+- 過剰に当たる形: `impl` の中の関連型とファイル内の試験 module の型は S3 になる。S2 は部分一致で、秘密でない名前も当たる。どれも失敗の側で、外す口は無い。
 - 変異 3 件（一時的に入れて戻した）はどれも終了コード 101: `String` の欄（S1）、`Duration` の `client_secret_ttl`（S2）、`validate.rs` の構造体の追加（S3）。
 - 確かめ: `config_secret_field_scan`・`auth_config`・`auth_config_validate`・`host_value_copy_scan`・`--doc auth_config`、`make lint`・`make build`・`make test`・`make check`・`make secret-scan` が終了コード 0（`make secret-scan` は 0 件）。
