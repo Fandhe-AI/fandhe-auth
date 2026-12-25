@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const WORDS: [&str; 19] = [
+const WORDS: [&str; 21] = [
     "revoke_sessions_by_connection",
     "revoke_principal_with_notice",
     "revoke_principal_sessions_with_notice",
@@ -31,6 +31,8 @@ const WORDS: [&str; 19] = [
     "rotate_session_with_notice",
     "revoke_current_session",
     "revoke_other_sessions",
+    "revoke_own_session",
+    "revoke_own_session_with_notice",
 ];
 const EXCLUDED_CRATES: [&str; 1] = ["db-tests"];
 /// 走査が空振りしていないことの下限（実数より十分小さい値）。
@@ -38,7 +40,7 @@ const MIN_FILES: usize = 100;
 
 /// `(ファイル, 語, 件数)`。宣言・定義・実装と、入口の中の呼び出し。
 /// `api_key/memory_store.rs` は試験専用の module だが、ファイル名が試験の形でないので走査して固定する。
-const EXPECTED: [(&str, &str, usize); 46] = [
+const EXPECTED: [(&str, &str, usize); 50] = [
     (
         "adapter-pg/src/recovery_code.rs",
         "revoke_unused_recovery_codes",
@@ -125,6 +127,11 @@ const EXPECTED: [(&str, &str, usize); 46] = [
     ),
     (
         "core/src/db_contract/revocation.rs",
+        "revoke_own_session_with_notice",
+        1,
+    ),
+    (
+        "core/src/db_contract/revocation.rs",
         "revoke_session_with_notice",
         1,
     ),
@@ -164,6 +171,13 @@ const EXPECTED: [(&str, &str, usize); 46] = [
         "revoke_principal_sessions_with_notice",
         1,
     ),
+    // 本人が明示に行う操作で、外部の状態の変化を見て自動で呼ぶ経路ではない（`IDLK-11`・`SESS-29`）。
+    ("core/src/session_logout.rs", "revoke_own_session", 1),
+    (
+        "core/src/session_logout.rs",
+        "revoke_own_session_with_notice",
+        1,
+    ),
     // ログインの完了で、提示された旧いセッションを終わらせる（外部の状態の変化は見ない。`SESS-10`）。
     ("core/src/session_value.rs", "complete_login_session", 1),
     ("core/src/session_value.rs", "rotate_session_with_notice", 1),
@@ -191,6 +205,11 @@ const EXPECTED: [(&str, &str, usize); 46] = [
     (
         "minimal-host/src/memory_store/session.rs",
         "revoke_principal_with_notice",
+        1,
+    ),
+    (
+        "minimal-host/src/memory_store/session.rs",
+        "revoke_own_session_with_notice",
         1,
     ),
     (

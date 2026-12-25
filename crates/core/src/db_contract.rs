@@ -347,6 +347,7 @@ mod recovery_flow;
 mod revocation;
 mod session;
 mod session_auth;
+mod session_handle;
 mod session_origin;
 mod session_record;
 mod signing_key;
@@ -424,8 +425,8 @@ pub use recovery_code::{
 pub use recovery_flow::{RecoveryCompletion, RecoveryFlowStore, RecoveryStart};
 pub use revocation::{
     AgentRegistrationId, AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice,
-    OutboxEntryId, OutboxJti, OutboxSenderId, PrincipalRevocation, PrincipalSessionsRevocation,
-    RevocationStore, outbox_lease_expires_at_ms,
+    OutboxEntryId, OutboxJti, OutboxSenderId, OwnSessionRevocation, PrincipalRevocation,
+    PrincipalSessionsRevocation, RevocationStore, outbox_lease_expires_at_ms,
 };
 pub(crate) use revocation::{OutboxLeaseError, outbox_lease_ms};
 pub use session::{
@@ -436,6 +437,7 @@ pub use session_auth::{
     SessionAuthentication, SessionReauthentication, SessionRenewal, SessionScope,
     SessionScopeAssignment,
 };
+pub use session_handle::SessionHandle;
 pub use session_origin::{SessionOrigin, SessionOriginRevocation};
 pub use session_record::{SessionLineageId, SessionRecord, SessionValueHash};
 pub use signing_key::{NewSigningKey, SigningKeyId, SigningKeyStore};

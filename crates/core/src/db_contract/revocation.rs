@@ -8,7 +8,7 @@ use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU32;
 
-use super::{CredentialId, PrincipalId, Recorded, SessionRevocation, StoreError};
+use super::{CredentialId, PrincipalId, Recorded, SessionHandle, SessionRevocation, StoreError};
 use crate::auth_config::AuthConfig;
 
 macro_rules! opaque_id {
@@ -112,6 +112,42 @@ impl PrincipalSessionsRevocation {
     /// 失効させない認証セッション。
     pub fn keep_session(&self) -> Option<&super::SessionId> {
         self.keep_session.as_ref()
+    }
+
+    /// 失効の時刻（UTC ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+/// 本人が識別子で指した自分の認証セッション 1 件の失効（仮称。`SESS-29`）。欄は private。
+///
+/// `principal` は要求の認証結果から取り、利用者の入力から組み立てない。`handle` は入力でよい。
+#[derive(Debug)]
+pub struct OwnSessionRevocation {
+    principal: PrincipalId,
+    handle: SessionHandle,
+    at_ms: i64,
+}
+
+impl OwnSessionRevocation {
+    /// 本人・対象の識別子・時刻（UTC ミリ秒）から作る。
+    pub fn new(principal: PrincipalId, handle: SessionHandle, at_ms: i64) -> Self {
+        Self {
+            principal,
+            handle,
+            at_ms,
+        }
+    }
+
+    /// 失効を求めた本人。
+    pub fn principal(&self) -> &PrincipalId {
+        &self.principal
+    }
+
+    /// 対象を指す識別子。
+    pub fn handle(&self) -> &SessionHandle {
+        &self.handle
     }
 
     /// 失効の時刻（UTC ミリ秒）。
@@ -457,6 +493,26 @@ pub trait RevocationStore: Send + Sync {
         &self,
         revocation: Recorded<PrincipalSessionsRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 本人が識別子で指した自分の認証セッション 1 件の失効と通知の記録を 1 操作で行う（`SESS-29`・`AUDB-62`）。
+    ///
+    /// 契約:
+    /// - 対象: 本人が一致し、識別子が一致し、未失効である行だけ。3 条件の確認と失効は 1 つの原子的な操作で行い、
+    ///   引いてから失効させる 2 往復に分けない（`AUDB-2`）。識別子の無い行は対象にならない。
+    /// - 結果: 失効させたら `Ok(())`。0 件（未知・他の本人・失効済み・識別子の無い行）は区別せず
+    ///   [`StoreError::Rejected`]（[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を仮置き）で、
+    ///   行も記録も通知も変えない（`THRT-25`）。
+    /// - 通知・系列・原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ（`AUDB-18`・`AUDB-16`・`AUDB-28`・`AUDB-30`）。
+    /// - 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
+    fn revoke_own_session_with_notice(
+        &self,
+        revocation: Recorded<OwnSessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let _ = revocation;
+            Err(StoreError::unsupported())
+        }
+    }
 
     /// 認証手段の失効の確定と通知の記録を 1 操作で行う（AUDB-62・SESS-33・SESS-34・AGCR-41）。
     ///

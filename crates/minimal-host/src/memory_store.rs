@@ -39,6 +39,9 @@ mod identity;
 pub(crate) mod issuance;
 mod ops;
 mod outbox;
+mod own_session;
+#[cfg(test)]
+mod own_session_tests;
 mod pending;
 pub(crate) mod records;
 pub(crate) mod recovery;

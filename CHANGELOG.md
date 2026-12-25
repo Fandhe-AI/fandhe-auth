@@ -9,6 +9,9 @@
 
 ### Added
 
+- `fandhe-auth-core` に、本人が自分の認証セッション 1 件を失効させる契約の形を追加した（`TASK-231` 5/8・`SESS-29`・`LIB-9`）。型 `db_contract::SessionHandle`・`db_contract::OwnSessionRevocation`、`SessionRecord::with_handle`・`handle`、`RevocationStore::revoke_own_session_with_notice`。名前は仮称で人の確認待ち。
+  互換を保つ追加で、破壊的変更ではない。trait の新しい操作は既定の実装が未対応の誤りを返す。上書きしない保存先では個別失効が成立しない。
+  保存する実装は、`SessionRecord::handle` の値を行に結び付けて保存し、値の重複を `AlreadyRegistered` で拒否する。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に 9 欄（`session_country_retention`・`auth_code_ttl`・`client_assertion_max_lifetime`・`rp_jwks_max_stale`・`delivered_code_ttl`・`device_code_expires_in`・`device_poll_interval`・`api_key_default_lifetime`・`api_key_max_lifetime`）と検査を追加した（`TASK-726` 6/10・`HOST-17`・`HOST-18`）。
   `client_assertion_max_lifetime` は既定値が無く、未設定は `validate` が拒否する。名前は仮称で人の確認待ち。
   移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される（`client_assertion_max_lifetime` には数値の上限が無い）。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。

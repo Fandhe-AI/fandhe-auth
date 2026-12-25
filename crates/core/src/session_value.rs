@@ -20,8 +20,8 @@ use fandhe_auth_secret::SecretString;
 
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, Recorded, Rejection,
-    SessionLineageId, SessionReauthentication, SessionRecord, SessionRenewal, SessionStore,
-    SessionValueHash, StoreError,
+    SessionHandle, SessionLineageId, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionStore, SessionValueHash, StoreError,
 };
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
@@ -140,13 +140,16 @@ fn prepare_session(
     let plaintext = issued
         .take_plaintext()
         .ok_or(SessionCreateError::Random(RngError::Unavailable))?;
+    // 識別子は値の後に引く。値やハッシュから導出しない（`SESS-29`）。
+    let handle = SessionHandle::generate(rng).map_err(SessionCreateError::Random)?;
     let record = SessionRecord::at_login(
         login.lineage,
         login.principal,
         issued.into_hash(),
         login.completed_at_ms,
         expires_at_ms,
-    );
+    )
+    .with_handle(handle);
     Ok((record, plaintext))
 }
 

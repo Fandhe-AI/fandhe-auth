@@ -16,7 +16,10 @@ use fandhe_auth_core::db_contract::{
 };
 use std::num::NonZeroU32;
 
-use fandhe_auth_core::db_contract::{LeasedOutboxNotice, OutboxEntryId, OutboxSenderId};
+use fandhe_auth_core::db_contract::{
+    LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, OwnSessionRevocation, SessionHandle,
+};
+use fandhe_auth_secret::SecretString;
 
 fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
@@ -125,6 +128,18 @@ fn four_operations_are_callable() {
     block_on(m.revoke_agent_registration_with_notice(Recorded::new(a, ChangeKind::Revocation)))
         .unwrap();
     assert_eq!(m.0.lock().unwrap().1, 4);
+}
+
+// HOST-23・SESS-29: 上書きしない保存先は未対応の誤りを返し、成功と読まれない。何も変えない。
+#[test]
+fn own_session_revocation_is_unsupported_by_default() {
+    let m = Mock::default();
+    let handle = SessionHandle::new(SecretString::new("h".to_owned())).expect("non-empty");
+    let target = OwnSessionRevocation::new(pid(1), handle, 1);
+    let got =
+        block_on(m.revoke_own_session_with_notice(Recorded::new(target, ChangeKind::Revocation)));
+    assert!(matches!(got, Err(StoreError::Unknown)));
+    assert_eq!(m.0.lock().unwrap().1, 0);
 }
 
 #[test]

@@ -1,0 +1,192 @@
+//! 個別失効（`SESS-29`）のメモリ実装の試験。値は実行時に作り、失敗の表示に値を出さない（`SECR-23`）。
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+
+use fandhe_auth_core::db_contract::{
+    ChangeKind, NewRefresh, OwnSessionRevocation, PresentedSession, PrincipalId, Recorded,
+    RefreshJti, Rejection, RevocationStore, SessionHandle, SessionId, SessionLineageId,
+    SessionRecord, SessionRenewal, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+};
+use fandhe_auth_secret::SecretString;
+
+use super::contract_tests::block_on;
+use super::digest::{session_id_of, sha256, sha256_session, value_hash_of};
+use super::refresh::{LineageOwner, add_lineage};
+use super::{MemoryStore, rejected};
+
+const AT: i64 = 100;
+const REVOKE_AT: i64 = 200;
+const EXPIRES: i64 = 10_000;
+
+fn plain() -> String {
+    let part = || RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", part(), part())
+}
+
+fn principal(n: u8) -> PrincipalId {
+    PrincipalId::new(vec![n]).unwrap()
+}
+
+fn handle(text: &str) -> SessionHandle {
+    SessionHandle::new(SecretString::new(text)).unwrap()
+}
+
+fn handle_of(login: &Login) -> SessionHandle {
+    handle(login.handle.expose())
+}
+
+/// 保存した行の値と識別子。
+struct Login {
+    value: SecretString,
+    handle: SecretString,
+}
+
+impl Login {
+    fn id(&self) -> SessionId {
+        session_id_of(sha256(&self.value)).unwrap()
+    }
+
+    fn live(&self, store: &MemoryStore) -> bool {
+        let presented = PresentedSession::new(SecretString::new(self.value.expose())).unwrap();
+        block_on(store.authenticate_session(&presented, REVOKE_AT))
+            .unwrap()
+            .is_some()
+    }
+}
+
+fn record(lineage: u8, owner: u8, value: &str) -> SessionRecord {
+    SessionRecord::at_login(
+        SessionLineageId::new(vec![lineage]).unwrap(),
+        principal(owner),
+        value_hash_of(sha256(&SecretString::new(value))),
+        AT,
+        EXPIRES,
+    )
+}
+
+fn save(store: &MemoryStore, record: SessionRecord) -> Result<(), StoreError> {
+    block_on(store.insert_session(Recorded::new(record, ChangeKind::Issuance)))
+}
+
+/// ログインの行を置き、系列を 1 つと通知の宛先を 1 つ結び付ける。
+fn login(store: &MemoryStore, lineage: u8, owner: u8) -> Login {
+    let l = Login {
+        value: SecretString::new(plain()),
+        handle: SecretString::new(plain()),
+    };
+    save(
+        store,
+        record(lineage, owner, l.value.expose()).with_handle(handle_of(&l)),
+    )
+    .unwrap();
+    let id = l.id();
+    let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, AT);
+    block_on(store.assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))).unwrap();
+    let first = NewRefresh::new(
+        RefreshJti::new(vec![lineage]).unwrap(),
+        SecretString::new(plain()),
+        EXPIRES,
+    )
+    .unwrap();
+    let key = sha256_session(&id);
+    store
+        .atomically(|s| {
+            s.sessions
+                .get_mut(&key)
+                .unwrap()
+                .clients
+                .push(vec![lineage]);
+            add_lineage(s, LineageOwner::Session(key), &first)
+        })
+        .unwrap();
+    l
+}
+
+fn revoke(store: &MemoryStore, owner: u8, text: &str) -> Result<(), StoreError> {
+    let target = OwnSessionRevocation::new(principal(owner), handle(text), REVOKE_AT);
+    block_on(store.revoke_own_session_with_notice(Recorded::new(target, ChangeKind::Revocation)))
+}
+
+/// 失効した行の数・失効した系列の数・通知の数・記録の数。
+fn effects(store: &MemoryStore) -> [usize; 4] {
+    let state = store.lock().unwrap();
+    [
+        state
+            .sessions
+            .values()
+            .filter(|r| r.revoked_at_ms.is_some())
+            .count(),
+        state.lineages.values().filter(|l| l.revoked).count(),
+        state.notices.len(),
+        state.changes.len(),
+    ]
+}
+
+// SESS-29・AUDB-62・AUDB-18: 指した 1 行・その系列・通知を同じ操作で書き、ほかは変えない。
+#[test]
+fn only_the_pointed_row_ends_with_its_lineage_and_notices() {
+    let store = MemoryStore::new();
+    let current = login(&store, 1, 1);
+    let target = login(&store, 2, 1);
+    let stranger = login(&store, 3, 2);
+    let before = effects(&store);
+    revoke(&store, 1, target.handle.expose()).unwrap();
+    assert!(!target.live(&store));
+    assert!(current.live(&store) && stranger.live(&store));
+    let after = effects(&store);
+    assert_eq!([after[0], after[1], after[2]], [1, 1, 2]);
+    assert!(after[3] > before[3]);
+    let again = revoke(&store, 1, target.handle.expose());
+    assert_eq!(again, Err(rejected(Rejection::AlreadyConsumed)));
+    assert_eq!(effects(&store), after);
+}
+
+// SESS-29・THRT-25: 他の本人の識別子と未知の識別子は同じ拒否で、何も変えない。
+#[test]
+fn another_principals_handle_changes_nothing() {
+    let store = MemoryStore::new();
+    let mine = login(&store, 1, 1);
+    let stranger = login(&store, 2, 2);
+    let before = effects(&store);
+    for text in [stranger.handle.expose(), "unknown"] {
+        let got = revoke(&store, 1, text);
+        assert_eq!(got, Err(rejected(Rejection::AlreadyConsumed)));
+    }
+    assert!(mine.live(&store) && stranger.live(&store));
+    assert_eq!(effects(&store), before);
+}
+
+// SESS-29: 識別子の無い行は対象にならず、識別子の重複は保存しない。
+#[test]
+fn rows_without_a_handle_are_not_targets_and_handles_are_unique() {
+    let store = MemoryStore::new();
+    save(&store, record(1, 1, &plain())).unwrap();
+    save(&store, record(2, 1, &plain())).unwrap();
+    let got = revoke(&store, 1, "unknown");
+    assert_eq!(got, Err(rejected(Rejection::AlreadyConsumed)));
+    assert_eq!(effects(&store)[0], 0);
+    let text = plain();
+    save(&store, record(3, 1, &plain()).with_handle(handle(&text))).unwrap();
+    let duplicate = save(&store, record(4, 2, &plain()).with_handle(handle(&text)));
+    assert_eq!(duplicate, Err(rejected(Rejection::AlreadyRegistered)));
+}
+
+// SESS-12・SESS-29: 値の入れ替えの後も、同じ識別子で失効できる。
+#[test]
+fn the_handle_survives_a_value_renewal() {
+    let store = MemoryStore::new();
+    let mut session = login(&store, 1, 1);
+    let next = plain();
+    let renewal = SessionRenewal::new(value_hash_of(sha256(&SecretString::new(&next))), AT + 1);
+    let presented = PresentedSession::new(SecretString::new(session.value.expose())).unwrap();
+    block_on(store.renew_session_value(
+        &presented,
+        Recorded::new(renewal, ChangeKind::Reauthentication),
+    ))
+    .unwrap();
+    session.value = SecretString::new(next);
+    assert!(session.live(&store));
+    revoke(&store, 1, session.handle.expose()).unwrap();
+    assert!(!session.live(&store));
+}

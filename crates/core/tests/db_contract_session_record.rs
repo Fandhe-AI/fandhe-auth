@@ -1,8 +1,9 @@
 //! 認証セッションの行の型の公開 API 試験（TASK-213 1/8。SESS-13・SECR-11）。
 
 use fandhe_auth_core::db_contract::{
-    PrincipalId, SessionLineageId, SessionRecord, SessionValueHash,
+    PrincipalId, SessionHandle, SessionLineageId, SessionRecord, SessionValueHash,
 };
+use fandhe_auth_secret::SecretString;
 
 fn hash_bytes() -> [u8; 32] {
     let mut b = [0u8; 32];
@@ -43,6 +44,19 @@ fn values_round_trip() {
 #[test]
 fn empty_lineage_is_rejected() {
     assert!(SessionLineageId::new(vec![]).is_none());
+}
+
+// SESS-29: 識別子は既定で無く、付けた値がそのまま読める。空は作れず、Debug は値を出さない。
+#[test]
+fn handle_is_absent_by_default_and_round_trips() {
+    assert!(record().handle().is_none());
+    assert!(SessionHandle::new(SecretString::new(String::new())).is_none());
+    let text = format!("h-{}", std::process::id());
+    let handle = SessionHandle::new(SecretString::new(text.clone())).expect("non-empty");
+    assert!(format!("{handle:?}{handle:#?}") == "SessionHandle(..)SessionHandle(..)");
+    let r = record().with_handle(handle);
+    assert!(r.handle().is_some_and(|h| h.secret().expose() == text));
+    assert!(!format!("{r:?}").contains(&text), "record debug");
 }
 
 #[test]
