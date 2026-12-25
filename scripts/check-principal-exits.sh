@@ -1103,6 +1103,7 @@ def selftest():
         ("path-no-bang", dict(other="a::b {}")),
         ("lib-path", dict(extra={"crates/core/Cargo.toml": MF + "[lib]\npath = \"src/lib.rs\"\n"})),
         ("binary-target", dict(extra={"crates/core/src/main.rs": ""})),
+        ("bin-target", dict(extra={"crates/core/Cargo.toml": MF + "[[bin]]\nname = \"b\"\npath = \"src/lib.rs\"\n"})),
         ("not-a-workspace-member", dict(extra={"crates/web/Cargo.toml": MF})),
         ("outside-members", dict(extra={"crates/web/src/lib.rs": ""})),
         ("sentinel-event", dict(event=GOOD_EVENT.replace("enum AuthEvent {", "enum Other {"))),
@@ -1282,7 +1283,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:  # 想定外の失敗は違反ではなく検査不能にする。例外の文は出さない。
+        print("error: unexpected %s; cannot inspect" % type(e).__name__)
+        sys.exit(2)
 PY
 }
 
