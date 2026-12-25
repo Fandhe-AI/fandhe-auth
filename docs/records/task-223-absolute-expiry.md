@@ -56,3 +56,34 @@
 - `make lint`・`make build`・`make test`（成功 6065、失敗 0、ignored 278）・`make check`・`make secret-scan`（0 件）。
 - `crates/core/src` で 24 時間（秒）の式と数値を検索した。S_max の 24 時間を置く本番の定数は `auth_config.rs` の 1 か所だった。ほかの一致は、試験と、別の用途の期間の定数。
 - セキュリティの観点は、実装の担当が自分で差分を見た。`security-auditor` への委譲の監査は実行していない。
+
+## 6. 時計の差の警報との境界（8/8。#1130）
+
+`TASK-223` の内容は、時計の差の警報を別のビヘイビア（`AVLB-31`）が持つとする。対象タスクは `TASK-554`（#652）。
+下の分担は、pin の 04 の `AVLB-31`・`SESS-18`・`SESS-24` の行と 05 の `TASK-223`・`TASK-554` の項で確かめた。
+
+| 範囲 | 行 | 担当 |
+| --- | --- | --- |
+| 絶対期限の長さ・起点・境界・設定の変更の当て方 | `SESS-18`・`SESS-24` | `TASK-223` |
+| 時計の差の測定・閾値の判定・知らせる口と、ずれを当てた絶対期限の判定の試験 | `AVLB-31` | `TASK-554`（#652。`task-554-clock-offset.md`・`task-554-offset-alert.md`） |
+| ずれを当てた `auth_time` の窓の判定（`check_recent_auth`）の試験 | `AVLB-31`・`SESS-13`・`SESS-39` | `TASK-554`（#652。`task-554-clock-offset.md` の 5/6・6/6 と「利用者の決定」） |
+| ずれを当てた無操作の期限の判定 | `AVLB-31`・`SESS-19` | `TASK-224` |
+| ずれを当てた client assertion の判定 | `AVLB-31`・`OCL-26` | `TASK-307` |
+| 道具への接続と、警報が運用担当に届くことの確かめ | `AVLB-31` | 組込み先（未検証） |
+
+- コードの境界: 絶対期限の照会は渡された `now_ms` で判定し、測った差で補正しない。`session_value` と `clock_offset` は互いを参照しない。
+- 残る性質: 時計の遅れたインスタンスは、期限の近くで、期限を過ぎたセッションをずれの分だけ長く通しうる。絶対期限の側では吸収しない。
+  件数は `task-554-clock-offset.md` の 6/6、`AVLB-31` の読み方は `D-2026-12-24-1` の (3)(d) による。
+- 置き場: 行の文は測定と警報を組込み先の担当とするが、判定と知らせる口は本体にある。この食い違いは `task-554-clock-offset.md` の 1/6 にあり、ここでは判断しない。
+
+確かめた方法と結果（保存先は模擬〔モック〕）:
+
+- `cargo test -p fandhe-auth-core --lib --locked -- session_value::expiry_boundary_tests`: 3 件成功、失敗 0（終了コード 0）。
+- `cargo test -p fandhe-auth-core --lib --locked -- session_value`: 104 件成功、失敗 0（終了コード 0）。
+- 参照 0 件: `session_value` の側で `clock_offset|TSkew|ClockOffset|clock_skew|ClockNotice`、`clock_offset` の側で
+  `session_value|SessionStore|expires_at|SessionAbsolute` を `git grep` し、どちらも一致なし。
+- `make check`・`make secret-scan`（0 件）: 終了コード 0。
+- `crates/adapter-pg/tests/session_clock_skew_pg.rs`（`#[ignore]`。CI では流れない）は、この段では流していない（未検証）。
+- セキュリティの観点は実装の担当が自分で差分を見た。`security-auditor` の監査は実行していない。
+
+`AVLB-31`・`SESS-18`・`SESS-24` は検討中のままで、この章は行を満たしたことを示さない（`ACPT-7`）。2 章と 3 章の未確認は残る。
