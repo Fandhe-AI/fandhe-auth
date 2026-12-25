@@ -606,23 +606,31 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::UnknownOnRevoked, &[1]),
 ];
 
-/// 失効の前後を比べる表（1 件）の期待。`true` は合格。
-const REVOKED_EXPECTED: &[(Mode, bool)] = &[
-    (Mode::Correct, true),
-    (Mode::RevokeDoesNothing, false),
-    (Mode::RevokesAllSessions, false),
-    (Mode::DropsIssued, false),
-    (Mode::ReadIgnoresRevocation, false),
-    (Mode::RotateIgnoresRevocation, false),
-    (Mode::UnknownOnRevoked, false),
+/// 失効の前後を比べる表（1 件）の期待。`None` は合格、`Some` は不合格の理由の段。
+const REVOKED_EXPECTED: &[(Mode, Option<&str>)] = &[
+    (Mode::Correct, None),
+    (Mode::RevokeDoesNothing, Some("session A after revocation")),
+    (Mode::RevokesAllSessions, Some("control session B changed")),
+    (Mode::DropsIssued, Some("session A before revocation")),
+    (
+        Mode::ReadIgnoresRevocation,
+        Some("session A after revocation"),
+    ),
+    (
+        Mode::RotateIgnoresRevocation,
+        Some("session A after revocation"),
+    ),
+    (Mode::UnknownOnRevoked, Some("session A lineage 0")),
 ];
 
 #[test]
 fn each_broken_store_is_detected_by_the_revoked_session_case() {
-    for (mode, passes) in REVOKED_EXPECTED {
+    for (mode, stage_want) in REVOKED_EXPECTED {
         let r = run_revoked(*mode);
         assert_eq!(r.executed(), 1, "0 件や欠けを合格と読まない（AUDB-6）");
-        assert_eq!(r.failed() == 0, *passes, "{mode:?}");
+        let reason = r.outcomes[0].failure.as_deref();
+        let stage = reason.map(|r| r.split(':').next().unwrap_or(r));
+        assert_eq!(stage, *stage_want, "{mode:?}");
     }
 }
 
