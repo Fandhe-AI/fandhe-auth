@@ -801,6 +801,7 @@ mod completion_target;
 mod connection_status;
 mod plugin_error;
 pub use plugin_error::PluginError;
+mod oidc_strength;
 mod reauth;
 mod reauth_check;
 mod start;
@@ -839,6 +840,8 @@ mod flow_ttl_purity_tests;
 mod flow_ttl_tests;
 #[cfg(test)]
 mod nonce_tests;
+#[cfg(test)]
+mod oidc_strength_tests;
 #[cfg(test)]
 mod output_secrecy_tests;
 #[cfg(test)]
