@@ -61,43 +61,8 @@ fn debug_of_every_stage_hides_values() {
 
 #[test]
 fn rejection_names_are_distinct_snake_case_and_match_display() {
-    const ALL: [Rejection; 14] = [
-        Rejection::TooLong,
-        Rejection::Malformed,
-        Rejection::AlgNotAllowed,
-        Rejection::MissingKid,
-        Rejection::UnknownKid,
-        Rejection::KeyAlgMismatch,
-        Rejection::TypMismatch,
-        Rejection::BadSignature,
-        Rejection::IssMismatch,
-        Rejection::AudMismatch,
-        Rejection::Expired,
-        Rejection::NotYetValid,
-        Rejection::MissingClaim,
-        Rejection::ForbiddenClaim,
-    ];
-    // 変種を足したらこの match が壊れ、ALL の更新を促す。
-    fn _exhaustive(r: Rejection) {
-        match r {
-            Rejection::TooLong
-            | Rejection::Malformed
-            | Rejection::AlgNotAllowed
-            | Rejection::MissingKid
-            | Rejection::UnknownKid
-            | Rejection::KeyAlgMismatch
-            | Rejection::TypMismatch
-            | Rejection::BadSignature
-            | Rejection::IssMismatch
-            | Rejection::AudMismatch
-            | Rejection::Expired
-            | Rejection::NotYetValid
-            | Rejection::MissingClaim
-            | Rejection::ForbiddenClaim => {}
-        }
-    }
-    let mut names: Vec<&str> = ALL.iter().map(|r| r.as_str()).collect();
-    for r in ALL {
+    let mut names: Vec<&str> = ALL_REJECTIONS.iter().map(|r| r.as_str()).collect();
+    for r in ALL_REJECTIONS {
         let n = r.as_str();
         assert_eq!(r.to_string(), n);
         assert!(!n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
