@@ -1,6 +1,7 @@
-//! 認証セッションの失効の前後で、発行済みアクセストークンと refresh の状態を比べる枠（TASK-232 1/4。SESS-30）。
+//! 認証セッションの失効の前後で、発行済みアクセストークンと refresh の状態を比べる枠（TASK-232 1/4・2/4。SESS-30）。
 //!
-//! 見るのは、1 つのセッションから各 20 件を用意できること、前後の状態が違うこと、別のセッションが変わらないこと。
+//! 見るのは、1 つのセッションから各 20 件を用意できること、前後の状態が違うこと、別のセッションが変わらないこと、
+//! 発行物 1 件ごとに読み直した発行元のセッションが失効後は 20 件とも無効なこと（ストレージ契約の読みまで）。
 //! introspection の `active` の判定、失効後の refresh の拒否が 20/20 であること、期限切れ（SESS-21）は見ない。
 //! refresh は準備の口で置く。交換で発行した系列はまだ回転できないため。
 // TODO(#7906): 交換で発行した refresh が回転できるようになったら、交換で得た値を使う。
@@ -44,10 +45,16 @@ where
         + AuthCodeStore
         + AuthCodeIssuedReadBack,
 {
-    vec![Case {
-        id: "SESS-30/issue-and-compare",
-        run: issue_and_compare::<S>,
-    }]
+    vec![
+        Case {
+            id: "SESS-30/issue-and-compare",
+            run: issue_and_compare::<S>,
+        },
+        Case {
+            id: "SESS-30/access-session-checked-each",
+            run: access_session_checked_each::<S>,
+        },
+    ]
 }
 
 /// 1 つのセッションと、そこから発行した物。秘密値を持つので `Debug` を実装しない。
@@ -301,6 +308,112 @@ where
             return Err(format!(
                 "control session B changed: {}",
                 describe(access, refresh)
+            ));
+        }
+        Ok(())
+    })
+}
+
+/// 発行物 1 件ごとに読んだ件数。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EachRead {
+    stored: usize,
+    valid: usize,
+    invalid: usize,
+}
+
+/// コードごとに発行元のセッションを読み直す。読めない場合は無効に数えず失敗にする（AUDB-28）。
+/// 発行物の失効の印は、必須とするかが未決なので数えない。
+async fn read_each<S>(
+    store: &S,
+    name: &str,
+    codes: &[NewAuthCode],
+    now_ms: i64,
+) -> Result<EachRead, String>
+where
+    S: SessionStore + AuthCodeIssuedReadBack,
+{
+    let mut read = EachRead {
+        stored: 0,
+        valid: 0,
+        invalid: 0,
+    };
+    for (n, code) in codes.iter().enumerate() {
+        let fail = |what: &str| format!("session {name} code {n}: {what}");
+        read.stored += store
+            .count_issued(code.value())
+            .await
+            .map_err(|_| fail("read back failed"))?
+            .stored;
+        let found = store
+            .session_authentication(code.session(), now_ms)
+            .await
+            .map_err(|_| fail("session read failed"))?;
+        match found {
+            Some(_) => read.valid += 1,
+            None => read.invalid += 1,
+        }
+    }
+    Ok(read)
+}
+
+fn describe_each(read: EachRead) -> String {
+    format!(
+        "stored={} valid={} invalid={}",
+        read.stored, read.valid, read.invalid
+    )
+}
+
+/// SESS-30: A を失効させると、A の発行物はどれも発行元のセッションが無効と読め、B は変わらない。
+fn access_session_checked_each<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore + SessionValueHashSource + AuthCodeStore + AuthCodeIssuedReadBack,
+{
+    Box::pin(async move {
+        // 役の番号は同じ DB を使う他のケースと重ねない。
+        let a = open_session(store, 3).await?;
+        let b = open_session(store, 8).await?;
+        let (mut codes_a, mut codes_b) = (Vec::new(), Vec::new());
+        for n in 0..ISSUED {
+            codes_a.push(issue_access(store, &a, 6, n).await?);
+            codes_b.push(issue_access(store, &b, 7, n).await?);
+        }
+
+        // 陽性対照: 失効の前は全件が有効（AUDB-6）。
+        let count = ISSUED as usize;
+        let usable = EachRead {
+            stored: count,
+            valid: count,
+            invalid: 0,
+        };
+        for (name, codes) in [("A", &codes_a), ("B", &codes_b)] {
+            let read = read_each(store, name, codes, BEFORE).await?;
+            if read != usable {
+                return Err(format!(
+                    "each read before revocation: session {name} {}",
+                    describe_each(read)
+                ));
+            }
+        }
+
+        let revocation = SessionRevocation::new(a, REVOKE);
+        store
+            .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+            .await
+            .map_err(|_| "session revocation was not Ok".to_owned())?;
+
+        let read = read_each(store, "A", &codes_a, AFTER).await?;
+        if read.valid != 0 || read.invalid != count {
+            return Err(format!(
+                "each read after revocation: session A {}",
+                describe_each(read)
+            ));
+        }
+        let read = read_each(store, "B", &codes_b, AFTER).await?;
+        if read != usable {
+            return Err(format!(
+                "each read of control session B changed: {}",
+                describe_each(read)
             ));
         }
         Ok(())
