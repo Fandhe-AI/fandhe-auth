@@ -152,6 +152,8 @@ async fn key_update(c: &mut OpsCollector, pool: &PgPool) {
 
 /// 他の DB へつなぎ、認証 DB への接続が無くなるまで待った専用の接続。
 async fn admin(ep: &DatabaseEndpoint) -> PgConnection {
+    // 以下と写しの SQL は DB 名を固定で書くので、接続先が違えば操作の前に止める。
+    assert!(ep.dbname == "postgres", "unexpected database name");
     let mut conn = PgConnection::connect_with(&options(ep, "template1"))
         .await
         .expect("admin connect");

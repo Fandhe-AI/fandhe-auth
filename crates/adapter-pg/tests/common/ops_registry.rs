@@ -12,6 +12,7 @@ use super::storage_dump::STAGE as STORAGE_STAGE;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 use fandhe_auth_it_harness::secret_scan::{ScanPlan, SurfaceKind};
 use fandhe_auth_secret::SecretString;
+use ring::pkcs8::Document;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING as KEY_ALG, EcdsaKeyPair};
 
@@ -119,12 +120,13 @@ impl OpsCollector {
 
     /// 署名鍵の代役を 1 世代作り、PKCS#8 の全文とスカラーを別々に登録する。
     pub fn issue_signing_key(&mut self, stage: OpsStage) {
-        let pkcs8 = new_pkcs8();
+        let document = new_pkcs8();
+        let pkcs8 = document.as_ref();
         assert!(
-            signing_scalar_matches(&pkcs8, SCALAR_OFFSET),
+            signing_scalar_matches(pkcs8, SCALAR_OFFSET),
             "scalar position"
         );
-        self.stand_in_bytes(stage, RegistryKind::SigningKeyPkcs8, &pkcs8);
+        self.stand_in_bytes(stage, RegistryKind::SigningKeyPkcs8, pkcs8);
         self.stand_in_bytes(
             stage,
             RegistryKind::SigningKeyScalar,
@@ -135,7 +137,7 @@ impl OpsCollector {
     /// クライアントの秘密鍵の代役を 1 世代作って登録する。
     pub fn issue_client_key(&mut self, stage: OpsStage) {
         let pkcs8 = new_pkcs8();
-        self.stand_in_bytes(stage, RegistryKind::ClientPrivateKey, &pkcs8);
+        self.stand_in_bytes(stage, RegistryKind::ClientPrivateKey, pkcs8.as_ref());
     }
 
     /// 全ての段に実経路の登録があるときだけ結果を返す。代役だけの段は欠けと同じ。
@@ -152,11 +154,8 @@ impl OpsCollector {
     }
 }
 
-fn new_pkcs8() -> Vec<u8> {
-    EcdsaKeyPair::generate_pkcs8(&KEY_ALG, &SystemRandom::new())
-        .expect("generate key")
-        .as_ref()
-        .to_vec()
+fn new_pkcs8() -> Document {
+    EcdsaKeyPair::generate_pkcs8(&KEY_ALG, &SystemRandom::new()).expect("generate key")
 }
 
 /// `offset` からの 32 バイトが、末尾の公開鍵と対になる秘密のスカラーかどうか。
