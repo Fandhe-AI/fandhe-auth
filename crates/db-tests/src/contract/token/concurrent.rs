@@ -2,6 +2,7 @@
 //!
 //! この段が持つのは「同じ旧い値を N 本同時に出し、戻り値を区分ごとに数える」ことだけ。
 //! 成功 1 件と再ログインの判定（5/8）は `present_and_judge_*`、実行時間の計測点（7/8）は `*_timed` と `timing` が持つ。
+//! 実行どうしの時間の比の上限 R の判定は `ratio`（AUDB-33）。
 //! 本物の並行は実装側の接続プールが担う（PG ではプールが並列数以上要る）。ここは `join_all` で同時に poll する。
 //! 規模は試験の値で要件の値ではない（AUDB-23）。結果は件数だけで jti・値を持たない（SECR-23〜27）。
 //! 契約テストと設定型の公開追加は互換追加の例外に含まれず、破壊的変更の印（`!`）を付ける（LIB-12）。
@@ -16,8 +17,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Instant;
 
+mod ratio;
 mod timing;
 
+pub use ratio::{RunTimeRatioLimit, RunTimeRatioVerdict, RunTimeSample, judge_run_time_ratio};
 pub use timing::{TimedConcurrentReport, TimingDistribution};
 
 /// 試行回数の既定（各並列数 100 試行。AUDB-19）。

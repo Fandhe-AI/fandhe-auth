@@ -20,6 +20,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_it_harness::DatabaseEndpoint;
 use fandhe_auth_it_harness::fault::InstanceFaultHandle;
+use fandhe_auth_it_harness::scan_registry::RegistryKind;
 use fandhe_auth_secret::SecretString;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgConnection, PgPool};
@@ -133,6 +134,22 @@ fn rotation_input(seed: &str) -> Recorded<RefreshRotation> {
         PresentedRefresh::new(SecretString::new(derive(seed, "cur"))).expect("presented");
     let rotation = RefreshRotation::new(presented, next, NOW_MS).expect("rotation");
     Recorded::new(rotation, ChangeKind::Issuance).with_kind(ChangeKind::Revocation)
+}
+
+/// `prepare`・`run_op` が `seed` で使う秘密値と種類。秘密値の走査の登録に使う。
+pub fn route_secrets(route: Route, seed: &str) -> Vec<(RegistryKind, SecretString)> {
+    let value = |kind, label| (kind, SecretString::new(derive(seed, label)));
+    match route {
+        Route::Exchange => vec![
+            value(RegistryKind::AuthorizationCode, "code"),
+            value(RegistryKind::SessionValue, "session"),
+            value(RegistryKind::RefreshToken, "refresh"),
+        ],
+        Route::Rotate => vec![
+            value(RegistryKind::RefreshToken, "cur"),
+            value(RegistryKind::RefreshToken, "next"),
+        ],
+    }
 }
 
 /// 親の準備。交換ならセッションと認可コード、回転なら系列の最初の refresh を作る。
