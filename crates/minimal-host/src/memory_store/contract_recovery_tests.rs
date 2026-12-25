@@ -1,0 +1,292 @@
+//! 復旧の開始と完了の契約テスト（`AUDB-54`）。
+
+use fandhe_auth_core::db_contract::{
+    AccessTokenJti, AgentRegistrationId, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant,
+    AuthCodeGrantId, AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind,
+    CredentialId, IssuedTokenSet, NewAuthCode, NewCredential, NewRecoveryCode, NewRefresh,
+    PkceS256Challenge, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId, RecoveryCompletion,
+    RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome,
+    Rejection, SessionId, SessionScope, StoreError, TokenStore,
+};
+use fandhe_auth_db_tests::contract::recovery_flow;
+use fandhe_auth_secret::SecretString;
+
+use super::MemoryStore;
+use super::contract_tests::{block_on, run_table};
+use super::credential::add_credential;
+use super::digest::sha256_session;
+use super::recovery::{RecoveryCompleteInjection, RecoveryStartInjection, code_counts, seed_code};
+use super::redemption::PrincipalRow;
+use super::refresh::{LineageOwner, add_lineage};
+use super::session::SessionRow;
+
+impl recovery_flow::RecoveryFlowSeed for MemoryStore {
+    async fn seed_recovery_flow(
+        &self,
+        plan: recovery_flow::RecoverySeedPlan,
+    ) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            s.principals
+                .insert(plan.principal.clone(), PrincipalRow::default());
+            for id in &plan.credentials {
+                add_credential(s, &plan.principal, id)?;
+            }
+            for code in &plan.codes {
+                seed_code(s, code);
+            }
+            let mut other = SessionRow {
+                scope: Some(SessionScope::Standard),
+                ..SessionRow::new(Some(plan.principal.clone()), 0, i64::MAX)
+            };
+            other.clients.push(plan.other_client.clone());
+            s.sessions
+                .insert(sha256_session(&plan.other_session), other);
+            Ok(())
+        })
+    }
+}
+
+impl recovery_flow::RecoveryFlowInterruptedComplete for MemoryStore {
+    async fn complete_recovery_interrupted(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+        at: recovery_flow::CompleteInjection,
+    ) -> Result<(), StoreError> {
+        use RecoveryCompleteInjection as P;
+        use recovery_flow::CompleteInjection as C;
+        let at = match at {
+            C::AfterMarkUsed => P::AfterMarkUsed,
+            C::AfterRevokeCredentials => P::AfterRevokeCredentials,
+            C::AfterRegisterCredential => P::AfterRegisterCredential,
+            C::AfterRevokeCodes => P::AfterRevokeCodes,
+            C::AfterReissueCodes => P::AfterReissueCodes,
+            C::AfterRevocation => P::AfterRevocation,
+            C::BeforeCommit => P::BeforeCommit,
+        };
+        self.finish_recovery(completion, Some(at))
+    }
+}
+
+impl recovery_flow::RecoveryFlowInterruptedStart for MemoryStore {
+    async fn start_recovery_interrupted(
+        &self,
+        start: Recorded<RecoveryStart>,
+        at: recovery_flow::StartInjection,
+    ) -> Result<(), StoreError> {
+        let at = match at {
+            recovery_flow::StartInjection::AfterConsume => RecoveryStartInjection::AfterConsume,
+            recovery_flow::StartInjection::AfterIssueSession => {
+                RecoveryStartInjection::AfterSession
+            }
+            recovery_flow::StartInjection::BeforeCommit => RecoveryStartInjection::BeforeCommit,
+        };
+        self.begin_recovery(start, Some(at))
+    }
+}
+
+impl recovery_flow::RecoveryFlowReadBack for MemoryStore {
+    async fn observe_recovery(
+        &self,
+        principal: &fandhe_auth_core::db_contract::PrincipalId,
+    ) -> Result<recovery_flow::RecoveryObservation, StoreError> {
+        let state = self.lock()?;
+        let own = || {
+            state
+                .credentials
+                .iter()
+                .filter(|c| c.principal == *principal)
+        };
+        let (unused_codes, consumed_codes, revoked_codes) = code_counts(&state, principal);
+        let active = |recovery: bool| {
+            state
+                .sessions
+                .values()
+                .filter(|r| {
+                    r.principal.as_ref() == Some(principal)
+                        && r.revoked_at_ms.is_none()
+                        && (r.scope == Some(SessionScope::RecoveryPasskeyRegistration)) == recovery
+                })
+                .count()
+        };
+        Ok(recovery_flow::RecoveryObservation {
+            valid_credentials: own().filter(|c| c.revoked_at_ms.is_none()).count(),
+            credential_rows: own().count(),
+            unused_codes,
+            consumed_codes,
+            revoked_codes,
+            active_other_sessions: active(false),
+            active_recovery_sessions: active(true),
+            notices: state.notices.len(),
+            records: state.changes.len(),
+        })
+    }
+}
+
+// AUDB-54・THRT-25: 復旧のスコープでないセッションと、別の本人の復旧セッションでは完了できず、何も変えない。
+#[test]
+fn audb_54_only_the_own_recovery_session_completes() {
+    let store = MemoryStore::new();
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let other = PrincipalId::new(vec![2]).unwrap();
+    let cases = [
+        (&owner, SessionScope::Standard),
+        (&other, SessionScope::RecoveryPasskeyRegistration),
+    ];
+    for (n, (holder, scope)) in (0u8..).zip(cases) {
+        let id = SessionId::new(format!("session-{n}")).unwrap();
+        let row = SessionRow {
+            scope: Some(scope),
+            ..SessionRow::new(Some(holder.clone()), 0, i64::MAX)
+        };
+        let key = sha256_session(&id);
+        store.lock().unwrap().sessions.insert(key, row);
+        let credential = NewCredential::new(owner.clone(), CredentialId::new(vec![n]).unwrap());
+        let code = NewRecoveryCode::new(
+            RecoveryCodeId::new(vec![n]).unwrap(),
+            SecretString::new("marker"),
+        )
+        .unwrap();
+        let completion = RecoveryCompletion::new(id, credential, vec![code], 1).unwrap();
+        let completion = Recorded::new(completion, ChangeKind::Revocation);
+        assert_eq!(
+            block_on(store.complete_recovery(completion)),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        );
+        let state = store.lock().unwrap();
+        assert!(state.credentials.is_empty() && state.changes.is_empty());
+        assert_eq!(state.sessions[&key].revoked_at_ms, None);
+    }
+}
+
+/// セッションと、そのセッションで交換した認可コード（発行物）を置き、コードを返す。
+fn issued_code(store: &MemoryStore, session: &SessionId, n: u8) -> AuthCodeValue {
+    let value = AuthCodeValue::new(SecretString::new(format!("code-{n}"))).unwrap();
+    let client = AuthCodeClientId::new(vec![n]).unwrap();
+    let uri = AuthCodeRedirectUri::new("https://rp.example.test/cb".to_owned()).unwrap();
+    let pkce = PkceS256Challenge::new(&[n; 32]).unwrap();
+    let grant = AuthCodeGrant::new(
+        AuthCodeGrantId::new(vec![n]).unwrap(),
+        client.clone(),
+        uri.clone(),
+        pkce.clone(),
+        AuthCodeScope::new(["openid".to_owned()]).unwrap(),
+        0,
+    );
+    let binding = AuthCodeBinding::new(client, Some(uri), Some(pkce));
+    let code = NewAuthCode::new(value, grant, session.clone(), i64::MAX);
+    block_on(store.issue_auth_code(&code)).unwrap();
+    let issued = IssuedTokenSet::new(
+        SecretString::new(format!("issued-{n}")),
+        AccessTokenJti::new(vec![n; 32]).unwrap(),
+        i64::MAX,
+        i64::MAX,
+    )
+    .unwrap();
+    let records = Recorded::new(&issued, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
+    block_on(store.exchange_auth_code(code.value(), &binding, 0, records)).unwrap();
+    AuthCodeValue::new(SecretString::new(format!("code-{n}"))).unwrap()
+}
+
+fn refresh(name: &str) -> NewRefresh {
+    let jti = RefreshJti::new(name.as_bytes().to_vec()).unwrap();
+    NewRefresh::new(jti, SecretString::new(name), i64::MAX).unwrap()
+}
+
+fn rotate(store: &MemoryStore, name: &str) -> Result<RefreshRotationOutcome, StoreError> {
+    let presented = PresentedRefresh::new(SecretString::new(name)).unwrap();
+    let change = RefreshRotation::new(presented, refresh(&format!("{name}-next")), 2).unwrap();
+    let records = Recorded::new(change, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
+    block_on(store.rotate_refresh(records))
+}
+
+// AUDB-54・AUDB-18: 復旧の完了は、本人のセッションの系列・エージェントの登録と系列・交換の発行物を切り、別の本人のものは残す。
+#[test]
+fn audb_54_completion_cuts_lineages_agents_and_issued_tokens() {
+    let store = MemoryStore::new();
+    let people = [(1u8, "own"), (2u8, "kept")];
+    let mut codes = Vec::new();
+    for (n, who) in people {
+        let principal = PrincipalId::new(vec![n]).unwrap();
+        let session = SessionId::new(format!("session-{who}")).unwrap();
+        let row = SessionRow {
+            scope: Some(SessionScope::Standard),
+            ..SessionRow::new(Some(principal.clone()), 0, i64::MAX)
+        };
+        let key = sha256_session(&session);
+        let first = refresh(&format!("session-refresh-{who}"));
+        store
+            .atomically(|s| {
+                s.sessions.insert(key, row);
+                add_lineage(s, LineageOwner::Session(key), &first)
+            })
+            .unwrap();
+        codes.push(issued_code(&store, &session, n));
+        let agent = AgentRegistrationId::new(vec![n; 16]).unwrap();
+        block_on(store.seed_agent(&agent, &principal)).unwrap();
+        let first = refresh(&format!("agent-refresh-{who}"));
+        block_on(store.seed_agent_refresh(&agent, &first)).unwrap();
+    }
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let recovery = SessionId::new("recovery".to_owned()).unwrap();
+    let row = SessionRow {
+        scope: Some(SessionScope::RecoveryPasskeyRegistration),
+        ..SessionRow::new(Some(owner.clone()), 0, i64::MAX)
+    };
+    let key = sha256_session(&recovery);
+    store.lock().unwrap().sessions.insert(key, row);
+
+    let credential = NewCredential::new(owner, CredentialId::new(vec![9]).unwrap());
+    let new_code = NewRecoveryCode::new(
+        RecoveryCodeId::new(vec![9]).unwrap(),
+        SecretString::new("marker"),
+    )
+    .unwrap();
+    let completion = RecoveryCompletion::new(recovery, credential, vec![new_code], 1).unwrap();
+    let completion =
+        Recorded::new(completion, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
+    assert_eq!(block_on(store.complete_recovery(completion)), Ok(()));
+
+    let revoked = |name: &str| {
+        let jti = RefreshJti::new(name.as_bytes().to_vec()).unwrap();
+        block_on(store.count_refresh_effects(&[jti], 2))
+            .unwrap()
+            .revoked_records
+    };
+    for (who, cut) in [("own", true), ("kept", false)] {
+        for kind in ["session-refresh", "agent-refresh"] {
+            let name = format!("{kind}-{who}");
+            assert_eq!(revoked(&name), usize::from(cut), "{name}");
+            let expected = if cut {
+                Err(StoreError::Rejected(Rejection::Expired))
+            } else {
+                Ok(RefreshRotationOutcome::Rotated)
+            };
+            assert_eq!(rotate(&store, &name), expected, "{name}");
+        }
+    }
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let records = block_on(store.count_recovery_records(&owner)).unwrap();
+    assert_eq!((records.issuance, records.revocation), (1, 1));
+    let live = |code| block_on(store.count_issued(code)).unwrap().live_refresh;
+    assert_eq!((live(&codes[0]), live(&codes[1])), (0, 1));
+    let state = store.lock().unwrap();
+    for (n, cut) in [(1u8, true), (2, false)] {
+        let agent = AgentRegistrationId::new(vec![n; 16]).unwrap();
+        assert_eq!(state.agents[&agent].revoked_at_ms.is_some(), cut);
+    }
+}
+
+#[test]
+fn audb_54_recovery_start() {
+    run_table(recovery_flow::start_cases());
+}
+
+#[test]
+fn audb_54_recovery_complete() {
+    run_table(recovery_flow::cases());
+}
+
+#[test]
+fn audb_54_recovery_race() {
+    run_table(recovery_flow::race_cases());
+}

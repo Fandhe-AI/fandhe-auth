@@ -152,8 +152,8 @@ Host と DB・stub の結線は未実施。minimal-host の側からは stub・`
 | `Clock` の trait の実装が無い | #5234 |
 | `AuthEventSink` を本体の判定に通す試験が無い（`AuthEvent` を core の外で作れない） | 追跡先なし（人の確認待ち） |
 | 設定の検査による起動の拒否（`HOST-17`）が無い | #5294・#5295（core の側。minimal-host への結線の追跡先なし） |
-| `MemoryStore` の未実装の操作。`memory_store.rs` の冒頭の一覧は一度だけの消費・原子性の操作だけで、ほかは `memory_store/` の各 module の冒頭を見る（`identity.rs` は資格情報・連絡先・role・外部の本人の連結・pairwise ID の登録・更新・参照も `Err(StoreError::Unknown)`） | 最初の passkey の許可の 3 操作（trait の既定の実装のまま）は追跡先なし（人の確認待ち。`TASK-796`〔#5604〕は閉じていて、そのメモリ実装は `crates/db-tests/tests/enrollment_memory/`）。ほかは担当の段が未定（#5201） |
-| 契約テストは一部の表（認証セッション・refresh・失効と outbox・コード交換のセッションの有効性）だけで、`LIB-6` の全ての合格は示していない | #5201（担当の段は未定） |
+| `MemoryStore` の未実装の操作と、足した操作・流した表は `task-716-memory-rest.md`（#7769） | #7903・#7904・#7906・#7772 |
+| 契約テストは一部の表だけで、`LIB-6` の全ての合格は示していない（2026-12-25 に足した表は `task-716-memory-rest.md`） | #5201 は閉じた。残りは #7903・#7904・#7906 ほか |
 | 認証セッションの保存先の失敗の注入の口が無い | 追跡先なし（人の確認待ち） |
 | `it-harness` の Host の結線と 2 サービスの SSO の発行者の実体（`component.rs`・`sso.rs`・`docs/harness/integration.md`） | 追跡先なし（人の確認待ち。`TASK-10` の親 #89 は閉じている） |
 | `it-harness` の障害注入の Host への結線（`src/fault/`・`docs/harness/fault-injection.md`） | 追跡先なし（人の確認待ち） |
