@@ -2,7 +2,7 @@
 //!
 //! 読み方: 本体 4 crate（`core`・`secret`・`db-tests`・`client`）の `src/` の全 `.rs`（コメントを除く。`#[cfg(test)]` も数える）と `Cargo.toml` を、
 //! 規則 RL1〜RL8 で数える（0 件で合格）。RL1 待ち受け・RL2 シグナル・RL3 監視と更新時刻・RL4 再読み込みの名前・
-//! RL5 登録の `&mut self`・RL6 登録の内部の可変性とファイル・環境変数・RL7 `AuthConfig` の `&mut self`（空白・ライフタイム付きも。`auth_config.rs` と `auth_config/` 配下の本番ファイル）・RL8 監視系の直接の依存。
+//! RL5 登録の `&mut self`・RL6 登録の内部の可変性とファイル・環境変数・RL7 `AuthConfig`・`ValidConfig` の `&mut self`（空白・ライフタイム付きも。`auth_config.rs`・`auth_config/` 配下の本番ファイルの全体と、`core/src/` の本番ファイルの型名を含む `impl`）・RL8 監視系の直接の依存。
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。誤検出は語の一覧か名前を直して解く。
 //!
 //! 限界: 一覧に無い名前、マクロで組む名前、推移の依存（runtime・HTTP は `make lib-deps`）、組込み先の実行時の経路は見えない。
@@ -542,6 +542,8 @@ fn manifest_violations(name: &str, text: &str) -> Vec<String> {
     v
 }
 
+const CONFIG_TYPES: [&str; 2] = ["AuthConfig", "ValidConfig"];
+
 /// 走査の本体。`Err` は検査不能（錨や対象が無い）で、失敗として扱う。
 fn check(
     files: &[(String, String)],
@@ -649,6 +651,31 @@ fn check(
             );
         }
     }
+    // 置き場によらず、型名を含む `impl` も数える。型ごとに 1 件も無ければ検査不能。
+    for ty in CONFIG_TYPES {
+        let mut found = false;
+        for (name, t) in &texts {
+            if !name.starts_with("core/src/") || is_test_file(name) {
+                continue;
+            }
+            if let Ok(x) = mut_self_in_impls(prod_part(t), &[ty], "RL7", name) {
+                found = true;
+                // 値を消費する組み立て（`mut self`）は数えない。ファイル全体の走査と同じ行は重ねない。
+                let borrowed: Vec<String> = find_mut_self(prod_part(t))
+                    .into_iter()
+                    .map(|l| format!("RL7 {name}:{l}"))
+                    .collect();
+                for hit in x {
+                    if borrowed.contains(&hit) && !v.contains(&hit) {
+                        v.push(hit);
+                    }
+                }
+            }
+        }
+        if !found {
+            return Err(format!("型 {ty} の impl が無い"));
+        }
+    }
     for (name, text) in manifests {
         v.extend(manifest_violations(name, text));
     }
@@ -698,6 +725,7 @@ fn base() -> Inputs {
         REGISTRY_LOAD.into(),
         "impl LoadedRegistrations {\n    pub fn n(&self) {}\n}\n".into(),
     ));
+    files.push(("core/src/valid.rs".into(), "impl ValidConfig {}\n".into()));
     files.push((
         AUTH_CONFIG.into(),
         "impl AuthConfig {\n    pub fn with_x(mut self) -> Self { self }\n}\n".into(),
@@ -907,6 +935,22 @@ fn rl7_detects_mut_self_in_files_under_auth_config_dir() {
         "impl AuthConfig {\n    pub fn w(mut self) -> Self { self }\n    pub fn r(&self) {}\n}\n#[cfg(test)]\nmod t { fn s(&mut self) {} }\n",
     );
     assert!(ok.is_empty(), "{ok:?}");
+}
+
+#[test]
+fn rl7_detects_mut_self_in_config_impls_anywhere_in_core() {
+    for ty in ["AuthConfig", "ValidConfig"] {
+        let text = format!("impl {ty} {{\n    pub fn set(&mut self) {{}}\n}}\n");
+        let v = with_file("core/src/other.rs", &text);
+        assert_eq!(v, vec!["RL7 core/src/other.rs:2".to_string()]);
+    }
+}
+
+#[test]
+fn rl7_missing_config_impl_is_not_inspectable() {
+    let (mut files, manifests) = base();
+    files.retain(|(n, _)| n != "core/src/valid.rs");
+    assert!(check(&files, &manifests).is_err());
 }
 
 #[test]

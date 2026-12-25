@@ -3,6 +3,8 @@
 #![allow(dead_code)] // 統合試験ごとに使う補助が違う。
 
 pub mod deadlock_absorb;
+pub mod dump_lines;
+pub mod idle;
 pub mod issuance_double;
 #[cfg(unix)]
 pub mod issuance_resend_run;

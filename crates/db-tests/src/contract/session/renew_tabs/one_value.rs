@@ -1,6 +1,7 @@
 //! 競合の後に有効なセッション値がちょうど 1 つで、行が 1 件のままであることの判定（SESS-16。TASK-221 2/4）。
 //!
-//! 数えるのは各試行の両タブの完了の後で、競合の途中の一瞬の状態は測らない。遷移先は見ない。
+//! 数えるのは各試行の両タブの完了の後で、競合の途中の一瞬の状態は測らない。
+//! 遷移先は [`race_tabs_send_invalid_to_sign_in`](super::race_tabs_send_invalid_to_sign_in) が見る。
 //! `auth_time` はここでは判定せず、[`race_tabs_keep_confirmed_auth_time`](super::race_tabs_keep_confirmed_auth_time) が見る。
 //! 成功が 1 つである根拠は `renew_session_value` の契約（同じ旧い値の 2 回目は拒否）。
 //! 合格は `SESS-16` の確定にならない（ACPT-7）。失敗の理由は試行の番号・段の名前・件数だけ（SECR-23〜27）。
@@ -106,7 +107,7 @@ where
 }
 
 /// 提示値がこの本人の有効な値か。読めない・別の本人は 0 件と読まず誤りにする（AUDB-28）。
-async fn is_valid<S: SessionStore>(
+pub(super) async fn is_valid<S: SessionStore>(
     store: &S,
     value: &PresentedSession,
     principal: &PrincipalId,

@@ -1,6 +1,7 @@
 //! TASK-510 (2/8・3/8): 運用の試験（鍵の更新・復元・再起動・障害・監査）で使った秘密値が登録簿に入り、
 //! 運用の後の DB 全体のダンプに、生・base64・base64url・16 進のどの形でも一致しない（SECR-6・SECR-24・AAUD-30）。
 //! 4/8: KEK と DB パスワードは、全ての表の行に限った検査でも 0 件と種類・表の位置つきの検知を確かめる。
+//! 5/8: 運用の後の論理バックアップと、それを戻した DB のダンプが、元と同じ行を持つ（SECR-24）。
 //!
 //! 駆動部を通す試験は Docker が要るので `#[ignore]`（`make it-db`）。
 //! 参照実装・〔仮想〕の結果は確定に数えない（ACPT-7・CG-2）。失敗の文言は固定の語だけ（SECR-23）。
@@ -421,11 +422,13 @@ fn registry_survives_a_file_round_trip() {
 #[cfg(unix)]
 mod docker {
     use super::*;
+    use common::dump_lines::differing_lines;
+    use common::idle::wait_sessions_gone;
     use common::issuance_stop::run_issuance_child;
     use common::ops_registry::StageCounts;
     use common::ops_run::{connect, run_operations};
     use common::storage_dump::PER_KIND;
-    use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+    use fandhe_auth_it_harness::{Database, DatabaseConfig, DumpError, Harness, HarnessConfig};
     use sqlx::PgPool;
     use std::collections::BTreeSet;
 
@@ -482,11 +485,12 @@ mod docker {
         let db = Database::new(DatabaseConfig::new());
         let handle = db.endpoint_handle();
         let dump = db.dump_handle();
+        let backup = db.backup_handle();
         let running =
             Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
         let endpoint = handle.get().expect("endpoint");
 
-        let run = run_operations(handle, CHILD_NAME).await;
+        let run = run_operations(handle, &backup, CHILD_NAME).await;
 
         for stage in OpsStage::ALL {
             let kinds: HashSet<RegistryKind> = run
@@ -527,10 +531,29 @@ mod docker {
         pool.close().await;
         assert!(hidden == 0, "values outside the dumped rows: {hidden}");
 
-        // ダンプは停止の前に 1 回だけ取り、走査と陽性対照に同じバイト列を使う。
-        let (bytes, stopped) = running.stop_with(|| dump.plain_dump());
+        // ダンプとバックアップは停止の前に取る。走査と陽性対照は復元の前のダンプを使う。
+        let (taken, stopped) = running.stop_with(|| -> Result<_, DumpError> {
+            let bytes = dump.plain_dump()?;
+            let archive = backup.backup()?;
+            let text = backup.backup_text(&archive)?;
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(wait_sessions_gone(&endpoint));
+            });
+            backup.restore(&archive)?;
+            Ok((bytes, text, dump.plain_dump()?))
+        });
         stopped.expect("stops");
-        let bytes = bytes.expect("dump");
+        let (bytes, text, restored) = taken.expect("dump, backup and restore");
+
+        for other in [&text, &restored] {
+            assert!(
+                copied_tables(other) == catalog,
+                "tables differ from catalog"
+            );
+            assert_hashes_in_dump(&run.registry, other);
+        }
+        let differing = differing_lines(&bytes, &restored);
+        assert!(differing == 0, "restored dump differs: {differing} lines");
 
         let checked = scan_ops_dump(&run.registry, bytes.clone());
         println!("{}", checked.summary());
@@ -557,6 +580,12 @@ mod docker {
         }
 
         assert_kek_and_password_absent(&run.registry, &bytes, &catalog);
+    }
+
+    /// `COPY` の本体を持つ表の集合。
+    fn copied_tables(dump: &[u8]) -> BTreeSet<String> {
+        let rows = table_rows(dump).expect("copy blocks");
+        rows.into_iter().map(|t| t.0).collect()
     }
 
     /// システム以外のスキーマの通常の表（`schema.table`）。
