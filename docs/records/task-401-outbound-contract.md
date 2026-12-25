@@ -47,9 +47,9 @@
 
 ### 実行した確認
 
-2026-12-24〜25 に、`main`（`d2fa54fd`）を取り込んだ merge commit `a24ff521` で実行した（いずれも終了コード 0）。
+2026-12-25 に、`main`（`d2fa54fd`）を取り込み済みの commit `fcb016cd` で実行した（いずれも終了コード 0）。この後の commit は本節の文書の更新だけである。
 
-- `make fmt`・`make lint`・`make build`・`make test`（通過 6030・失敗 0）・`make check`・`make secret-scan`（0 件）
+- `make fmt`・`make lint`・`make build`・`make test`（通過 6034・失敗 0）・`make check`・`make secret-scan`（0 件）
 - `make lib-deps`（禁止の依存 0 件）。`core`・`secret`・`db-tests`・`client`・`plugin-oidc` の normal・build の依存木に `rustls` は 0 件
 - `make audit-fetch`・`make audit-run`（`result: ok`）。`rsa`・`openssl`・`native-tls`・`reqwest` は依存木にない
 - 契約テストと変異（`--test outbound_contract`）10 回と、クライアントに固有の試験 10 回で、失敗 0
