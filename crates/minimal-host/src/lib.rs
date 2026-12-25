@@ -30,6 +30,8 @@ pub use memory_store::recovery::{RecoveryStartInjection, ReissueInjection};
 pub use memory_store::redemption::{RedeemInjection, RedemptionEffects};
 pub use memory_store::refresh::{RefreshReuseEffects, RotateInjection};
 pub use memory_store::reinvitation::ReinvitationInjection;
+pub use memory_store::session_failure::{SessionOperation, SessionStoreFailure};
+pub use memory_store::session_value::{SessionRotateInjection, SessionWriteInjection};
 pub use memory_store::signing::SwitchInjection;
 pub use mock_plugin::{MockCompletion, MockPlugin};
 pub use ports::{
