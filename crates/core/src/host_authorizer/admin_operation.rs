@@ -95,7 +95,7 @@ fn refuse(reason: AdminOperationRefusal) -> AdminOperationRefused {
 ///
 /// 認可の拒否・応答なし・誤り、条件の欠けはどれも `effect` を呼ばず [`AdminOperationRefused`] になる。
 /// 認可の応答が無い間は `Pending` のまま進まない。
-pub(crate) async fn run_admin_operation<H, E>(
+pub(super) async fn run_admin_operation<H, E>(
     host: &H,
     op: AdminOperation,
     actor: &ActorId,

@@ -243,6 +243,24 @@ fn host_15_no_response_stays_pending_without_record() {
 }
 
 #[test]
+fn sink_no_response_keeps_refusal_pending() {
+    for (op, op_word) in OPS {
+        let cases = HOST_FAILURES
+            .map(|(host, reason)| (host, input(true, true, true, true), reason))
+            .into_iter()
+            .chain([(ALLOW, input(true, true, false, true), "not_confirmed")]);
+        for (host, approval, reason) in cases {
+            let run = run_once(host, Injected::NoResponse, op, approval);
+            assert!(run.result.is_none(), "拒否も許可も返らない");
+            assert_eq!((run.effects, run.clock_reads), (0, 1));
+            assert_eq!(run.events.len(), 1, "送り先には 1 回届いている");
+            let d = detail(&run.events[0]);
+            assert_eq!((d.operation(), d.reason_code()), (op_word, reason));
+        }
+    }
+}
+
+#[test]
 fn host_12_sink_failure_is_returned_and_does_not_change_outcome() {
     for error in [SinkError::Retryable, SinkError::Unknown, SinkError::Timeout] {
         for (op, op_word) in OPS {

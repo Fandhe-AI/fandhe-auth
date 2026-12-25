@@ -178,16 +178,20 @@
 ## 追記（2026-12-25。#7174。上の文は記録した時点のもので、書き換えない）
 
 拒否の理由の監査への受け渡し（`HOST-15`・`HOST-13`）は `crates/core/src/host_authorizer/audit.rs` の `run_admin_operation_recorded` に置いた。関門の拒否のときだけ `record_attempt` で 1 回送り、記録の成否は外向きの結果と分けて返す（`HOST-12`）。
-本番の呼び出し箇所はまだ無く（`TASK-263`）、`HOST-15` を満たしたとは数えない。公開の `authorize_admin_action` を crate の外から直接使った拒否は、この道では記録されない（この残りの追跡先は未定。TASK か Issue を足すかを決める人は利用者）。
+本番の呼び出し箇所はまだ無く（`TASK-263`）、`HOST-15` を満たしたとは数えない。公開の `authorize_admin_action` を crate の外から直接使った拒否は、この道では記録されない（追跡は #7881。口の形を決める人は利用者）。
 種別と語の扱いは `task-724-auth-event-sink.md` の同じ日の追記。
+
+下の表は、main の取り込み後に監査の指摘を直した作業ツリー（未コミット）で流した結果。
 
 | コマンド | 終了コード | 結果 |
 |---|---|---|
-| `cargo test -p fandhe-auth-core --locked --lib host_authorizer` | 0 | 103 passed・0 failed |
+| `cargo test --locked -p fandhe-auth-core` | 0 | 93 件の `test result` の合計で 3582 passed・0 failed・0 ignored |
+| `cargo test -p fandhe-auth-core --locked --lib host_authorizer` | 0 | 104 passed・0 failed |
 | `cargo test -p fandhe-auth-core --locked --doc` | 0 | 375 passed・0 failed |
-| `make build`・`make lint`・`make check` | 0 | 指摘 0 |
-| `make test` | 0 | 402 件の `test result` の合計で 6181 passed・0 failed |
-| `make pid-exits`・`make secret-scan` | 0 | 違反 0 |
+| `cargo fmt --check`・`cargo clippy --locked -p fandhe-auth-core --all-targets -- -D warnings` | 0 | 指摘 0 |
+| `make build`・`make lint`・`make check` | 0 | 失敗 0 |
+| `make test` | 0 | 402 件の `test result` の合計で 6210 passed・0 failed・281 ignored |
+| `make pid-exits`・`make core-calls`・`make secret-scan` | 0 | 違反 0（`core-calls` の `secret` の走査は情報扱いで、検査不能の表示がありゲート外） |
 | `make api-diff` | 2 | 未検証（`cargo-public-api` が無い） |
 
 ゲートの通過は「このコマンドがこの範囲で通った」証拠で、行の「確定」ではない（`ACPT-7`）。

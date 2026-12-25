@@ -151,6 +151,7 @@ pub(crate) struct AdminAuditDeps<'a, H, K> {
 /// - 前提は [`run_admin_operation`] と同じ。成功は記録しない（`HOST-11`）。
 /// - 拒否は、外向きの結果と記録の成否を分けた [`AttemptOutcome`] で返す。記録の失敗は結果を変えない（`HOST-12`・`THRT-25`）。
 /// - 認可の応答が無い間は `Pending` のままで、記録もしない。
+/// - 監査の送り先が応答しない間は、拒否も返らず `Pending` のまま。許可には変わらない。
 pub(crate) async fn run_admin_operation_recorded<H, K, E>(
     deps: &AdminAuditDeps<'_, H, K>,
     op: AdminOperation,
