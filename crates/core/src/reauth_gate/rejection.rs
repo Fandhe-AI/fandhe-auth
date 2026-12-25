@@ -11,7 +11,7 @@ use super::ReauthGateRefusal;
 const REAUTH_REQUIRED_STATUS: u16 = 403;
 const REAUTH_REQUIRED_CODE: &str = "reauth_required";
 
-/// 関門の外向きの拒否。作る道は [`ReauthGateRefusal::fold`] だけ。
+/// 関門の外向きの拒否。`ReauthRequired` の中身を作る道は [`ReauthGateRefusal::fold`] だけ。
 ///
 /// `ReauthRequired` 以外の拒否に、専用のコード（`reauth_required`）を使わない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
