@@ -1,4 +1,4 @@
-//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`、TASK-751 4/8 の `IdentityLinkStore`、TASK-758 1/6 の `EnrollmentStore`、TASK-707 1/8 の `PairwiseIdStore`）が crate の外から使える（AUDB-1）。
+//! TASK-584 2/8: 14 の領域の trait（と TASK-800 2/6 の `ExternalStore`、TASK-609 3/8 の `PendingAuthzStore`、TASK-751 4/8 の `IdentityLinkStore`、TASK-758 1/6 の `EnrollmentStore`、TASK-707 1/8 の `PairwiseIdStore`、TASK-616 1/8 の `TombstoneLedger`・`LedgerApplicationStore`〔AUDB-68〕）が crate の外から使える（AUDB-1）。
 
 use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::signing_alg::SigningAlg;
@@ -566,6 +566,41 @@ impl PairwiseIdStore for Unit {
     }
 }
 
+impl TombstoneLedger for Unit {
+    fn append_ledger_entry(
+        &self,
+        _: &NewLedgerEntry,
+    ) -> impl std::future::Future<Output = Result<LedgerSeq, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn last_ledger_seq(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn read_ledger_records_after(
+        &self,
+        _: Option<LedgerSeq>,
+        _: std::num::NonZeroU32,
+    ) -> impl std::future::Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl LedgerApplicationStore for Unit {
+    fn applied_ledger_seq(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn reapply_ledger_records(
+        &self,
+        _: &LedgerReapplyBatch,
+    ) -> impl std::future::Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 fn assert_all<
     T: PrincipalStore
         + CredentialStore
@@ -586,7 +621,9 @@ fn assert_all<
         + IdentityLinkStore
         + EnrollmentStore
         + PairwiseIdStore
-        + RecoveryFlowStore,
+        + RecoveryFlowStore
+        + TombstoneLedger
+        + LedgerApplicationStore,
 >() {
 }
 

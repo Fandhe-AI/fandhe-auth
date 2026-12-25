@@ -53,6 +53,8 @@ impl OutboundHttp for EmbeddingAdapter {
 #[derive(Clone, Copy)]
 enum Mutation {
     IgnoresTimeLimit,
+    UsesInitialTimeLimit,
+    FloorsAtInitialTimeLimit,
     TimeoutAsSuccess,
     TimeoutAsOtherKind,
     NeverResolves,
@@ -71,7 +73,9 @@ impl OutboundHttp for Mutant {
         match self.mutation {
             Mutation::NeverResolves => std::future::pending().await,
             Mutation::AlwaysTimeout => Err(OutboundError::Timeout),
-            Mutation::IgnoresTimeLimit => self.inner.send(req).await,
+            Mutation::IgnoresTimeLimit
+            | Mutation::UsesInitialTimeLimit
+            | Mutation::FloorsAtInitialTimeLimit => self.inner.send(req).await,
             Mutation::TimeoutAsSuccess => match self.inner.send(req).await {
                 Err(OutboundError::Timeout) => Ok(OutboundResponse::new(
                     200,
@@ -84,7 +88,7 @@ impl OutboundHttp for Mutant {
                 Err(OutboundError::Timeout) => Err(OutboundError::Unavailable),
                 other => other,
             },
-            // `inner` の打ち切り時間は半分にしてあり、2 回の合計が設定の時間になる。
+            // 短い設定のケースでは `inner` の打ち切り時間を半分にしてあり、2 回の合計が設定の時間になる。
             Mutation::ResendsOnTimeout => {
                 let again = OutboundRequest::new(OutboundMethod::Get, req.url().to_owned());
                 match self.inner.send(req).await {
@@ -105,7 +109,12 @@ fn run_mutant(mutation: Mutation) -> OutboundReport {
     block_on(run_outbound_contract(move |settings| {
         let settings = match mutation {
             Mutation::IgnoresTimeLimit => settings.clone().with_time_limit(Duration::from_secs(30)),
-            Mutation::ResendsOnTimeout => {
+            Mutation::UsesInitialTimeLimit => settings.clone().with_time_limit(INITIAL_TIME_LIMIT),
+            Mutation::FloorsAtInitialTimeLimit => settings
+                .clone()
+                .with_time_limit(settings.time_limit().max(INITIAL_TIME_LIMIT)),
+            // 長い設定のケースは半分にしない（応答の遅れと近くなり、結果が揺れる）。
+            Mutation::ResendsOnTimeout if settings.time_limit() < INITIAL_TIME_LIMIT => {
                 settings.clone().with_time_limit(settings.time_limit() / 2)
             }
             _ => settings.clone(),
@@ -133,7 +142,7 @@ fn expected(
 #[test]
 fn test_client_passes_every_case() {
     let report = block_on(run_outbound_contract(client));
-    assert_eq!((report.ran(), report.failures()), (4, &[][..]));
+    assert_eq!((report.ran(), report.failures()), (5, &[][..]));
 }
 
 #[test]
@@ -157,6 +166,33 @@ fn ignoring_the_time_limit_is_detected() {
     assert_eq!(
         run_mutant(Mutation::IgnoresTimeLimit).failures(),
         expected(&TIMEOUT_CASES, OutboundViolation::NotResolved)
+    );
+}
+
+/// `HOST-7` の (3)（TASK-401 1/8）: 渡された打ち切り時間に従う。
+#[test]
+fn cutting_at_the_initial_value_despite_a_longer_setting_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::UsesInitialTimeLimit).failures(),
+        [
+            (OutboundCase::SlowSuccess, OutboundViolation::Failed),
+            (
+                OutboundCase::SilentBeforeHandshake,
+                OutboundViolation::NotResolved
+            ),
+        ]
+    );
+}
+
+/// `HOST-7` の (3)（TASK-401 1/8）: 初期値より短い設定にも従う。
+#[test]
+fn flooring_at_the_initial_value_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::FloorsAtInitialTimeLimit).failures(),
+        expected(
+            &[OutboundCase::SilentBeforeHandshake],
+            OutboundViolation::NotResolved
+        )
     );
 }
 
@@ -184,13 +220,14 @@ fn never_resolving_is_detected() {
         .filter(|(_, v)| *v == OutboundViolation::NotResolved)
         .map(|(case, _)| *case)
         .collect();
-    assert_eq!(unresolved.len(), 4);
+    assert_eq!(unresolved.len(), 5);
 }
 
 #[test]
 fn always_timing_out_is_detected() {
     let failures = run_mutant(Mutation::AlwaysTimeout).failures().to_vec();
     assert!(failures.contains(&(OutboundCase::Success, OutboundViolation::Failed)));
+    assert!(failures.contains(&(OutboundCase::SlowSuccess, OutboundViolation::Failed)));
     for case in TIMEOUT_CASES {
         assert!(failures.contains(&(case, OutboundViolation::TimedOutTooEarly)));
     }
@@ -211,6 +248,9 @@ fn resending_on_timeout_is_detected() {
 fn rewriting_the_status_is_detected() {
     assert_eq!(
         run_mutant(Mutation::RewritesStatus).failures(),
-        expected(&[OutboundCase::Success], OutboundViolation::WrongStatus)
+        expected(
+            &[OutboundCase::Success, OutboundCase::SlowSuccess],
+            OutboundViolation::WrongStatus
+        )
     );
 }

@@ -101,6 +101,7 @@ impl TestOutboundClient {
         let address = self
             .settings
             .address_of(&encoded.host)
+            .filter(|address| address.port() == encoded.port)
             .ok_or(OutboundError::Unavailable)?;
         let name = ServerName::try_from(encoded.host.clone()).map_err(|_| OutboundError::Denied)?;
         let tls = Arc::clone(&self.tls);

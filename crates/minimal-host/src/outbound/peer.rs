@@ -27,6 +27,8 @@ const READ_LIMIT: Duration = Duration::from_secs(10);
 pub(super) enum Behavior {
     /// 要求を読み、この応答を返して閉じる。
     Answer(Vec<u8>),
+    /// 要求を読み、`delay` だけ待ってから、この応答を返して閉じる。
+    AnswerAfter { delay: Duration, response: Vec<u8> },
     /// 要求を読み、この応答を返して、`close_notify` を送らずに切る。
     /// 組み立てるのはクレート内の試験だけ。
     #[cfg_attr(not(test), expect(dead_code))]
@@ -173,6 +175,12 @@ fn serve(
         Behavior::SilentBeforeHandshake => {}
         Behavior::SilentAfterRequest => counters.hold(),
         Behavior::Answer(response) => secured.write_all(response)?,
+        Behavior::AnswerAfter { delay, response } => {
+            if !counters.pause(*delay) {
+                return Ok(());
+            }
+            secured.write_all(response)?;
+        }
         Behavior::CutWithoutCloseNotify(response) => {
             secured.write_all(response)?;
             return secured.flush();

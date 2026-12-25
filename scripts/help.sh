@@ -40,6 +40,7 @@ cat <<'EOF'
   secret-expose scripts/check-secret-expose.sh 秘密値の取り出し（expose・reveal 系）の呼び出し箇所が一覧と一致するかの照合（発見的。自己試験つき。検査のみ）
   set-cookie  scripts/check-set-cookie.sh    Set-Cookie を組み立てる箇所が認証 Cookie の発行と消去の部品の中だけかの走査（発見的。自己試験つき。検査のみ）
   console-iso scripts/check-console-iso.sh   console 固有の表・stub への依存と会話 session の識別子との混同が無い（0 件）ことの走査（TASK-239 1/4〜3/4・SESS-41・SESS-42。発見的。自己試験つき。検査のみ）
+  ops-impl    scripts/check-ops-impl.sh      運用の実装（配備・監視・SQL・常駐など）が本体の repo に無いことの走査（発見的。自己試験つき。検査のみ）
   no-vendored scripts/check-openssl-vendored.sh openssl-sys の vendored の検査（合否は本番メンバーの normal・build 依存で、既定 feature と PROD_FEATURES で明示した feature だけ。全 feature の走査は参考（警告）。静的リンクを強いる設定の検出を含む。検査のみ）
   ssl-roots   scripts/check-openssl-roots.sh openssl の逆依存の根が許可表（webauthn-rs 系の正確な名前）の中だけかの検査（直接の親の規則・openssl-sys も合否・来源は crates.io に限る・範囲は no-vendored の走査 A と同じ。許可表と読みは〔提案〕で暫定。自己試験つき。検査のみ）
   ssl-direct  scripts/check-openssl-direct.sh openssl の直接宣言（依存の表・別名 package・workspace.dependencies・patch・replace）が本番の Cargo.toml に 0 件かの検査（tomllib で構造として読み、cargo metadata の依存名も照合。試験専用メンバー・別 workspace は参考の警告。名前・節・規則は〔提案〕で暫定。自己試験つき。検査のみ）
@@ -56,6 +57,7 @@ cat <<'EOF'
   secret-impl scripts/check-secret-impl.sh   秘密値の型の実装の数の走査（合否は S1 がちょうど 1 件で crates/secret の下・S2 が 0 件。R1・R2 は参考。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）
   db-contract scripts/check-db-contract.sh   契約テストの本体の DB 固有の語（W1）・契約 trait の crate の SQL・ロック・誤りコード（W2）・汎用 CRUD の trait（G1〜G3）の走査（合否は W1・W2・G1〜G3 が 0 件。X1〜X3 は参考。自己試験つき。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）
   audit-ids   scripts/check-audit-ids.sh    監査の記録が持つ内部の ID（本人 ID・認証イベント ID）が、公開 API の戻り値（R1）・照会・エクスポートの口（R2）・カーソル（R3）に出ないことの走査（合否は R1〜R3 が 0 件。X2・試験専用メンバーは参考。自己試験つき。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）
+  pid-exits   scripts/check-principal-exits.sh 公開 API の戻り値に内部の本人 ID が出ないことの走査（TASK-791 1/4・CLM-42。発見的。自己試験つき。検査のみ。make check への結線は #5339）
   plugin-args scripts/check-plugin-args.sh   Plugin の引数が当該の接続と流れに限られることの走査（合否は P1〜P3。trait が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）
   method-add  scripts/check-method-addition.sh 方式の追加に検査表の行と契約テストの組が同時にそろうことの走査（合否は M0〜M4。表と組が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）
   audit-cfg   scripts/check-audit-config.sh fetch  cargo-audit が読む設定が無いこと（承認済みは無し）の検査。取得の前の段（CARGO_HOME は既定のみ。cargo-audit 0.22.2 の読み込み先。検査のみ）

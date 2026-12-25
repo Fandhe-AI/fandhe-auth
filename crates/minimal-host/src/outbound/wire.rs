@@ -1,8 +1,8 @@
 //! URL の解釈・要求の書き出し・応答の読み取り（HTTP/1.1。1 接続 1 要求）。
 //!
 //! 受けるのは `https` だけ。URL の空白・制御文字、ヘッダの値の CR・LF・NUL、長さや接続を指定する
-//! ヘッダは送らずに拒む。
-//! 応答は大きさに上限を置き、形が不正なら `InvalidResponse`。上限は試験の固定値で、要件の値ではない。
+//! ヘッダ、大きすぎる要求は送らずに拒む。
+//! 応答は大きさとヘッダの件数に上限を置き、形が不正なら `InvalidResponse`。上限は試験の固定値で、要件の値ではない。
 
 use std::io::{self, Read};
 use std::time::Instant;
@@ -14,6 +14,10 @@ use fandhe_auth_secret::SecretString;
 
 pub(super) const MAX_HEAD: usize = 16 * 1024;
 pub(super) const MAX_BODY: usize = 64 * 1024;
+/// 応答のヘッダの件数の上限。
+pub(super) const MAX_HEADERS: usize = 100;
+/// 要求全体（要求行・ヘッダ・本文）の上限。
+pub(super) const MAX_REQUEST: usize = 64 * 1024;
 
 /// 呼び出し側に指定させないヘッダ（長さと接続はここで決める）。
 const RESERVED: [&str; 4] = ["host", "content-length", "transfer-encoding", "connection"];
@@ -21,11 +25,14 @@ const RESERVED: [&str; 4] = ["host", "content-length", "transfer-encoding", "con
 /// 送る形にした要求。ヘッダの値と本文を含むので、全体を秘密値の型で持つ（`SECR-30`）。
 pub(super) struct Encoded {
     pub(super) host: String,
+    /// URL の port（省略は 443）。
+    pub(super) port: u16,
     pub(super) message: SecretString,
 }
 
 struct Target<'a> {
     host: &'a str,
+    port: u16,
     authority: &'a str,
     path_and_query: String,
 }
@@ -45,10 +52,12 @@ fn parse_url(url: &str) -> Option<Target<'_>> {
         && host
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
-    let port_ok = port.is_none_or(|p| {
-        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|p| p != 0)
-    });
-    if !host_ok || !port_ok {
+    let port = match port {
+        None => 443,
+        Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => p.parse::<u16>().ok()?,
+        Some(_) => return None,
+    };
+    if !host_ok || port == 0 {
         return None;
     }
     let path_and_query = if tail.starts_with('/') {
@@ -58,6 +67,7 @@ fn parse_url(url: &str) -> Option<Target<'_>> {
     };
     Some(Target {
         host,
+        port,
         authority,
         path_and_query,
     })
@@ -105,8 +115,12 @@ pub(super) fn encode(req: &OutboundRequest) -> Result<Encoded, OutboundError> {
     }
     message.push_str("\r\n");
     message.push_str(body.unwrap_or_default());
+    if message.len() > MAX_REQUEST {
+        return Err(OutboundError::Denied);
+    }
     Ok(Encoded {
         host: target.host.to_owned(),
+        port: target.port,
         message: SecretString::new(message),
     })
 }
@@ -149,6 +163,9 @@ fn parse_head(head: &[u8]) -> Option<Head> {
                 return None;
             }
             content_length = Some(value.parse().ok()?);
+        }
+        if headers.len() == MAX_HEADERS {
+            return None;
         }
         headers.push((name.to_owned(), SecretString::new(value)));
     }

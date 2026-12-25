@@ -59,6 +59,9 @@ impl OutboundSettings {
     }
 
     /// `host` の接続先を固定する（名前は大文字小文字を区別しない）。表に無い名前は DNS で引かない。
+    ///
+    /// [`TestOutboundClient`] は、URL の port（省略は 443）が `address` の port と違う要求を送らない。
+    /// 1 つの `host` に持てる接続先は 1 つで、後の指定が前の指定を置き換える。
     #[must_use]
     pub fn with_address(mut self, host: &str, address: SocketAddr) -> Self {
         self.addresses.insert(host.to_ascii_lowercase(), address);

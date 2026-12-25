@@ -362,3 +362,9 @@ static_mut       scan=1
 - 限界: 代表の取り消しと新しい要求の合流が続くと、30 秒以内に複数回取得しうる（1 要求 1 回までは守る）。
 - 経路へつなぐ前（#5716）に、組込み先の前段の試行の制限との分担を確かめる（Claude の案）。
 - キャッシュの分離・期限・取り直しの試験は `plugin-oidc/src/jwks/cache/tests.rs`〔モック〕。`PLG-21` は検討中のまま。
+
+## 追記 2026-12-24 組込み先の役の試験を core へ移した（#7793）
+
+上の節の `crates/plugin-oidc/tests/` のパスと件数は記録した時点のもの。利用者の決定（`D-2026-12-24-9` の (3)(g)。#7793）で、`mock_third_plugin.rs`・`third_plugin_no_core_branch.rs`・
+`support/mod.rs` を `crates/core/tests/` へ移した。走査の規則は変えていない。移した後の `scripts/check-plugin-args.sh` は違反 0 件・検査不能 1 件（P0）で終了コード 2。
+`PLG-20` は未検証のままで、ステータスは変えない。今後 `crates/plugin-*/` に組込み先の役をする試験を足すと、また P3 に当たる。

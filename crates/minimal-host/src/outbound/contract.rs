@@ -1,6 +1,6 @@
 //! `OutboundHttp` の契約テストの入口（`HOST-7`・`HOST-24`・`LIB-13`）。実装はファクトリで受ける。
 //!
-//! ケースの一覧はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答と打ち切りだけ。
+//! ケースの一覧はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答（遅れて届く形を含む）と打ち切りだけ。
 //! 報告に合否の bool は置かない（`AUDB-6` の向き）。違反は種別とケース名だけを持つ。
 //! 時間の値は試験の値で、`RVPG-48` の許容幅ではない。`poll` の中で塞ぎ続ける実装は検出できない。
 //! 〔モック〕の結果で、上の ID を満たした根拠にも確定にもしない（`ACPT-7`）。
@@ -16,15 +16,26 @@ use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
 };
 
-use super::OutboundSettings;
 use super::cert::TestCa;
 use super::peer::{Behavior, OK_RESPONSE, Peer};
+use super::{INITIAL_TIME_LIMIT, OutboundSettings};
 
 const HOST: &str = "peer.test";
-/// 打ち切りのケースで設定する時間。
+/// 握手の前に黙るケースで設定する時間。余裕を足しても初期値より短くし、初期値を下限にする実装を見つける。
+const HANDSHAKE_LIMIT: Duration = Duration::from_millis(500);
+/// そのケースの余裕。従う実装が遅い CI で揺れない幅を残す。
+const HANDSHAKE_MARGIN: Duration = Duration::from_secs(1);
+const _: () = assert!(
+    HANDSHAKE_LIMIT.as_millis() + HANDSHAKE_MARGIN.as_millis() < INITIAL_TIME_LIMIT.as_millis()
+);
+/// ほかの打ち切りのケースで設定する時間。
 const SHORT_LIMIT: Duration = Duration::from_secs(1);
 /// 正常のケースで設定する時間（遅い CI でも切れない幅）。
 const AMPLE_LIMIT: Duration = Duration::from_secs(5);
+/// 初期値より長い打ち切り時間のケースで設定する時間。
+const LONG_LIMIT: Duration = Duration::from_secs(6);
+/// そのケースで受け口が応答を遅らせる時間。初期値で切る実装は落ち、従う実装には 3 秒の余裕がある。
+const LATE_ANSWER: Duration = INITIAL_TIME_LIMIT.saturating_add(Duration::from_secs(1));
 /// 打ち切り時間を超えてから「解決しない」とするまでの余裕。
 const MARGIN: Duration = Duration::from_secs(2);
 /// 小刻みの応答の間隔。打ち切り時間より短く、16 回の合計は見張りの時間を超える。
@@ -36,6 +47,8 @@ const DRIP_INTERVAL: Duration = Duration::from_millis(250);
 pub enum OutboundCase {
     /// 正常な受け口。200 が返り、要求は 1 件。
     Success,
+    /// 初期値より長い打ち切り時間を設定し、初期値を過ぎてから応答する受け口。200 が返り、要求は 1 件。
+    SlowSuccess,
     /// 握手の前に黙る受け口。`Timeout` で、要求は 0 件。
     SilentBeforeHandshake,
     /// 要求の後に黙る受け口。`Timeout` で、要求は 1 件（自動の再送なし）。
@@ -44,8 +57,9 @@ pub enum OutboundCase {
     Drip,
 }
 
-const CASES: [OutboundCase; 4] = [
+const CASES: [OutboundCase; 5] = [
     OutboundCase::Success,
+    OutboundCase::SlowSuccess,
     OutboundCase::SilentBeforeHandshake,
     OutboundCase::SilentAfterRequest,
     OutboundCase::Drip,
@@ -140,7 +154,14 @@ where
 {
     let (behavior, limit) = match case {
         OutboundCase::Success => (Behavior::Answer(OK_RESPONSE.to_vec()), AMPLE_LIMIT),
-        OutboundCase::SilentBeforeHandshake => (Behavior::SilentBeforeHandshake, SHORT_LIMIT),
+        OutboundCase::SlowSuccess => (
+            Behavior::AnswerAfter {
+                delay: LATE_ANSWER,
+                response: OK_RESPONSE.to_vec(),
+            },
+            LONG_LIMIT,
+        ),
+        OutboundCase::SilentBeforeHandshake => (Behavior::SilentBeforeHandshake, HANDSHAKE_LIMIT),
         OutboundCase::SilentAfterRequest => (Behavior::SilentAfterRequest, SHORT_LIMIT),
         OutboundCase::Drip => (
             Behavior::Drip {
@@ -162,13 +183,20 @@ where
     let url = format!("https://{HOST}:{}/contract", peer.address().port());
     let request = OutboundRequest::new(OutboundMethod::Get, url);
     let started = Instant::now();
-    let outcome = within(limit + MARGIN, client.send(request)).await;
+    let margin = if case == OutboundCase::SilentBeforeHandshake {
+        HANDSHAKE_MARGIN
+    } else {
+        MARGIN
+    };
+    let outcome = within(limit + margin, client.send(request)).await;
     let elapsed = started.elapsed();
 
     let mut violations = Vec::new();
     violations.extend(judge(case, outcome, elapsed, limit));
     let requests = match case {
-        OutboundCase::Success | OutboundCase::SilentAfterRequest => Some(1),
+        OutboundCase::Success | OutboundCase::SlowSuccess | OutboundCase::SilentAfterRequest => {
+            Some(1)
+        }
         OutboundCase::SilentBeforeHandshake => Some(0),
         OutboundCase::Drip => None,
     };
@@ -187,7 +215,7 @@ fn judge(
     let Some(outcome) = outcome else {
         return Some(OutboundViolation::NotResolved);
     };
-    if case == OutboundCase::Success {
+    if matches!(case, OutboundCase::Success | OutboundCase::SlowSuccess) {
         return match outcome {
             Ok(response) if response.status() == 200 => None,
             Ok(_) => Some(OutboundViolation::WrongStatus),
@@ -212,7 +240,8 @@ async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Option<T
     let mut watched = false;
     std::future::poll_fn(move |cx: &mut Context<'_>| {
         if let Poll::Ready(value) = Pin::new(&mut future).poll(cx) {
-            return Poll::Ready(Some(value));
+            // 見張りの起動が遅れても、期限の後の解決は数えない。
+            return Poll::Ready((Instant::now() < until).then_some(value));
         }
         if Instant::now() >= until {
             return Poll::Ready(None);
