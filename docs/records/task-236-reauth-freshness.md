@@ -120,3 +120,33 @@
 - 鮮度の判定から書き込みまでの間にセッションが失効する隙間（#1711）。
 
 `SESS-13`・`SESS-38`・`SESS-39`・`SESS-40`・`SESS-45`・`IDLK-24` のステータスと確定の範囲は変えていない（`ACPT-7`）。
+
+## 8. 3/8（#1710）の記録（2026-12-25 追記。上の文は記録した時点のもので、書き換えない）
+
+- 足した仮の名前（人の確認待ち。`LIB-15` は未判定）: `reauth_gate::rejection`・`ReauthGateRejection`・`ReauthRequired`・`ReauthGateRefusal::fold`。crate 内に置き、公開 API は変えていない。
+
+| 内部の理由（`ReauthGateRefusal`） | 外向き（`ReauthGateRejection`） |
+| --- | --- |
+| `ReauthRequired`（窓切れ・起点なし・起点が未来） | `ReauthRequired` |
+| `SessionInvalid`（未提示・未知・失効・復旧・スコープ未保存） | `SessionInvalid` |
+| `SessionStore` | `Unavailable` |
+| `WindowInvalid` | `Unavailable` |
+
+- `SessionStore`・`WindowInvalid` を `Unavailable` にまとめるのは Claude の案。再認証で直らない拒否に再認証を促さないため。
+- 専用のエラーは重要な操作とエージェントの承認（`SESS-47`）で使う。閉じた一覧ではない（Claude の読み。#1710 の補足・#7892）。復旧とスコープ未保存は「セッションが無効」のまま。API Key の発行・失効は使わず、外向きは 1 種類のまま（`D-2026-12-25-3` の (3)(c)(d)・#7856）。
+- 専用のエラーで認証セッションは失効させない。本番の呼び出しはまだ無い（配線は #1711）。
+
+### 仮の値を直す箇所（8/8・#1715 の入力）
+
+- `crates/core/src/reauth_gate/rejection.rs` の定数 `REAUTH_REQUIRED_STATUS`（403）・`REAUTH_REQUIRED_CODE`（`reauth_required`）。
+- その値を照合する `crates/core/src/reauth_gate/tests.rs` の試験。
+- 監査の理由コードの `reauth_required`（`api_key/audit.rs`・`host_authorizer/audit.rs`）は同じ綴りの別物で、連動して直さない。
+
+### 未決（決める人は利用者）
+
+- `SessionInvalid`・`Unavailable` の状態コードとコード。
+- `WindowInvalid` の外向きの種類。
+- 「最初の登録が要る」との区別（`IDLK-24`。4/8 の配線の前に要る）。
+- 管理者の操作（`HumanApprovalRefusal::ReauthRequired`。`HOST-15`）で専用のエラーを使うか。
+
+`SESS-38`・`SESS-45`・`SESS-47` のステータスと確定の範囲は変えていない。試験は〔モック〕で、行を満たしたことにしない（`ACPT-7`）。
