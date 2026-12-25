@@ -43,7 +43,7 @@ fn seq_starts_at_one_and_is_ordered() {
 #[test]
 fn batch_and_report_are_usable_from_outside() {
     assert!(
-        LedgerReapplyBatch::new(Vec::new())
+        LedgerReapplyBatch::new(None, Vec::new())
             .unwrap()
             .records()
             .is_empty()

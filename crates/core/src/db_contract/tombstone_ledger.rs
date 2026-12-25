@@ -58,6 +58,11 @@ impl LedgerSeq {
 /// }
 /// assert_eq!(f(K::CredentialRemoval), 1);
 /// ```
+///
+/// 残り（`AUDB-68` の (e) の 2 つの記録の種類はまだ無い）:
+///
+/// - 「印」（`AUDB-70`）: TODO(#1556)
+/// - 直前のクライアントの登録の記録: TODO(#862)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LedgerEntryKind {
@@ -94,6 +99,10 @@ pub enum LedgerEntryKind {
 /// 追記する 1 件。
 ///
 /// actor の無い記録を追記できる口を公開しないため、crate の外から作れる構築子はまだ無い（fail-closed）。
+///
+/// 残り: actor・対象の ID・書いたサービスの起動ごとの ID（`D-2026-12-12-17`）の欄と、公開の構築子はまだ無い。
+/// [`LedgerRecord`] も同じで、構築子が無い間、外の crate の
+/// [`TombstoneLedger::read_ledger_records_after`] は空の並びしか返せない。TODO(#864)
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::{LedgerEntryKind, NewLedgerEntry};
@@ -151,22 +160,33 @@ impl LedgerRecord {
     }
 }
 
-/// 再適用に渡す記録の並び。番号は狭義の昇順（重複・逆順は作れない）。空は可。
+/// 再適用に渡す、読み始めの位置（`after`）と記録の並び。番号は `after` より後で狭義の昇順。空の並びは可。
 ///
-/// 昇順は抜けが無いことを意味しない。欠番を許すので、型も並びだけを受ける実装も欠番と抜けを区別できない。
-/// 抜かさずに渡すのは呼び出し元の義務（[`LedgerApplicationStore::reapply_ledger_records`]）。
+/// 昇順は抜けが無いことを意味しない。欠番を許す（`D-2026-10-30-3`。`Q-2026-10-30-21`）ので、欠番と抜けは区別できない。
+/// 渡した `after` が読み取りに使った値かも、型では確かめられない。`after` をそのまま渡して抜かさず渡すのは
+/// 呼び出し元の義務（[`LedgerApplicationStore::reapply_ledger_records`]）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerReapplyBatch {
+    after: Option<LedgerSeq>,
     records: Vec<LedgerRecord>,
 }
 
 impl LedgerReapplyBatch {
-    /// 番号が狭義の昇順でなければ `None`。
-    pub fn new(records: Vec<LedgerRecord>) -> Option<Self> {
-        records
+    /// `after` は記録を読んだときの [`TombstoneLedger::read_ledger_records_after`] の `after`（`None` は先頭から）。
+    ///
+    /// 番号が狭義の昇順でないか、`after` 以下の番号があれば `None`。
+    pub fn new(after: Option<LedgerSeq>, records: Vec<LedgerRecord>) -> Option<Self> {
+        let ascending = records
             .windows(2)
-            .all(|w| matches!(w, [a, b] if a.seq < b.seq))
-            .then_some(Self { records })
+            .all(|w| matches!(w, [a, b] if a.seq < b.seq));
+        // 昇順なので先頭だけを見れば足りる。
+        let past_after = records.first().is_none_or(|r| Some(r.seq) > after);
+        (ascending && past_after).then_some(Self { after, records })
+    }
+
+    /// 読み始めの位置。
+    pub fn after(&self) -> Option<LedgerSeq> {
+        self.after
     }
 
     /// 記録の並び。
@@ -240,8 +260,9 @@ impl LedgerReapplyReport {
 pub trait TombstoneLedger: Send + Sync {
     /// 1 件を採番して追記し、採番した番号を返す。
     ///
-    /// - 採番と追記は保存先の 1 つの原子的な操作。番号は単調に増えて重複せず、欠番は許す。追記済みの記録は変えない（AUDB-2）。
-    /// - 保存先の形は `docs/records/` の TASK-27 の記録のうち名前が `ledger-store-check.md` で終わるものの「利用者の決定」。
+    /// - 採番と追記は保存先の 1 つの原子的な操作。番号は単調に増えて重複せず、追記済みの記録は変えない（AUDB-2）。
+    /// - 欠番は許す（`D-2026-10-30-3`。`Q-2026-10-30-21`）。
+    /// - 保存先の形は `docs/records/` の TASK-27 の確かめの記録の「利用者の決定」を参照（spec への反映はまだ無い）。
     /// - 呼び出し元は `Ok` を得てから DB を更新し、`Err` なら DB を更新せず失敗を返す（ORST-9）。
     /// - `Unknown` は書けたと読まず、そのまま繰り返さない（AUDB-28）。
     fn append_ledger_entry(
@@ -290,6 +311,9 @@ pub trait TombstoneLedger: Send + Sync {
 /// struct Unit;
 /// impl LedgerApplicationStore for Unit {}
 /// ```
+///
+/// 残り: 通常の操作が適用済みの番号を進める口と、適用した番号を起動ごとの ID を添えて 1 件ずつ記録する形
+/// （`D-2026-12-12-17`）はまだ無い。TODO(#867)
 pub trait LedgerApplicationStore: Send + Sync {
     /// そこまでの全部が適用済みの最後の番号（単なる最大ではない）。減らない。失敗を `None` に倒さない。
     ///
@@ -301,13 +325,17 @@ pub trait LedgerApplicationStore: Send + Sync {
 
     /// 台帳の記録を DB に適用する。本人確認・復旧・権限は判断しない（ORST-13）。
     ///
+    /// - 適用と同じトランザクションで、適用済みの番号が [`LedgerReapplyBatch::after`] 以上であることを確かめる
+    ///   （`None` は最小）。満たさなければ何も適用せず、番号も進めず、`Err` を返す（fail-closed。DB が `after` より
+    ///   前に戻ると、間の失効・削除が抜けるため）。専用の分類はまだ無いので、分類できない失敗の
+    ///   [`StoreError::Unknown`] にする（AUDB-5。仮称。分類は TODO(#867)）。呼び出し元は適用済みの番号を取り直し、その位置から台帳を読み直す。
     /// - DB の更新と適用済みの番号の更新は 1 つのトランザクション（AUDB-68）。冪等で、同時に流しても二重に適用しない。
     /// - 同じ対象は番号が最大の記録に合わせ、削除は戻さない。より新しい番号が適用済みなら状態を戻さない（ORST-5）。
     /// - actor の無い記録は適用せず、番号を結果で返す。その番号を越えて進めるかは未決
     ///   （[`LedgerApplicationStore::applied_ledger_seq`]）。
-    /// - 前提: `batch` に渡すのは、適用済みの番号（かそれより前）を `after` にして
-    ///   [`TombstoneLedger::read_ledger_records_after`] で読んだ結果を、先頭も途中も抜かさないものに限る。
-    ///   実装と呼び出し元は、この前提を満たさない並びで適用済みの番号を進めない（抜けた失効・削除が再適用されなくなる）。
+    /// - 前提（呼び出し元の義務）: `batch` は、適用済みの番号（かそれより前）を `after` にして
+    ///   [`TombstoneLedger::read_ledger_records_after`] で読んだ結果を、同じ `after` で、先頭も途中も抜かさず渡したもの。
+    ///   実装は途中と先頭の抜けを検出できない。抜けたまま番号が進むと、抜けた失効・削除が再適用されなくなる。
     /// - 前提: 呼び出し元は、復元か書き込みの失敗かの判定の結果か、運用担当の記録を DB の外に固定するまで本操作を呼ばない
     ///   （手動でも自動でも。ORST-13・AUDB-70）。先に番号が進むと見分ける手掛かりが消え、古い許可が残ったまま発行が再開しうる。
     /// - 未決（決める人は利用者）: 業務側の記録を同じ単位で残す形（[`super::Recorded`] で受けるか。HOST-11）。
@@ -331,17 +359,28 @@ mod tests {
 
     #[test]
     fn batch_accepts_empty_and_strictly_ascending() {
-        assert!(LedgerReapplyBatch::new(Vec::new()).is_some());
-        let batch = LedgerReapplyBatch::new(vec![record(1), record(3), record(4)]).unwrap();
+        assert!(LedgerReapplyBatch::new(None, Vec::new()).is_some());
+        assert!(LedgerReapplyBatch::new(LedgerSeq::new(9), Vec::new()).is_some());
+        let batch = LedgerReapplyBatch::new(None, vec![record(1), record(3), record(4)]).unwrap();
+        assert_eq!(batch.after(), None);
         let seqs: Vec<i64> = batch.records().iter().map(|r| r.seq().get()).collect();
         assert_eq!(seqs, [1, 3, 4]);
     }
 
     #[test]
     fn batch_rejects_duplicate_and_descending() {
-        assert!(LedgerReapplyBatch::new(vec![record(2), record(2)]).is_none());
-        assert!(LedgerReapplyBatch::new(vec![record(3), record(2)]).is_none());
-        assert!(LedgerReapplyBatch::new(vec![record(1), record(3), record(2)]).is_none());
+        assert!(LedgerReapplyBatch::new(None, vec![record(2), record(2)]).is_none());
+        assert!(LedgerReapplyBatch::new(None, vec![record(3), record(2)]).is_none());
+        assert!(LedgerReapplyBatch::new(None, vec![record(1), record(3), record(2)]).is_none());
+    }
+
+    #[test]
+    fn batch_requires_records_after_the_read_position() {
+        let after = LedgerSeq::new(3);
+        assert!(LedgerReapplyBatch::new(after, vec![record(2), record(4)]).is_none());
+        assert!(LedgerReapplyBatch::new(after, vec![record(3), record(4)]).is_none());
+        let batch = LedgerReapplyBatch::new(after, vec![record(5)]).unwrap();
+        assert_eq!(batch.after(), after);
     }
 
     #[test]
