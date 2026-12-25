@@ -674,7 +674,7 @@ async fn session_list_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (3, 0));
+    assert_eq!((report.executed(), report.failed()), (4, 0));
 
     pool.close().await;
     running.stop().expect("stops");
