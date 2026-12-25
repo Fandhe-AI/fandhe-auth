@@ -1,6 +1,6 @@
 [package]
 name = "fandhe-auth-adapter-pg"
-description = "認可コードの発行・refresh の回転・credential 登録・WebAuthn の state・復旧コード消費・outbox の貸出・招待の消費・監査の追記・認証セッションの延長・失効・再認証・スコープ・本人の連絡先と role・再招待・復旧コードの再発行・外部ログインの進行中の状態の PostgreSQL 参照実装（試験専用。本番の DB 実装ではない）"
+description = "認可コードの発行・refresh の回転・credential 登録・WebAuthn の state・復旧コード消費・outbox の貸出・招待の消費・監査の追記・認証セッションの延長・失効・再認証・スコープ・本人の連絡先と role・再招待・復旧コードの再発行・外部ログインの進行中の状態・墓標の台帳の PostgreSQL 参照実装（試験専用。本番の DB 実装ではない）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
