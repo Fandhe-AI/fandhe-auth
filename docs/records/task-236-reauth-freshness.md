@@ -150,3 +150,41 @@
 - 管理者の操作（`HumanApprovalRefusal::ReauthRequired`。`HOST-15`）で専用のエラーを使うか。
 
 `SESS-38`・`SESS-45`・`SESS-47` のステータスと確定の範囲は変えていない。試験は〔モック〕で、行を満たしたことにしない（`ACPT-7`）。
+
+## 9. 4/8（#1711）の記録（2026-12-25 追記。上の文は記録した時点のもので、書き換えない）
+
+- 着手の伺いの答えは `D-2026-12-25-3` の (3)(a)。管理者の操作でも専用のエラーを使うことは `D-2026-12-25-5` の (3)(a)（8 章の未決の 4 つ目への答え）。この 2 つの決定は計画の段の記載によるもので、実装の段では原文を読み直していない（worktree に spec が無い）。この repo の `docs/spec` の pin は動かしていない。
+- 仮の名前（人の確認待ち。`LIB-15` は未判定）: `passkey_add`・`recovery_code_reissue`・`contact_change`・`invitation_issue` と各入口・要求・誤りの型、`ContactChange`・`ContactChangeEffect`。公開 API は変えていない。
+
+| 操作（`SESS-38`） | 入口 | 状態を変える側 |
+| --- | --- | --- |
+| passkey の追加 | `start_passkey_add`・`finish_passkey_add` | state の発行・消費と `register_credential` |
+| passkey の削除 | `delete_passkey_with_session`（誤りの型を `Gate` に直した） | `revoke_credential_with_notice` |
+| 復旧コードの発行 | `reissue_recovery_codes_with_session` | `reissue_recovery_codes` |
+| 連絡先の変更 | `change_contact_with_session` | `ContactChangeEffect`（契約は無い） |
+| 招待の発行 | `issue_invitation_with_session` | `AdminOperationEffect`（契約は無い） |
+
+- finish にも関門を置くのは Claude の案（credential が増えるのは finish のため。厳しい側）。
+- 招待は認可を鮮度より先に確定させ、権限の無い本人に再認証を促さない（Claude の案）。
+- 走査は `crates/core/tests/important_operation_gate_scan.rs`。呼び出しの有無と順序を見るだけで、鮮度の結果の使い方は各入口の単体試験が見る。`free_text_judgement_scan` の固定の表には、port の trait 2 つと `RecoveryCodeId` を足した。
+- `security-auditor` の監査は未実施（この段の実行環境に専門のサブエージェントが無い）。試験は〔モック〕で、行を満たしたことにしない。`SESS-38`・`SESS-45` のステータスと確定の範囲は変えていない（`ACPT-7`）。
+
+### 残り・申し送り（決める人は利用者）
+
+- 鮮度の判定から書き込みまでの間にセッションが失効する隙間（7 章で #1711 に置いた）は塞いでいない。保存の契約がセッションの有効性を条件に取らず、塞ぐには公開の契約の破壊的変更が要る。追跡先の TASK・Issue は無く（7 章で置いた #1711 は本段の Issue）、追跡先と扱いは人の判断が要る。起票には利用者の承認が要る。
+- passkey の追加の通知と記録が無い。`finish_passkey_add` は `register_credential` を呼ぶだけで、`passkey_added` の通知の記録（`LIFE-21`）と追加の記録（`AAUD-15`）を残さない（削除は `revoke_credential_with_notice` を使う）。本番の呼び出しは無く、本番の経路へつなぐ前に要る。追跡先は通知が `TASK-254`（#2498）、記録が `TASK-484`（#2451）と読む（Claude の読み）。公開の契約は変えていない。
+- 招待の発行の入口は、人の確認の入力のうち `human_session` を固定の `true` で渡す。`resolve_session` がスコープ Standard の本人のセッションだけを通すことに拠り、資格情報の種別は型で判別できない（`TASK-457`・`TASK-781`）。
+- 長すぎる窓は関門で拒否しない。`AuthConfig` の上限と入口の `window` は `TASK-237`（#1717）まで繋がらないので、本番の経路へつながない。
+- 「最初の登録が要る」と「再認証が要る」の区別（`IDLK-24`・`TASK-759`）は作っていない。本番の経路へつなぐ前に要る。
+- 連絡先の変更・招待の発行の保存は `TASK-253`・`TASK-560`・`TASK-245`。招待の `ResourceId` の中身は未決。
+- passkey の削除は `TASK-614` まで本番へつながない。招待以外の 4 操作の拒否の監査は置いていない。
+- `IDLK-5`・`IDLK-17` の外部 Identity の連結・解除は 5 操作に無く、配線していない。
+
+## 10. 5/8（#1712）の記録（2026-12-25 追記。上の文は記録した時点のもので、書き換えない）
+
+- 試験は `crates/core/src/reauth_gate/stale_session_tests.rs`（〔モック〕の保存先）。本番の完了の入口で作ったセッションを時間の経過で古くする。本番のコードと公開 API は変えていない。
+- 入口は 5 操作の 6 つ（9 章の表。passkey の追加は start と finish）。起点はログインの完了だけと、窓の内の再認証の後の 2 通り。判定の時刻は起点 + W・起点 + W + 1・絶対期限の 1 ms 前の 3 通り（時刻と W は試験の値で、要件の値ではない）。
+- 結果: 36 通りを各 100 回試し、成功 0 件、拒否は全て専用のエラーになる種類、拒否の後の状態（passkey・復旧コード・連絡先・招待・state の発行と消費・検証の呼び出し・セッションの認証の時刻とスコープ）の変化 0 件。
+- 空振りの防止: 同じセッションで 1 回拒否された後、本人の再認証の後に同じ要求が成功し、入口ごとに期待した項目だけが変わる。手元で連絡先の変更の関門を一時的に外すと、2 つの試験が失敗することを確かめた（変更はコミットしていない）。
+- この段で扱わないもの: 起点の無いセッションと窓の 1 ms 前の 100/100（#1713）、W の本番の値と設定の結線（`TASK-237`）、画面の誘導の材料（#1714）、状態コードと文字列の最終の値（#1715）。
+- `security-auditor` の監査は未実施（この段の実行環境に専門のサブエージェントが無い）。`SESS-38`・`SESS-45` のステータスと確定の範囲は変えておらず、行を満たしたことにしない（`ACPT-7`）。9 章の残りは変わらない。

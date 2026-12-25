@@ -1,4 +1,5 @@
 //! 招待の開始（`POST /invite/start`）を受ける試験用の受付（TASK-246 6/6。試験コードの中だけ。crate の公開 API にしない）。
+//! 台帳を渡して起動したときだけ、登録の options と完了の 2 経路も受ける（判定は `invite_finish.rs`）。
 //!
 //! 本番の受付ではない。loopback にだけ bind し、判定は引数で差し込む（段階 A は固定の応答、本体の判定は後続）。
 //! 招待の登録の画面は passkey の wasm を読む画面（`CSRF-29`）に当たるという読みで `connect-src 'self'` だけを足す。
@@ -15,6 +16,7 @@ use std::time::Instant;
 
 use fandhe_auth_secret::SecretString;
 
+use super::invite_finish::Ledger;
 use super::{HEADER_DEADLINE, MAX_HEADER_BYTES, SAFETY_HEADERS, Slot, host_is_exact};
 
 /// 本文の上限。試験の安全上の値。
@@ -38,7 +40,17 @@ pub struct InviteHost {
 }
 
 impl InviteHost {
+    /// 開始だけを受ける。登録の 2 経路は 404。
     pub fn start(decide: Decide) -> Self {
+        Self::serve(decide, None)
+    }
+
+    /// 開始の受理の後に、台帳の登録の options と完了も受ける。
+    pub fn start_with_registration(decide: Decide, ledger: Arc<Ledger>) -> Self {
+        Self::serve(decide, Some(ledger))
+    }
+
+    fn serve(decide: Decide, ledger: Option<Arc<Ledger>>) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let stop = Arc::new(AtomicBool::new(false));
@@ -54,7 +66,8 @@ impl InviteHost {
                         continue;
                     };
                     let (d, c) = (Arc::clone(&decide), Arc::clone(&c));
-                    std::thread::spawn(move || handle(s, port, slot, &*d, &c));
+                    let l = ledger.clone();
+                    std::thread::spawn(move || handle(s, port, slot, &*d, &c, l.as_deref()));
                 }
             }
         });
@@ -108,6 +121,12 @@ pub fn fresh_invite() -> SecretString {
     SecretString::new(b.iter().map(|x| format!("{x:02x}")).collect::<String>())
 }
 
+enum Route<'a> {
+    Start,
+    Options(&'a Ledger),
+    Finish(&'a Ledger),
+}
+
 fn header<'a>(head: &'a str, name: &str) -> Vec<&'a str> {
     head.split("\r\n")
         .skip(1)
@@ -137,6 +156,7 @@ fn handle(
     _slot: Slot,
     decide: &(dyn Fn(&SecretString) -> bool + Send + Sync),
     counts: &Counts,
+    ledger: Option<&Ledger>,
 ) {
     let deadline = Instant::now() + HEADER_DEADLINE;
     let mut buf = Vec::new();
@@ -177,9 +197,12 @@ fn handle(
             "<!doctype html><html><head><meta charset=\"utf-8\"><title>e2e</title></head><body>e2e</body></html>",
         );
     }
-    if path != "/invite/start" {
-        return respond(&mut s, "404 Not Found", "text/plain", "");
-    }
+    let route = match (path, ledger) {
+        ("/invite/start", _) => Route::Start,
+        ("/invite/register/options", Some(l)) => Route::Options(l),
+        ("/invite/register/finish", Some(l)) => Route::Finish(l),
+        _ => return respond(&mut s, "404 Not Found", "text/plain", ""),
+    };
     if method != "POST" {
         return respond(&mut s, "405 Method Not Allowed", "text/plain", "");
     }
@@ -209,25 +232,59 @@ fn handle(
         }
     }
     body.truncate(len);
+    let json = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    match route {
+        Route::Start => start_route(&mut s, json, decide, counts, ledger),
+        Route::Options(l) => match json.map(|_| l.issue()) {
+            None => respond(&mut s, "400 Bad Request", "text/plain", ""),
+            Some(None) => register_failed(&mut s),
+            Some(Some(options)) => respond(&mut s, "200 OK", "application/json", &options),
+        },
+        Route::Finish(l) => match json.map(|v| l.finish(&v, &own_origin)) {
+            None => respond(&mut s, "400 Bad Request", "text/plain", ""),
+            Some(false) => register_failed(&mut s),
+            Some(true) => respond(&mut s, "200 OK", "application/json", "{}"),
+        },
+    }
+}
+
+/// `THRT-25`: 登録の失敗は 1 種類で、理由を返さない（状態コードは試験用の仮の値）。
+fn register_failed(s: &mut TcpStream) {
+    respond(
+        s,
+        "401 Unauthorized",
+        "application/json",
+        "{\"error\":\"register_failed\"}",
+    );
+}
+
+fn start_route(
+    s: &mut TcpStream,
+    json: Option<serde_json::Value>,
+    decide: &(dyn Fn(&SecretString) -> bool + Send + Sync),
+    counts: &Counts,
+    ledger: Option<&Ledger>,
+) {
     // 招待の値は本文だけで受け、読んだ直後に SecretString へ入れる。
-    let invite = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| {
-            v.get("invite")
-                .and_then(|i| i.as_str().map(SecretString::new))
-        });
+    let invite = json.and_then(|v| {
+        v.get("invite")
+            .and_then(|i| i.as_str().map(SecretString::new))
+    });
     let Some(invite) = invite else {
-        return respond(&mut s, "400 Bad Request", "text/plain", "");
+        return respond(s, "400 Bad Request", "text/plain", "");
     };
     counts.decided.fetch_add(1, Ordering::SeqCst);
     if decide(&invite) {
         counts.accepted.fetch_add(1, Ordering::SeqCst);
-        respond(&mut s, "200 OK", "application/json", "{}");
+        if let Some(l) = ledger {
+            l.arm();
+        }
+        respond(s, "200 OK", "application/json", "{}");
     } else {
         counts.rejected.fetch_add(1, Ordering::SeqCst);
         // THRT-25: 外へ出す失敗は 1 種類で、理由を返さない。
         respond(
-            &mut s,
+            s,
             "401 Unauthorized",
             "application/json",
             "{\"error\":\"invite_invalid\"}",

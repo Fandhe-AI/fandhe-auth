@@ -73,6 +73,7 @@ mod binding;
     )
 )]
 mod finish;
+pub(crate) use finish::{RegistrationResponseRejection, RegistrationVerifyPort};
 
 use core::fmt;
 

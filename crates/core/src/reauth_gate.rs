@@ -5,6 +5,7 @@
 //! 復旧セッションと、スコープが未保存のセッションは通さない（`LIFE-29`・`AUDB-49`）。
 //! 外へ返す種類は [`rejection`] が持つ。
 //! 外部 IdP の step-up の検査（`external_login`）と承認の `recently_authenticated`（`TASK-238`）は別の判定。
+//! `SESS-38` の 5 操作の入口は `passkey_add`・`passkey_delete`・`recovery_code_reissue`・`contact_change`・`invitation_issue`。
 
 use core::fmt;
 use std::time::Duration;
@@ -39,7 +40,7 @@ impl fmt::Debug for SessionHolder {
 /// 関門の拒否の内部の理由。外向きには出さず、呼び出し側が監査の理由へ写す（`THRT-25`）。
 ///
 /// 専用のエラーを返す操作は [`ReauthGateRefusal::fold`] を通す。API Key の発行・失効は通さない。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReauthGateRefusal {
     SessionInvalid,
     SessionStore(StoreError),
@@ -132,5 +133,7 @@ pub(crate) mod rejection;
 
 #[cfg(test)]
 pub(crate) mod fake_tests;
+#[cfg(test)]
+mod stale_session_tests;
 #[cfg(test)]
 mod tests;
