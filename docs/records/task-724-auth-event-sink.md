@@ -159,7 +159,3 @@
 
 `session_not_human` は、末尾が会話の識別子の名前に当たる語を避けた（`make console-iso` の C2。走査は変えていない）。
 API Key の操作の拒否は `ApiKeyRejected` のままで、この種別を使わない。
-
-## 判定
-
-（人が記入する。）
