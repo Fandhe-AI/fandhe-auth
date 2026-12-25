@@ -256,6 +256,7 @@ fn assert_untouched(
 }
 
 // SESS-38・PKEY-26: 窓の内（端の 1 ms 前）は成功し、対象だけが有効から外れる（陽性対照）。
+// SESS-40（検討中）: ログインだけのセッション（再認証なし）でも、窓の内なら通る。
 #[test]
 fn a_recent_authentication_deletes_the_target_only() {
     let model = Model::default();
