@@ -22,6 +22,7 @@
 //! pairwise の `sub`・`sid` の保存の表と参照実装も同じ crate に置く（TASK-707 2/8・3/8。AUDB-72。
 //! 6 通りの契約テストは `tests/pairwise_id_contract_pg.rs`・`tests/pairwise_id_multiprocess_pg.rs`）。
 //! 墓標の台帳の参照実装（専用の関数の 1 文で採番して追記する）も同じ crate に置く（TASK-616 4/8。AUDB-68。検討中のまま）。
+//! 台帳の適用済みの番号の記録と再適用の参照実装も同じ crate に置く（TASK-616 5/8。AUDB-68。検討中のまま）。
 //! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-18・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-29・AUDB-48・AUDB-49・AUDB-50・AUDB-54・AUDB-55・AUDB-59・AUDB-68・AUDB-72・AUDB-73・AUDB-79 の確定にもならない（ACPT-7）。
 
 #![forbid(unsafe_code)]
@@ -34,6 +35,7 @@ mod enrollment;
 mod flow_state;
 mod invitation;
 mod issuance;
+mod ledger_application;
 mod pairwise_id;
 mod pending_authz;
 mod principal;
@@ -63,6 +65,7 @@ pub use flow_state::{
 pub use invitation::InvitationFault;
 pub use invitation::{PgInvitationStore, install_invitation_schema};
 pub use issuance::{PgIssuanceStore, install_issuance_schema};
+pub use ledger_application::{PgLedgerApplicationStore, install_ledger_application_schema};
 pub use pairwise_id::{PgPairwiseIdStore, install_pairwise_id_schema};
 pub use pending_authz::{PgPendingAuthzStore, install_pending_authz_schema};
 pub use principal::{PgPrincipalStore, install_principal_schema};
@@ -133,6 +136,10 @@ mod ddl_time_columns {
         invitation::CHANGE_RECORDS_SCHEMA,
         issuance::SCHEMA,
         issuance::RECORD_SCHEMA,
+        ledger_application::STATE_SCHEMA,
+        ledger_application::APPLIED_SCHEMA,
+        ledger_application::PRINCIPAL_SCHEMA,
+        ledger_application::CONNECTION_SCHEMA,
         pairwise_id::SUBS_SCHEMA,
         pairwise_id::SIDS_SCHEMA,
         pending_authz::SCHEMA,
