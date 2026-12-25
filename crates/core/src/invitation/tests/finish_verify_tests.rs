@@ -329,6 +329,31 @@ fn binding_and_invitation_rejections_keep_the_state() {
     assert!(flow.finish(ORIGIN, 1).is_ok());
 }
 
+// LIFE-9: 結び付けが無い要求は、照会を呼ばず state を消費しない。
+#[test]
+fn missing_binding_keeps_the_state() {
+    let flow = Flow::new(1);
+    let verifier = Verifier {
+        body: &flow.body,
+        origin: ORIGIN,
+        calls: &flow.verifies,
+    };
+    let result = block_on(verify_registration_finish(
+        &flow.states,
+        &flow.start,
+        &verifier,
+        Some(flow.id.clone()),
+        None,
+        flow.start.presented_invitation(),
+        1,
+    ));
+    let missing = RegisterFinishRejection::Binding(BindingRejectReason::Missing);
+    assert_eq!(result.err(), rejected(missing));
+    assert_eq!(flow.start.lookups(), 0);
+    flow.assert_untouched();
+    assert!(flow.finish(ORIGIN, 1).is_ok());
+}
+
 // AVLB-22・AUDB-28: 照会・state の store・確定の store の失敗は拒否に畳まず、再試行しない。
 #[test]
 fn failures_are_not_rejections() {

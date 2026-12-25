@@ -55,7 +55,7 @@
 
 ### 確かめたこと（2026-12-25）
 
-- `cargo test --locked -p fandhe-auth-core`: 成功 3592・失敗 0。`make lint`・`make check` は終了コード 0。
+- `cargo test --locked -p fandhe-auth-core`: 成功 3593・失敗 0。`make lint`・`make check` は終了コード 0。
 - 手の変異（戻し済み）: 消費の段を外す・口の結果を無視する・招待の一致の判定を外す・照合と消費の順を入れ替える。どれも対応する試験が落ちた。
 - DB・ブラウザ・実物の WebAuthn の検証は流していない。
 
@@ -76,3 +76,5 @@
 
 - 招待の一致を照会の結果で受ける形、招待の保存を組込み先の条件にすること（Claude の案）。
 - `HAPR-9` の走査に足した `RegistrationVerifyPort` の分類、`secret-expose-list.txt` に足した 1 行。
+- 計画の案は口に応答の関連型を置く形だったが、`HAPR-9` の走査が関連型を解けないため、応答は実装が持つ形にした（走査の規則は変えていない）。
+- 口の拒否の型の名前は `RegistrationResponseRejection`（`Rejected` を含む名前は `UISF-4` の走査に当たる。走査は緩めていない）。
