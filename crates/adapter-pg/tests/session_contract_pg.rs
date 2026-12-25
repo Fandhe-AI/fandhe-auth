@@ -899,11 +899,11 @@ impl TabDelay for TokioDelay {
     }
 }
 
-/// 2 つのタブの再認証の枠（SESS-16。TASK-221 1/4）を流す。構造だけを確かめ、成功の件数は判定しない（2/4 以降）。
-/// 参照実装で動いても、組込み先の合格にも `SESS-16` の確定にも数えない（ACPT-7）。
+/// 2 つのタブの再認証の後、有効な値と行が 1 つのままであることを判定する（SESS-16。TASK-221 2/4）。
+/// 参照実装が合格しても、組込み先の合格にも `SESS-16` の確定にも数えない（ACPT-7）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn reauthentication_tab_race_runs_on_reference_impl() {
+async fn reauthentication_tab_race_keeps_one_value_on_reference_impl() {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
@@ -933,12 +933,12 @@ async fn reauthentication_tab_race_runs_on_reference_impl() {
     let config = TabRaceConfig::new();
     let races = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        contract::session::race_tabs_all(&store, &TokioDelay, config),
+        contract::session::race_tabs_keep_one_value(&store, &TokioDelay, config),
     )
     .await
     .expect("within the time limit")
-    .expect("races run");
-    assert_eq!(races.len(), config.trials() as usize);
+    .expect("one value in every trial");
+    assert_eq!(races.len(), 20);
     let (mut renewed, mut rejected, mut failed) = (0, 0, 0);
     for race in &races {
         let jitter = contract::session::TabJitter::for_trial(race.trial());
@@ -951,7 +951,13 @@ async fn reauthentication_tab_race_runs_on_reference_impl() {
             }
         }
     }
-    eprintln!("tab race: renewed={renewed} rejected={rejected} failed={failed}");
+    assert_eq!((renewed, rejected, failed), (20, 20, 0));
+    // 契約の読み返しは本人に結び付いた行だけを見るので、全行も数える（1 試行 1 行）。
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_sessions")
+        .fetch_one(&pool)
+        .await
+        .expect("count rows");
+    assert_eq!(rows, 20);
 
     pool.close().await;
     running.stop().expect("stops");

@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_keep_one_value` を追加した（`TASK-221` 2/4・`SESS-16`・`LIB-12`）。2 つのタブの競合を既定の 20 回以上流し、全ての回で有効なセッション値が 1 つ、認証セッションの行が 1 件のままであることを判定する。`auth_time` と遷移先は見ず、競合の途中の状態は測らない。
+  既存の型と関数の署名は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この判定を流すなら `SessionStateReadBack` も実装する。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に 2 つのタブが同時に再認証を完了する場合を流す枠 `contract::session::race_tabs_once`・`race_tabs_all` と、その型（`ReauthTab`・`TabJitter`・`TabDelay`・`TabRaceConfig`・`TabOutcome`・`TabAttempt`・`TabRace`・`DEFAULT_TAB_TRIALS`・`MAX_TAB_JITTER_MS`）を追加した（`TASK-221` 1/4・`SESS-16`・`LIB-12`）。タブごとに 0〜5 ms 遅らせた `renew_session_value` を並行に出して戻り値を記録するだけで、合否は付けない。
   `grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この枠を流すなら `SessionStore::renew_session_value`・`SessionValueHashSource`・`TabDelay` を実装する。流さなければ変更は不要。
