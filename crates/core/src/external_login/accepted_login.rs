@@ -38,8 +38,9 @@ pub(crate) struct AcceptedLogin {
 impl AcceptedLogin {
     /// 検証済みの結果と引き当ての成功の値から作る。認証根拠は `assertion` から写す。
     ///
-    /// 引き当ての誤り・成否不明は渡せない（本人なしに畳まない）。完了の入口の検査を通ったことは、
-    /// この関数は確かめない（呼び出し元の担当。#5478）。
+    /// `linked` の型は誤りを受けないが、呼び出し元が `.ok()` などで `None` に変えれば畳める。
+    /// 引き当ての誤り・成否不明を本人なしに畳まないことと、完了の入口の検査を通すことは、
+    /// どちらもこの関数は確かめない（呼び出し元の責務。#5478）。
     pub(crate) fn new(assertion: &ExternalAssertion, linked: Option<PrincipalId>) -> Self {
         let user = match linked {
             Some(principal) => AcceptedUser::Linked(principal),
@@ -96,6 +97,9 @@ mod tests {
     assert_not_impl!(AcceptedLogin: Into<Decision>);
     assert_not_impl!(AcceptedLogin: Into<HostAuthorized<'static>>);
     assert_not_impl!(AcceptedLogin: Into<bool>);
+    assert_not_impl!(&'static AcceptedLogin: Into<Decision>);
+    assert_not_impl!(&'static AcceptedLogin: Into<HostAuthorized<'static>>);
+    assert_not_impl!(&'static AcceptedLogin: Into<bool>);
     assert_not_impl!(AcceptedLogin: Default);
     assert_not_impl!(AcceptedLogin: core::str::FromStr);
     assert_not_impl!(AcceptedLogin: fmt::Display);
@@ -104,6 +108,9 @@ mod tests {
     assert_not_impl!(AcceptedUser: Into<Decision>);
     assert_not_impl!(AcceptedUser: Into<HostAuthorized<'static>>);
     assert_not_impl!(AcceptedUser: Into<bool>);
+    assert_not_impl!(&'static AcceptedUser: Into<Decision>);
+    assert_not_impl!(&'static AcceptedUser: Into<HostAuthorized<'static>>);
+    assert_not_impl!(&'static AcceptedUser: Into<bool>);
     assert_not_impl!(AcceptedUser: Default);
     assert_not_impl!(AcceptedUser: core::str::FromStr);
     assert_not_impl!(AcceptedUser: fmt::Display);
