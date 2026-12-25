@@ -425,8 +425,8 @@ pub use recovery_code::{
 pub use recovery_flow::{RecoveryCompletion, RecoveryFlowStore, RecoveryStart};
 pub use revocation::{
     AgentRegistrationId, AgentRegistrationRevocation, CredentialRevocation, LeasedOutboxNotice,
-    OutboxEntryId, OutboxJti, OutboxSenderId, OwnSessionRevocation, PrincipalRevocation,
-    PrincipalSessionsRevocation, RevocationStore, outbox_lease_expires_at_ms,
+    OutboxEntryId, OutboxJti, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked,
+    PrincipalRevocation, PrincipalSessionsRevocation, RevocationStore, outbox_lease_expires_at_ms,
 };
 pub(crate) use revocation::{OutboxLeaseError, outbox_lease_ms};
 pub use session::{

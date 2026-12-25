@@ -4,8 +4,8 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRefresh, OwnSessionRevocation, PresentedSession, PrincipalId, Recorded,
-    RefreshJti, Rejection, RevocationStore, SessionHandle, SessionId, SessionLineageId,
+    ChangeKind, NewRefresh, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId,
+    Recorded, RefreshJti, Rejection, RevocationStore, SessionHandle, SessionId, SessionLineageId,
     SessionRecord, SessionRenewal, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_secret::SecretString;
@@ -13,6 +13,7 @@ use fandhe_auth_secret::SecretString;
 use super::contract_tests::block_on;
 use super::digest::{session_id_of, sha256, sha256_session, value_hash_of};
 use super::refresh::{LineageOwner, add_lineage};
+use super::session_failure::{SessionOperation, SessionStoreFailure};
 use super::{MemoryStore, rejected};
 
 const AT: i64 = 100;
@@ -103,8 +104,19 @@ fn login(store: &MemoryStore, lineage: u8, owner: u8) -> Login {
     l
 }
 
-fn revoke(store: &MemoryStore, owner: u8, text: &str) -> Result<(), StoreError> {
-    let target = OwnSessionRevocation::new(principal(owner), handle(text), REVOKE_AT);
+fn revoke(store: &MemoryStore, owner: u8, text: &str) -> Result<OwnSessionRevoked, StoreError> {
+    revoke_from(store, owner, text, &SecretString::new(plain()))
+}
+
+/// `current` は操作中のセッションの値。
+fn revoke_from(
+    store: &MemoryStore,
+    owner: u8,
+    text: &str,
+    current: &SecretString,
+) -> Result<OwnSessionRevoked, StoreError> {
+    let current = session_id_of(sha256(current)).unwrap();
+    let target = OwnSessionRevocation::new(principal(owner), handle(text), current, REVOKE_AT);
     block_on(store.revoke_own_session_with_notice(Recorded::new(target, ChangeKind::Revocation)))
 }
 
@@ -131,7 +143,8 @@ fn only_the_pointed_row_ends_with_its_lineage_and_notices() {
     let target = login(&store, 2, 1);
     let stranger = login(&store, 3, 2);
     let before = effects(&store);
-    revoke(&store, 1, target.handle.expose()).unwrap();
+    let got = revoke_from(&store, 1, target.handle.expose(), &current.value);
+    assert_eq!(got, Ok(OwnSessionRevoked::Other));
     assert!(!target.live(&store));
     assert!(current.live(&store) && stranger.live(&store));
     let after = effects(&store);
@@ -189,4 +202,28 @@ fn the_handle_survives_a_value_renewal() {
     assert!(session.live(&store));
     revoke(&store, 1, session.handle.expose()).unwrap();
     assert!(!session.live(&store));
+}
+
+// LGUI-22: 操作中の行を指したときだけ「操作中」を返す。
+#[test]
+fn pointing_at_the_current_row_is_reported() {
+    let store = MemoryStore::new();
+    let current = login(&store, 1, 1);
+    let got = revoke_from(&store, 1, current.handle.expose(), &current.value);
+    assert_eq!(got, Ok(OwnSessionRevoked::Current));
+    assert!(!current.live(&store));
+}
+
+// LIB-7・AUDB-28: 失敗の切り替えが個別失効にも掛かる。
+#[test]
+fn the_failure_switch_covers_the_own_session_revocation() {
+    let store = MemoryStore::new();
+    let target = login(&store, 1, 1);
+    store.fail_session_operation(
+        SessionOperation::RevokeOwnSessionWithNotice,
+        SessionStoreFailure::Retryable,
+    );
+    let got = revoke(&store, 1, target.handle.expose());
+    assert_eq!(got, Err(StoreError::Retryable));
+    assert!(target.live(&store));
 }

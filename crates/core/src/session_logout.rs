@@ -9,8 +9,9 @@
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。置いただけで `SESS-27`・`SESS-28` を満たしたことにはならない（`ACPT-7`）。
 
 use crate::db_contract::{
-    AuthenticatedSession, ChangeKind, OwnSessionRevocation, PrincipalSessionsRevocation, Recorded,
-    RevocationStore, SessionHandle, SessionRevocation, SessionScope, SessionStore, StoreError,
+    AuthenticatedSession, ChangeKind, OwnSessionRevocation, OwnSessionRevoked,
+    PrincipalSessionsRevocation, Recorded, RevocationStore, SessionHandle, SessionRevocation,
+    SessionScope, SessionStore, StoreError,
 };
 
 #[cfg(test)]
@@ -109,14 +110,14 @@ pub(crate) enum RevokeOwnSessionError {
 /// - 前提: `current` は同じ要求の認証結果で、本人はここからだけ取る。`handle` は利用者の入力でよい。CSRF の検査は呼び出し側。
 /// - スコープ: 通常のスコープだけを通す（`LIFE-29`）。本人と識別子の一致は保存先の同じ操作が確かめる。
 /// - エラー: `Err` は失効済みと扱わない。再試行しない（`AUDB-28`・`AUDB-30`）。時刻は `at_ms` だけで扱う（`AUDB-16`）。
-/// - 未決（決める人は利用者）: 操作中のセッションを指せるか。暫定は許し、Cookie の消去は指示しない。
+/// - 戻り値: 操作中のセッションを指したときだけ Cookie の消去の指示（`LGUI-22`）。ほかの行は `None`。
 pub(crate) async fn revoke_own_session<S: SessionStore, R: RevocationStore>(
     sessions: &S,
     revocations: &R,
     current: &AuthenticatedSession,
     handle: SessionHandle,
     at_ms: i64,
-) -> Result<(), RevokeOwnSessionError> {
+) -> Result<Option<ClearSessionCookie>, RevokeOwnSessionError> {
     let authentication = sessions
         .session_authentication(current.session(), at_ms)
         .await
@@ -128,12 +129,18 @@ pub(crate) async fn revoke_own_session<S: SessionStore, R: RevocationStore>(
             return Err(RevokeOwnSessionError::Invalid);
         }
     }
-    let target = OwnSessionRevocation::new(current.principal().clone(), handle, at_ms);
+    let target = OwnSessionRevocation::new(
+        current.principal().clone(),
+        handle,
+        current.session().clone(),
+        at_ms,
+    );
     match revocations
         .revoke_own_session_with_notice(Recorded::new(target, ChangeKind::Revocation))
         .await
     {
-        Ok(()) => Ok(()),
+        Ok(OwnSessionRevoked::Current) => Ok(Some(ClearSessionCookie(()))),
+        Ok(OwnSessionRevoked::Other) => Ok(None),
         Err(StoreError::Rejected(_)) => Err(RevokeOwnSessionError::Refused),
         Err(e) => Err(RevokeOwnSessionError::Store(e)),
     }

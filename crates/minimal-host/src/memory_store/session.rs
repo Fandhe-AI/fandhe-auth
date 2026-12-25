@@ -10,12 +10,12 @@ use std::num::NonZeroU32;
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeKind, CredentialRevocation,
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, LeasedOutboxNotice,
-    NewIssuance, OutboxEntryId, OutboxSenderId, OwnSessionRevocation, PresentedSession,
-    PrincipalId, PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation,
-    Recorded, RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, Rejection,
-    RevocationStore, SessionAuthentication, SessionId, SessionOrigin, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError, TokenStore,
+    NewIssuance, OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked,
+    PresentedSession, PrincipalId, PrincipalRevocation, PrincipalSessionSummary,
+    PrincipalSessionsRevocation, Recorded, RefreshLineageRevocation, RefreshRotation,
+    RefreshRotationOutcome, Rejection, RevocationStore, SessionAuthentication, SessionId,
+    SessionOrigin, SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError, TokenStore,
 };
 
 use super::digest::{Digest, session_id_of, sha256, sha256_session, sha256_value_hash};
@@ -351,8 +351,10 @@ impl RevocationStore for MemoryStore {
     async fn revoke_own_session_with_notice(
         &self,
         revocation: Recorded<OwnSessionRevocation>,
-    ) -> Result<(), StoreError> {
-        self.end_own_session(revocation)
+    ) -> Result<OwnSessionRevoked, StoreError> {
+        self.guarded(Op::RevokeOwnSessionWithNotice, || {
+            self.end_own_session(revocation)
+        })
     }
 
     async fn revoke_principal_with_notice(

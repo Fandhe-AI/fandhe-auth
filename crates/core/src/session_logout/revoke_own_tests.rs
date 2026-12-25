@@ -8,12 +8,12 @@ use std::sync::Mutex;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{RevokeOwnSessionError, revoke_own_session};
+use super::{ClearSessionCookie, RevokeOwnSessionError, revoke_own_session};
 use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeKind, CredentialRevocation,
-    LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, OwnSessionRevocation, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RevocationStore, SessionHandle, SessionRevocation,
-    StoreError,
+    LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RevocationStore, SessionHandle,
+    SessionRevocation, StoreError,
 };
 use crate::session_value::completion_tests::{
     EXPIRY, Model, authenticated_at, begin_recovery, block_on, foreign_value, grant_standard,
@@ -87,7 +87,11 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    fn revoke(&self, handle: SessionHandle, at_ms: i64) -> Result<(), RevokeOwnSessionError> {
+    fn revoke(
+        &self,
+        handle: SessionHandle,
+        at_ms: i64,
+    ) -> Result<Option<ClearSessionCookie>, RevokeOwnSessionError> {
         block_on(revoke_own_session(
             self.model,
             self,
@@ -119,14 +123,17 @@ impl RevocationStore for Recorder<'_> {
     fn revoke_own_session_with_notice(
         &self,
         revocation: Recorded<OwnSessionRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    ) -> impl Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
         let (r, records) = revocation.into_parts();
         self.calls.lock().unwrap().push(Call {
             principal_matches: r.principal() == self.current.principal(),
             at_ms: r.at_ms(),
             kinds: records.iter().map(|r| r.kind()).collect(),
         });
-        ready(self.model.end_own_session(r.principal(), r.handle()))
+        ready(
+            self.model
+                .end_own_session(r.principal(), r.handle(), r.current()),
+        )
     }
 
     fn lease_outbox_notice(
@@ -203,7 +210,7 @@ fn tally(make: impl Fn() -> Model) -> Tally {
         );
         let recorder = Recorder::new(&model, session_of(&model, &s.current));
         let got = recorder.revoke(handle_of(&model, &s.target), REVOKE_AT);
-        assert!(got == Ok(()), "revoked");
+        assert!(matches!(got, Ok(None)), "revoked without clearing");
         t.target_refused += u64::from(
             authenticated_at(&model, &s.target, REVOKE_AT) == Err(SessionAuthError::Invalid),
         );
@@ -238,7 +245,12 @@ fn a_store_that_revokes_the_whole_principal_is_detected() {
 }
 
 /// 他の本人の識別子を指したときの結果と、相手が残ったか。
-fn point_at_stranger(model: &Model) -> (Result<(), RevokeOwnSessionError>, bool) {
+fn point_at_stranger(
+    model: &Model,
+) -> (
+    Result<Option<ClearSessionCookie>, RevokeOwnSessionError>,
+    bool,
+) {
     let s = log_in(model, 0);
     let recorder = Recorder::new(model, session_of(model, &s.current));
     let got = recorder.revoke(handle_of(model, &s.stranger), REVOKE_AT);
@@ -251,7 +263,7 @@ fn another_principals_handle_is_refused() {
     let (got, kept) = point_at_stranger(&Model::default());
     assert!(got == Err(RevokeOwnSessionError::Refused) && kept);
     let (got, kept) = point_at_stranger(&Model::ignoring_owner());
-    assert!(got == Ok(()) && !kept);
+    assert!(matches!(got, Ok(None)) && !kept);
 }
 
 // SESS-29・AUDB-16: 認証結果の本人と渡した時刻と失効の記録で 1 回だけ呼び、再失効と未知は同じ拒否。
@@ -261,8 +273,11 @@ fn calls_the_contract_once_and_refusals_are_uniform() {
     let s = log_in(&model, 0);
     let recorder = Recorder::new(&model, session_of(&model, &s.current));
     assert!(
-        recorder.revoke(handle_of(&model, &s.target), REVOKE_AT) == Ok(()),
-        "revoked"
+        matches!(
+            recorder.revoke(handle_of(&model, &s.target), REVOKE_AT),
+            Ok(None)
+        ),
+        "revoked without clearing"
     );
     {
         let calls = recorder.calls.lock().unwrap();
@@ -278,13 +293,14 @@ fn calls_the_contract_once_and_refusals_are_uniform() {
     assert!(recorder.other_count() == 0, "no other operation");
 }
 
-// 操作中のセッション自身も指せる（暫定）。次の照会から拒否する。
+// LGUI-22: 操作中のセッションを指したら消去の指示を返し、次の照会から拒否する。
 #[test]
 fn the_current_session_can_be_pointed_at() {
     let model = Model::default();
     let s = log_in(&model, 0);
     let recorder = Recorder::new(&model, session_of(&model, &s.current));
-    assert!(recorder.revoke(handle_of(&model, &s.current), REVOKE_AT) == Ok(()));
+    let got = recorder.revoke(handle_of(&model, &s.current), REVOKE_AT);
+    assert!(got == Ok(Some(ClearSessionCookie(()))));
     assert!(!valid_for(&model, &s.current, 1));
 }
 

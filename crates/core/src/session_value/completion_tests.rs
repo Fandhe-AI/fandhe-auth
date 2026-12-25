@@ -17,11 +17,11 @@ use super::{complete_login_session, session_value_hash};
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, CredentialId, NewCredential, NewRecoveryCode,
-    PresentedRecoveryCode, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
-    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
-    SessionAuthentication, SessionHandle, SessionId, SessionLineageId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError,
+    OwnSessionRevoked, PresentedRecoveryCode, PresentedSession, PrincipalId,
+    PrincipalSessionSummary, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore,
+    RecoveryStart, Rejection, SessionAuthentication, SessionHandle, SessionId, SessionLineageId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
@@ -222,13 +222,14 @@ impl Model {
         &self,
         principal: &PrincipalId,
         handle: &SessionHandle,
-    ) -> Result<(), StoreError> {
+        current: &SessionId,
+    ) -> Result<OwnSessionRevoked, StoreError> {
         let mut rows = self.rows.lock().unwrap();
         if let Some(e) = self.revoke_error {
             return Err(e);
         }
         if self.ignores_revocation {
-            return Ok(());
+            return Ok(OwnSessionRevoked::Other);
         }
         let owns = |r: &Row| r.principal.as_bytes() == principal.as_bytes();
         let target = rows
@@ -246,7 +247,11 @@ impl Model {
                 r.revoked = true;
             }
         }
-        Ok(())
+        Ok(if rows[target].id.expose() == current.expose() {
+            OwnSessionRevoked::Current
+        } else {
+            OwnSessionRevoked::Other
+        })
     }
 
     pub(crate) fn failing_authentication(e: StoreError) -> Self {

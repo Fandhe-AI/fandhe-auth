@@ -135,10 +135,13 @@ fn four_operations_are_callable() {
 fn own_session_revocation_debug_hides_the_handle() {
     let text = format!("handle-{}", std::process::id());
     let handle = SessionHandle::new(SecretString::new(text.clone())).expect("non-empty");
-    let target = OwnSessionRevocation::new(pid(1), handle, 1);
+    let current = format!("current-{}", std::process::id());
+    let session = SessionId::new(current.clone()).expect("non-empty");
+    let target = OwnSessionRevocation::new(pid(1), handle, session, 1);
     let shown = format!("{target:?}{target:#?}");
     assert!(shown.contains("SessionHandle(..)"), "placeholder");
     assert!(!shown.contains(&text), "handle leaked");
+    assert!(!shown.contains(&current), "session leaked");
 }
 
 // HOST-23・SESS-29: 上書きしない保存先は未対応の誤りを返し、成功と読まれない。何も変えない。
@@ -146,7 +149,8 @@ fn own_session_revocation_debug_hides_the_handle() {
 fn own_session_revocation_is_unsupported_by_default() {
     let m = Mock::default();
     let handle = SessionHandle::new(SecretString::new("h".to_owned())).expect("non-empty");
-    let target = OwnSessionRevocation::new(pid(1), handle, 1);
+    let session = SessionId::new("s".to_owned()).expect("non-empty");
+    let target = OwnSessionRevocation::new(pid(1), handle, session, 1);
     let got =
         block_on(m.revoke_own_session_with_notice(Recorded::new(target, ChangeKind::Revocation)));
     assert!(matches!(got, Err(StoreError::Unknown)));

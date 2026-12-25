@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, OwnSessionRevocation, Recorded, Rejection, StoreError,
+    ChangeKind, OwnSessionRevocation, OwnSessionRevoked, Recorded, Rejection, StoreError,
 };
 
-use super::digest::sha256;
+use super::digest::{sha256, sha256_session};
 use super::records::{Target, check_kinds};
 use super::refresh::LineageOwner;
 use super::revocation::{Plan, apply};
@@ -19,10 +19,11 @@ impl MemoryStore {
     pub(super) fn end_own_session(
         &self,
         revocation: Recorded<OwnSessionRevocation>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<OwnSessionRevoked, StoreError> {
         let (change, records) = revocation.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Revocation])?;
         let handle = sha256(change.handle().secret());
+        let current = sha256_session(change.current());
         self.atomically(|s| {
             let key = s
                 .sessions
@@ -40,7 +41,12 @@ impl MemoryStore {
                 owners: HashSet::from([LineageOwner::Session(key)]),
             };
             let target = Target::Session(key);
-            apply(s, &plan, &target, &kinds, change.at_ms(), true, None)
+            apply(s, &plan, &target, &kinds, change.at_ms(), true, None)?;
+            Ok(if key == current {
+                OwnSessionRevoked::Current
+            } else {
+                OwnSessionRevoked::Other
+            })
         })
     }
 }
