@@ -26,8 +26,8 @@
 | P2 | 境界の外の公開の型の `pub` の欄・公開の enum の中身・公開の `type`・関連型・`const`／`static` の型が P を含む | 1 |
 | P3 | 境界の内外を問わず `PrincipalId` が不透明でなくなる形: 可視性を付けた欄（`pub` のほか `pub(crate)`・`pub(super)`・`pub(in …)` も当たる）、`Clone`・`PartialEq`・`Eq`・`Hash` 以外の derive、`derive`・`doc`・`must_use` 以外の属性、`Debug` 以外の trait の実装、`From`／`TryFrom<PrincipalId>` の実装、`new`・`as_bytes` 以外の固有の公開関数、固有の impl の `pub` の `const`・`static` | 1 |
 | S1 | 境界の外で P1・P2 の形が M を含む | 1 |
-| L1 | 本番のログ系マクロ（`print`・`eprint` 系・`dbg`・`trace`・`debug`・`info`・`warn`・`error`・`event`・`log`・`span`・`*_span` と、`use` で付けた `tracing`／`log` の別名）の引数か書式の取り込みが、P・M の型の名前、本人 ID か値を持つ束縛（型の付いた引数・P か M の `impl` の `self`・そこから `let` で作った名前）、値を返すメソッドの呼び出しを含む | 1 |
-| D1 | `PairwiseSub`・`PairwiseSid` の型に、可視性を付けた欄・`Clone`／`PartialEq`／`Eq`／`Hash` 以外の derive・`derive`／`doc`／`must_use` 以外の属性・`Debug` 以外の trait の実装がある。または、`PrincipalId`・`PairwiseSub`・`PairwiseSid` の `Debug` の実装の `fn` の本体に `self` が現れる | 1 |
+| L1 | 本番のログ系マクロ（`print`・`eprint` 系・`dbg`・`trace`・`debug`・`info`・`warn`・`error`・`event`・`log`・`span`・`*_span` と、`use` で付けた `tracing`／`log` の別名）の引数か書式の取り込みが、P・M の型の名前、本人 ID か値を持つ束縛（型の付いた引数〔型の `Self` は impl の型に読み替える〕・P か M の `impl` の `self`・そこから `let` で作った名前）、値を返すメソッドの呼び出しを含む | 1 |
+| D1 | `PairwiseSub`・`PairwiseSid` の型に、可視性を付けた欄・`Clone`／`PartialEq`／`Eq`／`Hash` 以外の derive・`derive`／`doc`／`must_use` 以外の属性・`Debug` 以外の trait の実装がある。または、`ObtainedSub`・`ObtainedSid` に `Debug` 以外の trait の実装がある。または、`PrincipalId` と M の起点の 4 型の `Debug` の実装の `fn` の本体に `self` が現れる | 1 |
 | V1 | `AuthEvent` の列挙子の欄の型が P・M を含む。または、`AuthEventSink` と名前が `Sink`・`NoticePort` で終わる trait（非公開も）の `fn` の引数の型が P・M を含む | 1 |
 | E1 | エラーの型が P・M を含む。エラーの型は `Result<_, E>` の E の位置と `impl Error for T` の T で決め、名前の末尾では決めない | 1 |
 | X1 | 境界の中で `PrincipalId` を直接返す公開の口・欄・列挙子の件数（ファイルごと） | 参考 |
@@ -36,7 +36,7 @@
 | X4 | 本番のログ系マクロの総数。0 なら L1 は対象が無いまま通っている | 参考 |
 | X5 | メッセージを作るマクロ（`panic`・`assert` 系・`unreachable`・`todo`・`unimplemented`・`format`）と `Err(…)` の引数に、本人 ID か値の型の引数名・値を返すメソッドの呼び出しが直接現れる件数（`let` はたどらない） | 参考 |
 
-値を返すメソッドは、`self` を受け、戻り値の識別子が `PrincipalId`（別名を含む）・M の起点の型と `Option` だけの `fn` で、毎回計算する。
+値を返すメソッドは、`self` を受け、戻り値の識別子（パスの区切りと `mut` は除く）が `PrincipalId`（別名を含む）・M の起点の型と `Option` だけの `fn` で、毎回計算する。
 
 公開の判定は、`pub(crate)`・`pub(super)`・`pub(in …)` と非公開を除く。非公開の `mod` の中の `pub` は公開として数える（厳しい側）。P3 の欄だけは上の表のとおり可視性を限った欄も数える。
 
@@ -54,6 +54,8 @@
 - 型の名前による走査で、`as_bytes()` の結果を `Vec<u8>`・`String` にして返す形、クロージャの引数・`&mut` の引数・`dyn Trait` の先で渡す形、`-> impl Trait` の具体の型や関連型の射影を通して返す形、`where` 句や総称引数の境界だけに現れる型は見えない。
 - マクロの呼び出し・定義が作る項目と、組込み先の実装は見えない。
 - L1: `match` の腕・クロージャの引数・`for` の束縛、後からの代入、型の手がかりが無い値（`let v = load();` とその欄）、値を文字列にして別の `fn` へ渡してから出す形、自作のマクロで包んだログ、`writeln!(stdout(), …)`・`stderr().write_all(…)` のような直接の書き込みは見えない。
+- L1: 属性マクロが引数を記録する形（`#[tracing::instrument]`・`#[tracing::instrument(fields(p = ?p))]`）は見えない。`tracing` の feature は `std` だけで `#[instrument]` は使わない決定（`D-2026-11-20-14` の (4)(b)）だが、この走査はそれを確かめない。trait の既定の実装の中の `Self` は型に読み替えない。
+- D1: 手書きの実装と `Debug` の本体を見るのは `PrincipalId` と M の起点の 4 型だけで、保存値を包むほかの型の書式・直列化の実装は見えない。`ObtainedSub`・`ObtainedSid` の欄・属性・derive の形は見ない。
 - V1・E1: `String` の欄に値を写したイベント・エラー、名前が `Sink`・`NoticePort` で終わらない送出の口、`Option<E>` のように `Result` でない形で返すエラー、`Result` の別名に E を総称引数で渡す形（`R<u8, Bad>`）は見えない。`Result<_, Self::Error>` は E1 で関連型の先を追わない（境界の外の trait の実装の関連型は P2 が当たる）。
 - 総称引数の既定値は、型の名前を P・M に足すだけで見る。欄の型が総称引数だけの公開の型は、その型を返す口・持つ公開の欄が無ければ当たらない。公開の trait の既定値のある総称引数を戻り値にする形（`trait T<U = PrincipalId> { fn f(&self) -> U; }`）と、既定値を通した別名への `impl`（P3）は見えない。
 - 境界の中で、固有の impl の外（モジュールの直下など）に置いた公開の `fn`・`const` が欄から中身を取り出して返す形（`pub fn raw(p: &PrincipalId) -> &[u8]`・`pub const RAW: fn(&PrincipalId) -> &[u8]`）は見えない。P3 が見るのは固有の impl の中だけ。

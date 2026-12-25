@@ -156,13 +156,17 @@ def ids(t, i, end):
     return [x[1] for x in t[i:end] if x[0] == "id"]
 
 
-def ret_ids(t, i, end, self_ids):
-    """戻り値・欄の型の識別子。`Self`（後ろに `::` が無いもの）は impl の型に読み替える。"""
+def ret_ids(t, i, end, self_ids, core=False):
+    """戻り値・欄の型の識別子。`Self`（後ろに `::` が無いもの）は impl の型に読み替える。
+    core=True はパスの区切り（後ろに `::` があるもの）と `mut` を除く。"""
     out = []
     for j in range(i, end):
         if t[j][0] != "id":
             continue
-        if t[j][1] == "Self" and self_ids is not None and not (isp(t, j + 1, ":") and isp(t, j + 2, ":")):
+        path = isp(t, j + 1, ":") and isp(t, j + 2, ":")
+        if core and (path or t[j][1] == "mut"):
+            continue
+        if t[j][1] == "Self" and self_ids is not None and not path:
             out.extend(self_ids)
         else:
             out.append(t[j][1])
@@ -277,10 +281,11 @@ def walk(t, i, end, ctx, out):
             if not isp(t, j, "("):
                 raise Insp("fn-form")
             pend = close(t, j)
-            params, ret, k = ids(t, j + 1, pend), [], pend + 1
+            params, ret, core, k = ids(t, j + 1, pend), [], [], pend + 1
             if isp(t, k, "-") and isp(t, k + 1, ">"):
                 e = until(t, k + 2, end, "{;", where=True)
-                ret, k = ret_ids(t, k + 2, e, ctx["self_ids"]), e
+                ret, core = ret_ids(t, k + 2, e, ctx["self_ids"]), ret_ids(t, k + 2, e, ctx["self_ids"], True)
+                k = e
             while k < end and not (isp(t, k, "{") or isp(t, k, ";")):
                 if not isid(t, k, "where") and k == pend + 1:
                     raise Insp("fn-form")
@@ -289,7 +294,7 @@ def walk(t, i, end, ctx, out):
                 raise Insp("fn-form")
             public = vis == "pub" or (kind == "trait" and ctx["pubtrait"]) or (kind == "impl" and ctx["trait"] is not None)
             out["fns"].append(dict(
-                line=line, name=name, ret=ret, params=params, public=public, kind=kind,
+                line=line, name=name, ret=ret, core=core, params=params, public=public, kind=kind,
                 owner=ctx["self_name"], trait=ctx["trait"], vis=vis))
             i = close(t, k) + 1 if isp(t, k, "{") else k + 1
         elif word in ("struct", "enum") or (word == "union" and isid(t, i + 1)):
@@ -531,7 +536,7 @@ def fn_scopes(t, impls):
         body = until(t, pend + 1, len(t), "{;")
         if not isp(t, body, "{"):
             continue
-        params, receiver = [], False
+        params, receiver, impl = [], False, innermost(impls, i)
         for a, b in split_commas(t, j + 1, pend):
             colon = next((k for k in range(a, b) if isp(t, k, ":") and not isp(t, k - 1, ":")
                           and not isp(t, k + 1, ":")), None)
@@ -539,8 +544,7 @@ def fn_scopes(t, impls):
                 receiver = receiver or "self" in ids(t, a, b)
                 continue
             params.append(({x for x in ids(t, a, colon) if x not in ("mut", "ref") and not x[0].isupper()},
-                            set(ids(t, colon + 1, b))))
-        impl = innermost(impls, i)
+                            set(ret_ids(t, colon + 1, b, impl["self_ids"] if impl else None))))
         end = close(t, body)
         out.append(dict(start=body, end=end, params=params, lets=lets(t, body + 1, end),
                         self_ids=set(impl["self_ids"]) if impl and receiver else set()))
@@ -723,7 +727,7 @@ def opaque_breaks(rule, rel, d):
 def value_methods(parsed, roots):
     """`self` を受け、本人 ID か保存した値（と `Option`）だけを返す fn の名前。"""
     return {f["name"] for items in parsed.values() for f in items["fns"]
-            if "self" in f["params"] and roots.intersection(f["ret"]) and set(f["ret"]) <= roots | {"Option"}}
+            if "self" in f["params"] and roots.intersection(f["core"]) and set(f["core"]) <= roots | {"Option"}}
 
 
 def tainted(scope, types, methods):
@@ -761,18 +765,18 @@ def judge_logs(parsed, types, methods):
 
 
 def judge_values(parsed, aliases):
-    """D1。保存した値の型の形と、本人 ID・保存した値の `Debug` の中身。"""
+    """D1。保存した値の型の形、保存した値とそれを持つ起点の型の実装、本人 ID を含めた `Debug` の中身。"""
     viol = []
     for rel, items in sorted(parsed.items()):
         for d in items["types"]:
             if d["name"] in STORED:
                 viol.extend(opaque_breaks("D1", rel, d))
         for _, self_ids, line, trait_name in items["impls"]:
-            name = first(self_ids, STORED)
+            name = first(self_ids, VALUE_SEEDS)
             if name and trait_name != "Debug":
                 viol.append("D1 %s:%d impl %s for %s" % (rel, line, trait_name, name))
         for line, self_ids in items["debug_self"]:
-            name = first(self_ids, aliases.union(STORED))
+            name = first(self_ids, aliases.union(VALUE_SEEDS))
             if name:
                 viol.append("D1 %s:%d debug-reads-self %s" % (rel, line, name))
     return viol
@@ -1126,6 +1130,13 @@ def selftest_exits(rules):
         "span": 'fn f(%s) { let _s = tracing::info_span!("x", s = s.as_str()); }' % sub,
         "type-name": 'fn f() { println!("{:?}", PrincipalId::new(g())); }',
     }
+    held = "struct O; impl O { fn who(%s) -> %s { g() } }\nfn f(h: &H) { println!(\"{:?}\", h.who()); }"
+    logs.update({
+        "method-path": held % ("&self", "&crate::db_contract::PrincipalId"),
+        "method-mut": held % ("&mut self", "&mut PrincipalId"),
+        "self-param": wrap + 'impl W { fn f(o: &Self) { println!("{:?}", o.p) } }',
+        "self-typed": wrap + 'impl W { fn f(self: &Self) { println!("{:?}", self.p) } }',
+    })
     for name, src in logs.items():
         got = rules(other=src)
         if "L1" not in got or set(got) - {"L1"}:
@@ -1143,9 +1154,17 @@ def selftest_exits(rules):
         ("debug-pid", dict(pid=debug)),
         ("debug-sub", dict(value=value_debug % "PairwiseSub")),
         ("debug-sid", dict(value=value_debug % "PairwiseSid")),
+        ("display-obtained-sub", dict(value=GOOD_VALUE + "impl fmt::Display for ObtainedSub { fn fmt(&self, f: &mut F) "
+                                      "-> fmt::Result { f.write_str(self.sub.as_str()) } }")),
+        ("display-obtained-sid", dict(value=GOOD_VALUE + "impl fmt::Display for ObtainedSid {}")),
+        ("debug-obtained-sub", dict(value=value_debug % "ObtainedSub")),
+        ("debug-obtained-sid", dict(value=value_debug % "ObtainedSid")),
     ):
         if rules(**kw) != ["D1"]:
             bad.append("positive value-" + name)
+    derived = GOOD_VALUE.replace("pub struct Obtained", "#[derive(Debug, Clone, PartialEq, Eq)]\npub struct Obtained")
+    if rules(value=derived) != []:
+        bad.append("negative value-obtained-derive")
     base = "pub enum AuthEvent { Rejected {} }"
     sink = GOOD_EVENT + "pub(crate) trait ClockNoticePort { fn send(&self, %s); }"
     for name, event in (
@@ -1174,6 +1193,7 @@ def selftest_exits(rules):
         "log-plain": 'fn f(%s, n: u8) { info!("ok {n} {{p}}"); println!("PrincipalId p"); }' % pid,
         "log-text": '// println!("{p:?}")\nconst A: &str = "dbg!(p)";',
         "log-cfg-test": '#[cfg(test)]\nmod t { fn f(%s) { println!("{p:?}"); } }' % pid,
+        "log-self-other": 'struct N(u8); impl N { fn f(o: &Self) { info!("{:?}", o.0) } }',
         "log-other-fn": 'fn f(%s) {}\nfn g(p: u8) { info!("{p}"); }' % pid,
         "error-ok-side": "fn f() -> Result<ObtainedSub, StoreError> { g() }",
         "sink-audit": "struct AuditEvent2 { p: PrincipalId }\ntrait Ledger { fn append(&self, e: AuditEvent2); }",
