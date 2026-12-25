@@ -217,6 +217,7 @@ impl fmt::Debug for InviteStartAccepted {
 /// 外へ出す拒否の 1 種類（`THRT-25` の `invite_invalid` に当たる意味だけ）。
 ///
 /// 理由を運ばない。状態コード・本文は持たず、出力は組込み先の担当。`Display`・理由からの公開の `From` は無い。
+/// 前段の拒否（`HOST-26`）も含む。分け方は [`check_invite_value`] を参照。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct InviteInvalid;
 
@@ -406,6 +407,7 @@ pub(crate) trait InviteLookup {
 )]
 pub(crate) enum InviteRedeemError {
     /// 招待が無効（組込み先は `invite_invalid` の 1 種類に写す。`THRT-25`）。
+    /// 前段の拒否（`HOST-26`）も含む。分け方は [`check_invite_value`] を参照。
     Invalid(InviteInvalid),
     /// 照会の失敗（組込み先の誤りの経路。`AVLB-22`）。
     LookupFailed,
