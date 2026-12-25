@@ -113,6 +113,13 @@ pe_leak "N8 sink trait takes PairwiseSub -> V1" 'trait AuditSink { fn put(&self,
   "V1 AuditSink::put (PairwiseSub)"
 pe_leak "N9 Result error holds PairwiseSid -> E1" 'fn f() -> Result<(), Vec<PairwiseSid>> { g() }' \
   "E1 Result-error (PairwiseSid)"
+pe_leak "N12 Display for a PrincipalId wrapper -> P4" \
+  'struct W { p: PrincipalId } impl fmt::Display for W {}' "P4 impl Display for W"
+pe_leak "N13 derive Serialize on a PrincipalId wrapper -> P4" \
+  '#[derive(Serialize)] struct W(PrincipalId);' "P4 derive Serialize for W"
+pe_leak "N14 From<PairwiseSub> for String -> S2" 'impl From<PairwiseSub> for String {}' "S2 impl From<PairwiseSub>"
+pe_leak "N15 wrapper defined in a fn body -> P4" \
+  'fn f() { struct L(PrincipalId); impl Display for L {} }' "P4 impl Display for L"
 
 pe_reset
 printf 'pub fn f() -> PrincipalId { g() }\n' > "${client}/src/lib.rs"
