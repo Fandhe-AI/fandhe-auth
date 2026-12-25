@@ -88,6 +88,7 @@ console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentC
 （中の SQL がそのまま実行され、途中で失敗すると DB は空か無い状態で残る）。手順の試験は `adapter-pg` の `tests/backup_restore_pg.rs`。
 運用の試験（`tests/ops_registry_pg.rs`）も `stop_with` の中で、ダンプ → バックアップ → テキスト化 → 復元 → ダンプの順に流す。
 3/8・4/8 の判定には復元の前のダンプを使う。
+バックアップのテキストと復元後のダンプにも、登録簿の全件の走査を掛けて 0 件を判定する（6/8。custom 形式のバイト列は検査不能）。
 
 ## CI との関係
 
