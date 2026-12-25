@@ -5,8 +5,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
-
+use common::dump_lines::differing_lines;
 use common::rand_secret;
 use fandhe_auth_it_harness::{
     Database, DatabaseConfig, DatabaseEndpoint, DumpError, DumpHandle, Harness, HarnessConfig,
@@ -29,16 +28,23 @@ async fn connect(ep: &DatabaseEndpoint) -> PgPool {
         .expect("connect")
 }
 
-/// ダンプの行ごとの出現数。実行ごとに変わる `\restrict`・`\unrestrict` の行は除く。
-fn lines(dump: &DumpHandle) -> BTreeMap<Vec<u8>, usize> {
-    let bytes = dump.plain_dump().expect("dump");
-    let mut counts = BTreeMap::new();
-    for line in bytes.split(|c| *c == b'\n') {
-        if !line.starts_with(b"\\restrict ") && !line.starts_with(b"\\unrestrict ") {
-            *counts.entry(line.to_vec()).or_default() += 1;
-        }
-    }
-    counts
+fn plain(dump: &DumpHandle) -> Vec<u8> {
+    dump.plain_dump().expect("dump")
+}
+
+/// 所有者と権限。`plain_dump` は `--no-owner --no-privileges` で比較に出ないので、SQL で読む。
+/// 並びは、表の所有者、付与した SELECT、付与していない INSERT、DB 単位で付与した CREATE。
+async fn access(pool: &PgPool) -> (String, bool, bool, bool) {
+    sqlx::query_as(concat!(
+        "SELECT tableowner::text, ",
+        "has_table_privilege('backup_reader', 'public.backup_probe', 'SELECT'), ",
+        "has_table_privilege('backup_reader', 'public.backup_probe', 'INSERT'), ",
+        "has_database_privilege('backup_reader', current_database(), 'CREATE') ",
+        "FROM pg_tables WHERE schemaname = 'public' AND tablename = 'backup_probe'",
+    ))
+    .fetch_one(pool)
+    .await
+    .expect("access")
 }
 
 async fn run(pool: &PgPool, sql: &'static str) {
@@ -69,6 +75,11 @@ async fn restore_returns_the_database_to_the_backup() {
         "CREATE SCHEMA backup_other",
         "CREATE TABLE backup_other.backup_probe (v text)",
         "CREATE SEQUENCE public.backup_seq",
+        "CREATE ROLE backup_owner NOLOGIN",
+        "CREATE ROLE backup_reader NOLOGIN",
+        "ALTER TABLE public.backup_probe OWNER TO backup_owner",
+        "GRANT SELECT ON public.backup_probe TO backup_reader",
+        "GRANT CREATE ON DATABASE postgres TO backup_reader",
     ] {
         run(&pool, sql).await;
     }
@@ -81,10 +92,23 @@ async fn restore_returns_the_database_to_the_backup() {
     insert(&pool, "SELECT lo_from_bytea(0, convert_to($1, 'UTF8'))").await;
     run(&pool, "SELECT setval('public.backup_seq', 41)").await;
 
-    let taken = lines(&dump);
+    let granted = ("backup_owner".to_owned(), true, false, true);
+    assert!(access(&pool).await == granted, "access before the backup");
+
+    let taken = plain(&dump);
     let archive = backup.backup().expect("backup");
     let text = backup.backup_text(&archive).expect("backup text");
-    assert!(text.len() > archive.len() / 2, "backup text is too short");
+    for line in [
+        &b"COPY public.backup_probe (v) FROM stdin;"[..],
+        b"COPY backup_other.backup_probe (v) FROM stdin;",
+        b"ALTER TABLE public.backup_probe OWNER TO backup_owner;",
+        b"GRANT SELECT ON TABLE public.backup_probe TO backup_reader;",
+    ] {
+        assert!(
+            text.split(|c| *c == b'\n').any(|l| l == line),
+            "backup text lacks an expected line"
+        );
+    }
 
     // 取得の後の変更。
     for sql in [
@@ -100,8 +124,11 @@ async fn restore_returns_the_database_to_the_backup() {
         "INSERT INTO backup_other.backup_probe (v) VALUES ($1)",
     )
     .await;
-    let changed = lines(&dump);
-    assert!(changed != taken, "change is not visible in the dump");
+    let changed = plain(&dump);
+    assert!(
+        differing_lines(&changed, &taken) != 0,
+        "change is not visible in the dump"
+    );
 
     // 接続が残ったままでは戻せず、DB は元のまま読める。
     assert!(
@@ -109,14 +136,22 @@ async fn restore_returns_the_database_to_the_backup() {
         "restore with an open session"
     );
     assert!(
-        lines(&dump) == changed,
+        differing_lines(&plain(&dump), &changed) == 0,
         "failed restore changed the database"
     );
     run(&pool, "SELECT 1").await;
     pool.close().await;
 
     backup.restore(&archive).expect("restore");
-    assert!(lines(&dump) == taken, "restored database differs");
+    assert!(
+        differing_lines(&plain(&dump), &taken) == 0,
+        "restored database differs"
+    );
+    // 所有者と表の権限は戻り、DB 単位の権限は戻らない（手順の限界）。
+    let pool = connect(&ep).await;
+    let restored = ("backup_owner".to_owned(), true, false, false);
+    assert!(access(&pool).await == restored, "access after the restore");
+    pool.close().await;
 
     // 途切れたバックアップは誤りで、その後も正しいバックアップで戻せる。
     let cut = &archive[..archive.len() / 2];
@@ -126,7 +161,10 @@ async fn restore_returns_the_database_to_the_backup() {
     );
     assert!(backup.restore(cut) == Err(DumpError::Failed), "cut restore");
     backup.restore(&archive).expect("restore after a failure");
-    assert!(lines(&dump) == taken, "database differs after the retry");
+    assert!(
+        differing_lines(&plain(&dump), &taken) == 0,
+        "database differs after the retry"
+    );
 
     let (_, stopped) = running.stop_with(|| ());
     stopped.expect("stops");

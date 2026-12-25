@@ -86,7 +86,7 @@ fn run_with_input(mut cmd: Command, input: &[u8]) -> Result<Output, DumpError> {
 
 /// 認証 DB の論理バックアップを取り、戻す口。[`Database::backup_handle`] で起動の前に取る。
 ///
-/// 戻らないもの: ロールなどクラスタ共通の情報、DB 単位の設定と DB 自体のコメント。
+/// 戻らないもの: ロールなどクラスタ共通の情報、DB 単位の設定・権限と DB 自体のコメント。
 /// バイト列は解放時に消去しない。停止の後は 3 つの口とも `NotRunning`。
 #[derive(Clone)]
 pub struct BackupHandle {

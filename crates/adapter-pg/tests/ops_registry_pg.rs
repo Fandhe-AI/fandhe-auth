@@ -422,13 +422,14 @@ fn registry_survives_a_file_round_trip() {
 #[cfg(unix)]
 mod docker {
     use super::*;
+    use common::dump_lines::differing_lines;
     use common::issuance_stop::run_issuance_child;
     use common::ops_registry::StageCounts;
     use common::ops_run::{connect, run_operations};
     use common::storage_dump::PER_KIND;
     use fandhe_auth_it_harness::{Database, DatabaseConfig, DumpError, Harness, HarnessConfig};
     use sqlx::PgPool;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
 
     /// 子の試験名。argv にこの名前があるときだけ子として動く。
     const CHILD_NAME: &str = "docker::ops_registry_child";
@@ -581,19 +582,6 @@ mod docker {
     fn copied_tables(dump: &[u8]) -> BTreeSet<String> {
         let rows = table_rows(dump).expect("copy blocks");
         rows.into_iter().map(|t| t.0).collect()
-    }
-
-    /// 2 つのダンプで数が合わない行の数。実行ごとに変わる `\restrict`・`\unrestrict` の行は除く。
-    fn differing_lines(a: &[u8], b: &[u8]) -> usize {
-        let mut counts: BTreeMap<&[u8], isize> = BTreeMap::new();
-        for (dump, step) in [(a, 1), (b, -1)] {
-            for line in dump.split(|c| *c == b'\n') {
-                if !line.starts_with(b"\\restrict ") && !line.starts_with(b"\\unrestrict ") {
-                    *counts.entry(line).or_default() += step;
-                }
-            }
-        }
-        counts.values().map(|n| n.unsigned_abs()).sum()
     }
 
     /// システム以外のスキーマの通常の表（`schema.table`）。
