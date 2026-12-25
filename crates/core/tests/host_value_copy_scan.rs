@@ -262,17 +262,35 @@ fn derives_default(t: &[(&str, usize)], at: usize) -> bool {
     head.iter().any(|(w, _)| *w == "derive") && head.iter().any(|(w, _)| *w == "Default")
 }
 
+/// `at` の型名に付く経路（`a::b::`・先頭の `::`）の最初の語の位置。
+fn path_start(t: &[(&str, usize)], at: usize) -> usize {
+    let mut i = at;
+    while i > 0 && t[i - 1].0 == "::" {
+        i -= 1;
+        let segment = i.checked_sub(1).map_or("", |p| t[p].0);
+        if segment.bytes().next().is_some_and(is_ident)
+            && !matches!(segment, "impl" | "for" | "let")
+        {
+            i -= 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
 /// V1 の型の `impl`（trait の実装を含む）の本体の違反。`Self::new` は V1、固有の `impl` の
 /// `const`・`static`（`const fn` は除く）は V3。
 fn impl_violations(t: &[(&str, usize)]) -> Vec<(&'static str, usize)> {
     let word = |i: usize| t.get(i).map_or("", |(w, _)| *w);
     let mut hits = Vec::new();
     for i in 1..t.len() {
-        let opens = matches!(word(i - 1), "impl" | "for") && word(i + 1) == "{";
+        let head = path_start(t, i).checked_sub(1).map_or("", word);
+        let opens = matches!(head, "impl" | "for") && word(i + 1) == "{";
         if !opens || !HOST_VALUE_TYPES.contains(&word(i)) {
             continue;
         }
-        let inherent = word(i - 1) == "impl";
+        let inherent = head == "impl";
         let mut depth = 0usize;
         for (j, &(w, line)) in t.iter().enumerate().skip(i + 1) {
             match w {
@@ -317,15 +335,18 @@ fn violations(src: &str) -> Vec<(&'static str, usize)> {
             continue;
         }
         let built = word(i + 1) == "(" && before(1) != "struct";
+        // 経路つきの型名（`a::T`）は、経路の手前の語で `impl`・定数などを判定する。
+        let start = path_start(&t, i);
+        let head = |n: usize| start.checked_sub(n).map_or("", word);
         // 定義・`impl`・戻り値の型・`let` の分解の直後の `{` は組み立てではない。
         let definition =
-            is_return_type(&t, i) || matches!(before(1), "struct" | "impl" | "for" | "let");
+            is_return_type(&t, i) || matches!(head(1), "struct" | "impl" | "for" | "let");
         let literal = word(i + 1) == "{" && !definition;
         if built || literal || (word(i + 1) == "::" && word(i + 2) == "new") {
             hits.push(("V1", line));
         }
-        let default_impl = before(1) == "for" && before(2) == "Default";
-        let constant = before(1) == ":" && matches!(before(3), "const" | "static");
+        let default_impl = head(1) == "for" && head(2) == "Default";
+        let constant = head(1) == ":" && matches!(head(3), "const" | "static");
         if default_impl || constant || (before(1) == "struct" && derives_default(&t, i)) {
             hits.push(("V3", line));
         }
@@ -450,6 +471,26 @@ fn each_rule_detects_its_violation() {
         );
         for header in [format!("impl {ty}"), format!("impl Clone for {ty}")] {
             let by_self = format!("{header} {{ fn f() -> Self {{ Self::new(1) }} }}");
+            assert_eq!(rules(&by_self), ["V1"], "{by_self}");
+        }
+        for path in [format!("crate::a::{ty}"), format!("::a::{ty}")] {
+            for definition in [
+                format!("impl {path} {{}}"),
+                format!("impl Clone for {path} {{}}"),
+                format!("fn f() {{ let {path} {{ v, .. }} = x; }}"),
+            ] {
+                assert!(rules(&definition).is_empty(), "{definition}");
+            }
+            for fixed in [
+                format!("impl Default for {path} {{}}"),
+                format!("impl core::default::Default for {path} {{}}"),
+                format!("const X: {path} = make();"),
+                format!("static X: {path} = make();"),
+                format!("impl {path} {{ const D: Self = Self(1); }}"),
+            ] {
+                assert_eq!(rules(&fixed), ["V3"], "{fixed}");
+            }
+            let by_self = format!("impl {path} {{ fn f() -> Self {{ Self::new(1) }} }}");
             assert_eq!(rules(&by_self), ["V1"], "{by_self}");
         }
         let other = format!("impl Other {{ fn f() -> Self {{ Self::new(1) }} }} impl {ty} {{}}");
