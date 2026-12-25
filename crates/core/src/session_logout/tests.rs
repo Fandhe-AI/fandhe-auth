@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
-use super::revoke_current_session;
+use super::{ClearSessionCookie, revoke_current_session};
 use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeKind, CredentialRevocation,
     LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, PrincipalId, PrincipalRevocation,
@@ -51,6 +51,10 @@ struct Call {
 #[derive(Default)]
 struct Fake {
     fail: Option<StoreError>,
+    /// 陰性対照: 成功を返すが失効させない。
+    ignores_revocation: bool,
+    /// 失効時刻。添字は [`Target`]。
+    revoked_at: Mutex<[Option<i64>; 2]>,
     calls: Mutex<Vec<Call>>,
     other_operations: Mutex<usize>,
 }
@@ -71,6 +75,34 @@ impl Fake {
         ready(Err(StoreError::Unknown))
     }
 
+    fn ignoring_revocation() -> Self {
+        Self {
+            ignores_revocation: true,
+            ..Self::default()
+        }
+    }
+
+    fn revoked_at(&self) -> [Option<i64>; 2] {
+        *self.revoked_at.lock().unwrap()
+    }
+
+    /// 契約の結果を模す。失効済みは拒否で、何も変えない。
+    fn revoke(&self, target: Target, at_ms: i64) -> Result<(), StoreError> {
+        if let Some(error) = self.fail {
+            return Err(error);
+        }
+        if self.ignores_revocation {
+            return Ok(());
+        }
+        let mut revoked_at = self.revoked_at.lock().unwrap();
+        let slot = &mut revoked_at[target as usize];
+        if slot.is_some() {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        *slot = Some(at_ms);
+        Ok(())
+    }
+
     fn other_count(&self) -> usize {
         *self.other_operations.lock().unwrap()
     }
@@ -82,17 +114,18 @@ impl RevocationStore for Fake {
         &self,
         revocation: Recorded<SessionRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let (target, records) = revocation.into_parts();
+        let (revocation, records) = revocation.into_parts();
+        let target = if revocation.id().expose() == CURRENT {
+            Target::Current
+        } else {
+            Target::Other
+        };
         self.calls.lock().unwrap().push(Call {
-            target: if target.id().expose() == CURRENT {
-                Target::Current
-            } else {
-                Target::Other
-            },
-            at_ms: target.at_ms(),
+            target,
+            at_ms: revocation.at_ms(),
             kinds: records.iter().map(|r| r.kind()).collect(),
         });
-        ready(self.fail.map_or(Ok(()), Err))
+        ready(self.revoke(target, revocation.at_ms()))
     }
 
     fn lease_outbox_notice(
@@ -147,11 +180,56 @@ fn revoked_only_current(store: &Fake) -> bool {
     matches!(calls.as_slice(), [call] if call.target == Target::Current)
 }
 
+/// 操作中のセッションだけが `at_ms` で失効しているか。
+fn only_current_is_revoked(store: &Fake, at_ms: i64) -> bool {
+    store.revoked_at() == [Some(at_ms), None]
+}
+
+#[test]
+fn logout_revokes_only_the_current_session() {
+    let store = Fake::default();
+    assert!(store.revoked_at() == [None, None], "both active before");
+    let got = block_on(revoke_current_session(&store, &session(CURRENT), 42));
+    assert!(got.is_ok(), "revoked");
+    assert!(
+        only_current_is_revoked(&store, 42),
+        "only the current session"
+    );
+}
+
+#[test]
+fn the_revocation_judgement_rejects_a_store_that_ignores_it() {
+    let store = Fake::ignoring_revocation();
+    let got = block_on(revoke_current_session(&store, &session(CURRENT), 42));
+    assert!(got.is_ok(), "reported success");
+    assert!(!only_current_is_revoked(&store, 42), "must fail");
+}
+
+#[test]
+fn success_instructs_to_clear_the_cookie() {
+    let store = Fake::default();
+    let got = block_on(revoke_current_session(&store, &session(CURRENT), 1));
+    assert!(got == Ok(ClearSessionCookie(())), "clear instructed");
+}
+
+#[test]
+fn second_logout_is_rejected_without_instruction() {
+    let store = Fake::default();
+    let first = block_on(revoke_current_session(&store, &session(CURRENT), 1));
+    assert!(first.is_ok(), "revoked");
+    let second = block_on(revoke_current_session(&store, &session(CURRENT), 2));
+    assert!(
+        second == Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+        "rejected"
+    );
+    assert!(only_current_is_revoked(&store, 1), "first time is kept");
+}
+
 #[test]
 fn calls_the_contract_once_for_the_current_session() {
     let store = Fake::default();
     let got = block_on(revoke_current_session(&store, &session(CURRENT), 42));
-    assert!(got == Ok(()), "revoked");
+    assert!(got == Ok(ClearSessionCookie(())), "revoked");
     assert!(revoked_only_current(&store), "only the current session");
     let calls = store.calls.lock().unwrap();
     assert!(calls[0].at_ms == 42, "time as given");
@@ -171,7 +249,8 @@ fn store_failures_stay_failures_without_retry() {
     ] {
         let store = Fake::failing(error);
         let got = block_on(revoke_current_session(&store, &session(CURRENT), 1));
-        assert!(got == Err(error), "failure is returned");
+        assert!(got == Err(error), "failure is returned without instruction");
+        assert!(store.revoked_at() == [None, None], "nothing revoked");
         assert!(revoked_only_current(&store), "no retry");
         assert!(store.other_count() == 0, "no other operation");
     }
@@ -182,6 +261,6 @@ fn the_judgement_rejects_wrong_or_missing_calls() {
     let store = Fake::default();
     assert!(!revoked_only_current(&store), "no call must fail");
     let got = block_on(revoke_current_session(&store, &session(OTHER), 1));
-    assert!(got == Ok(()), "revoked");
+    assert!(got == Ok(ClearSessionCookie(())), "revoked");
     assert!(!revoked_only_current(&store), "another session must fail");
 }
