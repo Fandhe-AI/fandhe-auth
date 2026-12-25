@@ -27,6 +27,7 @@ pub(crate) struct ClearSessionCookie(());
 /// - 時刻は引数の `at_ms` だけで扱う（`AUDB-16`）。
 /// - 戻り値: 失効が成立したときだけ Cookie の消去の指示。
 /// - エラー: `Err` はログアウト済みと扱わず、消去を指示しない。この関数は再試行しない（`AUDB-28`・`AUDB-30`）。
+/// - 未決（決める人は利用者）: 拒否（`StoreError::Rejected`）を「すでにログアウト済み」と読むか。暫定は指示しない。
 pub(crate) async fn revoke_current_session<S: RevocationStore>(
     store: &S,
     current: &AuthenticatedSession,
