@@ -250,3 +250,4 @@ git grep -nE '(==|!=) *(SigningAlg|AllowedAlg)::|\[(SigningAlg|AllowedAlg); *2\]
 - 既存の 2 方式は、発行 900 件（RS256 は一致、ES256 は署名を除き一致）と全段の検証 600 件×4 条件で、ダミーを足す前後の差と失敗が 0 件。
 - 検証の差は試験側の選別（`kid` は先勝ち、`kty`・`alg` で絞る）まで。本番の `VerifyKeySet` にダミーは渡らない。
 - 本番の型・公開 API・feature に足さない。16 章の箇所と client は未試行。`SIGN-53` は検討中（`ACPT-7`）。
+- 6/6（#1249）は `task-374-ed25519.md`。
