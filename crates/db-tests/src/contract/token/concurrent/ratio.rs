@@ -126,6 +126,7 @@ pub fn judge_run_time_ratio(
     if samples.len() != expected_runs {
         return fail(format!("runs {}/{expected_runs}", samples.len()));
     }
+    // `from_report` が 100 試行に限るので公開 API からは届かない。限定が緩んだときの防御。
     if samples.iter().any(|s| s.trials != samples[0].trials) {
         return fail("trial counts differ between runs".to_owned());
     }

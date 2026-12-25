@@ -18,6 +18,7 @@ R の決定と測定は `task-31-r-decision.md`・`task-31-revocation-ratio.md`�
 - 条件: 回数 10（仮置き）、回ごとに新しい DB、接続プール 70、worker 4、build は test（debug）。
 - 開始 2026-12-25T03:38:06Z（load average 18.91, 20.42, 14.78）、終了 2026-12-25T03:41:08Z（load average 8.14, 14.48, 13.45）。負荷は統制していない。
 - この作業で流したのは上のコマンドの 1 回だけで、終了コード 0。
+- 測った版はコミット前の作業ツリー（土台は `39b41df3`）で、後から試行数 100 の限定と失敗の文言の変更を足した（流し直していない）。
 
 ```
 refresh-concurrent-ratio-run run=1 parallel=64 trials=100 sum_ns=9795085555 deadlocks=0 class=measured
