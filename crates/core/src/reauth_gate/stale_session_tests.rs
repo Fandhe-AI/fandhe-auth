@@ -220,7 +220,7 @@ impl CredentialStore for World {
 
 #[cfg(test)]
 impl RevocationStore for World {
-    // 削除は本人の全セッションの失効と 1 操作。
+    // 削除は本人の操作中以外のセッションの失効と 1 操作。
     fn revoke_credential_with_notice(
         &self,
         revocation: Recorded<CredentialRevocation>,
@@ -565,10 +565,8 @@ fn sess_45_the_same_session_works_after_reauthentication() {
                 want.states.1 += 1;
                 want.verifications += 1;
             }
-            Operation::Delete => {
-                want.account.passkeys = vec![SPARE];
-                want.session = None;
-            }
+            // 操作中のセッションは認証時刻とスコープを含めて変わらない（`SESS-34`）。
+            Operation::Delete => want.account.passkeys = vec![SPARE],
             Operation::Reissue => want.account.recovery_codes = vec![ADDED],
             Operation::ChangeContact => {
                 want.account.contact = Contact::new("tst@example.invalid".to_owned());
