@@ -166,7 +166,7 @@ fn entry_fails_the_test_for_a_broken_implementation() {
     block_on(suite::webauthn_state("broken", IgnoresConsumption::default));
 }
 
-/// 登録の一覧が空の表に当たらないことの対照。
+/// 何も保存していない `HostStore` の登録の一覧は 0 件（`suite::external` のケースが全体の件数を見る前提の対照）。
 #[test]
 fn a_fresh_store_lists_nothing() {
     let listed: Vec<ExternalRegistration> =
