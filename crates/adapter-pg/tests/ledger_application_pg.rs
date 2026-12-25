@@ -255,8 +255,14 @@ async fn replaying_the_ledger_rebuilds_the_same_state() {
         .expect("read");
     let again = reapply(&full, &LedgerReapplyBatch::new(None, all).expect("batch")).await;
     assert_eq!(seq_of(&again), 10);
-    assert_eq!(again.connections_to_disable(), [connection("c1")]);
-    assert_eq!(again.connections_to_reenable(), [connection("c2")]);
+    assert!(
+        again.connections_to_disable() == [connection("c1")],
+        "disable list"
+    );
+    assert!(
+        again.connections_to_reenable() == [connection("c2")],
+        "reenable list"
+    );
     assert!(
         snapshot == text(&env.admin, SNAPSHOT).await,
         "state changed"
@@ -435,11 +441,10 @@ async fn gaps_connections_and_a_missing_counter_row() {
     for _ in 0..2 {
         let report = reapply(&store, &connections).await;
         assert_eq!(seq_of(&report), 13);
-        assert_eq!(
-            report.connections_to_disable(),
-            [connection("c1"), connection("c3")]
-        );
-        assert_eq!(report.connections_to_reenable(), [connection("c2")]);
+        let off = [connection("c1"), connection("c3")];
+        assert!(report.connections_to_disable() == off, "disable list");
+        let on = [connection("c2")];
+        assert!(report.connections_to_reenable() == on, "reenable list");
     }
 
     install_ledger_application_schema(&env.admin)
