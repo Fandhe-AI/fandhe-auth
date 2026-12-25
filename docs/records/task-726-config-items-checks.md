@@ -118,7 +118,6 @@ R の行（R1〜R9）をこの段で検査しないことと持ち主は、利�
 | 一覧に載らない設定項目が公開の設定の型にあるかの走査 | `every_field_has_a_rejected_setting` が `AuthConfig` の欄の名前と試験の中の表を突き合わせる | 表 A・B との突き合わせと、`AuthConfig` 以外の公開の設定の型の走査 |
 | 境界を持つのに検査していない項目が 0 件であることの確認 | `validate` が `..` なしの分解で欄の追加に気付かせ、上の試験が欄ごとに 1 つの拒否（0 や空など）を見る | 欄ごとの境界の有無の確認。12.3 に未検査の行がある |
 
-
 ## 13. 初期値の照合（7/10。#5298）
 
 ### 13.1 目的と範囲
@@ -133,7 +132,7 @@ R の行（R1〜R9）をこの段で検査しないことと持ち主は、利�
 - `crates/core/tests/auth_config_validate.rs` に 2 件を足した。
   - `initial_values_cannot_be_loosened`: 初期値から 1 欄だけを最小の単位で緩めると、項目名と種類つきで拒否される。`api_key_default_lifetime` だけは例外で、既定（30 日）が境界でないため最小の単位の増加は受理され、上限（`api_key_max_lifetime`）を超える値で拒否を見る。表の欄と除外の 2 欄の和が、型が `Option` でない欄の全体と一致することも確かめる。緩める前の値は `new()` から取るので、既定値と境界が一緒に変わる変更は検出しない（`new_has_*` などが見る）。
   - `host_held_items_have_no_default`: 型が `Option` の欄は `REQUIRED` の 8 欄と一致し、`new()` はどれも埋めない。
-- 組込み先の値の固定は、構造の走査 `crates/core/tests/host_value_copy_scan.rs`（規則 V1〜V3。数値の一覧は持たない。対象は寿命の上限の 3 型、`client` の `RefreshIntervals`、8 欄の設定の口）。V1 は `::new`・`型名(..)`・`型名 {..}` を見る。`#[cfg(test)]` が項目以外（欄・`match` の腕・引数・式）に付くと検査不能（U）で失敗し、後続の本番コードは除かない。設定の口の一覧は、`AuthConfig` の型が `Option` の欄と一致することを確かめる。
+- 組込み先の値の固定は、構造の走査 `crates/core/tests/host_value_copy_scan.rs`（規則 V1〜V3。数値の一覧は持たない。対象は寿命の上限の 3 型、`client` の `RefreshIntervals`、8 欄の設定の口）。V1 は `::new`・`型名(..)`・`型名 {..}` と、対象の型の `impl`（trait の実装を含む）の中の `Self::new` を見る。走査する 4 つの型名は、`src/` の本番部に `struct` の定義があることを確かめる。`#[cfg(test)]` が項目以外（欄・`match` の腕・引数・式）に付くと検査不能（U）で失敗し、後続の本番コードは除かない。設定の口の一覧は、`AuthConfig` の型が `Option` の欄と一致することを確かめる。
 - 時間・件数・長さの上下限の定数は、次で列挙し、定数・型・module の doc の出典を手で読んだ。試験だけの項目、乱数と形式の固定の長さ、タグ、版、文字列の集合、HTTP の状態とポートは数えない。
 
 ```bash
@@ -212,7 +211,7 @@ git grep -nE '^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]+: *(Duration|u8|u16|u32|u6
 
 - 組込み先の実際の初期値の一式を `validate` に通す確認は、組込み先の側に残る。`complete_config_is_accepted_unchanged` の (c) の 8 欄は試験用の仮の値で、組込み先の値ではない。
 - 走査が見るのは 13.2 の型と設定の口だけ。`HOST-19` の L は寿命の上限の型、U は `RefreshIntervals` の `max_stale` に当たると読む（Claude の読み）。T_hb に当たる型や設定の口は、対象の `src/` を `heartbeat` で探して見当たらなかった。
-- 走査は数値の一致・別の名前の定数・`Self(..)`・`Self {..}` で組む関数・マクロを見ない。人のレビュー（`TASK-83`）の代わりにならない。
+- 走査は数値の一致・別の名前の定数・`Self(..)`・`Self {..}`・`<Self>::new` で組む関数・マクロを見ない。人のレビュー（`TASK-83`）の代わりにならない。
 - 走査は `tests/` の下・`tests.rs`・`*_tests.rs`・`test_support.rs` を除く。ほかの試験用のファイル（`fake.rs` など）は本番として数える。今は 0 件だが、そこで対象を呼ぶと失敗する。
 - V1 は、`match` の腕や引数の分解（`型名 {..}`）も組み立てと区別できず違反にする（`let` の分解と戻り値の型は除く）。
 - V1 は、組込み先から渡された値を包むだけの本番コードの組み立ても違反にし、外す口は無い。今は該当する経路が無いが、結線（`TODO(TASK-372)` など）で該当する組み立てを足すと失敗し、そのときに規則の見直しが要る。
@@ -220,7 +219,7 @@ git grep -nE '^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]+: *(Duration|u8|u16|u32|u6
 
 ### 13.6 確かめ
 
-- `cargo test -p fandhe-auth-core --locked --test auth_config --test auth_config_validate --test host_value_copy_scan`: 終了コード 0（13・23・5 件が成功、失敗 0）。
+- `cargo test -p fandhe-auth-core --locked --test auth_config --test auth_config_validate --test host_value_copy_scan`: 終了コード 0（13・23・6 件が成功、失敗 0）。
 - 変異 3 件（一時的に入れて戻した）。どれも終了コード 101。
   - 再認証の窓の既定値を変える: `new_has_default_time_values`・`time_setters_change_only_their_field`・`upper_bounded_items_accept_the_bound_and_reject_beyond` が失敗
   - `outbox_lease` に既定値を入れる: `new_leaves_undecided_values_unset`・`host_held_items_have_no_default`・`each_missing_item_is_rejected_by_name` が失敗

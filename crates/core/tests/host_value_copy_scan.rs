@@ -2,13 +2,14 @@
 //!
 //! 対象は `core`・`client`・`secret`・`plugin-oidc` の `src/`。コメント・文字列の中身・`#[cfg(test)]` の項目・
 //! `tests/` の下・`tests.rs`・`*_tests.rs`・`test_support.rs` は除く。次が 0 件で合格する。
-//! - V1: 値を呼び出し側が渡す型（寿命の上限の 3 型と `RefreshIntervals`）の `::new`・`型名(..)`・`型名 {..}`
+//! - V1: 値を呼び出し側が渡す型（寿命の上限の 3 型と `RefreshIntervals`）の `::new`・`型名(..)`・`型名 {..}` と、
+//!   その型の `impl` の中の `Self::new`
 //! - V2: 既定値の無い欄の設定の口（`with_*`）の呼び出し
 //! - V3: V1 の型の `Default` の実装・derive、その型の `const`・`static`、`impl` の中の関連定数
 //! - U: `#[cfg(test)]` が項目（`mod`・`fn`・`impl` など）以外に付き、除く範囲を決められない（検査不能）
 //!
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。失敗の表示はファイル・行・規則名だけ。
-//! 限界: 数値の一致は見ない。別の名前の定数・マクロ・別名の型・`Self(..)`・`Self {..}` は見えない。
+//! 限界: 数値の一致は見ない。別の名前の定数・マクロ・別名の型・`Self(..)`・`Self {..}`・`<Self>::new` は見えない。
 //! V1 は組込み先から渡された値を包むだけの組み立てと、`match` の腕などの分解の型名も違反にする。
 //! 人のレビュー（`TASK-83`）の代わりにならず、`HOST-19` を確定にしない（`ACPT-7`）。
 
@@ -261,21 +262,27 @@ fn derives_default(t: &[(&str, usize)], at: usize) -> bool {
     head.iter().any(|(w, _)| *w == "derive") && head.iter().any(|(w, _)| *w == "Default")
 }
 
-/// `impl <V1 の型> {` の中の `const`・`static`（`const fn` は除く）の行。
-fn associated_consts(t: &[(&str, usize)]) -> Vec<usize> {
+/// V1 の型の `impl`（trait の実装を含む）の本体の違反。`Self::new` は V1、固有の `impl` の
+/// `const`・`static`（`const fn` は除く）は V3。
+fn impl_violations(t: &[(&str, usize)]) -> Vec<(&'static str, usize)> {
     let word = |i: usize| t.get(i).map_or("", |(w, _)| *w);
-    let mut lines = Vec::new();
-    for i in 0..t.len() {
-        if word(i) != "impl" || !HOST_VALUE_TYPES.contains(&word(i + 1)) || word(i + 2) != "{" {
+    let mut hits = Vec::new();
+    for i in 1..t.len() {
+        let opens = matches!(word(i - 1), "impl" | "for") && word(i + 1) == "{";
+        if !opens || !HOST_VALUE_TYPES.contains(&word(i)) {
             continue;
         }
+        let inherent = word(i - 1) == "impl";
         let mut depth = 0usize;
-        for (j, &(w, line)) in t.iter().enumerate().skip(i + 2) {
+        for (j, &(w, line)) in t.iter().enumerate().skip(i + 1) {
             match w {
                 "{" => depth += 1,
                 "}" => depth -= 1,
+                "Self" if word(j + 1) == "::" && word(j + 2) == "new" => hits.push(("V1", line)),
                 // `'static` はライフタイムで、定数ではない。
-                "const" | "static" if word(j + 1) != "fn" && word(j - 1) != "'" => lines.push(line),
+                "const" | "static" if inherent && word(j + 1) != "fn" && word(j - 1) != "'" => {
+                    hits.push(("V3", line));
+                }
                 _ => {}
             }
             if depth == 0 {
@@ -283,7 +290,7 @@ fn associated_consts(t: &[(&str, usize)]) -> Vec<usize> {
             }
         }
     }
-    lines
+    hits
 }
 
 /// `at` の型名が戻り値の型か。手前の経路・参照・ライフタイムを戻って `->` を探す。
@@ -323,8 +330,18 @@ fn violations(src: &str) -> Vec<(&'static str, usize)> {
             hits.push(("V3", line));
         }
     }
-    hits.extend(associated_consts(&t).into_iter().map(|line| ("V3", line)));
+    hits.extend(impl_violations(&t));
     hits
+}
+
+/// 本番部で定義する `struct` の名前。
+fn defined_structs(src: &str) -> Vec<String> {
+    let (code, _) = production(src);
+    tokens(&code)
+        .windows(2)
+        .filter(|w| w[0].0 == "struct")
+        .map(|w| w[1].0.to_owned())
+        .collect()
 }
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -373,6 +390,7 @@ fn production_code_does_not_fix_host_held_values() {
         .parent()
         .expect("crates directory");
     let mut found = Vec::new();
+    let mut structs = Vec::new();
     for name in CRATES {
         let mut files = Vec::new();
         rs_files(&crates.join(name).join("src"), &mut files);
@@ -385,7 +403,12 @@ fn production_code_does_not_fix_host_held_values() {
             for (rule, line) in violations(&src) {
                 found.push(format!("{shown}:{line} {rule}"));
             }
+            structs.extend(defined_structs(&src));
         }
+    }
+    // 型を改名すると V1・V3 が何にも当たらなくなるので、走査する型名の定義を確かめる。
+    for ty in HOST_VALUE_TYPES {
+        assert!(structs.iter().any(|s| s == ty), "no struct {ty}");
     }
     assert!(found.is_empty(), "{found:#?}");
 }
@@ -425,6 +448,12 @@ fn each_rule_detects_its_violation() {
             rules(&format!("impl {ty} {{ const D: Self = Self(1); }}")),
             ["V3"]
         );
+        for header in [format!("impl {ty}"), format!("impl Clone for {ty}")] {
+            let by_self = format!("{header} {{ fn f() -> Self {{ Self::new(1) }} }}");
+            assert_eq!(rules(&by_self), ["V1"], "{by_self}");
+        }
+        let other = format!("impl Other {{ fn f() -> Self {{ Self::new(1) }} }} impl {ty} {{}}");
+        assert!(rules(&other).is_empty());
         let const_fn = format!("impl {ty} {{ pub const fn get(self) -> u64 {{ self.0 }} }}");
         assert!(rules(&const_fn).is_empty());
     }
@@ -435,6 +464,13 @@ fn each_rule_detects_its_violation() {
             ["V2"]
         );
     }
+}
+
+/// 走査の自己試験: 定義の名前は本番部の `struct` だけから取る。
+#[test]
+fn defined_structs_skips_comments_and_test_items() {
+    let src = "// struct A;\n#[cfg(test)]\nstruct B;\npub(crate) struct C(u64);";
+    assert_eq!(defined_structs(src), ["C"]);
 }
 
 /// 走査の自己試験: 定義・コメント・文字列・試験の項目は数えず、試験の項目の後の本番コードは数える。
