@@ -4,6 +4,7 @@
 
 pub mod deadlock_absorb;
 pub mod dump_lines;
+pub mod idle;
 pub mod issuance_double;
 #[cfg(unix)]
 pub mod issuance_resend_run;

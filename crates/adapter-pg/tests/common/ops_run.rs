@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+use super::idle::wait_sessions_gone;
 use super::issuance_stop::{
     Route, prepare, route_secrets, run_op, spawn_child, wait_backends_gone,
 };
@@ -164,6 +165,7 @@ async fn restore(
     let lost = issue(c, &pool, stage, Route::Rotate).await;
     assert_stored(&pool, Route::Rotate, &lost).await;
     pool.close().await;
+    wait_sessions_gone(ep).await;
     backup.restore(&archive).expect("restore");
 
     let pool = connect(ep).await;

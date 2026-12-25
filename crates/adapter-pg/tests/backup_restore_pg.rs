@@ -6,6 +6,7 @@
 mod common;
 
 use common::dump_lines::differing_lines;
+use common::idle::wait_sessions_gone;
 use common::rand_secret;
 use fandhe_auth_it_harness::{
     Database, DatabaseConfig, DatabaseEndpoint, DumpError, DumpHandle, Harness, HarnessConfig,
@@ -142,6 +143,7 @@ async fn restore_returns_the_database_to_the_backup() {
     run(&pool, "SELECT 1").await;
     pool.close().await;
 
+    wait_sessions_gone(&ep).await;
     backup.restore(&archive).expect("restore");
     assert!(
         differing_lines(&plain(&dump), &taken) == 0,
@@ -159,7 +161,10 @@ async fn restore_returns_the_database_to_the_backup() {
         backup.backup_text(cut) == Err(DumpError::Failed),
         "cut text"
     );
+    // 途中で失敗させる復元なので、直前の接続の残りで先に拒まれないようにする。
+    wait_sessions_gone(&ep).await;
     assert!(backup.restore(cut) == Err(DumpError::Failed), "cut restore");
+    wait_sessions_gone(&ep).await;
     backup.restore(&archive).expect("restore after a failure");
     assert!(
         differing_lines(&plain(&dump), &taken) == 0,

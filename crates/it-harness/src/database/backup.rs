@@ -7,13 +7,11 @@
 
 use std::fmt;
 use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-use fandhe_auth_secret::SecretString;
-
 use super::{
-    Database, DatabaseEndpoint, DumpError, EndpointHandle, compose_command, has_dump_end,
+    Database, DatabaseEndpoint, DumpError, EndpointHandle, dump_command, has_dump_end,
     has_dump_mark,
 };
 
@@ -49,21 +47,6 @@ const RESTORE_ARGS: &[&str] = &[
     "--single-transaction",
     "--dbname=host=127.0.0.1 port=5432 user=postgres dbname=postgres sslmode=require",
 ];
-
-/// コンテナの中で `tool` を流す呼び出し。パスワードは argv に載せない（SECR-6）。
-fn exec_command(
-    compose_file: &Path,
-    project: &str,
-    port: u16,
-    password: &SecretString,
-    tool: &[&str],
-) -> Command {
-    let mut args = vec!["exec", "-T", "-e", "PGPASSWORD", "postgres"];
-    args.extend_from_slice(tool);
-    let mut cmd = compose_command(compose_file, project, port, password, &args);
-    cmd.env("PGPASSWORD", password.expose());
-    cmd
-}
 
 /// `input` を標準入力へ流して終了を待つ。標準エラーは捨てる。
 /// `BrokenPipe` の成否は、呼び出し側が終了コードと出力で決める。
@@ -170,7 +153,7 @@ impl BackupHandle {
     }
 
     fn command(&self, ep: &DatabaseEndpoint, tool: &[&str]) -> Command {
-        exec_command(
+        dump_command(
             &self.compose_file,
             &self.project,
             ep.port,
@@ -191,6 +174,8 @@ fn require_archive(backup: &[u8]) -> Result<(), DumpError> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::super::{DatabaseConfig, generate_password};
     use super::*;
 
@@ -207,7 +192,7 @@ mod tests {
     fn password_is_only_in_the_environment() {
         let pw = generate_password().expect("password");
         for tool in TOOLS {
-            let cmd = exec_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw, tool);
+            let cmd = dump_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw, tool);
             assert!(argv(&cmd).iter().all(|a| !a.contains(pw.expose())));
             assert!(cmd.get_envs().any(|(k, _)| k == "PGPASSWORD"));
         }
@@ -217,7 +202,7 @@ mod tests {
     #[test]
     fn commands_take_and_restore_the_whole_database() {
         let pw = generate_password().expect("password");
-        let cmd = exec_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw, &[]);
+        let cmd = dump_command(Path::new("compose.yaml"), "fa-it-test", 40000, &pw, &[]);
         assert_eq!(
             argv(&cmd),
             [
