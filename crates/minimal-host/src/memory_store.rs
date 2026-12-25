@@ -7,7 +7,6 @@
 //! - 秘密値は SHA-256 で持つ（`SECR-34`）。応答で返す `state`・`nonce`・WebAuthn の本体と、ユーザーコードの HMAC は core の型のまま持つ。
 //! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
 //! - 一度だけの消費・原子性の操作のうち未実装のもの:
-//!   - #7903: 最初の passkey の許可の発行・消費・照会（trait の既定の実装のまま）。
 //!   - #7905（決定）・#7906（実装）: コード交換からの refresh の系列の開始。
 //!   - #7904: 連結の解除（trait の既定の実装のまま）。
 //!   - #7772: 監査の追記。
@@ -21,6 +20,8 @@
 //! 名前と module の分け方は仮称で、人が確定する（`ACPT-7`）。
 
 pub(crate) mod auth_code;
+#[cfg(test)]
+mod contract_grant_tests;
 #[cfg(test)]
 mod contract_identity_tests;
 #[cfg(test)]
@@ -39,6 +40,7 @@ mod credential;
 mod device;
 mod digest;
 mod flow;
+mod grant;
 mod identity;
 pub(crate) mod issuance;
 mod ops;
@@ -62,9 +64,11 @@ use std::sync::{Mutex, MutexGuard};
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, CredentialEnrollment, DeviceRequestId, ExternalIdentityKey,
-    ExternalRegistration, ExternalStore, HeldPendingAuthz, IssuanceRequestId, IssuedClientId,
-    PrincipalHandle, PrincipalId, RecoveryCodeId, Rejection, StoreError, WebauthnStateId,
+    ExternalRegistration, ExternalStore, FirstPasskeyGrantId, HeldPendingAuthz, IssuanceRequestId,
+    IssuedClientId, PrincipalHandle, PrincipalId, RecoveryCodeId, Rejection, StoreError,
+    WebauthnStateId,
 };
+use fandhe_auth_core::external_login::ConnectionId;
 
 use digest::Digest;
 
@@ -89,6 +93,9 @@ struct State {
     links: Vec<(ExternalIdentityKey, PrincipalId)>,
     /// 無効な本人。無効化する契約の操作は無く、試験の準備だけが入れる。
     inactive_principals: HashSet<PrincipalId>,
+    /// 無効な接続。無効化する契約の操作は無く、試験の準備だけが入れる。
+    inactive_connections: HashSet<ConnectionId>,
+    grants: HashMap<FirstPasskeyGrantId, grant::GrantRow>,
     pairwise: identity::PairwiseRows,
     attempts: HashMap<WebauthnStateId, redemption::AttemptRow>,
     reinvitations: HashMap<Digest, reinvitation::ReinvitationRow>,

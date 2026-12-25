@@ -1,0 +1,502 @@
+//! 最初の passkey の許可の契約テストと、表が見ない点の試験（`AUDB-79`・`IDLK-22`。〔仮想〕で、確定に数えない）。
+//!
+//! 表は連結を準備しないので、表を流すときだけ [`LinkedOnIssue`] で包む。
+//! 包みは発行の直前に連結を足すだけで、期待と操作の結果は変えない。表以外の試験は包まずに流す。
+
+use std::collections::HashSet;
+use std::sync::{Barrier, Mutex};
+use std::thread;
+
+use fandhe_auth_core::db_contract::{
+    ChangeKind, CredentialEnrollment, CredentialId, CredentialName, CredentialStore,
+    EnrollmentStore, ExternalIdentityKey, ExternalIdentityLink, FirstPasskeyGrantId,
+    FirstPasskeyGrantRedemption, IdentityLinkStore, NewCredential, NewFirstPasskeyGrant,
+    PendingFirstPasskeyGrant, PrincipalHandle, PrincipalId, Recorded, Rejection, SessionId,
+    StoreError, StoredCredential,
+};
+use fandhe_auth_core::external_assertion::{AssertionIssuer, ConnectionId, ExternalSubject};
+use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
+use fandhe_auth_db_tests::contract::enrollment::grant::injection::{
+    self, FirstPasskeyGrantInterrupted,
+};
+use fandhe_auth_db_tests::contract::enrollment::grant::{
+    FirstPasskeyGrantConditionSeed, FirstPasskeyGrantReadBack, FirstPasskeyGrantRestoreRevocation,
+    GrantEffects, grant_cases,
+};
+
+use super::MemoryStore;
+use super::contract_tests::{block_on, run_table_with};
+use super::grant::{GrantConsumeStop, GrantIssueStop, GrantStatus};
+use super::records::Target;
+
+/// 発行の前に、鍵ごとに 1 回だけ連結する包み。解除の後に連結し直さない。
+#[derive(Default)]
+struct LinkedOnIssue {
+    store: MemoryStore,
+    prepared: Mutex<HashSet<ExternalIdentityKey>>,
+}
+
+impl LinkedOnIssue {
+    /// 発行の入力の鍵と本人を連結してから、入力をそのまま返す。
+    async fn prepare(
+        &self,
+        grant: Recorded<NewFirstPasskeyGrant>,
+    ) -> Result<Recorded<NewFirstPasskeyGrant>, StoreError> {
+        let (input, records) = grant.into_parts();
+        let key = input.identity().clone();
+        let fresh = self
+            .prepared
+            .lock()
+            .map_err(|_| StoreError::Unknown)?
+            .insert(key.clone());
+        if fresh {
+            self.store
+                .link_external_identity(link_of(&key, input.principal()))
+                .await?;
+        }
+        let mut kinds = records.iter().map(|r| r.kind());
+        let first = kinds.next().ok_or(StoreError::Unknown)?;
+        Ok(kinds.fold(Recorded::new(input, first), Recorded::with_kind))
+    }
+}
+
+impl EnrollmentStore for LinkedOnIssue {
+    async fn credential_enrollment(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<Option<CredentialEnrollment>, StoreError> {
+        self.store.credential_enrollment(principal).await
+    }
+
+    async fn issue_first_passkey_grant(
+        &self,
+        grant: Recorded<NewFirstPasskeyGrant>,
+    ) -> Result<(), StoreError> {
+        let grant = self.prepare(grant).await?;
+        self.store.issue_first_passkey_grant(grant).await
+    }
+
+    async fn consume_first_passkey_grant(
+        &self,
+        redemption: Recorded<FirstPasskeyGrantRedemption>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.store
+            .consume_first_passkey_grant(redemption, now_ms)
+            .await
+    }
+
+    async fn find_pending_first_passkey_grant(
+        &self,
+        principal: &PrincipalId,
+        sid: &SessionId,
+        now_ms: i64,
+    ) -> Result<Option<PendingFirstPasskeyGrant>, StoreError> {
+        self.store
+            .find_pending_first_passkey_grant(principal, sid, now_ms)
+            .await
+    }
+}
+
+impl CredentialStore for LinkedOnIssue {
+    async fn register_credential(&self, credential: &NewCredential) -> Result<(), StoreError> {
+        self.store.register_credential(credential).await
+    }
+
+    async fn list_credentials(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<Vec<StoredCredential>, StoreError> {
+        self.store.list_credentials(principal).await
+    }
+
+    async fn update_sign_count(
+        &self,
+        principal: &PrincipalId,
+        credential_id: &CredentialId,
+        sign_count: u32,
+    ) -> Result<(), StoreError> {
+        self.store
+            .update_sign_count(principal, credential_id, sign_count)
+            .await
+    }
+
+    async fn find_principal_by_handle(
+        &self,
+        handle: &PrincipalHandle,
+    ) -> Result<Option<PrincipalId>, StoreError> {
+        self.store.find_principal_by_handle(handle).await
+    }
+
+    async fn rename_credential(
+        &self,
+        principal: &PrincipalId,
+        credential_id: &CredentialId,
+        name: &CredentialName,
+    ) -> Result<(), StoreError> {
+        self.store
+            .rename_credential(principal, credential_id, name)
+            .await
+    }
+}
+
+impl EnrollmentSeed for LinkedOnIssue {
+    async fn seed_not_enrolled(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        self.store.seed_not_enrolled(principal).await
+    }
+}
+
+impl FirstPasskeyGrantReadBack for LinkedOnIssue {
+    async fn grant_effects(&self, principal: &PrincipalId) -> Result<GrantEffects, StoreError> {
+        let state = self.store.lock()?;
+        let grants = |status| {
+            state
+                .grants
+                .values()
+                .filter(|r| r.principal == *principal && r.status == status)
+                .count()
+        };
+        let records = |kind| {
+            state
+                .changes
+                .iter()
+                .filter(|c| c.kind == kind)
+                .filter(|c| matches!(&c.target, Target::Principal(p) if p == principal))
+                .count()
+        };
+        Ok(GrantEffects {
+            pending: grants(GrantStatus::Pending),
+            consumed: grants(GrantStatus::Consumed),
+            revoked: grants(GrantStatus::Revoked),
+            credentials: state
+                .credentials
+                .iter()
+                .filter(|c| c.principal == *principal)
+                .count(),
+            issuance_records: records(ChangeKind::FirstPasskeyGrantIssuance),
+            consumption_records: records(ChangeKind::FirstPasskeyGrantConsumption),
+        })
+    }
+}
+
+impl FirstPasskeyGrantConditionSeed for LinkedOnIssue {
+    async fn mark_identity_unlinked(&self, key: &ExternalIdentityKey) -> Result<(), StoreError> {
+        self.store.atomically(|s| {
+            s.links.retain(|(k, _)| k != key);
+            Ok(())
+        })
+    }
+
+    async fn mark_connection_inactive(&self, connection: &ConnectionId) -> Result<(), StoreError> {
+        self.store.atomically(|s| {
+            s.inactive_connections.insert(connection.clone());
+            Ok(())
+        })
+    }
+
+    async fn mark_principal_inactive(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        self.store.atomically(|s| {
+            s.inactive_principals.insert(principal.clone());
+            Ok(())
+        })
+    }
+}
+
+impl FirstPasskeyGrantRestoreRevocation for LinkedOnIssue {
+    async fn revoke_all_usable_first_passkey_grants(&self) -> Result<(), StoreError> {
+        self.store.atomically(|s| {
+            for row in s.grants.values_mut() {
+                if row.status == GrantStatus::Pending {
+                    row.status = GrantStatus::Revoked;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+impl FirstPasskeyGrantInterrupted for LinkedOnIssue {
+    async fn issue_first_passkey_grant_interrupted(
+        &self,
+        grant: Recorded<NewFirstPasskeyGrant>,
+        at: injection::GrantIssueInjection,
+    ) -> Result<(), StoreError> {
+        use injection::GrantIssueInjection as A;
+        let at = match at {
+            A::AfterRevokeOld => GrantIssueStop::AfterRevokeOld,
+            A::AfterInsertNew => GrantIssueStop::AfterInsertNew,
+            A::AfterRecord => GrantIssueStop::AfterRecord,
+            A::BeforeCommit => GrantIssueStop::BeforeCommit,
+        };
+        let grant = self.prepare(grant).await?;
+        self.store.issue_grant(grant, Some(at))
+    }
+
+    async fn consume_first_passkey_grant_interrupted(
+        &self,
+        redemption: Recorded<FirstPasskeyGrantRedemption>,
+        now_ms: i64,
+        at: injection::GrantConsumeInjection,
+    ) -> Result<(), StoreError> {
+        use injection::GrantConsumeInjection as A;
+        let at = match at {
+            A::AfterGrantUpdate => GrantConsumeStop::AfterGrantUpdate,
+            A::AfterCredentialInsert => GrantConsumeStop::AfterCredentialInsert,
+            A::AfterEnrollmentUpdate => GrantConsumeStop::AfterEnrollmentUpdate,
+            A::AfterRecord => GrantConsumeStop::AfterRecord,
+            A::BeforeCommit => GrantConsumeStop::BeforeCommit,
+        };
+        self.store.consume_grant(redemption, now_ms, Some(at))
+    }
+}
+
+#[test]
+fn audb_79_grant_contract() {
+    run_table_with(LinkedOnIssue::default, grant_cases());
+}
+
+#[test]
+fn audb_79_grant_injection() {
+    run_table_with(LinkedOnIssue::default, injection::grant_injection_cases());
+}
+
+const EXP: i64 = 10_000;
+const NOW: i64 = 9_000;
+
+fn principal(n: u8) -> PrincipalId {
+    PrincipalId::new(vec![n]).expect("principal")
+}
+
+fn identity() -> ExternalIdentityKey {
+    ExternalIdentityKey::new(
+        ConnectionId::new("grant-conn").expect("connection"),
+        AssertionIssuer::new("https://issuer.example").expect("issuer"),
+        ExternalSubject::new("grant-sub").expect("subject"),
+    )
+}
+
+fn sid() -> SessionId {
+    SessionId::new("grant-sid".to_owned()).expect("sid")
+}
+
+fn grant_id(n: u8) -> FirstPasskeyGrantId {
+    FirstPasskeyGrantId::new(vec![n]).expect("grant id")
+}
+
+fn link_of(key: &ExternalIdentityKey, p: &PrincipalId) -> Recorded<ExternalIdentityLink> {
+    Recorded::new(
+        ExternalIdentityLink::new(p.clone(), key.clone()),
+        ChangeKind::Link,
+    )
+}
+
+fn input(n: u8, p: &PrincipalId) -> NewFirstPasskeyGrant {
+    NewFirstPasskeyGrant::new(grant_id(n), p.clone(), identity(), sid(), EXP)
+}
+
+fn issue(store: &MemoryStore, n: u8, p: &PrincipalId) -> Result<(), StoreError> {
+    let grant = Recorded::new(input(n, p), ChangeKind::FirstPasskeyGrantIssuance);
+    block_on(store.issue_first_passkey_grant(grant))
+}
+
+fn redemption(n: u8, p: &PrincipalId) -> FirstPasskeyGrantRedemption {
+    let credential = NewCredential::new(p.clone(), CredentialId::new(vec![n]).expect("credential"));
+    FirstPasskeyGrantRedemption::new(grant_id(n), identity(), sid(), credential)
+}
+
+fn consume(store: &MemoryStore, n: u8, p: &PrincipalId) -> Result<(), StoreError> {
+    let r = Recorded::new(redemption(n, p), ChangeKind::FirstPasskeyGrantConsumption);
+    block_on(store.consume_first_passkey_grant(r, NOW))
+}
+
+fn found(store: &MemoryStore, p: &PrincipalId) -> Result<Option<FirstPasskeyGrantId>, StoreError> {
+    block_on(store.find_pending_first_passkey_grant(p, &sid(), NOW))
+        .map(|g| g.map(|g| g.id().clone()))
+}
+
+/// 許可の数・認証手段の数・記録の数。
+fn written(store: &MemoryStore) -> (usize, usize, usize) {
+    let s = store.lock().expect("lock");
+    (s.grants.len(), s.credentials.len(), s.changes.len())
+}
+
+/// 未登録の本人を持つ保存先。
+fn seeded(p: &PrincipalId) -> MemoryStore {
+    let store = MemoryStore::new();
+    block_on(store.seed_not_enrolled(p)).expect("seed");
+    store
+}
+
+// AUDB-79: 連結が無い鍵の許可は使えない（行が無ければ拒否する）。
+#[test]
+fn grant_without_link_is_unusable_until_linked() {
+    let p = principal(1);
+    let other = principal(2);
+    for owner in [None, Some(&other)] {
+        let store = seeded(&p);
+        if let Some(owner) = owner {
+            block_on(store.link_external_identity(link_of(&identity(), owner))).expect("link");
+        }
+        issue(&store, 1, &p).expect("issue");
+        let before = written(&store);
+        assert_eq!(found(&store, &p), Ok(None));
+        assert_eq!(
+            consume(&store, 1, &p),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        );
+        assert_eq!(written(&store), before);
+        // 陽性対照: 本人に連結すると同じ許可で成功する。
+        store
+            .atomically(|s| {
+                s.links.clear();
+                Ok(())
+            })
+            .expect("clear");
+        block_on(store.link_external_identity(link_of(&identity(), &p))).expect("link");
+        assert_eq!(found(&store, &p), Ok(Some(grant_id(1))));
+        assert_eq!(consume(&store, 1, &p), Ok(()));
+    }
+}
+
+// IDLK-21: 本人の行が無ければ、認証手段を登録しても登録済みと読まない。
+#[test]
+fn principal_without_row_has_no_enrollment_and_no_grant() {
+    let store = MemoryStore::new();
+    let p = principal(1);
+    block_on(store.register_credential(&NewCredential::new(
+        p.clone(),
+        CredentialId::new(vec![9]).expect("credential"),
+    )))
+    .expect("register");
+    assert_eq!(block_on(store.credential_enrollment(&p)), Ok(None));
+    let before = written(&store);
+    assert_eq!(
+        issue(&store, 1, &p),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(written(&store), before);
+}
+
+// LIFE-52・LIFE-54: 無効な本人への発行は拒否し、旧い許可を取り消さない。
+#[test]
+fn life_52_inactive_principal_cannot_get_a_grant() {
+    let p = principal(1);
+    let store = seeded(&p);
+    issue(&store, 1, &p).expect("issue");
+    store
+        .atomically(|s| {
+            s.inactive_principals.insert(p.clone());
+            Ok(())
+        })
+        .expect("deactivate");
+    let before = written(&store);
+    assert_eq!(
+        issue(&store, 2, &p),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(written(&store), before);
+    let state = store.lock().expect("lock");
+    assert!(
+        state
+            .grants
+            .values()
+            .all(|r| r.status == GrantStatus::Pending)
+    );
+}
+
+// HOST-12: 必要な種別の無い操作は何も書かない。
+#[test]
+fn host_12_missing_record_kind_writes_nothing() {
+    let p = principal(1);
+    let store = seeded(&p);
+    block_on(store.link_external_identity(link_of(&identity(), &p))).expect("link");
+    let before = written(&store);
+    let grant = Recorded::new(input(1, &p), ChangeKind::Issuance);
+    assert_eq!(
+        block_on(store.issue_first_passkey_grant(grant)),
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(written(&store), before);
+    issue(&store, 1, &p).expect("issue");
+    let before = written(&store);
+    let r = Recorded::new(redemption(1, &p), ChangeKind::Issuance);
+    assert_eq!(
+        block_on(store.consume_first_passkey_grant(r, NOW)),
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(written(&store), before);
+    assert_eq!(found(&store, &p), Ok(Some(grant_id(1))));
+}
+
+// AUDB-15: 実スレッドで同じ許可を同時に消費しても、成功は 1 件だけ。
+#[test]
+fn audb_15_threads_consume_once() {
+    const THREADS: usize = 8;
+    let p = principal(1);
+    for _ in 0..20 {
+        let store = seeded(&p);
+        block_on(store.link_external_identity(link_of(&identity(), &p))).expect("link");
+        issue(&store, 1, &p).expect("issue");
+        let barrier = Barrier::new(THREADS);
+        let results: Vec<_> = thread::scope(|scope| {
+            let handles: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        consume(&store, 1, &p)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("join"))
+                .collect()
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        let lost = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        assert_eq!(results.iter().filter(|r| **r == lost).count(), THREADS - 1);
+        // 発行 1 件・認証手段 1 件・記録は連結と発行と消費の 3 件。
+        assert_eq!(written(&store), (1, 1, 3));
+    }
+}
+
+// AUDB-5: 毒されたロックは成功にも「該当なし」にも見せない。
+#[test]
+fn poisoned_lock_makes_grant_operations_unknown() {
+    let store = MemoryStore::new();
+    let p = principal(1);
+    thread::scope(|s| {
+        let joined = s
+            .spawn(|| {
+                let _guard = store.state.lock().expect("lock");
+                panic!("poison");
+            })
+            .join();
+        assert!(joined.is_err());
+    });
+    assert_eq!(issue(&store, 1, &p), Err(StoreError::Unknown));
+    assert_eq!(consume(&store, 1, &p), Err(StoreError::Unknown));
+    assert_eq!(found(&store, &p), Err(StoreError::Unknown));
+}
+
+// IDLK-21: 発行の後に本人の行が無くなっていれば、消費も照会も未登録と読まない。
+#[test]
+fn grant_of_a_principal_without_row_is_unusable() {
+    let p = principal(1);
+    let store = seeded(&p);
+    block_on(store.link_external_identity(link_of(&identity(), &p))).expect("link");
+    issue(&store, 1, &p).expect("issue");
+    store
+        .atomically(|s| {
+            s.principals.remove(&p);
+            Ok(())
+        })
+        .expect("remove");
+    let before = written(&store);
+    assert_eq!(found(&store, &p), Ok(None));
+    assert_eq!(
+        consume(&store, 1, &p),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(written(&store), before);
+}

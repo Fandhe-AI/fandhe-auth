@@ -117,7 +117,7 @@ impl fmt::Debug for OidcStrengthTable {
     }
 }
 
-fn unique_map(
+pub(super) fn unique_map(
     pairs: impl IntoIterator<Item = (String, MappedStrength)>,
 ) -> Result<BTreeMap<String, MappedStrength>, StrengthTableError> {
     let mut map = BTreeMap::new();
@@ -168,7 +168,7 @@ pub(crate) fn decide_oidc_strength(
         EvidenceKind::Oidc => {}
         // OAuth 型は認証強度の主張を受けない（`PLG-13`）。
         EvidenceKind::OAuth => return ExternalStrength::Unknown,
-        // TODO(#5408): SAML は `AuthnContext` から決める。
+        // SAML は `saml_strength::decide_saml_strength` で決める。
         EvidenceKind::Saml => return ExternalStrength::Unknown,
     }
     let OidcStrengthTrust::Trusted(table) = trust else {
