@@ -191,8 +191,8 @@ db-contract: ## 契約テストの本体の DB 固有の語（W1）・契約 tra
 audit-ids: ## 監査の記録が持つ内部の ID（本人 ID・認証イベント ID）が、公開 API の戻り値（R1）・照会・エクスポートの口（R2）・カーソル（R3）に出ないことの走査（合否は R1〜R3 が 0 件。X2・試験専用メンバーは参考。自己試験つき。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）。直接: scripts/check-audit-ids.sh
 	@scripts/check-audit-ids.sh
 
-# pid-exits は暫定の名前（人が確定する）。TASK-791 1/4・CLM-42。check への結線は後続（#5339）。
-pid-exits: ## 公開 API の戻り値に内部の本人 ID が出ないことの走査（TASK-791 1/4・CLM-42。発見的。自己試験つき。検査のみ。make check への結線は #5339）。直接: scripts/check-principal-exits.sh
+# pid-exits は暫定の名前（人が確定する）。TASK-791 1/4・2/4・CLM-42。check への結線は後続（#5339）。
+pid-exits: ## 公開 API・ログ・イベント・エラーに内部の本人 ID と保存した sub・sid が出ないことの走査（TASK-791 1/4・2/4・CLM-42。発見的。自己試験つき。検査のみ。make check への結線は #5339）。直接: scripts/check-principal-exits.sh
 	@scripts/check-principal-exits.sh
 
 # plugin-args は暫定の名前（人が決める）。make check・CI へは結線しない。PLG-20・TASK-737 (2/6)。
