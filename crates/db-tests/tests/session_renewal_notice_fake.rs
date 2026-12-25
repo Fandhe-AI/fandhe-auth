@@ -95,6 +95,14 @@ enum Mode {
     IssuanceReadAlwaysZero,
     /// 再認証の記録を違う時刻で書く。
     WrongTimeRecord,
+    /// 認証の拒否を返すたびに、再認証の記録を書く。
+    DeniedValueWritesReauthRecord,
+    /// `auth_time` より後の読み出しで、作成時刻を返す。
+    LaterReadReportsCreated,
+    /// 絶対期限ちょうどの値を認証する。
+    AuthenticatesAtExpiry,
+    /// 絶対期限の直前の値を拒否する。
+    DeniesJustBeforeExpiry,
 }
 
 struct Row {
@@ -584,19 +592,25 @@ impl SessionStore for Fake {
         now_ms: i64,
     ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
         let want = fake_hash(presented);
-        let found = self
-            .state
-            .lock()
-            .unwrap()
+        let mut s = self.state.lock().unwrap();
+        let in_time = |expires: i64| match self.mode {
+            Mode::AuthenticatesAtExpiry => now_ms <= expires,
+            Mode::DeniesJustBeforeExpiry => now_ms < expires - 1,
+            _ => now_ms < expires,
+        };
+        let found = s
             .rows
             .iter()
-            .find(|r| r.hash == want && r.revoked.is_none() && now_ms < r.expires)
+            .find(|r| r.hash == want && r.revoked.is_none() && in_time(r.expires))
             .and_then(|r| {
                 Some(AuthenticatedSession::new(
                     SessionId::new(id_of(r.hash))?,
                     PrincipalId::new(r.principal.clone())?,
                 ))
             });
+        if found.is_none() && self.mode == Mode::DeniedValueWritesReauthRecord {
+            s.record(ChangeKind::Reauthentication, now_ms);
+        }
         ready(Ok(found))
     }
 
@@ -647,10 +661,10 @@ impl SessionStore for Fake {
         let s = self.state.lock().unwrap();
         let out = s.live(id, now_ms).map(|i| {
             let r = &s.rows[i];
-            let auth = if self.mode == Mode::ReportsCreatedAsAuthTime {
-                r.created
-            } else {
-                r.auth
+            let auth = match self.mode {
+                Mode::ReportsCreatedAsAuthTime => r.created,
+                Mode::LaterReadReportsCreated if now_ms > r.auth => r.created,
+                _ => r.auth,
             };
             SessionAuthentication::new(auth, r.standard.then_some(SessionScope::Standard))
         });
@@ -729,7 +743,41 @@ const EXPECTED: &[(Mode, &[usize], &[usize])] = &[
     (Mode::ExtraIssuanceRecord, &[], &[0, 1]),
     (Mode::IssuanceReadAlwaysZero, &[], &[0, 1]),
     (Mode::WrongTimeRecord, &[], &[0, 1]),
+    (Mode::DeniedValueWritesReauthRecord, &[], &[0]),
+    (Mode::LaterReadReportsCreated, &[], &[1]),
+    (Mode::AuthenticatesAtExpiry, &[], &[1]),
+    (Mode::DeniesJustBeforeExpiry, &[], &[1]),
 ];
+
+/// 件数の表に固有の確認だけが落とす変異と、不合格の理由（AUDB-4）。
+const OWN_CHECKS: &[(Mode, &str)] = &[
+    (
+        Mode::DeniedValueWritesReauthRecord,
+        "end: 1 rows and 6 reauthentication records",
+    ),
+    (
+        Mode::LaterReadReportsCreated,
+        "read again: auth_time differs",
+    ),
+    (Mode::AuthenticatesAtExpiry, "at expiry: value not denied"),
+    (
+        Mode::DeniesJustBeforeExpiry,
+        "before expiry: value not accepted",
+    ),
+];
+
+#[test]
+fn count_table_own_checks_catch_their_broken_stores() {
+    for &(mode, want) in OWN_CHECKS {
+        let report = run_count(mode);
+        let reasons: Vec<&str> = report
+            .outcomes
+            .iter()
+            .filter_map(|o| o.failure.as_deref())
+            .collect();
+        assert_eq!(reasons, [want], "{mode:?}");
+    }
+}
 
 #[test]
 fn each_broken_store_fails_the_expected_cases() {
