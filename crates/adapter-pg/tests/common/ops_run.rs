@@ -43,7 +43,7 @@ fn options(ep: &DatabaseEndpoint, dbname: &str) -> PgConnectOptions {
         .ssl_mode(PgSslMode::Require)
 }
 
-async fn connect(ep: &DatabaseEndpoint) -> PgPool {
+pub async fn connect(ep: &DatabaseEndpoint) -> PgPool {
     PgPoolOptions::new()
         .max_connections(8)
         .connect_with(options(ep, &ep.dbname))
@@ -124,8 +124,8 @@ async fn key_update(c: &mut OpsCollector, pool: &PgPool) {
         seeds.push(issue(c, pool, stage, Route::Exchange).await);
     }
     for _ in 0..2 {
+        c.issue_kek(stage);
         for kind in [
-            RegistryKind::Kek,
             RegistryKind::ClientSecret,
             RegistryKind::HmacKey,
             RegistryKind::ServiceSharedValue,
