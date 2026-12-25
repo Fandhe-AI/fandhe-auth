@@ -3,7 +3,7 @@
 //! 役割: PostgreSQL の前に置くループバックの TCP 転送器 [`DbFaultProxy`] で、DB への経路の遮断と DB の応答の遅延を
 //! 結合試験から注入し、開始と解除を 1/8 の [`FaultTimeline`] へ記録する。呼び出し元は結合試験（試験ビルド）だけ。
 //! 呼び出し先は [`crate::database::EndpointHandle`]（上流のポートの取得）と [`super::record`]。方式は PoC-7 の手順 6 の向きで、
-//! 外部の crate は足さず `std::net` と `std::thread` だけ。Host への結線はここに無い（TODO(TASK-716): [`DbFaultProxy::proxied_endpoint`] の接続情報を渡す）。
+//! 外部の crate は足さず `std::net` と `std::thread` だけ。Host への結線はここに無い（TODO(#7773): [`DbFaultProxy::proxied_endpoint`] の接続情報を渡す）。
 //!
 //! 設計上の約束:
 //! - 待ち受けも上流も `127.0.0.1` 固定で、受けるのはポートだけ（任意のホストへ転送しない）。
@@ -753,7 +753,7 @@ impl DbFaultProxy {
 
     /// 上流の接続情報のポートを転送器のものに差し替えた複製（パスワードは秘密値の型のまま）。
     /// 上流がポート直指定のとき、または上流の値がまだ無いときは `None`。
-    /// TODO(TASK-716): Host の構築時にこの値を渡す結線を置く。
+    /// TODO(#7773): Host の構築時にこの値を渡す結線を置く。
     pub fn proxied_endpoint(&self) -> Option<DatabaseEndpoint> {
         match &self.upstream {
             Upstream::Port(_) => None,

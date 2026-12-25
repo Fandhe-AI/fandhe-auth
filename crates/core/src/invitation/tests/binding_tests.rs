@@ -3,6 +3,7 @@
 
 use core::cell::Cell;
 
+use crate::db_contract::WebauthnStateId;
 use crate::invitation::InviteInvalid;
 use crate::invitation::binding::{
     BindingMatch, BindingRejectReason, RegistrationBinding, RegistrationBindingError,
@@ -14,12 +15,16 @@ use fandhe_auth_secret::SecretString;
 
 const EXP: i64 = 5_000;
 
+fn sid() -> WebauthnStateId {
+    WebauthnStateId::new(vec![1]).unwrap()
+}
+
 fn rec(
     kind: RegistrationStateKind,
     u: RegistrationStateUse,
     b: BindingMatch,
 ) -> RegistrationStateRecord {
-    RegistrationStateRecord::Found(RegistrationStateView::new(kind, u, b, EXP))
+    RegistrationStateRecord::Found(RegistrationStateView::new(sid(), kind, u, b, EXP))
 }
 
 fn good() -> RegistrationStateRecord {
@@ -112,7 +117,7 @@ impl RegistrationStateLookup for Counting {
         _: &SecretString,
     ) -> Result<RegistrationStateRecord, RegistrationStateLookupFailed> {
         self.0.set(self.0.get() + 1);
-        self.1
+        self.1.clone()
     }
 }
 
@@ -128,7 +133,7 @@ fn value() -> SecretString {
 #[test]
 fn verify_missing_skips_lookup() {
     let l = Counting(Cell::new(0), Ok(good()));
-    let e = RegistrationBinding::verify(None, &l, 0).err();
+    let e = RegistrationBinding::verify(&sid(), None, &l, 0).err();
     assert_eq!(e, Some(RegistrationBindingError::Invalid(InviteInvalid)));
     assert_eq!(l.0.get(), 0);
 }
@@ -138,7 +143,7 @@ fn verify_missing_skips_lookup() {
 fn verify_lookup_failure() {
     let l = Counting(Cell::new(0), Err(RegistrationStateLookupFailed));
     let v = value();
-    let e = RegistrationBinding::verify(Some(&v), &l, 0).err();
+    let e = RegistrationBinding::verify(&sid(), Some(&v), &l, 0).err();
     assert_eq!(e, Some(RegistrationBindingError::LookupFailed));
     assert_eq!(l.0.get(), 1);
 }
@@ -148,11 +153,13 @@ fn verify_lookup_failure() {
 fn verify_outcomes() {
     let v = value();
     let l = Counting(Cell::new(0), Ok(good()));
-    let ok = RegistrationBinding::verify(Some(&v), &l, 0).unwrap();
+    let ok = RegistrationBinding::verify(&sid(), Some(&v), &l, 0).unwrap();
     assert_eq!(format!("{ok:?}"), "RegistrationBindingVerified");
     assert_eq!(l.0.get(), 1);
     let l = Counting(Cell::new(0), Ok(RegistrationStateRecord::NotFound));
-    let e = RegistrationBinding::verify(Some(&v), &l, 0).err().unwrap();
+    let e = RegistrationBinding::verify(&sid(), Some(&v), &l, 0)
+        .err()
+        .unwrap();
     assert_eq!(e, RegistrationBindingError::Invalid(InviteInvalid));
     assert_eq!(format!("{e:?}"), "RegistrationBindingError");
     for r in [
