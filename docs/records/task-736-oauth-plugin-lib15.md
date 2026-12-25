@@ -16,8 +16,10 @@
 - 置き場の予定: `PLG-14` の置き場が `plugin` であることは、利用者が確かめた（`D-2026-12-09-2` の (3)(P-11)）。規則 1 の確認の記録ではなく、crate の形の決定でもない。
 - 発行先の確認結果: 「値」で持つ。観測した発行先を `Option` で持ち、本体が接続の `client_id` と照合し、`None` は「確認できない」（`D-2026-12-17-5` の (3)(b)。#6362）。
   残る点として、`None` が IdP の不返却と Plugin の省略を区別しないこと、`PLG-14` の別アプリ向けトークンの受理 0 件と「弱い根拠」の扱いの両立がある（同 (5)(b)）。
-- client secret の送り方: 未指定の拒否は OAuth 型の接続にも当てる（`D-2026-12-24-7` の (3)(a)）。型を本体へ移し OAuth 型の接続も使うことは、
-  #7828・#5485 が `D-2026-12-25-1` として書いている。この決定は今の pin の spec（`01-brainstorm.md`・`05-tasks.md`）に無く、issue の記載による。
+- client secret の送り方: 未指定の拒否は OAuth 型の接続にも当てる（`D-2026-12-24-7` の (3)(a)）。
+  - 利用者の決定: 型を本体へ移して定義を 1 つにし、OIDC の共通部品は本体の型を使う（#7828 の決定コメントが `D-2026-12-25-1` として記録）。
+  - OAuth 型の接続の設定もこの型を使うこと: #5485 の追記は、決定の「定義を本体に 1 つだけ置く」からの Claude の読みと書く（#7828 の本文の案 1 の説明にも、#5485 が本体の型を使う旨がある）。
+  - `D-2026-12-25-1` は今の pin の spec（`01-brainstorm.md`・`05-tasks.md`）に無く、上は issue の記載による。
 - ほかの部品の判定の例（どちらも OAuth 型の判定ではない）:
   - TOTP は、4 基準を利用者が判定し、別 crate・段階 1 になった（`D-2026-12-22-11` の (3)(a)(b)）。
   - `crates/backend` は、(2) を「今は満たさない」とした（`D-2026-12-17-5` の (3)(d)。`docs/interim/README.md`）。一括の答えで選ばれた推奨の記録で、行の判定を個別に記録したものではない（同 (4)(e)）。
@@ -35,7 +37,7 @@
 | PKCE の計算 | core の `external_login/pkce.rs`（crate 内限定）と `plugin-oidc` の `pkce.rs`（同）の両方に S256 の計算があり、どちらもハッシュを口で受ける。本体と Plugin のどちらが持つかは未決と注記されている |
 | コード交換 | `plugin-oidc` の `token_exchange` は、ID トークンの無い応答を必ず拒否し、アクセストークンを取り出さない。OAuth だけの接続の交換は未実装 |
 | `plugin-oidc` の内部の部品 | `form`・`https_url`・`jose`（JSON・base64url）・`outbound`・`pkce`・`authorization_request` は crate 内限定で、別の crate からは今のままでは使えない |
-| 外向き通信と秘密 | `OutboundHttp`・`ConnectionOutbound`・`SecretProvider` は core の公開の型（実装は組込み先）。`FlowStateStore` は今は crate 内限定 |
+| 外向き通信と秘密 | `OutboundHttp`・`SecretProvider` は core の公開の trait（実装は組込み先）。`ConnectionOutbound` は core が実装する公開の構造体（組込み先が作って Plugin に渡す）。`FlowStateStore` は今は crate 内限定 |
 | 模擬 | `crates/minimal-host` の `MockPlugin` に OAuth の方式がある（検証をしない代役） |
 
 ## 3. 判定の単位と形（未決）
