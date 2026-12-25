@@ -528,6 +528,7 @@ pub trait SessionStore: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
     /// 本人の有効なセッションを一覧する（AUDB-47・SESS-28）。読み取り専用で、行も記録も変えない。
+    /// 範囲の絞り込み（SESS-37）の契約ケースは db-tests の `session::session_list_cases`。
     ///
     /// - 戻り値: その本人の、未失効かつ `now_ms < expires_at`（`now_ms == expires_at` は期限切れ。AUDB-16）の行だけ。
     ///   未知の本人は `Ok(vec![])`（THRT-25）。並び順は保証しない（未決）。
