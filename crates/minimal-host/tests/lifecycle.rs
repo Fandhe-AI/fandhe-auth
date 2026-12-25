@@ -1,12 +1,17 @@
 //! 最小の組込み先の起動・停止の試験（`LIB-5`。〔仮想〕で、確定に数えない）。
 
 mod common;
+mod host_config;
 
 use fandhe_auth_core::host_authorizer::Decision;
 use fandhe_auth_minimal_host::{HostError, HostState, MinimalHost};
 
 fn new_host() -> MinimalHost {
-    MinimalHost::new(common::ports(0, 1, Ok(Decision::Deny)))
+    MinimalHost::new(
+        &host_config::config(),
+        common::ports(0, 1, Ok(Decision::Deny)),
+    )
+    .expect("test config is valid")
 }
 
 #[test]

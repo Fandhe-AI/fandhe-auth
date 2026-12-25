@@ -1,6 +1,7 @@
 //! メモリ実装の型・外部接続の登録・未実装の操作の試験（`LIB-6`・`AUDB-1`。〔仮想〕で、確定に数えない）。契約テストは `src/memory_store` の下の試験が流す。
 
 mod common;
+mod host_config;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -66,7 +67,11 @@ fn audb_1_one_type_implements_all_domain_traits() {
 
 #[test]
 fn host_store_saves_and_lists_a_registration() {
-    let host = MinimalHost::new(common::ports(0, 1, Ok(Decision::Deny)));
+    let host = MinimalHost::new(
+        &host_config::config(),
+        common::ports(0, 1, Ok(Decision::Deny)),
+    )
+    .expect("test config is valid");
     assert!(listed(host.store()).is_empty());
     let reg = registration("conn-marker", "plugin-a");
     run(host.store().put_connection_registration(&reg)).expect("put");
@@ -109,12 +114,9 @@ fn state_is_not_shared_between_instances() {
 fn unimplemented_operations_are_unknown() {
     let store = MemoryStore::new();
     let principal = PrincipalId::new(b"principal-marker".to_vec()).expect("principal");
-    let credential = NewCredential::new(
-        principal.clone(),
-        CredentialId::new(vec![1]).expect("credential"),
-    );
+    let sid = SessionId::new("sid-marker".to_owned()).expect("sid");
     assert_eq!(
-        run(store.register_credential(&credential)),
+        run(store.find_pending_first_passkey_grant(&principal, &sid, 0)).map(|v| v.is_some()),
         Err(StoreError::Unknown)
     );
     // 未知の提示値は、誤りではなく「該当なし」。
@@ -122,15 +124,6 @@ fn unimplemented_operations_are_unknown() {
     assert_eq!(
         run(store.authenticate_session(&presented, 0)).map(|v| v.is_some()),
         Ok(false)
-    );
-    assert_eq!(
-        run(store.list_credentials(&principal)).map(|v| v.len()),
-        Err(StoreError::Unknown)
-    );
-    // 既定の実装（一覧の要約）も成功の空一覧にならない。
-    assert_eq!(
-        run(store.list_linked_identity_summaries(&principal)).map(|v| v.len()),
-        Err(StoreError::Unknown)
     );
 }
 

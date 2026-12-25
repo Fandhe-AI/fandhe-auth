@@ -1,14 +1,14 @@
 //! 再招待の消費と、登録の冪等の記録の書き込み・照合（`AUDB-49`・`LIFE-5`・`LIFE-11`）。
 
 use fandhe_auth_core::db_contract::{
-    CredentialEnrollment, PresentedReinvitation, PrincipalId, Recorded, RegistrationAttempt,
-    RegistrationReplay, ReinvitationRedemption, Rejection, StoreError,
+    PresentedReinvitation, PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay,
+    ReinvitationRedemption, Rejection, StoreError,
 };
 
+use super::credential::add_credential;
 use super::digest::{Digest, sha256};
 use super::records::{ChangeEntry, Target, check_kinds};
 use super::redemption::AttemptRow;
-use super::redemption::CredentialRow;
 use super::{MemoryStore, fail_at, rejected};
 
 #[derive(Clone)]
@@ -45,7 +45,12 @@ impl MemoryStore {
             let row = s
                 .reinvitations
                 .get_mut(&key)
-                .filter(|r| !r.consumed && s.principals.contains_key(&r.principal))
+                // 停止中・削除済みの本人は、ほかの不一致と同じ拒否で、再招待を消費しない（`LIFE-52`・`LIFE-54`）。
+                .filter(|r| {
+                    !r.consumed
+                        && s.principals.contains_key(&r.principal)
+                        && !s.inactive_principals.contains(&r.principal)
+                })
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             if now_ms >= row.expires_at_ms {
                 return Err(rejected(Rejection::Expired));
@@ -53,20 +58,7 @@ impl MemoryStore {
             row.consumed = true;
             let principal = row.principal.clone();
             fail_at(stop, ReinvitationInjection::AfterConsume)?;
-            if s.principals
-                .values()
-                .any(|p| p.credentials.iter().any(|c| c.id == credential))
-            {
-                return Err(rejected(Rejection::AlreadyRegistered));
-            }
-            let owner = s
-                .principals
-                .get_mut(&principal)
-                .ok_or(StoreError::Unknown)?;
-            owner
-                .credentials
-                .push(CredentialRow::new(credential.clone()));
-            owner.enrollment = CredentialEnrollment::Enrolled;
+            add_credential(s, &principal, &credential)?;
             fail_at(stop, ReinvitationInjection::AfterCredential)?;
             for kind in kinds {
                 s.changes.push(ChangeEntry {

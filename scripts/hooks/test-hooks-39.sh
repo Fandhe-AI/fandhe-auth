@@ -2,13 +2,56 @@
 # scripts/hooks/ のフックスクリプト自体の回帰テストの part 39（TASK-791 3/4・CLM-42）。
 # check-principal-exits.sh を使い捨ての git の木で入口から流し、違反が検知されること（負の試験）と検査不能が 2 になることを固定する。
 # 発見的な走査で、人のレビュー（TASK-83）の代わりにならず、CLM-42 を確定にしない。
-# 入口は test-hooks.sh。python3（3.11 以上。tomllib）が要る。前提が無ければ CI では失敗、ローカルでは skip する。part の間で状態は引き継がない。期待は緩めない（AUDB-6）。
+# check.sh からの結線（TASK-791 4/4）も固定する。
+# 入口は test-hooks.sh。結線の試験は python3 が要らない。ほかは python3（3.11 以上。tomllib）が要る。前提が無ければ CI では失敗、ローカルでは skip する。part の間で状態は引き継がない。期待は緩めない（AUDB-6）。
 # 走査の違反と自己試験の失敗はどちらも終了コード 1 なので、違反の行の完全一致も見る。
 set -euo pipefail
 # shellcheck source=./test-hooks-core.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-hooks-core.sh"
 
 cd "${work_dir}"
+
+# ---- 結線: check.sh が pid-exits を呼び、その失敗（違反 1・検査不能 2）が check.sh の失敗になる ----
+# shellcheck disable=SC2016 # check.sh の行をそのまま（展開せず）探す
+if grep -Fxq '"${DIR}/check-principal-exits.sh"' "${HOOKS_DIR}/../check.sh"; then
+  pass "check.sh calls check-principal-exits.sh as a bare command line"
+else
+  fail "check.sh calls check-principal-exits.sh as a bare command line" "line not found in scripts/check.sh"
+fi
+
+# make_check_tree <dir>: 本物の check.sh と lib.sh に、他の検査とツールの偽物（全て 0）を足した木を作る。
+make_check_tree() {
+  local dir="$1" s
+  mkdir -p "${dir}/scripts" "${dir}/dev" "${dir}/bin"
+  cp "${HOOKS_DIR}/../check.sh" "${HOOKS_DIR}/../lib.sh" "${dir}/scripts/"
+  for s in check-crypto-primitives check-ci-complete check-secret-impl check-db-contract check-audit-ids check-db-writes check-test-paths check-core-calls check-storage-api check-sql-embed check-secret-expose check-set-cookie check-console-iso check-principal-exits; do
+    # shellcheck disable=SC2016 # スタブ内で展開させるため単引用符のままにする
+    printf '#!/usr/bin/env bash\n[ "${STUB_TARGET:-}" = "%s" ] && exit "${STUB_RC:-0}"\nexit 0\n' "${s}" > "${dir}/scripts/${s}.sh"
+  done
+  for s in editorconfig-checker shellcheck; do
+    printf '#!/usr/bin/env bash\nexit 0\n' > "${dir}/bin/${s}"
+  done
+  chmod +x "${dir}/scripts/"*.sh "${dir}/bin/"*
+}
+
+ck="${work_dir}/ck"
+make_check_tree "${ck}"
+ck_got=0
+PATH="${ck}/bin:${PATH}" "${HOOK_BASH}" "${ck}/scripts/check.sh" > /dev/null 2>&1 || ck_got=$?
+if [ "${ck_got}" -eq 0 ]; then
+  pass "check.sh: all checks exit 0 -> check.sh exit 0 (with pid-exits)"
+else
+  fail "check.sh: all checks exit 0 -> check.sh exit 0 (with pid-exits)" "got ${ck_got}"
+fi
+for ck_rc in 1 2; do
+  ck_got=0
+  PATH="${ck}/bin:${PATH}" STUB_TARGET=check-principal-exits STUB_RC="${ck_rc}" "${HOOK_BASH}" "${ck}/scripts/check.sh" > /dev/null 2>&1 || ck_got=$?
+  if [ "${ck_got}" -ne 0 ]; then
+    pass "check.sh: check-principal-exits.sh exit ${ck_rc} -> check.sh exit ${ck_got}"
+  else
+    fail "check.sh: check-principal-exits.sh exit ${ck_rc} -> check.sh exit 0" "check.sh must fail when check-principal-exits.sh fails"
+  fi
+done
 
 if ! command -v python3 > /dev/null 2>&1 || ! python3 -I -c 'import tomllib' > /dev/null 2>&1; then
   if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ]; then
@@ -113,6 +156,13 @@ pe_leak "N8 sink trait takes PairwiseSub -> V1" 'trait AuditSink { fn put(&self,
   "V1 AuditSink::put (PairwiseSub)"
 pe_leak "N9 Result error holds PairwiseSid -> E1" 'fn f() -> Result<(), Vec<PairwiseSid>> { g() }' \
   "E1 Result-error (PairwiseSid)"
+pe_leak "N12 Display for a PrincipalId wrapper -> P4" \
+  'struct W { p: PrincipalId } impl fmt::Display for W {}' "P4 impl Display for W"
+pe_leak "N13 derive Serialize on a PrincipalId wrapper -> P4" \
+  '#[derive(Serialize)] struct W(PrincipalId);' "P4 derive Serialize for W"
+pe_leak "N14 From<PairwiseSub> for String -> S2" 'impl From<PairwiseSub> for String {}' "S2 impl From<PairwiseSub>"
+pe_leak "N15 wrapper defined in a fn body -> P4" \
+  'fn f() { struct L(PrincipalId); impl Display for L {} }' "P4 impl Display for L"
 
 pe_reset
 printf 'pub fn f() -> PrincipalId { g() }\n' > "${client}/src/lib.rs"

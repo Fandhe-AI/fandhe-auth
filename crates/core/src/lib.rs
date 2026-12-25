@@ -310,7 +310,7 @@ mod session_list_display;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-230 steps"
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
     )
 )]
 mod session_logout;

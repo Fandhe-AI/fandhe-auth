@@ -19,7 +19,7 @@
 //! `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）の「クライアントの表示名」`client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）は一覧と型にある。
 //! 名前の検査（`OCL-63`）は `client_name` module の `check_client_name` が持ち、`load::load_registrations` が必ず呼ぶ（TASK-296 の #6292・#420）。
 //! 名前の検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
-//! 認証セッションの絶対期限との関係（`SESS-25`）は `load::load_registrations_checked` が検査する。公開の口への結線は TODO(TASK-726)。
+//! 認証セッションの絶対期限との関係（`SESS-25`）は `load::load_registrations_checked` が検査する。公開の口への結線は TODO(TASK-726): 形の案は #7914。
 //! `backchannel_logout_uri` の https 検査と開発プロファイルの localhost の例外（`OCL-13`。TASK-302 1/4・3/4・4/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
 //! public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
 //! 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。自社 RP 向けの寿命の上限 L の検査（`OCL-9`。TASK-299 1/6・#464）も同じ module。

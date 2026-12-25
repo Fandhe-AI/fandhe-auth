@@ -1,4 +1,5 @@
 //! 他の全セッションの失効の前後の一覧と、結果にセッション値が出ないことの試験（`UISF-21`・`SESS-36`・`CSRF-26`）。
+//! 失効の入口 `revoke_other_sessions` を通した前後の一覧も見る（`SESS-28`）。
 //! 模擬の store は〔モック〕で、契約の充足や確定の根拠にしない（契約の確かめは `db-tests`）。
 
 use std::future::{Future, ready};
@@ -20,12 +21,13 @@ use crate::db_contract::{
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
+use crate::session_logout::{RevokeOthersError, revoke_other_sessions};
 use crate::session_value::issue_session_value;
 
 const NOW: i64 = 1_000;
 const MIN_NEEDLE: usize = 8;
 
-struct RingSha;
+pub(super) struct RingSha;
 
 impl Sha256Port for RingSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
@@ -36,20 +38,22 @@ impl Sha256Port for RingSha {
     }
 }
 
-fn hex(b: &[u8]) -> String {
+pub(super) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// 形の名前と、結果に出てはいけない文字列。
-type Needles = Vec<(&'static str, SecretString)>;
+pub(super) type Needles = Vec<(&'static str, SecretString)>;
 
 /// 値を 1 つ発行し、平文と探す形を返す。
 fn issue(seed: u64) -> (SecretString, Needles) {
     let mut issued =
         issue_session_value(&FixedRng::new(seed), &RingSha).expect("session value is issued");
+    let hash_base64url = base64url::encode(&issued.hash().expose());
     let hash = hex(&issued.hash().expose());
     let plain = issued.take_plaintext().expect("plaintext once");
     let raw = plain.expose().as_bytes();
+    let decoded = base64url::decode(raw).expect("session value is base64url");
     // 符号器は書かない。base64 は base64url の 2 文字を置き換え、パディング付きは前方一致で拾う。
     let url = base64url::encode(raw);
     let needles: Needles = vec![
@@ -61,6 +65,16 @@ fn issue(seed: u64) -> (SecretString, Needles) {
         ("base64url", SecretString::new(url)),
         ("hex", SecretString::new(hex(raw))),
         ("stored hash hex", SecretString::new(hash)),
+        (
+            "hex upper",
+            SecretString::new(hex(raw).to_ascii_uppercase()),
+        ),
+        (
+            "standard alphabet",
+            SecretString::new(plain.expose().replace('-', "+").replace('_', "/")),
+        ),
+        ("decoded hex", SecretString::new(hex(&decoded))),
+        ("stored hash base64url", SecretString::new(hash_base64url)),
     ];
     assert!(
         needles.iter().all(|(_, n)| n.expose().len() >= MIN_NEEDLE),
@@ -69,7 +83,7 @@ fn issue(seed: u64) -> (SecretString, Needles) {
     (plain, needles)
 }
 
-fn found(text: &str, needles: &Needles) -> Vec<&'static str> {
+pub(super) fn found(text: &str, needles: &Needles) -> Vec<&'static str> {
     needles
         .iter()
         .filter(|(_, n)| text.contains(n.expose()))
@@ -85,12 +99,20 @@ struct Row {
 }
 
 #[derive(Default)]
-struct Model {
+pub(super) struct Model {
     rows: Mutex<Vec<Row>>,
     /// 失効を無視する（陰性対照）。
     ignores_revocation: bool,
     /// 一覧の照会を失敗させる。
-    list_fails: bool,
+    pub(super) list_fails: bool,
+    /// 認証の照会を失敗させる。
+    pub(super) auth_fails: bool,
+    /// 残すべき操作中の行も失効させる（陰性対照）。
+    revokes_kept: bool,
+    /// 他の本人の行も失効させる（陰性対照）。
+    reaches_other_principals: bool,
+    /// 本人単位の失効を失敗させ、行を変えない。
+    revocation_fails: bool,
 }
 
 impl Model {
@@ -141,10 +163,20 @@ impl SessionStore for Model {
 
     fn authenticate_session(
         &self,
-        _: &PresentedSession,
-        _: i64,
+        presented: &PresentedSession,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let rows = self.rows.lock().unwrap();
+        let hit = rows
+            .iter()
+            .find(|r| r.id.expose() == presented.secret().expose())
+            .filter(|r| !r.revoked && now_ms < 2_000)
+            .map(|r| AuthenticatedSession::new(session(r.id.expose()), principal(r.principal)));
+        ready(if self.auth_fails {
+            Err(StoreError::Unknown)
+        } else {
+            Ok(hit)
+        })
     }
 
     fn touch_session(
@@ -190,11 +222,16 @@ impl RevocationStore for Model {
         revocation: Recorded<PrincipalSessionsRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (change, _) = revocation.into_parts();
+        if self.revocation_fails {
+            return ready(Err(StoreError::Unknown));
+        }
         if !self.ignores_revocation {
             let keep = change.keep_session();
             for r in self.rows.lock().unwrap().iter_mut() {
                 let kept = keep.is_some_and(|k| k.expose() == r.id.expose());
-                if principal(r.principal) == *change.principal() && !kept {
+                let targeted =
+                    self.reaches_other_principals || principal(r.principal) == *change.principal();
+                if targeted && (!kept || self.revokes_kept) {
                     r.revoked = true;
                 }
             }
@@ -249,7 +286,7 @@ impl RevocationStore for Model {
 }
 
 /// 本人 1 に 2 件（操作中は 1 件目）、本人 2 に 1 件を置く。
-fn setup(model: &Model) -> ([SecretString; 3], Needles) {
+pub(super) fn setup(model: &Model) -> ([SecretString; 3], Needles) {
     let mut needles = Needles::new();
     let values = [1, 2, 3].map(|seed| {
         let (value, found) = issue(seed);
@@ -267,7 +304,7 @@ fn list(model: &Model, value: &SecretString, who: u8) -> SessionListDisplay {
     block_on(session_list_display(model, &viewer, NOW))
 }
 
-fn revoke_others(model: &Model, keep: Option<&SecretString>) {
+pub(super) fn revoke_others(model: &Model, keep: Option<&SecretString>) {
     let keep = keep.map(|v| session(v.expose()));
     let change = PrincipalSessionsRevocation::new(principal(1), keep, NOW);
     let recorded = Recorded::new(change, ChangeKind::Revocation);
@@ -280,6 +317,125 @@ fn rows(display: SessionListDisplay) -> Vec<(i64, bool)> {
         .iter()
         .map(|r| (r.created_at_ms(), r.is_current()))
         .collect()
+}
+
+/// 作成時刻順の行。一覧が出ないときは、その表示の分類。
+type ShownRows = Result<Vec<(i64, bool)>, SessionListDisplay>;
+
+/// 並び順は契約に無いので、作成時刻で整列する。
+fn listed(model: &Model, value: &SecretString, who: u8) -> ShownRows {
+    match list(model, value, who) {
+        shown_list @ SessionListDisplay::Shown(_) => {
+            let mut got = rows(shown_list);
+            got.sort_unstable();
+            Ok(got)
+        }
+        refused => Err(refused),
+    }
+}
+
+/// 本番の入口で、`current` を残して本人 1 の他の全セッションを失効させる。
+fn revoke_through_entry(model: &Model, current: &SecretString) -> Result<(), RevokeOthersError> {
+    let current = viewer(current.expose(), 1);
+    block_on(revoke_other_sessions(model, model, &current, NOW))
+}
+
+/// 入口の結果と、その後の本人 1・本人 2 の一覧。
+struct AfterEntry {
+    result: Result<(), RevokeOthersError>,
+    own: ShownRows,
+    other: ShownRows,
+}
+
+fn run_entry(model: &Model) -> AfterEntry {
+    let (values, _) = setup(model);
+    // 前の件数も確かめ、空の一覧での合格を防ぐ（`AUDB-6`）。
+    assert!(
+        listed(model, &values[0], 1) == Ok(vec![(10, true), (20, false)]),
+        "2 rows before"
+    );
+    assert!(
+        listed(model, &values[2], 2) == Ok(vec![(30, true)]),
+        "other principal before"
+    );
+    let result = revoke_through_entry(model, &values[0]);
+    AfterEntry {
+        result,
+        own: listed(model, &values[0], 1),
+        other: listed(model, &values[2], 2),
+    }
+}
+
+// SESS-28: 入口の後、一覧は 2 件から操作中の 1 件になり、他の本人は変わらない。
+#[test]
+fn the_entry_leaves_only_the_current_session_in_the_list() {
+    let got = run_entry(&Model::default());
+    assert!(got.result == Ok(()), "revoked");
+    assert!(got.own == Ok(vec![(10, true)]), "only the current one");
+    assert!(got.other == Ok(vec![(30, true)]), "untouched");
+}
+
+// SESS-28: 失効した側の一覧の要求は拒否で、空の一覧にならない。
+#[test]
+fn a_revoked_viewer_gets_no_list_after_the_entry() {
+    let model = Model::default();
+    let (values, _) = setup(&model);
+    assert!(
+        revoke_through_entry(&model, &values[0]) == Ok(()),
+        "revoked"
+    );
+    assert!(
+        list(&model, &values[1], 1) == SessionListDisplay::Invalid,
+        "not an empty list"
+    );
+}
+
+#[test]
+fn the_entry_with_a_store_that_ignores_revocation_is_detected() {
+    let got = run_entry(&Model {
+        ignores_revocation: true,
+        ..Model::default()
+    });
+    assert!(got.result == Ok(()), "entry succeeds");
+    assert!(got.own == Ok(vec![(10, true), (20, false)]), "still 2 rows");
+    assert!(got.other == Ok(vec![(30, true)]), "untouched");
+}
+
+#[test]
+fn the_entry_with_a_store_that_ends_the_kept_session_is_detected() {
+    let got = run_entry(&Model {
+        revokes_kept: true,
+        ..Model::default()
+    });
+    assert!(got.result == Ok(()), "entry succeeds");
+    assert!(got.own == Err(SessionListDisplay::Invalid), "current ended");
+    assert!(got.other == Ok(vec![(30, true)]), "untouched");
+}
+
+#[test]
+fn the_entry_with_a_store_that_reaches_other_principals_is_detected() {
+    let got = run_entry(&Model {
+        reaches_other_principals: true,
+        ..Model::default()
+    });
+    assert!(got.result == Ok(()), "entry succeeds");
+    assert!(got.own == Ok(vec![(10, true)]), "only the current one");
+    assert!(got.other == Err(SessionListDisplay::Invalid), "other ended");
+}
+
+// AUDB-28: 失効の失敗は成功にせず、一覧は 2 件のまま。
+#[test]
+fn a_failed_revocation_leaves_both_sessions_listed() {
+    let got = run_entry(&Model {
+        revocation_fails: true,
+        ..Model::default()
+    });
+    assert!(
+        got.result == Err(RevokeOthersError::Store(StoreError::Unknown)),
+        "failure is returned"
+    );
+    assert!(got.own == Ok(vec![(10, true), (20, false)]), "still 2 rows");
+    assert!(got.other == Ok(vec![(30, true)]), "untouched");
 }
 
 /// 本人 1 の一覧が「前は 2 件、後は操作中の 1 件」でなければ `false`。
@@ -326,7 +482,7 @@ fn keeping_nothing_is_not_an_empty_list() {
     assert!(got == SessionListDisplay::Invalid, "not an empty list");
 }
 
-// UISF-21・SESS-36・SECR-23: どの結果にも、発行した値の 4 形と保存用ハッシュが出ない。
+// UISF-21・SESS-36・SECR-23: どの結果にも、発行した値と保存用ハッシュのどの形も出ない。
 #[test]
 fn results_never_contain_a_session_value() {
     let mut model = Model::default();
@@ -369,7 +525,7 @@ fn results_never_contain_a_session_value() {
 #[test]
 fn every_form_is_detected_when_embedded() {
     let (_, needles) = issue(9);
-    assert!(needles.len() == 5, "all forms");
+    assert!(needles.len() == 9, "all forms");
     for (form, needle) in &needles {
         let text = format!("<{}>", needle.expose());
         let same: Vec<&str> = needles

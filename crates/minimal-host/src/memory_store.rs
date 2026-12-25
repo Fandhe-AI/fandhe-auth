@@ -7,10 +7,9 @@
 //! - 秘密値は SHA-256 で持つ（`SECR-34`）。応答で返す `state`・`nonce`・WebAuthn の本体と、ユーザーコードの HMAC は core の型のまま持つ。
 //! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
 //! - 一度だけの消費・原子性の操作のうち未実装のもの:
-//!   - TASK-796: 最初の passkey の許可の発行・消費・照会（trait の既定の実装のまま）。
-//!   - #7769: 復旧の完了（失効と通知を含む）、外部の本人の連結（`link_external_identity`）、本人のロールと連絡先の登録
-//!     （`assign_principal_role`・`register_principal_contact`）、pairwise の `sub`・`sid` の確定
-//!     （`obtain_pairwise_sub`・`obtain_pairwise_sid`）、refresh の系列の開始。
+//!   - #7903: 最初の passkey の許可の発行・消費・照会（trait の既定の実装のまま）。
+//!   - #7905（決定）・#7906（実装）: コード交換からの refresh の系列の開始。
+//!   - #7904: 連結の解除（trait の既定の実装のまま）。
 //!   - #7772: 監査の追記。
 //! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
@@ -23,6 +22,10 @@
 
 pub(crate) mod auth_code;
 #[cfg(test)]
+mod contract_identity_tests;
+#[cfg(test)]
+mod contract_recovery_tests;
+#[cfg(test)]
 mod contract_revocation_tests;
 #[cfg(test)]
 mod contract_session_tests;
@@ -32,6 +35,7 @@ mod contract_session_value_tests;
 mod contract_tests;
 #[cfg(test)]
 mod contract_token_tests;
+mod credential;
 mod device;
 mod digest;
 mod flow;
@@ -57,9 +61,9 @@ use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, DeviceRequestId, ExternalRegistration, ExternalStore, HeldPendingAuthz,
-    IssuanceRequestId, IssuedClientId, PrincipalId, RecoveryCodeId, Rejection, StoreError,
-    WebauthnStateId,
+    AgentRegistrationId, CredentialEnrollment, DeviceRequestId, ExternalIdentityKey,
+    ExternalRegistration, ExternalStore, HeldPendingAuthz, IssuanceRequestId, IssuedClientId,
+    PrincipalHandle, PrincipalId, RecoveryCodeId, Rejection, StoreError, WebauthnStateId,
 };
 
 use digest::Digest;
@@ -77,6 +81,15 @@ struct State {
     auth_codes: HashMap<Digest, auth_code::AuthCodeRow>,
     invitations: HashMap<Digest, redemption::InvitationRow>,
     principals: HashMap<PrincipalId, redemption::PrincipalRow>,
+    enrollments: HashMap<PrincipalId, CredentialEnrollment>,
+    /// 認証手段。失効しても行は残し、同じ ID を登録し直せないようにする。
+    credentials: Vec<credential::CredentialRow>,
+    /// ハンドルと本人。書き込む契約の操作は無く、試験の準備だけが入れる。
+    handles: Vec<(PrincipalHandle, PrincipalId)>,
+    links: Vec<(ExternalIdentityKey, PrincipalId)>,
+    /// 無効な本人。無効化する契約の操作は無く、試験の準備だけが入れる。
+    inactive_principals: HashSet<PrincipalId>,
+    pairwise: identity::PairwiseRows,
     attempts: HashMap<WebauthnStateId, redemption::AttemptRow>,
     reinvitations: HashMap<Digest, reinvitation::ReinvitationRow>,
     issuance_requests: HashSet<IssuanceRequestId>,

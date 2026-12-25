@@ -464,13 +464,19 @@ fn device_poll_interval_has_a_floor() {
     }
 }
 
-/// client assertion の寿命の上限の設定値（`OCL-25`）は 0・表せない値を拒否し、数値の上限は置かない。
-/// 1 時間以上も受理するので、`OCL-25` の 1 時間の assertion の受理 0 件は確かめない。
+/// client assertion の寿命の上限の設定値（`OCL-25`）は、0・1 時間以上・表せない値を拒否する。
+/// 境界の両側は `capped_items_accept_the_largest_and_reject_the_smallest_beyond` で見る。
 #[test]
-fn client_assertion_lifetime_has_no_numeric_cap() {
-    use ConfigErrorKind::{NotRepresentable, TooShort};
+fn client_assertion_lifetime_is_shorter_than_one_hour() {
+    use ConfigErrorKind::{NotRepresentable, TooLong, TooShort};
 
-    assert_accepted(&complete().with_client_assertion_max_lifetime(DAY * 3_650));
+    for long in [secs(3_600) + NS, DAY * 3_650] {
+        assert_rejected(
+            &complete().with_client_assertion_max_lifetime(long),
+            "client_assertion_max_lifetime",
+            TooLong,
+        );
+    }
     assert_rejected(
         &complete().with_client_assertion_max_lifetime(Duration::ZERO),
         "client_assertion_max_lifetime",
@@ -481,6 +487,44 @@ fn client_assertion_lifetime_has_no_numeric_cap() {
         "client_assertion_max_lifetime",
         NotRepresentable,
     );
+}
+
+/// 上限を足した 3 欄の、受ける最大の値と拒否する最小の値（`OCL-25`・`PLG-4`・`CLM-20`・`PLG-10`）。
+/// 誤りは項目名と種類だけで、値を出さない（`HOST-17`・`SECR-23`）。
+#[test]
+fn capped_items_accept_the_largest_and_reject_the_smallest_beyond() {
+    // (欄, 設定の口, 受ける最大, 拒否する最小)
+    let cases: [(&str, TimeSetter, Duration, Duration); 3] = [
+        (
+            "client_assertion_max_lifetime",
+            AuthConfig::with_client_assertion_max_lifetime,
+            secs(3_600) - NS,
+            secs(3_600),
+        ),
+        (
+            "external_login_flow_ttl",
+            AuthConfig::with_external_login_flow_ttl,
+            secs(900),
+            secs(900) + NS,
+        ),
+        (
+            "rp_iat_future_tolerance",
+            AuthConfig::with_rp_iat_future_tolerance,
+            secs(300),
+            secs(300) + NS,
+        ),
+    ];
+    for (item, set, largest, smallest) in cases {
+        assert_accepted(&set(complete(), largest));
+        let error = rejection(&set(complete(), smallest));
+        assert_eq!(
+            (error.item(), error.kind()),
+            (item, ConfigErrorKind::TooLong)
+        );
+        assert_eq!(error.to_string(), format!("invalid {item}: too long"));
+        let error = rejection(&set(complete(), secs(123_456_789)));
+        assert!(!format!("{error} {error:?}").contains("123456789"));
+    }
 }
 
 /// AMTH-19: 既定 ≤ 最大 ≤ 366 日。
@@ -636,7 +680,25 @@ fn every_field_has_a_rejected_setting() {
     fields.sort_unstable();
     listed.sort_unstable();
     assert_eq!(fields, listed);
+    // 上限を足した欄は、超える側も項目名で拒否される。
+    let too_long = [
+        (
+            "client_assertion_max_lifetime",
+            c().with_client_assertion_max_lifetime(secs(3_600)),
+        ),
+        (
+            "external_login_flow_ttl",
+            c().with_external_login_flow_ttl(secs(901)),
+        ),
+        (
+            "rp_iat_future_tolerance",
+            c().with_rp_iat_future_tolerance(secs(301)),
+        ),
+    ];
     for (item, config) in &rejected {
         assert_eq!(rejection(config).item(), *item);
+    }
+    for (item, config) in &too_long {
+        assert_rejected(config, item, ConfigErrorKind::TooLong);
     }
 }

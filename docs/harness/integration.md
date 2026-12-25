@@ -69,7 +69,7 @@ console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentC
 3. `running.stop_with(|| collect_db_dump(&dump))` で面と停止の結果を受ける。Database 以外を停止した後、Database を停止する前に取り出す。
 
 停止の後・取り出しの失敗・途切れでは、面は検査不能（終了コード 2）になる。走査は呼び出し元が `secret_scan` の口で行う。
-範囲と限界は `docs/records/task-510-db-backup-scan.md`。
+範囲の定義と段ごとの限界は `docs/records/t510-db-backup-scan-stages.md`、全体の結果は `docs/records/task-510-db-backup-scan.md`。
 
 運用の試験（鍵の更新・復元・再起動・障害・監査）で使う値の登録簿は、起動済みのハーネスに
 `adapter-pg` の試験の `common/ops_run.rs` の `run_operations` を流して集める（2/8。試験は `tests/ops_registry_pg.rs`）。
@@ -89,6 +89,8 @@ console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentC
 運用の試験（`tests/ops_registry_pg.rs`）も `stop_with` の中で、ダンプ → バックアップ → テキスト化 → 復元 → ダンプの順に流す。
 3/8・4/8 の判定には復元の前のダンプを使う。
 バックアップのテキストと復元後のダンプにも、登録簿の全件の走査を掛けて 0 件を判定する（6/8。custom 形式のバイト列は検査不能）。
+同じ 2 つの出力は、`COPY` の行を列の値へ戻し `bytea` を復号してから同じ全件を掛ける（7/8。`tests/common/backup_values.rs`。
+値の取り出しの判定だけは、Docker の要らない `tests/backup_values_scan.rs` でも確かめる）。
 
 ## CI との関係
 
