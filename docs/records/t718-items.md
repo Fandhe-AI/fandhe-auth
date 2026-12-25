@@ -88,6 +88,12 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 任意の表の実行結果は `runner::TableRun`、契約の報告は `suite::Report`。どちらも欄は非公開。
 - 第三者役の crate は `crates/third-party-host`（仮称。`publish = false`）。`external`・`principal`・`webauthn_state` を流す。path の依存なので取得の形（Q6・#7818）は確かめていない。`plugin-oidc` を使う形は確かめられない。
 - 走査の表の追加: `crates/core/tests/pairwise_id_exit_scan.rs` の E1・E6 に、入口の `db-tests/src/suite/pairwise_id.rs` を足した（値も鍵も返さない。E2〜E5 は変えていない）。人の確認待ち。
+- 走査・区分の表への第三者役（`third-party-host`）の追加。区分は Claude の案で、人の確認待ち（`ACPT-7`）。
+  - `scripts/check-core-calls.sh` の `MEMBER_CLASS` に `outside-gate`。表の注は「足すのは人が分類を確かめてから」で、確かめた記録は無い。
+  - `scripts/check-db-deps.sh` の `dpol7_class` に `out`、照合の表に `storage-impl` の行。
+  - `scripts/check-sign-deps.sh` の `sign62_class` に `out`。
+  - 試験専用の一覧: `scripts/check-audit-ids.sh`・`check-crypto-primitives.sh`・`check-ops-impl.sh`・`check-principal-exits.sh`・`check-safe-html.sh`・`check-set-cookie.sh`・`check-test-paths.sh` の `TEST_ONLY_DIRS`、`check-openssl-vendored.sh` の `TEST_ONLY_PKGS`、`scripts/hooks/test-hooks-23.sh` の `tp_test`、`prod_build_scan.rs`・`prod_feature_scan.rs` の `TEST_ONLY`、`dpol14_pem_form.rs` の `TEST_ONLY_DIRS`。
+  - `scripts/check-crate-deps.sh` の許可表の行は `D-2026-12-24-9` で答えが出ていて、この確認待ちに含めない（名前は仮）。
 
 ### 入口ごとの実行
 
