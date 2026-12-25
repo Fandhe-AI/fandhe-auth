@@ -11,7 +11,7 @@
 
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に 9 欄（`session_country_retention`・`auth_code_ttl`・`client_assertion_max_lifetime`・`rp_jwks_max_stale`・`delivered_code_ttl`・`device_code_expires_in`・`device_poll_interval`・`api_key_default_lifetime`・`api_key_max_lifetime`）と検査を追加した（`TASK-726` 6/10・`HOST-17`・`HOST-18`）。
   `client_assertion_max_lifetime` は既定値が無く、未設定は `validate` が拒否する。名前は仮称で人の確認待ち。
-  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される。
+  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_keep_one_value` を追加した（`TASK-221` 2/4・`SESS-16`・`LIB-12`）。2 つのタブの競合を既定の 20 回以上流し、全ての回で有効なセッション値が 1 つ、認証セッションの行が 1 件のままであることを判定する。`auth_time` と遷移先は見ず、競合の途中の状態は測らない。
   既存の型と関数の署名は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この判定を流すなら `SessionStateReadBack` も実装する。流さなければ変更は不要。

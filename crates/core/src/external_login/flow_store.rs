@@ -16,7 +16,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private while the flow TTL bounds are undecided (TASK-729), so the entry points are unpublished; no production caller"
+        reason = "crate-private while the flow TTL bounds are undecided (no owner yet), so the entry points are unpublished; no production caller"
     )
 )]
 

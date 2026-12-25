@@ -14,7 +14,7 @@
 //!
 //! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
 //! 通した `FlowExpiry` で受けるが、数値の境界が未決で、保存の契約も crate 内のため、
-//! 公開し直すのは両方が決まってから（TODO(TASK-729)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
+//! 公開し直すのは両方が決まってから（数値の境界の持ち主は未定。記録は `docs/records/` の TASK-726 の 12.3）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
 //! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
 //!
 //! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ち（ACPT-7）。この module があることは `PLG-1` を満たしたことを
@@ -655,7 +655,7 @@ pub(crate) struct BeginPorts<'a> {
 
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
 ///
-/// `pub(crate)`: 期限の数値の境界（`TASK-729`）が決まるまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
+/// `pub(crate)`: 期限の数値の境界（未決。持ち主は未定）が決まるまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
 ///
 /// 目的が [`FlowPurpose::Link`]・[`FlowPurpose::StepUp`] なら拒否する。本人（セッション）への結び付けが無いまま
 /// 状態を作らないため（`IDLK-5`・`PLG-2`。受け先は `TASK-752`）。外向きの形は他の拒否と同じ。
@@ -677,7 +677,7 @@ pub(crate) struct BeginPorts<'a> {
     not(test),
     expect(
         dead_code,
-        reason = "crate-private while the flow TTL bounds are undecided (TASK-729) and the store contract is crate-private; only `start` and tests call this"
+        reason = "crate-private while the flow TTL bounds are undecided (no owner yet) and the store contract is crate-private; only `start` and tests call this"
     )
 )]
 pub(crate) fn begin_external_login(

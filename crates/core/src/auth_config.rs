@@ -445,6 +445,7 @@ impl AuthConfig {
     }
 
     /// client assertion の `exp − iat` の上限（`OCL-25`。自社 RP の値で `HOST-19`）を設定する。既定値は無く、本体は上限の数値を置かない。
+    /// 未設定・0（1 ミリ秒未満を含む）・`i64` のミリ秒で表せない値は検査で拒否される。
     #[must_use]
     pub fn with_client_assertion_max_lifetime(mut self, value: Duration) -> Self {
         self.client_assertion_max_lifetime = Some(value);

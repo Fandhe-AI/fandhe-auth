@@ -261,7 +261,7 @@ impl std::error::Error for OutboxLeaseError {}
 /// 設定から貸出の期限のミリ秒を検査して作る。未設定は拒否し、既定値で埋めない（fail-closed。`HOST-17`）。
 /// 切り捨ては期限を短くする向きで、重複は増えうるが取りこぼしは増えない。
 ///
-/// TODO(TASK-599): 数値の下限・上限。
+/// 数値の下限・上限は未決。持ち主は未定（`docs/records/` の TASK-726 の記録の 12.3）。
 pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxLeaseError> {
     let lease = config.outbox_lease().ok_or(OutboxLeaseError::Unset)?;
     let millis =

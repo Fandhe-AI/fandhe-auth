@@ -7,13 +7,13 @@
 //! 期限の値と数値の下限・上限は未決で、ここでは決めない（`PLG-4`・`AUDB-73` は値を定めていない。`HOST-17` は出典の無い数値を禁じる）。
 //! 試験の数値は要件の値ではない。この module があることは `PLG-4` を満たしたことを意味しない（`ACPT-7`）。
 //!
-//! TODO(TASK-729): 数値の下限・上限。名前・形は仮称で crate の外に出さない。
+//! 数値の下限・上限は未決で、持ち主は未定（`docs/records/` の TASK-726 の記録の 12.3）。名前・形は仮称で crate の外に出さない。
 
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "no caller derives the expiry time while the TTL bounds are undecided (TASK-729); only tests call these"
+        reason = "no caller derives the expiry time while the TTL bounds are undecided (no owner yet); only tests call these"
     )
 )]
 
