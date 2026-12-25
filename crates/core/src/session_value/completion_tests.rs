@@ -133,6 +133,8 @@ pub(crate) struct Model {
     widens_on_reauthentication: bool,
     /// 照会の期限の判定を崩す（境界の試験の陰性対照）。
     expiry_flaw: Option<ExpiryFlaw>,
+    /// 再認証の時刻を期限の起点にし直す（期限が延びないことの陰性対照）。
+    restarts_expiry_on_reauth_ms: Option<i64>,
 }
 
 impl Model {
@@ -192,6 +194,13 @@ impl Model {
         }
     }
 
+    pub(super) fn restarting_expiry_on_reauth(lifetime_ms: i64) -> Self {
+        Self {
+            restarts_expiry_on_reauth_ms: Some(lifetime_ms),
+            ..Self::default()
+        }
+    }
+
     /// 照会が行を通すか。どの陰性対照でも失効済みの行は通さない。
     fn answers(&self, r: &Row, now_ms: i64) -> bool {
         match self.expiry_flaw {
@@ -238,7 +247,7 @@ impl Model {
     }
 
     /// `value` の行の絶対期限（試験の読み出し）。
-    fn expiry_of(&self, value: &SecretString) -> i64 {
+    pub(super) fn expiry_of(&self, value: &SecretString) -> i64 {
         let id = Self::presented_row(&presented(value));
         let rows = self.rows.lock().unwrap();
         let row = rows.iter().find(|r| r.id.expose() == id.expose());
@@ -387,6 +396,9 @@ impl SessionStore for Model {
             (None, Some(i)) => {
                 let previous = std::mem::replace(&mut rows[i].id, new);
                 rows[i].auth_time_ms = rows[i].auth_time_ms.max(renewal.at_ms());
+                if let Some(ms) = self.restarts_expiry_on_reauth_ms {
+                    rows[i].expires_at_ms = renewal.at_ms() + ms;
+                }
                 if self.adds_row_on_renewal {
                     let extra = Row {
                         id: old,
@@ -456,7 +468,7 @@ impl SessionStore for Model {
         ready(Err(StoreError::Unknown))
     }
 
-    // 有効な行の `auth_time` だけを大きい方へ進める。期限・値は変えず、スコープは陰性対照の指定時だけ変える。
+    // 有効な行の `auth_time` だけを大きい方へ進める。値は変えず、期限とスコープは陰性対照の指定時だけ変える。
     fn record_session_reauthentication(
         &self,
         reauthentication: Recorded<SessionReauthentication>,
@@ -471,6 +483,9 @@ impl SessionStore for Model {
         }) {
             Some(r) => {
                 r.auth_time_ms = r.auth_time_ms.max(a.at_ms());
+                if let Some(ms) = self.restarts_expiry_on_reauth_ms {
+                    r.expires_at_ms = a.at_ms() + ms;
+                }
                 if self.widens_on_reauthentication
                     && r.scope == Some(SessionScope::RecoveryPasskeyRegistration)
                 {

@@ -374,3 +374,6 @@ mod lifetime_tests;
 
 #[cfg(test)]
 mod expiry_boundary_tests;
+
+#[cfg(test)]
+mod reauth_expiry_tests;
