@@ -18,10 +18,12 @@ const TAG_DUP: u8 = 0xE2;
 const TAG_LINEAGE: u8 = 0xE3;
 const TAG_EXPIRY: u8 = 0xE4;
 const TAG_OTHER: u8 = 0xE5;
+const TAG_ABSENT: u8 = 0xEB;
 
 /// 作成・保存の契約のケース表。
 /// [0] 作成後に本人の一覧へ出る、[1] 同じハッシュの再作成の拒否、[2] 同じ系譜の別ハッシュの拒否、
-/// [3] 期限ちょうどで一覧に出ない、[4] 別の本人の一覧に出ない。
+/// [3] 期限ちょうどで一覧に出ない、[4] 別の本人の一覧に出ない、
+/// [5] `auth_time` の無い行は保存して読んでも無いまま（`IDLK-24`）。
 pub fn insertion_cases<S: SessionStore>() -> Vec<Case<S>> {
     vec![
         Case {
@@ -43,6 +45,10 @@ pub fn insertion_cases<S: SessionStore>() -> Vec<Case<S>> {
         Case {
             id: "SESS-2/insert-other-principal-not-listed",
             run: other_principal::<S>,
+        },
+        Case {
+            id: "SESS-2/insert-absent-auth-time-stays-absent",
+            run: absent_auth_time::<S>,
         },
     ]
 }
@@ -113,7 +119,7 @@ fn listed<S: SessionStore>(store: &S) -> CaseFuture<'_> {
             return Err(format!("expected 1 listed row, got {}", rows.len()));
         };
         if row.created_at_ms() != CREATED
-            || row.auth_time_ms() != CREATED
+            || row.auth_time_ms() != Some(CREATED)
             || row.last_active_at_ms() != CREATED
             || row.expires_at_ms() != EXPIRES
         {
@@ -189,5 +195,43 @@ fn other_principal<S: SessionStore>(store: &S) -> CaseFuture<'_> {
             0 => Ok(()),
             n => Err(format!("other principal sees {n} rows")),
         }
+    })
+}
+
+/// IDLK-24: 能動的な認証の無い行の `auth_time` を、作成時刻などで埋めない。
+fn absent_auth_time<S: SessionStore>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let who = principal(TAG_ABSENT, 0).ok_or("principal")?;
+        let rec = SessionRecord::at_login_without_active_auth(
+            lineage(TAG_ABSENT, 1).ok_or("lineage")?,
+            who.clone(),
+            hash(TAG_ABSENT, 1),
+            CREATED,
+            EXPIRES,
+        );
+        if store
+            .insert_session(Recorded::new(rec, ChangeKind::Issuance))
+            .await
+            .is_err()
+        {
+            return Err("insert not ok".to_owned());
+        }
+        let rows = store
+            .list_principal_sessions(&who, None, CREATED + 1)
+            .await
+            .map_err(|_| "list failed".to_owned())?;
+        let [row] = rows.as_slice() else {
+            return Err(format!("expected 1 listed row, got {}", rows.len()));
+        };
+        if row.auth_time_ms().is_some() {
+            return Err("absent auth time was filled".to_owned());
+        }
+        if row.created_at_ms() != CREATED
+            || row.last_active_at_ms() != CREATED
+            || row.expires_at_ms() != EXPIRES
+        {
+            return Err("other times are not the given times".to_owned());
+        }
+        Ok(())
     })
 }

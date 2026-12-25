@@ -149,7 +149,7 @@ struct Row {
     replaced: Option<[u8; 32]>,
     principal: Vec<u8>,
     created: i64,
-    auth_time: i64,
+    auth_time: Option<i64>,
     last_active: i64,
     expires: i64,
     revoked: Option<i64>,
@@ -233,7 +233,7 @@ impl Fake {
                     return rejected;
                 }
                 Mode::RejectedStampsAuthTime => {
-                    row.auth_time = arrival.at_ms;
+                    row.auth_time = Some(arrival.at_ms);
                     return rejected;
                 }
                 _ => return rejected,
@@ -253,7 +253,7 @@ impl Fake {
             _ => false,
         };
         if !keeps_auth_time {
-            row.auth_time = arrival.at_ms;
+            row.auth_time = Some(arrival.at_ms);
         }
         row.hash = arrival.new;
         match self.mode {
@@ -305,7 +305,7 @@ impl Fake {
             .ok_or(StoreError::Rejected(Rejection::Expired))?;
         row.replaced = Some(arrival.old);
         row.hash = arrival.new;
-        row.auth_time = arrival.at_ms;
+        row.auth_time = Some(arrival.at_ms);
         Ok(())
     }
 
@@ -740,8 +740,8 @@ fn a_correct_store_keeps_the_confirmed_auth_time_in_every_trial() {
             .iter()
             .find(|r| r.principal == race.principal().as_bytes())
             .expect("row");
-        assert_eq!(row.auth_time, winner.at_ms());
-        assert_ne!(row.auth_time, loser.at_ms());
+        assert_eq!(row.auth_time, Some(winner.at_ms()));
+        assert_ne!(row.auth_time, Some(loser.at_ms()));
         rejected_later += usize::from(loser.at_ms() > winner.at_ms());
     }
     // 拒否された側の時刻が大きい試行が無いと、「大きい方」を書く実装と区別できない。

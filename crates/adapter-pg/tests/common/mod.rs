@@ -27,6 +27,7 @@ pub mod storage_dump;
 pub mod storage_dump_recovery;
 pub mod storage_dump_session;
 pub mod transfer_source;
+pub mod two_instances;
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};

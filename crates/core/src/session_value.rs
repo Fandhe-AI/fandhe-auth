@@ -115,11 +115,22 @@ pub(crate) enum SessionCreateError {
     Store(StoreError),
 }
 
+/// 確立のときに passkey の UV を伴う認証があったか（仮称。`SESS-13`・`IDLK-24`）。既定値は置かない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActiveAuthentication {
+    /// UV を伴う assertion を検証した。`auth_time` は完了時刻。
+    Verified,
+    /// 無い（外部ログインだけなど。`IDLK-17`）。`auth_time` は持たない。
+    Absent,
+}
+
 /// セッションを確立する完了 1 件の入力。時刻は UTC ミリ秒で、呼び出し側が渡す（`AUDB-16`）。
 pub(crate) struct CompletedLogin {
     pub(crate) lineage: SessionLineageId,
     pub(crate) principal: PrincipalId,
     pub(crate) completed_at_ms: i64,
+    /// 鮮度の起点を持つか。呼び出し側が必ず指定する。
+    pub(crate) active_authentication: ActiveAuthentication,
     /// 検査済みの S_max。期限の時刻は受けず、`completed_at_ms` から計算する（`SESS-18`）。
     /// 完了ごとにその時点の設定から作って渡す。設定の変更は後に作るセッションだけに当たる（`SESS-24`）。
     pub(crate) lifetime: SessionAbsoluteLifetime,
@@ -140,7 +151,11 @@ fn prepare_session(
     let plaintext = issued
         .take_plaintext()
         .ok_or(SessionCreateError::Random(RngError::Unavailable))?;
-    let record = SessionRecord::at_login(
+    let construct = match login.active_authentication {
+        ActiveAuthentication::Verified => SessionRecord::at_login,
+        ActiveAuthentication::Absent => SessionRecord::at_login_without_active_auth,
+    };
+    let record = construct(
         login.lineage,
         login.principal,
         issued.into_hash(),
@@ -370,6 +385,7 @@ async fn create_login_session<S: SessionStore>(
         lineage,
         principal,
         completed_at_ms: created_at_ms,
+        active_authentication: ActiveAuthentication::Verified,
         lifetime,
     };
     let (record, plaintext) = prepare_session(rng, sha, login)?;

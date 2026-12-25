@@ -148,7 +148,7 @@ impl SessionStore for Model {
             .map(|r| {
                 // 照合は行の中で行い、現在のセッションの値は返さない。
                 let is_current = current.is_some_and(|c| c.expose() == r.label.expose());
-                PrincipalSessionSummary::new(1, 2, 3, r.expires_at_ms, is_current)
+                PrincipalSessionSummary::new(1, Some(2), 3, r.expires_at_ms, is_current)
             })
             .collect();
         std::future::ready(Ok(out))
@@ -343,6 +343,6 @@ fn list_hides_expired_revoked_and_others_and_marks_only_own_current() {
 fn debug_output_never_contains_the_session_value() {
     let r = PrincipalSessionsRevocation::new(pid(1), Some(sid("secret-label-xyz")), 1);
     assert!(!format!("{r:?}").contains("secret-label-xyz"));
-    let s = PrincipalSessionSummary::new(1, 2, 3, 4, true);
+    let s = PrincipalSessionSummary::new(1, Some(2), 3, 4, true);
     assert!(!format!("{s:?}").contains("secret"));
 }

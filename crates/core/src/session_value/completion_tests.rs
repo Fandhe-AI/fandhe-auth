@@ -11,7 +11,9 @@ use fandhe_auth_secret::SecretString;
 
 use super::lifetime::SessionAbsoluteLifetime;
 use super::record_passkey_reauthentication;
-use super::{CompletedLogin, SessionAuthError, SessionCreateError, SessionReauthError};
+use super::{
+    ActiveAuthentication, CompletedLogin, SessionAuthError, SessionCreateError, SessionReauthError,
+};
 use super::{ReauthTrigger, authenticate_presented_session, reauthenticate_session};
 use super::{complete_login_session, session_value_hash};
 use crate::auth_config::AuthConfig;
@@ -101,7 +103,7 @@ struct Row {
     principal: PrincipalId,
     expires_at_ms: i64,
     revoked: bool,
-    auth_time_ms: i64,
+    auth_time_ms: Option<i64>,
     scope: Option<SessionScope>,
 }
 
@@ -395,7 +397,7 @@ impl Model {
             principal: person(principal),
             expires_at_ms,
             revoked,
-            auth_time_ms: 100,
+            auth_time_ms: Some(100),
             scope: None,
         });
     }
@@ -418,7 +420,7 @@ impl Model {
             principal: PrincipalId::new(row.principal().as_bytes().to_vec()).unwrap(),
             expires_at_ms: row.expires_at_ms(),
             revoked: false,
-            auth_time_ms: row.created_at_ms(),
+            auth_time_ms: row.auth_time_ms(),
             scope: None,
         });
         Ok(())
@@ -485,7 +487,7 @@ impl SessionStore for Model {
                 principal: person(250),
                 expires_at_ms: EXPIRY,
                 revoked: false,
-                auth_time_ms: row.created_at_ms(),
+                auth_time_ms: row.auth_time_ms(),
                 scope: None,
             });
         }
@@ -514,7 +516,7 @@ impl SessionStore for Model {
             (None, Some(_)) if duplicate => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
             (None, Some(i)) => {
                 let previous = std::mem::replace(&mut rows[i].id, new);
-                rows[i].auth_time_ms = rows[i].auth_time_ms.max(renewal.at_ms());
+                rows[i].auth_time_ms = rows[i].auth_time_ms.max(Some(renewal.at_ms()));
                 if let Some(ms) = self.restarts_expiry_on_reauth_ms {
                     rows[i].expires_at_ms = renewal.at_ms() + ms;
                 }
@@ -525,7 +527,7 @@ impl SessionStore for Model {
                         principal: rows[i].principal.clone(),
                         expires_at_ms: rows[i].expires_at_ms,
                         revoked: true,
-                        auth_time_ms: renewal.at_ms(),
+                        auth_time_ms: Some(renewal.at_ms()),
                         scope: None,
                     };
                     rows.push(extra);
@@ -601,7 +603,7 @@ impl SessionStore for Model {
                 && (widened || self.reauthenticable(r))
         }) {
             Some(r) => {
-                r.auth_time_ms = r.auth_time_ms.max(a.at_ms());
+                r.auth_time_ms = r.auth_time_ms.max(Some(a.at_ms()));
                 if let Some(ms) = self.restarts_expiry_on_reauth_ms {
                     r.expires_at_ms = a.at_ms() + ms;
                 }
@@ -696,7 +698,7 @@ impl RecoveryFlowStore for Model {
             principal: PrincipalId::new(start.code().principal().as_bytes().to_vec()).unwrap(),
             expires_at_ms: start.expires_at_ms(),
             revoked: false,
-            auth_time_ms: start.at_ms(),
+            auth_time_ms: Some(start.at_ms()),
             scope: Some(SessionScope::RecoveryPasskeyRegistration),
         });
         ready(Ok(()))
@@ -795,6 +797,7 @@ pub(crate) fn run(
         lineage: SessionLineageId::new(vec![request.lineage]).expect("lineage"),
         principal: person(request.principal),
         completed_at_ms: request.at_ms,
+        active_authentication: ActiveAuthentication::Verified,
         lifetime: request.lifetime,
     };
     block_on(complete_login_session(
@@ -1160,6 +1163,7 @@ fn a_store_without_rotation_fails_closed() {
         lineage: SessionLineageId::new(vec![1]).expect("lineage"),
         principal: person(1),
         completed_at_ms: 100,
+        active_authentication: ActiveAuthentication::Verified,
         lifetime: lifetime_until_expiry(100),
     };
     let r = block_on(complete_login_session(
@@ -1172,4 +1176,42 @@ fn a_store_without_rotation_fails_closed() {
     assert!(matches!(r, Err(SessionCreateError::Store(_))), "rejected");
     assert!(store.0.take_calls().is_empty(), "nothing written");
     assert!(authenticated(&store.0, &old) == Ok(person(1)), "unchanged");
+}
+
+// SESS-13・IDLK-24: 能動的な認証の有無で `auth_time` の保存が決まり、無いときは作成時刻で埋めない。
+// 認証時刻を持つ旧いセッションを提示した入れ替えでも、旧い行の時刻を引き継がない。
+#[test]
+fn idlk24_the_completion_stores_auth_time_only_for_an_active_authentication() {
+    for (active, want) in [
+        (ActiveAuthentication::Verified, Some(200)),
+        (ActiveAuthentication::Absent, None),
+    ] {
+        for with_presented in [false, true] {
+            let model = Model::default();
+            let old = foreign_value(67);
+            // 旧い行の認証時刻は 100 で、今回の完了時刻と区別できる。
+            model.add(&old, 1, EXPIRY, false);
+            let old_presented = presented(&old);
+            let login = CompletedLogin {
+                lineage: SessionLineageId::new(vec![1]).expect("lineage"),
+                principal: person(1),
+                completed_at_ms: 200,
+                active_authentication: active,
+                lifetime: lifetime_until_expiry(200),
+            };
+            let value = block_on(complete_login_session(
+                &model,
+                &FixedRng::new(1),
+                &RingSha,
+                with_presented.then_some(&old_presented),
+                login,
+            ))
+            .expect("completed");
+            assert_eq!(
+                authentication_of(&model, &value, 200).auth_time_ms(),
+                want,
+                "{active:?} presented={with_presented}"
+            );
+        }
+    }
 }
