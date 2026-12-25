@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-core` の墓標の台帳の型に、actor・対象・変更・書き手の ID の型（`LedgerActor`・`LedgerTarget`・`LedgerChange`・`LedgerWriterId`・`LedgerOperatorId`・`LedgerEntryError`）、`NewLedgerEntry::new`・`LedgerRecord::new`、actor の規則 `LedgerEntryKind::accepts_actor` を追加した（`TASK-616` 2/8・`AUDB-68`・`ORST-4`）。名前は仮称で人の確認待ち。状態を変える記録は、人の actor が無ければ組み立てられない。実装と呼び出し元はまだ無い。構築子の無かった型への追加で、互換を保つ（破壊的変更ではない）。
 - `fandhe-auth-core` に墓標の台帳の契約 trait `TombstoneLedger`・`LedgerApplicationStore` と、その型（`LedgerSeq`・`LedgerEntryKind`・`NewLedgerEntry`・`LedgerRecord`・`LedgerReapplyBatch`・`LedgerReapplyReport`）を追加した（`TASK-616` 1/8・`AUDB-68`）。名前は仮称で人の確認待ち。操作の形だけで、実装と呼び出し元はまだ無い。互換を保つ追加で、破壊的変更ではない。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_renewal_count_cases`（2 件）を追加した（`TASK-219` 7/8・`SESS-12`・`OPRV-25`・`OPRV-26`・`LIB-12`）。値の入れ替えの前後の行・`auth_time`・通知・再認証と失効と発行の記録の件数を同じ保存先で比べる。`max_age` の判定と認可コードの発行は見ない。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。

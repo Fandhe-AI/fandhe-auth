@@ -5,7 +5,9 @@
 //! この段は操作の形だけを置く。どの操作もトランザクション・接続・ロック・DB の誤りコードを署名に出さない
 //! （AUDB-3・AUDB-5・DPOL-37）。
 
-use super::StoreError;
+use super::{
+    LedgerActor, LedgerChange, LedgerEntryError, LedgerTarget, LedgerWriterId, StoreError,
+};
 use std::future::Future;
 use std::num::NonZeroU32;
 
@@ -96,54 +98,156 @@ pub enum LedgerEntryKind {
     ConnectionReenable,
 }
 
-/// 追記する 1 件。
+impl LedgerEntryKind {
+    /// この種類の記録を、この actor で追記・適用してよいか（`AUDB-68`・`ORST-4`）。
+    ///
+    /// 今ある種類はすべて状態を変えるので、人（本人・管理者・運用担当）の actor が要る。
+    /// 追記の側と再適用の側の両方がこの判定を使う。
+    pub fn accepts_actor(self, actor: Option<&LedgerActor>) -> bool {
+        let human = match actor {
+            Some(LedgerActor::Principal(_) | LedgerActor::Operator(_)) => true,
+            Some(LedgerActor::AutomaticMark | LedgerActor::AutomaticRecord) | None => false,
+        };
+        match self {
+            Self::CredentialRemoval
+            | Self::RecoveryCredentialRemoval
+            | Self::PrincipalSuspension
+            | Self::PrincipalReactivation
+            | Self::PrincipalDeletion
+            | Self::SigningKeyRetirement
+            | Self::ApiKeyRevocation
+            | Self::PrincipalApiKeysRevocation
+            | Self::IdentityUnlink
+            | Self::TotpRemoval
+            | Self::ContactChange
+            | Self::ConsentWithdrawal
+            | Self::ConnectionDisable
+            | Self::ConnectionReenable => human,
+        }
+    }
+}
+
+/// 追記する 1 件。[`NewLedgerEntry::new`] だけで作れ、actor を省けない。
 ///
-/// actor の無い記録を追記できる口を公開しないため、crate の外から作れる構築子はまだ無い（fail-closed）。
-///
-/// 残り: actor・対象の ID・書いたサービスの起動ごとの ID（`D-2026-12-12-17`）の欄と、公開の構築子はまだ無い。
-/// [`LedgerRecord`] も同じで、構築子が無い間、外の crate の
-/// [`TombstoneLedger::read_ledger_records_after`] は空の並びしか返せない。TODO(#864)
+/// 欄を直接書いて規則を迂回することはできない。
 ///
 /// ```compile_fail
-/// use fandhe_auth_core::db_contract::{LedgerEntryKind, NewLedgerEntry};
-/// let _ = NewLedgerEntry { kind: LedgerEntryKind::TotpRemoval, at_ms: 0 };
+/// use fandhe_auth_core::db_contract::*;
+/// let id = PrincipalId::new(vec![1]).unwrap();
+/// let _ = NewLedgerEntry {
+///     change: LedgerChange::principal_deletion(id),
+///     actor: LedgerActor::AutomaticMark,
+///     at_ms: 0,
+///     writer: LedgerWriterId::new([0; 16]),
+/// };
 /// ```
 ///
-/// 型と読み出しは外から使える。
+/// actor の無い呼び出しは書けない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::*;
+/// let change = LedgerChange::principal_deletion(PrincipalId::new(vec![1]).unwrap());
+/// let _ = NewLedgerEntry::new(change, 0, LedgerWriterId::new([0; 16]));
+/// ```
+///
+/// actor を渡せば作れる。
 ///
 /// ```
-/// use fandhe_auth_core::db_contract::{LedgerEntryKind, NewLedgerEntry};
-/// fn read(e: &NewLedgerEntry) -> (LedgerEntryKind, i64) {
-///     (e.kind(), e.at_ms())
-/// }
+/// use fandhe_auth_core::db_contract::*;
+/// let id = PrincipalId::new(vec![1]).unwrap();
+/// let change = LedgerChange::principal_deletion(id.clone());
+/// let actor = LedgerActor::Principal(id);
+/// let entry = NewLedgerEntry::new(change, actor, 0, LedgerWriterId::new([0; 16])).unwrap();
+/// assert_eq!(entry.kind(), LedgerEntryKind::PrincipalDeletion);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewLedgerEntry {
-    kind: LedgerEntryKind,
+    change: LedgerChange,
+    actor: LedgerActor,
     at_ms: i64,
+    writer: LedgerWriterId,
 }
 
 impl NewLedgerEntry {
+    /// 変更・actor・操作の時刻（ミリ秒）・書き手の ID から作る。
+    ///
+    /// [`LedgerEntryKind::accepts_actor`] を満たさなければ
+    /// [`LedgerEntryError::HumanActorRequired`]。
+    pub fn new(
+        change: LedgerChange,
+        actor: LedgerActor,
+        at_ms: i64,
+        writer: LedgerWriterId,
+    ) -> Result<Self, LedgerEntryError> {
+        if !change.kind().accepts_actor(Some(&actor)) {
+            return Err(LedgerEntryError::HumanActorRequired);
+        }
+        Ok(Self {
+            change,
+            actor,
+            at_ms,
+            writer,
+        })
+    }
+
     /// 記録の種類。
     pub fn kind(&self) -> LedgerEntryKind {
-        self.kind
+        self.change.kind()
+    }
+
+    /// 対象。
+    pub fn target(&self) -> &LedgerTarget {
+        self.change.target()
+    }
+
+    /// actor。
+    pub fn actor(&self) -> &LedgerActor {
+        &self.actor
     }
 
     /// 操作の時刻（ミリ秒）。
     pub fn at_ms(&self) -> i64 {
         self.at_ms
     }
+
+    /// 書いたサービスの起動ごとの ID。
+    pub fn writer(&self) -> LedgerWriterId {
+        self.writer
+    }
 }
 
-/// 台帳から読み戻した 1 件。公開の構築子はまだ無い。TODO(#864)
+/// 台帳から読み戻した 1 件。保存された行を検査せずに表す。
+///
+/// 契約を通らずに足された行（actor なし・自動の actor・書き手の ID なし）も表せるようにし、
+/// 再適用が見つけて適用しないようにする（`ORST-13`）。
+/// 読む実装の義務: 知らない種別の actor を人の actor に写さない。読めない行は黙って落とさず `Err` にする。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerRecord {
     seq: LedgerSeq,
-    kind: LedgerEntryKind,
+    change: LedgerChange,
+    actor: Option<LedgerActor>,
     at_ms: i64,
+    writer: Option<LedgerWriterId>,
 }
 
 impl LedgerRecord {
+    /// 保存された値から作る。検査はしない。
+    pub fn new(
+        seq: LedgerSeq,
+        change: LedgerChange,
+        actor: Option<LedgerActor>,
+        at_ms: i64,
+        writer: Option<LedgerWriterId>,
+    ) -> Self {
+        Self {
+            seq,
+            change,
+            actor,
+            at_ms,
+            writer,
+        }
+    }
+
     /// 採番された番号。
     pub fn seq(&self) -> LedgerSeq {
         self.seq
@@ -151,12 +255,27 @@ impl LedgerRecord {
 
     /// 記録の種類。
     pub fn kind(&self) -> LedgerEntryKind {
-        self.kind
+        self.change.kind()
+    }
+
+    /// 対象。
+    pub fn target(&self) -> &LedgerTarget {
+        self.change.target()
+    }
+
+    /// actor。保存された行に無ければ `None`。
+    pub fn actor(&self) -> Option<&LedgerActor> {
+        self.actor.as_ref()
     }
 
     /// 操作の時刻（ミリ秒）。
     pub fn at_ms(&self) -> i64 {
         self.at_ms
+    }
+
+    /// 書いたサービスの起動ごとの ID。保存された行に無ければ `None`。
+    pub fn writer(&self) -> Option<LedgerWriterId> {
+        self.writer
     }
 }
 
@@ -331,6 +450,7 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   `Err` の後にそのまま自動で再適用せず、下の判定の前提からやり直す（Claude の案）。
     /// - DB の更新と適用済みの番号の更新は 1 つのトランザクション（AUDB-68）。冪等で、同時に流しても二重に適用しない。
     /// - 同じ対象は番号が最大の記録に合わせ、削除は戻さない。より新しい番号が適用済みなら状態を戻さない（ORST-5）。
+    /// - 適用してよいかは [`LedgerEntryKind::accepts_actor`] で判定する。
     /// - actor の無い記録は適用せず、番号を結果で返す。その番号を越えて進めるかは未決
     ///   （[`LedgerApplicationStore::applied_ledger_seq`]）。
     /// - 前提（呼び出し元の義務）: `batch` は、適用済みの番号（かそれより前）を `after` にして
@@ -348,13 +468,20 @@ pub trait LedgerApplicationStore: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db_contract::{CredentialId, LedgerOperatorId, PrincipalId};
+
+    fn principal() -> PrincipalId {
+        PrincipalId::new(vec![211, 212]).unwrap()
+    }
 
     fn record(seq: i64) -> LedgerRecord {
-        LedgerRecord {
-            seq: LedgerSeq(seq),
-            kind: LedgerEntryKind::PrincipalDeletion,
-            at_ms: 7,
-        }
+        LedgerRecord::new(
+            LedgerSeq(seq),
+            LedgerChange::principal_deletion(principal()),
+            Some(LedgerActor::Principal(principal())),
+            7,
+            Some(LedgerWriterId::new([3; 16])),
+        )
     }
 
     #[test]
@@ -383,15 +510,95 @@ mod tests {
         assert_eq!(batch.after(), after);
     }
 
+    fn operator() -> LedgerActor {
+        LedgerActor::Operator(LedgerOperatorId::new(vec![213, 214]).unwrap())
+    }
+
     #[test]
     fn accessors_return_stored_values() {
         let r = record(5);
         assert_eq!((r.seq().get(), r.at_ms()), (5, 7));
         assert_eq!(r.kind(), LedgerEntryKind::PrincipalDeletion);
-        let e = NewLedgerEntry {
-            kind: LedgerEntryKind::TotpRemoval,
-            at_ms: 9,
-        };
-        assert_eq!((e.kind(), e.at_ms()), (LedgerEntryKind::TotpRemoval, 9));
+        assert_eq!(r.target(), &LedgerTarget::Principal(principal()));
+        assert_eq!(r.actor(), Some(&LedgerActor::Principal(principal())));
+        assert_eq!(r.writer(), Some(LedgerWriterId::new([3; 16])));
+        let writer = LedgerWriterId::new([4; 16]);
+        let change = LedgerChange::contact_change(principal());
+        let e = NewLedgerEntry::new(change, operator(), 9, writer).unwrap();
+        assert_eq!((e.kind(), e.at_ms()), (LedgerEntryKind::ContactChange, 9));
+        assert_eq!(e.target(), &LedgerTarget::Principal(principal()));
+        assert_eq!((e.actor(), e.writer()), (&operator(), writer));
+    }
+
+    #[test]
+    fn every_kind_requires_a_human_actor() {
+        use LedgerEntryKind as K;
+        let kinds = [
+            K::CredentialRemoval,
+            K::RecoveryCredentialRemoval,
+            K::PrincipalSuspension,
+            K::PrincipalReactivation,
+            K::PrincipalDeletion,
+            K::SigningKeyRetirement,
+            K::ApiKeyRevocation,
+            K::PrincipalApiKeysRevocation,
+            K::IdentityUnlink,
+            K::TotpRemoval,
+            K::ContactChange,
+            K::ConsentWithdrawal,
+            K::ConnectionDisable,
+            K::ConnectionReenable,
+        ];
+        let actors = [
+            (None, false),
+            (Some(LedgerActor::Principal(principal())), true),
+            (Some(operator()), true),
+            (Some(LedgerActor::AutomaticMark), false),
+            (Some(LedgerActor::AutomaticRecord), false),
+        ];
+        for kind in kinds {
+            for (actor, allowed) in &actors {
+                assert_eq!(
+                    kind.accepts_actor(actor.as_ref()),
+                    *allowed,
+                    "{kind:?} {actor:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unchecked_rows_are_kept_and_not_accepted() {
+        for actor in [
+            None,
+            Some(LedgerActor::AutomaticMark),
+            Some(LedgerActor::AutomaticRecord),
+        ] {
+            let r = LedgerRecord::new(
+                LedgerSeq(1),
+                LedgerChange::principal_suspension(principal()),
+                actor.clone(),
+                1,
+                None,
+            );
+            assert_eq!((r.actor(), r.writer()), (actor.as_ref(), None));
+            assert!(!r.kind().accepts_actor(r.actor()));
+        }
+    }
+
+    #[test]
+    fn debug_output_hides_identifiers() {
+        let credential = CredentialId::new(vec![215, 216]).unwrap();
+        let e = NewLedgerEntry::new(
+            LedgerChange::credential_removal(credential),
+            operator(),
+            1,
+            LedgerWriterId::new([0; 16]),
+        )
+        .unwrap();
+        let shown = format!("{e:?} {:?}", record(1));
+        for value in ["211", "212", "213", "214", "215", "216"] {
+            assert!(!shown.contains(value), "{value}");
+        }
     }
 }
