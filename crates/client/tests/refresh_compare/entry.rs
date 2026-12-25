@@ -84,6 +84,8 @@ enum Answer<'a> {
     Provider(&'a FakeProvider),
     Fail(RefreshRequestFailed),
     Never,
+    /// 提示された値から結果を決める（セッションの取り違えを見分ける）。
+    Derive,
 }
 
 #[derive(Clone)]
@@ -115,6 +117,14 @@ impl RefreshRequestPort for Port<'_> {
                     Err(f)
                 }
                 Answer::Never => std::future::pending().await,
+                Answer::Derive => {
+                    yield_once().await;
+                    let next = presented.number() + 1;
+                    Ok(RenewedTokens::new(
+                        SecretString::new((next + ACCESS_OFFSET).to_string()),
+                        SecretString::new(next.to_string()),
+                    ))
+                }
             }
         }
     }
@@ -250,12 +260,30 @@ fn two_instances_sharing_the_record_reach_the_provider_once() {
 }
 
 #[test]
-fn different_sessions_do_not_wait_or_share() {
+fn different_sessions_do_not_wait_for_each_other() {
     let fx = Fixture::new(FakeProvider::new().initial());
     let entry = fx.entry(Answer::Never);
     let (mut a, mut b) = (req(&entry, 1, 0), req(&entry, 2, 0));
     assert!(poll_once(&mut a).is_none());
     assert!(poll_once(&mut b).is_none());
+    assert_eq!(fx.calls(), 2);
+}
+
+#[test]
+fn different_sessions_do_not_share_results() {
+    let fx = Fixture::new(FakeProvider::new().initial());
+    let seed = RefreshId::from_secret(&secret(500));
+    fx.store.lock.store(2, seed);
+    let entry = fx.entry(Answer::Derive);
+    let got = block_on(join_all(vec![req(&entry, 1, 0), req(&entry, 2, 1)]));
+    let expected = [fx.initial.number() + 1, seed.number() + 1];
+    let accesses: Vec<Got> = expected
+        .into_iter()
+        .map(|n| Got::Access(n + ACCESS_OFFSET))
+        .collect();
+    assert_eq!(got, accesses);
+    assert_eq!(fx.store.lock.read(1).number(), expected[0]);
+    assert_eq!(fx.store.lock.read(2).number(), expected[1]);
     assert_eq!(fx.calls(), 2);
 }
 
