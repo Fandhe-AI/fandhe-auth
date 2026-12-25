@@ -144,6 +144,7 @@ pub fn error_name(e: StoreError) -> Option<&'static str> {
             Rejection::AlreadyLinked => "rejected:already_linked",
             Rejection::LastLoginMethod => "rejected:last_login_method",
             Rejection::Collision => "rejected:collision",
+            Rejection::ActorNotAccepted => "rejected:actor_not_accepted",
             _ => return None,
         },
         _ => return None,
@@ -163,6 +164,7 @@ pub fn error_from(name: &str) -> Option<StoreError> {
         "rejected:already_linked" => rejected(Rejection::AlreadyLinked),
         "rejected:last_login_method" => rejected(Rejection::LastLoginMethod),
         "rejected:collision" => rejected(Rejection::Collision),
+        "rejected:actor_not_accepted" => rejected(Rejection::ActorNotAccepted),
         _ => None,
     }
 }
