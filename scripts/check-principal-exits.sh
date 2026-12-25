@@ -379,7 +379,7 @@ def walk(t, i, end, ctx, out):
 
 def impl_headers(t):
     """`impl … for …` の頭を位置によらず拾う（fn の本体の中の impl も効くため）。[(trait の識別子, 型の識別子, 行, trait 名)]。
-    trait 名は最初の `<` より前のパスの末尾（総称引数の中の識別子を取り違えない）。"""
+    trait 名は最初の `<`・`(` より前のパスの末尾（引数の中の識別子を取り違えない）。"""
     out = []
     for i in range(len(t)):
         if not isid(t, i, "impl"):
@@ -399,7 +399,7 @@ def impl_headers(t):
                 at = k
             k += 1
         if at is not None:
-            path = ids(t, j, until(t, j, at, "<"))
+            path = ids(t, j, until(t, j, at, "<("))
             out.append((ids(t, j, at), ids(t, at + 1, k), t[i][2], path[-1] if path else "?"))
     return out
 
@@ -684,6 +684,8 @@ def selftest():
         "debug-in-dyn": ("impl AsRef<dyn fmt::Debug> for PrincipalId {}", ["P3"]),
         "debug-in-path-arg": ("impl PartialEq<x::Debug> for PrincipalId {}", ["P3"]),
         "debug-as-arg": ("impl Borrow<Debug> for PrincipalId {}", ["P3"]),
+        "debug-in-parens": ("impl Fn(Debug) for PrincipalId {}", ["P3"]),
+        "debug-as-return": ("impl FnOnce() -> Debug for PrincipalId {}", ["P3"]),
         "nested-impl": ("fn f() { impl fmt::Display for PrincipalId {} }", ["P3"]),
         "new-pub-fn": ("impl PrincipalId { pub fn to_text(&self) -> String { g() } }", ["P3"]),
         "value-wrapped": ("pub struct W { s: PairwiseSub }\npub fn f() -> Option<W> { None }", ["S1"]),
