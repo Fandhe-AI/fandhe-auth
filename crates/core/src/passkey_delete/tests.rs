@@ -5,6 +5,7 @@
 use std::future::{Future, ready};
 use std::num::NonZeroU32;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
@@ -14,8 +15,9 @@ use crate::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialRevocation,
     LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, PrincipalRevocation,
     PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionRevocation,
-    StoreError,
+    SessionScope, StoreError,
 };
+use crate::reauth_gate::fake_tests::{FakeSessions, presented as fake_presented};
 use crate::session_value::completion_tests::{
     EXPIRY, Model, attempt_reauthentication, authenticated_at, begin_recovery, block_on,
     foreign_value, grant_standard, person, presented,
@@ -300,6 +302,34 @@ fn a_stale_authentication_is_refused() {
             label,
         );
     }
+}
+
+// SESS-38・IDLK-24: 能動的な認証が無い（`auth_time` が無い）通常のセッションは拒否する。
+#[test]
+fn a_session_without_an_active_authentication_is_refused() {
+    let model = Model::default();
+    let store = Credentials::new(&model);
+    let before = store.rows();
+    let sessions = FakeSessions {
+        info: Ok(Some((None, Some(SessionScope::Standard)))),
+        ..FakeSessions::ok(TARGET.0, AUTH_AT)
+    };
+    let value = fake_presented();
+    let request = PasskeyDeleteRequest {
+        presented: &value,
+        credential_id: credential_id(TARGET.1),
+        now_ms: FRESH,
+        window: WINDOW,
+    };
+    let got = block_on(delete_passkey_with_session(&sessions, &store, request));
+    assert!(got == Err(PasskeyDeleteError::ReauthRequired), "{got:?}");
+    assert!(
+        store.call_count() == 0 && store.other_count() == 0,
+        "no call"
+    );
+    assert!(store.rows() == before, "rows unchanged");
+    let writes = sessions.unused.load(Ordering::SeqCst);
+    assert!(writes == 0, "no other session operation");
 }
 
 // SESS-38: 再認証を記録して呼び直すと通る。
