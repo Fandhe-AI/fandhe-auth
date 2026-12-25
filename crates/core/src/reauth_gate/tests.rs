@@ -6,6 +6,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use super::fake_tests::{FakeInfo, FakeSessions, presented, principal};
+use super::rejection::ReauthGateRejection;
 use super::{ReauthGateRefusal, require_fresh};
 use crate::db_contract::{SessionScope, StoreError};
 
@@ -132,4 +133,79 @@ fn audb28_missing_session_and_store_failure_are_refused() {
             Err(ReauthGateRefusal::SessionStore(StoreError::Unknown))
         ));
     }
+}
+
+/// 拒否された関門の外向きの種類。
+fn outward(s: &FakeSessions, now: i64, window: Option<Duration>) -> ReauthGateRejection {
+    judge(s, now, window).expect_err("refused").fold()
+}
+
+/// 専用のエラーが持つ状態コードとコード。他の種類は持たない。
+fn dedicated(rejection: ReauthGateRejection) -> Option<(u16, &'static str)> {
+    match rejection {
+        ReauthGateRejection::ReauthRequired(e) => Some((e.status(), e.code())),
+        ReauthGateRejection::SessionInvalid | ReauthGateRejection::Unavailable => None,
+    }
+}
+
+// SESS-45: 窓切れ・起点が未来・起点なしは専用のエラー。値は PoC の仮の値（TASK-34）。
+#[test]
+fn sess45_stale_authentication_gets_the_dedicated_error() {
+    for auth_time in [Some(NOW - W), Some(NOW - W - 1), Some(NOW + 1), None] {
+        let s = sessions(standard(auth_time));
+        assert_eq!(
+            dedicated(outward(&s, NOW, window())),
+            Some((403, "reauth_required")),
+            "{auth_time:?}"
+        );
+        assert_eq!(s.used.load(Ordering::SeqCst), 2);
+    }
+}
+
+// SESS-45・LIFE-29: 再認証で直らない拒否は、状態コードが同じでも専用のコードを持たない。
+#[test]
+fn sess45_other_refusals_never_get_the_dedicated_error() {
+    let unknown = FakeSessions {
+        auth: Ok(None),
+        ..FakeSessions::ok(1, NOW)
+    };
+    let mut invalid = vec![unknown, sessions(Ok(None))];
+    for scope in [None, Some(SessionScope::RecoveryPasskeyRegistration)] {
+        for auth_time in [None, Some(NOW)] {
+            invalid.push(sessions(Ok(Some((auth_time, scope)))));
+        }
+    }
+    for s in invalid {
+        let out = outward(&s, NOW, window());
+        assert_eq!(out, ReauthGateRejection::SessionInvalid);
+        assert_eq!(dedicated(out), None);
+    }
+
+    let failing = FakeSessions {
+        auth: Err(StoreError::Unknown),
+        ..FakeSessions::ok(1, NOW)
+    };
+    for s in [failing, sessions(Err(StoreError::Unknown))] {
+        let out = outward(&s, NOW, window());
+        assert_eq!(out, ReauthGateRejection::Unavailable);
+        assert_eq!(dedicated(out), None);
+    }
+    for w in [None, Some(Duration::ZERO), Some(Duration::MAX)] {
+        let s = sessions(standard(Some(NOW)));
+        let out = outward(&s, NOW, w);
+        assert_eq!(out, ReauthGateRejection::Unavailable);
+        assert_eq!(dedicated(out), None);
+    }
+}
+
+// SECR-23・AAUD-42: 出力は固定の文字列で、本人の ID・時刻・窓を含まない。
+#[test]
+fn sess45_the_dedicated_error_prints_fixed_text() {
+    let s = sessions(standard(None));
+    let ReauthGateRejection::ReauthRequired(e) = outward(&s, NOW, window()) else {
+        panic!("dedicated error expected");
+    };
+    assert_eq!(e.to_string(), "reauthentication required");
+    assert_eq!(format!("{e:?}"), "ReauthRequired");
+    assert!(std::error::Error::source(&e).is_none());
 }

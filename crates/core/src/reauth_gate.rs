@@ -3,6 +3,7 @@
 //! 本人性の証拠は提示されたセッションと `SessionStore` の 2 つの読み取りだけ。結果はキャッシュしない（`SESS-9`）。
 //! 起点は `auth_time` で、無ければ拒否する。端（経過 = 窓）は拒否する（`SESS-13`・`SESS-39`・`IDLK-24`）。
 //! 復旧セッションと、スコープが未保存のセッションは通さない（`LIFE-29`・`AUDB-49`）。
+//! 外へ返す種類は [`rejection`] が持つ。
 //! 外部 IdP の step-up の検査（`external_login`）と承認の `recently_authenticated`（`TASK-238`）は別の判定。
 
 use core::fmt;
@@ -36,6 +37,8 @@ impl fmt::Debug for SessionHolder {
 }
 
 /// 関門の拒否の内部の理由。外向きには出さず、呼び出し側が監査の理由へ写す（`THRT-25`）。
+///
+/// 専用のエラーを返す操作は [`ReauthGateRefusal::fold`] を通す。API Key の発行・失効は通さない。
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ReauthGateRefusal {
     SessionInvalid,
@@ -124,6 +127,8 @@ pub(crate) async fn require_fresh<S: SessionStore>(
     check_recent_auth(&holder, now_ms, window)?;
     Ok(holder)
 }
+
+pub(crate) mod rejection;
 
 #[cfg(test)]
 pub(crate) mod fake_tests;
