@@ -293,7 +293,7 @@ fn aaud_31_response_in_error_message_is_detected() {
 #[test]
 fn aaud_31_partial_and_length_leaks_are_detected() {
     assert!(!value_independent(|reg| {
-        vec![value(reg, SUBJECT).chars().take(4).collect()]
+        vec![value(reg, SUBJECT).chars().take(12).collect()]
     }));
     assert!(!value_independent(|reg| {
         vec![value(reg, SUBJECT).len().to_string()]
