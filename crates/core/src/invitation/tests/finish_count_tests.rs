@@ -1,7 +1,8 @@
-//! 招待の件数の試験（`TASK-247` の 4/8・5/8。`LIFE-4`・`LIFE-10`・`LIFE-11`・`THRT-25`・`AUDB-2`・`AUDB-6`・`AUDB-14`）。
+//! 招待の件数の試験（`TASK-247` の 4/8〜6/8。`LIFE-4`・`LIFE-10`・`LIFE-11`・`THRT-25`・`AUDB-2`・`AUDB-6`・`AUDB-14`）。
 //! 役割: 完了が使用済みにした招待では別の開始が成立せず、100 招待から本人がちょうど 100 人になることを数える。
 //! 1 招待を 16 個の別の authenticator から同時に完了しても、成功がちょうど 1 件になることを数える。
 //! 完了が書いた行を開始の照会が読む。
+//! 100 招待の完了の要求を 3 回ずつ送り直し、毎回、同じ招待の最初の本人が返ることを数える。
 //! store・照会・検証の口は〔モック〕で、契約の充足の根拠にしない（契約の確かめは `db-tests`）。
 //! 値は実行時に生成する（`SECR-23`）。
 
@@ -17,6 +18,7 @@ use crate::db_contract::{
     RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, StoreError,
     WebauthnStateId,
 };
+use crate::invitation::binding::RegistrationStateUse;
 use crate::invitation::finish::{
     RegisterFinishError, RegisterFinishProgress, RegisterFinishRejection, RegisterFinishRequest,
     RegistrationResponseRejection, RegistrationVerifyPort, complete_registration,
@@ -36,6 +38,8 @@ const INVITATIONS: u8 = 100;
 const AUTHENTICATORS: u8 = 16;
 /// 同時の完了を繰り返す回数。
 const ROUNDS: usize = 10;
+/// 1 招待あたりの再送の回数。初回の完了は含めない。
+const RESENDS: usize = 3;
 /// 陰性対照の待ち合わせの上限。
 const GAP_TIMEOUT: Duration = Duration::from_secs(30);
 /// 招待と state のどちらの期限よりも手前の時刻。
@@ -73,6 +77,8 @@ struct SharedStore {
     forgets_consumption: bool,
     /// 読みと書きの間でロックを放し、全員をそろえる壊し方（陰性対照）。
     read_write_gap: Option<Gap>,
+    /// 再送の照合で鍵を照らさず、最初の記録の本人を返す壊し方（陰性対照）。
+    matches_any_attempt: bool,
 }
 
 /// 時間切れを持つ待ち合わせ。届かない要求があっても試験が止まり続けない。
@@ -203,10 +209,11 @@ impl SharedStore {
         rows.attempts
             .iter()
             .find(|a| {
-                &a.state == replay.state()
-                    && a.invitation.expose() == replay.invitation().secret().expose()
-                    && &a.credential == replay.credential()
-                    && a.binding.expose() == replay.binding().secret().expose()
+                self.matches_any_attempt
+                    || (&a.state == replay.state()
+                        && a.invitation.expose() == replay.invitation().secret().expose()
+                        && &a.credential == replay.credential()
+                        && a.binding.expose() == replay.binding().secret().expose())
             })
             .map(|a| a.principal.clone())
     }
@@ -383,8 +390,12 @@ impl World {
             .count()
     }
 
-    /// 完了の検証と確定を通す。`n` は credential と新しい本人の ID。
-    fn finish(&self, started: &Started, n: u8) -> Result<PrincipalId, RegisterFinishError> {
+    /// 完了の要求の検証を通す。`n` は credential の ID で、同じ値なら同じ要求になる。
+    fn verify(
+        &self,
+        started: &Started,
+        n: u8,
+    ) -> Result<RegisterFinishProgress, RegisterFinishError> {
         let credential = CredentialId::new(vec![n]).unwrap();
         let request = RegisterFinishRequest {
             state_id: Some(started.id.clone()),
@@ -392,19 +403,31 @@ impl World {
             invitation: started.start.presented_invitation(),
             claimed_credential: credential.clone(),
         };
-        let progress = block_on(verify_registration_finish(
+        block_on(verify_registration_finish(
             &self.store,
             &self.states,
             &started.start,
             &Accepts(credential),
             request,
             NOW,
-        ))?;
-        match progress {
+        ))
+    }
+
+    /// 完了の検証と確定を通す。`n` は credential と新しい本人の ID。
+    fn finish(&self, started: &Started, n: u8) -> Result<PrincipalId, RegisterFinishError> {
+        match self.verify(started, n)? {
             RegisterFinishProgress::AlreadyCompleted(_) => panic!("unexpected replay"),
             RegisterFinishProgress::ReadyToComplete(bound, verified) => block_on(
                 complete_registration(&self.store, bound, verified, principal(n), NOW),
             ),
+        }
+    }
+
+    /// 初回と同じ要求を送り直す。再送と読まれなければ、照合で使用済みの state として拒否される。
+    fn resend(&self, started: &Started, n: u8) -> Result<PrincipalId, RegisterFinishError> {
+        match self.verify(started, n)? {
+            RegisterFinishProgress::AlreadyCompleted(principal_id) => Ok(principal_id),
+            RegisterFinishProgress::ReadyToComplete(..) => panic!("unexpected confirmation"),
         }
     }
 
@@ -540,6 +563,82 @@ fn sixteen_authenticators_on_one_invitation_complete_exactly_once() {
             "round {round}"
         );
     }
+}
+
+/// 再送の前後で変わらないことを見る値。
+#[derive(Debug, PartialEq, Eq)]
+struct Written {
+    tally: Tally,
+    attempts: usize,
+    records: usize,
+    lookups: usize,
+}
+
+impl Written {
+    fn of(world: &World, starts: &[Started]) -> Self {
+        let tally = world.store.tally();
+        let rows = world.store.rows.lock().unwrap();
+        Self {
+            tally,
+            attempts: rows.attempts.len(),
+            records: rows.kinds.len(),
+            lookups: starts.iter().map(|s| s.start.lookups()).sum(),
+        }
+    }
+}
+
+/// 100 招待を完了させる（陽性対照）。開始の順の本人を返し、以後の照会は state を使用済みと返す。
+fn complete_all(world: &World, starts: &mut [Started]) -> Vec<PrincipalId> {
+    let created: Vec<_> = world
+        .finish_all(starts, 0)
+        .into_iter()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(created.len(), 100);
+    for started in starts {
+        started.start.use_state = RegistrationStateUse::Consumed;
+    }
+    created
+}
+
+/// 全ての招待を一巡してから次の回へ進み、`RESENDS` 回ずつ送り直す。
+/// 戻り値は（成功の件数、同じ招待の最初の本人と一致した件数）。
+fn resend_all(world: &World, starts: &[Started], created: &[PrincipalId]) -> (usize, usize) {
+    let (mut succeeded, mut same) = (0, 0);
+    for _ in 0..RESENDS {
+        for ((started, first), n) in starts.iter().zip(created).zip(0u8..) {
+            let result = world.resend(started, n);
+            succeeded += usize::from(result.is_ok());
+            same += usize::from(result.as_ref().ok() == Some(first));
+        }
+    }
+    (succeeded, same)
+}
+
+// LIFE-11・LIFE-10: 100 招待の完了を 3 回ずつ送り直すと、300 件とも最初の本人が返り、何も増えない。
+#[test]
+fn three_resends_per_invitation_return_the_same_principal() {
+    let world = World::new(false);
+    let mut first = world.invite_all();
+    let created = complete_all(&world, &mut first);
+    let before = Written::of(&world, &first);
+    assert_eq!(before.tally, Tally::each(100));
+    assert_eq!((before.attempts, before.records), (100, 100));
+
+    assert_eq!(resend_all(&world, &first, &created), (300, 300));
+    assert_eq!(Written::of(&world, &first), before);
+}
+
+// AUDB-6: 陰性対照。別の要求の記録を返す store では、一致は最初の招待の 3 件だけになる。
+#[test]
+fn store_that_returns_another_attempt_is_detected() {
+    let mut world = World::new(false);
+    let mut first = world.invite_all();
+    let created = complete_all(&world, &mut first);
+    // 初回の完了も照合を通るので、壊すのは全件の確定の後。
+    world.store.matches_any_attempt = true;
+
+    assert_eq!(resend_all(&world, &first, &created), (300, 3));
 }
 
 // AUDB-6・AUDB-2: 陰性対照。読みと書きを分けた store では、同じ競合で本人が 16 人できる。

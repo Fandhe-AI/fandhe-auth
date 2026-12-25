@@ -1,5 +1,5 @@
 //! 入れ替えの後の refresh と発行済みトークンのケース（`session_renewal_token_cases`。TASK-219 3/8。SESS-12）と、
-//! 失効の前後を比べるケース（`session_revoked_token_cases`。TASK-232 1/4。SESS-30）の検知力を、試験専用の偽の実装で確かめる。
+//! 失効の前後を比べるケース（`session_revoked_token_cases`。TASK-232 1/4・2/4。SESS-30）の検知力を、試験専用の偽の実装で確かめる。
 //! 値は摘要だけを持つ。合格は組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -66,6 +66,10 @@ enum Mode {
     RotateIgnoresRevocation,
     /// 失効したセッションの回転を成否不明で返す。
     UnknownOnRevoked,
+    /// 失効が発行物の印を変え回転を拒否するが、セッションの読みは有効のまま。
+    MarksIssuedOnly,
+    /// セッションの読みが、失効後の最初の 1 回だけ無効を返す。
+    ReadSeesRevocationOnce,
 }
 
 struct Session {
@@ -76,6 +80,8 @@ struct Session {
     principal: Vec<u8>,
     expires: i64,
     revoked: bool,
+    /// 失効した後に読んだ回数。
+    revoked_reads: u32,
 }
 
 impl Session {
@@ -188,6 +194,7 @@ impl Fake {
                 principal: row.principal.clone(),
                 expires: row.expires,
                 revoked: false,
+                revoked_reads: 0,
             };
             st.sessions.push(copy);
             return Ok(());
@@ -310,6 +317,7 @@ impl SessionStore for Fake {
             principal: r.principal().as_bytes().to_vec(),
             expires: r.expires_at_ms(),
             revoked: false,
+            revoked_reads: 0,
         });
         ready(Ok(()))
     }
@@ -359,6 +367,16 @@ impl SessionStore for Fake {
         let out = found.ok_or_else(expired).map(|i| match self.mode {
             Mode::RevokeDoesNothing => {}
             Mode::RevokesAllSessions => st.sessions.iter_mut().for_each(|s| s.revoked = true),
+            Mode::MarksIssuedOnly => {
+                st.sessions[i].revoked = true;
+                for code in st
+                    .codes
+                    .values_mut()
+                    .filter(|c| c.session.expose() == change.id().expose())
+                {
+                    code.issued_live = code.issued_live.map(|_| false);
+                }
+            }
             _ => st.sessions[i].revoked = true,
         });
         ready(out)
@@ -401,17 +419,29 @@ impl SessionStore for Fake {
         id: &SessionId,
         now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        let ignores = self.mode == Mode::ReadIgnoresRevocation;
+        let ignores = matches!(
+            self.mode,
+            Mode::ReadIgnoresRevocation | Mode::MarksIssuedOnly
+        );
+        let once = self.mode == Mode::ReadSeesRevocationOnce;
         let found = self
             .state
             .lock()
             .unwrap()
             .sessions
-            .iter()
-            .find(|s| id_of(s.hash) == id.expose() && (ignores || s.live(now_ms)))
-            .map(|s| {
-                let scope = s.standard.then_some(SessionScope::Standard);
-                SessionAuthentication::new(Some(0), scope)
+            .iter_mut()
+            .find(|s| id_of(s.hash) == id.expose())
+            .and_then(|s| {
+                let seen = if once && s.revoked {
+                    s.revoked_reads += 1;
+                    s.revoked_reads > 1
+                } else {
+                    ignores
+                };
+                (seen || s.live(now_ms)).then(|| {
+                    let scope = s.standard.then_some(SessionScope::Standard);
+                    SessionAuthentication::new(Some(0), scope)
+                })
             });
         ready(Ok(found))
     }
@@ -604,34 +634,67 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::ReadIgnoresRevocation, &[]),
     (Mode::RotateIgnoresRevocation, &[1]),
     (Mode::UnknownOnRevoked, &[1]),
+    (Mode::MarksIssuedOnly, &[]),
+    (Mode::ReadSeesRevocationOnce, &[]),
 ];
 
-/// 失効の前後を比べる表（1 件）の期待。`None` は合格、`Some` は不合格の理由の段。
-const REVOKED_EXPECTED: &[(Mode, Option<&str>)] = &[
-    (Mode::Correct, None),
-    (Mode::RevokeDoesNothing, Some("session A after revocation")),
-    (Mode::RevokesAllSessions, Some("control session B changed")),
-    (Mode::DropsIssued, Some("session A before revocation")),
+/// 失効の前後を比べる表（2 件。表の順）の期待。`None` は合格、`Some` は不合格の理由の段。
+const REVOKED_EXPECTED: &[(Mode, [Option<&str>; 2])] = &[
+    (Mode::Correct, [None, None]),
+    (
+        Mode::RevokeDoesNothing,
+        [Some(AFTER_PAIR), Some(AFTER_EACH)],
+    ),
+    (
+        Mode::RevokesAllSessions,
+        [
+            Some("control session B changed"),
+            Some("each read of control session B changed"),
+        ],
+    ),
+    (
+        Mode::DropsIssued,
+        [
+            Some("session A before revocation"),
+            Some("each read before revocation"),
+        ],
+    ),
     (
         Mode::ReadIgnoresRevocation,
-        Some("session A after revocation"),
+        [Some(AFTER_PAIR), Some(AFTER_EACH)],
     ),
-    (
-        Mode::RotateIgnoresRevocation,
-        Some("session A after revocation"),
-    ),
-    (Mode::UnknownOnRevoked, Some("session A lineage 0")),
+    (Mode::RotateIgnoresRevocation, [Some(AFTER_PAIR), None]),
+    (Mode::UnknownOnRevoked, [Some("session A lineage 0"), None]),
+    (Mode::MarksIssuedOnly, [None, Some(AFTER_EACH)]),
+    (Mode::ReadSeesRevocationOnce, [None, Some(AFTER_EACH)]),
 ];
 
+const AFTER_PAIR: &str = "session A after revocation";
+const AFTER_EACH: &str = "each read after revocation";
+
 #[test]
-fn each_broken_store_is_detected_by_the_revoked_session_case() {
-    for (mode, stage_want) in REVOKED_EXPECTED {
+fn each_broken_store_is_detected_by_the_revoked_session_cases() {
+    for (mode, want) in REVOKED_EXPECTED {
         let r = run_revoked(*mode);
-        assert_eq!(r.executed(), 1, "0 件や欠けを合格と読まない（AUDB-6）");
-        let reason = r.outcomes[0].failure.as_deref();
-        let stage = reason.map(|r| r.split(':').next().unwrap_or(r));
-        assert_eq!(stage, *stage_want, "{mode:?}");
+        assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
+        let stages: Vec<_> = r
+            .outcomes
+            .iter()
+            .map(|o| o.failure.as_deref())
+            .map(|f| f.map(|f| f.split(':').next().unwrap_or(f)))
+            .collect();
+        assert_eq!(stages, want, "{mode:?}");
     }
+}
+
+/// 1 回の読みを 20 件に数えないので、最初の 1 回だけの無効は 1 件にしかならない。
+#[test]
+fn a_single_invalid_read_is_counted_once() {
+    let r = run_revoked(Mode::ReadSeesRevocationOnce);
+    assert_eq!(
+        r.outcomes[1].failure.as_deref(),
+        Some("each read after revocation: session A stored=20 valid=19 invalid=1")
+    );
 }
 
 #[test]

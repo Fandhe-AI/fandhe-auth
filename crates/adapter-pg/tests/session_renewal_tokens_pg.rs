@@ -315,5 +315,5 @@ async fn session_renewal_token_cases_pass_on_reference_impl() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn session_revoked_token_cases_pass_on_reference_impl() {
-    run_on_reference_impl(session_revoked_token_cases(), 1).await;
+    run_on_reference_impl(session_revoked_token_cases(), 2).await;
 }
