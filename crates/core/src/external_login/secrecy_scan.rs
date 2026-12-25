@@ -180,11 +180,11 @@ pub(super) fn registry_sized(extra: usize) -> Registry {
     ]
 }
 
-pub(super) fn registry() -> Registry {
+pub(crate) fn registry() -> Registry {
     registry_sized(0)
 }
 
-pub(super) fn get(reg: &Registry, kind: Kind) -> &SecretString {
+pub(crate) fn get(reg: &Registry, kind: Kind) -> &SecretString {
     &reg.iter()
         .find(|(k, _)| *k == kind)
         .expect("kind in registry")
@@ -250,7 +250,7 @@ pub(crate) fn dumps<T: std::fmt::Debug>(v: &T) -> [String; 2] {
 }
 
 /// 誤りの `Display`・`Debug`・`{:#?}` と `source()` の連なり。
-pub(super) fn error_surface<E: std::error::Error>(e: &E) -> Vec<String> {
+pub(crate) fn error_surface<E: std::error::Error>(e: &E) -> Vec<String> {
     let mut out = vec![e.to_string(), format!("{e:?}"), format!("{e:#?}")];
     let mut src = e.source();
     while let Some(s) = src {
@@ -262,7 +262,7 @@ pub(super) fn error_surface<E: std::error::Error>(e: &E) -> Vec<String> {
 }
 
 /// 値と長さが違う 2 つの登録簿で同じ面を出し、出力が一致するか。
-pub(super) fn value_independent(render: impl Fn(&Registry) -> Vec<String>) -> bool {
+pub(crate) fn value_independent(render: impl Fn(&Registry) -> Vec<String>) -> bool {
     let a = render(&registry_sized(0));
     let b = render(&registry_sized(7));
     assert!(!a.is_empty(), "value_independent: no output surface");
@@ -270,7 +270,7 @@ pub(super) fn value_independent(render: impl Fn(&Registry) -> Vec<String>) -> bo
 }
 
 /// 出力が登録簿の値・長さに依らないことを確かめる。失敗の文言に出力本文を出さない。
-pub(super) fn assert_value_independent(label: &str, render: impl Fn(&Registry) -> Vec<String>) {
+pub(crate) fn assert_value_independent(label: &str, render: impl Fn(&Registry) -> Vec<String>) {
     assert!(
         value_independent(render),
         "{label}: output depends on a registered value or its length"

@@ -55,7 +55,8 @@ pub(crate) async fn exchange_approval_once<S: DeviceRequestStore + ?Sized>(
             | Rejection::CapacityReached
             | Rejection::AlreadyLinked
             | Rejection::LastLoginMethod
-            | Rejection::Collision,
+            | Rejection::Collision
+            | Rejection::ActorNotAccepted,
         )) => Err(ApprovalExchangeError::Internal),
         Err(e @ (StoreError::Retryable | StoreError::Unknown)) => {
             Err(ApprovalExchangeError::Store(e))

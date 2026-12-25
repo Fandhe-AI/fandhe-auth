@@ -5,6 +5,7 @@
 # crate 直下の行は直下の項目だけに当たる。module の行は、その module と下の module に最長一致で当たる。
 core|.|screen|-|LIB-1,UISF-2 html_literal（要確認）
 core|approval_summary|type-judgment|a,b|LIB-1,HAPR-3
+core|attempt_gate|type-judgment|b|LIB-1,HOST-26（要確認。依存の契約 (g) を持つ区分が通信・イベント監査の行しか無い）
 core|auth_config|operation|h|LIB-1
 core|auth_event_sink|event-audit|g|LIB-1（要確認）
 core|csrf_gate|type-judgment|a,b|LIB-1,CSRF-1
