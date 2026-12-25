@@ -119,7 +119,7 @@ impl session::SessionExpirySeed for Unscoped {
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         let row = SessionRow {
-            auth_time_ms,
+            auth_time_ms: Some(auth_time_ms),
             ..SessionRow::new(None, created_at_ms, expires_at_ms)
         };
         self.0.put_row(id, row)
@@ -313,13 +313,13 @@ fn sess_16_tab_race_keeps_confirmed_auth_time() {
             .iter()
             .find(|a| a.outcome() == session::TabOutcome::Renewed)
             .unwrap();
-        let stored: Vec<i64> = state
+        let stored: Vec<Option<i64>> = state
             .sessions
             .values()
             .filter(|r| r.principal.as_ref() == Some(race.principal()))
             .map(|r| r.auth_time_ms)
             .collect();
-        assert_eq!(stored, [winner.at_ms()]);
+        assert_eq!(stored, [Some(winner.at_ms())]);
     }
 }
 
@@ -437,7 +437,7 @@ fn audb_2_interrupted_renewal_and_reauthentication_change_nothing() {
         let auth_time = || {
             block_on(store.session_authentication(&id, AT + 9))
                 .unwrap()
-                .map(|a| a.auth_time_ms())
+                .and_then(|a| a.auth_time_ms())
         };
         let new = plain();
         let renew = || Recorded::new(renewal(&new, AT + 1), ChangeKind::Reauthentication);

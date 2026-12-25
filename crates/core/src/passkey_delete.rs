@@ -8,12 +8,11 @@
 
 use std::time::Duration;
 
-// TODO(TASK-236): 共通の鮮度の関門ができたら置き換える。
-use crate::api_key::session_gate::{GateRefusal, check_recent_auth, resolve_session};
 use crate::db_contract::{
     ChangeKind, CredentialId, CredentialRevocation, PresentedSession, Recorded, RevocationStore,
     SessionStore, StoreError,
 };
+use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 
 #[cfg(test)]
 mod tests;
@@ -33,7 +32,7 @@ pub(crate) struct PasskeyDeleteRequest<'a> {
 pub(crate) enum PasskeyDeleteError {
     /// 未知・失効・期限切れ・復旧・スコープ未保存（区別しない）。
     SessionInvalid,
-    /// 鮮度の起点が未来、または経過が窓以上。
+    /// 鮮度の起点が無いか未来、または経過が窓以上。
     ReauthRequired,
     /// 窓の設定の誤り。再認証では直らない。
     WindowInvalid,
@@ -44,14 +43,12 @@ pub(crate) enum PasskeyDeleteError {
 }
 
 // 列挙子を全部書く。足されたらここでコンパイルが止まる（fail-closed）。
-fn refused(refusal: GateRefusal) -> PasskeyDeleteError {
+fn refused(refusal: ReauthGateRefusal) -> PasskeyDeleteError {
     match refusal {
-        GateRefusal::SessionInvalid | GateRefusal::HostDenied(_) => {
-            PasskeyDeleteError::SessionInvalid
-        }
-        GateRefusal::SessionStore(e) => PasskeyDeleteError::SessionStore(e),
-        GateRefusal::ReauthRequired => PasskeyDeleteError::ReauthRequired,
-        GateRefusal::WindowInvalid => PasskeyDeleteError::WindowInvalid,
+        ReauthGateRefusal::SessionInvalid => PasskeyDeleteError::SessionInvalid,
+        ReauthGateRefusal::SessionStore(e) => PasskeyDeleteError::SessionStore(e),
+        ReauthGateRefusal::ReauthRequired => PasskeyDeleteError::ReauthRequired,
+        ReauthGateRefusal::WindowInvalid => PasskeyDeleteError::WindowInvalid,
     }
 }
 
@@ -71,10 +68,9 @@ pub(crate) async fn delete_passkey_with_session<S: SessionStore, R: RevocationSt
         now_ms,
         window,
     } = request;
-    let holder = resolve_session(sessions, presented, now_ms)
+    let holder = require_fresh(sessions, presented, now_ms, window)
         .await
         .map_err(refused)?;
-    check_recent_auth(&holder, now_ms, window).map_err(refused)?;
     // TODO(TASK-614): 最後の 1 つの拒否は契約の側で原子的に行う。一覧の件数を読んで判定しない。
     // TODO(TASK-234): 操作中のセッションを残す形（`SESS-34`）は #1511。
     let target = CredentialRevocation::new(holder.into_principal(), credential_id, None, now_ms);

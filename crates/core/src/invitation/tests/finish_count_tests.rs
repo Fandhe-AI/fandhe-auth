@@ -1,0 +1,422 @@
+//! 招待 100 件の件数の試験（`TASK-247` の 4/8。`LIFE-4`・`LIFE-10`・`LIFE-11`・`THRT-25`・`AUDB-6`）。
+//! 役割: 完了が使用済みにした招待では別の開始が成立せず、100 招待から本人がちょうど 100 人になることを数える。
+//! 100 件の招待を 1 つの store に入れ、完了が書いた行を開始の照会が読む。
+//! store・照会・検証の口は〔モック〕で、契約の充足の根拠にしない（契約の確かめは `db-tests`）。
+//! 値は実行時に生成する（`SECR-23`）。
+
+use std::future::{Future, ready};
+use std::sync::Mutex;
+
+use fandhe_auth_secret::SecretString;
+
+use super::finish_tests::{OpenedStart, STATE_EXP, block_on, principal, runtime_value};
+use crate::db_contract::{
+    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PrincipalId, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, StoreError,
+    WebauthnStateId,
+};
+use crate::invitation::finish::{
+    RegisterFinishError, RegisterFinishProgress, RegisterFinishRejection, RegisterFinishRequest,
+    RegistrationResponseRejection, RegistrationVerifyPort, complete_registration,
+    verify_registration_finish,
+};
+use crate::invitation::{
+    InviteInvalid, InviteLookup, InviteLookupFailed, InviteRecord, InviteRecordView,
+    InviteRedeemError, InviteUseState, InviteValueFormat, redeem_invite_start,
+};
+use crate::passkey_state::consume_tests::MemStore;
+use crate::passkey_state::{StateBinding, StateId, issue_state, store_id_from_text};
+use crate::ports::fixed::FixedRng;
+
+/// 招待の件数。
+const INVITATIONS: u8 = 100;
+/// 招待と state のどちらの期限よりも手前の時刻。
+const NOW: i64 = 100;
+const INVITE_EXP: i64 = 4_000;
+
+struct Invitation {
+    value: SecretString,
+    consumed: bool,
+}
+
+/// 確定済みの要求の冪等の記録。
+struct Attempt {
+    state: WebauthnStateId,
+    invitation: SecretString,
+    credential: CredentialId,
+    binding: SecretString,
+    principal: PrincipalId,
+}
+
+#[derive(Default)]
+struct Rows {
+    invitations: Vec<Invitation>,
+    principals: Vec<PrincipalId>,
+    credentials: Vec<(CredentialId, PrincipalId)>,
+    kinds: Vec<ChangeKind>,
+    attempts: Vec<Attempt>,
+}
+
+/// 複数の招待を持つ模擬の store。開始の照会も同じ行を読む。
+#[derive(Default)]
+struct SharedStore {
+    rows: Mutex<Rows>,
+    /// 消費を記録しない壊し方（陰性対照）。
+    forgets_consumption: bool,
+}
+
+/// 行から数えた姿。
+#[derive(Debug, PartialEq, Eq)]
+struct Tally {
+    principals: usize,
+    distinct_principals: usize,
+    credentials: usize,
+    creation_records: usize,
+    consumed_invitations: usize,
+}
+
+impl Tally {
+    /// 本人・credential・記録・使用済みの招待が各 `n` 件で、本人の重複が無い姿。
+    fn each(n: usize) -> Self {
+        Self {
+            principals: n,
+            distinct_principals: n,
+            credentials: n,
+            creation_records: n,
+            consumed_invitations: n,
+        }
+    }
+}
+
+impl SharedStore {
+    fn add_invitation(&self, start: &OpenedStart) {
+        let value = SecretString::new(start.presented_invitation().secret().expose());
+        let mut rows = self.rows.lock().unwrap();
+        assert!(
+            rows.invitations
+                .iter()
+                .all(|i| i.value.expose() != value.expose())
+        );
+        rows.invitations.push(Invitation {
+            value,
+            consumed: false,
+        });
+    }
+
+    fn tally(&self) -> Tally {
+        let rows = self.rows.lock().unwrap();
+        let ids = &rows.principals;
+        Tally {
+            principals: ids.len(),
+            distinct_principals: (0..ids.len())
+                .filter(|&i| !ids[..i].contains(&ids[i]))
+                .count(),
+            credentials: rows.credentials.len(),
+            creation_records: rows
+                .kinds
+                .iter()
+                .filter(|k| **k == ChangeKind::PrincipalCreation)
+                .count(),
+            consumed_invitations: rows.invitations.iter().filter(|i| i.consumed).count(),
+        }
+    }
+
+    fn redeem(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        let (input, records) = redemption.into_parts();
+        let mut rows = self.rows.lock().unwrap();
+        let value = input.invitation().secret().expose();
+        let index = rows
+            .invitations
+            .iter()
+            .position(|i| i.value.expose() == value && !i.consumed)
+            .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+        if now_ms >= INVITE_EXP {
+            return Err(StoreError::Rejected(Rejection::Expired));
+        }
+        let first = input.first_credential();
+        if rows
+            .credentials
+            .iter()
+            .any(|(id, _)| id == first.credential_id())
+        {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        rows.invitations[index].consumed = !self.forgets_consumption;
+        rows.principals.push(input.principal().clone());
+        rows.credentials
+            .push((first.credential_id().clone(), first.principal().clone()));
+        rows.kinds.extend(records.iter().map(|r| r.kind()));
+        rows.attempts.push(Attempt {
+            state: input.state().clone(),
+            invitation: SecretString::new(value),
+            credential: first.credential_id().clone(),
+            binding: SecretString::new(input.binding().secret().expose()),
+            principal: input.principal().clone(),
+        });
+        Ok(())
+    }
+
+    /// state・招待・credential・結び付けの全一致だけを返す。
+    fn match_attempt(&self, replay: &RegistrationReplay) -> Option<PrincipalId> {
+        let rows = self.rows.lock().unwrap();
+        rows.attempts
+            .iter()
+            .find(|a| {
+                &a.state == replay.state()
+                    && a.invitation.expose() == replay.invitation().secret().expose()
+                    && &a.credential == replay.credential()
+                    && a.binding.expose() == replay.binding().secret().expose()
+            })
+            .map(|a| a.principal.clone())
+    }
+}
+
+#[cfg(test)]
+impl InvitationStore for SharedStore {
+    fn redeem_invitation(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.redeem(redemption, now_ms))
+    }
+
+    fn redeem_reinvitation(
+        &self,
+        _: Recorded<ReinvitationRedemption>,
+        _: i64,
+    ) -> impl Future<Output = Result<PrincipalId, StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn record_registration_attempt(
+        &self,
+        _: Recorded<RegistrationAttempt>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn match_registration_attempt(
+        &self,
+        replay: &RegistrationReplay,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        ready(Ok(self.match_attempt(replay)))
+    }
+}
+
+impl InviteLookup for SharedStore {
+    fn find(&self, presented: &SecretString) -> Result<InviteRecord, InviteLookupFailed> {
+        let rows = self.rows.lock().unwrap();
+        let found = rows
+            .invitations
+            .iter()
+            .find(|i| i.value.expose() == presented.expose());
+        Ok(found.map_or(InviteRecord::NotFound, |i| {
+            let state = if i.consumed {
+                InviteUseState::Consumed
+            } else {
+                InviteUseState::Unused
+            };
+            InviteRecord::Found(InviteRecordView::new(INVITE_EXP, state))
+        }))
+    }
+}
+
+/// 渡された credential の ID を返すだけの検証の口。応答の拒否は `finish_verify_tests` が持つ。
+struct Accepts(CredentialId);
+
+impl RegistrationVerifyPort for Accepts {
+    fn verify_registration(
+        &self,
+        _: &SecretString,
+    ) -> Result<CredentialId, RegistrationResponseRejection> {
+        Ok(self.0.clone())
+    }
+}
+
+/// state まで発行した 1 回の開始。
+struct Started {
+    id: StateId,
+    start: OpenedStart,
+}
+
+/// 全ての招待で共有する保存先と乱数。
+struct World {
+    store: SharedStore,
+    states: MemStore,
+    rng: FixedRng,
+}
+
+impl World {
+    fn new(forgets_consumption: bool) -> Self {
+        Self {
+            store: SharedStore {
+                forgets_consumption,
+                ..SharedStore::default()
+            },
+            states: MemStore::default(),
+            rng: FixedRng::new(1),
+        }
+    }
+
+    fn open(&self, mut start: OpenedStart) -> Started {
+        let id = block_on(issue_state(
+            &self.states,
+            &self.rng,
+            &StateBinding::Register,
+            &runtime_value("s"),
+            0,
+            STATE_EXP,
+        ))
+        .unwrap();
+        start.state = store_id_from_text(id.expose()).unwrap();
+        Started { id, start }
+    }
+
+    /// 招待を 100 件置き、招待ごとに 1 つ目の開始を開く。
+    fn invite_all(&self) -> Vec<Started> {
+        (0..INVITATIONS)
+            .map(|_| {
+                let start = OpenedStart::new();
+                self.store.add_invitation(&start);
+                self.open(start)
+            })
+            .collect()
+    }
+
+    /// 招待の値で `invite/start` の判定を行う。
+    fn invite_start(&self, start: &OpenedStart) -> Result<(), InviteRedeemError> {
+        let format = InviteValueFormat::new(8, 64).unwrap();
+        let value = start.presented_invitation();
+        redeem_invite_start(Some(value.secret()), &format, &self.store, NOW).map(|_| ())
+    }
+
+    fn count_accepted_starts(&self, starts: &[Started]) -> usize {
+        starts
+            .iter()
+            .filter(|s| self.invite_start(&s.start).is_ok())
+            .count()
+    }
+
+    /// 完了の検証と確定を通す。`n` は credential と新しい本人の ID。
+    fn finish(&self, started: &Started, n: u8) -> Result<PrincipalId, RegisterFinishError> {
+        let credential = CredentialId::new(vec![n]).unwrap();
+        let request = RegisterFinishRequest {
+            state_id: Some(started.id.clone()),
+            binding: started.start.presented_binding(),
+            invitation: started.start.presented_invitation(),
+            claimed_credential: credential.clone(),
+        };
+        let progress = block_on(verify_registration_finish(
+            &self.store,
+            &self.states,
+            &started.start,
+            &Accepts(credential),
+            request,
+            NOW,
+        ))?;
+        match progress {
+            RegisterFinishProgress::AlreadyCompleted(_) => panic!("unexpected replay"),
+            RegisterFinishProgress::ReadyToComplete(bound, verified) => block_on(
+                complete_registration(&self.store, bound, verified, principal(n), NOW),
+            ),
+        }
+    }
+
+    /// `first_id` から順の ID で完了し、結果を返す。
+    fn finish_all(
+        &self,
+        starts: &[Started],
+        first_id: u8,
+    ) -> Vec<Result<PrincipalId, RegisterFinishError>> {
+        starts
+            .iter()
+            .zip(first_id..)
+            .map(|(started, n)| self.finish(started, n))
+            .collect()
+    }
+}
+
+// LIFE-11・LIFE-4・THRT-25: 使用済みの招待 100 件での別の開始は 1 件も成立しない。
+#[test]
+fn used_invitations_never_start_again() {
+    let world = World::new(false);
+    let first = world.invite_all();
+    // 陽性対照: 使用前は、同じ値・書式・時刻で全件成立する。
+    assert_eq!(world.count_accepted_starts(&first), 100);
+    assert_eq!(
+        world
+            .finish_all(&first, 0)
+            .iter()
+            .filter(|r| r.is_ok())
+            .count(),
+        100
+    );
+    let before = world.store.tally();
+    assert_eq!(before, Tally::each(100));
+
+    let results: Vec<_> = first.iter().map(|s| world.invite_start(&s.start)).collect();
+    assert_eq!(results.len(), 100);
+    assert!(
+        results
+            .iter()
+            .all(|r| *r == Err(InviteRedeemError::Invalid(InviteInvalid)))
+    );
+    assert_eq!(world.store.tally(), before);
+}
+
+// LIFE-11・LIFE-10: 使用前に開いた別の開始からの完了も通らず、100 招待から本人はちょうど 100 人。
+#[test]
+fn hundred_invitations_create_exactly_hundred_principals() {
+    let world = World::new(false);
+    let first = world.invite_all();
+    let second: Vec<_> = first
+        .iter()
+        .map(|s| world.open(s.start.another_with_same_invitation()))
+        .collect();
+    assert_eq!(world.count_accepted_starts(&second), 100);
+    assert!(
+        first
+            .iter()
+            .zip(&second)
+            .all(|(a, b)| a.start.state != b.start.state)
+    );
+
+    let created = world.finish_all(&first, 0);
+    let late = world.finish_all(&second, INVITATIONS);
+    let consumed = RegisterFinishError::Rejected(RegisterFinishRejection::InvitationConsumed);
+    assert_eq!(late.len(), 100);
+    assert!(late.iter().all(|r| r.as_ref().err() == Some(&consumed)));
+
+    assert_eq!(world.store.tally(), Tally::each(100));
+    let rows = world.store.rows.lock().unwrap();
+    let expected: Vec<_> = created.into_iter().filter_map(Result::ok).collect();
+    assert_eq!(expected.len(), 100);
+    assert!(rows.principals == expected);
+}
+
+// AUDB-6: 陰性対照。消費を記録しない store では、使用後の開始が成立し、本人が 100 人を超える。
+#[test]
+fn store_that_forgets_consumption_is_detected() {
+    let world = World::new(true);
+    let first = world.invite_all();
+    let second: Vec<_> = first
+        .iter()
+        .map(|s| world.open(s.start.another_with_same_invitation()))
+        .collect();
+    assert!(world.finish_all(&first, 0).iter().all(Result::is_ok));
+    assert_eq!(world.count_accepted_starts(&first), 100);
+    assert!(
+        world
+            .finish_all(&second, INVITATIONS)
+            .iter()
+            .all(Result::is_ok)
+    );
+    let tally = world.store.tally();
+    assert_eq!(tally.distinct_principals, 200);
+    assert_ne!(tally, Tally::each(100));
+}

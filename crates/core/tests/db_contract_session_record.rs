@@ -26,7 +26,7 @@ fn record() -> SessionRecord {
 fn at_login_sets_times_per_sess_13() {
     let r = record();
     assert_eq!(r.created_at_ms(), 1_000);
-    assert_eq!(r.auth_time_ms(), 1_000);
+    assert_eq!(r.auth_time_ms(), Some(1_000));
     assert_eq!(r.last_active_at_ms(), 1_000);
     assert_eq!(r.expires_at_ms(), 9_000);
     assert_eq!(r.revoked_at_ms(), None);

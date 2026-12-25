@@ -94,7 +94,7 @@ fn both_triggers_renew_without_a_new_session() {
             "old value is rejected"
         );
         assert!(
-            authentication_of(&model, &new, VERIFIED_AT).auth_time_ms() == VERIFIED_AT,
+            authentication_of(&model, &new, VERIFIED_AT).auth_time_ms() == Some(VERIFIED_AT),
             "auth_time advanced"
         );
     }
@@ -151,7 +151,7 @@ fn rng_failure_does_not_call_the_store() {
     );
     assert!(model.take_calls().is_empty(), "store untouched");
     assert!(
-        authentication_of(&model, &old, VERIFIED_AT).auth_time_ms() == 100,
+        authentication_of(&model, &old, VERIFIED_AT).auth_time_ms() == Some(100),
         "unchanged"
     );
 }
@@ -171,7 +171,7 @@ fn unusable_sessions_are_invalid_and_stay_unchanged() {
         assert!(keeps_rows(&model, &before), "no new row");
     }
     assert!(
-        authentication_of(&model, &expired, VERIFIED_AT - 1).auth_time_ms() == 100,
+        authentication_of(&model, &expired, VERIFIED_AT - 1).auth_time_ms() == Some(100),
         "unchanged"
     );
 }
@@ -409,7 +409,7 @@ fn a_session_without_a_scope_is_rejected() {
     assert!(r.err() == Some(SessionReauthError::Invalid), "invalid");
     assert!(model.take_calls() == RENEWED, "one refused write");
     assert!(
-        authentication_of(&model, &old, VERIFIED_AT).auth_time_ms() == 100,
+        authentication_of(&model, &old, VERIFIED_AT).auth_time_ms() == Some(100),
         "nothing written"
     );
 }
@@ -473,7 +473,7 @@ fn oprv25_both_triggers_advance_auth_time_and_leave_one_record() {
         assert!(keeps_rows(&model, &before), "{trigger:?}: no new row");
         let after = authentication_of(&model, &new, LATER_AT).auth_time_ms();
         assert!(
-            auth_time < after && after == LATER_AT,
+            auth_time == Some(CREATED_AT) && after == Some(LATER_AT),
             "{trigger:?}: auth_time advanced to the completion"
         );
         // SESS-12・SESS-18: 絶対期限は作成時刻が起点のままで、再認証で延びも縮みもしない。

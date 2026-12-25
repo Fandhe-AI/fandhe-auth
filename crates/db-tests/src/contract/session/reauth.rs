@@ -101,7 +101,7 @@ async fn read<S: SessionStore>(
 }
 
 fn want(auth_time_ms: i64, scope: Option<SessionScope>) -> Option<SessionAuthentication> {
-    Some(SessionAuthentication::new(auth_time_ms, scope))
+    Some(SessionAuthentication::new(Some(auth_time_ms), scope))
 }
 
 /// AUDB-49・SESS-13・SESS-18: 再認証は時刻を新しくする方向にだけ進め、スコープを変えず、絶対期限を延ばさない。
