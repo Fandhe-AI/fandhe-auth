@@ -41,10 +41,12 @@
 - 呼ぶ順序と回数は型で縛れない。実装が常に `Allow` を返すこと、数えないことも型では塞げない。
 - 回数・上限・待ち時間が効くことは、組込み先の試験が済むまで確かめられない。
 
-### 検証の結果（1/8。このリポジトリの作業ツリーで実行）
+### 検証の結果（1/8。`origin/main` の `e98a8916` を取り込んだ作業ツリーで実行）
 
-- `make lint`・`make build`・`make test`・`make check`: 終了コード 0（`make test` は 5958 passed・0 failed）。
-- `cargo semver-checks -p fandhe-auth-core --release-type minor`（base は `origin/main`）: 208 checks 全て pass。
-- `make non-exhaustive`: 失敗（スクリプトの終了コード 1・make は 2）。指摘 60 件に `attempt_gate` のものは無い（base での件数は確かめていない）。
+- `make lint`・`make build`・`make check`: 終了コード 0。
+- `cargo test -p fandhe-auth-core --locked`: 終了コード 0（3511 passed・0 failed）。
+- `make test`: 終了コード 0（6127 passed・0 failed・281 ignored）。
+- `cargo semver-checks -p fandhe-auth-core --release-type minor`（base は取り込んだ `origin/main`）: 208 checks 全て pass（71 skip）。
+- `make non-exhaustive`: 失敗（スクリプトの終了コード 1・make は 2）。指摘は 62 件で `attempt_gate` のものは 0 件。この変更が触れるソースに指摘は無いが、base 単独では流していない。
 - `make api-diff`・`make lib-api`: 未検証（`cargo-public-api` が無い）。
-- セキュリティの確認は実装した担当の自己確認だけで、`security-auditor` の監査は通していない。
+- セキュリティの確認は実装と継続を担当した側の自己確認だけで、`security-auditor` の監査は通していない。
