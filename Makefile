@@ -214,7 +214,7 @@ it-db: ## ハーネスの DB 結合試験（Docker 必須・#[ignore] の試験�
 
 # it-db-ci は暫定の名前（人が確定する）。CI の DB ジョブ（it-db-ci）が呼ぶ入口で、枠の試験（db_job_frame）と関数の実行権限の点検（function_privilege_pg。AUDB-80・#7753）だけを流す（TASK-6。#52）。
 # パスワードは試験プロセスの中で生成する（SECR-6）。ここでも CI でも起動・停止の手順は持たない。
-it-db-ci: ## CI の DB ジョブの入口（Docker・Docker Compose・openssl 必須・枠の試験と関数の実行権限の点検だけを流す。どちらかが 0 件なら失敗）。直接: scripts/it-db-ci.sh
+it-db-ci: ## CI の DB ジョブの入口（Docker・Docker Compose・openssl 必須・枠の試験と関数の実行権限の点検だけを流す。どちらかが一致 0 件か、点検の必要な試験が無ければ失敗）。直接: scripts/it-db-ci.sh
 	@scripts/it-db-ci.sh
 
 # e2e-chrome は暫定の名前（人が確定する）。chromedriver を使う E2E（#[ignore]）の明示の入口。CI には載せない（TASK-6）。
