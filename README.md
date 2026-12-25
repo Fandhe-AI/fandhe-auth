@@ -109,8 +109,8 @@ worktree はそれぞれ別の `target/` を持つため、不要になった wo
 
 前提は Rust toolchain（cargo・rustfmt・clippy）です。MSRV は 1.100、edition は 2024 と決まっています（`D-2026-11-20-12`）。そのため stable の 1.100 以上が要ります。ルートの `Cargo.toml` の `rust-version` で 1.100 を指定し、CI も 1.100 で検査します。MSRV の方針は `docs/records/task-4-msrv-policy.md` に記録しています（判定は人が行います）。
 
-workspace の members は 14 crate で、ルートの `Cargo.toml` に明示して並べています（glob にしません）。
-段階 1 の 5 crate（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`）に、次の 9 つを足しています。
+workspace の members は 15 crate で、ルートの `Cargo.toml` に明示して並べています（glob にしません）。
+段階 1 の 5 crate（`core`・`secret`・`db-tests`・`client`・`plugin-oidc`）に、次の 10 個を足しています。
 段階 2 の `frontend`・`webauthn-wasm` と、組込み先が担当する crate（`server`・`db-pg`・`db-fandhe`・`db-migrate`）は
 この repo では置きません（`LIB-14`・`LIB-15`）。
 
@@ -125,6 +125,7 @@ workspace の members は 14 crate で、ルートの `Cargo.toml` に明示し�
 - `trial-deps`（依存選定の試し実装。`TASK-4`・#35）: 試験専用で、どの crate からも依存されません。`crates/trial-deps/fuzz` は別 workspace で、`exclude` に入れています。
 - `adapter-pg`（credential 登録・復旧コード消費の PostgreSQL 参照実装。`TASK-587`・`TASK-590`）: 試験専用（`publish = false`）で、本番の crate からは依存されません。本番の DB 実装・migration ではありません。名前と置き場は仮称で、人が確定します。
 - `minimal-host`（最小の組込み先・メモリの代替アダプター・模擬 Plugin の置き場。`TASK-716`）: 試験専用で、本番の crate・Plugin からは依存されません（試験専用の crate からの辺は後続で足しうる）。依存は `core`・`secret`・`ring`（保存する秘密値の SHA-256 用）と、試験だけの `db-tests` で、依存ポートの代替実装（固定値と失敗の注入）を持ちます。ストレージ契約のメモリ実装 `MemoryStore` は、外部接続の登録と、一度だけの消費（WebAuthn の state・デバイスコード・認可の保留・復旧コード・認可コード・招待と再招待・refresh の回転と再利用の検知）、登録の冪等の記録と照合、復旧の開始と復旧コードの失効・再発行、要求 ID つきの冪等な発行、署名鍵の登録と切り替え、本人の credential の登録状態の読み取り、認証セッションの作成・認証・延長・失効・一覧・スコープの保存（コード交換と refresh の回転は、通常のスコープを保存したセッションだけに許します）、refresh の系列 1 本の失効、通知つきの失効と送信 outbox の貸出・完了を持ちます（ほかの必須の操作は `Err(StoreError::Unknown)` を返します）。失効の操作が返った直後の参照・更新は失効後の状態を見ます。契約テストは認証セッション・refresh・失効と outbox・コード交換のセッションの有効性の表を crate 内の試験で流し、`tests/placement.rs` は一部の表と判定の流れを同じプロセス（同居）と子プロセス（分離）の 2 通りで流して比べます（ほかの表は未実施です。記録は `docs/records/` の `TASK-719` の文書）。結果は〔仮想〕〔モック〕で、確定に数えません。名前と置き場は仮称で、人が確定します。模擬の外部ログイン Plugin `MockPlugin`（OIDC 型・OAuth 型）は起動前に `register_plugin` で登録でき、固有メソッドで開始と完了を返します。本体の開始から完了までの通しの流れは未実施です（入口が非公開で、Plugin の trait の形は未決です）。全ての代替を渡し、認可・招待・認可要求の保留・乱数・模擬 Plugin・認証セッションの公開の判定を続けて流して、依存の失敗で止まることを見る試験（`tests/judgement_flow.rs`）があります。結果は〔仮想〕〔モック〕で、確定に数えません。構成と使い方は `docs/records/task-716-minimal-host.md` です。
+- `third-party-host`（第三者の組込み先に見立てて契約テストを流す。`TASK-718`）: 試験専用で、どの crate からも依存されません。通常の依存は `core` だけで、試験だけ `db-tests` に依存します。名前と置き場は仮称で、人が確定します。
 
 crate の段階と一覧の記録は `docs/records/task-714-crate-stages.md` にあります（判定は人が行います）。
 

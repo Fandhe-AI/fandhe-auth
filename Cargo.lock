@@ -403,6 +403,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fandhe-auth-third-party-host"
+version = "0.0.1"
+dependencies = [
+ "fandhe-auth-core",
+ "fandhe-auth-db-tests",
+]
+
+[[package]]
 name = "fandhe-auth-trial-deps"
 version = "0.0.1"
 dependencies = [

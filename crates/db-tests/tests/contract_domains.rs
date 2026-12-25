@@ -62,10 +62,12 @@ use fandhe_auth_db_tests::contract::token::{
     RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
     RotateInjection,
 };
-use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
+use fandhe_auth_db_tests::runner::{Case, TableRun, run_cases};
 use std::cell::Cell;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
+
+mod unit_suite;
 
 struct Unit;
 impl PrincipalStore for Unit {
@@ -1079,7 +1081,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run(table: Vec<Case<Unit>>) -> (Report, usize) {
+fn run(table: Vec<Case<Unit>>) -> (TableRun, usize) {
     let calls = Cell::new(0usize);
     let report = block_on(run_cases(
         "unit",

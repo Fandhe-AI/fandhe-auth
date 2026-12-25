@@ -9,14 +9,14 @@
 //!
 //! - ケースごとに factory から新しいインスタンスを作り、前のケースの状態を持ち込まない。
 //! - 1 件が不合格でも止めず、表の全ケースを流す（不合格を取りこぼさない。AUDB-4 の向き）。
-//! - 報告は実装の名前・流した件数・ケースごとの結果を持つ。ケースが 0 件の実行を「契約を満たした」
+//! - 実行結果は実装の名前・流した件数・ケースごとの結果を持つ。ケースが 0 件の実行を「契約を満たした」
 //!   と読ませない。合格を表す bool は置かず、流した件数と不合格の件数を別々に返す（AUDB-6）。
 //!   0 件の実行は、PostgreSQL・`fandhe-db` いずれの契約の充足の根拠にもならない（TASK-628）。
 //! - 不合格の理由の文字列に秘密値・接続文字列を入れない（SECR-23〜27）。
 //! - 試験用の切り替えの feature・環境変数・設定を足さない（DPOL-30〜32）。
 //!
-//! 公開マクロ・dev-dependencies での提供形は TASK-718（LIB-11・LIB-12）、メモリ実装は TASK-716（LIB-6）、
-//! 変異による検知の枠は `tests/mutation/` にある（TASK-585。公開しない）。
+//! 組込み先が契約ごとに全部流す入口は [`crate::suite`]（LIB-11。公開マクロは置かず関数にする）。
+//! メモリ実装は TASK-716（LIB-6）、変異による検知の枠は `tests/mutation/` にある（TASK-585。公開しない）。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -35,25 +35,52 @@ pub struct Case<S> {
     pub run: fn(&S) -> CaseFuture<'_>,
 }
 
-/// ケース 1 件の結果。
+/// ケース 1 件の結果。この module の実行だけが作る（欄は非公開）。
+///
+/// ```compile_fail
+/// let o = fandhe_auth_db_tests::runner::CaseOutcome { id: "c1", failure: None };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseOutcome {
+    id: &'static str,
+    failure: Option<String>,
+}
+
+impl CaseOutcome {
     /// ケースの識別子。
-    pub id: &'static str,
+    pub fn id(&self) -> &'static str {
+        self.id
+    }
+
     /// 合格なら `None`、不合格なら理由（秘密値を含めない。SECR-23〜27）。
-    pub failure: Option<String>,
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
 }
 
-/// 1 つの実装に対する実行の報告。
+/// 任意の表を 1 つの実装に流した実行結果。表は呼び出し側が選べるので、契約の報告ではない
+/// （契約の報告は [`crate::suite::Report`]）。
+///
+/// ```compile_fail
+/// let r = fandhe_auth_db_tests::runner::TableRun { implementation: "a", outcomes: Vec::new() };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Report {
-    /// 呼び出し側が渡した実装の表示名。
-    pub implementation: &'static str,
-    /// ケースごとの結果（表の順）。
-    pub outcomes: Vec<CaseOutcome>,
+pub struct TableRun {
+    implementation: &'static str,
+    outcomes: Vec<CaseOutcome>,
 }
 
-impl Report {
+impl TableRun {
+    /// 呼び出し側が渡した実装の表示名。
+    pub fn implementation(&self) -> &'static str {
+        self.implementation
+    }
+
+    /// ケースごとの結果（表の順）。
+    pub fn outcomes(&self) -> &[CaseOutcome] {
+        &self.outcomes
+    }
+
     /// 流したケースの件数。0 件は実測なしを意味し、合格として扱わない（AUDB-6）。
     pub fn executed(&self) -> usize {
         self.outcomes.len()
@@ -70,7 +97,7 @@ pub async fn run_cases<S>(
     implementation: &'static str,
     factory: impl Fn() -> S,
     table: &[Case<S>],
-) -> Report {
+) -> TableRun {
     let mut outcomes = Vec::with_capacity(table.len());
     for case in table {
         let instance = factory();
@@ -79,22 +106,22 @@ pub async fn run_cases<S>(
             failure: (case.run)(&instance).await.err(),
         });
     }
-    Report {
+    TableRun {
         implementation,
         outcomes,
     }
 }
 
-/// 複数の実装に同じ表を流す薄い補助。実装ごとの報告を返す。
+/// 複数の実装に同じ表を流す薄い補助。実装ごとの実行結果を返す。
 pub async fn run_all<S>(
     implementations: &[(&'static str, &(dyn Fn() -> S + Sync))],
     table: &[Case<S>],
-) -> Vec<Report> {
-    let mut reports = Vec::with_capacity(implementations.len());
+) -> Vec<TableRun> {
+    let mut runs = Vec::with_capacity(implementations.len());
     for (name, factory) in implementations {
-        reports.push(run_cases(name, factory, table).await);
+        runs.push(run_cases(name, factory, table).await);
     }
-    reports
+    runs
 }
 
 #[cfg(test)]
@@ -152,11 +179,11 @@ mod tests {
         ];
         let a = block_on(run_cases("a", || ImplA, &table_a));
         let b = block_on(run_cases("b", || ImplB, &table_b));
-        assert_eq!((a.implementation, a.executed(), a.failed()), ("a", 2, 0));
-        assert_eq!((b.implementation, b.executed(), b.failed()), ("b", 2, 0));
+        assert_eq!((a.implementation(), a.executed(), a.failed()), ("a", 2, 0));
+        assert_eq!((b.implementation(), b.executed(), b.failed()), ("b", 2, 0));
         let both = block_on(run_all(&[("a", &|| ImplA), ("a2", &|| ImplA)], &table_a));
         assert_eq!(both.len(), 2);
-        assert_eq!(both[1].implementation, "a2");
+        assert_eq!(both[1].implementation(), "a2");
     }
 
     #[test]
@@ -185,10 +212,7 @@ mod tests {
         let reports = block_on(run_all(&[("bad", &|| ImplA)], &bad));
         assert_eq!(reports[0].executed(), 2);
         assert_eq!(reports[0].failed(), 1);
-        assert_eq!(
-            reports[0].outcomes[0].failure.as_deref(),
-            Some("expected failure")
-        );
+        assert_eq!(reports[0].outcomes()[0].failure(), Some("expected failure"));
         let ok = block_on(run_cases("good", || ImplA, &good));
         assert_eq!(ok.failed(), 0);
     }

@@ -171,7 +171,7 @@ async fn enrollment_table_runs_on_pg() {
         (report.executed(), report.failed()),
         (4, 0),
         "{:?}",
-        report.outcomes
+        report.outcomes()
     );
 
     pool.close().await;

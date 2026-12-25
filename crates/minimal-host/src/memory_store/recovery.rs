@@ -73,6 +73,21 @@ fn retire_unused(state: &mut State, principal: &PrincipalId) -> usize {
 }
 
 impl MemoryStore {
+    /// 試験の準備専用: 未消費の復旧コードを 1 件置く（契約の操作ではない）。
+    #[cfg(test)]
+    pub(super) fn put_recovery_code(&self, code: &PresentedRecoveryCode) -> Result<(), StoreError> {
+        let row = RecoveryRow {
+            principal: code.principal().clone(),
+            secret: sha256(code.secret()),
+            consumed: false,
+            revoked: false,
+        };
+        self.atomically(|s| {
+            s.recovery.insert(code.id().clone(), row);
+            Ok(())
+        })
+    }
+
     /// 識別部なし・別の本人・不一致・消費済み・失効済みは同じ拒否（`THRT-25`）。
     pub(super) fn spend_recovery_code(
         &self,

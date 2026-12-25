@@ -303,7 +303,7 @@ async fn session_renewal_token_cases_pass_on_reference_impl() {
         (report.executed(), report.failed()),
         (3, 0),
         "{:?}",
-        report.outcomes
+        report.outcomes()
     );
 
     pool.close().await;

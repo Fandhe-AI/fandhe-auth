@@ -5,7 +5,7 @@ use fandhe_auth_core::db_contract::{AuditKind, AuditStore, NewAuditEntry, StoreE
 use fandhe_auth_db_tests::contract::audit::{
     AuditReadBack, AuditTamperOutcome, AuditTamperProbe, ReadBackAuditEntry, append_only_cases,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::Future;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -129,7 +129,7 @@ impl AuditTamperProbe for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake {
@@ -188,7 +188,7 @@ fn failure_reasons_carry_no_values() {
     ];
     for mode in modes {
         let r = run(mode);
-        let msg = r.outcomes[0].failure.as_deref().expect("failed");
+        let msg = r.outcomes()[0].failure().expect("failed");
         for s in seeds {
             assert!(!msg.contains(s), "seed value {s} leaked: {msg}");
         }

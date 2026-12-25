@@ -82,7 +82,48 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 
 ## 2/10 ストレージ契約の契約テストの提供形（#5232）
 
-未記入。
+事実と残りだけを書く。結果は同じプロセスの〔仮想〕〔モック〕で、`LIB-11`・`LIB-12`・`AUDB-6` を確定にしない。判定の欄は人が記入し、AI は埋めない（`ACPT-7`）。
+
+- 入口は `fandhe_auth_db_tests::suite`（関数。仮称）。表の一覧は `suite::TABLES`、ケースが 0 件で流さない表は `suite::EMPTY_TABLES`（`audit`・`rate_limit`・`revocation`・`session`・`token` の `cases`）。足し忘れは `tests/suite_entries.rs` が照合する。
+- 任意の表の実行結果は `runner::TableRun`、契約の報告は `suite::Report`。どちらも欄は非公開。
+- 第三者役の crate は `crates/third-party-host`（仮称。`publish = false`）。`external`・`principal`・`webauthn_state` を流す。path の依存なので取得の形（Q6・#7818）は確かめていない。`plugin-oidc` を使う形は確かめられない。
+- 走査の表の追加: `crates/core/tests/pairwise_id_exit_scan.rs` の E1・E6 に、入口の `db-tests/src/suite/pairwise_id.rs` を足した（値も鍵も返さない。E2〜E5 は変えていない）。人の確認待ち。
+
+### 入口ごとの実行
+
+表の数と件数は、全部の trait を持つ空の型で流した値（`tests/unit_suite/mod.rs`。全て不合格になる対照で、充足の根拠ではない）。「流した実装」は入口が不合格 0 で通った実装。
+
+| 契約 | 表 | 件数 | 入口が通った実装 | 判定 |
+| --- | --- | --- | --- | --- |
+| `audit` | 5 | 10 | 無し（未実施） | |
+| `auth_code` | 5 | 10 | 無し（未実施） | |
+| `credential` | 3 | 3 | `credential_lifecycle_fake` の偽の実装 | |
+| `device_request` | 2 | 8 | `MemoryStore` | |
+| `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
+| `external` | 1 | 6 | `MemoryStore`・第三者役 | |
+| `identity_link` | 5 | 26 | `identity_link_memory` のメモリ実装 | |
+| `invitation` | 2 | 8 | `MemoryStore` | |
+| `issuance` | 2 | 9 | `MemoryStore` | |
+| `pairwise_id` | 3 | 5 | `pairwise_id_fake` の偽の実装 | |
+| `pending_authz` | 1 | 5 | `MemoryStore` | |
+| `principal` | 1 | 2 | `principal_contact_fake` の偽の実装・第三者役 | |
+| `recovery_code` | 2 | 7 | `MemoryStore` | |
+| `recovery_flow` | 3 | 10 | `recovery_flow_fake` の偽の実装 | |
+| `revocation` | 7 | 25 | `MemoryStore` | |
+| `session` | 13 | 40 | 無し（未実施。表ごとの既存の試験はある） | |
+| `signing_key` | 1 | 3 | `MemoryStore` | |
+| `token` | 8 | 17 | 無し（未実施。表ごとの既存の試験はある） | |
+| `type_roundtrip` | 1 | 4 | `type_roundtrip_frame` の偽の実装 | |
+| `webauthn_state` | 1 | 2 | `MemoryStore`・第三者役 | |
+
+### 見ない範囲と残り
+
+- 表でない枠（`consume_once`・`expiry_boundary`・`token::concurrent`・`pairwise_id::race`・outbox の送信者の枠）は入口に入らない。
+- 複数プロセスにまたがる原子性（`AUDB-15`）は見ない（`TASK-793` と分担）。流す実装が本番の実装と同じことは型で防げない。
+- 組込み先の依存のどれかが通常の依存で `db-tests` を取ると本番に入りうる（確かめる手順の文書は #5240）。
+- `session`・`auth_code` は、表によって `SessionExpirySeed` の置くセッションの前提が同じかを、1 つの実装で全部流して確かめていない。
+- `MemoryStore` の残りの操作は #7768・#7769。core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。
+- 公開 API の破壊的変更のため、CI の `api-diff` は版の扱いの利用者の答えが要る（`D-2026-12-21-1` の (5)(a)）。版は上げていない。
 
 ## 3/10 Plugin の契約テストの提供形（#5233）
 

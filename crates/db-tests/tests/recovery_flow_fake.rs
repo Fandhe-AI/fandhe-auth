@@ -10,7 +10,7 @@ use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart,
     RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryObservation, RecoverySeedPlan, StartInjection,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Mutex;
@@ -318,7 +318,7 @@ impl RecoveryFlowReadBack for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -326,18 +326,18 @@ fn run(mode: Mode) -> Report {
     ))
 }
 
-fn failed_at(r: &Report) -> Vec<usize> {
+fn failed_at(r: &TableRun) -> Vec<usize> {
     assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
-    r.outcomes
+    r.outcomes()
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.failure.is_some())
+        .filter(|(_, o)| o.failure().is_some())
         .map(|(i, _)| i)
         .collect()
 }
 
-fn reason(r: &Report, i: usize) -> String {
-    r.outcomes[i].failure.clone().unwrap_or_default()
+fn reason(r: &TableRun, i: usize) -> String {
+    r.outcomes()[i].failure().unwrap_or_default().to_string()
 }
 
 #[test]
@@ -412,33 +412,36 @@ fn notice_surviving_rollback_is_detected() {
     assert!(reason(&r, 4).contains("notice_without_revocation"));
 }
 
-fn run_table(mode: Mode, f: impl Fn() -> Vec<fandhe_auth_db_tests::runner::Case<Fake>>) -> Report {
+fn run_table(
+    mode: Mode,
+    f: impl Fn() -> Vec<fandhe_auth_db_tests::runner::Case<Fake>>,
+) -> TableRun {
     block_on(run_cases("fake", || Fake::new(mode), &f()))
 }
 
-fn failed_ids(r: &Report) -> Vec<&'static str> {
-    r.outcomes
+fn failed_ids(r: &TableRun) -> Vec<&'static str> {
+    r.outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect()
 }
 
-fn why(r: &Report, id: &str) -> String {
-    r.outcomes
+fn why(r: &TableRun, id: &str) -> String {
+    r.outcomes()
         .iter()
-        .find(|o| o.id == id)
-        .and_then(|o| o.failure.clone())
+        .find(|o| o.id() == id)
+        .and_then(|o| o.failure().map(str::to_string))
         .unwrap_or_default()
 }
 
-fn start_table(mode: Mode) -> Report {
+fn start_table(mode: Mode) -> TableRun {
     let r = run_table(mode, contract::recovery_flow::start_cases::<Fake>);
     assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
     r
 }
 
-fn race_table(mode: Mode) -> Report {
+fn race_table(mode: Mode) -> TableRun {
     let r = run_table(mode, contract::recovery_flow::race_cases::<Fake>);
     assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
     r
@@ -496,7 +499,7 @@ fn suite_runs_every_case_exactly_once_and_passes() {
         race_table(Mode::Correct),
     ] {
         failed += r.failed();
-        ids.extend(r.outcomes.iter().map(|o| o.id));
+        ids.extend(r.outcomes().iter().map(|o| o.id()));
     }
     let mut want: Vec<&str> = contract::recovery_flow::SUITE
         .iter()
@@ -519,4 +522,12 @@ fn suite_detects_a_broken_store() {
         failed += r.failed();
     }
     assert!(failed > 0);
+}
+
+/// 復旧の手順の全ての表を入口で流す（TASK-718 2/10）。
+#[test]
+fn the_suite_entry_passes() {
+    block_on(fandhe_auth_db_tests::suite::recovery_flow("fake", || {
+        Fake::new(Mode::Correct)
+    }));
 }

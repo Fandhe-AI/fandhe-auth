@@ -1,0 +1,426 @@
+//! 全ての契約の準備用の trait を `Unit` に揃え、入口を全部流す（TASK-718 2/10）。
+
+use super::{Unit, block_on};
+use fandhe_auth_core::db_contract::AuditCopyKey;
+use fandhe_auth_core::db_contract::AuditCopyReconcileError;
+use fandhe_auth_core::db_contract::AuditCopyReconciler;
+use fandhe_auth_core::db_contract::AuditCopyReport;
+use fandhe_auth_core::db_contract::AuditKind;
+use fandhe_auth_core::db_contract::AuthCodeBinding;
+use fandhe_auth_core::db_contract::AuthCodeGrant;
+use fandhe_auth_core::db_contract::AuthCodeValue;
+use fandhe_auth_core::db_contract::CredentialRevocation;
+use fandhe_auth_core::db_contract::ExternalIdentityKey;
+use fandhe_auth_core::db_contract::ExternalIdentityLink;
+use fandhe_auth_core::db_contract::ExternalIdentityUnlink;
+use fandhe_auth_core::db_contract::ExternalRegistration;
+use fandhe_auth_core::db_contract::ExternalStore;
+use fandhe_auth_core::db_contract::IdentityLinkOutcome;
+use fandhe_auth_core::db_contract::IdentityLinkStore;
+use fandhe_auth_core::db_contract::IssuedTokenSet;
+use fandhe_auth_core::db_contract::NewAuditEntry;
+use fandhe_auth_core::db_contract::PrincipalId;
+use fandhe_auth_core::db_contract::PrincipalRevocation;
+use fandhe_auth_core::db_contract::PrincipalSessionsRevocation;
+use fandhe_auth_core::db_contract::Recorded;
+use fandhe_auth_core::db_contract::RecoveryCompletion;
+use fandhe_auth_core::db_contract::RecoveryFlowStore;
+use fandhe_auth_core::db_contract::RecoveryStart;
+use fandhe_auth_core::db_contract::StoreError;
+use fandhe_auth_core::external_assertion::ConnectionId;
+use fandhe_auth_db_tests::contract::audit::AuditTamperOutcome;
+use fandhe_auth_db_tests::contract::audit::AuditTamperProbe;
+use fandhe_auth_db_tests::contract::audit::copy::AuditCopyRewriteScope;
+use fandhe_auth_db_tests::contract::audit::copy::AuditCopyTamperProbe;
+use fandhe_auth_db_tests::contract::auth_code::injection::AuthCodeInterruptedExchange;
+use fandhe_auth_db_tests::contract::auth_code::injection::AuthCodeRecordReadBack;
+use fandhe_auth_db_tests::contract::auth_code::injection::ExchangeInjection;
+use fandhe_auth_db_tests::contract::auth_code::injection::RecordCounts;
+use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkInjection;
+use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkInterrupted;
+use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkReadBack;
+use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkRecordCounts;
+use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
+use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
+use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
+use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedComplete;
+use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedStart;
+use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowReadBack;
+use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowSeed;
+use fandhe_auth_db_tests::contract::recovery_flow::RecoveryObservation;
+use fandhe_auth_db_tests::contract::recovery_flow::RecoverySeedPlan;
+use fandhe_auth_db_tests::contract::recovery_flow::StartInjection;
+use fandhe_auth_db_tests::contract::revocation::credential_delete::CredentialDeleteReadBack;
+use fandhe_auth_db_tests::contract::revocation::principal_injection::PrincipalInterruptedRevoke;
+use fandhe_auth_db_tests::contract::revocation::principal_injection::PrincipalRevokeInjection;
+use fandhe_auth_db_tests::contract::revocation::principal_notice::PrincipalNoticeCounts;
+use fandhe_auth_db_tests::contract::revocation::principal_notice::PrincipalNoticeReadBack;
+use fandhe_auth_db_tests::contract::revocation::principal_notice::PrincipalNoticeSeed;
+use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeFixture;
+use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeReadBack;
+use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeSeed;
+use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeState;
+use fandhe_auth_db_tests::contract::type_roundtrip::TypeRoundTrip;
+use fandhe_auth_db_tests::suite::{self, Report};
+use std::collections::BTreeSet;
+use std::future::Future;
+
+impl AuditTamperProbe for Unit {
+    fn try_update_audit_entries(
+        &self,
+        _: AuditKind,
+    ) -> impl Future<Output = AuditTamperOutcome> + Send {
+        std::future::ready(AuditTamperOutcome::Failed)
+    }
+    fn try_delete_audit_entries(
+        &self,
+        _: AuditKind,
+    ) -> impl Future<Output = AuditTamperOutcome> + Send {
+        std::future::ready(AuditTamperOutcome::Failed)
+    }
+}
+
+impl AuditCopyReconciler for Unit {
+    fn reconcile_audit_copy(
+        &self,
+    ) -> impl Future<Output = Result<AuditCopyReport, AuditCopyReconcileError>> + Send {
+        std::future::ready(Err(AuditCopyReconcileError::StoreUnavailable))
+    }
+}
+
+impl AuditCopyTamperProbe for Unit {
+    fn transfer_audit_copy(&self) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn rewrite_audit_entry_as_admin(
+        &self,
+        _: AuditKind,
+        _: i64,
+        _: &NewAuditEntry,
+        _: AuditCopyRewriteScope,
+    ) -> impl Future<Output = Result<AuditCopyKey, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl AuthCodeRecordReadBack for Unit {
+    fn count_records(
+        &self,
+        _: &AuthCodeValue,
+    ) -> impl Future<Output = Result<RecordCounts, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl AuthCodeInterruptedExchange for Unit {
+    fn exchange_auth_code_interrupted(
+        &self,
+        _: &AuthCodeValue,
+        _: &AuthCodeBinding,
+        _: i64,
+        _: Recorded<&IssuedTokenSet>,
+        _: ExchangeInjection,
+    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl IdentityLinkStore for Unit {
+    fn link_external_identity(
+        &self,
+        _: Recorded<ExternalIdentityLink>,
+    ) -> impl Future<Output = Result<IdentityLinkOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn find_linked_principal(
+        &self,
+        _: &ExternalIdentityKey,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn list_external_identities(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<ExternalIdentityKey>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl IdentityLinkInterrupted for Unit {
+    fn link_interrupted(
+        &self,
+        _: Recorded<ExternalIdentityLink>,
+        _: IdentityLinkInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn unlink_interrupted(
+        &self,
+        _: Recorded<ExternalIdentityUnlink>,
+        _: IdentityLinkInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl IdentityLinkReadBack for Unit {
+    fn link_record_counts(
+        &self,
+    ) -> impl Future<Output = Result<IdentityLinkRecordCounts, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl IdentityLinkConditionSeed for Unit {
+    fn seed_passkey(&self, _: &PrincipalId) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn mark_connection_active(
+        &self,
+        _: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn mark_connection_inactive(
+        &self,
+        _: &ConnectionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn mark_principal_inactive(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl IssuanceStopSeed for Unit {
+    fn seed_stop_principal(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl ExternalStore for Unit {
+    fn put_connection_registration(
+        &self,
+        _: &ExternalRegistration,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn list_connection_registrations(
+        &self,
+    ) -> impl Future<Output = Result<Vec<ExternalRegistration>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl RecoveryFlowStore for Unit {
+    fn start_recovery(
+        &self,
+        _: Recorded<RecoveryStart>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn complete_recovery(
+        &self,
+        _: Recorded<RecoveryCompletion>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl RecoveryFlowSeed for Unit {
+    fn seed_recovery_flow(
+        &self,
+        _: RecoverySeedPlan,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl RecoveryFlowInterruptedComplete for Unit {
+    fn complete_recovery_interrupted(
+        &self,
+        _: Recorded<RecoveryCompletion>,
+        _: CompleteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl RecoveryFlowInterruptedStart for Unit {
+    fn start_recovery_interrupted(
+        &self,
+        _: Recorded<RecoveryStart>,
+        _: StartInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl RecoveryFlowReadBack for Unit {
+    fn observe_recovery(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<RecoveryObservation, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl PrincipalScopeSeed for Unit {
+    fn seed_principal_scope(
+        &self,
+        _: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_session_mark_only(
+        &self,
+        _: &PrincipalScopeFixture,
+        _: usize,
+        _: usize,
+        _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl PrincipalScopeReadBack for Unit {
+    fn read_principal_scope(
+        &self,
+        _: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<PrincipalScopeState, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl PrincipalNoticeSeed for Unit {
+    fn seed_session_clients(
+        &self,
+        _: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl PrincipalNoticeReadBack for Unit {
+    fn count_principal_notices(
+        &self,
+        _: &PrincipalScopeFixture,
+        _: i64,
+    ) -> impl Future<Output = Result<PrincipalNoticeCounts, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl CredentialDeleteReadBack for Unit {
+    fn read_credential_marks(
+        &self,
+        _: &PrincipalScopeFixture,
+    ) -> impl Future<Output = Result<[bool; 2], StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl PrincipalInterruptedRevoke for Unit {
+    fn revoke_principal_interrupted(
+        &self,
+        _: Recorded<PrincipalRevocation>,
+        _: PrincipalRevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_principal_sessions_interrupted(
+        &self,
+        _: Recorded<PrincipalSessionsRevocation>,
+        _: PrincipalRevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_credential_interrupted(
+        &self,
+        _: Recorded<CredentialRevocation>,
+        _: PrincipalRevokeInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl TypeRoundTrip for Unit {
+    fn round_trip_uuid(
+        &self,
+        _: &[[u8; 16]],
+    ) -> impl Future<Output = Result<Vec<[u8; 16]>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn round_trip_bytea(
+        &self,
+        _: &[Vec<u8>],
+    ) -> impl Future<Output = Result<Vec<Vec<u8>>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn round_trip_millis(
+        &self,
+        _: &[i64],
+    ) -> impl Future<Output = Result<Vec<i64>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn round_trip_text(
+        &self,
+        _: &[String],
+    ) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+/// 全部の入口の報告を `Unit` に対して取る。
+fn all_reports() -> Vec<Report> {
+    vec![
+        block_on(suite::audit_report("unit", || Unit)),
+        block_on(suite::auth_code_report("unit", || Unit)),
+        block_on(suite::credential_report("unit", || Unit)),
+        block_on(suite::device_request_report("unit", || Unit)),
+        block_on(suite::enrollment_report("unit", || Unit)),
+        block_on(suite::external_report("unit", || Unit)),
+        block_on(suite::identity_link_report("unit", || Unit)),
+        block_on(suite::invitation_report("unit", || Unit)),
+        block_on(suite::issuance_report("unit", || Unit)),
+        block_on(suite::pairwise_id_report("unit", || Unit)),
+        block_on(suite::pending_authz_report("unit", || Unit)),
+        block_on(suite::principal_report("unit", || Unit)),
+        block_on(suite::recovery_code_report("unit", || Unit)),
+        block_on(suite::recovery_flow_report("unit", || Unit)),
+        block_on(suite::revocation_report("unit", || Unit)),
+        block_on(suite::session_report("unit", || Unit)),
+        block_on(suite::signing_key_report("unit", || Unit)),
+        block_on(suite::token_report("unit", || Unit)),
+        block_on(suite::type_roundtrip_report("unit", || Unit)),
+        block_on(suite::webauthn_state_report("unit", || Unit)),
+    ]
+}
+
+#[test]
+fn every_entry_runs_every_listed_table_and_unknown_is_a_failure() {
+    let reports = all_reports();
+    let run: BTreeSet<(&str, &str)> = reports
+        .iter()
+        .flat_map(|r| r.tables().iter().map(|(t, _)| (r.contract(), *t)))
+        .collect();
+    assert_eq!(run, suite::TABLES.iter().copied().collect());
+    for report in &reports {
+        for (table, outcomes) in report.tables() {
+            assert!(outcomes.executed() > 0, "{table}");
+        }
+        assert!(report.failed() > 0, "{}", report.contract());
+    }
+}
+
+#[test]
+#[should_panic(expected = "contract external failed for unit")]
+fn an_entry_fails_the_test_for_a_failing_implementation() {
+    block_on(suite::external("unit", || Unit));
+}

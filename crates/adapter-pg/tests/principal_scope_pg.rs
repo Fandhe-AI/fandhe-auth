@@ -809,8 +809,8 @@ async fn principal_revocation_suite_passes_on_postgres() {
     for id in SUITE_IDS {
         let n = reports
             .iter()
-            .flat_map(|r| r.outcomes.iter())
-            .filter(|o| o.id == id)
+            .flat_map(|r| r.outcomes().iter())
+            .filter(|o| o.id() == id)
             .count();
         assert_eq!(n, 1, "case {id} not executed exactly once");
     }

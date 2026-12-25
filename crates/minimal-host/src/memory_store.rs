@@ -17,7 +17,8 @@
 //! - `seed_*`・`count_*`・`*_interrupted` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
 //!
 //! 参照は毎回ロックを取って状態を読むので、失効の操作が返った直後の参照・更新は失効後の状態を見る（`SESS-9`）。
-//! 契約テストは一部の表だけを流す（crate 内の `contract_*_tests.rs` と、配備の形の比較の `tests/placement.rs`。ほかは未実施）。
+//! 契約テストは、一部の契約を入口（`fandhe_auth_db_tests::suite`）で、ほかは表ごとに流す
+//! （crate 内の `contract_*_tests.rs` と、配備の形の比較の `tests/placement.rs`。残りは未実施）。
 //! 同じプロセスのロックで守るだけで、プロセスをまたぐ原子性の証拠にならない。
 //! 名前と module の分け方は仮称で、人が確定する（`ACPT-7`）。
 
@@ -26,6 +27,8 @@ pub(crate) mod auth_code;
 mod contract_revocation_tests;
 #[cfg(test)]
 mod contract_session_tests;
+#[cfg(test)]
+mod contract_suite_tests;
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]

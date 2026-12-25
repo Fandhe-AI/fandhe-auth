@@ -1,0 +1,121 @@
+//! 組込み先が自分の実装に契約テストを流す形（`LIB-11`。〔仮想〕で、確定に数えない）。
+//!
+//! 準備用の trait は db-tests のものなので、試験の側の包みの型に実装する（孤児規則）。
+
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+use fandhe_auth_core::db_contract::{
+    Contact, ContactRegistration, ExternalRegistration, ExternalStore, PrincipalId, PrincipalStore,
+    Recorded, RoleAssignment, StoreError, WebauthnState, WebauthnStateId, WebauthnStateStore,
+};
+use fandhe_auth_db_tests::contract::principal::{PrincipalContactProbe, PrincipalSeed};
+use fandhe_auth_db_tests::suite;
+use fandhe_auth_third_party_host::HostStore;
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+#[derive(Default)]
+struct UnderTest(HostStore);
+
+impl PrincipalStore for UnderTest {
+    async fn register_principal_contact(
+        &self,
+        registration: Recorded<ContactRegistration>,
+    ) -> Result<(), StoreError> {
+        self.0.register_principal_contact(registration).await
+    }
+
+    async fn assign_principal_role(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+    ) -> Result<(), StoreError> {
+        self.0.assign_principal_role(assignment).await
+    }
+}
+
+impl PrincipalSeed for UnderTest {
+    async fn seed_principal(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        self.0.add_principal(principal)
+    }
+}
+
+impl PrincipalContactProbe for UnderTest {
+    async fn count_contact_holders(
+        &self,
+        contact: &Contact,
+        principals: &[PrincipalId],
+    ) -> Result<usize, StoreError> {
+        self.0.contact_holders(contact, principals)
+    }
+}
+
+#[test]
+fn external_contract() {
+    block_on(suite::external("third-party", HostStore::default));
+}
+
+#[test]
+fn principal_contract() {
+    block_on(suite::principal("third-party", UnderTest::default));
+}
+
+#[test]
+fn webauthn_state_contract() {
+    block_on(suite::webauthn_state("third-party", HostStore::default));
+}
+
+/// 件数を記録に残すときは、報告を読んでから失敗を判定する。
+#[test]
+fn counts_can_be_recorded_before_judging() {
+    let report = block_on(suite::external_report("third-party", HostStore::default));
+    assert!(report.executed() > 0);
+    assert_eq!(report.failed(), 0);
+    report.assert_clean();
+}
+
+/// 消費済みを見ない実装（対照）。
+#[derive(Default)]
+struct IgnoresConsumption {
+    states: std::sync::Mutex<Vec<WebauthnState>>,
+}
+
+impl WebauthnStateStore for IgnoresConsumption {
+    async fn issue_webauthn_state(&self, state: &WebauthnState) -> Result<(), StoreError> {
+        let mut states = self.states.lock().map_err(|_| StoreError::Unknown)?;
+        states.push(state.clone());
+        Ok(())
+    }
+
+    async fn consume_webauthn_state(
+        &self,
+        id: &WebauthnStateId,
+        _now_ms: i64,
+    ) -> Result<Option<WebauthnState>, StoreError> {
+        let states = self.states.lock().map_err(|_| StoreError::Unknown)?;
+        Ok(states.iter().find(|s| s.id() == id).cloned())
+    }
+}
+
+#[test]
+#[should_panic(expected = "contract webauthn_state failed for broken")]
+fn entry_fails_the_test_for_a_broken_implementation() {
+    block_on(suite::webauthn_state("broken", IgnoresConsumption::default));
+}
+
+/// 登録の一覧が空の表に当たらないことの対照。
+#[test]
+fn a_fresh_store_lists_nothing() {
+    let listed: Vec<ExternalRegistration> =
+        block_on(HostStore::default().list_connection_registrations()).expect("list");
+    assert!(listed.is_empty());
+}

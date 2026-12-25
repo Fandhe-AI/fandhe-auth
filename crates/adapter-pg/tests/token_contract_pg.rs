@@ -419,7 +419,7 @@ async fn rotation_contract_cases_pass() {
         (report.executed(), report.failed()),
         (1, 0),
         "{:?}",
-        report.outcomes
+        report.outcomes()
     );
 
     // 系列 1 本の失効（TASK-609 4/8。AUDB-48）。
@@ -433,11 +433,11 @@ async fn rotation_contract_cases_pass() {
         (report.executed(), report.failed()),
         (1, 0),
         "{:?}",
-        report.outcomes
+        report.outcomes()
     );
     contract::grant_suite::assert_table_matches(
         "token::lineage_revocation_cases",
-        report.outcomes.iter().map(|o| o.id).collect(),
+        report.outcomes().iter().map(|o| o.id()).collect(),
     );
 
     // 失効・期限切れのセッションの回転の拒否（TASK-609 7/8。AUDB-48）。
@@ -460,7 +460,7 @@ async fn rotation_contract_cases_pass() {
     assert_eq!((report.executed(), report.failed()), (2, 0));
     contract::grant_suite::assert_table_matches(
         "token::session_validity::session_validity_cases",
-        report.outcomes.iter().map(|o| o.id).collect(),
+        report.outcomes().iter().map(|o| o.id()).collect(),
     );
     assert_eq!(revoked_sessions().await - before, 100);
 

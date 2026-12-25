@@ -40,7 +40,7 @@ done
 
 # check-crypto-primitives.sh と同じ分類に保つ。
 PROD_DIRS=(core secret db-tests client plugin-oidc backend)
-TEST_ONLY_DIRS=(rp-stub console-stub it-harness e2e-harness load-harness trial-deps adapter-pg minimal-host)
+TEST_ONLY_DIRS=(rp-stub console-stub it-harness e2e-harness load-harness trial-deps adapter-pg third-party-host minimal-host)
 TMP_DIR="$(mktemp -d)" || exit 2
 trap 'rm -rf -- "${TMP_DIR}"' EXIT
 

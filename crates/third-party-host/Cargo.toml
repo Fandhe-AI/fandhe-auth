@@ -1,0 +1,21 @@
+[package]
+name = "fandhe-auth-third-party-host"
+description = "第三者の組込み先に見立てて契約テストを流す（試験専用。本番のビルドに入れない）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# 段階 1 以外は publish を workspace から継がない（D-2026-12-09-2 の (3)(P-20)）。
+publish = false
+
+[lints]
+workspace = true
+
+# 仮称（人が確定する）。通常の依存は core だけ、db-tests は試験だけ（D-2026-12-24-9 の (3)(a)）。
+# 許可表は secret も認めるが、コードで使わないので宣言しない。どの crate からも依存されない。
+[dependencies]
+fandhe-auth-core = { path = "../core", version = "=0.0.1" }
+
+[dev-dependencies]
+fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.1" }

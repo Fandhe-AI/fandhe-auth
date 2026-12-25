@@ -1,0 +1,453 @@
+//! 契約ごとに全部の表を流す入口と、その報告（LIB-11・AUDB-6。名前は全て仮称）。
+//!
+//! 組込み先は、自分の実装を返す `factory` を `dev-dependencies` の試験から契約ごとの入口に渡す。
+//! `<契約>` は合否を試験の失敗で返し（戻り値は `()`）、`<契約>_report` は件数を記録に残すための
+//! [`Report`] を返す。表は入口が持ち、呼び出し側は選べない。
+//!
+//! 入口で見ない範囲:
+//!
+//! - 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
+//!   [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）。
+//! - [`EMPTY_TABLES`]（ケースが 0 件で、実測が無い）。
+//! - 複数プロセスにまたがる原子性（AUDB-15）。
+//! - 流した実装が本番の実装と同じであること（型では防げない）。
+//!
+//! 1 つの準備用の trait でも、表によって期待する前提（`SessionExpirySeed` が置くスコープなど）が
+//! 違いうる。契約ごとに別の包みの型を渡してよい。前提が食い違っても期待は緩めない（AUDB-6）。
+//! 一部の表だけを対応表で照合する [`crate::contract::grant_suite`]（AUDB-48）は、この入口の代わりではない。
+//!
+//! この crate は `dev-dependencies` で使う。依存のどれかが通常の依存に入れると本番に入りうる。
+
+use crate::contract::audit::copy::AuditCopyTamperProbe;
+use crate::contract::audit::{
+    AuditBusinessReadBack, AuditBusinessUnit, AuditReadBack, AuditTamperProbe,
+};
+use crate::contract::auth_code::injection::{AuthCodeInterruptedExchange, AuthCodeRecordReadBack};
+use crate::contract::auth_code::{AuthCodeIssuedReadBack, AuthCodePausedExchange};
+use crate::contract::credential::lifecycle::{
+    CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
+};
+use crate::contract::enrollment::EnrollmentSeed;
+use crate::contract::enrollment::grant::GrantStore;
+use crate::contract::enrollment::grant::injection::FirstPasskeyGrantInterrupted;
+use crate::contract::identity_link::boundary::{IdentityLinkInterrupted, IdentityLinkReadBack};
+use crate::contract::identity_link::unlink::IdentityLinkConditionSeed;
+use crate::contract::invitation::{
+    InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
+    ReinvitationSeed,
+};
+use crate::contract::issuance::IssuanceStopSeed;
+use crate::contract::principal::{PrincipalContactProbe, PrincipalSeed};
+use crate::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
+use crate::contract::recovery_flow::{
+    RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart, RecoveryFlowReadBack,
+    RecoveryFlowSeed,
+};
+use crate::contract::revocation::OutboxNoticeSeed;
+use crate::contract::revocation::credential_delete::CredentialDeleteReadBack;
+use crate::contract::revocation::notice::{
+    RevocationInterruptedRevoke, RevocationNoticeReadBack, RevocationNoticeSeed,
+};
+use crate::contract::revocation::principal_injection::PrincipalInterruptedRevoke;
+use crate::contract::revocation::principal_notice::{PrincipalNoticeReadBack, PrincipalNoticeSeed};
+use crate::contract::revocation::principal_scope::{PrincipalScopeReadBack, PrincipalScopeSeed};
+use crate::contract::session::{
+    SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed, SessionPausedTouch,
+    SessionPresentedSeed, SessionReauthRecordReadBack, SessionRevocationReadBack,
+    SessionRotationFixture, SessionSeed, SessionStateReadBack, SessionValueHashSource,
+};
+use crate::contract::token::agent_reuse::injection::AgentReuseInterrupted;
+use crate::contract::token::agent_reuse::{AgentLineageSeed, AgentReuseReadBack};
+use crate::contract::token::session_validity::SessionOwnedRefreshSeed;
+use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, RefreshSeed};
+use crate::contract::type_roundtrip::TypeRoundTrip;
+use crate::contract::{
+    audit, auth_code, credential, device_request, enrollment, external, identity_link, invitation,
+    issuance, pending_authz, principal, recovery_code, recovery_flow, revocation, session,
+    signing_key, token, type_roundtrip, webauthn_state,
+};
+use crate::runner::{TableRun, run_cases};
+use fandhe_auth_core::db_contract::{
+    AuditCopyReconciler, AuditStore, AuthCodeStore, CredentialStore, DeviceRequestStore,
+    EnrollmentStore, ExternalStore, IdentityLinkStore, InvitationStore, IssuanceStore,
+    PendingAuthzStore, PrincipalStore, RecoveryCodeStore, RecoveryFlowStore, RevocationStore,
+    SessionStore, SigningKeyStore, TokenStore, WebauthnStateStore,
+};
+
+/// 表はあるがケースが 0 件で、入口が流さないもの（契約名、表の名前）。
+///
+/// これらの範囲は確かめていない。0 件を充足の根拠にしない（AUDB-6）。
+pub const EMPTY_TABLES: &[(&str, &str)] = &[
+    ("audit", "audit::cases"),
+    ("rate_limit", "rate_limit::cases"),
+    ("revocation", "revocation::cases"),
+    ("session", "session::cases"),
+    ("token", "token::cases"),
+];
+
+/// 1 つの契約の表を 1 つの実装に全部流した報告。この module の入口だけが作る（欄は非公開）。
+///
+/// ```compile_fail
+/// use fandhe_auth_db_tests::suite::Report;
+/// let r = Report { contract: "external", implementation: "a", tables: Vec::new() };
+/// ```
+///
+/// 型の参照だけなら通る（上の失敗が欄の非公開によることの対照）。
+///
+/// ```
+/// use fandhe_auth_db_tests::suite::Report;
+/// let r: Option<Report> = None;
+/// ```
+#[must_use = "read the counts or call assert_clean"]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    contract: &'static str,
+    implementation: &'static str,
+    tables: Vec<(&'static str, TableRun)>,
+}
+
+impl Report {
+    /// 契約の名前。
+    pub fn contract(&self) -> &'static str {
+        self.contract
+    }
+
+    /// 呼び出し側が渡した実装の表示名。
+    pub fn implementation(&self) -> &'static str {
+        self.implementation
+    }
+
+    /// 表の名前と実行結果の組。
+    pub fn tables(&self) -> &[(&'static str, TableRun)] {
+        &self.tables
+    }
+
+    /// 全ての表で流したケースの件数。
+    pub fn executed(&self) -> usize {
+        self.tables.iter().map(|(_, run)| run.executed()).sum()
+    }
+
+    /// 全ての表の不合格の件数。
+    pub fn failed(&self) -> usize {
+        self.tables.iter().map(|(_, run)| run.failed()).sum()
+    }
+
+    /// 不合格か実測なしなら試験を失敗させる。合格を表す値は返さない（AUDB-6）。
+    ///
+    /// # Panics
+    ///
+    /// 表が 0、どれかの表の実行が 0 件、不合格が 1 件以上、のどれか。
+    pub fn assert_clean(&self) {
+        let empty: Vec<&str> = self
+            .tables
+            .iter()
+            .filter(|(_, run)| run.executed() == 0)
+            .map(|(table, _)| *table)
+            .collect();
+        let failures: Vec<String> = self
+            .tables
+            .iter()
+            .flat_map(|(table, run)| {
+                run.outcomes().iter().filter_map(move |o| {
+                    o.failure()
+                        .map(|reason| format!("{table} {}: {reason}", o.id()))
+                })
+            })
+            .collect();
+        assert!(
+            !self.tables.is_empty() && empty.is_empty() && failures.is_empty(),
+            "contract {} failed for {}: tables={}, executed={}, failed={}, empty tables={:?}, failures={:#?}",
+            self.contract,
+            self.implementation,
+            self.tables.len(),
+            self.executed(),
+            self.failed(),
+            empty,
+            failures,
+        );
+    }
+}
+
+// 入口と `TABLES` を同じ宣言から作り、表の名前は関数の path から作る。
+macro_rules! contracts {
+    (listed [$($listed:expr),* $(,)?]
+    $(
+        fn $name:ident / $report:ident where [$($bound:tt)+] {
+            $($head:ident $(:: $tail:ident)*),+ $(,)?
+        }
+    )+) => {
+        $(
+            #[doc = concat!("`", stringify!($name), "` の全ての表を流し、件数を読める報告を返す。")]
+            pub async fn $report<S>(implementation: &'static str, factory: impl Fn() -> S) -> Report
+            where
+                S: $($bound)+,
+            {
+                let mut tables = Vec::new();
+                $(
+                    let table = $head $(:: $tail)* ::<S>();
+                    tables.push((
+                        concat!(stringify!($head) $(, "::", stringify!($tail))*),
+                        run_cases(implementation, &factory, &table).await,
+                    ));
+                )+
+                Report {
+                    contract: stringify!($name),
+                    implementation,
+                    tables,
+                }
+            }
+
+            #[doc = concat!("`", stringify!($name), "` の全ての表を流し、不合格か 0 件なら試験を失敗させる。")]
+            ///
+            /// # Panics
+            ///
+            /// [`Report::assert_clean`] の条件。
+            pub async fn $name<S>(implementation: &'static str, factory: impl Fn() -> S)
+            where
+                S: $($bound)+,
+            {
+                $report(implementation, factory).await.assert_clean();
+            }
+        )+
+
+        /// 入口が流す全ての表（契約名、表の名前）。
+        pub const TABLES: &[(&str, &str)] = &[
+            $($listed,)*
+            $($(
+                (stringify!($name), concat!(stringify!($head) $(, "::", stringify!($tail))*)),
+            )+)+
+        ];
+    };
+}
+
+mod pairwise_id;
+pub use pairwise_id::{pairwise_id, pairwise_id_report};
+
+contracts! {
+    listed [
+        ("pairwise_id", "pairwise_id::cases"),
+        ("pairwise_id", "pairwise_id::tamper::tamper_cases"),
+        ("pairwise_id", "pairwise_id::use_order::use_order_cases"),
+    ]
+
+    fn audit / audit_report where [
+        AuditStore + AuditReadBack + AuditTamperProbe + AuditBusinessUnit + AuditBusinessReadBack
+            + AuditCopyReconciler + AuditCopyTamperProbe
+    ] {
+        audit::append_cases,
+        audit::sector_kinds_cases,
+        audit::append_only_cases,
+        audit::failure_cases,
+        audit::copy::copy_cases,
+    }
+
+    fn auth_code / auth_code_report where [
+        AuthCodeStore + SessionStore + SessionExpirySeed + AuthCodeIssuedReadBack
+            + AuthCodePausedExchange + AuthCodeRecordReadBack + AuthCodeInterruptedExchange
+    ] {
+        auth_code::cases,
+        auth_code::session_validity_cases,
+        auth_code::binding_mismatch_cases,
+        auth_code::grant_reflection_cases,
+        auth_code::injection::injection_cases,
+    }
+
+    fn credential / credential_report where [
+        CredentialStore + WebauthnStateStore + RevocationStore + CredentialLifecycleSeed
+            + CredentialLifecycleWriteWatch
+    ] {
+        credential::cases,
+        credential::counter_race::counter_race_cases,
+        credential::lifecycle::lifecycle_cases,
+    }
+
+    fn device_request / device_request_report where [DeviceRequestStore] {
+        device_request::cases,
+        device_request::user_code_cases,
+    }
+
+    fn enrollment / enrollment_report where [
+        GrantStore + EnrollmentStore + CredentialStore + RevocationStore + EnrollmentSeed
+            + FirstPasskeyGrantInterrupted
+    ] {
+        enrollment::cases,
+        enrollment::grant::grant_cases,
+        enrollment::grant::injection::grant_injection_cases,
+    }
+
+    fn external / external_report where [ExternalStore] {
+        external::cases,
+    }
+
+    fn identity_link / identity_link_report where [
+        IdentityLinkStore + IdentityLinkInterrupted + IdentityLinkReadBack
+            + IdentityLinkConditionSeed
+    ] {
+        identity_link::cases,
+        identity_link::boundary::boundary_cases,
+        identity_link::boundary::unlink_boundary_cases,
+        identity_link::summary::summary_cases,
+        identity_link::unlink::unlink_cases,
+    }
+
+    fn invitation / invitation_report where [
+        InvitationStore + InvitationSeed + InvitationContactSeed + InvitationInterruptedRedeem
+            + InvitationReadBack + ReinvitationSeed
+    ] {
+        invitation::cases,
+        invitation::reinvitation_cases,
+    }
+
+    fn issuance / issuance_report where [IssuanceStore + RevocationStore + IssuanceStopSeed] {
+        issuance::cases,
+        issuance::stop_race_cases,
+    }
+
+    fn pending_authz / pending_authz_report where [PendingAuthzStore] {
+        pending_authz::cases,
+    }
+
+    fn principal / principal_report where [PrincipalStore + PrincipalSeed + PrincipalContactProbe] {
+        principal::cases,
+    }
+
+    fn recovery_code / recovery_code_report where [
+        RecoveryCodeStore + RecoveryCodeSeed + RecoveryCodeDelayedConsume
+    ] {
+        recovery_code::cases,
+        recovery_code::reissue_cases,
+    }
+
+    fn recovery_flow / recovery_flow_report where [
+        RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete
+            + RecoveryFlowInterruptedStart + RecoveryFlowReadBack
+    ] {
+        recovery_flow::cases,
+        recovery_flow::race_cases,
+        recovery_flow::start_cases,
+    }
+
+    fn revocation / revocation_report where [
+        RevocationStore + OutboxNoticeSeed + PrincipalScopeSeed + PrincipalScopeReadBack
+            + PrincipalNoticeSeed + PrincipalNoticeReadBack + CredentialDeleteReadBack
+            + PrincipalInterruptedRevoke + RevocationNoticeSeed + RevocationInterruptedRevoke
+            + RevocationNoticeReadBack
+    ] {
+        revocation::outbox_lease_cases,
+        revocation::credential_delete::credential_delete_cases,
+        revocation::notice::notice_cases,
+        revocation::principal_injection::principal_injection_cases,
+        revocation::principal_notice::principal_notice_cases,
+        revocation::principal_notice_only::principal_notice_only_cases,
+        revocation::principal_scope::principal_scope_cases,
+    }
+
+    fn session / session_report where [
+        SessionRotationFixture + SessionStore + SessionSeed + SessionLineageSeed
+            + SessionPresentedSeed + SessionExpirySeed + SessionPausedTouch
+            + SessionValueHashSource + SessionStateReadBack + RevocationStore
+            + SessionNoticeTargetSeed + SessionRevocationReadBack + SessionReauthRecordReadBack
+    ] {
+        session::connection_revocation_cases,
+        session::lineage_revocation_cases,
+        session::connection_revocation_record_cases,
+        session::revoked_authentication_cases,
+        session::insertion_cases,
+        session::revocation_race_cases,
+        session::reauthentication_cases,
+        session::session_renewal_cases,
+        session::session_renewal_count_cases,
+        session::session_renewal_notice_cases,
+        session::session_renewal_record_cases,
+        session::session_rotation_cases,
+        session::session_times_cases,
+    }
+
+    fn signing_key / signing_key_report where [SigningKeyStore] {
+        signing_key::cases,
+    }
+
+    fn token / token_report where [
+        TokenStore + RefreshSeed + RefreshReuseReadBack + RefreshInterruptedRotate
+            + AgentLineageSeed + AgentReuseReadBack + AgentReuseInterrupted + SessionStore
+            + SessionValueHashSource + SessionExpirySeed + SessionOwnedRefreshSeed
+            + AuthCodeStore + AuthCodeIssuedReadBack
+    ] {
+        token::rotation_cases,
+        token::reuse_cases,
+        token::lineage_revocation_cases,
+        token::injection_cases,
+        token::agent_reuse::agent_reuse_cases,
+        token::agent_reuse::injection::agent_reuse_injection_cases,
+        token::session_renewal::session_renewal_token_cases,
+        token::session_validity::session_validity_cases,
+    }
+
+    fn type_roundtrip / type_roundtrip_report where [TypeRoundTrip + Sync] {
+        type_roundtrip::cases,
+    }
+
+    fn webauthn_state / webauthn_state_report where [WebauthnStateStore] {
+        webauthn_state::cases,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runner::Case;
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    struct Nothing;
+
+    fn run(table: &[Case<Nothing>]) -> TableRun {
+        let mut fut = std::pin::pin!(run_cases("a", || Nothing, table));
+        match fut.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(v) => v,
+            Poll::Pending => panic!("pending"),
+        }
+    }
+
+    fn report(tables: Vec<(&'static str, TableRun)>) -> Report {
+        Report {
+            contract: "c",
+            implementation: "a",
+            tables,
+        }
+    }
+
+    fn passing() -> TableRun {
+        run(&[Case {
+            id: "c1",
+            run: |_| Box::pin(async { Ok(()) }),
+        }])
+    }
+
+    #[test]
+    fn assert_clean_accepts_only_executed_and_passing_tables() {
+        report(vec![("t", passing())]).assert_clean();
+    }
+
+    #[test]
+    #[should_panic(expected = "tables=0")]
+    fn assert_clean_rejects_no_table() {
+        report(Vec::new()).assert_clean();
+    }
+
+    #[test]
+    #[should_panic(expected = "empty tables=[\"empty\"]")]
+    fn assert_clean_rejects_an_empty_table_beside_a_passing_one() {
+        report(vec![("t", passing()), ("empty", run(&[]))]).assert_clean();
+    }
+
+    #[test]
+    #[should_panic(expected = "t c1: reason")]
+    fn assert_clean_rejects_a_failure() {
+        let bad = run(&[Case {
+            id: "c1",
+            run: |_| Box::pin(async { Err("reason".to_string()) }),
+        }]);
+        report(vec![("t", bad)]).assert_clean();
+    }
+}

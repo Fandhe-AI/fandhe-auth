@@ -124,3 +124,11 @@ fn cases_table_has_four_kinds_in_order() {
         assert_eq!((r.executed(), r.failed()), (4, 4));
     }
 }
+
+/// 型の往復の全ての表を入口で流す（TASK-718 2/10）。
+#[test]
+fn the_suite_entry_passes() {
+    block_on(fandhe_auth_db_tests::suite::type_roundtrip("mem", || {
+        Mem(Fault::None)
+    }));
+}

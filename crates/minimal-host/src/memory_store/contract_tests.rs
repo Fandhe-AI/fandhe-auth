@@ -27,9 +27,9 @@ pub(super) fn run_table(table: Vec<Case<MemoryStore>>) {
     assert!(!table.is_empty(), "empty table");
     let report = block_on(run_cases("memory", MemoryStore::new, &table));
     let failures: Vec<_> = report
-        .outcomes
+        .outcomes()
         .iter()
-        .filter_map(|o| o.failure.as_ref().map(|f| format!("{}: {f}", o.id)))
+        .filter_map(|o| o.failure().map(|f| format!("{}: {f}", o.id())))
         .collect();
     assert_eq!(failures, Vec::<String>::new());
     assert_eq!(report.failed(), 0);

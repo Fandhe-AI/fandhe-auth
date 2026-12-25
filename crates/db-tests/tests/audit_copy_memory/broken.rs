@@ -9,7 +9,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::audit::copy::{
     AuditCopyRewriteScope, AuditCopyTamperProbe, copy_cases,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::Future;
 use std::sync::Mutex;
 
@@ -242,7 +242,7 @@ impl AuditCopyReconciler for Broken {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     let table = copy_cases();
     let report = block_on(run_cases(
         "broken",
@@ -256,12 +256,12 @@ fn run(mode: Mode) -> Report {
     report
 }
 
-fn failed_ids(report: &Report) -> Vec<&'static str> {
+fn failed_ids(report: &TableRun) -> Vec<&'static str> {
     report
-        .outcomes
+        .outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect()
 }
 
@@ -364,7 +364,12 @@ fn expectations() -> Vec<(Mode, &'static [&'static str])> {
 fn aaud_29_broken_reconcilers_fail_the_expected_cases() {
     for (mode, want) in expectations() {
         let report = run(mode);
-        assert_eq!(failed_ids(&report), want, "{mode:?}: {:?}", report.outcomes);
+        assert_eq!(
+            failed_ids(&report),
+            want,
+            "{mode:?}: {:?}",
+            report.outcomes()
+        );
     }
 }
 
@@ -376,9 +381,9 @@ fn aaud_29_a_skipped_field_is_named_in_the_reason() {
         let want = format!(
             "after rewrite: not reported as one mismatch {labels:?}, differences on other records 0"
         );
-        for outcome in run(mode).outcomes {
-            if outcome.id != UNTOUCHED {
-                assert_eq!(outcome.failure.as_deref(), Some(want.as_str()), "{mode:?}");
+        for outcome in run(mode).outcomes() {
+            if outcome.id() != UNTOUCHED {
+                assert_eq!(outcome.failure(), Some(want.as_str()), "{mode:?}");
             }
         }
     }
@@ -397,7 +402,7 @@ fn aaud_42_failure_reasons_carry_no_values() {
     ];
     let mut reasons = 0;
     for (mode, _) in expectations() {
-        for reason in run(mode).outcomes.into_iter().filter_map(|o| o.failure) {
+        for reason in run(mode).outcomes().iter().filter_map(|o| o.failure()) {
             reasons += 1;
             for value in values {
                 assert!(!reason.contains(value), "{mode:?}");

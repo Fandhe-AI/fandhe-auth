@@ -208,7 +208,7 @@ fn failed_of(m: &Mutant) -> Vec<&'static str> {
 #[test]
 fn control_passes_summary_table() {
     let r = block_on(run_cases("control", control, &summary_cases()));
-    assert_eq!((r.executed(), r.failed()), (3, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (3, 0), "{:?}", r.outcomes());
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn unknown_summaries_fail_every_case() {
         || Unknown(control()),
         &summary_cases(),
     ));
-    assert_eq!((r.executed(), r.failed()), (3, 3), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (3, 3), "{:?}", r.outcomes());
 }
 
 #[test]
