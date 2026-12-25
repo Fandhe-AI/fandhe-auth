@@ -1,6 +1,6 @@
 //! 本人・登録状態・連結・招待の領域。認証手段は `credential` が持つ。
 //! pairwise ID もここに置く（値と鍵の型を名指してよい `minimal-host` のファイルは、core の出口の走査でこれだけ）。
-//! 最初の passkey の許可の 3 操作と連結の解除は trait の既定の実装のまま（`Err`・`Ok(Unsupported)`）。
+//! 最初の passkey の許可の 3 操作は `grant` へ渡す。連結の解除は trait の既定の実装のまま（`Ok(Unsupported)`）。
 //!
 //! 連結は無効な本人を拒否する（`AUDB-74`・`IDLK-20`）。無効化する契約の操作は core に無いので、状態は試験の準備だけが入れる。
 //! 本人の行の有無は条件にしない（契約テストは行を置かない本人の連結を成功とする）。
@@ -9,13 +9,15 @@ use std::collections::HashMap;
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, ContactRegistration, CredentialEnrollment, EnrollmentStore, ExternalIdentityKey,
-    ExternalIdentityLink, IdentityLinkOutcome, IdentityLinkStore, InvitationRedemption,
-    InvitationStore, ObtainOutcome, ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSector,
-    PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey, PrincipalId, PrincipalStore,
-    Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection,
-    RoleAssignment, SidClientId, SidLineageKind, StoreError,
+    ExternalIdentityLink, FirstPasskeyGrantRedemption, IdentityLinkOutcome, IdentityLinkStore,
+    InvitationRedemption, InvitationStore, NewFirstPasskeyGrant, ObtainOutcome, ObtainedSid,
+    ObtainedSub, PairwiseIdStore, PairwiseSector, PairwiseSid, PairwiseSidKey, PairwiseSub,
+    PairwiseSubKey, PendingFirstPasskeyGrant, PrincipalId, PrincipalStore, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment,
+    SessionId, SidClientId, SidLineageKind, StoreError,
 };
 
+use super::credential::enrollment_of;
 use super::records::{ChangeEntry, Target, check_kinds};
 use super::{MemoryStore, State, fail_at, rejected};
 
@@ -46,7 +48,12 @@ pub(super) enum LinkInjection {
     BeforeCommit,
 }
 
-fn record_principal(state: &mut State, principal: &PrincipalId, kinds: &[ChangeKind], at_ms: i64) {
+pub(super) fn record_principal(
+    state: &mut State,
+    principal: &PrincipalId,
+    kinds: &[ChangeKind],
+    at_ms: i64,
+) {
     for kind in kinds {
         state.changes.push(ChangeEntry {
             target: Target::Principal(principal.clone()),
@@ -146,13 +153,36 @@ impl PrincipalStore for MemoryStore {
     }
 }
 
-// TODO(#7903): 最初の passkey の許可の 3 操作を入れる（連結・接続・本人の有効性の状態が要る）。
 impl EnrollmentStore for MemoryStore {
     async fn credential_enrollment(
         &self,
         principal: &PrincipalId,
     ) -> Result<Option<CredentialEnrollment>, StoreError> {
-        Ok(self.lock()?.enrollments.get(principal).copied())
+        Ok(enrollment_of(&*self.lock()?, principal))
+    }
+
+    async fn issue_first_passkey_grant(
+        &self,
+        grant: Recorded<NewFirstPasskeyGrant>,
+    ) -> Result<(), StoreError> {
+        self.issue_grant(grant, None)
+    }
+
+    async fn consume_first_passkey_grant(
+        &self,
+        redemption: Recorded<FirstPasskeyGrantRedemption>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.consume_grant(redemption, now_ms, None)
+    }
+
+    async fn find_pending_first_passkey_grant(
+        &self,
+        principal: &PrincipalId,
+        sid: &SessionId,
+        now_ms: i64,
+    ) -> Result<Option<PendingFirstPasskeyGrant>, StoreError> {
+        self.find_grant(principal, sid, now_ms)
     }
 }
 
