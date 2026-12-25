@@ -12,6 +12,13 @@
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に 9 欄（`session_country_retention`・`auth_code_ttl`・`client_assertion_max_lifetime`・`rp_jwks_max_stale`・`delivered_code_ttl`・`device_code_expires_in`・`device_poll_interval`・`api_key_default_lifetime`・`api_key_max_lifetime`）と検査を追加した（`TASK-726` 6/10・`HOST-17`・`HOST-18`）。
   `client_assertion_max_lifetime` は既定値が無く、未設定は `validate` が拒否する。名前は仮称で人の確認待ち。
   移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される（`client_assertion_max_lifetime` の上限は `Changed` の項）。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
+- `fandhe-auth-core` の `LedgerReapplyReport` に、接続の 2 つの一覧を持たせる `with_connection_changes` と、読み取りの `connections_to_disable`・`connections_to_reenable` を追加した（`TASK-616` 5/8・`ORST-4`・`AUDB-68`）。名前は仮称で人の確認待ち。`new` の一覧は空で、API の追加そのものは互換を保つ。
+- **破壊的変更**: `fandhe-auth-core` の `LedgerApplicationStore` の実装と呼び出し元に、接続の一覧の義務を足した（`TASK-616` 5/8・`ORST-4`・`D-2026-12-12-17`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。
+  移行: 実装は、並びにある接続を適用済みのものも含めて 2 つの一覧のどちらかに入れる。あわせて、この版で trait の doc に足した次の義務を満たす。(a) 適用した番号を 1 件ずつ記録し、番号の更新と同じトランザクションで書く（書き手の ID があれば添える）。(b) 適用しなかった（飛ばした）番号を越えて適用済みの番号を進めない。(c) 適用先の無い種類の記録と、同じトランザクションで状態を更新できない接続の記録は、済みにしない。(d) 台帳が受ける ID は、長さ・NUL を理由に並びを止めず適用できるようにする。`after` が適用済みの番号より大きい場合の誤りの値は、今は `StoreError::Unknown`（専用の種類を足すかは未決）。
+  呼び出し元は、適用した状態を認証・発行・鍵の登録と切替が拒否の条件として読むようにし、読む経路が無い種類があるうちは、`Ok` を理由に発行を再開しない。停止・削除・passkey の削除（復旧での全削除を含む）の適用で、既存のセッション・refresh・エージェントの登録を失効させることを定めていない（#7896 で未決）。それらが使えるまま残るうちは、`Ok` を理由に発行を再開しない。接続を有効に戻す処理は最後の並びまで一覧を積み上げた後に行う。また、並びを分けるなら一覧を積み上げ、処理が済む前に中断したら接続の記録より前の `after` から読み直す。
+- `fandhe-auth-core` の `LedgerReapplyReport` に、適用済みの番号が適用しなかった記録の手前で止まっていることを返す `halted_at_skipped` を追加した（`TASK-616` 5/8・`AUDB-68`・`ORST-13`）。名前は仮称で人の確認待ち。欄と構築子は変えず、API の追加そのものは互換を保つ。型に `#[must_use]` を付けたので、結果を捨てる呼び出しには警告が出る。
+- **破壊的変更**: `fandhe-auth-core` の `LedgerApplicationStore` の呼び出し元に、番号が止まった場合の義務を足した（`TASK-616` 5/8・`AUDB-68`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と置き方は人の確認待ち）。
+  移行: `halted_at_skipped` が `Some` の間は再適用が終わったと扱わず、発行を再開しない。残りは適用済みの番号を `after` にして、残り全部を 1 回の並びで渡す。止まった状態の解き方は未決（#2132）。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_send_invalid_to_sign_in` を追加した（`TASK-221` 4/4・`SESS-16`・`LIB-12`）。`race_tabs_keep_confirmed_auth_time` の判定を通したうえで、両タブがもう一度要求し、拒否されたタブの旧い値は全画面でログインの誘導へ、成功したタブの新しい値は描画へ進むことを判定する。画面の応答の実行は見ない。
   既存の型と関数の署名と判定は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この判定を流すなら `SessionStateReadBack` も実装し、同じ保存先では `race_tabs_keep_one_value`・`race_tabs_keep_confirmed_auth_time` と併せて流さない。流さなければ変更は不要。

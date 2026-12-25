@@ -45,6 +45,7 @@ const INSTALLERS: &[(&str, Installer)] = installers![
     install_flow_state_schema,
     install_pairwise_id_schema,
     install_tombstone_ledger_schema,
+    install_ledger_application_schema,
 ];
 
 /// 利用者の関数（通常・トリガの `f`、集約の `a`、ウィンドウの `w`）。拡張が持つ関数は除く。プロシージャは行の範囲外。
