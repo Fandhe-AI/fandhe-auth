@@ -289,6 +289,27 @@ async fn numbers_confirmed_out_of_order_reach_the_end() {
     drop(running);
 }
 
+/// 1 回の読み取りの上限（1000）を超える続きの番号も、次の欠番の手前まで進める。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn applied_number_advances_past_one_page_and_stops_at_a_gap() {
+    let (running, pool) = setup().await;
+    seed(&pool, 1).await;
+    sqlx::query(
+        "INSERT INTO ledger_applied_records (seq) \
+        SELECT g FROM generate_series(2, 2500) AS g WHERE g <> 2400",
+    )
+    .execute(&pool)
+    .await
+    .expect("applied records");
+    PgRevocationStore::new(pool.clone())
+        .revoke_credential_with_notice(removal(1, cid(1, 10), removal_record(1, 1, 10)))
+        .await
+        .expect("removal");
+    assert_eq!(applied(&pool).await, Some(2399));
+    drop(running);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn unmatched_records_are_refused_and_change_nothing() {

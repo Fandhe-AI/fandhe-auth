@@ -74,7 +74,9 @@ const ADVANCE: &str = "UPDATE public.ledger_application_state SET applied_seq = 
 const MARK_APPLIED: &str = "INSERT INTO public.ledger_applied_records (seq, writer) VALUES ($1, $2) \
     ON CONFLICT (seq) DO NOTHING RETURNING seq";
 const APPLIED_AFTER: &str =
-    "SELECT seq FROM public.ledger_applied_records WHERE seq > $1 ORDER BY seq";
+    "SELECT seq FROM public.ledger_applied_records WHERE seq > $1 ORDER BY seq LIMIT $2";
+/// 1 回に読む適用済みの番号の上限。欠番の後ろが増えても、番号の行のロック中に読む量を抑える。
+const APPLIED_PAGE: u16 = 1000;
 
 const REVOKE_CREDENTIAL: &str = "INSERT INTO credential_revocations (credential_id, revoked_at_ms) \
     VALUES ($1, $2) \
@@ -340,12 +342,20 @@ async fn lock_applied_seq(conn: &mut PgConnection) -> Result<i64, StoreError> {
 
 /// `from` より後の適用済みを、欠番の手前まで辿る。番号の行のロック後に呼ぶ（並行の確定分が見える）。
 async fn reach_applied(conn: &mut PgConnection, from: i64) -> Result<i64, StoreError> {
-    let applied: Vec<i64> = sqlx::query_scalar(APPLIED_AFTER)
-        .bind(from)
-        .fetch_all(conn)
-        .await
-        .map_err(|e| classify_sqlx(&e))?;
-    Ok(advance_contiguous(from, &applied))
+    let mut reached = from;
+    loop {
+        let applied: Vec<i64> = sqlx::query_scalar(APPLIED_AFTER)
+            .bind(reached)
+            .bind(i64::from(APPLIED_PAGE))
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        reached = advance_contiguous(reached, &applied);
+        // 頁が埋まらないか、途中の欠番で止まったら終わり。
+        if applied.len() < usize::from(APPLIED_PAGE) || applied.last() != Some(&reached) {
+            return Ok(reached);
+        }
+    }
 }
 
 async fn store_applied_seq(conn: &mut PgConnection, next: i64) -> Result<(), StoreError> {

@@ -143,8 +143,10 @@ where
 /// 復旧の完了の入口。完了の入力のセッションは `holder` のもので組み立てる。
 ///
 /// - 前提（呼び出し元の義務）: 新しい passkey の登録の検証と CSRF の確認を済ませる。
-/// - 拒否: 別の本人の passkey、空か重複のコードの組、登録済みの passkey の ID、復旧のスコープでない
+/// - 拒否: 別の本人の passkey、空か重複のコードの組、本人の未失効の passkey と同じ ID、復旧のスコープでない
 ///   セッションは区別せず [`EntranceRefusal::Denied`]。
+/// - **外へつながない**: 本人の失効済みの ID と他の本人の ID は追記の前に拒否できない。追記の後に DB が拒否し、
+///   旧い passkey の削除の記録だけが残るので、再適用で本人の passkey が 0 件になりうる。TODO(#1582)
 /// - 旧い passkey 1 件につき 1 記録。途中の追記の失敗では、書けた記録が台帳に残る。TODO(#1582)
 pub(crate) async fn complete_recovery_ledger_first<L, S, C, F>(
     write: LedgerWrite<'_, L>,

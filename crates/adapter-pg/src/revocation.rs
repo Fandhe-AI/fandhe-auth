@@ -163,7 +163,7 @@ const REVOKE_AGENT_OF_LINEAGE: &str = "UPDATE agent_registrations a SET revoked_
 const REVOKE_AGENT: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
     WHERE registration_id = $1 AND revoked_at_ms IS NULL RETURNING client_id";
 
-/// 台帳の記録を伴う削除で、印が 0 行のときの持ち主の確かめ（失効済みと未知・他人を分ける。応答は分けない）。
+/// 台帳の記録を伴う削除で、印が 0 行のときの持ち主の確かめ。本人の失効済みは成功にし、未知と他人は区別せず拒否する。
 const CREDENTIAL_OWNED: &str = "SELECT EXISTS (SELECT 1 FROM credentials \
     WHERE credential_id = $1 AND principal_id = $2)";
 
@@ -785,6 +785,19 @@ async fn record_and_notify(
     revoked: &Revoked,
     stop: Stop,
 ) -> Result<(), StoreError> {
+    write_records_and_notices(tx, operation, kinds, at_ms, revoked, stop).await?;
+    inject(stop, Point::BeforeCommit)
+}
+
+/// [`record_and_notify`] の書き込み。commit の前に書く文が続く呼び出しは、こちらを使い `BeforeCommit` を最後に置く。
+async fn write_records_and_notices(
+    tx: &mut Tx,
+    operation: &str,
+    kinds: &[&'static str],
+    at_ms: i64,
+    revoked: &Revoked,
+    stop: Stop,
+) -> Result<(), StoreError> {
     inject(stop, Point::AfterRevoke)?;
     let r = sqlx::query(INSERT_RECORDS)
         .bind(operation)
@@ -812,8 +825,7 @@ async fn record_and_notify(
     };
     let total = pairs.len() + revoked.agents.len() + revoked.lineages.len();
     if total == 0 {
-        inject(stop, Point::AfterNotice)?;
-        return inject(stop, Point::BeforeCommit);
+        return inject(stop, Point::AfterNotice);
     }
     let mut entries = Vec::with_capacity(total);
     let mut jtis = Vec::with_capacity(total);
@@ -864,7 +876,7 @@ async fn record_and_notify(
             .map_err(|e| classify_revoke_sqlx(&e))?;
         expect_rows(r.rows_affected(), revoked.lineages.len())?;
     }
-    inject(stop, Point::BeforeCommit)
+    Ok(())
 }
 
 impl RevocationStore for PgRevocationStore {
@@ -1195,11 +1207,11 @@ async fn revoke_credential_statements(
         agents: Vec::new(),
         lineages,
     };
-    record_and_notify(tx, "credential", a.kinds, a.at_ms, &revoked, a.stop).await?;
+    write_records_and_notices(tx, "credential", a.kinds, a.at_ms, &revoked, a.stop).await?;
     if a.ledger_record.is_some() {
         advance_applied(tx).await?;
     }
-    Ok(())
+    inject(a.stop, Point::BeforeCommit)
 }
 
 async fn revoke_agent_statements(
