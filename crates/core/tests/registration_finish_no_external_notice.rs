@@ -30,12 +30,15 @@ const NOTICE_WORDS: [&str; 14] = [
     "outbound", "sink", "notice", "notif", "outbox", "webhook", "http", "mail", "smtp", "sender",
     "channel", "callback", "hook", "observer",
 ];
-const NOTICE_TARGETS: [&str; 5] = [
-    "src/invitation/finish.rs",
-    "src/invitation/binding.rs",
-    "src/db_contract/invitation.rs",
-    "../adapter-pg/src/invitation.rs",
-    "../minimal-host/src/memory_store/redemption.rs",
+// `(ファイル, cfg(test) の数, 末尾の試験 module で切るか)`。
+// `identity.rs` の cfg(test) は途中のメソッド 1 つで、切ると確定の実装が走査から外れるため全体を見る。
+const NOTICE_TARGETS: [(&str, usize, bool); 6] = [
+    ("src/invitation/finish.rs", 1, true),
+    ("src/invitation/binding.rs", 0, false),
+    ("src/db_contract/invitation.rs", 0, false),
+    ("../adapter-pg/src/invitation.rs", 1, true),
+    ("../minimal-host/src/memory_store/redemption.rs", 0, false),
+    ("../minimal-host/src/memory_store/identity.rs", 1, false),
 ];
 // `(crates/ からのファイル, 名前, 件数)`。定義・宣言・実装と、完了からの 1 回の呼び出し。
 const CALL_SITES: [(&str, &str, usize); 6] = [
@@ -83,16 +86,23 @@ fn words(code: &str) -> impl Iterator<Item = &str> {
         .filter(|w| !w.is_empty())
 }
 
-/// 本番のコード（`#[cfg(test)]` より前）。区切りの数が `markers` でなければ失敗する。
-fn production(rel: &str, markers: usize) -> String {
+const TEST_MARKER: &str = "#[cfg(test)]";
+
+/// ファイル全体。区切りの数が `markers` でなければ失敗する。
+fn checked_source(rel: &str, markers: usize) -> String {
     let src = read(&manifest(rel));
-    let marker = "#[cfg(test)]";
     assert_eq!(
-        src.matches(marker).count(),
+        src.matches(TEST_MARKER).count(),
         markers,
         "{rel}: cfg(test) の数"
     );
-    code(src.split(marker).next().unwrap())
+    src
+}
+
+/// 本番のコード（最初の `#[cfg(test)]` より前）。
+fn production(rel: &str, markers: usize) -> String {
+    let src = checked_source(rel, markers);
+    code(src.split(TEST_MARKER).next().unwrap())
 }
 
 fn trait_names(code: &str) -> impl Iterator<Item = &str> {
@@ -119,8 +129,21 @@ fn ports_used(code: &str, traits: &BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
+// 関数ポインタ型の `fn(`。定義の `fn name(` は当たらない。
+fn fn_pointers(code: &str) -> impl Iterator<Item = &str> {
+    code.match_indices("fn")
+        .filter(|(i, m)| {
+            let joined = code[..*i].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            !joined && code[i + m.len()..].trim_start().starts_with('(')
+        })
+        .map(|_| "fn(")
+}
+
 fn exit_words(code: &str) -> Vec<&str> {
-    words(code).filter(|w| EXIT_WORDS.contains(w)).collect()
+    words(code)
+        .filter(|w| EXIT_WORDS.contains(w))
+        .chain(fn_pointers(code))
+        .collect()
 }
 
 fn foreign_uses(code: &str) -> Vec<&str> {
@@ -222,11 +245,13 @@ fn finish_has_no_other_exit() {
 
 #[test]
 fn finish_path_has_no_notice_words() {
-    for rel in NOTICE_TARGETS {
-        let src = read(&manifest(rel));
-        // 試験 module は対象外。
-        let prod = src.split("#[cfg(test)]").next().unwrap();
-        let src = code(prod);
+    for (rel, markers, cut) in NOTICE_TARGETS {
+        // 末尾の試験 module は対象外。
+        let src = if cut {
+            production(rel, markers)
+        } else {
+            code(&checked_source(rel, markers))
+        };
         assert!(!src.trim().is_empty(), "{rel} が空");
         assert_eq!(notice_words(&src), Vec::<&str>::new(), "{rel}");
     }
@@ -288,6 +313,11 @@ fn scanner_controls() {
     ));
     assert_eq!(ports_used(&bad, &traits), traits);
     assert_eq!(exit_words(&bad), ["dyn", "FnOnce"]);
+    assert_eq!(
+        exit_words("d: fn(&X), e: for<'a> fn (&'a X),"),
+        ["fn(", "fn("]
+    );
+    assert!(exit_words("async fn f<S>(a: S) { g_fn(); }\nfn g(my_fn: X) {}").is_empty());
     assert_eq!(foreign_uses(&bad), ["fandhe_auth_core"]);
     assert_eq!(awaits(&bad), 4);
     assert_eq!(

@@ -203,12 +203,12 @@
 
 - 登録の完了を本体の外へ通知する経路は 0 件だった。
 - 完了の段が使う trait の口は `InvitationStore`・`WebauthnStateStore`・`RegistrationStateLookup`・`RegistrationVerifyPort` の 4 つで、結び付けの段は `RegistrationStateLookup` だけ。
-- 関数の引数・`dyn`・`std`・`spawn` などの出口は 0 件、`.await` は再送の照合・state の消費・確定の 3 つ、`use` の根は本体・秘密値の型だけ。
+- 関数の引数の型（`Fn` 系・関数ポインタの `fn(`）・`dyn`・`std`・`spawn` などの出口は 0 件、`.await` は再送の照合・state の消費・確定の 3 つ、`use` の根は本体・秘密値の型だけ。
 - 完了の 2 関数に本番の呼び出し元は無く、`redeem_invitation` は宣言・呼び出し・2 つの実装の 4 ファイルに各 1 件（`db-tests` と試験 module を除く）。
-- 通知を思わせる語は、走査した 5 ファイルで 0 件。
+- 通知を思わせる語は、走査した 6 ファイルで 0 件。
 - 内部の記録は通知に数えない。`PrincipalCreation` は確定と同じ操作で保存先へ渡す記録で、`account_created` の記録は未実装。
 - 参照実装 2 つ（`adapter-pg`・`minimal-host`）の確定が書くのは、招待の消費・本人・credential と登録状態・連絡先・role・冪等の記録・変更の記録（読んで確かめた。outbox の行は無い）。
-- 手の変異（戻し済み）: 完了に `AuthEventSink` の引数を足す・`FnOnce` の引数を足して確定の後に呼ぶ・別の module から `complete_registration` を呼ぶ。3 つとも対応する試験が落ちた。
+- 手の変異（戻し済み）: 完了に `AuthEventSink` の引数を足す・`FnOnce` の引数を足して確定の後に呼ぶ・別の module から `complete_registration` を呼ぶ・`fn(&PrincipalId)` の引数を足して呼ぶ。4 つとも対応する試験が落ちた。
 - `make lint`・`make build`・`make test`・`make check`・`make secret-expose`・`make secret-scan` は終了コード 0。`make test` は成功 6451・失敗 0・無視 308。
 
 ### 限界
