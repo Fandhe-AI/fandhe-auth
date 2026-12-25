@@ -192,7 +192,7 @@ audit-ids: ## 監査の記録が持つ内部の ID（本人 ID・認証イベン
 	@scripts/check-audit-ids.sh
 
 # pid-exits は暫定の名前（人が確定する）。TASK-791 1/4・2/4・CLM-42。check への結線は後続（#5339）。
-pid-exits: ## 公開 API・ログ・イベント・エラーに内部の本人 ID と保存した sub・sid が出ないことの走査（TASK-791 1/4・2/4・CLM-42。発見的。自己試験つき。検査のみ。make check への結線は #5339）。直接: scripts/check-principal-exits.sh
+pid-exits: ## 公開 API・ログ・イベント・エラーに内部の本人 ID と保存した sub・sid が出ず、それを包む型が表示・書き出しのできる形でないことの走査（TASK-791 1/4・2/4・#7845・CLM-42。発見的。自己試験つき。検査のみ。make check への結線は #5339）。直接: scripts/check-principal-exits.sh
 	@scripts/check-principal-exits.sh
 
 # plugin-args は暫定の名前（人が決める）。make check・CI へは結線しない。PLG-20・TASK-737 (2/6)。
