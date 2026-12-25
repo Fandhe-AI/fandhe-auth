@@ -1,5 +1,6 @@
 //! TASK-510 (2/8・3/8): 運用の試験（鍵の更新・復元・再起動・障害・監査）で使った秘密値が登録簿に入り、
 //! 運用の後の DB 全体のダンプに、生・base64・base64url・16 進のどの形でも一致しない（SECR-6・SECR-24・AAUD-30）。
+//! 4/8: KEK と DB パスワードは、全ての表の行に限った検査でも 0 件と種類・表の位置つきの検知を確かめる。
 //!
 //! 駆動部を通す試験は Docker が要るので `#[ignore]`（`make it-db`）。
 //! 参照実装・〔仮想〕の結果は確定に数えない（ACPT-7・CG-2）。失敗の文言は固定の語だけ（SECR-23）。
@@ -8,16 +9,18 @@ mod common;
 
 use std::collections::HashSet;
 
-use common::ops_registry::{OpsCollector, OpsStage, SCALAR_OFFSET, signing_scalar_matches};
+use common::ops_registry::{
+    OpsCollector, OpsStage, SCALAR_OFFSET, signing_scalar_matches, table_rows,
+};
 #[cfg(unix)]
-use common::ops_registry::{is_clean, scan_ops_dump, scan_plan};
+use common::ops_registry::{is_clean, kek_and_db_password, scan_ops_dump, scan_plan, scan_tables};
 #[cfg(unix)]
 use common::outbox_proc::{hex, unhex};
 use common::rand_secret;
 use common::storage_dump::STAGE as STORAGE_STAGE;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 #[cfg(unix)]
-use fandhe_auth_it_harness::secret_scan::{Form, Surface, SurfaceKind, Unscannable, scan};
+use fandhe_auth_it_harness::secret_scan::{Detail, Form, Surface, SurfaceKind, Unscannable, scan};
 use fandhe_auth_secret::SecretString;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
@@ -231,11 +234,165 @@ fn an_empty_dump_or_a_missing_stage_is_not_clean() {
 #[test]
 fn a_stage_with_only_stand_ins_fails() {
     let mut c = collect(Some(OpsStage::Audit));
-    let _ = c.issue_stand_in(OpsStage::Audit, RegistryKind::Kek);
+    c.issue_kek(OpsStage::Audit);
     assert_eq!(
         c.finish().map(|_| ()).map_err(|m| m.0),
         Err(OpsStage::Audit)
     );
+}
+
+#[test]
+fn a_kek_stand_in_is_a_fresh_32_byte_value() {
+    let mut c = collect(None);
+    c.issue_kek(OpsStage::KeyUpdate);
+    c.issue_kek(OpsStage::KeyUpdate);
+    let keks: Vec<&str> = entries(c.registry())
+        .into_iter()
+        .filter(|e| e.0 == RegistryKind::Kek)
+        .map(|e| e.2)
+        .collect();
+    assert!(keks.len() == 2, "kek entries");
+    assert!(keks.iter().all(|k| k.len() == 64), "kek length");
+    assert!(keks[0] != keks[1], "kek values");
+    let run = c.finish().expect("all stages");
+    assert!(run.counts[&OpsStage::KeyUpdate].stand_in == 2);
+}
+
+/// 値の行が見出しに似た表、行の無い表、2 列の表を持つダンプ。
+const SYNTHETIC_DUMP: &[u8] = b"-- header\n\
+COPY public.a (v) FROM stdin;\n\
+COPY public.x (v) FROM stdin;\n\
+row\n\
+\\.\n\
+COPY public.empty (v) FROM stdin;\n\
+\\.\n\
+COPY other.c (x, y) FROM stdin;\n\
+1\t2\n\
+\\.\n";
+
+#[test]
+fn table_rows_are_split_by_copy_blocks() {
+    let rows = table_rows(SYNTHETIC_DUMP).expect("blocks");
+    let got: Vec<(&str, &[u8])> = rows
+        .iter()
+        .map(|(n, r)| (n.as_str(), r.as_slice()))
+        .collect();
+    let expected: [(&str, &[u8]); 3] = [
+        ("public.a", b"COPY public.x (v) FROM stdin;\nrow\n"),
+        ("public.empty", b""),
+        ("other.c", b"1\t2\n"),
+    ];
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn an_incomplete_dump_has_no_table_rows() {
+    let unterminated: &[u8] = b"COPY public.a (v) FROM stdin;\nrow\n";
+    let twice: &[u8] = b"COPY public.a (v) FROM stdin;\n\\.\nCOPY public.a (v) FROM stdin;\n\\.\n";
+    let unnamed: &[u8] = b"COPY public.a FROM stdin;\n\\.\n";
+    for dump in [unterminated, twice, unnamed, b"-- no table\n", b""] {
+        assert!(table_rows(dump).is_none());
+    }
+}
+
+/// 全ての段の実経路の値に、DB パスワードと KEK を 1 件ずつ足した登録簿。
+#[cfg(unix)]
+fn with_kek_and_password() -> ValueRegistry {
+    let mut c = collect(None);
+    let password = SecretString::new(rand_secret());
+    c.record(OpsStage::Setup, RegistryKind::DbPassword, &password);
+    c.issue_kek(OpsStage::KeyUpdate);
+    c.finish().expect("all stages").registry
+}
+
+#[cfg(unix)]
+fn row_bytes(rows: &[(String, Vec<u8>)]) -> usize {
+    rows.iter().map(|t| t.1.len()).sum()
+}
+
+/// KEK と DB パスワードのそれぞれを 4 形で `table` 番目の表の行に足すと、種類・形・表の位置つきで検知される。
+#[cfg(unix)]
+fn assert_leak_in_table(registry: &ValueRegistry, rows: &[(String, Vec<u8>)], table: usize) {
+    for kind in [RegistryKind::Kek, RegistryKind::DbPassword] {
+        let value = registry
+            .entries()
+            .iter()
+            .find(|e| e.kind() == kind)
+            .map(|e| unhex(e.hex_value().expose()).expect("hex"))
+            .expect("value of kind");
+        for form in Form::ALL {
+            let mut dirty = rows.to_vec();
+            dirty[table].1 = leaked(&dirty[table].1, &value, form);
+            let checked = scan_tables(registry, &dirty).expect("both kinds");
+            let found = checked.main.detections.iter().any(|d| {
+                d.secret_kind == kind
+                    && d.form == form
+                    && d.detail == Detail::Primary
+                    && !d.wrapped
+                    && d.surface_index == table
+            });
+            assert!(found, "{}", checked.summary());
+            assert!(checked.exit_code() == 1, "{}", checked.summary());
+            assert!(
+                !is_clean(&checked, row_bytes(&dirty)),
+                "{}",
+                checked.summary()
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_kek_and_db_password_are_picked_and_both_are_required() {
+    let full = with_kek_and_password();
+    let picked = kek_and_db_password(&full).expect("both kinds");
+    let expected: Vec<_> = entries(&full)
+        .into_iter()
+        .filter(|e| matches!(e.0, RegistryKind::Kek | RegistryKind::DbPassword))
+        .collect();
+    assert!(entries(&picked) == expected, "picked entries");
+    assert!(picked.len() == 2, "picked count");
+
+    let rows = table_rows(SYNTHETIC_DUMP).expect("blocks");
+    for only in [RegistryKind::Kek, RegistryKind::DbPassword] {
+        let mut partial = ValueRegistry::new();
+        let stage = OpsStage::Setup.stage();
+        partial
+            .record_bytes(only, &stage, rand_secret().as_bytes())
+            .expect("record");
+        assert!(kek_and_db_password(&partial).is_none());
+        assert!(scan_tables(&partial, &rows).is_none());
+    }
+}
+
+/// 値の無い表は合格し、行が 1 つも無ければ合格にならない。
+#[cfg(unix)]
+#[test]
+fn clean_tables_pass_and_all_empty_tables_do_not() {
+    let registry = with_kek_and_password();
+    let mut rows = table_rows(SYNTHETIC_DUMP).expect("blocks");
+    let checked = scan_tables(&registry, &rows).expect("both kinds");
+    assert!(
+        is_clean(&checked, row_bytes(&rows)),
+        "{}",
+        checked.summary()
+    );
+
+    rows.iter_mut().for_each(|t| t.1.clear());
+    let checked = scan_tables(&registry, &rows).expect("both kinds");
+    assert!(!is_clean(&checked, 0), "{}", checked.summary());
+}
+
+/// 行の無かった表と、後ろの表のどちらへの漏れも検知される。
+#[cfg(unix)]
+#[test]
+fn a_kek_or_db_password_in_a_table_is_detected_in_every_form() {
+    let registry = with_kek_and_password();
+    let rows = table_rows(SYNTHETIC_DUMP).expect("blocks");
+    for table in [1, 2] {
+        assert_leak_in_table(&registry, &rows, table);
+    }
 }
 
 #[test]
@@ -266,9 +423,11 @@ mod docker {
     use super::*;
     use common::issuance_stop::run_issuance_child;
     use common::ops_registry::StageCounts;
-    use common::ops_run::run_operations;
+    use common::ops_run::{connect, run_operations};
     use common::storage_dump::PER_KIND;
     use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+    use sqlx::PgPool;
+    use std::collections::BTreeSet;
 
     /// 子の試験名。argv にこの名前があるときだけ子として動く。
     const CHILD_NAME: &str = "docker::ops_registry_child";
@@ -325,7 +484,7 @@ mod docker {
         let dump = db.dump_handle();
         let running =
             Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
-        let password = handle.get().expect("endpoint").password;
+        let endpoint = handle.get().expect("endpoint");
 
         let run = run_operations(handle, CHILD_NAME).await;
 
@@ -353,7 +512,7 @@ mod docker {
         let mut expected = ValueRegistry::new();
         let setup = OpsStage::Setup.stage();
         expected
-            .record_value(RegistryKind::DbPassword, &setup, &password)
+            .record_value(RegistryKind::DbPassword, &setup, &endpoint.password)
             .expect("record");
         let registered: Vec<_> = entries(&run.registry)
             .into_iter()
@@ -361,6 +520,12 @@ mod docker {
             .collect();
         assert!(registered == entries(&expected), "database password");
         assert_round_trip(&run.registry);
+
+        let pool = connect(&endpoint).await;
+        let catalog = catalog_tables(&pool).await;
+        let hidden = containers_without_dumped_rows(&pool).await;
+        pool.close().await;
+        assert!(hidden == 0, "values outside the dumped rows: {hidden}");
 
         // ダンプは停止の前に 1 回だけ取り、走査と陽性対照に同じバイト列を使う。
         let (bytes, stopped) = running.stop_with(|| dump.plain_dump());
@@ -390,6 +555,73 @@ mod docker {
         for form in Form::ALL {
             assert_detected(&run.registry, &bytes, &probe, form);
         }
+
+        assert_kek_and_password_absent(&run.registry, &bytes, &catalog);
+    }
+
+    /// システム以外のスキーマの通常の表（`schema.table`）。
+    async fn catalog_tables(pool: &PgPool) -> BTreeSet<String> {
+        sqlx::query_scalar(concat!(
+            "SELECT n.nspname::text || '.' || c.relname::text FROM pg_class c ",
+            "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' ",
+            "AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'"
+        ))
+        .fetch_all(pool)
+        .await
+        .expect("catalog")
+        .into_iter()
+        .collect()
+    }
+
+    /// ダンプに行が出ない入れ物（マテリアライズドビュー・外部表・保存される生成列）の数。
+    async fn containers_without_dumped_rows(pool: &PgPool) -> i64 {
+        sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM pg_class c ",
+            "JOIN pg_namespace n ON n.oid = c.relnamespace ",
+            "LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 ",
+            "AND NOT a.attisdropped AND a.attgenerated <> '' ",
+            "WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_' ",
+            "AND (c.relkind IN ('m', 'f') OR a.attname IS NOT NULL)"
+        ))
+        .fetch_one(pool)
+        .await
+        .expect("catalog")
+    }
+
+    /// 全ての表の行に KEK と DB パスワードが無く、同じ行に足せば検知される（4/8。SECR-6）。
+    fn assert_kek_and_password_absent(
+        registry: &ValueRegistry,
+        dump: &[u8],
+        catalog: &BTreeSet<String>,
+    ) {
+        let rows = table_rows(dump).expect("copy blocks");
+        let tables: BTreeSet<String> = rows.iter().map(|t| t.0.clone()).collect();
+        assert!(!catalog.is_empty(), "catalog is empty");
+        assert!(
+            &tables == catalog,
+            "dump tables differ from catalog: {}",
+            tables.symmetric_difference(catalog).count()
+        );
+
+        let picked = kek_and_db_password(registry).expect("both kinds");
+        let count = |kind| picked.entries().iter().filter(|e| e.kind() == kind).count();
+        assert!(count(RegistryKind::Kek) == 2, "kek entries");
+        assert!(count(RegistryKind::DbPassword) == 1, "db password entries");
+
+        let checked = scan_tables(registry, &rows).expect("both kinds");
+        println!("{}", checked.summary());
+        println!(
+            "tables={} row bytes={} needles={}",
+            rows.len(),
+            row_bytes(&rows),
+            checked.main.needle_count
+        );
+        assert!(
+            is_clean(&checked, row_bytes(&rows)),
+            "{}",
+            checked.summary()
+        );
+        assert_leak_in_table(registry, &rows, rows.len() - 1);
     }
 
     /// 0 件が空振りでないことの対照。実経路の値の SHA-256（`bytea` の 16 進）が段ごとの件数だけ入っている。
