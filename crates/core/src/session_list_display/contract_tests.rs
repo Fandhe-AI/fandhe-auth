@@ -52,7 +52,7 @@ fn cases() -> Vec<Case> {
     use SessionListDisplay::{Invalid, Unavailable};
     let live = |c, current| summary(c, NOW + 1, current);
     let at_now = |c, current| summary(c, NOW, current);
-    let scoped = |scope| Some(Ok(Some(SessionAuthentication::new(0, scope))));
+    let scoped = |scope| Some(Ok(Some(SessionAuthentication::new(Some(0), scope))));
     // 一覧を読む通常のスコープのケース。
     let standard = |name, listed: Listed, expected| Case {
         name,

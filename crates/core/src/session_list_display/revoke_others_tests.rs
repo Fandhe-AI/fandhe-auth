@@ -142,7 +142,7 @@ impl SessionStore for Model {
             .map(|r| {
                 let is_current = current.is_some_and(|c| c.expose() == r.id.expose());
                 let at = r.created_at_ms;
-                PrincipalSessionSummary::new(at, at, at, 2_000, is_current)
+                PrincipalSessionSummary::new(at, Some(at), at, 2_000, is_current)
             })
             .collect();
         ready(if self.list_fails {
@@ -157,7 +157,7 @@ impl SessionStore for Model {
         _: &SessionId,
         _: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        let standard = SessionAuthentication::new(0, Some(SessionScope::Standard));
+        let standard = SessionAuthentication::new(Some(0), Some(SessionScope::Standard));
         ready(Ok(Some(standard)))
     }
 

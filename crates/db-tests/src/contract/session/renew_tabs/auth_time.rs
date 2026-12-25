@@ -55,7 +55,9 @@ where
         .attempts()
         .iter()
         .find(|a| a.outcome() == TabOutcome::Renewed);
-    if confirmed.map(|a| a.at_ms()) != Some(auth_time_ms) {
+    // 勝者なしと `auth_time` なしを一致と読まない。
+    let want = confirmed.map(|a| a.at_ms());
+    if want.is_none() || want != auth_time_ms {
         return Err(format!("trial {trial}: auth_time differs"));
     }
     Ok(race)

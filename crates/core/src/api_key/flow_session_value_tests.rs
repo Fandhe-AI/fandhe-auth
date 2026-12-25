@@ -308,7 +308,10 @@ fn life29_a_reauthentication_attempt_does_not_widen_a_recovery_session() {
         let out = attempt_reauthentication(&sessions, &sent, REAUTH_AT);
         assert!(out == Err(SessionReauthError::Invalid), "{op:?}: refused");
         let after = authentication_of(&sessions, &sent, NOW).auth_time_ms();
-        assert!(before < REAUTH_AT && after == before, "{op:?}: auth_time");
+        assert!(
+            before.is_some_and(|t| t < REAUTH_AT) && after == before,
+            "{op:?}: auth_time"
+        );
         let scope = authentication_of(&sessions, &sent, NOW).scope();
         assert!(
             scope == Some(SessionScope::RecoveryPasskeyRegistration),
@@ -329,7 +332,7 @@ fn life29_control_a_standard_session_is_reauthenticated_and_operates() {
         assert!(out.is_ok(), "{op:?}: reauthentication");
         let after = authentication_of(&sessions, &sent, NOW).auth_time_ms();
         assert!(
-            before < REAUTH_AT && after == REAUTH_AT,
+            before.is_some_and(|t| t < REAUTH_AT) && after == Some(REAUTH_AT),
             "{op:?}: auth_time"
         );
         let out = keys.call(op, &sessions, &sent, &FixedRng::new(11));

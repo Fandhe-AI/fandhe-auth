@@ -26,6 +26,7 @@ use crate::host_authorizer::{
     authorize_admin_action,
 };
 use crate::ports::{Rng, RngError};
+use crate::reauth_gate::require_fresh;
 
 /// 外向きの拒否。理由によらず同じ表示で、分類は [`Self::reason`] でだけ取り出す（crate 内）。
 #[derive(Clone, Copy)]
@@ -295,12 +296,9 @@ where
     K: AuthEventSink,
 {
     let now = req.now_ms;
-    let gate = async {
-        let holder = resolve_session(deps.sessions, req.presented, now).await?;
-        check_recent_auth(&holder, now, req.window)?;
-        Ok::<_, GateRefusal>(holder)
-    }
-    .await;
+    let gate = require_fresh(deps.sessions, req.presented, now, req.window)
+        .await
+        .map_err(GateRefusal::from);
     match gate {
         Ok(h) => revoke_in_store(deps.keys, deps.sink, h.into_principal(), &req.key_id, now).await,
         Err(e) => revoke_fail(deps.sink, e, &req.key_id, now).await,
