@@ -27,7 +27,7 @@ ok() { # <名前> <コマンド...>
 has() { ok "$1" grep -qF -- "$2" "${3:-${sa_out}}"; }
 lacks() { ok "$1" test -z "$(grep -F -- "$2" "${3:-${sa_out}}" || true)"; }
 
-# ---- 1: ci.yml の deps-audit の写しのずれと、scheduled.yml の形 ----
+# ---- 1: ci.yml の deps-audit と scheduled.yml のずれと、scheduled.yml の形 ----
 sa_job() { # <workflow> <ジョブ ID>: ジョブの本文（コメントの行は除く）
   awk -v id="  $2:" '$0 == id {on = 1; next} on && /^  [^ #]/ {on = 0} on && !/^ *#/ {print}' "$1"
 }
@@ -35,7 +35,7 @@ sa_job "${sa_ci}" deps-audit > "${work_dir}/ci-deps"
 sa_job "${sa_wf}" audit > "${work_dir}/wf-audit"
 sa_job "${sa_wf}" notify > "${work_dir}/wf-notify"
 ok "ci.yml deps-audit job is found" test -s "${work_dir}/ci-deps"
-# deps-audit の step の並びが変わったら、定期の側（導入のスクリプト・scheduled.yml）も見直す
+# deps-audit の step の並びが変わったら、定期の側（scheduled.yml）も見直す
 cat > "${work_dir}/steps.want" << 'WANT'
       - name: Fetch audit target (PR head / pushed commit)
       - name: Install pinned dependency audit tools
@@ -45,25 +45,38 @@ cat > "${work_dir}/steps.want" << 'WANT'
       - name: Run the 5 checks on both lockfiles without fetching (make audit-run)
 WANT
 ok "drift: the ci.yml deps-audit steps are the ones scheduled.yml follows" test "$(grep '^      - ' "${work_dir}/ci-deps")" = "$(cat "${work_dir}/steps.want")"
-grep -E '^          (deny_dir|deny_archive|audit_dir|audit_archive)=|^            "https://' "${work_dir}/ci-deps" | sed 's/^ *//' > "${work_dir}/assets"
-cat > "${work_dir}/assets.want" << 'WANT'
-deny_dir="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
-deny_archive="${deny_dir}.tar.gz"
-"https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${deny_archive}"
-audit_dir="cargo-audit-x86_64-unknown-linux-musl-v${CARGO_AUDIT_VERSION}"
-audit_archive="${audit_dir}.tgz"
-"https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv${CARGO_AUDIT_VERSION}/${audit_archive}"
+# 導入の手順は scripts/ の 1 か所だけに置く。2 つの workflow は同じスクリプトを呼び、独自の導入手順を持たない（#7550）
+sa_step() { # <ジョブの本文のファイル> <step の名前>: step の全文（コメントと空行は除く）
+  awk -v n="      - name: $2" '/^      - / {on = ($0 == n)} on && NF {print}' "$1"
+}
+cat > "${work_dir}/install.want" << 'WANT'
+      - name: Install pinned dependency audit tools
+        run: scripts/install-audit-tools.sh
 WANT
-ok "drift: the ci.yml tool assets are the ones the scripts copy" cmp -s "${work_dir}/assets" "${work_dir}/assets.want"
-# install-cargo-deny.sh は変数名だけ違う（deny_archive ではなく archive）
-sed 's/deny_archive/archive/g' "${work_dir}/assets.want" | head -3 > "${work_dir}/assets.deny"
-sed -n '4,6p' "${work_dir}/assets.want" > "${work_dir}/assets.audit"
-while IFS= read -r line; do
-  has "drift: install-cargo-deny.sh has the same asset line" "${line}" "${sa_scripts}/install-cargo-deny.sh"
-done < "${work_dir}/assets.deny"
-while IFS= read -r line; do
-  has "drift: install-audit-tools.sh has the same asset line" "${line}" "${sa_scripts}/install-audit-tools.sh"
-done < "${work_dir}/assets.audit"
+for f in ci-deps wf-audit; do
+  sa_step "${work_dir}/${f}" "Install pinned dependency audit tools" > "${work_dir}/install.got"
+  ok "shared install: the whole install step of ${f} only calls the shared script" cmp -s "${work_dir}/install.got" "${work_dir}/install.want"
+  ok "shared install: ${f} calls the shared script exactly once" test "$(grep -c 'install-audit-tools' "${work_dir}/${f}")" = "1"
+  ok "shared install: ${f} has no install steps of its own" test -z "$(grep -n -i -E 'curl|wget|sha256|tar +-?[xc]|unzip|install -|cargo[ -]+(\+[^ ]+ +)?(install|binstall)|gh (release|api)|releases/download|apt-get|GITHUB_PATH|deps-tools|lint-tools' "${work_dir}/${f}" || true)"
+done
+# 資産の名前は、導入のスクリプトの 1 本ずつにだけ現れる（ほかの workflow・スクリプトに 2 つ目の導入を作らない）
+for pair in "cargo-audit-x86_64:install-audit-tools.sh" 'cargo-deny-${CARGO_DENY_VERSION}:install-cargo-deny.sh'; do
+  ok "shared install: ${pair%%:*} appears only in ${pair#*:}" test "$(cd "${sa_scripts}/.." && grep -l -F -- "${pair%%:*}" .github/workflows/*.yml scripts/*.sh)" = "scripts/${pair#*:}"
+done
+# 導入の後に、PR の監査が道具の版を workflow の env と照合する step は残す。全文で照合し、失敗させない形・取得や導入を足した形を落とす
+cat > "${work_dir}/show.want" << 'WANT'
+      - name: Show tool versions
+        run: |
+          set -euo pipefail
+          actual_deny="$(cargo-deny --version)"
+          actual_audit="$(cargo-audit audit --version)"
+          [ "${actual_deny}" = "cargo-deny ${CARGO_DENY_VERSION}" ] || { echo "::error::${actual_deny} != cargo-deny ${CARGO_DENY_VERSION}"; exit 1; }
+          [ "${actual_audit}" = "cargo-audit-audit ${CARGO_AUDIT_VERSION}" ] || { echo "::error::${actual_audit} != cargo-audit-audit ${CARGO_AUDIT_VERSION}"; exit 1; }
+          echo "${actual_deny}"
+          echo "${actual_audit}"
+WANT
+sa_step "${work_dir}/ci-deps" "Show tool versions" > "${work_dir}/show.got"
+ok "shared install: the whole version check step of ci.yml is the expected one" cmp -s "${work_dir}/show.got" "${work_dir}/show.want"
 has "drift: ci.yml installs the toolchain with the same command" "        run: scripts/install-msrv.sh" "${work_dir}/ci-deps"
 has "drift: scheduled.yml installs the toolchain with the same command" "        run: scripts/install-msrv.sh" "${work_dir}/wf-audit"
 ok "drift: ci.yml runs make audit-fetch and audit-run" test "$(grep -c -E '^        run: make audit-(fetch|run)$' "${work_dir}/ci-deps")" = "2"
@@ -180,7 +193,7 @@ printf '#!/bin/sh\necho "cargo-audit-audit ${FAKE_AUDIT_VERSION:-%s}"\n' "${sa_a
 chmod +x "${it_assets}/${it_deny_dir}/cargo-deny" "${it_assets}/${it_audit_dir}/cargo-audit"
 (cd "${it_assets}" && tar -czf "${it_deny_dir}.tar.gz" "${it_deny_dir}" && tar -czf "${it_audit_dir}.tgz" "${it_audit_dir}")
 it_n=0
-# it_fx: 偽の curl は引数の全部を argv に、URL を urls に残す。偽の sha256sum は照合の行を sums に残し、FAKE_SUM_FAIL_AT 回目だけ失敗する
+# it_fx: 偽の curl は引数の全部を argv に、URL を urls に残す。偽の sha256sum は照合の行を sums に残し、引数が -c - でないか FAKE_SUM_FAIL_AT 回目は失敗する
 it_fx() {
   it_n=$((it_n + 1))
   it_root="${work_dir}/it-${it_n}"
@@ -204,6 +217,7 @@ FAKE
 #!/bin/sh
 read -r line
 echo "\$line" >> "${it_root}/sums"
+[ "\$*" = "-c -" ] || exit 1
 [ "\$(grep -c . "${it_root}/sums")" != "\${FAKE_SUM_FAIL_AT:-0}" ]
 FAKE
   chmod +x "${it_root}/bin/curl" "${it_root}/bin/sha256sum"

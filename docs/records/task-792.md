@@ -1,7 +1,7 @@
 # TASK-792 署名鍵の部品の依存の検査と、外部 IdP の JWT の拒否の記録
 
-`TASK-792` の記録の置き場。根拠は `SIGN-62`・`SIGN-63`（どちらも検討中）。6 段のうち、今は 2/6（#5342）・3/6（#5343）・4/6（#5344）の節がある。
-5/6・6/6（#5345・#5346）は各 Issue でこのファイルに節を足す。
+`TASK-792` の記録の置き場。根拠は `SIGN-62`・`SIGN-63`（どちらも検討中）。6 段のうち、2/6（#5342）〜6/6（#5346）の節がある。
+1/6（#5341）の内容は契約の文書 `docs/rules/makefile/sign-deps-contract.md` にある。
 
 この文書は時点の記録で、規則の正本ではない。判定・「確定」への変更・例外の承認は人が行う（`ACPT-7`）。
 `LIB-15` の判定の記録にも、置き場の移し替えの確認（`D-2026-12-03-20` の (4)(c)(i)）の記録にも当たらない。
@@ -228,5 +228,194 @@ spec の本文は転記せず ID で引く。
 | 負の試験が合格する | 4 章の順 1（受理 0 件） |
 | 拒否の理由が揃っている | 3 章（84 件とも `iss_mismatch`） |
 | `SIGN-63` に沿う | (a) だけ。(b)・(c) は 5 章の残り |
+
+判定: （空。人が記入する）
+
+## 5/6 拒否の経路にログと秘密が漏れないことの確認（#5345）
+
+### 1. 目的と範囲
+
+- 4/6 の拒否の経路から、トークンとその各部、外部の `iss`、設定の `iss`・`aud`、`kid` が外へ出ないことを確かめる。
+  根拠は `SIGN-63`（検討中）の (a)、`SECR-11`・`SECR-23`・`AAUD-30`・`AAUD-31`。
+- 本番のコードは変えていない。試験は `crates/core/src/jws_verify/external_iss_leak_tests.rs`。
+  走査は `external_login/secrecy_scan.rs` を使い、試験専用のまま crate 内の別 module から使えるようにした。
+
+### 2. 基準
+
+- 実行した日: 2026-12-24。
+- base: `origin/main` の `cdc7d158`。
+- spec の pin: `09d2bfa4d161b2d82420658d1116a418ca07e9a9`。
+- ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)。
+
+### 3. 試験の内容と判断
+
+`core` はログも HTTP 応答も持たないので、受け入れ条件は次のように読んだ（Claude の案で、決定ではない）。
+
+| 条件 | この段の確かめ方 |
+|---|---|
+| ログの走査が 0 件 | 組込み先が戻り値をそのまま書くログの代役〔モック〕の走査と、検証部の本番ソースに出力の語が無いこと |
+| 誤り応答に内部の状態がない | 組込み先へ返せる材料（`reason()`）が固定値であること。応答そのものは組込み先が作る（`LIB-1`） |
+
+- 代役の行は、`reason()` と、拒否・署名の段の印の `{:?}`・`{:#?}`。84 件の全行を、件ごとの登録簿
+  （トークン全体・復号したヘッダとペイロード・署名部・外部の `iss`・設定の `iss`・`aud`・`kid`）で走査して 0 件。
+- 応答の材料は全件 `iss_mismatch`、拒否の `Debug` は `IssMismatch`。署名の段の印の `Debug` は種別 × 方式で決まり、
+  外部の `iss` の行に依らない。ES256 の鍵と署名を作り直しても同じ（RS256 の合成の鍵・署名と `kid` は固定値）。理由が区分ごとに違うことは `SIGN-5` のとおりで、変えていない。
+- ソースの走査の試験は、本番ソースを取り込むので `#[cfg(test)]` の範囲（`mod source_scan`）に置く。
+- 走査は `jws_verify.rs`・`signature_stage.rs`・`claims_stage.rs`・`claim_sets.rs`・`claim_sets/logout.rs`・`org_id_policy.rs` と、
+  バイト列を渡す先の `dpop/base64url.rs`・`dpop/json_shape.rs`・`dpop/claims.rs` が対象。
+  行頭の `#[cfg(test)]` の付く項目とコメント行を除く。項目の終わりを字面で決められない形は失敗にする。
+  本番の子モジュール（可視性の指定は問わない）が対象の一覧に無いと失敗する。
+- 走査の検出力は、同じ登録簿で漏れる形（トークンの文字列・バイト列、ヘッダ・ペイロード・署名部、各識別子を入れた文言）を試験の中だけで作って確かめる（`AAUD-31`）。
+
+### 4. 実行したコマンドと結果
+
+| 順 | コマンド | 終了コード・結果 |
+|---|---|---|
+| 1 | `cargo test -p fandhe-auth-core --locked external_iss` | 0。10 件合格 |
+| 2 | 順 1 で署名の段の印の `Debug` にペイロードの部を足した場合（戻した） | 101。ログの代役の試験と固定値の試験が失敗 |
+| 3 | 順 1 で `claims_stage.rs` に `eprintln!` を足した場合（戻した） | 101。ソースの走査の試験が失敗 |
+| 4 | `cargo test -p fandhe-auth-core --locked jws_verify` | 0。175 件合格、失敗 0 |
+| 5 | `cargo test -p fandhe-auth-core --locked external_login` | 0。232 件合格、失敗 0 |
+| 6 | `make lint`・`make build`・`make test`・`make check` | いずれも 0 |
+| 7 | `make secret-scan` | 0。検出 0 件 |
+| 8 | `make html-scan` | make は 2（走査の script は 1 = 違反あり）。違反 254 件で base `cdc7d158` と同じ件数。この段のファイルは参考の警告（`T:`）だけで、合否に入らない |
+| 9 | 順 1 で `dpop/json_shape.rs` に `eprintln!` を足した場合（戻した） | 101。ソースの走査の試験が失敗 |
+
+### 5. 限界と残り
+
+- ログの代役は〔モック〕で、`tracing`・`log` の実経路と実環境のログ・ダンプは見ていない。RS256 は合成の署名と既知の組の口〔モック〕。
+- 署名部は base64url の文字列として照合し、復号したバイト列の形では照合していない。
+- ソースの走査は字句だけで、`panic!`・`expect` の文言や、一覧の外の出力の手段は見えない。
+  一覧のファイルが `use` する先は自動では辿らない。
+- 復号した JSON を文字列の `Debug` で出すと引用符がエスケープされ、ヘッダとペイロードの生の形には一致しない。
+- 値の一部だけの漏れは走査では拾えず、面が固定値であることで見ている。
+- `SIGN-63` の (b)・(c) と `client` の薄い検証部は、この段で確かめていない。
+- `security-auditor` による監査はこの段の実装者からは呼べず、行っていない。実装者の自己確認だけである。
+- 合格は `SIGN-63`・`SECR-23` を確定にせず（`ACPT-7`）、人のレビュー（`TASK-83`）の代わりにもならない（`CG-2`）。
+
+### 6. 気づき（この段では直さない）
+
+- `VerifierConfig`・`VerifyIssuer`・`VerifyAudience` は `derive(Debug)` で、期待する `iss`・`aud` を印字する。
+  拒否の経路が返す値ではないので面に入れていない。変えるかは人が決める。
+- 3/6・4/6 の節が open と書いた #5294 は、この段を書いた時点で closed（前の節は書き換えない）。`SIGN-63` の (c) が満たされたかは確かめていない。
+
+### 7. 受け入れ条件との対応
+
+| 受け入れ条件（#5345） | 対応 |
+|---|---|
+| ログの走査の検出が 0 件 | 3 章の代役とソースの走査（4 章の順 1） |
+| 誤り応答に内部の状態がない | 3 章の固定値（本体が返す材料まで） |
+| 試験が合格する | 4 章の順 1・順 6 |
+
+判定: （空。人が記入する）
+
+## 6/6 検査と試験の使い方と全体の確認（#5346）
+
+### 1. 目的と範囲
+
+- 1/6〜5/6 で入れた検査と試験の使い方を文書にし、最新の base で全体を流した結果を記録する。コード・試験・scripts・CI は変えていない。
+
+### 2. 基準
+
+- 実行した日: 2026-12-24〜25。
+- base: `origin/main` の `d2fa54fd`。
+- spec の pin: `09d2bfa4d161b2d82420658d1116a418ca07e9a9`。
+- ツールの版: cargo 1.100.0 (3acc79c0c 2026-11-05)、rustc 1.100.0 (0ef1bc386 2026-11-09)。
+
+### 3. 検査と試験の使い方
+
+| 名前 | 確かめること・置き場 | 流し方（CI のジョブ） | 失敗の読み方 |
+|---|---|---|---|
+| 依存の検査 | `gate` の crate に HTTP の枠組みの依存が無い。`scripts/check-sign-deps.sh` | `make sign-deps`。`make lint` の末尾でも流れる（`lint`） | script の 1 は違反か自己試験の失敗、2 は検査不能。make 経由の失敗は make の終了コード 2 |
+| 検査の回帰 | 依存の検査の判定と `make lint` への結線。`scripts/hooks/test-hooks-36.sh` | `make test-hooks`（`test-hooks`） | `not ok` の行。cargo が無いとローカルは SKIP（合格に数えない） |
+| 外部の `iss` の試験 | 入力・拒否・漏れ。`crates/core/src/jws_verify/` の `external_iss_tests.rs`・`external_iss_rejection_tests.rs`・`external_iss_leak_tests.rs` | `cargo test -p fandhe-auth-core --locked external_iss`。`make test` にも入る（`build-test`） | 失敗した試験名。0 件の実行は合格にしない |
+
+直すときの入口は次のとおり。
+
+- 署名鍵の部品を移す・改名する、workspace の member を足す: 契約の文書と、script の `SENTINELS`・区分の表。
+- 外部の `iss` の形を足す: `external_iss_tests.rs` の表。
+- 検証部の本番ソースを足す: `external_iss_leak_tests.rs` の対象の一覧。
+
+### 4. 段と PR
+
+| 段 | Issue | PR |
+|---|---|---|
+| 1/6 依存の検査 | #5341 | #7667 |
+| 2/6 検査の結果 | #5342 | #7670 |
+| 3/6 試験の入力 | #5343 | #7720 |
+| 4/6 拒否の確認 | #5344 | #7735 |
+| 5/6 漏れの確認 | #5345 | #7803 |
+| 6/6 文書と全体の確認 | #5346 | この追記の PR |
+
+### 5. 行と証拠の対応
+
+| 行と範囲 | 証拠 |
+|---|---|
+| `SIGN-62`: 本体の依存に HTTP の枠組みが 0 件 | `make sign-deps` |
+| `SIGN-62`: 拡張点の中の DB・ネットワークへの接触の走査 | 証拠なし |
+| `SIGN-62`: 状態変更を鍵管理部だけが行う | 証拠なし |
+| `SIGN-63` (a): 自社の検証部が外部の `iss` の JWT を受理しない | 3 module の試験（RS256 は〔モック〕） |
+| `SIGN-63` (b): 自社の `iss` を外部ログイン Plugin へ提示 | 証拠なし。`plugin-oidc` の `PLG-9` の試験は自社の発行者の値を対象にしないので数えない |
+| `SIGN-63` (c): 設定の検査が拒否 | 証拠なし。`crates/core/src/auth_config*` に issuer の検査は見当たらない |
+
+### 6. 実行したコマンドと結果
+
+「全検査が通る」の対象は順 1〜7 とした（Claude の読みで、決定ではない）。
+
+| 順 | コマンド | 終了コード・結果 |
+|---|---|---|
+| 1 | `make sign-deps` | 0。自己試験 G1〜G8 合格、`gate` の 4 crate が各 0 件 |
+| 2 | `cargo test -p fandhe-auth-core --locked external_iss` | 0。passed 10 / failed 0 / ignored 0 |
+| 3 | `cargo test -p fandhe-auth-core --locked jws_verify` | 0。passed 175 / failed 0 / ignored 0 |
+| 4 | `make lint` | 0 |
+| 5 | `make build`・`make test` | いずれも 0。test は passed 6010 / failed 0 / ignored 276 |
+| 6 | `make test-hooks` | 0。passed 4401 / failed 0。`sign-deps` の 19 件は合格で、SKIP ではない |
+| 7 | `make check`・`make secret-scan`（この追記の後） | いずれも 0。`secret-scan` は検出 0 件 |
+
+合否の対象に入れないもの。
+
+| 順 | コマンド | 結果 |
+|---|---|---|
+| 8 | `make html-scan` | 合格していない。make は 2（script は 1 = 違反あり）、違反 259 件。この段は `crates/`・`scripts/` を変えていないので、この段による増加は無い。`make check` へ未結線のため対象から外した |
+
+順 8 の追跡先: `.claude/rules/verification.md` は `make check` への結線を #5802 とするが、#5802 はこの節を書いた日に closed で、`task-771-nojs-test-spec.md` の 12 章は結線していないと記録する。親の #5794（`TASK-771`）は open。受け先とするかは人が決める。
+
+順 1 の出力（全行）:
+
+```text
+[check-sign-deps.sh] selftest ok (G1-G8)
+[check-sign-deps.sh] scan fandhe-auth-core: 0
+[check-sign-deps.sh] scan fandhe-auth-db-tests: 0
+[check-sign-deps.sh] scan fandhe-auth-adapter-pg: 0
+[check-sign-deps.sh] scan fandhe-auth-minimal-host: 0
+[check-sign-deps.sh] ok: no HTTP framework dependency in signing key crates (SIGN-62)
+```
+
+### 7. 残りと関係する Issue
+
+次は関係しうるもので、受け先とするかは人が決める。状態はこの節を書いた日のもの。
+
+| 残り | Issue |
+|---|---|
+| `SIGN-63` の (b)、自社と外部の応答を区別する契約 | #5722・#5723・#5730（`TASK-740`。open） |
+| `SIGN-63` の (c) | #5297・#5300（`TASK-726`。open）。骨組みの #5294 は closed |
+| `SIGN-62` の呼び出しの走査 | #1187・#1188（`TASK-348`。open） |
+
+`client` の薄い検証部（4/6）、本番の署名の口と閉じている `TODO(#436)` の追跡先（2/6）は、前の節のとおり残る。
+`VerifierConfig`・`VerifyIssuer`・`VerifyAudience` の `derive(Debug)`（5/6 の節の 6 章）も残り、変えるかは人が決める。
+
+### 8. 限界
+
+- 合格は `SIGN-62`・`SIGN-63` を確定にせず（`ACPT-7`）、人のレビュー（`TASK-83`）の代わりにもならない（`CG-2`）。
+- ignored の試験は未検証。
+- `security-auditor` による監査はこの段の実装者からは呼べず、行っていない。実装者の自己確認だけである。
+
+### 9. 受け入れ条件との対応
+
+| 受け入れ条件（#5346） | 対応 |
+|---|---|
+| 文書がある | 3 章・5 章 |
+| 全検査が通る | 6 章の順 1〜7（順 8 は対象外） |
+| 結果の出力を記録している | 6 章 |
 
 判定: （空。人が記入する）

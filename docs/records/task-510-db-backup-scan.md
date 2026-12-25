@@ -54,3 +54,88 @@
 ### 範囲外（後の段）
 
 値の登録簿への収集（#1396）、DB 全体への走査の実行（#1397）、KEK・DB パスワードの検査（#1398）、バックアップ・リストア（#1399 以降）、Host の結線（`TASK-716`）。
+
+## 2/8: 運用の試験の秘密値を登録簿へ集める
+
+鍵の更新・復元・再起動・障害・監査を 1 つの認証 DB に順に流し、使った値を `TASK-500` の形式の登録簿へ追加する（`SECR-6`・`SECR-24`）。
+先に発行・消費・失効の流れ（`common/storage_dump.rs` の `run_all`。段は `task504-storage-run`）を流し、同じ登録簿へ足す。
+駆動部は `crates/adapter-pg/tests/common/ops_run.rs`、部品は `ops_registry.rs`、試験は `tests/ops_registry_pg.rs`（名前と置き場は仮称。`LIB-15`）。
+実経路の値は使う前に登録する（DB のパスワードは生成済みのものを登録する）。どれかの段で実経路の値が 0 件なら失敗にする。
+
+### 段と種類
+
+実経路は参照実装の操作や接続に実際に使う値、代役は試験が作って登録するだけの値。
+
+| 段 | 流す操作 | 実経路の種類 | 代役の種類 |
+| --- | --- | --- | --- |
+| `ops-setup` | 起動・接続 | DB のパスワード | なし |
+| `ops-key-update` | 署名鍵の有効な kid を 3 回切り替え、その都度コードの交換 | セッション・認可コード・refresh | 署名鍵の PKCS#8 とスカラー（3 世代）。KEK・クライアントの秘密鍵と secret・HMAC 鍵・サービス間の共有値（各 2 世代） |
+| `ops-restore` | 写しの時点へ DB を戻し、鍵を切り替えて発行を再開 | refresh（写しの前・写しの後で DB から消える分・復元後） | 復元後の署名鍵 |
+| `ops-restart` | 発行した子プロセスを SIGTERM・SIGKILL で止め、その都度新しい子で発行 | セッション・認可コード・refresh | なし |
+| `ops-fault` | DB への経路を遮断して交換を失敗させ、解除後に同じ値で成功 | 同上 | なし |
+| `ops-audit` | 発行と監査の追記 | refresh | なし |
+
+### 代用と欠け
+
+- **復元は代用**: 実際の復元の手順はまだ無い（バックアップ・リストアは #1399 以降）。`CREATE DATABASE … TEMPLATE` の写しへ差し替えるだけで、`pg_dump`・`pg_restore` による復元ではない。
+- **代役**: 署名鍵の DB の行は kid と方式だけで、鍵の材料を使う経路は無い。KEK などを作る・使うコードも無い。代役は走査の針になるだけで、保管や包みの経路を確かめたことにならない。
+- **再起動の対象**: DB へ接続する子プロセスだけ。DB のコンテナは tmpfs なので止めない。Host の再起動は `TASK-716`。
+- **登録しない種類**: device code・確認コード・合成の passkey の鍵・アクセストークン・client assertion。この流れに発行の経路が無い。
+
+### 流したコマンドと結果（ローカル。Docker の試験は CI の対象外）
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test ops_registry_pg` | 7 件通過 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test ops_registry_pg -- --ignored` | 2 件通過（うち 1 件は子プロセスの入口） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_sigkill_pg --test issuance_sigterm_pg --test storage_dump_pg -- --ignored` | 7 件通過 |
+| `make lint`・`make build`・`make test`・`make secret-scan`・`make ops-impl` | 終了コード 0 |
+| `make check` の中身（`scripts/check.sh` の各検査を 1 つずつ） | いずれも終了コード 0 |
+
+検出力の確認: 障害の段の登録だけを一時的に外すと、Docker の試験が「`ops-fault` の段が欠け」で失敗した（確認後に戻した）。
+
+### 限界と人の確認が要る点
+
+- 登録簿のファイルは往復の確認の後に消す。強制終了では残りうる。
+- ダンプとの一致の判定はこの段ではしない（#1397）。
+- 既存の運用系の試験（SIGTERM・SIGKILL の発行停止、監査など）には結線していないので、それらの実行時の値は登録簿に入らない。#1396 の「各試験の後に」を、代表の流れを駆動部で流すことと読んでよいか（人）。
+- 復元の代用の可否と #1399 の後の差し替え、代役を登録簿に入れる扱い、登録しない種類を欠けとして残すこと（人）。
+- 受入基準の充足の判定（人。`ACPT-7`）。結果は参照実装での〔仮想〕で、`SECR-6`・`SECR-24` の確定にも組込み先の合格にも数えない。
+
+## 3/8: 運用の試験の後の DB 全体に走査を流す
+
+2/8 の駆動部で集めた登録簿の全件を、同じ試験の後の DB 全体（範囲は 1/8 の定義）のダンプに掛け、一致 0 件を自動試験で判定する（`SECR-6`。#1397）。
+試験は `tests/ops_registry_pg.rs`、部品は `common/ops_registry.rs` の `scan_ops_dump`・`is_clean`（名前と置き場は仮称。`LIB-15`）。
+ダンプは停止の前に `plain_dump()` で 1 回だけ取り、取得の失敗は試験の失敗にする。
+
+### 使った道具と判定
+
+- `TASK-500` の `checked_scan` と標準の対照 `builtin_control`。走査の照合と符号化は自作しない（検知の対照で足す行は試験の補助で符号化する）。
+- 合格の条件: 対照が通る・針が 1 件以上・非空のダンプの全バイトを読む・検査不能 0・生／base64／base64url／16 進の各形が 0・細目・改行除去・JWT・合計が 0・終了コード 0。段の欠けと空のダンプは検査不能。
+- 0 件が空振りでないことの対照:
+  - 実経路の値（セッション・認可コード・refresh）の SHA-256（`bytea` の 16 進）が、段ごとに `ops-key-update` 9・`ops-restore` 4（巻き戻しで消える 2 件を除く）・`ops-restart` 12・`ops-fault` 3・`ops-audit` 2 件、ダンプにある。
+  - 実ダンプの写しに実経路の refresh 1 件を 4 形で 1 行ずつ足すと、形ごとに検知される。
+
+### 実測（ローカルの 1 回。針の数とバイト数は実行ごとに変わる）
+
+- 針 121,415、走査 1,575,094 バイト（ダンプの長さと同じ）、段 7、面は `db-dump` 1。
+- `Raw` 0・`Base64` 0・`Base64Url` 0・`Hex` 0、細目 0・改行除去 0・JWT 0・検査不能 0、終了コード 0。
+- 運用の段の登録の件数（実経路 / 代役）: `ops-setup` 1/0、`ops-key-update` 9/16、`ops-restore` 6/2、`ops-restart` 12/0、`ops-fault` 3/0、`ops-audit` 2/0。ほかに先に流す `task504-storage-run` の段の値を含む。
+
+### 流したコマンドと結果（ローカル。Docker の試験は CI の対象外）
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test ops_registry_pg` | 10 件通過 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test ops_registry_pg -- --ignored --nocapture` | 2 件通過（うち 1 件は子プロセスの入口） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test storage_dump_pg --test db_dump_surface_pg -- --ignored` | 通過 |
+| `make lint`・`make build`・`make test`・`make check`・`make secret-scan`・`make ops-impl` | 終了コード 0 |
+
+検出力の確認: `ops-audit` の段の値 1 件を DB の一時の表に平文で入れる変更を一時的に加えると、Docker の試験は `Raw` 1 件・終了コード 1 で失敗した（確認後に戻した）。
+
+### 限界と人の確認が要る点
+
+- KEK・署名鍵・クライアントの鍵と secret・HMAC 鍵・サービス間の共有値は代役で、DB に渡していない。この 0 件は当然の結果で、保管の経路の確認ではない。
+- 復元は DB の写しによる代用。device code・確認コード・合成の passkey の鍵・アクセストークン・client assertion は登録しておらず未確認。
+- KEK と DB のパスワードの専用の検査（#1398）と、バックアップ・リストア（#1399 以降）はこの段に含まない。
+- 参照実装での〔仮想〕の結果で、`SECR-6` の確定の範囲を広げない。受入基準の充足の判定は人が行う（`ACPT-7`・`CG-2`）。

@@ -48,6 +48,26 @@ impl Rng for FailingRng {
 
 pub(crate) const EXPIRY: i64 = 10_000;
 
+/// 期限の試験で使うセッションの作成時刻。
+pub(super) const CREATED_AT: i64 = 1_700_000_000_000;
+
+/// 期限からの差（ミリ秒）。負だけが有効。
+pub(super) const OFFSETS: [i64; 5] = [-1_000, -1, 0, 1, 1_000];
+
+/// `expiry` の前後の照会で受理された差と、期待した本人の受理でも `Invalid` でもない件数。
+pub(super) fn probe(model: &Model, value: &SecretString, expiry: i64) -> (Vec<i64>, usize) {
+    let mut accepted = Vec::new();
+    let mut unexpected = 0;
+    for offset in OFFSETS {
+        match authenticated_at(model, value, expiry + offset) {
+            Ok(principal) if principal == person(1) => accepted.push(offset),
+            Err(SessionAuthError::Invalid) => {}
+            _ => unexpected += 1,
+        }
+    }
+    (accepted, unexpected)
+}
+
 /// 本番の検査（`from_config`）を通した長さ。
 pub(crate) fn lifetime_of_ms(millis: u64) -> SessionAbsoluteLifetime {
     let config = AuthConfig::new().with_session_absolute_lifetime(Duration::from_millis(millis));
@@ -103,6 +123,15 @@ pub(super) enum Call {
 
 const ROTATE: Call = Call::Rotate([ChangeKind::Issuance, ChangeKind::Revocation]);
 
+/// 照会の期限の判定を崩す陰性対照。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExpiryFlaw {
+    /// 期限ちょうどを有効と読む。
+    Inclusive,
+    /// 期限を見ない。
+    Ignored,
+}
+
 #[derive(Default)]
 pub(crate) struct Model {
     rows: Mutex<Vec<Row>>,
@@ -122,6 +151,10 @@ pub(crate) struct Model {
     reads_recovery_as_standard: bool,
     /// 再認証の記録で復旧のスコープを通常に書き換える（再認証の陰性対照）。
     widens_on_reauthentication: bool,
+    /// 照会の期限の判定を崩す（境界の試験の陰性対照）。
+    expiry_flaw: Option<ExpiryFlaw>,
+    /// 再認証の時刻を期限の起点にし直す（期限が延びないことの陰性対照）。
+    restarts_expiry_on_reauth_ms: Option<i64>,
 }
 
 impl Model {
@@ -174,6 +207,29 @@ impl Model {
         }
     }
 
+    pub(super) fn with_expiry_flaw(flaw: ExpiryFlaw) -> Self {
+        Self {
+            expiry_flaw: Some(flaw),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn restarting_expiry_on_reauth(lifetime_ms: i64) -> Self {
+        Self {
+            restarts_expiry_on_reauth_ms: Some(lifetime_ms),
+            ..Self::default()
+        }
+    }
+
+    /// 照会が行を通すか。どの陰性対照でも失効済みの行は通さない。
+    fn answers(&self, r: &Row, now_ms: i64) -> bool {
+        match self.expiry_flaw {
+            None => r.live(now_ms),
+            Some(ExpiryFlaw::Inclusive) => !r.revoked && now_ms <= r.expires_at_ms,
+            Some(ExpiryFlaw::Ignored) => !r.revoked,
+        }
+    }
+
     /// ほかの陰性対照に失効の無視を重ねる。
     pub(crate) fn also_ignoring_revocation(mut self) -> Self {
         self.ignores_revocation = true;
@@ -211,11 +267,18 @@ impl Model {
     }
 
     /// `value` の行の絶対期限（試験の読み出し）。
-    fn expiry_of(&self, value: &SecretString) -> i64 {
+    pub(super) fn expiry_of(&self, value: &SecretString) -> i64 {
         let id = Self::presented_row(&presented(value));
         let rows = self.rows.lock().unwrap();
         let row = rows.iter().find(|r| r.id.expose() == id.expose());
         row.expect("row").expires_at_ms
+    }
+
+    /// 全ての行の期限を `delta_ms` ずらす（設定の変更を既存の行に当てる保存先の陰性対照）。
+    pub(super) fn shift_expiries(&self, delta_ms: i64) {
+        for r in self.rows.lock().unwrap().iter_mut() {
+            r.expires_at_ms += delta_ms;
+        }
     }
 
     /// 行の系譜 ID（行の順）。行数の確認にも使う。
@@ -360,6 +423,9 @@ impl SessionStore for Model {
             (None, Some(i)) => {
                 let previous = std::mem::replace(&mut rows[i].id, new);
                 rows[i].auth_time_ms = rows[i].auth_time_ms.max(renewal.at_ms());
+                if let Some(ms) = self.restarts_expiry_on_reauth_ms {
+                    rows[i].expires_at_ms = renewal.at_ms() + ms;
+                }
                 if self.adds_row_on_renewal {
                     let extra = Row {
                         id: old,
@@ -402,7 +468,7 @@ impl SessionStore for Model {
             .lock()
             .unwrap()
             .iter()
-            .find(|r| r.id.expose() == id.expose() && r.live(now_ms))
+            .find(|r| r.id.expose() == id.expose() && self.answers(r, now_ms))
             .map(|r| AuthenticatedSession::new(r.id.clone(), r.principal.clone()));
         ready(Ok(found))
     }
@@ -429,7 +495,7 @@ impl SessionStore for Model {
         ready(Err(StoreError::Unknown))
     }
 
-    // 有効な行の `auth_time` だけを大きい方へ進める。期限・値は変えず、スコープは陰性対照の指定時だけ変える。
+    // 有効な行の `auth_time` だけを大きい方へ進める。値は変えず、期限とスコープは陰性対照の指定時だけ変える。
     fn record_session_reauthentication(
         &self,
         reauthentication: Recorded<SessionReauthentication>,
@@ -444,6 +510,9 @@ impl SessionStore for Model {
         }) {
             Some(r) => {
                 r.auth_time_ms = r.auth_time_ms.max(a.at_ms());
+                if let Some(ms) = self.restarts_expiry_on_reauth_ms {
+                    r.expires_at_ms = a.at_ms() + ms;
+                }
                 if self.widens_on_reauthentication
                     && r.scope == Some(SessionScope::RecoveryPasskeyRegistration)
                 {

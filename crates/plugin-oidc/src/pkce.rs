@@ -38,14 +38,19 @@ impl CodeChallenge {
     }
 }
 
+/// `code_verifier` が RFC 7636 の 4.1 の形（unreserved の 43〜128 文字）なら `true`。
+pub(crate) fn is_code_verifier_shape(verifier: &[u8]) -> bool {
+    let unreserved = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
+    (43..=128).contains(&verifier.len()) && verifier.iter().all(unreserved)
+}
+
 /// `verifier` の `S256` の `code_challenge`（RFC 7636 の 4.2）。形が違えば口を呼ばずに拒否する。
 pub(crate) fn code_challenge(
     verifier: &SecretString,
     sha256: &dyn Sha256Port,
 ) -> Result<CodeChallenge, InvalidCodeVerifier> {
     let verifier = verifier.expose().as_bytes();
-    let unreserved = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~');
-    if !(43..=128).contains(&verifier.len()) || !verifier.iter().all(unreserved) {
+    if !is_code_verifier_shape(verifier) {
         return Err(InvalidCodeVerifier);
     }
     Ok(CodeChallenge(base64url::encode(&sha256.digest(verifier))))

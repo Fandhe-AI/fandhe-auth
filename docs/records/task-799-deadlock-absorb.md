@@ -178,3 +178,127 @@ summary shape=mutant trials=20 deadlock_detected_total=1181 trials_with_errors=2
 - `AUDB-82` の規模（PostgreSQL 10 回・メモリ 3 回、各 100 試行）での実行、メモリの実装、`AUDB-81` の形での返却は含まない。
 - 上限超過（4/6）・材料のまとめ（5/6）・利用者の記録（6/6）は含まない。
 - 参照実装の結果は `AUDB-82` の確定にも組込み先の合格にも数えない（`ACPT-7`）。
+
+## 4/6 上限を超えたときの扱い
+
+`AUDB-82` の操作 (3) の分。上限を超えたときの挙動の分類で、`ADB-11` の合格の条件ではない。2/6・3/6 の「上限超過 0 件」は変えず、誤りの許容値も置かない（`Q-2026-11-02-7` の (c)）。
+
+### 形と条件
+
+- 試験: `crates/adapter-pg/tests/refresh_retry_exhausted_pg.rs`（Docker）と `crates/adapter-pg/src/retry.rs` の単体試験（Docker 不要。`audb82_*`）。
+- コマンド: `cargo test -p fandhe-auth-adapter-pg --locked --test refresh_retry_exhausted_pg -- --ignored --nocapture`、`cargo test -p fandhe-auth-adapter-pg --locked --lib retry`。
+- 対象は試験専用の直す前の形（`AbsorbingPreFixStore`）で、今の参照実装 `PgTokenStore` ではない。この形は失効の記録と通知を書かないので、それらの巻き戻しは確かめていない。
+- 失敗は試験ファイルの DDL（trigger）で注入する。`40P01` は実際のデッドロックではなく、`pg_stat_database.deadlocks` は数えない。
+- 条件（試験の値。要件の値ではない。`AUDB-23`）: 総数の上限 3、間隔 1 ms、全体の待ちの上限 60 秒。
+- 注入点は、旧い値の消費・新しい値の保存の後・commit の時点・再利用の系列の失効の 4 つ。コードの組は `40P01`・`40001`・交互の 3 つ。
+
+### 合否に使う項目と記録だけの項目
+
+- 上限を超える 12 ケース: 戻り値が `StoreError::Retryable`、試行が上限と一致、上限超過が 1 件増、注入が上限の回数だけ当たる、保存が呼び出しの前と同じ。注入を外した同じ提示で解ける。
+- 失敗の理由: 12 ケースの誤りの `Debug`・`Display` が 1 種類で、注入した SQLSTATE と文言を含まない。
+- 対照: 失敗が上限より 1 回少なければ成功する。`P0001` は 1 回で `Unknown` で止まる。
+- 単体: 原因（`55P03`・`25P02`・混在を含む）・代わりの誤り・上限の値によらず同じ誤りになる。最後の試行が対象外の失敗なら、その誤りのまま返る。
+- 記録だけ: 件数・設定値。
+
+「失敗の理由が一様」は、「再試行の対象の失敗で上限に達した呼び出しは、原因・位置・回数によらず同じ誤りを返す」と読んだ。これは Claude の読みで、決定ではない。対象外の失敗（`Unknown`・`Rejected`）を `Retryable` に畳む意味ではない（`AUDB-28`・`AUDB-30`）。
+
+### 実行の結果（事実。合否の判定ではない）
+
+実行日 2026-12-24。Docker の試験は 3 回とも終了コード 0、1 passed（上限を超える 12 ケース、理由 1 種類、全 20 ケース）。
+
+- レビューの指摘で試験の値の持ち方（生成の直後から `SecretString`）とラベルを直した後も、Docker の試験を 3 回流し直し、3 回とも終了コード 0、1 passed。
+- 判定が空振りしないことの手元の確認（コミットしない一時的な変更。上限到達の戻り値を `Unknown` にする）: Docker の試験は最初の上限超過のケースで失敗し、単体試験は `audb82_exhausted_reason_is_uniform` を含む 5 件が失敗した。戻した後、本番側の行の差分は無い。
+
+### 残り（4/6 の時点）
+
+- 変異と対照の負荷に直す前の形を使ってよいかは未決のまま（決める人は利用者）。
+- `AUDB-82` の規模での実行、メモリの実装、`AUDB-81` の形での返却、`PgTokenStore` への再試行の結線は含まない。
+- 材料のまとめ（5/6）・利用者の記録（6/6）は含まない。
+- 参照実装の結果は `AUDB-82` の確定にも組込み先の合格にも数えない（`ACPT-7`）。
+
+## 5/6 結果と記録の材料
+
+読む人は 6/6 の利用者。整理の仕方は Claude の読みで、決定ではない。「人が記入」の欄は人だけが書く。
+`AUDB-82` は検討中のままで、参照実装の結果は確定にも組込み先の合格にも数えない（`ACPT-7`）。
+
+### 流し直した結果
+
+実行日 2026-12-25。コードは `origin/main` の 9d1ff814。PostgreSQL 17.12（Docker）・論理 CPU 10。
+回数は流す前に各 1 回と固定した。1 分の load average は約 17〜25（観測しただけで、結果との関係は確かめていない）。
+R1〜R4 は `cargo test -p fandhe-auth-adapter-pg --locked --test <名前> -- --ignored --nocapture`。
+
+| # | 対象 | 終了コード | passed / failed |
+| --- | --- | --- | --- |
+| R1 | `refresh_deadlock_absorb_pg` | 0 | 1 / 0 |
+| R2 | `refresh_deadlock_surfaced_pg` | 0 | 1 / 0 |
+| R3 | `refresh_retry_exhausted_pg` | 0 | 1 / 0 |
+| R4 | `refresh_deadlock_absorb_repro_pg` | 101 | 0 / 1 |
+| R5 | `cargo test -p fandhe-auth-adapter-pg --locked --lib retry` | 0 | 51 / 0 |
+| R6 | `cargo test -p fandhe-auth-db-tests --locked --test refresh_concurrent_frame` | 0 | 24 / 0 |
+
+R4 は 64 並列の `40P01` が 0 件で、負荷の前提を満たさなかった。検証できなかった実行で、契約の合格とも不合格とも読まない（`AUDB-6`）。流し直していない。
+
+出力の引用（行を選んで引き、行の中は変えていない）:
+
+```
+R1 refresh-deadlock-absorb summary parallel=64 trials=20 deadlock_detected_total=181 restarted_calls=181
+R1 refresh-deadlock-absorb summary parallel=2 trials=5 deadlock_detected_total=0 restarted_calls=0
+R1 refresh-deadlock-absorb pg_stat_deadlocks_delta=Some(181) counted_64=181 counted_2=0 load_elapsed_ms=19709
+R2 refresh-deadlock-surfaced shape=mutant trial=2 deadlock_detected=23 serialization_failure=0 other_db_error=0 non_db_error=0 rotated=1 reuse_detected=40 rejected=0 failed=23 verdict=parallel 64 trial 2: rejected or failed outcome elapsed_ms=353
+R2 refresh-deadlock-surfaced summary shape=mutant trials=20 deadlock_detected_total=301 trials_rejected_with_errors=9 one_success_with_errors=9
+R2 refresh-deadlock-surfaced summary shape=control trials=20 deadlock_detected_total=438 restarted_calls=438
+R3 refresh-retry-exhausted conditions max_attempts=3 retry_interval_ms=1
+R3 refresh-retry-exhausted exhausted_cases=12 distinct_reasons=1
+R3 refresh-retry-exhausted summary cases=20
+R4 refresh-deadlock-absorb-repro summary parallel=64 trials=5 deadlock_detected_total=0 trials_without_deadlock=5
+R4 test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.11s
+```
+
+（行頭の `R1`〜`R4` はこの節で付けた番号。）
+
+### 期待ごとの対応
+
+| `AUDB-82` の操作と期待 | 示せたこと（上の範囲で） | 示せていないこと | 根拠 | 判定（人が記入） |
+| --- | --- | --- | --- | --- |
+| (1) 吸収 | 全試行で呼び出し側の拒否・失敗 0 件、成功ちょうど 1 件、上限超過 0 件（64 並列 20 試行・2 並列 5 試行） | 規模の実行、メモリの実装、固定した形での再試行 | 2/6、R1（`audb82_internal_retry_absorbs_40p01`）、R2 の対照 | |
+| (2) 誤りを返す変異 | 成功 1 件でも誤りが返った試行は不合格。R2 では 20 試行中 9 試行が該当（残りは `40P01` 0 件） | 規模の実行、メモリの実装（R6 は偽の store） | 3/6、R2（`audb82_surfaced_40p01_is_rejected`）、R6（`one_surfaced_error_with_exactly_one_rotation_is_rejected`） | |
+| (3) 上限超過の戻り値（合格の条件ではなく挙動の分類） | 注入した 12 ケースで `Retryable`、理由 1 種類、保存は呼び出し前と同じ | 実際のデッドロックでの上限超過、失効の記録と通知の巻き戻し | 4/6、R3（`audb82_retry_limit_returns_uniform_retryable`）、R5（`audb82_*`） | |
+
+誤りを返すことを期待として許さない扱い（`Q-2026-11-02-7` の (c)）は `D-2026-11-04-4` で決定済み。(1)(2) の試験は呼び出し側の誤りの許容値を置いていない。
+
+### 示せていないこと・限界
+
+- `AUDB-82` の規模（PostgreSQL 10 回・メモリ 3 回、各 100 試行）での実行と、メモリの実装での実行をしていない。
+- 内部の再試行の件数と種類を `AUDB-81` の形で道具へ返す部分が無い。
+- 負荷は試験の中だけの直す前の形で、`PgTokenStore` に再試行は結線していない。固定した形では `40P01` が出ていない（`TASK-595` の記録）。
+- 1/6・3/6 の試験は負荷の前提が満たされず失敗する実行がある（1/6 は 2/6 の節と R4、3/6 はレビューでの再実行）。
+- 4/6 の `40P01` は trigger の注入で、実際のデッドロックではない。
+- これらの Docker の試験は CI で流れない（`make it-db-ci` は対象外）。CI の合格を根拠にしない。
+- `deadlock_timeout`・再試行の上限・間隔・試行回数は試験の値で、要件の値でも薦める値でもない（`AUDB-23`）。
+- 内部の再試行の実装の置き場は組込み先の予定だが、受け先の行を人が確かめて記録するまで今の行の要求が有効（`D-2026-12-03-20` の (4)(c)(i)）。
+
+### 人が決めること
+
+| 番号 | 問い | 前段の案（出どころ） | 答え（人が記入） |
+| --- | --- | --- | --- |
+| 1 | 吸収の試験の負荷に直す前の形を使ってよいか、別の負荷を作るか | 暫定で使用。Claude の案で、承認は得ていない（2/6・3/6） | |
+| 2 | 規模の実行とメモリの実装での実行を、いつ・どこで行うか | 無し | |
+| 3 | `AUDB-81` の形での返却をどこで扱うか | 無し | |
+| 4 | 1/6 の試行回数（5）と、負荷の前提で落ちる実行の扱い | 無し | |
+| 5 | 「失敗の理由が一様」の読みはこれでよいか | 4/6 の Claude の読み | |
+| 6 | 吸収の試験を CI の DB ジョブへ結線するか（`crates/it-harness/tests/db_job_frame.rs` の `TODO(TASK-799)` の扱いを含む） | 無し | |
+| 7 | 試験名・型名・定数名（仮称）の確定 | 無し | |
+
+### 6/6 の記入欄（人が記入）
+
+| 項目 | 記入 |
+| --- | --- |
+| 確認した人 | |
+| 日付 | |
+| 対象の commit | |
+| 誤りを返すことを期待として許さない扱いの確認 | |
+| 残す条件 | |
+
+### この段の境界
+
+判定、`AUDB-82` のステータスの変更、spec の更新、試験の変更はしていない。

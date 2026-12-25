@@ -1777,7 +1777,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 65] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 66] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1994,6 +1994,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 65] = [
         "SigningKeyId",
         "ID",
         "署名鍵の識別子。`Debug` は値を出さない",
+    ),
+    (
+        "TokenEndpoint",
+        "PUBLIC",
+        "接続の登録のトークンエンドポイント。https の URL の形だけを受け、許可リストの完全一致の照合に使う。`Debug` は値を出さない",
     ),
     ("VerificationKey", "PUBLIC", "検証に使う公開鍵"),
     (

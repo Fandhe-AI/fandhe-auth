@@ -327,3 +327,6 @@ fn kinds_are_only_low_entropy_values() {
 
 // SECR-34・LIFE-16: 確認コードの保存と照会（#691）。
 mod confirmation_store;
+
+// DGRT-18: 表記の揺れた入力でのユーザーコードの照会（#1298）。
+mod user_code_lookup;

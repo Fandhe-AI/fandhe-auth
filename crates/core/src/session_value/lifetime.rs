@@ -8,6 +8,7 @@ use std::time::Duration;
 use crate::auth_config::{AuthConfig, DEFAULT_SESSION_ABSOLUTE_LIFETIME};
 
 /// 検査を通した絶対期限の長さ（ミリ秒）。欄は非公開で、`from_config` でしか作れない。
+/// 使うのは作成のときだけ。照会と再認証には渡さず、既存の行の期限を計算し直さない（`SESS-24`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionAbsoluteLifetime {
     millis: i64,

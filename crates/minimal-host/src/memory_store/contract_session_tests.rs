@@ -6,14 +6,14 @@ use std::hash::{BuildHasher, Hasher};
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet, NewRefresh,
     PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection, SessionId, SessionOrigin,
-    SessionScope, SessionStore, StoreError,
+    SessionScope, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::auth_code::{self, ExchangePause};
 use fandhe_auth_db_tests::contract::session::{self, TouchPause};
 use fandhe_auth_secret::SecretString;
 
 use super::contract_tests::run_table;
-use super::digest::{sha256, sha256_session};
+use super::digest::{sha256, sha256_session, value_hash_of};
 use super::outbox::NoticeTarget;
 use super::records::Target;
 use super::refresh::{LineageOwner, add_lineage};
@@ -124,6 +124,12 @@ impl session::SessionPresentedSeed for MemoryStore {
     }
 }
 
+impl session::SessionValueHashSource for MemoryStore {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        value_hash_of(sha256(presented.secret()))
+    }
+}
+
 impl session::SessionPausedTouch for MemoryStore {
     async fn touch_session_paused(
         &self,
@@ -199,6 +205,11 @@ impl auth_code::AuthCodePausedExchange for MemoryStore {
 #[test]
 fn audb_21_insertion() {
     run_table(session::insertion_cases());
+}
+
+#[test]
+fn sess_37_session_list() {
+    run_table(session::session_list_cases());
 }
 
 #[test]

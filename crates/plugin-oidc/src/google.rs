@@ -2,7 +2,7 @@
 //!
 //! - 値は Google が公開する文書のもの。[`verify_connection_discovery`](crate::discovery::verify_connection_discovery)
 //!   が照合するのは discovery の `issuer` と `jwks_uri` だけで、変わった場合は拒否し、追随はしない。他の値は照合しない。
-//! - `client_id`・接続 ID・長さと本文の上限は組込み先が渡す。client secret は扱わない。
+//! - `client_id`・接続 ID・長さと本文の上限は組込み先が渡す。client secret と、その送り方の既定は置かない。
 //! - 実物の Google との確認は `PLG-45`（`TASK-747`）。定数を置いたことは `PLG-27` の充足を意味しない（`ACPT-7`）。
 //!
 //! ```
@@ -33,7 +33,16 @@ pub const SIGNING_ALG: &str = "RS256";
 /// 最小の scope。Google の文書は `profile`・`email` の一方か両方も求めるため、足すかは組込み先が決める。
 pub const REQUIRED_SCOPE: &str = "openid";
 
-/// 今の実装が取得する宛先（discovery と JWKS）。認可・コード交換の宛先は含まない（`HOST-8`）。
+/// 認可のエンドポイント（公開 discovery の値。2026-12-24 取得）。ブラウザの行き先で、外向き通信の宛先ではない。
+pub const AUTHORIZATION_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+
+/// トークンエンドポイント（公開 discovery の値。2026-12-24 取得）。
+///
+/// [`OUTBOUND_DESTINATIONS`] には含めない。コード交換を使う組込み先は、これを自分で許可リストに足す
+/// （版を上げただけで許可リストが広がらないようにするため）。
+pub const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
+
+/// discovery と JWKS の取得の宛先。認可・コード交換の宛先は含まない（`HOST-8`）。
 pub const OUTBOUND_DESTINATIONS: &[&str] = &[
     "https://accounts.google.com/.well-known/openid-configuration",
     JWKS_URI,
