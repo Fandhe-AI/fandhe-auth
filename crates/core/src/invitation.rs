@@ -15,8 +15,8 @@
 //! 2. 第 2 段 [`decide_invite_start`] は、呼び出し元が照会した [`InviteRecord`] と時刻から決める。進む腕は
 //!    「見つかった・未使用・`now < expires_at`」の 1 つだけで、他はすべて拒否する（fail-closed。`exp` ちょうども拒否）。
 //! 3. 入口 `redeem_invite_start`（`pub(crate)`）は 1・照会（`InviteLookup`）・2 を 1 つにまとめる（`Invitation::redeem` の開始の側。仮称）。
-//!    照会に渡す値は検査した値そのもので、検査の前に照会しない。完了の側（消費・本人の作成。`LIFE-10`・`LIFE-11`）は
-//!    `TASK-247` の担当で、ここでは消費しない。名前・形が仮称の間は crate の外に出さない（利用者の決定 2026-12-01）。
+//!    照会に渡す値は検査した値そのもので、検査の前に照会しない。ここでは消費しない。完了の側の確定の段（消費・本人の作成。
+//!    `LIFE-10`・`LIFE-11`）は `finish`。名前・形が仮称の間は crate の外に出さない（利用者の決定 2026-12-01）。
 //!
 //! 限界: 1・2 を個別に使うと、検査を通した値と照会の値が同じことは型では縛れない（`redeem_invite_start` なら同じ値になる）。
 //! 照会の失敗（DB 不達など）は [`InviteRecord`] に入れず `InviteRedeemError::LookupFailed` で返し、組込み先の誤りの経路（`AVLB-22`）に
@@ -83,6 +83,14 @@
 //! ```
 
 mod binding;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "kept crate-private until the finish entry point is decided (TASK-584)"
+    )
+)]
+mod finish;
 
 use core::fmt;
 
@@ -422,7 +430,7 @@ impl fmt::Debug for InviteRedeemError {
 
 /// 検査 → 照会 → 判定を 1 つにまとめた、登録の開始の入口（`LIFE-4`）。
 ///
-/// 前段の拒否・形が不正・値が無いときは照会を呼ばない。照会には検査した値と同じ値を渡す。消費はしない（完了の側は `TASK-247`）。
+/// 前段の拒否・形が不正・値が無いときは照会を呼ばない。照会には検査した値と同じ値を渡す。消費はしない（完了の側は `finish`）。
 ///
 /// # Errors
 /// 招待が無効なら [`InviteRedeemError::Invalid`]、照会の失敗なら [`InviteRedeemError::LookupFailed`]。
@@ -529,6 +537,7 @@ mod tests {
 
     mod binding_mixup_tests;
     mod binding_tests;
+    mod finish_tests;
     mod handle_taken_tests;
     mod redeem_tests;
     mod uniform_display_tests;

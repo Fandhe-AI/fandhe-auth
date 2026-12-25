@@ -62,6 +62,13 @@ impl SessionStateSnapshot {
             revoked_at_ms,
         }
     }
+
+    /// `auth_time` 以外の全ての欄（行の印を含む）が等しいか。
+    pub(super) fn same_except_auth_time(&self, other: &Self) -> bool {
+        let mut other = other.clone();
+        other.auth_time_ms = self.auth_time_ms;
+        *self == other
+    }
 }
 
 impl fmt::Debug for SessionStateSnapshot {

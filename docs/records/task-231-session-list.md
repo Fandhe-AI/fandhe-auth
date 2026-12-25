@@ -71,3 +71,43 @@
 - 型と module の名前・置き場・公開（`LIB-15`）、長さと符号化。
 - 識別子を秘密値に含めるか。分類は未決で、決まるまで安全側の型（`SecretString`）で扱う。型の一覧の行も暫定。
 - 残り: 識別子を行と一緒に保存し、一覧に載せ、照会に使う作業は、担当の段と公開の形が未定（個別失効の段で要る）。
+
+## 3/8: 一覧の各項目（時刻・操作中の印）
+
+### 既存と追加の区別
+
+- 既存（この段で作り直していない）: 欄 `created_at_ms`・`last_active_at_ms`・`is_current`（`PrincipalSessionSummary` と `SessionListRow`）、PostgreSQL 参照実装とメモリ実装の一覧と延長（`touch_session`）。本番のコード・署名・依存は変えていない。
+- 追加: `session_list_cases` の 4 件目 `SESS-37/item-times-and-current-mark`（仮称）と、偽の実装の陰性対照。
+
+### ケースの中身
+
+本人 P の A・B と本人 Q の C を作り、各項目を（作成時刻, 最後の操作の時刻, 操作中の印）で比べる。
+
+| 段 | 見るもの |
+| --- | --- |
+| `items before touch` | 最後の操作の時刻は作成時刻。印は B だけ |
+| 延長 | A と C を別の時刻で `touch_session`。失敗は不合格 |
+| `items after touch` | A の最後の操作の時刻だけが変わる。印は操作中の B で、最後に操作した A ではない |
+| `items after touch, current touched` | 操作中を A にすると印が A に移る |
+| `items of other` | C は自分の延長の値を持つ。C の時刻は A より小さくし、本人からの漏れで値が変わるようにした |
+
+延長の時刻は作成の 1 分より後・1 時間より前に置いた試験の値で、要件の値ではない。
+
+### 陰性対照（`session_list_fake.rs`）
+
+- 4 件目だけが不合格: 最後の操作の時刻に作成時刻か照会の時刻を返す、作成時刻に最後の操作の時刻を返す、2 つの取り違え、延長が書かない・同じ本人の全行を更新する・他の本人の行も更新する・作成時刻も書く・成否不明。
+- 2〜4 件目が不合格: 操作中の印を最後の操作が最も新しい行に付ける。
+
+### 実行した結果
+
+- `cargo test -p fandhe-auth-db-tests --locked --test session_list_fake --test contract_domains`: 合格（17 件と 48 件）。
+- `cargo test -p fandhe-auth-minimal-host --locked sess_37`: 合格（メモリ実装で表の 4 件）。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test session_contract_pg -- --ignored session_list`: 合格（Docker。4 件）。
+- `make lint`・`make build`・`make test`・`make check`: いずれも終了コード 0。
+
+### 未検証と未決（決める人は利用者）
+
+- 組込み先の実装では流していない。
+- ケース id の名前。
+- 識別子（`SessionHandle`）を行と一緒に保存し、一覧に載せ、照会に使う作業は、担当の段と公開の形が未定。
+- 無操作の期限（`SESS-19`）を延長の条件に入れる変更は、この段では行っていない。
