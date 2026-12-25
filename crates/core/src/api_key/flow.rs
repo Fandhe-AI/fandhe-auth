@@ -19,11 +19,10 @@ use super::store::{ApiKeyId, ApiKeyName, ApiKeyRevocation, ApiKeyScope, ApiKeySt
 use super::{ApiKeyPrefix, IssuedApiKey, issue};
 use crate::auth_event_sink::{AuthEvent, AuthEventSink, SinkError};
 use crate::db_contract::{PresentedSession, PrincipalId, SessionStore, StoreError};
-use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
 use crate::host_authorizer::{
     ActorId, AdminAction, AdminDenyReason, HostAuthorized, HostAuthorizer, ResourceId,
-    authorize_admin_action,
+    authorize_admin_action, principal_ref,
 };
 use crate::ports::{Rng, RngError};
 use crate::reauth_gate::require_fresh;
@@ -126,11 +125,6 @@ pub(crate) struct AdminRevokeRequest<'a> {
     pub(crate) key_id: ApiKeyId,
     pub(crate) now_ms: i64,
     pub(crate) window: Option<Duration>,
-}
-
-/// 本人の ID を認可へ渡す不透明な識別子（base64url。パディングなし）にする。内部 ID だけを渡す（`HOST-13`・`LIB-3`）。
-pub(super) fn principal_ref(p: &PrincipalId) -> String {
-    base64url::encode(p.as_bytes())
 }
 
 /// 空でない本人の ID から作るため失敗しないはずだが、失敗は拒否に倒す（`HOST-15`）。
