@@ -140,7 +140,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `make build`・`make lint`・`make test` | 終了コード 0（`make test` は Review の指摘の修正の後に流し直して 6051 件合格・不合格 0・`#[ignore]` 276 件） |
 | `make check`・`make test-hooks`（4408 件合格）・`make secret-scan` | 終了コード 0 |
 | `make crate-deps`・`lib-deps`・`db-contract`・`secret-impl`・`crypto-scan`・`sign-deps`・`db-deps`・`audit-ids` | 終了コード 0（`no-vendored` も 0。`9d48e501` を取り込む前） |
-| `make html-scan` | make の終了コード 2（script は 1 = 違反あり）。`9d48e501` で違反 260、この変更を載せて 262。増えた 2 件は `tests/suite_entries.rs` の 11 行目と 58 行目（CI の結線は #5802） |
+| `make html-scan` | make の終了コード 2（script は 1 = 違反あり。CI の結線は #5802）。`origin/main`（`38a034fc`）の取り込み後は違反 261。取り込み前にこの変更で増えていた `tests/suite_entries.rs` の 2 件は、書き方を変えて無くした |
 | 照合の負の確認（`suite` の一覧から表を 1 つ一時的に外す） | `tests/suite_entries.rs` の照合が失敗した（確認の後に戻した） |
 | 許可表の負の確認（第三者役の通常の依存に `db-tests` を一時的に置く） | `make crate-deps` が 1（確認の後に戻した） |
 | `cargo tree -p fandhe-auth-third-party-host -e normal,build --target all` | `fandhe-auth-db-tests` 0 件 |
@@ -148,6 +148,8 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `make api-diff` | 未検証（`cargo-public-api` が無い） |
 | adapter-pg の変えた試験ファイル 16 本の `#[ignore]` の試験（Docker） | 全て合格（`9d48e501` の上） |
 | `make it-db` の全体 | 未検証（10 分で打ち切り。打ち切りまで不合格 0） |
+
+`origin/main`（`38a034fc`）を取り込んだ後の流し直し: `make lint`・`check`・`test`（6072 件合格・不合格 0・`#[ignore]` 276 件）・`test-hooks`（4408 件合格）・`ops-impl`・`pid-exits`・`crate-deps`・`lib-deps`・`db-contract`・`secret-impl`・`audit-ids`・`secret-scan` は終了コード 0。`ops-impl`・`pid-exits` の `TEST_ONLY_DIRS` には `third-party-host` を足した。Docker を使う試験は、取り込み後には流していない。
 
 ## 3/10 Plugin の契約テストの提供形（#5233）
 

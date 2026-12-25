@@ -8,13 +8,13 @@ use std::path::Path;
 /// `dir` の下の、`Vec<Case<_>>` を返す `pub fn` の名前を「module::関数」で集める。
 fn collect(dir: &Path, prefix: &str, found: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).expect("contract dir") {
-        let path = entry.expect("entry").path();
-        let stem = path.file_stem().and_then(|s| s.to_str()).expect("name");
+        let file = entry.expect("entry").path();
+        let stem = file.file_stem().and_then(|s| s.to_str()).expect("name");
         let module = format!("{prefix}{stem}");
-        if path.is_dir() {
-            collect(&path, &format!("{module}::"), found);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            let source = std::fs::read_to_string(&path).expect("source");
+        if file.is_dir() {
+            collect(&file, &format!("{module}::"), found);
+        } else if file.extension().is_some_and(|e| e == "rs") {
+            let source = std::fs::read_to_string(&file).expect("source");
             for name in table_functions(&source) {
                 found.push(format!("{module}::{name}"));
             }
@@ -55,7 +55,8 @@ fn normalized(path: &str) -> (String, String) {
 
 #[test]
 fn every_case_table_is_listed_exactly_once() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/contract");
+    let root = std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo test");
+    let dir = Path::new(&root).join("src/contract");
     let mut found = Vec::new();
     collect(&dir, "", &mut found);
     assert!(!found.is_empty(), "no table found (AUDB-6)");

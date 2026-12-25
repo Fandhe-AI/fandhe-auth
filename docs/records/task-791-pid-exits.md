@@ -1,0 +1,59 @@
+# TASK-791 公開 API の戻り値・ログ・誤りに内部の本人 ID が出ないことの走査の記録
+
+`TASK-791`（親 Issue #5335）の記録の置き場。対象のビヘイビアは `CLM-42`（Must・検討中）。関連は `CLM-5`・`AAUD-42`。
+1/4（Issue #5336）の節を書いた。2/4（#5337。ログ・イベント・誤り）〜4/4（#5339。`make check` への結線と結果）は後から節を足す。
+
+この文書は作業の記録で、判定・値の決定・「確定」への変更は人が行う（`ACPT-7`）。`CLM-42` は検討中のままで、規則 1 の確認の記録でもない。
+spec の本文は写さず ID で引く。
+
+## 1/4 戻り値の走査（#5336）
+
+- 基準: 件数は `origin/main`（`5eb8d72d`）を取り込み、下の「レビューの指摘の直し」を入れた後の値。`docs/spec` の pin は `282746f2`（gitlink の値。この worktree では submodule を取得していない）。
+- 仕組み: `scripts/check-principal-exits.sh`（`make pid-exits`。名前は暫定）。規則・範囲・境界・限界は `docs/rules/makefile/pid-exits-contract.md`。
+
+### 結果（直接実行。終了コード 0）
+
+| 項目 | 件数 |
+| --- | --- |
+| 本番の範囲のファイル | 303 |
+| P1・P2・P3・S1 | 0・0・0・0 |
+| 検査不能 | 0 |
+| X1（境界の中で `PrincipalId` を直接返す公開の口・欄・列挙子） | 32（getter・契約の操作 28、`PrincipalId::new` 1、欄・列挙子 3） |
+| X2（境界の外の公開 trait が P を引数に受ける） | 0 |
+| X3（試験専用メンバー） | P1=70・P2=1・S1=16・読めない 0 |
+
+- M（4）: `ObtainedSid`・`ObtainedSub`・`PairwiseSid`・`PairwiseSub`。
+- P（58）: `AdminRevokeRequest` `ApiKeyPrincipal` `ApiKeyRecord` `ApiKeyRevocation` `AuditActor` `AuditEvent` `AuditRecordFields` `AuditTarget` `AuditedBusiness` `AuthenticatedSession` `Change` `CheckedFinishState` `CompletedLogin` `ContactRegistration` `CredentialRevocation` `CurrentScope` `DecodedState` `ExternalIdentityLink` `ExternalIdentityUnlink` `FinishExpectation` `FirstPasskeyGrantRedemption` `GrantedScope` `Ids` `InvitationRedemption` `NewApiKey` `NewAuditEntry` `NewCredential` `NewFirstPasskeyGrant` `NewIssuance` `NotEnrolledPrincipal` `NoticeFixture` `Old` `PairwiseKey` `PairwiseSubKey` `Parts` `PresentedRecoveryCode` `PrincipalClientIssuance` `PrincipalId` `PrincipalRevocation` `PrincipalScopeFixture` `PrincipalSessionsRevocation` `ReadBackAuditEntry` `RecoveryCodeReissue` `RecoveryCodeRevocation` `RecoveryCompletion` `RecoverySeedPlan` `RecoveryStart` `RegistrationAttempt` `ReinvFuture` `Rewrite` `RoleAssignment` `SessionHolder` `SessionOriginRevocation` `SessionRecord` `StateBinding` `StoredIdentityLink` `Subject` `Who`
+
+### 検出力の確認（一時的に足して戻した）
+
+- `crates/core/src/return_to.rs` に `PrincipalId` を返す `pub fn` を足すと P1 が 1 件で終了コード 1。
+- `crates/core/src/db_contract/principal.rs` に `PrincipalId` の `Display` の実装を足すと P3 が 1 件で終了コード 1。
+- 戻した後は終了コード 0。引数を付けた実行は終了コード 2。
+
+### レビューの指摘の直し
+
+- 総称引数の既定値（`struct`・`enum`・`union`・`trait`・`type`）を P・M の閉包に含めた。直す前は、合成した入力の `pub struct W<T = PrincipalId>` と `pub fn f() -> W` が当たらなかった。
+- `PrincipalId` の固有の impl の `pub` の `const`・`static` を P3 にした。固有の impl の `static` は文字の形としての陽性対照で、rustc が受け付ける形ではないと Claude は理解している（コンパイルは未検証。ほかの合成の入力もコンパイルしていない）。
+- P3 の欄の判定は変えず、契約の文を実装（`pub(crate)` などの欄も当たる）に揃えた。
+- 自己試験に陽性対照と陰性対照を足した。残る見えない形は契約の「限界」に足した。検査不能の 4 件（`lib-path`・`binary-target`・`not-a-workspace-member`・`outside-members`）も足し、対応する検査を 1 つずつ無効にすると自己試験が失敗することを確かめて戻した。
+- 直す前の版（`01b4c04d`）と比べた。直す前の自己試験の入力 61 件、直した後の自己試験の入力 80 件、語の組み合わせの入力 20,160 件を両方の版に流し、「前は非 0 で今は 0」は各 0 件。「前は 0 で今は非 0」は順に 0・9・332 件で、ほかの終了コードの変化は 0 件。
+- 契約の「限界」に足した見えない形（モジュール直下の公開の `fn` と `const`、既定値だけの `struct`、公開の trait の既定値の総称引数を返す形、既定値つきの別名への `impl`）の 5 件は、合成した入力で終了コード 0 になることを流して確かめた。
+- 境界の中には、本人 ID のバイト列を含む値を返す既存の口（`crates/core/src/db_contract/audit_copy.rs` の `AuditCanonicalBytes::as_bytes`）がある。X1 は型の名前で数えるので入らない（`TASK-785` の記録）。
+- 本番の件数は、ファイル数が 302 から 303 に変わり、P 型 58・M 型 4・X1〜X3 と違反 0 件は変わらなかった。
+
+### 人が決めること
+
+- 境界の線引き。境界の中には `PrincipalId` を返す口がある（X1）。「保存の契約の口は不透明な型の受け渡しなので数えない」は `TASK-785` の整理に合わせた Claude の読みで、決定ではない。`CLM-42` の期待との照らし合わせは人が行う。
+- P・M の起点、規則 ID、`pid-exits` の名前、member の分類（`plugin-oidc`・`backend`・`db-tests` を本番に数えること）、`audit-ids` との重なりを残すか。
+- X1・X2 を合否に入れるか。
+- P3 を P の型全体へ広げるか（#5337 と合わせて伺う）。
+- 固有の impl の外で中身を取り出す公開の `fn`・`const`（境界の中）を P3 に入れるか。
+- 厳しい側に数えている形（総称引数の既定値を持つ trait の名前を P に入れる、既定値を使わない指定も P に数える、固有の `pub` の `const`・`static` は名前の許可を置かず全て P3）を残すか。
+
+### 後の段への引き継ぎ
+
+- #5337: ログ・イベント・誤りの規則を同じスクリプトに足す。項目の抽出（`parse_file`）と判定（`judge_rules`）は分けてある。
+- #5338: `scripts/hooks/test-hooks-N.sh` の負の試験。
+- #5339: `scripts/check.sh` への結線と結果の記録。
+- `TASK-708` が `sub`・`sid` を発行の経路へ結線するとき、S1 や `pairwise_id_exit_scan.rs` の表に当たりうる。緩めず、その PR で人が見る。
