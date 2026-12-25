@@ -9,11 +9,19 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_keep_one_value` を追加した（`TASK-221` 2/4・`SESS-16`・`LIB-12`）。2 つのタブの競合を既定の 20 回以上流し、全ての回で有効なセッション値が 1 つ、認証セッションの行が 1 件のままであることを判定する。`auth_time` と遷移先は見ず、競合の途中の状態は測らない。
+  既存の型と関数の署名は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この判定を流すなら `SessionStateReadBack` も実装する。流さなければ変更は不要。
+- `fandhe-auth-core` に、組込み先の前段の試行の制限を問う口 `attempt_gate`（`AttemptGate`・`AttemptKind`・`AttemptDecision`）を追加した（`TASK-815` 1/8・`HOST-26`）。`AttemptGate` 以外の名前は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
+  検証の関数への結線はまだ無い。この口があることは、前段の制限があることを示さない。計数・上限・待ち時間は組込み先が持つ。
 - `fandhe-auth-core` の `Rejection` に、状態を変える台帳の記録を actor なし・自動の actor で追記しようとした拒否 `ActorNotAccepted` を追加した（`TASK-616` 3/8・`AUDB-68`・`AUDB-30`）。名前は仮称で人の確認待ち。`non_exhaustive` の列挙への追加で、互換を保つ（破壊的変更ではない）。
 - `fandhe-auth-core` の墓標の台帳の型に、actor・対象・変更・書き手の ID の型（`LedgerActor`・`LedgerTarget`・`LedgerChange`・`LedgerWriterId`・`LedgerOperatorId`・`LedgerEntryError`）、`NewLedgerEntry::new`・`LedgerRecord::new`、actor の規則 `LedgerEntryKind::accepts_actor` を追加した（`TASK-616` 2/8・`AUDB-68`・`ORST-4`）。名前は仮称で人の確認待ち。状態を変える記録は、人の actor が無ければ組み立てられない。実装と呼び出し元はまだ無い。構築子の無かった型への追加で、互換を保つ（破壊的変更ではない）。
 - **破壊的変更**: `fandhe-auth-db-tests` に 2 つのタブが同時に再認証を完了する場合を流す枠 `contract::session::race_tabs_once`・`race_tabs_all` と、その型（`ReauthTab`・`TabJitter`・`TabDelay`・`TabRaceConfig`・`TabOutcome`・`TabAttempt`・`TabRace`・`DEFAULT_TAB_TRIALS`・`MAX_TAB_JITTER_MS`）を追加した（`TASK-221` 1/4・`SESS-16`・`LIB-12`）。タブごとに 0〜5 ms 遅らせた `renew_session_value` を並行に出して戻り値を記録するだけで、合否は付けない。
   `grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この枠を流すなら `SessionStore::renew_session_value`・`SessionValueHashSource`・`TabDelay` を実装する。流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-db-tests` の `contract::session::session_list_cases` に 1 件追加し 4 件にした（`TASK-231` 3/8・`SESS-37`・`LIB-12`）。一覧の各項目の作成時刻・最後の操作の時刻・操作中の印と、`touch_session` が対象の行の最後の操作の時刻を変え、他の行と作成時刻を変えないことを見る（絶対期限と `auth_time` は `session_times_cases` が見る）。
+  型と trait は変えない。ケース id は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この表を流す実装は、`touch_session` が対象の行の最後の操作の時刻を更新し（他の行と作成時刻は変えない）、一覧がその値を返すことを満たす。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::session_list_cases`（3 件）を追加した（`TASK-231` 1/8・`SESS-37`・`SESS-36`・`LIB-12`）。本人の未失効かつ期限内の行だけが一覧に出ること、操作中の印の範囲、他のセッションの失効の後に 1 件残ることを見る。
   既存の表と trait は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: 新しい表を流すなら `SessionStore`・`RevocationStore`・`SessionValueHashSource` を実装する（新しい trait は無い）。流さなければ変更は不要。
