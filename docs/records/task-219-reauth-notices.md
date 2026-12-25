@@ -186,7 +186,7 @@
 - 契約の表 5 つ（`crates/db-tests`）: `session_renewal_cases`、`session_renewal_token_cases`、`session_renewal_notice_cases`、`session_renewal_record_cases`、`session_renewal_count_cases`。
 - 受け口の模擬（`crates/rp-stub`）: `LogoutTokenReceiver`、`ChangeFeedFetcher`、`RevocationApplier`。実物との差は `docs/stubs/rp-stub.md`。
 - 準備する状態: `passkey-uv` の通常のセッション 1 つ（スコープは `Standard` を保存済み）、クライアント C1・C2 への発行（本人トークンと refresh）、通知の宛先、別のブラウザ役の新しいログイン、復旧で入ったセッション。値は実行時に作り、固定の秘密値を置かない。
-- PoC-7 のハーネスは、再認証で新しいセッションを作って旧いものを失効させる前の形なので、そのまま使えない（記録者の読み）。
+- PoC-7 のハーネスは、再認証で `sid` を引き継ぐと決まる前の形（新しいセッションを作って旧いものを失効させる）なので、そのまま使えない（記録者の読み）。
 
 ## 19. 手順
 
