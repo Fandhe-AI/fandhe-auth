@@ -74,6 +74,7 @@ console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentC
 運用の試験（鍵の更新・復元・再起動・障害・監査）で使う値の登録簿は、起動済みのハーネスに
 `adapter-pg` の試験の `common/ops_run.rs` の `run_operations` を流して集める（2/8。試験は `tests/ops_registry_pg.rs`）。
 同じ試験が、停止の前に `plain_dump()` を 1 回取り、`common/ops_registry.rs` の `scan_ops_dump`・`is_clean` で登録簿の全件の一致 0 件を判定する（3/8）。
+同じ試験は、そのダンプの表の行だけを `table_rows` で取り出し、`scan_tables` で KEK と DB パスワードの 0 件も判定する（4/8）。
 
 ## CI との関係
 
