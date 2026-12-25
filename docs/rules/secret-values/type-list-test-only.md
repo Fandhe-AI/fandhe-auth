@@ -95,3 +95,4 @@
 - `crates/core/src/secret_provider/contract_tests.rs` の `TableSecrets`・`Mutant`（`SecretString` を持つ試験専用の模擬。非公開で `Debug` は実装しない。TASK-722 7/8・SECR-10・SECR-29・SECR-32）
 - `fandhe-auth-adapter-pg` の `OpsCollector`・`OpsRun`（`crates/adapter-pg/tests/common/ops_registry.rs`。試験用の型。`SecretString` を持つ `ValueRegistry` を包む。`Debug` は derive で、値が出ないことを試験で確かめる。TASK-510 2/8・SECR-10・SECR-13・SECR-29。試験専用の入れ物）
 - `crates/core/src/invitation/tests/finish_tests.rs` の `OpenedStart`・`MockStore`（試験 module の非公開の型。実行時に作る招待と結び付けの値を `SecretString` で持つ。`Debug` は実装しない。TASK-247 1/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/core/src/invitation/tests/finish_verify_tests.rs` の `Flow`・`Verifier`（試験の非公開の型。state の本体を `SecretString` で持つ。`Debug` は実装しない。TASK-247 2/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）

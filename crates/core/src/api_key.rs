@@ -382,3 +382,7 @@ mod verify_expiry_tests;
 mod verify_tests;
 
 pub use self::audit::ApiKeyEventDetail;
+pub(crate) use self::expiry::{ApiKeyLifetimePolicy, LifetimePolicyError};
+pub(crate) use self::expiry::{
+    DEFAULT_LIFETIME as DEFAULT_API_KEY_LIFETIME, LIFETIME_LIMIT as API_KEY_LIFETIME_LIMIT,
+};

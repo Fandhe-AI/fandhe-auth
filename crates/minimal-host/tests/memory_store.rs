@@ -1,6 +1,7 @@
 //! メモリ実装の型・外部接続の登録・未実装の操作の試験（`LIB-6`・`AUDB-1`。〔仮想〕で、確定に数えない）。契約テストは `src/memory_store` の下の試験が流す。
 
 mod common;
+mod host_config;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -66,7 +67,11 @@ fn audb_1_one_type_implements_all_domain_traits() {
 
 #[test]
 fn host_store_saves_and_lists_a_registration() {
-    let host = MinimalHost::new(common::ports(0, 1, Ok(Decision::Deny)));
+    let host = MinimalHost::new(
+        &host_config::config(),
+        common::ports(0, 1, Ok(Decision::Deny)),
+    )
+    .expect("test config is valid");
     assert!(listed(host.store()).is_empty());
     let reg = registration("conn-marker", "plugin-a");
     run(host.store().put_connection_registration(&reg)).expect("put");
@@ -115,15 +120,6 @@ fn unimplemented_operations_are_unknown() {
     );
     assert_eq!(
         run(store.register_credential(&credential)),
-        Err(StoreError::Unknown)
-    );
-    let reauthentication =
-        SessionReauthentication::new(SessionId::new("marker").expect("session"), 0);
-    assert_eq!(
-        run(store.record_session_reauthentication(Recorded::new(
-            reauthentication,
-            ChangeKind::Issuance
-        ))),
         Err(StoreError::Unknown)
     );
     // 未知の提示値は、誤りではなく「該当なし」。

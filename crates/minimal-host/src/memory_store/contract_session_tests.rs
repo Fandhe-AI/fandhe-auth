@@ -6,18 +6,20 @@ use std::hash::{BuildHasher, Hasher};
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeValue, ChangeKind, IssuedTokenSet, NewRefresh,
     PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection, SessionId, SessionOrigin,
-    SessionScope, SessionStore, SessionValueHash, StoreError,
+    SessionOriginRevocation, SessionScope, SessionStore, SessionValueHash, StoreError,
 };
+use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::auth_code::{self, ExchangePause};
 use fandhe_auth_db_tests::contract::session::{self, TouchPause};
 use fandhe_auth_secret::SecretString;
 
-use super::contract_tests::run_table;
-use super::digest::{sha256, sha256_session, value_hash_of};
+use super::contract_tests::{block_on, run_table};
+use super::digest::{session_id_of, sha256, sha256_session, value_hash_of};
 use super::outbox::NoticeTarget;
 use super::records::Target;
 use super::refresh::{LineageOwner, add_lineage};
 use super::session::SessionRow;
+use super::session_failure::{SessionOperation, SessionStoreFailure};
 use super::{MemoryStore, rejected};
 
 /// 記録のうち操作の記録（`jti` の記録・コードの記録を除く）か。
@@ -90,7 +92,7 @@ impl session::SessionLineageSeed for MemoryStore {
     }
 }
 
-// 通常のスコープで置く（回転・交換の表の前提）。未保存を前提にする再認証の表（`AUDB-49`）は流していない。
+// 通常のスコープで置く（回転・交換の表の前提）。未保存を前提にする再認証の表は contract_session_value_tests.rs の包みで流す。
 impl session::SessionExpirySeed for MemoryStore {
     async fn seed_session_with_expiry(
         &self,
@@ -113,8 +115,7 @@ impl session::SessionPresentedSeed for MemoryStore {
         auth_time_ms: i64,
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
-        let id =
-            super::digest::session_id_of(sha256(presented.secret())).ok_or(StoreError::Unknown)?;
+        let id = session_id_of(sha256(presented.secret())).ok_or(StoreError::Unknown)?;
         let row = SessionRow {
             auth_time_ms,
             scope: Some(SessionScope::Standard),
@@ -240,4 +241,42 @@ fn audb_78_connection_revocation_record() {
 #[test]
 fn adb_3_session_validity_of_code_exchange() {
     run_table(auth_code::session_validity_cases());
+}
+
+/// 接続の失効は、対象がある準備でも失敗を成功にせず、書くのは応答だけ失う形のときに限る。
+#[test]
+fn lib7_audb28_connection_revocation_failure_with_a_target() {
+    let origin = SessionOrigin::ExternalLogin(ConnectionId::new("conn").unwrap());
+    for (failure, expected, revoked) in [
+        (SessionStoreFailure::Retryable, StoreError::Retryable, false),
+        (SessionStoreFailure::Unknown, StoreError::Unknown, false),
+        (
+            SessionStoreFailure::UnknownAfterCommit,
+            StoreError::Unknown,
+            true,
+        ),
+    ] {
+        let store = MemoryStore::new();
+        let value = RandomState::new().build_hasher().finish();
+        let id = session_id_of(sha256(&SecretString::new(format!("{value:016x}")))).unwrap();
+        let principal = PrincipalId::new(vec![1]).unwrap();
+        block_on(session::SessionSeed::seed_session(
+            &store, &id, &principal, &origin,
+        ))
+        .unwrap();
+        let alive = || {
+            block_on(store.session_authentication(&id, 1))
+                .unwrap()
+                .is_some()
+        };
+        assert!(alive(), "control: {failure:?}");
+
+        store.fail_session_operation(SessionOperation::RevokeSessionsByConnection, failure);
+        let change = SessionOriginRevocation::new(origin.clone(), None, 1).unwrap();
+        let change = Recorded::new(change, ChangeKind::Revocation);
+        let result = block_on(store.revoke_sessions_by_connection(change));
+        assert_eq!(result, Err(expected), "{failure:?}");
+        store.clear_session_failures();
+        assert_eq!(!alive(), revoked, "{failure:?}");
+    }
 }

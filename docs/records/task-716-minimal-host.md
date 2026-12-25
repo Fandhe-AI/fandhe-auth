@@ -151,7 +151,7 @@ Host と DB・stub の結線は未実施。minimal-host の側からは stub・`
 | 本体の外部ログインの開始から完了までの通し（`LIB-5`）は未実施。入口が非公開で、Plugin の trait の形は未決 | `TASK-743` など |
 | `Clock` の trait の実装が無い | #5234 |
 | `AuthEventSink` を本体の判定に通す試験が無い（`AuthEvent` を core の外で作れない） | 追跡先なし（人の確認待ち） |
-| 設定の検査による起動の拒否（`HOST-17`）が無い | #5294・#5295（core の側。minimal-host への結線の追跡先なし） |
+| 設定の検査による起動の拒否（`HOST-17`）が無い | #5294・#5295（core の側。minimal-host への結線の追跡先なし）→ 2026-12-25: #7771 |
 | `MemoryStore` の未実装の操作。`memory_store.rs` の冒頭の一覧は一度だけの消費・原子性の操作だけで、ほかは `memory_store/` の各 module の冒頭を見る（`identity.rs` は資格情報・連絡先・role・外部の本人の連結・pairwise ID の登録・更新・参照も `Err(StoreError::Unknown)`） | 最初の passkey の許可の 3 操作（trait の既定の実装のまま）は追跡先なし（人の確認待ち。`TASK-796`〔#5604〕は閉じていて、そのメモリ実装は `crates/db-tests/tests/enrollment_memory/`）。ほかは担当の段が未定（#5201） |
 | 契約テストは一部の表（認証セッション・refresh・失効と outbox・コード交換のセッションの有効性）だけで、`LIB-6` の全ての合格は示していない | #5201（担当の段は未定） |
 | 認証セッションの保存先の失敗の注入の口が無い | 追跡先なし（人の確認待ち） |
@@ -303,3 +303,56 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 - `docs/records/` の 9 行は、日付のある記録を書き換えないために印をそのままにし、上の表で #7773 に結ぶ。
 
 人の判定: 未記入。
+
+## 認証セッションの残りの操作と失敗の口（#7768）
+
+### 目的と範囲
+
+`MemoryStore` に値の回転（`rotate_session_with_notice`）・引き継ぐ再認証の値の入れ替え（`renew_session_value`）・
+再認証の記録（`record_session_reauthentication`）と、認証セッションの保存先を失敗させる口を足した。根拠は `LIB-6`・`LIB-7`・`SESS-10`〜`SESS-13`。
+再認証の記録は、入れ替えの表と時刻の表が準備と本体で呼ぶので、ここで足した。
+上の「限界・残り」の「認証セッションの保存先の失敗の注入の口が無い」は、この節で扱った（上の節は書き換えない）。
+
+### 失敗の口（試験専用。契約の操作ではない）
+
+- `fail_session_operation(操作, 失敗の形)` は解除（`clear_session_failures`）まで続く。操作は `SessionStore` の 11 操作と `revoke_session_with_notice`。
+  失敗の形は `Retryable`・`Unknown`（何も書かない）と `UnknownAfterCommit`（実行して応答だけ失う。`AUDB-28`）。
+- 途中の失敗は `rotate_session_with_notice_interrupted`・`renew_session_value_interrupted`・`record_session_reauthentication_interrupted`。
+- 失敗にしか倒せず、環境変数・feature で切り替えない（`DPOL-28`・`DPOL-30`〜`DPOL-32`）。
+
+### 流した契約テストの表
+
+`session_rotation_cases`・`session_renewal_cases`・`session_renewal_record_cases`・`session_renewal_notice_cases`・
+`session_renewal_count_cases`・`session_renewal_token_cases`・`session_times_cases`・`reauthentication_cases`。
+`reauthentication_cases` はスコープ未保存の行を前提にするので、試験の中の包みで流す。
+同時の再認証の表 `race_tabs_all`・`race_tabs_keep_one_value`・`race_tabs_keep_confirmed_auth_time`（`SESS-16`）も流した（`race_tabs_*` のうち流さないものは無い）。
+`race_tabs_all` は記録を返すだけなので、試験の側で指定した遅れの組の照合と、各試行の成功 1 件・拒否 1 件を見る（実際に待ったかは db-tests の `send_tab` の `applied` が見る）。待つ口は依存を足さず試験の中に置いた。
+各操作は途中で待たないので 2 つのタブは順に実行され、読みと書きが割り込む原子性は見ない。
+
+### 結果
+
+| コマンド | 終了コード | 件数 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-minimal-host --locked` | 0 | 成功 144・失敗 0・ignored 1 |
+| `make test`（監査の指摘を直す前） | 0 | 成功 6230・失敗 0・ignored 284 |
+| `cargo fmt --check`・`make lint`・`make build`・`make crate-deps`・`make db-contract`・`make secret-scan`・`make secret-impl`・`make secret-expose`・`make check` | 0 | `make secret-scan` の検出は 0 件 |
+
+`origin/main` の取り込み後に流した。
+
+`crates/core/tests/deprovision_call_site_scan.rs` の期待の表に、メモリ実装の `rotate_session_with_notice` の定義の 1 行を足した
+（試験専用の実装の定義で、本体からの失効の呼び出し経路ではない。`IDLK-11`）。
+
+同時の再認証の表の一時的な変異（戻した）: 旧い値を消さないと 3 件とも失敗、`auth_time` を進めないと 1 件が失敗。
+確認と書き込みを別のロックに分けても 3 件とも成功し、検知できない。
+
+系列の持ち主の付け替え・発行物の付け替え・失敗の切り替え 1 操作を一時的に外すと、対応する試験が失敗することを見て戻した。
+
+### 限界
+
+- 入れ替えの前に発行した未交換の認可コードは、この実装では交換できなくなる。扱いは未決で、決めるのは利用者。
+- 本体の認証の入口は crate の外に公開されていない。流れの試験が見るのは公開の契約と試験の接着部までで、本体の入口の通しは示していない。
+- 〔仮想〕〔モック〕の結果で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
+
+### 人の判定
+
+未記入。

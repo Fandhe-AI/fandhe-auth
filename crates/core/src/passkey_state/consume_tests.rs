@@ -30,7 +30,7 @@ pub(super) fn block_on<F: Future>(f: F) -> F::Output {
 
 /// 契約の分岐を再現するメモリ上の store。
 #[derive(Default)]
-pub(super) struct MemStore(Mutex<HashMap<Vec<u8>, (WebauthnState, bool)>>);
+pub(crate) struct MemStore(Mutex<HashMap<Vec<u8>, (WebauthnState, bool)>>);
 
 impl WebauthnStateStore for MemStore {
     fn issue_webauthn_state(

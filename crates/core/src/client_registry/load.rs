@@ -18,13 +18,15 @@ use super::credentials::{CombinationRejected, check_credentials};
 use super::lifetime_limit::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitRejected,
     StatelessExceptionLifetimeMax, check_first_party_rp_lifetime, check_lifetime_limit,
-    check_stateless_exception_lifetime,
+    check_session_bound_lifetime, check_stateless_exception_lifetime,
 };
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
     LifetimeSecs, RedirectUri, SectorId, TokenEndpointAuthMethod, VerificationKey,
 };
+use crate::auth_config::ValidConfig;
 use crate::provider_profile::ProviderProfile;
+use crate::session_value::lifetime::SessionAbsoluteLifetime;
 use crate::signing_alg::SigningAlg;
 
 /// 項目の値。型は項目ごとに決まり、合わなければ拒否する。
@@ -187,6 +189,7 @@ impl std::fmt::Debug for LoadedRegistrations {
 /// 入力を登録へ変換する。1 件でも拒否すれば全体を `Err` にし、一部だけの結果は返さない。
 /// 空の入力は空の写しを返す（仮の扱い）。
 /// 共通の上限・自社 RP 向けの上限 L（`OCL-9`）・「ステートレス検証のみ」の例外の上限（`OCL-10`）は必須で、寿命の検査の中で必ず使う。
+/// `SESS-25` は見ない。公開の口に結ぶのは [`load_registrations_checked`]。
 pub(crate) fn load_registrations(
     entries: Vec<RegistrationEntry>,
     profile: ProviderProfile,
@@ -216,6 +219,42 @@ pub(crate) fn load_registrations(
         items.push(reg);
     }
     Ok(LoadedRegistrations { items })
+}
+
+/// [`load_registrations`] に、検査済みの設定の絶対期限との関係（`SESS-25`）を全件に足した入口。
+///
+/// - 戻り値: 1 件でも寿命が絶対期限を超えれば全体を `Err` にする。
+/// - 全ての登録に当てる（厳しい側の読み）。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller until the registry loader is published (TASK-726)"
+    )
+)]
+pub(crate) fn load_registrations_checked(
+    entries: Vec<RegistrationEntry>,
+    profile: ProviderProfile,
+    common_max: CommonLifetimeMax,
+    first_party_max: FirstPartyRpLifetimeMax,
+    stateless_max: StatelessExceptionLifetimeMax,
+    config: &ValidConfig,
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
+    let loaded = load_registrations(entries, profile, common_max, first_party_max, stateless_max)?;
+    // `ValidConfig` は範囲内だが、失敗しても panic せず全件を拒否できる形にする。
+    let session = SessionAbsoluteLifetime::from_config(config.config()).map_err(|_| {
+        RegistrationLoadError {
+            index: 0,
+            failure: LoadFailure::InvalidItem("session_absolute_lifetime"),
+        }
+    })?;
+    for (index, reg) in loaded.iter().enumerate() {
+        check_session_bound_lifetime(reg, session).map_err(|r| RegistrationLoadError {
+            index,
+            failure: LoadFailure::RejectedLifetime(r),
+        })?;
+    }
+    Ok(loaded)
 }
 
 /// 項目名の一覧の順に値を置く入れ物。
