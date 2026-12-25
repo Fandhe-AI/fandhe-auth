@@ -66,7 +66,7 @@ pub(super) struct OpenedStart {
     /// 開始の state に招待が保存されているか。
     pub(super) invitation_stored: bool,
     kind: RegistrationStateKind,
-    use_state: RegistrationStateUse,
+    pub(super) use_state: RegistrationStateUse,
     pub(super) fail: bool,
     calls: Mutex<usize>,
 }
@@ -148,6 +148,9 @@ pub(super) struct MockRows {
     /// 受けた state と `now_ms`。
     received: Option<(WebauthnStateId, i64)>,
     redeems: usize,
+    matches: usize,
+    /// 冪等の記録（state・credential・本人）。招待と結び付けは store の値と照らす。
+    pub(super) attempts: Vec<(WebauthnStateId, CredentialId, PrincipalId)>,
     other_operations: usize,
 }
 
@@ -155,6 +158,10 @@ pub(super) struct MockStore {
     invitation: SecretString,
     binding: SecretString,
     pub(super) fail: Option<StoreError>,
+    /// 再送の照合の失敗。
+    pub(super) fail_match: Option<StoreError>,
+    /// 書き込みを残したまま返す失敗（結果が呼び出し側に分からない場合）。
+    pub(super) fail_after_write: Option<StoreError>,
     /// 招待の期限（UTC のミリ秒）。
     pub(super) invite_exp: i64,
     defect: Defect,
@@ -167,6 +174,8 @@ impl MockStore {
             invitation: SecretString::new(start.invitation.expose()),
             binding: SecretString::new(start.binding.expose()),
             fail: None,
+            fail_match: None,
+            fail_after_write: None,
             invite_exp: INVITE_EXP,
             defect: Defect::None,
             rows: Mutex::default(),
@@ -186,6 +195,38 @@ impl MockStore {
 
     pub(super) fn redeems(&self) -> usize {
         self.rows.lock().unwrap().redeems
+    }
+
+    pub(super) fn matches(&self) -> usize {
+        self.rows.lock().unwrap().matches
+    }
+
+    pub(super) fn credential_ids(&self) -> Vec<CredentialId> {
+        let rows = self.rows.lock().unwrap();
+        rows.credentials.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    fn match_attempt(
+        &self,
+        replay: &RegistrationReplay,
+    ) -> Result<Option<PrincipalId>, StoreError> {
+        let mut rows = self.rows.lock().unwrap();
+        rows.matches += 1;
+        if let Some(error) = self.fail_match {
+            return Err(error);
+        }
+        if replay.invitation().secret().expose() != self.invitation.expose()
+            || replay.binding().secret().expose() != self.binding.expose()
+        {
+            return Ok(None);
+        }
+        Ok(rows
+            .attempts
+            .iter()
+            .find(|(state, credential, _)| {
+                state == replay.state() && credential == replay.credential()
+            })
+            .map(|(_, _, principal)| principal.clone()))
     }
 
     pub(super) fn written(&self) -> usize {
@@ -222,7 +263,12 @@ impl MockStore {
         if self.defect != Defect::DropsRecord {
             rows.kinds.extend(records.iter().map(|r| r.kind()));
         }
-        Ok(())
+        rows.attempts.push((
+            input.state().clone(),
+            input.first_credential().credential_id().clone(),
+            input.principal().clone(),
+        ));
+        self.fail_after_write.map_or(Ok(()), Err)
     }
 
     fn other<T: Send>(&self) -> impl Future<Output = Result<T, StoreError>> + Send + use<T> {
@@ -258,9 +304,9 @@ impl InvitationStore for MockStore {
 
     fn match_registration_attempt(
         &self,
-        _: &RegistrationReplay,
+        replay: &RegistrationReplay,
     ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
-        self.other()
+        ready(self.match_attempt(replay))
     }
 }
 

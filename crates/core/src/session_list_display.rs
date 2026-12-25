@@ -137,6 +137,8 @@ fn decide(
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
+mod page_tests;
+#[cfg(test)]
 mod revoke_others_tests;
 #[cfg(test)]
 mod tests;
