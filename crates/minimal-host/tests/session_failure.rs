@@ -12,6 +12,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_minimal_host::{MemoryStore, SessionOperation, SessionStoreFailure};
+use fandhe_auth_secret::SecretString;
 use support::{FAR, plain, principal, run, secret};
 
 use SessionOperation as Op;
@@ -40,11 +41,11 @@ const FAILURES: [(SessionStoreFailure, StoreError); 3] = [
 const CREATED: i64 = 1_000;
 const LATER: i64 = 2_000;
 
-/// ログイン済みの保存先と、操作に渡す値。
+/// ログイン済みの保存先と、操作に渡す値。値は秘密値の型で持ち、ハッシュは使う直前に求める（`SECR-10`・`SECR-30`）。
 struct Fixture {
     store: MemoryStore,
-    value: String,
-    next: String,
+    value: SecretString,
+    next: SecretString,
     id: SessionId,
 }
 
@@ -57,17 +58,18 @@ struct Observed {
     next_accepted: bool,
 }
 
-fn presented(value: &str) -> PresentedSession {
-    PresentedSession::new(secret(value)).unwrap()
+fn presented(value: &SecretString) -> PresentedSession {
+    PresentedSession::new(value.clone()).unwrap()
 }
 
-fn value_hash(value: &str) -> SessionValueHash {
+fn value_hash(value: &SecretString) -> SessionValueHash {
+    let digest = ring::digest::digest(&ring::digest::SHA256, value.expose().as_bytes());
     let mut hash = [0; 32];
-    hash.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, value.as_bytes()).as_ref());
+    hash.copy_from_slice(digest.as_ref());
     SessionValueHash::new(hash)
 }
 
-fn record(value: &str, lineage: u8) -> SessionRecord {
+fn record(value: &SecretString, lineage: u8) -> SessionRecord {
     SessionRecord::at_login(
         SessionLineageId::new(vec![lineage]).unwrap(),
         principal(1),
@@ -81,6 +83,7 @@ fn record(value: &str, lineage: u8) -> SessionRecord {
 fn fixture(scoped: bool) -> Fixture {
     let store = MemoryStore::new();
     let (value, next) = (plain(), format!("{}-next", plain()));
+    let (value, next) = (secret(&value), secret(&next));
     let change = Recorded::new(record(&value, 1), ChangeKind::Issuance);
     run(store.insert_session(change)).unwrap();
     let id = run(store.authenticate_session(&presented(&value), CREATED))
@@ -170,7 +173,7 @@ fn observe(f: &Fixture) -> Observed {
         })
         .collect();
     times.sort_unstable();
-    let accepted = |v: &str| {
+    let accepted = |v: &SecretString| {
         run(f.store.authenticate_session(&presented(v), LATER))
             .unwrap()
             .is_some()

@@ -1,4 +1,4 @@
-//! 2 つのタブの再認証の枠の自己試験（SESS-16。TASK-221 1/4）。
+//! 2 つのタブの再認証の枠と判定の自己試験（SESS-16。TASK-221 1/4〜3/4）。
 //! 偽の保存先だけで流し、DB は使わない。合格は組込み先の合格にも `SESS-16` の根拠にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -8,8 +8,9 @@ use fandhe_auth_core::db_contract::{
     SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::session::{
-    DEFAULT_TAB_TRIALS, MAX_TAB_JITTER_MS, ReauthTab, SessionValueHashSource, TabDelay, TabJitter,
-    TabOutcome, TabRace, TabRaceConfig, race_tabs_all, race_tabs_once,
+    DEFAULT_TAB_TRIALS, MAX_TAB_JITTER_MS, ReauthTab, SessionStateReadBack, SessionStateSnapshot,
+    SessionValueHashSource, TabDelay, TabJitter, TabOutcome, TabRace, TabRaceConfig, race_tabs_all,
+    race_tabs_keep_confirmed_auth_time, race_tabs_keep_one_value, race_tabs_once,
 };
 use std::collections::BTreeSet;
 use std::future::{Future, ready};
@@ -112,12 +113,38 @@ enum Mode {
     Rejected,
     Retryable,
     Unknown,
+    // 以下は判定の自己試験の壊れた実装。
+    OldStaysValid,
+    OldStaysValidAtLastTrial,
+    BothNewValid,
+    NoneValid,
+    CopyRow,
+    RecreateRow,
+    OverwriteByLater,
+    SuccessWithoutChange,
+    AuthUnknownAfterRenewal,
+    OtherPrincipalAfterRenewal,
+    ReadBackFailsAfterRenewal,
+    // 以下は `auth_time` だけが壊れた実装（2/4 の判定は通る）。
+    KeepsAuthTime,
+    RejectedStampsAuthTime,
+    KeepsAuthTimeAtLastTrial,
 }
 
 struct Row {
+    marker: u64,
+    lineage: Vec<u8>,
     hash: [u8; 32],
+    /// 壊れた実装が残す 2 つ目の有効な値のハッシュ。
+    also: Option<[u8; 32]>,
+    /// 入れ替えを受け付けた旧い値のハッシュ。
+    replaced: Option<[u8; 32]>,
     principal: Vec<u8>,
+    created: i64,
+    auth_time: i64,
+    last_active: i64,
     expires: i64,
+    revoked: Option<i64>,
     scope: Option<SessionScope>,
 }
 
@@ -174,15 +201,85 @@ impl Fake {
             Mode::Rejected => return Err(StoreError::Rejected(Rejection::Expired)),
             Mode::Retryable => return Err(StoreError::Retryable),
             Mode::Unknown => return Err(StoreError::Unknown),
-            Mode::Correct | Mode::InsertFails => {}
+            _ => {}
         }
+        let rejected = Err(StoreError::Rejected(Rejection::Expired));
         let mut rows = self.rows.lock().unwrap();
-        let row = rows
-            .iter_mut()
-            .find(|r| r.hash == arrival.old && arrival.at_ms < r.expires)
-            .ok_or(StoreError::Rejected(Rejection::Expired))?;
+        let next_marker = rows.iter().map(|r| r.marker).max().unwrap_or(0) + 1;
+        let found = rows.iter().position(|r| {
+            r.revoked.is_none()
+                && arrival.at_ms < r.expires
+                && (r.hash == arrival.old || r.replaced == Some(arrival.old))
+        });
+        let Some(row) = found.and_then(|i| rows.get_mut(i)) else {
+            return rejected;
+        };
+        if row.replaced == Some(arrival.old) {
+            // 後着。正しい実装は拒否する。
+            match self.mode {
+                Mode::OverwriteByLater => row.hash = arrival.new,
+                Mode::BothNewValid => {
+                    row.also = Some(arrival.new);
+                    return rejected;
+                }
+                Mode::RejectedStampsAuthTime => {
+                    row.auth_time = arrival.at_ms;
+                    return rejected;
+                }
+                _ => return rejected,
+            }
+            return Ok(());
+        }
+        row.replaced = Some(arrival.old);
+        if self.mode == Mode::SuccessWithoutChange {
+            return Ok(());
+        }
+        let keeps_auth_time = match self.mode {
+            Mode::KeepsAuthTime => true,
+            // 本人 ID の末尾は試行番号。
+            Mode::KeepsAuthTimeAtLastTrial => {
+                row.principal.last() == Some(&((DEFAULT_TAB_TRIALS - 1) as u8))
+            }
+            _ => false,
+        };
+        if !keeps_auth_time {
+            row.auth_time = arrival.at_ms;
+        }
         row.hash = arrival.new;
+        match self.mode {
+            Mode::OldStaysValid => row.also = Some(arrival.old),
+            // 本人 ID の末尾は試行番号。
+            Mode::OldStaysValidAtLastTrial
+                if row.principal.last() == Some(&((DEFAULT_TAB_TRIALS - 1) as u8)) =>
+            {
+                row.also = Some(arrival.old);
+            }
+            Mode::NoneValid => row.hash = [0; 32],
+            Mode::RecreateRow => row.marker = next_marker,
+            Mode::CopyRow => {
+                // 旧い行は失効させ、新しい値は写した行に持たせる。
+                row.hash = arrival.old;
+                row.revoked = Some(arrival.at_ms);
+                let copy = Row {
+                    marker: next_marker,
+                    lineage: row.lineage.clone(),
+                    hash: arrival.new,
+                    also: None,
+                    replaced: Some(arrival.old),
+                    principal: row.principal.clone(),
+                    revoked: None,
+                    ..*row
+                };
+                rows.push(copy);
+            }
+            _ => {}
+        }
         Ok(())
+    }
+
+    /// 入れ替えが届いた後か（準備の段では壊さない）。
+    fn renewal_arrived(&self) -> bool {
+        !self.arrivals.lock().unwrap().is_empty()
     }
 }
 
@@ -201,10 +298,20 @@ impl SessionStore for Fake {
         if self.mode == Mode::InsertFails {
             return ready(Err(StoreError::Retryable));
         }
-        self.rows.lock().unwrap().push(Row {
+        let mut rows = self.rows.lock().unwrap();
+        let marker = rows.iter().map(|r| r.marker).max().unwrap_or(0) + 1;
+        rows.push(Row {
+            marker,
+            lineage: r.lineage().as_bytes().to_vec(),
             hash: r.value_hash().expose(),
+            also: None,
+            replaced: None,
             principal: r.principal().as_bytes().to_vec(),
+            created: r.created_at_ms(),
+            auth_time: r.auth_time_ms(),
+            last_active: r.last_active_at_ms(),
             expires: r.expires_at_ms(),
+            revoked: r.revoked_at_ms(),
             scope: None,
         });
         ready(Ok(()))
@@ -237,16 +344,26 @@ impl SessionStore for Fake {
         now_ms: i64,
     ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
         let want = fake_hash(presented);
+        let broken = self.renewal_arrived();
+        if broken && self.mode == Mode::AuthUnknownAfterRenewal {
+            return ready(Err(StoreError::Unknown));
+        }
+        let other = broken && self.mode == Mode::OtherPrincipalAfterRenewal;
         let found = self
             .rows
             .lock()
             .unwrap()
             .iter()
-            .find(|r| r.hash == want && now_ms < r.expires)
+            .find(|r| {
+                (r.hash == want || r.also == Some(want))
+                    && r.revoked.is_none()
+                    && now_ms < r.expires
+            })
             .and_then(|r| {
+                let principal = if other { vec![0] } else { r.principal.clone() };
                 Some(AuthenticatedSession::new(
                     SessionId::new(id_of(r.hash))?,
-                    PrincipalId::new(r.principal.clone())?,
+                    PrincipalId::new(principal)?,
                 ))
             });
         ready(Ok(found))
@@ -311,6 +428,44 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
+}
+
+impl SessionStateReadBack for Fake {
+    fn session_states(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<SessionStateSnapshot>, StoreError>> + Send {
+        if self.mode == Mode::ReadBackFailsAfterRenewal && self.renewal_arrived() {
+            return ready(Err(StoreError::Unknown));
+        }
+        let states = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.principal == principal.as_bytes())
+            .map(|r| {
+                SessionStateSnapshot::new(
+                    r.marker.to_be_bytes().to_vec(),
+                    r.lineage.clone(),
+                    r.created,
+                    r.auth_time,
+                    r.last_active,
+                    r.expires,
+                    r.revoked,
+                )
+            })
+            .collect();
+        ready(Ok(states))
+    }
+}
+
+fn judge(store: &Fake) -> Result<Vec<TabRace>, String> {
+    block_on(race_tabs_keep_one_value(
+        store,
+        &ThreadDelay,
+        TabRaceConfig::new(),
+    ))
 }
 
 fn run_once(store: &Fake, first_ms: u8, second_ms: u8) -> TabRace {
@@ -450,4 +605,125 @@ fn failures_and_debug_carry_no_values() {
         format!("{:?}", race.attempts()[0]),
         "TabAttempt(<redacted>)"
     );
+}
+
+#[test]
+fn a_correct_store_keeps_one_value_in_every_trial() {
+    let store = Fake::new(Mode::Correct);
+    let races = judge(&store).expect("passes");
+    assert_eq!(races.len(), 20);
+    assert_eq!(store.arrivals().len(), 40);
+}
+
+#[test]
+fn broken_stores_fail_at_the_named_stage() {
+    for (mode, want) in [
+        (Mode::OldStaysValid, "trial 0: valid values=2"),
+        (Mode::BothNewValid, "trial 0: valid values=2"),
+        (Mode::NoneValid, "trial 0: valid values=0"),
+        (Mode::CopyRow, "trial 0: rows=2"),
+        (Mode::RecreateRow, "trial 0: row differs"),
+        (Mode::OverwriteByLater, "trial 0: renewed=2"),
+        (
+            Mode::SuccessWithoutChange,
+            "trial 0: valid value is not the renewed one",
+        ),
+        (Mode::Rejected, "trial 0: renewed=0"),
+        (Mode::Retryable, "trial 0: indeterminate outcome"),
+        (Mode::Unknown, "trial 0: indeterminate outcome"),
+        (Mode::AuthUnknownAfterRenewal, "trial 0: value unreadable"),
+        (
+            Mode::OtherPrincipalAfterRenewal,
+            "trial 0: value of another principal",
+        ),
+        (Mode::ReadBackFailsAfterRenewal, "trial 0: read back failed"),
+        (Mode::OldStaysValidAtLastTrial, "trial 19: valid values=2"),
+    ] {
+        let err = judge(&Fake::new(mode)).expect_err(want);
+        assert_eq!(err, want);
+    }
+}
+
+#[test]
+fn too_few_trials_are_rejected_before_touching_the_store() {
+    let store = Fake::new(Mode::Correct);
+    let config = TabRaceConfig::new().with_trials(19).expect("non-zero");
+    let err = block_on(race_tabs_keep_one_value(&store, &ThreadDelay, config)).expect_err("small");
+    assert_eq!(err, "tab race: too few trials");
+    assert!(store.arrivals().is_empty());
+    assert!(store.rows.lock().unwrap().is_empty());
+}
+
+fn judge_auth_time(store: &Fake) -> Result<Vec<TabRace>, String> {
+    block_on(race_tabs_keep_confirmed_auth_time(
+        store,
+        &ThreadDelay,
+        TabRaceConfig::new(),
+    ))
+}
+
+#[test]
+fn a_correct_store_keeps_the_confirmed_auth_time_in_every_trial() {
+    let store = Fake::new(Mode::Correct);
+    let races = judge_auth_time(&store).expect("passes");
+    assert_eq!(races.len(), 20);
+    let rows = store.rows.lock().unwrap();
+    let mut rejected_later = 0;
+    for race in &races {
+        let [first, second] = race.attempts();
+        let (winner, loser) = if first.outcome() == TabOutcome::Renewed {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert_eq!(winner.outcome(), TabOutcome::Renewed);
+        assert_eq!(loser.outcome(), TabOutcome::Rejected);
+        let row = rows
+            .iter()
+            .find(|r| r.principal == race.principal().as_bytes())
+            .expect("row");
+        assert_eq!(row.auth_time, winner.at_ms());
+        assert_ne!(row.auth_time, loser.at_ms());
+        rejected_later += usize::from(loser.at_ms() > winner.at_ms());
+    }
+    // 拒否された側の時刻が大きい試行が無いと、「大きい方」を書く実装と区別できない。
+    assert!(rejected_later > 0);
+}
+
+#[test]
+fn wrong_auth_time_fails_only_the_auth_time_judgement() {
+    for (mode, want) in [
+        (Mode::KeepsAuthTime, "trial 0: auth_time differs"),
+        (Mode::RejectedStampsAuthTime, "trial 0: auth_time differs"),
+        (
+            Mode::KeepsAuthTimeAtLastTrial,
+            "trial 19: auth_time differs",
+        ),
+    ] {
+        // 1 つの保存先には 1 つの判定だけを流す。
+        judge(&Fake::new(mode)).expect("one value judgement passes");
+        let err = judge_auth_time(&Fake::new(mode)).expect_err(want);
+        assert_eq!(err, want);
+    }
+}
+
+#[test]
+fn auth_time_judgement_keeps_the_one_value_stages() {
+    let err = judge_auth_time(&Fake::new(Mode::OldStaysValid)).expect_err("broken");
+    assert_eq!(err, "trial 0: valid values=2");
+}
+
+#[test]
+fn auth_time_judgement_rejects_too_few_trials_before_touching_the_store() {
+    let store = Fake::new(Mode::Correct);
+    let config = TabRaceConfig::new().with_trials(19).expect("non-zero");
+    let err = block_on(race_tabs_keep_confirmed_auth_time(
+        &store,
+        &ThreadDelay,
+        config,
+    ))
+    .expect_err("small");
+    assert_eq!(err, "tab race: too few trials");
+    assert!(store.arrivals().is_empty());
+    assert!(store.rows.lock().unwrap().is_empty());
 }

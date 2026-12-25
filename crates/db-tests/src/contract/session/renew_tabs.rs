@@ -1,12 +1,19 @@
 //! 2 つのタブが同時に再認証を完了する場合を流す枠（SESS-16。TASK-221 1/4）。
 //!
-//! この段は、同じ旧い値を提示する 2 本の `renew_session_value` を、タブごとに 0〜5 ms 遅らせて並行に出し、
-//! 戻り値をタブごとに記録するだけで、合否は付けない（成功の件数・行数・`auth_time`・遷移先の判定は 2/4 以降）。
+//! 同じ旧い値を提示する 2 本の `renew_session_value` を、タブごとに 0〜5 ms 遅らせて並行に出し、
+//! 戻り値をタブごとに記録する。合否は [`race_tabs_keep_one_value`] と、`auth_time` も見る
+//! [`race_tabs_keep_confirmed_auth_time`] が付け、遷移先は見ない（4/4）。
 //! 枠が動いたことは `SESS-16` の充足の根拠にならない（AUDB-6・ACPT-7）。
 //! 実ブラウザのタブは Cookie を共有するが、この枠は両タブが旧い値を送った場合だけを模す。
 //! ランタイムを持たないため、待ち方は呼び出し側が [`TabDelay`] で渡す。
 //! 失敗の理由は試行の番号と段の名前だけで、提示値・ハッシュ・ID を出さない（SECR-23〜27）。
 //! 名前・置き場は仮称で人の確認待ち。
+
+mod auth_time;
+mod one_value;
+
+pub use auth_time::race_tabs_keep_confirmed_auth_time;
+pub use one_value::race_tabs_keep_one_value;
 
 use super::SessionValueHashSource;
 use super::assign_standard_scope;
@@ -248,6 +255,13 @@ fn id_bytes(trial: u32) -> Vec<u8> {
     v
 }
 
+/// 1 試行の準備で置いた本人と値。
+struct Prepared {
+    principal: PrincipalId,
+    old_value: PresentedSession,
+    new_values: [PresentedSession; 2],
+}
+
 /// 試行 1 回分。ログインの行を 1 件置き、同じ旧い値の入れ替えを 2 つのタブから並行に出す。
 ///
 /// - 前提: 同じ保存先では試行番号ごとに 1 回だけ呼ぶ（本人 ID・系譜 ID が重ならないようにする）。
@@ -262,6 +276,15 @@ pub async fn race_tabs_once<S, D>(
 where
     S: SessionStore + SessionValueHashSource,
     D: TabDelay,
+{
+    let prepared = prepare(store, trial).await?;
+    race_prepared(store, delay, trial, jitter, prepared).await
+}
+
+/// ログインの行を 1 件置いて、通常のスコープを付ける。
+async fn prepare<S>(store: &S, trial: u32) -> Result<Prepared, String>
+where
+    S: SessionStore + SessionValueHashSource,
 {
     let fail = |stage: &str| format!("trial {trial}: {stage}");
     let n = usize::try_from(trial).map_err(|_| fail("trial out of range"))?;
@@ -283,7 +306,31 @@ where
     assign_standard_scope(store, &old_value, CREATED)
         .await
         .map_err(|e| fail(&e))?;
+    Ok(Prepared {
+        principal,
+        old_value,
+        new_values: [first_value, second_value],
+    })
+}
 
+/// 準備した旧い値の入れ替えを 2 つのタブから並行に出して記録する。
+async fn race_prepared<S, D>(
+    store: &S,
+    delay: &D,
+    trial: u32,
+    jitter: TabJitter,
+    prepared: Prepared,
+) -> Result<TabRace, String>
+where
+    S: SessionStore + SessionValueHashSource,
+    D: TabDelay,
+{
+    let fail = |stage: &str| format!("trial {trial}: {stage}");
+    let Prepared {
+        principal,
+        old_value,
+        new_values: [first_value, second_value],
+    } = prepared;
     let first_delay = jitter.delay_ms(ReauthTab::First);
     let second_delay = jitter.delay_ms(ReauthTab::Second);
     // 同じ遅れでも 2 つのタブの時刻が違うようにする。

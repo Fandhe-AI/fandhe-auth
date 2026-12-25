@@ -21,7 +21,8 @@
 //! 本人の登録状態の参照実装も同じ crate に置く（TASK-758 2/6。AUDB-79。credential を保存する文と同じ文で更新する）。
 //! pairwise の `sub`・`sid` の保存の表と参照実装も同じ crate に置く（TASK-707 2/8・3/8。AUDB-72。
 //! 6 通りの契約テストは `tests/pairwise_id_contract_pg.rs`・`tests/pairwise_id_multiprocess_pg.rs`）。
-//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-18・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-29・AUDB-48・AUDB-49・AUDB-50・AUDB-54・AUDB-55・AUDB-59・AUDB-72・AUDB-73・AUDB-79 の確定にもならない（ACPT-7）。
+//! 墓標の台帳の参照実装（専用の関数の 1 文で採番して追記する）も同じ crate に置く（TASK-616 4/8。AUDB-68。検討中のまま）。
+//! この実装の合格は組込み先の実装の合格に数えず、AUDB-8・AUDB-9・AUDB-10・AUDB-11・AUDB-12・AUDB-13・AUDB-14・AUDB-17・AUDB-18・AUDB-21・AUDB-22・AUDB-24・AUDB-28・AUDB-29・AUDB-48・AUDB-49・AUDB-50・AUDB-54・AUDB-55・AUDB-59・AUDB-68・AUDB-72・AUDB-73・AUDB-79 の確定にもならない（ACPT-7）。
 
 #![forbid(unsafe_code)]
 
@@ -44,6 +45,7 @@ mod revocation;
 mod session;
 mod signing_key;
 mod token;
+mod tombstone_ledger;
 mod webauthn_state;
 
 pub use audit::{PgAuditStore, install_audit_schema};
@@ -85,6 +87,7 @@ pub use signing_key::{PgSigningKeyStore, install_signing_key_schema};
 pub use token::{PgTokenStore, install_token_schema};
 #[cfg(feature = "fault-injection")]
 pub use token::{RefreshFault, ReuseFault};
+pub use tombstone_ledger::{PgTombstoneLedger, install_tombstone_ledger_schema};
 pub use webauthn_state::{PgWebauthnStateStore, install_webauthn_state_schema};
 
 #[cfg(test)]
@@ -153,6 +156,9 @@ mod ddl_time_columns {
         token::TOKENS_SCHEMA,
         token::RECORDS_SCHEMA,
         token::NOTICE_TARGETS_SCHEMA,
+        tombstone_ledger::COUNTER_SCHEMA,
+        tombstone_ledger::RECORDS_SCHEMA,
+        tombstone_ledger::APPEND_SCHEMA,
         webauthn_state::SCHEMA,
     ];
 
@@ -186,8 +192,8 @@ mod ddl_time_columns {
             declared += text.lines().filter(|l| declares_schema(l)).count();
         }
         // 件数が合っても中身が入れ替わっていないように、各要素が DDL であることを見る。
-        // 関数を足すときは `REVOKE` を作成と同じ定数に書く。今の `install_*` は `sqlx::query`（1 文だけ）なので、
-        // その適用は `sqlx::raw_sql` に替える。別の定数が要るときは人に確かめて許可を足す。
+        // 関数を足すときは `REVOKE` を作成と同じ定数に書く。複数の文になる定数は `sqlx::raw_sql` で流す
+        // （台帳の適用はこの形。`sqlx::query` は 1 文だけ）。別の定数が要るときは人に確かめて許可を足す。
         for ddl in ALL_DDL {
             assert!(
                 ddl.starts_with("CREATE ") || ddl.starts_with("ALTER "),

@@ -8,7 +8,7 @@ use fandhe_auth_core::signing_alg::SigningAlg;
 
 use super::MemoryStore;
 
-// 監査の追記は未実装（追跡先は未定）。入れる形は 1 件で完結する単独の追記で、消費や複数の行の単位は持たない。
+// TODO(#7772): 監査の追記は未実装。入れる形は 1 件で完結する単独の追記で、消費や複数の行の単位は持たない。
 impl AuditStore for MemoryStore {
     async fn append_audit_entry(&self, _: &NewAuditEntry) -> Result<(), StoreError> {
         Err(StoreError::Unknown)

@@ -4,7 +4,7 @@
 //! 契約の「系列の開始」のうち回転できる系列は作れていない（未実装）。
 //!
 //! 系列につないでいなくても、セッションの失効はその発行物に届く（[`revoke_issued_of_sessions`]）。
-// TODO(TASK-594): `IssuedTokenSet` の形（共有は未決）が決まったら系列へつなぐ。
+// TODO(#7769): `IssuedTokenSet` の形（共有は未決）が決まったら系列へつなぐ。
 
 use std::collections::HashSet;
 

@@ -1,6 +1,11 @@
 //! 値の回転・入れ替え・再認証の契約テスト（`SESS-10`〜`SESS-13`・`AUDB-49`・`AAUD-36`）と、表が見ない付け替えの試験。
 //!
-//! 同時の再認証の表（`race_tabs_*`。`SESS-16`）は流していない。判定は TASK-221（#1702）の段で追加中。
+//! 同時の再認証の表（`race_tabs_*`。`SESS-16`）も流す。メモリの保存先の各操作は途中で待たないので、2 つのタブは順に実行される。
+//! 見られるのは同じ旧い値の 2 回目の拒否・有効な値と行の数・`auth_time` までで、読みと書きが割り込む原子性は見ない。
+
+use std::future::{Future, poll_fn};
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, AuthenticatedSession,
@@ -102,6 +107,7 @@ impl session::SessionStateReadBack for MemoryStore {
 }
 
 /// スコープを保存せずに行を置く包み（再認証の表の前提）。契約の操作は [`MemoryStore`] へそのまま渡す。
+/// ただし `insert_session`・`rotate_session_with_notice`・`renew_session_value` は渡さない（既定の未対応の誤りになる）。
 struct Unscoped(MemoryStore);
 
 impl session::SessionExpirySeed for Unscoped {
@@ -224,6 +230,97 @@ fn audb_49_reauthentication() {
         || Unscoped(MemoryStore::new()),
         session::reauthentication_cases(),
     );
+}
+
+/// 期限まで `Pending` を返す待ち。スレッドを止めないので、もう一方のタブも進む（ランタイムを持たない）。
+struct YieldDelay;
+
+impl session::TabDelay for YieldDelay {
+    fn wait(&self, delay: Duration) -> impl Future<Output = ()> + Send {
+        let deadline = Instant::now() + delay;
+        poll_fn(move |cx| {
+            if Instant::now() >= deadline {
+                return Poll::Ready(());
+            }
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+    }
+}
+
+/// 全試行で、指定した遅れの組を照合し、片方が成功・片方が拒否されたことを確かめる。
+/// 実際に待ったかは db-tests の枠の側（`send_tab` の `applied`）が見る。
+fn assert_one_renewed_per_trial(races: &[session::TabRace]) {
+    use session::TabOutcome::{Failed, Rejected, Renewed};
+    assert_eq!(races.len(), 20);
+    for race in races {
+        let jitter = session::TabJitter::for_trial(race.trial());
+        let mut outcomes = [0; 3];
+        for attempt in race.attempts() {
+            assert_eq!(attempt.delay_ms(), jitter.delay_ms(attempt.tab()));
+            match attempt.outcome() {
+                Renewed => outcomes[0] += 1,
+                Rejected => outcomes[1] += 1,
+                Failed => outcomes[2] += 1,
+            }
+        }
+        assert_eq!(outcomes, [1, 1, 0], "trial {}", race.trial());
+    }
+}
+
+// SESS-16: この枠は記録するだけなので、戻り値の区分をここで判定する。
+#[test]
+fn sess_16_tab_race_all() {
+    let store = MemoryStore::new();
+    let config = session::TabRaceConfig::new();
+    let races = block_on(session::race_tabs_all(&store, &YieldDelay, config)).unwrap();
+    assert_one_renewed_per_trial(&races);
+}
+
+// SESS-16: 競合の後に有効な値と行が 1 つのまま。
+#[test]
+fn sess_16_tab_race_keeps_one_value() {
+    let store = MemoryStore::new();
+    let config = session::TabRaceConfig::new();
+    let races = block_on(session::race_tabs_keep_one_value(
+        &store,
+        &YieldDelay,
+        config,
+    ))
+    .unwrap();
+    assert_one_renewed_per_trial(&races);
+    assert_eq!(store.lock().unwrap().sessions.len(), 20);
+}
+
+// SESS-16: 競合の後の `auth_time` は成功した側の時刻。
+#[test]
+fn sess_16_tab_race_keeps_confirmed_auth_time() {
+    let store = MemoryStore::new();
+    let config = session::TabRaceConfig::new();
+    let races = block_on(session::race_tabs_keep_confirmed_auth_time(
+        &store,
+        &YieldDelay,
+        config,
+    ))
+    .unwrap();
+    assert_one_renewed_per_trial(&races);
+    let state = store.lock().unwrap();
+    assert_eq!(state.sessions.len(), 20);
+    // 表の読み返しとは別に、行の `auth_time` を直接読む。
+    for race in &races {
+        let winner = race
+            .attempts()
+            .iter()
+            .find(|a| a.outcome() == session::TabOutcome::Renewed)
+            .unwrap();
+        let stored: Vec<i64> = state
+            .sessions
+            .values()
+            .filter(|r| r.principal.as_ref() == Some(race.principal()))
+            .map(|r| r.auth_time_ms)
+            .collect();
+        assert_eq!(stored, [winner.at_ms()]);
+    }
 }
 
 const AT: i64 = 1_000;
