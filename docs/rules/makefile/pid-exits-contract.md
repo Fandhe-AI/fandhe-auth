@@ -1,0 +1,50 @@
+# `pid-exits` の契約
+
+`.claude/rules/makefile.md` の「ターゲットの契約」の表の索引先。名前・規則 ID・境界は〔提案〕で、人が決める。
+
+検査のみ。公開 API の戻り値に内部の本人 ID が出ないことを、型の名前で発見的に走査する（TASK-791 1/4・`CLM-42`。関連 `CLM-5`・`AAUD-42`）。`D-2026-12-09-2` の (3)(P-10) により、本体と全ての任意の別 crate に掛かる横断の走査とする。git と python3 3.11 以上が要り、cargo は使わない。字句の部品は `scripts/check-core-calls.sh` から借りる。毎回先に自己試験を流す。`make check` には未結線（#5339）。結果の記録は `docs/records/task-791-pid-exits.md`。
+
+## 範囲
+
+- 合否: 本番メンバー（`PROD_DIRS`）の `src/`。`lib.rs` から `mod` をたどり、`cfg(test)` の項目とファイルは除く。
+- 参考（X3）: 試験専用メンバー（`TEST_ONLY_DIRS`）の全 `*.rs`。
+- どちらの表にも無い（または両方にある）member は検査不能。表は `check-crypto-primitives.sh` と同じ値にする。
+- 境界（保存の契約の口）: `crates/core/src/db_contract.rs` と `db_contract/`、`crates/db-tests/src/contract.rs` と `contract/`。組込み先のストレージと不透明な型をやり取りする口。
+
+## 型の集合
+
+- P: `PrincipalId` と、本番の範囲で欄・別名がそれを含む型（増えなくなるまで足す）。
+- M: `PairwiseSub`・`PairwiseSid`・`ObtainedSub`・`ObtainedSid` と、同じ閉包。
+- 閉包は裸の名前で作る。P・M の名前の一覧を毎回出力する。
+
+## 規則
+
+| ID | 内容 | 合否 |
+| --- | --- | --- |
+| P0 | 番兵（`PrincipalId`・M の起点 4 型・`PairwiseIdStore`）が決めたファイルの本番の範囲に無い | 2 |
+| P1 | 境界の外の公開の口（`pub fn`・公開 trait の fn・trait 実装の fn）の戻り値が P を含む。`Self` は impl の型に読み替える | 1 |
+| P2 | 境界の外の公開の型の `pub` の欄・公開の enum の中身・公開の `type`・関連型・`const`／`static` の型が P を含む | 1 |
+| P3 | 境界の内外を問わず `PrincipalId` が不透明でなくなる形: `pub` の欄、`Clone`・`PartialEq`・`Eq`・`Hash` 以外の derive、`derive`・`doc`・`must_use` 以外の属性、`Debug` 以外の trait の実装、`From`／`TryFrom<PrincipalId>` の実装、`new`・`as_bytes` 以外の固有の公開関数 | 1 |
+| S1 | 境界の外で P1・P2 の形が M を含む | 1 |
+| X1 | 境界の中で `PrincipalId` を直接返す公開の口・欄・列挙子の件数（ファイルごと） | 参考 |
+| X2 | 境界の外の公開 trait の fn が P を引数に受ける件数（不透明な型を渡すことは合否にしない） | 参考 |
+| X3 | 試験専用メンバーの P1・P2・S1 の件数と、読めなかったファイルの件数 | 参考 |
+
+公開の判定は、`pub(crate)`・`pub(super)`・`pub(in …)` と非公開を除く。非公開の `mod` の中の `pub` は公開として数える（厳しい側）。
+
+## 終了コード
+
+0 合格 / 1 違反か自己試験の失敗 / 2 検査不能（直接実行のとき）。検査不能があれば、違反も表示したうえで 2 にする。検査不能は、読めない・UTF-8 でない・シンボリックリンク・制御文字のパス・字句や項目の形を解けない・`mod` をたどれない・`#[path]`・`include!`・未分類の member・番兵の欠け・python3 3.11 未満。出力は規則 ID・相対パス:行・識別子・件数だけ。引数は受けず、除外や例外の一覧は作らない（`DPOL-30`〜`DPOL-32`）。
+
+## `audit-ids`（`AAUD-42`）・`TASK-707` の走査との関係
+
+- `check-audit-ids.sh` の R1a・R1b も `PrincipalId` を含む型の公開の戻り値・欄を見る。重なりは承知のうえで分ける。根拠の行と起点の型が違い（向こうは監査の型も起点にする）、こちらは `mod` をたどって本番の範囲だけを見て、関連型・`const`・`static`・`PrincipalId` の trait の実装も見る。
+- `crates/core/tests/pairwise_id_exit_scan.rs`（`TASK-707` 6/8）は保存した `sub`・`sid` を直接返す口を固定の表で見る。値を包む型を返す形は見ないと書いており、そこを S1 が補う。
+
+## 限界
+
+- 型の名前による走査で、`as_bytes()` の結果を `Vec<u8>`・`String` にして返す形、クロージャの引数・`&mut` の引数・`dyn Trait` の先で渡す形、`-> impl Trait` の具体の型や関連型の射影を通して返す形、`where` 句や総称引数の境界だけに現れる型は見えない。
+- マクロの呼び出し・定義が作る項目と、組込み先の実装は見えない。
+- 関数の本体の中の項目は、`impl … for …` の形（P3）以外は見ない。`const` の初期化式の中の固有の関数も見ない。
+- 型の別名をたどる `PrincipalId` の P3 は、`crate`・`super`・`db_contract` などを通る直接の別名だけを見る。
+- 0 件は「この範囲で当たらなかった」ことだけを示す。`CLM-42`・`AAUD-42` を満たした・確定したことにはならず（ACPT-7）、人のレビュー（`TASK-83`）の代わりにならない。
