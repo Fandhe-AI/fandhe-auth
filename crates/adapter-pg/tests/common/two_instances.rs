@@ -18,6 +18,10 @@ const ADMIN_NAME: &str = "it-two-instances-admin";
 const NAME_A: &str = "it-two-instances-a";
 const NAME_B: &str = "it-two-instances-b";
 
+/// 接続の起動時に渡す文のログの設定。2 つは組で渡す（束縛値をログに残さない。SECR-23・SECR-24）。
+const STATEMENT_LOG: [(&str, &str); 2] =
+    [("log_parameter_max_length", "0"), ("log_statement", "all")];
+
 /// 1 つのインスタンス。
 pub struct Instance {
     name: &'static str,
@@ -56,27 +60,53 @@ pub struct TwoInstances {
     admin: PgPool,
     a: Instance,
     b: Instance,
+    container: String,
 }
 
 impl TwoInstances {
     /// DB の起動、表の作成、A、B の順に立ち上げる。失敗は panic し、`RunningHarness` の Drop が DB を止める。
     pub async fn start() -> Self {
+        Self::start_with(false).await
+    }
+
+    /// `start` と同じ。A・B の接続だけ文のログ（`STATEMENT_LOG`）を有効にする。
+    pub async fn start_logged() -> Self {
+        Self::start_with(true).await
+    }
+
+    async fn start_with(logged: bool) -> Self {
         let db = Database::new(DatabaseConfig::new());
+        let container = format!("{}-postgres-1", db.project());
         let endpoint = db.endpoint_handle();
         let running =
             Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
         let admin = connect(&endpoint, ADMIN_NAME).await;
         install_revocation_schema(&admin).await.expect("schema");
         install_session_schema(&admin).await.expect("schema");
-        let a = launch_instance(&endpoint, NAME_A).await;
-        let b = launch_instance(&endpoint, NAME_B).await;
+        let (a, b) = if logged {
+            (
+                launch_logged_instance(&endpoint, NAME_A).await,
+                launch_logged_instance(&endpoint, NAME_B).await,
+            )
+        } else {
+            (
+                launch_instance(&endpoint, NAME_A).await,
+                launch_instance(&endpoint, NAME_B).await,
+            )
+        };
         Self {
             running,
             endpoint,
             admin,
             a,
             b,
+            container,
         }
+    }
+
+    /// DB のコンテナ名（ログを読むときに使う）。
+    pub fn container(&self) -> &str {
+        &self.container
     }
 
     /// （操作する側, 確かめる側）。
@@ -108,7 +138,15 @@ impl TwoInstances {
 
 /// 呼ぶたびに新しいプールを開き、そのプールから保存先を作る。
 pub async fn launch_instance(endpoint: &EndpointHandle, name: &'static str) -> Instance {
-    let pool = connect(endpoint, name).await;
+    instance(name, connect(endpoint, name).await)
+}
+
+async fn launch_logged_instance(endpoint: &EndpointHandle, name: &'static str) -> Instance {
+    let opts = options(endpoint, name).options(STATEMENT_LOG);
+    instance(name, open(opts).await)
+}
+
+fn instance(name: &'static str, pool: PgPool) -> Instance {
     Instance {
         name,
         sessions: PgSessionStore::new(pool.clone()),
@@ -118,15 +156,22 @@ pub async fn launch_instance(endpoint: &EndpointHandle, name: &'static str) -> I
 }
 
 async fn connect(endpoint: &EndpointHandle, name: &str) -> PgPool {
+    open(options(endpoint, name)).await
+}
+
+fn options(endpoint: &EndpointHandle, name: &str) -> PgConnectOptions {
     let ep = endpoint.get().expect("endpoint");
-    let opts = PgConnectOptions::new()
+    PgConnectOptions::new()
         .host(&ep.host)
         .port(ep.port)
         .username(&ep.user)
         .database(&ep.dbname)
         .password(ep.password.expose())
         .ssl_mode(PgSslMode::Require)
-        .application_name(name);
+        .application_name(name)
+}
+
+async fn open(opts: PgConnectOptions) -> PgPool {
     PgPoolOptions::new()
         .max_connections(CONNECTIONS)
         .connect_with(opts)
