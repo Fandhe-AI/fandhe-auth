@@ -43,14 +43,6 @@ impl World {
     }
 }
 
-/// 専用のエラー（再認証が要る）になる拒否か。
-fn needs_reauthentication(got: Result<(), ReauthGateRefusal>) -> bool {
-    got.is_err_and(|refusal| {
-        refusal == ReauthGateRefusal::ReauthRequired
-            && matches!(refusal.fold(), ReauthGateRejection::ReauthRequired(_))
-    })
-}
-
 // SESS-38・SESS-45・IDLK-24: 起点の無いセッションの成功は 0 件で、拒否のたびに状態は変わらない。
 // 作成の直後と窓の 1 ms 前を含め、作成時刻を起点の代わりにする誤りを検出する。
 #[test]

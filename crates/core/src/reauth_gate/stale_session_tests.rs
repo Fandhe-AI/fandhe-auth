@@ -527,6 +527,14 @@ fn expected_after(operation: Operation, before: Snapshot) -> Snapshot {
     want
 }
 
+/// 専用のエラー（再認証が要る）になる拒否か。
+fn needs_reauthentication(got: Result<(), ReauthGateRefusal>) -> bool {
+    got.is_err_and(|refusal| {
+        refusal == ReauthGateRefusal::ReauthRequired
+            && matches!(refusal.fold(), ReauthGateRejection::ReauthRequired(_))
+    })
+}
+
 // SESS-38・SESS-45: 窓を過ぎたセッションの成功は 0 件で、拒否のたびに状態は変わらない。
 #[test]
 fn sess_38_a_stale_session_never_succeeds() {
@@ -542,18 +550,9 @@ fn sess_38_a_stale_session_never_succeeds() {
                 );
                 let (mut succeeded, mut reauth_required, mut changed) = (0, 0, 0);
                 for trial in 0..TRIALS {
-                    match attempt(&world, operation, &value, &state_id, now_ms, trial) {
-                        Ok(()) => succeeded += 1,
-                        Err(refusal) => {
-                            reauth_required += u64::from(
-                                refusal == ReauthGateRefusal::ReauthRequired
-                                    && matches!(
-                                        refusal.fold(),
-                                        ReauthGateRejection::ReauthRequired(_)
-                                    ),
-                            );
-                        }
-                    }
+                    let got = attempt(&world, operation, &value, &state_id, now_ms, trial);
+                    succeeded += u64::from(got.is_ok());
+                    reauth_required += u64::from(needs_reauthentication(got));
                     changed += u64::from(world.snapshot(&value, now_ms) != before);
                 }
                 assert!(succeeded == 0, "{label}: succeeded {succeeded}");
