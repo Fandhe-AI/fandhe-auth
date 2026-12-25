@@ -5,7 +5,7 @@
 - 対象: `TASK-732`（#5396）の 8/8（#5404）。行は `PLG-11`・`PLG-12`・`PLG-15`。
 - base: `b55f38a9`。spec の pin: `282746f`。実行日（UTC）: 2026-12-25。`cargo 1.100.0`・`rustc 1.100.0`。この段では spec の原文を読み直していない。
 - 事実の記録で、判定・「確定」への変更は人が行う（`ACPT-7`・`CG-2`）。`PLG-11`・`PLG-12`・`PLG-15` は検討中のまま。
-- 型・関数の名前は、利用者が決めた `SubjectSource`・`OidcSub`・`OauthStableId` を除き仮称。
+- 型・関数の名前は、利用者が決めた `SubjectSource`・`OidcSub`・`OauthStableId`（`D-2026-12-19-4` の (3)(c)）を除き仮称。
 - コード例は書かない。コンパイルされる rustdoc の例（`crates/core/src/external_assertion.rs`・`external_assertion/untrusted.rs`・
   `external_assertion/identity_key.rs`・`plugin_registry.rs`）を読む。
 
@@ -72,6 +72,7 @@
 - `secrecy_tests.rs` の `INPUT_KINDS`・`EVIDENCE_KINDS`・`response`
 - `assembly_tests.rs` の `ALL_KINDS`・`covered`
 - `untrusted.rs` の試験の `KINDS`
+- `crates/trial-deps/fuzz/fuzz_targets/external_assertion_inputs.rs` の `INPUT_KINDS`・`EVIDENCE_KINDS`
 - `Debug` の伏せ字
 
 手書きの一覧は、列挙子の追加を型で検知できないものがある。
