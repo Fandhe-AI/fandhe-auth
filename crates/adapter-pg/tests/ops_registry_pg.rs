@@ -599,8 +599,8 @@ mod docker {
         assert!(!catalog.is_empty(), "catalog is empty");
         assert!(
             &tables == catalog,
-            "dump tables differ from catalog: {:?}",
-            tables.symmetric_difference(catalog).collect::<Vec<_>>()
+            "dump tables differ from catalog: {}",
+            tables.symmetric_difference(catalog).count()
         );
 
         let picked = kek_and_db_password(registry).expect("both kinds");

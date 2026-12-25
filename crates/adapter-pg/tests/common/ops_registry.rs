@@ -125,7 +125,7 @@ impl OpsCollector {
         value
     }
 
-    /// KEK の代役を生のバイト列で作って登録する（符号化して保存した値にも針が当たる）。
+    /// KEK の代役を生のバイト列で作って登録する（1 回だけ符号化して保存した値にも針が当たる。二重の符号化には当たらない）。
     pub fn issue_kek(&mut self, stage: OpsStage) {
         let mut key = [0u8; KEK_LEN];
         SystemRandom::new().fill(&mut key).expect("random");
