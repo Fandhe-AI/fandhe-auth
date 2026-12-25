@@ -17,7 +17,7 @@
 //! やらないこと（受け先）:
 //! - 方式ごとの検証済みの根拠の中身・照合・「不明」の欄: `TASK-743`
 //! - subject の安定性の検査: 記述子の出所の宣言を登録で検査する（`plugin_registry`。`PLG-15`）
-//! - 正の試験は assembly_tests（#5400）、負の試験は `tests/external_assertion_negative.rs`（#5401）。fuzz は `crates/trial-deps/fuzz/fuzz_targets/` の 2 本（#5402）、秘密値の確認・使い方の文書: #5403・#5404
+//! - 正の試験は assembly_tests（#5400）、負の試験は `tests/external_assertion_negative.rs`（#5401）。fuzz は `crates/trial-deps/fuzz/fuzz_targets/` の 2 本（#5402）、秘密値の走査は secrecy_tests（#5403）。使い方の文書: #5404
 //!
 //! 外から作れないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、同じ import の合格の例を先に置く（陽性対照）。
 //! ```
@@ -92,6 +92,8 @@ use core::fmt;
 #[cfg(test)]
 mod assembly_tests;
 mod identity_key;
+#[cfg(test)]
+mod secrecy_tests;
 mod untrusted;
 pub use identity_key::ExternalIdentityKey;
 pub use untrusted::{UntrustedExternalInput, UntrustedInputKind};
@@ -110,8 +112,6 @@ pub struct AssertionIssuer(String);
 /// 本体は IdP が実際に再割り当てしないかを確かめられない。識別は `ExternalIdentityKey` の 3 つ組だけで、
 /// メール・表示名・ログイン名は使わない（`IDLK-1`）。
 /// `Debug` は値を出さず固定の印にする（`IDLK-18`・`SECR-23`。subject は個人を指す識別子）。
-///
-/// TODO(#5403): 秘密値の確認の試験（`SECR-23` の走査）をこの型にも広げる。
 #[derive(Clone, PartialEq, Eq)]
 pub struct ExternalSubject(String);
 
