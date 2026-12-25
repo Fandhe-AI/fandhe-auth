@@ -414,8 +414,8 @@ impl AuthConfig {
     }
 
     /// 認可要求の送信元ごとの上限（`OPRV-24`・`THRT-30`）を設定する。0 と 1,000 を超える値は検査で拒否される。
-    /// 本体に件数を数える実装と時間の幅の欄は無く、計数は組込み先の前段が行う（`HOST-26`）。
-    /// この値があることを前段の制限があることと読まない。
+    /// 数える幅は 10 分で、設定にしない（`D-2026-12-23-4` の (3)(g)）。本体に数える実装は無く、
+    /// 計数は組込み先の前段が行う。この値があることを前段の制限があることと読まない（`HOST-26`）。
     #[must_use]
     pub fn with_authz_requests_per_source(mut self, value: u32) -> Self {
         self.authz_requests_per_source = value;
@@ -620,7 +620,7 @@ impl AuthConfig {
         self.pending_authz_capacity
     }
 
-    /// 認可要求の送信元ごとの上限。数える幅は本体に無い。
+    /// 認可要求の送信元ごとの上限（10 分あたり。数える実装は本体に無い）。
     #[must_use]
     pub fn authz_requests_per_source(&self) -> u32 {
         self.authz_requests_per_source

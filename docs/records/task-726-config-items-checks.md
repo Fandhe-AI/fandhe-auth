@@ -27,22 +27,22 @@ C16（`SESS-25`）は登録の値が要るので、`client_registry` の `load_r
 
 ## 12.2 既に検査がある（数値を重ねて置かない）
 
-| 表 | 検査の場所 | 拒否の試験 | `validate` から届くか |
+| 表 | 検査の場所 | 拒否の試験（関数名） | `validate` から届くか |
 | --- | --- | --- | --- |
 | A9・A10 | `CodeFormat::from_config` | `values_outside_existing_checks_are_rejected` | 届く |
-| T12 | `RpConfig::validate` | `rp_config` の試験 | 届かない（型の構築時） |
-| P16 | `RS256_MIN_MODULUS_BITS` | 署名鍵の試験 | 届かない |
-| P19 | `client_registry/client_name.rs` | 登録の読み込みの試験 | 届かない |
-| M6 | `ClockSkewTolerance` | 同型の試験 | 届かない |
-| C7 | `client_registry/lifetime_limit` | 同 module の試験 | 届かない |
-| C14・G9 | `DpopLimits::new` | `dpop` の試験 | 届かない |
+| T12 | `RpConfig::validate` | `production_rejects_non_suffix_hosts`・`development_rejects_non_localhost_origin_hosts` ほか | 届かない（型の構築時） |
+| P16 | `RS256_MIN_MODULUS_BITS` | `sign3_modulus_bit_boundary` | 届かない |
+| P19 | `client_registry/client_name.rs` | `length_bounds_in_scalar_values`・`ocl63_bad_client_name_is_rejected_by_the_loader` | 届かない |
+| M6 | `ClockSkewTolerance` | `plg_10_tolerance_range_and_default` | 届かない |
+| C7 | `client_registry/lifetime_limit` | `ocl7_loader_rejects_lifetime_over_declared_max`・`ocl7_loader_rejects_declared_max_over_common_max` | 届かない |
+| C14・G9 | `DpopLimits::new` | `agcr_26_retention_below_window_is_rejected_at_the_boundary` | 届かない |
 | T10（API Key） | 固定の値（`RANDOM_BYTES`）。設定の口が無い | 検査の対象なし | — |
 
 T10 の復旧コードの長さと G8 は、長さの定数を検索で見つけておらず、設定の口も無い（検査が無いことの確認ではない）。
 
 ## 12.3 この段では実装しない
 
-持ち主の行の要求は有効なまま。`validate` の `Ok` はこれらを保証しない。
+行の要求は有効なまま。`validate` の `Ok` はこれらを保証しない。
 
 | 行 | 理由 | 持ち主 |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ T10 の復旧コードの長さと G8 は、長さの定数を検索で見つけ
 | A7・A8 の数値の境界 | 値が未決（未設定・0・表せない値の拒否はある） | `TASK-729`・`TASK-599`（数値の境界を持つ open の Issue は見当たらない） |
 | M7 | 値が未決。型は `plugin-oidc` にある | `TASK-740`（#5721） |
 | M8 | 値が未決 | `TASK-723`・`TASK-401` |
-| M9・M10 | 設定で受けるかが未決 | #5716 の前の伺い |
+| M9・M10 | 設定で受けるかが未決 | 伺いの置き場だった #5716 は閉じている（持ち主は未定） |
 | T6 | 本体が持つのは応答のヘッダの要求値で、下げる設定は置かない | `TASK-813`（#6485・#6486） |
 | M1 | 置き場が TOTP の別 crate と判定済み | #5615 |
 | P11〜P14・C12 | 関係式の起動時の検査を持つと決定済み（`D-2026-12-19-3` の (3)(d)） | #2590 |
