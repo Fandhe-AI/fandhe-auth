@@ -198,3 +198,42 @@ spec の原文は計画の段で pin `282746f` を読んだ。実装の段では
 - 削除した passkey でのログインの拒否は #1512、一式の実行とエージェントの登録の明記は #1513、最後の 1 つの削除の拒否は `TASK-614`・#2248。
 
 `security-auditor` の監査はしていない（実装の担当がサブエージェントを起動できないため、担当自身の OWASP の観点の確認だけ）。
+
+## 8. 5/6: 削除した passkey がログインで引けないことの試験（#1512）
+
+対象は `SESS-34`（検討中）の期待の末尾と、そこが指す `PKEY-26`。base は `af5b2c51`。この節もどの行も満たした・確定したとは書かない。
+core に login/finish の検証は無いため、確かめたのはログインが credential を引く口（`CredentialStore::list_credentials`）までで、login/finish の拒否そのものは確かめていない。
+
+### 変えたこと
+
+- 契約の表 `deleted_login_cases`（1 件。`PKEY-26/deleted-credential-not-listed`。名前は仮称）を足した。削除の前に引けることを見てから失効させ、削除した credential が引けず、残した credential と他の本人の credential が引けることを見る。`grant_suite` には結線しない。
+- 試験専用の偽の実装の一覧が失効済みも返していた（契約の doc と食い違う）ので除くようにした。陰性対照は、返し続ける・印を付けない・残りまで隠すの 3 つで、新しい表が不合格になる。
+- 偽の実装・メモリ実装・PostgreSQL 参照実装に流した。失効後の `update_sign_count` の拒否はメモリ実装と参照実装の試験で見た（契約の約束ではなく今の挙動）。本番のコードと公開 API の既存の署名は変えていない。
+
+### 流したコマンドと結果
+
+| コマンド | 終了コード | 要約 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-db-tests --locked --test credential_lifecycle_fake --test contract_domains` | 0 | 失敗 0 |
+| `cargo test -p fandhe-auth-minimal-host --locked` | 0 | 失敗 0 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test credential_lifecycle_pg -- --ignored` | 0 | 4 passed・0 failed（Docker の PostgreSQL） |
+| `make db-contract`・`make lint`・`make build`・`make check` | 0 | |
+| `make test` | 0 | 6465 passed・0 failed・310 ignored |
+
+`make api-diff` は `cargo-public-api` が無いので流せていない（終了コード 2）。
+
+変異の確認（いずれも元に戻した）:
+
+- 参照実装の一覧の文から失効の印の条件を外すと、`deleted_credential_is_not_listed_on_pg` が不合格になった。
+- メモリ実装の一覧から失効の条件を外すと、`pkey_26_deleted_credential_not_listed` が段 `after-p` で不合格になった。
+
+### 限界と残り
+
+- 削除済みの判定と検証の最後の確認は #2246・#2247、ログイン途中の削除の競合（`PKEY-38`）は #2250・#2251、E2E は #2252。
+- 一式の実行とエージェントの登録の明記は #1513、最後の 1 つの削除の拒否は `TASK-614`・#2248。
+- 失効後の `update_sign_count` の拒否を契約の義務にするかは未決（決める人は利用者。`TASK-201`・`TASK-614`）。
+- 削除の入口（crate 内）から実 DB の一覧まで通した試験は無い。
+- 偽の実装・メモリ実装は〔モック〕、参照実装は〔仮想〕で、組込み先の合格にも確定にも数えない（`ACPT-7`）。
+- 提供形の一式（open の PR #7863）が先に入る場合は、認証手段の一式にこの表を足すかの確認が要る。
+
+`security-auditor` の監査はしていない（実装の担当がサブエージェントを起動できないため、担当自身の OWASP の観点の確認だけ）。

@@ -4,8 +4,8 @@
 //! - 「登録」は credential の登録まで。ハンドルを書く契約の操作は未決で、準備（[`CredentialLifecycleSeed`]）が代わる。
 //!   TODO(TASK-620): 契約の操作が決まったら準備を外す。
 //! - 「ログイン」は、ハンドルの引き当て・一覧・state の発行と消費・カウンタの更新まで。公開鍵の保存・取得の契約の操作は無く、応答の署名の検証は契約の外。
-//! - 「削除」は失効の操作で、契約が約束することだけを見る。失効後の一覧からの除外・更新の拒否は期待にしない。
-//!   TODO(TASK-614): 最後の 1 つを守る削除。TODO(TASK-201): 削除済みでのログイン拒否。
+//! - 「削除」は失効の操作。失効後の一覧からの除外は [`super::deleted_login`] が見る。失効後の更新の拒否は期待にしない。
+//!   TODO(TASK-614): 最後の 1 つを守る削除。TODO(TASK-201): 削除済みでのログイン拒否（finish の判定）。
 //! - カウンタの更新と応答の検証の競合は [`super::counter_race`]（5/6）、境界と結果の記録は docs/records/task-606-passkey-manage.md。
 //!
 //! 失敗の文は段の名前だけで、ID・ハンドル・名前・state の本体を出さない（SECR-23〜27）。
@@ -338,7 +338,7 @@ fn lifecycle<
         )?;
 
         // 6. 削除（失効）。
-        // TODO(TASK-614): 最後の 1 つを守る削除。TODO(TASK-201): 失効後に一覧から外れる・更新を拒むのは契約の約束にない。
+        // TODO(TASK-614): 最後の 1 つを守る削除。TODO(TASK-201): 失効後の更新の拒否は契約の約束にない。
         let revoke = async |who: &PrincipalId, id: &CredentialId| {
             watched(store, WatchWindow::Revocation, || {
                 store.revoke_credential_with_notice(Recorded::new(
