@@ -4,15 +4,18 @@
 //! 後で it-harness の `Component` が `start`/`stop` の語で包む。
 //! 1 つの値は 1 回だけ起動する（試験ごとに作り直す）。
 //!
-//! ポートは構築時に全て受け（[`HostPorts`]）、空の [`MemoryStore`] を持つ。
+//! 構築時に設定とポート（[`HostPorts`]）を全て受け、空の [`MemoryStore`] を持つ。設定は構築の中で
+//! [`AuthConfig::validate`] に通し、拒否されたら値を作らないので起動もできない（`HOST-17`）。保持するのは検査を通った [`ValidConfig`]。
 //! 流れは [`MinimalHost::accept`] の戻り値から始め、受け付け中だけ通す。`ports`・`store` は準備と読み返しの口で、状態を見ない。
 //! 模擬 Plugin は起動前にだけ明示的に登録する（`PLG-23`）。
 //!
-//! 範囲外: 設定の検査による起動の拒否（`HOST-17`。core の検証の結線は後続）。
+//! 範囲外: 実際の組込み先が起動を止めること（実行は組込み先）。設定の読み込み、流れの判定への設定の値の受け渡し。
+//! `validate` の `Ok` が保証しないものは [`ValidConfig`] の doc を見る。
 //! 〔仮想〕の合格を確定に数えない（`ACPT-7`）。
 
 use std::fmt;
 
+use fandhe_auth_core::auth_config::{AuthConfig, ConfigError, ValidConfig};
 use fandhe_auth_core::external_login::PluginId;
 use fandhe_auth_core::plugin_registry::{PluginRegisterError, PluginRegistry};
 
@@ -63,6 +66,7 @@ impl std::error::Error for HostError {}
 #[derive(Debug)]
 pub struct MinimalHost {
     state: HostState,
+    config: ValidConfig,
     ports: HostPorts,
     store: MemoryStore,
     registry: PluginRegistry,
@@ -70,16 +74,26 @@ pub struct MinimalHost {
 }
 
 impl MinimalHost {
-    /// ポートを受けて、構築済み（`Built`）の組込み先を作る。
-    #[must_use]
-    pub fn new(ports: HostPorts) -> Self {
-        Self {
+    /// 設定を検査し、通ったときだけ構築済み（`Built`）の組込み先を作る。作り方はこれだけ。
+    ///
+    /// # Errors
+    /// [`AuthConfig::validate`] の拒否をそのまま返す（項目名と種類だけで、設定の値を持たない）。
+    pub fn new(config: &AuthConfig, ports: HostPorts) -> Result<Self, ConfigError> {
+        let config = config.validate()?;
+        Ok(Self {
             state: HostState::Built,
+            config,
             ports,
             store: MemoryStore::new(),
             registry: PluginRegistry::new(),
             mock_plugins: Vec::new(),
-        }
+        })
+    }
+
+    /// 構築時に検査を通った設定。
+    #[must_use]
+    pub fn config(&self) -> &ValidConfig {
+        &self.config
     }
 
     /// 構築時に受けたポート。
