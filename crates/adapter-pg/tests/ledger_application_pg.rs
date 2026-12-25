@@ -28,9 +28,9 @@ const SNAPSHOT: &str = "SELECT coalesce(string_agg(x, ';' ORDER BY x), '') FROM 
         || ':' || coalesce(contact_reconfirm_seq::text, '-') FROM principal_ledger_states \
     UNION ALL SELECT 'k:' || kid || ':' || state || ':' || coalesce(retired_at::text, '-') \
         FROM signing_keys \
-    UNION ALL SELECT 'n:' || connection_id || ':' || disabled::text || ':' || seq \
+    UNION ALL SELECT 'n:' || encode(connection_id, 'hex') || ':' || disabled::text || ':' || seq \
         FROM connection_ledger_states \
-    UNION ALL SELECT 'r:' || kid || ':' || retired_at || ':' || seq \
+    UNION ALL SELECT 'r:' || encode(kid, 'hex') || ':' || retired_at || ':' || seq \
         FROM signing_key_ledger_states \
     UNION ALL SELECT 'a:' || seq FROM ledger_applied_records) s";
 const PRINCIPAL_STATE: &str = "SELECT coalesce(state, '-') FROM principal_ledger_states \
@@ -325,13 +325,13 @@ async fn principal_state_follows_the_latest_record_and_deletion_stays() {
     assert_eq!(number(&env.admin, KEYS_SEQ).await, 7);
 }
 
-/// `database` でロック待ちの接続が 2 件になるまで待つ（上限つき）。
+/// `database` でロック待ちの接続が 2 件以上になるまで待つ（上限つき）。
 async fn wait_for_two_lock_waiters(admin: &PgPool, database: &str) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let query = sqlx::query_scalar(LOCK_WAITERS).bind(database);
         let waiters: i64 = sql_ok("waiters", query.fetch_one(admin).await);
-        if waiters == 2 {
+        if waiters >= 2 {
             return;
         }
         assert!(Instant::now() < deadline, "lock waiters: {waiters}");
@@ -636,7 +636,7 @@ async fn retirement_is_kept_when_the_key_row_is_missing() {
     let report = reapply(&store, &retirement).await;
     assert_eq!(seq_of(&report), 1);
     let kept = "SELECT count(*) FROM signing_key_ledger_states \
-        WHERE kid = 'k2' AND retired_at = 10 AND seq = 1";
+        WHERE kid = convert_to('k2', 'UTF8') AND retired_at = 10 AND seq = 1";
     assert_eq!(number(&env.admin, kept).await, 1);
     assert_eq!(
         number(&env.admin, "SELECT count(*) FROM signing_keys").await,
@@ -724,7 +724,7 @@ async fn each_kind_writes_its_own_column_and_the_writer() {
         (
             "signing key retirement",
             1,
-            "SELECT count(*) FROM signing_keys k JOIN signing_key_ledger_states l USING (kid) \
+            "SELECT count(*) FROM signing_keys k JOIN signing_key_ledger_states l ON l.kid = convert_to(k.kid, 'UTF8') \
                 WHERE k.kid = 'k1' AND k.state = 'retired' AND k.retired_at = 80 \
                 AND l.retired_at = 80 AND l.seq = 8",
         ),
@@ -732,8 +732,8 @@ async fn each_kind_writes_its_own_column_and_the_writer() {
             "connections",
             2,
             "SELECT count(*) FROM connection_ledger_states \
-                WHERE (connection_id = 'c1' AND disabled AND seq = 9) \
-                OR (connection_id = 'c2' AND NOT disabled AND seq = 10)",
+                WHERE (connection_id = convert_to('c1', 'UTF8') AND disabled AND seq = 9) \
+                OR (connection_id = convert_to('c2', 'UTF8') AND NOT disabled AND seq = 10)",
         ),
         (
             "writer",
@@ -749,4 +749,99 @@ async fn each_kind_writes_its_own_column_and_the_writer() {
     ] {
         assert_eq!(number(&env.admin, sql).await, rows, "{label}");
     }
+}
+
+/// btree の主キーに入らない長さで、圧縮でも縮みにくい英数字。
+fn long_text(seed: u64) -> String {
+    let mut state = seed;
+    (0..8_000)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            char::from(b'a' + u8::try_from((state >> 33) % 26).expect("letter"))
+        })
+        .collect()
+}
+
+/// 台帳に追記できる ID は、NUL を含んでも長くても再適用でき、後ろの失効・削除に届く。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn ids_the_ledger_accepts_are_all_reapplied() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    sql_ok("ledger", install_tombstone_ledger_schema(&env.admin).await);
+    let ledger = PgTombstoneLedger::new(env.admin.clone());
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+
+    // この長さは btree の主キーに入らない（SQLSTATE 54000）。
+    exec(&env.admin, "CREATE TABLE probe (v bytea PRIMARY KEY)").await;
+    let probe = sqlx::query("INSERT INTO probe (v) VALUES ($1)")
+        .bind(long_text(1).into_bytes())
+        .execute(&env.admin)
+        .await;
+    let code = probe
+        .err()
+        .and_then(|e| e.as_database_error()?.code().map(|c| c.into_owned()));
+    assert_eq!(code.as_deref(), Some("54000"));
+
+    let kid = |v: String| SigningKeyId::new(v).expect("key");
+    let long_connection = long_text(2);
+    let changes = [
+        LedgerChange::connection_disable(connection("c\0x")),
+        LedgerChange::signing_key_retirement(kid("k\0x".to_owned())),
+        LedgerChange::connection_disable(connection(&long_connection)),
+        LedgerChange::signing_key_retirement(kid(long_text(3))),
+        LedgerChange::principal_suspension(
+            PrincipalId::new(long_text(4).into_bytes()).expect("principal"),
+        ),
+        LedgerChange::credential_removal(
+            CredentialId::new(long_text(5).into_bytes()).expect("credential"),
+        ),
+        LedgerChange::principal_deletion(principal()),
+        LedgerChange::credential_removal(CredentialId::new(vec![9]).expect("credential")),
+    ];
+    for (change, n) in changes.into_iter().zip(1i64..) {
+        let actor = LedgerActor::Principal(principal());
+        let writer = LedgerWriterId::new([7; 16]);
+        let entry = NewLedgerEntry::new(change, actor, n, writer).expect("entry");
+        ledger.append_ledger_entry(&entry).await.expect("append");
+    }
+    let records = ledger
+        .read_ledger_records_after(None, NonZeroU32::new(100).expect("limit"))
+        .await
+        .expect("read");
+    let all = LedgerReapplyBatch::new(None, records).expect("batch");
+
+    let mut snapshots = Vec::new();
+    for _ in 0..2 {
+        let report = reapply(&store, &all).await;
+        assert_eq!(seq_of(&report), 8);
+        assert_eq!(report.halted_at_skipped(), None);
+        let off = [connection("c\0x"), connection(&long_connection)];
+        assert!(report.connections_to_disable() == off, "disable list");
+        for (label, rows, sql) in [
+            (
+                "credentials",
+                2,
+                "SELECT count(*) FROM credential_revocations",
+            ),
+            (
+                "retired kids",
+                2,
+                "SELECT count(*) FROM signing_key_ledger_states",
+            ),
+            (
+                "principals",
+                2,
+                "SELECT count(*) FROM principal_ledger_states \
+                    WHERE state IN ('suspended', 'deleted')",
+            ),
+        ] {
+            assert_eq!(number(&env.admin, sql).await, rows, "{label}");
+        }
+        assert_eq!(text(&env.admin, PRINCIPAL_STATE).await, "deleted");
+        snapshots.push(text(&env.admin, SNAPSHOT).await);
+    }
+    assert!(snapshots.windows(2).all(|w| w[0] == w[1]), "state changed");
 }

@@ -5,9 +5,12 @@
 //! - 本人の状態・API Key・連絡先・接続・退役した鍵の表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
 //!   読む経路の追跡先（割り当ては Claude の読み）: 本人の状態 TODO(#2327)、API Key TODO(#5668)、
 //!   連絡先 TODO(#1732)、接続 TODO(#5537)、退役した鍵 TODO(#1588)（再登録の拒否は #1588 の追記で追う）。
-//! - 残り TODO(#868)（書く経路の集約）: 適用先の `connection_id`・`kid` は `text` の主キーで、台帳の側は `bytea`。
-//!   NUL を含む値や索引に収まらない長さの値は、追記できても再適用が必ず `Err` になる。並びの全部が巻き戻り、
-//!   後ろの失効も適用されない。
+//!   また、停止・削除・passkey の削除（復旧での全削除を含む）の適用で、既存のセッション・refresh・エージェントの
+//!   登録を失効させることを定めていない（未決。TODO(#7896)）。それらが使えるまま残るうちや、読む経路の無い種類が
+//!   あるうちは、呼び出し元は `Ok` を理由に発行を再開しない（`ORST-5`・`ORST-7`・`AUDB-47`・`LIFE-32`・`SESS-33`）。
+//! - ID の受理の範囲は台帳（`bytea`。長さの上限なし）に合わせる。適用先の ID の列は `bytea` にし、一意性は
+//!   ID の SHA-256 の一意索引で持つ（失効した credential の表は hash の排他制約）。生成列は値がダンプに出ないので使わない。
+//!   `text` の `signing_keys.kid` に入らない `kid` の退役は、退役の表にだけ残す。
 //! - 行のロックは「適用した番号の行 → 対象の状態 → 番号の行」の順。番号を進める通常の操作も同じ順にする。
 //!
 //! 合格は組込み先の合格に数えず、AUDB-68・ORST-5 の確定にならない（ACPT-7）。名前は仮称で人の確認待ち。
@@ -36,24 +39,30 @@ pub(crate) const APPLIED_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledge
 
 /// 本人ごとの状態。復元で本人の行が無くても残すので、外部キーは張らない。
 pub(crate) const PRINCIPAL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.principal_ledger_states (\
-    principal_id bytea PRIMARY KEY CHECK (octet_length(principal_id) > 0), \
+    principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     state text CHECK (state IN ('active', 'suspended', 'deleted')), \
     state_seq bigint CHECK (state_seq >= 1), \
     api_keys_revoked_seq bigint CHECK (api_keys_revoked_seq >= 1), \
     contact_reconfirm_seq bigint CHECK (contact_reconfirm_seq >= 1), \
-    CHECK ((state IS NULL) = (state_seq IS NULL)))";
+    CHECK ((state IS NULL) = (state_seq IS NULL))); \
+    CREATE UNIQUE INDEX IF NOT EXISTS principal_ledger_states_id_key \
+    ON public.principal_ledger_states ((sha256(principal_id)))";
 
 /// 接続ごとの状態。
 pub(crate) const CONNECTION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.connection_ledger_states (\
-    connection_id text COLLATE \"C\" PRIMARY KEY CHECK (length(connection_id) > 0), \
+    connection_id bytea NOT NULL CHECK (octet_length(connection_id) > 0), \
     disabled boolean NOT NULL, \
-    seq bigint NOT NULL CHECK (seq >= 1))";
+    seq bigint NOT NULL CHECK (seq >= 1)); \
+    CREATE UNIQUE INDEX IF NOT EXISTS connection_ledger_states_id_key \
+    ON public.connection_ledger_states ((sha256(connection_id)))";
 
 /// 退役した kid。復元で鍵の行が無くても残すので、外部キーは張らない（ORST-7）。
 pub(crate) const SIGNING_KEY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.signing_key_ledger_states (\
-    kid text COLLATE \"C\" PRIMARY KEY CHECK (length(kid) > 0), \
+    kid bytea NOT NULL CHECK (octet_length(kid) > 0), \
     retired_at bigint NOT NULL, \
-    seq bigint NOT NULL CHECK (seq >= 1))";
+    seq bigint NOT NULL CHECK (seq >= 1)); \
+    CREATE UNIQUE INDEX IF NOT EXISTS signing_key_ledger_states_id_key \
+    ON public.signing_key_ledger_states ((sha256(kid)))";
 
 const READ_COMMITTED: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 const APPLIED_SEQ: &str =
@@ -68,40 +77,53 @@ const APPLIED_AFTER: &str =
     "SELECT seq FROM public.ledger_applied_records WHERE seq > $1 ORDER BY seq";
 
 const REVOKE_CREDENTIAL: &str = "INSERT INTO credential_revocations (credential_id, revoked_at_ms) \
-    VALUES ($1, $2) ON CONFLICT (credential_id) DO NOTHING";
+    VALUES ($1, $2) \
+    ON CONFLICT ON CONSTRAINT credential_revocations_credential_id_excl DO NOTHING";
 /// 停止・再開。削除済みは変えず、より大きい番号の記録だけを反映する（ORST-5）。
 const SET_STATE: &str = "INSERT INTO public.principal_ledger_states AS t \
     (principal_id, state, state_seq) VALUES ($1, $2, $3) \
-    ON CONFLICT (principal_id) DO UPDATE SET state = EXCLUDED.state, state_seq = EXCLUDED.state_seq \
-    WHERE t.state IS DISTINCT FROM 'deleted' \
+    ON CONFLICT ((sha256(principal_id))) DO UPDATE SET state = EXCLUDED.state, state_seq = EXCLUDED.state_seq \
+    WHERE t.principal_id = EXCLUDED.principal_id AND t.state IS DISTINCT FROM 'deleted' \
     AND (t.state_seq IS NULL OR t.state_seq < EXCLUDED.state_seq)";
 /// 削除は番号の前後によらず勝ち、戻らない（ORST-5）。
 const SET_DELETED: &str = "INSERT INTO public.principal_ledger_states AS t \
     (principal_id, state, state_seq) VALUES ($1, 'deleted', $2) \
-    ON CONFLICT (principal_id) DO UPDATE SET state = 'deleted', state_seq = \
+    ON CONFLICT ((sha256(principal_id))) DO UPDATE SET state = 'deleted', state_seq = \
     CASE WHEN t.state = 'deleted' THEN GREATEST(t.state_seq, EXCLUDED.state_seq) \
-    ELSE EXCLUDED.state_seq END";
+    ELSE EXCLUDED.state_seq END WHERE t.principal_id = EXCLUDED.principal_id";
 const REVOKE_API_KEYS: &str = "INSERT INTO public.principal_ledger_states AS t \
     (principal_id, api_keys_revoked_seq) VALUES ($1, $2) \
-    ON CONFLICT (principal_id) DO UPDATE SET api_keys_revoked_seq = \
-    GREATEST(t.api_keys_revoked_seq, EXCLUDED.api_keys_revoked_seq)";
+    ON CONFLICT ((sha256(principal_id))) DO UPDATE SET api_keys_revoked_seq = \
+    GREATEST(t.api_keys_revoked_seq, EXCLUDED.api_keys_revoked_seq) \
+    WHERE t.principal_id = EXCLUDED.principal_id";
 const RECONFIRM_CONTACT: &str = "INSERT INTO public.principal_ledger_states AS t \
     (principal_id, contact_reconfirm_seq) VALUES ($1, $2) \
-    ON CONFLICT (principal_id) DO UPDATE SET contact_reconfirm_seq = \
-    GREATEST(t.contact_reconfirm_seq, EXCLUDED.contact_reconfirm_seq)";
+    ON CONFLICT ((sha256(principal_id))) DO UPDATE SET contact_reconfirm_seq = \
+    GREATEST(t.contact_reconfirm_seq, EXCLUDED.contact_reconfirm_seq) \
+    WHERE t.principal_id = EXCLUDED.principal_id";
 /// 鍵の行の有無によらず退役を残す（再登録の拒否は TODO(#1588)。再登録の拒否は #1588 の追記で追う）。
 const KEEP_RETIRED_KEY: &str = "INSERT INTO public.signing_key_ledger_states AS t \
     (kid, retired_at, seq) VALUES ($1, $2, $3) \
-    ON CONFLICT (kid) DO UPDATE SET retired_at = LEAST(t.retired_at, EXCLUDED.retired_at), \
-    seq = GREATEST(t.seq, EXCLUDED.seq)";
+    ON CONFLICT ((sha256(kid))) DO UPDATE SET retired_at = LEAST(t.retired_at, EXCLUDED.retired_at), \
+    seq = GREATEST(t.seq, EXCLUDED.seq) WHERE t.kid = EXCLUDED.kid";
 const RETIRE_KEY: &str = "UPDATE signing_keys SET state = 'retired', retired_at = $2 \
     WHERE kid = $1 AND state <> 'retired'";
 const SET_CONNECTION: &str = "INSERT INTO public.connection_ledger_states AS t \
     (connection_id, disabled, seq) VALUES ($1, $2, $3) \
-    ON CONFLICT (connection_id) DO UPDATE SET disabled = EXCLUDED.disabled, seq = EXCLUDED.seq \
-    WHERE t.seq < EXCLUDED.seq";
-const CONNECTION_STATE: &str =
-    "SELECT disabled FROM public.connection_ledger_states WHERE connection_id = $1";
+    ON CONFLICT ((sha256(connection_id))) DO UPDATE SET disabled = EXCLUDED.disabled, seq = EXCLUDED.seq \
+    WHERE t.connection_id = EXCLUDED.connection_id AND t.seq < EXCLUDED.seq";
+const CONNECTION_STATE: &str = "SELECT disabled FROM public.connection_ledger_states \
+    WHERE sha256(connection_id) = sha256($1) AND connection_id = $1";
+
+/// 同じハッシュで別の ID の行があれば真。一意索引はハッシュだけなので、各 `DO UPDATE` は元の ID の一致を条件にし、
+/// 書いた後に確かめる。並行で確定した衝突の行も見えるので、0 行のまま成功にせず `Err` で巻き戻る。
+/// SHA-256 の衝突が前提で、試験では確かめられない。
+const OTHER_PRINCIPAL: &str = "SELECT EXISTS (SELECT 1 FROM public.principal_ledger_states \
+    WHERE sha256(principal_id) = sha256($1) AND principal_id <> $1)";
+const OTHER_KID: &str = "SELECT EXISTS (SELECT 1 FROM public.signing_key_ledger_states \
+    WHERE sha256(kid) = sha256($1) AND kid <> $1)";
+const OTHER_CONNECTION: &str = "SELECT EXISTS (SELECT 1 FROM public.connection_ledger_states \
+    WHERE sha256(connection_id) = sha256($1) AND connection_id <> $1)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 ///
@@ -196,6 +218,35 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
     }
 }
 
+/// `text` の列に入る値か。PostgreSQL の `text` は NUL を持てない。
+fn fits_text(value: &str) -> bool {
+    !value.contains('\0')
+}
+
+/// ハッシュが衝突していれば誤り。衝突した行への書き込みを黙って捨てない。
+async fn reject_collision(conn: &mut PgConnection, effect: &Effect<'_>) -> Result<(), StoreError> {
+    let (sql, id) = match *effect {
+        // 排他制約は元の値を比べるので、衝突は無い。
+        Effect::RevokeCredential(_) => return Ok(()),
+        Effect::Suspend(id)
+        | Effect::Reactivate(id)
+        | Effect::Delete(id)
+        | Effect::RevokeApiKeys(id)
+        | Effect::ReconfirmContact(id) => (OTHER_PRINCIPAL, id),
+        Effect::RetireKey(kid) => (OTHER_KID, kid.as_bytes()),
+        Effect::Connection(id, _) => (OTHER_CONNECTION, id.as_str().as_bytes()),
+    };
+    let collides: bool = sqlx::query_scalar(sql)
+        .bind(id)
+        .fetch_one(conn)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    if collides {
+        return Err(StoreError::Unknown);
+    }
+    Ok(())
+}
+
 async fn apply(
     conn: &mut PgConnection,
     record: &LedgerRecord,
@@ -220,16 +271,22 @@ async fn apply(
         ],
         Effect::RevokeApiKeys(id) => vec![sqlx::query(REVOKE_API_KEYS).bind(id).bind(seq)],
         Effect::ReconfirmContact(id) => vec![sqlx::query(RECONFIRM_CONTACT).bind(id).bind(seq)],
-        Effect::RetireKey(kid) => vec![
-            sqlx::query(KEEP_RETIRED_KEY)
-                .bind(kid)
-                .bind(at_ms)
-                .bind(seq),
-            sqlx::query(RETIRE_KEY).bind(kid).bind(at_ms),
-        ],
+        Effect::RetireKey(kid) => {
+            let mut queries = vec![
+                sqlx::query(KEEP_RETIRED_KEY)
+                    .bind(kid.as_bytes())
+                    .bind(at_ms)
+                    .bind(seq),
+            ];
+            // `text` に入らない kid の行は `signing_keys` に存在しえないので、退役の表にだけ残す。
+            if fits_text(kid) {
+                queries.push(sqlx::query(RETIRE_KEY).bind(kid).bind(at_ms));
+            }
+            queries
+        }
         Effect::Connection(id, disabled) => vec![
             sqlx::query(SET_CONNECTION)
-                .bind(id.as_str())
+                .bind(id.as_str().as_bytes())
                 .bind(disabled)
                 .bind(seq),
         ],
@@ -240,7 +297,8 @@ async fn apply(
             .await
             .map_err(|e| classify_sqlx(&e))?;
     }
-    Ok(())
+    // 書いた後に確かめる。前だと、確かめの後に並行で確定した衝突の行を見落とす。
+    reject_collision(conn, &effect).await
 }
 
 /// `LedgerApplicationStore` の参照実装。DB の誤りコード・文・ID は外へ出さない（AUDB-5・SECR-23）。
@@ -338,7 +396,7 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         let mut to_reenable = Vec::new();
         for id in connections {
             let disabled: bool = sqlx::query_scalar(CONNECTION_STATE)
-                .bind(id)
+                .bind(id.as_bytes())
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
