@@ -150,3 +150,30 @@
 - 管理者の操作（`HumanApprovalRefusal::ReauthRequired`。`HOST-15`）で専用のエラーを使うか。
 
 `SESS-38`・`SESS-45`・`SESS-47` のステータスと確定の範囲は変えていない。試験は〔モック〕で、行を満たしたことにしない（`ACPT-7`）。
+
+## 9. 4/8（#1711）の記録（2026-12-25 追記。上の文は記録した時点のもので、書き換えない）
+
+- 着手の伺いの答えは `D-2026-12-25-3` の (3)(a)。管理者の操作でも専用のエラーを使うことは `D-2026-12-25-5` の (3)(a)（8 章の未決の 4 つ目への答え）。この repo の `docs/spec` の pin は動かしていない。
+- 仮の名前（人の確認待ち。`LIB-15` は未判定）: `passkey_add`・`recovery_code_reissue`・`contact_change`・`invitation_issue` と各入口・要求・誤りの型、`ContactChange`・`ContactChangeEffect`。公開 API は変えていない。
+
+| 操作（`SESS-38`） | 入口 | 状態を変える側 |
+| --- | --- | --- |
+| passkey の追加 | `start_passkey_add`・`finish_passkey_add` | state の発行・消費と `register_credential` |
+| passkey の削除 | `delete_passkey_with_session`（誤りの型を `Gate` に直した） | `revoke_credential_with_notice` |
+| 復旧コードの発行 | `reissue_recovery_codes_with_session` | `reissue_recovery_codes` |
+| 連絡先の変更 | `change_contact_with_session` | `ContactChangeEffect`（契約は無い） |
+| 招待の発行 | `issue_invitation_with_session` | `AdminOperationEffect`（契約は無い） |
+
+- finish にも関門を置くのは Claude の案（credential が増えるのは finish のため。厳しい側）。
+- 招待は認可を鮮度より先に確定させ、権限の無い本人に再認証を促さない（Claude の案）。
+- 走査は `crates/core/tests/important_operation_gate_scan.rs`。呼び出しの有無と順序を見るだけで、鮮度の結果の使い方は各入口の単体試験が見る。`free_text_judgement_scan` の固定の表には、port の trait 2 つと `RecoveryCodeId` を足した。
+- `security-auditor` の監査は未実施（この段の実行環境に専門のサブエージェントが無い）。試験は〔モック〕で、行を満たしたことにしない。`SESS-38`・`SESS-45` のステータスと確定の範囲は変えていない（`ACPT-7`）。
+
+### 残り・申し送り（決める人は利用者）
+
+- 鮮度の判定から書き込みまでの間にセッションが失効する隙間（7 章で #1711 に置いた）は塞いでいない。保存の契約がセッションの有効性を条件に取らず、塞ぐには公開の契約の破壊的変更が要る。扱いは未決。
+- 長すぎる窓は関門で拒否しない。`AuthConfig` の上限と入口の `window` は `TASK-237`（#1717）まで繋がらないので、本番の経路へつながない。
+- 「最初の登録が要る」と「再認証が要る」の区別（`IDLK-24`・`TASK-759`）は作っていない。本番の経路へつなぐ前に要る。
+- 連絡先の変更・招待の発行の保存は `TASK-253`・`TASK-560`・`TASK-245`。招待の `ResourceId` の中身は未決。
+- passkey の削除は `TASK-614` まで本番へつながない。招待以外の 4 操作の拒否の監査は置いていない。
+- `IDLK-5`・`IDLK-17` の外部 Identity の連結・解除は 5 操作に無く、配線していない。

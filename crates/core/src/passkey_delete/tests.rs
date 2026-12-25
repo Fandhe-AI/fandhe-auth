@@ -17,6 +17,7 @@ use crate::db_contract::{
     PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionRevocation,
     SessionScope, StoreError,
 };
+use crate::reauth_gate::ReauthGateRefusal;
 use crate::reauth_gate::fake_tests::{FakeSessions, presented as fake_presented};
 use crate::session_value::completion_tests::{
     EXPIRY, Model, attempt_reauthentication, authenticated_at, begin_recovery, block_on,
@@ -298,7 +299,7 @@ fn a_stale_authentication_is_refused() {
             &value,
             now_ms,
             WINDOW,
-            PasskeyDeleteError::ReauthRequired,
+            PasskeyDeleteError::Gate(ReauthGateRefusal::ReauthRequired),
             label,
         );
     }
@@ -322,7 +323,10 @@ fn a_session_without_an_active_authentication_is_refused() {
         window: WINDOW,
     };
     let got = block_on(delete_passkey_with_session(&sessions, &store, request));
-    assert!(got == Err(PasskeyDeleteError::ReauthRequired), "{got:?}");
+    assert!(
+        got == Err(PasskeyDeleteError::Gate(ReauthGateRefusal::ReauthRequired)),
+        "{got:?}"
+    );
     assert!(
         store.call_count() == 0 && store.other_count() == 0,
         "no call"
@@ -343,7 +347,7 @@ fn a_reauthentication_opens_the_window_again() {
         &value,
         now_ms,
         WINDOW,
-        PasskeyDeleteError::ReauthRequired,
+        PasskeyDeleteError::Gate(ReauthGateRefusal::ReauthRequired),
         "before",
     );
     assert!(
@@ -371,7 +375,7 @@ fn an_unusable_window_is_refused() {
             &value,
             FRESH,
             window,
-            PasskeyDeleteError::WindowInvalid,
+            PasskeyDeleteError::Gate(ReauthGateRefusal::WindowInvalid),
             label,
         );
     }
@@ -425,7 +429,7 @@ fn an_unusable_session_is_refused() {
             &value,
             now_ms,
             WINDOW,
-            PasskeyDeleteError::SessionInvalid,
+            PasskeyDeleteError::Gate(ReauthGateRefusal::SessionInvalid),
             &format!("{kind:?}"),
         );
     }
@@ -442,7 +446,7 @@ fn a_failed_session_lookup_is_refused() {
             &value,
             FRESH,
             WINDOW,
-            PasskeyDeleteError::SessionStore(error),
+            PasskeyDeleteError::Gate(ReauthGateRefusal::SessionStore(error)),
             "lookup",
         );
     }

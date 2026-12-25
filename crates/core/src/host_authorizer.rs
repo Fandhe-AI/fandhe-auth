@@ -138,6 +138,8 @@
 use core::fmt;
 use core::future::Future;
 
+use crate::db_contract::PrincipalId;
+use crate::dpop::base64url;
 use crate::external_login::IdentifierError;
 
 #[cfg_attr(
@@ -235,6 +237,11 @@ impl ResourceId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// 本人の内部 ID を認可へ渡す不透明な識別子（base64url。パディングなし）にする。内部 ID だけを渡す（`HOST-13`・`LIB-3`）。
+pub(crate) fn principal_ref(p: &PrincipalId) -> String {
+    base64url::encode(p.as_bytes())
 }
 
 /// 認可を問う操作。HOST-14 の操作の欄が名指す 4 つ、`HAPR-20` の再開・削除、`AMTH-24` の他の本人のキーの失効、`AMTH-19` の scope（集合は〔提案〕）。

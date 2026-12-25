@@ -33,8 +33,7 @@ mod start_output_tests;
 pub(crate) use finish::{
     FinishExpectation, FinishStateError, FinishStateRejection, consume_finish_state_id,
 };
-#[cfg(test)]
-pub(crate) use issue::issue_state;
+pub(crate) use issue::{IssueStateError, issue_state};
 
 use crate::db_contract::{PrincipalId, WebauthnStateId};
 use crate::ports::{Rng, RngError};
