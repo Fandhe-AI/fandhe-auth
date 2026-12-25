@@ -409,7 +409,7 @@ fn ocl59_d7_callback_matching_is_not_exposed() {
             assert!(hits.is_empty(), "D7 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(public_files, 2, "D7 public module files");
+    assert_eq!(public_files, 3, "D7 public module files");
 }
 
 #[test]

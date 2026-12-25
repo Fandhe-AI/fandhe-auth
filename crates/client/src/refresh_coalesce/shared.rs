@@ -66,6 +66,11 @@ impl<K, T, L> SharedRefreshCoalescer<K, T, L> {
             lock,
         }
     }
+
+    /// 合成した入口が、`lead` の中で同じ共有の記録を読み書きするための口。
+    pub(super) fn lock(&self) -> &L {
+        &self.lock
+    }
 }
 
 impl<K, T, L> SharedRefreshCoalescer<K, T, L>
