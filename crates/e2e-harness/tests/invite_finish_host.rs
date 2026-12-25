@@ -168,6 +168,20 @@ fn a_response_that_does_not_match_the_request_is_not_accepted() {
 }
 
 #[test]
+fn a_failed_finish_with_the_issued_state_spends_the_state() {
+    let (host, ledger, options) = issued(Expect::Issued);
+    let origin = host.origin();
+    let mut other = options.clone();
+    other["challenge"] = json!("AAAA");
+    let failed = finish_body(&other, &origin).to_string();
+    assert!(post(&host, FINISH, &failed).is_register_failed());
+    // 同じ state は、照合に失敗した後の正しい完了でも受けない。
+    let body = finish_body(&options, &origin).to_string();
+    assert!(post(&host, FINISH, &body).is_register_failed());
+    assert_eq!(ledger.counts(), (1, 2, 0));
+}
+
+#[test]
 fn a_host_expecting_another_challenge_accepts_nothing() {
     let (host, ledger, options) = issued(Expect::Other);
     let body = finish_body(&options, &host.origin()).to_string();
