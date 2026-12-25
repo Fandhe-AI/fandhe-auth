@@ -335,3 +335,7 @@ flow cases=34 diff=0 incomparable=0
 ## 4/6 運用の実装の走査（#5245）
 
 本文は [`t719-remaining.md`](./t719-remaining.md) の末尾の節に置く。走査の範囲は `docs/rules/makefile/ops-impl-contract.md`。
+
+## 5/6 比較結果と一覧の材料（#5246）
+
+本文は [`t719-summary.md`](./t719-summary.md) に置く。上の文は記録した時点のもので、書き換えない。
