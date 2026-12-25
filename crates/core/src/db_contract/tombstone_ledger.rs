@@ -218,8 +218,10 @@ impl NewLedgerEntry {
 
 /// 台帳から読み戻した 1 件。保存された行を検査せずに表す。
 ///
-/// 契約を通らずに足された行（actor なし・自動の actor・書き手の ID なし）も表せるようにし、
-/// 再適用が見つけて適用しないようにする（`ORST-13`）。
+/// 契約を通らずに足された行（actor なし・自動の actor・書き手の ID なし）も表せる。
+/// 再適用が適用しないのは、[`LedgerEntryKind::accepts_actor`] を満たさない行（`ORST-13`）。
+/// 書き手の ID が無いことは、ここでは適用しない条件にしない。書き手の ID は自動で再開してよいかの判定
+/// （`D-2026-12-12-17`）で扱う。TODO(#867)
 /// 読む実装の義務: 知らない種別の actor を人の actor に写さない。読めない行は黙って落とさず `Err` にする。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerRecord {
@@ -325,7 +327,7 @@ pub struct LedgerReapplyReport {
 }
 
 impl LedgerReapplyReport {
-    /// 適用済みの番号と、actor が無くて適用しなかった番号から作る（実装する側が使う）。
+    /// 適用済みの番号と、[`LedgerEntryKind::accepts_actor`] を満たさず適用しなかった番号から作る（実装する側が使う）。
     pub fn new(applied_seq: Option<LedgerSeq>, skipped_without_actor: Vec<LedgerSeq>) -> Self {
         Self {
             applied_seq,
@@ -338,7 +340,8 @@ impl LedgerReapplyReport {
         self.applied_seq
     }
 
-    /// actor が無くて適用しなかった記録の番号。
+    /// [`LedgerEntryKind::accepts_actor`] を満たさず適用しなかった記録の番号
+    /// （今ある種類では actor なし・自動の actor）。
     pub fn skipped_without_actor(&self) -> &[LedgerSeq] {
         &self.skipped_without_actor
     }
@@ -436,7 +439,7 @@ pub trait TombstoneLedger: Send + Sync {
 pub trait LedgerApplicationStore: Send + Sync {
     /// そこまでの全部が適用済みの最後の番号（単なる最大ではない）。減らない。失敗を `None` に倒さない。
     ///
-    /// 未決（決める人は利用者）: actor の無い記録を越えて進めるか。AUDB-70 の案（Claude の案）は、
+    /// 未決（決める人は利用者）: [`LedgerEntryKind::accepts_actor`] を満たさない記録を越えて進めるか。AUDB-70 の案（Claude の案）は、
     /// 警報の後に「適用しない」と記録して済みと数え、越えて進める。
     fn applied_ledger_seq(
         &self,
@@ -450,9 +453,10 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   `Err` の後にそのまま自動で再適用せず、下の判定の前提からやり直す（Claude の案）。
     /// - DB の更新と適用済みの番号の更新は 1 つのトランザクション（AUDB-68）。冪等で、同時に流しても二重に適用しない。
     /// - 同じ対象は番号が最大の記録に合わせ、削除は戻さない。より新しい番号が適用済みなら状態を戻さない（ORST-5）。
-    /// - 適用してよいかは [`LedgerEntryKind::accepts_actor`] で判定する。
-    /// - actor の無い記録は適用せず、番号を結果で返す。その番号を越えて進めるかは未決
-    ///   （[`LedgerApplicationStore::applied_ledger_seq`]）。
+    /// - 適用してよいかは [`LedgerEntryKind::accepts_actor`] で判定する。満たさない記録（今ある種類では actor なし・
+    ///   自動の actor）はどれも適用せず（`ORST-13`・`AUDB-68`）、番号を [`LedgerReapplyReport::skipped_without_actor`]
+    ///   で返す。自動の actor の番号もこの結果に含めるのは Claude の読み（`ORST-13` の結果の文言は「actor のない記録」）。
+    ///   その番号を越えて進めるかは未決（[`LedgerApplicationStore::applied_ledger_seq`]）。TODO(#867)
     /// - 前提（呼び出し元の義務）: `batch` は、適用済みの番号（かそれより前）を `after` にして
     ///   [`TombstoneLedger::read_ledger_records_after`] で読んだ結果を、同じ `after` で、先頭も途中も抜かさず渡したもの。
     ///   実装は途中と先頭の抜けを検出できない。抜けたまま番号が進むと、抜けた失効・削除が再適用されなくなる。

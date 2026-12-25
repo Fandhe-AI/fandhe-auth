@@ -130,6 +130,8 @@ impl LedgerChange {
     }
 
     /// 本人の削除。
+    ///
+    /// 残り: その本人に出した pairwise の `sub` の欄はまだ無い（`ORST-4` の (5)）。TODO(#1584)
     pub fn principal_deletion(id: PrincipalId) -> Self {
         Self::of(
             LedgerEntryKind::PrincipalDeletion,
