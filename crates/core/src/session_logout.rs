@@ -6,7 +6,7 @@
 //! 識別子で指した本人の 1 件を失効させる入口は [`revoke_own_session`]（`SESS-29`）。
 //! 認証 Cookie の消去は指示（[`ClearSessionCookie`]）だけを返し、消去の値の組み立てと応答は持たない。
 //! HTTP は受けず、CSRF の検査も持たない。
-//! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。置いただけで `SESS-27`・`SESS-28` を満たしたことにはならない（`ACPT-7`）。
+//! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。置いただけで `SESS-27`〜`SESS-29` を満たしたことにはならない（`ACPT-7`）。
 
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, OwnSessionRevocation, OwnSessionRevoked,

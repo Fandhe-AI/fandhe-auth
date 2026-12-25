@@ -907,6 +907,7 @@ impl RevocationStore for PgRevocationStore {
             completed_from_rows(r.rows_affected())
         }
     }
+    // TODO(TASK-231): `revoke_own_session_with_notice` は未対応（既定の未対応の誤り。`SESS-29`・#1493）。
     fn revoke_session_with_notice(
         &self,
         revocation: Recorded<SessionRevocation>,

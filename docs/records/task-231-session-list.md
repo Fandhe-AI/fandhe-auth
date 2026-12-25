@@ -162,6 +162,14 @@
 - 操作中のセッションを指した失効は Cookie の消去の指示を返し、ほかの行では返さない（`LGUI-22` の本体の判定）。操作中かどうかは契約の同じ操作が返す（`OwnSessionRevoked`）。`LGUI-22` は検討中で、この追加を充足・確定に数えない（ACPT-7）。
 - 試験専用のメモリ実装。識別子は SHA-256 で持つ。試験は〔モック〕とメモリ実装だけ。
 
+### 実行した結果
+
+- `cargo test -p fandhe-auth-core --locked --lib revoke_own`: 合格（8 件）。
+- `cargo test -p fandhe-auth-minimal-host --locked own_session`: 合格（メモリ実装で 6 件）。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test session_contract_pg -- --ignored`: 合格（Docker。12 件。個別失効のケースは無い）。
+- `make lint`・`make build`・`make test`・`make check`・`make secret-scan`: いずれも終了コード 0。
+- `cargo semver-checks check-release -p fandhe-auth-core --release-type minor`（基準は分岐元の `258b4fe9`）: 指摘 0 件。`make api-diff` は `cargo-public-api` が無く終了コード 2 で、未検証。
+
 ### 暫定の扱い（決める人は利用者）
 
 - 名前・置き場・公開（`LIB-15`）、識別子の長さと符号化。
@@ -171,9 +179,9 @@
 
 ### 残り
 
-- 一覧の行に識別子はまだ無い（`SESS-37`）。これが無いと本人は画面から対象の識別子を得られない。`PrincipalSessionSummary` に欄を足すと破壊的変更になる。
+- 一覧の行に識別子はまだ無い（`SESS-37`）。これが無いと本人は画面から対象の識別子を得られない。`PrincipalSessionSummary` に欄を足すと破壊的変更になる。追跡は `TASK-231`（#1493）。
 - PostgreSQL の参照実装の個別失効は未対応（既定の未対応の誤り）。識別子の列の形は、秘密値に含めるかが決まってから。
-- PostgreSQL の参照実装の `insert_session` と `rotate_session_with_notice` は識別子を保存せず、識別子の重複も拒否しない（`insert_session` の契約を満たしていない）。この間に作った行は、後から個別失効できない。
+- PostgreSQL の参照実装の `insert_session` と `rotate_session_with_notice` は識別子を保存せず、識別子の重複も拒否しない（`insert_session` の契約を満たしていない）。この間に作った行は、後から個別失効できない。追跡は `TASK-231`（#1493）で、専用の Issue はまだ無い（起票は利用者の承認が要る）。コードには `TODO(TASK-231)` を置いた。
 - 認証の後・失効の前に操作中の値が入れ替わると、結果が「操作中でない」になりうる（メモリ実装は値のハッシュで比べる）。
 - 公開の契約テストと拒否・範囲の網羅は後の段。
 - 合格は `SESS-29` の充足・確定に数えない（ACPT-7）。

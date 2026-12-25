@@ -186,6 +186,9 @@ fn row_key_from_value_hash(hash: &SessionValueHash) -> Vec<u8> {
 }
 
 /// [`INSERT_SESSION`] の束縛。`names` は記録の種別名。
+///
+/// 未対応: `SessionRecord::handle` を保存せず、識別子の重複も拒否しない（`insert_session` の契約を満たさない。`SESS-29`）。
+// TODO(TASK-231): 識別子の列と一意の制約を足す（#1493。列の形は秘密値に含めるかの判断の後）。
 fn insert_query(row: &SessionRecord, names: Vec<String>) -> Query<'static, Postgres, PgArguments> {
     sqlx::query(INSERT_SESSION)
         .bind(row_key_from_value_hash(row.value_hash()))
@@ -448,6 +451,7 @@ impl fmt::Debug for PgSessionStore {
 }
 
 impl SessionStore for PgSessionStore {
+    /// 未対応: 識別子は保存せず、重複も拒否しない（[`insert_query`] の注記）。
     fn insert_session(
         &self,
         record: Recorded<SessionRecord>,
@@ -473,6 +477,7 @@ impl SessionStore for PgSessionStore {
         }
     }
 
+    /// 未対応: 新しい行の識別子は保存せず、重複も拒否しない（[`insert_query`] の注記）。
     fn rotate_session_with_notice(
         &self,
         presented: &PresentedSession,
