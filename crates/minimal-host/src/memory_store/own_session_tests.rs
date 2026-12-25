@@ -13,6 +13,7 @@ use fandhe_auth_secret::SecretString;
 use super::contract_tests::block_on;
 use super::digest::{session_id_of, sha256, sha256_session, value_hash_of};
 use super::refresh::{LineageOwner, add_lineage};
+use super::session::SessionRow;
 use super::session_failure::{SessionOperation, SessionStoreFailure};
 use super::{MemoryStore, rejected};
 
@@ -104,10 +105,6 @@ fn login(store: &MemoryStore, lineage: u8, owner: u8) -> Login {
     l
 }
 
-fn revoke(store: &MemoryStore, owner: u8, text: &str) -> Result<OwnSessionRevoked, StoreError> {
-    revoke_from(store, owner, text, &SecretString::new(plain()))
-}
-
 /// `current` は操作中のセッションの値。
 fn revoke_from(
     store: &MemoryStore,
@@ -150,7 +147,7 @@ fn only_the_pointed_row_ends_with_its_lineage_and_notices() {
     let after = effects(&store);
     assert_eq!([after[0], after[1], after[2]], [1, 1, 2]);
     assert!(after[3] > before[3]);
-    let again = revoke(&store, 1, target.handle.expose());
+    let again = revoke_from(&store, 1, target.handle.expose(), &current.value);
     assert_eq!(again, Err(rejected(Rejection::AlreadyConsumed)));
     assert_eq!(effects(&store), after);
 }
@@ -163,7 +160,7 @@ fn another_principals_handle_changes_nothing() {
     let stranger = login(&store, 2, 2);
     let before = effects(&store);
     for text in [stranger.handle.expose(), "unknown"] {
-        let got = revoke(&store, 1, text);
+        let got = revoke_from(&store, 1, text, &mine.value);
         assert_eq!(got, Err(rejected(Rejection::AlreadyConsumed)));
     }
     assert!(mine.live(&store) && stranger.live(&store));
@@ -174,9 +171,10 @@ fn another_principals_handle_changes_nothing() {
 #[test]
 fn rows_without_a_handle_are_not_targets_and_handles_are_unique() {
     let store = MemoryStore::new();
+    let current = login(&store, 9, 1);
     save(&store, record(1, 1, &plain())).unwrap();
     save(&store, record(2, 1, &plain())).unwrap();
-    let got = revoke(&store, 1, "unknown");
+    let got = revoke_from(&store, 1, "unknown", &current.value);
     assert_eq!(got, Err(rejected(Rejection::AlreadyConsumed)));
     assert_eq!(effects(&store)[0], 0);
     let text = plain();
@@ -200,7 +198,7 @@ fn the_handle_survives_a_value_renewal() {
     .unwrap();
     session.value = SecretString::new(next);
     assert!(session.live(&store));
-    revoke(&store, 1, session.handle.expose()).unwrap();
+    revoke_from(&store, 1, session.handle.expose(), &session.value).unwrap();
     assert!(!session.live(&store));
 }
 
@@ -223,7 +221,48 @@ fn the_failure_switch_covers_the_own_session_revocation() {
         SessionOperation::RevokeOwnSessionWithNotice,
         SessionStoreFailure::Retryable,
     );
-    let got = revoke(&store, 1, target.handle.expose());
+    let got = revoke_from(&store, 1, target.handle.expose(), &target.value);
     assert_eq!(got, Err(StoreError::Retryable));
     assert!(target.live(&store));
+}
+
+// SESS-29・LIFE-29: 操作中のセッションが条件を満たさなければ一様に拒否し、行・系列・通知・記録を変えない。
+#[test]
+fn a_current_session_that_does_not_hold_changes_nothing() {
+    type Spoil = fn(&mut SessionRow);
+    let cases: [(&str, Spoil); 5] = [
+        ("revoked", |r| r.end(AT)),
+        ("expired", |r| r.expires_at_ms = REVOKE_AT),
+        ("other principal", |r| r.principal = Some(principal(7))),
+        ("recovery", |r| {
+            r.scope = Some(SessionScope::RecoveryPasskeyRegistration);
+        }),
+        ("unassigned", |r| r.scope = None),
+    ];
+    for (name, spoil) in cases {
+        let store = MemoryStore::new();
+        let current = login(&store, 1, 1);
+        let target = login(&store, 2, 1);
+        spoil(
+            store
+                .lock()
+                .unwrap()
+                .sessions
+                .get_mut(&sha256_session(&current.id()))
+                .unwrap(),
+        );
+        let before = effects(&store);
+        let got = revoke_from(&store, 1, target.handle.expose(), &current.value);
+        assert_eq!(got, Err(rejected(Rejection::AlreadyConsumed)), "{name}");
+        assert!(target.live(&store), "{name}");
+        assert_eq!(effects(&store), before, "{name}");
+    }
+    // 値の入れ替えで、操作中の値がどの行も指さなくなった場合。
+    let store = MemoryStore::new();
+    let target = login(&store, 2, 1);
+    let before = effects(&store);
+    let replaced = SecretString::new(plain());
+    let got = revoke_from(&store, 1, target.handle.expose(), &replaced);
+    assert_eq!(got, Err(rejected(Rejection::AlreadyConsumed)));
+    assert_eq!(effects(&store), before);
 }

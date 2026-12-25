@@ -13,11 +13,11 @@ use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeKind, CredentialRevocation,
     LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RevocationStore, SessionHandle,
-    SessionRevocation, StoreError,
+    SessionId, SessionRevocation, StoreError,
 };
 use crate::session_value::completion_tests::{
-    EXPIRY, Model, authenticated_at, begin_recovery, block_on, foreign_value, grant_standard,
-    person, presented,
+    Disturbance, EXPIRY, Model, authenticated_at, begin_recovery, block_on, foreign_value,
+    grant_standard, person, presented,
 };
 use crate::session_value::rejection_tests::{TRIALS, finish};
 use crate::session_value::{SessionAuthError, authenticate_presented_session};
@@ -73,6 +73,8 @@ struct Call {
 struct Recorder<'a> {
     model: &'a Model,
     current: AuthenticatedSession,
+    /// 入口の確認の後・保存先の操作の前に起こす変化。
+    between: Option<Disturbance>,
     calls: Mutex<Vec<Call>>,
     other_operations: Mutex<usize>,
 }
@@ -82,6 +84,7 @@ impl<'a> Recorder<'a> {
         Self {
             model,
             current,
+            between: None,
             calls: Mutex::default(),
             other_operations: Mutex::default(),
         }
@@ -130,9 +133,12 @@ impl RevocationStore for Recorder<'_> {
             at_ms: r.at_ms(),
             kinds: records.iter().map(|r| r.kind()).collect(),
         });
+        if let Some(change) = self.between {
+            self.model.disturb(r.current(), change);
+        }
         ready(
             self.model
-                .end_own_session(r.principal(), r.handle(), r.current()),
+                .end_own_session(r.principal(), r.handle(), r.current(), r.at_ms()),
         )
     }
 
@@ -368,4 +374,63 @@ fn a_store_failure_is_reported_without_retry() {
     let got = recorder.revoke(handle_of(&model, &s.target), REVOKE_AT);
     assert!(got == Err(RevokeOwnSessionError::Store(StoreError::Unknown)));
     assert!(recorder.call_count() == 0, "no revocation");
+}
+
+/// 確認の後に起こす変化の全分類。
+const DISTURBANCES: [Disturbance; 6] = [
+    Disturbance::Revoked,
+    Disturbance::Replaced,
+    Disturbance::Expired(REVOKE_AT),
+    Disturbance::OtherPrincipal,
+    Disturbance::Recovery,
+    Disturbance::Unassigned,
+];
+
+/// 確認の後に `change` を起こして別の 1 件を指した結果と、呼び出し回数と、対象が残ったか。
+fn disturbed(
+    model: &Model,
+    change: Disturbance,
+) -> (
+    Result<Option<ClearSessionCookie>, RevokeOwnSessionError>,
+    usize,
+    bool,
+) {
+    let s = log_in(model, 0);
+    let mut recorder = Recorder::new(model, session_of(model, &s.current));
+    recorder.between = Some(change);
+    let got = recorder.revoke(handle_of(model, &s.target), REVOKE_AT);
+    (got, recorder.call_count(), valid_for(model, &s.target, 1))
+}
+
+// SESS-29・LIFE-29: 確認の後に操作中のセッションが有効でなくなったら、同じ操作の中の条件が拒否し、対象は残る。
+#[test]
+fn a_current_session_lost_after_the_check_revokes_nothing() {
+    for change in DISTURBANCES {
+        let (got, calls, kept) = disturbed(&Model::default(), change);
+        assert!(got == Err(RevokeOwnSessionError::Refused), "{change:?}");
+        assert!(calls == 1 && kept, "{change:?}");
+    }
+}
+
+// 陰性対照: 操作中のセッションの条件を外した保存先を検知する。
+#[test]
+fn a_store_that_ignores_the_current_session_is_detected() {
+    for change in DISTURBANCES {
+        let (got, _, kept) = disturbed(&Model::ignoring_current(), change);
+        assert!(matches!(got, Ok(None)) && !kept, "{change:?}");
+    }
+}
+
+// LGUI-22: 指した行が操作中で、確認の後に値が入れ替わったら、「操作中でない」の成功にせず拒否する。
+#[test]
+fn a_replaced_current_value_is_not_reported_as_another_session() {
+    let model = Model::default();
+    let s = log_in(&model, 0);
+    let mut recorder = Recorder::new(&model, session_of(&model, &s.current));
+    recorder.between = Some(Disturbance::Replaced);
+    let got = recorder.revoke(handle_of(&model, &s.current), REVOKE_AT);
+    assert!(got == Err(RevokeOwnSessionError::Refused));
+    // 入れ替わった後の行（模擬の新しい ID）は失効していない。
+    let replaced = SessionId::new("ab".repeat(32)).expect("non-empty");
+    assert!(model.end_session(&replaced).is_ok(), "still live");
 }

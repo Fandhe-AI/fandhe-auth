@@ -444,7 +444,7 @@ async fn session_reauthentication_and_scope() {
         .await
         .expect("read")
         .expect("some");
-    assert_eq!((a.auth_time_ms(), a.scope()), (90, None));
+    assert_eq!((a.auth_time_ms(), a.scope()), (Some(90), None));
 
     // LIFE-29: スコープ未保存の行は再認証しない。
     assert_eq!(
@@ -477,7 +477,7 @@ async fn session_reauthentication_and_scope() {
         .await
         .expect("read")
         .expect("some");
-    assert_eq!(a.auth_time_ms(), 500);
+    assert_eq!(a.auth_time_ms(), Some(500));
     // 期限・最終操作の時刻・スコープは変えない。
     let row: (i64, i64, Option<String>) =
         sqlx::query_as("SELECT expires_at_ms, last_active_at_ms, scope FROM auth_sessions")
@@ -852,7 +852,7 @@ async fn whole_flow_writes_only_contract_tables() {
         .await
         .expect("read")
         .expect("some");
-    assert_eq!(a.auth_time_ms(), 500);
+    assert_eq!(a.auth_time_ms(), Some(500));
     mark("b_reauthentication", SESSION, log_counts(&pool).await);
 
     // 段 c: 復旧コードの再発行。旧い 2 本は受理されず、新しい 8 本は所有者で引け、別の本人は変わらない。
@@ -951,7 +951,7 @@ async fn whole_flow_writes_only_contract_tables() {
         .await
         .expect("read")
         .expect("some");
-    assert_eq!(a.auth_time_ms(), 700);
+    assert_eq!(a.auth_time_ms(), Some(700));
     mark("f_reauthentication_again", SESSION, log_counts(&pool).await);
 
     // 判定。表名と件数だけを出す（記録ファイルへの転記用。秘密値は出さない）。

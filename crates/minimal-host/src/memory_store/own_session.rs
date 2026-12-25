@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, OwnSessionRevocation, OwnSessionRevoked, Recorded, Rejection, StoreError,
+    ChangeKind, OwnSessionRevocation, OwnSessionRevoked, Recorded, Rejection, SessionScope,
+    StoreError,
 };
 
 use super::digest::{sha256, sha256_session};
@@ -13,7 +14,8 @@ use super::revocation::{Plan, apply};
 use super::{MemoryStore, rejected};
 
 impl MemoryStore {
-    /// 本人・識別子・未失効の条件の確認と、失効・系列・通知・記録を 1 回のロックで行う（`AUDB-2`・`AUDB-62`）。
+    /// 対象（本人・識別子・未失効）と操作中のセッション（同じ本人・未失効・期限内・通常のスコープ）の確認と、
+    /// 失効・系列・通知・記録を 1 回のロックで行う（`SESS-29`・`LIFE-29`・`AUDB-2`・`AUDB-62`）。
     ///
     /// 0 件は理由を区別せず同じ拒否（`THRT-25`）。
     pub(super) fn end_own_session(
@@ -25,6 +27,14 @@ impl MemoryStore {
         let handle = sha256(change.handle().secret());
         let current = sha256_session(change.current());
         self.atomically(|s| {
+            s.sessions
+                .get(&current)
+                .filter(|r| {
+                    r.principal.as_ref() == Some(change.principal())
+                        && r.valid(change.at_ms())
+                        && r.scope == Some(SessionScope::Standard)
+                })
+                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             let key = s
                 .sessions
                 .iter()

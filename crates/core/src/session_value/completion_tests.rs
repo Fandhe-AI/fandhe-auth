@@ -11,7 +11,9 @@ use fandhe_auth_secret::SecretString;
 
 use super::lifetime::SessionAbsoluteLifetime;
 use super::record_passkey_reauthentication;
-use super::{CompletedLogin, SessionAuthError, SessionCreateError, SessionReauthError};
+use super::{
+    ActiveAuthentication, CompletedLogin, SessionAuthError, SessionCreateError, SessionReauthError,
+};
 use super::{ReauthTrigger, authenticate_presented_session, reauthenticate_session};
 use super::{complete_login_session, session_value_hash};
 use crate::auth_config::AuthConfig;
@@ -101,7 +103,7 @@ struct Row {
     principal: PrincipalId,
     expires_at_ms: i64,
     revoked: bool,
-    auth_time_ms: i64,
+    auth_time_ms: Option<i64>,
     scope: Option<SessionScope>,
     handle: Option<SessionHandle>,
 }
@@ -138,6 +140,19 @@ pub(super) enum ExpiryFlaw {
     Ignored,
 }
 
+/// 認証の後・失効の前に操作中の行に起こす変化。
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Disturbance {
+    Revoked,
+    /// 値の入れ替え（`SessionId` が変わる）。
+    Replaced,
+    /// 絶対期限をこの時刻にする。
+    Expired(i64),
+    OtherPrincipal,
+    Recovery,
+    Unassigned,
+}
+
 #[derive(Default)]
 pub(crate) struct Model {
     rows: Mutex<Vec<Row>>,
@@ -153,6 +168,8 @@ pub(crate) struct Model {
     reaches_other_principals: bool,
     /// 個別失効が本人を見ない（陰性対照）。
     ignores_owner: bool,
+    /// 個別失効が操作中のセッションの条件を見ない（陰性対照）。
+    ignores_current: bool,
     /// スコープの照会を失敗させる。
     authentication_error: Option<StoreError>,
     /// 値の入れ替えで行を足す（新しい行を作らないことの陰性対照）。
@@ -217,12 +234,38 @@ impl Model {
         row.and_then(|r| r.handle.as_ref()).map(copy_of)
     }
 
-    /// 個別失効の模擬。本人と識別子が一致する未失効の 1 行だけを失効させ、0 件は一様に拒否する。
+    pub(crate) fn ignoring_current() -> Self {
+        Self {
+            ignores_current: true,
+            ..Self::default()
+        }
+    }
+
+    /// 認証の後・失効の前に、別の操作が `id` の行を変えた状況を作る。
+    pub(crate) fn disturb(&self, id: &SessionId, change: Disturbance) {
+        let mut rows = self.rows.lock().unwrap();
+        let row = rows
+            .iter_mut()
+            .find(|r| r.id.expose() == id.expose())
+            .expect("row");
+        match change {
+            Disturbance::Revoked => row.revoked = true,
+            Disturbance::Replaced => row.id = row_id([0xAB; 32]),
+            Disturbance::Expired(at_ms) => row.expires_at_ms = at_ms,
+            Disturbance::OtherPrincipal => row.principal = person(249),
+            Disturbance::Recovery => row.scope = Some(SessionScope::RecoveryPasskeyRegistration),
+            Disturbance::Unassigned => row.scope = None,
+        }
+    }
+
+    /// 個別失効の模擬。`current` が同じ本人の有効な通常のセッションのときだけ、本人と識別子が一致する
+    /// 未失効の 1 行を失効させ、ほかは一様に拒否する。
     pub(crate) fn end_own_session(
         &self,
         principal: &PrincipalId,
         handle: &SessionHandle,
         current: &SessionId,
+        at_ms: i64,
     ) -> Result<OwnSessionRevoked, StoreError> {
         let mut rows = self.rows.lock().unwrap();
         if let Some(e) = self.revoke_error {
@@ -232,6 +275,15 @@ impl Model {
             return Ok(OwnSessionRevoked::Other);
         }
         let owns = |r: &Row| r.principal.as_bytes() == principal.as_bytes();
+        let current_holds = rows.iter().any(|r| {
+            r.id.expose() == current.expose()
+                && owns(r)
+                && r.live(at_ms)
+                && r.scope == Some(SessionScope::Standard)
+        });
+        if !current_holds && !self.ignores_current {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
         let target = rows
             .iter()
             .position(|r| {
@@ -455,7 +507,7 @@ impl Model {
             principal: person(principal),
             expires_at_ms,
             revoked,
-            auth_time_ms: 100,
+            auth_time_ms: Some(100),
             scope: None,
             handle: None,
         });
@@ -484,7 +536,7 @@ impl Model {
             principal: PrincipalId::new(row.principal().as_bytes().to_vec()).unwrap(),
             expires_at_ms: row.expires_at_ms(),
             revoked: false,
-            auth_time_ms: row.created_at_ms(),
+            auth_time_ms: row.auth_time_ms(),
             scope: None,
             handle,
         });
@@ -552,7 +604,7 @@ impl SessionStore for Model {
                 principal: person(250),
                 expires_at_ms: EXPIRY,
                 revoked: false,
-                auth_time_ms: row.created_at_ms(),
+                auth_time_ms: row.auth_time_ms(),
                 scope: None,
                 handle: None,
             });
@@ -582,7 +634,7 @@ impl SessionStore for Model {
             (None, Some(_)) if duplicate => Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
             (None, Some(i)) => {
                 let previous = std::mem::replace(&mut rows[i].id, new);
-                rows[i].auth_time_ms = rows[i].auth_time_ms.max(renewal.at_ms());
+                rows[i].auth_time_ms = rows[i].auth_time_ms.max(Some(renewal.at_ms()));
                 if let Some(ms) = self.restarts_expiry_on_reauth_ms {
                     rows[i].expires_at_ms = renewal.at_ms() + ms;
                 }
@@ -593,7 +645,7 @@ impl SessionStore for Model {
                         principal: rows[i].principal.clone(),
                         expires_at_ms: rows[i].expires_at_ms,
                         revoked: true,
-                        auth_time_ms: renewal.at_ms(),
+                        auth_time_ms: Some(renewal.at_ms()),
                         scope: None,
                         handle: None,
                     };
@@ -671,7 +723,7 @@ impl SessionStore for Model {
                 && (widened || self.reauthenticable(r))
         }) {
             Some(r) => {
-                r.auth_time_ms = r.auth_time_ms.max(a.at_ms());
+                r.auth_time_ms = r.auth_time_ms.max(Some(a.at_ms()));
                 if let Some(ms) = self.restarts_expiry_on_reauth_ms {
                     r.expires_at_ms = a.at_ms() + ms;
                 }
@@ -766,7 +818,7 @@ impl RecoveryFlowStore for Model {
             principal: PrincipalId::new(start.code().principal().as_bytes().to_vec()).unwrap(),
             expires_at_ms: start.expires_at_ms(),
             revoked: false,
-            auth_time_ms: start.at_ms(),
+            auth_time_ms: Some(start.at_ms()),
             scope: Some(SessionScope::RecoveryPasskeyRegistration),
             handle: None,
         });
@@ -866,6 +918,7 @@ pub(crate) fn run(
         lineage: SessionLineageId::new(vec![request.lineage]).expect("lineage"),
         principal: person(request.principal),
         completed_at_ms: request.at_ms,
+        active_authentication: ActiveAuthentication::Verified,
         lifetime: request.lifetime,
     };
     block_on(complete_login_session(
@@ -1231,6 +1284,7 @@ fn a_store_without_rotation_fails_closed() {
         lineage: SessionLineageId::new(vec![1]).expect("lineage"),
         principal: person(1),
         completed_at_ms: 100,
+        active_authentication: ActiveAuthentication::Verified,
         lifetime: lifetime_until_expiry(100),
     };
     let r = block_on(complete_login_session(
@@ -1283,6 +1337,7 @@ fn a_handle_rng_failure_never_calls_the_store() {
         lineage: SessionLineageId::new(vec![1]).expect("non-empty"),
         principal: person(1),
         completed_at_ms: 100,
+        active_authentication: ActiveAuthentication::Verified,
         lifetime: lifetime_until_expiry(100),
     };
     let rng = FailsOnSecondDraw(Mutex::new(0));
@@ -1290,4 +1345,42 @@ fn a_handle_rng_failure_never_calls_the_store() {
     assert!(got.is_err_and(|e| e == SessionCreateError::Random(RngError::Unavailable)));
     assert!(*rng.0.lock().unwrap() == 2, "value, then handle");
     assert!(model.take_calls().is_empty(), "no store call");
+}
+
+// SESS-13・IDLK-24: 能動的な認証の有無で `auth_time` の保存が決まり、無いときは作成時刻で埋めない。
+// 認証時刻を持つ旧いセッションを提示した入れ替えでも、旧い行の時刻を引き継がない。
+#[test]
+fn idlk24_the_completion_stores_auth_time_only_for_an_active_authentication() {
+    for (active, want) in [
+        (ActiveAuthentication::Verified, Some(200)),
+        (ActiveAuthentication::Absent, None),
+    ] {
+        for with_presented in [false, true] {
+            let model = Model::default();
+            let old = foreign_value(67);
+            // 旧い行の認証時刻は 100 で、今回の完了時刻と区別できる。
+            model.add(&old, 1, EXPIRY, false);
+            let old_presented = presented(&old);
+            let login = CompletedLogin {
+                lineage: SessionLineageId::new(vec![1]).expect("lineage"),
+                principal: person(1),
+                completed_at_ms: 200,
+                active_authentication: active,
+                lifetime: lifetime_until_expiry(200),
+            };
+            let value = block_on(complete_login_session(
+                &model,
+                &FixedRng::new(1),
+                &RingSha,
+                with_presented.then_some(&old_presented),
+                login,
+            ))
+            .expect("completed");
+            assert_eq!(
+                authentication_of(&model, &value, 200).auth_time_ms(),
+                want,
+                "{active:?} presented={with_presented}"
+            );
+        }
+    }
 }

@@ -18,6 +18,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
+use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
 use fandhe_auth_secret::SecretString;
 
 use super::MemoryStore;
@@ -119,7 +120,7 @@ impl session::SessionExpirySeed for Unscoped {
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         let row = SessionRow {
-            auth_time_ms,
+            auth_time_ms: Some(auth_time_ms),
             ..SessionRow::new(None, created_at_ms, expires_at_ms)
         };
         self.0.put_row(id, row)
@@ -220,6 +221,11 @@ fn sess_12_renewal_tokens() {
 }
 
 #[test]
+fn sess_30_revoked_session_tokens() {
+    run_table(session_revoked_token_cases());
+}
+
+#[test]
 fn sess_13_session_times() {
     run_table(session::session_times_cases());
 }
@@ -313,13 +319,13 @@ fn sess_16_tab_race_keeps_confirmed_auth_time() {
             .iter()
             .find(|a| a.outcome() == session::TabOutcome::Renewed)
             .unwrap();
-        let stored: Vec<i64> = state
+        let stored: Vec<Option<i64>> = state
             .sessions
             .values()
             .filter(|r| r.principal.as_ref() == Some(race.principal()))
             .map(|r| r.auth_time_ms)
             .collect();
-        assert_eq!(stored, [winner.at_ms()]);
+        assert_eq!(stored, [Some(winner.at_ms())]);
     }
 }
 
@@ -437,7 +443,7 @@ fn audb_2_interrupted_renewal_and_reauthentication_change_nothing() {
         let auth_time = || {
             block_on(store.session_authentication(&id, AT + 9))
                 .unwrap()
-                .map(|a| a.auth_time_ms())
+                .and_then(|a| a.auth_time_ms())
         };
         let new = plain();
         let renew = || Recorded::new(renewal(&new, AT + 1), ChangeKind::Reauthentication);

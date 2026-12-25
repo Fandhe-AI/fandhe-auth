@@ -5,7 +5,9 @@
 //! 操作中を残して本人の他の全セッションを失効させる入口は [`revoke_other_sessions`]（`SESS-28`）。
 //! 識別子で指した本人の 1 件を失効させる入口は [`revoke_own_session`]（`SESS-29`）。
 //! 認証 Cookie の消去は指示（[`ClearSessionCookie`]）だけを返し、消去の値の組み立てと応答は持たない。
-//! HTTP は受けず、CSRF の検査も持たない。
+//! HTTP は受けず、CSRF の検査も持たない。呼び出し側は入口の前に `csrf_gate` の `decide` を当て、`Allow` の要求だけを通す。
+//! `NotChecked`（`rejection_status` は `None`）は通過を意味しないので通さない（`CSRF-1`・`CSRF-2`・`CSRF-4`）。
+//! 別 origin の拒否の確認は `TASK-524` が持つ（`docs/records/task-230-logout.md`）。経路名は持たず、確定は `TASK-35`。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。置いただけで `SESS-27`〜`SESS-29` を満たしたことにはならない（`ACPT-7`）。
 
 use crate::db_contract::{
@@ -99,7 +101,8 @@ pub(crate) async fn revoke_other_sessions<S: SessionStore, R: RevocationStore>(
 pub(crate) enum RevokeOwnSessionError {
     /// 操作中のセッションが有効でない、または通常のスコープでない（区別しない）。何も失効させていない。
     Invalid,
-    /// 対象が無い。未知・他の本人・失効済みを区別しない（`THRT-25`）。何も失効させていない。
+    /// 保存先が拒否した。対象の未知・他の本人・失効済みと、失効の時点で操作中のセッションが有効でないことを区別しない
+    /// （`THRT-25`）。この呼び出しは何も失効させていない。
     Refused,
     /// 保存先の失敗（未対応の保存先を含む）。失効済みと扱わない。
     Store(StoreError),
@@ -108,8 +111,10 @@ pub(crate) enum RevokeOwnSessionError {
 /// `handle` が指す、本人の認証セッション 1 件を失効させ、通知を記録する（`SESS-29`）。
 ///
 /// - 前提: `current` は同じ要求の認証結果で、本人はここからだけ取る。`handle` は利用者の入力でよい。CSRF の検査は呼び出し側。
-/// - スコープ: 通常のスコープだけを通す（`LIFE-29`）。本人と識別子の一致は保存先の同じ操作が確かめる。
+/// - スコープ: 通常のスコープだけを通す（`LIFE-29`）。ここでの確認は早い拒否で、本人と識別子の一致と、`current` が
+///   有効な通常のセッションであることは、保存先が失効と同じ操作の中で確かめる。
 /// - エラー: `Err` は失効済みと扱わない。再試行しない（`AUDB-28`・`AUDB-30`）。時刻は `at_ms` だけで扱う（`AUDB-16`）。
+/// - `Refused` は対象が有効である証拠ではない（先の呼び出しが反映済みのこともある）。`Unknown` の後は一覧で確かめる。
 /// - 戻り値: 操作中のセッションを指したときだけ Cookie の消去の指示（`LGUI-22`）。ほかの行は `None`。
 pub(crate) async fn revoke_own_session<S: SessionStore, R: RevocationStore>(
     sessions: &S,

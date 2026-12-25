@@ -159,7 +159,7 @@ impl OwnSessionRevocation {
         &self.handle
     }
 
-    /// 操作中のセッション。失効の範囲は絞らず、結果（[`OwnSessionRevoked`]）の判定にだけ使う。
+    /// 操作中のセッション。同じ本人の有効な通常のセッションであることが失効の条件で、結果（[`OwnSessionRevoked`]）の判定にも使う。
     pub fn current(&self) -> &SessionId {
         &self.current
     }
@@ -321,7 +321,8 @@ impl std::error::Error for OutboxLeaseError {}
 /// 設定から貸出の期限のミリ秒を検査して作る。未設定は拒否し、既定値で埋めない（fail-closed。`HOST-17`）。
 /// 切り捨ては期限を短くする向きで、重複は増えうるが取りこぼしは増えない。
 ///
-/// TODO(TASK-726): 数値の下限・上限（未決。持ち主の Issue は未定。`docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
+/// 数値の上限は置かない（実際の値の決定は組込み先。`AUDB-23`。`D-2026-12-25-4` の (3)(b)。#7894）。
+/// 数値の下限は置かない（利用者の決定。`D-2026-12-25-5` の (3)(d)）。短すぎる値は、送り直しの側に倒れる。
 pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxLeaseError> {
     let lease = config.outbox_lease().ok_or(OutboxLeaseError::Unset)?;
     let millis =
@@ -521,10 +522,16 @@ pub trait RevocationStore: Send + Sync {
     /// 本人が識別子で指した自分の認証セッション 1 件の失効と通知の記録を 1 操作で行う（`SESS-29`・`AUDB-62`）。
     ///
     /// 契約:
-    /// - 対象: 本人が一致し、識別子が一致し、未失効である行だけ。3 条件の確認と失効は 1 つの原子的な操作で行い、
-    ///   引いてから失効させる 2 往復に分けない（`AUDB-2`）。識別子の無い行は対象にならない。
-    /// - 結果: 失効させた行が [`OwnSessionRevocation::current`] なら [`OwnSessionRevoked::Current`]、ほかは
-    ///   [`OwnSessionRevoked::Other`]（`LGUI-22`）。この判定も失効と同じ原子的な操作の中で行う。0 件（未知・他の本人・失効済み・識別子の無い行）は区別せず
+    /// - 対象: 本人が一致し、識別子が一致し、未失効である行だけ。識別子の無い行は対象にならない。
+    /// - 操作中のセッションの条件: [`OwnSessionRevocation::current`] が指す行が、同じ本人の行で、未失効・期限内
+    ///   （`at_ms < 絶対期限`）・スコープが通常（[`SessionScope::Standard`](super::SessionScope::Standard)。
+    ///   未保存と復旧は満たさない。`LIFE-29`）。値の入れ替えで `current` が行を指さなくなった場合も満たさない。
+    ///   呼び出し側の事前の確認には頼らず、失効と同じ原子的な操作の中で判定する。
+    /// - 原子性: 上の条件の確認と失効は 1 つの原子的な操作で行い、引いてから失効させる 2 往復に分けない（`AUDB-2`）。
+    ///   操作中のセッションの失効が並行するときも、失効した後の `current` で別の行を失効させない。
+    /// - 結果: 失効させた行が `current` の行なら [`OwnSessionRevoked::Current`]、ほかは
+    ///   [`OwnSessionRevoked::Other`]（`LGUI-22`）。この判定も失効と同じ原子的な操作の中で行う。拒否（未知・他の本人・失効済み・
+    ///   識別子の無い行・`current` の条件の不成立）は区別せず
     ///   [`StoreError::Rejected`]（[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を仮置き）で、
     ///   行も記録も通知も変えない（`THRT-25`）。
     /// - 通知・系列・原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ（`AUDB-18`・`AUDB-16`・`AUDB-28`・`AUDB-30`）。

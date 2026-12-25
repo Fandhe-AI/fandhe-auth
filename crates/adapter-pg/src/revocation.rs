@@ -1,6 +1,6 @@
 //! `RevocationStore` の PostgreSQL 実装（TASK-599 2/8・TASK-602 2/6。AUDB-22・AUDB-62）。試験専用で、合格は確定の根拠にしない（ACPT-7）。
 //!
-//! 失効 4 口は、失効の確定・`Recorded` の記録・outbox への通知を 1 つの明示トランザクションに置く（原子性の失敗注入は `tests/revocation_notice_contract_pg.rs`、変異 M13-1 は db-tests の `tests/mutation/revocation_notice_m13_1.rs`。PG に当てる全数は TASK-627）。
+//! 失効 4 口と個別失効（`revoke_own_session_with_notice`。SESS-29）は、失効の確定・`Recorded` の記録・outbox への通知を 1 つの明示トランザクションに置く（原子性の失敗注入は `tests/revocation_notice_contract_pg.rs`、変異 M13-1 は db-tests の `tests/mutation/revocation_notice_m13_1.rs`。PG に当てる全数は TASK-627）。
 //! 表の名前・ID の付け方・拒否の形・記録を 0 件の対象でも書くことは仮置きで、人の確認待ち。
 //! 系列（refresh）の失効は本人単位の 2 口が持つ（TASK-608 3/8。持ち主の結び付けは仮置きの (i) の形で、決める人は利用者）。アクセストークンの `jti` は未充足。
 //! 配送・再送の実行は組込み先の担当で、ここでは作らない。
@@ -10,15 +10,16 @@ use std::num::NonZeroU32;
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, ChangeRecord, CredentialRevocation,
-    LeasedOutboxNotice, NewRefresh, OutboxEntryId, OutboxJti, OutboxSenderId, PrincipalId,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore,
-    SessionId, SessionRevocation, StoreError, outbox_lease_expires_at_ms,
+    LeasedOutboxNotice, NewRefresh, OutboxEntryId, OutboxJti, OutboxSenderId, OwnSessionRevocation,
+    OwnSessionRevoked, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    Rejection, RevocationStore, SessionId, SessionRevocation, StoreError,
+    outbox_lease_expires_at_ms,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::session::RotationStop;
-use crate::{credential, invitation, session, token};
+use crate::{credential, invitation, recovery_code, session, token};
 
 /// 表の定義。時刻は UTC ミリ秒の整数で、時刻の関数は使わない（AUDB-16・AUDB-36）。
 pub(crate) const OUTBOX_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS outbox_notices (\
@@ -53,9 +54,12 @@ pub(crate) const SCHEMA_SESSION_CLIENTS: &str = "CREATE TABLE IF NOT EXISTS sess
     client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
     UNIQUE (session_row_id, client_id))";
 
+/// 一意性は hash の排他制約で持つ。長い ID は btree の主キーに入らず、台帳の再適用が失敗するため（AUDB-68）。
+/// 排他制約は列の指定で競合の対象にできないので、書く側は名前で指定する（`ON CONFLICT ON CONSTRAINT`。`DO NOTHING` だけ）。
 pub(crate) const SCHEMA_CREDENTIAL_REVOCATIONS: &str = "CREATE TABLE IF NOT EXISTS credential_revocations (\
-    credential_id bytea PRIMARY KEY, \
-    revoked_at_ms bigint NOT NULL)";
+    credential_id bytea NOT NULL, \
+    revoked_at_ms bigint NOT NULL, \
+    CONSTRAINT credential_revocations_credential_id_excl EXCLUDE USING hash (credential_id WITH =))";
 
 pub(crate) const SCHEMA_AGENT_REGISTRATIONS: &str = "CREATE TABLE IF NOT EXISTS agent_registrations (\
     registration_id bytea PRIMARY KEY CHECK (octet_length(registration_id) > 0), \
@@ -134,6 +138,16 @@ const SEED_AGENT: &str = "INSERT INTO agent_registrations (registration_id, prin
 /// 失効の確定。最初の文は条件付き更新で、読んでから書かない（AUDB-2）。
 const REVOKE_SESSION: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
     WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL RETURNING row_id";
+/// 個別失効の操作中の行（`$3`）と対象の行（`$2`）を、本人（`$1`）で絞ってロックする。順は `row_id` で、
+/// 互いを指す 2 つの操作がロックを逆順に取らない。
+const LOCK_OWN_SESSIONS: &str = "SELECT s.row_id, s.session_id_sha256 = $3::bytea, \
+    COALESCE(s.handle_sha256 = $2::bytea, false), s.revoked_at_ms IS NULL, $4 < s.expires_at_ms, \
+    COALESCE(s.scope = 'standard', false) \
+    FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE p.principal_id = $1 AND (s.handle_sha256 = $2::bytea OR s.session_id_sha256 = $3::bytea) \
+    ORDER BY s.row_id FOR UPDATE OF s";
+const REVOKE_SESSION_ROW: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
+    WHERE row_id = $1 AND revoked_at_ms IS NULL";
 /// 入れ替えで提示値の旧い行を失効させる。未失効で `$2`（新しい行の作成時刻）が期限より前の行だけ。先に読まない（AUDB-2）。
 const REVOKE_PRESENTED_SESSION: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
     WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL AND $2 < expires_at_ms RETURNING row_id";
@@ -145,7 +159,8 @@ const REVOKE_PRINCIPAL_AGENTS: &str = "UPDATE agent_registrations SET revoked_at
     WHERE principal_id = $1 AND revoked_at_ms IS NULL RETURNING registration_id, client_id";
 const REVOKE_CREDENTIAL: &str = "INSERT INTO credential_revocations (credential_id, revoked_at_ms) \
     SELECT credential_id, $3 FROM credentials WHERE credential_id = $1 AND principal_id = $2 \
-    ON CONFLICT (credential_id) DO NOTHING RETURNING credential_id";
+    ON CONFLICT ON CONSTRAINT credential_revocations_credential_id_excl DO NOTHING \
+    RETURNING credential_id";
 const REVOKE_OTHER_SESSIONS: &str = "UPDATE auth_sessions s SET revoked_at_ms = $2 \
     FROM session_principals p \
     WHERE p.session_row_id = s.row_id AND p.principal_id = $1 AND s.revoked_at_ms IS NULL \
@@ -907,7 +922,28 @@ impl RevocationStore for PgRevocationStore {
             completed_from_rows(r.rows_affected())
         }
     }
-    // TODO(TASK-231): `revoke_own_session_with_notice` は未対応（既定の未対応の誤り。`SESS-29`・#1493）。
+    // 操作中の行と対象の行のロック・判定・失効・系列・記録・通知を 1 つのトランザクションで行う（SESS-29・AUDB-2・AUDB-62）。
+    fn revoke_own_session_with_notice(
+        &self,
+        revocation: Recorded<OwnSessionRevocation>,
+    ) -> impl std::future::Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let kinds = kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            match revoke_own_session_statements(&mut tx, &change, &kinds).await {
+                Ok(outcome) => settle(tx, Ok(())).await.map(|()| outcome),
+                Err(e) => {
+                    // rollback の完了を待つ。
+                    let _ = tx.rollback().await;
+                    Err(e)
+                }
+            }
+        }
+    }
+
     fn revoke_session_with_notice(
         &self,
         revocation: Recorded<SessionRevocation>,
@@ -964,6 +1000,45 @@ async fn revoke_session_statements(
         _ => return Err(StoreError::Unknown),
     }
     finish_session_revocation(tx, rows, at_ms, kinds, stop).await
+}
+
+/// 操作中の行と対象の行を `row_id` の順にロックしてから判定し、対象を失効させる。ロックの後の最新の値で判定するので、
+/// 先に commit した失効・値の入れ替えの後の操作中の行は条件を満たさない。commit は呼び出し側。
+async fn revoke_own_session_statements(
+    tx: &mut Tx,
+    change: &OwnSessionRevocation,
+    kinds: &[&'static str],
+) -> Result<OwnSessionRevoked, StoreError> {
+    let at_ms = change.at_ms();
+    // (行, 操作中か, 対象か, 未失効か, 期限内か, 通常のスコープか)
+    let rows: Vec<(i64, bool, bool, bool, bool, bool)> = sqlx::query_as(LOCK_OWN_SESSIONS)
+        .bind(change.principal().as_bytes().to_vec())
+        .bind(recovery_code::sha256(change.handle().secret()))
+        .bind(session::session_id_sha256(change.current()))
+        .bind(at_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    let current_holds = rows.iter().any(|r| r.1 && r.3 && r.4 && r.5);
+    let Some(&(row_id, is_current, ..)) = rows.iter().find(|r| r.2 && r.3) else {
+        return Err(rejected());
+    };
+    if !current_holds {
+        return Err(rejected());
+    }
+    let r = sqlx::query(REVOKE_SESSION_ROW)
+        .bind(row_id)
+        .bind(at_ms)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_revoke_sqlx(&e))?;
+    expect_rows(r.rows_affected(), 1)?;
+    finish_session_revocation(tx, vec![row_id], at_ms, kinds, Default::default()).await?;
+    Ok(if is_current {
+        OwnSessionRevoked::Current
+    } else {
+        OwnSessionRevoked::Other
+    })
 }
 
 /// 失効した 1 行の系列の失効・記録・通知。`rows` は失効した行の `row_id` でちょうど 1 件。commit は呼び出し側。

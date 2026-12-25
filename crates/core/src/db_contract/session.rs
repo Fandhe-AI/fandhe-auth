@@ -146,7 +146,7 @@ impl SessionRevocation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrincipalSessionSummary {
     created_at_ms: i64,
-    auth_time_ms: i64,
+    auth_time_ms: Option<i64>,
     last_active_at_ms: i64,
     expires_at_ms: i64,
     is_current: bool,
@@ -156,7 +156,7 @@ impl PrincipalSessionSummary {
     /// 各時刻（UTC ミリ秒）と、操作中のセッションかから作る。
     pub fn new(
         created_at_ms: i64,
-        auth_time_ms: i64,
+        auth_time_ms: Option<i64>,
         last_active_at_ms: i64,
         expires_at_ms: i64,
         is_current: bool,
@@ -175,8 +175,8 @@ impl PrincipalSessionSummary {
         self.created_at_ms
     }
 
-    /// 認証時刻。
-    pub fn auth_time_ms(&self) -> i64 {
+    /// 認証時刻。能動的な認証が無ければ `None`。
+    pub fn auth_time_ms(&self) -> Option<i64> {
         self.auth_time_ms
     }
 
@@ -304,6 +304,7 @@ pub trait SessionStore: Send + Sync {
     /// - 識別子: ある行は `RevocationStore::revoke_own_session_with_notice` が引ける形で保存する（`SESS-29`）。
     /// - 時刻: 記録の時刻を含め `record` の欄だけを使い、DB の時計を読まない（`AUDB-16`）。成否不明は `Unknown`（`AUDB-28`）。
     ///   DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
+    /// - 認証時刻なし: `record` の `auth_time` が `None` なら値なしのまま保存し、作成時刻などで埋めない（`IDLK-17`・`IDLK-24`）。
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` を含める（型では縛れない）。スコープは保存しない
     /// （`assign_session_scope` で別に保存し、未保存は `session_authentication` が fail-closed で読む）。
@@ -338,6 +339,8 @@ pub trait SessionStore: Send + Sync {
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` と `ChangeKind::Revocation` を含める（型では縛れない）。
     /// 再認証では呼ばない（`SESS-12`。引き継ぐ形の回転は [`SessionStore::renew_session_value`]）。
+    /// 新しい行の `auth_time` が `None` なら値なしのまま保存し、作成時刻や旧い行の値で埋めない（`IDLK-24`）。
+    ///
     /// 原子性は実装の義務で、型では縛れない。契約テストのケースは `fandhe-auth-db-tests` の
     /// `session_rotation_cases`、試験専用の参照実装は `adapter-pg` にある（`TASK-218`）。
     ///
@@ -359,7 +362,7 @@ pub trait SessionStore: Send + Sync {
     ///   提示値が条件なので、同じ旧い値での 2 回目は拒否する。
     /// - スコープ: 条件は入れ替えと同じ原子的な操作で判定し、先に読んで分けない（`SESS-12`・`LIFE-29`・`AUDB-2`）。
     ///   条件の形は人の確認待ち（`ACPT-7`）。
-    /// - 変えるもの: 値のハッシュと `auth_time`（`max(auth_time, at_ms)`）だけ。
+    /// - 変えるもの: 値のハッシュと `auth_time`（`max(auth_time, at_ms)`。無い行は `at_ms`）だけ。
     /// - 変えないもの: 行・系譜 ID・識別子・本人・作成時刻・絶対期限・`last_active_at`・スコープ。行を足さず、失効も通知もしない。
     /// - 持ち主: 入れ替えの後も refresh の系列と発行済みトークンはこのセッションに属し、入れ替えを理由に失効させない（`SESS-12`）。
     ///   契約テストは `fandhe-auth-db-tests` の `session_renewal_token_cases`・`session_renewal_notice_cases`。
@@ -475,7 +478,7 @@ pub trait SessionStore: Send + Sync {
     /// セッションの再認証の時刻を記録する（AUDB-49・SESS-13。HOST-11 の同じ単位の記録の対象）。
     ///
     /// - 条件: 1 つの条件付き更新の 1 文で、未失効かつ `at_ms < expires_at` で保存済みのスコープが `Standard` の行にだけ
-    ///   `auth_time = max(auth_time, at_ms)` を書く。値は小さくしない（AUDB-2・AUDB-3）。
+    ///   `auth_time = max(auth_time, at_ms)` を書く。値は小さくしない（AUDB-2・AUDB-3）。`auth_time` の無い行には `at_ms` を書く。
     ///   復旧のスコープと未保存の行は書かない（LIFE-29・AUDB-49。条件の形は人の確認待ち）。
     /// - 不変: `created_at`・`expires_at`・`last_active_at` と保存済みのスコープは変えない。再認証は絶対期限を延ばさず
     ///   （SESS-13・SESS-18）、復旧セッションを通常のセッションへ広げない（LIFE-29）。
@@ -490,7 +493,7 @@ pub trait SessionStore: Send + Sync {
     /// （SESS-38・HAPR-1・HAPR-3）。値の回転（SESS-10・SESS-12）はこの操作の範囲外（引き継ぐ形は `renew_session_value`）。
     ///
     /// 未決（決める人は利用者）: 拒否の種別（`Expired` は仮置き）、`Recorded` で受けるかと記録の種別。
-    /// 鮮度の窓の判定は TASK-236・TASK-237 で、ここでは行わない。AUDB-49 は検討中で、この宣言だけで充足にしない（ACPT-7）。
+    /// 鮮度の窓の判定は core の関門と TASK-237 で、ここでは行わない。AUDB-49 は検討中で、この宣言だけで充足にしない（ACPT-7）。
     fn record_session_reauthentication(
         &self,
         reauthentication: Recorded<SessionReauthentication>,
@@ -500,7 +503,8 @@ pub trait SessionStore: Send + Sync {
     ///
     /// - 戻り値: 未失効かつ `now_ms < expires_at` のときだけ `Some`。未知・失効済み・期限切れ（`now_ms == expires_at` を含む）は
     ///   区別せず `None`（THRT-25）。`auth_time_ms` はログインの認証時刻と再認証の時刻のうち新しい方。
-    /// - 時刻: 引数の `now_ms` だけで判定する（AUDB-16）。鮮度の判定はしない（TASK-236・TASK-237）。
+    /// - 認証時刻なし: 行に無ければ `auth_time_ms` は `None` を返し、作成時刻などで埋めない（IDLK-17・IDLK-24）。
+    /// - 時刻: 引数の `now_ms` だけで判定する（AUDB-16）。鮮度の判定はしない（core の関門と TASK-237）。
     ///
     /// 呼び出し側の義務（fail-closed）: `scope` が `None`（未保存）のセッションを制限の無いセッションとして扱わない。
     /// 重要な操作には `Some(Standard)` を要求する。
@@ -533,6 +537,7 @@ pub trait SessionStore: Send + Sync {
     ///
     /// - 戻り値: その本人の、未失効かつ `now_ms < expires_at`（`now_ms == expires_at` は期限切れ。AUDB-16）の行だけ。
     ///   未知の本人は `Ok(vec![])`（THRT-25）。並び順は保証しない（未決）。
+    /// - 認証時刻の無い行は `auth_time_ms` を `None` にして返し、作成時刻などで埋めず、一覧を失敗にもしない。
     /// - `is_current`: `current` が返す行のどれかと一致したときだけ `true`。他の本人のセッションや無効なセッションを
     ///   渡してもどの行も `true` にならず、存在も分からない。照合は DB の条件の中で行う（`SessionId` は等値比較を持たない）。
     /// - 失効の入力にしない: 一覧を読んでから失効を書く 2 往復の形を作らない（AUDB-2。失効は

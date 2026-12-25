@@ -7,7 +7,7 @@ use super::{MemoryStore, rejected};
 #[derive(Clone)]
 pub(super) struct WebauthnRow {
     state: WebauthnState,
-    consumed: bool,
+    pub(super) consumed: bool,
 }
 
 impl MemoryStore {

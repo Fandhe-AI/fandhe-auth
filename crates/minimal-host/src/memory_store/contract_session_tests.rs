@@ -117,7 +117,7 @@ impl session::SessionPresentedSeed for MemoryStore {
     ) -> Result<(), StoreError> {
         let id = session_id_of(sha256(presented.secret())).ok_or(StoreError::Unknown)?;
         let row = SessionRow {
-            auth_time_ms,
+            auth_time_ms: Some(auth_time_ms),
             scope: Some(SessionScope::Standard),
             ..SessionRow::new(Some(principal.clone()), created_at_ms, expires_at_ms)
         };
@@ -211,6 +211,11 @@ fn audb_21_insertion() {
 #[test]
 fn sess_37_session_list() {
     run_table(session::session_list_cases());
+}
+
+#[test]
+fn sess_29_own_session_revocation() {
+    run_table(session::own_session_revocation_cases());
 }
 
 #[test]

@@ -60,7 +60,7 @@ fn session_id(role: u8, attempt: u32) -> Result<SessionId, String> {
     SessionId::new(runtime_secret(TAG_SESSION, role, attempt).expose()).ok_or("session id".into())
 }
 
-async fn count<S: RefreshReuseReadBack>(
+pub(super) async fn count<S: RefreshReuseReadBack>(
     store: &S,
     jtis: &[&Refresh],
     now_ms: i64,
@@ -75,11 +75,15 @@ async fn count<S: RefreshReuseReadBack>(
         .map_err(|_| "read back failed".to_owned())
 }
 
-/// 未知の値の回転で得た一様の拒否。
-async fn baseline<S: TokenStore>(store: &S, case: u8) -> Result<StoreError, String> {
+/// 未知の値の回転で得た一様の拒否。`tag` はケース群の jti の印、`case` は群の中の番号。
+pub(super) async fn baseline<S: TokenStore>(
+    store: &S,
+    tag: u8,
+    case: u8,
+) -> Result<StoreError, String> {
     let (u, un) = (
-        Refresh::numbered(TAG_SESSION, 0xF0, u32::from(case)),
-        Refresh::numbered(TAG_SESSION, 0xF1, u32::from(case)),
+        Refresh::numbered(tag, 0xF0, u32::from(case)),
+        Refresh::numbered(tag, 0xF1, u32::from(case)),
     );
     match rotate(store, &u, &un, REFRESH_EXP, T)?.await {
         Err(e @ StoreError::Rejected(_)) => Ok(e),
@@ -115,7 +119,7 @@ where
         + RefreshReuseReadBack,
 {
     Box::pin(async move {
-        let base = baseline(store, 0).await?;
+        let base = baseline(store, TAG_SESSION, 0).await?;
         for n in 0..ATTEMPTS {
             let ctx = |what: &str| format!("attempt {n}: {what}");
             let (sa, sb) = (session_id(0, n)?, session_id(1, n)?);
@@ -159,7 +163,7 @@ where
     S: TokenStore + SessionExpirySeed + SessionOwnedRefreshSeed + RefreshReuseReadBack,
 {
     Box::pin(async move {
-        let base = baseline(store, 1).await?;
+        let base = baseline(store, TAG_SESSION, 1).await?;
         for n in 0..ATTEMPTS {
             let ctx = |what: &str| format!("attempt {n}: {what}");
             let (sa, sb) = (session_id(0x10, n)?, session_id(0x11, n)?);

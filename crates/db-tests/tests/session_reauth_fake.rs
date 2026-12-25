@@ -189,7 +189,7 @@ impl SessionStore for Fake {
         Ok(rows
             .iter()
             .find(|x| x.id.expose() == id.expose() && !x.revoked && now_ms < x.expires_at_ms)
-            .map(|x| SessionAuthentication::new(x.auth_time_ms, x.scope)))
+            .map(|x| SessionAuthentication::new(Some(x.auth_time_ms), x.scope)))
     }
 
     async fn assign_session_scope(

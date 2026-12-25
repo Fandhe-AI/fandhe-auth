@@ -57,6 +57,12 @@ fn batch_and_report_are_usable_from_outside() {
     let report = LedgerReapplyReport::new(Some(seq), vec![seq]);
     assert_eq!(report.applied_seq(), Some(seq));
     assert_eq!(report.skipped_without_actor(), [seq]);
+    let off = ConnectionId::new("c1").unwrap();
+    let on = ConnectionId::new("c2").unwrap();
+    let report = report.with_connection_changes(vec![off.clone()], vec![on.clone()]);
+    assert_eq!(report.connections_to_disable(), [off]);
+    assert_eq!(report.connections_to_reenable(), [on]);
+    assert_eq!(report.applied_seq(), Some(seq));
 }
 
 /// 対象の ID がある 10 種類の変更。

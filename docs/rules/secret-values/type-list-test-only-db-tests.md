@@ -10,3 +10,6 @@
 - `crates/db-tests/tests/session_renewal_tabs_fake.rs` の `Row`・`Arrival`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ。2/4 で足した 2 つ目の有効な値の印と入れ替え済みの印を含む〕と本人・行の印・系譜 ID・時刻を持ち、`Arrival` は印と時刻だけを持ち、どちらも値は持たない。`Fake` は両方を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-221 1/4・2/4・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/tests/session_list_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人を持ち、値は持たない。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-231 1/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/src/contract/session/list.rs` の `Ids`（非公開。`SecretString` を包む `SessionId` を 5 件持つ試験専用の入れ物。`Debug` は実装しない。TASK-231 1/8・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/token/session_revoked_tokens.rs` の `Issued`（非公開。`SecretString` を包む `SessionId`・`NewAuthCode` と、refresh の値を `SecretString` で持つ `Refresh` を持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-232 1/4・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/session/own_revoke.rs` の `Login`（非公開。`PresentedSession` と `SessionId`（どちらも `SecretString` を包む）を持つ試験専用の入れ物。`Debug` は実装しない。TASK-231 5/8・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/tests/session_own_revoke_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と、識別子を `SecretString` で持つ。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-231 5/8・SECR-10・SECR-29・SECR-32）

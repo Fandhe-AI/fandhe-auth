@@ -156,32 +156,42 @@
 
 ### 足したもの
 
-- 契約: `db_contract::SessionHandle`・`OwnSessionRevocation`、`SessionRecord` の任意の識別子、`RevocationStore::revoke_own_session_with_notice`（既定の実装は未対応の誤り）。本人・識別子・未失効の確認と失効は契約の 1 操作の中で行う（`SESS-29`・`AUDB-2`）。
-- crate 内の入口 `session_logout::revoke_own_session`。本人は認証結果からだけ取り、通常のスコープだけを通す（`LIFE-29`）。
+- 契約: `db_contract::SessionHandle`・`OwnSessionRevocation`・`OwnSessionRevoked`、`SessionRecord` の任意の識別子、`RevocationStore::revoke_own_session_with_notice`（既定の実装は未対応の誤り）。
+- 失効の条件: 対象は本人と識別子が一致する未失効の行。`current` は同じ本人の行で、未失効・期限内・通常のスコープであること。確認と失効は契約の 1 操作の中で行い、満たさなければ一様の拒否で行・通知・記録を変えない（`SESS-29`・`LIFE-29`・`AUDB-2`）。
+- 値の入れ替えの後は、入れ替え前の `current` がどの行も指さず拒否になる（`SessionId` が値につながる参照実装の場合）。「操作中でない」と返して Cookie の消去の指示が落ちることは無い。
+- crate 内の入口 `session_logout::revoke_own_session`。本人は認証結果からだけ取る。入口の通常のスコープの確認は早い拒否で、条件は保存先の操作が確かめる。`Refused` は対象が有効である証拠ではなく、`Unknown` の後は一覧で確かめる。
 - ログインの完了の行に識別子を付ける（値の後に引く）。復旧セッションの行には付かず、個別失効の対象にならない。
-- 操作中のセッションを指した失効は Cookie の消去の指示を返し、ほかの行では返さない（`LGUI-22` の本体の判定）。操作中かどうかは契約の同じ操作が返す（`OwnSessionRevoked`）。`LGUI-22` は検討中で、この追加を充足・確定に数えない（ACPT-7）。
-- 試験専用のメモリ実装。識別子は SHA-256 で持つ。試験は〔モック〕とメモリ実装だけ。
+- 操作中のセッションを指した失効は Cookie の消去の指示を返し、ほかの行では返さない（`LGUI-22` の本体の判定）。`LGUI-22` は検討中で、この追加を充足・確定に数えない（ACPT-7）。
+- 試験専用のメモリ実装と、PostgreSQL の参照実装（試験専用）。識別子はどちらも SHA-256 で持つ。
+- 参照実装の表は初期化の SQL だけを持つ。`auth_sessions` に列 `handle_sha256`（NULL 可・一意）を足した。列の無い既存の表には足さない（移行は持たない。本番の移行は組込み先）。
+- 参照実装の個別失効は 1 トランザクションで、操作中の行と対象の行を `row_id` の順にロックしてから判定し、系列・通知・記録は `revoke_session_with_notice` と同じ経路を通る。
+- 公開の契約テスト `session::own_session_revocation_cases`（6 件）と、本人を見ない・操作中を見ない・識別子を捨てる・重複を受ける・未対応の偽の実装の陰性対照。
 
 ### 実行した結果
 
-- `cargo test -p fandhe-auth-core --locked --lib revoke_own`: 合格（8 件）。
-- `cargo test -p fandhe-auth-minimal-host --locked own_session`: 合格（メモリ実装で 6 件）。
-- `cargo test -p fandhe-auth-adapter-pg --locked --test session_contract_pg -- --ignored`: 合格（Docker。12 件。個別失効のケースは無い）。
-- `make lint`・`make build`・`make test`・`make check`・`make secret-scan`: いずれも終了コード 0。
-- `cargo semver-checks check-release -p fandhe-auth-core --release-type minor`（基準は分岐元の `258b4fe9`）: 指摘 0 件。`make api-diff` は `cargo-public-api` が無く終了コード 2 で、未検証。
+`make api-diff` の base は `7fac6b87a5405ec7cf0df7c8b4751ab91a5ef086`。
+
+- `make lint`・`make check`・`make secret-scan`: 終了コード 0。
+- `make test`: 終了コード 0（合格 6443、失敗 0、ignored 307）。
+- `cargo test -p fandhe-auth-adapter-pg --locked -- --ignored`（Docker）: 試験の実行ファイル 107 本で失敗 0。`ops_registry_pg` は debug ビルドでは長くかかるため `--release` で流した（2 件合格）。
+- `make api-diff`: そのままでは終了コード 2（`fandhe-auth-db-tests` の `cargo public-api` が失敗する）。原因は、`scripts/check-api-diff.sh` が基準の木と HEAD で同じ target を使い、後から取り出した基準の木の `fandhe-auth-core` の成果物を HEAD が使うこと。`cargo-public-api` を包んで基準の木の側だけ別の target にすると終了コード 0（比較 4 crate、署名の変化 0 件、破壊的変更なし）。script はこの段では変えていない。
 
 ### 暫定の扱い（決める人は利用者）
 
 - 名前・置き場・公開（`LIB-15`）、識別子の長さと符号化。
 - 識別子を秘密値に含めるか。暫定は `SecretString`。
 - 一様の拒否の種別。暫定は `AlreadyConsumed`。
-- `scripts/secret-expose-list.txt` に 1 行足した（`SessionHandle::new` の空の検査）。一覧の変更の人の承認は得ていない。
+- `scripts/secret-expose-list.txt` に 1 行足した（`SessionHandle::new` の空の検査）。一覧の変更の人の承認は得ていない。参照実装の識別子のハッシュは既存の `recovery_code::sha256` を使い、行は足していない。
 
 ### 残り
 
-- 一覧の行に識別子はまだ無い（`SESS-37`）。これが無いと本人は画面から対象の識別子を得られない。`PrincipalSessionSummary` に欄を足すと破壊的変更になる。追跡は `TASK-231`（#1493）。
-- PostgreSQL の参照実装の個別失効は未対応（既定の未対応の誤り）。識別子の列の形は、秘密値に含めるかが決まってから。
-- PostgreSQL の参照実装の `insert_session` と `rotate_session_with_notice` は識別子を保存せず、識別子の重複も拒否しない（`insert_session` の契約を満たしていない）。この間に作った行は、後から個別失効できない。追跡は `TASK-231`（#1493）で、専用の Issue はまだ無い（起票は利用者の承認が要る）。コードには `TODO(TASK-231)` を置いた。
-- 認証の後・失効の前に操作中の値が入れ替わると、結果が「操作中でない」になりうる（メモリ実装は値のハッシュで比べる）。
-- 公開の契約テストと拒否・範囲の網羅は後の段。
+追跡先は #7952（TASK-231 の残り）。
+
+- 一覧の行に識別子はまだ無い（`SESS-37`）。これが無いと本人は画面から対象の識別子を得られない。`PrincipalSessionSummary` に欄を足すと破壊的変更になる。
+- 復旧セッションは一覧に出るが識別子が無く、個別には失効できない。他の全セッションの失効（`revoke_other_sessions`）では切れる。
+- 契約テストは戻り値と認証の結果だけを見る。通知・記録・系列の件数は、メモリ実装と参照実装の試験だけが見る。
+- 契約テストは順番に呼ぶだけで、確認と失効を別の操作に分けた実装を見つけられない（`AUDB-2`）。並行の場合は参照実装の試験だけが見る。
+- 参照実装の個別失効に、途中の失敗を注入する試験は無い。
+- 参照実装で、本人の複数行を変える操作（本人単位の失効・passkey の削除・復旧の完了）と並行すると、DB がデッドロックを検出しうる。複数行の側はロックの順を指定していないため。どちらの側が `Retryable` で戻るかは選べず、戻った側は何も変えない（未検証）。
+- 組込み先の実装では流していない。
 - 合格は `SESS-29` の充足・確定に数えない（ACPT-7）。

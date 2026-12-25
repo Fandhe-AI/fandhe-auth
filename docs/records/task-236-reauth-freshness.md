@@ -101,3 +101,52 @@
 - 鮮度の判定と操作の書き込みの間にセッションが失効する隙間（4/8）。
 
 `SESS-13`・`SESS-38`・`SESS-39`・`SESS-40`・`SESS-45` のステータスと確定の範囲は、この記録で変えていない。
+
+## 7. 2/8（#1709）の記録（2026-12-25 追記。上の文は記録した時点のもので、書き換えない）
+
+- 着手と形の答えは spec の `D-2026-12-25-3` の (3)(a)〜(d)（#7856）。冒頭の「未回答」はこの決定の前の状態である。この repo の `docs/spec` の pin は動かしていない。
+- 関門の場所は `crates/core/src/reauth_gate.rs`（crate 内）。`api_key/session_gate.rs` は関門への委譲と理由の写しだけにした。
+- 仮の名前（人の確認待ち。`LIB-15` は未判定）: `reauth_gate`・`SessionHolder`・`ReauthGateRefusal`・`resolve_session`・`check_recent_auth`・`require_fresh`・`ActiveAuthentication`（`Verified`・`Absent`）・`SessionRecord::at_login_without_active_auth`・追加した契約テストのケース id。
+- 変えた契約: `SessionAuthentication`・`SessionRecord`・`PrincipalSessionSummary`・`SessionStateSnapshot` の認証時刻を `Option<i64>` にした。`AuthCodeGrant` の時刻・トークンのクレーム・seed 用の trait は変えていない。
+- 窓は今と同じく引数で受ける。`AuthConfig::reauth_window` との結線と上限は `TASK-237`（#1717）。
+- 拒否の種類は変えていない。起点が無い場合は既存の「再認証が要る」、復旧とスコープ未保存は「セッションが無効」、API Key の外向きは 1 種類のまま。「最初の登録が要る」との区別（`IDLK-24`）は作っていない。
+
+### 未決・申し送り（決める人は利用者）
+
+- 外部ログインのトークンの `auth_time`: #5411（`TASK-733`）は確立の時刻にすることを受入条件にしている。鮮度の起点は「無い」なので、トークンのクレームの値とセッションの行の `auth_time` を分ける必要がある。行に確立の時刻を書くと関門の穴が戻る。
+- 起点の無いセッションから認可コードを発行するとき、`AuthCodeGrant` に渡す時刻（`CLM-19`）。
+- 復旧セッションの行の `auth_time` を「無い」に揃えるか。
+- 外部ログインの完了の配線（#5535・#5574）では `Absent` を渡す。本番の呼び出しはまだ無い。
+- 鮮度の判定から書き込みまでの間にセッションが失効する隙間（#1711）。
+
+`SESS-13`・`SESS-38`・`SESS-39`・`SESS-40`・`SESS-45`・`IDLK-24` のステータスと確定の範囲は変えていない（`ACPT-7`）。
+
+## 8. 3/8（#1710）の記録（2026-12-25 追記。上の文は記録した時点のもので、書き換えない）
+
+- 足した仮の名前（人の確認待ち。`LIB-15` は未判定）: `reauth_gate::rejection`・`ReauthGateRejection`・`ReauthRequired`・`ReauthGateRefusal::fold`。crate 内に置き、公開 API は変えていない。
+
+| 内部の理由（`ReauthGateRefusal`） | 外向き（`ReauthGateRejection`） |
+| --- | --- |
+| `ReauthRequired`（窓切れ・起点なし・起点が未来） | `ReauthRequired` |
+| `SessionInvalid`（未提示・未知・失効・復旧・スコープ未保存） | `SessionInvalid` |
+| `SessionStore` | `Unavailable` |
+| `WindowInvalid` | `Unavailable` |
+
+- `SessionStore`・`WindowInvalid` を `Unavailable` にまとめるのは Claude の案。再認証で直らない拒否に再認証を促さないため。
+- 専用のエラーは重要な操作とエージェントの承認（`SESS-47`）で使う。閉じた一覧ではない（Claude の読み。#1710 の補足・#7892）。復旧とスコープ未保存は「セッションが無効」のまま。API Key の発行・失効は使わず、外向きは 1 種類のまま（`D-2026-12-25-3` の (3)(c)(d)・#7856）。
+- 専用のエラーで認証セッションは失効させない。本番の呼び出しはまだ無い（配線は #1711）。
+
+### 仮の値を直す箇所（8/8・#1715 の入力）
+
+- `crates/core/src/reauth_gate/rejection.rs` の定数 `REAUTH_REQUIRED_STATUS`（403）・`REAUTH_REQUIRED_CODE`（`reauth_required`）。
+- その値を照合する `crates/core/src/reauth_gate/tests.rs` の試験。
+- 監査の理由コードの `reauth_required`（`api_key/audit.rs`・`host_authorizer/audit.rs`）は同じ綴りの別物で、連動して直さない。
+
+### 未決（決める人は利用者）
+
+- `SessionInvalid`・`Unavailable` の状態コードとコード。
+- `WindowInvalid` の外向きの種類。
+- 「最初の登録が要る」との区別（`IDLK-24`。4/8 の配線の前に要る）。
+- 管理者の操作（`HumanApprovalRefusal::ReauthRequired`。`HOST-15`）で専用のエラーを使うか。
+
+`SESS-38`・`SESS-45`・`SESS-47` のステータスと確定の範囲は変えていない。試験は〔モック〕で、行を満たしたことにしない（`ACPT-7`）。

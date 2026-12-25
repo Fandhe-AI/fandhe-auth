@@ -13,6 +13,14 @@ use super::validate::{ConfigError, ConfigErrorKind, rejected, require};
 /// 最初の passkey の登録の許可の期限の範囲（`IDLK-22`・`D-2026-12-18-5` の (3)(c)）。
 const MIN_FIRST_PASSKEY_GRANT_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_FIRST_PASSKEY_GRANT_TTL: Duration = Duration::from_secs(60 * 60);
+/// client assertion の寿命の上限の設定値は、これ未満だけを受ける（1 時間ちょうども拒否。`OCL-25`。`D-2026-12-25-4` の (3)(b)。#7894）。
+const CLIENT_ASSERTION_LIFETIME_BOUND: Duration = Duration::from_secs(60 * 60);
+/// RP の受理側の `iat` の未来側の許容の上限（ちょうどは受ける。`CLM-20`・`PLG-10`。`D-2026-12-25-4` の (3)(h)。#7878 の追加の決定と #5297 の 3 回目の決定）。
+const MAX_RP_IAT_FUTURE_TOLERANCE: Duration = Duration::from_secs(300);
+
+// T_skew の上限（`TSkew::INITIAL`）が許容の上限を超えると、許容は「T_skew 以上」を満たす値が無くなる。
+const _: () =
+    assert!(super::DEFAULT_CLOCK_SKEW.as_nanos() <= MAX_RP_IAT_FUTURE_TOLERANCE.as_nanos());
 
 pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     let retry = config.notice_retry_cutoff();
@@ -33,6 +41,11 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     finite("change_feed_retention", feed)?;
     finite("max_partition", partition)?;
     finite("rp_iat_future_tolerance", tolerance)?;
+    within(
+        "rp_iat_future_tolerance",
+        tolerance,
+        MAX_RP_IAT_FUTURE_TOLERANCE,
+    )?;
     // 上限は各行の初期値で、緩める側は受けない（`SESS-19`・`SESS-20`・`SESS-39`・`PKEY-12`・`OPRV-24`）。
     within(
         "session_idle_timeout",
@@ -81,6 +94,11 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
 /// 保持期間・コード・assertion・JWKS・device flow の欄の単独の範囲（`HOST-18`）。未決の側には境界を置かない。
 fn later_items(config: &AuthConfig, assertion: Duration) -> Result<(), ConfigError> {
     finite("client_assertion_max_lifetime", assertion)?;
+    shorter_than(
+        "client_assertion_max_lifetime",
+        assertion,
+        CLIENT_ASSERTION_LIFETIME_BOUND,
+    )?;
     within(
         "session_country_retention",
         config.session_country_retention(),
@@ -116,6 +134,14 @@ fn later_items(config: &AuthConfig, assertion: Duration) -> Result<(), ConfigErr
         super::DEFAULT_DEVICE_POLL_INTERVAL,
     )?;
     whole_seconds("device_poll_interval", interval)
+}
+
+/// `bound` 以上の値を拒否する（ちょうども拒否）。
+fn shorter_than(item: &'static str, value: Duration, bound: Duration) -> Result<(), ConfigError> {
+    if value >= bound {
+        return Err(rejected(item, ConfigErrorKind::TooLong));
+    }
+    Ok(())
 }
 
 /// 秒の値として外に出る欄は、秒未満の端数を拒否する。
