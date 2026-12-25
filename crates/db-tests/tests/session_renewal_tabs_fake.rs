@@ -1,4 +1,4 @@
-//! 2 つのタブの再認証の枠と判定の自己試験（SESS-16。TASK-221 1/4・2/4）。
+//! 2 つのタブの再認証の枠と判定の自己試験（SESS-16。TASK-221 1/4〜3/4）。
 //! 偽の保存先だけで流し、DB は使わない。合格は組込み先の合格にも `SESS-16` の根拠にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -10,7 +10,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::session::{
     DEFAULT_TAB_TRIALS, MAX_TAB_JITTER_MS, ReauthTab, SessionStateReadBack, SessionStateSnapshot,
     SessionValueHashSource, TabDelay, TabJitter, TabOutcome, TabRace, TabRaceConfig, race_tabs_all,
-    race_tabs_keep_one_value, race_tabs_once,
+    race_tabs_keep_confirmed_auth_time, race_tabs_keep_one_value, race_tabs_once,
 };
 use std::collections::BTreeSet;
 use std::future::{Future, ready};
@@ -125,6 +125,10 @@ enum Mode {
     AuthUnknownAfterRenewal,
     OtherPrincipalAfterRenewal,
     ReadBackFailsAfterRenewal,
+    // 以下は `auth_time` だけが壊れた実装（2/4 の判定は通る）。
+    KeepsAuthTime,
+    RejectedStampsAuthTime,
+    KeepsAuthTimeAtLastTrial,
 }
 
 struct Row {
@@ -218,6 +222,10 @@ impl Fake {
                     row.also = Some(arrival.new);
                     return rejected;
                 }
+                Mode::RejectedStampsAuthTime => {
+                    row.auth_time = arrival.at_ms;
+                    return rejected;
+                }
                 _ => return rejected,
             }
             return Ok(());
@@ -226,7 +234,17 @@ impl Fake {
         if self.mode == Mode::SuccessWithoutChange {
             return Ok(());
         }
-        row.auth_time = arrival.at_ms;
+        let keeps_auth_time = match self.mode {
+            Mode::KeepsAuthTime => true,
+            // 本人 ID の末尾は試行番号。
+            Mode::KeepsAuthTimeAtLastTrial => {
+                row.principal.last() == Some(&((DEFAULT_TAB_TRIALS - 1) as u8))
+            }
+            _ => false,
+        };
+        if !keeps_auth_time {
+            row.auth_time = arrival.at_ms;
+        }
         row.hash = arrival.new;
         match self.mode {
             Mode::OldStaysValid => row.also = Some(arrival.old),
@@ -631,6 +649,80 @@ fn too_few_trials_are_rejected_before_touching_the_store() {
     let store = Fake::new(Mode::Correct);
     let config = TabRaceConfig::new().with_trials(19).expect("non-zero");
     let err = block_on(race_tabs_keep_one_value(&store, &ThreadDelay, config)).expect_err("small");
+    assert_eq!(err, "tab race: too few trials");
+    assert!(store.arrivals().is_empty());
+    assert!(store.rows.lock().unwrap().is_empty());
+}
+
+fn judge_auth_time(store: &Fake) -> Result<Vec<TabRace>, String> {
+    block_on(race_tabs_keep_confirmed_auth_time(
+        store,
+        &ThreadDelay,
+        TabRaceConfig::new(),
+    ))
+}
+
+#[test]
+fn a_correct_store_keeps_the_confirmed_auth_time_in_every_trial() {
+    let store = Fake::new(Mode::Correct);
+    let races = judge_auth_time(&store).expect("passes");
+    assert_eq!(races.len(), 20);
+    let rows = store.rows.lock().unwrap();
+    let mut rejected_later = 0;
+    for race in &races {
+        let [first, second] = race.attempts();
+        let (winner, loser) = if first.outcome() == TabOutcome::Renewed {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert_eq!(winner.outcome(), TabOutcome::Renewed);
+        assert_eq!(loser.outcome(), TabOutcome::Rejected);
+        let row = rows
+            .iter()
+            .find(|r| r.principal == race.principal().as_bytes())
+            .expect("row");
+        assert_eq!(row.auth_time, winner.at_ms());
+        assert_ne!(row.auth_time, loser.at_ms());
+        rejected_later += usize::from(loser.at_ms() > winner.at_ms());
+    }
+    // 拒否された側の時刻が大きい試行が無いと、「大きい方」を書く実装と区別できない。
+    assert!(rejected_later > 0);
+}
+
+#[test]
+fn wrong_auth_time_fails_only_the_auth_time_judgement() {
+    for (mode, want) in [
+        (Mode::KeepsAuthTime, "trial 0: auth_time differs"),
+        (Mode::RejectedStampsAuthTime, "trial 0: auth_time differs"),
+        (
+            Mode::KeepsAuthTimeAtLastTrial,
+            "trial 19: auth_time differs",
+        ),
+    ] {
+        // 1 つの保存先には 1 つの判定だけを流す。
+        judge(&Fake::new(mode)).expect("one value judgement passes");
+        let err = judge_auth_time(&Fake::new(mode)).expect_err(want);
+        assert_eq!(err, want);
+    }
+}
+
+#[test]
+fn auth_time_judgement_keeps_the_one_value_stages() {
+    let err = judge_auth_time(&Fake::new(Mode::OldStaysValid)).expect_err("broken");
+    assert_eq!(err, "trial 0: valid values=2");
+}
+
+#[test]
+fn auth_time_judgement_rejects_too_few_trials_before_touching_the_store() {
+    let store = Fake::new(Mode::Correct);
+    let config = TabRaceConfig::new().with_trials(19).expect("non-zero");
+    let err = block_on(race_tabs_keep_confirmed_auth_time(
+        &store,
+        &ThreadDelay,
+        config,
+    ))
+    .expect_err("small");
     assert_eq!(err, "tab race: too few trials");
     assert!(store.arrivals().is_empty());
     assert!(store.rows.lock().unwrap().is_empty());

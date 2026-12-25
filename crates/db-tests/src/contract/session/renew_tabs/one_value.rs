@@ -1,6 +1,7 @@
 //! 競合の後に有効なセッション値がちょうど 1 つで、行が 1 件のままであることの判定（SESS-16。TASK-221 2/4）。
 //!
-//! 数えるのは各試行の両タブの完了の後で、競合の途中の一瞬の状態は測らない。`auth_time` と遷移先は見ない。
+//! 数えるのは各試行の両タブの完了の後で、競合の途中の一瞬の状態は測らない。遷移先は見ない。
+//! `auth_time` はここでは判定せず、[`race_tabs_keep_confirmed_auth_time`](super::race_tabs_keep_confirmed_auth_time) が見る。
 //! 成功が 1 つである根拠は `renew_session_value` の契約（同じ旧い値の 2 回目は拒否）。
 //! 合格は `SESS-16` の確定にならない（ACPT-7）。失敗の理由は試行の番号・段の名前・件数だけ（SECR-23〜27）。
 
@@ -29,12 +30,18 @@ where
     }
     let mut races = Vec::new();
     for trial in 0..config.trials() {
-        races.push(judge_trial(store, delay, trial).await?);
+        let (race, _) = judge_trial(store, delay, trial).await?;
+        races.push(race);
     }
     Ok(races)
 }
 
-async fn judge_trial<S, D>(store: &S, delay: &D, trial: u32) -> Result<TabRace, String>
+/// 1 試行分の判定。合格なら記録と、競合の後の行の `auth_time` を返す。
+pub(super) async fn judge_trial<S, D>(
+    store: &S,
+    delay: &D,
+    trial: u32,
+) -> Result<(TabRace, i64), String>
 where
     S: SessionStore + SessionValueHashSource + SessionStateReadBack,
     D: TabDelay,
@@ -94,7 +101,8 @@ where
     if !winner_is_valid {
         return Err(fail("valid value is not the renewed one".to_owned()));
     }
-    Ok(race)
+    let auth_time_ms = after.auth_time_ms();
+    Ok((race, auth_time_ms))
 }
 
 /// 提示値がこの本人の有効な値か。読めない・別の本人は 0 件と読まず誤りにする（AUDB-28）。
