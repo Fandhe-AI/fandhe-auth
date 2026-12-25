@@ -126,7 +126,7 @@ impl SessionScopeAssignment {
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::SessionAuthentication;
-/// let _ = SessionAuthentication { auth_time_ms: 0, scope: None };
+/// let _ = SessionAuthentication { auth_time_ms: None, scope: None };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionAuthentication {

@@ -723,7 +723,7 @@ async fn session_rotation_cases_pass_on_reference_impl() {
         .filter_map(|o| o.failure.clone())
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (6, 0), "{failures:?}");
+    assert_eq!((report.executed(), report.failed()), (7, 0), "{failures:?}");
 
     pool.close().await;
     running.stop().expect("stops");

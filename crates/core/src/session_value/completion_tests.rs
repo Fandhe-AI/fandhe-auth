@@ -1179,32 +1179,39 @@ fn a_store_without_rotation_fails_closed() {
 }
 
 // SESS-13・IDLK-24: 能動的な認証の有無で `auth_time` の保存が決まり、無いときは作成時刻で埋めない。
+// 認証時刻を持つ旧いセッションを提示した入れ替えでも、旧い行の時刻を引き継がない。
 #[test]
 fn idlk24_the_completion_stores_auth_time_only_for_an_active_authentication() {
     for (active, want) in [
-        (ActiveAuthentication::Verified, Some(100)),
+        (ActiveAuthentication::Verified, Some(200)),
         (ActiveAuthentication::Absent, None),
     ] {
-        let model = Model::default();
-        let login = CompletedLogin {
-            lineage: SessionLineageId::new(vec![1]).expect("lineage"),
-            principal: person(1),
-            completed_at_ms: 100,
-            active_authentication: active,
-            lifetime: lifetime_until_expiry(100),
-        };
-        let value = block_on(complete_login_session(
-            &model,
-            &FixedRng::new(1),
-            &RingSha,
-            None,
-            login,
-        ))
-        .expect("completed");
-        assert_eq!(
-            authentication_of(&model, &value, 100).auth_time_ms(),
-            want,
-            "{active:?}"
-        );
+        for with_presented in [false, true] {
+            let model = Model::default();
+            let old = foreign_value(67);
+            // 旧い行の認証時刻は 100 で、今回の完了時刻と区別できる。
+            model.add(&old, 1, EXPIRY, false);
+            let old_presented = presented(&old);
+            let login = CompletedLogin {
+                lineage: SessionLineageId::new(vec![1]).expect("lineage"),
+                principal: person(1),
+                completed_at_ms: 200,
+                active_authentication: active,
+                lifetime: lifetime_until_expiry(200),
+            };
+            let value = block_on(complete_login_session(
+                &model,
+                &FixedRng::new(1),
+                &RingSha,
+                with_presented.then_some(&old_presented),
+                login,
+            ))
+            .expect("completed");
+            assert_eq!(
+                authentication_of(&model, &value, 200).auth_time_ms(),
+                want,
+                "{active:?} presented={with_presented}"
+            );
+        }
     }
 }

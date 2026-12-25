@@ -85,6 +85,8 @@ pub enum Shape {
     SkipsIssuanceRecord,
     /// 入れ替えで必須の 2 種別より多い記録を持つ要求を拒否する（HOST-11・AUDB-2）。
     RejectsExtraRecord,
+    /// 値なしの `auth_time` を、入れ替えで旧い行の時刻や作成時刻で埋める（IDLK-24）。
+    FillsAbsentAuthTime,
     /// 組ごとの一意の制約を外し、有無の確認と追加の間に割り込める形にする（AUDB-72・AUDB-2）。
     DropsPairUniqueness,
     /// 保存済みの組で、保存値でなく呼び出し元の候補を返す（AUDB-72）。

@@ -121,8 +121,8 @@
 - **破壊的変更**: `fandhe-auth-core` のセッションの認証時刻を「あるか、無いか」で持つ形にした（`TASK-236` 2/8・`SESS-38`・`IDLK-24`・`D-2026-12-25-3`）。passkey の UV を伴う認証が一度も無いセッションは値なしで、作成時刻などで埋めない。
   - `SessionAuthentication::new` の第 1 引数と `auth_time_ms()`、`SessionRecord::auth_time_ms()`、`PrincipalSessionSummary::new` の第 2 引数と `auth_time_ms()` が `Option<i64>` になった。
   - 値なしの行の構築子 `SessionRecord::at_login_without_active_auth`（仮称で人の確認待ち）を追加した。`at_login` は今までどおり作成時刻を持つ。
-  - `fandhe-auth-db-tests` の `SessionStateSnapshot::new` の `auth_time_ms` が `Option<i64>` になった。`insertion_cases` は 6 件、`session_times_cases` は 3 件、`session_renewal_cases` は 5 件になった（ケース id は仮称）。
-  - 移行: (1) 保存の `auth_time` の列を値なしを許す形にする。(2) 既存の行のうち、外部ログインだけで作った行に時刻を残さない。見分けられない行は値なしにすると再認証を求める安全側になる。(3) 構築子と取り出しの型を合わせ、値なしを 0 や作成時刻に置き換えない。(4) 再認証の記録と値の入れ替えで、値なしの行に渡した時刻が入ることを確かめる（SQL では `NULL` を含む最大値の扱いが DB ごとに違う）。
+  - `fandhe-auth-db-tests` の `SessionStateSnapshot::new` の `auth_time_ms` が `Option<i64>` になった。`insertion_cases` は 6 件、`session_times_cases` は 3 件、`session_renewal_cases` は 5 件、`session_rotation_cases` は 7 件になった（ケース id は仮称）。
+  - 移行: (1) 保存の `auth_time` の列を値なしを許す形にする。(2) 既存の行のうち、外部ログインだけで作った行に時刻を残さない。見分けられない行は値なしにすると再認証を求める安全側になる。(3) 構築子と取り出しの型を合わせ、値なしを 0 や作成時刻に置き換えない。(4) 再認証の記録と値の入れ替えで、値なしの行に渡した時刻が入ることを確かめる（SQL では `NULL` を含む最大値の扱いが DB ごとに違う）。(5) `session_rotation_cases` を流す実装は、`rotate_session_with_notice` が値なしの新しい行を旧い行の時刻や作成時刻で埋めず、`session_authentication` が保存した値を返すことを満たす。
 - **破壊的変更**: `fandhe-auth-core` の接続に絞った口 `ConnectionOutbound::send` が、内側の応答の状態が 300〜399 なら応答を捨てて新しい種別 `OutboundError::Redirected` を返すようにした（`TASK-723` 4/10・`HOST-7`・`HOST-8`・`DPOL-46`）。`OutboundHttp` の契約に、3xx を追わず状態のまま `Ok` で返すことを書いた。`Err` で返す形と名前は提案で人の確認待ち。種別の追加は互換だが、`send` の意味が変わる。
   移行: 絞った口の 3xx を `Ok` の状態で見分けていた箇所は `OutboundError::Redirected` を見る。口を実装する側は 3xx をそのまま返す。
 - **破壊的変更**: `fandhe-auth-plugin-oidc` の通信の入口は `ConnectionOutbound` だけを受ける（`TASK-723` 3/10・`HOST-8`・`HOST-9`・`PLG-22`）。`verify_connection_discovery` と `OutboundJwksFetch::new` の引数の型が変わり、`JwksFetch::fetch` の引数は `&JwksUri` から `&ConnectionKeySource` になった。別の接続の口と許可リスト外の取得先は、送らずに `IdpUnavailable` になる。
