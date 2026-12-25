@@ -33,12 +33,12 @@ const WAIT: Duration = Duration::from_secs(30);
 const FAULT_ACQUIRE: Duration = Duration::from_secs(2);
 const KEY_GENERATIONS: usize = 3;
 
-fn options(ep: &DatabaseEndpoint, dbname: &str) -> PgConnectOptions {
+fn options(ep: &DatabaseEndpoint) -> PgConnectOptions {
     PgConnectOptions::new()
         .host(&ep.host)
         .port(ep.port)
         .username(&ep.user)
-        .database(dbname)
+        .database(&ep.dbname)
         .password(ep.password.expose())
         .ssl_mode(PgSslMode::Require)
 }
@@ -46,7 +46,7 @@ fn options(ep: &DatabaseEndpoint, dbname: &str) -> PgConnectOptions {
 pub async fn connect(ep: &DatabaseEndpoint) -> PgPool {
     PgPoolOptions::new()
         .max_connections(8)
-        .connect_with(options(ep, &ep.dbname))
+        .connect_with(options(ep))
         .await
         .expect("connect")
 }
@@ -226,7 +226,7 @@ async fn fault(c: &mut OpsCollector, pool: &PgPool, handle: EndpointHandle) {
     let through = PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(FAULT_ACQUIRE)
-        .connect_with(options(&proxied, &proxied.dbname))
+        .connect_with(options(&proxied))
         .await
         .expect("connect through proxy");
     let seed = new_seed(c, OpsStage::Fault, Route::Exchange);
