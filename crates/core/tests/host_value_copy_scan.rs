@@ -9,7 +9,7 @@
 //!
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。失敗の表示はファイル・行・規則名だけ。
 //! 限界: 数値の一致は見ない。別の名前の定数・マクロ・別名の型・`Self(..)`・`Self {..}` は見えない。
-//! V1 は組込み先から渡された値を包むだけの組み立ても違反にする。
+//! V1 は組込み先から渡された値を包むだけの組み立てと、`match` の腕などの分解の型名も違反にする。
 //! 人のレビュー（`TASK-83`）の代わりにならず、`HOST-19` を確定にしない（`ACPT-7`）。
 
 use std::fs;
@@ -286,6 +286,15 @@ fn associated_consts(t: &[(&str, usize)]) -> Vec<usize> {
     lines
 }
 
+/// `at` の型名が戻り値の型か。手前の経路・参照・ライフタイムを戻って `->` を探す。
+fn is_return_type(t: &[(&str, usize)], at: usize) -> bool {
+    let head = t[..at]
+        .iter()
+        .rposition(|(w, _)| !matches!(*w, "::" | "&" | "'") && !w.bytes().all(is_ident))
+        .map_or(0, |p| p + 1);
+    head >= 2 && t[head - 2].0 == "-" && t[head - 1].0 == ">"
+}
+
 /// 違反の（規則, 行）。
 fn violations(src: &str) -> Vec<(&'static str, usize)> {
     let (code, unscannable) = production(src);
@@ -301,9 +310,9 @@ fn violations(src: &str) -> Vec<(&'static str, usize)> {
             continue;
         }
         let built = word(i + 1) == "(" && before(1) != "struct";
-        // 定義・`impl`・戻り値の型の直後の `{` は組み立てではない。
-        let returned = before(1) == ">" && before(2) == "-";
-        let definition = returned || matches!(before(1), "struct" | "impl" | "for");
+        // 定義・`impl`・戻り値の型・`let` の分解の直後の `{` は組み立てではない。
+        let definition =
+            is_return_type(&t, i) || matches!(before(1), "struct" | "impl" | "for" | "let");
         let literal = word(i + 1) == "{" && !definition;
         if built || literal || (word(i + 1) == "::" && word(i + 2) == "new") {
             hits.push(("V1", line));
@@ -405,6 +414,9 @@ fn each_rule_detects_its_violation() {
             format!("impl {ty} {{}}"),
             format!("impl Clone for {ty} {{}}"),
             format!("fn f() -> {ty} {{ make() }}"),
+            format!("fn f() -> super::{ty} {{ make() }}"),
+            format!("fn f<'a>() -> &'a {ty} {{ make() }}"),
+            format!("fn f() {{ let {ty} {{ v, .. }} = x; }}"),
             format!("impl {ty} {{ fn f(s: &'static str) {{}} }}"),
         ] {
             assert!(rules(&definition).is_empty(), "{definition}");
