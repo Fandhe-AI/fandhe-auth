@@ -130,6 +130,20 @@ fn a_stage_with_only_stand_ins_fails() {
     );
 }
 
+#[test]
+fn debug_output_has_no_registered_value() {
+    let c = collect(None);
+    let values: Vec<String> = entries(c.registry())
+        .iter()
+        .map(|e| e.2.to_owned())
+        .collect();
+    let in_progress = format!("{c:?}");
+    let finished = format!("{:?}", c.finish().expect("all stages"));
+    for v in &values {
+        assert!(!in_progress.contains(v.as_str()) && !finished.contains(v.as_str()));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn registry_survives_a_file_round_trip() {
@@ -143,7 +157,9 @@ fn registry_survives_a_file_round_trip() {
 mod docker {
     use super::*;
     use common::issuance_stop::run_issuance_child;
+    use common::ops_registry::StageCounts;
     use common::ops_run::run_operations;
+    use common::storage_dump::PER_KIND;
     use fandhe_auth_it_harness::secret_scan::{ScanPlan, collect_db_dump};
     use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 
@@ -180,6 +196,20 @@ mod docker {
         }
     }
 
+    /// 段ごとの (実経路, 代役) の件数。
+    fn expected_counts(stage: OpsStage) -> (usize, usize) {
+        match stage {
+            OpsStage::Setup => (1, 0),
+            // 3 世代の交換と、鍵 3 世代 + 代役 5 種の 2 世代。
+            OpsStage::KeyUpdate => (9, 16),
+            OpsStage::Restore => (6, 2),
+            // 子 4 つ分の交換。
+            OpsStage::Restart => (12, 0),
+            OpsStage::Fault => (3, 0),
+            OpsStage::Audit => (2, 0),
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "requires docker (dev/postgres); run via make it-db"]
     async fn every_operation_leaves_its_secrets_in_the_registry() {
@@ -201,8 +231,18 @@ mod docker {
                 .map(|e| e.kind())
                 .collect();
             assert!(kinds == expected_kinds(stage), "kinds of {}", stage.label());
-            assert!(run.counts[&stage].real > 0);
+            // 件数が合えば、鍵の全世代と、復元で DB から消えた値も残っている。
+            let (real, stand_in) = expected_counts(stage);
+            assert!(
+                run.counts[&stage] == StageCounts { real, stand_in },
+                "counts of {}",
+                stage.label()
+            );
+            assert!(run.registry.count_in_stage(&stage.stage()) == real + stand_in);
         }
+        // 先に流した発行・消費・失効の流れの値も、同じ登録簿に残る。
+        let storage = StageLabel::new(STORAGE_STAGE).expect("stage");
+        assert!(run.registry.count_in_stage(&storage) >= PER_KIND);
         let mut expected = ValueRegistry::new();
         let setup = OpsStage::Setup.stage();
         expected

@@ -94,3 +94,4 @@
 - `fandhe-auth-core` の `Secrets`（`crates/core/src/external_login/connection_secrets_tests.rs`。接続 A・B の秘密を `SecretString` で持つ代替の口。`Debug` は実装しない。TASK-722 3/8・6/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `fandhe-auth-core` の `Holder`（`crates/core/src/external_login/connection_secrets_secrecy_tests.rs`。`host4_secr18_container_output_is_clean_over_100_trials` の中の非公開の型で、`ConnectionSecrets` を包み `Debug` を derive する。TASK-722 6/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/core/src/secret_provider/contract_tests.rs` の `TableSecrets`・`Mutant`（`SecretString` を持つ試験専用の模擬。非公開で `Debug` は実装しない。TASK-722 7/8・SECR-10・SECR-29・SECR-32）
+- `fandhe-auth-adapter-pg` の `OpsCollector`・`OpsRun`（`crates/adapter-pg/tests/common/ops_registry.rs`。試験用の型。`SecretString` を持つ `ValueRegistry` を包む。`Debug` は derive で、値が出ないことを試験で確かめる。TASK-510 2/8・SECR-10・SECR-13・SECR-29。試験専用の入れ物）

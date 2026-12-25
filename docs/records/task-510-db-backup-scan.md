@@ -86,7 +86,7 @@
 
 | コマンド | 結果 |
 | --- | --- |
-| `cargo test -p fandhe-auth-adapter-pg --locked --test ops_registry_pg` | 6 件通過 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test ops_registry_pg` | 7 件通過 |
 | `cargo test -p fandhe-auth-adapter-pg --locked --test ops_registry_pg -- --ignored` | 2 件通過（うち 1 件は子プロセスの入口） |
 | `cargo test -p fandhe-auth-adapter-pg --locked --test issuance_sigkill_pg --test issuance_sigterm_pg --test storage_dump_pg -- --ignored` | 7 件通過 |
 | `make lint`・`make build`・`make test`・`make secret-scan`・`make ops-impl` | 終了コード 0 |
