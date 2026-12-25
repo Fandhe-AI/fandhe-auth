@@ -1,4 +1,4 @@
-//! 「認証なし」に当てる状態コードの判定表の試験（`SESS-5`・`SESS-27`・`THRT-25`）。
+//! 「認証なし」に当てる状態コードの判定表の試験（`SESS-5`・`SESS-27`・`SESS-44`・`THRT-25`）。
 
 use super::{SessionAuthError, SessionRouteKind};
 use crate::db_contract::{Rejection, StoreError};

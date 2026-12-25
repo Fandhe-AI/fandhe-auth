@@ -5,7 +5,7 @@
 //! 未決: 値・`SessionId`・系譜 ID の関係（`TASK-213`）、ハッシュ化の置き場の食い違い（`SESS-2` の追記は本体）。
 //! 完了で旧い値を終わらせて新しい値を渡す入口は `complete_login_session`（TASK-218 1/6。`SESS-10`）。
 //! 要求ごとの照会の入口は `authenticate_presented_session`（TASK-213 4/8。`SESS-9`）。
-//! 「認証なし」に当てる状態コードの指示は `SessionAuthError::unauthenticated_status`（`SESS-5`・`SESS-27`）。
+//! 「認証なし」に当てる状態コードの指示は `SessionAuthError::unauthenticated_status`（`SESS-5`・`SESS-27`・`SESS-44`）。
 //! 再認証の時刻の記録の入口は `record_passkey_reauthentication`（TASK-213 5/8。`SESS-13`）。
 //! 引き継ぐ再認証で値を替える入口は `reauthenticate_session`（TASK-219 1/8。`SESS-12`）。
 //! 絶対期限の長さの検査と期限の計算は `lifetime`（TASK-223。`SESS-18`）。
@@ -216,7 +216,7 @@ pub(crate) enum SessionRouteKind {
 }
 
 impl SessionAuthError {
-    /// 「認証なし」の要求に当てる状態コード（`SESS-5`・`SESS-27`）。応答を返す実行は組込み先。
+    /// 「認証なし」の要求に当てる状態コード（`SESS-5`・`SESS-27`・`SESS-44`）。応答を返す実行は組込み先。
     ///
     /// 保存先の失敗は「認証なし」と扱わず `None`。`None` を成功と読まない（応答の形は `AVLB-22`）。
     // TODO(TASK-217): `screen_access` の `SessionState`・`AccessDecision` との関係（まとめるか変換するか）を決める。
