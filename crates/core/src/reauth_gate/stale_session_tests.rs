@@ -103,9 +103,9 @@ struct Snapshot {
 }
 
 impl World {
-    /// `origin` を鮮度の起点にした有効なセッションと、窓の内で発行した追加の state を作る。
-    fn new(origin: i64) -> (Self, SecretString, StateId) {
-        let world = Self {
+    /// セッションを持たない、操作の前の資源だけの模擬。
+    fn empty() -> Self {
+        Self {
             model: Model::default(),
             states: MemStore::default(),
             account: Mutex::new(Account {
@@ -116,7 +116,12 @@ impl World {
             }),
             verifications: AtomicUsize::new(0),
             other_operations: AtomicUsize::new(0),
-        };
+        }
+    }
+
+    /// `origin` を鮮度の起点にした有効なセッションと、窓の内で発行した追加の state を作る。
+    fn new(origin: i64) -> (Self, SecretString, StateId) {
+        let world = Self::empty();
         let value = finish(&world.model, None, 1, 1, WHO);
         grant_standard(&world.model, &value, DONE);
         if origin != DONE {
@@ -499,6 +504,29 @@ fn attempt(
     }
 }
 
+/// 操作が 1 回成功したときの、`before` からの期待の状態。
+fn expected_after(operation: Operation, before: Snapshot) -> Snapshot {
+    let mut want = before;
+    match operation {
+        Operation::AddStart => want.states.0 += 1,
+        Operation::AddFinish => {
+            want.account.passkeys.push(ADDED);
+            want.states.1 += 1;
+            want.verifications += 1;
+        }
+        Operation::Delete => {
+            want.account.passkeys = vec![SPARE];
+            want.session = None;
+        }
+        Operation::Reissue => want.account.recovery_codes = vec![ADDED],
+        Operation::ChangeContact => {
+            want.account.contact = Contact::new("tst@example.invalid".to_owned());
+        }
+        Operation::Invite => want.account.invitations += 1,
+    }
+    want
+}
+
 // SESS-38・SESS-45: 窓を過ぎたセッションの成功は 0 件で、拒否のたびに状態は変わらない。
 #[test]
 fn sess_38_a_stale_session_never_succeeds() {
@@ -557,24 +585,7 @@ fn sess_45_the_same_session_works_after_reauthentication() {
         );
 
         attempt_reauthentication(&world.model, &value, now_ms).expect("reauthenticated");
-        let mut want = world.snapshot(&value, now_ms);
-        match operation {
-            Operation::AddStart => want.states.0 += 1,
-            Operation::AddFinish => {
-                want.account.passkeys.push(ADDED);
-                want.states.1 += 1;
-                want.verifications += 1;
-            }
-            Operation::Delete => {
-                want.account.passkeys = vec![SPARE];
-                want.session = None;
-            }
-            Operation::Reissue => want.account.recovery_codes = vec![ADDED],
-            Operation::ChangeContact => {
-                want.account.contact = Contact::new("tst@example.invalid".to_owned());
-            }
-            Operation::Invite => want.account.invitations += 1,
-        }
+        let want = expected_after(operation, world.snapshot(&value, now_ms));
         let got = attempt(&world, operation, &value, &state_id, now_ms, 1);
         assert!(
             got.is_ok(),
@@ -586,3 +597,6 @@ fn sess_45_the_same_session_works_after_reauthentication() {
         );
     }
 }
+
+#[cfg(test)]
+mod no_origin_tests;
