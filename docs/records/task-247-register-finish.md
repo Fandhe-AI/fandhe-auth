@@ -173,3 +173,23 @@
 - 成功の応答で結び付けの Cookie が消えた後の HTTP の経路の再送は試していない。
 - 実 DB・HTTP・ブラウザ・実物の WebAuthn の検証は流していない。同じ要求の並列の再送は見ていない。
 - 残り: ブラウザ（#1626）、外部通知の経路（#1627）。
+
+## 7/8（#1626）ブラウザの仮想 authenticator での試験（`LIFE-10`・`LIFE-11`・`AUDB-6`）
+
+本番の crate は変えていない。`crates/e2e-harness` に手順・模擬の受付・試験を足した（構成は `docs/harness/e2e-invite-register.md`）。
+ブラウザ・仮想 authenticator・loopback の HTTP は実物（〔仮想〕）、完了の受付と保存は模擬で、WebAuthn の検証と core の完了の経路は通らない。
+
+### 確かめたこと（2026-12-25。`LIFE-10`・`LIFE-11`・`PKEY-13` を満たしたとは読まない）
+
+- Chrome 159: `make e2e-chrome` は終了コード 0。招待からの登録は 3 回中 3 回成立した（`runs: 3`・`established: 3`・`completed: true`）。
+- 陰性対照: 別の challenge を期待する受付では、ブラウザの登録は成功し、完了は `RegisterFailed`、成立は 0/1。
+- 上の実行は、作業環境が設定していた `CARGO_PROFILE_DEV_DEBUG`・`CARGO_PROFILE_TEST_DEBUG`・`CARGO_INCREMENTAL` を外して流した。
+- 手の変異（戻し済み）: 台帳の challenge の照合を外すと陰性対照が落ちた。完了の送信を止めると 2 件とも落ちた。
+- `make lint`・`make build`・`make test`・`make check`・`make secret-expose`・`make secret-scan` は終了コード 0。`make test` は成功 6403・失敗 0・無視 305。
+
+### 限界と残り
+
+- Firefox は未検証。作業環境に geckodriver・Firefox が無く、試験は書いたが流していない。「各ブラウザで 3 回とも成立」は残っている。
+- 実物の完了の経路とブラウザをつなぐには、core の入口の公開（`TASK-584`）と応答の検証（`TASK-191`）が要る。
+- 成功の応答の後の再送（`LIFE-11`）と結び付けの Cookie は扱っていない。
+- 残り: 外部通知の経路（#1627）。

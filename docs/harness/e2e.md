@@ -395,3 +395,7 @@ chromedriver が無ければ失敗する。Chrome の起動 flag は `--headless
 
 外部依存は `serde_json` だけ。2026-11-20 の利用者の決定（試験専用の crate に限り直接依存として採用）による。
 `Cargo.lock` に既存で package は増えない（rp-stub・console-stub と同じ宣言）。版の固定方針と `deny.toml` は `TASK-668`（未整備）。
+
+## 招待からの登録の試験（#1626。TASK-247 7/8）
+
+招待の開始の後の登録と完了（模擬）の試験は `./e2e-invite-register.md` を見る。
