@@ -298,7 +298,12 @@ impl AuthConfig {
     }
 
     /// 認証セッションの絶対期限の長さ S_max を設定する（`SESS-18`）。
-    /// 24 時間を超える値と、ミリ秒で 0 になる値は検査で拒否される。
+    ///
+    /// - 24 時間を超える値と、ミリ秒で 0 になる値は検査で拒否される。
+    /// - 変更は、変更の後に作るセッションだけに当たる（`SESS-24`）。
+    /// - 組込み先の値はこの設定で受け、本体には複製しない（`HOST-19`）。
+    /// - 組込み先の ID は引かず、`SESS-18`・`SESS-24` で引く。
+    /// - 組込み先が別に持つ値との一致は、本体では検査しない。
     #[must_use]
     pub fn with_session_absolute_lifetime(mut self, value: Duration) -> Self {
         self.session_absolute_lifetime = value;
