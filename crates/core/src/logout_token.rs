@@ -130,7 +130,8 @@ pub(crate) struct LogoutTokenClaims {
 }
 
 impl LogoutTokenClaims {
-    /// 文字列の欄のどれかが空か、`iss` の末尾が `/` なら拒否する。ほかの長さ・形は検めない。`jti` はパディングなしの base64url にする。
+    /// 文字列の欄のどれかが空、`iss` の末尾が `/`、`iss` のパスに `//` がある、のどれかなら拒否する。
+    /// ほかの長さ・形は検めない。`jti` はパディングなしの base64url にする。
     pub(crate) fn new(parts: LogoutTokenClaimParts<'_>) -> Result<Self, LogoutTokenBuildError> {
         let strs = [parts.iss, parts.sub, parts.aud, parts.sid];
         if strs.iter().any(|s| s.is_empty()) {
