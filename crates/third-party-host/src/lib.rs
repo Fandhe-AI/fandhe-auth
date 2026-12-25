@@ -99,7 +99,7 @@ impl ExternalStore for HostStore {
 }
 
 impl PrincipalStore for HostStore {
-    /// 連絡先の一意の確認と、保存と記録を 1 回のロックで行う（`AUDB-49`）。
+    /// 本人の有無・上書き・一意の確認と、保存と記録を 1 回のロックで行う（`LIFE-5`・`AUDB-49`）。
     async fn register_principal_contact(
         &self,
         registration: Recorded<ContactRegistration>,
@@ -107,6 +107,12 @@ impl PrincipalStore for HostStore {
         let (change, records) = registration.into_parts();
         let mut tables = self.tables()?;
         let contact = change.contact();
+        match tables.principals.get(change.principal()) {
+            // 本人を作る経路にしない。
+            None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            Some(Some(_)) => return Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
+            Some(None) => {}
+        }
         if tables
             .principals
             .values()

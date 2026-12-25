@@ -126,7 +126,8 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
   - `token`: `MemoryStore` に `SessionValueHashSource` と、`session_renewal` の表が呼ぶ `renew_session_value` が無い。後者は #7768。
   - `session`: `MemoryStore` に `rotate_session_with_notice`・`renew_session_value`（#7768）と、`SessionRotationFixture`・`SessionValueHashSource`・`SessionStateReadBack`・`SessionNoticeTargetSeed`・`SessionReauthRecordReadBack` が無い。再認証の記録（`record_session_reauthentication`）も未実装。`MemoryStore` の準備の口は通常のスコープを置くので、再認証の表にはスコープ未保存で置く包みの型が要る。
   - `audit`: `MemoryStore` の監査の追記が未実装で、読み返し・改変・失敗の注入・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。
-  - 上の #7768 が持たない分の追跡先は、親 #5230（`TASK-718`）の残り（別の issue は起票していない）。
+  - `session`・`token` の入口を通すことは後続の #7768。`audit` の入口と、#7768 が持たない分の追跡先は、#5233 以降の親 #5230（`TASK-718`）の残り（別の issue は起票していない）。この issue では 3 つの入口は公開までで、「メモリ実装で通る」を全部は満たしていない。
+- ケース表 `contract::principal::cases` は、本人が無いときに行を作らず拒否すること（`LIFE-5`）と、連絡先がある本人を上書きせず拒否すること（`AUDB-49`）を見ていない。表に足すのは既存の実装に影響するので、この issue では足さない。追跡先は親 #5230 の残り。第三者役は `crates/third-party-host/tests/contracts.rs` で個別に確かめる。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」はしていない。招待の照会の口の公開は `crates/core/src/invitation.rs` の `TODO(TASK-584)` の判断を待つ。追跡先は親 #5230。
 - `MemoryStore` の残りの操作は #7768・#7769。core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。
 - 公開 API の破壊的変更のため、CI の `api-diff` は版の扱いの利用者の答えが要る。版は上げていない。
@@ -150,6 +151,8 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `make it-db` の全体 | 未検証（10 分で打ち切り。打ち切りまで不合格 0） |
 
 `origin/main`（`38a034fc`）を取り込んだ後の流し直し: `make lint`・`check`・`test`（6072 件合格・不合格 0・`#[ignore]` 276 件）・`test-hooks`（4408 件合格）・`ops-impl`・`pid-exits`・`crate-deps`・`lib-deps`・`db-contract`・`secret-impl`・`audit-ids`・`secret-scan` は終了コード 0。`ops-impl`・`pid-exits` の `TEST_ONLY_DIRS` には `third-party-host` を足した。Docker を使う試験は、取り込み後には流していない。
+
+`origin/main`（`3bd5f72a`）を取り込み、第三者役の本人の拒否条件を直した後の流し直し: `make build`・`lint`・`test`（6097 件合格・不合格 0・`#[ignore]` 278 件）・`check`・`test-hooks`（4408 件合格）・`secret-scan`・`crate-deps`・`lib-deps`・`db-contract`・`secret-impl`・`crypto-scan`・`sign-deps`・`db-deps`・`audit-ids`・`no-vendored`・`ops-impl`・`pid-exits` は終了コード 0。`make html-scan` は時間の上限（280 秒）で打ち切り、未検証。`api-diff`・`semver-checks`・Docker を使う試験は流していない。
 
 ## 3/10 Plugin の契約テストの提供形（#5233）
 
