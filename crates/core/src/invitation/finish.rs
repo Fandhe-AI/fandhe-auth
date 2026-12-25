@@ -6,7 +6,10 @@
 //! 境界: HTTP・Cookie・状態コード・認証セッションの発行は持たない（`LIB-1`）。時刻と本人 ID は引数で受ける。
 //! state の消費と WebAuthn の検証はここに無く、[`VerifiedRegistration`] の本番の生成箇所はまだ無い。
 //!
-//! 限界: [`RegistrationStateLookup`] が渡した state の行を引くことは型で縛れない。
+//! 通知の記録: 渡すのは [`ChangeKind::PrincipalCreation`] の 1 件だけで、`LIFE-10` の `account_created` はまだ無い
+//! （この 1 件をそれと読むのは Claude の読みで人の確認待ち。満たしたと読まない。通知の記録は `TASK-254`・#2498）。
+//! 限界: state は呼び出し側の引数で照会に渡らない。[`RegistrationStateLookup`] がその state の行を引くこと
+//! （state と結び付けの対応）は型で縛れない（配線は `TASK-247` の 2/8・#1621）。
 //! 名前・形は仮称で crate の外に出さない。この module があることは `LIFE-10` を満たしたことを意味しない（`ACPT-7`）。
 
 use core::fmt;
