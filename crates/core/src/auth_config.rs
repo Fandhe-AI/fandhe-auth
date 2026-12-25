@@ -296,7 +296,7 @@ impl AuthConfig {
         self
     }
 
-    /// 外部ログインの進行中の状態の期限の長さ（`PLG-4`）を設定する。値は未決で既定値は無い。
+    /// 外部ログインの進行中の状態の期限の長さ（`PLG-4`）を設定する。既定値は無く、15 分を超える値は検査で拒否される（15 分ちょうどは受ける）。
     #[must_use]
     pub fn with_external_login_flow_ttl(mut self, value: Duration) -> Self {
         self.external_login_flow_ttl = Some(value);
@@ -399,7 +399,8 @@ impl AuthConfig {
         self
     }
 
-    /// RP の受理側の `iat` の未来側の許容（`CLM-20`。RP の側の値で `HOST-19`）を設定する。T_skew より短い値は拒否される。
+    /// RP の受理側の `iat` の未来側の許容（`CLM-20`。RP の側の値で `HOST-19`）を設定する。T_skew より短い値と、300 秒を超える値は
+    /// 検査で拒否される（300 秒ちょうどは受ける。`PLG-10`）。
     #[must_use]
     pub fn with_rp_iat_future_tolerance(mut self, value: Duration) -> Self {
         self.rp_iat_future_tolerance = Some(value);
@@ -445,9 +446,9 @@ impl AuthConfig {
         self
     }
 
-    /// client assertion の `exp − iat` の上限（`OCL-25`。自社 RP の値で `HOST-19`）を設定する。既定値は無く、本体は上限の数値を置かない。
-    /// 未設定・0（1 ミリ秒未満を含む）・`i64` のミリ秒で表せない値は検査で拒否される。
-    /// [`Self::validate`] は 1 時間以上も受理し、`OCL-25` の「`exp − iat` が 1 時間の assertion の受理 0 件」の期待を保証しない。
+    /// client assertion の `exp − iat` の上限（`OCL-25`。自社 RP の値で `HOST-19`）を設定する。既定値は無い。
+    /// 未設定・0（1 ミリ秒未満を含む）・1 時間以上（1 時間ちょうどを含む）の値は検査で拒否される。
+    /// 検査は設定値だけを見る。assertion の実行時の検査は含まない。
     #[must_use]
     pub fn with_client_assertion_max_lifetime(mut self, value: Duration) -> Self {
         self.client_assertion_max_lifetime = Some(value);

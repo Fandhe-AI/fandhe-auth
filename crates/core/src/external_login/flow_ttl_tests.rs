@@ -59,9 +59,20 @@ fn host_17_sub_millisecond_ttl_is_rejected_and_one_ms_is_accepted() {
 }
 
 #[test]
+fn plg_4_ttl_over_fifteen_minutes_is_rejected_and_fifteen_minutes_is_accepted() {
+    let max = Duration::from_secs(15 * 60);
+    assert!(ttl(max).is_ok());
+    assert_eq!(
+        ttl(max + Duration::from_nanos(1)),
+        Err(FlowTtlError::TooLong)
+    );
+}
+
+#[test]
 fn host_17_unrepresentable_ttl_is_rejected() {
     let max = u64::try_from(i64::MAX).unwrap();
-    assert!(ttl(Duration::from_millis(max)).is_ok());
+    // ミリ秒で表せる最大の値は、上限の超過で拒否する。
+    assert_eq!(ttl(Duration::from_millis(max)), Err(FlowTtlError::TooLong));
     assert_eq!(
         ttl(Duration::from_millis(max + 1)),
         Err(FlowTtlError::NotRepresentable)

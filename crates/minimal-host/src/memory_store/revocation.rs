@@ -16,6 +16,7 @@ use fandhe_auth_core::db_contract::{
 };
 
 use super::auth_code::revoke_issued_of_sessions;
+use super::credential::live_credential;
 use super::digest::{Digest, sha256, sha256_session};
 use super::outbox::{NoticeTarget, push_notice};
 use super::records::{ChangeEntry, Target, check_kinds};
@@ -43,11 +44,11 @@ pub(super) enum RevocationInjection {
 }
 
 /// 1 回の失効で変える対象。`sessions`・`agents` は未失効のものだけを入れる。
-struct Plan {
-    sessions: Vec<Digest>,
-    agents: Vec<AgentRegistrationId>,
+pub(super) struct Plan {
+    pub(super) sessions: Vec<Digest>,
+    pub(super) agents: Vec<AgentRegistrationId>,
     /// この持ち主の未失効の系列を失効させる。
-    owners: HashSet<LineageOwner>,
+    pub(super) owners: HashSet<LineageOwner>,
 }
 
 /// 持ち主が該当する未失効の系列に印を立て、新しく失効した系列の番号を返す。
@@ -90,7 +91,7 @@ pub(super) fn record_change(state: &mut State, target: &Target, kinds: &[ChangeK
 }
 
 /// 失効・記録と、`notify` のときは通知（セッション×クライアント・登録・系列ごと）を書く。
-fn apply(
+pub(super) fn apply(
     state: &mut State,
     plan: &Plan,
     record: &Target,
@@ -143,6 +144,7 @@ fn apply(
 /// 本人の行・セッション・登録のどれかがあるか。
 fn known_principal(state: &State, principal: &PrincipalId) -> bool {
     state.principals.contains_key(principal)
+        || state.credentials.iter().any(|c| c.principal == *principal)
         || state
             .sessions
             .values()
@@ -172,6 +174,21 @@ fn plan_of_principal(state: &State, principal: &PrincipalId, keep: Option<&Sessi
             plan.sessions.push(*key);
         }
         plan.owners.insert(LineageOwner::Session(*key));
+    }
+    plan
+}
+
+/// 本人の全セッション・全登録とその系列を対象にする（本人単位の失効と復旧の完了）。
+pub(super) fn plan_of_whole_principal(state: &State, principal: &PrincipalId) -> Plan {
+    let mut plan = plan_of_principal(state, principal, None);
+    for (id, agent) in &state.agents {
+        if agent.principal != *principal {
+            continue;
+        }
+        if agent.revoked_at_ms.is_none() {
+            plan.agents.push(id.clone());
+        }
+        plan.owners.insert(LineageOwner::Agent(id.clone()));
     }
     plan
 }
@@ -264,16 +281,7 @@ impl MemoryStore {
             if !known_principal(s, principal) {
                 return Err(rejected(Rejection::AlreadyConsumed));
             }
-            let mut plan = plan_of_principal(s, principal, None);
-            for (id, agent) in &s.agents {
-                if agent.principal != *principal {
-                    continue;
-                }
-                if agent.revoked_at_ms.is_none() {
-                    plan.agents.push(id.clone());
-                }
-                plan.owners.insert(LineageOwner::Agent(id.clone()));
-            }
+            let plan = plan_of_whole_principal(s, principal);
             let target = Target::Principal(principal.clone());
             apply(s, &plan, &target, &kinds, change.at_ms(), true, stop)
         })
@@ -310,14 +318,7 @@ impl MemoryStore {
         let kinds = check_kinds(&records, &[ChangeKind::Revocation])?;
         let principal = change.principal();
         self.atomically(|s| {
-            let credential = s
-                .principals
-                .get_mut(principal)
-                .and_then(|p| {
-                    p.credentials
-                        .iter_mut()
-                        .find(|c| c.id == *change.credential_id() && c.revoked_at_ms.is_none())
-                })
+            let credential = live_credential(s, principal, change.credential_id())
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             credential.revoked_at_ms = Some(change.at_ms());
             fail_at(stop, RevocationInjection::AfterCredentialMark)?;

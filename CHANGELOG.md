@@ -11,7 +11,7 @@
 
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に 9 欄（`session_country_retention`・`auth_code_ttl`・`client_assertion_max_lifetime`・`rp_jwks_max_stale`・`delivered_code_ttl`・`device_code_expires_in`・`device_poll_interval`・`api_key_default_lifetime`・`api_key_max_lifetime`）と検査を追加した（`TASK-726` 6/10・`HOST-17`・`HOST-18`）。
   `client_assertion_max_lifetime` は既定値が無く、未設定は `validate` が拒否する。名前は仮称で人の確認待ち。
-  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される（`client_assertion_max_lifetime` には数値の上限が無い）。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
+  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される（`client_assertion_max_lifetime` の上限は `Changed` の項）。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
 - `fandhe-auth-core` の `LedgerReapplyReport` に、接続の 2 つの一覧を持たせる `with_connection_changes` と、読み取りの `connections_to_disable`・`connections_to_reenable` を追加した（`TASK-616` 5/8・`ORST-4`・`AUDB-68`）。名前は仮称で人の確認待ち。`new` の一覧は空で、API の追加そのものは互換を保つ。
 - **破壊的変更**: `fandhe-auth-core` の `LedgerApplicationStore` の実装と呼び出し元に、接続の一覧の義務を足した（`TASK-616` 5/8・`ORST-4`・`D-2026-12-12-17`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。
   移行: 実装は、並びにある接続を適用済みのものも含めて 2 つの一覧のどちらかに入れる。あわせて、この版で trait の doc に足した次の義務を満たす。(a) 適用した番号を 1 件ずつ記録し、番号の更新と同じトランザクションで書く（書き手の ID があれば添える）。(b) 適用しなかった（飛ばした）番号を越えて適用済みの番号を進めない。(c) 適用先の無い種類の記録と、同じトランザクションで状態を更新できない接続の記録は、済みにしない。(d) 台帳が受ける ID は、長さ・NUL を理由に並びを止めず適用できるようにする。`after` が適用済みの番号より大きい場合の誤りの値は、今は `StoreError::Unknown`（専用の種類を足すかは未決）。
@@ -125,6 +125,8 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig::validate` が受ける値を 3 欄で狭めた（`TASK-726`・`HOST-17`・`OCL-25`・`PLG-4`・`CLM-20`・`PLG-10`）。`client_assertion_max_lifetime` は 1 時間以上（ちょうどを含む）を、`external_login_flow_ttl` は 15 分を超える値を、`rp_iat_future_tolerance` は 300 秒を超える値を拒否する。どれも `TooLong`。公開の型と関数の署名は変えない。
+  移行: `with_client_assertion_max_lifetime` は 1 時間未満に、`with_external_login_flow_ttl` は 15 分以下に、`with_rp_iat_future_tolerance` は T_skew 以上 300 秒以下にする。これより長い値を通す設定の口は無い。表せない値は今までどおり `NotRepresentable`。
 - **破壊的変更**: `fandhe-auth-core` の接続に絞った口 `ConnectionOutbound::send` が、内側の応答の状態が 300〜399 なら応答を捨てて新しい種別 `OutboundError::Redirected` を返すようにした（`TASK-723` 4/10・`HOST-7`・`HOST-8`・`DPOL-46`）。`OutboundHttp` の契約に、3xx を追わず状態のまま `Ok` で返すことを書いた。`Err` で返す形と名前は提案で人の確認待ち。種別の追加は互換だが、`send` の意味が変わる。
   移行: 絞った口の 3xx を `Ok` の状態で見分けていた箇所は `OutboundError::Redirected` を見る。口を実装する側は 3xx をそのまま返す。
 - **破壊的変更**: `fandhe-auth-plugin-oidc` の通信の入口は `ConnectionOutbound` だけを受ける（`TASK-723` 3/10・`HOST-8`・`HOST-9`・`PLG-22`）。`verify_connection_discovery` と `OutboundJwksFetch::new` の引数の型が変わり、`JwksFetch::fetch` の引数は `&JwksUri` から `&ConnectionKeySource` になった。別の接続の口と許可リスト外の取得先は、送らずに `IdpUnavailable` になる。

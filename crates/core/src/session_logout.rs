@@ -4,7 +4,9 @@
 //! 通知の記録を約束しない `SessionStore` の失効の操作は使わない。
 //! 操作中を残して本人の他の全セッションを失効させる入口は [`revoke_other_sessions`]（`SESS-28`）。
 //! 認証 Cookie の消去は指示（[`ClearSessionCookie`]）だけを返し、消去の値の組み立てと応答は持たない。
-//! HTTP は受けず、CSRF の検査も持たない。
+//! HTTP は受けず、CSRF の検査も持たない。呼び出し側は入口の前に `csrf_gate` の `decide` を当て、`Allow` の要求だけを通す。
+//! `NotChecked`（`rejection_status` は `None`）は通過を意味しないので通さない（`CSRF-1`・`CSRF-2`・`CSRF-4`）。
+//! 別 origin の拒否の確認は `TASK-524` が持つ（`docs/records/task-230-logout.md`）。経路名は持たず、確定は `TASK-35`。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。置いただけで `SESS-27`・`SESS-28` を満たしたことにはならない（`ACPT-7`）。
 
 use crate::db_contract::{

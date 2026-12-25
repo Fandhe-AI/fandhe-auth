@@ -2,6 +2,8 @@
 //! 運用の後の DB 全体のダンプに、生・base64・base64url・16 進のどの形でも一致しない（SECR-6・SECR-24・AAUD-30）。
 //! 4/8: KEK と DB パスワードは、全ての表の行に限った検査でも 0 件と種類・表の位置つきの検知を確かめる。
 //! 5/8: 運用の後の論理バックアップと、それを戻した DB のダンプが、元と同じ行を持つ（SECR-24）。
+//! 6/8: バックアップのテキストと復元後のダンプにも、同じ走査で一致が無い（SECR-24）。
+//! 7/8: その 2 つから取り出した列の値（`bytea` は復号する）にも、平文の資格情報が無い（SECR-24・SECR-6）。
 //!
 //! 駆動部を通す試験は Docker が要るので `#[ignore]`（`make it-db`）。
 //! 参照実装・〔仮想〕の結果は確定に数えない（ACPT-7・CG-2）。失敗の文言は固定の語だけ（SECR-23）。
@@ -10,6 +12,8 @@ mod common;
 
 use std::collections::HashSet;
 
+#[cfg(unix)]
+use common::backup_values::encoded;
 use common::ops_registry::{
     OpsCollector, OpsStage, SCALAR_OFFSET, signing_scalar_matches, table_rows,
 };
@@ -67,16 +71,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// `dump` の写しに `value` を `form` の形で 1 行足す。
 #[cfg(unix)]
 fn leaked(dump: &[u8], value: &[u8], form: Form) -> Vec<u8> {
-    let encoded = match form {
-        Form::Raw => value.to_vec(),
-        Form::Base64 => common::base64url(value)
-            .replace('-', "+")
-            .replace('_', "/")
-            .into_bytes(),
-        Form::Base64Url => common::base64url(value).into_bytes(),
-        Form::Hex => hex(value).into_bytes(),
-    };
-    [dump, b"\n", &encoded, b"\n"].concat()
+    [dump, b"\n", &encoded(value, form), b"\n"].concat()
 }
 
 /// 足した形で検知され、合格にならないことを確かめる。
@@ -92,6 +87,41 @@ fn assert_detected(registry: &ValueRegistry, dump: &[u8], value: &[u8], form: Fo
     );
     assert!(checked.exit_code() == 1, "{}", checked.summary());
     assert!(!is_clean(&checked, len), "{}", checked.summary());
+}
+
+/// custom 形式のバイト列は走査できず、合格にならない。
+#[cfg(unix)]
+fn assert_archive_is_unscannable(registry: &ValueRegistry, archive: Vec<u8>) {
+    let len = archive.len();
+    let checked = scan_ops_dump(registry, archive);
+    let unscannable = &checked.main.unscannable;
+    assert!(
+        unscannable.contains_key(&Unscannable::SurfaceCompressed),
+        "{}",
+        checked.summary()
+    );
+    assert!(checked.exit_code() == 2, "{}", checked.summary());
+    assert!(!is_clean(&checked, len), "{}", checked.summary());
+}
+
+/// `output` に登録簿の値が無く、`probe` を足せばどの形でも検知される。`label` は固定の語だけ。
+#[cfg(unix)]
+fn assert_output_is_clean(registry: &ValueRegistry, label: &str, output: &[u8], probe: &[u8]) {
+    let checked = scan_ops_dump(registry, output.to_vec());
+    println!(
+        "{label}: bytes={} needles={}\n{}",
+        output.len(),
+        checked.main.needle_count,
+        checked.summary()
+    );
+    assert!(
+        is_clean(&checked, output.len()),
+        "{label}: {}",
+        checked.summary()
+    );
+    for form in Form::ALL {
+        assert_detected(registry, output, probe, form);
+    }
 }
 
 /// 書き出して読み戻した内容が一致し、1 行目が形式の識別子でモードが 600。
@@ -213,6 +243,14 @@ fn a_leaked_value_is_detected_in_every_form() {
         .map(|e| unhex(e.hex_value().expose()).expect("hex"))
         .expect("scalar");
     assert_detected(&run.registry, clean, &scalar, Form::Hex);
+}
+
+/// 圧縮された custom 形式のバックアップは検査不能で、合格にならない。
+#[cfg(unix)]
+#[test]
+fn a_custom_archive_is_never_a_pass() {
+    let full = collect(None).finish().expect("all stages");
+    assert_archive_is_unscannable(&full.registry, b"PGDMP\x01\x0e\x00 archive".to_vec());
 }
 
 /// 空のダンプと段の欠けは検査不能で、合格にならない。
@@ -422,6 +460,10 @@ fn registry_survives_a_file_round_trip() {
 #[cfg(unix)]
 mod docker {
     use super::*;
+    use common::backup_values::{
+        REQUIRED, assert_detected_in_table, bytea_field, extract_values, representative,
+        scan_values, value_bytes,
+    };
     use common::dump_lines::differing_lines;
     use common::idle::wait_sessions_gone;
     use common::issuance_stop::run_issuance_child;
@@ -481,7 +523,7 @@ mod docker {
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "requires docker (dev/postgres); run via make it-db"]
-    async fn operation_secrets_are_registered_and_absent_from_the_dump() {
+    async fn operation_secrets_are_registered_and_absent_from_the_dump_and_backup() {
         let db = Database::new(DatabaseConfig::new());
         let handle = db.endpoint_handle();
         let dump = db.dump_handle();
@@ -531,7 +573,7 @@ mod docker {
         pool.close().await;
         assert!(hidden == 0, "values outside the dumped rows: {hidden}");
 
-        // ダンプとバックアップは停止の前に取る。走査と陽性対照は復元の前のダンプを使う。
+        // ダンプ・バックアップ・復元は停止の前に流す。
         let (taken, stopped) = running.stop_with(|| -> Result<_, DumpError> {
             let bytes = dump.plain_dump()?;
             let archive = backup.backup()?;
@@ -540,10 +582,10 @@ mod docker {
                 tokio::runtime::Handle::current().block_on(wait_sessions_gone(&endpoint));
             });
             backup.restore(&archive)?;
-            Ok((bytes, text, dump.plain_dump()?))
+            Ok((bytes, archive, text, dump.plain_dump()?))
         });
         stopped.expect("stops");
-        let (bytes, text, restored) = taken.expect("dump, backup and restore");
+        let (bytes, archive, text, restored) = taken.expect("dump, backup and restore");
 
         for other in [&text, &restored] {
             assert!(
@@ -554,15 +596,6 @@ mod docker {
         }
         let differing = differing_lines(&bytes, &restored);
         assert!(differing == 0, "restored dump differs: {differing} lines");
-
-        let checked = scan_ops_dump(&run.registry, bytes.clone());
-        println!("{}", checked.summary());
-        println!(
-            "dump bytes={} needles={}",
-            bytes.len(),
-            checked.main.needle_count
-        );
-        assert!(is_clean(&checked, bytes.len()), "{}", checked.summary());
 
         assert_hashes_in_dump(&run.registry, &bytes);
         let probe = run
@@ -575,9 +608,18 @@ mod docker {
             })
             .map(|e| unhex(e.hex_value().expose()).expect("hex"))
             .expect("refresh of key update");
-        for form in Form::ALL {
-            assert_detected(&run.registry, &bytes, &probe, form);
+        for (label, output) in [
+            ("db dump", &bytes),
+            ("backup text", &text),
+            ("restored dump", &restored),
+        ] {
+            assert_output_is_clean(&run.registry, label, output, &probe);
         }
+        for (label, output) in [("backup text", &text), ("restored dump", &restored)] {
+            assert_extracted_values_are_clean(&run.registry, label, output, &catalog);
+        }
+        assert_extraction_detects_leaks(&run.registry, &text);
+        assert_archive_is_unscannable(&run.registry, archive);
 
         assert_kek_and_password_absent(&run.registry, &bytes, &catalog);
     }
@@ -602,10 +644,10 @@ mod docker {
         .collect()
     }
 
-    /// ダンプに行が出ない入れ物（マテリアライズドビュー・外部表・保存される生成列）の数。
+    /// ダンプの表の行に値が出ない入れ物（マテリアライズドビュー・外部表・保存される生成列・ラージオブジェクト）の数。
     async fn containers_without_dumped_rows(pool: &PgPool) -> i64 {
         sqlx::query_scalar(concat!(
-            "SELECT count(*) FROM pg_class c ",
+            "SELECT count(*) + (SELECT count(*) FROM pg_largeobject_metadata) FROM pg_class c ",
             "JOIN pg_namespace n ON n.oid = c.relnamespace ",
             "LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 ",
             "AND NOT a.attisdropped AND a.attgenerated <> '' ",
@@ -655,6 +697,18 @@ mod docker {
 
     /// 0 件が空振りでないことの対照。実経路の値の SHA-256（`bytea` の 16 進）が段ごとの件数だけ入っている。
     fn assert_hashes_in_dump(registry: &ValueRegistry, dump: &[u8]) {
+        assert_hashes_present(registry, "dump", |hash| {
+            let text = hex(hash);
+            dump.windows(text.len()).any(|w| w == text.as_bytes())
+        });
+    }
+
+    /// 実経路の値の SHA-256 のうち `present` が真のものが、段ごとの件数だけある。
+    fn assert_hashes_present(
+        registry: &ValueRegistry,
+        label: &str,
+        present: impl Fn(&[u8]) -> bool,
+    ) {
         use RegistryKind as K;
         // 復元の段は、巻き戻しで消える 2 件を除く。
         for (stage, expected) in [
@@ -675,12 +729,60 @@ mod docker {
                     )
                 })
                 .filter(|e| {
-                    let hash = sha256_hex(&unhex(e.hex_value().expose()).expect("hex"));
-                    dump.windows(hash.len()).any(|w| w == hash.as_bytes())
+                    let value = unhex(e.hex_value().expose()).expect("hex");
+                    present(ring::digest::digest(&ring::digest::SHA256, &value).as_ref())
                 })
                 .count();
-            println!("hashes in dump {}: {found}", stage.label());
+            println!("hashes in {label} {}: {found}", stage.label());
             assert!(found == expected, "hash count of {}", stage.label());
+        }
+    }
+
+    /// 取り出した列の値に登録簿の値が無い（7/8。SECR-24・SECR-6）。
+    /// 表の集合がカタログと一致し、ハッシュの生のバイト列が取り出せていることで空振りを除く。
+    fn assert_extracted_values_are_clean(
+        registry: &ValueRegistry,
+        label: &str,
+        dump: &[u8],
+        catalog: &BTreeSet<String>,
+    ) {
+        let values = extract_values(dump).expect("values");
+        let tables: BTreeSet<String> = values.iter().map(|t| t.0.clone()).collect();
+        assert!(&tables == catalog, "{label}: tables differ from catalog");
+        for kind in REQUIRED {
+            let count = registry.entries().iter().filter(|e| e.kind() == kind);
+            let count = count.count();
+            println!("{label}: entries of {}={count}", kind.label());
+            assert!(count >= 1, "entries of {}", kind.label());
+        }
+        let checked = scan_values(registry, &values).expect("required kinds");
+        println!(
+            "{label}: tables={} value bytes={} needles={}\n{}",
+            values.len(),
+            value_bytes(&values),
+            checked.main.needle_count,
+            checked.summary()
+        );
+        assert!(
+            is_clean(&checked, value_bytes(&values)),
+            "{label}: {}",
+            checked.summary()
+        );
+        assert_hashes_present(registry, label, |hash| {
+            values
+                .iter()
+                .any(|(_, v)| v.windows(hash.len()).any(|w| w == hash))
+        });
+    }
+
+    /// 同じダンプの末尾の `bytea` の列に 5 種を足すと、形ごとに検知される（陽性対照）。
+    fn assert_extraction_detects_leaks(registry: &ValueRegistry, dump: &[u8]) {
+        for form in Form::ALL {
+            let fields: Vec<Vec<u8>> = REQUIRED
+                .iter()
+                .map(|k| bytea_field(&encoded(&representative(registry, *k), form)))
+                .collect();
+            assert_detected_in_table(registry, dump, &fields, &REQUIRED, form);
         }
     }
 }

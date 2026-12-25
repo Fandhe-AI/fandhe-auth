@@ -97,3 +97,19 @@ cargo +nightly fuzz run <対象> "$tmp/c" -- \
 - 模型の（方式, 出所）の組は `plugin_registry` の提案を写したもので spec の値ではない。SAML の拒否は暫定（`D-2026-12-02-4` の (3)(d)）。
 - CI に載せていない（`TASK-117`）。
 - 入力のバイト列・crash の出力・corpus・artifacts はこの記録に書かない。
+
+## 2026-12-25 の追記（8/8 の全体の確認）
+
+使い方と全体の確認は `docs/records/task-732-usage.md`。そのとき 2 対象を回し直した。
+
+- 実行したコード: コミット `b55f38a9`（作業ツリーに未コミットの差分なし）
+- 日付（UTC）: 2026-12-25
+- `cargo +nightly --version`・`cargo fuzz --version`: 上の記録と同じ（cargo 1.102.0-nightly (f93c676e3 2026-11-15)・cargo-fuzz 0.13.2）
+- 条件: 上の「実行の命令」と同じ（`cargo +nightly fuzz build` の後、空の corpus から開始し、corpus・artifacts・ログはリポジトリの外の一時ディレクトリに受けて、終了後に消した）
+
+| 対象 | 指定 | 実行回数と秒数 | 終了コード | crash・timeout・OOM | artifacts の件数 |
+| --- | --- | --- | --- | --- | --- |
+| `external_assertion_inputs` | 300 秒 | Done 11472051 runs in 301 second(s) | 0 | 0 件 | 0 件 |
+| `plugin_registry_register` | 300 秒 | Done 13042757 runs in 301 second(s) | 0 | 0 件 | 0 件 |
+
+事実の記録のみで、結果の判定はここに書かない（`ACPT-7`）。
