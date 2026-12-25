@@ -302,6 +302,26 @@ mod tests {
     }
 
     #[test]
+    fn plg_18_assertion_has_only_identity_and_evidence() {
+        // 欄を足すとここが落ちる（TASK-756・TASK-743）。足す欄が所属・権限でないかを見直す。
+        let ExternalAssertion {
+            connection_id,
+            issuer,
+            subject,
+            evidence,
+        } = ExternalAssertion::new(
+            &VerificationScope::new(),
+            ConnectionId::new("c").unwrap(),
+            AssertionIssuer::new("i").unwrap(),
+            ExternalSubject::new("s").unwrap(),
+            AuthEvidence::new(EvidenceKind::Oidc),
+        );
+        let _: (ConnectionId, AssertionIssuer, ExternalSubject) = (connection_id, issuer, subject);
+        let AuthEvidence { kind } = evidence;
+        let _: EvidenceKind = kind;
+    }
+
+    #[test]
     fn plg_11_newtypes_reject_empty() {
         assert!(ConnectionId::new("").is_err());
         assert_eq!(AssertionIssuer::new(""), Err(EmptyValueError));
