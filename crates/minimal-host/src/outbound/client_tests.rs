@@ -180,6 +180,55 @@ fn response_without_length_is_read_until_close() {
     );
 }
 
+/// `HOST-7`（TASK-401）: 応答の本文とヘッダを丸ごと照合する。名前は受けた綴りのまま、順序と同名の重複を保ち、
+/// 値は前後の空白とタブだけを除く（後ろの 3 点は型の契約に定めが無く、この実装の挙動）。
+///
+/// 本文は位置で字が変わり、読み取り 1 回の大きさ（4096 バイト）を超える。
+fn assert_headers_and_body_arrive(with_length: bool) {
+    let body: String = (0..1000).map(|i| format!("{i:04};")).collect();
+    let mut response = "HTTP/1.1 200 OK\r\n\
+        x-lead:   lead\r\n\
+        X-Test-Dup: first\r\n\
+        x-trail:trail\t\t\r\n\
+        x-inner: \t a \t b \t \r\n\
+        X-Test-Dup: second\r\n"
+        .to_owned();
+    let mut expected = vec![
+        ("x-lead", "lead"),
+        ("X-Test-Dup", "first"),
+        ("x-trail", "trail"),
+        ("x-inner", "a \t b"),
+        ("X-Test-Dup", "second"),
+    ];
+    let length = body.len().to_string();
+    if with_length {
+        response.push_str(&format!("Content-Length: {length}\r\n"));
+        expected.push(("Content-Length", &length));
+    }
+    response.push_str("\r\n");
+    response.push_str(&body);
+
+    let received = answer(response.as_bytes()).expect("response");
+    let headers: Vec<(&str, &str)> = received
+        .headers()
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.expose()))
+        .collect();
+    assert_eq!(received.status(), 200);
+    assert_eq!(headers, expected);
+    assert_eq!(received.body().expose(), body);
+}
+
+#[test]
+fn headers_and_body_arrive_unchanged_with_a_content_length() {
+    assert_headers_and_body_arrive(true);
+}
+
+#[test]
+fn headers_and_body_arrive_unchanged_when_read_until_close() {
+    assert_headers_and_body_arrive(false);
+}
+
 #[test]
 fn response_without_length_cut_without_close_notify_is_not_a_success() {
     let (_ca, peer, settings) = setup(Behavior::CutWithoutCloseNotify(

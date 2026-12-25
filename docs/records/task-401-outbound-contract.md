@@ -54,6 +54,9 @@
 - `make audit-fetch`・`make audit-run`（`result: ok`）。`rsa`・`openssl`・`native-tls`・`reqwest` は依存木にない
 - 契約テストと変異（`--test outbound_contract`）10 回と、クライアントに固有の試験 10 回で、失敗 0
 
+追記（2026-12-25。`fcb016cd` の後に足した試験）: `client_tests.rs` に、応答の本文とヘッダの（名前, 値）の一覧を丸ごと照合する試験を 2 件足した（`Content-Length` がある形と、接続の終わりまで読む形）。
+`wire.rs` を一時的に変えた 3 つの変異（一覧の値の trim を外す・ヘッダを 1 つ落とす・本文を逆順にする）で 2 件とも照合で失敗し、戻した後の `cargo test -p fandhe-auth-minimal-host --locked`・`cargo fmt --check`・同 crate の clippy（`-D warnings`）・`make check` は終了コード 0。
+
 ### 判定
 
 判定者・日付・結果: （空。人が記入する）
