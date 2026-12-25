@@ -57,3 +57,41 @@ spec の本文は写さず ID で引く。
 - #5338: `scripts/hooks/test-hooks-N.sh` の負の試験。
 - #5339: `scripts/check.sh` への結線と結果の記録。
 - `TASK-708` が `sub`・`sid` を発行の経路へ結線するとき、S1 や `pairwise_id_exit_scan.rs` の表に当たりうる。緩めず、その PR で人が見る。
+
+## 2/4 ログ・イベント・エラーの走査（#5337）
+
+- 基準: `origin/main`（`3bd5f72a`）。`docs/spec` の pin は `282746f2`（gitlink の値。この worktree では submodule を取得していない）。
+- 仕組み: 1/4 と同じ `make pid-exits` に L1・D1・V1・E1（合否）と X4・X5（参考）を足し、番兵に `AuthEvent`・`AuthEventSink` を足した。spec の仮称 `SubjectMapStore` は、コードでは `PairwiseIdStore`（`crates/core/src/db_contract/pairwise_id.rs`）で、保存する値の型は `PairwiseSub`・`PairwiseSid`・`ObtainedSub`・`ObtainedSid`。
+
+### 結果（直接実行。終了コード 0）
+
+| 項目 | 件数 |
+| --- | --- |
+| 本番の範囲のファイル | 303 |
+| P1・P2・P3・S1・L1・D1・V1・E1 | 全て 0 |
+| 検査不能 | 0 |
+| X4・X5 | 0・0 |
+
+- P の 58 型・M の 4 型の一覧と X1〜X3 は、変更前の出力と一致した。値を返すメソッドは `principal`・`into_principal`・`owner`・`sub`・`sid`・`into_sub`・`into_sid`。
+- 本番のログ系マクロは 0 件で、L1 は対象が無いまま通っている。本番メンバーの `src/` を別に grep した当たりは、試験のファイルと `cfg(test)` 側の文字列だけだった。
+
+### 検出力と変異の確認（一時的に足して戻した）
+
+- 本人 ID と保存値の両方で、L1（引数の直接の出力・`let` 経由）、V1（`AuthEvent` の欄）、E1（`Result` の E・`impl Error for`）が終了コード 1。D1 は `PairwiseSub` の `Display` の実装と、`PairwiseSid` の `Debug` が `self.0` を書く形で終了コード 1。戻すと 0。引数を付けると 2。
+- L1・D1・V1・E1 の判定、番兵 2 つ、`let` の追跡、マクロの別名、`Debug` の本体の判定を 1 つずつ無効にすると、自己試験が失敗した。
+- 契約の「限界」に足した見えない形は、合成した入力で違反 0 件になることを流して確かめた（自作のマクロなど）。コンパイルはしていない。
+- セキュリティの確認は、実装した Claude の OWASP の観点の見直しだけで、`security-auditor` の監査は流していない（この実行では別の agent を起動できない）。
+
+### 残り
+
+- 本人 ID を包む型への `Display`・`Serialize` の実装など（`serialize_with`・`[u8]` への `Deref` を含む）の検出は、この段では足していない。#5337 の 2026-12-25 の追記により #7845 で足す。自己試験の `wrapper-display` は今は当たらないことを固定しており、#7845 で期待を変える。
+
+### 人が決めること
+
+- ログ・イベント・エラーに境界の例外を当てない読み、L1・D1・V1・E1 の規則 ID と名前、X4・X5 を合否に入れるか、送出の口を名前の末尾（`Sink`・`NoticePort`）で決めること。
+- `AuthEvent` の欄の `TODO`（`TASK-752`・#7175）には本人の内部 ID を足す予定が書かれており、足すと V1（公開の欄なので P2 も）が失敗する。`HOST-13`・`IDLK-7` と `CLM-42` の読み合わせは人が行い、規則は緩めない。
+
+### 後の段への引き継ぎ
+
+- #5338: `scripts/hooks/test-hooks-N.sh` の負の試験。入力の候補は上の検出力の確認の形。
+- #5339: `scripts/check.sh` への結線。
