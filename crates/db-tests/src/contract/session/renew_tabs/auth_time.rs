@@ -14,8 +14,9 @@ use fandhe_auth_core::db_contract::SessionStore;
 
 /// 既定以上の回数だけ競合を流し、全ての回で `auth_time` が成功した側の時刻かを判定する。
 ///
-/// - 前提: 同じ保存先では、この関数か [`race_tabs_keep_one_value`](super::race_tabs_keep_one_value) の
-///   どちらか一方を 1 回だけ呼ぶ（試行番号が本人・系譜の ID になる）。
+/// - 前提: 同じ保存先では、この関数・[`race_tabs_keep_one_value`](super::race_tabs_keep_one_value)・
+///   [`race_tabs_send_invalid_to_sign_in`](super::race_tabs_send_invalid_to_sign_in) のどれか 1 つを
+///   1 回だけ呼ぶ（試行番号が本人・系譜の ID になる）。
 /// - 戻り値: 合格なら全試行の記録。
 /// - エラー: 回数が既定未満（保存先に触れない）、2/4 の判定の不合格、`auth_time` の不一致。
 pub async fn race_tabs_keep_confirmed_auth_time<S, D>(
@@ -33,16 +34,29 @@ where
     }
     let mut races = Vec::new();
     for trial in 0..config.trials() {
-        let (race, auth_time_ms) = judge_trial(store, delay, trial).await?;
-        // 遅れの大小では DB 上の順が決まらないので、戻り値で勝者を決める。
-        let confirmed = race
-            .attempts()
-            .iter()
-            .find(|a| a.outcome() == TabOutcome::Renewed);
-        if confirmed.map(|a| a.at_ms()) != Some(auth_time_ms) {
-            return Err(format!("trial {trial}: auth_time differs"));
-        }
-        races.push(race);
+        races.push(judge_confirmed(store, delay, trial).await?);
     }
     Ok(races)
+}
+
+/// 1 試行分の判定（2/4 の判定と `auth_time`）。合格なら記録を返す。
+pub(super) async fn judge_confirmed<S, D>(
+    store: &S,
+    delay: &D,
+    trial: u32,
+) -> Result<TabRace, String>
+where
+    S: SessionStore + SessionValueHashSource + SessionStateReadBack,
+    D: TabDelay,
+{
+    let (race, auth_time_ms) = judge_trial(store, delay, trial).await?;
+    // 遅れの大小では DB 上の順が決まらないので、戻り値で勝者を決める。
+    let confirmed = race
+        .attempts()
+        .iter()
+        .find(|a| a.outcome() == TabOutcome::Renewed);
+    if confirmed.map(|a| a.at_ms()) != Some(auth_time_ms) {
+        return Err(format!("trial {trial}: auth_time differs"));
+    }
+    Ok(race)
 }

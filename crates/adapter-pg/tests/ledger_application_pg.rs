@@ -1,8 +1,9 @@
 //! 台帳の適用済みの番号の記録と再適用の PostgreSQL 参照実装（TASK-616 5/8。AUDB-68・ORST-5）。Docker が要るので `#[ignore]`。
 //! 台帳用と業務用は同じインスタンスの別のデータベースで、保存先の分離の証明にならない。
-//! 合格は組込み先の合格に数えず、AUDB-68 の確定にならない（ACPT-7）。出力は件数・番号・SQLSTATE だけ（SECR-23）。
+//! 合格は組込み先の合格に数えず、AUDB-68 の確定にならない（ACPT-7）。出力は件数・番号・SQLSTATE と固定の名前だけで、ID・DB の誤りの文を出さない（SECR-23）。
 
 use std::num::NonZeroU32;
+use std::time::{Duration, Instant};
 
 use fandhe_auth_adapter_pg::{
     PgLedgerApplicationStore, PgTombstoneLedger, install_ledger_application_schema,
@@ -37,6 +38,10 @@ const PRINCIPAL_STATE: &str = "SELECT coalesce(state, '-') FROM principal_ledger
 const KEYS_SEQ: &str = "SELECT api_keys_revoked_seq FROM principal_ledger_states \
     WHERE principal_id = '\\x01'::bytea";
 const APPLIED_COUNT: &str = "SELECT count(*) FROM ledger_applied_records";
+const LOCK_NUMBER_ROW: &str =
+    "SELECT applied_seq FROM ledger_application_state WHERE state_id = 1 FOR UPDATE";
+const LOCK_WAITERS: &str =
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND wait_event_type = 'Lock'";
 
 struct Env {
     _running: RunningHarness,
@@ -64,16 +69,29 @@ async fn env() -> Env {
     }
 }
 
+/// 失敗は SQLSTATE だけを出す（DB の誤りの文は値を含みうる）。
+fn sql_ok<T>(what: &str, result: Result<T, sqlx::Error>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(e) => {
+            let code = e.as_database_error().and_then(|db| db.code());
+            panic!("{what}: sqlstate={code:?}")
+        }
+    }
+}
+
 async fn pool(opts: &PgConnectOptions) -> PgPool {
-    PgPoolOptions::new()
-        .max_connections(4)
-        .connect_with(opts.clone())
-        .await
-        .expect("connect")
+    sql_ok(
+        "connect",
+        PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(opts.clone())
+            .await,
+    )
 }
 
 async fn exec(pool: &PgPool, sql: &'static str) {
-    sqlx::query(sql).execute(pool).await.expect("statement");
+    sql_ok("statement", sqlx::query(sql).execute(pool).await);
 }
 
 /// 別のデータベースを作る。
@@ -86,11 +104,12 @@ async fn database(env: &Env, create: &'static str, name: &str) -> (PgConnectOpti
 
 /// 再適用に要る表と、有効な署名鍵 1 件を持つ業務の DB。
 async fn prepare(pool: &PgPool) {
-    install_revocation_schema(pool).await.expect("revocation");
-    install_signing_key_schema(pool).await.expect("signing_key");
-    install_ledger_application_schema(pool)
-        .await
-        .expect("ledger_application");
+    sql_ok("revocation", install_revocation_schema(pool).await);
+    sql_ok("signing_key", install_signing_key_schema(pool).await);
+    sql_ok(
+        "ledger_application",
+        install_ledger_application_schema(pool).await,
+    );
     exec(
         pool,
         "INSERT INTO signing_keys (kid, alg, state) VALUES ('k1', 'ES256', 'active')",
@@ -99,14 +118,11 @@ async fn prepare(pool: &PgPool) {
 }
 
 async fn text(pool: &PgPool, sql: &'static str) -> String {
-    sqlx::query_scalar(sql).fetch_one(pool).await.expect("text")
+    sql_ok("text", sqlx::query_scalar(sql).fetch_one(pool).await)
 }
 
 async fn number(pool: &PgPool, sql: &'static str) -> i64 {
-    sqlx::query_scalar(sql)
-        .fetch_one(pool)
-        .await
-        .expect("number")
+    sql_ok("number", sqlx::query_scalar(sql).fetch_one(pool).await)
 }
 
 fn principal() -> PrincipalId {
@@ -174,6 +190,12 @@ async fn reapply(
     panic!("retries exhausted")
 }
 
+/// 番号が止まらないことを確かめる再適用。
+async fn apply_all(store: &PgLedgerApplicationStore, batch: &LedgerReapplyBatch) {
+    let report = reapply(store, batch).await;
+    assert_eq!(report.halted_at_skipped(), None);
+}
+
 /// `from` より後を `limit` 件ずつ読んで、空になるまで再適用する。
 async fn replay(ledger: &PgTombstoneLedger, store: &PgLedgerApplicationStore, limit: u32) {
     let limit = NonZeroU32::new(limit).expect("limit");
@@ -198,9 +220,7 @@ async fn replaying_the_ledger_rebuilds_the_same_state() {
     let env = env().await;
     let (_, ledger_db) = database(&env, "CREATE DATABASE ledger_side", "ledger_side").await;
     let (_, partial_db) = database(&env, "CREATE DATABASE partial_side", "partial_side").await;
-    install_tombstone_ledger_schema(&ledger_db)
-        .await
-        .expect("ledger");
+    sql_ok("ledger", install_tombstone_ledger_schema(&ledger_db).await);
     prepare(&env.admin).await;
     prepare(&partial_db).await;
     let ledger = PgTombstoneLedger::new(ledger_db);
@@ -282,15 +302,15 @@ async fn principal_state_follows_the_latest_record_and_deletion_stays() {
 
     // 状態の無い行（連絡先の変更だけ）にも停止が反映される。
     let contact = LedgerChange::contact_change(principal());
-    reapply(&store, &batch(0, vec![record(1, contact)])).await;
-    reapply(&store, &batch(1, vec![record(2, suspend())])).await;
+    apply_all(&store, &batch(0, vec![record(1, contact)])).await;
+    apply_all(&store, &batch(1, vec![record(2, suspend())])).await;
     assert_eq!(text(&env.admin, PRINCIPAL_STATE).await, "suspended");
     assert_eq!(number(&env.admin, KEYS_SEQ).await, 2);
 
     let records = vec![record(3, reactivate()), record(4, suspend())];
-    reapply(&store, &batch(2, records)).await;
+    apply_all(&store, &batch(2, records)).await;
     assert_eq!(text(&env.admin, PRINCIPAL_STATE).await, "suspended");
-    reapply(&store, &batch(4, vec![record(6, reactivate())])).await;
+    apply_all(&store, &batch(4, vec![record(6, reactivate())])).await;
     assert_eq!(text(&env.admin, PRINCIPAL_STATE).await, "active");
 
     // 古い記録は、より大きい番号の状態を戻さない。
@@ -300,9 +320,23 @@ async fn principal_state_follows_the_latest_record_and_deletion_stays() {
 
     let deletion = LedgerChange::principal_deletion(principal());
     let records = vec![record(7, deletion), record(8, reactivate())];
-    reapply(&store, &batch(6, records)).await;
+    apply_all(&store, &batch(6, records)).await;
     assert_eq!(text(&env.admin, PRINCIPAL_STATE).await, "deleted");
     assert_eq!(number(&env.admin, KEYS_SEQ).await, 7);
+}
+
+/// `database` でロック待ちの接続が 2 件になるまで待つ（上限つき）。
+async fn wait_for_two_lock_waiters(admin: &PgPool, database: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let query = sqlx::query_scalar(LOCK_WAITERS).bind(database);
+        let waiters: i64 = sql_ok("waiters", query.fetch_one(admin).await);
+        if waiters == 2 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "lock waiters: {waiters}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -318,7 +352,7 @@ async fn concurrent_reapply_records_each_number_once() {
     let head = batch(0, all[..6].to_vec());
     // 比較の基準は、競合なしで適用した状態。
     prepare(&env.admin).await;
-    reapply(&PgLedgerApplicationStore::new(env.admin.clone()), &whole).await;
+    apply_all(&PgLedgerApplicationStore::new(env.admin.clone()), &whole).await;
     let expected = text(&env.admin, SNAPSHOT).await;
 
     // 組ごとに未適用の DB を使い、適用どうしを競合させる。
@@ -332,7 +366,15 @@ async fn concurrent_reapply_records_each_number_once() {
         prepare(&db).await;
         let a = PgLedgerApplicationStore::new(db.clone());
         let b = PgLedgerApplicationStore::new(pool(&opts).await);
-        tokio::join!(reapply(&a, first), reapply(&b, second));
+        // 番号の行を先に押さえ、2 つの処理がともにロック待ちになってから離して、重なりを作る。
+        let mut blocker = sql_ok("begin", db.begin().await);
+        let lock = sqlx::query(LOCK_NUMBER_ROW).execute(&mut *blocker).await;
+        sql_ok("lock", lock);
+        let release = async {
+            wait_for_two_lock_waiters(&env.admin, name).await;
+            sql_ok("release", blocker.commit().await);
+        };
+        tokio::join!(apply_all(&a, first), apply_all(&b, second), release);
         assert_eq!(number(&db, APPLIED_COUNT).await, 10, "{name}");
         assert_eq!(applied(&a).await, 10, "{name}");
         assert!(expected == text(&db, SNAPSHOT).await, "state differs");
@@ -373,9 +415,7 @@ async fn a_batch_ahead_of_the_database_or_failing_midway_leaves_nothing() {
 async fn records_without_a_human_actor_are_reported_and_hold_the_number() {
     let env = env().await;
     prepare(&env.admin).await;
-    install_tombstone_ledger_schema(&env.admin)
-        .await
-        .expect("ledger");
+    sql_ok("ledger", install_tombstone_ledger_schema(&env.admin).await);
     let ledger = PgTombstoneLedger::new(env.admin.clone());
     // 契約を通らずに足した行。2 は actor なし、3 は自動の actor の再開。
     for sql in [
@@ -405,12 +445,85 @@ async fn records_without_a_human_actor_are_reported_and_hold_the_number() {
             .map(|s| s.get())
             .collect();
         assert_eq!(skipped, [2, 3]);
+        assert_eq!(report.halted_at_skipped().map(LedgerSeq::get), Some(2));
         assert_eq!(text(&env.admin, PRINCIPAL_STATE).await, "suspended");
         assert_eq!(number(&env.admin, APPLIED_COUNT).await, 2);
         assert_eq!(
             number(&env.admin, "SELECT count(*) FROM principal_ledger_states").await,
             1
         );
+    }
+}
+
+/// 飛ばした記録で番号が止まると、ページ送りでは後ろの削除・失効に届かない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_skipped_record_is_reported_as_halted_until_all_the_rest_is_passed() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    sql_ok("ledger", install_tombstone_ledger_schema(&env.admin).await);
+    let ledger = PgTombstoneLedger::new(env.admin.clone());
+    // 2 は actor なし。1 ページ（2 件）の外に削除（4）と失効（5）がある。
+    for sql in [
+        "SELECT public.append_tombstone_ledger('contact_change', 'principal', \
+            '\\x01'::bytea, 'principal', '\\x01'::bytea, 1, NULL)",
+        "SELECT public.append_tombstone_ledger('principal_suspension', 'principal', \
+            '\\x02'::bytea, NULL, NULL, 2, NULL)",
+        "SELECT public.append_tombstone_ledger('contact_change', 'principal', \
+            '\\x01'::bytea, 'principal', '\\x01'::bytea, 3, NULL)",
+        "SELECT public.append_tombstone_ledger('principal_deletion', 'principal', \
+            '\\x01'::bytea, 'principal', '\\x01'::bytea, 4, NULL)",
+        "SELECT public.append_tombstone_ledger('credential_removal', 'credential', \
+            '\\x09'::bytea, 'principal', '\\x01'::bytea, 5, NULL)",
+    ] {
+        exec(&env.admin, sql).await;
+    }
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let limit = NonZeroU32::new(2).expect("limit");
+    let read = async |after| {
+        ledger
+            .read_ledger_records_after(after, limit)
+            .await
+            .expect("read")
+    };
+    let revoked = "SELECT count(*) FROM credential_revocations";
+
+    // (1) 適用済みの番号から読み直すページ送りは、同じ結果を返して進まない。
+    for _ in 0..3 {
+        let after = store.applied_ledger_seq().await.expect("applied");
+        let page = LedgerReapplyBatch::new(after, read(after).await).expect("batch");
+        let report = reapply(&store, &page).await;
+        assert_eq!(seq_of(&report), 1);
+        assert_eq!(report.halted_at_skipped().map(LedgerSeq::get), Some(2));
+    }
+    // 次のページの位置を `after` にすると拒まれる。
+    let after = LedgerSeq::new(3);
+    let next = LedgerReapplyBatch::new(after, read(after).await).expect("batch");
+    let result = store.reapply_ledger_records(&next).await;
+    assert_eq!(result, Err(StoreError::Unknown));
+    assert_eq!(text(&env.admin, PRINCIPAL_STATE).await, "-");
+    assert_eq!(number(&env.admin, revoked).await, 0);
+    assert_eq!(applied(&store).await, 1);
+
+    // (2) 台帳は分けて読み、つないだ残り全部を 1 回で渡すと、後ろの削除・失効が適用される。
+    let start = store.applied_ledger_seq().await.expect("applied");
+    let mut rest: Vec<LedgerRecord> = Vec::new();
+    loop {
+        let page = read(rest.last().map(LedgerRecord::seq).or(start)).await;
+        if page.is_empty() {
+            break;
+        }
+        rest.extend(page);
+    }
+    let all = LedgerReapplyBatch::new(start, rest).expect("batch");
+    for _ in 0..2 {
+        let report = reapply(&store, &all).await;
+        // (3) 番号は飛ばした記録を越えず、止まったままと返る。
+        assert_eq!(seq_of(&report), 1);
+        assert_eq!(report.halted_at_skipped().map(LedgerSeq::get), Some(2));
+        assert_eq!(text(&env.admin, PRINCIPAL_STATE).await, "deleted");
+        assert_eq!(number(&env.admin, revoked).await, 1);
+        assert_eq!(applied(&store).await, 1);
     }
 }
 
@@ -461,9 +574,10 @@ async fn gaps_connections_and_a_missing_counter_row() {
         assert!(report.connections_to_reenable() == on, "reenable list");
     }
 
-    install_ledger_application_schema(&env.admin)
-        .await
-        .expect("reinstall");
+    sql_ok(
+        "reinstall",
+        install_ledger_application_schema(&env.admin).await,
+    );
     assert_eq!(applied(&store).await, 13);
     exec(&env.admin, "DELETE FROM ledger_application_state").await;
     assert_eq!(store.applied_ledger_seq().await, Err(StoreError::Unknown));
@@ -538,7 +652,7 @@ async fn retirement_is_kept_when_the_key_row_is_missing() {
     );
 
     let snapshot = text(&env.admin, SNAPSHOT).await;
-    reapply(&store, &retirement).await;
+    apply_all(&store, &retirement).await;
     assert!(
         snapshot == text(&env.admin, SNAPSHOT).await,
         "state changed"

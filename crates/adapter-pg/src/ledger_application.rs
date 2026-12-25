@@ -4,7 +4,10 @@
 //! - 呼び出し元の義務: 復元か書き込みの失敗かの判定の結果か、運用担当の記録を固定する前に再適用を呼ばない（ORST-13）。
 //! - 本人の状態・API Key・連絡先・接続・退役した鍵の表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
 //!   読む経路の追跡先（割り当ては Claude の読み）: 本人の状態 TODO(#2327)、API Key TODO(#5668)、
-//!   連絡先 TODO(#1732)、接続 TODO(#5537)、退役した鍵 TODO(#1588)。
+//!   連絡先 TODO(#1732)、接続 TODO(#5537)、退役した鍵 TODO(#1588)（再登録の拒否は #1588 の追記で追う）。
+//! - 残り TODO(#868)（書く経路の集約）: 適用先の `connection_id`・`kid` は `text` の主キーで、台帳の側は `bytea`。
+//!   NUL を含む値や索引に収まらない長さの値は、追記できても再適用が必ず `Err` になる。並びの全部が巻き戻り、
+//!   後ろの失効も適用されない。
 //! - 行のロックは「適用した番号の行 → 対象の状態 → 番号の行」の順。番号を進める通常の操作も同じ順にする。
 //!
 //! 合格は組込み先の合格に数えず、AUDB-68・ORST-5 の確定にならない（ACPT-7）。名前は仮称で人の確認待ち。
@@ -86,7 +89,7 @@ const RECONFIRM_CONTACT: &str = "INSERT INTO public.principal_ledger_states AS t
     (principal_id, contact_reconfirm_seq) VALUES ($1, $2) \
     ON CONFLICT (principal_id) DO UPDATE SET contact_reconfirm_seq = \
     GREATEST(t.contact_reconfirm_seq, EXCLUDED.contact_reconfirm_seq)";
-/// 鍵の行の有無によらず退役を残す（再登録の拒否は TODO(#1588)）。
+/// 鍵の行の有無によらず退役を残す（再登録の拒否は TODO(#1588)。再登録の拒否は #1588 の追記で追う）。
 const KEEP_RETIRED_KEY: &str = "INSERT INTO public.signing_key_ledger_states AS t \
     (kid, retired_at, seq) VALUES ($1, $2, $3) \
     ON CONFLICT (kid) DO UPDATE SET retired_at = LEAST(t.retired_at, EXCLUDED.retired_at), \
@@ -116,8 +119,7 @@ pub async fn install_ledger_application_schema(pool: &PgPool) -> Result<(), sqlx
         .map(|_| ())
 }
 
-/// 記録 1 件の適用先。
-#[derive(Debug, PartialEq, Eq)]
+/// 記録 1 件の適用先。ID を生のまま持つので、`Debug` は付けない（SECR-23）。
 enum Effect<'a> {
     RevokeCredential(&'a [u8]),
     /// 停止は API Key・PAT のまとめての失効を兼ねる（`D-2026-12-23-4` の (3)(d)）。
@@ -401,7 +403,10 @@ mod tests {
             LedgerEntryKind::TotpRemoval,
             LedgerEntryKind::ConsentWithdrawal,
         ] {
-            assert_eq!(effect(kind, target), Err(StoreError::Unknown), "{kind:?}");
+            assert!(
+                matches!(effect(kind, target), Err(StoreError::Unknown)),
+                "{kind:?}"
+            );
         }
     }
 

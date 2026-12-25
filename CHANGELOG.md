@@ -11,7 +11,14 @@
 
 - `fandhe-auth-core` の `LedgerReapplyReport` に、接続の 2 つの一覧を持たせる `with_connection_changes` と、読み取りの `connections_to_disable`・`connections_to_reenable` を追加した（`TASK-616` 5/8・`ORST-4`・`AUDB-68`）。名前は仮称で人の確認待ち。`new` の一覧は空で、API の追加そのものは互換を保つ。
 - **破壊的変更**: `fandhe-auth-core` の `LedgerApplicationStore` の実装と呼び出し元に、接続の一覧の義務を足した（`TASK-616` 5/8・`ORST-4`・`D-2026-12-12-17`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。
-  移行: 実装は、並びにある接続を適用済みのものも含めて 2 つの一覧のどちらかに入れる。呼び出し元は、並びを分けるなら一覧を積み上げ、処理が済む前に中断したら接続の記録より前の `after` から読み直す。
+  移行: 実装は、並びにある接続を適用済みのものも含めて 2 つの一覧のどちらかに入れる。あわせて、この版で trait の doc に足した次の義務を満たす。(a) 適用した番号を 1 件ずつ記録し、番号の更新と同じトランザクションで書く（書き手の ID があれば添える）。(b) 適用しなかった（飛ばした）番号を越えて適用済みの番号を進めない。(c) 適用先の無い種類の記録と、同じトランザクションで状態を更新できない接続の記録は、済みにしない。`after` が適用済みの番号より大きい場合の誤りの値は、今は `StoreError::Unknown`（専用の種類を足すかは未決）。
+  呼び出し元は、接続を有効に戻す処理を最後の並びまで一覧を積み上げた後に行う。また、並びを分けるなら一覧を積み上げ、処理が済む前に中断したら接続の記録より前の `after` から読み直す。
+- `fandhe-auth-core` の `LedgerReapplyReport` に、適用済みの番号が適用しなかった記録の手前で止まっていることを返す `halted_at_skipped` を追加した（`TASK-616` 5/8・`AUDB-68`・`ORST-13`）。名前は仮称で人の確認待ち。欄と構築子は変えず、API の追加そのものは互換を保つ。型に `#[must_use]` を付けたので、結果を捨てる呼び出しには警告が出る。
+- **破壊的変更**: `fandhe-auth-core` の `LedgerApplicationStore` の呼び出し元に、番号が止まった場合の義務を足した（`TASK-616` 5/8・`AUDB-68`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と置き方は人の確認待ち）。
+  移行: `halted_at_skipped` が `Some` の間は再適用が終わったと扱わず、発行を再開しない。残りは適用済みの番号を `after` にして、残り全部を 1 回の並びで渡す。止まった状態の解き方は未決（#2132）。
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_send_invalid_to_sign_in` を追加した（`TASK-221` 4/4・`SESS-16`・`LIB-12`）。`race_tabs_keep_confirmed_auth_time` の判定を通したうえで、両タブがもう一度要求し、拒否されたタブの旧い値は全画面でログインの誘導へ、成功したタブの新しい値は描画へ進むことを判定する。画面の応答の実行は見ない。
+  既存の型と関数の署名と判定は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この判定を流すなら `SessionStateReadBack` も実装し、同じ保存先では `race_tabs_keep_one_value`・`race_tabs_keep_confirmed_auth_time` と併せて流さない。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_keep_confirmed_auth_time` を追加した（`TASK-221` 3/4・`SESS-16`・`LIB-12`）。`race_tabs_keep_one_value` の判定を通したうえで、全ての回で `auth_time` が入れ替えに成功した側の再認証の時刻であることを判定する。「後に確定した再認証」を成功した側と読むことは、利用者の判断待ち。
   既存の型と関数の署名と判定は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この判定を流すなら `SessionStateReadBack` も実装し、同じ保存先では `race_tabs_keep_one_value` と併せて流さない。流さなければ変更は不要。
@@ -21,6 +28,7 @@
 - `fandhe-auth-core` に、組込み先の前段の試行の制限を問う口 `attempt_gate`（`AttemptGate`・`AttemptKind`・`AttemptDecision`）を追加した（`TASK-815` 1/8・`HOST-26`）。`AttemptGate` 以外の名前は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
   検証の関数への結線はまだ無い。この口があることは、前段の制限があることを示さない。計数・上限・待ち時間は組込み先が持つ。
 - `fandhe-auth-core` の `Rejection` に、状態を変える台帳の記録を actor なし・自動の actor で追記しようとした拒否 `ActorNotAccepted` を追加した（`TASK-616` 3/8・`AUDB-68`・`AUDB-30`）。名前は仮称で人の確認待ち。`non_exhaustive` の列挙への追加で、互換を保つ（破壊的変更ではない）。
+- `fandhe-auth-core` の `AuthEvent` に管理操作の拒否の種別 `AdminActionRejected` と、その欄の型 `AdminActionEventDetail`（操作の語・理由の語・時刻）を追加した（`TASK-725`・`HOST-13`・`HOST-15`）。種別の名前と語は仮称で人の確認待ち。`AuthEvent` は `non_exhaustive` で、互換を保つ追加（破壊的変更ではない）。本番の呼び出し箇所はまだ無い。
 - `fandhe-auth-core` の墓標の台帳の型に、actor・対象・変更・書き手の ID の型（`LedgerActor`・`LedgerTarget`・`LedgerChange`・`LedgerWriterId`・`LedgerOperatorId`・`LedgerEntryError`）、`NewLedgerEntry::new`・`LedgerRecord::new`、actor の規則 `LedgerEntryKind::accepts_actor` を追加した（`TASK-616` 2/8・`AUDB-68`・`ORST-4`）。名前は仮称で人の確認待ち。状態を変える記録は、人の actor が無ければ組み立てられない。実装と呼び出し元はまだ無い。構築子の無かった型への追加で、互換を保つ（破壊的変更ではない）。
 - **破壊的変更**: `fandhe-auth-db-tests` に 2 つのタブが同時に再認証を完了する場合を流す枠 `contract::session::race_tabs_once`・`race_tabs_all` と、その型（`ReauthTab`・`TabJitter`・`TabDelay`・`TabRaceConfig`・`TabOutcome`・`TabAttempt`・`TabRace`・`DEFAULT_TAB_TRIALS`・`MAX_TAB_JITTER_MS`）を追加した（`TASK-221` 1/4・`SESS-16`・`LIB-12`）。タブごとに 0〜5 ms 遅らせた `renew_session_value` を並行に出して戻り値を記録するだけで、合否は付けない。
   `grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。

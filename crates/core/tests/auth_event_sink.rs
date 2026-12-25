@@ -68,11 +68,23 @@ fn classify(ev: &AuthEvent) -> u8 {
         | AuthEvent::TotpRejected { .. }
         | AuthEvent::DeliveredCodeSendRequested { .. }
         | AuthEvent::DeliveredCodeRejected { .. } => 4,
+        AuthEvent::AdminActionRejected { .. } => 5,
         _ => 1,
+    }
+}
+
+fn admin_rejection_words(ev: &AuthEvent) -> Option<(&'static str, &'static str, i64)> {
+    // HOST-15: 外の crate は `{ .. }` で欄を受け、操作と理由を静的な語で読む。
+    match ev {
+        AuthEvent::AdminActionRejected { detail, .. } => {
+            Some((detail.operation(), detail.reason_code(), detail.at_ms()))
+        }
+        _ => None,
     }
 }
 
 #[test]
 fn auth_event_matchable_from_outside() {
     let _ = classify;
+    let _ = admin_rejection_words;
 }
