@@ -334,7 +334,8 @@ pub trait SessionStore: Send + Sync {
     ///   （outbox の通知と refresh の系列を含む。`AUDB-62`・`AUDB-18`）。
     /// - 一致なし（未知・失効済み・期限切れ）: 何も失効させず新しい行だけを保存し、`Revocation` の記録と通知は書かない。
     ///   一致の有無は戻り値で区別しない（`THRT-25`）。
-    /// - 新しい行: [`SessionStore::insert_session`] と同じ条件。重複は [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) で、旧い行も変えない。
+    /// - 新しい行: [`SessionStore::insert_session`] と同じ条件。値のハッシュ・系譜 ID・識別子（`SessionRecord::handle`）のどれかの重複は
+    ///   [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) で、旧い行も変えない。
     /// - 誤り: 成否不明は `Unknown` で、成功と読まず再試行しない（`AUDB-28`・`AUDB-30`）。DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` と `ChangeKind::Revocation` を含める（型では縛れない）。
