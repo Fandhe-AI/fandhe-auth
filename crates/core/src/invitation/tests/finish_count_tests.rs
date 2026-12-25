@@ -423,19 +423,11 @@ impl World {
         }
     }
 
-    /// 初回と同じ要求を送り直す。再送と読まれなければ、初回と違う本人の ID で確定まで進む。
+    /// 初回と同じ要求を送り直す。再送と読まれなければ、照合で使用済みの state として拒否される。
     fn resend(&self, started: &Started, n: u8) -> Result<PrincipalId, RegisterFinishError> {
         match self.verify(started, n)? {
             RegisterFinishProgress::AlreadyCompleted(principal_id) => Ok(principal_id),
-            RegisterFinishProgress::ReadyToComplete(bound, verified) => {
-                block_on(complete_registration(
-                    &self.store,
-                    bound,
-                    verified,
-                    principal(INVITATIONS + n),
-                    NOW,
-                ))
-            }
+            RegisterFinishProgress::ReadyToComplete(..) => panic!("unexpected confirmation"),
         }
     }
 
