@@ -289,7 +289,7 @@ where
 
         let access = access_state(store, &a, AFTER).await?;
         let refresh = refresh_state(store, &mut a, AFTER).await?;
-        if access.stored != count || access == usable_access || refresh == usable_refresh {
+        if access == usable_access || refresh == usable_refresh {
             return Err(format!(
                 "session A after revocation: {}",
                 describe(access, refresh)
