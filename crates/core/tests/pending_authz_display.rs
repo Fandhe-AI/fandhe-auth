@@ -56,7 +56,7 @@ fn shown(redirect_uri: &str) -> PendingAuthzView {
     }
 }
 
-fn rejections() -> [Rejection; 8] {
+fn rejections() -> [Rejection; 9] {
     [
         Rejection::AlreadyRegistered,
         Rejection::AlreadyConsumed,
@@ -66,6 +66,7 @@ fn rejections() -> [Rejection; 8] {
         Rejection::AlreadyLinked,
         Rejection::LastLoginMethod,
         Rejection::Collision,
+        Rejection::ActorNotAccepted,
     ]
 }
 

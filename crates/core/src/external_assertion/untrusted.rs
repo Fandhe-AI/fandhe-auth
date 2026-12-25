@@ -8,7 +8,6 @@
 //!
 //! TODO(TASK-743): 完了の入口がこの型を Plugin に渡し、`ExternalAssertion` だけを受ける形にする。
 //! TODO(TASK-739): `plugin-oidc` の `IdToken` をこの型（`IdToken` の種別）から作る形に揃えるか検討する。
-//! TODO(#5403): 秘密値の確認の走査（`SECR-23`）をこの型にも広げる。
 //!
 //! 判定に使えないことは次で確かめる。`compile_fail` は別の誤りでも合格になるため、同じ import の合格の例を先に置く（陽性対照）。
 //! ```
