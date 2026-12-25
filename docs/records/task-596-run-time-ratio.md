@@ -7,7 +7,7 @@ R の決定と測定は `task-31-r-decision.md`・`task-31-revocation-ratio.md`�
 
 - R = 3。比は、1 回の試験（64 並列 × 100 試行）の `present_window` の和どうしの、最大 ÷ 最小。対象は 64 並列だけ。
 - 合格は `max_sum <= R * min_sum`（整数。ちょうど R 倍は合格）と、全ての回のデッドロック 0 件の両方。
-- 不合格にするもの: 回数が 2 未満か指定と違う、試行数の不一致、デッドロックの数が不明、最小が 0、桁あふれ。
+- 不合格にするもの: 回数が 2 未満か指定と違う、試行数が 100 でない回、試行数の不一致、デッドロックの数が不明、最小が 0、桁あふれ。
 - 1 回の実行の中の試行どうしの比（`max_over_min_milli`）には R を当てない。
 - 置き場（名前は仮称で人の確認待ち）: `crates/db-tests` の `contract::token::concurrent` の `ratio`、結合試験は `crates/adapter-pg/tests/refresh_concurrent_ratio_pg.rs`。
 

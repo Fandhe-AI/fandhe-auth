@@ -5,7 +5,7 @@
 //! R は呼び出し側が渡し、既定値は持たない。分母・分子の持ち方は未決（同 (5)(i)）で、整数は暫定。
 //! 合格は `AUDB-33` の確定にも組込み先の合格にも数えない（ACPT-7）。名前は仮称で人の確認待ち。
 
-use super::{Parallelism, TimedConcurrentReport};
+use super::{DEFAULT_TRIALS, Parallelism, TimedConcurrentReport};
 
 /// 比の上限 R。決まった値は 3（`D-2026-12-22-7` の (3)(f)）で、緩めるには利用者の決定が要る。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +34,8 @@ pub struct RunTimeSample {
 impl RunTimeSample {
     /// 報告から作る。`deadlocks` は増分で、安定して読めなければ `None`（0 件と読まない）。
     ///
-    /// エラー: 64 並列でない・契約規模未満・判定が不合格・時間の数が試行回数と違う。
+    /// エラー: 64 並列でない・試行数が `DEFAULT_TRIALS` でない・判定が不合格・時間の数が試行回数と違う。
+    /// 和の比は試行数で変わるので、R の定義の 100 試行だけを受ける（100 超も拒む）。
     pub fn from_report(
         report: &TimedConcurrentReport,
         deadlocks: Option<u64>,
@@ -42,6 +43,9 @@ impl RunTimeSample {
         let rotation = report.report();
         if rotation.config().parallelism() != Parallelism::SixtyFour {
             return Err("run time sample: parallel is not 64".to_owned());
+        }
+        if rotation.trials() != DEFAULT_TRIALS {
+            return Err("run time sample: trial count is not 100".to_owned());
         }
         rotation.verdict()?;
         let nanos = report.trial_nanos();
@@ -244,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn sample_needs_64_parallel_at_contract_scale() {
+    fn sample_needs_64_parallel_and_exactly_100_trials() {
         let ok = report(Parallelism::SixtyFour, vec![5; 100]);
         let s = RunTimeSample::from_report(&ok, Some(0)).expect("sample");
         assert_eq!(s, sample(500));
@@ -252,6 +256,11 @@ mod tests {
         assert!(RunTimeSample::from_report(&two, Some(0)).is_err());
         let short = report(Parallelism::SixtyFour, vec![5; 99]);
         assert!(RunTimeSample::from_report(&short, Some(0)).is_err());
+        let long = report(Parallelism::SixtyFour, vec![5; 101]);
+        assert_eq!(
+            RunTimeSample::from_report(&long, Some(0)),
+            Err("run time sample: trial count is not 100".to_owned())
+        );
     }
 
     /// 1 回の中の試行の比が R を超えても、実行どうしの和の比で判定する。

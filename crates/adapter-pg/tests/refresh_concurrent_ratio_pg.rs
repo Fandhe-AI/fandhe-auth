@@ -57,8 +57,9 @@ async fn one_run() -> Result<RunTimeSample, String> {
         .and_then(|v| u64::try_from(v).ok());
     stats.close().await;
     running.stop().expect("stops");
-    let report = report.map_err(|_| format!("wait limit exceeded, deadlocks={delta:?}"))?;
-    let report = report.map_err(|e| format!("{e}, deadlocks={delta:?}"))?;
+    let shown = delta.map_or_else(|| "none".to_owned(), |v| v.to_string());
+    let report = report.map_err(|_| format!("wait limit exceeded, deadlocks={shown}"))?;
+    let report = report.map_err(|e| format!("{e}, deadlocks={shown}"))?;
     RunTimeSample::from_report(&report, delta)
 }
 
