@@ -10,9 +10,9 @@ use crate::thin_verifier::tests::id_token_fakes::{Rig, Setup, Val};
 const CALLBACKS: usize = 100;
 
 /// 名前・`redirect_uri`・登録の署名方式。
-type Client = (&'static str, &'static str, AllowedAlg);
+pub(super) type Client = (&'static str, &'static str, AllowedAlg);
 
-const CLIENTS: [Client; 3] = [
+pub(super) const CLIENTS: [Client; 3] = [
     (
         "client-a",
         "https://a.rp.example/callback",
@@ -30,9 +30,9 @@ const CLIENTS: [Client; 3] = [
     ),
 ];
 
-type Outcome = Result<PartiallyMatched, CallbackRejected>;
+pub(super) type Outcome = Result<PartiallyMatched, CallbackRejected>;
 
-fn access_token_of(name: &str, i: usize) -> String {
+pub(super) fn access_token_of(name: &str, i: usize) -> String {
     runtime_value(&format!("access-{name}-{i}"))
 }
 
