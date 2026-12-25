@@ -499,6 +499,18 @@ def innermost(ranges, pos):
     return found
 
 
+def lone_colon(t, i, end):
+    """[i, end) の括弧の外の単独の `:` の位置。無ければ None（構造体パターンの中の `:` を型注記と取らない）。"""
+    k = i
+    while k < end:
+        if t[k][0] == "p" and t[k][1] in OPEN:
+            k = close(t, k)
+        elif isp(t, k, ":") and not isp(t, k - 1, ":") and not isp(t, k + 1, ":"):
+            return k
+        k += 1
+    return None
+
+
 def lets(t, i, end):
     """本体の `let` を (束縛の名前, 型注記と右辺の識別子, 右辺で呼ぶ名前) にする。"""
     out = []
@@ -508,8 +520,8 @@ def lets(t, i, end):
         eq = until(t, j + 1, end, "=;")
         if not isp(t, eq, "="):
             continue
-        colon = next((k for k in range(j + 1, eq) if isp(t, k, ":") and not isp(t, k - 1, ":")
-                      and not isp(t, k + 1, ":")), eq)
+        found = lone_colon(t, j + 1, eq)
+        colon = eq if found is None else found
         # `if let`・`while let` の右辺は本体の `{` の手前まで。
         head = isid(t, j - 1, "if") or isid(t, j - 1, "while") or isp(t, j - 1, "&")
         k = eq + 1
@@ -538,8 +550,7 @@ def fn_scopes(t, impls):
             continue
         params, receiver, impl = [], False, innermost(impls, i)
         for a, b in split_commas(t, j + 1, pend):
-            colon = next((k for k in range(a, b) if isp(t, k, ":") and not isp(t, k - 1, ":")
-                          and not isp(t, k + 1, ":")), None)
+            colon = lone_colon(t, a, b)
             if colon is None:
                 receiver = receiver or "self" in ids(t, a, b)
                 continue
@@ -1133,6 +1144,11 @@ def selftest_exits(rules):
         "alias-macro": 'use tracing::info as note;\nfn f(%s) { note!("{p:?}"); }' % pid,
         "span": 'fn f(%s) { let _s = tracing::info_span!("x", s = s.as_str()); }' % sub,
         "type-name": 'fn f() { println!("{:?}", PrincipalId::new(g())); }',
+        # 構造体パターンの改名束縛（中の `:` は型注記ではない）。
+        "let-pattern-pid": 'fn f(%s) { let H { x: id } = H { x: p }; println!("{id}"); }' % pid,
+        "let-pattern-sub": 'fn f(%s) { if let H { y: G { x: v } } = g(s) { trace!("{v}"); } }' % sub,
+        "param-pattern-pid": 'fn f(H { x: id }: &PrincipalId) { println!("{id}"); }',
+        "param-pattern-sub": 'fn f(H { y: G { x: v, z: _ } }: &PairwiseSub) { debug!("{v}"); }',
     }
     held = "struct O; impl O { fn who(%s) -> %s { g() } }\nfn f(h: &H) { println!(\"{:?}\", h.who()); }"
     logs.update({
