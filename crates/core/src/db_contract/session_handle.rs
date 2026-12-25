@@ -14,14 +14,14 @@ use fandhe_auth_secret::SecretString;
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::SessionHandle;
-/// let a = SessionHandle::new(fandhe_auth_secret::SecretString::new("a".into())).unwrap();
-/// let b = SessionHandle::new(fandhe_auth_secret::SecretString::new("a".into())).unwrap();
+/// let a = SessionHandle::new(fandhe_auth_secret::SecretString::new("a")).unwrap();
+/// let b = SessionHandle::new(fandhe_auth_secret::SecretString::new("a")).unwrap();
 /// let _ = a == b;
 /// ```
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::SessionHandle;
-/// let h = SessionHandle::new(fandhe_auth_secret::SecretString::new("a".into())).unwrap();
+/// let h = SessionHandle::new(fandhe_auth_secret::SecretString::new("a")).unwrap();
 /// let _ = format!("{h}");
 /// ```
 pub struct SessionHandle(SecretString);

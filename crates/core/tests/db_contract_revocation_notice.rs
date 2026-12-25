@@ -130,6 +130,17 @@ fn four_operations_are_callable() {
     assert_eq!(m.0.lock().unwrap().1, 4);
 }
 
+// SECR-13・SECR-30: 失効 1 件の Debug に識別子が出ない。
+#[test]
+fn own_session_revocation_debug_hides_the_handle() {
+    let text = format!("handle-{}", std::process::id());
+    let handle = SessionHandle::new(SecretString::new(text.clone())).expect("non-empty");
+    let target = OwnSessionRevocation::new(pid(1), handle, 1);
+    let shown = format!("{target:?}{target:#?}");
+    assert!(shown.contains("SessionHandle(..)"), "placeholder");
+    assert!(!shown.contains(&text), "handle leaked");
+}
+
 // HOST-23・SESS-29: 上書きしない保存先は未対応の誤りを返し、成功と読まれない。何も変えない。
 #[test]
 fn own_session_revocation_is_unsupported_by_default() {
