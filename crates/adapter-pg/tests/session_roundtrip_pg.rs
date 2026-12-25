@@ -4,6 +4,7 @@
 //! ログの行の中身は件数にするだけで、出力・誤りに載せない（SECR-23・SECR-24）。
 
 mod common;
+use common::statement_log::{between, marker, wait_for_lines};
 
 use fandhe_auth_adapter_pg::{
     PgRevocationStore, PgSessionStore, install_revocation_schema, install_session_schema,
@@ -13,8 +14,6 @@ use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use std::process::Command;
-use std::time::{Duration, Instant};
 
 const REQUESTS: usize = 100;
 const NOW: i64 = 150;
@@ -52,64 +51,6 @@ async fn page(pool: &PgPool, principal: &[u8]) {
         .await
         .expect("page");
     assert!(n >= 1);
-}
-
-async fn marker(pool: &PgPool, sql: &'static str) {
-    sqlx::query(sql).execute(pool).await.expect("marker");
-}
-
-/// コンテナのログ（標準エラー）から文の行（execute / statement）だけを取る。
-fn statement_lines(container: &str) -> Vec<String> {
-    let out = Command::new("docker")
-        .args(["logs", container])
-        .output()
-        .expect("docker logs");
-    // 標準エラーの本文は出さない（SECR-23・SECR-24）。
-    assert!(
-        out.status.success(),
-        "docker logs failed: status={}",
-        out.status
-    );
-    String::from_utf8_lossy(&out.stderr)
-        .lines()
-        .filter(|l| l.contains("LOG:  execute ") || l.contains("LOG:  statement: "))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// 終わりの目印の後に最終の RESET の行が現れるまで、上限付きで待つ（ログは非同期。現れなければ失敗）。
-fn wait_for_lines(container: &str, last_marker: &str) -> Vec<String> {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let lines = statement_lines(container);
-        let done = lines
-            .iter()
-            .position(|l| l.contains(last_marker))
-            .is_some_and(|i| {
-                lines[i + 1..]
-                    .iter()
-                    .any(|l| l.contains("RESET log_statement"))
-            });
-        if done {
-            return lines;
-        }
-        assert!(Instant::now() < deadline, "log marker not found");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-/// 2 つの目印の行の間（目印は含まない）の文の数。
-fn between(lines: &[String], begin: &str, end: &str) -> usize {
-    let b = lines
-        .iter()
-        .position(|l| l.contains(begin))
-        .expect("begin marker");
-    let e = lines
-        .iter()
-        .position(|l| l.contains(end))
-        .expect("end marker");
-    assert!(b < e, "marker order");
-    e - b - 1
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -201,7 +142,16 @@ async fn round_trips_drop_from_three_to_two() {
         new_request().await;
     }
     // ログは非同期に届くので、終わりの目印と最終の RESET の行が現れるまで待つ。
-    let lines = wait_for_lines(&container, "fa-task625-end-new");
+    let lines = wait_for_lines(&container, |lines| {
+        lines
+            .iter()
+            .position(|l| l.contains("fa-task625-end-new"))
+            .is_some_and(|i| {
+                lines[i + 1..]
+                    .iter()
+                    .any(|l| l.contains("RESET log_statement"))
+            })
+    });
 
     let old = between(&lines, "fa-task625-begin-old", "fa-task625-end-old");
     let new = between(&lines, "fa-task625-begin-new", "fa-task625-end-new");
