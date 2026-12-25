@@ -10,6 +10,7 @@ use std::future::Future;
 
 use super::{AuthEvent, AuthEventSink, SinkError};
 use crate::host_authorizer::AdminActionDenied;
+use crate::host_authorizer::admin_operation::AdminOperationRefused;
 use crate::uniform_failure::UniformFailure;
 
 mod sealed {
@@ -45,6 +46,8 @@ impl sealed::Sealed for UniformFailure {}
 impl RefusedOutcome for UniformFailure {}
 impl sealed::Sealed for AdminActionDenied {}
 impl RefusedOutcome for AdminActionDenied {}
+impl sealed::Sealed for AdminOperationRefused {}
+impl RefusedOutcome for AdminOperationRefused {}
 
 /// 拒否の結果 `R` と、記録の成否の組。
 ///
