@@ -7,12 +7,13 @@ mod common;
 
 use std::collections::HashSet;
 
-use common::ops_registry::{
-    OpsCollector, OpsStage, SCALAR_OFFSET, scan_plan, signing_scalar_matches,
-};
+#[cfg(unix)]
+use common::ops_registry::scan_plan;
+use common::ops_registry::{OpsCollector, OpsStage, SCALAR_OFFSET, signing_scalar_matches};
 use common::rand_secret;
 use common::storage_dump::STAGE as STORAGE_STAGE;
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
+#[cfg(unix)]
 use fandhe_auth_it_harness::secret_scan::{Surface, SurfaceKind, Unscannable, scan};
 use fandhe_auth_secret::SecretString;
 use ring::rand::SystemRandom;
@@ -38,6 +39,7 @@ fn collect(skip: Option<OpsStage>) -> OpsCollector {
     c
 }
 
+#[cfg(unix)]
 fn surfaces() -> [Surface; 1] {
     [Surface::bytes(SurfaceKind::DbDump, b"no secret".to_vec())]
 }
@@ -105,6 +107,8 @@ fn scalar_position_is_checked_against_the_public_key() {
 }
 
 /// 段が 1 つ欠けると、集める側は失敗し、走査の計画は検査不能になる。
+/// 走査は非 Unix では常に検査不能になるので、Unix だけで流す。
+#[cfg(unix)]
 #[test]
 fn a_missing_stage_is_never_a_pass() {
     let full = collect(None).finish().expect("all stages");
