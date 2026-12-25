@@ -15,7 +15,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "begin goes through `start`, which has no production caller while the flow TTL bounds are undecided (no owner yet); the callback side is unwired (#7168)"
+        reason = "begin goes through `start`, which has no production caller while the flow TTL bounds are undecided (TODO(TASK-726): no owner yet); the callback side is unwired (#7168)"
     )
 )]
 

@@ -3,14 +3,14 @@
 //! 役割: 接続の固定 → 秘密の確かめ → 状態の保存の順に流し、前の段が失敗したら後の段へ進まない（fail-closed）。
 //! 外向きは理由によらず `BeginError` の 1 種類（`THRT-25`）。
 //!
-//! 境界: I/O は渡された口だけで行い、時刻・再試行・ログを持たない（`DPOL-1`）。`pub(crate)` で、公開は期限の数値の境界（未決。持ち主は未定）が決まった後。
+//! 境界: I/O は渡された口だけで行い、時刻・再試行・ログを持たない（`DPOL-1`）。`pub(crate)` で、公開は期限の数値の境界（未決。TODO(TASK-726)）が決まった後。
 //! 名前・形は仮称で人の確認待ち。この module があることは `HOST-5` を満たしたことを意味しない（`ACPT-7`）。
 
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "crate-private while the flow TTL bounds are undecided (no owner yet); only tests call this"
+        reason = "crate-private while the flow TTL bounds are undecided (TODO(TASK-726): no owner yet); only tests call this"
     )
 )]
 

@@ -521,7 +521,7 @@ fn api_key_lifetimes_are_bounded() {
     }
 }
 
-/// HOST-17・SECR-23: 6/10 で足した欄の誤りは設定の値を出さない。
+/// HOST-17・SECR-23: 保持期間・コード・assertion・JWKS・device flow・API Key の欄の誤りは設定の値を出さない。
 #[test]
 fn later_item_errors_do_not_carry_the_value() {
     let error = rejection(&complete().with_auth_code_ttl(secs(123_456_789)));

@@ -78,7 +78,7 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     at_least("first_passkey_grant_ttl", grant, state)
 }
 
-/// 6/10 で足した欄の範囲（`HOST-18`）。未決の側には境界を置かない。
+/// 保持期間・コード・assertion・JWKS・device flow の欄の単独の範囲（`HOST-18`）。未決の側には境界を置かない。
 fn later_items(config: &AuthConfig, assertion: Duration) -> Result<(), ConfigError> {
     finite("client_assertion_max_lifetime", assertion)?;
     within(

@@ -130,7 +130,7 @@ fn limit_setters_change_only_their_field() {
     assert_eq!(c.with_delivered_code_max_failures(5), base);
 }
 
-/// UISF-9・OPRV-36・OCL-34・AMTH-9・DGRT-21・AMTH-19・OCL-25: 6/10 で足した欄の初期値。
+/// UISF-9・OPRV-36・OCL-34・AMTH-9・DGRT-21・AMTH-19・OCL-25: 保持期間・コード・assertion・JWKS・device flow・API Key の欄の初期値。
 #[test]
 fn new_has_default_values_of_the_later_items() {
     let c = AuthConfig::new();
@@ -151,7 +151,7 @@ fn new_has_default_values_of_the_later_items() {
     assert_eq!(c.api_key_max_lifetime(), Duration::from_secs(366 * 86_400));
 }
 
-/// 6/10 で足した欄の `with_*` は当該の欄だけを変える。
+/// 保持期間・コード・assertion・JWKS・device flow・API Key の欄の `with_*` は当該の欄だけを変える。
 #[test]
 fn later_setters_change_only_their_field() {
     type Set = fn(AuthConfig, Duration) -> AuthConfig;
