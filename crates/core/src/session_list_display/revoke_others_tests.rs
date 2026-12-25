@@ -25,7 +25,7 @@ use crate::session_value::issue_session_value;
 const NOW: i64 = 1_000;
 const MIN_NEEDLE: usize = 8;
 
-struct RingSha;
+pub(super) struct RingSha;
 
 impl Sha256Port for RingSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
@@ -36,20 +36,22 @@ impl Sha256Port for RingSha {
     }
 }
 
-fn hex(b: &[u8]) -> String {
+pub(super) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// 形の名前と、結果に出てはいけない文字列。
-type Needles = Vec<(&'static str, SecretString)>;
+pub(super) type Needles = Vec<(&'static str, SecretString)>;
 
 /// 値を 1 つ発行し、平文と探す形を返す。
-fn issue(seed: u64) -> (SecretString, Needles) {
+pub(super) fn issue(seed: u64) -> (SecretString, Needles) {
     let mut issued =
         issue_session_value(&FixedRng::new(seed), &RingSha).expect("session value is issued");
+    let hash_base64url = base64url::encode(&issued.hash().expose());
     let hash = hex(&issued.hash().expose());
     let plain = issued.take_plaintext().expect("plaintext once");
     let raw = plain.expose().as_bytes();
+    let decoded = base64url::decode(raw).expect("session value is base64url");
     // 符号器は書かない。base64 は base64url の 2 文字を置き換え、パディング付きは前方一致で拾う。
     let url = base64url::encode(raw);
     let needles: Needles = vec![
@@ -61,6 +63,16 @@ fn issue(seed: u64) -> (SecretString, Needles) {
         ("base64url", SecretString::new(url)),
         ("hex", SecretString::new(hex(raw))),
         ("stored hash hex", SecretString::new(hash)),
+        (
+            "hex upper",
+            SecretString::new(hex(raw).to_ascii_uppercase()),
+        ),
+        (
+            "standard alphabet",
+            SecretString::new(plain.expose().replace('-', "+").replace('_', "/")),
+        ),
+        ("decoded hex", SecretString::new(hex(&decoded))),
+        ("stored hash base64url", SecretString::new(hash_base64url)),
     ];
     assert!(
         needles.iter().all(|(_, n)| n.expose().len() >= MIN_NEEDLE),
@@ -69,7 +81,7 @@ fn issue(seed: u64) -> (SecretString, Needles) {
     (plain, needles)
 }
 
-fn found(text: &str, needles: &Needles) -> Vec<&'static str> {
+pub(super) fn found(text: &str, needles: &Needles) -> Vec<&'static str> {
     needles
         .iter()
         .filter(|(_, n)| text.contains(n.expose()))
@@ -85,12 +97,14 @@ struct Row {
 }
 
 #[derive(Default)]
-struct Model {
+pub(super) struct Model {
     rows: Mutex<Vec<Row>>,
     /// 失効を無視する（陰性対照）。
     ignores_revocation: bool,
     /// 一覧の照会を失敗させる。
-    list_fails: bool,
+    pub(super) list_fails: bool,
+    /// 認証の照会を失敗させる。
+    pub(super) auth_fails: bool,
 }
 
 impl Model {
@@ -141,10 +155,20 @@ impl SessionStore for Model {
 
     fn authenticate_session(
         &self,
-        _: &PresentedSession,
-        _: i64,
+        presented: &PresentedSession,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let rows = self.rows.lock().unwrap();
+        let hit = rows
+            .iter()
+            .find(|r| r.id.expose() == presented.secret().expose())
+            .filter(|r| !r.revoked && now_ms < 2_000)
+            .map(|r| AuthenticatedSession::new(session(r.id.expose()), principal(r.principal)));
+        ready(if self.auth_fails {
+            Err(StoreError::Unknown)
+        } else {
+            Ok(hit)
+        })
     }
 
     fn touch_session(
@@ -249,7 +273,7 @@ impl RevocationStore for Model {
 }
 
 /// 本人 1 に 2 件（操作中は 1 件目）、本人 2 に 1 件を置く。
-fn setup(model: &Model) -> ([SecretString; 3], Needles) {
+pub(super) fn setup(model: &Model) -> ([SecretString; 3], Needles) {
     let mut needles = Needles::new();
     let values = [1, 2, 3].map(|seed| {
         let (value, found) = issue(seed);
@@ -267,7 +291,7 @@ fn list(model: &Model, value: &SecretString, who: u8) -> SessionListDisplay {
     block_on(session_list_display(model, &viewer, NOW))
 }
 
-fn revoke_others(model: &Model, keep: Option<&SecretString>) {
+pub(super) fn revoke_others(model: &Model, keep: Option<&SecretString>) {
     let keep = keep.map(|v| session(v.expose()));
     let change = PrincipalSessionsRevocation::new(principal(1), keep, NOW);
     let recorded = Recorded::new(change, ChangeKind::Revocation);
@@ -326,7 +350,7 @@ fn keeping_nothing_is_not_an_empty_list() {
     assert!(got == SessionListDisplay::Invalid, "not an empty list");
 }
 
-// UISF-21・SESS-36・SECR-23: どの結果にも、発行した値の 4 形と保存用ハッシュが出ない。
+// UISF-21・SESS-36・SECR-23: どの結果にも、発行した値と保存用ハッシュのどの形も出ない。
 #[test]
 fn results_never_contain_a_session_value() {
     let mut model = Model::default();
@@ -369,7 +393,7 @@ fn results_never_contain_a_session_value() {
 #[test]
 fn every_form_is_detected_when_embedded() {
     let (_, needles) = issue(9);
-    assert!(needles.len() == 5, "all forms");
+    assert!(needles.len() == 9, "all forms");
     for (form, needle) in &needles {
         let text = format!("<{}>", needle.expose());
         let same: Vec<&str> = needles
