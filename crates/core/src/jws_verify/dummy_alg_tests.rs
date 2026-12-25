@@ -572,28 +572,38 @@ fn sign4_control_shared_kid_changes_existing_verification() {
     }
 }
 
-/// 陽性対照（誤った足し方 (b)）: ヘッダの `alg` から検証の方式を選ぶと、ES256 の登録でダミーが通る。
+/// 陽性対照（誤った足し方 (b)）: ヘッダの `alg` から検証の方式を選ぶと、ES256 の登録でダミーと ES256 の両方が通る。
 #[test]
 fn sign6_control_header_selected_method_accepts_the_dummy() {
     let f = fixture();
     let keys = existing_keys(&f.set.jwks, 1, DUMMY_KID);
     let ports = Ports::new();
-    let accepted = f
+    let existing = f
+        .set
         .tokens
         .iter()
-        .filter(|(kind, token)| {
-            if header_fields(token.expose()).is_some_and(|h| h.alg == DUMMY_ALG) {
-                return dummy_verify(&f.dummy, *kind, token.expose()).is_ok();
-            }
-            let of = IssuedToken {
-                kind: *kind,
-                alg: SigningAlg::Es256,
-                token: SecretString::new(token.expose().to_owned()),
-            };
-            let aud = audience(&f.set, of.kind);
-            let now = f.set.issued_at;
-            existing_outcome(&f.set, &of, of.token.expose(), aud, &keys, &ports, now).is_ok()
-        })
-        .count();
-    assert_eq!(accepted, 3 * PER_CELL, "accepted under ES256 registration");
+        .filter(|t| t.alg == SigningAlg::Es256)
+        .map(|t| (t.kind, &t.token));
+    let dummies = f.tokens.iter().map(|(kind, token)| (*kind, token));
+    let (mut dummy_accepted, mut es_accepted) = (0, 0);
+    for (kind, token) in dummies.chain(existing) {
+        if header_fields(token.expose()).is_some_and(|h| h.alg == DUMMY_ALG) {
+            dummy_accepted += usize::from(dummy_verify(&f.dummy, kind, token.expose()).is_ok());
+            continue;
+        }
+        let of = IssuedToken {
+            kind,
+            alg: SigningAlg::Es256,
+            token: SecretString::new(token.expose().to_owned()),
+        };
+        let aud = audience(&f.set, of.kind);
+        let now = f.set.issued_at;
+        let got = existing_outcome(&f.set, &of, of.token.expose(), aud, &keys, &ports, now);
+        es_accepted += usize::from(got.is_ok());
+    }
+    assert_eq!(
+        (dummy_accepted, es_accepted),
+        (3 * PER_CELL, 3 * PER_CELL),
+        "dummy, ES256 accepted under ES256 registration"
+    );
 }
