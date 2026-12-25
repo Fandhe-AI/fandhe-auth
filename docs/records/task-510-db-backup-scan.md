@@ -182,3 +182,47 @@
 - KEK の代役を 32 バイトの生の値に変えたので、3/8 の節の針の数とは比べられない（3/8 の記録は書き換えない）。
 - Docker の試験は CI で流れない。載せるかは人が決める（`TASK-6`）。
 - 参照実装での〔仮想〕の結果で、`SECR-6` の確定の範囲を広げない。受入基準の充足の判定は人が行う（`ACPT-7`・`CG-2`）。
+
+## 5/8: 論理バックアップの取得とリストアの手順
+
+ハーネスの DB の論理バックアップを取り、戻す口を足し、試験に載せた（`SECR-6`・`SECR-24`。#1399）。
+2/8・3/8 の節の「復元は代用（DB の写し）」は、この段でこの手順に差し替えた（それらの節は記録した時点のもので、書き換えない）。
+
+### 口の契約（名前と置き場は仮称。`LIB-15`）
+
+`Database::backup_handle()` の `BackupHandle`（`crates/it-harness/src/database/backup.rs`）。どれもコンテナの中で流し、接続は `sslmode=require`。
+
+| 口 | コマンド | 成功の条件 |
+| --- | --- | --- |
+| `backup` | `pg_dump --format=custom` | 終了コード 0、先頭が `PGDMP` |
+| `backup_text` | `pg_restore --format=custom --file=-`（標準入力から） | 終了コード 0、プレーンのダンプの先頭と末尾の印 |
+| `restore` | `psql` で `template1` から DB を作り直し、`pg_restore --exit-on-error --single-transaction` | 両方が終了コード 0 |
+
+- 復元の形は「DB を捨てて `template0` から作り直し、全部戻す」。PoC の「消した後にデータだけを戻す」形とは違う。書き手の案で、人の確認待ち。
+- `DROP DATABASE` に `FORCE` を付けない。接続が残っていれば失敗にする。
+- `PGDMP` で始まらない入力は、DB を捨てる前に拒む。
+- 所有者と権限は落とさない。
+
+### 流したコマンドと結果（ローカル。Docker の試験は CI の対象外）
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-it-harness --locked --lib database` | 11 件通過 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test backup_restore_pg -- --ignored` | 1 件通過 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test ops_registry_pg` | 16 件通過 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test ops_registry_pg -- --ignored --nocapture` | 2 件通過（うち 1 件は子プロセスの入口） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test db_dump_surface_pg --test storage_dump_pg -- --ignored` | 通過 |
+| `cargo test -p fandhe-auth-it-harness --locked --test database_docker -- --ignored` | 通過 |
+| `make lint`・`make build`・`make test`・`make check`・`make secret-scan`・`make ops-impl` | 終了コード 0 |
+
+- 運用の試験の後のダンプと、そのバックアップを戻した後のダンプは、`\restrict`・`\unrestrict` の行を除いた行の多重集合が一致した。
+- 検出力の確認: `restore` の中の `pg_restore` を一時的に飛ばすと、手順の試験と運用の試験の両方が失敗した（確認後に戻した）。
+
+### 限界と人の確認が要る点
+
+- 戻らないもの: ロールなどクラスタ共通の情報、DB 単位の設定と DB 自体のコメント。
+- 復元の前後の比較は行の多重集合で、行の順の違いは見ない。
+- バイト列は解放時に消去しない。復元に失敗すると DB は空か無い状態で残る。
+- `scripts/secret-expose-list.txt` に `backup.rs` の 1 行を足した。人の承認は未。
+- #1400 への引き渡し: custom 形式のバイト列は `PGDMP` の印で走査が検査不能にする。走査には `backup_text` の出力と復元後のダンプを渡し、走査の道具は緩めない。
+- 参照実装での〔仮想〕の結果で、`SECR-24`・`SECR-6` の確定の範囲を広げない。受入基準の充足の判定は人が行う（`ACPT-7`・`CG-2`）。

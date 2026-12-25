@@ -76,6 +76,17 @@ console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentC
 同じ試験が、停止の前に `plain_dump()` を 1 回取り、`common/ops_registry.rs` の `scan_ops_dump`・`is_clean` で登録簿の全件の一致 0 件を判定する（3/8）。
 同じ試験は、そのダンプの表の行だけを `table_rows` で取り出し、`scan_tables` で KEK と DB パスワードの 0 件も判定する（4/8）。
 
+### 論理バックアップとリストア（TASK-510 5/8）
+
+`Database::backup_handle()`（起動の前に取る）の 3 つの口で、認証 DB の論理バックアップを取り、戻す。
+
+1. `backup()` が custom 形式のバイト列を返す。
+2. `backup_text(&bytes)` が同じ内容をプレーンの SQL にする（DB は変えない）。走査の面にはこれか、戻した後の `plain_dump()` を渡す。
+3. 接続プールを閉じてから `restore(&bytes)` を呼ぶ。認証 DB を捨てて作り直し、全部を戻す。
+
+バックアップはメモリだけで扱う。`restore` には同じ試験が取ったバイト列だけを渡し、使い捨ての DB でだけ使う
+（中の SQL がそのまま実行され、途中で失敗すると DB は空か無い状態で残る）。手順の試験は `adapter-pg` の `tests/backup_restore_pg.rs`。
+
 ## CI との関係
 
 CI の runner に DB は無い。Docker を使う試験は `#[ignore]` にして `make test` から分け（「ignored」と数えられ、

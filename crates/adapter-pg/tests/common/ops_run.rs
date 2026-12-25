@@ -2,13 +2,13 @@
 //! （TASK-510 2/8。SECR-6・SECR-24。試験専用）。
 //!
 //! 値は使う前に登録し、各段の最後に DB のハッシュや行で操作が起きたことを確かめる。SQL は固定の文字列と
-//! バインドだけで、`DROP DATABASE` はハーネスの使い捨ての DB にだけ流す。失敗の文言は固定の語だけ（SECR-23）。
+//! バインドだけ。復元は認証 DB を捨てて戻すので、ハーネスの使い捨ての DB にだけ流す。失敗の文言は固定の語だけ（SECR-23）。
 //! 参照実装・〔仮想〕の結果で、確定に数えない（ACPT-7・CG-2）。
 
 use std::time::{Duration, Instant, SystemTime};
 
 use super::issuance_stop::{
-    Route, pause, prepare, route_secrets, run_op, spawn_child, wait_backends_gone,
+    Route, prepare, route_secrets, run_op, spawn_child, wait_backends_gone,
 };
 use super::issuance_stop_run::StopSignal;
 use super::ops_registry::{OpsCollector, OpsRun, OpsStage};
@@ -23,10 +23,10 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_it_harness::fault::{DbFaultProxy, FaultTimeline};
 use fandhe_auth_it_harness::scan_registry::RegistryKind;
-use fandhe_auth_it_harness::{DatabaseEndpoint, EndpointHandle};
+use fandhe_auth_it_harness::{BackupHandle, DatabaseEndpoint, EndpointHandle};
 use fandhe_auth_secret::SecretString;
+use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::{Connection, PgConnection, PgPool};
 
 const WAIT: Duration = Duration::from_secs(30);
 /// 遮断中の呼び出しが諦めるまで（試験の値）。
@@ -150,61 +150,21 @@ async fn key_update(c: &mut OpsCollector, pool: &PgPool) {
     }
 }
 
-/// 他の DB へつなぎ、認証 DB への接続が無くなるまで待った専用の接続。
-async fn admin(ep: &DatabaseEndpoint) -> PgConnection {
-    // 以下と写しの SQL は DB 名を固定で書くので、接続先が違えば操作の前に止める。
-    assert!(ep.dbname == "postgres", "unexpected database name");
-    let mut conn = PgConnection::connect_with(&options(ep, "template1"))
-        .await
-        .expect("admin connect");
-    let start = Instant::now();
-    loop {
-        let n: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = 'postgres' AND backend_type = 'client backend'",
-        )
-        .fetch_one(&mut conn)
-        .await
-        .expect("session count");
-        if n == 0 {
-            return conn;
-        }
-        assert!(start.elapsed() < WAIT, "sessions remain");
-        pause(10).await;
-    }
-}
-
-async fn run_admin(conn: &mut PgConnection, sql: &'static str) {
-    sqlx::query(sql).execute(conn).await.expect("admin sql");
-}
-
-// TODO(TASK-510): DB の写しは復元の代用。#1399 のバックアップ・リストアの手順ができたら差し替える。
-/// 今の認証 DB の写しを作る。呼び出し元はプールを閉じておく。
-async fn take_snapshot(ep: &DatabaseEndpoint) {
-    let mut conn = admin(ep).await;
-    run_admin(&mut conn, "CREATE DATABASE ops_snapshot TEMPLATE postgres").await;
-    conn.close().await.expect("admin close");
-}
-
-/// 認証 DB を捨てて写しに差し替える。呼び出し元はプールを閉じておく。
-async fn rewind_to_snapshot(ep: &DatabaseEndpoint) {
-    let mut conn = admin(ep).await;
-    run_admin(&mut conn, "DROP DATABASE postgres WITH (FORCE)").await;
-    run_admin(&mut conn, "ALTER DATABASE ops_snapshot RENAME TO postgres").await;
-    conn.close().await.expect("admin close");
-}
-
 /// 復元を挟むのでプールを受け取り、つなぎ直したプールを返す。
-async fn restore(c: &mut OpsCollector, pool: PgPool, ep: &DatabaseEndpoint) -> PgPool {
+async fn restore(
+    c: &mut OpsCollector,
+    pool: PgPool,
+    ep: &DatabaseEndpoint,
+    backup: &BackupHandle,
+) -> PgPool {
     let stage = OpsStage::Restore;
     let kept = issue(c, &pool, stage, Route::Rotate).await;
-    pool.close().await;
-    take_snapshot(ep).await;
+    let archive = backup.backup().expect("backup");
 
-    let pool = connect(ep).await;
     let lost = issue(c, &pool, stage, Route::Rotate).await;
     assert_stored(&pool, Route::Rotate, &lost).await;
     pool.close().await;
-    rewind_to_snapshot(ep).await;
+    backup.restore(&archive).expect("restore");
 
     let pool = connect(ep).await;
     assert_stored(&pool, Route::Rotate, &kept).await;
@@ -310,7 +270,11 @@ async fn audit(c: &mut OpsCollector, pool: &PgPool) {
 }
 
 /// 起動済みのハーネスの DB に、発行・消費・失効の流れと 5 段を順に流す。接続は閉じて返る。
-pub async fn run_operations(handle: EndpointHandle, child_name: &str) -> OpsRun {
+pub async fn run_operations(
+    handle: EndpointHandle,
+    backup: &BackupHandle,
+    child_name: &str,
+) -> OpsRun {
     let ep = handle.get().expect("endpoint");
     let pool = connect(&ep).await;
     let mut c = OpsCollector::new(run_all(&pool).await.registry);
@@ -321,7 +285,7 @@ pub async fn run_operations(handle: EndpointHandle, child_name: &str) -> OpsRun 
     install_audit_schema(&pool).await.expect("audit schema");
 
     key_update(&mut c, &pool).await;
-    let pool = restore(&mut c, pool, &ep).await;
+    let pool = restore(&mut c, pool, &ep, backup).await;
     restart(&mut c, &pool, &ep, child_name).await;
     fault(&mut c, &pool, handle).await;
     audit(&mut c, &pool).await;
