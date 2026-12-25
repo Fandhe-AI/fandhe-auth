@@ -55,7 +55,7 @@ fn plg_16_five_cases_by_three_kinds() {
         // (1) 値が無い (2) userinfo だけ（署名で守られた値は無い）(3) 信頼の設定が無い
         // (4) 信頼して表にある (5) 表に無い
         // (2) の入力は (1) と同じ。署名で守られた値だけを渡すのは型と呼び出し元の契約で、読み出し側の確認は TASK-743。
-        // SAML の (4) が「不明」なのは #5408 までの暫定で、`PLG-16` の期待（対応表の値）とは違う。
+        // ここは OIDC のクレームの入口で、SAML の (4) も「不明」。SAML の対応づけは `saml_strength_tests`。
         let cases = [
             (trusted(), R::Absent, R::Absent),
             (trusted(), R::Absent, R::Absent),

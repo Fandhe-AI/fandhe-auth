@@ -806,6 +806,7 @@ pub use plugin_error::PluginError;
 mod oidc_strength;
 mod reauth;
 mod reauth_check;
+mod saml_strength;
 mod start;
 pub use reauth::ReauthRequirement;
 mod registration;
@@ -860,6 +861,8 @@ mod plugin_check_tests;
 mod reauth_check_tests;
 #[cfg(test)]
 mod reauth_tests;
+#[cfg(test)]
+mod saml_strength_tests;
 #[cfg(test)]
 mod secrecy_mutation_tests;
 #[cfg(test)]
