@@ -331,3 +331,7 @@ flow cases=34 diff=0 incomparable=0
 ## 3/6 運用の移管後も本体の repo に残るものの一覧（#5244）
 
 本文は 1 ファイルの予算（`context-budget.md`）のため分け、[`t719-remaining.md`](./t719-remaining.md) に置く。
+
+## 4/6 運用の実装の走査（#5245）
+
+本文は [`t719-remaining.md`](./t719-remaining.md) の末尾の節に置く。走査の範囲は `docs/rules/makefile/ops-impl-contract.md`。
