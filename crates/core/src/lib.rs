@@ -14,6 +14,7 @@
 //!   [`outbound_http`]（外向き通信の口の契約・誤りの型と接続ごとの宛先の許可リスト・接続に絞った口）・[`auth_event_sink`]（イベント・監査の送出のポート）・[`signing_alg`]（署名方式
 //!   〔ES256 既定・RS256 互換〕の型と登録の指定からの選択）・[`ui_safety`]（画面が守る安全条件の型。描画そのものは持たない。LIB-1）。
 //!   検証部の設定の型は crate 内の `jws_verify` に置く（仮称・人の確認待ち。TASK-353 1/8）。
+//! - [`attempt_gate`]: 組込み先の前段の試行の制限を問う口（trait 名以外は仮称・人の確認待ち。`HOST-26`。TASK-815 1/8）。
 //! - [`db_contract`]: 認証 DB の契約 trait の置き場。core の module とする案は 2026-12-01 に利用者から委任を受けた主エージェントの案で、
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
 //! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
@@ -42,11 +43,13 @@
 //! 認証 Cookie の属性を組み立てる部品は `session_cookie` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-1`・TASK-214 1/8）。Cookie の読み取りと同名重複の拒否も同じ module（`SESS-4`。TASK-214 3/8）。
 //! 接続の無効化に伴う失効の入口は `connection_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-10`・TASK-754 3/6）。
 //! 本人の停止に伴う失効の入口は `principal_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-11`・TASK-754 4/6）。
+//! セッションの一覧と個別失効で対象を指す不透明な識別子の生成は `session_handle` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-29`・`SESS-37`・TASK-231 2/8）。
 //! 本人のセッションの一覧に出してよい値の判定は `session_list_display` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`UISF-9`・TASK-774）。
 //! 本人のログアウトの判定の入口は `session_logout` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-27`・TASK-230 1/8）。
 //! 認証セッションの値の生成と保存用ハッシュは `session_value` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-213 2/8）。
 //! 高エントロピーの値を鍵なしの SHA-256 で保存する形は `keyless_hash` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 2/8）。
 //! 低エントロピーの値を HMAC-SHA-256 で保存する形は `low_entropy_hmac` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 3/8）。
+//! 墓標の台帳へ追記する入口は `ledger_append` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-68`・TASK-616 3/8）。
 
 #![forbid(unsafe_code)]
 
@@ -83,6 +86,7 @@ mod approval_confirmation;
 )]
 mod approval_exchange;
 pub mod approval_summary;
+pub mod attempt_gate;
 #[cfg_attr(
     not(test),
     expect(
@@ -191,6 +195,14 @@ mod keyless_hash;
     not(test),
     expect(
         dead_code,
+        reason = "crate-private until placement and publicity are decided by a human; callers land in TASK-616 6/8"
+    )
+)]
+mod ledger_append;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "crate-private until placement (LIB-15) is decided by a human; callers land in later TASK-379 steps"
     )
 )]
@@ -269,6 +281,14 @@ pub mod security_headers;
     )
 )]
 mod session_cookie;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers arrive in later TASK-231 steps"
+    )
+)]
+mod session_handle;
 #[cfg_attr(
     not(test),
     expect(

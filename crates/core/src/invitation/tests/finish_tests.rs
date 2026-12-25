@@ -26,7 +26,8 @@ use crate::invitation::finish::{
 };
 
 const STATE_EXP: i64 = 5_000;
-const INVITE_EXP: i64 = 10_000;
+/// 招待の期限は state の期限より手前に置く（招待の期限切れを、state が有効な時刻で試すため）。
+const INVITE_EXP: i64 = 4_000;
 
 fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
@@ -58,6 +59,7 @@ fn credential(v: u8) -> CredentialId {
 
 /// 1 回の開始の値。結び付けの照会の模擬を兼ねる。
 struct OpenedStart {
+    state: u8,
     binding: SecretString,
     invitation: SecretString,
     kind: RegistrationStateKind,
@@ -69,6 +71,7 @@ struct OpenedStart {
 impl OpenedStart {
     fn new() -> Self {
         Self {
+            state: 1,
             binding: runtime_value("b"),
             invitation: runtime_value("i"),
             kind: RegistrationStateKind::InviteRegistration,
@@ -106,6 +109,7 @@ impl RegistrationStateLookup for OpenedStart {
             BindingMatch::Mismatched
         };
         Ok(RegistrationStateRecord::Found(RegistrationStateView::new(
+            state_id(self.state),
             self.kind,
             self.use_state,
             binding,
@@ -139,6 +143,8 @@ struct MockStore {
     invitation: SecretString,
     binding: SecretString,
     fail: Option<StoreError>,
+    /// 招待の期限（UTC のミリ秒）。
+    invite_exp: i64,
     defect: Defect,
     rows: Mutex<MockRows>,
 }
@@ -149,6 +155,7 @@ impl MockStore {
             invitation: SecretString::new(start.invitation.expose()),
             binding: SecretString::new(start.binding.expose()),
             fail: None,
+            invite_exp: INVITE_EXP,
             defect: Defect::None,
             rows: Mutex::default(),
         }
@@ -190,7 +197,7 @@ impl MockStore {
         if rows.consumed || input.invitation().secret().expose() != self.invitation.expose() {
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
-        if now_ms >= INVITE_EXP {
+        if now_ms >= self.invite_exp {
             return Err(StoreError::Rejected(Rejection::Expired));
         }
         rows.consumed = true;
@@ -327,6 +334,42 @@ fn binding_rejections() {
     );
 }
 
+// LIFE-9: 別の開始の結び付けは、値が一致しても state が違えば拒否し、store を呼ばない。
+#[test]
+fn binding_of_another_start_is_refused() {
+    let mut other = OpenedStart::new();
+    other.state = 2;
+    let store = MockStore::for_start(&other);
+    // 要求の state は 1、照会が引くのは開始 2 の行。
+    let result =
+        bind_registration(state_id(1), other.presented_binding(), &other, 0).and_then(|bound| {
+            block_on(complete_registration(
+                &store,
+                other.presented_invitation(),
+                bound,
+                verified(state_id(1), credential(7)),
+                principal(9),
+                0,
+            ))
+        });
+    assert_eq!(
+        result.err(),
+        Some(binding_rejected(BindingRejectReason::Mismatched))
+    );
+    assert_eq!(other.lookups(), 1);
+    assert_eq!(store.redeems(), 0);
+    assert_eq!(store.written(), 0);
+    assert!(!store.rows.lock().unwrap().consumed);
+
+    // 種類・使用の状態より先に拒否する。
+    other.kind = RegistrationStateKind::AddCredential;
+    other.use_state = RegistrationStateUse::Consumed;
+    assert_eq!(
+        bind(&other, 0).err(),
+        Some(binding_rejected(BindingRejectReason::Mismatched))
+    );
+}
+
 // LIFE-8・AUDB-16: state の期限は exp の手前だけ有効。
 #[test]
 fn state_expiry_boundary() {
@@ -349,6 +392,63 @@ fn lookup_failure_is_not_a_rejection() {
         bind(&start, 0).err(),
         Some(RegisterFinishError::LookupFailed)
     );
+}
+
+/// `bound_at` で照合し、`now` で確定する。
+fn complete_at(
+    store: &MockStore,
+    start: &OpenedStart,
+    bound_at: i64,
+    now: i64,
+) -> Result<PrincipalId, RegisterFinishError> {
+    let bound = bind(start, bound_at).unwrap();
+    block_on(complete_registration(
+        store,
+        start.presented_invitation(),
+        bound,
+        verified(state_id(1), credential(7)),
+        principal(9),
+        now,
+    ))
+}
+
+/// 拒否で、store の操作が 0 回、招待が未消費のままであることを確かめる。
+fn assert_refused_before_store(bound_at: i64, now: i64, reason: RegisterFinishRejection) {
+    let start = OpenedStart::new();
+    let mut store = MockStore::for_start(&start);
+    // 招待は期限内にする。招待の期限切れで先に断られると、未消費の確かめが意味を持たない。
+    store.invite_exp = STATE_EXP + 1_000;
+    let error = complete_at(&store, &start, bound_at, now).err();
+    assert_eq!(error, Some(RegisterFinishError::Rejected(reason)));
+    assert_eq!(store.redeems(), 0);
+    assert_eq!(store.written(), 0);
+    let rows = store.rows.lock().unwrap();
+    assert!(!rows.consumed);
+    assert_eq!(rows.other_operations, 0);
+}
+
+// LIFE-8・AUDB-16: 期限内に照合した値でも、確定が state の期限以後なら拒否する。
+#[test]
+fn state_expiry_is_enforced_at_completion() {
+    let start = OpenedStart::new();
+    let mut store = MockStore::for_start(&start);
+    store.invite_exp = STATE_EXP + 1_000;
+    assert!(complete_at(&store, &start, 0, STATE_EXP - 1).is_ok());
+    assert!(store.is_one_complete_registration());
+
+    for now in [STATE_EXP, STATE_EXP + 1] {
+        let expired = RegisterFinishRejection::Binding(BindingRejectReason::Expired);
+        assert_refused_before_store(0, now, expired);
+    }
+}
+
+// 確定の時刻が照合の時刻より前に戻っていれば拒否する（厳しい側に倒した選択）。同じ時刻は受ける。
+#[test]
+fn clock_going_back_is_refused() {
+    let start = OpenedStart::new();
+    let store = MockStore::for_start(&start);
+    assert!(complete_at(&store, &start, 100, 100).is_ok());
+    assert_refused_before_store(100, 99, RegisterFinishRejection::ClockWentBack);
 }
 
 // LIFE-7: 照合した state と検証した state が違えば store を呼ばない。
@@ -393,7 +493,7 @@ fn invitation_rejections_leave_nothing() {
     assert_eq!(used.written(), before);
 }
 
-// AUDB-28・AUDB-30: 重複は分け、その他の失敗は畳まず、再試行しない。
+// AUDB-28・AUDB-30: 重複と保存先の失敗は分け、契約が返さないはずの拒否は Internal にし、再試行しない。
 #[test]
 fn store_errors_are_mapped_without_retry() {
     let cases = [
@@ -411,7 +511,27 @@ fn store_errors_are_mapped_without_retry() {
         ),
         (
             StoreError::Rejected(Rejection::Reused),
-            RegisterFinishError::Store(StoreError::Rejected(Rejection::Reused)),
+            RegisterFinishError::Internal,
+        ),
+        (
+            StoreError::Rejected(Rejection::CapacityReached),
+            RegisterFinishError::Internal,
+        ),
+        (
+            StoreError::Rejected(Rejection::AlreadyLinked),
+            RegisterFinishError::Internal,
+        ),
+        (
+            StoreError::Rejected(Rejection::LastLoginMethod),
+            RegisterFinishError::Internal,
+        ),
+        (
+            StoreError::Rejected(Rejection::Collision),
+            RegisterFinishError::Internal,
+        ),
+        (
+            StoreError::Rejected(Rejection::ActorNotAccepted),
+            RegisterFinishError::Internal,
         ),
     ];
     for (error, expected) in cases {
@@ -433,6 +553,7 @@ fn rejections_are_uniform() {
         RegisterFinishRejection::Binding(BindingRejectReason::Expired),
         RegisterFinishRejection::InvitationConsumed,
         RegisterFinishRejection::InvitationExpired,
+        RegisterFinishRejection::ClockWentBack,
     ];
     for rejection in rejections {
         assert!(rejection.fold() == rejections[0].fold());
@@ -447,8 +568,12 @@ fn rejections_are_uniform() {
     let start = OpenedStart::new();
     let bound = bind(&start, 0).unwrap();
     let done = verified(state_id(1), credential(7));
-    assert_eq!(format!("{bound:#?}"), "BoundRegistration");
-    assert_eq!(format!("{done:#?}"), "VerifiedRegistration");
+    for text in [format!("{bound:?}"), format!("{bound:#?}")] {
+        assert_eq!(text, "BoundRegistration");
+    }
+    for text in [format!("{done:?}"), format!("{done:#?}")] {
+        assert_eq!(text, "VerifiedRegistration");
+    }
 }
 
 // AUDB-6: 陰性対照。記録を落とす・書き込みが欠ける store では、成功の数え上げが合わない。

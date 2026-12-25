@@ -59,6 +59,37 @@ cargo +nightly fuzz run <対象> "$tmp/c" -- \
 
 事実の記録のみで、結果の判定はここに書かない（`ACPT-7`）。
 
+### 2026-12-25 の追記（拒否時の誤り種の検査を締めた後）
+
+`plugin_registry_register` の性質を変えた（#7362）。上の「対象と入力の定義」の表の誤りの種類の文は、記録した時点のもの。
+
+- 欠陥（方式・出所・版・重複）が 1 つの入力では、誤りの種類がその欠陥のものと一致する。
+- SAML には許可の組が無いため、出所の欠陥は登録できる方式のときだけ数える。SAML だけが欠陥なら、出所によらず `MethodNotRegistrable` だけを受ける。
+- 欠陥が 2 つ以上の入力では、満たされない条件の誤りの種類のどれかであることを確かめる。1 つに決めない理由は、検査の順が spec に無いため。
+  既存の試験は、`crates/core/tests/plugin_registry_negative.rs`・`plugin_registry.rs` の欠陥が複数の場合は誤りの種類を固定していないが、
+  `plugin_descriptor_check.rs` の 1 件（重複と版の 2 欠陥）は、現在の実装に合わせて版の誤り（`UnsupportedContractVersion`）を期待している。
+
+回し直しの条件と結果は次のとおり。
+
+- 実行したコード: コミット `82459646`（作業ツリーに未コミットの差分なし）
+- 日付（UTC）: 2026-12-25
+- `cargo +nightly --version`: cargo 1.102.0-nightly (f93c676e3 2026-11-15)
+- `cargo fuzz --version`: cargo-fuzz 0.13.2
+- 条件: 上の「実行の命令」と同じ（空の corpus から開始し、corpus・artifacts・ログはリポジトリの外の一時ディレクトリに受けて、終了後に消した）
+
+| 対象 | 指定 | 実行回数と秒数 | 終了コード | crash・timeout・OOM | artifacts の件数 |
+| --- | --- | --- | --- | --- | --- |
+| `plugin_registry_register` | 300 秒 | Done 8136336 runs in 301 second(s) | 0 | 0 件 | 0 件 |
+
+検査が失敗することの確認として、`crates/core` の `register` を一時的に変えて 60 秒ずつ回した（変更はコミットせず戻した）。
+
+| 変異 | 終了コード | 失敗した検査 |
+| --- | --- | --- |
+| 方式の検査と出所の検査の順を入れ替える | 非 0 | 欠陥が複数のときの検査 |
+| SAML だけが欠陥のときに `SubjectSourceNotAllowed` を返す | 非 0 | 欠陥が 1 つのときの検査 |
+
+事実の記録のみで、結果の判定はここに書かない（`ACPT-7`）。
+
 ## 限界
 
 - `ExternalAssertion` そのものは `VerificationScope` が crate 外から作れないため対象外で、単体試験が持つ。

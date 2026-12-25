@@ -13,6 +13,9 @@ use crate::db_contract::{
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod old_value_tests;
+
 /// 認証 Cookie を消去せよという呼び出し側への指示（`SESS-27`）。失効が成立したときだけ得られる。
 ///
 /// 消去の値の組み立ては `session_cookie`、応答に付ける実行は組込み先。

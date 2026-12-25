@@ -1,16 +1,15 @@
-//! 招待からの登録の完了の確定の段（仮称。`TASK-247` の 1/8。`LIFE-10`・`LIFE-11`・`AUDB-14`・`AUDB-53`）。
+//! 招待からの登録の完了の確定の段（仮称。`TASK-247` の 1/8。`LIFE-9`〜`LIFE-11`・`AUDB-14`・`AUDB-53`）。
 //!
-//! 役割: 結び付けの照合を通った値と、検証済みの credential の両方を要求し、招待の消費・本人の作成・最初の credential・
-//! 記録を契約の 1 操作（[`InvitationStore::redeem_invitation`]）で確定する。
-//!
-//! 境界: HTTP・Cookie・状態コード・認証セッションの発行は持たない（`LIB-1`）。時刻と本人 ID は引数で受ける。
+//! 役割: 結び付けの照合を通った値と検証済みの credential を要求し、招待の消費・本人の作成・最初の credential・記録を
+//! [`InvitationStore::redeem_invitation`] の 1 操作で確定する。HTTP・Cookie・セッションは持たない（`LIB-1`）。
 //! state の消費と WebAuthn の検証はここに無く、[`VerifiedRegistration`] の本番の生成箇所はまだ無い。
 //!
-//! 通知の記録: 渡すのは [`ChangeKind::PrincipalCreation`] の 1 件だけで、`LIFE-10` の `account_created` はまだ無い
-//! （この 1 件をそれと読むのは Claude の読みで人の確認待ち。満たしたと読まない。通知の記録は `TASK-254`・#2498）。
-//! 限界: state は呼び出し側の引数で照会に渡らない。[`RegistrationStateLookup`] がその state の行を引くこと
-//! （state と結び付けの対応）は型で縛れない（配線は `TASK-247` の 2/8・#1621）。
-//! `invitation` も `bound` とは独立の引数で、この state の開始に使った招待かは型でも本体の判定でも縛れない（配線は同じ 2/8）。
+//! 期限: state の期限は照合と確定の両方で確かめる（`LIFE-8`・`AUDB-16`。呼び出し側が渡す時刻で、store の操作の中ではない）。
+//! 確定の時刻が照合より前に戻る場合の拒否は spec の要求ではなく選択で、外への応答は期限切れと同じになる。
+//!
+//! 限界: `invitation` がこの state の開始に使った招待かは、型でも本体の判定でも縛れない（追跡は `TASK-247` の 2/8・#1621）。
+//! 再送に同じ本人を返す部分（`LIFE-11`）は未実装で、今の再送は拒否か `Duplicate` になる（`TASK-247` の 3/8・#1622）。
+//! `account_created` の通知の記録は無い（`TASK-254`・#2498）。失敗の写し方などは `docs/records/task-247-register-finish.md`。
 //! 名前・形は仮称で crate の外に出さない。この module があることは `LIFE-10` を満たしたことを意味しない（`ACPT-7`）。
 
 use core::fmt;
@@ -30,6 +29,10 @@ use crate::uniform_failure::UniformFailure;
 pub(crate) struct BoundRegistration {
     state: WebauthnStateId,
     binding: RegistrationBinding,
+    /// 照会が返した state の期限（UTC のミリ秒）。
+    expires_at_ms: i64,
+    /// 照合を通したときの時刻（UTC のミリ秒）。
+    bound_at_ms: i64,
     _mark: RegistrationBindingVerified,
 }
 
@@ -51,6 +54,8 @@ pub(crate) enum RegisterFinishRejection {
     InvitationConsumed,
     /// 招待の期限切れ。
     InvitationExpired,
+    /// 確定の時刻が照合の時刻より前。
+    ClockWentBack,
 }
 
 impl RegisterFinishRejection {
@@ -58,7 +63,9 @@ impl RegisterFinishRejection {
     pub(crate) const fn fold(self) -> UniformFailure {
         match self {
             Self::Binding(reason) => reason.fold(),
-            Self::InvitationConsumed | Self::InvitationExpired => UniformFailure::new(),
+            Self::InvitationConsumed | Self::InvitationExpired | Self::ClockWentBack => {
+                UniformFailure::new()
+            }
         }
     }
 }
@@ -74,7 +81,7 @@ pub(crate) enum RegisterFinishError {
     Store(StoreError),
     /// 結び付けの照会の失敗（`AVLB-22`）。
     LookupFailed,
-    /// 照合した state と検証した state が違う（呼び出し側の誤り）。
+    /// 照合した state と検証した state が違う（呼び出し側の誤り）か、契約が返さないはずの拒否。
     Internal,
 }
 
@@ -119,16 +126,19 @@ pub(crate) fn bind_registration(
             RegisterFinishRejection::Binding(BindingRejectReason::Missing),
         ));
     };
-    let mark = binding::RegistrationBinding::verify_reason(Some(binding.secret()), lookup, now_ms)
-        .map_err(|e| match e {
-            RegistrationBindingFailure::Rejected(reason) => {
-                RegisterFinishError::Rejected(RegisterFinishRejection::Binding(reason))
-            }
-            RegistrationBindingFailure::LookupFailed => RegisterFinishError::LookupFailed,
-        })?;
+    let (mark, expires_at_ms) =
+        binding::RegistrationBinding::verify_reason(&state, Some(binding.secret()), lookup, now_ms)
+            .map_err(|e| match e {
+                RegistrationBindingFailure::Rejected(reason) => {
+                    RegisterFinishError::Rejected(RegisterFinishRejection::Binding(reason))
+                }
+                RegistrationBindingFailure::LookupFailed => RegisterFinishError::LookupFailed,
+            })?;
     Ok(BoundRegistration {
         state,
         binding,
+        expires_at_ms,
+        bound_at_ms: now_ms,
         _mark: mark,
     })
 }
@@ -140,6 +150,8 @@ pub(crate) fn bind_registration(
 ///
 /// # Errors
 /// [`RegisterFinishError`]。state が食い違うときは store を呼ばず [`RegisterFinishError::Internal`]。
+/// `now_ms` が state の期限以後（ちょうども）か、照合の時刻より前なら、store を呼ばず
+/// [`RegisterFinishError::Rejected`]。
 pub(crate) async fn complete_registration<S: InvitationStore + ?Sized>(
     store: &S,
     invitation: PresentedInvitation,
@@ -150,6 +162,18 @@ pub(crate) async fn complete_registration<S: InvitationStore + ?Sized>(
 ) -> Result<PrincipalId, RegisterFinishError> {
     if bound.state != verified.state {
         return Err(RegisterFinishError::Internal);
+    }
+    // 照合の時刻より戻った時刻は、厳しい側に倒して受けない。
+    if now_ms < bound.bound_at_ms {
+        return Err(RegisterFinishError::Rejected(
+            RegisterFinishRejection::ClockWentBack,
+        ));
+    }
+    // AUDB-16: now < expires_at のときだけ有効。
+    if now_ms >= bound.expires_at_ms {
+        return Err(RegisterFinishError::Rejected(
+            RegisterFinishRejection::Binding(BindingRejectReason::Expired),
+        ));
     }
     let redemption = InvitationRedemption::new(
         invitation,
@@ -186,7 +210,8 @@ fn finish_error(error: StoreError) -> RegisterFinishError {
         | Rejection::CapacityReached
         | Rejection::AlreadyLinked
         | Rejection::LastLoginMethod
-        | Rejection::Collision => RegisterFinishError::Store(error),
+        | Rejection::Collision
+        | Rejection::ActorNotAccepted => RegisterFinishError::Internal,
     }
 }
 

@@ -39,7 +39,13 @@ const MIN_REASON_TYPES: usize = 5;
 const MIN_FORBIDDEN_PHRASES: usize = 20;
 const MIN_LITERALS: usize = 20;
 const MIN_DEBUG_IMPLS: usize = 7;
-const EXTRA_GUARDED: [&str; 2] = ["UniformFailure", "FailureMessageKey"];
+const EXTRA_GUARDED: [&str; 5] = [
+    "UniformFailure",
+    "FailureMessageKey",
+    "RegisterFinishRejection",
+    "RegisterFinishError",
+    "RegistrationBindingFailure",
+];
 // `UISF-4` が名指す内部の理由の形と、`PKEY-14` の監査の語（語の並び）。
 const FIXED_PHRASES: [&str; 3] = ["invalid rp origin", "login start", "state kind"];
 

@@ -6,6 +6,7 @@ use core::hash::{Hash, Hasher};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 
+use crate::db_contract::WebauthnStateId;
 use crate::invitation::InviteValueChecked as Checked;
 use crate::invitation::binding::{
     BindingMatch, BindingRejectReason, RegistrationBinding, RegistrationBindingError,
@@ -116,7 +117,7 @@ fn rec(
     u: RegistrationStateUse,
     b: BindingMatch,
 ) -> RegistrationStateRecord {
-    RegistrationStateRecord::Found(RegistrationStateView::new(kind, u, b, EXP))
+    RegistrationStateRecord::Found(RegistrationStateView::new(sid(), kind, u, b, EXP))
 }
 
 fn binding_reasons() -> Vec<BindingRejectReason> {
@@ -132,6 +133,10 @@ fn binding_reasons() -> Vec<BindingRejectReason> {
         case(ok.0, U::Consumed, ok.2, 1_000),
         case(ok.0, ok.1, ok.2, EXP),
     ]
+}
+
+fn sid() -> WebauthnStateId {
+    WebauthnStateId::new(vec![1]).unwrap()
 }
 
 struct MissingLookup;
@@ -198,7 +203,7 @@ fn uisf_31_public_entry_rejection_is_single_and_fixed() {
     for r in binding_reasons() {
         errs.push(InviteInvalid::from(r));
     }
-    let err = RegistrationBinding::verify(None, &MissingLookup, 1_000).unwrap_err();
+    let err = RegistrationBinding::verify(&sid(), None, &MissingLookup, 1_000).unwrap_err();
     let RegistrationBindingError::Invalid(e) = err else {
         panic!("Missing must be Invalid");
     };

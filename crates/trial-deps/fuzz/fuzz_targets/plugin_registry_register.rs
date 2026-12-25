@@ -2,7 +2,7 @@
 #![no_main]
 
 //! PLG-15・PLG-24・PLG-37: `PluginRegistry::register` に任意の記述子の列を渡し、受理の条件が模型と一致すること、
-//! 拒否したときに登録簿が変わらない（上書き 0・削除 0）ことを確かめる。
+//! 拒否したときに登録簿が変わらない（上書き 0・削除 0）ことを確かめる。欠陥が 1 つなら誤りの種類も一致させる。
 //!
 //! 模型の（方式, 出所）の組は `plugin_registry` の提案を写したもので、spec の値ではない。SAML の拒否は暫定
 //! （`D-2026-12-02-4` の (3)(d)）。登録の成功は Plugin の安全を意味しない（`PLG-22`）。
@@ -99,11 +99,31 @@ fn run(u: &mut Unstructured<'_>) -> Result<(), libfuzzer_sys::arbitrary::Error> 
                     registry.contains(&id) == !fresh,
                     "contains changed on rejection"
                 );
-                let explained = (e == PluginRegisterError::MethodNotRegistrable && !method_ok)
-                    || (e == PluginRegisterError::SubjectSourceNotAllowed && !pair_ok)
-                    || (e == PluginRegisterError::UnsupportedContractVersion && !version_ok)
-                    || (e == PluginRegisterError::DuplicatePluginId && !fresh);
-                assert!(explained, "error kind does not match an unmet condition");
+                // SAML には許可の組が無いので、出所の欠陥は登録できる方式のときだけ数える。
+                let defects: Vec<PluginRegisterError> = [
+                    (!method_ok, PluginRegisterError::MethodNotRegistrable),
+                    (
+                        method_ok && !pair_ok,
+                        PluginRegisterError::SubjectSourceNotAllowed,
+                    ),
+                    (!version_ok, PluginRegisterError::UnsupportedContractVersion),
+                    (!fresh, PluginRegisterError::DuplicatePluginId),
+                ]
+                .into_iter()
+                .filter_map(|(unmet, kind)| unmet.then_some(kind))
+                .collect();
+                if let [expected] = defects.as_slice() {
+                    assert!(
+                        e == *expected,
+                        "error kind differs from the single unmet condition"
+                    );
+                } else {
+                    // 検査の順は spec に無いので、欠陥が複数なら種類を 1 つに固定しない。
+                    assert!(
+                        defects.contains(&e),
+                        "error kind does not match an unmet condition"
+                    );
+                }
             }
         }
     }

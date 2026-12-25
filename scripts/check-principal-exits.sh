@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 公開 API の戻り値に内部の本人 ID が出ないことを走査する（TASK-791 1/4・CLM-42。関連 CLM-5・AAUD-42）。本体と任意の別 crate の横断の走査。
-# 規則: P0 番兵（欠けは 2）/ P1 公開の fn の戻り値 / P2 公開の欄・列挙子・別名・関連型・const／static / P3 PrincipalId が不透明でなくなる形 /
-# S1 保存した sub・sid の値の型を返す形。X1〜X3 は参考の件数。契約の本文: docs/rules/makefile/pid-exits-contract.md。
-# 境界（保存の契約の口）と型の起点・規則 ID・名前は〔提案〕（決めるのは人。ACPT-7）。引数・環境変数・除外の口は作らない（DPOL-30〜32）。
+# 内部の本人 ID と保存した sub・sid が、公開 API・ログ・イベント・エラーから出ないことを走査する（TASK-791・CLM-42。関連 CLM-5・AAUD-42）。
+# 規則: P0 番兵（欠けは 2）/ P1・P2・P3・S1 公開 API の戻り値・欄 / L1 ログ / D1 値の型の書式 / V1 イベント / E1 エラー / X1〜X5 参考。
+# 契約の本文（規則・境界・限界）: docs/rules/makefile/pid-exits-contract.md。呼び出し元: make pid-exits。
+# 規則 ID・名前・境界は〔提案〕（決めるのは人。ACPT-7）。引数・環境変数・除外の口は作らない（DPOL-30〜32）。
 # 型の名前による発見的な走査で、人のレビュー（TASK-83）の代わりにならず、CLM-42・AAUD-42 を確定にしない。
 # 出力は規則 ID・相対パス:行・識別子・件数だけ（ソースの行の中身・絶対パスは出さない）。毎回、先に自己試験を流す。
-# 字句の部品は check-core-calls.sh の judge.py を借りる。呼び出し元: make pid-exits。
+# 字句の部品は check-core-calls.sh の judge.py を借りる。
 # 終了コード: 0 合格 / 1 違反か自己試験の失敗 / 2 検査不能（読めない・項目の形を解けない・未分類の member・番兵の欠け・python3 3.11 未満）。
 set -euo pipefail
 unset CDPATH
@@ -32,9 +32,10 @@ PID = "PrincipalId"
 VALUE_SEEDS = ("PairwiseSub", "PairwiseSid", "ObtainedSub", "ObtainedSid")
 PID_FILE = "crates/core/src/db_contract/principal.rs"
 VALUE_FILE = "crates/core/src/db_contract/pairwise_id.rs"
+EVENT_FILE = "crates/core/src/auth_event_sink.rs"
 # P0 の番兵。改名・移動で走査が空振りしないためのもの。
 SENTINELS = ((PID_FILE, "struct", PID),) + tuple((VALUE_FILE, "struct", n) for n in VALUE_SEEDS) + (
-    (VALUE_FILE, "trait", "PairwiseIdStore"),)
+    (VALUE_FILE, "trait", "PairwiseIdStore"), (EVENT_FILE, "enum", "AuthEvent"), (EVENT_FILE, "trait", "AuthEventSink"))
 # 境界（保存の契約の口）。check-audit-ids.sh の境界と同じにする。
 BOUNDARY_FILES = ("crates/core/src/db_contract.rs", "crates/db-tests/src/contract.rs")
 BOUNDARY_DIRS = ("crates/core/src/db_contract/", "crates/db-tests/src/contract/")
@@ -43,6 +44,13 @@ PID_ATTRS = {"derive", "doc", "must_use"}
 PID_FNS = {"new", "as_bytes"}
 TEST_DIRS = ("tests/", "benches/", "examples/")
 OPEN, CLOSE = "([{", ")]}"
+# 保存した値そのものの型（書式で外へ出ないことを D1 で見る）。
+STORED = ("PairwiseSub", "PairwiseSid")
+LOG_MACROS = {"print", "println", "eprint", "eprintln", "dbg", "trace", "debug", "info", "warn", "error", "event",
+              "log", "span"}
+MSG_MACROS = {"panic", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne",
+              "unreachable", "todo", "unimplemented", "format"}
+CAPTURE = re.compile(r"\{([^\W\d]\w*)(?=\s*[:}])")
 
 
 def in_boundary(rel):
@@ -148,13 +156,17 @@ def ids(t, i, end):
     return [x[1] for x in t[i:end] if x[0] == "id"]
 
 
-def ret_ids(t, i, end, self_ids):
-    """戻り値・欄の型の識別子。`Self`（後ろに `::` が無いもの）は impl の型に読み替える。"""
+def ret_ids(t, i, end, self_ids, core=False):
+    """戻り値・欄の型の識別子。`Self`（後ろに `::` が無いもの）は impl の型に読み替える。
+    core=True はパスの区切り（後ろに `::` があるもの）と `mut` を除く。"""
     out = []
     for j in range(i, end):
         if t[j][0] != "id":
             continue
-        if t[j][1] == "Self" and self_ids is not None and not (isp(t, j + 1, ":") and isp(t, j + 2, ":")):
+        path = isp(t, j + 1, ":") and isp(t, j + 2, ":")
+        if core and (path or t[j][1] == "mut"):
+            continue
+        if t[j][1] == "Self" and self_ids is not None and not path:
             out.extend(self_ids)
         else:
             out.append(t[j][1])
@@ -269,10 +281,11 @@ def walk(t, i, end, ctx, out):
             if not isp(t, j, "("):
                 raise Insp("fn-form")
             pend = close(t, j)
-            params, ret, k = ids(t, j + 1, pend), [], pend + 1
+            params, ret, core, k = ids(t, j + 1, pend), [], [], pend + 1
             if isp(t, k, "-") and isp(t, k + 1, ">"):
                 e = until(t, k + 2, end, "{;", where=True)
-                ret, k = ret_ids(t, k + 2, e, ctx["self_ids"]), e
+                ret, core = ret_ids(t, k + 2, e, ctx["self_ids"]), ret_ids(t, k + 2, e, ctx["self_ids"], True)
+                k = e
             while k < end and not (isp(t, k, "{") or isp(t, k, ";")):
                 if not isid(t, k, "where") and k == pend + 1:
                     raise Insp("fn-form")
@@ -281,7 +294,7 @@ def walk(t, i, end, ctx, out):
                 raise Insp("fn-form")
             public = vis == "pub" or (kind == "trait" and ctx["pubtrait"]) or (kind == "impl" and ctx["trait"] is not None)
             out["fns"].append(dict(
-                line=line, name=name, ret=ret, params=params, public=public, kind=kind,
+                line=line, name=name, ret=ret, core=core, params=params, public=public, kind=kind,
                 owner=ctx["self_name"], trait=ctx["trait"], vis=vis))
             i = close(t, k) + 1 if isp(t, k, "{") else k + 1
         elif word in ("struct", "enum") or (word == "union" and isid(t, i + 1)):
@@ -431,10 +444,192 @@ def impl_headers(t):
     return out
 
 
+# ---- ログ・イベント・エラー用の抽出（fn の本体も見るので、位置によらず語の並びから拾う） ----
+def refs(t, i, end):
+    """[i, end) の (識別子と書式文字列の取り込み名, `.名前(` で呼ぶ名前)。"""
+    names, calls = set(), set()
+    for j in range(i, end):
+        if t[j][0] == "id":
+            names.add(t[j][1])
+            if isp(t, j - 1, ".") and isp(t, j + 1, "("):
+                calls.add(t[j][1])
+        elif t[j][0] == "str":
+            names.update(CAPTURE.findall(t[j][1].replace("{{", "")))
+    return names, calls
+
+
+def item_impls(t):
+    """項目の `impl`（型の位置の `impl Trait` は除く）の本体の範囲・型の識別子・trait 名。"""
+    out = []
+    for i in range(len(t)):
+        if not isid(t, i, "impl"):
+            continue
+        if not (i == 0 or (t[i - 1][0] == "p" and t[i - 1][1] in "{};]")
+                or isid(t, i - 1, "unsafe") or isid(t, i - 1, "default")):
+            continue
+        j = i + 1
+        if isp(t, j, "<"):
+            j = angle(t, j) + 1
+        body = until(t, j, len(t), "{")
+        if not isp(t, body, "{"):
+            raise Insp("impl-form")
+        head, at, k = body, None, j
+        while k < body:
+            if isp(t, k, "<"):
+                k = angle(t, k)
+            elif t[k][0] == "p" and t[k][1] in OPEN:
+                k = close(t, k)
+            elif isid(t, k, "where"):
+                head = k
+                break
+            elif isid(t, k, "for") and not isp(t, k + 1, "<"):
+                at = k
+            k += 1
+        path = ids(t, j, until(t, j, at, "<(")) if at is not None else []
+        out.append(dict(start=body, end=close(t, body), line=t[i][2], trait=path[-1] if path else None,
+                        self_ids=ids(t, j if at is None else at + 1, head)))
+    return out
+
+
+def innermost(ranges, pos):
+    found = None
+    for r in ranges:
+        if r["start"] < pos < r["end"] and (found is None or r["start"] > found["start"]):
+            found = r
+    return found
+
+
+def lone_colon(t, i, end):
+    """[i, end) の括弧の外の単独の `:` の位置。無ければ None（構造体パターンの中の `:` を型注記と取らない）。"""
+    k = i
+    while k < end:
+        if t[k][0] == "p" and t[k][1] in OPEN:
+            k = close(t, k)
+        elif isp(t, k, ":") and not isp(t, k - 1, ":") and not isp(t, k + 1, ":"):
+            return k
+        k += 1
+    return None
+
+
+def lets(t, i, end):
+    """本体の `let` を (束縛の名前, 型注記と右辺の識別子, 右辺で呼ぶ名前) にする。"""
+    out = []
+    for j in range(i, end):
+        if not isid(t, j, "let"):
+            continue
+        eq = until(t, j + 1, end, "=;")
+        if not isp(t, eq, "="):
+            continue
+        found = lone_colon(t, j + 1, eq)
+        colon = eq if found is None else found
+        # `if let`・`while let` の右辺は本体の `{` の手前まで。
+        head = isid(t, j - 1, "if") or isid(t, j - 1, "while") or isp(t, j - 1, "&")
+        k = eq + 1
+        while k < end and not (t[k][0] == "p" and (t[k][1] in ";)]}" or (head and t[k][1] == "{"))):
+            k = close(t, k) + 1 if t[k][0] == "p" and t[k][1] in OPEN else k + 1
+        bound = {x for x in ids(t, j + 1, colon) if x not in ("mut", "ref") and not x[0].isupper()}
+        names, calls = refs(t, eq + 1, k)
+        out.append((bound, names | set(ids(t, colon, eq)), calls))
+    return out
+
+
+def fn_scopes(t, impls):
+    """本体を持つ `fn`（入れ子も）の範囲・引数・`let`・`self` の型の識別子。"""
+    out = []
+    for i in range(len(t)):
+        if not (isid(t, i, "fn") and isid(t, i + 1)):
+            continue
+        j = i + 2
+        if isp(t, j, "<"):
+            j = angle(t, j) + 1
+        if not isp(t, j, "("):
+            continue
+        pend = close(t, j)
+        body = until(t, pend + 1, len(t), "{;")
+        if not isp(t, body, "{"):
+            continue
+        params, receiver, impl = [], False, innermost(impls, i)
+        for a, b in split_commas(t, j + 1, pend):
+            colon = lone_colon(t, a, b)
+            if colon is None:
+                receiver = receiver or "self" in ids(t, a, b)
+                continue
+            params.append(({x for x in ids(t, a, colon) if x not in ("mut", "ref") and not x[0].isupper()},
+                            set(ret_ids(t, colon + 1, b, impl["self_ids"] if impl else None))))
+        end = close(t, body)
+        out.append(dict(start=body, end=end, params=params, lets=lets(t, body + 1, end),
+                        self_ids=set(impl["self_ids"]) if impl and receiver else set()))
+    return out
+
+
+def macro_calls(t, scopes):
+    """マクロの呼び出しと `Err(…)` の (名前, 行, 引数の識別子, 呼ぶ名前, 囲む fn の番号)。"""
+    out = []
+    for i in range(len(t)):
+        if t[i][0] != "id":
+            continue
+        if isp(t, i + 1, "!") and i + 2 < len(t) and t[i + 2][0] == "p" and t[i + 2][1] in OPEN:
+            name, at = t[i][1], i + 2
+        elif t[i][1] == "Err" and isp(t, i + 1, "("):
+            name, at = "Err", i + 1
+        else:
+            continue
+        inner = innermost(scopes, i)
+        names, calls = refs(t, at + 1, close(t, at))
+        out.append(dict(name=name, line=t[i][2], ids=names, calls=calls,
+                        scope=None if inner is None else scopes.index(inner)))
+    return out
+
+
+def log_aliases(t):
+    """`use tracing::info as x` のような、ログ系マクロの別名。"""
+    out = set()
+    for i in range(len(t)):
+        if isid(t, i, "use") and not isp(t, i + 1, "<"):
+            out.update(a for p, a, glob, _ in judge.parse_use(t, i + 1)[0]
+                        if not glob and p[0] in ("tracing", "log") and a != p[-1])
+    return out
+
+
+def result_errors(t, impls):
+    """`Result<_, E>` の E の位置の (行, 識別子)。引数が 1 つの別名は対象外。"""
+    out = []
+    for i in range(len(t)):
+        if not isid(t, i, "Result"):
+            continue
+        j = i + 3 if isp(t, i + 1, ":") and isp(t, i + 2, ":") else i + 1
+        if not isp(t, j, "<"):
+            continue
+        parts = split_commas(t, j + 1, angle(t, j))
+        if len(parts) == 2:
+            impl = innermost(impls, i)
+            out.append((t[i][2], ret_ids(t, parts[1][0], parts[1][1], impl["self_ids"] if impl else None)))
+    return out
+
+
+def debug_self(t, impls, scopes):
+    """`Debug` の実装の `fn` の本体に `self` が現れる (行, 型の識別子)。"""
+    out = []
+    for r in impls:
+        if r["trait"] != "Debug":
+            continue
+        for f in scopes:
+            if r["start"] < f["start"] < r["end"] and "self" in refs(t, f["start"], f["end"])[0]:
+                out.append((r["line"], r["self_ids"]))
+                break
+    return out
+
+
 def parse_file(toks):
     out = dict(fns=[], types=[], aliases=[], values=[], traits=[], impls=[], defaults=[])
     walk(toks, 0, len(toks), dict(kind="mod", pubtrait=False, self_ids=None, self_name=None, trait=None), out)
     out["impls"] = impl_headers(toks)
+    impls = item_impls(toks)
+    out["scopes"] = fn_scopes(toks, impls)
+    out["macros"] = macro_calls(toks, out["scopes"])
+    out["log_aliases"] = log_aliases(toks)
+    out["errors"] = result_errors(toks, impls)
+    out["debug_self"] = debug_self(toks, impls, out["scopes"])
     return out
 
 
@@ -511,15 +706,7 @@ def judge_rules(parsed, pid_set, val_set, aliases):
         for d in items["types"]:
             if d["name"] != PID:
                 continue
-            where = "%s:%d" % (rel, d["line"])
-            viol.extend("P3 %s pub-field %s.%s" % (where, PID, f[1]) for f in d["fields"] if f[0])
-            for vals in d["attrs"]:
-                head = vals[0] if vals else "?"
-                if head not in PID_ATTRS:
-                    viol.append("P3 %s attribute %s" % (where, head))
-                elif head == "derive":
-                    viol.extend("P3 %s derive %s" % (where, x) for x in vals[1:]
-                                if re.fullmatch(r"\w+", x) and x not in PID_DERIVES)
+            viol.extend(opaque_breaks("P3", rel, d))
         for trait, self_ids, line, trait_name in items["impls"]:
             name = next((x for x in trait if x in ("From", "TryFrom")), None)
             if name and aliases.intersection(trait[trait.index(name) + 1:]):
@@ -532,6 +719,126 @@ def judge_rules(parsed, pid_set, val_set, aliases):
         viol.extend("P3 %s:%d pub-%s %s::%s" % (rel, v["line"], v["what"], PID, v["name"]) for v in items["values"]
                     if v.get("owner") in aliases and v["vis"] == "pub")
     return viol, x1, x2
+
+
+def opaque_breaks(rule, rel, d):
+    """型の定義が不透明でなくなる形（可視性を付けた欄・許していない属性と derive）。"""
+    where = "%s %s:%d" % (rule, rel, d["line"])
+    out = ["%s pub-field %s.%s" % (where, d["name"], f[1]) for f in d["fields"] if f[0]]
+    for vals in d["attrs"]:
+        head = vals[0] if vals else "?"
+        if head not in PID_ATTRS:
+            out.append("%s attribute %s" % (where, head))
+        elif head == "derive":
+            out.extend("%s derive %s" % (where, x) for x in vals[1:]
+                        if re.fullmatch(r"\w+", x) and x not in PID_DERIVES)
+    return out
+
+
+def value_methods(parsed, roots):
+    """`self` を受け、本人 ID か保存した値（と `Option`）だけを返す fn の名前。"""
+    return {f["name"] for items in parsed.values() for f in items["fns"]
+            if "self" in f["params"] and roots.intersection(f["core"]) and set(f["core"]) <= roots | {"Option"}}
+
+
+def tainted(scope, types, methods):
+    """fn の中で本人 ID か保存した値を持つ束縛の名前。`let` を増えなくなるまでたどる。"""
+    found = set()
+    for names, type_ids in scope["params"]:
+        if types & type_ids:
+            found |= names
+    if types & scope["self_ids"]:
+        found.add("self")
+    while True:
+        add = set()
+        for bound, names, calls in scope["lets"]:
+            if names & (found | types) or calls & methods:
+                add |= bound
+        if add <= found:
+            return found
+        found |= add
+
+
+def judge_logs(parsed, types, methods):
+    """L1。戻り値は (違反, 参考 X4 = ログ系マクロの総数)。"""
+    viol, total = [], 0
+    alias = set().union(*(items["log_aliases"] for items in parsed.values())) if parsed else set()
+    for rel, items in sorted(parsed.items()):
+        for m in items["macros"]:
+            if not (m["name"] in LOG_MACROS or m["name"].endswith("_span") or m["name"] in alias):
+                continue
+            total += 1
+            bound = set() if m["scope"] is None else tainted(items["scopes"][m["scope"]], types, methods)
+            hit = sorted(m["ids"] & (types | bound)) or sorted(m["calls"] & methods)
+            if hit:
+                viol.append("L1 %s:%d %s! (%s)" % (rel, m["line"], m["name"], hit[0]))
+    return viol, total
+
+
+def judge_values(parsed, aliases):
+    """D1。保存した値の型の形、保存した値とそれを持つ起点の型の実装、本人 ID を含めた `Debug` の中身。"""
+    viol = []
+    for rel, items in sorted(parsed.items()):
+        for d in items["types"]:
+            if d["name"] in STORED:
+                viol.extend(opaque_breaks("D1", rel, d))
+        for _, self_ids, line, trait_name in items["impls"]:
+            name = first(self_ids, VALUE_SEEDS)
+            if name and trait_name != "Debug":
+                viol.append("D1 %s:%d impl %s for %s" % (rel, line, trait_name, name))
+        for line, self_ids in items["debug_self"]:
+            name = first(self_ids, aliases.union(VALUE_SEEDS))
+            if name:
+                viol.append("D1 %s:%d debug-reads-self %s" % (rel, line, name))
+    return viol
+
+
+def judge_events(parsed, types):
+    """V1。`AuthEvent` の欄と、送出の口（`…Sink`・`…NoticePort` の trait）の引数。"""
+    viol = []
+    for rel, items in sorted(parsed.items()):
+        for d in items["types"]:
+            if d["name"] == "AuthEvent" and d["kind"] == "enum":
+                for _, name, type_ids, line in d["fields"]:
+                    hit = first(type_ids, types)
+                    if hit:
+                        viol.append("V1 %s:%d AuthEvent::%s (%s)" % (rel, line, name, hit))
+        for f in items["fns"]:
+            if f["kind"] == "trait" and f["owner"].endswith(("Sink", "NoticePort")):
+                hit = first(f["params"], types)
+                if hit:
+                    viol.append("V1 %s:%d %s::%s (%s)" % (rel, f["line"], f["owner"], f["name"], hit))
+    return viol
+
+
+def judge_errors(parsed, types):
+    """E1。エラーの型（`Result` の E の位置と `impl Error for`）が本人 ID か保存した値を持つ形。"""
+    viol = []
+    for rel, items in sorted(parsed.items()):
+        for line, type_ids in items["errors"]:
+            hit = first(type_ids, types)
+            if hit:
+                viol.append("E1 %s:%d Result-error (%s)" % (rel, line, hit))
+        for _, self_ids, line, trait_name in items["impls"]:
+            hit = first(self_ids, types)
+            if hit and trait_name == "Error":
+                viol.append("E1 %s:%d impl Error (%s)" % (rel, line, hit))
+    return viol
+
+
+def count_messages(parsed, roots, methods):
+    """X5。メッセージを作るマクロと `Err(…)` に、値の引数名か値を返す呼び出しが直接現れる件数。"""
+    total = 0
+    for items in parsed.values():
+        for m in items["macros"]:
+            if m["name"] in MSG_MACROS or m["name"] == "Err":
+                names = set()
+                if m["scope"] is not None:
+                    for bound, type_ids in items["scopes"][m["scope"]]["params"]:
+                        if roots & type_ids:
+                            names |= bound
+                total += bool(m["ids"] & names or m["calls"] & methods)
+    return total
 
 
 # ---- 範囲の確定 ----
@@ -591,7 +898,8 @@ def parse_into(dest, rel, toks, err):
 
 def scan_tree(members, texts, prod_dirs, test_dirs):
     """texts: リポジトリ相対パス -> 本文（*.rs と Cargo.toml）。戻り値は結果の辞書。"""
-    res = dict(viol=[], err=[], x1=Counter(), x2=0, x3=Counter(), x3_unread=0, pid=set(), val=set(), files=0)
+    res = dict(viol=[], err=[], x1=Counter(), x2=0, x3=Counter(), x3_unread=0, x4=0, x5=0, pid=set(), val=set(),
+                files=0)
     err = res["err"]
     if (not isinstance(members, list) or not members
             or not all(isinstance(m, str) and re.fullmatch(r"crates/[A-Za-z0-9_-]+", m) for m in members)):
@@ -634,7 +942,15 @@ def scan_tree(members, texts, prod_dirs, test_dirs):
         if not have:
             err.append("P0 sentinel: %s lacks %s %s in the production range" % (path, kind, name))
     res["pid"], res["val"] = closure([PID], parsed), closure(VALUE_SEEDS, parsed)
-    res["viol"], res["x1"], res["x2"] = judge_rules(parsed, res["pid"], res["val"], pid_aliases(parsed))
+    aliases = pid_aliases(parsed)
+    res["viol"], res["x1"], res["x2"] = judge_rules(parsed, res["pid"], res["val"], aliases)
+    roots = aliases.union(VALUE_SEEDS)
+    types = res["pid"] | res["val"] | roots
+    methods = value_methods(parsed, roots)
+    logs, res["x4"] = judge_logs(parsed, types, methods)
+    for found in (logs, judge_values(parsed, aliases), judge_events(parsed, types), judge_errors(parsed, types)):
+        res["viol"].extend(found)
+    res["x5"] = count_messages(parsed, roots, methods)
     if tests:
         both = dict(parsed, **tests)
         pid_set, val_set = closure([PID], both), closure(VALUE_SEEDS, both)
@@ -664,15 +980,20 @@ pub struct ObtainedSub { sub: PairwiseSub }
 pub struct ObtainedSid { sid: PairwiseSid }
 pub trait PairwiseIdStore { fn get(&self, p: &PrincipalId) -> impl Future<Output = Result<ObtainedSub, E>> + Send; }
 """
+GOOD_EVENT = """#[non_exhaustive]
+pub enum AuthEvent { Rejected {} }
+pub trait AuthEventSink { fn record(&self, ev: AuthEvent) -> impl Future<Output = Result<(), SinkError>> + Send; }
+"""
 MF = "[package]\nname = \"x\"\n"
 
 
 def selftest():
     bad = []
 
-    def tree(other="", pid=GOOD_PID, value=GOOD_VALUE, extra=None, members=None, contract_extra=""):
+    def tree(other="", pid=GOOD_PID, value=GOOD_VALUE, extra=None, members=None, contract_extra="", event=GOOD_EVENT):
         t = {
-            "crates/core/Cargo.toml": MF, "crates/core/src/lib.rs": "mod db_contract;\n" + other,
+            "crates/core/Cargo.toml": MF,
+            "crates/core/src/lib.rs": "mod db_contract;\nmod auth_event_sink;\n" + other, EVENT_FILE: event,
             "crates/core/src/db_contract.rs": "mod principal;\nmod pairwise_id;\n" + contract_extra,
             PID_FILE: pid, VALUE_FILE: value,
         }
@@ -782,11 +1103,127 @@ def selftest():
         ("path-no-bang", dict(other="a::b {}")),
         ("lib-path", dict(extra={"crates/core/Cargo.toml": MF + "[lib]\npath = \"src/lib.rs\"\n"})),
         ("binary-target", dict(extra={"crates/core/src/main.rs": ""})),
+        ("bin-target", dict(extra={"crates/core/Cargo.toml": MF + "[[bin]]\nname = \"b\"\npath = \"src/lib.rs\"\n"})),
         ("not-a-workspace-member", dict(extra={"crates/web/Cargo.toml": MF})),
         ("outside-members", dict(extra={"crates/web/src/lib.rs": ""})),
+        ("sentinel-event", dict(event=GOOD_EVENT.replace("enum AuthEvent {", "enum Other {"))),
+        ("sentinel-sink", dict(event=GOOD_EVENT.replace("trait AuthEventSink", "trait Other"))),
     ):
         if rules(**kw) != ["insp"]:
             bad.append("cannot-inspect " + name)
+    bad.extend(selftest_exits(rules))
+    if tree(other='fn f() { println!("x"); }')["x4"] != 1:
+        bad.append("reference x4")
+    named = ('fn f(p: &PrincipalId) -> Result<(), E> { Err(E::new(p)) }\n'
+              'fn g(h: &Held) { panic!("{:?}", h.principal()); }')
+    if tree(other=named)["x5"] != 2:
+        bad.append("reference x5")
+    return bad
+
+
+def selftest_exits(rules):
+    """L1・D1・V1・E1 の陽性・陰性対照。各経路で本人 ID と保存した値の両方を入れる。"""
+    bad = []
+    pid, sub = "p: &PrincipalId", "s: &PairwiseSub"
+    wrap = "pub(crate) struct W { p: PrincipalId }\n"
+    logs = {
+        "direct-pid": 'fn f(%s) { println!("{:?}", p); }' % pid,
+        "direct-sub": 'fn f(%s) { eprintln!("{}", s.as_str()); }' % sub,
+        "capture-pid": 'fn f(%s) { dbg!(0); info!("who {p:?}"); }' % pid,
+        "capture-sub": 'fn f(%s) { debug!("{s:?}"); }' % sub,
+        # 名前と `}`・`:` の間の空白（escape で書いた形を含む）は rustc が受け付ける。
+        "capture-space-pid": 'fn f(%s) { println!("{p }"); }' % pid,
+        "capture-space-sub": 'fn f(%s) { debug!("{s :?}"); }' % sub,
+        "capture-space-escape": 'fn f(%s) { info!("{p\\t}"); }' % pid,
+        "let-pid": 'fn f(%s) { let a = p; let b = a.as_bytes(); print!("{:?}", b); }' % pid,
+        "let-sub": 'fn f(%s) { if let Some(v) = Some(s.as_str()) { trace!("{v}"); } }' % sub,
+        "let-struct": 'fn f(%s) { let a = H { x: p }; warn!("{:?}", a.x); }' % pid,
+        "field-name": 'fn f(%s) { tracing::warn!(who = ?p); }' % pid,
+        "method-pid": 'fn f(h: &H) { log::info!("{:?}", h.principal()); }',
+        "method-sub": 'fn f(o: &H) { error!("{:?}", o.sub()); }\nstruct O; impl O { fn sub(&self) -> &PairwiseSub { g() } }',
+        "self": wrap + 'impl W { fn f(&self) { info!("{:?}", self.p); } }',
+        "alias-macro": 'use tracing::info as note;\nfn f(%s) { note!("{p:?}"); }' % pid,
+        "span": 'fn f(%s) { let _s = tracing::info_span!("x", s = s.as_str()); }' % sub,
+        "type-name": 'fn f() { println!("{:?}", PrincipalId::new(g())); }',
+        # 構造体パターンの改名束縛（中の `:` は型注記ではない）。
+        "let-pattern-pid": 'fn f(%s) { let H { x: id } = H { x: p }; println!("{id}"); }' % pid,
+        "let-pattern-sub": 'fn f(%s) { if let H { y: G { x: v } } = g(s) { trace!("{v}"); } }' % sub,
+        "param-pattern-pid": 'fn f(H { x: id }: &PrincipalId) { println!("{id}"); }',
+        "param-pattern-sub": 'fn f(H { y: G { x: v, z: _ } }: &PairwiseSub) { debug!("{v}"); }',
+    }
+    held = "struct O; impl O { fn who(%s) -> %s { g() } }\nfn f(h: &H) { println!(\"{:?}\", h.who()); }"
+    logs.update({
+        "method-path": held % ("&self", "&crate::db_contract::PrincipalId"),
+        "method-mut": held % ("&mut self", "&mut PrincipalId"),
+        "self-param": wrap + 'impl W { fn f(o: &Self) { println!("{:?}", o.p) } }',
+        "self-typed": wrap + 'impl W { fn f(self: &Self) { println!("{:?}", self.p) } }',
+    })
+    for name, src in logs.items():
+        got = rules(other=src)
+        if "L1" not in got or set(got) - {"L1"}:
+            bad.append("positive log-" + name)
+    if rules(contract_extra='fn f(%s) { println!("{p:?}"); }' % pid) != ["L1"]:
+        bad.append("positive log-boundary")
+    debug = GOOD_PID.replace('f.write_str("x")', 'f.debug_tuple("P").field(&self.0).finish()')
+    value_debug = GOOD_VALUE + ('impl fmt::Debug for %s { fn fmt(&self, f: &mut F) -> fmt::Result '
+                                '{ f.write_str(&self.0) } }')
+    for name, kw in (
+        ("derive-debug", dict(value=GOOD_VALUE.replace("pub struct PairwiseSub", "#[derive(Debug)]\npub struct PairwiseSub"))),
+        ("derive-serialize", dict(value=GOOD_VALUE.replace("pub struct PairwiseSid", "#[derive(Serialize)]\npub struct PairwiseSid"))),
+        ("display", dict(value=GOOD_VALUE + "impl fmt::Display for PairwiseSub {}")),
+        ("open-field", dict(value=GOOD_VALUE.replace("PairwiseSid(String)", "PairwiseSid(pub String)"))),
+        ("debug-pid", dict(pid=debug)),
+        ("debug-sub", dict(value=value_debug % "PairwiseSub")),
+        ("debug-sid", dict(value=value_debug % "PairwiseSid")),
+        ("display-obtained-sub", dict(value=GOOD_VALUE + "impl fmt::Display for ObtainedSub { fn fmt(&self, f: &mut F) "
+                                      "-> fmt::Result { f.write_str(self.sub.as_str()) } }")),
+        ("display-obtained-sid", dict(value=GOOD_VALUE + "impl fmt::Display for ObtainedSid {}")),
+        ("debug-obtained-sub", dict(value=value_debug % "ObtainedSub")),
+        ("debug-obtained-sid", dict(value=value_debug % "ObtainedSid")),
+    ):
+        if rules(**kw) != ["D1"]:
+            bad.append("positive value-" + name)
+    derived = GOOD_VALUE.replace("pub struct Obtained", "#[derive(Debug, Clone, PartialEq, Eq)]\npub struct Obtained")
+    if rules(value=derived) != []:
+        bad.append("negative value-obtained-derive")
+    base = "pub enum AuthEvent { Rejected {} }"
+    sink = GOOD_EVENT + "pub(crate) trait ClockNoticePort { fn send(&self, %s); }"
+    for name, event in (
+        ("variant-pid", GOOD_EVENT.replace(base, "pub enum AuthEvent { Rejected { p: PrincipalId } }")),
+        ("variant-sub", GOOD_EVENT.replace(base, "pub enum AuthEvent { Rejected(Option<PairwiseSub>) }")),
+        ("variant-wrapped", GOOD_EVENT.replace(base, wrap + "pub enum AuthEvent { Rejected { d: W } }")),
+        ("sink-pid", GOOD_EVENT.replace("ev: AuthEvent", "ev: AuthEvent, p: PrincipalId")),
+        ("sink-sub", sink % sub),
+        ("sink-other", sink % pid),
+        ("sink-suffix", GOOD_EVENT + "trait AuditSink { fn put(&self, s: PairwiseSub); }"),
+    ):
+        if "V1" not in rules(event=event) or set(rules(event=event)) - {"V1", "P1", "P2", "S1"}:
+            bad.append("positive event-" + name)
+    for name, kw in (
+        ("field-pid", dict(other="struct Oops { p: PrincipalId }\nfn f() -> Result<u8, Oops> { g() }")),
+        ("field-sub", dict(other="pub(crate) enum Fail { A(PairwiseSub) }\nfn f() -> Result<(), Fail> { g() }")),
+        ("direct-sid", dict(other="fn f() -> Result<(), Vec<PairwiseSid>> { g() }")),
+        ("boundary", dict(contract_extra="struct Bad(PrincipalId);\nfn f() -> Result<(), Bad> { g() }")),
+        ("impl-error-pid", dict(other="struct Lost(PrincipalId);\nimpl std::error::Error for Lost {}")),
+        ("impl-error-sub", dict(other="struct Lost(PairwiseSub);\nimpl Error for Lost {}")),
+        ("self", dict(other=wrap + "impl W { fn f(self) -> Result<(), Self> { g() } }")),
+    ):
+        if rules(**kw) != ["E1"]:
+            bad.append("positive error-" + name)
+    for name, src in {
+        "log-plain": 'fn f(%s, n: u8) { info!("ok {n } {{p }}"); println!("PrincipalId p"); }' % pid,
+        "log-text": '// println!("{p:?}")\nconst A: &str = "dbg!(p)";',
+        "log-cfg-test": '#[cfg(test)]\nmod t { fn f(%s) { println!("{p:?}"); } }' % pid,
+        "log-self-other": 'struct N(u8); impl N { fn f(o: &Self) { info!("{:?}", o.0) } }',
+        "log-other-fn": 'fn f(%s) {}\nfn g(p: u8) { info!("{p}"); }' % pid,
+        "error-ok-side": "fn f() -> Result<ObtainedSub, StoreError> { g() }",
+        "sink-audit": "struct AuditEvent2 { p: PrincipalId }\ntrait Ledger { fn append(&self, e: AuditEvent2); }",
+        "debug-fixed": "struct H(u8);\nimpl fmt::Debug for H { fn fmt(&self) -> u8 { self.0 } }",
+        # 本人 ID を包む型の書式・直列化の実装は、この走査ではまだ見ない（#7845 で足す）。
+        "wrapper-display": wrap + "impl fmt::Display for W { fn fmt(&self) -> u8 { self.p.as_bytes()[0] } }",
+    }.items():
+        if rules(other=src) != []:
+            bad.append("negative " + name)
     return bad
 
 
@@ -830,7 +1267,8 @@ def main():
         print("error: %s" % x)
     count = Counter(x.split()[0] for x in res["viol"])
     print("production files=%d violations: %s cannot-inspect=%d"
-          % (res["files"], " ".join("%s=%d" % (r, count[r]) for r in ("P1", "P2", "P3", "S1")), len(errors)))
+          % (res["files"], " ".join("%s=%d" % (r, count[r]) for r in ("P1", "P2", "P3", "S1", "L1", "D1", "V1", "E1")),
+              len(errors)))
     print("P types(%d): %s" % (len(res["pid"]), " ".join(sorted(res["pid"]))))
     print("M types(%d): %s" % (len(res["val"]), " ".join(sorted(res["val"]))))
     print("X1 boundary exits of PrincipalId (informational)=%d" % sum(res["x1"].values()))
@@ -839,11 +1277,17 @@ def main():
     print("X2 public trait fns outside the boundary taking a P type (informational)=%d" % res["x2"])
     print("X3 test-only members (informational): %s unreadable=%d"
           % (" ".join("%s=%d" % (r, res["x3"][r]) for r in ("P1", "P2", "S1")), res["x3_unread"]))
+    print("X4 log macros in the production range (informational)=%d" % res["x4"])
+    print("X5 message macros and Err(..) naming a value directly (informational)=%d" % res["x5"])
     sys.exit(2 if errors else (1 if res["viol"] else 0))
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:  # 想定外の失敗は違反ではなく検査不能にする。例外の文は出さない。
+        print("error: unexpected %s; cannot inspect" % type(e).__name__)
+        sys.exit(2)
 PY
 }
 
@@ -885,8 +1329,8 @@ principal_exits_main() {
   out="$(python3 -I "${WORK}/exits.py" scan "${ROOT_DIR}" "${WORK}/files.lst" "${PROD_DIRS[*]}" "${TEST_ONLY_DIRS[*]}")" || rc=$?
   printf '%s\n' "${out}" | while IFS= read -r line; do if [ -n "${line}" ]; then log "${line}"; fi; done
   case "${rc}" in
-    0) log "ok: no public return of the internal principal ID was found (heuristic; CLM-42)" ;;
-    1) log "FAIL: the internal principal ID may be exposed by a public API (CLM-42)" ;;
+    0) log "ok: no exit of the principal ID or stored sub/sid was found (public API, logs, events, errors; heuristic; CLM-42)" ;;
+    1) log "FAIL: the principal ID or a stored sub/sid may be exposed (CLM-42)" ;;
     *) log "error: cannot inspect (see errors above)" ;;
   esac
   exit "${rc}"

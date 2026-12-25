@@ -2024,7 +2024,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 67] = [
     (
         "WebauthnStateId",
         "ID",
-        "WebAuthn の state の不透明な識別子",
+        "WebAuthn の state の不透明な識別子。空だけを拒み、字種・長さは検査しない",
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
