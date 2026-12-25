@@ -6,6 +6,8 @@
 //! 限界（通っても `SIGN-53` を満たしたことにはならない。ACPT-7）:
 //! - 本番の型に方式を足したときの影響は見ていない（`docs/records/task-374-nonce-sign-52.md` の 16 章の箇所は対象外）。
 //! - client の検証部にはダミーを通していない。
+//! - 本番の `VerifyKeySet` にダミーの鍵は渡らない。混ぜた JWKS から集合を作る選別（`existing_keys`）は試験の側のモデルで、
+//!   `kid` が別なら選別後の集合は足す前と同じになる。全段の検証の差 0 件が言えるのは、この選別を置いた範囲だけ。
 //! - 実際に方式を足すには、同記録の 14 章の人の記録と 15 章の手順が要る。
 //!
 //! 失敗の表示はラベルと件数だけにする（SECR-23）。
@@ -167,9 +169,18 @@ fn with_dummy(jwks: &TestJwks, pos: usize, dummy_kid: &str) -> TestJwks {
     out
 }
 
-/// ダミーを足した JWKS から、既存の検証部が使う鍵の集合を作る。ダミーの `kid` の鍵は渡さない。
+/// ダミーを足した JWKS から、既存の検証部が使う鍵の集合を作る（試験の側の選別）。
+/// 同じ `kid` は先に現れた鍵を採り、そのあと既存の方式の `kty`・`alg` の鍵だけを残す。
+/// ダミーが既存の `kid` を使って前に並ぶと、その既存の鍵は集合から落ちる。
 fn existing_keys(jwks: &TestJwks, pos: usize, dummy_kid: &str) -> VerifyKeySet {
-    key_set_from(&with_dummy(jwks, pos, dummy_kid).without(dummy_kid))
+    let mut seen = HashSet::new();
+    let keys = with_dummy(jwks, pos, dummy_kid)
+        .keys
+        .into_iter()
+        .filter(|k| seen.insert(k.kid.clone()))
+        .filter(|k| matches!((k.kty, k.alg), ("EC", "ES256") | ("RSA", "RS256")))
+        .collect();
+    key_set_from(&TestJwks { keys })
 }
 
 type Outcome = Result<(), &'static str>;
@@ -532,7 +543,8 @@ fn sign9_dummy_method_keeps_the_typ_rule() {
     assert_eq!((wrong_typ, cross_accepted), (0, 0), "typ, cross kind");
 }
 
-/// 陽性対照（誤った足し方 (a)）: ダミーが ES256 の `kid` を使い、ES256 の鍵を集合から押し出す。
+/// 陽性対照（誤った足し方 (a)）: ダミーが ES256 の `kid` を使う。ES256 の鍵より前に並ぶと集合から押し出し、
+/// 後ろに並ぶと押し出さない（`existing_keys` の先勝ち）。
 #[test]
 fn sign4_control_shared_kid_changes_existing_verification() {
     let set = issue_provider_tokens(PER_CELL);
@@ -549,10 +561,14 @@ fn sign4_control_shared_kid_changes_existing_verification() {
             .collect()
     };
     let before = key_set_from(&set.jwks);
-    let broken = existing_keys(&set.jwks, 1, ES_KID);
-    for (alg, want) in [(SigningAlg::Es256, 3 * PER_CELL), (SigningAlg::Rs256, 0)] {
-        let diff = changed(&outcomes(&before, alg), &outcomes(&broken, alg));
-        assert_eq!(diff, want, "{alg:?}");
+    // JWKS の並びは ES256・RS256 の順なので、ES256 の鍵より前に入るのは先頭だけ。
+    for pos in POSITIONS {
+        let broken = existing_keys(&set.jwks, pos, ES_KID);
+        let es_want = if pos == 0 { 3 * PER_CELL } else { 0 };
+        for (alg, want) in [(SigningAlg::Es256, es_want), (SigningAlg::Rs256, 0)] {
+            let diff = changed(&outcomes(&before, alg), &outcomes(&broken, alg));
+            assert_eq!(diff, want, "{alg:?} {pos}");
+        }
     }
 }
 
