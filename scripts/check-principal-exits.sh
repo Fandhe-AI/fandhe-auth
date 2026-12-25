@@ -161,6 +161,28 @@ def ret_ids(t, i, end, self_ids):
     return out
 
 
+def generic_defaults(t, i, end):
+    """t[i] の `<` から t[end] の `>` までの総称引数のうち、既定値（深さ 0 の `=` の後ろ）の識別子。"""
+    out, k = [], i + 1
+    while k < end:
+        m = until(t, k, end, ",=")
+        if isp(t, m, "="):
+            n = until(t, m + 1, end, ",")
+            out.extend(ids(t, m + 1, n))
+            m = n
+        k = m + 1
+    return out
+
+
+def generics(t, j, name, out):
+    """t[j] が `<` なら既定値を out に足し、`>` の次の位置を返す。違えば j。"""
+    if not isp(t, j, "<"):
+        return j
+    e = angle(t, j)
+    out["defaults"].append((name, generic_defaults(t, j, e)))
+    return e + 1
+
+
 def fields(t, i, end, named):
     """欄の並びを [(可視性, 名前, 型の識別子, 行)] にする。"""
     out = []
@@ -266,8 +288,7 @@ def walk(t, i, end, ctx, out):
             if not isid(t, i + 1):
                 raise Insp("type-form")
             name, j = t[i + 1][1], i + 2
-            if isp(t, j, "<"):
-                j = angle(t, j) + 1
+            j = generics(t, j, name, out)
             fs = []
             if isid(t, j, "where"):
                 j = until(t, j + 1, end, "{;")
@@ -290,9 +311,7 @@ def walk(t, i, end, ctx, out):
         elif word == "trait" or (word == "auto" and isid(t, i + 1, "trait")):
             i += 1 if word == "auto" else 0
             name = t[i + 1][1]
-            j = i + 2
-            if isp(t, j, "<"):
-                j = angle(t, j) + 1
+            j = generics(t, i + 2, name, out)
             j = until(t, j, end, "{")
             if not isp(t, j, "{"):
                 raise Insp("trait-form")
@@ -330,8 +349,7 @@ def walk(t, i, end, ctx, out):
             if not isid(t, i + 1):
                 raise Insp("alias-form")
             name, j = t[i + 1][1], i + 2
-            if isp(t, j, "<"):
-                j = angle(t, j) + 1
+            j = generics(t, j, name, out)
             j = until(t, j, end, "=;", where=True)
             if j < end and isid(t, j, "where"):
                 j = until(t, j + 1, end, "=;")
@@ -364,7 +382,9 @@ def walk(t, i, end, ctx, out):
             if k >= end:
                 raise Insp("const-form")
             public = vis == "pub" or (kind == "trait" and ctx["pubtrait"]) or (kind == "impl" and ctx["trait"] is not None)
-            out["values"].append(dict(line=line, what=word, name=name, ids=target, public=public))
+            inherent = ctx["self_name"] if kind == "impl" and ctx["trait"] is None else None
+            out["values"].append(dict(line=line, what=word, name=name, ids=target, public=public,
+                                      owner=inherent, vis=vis))
             i = k + 1
         elif word == "use":
             entries, i = judge.parse_use(t, i + 1)
@@ -412,7 +432,7 @@ def impl_headers(t):
 
 
 def parse_file(toks):
-    out = dict(fns=[], types=[], aliases=[], values=[], traits=[], impls=[])
+    out = dict(fns=[], types=[], aliases=[], values=[], traits=[], impls=[], defaults=[])
     walk(toks, 0, len(toks), dict(kind="mod", pubtrait=False, self_ids=None, self_name=None, trait=None), out)
     out["impls"] = impl_headers(toks)
     return out
@@ -420,13 +440,13 @@ def parse_file(toks):
 
 # ---- 型の集合と規則 ----
 def closure(seeds, parsed):
-    """seeds の名前を含む定義の型・別名を、増えなくなるまで足す。"""
+    """seeds の名前を欄・別名の先・総称引数の既定値に含む型を、増えなくなるまで足す。"""
     found = set(seeds)
     while True:
         add = set()
         for items in parsed.values():
             add.update(d["name"] for d in items["types"] if any(found.intersection(f[2]) for f in d["fields"]))
-            add.update(n for n, target in items["aliases"] if found.intersection(target))
+            add.update(n for n, target in items["aliases"] + items["defaults"] if found.intersection(target))
         if add <= found:
             return found
         found |= add
@@ -509,6 +529,8 @@ def judge_rules(parsed, pid_set, val_set, aliases):
         viol.extend("P3 %s:%d pub-fn %s::%s" % (rel, f["line"], PID, f["name"]) for f in items["fns"]
                     if f["kind"] == "impl" and f["trait"] is None and f["owner"] in aliases
                     and f["vis"] == "pub" and f["name"] not in PID_FNS)
+        viol.extend("P3 %s:%d pub-%s %s::%s" % (rel, v["line"], v["what"], PID, v["name"]) for v in items["values"]
+                    if v.get("owner") in aliases and v["vis"] == "pub")
     return viol, x1, x2
 
 
@@ -695,6 +717,16 @@ def selftest():
         "debug-as-return": ("impl FnOnce() -> Debug for PrincipalId {}", ["P3"]),
         "nested-impl": ("fn f() { impl fmt::Display for PrincipalId {} }", ["P3"]),
         "new-pub-fn": ("impl PrincipalId { pub fn to_text(&self) -> String { g() } }", ["P3"]),
+        "default-struct": ("pub struct W<T = PrincipalId> { pub t: T }\npub fn f() -> W { g() }", ["P1"]),
+        "default-enum": ("pub enum V<T = Option<PrincipalId>> { A(T) }\npub struct H { pub v: V }", ["P2"]),
+        "default-union": ("pub union W<T: Copy = PrincipalId> { t: T }\npub fn f() -> W { g() }", ["P1"]),
+        "default-alias": ("type A<T = PrincipalId> = Vec<T>;\npub fn f() -> A { g() }", ["P1"]),
+        "default-trait": ("pub trait T<U = PrincipalId> {}\npub fn f() -> Box<dyn T> { g() }", ["P1"]),
+        "default-later": ("pub struct W<'a, A: Iterator<Item = u8> = X, const N: usize = 1, T: Fn() -> u8 = PrincipalId>"
+                          "(&'a T, A);\npub fn f() -> W<'static> { g() }", ["P1"]),
+        "default-wrapped": (wrap + "pub struct V<T = W>(T);\npub fn f() -> V { g() }", ["P1"]),
+        "assoc-default": ("pub trait T { type Out = PrincipalId; }", ["P2"]),
+        "inherent-static": ("impl PrincipalId { pub static X: u8 = 0; }", ["P3"]),
         "value-wrapped": ("pub struct W { s: PairwiseSub }\npub fn f() -> Option<W> { None }", ["S1"]),
         "value-direct": ("pub fn f() -> ObtainedSid { g() }", ["S1"]),
     }
@@ -702,6 +734,8 @@ def selftest():
         if rules(other=src) != want:
             bad.append("positive " + name)
     for name, pid in (
+        ("inherent-const", GOOD_PID + "impl PrincipalId { pub const RAW: fn(&PrincipalId) -> &[u8] = |p| &p.0; }"),
+        ("crate-field", GOOD_PID.replace("PrincipalId(Vec<u8>)", "PrincipalId(pub(crate) Vec<u8>)")),
         ("derive", GOOD_PID.replace("Eq, Hash", "Eq, Hash, Serialize")),
         ("open-field", GOOD_PID.replace("PrincipalId(Vec<u8>)", "PrincipalId(pub Vec<u8>)")),
         ("cfg-attr", GOOD_PID.replace("#[derive", "#[cfg_attr(feature = \"s\", derive(Serialize))]\n#[derive")),
@@ -717,6 +751,10 @@ def selftest():
         "params-only": "pub fn f(p: &PrincipalId) -> bool { true }\npub trait T { fn g(&self, p: PrincipalId); }",
         "private-field": "pub struct W { p: PrincipalId }\nimpl W { pub fn ok(&self) -> bool { true } }",
         "assoc-self": "pub struct W { p: PrincipalId }\nimpl W { pub fn f() -> Self::Out { g() } }",
+        "default-other": "pub struct W<T = String> { pub t: T }\npub fn f() -> W { g() }",
+        "bound-only": "pub struct W<T: Iterator<Item = PrincipalId>>(T);\npub fn f() -> W<U> { g() }",
+        "const-hidden": "impl PrincipalId { const A: u8 = 0; pub(crate) const B: u8 = 0; }",
+        "const-other-type": "impl Other { pub const A: u8 = 0; }",
         "path-macro": "std::thread_local! { static A: u8 = 0 }\n::tokio::task_local! { static B: u8; }\n"
                       "bitflags::bitflags!(struct F: u8 {});",
     }
@@ -742,6 +780,10 @@ def selftest():
         ("unknown-item", dict(other="extern \"C\" { fn f(); }")),
         ("path-include", dict(other='::core::include!("a");')),
         ("path-no-bang", dict(other="a::b {}")),
+        ("lib-path", dict(extra={"crates/core/Cargo.toml": MF + "[lib]\npath = \"src/lib.rs\"\n"})),
+        ("binary-target", dict(extra={"crates/core/src/main.rs": ""})),
+        ("not-a-workspace-member", dict(extra={"crates/web/Cargo.toml": MF})),
+        ("outside-members", dict(extra={"crates/web/src/lib.rs": ""})),
     ):
         if rules(**kw) != ["insp"]:
             bad.append("cannot-inspect " + name)

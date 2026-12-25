@@ -13,7 +13,7 @@
 
 ## 型の集合
 
-- P: `PrincipalId` と、本番の範囲で欄・別名がそれを含む型（増えなくなるまで足す）。
+- P: `PrincipalId` と、本番の範囲で欄・別名の先・総称引数の既定値（`struct`・`enum`・`union`・`trait`・`type`）がそれを含む型（増えなくなるまで足す）。既定値を使わない指定（`W<u8>`）も P に数える（厳しい側）。
 - M: `PairwiseSub`・`PairwiseSid`・`ObtainedSub`・`ObtainedSid` と、同じ閉包。
 - 閉包は裸の名前で作る。P・M の名前の一覧を毎回出力する。
 
@@ -24,13 +24,13 @@
 | P0 | 番兵（`PrincipalId`・M の起点 4 型・`PairwiseIdStore`）が決めたファイルの本番の範囲に無い | 2 |
 | P1 | 境界の外の公開の口（`pub fn`・公開 trait の fn・trait 実装の fn）の戻り値が P を含む。`Self` は impl の型に読み替える | 1 |
 | P2 | 境界の外の公開の型の `pub` の欄・公開の enum の中身・公開の `type`・関連型・`const`／`static` の型が P を含む | 1 |
-| P3 | 境界の内外を問わず `PrincipalId` が不透明でなくなる形: `pub` の欄、`Clone`・`PartialEq`・`Eq`・`Hash` 以外の derive、`derive`・`doc`・`must_use` 以外の属性、`Debug` 以外の trait の実装、`From`／`TryFrom<PrincipalId>` の実装、`new`・`as_bytes` 以外の固有の公開関数 | 1 |
+| P3 | 境界の内外を問わず `PrincipalId` が不透明でなくなる形: 可視性を付けた欄（`pub` のほか `pub(crate)`・`pub(super)`・`pub(in …)` も当たる）、`Clone`・`PartialEq`・`Eq`・`Hash` 以外の derive、`derive`・`doc`・`must_use` 以外の属性、`Debug` 以外の trait の実装、`From`／`TryFrom<PrincipalId>` の実装、`new`・`as_bytes` 以外の固有の公開関数、固有の impl の `pub` の `const`・`static` | 1 |
 | S1 | 境界の外で P1・P2 の形が M を含む | 1 |
 | X1 | 境界の中で `PrincipalId` を直接返す公開の口・欄・列挙子の件数（ファイルごと） | 参考 |
 | X2 | 境界の外の公開 trait の fn が P を引数に受ける件数（不透明な型を渡すことは合否にしない） | 参考 |
 | X3 | 試験専用メンバーの P1・P2・S1 の件数と、読めなかったファイルの件数 | 参考 |
 
-公開の判定は、`pub(crate)`・`pub(super)`・`pub(in …)` と非公開を除く。非公開の `mod` の中の `pub` は公開として数える（厳しい側）。
+公開の判定は、`pub(crate)`・`pub(super)`・`pub(in …)` と非公開を除く。非公開の `mod` の中の `pub` は公開として数える（厳しい側）。P3 の欄だけは上の表のとおり可視性を限った欄も数える。
 
 ## 終了コード
 
@@ -45,6 +45,9 @@
 
 - 型の名前による走査で、`as_bytes()` の結果を `Vec<u8>`・`String` にして返す形、クロージャの引数・`&mut` の引数・`dyn Trait` の先で渡す形、`-> impl Trait` の具体の型や関連型の射影を通して返す形、`where` 句や総称引数の境界だけに現れる型は見えない。
 - マクロの呼び出し・定義が作る項目と、組込み先の実装は見えない。
+- 総称引数の既定値は、型の名前を P・M に足すだけで見る。欄の型が総称引数だけの公開の型は、その型を返す口・持つ公開の欄が無ければ当たらない。公開の trait の既定値のある総称引数を戻り値にする形（`trait T<U = PrincipalId> { fn f(&self) -> U; }`）と、既定値を通した別名への `impl`（P3）は見えない。
+- 境界の中で、固有の impl の外（モジュールの直下など）に置いた公開の `fn`・`const` が欄から中身を取り出して返す形（`pub fn raw(p: &PrincipalId) -> &[u8]`・`pub const RAW: fn(&PrincipalId) -> &[u8]`）は見えない。P3 が見るのは固有の impl の中だけ。
+- P3 が trait の実装を見るのは `PrincipalId` 自身だけで、それを包む型への `Display`・`Serialize`、`#[serde(serialize_with = …)]` の欄、`Deref<Target = [u8]>` は見えない。
 - 関数の本体の中の項目は、`impl … for …` の形（P3）以外は見ない。`const` の初期化式の中の固有の関数も見ない。
 - 型の別名をたどる `PrincipalId` の P3 は、`crate`・`super`・`db_contract` などを通る直接の別名だけを見る。
 - P3 の `Debug` の除外は trait のパスの末尾の名前で決まり、`Debug` という名の別の trait の実装は通る（`use` で持ち込めるので、パスを絞っても閉じない）。

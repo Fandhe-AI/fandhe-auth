@@ -189,3 +189,51 @@ workspace の `publish` は `false`。組込み先が契約テストを取得す
 ## 11. 人の判定
 
 未記入。
+
+# TASK-719 (4/6) 運用の実装の走査（#5245）
+
+1/6〜3/6 の記録への追記。上の文は記録した時点のもので、書き換えない。結果は判断材料で、判定は人が行う（`ACPT-7`・`CG-2`）。
+範囲・規則・限界・既存の検査との分担は `docs/rules/makefile/ops-impl-contract.md`（分類と語の一覧は Claude の案で、決定ではない）。
+
+## 実行の記録
+
+- 日付: 2026-12-25。base の commit: `d2fa54fd`（この段の変更を足した作業ツリー）。Linux。下の値は監査の後の直しを入れて流し直したもの。
+- コマンド: `make ops-impl`。終了コード 0、自己試験の合格。
+- 合否の範囲: F1=0 F2=0 F3=0 R1=0 R2=0 R3=0 D1=0 W1=0。
+- 参考の件数（合否に入れない）: F1=6（`dev/` の compose と設定のファイル）、F2=0、F3=0、R1=0、R2=242、R3=88、D1=1、検査不能 0。R・D は試験専用メンバーの分。
+- 手順書: 5 件（`docs/approver-procedures/` の `README.md`・`admin.md`・`operator-alerts-runbook.md`・`operator.md`・`principal.md`）。
+- `make check` は終了コード 0。`make test-hooks` は `passed: 4401, failed: 0`（1 回目の直しの後の実行。2 回目の直しは `scripts/hooks/` に触れないため流し直していない）。
+- 陽性の確かめ（使い捨ての git の木。作業ツリーには違反を置いていない）: `Dockerfile` を置く（F1）、`core` に `TcpListener` の `use` を足す（R2）、
+  `*.sql` を置く（F3）、workflow に `kubectl apply` を足す（W1）は、それぞれ終了コード 1。member の表を食い違わせると 2。
+- `crates/core/src/clock_offset/alert.rs` は合否の範囲に入り、当たらない（判定の結果を呼び出し側へ返す口で、周期と送出を持たないと読んだ）。
+
+## 監査の後に足したもの
+
+差分の AI の一次監査（人のレビューではない）の指摘（中 2・低 8）を受け、走査を強める向きに直した（範囲と規則は緩めていない）。内容は契約の文書のとおり。
+
+- 中: submodule・入れ子の git repo を検査不能にする。`uses:` の許可リスト、make・lefthook の別名と `include` の検査不能、W1 の docker のオプション・引用符・継続行。
+- 低: `use` の別名の推移的な解決、ルートと入れ子の `Cargo.toml`、想定外の例外は 2、継いだ `GIT_*` を外す、パスの書式文字、F1〜F3 の大文字小文字と `*.Dockerfile`、文書の訂正。
+- 再現（使い捨ての git の木）: gitlink・入れ子の repo・許可リストに無い `uses:`・`GNUmakefile`・書式文字のパス・型違いの `Cargo.toml` は終了コード 2、引用符つきの `kubectl`・`docker buildx build --push`・`docker --context p push`・継続行の `docker push` は 1。
+- 主な直しは 1 つずつ外すと自己試験が非 0 になることを確かめた。
+- R3 の語（`create user`・`grant`）は足していない（人が決める）。
+- 同じ AI の一次監査の 2 回目（高 0・中 1・低 7）も直した。W1 は直す前の版の正規表現を引用符を外す前後と物理行ごとに当て、docker のサブコマンドの検出は追加にする。
+  別名の候補の上限、先頭の `self`・`crate`・`super`、LF を伴わない CR、`lefthook.yml` の `extends`・`remotes`、外す `GIT_CONFIG_*`、読み込みの段階の失敗を 2 にすることを足した。
+- 直す前の版（index の版）と今の版に同じ 16,030 件の入力（両方の版の自己試験の入力と、語・前後の文字の組み合わせ）を流し、前は非 0 で今は 0 の入力は 0 件だった。組み合わせの範囲の確かめで、全ての形を保証しない。
+- 自己試験の陰性の例 `docker build . && git push` は、多めに当たる側へ変えたため 2 行に分けた。
+- 同じ AI の一次監査の 3 回目（高 0・中 0・低 3、要確認 1）の低 3 件を直し、要確認の U+0085・U+2028・U+2029 も検査不能にした。`make ops-impl` と `make check` は、この直しの後（2026-12-25）に流し、終了コード 0。
+- PR #7823 の AI レビュー（Codex）の P1 2 件を足した。`lefthook.yml` の `extends`・`remotes` は字下げ・フロー形式でも検査不能にし、読めないファイルは試験専用メンバーでも終了コード 2 と契約の文書を直した（実装は変えていない）。
+
+## 3/6 の 8 章の項目の扱い（Claude の案）
+
+| 項目 | 扱い | 理由 |
+| --- | --- | --- |
+| `docs/approver-procedures/` | 参考の件数とパス（F は合否で 0 件） | 文書は実装に数えない。置き場の扱いは 6/6（#5247）で人が決める |
+| `scheduled.yml` の通知・`main-red-notify.yml` | 範囲に入れ、規則に当たらない | この repo 自身の CI の知らせで、認証の運用ではないと読んだ |
+| `dev/` の 3 つ | F を参考の件数 | 開発・検証用 |
+| `adapter-pg`・`rp-stub`・`console-stub` | F は合否、R・D は参考 | `publish = false` の試験専用 |
+| `backend` の `interim` | 本番側として合否（0 件） | 暫定の置き場 |
+
+## 未結線と未決
+
+- `make ops-impl` は `make check`・CI に結線していない。それまで CI は違反を止めない。10 章の「未結線の検査の扱い」にこの検査も加わる。
+- 人が決めること: 範囲の分類（`dev/`・試験専用の crate・手順書を合否の外に置くこと）、規則の語の一覧（R3 の `create user`・`grant` を含む）、`uses:` の許可リスト、名前、結線の要否。
