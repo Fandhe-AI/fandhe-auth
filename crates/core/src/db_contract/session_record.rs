@@ -91,6 +91,8 @@ pub struct SessionRecord {
 
 impl SessionRecord {
     /// ログイン直後の行。`auth_time`・最後の操作は作成時刻と同じで、失効はなし（SESS-13）。
+    ///
+    /// passkey の UV を伴う認証の直後だけに使う。無い確立（外部ログインだけなど）は [`Self::at_login_without_active_auth`]。
     pub fn at_login(
         lineage: SessionLineageId,
         principal: PrincipalId,
