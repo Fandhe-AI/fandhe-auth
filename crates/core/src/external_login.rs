@@ -13,7 +13,7 @@
 //! 呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
 //!
 //! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
-//! 通した `FlowExpiry` で受ける。期限の上限（15 分）は決まって検査に入ったが（2026-12-25 の一括の答え。#7894）、下限は置いておらず（置くかは #7916 で伺い中）、保存の契約も crate 内にある。
+//! 通した `FlowExpiry` で受ける。期限の上限（15 分）は決まって検査に入ったが（`D-2026-12-25-4` の (3)(b)。#7894）、下限は置かず（`D-2026-12-25-5` の (3)(d)）、保存の契約も crate 内にある。
 //! 公開し直すかは決まっていない（TODO(TASK-726): 公開する形の案は #7917。`docs/records/` の TASK-726 の `-checks` の記録の 12.4）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
 //! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
 //!
@@ -40,6 +40,7 @@
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
+//! 外部ログインの結果の型（仮称 `AcceptedLogin`。`PLG-18`）は `accepted_login` module に置く（TASK-735 2/6）。
 //!
 //! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
 //! 名指しする合格の例を先に置く。stable の rustdoc は誤りコードを照合しない）。
@@ -795,6 +796,7 @@ use pkce::{CodeChallenge, CodeVerifierCipherPort, SealedCodeVerifier};
 mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
 use nonce::{IssuedNonce, NonceDigest, NonceDigestPort};
+mod accepted_login;
 mod complete_error;
 pub use complete_error::CompleteError;
 mod completion_target;
