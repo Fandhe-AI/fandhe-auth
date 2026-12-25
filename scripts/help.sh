@@ -57,7 +57,7 @@ cat <<'EOF'
   secret-impl scripts/check-secret-impl.sh   秘密値の型の実装の数の走査（合否は S1 がちょうど 1 件で crates/secret の下・S2 が 0 件。R1・R2 は参考。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）
   db-contract scripts/check-db-contract.sh   契約テストの本体の DB 固有の語（W1）・契約 trait の crate の SQL・ロック・誤りコード（W2）・汎用 CRUD の trait（G1〜G3）の走査（合否は W1・W2・G1〜G3 が 0 件。X1〜X3 は参考。自己試験つき。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）
   audit-ids   scripts/check-audit-ids.sh    監査の記録が持つ内部の ID（本人 ID・認証イベント ID）が、公開 API の戻り値（R1）・照会・エクスポートの口（R2）・カーソル（R3）に出ないことの走査（合否は R1〜R3 が 0 件。X2・試験専用メンバーは参考。自己試験つき。発見的で人のレビューの代わりにならない。make check からも呼ばれる。検査のみ）
-  pid-exits   scripts/check-principal-exits.sh 公開 API の戻り値に内部の本人 ID が出ないことの走査（TASK-791 1/4・CLM-42。発見的。自己試験つき。検査のみ。make check への結線は #5339）
+  pid-exits   scripts/check-principal-exits.sh 公開 API・ログ・イベント・エラーに内部の本人 ID と保存した sub・sid が出ないことの走査（TASK-791 1/4・2/4・CLM-42。発見的。自己試験つき。検査のみ。make check への結線は #5339）
   plugin-args scripts/check-plugin-args.sh   Plugin の引数が当該の接続と流れに限られることの走査（合否は P1〜P3。trait が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）
   method-add  scripts/check-method-addition.sh 方式の追加に検査表の行と契約テストの組が同時にそろうことの走査（合否は M0〜M4。表と組が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）
   audit-cfg   scripts/check-audit-config.sh fetch  cargo-audit が読む設定が無いこと（承認済みは無し）の検査。取得の前の段（CARGO_HOME は既定のみ。cargo-audit 0.22.2 の読み込み先。検査のみ）
@@ -66,7 +66,7 @@ cat <<'EOF'
   audit-run   scripts/run-dependency-audit.sh  取得なしの依存の監査の実行の入口（cargo-deny 4 検査と cargo-audit を 2 つの lockfile で流す。cargo-deny は --locked --disable-fetch、cargo-audit は --no-fetch。deny.toml の例外の期限・設定の値・例外の前提の確認も含み、index を読めない実行は 2。0 全て合格・1 検出あり・2 検査不能）
   pg-check    scripts/dev-pg-check.sh        開発・検証用 PostgreSQL の起動の確かめ（起動中が対象。起動・停止はしない。CI 外）
   it-db       scripts/it-db.sh               ハーネスの DB 結合試験（Docker 必須・#[ignore] の試験を流す。CI 外）
-  it-db-ci    scripts/it-db-ci.sh            CI の DB ジョブの入口（Docker・Docker Compose・openssl 必須・枠の試験と関数の実行権限の点検だけを流す。どちらかが 0 件なら失敗）
+  it-db-ci    scripts/it-db-ci.sh            CI の DB ジョブの入口（Docker・Docker Compose・openssl 必須・枠の試験と関数の実行権限の点検だけを流す。どちらかが一致 0 件か、点検の必要な試験が無ければ失敗）
   e2e-chrome  scripts/e2e-chrome.sh          ハーネスの Chrome の E2E（chromedriver 必須・#[ignore] の試験を流す。CI 外）
   e2e-firefox scripts/e2e-firefox.sh         ハーネスの Firefox の E2E（geckodriver・Firefox 必須（記録のある組み合わせは Firefox 156〜158 + geckodriver 0.37.1。詳細は scripts/e2e-firefox.sh）・#[ignore] の試験を流す。CI 外）
   load-trial  scripts/load-trial.sh          計測・負荷のハーネスの小さな試し実行（Docker 不要・stub が相手・記録の本文を標準出力に出す・0 件は失敗。CI 外）
