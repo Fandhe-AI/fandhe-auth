@@ -41,7 +41,8 @@ archive="cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
 curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
   --connect-timeout 20 --max-time 120 -o "${work_dir}/${archive}" \
   "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v${CARGO_SEMVER_CHECKS_VERSION}/${archive}"
-(cd "${work_dir}" && echo "${CARGO_SEMVER_CHECKS_SHA256}  ${archive}" | sha256sum -c -)
+# bash 3.2 は、サブシェルの中の失敗で親を止めないことがある。照合の失敗は明示して止める。
+(cd "${work_dir}" && echo "${CARGO_SEMVER_CHECKS_SHA256}  ${archive}" | sha256sum -c -) || die2 "checksum mismatch"
 tar -xzf "${work_dir}/${archive}" -C "${work_dir}" cargo-semver-checks
 install -m 0755 "${work_dir}/cargo-semver-checks" "${bin_dir}/cargo-semver-checks"
 
