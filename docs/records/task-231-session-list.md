@@ -38,6 +38,7 @@
 
 - `crates/core/src/session_handle.rs`: crate 内の型 `SessionHandle` と `SessionHandle::generate`。引数は乱数の口 `Rng` だけ。
 - 16 バイト（仮の値）の乱数をパディングなしの base64url（22 文字）にする。依存・公開 API は変わらない。
+- 値は `SecretString` で持つ。取り出しは `secret().expose()` だけで、`Display`・`PartialEq` は実装しない。
 
 ### 既存の値を使わない理由
 
@@ -68,5 +69,5 @@
 
 - 組込み先の実装では流していない。本番の呼び出し元は無い。
 - 型と module の名前・置き場・公開（`LIB-15`）、長さと符号化。
-- 識別子を秘密値の型の一覧に含めるか。含めず `SecretString` で包まない分類は Claude の案で、人の確認待ち。
+- 識別子を秘密値に含めるか。分類は未決で、決まるまで安全側の型（`SecretString`）で扱う。型の一覧の行も暫定。
 - 残り: 識別子を行と一緒に保存し、一覧に載せ、照会に使う作業は、担当の段と公開の形が未定（個別失効の段で要る）。
