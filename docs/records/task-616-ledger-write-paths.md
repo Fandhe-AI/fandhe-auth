@@ -47,5 +47,5 @@ PostgreSQL の参照実装の試験は `crates/adapter-pg/tests/ledger_backed_op
 - 失効済みの passkey の削除を、記録が付いたときだけ成功にすること。
 - 破壊的変更の印の要否。
 - 削除の側の構築子と読み取りの名前は `with_ledger_entry`・`ledger_entry`（`tests/db_contract_tombstone_ledger.rs` の L3 が、`ledger` と書き込みの語を持つ関数名を台帳へ書く別の口とみなすため。走査は変えない）。復旧の側は `with_ledger_records`・`ledger_records`。
-- 固定の表の更新 2 件: `deprovision_call_site_scan.rs` に削除の入口の呼び出し 1 件、`free_text_judgement_scan.rs` に port の trait 3 件と `RecoveryCodeId` の分類を足した。
+- 固定の表の更新 2 件: `deprovision_call_site_scan.rs` に `ledger_append.rs` の失効の呼び出し 1 件を足し、`passkey_delete.rs` の同じ呼び出し 1 件を外した（`passkey_delete` が台帳先行の入口を通すため）。`free_text_judgement_scan.rs` に port の trait 3 件と `RecoveryCodeId` の分類を足した。
 - 復旧の完了の入口は、完了の入力を呼び出し元から受けず、認証済みのセッションから組み立てる形にした（`SessionId` を `expose()` で比べないため）。
