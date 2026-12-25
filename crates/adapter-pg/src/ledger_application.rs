@@ -2,7 +2,7 @@
 //!
 //! - 表は業務の DB に置く。台帳の DB とは別。
 //! - 呼び出し元の義務: 復元か書き込みの失敗かの判定の結果か、運用担当の記録を固定する前に再適用を呼ばない（ORST-13）。
-//! - 本人の状態・API Key・連絡先・接続の表は、まだどの認証・発行の経路からも読まれない。
+//! - 本人の状態・API Key・連絡先・接続・退役した鍵の表は、まだどの認証・発行・鍵の登録の経路からも読まれない。
 //! - 行のロックは「適用した番号の行 → 対象の状態 → 番号の行」の順。番号を進める通常の操作も同じ順にする。
 //!
 //! 合格は組込み先の合格に数えず、AUDB-68・ORST-5 の確定にならない（ACPT-7）。名前は仮称で人の確認待ち。
@@ -44,6 +44,12 @@ pub(crate) const CONNECTION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.co
     disabled boolean NOT NULL, \
     seq bigint NOT NULL CHECK (seq >= 1))";
 
+/// 退役した kid。復元で鍵の行が無くても残すので、外部キーは張らない（ORST-7）。
+pub(crate) const SIGNING_KEY_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.signing_key_ledger_states (\
+    kid text COLLATE \"C\" PRIMARY KEY CHECK (length(kid) > 0), \
+    retired_at bigint NOT NULL, \
+    seq bigint NOT NULL CHECK (seq >= 1))";
+
 const READ_COMMITTED: &str = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
 const APPLIED_SEQ: &str =
     "SELECT applied_seq FROM public.ledger_application_state WHERE state_id = 1";
@@ -78,7 +84,11 @@ const RECONFIRM_CONTACT: &str = "INSERT INTO public.principal_ledger_states AS t
     (principal_id, contact_reconfirm_seq) VALUES ($1, $2) \
     ON CONFLICT (principal_id) DO UPDATE SET contact_reconfirm_seq = \
     GREATEST(t.contact_reconfirm_seq, EXCLUDED.contact_reconfirm_seq)";
-/// 鍵の行が無ければ何も変えない（再登録の拒否は TODO(#1588)）。
+/// 鍵の行の有無によらず退役を残す（再登録の拒否は TODO(#1588)）。
+const KEEP_RETIRED_KEY: &str = "INSERT INTO public.signing_key_ledger_states AS t \
+    (kid, retired_at, seq) VALUES ($1, $2, $3) \
+    ON CONFLICT (kid) DO UPDATE SET retired_at = LEAST(t.retired_at, EXCLUDED.retired_at), \
+    seq = GREATEST(t.seq, EXCLUDED.seq)";
 const RETIRE_KEY: &str = "UPDATE signing_keys SET state = 'retired', retired_at = $2 \
     WHERE kid = $1 AND state <> 'retired'";
 const SET_CONNECTION: &str = "INSERT INTO public.connection_ledger_states AS t \
@@ -97,6 +107,7 @@ pub async fn install_ledger_application_schema(pool: &PgPool) -> Result<(), sqlx
     sqlx::raw_sql(STATE_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(APPLIED_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(PRINCIPAL_SCHEMA).execute(pool).await?;
+    sqlx::raw_sql(SIGNING_KEY_SCHEMA).execute(pool).await?;
     sqlx::raw_sql(CONNECTION_SCHEMA)
         .execute(pool)
         .await
@@ -205,7 +216,13 @@ async fn apply(
         ],
         Effect::RevokeApiKeys(id) => vec![sqlx::query(REVOKE_API_KEYS).bind(id).bind(seq)],
         Effect::ReconfirmContact(id) => vec![sqlx::query(RECONFIRM_CONTACT).bind(id).bind(seq)],
-        Effect::RetireKey(kid) => vec![sqlx::query(RETIRE_KEY).bind(kid).bind(at_ms)],
+        Effect::RetireKey(kid) => vec![
+            sqlx::query(KEEP_RETIRED_KEY)
+                .bind(kid)
+                .bind(at_ms)
+                .bind(seq),
+            sqlx::query(RETIRE_KEY).bind(kid).bind(at_ms),
+        ],
         Effect::Connection(id, disabled) => vec![
             sqlx::query(SET_CONNECTION)
                 .bind(id.as_str())

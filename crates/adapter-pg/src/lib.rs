@@ -140,6 +140,7 @@ mod ddl_time_columns {
         ledger_application::APPLIED_SCHEMA,
         ledger_application::PRINCIPAL_SCHEMA,
         ledger_application::CONNECTION_SCHEMA,
+        ledger_application::SIGNING_KEY_SCHEMA,
         pairwise_id::SUBS_SCHEMA,
         pairwise_id::SIDS_SCHEMA,
         pending_authz::SCHEMA,

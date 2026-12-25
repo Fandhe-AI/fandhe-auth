@@ -319,8 +319,15 @@ impl LedgerReapplyBatch {
 
 /// 再適用の結果。
 ///
-/// 接続の 2 つの一覧（ORST-4。名前は仮称）は、並びに含まれる接続の適用後の状態で分ける。
-/// 一覧の接続の処理を行うのは呼び出し元で、無効にし直す処理が済むまで発行を再開しない（`D-2026-12-12-17`）。
+/// 接続の 2 つの一覧（ORST-4。名前は仮称）。義務の置き方は Claude の案。
+///
+/// - 実装の義務: 並びに [`LedgerEntryKind::accepts_actor`] を満たす接続の記録があれば、適用済みで今回は
+///   適用しなかった記録の接続も含め、適用後の状態でどちらか一方の一覧に必ず入れる。
+/// - 呼び出し元の義務: 一覧の接続の処理を行い、無効にし直す処理が済むまで発行を再開しない（`D-2026-12-12-17`）。
+/// - 呼び出し元の義務: 一覧に入るのは並びに含まれる接続だけ。並びを分けて呼ぶなら一覧を積み上げ、同じ接続は
+///   後の結果で置き換える。
+/// - 呼び出し元の義務: 処理が済む前に中断したら、[`LedgerApplicationStore::applied_ledger_seq`] からではなく、
+///   未処理の接続の記録より前の `after`（分からなければ `None`）から読み直して適用し直す。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerReapplyReport {
     applied_seq: Option<LedgerSeq>,
@@ -489,6 +496,7 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   （[`LedgerApplicationStore::applied_ledger_seq`]）。TODO(#2132)
     /// - 接続の状態を同じトランザクションで更新できない実装は、その記録を適用済みと数えない。
     ///   適用先の無い種類の記録も同じで、済みにしない。
+    /// - 接続の記録を含む並びの結果と、呼び出し元の扱いの義務は [`LedgerReapplyReport`]。
     /// - 前提（呼び出し元の義務）: `batch` は、適用済みの番号（かそれより前）を `after` にして
     ///   [`TombstoneLedger::read_ledger_records_after`] で読んだ結果を、同じ `after` で、先頭も途中も抜かさず渡したもの。
     ///   実装は途中と先頭の抜けを検出できない。抜けたまま番号が進むと、抜けた失効・削除が再適用されなくなる。

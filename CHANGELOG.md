@@ -9,7 +9,9 @@
 
 ### Added
 
-- `fandhe-auth-core` の `LedgerReapplyReport` に、接続の 2 つの一覧を持たせる `with_connection_changes` と、読み取りの `connections_to_disable`・`connections_to_reenable` を追加した（`TASK-616` 5/8・`ORST-4`・`AUDB-68`）。名前は仮称で人の確認待ち。`new` の一覧は空で、互換を保つ追加（破壊的変更ではない）。
+- `fandhe-auth-core` の `LedgerReapplyReport` に、接続の 2 つの一覧を持たせる `with_connection_changes` と、読み取りの `connections_to_disable`・`connections_to_reenable` を追加した（`TASK-616` 5/8・`ORST-4`・`AUDB-68`）。名前は仮称で人の確認待ち。`new` の一覧は空で、API の追加そのものは互換を保つ。
+- **破壊的変更**: `fandhe-auth-core` の `LedgerApplicationStore` の実装と呼び出し元に、接続の一覧の義務を足した（`TASK-616` 5/8・`ORST-4`・`D-2026-12-12-17`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。
+  移行: 実装は、並びにある接続を適用済みのものも含めて 2 つの一覧のどちらかに入れる。呼び出し元は、並びを分けるなら一覧を積み上げ、処理が済む前に中断したら接続の記録より前の `after` から読み直す。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_keep_confirmed_auth_time` を追加した（`TASK-221` 3/4・`SESS-16`・`LIB-12`）。`race_tabs_keep_one_value` の判定を通したうえで、全ての回で `auth_time` が入れ替えに成功した側の再認証の時刻であることを判定する。「後に確定した再認証」を成功した側と読むことは、利用者の判断待ち。
   既存の型と関数の署名と判定は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この判定を流すなら `SessionStateReadBack` も実装し、同じ保存先では `race_tabs_keep_one_value` と併せて流さない。流さなければ変更は不要。

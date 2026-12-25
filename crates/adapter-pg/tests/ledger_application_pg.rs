@@ -29,6 +29,8 @@ const SNAPSHOT: &str = "SELECT coalesce(string_agg(x, ';' ORDER BY x), '') FROM 
         FROM signing_keys \
     UNION ALL SELECT 'n:' || connection_id || ':' || disabled::text || ':' || seq \
         FROM connection_ledger_states \
+    UNION ALL SELECT 'r:' || kid || ':' || retired_at || ':' || seq \
+        FROM signing_key_ledger_states \
     UNION ALL SELECT 'a:' || seq FROM ledger_applied_records) s";
 const PRINCIPAL_STATE: &str = "SELECT coalesce(state, '-') FROM principal_ledger_states \
     WHERE principal_id = '\\x01'::bytea";
@@ -307,8 +309,6 @@ async fn principal_state_follows_the_latest_record_and_deletion_stays() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn concurrent_reapply_records_each_number_once() {
     let env = env().await;
-    prepare(&env.admin).await;
-    let other = pool(&env.opts).await;
     let all: Vec<LedgerRecord> = ten_changes()
         .into_iter()
         .zip(1..)
@@ -316,13 +316,27 @@ async fn concurrent_reapply_records_each_number_once() {
         .collect();
     let whole = batch(0, all.clone());
     let head = batch(0, all[..6].to_vec());
-    let a = PgLedgerApplicationStore::new(env.admin.clone());
-    let b = PgLedgerApplicationStore::new(other);
-    for (first, second) in [(&whole, &whole), (&head, &whole), (&whole, &head)] {
+    // 比較の基準は、競合なしで適用した状態。
+    prepare(&env.admin).await;
+    reapply(&PgLedgerApplicationStore::new(env.admin.clone()), &whole).await;
+    let expected = text(&env.admin, SNAPSHOT).await;
+
+    // 組ごとに未適用の DB を使い、適用どうしを競合させる。
+    let cases = [
+        ("CREATE DATABASE race_a", "race_a", &whole, &whole),
+        ("CREATE DATABASE race_b", "race_b", &head, &whole),
+        ("CREATE DATABASE race_c", "race_c", &whole, &head),
+    ];
+    for (create, name, first, second) in cases {
+        let (opts, db) = database(&env, create, name).await;
+        prepare(&db).await;
+        let a = PgLedgerApplicationStore::new(db.clone());
+        let b = PgLedgerApplicationStore::new(pool(&opts).await);
         tokio::join!(reapply(&a, first), reapply(&b, second));
+        assert_eq!(number(&db, APPLIED_COUNT).await, 10, "{name}");
+        assert_eq!(applied(&a).await, 10, "{name}");
+        assert!(expected == text(&db, SNAPSHOT).await, "state differs");
     }
-    assert_eq!(number(&env.admin, APPLIED_COUNT).await, 10);
-    assert_eq!(applied(&a).await, 10);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -453,4 +467,80 @@ async fn gaps_connections_and_a_missing_counter_row() {
     assert_eq!(applied(&store).await, 13);
     exec(&env.admin, "DELETE FROM ledger_application_state").await;
     assert_eq!(store.applied_ledger_seq().await, Err(StoreError::Unknown));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn connection_lists_are_rebuilt_by_reading_again() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let records = vec![
+        record(1, LedgerChange::connection_disable(connection("c1"))),
+        record(2, LedgerChange::connection_disable(connection("c2"))),
+        record(3, LedgerChange::connection_reenable(connection("c2"))),
+    ];
+
+    // ページごとの一覧は、そのページの接続だけ。同じ接続は後の結果が新しい。
+    let first = reapply(&store, &batch(0, records[..2].to_vec())).await;
+    let both = [connection("c1"), connection("c2")];
+    assert!(first.connections_to_disable() == both, "first page");
+    let second = reapply(&store, &batch(2, records[2..].to_vec())).await;
+    assert!(second.connections_to_disable().is_empty(), "second page");
+    let on = [connection("c2")];
+    assert!(second.connections_to_reenable() == on, "second page");
+
+    // 適用済みの番号から読むと並びが空になり、一覧も空になる。
+    let empty = reapply(&store, &batch(3, Vec::new())).await;
+    assert!(empty.connections_to_disable().is_empty(), "empty batch");
+    assert!(empty.connections_to_reenable().is_empty(), "empty batch");
+
+    // 前の `after` から読み直すと一覧が再現し、状態は変わらない。
+    let snapshot = text(&env.admin, SNAPSHOT).await;
+    let again = reapply(&store, &batch(0, records)).await;
+    let off = [connection("c1")];
+    assert!(again.connections_to_disable() == off, "disable list");
+    assert!(again.connections_to_reenable() == on, "reenable list");
+    assert!(
+        snapshot == text(&env.admin, SNAPSHOT).await,
+        "state changed"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn retirement_is_kept_when_the_key_row_is_missing() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    // バックアップより後に登録した鍵は、復元後の `signing_keys` に行が無い。
+    let kid = SigningKeyId::new("k2".to_owned()).expect("key");
+    let retirement = batch(
+        0,
+        vec![record(1, LedgerChange::signing_key_retirement(kid))],
+    );
+    let report = reapply(&store, &retirement).await;
+    assert_eq!(seq_of(&report), 1);
+    let kept = "SELECT count(*) FROM signing_key_ledger_states \
+        WHERE kid = 'k2' AND retired_at = 10 AND seq = 1";
+    assert_eq!(number(&env.admin, kept).await, 1);
+    assert_eq!(
+        number(&env.admin, "SELECT count(*) FROM signing_keys").await,
+        1
+    );
+    assert_eq!(
+        text(
+            &env.admin,
+            "SELECT state FROM signing_keys WHERE kid = 'k1'"
+        )
+        .await,
+        "active"
+    );
+
+    let snapshot = text(&env.admin, SNAPSHOT).await;
+    reapply(&store, &retirement).await;
+    assert!(
+        snapshot == text(&env.admin, SNAPSHOT).await,
+        "state changed"
+    );
 }
