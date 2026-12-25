@@ -117,15 +117,6 @@ fn unimplemented_operations_are_unknown() {
         run(store.register_credential(&credential)),
         Err(StoreError::Unknown)
     );
-    let reauthentication =
-        SessionReauthentication::new(SessionId::new("marker").expect("session"), 0);
-    assert_eq!(
-        run(store.record_session_reauthentication(Recorded::new(
-            reauthentication,
-            ChangeKind::Issuance
-        ))),
-        Err(StoreError::Unknown)
-    );
     // 未知の提示値は、誤りではなく「該当なし」。
     let presented = PresentedSession::new(SecretString::new("marker")).expect("session");
     assert_eq!(

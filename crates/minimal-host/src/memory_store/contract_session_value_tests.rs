@@ -1,0 +1,451 @@
+//! 値の回転・入れ替え・再認証の契約テスト（`SESS-10`〜`SESS-13`・`AUDB-49`・`AAUD-36`）と、表が見ない付け替えの試験。
+//!
+//! 同時の再認証の表（`race_tabs_*`）は流していない。
+
+use fandhe_auth_core::db_contract::{
+    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, AuthenticatedSession,
+    ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession, PrincipalId,
+    PrincipalSessionSummary, Recorded, RefreshJti, RevocationStore, SessionAuthentication,
+    SessionId, SessionLineageId, SessionOriginRevocation, SessionReauthentication, SessionRecord,
+    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
+    StoreError,
+};
+use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
+use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
+use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
+use fandhe_auth_secret::SecretString;
+
+use super::MemoryStore;
+use super::contract_session_tests::is_operation;
+use super::contract_tests::{block_on, run_table, run_table_with};
+use super::digest::{session_id_of, sha256, sha256_session, value_hash_of};
+use super::records::Target;
+use super::refresh::LineageOwner;
+use super::session::SessionRow;
+use super::session_value::{SessionRotateInjection, SessionWriteInjection};
+
+impl session::SessionNoticeTargetSeed for MemoryStore {
+    async fn seed_notice_target(&self, id: &SessionId) -> Result<(), StoreError> {
+        let key = sha256_session(id);
+        self.atomically(|s| {
+            let row = s.sessions.get_mut(&key).ok_or(StoreError::Unknown)?;
+            row.clients.push(b"notice-target".to_vec());
+            Ok(())
+        })
+    }
+}
+
+impl MemoryStore {
+    /// `at_ms` の操作の記録のうち種別 `kind` の件数。
+    fn count_operations(&self, kind: ChangeKind, at_ms: i64) -> Result<usize, StoreError> {
+        Ok(self
+            .lock()?
+            .changes
+            .iter()
+            .filter(|c| c.kind == kind && c.at_ms == at_ms && is_operation(&c.target))
+            .count())
+    }
+}
+
+impl session::SessionIssuanceReadBack for MemoryStore {
+    async fn issuance_records(&self, at_ms: i64) -> Result<usize, StoreError> {
+        self.count_operations(ChangeKind::Issuance, at_ms)
+    }
+}
+
+impl session::SessionReauthRecordReadBack for MemoryStore {
+    async fn reauthentication_records(&self, at_ms: i64) -> Result<usize, StoreError> {
+        self.count_operations(ChangeKind::Reauthentication, at_ms)
+    }
+}
+
+impl session::SessionInterruptedRotate for MemoryStore {
+    async fn rotate_session_with_notice_interrupted(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+        at: session::SessionRotateInjection,
+    ) -> Result<(), StoreError> {
+        use session::SessionRotateInjection as A;
+        let at = match at {
+            A::AfterRevoke => SessionRotateInjection::AfterRevoke,
+            A::AfterNotice => SessionRotateInjection::AfterNotice,
+            A::AfterSave => SessionRotateInjection::AfterSave,
+        };
+        self.rotate_session(presented, record, Some(at))
+    }
+}
+
+impl session::SessionStateReadBack for MemoryStore {
+    async fn session_states(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<Vec<SessionStateSnapshot>, StoreError> {
+        Ok(self
+            .lock()?
+            .sessions
+            .values()
+            .filter(|r| r.principal.as_ref() == Some(principal))
+            .map(|r| {
+                SessionStateSnapshot::new(
+                    r.marker.to_be_bytes().to_vec(),
+                    r.lineage_id.clone().unwrap_or_default(),
+                    r.created_at_ms,
+                    r.auth_time_ms,
+                    r.last_active_at_ms,
+                    r.expires_at_ms,
+                    r.revoked_at_ms,
+                )
+            })
+            .collect())
+    }
+}
+
+/// スコープを保存せずに行を置く包み（再認証の表の前提）。契約の操作は [`MemoryStore`] へそのまま渡す。
+struct Unscoped(MemoryStore);
+
+impl session::SessionExpirySeed for Unscoped {
+    async fn seed_session_with_expiry(
+        &self,
+        id: &SessionId,
+        created_at_ms: i64,
+        auth_time_ms: i64,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let row = SessionRow {
+            auth_time_ms,
+            ..SessionRow::new(None, created_at_ms, expires_at_ms)
+        };
+        self.0.put_row(id, row)
+    }
+}
+
+impl SessionStore for Unscoped {
+    async fn authenticate_session(
+        &self,
+        presented: &PresentedSession,
+        now_ms: i64,
+    ) -> Result<Option<AuthenticatedSession>, StoreError> {
+        self.0.authenticate_session(presented, now_ms).await
+    }
+
+    async fn touch_session(&self, id: &SessionId, now_ms: i64) -> Result<(), StoreError> {
+        self.0.touch_session(id, now_ms).await
+    }
+
+    async fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> Result<(), StoreError> {
+        self.0.revoke_session(revocation).await
+    }
+
+    async fn revoke_sessions_by_connection(
+        &self,
+        revocation: Recorded<SessionOriginRevocation>,
+    ) -> Result<(), StoreError> {
+        self.0.revoke_sessions_by_connection(revocation).await
+    }
+
+    async fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<SessionReauthentication>,
+    ) -> Result<(), StoreError> {
+        self.0
+            .record_session_reauthentication(reauthentication)
+            .await
+    }
+
+    async fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> Result<Option<SessionAuthentication>, StoreError> {
+        self.0.session_authentication(id, now_ms).await
+    }
+
+    async fn assign_session_scope(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> Result<(), StoreError> {
+        self.0.assign_session_scope(assignment).await
+    }
+
+    async fn list_principal_sessions(
+        &self,
+        principal: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
+    ) -> Result<Vec<PrincipalSessionSummary>, StoreError> {
+        self.0
+            .list_principal_sessions(principal, current, now_ms)
+            .await
+    }
+}
+
+#[test]
+fn sess_10_rotation() {
+    run_table(session::session_rotation_cases());
+}
+
+#[test]
+fn sess_12_renewal() {
+    run_table(session::session_renewal_cases());
+}
+
+#[test]
+fn aaud_36_renewal_record() {
+    run_table(session::session_renewal_record_cases());
+}
+
+#[test]
+fn sess_12_renewal_notice() {
+    run_table(session::session_renewal_notice_cases());
+}
+
+#[test]
+fn oprv_26_renewal_count() {
+    run_table(session::session_renewal_count_cases());
+}
+
+#[test]
+fn sess_12_renewal_tokens() {
+    run_table(session_renewal_token_cases());
+}
+
+#[test]
+fn sess_13_session_times() {
+    run_table(session::session_times_cases());
+}
+
+#[test]
+fn audb_49_reauthentication() {
+    run_table_with(
+        || Unscoped(MemoryStore::new()),
+        session::reauthentication_cases(),
+    );
+}
+
+const AT: i64 = 1_000;
+const EXPIRES: i64 = 1_000_000;
+
+/// 呼ぶたびに違う値の文字列（秘密値を固定で置かない。`SECR-26`）。
+fn plain() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let part = || RandomState::new().build_hasher().finish();
+    format!("{:016x}{:016x}", part(), part())
+}
+
+/// ログインして通常のスコープを保存し、提示値の元と `SessionId` を返す。
+fn login(store: &MemoryStore) -> (String, SessionId) {
+    let value = plain();
+    let digest = sha256(&SecretString::new(&value));
+    let record = SessionRecord::at_login(
+        SessionLineageId::new(vec![1]).unwrap(),
+        PrincipalId::new(vec![1]).unwrap(),
+        value_hash_of(digest),
+        AT,
+        EXPIRES,
+    );
+    block_on(store.insert_session(Recorded::new(record, ChangeKind::Issuance))).unwrap();
+    let id = session_id_of(digest).unwrap();
+    let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, AT);
+    block_on(store.assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))).unwrap();
+    (value, id)
+}
+
+fn presented(value: &str) -> PresentedSession {
+    PresentedSession::new(SecretString::new(value)).unwrap()
+}
+
+fn renewal(new: &str, at_ms: i64) -> SessionRenewal {
+    let digest = sha256(&SecretString::new(new));
+    SessionRenewal::new(value_hash_of(digest), at_ms)
+}
+
+/// 認可コードを 1 件発行して交換し、読み返し用に同じ値を返す。
+fn exchange(store: &MemoryStore, session: &SessionId) -> AuthCodeValue {
+    let grant = test_grant(AuthCodeGrantId::new(vec![1; 32]).unwrap(), 1).unwrap();
+    let binding = binding_for(&grant);
+    let value = plain();
+    let code = AuthCodeValue::new(SecretString::new(&value)).unwrap();
+    let new = NewAuthCode::new(code, grant, session.clone(), EXPIRES);
+    block_on(store.issue_auth_code(&new)).unwrap();
+    let issued = IssuedTokenSet::new(
+        SecretString::new(plain()),
+        AccessTokenJti::new(vec![2; 32]).unwrap(),
+        EXPIRES,
+        EXPIRES,
+    )
+    .unwrap();
+    block_on(store.exchange_auth_code(new.value(), &binding, AT, recorded_issued(&issued)))
+        .unwrap();
+    AuthCodeValue::new(SecretString::new(&value)).unwrap()
+}
+
+// SESS-12: 入れ替えの後の失効は、入れ替え前に交換した発行物・系列・通知の宛先に届く。
+#[test]
+fn sess_12_revocation_after_renewal_reaches_issued_tokens_lineage_and_notice() {
+    let store = MemoryStore::new();
+    let (old, id) = login(&store);
+    let code = exchange(&store, &id);
+    let first = NewRefresh::new(
+        RefreshJti::new(plain().into_bytes()).unwrap(),
+        SecretString::new(plain()),
+        EXPIRES,
+    )
+    .unwrap();
+    let owner = LineageOwner::Session(sha256_session(&id));
+    store
+        .atomically(|s| super::refresh::add_lineage(s, owner, &first))
+        .unwrap();
+
+    let new = plain();
+    let change = Recorded::new(renewal(&new, AT + 1), ChangeKind::Reauthentication);
+    block_on(store.renew_session_value(&presented(&old), change)).unwrap();
+    assert_eq!(block_on(store.count_issued(&code)).unwrap().live_refresh, 1);
+
+    let new_id = session_id_of(sha256(&SecretString::new(&new))).unwrap();
+    let revocation = SessionRevocation::new(new_id.clone(), AT + 2);
+    block_on(store.revoke_session_with_notice(Recorded::new(revocation, ChangeKind::Revocation)))
+        .unwrap();
+
+    assert_eq!(block_on(store.count_issued(&code)).unwrap().live_refresh, 0);
+    let state = store.lock().unwrap();
+    assert!(state.lineages.values().all(|l| l.revoked));
+    let key = sha256_session(&new_id);
+    // 発行の記録・スコープの記録も新しい鍵に付け替わっている。
+    assert!(
+        state
+            .changes
+            .iter()
+            .filter(|c| matches!(c.target, Target::Session(_)))
+            .all(|c| c.target == Target::Session(key))
+    );
+    // セッション × クライアントと系列の 2 件。
+    assert_eq!(state.notices.len(), 2);
+}
+
+// AUDB-2: 途中の失敗は行・auth_time・記録を変えず、続く通常の操作は成功する。
+#[test]
+fn audb_2_interrupted_renewal_and_reauthentication_change_nothing() {
+    for at in [
+        SessionWriteInjection::AfterState,
+        SessionWriteInjection::AfterRecord,
+    ] {
+        let store = MemoryStore::new();
+        let (old, id) = login(&store);
+        let before = store.lock().unwrap().changes.len();
+        let auth_time = || {
+            block_on(store.session_authentication(&id, AT + 9))
+                .unwrap()
+                .map(|a| a.auth_time_ms())
+        };
+        let new = plain();
+        let renew = || Recorded::new(renewal(&new, AT + 1), ChangeKind::Reauthentication);
+        let reauth = || {
+            let change = SessionReauthentication::new(id.clone(), AT + 2);
+            Recorded::new(change, ChangeKind::Issuance)
+        };
+        assert_eq!(
+            block_on(store.renew_session_value_interrupted(&presented(&old), renew(), at)),
+            Err(StoreError::Unknown)
+        );
+        assert_eq!(
+            block_on(store.record_session_reauthentication_interrupted(reauth(), at)),
+            Err(StoreError::Unknown)
+        );
+        assert_eq!(auth_time(), Some(AT), "{at:?}");
+        assert_eq!(store.lock().unwrap().changes.len(), before, "{at:?}");
+        assert!(
+            block_on(store.authenticate_session(&presented(&new), AT + 9))
+                .unwrap()
+                .is_none()
+        );
+        block_on(store.record_session_reauthentication(reauth())).unwrap();
+        assert_eq!(auth_time(), Some(AT + 2), "{at:?}");
+        block_on(store.renew_session_value(&presented(&old), renew())).unwrap();
+    }
+}
+
+// HOST-11・HOST-12: 種別の組が合わない要求は `Unknown` で何も変えない。
+#[test]
+fn host_12_wrong_record_kinds_change_nothing() {
+    use ChangeKind::{Issuance, Link, Reauthentication, Revocation};
+    let store = MemoryStore::new();
+    let (old, _) = login(&store);
+    let before = store.lock().unwrap().changes.len();
+    let new = plain();
+    for (first, rest) in [
+        (Issuance, vec![]),
+        (Reauthentication, vec![Reauthentication]),
+        (Reauthentication, vec![Revocation]),
+    ] {
+        let change = rest
+            .iter()
+            .fold(Recorded::new(renewal(&new, AT + 1), first), |c, k| {
+                c.with_kind(*k)
+            });
+        assert_eq!(
+            block_on(store.renew_session_value(&presented(&old), change)),
+            Err(StoreError::Unknown),
+            "renew {first:?} {rest:?}"
+        );
+    }
+    for (first, rest) in [
+        (Issuance, vec![]),
+        (Revocation, vec![Link]),
+        (Issuance, vec![Revocation, Revocation]),
+    ] {
+        let record = SessionRecord::at_login(
+            SessionLineageId::new(vec![2]).unwrap(),
+            PrincipalId::new(vec![1]).unwrap(),
+            value_hash_of(sha256(&SecretString::new(&new))),
+            AT + 1,
+            EXPIRES,
+        );
+        let change = rest
+            .iter()
+            .fold(Recorded::new(record, first), |c, k| c.with_kind(*k));
+        assert_eq!(
+            block_on(store.rotate_session_with_notice(&presented(&old), change)),
+            Err(StoreError::Unknown),
+            "rotate {first:?} {rest:?}"
+        );
+    }
+    assert_eq!(store.lock().unwrap().changes.len(), before);
+    assert!(
+        block_on(store.authenticate_session(&presented(&old), AT + 1))
+            .unwrap()
+            .is_some()
+    );
+}
+
+// AUDB-2: 一致する行が無い回転でも、指定した点で失敗して何も残さない。
+#[test]
+fn rotation_without_live_match_still_fails_at_the_injected_point() {
+    for at in [
+        SessionRotateInjection::AfterRevoke,
+        SessionRotateInjection::AfterNotice,
+        SessionRotateInjection::AfterSave,
+    ] {
+        let store = MemoryStore::new();
+        let new = plain();
+        let record = SessionRecord::at_login(
+            SessionLineageId::new(vec![2]).unwrap(),
+            PrincipalId::new(vec![1]).unwrap(),
+            value_hash_of(sha256(&SecretString::new(&new))),
+            AT,
+            EXPIRES,
+        );
+        let change = Recorded::new(record, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
+        let unknown = presented(&plain());
+        assert_eq!(
+            block_on(store.rotate_session_with_notice_interrupted(&unknown, change, at)),
+            Err(StoreError::Unknown),
+            "{at:?}"
+        );
+        assert!(store.lock().unwrap().sessions.is_empty(), "{at:?}");
+    }
+}

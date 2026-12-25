@@ -177,3 +177,48 @@ Host と DB・stub の結線は未実施。minimal-host の側からは stub・`
 - spec の `05-tasks.md` の `TASK-7`・`TASK-10`・`TASK-716`
 - `04-behavior/library-boundary.md` の `LIB-4`〜`LIB-7`
 - `D-2026-12-12-1` の (3)(a)、`D-2026-12-19-2` の (3)(b)(iii)
+
+## 認証セッションの残りの操作と失敗の口（#7768）
+
+### 目的と範囲
+
+`MemoryStore` に値の回転（`rotate_session_with_notice`）・引き継ぐ再認証の値の入れ替え（`renew_session_value`）・
+再認証の記録（`record_session_reauthentication`）と、認証セッションの保存先を失敗させる口を足した。根拠は `LIB-6`・`LIB-7`・`SESS-10`〜`SESS-13`。
+再認証の記録は、入れ替えの表と時刻の表が準備と本体で呼ぶので、ここで足した。
+上の「限界・残り」の「認証セッションの保存先の失敗の注入の口が無い」は、この節で扱った（上の節は書き換えない）。
+
+### 失敗の口（試験専用。契約の操作ではない）
+
+- `fail_session_operation(操作, 失敗の形)` は解除（`clear_session_failures`）まで続く。操作は `SessionStore` の 11 操作と `revoke_session_with_notice`。
+  失敗の形は `Retryable`・`Unknown`（何も書かない）と `UnknownAfterCommit`（実行して応答だけ失う。`AUDB-28`）。
+- 途中の失敗は `rotate_session_with_notice_interrupted`・`renew_session_value_interrupted`・`record_session_reauthentication_interrupted`。
+- 失敗にしか倒せず、環境変数・feature で切り替えない（`DPOL-28`・`DPOL-30`〜`DPOL-32`）。
+
+### 流した契約テストの表
+
+`session_rotation_cases`・`session_renewal_cases`・`session_renewal_record_cases`・`session_renewal_notice_cases`・
+`session_renewal_count_cases`・`session_renewal_token_cases`・`session_times_cases`・`reauthentication_cases`。
+`reauthentication_cases` はスコープ未保存の行を前提にするので、試験の中の包みで流す。
+同時の再認証の表（`race_tabs_*`）は流していない（`SESS-16` の判定の扱いが進行中の段で、この段の範囲にしない）。
+
+### 結果
+
+| コマンド | 終了コード | 件数 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-minimal-host --locked` | 0 | 失敗 0 |
+| `make lint`・`make build`・`make test`・`make crate-deps`・`make check` | 0 | - |
+
+`crates/core/tests/deprovision_call_site_scan.rs` の期待の表に、メモリ実装の `rotate_session_with_notice` の定義の 1 行を足した
+（試験専用の実装の定義で、本体からの失効の呼び出し経路ではない。`IDLK-11`）。
+
+系列の持ち主の付け替え・発行物の付け替え・失敗の切り替え 1 操作を一時的に外すと、対応する試験が失敗することを見て戻した。
+
+### 限界
+
+- 入れ替えの前に発行した未交換の認可コードは、この実装では交換できなくなる。扱いは未決で、決めるのは利用者。
+- 本体の認証の入口は crate の外に公開されていない。流れの試験が見るのは公開の契約と試験の接着部までで、本体の入口の通しは示していない。
+- 〔仮想〕〔モック〕の結果で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
+
+### 人の判定
+
+未記入。

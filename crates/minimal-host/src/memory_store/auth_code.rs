@@ -89,6 +89,17 @@ pub(super) fn revoke_issued_of_sessions(state: &mut State, sessions: &HashSet<Di
     }
 }
 
+/// 発行物のあるコードのセッションの鍵を付け替える（値の入れ替え）。
+///
+/// 未交換のコードは付け替えず、交換は `Expired` になる（fail-closed。扱いは未決で、決めるのは利用者）。
+pub(super) fn move_issued_session(state: &mut State, from: Digest, to: Digest) {
+    for row in state.auth_codes.values_mut() {
+        if row.session == from && row.issued.is_some() {
+            row.session = to;
+        }
+    }
+}
+
 impl MemoryStore {
     /// 発行の時点ではセッションの有効性を条件にしない（`AUDB-11`）。
     pub(super) fn put_auth_code(&self, code: &NewAuthCode) -> Result<(), StoreError> {

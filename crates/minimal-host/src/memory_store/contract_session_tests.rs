@@ -90,7 +90,7 @@ impl session::SessionLineageSeed for MemoryStore {
     }
 }
 
-// 通常のスコープで置く（回転・交換の表の前提）。未保存を前提にする再認証の表（`AUDB-49`）は流していない。
+// 通常のスコープで置く（回転・交換の表の前提）。未保存を前提にする再認証の表は contract_session_value_tests.rs の包みで流す。
 impl session::SessionExpirySeed for MemoryStore {
     async fn seed_session_with_expiry(
         &self,

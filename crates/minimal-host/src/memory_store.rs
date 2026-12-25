@@ -8,13 +8,14 @@
 //! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
 //! - 一度だけの消費・原子性の操作のうち未実装のもの:
 //!   - TASK-796: 最初の passkey の許可の発行・消費・照会（trait の既定の実装のまま）。
-//!   - `TASK-716`（#5201。担当の段は未定）: 復旧の完了（失効と通知を含む）、値の回転（`rotate_session_with_notice`）、引き継ぐ再認証の値の入れ替え（`renew_session_value`）、外部の本人の連結（`link_external_identity`）、本人のロールと連絡先の登録
+//!   - #7769: 復旧の完了（失効と通知を含む）、外部の本人の連結（`link_external_identity`）、本人のロールと連絡先の登録
 //!     （`assign_principal_role`・`register_principal_contact`）、pairwise の `sub`・`sid` の確定
-//!     （`obtain_pairwise_sub`・`obtain_pairwise_sid`）、セッションの再認証の記録
-//!     （`record_session_reauthentication`）、監査の追記、refresh の系列の開始。
+//!     （`obtain_pairwise_sub`・`obtain_pairwise_sid`）。
+//!   - TASK-594: refresh の系列の開始。
+//!   - 監査の追記（追跡先は未定）。
 //! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
-//! - `seed_*`・`count_*`・`*_interrupted` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
+//! - `seed_*`・`count_*`・`*_interrupted`・`fail_session_operation` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
 //!
 //! 参照は毎回ロックを取って状態を読むので、失効の操作が返った直後の参照・更新は失効後の状態を見る（`SESS-9`）。
 //! 契約テストは一部の表だけを流す（crate 内の `contract_*_tests.rs` と、配備の形の比較の `tests/placement.rs`。ほかは未実施）。
@@ -26,6 +27,8 @@ pub(crate) mod auth_code;
 mod contract_revocation_tests;
 #[cfg(test)]
 mod contract_session_tests;
+#[cfg(test)]
+mod contract_session_value_tests;
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
@@ -45,6 +48,8 @@ pub(crate) mod refresh;
 pub(crate) mod reinvitation;
 mod revocation;
 mod session;
+pub(crate) mod session_failure;
+pub(crate) mod session_value;
 pub(crate) mod signing;
 mod webauthn;
 
@@ -90,6 +95,8 @@ struct State {
 #[derive(Default)]
 pub struct MemoryStore {
     state: Mutex<State>,
+    /// 失敗の切り替え。`atomically` の写しに含めないため、状態と別のロックで持つ。
+    session_failures: Mutex<session_failure::Failures>,
 }
 
 impl MemoryStore {
