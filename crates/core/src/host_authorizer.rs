@@ -13,6 +13,8 @@
 //! 管理者の 5 操作（招待・再招待・停止・再開・削除）の関門は `admin_operation`（HAPR-20。#5699。crate 内のみ）。
 //! 使い方と行・試験の対応は `docs/records/` の TASK-789 の記録（#5702。ファイル名の頭は `task-789-appr` で、`docs/records/` で 1 件だけに当たる）。
 //!
+//! 上の関門の拒否を監査へ渡す道は `audit`（`HOST-13`・`HOST-15`。crate 内のみ。公開するのは欄の型だけ）。
+//!
 //! 再招待の注記の型と検証は `reinvite_attestation`（HAPR-10。#550。crate 内のみ。判定の関数には渡さない）。
 //!
 //! 管理者の再招待の本文から確認の明示と注記を受ける入口は `reinvite_entry`（HAPR-8。#552。運用コマンドの attest は #553。crate 内のみ）。
@@ -148,6 +150,16 @@ use crate::external_login::IdentifierError;
 pub(crate) mod admin_operation;
 #[cfg(test)]
 mod admin_operation_contract_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until issuance and transitions call the recorded admin gate (TASK-263)"
+    )
+)]
+pub(crate) mod audit;
+#[cfg(test)]
+mod audit_tests;
 #[cfg(test)]
 mod contract_tests;
 mod decide;

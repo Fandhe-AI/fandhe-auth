@@ -172,6 +172,7 @@ const DEFAULT_DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// 欄は非公開で、`#[non_exhaustive]` は付けない（`LIB-22` が付けない型に求める理由）。
 /// 構造体リテラルで作れないため、欄を足しても組込み先の作り方は壊れない。
 /// 未設定の欄は `None` で、既定値・`new`・`Default` のどれも埋めない（fail-closed）。
+/// 検査だけがあり、値を使う処理が未実装の欄がある。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthConfig {
     notice_retry_cutoff: Duration,
@@ -446,6 +447,7 @@ impl AuthConfig {
 
     /// client assertion の `exp − iat` の上限（`OCL-25`。自社 RP の値で `HOST-19`）を設定する。既定値は無く、本体は上限の数値を置かない。
     /// 未設定・0（1 ミリ秒未満を含む）・`i64` のミリ秒で表せない値は検査で拒否される。
+    /// [`Self::validate`] は 1 時間以上も受理し、`OCL-25` の「`exp − iat` が 1 時間の assertion の受理 0 件」の期待を保証しない。
     #[must_use]
     pub fn with_client_assertion_max_lifetime(mut self, value: Duration) -> Self {
         self.client_assertion_max_lifetime = Some(value);
@@ -467,6 +469,8 @@ impl AuthConfig {
     }
 
     /// 端末認可の `expires_in`（`DGRT-21`）を設定する。600 秒を超える値・0・秒未満の端数は検査で拒否される。下限は未決。
+    /// 短くしたときの、時間あたりに試せる回数と確率（`DGRT-17`・`DGRT-19`）への影響は未決（`D-2026-12-08-4` の (5)(d)）で、
+    /// [`Self::validate`] の `Ok` はそれを保証しない。
     #[must_use]
     pub fn with_device_code_expires_in(mut self, value: Duration) -> Self {
         self.device_code_expires_in = value;

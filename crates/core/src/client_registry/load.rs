@@ -189,6 +189,7 @@ impl std::fmt::Debug for LoadedRegistrations {
 /// 入力を登録へ変換する。1 件でも拒否すれば全体を `Err` にし、一部だけの結果は返さない。
 /// 空の入力は空の写しを返す（仮の扱い）。
 /// 共通の上限・自社 RP 向けの上限 L（`OCL-9`）・「ステートレス検証のみ」の例外の上限（`OCL-10`）は必須で、寿命の検査の中で必ず使う。
+/// `SESS-25` は見ない。公開の口に結ぶのは [`load_registrations_checked`]。
 pub(crate) fn load_registrations(
     entries: Vec<RegistrationEntry>,
     profile: ProviderProfile,

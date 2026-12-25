@@ -11,13 +11,20 @@
 
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に 9 欄（`session_country_retention`・`auth_code_ttl`・`client_assertion_max_lifetime`・`rp_jwks_max_stale`・`delivered_code_ttl`・`device_code_expires_in`・`device_poll_interval`・`api_key_default_lifetime`・`api_key_max_lifetime`）と検査を追加した（`TASK-726` 6/10・`HOST-17`・`HOST-18`）。
   `client_assertion_max_lifetime` は既定値が無く、未設定は `validate` が拒否する。名前は仮称で人の確認待ち。
-  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
+  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される（`client_assertion_max_lifetime` には数値の上限が無い）。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_send_invalid_to_sign_in` を追加した（`TASK-221` 4/4・`SESS-16`・`LIB-12`）。`race_tabs_keep_confirmed_auth_time` の判定を通したうえで、両タブがもう一度要求し、拒否されたタブの旧い値は全画面でログインの誘導へ、成功したタブの新しい値は描画へ進むことを判定する。画面の応答の実行は見ない。
+  既存の型と関数の署名と判定は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この判定を流すなら `SessionStateReadBack` も実装し、同じ保存先では `race_tabs_keep_one_value`・`race_tabs_keep_confirmed_auth_time` と併せて流さない。流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_keep_confirmed_auth_time` を追加した（`TASK-221` 3/4・`SESS-16`・`LIB-12`）。`race_tabs_keep_one_value` の判定を通したうえで、全ての回で `auth_time` が入れ替えに成功した側の再認証の時刻であることを判定する。「後に確定した再認証」を成功した側と読むことは、利用者の判断待ち。
+  既存の型と関数の署名と判定は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この判定を流すなら `SessionStateReadBack` も実装し、同じ保存先では `race_tabs_keep_one_value` と併せて流さない。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::session::race_tabs_keep_one_value` を追加した（`TASK-221` 2/4・`SESS-16`・`LIB-12`）。2 つのタブの競合を既定の 20 回以上流し、全ての回で有効なセッション値が 1 つ、認証セッションの行が 1 件のままであることを判定する。`auth_time` と遷移先は見ず、競合の途中の状態は測らない。
   既存の型と関数の署名は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この判定を流すなら `SessionStateReadBack` も実装する。流さなければ変更は不要。
 - `fandhe-auth-core` に、組込み先の前段の試行の制限を問う口 `attempt_gate`（`AttemptGate`・`AttemptKind`・`AttemptDecision`）を追加した（`TASK-815` 1/8・`HOST-26`）。`AttemptGate` 以外の名前は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
   検証の関数への結線はまだ無い。この口があることは、前段の制限があることを示さない。計数・上限・待ち時間は組込み先が持つ。
 - `fandhe-auth-core` の `Rejection` に、状態を変える台帳の記録を actor なし・自動の actor で追記しようとした拒否 `ActorNotAccepted` を追加した（`TASK-616` 3/8・`AUDB-68`・`AUDB-30`）。名前は仮称で人の確認待ち。`non_exhaustive` の列挙への追加で、互換を保つ（破壊的変更ではない）。
+- `fandhe-auth-core` の `AuthEvent` に管理操作の拒否の種別 `AdminActionRejected` と、その欄の型 `AdminActionEventDetail`（操作の語・理由の語・時刻）を追加した（`TASK-725`・`HOST-13`・`HOST-15`）。種別の名前と語は仮称で人の確認待ち。`AuthEvent` は `non_exhaustive` で、互換を保つ追加（破壊的変更ではない）。本番の呼び出し箇所はまだ無い。
 - `fandhe-auth-core` の墓標の台帳の型に、actor・対象・変更・書き手の ID の型（`LedgerActor`・`LedgerTarget`・`LedgerChange`・`LedgerWriterId`・`LedgerOperatorId`・`LedgerEntryError`）、`NewLedgerEntry::new`・`LedgerRecord::new`、actor の規則 `LedgerEntryKind::accepts_actor` を追加した（`TASK-616` 2/8・`AUDB-68`・`ORST-4`）。名前は仮称で人の確認待ち。状態を変える記録は、人の actor が無ければ組み立てられない。実装と呼び出し元はまだ無い。構築子の無かった型への追加で、互換を保つ（破壊的変更ではない）。
 - **破壊的変更**: `fandhe-auth-db-tests` に 2 つのタブが同時に再認証を完了する場合を流す枠 `contract::session::race_tabs_once`・`race_tabs_all` と、その型（`ReauthTab`・`TabJitter`・`TabDelay`・`TabRaceConfig`・`TabOutcome`・`TabAttempt`・`TabRace`・`DEFAULT_TAB_TRIALS`・`MAX_TAB_JITTER_MS`）を追加した（`TASK-221` 1/4・`SESS-16`・`LIB-12`）。タブごとに 0〜5 ms 遅らせた `renew_session_value` を並行に出して戻り値を記録するだけで、合否は付けない。
   `grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。

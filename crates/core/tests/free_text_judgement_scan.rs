@@ -470,9 +470,10 @@ const FREE_WORDS: [&str; 15] = [
 ];
 // 連鎖の固定一覧（J2。名前の規則への追加で、可視性によらず入れる）。
 const PURE_JUDGES: [&str; 2] = ["judge_conditions", "judge_confirmation"];
-const CHAIN_FNS: [&str; 7] = [
+const CHAIN_FNS: [&str; 8] = [
     "judge_human_approval",
     "run_admin_operation",
+    "run_admin_operation_recorded",
     "after_authorization",
     "approval_input",
     "accept_admin_body",
@@ -2226,7 +2227,7 @@ const ATTESTATION_TYPES: [&str; 7] = [
     "AuditConfirmationId",
 ];
 // 連鎖（J2）の観測した形（`関数|引数|運ぶ型`。`<raw>` は生の文字列）。増減とも見直す。
-const CHAIN_OBSERVED: [&str; 12] = [
+const CHAIN_OBSERVED: [&str; 14] = [
     "accept_admin_body|body|AdminReinviteBody",
     "accept_ops_attest|input|OpsAttestInput",
     "after_authorization|actor|ActorId",
@@ -2239,6 +2240,8 @@ const CHAIN_OBSERVED: [&str; 12] = [
     "judge_human_approval|mark|ResourceId",
     "run_admin_operation|actor|ActorId",
     "run_admin_operation|resource|ResourceId",
+    "run_admin_operation_recorded|actor|ActorId",
+    "run_admin_operation_recorded|resource|ResourceId",
 ];
 // `prompt`・`completion` の正当な使い方。識別子は `(語, 識別子, 理由)`、リテラルは `(ファイルの末尾, 語, 件数の上限, 理由)`。
 // 前者は OIDC の `prompt` パラメーターと保留の認可の画面の区分、後者はログイン・復旧の完了。LLM の API ではない。

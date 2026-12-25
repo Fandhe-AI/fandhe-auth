@@ -464,7 +464,8 @@ fn device_poll_interval_has_a_floor() {
     }
 }
 
-/// OCL-25: client assertion の寿命の上限は未設定・0・表せない値を拒否し、数値の上限は置かない。
+/// client assertion の寿命の上限の設定値（`OCL-25`）は 0・表せない値を拒否し、数値の上限は置かない。
+/// 1 時間以上も受理するので、`OCL-25` の 1 時間の assertion の受理 0 件は確かめない。
 #[test]
 fn client_assertion_lifetime_has_no_numeric_cap() {
     use ConfigErrorKind::{NotRepresentable, TooShort};
