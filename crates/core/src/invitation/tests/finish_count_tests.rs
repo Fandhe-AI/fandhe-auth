@@ -1,11 +1,13 @@
-//! 招待 100 件の件数の試験（`TASK-247` の 4/8。`LIFE-4`・`LIFE-10`・`LIFE-11`・`THRT-25`・`AUDB-6`）。
+//! 招待の件数の試験（`TASK-247` の 4/8・5/8。`LIFE-4`・`LIFE-10`・`LIFE-11`・`THRT-25`・`AUDB-2`・`AUDB-6`・`AUDB-14`）。
 //! 役割: 完了が使用済みにした招待では別の開始が成立せず、100 招待から本人がちょうど 100 人になることを数える。
-//! 100 件の招待を 1 つの store に入れ、完了が書いた行を開始の照会が読む。
+//! 1 招待を 16 個の別の authenticator から同時に完了しても、成功がちょうど 1 件になることを数える。
+//! 完了が書いた行を開始の照会が読む。
 //! store・照会・検証の口は〔モック〕で、契約の充足の根拠にしない（契約の確かめは `db-tests`）。
 //! 値は実行時に生成する（`SECR-23`）。
 
 use std::future::{Future, ready};
-use std::sync::Mutex;
+use std::sync::{Barrier, Condvar, Mutex};
+use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
@@ -30,6 +32,12 @@ use crate::ports::fixed::FixedRng;
 
 /// 招待の件数。
 const INVITATIONS: u8 = 100;
+/// 1 招待を同時に完了させる authenticator の数。
+const AUTHENTICATORS: u8 = 16;
+/// 同時の完了を繰り返す回数。
+const ROUNDS: usize = 10;
+/// 陰性対照の待ち合わせの上限。
+const GAP_TIMEOUT: Duration = Duration::from_secs(30);
 /// 招待と state のどちらの期限よりも手前の時刻。
 const NOW: i64 = 100;
 const INVITE_EXP: i64 = 4_000;
@@ -63,6 +71,29 @@ struct SharedStore {
     rows: Mutex<Rows>,
     /// 消費を記録しない壊し方（陰性対照）。
     forgets_consumption: bool,
+    /// 読みと書きの間でロックを放し、全員をそろえる壊し方（陰性対照）。
+    read_write_gap: Option<Gap>,
+}
+
+/// 時間切れを持つ待ち合わせ。届かない要求があっても試験が止まり続けない。
+#[derive(Default)]
+struct Gap {
+    arrived: Mutex<u8>,
+    all: Condvar,
+}
+
+impl Gap {
+    /// 全員が届くか時間切れまで待つ。時間切れでも先へ進み、件数の判定を試験に任せる。
+    fn wait(&self) {
+        let mut arrived = self.arrived.lock().unwrap();
+        *arrived += 1;
+        self.all.notify_all();
+        drop(
+            self.all
+                .wait_timeout_while(arrived, GAP_TIMEOUT, |n| *n < AUTHENTICATORS)
+                .unwrap(),
+        );
+    }
 }
 
 /// 行から数えた姿。
@@ -134,6 +165,12 @@ impl SharedStore {
             .iter()
             .position(|i| i.value.expose() == value && !i.consumed)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+        if let Some(gap) = &self.read_write_gap {
+            drop(rows);
+            gap.wait();
+            // 招待の行は減らないので `index` は有効なまま。未消費は再確認しない。
+            rows = self.rows.lock().unwrap();
+        }
         if now_ms >= INVITE_EXP {
             return Err(StoreError::Rejected(Rejection::Expired));
         }
@@ -288,6 +325,50 @@ impl World {
             .collect()
     }
 
+    /// 招待を 1 件置き、同じ招待の別々の開始を authenticator の数だけ開く。
+    fn open_rivals(&self) -> Vec<Started> {
+        let first = OpenedStart::new();
+        self.store.add_invitation(&first);
+        let others: Vec<_> = (1..AUTHENTICATORS)
+            .map(|_| first.another_with_same_invitation())
+            .collect();
+        std::iter::once(first)
+            .chain(others)
+            .map(|start| self.open(start))
+            .collect()
+    }
+
+    /// 開始ごとに 1 スレッドで同時に完了し、開始の順で結果を返す。`n` 番目は ID `n` を使う。
+    fn race(&self, starts: &[Started]) -> Vec<Result<PrincipalId, RegisterFinishError>> {
+        let barrier = Barrier::new(starts.len());
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = starts
+                .iter()
+                .zip(0u8..)
+                .map(|(started, n)| {
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        self.finish(started, n)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        })
+    }
+
+    /// 競合の前提（陽性対照）。開始が全て別の state を持ち、全て成立する。
+    fn assert_rivals_ready(&self, starts: &[Started]) {
+        let n = usize::from(AUTHENTICATORS);
+        assert_eq!(starts.len(), n);
+        assert!((0..n).all(|i| {
+            starts[..i]
+                .iter()
+                .all(|s| s.start.state != starts[i].start.state)
+        }));
+        assert_eq!(self.count_accepted_starts(starts), n);
+    }
+
     /// 招待の値で `invite/start` の判定を行う。
     fn invite_start(&self, start: &OpenedStart) -> Result<(), InviteRedeemError> {
         let format = InviteValueFormat::new(8, 64).unwrap();
@@ -419,4 +500,60 @@ fn store_that_forgets_consumption_is_detected() {
     let tally = world.store.tally();
     assert_eq!(tally.distinct_principals, 200);
     assert_ne!(tally, Tally::each(100));
+}
+
+// LIFE-11・AUDB-14: 同じ招待を 16 個の別の authenticator から同時に完了しても、毎回、成功はちょうど 1 件。
+#[test]
+fn sixteen_authenticators_on_one_invitation_complete_exactly_once() {
+    let consumed = RegisterFinishError::Rejected(RegisterFinishRejection::InvitationConsumed);
+    for round in 0..ROUNDS {
+        let world = World::new(false);
+        let starts = world.open_rivals();
+        world.assert_rivals_ready(&starts);
+
+        let results = world.race(&starts);
+        assert_eq!(results.len(), usize::from(AUTHENTICATORS), "round {round}");
+        let winners: Vec<_> = results
+            .iter()
+            .zip(0u8..)
+            .filter_map(|(r, n)| r.as_ref().ok().map(|id| (n, id)))
+            .collect();
+        assert_eq!(winners.len(), 1, "round {round}");
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| r.as_ref().err() == Some(&consumed))
+                .count(),
+            usize::from(AUTHENTICATORS) - 1,
+            "round {round}"
+        );
+
+        let tally = world.store.tally();
+        assert_eq!(tally, Tally::each(1), "round {round}");
+        let (n, winner) = winners[0];
+        let rows = world.store.rows.lock().unwrap();
+        assert!(*winner == principal(n), "round {round}");
+        assert!(rows.principals[0] == *winner, "round {round}");
+        assert!(rows.credentials[0].1 == *winner, "round {round}");
+        assert!(
+            rows.credentials[0].0 == CredentialId::new(vec![n]).unwrap(),
+            "round {round}"
+        );
+    }
+}
+
+// AUDB-6・AUDB-2: 陰性対照。読みと書きを分けた store では、同じ競合で本人が 16 人できる。
+#[test]
+fn store_that_reads_then_writes_is_detected_by_the_race() {
+    let mut world = World::new(false);
+    world.store.read_write_gap = Some(Gap::default());
+    let starts = world.open_rivals();
+    // 前提は開始の判定と state の相違だけ。完了が store に届かない要求があっても、時間切れで止まり続けずに試験が落ちる。
+    world.assert_rivals_ready(&starts);
+
+    let results = world.race(&starts);
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 16);
+    let tally = world.store.tally();
+    assert_eq!(tally.distinct_principals, 16);
+    assert_ne!(tally, Tally::each(1));
 }

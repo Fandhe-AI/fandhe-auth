@@ -18,6 +18,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
+use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
 use fandhe_auth_secret::SecretString;
 
 use super::MemoryStore;
@@ -217,6 +218,11 @@ fn oprv_26_renewal_count() {
 #[test]
 fn sess_12_renewal_tokens() {
     run_table(session_renewal_token_cases());
+}
+
+#[test]
+fn sess_30_revoked_session_tokens() {
+    run_table(session_revoked_token_cases());
 }
 
 #[test]

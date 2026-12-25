@@ -13,9 +13,9 @@ use super::validate::{ConfigError, ConfigErrorKind, rejected, require};
 /// 最初の passkey の登録の許可の期限の範囲（`IDLK-22`・`D-2026-12-18-5` の (3)(c)）。
 const MIN_FIRST_PASSKEY_GRANT_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_FIRST_PASSKEY_GRANT_TTL: Duration = Duration::from_secs(60 * 60);
-/// client assertion の寿命の上限の設定値は、これ未満だけを受ける（1 時間ちょうども拒否。`OCL-25`。2026-12-25 の一括の答え。#7894）。
+/// client assertion の寿命の上限の設定値は、これ未満だけを受ける（1 時間ちょうども拒否。`OCL-25`。`D-2026-12-25-4` の (3)(b)。#7894）。
 const CLIENT_ASSERTION_LIFETIME_BOUND: Duration = Duration::from_secs(60 * 60);
-/// RP の受理側の `iat` の未来側の許容の上限（ちょうどは受ける。`CLM-20`・`PLG-10`。2026-12-25 の一括の答え。#7878 の追加の決定と #5297 の 3 回目の決定）。
+/// RP の受理側の `iat` の未来側の許容の上限（ちょうどは受ける。`CLM-20`・`PLG-10`。`D-2026-12-25-4` の (3)(h)。#7878 の追加の決定と #5297 の 3 回目の決定）。
 const MAX_RP_IAT_FUTURE_TOLERANCE: Duration = Duration::from_secs(300);
 
 // T_skew の上限（`TSkew::INITIAL`）が許容の上限を超えると、許容は「T_skew 以上」を満たす値が無くなる。
