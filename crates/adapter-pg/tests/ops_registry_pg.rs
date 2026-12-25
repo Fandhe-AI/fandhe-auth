@@ -423,6 +423,7 @@ fn registry_survives_a_file_round_trip() {
 mod docker {
     use super::*;
     use common::dump_lines::differing_lines;
+    use common::idle::wait_sessions_gone;
     use common::issuance_stop::run_issuance_child;
     use common::ops_registry::StageCounts;
     use common::ops_run::{connect, run_operations};
@@ -535,6 +536,9 @@ mod docker {
             let bytes = dump.plain_dump()?;
             let archive = backup.backup()?;
             let text = backup.backup_text(&archive)?;
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(wait_sessions_gone(&endpoint));
+            });
             backup.restore(&archive)?;
             Ok((bytes, text, dump.plain_dump()?))
         });
