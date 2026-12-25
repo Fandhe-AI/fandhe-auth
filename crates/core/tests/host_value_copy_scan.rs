@@ -1,10 +1,10 @@
 //! 組込み先が持つ値を本体の本番コードで固定していないことの走査（`HOST-19`。TASK-726 の 7/10）。
 //!
 //! 対象は `core`・`client`・`secret`・`plugin-oidc` の `src/`。コメント・文字列の中身・`#[cfg(test)]` の項目・
-//! `tests.rs`・`*_tests.rs`・`test_support.rs` は除く。次が 0 件で合格する。
-//! - V1: 寿命の上限の型（値は組込み先が渡す）の `::new`
+//! `tests/` の下・`tests.rs`・`*_tests.rs`・`test_support.rs` は除く。次が 0 件で合格する。
+//! - V1: 値を呼び出し側が渡す型（寿命の上限の 3 型と `RefreshIntervals`）の `::new`・`型名(..)`
 //! - V2: 既定値の無い欄の設定の口（`with_*`）の呼び出し
-//! - V3: V1 の型の `Default` の実装・derive と、その型の `const`・`static`
+//! - V3: V1 の型の `Default` の実装・derive、その型の `const`・`static`、`impl` の中の関連定数
 //!
 //! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。失敗の表示はファイル・行・規則名だけ。
 //! 限界: 数値の一致は見ない。別の名前の定数・マクロ・別名の型は見えない。
@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 const CRATES: [&str; 4] = ["core", "client", "secret", "plugin-oidc"];
 
-const HOST_VALUE_TYPES: [&str; 3] = [
+const HOST_VALUE_TYPES: [&str; 4] = [
+    "RefreshIntervals",
     "CommonLifetimeMax",
     "FirstPartyRpLifetimeMax",
     "StatelessExceptionLifetimeMax",
@@ -200,6 +201,30 @@ fn derives_default(t: &[(&str, usize)], at: usize) -> bool {
     head.iter().any(|(w, _)| *w == "derive") && head.iter().any(|(w, _)| *w == "Default")
 }
 
+/// `impl <V1 の型> {` の中の `const`・`static`（`const fn` は除く）の行。
+fn associated_consts(t: &[(&str, usize)]) -> Vec<usize> {
+    let word = |i: usize| t.get(i).map_or("", |(w, _)| *w);
+    let mut lines = Vec::new();
+    for i in 0..t.len() {
+        if word(i) != "impl" || !HOST_VALUE_TYPES.contains(&word(i + 1)) || word(i + 2) != "{" {
+            continue;
+        }
+        let mut depth = 0usize;
+        for (j, &(w, line)) in t.iter().enumerate().skip(i + 2) {
+            match w {
+                "{" => depth += 1,
+                "}" => depth -= 1,
+                "const" | "static" if word(j + 1) != "fn" => lines.push(line),
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+    lines
+}
+
 /// 違反の（規則, 行）。
 fn violations(src: &str) -> Vec<(&'static str, usize)> {
     let code = production(src);
@@ -214,7 +239,8 @@ fn violations(src: &str) -> Vec<(&'static str, usize)> {
         if !HOST_VALUE_TYPES.contains(&w) {
             continue;
         }
-        if word(i + 1) == "::" && word(i + 2) == "new" {
+        let built = word(i + 1) == "(" && before(1) != "struct";
+        if built || (word(i + 1) == "::" && word(i + 2) == "new") {
             hits.push(("V1", line));
         }
         let default_impl = before(1) == "for" && before(2) == "Default";
@@ -223,6 +249,7 @@ fn violations(src: &str) -> Vec<(&'static str, usize)> {
             hits.push(("V3", line));
         }
     }
+    hits.extend(associated_consts(&t).into_iter().map(|line| ("V3", line)));
     hits
 }
 
@@ -240,7 +267,10 @@ fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 fn is_test_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    name == "tests.rs" || name == "test_support.rs" || name.ends_with("_tests.rs")
+    name == "tests.rs"
+        || name == "test_support.rs"
+        || name.ends_with("_tests.rs")
+        || path.components().any(|c| c.as_os_str() == "tests")
 }
 
 /// HOST-19: 本体の本番コードに、組込み先が持つ値を固定する箇所は 0 件。
@@ -253,7 +283,8 @@ fn production_code_does_not_fix_host_held_values() {
     for name in CRATES {
         let mut files = Vec::new();
         rs_files(&crates.join(name).join("src"), &mut files);
-        files.retain(|f| !is_test_file(f));
+        let src_dir = crates.join(name).join("src");
+        files.retain(|f| !is_test_file(f.strip_prefix(&src_dir).expect("under src")));
         assert!(!files.is_empty(), "no source file in {name}");
         for file in files {
             let src = fs::read_to_string(&file).expect("readable source");
@@ -281,6 +312,13 @@ fn each_rule_detects_its_violation() {
             ["V3"]
         );
         assert_eq!(rules(&format!("const X: {ty} = make();")), ["V3"]);
+        assert_eq!(rules(&format!("fn f() {{ {ty}(1); }}")), ["V1"]);
+        assert_eq!(
+            rules(&format!("impl {ty} {{ const D: Self = Self(1); }}")),
+            ["V3"]
+        );
+        let const_fn = format!("impl {ty} {{ pub const fn get(self) -> u64 {{ self.0 }} }}");
+        assert!(rules(&const_fn).is_empty());
     }
     for setter in HOST_VALUE_SETTERS {
         assert_eq!(rules(&format!("fn f() {{ c.{setter}(d); }}")), ["V2"]);

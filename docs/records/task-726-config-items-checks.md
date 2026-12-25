@@ -133,14 +133,20 @@ R の行（R1〜R9）をこの段で検査しないことと持ち主は、利�
 - `crates/core/tests/auth_config_validate.rs` に 2 件を足した。
   - `initial_values_cannot_be_loosened`: 初期値から 1 欄だけを最小の単位で緩めると、項目名と種類つきで拒否される。緩める前の値は `new()` から取るので、既定値と境界が一緒に変わる変更は検出しない（`new_has_*` などが見る）。
   - `host_held_items_have_no_default`: 型が `Option` の欄は `REQUIRED` の 8 欄と一致し、`new()` はどれも埋めない。
-- 組込み先の値の固定は、構造の走査 `crates/core/tests/host_value_copy_scan.rs`（規則 V1〜V3。数値の一覧は持たない）。
-- 時間・件数・長さの上下限の定数は、次で列挙し、定数・型・module の doc の出典を手で読んだ。試験だけの項目、乱数と形式の固定の長さ、タグ、文字列の集合は数えない。
+- 組込み先の値の固定は、構造の走査 `crates/core/tests/host_value_copy_scan.rs`（規則 V1〜V3。数値の一覧は持たない。対象は寿命の上限の 3 型、`client` の `RefreshIntervals`、8 欄の設定の口）。
+- 時間・件数・長さの上下限の定数は、次で列挙し、定数・型・module の doc の出典を手で読んだ。試験だけの項目、乱数と形式の固定の長さ、タグ、版、文字列の集合、HTTP の状態とポートは数えない。
 
 ```bash
 git grep -nE '^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]+: *(Duration|u8|u16|u32|u64|usize|i32|i64|u128)\b|^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]*(TTL|MAX|MIN|LIMIT|SECS|MS|MILLIS|WINDOW|LIFETIME|INTERVAL|TIMEOUT|DEFAULT|INITIAL|SKEW|RETENTION|BOUND)[A-Z0-9_]*:' -- crates/core/src crates/client/src crates/secret/src crates/plugin-oidc/src ':!*tests.rs' ':!*test_support.rs'
 ```
 
-- 結果: 本体の行の ID が出典（定数・型・module の doc のどれか）38 件、実装の内部の値 8 件、出典が読み取れない 0 件。組込み先の値と疑われるものは見つからなかった。
+- 本体の行の ID が出典（定数・型・module の doc のどれか。`auth_config.rs` 19、ほか 19 の計 38 件）:
+    - `auth_config.rs`: `DEFAULT_` で始まる定数のうち文字集合を除く 19 件
+    - `auth_config/time_rules.rs`: `MIN_FIRST_PASSKEY_GRANT_TTL`・`MAX_FIRST_PASSKEY_GRANT_TTL`・`CLIENT_ASSERTION_LIFETIME_BOUND`・`MAX_RP_IAT_FUTURE_TOLERANCE`
+    - `core` のほか: `DEFAULT_LIFETIME`・`LIFETIME_LIMIT`・`INITIAL_T_SKEW_MS`・`MAX_FLOW_TTL`・`MAX_CHARS`・`MIN_LENGTH`・`CODE_LEN`・`USER_CODE_INPUT_MAX_LEN`・`RS256_MIN_MODULUS_BITS`・`FIXED_WORD_MAX_LEN`・`SID_MAX_CHARS`・`PENDING_AUTHZ_KEY_MIN_CHARS`
+    - `plugin-oidc`: `MAX_SECS`・`MAX_AGE_MS`・`REFETCH_INTERVAL_MS`
+- 実装の内部の値（8 件）: `client_secret.rs` の `MAX_LEN`・`MAX_LANES`、`delivered_code.rs` の `REJECT_LIMIT`・`CHUNK`、`user_code.rs` の `GROUP_LEN`・`REJECT_LIMIT`・`CHUNK`・`MAX_FILLS`
+- 出典が読み取れない定数は 0 件。組込み先の値と疑われるものは見つからなかった。
 
 ### 13.3 結果
 
@@ -155,7 +161,7 @@ git grep -nE '^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]+: *(Duration|u8|u16|u32|u6
 | `reauth_window` | 5 分 | `SESS-39`・`SESS-47` | `D-2026-10-17-7` の (1)(2) |
 | `passkey_state_ttl` | 5 分 | `PKEY-12` | `D-2026-10-17-8` の (1) |
 | `auth_code_ttl` | 60 秒 | `OPRV-36` | `D-2026-10-17-8` の (2) |
-| `pending_authz_ttl` | 10 分 | `OPRV-24` | `D-2026-10-17-4` の (1) |
+| `pending_authz_ttl` | 10 分 | `OPRV-24` | `D-2026-10-17-4` |
 | `clock_skew` | 5 秒 | `CLM-20` | `D-2026-10-17-19` の (2) |
 | `logout_token_lifetime` | 120 秒 | `RVPG-9` | `D-2026-10-17-48` の (1) |
 | `rp_jwks_max_stale` | 1 時間 | `OCL-34` | `D-2026-10-17-20` の (2) |
@@ -204,7 +210,9 @@ git grep -nE '^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]+: *(Duration|u8|u16|u32|u6
 ### 13.5 限界と残り
 
 - 組込み先の実際の初期値の一式を `validate` に通す確認は、組込み先の側に残る。`complete_config_is_accepted_unchanged` の (c) の 8 欄は試験用の仮の値で、組込み先の値ではない。
-- 走査が見るのは寿命の上限の 3 型（`HOST-19` の L を含む）と 8 欄の設定の口だけ。`HOST-19` が挙げる U・T_hb に当たる型や設定の口は対象の `src/` に見当たらず、走査では数えていない。数値の一致・別の名前の定数・マクロは見えず、人のレビュー（`TASK-83`）の代わりにならない。
+- 走査が見るのは 13.2 の型と設定の口だけ。`HOST-19` の L は寿命の上限の型、U は `RefreshIntervals` の `max_stale` に当たると読む（Claude の読み）。T_hb に当たる型や設定の口は、対象の `src/` を `heartbeat` で探して見当たらなかった。
+- 走査は数値の一致・別の名前の定数・`Self(..)` で組む関数・マクロを見ない。人のレビュー（`TASK-83`）の代わりにならない。
+- 走査は `tests/` の下・`tests.rs`・`*_tests.rs`・`test_support.rs` を除く。ほかの試験用のファイル（`fake.rs` など）は本番として数える。今は 0 件だが、そこで対象を呼ぶと失敗する。
 - 境界の両側の網羅と一覧の走査は #5300。`HOST-17`〜`HOST-19` は検討中のまま。
 
 ### 13.6 確かめ
