@@ -14,7 +14,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the begin entry point is published (#5297); only tests call these yet"
+        reason = "crate-private while the flow TTL bounds are undecided (TODO(TASK-726): no owner yet) and the store contract is crate-private; only tests call these"
     )
 )]
 

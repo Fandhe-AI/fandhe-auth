@@ -24,7 +24,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 23 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 32 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -53,6 +53,15 @@
 //!     pending_authz_capacity: 1,
 //!     authz_requests_per_source: 1,
 //!     delivered_code_max_failures: 1,
+//!     session_country_retention: std::time::Duration::ZERO,
+//!     auth_code_ttl: std::time::Duration::ZERO,
+//!     client_assertion_max_lifetime: None,
+//!     rp_jwks_max_stale: std::time::Duration::ZERO,
+//!     delivered_code_ttl: std::time::Duration::ZERO,
+//!     device_code_expires_in: std::time::Duration::ZERO,
+//!     device_poll_interval: std::time::Duration::ZERO,
+//!     api_key_default_lifetime: std::time::Duration::ZERO,
+//!     api_key_max_lifetime: std::time::Duration::ZERO,
 //! };
 //! ```
 //! 検査を通った [`ValidConfig`] は [`AuthConfig::validate`] でしか作れない（`HOST-17`）。
@@ -68,7 +77,8 @@
 //!     .with_status_snapshot_max_age(minute * 2)
 //!     .with_external_login_flow_ttl(minute * 5)
 //!     .with_outbox_lease(minute)
-//!     .with_rp_iat_future_tolerance(minute);
+//!     .with_rp_iat_future_tolerance(minute)
+//!     .with_client_assertion_max_lifetime(minute);
 //! let valid: ValidConfig = config.validate().expect("all items are set");
 //! assert_eq!(valid.config(), &config);
 //! assert!(AuthConfig::new().validate().is_err());
@@ -90,6 +100,7 @@ mod validate;
 
 use std::time::Duration;
 
+use crate::api_key::{API_KEY_LIFETIME_LIMIT, DEFAULT_API_KEY_LIFETIME};
 use crate::clock_offset::TSkew;
 
 pub use validate::{ConfigError, ConfigErrorKind, ValidConfig};
@@ -142,11 +153,26 @@ const DEFAULT_AUTHZ_REQUESTS_PER_SOURCE: u32 = 1_000;
 /// 届けるコード 1 つを無効にする失敗の回数（`AMTH-9`・`LIFE-63`）。
 const DEFAULT_DELIVERED_CODE_MAX_FAILURES: u32 = 5;
 
+// 次の 6 つは初期値で、要件の値として確かめたものではない。
+/// セッションの国の保持期間。上限でもある（`UISF-9`・`UISF-39`・`D-2026-12-08-5` の (3)(e)）。
+const DEFAULT_SESSION_COUNTRY_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// 認可コードの有効期間。上限でもある（`OPRV-36`・`D-2026-12-08-3` の (3)(g)）。
+const DEFAULT_AUTH_CODE_TTL: Duration = Duration::from_secs(60);
+/// 自社 RP の鍵の取得に失敗した間、鍵を使い続ける上限。上限でもある（`OCL-34`・`D-2026-12-09-2` の (3)(V-09)）。
+const DEFAULT_RP_JWKS_MAX_STALE: Duration = Duration::from_secs(60 * 60);
+/// 届けるコードの期限。上限でもある（`AMTH-9`・`LIFE-63`・`D-2026-12-19-5` の (3)(c)）。
+const DEFAULT_DELIVERED_CODE_TTL: Duration = Duration::from_secs(10 * 60);
+/// 端末認可の `expires_in`。上限でもある（`DGRT-21`・`D-2026-12-08-4` の (3)(d)）。
+const DEFAULT_DEVICE_CODE_EXPIRES_IN: Duration = Duration::from_secs(600);
+/// 端末認可の `interval`。下限でもある（同上）。
+const DEFAULT_DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
 /// 本体の設定（仮称）。組込み先が起動時に値を入れ、[`AuthConfig::validate`] で検査する。
 ///
 /// 欄は非公開で、`#[non_exhaustive]` は付けない（`LIB-22` が付けない型に求める理由）。
 /// 構造体リテラルで作れないため、欄を足しても組込み先の作り方は壊れない。
 /// 未設定の欄は `None` で、既定値・`new`・`Default` のどれも埋めない（fail-closed）。
+/// 検査だけがあり、値を使う処理が未実装の欄がある。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthConfig {
     notice_retry_cutoff: Duration,
@@ -172,14 +198,24 @@ pub struct AuthConfig {
     pending_authz_capacity: u32,
     authz_requests_per_source: u32,
     delivered_code_max_failures: u32,
+    session_country_retention: Duration,
+    auth_code_ttl: Duration,
+    client_assertion_max_lifetime: Option<Duration>,
+    rp_jwks_max_stale: Duration,
+    delivered_code_ttl: Duration,
+    device_code_expires_in: Duration,
+    device_poll_interval: Duration,
+    api_key_default_lifetime: Duration,
+    api_key_max_lifetime: Duration,
 }
 
 impl AuthConfig {
     /// 既定値の設定を返す。R・F は 7 日、コードは 6 桁の数字、`logout_token` の期限は 120 秒、受け手の許容幅は
     /// T_skew の初期値、認証セッションの絶対期限は 24 時間、無操作の期限は 1 時間、T_touch は 1 分、再認証の窓と
     /// passkey の state は 5 分、保留の認可要求は 10 分、時計のずれの許容は T_skew の初期値。件数は保留の認可要求が
-    /// 60,000、送信元ごとが 1,000、コードの失敗が 5 回。他の 7 欄は未設定
-    /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`）。
+    /// 60,000、送信元ごとが 1,000、コードの失敗が 5 回。国の保持は 30 日、認可コードは 60 秒、RP の鍵の継続利用は
+    /// 1 時間、届けるコードは 10 分、端末認可の期限と間隔は 600 秒と 5 秒、API Key は 30 日と 366 日。他の 8 欄は未設定
+    /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`・`OCL-25`）。
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -206,6 +242,15 @@ impl AuthConfig {
             pending_authz_capacity: DEFAULT_PENDING_AUTHZ_CAPACITY,
             authz_requests_per_source: DEFAULT_AUTHZ_REQUESTS_PER_SOURCE,
             delivered_code_max_failures: DEFAULT_DELIVERED_CODE_MAX_FAILURES,
+            session_country_retention: DEFAULT_SESSION_COUNTRY_RETENTION,
+            auth_code_ttl: DEFAULT_AUTH_CODE_TTL,
+            client_assertion_max_lifetime: None,
+            rp_jwks_max_stale: DEFAULT_RP_JWKS_MAX_STALE,
+            delivered_code_ttl: DEFAULT_DELIVERED_CODE_TTL,
+            device_code_expires_in: DEFAULT_DEVICE_CODE_EXPIRES_IN,
+            device_poll_interval: DEFAULT_DEVICE_POLL_INTERVAL,
+            api_key_default_lifetime: DEFAULT_API_KEY_LIFETIME,
+            api_key_max_lifetime: API_KEY_LIFETIME_LIMIT,
         }
     }
 
@@ -369,9 +414,9 @@ impl AuthConfig {
         self
     }
 
-    /// 認可要求の送信元ごとの上限（`OPRV-24`・`THRT-30`）を設定する。数える幅は直近 10 分で固定し、設定で変えられない。
-    /// 0 と 1,000 を超える値は検査で拒否される。
-    /// 計数の実行は組込み先の前段で、この値があることを前段の制限があることと読まない（`HOST-26`）。
+    /// 認可要求の送信元ごとの上限（`OPRV-24`・`THRT-30`）を設定する。0 と 1,000 を超える値は検査で拒否される。
+    /// 数える幅は 10 分で、設定にしない（`D-2026-12-23-4` の (3)(g)）。本体に数える実装は無く、
+    /// 計数は組込み先の前段が行う。この値があることを前段の制限があることと読まない（`HOST-26`）。
     #[must_use]
     pub fn with_authz_requests_per_source(mut self, value: u32) -> Self {
         self.authz_requests_per_source = value;
@@ -383,6 +428,73 @@ impl AuthConfig {
     #[must_use]
     pub fn with_delivered_code_max_failures(mut self, value: u32) -> Self {
         self.delivered_code_max_failures = value;
+        self
+    }
+
+    /// セッションの国の保持期間（`UISF-9`・`UISF-39`）を設定する。30 日を超える値と 0 は検査で拒否される。下限は未決。
+    #[must_use]
+    pub fn with_session_country_retention(mut self, value: Duration) -> Self {
+        self.session_country_retention = value;
+        self
+    }
+
+    /// 認可コードの有効期間（`OPRV-36`）を設定する。60 秒を超える値と 0 は検査で拒否される。
+    #[must_use]
+    pub fn with_auth_code_ttl(mut self, value: Duration) -> Self {
+        self.auth_code_ttl = value;
+        self
+    }
+
+    /// client assertion の `exp − iat` の上限（`OCL-25`。自社 RP の値で `HOST-19`）を設定する。既定値は無く、本体は上限の数値を置かない。
+    /// 未設定・0（1 ミリ秒未満を含む）・`i64` のミリ秒で表せない値は検査で拒否される。
+    /// [`Self::validate`] は 1 時間以上も受理し、`OCL-25` の「`exp − iat` が 1 時間の assertion の受理 0 件」の期待を保証しない。
+    #[must_use]
+    pub fn with_client_assertion_max_lifetime(mut self, value: Duration) -> Self {
+        self.client_assertion_max_lifetime = Some(value);
+        self
+    }
+
+    /// 自社 RP の鍵の取得に失敗した間、鍵を使い続ける上限（`OCL-34`）を設定する。1 時間を超える値と 0 は検査で拒否される。
+    #[must_use]
+    pub fn with_rp_jwks_max_stale(mut self, value: Duration) -> Self {
+        self.rp_jwks_max_stale = value;
+        self
+    }
+
+    /// メール・SMS で届けるコードの期限（`AMTH-9`・`LIFE-63`）を設定する。10 分を超える値と 0 は検査で拒否される。
+    #[must_use]
+    pub fn with_delivered_code_ttl(mut self, value: Duration) -> Self {
+        self.delivered_code_ttl = value;
+        self
+    }
+
+    /// 端末認可の `expires_in`（`DGRT-21`）を設定する。600 秒を超える値・0・秒未満の端数は検査で拒否される。下限は未決。
+    /// 短くしたときの、時間あたりに試せる回数と確率（`DGRT-17`・`DGRT-19`）への影響は未決（`D-2026-12-08-4` の (5)(d)）で、
+    /// [`Self::validate`] の `Ok` はそれを保証しない。
+    #[must_use]
+    pub fn with_device_code_expires_in(mut self, value: Duration) -> Self {
+        self.device_code_expires_in = value;
+        self
+    }
+
+    /// 端末認可の `interval`（`DGRT-21`）を設定する。5 秒未満と秒未満の端数は検査で拒否される。上限は未決。
+    #[must_use]
+    pub fn with_device_poll_interval(mut self, value: Duration) -> Self {
+        self.device_poll_interval = value;
+        self
+    }
+
+    /// API Key／PAT の期限の既定（`AMTH-19`）を設定する。0 と、上限（[`Self::api_key_max_lifetime`]）を超える値は検査で拒否される。
+    #[must_use]
+    pub fn with_api_key_default_lifetime(mut self, value: Duration) -> Self {
+        self.api_key_default_lifetime = value;
+        self
+    }
+
+    /// API Key／PAT の期限の上限（`AMTH-19`）を設定する。366 日を超える値と 0 は検査で拒否される。
+    #[must_use]
+    pub fn with_api_key_max_lifetime(mut self, value: Duration) -> Self {
+        self.api_key_max_lifetime = value;
         self
     }
 
@@ -513,7 +625,7 @@ impl AuthConfig {
         self.pending_authz_capacity
     }
 
-    /// 認可要求の送信元ごとの上限（直近 10 分）。
+    /// 認可要求の送信元ごとの上限（10 分あたり。数える実装は本体に無い）。
     #[must_use]
     pub fn authz_requests_per_source(&self) -> u32 {
         self.authz_requests_per_source
@@ -523,6 +635,60 @@ impl AuthConfig {
     #[must_use]
     pub fn delivered_code_max_failures(&self) -> u32 {
         self.delivered_code_max_failures
+    }
+
+    /// セッションの国の保持期間。
+    #[must_use]
+    pub fn session_country_retention(&self) -> Duration {
+        self.session_country_retention
+    }
+
+    /// 認可コードの有効期間。
+    #[must_use]
+    pub fn auth_code_ttl(&self) -> Duration {
+        self.auth_code_ttl
+    }
+
+    /// client assertion の `exp − iat` の上限。未設定は `None`。
+    #[must_use]
+    pub fn client_assertion_max_lifetime(&self) -> Option<Duration> {
+        self.client_assertion_max_lifetime
+    }
+
+    /// 自社 RP の鍵の継続利用の上限。
+    #[must_use]
+    pub fn rp_jwks_max_stale(&self) -> Duration {
+        self.rp_jwks_max_stale
+    }
+
+    /// 届けるコードの期限。
+    #[must_use]
+    pub fn delivered_code_ttl(&self) -> Duration {
+        self.delivered_code_ttl
+    }
+
+    /// 端末認可の `expires_in`。
+    #[must_use]
+    pub fn device_code_expires_in(&self) -> Duration {
+        self.device_code_expires_in
+    }
+
+    /// 端末認可の `interval`。
+    #[must_use]
+    pub fn device_poll_interval(&self) -> Duration {
+        self.device_poll_interval
+    }
+
+    /// API Key／PAT の期限の既定。
+    #[must_use]
+    pub fn api_key_default_lifetime(&self) -> Duration {
+        self.api_key_default_lifetime
+    }
+
+    /// API Key／PAT の期限の上限。
+    #[must_use]
+    pub fn api_key_max_lifetime(&self) -> Duration {
+        self.api_key_max_lifetime
     }
 }
 

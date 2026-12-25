@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に 9 欄（`session_country_retention`・`auth_code_ttl`・`client_assertion_max_lifetime`・`rp_jwks_max_stale`・`delivered_code_ttl`・`device_code_expires_in`・`device_poll_interval`・`api_key_default_lifetime`・`api_key_max_lifetime`）と検査を追加した（`TASK-726` 6/10・`HOST-17`・`HOST-18`）。
+  `client_assertion_max_lifetime` は既定値が無く、未設定は `validate` が拒否する。名前は仮称で人の確認待ち。
+  移行: `with_client_assertion_max_lifetime` を設定する。他の 8 欄は既定値のままでよい。上限を超える値と 0 は拒否される（`client_assertion_max_lifetime` には数値の上限が無い）。`device_poll_interval` は 5 秒未満を拒否する。`device_code_expires_in` と `device_poll_interval` は秒未満の端数も拒否する。`api_key_default_lifetime` が `api_key_max_lifetime` を超える構成も拒否する。
 - `fandhe-auth-core` の `LedgerReapplyReport` に、接続の 2 つの一覧を持たせる `with_connection_changes` と、読み取りの `connections_to_disable`・`connections_to_reenable` を追加した（`TASK-616` 5/8・`ORST-4`・`AUDB-68`）。名前は仮称で人の確認待ち。`new` の一覧は空で、API の追加そのものは互換を保つ。
 - **破壊的変更**: `fandhe-auth-core` の `LedgerApplicationStore` の実装と呼び出し元に、接続の一覧の義務を足した（`TASK-616` 5/8・`ORST-4`・`D-2026-12-12-17`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。
   移行: 実装は、並びにある接続を適用済みのものも含めて 2 つの一覧のどちらかに入れる。あわせて、この版で trait の doc に足した次の義務を満たす。(a) 適用した番号を 1 件ずつ記録し、番号の更新と同じトランザクションで書く（書き手の ID があれば添える）。(b) 適用しなかった（飛ばした）番号を越えて適用済みの番号を進めない。(c) 適用先の無い種類の記録と、同じトランザクションで状態を更新できない接続の記録は、済みにしない。`after` が適用済みの番号より大きい場合の誤りの値は、今は `StoreError::Unknown`（専用の種類を足すかは未決）。

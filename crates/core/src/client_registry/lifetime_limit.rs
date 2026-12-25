@@ -16,6 +16,7 @@
 use std::fmt;
 
 use super::{ClientRegistration, LifetimeSecs};
+use crate::session_value::lifetime::SessionAbsoluteLifetime;
 
 pub(super) const ITEM: &str = "token_lifetime_secs";
 pub(super) const DECLARED_ITEM: &str = "declared_max_lifetime_secs";
@@ -81,6 +82,8 @@ pub(crate) enum LifetimeLimitReason {
     FirstPartyRpOverLimit,
     /// 「ステートレス検証のみ」の登録の寿命が例外の上限を超える（`OCL-10`）。
     StatelessExceptionOverLimit,
+    /// 寿命が認証セッションの絶対期限を超える（`SESS-25`）。
+    ExceedsSessionLifetime,
 }
 
 /// 項目名つきの拒否。入力の値は持たない。
@@ -110,6 +113,7 @@ impl fmt::Display for LifetimeLimitRejected {
             LifetimeLimitReason::StatelessExceptionOverLimit => {
                 "exceeds stateless-verification exception lifetime limit"
             }
+            LifetimeLimitReason::ExceedsSessionLifetime => "exceeds session absolute lifetime",
         };
         write!(f, "{}: {why}", self.item)
     }
@@ -169,6 +173,27 @@ pub(crate) fn check_stateless_exception_lifetime(
     }
     Ok(())
 }
+
+/// 寿命が認証セッションの絶対期限を超えたら拒否する（`SESS-25`）。ちょうどは受理する。
+///
+/// 秒の寿命とミリ秒の期限は `u128` のミリ秒で比べ、桁あふれを起こさない。
+pub(crate) fn check_session_bound_lifetime(
+    reg: &ClientRegistration,
+    session: SessionAbsoluteLifetime,
+) -> Result<(), LifetimeLimitRejected> {
+    let lifetime_ms = u128::from(reg.token_lifetime_secs().get()) * 1_000;
+    // 期限は常に正。負になれば 0 として全て拒否する（fail-closed）。
+    if lifetime_ms > u128::try_from(session.as_millis()).unwrap_or(0) {
+        return Err(LifetimeLimitRejected {
+            item: ITEM,
+            reason: LifetimeLimitReason::ExceedsSessionLifetime,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod session_bound_tests;
 
 #[cfg(test)]
 mod tests;
