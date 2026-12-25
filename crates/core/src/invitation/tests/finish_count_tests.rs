@@ -548,7 +548,7 @@ fn store_that_reads_then_writes_is_detected_by_the_race() {
     let mut world = World::new(false);
     world.store.read_write_gap = Some(Gap::default());
     let starts = world.open_rivals();
-    // 前提は開始の判定と state の相違だけ。完了が store に届かない場合は、待ち合わせの時間切れの後に下の件数で落ちる。
+    // 前提は開始の判定と state の相違だけ。完了が store に届かない要求があっても、時間切れで止まり続けずに試験が落ちる。
     world.assert_rivals_ready(&starts);
 
     let results = world.race(&starts);
