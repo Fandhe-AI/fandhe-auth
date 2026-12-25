@@ -1096,6 +1096,12 @@ def selftest():
         if rules(**kw) != ["insp"]:
             bad.append("cannot-inspect " + name)
     bad.extend(selftest_exits(rules))
+    if tree(other='fn f() { println!("x"); }')["x4"] != 1:
+        bad.append("reference x4")
+    named = ('fn f(p: &PrincipalId) -> Result<(), E> { Err(E::new(p)) }\n'
+              'fn g(h: &Held) { panic!("{:?}", h.principal()); }')
+    if tree(other=named)["x5"] != 2:
+        bad.append("reference x5")
     return bad
 
 
@@ -1149,6 +1155,7 @@ def selftest_exits(rules):
         ("sink-pid", GOOD_EVENT.replace("ev: AuthEvent", "ev: AuthEvent, p: PrincipalId")),
         ("sink-sub", sink % sub),
         ("sink-other", sink % pid),
+        ("sink-suffix", GOOD_EVENT + "trait AuditSink { fn put(&self, s: PairwiseSub); }"),
     ):
         if "V1" not in rules(event=event) or set(rules(event=event)) - {"V1", "P1", "P2", "S1"}:
             bad.append("positive event-" + name)
