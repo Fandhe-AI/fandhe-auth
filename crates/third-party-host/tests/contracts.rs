@@ -119,3 +119,13 @@ fn a_fresh_store_lists_nothing() {
         block_on(HostStore::default().list_connection_registrations()).expect("list");
     assert!(listed.is_empty());
 }
+
+/// 中身を入れた後も `Debug` は固定の表示だけ（`SECR-23`）。
+#[test]
+fn debug_output_is_fixed_and_shows_no_contents() {
+    let store = HostStore::default();
+    let principal = PrincipalId::new(b"debug-marker".to_vec()).expect("id");
+    store.add_principal(&principal).expect("add");
+    assert_eq!(format!("{store:?}"), "HostStore(..)");
+    assert_eq!(format!("{store:#?}"), "HostStore(..)");
+}

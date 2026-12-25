@@ -1098,15 +1098,32 @@ fn run(table: Vec<Case<Unit>>) -> (TableRun, usize) {
 #[test]
 fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [
-        run(contract::audit::cases()),
-        run(contract::rate_limit::cases()),
-        run(contract::revocation::cases()),
-        run(contract::session::cases()),
-        run(contract::token::cases()),
+        (("audit", "audit::cases"), run(contract::audit::cases())),
+        (
+            ("rate_limit", "rate_limit::cases"),
+            run(contract::rate_limit::cases()),
+        ),
+        (
+            ("revocation", "revocation::cases"),
+            run(contract::revocation::cases()),
+        ),
+        (
+            ("session", "session::cases"),
+            run(contract::session::cases()),
+        ),
+        (("token", "token::cases"), run(contract::token::cases())),
     ];
-    assert_eq!(all.len(), 5);
-    for (report, calls) in all {
-        assert_eq!((report.executed(), report.failed(), calls), (0, 0, 0));
+    // 入口が流さない一覧と同じ表で 0 件を確かめる（AUDB-6）。
+    assert_eq!(
+        all.each_ref().map(|(table, _)| *table),
+        *fandhe_auth_db_tests::suite::EMPTY_TABLES
+    );
+    for ((_, table), (report, calls)) in all {
+        assert_eq!(
+            (report.executed(), report.failed(), calls),
+            (0, 0, 0),
+            "{table} has cases: move it from suite::EMPTY_TABLES into contracts!"
+        );
     }
 }
 

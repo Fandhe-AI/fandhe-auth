@@ -8,8 +8,12 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use fandhe_auth_core::db_contract::{
-    Contact, CredentialId, InvitationRedemption, PresentedInvitation, PresentedRecoveryCode,
-    PresentedReinvitation, PrincipalId, Recorded, RecoveryCodeStore, Rejection, StoreError,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeValue, Contact, CredentialId, InvitationRedemption,
+    IssuedTokenSet, PresentedInvitation, PresentedRecoveryCode, PresentedReinvitation, PrincipalId,
+    Recorded, RecoveryCodeStore, Rejection, StoreError,
+};
+use fandhe_auth_db_tests::contract::auth_code::injection::{
+    self, AuthCodeInterruptedExchange, AuthCodeRecordReadBack,
 };
 use fandhe_auth_db_tests::contract::invitation::{
     self, InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
@@ -19,6 +23,7 @@ use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
 use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
 use fandhe_auth_db_tests::suite;
 
+use super::auth_code::ExchangeInjection;
 use super::contract_tests::block_on;
 use super::redemption::{PrincipalRow, RedeemInjection};
 use super::{MemoryStore, rejected};
@@ -31,6 +36,41 @@ impl IssuanceStopSeed for MemoryStore {
             let row = PrincipalRow::with_credential(credential);
             s.principals.insert(principal.clone(), row);
             Ok(())
+        })
+    }
+}
+
+impl AuthCodeInterruptedExchange for MemoryStore {
+    async fn exchange_auth_code_interrupted(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+        at: injection::ExchangeInjection,
+    ) -> Result<AuthCodeGrant, StoreError> {
+        use ExchangeInjection as E;
+        use injection::ExchangeInjection as P;
+        let at = match at {
+            P::AfterConsume => E::AfterConsume,
+            P::AfterIssue => E::AfterIssue,
+            P::AfterIssueRecord => E::AfterIssueRecord,
+            P::AfterRevoke => E::AfterRevoke,
+            P::AfterRevocationRecord => E::AfterRevocationRecord,
+        };
+        MemoryStore::exchange_auth_code_interrupted(self, code, presented, now_ms, issued, at).await
+    }
+}
+
+impl AuthCodeRecordReadBack for MemoryStore {
+    async fn count_records(
+        &self,
+        code: &AuthCodeValue,
+    ) -> Result<injection::RecordCounts, StoreError> {
+        let counts = MemoryStore::count_records(self, code).await?;
+        Ok(injection::RecordCounts {
+            issuance: counts.issuance,
+            revocation: counts.revocation,
         })
     }
 }
@@ -152,6 +192,7 @@ macro_rules! entry_passes {
 }
 
 entry_passes!(
+    auth_code,
     device_request,
     external,
     invitation,

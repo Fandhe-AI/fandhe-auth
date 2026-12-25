@@ -53,7 +53,7 @@ cd "${ROOT_DIR}"
 # adapter-pg も試験専用（TASK-587 2/4・#714）。通常の依存は core のみ（CredentialStore の実装）。試験（dev）だけ it-harness・db-tests・secret（dev_only_deps の表。TASK-590 2/4 で secret も足した。この辺は利用者の承認済み（2026-12-14。PR #6741 のコメント）。db-tests は契約テストを参照実装に流すため。LIB-11）。
 # 本番の crate・Plugin からは依存されない。この行は人の確認待ち。名前・置き場は仮称。
 # backend は差し替え点の枠だけで workspace 内の依存なし（TASK-9。辺を足すのは中身の TASK で、足すときに確かめる）。
-# third-party-host も試験専用（TASK-718 (2/10)・#5232）。通常の依存は core・secret、db-tests は試験（dev）だけ（D-2026-12-24-9 の (3)(a)）。
+# third-party-host も試験専用（TASK-718 (2/10)・#5232）。通常の依存は core・secret を認め（宣言は core だけ）、db-tests は試験（dev）だけ（D-2026-12-24-9 の (3)(a)）。
 allowed_deps() {
   case "$1" in
     fandhe-auth-secret) echo "" ;;

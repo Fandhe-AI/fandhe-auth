@@ -1,22 +1,17 @@
 //! 契約ごとに全部の表を流す入口と、その報告（LIB-11・AUDB-6。名前は全て仮称）。
 //!
-//! 組込み先は、自分の実装を返す `factory` を `dev-dependencies` の試験から契約ごとの入口に渡す。
-//! `<契約>` は合否を試験の失敗で返し（戻り値は `()`）、`<契約>_report` は件数を記録に残すための
-//! [`Report`] を返す。表は入口が持ち、呼び出し側は選べない。
+//! 組込み先は、`factory` を `dev-dependencies` の試験から入口に渡す（通常の依存に入ると本番に入りうる）。
+//! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
 //!
-//! 入口で見ない範囲:
+//! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
+//! [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）、
+//! [`EMPTY_TABLES`]（0 件で実測が無い）、複数プロセスにまたがる原子性（AUDB-15）、
+//! 流した実装が本番と同じであること（型では防げない）。
 //!
-//! - 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
-//!   [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）。
-//! - [`EMPTY_TABLES`]（ケースが 0 件で、実測が無い）。
-//! - 複数プロセスにまたがる原子性（AUDB-15）。
-//! - 流した実装が本番の実装と同じであること（型では防げない）。
-//!
-//! 1 つの準備用の trait でも、表によって期待する前提（`SessionExpirySeed` が置くスコープなど）が
-//! 違いうる。契約ごとに別の包みの型を渡してよい。前提が食い違っても期待は緩めない（AUDB-6）。
-//! 一部の表だけを対応表で照合する [`crate::contract::grant_suite`]（AUDB-48）は、この入口の代わりではない。
-//!
-//! この crate は `dev-dependencies` で使う。依存のどれかが通常の依存に入れると本番に入りうる。
+//! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は
+//! 置いたままのセッションで交換・回転が通ること（スコープを条件にする実装は通常のスコープ）を前提にする。
+//! 契約ごとに別の包みの型を渡してよい。前提が食い違っても期待は緩めない（AUDB-6）。
+//! [`crate::contract::grant_suite`]（AUDB-48。一部の表だけの照合）は、この入口の代わりではない。
 
 use crate::contract::audit::copy::AuditCopyTamperProbe;
 use crate::contract::audit::{

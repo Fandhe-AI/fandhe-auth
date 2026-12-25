@@ -95,8 +95,8 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 
 | 契約 | 表 | 件数 | 入口が通った実装 | 判定 |
 | --- | --- | --- | --- | --- |
-| `audit` | 5 | 10 | 無し（未実施） | |
-| `auth_code` | 5 | 10 | 無し（未実施） | |
+| `audit` | 5 | 10 | 無し（未実施。表ごとの既存の試験はある） | |
+| `auth_code` | 5 | 10 | `MemoryStore` | |
 | `credential` | 3 | 3 | `credential_lifecycle_fake` の偽の実装 | |
 | `device_request` | 2 | 8 | `MemoryStore` | |
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
@@ -121,7 +121,13 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 表でない枠（`consume_once`・`expiry_boundary`・`token::concurrent`・`pairwise_id::race`・outbox の送信者の枠）は入口に入らない。
 - 複数プロセスにまたがる原子性（`AUDB-15`）は見ない（`TASK-793` と分担）。流す実装が本番の実装と同じことは型で防げない。
 - 組込み先の依存のどれかが通常の依存で `db-tests` を取ると本番に入りうる（確かめる手順の文書は #5240）。
-- `session`・`auth_code` は、表によって `SessionExpirySeed` の置くセッションの前提が同じかを、1 つの実装で全部流して確かめていない。
+- `SessionExpirySeed` の置くセッションの前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は置いたままで交換・回転が通ることを前提にする（契約ごとに別の包みの型を渡してよい）。`session` の全部の表を 1 つの実装で流しての確認はしていない。
+- 受け入れ条件「メモリ実装で通る」は、`audit`・`session`・`token` の入口では満たしていない。足りないもの:
+  - `token`: `MemoryStore` に `SessionValueHashSource` と、`session_renewal` の表が呼ぶ `renew_session_value` が無い。後者は #7768。
+  - `session`: `MemoryStore` に `rotate_session_with_notice`・`renew_session_value`（#7768）と、`SessionRotationFixture`・`SessionValueHashSource`・`SessionStateReadBack`・`SessionNoticeTargetSeed`・`SessionReauthRecordReadBack` が無い。
+  - `audit`: `MemoryStore` の監査の追記が未実装で、読み返し・改変・失敗の注入・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。
+  - 上の #7768 が持たない分の追跡先は、親 #5230（`TASK-718`）の残り（別の issue は起票していない）。
+- 招待の照会の契約の公開と、その照合の試験（`LIFE-4`。`crates/core/src/invitation.rs` の `redeem_invite_start`）はしていない。公開は同ファイルの `TODO(TASK-584)` の判断の後で、追跡先は親 #5230。
 - `MemoryStore` の残りの操作は #7768・#7769。core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。
 - 公開 API の破壊的変更のため、CI の `api-diff` は版の扱いの利用者の答えが要る。版は上げていない。
 
@@ -131,7 +137,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 
 | コマンド | 結果 |
 | --- | --- |
-| `make build`・`make lint`・`make test` | 終了コード 0（`make test` は 6049 件合格・不合格 0・`#[ignore]` 276 件） |
+| `make build`・`make lint`・`make test` | 終了コード 0（`make test` は Review の指摘の修正の後に流し直して 6051 件合格・不合格 0・`#[ignore]` 276 件） |
 | `make check`・`make test-hooks`（4408 件合格）・`make secret-scan` | 終了コード 0 |
 | `make crate-deps`・`lib-deps`・`db-contract`・`secret-impl`・`crypto-scan`・`sign-deps`・`db-deps`・`audit-ids` | 終了コード 0（`no-vendored` も 0。`9d48e501` を取り込む前） |
 | `make html-scan` | make の終了コード 2（script は 1 = 違反あり）。`9d48e501` で違反 260、この変更を載せて 262。増えた 2 件は `tests/suite_entries.rs` の 11 行目と 58 行目（CI の結線は #5802） |
