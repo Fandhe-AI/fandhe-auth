@@ -23,6 +23,7 @@ const REAUTHENTICATED: i64 = CREATED + 1_800_000;
 const EXPIRES: i64 = CREATED + 3_600_000;
 const TAG_FLOW: u8 = 0xE6;
 const TAG_OTHER: u8 = 0xE7;
+const TAG_ABSENT: u8 = 0xEC;
 
 /// 試験の準備専用（仮称・人の確認待ち。契約の操作ではない）。
 ///
@@ -35,7 +36,8 @@ pub trait SessionValueHashSource: Send + Sync {
 }
 
 /// 4 つの時刻の契約のケース表（SESS-13）。
-/// [0] ログイン直後の一致と、再認証で `auth_time` だけが変わること、[1] 同じ本人の別のセッションが変わらないこと。
+/// [0] ログイン直後の一致と、再認証で `auth_time` だけが変わること、[1] 同じ本人の別のセッションが変わらないこと、
+/// [2] `auth_time` の無い行は通常のスコープの再認証でその時刻になること（`IDLK-24`）。
 pub fn session_times_cases<S: SessionStore + SessionValueHashSource>() -> Vec<Case<S>> {
     vec![
         Case {
@@ -45,6 +47,10 @@ pub fn session_times_cases<S: SessionStore + SessionValueHashSource>() -> Vec<Ca
         Case {
             id: "SESS-13/reauth-leaves-other-session-unchanged",
             run: other_session::<S>,
+        },
+        Case {
+            id: "SESS-13/reauth-sets-absent-auth-time",
+            run: reauth_sets_absent::<S>,
         },
     ]
 }
@@ -123,13 +129,13 @@ async fn list<S: SessionStore>(
         .map_err(|_| "list failed".to_owned())
 }
 
-/// 作成・`auth_time`・最後の操作・絶対期限。
-fn times(row: &PrincipalSessionSummary) -> [i64; 4] {
+/// 作成・`auth_time`・最後の操作・絶対期限。`auth_time` の他は常に `Some`。
+fn times(row: &PrincipalSessionSummary) -> [Option<i64>; 4] {
     [
-        row.created_at_ms(),
+        Some(row.created_at_ms()),
         row.auth_time_ms(),
-        row.last_active_at_ms(),
-        row.expires_at_ms(),
+        Some(row.last_active_at_ms()),
+        Some(row.expires_at_ms()),
     ]
 }
 
@@ -145,7 +151,7 @@ async fn expect_only<S: SessionStore>(
     let [row] = rows.as_slice() else {
         return Err(format!("{stage}: expected 1 row, got {}", rows.len()));
     };
-    if times(row) != want {
+    if times(row) != want.map(Some) {
         return Err(format!("{stage}: unexpected times"));
     }
     Ok(())
@@ -153,7 +159,7 @@ async fn expect_only<S: SessionStore>(
 
 /// 作成時刻で行を特定する（一覧の順は契約に無い）。
 fn expect_row(rows: &[PrincipalSessionSummary], want: [i64; 4], stage: &str) -> Result<(), String> {
-    match rows.iter().filter(|r| times(r) == want).count() {
+    match rows.iter().filter(|r| times(r) == want.map(Some)).count() {
         1 => Ok(()),
         n => Err(format!("{stage}: {n} of {} rows match", rows.len())),
     }
@@ -224,5 +230,44 @@ fn other_session<S: SessionStore + SessionValueHashSource>(store: &S) -> CaseFut
         let a_after = [CREATED, REAUTHENTICATED, CREATED, EXPIRES];
         expect_row(&rows, a_after, "after reauth, target")?;
         expect_row(&rows, b, "after reauth, other")
+    })
+}
+
+/// IDLK-24: 能動的な認証の無い行は、作成時刻で埋めず、再認証で初めて時刻を持つ。
+fn reauth_sets_absent<S: SessionStore + SessionValueHashSource>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let who = principal(TAG_ABSENT)?;
+        let p = presented(TAG_ABSENT, 0).ok_or("presented")?;
+        let record = SessionRecord::at_login_without_active_auth(
+            SessionLineageId::new(vec![TAG_ABSENT, 0, 0x5A]).ok_or("lineage")?,
+            who.clone(),
+            store.session_value_hash(&p),
+            CREATED,
+            EXPIRES,
+        );
+        store
+            .insert_session(Recorded::new(record, ChangeKind::Issuance))
+            .await
+            .map_err(|_| "insert not ok".to_owned())?;
+        assign_standard_scope(store, &p, CREATED).await?;
+        let id = session_of(store, &p, &who, CREATED + 1).await?;
+        let absent = [Some(CREATED), None, Some(CREATED), Some(EXPIRES)];
+        let rows = list(store, &who, CREATED + 1).await?;
+        if rows.iter().map(times).collect::<Vec<_>>() != [absent] {
+            return Err("after insert: unexpected times".to_owned());
+        }
+        match store.session_authentication(&id, CREATED + 1).await {
+            Ok(Some(a)) if a.auth_time_ms().is_none() => {}
+            _ => return Err("after insert: auth time is not absent".to_owned()),
+        }
+        if reauth(store, &id, REAUTHENTICATED).await.is_err() {
+            return Err("reauth not ok".to_owned());
+        }
+        let after = [CREATED, REAUTHENTICATED, CREATED, EXPIRES];
+        expect_only(store, &who, REAUTHENTICATED, after, "after reauth").await?;
+        match store.session_authentication(&id, REAUTHENTICATED).await {
+            Ok(Some(a)) if a.auth_time_ms() == Some(REAUTHENTICATED) => Ok(()),
+            _ => Err("after reauth: auth time differs".to_owned()),
+        }
     })
 }

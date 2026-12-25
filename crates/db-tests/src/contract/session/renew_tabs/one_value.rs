@@ -42,7 +42,7 @@ pub(super) async fn judge_trial<S, D>(
     store: &S,
     delay: &D,
     trial: u32,
-) -> Result<(TabRace, i64), String>
+) -> Result<(TabRace, Option<i64>), String>
 where
     S: SessionStore + SessionValueHashSource + SessionStateReadBack,
     D: TabDelay,

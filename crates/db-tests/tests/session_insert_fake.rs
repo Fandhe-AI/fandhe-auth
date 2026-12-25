@@ -36,6 +36,8 @@ enum Mode {
     AcceptsBoundary,
     /// 別の本人にも見せる。
     ShowsToAll,
+    /// 無い `auth_time` を作成時刻で埋める。
+    FillsAbsentAuthTime,
 }
 
 struct Row {
@@ -43,7 +45,7 @@ struct Row {
     lineage: Vec<u8>,
     principal: Vec<u8>,
     created: i64,
-    auth: i64,
+    auth: Option<i64>,
     active: i64,
     expires: i64,
 }
@@ -91,7 +93,10 @@ impl SessionStore for Fake {
             lineage: r.lineage().as_bytes().to_vec(),
             principal,
             created: r.created_at_ms(),
-            auth: r.auth_time_ms(),
+            auth: match self.mode {
+                Mode::FillsAbsentAuthTime => r.auth_time_ms().or(Some(r.created_at_ms())),
+                _ => r.auth_time_ms(),
+            },
             active: r.last_active_at_ms(),
             expires: r.expires_at_ms(),
         });
@@ -177,7 +182,7 @@ fn run(mode: Mode) -> Report {
 
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &Report) -> Vec<usize> {
-    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes
         .iter()
         .enumerate()
@@ -203,7 +208,7 @@ fn missing_lineage_check_is_detected() {
 
 #[test]
 fn dropping_the_principal_is_detected() {
-    assert_eq!(failed_at(&run(Mode::DropsPrincipal)), vec![0, 1, 2, 3]);
+    assert_eq!(failed_at(&run(Mode::DropsPrincipal)), vec![0, 1, 2, 3, 5]);
 }
 
 #[test]
@@ -214,4 +219,9 @@ fn accepting_the_boundary_is_detected() {
 #[test]
 fn showing_rows_to_other_principals_is_detected() {
     assert_eq!(failed_at(&run(Mode::ShowsToAll)), vec![4]);
+}
+
+#[test]
+fn filling_an_absent_auth_time_is_detected() {
+    assert_eq!(failed_at(&run(Mode::FillsAbsentAuthTime)), vec![5]);
 }

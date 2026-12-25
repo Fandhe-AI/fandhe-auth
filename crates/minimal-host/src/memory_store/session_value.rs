@@ -144,7 +144,7 @@ impl MemoryStore {
             if s.sessions.contains_key(&new) {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
-            row.auth_time_ms = row.auth_time_ms.max(at_ms);
+            row.auth_time_ms = row.auth_time_ms.max(Some(at_ms));
             s.sessions.remove(&old);
             s.sessions.insert(new, row);
             move_references(s, old, new);
@@ -169,7 +169,7 @@ impl MemoryStore {
         let at_ms = change.at_ms();
         self.atomically(|s| {
             let row = reauthenticable(s, key, at_ms)?;
-            row.auth_time_ms = row.auth_time_ms.max(at_ms);
+            row.auth_time_ms = row.auth_time_ms.max(Some(at_ms));
             fail_at(stop, SessionWriteInjection::AfterState)?;
             record_change(s, &Target::Session(key), &kinds, at_ms);
             fail_at(stop, SessionWriteInjection::AfterRecord)
