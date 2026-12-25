@@ -497,7 +497,9 @@ pub trait TombstoneLedger: Send + Sync {
 /// 実装の義務（`D-2026-12-12-17`）: 適用した番号を 1 件ずつ記録し、番号の更新と同じトランザクションで書く。
 /// 書き手の ID があれば添える。
 ///
-/// 残り: 通常の操作が、状態の更新と同じトランザクションで適用済みの番号を進める口はまだ無い。TODO(#868)
+/// 通常の操作は、記録を添えた操作（[`super::CredentialRevocation::with_ledger_entry`]・
+/// [`super::RecoveryCompletion::with_ledger_records`]）で、状態の更新と同じトランザクションで番号を進める。
+/// 残り: 本人の状態の遷移には操作がまだ無い。TODO(#1870)
 pub trait LedgerApplicationStore: Send + Sync {
     /// そこまでの全部が適用済みの最後の番号（単なる最大ではない）。減らない。失敗を `None` に倒さない。
     ///

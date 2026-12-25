@@ -50,7 +50,7 @@
 //! 認証セッションの値の生成と保存用ハッシュは `session_value` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-213 2/8）。
 //! 高エントロピーの値を鍵なしの SHA-256 で保存する形は `keyless_hash` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 2/8）。
 //! 低エントロピーの値を HMAC-SHA-256 で保存する形は `low_entropy_hmac` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 3/8）。
-//! 墓標の台帳へ追記する入口は `ledger_append` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-68`・TASK-616 3/8）。
+//! 墓標の台帳へ先に書く 1 つの入口は `ledger_append` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-68`・`ORST-12`・TASK-616 3/8・6/8）。
 
 #![forbid(unsafe_code)]
 
@@ -196,7 +196,7 @@ mod keyless_hash;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement and publicity are decided by a human; callers land in TASK-616 6/8"
+        reason = "crate-private until placement and publicity are decided by a human; outer callers land in #2120-#2122"
     )
 )]
 mod ledger_append;

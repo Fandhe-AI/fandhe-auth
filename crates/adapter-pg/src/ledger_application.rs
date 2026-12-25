@@ -301,6 +301,62 @@ async fn apply(
     reject_collision(conn, &effect).await
 }
 
+/// 通常の操作が台帳の記録を伴うトランザクションの、最初の文。後の番号の行の読みが確定済みを見る。
+pub(crate) async fn begin_ledger_backed(conn: &mut PgConnection) -> Result<(), StoreError> {
+    sqlx::query(READ_COMMITTED)
+        .execute(conn)
+        .await
+        .map(|_| ())
+        .map_err(|e| classify_sqlx(&e))
+}
+
+/// 番号を適用済みとして記録する。`false` は記録済み（再適用が先）。
+pub(crate) async fn mark_applied(
+    conn: &mut PgConnection,
+    record: &LedgerRecord,
+) -> Result<bool, StoreError> {
+    let first: Option<i64> = sqlx::query_scalar(MARK_APPLIED)
+        .bind(record.seq().get())
+        .bind(record.writer().map(|w| w.to_bytes().to_vec()))
+        .fetch_optional(conn)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    Ok(first.is_some())
+}
+
+/// 通常の操作の最後に、適用済みの番号を続けて済んでいる所まで進める。番号の行のロックはここで取る。
+pub(crate) async fn advance_applied(conn: &mut PgConnection) -> Result<(), StoreError> {
+    let current = lock_applied_seq(conn).await?;
+    let next = reach_applied(conn, current).await?;
+    store_applied_seq(conn, next).await
+}
+
+async fn lock_applied_seq(conn: &mut PgConnection) -> Result<i64, StoreError> {
+    sqlx::query_scalar(LOCK_APPLIED_SEQ)
+        .fetch_one(conn)
+        .await
+        .map_err(|e| classify_sqlx(&e))
+}
+
+/// `from` より後の適用済みを、欠番の手前まで辿る。番号の行のロック後に呼ぶ（並行の確定分が見える）。
+async fn reach_applied(conn: &mut PgConnection, from: i64) -> Result<i64, StoreError> {
+    let applied: Vec<i64> = sqlx::query_scalar(APPLIED_AFTER)
+        .bind(from)
+        .fetch_all(conn)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    Ok(advance_contiguous(from, &applied))
+}
+
+async fn store_applied_seq(conn: &mut PgConnection, next: i64) -> Result<(), StoreError> {
+    sqlx::query(ADVANCE)
+        .bind(next)
+        .execute(conn)
+        .await
+        .map(|_| ())
+        .map_err(|e| classify_sqlx(&e))
+}
+
 /// `LedgerApplicationStore` の参照実装。DB の誤りコード・文・ID は外へ出さない（AUDB-5・SECR-23）。
 pub struct PgLedgerApplicationStore {
     pool: PgPool,
@@ -356,40 +412,21 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
             if let Effect::Connection(id, _) = effect {
                 connections.insert(id.as_str());
             }
-            let first: Option<i64> = sqlx::query_scalar(MARK_APPLIED)
-                .bind(seq.get())
-                .bind(record.writer().map(|w| w.to_bytes().to_vec()))
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|e| classify_sqlx(&e))?;
-            if first.is_some() {
+            if mark_applied(&mut tx, record).await? {
                 apply(&mut tx, record, effect).await?;
             }
         }
 
-        let current: i64 = sqlx::query_scalar(LOCK_APPLIED_SEQ)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| classify_sqlx(&e))?;
+        let current = lock_applied_seq(&mut tx).await?;
         // DB が `after` より前に戻っていれば、間の記録が抜けるので適用しない。
         if batch.after().map_or(0, LedgerSeq::get) > current {
             return Err(StoreError::Unknown);
         }
         let (mut next, has_skip) = advance_over_batch(current, &walked);
         if !has_skip {
-            // 並行の操作が先に確定した分。番号の行のロック後の文なので、確定済みが見える。
-            let applied: Vec<i64> = sqlx::query_scalar(APPLIED_AFTER)
-                .bind(next)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(|e| classify_sqlx(&e))?;
-            next = advance_contiguous(next, &applied);
+            next = reach_applied(&mut tx, next).await?;
         }
-        sqlx::query(ADVANCE)
-            .bind(next)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| classify_sqlx(&e))?;
+        store_applied_seq(&mut tx, next).await?;
 
         // 適用後の状態から作るので、同じ並びを渡し直しても同じ一覧になる。
         let mut to_disable = Vec::new();

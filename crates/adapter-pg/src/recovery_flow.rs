@@ -7,11 +7,13 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, StoreError,
+    LedgerRecord, LedgerTarget, Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart,
+    Rejection, StoreError,
 };
 use sqlx::PgPool;
 
 use crate::credential;
+use crate::ledger_application::{advance_applied, begin_ledger_backed, mark_applied};
 use crate::recovery_code::{
     classify_sqlx, consume_recovery_code_in, finish, install_recovery_code_schema, lock_principal,
     revoke_for_reissue, sha256, store_reissued,
@@ -139,7 +141,12 @@ const MARK_USED: &str = "UPDATE auth_sessions s SET revoked_at_ms = $3 \
 /// 本人の既存の passkey を全て失効の印にする（物理削除しない。新しい passkey の登録より前に実行する）。
 const REVOKE_ALL_CREDENTIALS: &str = "INSERT INTO credential_revocations (credential_id, revoked_at_ms) \
     SELECT credential_id, $2 FROM credentials WHERE principal_id = $1 \
-    ON CONFLICT ON CONSTRAINT credential_revocations_credential_id_excl DO NOTHING";
+    ON CONFLICT ON CONSTRAINT credential_revocations_credential_id_excl DO NOTHING \
+    RETURNING credential_id";
+
+/// 台帳の記録の対象のうち、本人の passkey の数。
+const OWNED_CREDENTIALS: &str = "SELECT count(*) FROM credentials \
+    WHERE principal_id = $1 AND credential_id = ANY($2::bytea[])";
 
 const INSERT_RECOVERY_SESSION: &str = "INSERT INTO auth_sessions \
     (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, scope) \
@@ -241,18 +248,45 @@ async fn stage_mark_used(
 }
 
 /// 段 D: 本人の既存の passkey の全削除（失効の印）。0 件でも成功。
+///
+/// `records` があれば、今回失効させた passkey に記録の無いものがある場合と、記録の対象に本人のものでない
+/// ID がある場合は拒否する（呼び出し側が全体を戻す。`ORST-16`）。
 async fn stage_revoke_credentials(
     tx: &mut Tx,
     principal: &[u8],
     at_ms: i64,
+    records: Option<&[LedgerRecord]>,
 ) -> Result<(), StoreError> {
-    sqlx::query(REVOKE_ALL_CREDENTIALS)
+    let marked: Vec<Vec<u8>> = sqlx::query_scalar(REVOKE_ALL_CREDENTIALS)
         .bind(principal)
         .bind(at_ms)
-        .execute(&mut **tx)
+        .fetch_all(&mut **tx)
         .await
-        .map(|_| ())
-        .map_err(|e| classify_sqlx(&e))
+        .map_err(|e| classify_sqlx(&e))?;
+    let Some(records) = records else {
+        return Ok(());
+    };
+    let targets = records
+        .iter()
+        .map(|r| match r.target() {
+            LedgerTarget::Credential(id) => Ok(id.as_bytes().to_vec()),
+            _ => Err(StoreError::Unknown),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if marked.iter().any(|id| !targets.contains(id)) {
+        return Err(rejected());
+    }
+    let owned: i64 = sqlx::query_scalar(OWNED_CREDENTIALS)
+        .bind(principal)
+        .bind(&targets)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    if usize::try_from(owned) == Ok(targets.len()) {
+        Ok(())
+    } else {
+        Err(rejected())
+    }
 }
 
 /// 段 E: 新しい passkey の登録。登録状態も同じ文で更新する（AUDB-79）。衝突は `AlreadyRegistered` のまま返す。
@@ -309,6 +343,13 @@ async fn complete_statements(
 ) -> Result<(), StoreError> {
     let principal = completion.credential().principal().as_bytes();
     let at_ms = completion.at_ms();
+    let records = completion.ledger_records();
+    if let Some(records) = records {
+        begin_ledger_backed(tx).await?;
+        for record in records {
+            mark_applied(tx, record).await?;
+        }
+    }
     lock_principal(tx, principal).await?;
     stage_mark_used(
         tx,
@@ -319,7 +360,7 @@ async fn complete_statements(
     )
     .await?;
     inject(stop, Point::AfterMarkUsed)?;
-    stage_revoke_credentials(tx, principal, at_ms).await?;
+    stage_revoke_credentials(tx, principal, at_ms, records).await?;
     inject(stop, Point::AfterRevokeCredentials)?;
     stage_register_credential(
         tx,
@@ -344,6 +385,9 @@ async fn complete_statements(
     inject(stop, Point::AfterReissueCodes)?;
     revoke_principal_in(tx, principal, at_ms, kinds).await?;
     inject(stop, Point::AfterRevocation)?;
+    if records.is_some() {
+        advance_applied(tx).await?;
+    }
     inject(stop, Point::BeforeCommit)
 }
 
