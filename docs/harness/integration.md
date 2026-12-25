@@ -69,9 +69,10 @@ console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentC
 3. `running.stop_with(|| collect_db_dump(&dump))` で面と停止の結果を受ける。Database 以外を停止した後、Database を停止する前に取り出す。
 
 停止の後・取り出しの失敗・途切れでは、面は検査不能（終了コード 2）になる。走査は呼び出し元が `secret_scan` の口で行う。
+範囲と限界は `docs/records/task-510-db-backup-scan.md`。
+
 運用の試験（鍵の更新・復元・再起動・障害・監査）で使う値の登録簿は、起動済みのハーネスに
 `adapter-pg` の試験の `common/ops_run.rs` の `run_operations` を流して集める（2/8。試験は `tests/ops_registry_pg.rs`）。
-範囲と限界は `docs/records/task-510-db-backup-scan.md`。
 
 ## CI との関係
 
