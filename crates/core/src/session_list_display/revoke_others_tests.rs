@@ -296,10 +296,10 @@ fn rows(display: SessionListDisplay) -> Vec<(i64, bool)> {
 }
 
 /// 作成時刻順の行。一覧が出ないときは、その表示の分類。
-type Listed = Result<Vec<(i64, bool)>, SessionListDisplay>;
+type ShownRows = Result<Vec<(i64, bool)>, SessionListDisplay>;
 
 /// 並び順は契約に無いので、作成時刻で整列する。
-fn listed(model: &Model, value: &SecretString, who: u8) -> Listed {
+fn listed(model: &Model, value: &SecretString, who: u8) -> ShownRows {
     match list(model, value, who) {
         shown_list @ SessionListDisplay::Shown(_) => {
             let mut got = rows(shown_list);
@@ -319,8 +319,8 @@ fn revoke_through_entry(model: &Model, current: &SecretString) -> Result<(), Rev
 /// 入口の結果と、その後の本人 1・本人 2 の一覧。
 struct AfterEntry {
     result: Result<(), RevokeOthersError>,
-    own: Listed,
-    other: Listed,
+    own: ShownRows,
+    other: ShownRows,
 }
 
 fn run_entry(model: &Model) -> AfterEntry {
