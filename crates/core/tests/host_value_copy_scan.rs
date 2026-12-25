@@ -1,0 +1,322 @@
+//! 組込み先が持つ値を本体の本番コードで固定していないことの走査（`HOST-19`。TASK-726 の 7/10）。
+//!
+//! 対象は `core`・`client`・`secret`・`plugin-oidc` の `src/`。コメント・文字列の中身・`#[cfg(test)]` の項目・
+//! `tests.rs`・`*_tests.rs`・`test_support.rs` は除く。次が 0 件で合格する。
+//! - V1: 寿命の上限の型（値は組込み先が渡す）の `::new`
+//! - V2: 既定値の無い欄の設定の口（`with_*`）の呼び出し
+//! - V3: V1 の型の `Default` の実装・derive と、その型の `const`・`static`
+//!
+//! 外す口（許可リスト・環境変数・feature）は置かない（`DPOL-30`〜`DPOL-32`）。失敗の表示はファイル・行・規則名だけ。
+//! 限界: 数値の一致は見ない。別の名前の定数・マクロ・別名の型は見えない。
+//! 人のレビュー（`TASK-83`）の代わりにならず、`HOST-19` を確定にしない（`ACPT-7`）。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const CRATES: [&str; 4] = ["core", "client", "secret", "plugin-oidc"];
+
+const HOST_VALUE_TYPES: [&str; 3] = [
+    "CommonLifetimeMax",
+    "FirstPartyRpLifetimeMax",
+    "StatelessExceptionLifetimeMax",
+];
+
+const HOST_VALUE_SETTERS: [&str; 8] = [
+    "with_max_partition",
+    "with_first_passkey_grant_ttl",
+    "with_status_probe_interval",
+    "with_status_snapshot_max_age",
+    "with_external_login_flow_ttl",
+    "with_outbox_lease",
+    "with_rp_iat_future_tolerance",
+    "with_client_assertion_max_lifetime",
+];
+
+fn is_ident(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+fn blank(out: &mut [u8], from: usize, to: usize) {
+    for b in &mut out[from..to] {
+        if *b != b'\n' {
+            *b = b' ';
+        }
+    }
+}
+
+/// コメントと、文字列・文字リテラルを空白にする（位置と改行は変えない）。閉じないものは検査不能。
+fn mask(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        let start = i;
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                blank(&mut out, start, i);
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                let mut depth = 0usize;
+                loop {
+                    match (b.get(i), b.get(i + 1)) {
+                        (Some(b'/'), Some(b'*')) => (depth, i) = (depth + 1, i + 2),
+                        (Some(b'*'), Some(b'/')) => (depth, i) = (depth - 1, i + 2),
+                        (Some(_), _) => i += 1,
+                        (None, _) => panic!("unterminated block comment"),
+                    }
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                blank(&mut out, start, i);
+            }
+            b'"' => {
+                i += 1;
+                while *b.get(i).expect("unterminated string") != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+                blank(&mut out, start, i);
+            }
+            b'\'' => {
+                // ライフタイムは閉じの `'` が無いので読み飛ばさない。
+                let end = if b.get(i + 1) == Some(&b'\\') {
+                    (i + 3..b.len()).find(|&j| b[j] == b'\'')
+                } else {
+                    let width = src[i + 1..].chars().next().map_or(1, char::len_utf8);
+                    Some(i + 1 + width).filter(|&j| b.get(j) == Some(&b'\''))
+                };
+                match end {
+                    Some(end) => {
+                        i = end + 1;
+                        blank(&mut out, start, i);
+                    }
+                    None => i += 1,
+                }
+            }
+            c if is_ident(c) => {
+                while i < b.len() && is_ident(b[i]) {
+                    i += 1;
+                }
+                if !matches!(&b[start..i], b"r" | b"br" | b"cr") {
+                    continue;
+                }
+                let hashes = b[i..].iter().take_while(|&&c| c == b'#').count();
+                if b.get(i + hashes) != Some(&b'"') {
+                    continue;
+                }
+                let mut j = i + hashes + 1;
+                loop {
+                    let c = *b.get(j).expect("unterminated raw string");
+                    j += 1;
+                    if c == b'"' && b[j..].iter().take_while(|&&c| c == b'#').count() >= hashes {
+                        break;
+                    }
+                }
+                i = j + hashes;
+                blank(&mut out, start, i);
+            }
+            _ => i += 1,
+        }
+    }
+    String::from_utf8(out).expect("whole characters are blanked")
+}
+
+/// 属性の直後の項目の終わり。`;` か、最初の `{` に対応する `}` まで。
+fn item_end(m: &[u8], from: usize) -> usize {
+    let (mut braces, mut others) = (0usize, 0usize);
+    for (i, &c) in m.iter().enumerate().skip(from) {
+        match c {
+            b'(' | b'[' => others += 1,
+            b')' | b']' => others = others.saturating_sub(1),
+            b'{' => braces += 1,
+            // 欄や列挙子に付いた属性は、囲みの `}` の手前で止める。
+            b'}' if braces == 0 => return i,
+            b'}' => {
+                braces -= 1;
+                if braces == 0 {
+                    return i + 1;
+                }
+            }
+            b';' if braces == 0 && others == 0 => return i + 1,
+            _ => {}
+        }
+    }
+    panic!("end of a cfg(test) item not found");
+}
+
+/// 本番部（コメント・文字列・`#[cfg(test)]` の項目を除いたもの）。
+fn production(src: &str) -> String {
+    let mut m = mask(src).into_bytes();
+    let attr = b"#[cfg(test)]";
+    let mut i = 0;
+    while i + attr.len() <= m.len() {
+        if &m[i..i + attr.len()] == attr {
+            let end = item_end(&m, i + attr.len());
+            blank(&mut m, i, end);
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    String::from_utf8(m).expect("whole characters are blanked")
+}
+
+/// 識別子と記号の並び（識別子は 1 語、`::` は 1 語）と行番号。
+fn tokens(code: &str) -> Vec<(&str, usize)> {
+    let b = code.as_bytes();
+    let (mut i, mut line) = (0, 1);
+    let mut out = Vec::new();
+    while i < b.len() {
+        let start = i;
+        if is_ident(b[i]) {
+            while i < b.len() && is_ident(b[i]) {
+                i += 1;
+            }
+        } else if b[i..].starts_with(b"::") {
+            i += 2;
+        } else if b[i].is_ascii_punctuation() {
+            i += 1;
+        } else {
+            line += usize::from(b[i] == b'\n');
+            i += 1;
+            continue;
+        }
+        out.push((&code[start..i], line));
+    }
+    out
+}
+
+/// `struct` の直前の属性に `derive(.. Default ..)` があるか。
+fn derives_default(t: &[(&str, usize)], at: usize) -> bool {
+    let head = t[..at]
+        .iter()
+        .rposition(|(w, _)| matches!(*w, ";" | "}" | "{"))
+        .map_or(0, |p| p + 1);
+    let head = &t[head..at];
+    head.iter().any(|(w, _)| *w == "derive") && head.iter().any(|(w, _)| *w == "Default")
+}
+
+/// 違反の（規則, 行）。
+fn violations(src: &str) -> Vec<(&'static str, usize)> {
+    let code = production(src);
+    let t = tokens(&code);
+    let word = |i: usize| t.get(i).map_or("", |(w, _)| *w);
+    let mut hits = Vec::new();
+    for (i, &(w, line)) in t.iter().enumerate() {
+        let before = |n: usize| i.checked_sub(n).map_or("", word);
+        if HOST_VALUE_SETTERS.contains(&w) && matches!(before(1), "." | "::") {
+            hits.push(("V2", line));
+        }
+        if !HOST_VALUE_TYPES.contains(&w) {
+            continue;
+        }
+        if word(i + 1) == "::" && word(i + 2) == "new" {
+            hits.push(("V1", line));
+        }
+        let default_impl = before(1) == "for" && before(2) == "Default";
+        let constant = before(1) == ":" && matches!(before(3), "const" | "static");
+        if default_impl || constant || (before(1) == "struct" && derives_default(&t, i)) {
+            hits.push(("V3", line));
+        }
+    }
+    hits
+}
+
+fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let entries = fs::read_dir(dir).unwrap_or_else(|_| panic!("cannot read {}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("directory entry").path();
+        if path.is_dir() {
+            rs_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn is_test_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name == "tests.rs" || name == "test_support.rs" || name.ends_with("_tests.rs")
+}
+
+/// HOST-19: 本体の本番コードに、組込み先が持つ値を固定する箇所は 0 件。
+#[test]
+fn production_code_does_not_fix_host_held_values() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates directory");
+    let mut found = Vec::new();
+    for name in CRATES {
+        let mut files = Vec::new();
+        rs_files(&crates.join(name).join("src"), &mut files);
+        files.retain(|f| !is_test_file(f));
+        assert!(!files.is_empty(), "no source file in {name}");
+        for file in files {
+            let src = fs::read_to_string(&file).expect("readable source");
+            let shown = file.strip_prefix(crates).expect("under crates").display();
+            for (rule, line) in violations(&src) {
+                found.push(format!("{shown}:{line} {rule}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+fn rules(src: &str) -> Vec<&'static str> {
+    violations(src).into_iter().map(|(rule, _)| rule).collect()
+}
+
+/// 走査の自己試験: 各規則は違反を含むソースで当たる。
+#[test]
+fn each_rule_detects_its_violation() {
+    for ty in HOST_VALUE_TYPES {
+        assert_eq!(rules(&format!("fn f() {{ {ty}::new(1); }}")), ["V1"]);
+        assert_eq!(rules(&format!("impl Default for {ty} {{}}")), ["V3"]);
+        assert_eq!(
+            rules(&format!("#[derive(Clone, Default)]\nstruct {ty}(u64);")),
+            ["V3"]
+        );
+        assert_eq!(rules(&format!("const X: {ty} = make();")), ["V3"]);
+    }
+    for setter in HOST_VALUE_SETTERS {
+        assert_eq!(rules(&format!("fn f() {{ c.{setter}(d); }}")), ["V2"]);
+        assert_eq!(
+            rules(&format!("fn f() {{ AuthConfig::{setter}(c, d); }}")),
+            ["V2"]
+        );
+    }
+}
+
+/// 走査の自己試験: 定義・コメント・文字列・試験の項目は数えず、試験の項目の後の本番コードは数える。
+#[test]
+fn only_production_code_is_counted() {
+    let hit = "CommonLifetimeMax::new(1)";
+    for src in [
+        "pub fn with_outbox_lease(mut self, v: Duration) -> Self { self }".to_owned(),
+        "struct CommonLifetimeMax(u64);".to_owned(),
+        format!("// {hit}\n/// {hit}\n//! {hit}\n/* /* {hit} */ {hit} */"),
+        format!("const S: &str = \"{hit}\"; const R: &str = r#\"\"{hit}\"#;"),
+        format!("#[cfg(test)]\nmod tests {{ fn f() {{ {hit}; }} }}"),
+        format!("#[cfg(test)]\npub(super) fn f(a: [u8; 2]) {{ {hit}; }}"),
+    ] {
+        assert!(rules(&src).is_empty(), "{src}");
+    }
+    for head in [
+        "#[cfg(test)]\nmod tests;",
+        "#[cfg(test)]\nconst N: u32 = 1;",
+        "#[cfg(test)]\nmod tests { const C: char = '}'; }",
+        "#[cfg(test)]\nuse a::{b, c};",
+        "struct S { #[cfg(test)] probe: u8 }",
+        "fn g<'a>(x: &'a str) -> char { '{' }",
+    ] {
+        assert_eq!(
+            rules(&format!("{head}\nfn f() {{ {hit}; }}")),
+            ["V1"],
+            "{head}"
+        );
+    }
+}

@@ -574,19 +574,180 @@ fn later_item_errors_do_not_carry_the_value() {
     assert!(!format!("{error:?}").contains("123456789"));
 }
 
-/// HOST-18: `AuthConfig` の全ての欄に、項目名で拒否される設定がある。欄を足して表を足さなければ失敗する。
-#[test]
-fn every_field_has_a_rejected_setting() {
+/// `AuthConfig` の欄の（名前, 型）をソースから読む。
+fn config_fields() -> Vec<(&'static str, &'static str)> {
     let source = include_str!("../src/auth_config.rs");
     let body = source
         .split_once("pub struct AuthConfig {\n")
         .and_then(|(_, rest)| rest.split_once("\n}"))
         .map(|(body, _)| body)
         .expect("struct AuthConfig");
-    let mut fields: Vec<&str> = body
-        .lines()
-        .filter_map(|l| l.trim().split_once(':').map(|(name, _)| name))
+    body.lines()
+        .filter_map(|l| l.trim().trim_end_matches(',').split_once(": "))
+        .collect()
+}
+
+/// HOST-19・HOST-17: 初期値から 1 欄だけを最小の単位で緩めた設定は、項目名つきで拒否する。
+/// `notice_retry_cutoff`・`change_feed_retention` は長い側に境界が無いので表に入れない（下側は `retention_relation_is_checked`）。
+#[test]
+fn initial_values_cannot_be_loosened() {
+    use ConfigErrorKind::{NotAllowed, TooLarge, TooLong, TooShort};
+
+    let c = complete;
+    // 緩める前の値は、欄の既定値から取る。
+    let d = AuthConfig::new();
+    let second = secs(1);
+    let cases: Vec<(&str, AuthConfig, ConfigErrorKind)> = vec![
+        (
+            "session_absolute_lifetime",
+            c().with_session_absolute_lifetime(d.session_absolute_lifetime() + NS),
+            TooLong,
+        ),
+        (
+            "session_idle_timeout",
+            c().with_session_idle_timeout(d.session_idle_timeout() + NS),
+            TooLong,
+        ),
+        (
+            "session_touch_interval",
+            c().with_session_touch_interval(d.session_touch_interval() + NS),
+            TooLong,
+        ),
+        (
+            "reauth_window",
+            c().with_reauth_window(d.reauth_window() + NS),
+            TooLong,
+        ),
+        (
+            "passkey_state_ttl",
+            c().with_passkey_state_ttl(d.passkey_state_ttl() + NS),
+            TooLong,
+        ),
+        (
+            "pending_authz_ttl",
+            c().with_pending_authz_ttl(d.pending_authz_ttl() + NS),
+            TooLong,
+        ),
+        (
+            "clock_skew",
+            c().with_clock_skew(d.clock_skew() + NS),
+            TooLong,
+        ),
+        (
+            "session_country_retention",
+            c().with_session_country_retention(d.session_country_retention() + NS),
+            TooLong,
+        ),
+        (
+            "auth_code_ttl",
+            c().with_auth_code_ttl(d.auth_code_ttl() + NS),
+            TooLong,
+        ),
+        (
+            "rp_jwks_max_stale",
+            c().with_rp_jwks_max_stale(d.rp_jwks_max_stale() + NS),
+            TooLong,
+        ),
+        (
+            "delivered_code_ttl",
+            c().with_delivered_code_ttl(d.delivered_code_ttl() + NS),
+            TooLong,
+        ),
+        (
+            "api_key_max_lifetime",
+            c().with_api_key_max_lifetime(d.api_key_max_lifetime() + NS),
+            TooLong,
+        ),
+        // 秒の整数だけを受ける欄は 1 秒ずらす。
+        (
+            "logout_token_lifetime",
+            c().with_logout_token_lifetime(d.logout_token_lifetime() + second),
+            TooLong,
+        ),
+        (
+            "device_code_expires_in",
+            c().with_device_code_expires_in(d.device_code_expires_in() + second),
+            TooLong,
+        ),
+        (
+            "pending_authz_capacity",
+            c().with_pending_authz_capacity(d.pending_authz_capacity() + 1),
+            TooLarge,
+        ),
+        (
+            "authz_requests_per_source",
+            c().with_authz_requests_per_source(d.authz_requests_per_source() + 1),
+            TooLarge,
+        ),
+        (
+            "delivered_code_max_failures",
+            c().with_delivered_code_max_failures(d.delivered_code_max_failures() + 1),
+            TooLarge,
+        ),
+        (
+            "delivered_code_length",
+            c().with_delivered_code_length(d.delivered_code_length() - 1),
+            TooShort,
+        ),
+        (
+            "device_poll_interval",
+            c().with_device_poll_interval(d.device_poll_interval() - second),
+            TooShort,
+        ),
+        (
+            "logout_receiver_clock_skew",
+            c().with_logout_receiver_clock_skew(d.logout_receiver_clock_skew() - MS),
+            TooShort,
+        ),
+        (
+            "delivered_code_alphabet",
+            c().with_delivered_code_alphabet(format!("{}a", d.delivered_code_alphabet())),
+            NotAllowed,
+        ),
+        // 既定は境界と一致しないので、上限（`api_key_max_lifetime`）を超える値にする。
+        (
+            "api_key_default_lifetime",
+            c().with_api_key_default_lifetime(d.api_key_max_lifetime() + NS),
+            TooLong,
+        ),
+    ];
+    for (item, config, kind) in cases {
+        assert_rejected(&config, item, kind);
+    }
+}
+
+/// HOST-19: 既定値を持たない欄（型が `Option`）は `REQUIRED` と一致し、`new` はどれも埋めない。
+#[test]
+fn host_held_items_have_no_default() {
+    let mut optional: Vec<&str> = config_fields()
+        .iter()
+        .filter(|(_, ty)| ty.starts_with("Option<"))
+        .map(|(name, _)| *name)
         .collect();
+    let mut required: Vec<&str> = REQUIRED.iter().map(|(name, _)| *name).collect();
+    optional.sort_unstable();
+    required.sort_unstable();
+    assert_eq!(optional, required);
+
+    let c = AuthConfig::new();
+    let defaults = [
+        c.max_partition(),
+        c.first_passkey_grant_ttl(),
+        c.status_probe_interval(),
+        c.status_snapshot_max_age(),
+        c.external_login_flow_ttl(),
+        c.outbox_lease(),
+        c.rp_iat_future_tolerance(),
+        c.client_assertion_max_lifetime(),
+    ];
+    assert_eq!(defaults.len(), required.len());
+    assert!(defaults.iter().all(Option::is_none));
+}
+
+/// HOST-18: `AuthConfig` の全ての欄に、項目名で拒否される設定がある。欄を足して表を足さなければ失敗する。
+#[test]
+fn every_field_has_a_rejected_setting() {
+    let mut fields: Vec<&str> = config_fields().iter().map(|(name, _)| *name).collect();
     assert!(!fields.is_empty());
 
     let zero = Duration::ZERO;
