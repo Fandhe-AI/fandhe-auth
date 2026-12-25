@@ -89,6 +89,8 @@ console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentC
 運用の試験（`tests/ops_registry_pg.rs`）も `stop_with` の中で、ダンプ → バックアップ → テキスト化 → 復元 → ダンプの順に流す。
 3/8・4/8 の判定には復元の前のダンプを使う。
 バックアップのテキストと復元後のダンプにも、登録簿の全件の走査を掛けて 0 件を判定する（6/8。custom 形式のバイト列は検査不能）。
+同じ 2 つの出力は、`COPY` の行を列の値へ戻し `bytea` を復号してから同じ全件を掛ける（7/8。`tests/common/backup_values.rs`。
+値の取り出しの判定だけは、Docker の要らない `tests/backup_values_scan.rs` でも確かめる）。
 
 ## CI との関係
 
