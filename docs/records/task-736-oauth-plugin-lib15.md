@@ -50,7 +50,7 @@
 | --- | --- |
 | 段階と `publish` | 段階 1 の crate は `publish.workspace = true`、それ以外は `publish = false` を直接書く（`check-crate-deps.sh` が `.claude/rules/coding-rust.md` の crate の表と照合する）。(b) は段階 1 の crate に段階 2 の部品が入る形で、`LIB-14` との関係を決めることになる |
 | 内部の部品 | (a) では、2 章の crate 内限定の部品を公開するか、複製するか、共通化するかを選ぶことになる。(b) では同じ crate の中で使える |
-| (a) で直す所 | workspace の `members`、crate の表、`check-crate-deps.sh` の許可表、member を並べる検査（`check-openssl-vendored.sh`・`check-plugin-sdk.sh`・`check-db-deps.sh`・`check-sign-deps.sh`・暗号と HTML の走査など）とその回帰テスト |
+| (a) で直す所 | workspace の `members`、crate の表、`check-crate-deps.sh` の許可表、member を並べる検査（`check-openssl-vendored.sh`・`check-plugin-sdk.sh`・`check-db-deps.sh`・`check-sign-deps.sh`。暗号・HTML の走査などは `task-762-crate-split.md` の 5 章）とその回帰テスト |
 | 本体の依存の検査 | `check-lib-deps.sh` の禁止の表は本体の 4 crate の依存の木に当てる。表には `fandhe-auth-plugin-` の接頭辞と `oauth2` があり、本体はこれらに依存できない。Plugin の crate が何に依存してよいかは、この表では決まらない |
 | 公開 API と版 | (a) は新しい crate の API、(b) は `plugin-oidc` の公開 API への追加になる。本体の公開 API に要る追加は、どちらでも 4 章の (2) の残りに掛かる |
 
@@ -73,7 +73,7 @@
 
 | 区分 | 材料 |
 | --- | --- |
-| 事実 | 契約テストは共通の組と方式の組に分かれ、OAuth の組の割り当てがある（`PLG-36`・`PLG-44`）。この repo に Plugin の契約テストの組は無い（#5756 ほか） |
+| 事実 | 契約テストは共通の組と方式の組に分かれ、OAuth の組の割り当てがある（`PLG-36`・`PLG-44`）。この repo に Plugin の契約テストの組と実行器は無い（`docs/records/t719-remaining.md` と `TASK-718` の記録。OAuth の模擬 Plugin の分は #5756） |
 | 合う材料 | `PoC-16`〔モック〕では、拡張契約を足した版の本体を基準にして、OAuth 型を含む Plugin の追加で本体の差分が 0 行で、OAuth の組に合格した。拡張契約そのものの追加は本体に要った。確定の根拠にしない |
 | 合う材料 | 方式・subject の出所・根拠の種別の列挙は core にある |
 | 合わない材料 | Plugin の trait（#7788）、方式ごとの検査表・接続の登録の検査・根拠の型（#5431〜#5436）が未実装で、置き換えを確かめる契約がまだ無い |
@@ -103,9 +103,9 @@
 `LIB-15` の基準ではないが、範囲を決めるときに外せない論点。
 
 - OAuth 型には `nonce` に当たるものが無く、認可コードの注入への防御は IdP の PKCE の照合に頼る。IdP が照合しない構成では、本体・Plugin の側で拒否できない（`PoC-16` の所見 1〔モック〕）。`PLG-46` は、照合しない SNS の接続の登録を受理しないと定める（実物での確認は人の手順で、未実行）。
-- OAuth 型の根拠（発行先・userinfo の識別子）は、Plugin が偽造しても本体が照合できない（`PoC-16` の所見 2〔モック〕）。守る範囲は、契約テストと依存の監査（`PLG-22`）。
+- OAuth 型の根拠（発行先・userinfo の識別子）は、Plugin が偽造しても本体が照合できない（`PoC-16` の所見 2〔モック〕）。守る範囲は、契約テストと依存の監査（`PLG-22`）。本番の登録は、契約テストに落ちた Plugin や未実行の Plugin を機械では止められない（`D-2026-12-24-8`。`docs/records/t718-items.md`）。
 - 別アプリ向けのアクセストークンの持ち込みの受理は 0 件が期待で、発行先を確かめられない方式は、その旨を根拠に残し、強い根拠として扱わない（`PLG-14`）。`None` の扱いの残りは 1 章。
-- 識別は、提供元が再割り当てしない ID による。メール・ログイン名・表示名を鍵にしない（`PLG-14`・`D-2026-12-19-4` の (3)）。
+- 識別は、提供元が再割り当てしない ID による。メール・ログイン名・表示名を鍵にしない（`PLG-14`・`D-2026-12-11-1` の (3)(問6)）。
 
 ## 6. 実装に進む場合の前提
 
