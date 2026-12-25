@@ -194,6 +194,24 @@ fn response_without_length_cut_without_close_notify_is_not_a_success() {
 }
 
 #[test]
+fn no_content_status_is_read_without_waiting_for_a_body() {
+    // 長さの指定が無く `close_notify` も無いので、本文を待つ実装は成功にできない。
+    let (_ca, peer, settings) = setup(Behavior::CutWithoutCloseNotify(
+        b"HTTP/1.1 204 No Content\r\n\r\n".to_vec(),
+    ));
+    let request = OutboundRequest::new(OutboundMethod::Get, url(&peer));
+    assert_eq!(send(&settings, request).map(|r| r.status()), Ok(204));
+}
+
+#[test]
+fn not_modified_status_ignores_the_content_length() {
+    assert_eq!(
+        answer(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n").map(|r| r.status()),
+        Ok(304)
+    );
+}
+
+#[test]
 fn malformed_or_oversized_responses_are_rejected() {
     let mut oversized = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
     oversized.resize(oversized.len() + MAX_BODY + 1, b'a');
