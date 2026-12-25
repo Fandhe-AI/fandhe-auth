@@ -190,7 +190,7 @@ impl SessionStore for Fake {
                     Mode::ActiveIsNow => (x.created, now_ms),
                     _ => (x.created, x.active),
                 };
-                PrincipalSessionSummary::new(created, x.created, active, x.expires, mark)
+                PrincipalSessionSummary::new(created, Some(x.created), active, x.expires, mark)
             })
             .collect();
         ready(if mode == Mode::ListUnknown {

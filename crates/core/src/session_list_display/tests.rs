@@ -45,7 +45,7 @@ pub(super) fn viewer(id: &str, p: u8) -> AuthenticatedSession {
 }
 
 pub(super) fn summary(created: i64, expires: i64, current: bool) -> PrincipalSessionSummary {
-    PrincipalSessionSummary::new(created, created + 1, created + 2, expires, current)
+    PrincipalSessionSummary::new(created, Some(created + 1), created + 2, expires, current)
 }
 
 struct Row {
@@ -174,7 +174,7 @@ impl SessionStore for Fake {
             .lock()
             .unwrap()
             .push((id.expose() == self.expected_current, now_ms));
-        let standard = SessionAuthentication::new(0, Some(SessionScope::Standard));
+        let standard = SessionAuthentication::new(Some(0), Some(SessionScope::Standard));
         std::future::ready(self.scope.unwrap_or(Ok(Some(standard))))
     }
 
@@ -244,7 +244,7 @@ fn session_of_another_principal_shows_nothing() {
 /// 表の行: 名前・スコープの読み出しの結果・期待。
 fn scope_cases() -> Vec<(&'static str, Scope, Result<(), SessionListDisplay>)> {
     use SessionListDisplay::{Invalid, Unavailable};
-    let with = |scope| Ok(Some(SessionAuthentication::new(0, scope)));
+    let with = |scope| Ok(Some(SessionAuthentication::new(Some(0), scope)));
     vec![
         ("standard", with(Some(SessionScope::Standard)), Ok(())),
         (

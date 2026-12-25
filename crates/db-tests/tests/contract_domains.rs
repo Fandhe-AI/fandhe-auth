@@ -1360,10 +1360,10 @@ fn session_revoked_authentication_table_has_three_cases_and_unknown_is_a_failure
 }
 
 #[test]
-fn session_times_table_has_two_cases_and_unknown_is_a_failure() {
+fn session_times_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::session_times_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]
@@ -1381,10 +1381,10 @@ fn session_rotation_table_has_six_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn session_renewal_table_has_four_cases_and_unknown_is_a_failure() {
+fn session_renewal_table_has_five_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::session_renewal_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
 }
 
 #[test]

@@ -208,7 +208,7 @@ impl MemoryStore {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
             let row = SessionRow {
-                auth_time_ms,
+                auth_time_ms: Some(auth_time_ms),
                 scope: Some(SessionScope::Standard),
                 ..SessionRow::new(None, created_at_ms, expires_at_ms)
             };

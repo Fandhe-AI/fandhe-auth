@@ -75,7 +75,7 @@ impl fmt::Debug for SessionValueHash {
 
 /// 認証セッションの行（仮称 `SessionRecord`。SESS-13）。
 ///
-/// 系譜 ID・本人 ID・値のハッシュ・4 つの時刻（作成・`auth_time`・最後の操作・絶対期限）・失効の時刻を持つ。
+/// 系譜 ID・本人 ID・値のハッシュ・4 つの時刻（作成・`auth_time`〔無い場合がある〕・最後の操作・絶対期限）・失効の時刻を持つ。
 /// 時刻は UTC ミリ秒で、呼び出し側が渡す（AUDB-16）。欄は private で、期限などの不変条件は足さない（判定は操作の側）。
 /// `Debug` は固定の文字列で、`Clone`・`PartialEq` は無い。
 pub struct SessionRecord {
@@ -83,7 +83,7 @@ pub struct SessionRecord {
     principal: PrincipalId,
     value_hash: SessionValueHash,
     created_at_ms: i64,
-    auth_time_ms: i64,
+    auth_time_ms: Option<i64>,
     last_active_at_ms: i64,
     expires_at_ms: i64,
     revoked_at_ms: Option<i64>,
@@ -103,10 +103,26 @@ impl SessionRecord {
             principal,
             value_hash,
             created_at_ms,
-            auth_time_ms: created_at_ms,
+            auth_time_ms: Some(created_at_ms),
             last_active_at_ms: created_at_ms,
             expires_at_ms,
             revoked_at_ms: None,
+        }
+    }
+
+    /// passkey の UV を伴う認証が無いまま確立した直後の行（仮称。外部ログインだけなど。IDLK-17・IDLK-24）。
+    ///
+    /// `auth_time` は無く、ほかは [`Self::at_login`] と同じ。保存先は作成時刻などで埋めない。
+    pub fn at_login_without_active_auth(
+        lineage: SessionLineageId,
+        principal: PrincipalId,
+        value_hash: SessionValueHash,
+        created_at_ms: i64,
+        expires_at_ms: i64,
+    ) -> Self {
+        Self {
+            auth_time_ms: None,
+            ..Self::at_login(lineage, principal, value_hash, created_at_ms, expires_at_ms)
         }
     }
 
@@ -130,8 +146,8 @@ impl SessionRecord {
         self.created_at_ms
     }
 
-    /// 本人が最後に認証した時刻（UTC ミリ秒）。
-    pub fn auth_time_ms(&self) -> i64 {
+    /// 本人が最後に認証した時刻（UTC ミリ秒）。能動的な認証が無ければ `None`。
+    pub fn auth_time_ms(&self) -> Option<i64> {
         self.auth_time_ms
     }
 

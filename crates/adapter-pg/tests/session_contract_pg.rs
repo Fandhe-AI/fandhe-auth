@@ -387,7 +387,15 @@ const STATES_OF_PRINCIPAL: &str = "SELECT s.row_id, s.session_lineage_id, s.crea
     FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE p.principal_id = $1";
 
-type StateRow = (i64, Option<Vec<u8>>, i64, i64, i64, i64, Option<i64>);
+type StateRow = (
+    i64,
+    Option<Vec<u8>>,
+    i64,
+    Option<i64>,
+    i64,
+    i64,
+    Option<i64>,
+);
 
 impl SessionStateReadBack for Store {
     fn session_states(
@@ -637,7 +645,7 @@ async fn session_times_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (2, 0));
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
     pool.close().await;
     running.stop().expect("stops");
@@ -756,7 +764,7 @@ async fn session_renewal_cases_pass_on_reference_impl() {
         .filter_map(|o| o.failure.clone())
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (4, 0), "{failures:?}");
+    assert_eq!((report.executed(), report.failed()), (5, 0), "{failures:?}");
 
     pool.close().await;
     running.stop().expect("stops");

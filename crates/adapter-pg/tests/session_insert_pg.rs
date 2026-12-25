@@ -233,7 +233,7 @@ async fn insert_session_is_reachable_by_existing_operations() {
         &contract::session::insertion_cases(),
     )
     .await;
-    assert_eq!((report.executed(), report.failed()), (5, 0));
+    assert_eq!((report.executed(), report.failed()), (6, 0));
 
     pool.close().await;
     running.stop().expect("stops");

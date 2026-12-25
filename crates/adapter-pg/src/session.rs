@@ -42,11 +42,12 @@ const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
 const LINEAGE_UNIQUE_KEY: &str = "auth_sessions_session_lineage_id_key";
 
 /// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
+/// `auth_time_ms` の NULL は能動的な認証なし（IDLK-24）。再認証の `GREATEST` は NULL を無視して渡した時刻を書く。
 pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessions (\
     row_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
     session_id_sha256 bytea NOT NULL CHECK (octet_length(session_id_sha256) = 32), \
     created_at_ms bigint NOT NULL, \
-    auth_time_ms bigint NOT NULL, \
+    auth_time_ms bigint NULL, \
     expires_at_ms bigint NOT NULL, \
     last_active_at_ms bigint NOT NULL, \
     revoked_at_ms bigint NULL, \
@@ -631,7 +632,7 @@ impl SessionStore for PgSessionStore {
         let pool = self.pool.clone();
         let hash = session_id_sha256(id);
         async move {
-            let row: Option<(i64, Option<String>)> = sqlx::query_as(READ_AUTH)
+            let row: Option<(Option<i64>, Option<String>)> = sqlx::query_as(READ_AUTH)
                 .bind(hash)
                 .bind(now_ms)
                 .fetch_optional(&pool)
