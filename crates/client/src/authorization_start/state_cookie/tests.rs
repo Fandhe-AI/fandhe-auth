@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::super::request_values::RequestState;
+use super::super::request_values::{RequestState, base64url};
 use super::*;
 
 /// 任意の長さを受ける偽の SHA-256。暗号の強さは持たない。
@@ -95,7 +95,10 @@ fn csrf49_state_is_in_neither_name_nor_value() {
     let state = RequestState::generate(&random).unwrap();
     let name = state.cookie_name(&FakeSha);
     let value = BrowserBindingValue::generate(&random).unwrap();
-    assert!(!name.as_str().contains(state.expose()));
+    // 名前は `state` のダイジェストの先頭 9 バイトだけから導く（`state` の一部を名前に出さない）。
+    let digest = FakeSha.digest(state.expose().as_bytes());
+    let expected = format!("__Host-fandhe-state-{}", base64url(&digest[..9]));
+    assert!(name.as_str() == expected);
     assert!(!value.0.expose().contains(state.expose()));
 }
 
