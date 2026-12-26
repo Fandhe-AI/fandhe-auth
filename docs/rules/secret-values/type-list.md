@@ -21,6 +21,7 @@
 - `fandhe-auth-core` の `SessionRenewal`（`crates/core/src/db_contract/session_auth.rs`。公開。`SessionValueHash` を欄に持つ。`Debug` は固定の文字列。TASK-219 1/8・SECR-10・SECR-29・SECR-30。秘密値扱いは暫定で、一覧に含めるかは人の判断待ち〔ACPT-7〕）
 - `fandhe-auth-core` の `PresentedRecoveryCode`（`crates/core/src/db_contract/recovery_code.rs`。公開。秘密部を `SecretString` で持ち、`Debug` は固定の文字列。SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `NewRecoveryCode`・`RecoveryCodeReissue`（`crates/core/src/db_contract/recovery_code.rs`。公開。秘密部を `SecretString` で持ち、`Debug` は固定の文字列。TASK-610・SECR-10・SECR-29・SECR-30）
+- `fandhe-auth-core` の `IssuedRecoveryCodes`・`GeneratedRecoveryCodes`（`crates/core/src/recovery_code_issue.rs`。crate 内。コード全体の平文と秘密部を `SecretString` で持つ。`Debug` は前者が固定の文字列、後者は無し。`Clone`・`PartialEq`・`Display` は無い。TASK-256 2/6・SECR-10・SECR-29）
 - `fandhe-auth-core` の `RecoveryStart`・`RecoveryCompletion`（`crates/core/src/db_contract/recovery_flow.rs`。公開。`RecoveryStart` は提示された復旧コード（`PresentedRecoveryCode`）と復旧セッションの `SessionId`、`RecoveryCompletion` は `SessionId`・`NewCredential`・`NewRecoveryCode` の組を持ち、`Debug` は固定の文字列で、`crates/core/tests/db_contract_recovery_flow.rs` で値が出ないことを確かめる。TASK-621 2/6・SECR-10・SECR-29・SECR-30・SECR-32）
 - `fandhe-auth-core` の `PresentedRefresh`・`NewRefresh`・`RefreshRotation`（`crates/core/src/db_contract/token.rs`。公開。refresh の値を `SecretString` で持ち、`Debug` は固定の文字列。TASK-594・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `AuthCodeValue`・`NewAuthCode`（`crates/core/src/db_contract/auth_code.rs`。公開。`SecretString` を持ち、`Debug` は固定の文字列。TASK-589・SECR-10・SECR-29・SECR-30）

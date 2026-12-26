@@ -1014,7 +1014,17 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 56] = [
+const EXTERNAL: [(&str, bool, &str); 58] = [
+    (
+        "RecoveryFlowStore",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "TombstoneLedger",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
     (
         "AdminOperationEffect",
         false,

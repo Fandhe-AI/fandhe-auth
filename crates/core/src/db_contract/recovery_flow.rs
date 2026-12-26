@@ -11,7 +11,8 @@ use std::fmt;
 use std::future::Future;
 
 use super::{
-    NewCredential, NewRecoveryCode, PresentedRecoveryCode, Recorded, SessionId, StoreError,
+    LedgerEntryKind, LedgerRecord, LedgerTarget, NewCredential, NewRecoveryCode,
+    PresentedRecoveryCode, Recorded, SessionId, StoreError,
 };
 
 /// 復旧の開始 1 回分（仮置き）。欄は private。
@@ -84,6 +85,7 @@ pub struct RecoveryCompletion {
     credential: NewCredential,
     codes: Vec<NewRecoveryCode>,
     at_ms: i64,
+    ledger_records: Option<Vec<LedgerRecord>>,
 }
 
 impl RecoveryCompletion {
@@ -107,7 +109,36 @@ impl RecoveryCompletion {
             credential,
             codes,
             at_ms,
+            ledger_records: None,
         })
+    }
+
+    /// 台帳に先に書いた、旧い passkey ごとの記録（仮称）を添える。空は「旧い passkey が 0 件」を表す。
+    ///
+    /// 次のどれかは `None`: 種類が復旧の削除でない、[`LedgerEntryKind::accepts_actor`] を満たさない、
+    /// 番号が狭義の昇順でない、対象が重複する・新しい passkey を含む。
+    pub fn with_ledger_records(mut self, records: Vec<LedgerRecord>) -> Option<Self> {
+        for (i, r) in records.iter().enumerate() {
+            let LedgerTarget::Credential(id) = r.target() else {
+                return None;
+            };
+            if r.kind() != LedgerEntryKind::RecoveryCredentialRemoval
+                || !r.kind().accepts_actor(r.actor())
+                || id == self.credential.credential_id()
+                || records[..i]
+                    .iter()
+                    .any(|p| p.seq() >= r.seq() || p.target() == r.target())
+            {
+                return None;
+            }
+        }
+        self.ledger_records = Some(records);
+        Some(self)
+    }
+
+    /// 添えた台帳の記録。付けていなければ `None`（空の並びとは別）。
+    pub fn ledger_records(&self) -> Option<&[LedgerRecord]> {
+        self.ledger_records.as_deref()
     }
 
     /// 使用済みにする復旧セッションの ID。
@@ -202,6 +233,15 @@ pub trait RecoveryFlowStore: Send + Sync {
     /// 別のセッションから同時に出しても成功はちょうど 1 件。失敗したら使用済みの印も戻り、同じ復旧セッションでやり直せる。
     /// 登録状態の保存（`IDLK-21`・`AUDB-79`）: credential の保存と同じ原子的な単位で、登録状態を未登録のときだけ登録済みへ進める条件付き更新を行う。確定した拒否・ロールバックでは登録状態を変えない。`Unknown` は credential と登録状態が一体で反映済みかもしれない（`AUDB-28`）。
     /// 登録状態の保存（`IDLK-21`・`IDLK-25`）: credential を取り除いても登録状態は変えない（登録済みのまま。件数から導かない）。
+    ///
+    /// [`RecoveryCompletion::ledger_records`] が `Some` のときの実装の義務:
+    /// - 状態の更新・番号の 1 件ずつの記録・適用済みの番号の前進を同じトランザクションにし、失敗したら全部戻す。
+    /// - 番号は続けて済んでいる所までしか進めず、番号の行は最後にロックする（`D-2026-12-12-17`）。
+    /// - 失効させた passkey に記録の無いものが 1 件でもある、または記録の対象が本人のものでなければ、
+    ///   全体を戻して拒否する（`ORST-16`）。
+    /// - 番号を記録できない実装は、何も変えずに [`StoreError::Unknown`] を返す。
+    ///
+    /// 記録を付けない呼び出しは台帳先行（`AUDB-68`・`ORST-12`）を満たさないので、本番の復旧の完了に使わない。
     fn complete_recovery(
         &self,
         completion: Recorded<RecoveryCompletion>,
