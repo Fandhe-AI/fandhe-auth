@@ -9,7 +9,11 @@
 
 ### Added
 
-- `fandhe-auth-client` に `refresh_coalesce::session_refresh`（`SessionRefresher`・`SessionTokenStore`・`RefreshRequestPort`・`RenewedTokens`・`SessionRefreshError`・`RefreshRequestFailed`）を追加した（`TASK-325` 1/8・`OCL-56`・`AUDB-19`・`AUDB-20`）。セッションの key で呼ぶ更新の入口で、排他の中で保存中の refresh を読み、Provider へ 1 回出し、保存してから排他を解放する。口の実装は組込み先が持つ。名前は仮称で人の確認待ち。互換を保つ追加。
+- `fandhe-auth-client` に `refresh_coalesce::session_refresh`（`SessionRefresher`・`SessionTokenStore`・`RefreshRequestPort`・`RenewedTokens`・`StoredRefresh`・`StoreRenewed`・`SessionRefreshError`・`RefreshRequestFailed`）を追加した（`TASK-325` 1/8・`OCL-56`・`AUDB-19`・`AUDB-20`）。セッションの key で呼ぶ更新の入口で、排他の中で保存中の refresh を読み、Provider へ 1 回出し、保存してから排他を解放する。読み取りと保存は、記録が有効で世代が判断の時点と同じときだけ成り立つ条件つきの操作（結果は `StoredRefresh`・`StoreRenewed`）。排他の取得か読み取りの時点で世代が違えば Provider へ出さず `SharedRefresh::RenewedElsewhere` を返し（他の更新のほか失効・書き換えを含むので、読み直すときは失効の有無も確かめる）、更新の間に記録が失効・消去されたか書き換えられたときはアクセストークンを返さず `SessionRefreshError::Superseded` を返す。世代は `SessionRefresher::generation` で読む。口の実装は組込み先が持つ。名前は仮称で人の確認待ち。互換を保つ追加。
+- **破壊的変更**: `fandhe-auth-db-tests` の `credential_delete_cases` にケース `AUDB-47/credential-delete-revoked-keep` を追加し、`AUDB-47/credential-delete-keep-session` に残したセッションの作成時刻・絶対期限が変わらないことの確かめを足した（`TASK-234` 4/6・`SESS-34`・`LIB-12`）。表の関数の境界に `CredentialDeleteSessionTimesReadBack`（型 `CredentialDeleteSessionTimes` を返す）が増え、表の件数は 4 件から 5 件になる。名前は仮称で人の確認待ち。
+  移行: この表を流している実装は、`CredentialDeleteSessionTimesReadBack` を実装する。あわせて、残したセッションの作成時刻と絶対期限を変えないこと、失効済みの `keep_session` は残さずその系列も失効させることが要る。
+- **破壊的変更**: `fandhe-auth-core` の `RevocationStore::revoke_credential_with_notice` の実装の義務に、「`keep_session` で残したセッションの作成時刻と絶対期限を変えない」を足した（`TASK-234` 4/6・`SESS-34`）。シグネチャは変えない。
+  移行: 実装が残したセッションの行の時刻を書き換えている場合は、書き換えをやめる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `credential_delete_cases` にケース `AUDB-47/credential-delete-keep-session` を追加した（`TASK-234` 3/6・`SESS-33`・`SESS-34`・`LIB-12`）。認証手段の失効で操作中のセッションを `keep_session` に渡し、そのセッションと系列は失効も通知も無く、他のセッションと系列は失効して通知が積まれることを確かめる。契約の操作までで、削除の入口は見ない。
   表の件数は 3 件から 4 件になる。型・trait・署名は変えない。名前は仮称で人の確認待ち。
   移行: この表を流している実装は、`keep_session` のセッションと系列を失効させずその通知を 0 件にし、他のセッションと系列の通知を積む必要がある（契約の doc に既にある義務）。

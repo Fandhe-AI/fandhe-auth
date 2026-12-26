@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
+use fandhe_auth_client::refresh_coalesce::session_refresh::StoredRefresh;
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
 use crate::provider::RefreshId;
@@ -18,6 +19,7 @@ struct Slot {
     holders: usize,
     generation: u64,
     refresh: RefreshId,
+    removed: bool,
     waiters: Vec<(u64, Waker)>,
 }
 
@@ -50,6 +52,7 @@ impl Inner {
             holders: 0,
             generation: 0,
             refresh: self.initial,
+            removed: false,
             waiters: Vec::new(),
         })
     }
@@ -104,9 +107,54 @@ impl MemLock {
         let bump = self.0.bump_generation;
         let slot = self.0.slot(&mut s, key);
         slot.refresh = next;
+        slot.removed = false;
         if bump {
             slot.generation += 1;
         }
+    }
+
+    /// 失効・世代・今の refresh を同じ lock の中で見る。
+    pub fn load_at(&self, key: u32, observed: u64) -> StoredRefresh {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        if slot.removed {
+            StoredRefresh::Missing
+        } else if slot.generation != observed {
+            StoredRefresh::Superseded
+        } else {
+            StoredRefresh::Current(slot.refresh.to_secret())
+        }
+    }
+
+    /// 記録があり世代が `observed` と等しいときだけ、同じ lock の中で書き換えて世代を進める。
+    pub fn store_if(&self, key: u32, observed: u64, next: RefreshId) -> bool {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        if slot.removed || slot.generation != observed {
+            return false;
+        }
+        slot.refresh = next;
+        slot.generation += 1;
+        true
+    }
+
+    /// 失効を模す。排他は取らず、印を付けて世代を進め、refresh は残す。
+    pub fn revoke(&self, key: u32) {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        slot.removed = true;
+        slot.generation += 1;
+    }
+
+    /// 契約に反して世代を進めずに消す（有無の条件だけで弾けることを見る）。
+    pub fn remove_without_bump(&self, key: u32) {
+        let mut s = self.0.st();
+        self.0.slot(&mut s, key).removed = true;
+    }
+
+    pub fn is_present(&self, key: u32) -> bool {
+        let mut s = self.0.st();
+        !self.0.slot(&mut s, key).removed
     }
 
     pub fn generation_of(&self, key: u32) -> u64 {

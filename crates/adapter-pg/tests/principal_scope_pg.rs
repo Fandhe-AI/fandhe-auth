@@ -14,10 +14,11 @@ use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialRevocation, CredentialStore,
     LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId, PresentedRefresh,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshRotation,
-    RefreshRotationOutcome, RevocationStore, SessionRevocation, StoreError, TokenStore,
+    RefreshRotationOutcome, RevocationStore, SessionId, SessionRevocation, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::revocation::credential_delete::{
-    CredentialDeleteReadBack, credential_delete_cases,
+    CredentialDeleteReadBack, CredentialDeleteSessionTimes, CredentialDeleteSessionTimesReadBack,
+    credential_delete_cases,
 };
 use fandhe_auth_db_tests::contract::revocation::principal_injection::{
     CREDENTIAL_POINTS, PRINCIPAL_POINTS, PrincipalInterruptedRevoke, PrincipalRevokeInjection,
@@ -347,6 +348,30 @@ impl CredentialDeleteReadBack for Store {
     }
 }
 
+const SESSION_TIMES: &str =
+    "SELECT created_at_ms, expires_at_ms FROM auth_sessions WHERE session_id_sha256 = $1";
+
+#[allow(clippy::manual_async_fn)]
+impl CredentialDeleteSessionTimesReadBack for Store {
+    fn read_session_times(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<CredentialDeleteSessionTimes, StoreError>> + Send {
+        async move {
+            // 平文のセッション値は DB へ送らない（SECR-16）。行が無ければ `fetch_one` が失敗する。
+            let (created_at_ms, expires_at_ms): (i64, i64) = sqlx::query_as(SESSION_TIMES)
+                .bind(sha256(session.expose()))
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            Ok(CredentialDeleteSessionTimes {
+                created_at_ms,
+                expires_at_ms,
+            })
+        }
+    }
+}
+
 async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
@@ -413,7 +438,7 @@ async fn credential_delete_cases_pass_on_postgres() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (4, 0));
+    assert_eq!((report.executed(), report.failed()), (5, 0));
     pool.close().await;
     running.stop().expect("stops");
 }
@@ -763,7 +788,7 @@ async fn sessions_and_credential_injection_leave_no_rows_on_postgres() {
 }
 
 // 8/8: 5 つの表を一式で流す。
-const SUITE_IDS: [&str; 22] = [
+const SUITE_IDS: [&str; 23] = [
     "AUDB-47/principal-lineages",
     "AUDB-47/principal-sessions-lineages",
     "AUDB-47/revoked-owner-lineage",
@@ -779,6 +804,7 @@ const SUITE_IDS: [&str; 22] = [
     "AUDB-47/credential-delete-twice",
     "AUDB-47/credential-delete-rejected",
     "AUDB-47/credential-delete-keep-session",
+    "AUDB-47/credential-delete-revoked-keep",
     "AUDB-47/principal-injection",
     "AUDB-47/principal-sessions-injection",
     "AUDB-47/credential-delete-injection",

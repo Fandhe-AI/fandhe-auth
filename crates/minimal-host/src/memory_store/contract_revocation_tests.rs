@@ -2,8 +2,8 @@
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialRevocation, OutboxEntryId, OutboxJti,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, SessionRevocation, SessionScope,
-    StoreError,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, SessionId, SessionRevocation,
+    SessionScope, StoreError,
 };
 use fandhe_auth_db_tests::contract::revocation::{
     self, credential_delete, notice, principal_injection, principal_notice, principal_notice_only,
@@ -339,6 +339,23 @@ impl credential_delete::CredentialDeleteReadBack for MemoryStore {
                 .is_some();
         }
         Ok(out)
+    }
+}
+
+impl credential_delete::CredentialDeleteSessionTimesReadBack for MemoryStore {
+    async fn read_session_times(
+        &self,
+        session: &SessionId,
+    ) -> Result<credential_delete::CredentialDeleteSessionTimes, StoreError> {
+        let state = self.lock()?;
+        let row = state
+            .sessions
+            .get(&sha256_session(session))
+            .ok_or(StoreError::Unknown)?;
+        Ok(credential_delete::CredentialDeleteSessionTimes {
+            created_at_ms: row.created_at_ms,
+            expires_at_ms: row.expires_at_ms,
+        })
     }
 }
 

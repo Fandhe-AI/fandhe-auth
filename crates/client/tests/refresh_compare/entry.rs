@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Waker};
 use fandhe_auth_client::refresh_coalesce::CoalesceError;
 use fandhe_auth_client::refresh_coalesce::session_refresh::{
     RefreshRequestFailed, RefreshRequestPort, RenewedTokens, SessionRefreshError, SessionRefresher,
-    SessionTokenStore,
+    SessionTokenStore, StoreRenewed, StoredRefresh,
 };
 use fandhe_auth_client::refresh_coalesce::shared::{SessionLock, SharedRefresh};
 use fandhe_auth_secret::SecretString;
@@ -29,6 +29,14 @@ struct Faults {
     load: AtomicBool,
     missing: AtomicBool,
     store: AtomicBool,
+    /// 陰性対照: 世代も記録の有無も見ずに書く保存先。
+    unconditional: AtomicBool,
+    /// 排他の取得と読み取りの間に、別の書き手が書き換える。
+    rewrite_before_load: AtomicBool,
+    /// 排他の取得と読み取りの間に失効する。
+    revoke_before_load: AtomicBool,
+    /// 陰性対照: 世代を見ない読み取り。
+    blind_load: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -54,31 +62,47 @@ impl SessionTokenStore<u32> for Store {
     fn load_refresh(
         &self,
         key: &u32,
-    ) -> impl Future<Output = Result<Option<SecretString>, MockError>> {
+        observed: u64,
+    ) -> impl Future<Output = Result<StoredRefresh, MockError>> {
         // 読み出しは排他を持つ間だけ。
         assert_eq!(self.lock.holders_of(*key), 1);
+        if self.faults.rewrite_before_load.load(Ordering::SeqCst) {
+            write_elsewhere(&self.lock);
+        }
+        if self.faults.revoke_before_load.load(Ordering::SeqCst) {
+            revoke_record(&self.lock);
+        }
         std::future::ready(if self.faults.load.load(Ordering::SeqCst) {
             Err(MockError)
         } else if self.faults.missing.load(Ordering::SeqCst) {
-            Ok(None)
+            Ok(StoredRefresh::Missing)
+        } else if self.faults.blind_load.load(Ordering::SeqCst) {
+            Ok(StoredRefresh::Current(self.lock.read(*key).to_secret()))
         } else {
-            Ok(Some(self.lock.read(*key).to_secret()))
+            Ok(self.lock.load_at(*key, observed))
         })
     }
 
     fn store_renewed(
         &self,
         key: &u32,
+        observed: u64,
         tokens: &RenewedTokens,
-    ) -> impl Future<Output = Result<(), MockError>> {
+    ) -> impl Future<Output = Result<StoreRenewed, MockError>> {
         // 保存は解放の前。
         assert_eq!(self.lock.holders_of(*key), 1);
         std::future::ready(if self.faults.store.load(Ordering::SeqCst) {
             Err(MockError)
         } else {
-            self.lock
-                .store(*key, RefreshId::from_secret(tokens.refresh_token()));
-            Ok(())
+            let next = RefreshId::from_secret(tokens.refresh_token());
+            if self.faults.unconditional.load(Ordering::SeqCst) {
+                self.lock.store(*key, next);
+                Ok(StoreRenewed::Stored)
+            } else if self.lock.store_if(*key, observed, next) {
+                Ok(StoreRenewed::Stored)
+            } else {
+                Ok(StoreRenewed::Superseded)
+            }
         })
     }
 }
@@ -90,6 +114,8 @@ enum Answer<'a> {
     Never,
     /// 提示された値から結果を決める（セッションの取り違えを見分ける）。
     Derive,
+    /// Provider で回転した後、応答を返す前に共有の記録へ別の書き手が割り込む。
+    Interfere(&'a FakeProvider, &'a MemLock, fn(&MemLock)),
 }
 
 #[derive(Clone)]
@@ -107,14 +133,12 @@ impl RefreshRequestPort for Port<'_> {
         let presented = RefreshId::from_secret(refresh);
         async move {
             match self.answer {
-                Answer::Provider(p) => match p.exchange(presented).await {
-                    Exchange::Renewed { next } => Ok(RenewedTokens::new(
-                        SecretString::new((next.number() + ACCESS_OFFSET).to_string()),
-                        next.to_secret(),
-                    )),
-                    Exchange::Rejected => Err(RefreshRequestFailed::Rejected),
-                    Exchange::Transient => Err(RefreshRequestFailed::Unavailable),
-                },
+                Answer::Provider(p) => exchange(p, presented).await,
+                Answer::Interfere(p, record, act) => {
+                    let result = exchange(p, presented).await;
+                    act(record);
+                    result
+                }
                 // 同時の要求が重なるように 1 回譲る。
                 Answer::Fail(f) => {
                     yield_once().await;
@@ -131,6 +155,20 @@ impl RefreshRequestPort for Port<'_> {
                 }
             }
         }
+    }
+}
+
+async fn exchange(
+    provider: &FakeProvider,
+    presented: RefreshId,
+) -> Result<RenewedTokens, RefreshRequestFailed> {
+    match provider.exchange(presented).await {
+        Exchange::Renewed { next } => Ok(RenewedTokens::new(
+            SecretString::new((next.number() + ACCESS_OFFSET).to_string()),
+            next.to_secret(),
+        )),
+        Exchange::Rejected => Err(RefreshRequestFailed::Rejected),
+        Exchange::Transient => Err(RefreshRequestFailed::Unavailable),
     }
 }
 
@@ -432,7 +470,199 @@ fn debug_and_display_never_carry_values() {
     );
     assert_eq!(
         SessionRefreshError::StoreFailed.to_string(),
-        "renewed tokens could not be stored"
+        "storing renewed tokens failed; outcome is unknown"
+    );
+}
+
+/// 別の書き手が書いた値（模擬の Provider が出さない番号）。
+const OTHER: u64 = 900;
+
+fn revoke_record(record: &MemLock) {
+    record.revoke(KEY);
+}
+
+fn remove_record(record: &MemLock) {
+    record.remove_without_bump(KEY);
+}
+
+fn write_elsewhere(record: &MemLock) {
+    record.store(KEY, RefreshId::from_secret(&secret(OTHER)));
+}
+
+fn leave_alone(_: &MemLock) {}
+
+/// 割り込み `act` の下で、同じ世代を見た要求を `width` 件出す。
+fn run_interfered(fx: &Fixture, act: fn(&MemLock), width: usize) -> Vec<Got> {
+    let provider = FakeProvider::new();
+    let entry = fx.entry(Answer::Interfere(&provider, &fx.store.lock, act));
+    let got = block_on(join_all((0..width).map(|_| req(&entry, KEY, 0)).collect()));
+    assert_eq!(provider.arrivals(), 1);
+    assert_eq!(fx.store.lock.held_now(), 0);
+    got
+}
+
+#[test]
+fn a_record_removed_during_the_request_is_not_revived() {
+    let fx = Fixture::new(FakeProvider::new().initial());
+    let got = run_interfered(&fx, remove_record, 2);
+    let superseded = Got::Failed(SessionRefreshError::Superseded);
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|g| *g == superseded));
+    assert!(!fx.store.lock.is_present(KEY));
+    assert_eq!(fx.store.lock.read(KEY), fx.initial);
+    assert_eq!(fx.store.lock.generation_of(KEY), 0);
+}
+
+#[test]
+fn a_record_revoked_during_the_request_is_not_stored() {
+    let fx = Fixture::new(FakeProvider::new().initial());
+    let got = run_interfered(&fx, revoke_record, 1);
+    assert_eq!(got, vec![Got::Failed(SessionRefreshError::Superseded)]);
+    assert!(!fx.store.lock.is_present(KEY));
+    assert_eq!(fx.store.lock.read(KEY), fx.initial);
+    assert_eq!(fx.store.lock.generation_of(KEY), 1);
+}
+
+#[test]
+fn a_revoked_record_is_not_sent_with_the_new_generation() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store.lock.revoke(KEY);
+    let entry = fx.entry(Answer::Provider(&provider));
+    let observed = block_on(entry.generation(&KEY)).expect("generation");
+    assert_eq!(observed, 1);
+    assert_eq!(
+        block_on(req(&entry, KEY, observed)),
+        Got::Failed(SessionRefreshError::NoStoredRefresh)
+    );
+    assert_eq!(provider.arrivals(), 0);
+    assert_revoked_and_intact(&fx);
+}
+
+/// 失効の後、refresh の値と世代が失効の時点のままで、記録は戻っていない。
+fn assert_revoked_and_intact(fx: &Fixture) {
+    assert_eq!(fx.store.lock.read(KEY), fx.initial);
+    assert_eq!(fx.store.lock.generation_of(KEY), 1);
+    assert!(!fx.store.lock.is_present(KEY));
+    assert_eq!(fx.store.lock.held_now(), 0);
+}
+
+#[test]
+fn a_revocation_while_waiting_is_elsewhere_and_then_missing() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    let entry = fx.entry(Answer::Provider(&provider));
+    let (guard, observed) = block_on(fx.store.lock.acquire(&KEY)).expect("acquire");
+    let mut waiting = req(&entry, KEY, observed);
+    assert!(poll_once(&mut waiting).is_none());
+    fx.store.lock.revoke(KEY);
+    drop(guard);
+    assert_eq!(poll_once(&mut waiting), Some(Got::Elsewhere));
+    let observed = block_on(entry.generation(&KEY)).expect("generation");
+    assert_eq!(
+        block_on(req(&entry, KEY, observed)),
+        Got::Failed(SessionRefreshError::NoStoredRefresh)
+    );
+    assert_eq!((fx.calls(), provider.arrivals()), (0, 0));
+    assert_revoked_and_intact(&fx);
+}
+
+#[test]
+fn a_revocation_before_the_read_is_not_sent() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store
+        .faults
+        .revoke_before_load
+        .store(true, Ordering::SeqCst);
+    let entry = fx.entry(Answer::Provider(&provider));
+    assert_eq!(
+        block_on(req(&entry, KEY, 0)),
+        Got::Failed(SessionRefreshError::NoStoredRefresh)
+    );
+    assert_eq!((fx.calls(), provider.arrivals()), (0, 0));
+    assert_revoked_and_intact(&fx);
+}
+
+#[test]
+fn a_record_rewritten_before_the_read_is_not_sent() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store
+        .faults
+        .rewrite_before_load
+        .store(true, Ordering::SeqCst);
+    let entry = fx.entry(Answer::Provider(&provider));
+    let got = block_on(join_all(vec![req(&entry, KEY, 0), req(&entry, KEY, 0)]));
+    assert_eq!(got, vec![Got::Elsewhere, Got::Elsewhere]);
+    assert_eq!((fx.calls(), provider.arrivals()), (0, 0));
+    assert_eq!(fx.store.lock.read(KEY).number(), OTHER);
+    assert_eq!(fx.store.lock.generation_of(KEY), 1);
+    assert_eq!(fx.store.lock.held_now(), 0);
+}
+
+#[test]
+fn control_a_read_ignoring_the_generation_reaches_the_provider() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store
+        .faults
+        .rewrite_before_load
+        .store(true, Ordering::SeqCst);
+    fx.store.faults.blind_load.store(true, Ordering::SeqCst);
+    let entry = fx.entry(Answer::Provider(&provider));
+    block_on(req(&entry, KEY, 0));
+    assert_eq!(provider.arrivals(), 1);
+}
+
+#[test]
+fn a_record_rewritten_during_the_request_is_not_overwritten() {
+    let fx = Fixture::new(FakeProvider::new().initial());
+    let got = run_interfered(&fx, write_elsewhere, 1);
+    assert_eq!(got, vec![Got::Failed(SessionRefreshError::Superseded)]);
+    assert_eq!(fx.store.lock.read(KEY).number(), OTHER);
+    assert_eq!(fx.store.lock.generation_of(KEY), 1);
+}
+
+#[test]
+fn control_an_undisturbed_request_is_stored_once() {
+    let fx = Fixture::new(FakeProvider::new().initial());
+    let got = run_interfered(&fx, leave_alone, 1);
+    let stored = fx.store.lock.read(KEY);
+    assert_eq!(got, vec![Got::Access(stored.number() + ACCESS_OFFSET)]);
+    assert!(stored != fx.initial && fx.store.lock.is_present(KEY));
+    assert_eq!(fx.store.lock.generation_of(KEY), 1);
+}
+
+#[test]
+fn control_an_unconditional_store_revives_and_overwrites() {
+    for act in [
+        remove_record as fn(&MemLock),
+        revoke_record,
+        write_elsewhere,
+    ] {
+        let fx = Fixture::new(FakeProvider::new().initial());
+        fx.store.faults.unconditional.store(true, Ordering::SeqCst);
+        let got = run_interfered(&fx, act, 1);
+        assert!(matches!(got[0], Got::Access(_)));
+        assert!(fx.store.lock.is_present(KEY));
+        let stored = fx.store.lock.read(KEY);
+        assert!(stored != fx.initial && stored.number() != OTHER);
+    }
+}
+
+#[test]
+fn generation_reads_the_same_record() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    let entry = fx.entry(Answer::Provider(&provider));
+    assert_eq!(block_on(entry.generation(&KEY)), Ok(0));
+    block_on(req(&entry, KEY, 0));
+    assert_eq!(block_on(entry.generation(&KEY)), Ok(1));
+    fx.store.lock.fail_next_generation();
+    assert_eq!(
+        block_on(entry.generation(&KEY)),
+        Err(SessionRefreshError::LoadFailed)
     );
 }
 
@@ -447,4 +677,5 @@ fn the_refresh_future_is_send_when_the_ports_are() {
     let fx = Fixture::new(provider.initial());
     let entry = fx.entry(Answer::Provider(&provider));
     assert_send(&entry.run(KEY, 0));
+    assert_send(&entry.generation(&KEY));
 }
