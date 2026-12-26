@@ -214,6 +214,15 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `make lint`・`cargo test --locked -p fandhe-auth-db-tests`（800 件合格・不合格 0・`#[ignore]` 0 件） | 終了コード 0 |
 | `make check` の内容を 4 並列で実行（16 検査）・`make secret-scan` | 終了コード 0 |
 
+続けて `origin/main`（`c2b56a01`。版 0.0.2）を取り込んだ後の、取り込み中の木の結果。head は `d204fdd6` と取り込みの作業中の差分、base は `c2b56a01`。main に入った設定項目の走査（#8011）に合わせて、`TASK-726` の設定項目の被覆の記録にある crate の割り当てに `third-party-host`（対象外）を足し、試験の冒頭のコメントに `backend` を足した。`scripts/` は変わっていない。
+
+| コマンド | 結果 |
+| --- | --- |
+| `make lint`・`make test`（6759 件合格・不合格 0・`#[ignore]` 316 件） | 終了コード 0 |
+| `make check` の内容を 4 並列で実行（16 検査）・`make secret-scan`・`make lib-api` | 終了コード 0 |
+| `make api-diff`（`API_BASELINE_REV=c2b56a01`） | script の終了コード 3（走る検査は 4 crate とも 0 件。署名の変化は `run_cases`・`run_all` の 2 件で、人の確認が要る） |
+| `cargo semver-checks --release-type minor --baseline-rev c2b56a01` | `db-tests` は 100（不合格 3 件。前の節と同じ項目）。`core`・`client`・`plugin-oidc`・`secret` は 0 |
+
 ## 3/10 Plugin の契約テストの提供形（#5233）
 
 未記入。

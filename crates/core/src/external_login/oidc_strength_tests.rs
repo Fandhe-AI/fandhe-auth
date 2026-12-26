@@ -6,35 +6,35 @@ use super::oidc_strength::{
 };
 use crate::external_assertion::{EvidenceKind, VerificationScope};
 
-fn strong() -> MappedStrength {
+pub(super) fn strong() -> MappedStrength {
     MappedStrength::new("t-strong").unwrap()
 }
 
-fn weak() -> MappedStrength {
+pub(super) fn weak() -> MappedStrength {
     MappedStrength::new("t-weak").unwrap()
 }
 
-fn pairs(v: &[(&str, MappedStrength)]) -> Vec<(String, MappedStrength)> {
+pub(super) fn pairs(v: &[(&str, MappedStrength)]) -> Vec<(String, MappedStrength)> {
     v.iter()
         .map(|(k, s)| ((*k).to_owned(), s.clone()))
         .collect()
 }
 
-fn trusted() -> OidcStrengthTrust {
+pub(super) fn trusted() -> OidcStrengthTrust {
     let amr = pairs(&[("m1", strong()), ("m2", strong()), ("w1", weak())]);
     let acr = pairs(&[("c-strong", strong()), ("c-weak", weak())]);
     OidcStrengthTrust::Trusted(OidcStrengthTable::new(amr, acr).unwrap())
 }
 
-fn amr(v: &[&str]) -> R<Vec<String>> {
+pub(super) fn amr(v: &[&str]) -> R<Vec<String>> {
     R::Present(v.iter().map(|s| (*s).to_owned()).collect())
 }
 
-fn acr(v: &str) -> R<String> {
+pub(super) fn acr(v: &str) -> R<String> {
     R::Present(v.to_owned())
 }
 
-fn claims(a: R<Vec<String>>, c: R<String>) -> SignedOidcClaims {
+pub(super) fn claims(a: R<Vec<String>>, c: R<String>) -> SignedOidcClaims {
     SignedOidcClaims::new(&VerificationScope::new(), a, c)
 }
 
