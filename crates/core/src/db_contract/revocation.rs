@@ -8,7 +8,9 @@ use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU32;
 
-use super::{CredentialId, PrincipalId, Recorded, SessionRevocation, StoreError};
+use super::{
+    CredentialId, PrincipalId, Recorded, SessionHandle, SessionId, SessionRevocation, StoreError,
+};
 use crate::auth_config::AuthConfig;
 
 macro_rules! opaque_id {
@@ -118,6 +120,64 @@ impl PrincipalSessionsRevocation {
     pub fn at_ms(&self) -> i64 {
         self.at_ms
     }
+}
+
+/// 本人が識別子で指した自分の認証セッション 1 件の失効（仮称。`SESS-29`）。欄は private。
+///
+/// `principal` と `current`（操作中のセッション）は要求の認証結果から取り、利用者の入力から組み立てない。`handle` は入力でよい。
+#[derive(Debug)]
+pub struct OwnSessionRevocation {
+    principal: PrincipalId,
+    handle: SessionHandle,
+    current: SessionId,
+    at_ms: i64,
+}
+
+impl OwnSessionRevocation {
+    /// 本人・対象の識別子・操作中のセッション・時刻（UTC ミリ秒）から作る。
+    pub fn new(
+        principal: PrincipalId,
+        handle: SessionHandle,
+        current: SessionId,
+        at_ms: i64,
+    ) -> Self {
+        Self {
+            principal,
+            handle,
+            current,
+            at_ms,
+        }
+    }
+
+    /// 失効を求めた本人。
+    pub fn principal(&self) -> &PrincipalId {
+        &self.principal
+    }
+
+    /// 対象を指す識別子。
+    pub fn handle(&self) -> &SessionHandle {
+        &self.handle
+    }
+
+    /// 操作中のセッション。同じ本人の有効な通常のセッションであることが失効の条件で、結果（[`OwnSessionRevoked`]）の判定にも使う。
+    pub fn current(&self) -> &SessionId {
+        &self.current
+    }
+
+    /// 失効の時刻（UTC ミリ秒）。
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
+    }
+}
+
+/// 個別失効で失効させた行が、操作中のセッションかどうか（仮称。`LGUI-22`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OwnSessionRevoked {
+    /// 操作中のセッションを失効させた。呼び出し側は認証 Cookie を消去する。
+    Current,
+    /// 操作中でないセッションを失効させた。
+    Other,
 }
 
 /// 認証手段の失効 1 件（仮称。`SESS-33`・`SESS-34`）。欄は private。
@@ -458,6 +518,33 @@ pub trait RevocationStore: Send + Sync {
         &self,
         revocation: Recorded<PrincipalSessionsRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 本人が識別子で指した自分の認証セッション 1 件の失効と通知の記録を 1 操作で行う（`SESS-29`・`AUDB-62`）。
+    ///
+    /// 契約:
+    /// - 対象: 本人が一致し、識別子が一致し、未失効である行だけ。識別子の無い行は対象にならない。
+    /// - 操作中のセッションの条件: [`OwnSessionRevocation::current`] が指す行が、同じ本人の行で、未失効・期限内
+    ///   （`at_ms < 絶対期限`）・スコープが通常（[`SessionScope::Standard`](super::SessionScope::Standard)。
+    ///   未保存と復旧は満たさない。`LIFE-29`）。値の入れ替えで `current` が行を指さなくなった場合も満たさない。
+    ///   呼び出し側の事前の確認には頼らず、失効と同じ原子的な操作の中で判定する。
+    /// - 原子性: 上の条件の確認と失効は 1 つの原子的な操作で行い、引いてから失効させる 2 往復に分けない（`AUDB-2`）。
+    ///   操作中のセッションの失効が並行するときも、失効した後の `current` で別の行を失効させない。
+    /// - 結果: 失効させた行が `current` の行なら [`OwnSessionRevoked::Current`]、ほかは
+    ///   [`OwnSessionRevoked::Other`]（`LGUI-22`）。この判定も失効と同じ原子的な操作の中で行う。拒否（未知・他の本人・失効済み・
+    ///   識別子の無い行・`current` の条件の不成立）は区別せず
+    ///   [`StoreError::Rejected`]（[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を仮置き）で、
+    ///   行も記録も通知も変えない（`THRT-25`）。
+    /// - 通知・系列・原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ（`AUDB-18`・`AUDB-16`・`AUDB-28`・`AUDB-30`）。
+    /// - 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
+    fn revoke_own_session_with_notice(
+        &self,
+        revocation: Recorded<OwnSessionRevocation>,
+    ) -> impl Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
+        async move {
+            let _ = revocation;
+            Err(StoreError::unsupported())
+        }
+    }
 
     /// 認証手段の失効の確定と通知の記録を 1 操作で行う（AUDB-62・SESS-33・SESS-34・AGCR-41）。
     ///
