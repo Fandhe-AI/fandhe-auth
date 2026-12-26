@@ -21,6 +21,7 @@ pub mod ops_run;
 #[cfg(unix)]
 pub mod outbox_proc;
 pub mod pairwise_mutant;
+pub mod recovery_acting;
 pub mod refresh;
 pub mod serializable;
 pub mod statement_log;

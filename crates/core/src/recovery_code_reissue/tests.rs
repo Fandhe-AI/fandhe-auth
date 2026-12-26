@@ -9,7 +9,7 @@ use fandhe_auth_secret::SecretString;
 use super::{RecoveryCodeReissueError, reissue_recovery_codes_with_session};
 use crate::db_contract::{
     ChangeKind, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
-    RecoveryCodeRevocation, RecoveryCodeStore, StoreError,
+    RecoveryCodeRevocation, RecoveryCodeStore, Rejection, StoreError,
 };
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
@@ -23,7 +23,7 @@ use crate::session_value::completion_tests::block_on;
 const WHO: u8 = 1;
 const SEED: u64 = 1;
 
-/// 受けた再発行の（本人が `WHO` か・識別部の並び・時刻・記録の種別）。秘密部は持たない。
+/// 受けた再発行の（条件の本人が `WHO` でセッションが関門の照会のものか・識別部の並び・時刻・記録の種別）。秘密部は持たない。
 type ReissueCall = (bool, Vec<Vec<u8>>, i64, Vec<ChangeKind>);
 
 #[derive(Default)]
@@ -74,7 +74,8 @@ impl RecoveryCodeStore for ReissueStore {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, records) = reissue.into_parts();
         self.calls.lock().unwrap().push((
-            r.principal().as_bytes() == principal(WHO).as_bytes(),
+            r.acting_session().principal() == &principal(WHO)
+                && r.acting_session().session().expose() == "tst-id",
             r.codes()
                 .iter()
                 .map(|c| c.id().as_bytes().to_vec())
@@ -193,7 +194,9 @@ fn unusable_random_output_does_not_reach_the_store() {
 // AUDB-28・AUDB-30: 保存の失敗は成功にせず、平文を返さず、再試行しない。
 #[test]
 fn a_failed_reissue_stays_a_failure_without_retry() {
-    for error in [StoreError::Retryable, StoreError::Unknown] {
+    // 書き込みの時点で条件を満たさない拒否は、関門の拒否（再認証の促し）にしない。
+    let refused = StoreError::Rejected(Rejection::AlreadyConsumed);
+    for error in [StoreError::Retryable, StoreError::Unknown, refused] {
         let store = ReissueStore {
             fails_with: Some(error),
             ..ReissueStore::default()

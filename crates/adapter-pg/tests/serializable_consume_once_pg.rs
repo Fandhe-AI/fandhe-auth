@@ -13,6 +13,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::recovery_acting::delegate_session_store;
 use common::serializable::{RetryDistribution, restart, serializable_pool};
 use fandhe_auth_adapter_pg::{
     PgAuthCodeStore, PgDeviceRequestStore, PgInvitationStore, PgRecoveryCodeStore, PgSessionStore,
@@ -21,14 +22,15 @@ use fandhe_auth_adapter_pg::{
     install_session_schema, install_token_schema, install_webauthn_state_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
-    Contact, CredentialId, DeviceRequestId, DeviceRequestState, DeviceRequestStore,
-    InvitationRedemption, InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest,
-    NewRecoveryCode, NewRefresh, PresentedInvitation, PresentedRecoveryCode, PresentedRefresh,
-    PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation,
-    RecoveryCodeStore, RefreshJti, RefreshLineageRevocation, RefreshRotation,
-    RefreshRotationOutcome, RegistrationBinding, SessionId, StoreError, TokenStore, WebauthnState,
-    WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
+    AccessTokenJti, ActingSessionCondition, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore,
+    AuthCodeValue, AuthenticatedSession, ChangeKind, Contact, CredentialId, DeviceRequestId,
+    DeviceRequestState, DeviceRequestStore, InvitationRedemption, InvitationStore, IssuedTokenSet,
+    NewAuthCode, NewDeviceRequest, NewRecoveryCode, NewRefresh, PresentedInvitation,
+    PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId,
+    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RefreshJti,
+    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, RegistrationBinding,
+    SessionId, StoreError, TokenStore, WebauthnState, WebauthnStateId, WebauthnStatePayload,
+    WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::consume_once::{
@@ -511,7 +513,10 @@ impl DeviceRequestStore for DeviceStore {
 struct RecoveryStore {
     inner: PgRecoveryCodeStore,
     dist: Arc<RetryDistribution>,
+    pool: PgPool,
 }
+
+delegate_session_store!(RecoveryStore, pool);
 
 impl RecoveryCodeStore for RecoveryStore {
     async fn consume_recovery_code(&self, code: &PresentedRecoveryCode) -> Result<(), StoreError> {
@@ -546,6 +551,7 @@ impl RecoveryCodeStore for RecoveryStore {
         let (change, records) = reissue.into_parts();
         let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         let principal = change.principal().clone();
+        let session = change.acting_session().session().clone();
         let at_ms = change.at_ms();
         let codes: Vec<(RecoveryCodeId, SecretString)> = change
             .codes()
@@ -553,7 +559,8 @@ impl RecoveryCodeStore for RecoveryStore {
             .map(|c| (c.id().clone(), c.secret().clone()))
             .collect();
         restart(&self.dist, "case-recovery", &test_policy(), || {
-            let rebuilt = rebuild_reissue(&principal, &codes, at_ms, &kinds);
+            let current = AuthenticatedSession::new(session.clone(), principal.clone());
+            let rebuilt = rebuild_reissue(current, &codes, at_ms, &kinds);
             async move {
                 self.inner
                     .reissue_recovery_codes(rebuilt.ok_or(StoreError::Unknown)?)
@@ -566,7 +573,7 @@ impl RecoveryCodeStore for RecoveryStore {
 
 /// 部品から `Recorded<RecoveryCodeReissue>` を作り直す。作れなければ `None`（成功に倒さない）。
 fn rebuild_reissue(
-    principal: &PrincipalId,
+    current: AuthenticatedSession,
     codes: &[(RecoveryCodeId, SecretString)],
     at_ms: i64,
     kinds: &[ChangeKind],
@@ -575,7 +582,8 @@ fn rebuild_reissue(
         .iter()
         .map(|(id, secret)| NewRecoveryCode::new(id.clone(), secret.clone()))
         .collect::<Option<Vec<_>>>()?;
-    let change = RecoveryCodeReissue::new(principal.clone(), new_codes, at_ms)?;
+    let acting = ActingSessionCondition::new(current.clone(), at_ms);
+    let change = RecoveryCodeReissue::new(acting, new_codes)?;
     let (first, rest) = kinds.split_first()?;
     let rebuilt = rest
         .iter()
@@ -590,7 +598,11 @@ fn rebuild_reissue(
             .all(|(c, (id, secret))| c.id() == id && c.secret().expose() == secret.expose());
     let same_kinds = re_records.len() == kinds.len()
         && re_records.iter().zip(kinds).all(|(r, k)| r.kind() == *k);
-    if !(same_codes && same_kinds) {
+    let acting = re_change.acting_session();
+    let same_condition = acting.principal() == current.principal()
+        && acting.session().expose() == current.session().expose()
+        && acting.at_ms() == at_ms;
+    if !(same_codes && same_kinds && same_condition) {
         return None;
     }
     let (first, rest) = kinds.split_first()?;
@@ -812,6 +824,7 @@ async fn audb29_serializable_contract_cases_pass() {
         || RecoveryStore {
             inner: PgRecoveryCodeStore::new(pool.clone()),
             dist: Arc::clone(&dist),
+            pool: pool.clone(),
         },
         &contract::recovery_code::reissue_cases(),
     )

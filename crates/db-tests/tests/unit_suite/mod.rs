@@ -43,6 +43,8 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkReadBac
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkRecordCounts;
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
+use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordCounts;
+use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordReadBack;
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedComplete;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedStart;
@@ -435,4 +437,14 @@ fn every_entry_runs_every_listed_table_and_unknown_is_a_failure() {
 #[should_panic(expected = "contract external failed for unit")]
 fn an_entry_fails_the_test_for_a_failing_implementation() {
     block_on(suite::external("unit", || Unit));
+}
+
+impl RecoveryCodeRecordReadBack for Unit {
+    fn recovery_code_record_counts(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<RecoveryCodeRecordCounts, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
