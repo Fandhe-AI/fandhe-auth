@@ -151,7 +151,7 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 - `it-harness` に `host::HostComponent`・`HostHandle` を置き、許可表に `it-harness` → `minimal-host` の 1 本を足した。`minimal-host` が再公開する core の型は、組み立てと模擬 Plugin の登録に要る `AuthConfig`・`Decision`・`PluginId`・`AssertionIssuer`・`ExternalSubject`・`PluginError` だけ（core への辺を増やさないための Claude の案）。
 - 確かめ: `crates/it-harness/tests/host.rs`（起動で記録が `not_started` から `started real` に変わる・ハンドル・起動順と停止・二重の起動・再起動不可・`Debug`）と、`scripts/hooks/test-hooks-7.sh` の正逆 2 件。
 - 流した結果（2026-12-26。作業ツリー上）: `tests/host.rs` 7 件合格。`make test` 6575 件合格・失敗 0・ignored 316。`make build`・`make lint`・`make check`・`make secret-scan`・`make crate-deps` は終了コード 0。`make test-hooks` は合格 4457・失敗 0。`make test`・`make build` は `tests/host.rs` の rustfmt だけの整形より前に流し、整形の後は `tests/host.rs` だけを流し直した（7 件合格）。`make it-db`（Docker）は未実施。
-- レビュー指摘の反映（2026-12-26。上の行の件数は反映前）: 模擬 Plugin の登録の試験を 1 件足し、`tests/host.rs` は 8 件合格。反映後の `make lint`・`make crate-deps` は終了コード 0。ポートの代替実装へ `Err` を注入する誤りの型は再公開しておらず、`it-harness` からは注入できない。
+- レビュー指摘の反映（2026-12-26。上の行の件数は反映前）: 模擬 Plugin の登録の試験を 1 件足し、`tests/host.rs` は 8 件合格。反映後の `make lint`・`make crate-deps` は終了コード 0。ポートの代替実装へ `Err` を注入する誤りの型は再公開しておらず、`it-harness` からは誤りの型を名指しできないと考えられる（コンパイルでは未確認）。
 - 限界: 保存先はメモリだけ。stub への接続、DB、別プロセス、時計、負荷は確かめていない。結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
 
 
