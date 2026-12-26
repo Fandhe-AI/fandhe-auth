@@ -252,9 +252,9 @@ fn receive(source: &mut impl Read, expected: Option<&[u8]>, counters: &Counters)
 
 /// 読んだ要求の照合結果。ヘッダの値と本文は持たない。
 struct Received {
-    /// `Content-Encoding` のヘッダがある（値は見ない。`RVPG-16` は付けた件数を数える）。
+    /// ヘッダかトレーラーに `Content-Encoding` がある（値は見ない。`RVPG-16` は付けた件数を数える）。
     content_encoded: bool,
-    /// ヘッダの後に受けたバイト列が、期待の本文と違う。
+    /// 本文（chunked は復号後）が期待と違うか、`chunked` 以外の `Transfer-Encoding` を含む。
     altered: bool,
 }
 
