@@ -18,7 +18,7 @@ use fandhe_auth_db_tests::contract::pairwise_id::tamper::{
 };
 use fandhe_auth_db_tests::contract::pairwise_id::use_order::use_order_cases;
 use fandhe_auth_db_tests::contract::pairwise_id::{PairwiseIdReadBack, PairwiseTarget, cases};
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -265,7 +265,7 @@ async fn truncate(admin: &PgPool) {
     }
 }
 
-fn counts(report: &Report) -> (usize, usize) {
+fn counts(report: &TableRun) -> (usize, usize) {
     (report.executed(), report.failed())
 }
 
@@ -325,7 +325,7 @@ async fn two_instances_share_the_first_value() {
     running.stop().expect("stops");
 }
 
-async fn run_tamper(admin: &PgPool, app: &PgPool) -> Report {
+async fn run_tamper(admin: &PgPool, app: &PgPool) -> TableRun {
     truncate(admin).await;
     run_cases("adapter-pg", || Store::new(app, admin), &tamper_cases()).await
 }
@@ -378,7 +378,7 @@ async fn change_refused_case_rejects_update_and_delete_from_app_role() {
     for control in [&wide, &admin] {
         let report = run_tamper(&admin, control).await;
         assert_eq!(counts(&report), (1, 1), "{report:?}");
-        let failure = report.outcomes[0].failure.as_deref().unwrap_or_default();
+        let failure = report.outcomes()[0].failure().unwrap_or_default();
         assert!(failure.contains("Applied"), "{failure}");
     }
 

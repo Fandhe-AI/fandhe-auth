@@ -91,6 +91,8 @@ struct World {
     verifications: AtomicUsize,
     /// この試験で使わない保存先の操作の呼び出し数。
     other_operations: AtomicUsize,
+    /// 操作に渡す再認証の窓。
+    window: Option<Duration>,
 }
 
 /// 拒否の前後で比べる状態。`Debug` は実装しない。
@@ -121,6 +123,7 @@ impl World {
             }),
             verifications: AtomicUsize::new(0),
             other_operations: AtomicUsize::new(0),
+            window: WINDOW,
         }
     }
 
@@ -151,7 +154,7 @@ impl World {
             body: &body,
             now_ms,
             ttl_ms: TTL,
-            window: WINDOW,
+            window: self.window,
         };
         block_on(start_passkey_add(
             &self.model,
@@ -419,7 +422,7 @@ fn attempt(
                 presented: &presented,
                 state_id,
                 now_ms,
-                window: WINDOW,
+                window: world.window,
             };
             match block_on(finish_passkey_add(
                 &world.model,
@@ -442,7 +445,7 @@ fn attempt(
                 presented: &presented,
                 credential_id: CredentialId::new(vec![TARGET; 8]).expect("credential id"),
                 now_ms,
-                window: WINDOW,
+                window: world.window,
                 writer: LedgerWriterId::new([7; 16]),
             };
             match block_on(delete_passkey_with_session(
@@ -474,7 +477,7 @@ fn attempt(
                 &presented,
                 vec![code],
                 now_ms,
-                WINDOW,
+                world.window,
             )) {
                 Ok(()) => Ok(()),
                 Err(RecoveryCodeReissueError::Gate(refusal)) => Err(refusal),
@@ -488,7 +491,7 @@ fn attempt(
                 presented: &presented,
                 contact: Contact::new("tst@example.invalid".to_owned()).expect("contact"),
                 now_ms,
-                window: WINDOW,
+                window: world.window,
             };
             match block_on(change_contact_with_session(
                 &world.model,
@@ -515,7 +518,7 @@ fn attempt(
                 resource: &resource,
                 human_confirmed: true,
                 now_ms,
-                window: WINDOW,
+                window: world.window,
             };
             block_on(issue_invitation_with_session(
                 &world.model,
@@ -627,3 +630,7 @@ fn sess_45_the_same_session_works_after_reauthentication() {
 
 #[cfg(test)]
 mod no_origin_tests;
+#[cfg(test)]
+mod window_boundary_tests;
+#[cfg(test)]
+mod window_change_tests;

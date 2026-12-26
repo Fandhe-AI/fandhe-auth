@@ -39,7 +39,7 @@ fn memory_store_passes_the_contract_table() {
     let table = cases();
     assert_eq!(table.len(), 7);
     let r = run(run_cases("memory", MemoryIdentityLinkStore::new, &table));
-    assert_eq!((r.executed(), r.failed()), (7, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (7, 0), "{:?}", r.outcomes());
 }
 
 #[test]
@@ -47,7 +47,7 @@ fn memory_store_passes_the_summary_table() {
     let table = summary_cases();
     assert_eq!(table.len(), 3);
     let r = run(run_cases("memory", MemoryIdentityLinkStore::new, &table));
-    assert_eq!((r.executed(), r.failed()), (3, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (3, 0), "{:?}", r.outcomes());
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn memory_store_passes_the_boundary_table() {
     let table = boundary_cases();
     assert_eq!(table.len(), 2);
     let r = run(run_cases("memory", MemoryIdentityLinkStore::new, &table));
-    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes());
 }
 
 /// 注入点でも行と記録を確定してから `Err` を返す壊れた包み（空振りの防止。変異の正式の検知は 5/6）。
@@ -129,10 +129,10 @@ fn boundary_table_detects_leftover_link() {
         &table,
     ));
     let failed: Vec<_> = r
-        .outcomes
+        .outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect();
     assert_eq!(failed, vec!["AUDB-74/link-injection-no-partial"]);
 }
@@ -142,7 +142,7 @@ fn memory_store_passes_the_unlink_table() {
     let table = unlink_cases();
     assert_eq!(table.len(), 12);
     let r = run(run_cases("memory", MemoryIdentityLinkStore::new, &table));
-    assert_eq!((r.executed(), r.failed()), (12, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (12, 0), "{:?}", r.outcomes());
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn memory_store_passes_the_unlink_boundary_table() {
     let table = unlink_boundary_cases();
     assert_eq!(table.len(), 2);
     let r = run(run_cases("memory", MemoryIdentityLinkStore::new, &table));
-    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes());
 }
 
 impl IdentityLinkConditionSeed for LeakyStore {
@@ -272,10 +272,19 @@ fn unlink_boundary_table_detects_leftover_unlink() {
         &table,
     ));
     let failed: Vec<_> = r
-        .outcomes
+        .outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect();
     assert_eq!(failed, vec!["AUDB-74/unlink-injection-no-partial"]);
+}
+
+/// 外部 Identity の連結の全ての表を入口で流す（TASK-718 2/10）。
+#[test]
+fn the_suite_entry_passes() {
+    run(fandhe_auth_db_tests::suite::identity_link(
+        "memory",
+        MemoryIdentityLinkStore::new,
+    ));
 }

@@ -887,6 +887,8 @@ mod session_auth_time_tests;
 mod start_tests;
 #[cfg(test)]
 mod state_tests;
+#[cfg(test)]
+mod strength_negative_tests;
 
 #[cfg(test)]
 mod tests {

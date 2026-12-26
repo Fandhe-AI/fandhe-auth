@@ -1,0 +1,5 @@
+# 秘密値を持つ型の一覧（試験専用の入れ物・`fandhe-auth-third-party-host`）
+
+`fandhe-auth-third-party-host` の試験専用の入れ物の行（SECR-10・SECR-29）。`type-list-test-only.md` が 30 KB を超えないように分けた（`.claude/rules/context-budget.md`）。`fandhe-auth-third-party-host` の試験専用の入れ物を足すときはここへ 1 行足す。
+
+- `fandhe-auth-third-party-host` の `Tables`・`HostStore`（`src/lib.rs`）と `UnderTest`・`IgnoresConsumption`（`tests/contracts.rs`）。`WebauthnState` を持つ。`HostStore` の `Debug` は固定の文字列で、他は実装しない。TASK-718・SECR-10・SECR-29・SECR-32。試験専用の入れ物

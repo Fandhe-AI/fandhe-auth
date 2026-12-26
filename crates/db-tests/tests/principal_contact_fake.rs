@@ -9,7 +9,7 @@ use fandhe_auth_db_tests::contract::{
     self,
     principal::{PrincipalContactProbe, PrincipalSeed},
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::Future;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
@@ -155,7 +155,7 @@ impl PrincipalStore for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -187,4 +187,12 @@ fn wrong_rejection_is_detected() {
 #[test]
 fn unknown_seed_is_a_failure() {
     assert_eq!(run(Mode::SeedUnknown).failed(), 2);
+}
+
+/// 本人の全ての表を入口で流す（TASK-718 2/10）。
+#[test]
+fn the_suite_entry_passes() {
+    block_on(fandhe_auth_db_tests::suite::principal("fake", || {
+        Fake::new(Mode::Correct)
+    }));
 }

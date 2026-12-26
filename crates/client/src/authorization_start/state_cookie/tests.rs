@@ -163,6 +163,16 @@ fn csrf49_max_age_accepts_only_one_to_six_hundred_seconds() {
     assert_eq!(StateCookieMaxAge::default(), StateCookieMaxAge(600));
 }
 
+// OCL-49: 期限は開始の時刻に有効時間を足した値で、表せなければ作らない。
+#[test]
+fn ocl49_expires_at_adds_the_max_age_and_rejects_overflow() {
+    let age = StateCookieMaxAge::new(30).unwrap();
+    assert_eq!(age.expires_at(1_000), Some(1_030));
+    assert_eq!(StateCookieMaxAge::default().expires_at(1_000), Some(1_600));
+    assert_eq!(age.expires_at(i64::MAX - 30), Some(i64::MAX));
+    assert_eq!(age.expires_at(i64::MAX - 29), None);
+}
+
 // CSRF-49: 発行値の属性は固定で、`Domain` を持たず、有効時間の既定は 10 分。
 #[test]
 fn csrf49_issued_value_has_exact_attributes() {

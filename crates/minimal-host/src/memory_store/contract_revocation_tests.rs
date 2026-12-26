@@ -7,14 +7,13 @@ use fandhe_auth_core::db_contract::{
     SessionRevocation, SessionScope, StoreError,
 };
 use fandhe_auth_db_tests::contract::revocation::{
-    self, credential_delete, notice, principal_injection, principal_notice, principal_notice_only,
-    principal_scope,
+    self, credential_delete, notice, principal_injection, principal_notice, principal_scope,
 };
+use fandhe_auth_db_tests::suite;
 
 use super::contract_identity_tests::seed_enrolled;
 use super::contract_session_tests::is_operation;
 use super::contract_tests::block_on;
-use super::contract_tests::run_table;
 use super::credential::add_credential;
 use super::digest::{sha256, sha256_session};
 use super::outbox::{NoticeRow, NoticeTarget};
@@ -404,38 +403,8 @@ fn scope_point(at: principal_injection::PrincipalRevokeInjection) -> RevocationI
 }
 
 #[test]
-fn audb_22_outbox_lease() {
-    run_table(revocation::outbox_lease_cases());
-}
-
-#[test]
-fn audb_62_notice() {
-    run_table(notice::notice_cases());
-}
-
-#[test]
-fn audb_47_principal_scope() {
-    run_table(principal_scope::principal_scope_cases());
-}
-
-#[test]
-fn audb_47_principal_notice() {
-    run_table(principal_notice::principal_notice_cases());
-}
-
-#[test]
-fn audb_47_principal_notice_only() {
-    run_table(principal_notice_only::principal_notice_only_cases());
-}
-
-#[test]
-fn audb_47_credential_delete() {
-    run_table(credential_delete::credential_delete_cases());
-}
-
-#[test]
-fn audb_47_principal_injection() {
-    run_table(principal_injection::principal_injection_cases());
+fn every_revocation_table_passes() {
+    block_on(suite::revocation("memory", MemoryStore::new));
 }
 
 // AUDB-68・ORST-16: 適用済みの番号を持たないので、台帳の記録を伴う失効は何も変えず Unknown を返す。

@@ -256,10 +256,10 @@ fn m7_1_is_detected_only_across_instances() {
     );
     let r = block_on(run_cases("m7-1", m7_1, &table()));
     let failed: Vec<_> = r
-        .outcomes
+        .outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect();
     assert_eq!(failed, vec!["ADB-7/state"]);
 }

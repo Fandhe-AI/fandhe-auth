@@ -249,9 +249,9 @@ fn every_mutant_fails_exactly_the_expected_cases() {
     for (m, mode, expected) in MUTANTS {
         let report = block_on(run_cases(m.id, move || sim(mode), &table()));
         let failed: Vec<_> = report
-            .outcomes
+            .outcomes()
             .iter()
-            .filter_map(|o| o.failure.as_deref().map(|f| (o.id, f)))
+            .filter_map(|o| o.failure().map(|f| (o.id(), f)))
             .collect();
         assert_eq!(failed.len(), expected.len(), "{}: {failed:?}", m.id);
         for ((id, failure), (want_id, word)) in failed.iter().zip(expected) {

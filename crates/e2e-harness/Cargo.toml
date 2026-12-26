@@ -21,8 +21,8 @@ workspace = true
 # 2026-12-21 の追記: dev-dependencies に core を足した（tests の中だけで csrf_gate::decide を当てる。TASK-524 3/8。
 # #627 のコメントの決定で spec に記録なし。本番の依存は変えない。D-2026-12-19-11）。
 [dependencies]
-fandhe-auth-secret = { path = "../secret", version = "=0.0.2" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.3" }
 serde_json = "1"
 
 [dev-dependencies]
-fandhe-auth-core = { path = "../core", version = "=0.0.2" }
+fandhe-auth-core = { path = "../core", version = "=0.0.3" }

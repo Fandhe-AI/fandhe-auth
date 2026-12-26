@@ -16,7 +16,7 @@ use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_toke
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
 use fandhe_auth_db_tests::contract::token::{RefreshReuseEffects, RefreshReuseReadBack};
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::{HashMap, HashSet};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
@@ -634,7 +634,7 @@ impl AuthCodeIssuedReadBack for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -642,7 +642,7 @@ fn run(mode: Mode) -> Report {
     ))
 }
 
-fn run_revoked(mode: Mode) -> Report {
+fn run_revoked(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -651,12 +651,12 @@ fn run_revoked(mode: Mode) -> Report {
 }
 
 /// 不合格になったケースの位置（表の順）。
-fn failed_at(r: &Report) -> Vec<usize> {
+fn failed_at(r: &TableRun) -> Vec<usize> {
     assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
-    r.outcomes
+    r.outcomes()
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.failure.is_some())
+        .filter(|(_, o)| o.failure().is_some())
         .map(|(i, _)| i)
         .collect()
 }
@@ -743,9 +743,9 @@ fn each_broken_store_is_detected_by_the_revoked_session_cases() {
         let r = run_revoked(*mode);
         assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
         let stages: Vec<_> = r
-            .outcomes
+            .outcomes()
             .iter()
-            .map(|o| o.failure.as_deref())
+            .map(|o| o.failure())
             .map(|f| f.map(|f| f.split(':').next().unwrap_or(f)))
             .collect();
         assert_eq!(stages, want, "{mode:?}");
@@ -757,7 +757,7 @@ fn each_broken_store_is_detected_by_the_revoked_session_cases() {
 fn a_single_invalid_read_is_counted_once() {
     let r = run_revoked(Mode::ReadSeesRevocationOnce);
     assert_eq!(
-        r.outcomes[1].failure.as_deref(),
+        r.outcomes()[1].failure(),
         Some("each read after revocation: session A stored=20 valid=19 invalid=1")
     );
 }
@@ -767,7 +767,7 @@ fn a_single_invalid_read_is_counted_once() {
 fn a_single_rejected_rotation_is_counted_once() {
     let r = run_revoked(Mode::RotateSeesRevocationOnce);
     assert_eq!(
-        r.outcomes[2].failure.as_deref(),
+        r.outcomes()[2].failure(),
         Some("refresh each after revocation: session A rotated=19 rejected=1")
     );
 }
@@ -785,8 +785,8 @@ fn failure_reasons_carry_no_values() {
     let mut seen = 0;
     let revoked = REVOKED_EXPECTED.iter().map(|(mode, _)| run_revoked(*mode));
     for r in EXPECTED.iter().map(|(mode, _)| run(*mode)).chain(revoked) {
-        for o in &r.outcomes {
-            let Some(reason) = &o.failure else { continue };
+        for o in r.outcomes() {
+            let Some(reason) = o.failure() else { continue };
             seen += 1;
             let longest = reason
                 .split(|c: char| !c.is_ascii_hexdigit())

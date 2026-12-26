@@ -1235,7 +1235,8 @@ async fn revoke_credential_statements(
 ) -> Result<(), StoreError> {
     if let Some(record) = a.ledger_record {
         begin_ledger_backed(tx).await?;
-        // 記録済みでも続ける（再適用は印だけで、セッションを失効させない）。
+        // 同じ書き手で記録済み（`false`）でも続ける（再適用は印だけで、セッションを失効させない）。
+        // 記録済みの書き手が違えば `mark_applied` が `Unknown` を返し、何も書かない。
         mark_applied(tx, record).await?;
     }
     // 未知・他人のもの・失効済みは同じ拒否（THRT-25）。
