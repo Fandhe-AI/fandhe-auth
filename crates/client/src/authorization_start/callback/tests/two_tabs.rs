@@ -201,23 +201,39 @@ fn ocl49_a_finished_tab_clears_only_its_own_cookie() {
             let (mut browser, a, b) = open_two(&starter, &store, &random, false);
             let [first, second] = ordered(reversed, &a, &b);
             let (seen, clear) = first.call(&store, first.request(&browser));
-            assert_eq!(seen, PASSED, "i={i}");
+            assert_eq!(seen, PASSED, "i={i} reversed={reversed}");
             let (name, rest) = browser.receive(clear.unwrap());
-            assert!(name == first.cookie_name, "i={i}: cleared name");
-            assert!(rest == CLEARED, "i={i}: not a clear value");
-            assert!(browser.0.contains_key(&second.cookie_name), "i={i}");
-            assert_eq!(browser.0.len(), 1, "i={i}");
+            assert!(
+                name == first.cookie_name,
+                "i={i} reversed={reversed}: cleared name"
+            );
+            assert!(
+                rest == CLEARED,
+                "i={i} reversed={reversed}: not a clear value"
+            );
+            assert!(
+                browser.0.contains_key(&second.cookie_name),
+                "i={i} reversed={reversed}"
+            );
+            assert_eq!(browser.0.len(), 1, "i={i} reversed={reversed}");
 
             // 同じコールバックの再読み込み。消した Cookie はもう付かない。
             let (seen, clear) = first.call(&store, first.request(&browser));
-            assert_eq!(seen.0, Some(CallbackRejected::StateAlreadyUsed), "i={i}");
-            assert!(clear.is_none(), "i={i}");
-            assert_eq!(first.ports(), (1, 1), "i={i}");
+            assert_eq!(
+                seen.0,
+                Some(CallbackRejected::StateAlreadyUsed),
+                "i={i} reversed={reversed}"
+            );
+            assert!(clear.is_none(), "i={i} reversed={reversed}");
+            assert_eq!(first.ports(), (1, 1), "i={i} reversed={reversed}");
 
             let (seen, clear) = second.call(&store, second.request(&browser));
-            assert_eq!(seen, PASSED, "i={i}");
+            assert_eq!(seen, PASSED, "i={i} reversed={reversed}");
             browser.receive(clear.unwrap());
-            assert!(browser.0.is_empty(), "i={i}: cookie left");
+            assert!(
+                browser.0.is_empty(),
+                "i={i} reversed={reversed}: cookie left"
+            );
         }
     }
 }
@@ -235,16 +251,26 @@ fn ocl49_a_failed_tab_does_not_break_the_other() {
             failing.exchange.failure = Some(CodeExchangeFailed::Unavailable);
             let (seen, clear) = failing.call(&store, failing.request(&browser));
             let unavailable = Some(CallbackRejected::CodeExchangeUnavailable);
-            assert_eq!(seen.0, unavailable, "i={i}");
+            assert_eq!(seen.0, unavailable, "i={i} reversed={reversed}");
             browser.receive(clear.unwrap());
-            assert!(browser.0.contains_key(&other.cookie_name), "i={i}");
-            assert_eq!(browser.0.len(), 1, "i={i}");
+            assert!(
+                browser.0.contains_key(&other.cookie_name),
+                "i={i} reversed={reversed}"
+            );
+            assert_eq!(browser.0.len(), 1, "i={i} reversed={reversed}");
 
             let (seen, clear) = other.call(&store, other.request(&browser));
-            assert_eq!(seen, PASSED, "i={i}");
+            assert_eq!(seen, PASSED, "i={i} reversed={reversed}");
             browser.receive(clear.unwrap());
-            assert!(browser.0.is_empty(), "i={i}: cookie left");
-            assert_eq!((failing.ports(), other.ports()), ((1, 0), (1, 1)), "i={i}");
+            assert!(
+                browser.0.is_empty(),
+                "i={i} reversed={reversed}: cookie left"
+            );
+            assert_eq!(
+                (failing.ports(), other.ports()),
+                ((1, 0), (1, 1)),
+                "i={i} reversed={reversed}"
+            );
         }
     }
 }
