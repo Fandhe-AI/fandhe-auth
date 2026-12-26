@@ -161,22 +161,26 @@ where
     H: OutboundHttp,
     F: Fn(&OutboundSettings) -> H,
 {
-    let (behavior, limit) = match case {
-        OutboundCase::Success => (Behavior::Answer(OK_RESPONSE.to_vec()), AMPLE_LIMIT),
+    let (behavior, limit, requests) = match case {
+        OutboundCase::Success => (Behavior::Answer(OK_RESPONSE.to_vec()), AMPLE_LIMIT, Some(1)),
         OutboundCase::SlowSuccess => (
             Behavior::AnswerAfter {
                 delay: LATE_ANSWER,
                 response: OK_RESPONSE.to_vec(),
             },
             LONG_LIMIT,
+            Some(1),
         ),
-        OutboundCase::SilentBeforeHandshake => (Behavior::SilentBeforeHandshake, HANDSHAKE_LIMIT),
-        OutboundCase::SilentAfterRequest => (Behavior::SilentAfterRequest, SHORT_LIMIT),
+        OutboundCase::SilentBeforeHandshake => {
+            (Behavior::SilentBeforeHandshake, HANDSHAKE_LIMIT, Some(0))
+        }
+        OutboundCase::SilentAfterRequest => (Behavior::SilentAfterRequest, SHORT_LIMIT, Some(1)),
         OutboundCase::Drip => (
             Behavior::Drip {
                 interval: DRIP_INTERVAL,
             },
             SHORT_LIMIT,
+            None,
         ),
         OutboundCase::UntrustedCa => return run_untrusted_ca(make).await,
     };
@@ -198,14 +202,6 @@ where
 
     let mut violations = Vec::new();
     violations.extend(judge(case, outcome, elapsed, limit));
-    let requests = match case {
-        OutboundCase::Success
-        | OutboundCase::SlowSuccess
-        | OutboundCase::SilentAfterRequest
-        | OutboundCase::UntrustedCa => Some(1),
-        OutboundCase::SilentBeforeHandshake => Some(0),
-        OutboundCase::Drip => None,
-    };
     if requests.is_some_and(|expected| peer.requests() != expected) {
         violations.push(OutboundViolation::RequestCount);
     }
