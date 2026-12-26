@@ -1,0 +1,263 @@
+//! OIDC の接続の登録の検査の試験（`PLG-42`）。値は試験専用の合成で、要件の値ではない。
+
+use super::method_check::{CheckId, CheckItem, CheckStage, ContractSuite, method_check_table};
+use super::oidc_connection_check::{
+    ConnectionConfigError, ConnectionConfigErrorKind as Kind, OidcConnectionConfig,
+    validate_oidc_connection, validate_rows,
+};
+use super::{ClientSecretMethod, ConnectionId};
+use crate::outbound_http::OutboundAllowlist;
+use crate::plugin_registry::ExternalAuthMethod;
+
+const ISSUER: &str = "https://idp.example/tenant";
+const DISCOVERY: &str = "https://idp.example/tenant/.well-known/openid-configuration";
+const JWKS: &str = "https://keys.example/jwks";
+const TOKEN: &str = "https://idp.example/token";
+
+fn id(value: &str) -> ConnectionId {
+    ConnectionId::new(value).unwrap()
+}
+
+fn allow(urls: &[&str]) -> OutboundAllowlist {
+    OutboundAllowlist::new(id("conn-a"), urls).unwrap()
+}
+
+fn allow_all() -> OutboundAllowlist {
+    allow(&[DISCOVERY, JWKS, TOKEN])
+}
+
+fn config() -> OidcConnectionConfig {
+    OidcConnectionConfig {
+        issuer: Some(ISSUER.to_owned()),
+        client_id: Some("client-a".to_owned()),
+        id_token_signing_alg: Some("RS256".to_owned()),
+        jwks_uri: Some(JWKS.to_owned()),
+        token_endpoint: Some(TOKEN.to_owned()),
+        code_challenge_methods: vec!["S256".to_owned()],
+        client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
+    }
+}
+
+fn run(config: &OidcConnectionConfig) -> Result<(), ConnectionConfigError> {
+    validate_oidc_connection(&id("conn-a"), config, &allow_all())
+}
+
+fn rejected(item: CheckId, kind: Kind) -> Result<(), ConnectionConfigError> {
+    Err(ConnectionConfigError { item, kind })
+}
+
+type Break = fn(&mut OidcConnectionConfig);
+
+/// 項目を 1 つだけ欠かす例。
+const MISSING: [(CheckId, Break); 7] = [
+    (CheckId::Issuer, |c| c.issuer = None),
+    (CheckId::ClientId, |c| c.client_id = None),
+    (CheckId::AllowedSigningAlgorithms, |c| {
+        c.id_token_signing_alg = None
+    }),
+    (CheckId::JwksUri, |c| c.jwks_uri = None),
+    (CheckId::PkceS256Support, |c| {
+        c.code_challenge_methods.clear()
+    }),
+    (CheckId::ClientSecretMethod, |c| {
+        c.client_secret_method = None
+    }),
+    (CheckId::DestinationAllowlist, |c| c.token_endpoint = None),
+];
+
+#[test]
+fn plg42_complete_config_is_accepted() {
+    for alg in ["RS256", "ES256"] {
+        for method in [
+            ClientSecretMethod::ClientSecretBasic,
+            ClientSecretMethod::ClientSecretPost,
+        ] {
+            let mut c = config();
+            c.id_token_signing_alg = Some(alg.to_owned());
+            c.client_secret_method = Some(method);
+            assert_eq!(run(&c), Ok(()), "{alg} {method:?}");
+        }
+    }
+    let mut c = config();
+    c.code_challenge_methods = vec!["plain".to_owned(), "S256".to_owned()];
+    assert_eq!(run(&c), Ok(()));
+}
+
+#[test]
+fn plg42_each_missing_item_is_rejected_as_that_item() {
+    for (item, break_it) in MISSING {
+        let mut c = config();
+        break_it(&mut c);
+        assert_eq!(run(&c), rejected(item, Kind::Unset), "{item:?}");
+    }
+}
+
+#[test]
+fn plg42_missing_cases_cover_the_registration_rows_of_the_table() {
+    let rows: Vec<CheckId> = method_check_table(ExternalAuthMethod::Oidc)
+        .specific
+        .iter()
+        .filter(|r| r.stage == CheckStage::Registration)
+        .map(|r| r.id)
+        .collect();
+    let cases: Vec<CheckId> = MISSING.iter().map(|(item, _)| *item).collect();
+    assert_eq!(rows, cases);
+}
+
+#[test]
+fn plg42_empty_strings_are_unset() {
+    let cases: [(CheckId, Break); 5] = [
+        (CheckId::Issuer, |c| c.issuer = Some(String::new())),
+        (CheckId::ClientId, |c| c.client_id = Some(String::new())),
+        (CheckId::AllowedSigningAlgorithms, |c| {
+            c.id_token_signing_alg = Some(String::new())
+        }),
+        (CheckId::JwksUri, |c| c.jwks_uri = Some(String::new())),
+        (CheckId::DestinationAllowlist, |c| {
+            c.token_endpoint = Some(String::new())
+        }),
+    ];
+    for (item, break_it) in cases {
+        let mut c = config();
+        break_it(&mut c);
+        assert_eq!(run(&c), rejected(item, Kind::Unset), "{item:?}");
+    }
+}
+
+#[test]
+fn plg42_signing_alg_outside_the_candidates_is_rejected() {
+    for alg in [
+        "none",
+        "None",
+        "HS256",
+        "HS384",
+        "HS512",
+        "PS256",
+        "EdDSA",
+        "rs256",
+        "es256",
+        " RS256",
+        "RS256 ",
+        "RS256,ES256",
+    ] {
+        let mut c = config();
+        c.id_token_signing_alg = Some(alg.to_owned());
+        let expected = rejected(CheckId::AllowedSigningAlgorithms, Kind::NotAllowed);
+        assert_eq!(run(&c), expected, "{alg:?}");
+    }
+}
+
+#[test]
+fn plg42_pkce_declaration_without_exact_s256_is_rejected() {
+    for methods in [vec!["plain"], vec!["s256"], vec!["S256 "], vec![""]] {
+        let mut c = config();
+        c.code_challenge_methods = methods.iter().map(|m| (*m).to_owned()).collect();
+        let expected = rejected(CheckId::PkceS256Support, Kind::NotAllowed);
+        assert_eq!(run(&c), expected, "{methods:?}");
+    }
+}
+
+#[test]
+fn host8_each_destination_outside_the_allowlist_is_rejected() {
+    let expected = rejected(CheckId::DestinationAllowlist, Kind::NotAllowed);
+    for missing in [DISCOVERY, JWKS, TOKEN] {
+        let urls: Vec<&str> = [DISCOVERY, JWKS, TOKEN]
+            .into_iter()
+            .filter(|u| *u != missing)
+            .collect();
+        let got = validate_oidc_connection(&id("conn-a"), &config(), &allow(&urls));
+        assert_eq!(got, expected, "{missing}");
+    }
+}
+
+#[test]
+fn host8_allowlist_of_another_connection_is_rejected() {
+    let got = validate_oidc_connection(&id("conn-b"), &config(), &allow_all());
+    assert_eq!(
+        got,
+        rejected(CheckId::DestinationAllowlist, Kind::NotAllowed)
+    );
+}
+
+#[test]
+fn host8_malformed_issuer_and_jwks_uri_are_rejected() {
+    let expected = rejected(CheckId::DestinationAllowlist, Kind::NotAllowed);
+    for url in [
+        "http://idp.example/tenant",
+        "https://user@idp.example/tenant",
+        "https://idp.example/tenant?x=1",
+        "https://idp.example/tenant#x",
+        "https://192.0.2.1/tenant",
+        "https://idp.example/a/../tenant",
+        "idp.example/tenant",
+    ] {
+        let mut c = config();
+        c.issuer = Some(url.to_owned());
+        assert_eq!(run(&c), expected, "issuer {url}");
+        let mut c = config();
+        c.jwks_uri = Some(url.to_owned());
+        assert_eq!(run(&c), expected, "jwks_uri {url}");
+    }
+}
+
+#[test]
+fn host8_one_trailing_slash_of_the_issuer_is_dropped_for_discovery() {
+    let mut c = config();
+    c.issuer = Some(format!("{ISSUER}/"));
+    assert_eq!(run(&c), Ok(()));
+    c.issuer = Some(format!("{ISSUER}//"));
+    assert_eq!(
+        run(&c),
+        rejected(CheckId::DestinationAllowlist, Kind::NotAllowed)
+    );
+}
+
+#[test]
+fn host8_destination_item_alone_rejects_missing_urls() {
+    let row = [CheckItem {
+        id: CheckId::DestinationAllowlist,
+        stage: CheckStage::Registration,
+        suite: ContractSuite::Oidc,
+        refs: &[],
+    }];
+    let cases: [Break; 3] = [
+        |c| c.issuer = None,
+        |c| c.jwks_uri = None,
+        |c| c.token_endpoint = None,
+    ];
+    for break_it in cases {
+        let mut c = config();
+        break_it(&mut c);
+        let got = validate_rows(&row, &id("conn-a"), &c, &allow_all());
+        assert_eq!(got, rejected(CheckId::DestinationAllowlist, Kind::Unset));
+    }
+}
+
+#[test]
+fn plg43_row_without_a_check_is_rejected() {
+    let row = [CheckItem {
+        id: CheckId::IdpEntityId,
+        stage: CheckStage::Registration,
+        suite: ContractSuite::Oidc,
+        refs: &[],
+    }];
+    let got = validate_rows(&row, &id("conn-a"), &config(), &allow_all());
+    assert_eq!(got, rejected(CheckId::IdpEntityId, Kind::NotImplemented));
+}
+
+#[test]
+fn secr23_debug_of_config_and_error_holds_no_value() {
+    const MARK: &str = "zzmarkzz";
+    let c = OidcConnectionConfig {
+        issuer: Some(format!("https://{MARK}.example")),
+        client_id: Some(MARK.to_owned()),
+        id_token_signing_alg: Some(MARK.to_owned()),
+        jwks_uri: Some(MARK.to_owned()),
+        token_endpoint: Some(MARK.to_owned()),
+        code_challenge_methods: vec![MARK.to_owned()],
+        client_secret_method: None,
+    };
+    assert!(!format!("{c:?}").contains(MARK));
+    let error = run(&c).unwrap_err();
+    assert!(!format!("{error:?}").contains(MARK));
+}
