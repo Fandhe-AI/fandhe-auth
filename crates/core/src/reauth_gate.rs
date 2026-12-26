@@ -28,7 +28,7 @@ pub(crate) struct SessionHolder {
 
 impl SessionHolder {
     pub(crate) fn into_principal(self) -> PrincipalId {
-        self.session.principal().clone()
+        self.session.into_parts().1
     }
 
     pub(crate) fn principal(&self) -> &PrincipalId {
@@ -37,10 +37,8 @@ impl SessionHolder {
 
     /// 本人と、提示されたセッションの ID。
     pub(crate) fn into_principal_and_session(self) -> (PrincipalId, SessionId) {
-        (
-            self.session.principal().clone(),
-            self.session.session().clone(),
-        )
+        let (session, principal) = self.session.into_parts();
+        (principal, session)
     }
 
     /// 書き込みの条件。時刻は照会に使ったもの。
