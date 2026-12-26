@@ -107,7 +107,9 @@ pub(super) async fn insert_session_row<S: SessionStore + SessionValueHashSource>
         store.session_value_hash(presented),
         created_at_ms,
         expires_at_ms,
-    );
+        CREATED,
+    )
+    .map_err(|_| "record".to_owned())?;
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
