@@ -599,6 +599,8 @@ fn sess_45_the_same_session_works_after_reauthentication() {
 }
 
 #[cfg(test)]
+mod login_freshness_tests;
+#[cfg(test)]
 mod no_origin_tests;
 #[cfg(test)]
 mod window_boundary_tests;
