@@ -139,6 +139,20 @@ fn host26_scan_skips_test_only_files() {
 }
 
 #[test]
+fn host26_scan_keeps_production_code_next_to_test_code() {
+    for src in [
+        "#[cfg(test)] fn a() {} pub fn verify_x() {}",
+        "#[cfg(test)] macro_rules! m { () => {} } pub fn verify_x() {} const K: u8 = 0;",
+        "#[cfg(test)] thread_local! { static A: u8 = 0; } pub fn verify_x() {} const K: u8 = 0;",
+        "#[cfg(test)] m!(a, b); pub fn verify_x() {}",
+        "pub fn verify_x() {} mod t { #![cfg(test)] }",
+        "struct S { #[cfg(test)] a: u8, b: u8 } pub fn verify_x() {}",
+    ] {
+        expect(src, "G1");
+    }
+}
+
+#[test]
 fn host26_scan_fails_closed_on_unreadable_sources() {
     for src in [
         "include!(\"x.rs\");",

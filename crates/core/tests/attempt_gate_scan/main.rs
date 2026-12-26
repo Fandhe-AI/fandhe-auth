@@ -21,17 +21,34 @@ use std::sync::OnceLock;
 use lex::{Parsed, has};
 use table::{Kind, TABLE};
 
-/// 試験専用の crate（`check-crypto-primitives.sh` の `TEST_ONLY_DIRS` と照合する）。
-const TEST_ONLY: [&str; 8] = [
-    "adapter-pg",
-    concat!("console", "-stub"),
-    "e2e-harness",
-    "it-harness",
-    "load-harness",
-    "minimal-host",
-    "rp-stub",
-    "trial-deps",
+/// 暗号の走査の script の一覧（`PROD_DIRS`・`TEST_ONLY_DIRS`）。並びは整列する。
+fn script_list(key: &str) -> Vec<String> {
+    let script = fs::read_to_string(crates_dir().join("../scripts/check-crypto-primitives.sh"))
+        .expect("script");
+    let line = script
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix("=("))
+        .expect("一覧の行");
+    let mut out: Vec<String> = line
+        .trim_end_matches(')')
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// 本番の crate。増減は `host26_crate_lists_match_the_crypto_scan` で落ちる。
+const PRODUCTION: [&str; 6] = [
+    "backend",
+    "client",
+    "core",
+    "db-tests",
+    "plugin-oidc",
+    "secret",
 ];
+/// 試験専用の crate の数。script の表が増えて走査の外が広がるのを検知する。
+const TEST_ONLY_COUNT: usize = 8;
 /// 提示された秘密の型。`SecretString` だけは、欄に持つ型へ広げない。
 const SEEDS: [&str; 10] = [
     "PresentedInvitation",
@@ -346,12 +363,13 @@ fn crates_dir() -> PathBuf {
 
 /// 試験専用の表に無いディレクトリは本番として走査する。
 fn production_crates() -> Vec<String> {
+    let test_only = script_list("TEST_ONLY_DIRS");
     let mut out: Vec<String> = fs::read_dir(crates_dir())
         .expect("crates")
         .map(|e| e.expect("エントリ"))
         .filter(|e| e.path().is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !TEST_ONLY.contains(&n.as_str()))
+        .filter(|n| !test_only.contains(n))
         .collect();
     out.sort_unstable();
     out
@@ -450,25 +468,12 @@ fn host26_pending_rows_are_counted() {
 
 #[test]
 fn host26_crate_lists_match_the_crypto_scan() {
-    let script = fs::read_to_string(crates_dir().join("../scripts/check-crypto-primitives.sh"))
-        .expect("script");
-    let list = |key: &str| {
-        let line = script
-            .lines()
-            .find_map(|l| l.strip_prefix(key)?.strip_prefix("=("))
-            .expect("表");
-        let mut v: Vec<String> = line
-            .trim_end_matches(')')
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect();
-        v.sort_unstable();
-        v
-    };
-    assert_eq!(list("PROD_DIRS"), production_crates());
-    assert_eq!(list("TEST_ONLY_DIRS"), TEST_ONLY);
-    for name in TEST_ONLY {
-        let manifest = fs::read_to_string(crates_dir().join(name).join("Cargo.toml"))
+    assert_eq!(production_crates(), PRODUCTION);
+    assert_eq!(script_list("PROD_DIRS"), PRODUCTION);
+    let test_only = script_list("TEST_ONLY_DIRS");
+    assert_eq!(test_only.len(), TEST_ONLY_COUNT);
+    for name in test_only {
+        let manifest = fs::read_to_string(crates_dir().join(&name).join("Cargo.toml"))
             .unwrap_or_else(|_| panic!("{name} を読めない"));
         assert!(
             manifest.lines().any(|l| l.trim() == "publish = false"),

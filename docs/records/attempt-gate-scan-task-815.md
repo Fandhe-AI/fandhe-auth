@@ -14,7 +14,7 @@
 ## 走査（`crates/core/tests/attempt_gate_scan/`）
 
 範囲は `crates/*/src` のうち試験専用の crate を除く全て（表に無い crate は本番）。`#[cfg(test)]` の項目と別ファイルは除く。
-本番と試験専用の一覧は `scripts/check-crypto-primitives.sh` と照合する。「公開」は字句の `pub` と `pub trait` のメソッド。
+除く一覧は `scripts/check-crypto-primitives.sh` の `TEST_ONLY_DIRS` を読み、件数（8）と本番の 6 crate を試験で固定する。「公開」は字句の `pub` と `pub trait` のメソッド。
 `include!`・`#[path]`・閉じない形は検査不能として落とす。試験は `make test` で流れる。
 
 | 規則 | 内容 |
@@ -26,7 +26,7 @@
 
 - 動詞は `verify`・`check`・`consume`・`redeem`・`exchange`・`validate`・`authenticate`・`match`・`judge`・`decide`・`accept`・`confirm`・`complete` と三人称の形。語の単位で見る（`checked_add` は入らない）。`complete` は計画の動詞に足した（3/8 の記録の `complete_recovery` を拾う）。
 - `new` で戻り値が `Self` を含むものは、値を型に入れるだけとして表に要らない（27 件）。
-- 走査したのは 341 ファイル・公開の関数 1243 件。表は 65 行。
+- 走査したのは 340 ファイル・公開の関数 1243 件。表は 65 行。
 
 ## 表の区分
 
@@ -41,7 +41,9 @@
 
 - `decide_invite_start`（#7982）
 - 保存の操作 13: `consume_recovery_code`・`find_recovery_code_owner`・`start_recovery`・`complete_recovery`・`redeem_invitation`・`redeem_reinvitation`・`record_registration_attempt`・`match_registration_attempt`・`exchange_auth_code`・`rotate_refresh`・`revoke_refresh_lineage`・`exchange_device_request`・`consume_webauthn_state`
-- `AuthCodeGrant::matches`・`plugin-oidc` の `exchange_code`（3/8 の一覧に無い。Claude の読みで判定待ちに倒した）
+- `AuthCodeGrant::matches`・`plugin-oidc` の `exchange_code`
+
+`record_registration_attempt`・`revoke_refresh_lineage`・`matches`・`exchange_code` は 3/8 の一覧に無く、Claude の読みで判定待ちに倒した。
 
 3/8 の (b)（`verify_registration_finish`・`complete_registration`・`verify_api_key_recorded`）は `pub(crate)` なので対象外。公開にすると候補に入って落ちる。
 
@@ -66,6 +68,6 @@
 ## 検証の結果（2026-12-26。`origin/main` の `f2e04f13` にこの段の変更を載せた作業ツリー）
 
 - `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0（`secret-scan` は 0 件）。
-- `make test`: 終了コード 0（6720 passed・0 failed・316 ignored）。走査と自己試験は 11 件。
-- 対照: `check_invite_value` を壊す変異と、口の無い公開の関数を実物に足す手動の確かめで走査が落ちる。G1〜G4 の判定をそれぞれ一時的に外すと自己試験が落ちる。どれも戻した。
+- `make test`: 終了コード 0（6721 passed・0 failed・316 ignored）。走査と自己試験は 12 件。
+- 対照: `check_invite_value` をメモリ上で書き換える変異と、口の無い公開の関数を実物のファイルに足す手動の確かめで走査が落ちる。G1〜G4 の判定をそれぞれ一時的に外すと自己試験が落ちる。どれも戻した。
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。

@@ -154,6 +154,8 @@ pub fn production(t: Vec<String>) -> Result<Production, String> {
     let mut out = Vec::new();
     let mut test_mods = Vec::new();
     let mut whole = false;
+    // 内側の属性がファイル全体に掛かるのは、波括弧の外だけ。
+    let mut braces = 0i32;
     let mut i = 0;
     while i < t.len() {
         // 別の場所のソースを取り込む形は読めないので、検査不能にする。
@@ -162,10 +164,20 @@ pub fn production(t: Vec<String>) -> Result<Production, String> {
         {
             return Err("`include!` か `#[path]` がある".into());
         }
-        if is(&t, i, "#") && is(&t, i + 1, "!") && is(&t, i + 2, "[") && attr_at(i + 3) {
+        if braces == 0
+            && is(&t, i, "#")
+            && is(&t, i + 1, "!")
+            && is(&t, i + 2, "[")
+            && attr_at(i + 3)
+        {
             whole = true;
         }
         if !(is(&t, i, "#") && is(&t, i + 1, "[") && attr_at(i + 2)) {
+            match t[i].as_str() {
+                "{" => braces += 1,
+                "}" => braces -= 1,
+                _ => {}
+            }
             out.push(t[i].clone());
             i += 1;
             continue;
@@ -192,14 +204,15 @@ pub fn production(t: Vec<String>) -> Result<Production, String> {
                 }
             }
         }
-        // 項目は `;` か本体の `{..}` まで。欄・腕・式は `,`・`;`・親の閉じの手前まで。
+        // `;` か最初の `{..}`（マクロの本体を含む）まで。欄・腕・式は `,`・親の閉じの手前でも止める。
+        // 残りすぎた字句は本番として数える側なので、後ろの項目を巻き込まない所で止める。
         let mut depth = 0i32;
         loop {
             let Some(x) = t.get(k) else {
                 return Err("`#[cfg(test)]` の項目の終わりが無い".into());
             };
             if depth == 0 {
-                if x == "{" && item && !is(&t, k.wrapping_sub(1), "::") {
+                if x == "{" && !is(&t, k.wrapping_sub(1), "::") {
                     k = closing(&t, k)? + 1;
                     break;
                 }
