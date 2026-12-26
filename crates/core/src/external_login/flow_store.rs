@@ -16,7 +16,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the begin and complete entry points are published (#5297); no production caller yet"
+        reason = "the entry points are unpublished while publication is undecided (TODO(TASK-726): #7917); no production caller"
     )
 )]
 

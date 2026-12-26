@@ -27,18 +27,26 @@ const PROD_SRC: [&str; 6] = [
     "../plugin-oidc/src",
     "../backend/src",
 ];
-const REQUIRED_TARGETS: [&str; 4] = [
+const REQUIRED_TARGETS: [&str; 5] = [
     "src/uniform_failure.rs",
     "src/first_enrollment.rs",
     "src/invitation.rs",
     "src/invitation/binding.rs",
+    "src/invitation/finish.rs",
 ];
 // 書いた時点の実測の下限。空振りで通らない床で、緩めない。
 const MIN_REASON_TYPES: usize = 5;
 const MIN_FORBIDDEN_PHRASES: usize = 20;
 const MIN_LITERALS: usize = 20;
 const MIN_DEBUG_IMPLS: usize = 7;
-const EXTRA_GUARDED: [&str; 2] = ["UniformFailure", "FailureMessageKey"];
+const EXTRA_GUARDED: [&str; 6] = [
+    "UniformFailure",
+    "FailureMessageKey",
+    "RegisterFinishRejection",
+    "RegisterFinishError",
+    "RegistrationBindingFailure",
+    "RegistrationResponseRejection",
+];
 // `UISF-4` が名指す内部の理由の形と、`PKEY-14` の監査の語（語の並び）。
 const FIXED_PHRASES: [&str; 3] = ["invalid rp origin", "login start", "state kind"];
 

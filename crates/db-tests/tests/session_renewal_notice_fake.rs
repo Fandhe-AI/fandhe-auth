@@ -109,7 +109,7 @@ struct Row {
     marker: u64,
     lineage: Vec<u8>,
     created: i64,
-    auth: i64,
+    auth: Option<i64>,
     active: i64,
     standard: bool,
     hash: [u8; 32],
@@ -282,7 +282,7 @@ impl Fake {
                     marker: s.rows.len() as u64,
                     lineage: s.rows[i].lineage.clone(),
                     created: s.rows[i].created,
-                    auth: s.rows[i].auth.max(at),
+                    auth: s.rows[i].auth.max(Some(at)),
                     active: s.rows[i].active,
                     standard: true,
                     hash: new,
@@ -301,7 +301,7 @@ impl Fake {
                     marker: s.rows.len() as u64,
                     lineage: s.rows[i].lineage.clone(),
                     created: s.rows[i].created,
-                    auth: at,
+                    auth: Some(at),
                     active: s.rows[i].active,
                     standard: true,
                     hash: [0; 32],
@@ -319,7 +319,7 @@ impl Fake {
         }
         s.rows[i].hash = new;
         if self.mode != Mode::KeepsAuthTime {
-            s.rows[i].auth = s.rows[i].auth.max(at);
+            s.rows[i].auth = s.rows[i].auth.max(Some(at));
         }
         Ok(())
     }
@@ -662,8 +662,10 @@ impl SessionStore for Fake {
         let out = s.live(id, now_ms).map(|i| {
             let r = &s.rows[i];
             let auth = match self.mode {
-                Mode::ReportsCreatedAsAuthTime => r.created,
-                Mode::LaterReadReportsCreated if now_ms > r.auth => r.created,
+                Mode::ReportsCreatedAsAuthTime => Some(r.created),
+                Mode::LaterReadReportsCreated if r.auth.is_some_and(|a| now_ms > a) => {
+                    Some(r.created)
+                }
                 _ => r.auth,
             };
             SessionAuthentication::new(auth, r.standard.then_some(SessionScope::Standard))

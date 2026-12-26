@@ -11,7 +11,7 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
-    fn dpol3_flow_expiry_is_same_for_same_time(g in (any::<i64>(), 1u32..).prop_map(Generated)) {
+    fn dpol3_flow_expiry_is_same_for_same_time(g in (any::<i64>(), 1u32..=900_000).prop_map(Generated)) {
         let (now, ttl_ms) = g.0;
         let cfg = AuthConfig::new().with_external_login_flow_ttl(Duration::from_millis(u64::from(ttl_ms)));
         let ttl = FlowTtl::from_config(&cfg).unwrap();

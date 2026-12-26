@@ -353,7 +353,7 @@ mod create {
         );
         assert!(kinds == &[ChangeKind::Issuance], "issuance record");
         assert!(row.created_at_ms() == 1_000, "created");
-        assert!(row.auth_time_ms() == 1_000, "auth_time at login");
+        assert!(row.auth_time_ms() == Some(1_000), "auth_time at login");
         assert!(row.last_active_at_ms() == 1_000, "last_active at login");
         assert!(row.expires_at_ms() == 5_000, "created + lifetime");
         assert!(row.revoked_at_ms().is_none(), "not revoked");
@@ -393,7 +393,7 @@ mod create {
         let seen = store.seen.lock().unwrap();
         let row = &seen[0].0;
         assert!(row.created_at_ms() == 1_700_000_000_000, "created");
-        assert!(row.auth_time_ms() == 1_700_000_000_000, "auth_time");
+        assert!(row.auth_time_ms() == Some(1_700_000_000_000), "auth_time");
         assert!(row.last_active_at_ms() == 1_700_000_000_000, "last_active");
         assert!(row.expires_at_ms() == 1_700_086_400_000, "created + 24h");
     }

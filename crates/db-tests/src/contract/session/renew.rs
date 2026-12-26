@@ -34,7 +34,7 @@ pub struct SessionStateSnapshot {
     marker: Vec<u8>,
     lineage: Vec<u8>,
     created_at_ms: i64,
-    auth_time_ms: i64,
+    auth_time_ms: Option<i64>,
     last_active_at_ms: i64,
     expires_at_ms: i64,
     revoked_at_ms: Option<i64>,
@@ -43,11 +43,12 @@ pub struct SessionStateSnapshot {
 impl SessionStateSnapshot {
     /// - `marker`: 保存先が行ごとに付ける不透明な印。作り直した行は別の印にする。値やハッシュから作らない。
     /// - `lineage`: 系譜 ID のバイト列。時刻は UTC ミリ秒。
+    /// - `auth_time_ms`: 行に無ければ `None`。作成時刻などで埋めない。
     pub fn new(
         marker: Vec<u8>,
         lineage: Vec<u8>,
         created_at_ms: i64,
-        auth_time_ms: i64,
+        auth_time_ms: Option<i64>,
         last_active_at_ms: i64,
         expires_at_ms: i64,
         revoked_at_ms: Option<i64>,
@@ -61,6 +62,18 @@ impl SessionStateSnapshot {
             expires_at_ms,
             revoked_at_ms,
         }
+    }
+
+    /// `auth_time`（UTC ミリ秒）。
+    pub(super) fn auth_time_ms(&self) -> Option<i64> {
+        self.auth_time_ms
+    }
+
+    /// `auth_time` 以外の全ての欄（行の印を含む）が等しいか。
+    pub(super) fn same_except_auth_time(&self, other: &Self) -> bool {
+        let mut other = other.clone();
+        other.auth_time_ms = self.auth_time_ms;
+        *self == other
     }
 }
 
@@ -81,7 +94,8 @@ pub trait SessionStateReadBack: Send + Sync {
 
 /// 引き継ぐ再認証の値の入れ替えの契約のケース表（SESS-12）。
 /// [0] 値と `auth_time` だけが変わる、[1] 古い時刻でも `auth_time` が戻らない、
-/// [2] 対象にならない場合は何も変えない、[3] 新しいハッシュの重複は何も変えない。
+/// [2] 対象にならない場合は何も変えない、[3] 新しいハッシュの重複は何も変えない、
+/// [4] `auth_time` の無い行は入れ替えでその時刻になる（`IDLK-24`）。
 pub fn session_renewal_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore + SessionValueHashSource + SessionStateReadBack,
@@ -102,6 +116,10 @@ where
         Case {
             id: "SESS-12/renew-duplicate-changes-nothing",
             run: duplicate::<S>,
+        },
+        Case {
+            id: "SESS-12/renew-sets-absent-auth-time",
+            run: sets_absent::<S>,
         },
     ]
 }
@@ -246,7 +264,7 @@ pub(super) fn with_auth_time(
         .iter_mut()
         .filter(|s| s.created_at_ms == created_at_ms && s.revoked_at_ms.is_none())
     {
-        s.auth_time_ms = auth_time_ms;
+        s.auth_time_ms = Some(auth_time_ms);
         hits += 1;
     }
     if hits != 1 {
@@ -303,7 +321,8 @@ where
         expect_live(store, &sibling, &who, RENEWED, "sibling value").await?;
         match store.session_authentication(&new_id, RENEWED).await {
             Ok(Some(a))
-                if a.auth_time_ms() == RENEWED && a.scope() == Some(SessionScope::Standard) => {}
+                if a.auth_time_ms() == Some(RENEWED)
+                    && a.scope() == Some(SessionScope::Standard) => {}
             _ => return Err("after renew: authentication state differs".to_owned()),
         }
 
@@ -436,5 +455,42 @@ where
         expect_live(store, &old, &who, TOUCHED, "old value").await?;
         expect_live(store, &taken, &other, TOUCHED, "owner value").await?;
         Ok(())
+    })
+}
+
+/// IDLK-24: 能動的な認証の無い行は、引き継ぐ再認証で初めて `auth_time` を持つ。
+fn sets_absent<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore + SessionValueHashSource + SessionStateReadBack,
+{
+    Box::pin(async move {
+        const CASE: u8 = 4;
+        let who = principal(CASE, 0)?;
+        let old = value(CASE, 0)?;
+        let record = SessionRecord::at_login_without_active_auth(
+            SessionLineageId::new(vec![TAG, CASE, 0]).ok_or("lineage")?,
+            who.clone(),
+            store.session_value_hash(&old),
+            CREATED,
+            EXPIRES,
+        );
+        store
+            .insert_session(Recorded::new(record, ChangeKind::Issuance))
+            .await
+            .map_err(|_| "insert not ok".to_owned())?;
+        assign_standard_scope(store, &old, CREATED).await?;
+        let before = states(store, &who).await?;
+        if before.len() != 1 || before.iter().any(|s| s.auth_time_ms.is_some()) {
+            return Err("setup: auth time is not absent".to_owned());
+        }
+
+        let new = value(CASE, 10)?;
+        if renew(store, &old, &new, RENEWED).await.is_err() {
+            return Err("renew not ok".to_owned());
+        }
+        let after = with_auth_time(&before, CREATED, RENEWED)?;
+        expect_states(store, &who, &after, "after renew").await?;
+        expect_live(store, &new, &who, RENEWED, "new value").await?;
+        expect_denied(store, &old, &who, RENEWED, "old value").await
     })
 }

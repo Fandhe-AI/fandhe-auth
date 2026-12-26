@@ -39,7 +39,9 @@ use crate::contract::recovery_flow::{
     RecoveryFlowSeed,
 };
 use crate::contract::revocation::OutboxNoticeSeed;
-use crate::contract::revocation::credential_delete::CredentialDeleteReadBack;
+use crate::contract::revocation::credential_delete::{
+    CredentialDeleteReadBack, CredentialDeleteSessionTimesReadBack,
+};
 use crate::contract::revocation::notice::{
     RevocationInterruptedRevoke, RevocationNoticeReadBack, RevocationNoticeSeed,
 };
@@ -253,6 +255,7 @@ contracts! {
     ] {
         credential::cases,
         credential::counter_race::counter_race_cases,
+        credential::deleted_login::deleted_login_cases,
         credential::lifecycle::lifecycle_cases,
     }
 
@@ -325,6 +328,7 @@ contracts! {
     fn revocation / revocation_report where [
         RevocationStore + OutboxNoticeSeed + PrincipalScopeSeed + PrincipalScopeReadBack
             + PrincipalNoticeSeed + PrincipalNoticeReadBack + CredentialDeleteReadBack
+            + CredentialDeleteSessionTimesReadBack
             + PrincipalInterruptedRevoke + RevocationNoticeSeed + RevocationInterruptedRevoke
             + RevocationNoticeReadBack
     ] {
@@ -351,6 +355,7 @@ contracts! {
         session::revocation_race_cases,
         session::reauthentication_cases,
         session::session_list_cases,
+        session::own_session_revocation_cases,
         session::session_renewal_cases,
         session::session_renewal_count_cases,
         session::session_renewal_notice_cases,
@@ -377,6 +382,7 @@ contracts! {
         token::agent_reuse::injection::agent_reuse_injection_cases,
         token::session_renewal::session_renewal_token_cases,
         token::session_validity::session_validity_cases,
+        token::session_revoked_tokens::session_revoked_token_cases,
     }
 
     fn type_roundtrip / type_roundtrip_report where [TypeRoundTrip + Sync] {

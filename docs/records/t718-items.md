@@ -87,13 +87,19 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 入口は `fandhe_auth_db_tests::suite`（関数。仮称）。表の一覧は `suite::TABLES`、ケースが 0 件で流さない表は `suite::EMPTY_TABLES`（`audit`・`rate_limit`・`revocation`・`session`・`token` の `cases`）。足し忘れは `tests/suite_entries.rs` が照合する。
 - 任意の表の実行結果は `runner::TableRun`、契約の報告は `suite::Report`。どちらも欄は非公開。
 - 第三者役の crate は `crates/third-party-host`（仮称。`publish = false`）。`external`・`principal`・`webauthn_state` を流す。path の依存なので取得の形（Q6・#7818）は確かめていない。`plugin-oidc` を使う形は確かめられない。
-- 走査の表の追加: `crates/core/tests/pairwise_id_exit_scan.rs` の E1・E6 に、入口の `db-tests/src/suite/pairwise_id.rs` を足した（値も鍵も返さない。E2〜E5 は変えていない）。人の確認待ち。
-- 走査・区分の表への第三者役（`third-party-host`）の追加。区分は Claude の案で、人の確認待ち（`ACPT-7`）。
-  - `scripts/check-core-calls.sh` の `MEMBER_CLASS` に `outside-gate`。表の注は「足すのは人が分類を確かめてから」で、確かめた記録は無い。
+- 走査の表の追加: `crates/core/tests/pairwise_id_exit_scan.rs` の E1・E6 に、入口の `db-tests/src/suite/pairwise_id.rs` を足した（値も鍵も返さない。E2〜E5 は変えていない）。確認は下の「利用者の確認」。
+- 走査・区分の表への第三者役（`third-party-host`）の追加。区分は Claude の案で、確認は下の「利用者の確認」。
+  - `scripts/check-core-calls.sh` の `MEMBER_CLASS` に `outside-gate`。表の注は「足すのは人が分類を確かめてから」で、確かめた記録は下の「利用者の確認」。
   - `scripts/check-db-deps.sh` の `dpol7_class` に `out`、照合の表に `storage-impl` の行。
   - `scripts/check-sign-deps.sh` の `sign62_class` に `out`。
   - 試験専用の一覧: `scripts/check-audit-ids.sh`・`check-crypto-primitives.sh`・`check-ops-impl.sh`・`check-principal-exits.sh`・`check-safe-html.sh`・`check-set-cookie.sh`・`check-test-paths.sh` の `TEST_ONLY_DIRS`、`check-openssl-vendored.sh` の `TEST_ONLY_PKGS`、`scripts/hooks/test-hooks-23.sh` の `tp_test`、`prod_build_scan.rs`・`prod_feature_scan.rs` の `TEST_ONLY`、`dpol14_pem_form.rs` の `TEST_ONLY_DIRS`。
   - `scripts/check-crate-deps.sh` の許可表の行は `D-2026-12-24-9` で答えが出ていて、この確認待ちに含めない（名前は仮）。
+- 公開 API の区分の対応表 `scripts/lib-api-classes.txt` に `db-tests|suite|contract-test`（行末は「要確認」）を足した。`runner` の行と同じ区分にした Claude の案で、下の確認の 3 点には含まれない（人の確定待ち。`ACPT-7`）。
+
+### 利用者の確認
+
+- 正は PR #7863 の利用者の確認コメント（issuecomment-8080771414。2026-12-26 01:01 UTC）で、中身はここに書き写さない。文面の下書きは Claude、利用者が自分でコマンドを実行して投稿した。
+- 対象は、第三者役の走査・区分の表への分類、`pairwise_id_exit_scan.rs` の E1・E6 への追加、この PR の中の版の上げの 3 点。
 
 ### 入口ごとの実行
 
@@ -103,7 +109,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | --- | --- | --- | --- | --- |
 | `audit` | 5 | 10 | 無し（未実施。表ごとの既存の試験はある） | |
 | `auth_code` | 5 | 10 | `MemoryStore` | |
-| `credential` | 3 | 3 | `credential_lifecycle_fake` の偽の実装 | |
+| `credential` | 4 | 4 | `credential_lifecycle_fake` の偽の実装 | |
 | `device_request` | 2 | 8 | `MemoryStore` | |
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
 | `external` | 1 | 6 | `MemoryStore`・第三者役 | |
@@ -115,10 +121,10 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `principal` | 1 | 2 | `principal_contact_fake` の偽の実装・第三者役 | |
 | `recovery_code` | 2 | 7 | `MemoryStore` | |
 | `recovery_flow` | 3 | 10 | `recovery_flow_fake` の偽の実装 | |
-| `revocation` | 7 | 25 | `MemoryStore` | |
-| `session` | 13 | 40 | 無し（未実施。表ごとの既存の試験はある） | |
+| `revocation` | 7 | 27 | `MemoryStore` | |
+| `session` | 15 | 54 | 無し（未実施。表ごとの既存の試験はある） | |
 | `signing_key` | 1 | 3 | `MemoryStore` | |
-| `token` | 8 | 17 | 無し（未実施。表ごとの既存の試験はある） | |
+| `token` | 9 | 20 | 無し（未実施。表ごとの既存の試験はある） | |
 | `type_roundtrip` | 1 | 4 | `type_roundtrip_frame` の偽の実装 | |
 | `webauthn_state` | 1 | 2 | `MemoryStore`・第三者役 | |
 
@@ -128,15 +134,15 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 複数プロセスにまたがる原子性（`AUDB-15`）は見ない（`TASK-793` と分担）。流す実装が本番の実装と同じことは型で防げない。
 - 組込み先の依存のどれかが通常の依存で `db-tests` を取ると本番に入りうる（確かめる手順の文書は #5240）。
 - `SessionExpirySeed` の置くセッションの前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は置いたままで交換・回転が通ることを前提にする（契約ごとに別の包みの型を渡してよい）。`session` の全部の表を 1 つの実装で流しての確認はしていない。
-- 受け入れ条件「メモリ実装で通る」は、`audit`・`session`・`token` の入口では満たしていない。足りないもの（少なくとも次。コードを読んだ結果で、3 つの入口を `MemoryStore` に流して確かめてはいない）:
-  - `token`: `MemoryStore` に `SessionValueHashSource` と、`session_renewal` の表が呼ぶ `renew_session_value` が無い。後者は #7768。
-  - `session`: `MemoryStore` に `rotate_session_with_notice`・`renew_session_value`（#7768）と、`SessionRotationFixture`・`SessionValueHashSource`・`SessionStateReadBack`・`SessionNoticeTargetSeed`・`SessionReauthRecordReadBack` が無い。再認証の記録（`record_session_reauthentication`）も未実装。`MemoryStore` の準備の口は通常のスコープを置くので、再認証の表にはスコープ未保存で置く包みの型が要る。
-  - `audit`: `MemoryStore` の監査の追記が未実装で、読み返し・改変・失敗の注入・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。
-  - `session`・`token` の入口を通すことは後続の #7768。`audit` の入口と、#7768 が持たない分の追跡先は、#5233 以降の親 #5230（`TASK-718`）の残り（別の issue は起票していない）。この issue では 3 つの入口は公開までで、「メモリ実装で通る」を全部は満たしていない。
+- 受け入れ条件「メモリ実装で通る」は、`audit`・`session`・`token` の入口を流す恒久の試験が無く、満たした記録が無い（`3b944f6c` を取り込んだ後の状態）。
+  - `token`: 入口に要る trait は `MemoryStore` にそろった。一時の試験で `suite::token_report` を流すと 9 表 20 件が不合格 0 だった（試験は残していない。〔仮想〕）。
+  - `session`: trait の実装を名前で照らした限り、`MemoryStore` に無いのは `SessionRotationFixture`。流して確かめてはいない。
+  - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。
+  - `session`・`token` の入口を通すことは後続の #7768。`audit` の入口と、#7768 が持たない分の追跡先は、#5233 以降の親 #5230（`TASK-718`）の残り（別の issue は起票していない）。
 - ケース表 `contract::principal::cases` は、本人が無いときに行を作らず拒否すること（`LIFE-5`）と、連絡先がある本人を上書きせず拒否すること（`AUDB-49`）を見ていない。表に足すのは既存の実装に影響するので、この issue では足さない。追跡先は親 #5230 の残り。第三者役は `crates/third-party-host/tests/contracts.rs` で個別に確かめる。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」はしていない。招待の照会の口の公開は `crates/core/src/invitation.rs` の `TODO(TASK-584)` の判断を待つ。追跡先は親 #5230。
 - `MemoryStore` の残りの操作は #7768・#7769。core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。
-- 公開 API の破壊的変更のため、CI の `api-diff` は版の扱いの利用者の答えが要る。版は上げていない。
+- 公開 API の破壊的変更（`runner::Report` の改名と `TableRun`・`CaseOutcome` の欄の非公開）のため、この PR で workspace の版を 0.0.2 から 0.0.3 に上げた（`docs/records/task-717-version-bump.md`。確認は上の「利用者の確認」）。版を上げた crate の `api-diff` は走る検査が 0 件で、互換を示さない。
 
 ### 検証の記録（2/10）
 
@@ -159,6 +165,18 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 `origin/main`（`38a034fc`）を取り込んだ後の流し直し: `make lint`・`check`・`test`（6072 件合格・不合格 0・`#[ignore]` 276 件）・`test-hooks`（4408 件合格）・`ops-impl`・`pid-exits`・`crate-deps`・`lib-deps`・`db-contract`・`secret-impl`・`audit-ids`・`secret-scan` は終了コード 0。`ops-impl`・`pid-exits` の `TEST_ONLY_DIRS` には `third-party-host` を足した。Docker を使う試験は、取り込み後には流していない。
 
 `origin/main`（`3bd5f72a`）を取り込み、第三者役の本人の拒否条件を直した後の流し直し: `make build`・`lint`・`test`（6097 件合格・不合格 0・`#[ignore]` 278 件）・`check`・`test-hooks`（4408 件合格）・`secret-scan`・`crate-deps`・`lib-deps`・`db-contract`・`secret-impl`・`crypto-scan`・`sign-deps`・`db-deps`・`audit-ids`・`no-vendored`・`ops-impl`・`pid-exits` は終了コード 0。`make html-scan` は時間の上限（280 秒）で打ち切り、未検証。`api-diff`・`semver-checks`・Docker を使う試験は流していない。
+
+`origin/main`（`3b944f6c`。版 0.0.2）を取り込んだ後。head は `0b197e5f` と取り込みの作業中の差分（コミット前）、base は `3b944f6c`。
+
+| コマンド | 版 | 結果 |
+| --- | --- | --- |
+| `make api-diff`（`API_BASELINE_REV=3b944f6c`） | 0.0.2 | script の終了コード 1。不合格は `db-tests` だけ（`struct_missing`・`struct_pub_field_missing`・`struct_pub_field_now_doc_hidden`・署名の変化 `run_cases`・`run_all`） |
+| `cargo semver-checks --release-type minor --baseline-rev 3b944f6c`（5 crate） | 0.0.2 と 0.0.3 | `db-tests` は 100（不合格 3 件。`runner::Report` の削除、`CaseOutcome` の `id`・`failure`）。`core`・`secret`・`client`・`plugin-oidc` は 0。版を上げる前後で項目は同じ |
+| `make api-diff` | 0.0.3 | script の終了コード 3（走る検査は 4 crate とも 0 件。署名の変化は上の `run_cases`・`run_all` の 2 件で、人の確認が要る） |
+| `make lint`・`make test`（6628 件合格・不合格 0・`#[ignore]` 316 件） | 0.0.3 | 終了コード 0 |
+| `make lib-api` | 0.0.3 | 対応表に `suite` の行を足す前は 1（区分の無い項目 49 件、全部 `suite`）。足した後は 0 |
+| `make check` の内容を 4 並列で実行（16 検査）・`make secret-scan`・`make test-hooks`（4454 件合格・不合格 0） | 0.0.3 | 終了コード 0 |
+| Docker を使う試験 | — | 流していない（型の確認とビルドだけ） |
 
 ## 3/10 Plugin の契約テストの提供形（#5233）
 

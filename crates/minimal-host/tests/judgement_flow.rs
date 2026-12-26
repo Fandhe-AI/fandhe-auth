@@ -3,17 +3,20 @@
 //! 通せない範囲（満たしたと読まない）:
 //! - 本体の外部ログインの開始から完了（入口が非公開）。模擬の完了から本人への対応付けは試験の固定値。
 //! - `AuthEventSink`（`AuthEvent` を core の外で作れない）と `Clock` の trait（非公開。時刻は期限の境界だけ）。
-//! - 認証セッションの保存先の失敗の注入（`MemoryStore` に口が無い）。保存先の失敗は保留の保存先だけで確かめる。
+//! - 本体の認証の入口（crate の外に公開されていない）。セッションの保存先の失敗は、公開の契約と試験の接着部までを見る。
 
 mod flow;
+mod host_config;
 #[allow(dead_code)]
 mod support;
 
+use fandhe_auth_core::attempt_gate::AttemptDecision;
 use fandhe_auth_core::db_contract::{Rejection, StoreError};
 use fandhe_auth_core::screen_access::AccessDecision;
-use fandhe_auth_minimal_host::HostError;
+use fandhe_auth_minimal_host::{HostError, SessionOperation, SessionStoreFailure};
 use flow::{
-    FailingPending, Method, Setup, Stop, flow, pending_step, port_failure_cases, session_count,
+    FailingPending, Method, OnceGate, Setup, Stop, flow, flow_with_gate, pending_step,
+    port_failure_cases, session_count,
 };
 use support::{EXP, FAR, NOW};
 
@@ -34,6 +37,23 @@ fn lib5_flow_passes_with_all_substitutes() {
         );
         assert_eq!(session_count(&host), 0, "{method:?}");
     }
+}
+
+#[test]
+fn host26_denied_attempt_stops_at_the_invite_step() {
+    let host = Setup::normal().started();
+    let deny = OnceGate::new(AttemptDecision::Deny);
+    assert_eq!(flow_with_gate(&host, &deny, EXP), Err(Stop::Invite));
+    assert_eq!(session_count(&host), 0);
+}
+
+#[test]
+fn host26_one_admission_is_not_reused_by_a_second_attempt() {
+    let host = Setup::normal().started();
+    let gate = OnceGate::new(AttemptDecision::Allow);
+    assert!(flow_with_gate(&host, &gate, EXP).is_ok());
+    assert_eq!(flow_with_gate(&host, &gate, EXP), Err(Stop::Invite));
+    assert_eq!(session_count(&host), 0);
 }
 
 #[test]
@@ -106,6 +126,39 @@ fn lib7_storage_failure_is_not_shown_as_valid() {
             error,
         };
         assert_eq!(pending_step(&find, NOW), Err(expected), "{error:?}");
+    }
+}
+
+// LIB-7・AUDB-28: 認証セッションの保存先の失敗で流れが止まり、結果（`Trace`）を返さない。
+#[test]
+fn lib7_session_store_failure_stops_the_flow() {
+    use SessionOperation as Op;
+    let failures = [
+        (SessionStoreFailure::Retryable, StoreError::Retryable),
+        (SessionStoreFailure::Unknown, StoreError::Unknown),
+        (SessionStoreFailure::UnknownAfterCommit, StoreError::Unknown),
+    ];
+    for (failure, error) in failures {
+        // 応答だけ失う形では、書き込みは反映されている。
+        let committed = failure == SessionStoreFailure::UnknownAfterCommit;
+        for (op, expected, sessions) in [
+            (
+                Op::InsertSession,
+                Stop::Session(error),
+                usize::from(committed),
+            ),
+            (Op::AuthenticateSession, Stop::Session(error), 1),
+            (
+                Op::RevokeSession,
+                Stop::Revoke(error),
+                usize::from(!committed),
+            ),
+        ] {
+            let host = Setup::normal().started();
+            host.store().fail_session_operation(op, failure);
+            assert_eq!(flow(&host, EXP), Err(expected), "{op:?} {failure:?}");
+            assert_eq!(session_count(&host), sessions, "{op:?} {failure:?}");
+        }
     }
 }
 

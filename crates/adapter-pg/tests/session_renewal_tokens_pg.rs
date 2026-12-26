@@ -1,5 +1,6 @@
-//! 入れ替えの後の refresh と発行済みトークンの契約ケース（TASK-219 3/8。SESS-12）を PostgreSQL 参照実装に流す。
-//! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の合格にも `SESS-12` の確定にも数えない（ACPT-7）。
+//! 入れ替えの後の refresh と発行済みトークンの契約ケース（TASK-219 3/8。SESS-12）と、
+//! 失効の前後を比べる契約ケース（TASK-232 1/4・2/4・3/4。SESS-30）を PostgreSQL 参照実装に流す。
+//! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_adapter_pg::{
     PgAuthCodeStore, PgRevocationStore, PgSessionStore, PgTokenStore, install_auth_code_schema,
@@ -17,10 +18,11 @@ use fandhe_auth_db_tests::contract::{
     auth_code::{AuthCodeIssuedReadBack, IssuedCounts},
     session::SessionValueHashSource,
     token::session_renewal::session_renewal_token_cases,
+    token::session_revoked_tokens::session_revoked_token_cases,
     token::session_validity::SessionOwnedRefreshSeed,
     token::{RefreshReuseEffects, RefreshReuseReadBack},
 };
-use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_db_tests::runner::{Case, run_cases};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -269,9 +271,8 @@ impl AuthCodeIssuedReadBack for Store {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn session_renewal_token_cases_pass_on_reference_impl() {
+/// 参照実装の DB を起こして表を流し、`cases` の全件が合格することを確かめる。
+async fn run_on_reference_impl(cases: Vec<Case<Store>>, want: usize) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
@@ -292,20 +293,27 @@ async fn session_renewal_token_cases_pass_on_reference_impl() {
     install_token_schema(&pool).await.expect("token schema");
     install_auth_code_schema(&pool).await.expect("code schema");
 
-    let report = run_cases(
-        "adapter-pg",
-        || Store::new(&pool),
-        &session_renewal_token_cases(),
-    )
-    .await;
+    let report = run_cases("adapter-pg", || Store::new(&pool), &cases).await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!(
         (report.executed(), report.failed()),
-        (3, 0),
+        (want, 0),
         "{:?}",
         report.outcomes()
     );
 
     pool.close().await;
     running.stop().expect("stops");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_renewal_token_cases_pass_on_reference_impl() {
+    run_on_reference_impl(session_renewal_token_cases(), 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_revoked_token_cases_pass_on_reference_impl() {
+    run_on_reference_impl(session_revoked_token_cases(), 3).await;
 }

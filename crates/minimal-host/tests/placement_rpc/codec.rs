@@ -144,6 +144,7 @@ pub fn error_name(e: StoreError) -> Option<&'static str> {
             Rejection::AlreadyLinked => "rejected:already_linked",
             Rejection::LastLoginMethod => "rejected:last_login_method",
             Rejection::Collision => "rejected:collision",
+            Rejection::ActorNotAccepted => "rejected:actor_not_accepted",
             _ => return None,
         },
         _ => return None,
@@ -163,6 +164,7 @@ pub fn error_from(name: &str) -> Option<StoreError> {
         "rejected:already_linked" => rejected(Rejection::AlreadyLinked),
         "rejected:last_login_method" => rejected(Rejection::LastLoginMethod),
         "rejected:collision" => rejected(Rejection::Collision),
+        "rejected:actor_not_accepted" => rejected(Rejection::ActorNotAccepted),
         _ => None,
     }
 }
@@ -223,10 +225,11 @@ pub fn put_session_record(w: W, s: &SessionRecord) -> W {
         .bytes(s.principal().as_bytes())
         .bytes(&s.value_hash().expose())
         .num(s.created_at_ms())
-        .num(s.auth_time_ms())
+        .opt(s.auth_time_ms(), W::num)
         .num(s.last_active_at_ms())
         .num(s.expires_at_ms())
         .opt(s.revoked_at_ms(), W::num)
+        .opt(s.handle().map(|h| h.secret().expose()), W::text)
 }
 
 /// 公開の構築子はログイン時の形だけなので、それ以外の値は組み直せない。
@@ -234,19 +237,29 @@ pub fn get_session_record(r: &mut R) -> Option<SessionRecord> {
     let lineage = SessionLineageId::new(r.bytes()?)?;
     let principal = get_principal(r)?;
     let hash = SessionValueHash::new(r.array32()?);
-    let [created, auth, active, expires]: [i64; 4] = [r.num()?, r.num()?, r.num()?, r.num()?];
+    let created: i64 = r.num()?;
+    let auth: Option<i64> = r.opt(R::num)?;
+    let [active, expires]: [i64; 2] = [r.num()?, r.num()?];
     let revoked: Option<i64> = r.opt(R::num)?;
-    if auth != created || active != created || revoked.is_some() {
+    let handle = r.opt(R::secret)?;
+    if active != created || revoked.is_some() {
         return None;
     }
-    Some(SessionRecord::at_login(
-        lineage, principal, hash, created, expires,
-    ))
+    let construct = match auth {
+        Some(t) if t == created => SessionRecord::at_login,
+        None => SessionRecord::at_login_without_active_auth,
+        Some(_) => return None,
+    };
+    let record = construct(lineage, principal, hash, created, expires);
+    match handle {
+        Some(h) => Some(record.with_handle(SessionHandle::new(h)?)),
+        None => Some(record),
+    }
 }
 
 pub fn put_summary(w: W, s: &PrincipalSessionSummary) -> W {
     w.num(s.created_at_ms())
-        .num(s.auth_time_ms())
+        .opt(s.auth_time_ms(), W::num)
         .num(s.last_active_at_ms())
         .num(s.expires_at_ms())
         .num(s.is_current())
@@ -255,7 +268,7 @@ pub fn put_summary(w: W, s: &PrincipalSessionSummary) -> W {
 pub fn get_summary(r: &mut R) -> Option<PrincipalSessionSummary> {
     Some(PrincipalSessionSummary::new(
         r.num()?,
-        r.num()?,
+        r.opt(R::num)?,
         r.num()?,
         r.num()?,
         r.num()?,

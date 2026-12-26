@@ -14,6 +14,7 @@
 //!   [`outbound_http`]（外向き通信の口の契約・誤りの型と接続ごとの宛先の許可リスト・接続に絞った口）・[`auth_event_sink`]（イベント・監査の送出のポート）・[`signing_alg`]（署名方式
 //!   〔ES256 既定・RS256 互換〕の型と登録の指定からの選択）・[`ui_safety`]（画面が守る安全条件の型。描画そのものは持たない。LIB-1）。
 //!   検証部の設定の型は crate 内の `jws_verify` に置く（仮称・人の確認待ち。TASK-353 1/8）。
+//! - [`attempt_gate`]: 組込み先の前段の試行の制限を問う口（trait 名以外は仮称・人の確認待ち。`HOST-26`。TASK-815 1/8）。
 //! - [`db_contract`]: 認証 DB の契約 trait の置き場。core の module とする案は 2026-12-01 に利用者から委任を受けた主エージェントの案で、
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
 //! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
@@ -30,23 +31,28 @@
 //! 保留した認可要求の表示の判定は [`pending_authz_display`] に置く（仮称・人の確認待ち。`UISF-5` の本体の部分を参照。TASK-774）。
 //! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(#7173)）。
+//! 本人が passkey を削除する操作の入口は `passkey_delete` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-33`・`SESS-34`・`SESS-38`・TASK-234 1/6・4/6）。
 //! passkey の操作を始めてよいかの判定は `passkey_start` に置く（仮称・crate 内・人の確認待ち。`UISF-7` の本体の部分。TASK-774 4/8）。
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
+//! `SESS-38` の 5 操作の残りの入口は `passkey_add`・`recovery_code_reissue`・`contact_change`・`invitation_issue` に置き、共通の関門を通す（仮称・crate 内・人の確認待ち。TASK-236 4/8）。
 //! 監査の種類の列挙と `AuditStore` の上の書き手は `audit_writer` に置く（仮称・crate 内・人の確認待ち。TASK-477 2/8）。
 //! 状態の観測の型と `observe` の trait（`RVPG-62`・`AVLB-39`）は `status_observer` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-786）。
 //! インスタンスと DB の時計の差の記録は `clock_offset` に置く。閾値の判定と組込み先へ知らせる口はその子 module（名前・置き場は仮称で人の確認待ち。crate 内。`AVLB-31`・TASK-554 1/6〜3/6）。
 //! 登録済みの本人に最初の登録のモードを使わせない規則は `first_enrollment` に置く（仮称・crate 内・人の確認待ち。TASK-758 4/6。結線は TASK-782）。
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
+//! 重要な操作の再認証の鮮度の共通の関門は `reauth_gate` に置く（仮称・crate 内・人の確認待ち。`SESS-38`。TASK-236 2/8）。
 //! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。発行時の期限の既定と上限の検査（`AMTH-19`）もここに置く（TASK-767 1/8）。
 //! メール・SMS で届けるコードの生成部は `delivered_code` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-764 1/10）。
 //! 認証 Cookie の属性を組み立てる部品は `session_cookie` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-1`・TASK-214 1/8）。Cookie の読み取りと同名重複の拒否も同じ module（`SESS-4`。TASK-214 3/8）。
 //! 接続の無効化に伴う失効の入口は `connection_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-10`・TASK-754 3/6）。
 //! 本人の停止に伴う失効の入口は `principal_revocation` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-11`・TASK-754 4/6）。
+//! セッションの一覧と個別失効で対象を指す不透明な識別子の生成は `session_handle` に置く（型は `db_contract::SessionHandle`。名前・置き場は仮称で人の確認待ち。生成は crate 内。`SESS-29`・`SESS-37`・TASK-231 2/8・5/8）。
 //! 本人のセッションの一覧に出してよい値の判定は `session_list_display` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`UISF-9`・TASK-774）。
-//! 本人のログアウトの判定の入口は `session_logout` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-27`・TASK-230 1/8）。
+//! 本人のログアウト・他の全セッションの失効・1 件の失効の判定の入口は `session_logout` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-27`〜`SESS-29`・TASK-230 1/8・4/8・TASK-231 5/8）。
 //! 認証セッションの値の生成と保存用ハッシュは `session_value` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-213 2/8）。
 //! 高エントロピーの値を鍵なしの SHA-256 で保存する形は `keyless_hash` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 2/8）。
 //! 低エントロピーの値を HMAC-SHA-256 で保存する形は `low_entropy_hmac` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 3/8）。
+//! 墓標の台帳へ追記する入口は `ledger_append` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-68`・TASK-616 3/8）。
 
 #![forbid(unsafe_code)]
 
@@ -83,6 +89,7 @@ mod approval_confirmation;
 )]
 mod approval_exchange;
 pub mod approval_summary;
+pub mod attempt_gate;
 #[cfg_attr(
     not(test),
     expect(
@@ -117,6 +124,14 @@ mod clock_offset;
     )
 )]
 mod connection_revocation;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod contact_change;
 pub mod csrf_gate;
 pub mod db_contract;
 #[cfg_attr(
@@ -167,6 +182,14 @@ pub mod invitation;
     not(test),
     expect(
         dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod invitation_issue;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "crate-private until the production port and its placement are decided (TASK-347)"
     )
 )]
@@ -191,6 +214,14 @@ mod keyless_hash;
     not(test),
     expect(
         dead_code,
+        reason = "crate-private until placement and publicity are decided by a human; callers land in TASK-616 6/8"
+    )
+)]
+mod ledger_append;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "crate-private until placement (LIB-15) is decided by a human; callers land in later TASK-379 steps"
     )
 )]
@@ -204,6 +235,22 @@ mod logout_token;
 )]
 mod low_entropy_hmac;
 pub mod outbound_http;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod passkey_add;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller until the last-passkey guard exists (TASK-614)"
+    )
+)]
+mod passkey_delete;
 #[cfg_attr(
     not(test),
     expect(
@@ -245,6 +292,22 @@ mod provider_profile;
 pub(crate) mod purity_frame;
 #[cfg(test)]
 mod purity_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod reauth_gate;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod recovery_code_reissue;
 pub mod recovery_input;
 pub mod recovery_notice;
 pub mod recovery_screen;
@@ -273,6 +336,14 @@ mod session_cookie;
     not(test),
     expect(
         dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers arrive in later TASK-231 steps"
+    )
+)]
+mod session_handle;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
         reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
     )
 )]
@@ -281,7 +352,7 @@ mod session_list_display;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-230 steps"
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
     )
 )]
 mod session_logout;

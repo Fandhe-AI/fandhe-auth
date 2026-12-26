@@ -46,13 +46,15 @@ enum Mode {
     RejectedReauthWrites,
     /// 再認証が成否不明。
     Unknown,
+    /// 無い `auth_time` を作成時刻で埋める。
+    FillsAbsentAuthTime,
 }
 
 struct Row {
     hash: SessionValueHash,
     principal: Vec<u8>,
     created: i64,
-    auth: i64,
+    auth: Option<i64>,
     active: i64,
     expires: i64,
     standard: bool,
@@ -106,7 +108,10 @@ impl SessionStore for Fake {
             hash: SessionValueHash::new(r.value_hash().expose()),
             principal: r.principal().as_bytes().to_vec(),
             created: r.created_at_ms(),
-            auth: r.auth_time_ms() + shift,
+            auth: match self.mode {
+                Mode::FillsAbsentAuthTime => r.auth_time_ms().or(Some(r.created_at_ms())),
+                _ => r.auth_time_ms().map(|t| t + shift),
+            },
             active: r.last_active_at_ms(),
             expires: r.expires_at_ms(),
             standard: false,
@@ -173,7 +178,7 @@ impl SessionStore for Fake {
                     if (j != i && !all) || self.mode == Mode::ReauthNoop {
                         continue;
                     }
-                    x.auth = x.auth.max(at);
+                    x.auth = x.auth.max(Some(at));
                     match self.mode {
                         Mode::ReauthMovesCreated => x.created = at,
                         Mode::ReauthExtendsExpiry => x.expires += 1,
@@ -187,7 +192,7 @@ impl SessionStore for Fake {
                 if let Some(i) = found
                     && self.mode == Mode::RejectedReauthWrites
                 {
-                    rows[i].auth = at;
+                    rows[i].auth = Some(at);
                 }
                 Err(StoreError::Rejected(Rejection::Expired))
             }
@@ -226,10 +231,19 @@ impl SessionStore for Fake {
     }
     fn session_authentication(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        let found = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|x| id_of(&x.hash) == id.expose() && now_ms < x.expires)
+            .map(|x| {
+                SessionAuthentication::new(x.auth, x.standard.then_some(SessionScope::Standard))
+            });
+        ready(Ok(found))
     }
     fn assign_session_scope(
         &self,
@@ -256,7 +270,7 @@ fn run(mode: Mode) -> TableRun {
 
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &TableRun) -> Vec<usize> {
-    assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -277,22 +291,22 @@ fn differing_login_auth_time_is_detected() {
 
 #[test]
 fn reauth_that_changes_nothing_is_detected() {
-    assert_eq!(failed_at(&run(Mode::ReauthNoop)), vec![0, 1]);
+    assert_eq!(failed_at(&run(Mode::ReauthNoop)), vec![0, 1, 2]);
 }
 
 #[test]
 fn reauth_moving_the_created_time_is_detected() {
-    assert_eq!(failed_at(&run(Mode::ReauthMovesCreated)), vec![0, 1]);
+    assert_eq!(failed_at(&run(Mode::ReauthMovesCreated)), vec![0, 1, 2]);
 }
 
 #[test]
 fn reauth_extending_the_expiry_is_detected() {
-    assert_eq!(failed_at(&run(Mode::ReauthExtendsExpiry)), vec![0, 1]);
+    assert_eq!(failed_at(&run(Mode::ReauthExtendsExpiry)), vec![0, 1, 2]);
 }
 
 #[test]
 fn reauth_moving_the_last_activity_is_detected() {
-    assert_eq!(failed_at(&run(Mode::ReauthMovesLastActive)), vec![0, 1]);
+    assert_eq!(failed_at(&run(Mode::ReauthMovesLastActive)), vec![0, 1, 2]);
 }
 
 #[test]
@@ -306,8 +320,13 @@ fn rejected_reauth_that_writes_is_detected() {
 }
 
 #[test]
+fn filling_an_absent_auth_time_is_detected() {
+    assert_eq!(failed_at(&run(Mode::FillsAbsentAuthTime)), vec![2]);
+}
+
+#[test]
 fn indeterminate_reauth_is_a_failure() {
-    assert_eq!(failed_at(&run(Mode::Unknown)), vec![0, 1]);
+    assert_eq!(failed_at(&run(Mode::Unknown)), vec![0, 1, 2]);
 }
 
 /// 提示値・ハッシュ・セッション ID はどれも長い 16 進なので、理由に 16 桁以上の 16 進が無いことで確かめる。

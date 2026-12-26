@@ -1,0 +1,391 @@
+//! 個別失効のケース（`own_session_revocation_cases`）を、試験専用の偽の実装で確かめる（TASK-231 5/8。SESS-29・LIFE-29）。
+//! 陰性対照は、本人を見ない・操作中のセッションを見ない・識別子を捨てる・重複を受ける・未対応の実装。
+//! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
+
+use fandhe_auth_core::db_contract::{
+    AgentRegistrationRevocation, AuthenticatedSession, CredentialRevocation, LeasedOutboxNotice,
+    OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked, PresentedSession,
+    PrincipalId, PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation,
+    Recorded, Rejection, RevocationStore, SessionAuthentication, SessionId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
+    StoreError,
+};
+use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
+use fandhe_auth_secret::SecretString;
+use std::future::{Future, ready};
+use std::hash::{DefaultHasher, Hasher};
+use std::num::NonZeroU32;
+use std::sync::Mutex;
+use std::task::{Context, Poll, Waker};
+
+/// 偽の実装の future はすぐに終わるので、上限つきで回して無限待ちにしない。
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let mut cx = Context::from_waker(Waker::noop());
+    for _ in 0..1_000 {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+    panic!("future did not finish");
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Correct,
+    IgnoresOwner,
+    IgnoresCurrent,
+    DropsHandle,
+    AcceptsDuplicateHandle,
+    Unsupported,
+}
+
+struct Row {
+    hash: SessionValueHash,
+    principal: Vec<u8>,
+    expires: i64,
+    revoked: bool,
+    scope: Option<SessionScope>,
+    handle: Option<SecretString>,
+}
+
+struct Fake {
+    mode: Mode,
+    rows: Mutex<Vec<Row>>,
+}
+
+/// 試験専用のハッシュの代わりで、暗号用ではない。
+fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
+    let mut out = [0u8; 32];
+    for (salt, chunk) in (0u8..).zip(out.chunks_mut(8)) {
+        let mut h = DefaultHasher::new();
+        h.write_u8(salt);
+        h.write(presented.secret().expose().as_bytes());
+        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    SessionValueHash::new(out)
+}
+
+/// 行の `SessionId`（偽の実装の中の対応づけ）。
+fn id_of(hash: &SessionValueHash) -> String {
+    hash.expose().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unknown<T: Send>() -> impl Future<Output = Result<T, StoreError>> + Send {
+    ready(Err(StoreError::Unknown))
+}
+
+fn same(stored: Option<&SecretString>, text: &str) -> bool {
+    stored.is_some_and(|h| h.expose() == text)
+}
+
+fn refused() -> StoreError {
+    StoreError::Rejected(Rejection::AlreadyConsumed)
+}
+
+impl Fake {
+    /// 識別子の重複を見て行を足す。
+    fn add(&self, rows: &mut Vec<Row>, r: &SessionRecord) -> Result<(), StoreError> {
+        let handle = r
+            .handle()
+            .filter(|_| self.mode != Mode::DropsHandle)
+            .map(|h| SecretString::new(h.secret().expose().to_owned()));
+        let duplicate = handle
+            .as_ref()
+            .is_some_and(|h| rows.iter().any(|x| same(x.handle.as_ref(), h.expose())));
+        if duplicate && self.mode != Mode::AcceptsDuplicateHandle {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        rows.push(Row {
+            hash: SessionValueHash::new(r.value_hash().expose()),
+            principal: r.principal().as_bytes().to_vec(),
+            expires: r.expires_at_ms(),
+            revoked: false,
+            scope: None,
+            handle,
+        });
+        Ok(())
+    }
+
+    fn revoke_own(&self, change: &OwnSessionRevocation) -> Result<OwnSessionRevoked, StoreError> {
+        if self.mode == Mode::Unsupported {
+            return Err(StoreError::Unknown);
+        }
+        let at = change.at_ms();
+        let principal = change.principal().as_bytes();
+        let current = change.current().expose();
+        let mut rows = self.rows.lock().unwrap();
+        let holds = rows.iter().any(|x| {
+            id_of(&x.hash) == current
+                && x.principal == principal
+                && !x.revoked
+                && at < x.expires
+                && x.scope == Some(SessionScope::Standard)
+        });
+        if !holds && self.mode != Mode::IgnoresCurrent {
+            return Err(refused());
+        }
+        let target = rows
+            .iter_mut()
+            .find(|x| {
+                (x.principal == principal || self.mode == Mode::IgnoresOwner)
+                    && !x.revoked
+                    && same(x.handle.as_ref(), change.handle().secret().expose())
+            })
+            .ok_or_else(refused)?;
+        target.revoked = true;
+        Ok(if id_of(&target.hash) == current {
+            OwnSessionRevoked::Current
+        } else {
+            OwnSessionRevoked::Other
+        })
+    }
+}
+
+impl SessionValueHashSource for Fake {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        fake_hash(presented)
+    }
+}
+
+impl SessionStore for Fake {
+    fn insert_session(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (r, _) = record.into_parts();
+        ready(self.add(&mut self.rows.lock().unwrap(), &r))
+    }
+
+    fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let old = fake_hash(presented).expose();
+        let (r, _) = record.into_parts();
+        let mut rows = self.rows.lock().unwrap();
+        let added = self.add(&mut rows, &r);
+        if added.is_ok() {
+            for x in rows.iter_mut().filter(|x| x.hash.expose() == old) {
+                x.revoked = true;
+            }
+        }
+        ready(added)
+    }
+
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let old = fake_hash(presented).expose();
+        let (change, _) = renewal.into_parts();
+        let mut rows = self.rows.lock().unwrap();
+        let out = match rows
+            .iter_mut()
+            .find(|x| x.hash.expose() == old && !x.revoked)
+        {
+            Some(x) => {
+                x.hash = SessionValueHash::new(change.value_hash().expose());
+                Ok(())
+            }
+            None => Err(StoreError::Rejected(Rejection::Expired)),
+        };
+        ready(out)
+    }
+
+    fn authenticate_session(
+        &self,
+        presented: &PresentedSession,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+        let want = fake_hash(presented).expose();
+        let found = self
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|x| x.hash.expose() == want && !x.revoked && now_ms < x.expires)
+            .and_then(|x| {
+                Some(AuthenticatedSession::new(
+                    SessionId::new(id_of(&x.hash))?,
+                    PrincipalId::new(x.principal.clone())?,
+                ))
+            });
+        ready(Ok(found))
+    }
+
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (a, _) = assignment.into_parts();
+        for x in self.rows.lock().unwrap().iter_mut() {
+            if id_of(&x.hash) == a.id().expose() {
+                x.scope = Some(a.scope());
+            }
+        }
+        ready(Ok(()))
+    }
+
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (change, _) = revocation.into_parts();
+        for x in self.rows.lock().unwrap().iter_mut() {
+            if id_of(&x.hash) == change.id().expose() {
+                x.revoked = true;
+            }
+        }
+        ready(Ok(()))
+    }
+
+    fn touch_session(
+        &self,
+        _: &SessionId,
+        _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        unknown()
+    }
+    fn revoke_sessions_by_connection(
+        &self,
+        _: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        unknown()
+    }
+    fn record_session_reauthentication(
+        &self,
+        _: Recorded<SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        unknown()
+    }
+    fn session_authentication(
+        &self,
+        _: &SessionId,
+        _: i64,
+    ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+        unknown()
+    }
+    fn list_principal_sessions(
+        &self,
+        _: &PrincipalId,
+        _: Option<&SessionId>,
+        _: i64,
+    ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+        unknown()
+    }
+}
+
+impl RevocationStore for Fake {
+    fn revoke_own_session_with_notice(
+        &self,
+        revocation: Recorded<OwnSessionRevocation>,
+    ) -> impl Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
+        let (change, _) = revocation.into_parts();
+        ready(self.revoke_own(&change))
+    }
+
+    fn lease_outbox_notice(
+        &self,
+        _: &OutboxSenderId,
+        _: i64,
+        _: NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        unknown()
+    }
+    fn complete_outbox_notice(
+        &self,
+        _: &OutboxEntryId,
+        _: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        unknown()
+    }
+    fn revoke_session_with_notice(
+        &self,
+        _: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        unknown()
+    }
+    fn revoke_principal_with_notice(
+        &self,
+        _: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        unknown()
+    }
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        _: Recorded<PrincipalSessionsRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        unknown()
+    }
+    fn revoke_credential_with_notice(
+        &self,
+        _: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        unknown()
+    }
+    fn revoke_agent_registration_with_notice(
+        &self,
+        _: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        unknown()
+    }
+}
+
+fn run(mode: Mode) -> TableRun {
+    block_on(run_cases(
+        "fake",
+        || Fake {
+            mode,
+            rows: Mutex::default(),
+        },
+        &contract::session::own_session_revocation_cases(),
+    ))
+}
+
+/// 不合格になったケースの位置（表の順）。
+fn failed_at(mode: Mode) -> Vec<usize> {
+    let r = run(mode);
+    assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
+    r.outcomes()
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.failure().is_some())
+        .map(|(i, _)| i)
+        .collect()
+}
+
+#[test]
+fn correct_store_passes_all_cases() {
+    assert_eq!(failed_at(Mode::Correct), Vec::<usize>::new());
+}
+
+#[test]
+fn ignoring_the_owner_is_detected() {
+    assert_eq!(failed_at(Mode::IgnoresOwner), vec![3]);
+}
+
+#[test]
+fn ignoring_the_current_session_is_detected() {
+    assert_eq!(failed_at(Mode::IgnoresCurrent), vec![4, 5]);
+}
+
+#[test]
+fn dropping_the_handle_is_detected() {
+    assert_eq!(failed_at(Mode::DropsHandle), vec![0, 1, 2, 4]);
+}
+
+#[test]
+fn accepting_a_duplicate_handle_is_detected() {
+    assert_eq!(failed_at(Mode::AcceptsDuplicateHandle), vec![1, 2]);
+}
+
+#[test]
+fn an_unsupported_store_fails() {
+    assert_eq!(failed_at(Mode::Unsupported), vec![0, 2, 3, 4, 5]);
+}

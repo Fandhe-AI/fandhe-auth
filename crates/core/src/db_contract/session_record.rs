@@ -8,7 +8,7 @@ use std::fmt;
 
 use fandhe_auth_secret::SecretString;
 
-use super::PrincipalId;
+use super::{PrincipalId, SessionHandle};
 
 /// セッションの系譜 ID（不透明なバイト列。仮称）。
 ///
@@ -75,7 +75,7 @@ impl fmt::Debug for SessionValueHash {
 
 /// 認証セッションの行（仮称 `SessionRecord`。SESS-13）。
 ///
-/// 系譜 ID・本人 ID・値のハッシュ・4 つの時刻（作成・`auth_time`・最後の操作・絶対期限）・失効の時刻を持つ。
+/// 系譜 ID・本人 ID・値のハッシュ・4 つの時刻（作成・`auth_time`〔無い場合がある〕・最後の操作・絶対期限）・失効の時刻・識別子（任意）を持つ。
 /// 時刻は UTC ミリ秒で、呼び出し側が渡す（AUDB-16）。欄は private で、期限などの不変条件は足さない（判定は操作の側）。
 /// `Debug` は固定の文字列で、`Clone`・`PartialEq` は無い。
 pub struct SessionRecord {
@@ -83,14 +83,17 @@ pub struct SessionRecord {
     principal: PrincipalId,
     value_hash: SessionValueHash,
     created_at_ms: i64,
-    auth_time_ms: i64,
+    auth_time_ms: Option<i64>,
     last_active_at_ms: i64,
     expires_at_ms: i64,
     revoked_at_ms: Option<i64>,
+    handle: Option<SessionHandle>,
 }
 
 impl SessionRecord {
     /// ログイン直後の行。`auth_time`・最後の操作は作成時刻と同じで、失効はなし（SESS-13）。
+    ///
+    /// passkey の UV を伴う認証の直後だけに使う。無い確立（外部ログインだけなど）は [`Self::at_login_without_active_auth`]。
     pub fn at_login(
         lineage: SessionLineageId,
         principal: PrincipalId,
@@ -103,10 +106,34 @@ impl SessionRecord {
             principal,
             value_hash,
             created_at_ms,
-            auth_time_ms: created_at_ms,
+            auth_time_ms: Some(created_at_ms),
             last_active_at_ms: created_at_ms,
             expires_at_ms,
             revoked_at_ms: None,
+            handle: None,
+        }
+    }
+
+    /// 一覧と個別失効で行を指す識別子を付ける（`SESS-29`・`SESS-37`）。
+    #[must_use]
+    pub fn with_handle(mut self, handle: SessionHandle) -> Self {
+        self.handle = Some(handle);
+        self
+    }
+
+    /// passkey の UV を伴う認証が無いまま確立した直後の行（仮称。外部ログインだけなど。IDLK-17・IDLK-24）。
+    ///
+    /// `auth_time` は無く、ほかは [`Self::at_login`] と同じ。保存先は作成時刻などで埋めない。
+    pub fn at_login_without_active_auth(
+        lineage: SessionLineageId,
+        principal: PrincipalId,
+        value_hash: SessionValueHash,
+        created_at_ms: i64,
+        expires_at_ms: i64,
+    ) -> Self {
+        Self {
+            auth_time_ms: None,
+            ..Self::at_login(lineage, principal, value_hash, created_at_ms, expires_at_ms)
         }
     }
 
@@ -130,8 +157,8 @@ impl SessionRecord {
         self.created_at_ms
     }
 
-    /// 本人が最後に認証した時刻（UTC ミリ秒）。
-    pub fn auth_time_ms(&self) -> i64 {
+    /// 本人が最後に認証した時刻（UTC ミリ秒）。能動的な認証が無ければ `None`。
+    pub fn auth_time_ms(&self) -> Option<i64> {
         self.auth_time_ms
     }
 
@@ -149,6 +176,11 @@ impl SessionRecord {
     /// 失効の時刻。失効していなければ `None`。
     pub fn revoked_at_ms(&self) -> Option<i64> {
         self.revoked_at_ms
+    }
+
+    /// 行を指す識別子。`None` の行は個別失効の対象にならない（`SESS-29`）。
+    pub fn handle(&self) -> Option<&SessionHandle> {
+        self.handle.as_ref()
     }
 }
 
@@ -178,6 +210,7 @@ pub(crate) enum SessionRecordColumn {
     LastActiveAt,
     ExpiresAt,
     RevokedAt,
+    Handle,
 }
 
 #[cfg_attr(
@@ -189,7 +222,7 @@ pub(crate) enum SessionRecordColumn {
 )]
 impl SessionRecordColumn {
     /// 全ての列（行の定義順）。
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::LineageId,
         Self::PrincipalId,
         Self::ValueHash,
@@ -198,6 +231,7 @@ impl SessionRecordColumn {
         Self::LastActiveAt,
         Self::ExpiresAt,
         Self::RevokedAt,
+        Self::Handle,
     ];
 
     /// 論理名。
@@ -211,6 +245,7 @@ impl SessionRecordColumn {
             Self::LastActiveAt => "last_active_at",
             Self::ExpiresAt => "expires_at",
             Self::RevokedAt => "revoked_at",
+            Self::Handle => "handle",
         }
     }
 }
@@ -232,6 +267,7 @@ mod tests {
             "last_active_at",
             "expires_at",
             "revoked_at",
+            "handle",
         ];
         let got: Vec<&str> = SessionRecordColumn::ALL.iter().map(|c| c.name()).collect();
         assert_eq!(got, expected);
@@ -242,6 +278,6 @@ mod tests {
         let mut names: Vec<&str> = SessionRecordColumn::ALL.iter().map(|c| c.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 8);
+        assert_eq!(names.len(), 9);
     }
 }

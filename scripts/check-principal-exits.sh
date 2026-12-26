@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 内部の本人 ID と保存した sub・sid が、公開 API・ログ・イベント・エラーから出ないことを走査する（TASK-791・CLM-42。関連 CLM-5・AAUD-42）。
-# 規則: P0 番兵（欠けは 2）/ P1・P2・P3・S1 公開 API の戻り値・欄 / L1 ログ / D1 値の型の書式 / V1 イベント / E1 エラー / X1〜X5 参考。
-# 契約の本文（規則・境界・限界）: docs/rules/makefile/pid-exits-contract.md。呼び出し元: make pid-exits。
+# 規則: P0 番兵（欠けは 2）/ P1・P2・P3・S1 公開 API の戻り値・欄 / P4・S2 包む型の表示・書き出し / L1 ログ / D1 値の型の書式 / V1 イベント / E1 エラー / X1〜X5 参考。
+# 契約の本文（規則・境界・限界）: docs/rules/makefile/pid-exits-contract.md。呼び出し元: make pid-exits と scripts/check.sh（make check）。
 # 規則 ID・名前・境界は〔提案〕（決めるのは人。ACPT-7）。引数・環境変数・除外の口は作らない（DPOL-30〜32）。
 # 型の名前による発見的な走査で、人のレビュー（TASK-83）の代わりにならず、CLM-42・AAUD-42 を確定にしない。
 # 出力は規則 ID・相対パス:行・識別子・件数だけ（ソースの行の中身・絶対パスは出さない）。毎回、先に自己試験を流す。
@@ -46,6 +46,12 @@ TEST_DIRS = ("tests/", "benches/", "examples/")
 OPEN, CLOSE = "([{", ")]}"
 # 保存した値そのものの型（書式で外へ出ないことを D1 で見る）。
 STORED = ("PairwiseSub", "PairwiseSid")
+# 表示・書き出し・中身の借用と取り出しの trait と derive（P4・S2）。型引数や Target は問わない。From・Into は行き先も見る。
+OUT_TRAITS = {"Display", "LowerHex", "UpperHex", "Octal", "Binary", "LowerExp", "UpperExp", "Pointer", "ToString", "Serialize",
+              "Deref", "DerefMut", "AsRef", "AsMut", "Borrow", "BorrowMut"}
+OUT_DERIVES = {"Display", "LowerHex", "UpperHex", "Octal", "Binary", "LowerExp", "UpperExp", "Pointer", "Serialize", "Error",
+                "Deref", "DerefMut", "AsRef", "AsMut", "Into", "TryInto"}
+FROMS, INTOS = {"From", "TryFrom"}, {"Into", "TryInto"}
 LOG_MACROS = {"print", "println", "eprint", "eprintln", "dbg", "trace", "debug", "info", "warn", "error", "event",
               "log", "span"}
 MSG_MACROS = {"panic", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "debug_assert_ne",
@@ -195,11 +201,11 @@ def generics(t, j, name, out):
     return e + 1
 
 
-def fields(t, i, end, named):
-    """欄の並びを [(可視性, 名前, 型の識別子, 行)] にする。"""
+def fields(t, i, end, named, sink, prefix=""):
+    """欄の並びを [(可視性, 名前, 型の識別子, 行)] にする。欄の属性は sink に (行, 名前, 中身) で足す。"""
     out = []
     for a, b in split_commas(t, i, end):
-        _, a = attrs(t, a, b)
+        atts, a = attrs(t, a, b)
         vis, a = visibility(t, a)
         if a >= b:
             raise Insp("field-form")
@@ -208,23 +214,25 @@ def fields(t, i, end, named):
             if not (isid(t, a) and isp(t, a + 1, ":")):
                 raise Insp("field-form")
             name, a = t[a][1], a + 2
+        sink.extend((line, prefix + name, vals) for vals in atts)
         out.append((vis, name, ids(t, a, b), line))
     return out
 
 
-def variants(t, i, end):
+def variants(t, i, end, sink):
     out = []
     for a, b in split_commas(t, i, end):
-        _, a = attrs(t, a, b)
+        atts, a = attrs(t, a, b)
         if a == b:
             continue
         if not isid(t, a):
             raise Insp("variant-form")
         name, line = t[a][1], t[a][2]
+        sink.extend((line, name, vals) for vals in atts)
         if isp(t, a + 1, "("):
-            fs = fields(t, a + 2, close(t, a + 1), False)
+            fs = fields(t, a + 2, close(t, a + 1), False, sink, name + ".")
         elif isp(t, a + 1, "{"):
-            fs = fields(t, a + 2, close(t, a + 1), True)
+            fs = fields(t, a + 2, close(t, a + 1), True, sink, name + ".")
         else:
             fs = []
         out.append(("pub", name, [x for f in fs for x in f[2]], line))
@@ -302,25 +310,27 @@ def walk(t, i, end, ctx, out):
                 raise Insp("type-form")
             name, j = t[i + 1][1], i + 2
             j = generics(t, j, name, out)
-            fs = []
+            fs, field_attrs = [], []
             if isid(t, j, "where"):
                 j = until(t, j + 1, end, "{;")
             if isp(t, j, "("):
                 if word != "struct":
                     raise Insp("type-form")
                 pend = close(t, j)
-                fs = fields(t, j + 1, pend, False)
+                fs = fields(t, j + 1, pend, False, field_attrs)
                 j = until(t, pend + 1, end, ";")
                 i = j + 1
             elif isp(t, j, "{"):
                 bend = close(t, j)
-                fs = variants(t, j + 1, bend) if word == "enum" else fields(t, j + 1, bend, True)
+                fs = (variants(t, j + 1, bend, field_attrs) if word == "enum"
+                      else fields(t, j + 1, bend, True, field_attrs))
                 i = bend + 1
             elif not isp(t, j, ";"):
                 raise Insp("type-form")
             else:
                 i = j + 1
-            out["types"].append(dict(line=line, kind=word, name=name, vis=vis, fields=fs, attrs=atts))
+            out["types"].append(dict(line=line, kind=word, name=name, vis=vis, fields=fs, attrs=atts,
+                                      field_attrs=field_attrs))
         elif word == "trait" or (word == "auto" and isid(t, i + 1, "trait")):
             i += 1 if word == "auto" else 0
             name = t[i + 1][1]
@@ -620,11 +630,63 @@ def debug_self(t, impls, scopes):
     return out
 
 
+def every_definition(t, impls):
+    """`fn` の本体や `const` の式の中の型・型の別名・`use` を拾う（型の集合と P4・S2 に効く。直下と `mod` の中は `walk` が読む）。
+    マクロの中は見ない。`impl`・`trait` の直下の `type` は関連型なので別名にしない。"""
+    out = dict(fns=[], types=[], aliases=[], values=[], traits=[], impls=[], defaults=[])
+    ctx = dict(kind="mod", pubtrait=False, self_ids=None, self_name=None, trait=None)
+    assoc = {r["start"] for r in impls}
+    assoc.update(until(t, i + 2, len(t), "{") for i in range(len(t)) if isid(t, i, "trait") and isid(t, i + 1))
+    stack, block, start, skip, n = [], 0, None, 0, len(t)
+    for i in range(n):
+        if i < skip:
+            continue
+        kind, word = t[i][0], t[i][1]
+        if kind == "p":
+            if word == "#" and (isp(t, i + 1, "[") or isp(t, i + 1, "!")):
+                skip = judge.attr_end(t, i)[0]
+                start = i if start is None else start
+                continue
+            if word == "{":
+                is_mod = isid(t, i - 2, "mod")
+                stack.append((i, is_mod))
+                block += not is_mod
+            elif word == "}" and stack:
+                block -= not stack.pop()[1]
+        elif kind == "id":
+            if word == "pub":
+                skip = visibility(t, i)[1]
+                start = i if start is None else start
+                continue
+            if isp(t, i + 1, "!") and word not in ("return", "if", "while", "match", "in", "else", "break"):
+                j = i + 3 if isid(t, i + 2) else i + 2
+                if j < n and t[j][0] == "p" and t[j][1] in OPEN:
+                    skip, start = close(t, j) + 1, None
+                    continue
+            if block and word in ("struct", "enum", "union", "type", "use") and len(t[i]) == 3:
+                at = i if start is None else start
+                if word in ("struct", "enum") or (word == "union" and isid(t, i + 1)
+                                                  and (isp(t, i + 2, "{") or isp(t, i + 2, "<")
+                                                        or isid(t, i + 2, "where"))):
+                    end = until(t, i + 2, n, "{;")
+                    walk(t, at, close(t, end) + 1 if isp(t, end, "{") else end + 1, ctx, out)
+                elif word == "type" and isid(t, i + 1) and stack[-1][0] not in assoc:
+                    walk(t, at, until(t, i + 2, n, ";") + 1, ctx, out)
+                elif word == "use" and not isp(t, i + 1, "<"):
+                    walk(t, at, judge.parse_use(t, i + 1)[1], ctx, out)
+        start = None
+    return out
+
+
 def parse_file(toks):
     out = dict(fns=[], types=[], aliases=[], values=[], traits=[], impls=[], defaults=[])
     walk(toks, 0, len(toks), dict(kind="mod", pubtrait=False, self_ids=None, self_name=None, trait=None), out)
     out["impls"] = impl_headers(toks)
     impls = item_impls(toks)
+    every = every_definition(toks, impls)
+    out["every_types"] = every["types"]
+    out["aliases"] += every["aliases"]
+    out["defaults"] += every["defaults"]
     out["scopes"] = fn_scopes(toks, impls)
     out["macros"] = macro_calls(toks, out["scopes"])
     out["log_aliases"] = log_aliases(toks)
@@ -640,7 +702,8 @@ def closure(seeds, parsed):
     while True:
         add = set()
         for items in parsed.values():
-            add.update(d["name"] for d in items["types"] if any(found.intersection(f[2]) for f in d["fields"]))
+            add.update(d["name"] for d in items["types"] + items["every_types"]
+                        if any(found.intersection(f[2]) for f in d["fields"]))
             add.update(n for n, target in items["aliases"] + items["defaults"] if found.intersection(target))
         if add <= found:
             return found
@@ -790,6 +853,72 @@ def judge_values(parsed, aliases):
             name = first(self_ids, aliases.union(VALUE_SEEDS))
             if name:
                 viol.append("D1 %s:%d debug-reads-self %s" % (rel, line, name))
+    return viol
+
+
+def renamed(parsed, names):
+    """names に、別名（`use … as x`・型の別名）を増えなくなるまで足す。"""
+    found = set(names)
+    while True:
+        add = {n for items in parsed.values() for n, target in items["aliases"] if target and target[-1] in found}
+        if add <= found:
+            return found
+        found |= add
+
+
+def surely_holding(parsed, seeds, seed_file):
+    """同じ名前の定義（型と別名。本体の中も）が全部、起点かこの集合の名前を持つ名前。`From`・`Into` の除外はこれだけに掛ける。"""
+    defs = {}
+    for rel, items in parsed.items():
+        for d in items["types"]:
+            ids = None if rel == seed_file and d["name"] in seeds else {x for f in d["fields"] for x in f[2]}
+            defs.setdefault(d["name"], []).append(ids)
+        for d in items["every_types"]:
+            defs.setdefault(d["name"], []).append({x for f in d["fields"] for x in f[2]})
+        for name, target in items["aliases"]:
+            defs.setdefault(name, []).append(set(target))
+    sure = set()
+    while True:
+        add = {n for n, found in defs.items() if all(x is None or x & sure for x in found)}
+        if add <= sure:
+            return sure
+        sure |= add
+
+
+def judge_wrappers(parsed, rule, types, own_impls, own_derives, own_sources, sure):
+    """P4・S2。包む型が表示・書き出し・取り出しのできる形。own_* は別の規則（P3・D1）が見る型で、二重に数えない。"""
+    viol = []
+    traits, derives = renamed(parsed, OUT_TRAITS), renamed(parsed, OUT_DERIVES)
+    froms, intos = renamed(parsed, FROMS), renamed(parsed, INTOS)
+    impl_types, def_types, sources = types - own_impls, types - own_derives, types - own_sources
+    for rel, items in sorted(parsed.items()):
+        for k, d in enumerate(items["types"] + items["every_types"]):
+            if d["name"] not in types:
+                continue
+            where = "%s %s:%d" % (rule, rel, d["line"])
+            # P3・D1 は本体の中の型を見ないので、除外は直下の型だけに掛ける。
+            derived = k >= len(items["types"]) or d["name"] in def_types
+            for vals in d["attrs"]:
+                if derived and "derive" in vals:
+                    viol.extend("%s derive %s for %s" % (where, x, d["name"])
+                                for x in vals[vals.index("derive") + 1:] if x in derives)
+            for line, label, vals in d["field_attrs"]:
+                if "serde" in vals and any(x in ("with", "serialize_with") and vals[k + 1:k + 2] == ["="]
+                                            for k, x in enumerate(vals)):
+                    viol.append("%s %s:%d serde-with %s.%s" % (rule, rel, line, d["name"], label))
+        for trait, self_ids, line, trait_name in items["impls"]:
+            where = "%s %s:%d" % (rule, rel, line)
+            name = first(self_ids, impl_types)
+            args = trait[trait.index(trait_name) + 1:] if trait_name in trait else trait
+            if name and trait_name in traits:
+                viol.append("%s impl %s for %s" % (where, trait_name, name))
+            elif name and trait_name in intos and not first(args, sure):
+                viol.append("%s impl %s for %s" % (where, trait_name, name))
+            elif trait_name in froms:
+                # 元の側を除くのは、P3 が実際に当てる綴り（`From`・`TryFrom`）のときだけ。
+                hit = first(args, sources if any(x in FROMS for x in trait) else types)
+                if hit and not first(self_ids, sure):
+                    viol.append("%s impl %s<%s>" % (where, trait_name, hit))
     return viol
 
 
@@ -948,7 +1077,14 @@ def scan_tree(members, texts, prod_dirs, test_dirs):
     types = res["pid"] | res["val"] | roots
     methods = value_methods(parsed, roots)
     logs, res["x4"] = judge_logs(parsed, types, methods)
-    for found in (logs, judge_values(parsed, aliases), judge_events(parsed, types), judge_errors(parsed, types)):
+    # `PrincipalId`（と直接の別名）は P3、M の起点は D1 が見る。D1 が derive を見ない Obtained の 2 型は S2 が見る。
+    # `From<起点> for String` は self が起点でないので D1 に当たらない。元の側は起点も S2 が見る。
+    wrappers = (judge_wrappers(parsed, "P4", res["pid"], aliases, {PID}, aliases,
+                                surely_holding(parsed, {PID}, PID_FILE))
+                + judge_wrappers(parsed, "S2", res["val"], set(VALUE_SEEDS), set(STORED), set(),
+                                  surely_holding(parsed, set(VALUE_SEEDS), VALUE_FILE)))
+    for found in (wrappers, logs, judge_values(parsed, aliases), judge_events(parsed, types),
+                  judge_errors(parsed, types)):
         res["viol"].extend(found)
     res["x5"] = count_messages(parsed, roots, methods)
     if tests:
@@ -1103,6 +1239,7 @@ def selftest():
         ("path-no-bang", dict(other="a::b {}")),
         ("lib-path", dict(extra={"crates/core/Cargo.toml": MF + "[lib]\npath = \"src/lib.rs\"\n"})),
         ("binary-target", dict(extra={"crates/core/src/main.rs": ""})),
+        ("bin-target", dict(extra={"crates/core/Cargo.toml": MF + "[[bin]]\nname = \"b\"\npath = \"src/lib.rs\"\n"})),
         ("not-a-workspace-member", dict(extra={"crates/web/Cargo.toml": MF})),
         ("outside-members", dict(extra={"crates/web/src/lib.rs": ""})),
         ("sentinel-event", dict(event=GOOD_EVENT.replace("enum AuthEvent {", "enum Other {"))),
@@ -1111,6 +1248,7 @@ def selftest():
         if rules(**kw) != ["insp"]:
             bad.append("cannot-inspect " + name)
     bad.extend(selftest_exits(rules))
+    bad.extend(selftest_wrappers(rules, tree))
     if tree(other='fn f() { println!("x"); }')["x4"] != 1:
         bad.append("reference x4")
     named = ('fn f(p: &PrincipalId) -> Result<(), E> { Err(E::new(p)) }\n'
@@ -1218,11 +1356,172 @@ def selftest_exits(rules):
         "error-ok-side": "fn f() -> Result<ObtainedSub, StoreError> { g() }",
         "sink-audit": "struct AuditEvent2 { p: PrincipalId }\ntrait Ledger { fn append(&self, e: AuditEvent2); }",
         "debug-fixed": "struct H(u8);\nimpl fmt::Debug for H { fn fmt(&self) -> u8 { self.0 } }",
-        # 本人 ID を包む型の書式・直列化の実装は、この走査ではまだ見ない（#7845 で足す）。
-        "wrapper-display": wrap + "impl fmt::Display for W { fn fmt(&self) -> u8 { self.p.as_bytes()[0] } }",
     }.items():
         if rules(other=src) != []:
             bad.append("negative " + name)
+    return bad
+
+
+def selftest_wrappers(rules, tree):
+    """P4・S2 の陽性・陰性対照。"""
+    bad = []
+    wrap = "pub(crate) struct W { p: PrincipalId }\n"
+    held = "pub(crate) struct W { s: PairwiseSub }\n"
+    field = "pub(crate) struct W { p: PrincipalId, %s n: u8 }"
+    pid = {
+        "display": wrap + "impl fmt::Display for W { fn fmt(&self) -> u8 { self.p.as_bytes()[0] } }",
+        "serialize": wrap + "impl serde::Serialize for W {}",
+        "lower-hex": wrap + "impl fmt::LowerHex for W {}",
+        "to-string": wrap + "impl ToString for W {}",
+        "as-ref": wrap + "impl<'a> AsRef<[u8]> for &'a W {}",
+        "borrow": wrap + "impl Borrow<[u8]> for W {}",
+        "deref": wrap + "impl Deref for W { type Target = [u8]; }",
+        "into": wrap + "impl Into<Vec<u8>> for W {}",
+        "try-into": wrap + "impl TryInto<String> for W {}",
+        "from": wrap + "impl From<W> for Vec<u8> {}",
+        "from-ref": wrap + "impl<'a> From<&'a W> for String {}",
+        "try-from": wrap + "impl TryFrom<W> for String {}",
+        "twice": wrap + "struct V(W);\nimpl Display for V {}",
+        "nested": wrap + "fn f() { impl Display for W {} }",
+        "use-as": wrap + "use std::fmt::Display as Show;\nimpl Show for W {}",
+        "derive": "#[derive(Clone, serde::Serialize)]\npub(crate) struct W { p: PrincipalId }",
+        "derive-cfg-attr": "#[cfg_attr(feature = \"s\", derive(Serialize))]\npub(crate) enum V { A(PrincipalId) }",
+        "derive-display": "#[derive(derive_more::Display)]\npub(crate) struct W(PrincipalId);",
+        "derive-error": "#[derive(thiserror::Error)]\npub(crate) struct W(PrincipalId);",
+        "serialize-with": field % '#[serde(serialize_with = "f")]',
+        "with": field % '#[serde(with = "m")]',
+        "with-cfg-attr": field % '#[cfg_attr(feature = "s", serde(with = "m"))]',
+        "with-variant": 'pub(crate) enum V { #[serde(with = "m")] A(PrincipalId) }',
+        "with-variant-field": 'pub(crate) enum V { A { #[serde(serialize_with = "f")] p: PrincipalId } }',
+    }
+    for name, src in pid.items():
+        if rules(other=src) != ["P4"]:
+            bad.append("positive wrapper-" + name)
+    if rules(contract_extra=wrap + "impl Display for W {}") != ["P4"]:
+        bad.append("positive wrapper-boundary")
+    for name, src in {
+        "display": held + "impl fmt::Display for W {}",
+        "serialize": held + "impl Serialize for W {}",
+        "deref": held + "impl Deref for W { type Target = [u8]; }",
+        "into": held + "impl Into<String> for W {}",
+        "from": held + "impl From<W> for String {}",
+        "from-seed": "impl From<PairwiseSub> for String {}",
+        "derive": "#[derive(Serialize)]\npub(crate) struct W(PairwiseSid);",
+        "serialize-with": "pub(crate) struct W { #[serde(serialize_with = \"f\")] s: ObtainedSid }",
+    }.items():
+        if rules(other=src) != ["S2"]:
+            bad.append("positive stored-" + name)
+    # 対象の名前は実装の集合とは別に持ち、1 つずつ回す（集合から 1 つ消えても気づくため）。
+    lists = (
+        ("impl %(x)s for W%(n)d {}", "P4 impl %(x)s for W%(n)d",
+          "Display LowerHex UpperHex Octal Binary LowerExp UpperExp Pointer ToString Serialize "
+          "Deref DerefMut AsRef AsMut Borrow BorrowMut"),
+        ("impl %(x)s<String> for W%(n)d {}", "P4 impl %(x)s for W%(n)d", "Into TryInto"),
+        ("impl %(x)s<W%(n)d> for String {}", "P4 impl %(x)s<W%(n)d>", "From TryFrom"),
+        ("#[derive(%(x)s)]\nstruct X%(n)d(W%(n)d);", "P4 derive %(x)s for X%(n)d",
+          "Display LowerHex UpperHex Octal Binary LowerExp UpperExp Pointer Serialize "
+          "Error Deref DerefMut AsRef AsMut Into TryInto"),
+    )
+    src, want = [], set()
+    for form, label, names in lists:
+        for x in names.split():
+            n = len(want)
+            src.append("struct W%d(PrincipalId);\n%s" % (n, form % {"x": x, "n": n}))
+            want.add(label % {"x": x, "n": n})
+    res = tree(other="\n".join(src))
+    if res["err"] or {" ".join([v.split()[0]] + v.split()[2:]) for v in res["viol"]} != want:
+        bad.append("positive wrapper-names")
+    local = "struct L(PrincipalId); impl Display for L {}"
+    for name, src in {
+        "fn-body": "fn f() { %s }" % local,
+        "const-block": "const _: () = { %s };" % local,
+        "method-body": "struct H;\nimpl H { fn f(&self) { %s } }" % local,
+        "body-derive": "fn f() { #[derive(Serialize)] struct L(PrincipalId); }",
+        "body-field-attr": 'fn f() { struct L { #[serde(with = "m")] p: PrincipalId } }',
+        "body-alias": "fn f() { type A = Vec<PrincipalId>; struct L(A); impl Display for L {} }",
+        "body-use-as": wrap + "fn f() { use std::fmt::Display as Show; impl Show for W {} }",
+        "from-as": "use std::convert::From as F;\nimpl F<PrincipalId> for String {}",
+        "try-from-as": "use std::convert::TryFrom as F;\nimpl F<PrincipalId> for String {}",
+        "derive-same-name-as-alias": "use crate::db_contract::PrincipalId as Who;\n"
+                                      "mod m { #[derive(Serialize)] struct Who(super::PrincipalId); }",
+    }.items():
+        if rules(other=src) != ["P4"]:
+            bad.append("positive wrapper-" + name)
+    if rules(other="fn f() { struct L(PairwiseSub); impl Display for L {} }") != ["S2"]:
+        bad.append("positive stored-fn-body")
+    # 行き先の名前に、本人 ID を持たない定義が 1 つでもあれば除外しない。
+    two = "struct Ids(PrincipalId);\nstruct Wq(PrincipalId);\n%s\n"
+    for name, other in (("module", "mod m { struct Ids(u8); }"), ("fn-body", "fn f() { struct Ids(u8); }"),
+                        ("alias", "mod m { type Ids = u8; }"), ("use-as", "use crate::Plain as Ids;")):
+        for form, impl in (("from", "impl From<Wq> for Ids {}"), ("into", "impl Into<Ids> for Wq {}")):
+            if rules(other=two % other + impl) != ["P4"]:
+                bad.append("positive same-name-%s-%s" % (name, form))
+        if rules(other=two % other + "struct V(Ids);\nimpl From<Wq> for V {}") != ["P4"]:
+            bad.append("positive same-name-%s-nested" % name)
+    stored = ("struct Ids(PairwiseSub);\nmod m { struct Ids(u8); }\nstruct Wq(PairwiseSub);\n"
+              "impl From<Wq> for Ids {}")
+    if rules(other=stored) != ["S2"]:
+        bad.append("positive same-name-stored")
+    for name, src in {
+        "both-hold": two % "mod m { struct Ids(super::PrincipalId); }" + "impl From<Wq> for Ids {}",
+        "into-seed": wrap + "impl Into<PrincipalId> for W {}",
+        "into-alias": wrap + "type A = Vec<PrincipalId>;\nimpl Into<A> for W {}",
+        "into-stored-seed": "pub(crate) struct W { s: PairwiseSub }\nimpl Into<ObtainedSub> for W {}",
+    }.items():
+        if rules(other=src) != []:
+            bad.append("negative same-name-" + name)
+    if rules(other="fn f() { #[derive(Serialize)] struct PrincipalId(u8); }") != ["P4"]:
+        bad.append("positive body-derive-seed-name")
+    if rules(other="fn f() { #[derive(Serialize)] struct PairwiseSub(u8); }") != ["S2"]:
+        bad.append("positive body-derive-stored-name")
+    where = "fn f() { union L where u8: Copy { p: PrincipalId }\nimpl Display for L {} }"
+    if rules(other=where) != ["P4"]:
+        bad.append("positive wrapper-union-where")
+    # 起点の扱いは番兵のファイルの直下の起点の定義だけ。他の場所の同名の型と番兵のファイルの他の型は除外しない。
+    wq = "struct Wq(PrincipalId);\n"
+    if rules(other=wq + "mod m { pub struct PrincipalId(String); }\nimpl Into<m::PrincipalId> for Wq {}") != ["P4"]:
+        bad.append("positive seed-name-outside-file")
+    stored = "struct Wq(PairwiseSub);\nmod m { pub struct PairwiseSub(String); }\nimpl Into<m::PairwiseSub> for Wq {}"
+    if rules(other=stored) != ["S2"]:
+        bad.append("positive stored-seed-name-outside-file")
+    if rules(pid=GOOD_PID + "struct Plain(String);\n", other=wq + "impl From<Wq> for Plain {}") != ["P4"]:
+        bad.append("positive other-type-in-seed-file")
+    if rules(other=wq + "fn f() { struct PrincipalId(String); }\nimpl Into<PrincipalId> for Wq {}") != ["P4"]:
+        bad.append("positive seed-name-in-fn-body")
+    if rules(other="fn f() { struct L<T = PrincipalId>(T); impl Display for L {} }") != ["P4"]:
+        bad.append("positive body-generic-default")
+    for name, src in {
+        "assoc-type": "trait Tr { type Out = PrincipalId; }\nstruct Out;\nimpl Display for Out {}",
+        "body-other": "fn f() { struct L(u8); impl Display for L {} }",
+    }.items():
+        if rules(other=src) != []:
+            bad.append("negative wrapper-" + name)
+    # 欄の属性は P3・D1 が見ないので、`PrincipalId` と起点の型もここで見る。
+    if rules(pid=GOOD_PID.replace("PrincipalId(Vec<u8>)", 'PrincipalId(#[serde(with = "m")] Vec<u8>)')) != ["P4"]:
+        bad.append("positive wrapper-own-field")
+    if rules(value=GOOD_VALUE.replace("PairwiseSub(String)", 'PairwiseSub(#[serde(with = "m")] String)')) != ["S2"]:
+        bad.append("positive stored-own-field")
+    # D1 が見ない Obtained の derive と欄の属性。
+    for name, value in (
+        ("obtained-derive", GOOD_VALUE.replace("pub struct ObtainedSub", "#[derive(Serialize)]\npub struct ObtainedSub")),
+        ("obtained-with", GOOD_VALUE.replace("sid: PairwiseSid }", '#[serde(with = "m")] sid: PairwiseSid }')),
+    ):
+        if rules(value=value) != ["S2"]:
+            bad.append("positive stored-" + name)
+    for name, src in {
+        "debug-redacted": wrap + "impl fmt::Debug for W { fn fmt(&self, f: &mut F) -> R { f.write_str(\"x\") } }",
+        "derive-plain": "#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]\npub(crate) struct W(PrincipalId);",
+        "params-only": "pub(crate) struct V(u8);\nimpl V { fn f(&self, p: &PrincipalId) {} }\nimpl Display for V {}",
+        "other-type": "#[derive(Serialize)]\npub(crate) struct V { #[serde(with = \"m\")] n: u8 }\n"
+                      "impl Deref for V { type Target = [u8]; }\nimpl From<V> for String {}",
+        "build-wrapper": wrap + "impl From<u8> for W {}",
+        "between-wrappers": wrap + "struct V(W);\nimpl From<W> for V {}\nimpl Into<V> for W {}",
+        "other-trait": wrap + "impl Drop for W {}\nimpl Clone for W {}",
+        "other-serde": field % '#[serde(rename = "with", skip)]',
+        "cfg-test": wrap + "#[cfg(test)]\nmod t { impl Display for super::W {} }",
+    }.items():
+        if rules(other=src) != []:
+            bad.append("negative wrapper-" + name)
     return bad
 
 
@@ -1266,7 +1565,7 @@ def main():
         print("error: %s" % x)
     count = Counter(x.split()[0] for x in res["viol"])
     print("production files=%d violations: %s cannot-inspect=%d"
-          % (res["files"], " ".join("%s=%d" % (r, count[r]) for r in ("P1", "P2", "P3", "S1", "L1", "D1", "V1", "E1")),
+          % (res["files"], " ".join("%s=%d" % (r, count[r]) for r in ("P1", "P2", "P3", "P4", "S1", "S2", "L1", "D1", "V1", "E1")),
               len(errors)))
     print("P types(%d): %s" % (len(res["pid"]), " ".join(sorted(res["pid"]))))
     print("M types(%d): %s" % (len(res["val"]), " ".join(sorted(res["val"]))))
@@ -1282,7 +1581,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:  # 想定外の失敗は違反ではなく検査不能にする。例外の文は出さない。
+        print("error: unexpected %s; cannot inspect" % type(e).__name__)
+        sys.exit(2)
 PY
 }
 
@@ -1324,7 +1627,7 @@ principal_exits_main() {
   out="$(python3 -I "${WORK}/exits.py" scan "${ROOT_DIR}" "${WORK}/files.lst" "${PROD_DIRS[*]}" "${TEST_ONLY_DIRS[*]}")" || rc=$?
   printf '%s\n' "${out}" | while IFS= read -r line; do if [ -n "${line}" ]; then log "${line}"; fi; done
   case "${rc}" in
-    0) log "ok: no exit of the principal ID or stored sub/sid was found (public API, logs, events, errors; heuristic; CLM-42)" ;;
+    0) log "ok: no exit of the principal ID or stored sub/sid, and no display/serialize form on their wrapper types, was found (public API, logs, events, errors, wrappers; heuristic; CLM-42)" ;;
     1) log "FAIL: the principal ID or a stored sub/sid may be exposed (CLM-42)" ;;
     *) log "error: cannot inspect (see errors above)" ;;
   esac

@@ -2,19 +2,19 @@
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialRevocation, OutboxEntryId, OutboxJti,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, SessionRevocation, SessionScope,
-    StoreError,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, SessionId, SessionRevocation,
+    SessionScope, StoreError,
 };
 use fandhe_auth_db_tests::contract::revocation::{
     self, credential_delete, notice, principal_injection, principal_notice, principal_scope,
 };
 use fandhe_auth_db_tests::suite;
 
+use super::contract_identity_tests::seed_enrolled;
 use super::contract_session_tests::is_operation;
 use super::contract_tests::block_on;
 use super::digest::{sha256, sha256_session};
 use super::outbox::{NoticeRow, NoticeTarget};
-use super::redemption::PrincipalRow;
 use super::refresh::{LineageOwner, add_lineage};
 use super::revocation::{AgentRow, RevocationInjection};
 use super::session::SessionRow;
@@ -57,8 +57,7 @@ impl notice::RevocationNoticeSeed for MemoryStore {
                 };
                 s.sessions.insert(sha256_session(session), row);
             }
-            let principal = PrincipalRow::with_credential(fx.credential().clone());
-            s.principals.insert(fx.principal().clone(), principal);
+            seed_enrolled(s, fx.principal(), fx.credential())?;
             let agent = AgentRow {
                 principal: fx.principal().clone(),
                 revoked_at_ms: None,
@@ -118,12 +117,11 @@ impl notice::RevocationNoticeReadBack for MemoryStore {
     ) -> Result<notice::RevocationEffects, StoreError> {
         let keys: Vec<_> = fx.sessions().iter().map(sha256_session).collect();
         let state = self.lock()?;
-        let credentials_revoked = state.principals.get(fx.principal()).map_or(0, |p| {
-            p.credentials
-                .iter()
-                .filter(|c| c.revoked_at_ms.is_some())
-                .count()
-        });
+        let credentials_revoked = state
+            .credentials
+            .iter()
+            .filter(|c| c.principal == *fx.principal() && c.revoked_at_ms.is_some())
+            .count();
         let related = |t: &super::records::Target| {
             use super::records::Target as T;
             match t {
@@ -173,8 +171,7 @@ impl principal_scope::PrincipalScopeSeed for MemoryStore {
         self.atomically(|s| {
             for who in 0..2 {
                 let principal = fx.principal(who);
-                let row = PrincipalRow::with_credential(fx.credential(who).clone());
-                s.principals.insert(principal.clone(), row);
+                seed_enrolled(s, principal, fx.credential(who))?;
                 let agent = AgentRow {
                     principal: principal.clone(),
                     revoked_at_ms: None,
@@ -334,14 +331,31 @@ impl credential_delete::CredentialDeleteReadBack for MemoryStore {
         let mut out = [false; 2];
         for (who, mark) in out.iter_mut().enumerate() {
             *mark = state
-                .principals
-                .get(fx.principal(who))
-                .and_then(|p| p.credentials.iter().find(|c| c.id == *fx.credential(who)))
+                .credentials
+                .iter()
+                .find(|c| c.principal == *fx.principal(who) && c.id == *fx.credential(who))
                 .ok_or(StoreError::Unknown)?
                 .revoked_at_ms
                 .is_some();
         }
         Ok(out)
+    }
+}
+
+impl credential_delete::CredentialDeleteSessionTimesReadBack for MemoryStore {
+    async fn read_session_times(
+        &self,
+        session: &SessionId,
+    ) -> Result<credential_delete::CredentialDeleteSessionTimes, StoreError> {
+        let state = self.lock()?;
+        let row = state
+            .sessions
+            .get(&sha256_session(session))
+            .ok_or(StoreError::Unknown)?;
+        Ok(credential_delete::CredentialDeleteSessionTimes {
+            created_at_ms: row.created_at_ms,
+            expires_at_ms: row.expires_at_ms,
+        })
     }
 }
 

@@ -13,8 +13,8 @@
 //! 呼び出し元は組込み先の開始のハンドラで、本体は判定だけを返す。
 //!
 //! 入口 `begin_external_login` は `pub(crate)` で crate の外から呼べない（利用者の決定 2026-12-01。M1）。期限は設定の項目の検査を
-//! 通した `FlowExpiry` で受けるが、数値の境界（#5297）がまだ無く、保存の契約も crate 内のため、
-//! 公開し直すのは両方が決まってから（TODO(#5297)）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
+//! 通した `FlowExpiry` で受ける。期限の上限（15 分）は決まって検査に入ったが（`D-2026-12-25-4` の (3)(b)。#7894）、下限は置かず（`D-2026-12-25-5` の (3)(d)）、保存の契約も crate 内にある。
+//! 公開し直すかは決まっていない（TODO(TASK-726): 公開する形の案は #7917。`docs/records/` の TASK-726 の `-checks` の記録の 12.4）。入口が外に出ないので [`BeginRequest`]・[`BeginOutcome`]・
 //! [`FlowState`] などは今は外から作れないが、公開し直すときの型の名前・欄の形を変えないため公開のまま残し、下の `compile_fail` で確かめ続ける。
 //!
 //! 状態: 名前・置き場・module 名はすべて仮称で〔提案〕、人の確認待ち（ACPT-7）。この module があることは `PLG-1` を満たしたことを
@@ -40,6 +40,7 @@
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
+//! 外部ログインの結果の型（仮称 `AcceptedLogin`。`PLG-18`）は `accepted_login` module に置く（TASK-735 2/6）。
 //!
 //! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
 //! 名指しする合格の例を先に置く。stable の rustdoc は誤りコードを照合しない）。
@@ -655,7 +656,8 @@ pub(crate) struct BeginPorts<'a> {
 
 /// 外部ログインを開始する。登録済みの接続だけを選べる（`PLG-1`）。
 ///
-/// `pub(crate)`: 数値の境界（#5297）が揃うまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。
+/// `pub(crate)`: 期限の数値の境界が決まるまで crate の外に出さない（利用者の決定 2026-12-01。`PLG-4`・`HOST-17`）。その後、上限は
+/// 15 分と決まり検査に入った（#7894）。公開するかはまだ決まっていない（TODO(TASK-726): 公開する形の案は #7917）。
 ///
 /// 目的が [`FlowPurpose::Link`]・[`FlowPurpose::StepUp`] なら拒否する。本人（セッション）への結び付けが無いまま
 /// 状態を作らないため（`IDLK-5`・`PLG-2`。受け先は `TASK-752`）。外向きの形は他の拒否と同じ。
@@ -677,7 +679,7 @@ pub(crate) struct BeginPorts<'a> {
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the bounds land (#5297); only `start` and tests call this yet"
+        reason = "publication is undecided (TODO(TASK-726): #7917) and the store contract is crate-private; only `start` and tests call this"
     )
 )]
 pub(crate) fn begin_external_login(
@@ -794,14 +796,19 @@ use pkce::{CodeChallenge, CodeVerifierCipherPort, SealedCodeVerifier};
 mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
 use nonce::{IssuedNonce, NonceDigest, NonceDigestPort};
+mod accepted_login;
 mod complete_error;
 pub use complete_error::CompleteError;
 mod completion_target;
 mod connection_status;
 mod plugin_error;
 pub use plugin_error::PluginError;
+mod oidc_strength;
 mod reauth;
 mod reauth_check;
+mod saml_strength;
+mod session_acr;
+mod session_amr;
 mod start;
 pub use reauth::ReauthRequirement;
 mod registration;
@@ -839,6 +846,8 @@ mod flow_ttl_tests;
 #[cfg(test)]
 mod nonce_tests;
 #[cfg(test)]
+mod oidc_strength_tests;
+#[cfg(test)]
 mod output_secrecy_tests;
 #[cfg(test)]
 mod pkce_exchange_tests;
@@ -855,9 +864,15 @@ mod reauth_check_tests;
 #[cfg(test)]
 mod reauth_tests;
 #[cfg(test)]
+mod saml_strength_tests;
+#[cfg(test)]
 mod secrecy_mutation_tests;
 #[cfg(test)]
 pub(crate) mod secrecy_scan;
+#[cfg(test)]
+mod session_acr_tests;
+#[cfg(test)]
+mod session_amr_tests;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]

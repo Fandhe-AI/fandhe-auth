@@ -11,6 +11,8 @@ pub mod csrf_attack_env;
 #[cfg(unix)]
 pub mod handle_less;
 #[cfg(unix)]
+pub mod invite_finish;
+#[cfg(unix)]
 pub mod invite_host;
 #[cfg(unix)]
 pub mod invite_record;

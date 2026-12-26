@@ -295,12 +295,35 @@ fn host24_timeout_rng_passes_timeout_check() {
     assert_eq!(check_rng_timeout(&FailingRng(RngError::Timeout)), Ok(()));
 }
 
+use crate::invitation::InviteValueChecked as Checked;
+
+/// 前段が許可する口で値の検査を通す。
+fn checked_invite(
+    value: &fandhe_auth_secret::SecretString,
+    format: &crate::invitation::InviteValueFormat,
+) -> Checked {
+    use crate::attempt_gate::AttemptDecision;
+    use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
+    use core::future::Future;
+    let gate = FakeAttemptGate::always(Injected::Respond(AttemptDecision::Allow));
+    let mut f = core::pin::pin!(crate::invitation::check_invite_value(
+        &gate,
+        Some(value),
+        format
+    ));
+    let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+    match f.as_mut().poll(&mut cx) {
+        core::task::Poll::Ready(v) => v.unwrap(),
+        core::task::Poll::Pending => panic!("not ready"),
+    }
+}
+
 fn invite_valid_at(expires_at: i64, c: &dyn Clock) -> bool {
     use crate::invitation::*;
     use fandhe_auth_secret::SecretString;
     let format = InviteValueFormat::new(8, 16).unwrap();
     let value = SecretString::new("x".repeat(12));
-    let checked = check_invite_value(Some(&value), &format).unwrap();
+    let checked = checked_invite(&value, &format);
     let rec = InviteRecord::Found(InviteRecordView::new(expires_at, InviteUseState::Unused));
     decide_invite_start(checked, &rec, c.now()).is_ok()
 }
@@ -323,7 +346,7 @@ fn host1_consumed_invite_stays_rejected_when_time_goes_back() {
     let value = SecretString::new("x".repeat(12));
     let rec = InviteRecord::Found(InviteRecordView::new(exp, InviteUseState::Consumed));
     for now in [exp - 1_000_000, exp - 1, exp, exp + 1] {
-        let checked = check_invite_value(Some(&value), &format).unwrap();
+        let checked = checked_invite(&value, &format);
         assert!(decide_invite_start(checked, &rec, FixedClock::new(now).now()).is_err());
     }
 }

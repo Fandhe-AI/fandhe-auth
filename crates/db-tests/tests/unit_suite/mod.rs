@@ -26,6 +26,7 @@ use fandhe_auth_core::db_contract::Recorded;
 use fandhe_auth_core::db_contract::RecoveryCompletion;
 use fandhe_auth_core::db_contract::RecoveryFlowStore;
 use fandhe_auth_core::db_contract::RecoveryStart;
+use fandhe_auth_core::db_contract::SessionId;
 use fandhe_auth_core::db_contract::StoreError;
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::audit::AuditTamperOutcome;
@@ -51,6 +52,8 @@ use fandhe_auth_db_tests::contract::recovery_flow::RecoveryObservation;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoverySeedPlan;
 use fandhe_auth_db_tests::contract::recovery_flow::StartInjection;
 use fandhe_auth_db_tests::contract::revocation::credential_delete::CredentialDeleteReadBack;
+use fandhe_auth_db_tests::contract::revocation::credential_delete::CredentialDeleteSessionTimes;
+use fandhe_auth_db_tests::contract::revocation::credential_delete::CredentialDeleteSessionTimesReadBack;
 use fandhe_auth_db_tests::contract::revocation::principal_injection::PrincipalInterruptedRevoke;
 use fandhe_auth_db_tests::contract::revocation::principal_injection::PrincipalRevokeInjection;
 use fandhe_auth_db_tests::contract::revocation::principal_notice::PrincipalNoticeCounts;
@@ -322,6 +325,15 @@ impl CredentialDeleteReadBack for Unit {
         &self,
         _: &PrincipalScopeFixture,
     ) -> impl Future<Output = Result<[bool; 2], StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl CredentialDeleteSessionTimesReadBack for Unit {
+    fn read_session_times(
+        &self,
+        _: &SessionId,
+    ) -> impl Future<Output = Result<CredentialDeleteSessionTimes, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }

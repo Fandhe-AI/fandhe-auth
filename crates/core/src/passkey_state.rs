@@ -10,7 +10,7 @@ mod consume;
 #[cfg(test)]
 mod consume_count_tests;
 #[cfg(test)]
-mod consume_tests;
+pub(crate) mod consume_tests;
 mod finish;
 #[cfg(test)]
 mod finish_count_tests;
@@ -29,6 +29,11 @@ mod payload;
 mod payload_tests;
 #[cfg(test)]
 mod start_output_tests;
+
+pub(crate) use finish::{
+    FinishExpectation, FinishStateError, FinishStateRejection, consume_finish_state_id,
+};
+pub(crate) use issue::{IssueStateError, issue_state};
 
 use crate::db_contract::{PrincipalId, WebauthnStateId};
 use crate::ports::{Rng, RngError};

@@ -24,19 +24,16 @@ use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, 
 use fandhe_auth_db_tests::suite;
 
 use super::auth_code::ExchangeInjection;
+use super::contract_identity_tests::seed_enrolled;
 use super::contract_tests::block_on;
-use super::redemption::{PrincipalRow, RedeemInjection};
+use super::redemption::RedeemInjection;
 use super::{MemoryStore, rejected};
 
 impl IssuanceStopSeed for MemoryStore {
     async fn seed_stop_principal(&self, principal: &PrincipalId) -> Result<(), StoreError> {
         let credential =
             CredentialId::new(principal.as_bytes().to_vec()).ok_or(StoreError::Unknown)?;
-        self.atomically(|s| {
-            let row = PrincipalRow::with_credential(credential);
-            s.principals.insert(principal.clone(), row);
-            Ok(())
-        })
+        self.atomically(|s| seed_enrolled(s, principal, &credential))
     }
 }
 

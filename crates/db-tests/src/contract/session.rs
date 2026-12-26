@@ -9,6 +9,7 @@
 mod authenticate;
 mod insert;
 mod list;
+mod own_revoke;
 mod race;
 mod reauth;
 mod renew;
@@ -23,6 +24,7 @@ mod times;
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
 pub use insert::insertion_cases;
 pub use list::session_list_cases;
+pub use own_revoke::own_session_revocation_cases;
 pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};
 pub use reauth::reauthentication_cases;
 pub use renew::{SessionStateReadBack, SessionStateSnapshot, session_renewal_cases};
@@ -31,7 +33,8 @@ pub use renew_notice::session_renewal_notice_cases;
 pub use renew_record::{SessionReauthRecordReadBack, session_renewal_record_cases};
 pub use renew_tabs::{
     DEFAULT_TAB_TRIALS, MAX_TAB_JITTER_MS, ReauthTab, TabAttempt, TabDelay, TabJitter, TabOutcome,
-    TabRace, TabRaceConfig, race_tabs_all, race_tabs_once,
+    TabRace, TabRaceConfig, race_tabs_all, race_tabs_keep_confirmed_auth_time,
+    race_tabs_keep_one_value, race_tabs_once, race_tabs_send_invalid_to_sign_in,
 };
 pub use revocation_records::{
     SessionRevocationEffects, SessionRevocationReadBack, connection_revocation_record_cases,

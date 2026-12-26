@@ -16,6 +16,7 @@ use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
+use crate::recovery_code;
 use crate::revocation::revoke_presented_in;
 
 /// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れる。
@@ -40,19 +41,25 @@ pub(crate) struct RotationStop;
 
 const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
 const LINEAGE_UNIQUE_KEY: &str = "auth_sessions_session_lineage_id_key";
+const HANDLE_UNIQUE_KEY: &str = "auth_sessions_handle_sha256_key";
 
 /// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
+/// `handle_sha256` は個別失効の識別子の鍵なし SHA-256 で、平文は持たない（SESS-29・SECR-23）。NULL の行は個別失効の対象外。
+/// 表の定義は初期化の SQL だけで、列の無い既存の表には足さない（試験専用。移行は組込み先）。
+/// `auth_time_ms` の NULL は能動的な認証なし（IDLK-24）。再認証の `GREATEST` は NULL を無視して渡した時刻を書く。
 pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessions (\
     row_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
     session_id_sha256 bytea NOT NULL CHECK (octet_length(session_id_sha256) = 32), \
     created_at_ms bigint NOT NULL, \
-    auth_time_ms bigint NOT NULL, \
+    auth_time_ms bigint NULL, \
     expires_at_ms bigint NOT NULL, \
     last_active_at_ms bigint NOT NULL, \
     revoked_at_ms bigint NULL, \
     scope text NULL CHECK (scope IN ('standard','recovery_passkey_registration')), \
     session_lineage_id bytea NULL CHECK (session_lineage_id IS NULL OR octet_length(session_lineage_id) > 0), \
+    handle_sha256 bytea NULL CHECK (handle_sha256 IS NULL OR octet_length(handle_sha256) = 32), \
     CONSTRAINT auth_sessions_session_id_key UNIQUE (session_id_sha256), \
+    CONSTRAINT auth_sessions_handle_sha256_key UNIQUE (handle_sha256), \
     CONSTRAINT auth_sessions_session_lineage_id_key UNIQUE (session_lineage_id))";
 
 /// 失効の記録（HOST-11）。自由な文字列・JSON・秘密値の欄を持たない（HOST-10）。
@@ -82,7 +89,8 @@ const SEED: &str = "INSERT INTO auth_sessions \
 /// `session_lineage_id` は論理名 `lineage_id`（SessionRecordColumn）の列。refresh の系譜の列と JOIN で混ざらない名前にした。
 const INSERT_SESSION: &str = "WITH s AS (\
     INSERT INTO auth_sessions (session_id_sha256, session_lineage_id, created_at_ms, auth_time_ms, \
-    expires_at_ms, last_active_at_ms, revoked_at_ms) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING row_id), \
+    expires_at_ms, last_active_at_ms, revoked_at_ms, handle_sha256) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $10) RETURNING row_id), \
     p AS (INSERT INTO session_principals (session_row_id, principal_id) \
     SELECT row_id, $8 FROM s RETURNING session_row_id) \
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
@@ -197,6 +205,7 @@ fn insert_query(row: &SessionRecord, names: Vec<String>) -> Query<'static, Postg
         .bind(row.revoked_at_ms())
         .bind(row.principal().as_bytes().to_vec())
         .bind(names)
+        .bind(row.handle().map(|h| recovery_code::sha256(h.secret())))
 }
 
 /// 入れ替えで新しい行に書く記録の種別名（渡された順）。`Revocation` は旧い行の失効と一緒に書くので含めない。
@@ -349,7 +358,7 @@ fn scope_rejection(row: Option<(bool, bool)>) -> Rejection {
 /// SQLSTATE と制約名から契約の分類へ。既定は `Unknown`（AUDB-28）。
 fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
     match (code, constraint) {
-        (Some("23505"), Some(UNIQUE_KEY | LINEAGE_UNIQUE_KEY)) => {
+        (Some("23505"), Some(UNIQUE_KEY | LINEAGE_UNIQUE_KEY | HANDLE_UNIQUE_KEY)) => {
             StoreError::Rejected(Rejection::AlreadyRegistered)
         }
         (Some("40001" | "40P01"), _) => StoreError::Retryable,
@@ -631,7 +640,7 @@ impl SessionStore for PgSessionStore {
         let pool = self.pool.clone();
         let hash = session_id_sha256(id);
         async move {
-            let row: Option<(i64, Option<String>)> = sqlx::query_as(READ_AUTH)
+            let row: Option<(Option<i64>, Option<String>)> = sqlx::query_as(READ_AUTH)
                 .bind(hash)
                 .bind(now_ms)
                 .fetch_optional(&pool)

@@ -126,6 +126,7 @@ fn cases() -> Vec<(&'static str, Input, i64, Kind, Option<&'static str>)> {
         ("already linked", Rejection::AlreadyLinked),
         ("last login method", Rejection::LastLoginMethod),
         ("collision", Rejection::Collision),
+        ("actor not accepted", Rejection::ActorNotAccepted),
     ] {
         all.push((name, rejected(r), before, Invalid, None));
     }

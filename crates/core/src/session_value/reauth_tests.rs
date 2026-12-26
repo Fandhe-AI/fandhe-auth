@@ -1,6 +1,8 @@
 //! 引き継ぐ再認証の入口の単体試験（`SESS-12`）。値は実行時に作り、失敗の文言に出さない。
 //! 模擬の保存先は〔モック〕で、`SESS-12` の充足や確定の根拠にしない（`ACPT-7`）。
 
+use std::time::Duration;
+
 use fandhe_auth_secret::SecretString;
 
 use super::completion_tests::{
@@ -21,6 +23,8 @@ use crate::db_contract::{
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
+use crate::reauth_gate::rejection::ReauthGateRejection;
+use crate::reauth_gate::require_fresh;
 
 const TRIGGERS: [ReauthTrigger; 2] = [ReauthTrigger::MaxAgeZero, ReauthTrigger::LoginRequested];
 /// 再認証の時刻。`Model::add` の行の認証時刻（100）より後。
@@ -94,7 +98,7 @@ fn both_triggers_renew_without_a_new_session() {
             "old value is rejected"
         );
         assert!(
-            authentication_of(&model, &new, VERIFIED_AT).auth_time_ms() == VERIFIED_AT,
+            authentication_of(&model, &new, VERIFIED_AT).auth_time_ms() == Some(VERIFIED_AT),
             "auth_time advanced"
         );
     }
@@ -151,7 +155,7 @@ fn rng_failure_does_not_call_the_store() {
     );
     assert!(model.take_calls().is_empty(), "store untouched");
     assert!(
-        authentication_of(&model, &old, VERIFIED_AT).auth_time_ms() == 100,
+        authentication_of(&model, &old, VERIFIED_AT).auth_time_ms() == Some(100),
         "unchanged"
     );
 }
@@ -171,7 +175,7 @@ fn unusable_sessions_are_invalid_and_stay_unchanged() {
         assert!(keeps_rows(&model, &before), "no new row");
     }
     assert!(
-        authentication_of(&model, &expired, VERIFIED_AT - 1).auth_time_ms() == 100,
+        authentication_of(&model, &expired, VERIFIED_AT - 1).auth_time_ms() == Some(100),
         "unchanged"
     );
 }
@@ -409,7 +413,7 @@ fn a_session_without_a_scope_is_rejected() {
     assert!(r.err() == Some(SessionReauthError::Invalid), "invalid");
     assert!(model.take_calls() == RENEWED, "one refused write");
     assert!(
-        authentication_of(&model, &old, VERIFIED_AT).auth_time_ms() == 100,
+        authentication_of(&model, &old, VERIFIED_AT).auth_time_ms() == Some(100),
         "nothing written"
     );
 }
@@ -473,7 +477,7 @@ fn oprv25_both_triggers_advance_auth_time_and_leave_one_record() {
         assert!(keeps_rows(&model, &before), "{trigger:?}: no new row");
         let after = authentication_of(&model, &new, LATER_AT).auth_time_ms();
         assert!(
-            auth_time < after && after == LATER_AT,
+            auth_time == Some(CREATED_AT) && after == Some(LATER_AT),
             "{trigger:?}: auth_time advanced to the completion"
         );
         // SESS-12・SESS-18: 絶対期限は作成時刻が起点のままで、再認証で延びも縮みもしない。
@@ -484,6 +488,54 @@ fn oprv25_both_triggers_advance_auth_time_and_leave_one_record() {
         assert!(
             authenticated_at(&model, &new, ABSOLUTE_EXPIRY) == Err(SessionAuthError::Invalid),
             "{trigger:?}: expired at the original expiry"
+        );
+    }
+}
+
+/// 再認証の鮮度の関門を通した結果を、本人か外向きの拒否で返す。
+fn gate(model: &Model, value: &SecretString, at_ms: i64) -> Result<bool, ReauthGateRejection> {
+    let window = Some(Duration::from_millis(300));
+    block_on(require_fresh(model, &presented(value), at_ms, window))
+        .map(|holder| holder.into_principal() == person(1))
+        .map_err(|refusal| refusal.fold())
+}
+
+// SESS-45: 専用のエラーで拒否してもセッションは失効せず、本人の再認証の後は関門を通る。
+#[test]
+fn sess45_the_dedicated_error_keeps_the_session() {
+    let old = foreign_value(94);
+    let model = model_with(&old);
+    let before = model.lineages();
+    assert!(gate(&model, &old, 399) == Ok(true), "inside the window");
+    model.take_calls();
+    assert!(
+        matches!(
+            gate(&model, &old, 400),
+            Err(ReauthGateRejection::ReauthRequired(_))
+        ),
+        "dedicated error"
+    );
+    assert!(model.take_calls() == [Call::Authenticate], "read only");
+    assert!(keeps_rows(&model, &before), "same rows");
+    assert!(
+        authenticated_at(&model, &old, 400) == Ok(person(1)),
+        "still signed in"
+    );
+
+    let new = reauth(&model, ReauthTrigger::LoginRequested, &old, VERIFIED_AT).expect("renewed");
+    assert!(gate(&model, &new, VERIFIED_AT) == Ok(true), "fresh again");
+}
+
+// 対照: 失効済みのセッションには再認証を促さない。
+#[test]
+fn sess45_a_revoked_session_is_not_asked_to_reauthenticate() {
+    let revoked = foreign_value(95);
+    let model = Model::default();
+    model.add_standard(&revoked, 1, EXPIRY, true);
+    for at_ms in [399, 400] {
+        assert!(
+            gate(&model, &revoked, at_ms) == Err(ReauthGateRejection::SessionInvalid),
+            "invalid"
         );
     }
 }

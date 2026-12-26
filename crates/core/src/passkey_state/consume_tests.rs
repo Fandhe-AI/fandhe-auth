@@ -30,7 +30,18 @@ pub(super) fn block_on<F: Future>(f: F) -> F::Output {
 
 /// 契約の分岐を再現するメモリ上の store。
 #[derive(Default)]
-pub(super) struct MemStore(Mutex<HashMap<Vec<u8>, (WebauthnState, bool)>>);
+pub(crate) struct MemStore(Mutex<HashMap<Vec<u8>, (WebauthnState, bool)>>);
+
+impl MemStore {
+    /// 発行した state の数と消費済みの数。ID と本体は返さない。
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        let m = self.0.lock().unwrap();
+        (
+            m.len(),
+            m.values().filter(|(_, consumed)| *consumed).count(),
+        )
+    }
+}
 
 impl WebauthnStateStore for MemStore {
     fn issue_webauthn_state(

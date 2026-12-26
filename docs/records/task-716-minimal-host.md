@@ -80,8 +80,9 @@
 | `ports` | `HostPorts`・`FixedClock`・`FixedRng`・`FixedHttp`・`StubSecrets`・`MemorySink`・`FixedAuthorizer` | 依存ポートの代替実装（固定値と失敗の注入） |
 | `memory_store` | `MemoryStore` と、失敗の注入・読み返しの型（`*Injection`・`*Counts`・`*Effects`） | ストレージ契約のメモリ実装 |
 | `mock_plugin` | `MockPlugin`・`MockCompletion` | 模擬の外部ログイン Plugin（OIDC 型・OAuth 型） |
+| `outbound` | `TestOutboundClient`・`OutboundSettings`・`Outbound*`（誤り・ケース・報告・違反） | 試験専用の外向き HTTP クライアントと、その契約テストの入口（詳細は `docs/records/` の TASK-401 の外向き通信の契約の記録） |
 
-依存は `core`・`secret`・`ring`、試験だけ `db-tests`。
+依存は `core`・`secret`・`ring`・`rustls`、試験だけ `db-tests`。
 本番の crate・Plugin からは依存されない（`dev-dependencies` も含む）。守る検査は上の「9/10」の節。
 
 ### 使い方
@@ -151,9 +152,9 @@ Host と DB・stub の結線は未実施。minimal-host の側からは stub・`
 | 本体の外部ログインの開始から完了までの通し（`LIB-5`）は未実施。入口が非公開で、Plugin の trait の形は未決 | `TASK-743` など |
 | `Clock` の trait の実装が無い | #5234 |
 | `AuthEventSink` を本体の判定に通す試験が無い（`AuthEvent` を core の外で作れない） | 追跡先なし（人の確認待ち） |
-| 設定の検査による起動の拒否（`HOST-17`）が無い | #5294・#5295（core の側。minimal-host への結線の追跡先なし） |
-| `MemoryStore` の未実装の操作。`memory_store.rs` の冒頭の一覧は一度だけの消費・原子性の操作だけで、ほかは `memory_store/` の各 module の冒頭を見る（`identity.rs` は資格情報・連絡先・role・外部の本人の連結・pairwise ID の登録・更新・参照も `Err(StoreError::Unknown)`） | 最初の passkey の許可の 3 操作（trait の既定の実装のまま）は追跡先なし（人の確認待ち。`TASK-796`〔#5604〕は閉じていて、そのメモリ実装は `crates/db-tests/tests/enrollment_memory/`）。ほかは担当の段が未定（#5201） |
-| 契約テストは一部の表（認証セッション・refresh・失効と outbox・コード交換のセッションの有効性）だけで、`LIB-6` の全ての合格は示していない | #5201（担当の段は未定） |
+| 設定の検査による起動の拒否（`HOST-17`）が無い | #5294・#5295（core の側。minimal-host への結線の追跡先なし）→ 2026-12-25: #7771 |
+| `MemoryStore` の未実装の操作と、足した操作・流した表は `task-716-memory-rest.md`（#7769） | #7903・#7904・#7906・#7772（→ 2026-12-25: #7903 で足した）（→ 2026-12-26: #7904 も） |
+| 契約テストは一部の表だけで、`LIB-6` の全ての合格は示していない（2026-12-25 に足した表は `task-716-memory-rest.md`） | #5201 は閉じた。残りは #7903・#7904・#7906 ほか（→ 2026-12-25: #7903 で足した）（→ 2026-12-26: #7904 も） |
 | 認証セッションの保存先の失敗の注入の口が無い | 追跡先なし（人の確認待ち） |
 | `it-harness` の Host の結線と 2 サービスの SSO の発行者の実体（`component.rs`・`sso.rs`・`docs/harness/integration.md`） | 追跡先なし（人の確認待ち。`TASK-10` の親 #89 は閉じている） |
 | `it-harness` の障害注入の Host への結線（`src/fault/`・`docs/harness/fault-injection.md`） | 追跡先なし（人の確認待ち） |
@@ -177,3 +178,182 @@ Host と DB・stub の結線は未実施。minimal-host の側からは stub・`
 - spec の `05-tasks.md` の `TASK-7`・`TASK-10`・`TASK-716`
 - `04-behavior/library-boundary.md` の `LIB-4`〜`LIB-7`
 - `D-2026-12-12-1` の (3)(a)、`D-2026-12-19-2` の (3)(b)(iii)
+
+## 残り: 試験の土台に結ぶ形の案（#7773）
+
+### 目的と範囲
+
+`it-harness`・`load-harness`・`e2e-harness`・`adapter-pg` の試験に残る Host の役の結線について、結び方の案と作業の分け方を並べる（2026-12-25。コードは `9c3ec7bb` を読んだ）。
+結線の実装はしない。案は Claude の案で、決定ではない。結ぶ形は利用者が選ぶ（`D-2026-12-24-6` の (5)(d) で未決という扱いは作業の計画の記録による。原文はこの作業で読んでいない）。
+根拠は `LIB-1`・`LIB-4`〜`LIB-7`。どの案でも受付などの実行は試験専用の crate に置き、本体には足さない（`LIB-1`）。
+
+対象から除くもの:
+
+- 2 サービスのログインの発行者の実体（`TASK-662`。#1020）
+- 適合性テストの Provider の実体（`TASK-112`。#3675。`docs/harness/conformance-login.md` の Provider を含む）
+
+別の担当の issue は #5234（依存ポートの契約テストの提供形。`Clock` の公開も同じ `TASK-718` の作業で扱うと読む）・#7768・#7769（メモリの保存先）・#7771（設定の検査）・#7772（監査の記録）・#7844（外部ログインの通し）。
+
+上の「限界・残り」で追跡先なしだった行のうち、`it-harness` の Host の結線、障害注入の結線、負荷の実物の経路、E2E の RelyingParty、graceful な停止は #7773 が追う（2026-12-25）。
+同じ行の SSO の発行者は #1020、Provider の実体は #3675 の担当。ほかの行は変えない。
+
+### `TODO(TASK-716)` の一覧と要るもの
+
+`9c3ec7bb` の 38 行（`crates/` 18・`docs/harness/` 11・`docs/records/` 9）。`crates/` のうち `sso.rs` 以外の 17 行は、この追記と同じ変更で `TODO(#7773)` にした。
+`docs/` の 20 行は書き換えず、この表で #7773 に結ぶ。パスは `crates/` と `docs/` の下を略して書く。
+
+| 所在（行数） | 何の結線か | 起動の形 | HTTP の受付 | Provider の実体 | ほかに要るもの |
+| --- | --- | --- | --- | --- | --- |
+| `it-harness` の `component.rs`・`tests/database_docker.rs`、`load-harness` の `condition.rs`、`load.md`（4） | Host の `Component` | 同じプロセスで足りる | 不要 | 不要 | `it-harness` から `minimal-host` への辺、起動・停止を包む型 |
+| `fault/clock.rs`、`fault-injection.md`（2） | 時計のずれ | どちらでも | 不要 | 不要 | ずれる時計を受ける `HostPorts` |
+| `fault/db.rs`・`fault/external_store.rs`、`fault-injection.md`（5） | DB・外の保存先の遮断 | どちらでも | 不要 | 不要 | DB につながる保存先を持つ Host。外の保存先の実体は未決（`ORST-2`） |
+| `fault-injection.md` の RP の stub の節（1） | Host から RP の stub への呼び出し | どちらでも | 未確認（stub は関数で呼ぶ形） | 不要 | Host の中の呼び出し元 |
+| `fault-injection.md` の「使い方」（1） | 実物の経路の全体 | どちらでも | 未確認 | 未確認 | 上の 3 行の結線 |
+| `fault/instance.rs`、`fault-injection.md`、`task-555-steps-4-8.md`（3） | インスタンスの停止 | 子プロセス | 不要（パイプで足りる） | 不要 | プロセスとして立つ Host |
+| `adapter-pg/tests/` の 5 ファイル、`task-480`（3）、`task-555` の graceful な停止の記録（2）、`task-555-steps-4-8.md`（3）（13） | graceful な停止・同じサービスの再起動 | 子プロセス | 不要 | 不要 | 停止の合図を受ける口、進行中の流れの扱い、停止の後も残る保存先 |
+| `load-harness` の `stage.rs`・`target.rs`、`load.md`（7） | 負荷の実物の経路 | どちらでも | 通信を含めて測るなら要る | 測る経路による | 並行に呼べる Host、同期の閉包からの橋渡し |
+| `e2e-harness` の `component.rs`（1） | E2E の `RelyingParty` | 未定（下の伺い） | 要る（ブラウザが届く試験用の origin） | 不要 | サーバー側の WebAuthn の検証（PKEY の実装タスク） |
+| `it-harness` の `sso.rs`（1） | 2 サービスの SSO の発行者 | 除外（#1020） | - | - | - |
+
+`TODO(#5201)` の印（`minimal-host/src/memory_store/` の 4 ファイル・5 行）はメモリの保存先の中の残りで、ここでは付け替えない。
+印の無い「`TASK-716` 待ち」の記述（`docs/harness/` の `integration.md`・`e2e.md` など、各 crate の doc）は、結線を実装する段で直す。
+
+### どちらの案でも先に要ること
+
+コードで確かめたもの:
+
+- `HostPorts` は具体型の `FixedClock` を受け、core の `Clock` は `pub(crate)`。`SkewedClock::now` は `Result<SystemTime, _>` を返し、`Clock::now`（失敗を返さない `i64` ミリ秒）とも型が違う。今のままでは渡せない。
+- `MinimalHost::new` は保存先を `MemoryStore` に固定し、`DbFaultProxy::proxied_endpoint` の接続情報を渡す口が無い。
+- `MinimalHost` は 1 回だけ起動でき、停止後は再起動できない。`MemoryStore` の状態は値と一緒に消える。
+- `accept(&self)` が借用を返し、`stop(&mut self)` が排他の借用を取る。流れの途中で停止を始める形は、今の型では書けない。
+- `adapter-pg` は dev の依存で `it-harness` を使う。`minimal-host` の依存先は `core`・`secret`（試験だけ `db-tests`）の範囲（許可表）。
+
+`Clock` の公開の形は決定済み（失敗を返さない今の形で公開し、期限切れ・遅延の注入の対象から外す。`D-2026-12-24-9`・`D-2026-12-24-10`。#5233・#5234 の本文による）。残るのは公開の実装。`TASK-718` の作業（#5233・#5234）で行うと読むが、どちらの段で公開するかは受け入れ条件に明記がない（Claude の読み）。
+失敗を返さない `Clock` に、`Result` を返す `SkewedClock::now` をどうつなぐか（ずれた時刻が表せないときの扱い。黙って丸めない約束との整合）は、結線の作業の論点として残る。
+
+未確認（試していない）:
+
+- DB 版の Host を `it-harness` で組むと `it-harness` から `adapter-pg` への辺になり、dev の依存との循環になる。組めるか、型が食い違わないかは試していない。`adapter-pg` の試験の側で組めば辺は `adapter-pg` の dev に足す。
+- `adapter-pg` の参照実装だけで、流したい流れの保存先がそろうか。
+- `MinimalHost` を複数のスレッドから共有して呼べるか（型の上の確認をしていない）。
+
+辺を足すとき（`it-harness`・`load-harness`・`e2e-harness` から `minimal-host` など）は、`scripts/check-crate-deps.sh` の許可表の行ごとに人の確認が要る。
+`minimal-host` からハーネス・stub へは依存させない（2026-12-01 の利用者の決定による、この crate の方針）。`adapter-pg` への辺も `minimal-host` には足さない案とする。
+
+### 案の比較
+
+- 案 A（同じプロセス）: `it-harness` に Host の `Component` を置き、`RpStubComponent` と同じようにハンドルを試験へ渡す。
+- 案 B（別プロセス）: 試験のバイナリを子として起動し、stdin・stdout の行でやり取りする。先例は `minimal-host/tests/placement_rpc/` と `adapter-pg/tests/common/outbox_proc.rs`。
+  変種は、試験専用 crate の実行ファイル（`[[bin]]`）と、ローカルの HTTP で呼ぶ形。後者は受付の実装か依存が要る。
+- 組み合わせ: A を基本にして、停止の試験などだけ B にする。
+
+| 観点 | 案 A | 案 B |
+| --- | --- | --- |
+| 時計のずれ | 受ける口ができれば、共有の値のまま途中の段階の変更・解除まで試せる見込み | 値を共有できない。ずれを子へ送る操作と、適用の時刻の記録の扱いが要る |
+| DB の障害 | 保存先を差し替えられれば、転送器の接続情報を構築時に渡せる | 同じ。接続情報は stdin で渡す（`SECR-6`） |
+| 停止（`SIGTERM`・`SIGKILL`） | 試せない（signal は試験のプロセスごと止める）。状態の遷移だけを見られる | `InstanceFaultHandle` を当てられる。stdin を使うので `spawn` でなく `adopt` |
+| 再起動 | 新しい値を作る形だけ。メモリの状態は残らない | 同じ役の子を起動し直せる。状態の引き継ぎには DB が要る |
+| graceful な停止 | 受付を止めた状態の確認まで。進行中の完了待ちは型の変更が要る | 停止の命令の行なら依存を足さずに試せる。`SIGTERM` の handler は依存の追加などが要る（workspace は `unsafe_code = "forbid"`） |
+| 負荷 | 閉包から直接呼べる。通信と DB を含まず、メモリの保存先（1 つのロック）を測る | 転送の時間が混ざる。1 本のパイプでは並行の測定にならない |
+| E2E | 試験の側の受け口から直接呼べる | 子が待ち受けるか、親が中継する |
+| 代償 | 辺と `Component` の追加が中心 | 転送の符号化、子の後始末、待ちの上限、停止の注入は Unix 限定、秘密値の受け渡しの管理 |
+
+どちらの案でも守る条件:
+
+- 秘密値と接続情報は、引数・環境変数・誤り・記録に出さない（`SECR-6`・`SECR-11`・`SECR-23`・`SECR-26`）。子へはパイプだけで渡す。
+- 子への要求は決まった操作名と型の決まった値だけを受け、シェルを通さず、読めない行は拒否する。
+- 転送の失敗と時間切れは「比較不能」にし、合格にも本体の拒否にも数えない。
+- 待ち受けを置くならループバック限定・試験専用 crate の中だけにする。環境変数・feature で形を切り替えず、検証を外す経路を作らない（`DPOL-28`・`DPOL-30`〜`DPOL-32`）。
+
+E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用ページと origin の置き場」の (a)〜(c) で未決。WebAuthn の検証の外部 crate は workspace に無く、足すなら本体の新しい依存として伺いが要る。
+`AVLB-33` の再起動の試験の置き場の予定は組込み先（`D-2026-12-03-20`）で、受け先の確認が記録されるまで今の行の要求値は有効。停止の合図の実装（#667）は not planned で閉じている。
+どの案の合格も〔仮想〕〔モック〕で、組込み先の合格に数えない。
+
+### 作業の分け方の案
+
+起票はしない。順は前提の少ないものからの案。
+
+| 順 | 作業 | 前提 | 案 A で足りるか | 増える辺の案 |
+| --- | --- | --- | --- | --- |
+| 1 | Host の `Component`（メモリの保存先。`not_started` から起動済みへ） | なし（辺の確認） | 足りる | `it-harness` → `minimal-host` |
+| 2 | 時計の受け口と時計のずれの結線 | `Clock` の公開の実装（待つかは下の伺い 5） | 足りる | 1 の辺 |
+| 3 | 保存先の差し替えと DB 版の組み立て | 1 | 足りる | 組み立てる場所により `adapter-pg` との辺 |
+| 4 | DB の遮断の結線（外の保存先は `ORST-2` の後） | 3 | 足りる | 3 と同じ |
+| 5 | 子プロセスの Host と停止・再起動 | 3 | B が要る | 子を置く crate → `minimal-host` |
+| 6 | graceful な停止 | 5 と型の変更 | B が要る | signal を使うなら依存の追加 |
+| 7 | 負荷の実物の経路 | 1（DB を含めるなら 3） | 通信を含めないなら足りる | `load-harness` → `minimal-host`（dev） |
+| 8 | E2E の `RelyingParty` | PKEY の実装、置き場の答え | 置き場による | `e2e-harness` → `minimal-host` |
+
+### 利用者に伺う点
+
+| 番号 | 問い | 答え |
+| --- | --- | --- |
+| 1 | 結ぶ形を、案 A・案 B・組み合わせのどれにするか | 未記入 |
+| 2 | DB 版の Host を作るか。作るなら組み立てる場所 | 未記入 |
+| 3 | 許可表に足す辺 | 未記入 |
+| 4 | 停止・再起動・graceful な停止をこの repo でどこまで作るか。停止の合図（命令の行か signal か）と依存を足すか | 未記入 |
+| 5 | 時計の結線は、`TASK-718` の作業（#5233・#5234）の `Clock` の公開の実装を待つか | 未記入 |
+| 6 | E2E の `RelyingParty` の置き場と時期（`e2e.md` の (a)〜(c)・WebAuthn の依存） | 未記入 |
+| 7 | 結線の作業を issue に分けて起票するか。起票後に `TODO(#7773)` を付け替えるか。`docs/harness/` の印を、ファイルの分割と合わせていつ直すか | 未記入 |
+
+### 限界・人の判定
+
+- 案はコードの読み取りによるもので、結線は試していない。`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
+- #7773 が閉じると、付け替えた 17 行は閉じた issue を指す。上の 7 の答えが出るまではその状態になる。
+- `docs/harness/` の `fault-injection.md`・`load.md` は 30 KB を超えていて、今回は触っていない。
+- `docs/records/` の 9 行は、日付のある記録を書き換えないために印をそのままにし、上の表で #7773 に結ぶ。
+
+人の判定: 未記入。
+
+## 認証セッションの残りの操作と失敗の口（#7768）
+
+### 目的と範囲
+
+`MemoryStore` に値の回転（`rotate_session_with_notice`）・引き継ぐ再認証の値の入れ替え（`renew_session_value`）・
+再認証の記録（`record_session_reauthentication`）と、認証セッションの保存先を失敗させる口を足した。根拠は `LIB-6`・`LIB-7`・`SESS-10`〜`SESS-13`。
+再認証の記録は、入れ替えの表と時刻の表が準備と本体で呼ぶので、ここで足した。
+上の「限界・残り」の「認証セッションの保存先の失敗の注入の口が無い」は、この節で扱った（上の節は書き換えない）。
+
+### 失敗の口（試験専用。契約の操作ではない）
+
+- `fail_session_operation(操作, 失敗の形)` は解除（`clear_session_failures`）まで続く。操作は `SessionStore` の 11 操作と `revoke_session_with_notice`。
+  失敗の形は `Retryable`・`Unknown`（何も書かない）と `UnknownAfterCommit`（実行して応答だけ失う。`AUDB-28`）。
+- 途中の失敗は `rotate_session_with_notice_interrupted`・`renew_session_value_interrupted`・`record_session_reauthentication_interrupted`。
+- 失敗にしか倒せず、環境変数・feature で切り替えない（`DPOL-28`・`DPOL-30`〜`DPOL-32`）。
+
+### 流した契約テストの表
+
+`session_rotation_cases`・`session_renewal_cases`・`session_renewal_record_cases`・`session_renewal_notice_cases`・
+`session_renewal_count_cases`・`session_renewal_token_cases`・`session_times_cases`・`reauthentication_cases`。
+`reauthentication_cases` はスコープ未保存の行を前提にするので、試験の中の包みで流す。
+同時の再認証の表 `race_tabs_all`・`race_tabs_keep_one_value`・`race_tabs_keep_confirmed_auth_time`（`SESS-16`）も流した（`race_tabs_*` のうち流さないものは無い）。
+`race_tabs_all` は記録を返すだけなので、試験の側で指定した遅れの組の照合と、各試行の成功 1 件・拒否 1 件を見る（実際に待ったかは db-tests の `send_tab` の `applied` が見る）。待つ口は依存を足さず試験の中に置いた。
+各操作は途中で待たないので 2 つのタブは順に実行され、読みと書きが割り込む原子性は見ない。
+
+### 結果
+
+| コマンド | 終了コード | 件数 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-minimal-host --locked` | 0 | 成功 144・失敗 0・ignored 1 |
+| `make test`（監査の指摘を直す前） | 0 | 成功 6230・失敗 0・ignored 284 |
+| `cargo fmt --check`・`make lint`・`make build`・`make crate-deps`・`make db-contract`・`make secret-scan`・`make secret-impl`・`make secret-expose`・`make check` | 0 | `make secret-scan` の検出は 0 件 |
+
+`origin/main` の取り込み後に流した。
+
+`crates/core/tests/deprovision_call_site_scan.rs` の期待の表に、メモリ実装の `rotate_session_with_notice` の定義の 1 行を足した
+（試験専用の実装の定義で、本体からの失効の呼び出し経路ではない。`IDLK-11`）。
+
+同時の再認証の表の一時的な変異（戻した）: 旧い値を消さないと 3 件とも失敗、`auth_time` を進めないと 1 件が失敗。
+確認と書き込みを別のロックに分けても 3 件とも成功し、検知できない。
+
+系列の持ち主の付け替え・発行物の付け替え・失敗の切り替え 1 操作を一時的に外すと、対応する試験が失敗することを見て戻した。
+
+### 限界
+
+- 入れ替えの前に発行した未交換の認可コードは、この実装では交換できなくなる。扱いは未決で、決めるのは利用者。
+- 本体の認証の入口は crate の外に公開されていない。流れの試験が見るのは公開の契約と試験の接着部までで、本体の入口の通しは示していない。
+- 〔仮想〕〔モック〕の結果で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
+
+### 人の判定
+
+未記入。
