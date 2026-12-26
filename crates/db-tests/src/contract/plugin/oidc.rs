@@ -143,7 +143,7 @@ fn time_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
 }
 
 // 手段の引数と値は Plugin ごとなので、要求の有無で認可要求が変わることだけを見る（`PLG-39`）。
-fn reauthentication_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
+pub(super) fn reauthentication_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let base = happy(plugin, "a").await?;
         let again = plugin

@@ -88,8 +88,8 @@ fn a_plugin_that_always_fails_fails_every_case() {
     }
 }
 
-fn failed_ids(method: ExternalAuthMethod) -> BTreeSet<&'static str> {
-    let report = block_on(suite::plugin_report("lax", || mock(method, Mode::NoVerify)));
+fn failed_ids(method: ExternalAuthMethod, mode: Mode) -> BTreeSet<&'static str> {
+    let report = block_on(suite::plugin_report("lax", || mock(method, mode)));
     report
         .tables()
         .iter()
@@ -118,7 +118,28 @@ fn a_plugin_that_verifies_nothing_fails_the_negative_cases() {
         (ExternalAuthMethod::OAuth, &["PLG-14/token"][..]),
     ] {
         let expected: BTreeSet<_> = common.iter().chain(own).copied().collect();
-        assert_eq!(failed_ids(method), expected);
+        assert_eq!(failed_ids(method, Mode::NoVerify), expected);
+    }
+}
+
+#[test]
+fn a_plugin_that_ignores_reauthentication_fails_only_that_case() {
+    for method in [ExternalAuthMethod::Oidc, ExternalAuthMethod::OAuth] {
+        assert_eq!(
+            failed_ids(method, Mode::IgnoreReauth),
+            BTreeSet::from(["PLG-39/reauthentication"])
+        );
+    }
+}
+
+/// 失敗の状態コードの応答にも正常系と同じヘッダが付くこと。付かないと、別の理由の拒否で合格する。
+#[test]
+fn a_plugin_that_ignores_the_status_fails_only_the_transport_case() {
+    for method in [ExternalAuthMethod::Oidc, ExternalAuthMethod::OAuth] {
+        assert_eq!(
+            failed_ids(method, Mode::IgnoreStatus),
+            BTreeSet::from(["LIB-7/transport"])
+        );
     }
 }
 

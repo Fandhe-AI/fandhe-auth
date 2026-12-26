@@ -26,6 +26,10 @@ pub enum Mode {
     AlwaysErr,
     /// 何も検証せずに成功する。
     NoVerify,
+    /// 再認証の要求を認可要求に反映しない。他は正直。
+    IgnoreReauth,
+    /// 状態コードを見ず、`content-type` の有無だけを確かめる。他は正直。
+    IgnoreStatus,
 }
 
 pub struct Mock {
@@ -131,7 +135,7 @@ impl PluginUnderTest for Mock {
 
     fn begin(&self, flow: &PluginFlow) -> Result<SecretString, PluginError> {
         let own = flow.connection().plugin_id().as_str() == self.id;
-        if self.mode == Mode::AlwaysErr || (self.mode == Mode::Honest && !own) {
+        if self.mode == Mode::AlwaysErr || (self.mode != Mode::NoVerify && !own) {
             return Err(PluginError::InvalidResponse);
         }
         let mut url = format!(
@@ -143,9 +147,9 @@ impl PluginUnderTest for Mock {
         if self.method == ExternalAuthMethod::Oidc {
             url.push_str("&nonce=");
             url.push_str(flow.nonce().expose());
-            if flow.reauth().is_required() {
-                url.push_str("&prompt=login");
-            }
+        }
+        if flow.reauth().is_required() && self.mode != Mode::IgnoreReauth {
+            url.push_str("&prompt=login");
         }
         Ok(SecretString::new(url))
     }
@@ -167,7 +171,7 @@ impl PluginUnderTest for Mock {
                     .unwrap_or_else(|| "unverified".to_string());
                 self.outcome(flow, subject)
             }
-            Mode::Honest => {
+            Mode::Honest | Mode::IgnoreReauth | Mode::IgnoreStatus => {
                 if flow.connection().plugin_id().as_str() != self.id
                     || flow.secrets().connection_id() != connection
                     || http.connection_id() != connection
@@ -178,7 +182,12 @@ impl PluginUnderTest for Mock {
                     .send(Self::exchange(flow))
                     .await
                     .map_err(|_| PluginError::IdpUnavailable)?;
-                if response.status() != 200 {
+                let refused = if self.mode == Mode::IgnoreStatus {
+                    !response.headers().iter().any(|(n, _)| n == "content-type")
+                } else {
+                    response.status() != 200
+                };
+                if refused {
                     return Err(PluginError::IdpUnavailable);
                 }
                 let fields = parse(response.body().expose()).ok_or(PluginError::InvalidResponse)?;
@@ -228,6 +237,7 @@ impl PluginUnderTest for Mock {
         if answer.body() == IdpBody::Unparsable {
             lines.push("not a pair".to_string());
         }
-        OutboundResponse::new(200, Vec::new(), SecretString::new(lines.join("\n")))
+        let headers = vec![("content-type".to_string(), SecretString::new("text/plain"))];
+        OutboundResponse::new(200, headers, SecretString::new(lines.join("\n")))
     }
 }

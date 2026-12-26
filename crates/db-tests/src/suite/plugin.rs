@@ -12,16 +12,33 @@ use crate::contract::plugin::saml::saml_cases;
 use crate::runner::run_cases;
 
 /// 流した本体の版。core と db-tests は `=` の完全固定で同じ版になる前提で、試験が版と照合する。
+/// `env!` で取らないのは、本番メンバーでは `make html-scan` の H3 に数えられるため。
 const CORE_VERSION: &str = "0.0.3";
 
 /// 共通の組と方式の組を流した報告。この module の入口だけが作る（欄は非公開）。
 ///
 /// ```compile_fail
-/// use fandhe_auth_db_tests::suite::PluginReport;
-/// let r = PluginReport { core_version: "0" };
+/// use fandhe_auth_core::external_login::PluginId;
+/// use fandhe_auth_core::plugin_registry::{ExternalAuthMethod, PluginContractVersion};
+/// use fandhe_auth_db_tests::suite::{PluginReport, Report};
+/// fn forge(
+///     report: Report,
+///     plugin_id: PluginId,
+///     method: ExternalAuthMethod,
+///     contract_version: PluginContractVersion,
+/// ) -> PluginReport {
+///     PluginReport {
+///         report,
+///         plugin_id,
+///         method,
+///         contract_version,
+///         core_version: "0",
+///         descriptor_stable: true,
+///     }
+/// }
 /// ```
 ///
-/// 型の参照だけなら通る（上の失敗の対照）。
+/// 型の参照だけなら通る（上の失敗が欄の非公開によることの対照）。
 ///
 /// ```
 /// use fandhe_auth_db_tests::suite::PluginReport;

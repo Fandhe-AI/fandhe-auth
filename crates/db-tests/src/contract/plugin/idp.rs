@@ -157,7 +157,7 @@ pub(super) type Change = (&'static str, fn(&mut IdpAnswer));
 pub(super) enum Reply {
     Answer(IdpAnswer),
     Fail(OutboundError),
-    /// 正しい本文を、失敗の状態コードで返す。
+    /// 正しい本文とヘッダを、失敗の状態コードで返す。
     Status(u16, IdpAnswer),
 }
 
@@ -177,7 +177,7 @@ impl<S: PluginUnderTest> OutboundHttp for Idp<'_, S> {
                 let body = self.plugin.encode(&req, answer);
                 Ok(OutboundResponse::new(
                     *status,
-                    Vec::new(),
+                    body.headers().to_vec(),
                     body.body().clone(),
                 ))
             }
