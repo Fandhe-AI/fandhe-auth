@@ -2,12 +2,16 @@
 //! 〔モック〕で、充足や確定の根拠にしない（`ACPT-7`）。
 
 use core::future::Future;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{InvitationIssueError, InvitationIssueRequest, issue_invitation_with_session};
+use super::{
+    InvitationIssueEffect, InvitationIssueError, InvitationIssueRequest,
+    issue_invitation_with_session,
+};
 use crate::auth_event_sink::SinkError;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
-use crate::host_authorizer::admin_operation::AdminOperationEffect;
+use crate::db_contract::ActingSessionCondition;
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected};
 use crate::host_authorizer::{AdminAction, Decision, HostAuthorized, ResourceId, principal_ref};
@@ -29,13 +33,19 @@ impl Clock for FixedClock {
     }
 }
 
-struct IssueCounting<'a>(&'a AtomicUsize);
+/// 呼ばれた回数と、受けた条件。
+struct IssueCounting<'a>(&'a AtomicUsize, &'a Mutex<Vec<ActingSessionCondition>>);
 
-impl AdminOperationEffect for IssueCounting<'_> {
+impl InvitationIssueEffect for IssueCounting<'_> {
     type Output = u8;
 
-    fn apply(self, _: &HostAuthorized<'_>) -> impl Future<Output = u8> + Send {
+    fn apply(
+        self,
+        _: &HostAuthorized<'_>,
+        acting: ActingSessionCondition,
+    ) -> impl Future<Output = u8> + Send {
         self.0.fetch_add(1, Ordering::SeqCst);
+        self.1.lock().unwrap().push(acting);
         async { 7 }
     }
 }
@@ -45,6 +55,7 @@ struct IssueRun {
     host: FakeHostAuthorizer,
     sink: FakeAuthEventSink,
     effects: usize,
+    conditions: Vec<ActingSessionCondition>,
 }
 
 fn run(
@@ -58,6 +69,7 @@ fn run(
     let host = FakeHostAuthorizer::always(host);
     let sink = FakeAuthEventSink::always(sink);
     let effects = AtomicUsize::new(0);
+    let conditions = Mutex::default();
     let presented = presented();
     let resource = ResourceId::new("tst-resource").expect("resource");
     let request = InvitationIssueRequest {
@@ -76,13 +88,14 @@ fn run(
         sessions,
         &deps,
         request,
-        IssueCounting(&effects),
+        IssueCounting(&effects, &conditions),
     ));
     IssueRun {
         got,
         host,
         sink,
         effects: effects.load(Ordering::SeqCst),
+        conditions: conditions.into_inner().unwrap(),
     }
 }
 
@@ -98,6 +111,12 @@ fn a_recent_authentication_issues_once() {
     let (actor, action, _) = &requests[0];
     assert!(actor.as_str() == principal_ref(&principal(WHO)));
     assert!(*action == AdminAction::Invite);
+    // 条件の本人は認可に問うた操作者と同じで、セッションと時刻は照会のもの。
+    assert!(r.conditions.len() == 1);
+    let acting = &r.conditions[0];
+    assert!(actor.as_str() == principal_ref(acting.principal()));
+    assert!(acting.session().expose() == "tst-id");
+    assert!(acting.at_ms() == FRESH);
 }
 
 // SESS-38・SESS-45・HOST-15: 関門の拒否は effect を呼ばない。認可の前の拒否は監査が無く、後の拒否は 1 件。
