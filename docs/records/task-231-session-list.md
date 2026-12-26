@@ -245,3 +245,47 @@
 - `make api-diff`: 未検証（`cargo-public-api` が PATH に無く終了コード 2）。
 - 変異の確認: 送信の模型を常に代用する形に一時的に変えると、認証できない送信の試験が落ちた（戻した）。
 - 指摘の修正（負けた側の `Retryable` を許す）の後に流し直した（base `6f1c9a14`）: `make lint`・`make build`・`make check`・`make secret-scan` は終了コード 0、`make test` は終了コード 0（合格 6589、失敗 0、ignored 316）。Docker の試験は流し直していない（未検証）。
+
+## 7/8: 個別失効の経路名を設定で受ける形（#1500）
+
+公開 API の署名・依存・既存の判定は変えていない。名前・置き場は Claude の案。
+
+### 足したもの
+
+- `crates/core/src/session_logout/own_revoke_route.rs`: crate 内の型 `OwnRevokeRoute` と誤り `InvalidOwnRevokeRoute`。組込み先の設定の文字列を検査して受け、`as_str`（経路の登録と form の `action`）と `matches`（`POST` と完全一致）を持つ。
+- 既定値・経路の定数・未設定の状態は持たない。組込み先が値を渡さなければ型を作れない。
+- 形の検査は、別 origin と読まれうる値（`//host`・`/\host` など）、`.`・`..`、`?`・`#`・`%`・`'`、`url_syntax::char_ok` が通さない文字を拒む。
+- `AuthConfig` に欄を足さなかった理由: 公開の型で、入口がまだ crate 内のため、設定だけを先に公開しない。
+
+### 送信先は未定
+
+個別失効の送信先の経路名は `D-2026-10-17-54` の持ち越しで、`TASK-35`（#3664）で利用者が決める。試験の経路の文字列は代わりの名前で、候補でも決定でもない。
+
+### 試験の対応
+
+| 見ること | 試験 |
+| --- | --- |
+| 形の検査・完全一致の照合・誤りに値が出ない | `own_revoke_route/tests.rs` |
+| 2 つの経路名のどちらでも指した 1 件だけが失効する | `sess29_each_configured_route_revokes_only_the_named_session` |
+| 差し替えの後、前の経路は失効の契約に届かない（陰性対照つき） | `sess29_a_replaced_route_no_longer_reaches_the_revocation` |
+| `GET`・別 origin・両ヘッダ無しは届かない。拒否は一様（`THRT-25`） | `submission_tests/route_tests.rs` の残り |
+
+送信の模型は〔モック〕で、本番の経路・実際の HTTP・ブラウザでは確かめていない。
+
+### 組込み先に残るもの・限界
+
+- 値の読み込み、経路の登録、Gate の登録（除外のパスに入れない。`CSRF-5`・`CSRF-20`）、form の描画とエスケープ、HTTP の応答、ほかの経路との重なりの確認。
+- 型も入口も crate 内なので、組込み先からはまだ使えない。公開は `LIB-15` の判定の後。
+
+### 残り
+
+- 8/8（#1501）: 個別失効の送信先は「未定・設定で受ける」と書く。
+- 一覧の行に識別子を載せる作業は #7952。
+- 形の検査の細目（`%`・`'`・非 ASCII を拒むこと）は暫定（決める人は利用者）。
+- 合格は `SESS-29` の充足・確定に数えない（ACPT-7）。
+
+### 流したコマンドと結果（base `17fc9e3f`）
+
+- `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。`make test`: 終了コード 0（合格 6633、失敗 0、ignored 316）。
+- `make api-diff`: 未検証（`cargo-public-api` が PATH に無く終了コード 2）。
+- 変異の確認: `matches` を固定の経路との比較に一時的に変えると 5 件が落ちた（戻した）。
