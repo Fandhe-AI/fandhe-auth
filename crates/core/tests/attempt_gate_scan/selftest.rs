@@ -567,6 +567,7 @@ fn host26_scan_detects_gate_implementations() {
         "macro_rules! m { ($($t:ty),*) => { $(impl AttemptGate for $t {})* }; }",
         "m!(x, impl AttemptGate for S {});",
         "trait_impls! { S => impl AttemptGate for S {} }",
+        // 空の `<>` を挟む形。
         "impl AttemptGate<> for S {}",
     ] {
         expect(src, "G5");

@@ -199,7 +199,8 @@
 ### 検証の結果（2026-12-26。`origin/main` の `54ad5407` に載せた作業ツリー）
 
 - コミットした自己試験は、合成の違反が G5 14 形・G6 14 形、実物の変異が 6 件。
-- 足す前の走査には、コミット前の途中の形（合成の違反 17 形と実物の変異 4 つ。上の今の数とは一致しない）を流した。20 件は違反が 0 件だった。`fake` の `#[cfg(test)]` を外す変異だけは、G2（欄の `AttemptDecision`）で落ちた。
+- 次の 17・4 は足す前の走査に流した当時の記録の数で、内訳はここに残しておらず、上の今の数とは一致しない。
+- 足す前の走査に合成の違反 17 形と実物の変異 4 つを流した。20 件は違反が 0 件だった。`fake` の `#[cfg(test)]` を外す変異だけは、G2（欄の `AttemptDecision`）で落ちた。
 - 対照: 型の否定の 1 行を試験用の口に差し替えると compile が落ちる（E0283）。`core/src/lib.rs` に許可を返す公開の実装を足すと G5・G6 で落ちる。どちらも元に戻した。
 - 走査の件数は、`056faf66` を merge した後でファイル 358・公開の関数 1307・表に要らない `new` 15・表 179 行・`match` の腕の `Allow` 1。下限の値は変えていない。
 - merge の後に `attempt_gate_scan`（27 passed）・`make lint`・`cargo test --workspace --no-fail-fast --locked`（7157 passed・0 failed・339 ignored）を流し直し、終了コード 0。下の項目の実行は merge の前である。
@@ -208,4 +209,4 @@
 - `make test`: 1 回目は `minimal-host` の `contract_suite_tests::recovery_code` が 1 件落ちた（終了コード 2。この変更が触らない crate）。
   その試験の単独の再実行と `cargo test --workspace --no-fail-fast --locked`（7122 passed・0 failed・338 ignored）は終了コード 0。原因は調べていない。
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
-- PR 前のレビューの指摘（G5 がマクロの中の実装の一部を見落とす）の直しの後: 足した形の最初の 1 つ（繰り返しの中の `impl`）が直す前の実装で検出できないことを確かめた。`attempt_gate_scan`（27 passed）・`cargo fmt --check`・`make lint`・`make check` は終了コード 0。`cargo test --workspace` は流し直していない。
+- PR 前のレビューの指摘（G5 がマクロの中の実装の一部を見落とす）の直しの後: 足した形の最初の 1 つ（繰り返しの中の `impl`）が直す前の実装で検出できないことを確かめた。`attempt_gate_scan`（27 passed）・`cargo fmt --check`・`make lint`・`make check` は終了コード 0。`make test` は 590 秒の制限内に終わらず、完了を確かめていない（未検証）。
