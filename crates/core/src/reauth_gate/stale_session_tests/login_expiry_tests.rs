@@ -70,7 +70,7 @@ fn sess_40_a_successful_operation_does_not_extend_the_login() {
     let inside = LOGIN_AT + window_ms - 1;
     let past = LOGIN_AT + window_ms + 1;
     for operation in ALL {
-        let label = format!("{operation:?} now={past}");
+        let label = format!("{operation:?} now={inside}");
         let (world, value, state_id) = with_session(LOGIN_AT, inside - TTL / 2);
         let before = live_before(&world, &value, LOGIN_AT, inside, &label);
         let want = expected_after(operation, before);
@@ -86,6 +86,7 @@ fn sess_40_a_successful_operation_does_not_extend_the_login() {
         let state_id = world
             .start_add(&value, inside, SETUP_SEED + 1)
             .expect("state issued inside the window");
+        let label = format!("{operation:?} now={past}");
         let before = live_before(&world, &value, LOGIN_AT, past, &label);
         let counts = tally(&world, operation, &value, &state_id, past, &before);
         assert!(counts == ALL_REFUSED, "{label}: {counts:?}");
