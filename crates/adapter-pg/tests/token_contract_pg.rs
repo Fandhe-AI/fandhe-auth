@@ -5,9 +5,9 @@ use fandhe_auth_adapter_pg::{
     PgRevocationStore, PgSessionStore, PgTokenStore, RefreshFault, ReuseFault, install_token_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, NewRefresh, PrincipalId, Recorded, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, SessionId, SessionOriginRevocation, SessionRevocation, SessionStore,
-    StoreError, TokenStore,
+    AgentRegistrationId, ChangeKind, NewRefresh, PrincipalId, Recorded, RefreshJti,
+    RefreshRotation, RefreshRotationOutcome, SessionId, SessionOriginRevocation, SessionRevocation,
+    SessionScope, SessionScopeAssignment, SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -57,7 +57,14 @@ impl SessionExpirySeed for Store {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (id, c, a, e) = (id.clone(), created_at_ms, auth_time_ms, expires_at_ms);
         let sessions = &self.sessions;
-        async move { sessions.seed_session(&id, c, a, e).await }
+        async move {
+            sessions.seed_session(&id, c, a, e).await?;
+            // 回転は通常のスコープを条件にする（LIFE-29）。
+            let scope = SessionScopeAssignment::new(id, SessionScope::Standard, c);
+            sessions
+                .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
+                .await
+        }
     }
 }
 
