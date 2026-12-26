@@ -197,7 +197,7 @@ pub enum SubjectSource {
 
 /// 方式と出所の組を受けるか。全組を網羅の `match` で書き、値を足すと選択を強制される（fail-closed）。
 /// 組の対応は提案で spec に無い（`D-2026-12-19-4` の (5) の外の未決）。SAML は方式の検査で先に落ちる暫定（同 (5)(c)）。
-fn subject_source_allowed(method: ExternalAuthMethod, source: SubjectSource) -> bool {
+pub(crate) fn subject_source_allowed(method: ExternalAuthMethod, source: SubjectSource) -> bool {
     match (method, source) {
         (ExternalAuthMethod::Oidc, SubjectSource::OidcSub) => true,
         (ExternalAuthMethod::Oidc, SubjectSource::OauthStableId) => false,

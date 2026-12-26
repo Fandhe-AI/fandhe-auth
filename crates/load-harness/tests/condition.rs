@@ -112,6 +112,24 @@ fn rows_always_present_and_note_only_with_stub() {
 }
 
 #[test]
+fn started_host_always_carries_scope_note() {
+    let note = "note: Host is the in-process test-only minimal host with the in-memory store, \
+                network and database are not included\n";
+    let host = conds(&[(ConditionComponent::Host, false)]).to_string();
+    assert!(host.contains("condition_component: Host started real "));
+    assert_eq!(host.matches("note:").count(), 1);
+    assert!(host.contains(note));
+    let both = conds(&[
+        (ConditionComponent::Host, false),
+        (ConditionComponent::RpStub, true),
+    ])
+    .to_string();
+    assert_eq!(both.matches("note:").count(), 2);
+    assert!(both.contains(note));
+    assert!(both.contains("note: stub results are not counted as real results\n"));
+}
+
+#[test]
 fn components_reject_duplicate_and_stub_mismatch() {
     assert_eq!(
         ComponentConditions::new(&[

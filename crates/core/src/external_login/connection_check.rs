@@ -1,0 +1,113 @@
+//! 接続の登録の検査で方式が共有する部品（`PLG-42`）。
+//!
+//! 役割: 拒否の型、表の登録の段の行を順に回す処理、値・PKCE の宣言・宛先の確かめ。
+//! 契約: 本番の口は方式だけを受け、行の一覧を受けない（`PLG-43`）。誤りは設定の値を持たない（`SECR-23`）。
+//!
+//! 状態: 名前は仮称で〔提案〕、人の確認待ち（`ACPT-7`）。
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "only the uncalled registration checks use these (TASK-743, #5434)"
+    )
+)]
+
+use super::ConnectionId;
+use super::method_check::{CheckId, CheckItem, CheckStage, method_check_table};
+use crate::outbound_http::{OutboundAllowlist, OutboundRequest};
+use crate::plugin_registry::ExternalAuthMethod;
+
+/// PKCE の必須の方式（`PLG-6`）。
+const PKCE_METHOD: &str = "S256";
+
+/// 拒否の種類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectionConfigErrorKind {
+    /// 未設定・空。
+    Unset,
+    /// 許されない値・宛先。
+    NotAllowed,
+    /// 表の項目に検査が無い。
+    NotImplemented,
+}
+
+/// 拒否した項目と種類。設定の値は持たない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ConnectionConfigError {
+    pub(crate) item: CheckId,
+    pub(crate) kind: ConnectionConfigErrorKind,
+}
+
+/// `method` の表の固有の登録の行を順に確かめる。
+///
+/// - 前提: `check` は検査の無い項目を `NotImplemented` で拒む。
+/// - エラー: 最初に見つけた 1 件。
+pub(super) fn check_registration(
+    method: ExternalAuthMethod,
+    check: impl Fn(CheckId) -> Result<(), ConnectionConfigErrorKind>,
+) -> Result<(), ConnectionConfigError> {
+    check_rows(method_check_table(method).specific, check)
+}
+
+fn check_rows(
+    rows: &[CheckItem],
+    check: impl Fn(CheckId) -> Result<(), ConnectionConfigErrorKind>,
+) -> Result<(), ConnectionConfigError> {
+    for row in rows.iter().filter(|r| r.stage == CheckStage::Registration) {
+        check(row.id).map_err(|kind| ConnectionConfigError { item: row.id, kind })?;
+    }
+    Ok(())
+}
+
+/// 試験だけが任意の行を渡す口。本番ビルドには無い（`PLG-43`）。
+#[cfg(test)]
+pub(super) fn check_rows_for_test(
+    rows: &[CheckItem],
+    check: impl Fn(CheckId) -> Result<(), ConnectionConfigErrorKind>,
+) -> Result<(), ConnectionConfigError> {
+    check_rows(rows, check)
+}
+
+/// 未設定と空文字を拒否して値を返す。
+pub(super) fn present(value: &Option<String>) -> Result<&str, ConnectionConfigErrorKind> {
+    value
+        .as_deref()
+        .filter(|v| !v.is_empty())
+        .ok_or(ConnectionConfigErrorKind::Unset)
+}
+
+/// 提供元の PKCE の方式の宣言に `S256` の完全一致があるか。
+pub(super) fn pkce_s256(methods: &[String]) -> Result<(), ConnectionConfigErrorKind> {
+    if methods.is_empty() {
+        Err(ConnectionConfigErrorKind::Unset)
+    } else if methods.iter().any(|m| m == PKCE_METHOD) {
+        Ok(())
+    } else {
+        Err(ConnectionConfigErrorKind::NotAllowed)
+    }
+}
+
+/// 許可リストがこの接続のものか。別の接続のリストは拒む。
+pub(super) fn same_connection(
+    connection_id: &ConnectionId,
+    allowlist: &OutboundAllowlist,
+) -> Result<(), ConnectionConfigErrorKind> {
+    if allowlist.connection_id() == connection_id {
+        Ok(())
+    } else {
+        Err(ConnectionConfigErrorKind::NotAllowed)
+    }
+}
+
+/// 全ての宛先が許可リスト内か。URL の形の拒否も照合が兼ねる。
+pub(super) fn all_allowed(
+    allowlist: &OutboundAllowlist,
+    requests: &[OutboundRequest],
+) -> Result<(), ConnectionConfigErrorKind> {
+    requests.iter().try_for_each(|r| {
+        allowlist
+            .check(r)
+            .map_err(|_| ConnectionConfigErrorKind::NotAllowed)
+    })
+}

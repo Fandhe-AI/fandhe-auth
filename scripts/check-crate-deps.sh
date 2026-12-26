@@ -45,6 +45,7 @@ cd "${ROOT_DIR}"
 # load-harness も試験専用で、通常（normal・build）の依存は workspace 内になし。試験（dev）だけ it-harness・rp-stub・secret に
 # 依存する（secret は試験で作る署名鍵の秘密値を共有の秘密値型で持つため。#6050・SECR-31。dev_only_deps の表。dev の辺に限って許可し、normal・build に現れたら拒否する）
 # （TASK-12 (5/10)。it-harness の上で構成要素へ負荷をかける。どの crate からも依存されない。この行は人の確認待ち）。
+# 2026-12-26 の追記（#7891）: 試験（dev）だけ minimal-host にも依存する（下の minimal-host の説明）。
 # trial-deps も試験専用で secret のみ（TASK-4 (6/6)・#35。どの crate からも依存されない。D-2026-11-20-8〜10。
 # この行（trial-deps → secret の辺）は利用者が 2026-11-20 に確認済み〔#35〕）。
 # minimal-host も試験専用（TASK-716 (1/10)）。依存は core・secret（依存ポートの代替実装を渡すため。TASK-716 (3/10)・#5204。この行は人の確認待ち）。
@@ -52,7 +53,7 @@ cd "${ROOT_DIR}"
 # 本番の crate・Plugin からは依存されない（試験専用の crate からの辺は後続で足しうる。本番の crate からの辺は拒否する）。
 # 2026-12-26 の追記: it-harness の通常の依存の辺を足した（D-2026-12-25-3 の (3)(h)。#7886）。
 # 上の「後続で足しうる」の残りは、minimal-host への load-harness・adapter-pg の試験の依存だけ（同じ (3)(h)）。
-# 2026-12-26 の追記（#7888）: adapter-pg の試験の依存（dev）の辺を足した（下の adapter-pg の行）。上の残りは load-harness だけ。
+# load-harness -> minimal-host は dev の辺だけ（#7891。緩める向き。同じ (3)(h)）。adapter-pg の dev の辺も足した（#7888。下の adapter-pg の行）。残りは無い。
 # adapter-pg も試験専用（TASK-587 2/4・#714）。通常の依存は core のみ（CredentialStore の実装）。試験（dev）だけ it-harness・db-tests・secret（dev_only_deps の表。TASK-590 2/4 で secret も足した。この辺は利用者の承認済み（2026-12-14。PR #6741 のコメント）。db-tests は契約テストを参照実装に流すため。LIB-11）。
 # 本番の crate・Plugin からは依存されない。この行は人の確認待ち。名前・置き場は仮称。
 # adapter-pg -> minimal-host は dev の辺だけ（DB 版の組込み先を試験で組む。TASK-716・#7888。利用者の決定 D-2026-12-25-3 の (3)(h)）。
@@ -84,7 +85,7 @@ allowed_deps() {
 # normal・build の辺で現れたら allowed_deps だけで判定し、ここに書いた crate でも拒否する（試験用の許可を本体側へ広げない）。
 dev_only_deps() {
   case "$1" in
-    fandhe-auth-load-harness) echo "fandhe-auth-it-harness fandhe-auth-rp-stub fandhe-auth-secret" ;;
+    fandhe-auth-load-harness) echo "fandhe-auth-it-harness fandhe-auth-rp-stub fandhe-auth-secret fandhe-auth-minimal-host" ;;
     fandhe-auth-adapter-pg) echo "fandhe-auth-db-tests fandhe-auth-it-harness fandhe-auth-secret fandhe-auth-minimal-host" ;;
     fandhe-auth-e2e-harness) echo "fandhe-auth-core" ;;
     fandhe-auth-minimal-host) echo "fandhe-auth-db-tests" ;;

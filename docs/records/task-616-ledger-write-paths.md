@@ -68,3 +68,76 @@ PostgreSQL の参照実装の試験は `crates/adapter-pg/tests/ledger_backed_op
 - 削除の側の構築子と読み取りの名前は `with_ledger_entry`・`ledger_entry`（`tests/db_contract_tombstone_ledger.rs` の L3 が、`ledger` と書き込みの語を持つ関数名を台帳へ書く別の口とみなすため。走査は変えない）。復旧の側は `with_ledger_records`・`ledger_records`。
 - 固定の表の更新 3 件: `deprovision_call_site_scan.rs` に `ledger_append.rs` の失効の呼び出し 1 件を足し、`passkey_delete.rs` の同じ呼び出し 1 件を外した（`passkey_delete` が台帳先行の入口を通すため）。`free_text_judgement_scan.rs` に port の trait 3 件の分類を足した。`important_operation_gate_scan.rs` は、削除の入口の書き込みの語を `.revoke_credential_with_notice(` から `remove_credential_ledger_first(` に替え、呼び出し箇所の表を 17 件から 19 件にした（書き込みが `ledger_append` に移り、入口の本体には台帳先行の関数の呼び出しだけがあるため。その関数は鮮度を確かめないので、呼ぶのが関門を持つ `passkey_delete` だけであることも固定した）。
 - 復旧の完了の入口は、完了の入力を呼び出し元から受けず、認証済みのセッションから組み立てる形にした（`SessionId` を `expose()` で比べないため）。
+
+## 7/8 の契約テスト（2026-12-26。#869）
+
+- 足した表: `tombstone_ledger::cases`（`AUDB-68/append-read-back`・`concurrent-append`・`no-late-record`・`automatic-actor-refused`）と `ledger_application::cases`（`AUDB-68/accepted-ids-reapply`・`ORST-4/connection-in-one-list`・`ORST-13/automatic-actor-not-applied`）。検知の確認は `crates/db-tests/tests/ledger_fake.rs`、参照実装に流すのは `crates/adapter-pg/tests/ledger_contract_pg.rs`（`#[ignore]`。CI では流れない）。
+- 見ない範囲: 保存先の差し替えの枠、2 プロセス・途中停止、台帳先行、`ledger_ahead`、再適用の 2 回連続・同時、契約を経ない記録と警報の守り全体、変異の一式（`TASK-617`）。記録が付いた通常の操作の義務（#1546）。対象の ID 型が無い 4 種類（#1583）。漏えい報告による自動の失効の種別（#1582・#5671）。
+- 限界: 自動の actor の追記の拒否は core の型が行い、保存先には届かない。`no-late-record` は実際の DB では重なりが確率的で、合格は証明にならない。番号を越えて進めるかは未決（#2132）で、期待は今の契約の doc に合わせた。接続以外の種類は、飛ばした記録が適用されたかをこの契約の読み取りからは観測できない。
+- 人の確認待ち（Claude の案）: ケースの ID・名前。NUL を含む ID・長い ID の追記を台帳が拒む実装を合格にする扱い。`Retryable` を 20 回までやり直す扱い。
+- 参照実装の合格は組込み先の合格に数えず、`AUDB-68`・`ORST-3`・`ORST-4`・`ORST-13` を満たした・確定したとはしない（`ACPT-7`）。
+
+## 8/8 ORST 系の関連 ID との対応（2026-12-26。#870）
+
+対応の記録で、どの行も満たした・確定したとはしない（`ACPT-7`・`CG-2`）。規則 1 の確認の記録（`D-2026-12-03-20` の (4)(c)(i)）でもない。
+読んだ spec は pin `70fde470`。`ORST-9` だけが spec で「確定」で、その範囲は PoC の passkey の削除。この repo の実装の確かめではなく、範囲は広げない。ほかの 5 行は検討中。
+
+凡例: 〔CI〕はモック・偽の実装・走査の試験。〔手元〕は PostgreSQL 参照実装の `#[ignore]` の試験（Docker が要り、CI では流れない）。
+試験は「ある」ことだけを書き、この段で通したことは示さない。
+
+### 今あるもの
+
+| ID | 今あるもの | 確かめの種類と試験・記録 |
+|---|---|---|
+| `ORST-3` | `TombstoneLedger::append_ledger_entry`。参照実装は専用の関数の 1 文で採番と追記をし、番号に一意制約を持つ | 〔CI〕ケース `AUDB-68/append-read-back`・`concurrent-append`・`no-late-record`（`ledger_fake.rs`）。〔手元〕`appends_are_numbered_once_and_read_back_in_order`・`appender_can_only_call_the_function_and_read`（`tombstone_ledger_pg.rs`）、`ledger_contract_pg.rs`。別の記録 `task-27-seq-append.md`（試験用の表と文で、契約の操作ではない） |
+| `ORST-4` | `LedgerEntryKind`、`accepts_actor`、`NewLedgerEntry::new` の拒否（経路の入口では `Rejection::ActorNotAccepted`）、接続の 2 つの一覧。passkey の削除と復旧の全削除は入口まで | 〔CI〕`ledger_append/tests.rs` の `audb68_*`・`orst16_*`、`db_contract_tombstone_ledger.rs`、`AUDB-68/automatic-actor-refused`、`ORST-4/connection-in-one-list` |
+| `ORST-5` | `LedgerApplicationStore::reapply_ledger_records` の契約と参照実装（最大の番号の状態に合わせる・削除は戻らない・冪等） | 本人の状態は〔手元〕だけ: `ledger_application_pg.rs` の `principal_state_follows_the_latest_record_and_deletion_stays`・`replaying_the_ledger_rebuilds_the_same_state`・`concurrent_reapply_records_each_number_once`。契約テストは本人の状態を読まない |
+| `ORST-9` | `write_ledger_first`（判定、追記、DB の順）。追記が失敗したら DB を呼ばず失敗を返す | 〔CI〕`ledger_append/tests.rs` の `orst9_*`、`passkey_delete/tests.rs` の `a_failed_ledger_append_leaves_the_store_untouched` |
+| `ORST-12` | 本体で追記するのは `write_ledger_first` の 1 か所（上の「経路」） | 〔CI〕`orst12_ledger_and_ledger_backed_updates_have_one_site`（発見的。`crates/core/src` だけを見る） |
+| `ORST-13` | 適用の可否は `accepts_actor` の 1 か所。適用しない記録は `skipped_without_actor`・`halted_at_skipped` で返す | 〔CI〕`ORST-13/automatic-actor-not-applied`。〔手元〕`records_without_a_human_actor_are_reported_and_hold_the_number`・`a_skipped_record_is_reported_as_halted_until_all_the_rest_is_passed` |
+
+### 満たしていない期待
+
+日付付きの追記が足した分も含む。上の「残り」の表と 7/8 の節の限界は繰り返さない。`hold` は `hold:boundary` が付いた issue。
+
+| ID と項 | 残り | 追跡先 |
+|---|---|---|
+| `ORST-3` | 契約の操作での 2 プロセス・大量の同時追記・途中停止 | #1548・#1549・#1570・#1571 |
+| `ORST-3`（`D-2026-12-25-2` の (3)(k)） | 専用の関数と一意制約の確かめ。参照実装にあることは代わりにしない | #1567 |
+| `ORST-3` | 通し番号を本人の状態の版の元にする | #2684・#2692 |
+| `ORST-3`（`D-2026-12-24-2` の (3)(m)） | 台帳の外への写し（別の管理者が持つ追記専用の保存先へ写し、照合する） | #2028・#2029 |
+| `ORST-3` の関連（`ORST-2` の追記。`D-2026-12-25-2` の (3)(l)） | 別ホストで台帳を動かす確かめ（組込み先が台帳の製品を選んだ後。本体は契約テストで条件を持つ） | #2028・#2029 |
+| `ORST-3` の関連（`ORST-2`。一部移管の予定） | 本番の保存先の具体の構成の決定と確認。予定の担当は組込み先だが、確認の記録までは今の行の要求値が有効 | #2028・#2029 |
+| `ORST-4` | 本人の停止・再開・削除の記録の結線 | #1870・#2349・#2692 |
+| `ORST-4` | 削除した本人の pairwise の `sub` を再利用しない記録 | #1584 |
+| `ORST-4` | 退役した `kid` の実際の記録 | #1588・#2570 |
+| `ORST-4` | 再招待で消す passkey の記録 | #2628 |
+| `ORST-4` | 対象の ID 型が無い 4 種類（API Key 1 本・連結・TOTP・同意）と、操作の側の記録（当て方は Claude の案） | #1583、操作の側は #5668・#5519・#5620（hold）・#6334（hold） |
+| `ORST-4` | 連絡先・接続の操作からの記録 | #1732・#5537 |
+| `ORST-4`（`D-2026-12-23-4`） | まとめての失効の記録と、キーの発行時に番号を控えること | #5668 |
+| `ORST-4`（`D-2026-12-23-5`） | 漏えいの報告による自動の失効の専用の種別。今の `accepts_actor` には無い。種別を付けられる経路の縛り方は未決（決める人は利用者） | #1586・#1591・#5671 |
+| `ORST-4`・`ORST-13`（`AUDB-68`。`D-2026-12-23-5` の (3)(c)） | 復旧などが途中で失敗して台帳の記録だけが残ったら、記録を消さず、やり直しでキーを失効させる（再適用を含むと読むのは spec の記録者の読み。PAT も含むと読むのは Claude の読み）。上の「残り」の表の「記録は消さずやり直す読みは未決」の行は、キーの失効についてはこの決定と食い違うので、この行に従う（passkey の記録の扱いは変えない。Claude の読み） | #1582（コメント） |
+| `ORST-4` | 「印」と、直前のクライアントの登録の記録の種類 | #1556・#1590 |
+| `ORST-4`（`D-2026-12-12-16`・`17`） | 足した種類への試験と、個人情報が現れないことの確かめ | #1546 |
+| `ORST-5` | 復元を挟んだ 3 場面（各 100 人）と冪等の確かめ | #2043・#2044・#2045（いずれも hold） |
+| `ORST-5` | 再適用した状態を認証・発行の側が読む | #7919 |
+| `ORST-5` | 削除の後に記録を足さないこと。追記の側で拒む仕組みは無く、再適用が削除を保つだけ | #1870・#2349（Claude の案。本文にこの項目は無い） |
+| `ORST-5` | 停止などの記録より前に発行した API Key・PAT の失効し直し | #5668 |
+| `ORST-5`・`ORST-13` | 自動の失効の記録を再適用で適用する（上の `D-2026-12-23-5` の行） | #1586・#1591・#5671 |
+| `ORST-9` | HTTP の応答の形、100 回の要求、発行の状態、最初の passkey でのログイン | #2123・#2124 |
+| `ORST-9`・`ORST-12` | 本人の状態の遷移が台帳先行で結線されていない | #1870・#2349・#2692 |
+| `ORST-9`・`ORST-12` | 外側の呼び出し元の切り替え、全経路の照合、書き手の一本化 | #2120・#2121・#2122 |
+| `ORST-12` | 台帳が 1 つだけであること（組込み先の構成で、走査では見えない） | #2120（Claude の案） |
+| `ORST-13` | 操作なしの再適用で `ledger_ahead` が解消し発行が再開する。後の追記（`D-2026-12-12-16`・`17` の (3)(a)）で、自動の再開は条件付きに絞られた（書いたサービス自身が失敗を見ていて 1 分以内に直ったときだけ。条件の当て方は同追記。それ以外は止めて運用担当が確かめる） | #2130・#2131 |
+| `ORST-13`（`D-2026-12-12-17` の追記の (1)。Claude の案） | 再適用を、番号が確かめたときの値と同じ場合だけ成立する条件付きの更新にする。今の契約の rustdoc は、適用済みの番号が `after` 以上なら通る | #7896（本文の「一緒に見る点」。手動の再適用は #2039（hold）） |
+| `ORST-13`（`D-2026-12-12-16`・`17` の (3)(a)） | 復元か書き込みの失敗かの判定と固定。運用担当（人）の「復元していない」の記録（その 1 回の停止にだけ効く・DB の外に残す・AI・自動処理が作る経路 0 件〔`HAPR-1`・`HAPR-3`〕・番号の巻き戻りが分かるときは受け付けない〔この点は Claude の案〕） | #2128・#2129・#2039（hold） |
+| `ORST-13` | 適用しない記録で番号が止まったときの解き方（未決。決める人は利用者） | #7896・#2132 |
+| `ORST-4`・`ORST-13` | イベント `LedgerRecordWithoutActor` は型だけで、番号・種別の欄も出す箇所も無い | #1582（コードの TODO は `TASK-560`）・#2132・#2135 |
+| `ORST-13`（`AVLB-39`） | 止まった事実の観測。観測の型はあるが、停止の状態を誰が書くかが未定（`task-786-status-observer.md`） | 候補は #2208（`TASK-565`）・#2211。停止の状態の書き手をそこで受けるかは未確認（親 #5685 は閉じている。受けないなら起票か追記を利用者に伺う） |
+| `ORST-13`（一部移管の予定） | 周期の実行・警報・止まる時間の実測。予定の担当は組込み先だが、確認の記録までは今の行の要求値が有効 | #2128 と子の issue |
+
+上の「残り」のうち #7896 は `ORST-5`・`ORST-13`、#1582 は `ORST-4`・`ORST-5`、#2238 は `ORST-4`、#1546 は `ORST-4`・`ORST-5`、#7992 は `ORST-4`（削除の記録が付く経路）に掛かる（Claude の読み）。
+これらが解けるまで台帳の入口を公開も結線もしない扱いは変えない。
+
+rustdoc の `TODO(#862)` 2 件は、#870 の後に親が閉じても行き先が残るよう、#1590 と #7896 へ付け替えた。
+再適用の前提を満たさないときの専用の拒否の種類は、#7896 の本文に項目が無い（付け先は Claude の案。#7896 への追記は利用者の承認が要る）。
