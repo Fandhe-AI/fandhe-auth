@@ -10,6 +10,7 @@ use fandhe_auth_secret::SecretString;
 use super::auth_code::RecordCounts;
 use super::credential::add_credential;
 use super::digest::{Digest, sha256, sha256_session};
+use super::own_session::require_acting;
 use super::records::{ChangeEntry, Target, check_kinds};
 use super::revocation::{apply, plan_of_whole_principal};
 use super::session::SessionRow;
@@ -352,6 +353,7 @@ impl MemoryStore {
         let (change, records) = reissue.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Revocation, ChangeKind::Issuance])?;
         self.atomically(|s| {
+            require_acting(s, change.acting_session())?;
             retire_unused(s, change.principal());
             fail_at(stop, ReissueInjection::AfterRevoke)?;
             put_codes(s, change.principal(), change.codes())?;
