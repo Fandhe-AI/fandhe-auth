@@ -1,9 +1,9 @@
 //! OIDC の接続の登録の検査の試験（`PLG-42`）。値は試験専用の合成で、要件の値ではない。
 
+use super::connection_check::{ConnectionConfigError, ConnectionConfigErrorKind as Kind};
 use super::method_check::{CheckId, CheckItem, CheckStage, ContractSuite, method_check_table};
 use super::oidc_connection_check::{
-    ConnectionConfigError, ConnectionConfigErrorKind as Kind, OidcConnectionConfig,
-    validate_oidc_connection, validate_rows_for_test,
+    OidcConnectionConfig, validate_oidc_connection, validate_rows_for_test,
 };
 use super::{ClientSecretMethod, ConnectionId};
 use crate::outbound_http::OutboundAllowlist;
