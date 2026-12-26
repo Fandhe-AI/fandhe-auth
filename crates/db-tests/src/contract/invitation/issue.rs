@@ -28,7 +28,7 @@ use fandhe_auth_secret::SecretString;
 use std::future::Future;
 
 /// このケース表の ID の先頭の印。
-const TAG: u8 = 0xB9;
+const TAG: u8 = 0xBE;
 /// セッションの作成時刻・発行の時刻・セッションの絶対期限・招待の期限。
 const CREATED: i64 = 1_000;
 const NOW: i64 = 2_000;

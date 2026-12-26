@@ -280,6 +280,23 @@ impl session::SessionIssuanceReadBack for Unscoped {
     }
 }
 
+impl session::SessionRecordFailure for Unscoped {
+    async fn insert_session_failing_record(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> Result<(), StoreError> {
+        session::SessionRecordFailure::insert_session_failing_record(&self.0, record).await
+    }
+
+    async fn assign_session_scope_failing_record(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> Result<(), StoreError> {
+        session::SessionRecordFailure::assign_session_scope_failing_record(&self.0, assignment)
+            .await
+    }
+}
+
 impl session::SessionInterruptedRotate for Unscoped {
     async fn rotate_session_with_notice_interrupted(
         &self,

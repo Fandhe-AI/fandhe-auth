@@ -488,3 +488,18 @@ impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+
+impl fandhe_auth_db_tests::contract::session::SessionRecordFailure for Unit {
+    fn insert_session_failing_record(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::SessionRecord>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn assign_session_scope_failing_record(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
