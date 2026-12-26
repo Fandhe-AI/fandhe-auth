@@ -11,6 +11,9 @@ fn all_callback_rejections() -> Vec<CallbackRejected> {
     fn _exhaustive(r: CallbackRejected) {
         match r {
             R::StateMismatch
+            | R::BrowserBindingMissing
+            | R::BrowserBindingMismatch
+            | R::RequestExpired
             | R::IssParamMissing
             | R::IssParamMismatch
             | R::CodeMissing
@@ -24,6 +27,9 @@ fn all_callback_rejections() -> Vec<CallbackRejected> {
     }
     let mut all = vec![
         R::StateMismatch,
+        R::BrowserBindingMissing,
+        R::BrowserBindingMismatch,
+        R::RequestExpired,
         R::IssParamMissing,
         R::IssParamMismatch,
         R::CodeMissing,
@@ -52,7 +58,7 @@ fn ocl55_every_rejection_has_a_distinct_label() {
         );
         assert!(labels.insert(label), "duplicated: {rejected:?}");
     }
-    assert_eq!(labels.len(), 23);
+    assert_eq!(labels.len(), 26);
 }
 
 #[test]
