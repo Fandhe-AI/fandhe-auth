@@ -1,6 +1,7 @@
 //! `OutboundHttp` の契約テストの入口（`HOST-7`・`HOST-24`・`LIB-13`）。実装はファクトリで受ける。
 //!
-//! ケースの一覧はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答（遅れて届く形を含む）・打ち切り・CA の限定・3xx を追わないこと。
+//! ケースの一覧はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答（遅れて届く形を含む）・打ち切り・CA の限定・
+//! 3xx を追わないこと・内容の符号化を付けないこと。
 //! CA の限定は試験の CA どうしで見るので、OS の信頼ストアを追加で読む実装は見つけない。
 //! 報告に合否の bool は置かない（`AUDB-6` の向き）。違反は種別とケース名だけを持つ。
 //! 時間の値は試験の値で、`RVPG-48` の許容幅ではない。`poll` の中で塞ぎ続ける実装は検出できない。
@@ -67,6 +68,32 @@ pub enum OutboundCase {
     /// 3xx を返す受け口。3xx がそのまま返り、要求は 1 件で、移動先への要求は増えない（`HOST-7` の (2)・`RVPG-51`）。
     /// 生の口の形で、`Err(Redirected)` は不合格。Plugin 用の口の `RedirectToInternal` はどちらも合格とする。
     Redirect,
+    /// 本文を持つ POST。200 が返り、要求は 1 件で、`Content-Encoding` が無く、本文は渡したバイト列のまま（`RVPG-16`）。
+    /// chunked で送る形は復号して照合する。ほかの `Transfer-Encoding` を含む要求は本文の改変とする。
+    Unencoded,
+}
+
+/// 符号化のケースで送る本文の大きさ（試験の値。受け口の上限や実際の通知の大きさではない）。
+/// 大きいほうは、一定の大きさから圧縮する実装を見つける。
+pub(super) const UNENCODED_BODIES: [usize; 2] = [32, 48 * 1024];
+
+/// 本文に混ぜる並び。符号化のし直し・改行の変換・文字の置き換えで変わる文字を含む。
+const FRAGILE: &str = "a.-%2E+\r\n\né";
+
+/// 符号化のケースで送る本文。値は `size` バイトのダミーで、トークンの形にしない（`SECR-23`）。
+pub(super) fn unencoded_body(size: usize) -> String {
+    let (count, rest) = (size / FRAGILE.len(), size % FRAGILE.len());
+    format!("logout_token={}{}", FRAGILE.repeat(count), "a".repeat(rest))
+}
+
+/// 符号化のケースで送る要求。
+pub(super) fn unencoded_request(url: String, body: &str) -> OutboundRequest {
+    OutboundRequest::new(OutboundMethod::Post, url)
+        .with_header(
+            "content-type",
+            SecretString::new("application/x-www-form-urlencoded"),
+        )
+        .with_body(SecretString::new(body))
 }
 
 /// 3xx のケースの行。本文を持つ POST は、301〜303（GET へ書き換えて追わない）と 307・308（再送されない）を見る。
@@ -87,7 +114,7 @@ const REDIRECTS: [(u16, OutboundMethod); 14] = [
     (308, OutboundMethod::Post),
 ];
 
-const CASES: [OutboundCase; 7] = [
+const CASES: [OutboundCase; 8] = [
     OutboundCase::Success,
     OutboundCase::SlowSuccess,
     OutboundCase::SilentBeforeHandshake,
@@ -95,6 +122,7 @@ const CASES: [OutboundCase; 7] = [
     OutboundCase::Drip,
     OutboundCase::UntrustedCa,
     OutboundCase::Redirect,
+    OutboundCase::Unencoded,
 ];
 
 /// 違反の種別。
@@ -121,6 +149,10 @@ pub enum OutboundViolation {
     SucceededWithUntrustedCa,
     /// 3xx の移動先に要求が届いた。
     RedirectFollowed,
+    /// 要求に `Content-Encoding` が付いた。
+    ContentEncodingAdded,
+    /// 受け口が受けた本文が、渡した本文と違う。
+    BodyChanged,
 }
 
 /// 流した件数と不合格。
@@ -211,6 +243,7 @@ where
         ),
         OutboundCase::UntrustedCa => return run_untrusted_ca(make).await,
         OutboundCase::Redirect => return run_redirect(make).await,
+        OutboundCase::Unencoded => return run_unencoded(make).await,
     };
     let Ok(ca) = TestCa::generate(CA_NAME) else {
         return vec![OutboundViolation::Setup];
@@ -346,6 +379,56 @@ where
             if !violations.is_empty() {
                 return violations;
             }
+        }
+    }
+    Vec::new()
+}
+
+/// 本文の大きさごとに受け口とクライアントを作り直し、違反が出た最初の行で終える。
+///
+/// 要求がちょうど 1 件であることも見て、送らない実装を「付けていない」と数えない。
+async fn run_unencoded<H, F>(make: &F) -> Vec<OutboundViolation>
+where
+    H: OutboundHttp,
+    F: Fn(&OutboundSettings) -> H,
+{
+    let limit = AMPLE_LIMIT;
+    for size in UNENCODED_BODIES {
+        let body = unencoded_body(size);
+        let Ok(ca) = TestCa::generate(CA_NAME) else {
+            return vec![OutboundViolation::Setup];
+        };
+        let Ok(peer) = Peer::start_expecting(
+            &ca,
+            HOST,
+            Behavior::Answer(OK_RESPONSE.to_vec()),
+            body.as_bytes().to_vec(),
+        ) else {
+            return vec![OutboundViolation::Setup];
+        };
+        let client = make(&settings_for(&ca, peer.address(), limit));
+        let request = unencoded_request(contract_url(peer.address()), &body);
+        let started = Instant::now();
+        let outcome = send_within(&client, request, limit + MARGIN).await;
+
+        let mut violations = Vec::new();
+        violations.extend(judge(
+            OutboundCase::Success,
+            outcome,
+            started.elapsed(),
+            limit,
+        ));
+        if peer.requests() != 1 {
+            violations.push(OutboundViolation::RequestCount);
+        }
+        if peer.content_encoded_requests() != 0 {
+            violations.push(OutboundViolation::ContentEncodingAdded);
+        }
+        if peer.altered_bodies() != 0 {
+            violations.push(OutboundViolation::BodyChanged);
+        }
+        if !violations.is_empty() {
+            return violations;
         }
     }
     Vec::new()
