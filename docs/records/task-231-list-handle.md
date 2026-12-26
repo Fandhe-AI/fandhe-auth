@@ -49,7 +49,7 @@
 公開の契約ケースは `None` を許す（保存の形が未決のため）。返さない実装は、行の対応が合っていれば通り、識別子で失効できることは確かめない。
 識別子を返す実装が個別失効（`revoke_own_session_with_notice`）に未対応なら、このケースは不合格になる（Claude の案。`list_principal_sessions` の doc にも案として書いた）。
 既存の 4 ケースのうち、偽の実装の対照で「本人で絞らない」「有効な行を落とす」「成否不明」の 3 つは 5 件目でも不合格になるので、期待の位置に 4 を足した。
-参照実装の試験（`session_list_cases_pass_on_reference_impl`）と `contract_domains` の一覧の表の件数の期待は 4 から 5 にした。Docker の試験は、この対応では流していない。
+参照実装の試験（`session_list_cases_pass_on_reference_impl`）と `contract_domains` の一覧の表の件数の期待は 4 から 5 にした。Docker の試験の結果は 8 章。
 形に合わない保存値を `StoreError::Unknown` にすることは契約の doc の案で、試験は無い（公開の型は形に合わない値を作れないため、契約テストからは置けない）。
 
 ## 6. 版の扱い（`task-717-version-bump.md`）
@@ -69,7 +69,11 @@
 - `fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc`: 終了コード 0（破壊的な項目 0 件）。
 - base の版は 0.0.3 のままで、この段の版は 0.0.4 のまま。
 
-最終の head での取り直し: @SEMVER@
+最終の head での取り直し: head `082ff518899d10d88555d357ef861853d9db6905`・base `6e3fcf516f6c1bb2539ad5b2251a88d247bfa0b3`（`main`）で、`cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` と `make api-diff` を流した。この後のコミットは、この記録だけを変える（`crates/`・`Cargo.toml` は変えない）。
+
+- `fandhe-auth-core`: 終了コード 100。`PrincipalSessionSummary` の `Copy` の削除（`derive_trait_impl_removed`）と `SessionHandle::secret` の削除（`inherent_method_missing`）の 2 件で、どちらも意図した項目。`CHANGELOG.md` に書いた。
+- `fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc`: 終了コード 0（破壊的な項目 0 件）。
+- `make api-diff`: 版を上げたので互換性の検査は 0 件で、公開の関数の署名の変化は `SessionHandle::new` の 1 件（`SecretString` → `impl Into<String>`。意図した項目）。署名の変化を人が確かめるよう求める終了コード 2（script は 3）。
 
 ## 7. 変異の確認（戻した）
 
@@ -85,7 +89,7 @@
 
 `main` を取り込んだ後（head `5792adfc`・base `7f40a917`）に流し直した。`make lint`・`make check`・`make secret-scan`（0 件）は終了コード 0、`make test` は終了コード 0（合格 6877、失敗 0、ignored 330）。参照実装（Docker）は `session_own_revoke_pg`・`session_contract_pg`・`session_pg`・`ledger_backed_ops_pg`・`revocation_notice_pg`・`revocation_notice_contract_pg` を `--ignored` で流し、終了コード 0（合格 32、失敗 0）。`make api-diff` は、取り込みの後には流していない。
 
-監査の指摘への対応の後の最終の head: @MAKE@
+監査の指摘への対応の後の最終の head: `082ff518899d10d88555d357ef861853d9db6905`（`main` の `6e3fcf51` を取り込み済み）で、`make check` の中身 16 種・`make secret-scan`（0 件）・`make secret-expose`・`make lint` は終了コード 0。`cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host` は合格 5015・失敗 0・ignored 5。参照実装（Docker）の `session_contract_pg`・`session_own_revoke_pg`・`session_pg` は `--ignored` で合格 18・失敗 0。
 
 監査（AI）の一次結果は、この変更の分が高 0・中 3・低 5。中 1 は人の承認待ち（9 章）。中 2 は最終の head で検査を取り直す。監査の合格は安全の確定に数えない（CG-2）。
 
@@ -93,13 +97,13 @@
 
 | 欄 | 内容 |
 | --- | --- |
-| 基準と対象のコミット | @EXPOSE@ |
+| 基準と対象のコミット | 基準 `6e3fcf516f6c1bb2539ad5b2251a88d247bfa0b3`・対象 `082ff518899d10d88555d357ef861853d9db6905` |
 | 変わる行 | `crates/core/src/db_contract/session_handle.rs`・`impl SessionHandle / fn new`・`expose`・1 → 0 |
 | 区分 | 削除 |
 | 用途 | 空の識別子の拒否（廃止） |
 | 取り出しが要る理由 | なし（識別子は秘密値の型で持たない） |
 | 取り出した値の行き先 | 該当なし。`as_str` で読む値は一覧に載らないため、ログ・誤りに出ないことは 5 章の試験と人のレビューで見る |
-| `make secret-expose` の結果 | 終了コード 0（`make check` の内） |
+| `make secret-expose` の結果 | 終了コード 0。呼び出しの総数（本番の範囲）は 179 |
 
 承認の欄は人だけが書く。未承認。
 
