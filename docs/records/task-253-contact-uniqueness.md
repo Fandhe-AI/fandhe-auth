@@ -42,3 +42,4 @@
 - `it-harness` の Docker の試験は流していない（変更していない）。
 - `make api-diff` は未検証（`cargo-public-api` が無い）。公開の署名は変えていない。
 - 手元の変異（コミットしない）: 小文字化を外すと、core・`minimal-host`・`third-party-host` の変種の試験が落ちた。
+- 手元の変異（コミットしない）: 招待の行の値を `Contact` に通す処理を外すと、非 ASCII の行の確かめが落ちた（消費が成功した）。
