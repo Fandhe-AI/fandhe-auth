@@ -8,7 +8,9 @@ use core::fmt;
 use core::future::Future;
 use std::time::Duration;
 
-use crate::db_contract::{Contact, PresentedSession, PrincipalId, SessionStore};
+use crate::db_contract::{
+    ActingSessionCondition, Contact, PresentedSession, PrincipalId, SessionStore,
+};
 use crate::reauth_gate::{ReauthGateRefusal, require_fresh};
 
 #[cfg(test)]
@@ -16,15 +18,19 @@ mod tests;
 
 /// 関門を通った連絡先の変更 1 回分。作れるのは [`change_contact_with_session`] だけ。
 pub(crate) struct ContactChange {
-    principal: PrincipalId,
+    acting: ActingSessionCondition,
     contact: Contact,
-    at_ms: i64,
 }
 
 impl ContactChange {
     /// 対象の本人（提示されたセッションの本人）。
     pub(crate) fn principal(&self) -> &PrincipalId {
-        &self.principal
+        self.acting.principal()
+    }
+
+    /// 書き込みの条件にする操作中のセッション。
+    pub(crate) fn acting_session(&self) -> &ActingSessionCondition {
+        &self.acting
     }
 
     /// 新しい連絡先。
@@ -34,7 +40,7 @@ impl ContactChange {
 
     /// 時刻（UTC ミリ秒）。
     pub(crate) fn at_ms(&self) -> i64 {
-        self.at_ms
+        self.acting.at_ms()
     }
 }
 
@@ -48,6 +54,8 @@ impl fmt::Debug for ContactChange {
 /// 連絡先を変える側の口。関門を通ったときだけ 1 回呼ばれる。
 ///
 /// 実装の義務: 台帳を先に書く順序と、本人をまたいだ一意（`LIFE-18`）。失敗は `Output` で返し、成功と読ませない。
+/// [`ContactChange::acting_session`] の条件（定義は [`ActingSessionCondition`]）を変更の書き込みと同じ 1 つの操作の中で
+/// 確かめ、不成立なら何も変えず、理由を区別しない失敗を `Output` で返す。条件を読まずに書く実装は契約違反。
 // TODO(TASK-253): 保存の契約と実装（順序は TASK-560）。
 pub(crate) trait ContactChangeEffect: Send {
     /// 変更の結果。
@@ -91,9 +99,8 @@ where
         .await
         .map_err(ContactChangeError::Gate)?;
     let change = ContactChange {
-        principal: holder.into_principal(),
+        acting: holder.into_acting_session(),
         contact: request.contact,
-        at_ms: request.now_ms,
     };
     Ok(effect.apply(change).await)
 }
