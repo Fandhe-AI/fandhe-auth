@@ -35,6 +35,8 @@ pub struct PluginOutboundSettings {
 
 impl PluginOutboundSettings {
     /// `base` の固定の接続先（[`OutboundSettings::with_address`]）は使わず、名前は `dns_server` で引く。
+    /// `dns_server` は IPv4 のループバックに限る（問い合わせの送り元を `127.0.0.1` に固定するので、
+    /// ほかの宛先や IPv6 への問い合わせは失敗する）。
     #[must_use]
     pub fn new(base: OutboundSettings, dns_server: SocketAddr) -> Self {
         Self {

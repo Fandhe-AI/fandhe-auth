@@ -6,6 +6,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
 
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
@@ -14,6 +15,7 @@ use fandhe_auth_core::outbound_http::{
 
 use super::client::{Channel, OutboundClientError};
 use super::dns::Script;
+use super::peer::{Behavior, OK_RESPONSE};
 use super::plugin::{
     self, Destination, Dial, Open, Pool, TestPluginOutboundClient, TestUnscopedOutboundClient,
     check_nat64,
@@ -22,6 +24,7 @@ use super::plugin_contract::{
     HOST, INSIDE, OUTSIDE, PluginOutboundCase as Case, PluginOutboundViolation as Violation,
     SITE_ADDRESS, SITE_PREFIX, Stage, run_plugin_outbound_contract,
 };
+use super::wire;
 
 struct Unpark(Thread);
 
@@ -215,6 +218,80 @@ fn each_client_reuses_its_own_connection() {
         );
         assert_eq!(stage.dns.queries(), (1, 1));
     }
+}
+
+const CLOSE_RESPONSE: &[u8] =
+    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok";
+const HTTP10_RESPONSE: &[u8] = b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok";
+const UNSIZED_RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\n\r\nok";
+
+/// Plugin の口で 2 回送り、受け口の（接続, 要求）の件数を返す。どちらも 200 でなければ panic。
+fn connections_after_two_sends(behavior: Behavior) -> (usize, usize) {
+    let script = Script {
+        a: vec![vec![OUTSIDE]],
+        aaaa: Vec::new(),
+    };
+    let stage = Stage::with_behavior(script, &behavior).expect("stage");
+    let client = TestPluginOutboundClient::new(&stage.settings).expect("plugin");
+    for _ in 0..2 {
+        let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
+        assert_eq!(block_on(client.send(request)).map(|r| r.status()), Ok(200));
+    }
+    (stage.outside.connections(), stage.outside.requests())
+}
+
+/// 受け口は接続を開けたままにする。誤って使い回すと接続は 1 本になる。
+#[test]
+fn a_response_that_ends_the_connection_is_not_reused() {
+    for response in [CLOSE_RESPONSE, HTTP10_RESPONSE] {
+        assert_eq!(
+            connections_after_two_sends(Behavior::KeepAlive(response.to_vec())),
+            (2, 2)
+        );
+    }
+    assert_eq!(
+        connections_after_two_sends(Behavior::Answer(UNSIZED_RESPONSE.to_vec())),
+        (2, 2)
+    );
+}
+
+/// 長さの無い本文は相手が閉じるので、口の試験では応答の側の判定が隠れる。判定の値を直接見る。
+#[test]
+fn read_response_reports_whether_the_connection_can_be_reused() {
+    for (response, expected) in [
+        (OK_RESPONSE, true),
+        (CLOSE_RESPONSE, false),
+        (HTTP10_RESPONSE, false),
+        (UNSIZED_RESPONSE, false),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let read =
+            wire::read_response(&mut &response[..], deadline, |_| OutboundError::Unavailable);
+        assert_eq!(read.map(|(_, reusable)| reusable), Ok(expected));
+    }
+}
+
+/// 応答の直後の `close_notify` を受け取っていれば、`Connection: close` が無くても使い回さない。
+#[test]
+fn a_connection_closed_by_the_peer_is_not_reused() {
+    assert_eq!(
+        connections_after_two_sends(Behavior::CloseNotifyWithResponse(OK_RESPONSE.to_vec())),
+        (2, 2)
+    );
+}
+
+/// 本文の後の余分な 1 バイトが受け取り済みで残る接続は使い回さない。
+#[test]
+fn a_connection_with_unread_bytes_is_not_reused() {
+    // 応答を読み取りの 1 回分（4096 バイト）ちょうどにして、余分を rustls の側に残す。
+    let head = "HTTP/1.1 200 OK\r\nContent-Length: 4055\r\n\r\n";
+    let mut response = format!("{head}{}", "b".repeat(4055)).into_bytes();
+    assert_eq!(response.len(), 4096);
+    response.push(b'x');
+    assert_eq!(
+        connections_after_two_sends(Behavior::KeepAlive(response)),
+        (2, 2)
+    );
 }
 
 #[test]

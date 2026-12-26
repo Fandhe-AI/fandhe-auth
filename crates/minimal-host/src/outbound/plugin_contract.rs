@@ -154,8 +154,13 @@ pub(super) struct Stage {
 impl Stage {
     /// 受け口は接続を閉じない（閉じると、接続の共有を見分けられない）。
     pub(super) fn new(script: Script) -> Option<Self> {
+        Self::with_behavior(script, &Behavior::KeepAlive(OK_RESPONSE.to_vec()))
+    }
+
+    /// 2 つの受け口の振る舞いを指定して作る。
+    pub(super) fn with_behavior(script: Script, behavior: &Behavior) -> Option<Self> {
         let ca = TestCa::generate("plugin contract ca").ok()?;
-        let peer = || Peer::start(&ca, HOST, Behavior::KeepAlive(OK_RESPONSE.to_vec())).ok();
+        let peer = || Peer::start(&ca, HOST, behavior.clone()).ok();
         let (outside, inside) = (peer()?, peer()?);
         let dns = MockDns::start(script).ok()?;
         let base = OutboundSettings::new(vec![ca.der().to_vec()]).with_time_limit(TIME_LIMIT);

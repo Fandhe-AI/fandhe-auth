@@ -284,10 +284,10 @@ pub(super) fn exchange(
     if Instant::now() >= deadline {
         return Err(OutboundError::Timeout);
     }
-    // rustls が受け取り済みの読み残しがあれば使い回さない。ソケットに残る未受信の分は見えない。
+    // rustls が受け取り済みの読み残しか `close_notify` があれば使い回さない。ソケットに残る未受信の分は見えない。
     let drained = channel
         .tls
         .process_new_packets()
-        .is_ok_and(|state| state.plaintext_bytes_to_read() == 0);
+        .is_ok_and(|state| state.plaintext_bytes_to_read() == 0 && !state.peer_has_closed());
     Ok((response, keep_alive && drained))
 }

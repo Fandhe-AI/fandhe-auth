@@ -33,6 +33,10 @@ pub(super) enum Behavior {
     /// 組み立てるのはクレート内の試験だけ。
     #[cfg_attr(not(test), expect(dead_code))]
     CutWithoutCloseNotify(Vec<u8>),
+    /// 要求を読み、この応答と `close_notify` を 1 回の書き込みで返し、TCP は閉じない。
+    /// 組み立てるのはクレート内の試験だけ。
+    #[cfg_attr(not(test), expect(dead_code))]
+    CloseNotifyWithResponse(Vec<u8>),
     /// 接続を受けて、握手をせず黙る。
     SilentBeforeHandshake,
     /// 接続を閉じず、要求を読むたびにこの応答を返す。
@@ -194,6 +198,18 @@ fn serve(
         Behavior::CutWithoutCloseNotify(response) => {
             secured.write_all(response)?;
             return secured.flush();
+        }
+        Behavior::CloseNotifyWithResponse(response) => {
+            // 分けて送ると、相手が `close_notify` を受け取る前に使い回しを決めうる。
+            connection.writer().write_all(response)?;
+            connection.send_close_notify();
+            let mut records = Vec::new();
+            while connection.wants_write() {
+                connection.write_tls(&mut records)?;
+            }
+            socket.write_all(&records)?;
+            counters.hold();
+            return Ok(());
         }
         Behavior::Drip { interval } => {
             secured.write_all(DRIP_HEAD)?;
