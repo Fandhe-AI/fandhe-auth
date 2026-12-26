@@ -55,6 +55,12 @@
 
 版は 0.0.3 から 0.0.4 へ上げた。
 
+`main` を取り込んだ後に流し直した（`task-717-version-bump.md` の手順 5）。head `5792adfc07b062b90e5515b45716fcfddba52024`（取り込みのコミット）・base `7f40a917bbbf94342ee69aee9792deaf2ed03b8d` で、`cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` を使った。これより後のこの段のコミットは、この記録だけを変える。
+
+- `fandhe-auth-core`: 終了コード 100。上と同じ 2 件で、どちらも `CHANGELOG.md` の記述に対応する。
+- `fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc`: 終了コード 0（破壊的な項目 0 件）。
+- base の版は 0.0.3 のままで、この段の版は 0.0.4 のまま。
+
 ## 7. 変異の確認（戻した）
 
 - 長さと復号後のバイト数の検査を両方外すと、`db_contract_session_record` の 2 件が落ちた。文字数の事前の確認だけを外した場合は落ちない（復号後のバイト数の確認が同じ入力を拒む）。
@@ -66,6 +72,8 @@
 - `make test`: 終了コード 0（合格 6798、失敗 0、ignored 316）。
 - 参照実装（Docker）: `session_own_revoke_pg`・`session_contract_pg`・`session_pg` を `--ignored` で流し、終了コード 0（合格 18、失敗 0）。
 - 組込み先の実装では流していない。
+
+`main` を取り込んだ後（head `5792adfc`・base `7f40a917`）に流し直した。`make lint`・`make check`・`make secret-scan`（0 件）は終了コード 0、`make test` は終了コード 0（合格 6877、失敗 0、ignored 330）。参照実装（Docker）の試験と `make api-diff` は、取り込みの後には流していない。
 
 ## 9. 取り出しの一覧の変更（PR 本文に写す。`task-515-expose-paths.md` の 4/4）
 
