@@ -17,6 +17,7 @@
 //! セッション単位の更新の束ねは [`refresh_coalesce`] が持つ（OCL-56 の (b)）。複数インスタンスの
 //! 排他は、契約（trait）と束ねへの結び付けを [`refresh_coalesce::shared`] が持ち、排他の実装は
 //! 組込み先のストレージが満たす（AUDB-20）。
+//! セッションの key で更新を求める入口は [`refresh_coalesce::session_refresh`] が持つ。
 
 #![forbid(unsafe_code)]
 

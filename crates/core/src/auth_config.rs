@@ -137,7 +137,7 @@ const DEFAULT_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// 最後の操作の時刻の更新の間引き T_touch（`SESS-20`）。
 const DEFAULT_SESSION_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 /// 重要な操作の再認証の窓 W（`SESS-39`・`SESS-47`）。
-const DEFAULT_REAUTH_WINDOW: Duration = Duration::from_secs(5 * 60);
+pub(crate) const DEFAULT_REAUTH_WINDOW: Duration = Duration::from_secs(5 * 60);
 /// passkey の state の有効期間（`PKEY-12`）。
 const DEFAULT_PASSKEY_STATE_TTL: Duration = Duration::from_secs(5 * 60);
 /// 保留した認可要求の有効期間 T（`OPRV-24`）。
@@ -372,6 +372,8 @@ impl AuthConfig {
     }
 
     /// 重要な操作の再認証の窓 W を設定する。承認の窓と同じ 1 つの値（`SESS-39`・`SESS-47`）。上限は 5 分。
+    ///
+    /// 窓は `auth_time` からの経過で測る。1 ms 未満と 5 分超は起動時の検査で拒否する。
     #[must_use]
     pub fn with_reauth_window(mut self, value: Duration) -> Self {
         self.reauth_window = value;
