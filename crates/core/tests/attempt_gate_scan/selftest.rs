@@ -49,6 +49,13 @@ fn host26_scan_detects_verifiers_without_the_gate() {
         // 口の名前に似た型・型引数の名前・戻り値の口は、口を取ると読まない。
         "pub fn verify_x<G: MyAttemptGate>(g: &G) {}",
         "pub fn verify_x<AttemptGate>(g: AttemptGate) {}",
+        "pub fn verify_x<'a, AttemptGate>(g: &'a dyn AttemptGate) {}",
+        "pub fn verify_x<T: Into<Vec<u8>>, AttemptGate>(g: &dyn AttemptGate) {}",
+        "pub fn verify_x<const N: usize, AttemptGate>(g: [&dyn AttemptGate; N]) {}",
+        "pub fn verify_x<const N: usize = { 1 }, AttemptGate>(g: &dyn AttemptGate) {}",
+        "pub fn verify_x<T, #[a] AttemptGate>(g: T) where T: AttemptGate {}",
+        "impl<T, AttemptGate> S<T> { pub fn verify_x(g: &dyn AttemptGate) {} }",
+        "pub trait V<T, AttemptGate> { fn verify_x(g: &dyn AttemptGate); }",
         "pub fn verify_x() -> Box<dyn AttemptGate> {}",
         // `self` で受ける形は、動詞でない名前でも候補にする。
         "impl PresentedRecoveryCode { pub fn equals(&self, stored: &[u8]) -> bool {} }",
@@ -155,6 +162,7 @@ fn host26_scan_detects_gates_held_outside_the_arguments() {
     for src in [
         // 囲みの `impl`・`trait` の型引数・`where`・継承。
         "impl<G: AttemptGate> Guard<G> { pub async fn enter(&self) -> Option<Ticket> {} }",
+        "impl<G: AttemptGate> Guard<G> { pub fn enter<AttemptGate>(&self) -> Ticket {} }",
         "impl<G> Guard<G> where G: Send + AttemptGate { pub fn enter(&self) -> Ticket {} }",
         "pub trait Door<G: AttemptGate> { fn enter(&self) -> Ticket; }",
         "pub trait SubGate: AttemptGate {}",
@@ -172,6 +180,9 @@ fn host26_scan_detects_gates_held_outside_the_arguments() {
         "pub fn gate() -> Box<dyn AttemptGate> {}",
         "pub trait HostPorts { fn gate(&self) -> Option<Arc<dyn a::AttemptGate>>; }",
         "impl Host { pub fn gate<G>(&self) -> &G where G: AttemptGate {} }",
+        // 同じ名前の型引数があっても、パスで指す口と、指す型の型引数は隠れない。
+        "pub fn enter<AttemptGate>(g: &dyn a::AttemptGate) -> Ticket {}",
+        "impl Door<u8, AttemptGate> { pub fn enter<G: AttemptGate>(g: &G) -> Ticket {} }",
     ] {
         expect(src, "G3");
     }
@@ -363,7 +374,75 @@ fn host26_scan_skips_test_only_files() {
     let mut all: Vec<&Unit> = real().iter().collect();
     all.extend([&decl, &a, &b]);
     assert!(judge(&all).bad.is_empty());
-    assert!(added("zz-new/src/a.rs", "#![cfg(test)] pub fn verify_x() {}").is_empty());
+    for src in [
+        "#![cfg(test)] pub fn verify_x() {}",
+        "#![allow(dead_code)] #![cfg(test)] pub fn verify_x() {}",
+    ] {
+        assert!(added("zz-new/src/a.rs", src).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn host26_scan_keeps_files_that_production_also_declares() {
+    let lib = "zz-new/src/lib.rs";
+    // (宣言のファイルの並び, 本番から届くファイル)。
+    let cases: [(&[(&str, &str)], &str); 7] = [
+        (
+            &[(
+                lib,
+                "#[cfg(test)] mod a; #[cfg(not(test))] mod a { mod b; }",
+            )],
+            "zz-new/src/a/b.rs",
+        ),
+        (
+            &[(lib, "#[cfg(test)] mod a; #[cfg(not(test))] mod a;")],
+            "zz-new/src/a.rs",
+        ),
+        (
+            &[(
+                lib,
+                "#[cfg(test)] mod t { mod b; } #[cfg(not(test))] mod t { mod b { mod c; } }",
+            )],
+            "zz-new/src/t/b/c.rs",
+        ),
+        (
+            &[
+                (
+                    lib,
+                    "#[cfg(test)] mod t { mod b; } #[cfg(not(test))] mod t;",
+                ),
+                ("zz-new/src/t.rs", "mod b;"),
+            ],
+            "zz-new/src/t/b.rs",
+        ),
+        (
+            &[
+                (lib, "mod a;"),
+                ("zz-new/src/main.rs", "#[cfg(test)] mod a;"),
+            ],
+            "zz-new/src/a.rs",
+        ),
+        // 根でない `lib.rs`・`main.rs` の子は、自分の名前のディレクトリにある。
+        (
+            &[("zz-new/src/x/lib.rs", "#[cfg(test)] mod a;")],
+            "zz-new/src/x/a.rs",
+        ),
+        (
+            &[("zz-new/src/x/main.rs", "#[cfg(test)] mod a;")],
+            "zz-new/src/x/a.rs",
+        ),
+    ];
+    for (decls, path) in cases {
+        let mut extra: Vec<Unit> = decls
+            .iter()
+            .map(|(p, src)| unit(p, src).expect("宣言"))
+            .collect();
+        extra.push(unit(path, "pub fn verify_x() {}").expect("本番"));
+        let mut all: Vec<&Unit> = real().iter().collect();
+        all.extend(&extra);
+        let bad = judge(&all).bad;
+        assert!(bad.iter().any(|b| b.contains(path)), "{decls:?} {bad:?}");
+    }
 }
 
 #[test]
@@ -373,7 +452,12 @@ fn host26_scan_keeps_production_code_next_to_test_code() {
         "#[cfg(test)] macro_rules! m { () => {} } pub fn verify_x() {} const K: u8 = 0;",
         "#[cfg(test)] thread_local! { static A: u8 = 0; } pub fn verify_x() {} const K: u8 = 0;",
         "#[cfg(test)] m!(a, b); pub fn verify_x() {}",
-        "pub fn verify_x() {} mod t { #![cfg(test)] }",
+        // マクロの中の属性・型引数の属性・`safe` の付く宣言。
+        "m! { #[cfg(test)] pub fn verify_x() {} }",
+        "m!(a, { #[cfg(test)] pub fn verify_x() {} });",
+        "macro_rules! m { () => { #[cfg(test)] pub fn verify_x() {} }; }",
+        "pub fn verify_x<#[cfg(test)] T>(v: u8) {} const K: u8 = 0;",
+        "unsafe extern \"C\" { pub safe fn verify_x(); }",
         "struct S { #[cfg(test)] a: u8, b: u8 } pub fn verify_x() {}",
     ] {
         expect(src, "G1");
@@ -388,6 +472,28 @@ fn host26_scan_fails_closed_on_unreadable_sources() {
         "#[cfg_attr(unix, path = \"x.rs\")] mod x;",
         // 別ファイルの場所を取り違えて本番のファイルを外しうる形。
         "mod a { #[cfg(test)] mod t; }",
+        "mod a { #[cfg(test)] mod t { mod x; } }",
+        "#[cfg(test)] mod t { mod u { mod x; } }",
+        "#[cfg(test)] #[path = \"x.rs\"] mod t;",
+        "#[cfg(test)] #[cfg_attr(unix, path = \"x.rs\")] mod t;",
+        "#[cfg(test)] mod t { #[path = \"x.rs\"] mod b; }",
+        "mod a { #![path = \"x\"] mod b; }",
+        "m! { mod a; }",
+        "macro_rules! m { ($n:ident) => { mod $n; }; }",
+        "use std::include as inc;",
+        // 試験の mod が crate の根を指す形。
+        "#[cfg(test)] mod lib;",
+        "#[cfg(test)] mod main;",
+        "#[cfg(test)] mod bin;",
+        "#[cfg(test)] mod bin { mod x; }",
+        // ファイル全体に掛からない `#![cfg(test)]`。
+        "m!(#![cfg(test)]); pub fn verify_x() {}",
+        "m![#![cfg(test)]]; pub fn verify_x() {}",
+        "use a::b; #![cfg(test)] pub fn verify_x() {}",
+        "pub fn verify_x() {} mod t { #![cfg(test)] }",
+        // 終わりを決められない試験の項目。
+        "mod a { #[cfg(test)] const K: u8 } pub fn verify_x() {}",
+        "pub fn verify_x() {} const C: char = '\\x",
         "macro_rules! m { ($n:ident $a:tt) => { pub fn $n $a {} }; }",
         "pub fn f( {",
         "pub struct S<F> where F: Fn(u8)",
@@ -395,6 +501,8 @@ fn host26_scan_fails_closed_on_unreadable_sources() {
     ] {
         assert!(unit("zz-new/src/lib.rs", src).is_err(), "{src}");
     }
+    // `src/bin` の直下は、それぞれが crate の根。
+    assert!(unit("zz-new/src/bin/x.rs", "#[cfg(test)] mod a;").is_err());
 }
 
 #[test]
@@ -407,6 +515,9 @@ fn host26_scan_detects_mutations_of_the_real_gated_function() {
         bad.iter().any(|b| b.contains("-gated check_invite_value")),
         "{bad:?}"
     );
+    let hidden = "pub async fn check_invite_value<'a, AttemptGate, G: AttemptGate + ?Sized>(";
+    let bad = mutated(file, sig, hidden);
+    assert!(bad.iter().any(|b| b.starts_with("G1")), "{bad:?}");
     let bad = mutated(
         file,
         "format: &InviteValueFormat,\n) -> Result<InviteValueChecked, InviteInvalid> {",

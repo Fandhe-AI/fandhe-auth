@@ -12,6 +12,7 @@
 //! 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。規則 ID と表の形は案で人の確認待ち。
 
 mod lex;
+mod production;
 mod selftest;
 mod table;
 
@@ -48,8 +49,18 @@ const PRODUCTION: [&str; 6] = [
     "plugin-oidc",
     "secret",
 ];
-/// 試験専用の crate の数。script の表が増えて走査の外が広がるのを検知する。
-const TEST_ONLY_COUNT: usize = 9;
+/// 試験専用の crate。script の表が変わって走査の外が広がるのを検知する。
+const TEST_ONLY: [&str; 9] = [
+    "adapter-pg",
+    "console-stub",
+    "e2e-harness",
+    "it-harness",
+    "load-harness",
+    "minimal-host",
+    "rp-stub",
+    "third-party-host",
+    "trial-deps",
+];
 /// 種の型: 外から提示された秘密の値の型。足さない型の理由は記録に書く。`SecretString` だけは、欄に持つ型へ広げない。
 const SEEDS: [&str; 19] = [
     "PresentedInvitation",
@@ -114,34 +125,63 @@ struct Unit {
     path: String,
     parsed: Parsed,
     test_mods: Vec<String>,
+    /// 本番の宣言が指す mod。
+    mods: Vec<String>,
     whole_file_is_test: bool,
 }
 
-/// 子の mod のファイルを置くディレクトリ。`lib.rs`・`main.rs`・`mod.rs` は同じ、ほかは自分の名前。
+/// crate の根か（`crate/src/..` の形のパス。拡張子は除く）。`src/bin` の直下は、どれも根になりうる。
+fn is_root(stem: &str) -> bool {
+    let below: Vec<&str> = stem.split('/').skip(2).collect();
+    matches!(
+        below[..],
+        ["lib" | "main"] | ["bin", _] | ["bin", _, "main"]
+    )
+}
+
+/// 子の mod のファイルを置くディレクトリ。crate の根と `mod.rs` は同じ、ほかは自分の名前。
 fn module_dir(path: &str) -> &str {
-    path.trim_end_matches(".rs")
-        .trim_end_matches("/lib")
-        .trim_end_matches("/main")
-        .trim_end_matches("/mod")
+    let stem = path.strip_suffix(".rs").unwrap_or(path);
+    match stem.rsplit_once('/') {
+        Some((dir, name)) if name == "mod" || is_root(stem) => dir,
+        _ => stem,
+    }
 }
 
 fn unit(path: &str, src: &str) -> Result<Unit, String> {
     let read = || -> Result<Unit, String> {
-        let p = lex::production(lex::tokens(src)?)?;
+        let p = production::production(&lex::tokens(src)?)?;
         let base = module_dir(path);
+        let full = |mods: &[String]| -> Vec<String> {
+            mods.iter().map(|m| format!("{base}/{m}")).collect()
+        };
+        let test_mods = full(&p.test_mods);
+        // crate の根と同じファイルを指すと、根まで除いてしまう。
+        if let Some(m) = test_mods
+            .iter()
+            .find(|m| is_root(m) || m.ends_with("/src/bin"))
+        {
+            return Err(format!("試験の mod が crate の根を指す {m}"));
+        }
         Ok(Unit {
             path: path.to_owned(),
             parsed: lex::parse(&p.tokens)?,
-            test_mods: p.test_mods.iter().map(|m| format!("{base}/{m}")).collect(),
+            test_mods,
+            mods: full(&p.mods),
             whole_file_is_test: p.whole_file_is_test,
         })
     };
     read().map_err(|e| format!("{path}: {e}"))
 }
 
-/// 試験専用の別ファイルを除いた本番のファイル。
+/// 試験専用の別ファイルを除いた本番のファイル。同じ mod を本番でも宣言していれば除かない。
 fn production_units<'a>(all: &[&'a Unit]) -> Vec<&'a Unit> {
-    let mods: Vec<&String> = all.iter().flat_map(|u| &u.test_mods).collect();
+    let declared: Vec<&String> = all.iter().flat_map(|u| &u.mods).collect();
+    let mods: Vec<&String> = all
+        .iter()
+        .flat_map(|u| &u.test_mods)
+        .filter(|m| !declared.contains(m))
+        .collect();
     all.iter()
         .copied()
         .filter(|u| {
@@ -267,18 +307,19 @@ fn is_verb(name: &str) -> bool {
         })
 }
 
-/// 型引数の境界・`where`・`impl`／`dyn` に口がある。型引数の名前としての出現は数えない。
-fn takes_gate(input: &[String]) -> bool {
-    // 口の名前を型引数の名前にした形は、口と読まない。
-    if input.windows(2).any(|w| w[0] == "<" && w[1] == GATE) {
-        return false;
-    }
+/// 型引数の境界・`where`・`impl`／`dyn` に口がある。口と同じ名前の型引数（`params`）があれば、
+/// パスの付かない名前はその型引数を指すので、口と読まない。
+fn takes_gate(input: &[String], params: &[String]) -> bool {
+    let hidden = has(params, &[GATE]);
     input.iter().enumerate().any(|(i, x)| {
         let mut head = i;
         while head >= 2 && input[head - 1] == "::" {
             head -= 2;
         }
-        x == GATE && head > 0 && matches!(input[head - 1].as_str(), ":" | "+" | "impl" | "dyn")
+        x == GATE
+            && !(hidden && head == i)
+            && head > 0
+            && matches!(input[head - 1].as_str(), ":" | "+" | "impl" | "dyn")
     })
 }
 
@@ -365,7 +406,7 @@ fn judge(all: &[&Unit]) -> Report {
                 r.bad.push(format!("G3 {path} returns the gate {}", f.name));
             }
             // 囲みの `impl`・`trait` で口を受ける形も、口を取る関数として固定に掛ける。
-            if takes_gate(&f.input) || takes_gate(&f.outer) {
+            if takes_gate(&f.input, &f.params) || takes_gate(&f.outer, &f.outer_params) {
                 let out = f.output.join(" ");
                 let at = gated
                     .iter()
@@ -432,7 +473,7 @@ fn judge(all: &[&Unit]) -> Report {
                     r.bad.push(format!("G3 {path} trait {name} {marker}"));
                 }
             }
-            if *public && takes_gate(header) {
+            if *public && takes_gate(header, &lex::type_params(header)) {
                 r.bad.push(format!("G3 {path} trait {name} on the gate"));
             }
             if *public && names_proof(name) {
@@ -623,7 +664,7 @@ fn host26_scan_sentinels_exist() {
     assert_eq!(admit.owner, GATE);
     assert!(has(&admit.output, &[ANSWER]));
     let check = public("core/src/invitation.rs", "check_invite_value").expect("check");
-    assert!(takes_gate(&check.input));
+    assert!(takes_gate(&check.input, &check.params));
     assert!(public("core/src/invitation.rs", "decide_invite_start").is_some());
 }
 
@@ -642,13 +683,25 @@ fn host26_pending_rows_are_counted() {
 fn host26_crate_lists_match_the_crypto_scan() {
     assert_eq!(production_crates(), PRODUCTION);
     assert_eq!(script_list("PROD_DIRS"), PRODUCTION);
-    let test_only = script_list("TEST_ONLY_DIRS");
-    assert_eq!(test_only.len(), TEST_ONLY_COUNT);
-    for name in test_only {
-        let manifest = fs::read_to_string(crates_dir().join(&name).join("Cargo.toml"))
-            .unwrap_or_else(|_| panic!("{name} を読めない"));
+    assert_eq!(script_list("TEST_ONLY_DIRS"), TEST_ONLY);
+    let manifest = |name: &str| {
+        fs::read_to_string(crates_dir().join(name).join("Cargo.toml"))
+            .unwrap_or_else(|_| panic!("{name} を読めない"))
+    };
+    for name in PRODUCTION {
+        // 根のファイルを別の場所に置く形は、走査するファイルと mod の場所を取り違える。
         assert!(
-            manifest.lines().any(|l| l.trim() == "publish = false"),
+            !manifest(name)
+                .lines()
+                .any(|l| l.contains("path") && l.contains(".rs")),
+            "{name} が根のファイルの場所を変えている"
+        );
+    }
+    for name in TEST_ONLY {
+        assert!(
+            manifest(name)
+                .lines()
+                .any(|l| l.trim() == "publish = false"),
             "{name} に publish = false が無い"
         );
     }

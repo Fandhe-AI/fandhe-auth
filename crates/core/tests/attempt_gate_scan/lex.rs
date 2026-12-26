@@ -55,6 +55,9 @@ pub fn tokens(src: &str) -> Result<Vec<String>, String> {
             while i < c.len() && c[i] != '\'' {
                 i += 1;
             }
+            if i >= c.len() {
+                return Err("文字が閉じない".into());
+            }
             i += 1;
         } else if ident(ch) || (ch == '$' && ident(at(i + 1))) {
             // マクロの変数（`$name`）は 1 字句にする。
@@ -149,12 +152,12 @@ pub fn has(t: &[String], names: &[&str]) -> bool {
 }
 
 /// 名前の字句（マクロの変数と raw 識別子を含む）。
-fn is_name(x: &str) -> bool {
+pub fn is_name(x: &str) -> bool {
     let x = x.strip_prefix('$').or(x.strip_prefix("r#")).unwrap_or(x);
     !x.is_empty() && x.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
-fn is(t: &[String], i: usize, w: &str) -> bool {
+pub fn is(t: &[String], i: usize, w: &str) -> bool {
     t.get(i).is_some_and(|x| x == w)
 }
 
@@ -183,121 +186,6 @@ fn is_matcher(t: &[String], i: usize) -> bool {
         && t.get(i + 2).is_some_and(|x| KINDS.contains(&x.as_str()))
 }
 
-/// `#[cfg(test)]` の項目を除いた字句と、そこで宣言した別ファイルの mod の名前。
-pub struct Production {
-    pub tokens: Vec<String>,
-    pub test_mods: Vec<String>,
-    /// `#![cfg(test)]` のファイル全体。
-    pub whole_file_is_test: bool,
-}
-
-/// 完全に `cfg(test)` の形だけを除く（`cfg(any(test, ..))` などは本番として数える）。
-pub fn production(t: Vec<String>) -> Result<Production, String> {
-    const ITEMS: [&str; 13] = [
-        "fn", "struct", "enum", "trait", "impl", "use", "const", "static", "type", "mod", "async",
-        "unsafe", "extern",
-    ];
-    const ATTR: [&str; 5] = ["cfg", "(", "test", ")", "]"];
-    let attr_at = |i: usize| ATTR.iter().enumerate().all(|(k, w)| is(&t, i + k, w));
-    let mut out = Vec::new();
-    let mut test_mods = Vec::new();
-    let mut whole = false;
-    // 内側の属性がファイル全体に掛かるのは、波括弧の外だけ。
-    let mut braces = 0i32;
-    let mut i = 0;
-    while i < t.len() {
-        // 別の場所のソースを取り込む形は読めないので、検査不能にする。
-        if (is(&t, i, "include") && is(&t, i + 1, "!"))
-            || (is(&t, i, "#") && is(&t, i + 1, "[") && is(&t, i + 2, "path"))
-        {
-            return Err("`include!` か `#[path]` がある".into());
-        }
-        if is(&t, i, "cfg_attr") && is(&t, i + 1, "(") {
-            let args = &t[i + 1..closing(&t, i + 1)?];
-            if args.windows(2).any(|w| w[0] == "path" && w[1] == "=") {
-                return Err("`cfg_attr` の中に `path` がある".into());
-            }
-        }
-        if braces == 0
-            && is(&t, i, "#")
-            && is(&t, i + 1, "!")
-            && is(&t, i + 2, "[")
-            && attr_at(i + 3)
-        {
-            whole = true;
-        }
-        if !(is(&t, i, "#") && is(&t, i + 1, "[") && attr_at(i + 2)) {
-            match t[i].as_str() {
-                "{" => braces += 1,
-                "}" => braces -= 1,
-                _ => {}
-            }
-            out.push(t[i].clone());
-            i += 1;
-            continue;
-        }
-        let mut k = i + 7;
-        while is(&t, k, "#") {
-            k = closing(&t, k + 1)? + 1;
-        }
-        if is(&t, k, "pub") {
-            k += 1;
-            if is(&t, k, "(") {
-                k = closing(&t, k)? + 1;
-            }
-        }
-        let item = t.get(k).is_some_and(|x| ITEMS.contains(&x.as_str()));
-        if is(&t, k, "mod") && is(&t, k + 2, ";") {
-            // 囲みの mod の名前を追わないので、除くファイルの場所を決められない。
-            if braces != 0 {
-                return Err("囲みの中に `#[cfg(test)] mod 名;` がある".into());
-            }
-            test_mods.push(t[k + 1].clone());
-        }
-        // `mod tests { mod x; }` の中の別ファイルは `tests/x`。
-        if is(&t, k, "mod") && is(&t, k + 2, "{") {
-            for w in t[k + 3..closing(&t, k + 2)?].windows(3) {
-                if w[0] == "mod" && w[2] == ";" {
-                    test_mods.push(format!("{}/{}", t[k + 1], w[1]));
-                }
-            }
-        }
-        // `;` か最初の `{..}`（マクロの本体を含む）まで。欄・腕・式は `,`・親の閉じの手前でも止める。
-        // 残りすぎた字句は本番として数える側なので、後ろの項目を巻き込まない所で止める。
-        let mut depth = 0i32;
-        loop {
-            let Some(x) = t.get(k) else {
-                return Err("`#[cfg(test)]` の項目の終わりが無い".into());
-            };
-            if depth == 0 {
-                if x == "{" && !is(&t, k.wrapping_sub(1), "::") {
-                    k = closing(&t, k)? + 1;
-                    break;
-                }
-                if x == ";" || (!item && x == ",") {
-                    k += 1;
-                    break;
-                }
-                if !item && matches!(x.as_str(), "}" | ")" | "]") {
-                    break;
-                }
-            }
-            match x.as_str() {
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" => depth -= 1,
-                _ => {}
-            }
-            k += 1;
-        }
-        i = k;
-    }
-    Ok(Production {
-        tokens: out,
-        test_mods,
-        whole_file_is_test: whole,
-    })
-}
-
 /// `impl`・`trait` の囲み。
 #[derive(Clone)]
 pub struct Block {
@@ -309,6 +197,8 @@ pub struct Block {
     pub public_trait: bool,
     /// 囲みの型引数・`where`・指す型の型引数（trait は名前の後ろの全部）。
     bounds: Vec<String>,
+    /// 型引数の名前。
+    params: Vec<String>,
 }
 
 pub struct Func {
@@ -322,6 +212,10 @@ pub struct Func {
     pub output: Vec<String>,
     /// 囲みの `impl`・`trait` の型引数と `where`。
     pub outer: Vec<String>,
+    /// 自分と囲みの `impl`・`trait` の型引数の名前。同じ名前の trait を隠す。
+    pub params: Vec<String>,
+    /// 囲みの `impl`・`trait` の型引数の名前だけ。`outer` の中では自分の型引数は見えない。
+    pub outer_params: Vec<String>,
     /// 第 1 引数が `self`（`&`・`mut`・生存期間つきを含む）。`input` には型が現れない。
     pub receiver: bool,
     pub is_async: bool,
@@ -384,7 +278,7 @@ fn is_public(t: &[String], i: usize) -> bool {
     while head > 0
         && matches!(
             t[head - 1].as_str(),
-            "async" | "const" | "unsafe" | "extern"
+            "async" | "const" | "unsafe" | "extern" | "safe" | "default" | "gen"
         )
     {
         head -= 1;
@@ -443,6 +337,29 @@ fn takes_self(params: &[String]) -> bool {
     is(params, i, "self") && !is(params, i + 1, "::")
 }
 
+/// 先頭の `<..>` が宣言する型引数・const 引数の名前（深さ 1 の全部。境界と既定値は見ない）。
+pub fn type_params(t: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0;
+    let mut i = 0;
+    while let Some(x) = t.get(i) {
+        step(&mut depth, x);
+        if depth == 0 {
+            break;
+        }
+        if depth == 1 && (x == "<" && i == 0 || x == ",") {
+            let mut at = i + 1;
+            while is(t, at, "#") {
+                at = closing(t, at + 1).map_or(t.len(), |end| end + 1);
+            }
+            at += usize::from(is(t, at, "const"));
+            out.extend(t.get(at).filter(|n| is_name(n)).cloned());
+        }
+        i += 1;
+    }
+    out
+}
+
 fn replace_self(t: &mut [String], owner: &str) {
     for x in t.iter_mut().filter(|x| *x == "Self") {
         owner.clone_into(x);
@@ -458,9 +375,9 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
             .filter(|b| b.start < i && i < b.end)
             .max_by_key(|b| b.start)
             .cloned();
-        let (owner, outer) = inner
-            .as_ref()
-            .map_or_else(Default::default, |b| (b.owner.clone(), b.bounds.clone()));
+        let (owner, outer, mut params) = inner.as_ref().map_or_else(Default::default, |b| {
+            (b.owner.clone(), b.bounds.clone(), b.params.clone())
+        });
         match t[i].as_str() {
             "trait" if !is_matcher(t, i + 1) => {
                 let open = until(t, i + 1, &["{", ";"])?;
@@ -474,6 +391,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                         end: closing(t, open)?,
                         owner: name,
                         public_trait: public,
+                        params: type_params(&header),
                         bounds: header,
                     });
                 }
@@ -520,6 +438,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     owner: name,
                     public_trait: false,
                     bounds,
+                    params: type_params(&t[i + 1..from]),
                 });
             }
             // `union` は文脈依存の語なので、項目の始まりで後ろに名前がある形だけ。
@@ -631,6 +550,8 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                             input: Vec::new(),
                             output: Vec::new(),
                             outer: Vec::new(),
+                            params: Vec::new(),
+                            outer_params: Vec::new(),
                             receiver: false,
                             is_async: false,
                         });
@@ -655,6 +576,8 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                 while head > 0 && matches!(t[head - 1].as_str(), "const" | "unsafe" | "extern") {
                     head -= 1;
                 }
+                let outer_params = params.clone();
+                params.extend(type_params(&t[i + 2..open]));
                 replace_self(&mut input, &owner);
                 replace_self(&mut output, &owner);
                 out.funcs.push(Func {
@@ -664,6 +587,8 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     input,
                     output,
                     outer,
+                    params,
+                    outer_params,
                     receiver: takes_self(&t[open + 1..close]),
                     is_async: head > 0 && t[head - 1] == "async",
                 });
