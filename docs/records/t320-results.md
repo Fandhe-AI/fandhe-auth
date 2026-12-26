@@ -158,8 +158,13 @@ Claude の案（決定ではない）: #1165 の子に issue を 1 件起票し�
     `a_future_iat_fails_the_callback_with_its_own_label`
   - 設定の上限の検査を外す・下限の検査を外す: `a_tolerance_outside_the_range_is_refused`
 
+- `make lint`・`make build`・`make test`（6878 件合格・0 件不合格）・`make check`・
+  `API_BASELINE_REV=b13a9dfa make api-diff`（破壊的変更と署名の変化 0 件。版は `0.0.3` のまま）が終了コード 0。
+
 ### 限界と人が確かめる点
 
+- 専用の監査（`security-auditor`）は実行していない（実装の段にサブエージェントを起動する手段が無かった）。
+  行ったのは実装者の OWASP Top 10 の観点の自己点検だけ。
 - 公開 API への結線は無い（#7877）。本物の解析・署名・時計では確かめていない。
 - アクセストークンにも当てるか（`CLM-20` の「本人トークンの `iat`」と、追記が種別を明示していないこと）。
 - 型の名前、綴り、設定の誤りを 1 変種にまとめること。
