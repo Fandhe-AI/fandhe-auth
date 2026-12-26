@@ -205,6 +205,8 @@ impl fmt::Debug for PartiallyMatched {
 pub(crate) struct CallbackOutcome {
     pub(crate) result: Result<PartiallyMatched, CallbackRejected>,
     /// `state` が一致して開始の値を使い終えたときだけ `Some`。利用側は成否によらず応答に付ける。
+    /// 欠落・不一致で `None` にするのは、取り違えた照合で、まだ使える Cookie を消さない側に倒すため。
+    /// 残る Cookie は有効時間で消える。
     pub(crate) clear_state_cookie: Option<StateSetCookieValue>,
 }
 
@@ -212,7 +214,8 @@ impl PendingAuthorization {
     /// コールバックを照合する。成否によらず `self` を消費する。
     /// `state` か `iss` が合わなければ、交換も ID トークンの検証も呼ばない。
     /// `iss` と `at_hash` は欠落も拒否する。
-    /// `state` が合わないコールバックでは、他の要求の Cookie を消さないよう消去値を返さない。
+    /// `state` が合わないコールバックでは消去値を返さない。取り違えた照合で、まだ使える Cookie を
+    /// 消さない側に倒す。残る Cookie は有効時間で消える。
     pub(crate) async fn complete<E: CodeExchangePort, V: IdTokenVerifyPort>(
         self,
         params: CallbackParams,
@@ -224,6 +227,7 @@ impl PendingAuthorization {
             .state
             .is_some_and(|presented| self.state.matches(&presented, sha256));
         if !state_matches {
+            // 取り違えた照合で、まだ使える Cookie を消さない側に倒す。残る Cookie は有効時間で消える。
             return CallbackOutcome {
                 result: Err(CallbackRejected::StateMismatch),
                 clear_state_cookie: None,
