@@ -36,6 +36,7 @@ pub trait SessionOwnedRefreshSeed: Send + Sync {
 
 /// セッションの有効性と回転の契約のケース表。[0] 失効したセッション、[1] 期限切れのセッションとその境界（どちらも AUDB-48）。
 /// 0 件を合格と読まない（AUDB-6）。
+/// 準備で置くセッション（[`SessionExpirySeed`]）は通常のスコープを持つこと（回転の条件。LIFE-29）。
 pub fn session_validity_cases<S>() -> Vec<Case<S>>
 where
     S: TokenStore

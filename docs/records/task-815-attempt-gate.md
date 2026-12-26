@@ -219,3 +219,7 @@
   - `make test`: 終了コード 0（6596 passed・0 failed・316 ignored）。
   - `cargo test -p fandhe-auth-core --doc --locked`: 終了コード 0（128 passed と 252 passed、0 failed）。
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
+
+## 4/8 公開の関数と型の走査（#6479）
+
+記録は [attempt-gate-scan-task-815.md](attempt-gate-scan-task-815.md)。

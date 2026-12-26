@@ -361,6 +361,41 @@ fn a_confirmation_is_refused_from_its_expiry() {
     }
 }
 
+// LIFE-63: 確認の印の残り時間は 10 分ちょうどまで。超過と桁あふれは開始を呼ばず、コードは残る。
+#[test]
+fn a_confirmation_over_the_remaining_limit_starts_nothing() {
+    const LIMIT: i64 = 10 * 60 * 1_000;
+    for (confirm_expiry, now, accepted) in [
+        (NOW + LIMIT, NOW, true),
+        (NOW + LIMIT + 1, NOW, false),
+        (i64::MAX, NOW, false),
+        (i64::MAX, -1, false),
+    ] {
+        let store = RedeemModelStore::default();
+        let codes = issue(&store, 1);
+        let verified = verify(&store, Some(1), &codes[0]).expect("verified");
+        let accepted_mark = RecoveryConfirmationAccepted {
+            expires_at_ms: confirm_expiry,
+            ..confirmation(1, 1)
+        };
+        let got = block_on(start_recovery_with_verified_codes(
+            &store,
+            verified,
+            accepted_mark,
+            SessionId::new("recovery-session").expect("session"),
+            now + 1_000,
+            now,
+        ));
+        if accepted {
+            assert!(got == Ok(()));
+            assert!(store.used() == 1 && store.counts() == (1, 1, 0));
+        } else {
+            assert!(got == Err(REJECTED));
+            assert!(store.used() == 0 && store.counts() == (1, 0, 0));
+        }
+    }
+}
+
 // LIFE-17: 有効時間が上限を超える期限と桁あふれは、消費の前に拒否する。ちょうどは通す。
 #[test]
 fn a_lifetime_over_the_limit_starts_nothing() {

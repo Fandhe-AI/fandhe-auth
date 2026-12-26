@@ -126,6 +126,7 @@ const _: () =
     assert!(DEFAULT_LOGOUT_TOKEN_LIFETIME.as_secs() * 1_000 >= 2 * TSkew::INITIAL.as_millis());
 
 /// 認証セッションの絶対期限の長さ S_max の既定値で、今は上限でもある（24 時間。`SESS-18`・`D-2026-12-08-3`）。
+/// 行を作る関数（`SessionRecord::at_login`）も同じ定数で上限を確かめる。
 ///
 /// 初期値で、要件の値として確かめたものではない。本番の開始から 3 か月の後に、人のセキュリティレビューを経て
 /// 見直す（`D-2026-12-03-16`）。
@@ -161,7 +162,7 @@ const DEFAULT_AUTH_CODE_TTL: Duration = Duration::from_secs(60);
 /// 自社 RP の鍵の取得に失敗した間、鍵を使い続ける上限。上限でもある（`OCL-34`・`D-2026-12-09-2` の (3)(V-09)）。
 const DEFAULT_RP_JWKS_MAX_STALE: Duration = Duration::from_secs(60 * 60);
 /// 届けるコードの期限。上限でもある（`AMTH-9`・`LIFE-63`・`D-2026-12-19-5` の (3)(c)）。
-const DEFAULT_DELIVERED_CODE_TTL: Duration = Duration::from_secs(10 * 60);
+pub(crate) const DEFAULT_DELIVERED_CODE_TTL: Duration = Duration::from_secs(10 * 60);
 /// 端末認可の `expires_in`。上限でもある（`DGRT-21`・`D-2026-12-08-4` の (3)(d)）。
 const DEFAULT_DEVICE_CODE_EXPIRES_IN: Duration = Duration::from_secs(600);
 /// 端末認可の `interval`。下限でもある（同上）。

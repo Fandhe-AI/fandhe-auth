@@ -19,6 +19,7 @@ use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, te
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
+use fandhe_auth_db_tests::contract::token::session_scope::session_scope_cases;
 use fandhe_auth_secret::SecretString;
 
 use super::MemoryStore;
@@ -226,6 +227,11 @@ fn sess_30_revoked_session_tokens() {
 }
 
 #[test]
+fn life_29_rotate_needs_standard_scope() {
+    run_table(session_scope_cases());
+}
+
+#[test]
 fn sess_13_session_times() {
     run_table(session::session_times_cases());
 }
@@ -350,7 +356,9 @@ fn login(store: &MemoryStore) -> (String, SessionId) {
         value_hash_of(digest),
         AT,
         EXPIRES,
-    );
+        AT,
+    )
+    .expect("row");
     block_on(store.insert_session(Recorded::new(record, ChangeKind::Issuance))).unwrap();
     let id = session_id_of(digest).unwrap();
     let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, AT);
@@ -507,7 +515,9 @@ fn host_12_wrong_record_kinds_change_nothing() {
             value_hash_of(sha256(&SecretString::new(&new))),
             AT + 1,
             EXPIRES,
-        );
+            AT + 1,
+        )
+        .expect("row");
         let change = rest
             .iter()
             .fold(Recorded::new(record, first), |c, k| c.with_kind(*k));
@@ -541,7 +551,9 @@ fn rotation_without_live_match_still_fails_at_the_injected_point() {
             value_hash_of(sha256(&SecretString::new(&new))),
             AT,
             EXPIRES,
-        );
+            AT,
+        )
+        .expect("row");
         let change = Recorded::new(record, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
         let unknown = presented(&plain());
         assert_eq!(

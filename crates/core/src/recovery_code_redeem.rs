@@ -12,6 +12,7 @@ use core::fmt;
 use fandhe_auth_secret::SecretString;
 
 use crate::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
+use crate::auth_config::DEFAULT_DELIVERED_CODE_TTL;
 use crate::db_contract::{
     ChangeKind, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeStore, RecoveryFlowStore,
     RecoveryStart, SessionId, StoreError,
@@ -24,6 +25,9 @@ use crate::uniform_failure::RecoveryFailureReason;
 /// 初期値を上限として扱うのは締める側に倒した Claude の案で、向きは未決。設定の検査（#2322）を足すときも、
 /// 値を写さずにこの定数を使う。
 pub(crate) const RECOVERY_SESSION_MAX_TTL_MS: i64 = 15 * 60 * 1_000;
+
+/// 確認コードの印の残り時間の上限（ミリ秒。`LIFE-63` の 10 分以内）。届けるコードの期限の上限の値を使う。
+const CONFIRMATION_MAX_REMAINING_MS: i64 = DEFAULT_DELIVERED_CODE_TTL.as_millis() as i64;
 
 #[cfg(test)]
 mod tests;
@@ -60,7 +64,8 @@ impl fmt::Debug for VerifiedRecoveryCode {
 }
 
 /// 本人の確認コードの検証が通った印。どの復旧の要求の確認かと、期限（`expires_at_ms`。`now < 期限` の間だけ有効。
-/// `LIFE-63`・`AMTH-9`）も持つ。有効期間の長さの上限はここでは検査しない（値と検査は #6341）。
+/// `LIFE-63`・`AMTH-9`）も持つ。段 2 は残り時間（期限 - 現在時刻）が 10 分を超える印を拒否する。
+/// 発行時刻を持たないので、発行時の有効期間の検査はここでは行わない（#6341）。
 /// 本番で作る関数は、確認コードの検証と一緒に足す。
 pub(crate) struct RecoveryConfirmationAccepted {
     principal: PrincipalId,
@@ -94,7 +99,7 @@ impl fmt::Debug for RecoveryCodeVerifyError {
 /// 段 2 の拒否。値を持たない（`SECR-23`）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecoveryRedeemError {
-    /// 印の本人か復旧の要求の不一致、確認コードの印の期限切れか、保存先の拒否（使用済みを含む）。
+    /// 印の本人か復旧の要求の不一致、確認コードの印の期限切れか残り時間の上限超過、保存先の拒否（使用済みを含む）。
     Refused(RecoveryFailureReason),
     /// 期限が時刻以前か、有効時間が上限を超える。保存先は呼んでいない。
     InvalidExpiry,
@@ -154,11 +159,14 @@ where
 ///
 /// - 前提: `session` と `expires_at_ms` は呼び出し側が決める。有効時間（`expires_at_ms - now_ms`）は
 ///   [`RECOVERY_SESSION_MAX_TTL_MS`] まで（ちょうどは通す）。試行の制限はここでは問わない。
+/// - 前提: `now_ms` は、この関数を呼ぶ直前に組込み先の時計の口（`HOST-1`）から取り直した値を渡す（`AUDB-16`）。
+///   要求の初めに取った古い時刻を渡すと、期限切れの確認コードが通る。
 /// - 前提: 有効でない本人（停止中・削除済み）は、保存先が拒否しコードを使用済みにしないことに頼る。この段は本人の状態を
 ///   見ず、今の契約にはその義務が無い（追跡は #2331。入るまで公開・結線しない）。
 /// - 戻り値: 保存先が成功を返したときだけ `Ok`。
-/// - エラー: 本人・復旧の要求の不一致、確認コードの印の期限切れ（`now_ms >= 期限`）、復旧セッションの期限の不正は
-///   保存先を呼ばない（コードは消費しない）。再試行しない（`AUDB-30`）。
+/// - エラー: 本人・復旧の要求の不一致、確認コードの印の期限切れ（`now_ms >= 期限`）、印の残り時間が 10 分超
+///   （ちょうどは通す。引き算の桁あふれを含む。`LIFE-63`）、復旧セッションの期限の不正は保存先を呼ばない
+///   （コードは消費しない）。再試行しない（`AUDB-30`）。
 pub(crate) async fn start_recovery_with_verified_codes<F: RecoveryFlowStore>(
     flow: &F,
     code: VerifiedRecoveryCode,
@@ -171,6 +179,10 @@ pub(crate) async fn start_recovery_with_verified_codes<F: RecoveryFlowStore>(
     if code.code.principal() != &confirmation.principal
         || code.request != confirmation.request
         || now_ms >= confirmation.expires_at_ms
+        || confirmation
+            .expires_at_ms
+            .checked_sub(now_ms)
+            .is_none_or(|remaining| remaining > CONFIRMATION_MAX_REMAINING_MS)
     {
         return Err(refused);
     }
