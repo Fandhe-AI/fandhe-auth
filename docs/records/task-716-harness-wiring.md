@@ -126,7 +126,7 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 | 1 | 組み合わせ。同じプロセスを基本にし、停止・再起動の試験だけ別プロセス |
 | 2 | DB 版を作る。組み立ては `adapter-pg` の試験の側 |
 | 3 | 3 本に限る（緩める向き）: `it-harness` →（通常）、`load-harness` →（試験）、`adapter-pg` →（試験）`minimal-host`。#7886 で足すのは 1 本目だけ |
-| 4 | 停止は命令の行。依存は足さない。途中の停止は `InstanceFaultHandle`。本物の `SIGTERM` の受け取りは作らない |
+| 4 | 停止は命令の行。依存は足さない。途中の停止は `InstanceFaultHandle`（この道具の名指しの出所は #7880 の決定の記録）。本物の `SIGTERM` の受け取りは作らない |
 | 5 | `Clock` の公開（#5233・#5234）を待つ |
 | 6 | E2E のログイン先は今は決めない |
 | 7 | 作業は issue に分けた（#7886〜#7891）。印の付け替えは各作業の中で行い、`docs/harness/` は超過の分割と一緒に直す（後ろの 2 点の出所は #7880 の決定の記録） |
@@ -150,6 +150,7 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 
 - `it-harness` に `host::HostComponent`・`HostHandle` を置き、許可表に `it-harness` → `minimal-host` の 1 本を足した。`minimal-host` は公開の構築子の引数の型 `AuthConfig`・`Decision` だけを再公開する（core への辺を増やさないための Claude の案）。
 - 確かめ: `crates/it-harness/tests/host.rs`（起動で記録が `not_started` から `started real` に変わる・ハンドル・起動順と停止・二重の起動・再起動不可・`Debug`）と、`scripts/hooks/test-hooks-7.sh` の正逆 2 件。
+- 流した結果（2026-12-26。作業ツリー上）: `tests/host.rs` 7 件合格。`make test` 6575 件合格・失敗 0・ignored 316。`make build`・`make lint`・`make check`・`make secret-scan`・`make crate-deps` は終了コード 0。`make test-hooks` は合格 4457・失敗 0。`make test`・`make build` は `tests/host.rs` の rustfmt だけの整形より前に流し、整形の後は `tests/host.rs` だけを流し直した（7 件合格）。`make it-db`（Docker）は未実施。
 - 限界: 保存先はメモリだけ。stub への接続、DB、別プロセス、時計、負荷は確かめていない。結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
 
 
