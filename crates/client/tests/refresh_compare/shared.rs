@@ -146,6 +146,18 @@ impl MemLock {
         slot.generation += 1;
     }
 
+    /// 世代が `observed` と一致するときだけ、同じ lock の中で失効させる（呼び出し側の義務の役）。
+    pub fn revoke_if(&self, key: u32, observed: u64) -> bool {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        if slot.removed || slot.generation != observed {
+            return false;
+        }
+        slot.removed = true;
+        slot.generation += 1;
+        true
+    }
+
     /// 契約に反して世代を進めずに消す（有無の条件だけで弾けることを見る）。
     pub fn remove_without_bump(&self, key: u32) {
         let mut s = self.0.st();

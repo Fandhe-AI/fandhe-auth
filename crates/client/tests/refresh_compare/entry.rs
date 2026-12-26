@@ -29,6 +29,16 @@ struct Faults {
     load: AtomicBool,
     missing: AtomicBool,
     store: AtomicBool,
+    /// 保存が確定した後、応答を返す前に 1 回譲る。
+    yield_after_store: AtomicBool,
+    /// 最初の保存だけ、書かずに失敗する。
+    store_once: AtomicBool,
+    /// 最初の保存の間に失効し、書かずに失敗する。
+    revoke_on_store: AtomicBool,
+    /// 保存の口を呼んだ回数。
+    stores: AtomicUsize,
+    /// 保存して世代を進めた後に失敗を返す。
+    error_after_store: AtomicBool,
     /// 陰性対照: 世代も記録の有無も見ずに書く保存先。
     unconditional: AtomicBool,
     /// 排他の取得と読み取りの間に、別の書き手が書き換える。
@@ -91,7 +101,13 @@ impl SessionTokenStore<u32> for Store {
     ) -> impl Future<Output = Result<StoreRenewed, MockError>> {
         // 保存は解放の前。
         assert_eq!(self.lock.holders_of(*key), 1);
-        std::future::ready(if self.faults.store.load(Ordering::SeqCst) {
+        self.faults.stores.fetch_add(1, Ordering::SeqCst);
+        let fail_once = self.faults.store_once.swap(false, Ordering::SeqCst);
+        let revoke = self.faults.revoke_on_store.swap(false, Ordering::SeqCst);
+        if revoke {
+            revoke_record(&self.lock);
+        }
+        let result = if self.faults.store.load(Ordering::SeqCst) || fail_once || revoke {
             Err(MockError)
         } else {
             let next = RefreshId::from_secret(tokens.refresh_token());
@@ -99,11 +115,23 @@ impl SessionTokenStore<u32> for Store {
                 self.lock.store(*key, next);
                 Ok(StoreRenewed::Stored)
             } else if self.lock.store_if(*key, observed, next) {
-                Ok(StoreRenewed::Stored)
+                if self.faults.error_after_store.load(Ordering::SeqCst) {
+                    Err(MockError)
+                } else {
+                    Ok(StoreRenewed::Stored)
+                }
             } else {
                 Ok(StoreRenewed::Superseded)
             }
-        })
+        };
+        // 書き込みはこの時点で確定している。
+        let pause = self.faults.yield_after_store.load(Ordering::SeqCst);
+        async move {
+            if pause {
+                yield_once().await;
+            }
+            result
+        }
     }
 }
 
@@ -114,6 +142,8 @@ enum Answer<'a> {
     Never,
     /// 提示された値から結果を決める（セッションの取り違えを見分ける）。
     Derive,
+    /// Provider は回転したが、応答が届かない。
+    LostResponse(&'a FakeProvider),
     /// Provider で回転した後、応答を返す前に共有の記録へ別の書き手が割り込む。
     Interfere(&'a FakeProvider, &'a MemLock, fn(&MemLock)),
 }
@@ -143,6 +173,10 @@ impl RefreshRequestPort for Port<'_> {
                 Answer::Fail(f) => {
                     yield_once().await;
                     Err(f)
+                }
+                Answer::LostResponse(p) => {
+                    exchange(p, presented).await?;
+                    Err(RefreshRequestFailed::Unavailable)
                 }
                 Answer::Never => std::future::pending().await,
                 Answer::Derive => {
@@ -218,6 +252,10 @@ impl Fixture {
                 calls: Arc::clone(&self.calls),
             },
         )
+    }
+
+    fn stores(&self) -> usize {
+        self.store.faults.stores.load(Ordering::SeqCst)
     }
 
     fn calls(&self) -> usize {
@@ -387,7 +425,7 @@ fn store_failure_is_reported_without_a_second_send() {
         got.iter()
             .all(|g| *g == Got::Failed(SessionRefreshError::StoreFailed))
     );
-    assert_eq!(provider.arrivals(), 1);
+    assert_eq!((provider.arrivals(), fx.stores()), (1, 2));
     fx.assert_untouched();
 }
 
@@ -434,9 +472,318 @@ fn a_waiting_instance_replays_the_consumed_refresh_after_a_store_failure() {
             Got::Failed(SessionRefreshError::Rejected),
         ]
     );
+    assert_eq!((fx.calls(), provider.arrivals(), fx.stores()), (2, 2, 2));
+    assert!(!provider.is_valid(fx.initial));
+    // 捨てた新しい値も、系列の失効で使えない。
+    assert!(!provider.is_valid(RefreshId::from_secret(&secret(DISCARDED))));
+    assert_eq!(fx.store.lock.max_held(), 1);
+    fx.assert_untouched();
+}
+
+/// 模擬の Provider が最初の回転で出す番号。
+const DISCARDED: u64 = 2;
+
+#[test]
+fn a_waiting_instance_succeeds_after_an_unrotated_unavailable() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    let (a, b) = (
+        fx.entry(Answer::Fail(RefreshRequestFailed::Unavailable)),
+        fx.entry(Answer::Provider(&provider)),
+    );
+    let got = block_on(join_all(vec![req(&a, KEY, 0), req(&b, KEY, 0)]));
+    let stored = fx.store.lock.read(KEY);
+    assert_eq!(
+        got,
+        vec![
+            Got::Failed(SessionRefreshError::Unavailable),
+            Got::Access(stored.number() + ACCESS_OFFSET),
+        ]
+    );
+    assert!(stored != fx.initial && provider.is_valid(stored));
+    assert_eq!((fx.calls(), provider.arrivals()), (2, 1));
+}
+
+#[test]
+fn a_waiting_instance_replays_after_a_rotated_response_is_lost() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    let (a, b) = (
+        fx.entry(Answer::LostResponse(&provider)),
+        fx.entry(Answer::Provider(&provider)),
+    );
+    let got = block_on(join_all(vec![req(&a, KEY, 0), req(&b, KEY, 0)]));
+    assert_eq!(
+        got,
+        vec![
+            Got::Failed(SessionRefreshError::Unavailable),
+            Got::Failed(SessionRefreshError::Rejected),
+        ]
+    );
     assert_eq!((fx.calls(), provider.arrivals()), (2, 2));
     assert!(!provider.is_valid(fx.initial));
-    assert_eq!(fx.store.lock.max_held(), 1);
+    assert!(!provider.is_valid(RefreshId::from_secret(&secret(DISCARDED))));
+    fx.assert_untouched();
+}
+
+/// 比較: 再提示しなくても保存中の値は消費済みで、有効な値は誰も持たない（系列は失効していない）。
+#[test]
+fn without_a_replay_the_stored_refresh_is_already_consumed() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store.faults.store.store(true, Ordering::SeqCst);
+    let entry = fx.entry(Answer::Provider(&provider));
+    assert_eq!(
+        block_on(req(&entry, KEY, 0)),
+        Got::Failed(SessionRefreshError::StoreFailed)
+    );
+    assert_eq!(provider.arrivals(), 1);
+    assert!(!provider.is_valid(fx.store.lock.read(KEY)));
+    assert!(provider.is_valid(RefreshId::from_secret(&secret(DISCARDED))));
+    fx.assert_untouched();
+}
+
+#[test]
+fn a_waiting_instance_does_not_send_after_an_error_from_a_completed_store() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store
+        .faults
+        .error_after_store
+        .store(true, Ordering::SeqCst);
+    let (a, b) = (
+        fx.entry(Answer::Provider(&provider)),
+        fx.entry(Answer::Provider(&provider)),
+    );
+    let got = block_on(join_all(vec![req(&a, KEY, 0), req(&b, KEY, 0)]));
+    assert_eq!(
+        got,
+        vec![
+            Got::Failed(SessionRefreshError::StoreFailed),
+            Got::Elsewhere,
+        ]
+    );
+    // やり直しは 1 回目の確定と重なり、何も書かない。
+    assert_eq!((fx.calls(), provider.arrivals(), fx.stores()), (1, 1, 2));
+    assert!(provider.is_valid(fx.store.lock.read(KEY)));
+    assert_eq!(fx.store.lock.generation_of(KEY), 1);
+}
+
+#[test]
+fn a_transient_store_failure_is_recovered_without_a_second_send() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store.faults.store_once.store(true, Ordering::SeqCst);
+    let (a, b) = (
+        fx.entry(Answer::Provider(&provider)),
+        fx.entry(Answer::Provider(&provider)),
+    );
+    let got = block_on(join_all(vec![req(&a, KEY, 0), req(&b, KEY, 0)]));
+    let stored = fx.store.lock.read(KEY);
+    assert_eq!(
+        got,
+        vec![Got::Access(stored.number() + ACCESS_OFFSET), Got::Elsewhere]
+    );
+    assert_eq!((fx.calls(), provider.arrivals(), fx.stores()), (1, 1, 2));
+    assert!(provider.is_valid(stored));
+    assert_eq!(fx.store.lock.generation_of(KEY), 1);
+}
+
+#[test]
+fn the_store_retry_does_not_write_a_record_revoked_meanwhile() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store
+        .faults
+        .revoke_on_store
+        .store(true, Ordering::SeqCst);
+    let entry = fx.entry(Answer::Provider(&provider));
+    assert_eq!(
+        block_on(req(&entry, KEY, 0)),
+        Got::Failed(SessionRefreshError::StoreFailed)
+    );
+    assert_eq!((provider.arrivals(), fx.stores()), (1, 2));
+    assert_revoked_and_intact(&fx);
+}
+
+/// 2 回とも失敗を返した保存が後から確定すると、記録には失効した系列の値が残る。
+#[test]
+fn a_late_commit_after_a_replay_leaves_a_revoked_value_in_the_record() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store.faults.store.store(true, Ordering::SeqCst);
+    let (a, b) = (
+        fx.entry(Answer::Provider(&provider)),
+        fx.entry(Answer::Provider(&provider)),
+    );
+    block_on(join_all(vec![req(&a, KEY, 0), req(&b, KEY, 0)]));
+    let late = RefreshId::from_secret(&secret(DISCARDED));
+    assert!(fx.store.lock.store_if(KEY, 0, late));
+    assert_eq!(fx.store.lock.read(KEY), late);
+    assert!(!provider.is_valid(late));
+    assert_eq!(
+        block_on(req(&a, KEY, 1)),
+        Got::Failed(SessionRefreshError::Rejected)
+    );
+}
+
+#[test]
+fn revoking_after_a_rejection_stops_further_sends() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store
+        .lock
+        .store(KEY, RefreshId::from_secret(&secret(OTHER)));
+    let entry = fx.entry(Answer::Provider(&provider));
+    let observed = block_on(entry.generation(&KEY)).expect("generation");
+    assert_eq!(
+        block_on(req(&entry, KEY, observed)),
+        Got::Failed(SessionRefreshError::Rejected)
+    );
+    assert_eq!(provider.arrivals(), 1);
+    // 呼び出し側の義務: `run` に渡した世代と一致するときだけ失効させる。
+    assert!(fx.store.lock.revoke_if(KEY, observed));
+    assert!(!fx.store.lock.is_present(KEY));
+    let next = block_on(entry.generation(&KEY)).expect("generation");
+    assert_eq!(
+        block_on(req(&entry, KEY, next)),
+        Got::Failed(SessionRefreshError::NoStoredRefresh)
+    );
+    assert_eq!(provider.arrivals(), 1);
+}
+
+#[test]
+fn a_follower_with_a_newer_generation_does_not_receive_the_leaders_rejection() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store
+        .lock
+        .store(KEY, RefreshId::from_secret(&secret(OTHER)));
+    let entry = fx.entry(Answer::Provider(&provider));
+    let mut lead = req(&entry, KEY, 1);
+    assert!(poll_once(&mut lead).is_none());
+    // 先頭が送信している間に、別の書き手が記録を書き換える。
+    fx.store.lock.store(KEY, provider.initial());
+    let (mut newer, mut same) = (req(&entry, KEY, 2), req(&entry, KEY, 1));
+    assert!(poll_once(&mut newer).is_none());
+    assert!(poll_once(&mut same).is_none());
+    let rejected = Got::Failed(SessionRefreshError::Rejected);
+    assert_eq!(poll_once(&mut lead), Some(rejected));
+    assert_eq!(poll_once(&mut newer), Some(Got::Elsewhere));
+    assert_eq!(
+        poll_once(&mut same),
+        Some(Got::Failed(SessionRefreshError::Rejected))
+    );
+    assert_eq!(provider.arrivals(), 1);
+    assert!(fx.store.lock.is_present(KEY));
+    assert_eq!(fx.store.lock.read(KEY), provider.initial());
+    assert_eq!(fx.store.lock.generation_of(KEY), 2);
+    assert!(matches!(block_on(req(&entry, KEY, 2)), Got::Access(_)));
+    assert_eq!(provider.arrivals(), 2);
+}
+
+/// 先頭の保存が確定し、応答の前で止まるところまで進める。
+fn lead_stopped_after_store<'a, 'p: 'a>(fx: &Fixture, entry: &'a Entry<'p>) -> Req<'a> {
+    fx.store
+        .faults
+        .yield_after_store
+        .store(true, Ordering::SeqCst);
+    let mut lead = req(entry, KEY, 0);
+    assert!(poll_once(&mut lead).is_none());
+    assert!(poll_once(&mut lead).is_none());
+    assert_eq!(fx.store.lock.generation_of(KEY), 1);
+    lead
+}
+
+#[test]
+fn a_logout_after_the_store_does_not_hand_the_token_to_a_newer_generation() {
+    let fx = Fixture::new(FakeProvider::new().initial());
+    let entry = fx.entry(Answer::Derive);
+    let mut lead = lead_stopped_after_store(&fx, &entry);
+    let mut same = req(&entry, KEY, 0);
+    fx.store.lock.revoke(KEY);
+    let observed = block_on(entry.generation(&KEY)).expect("generation");
+    let mut newer = req(&entry, KEY, observed);
+    assert!(poll_once(&mut same).is_none());
+    assert!(poll_once(&mut newer).is_none());
+    let access = Got::Access(fx.initial.number() + 1 + ACCESS_OFFSET);
+    assert_eq!(poll_once(&mut lead), Some(access));
+    assert_eq!(poll_once(&mut newer), Some(Got::Elsewhere));
+    assert_eq!(
+        poll_once(&mut same),
+        Some(Got::Access(fx.initial.number() + 1 + ACCESS_OFFSET))
+    );
+    assert_eq!(
+        block_on(req(&entry, KEY, observed)),
+        Got::Failed(SessionRefreshError::NoStoredRefresh)
+    );
+    assert_eq!(fx.calls(), 1);
+}
+
+#[test]
+fn a_new_login_does_not_receive_the_previous_logins_token() {
+    let fx = Fixture::new(FakeProvider::new().initial());
+    let entry = fx.entry(Answer::Derive);
+    let mut lead = lead_stopped_after_store(&fx, &entry);
+    fx.store.lock.revoke(KEY);
+    fx.store
+        .lock
+        .store(KEY, RefreshId::from_secret(&secret(OTHER)));
+    let observed = block_on(entry.generation(&KEY)).expect("generation");
+    let mut newer = req(&entry, KEY, observed);
+    assert!(poll_once(&mut newer).is_none());
+    assert!(matches!(poll_once(&mut lead), Some(Got::Access(_))));
+    assert_eq!(poll_once(&mut newer), Some(Got::Elsewhere));
+    fx.store
+        .faults
+        .yield_after_store
+        .store(false, Ordering::SeqCst);
+    assert_eq!(
+        block_on(req(&entry, KEY, observed)),
+        Got::Access(OTHER + 1 + ACCESS_OFFSET)
+    );
+}
+
+#[test]
+fn a_conditional_revocation_keeps_a_record_written_after_the_rejection() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    fx.store
+        .lock
+        .store(KEY, RefreshId::from_secret(&secret(OTHER)));
+    let entry = fx.entry(Answer::Provider(&provider));
+    let observed = block_on(entry.generation(&KEY)).expect("generation");
+    assert_eq!(
+        block_on(req(&entry, KEY, observed)),
+        Got::Failed(SessionRefreshError::Rejected)
+    );
+    // 拒否を受けた後、失効させる前に別の書き手が書く。
+    fx.store.lock.store(KEY, provider.initial());
+    assert!(!fx.store.lock.revoke_if(KEY, observed));
+    assert!(fx.store.lock.is_present(KEY));
+    assert_eq!(fx.store.lock.read(KEY), provider.initial());
+    let next = block_on(entry.generation(&KEY)).expect("generation");
+    assert!(matches!(block_on(req(&entry, KEY, next)), Got::Access(_)));
+}
+
+#[test]
+fn every_waiting_instance_replays_after_a_lost_response() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    let (a, b, c) = (
+        fx.entry(Answer::LostResponse(&provider)),
+        fx.entry(Answer::Provider(&provider)),
+        fx.entry(Answer::Provider(&provider)),
+    );
+    let got = block_on(join_all(vec![
+        req(&a, KEY, 0),
+        req(&b, KEY, 0),
+        req(&c, KEY, 0),
+    ]));
+    let rejected = Got::Failed(SessionRefreshError::Rejected);
+    assert_eq!(got[0], Got::Failed(SessionRefreshError::Unavailable));
+    assert!(got[1..].iter().all(|g| *g == rejected));
+    assert_eq!((fx.calls(), provider.arrivals()), (3, 3));
     fx.assert_untouched();
 }
 

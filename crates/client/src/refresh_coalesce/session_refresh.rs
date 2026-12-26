@@ -76,6 +76,8 @@ pub enum StoreRenewed {
 /// - [`SessionLock::generation`] は、排他の取得と同じ最新の記録を読む（遅れた複製を読まない）。
 /// - 失効させる側は排他を取らないことがあり、貸出の期限も切れうる。読み取りと保存は、排他を
 ///   持つことを条件の代わりにせず、それぞれ 1 つの原子的な操作で記録を確かめる。
+/// - 読み取りと保存は、有限の時間で結果（成功か失敗）を返す。保存は 1 回の更新で 2 回呼ばれうるので、
+///   貸出の期限（[`SessionLock`]）はその 2 回分を含める。
 /// - ログアウトさせる側は、Provider の側の系列も失効させる。この記録を消すだけでは、進行中の更新が
 ///   Provider から得た組は Provider の側で無効にならない。
 pub trait SessionTokenStore<K: ?Sized>: SessionLock<K> {
@@ -98,6 +100,8 @@ pub trait SessionTokenStore<K: ?Sized>: SessionLock<K> {
     /// - 条件が成り立たなければ何も書かず、消された記録を作り直さずに
     ///   [`StoreRenewed::Superseded`] を返す。
     /// - 条件を確かめられない失敗は `Err` にする。
+    /// - `Err` の後に、排他を持ったまま同じ引数でもう 1 回呼ばれうる。1 回目が確定していれば
+    ///   条件が成り立たず、何も書かない（遅れて確定する場合も、書くのはどちらか 1 回だけ）。
     fn store_renewed(
         &self,
         key: &K,
@@ -110,9 +114,12 @@ pub trait SessionTokenStore<K: ?Sized>: SessionLock<K> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RefreshRequestFailed {
-    /// Provider が拒否した。
+    /// 提示した refresh 自体が無効だと Provider が答えた場合（`invalid_grant`）だけ。429・5xx・
+    /// `invalid_client`（試行の制限の発動中、クライアント認証の誤りを含む。THRT-21）はここに入れず、
+    /// [`RefreshRequestFailed::Unavailable`] にする。
     Rejected,
-    /// 結果が分からない（通信の失敗・時間切れ等）。Provider で回転した可能性を含む。
+    /// 上以外の失敗。結果が分からない場合（通信の失敗・時間切れ等。Provider で回転した可能性を含む）と、
+    /// refresh の無効を意味しない失敗（429・5xx・`invalid_client` 等）。
     Unavailable,
 }
 
@@ -130,7 +137,7 @@ pub trait RefreshRequestPort {
     ) -> impl Future<Output = Result<RenewedTokens, RefreshRequestFailed>>;
 }
 
-/// 更新の入口の誤り。内部で再試行しない。
+/// 更新の入口の誤り。入口は Provider への送信を繰り返さない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SessionRefreshError {
@@ -140,19 +147,30 @@ pub enum SessionRefreshError {
     LoadFailed,
     /// 保存中の refresh が無い（記録が無いか、失効・ログアウト済み）。Provider へは出していない。
     NoStoredRefresh,
-    /// Provider が拒否した。
+    /// Provider が、提示した refresh 自体を無効と答えた（`invalid_grant`）。
+    /// [`SessionRefresher::run`] に渡した世代の refresh についてだけ返る。呼び出し側は、記録の世代が
+    /// [`SessionRefresher::run`] に渡した `observed` と一致するときだけ、1 つの原子的な操作で記録を
+    /// 失効させ（別の更新が書いた記録を消さない）、再ログインへ進む。同じ世代で呼び直さない。
     Rejected,
-    /// Provider の結果が分からない。回転済みなら、古い値の再提示で系列が失効しうる（AUDB-19）。
+    /// Provider の結果が分からないか、refresh の無効を意味しない失敗（[`RefreshRequestFailed`]）。
+    /// 1 回の `Unavailable` では記録を失効させない。回転済みなら、古い値の再提示で系列が失効しうる
+    /// （AUDB-19）。続くときは、呼び出し側が別々の要求をまたいで回数を数えて打ち切る。打ち切るときは、
+    /// 記録の世代が `observed` と一致する場合だけ原子的に失効させ、Provider の系列も失効させてから
+    /// 再ログインへ進む。
     Unavailable,
-    /// 回転は済んだが、保存の口が失敗を返した。保存できたかは分からない（できた場合を含む）ので、
-    /// 記録を読み直す。保存できていなければ、古い値の再提示で系列が失効しうる（AUDB-19）。
+    /// 回転は済んだが、保存の口が失敗を返し、同じ条件の 1 回のやり直しでも保存を確かめられなかった。
+    /// 保存できたかは分からない（1 回目が確定していた場合・後から確定する場合を含み、やり直しの前の
+    /// 失効・書き換えもこれになる）ので、記録を読み直す。読み直すときは失効の有無も確かめ、失効・
+    /// ログアウト済みなら残っている値を使わない。保存できていなければ、古い値の再提示で系列が
+    /// 失効しうる（AUDB-19）。
     StoreFailed,
     /// Provider への更新の間に記録が失効・消去されたか書き換えられ、保存しなかった。
     ///
     /// Provider 側の回転は済んでおり、得た新しい組は捨てる（アクセストークンも返さない）。捨てた
     /// アクセストークンは期限まで、捨てた refresh は系列が失効されていなければ、Provider 側で有効な
     /// まま残りうる。ログアウトさせる側が Provider の系列も失効させることが前提
-    /// （[`SessionTokenStore`]）。呼び出し側は記録を読み直す。
+    /// （[`SessionTokenStore`]）。呼び出し側は記録を読み直す。読み直すときは失効の有無も確かめ、
+    /// 失効・ログアウト済みなら残っている値を使わない。
     Superseded,
 }
 
@@ -163,7 +181,9 @@ impl fmt::Display for SessionRefreshError {
             SessionRefreshError::LoadFailed => "stored session record could not be read",
             SessionRefreshError::NoStoredRefresh => "no stored refresh token",
             SessionRefreshError::Rejected => "refresh request was rejected",
-            SessionRefreshError::Unavailable => "refresh request outcome is unknown",
+            SessionRefreshError::Unavailable => {
+                "refresh request did not succeed; outcome may be unknown"
+            }
             SessionRefreshError::StoreFailed => "storing renewed tokens failed; outcome is unknown",
             SessionRefreshError::Superseded => {
                 "session record changed during refresh; renewed tokens were discarded"
@@ -174,12 +194,15 @@ impl fmt::Display for SessionRefreshError {
 
 impl std::error::Error for SessionRefreshError {}
 
+/// 束ねで共有する結果。先頭の `observed` と、先頭の更新の結果（`None` は Provider へ出さずに終えた印）。
+type Led = (u64, Result<Option<SecretString>, SessionRefreshError>);
+
 /// セッションの key で更新を求める入口。インスタンス内で束ね、インスタンスをまたいで排他する。
 ///
 /// - 前提: key はセッションごとに一意の非秘密の識別子。呼び出し元の本人のものかは組込み先が確かめる。
 /// - 戻り値と誤りは [`SessionRefresher::run`]。`Debug` は実装しない。
 pub struct SessionRefresher<K, S, P> {
-    coalescer: SharedRefreshCoalescer<K, Result<Option<SecretString>, SessionRefreshError>, S>,
+    coalescer: SharedRefreshCoalescer<K, Led, S>,
     port: P,
 }
 
@@ -217,15 +240,24 @@ where
     /// `key` のセッションの refresh を更新し、新しいアクセストークンを返す。
     ///
     /// - 前提: `observed` は要否の判断時の世代。future は捨てず完了させる（保存前に捨てると新しい値を失う）。
-    /// - 戻り値: [`SharedRefresh::RenewedElsewhere`] なら Provider へは出していないので記録を読み直す。
-    ///   排他の取得時か読み取り時に世代が違えばこれになり、他の更新のほか失効・書き換えの場合を含む
+    /// - 戻り値: [`SharedRefresh::RenewedElsewhere`] なら自分の世代の refresh は Provider へ出して
+    ///   いないので記録を読み直す。排他の取得時か読み取り時に世代が違う場合と、束ねた先頭の世代が
+    ///   違う場合がこれになり、他の更新のほか失効・書き換えの場合を含む
     ///   （更新の成功もセッションの有効も意味しない）。読み直すときは失効の有無も確かめ、失効・
     ///   ログアウト済みなら残っている値を使わない。値が無ければ更新できていない。
-    /// - 呼び直し: 回数を限る。この入口は内部で繰り返さない。
-    /// - 誤り: 口の誤りの内容は返さない。同じインスタンスの後続も先頭と同じ誤りを受ける。
+    /// - 呼び直し: 回数を限る。この入口は Provider への送信を繰り返さない。
+    /// - 束ね: 同じインスタンスで先頭と同じ `observed` を渡した後続は、先頭と同じ結果を受ける。違う
+    ///   `observed` の後続には、先頭の成功・誤りの種類によらず [`SharedRefresh::RenewedElsewhere`] を
+    ///   返し、先頭のアクセストークンは渡さない。束ね・排他の失敗（`Coalesce`）は世代によらず返る。
+    /// - 誤り: 口の誤りの内容は返さない。
+    /// - 保存の口が失敗を返したら、排他を持ったまま同じ条件でもう 1 回だけ保存する。Provider へは
+    ///   出し直さない。
     /// - 失敗後: `Rejected`・`Unavailable` では入口は保存を呼ばず、世代を進めない。`StoreFailed` では
     ///   世代が進んだか分からない。世代が進んでいなければ、排他を待つ他のインスタンスは同じ refresh を
     ///   再び出す（回転済みなら系列が失効しうる。AUDB-19）。
+    /// - 送信前の「処理中」の印は置かない。回転していない失敗は再提示で回復でき、印はそれを再ログインに
+    ///   する。回転済みでは再提示が系列の失効を早める。保存が 2 回とも失敗して後から確定する場合は、
+    ///   印を置くほうが再ログインを避けられる。
     /// - `Superseded`: 保存の条件が成り立たなかった。アクセストークンは返さない。
     pub async fn run(
         &self,
@@ -238,12 +270,18 @@ where
         let shared = self
             .coalescer
             .run(key, observed, move || async move {
-                renew(store, port, &lead_key, observed).await
+                // この closure は先頭だけが呼ぶので、添える値は先頭の世代になる。
+                (observed, renew(store, port, &lead_key, observed).await)
             })
             .await
             .map_err(SessionRefreshError::Coalesce)?;
         match shared {
-            SharedRefresh::Renewed(result) => result.map(|access| {
+            // 先頭の結果は先頭の世代のもの。間に失効や再ログインがあると、違う世代の後続に
+            // 前の記録のトークンや誤りが渡るので、種類によらず捨てる。
+            SharedRefresh::Renewed((led, _)) if led != observed => {
+                Ok(SharedRefresh::RenewedElsewhere)
+            }
+            SharedRefresh::Renewed((_, result)) => result.map(|access| {
                 // `None` は読み取りの時点で世代が違い、Provider へ出していない。
                 access.map_or(SharedRefresh::RenewedElsewhere, SharedRefresh::Renewed)
             }),
@@ -276,10 +314,17 @@ where
         RefreshRequestFailed::Rejected => SessionRefreshError::Rejected,
         RefreshRequestFailed::Unavailable => SessionRefreshError::Unavailable,
     })?;
-    let outcome = store
-        .store_renewed(key, observed, &tokens)
-        .await
-        .map_err(|_| SessionRefreshError::StoreFailed)?;
+    let outcome = match store.store_renewed(key, observed, &tokens).await {
+        Ok(outcome) => outcome,
+        // 回転済みの組を失わないため、排他を持ったまま 1 回だけやり直す。世代の条件があるので
+        // 二重には書かれない。不成立は 1 回目の確定と区別できないので、失敗のままにする。
+        Err(_) => match store.store_renewed(key, observed, &tokens).await {
+            Ok(StoreRenewed::Stored) => StoreRenewed::Stored,
+            Ok(StoreRenewed::Superseded) | Err(_) => {
+                return Err(SessionRefreshError::StoreFailed);
+            }
+        },
+    };
     match outcome {
         StoreRenewed::Stored => Ok(Some(tokens.access_token)),
         StoreRenewed::Superseded => Err(SessionRefreshError::Superseded),

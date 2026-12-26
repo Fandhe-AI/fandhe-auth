@@ -18,7 +18,7 @@ use super::{CoalesceError, SessionRefreshCoalescer};
 ///   進む。進んだ世代は排他の解放より前に見える。
 /// - 更新の入口で使う記録の追加の条件は [`SessionTokenStore`](super::session_refresh::SessionTokenStore) が持つ。
 /// - `Guard` の drop で解放する。プロセスが落ちたときの貸出の期限は組込み先が決める。期限は更新 1 回の
-///   所要より長くする。短いと 2 者が同時に持ち、`AUDB-19` の系列の失効を招く。
+///   所要（更新の入口では保存のやり直しを含む 2 回分の保存）より長くする。短いと 2 者が同時に持ち、`AUDB-19` の系列の失効を招く。
 /// - key はセッションごとに一意の非秘密の識別子にする。秘密値を使わず、key・結果をログ・誤りに出さない。
 pub trait SessionLock<K: ?Sized> {
     /// 排他を持つ間だけ生かす印。drop（取り消し・panic の巻き戻しを含む）で解放する。
@@ -40,7 +40,8 @@ pub trait SessionLock<K: ?Sized> {
 pub enum SharedRefresh<T> {
     /// 自インスタンスの先頭が更新した結果（同じインスタンスの後続は複製を受け取る）。
     Renewed(T),
-    /// 世代が違ったため Provider へは出していない。他の更新のほか、失効・書き換えの場合を含む。
+    /// 世代が違ったため、自分の世代の refresh は Provider へ出していない。他の更新のほか、失効・
+    /// 書き換えの場合を含む。
     /// 更新の成功もセッションの有効も意味しない。呼び出し側は共有の記録を読み直す。
     RenewedElsewhere,
 }
