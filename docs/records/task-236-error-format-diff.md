@@ -33,7 +33,9 @@
 
 ## 4. この repo のコードの外で値を引くもの
 
-- spec の行: `SESS-45`・`DVUI-13`・`IRUI-18`・`IRUI-21`・`LGUI-42`・`UISF-30`（計画の段の読み）。直すのは spec repo で、利用者の指示を待つ。
+- spec の行: `SESS-45`・`DVUI-13`・`IRUI-18`・`IRUI-21`・`LGUI-16`・`LGUI-42`・`UISF-30`。直すのは spec repo で、利用者の指示を待つ。
+- spec の表の行でない箇所（`04-behavior/`）: `api-session.md` の「レスポンススキーマ」の例、`screen-device.md` の `/api/device/approve` の応答の表、`screen-login.md` の遷移元の記述、`screen-invite-recovery.md` の他のファイルへの参照の表。
+- 上の 2 項目は、レビュー後に spec repo の `9d9f12c5` の `04-behavior/` で照合した（`70fde47` と pin の版では照合していない）。
 - 再認証への誘導の open issue: #3948・#3965・#4050・#4057・#4122。値が変わる場合は受け入れ条件の読み替えが要る（Claude の読み）。
 
 ## 5. 決定が出たら見比べる点（Claude の整理。決定ではない）
@@ -58,6 +60,7 @@
 ## 7. 検証（2026-12-26）
 
 - `git grep` で `reauth_required`・`REAUTH_REQUIRED_`・`TASK-34`・`status()`/`code()` の呼び出しを調べ、2 章・3 章と照合した。
-- `make check` は終了コード 0。差分は `docs/records/` の 2 ファイルだけで、Rust は変えていないため `make lint`・`make test` は実行していない。
+- 4 章の spec の箇所は、`04-behavior/` を `reauth_required` の語で探した範囲である。`403` だけで引く記述は探していない。`05-tasks.md`・`spec.md` などの追随する文書は挙げていない。
+- `make check` は、レビュー前の版で終了コード 0。4 章の追記後の再実行は 600 秒で終わらず未検証（追記後に確かめたのは、本ファイルの `editorconfig-checker` と `git diff --check` が終了コード 0 であること）。差分は `docs/records/` の 2 ファイルだけで、Rust は変えていないため `make lint`・`make test` は実行していない。
 - `security-auditor` の監査は未実施（この段の実行環境に専門のサブエージェントが無い）。安全の確定ではない（`CG-2`）。
 - `SESS-38`・`SESS-45`・`PKEY-35` のステータスと確定の範囲は変えていない（`ACPT-7`）。
