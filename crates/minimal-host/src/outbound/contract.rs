@@ -1,6 +1,6 @@
 //! `OutboundHttp` の契約テストの入口（`HOST-7`・`HOST-24`・`LIB-13`）。実装はファクトリで受ける。
 //!
-//! ケースの一覧はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答（遅れて届く形を含む）・打ち切り・CA の限定。
+//! ケースの一覧はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答（遅れて届く形を含む）・打ち切り・CA の限定・3xx を追わないこと。
 //! CA の限定は試験の CA どうしで見るので、OS の信頼ストアを追加で読む実装は見つけない。
 //! 報告に合否の bool は置かない（`AUDB-6` の向き）。違反は種別とケース名だけを持つ。
 //! 時間の値は試験の値で、`RVPG-48` の許容幅ではない。`poll` の中で塞ぎ続ける実装は検出できない。
@@ -17,12 +17,15 @@ use std::time::{Duration, Instant};
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
 };
+use fandhe_auth_secret::SecretString;
 
 use super::cert::TestCa;
 use super::peer::{Behavior, OK_RESPONSE, Peer};
 use super::{INITIAL_TIME_LIMIT, OutboundSettings};
 
 const HOST: &str = "peer.test";
+/// 3xx の移動先の名前。設定は 1 host に 1 接続先なので [`HOST`] と分ける。
+const NEXT_HOST: &str = "next.test";
 const CA_NAME: &str = "outbound contract ca";
 /// 握手の前に黙るケースで設定する時間。余裕を足しても初期値より短くし、初期値を下限にする実装を見つける。
 const HANDSHAKE_LIMIT: Duration = Duration::from_millis(500);
@@ -61,15 +64,36 @@ pub enum OutboundCase {
     /// 同じ受け口に、発行元の CA を渡した実装と、同じ名前の別の CA だけを渡した実装を続けて当てる。
     /// 前者は 200、後者は `Tls` で、要求は前者の 1 件のまま（`HOST-7`・`RVPG-50`）。
     UntrustedCa,
+    /// 3xx を返す受け口。3xx がそのまま返り、要求は 1 件で、移動先への要求は増えない（`HOST-7` の (2)・`RVPG-51`）。
+    Redirect,
 }
 
-const CASES: [OutboundCase; 6] = [
+/// 3xx のケースの行。本文を持つ POST は、301〜303（GET へ書き換えて追わない）と 307・308（再送されない）を見る。
+const REDIRECTS: [(u16, OutboundMethod); 14] = [
+    (300, OutboundMethod::Get),
+    (301, OutboundMethod::Get),
+    (302, OutboundMethod::Get),
+    (303, OutboundMethod::Get),
+    (304, OutboundMethod::Get),
+    (305, OutboundMethod::Get),
+    (306, OutboundMethod::Get),
+    (307, OutboundMethod::Get),
+    (308, OutboundMethod::Get),
+    (301, OutboundMethod::Post),
+    (302, OutboundMethod::Post),
+    (303, OutboundMethod::Post),
+    (307, OutboundMethod::Post),
+    (308, OutboundMethod::Post),
+];
+
+const CASES: [OutboundCase; 7] = [
     OutboundCase::Success,
     OutboundCase::SlowSuccess,
     OutboundCase::SilentBeforeHandshake,
     OutboundCase::SilentAfterRequest,
     OutboundCase::Drip,
     OutboundCase::UntrustedCa,
+    OutboundCase::Redirect,
 ];
 
 /// 違反の種別。
@@ -78,9 +102,9 @@ const CASES: [OutboundCase; 6] = [
 pub enum OutboundViolation {
     /// 受け口や証明書を用意できなかった（合格に数えない）。
     Setup,
-    /// 正常な受け口で `Err`。
+    /// 正常な受け口か 3xx の受け口で `Err`。
     Failed,
-    /// 正常な受け口で状態コードが違う。
+    /// 状態コードが受け口の返した値と違う。
     WrongStatus,
     /// 打ち切るはずの受け口で `Ok`。
     SucceededInsteadOfTimeout,
@@ -94,6 +118,8 @@ pub enum OutboundViolation {
     RequestCount,
     /// 渡していない CA が出した証明書の受け口で `Ok`。
     SucceededWithUntrustedCa,
+    /// 3xx の移動先に要求が届いた。
+    RedirectFollowed,
 }
 
 /// 流した件数と不合格。
@@ -183,6 +209,7 @@ where
             None,
         ),
         OutboundCase::UntrustedCa => return run_untrusted_ca(make).await,
+        OutboundCase::Redirect => return run_redirect(make).await,
     };
     let Ok(ca) = TestCa::generate(CA_NAME) else {
         return vec![OutboundViolation::Setup];
@@ -197,7 +224,7 @@ where
     } else {
         MARGIN
     };
-    let outcome = send_within(&client, peer.address(), limit + margin).await;
+    let outcome = send_within(&client, get_contract(peer.address()), limit + margin).await;
     let elapsed = started.elapsed();
 
     let mut violations = Vec::new();
@@ -227,7 +254,7 @@ where
 
     let trusting = make(&settings_for(&issuer, peer.address(), limit));
     let started = Instant::now();
-    let outcome = send_within(&trusting, peer.address(), limit + MARGIN).await;
+    let outcome = send_within(&trusting, get_contract(peer.address()), limit + MARGIN).await;
     if let Some(violation) = judge(OutboundCase::Success, outcome, started.elapsed(), limit) {
         return vec![violation];
     }
@@ -236,7 +263,7 @@ where
     }
 
     let distrusting = make(&settings_for(&other, peer.address(), limit));
-    let outcome = send_within(&distrusting, peer.address(), limit + MARGIN).await;
+    let outcome = send_within(&distrusting, get_contract(peer.address()), limit + MARGIN).await;
     let mut violations = Vec::new();
     violations.extend(match outcome {
         None => Some(OutboundViolation::NotResolved),
@@ -250,6 +277,79 @@ where
     violations
 }
 
+/// 移動先へ直接届くことを先に確かめ（対照）、移動先の要求 0 件増を「追わなかった」と読めるようにする。
+///
+/// 行と `Location` の形ごとに受け口とクライアントを作り直し、違反が出た最初の組で終える。
+async fn run_redirect<H, F>(make: &F) -> Vec<OutboundViolation>
+where
+    H: OutboundHttp,
+    F: Fn(&OutboundSettings) -> H,
+{
+    let Ok(ca) = TestCa::generate(CA_NAME) else {
+        return vec![OutboundViolation::Setup];
+    };
+    let Ok(next) = Peer::start(&ca, NEXT_HOST, Behavior::Answer(OK_RESPONSE.to_vec())) else {
+        return vec![OutboundViolation::Setup];
+    };
+    let limit = AMPLE_LIMIT;
+    let settings = |origin: SocketAddr| {
+        settings_for(&ca, origin, limit).with_address(NEXT_HOST, next.address())
+    };
+    let next_url = format!("https://{NEXT_HOST}:{}/next", next.address().port());
+
+    let direct = make(&settings(next.address()));
+    let request = OutboundRequest::new(OutboundMethod::Get, next_url.clone());
+    let started = Instant::now();
+    let outcome = send_within(&direct, request, limit + MARGIN).await;
+    if let Some(violation) = judge(OutboundCase::Success, outcome, started.elapsed(), limit) {
+        return vec![violation];
+    }
+    if next.requests() != 1 {
+        return vec![OutboundViolation::RequestCount];
+    }
+
+    // 別の host への絶対 URL を先に流す。次が同じ host の相対パス。
+    let locations = [next_url.as_str(), "/next"];
+    for (status, method) in REDIRECTS {
+        for location in locations {
+            let response = format!(
+                "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
+            );
+            let Ok(origin) = Peer::start(&ca, HOST, Behavior::Answer(response.into_bytes())) else {
+                return vec![OutboundViolation::Setup];
+            };
+            let client = make(&settings(origin.address()));
+            let mut request = OutboundRequest::new(method, contract_url(origin.address()));
+            if method == OutboundMethod::Post {
+                request = request
+                    .with_header("x-test", SecretString::new("v"))
+                    .with_body(SecretString::new("a=1"));
+            }
+            let outcome = send_within(&client, request, limit + MARGIN).await;
+
+            let mut violations = Vec::new();
+            violations.extend(match outcome {
+                None => Some(OutboundViolation::NotResolved),
+                Some(Err(_)) => Some(OutboundViolation::Failed),
+                Some(Ok(response)) if response.status() != status => {
+                    Some(OutboundViolation::WrongStatus)
+                }
+                Some(Ok(_)) => None,
+            });
+            if origin.requests() != 1 {
+                violations.push(OutboundViolation::RequestCount);
+            }
+            if next.requests() != 1 {
+                violations.push(OutboundViolation::RedirectFollowed);
+            }
+            if !violations.is_empty() {
+                return violations;
+            }
+        }
+    }
+    Vec::new()
+}
+
 /// `ca` だけを信頼し、`HOST` を `address` へ固定する設定。
 fn settings_for(ca: &TestCa, address: SocketAddr, limit: Duration) -> OutboundSettings {
     OutboundSettings::new(vec![ca.der().to_vec()])
@@ -257,14 +357,20 @@ fn settings_for(ca: &TestCa, address: SocketAddr, limit: Duration) -> OutboundSe
         .with_time_limit(limit)
 }
 
-/// 受け口へ 1 回送る。`limit` の内に解決しなければ `None`。
+fn contract_url(address: SocketAddr) -> String {
+    format!("https://{HOST}:{}/contract", address.port())
+}
+
+fn get_contract(address: SocketAddr) -> OutboundRequest {
+    OutboundRequest::new(OutboundMethod::Get, contract_url(address))
+}
+
+/// 1 回送る。`limit` の内に解決しなければ `None`。
 async fn send_within<H: OutboundHttp>(
     client: &H,
-    address: SocketAddr,
+    request: OutboundRequest,
     limit: Duration,
 ) -> Option<Result<OutboundResponse, OutboundError>> {
-    let url = format!("https://{HOST}:{}/contract", address.port());
-    let request = OutboundRequest::new(OutboundMethod::Get, url);
     within(limit, client.send(request)).await
 }
 

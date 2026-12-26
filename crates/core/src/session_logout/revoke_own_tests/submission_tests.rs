@@ -8,6 +8,8 @@ use super::*;
 use crate::session_cookie::{SameSite, SessionCookieAttributes};
 use crate::session_value::SessionRouteKind;
 
+mod route_tests;
+
 const NAME: &str = "__Host-sid";
 const REVOKED_SEED: u64 = 90;
 const UNKNOWN_SEED: u64 = 70_000;

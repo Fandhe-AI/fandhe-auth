@@ -23,16 +23,16 @@ fn pairs(v: &[(&str, MappedStrength)]) -> Vec<(String, MappedStrength)> {
         .collect()
 }
 
-fn trusted() -> SamlStrengthTrust {
+pub(super) fn trusted() -> SamlStrengthTrust {
     let p = pairs(&[("t:ref:strong", strong()), ("t:ref:weak", weak())]);
     SamlStrengthTrust::Trusted(SamlStrengthTable::new(p).unwrap())
 }
 
-fn refs(v: &[&str]) -> R<Vec<String>> {
+pub(super) fn refs(v: &[&str]) -> R<Vec<String>> {
     R::Present(v.iter().map(|s| (*s).to_owned()).collect())
 }
 
-fn read(coverage: Cov, class_refs: R<Vec<String>>) -> SamlAuthnContext {
+pub(super) fn read(coverage: Cov, class_refs: R<Vec<String>>) -> SamlAuthnContext {
     SamlAuthnContext::new(&VerificationScope::new(), coverage, class_refs)
 }
 
