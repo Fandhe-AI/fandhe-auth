@@ -31,7 +31,7 @@
 //! 保留した認可要求の表示の判定は [`pending_authz_display`] に置く（仮称・人の確認待ち。`UISF-5` の本体の部分を参照。TASK-774）。
 //! DPoP proof の検証部（D1〜D9・D11〜D14）の枠は `dpop` に置く（置き場と module 名は提案で、人の確認待ち）。
 //! 決まるまで crate の外に出さない（TODO(#7173)）。
-//! 本人が passkey を削除する操作の入口は `passkey_delete` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-33`・`SESS-34`・`SESS-38`・TASK-234 1/6・4/6）。
+//! 本人が passkey を削除する操作の入口は `passkey_delete` に置く。再認証の鮮度を確かめてから `ledger_append` の台帳先行の削除を通し、操作中のセッションは残す（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-33`・`SESS-34`・`SESS-38`・`AUDB-68`・TASK-234 1/6・4/6・TASK-616 6/8）。
 //! passkey の操作を始めてよいかの判定は `passkey_start` に置く（仮称・crate 内・人の確認待ち。`UISF-7` の本体の部分。TASK-774 4/8）。
 //! passkey の state の種類と本人を持つ型は `passkey_state` に置く（仮称・crate 内・人の確認待ち。TASK-190 1/8・2/8 で state の保存と `state_id` だけを返す処理、3/8 で一度だけの消費と期限の判定、追記 1/2 で login/finish の種類の照合を追加）。
 //! `SESS-38` の 5 操作の残りの入口は `passkey_add`・`recovery_code_reissue`・`contact_change`・`invitation_issue` に置き、共通の関門を通す（仮称・crate 内・人の確認待ち。TASK-236 4/8）。
@@ -52,7 +52,7 @@
 //! 認証セッションの値の生成と保存用ハッシュは `session_value` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-213 2/8）。
 //! 高エントロピーの値を鍵なしの SHA-256 で保存する形は `keyless_hash` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 2/8）。
 //! 低エントロピーの値を HMAC-SHA-256 で保存する形は `low_entropy_hmac` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 3/8）。
-//! 墓標の台帳へ追記する入口は `ledger_append` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-68`・TASK-616 3/8）。
+//! 墓標の台帳へ先に書く 1 つの入口は `ledger_append` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-68`・`ORST-12`・TASK-616 3/8・6/8）。
 
 #![forbid(unsafe_code)]
 
@@ -214,7 +214,7 @@ mod keyless_hash;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement and publicity are decided by a human; callers land in TASK-616 6/8"
+        reason = "crate-private until placement and publicity are decided by a human; outer callers land in #2120-#2122"
     )
 )]
 mod ledger_append;

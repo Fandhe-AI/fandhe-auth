@@ -12,7 +12,7 @@ use core::fmt;
 use std::time::Duration;
 
 use crate::db_contract::{
-    PresentedSession, PrincipalId, SessionId, SessionScope, SessionStore, StoreError,
+    AuthenticatedSession, PresentedSession, PrincipalId, SessionScope, SessionStore, StoreError,
 };
 use window::ReauthWindow;
 
@@ -21,23 +21,22 @@ use window::ReauthWindow;
 /// これだけでは鮮度を確かめていない。重要な操作の前に [`check_recent_auth`] を通す。
 /// 照会で得たセッションの ID も持つ（操作中を残す操作が使う）。
 pub(crate) struct SessionHolder {
-    principal: PrincipalId,
-    session: SessionId,
+    session: AuthenticatedSession,
     auth_time_ms: Option<i64>,
 }
 
 impl SessionHolder {
     pub(crate) fn into_principal(self) -> PrincipalId {
-        self.principal
+        self.session.principal().clone()
     }
 
     pub(crate) fn principal(&self) -> &PrincipalId {
-        &self.principal
+        self.session.principal()
     }
 
-    /// 本人と、提示されたセッションの ID。
-    pub(crate) fn into_principal_and_session(self) -> (PrincipalId, SessionId) {
-        (self.principal, self.session)
+    /// 確かめたセッション。続く操作が同じセッションを指すときに使う。
+    pub(crate) fn session(&self) -> &AuthenticatedSession {
+        &self.session
     }
 }
 
@@ -87,8 +86,7 @@ pub(crate) async fn resolve_session<S: SessionStore>(
         }
     }
     Ok(SessionHolder {
-        principal: session.principal().clone(),
-        session: session.session().clone(),
+        session,
         auth_time_ms: auth.auth_time_ms(),
     })
 }
