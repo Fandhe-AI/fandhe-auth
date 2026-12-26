@@ -30,6 +30,9 @@ fault-injection = []
 fandhe-auth-adapter-pg = { path = ".", version = "=0.0.3", features = ["fault-injection"] }
 fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.3" }
 fandhe-auth-it-harness = { path = "../it-harness", version = "=0.0.3" }
+# DB 版の最小の組込み先を試験で組む辺（TASK-716・#7888。利用者の決定 D-2026-12-25-3 の (3)(h)）。
+# この crate を本番用に公開するときは、先にこの辺を外す（D-2026-12-25-5 の (3)(b)）。
+fandhe-auth-minimal-host = { path = "../minimal-host", version = "=0.0.3" }
 # 試験で秘密部の型（SecretString）を作る辺。許可表の行は利用者の承認済み（2026-12-14。PR #6741 のコメント）。
 fandhe-auth-secret = { path = "../secret", version = "=0.0.3" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

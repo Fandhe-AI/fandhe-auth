@@ -1,7 +1,7 @@
 //! ハーネスの DB 構成要素（`dev/postgres` の compose を試験ごとに起動・停止する。TASK-10 (2/6)・TASK-5）。
 //!
 //! 役割: 結合試験が試験ごとに独立した PostgreSQL を持てるようにし、接続情報を [`EndpointHandle`] で
-//! 試験と Host（最小の組込み先。受け取る側は未実装。TODO(#7888)）へ渡す。呼び出し元は
+//! 試験と Host（最小の組込み先。`HostComponent::deferred` の組み立てが受け取る）へ渡す。呼び出し元は
 //! [`crate::harness::Harness`]（`Component` として起動・停止する）と結合試験だけ。
 //!
 //! 方針:
