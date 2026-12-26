@@ -1,7 +1,7 @@
 //! TLS の模擬の受け口（`127.0.0.1`）。故障は実装へ注入せず、受け口の側で起こす。
 //!
 //! 持つのは件数（接続・握手・読み終えた要求・`Content-Encoding` の付いた要求・本文の不一致・合図で書いた後続など）と、
-//! 数え切る目印だけで、受けたヘッダの値と本文を残さない。期待の本文として持つのは試験のダミーだけ。
+//! 要求を読み終えた時刻、数え切る目印だけで、受けたヘッダの値と本文を残さない。期待の本文として持つのは試験のダミーだけ。
 //! `Drop` で待ち受けと全ての接続を止める。
 
 use std::io::{self, Read, Write};
@@ -63,6 +63,8 @@ struct Counters {
     connections: AtomicUsize,
     handshakes: AtomicUsize,
     requests: AtomicUsize,
+    /// 要求を読み終えた時刻（時刻順）。
+    arrivals: Mutex<Vec<Instant>>,
     content_encoded: AtomicUsize,
     altered_bodies: AtomicUsize,
     /// 合図の後の書き込みか切断を終えた件数。
@@ -225,6 +227,15 @@ impl Peer {
         self.counters.requests.load(Ordering::SeqCst)
     }
 
+    /// 要求を読み終えた時刻の列（時刻順）。
+    pub(super) fn arrivals(&self) -> Vec<Instant> {
+        self.counters
+            .arrivals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// `Content-Encoding` のヘッダが付いていた要求の件数。
     pub(super) fn content_encoded_requests(&self) -> usize {
         self.counters.content_encoded.load(Ordering::SeqCst)
@@ -377,6 +388,14 @@ fn receive(source: &mut impl Read, expected: Option<&[u8]>, counters: &Counters)
     }
     if received.altered {
         counters.altered_bodies.fetch_add(1, Ordering::SeqCst);
+    }
+    {
+        // 列が時刻順になるよう、時刻は鍵を取ってから読む。件数より先に足す。
+        let mut arrivals = counters
+            .arrivals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        arrivals.push(Instant::now());
     }
     counters.requests.fetch_add(1, Ordering::SeqCst);
     Ok(())

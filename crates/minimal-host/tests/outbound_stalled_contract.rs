@@ -1,4 +1,4 @@
-//! 応答しない受け口への送出の契約テストを、試験専用クライアントと変異に当てる（`HOST-7` の (3)。TASK-401 5/8）。
+//! 応答しない受け口への送出の契約テストを、試験専用クライアントと変異に当てる（`HOST-7` の (3)。TASK-401）。
 //!
 //! 時間を測るので、ほかの試験と並走しない別のバイナリにし、この中の試験も 1 件ずつ流す。
 //! 〔モック〕の試験で、確定に数えない（`ACPT-7`）。
@@ -22,6 +22,8 @@ use fandhe_auth_secret::SecretString;
 
 /// 応答しない宛先の URL の先頭。変異はこれで宛先を見分ける。
 const STALLED_PREFIX: &str = "https://stalled.test:";
+const HEALTHY_PREFIX: &str = "https://peer.test:";
+const HEARTBEAT_PREFIX: &str = "https://heartbeat.test:";
 
 struct Unpark(Thread);
 
@@ -122,6 +124,9 @@ enum Mutation {
     TimeoutAsSuccess,
     TimeoutAsOtherKind,
     HoldsHealthyWhileStalledRemain(Slots),
+    HoldsHeartbeatWhileStalledRemain(Slots),
+    LosesHeartbeatResult,
+    SkipsHeartbeat,
     SendsOneAtATime(Slots),
     ResendsOnTimeout,
     AddsContentEncoding,
@@ -140,6 +145,17 @@ fn copy_of(req: &OutboundRequest) -> OutboundRequest {
     }
 }
 
+/// 応答しない宛先への送出は枠を持ち、`held_back` で始まる宛先は枠が空くまで待たせる。
+async fn hold_back(slots: &Slots, req: &OutboundRequest, held_back: &str) -> Option<Held> {
+    if req.url().starts_with(STALLED_PREFIX) {
+        return Some(slots.hold());
+    }
+    if req.url().starts_with(held_back) {
+        slots.wait_until_free().await;
+    }
+    None
+}
+
 struct Mutant {
     inner: TestOutboundClient,
     mutation: Mutation,
@@ -147,7 +163,6 @@ struct Mutant {
 
 impl OutboundHttp for Mutant {
     async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        let stalled = req.url().starts_with(STALLED_PREFIX);
         match &self.mutation {
             Mutation::TimeoutAsSuccess => match self.inner.send(req).await {
                 Err(OutboundError::Timeout) => Ok(OutboundResponse::new(
@@ -162,13 +177,32 @@ impl OutboundHttp for Mutant {
                 other => other,
             },
             Mutation::HoldsHealthyWhileStalledRemain(slots) => {
-                let _held = if stalled {
-                    Some(slots.hold())
-                } else {
-                    slots.wait_until_free().await;
-                    None
-                };
+                let _held = hold_back(slots, &req, HEALTHY_PREFIX).await;
                 self.inner.send(req).await
+            }
+            Mutation::HoldsHeartbeatWhileStalledRemain(slots) => {
+                let _held = hold_back(slots, &req, HEARTBEAT_PREFIX).await;
+                self.inner.send(req).await
+            }
+            Mutation::LosesHeartbeatResult => {
+                let heartbeat = req.url().starts_with(HEARTBEAT_PREFIX);
+                let result = self.inner.send(req).await;
+                if heartbeat {
+                    Err(OutboundError::Unavailable)
+                } else {
+                    result
+                }
+            }
+            Mutation::SkipsHeartbeat => {
+                if req.url().starts_with(HEARTBEAT_PREFIX) {
+                    Ok(OutboundResponse::new(
+                        200,
+                        Vec::new(),
+                        SecretString::new(""),
+                    ))
+                } else {
+                    self.inner.send(req).await
+                }
             }
             Mutation::SendsOneAtATime(slots) => {
                 let _held = slots.acquire().await;
@@ -311,7 +345,70 @@ fn encoding_or_replacing_the_body_is_detected() {
     }
 }
 
-/// 応答しない宛先への通算 100 件目の送出だけ、長い打ち切り時間の実装に通す。
+#[test]
+fn holding_heartbeats_behind_stalled_sends_is_detected() {
+    let mutation = Mutation::HoldsHeartbeatWhileStalledRemain(Slots::default());
+    assert_eq!(
+        run_mutant(&mutation).failures(),
+        [StalledPeerViolation::HeartbeatIntervalExceeded]
+    );
+}
+
+#[test]
+fn a_heartbeat_without_a_successful_result_is_detected() {
+    assert_eq!(
+        run_mutant(&Mutation::LosesHeartbeatResult).failures(),
+        [StalledPeerViolation::HeartbeatFailed]
+    );
+    let skipped = run_mutant(&Mutation::SkipsHeartbeat);
+    assert_eq!(skipped.failures().len(), 2);
+    for violation in [
+        StalledPeerViolation::HeartbeatFailed,
+        StalledPeerViolation::HeartbeatIntervalExceeded,
+    ] {
+        assert!(skipped.failures().contains(&violation));
+    }
+}
+
+/// 応答しない宛先への通算 51 件目からの送出（1 ラウンド目の再送）を 1.25 秒待たせ、残りの 0.75 秒で打ち切る。
+/// 打ち切りまでの時間は設定のままになる。
+struct LateResend {
+    usual: TestOutboundClient,
+    short: TestOutboundClient,
+    stalled_sends: Arc<AtomicUsize>,
+}
+
+impl OutboundHttp for LateResend {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let resent = req.url().starts_with(STALLED_PREFIX)
+            && self.stalled_sends.fetch_add(1, Ordering::SeqCst) >= 50;
+        if !resent {
+            return self.usual.send(req).await;
+        }
+        let slots = Slots::default();
+        let held = slots.hold();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(1250));
+            drop(held);
+        });
+        slots.wait_until_free().await;
+        self.short.send(req).await
+    }
+}
+
+#[test]
+fn delaying_the_resend_is_detected() {
+    let stalled_sends = Arc::new(AtomicUsize::new(0));
+    let report = run(|settings| LateResend {
+        usual: client(settings),
+        short: client(&settings.clone().with_time_limit(Duration::from_millis(750))),
+        stalled_sends: Arc::clone(&stalled_sends),
+    });
+    assert_eq!(report.failures(), [StalledPeerViolation::ResendDelayed]);
+    assert_eq!(report.resent_attempts(), 50);
+}
+
+/// 応答しない宛先への通算 150 件目の送出（2 ラウンド目の最後）だけ、長い打ち切り時間の実装に通す。
 struct LateOnce {
     usual: TestOutboundClient,
     late: TestOutboundClient,
@@ -321,7 +418,7 @@ struct LateOnce {
 impl OutboundHttp for LateOnce {
     async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
         let late = req.url().starts_with(STALLED_PREFIX)
-            && self.stalled_sends.fetch_add(1, Ordering::SeqCst) == 99;
+            && self.stalled_sends.fetch_add(1, Ordering::SeqCst) == 149;
         let client = if late { &self.late } else { &self.usual };
         client.send(req).await
     }

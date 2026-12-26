@@ -1,8 +1,9 @@
 //! 応答しない受け口への送出の契約テストの入口（`HOST-7` の (3)。TASK-401 5/8）。
 //!
 //! 失効の通知の宛先に応答しない受け口が混じっても、全ての送出が打ち切り時間で切れ、正常な受け口への送出が
-//! 遅れないことを見る。回数・件数・時間の値はここが持ち、引数で受けない（`D-2026-12-24-8`）。
-//! 許容の幅と遅れの上限（`T_send`）は PoC の固定値を使う試験の値で、要件の値にするかは人が決める（〔提案〕）。
+//! 遅れないことを見る。同じクライアントで 1 秒ごとに送る生存確認の到着の間隔と、1 ラウンド目の打ち切りの後の
+//! 再送の到着の遅れも見る。回数・件数・時間の値はここが持ち、引数で受けない（`D-2026-12-24-8`）。
+//! 許容・上限・間隔は PoC や TASK の値を使う試験の値で、要件の値にするかは人が決める（〔提案〕）。
 //! 1 回（ラウンド）ごとに CA・受け口・クライアントを作り直し、ラウンド内の全ての送出を 1 つのクライアントに通す。
 //! 測る時間は呼ぶ側の実行器の中の値で、本番の実測ではない。`poll` の中で塞ぎ続ける実装は検出できない。
 //! 〔モック〕の結果で、上の ID を満たした根拠にも確定にもしない（`ACPT-7`）。
@@ -14,7 +15,9 @@ use std::task::{Context, Poll, Waker};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use fandhe_auth_core::outbound_http::{OutboundError, OutboundHttp, OutboundResponse};
+use fandhe_auth_core::outbound_http::{
+    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+};
 
 use super::cert::TestCa;
 use super::contract::{unencoded_body, unencoded_request};
@@ -23,6 +26,7 @@ use super::{INITIAL_TIME_LIMIT, OutboundSettings};
 
 const STALLED_HOST: &str = "stalled.test";
 const HEALTHY_HOST: &str = "peer.test";
+const HEARTBEAT_HOST: &str = "heartbeat.test";
 const CA_NAME: &str = "stalled peer contract ca";
 const BODY_SIZE: usize = 32;
 
@@ -37,6 +41,12 @@ const HEALTHY_DELAY_LIMIT: Duration = Duration::from_secs(1);
 const STAGGER: Duration = Duration::from_millis(8);
 /// 最後の打ち切りの後、「解決しない」とするまでの余裕。
 const ROUND_MARGIN: Duration = Duration::from_secs(2);
+/// 生存確認の間隔（PoC の固定値）。
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
+/// 生存確認の到着の間隔が [`HEARTBEAT_INTERVAL`] を超えてよい幅。
+const HEARTBEAT_TOLERANCE: Duration = Duration::from_millis(250);
+/// 打ち切りから再送までの間隔（`TASK-390` の最初の間隔。ばらつきなし）。
+const RESEND_INTERVAL: Duration = Duration::from_secs(1);
 
 /// 違反の種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,12 +68,18 @@ pub enum StalledPeerViolation {
     HealthyDelayed,
     /// 正常な宛先の結果が上限の内だが 200 でない。
     HealthyFailed,
-    /// どちらかの受け口の要求の件数が失効の件数と違う。
+    /// 応答しない受け口か正常な受け口の要求の件数が、始めた送出の数と違う。
     RequestCount,
     /// どちらかの受け口の要求に `Content-Encoding` が付いた。
     ContentEncodingAdded,
     /// どちらかの受け口が受けた本文が、渡した本文と違う。
     BodyChanged,
+    /// 生存確認が 200 以外か未解決、または受け口の件数が始めた数と違う。
+    HeartbeatFailed,
+    /// 生存確認の受け口への到着の間隔が上限を超えた。
+    HeartbeatIntervalExceeded,
+    /// 再送が予定から [`HEALTHY_DELAY_LIMIT`] より遅れて届いたか、届いた数が足りない。
+    ResendDelayed,
 }
 
 /// 流した回数・件数・測った最大値と違反。
@@ -74,6 +90,10 @@ pub struct StalledPeerReport {
     healthy_attempts: usize,
     longest_cutoff: Duration,
     longest_healthy_delay: Duration,
+    heartbeats: usize,
+    longest_heartbeat_interval: Duration,
+    resent_attempts: usize,
+    longest_resend_delay: Duration,
     failures: Vec<StalledPeerViolation>,
 }
 
@@ -84,7 +104,7 @@ impl StalledPeerReport {
         self.rounds
     }
 
-    /// 応答しない宛先へ始めた送出の数。
+    /// 応答しない宛先へ始めた最初の送出の数。再送は含まない。
     #[must_use]
     pub fn stalled_attempts(&self) -> usize {
         self.stalled_attempts
@@ -108,6 +128,30 @@ impl StalledPeerReport {
         self.longest_healthy_delay
     }
 
+    /// 始めた生存確認の数。
+    #[must_use]
+    pub fn heartbeats(&self) -> usize {
+        self.heartbeats
+    }
+
+    /// 生存確認の到着の間隔の最大。ラウンドの開始と、失効の送出が全て解決した時刻との間も数える。
+    #[must_use]
+    pub fn longest_heartbeat_interval(&self) -> Duration {
+        self.longest_heartbeat_interval
+    }
+
+    /// 応答しない宛先へ始めた再送の数。
+    #[must_use]
+    pub fn resent_attempts(&self) -> usize {
+        self.resent_attempts
+    }
+
+    /// 再送の予定時刻から受け口に届くまでの最大の時間。件数が揃わないときは数えない。
+    #[must_use]
+    pub fn longest_resend_delay(&self) -> Duration {
+        self.longest_resend_delay
+    }
+
     /// 違反の種別（同じ種別は 1 回）。
     #[must_use]
     pub fn failures(&self) -> &[StalledPeerViolation] {
@@ -121,7 +165,8 @@ impl StalledPeerReport {
     }
 }
 
-/// `make` が作る実装に、応答しない受け口への送出を流す。違反が出たラウンドで終える。
+/// `make` が作る実装に、応答しない受け口への送出と生存確認を流す。違反が出たラウンドで終える。
+/// 再送は、最初の送出に違反が無い 1 ラウンド目だけ流す。
 ///
 /// 実装は渡された設定（CA・接続先・打ち切り時間）に従う。呼ぶ側の実行器で動き、全て従う実装で約 50 秒かかる。
 pub async fn run_stalled_peer_contract<H, F>(make: F) -> StalledPeerReport
@@ -158,9 +203,15 @@ where
         (
             report.rounds(),
             report.stalled_attempts(),
-            report.healthy_attempts()
+            report.healthy_attempts(),
+            report.resent_attempts()
         ),
-        (ROUNDS, ROUNDS * REVOCATIONS, ROUNDS * REVOCATIONS),
+        (
+            ROUNDS,
+            ROUNDS * REVOCATIONS,
+            ROUNDS * REVOCATIONS,
+            REVOCATIONS
+        ),
         "stalled peer contract did not run in full"
     );
 }
@@ -174,9 +225,21 @@ struct Resolved {
     took: Duration,
     /// 失効の予定時刻から解決までの時間。
     delay: Duration,
+    /// 解決した時刻。
+    at: Instant,
+}
+
+/// 送出の種別。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Stalled,
+    Healthy,
+    Heartbeat,
+    Resend,
 }
 
 struct Attempt<F> {
+    kind: Kind,
     scheduled: Instant,
     started: Option<Instant>,
     future: Option<Pin<Box<F>>>,
@@ -187,8 +250,9 @@ impl<F> Attempt<F>
 where
     F: Future<Output = Result<OutboundResponse, OutboundError>>,
 {
-    fn new(scheduled: Instant, future: F) -> Self {
+    fn new(kind: Kind, scheduled: Instant, future: F) -> Self {
         Self {
+            kind,
             scheduled,
             started: None,
             future: Some(Box::pin(future)),
@@ -211,6 +275,7 @@ where
             result: outcome.map(|response| response.status()),
             took: now.duration_since(started),
             delay: now.saturating_duration_since(self.scheduled),
+            at: now,
         });
     }
 }
@@ -282,6 +347,73 @@ impl Drop for Watch {
     }
 }
 
+/// `sends`（時刻順）を予定の時刻に始め、全て解決するか `deadline` まで流す。
+///
+/// `sends` が残る間は、`beat` から 1 秒ごとに生存確認も始める。`beat` は次の予定で、次の呼び出しへ引き継ぐ。
+async fn drive<F>(
+    sends: &[(Instant, Kind)],
+    deadline: Instant,
+    beat: &mut Instant,
+    attempts: &mut Vec<Attempt<F>>,
+    send: &impl Fn(Kind) -> F,
+) where
+    F: Future<Output = Result<OutboundResponse, OutboundError>>,
+{
+    let beats = std::iter::successors(Some(*beat), |at| Some(*at + HEARTBEAT_INTERVAL))
+        .take_while(|at| *at < deadline);
+    let mut schedule: Vec<Instant> = sends
+        .iter()
+        .map(|(at, _)| *at)
+        .chain(beats)
+        .chain([deadline])
+        .collect();
+    schedule.sort_unstable();
+    let watch = Watch::start(schedule);
+    let mut next = 0;
+    std::future::poll_fn(|cx: &mut Context<'_>| {
+        loop {
+            let beating = |next: usize, attempts: &[Attempt<F>]| {
+                next < sends.len()
+                    || attempts
+                        .iter()
+                        .any(|a| a.kind != Kind::Heartbeat && a.future.is_some())
+            };
+            if beating(next, attempts) {
+                while *beat < deadline && Instant::now() >= *beat {
+                    let kind = Kind::Heartbeat;
+                    attempts.push(Attempt::new(kind, *beat, send(kind)));
+                    *beat += HEARTBEAT_INTERVAL;
+                }
+            }
+            while let Some(&(at, kind)) = sends.get(next) {
+                if Instant::now() < at {
+                    break;
+                }
+                attempts.push(Attempt::new(kind, at, send(kind)));
+                next += 1;
+            }
+            for attempt in attempts.iter_mut() {
+                attempt.poll(cx, deadline);
+            }
+            let resolved = attempts.iter().all(|attempt| attempt.future.is_none());
+            if (next == sends.len() && resolved) || Instant::now() >= deadline {
+                return Poll::Ready(());
+            }
+            watch.register(cx.waker());
+            let due = sends
+                .get(next)
+                .map(|(at, _)| *at)
+                .into_iter()
+                .chain(beating(next, attempts).then_some(*beat))
+                .fold(deadline, Instant::min);
+            if Instant::now() < due {
+                return Poll::Pending;
+            }
+        }
+    })
+    .await;
+}
+
 /// 1 ラウンド。受け口は終わりに捨て、黙った接続を残さない。
 async fn run_round<H, F>(make: &F, report: &mut StalledPeerReport)
 where
@@ -294,88 +426,191 @@ where
     };
     let start_peer =
         |host, behavior| Peer::start_expecting(&ca, host, behavior, body.as_bytes().to_vec()).ok();
-    let (Some(stalled), Some(healthy)) = (
+    let answer = || Behavior::Answer(OK_RESPONSE.to_vec());
+    // 生存確認は本文を持たないので、件数の照合を分けるために受け口も分ける。
+    let (Some(stalled), Some(healthy), Ok(heartbeat)) = (
         start_peer(STALLED_HOST, Behavior::SilentAfterRequest),
-        start_peer(HEALTHY_HOST, Behavior::Answer(OK_RESPONSE.to_vec())),
+        start_peer(HEALTHY_HOST, answer()),
+        Peer::start(&ca, HEARTBEAT_HOST, answer()),
     ) else {
         return report.fail(StalledPeerViolation::Setup);
     };
     let settings = OutboundSettings::new(vec![ca.der().to_vec()])
         .with_address(STALLED_HOST, stalled.address())
         .with_address(HEALTHY_HOST, healthy.address())
+        .with_address(HEARTBEAT_HOST, heartbeat.address())
         .with_time_limit(INITIAL_TIME_LIMIT);
     let client = make(&settings);
     let url =
         |host: &str, peer: &Peer| format!("https://{host}:{}/contract", peer.address().port());
     let stalled_url = url(STALLED_HOST, &stalled);
     let healthy_url = url(HEALTHY_HOST, &healthy);
+    let heartbeat_url = url(HEARTBEAT_HOST, &heartbeat);
+    let send = |kind: Kind| {
+        let request = match kind {
+            Kind::Stalled | Kind::Resend => unencoded_request(stalled_url.clone(), &body),
+            Kind::Healthy => unencoded_request(healthy_url.clone(), &body),
+            Kind::Heartbeat => OutboundRequest::new(OutboundMethod::Post, heartbeat_url.clone()),
+        };
+        client.send(request)
+    };
 
     let begin = Instant::now();
     let at = |index: usize| begin + STAGGER * u32::try_from(index).unwrap_or(u32::MAX);
     let deadline = at(REVOCATIONS - 1) + INITIAL_TIME_LIMIT + ROUND_MARGIN;
-    let watch = Watch::start((0..REVOCATIONS).map(at).chain([deadline]).collect());
-    // 偶数番が応答しない宛先、奇数番が正常な宛先。この順に `poll` する。
-    let mut attempts = Vec::with_capacity(2 * REVOCATIONS);
-    let mut next = 0;
-    std::future::poll_fn(|cx: &mut Context<'_>| {
-        loop {
-            while next < REVOCATIONS && Instant::now() >= at(next) {
-                for url in [&stalled_url, &healthy_url] {
-                    let request = unencoded_request(url.clone(), &body);
-                    attempts.push(Attempt::new(at(next), client.send(request)));
-                }
-                next += 1;
-            }
-            for attempt in &mut attempts {
-                attempt.poll(cx, deadline);
-            }
-            let resolved = attempts.iter().all(|attempt| attempt.future.is_none());
-            if (next == REVOCATIONS && resolved) || Instant::now() >= deadline {
-                return Poll::Ready(());
-            }
-            watch.register(cx.waker());
-            let due = if next < REVOCATIONS {
-                at(next)
-            } else {
-                deadline
-            };
-            if Instant::now() < due {
-                return Poll::Pending;
-            }
-        }
-    })
-    .await;
+    // 失効 1 件ごとに、応答しない宛先、正常な宛先の順。
+    let sends: Vec<(Instant, Kind)> = (0..REVOCATIONS)
+        .flat_map(|index| [(at(index), Kind::Stalled), (at(index), Kind::Healthy)])
+        .collect();
+    let mut beat = begin;
+    let mut attempts = Vec::new();
+    drive(&sends, deadline, &mut beat, &mut attempts, &send).await;
 
     report.rounds += 1;
-    for (index, attempt) in attempts.iter().enumerate() {
-        let violation = if index % 2 == 0 {
-            report.stalled_attempts += 1;
-            if let Some(resolved) = attempt.resolved {
-                report.longest_cutoff = report.longest_cutoff.max(resolved.took);
+    judge_attempts(&attempts, report);
+    check_peer(&stalled, REVOCATIONS, report);
+    check_peer(&healthy, REVOCATIONS, report);
+    let end = window_end(&attempts, deadline);
+    check_heartbeats(&heartbeat, &attempts, begin, end, report);
+    if report.rounds != 1 || !report.failures.is_empty() {
+        return;
+    }
+
+    // ここに来るのは、応答しない宛先の全てが打ち切りで解決したときだけ。
+    let mut planned: Vec<Instant> = attempts
+        .iter()
+        .filter(|attempt| attempt.kind == Kind::Stalled)
+        .filter_map(|attempt| attempt.resolved.map(|r| r.at + RESEND_INTERVAL))
+        .collect();
+    planned.sort_unstable();
+    let resends: Vec<(Instant, Kind)> = planned.iter().map(|at| (*at, Kind::Resend)).collect();
+    let deadline = planned.last().copied().unwrap_or(end) + INITIAL_TIME_LIMIT + ROUND_MARGIN;
+    let first = attempts.len();
+    drive(&resends, deadline, &mut beat, &mut attempts, &send).await;
+
+    judge_attempts(&attempts[first..], report);
+    check_peer(&stalled, 2 * REVOCATIONS, report);
+    check_peer(&healthy, REVOCATIONS, report);
+    // 要求は区別できないので、最初の送出の後の到着と予定を時刻順に対にする。
+    let arrivals = stalled.arrivals();
+    let arrived = arrivals.get(REVOCATIONS..).unwrap_or_default();
+    let delay = longest_resend_delay(&planned, arrived);
+    report.longest_resend_delay = report
+        .longest_resend_delay
+        .max(delay.unwrap_or(Duration::ZERO));
+    if delay.is_none_or(|delay| delay > HEALTHY_DELAY_LIMIT) {
+        report.fail(StalledPeerViolation::ResendDelayed);
+    }
+    let end = window_end(&attempts[first..], deadline);
+    check_heartbeats(&heartbeat, &attempts, begin, end, report);
+}
+
+/// 送出ごとの判定と件数の記録。生存確認の結果は [`check_heartbeats`] が見る。
+fn judge_attempts<F>(attempts: &[Attempt<F>], report: &mut StalledPeerReport) {
+    for attempt in attempts {
+        let violation = match attempt.kind {
+            Kind::Stalled | Kind::Resend => {
+                if attempt.kind == Kind::Stalled {
+                    report.stalled_attempts += 1;
+                } else {
+                    report.resent_attempts += 1;
+                }
+                if let Some(resolved) = attempt.resolved {
+                    report.longest_cutoff = report.longest_cutoff.max(resolved.took);
+                }
+                judge_stalled(attempt.resolved)
             }
-            judge_stalled(attempt.resolved)
-        } else {
-            report.healthy_attempts += 1;
-            if let Some(resolved) = attempt.resolved {
-                report.longest_healthy_delay = report.longest_healthy_delay.max(resolved.delay);
+            Kind::Healthy => {
+                report.healthy_attempts += 1;
+                if let Some(resolved) = attempt.resolved {
+                    report.longest_healthy_delay = report.longest_healthy_delay.max(resolved.delay);
+                }
+                judge_healthy(attempt.resolved)
             }
-            judge_healthy(attempt.resolved)
+            Kind::Heartbeat => {
+                report.heartbeats += 1;
+                None
+            }
         };
         if let Some(violation) = violation {
             report.fail(violation);
         }
     }
-    for peer in [&stalled, &healthy] {
-        if peer.requests() != REVOCATIONS {
-            report.fail(StalledPeerViolation::RequestCount);
-        }
-        if peer.content_encoded_requests() != 0 {
-            report.fail(StalledPeerViolation::ContentEncodingAdded);
-        }
-        if peer.altered_bodies() != 0 {
-            report.fail(StalledPeerViolation::BodyChanged);
-        }
+}
+
+fn check_peer(peer: &Peer, requests: usize, report: &mut StalledPeerReport) {
+    if peer.requests() != requests {
+        report.fail(StalledPeerViolation::RequestCount);
     }
+    if peer.content_encoded_requests() != 0 {
+        report.fail(StalledPeerViolation::ContentEncodingAdded);
+    }
+    if peer.altered_bodies() != 0 {
+        report.fail(StalledPeerViolation::BodyChanged);
+    }
+}
+
+/// 生存確認以外の送出が全て解決した時刻。解決しないものがあれば `deadline`。
+fn window_end<F>(attempts: &[Attempt<F>], deadline: Instant) -> Instant {
+    attempts
+        .iter()
+        .filter(|attempt| attempt.kind != Kind::Heartbeat)
+        .map(|attempt| attempt.resolved.map_or(deadline, |resolved| resolved.at))
+        .max()
+        .unwrap_or(deadline)
+}
+
+/// `begin` から `end` までの生存確認を、結果・受け口の件数・到着の間隔で判定する。
+fn check_heartbeats<F>(
+    peer: &Peer,
+    attempts: &[Attempt<F>],
+    begin: Instant,
+    end: Instant,
+    report: &mut StalledPeerReport,
+) {
+    let mut beats = attempts
+        .iter()
+        .filter(|attempt| attempt.kind == Kind::Heartbeat);
+    let failed = beats.any(|a| a.resolved.is_none_or(|r| r.result != Ok(200)));
+    if failed || peer.requests() != count_heartbeats(attempts) {
+        report.fail(StalledPeerViolation::HeartbeatFailed);
+    }
+    let gap = longest_gap(begin, &peer.arrivals(), end);
+    report.longest_heartbeat_interval = report.longest_heartbeat_interval.max(gap);
+    if gap > HEARTBEAT_INTERVAL + HEARTBEAT_TOLERANCE {
+        report.fail(StalledPeerViolation::HeartbeatIntervalExceeded);
+    }
+}
+
+/// このラウンドで始めた生存確認の数。
+fn count_heartbeats<F>(attempts: &[Attempt<F>]) -> usize {
+    attempts
+        .iter()
+        .filter(|attempt| attempt.kind == Kind::Heartbeat)
+        .count()
+}
+
+/// `begin`、各到着、`end` の隣り合う差の最大。`end` より後の到着は `end` に丸める。
+fn longest_gap(begin: Instant, arrivals: &[Instant], end: Instant) -> Duration {
+    let mut last = begin;
+    let mut longest = Duration::ZERO;
+    for at in arrivals.iter().map(|at| (*at).min(end)).chain([end]) {
+        longest = longest.max(at.saturating_duration_since(last));
+        last = last.max(at);
+    }
+    longest
+}
+
+/// 予定と到着（どちらも時刻順）を対にした遅れの最大。件数が違えば `None`。
+fn longest_resend_delay(planned: &[Instant], arrived: &[Instant]) -> Option<Duration> {
+    (planned.len() == arrived.len()).then(|| {
+        planned
+            .iter()
+            .zip(arrived)
+            .map(|(planned, arrived)| arrived.saturating_duration_since(*planned))
+            .max()
+            .unwrap_or(Duration::ZERO)
+    })
 }
 
 /// 応答しない宛先への送出の判定。`None` は期限までに解決しない形。
@@ -420,6 +655,7 @@ mod tests {
             result,
             took: time,
             delay: time,
+            at: Instant::now(),
         })
     }
 
@@ -456,11 +692,62 @@ mod tests {
         assert_eq!(judge_healthy(None), Some(HealthyDelayed));
     }
 
+    fn after(begin: Instant, millis: &[u64]) -> Vec<Instant> {
+        millis
+            .iter()
+            .map(|millis| begin + Duration::from_millis(*millis))
+            .collect()
+    }
+
+    #[test]
+    fn the_heartbeat_gap_counts_both_ends_of_the_window() {
+        let begin = Instant::now();
+        for (arrivals, end, expected) in [
+            (&[0, 1000, 2000][..], 2400, 1000),
+            (&[0, 1250], 1300, 1250),
+            (&[0, 1251], 1300, 1251),
+            // 到着が無い、先頭だけ遅い、末尾が空く。
+            (&[], 2400, 2400),
+            (&[1500, 2000], 2400, 1500),
+            (&[0, 100], 2400, 2300),
+            // 終わりより後の到着は終わりに丸める。
+            (&[0, 5000, 5100], 2400, 2400),
+        ] {
+            let arrivals = after(begin, arrivals);
+            let end = begin + Duration::from_millis(end);
+            assert_eq!(
+                longest_gap(begin, &arrivals, end),
+                Duration::from_millis(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn the_resend_delay_pairs_plans_and_arrivals() {
+        let begin = Instant::now();
+        let planned = after(begin, &[1000, 1010]);
+        for (arrived, expected) in [
+            (&[1000, 1010][..], Some(0)),
+            (&[2000, 2011], Some(1001)),
+            (&[990, 1500], Some(490)),
+            (&[1000], None),
+            (&[1000, 1010, 1020], None),
+        ] {
+            assert_eq!(
+                longest_resend_delay(&planned, &after(begin, arrived)),
+                expected.map(Duration::from_millis)
+            );
+        }
+    }
+
     #[test]
     fn the_counts_and_times_are_the_fixed_values() {
         assert_eq!((ROUNDS, REVOCATIONS), (20, 50));
         assert_eq!(INITIAL_TIME_LIMIT, Duration::from_secs(2));
         assert_eq!(CUTOFF_TOLERANCE, Duration::from_millis(250));
         assert_eq!(HEALTHY_DELAY_LIMIT, Duration::from_secs(1));
+        assert_eq!(HEARTBEAT_INTERVAL, Duration::from_secs(1));
+        assert_eq!(HEARTBEAT_TOLERANCE, Duration::from_millis(250));
+        assert_eq!(RESEND_INTERVAL, Duration::from_secs(1));
     }
 }
