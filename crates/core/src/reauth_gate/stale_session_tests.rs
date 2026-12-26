@@ -22,11 +22,11 @@ use crate::contact_change::{
 };
 use crate::db_contract::{
     AgentRegistrationRevocation, Contact, CredentialId, CredentialName, CredentialRevocation,
-    CredentialStore, LeasedOutboxNotice, LedgerWriterId, NewCredential, NewRecoveryCode,
-    OutboxEntryId, OutboxSenderId, PresentedRecoveryCode, PrincipalHandle, PrincipalId,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCodeId,
-    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RevocationStore,
-    SessionRevocation, SessionScope, StoreError, StoredCredential,
+    CredentialStore, LeasedOutboxNotice, LedgerWriterId, NewCredential, OutboxEntryId,
+    OutboxSenderId, PresentedRecoveryCode, PrincipalHandle, PrincipalId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeRevocation, RecoveryCodeStore, RevocationStore, SessionRevocation, SessionScope,
+    StoreError, StoredCredential,
 };
 use crate::host_authorizer::admin_operation::AdminOperationEffect;
 use crate::host_authorizer::audit::AdminAuditDeps;
@@ -46,10 +46,11 @@ use crate::passkey_state::StateId;
 use crate::passkey_state::consume_tests::MemStore;
 use crate::ports::Clock;
 use crate::ports::fixed::FixedRng;
+use crate::recovery_code_issue::generate_recovery_codes;
 use crate::recovery_code_reissue::{RecoveryCodeReissueError, reissue_recovery_codes_with_session};
 use crate::session_value::completion_tests::{
     EXPIRY, Model, attempt_reauthentication, authenticated_at, authentication_of, block_on,
-    foreign_value, grant_standard, person, presented,
+    grant_standard, person, presented,
 };
 use crate::session_value::rejection_tests::{TRIALS, finish};
 
@@ -71,6 +72,16 @@ const SETUP_SEED: u64 = 50_000;
 const TARGET: u8 = 1;
 const SPARE: u8 = 2;
 const ADDED: u8 = 7;
+
+/// 再発行に使う乱数の seed。
+const CODE_SEED: u64 = 100;
+
+/// `CODE_SEED` で発行される識別部の先頭バイトの並び。
+fn reissued_ids() -> Vec<u8> {
+    let generated = generate_recovery_codes(&FixedRng::new(CODE_SEED)).expect("generated");
+    let (codes, _) = generated.into_parts();
+    codes.iter().map(|c| c.id().as_bytes()[0]).collect()
+}
 
 /// 保存された資源。秘密値は持たない。
 #[derive(Clone, PartialEq)]
@@ -466,23 +477,20 @@ fn attempt(
             }
         }
         Operation::Reissue => {
-            let code = NewRecoveryCode::new(
-                RecoveryCodeId::new(vec![ADDED]).expect("code id"),
-                foreign_value(trial),
-            )
-            .expect("code");
             match block_on(reissue_recovery_codes_with_session(
                 &world.model,
                 world,
                 &presented,
-                vec![code],
+                &FixedRng::new(CODE_SEED),
                 now_ms,
                 world.window,
             )) {
-                Ok(()) => Ok(()),
+                Ok(_) => Ok(()),
                 Err(RecoveryCodeReissueError::Gate(refusal)) => Err(refusal),
                 Err(
-                    RecoveryCodeReissueError::InvalidCodes | RecoveryCodeReissueError::Reissue(_),
+                    RecoveryCodeReissueError::Random(_)
+                    | RecoveryCodeReissueError::InvalidCodes
+                    | RecoveryCodeReissueError::Reissue(_),
                 ) => panic!("{operation:?}: not the gate"),
             }
         }
@@ -549,7 +557,7 @@ fn expected_after(operation: Operation, before: Snapshot) -> Snapshot {
             want.account.passkeys = vec![SPARE];
             want.ledger_appends += 1;
         }
-        Operation::Reissue => want.account.recovery_codes = vec![ADDED],
+        Operation::Reissue => want.account.recovery_codes = reissued_ids(),
         Operation::ChangeContact => {
             want.account.contact = Contact::new("tst@example.invalid".to_owned());
         }

@@ -2,11 +2,11 @@
 //!
 //! 本人 100 人に 8 本ずつ発行し（800 本）、25 人ずつの群で 消費・失効・再発行・手つかず に分ける。
 //! 再発行の 25 人は新しい 8 本が増え、合計はちょうど 1,000 本。1 本につき秘密部と全体の 2 件を登録する。
-//! 「全体」は試験専用の仮の形（識別部の 16 進 + `.` + 秘密部）で、発行・表示の形ではない。識別部は ID として
-//! 正当にダンプへ入るので針にしない。参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。
+//! 値は試験専用で、形は発行（`recovery_code_issue`）に合わせる（base64url の識別部 8 バイト + `.` + 秘密部 16 バイト）。
+//! 識別部は ID として正当にダンプへ入るので針にしない。参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。
 
-use super::rand_secret;
 use super::storage_dump::{BEFORE, Issued, REVOKE_AT, id16};
+use super::{base64url, rand_secret, sha256};
 use fandhe_auth_core::db_contract::{
     ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
     RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, Rejection, StoreError,
@@ -32,10 +32,6 @@ pub struct RecoveryOutcomes {
     pub reissued: usize,
 }
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 fn rec<C>(c: C) -> Recorded<C> {
     Recorded::new(c, ChangeKind::Revocation).with_kind(ChangeKind::Issuance)
 }
@@ -49,10 +45,12 @@ struct Code {
 fn mint(next: &mut usize, issued: &mut Issued) -> Vec<Code> {
     (0..PER_PRINCIPAL)
         .map(|_| {
-            let id = id16(0xF0, *next);
+            // 8 バイトの一意な識別部と、16 バイトの秘密部。
+            let mut id = vec![0xF0; 4];
+            id.extend_from_slice(&u32::try_from(*next).expect("index").to_be_bytes());
             *next += 1;
-            let secret = SecretString::new(rand_secret());
-            let whole = SecretString::new(format!("{}.{}", hex(&id), secret.expose()));
+            let secret = SecretString::new(base64url(&sha256(&rand_secret())[..16]));
+            let whole = SecretString::new(format!("{}.{}", base64url(&id), secret.expose()));
             issued.push((RegistryKind::RecoveryCode, secret.clone()));
             issued.push((RegistryKind::RecoveryCode, whole));
             Code { id, secret }
