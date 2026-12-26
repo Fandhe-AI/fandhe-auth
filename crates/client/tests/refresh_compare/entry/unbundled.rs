@@ -15,7 +15,7 @@ use crate::frame::{
 pub(super) const WIDTHS: [Width; 2] = [Width::Two, Width::Eight];
 
 /// 束ねない構成は、インスタンスを分けたうえで排他と送信前の印を効かなくする。
-fn fixture(composition: Composition, initial: RefreshId) -> Fixture {
+pub(super) fn fixture(composition: Composition, initial: RefreshId) -> Fixture {
     match composition {
         Composition::Bundled => Fixture::new(initial),
         Composition::Unbundled => {
