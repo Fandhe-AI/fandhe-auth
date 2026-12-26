@@ -87,7 +87,7 @@ URL と `Debug` に値が出ないこと、消去値を返す区分と返さな�
 ### 走査と一覧の変更
 
 - `check-set-cookie.sh` の境界に `set_cookie.rs` を足し、`test-hooks-34.sh` に対照を足した。
-- `secret-expose-list.txt` のデータ行は次の 2 行が変わる。一覧の変更は人の承認が要り、この変更は未承認（承認の様式は `task-515-expose-paths.md` の 4/4）。
+- `secret-expose-list.txt` のデータ行は次の 2 行が変わる。一覧の変更は人の承認が要る（様式は `task-515-expose-paths.md` の 4/4）。承認は #7984 の利用者のコメント（`issuecomment-8083690464`。対象のコミット `673616ff`）を正とし、ここには書き写さない。
 
 | 区分 | ファイル・囲む項目（`expose`） | 件数 | 用途と行き先 |
 | --- | --- | --- | --- |
@@ -98,6 +98,8 @@ URL と `Debug` に値が出ないこと、消去値を返す区分と返さな�
 - 自由文の判定の走査（`crates/core/tests/free_text_judgement_scan.rs`）の型の表に `StateCookieName`（分類 `ID`）を足した。
 
 ### 人が確かめる点
+
+一覧の承認と走査の境界の確認は、上のコメント（`issuecomment-8083690464`）を正とする。`TASK-83` の人のレビューには当たらない。
 
 | 点 | 判定 |
 | --- | --- |
