@@ -119,7 +119,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `issuance` | 2 | 9 | `MemoryStore` | |
 | `pairwise_id` | 3 | 5 | `pairwise_id_fake` の偽の実装 | |
 | `pending_authz` | 1 | 5 | `MemoryStore` | |
-| `principal` | 1 | 2 | `principal_contact_fake` の偽の実装・第三者役 | |
+| `principal` | 2 | 10 | `principal_profile_fake` の偽の実装・`MemoryStore`・第三者役 | |
 | `recovery_code` | 2 | 7 | `MemoryStore` | |
 | `recovery_flow` | 3 | 10 | `recovery_flow_fake` の偽の実装 | |
 | `revocation` | 7 | 27 | `MemoryStore` | |
@@ -140,13 +140,12 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
   - `session`: 入口に要る trait は `MemoryStore` にそろっている（#7899。入口を参照するだけの一時の型の確認が通った。`SessionRotationFixture` は条件を満たす型に自動で実装され、`contract_session_value_tests.rs` の `sess_10_rotation` が入れ替えの表を流している）。入口全体は流していないので、通るかは未確認。
   - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。
   - `session`・`token` の入口をメモリの保存先に流す試験は #8009。`audit` の入口と残りの追跡先は親 #5230（`TASK-718`）。
-- ケース表 `contract::principal::cases` は、連絡先の一意性の 2 件だけである。本人が無いときに行を作らず拒否すること（`LIFE-5`）、本人が既に持つ連絡先を上書きせず拒否すること（`AUDB-49`）、渡された記録を捨てないこと・同じ単位で書くこと（`HOST-11`・`HOST-12`）、`assign_principal_role` は見ていない。表に足すのは既存の実装に影響するので、この issue では足さない。追跡先は #8002。本人が無いときと上書きの拒否は、第三者役の分を `crates/third-party-host/tests/contracts.rs` で個別に確かめる。
-- 第三者役（`crates/third-party-host/src/lib.rs`）の `records` は書くだけで読まず、`assign_principal_role` は常に `Unknown` を返す。
+- `principal` の拒否・上書き・記録・role は表 `contract::principal::profile::profile_cases`（8 件）で見る（#8002）。同じ本人への別の連絡先・role の同時の保存（`AUDB-15`）と保存した時刻（`AUDB-16`）は見ない。拒否の分類と記録の種別は未決で、変われば期待も直す。
 - `record_registration_attempt`・`match_registration_attempt`（`LIFE-11`・`THRT-25`）は、`invitation` のどのケースも呼ばない。追跡先は #8003。
 - `TombstoneLedger`・`LedgerApplicationStore` は、入口も表も無い。追跡先は #1546（`TASK-617`）。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」はしていない。招待の照会の口の公開は `crates/core/src/invitation.rs` の `TODO(TASK-584)` の判断を待つ。追跡先は #8003。
 - `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
-- 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の `principal`・招待の再送の照合・台帳のほかに次がある。
+- 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の招待の再送の照合・台帳のほかに次がある。
   - #8007: `recovery_code` の別の本人・秘密部の不一致の一様な拒否と行を変えないこと（`LIFE-24`・`THRT-25`）。`auth_code` の `redirect_uri`・PKCE の不一致と省略の拒否（`OPRV-32`・`OPRV-34`）と同じハッシュの再保存の拒否。`webauthn_state` の同じ ID の再保存の拒否（`AUDB-9`・`AUDB-30`）。
   - #8008: `recovery_flow` の別の本人・復旧でないスコープのセッションでの完了の拒否。初回の招待の表（`invitation::cases`）の本人 ID・credential ID・連絡先・`state` の重複での全体の巻き戻し（`AUDB-15`）。`insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（`HOST-11`・`HOST-12`）。
 - 公開 API の破壊的変更（`runner::Report` の改名と `TableRun`・`CaseOutcome` の欄の非公開）のため、この PR で workspace の版を 0.0.2 から 0.0.3 に上げた（`docs/records/task-717-version-bump.md`。確認は上の「利用者の確認」）。版を上げた crate の `api-diff` は走る検査が 0 件で、互換を示さない。

@@ -49,6 +49,15 @@ pub(super) enum LinkInjection {
     BeforeCommit,
 }
 
+/// 本人の保存の失敗の注入点（試験専用。仮称）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PrincipalInjection {
+    /// 状態の更新の後。
+    AfterState,
+    /// 記録の後。
+    AfterRecord,
+}
+
 pub(super) fn record_principal(
     state: &mut State,
     principal: &PrincipalId,
@@ -85,6 +94,60 @@ fn has_other_login_method(
 }
 
 impl MemoryStore {
+    /// 本人が無ければ行を作らない。上書きせず、別の本人と同じ連絡先も拒否する（`AUDB-49`・`LIFE-5`）。
+    pub(super) fn put_contact(
+        &self,
+        registration: Recorded<ContactRegistration>,
+        stop: Option<PrincipalInjection>,
+    ) -> Result<(), StoreError> {
+        let (change, records) = registration.into_parts();
+        let kinds = check_kinds(&records, &[])?;
+        self.atomically(|s| {
+            let row = s
+                .principals
+                .get(change.principal())
+                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            if row.contact.is_some()
+                || s.principals
+                    .values()
+                    .any(|p| p.contact.as_ref() == Some(change.contact()))
+            {
+                return Err(rejected(Rejection::AlreadyRegistered));
+            }
+            let row = s
+                .principals
+                .get_mut(change.principal())
+                .ok_or(StoreError::Unknown)?;
+            row.contact = Some(change.contact().clone());
+            fail_at(stop, PrincipalInjection::AfterState)?;
+            record_principal(s, change.principal(), &kinds, change.at_ms());
+            fail_at(stop, PrincipalInjection::AfterRecord)
+        })
+    }
+
+    /// 本人が無ければ行を作らない。上書きしない（`AUDB-49`・`LIFE-5`）。
+    pub(super) fn put_role(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+        stop: Option<PrincipalInjection>,
+    ) -> Result<(), StoreError> {
+        let (change, records) = assignment.into_parts();
+        let kinds = check_kinds(&records, &[])?;
+        self.atomically(|s| {
+            let row = s
+                .principals
+                .get_mut(change.principal())
+                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            if row.role.is_some() {
+                return Err(rejected(Rejection::AlreadyRegistered));
+            }
+            row.role = Some(change.role());
+            fail_at(stop, PrincipalInjection::AfterState)?;
+            record_principal(s, change.principal(), &kinds, change.at_ms());
+            fail_at(stop, PrincipalInjection::AfterRecord)
+        })
+    }
+
     /// 一意（鍵、本人と接続 ID の組）の確認・追加・記録を 1 回のロックで行う（`IDLK-2`・`IDLK-3`）。
     pub(super) fn add_link(
         &self,
@@ -151,53 +214,18 @@ impl MemoryStore {
 }
 
 impl PrincipalStore for MemoryStore {
-    /// 本人が無ければ行を作らない。上書きせず、別の本人と同じ連絡先も拒否する（`AUDB-49`）。
     async fn register_principal_contact(
         &self,
         registration: Recorded<ContactRegistration>,
     ) -> Result<(), StoreError> {
-        let (change, records) = registration.into_parts();
-        let kinds = check_kinds(&records, &[])?;
-        self.atomically(|s| {
-            let row = s
-                .principals
-                .get(change.principal())
-                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
-            if row.contact.is_some()
-                || s.principals
-                    .values()
-                    .any(|p| p.contact.as_ref() == Some(change.contact()))
-            {
-                return Err(rejected(Rejection::AlreadyRegistered));
-            }
-            let row = s
-                .principals
-                .get_mut(change.principal())
-                .ok_or(StoreError::Unknown)?;
-            row.contact = Some(change.contact().clone());
-            record_principal(s, change.principal(), &kinds, change.at_ms());
-            Ok(())
-        })
+        self.put_contact(registration, None)
     }
 
     async fn assign_principal_role(
         &self,
         assignment: Recorded<RoleAssignment>,
     ) -> Result<(), StoreError> {
-        let (change, records) = assignment.into_parts();
-        let kinds = check_kinds(&records, &[])?;
-        self.atomically(|s| {
-            let row = s
-                .principals
-                .get_mut(change.principal())
-                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
-            if row.role.is_some() {
-                return Err(rejected(Rejection::AlreadyRegistered));
-            }
-            row.role = Some(change.role());
-            record_principal(s, change.principal(), &kinds, change.at_ms());
-            Ok(())
-        })
+        self.put_role(assignment, None)
     }
 }
 

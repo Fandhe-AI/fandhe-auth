@@ -215,3 +215,8 @@ entry_passes!(
     signing_key,
     webauthn_state,
 );
+
+#[test]
+fn principal_entry_passes() {
+    block_on(suite::principal("memory", MemoryStore::new));
+}

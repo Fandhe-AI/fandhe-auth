@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の `suite::principal`・`suite::principal_report` に境界 `PrincipalProfileReadBack`・`PrincipalWriteInterrupted` が増え、本人の表 `contract::principal::profile::profile_cases`（8 件）を追加した（`TASK-718`・`LIFE-5`・`AUDB-49`・`HOST-11`・`HOST-12`・`LIB-12`）。本人が無いときの拒否、上書きの拒否、記録を捨てないこと・同じ単位で書くこと、`assign_principal_role` を確かめる。拒否の分類と記録の種別は未決で、変われば期待も直す。名前は仮称で人の確認待ち。
+  移行: `suite::principal` を流す型は 2 つの trait を実装し、表に合わない実装は実装の側を直す。`principal::cases` だけを流す場合は変更不要。
 - **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: この入口を流す実装は、応答しない宛先への送出が残っていても、ほかの宛先への送出と再送を待たせない。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::RecoveryCodeReissue::new` が、本人と時刻の代わりに `ActingSessionCondition` と復旧コードを受ける形になった。`RecoveryCodeStore::reissue_recovery_codes` の実装には、操作中のセッションの条件を発行と同じ原子的な操作の中で確かめる義務が増える（`TASK-236`・`SESS-38`・`AUDB-49`・`D-2026-12-26-1` の (3)(l)）。

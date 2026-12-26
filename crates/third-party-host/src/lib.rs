@@ -12,18 +12,47 @@ use std::fmt;
 use std::sync::{Mutex, MutexGuard};
 
 use fandhe_auth_core::db_contract::{
-    ChangeRecord, Contact, ContactRegistration, ExternalRegistration, ExternalStore, PrincipalId,
-    PrincipalStore, Recorded, Rejection, RoleAssignment, StoreError, WebauthnState,
-    WebauthnStateId, WebauthnStateStore,
+    ChangeKind, ChangeRecord, Contact, ContactRegistration, ExternalRegistration, ExternalStore,
+    PrincipalId, PrincipalRole, PrincipalStore, Recorded, Rejection, RoleAssignment, StoreError,
+    WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
 
 #[derive(Default)]
 struct Tables {
     connections: Vec<ExternalRegistration>,
-    principals: HashMap<PrincipalId, Option<Contact>>,
+    principals: HashMap<PrincipalId, Principal>,
     /// 値は state と消費済みの印。
     states: HashMap<WebauthnStateId, (WebauthnState, bool)>,
-    records: Vec<ChangeRecord>,
+}
+
+/// 本人 1 人の行。記録も同じ行に持ち、状態と一緒に差し替える。
+#[derive(Default, Clone)]
+struct Principal {
+    contact: Option<Contact>,
+    role: Option<PrincipalRole>,
+    records: Vec<ChangeKind>,
+}
+
+/// 本人 1 人の保存内容（読み返し用。連絡先の値は載せない。`SECR-23`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrincipalRows {
+    /// 本人の行があるか。
+    pub exists: bool,
+    /// 連絡先があるか。
+    pub has_contact: bool,
+    /// role。
+    pub role: Option<PrincipalRole>,
+    /// 変更記録の種別。
+    pub records: Vec<ChangeKind>,
+}
+
+/// 本人の保存を途中で失敗させる位置（試験専用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrincipalStop {
+    /// 状態の更新の後。
+    AfterState,
+    /// 記録の後。
+    AfterRecord,
 }
 
 /// 1 つのロックで守る保存先。
@@ -53,7 +82,9 @@ impl HostStore {
         if tables.principals.contains_key(principal) {
             return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
         }
-        tables.principals.insert(principal.clone(), None);
+        tables
+            .principals
+            .insert(principal.clone(), Principal::default());
         Ok(())
     }
 
@@ -69,9 +100,105 @@ impl HostStore {
         let tables = self.tables()?;
         Ok(principals
             .iter()
-            .filter(|p| tables.principals.get(p).and_then(Option::as_ref) == Some(contact))
+            .filter(|p| {
+                tables
+                    .principals
+                    .get(p)
+                    .and_then(|row| row.contact.as_ref())
+                    == Some(contact)
+            })
             .count())
     }
+
+    /// 本人 1 人の保存内容。
+    ///
+    /// # Errors
+    /// ロックが毒されていれば `Unknown`。
+    pub fn principal_rows(&self, principal: &PrincipalId) -> Result<PrincipalRows, StoreError> {
+        let tables = self.tables()?;
+        Ok(tables
+            .principals
+            .get(principal)
+            .map(|row| PrincipalRows {
+                exists: true,
+                has_contact: row.contact.is_some(),
+                role: row.role,
+                records: row.records.clone(),
+            })
+            .unwrap_or_default())
+    }
+
+    /// 連絡先の保存。`stop` があれば、その位置で失敗させて確定しない（試験専用。契約の操作は `None`）。
+    ///
+    /// # Errors
+    /// 本人が無ければ `AlreadyConsumed`、上書きと重複は `AlreadyRegistered`（`LIFE-5`・`AUDB-49`）。注入は `Unknown`。
+    pub fn put_contact(
+        &self,
+        registration: Recorded<ContactRegistration>,
+        stop: Option<PrincipalStop>,
+    ) -> Result<(), StoreError> {
+        let (change, records) = registration.into_parts();
+        let mut tables = self.tables()?;
+        let contact = change.contact();
+        // 本人を作る経路にしない。
+        let Some(row) = tables.principals.get(change.principal()) else {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        };
+        if row.contact.is_some()
+            || tables
+                .principals
+                .values()
+                .any(|p| p.contact.as_ref() == Some(contact))
+        {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        let mut staged = row.clone();
+        staged.contact = Some(contact.clone());
+        commit(&mut tables, change.principal(), staged, records, stop)
+    }
+
+    /// role の保存。`stop` は [`Self::put_contact`] と同じ。
+    ///
+    /// # Errors
+    /// 本人が無ければ `AlreadyConsumed`、role が既にあれば `AlreadyRegistered`。注入は `Unknown`。
+    pub fn put_role(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+        stop: Option<PrincipalStop>,
+    ) -> Result<(), StoreError> {
+        let (change, records) = assignment.into_parts();
+        let mut tables = self.tables()?;
+        let Some(row) = tables.principals.get(change.principal()) else {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        };
+        if row.role.is_some() {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        let mut staged = row.clone();
+        staged.role = Some(change.role());
+        commit(&mut tables, change.principal(), staged, records, stop)
+    }
+}
+
+/// 写しに記録を足して差し替える。注入があれば差し替えずに `Unknown`。
+fn commit(
+    tables: &mut Tables,
+    principal: &PrincipalId,
+    mut staged: Principal,
+    records: Vec<ChangeRecord>,
+    stop: Option<PrincipalStop>,
+) -> Result<(), StoreError> {
+    if stop == Some(PrincipalStop::AfterState) {
+        return Err(StoreError::Unknown);
+    }
+    staged
+        .records
+        .extend(records.iter().map(ChangeRecord::kind));
+    if stop == Some(PrincipalStop::AfterRecord) {
+        return Err(StoreError::Unknown);
+    }
+    tables.principals.insert(principal.clone(), staged);
+    Ok(())
 }
 
 impl ExternalStore for HostStore {
@@ -104,31 +231,14 @@ impl PrincipalStore for HostStore {
         &self,
         registration: Recorded<ContactRegistration>,
     ) -> Result<(), StoreError> {
-        let (change, records) = registration.into_parts();
-        let mut tables = self.tables()?;
-        let contact = change.contact();
-        match tables.principals.get(change.principal()) {
-            // 本人を作る経路にしない。
-            None => return Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
-            Some(Some(_)) => return Err(StoreError::Rejected(Rejection::AlreadyRegistered)),
-            Some(None) => {}
-        }
-        if tables
-            .principals
-            .values()
-            .any(|c| c.as_ref() == Some(contact))
-        {
-            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
-        }
-        tables
-            .principals
-            .insert(change.principal().clone(), Some(contact.clone()));
-        tables.records.extend(records);
-        Ok(())
+        self.put_contact(registration, None)
     }
 
-    async fn assign_principal_role(&self, _: Recorded<RoleAssignment>) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn assign_principal_role(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+    ) -> Result<(), StoreError> {
+        self.put_role(assignment, None)
     }
 }
 

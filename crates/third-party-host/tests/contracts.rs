@@ -11,9 +11,13 @@ use fandhe_auth_core::db_contract::{
     PrincipalStore, Recorded, Rejection, RoleAssignment, StoreError, WebauthnState,
     WebauthnStateId, WebauthnStateStore,
 };
+use fandhe_auth_db_tests::contract::principal::profile::{
+    PrincipalProfileReadBack, PrincipalProfileRows, PrincipalWriteInjection,
+    PrincipalWriteInterrupted,
+};
 use fandhe_auth_db_tests::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use fandhe_auth_db_tests::suite;
-use fandhe_auth_third_party_host::HostStore;
+use fandhe_auth_third_party_host::{HostStore, PrincipalStop};
 
 fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
@@ -60,6 +64,46 @@ impl PrincipalContactProbe for UnderTest {
     }
 }
 
+impl PrincipalProfileReadBack for UnderTest {
+    async fn principal_profile(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<PrincipalProfileRows, StoreError> {
+        let rows = self.0.principal_rows(principal)?;
+        Ok(PrincipalProfileRows {
+            principals: usize::from(rows.exists),
+            contacts: usize::from(rows.has_contact),
+            roles: rows.role.into_iter().collect(),
+            records: rows.records,
+        })
+    }
+}
+
+fn stop_at(at: PrincipalWriteInjection) -> PrincipalStop {
+    match at {
+        PrincipalWriteInjection::AfterState => PrincipalStop::AfterState,
+        PrincipalWriteInjection::AfterRecord => PrincipalStop::AfterRecord,
+    }
+}
+
+impl PrincipalWriteInterrupted for UnderTest {
+    async fn register_principal_contact_interrupted(
+        &self,
+        registration: Recorded<ContactRegistration>,
+        at: PrincipalWriteInjection,
+    ) -> Result<(), StoreError> {
+        self.0.put_contact(registration, Some(stop_at(at)))
+    }
+
+    async fn assign_principal_role_interrupted(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+        at: PrincipalWriteInjection,
+    ) -> Result<(), StoreError> {
+        self.0.put_role(assignment, Some(stop_at(at)))
+    }
+}
+
 #[test]
 fn external_contract() {
     block_on(suite::external("third-party", HostStore::default));
@@ -88,7 +132,7 @@ fn register(store: &HostStore, principal: &PrincipalId, value: &Contact) -> Resu
     block_on(store.register_principal_contact(Recorded::new(change, ChangeKind::Issuance)))
 }
 
-/// 本人が無ければ拒否し、行を作らない（`LIFE-5`）。ケース表 `contract::principal` は見ていない。
+/// 本人が無ければ拒否し、行を作らない（`LIFE-5`）。
 #[test]
 fn a_missing_principal_is_rejected_without_creating_it() {
     let store = HostStore::default();
@@ -109,7 +153,7 @@ fn a_missing_principal_is_rejected_without_creating_it() {
     store.add_principal(&missing).expect("no row was created");
 }
 
-/// 連絡先がある本人への別の連絡先は拒否し、上書きしない（`AUDB-49`）。ケース表は見ていない。
+/// 連絡先がある本人への別の連絡先は拒否し、上書きしない（`AUDB-49`）。
 #[test]
 fn a_second_contact_does_not_overwrite_the_first() {
     let store = HostStore::default();

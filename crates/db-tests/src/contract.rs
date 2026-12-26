@@ -11,6 +11,7 @@
 //! - 解除の表は [`identity_link::unlink::unlink_cases`]、解除の境界の表は [`identity_link::boundary::unlink_boundary_cases`]（TASK-794 5/6。AUDB-74・IDLK-8。結線しない）。
 //! - 本人の登録状態の表は [`enrollment::cases`]（TASK-758 5/6。IDLK-21・IDLK-25。`grant_suite` には結線しない）。
 //! - 最初の passkey の登録の許可の表は [`enrollment::grant::grant_cases`]・途中失敗の注入の [`enrollment::grant::injection::grant_injection_cases`]（TASK-796 5/6。AUDB-79・ORST-23。結線しない）。
+//! - 本人の連絡先の一意の表は [`principal::cases`]、拒否・上書き・記録・role の表は [`principal::profile::profile_cases`]（TASK-718。`LIFE-5`・`AUDB-49`・`HOST-11`）。
 //! - 一度だけの消費の同時呼び出しの枠は [`consume_once`]（AUDB-15。判定は `judge_exactly_one`、M7-1 の検知は adapter-pg の複数プロセスの試験と `tests/mutation/consume_once_m7_1.rs`）。
 //! - 渡す時刻で期限を判定する契約の試験の枠は [`expiry_boundary`]（AUDB-16。境界の判定は 5/8、変異 M8-1 は 6/8）。
 //! - 同じ refresh を同時に出す枠は [`token::concurrent`]（AUDB-19。判定は 5/8）。

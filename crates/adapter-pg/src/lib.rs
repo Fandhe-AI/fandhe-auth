@@ -68,6 +68,8 @@ pub use issuance::{PgIssuanceStore, install_issuance_schema};
 pub use ledger_application::{PgLedgerApplicationStore, install_ledger_application_schema};
 pub use pairwise_id::{PgPairwiseIdStore, install_pairwise_id_schema};
 pub use pending_authz::{PgPendingAuthzStore, install_pending_authz_schema};
+#[cfg(feature = "fault-injection")]
+pub use principal::PrincipalFault;
 pub use principal::{PgPrincipalStore, install_principal_schema};
 pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,

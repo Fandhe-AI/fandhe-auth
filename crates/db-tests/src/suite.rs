@@ -10,8 +10,7 @@
 //!
 //! 入口が合格しても、次は確かめていない。挙げたのは見つけた分で、全部ではない。
 //!
-//! - `principal`: 本人が無いときの拒否（LIFE-5）、本人が既に持つ連絡先の上書きの拒否（AUDB-49）、渡した記録を
-//!   捨てないことと同じ単位で書くこと（HOST-11・HOST-12）、`assign_principal_role`。
+//! - `principal`: 同じ本人への別の連絡先・role の同時の保存（AUDB-15）、保存した時刻（AUDB-16）。
 //! - `invitation`: `record_registration_attempt`・`match_registration_attempt`（LIFE-11・THRT-25）は、
 //!   どのケースも呼ばない。初回の招待の表は、本人 ID・credential ID・連絡先・`state` が重複するときの
 //!   全体の巻き戻し（AUDB-15）を見ない。
@@ -49,6 +48,7 @@ use crate::contract::invitation::{
     ReinvitationSeed,
 };
 use crate::contract::issuance::IssuanceStopSeed;
+use crate::contract::principal::profile::{PrincipalProfileReadBack, PrincipalWriteInterrupted};
 use crate::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use crate::contract::recovery_code::{
     RecoveryCodeDelayedConsume, RecoveryCodeRecordReadBack, RecoveryCodeSeed,
@@ -331,8 +331,12 @@ contracts! {
         pending_authz::cases,
     }
 
-    fn principal / principal_report where [PrincipalStore + PrincipalSeed + PrincipalContactProbe] {
+    fn principal / principal_report where [
+        PrincipalStore + PrincipalSeed + PrincipalContactProbe + PrincipalProfileReadBack
+            + PrincipalWriteInterrupted
+    ] {
         principal::cases,
+        principal::profile::profile_cases,
     }
 
     fn recovery_code / recovery_code_report where [
