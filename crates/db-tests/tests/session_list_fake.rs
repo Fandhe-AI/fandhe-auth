@@ -1,13 +1,13 @@
-//! 一覧のケース（`session_list_cases`）を、試験専用の偽の実装で確かめる（TASK-231 1/8・3/8。SESS-37・SESS-36）。
+//! 一覧のケース（`session_list_cases`）を、試験専用の偽の実装で確かめる（TASK-231 1/8・3/8。SESS-37・SESS-36・SESS-29）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, CredentialRevocation, LeasedOutboxNotice,
-    OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalId, PrincipalRevocation,
-    PrincipalSessionSummary, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore,
-    SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked, PresentedSession,
+    PrincipalId, PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation,
+    Recorded, Rejection, RevocationStore, SessionAuthentication, SessionHandle, SessionId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
@@ -64,6 +64,26 @@ enum Mode {
     TouchUnknown,
     /// current があるとき、最後の操作が最も新しい行に印を付ける。
     MarksNewestActive,
+    /// 識別子を行に保存した値で返す（陽性対照）。
+    ReturnsHandles,
+    /// 別の行の識別子を返す。
+    SwapsHandles,
+    /// 識別子を保存していない行に値を作って返す。
+    InventsHandle,
+    /// 返す識別子は正しいが、個別失効が別の行を切る。
+    OwnRevokesWrongRow,
+}
+
+impl Mode {
+    fn returns_handles(self) -> bool {
+        matches!(
+            self,
+            Self::ReturnsHandles
+                | Self::SwapsHandles
+                | Self::InventsHandle
+                | Self::OwnRevokesWrongRow
+        )
+    }
 }
 
 struct Row {
@@ -73,6 +93,7 @@ struct Row {
     active: i64,
     expires: i64,
     revoked: bool,
+    handle: Option<SessionHandle>,
 }
 
 struct Fake {
@@ -123,6 +144,7 @@ impl SessionStore for Fake {
             active: r.last_active_at_ms(),
             expires: r.expires_at_ms(),
             revoked: false,
+            handle: r.handle().cloned(),
         });
         ready(Ok(()))
     }
@@ -190,7 +212,26 @@ impl SessionStore for Fake {
                     Mode::ActiveIsNow => (x.created, now_ms),
                     _ => (x.created, x.active),
                 };
-                PrincipalSessionSummary::new(created, Some(x.created), active, x.expires, mark)
+                let row =
+                    PrincipalSessionSummary::new(created, Some(x.created), active, x.expires, mark);
+                let handle = match mode {
+                    _ if !mode.returns_handles() => None,
+                    // 識別子を持つ次の行の値を返す。
+                    Mode::SwapsHandles if x.handle.is_some() => listed
+                        .iter()
+                        .cycle()
+                        .skip(i + 1)
+                        .take(listed.len())
+                        .find_map(|y| y.handle.clone()),
+                    Mode::InventsHandle if x.handle.is_none() => {
+                        SessionHandle::new("madeupmadeupmadeupmadA")
+                    }
+                    _ => x.handle.clone(),
+                };
+                match handle {
+                    Some(h) => row.with_handle(h),
+                    None => row,
+                }
             })
             .collect();
         ready(if mode == Mode::ListUnknown {
@@ -275,6 +316,38 @@ impl SessionStore for Fake {
 }
 
 impl RevocationStore for Fake {
+    fn revoke_own_session_with_notice(
+        &self,
+        revocation: Recorded<OwnSessionRevocation>,
+    ) -> impl Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
+        let (change, _) = revocation.into_parts();
+        let current = change.current().expose();
+        let own = |x: &Row| x.principal == change.principal().as_bytes() && !x.revoked;
+        let mut rows = self.rows.lock().unwrap();
+        let mut target = rows
+            .iter()
+            .position(|x| own(x) && x.handle.as_ref() == Some(change.handle()));
+        if self.mode == Mode::OwnRevokesWrongRow {
+            let pointed = target;
+            target = rows
+                .iter()
+                .enumerate()
+                .position(|(i, x)| own(x) && Some(i) != pointed && id_of(&x.hash) != current);
+        }
+        let out = match target {
+            Some(i) => {
+                rows[i].revoked = true;
+                Ok(if id_of(&rows[i].hash) == current {
+                    OwnSessionRevoked::Current
+                } else {
+                    OwnSessionRevoked::Other
+                })
+            }
+            None => Err(StoreError::Rejected(Rejection::Expired)),
+        };
+        ready(out)
+    }
+
     fn revoke_principal_sessions_with_notice(
         &self,
         revocation: Recorded<PrincipalSessionsRevocation>,
@@ -349,7 +422,7 @@ fn run(mode: Mode) -> TableRun {
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
-    assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -380,12 +453,12 @@ fn treating_the_expiry_instant_as_valid_is_detected() {
 
 #[test]
 fn listing_other_principals_is_detected() {
-    assert_eq!(failed_at(Mode::NoPrincipalFilter), vec![0, 1, 2, 3]);
+    assert_eq!(failed_at(Mode::NoPrincipalFilter), vec![0, 1, 2, 3, 4]);
 }
 
 #[test]
 fn dropping_a_valid_session_is_detected() {
-    assert_eq!(failed_at(Mode::DropsOne), vec![0, 1, 2, 3]);
+    assert_eq!(failed_at(Mode::DropsOne), vec![0, 1, 2, 3, 4]);
 }
 
 #[test]
@@ -420,7 +493,7 @@ fn revoking_others_that_reaches_other_principals_is_detected() {
 
 #[test]
 fn indeterminate_list_is_a_failure() {
-    assert_eq!(failed_at(Mode::ListUnknown), vec![0, 1, 2, 3]);
+    assert_eq!(failed_at(Mode::ListUnknown), vec![0, 1, 2, 3, 4]);
 }
 
 #[test]
@@ -453,6 +526,29 @@ fn marking_the_most_recently_active_row_is_detected() {
     assert_eq!(failed_at(Mode::MarksNewestActive), vec![1, 2, 3]);
 }
 
+#[test]
+fn returning_the_stored_handle_passes_all_cases() {
+    assert_eq!(failed_at(Mode::ReturnsHandles), Vec::<usize>::new());
+}
+
+/// 不合格の理由の段まで見て、別の理由で落ちたことを合格と読まない。
+#[test]
+fn wrong_listed_handles_are_detected() {
+    for (mode, want) in [
+        (Mode::SwapsHandles, "handle not stored on the row"),
+        (Mode::InventsHandle, "handle not stored on the row"),
+        (
+            Mode::OwnRevokesWrongRow,
+            "listed handle: unexpected validity",
+        ),
+    ] {
+        assert_eq!(failed_at(mode), vec![4]);
+        let r = run(mode);
+        let reason = r.outcomes()[4].failure().expect("fails");
+        assert!(reason.contains(want), "failed for another reason");
+    }
+}
+
 /// 提示値・ハッシュ・セッション ID はどれも長い 16 進なので、理由に 16 桁以上の 16 進が無いことで確かめる。
 #[test]
 fn failure_reasons_carry_no_values() {
@@ -464,6 +560,9 @@ fn failure_reasons_carry_no_values() {
         Mode::ListUnknown,
         Mode::ActiveIsNow,
         Mode::TouchNoop,
+        Mode::SwapsHandles,
+        Mode::InventsHandle,
+        Mode::OwnRevokesWrongRow,
     ];
     let mut seen = 0;
     for mode in modes {
@@ -476,6 +575,12 @@ fn failure_reasons_carry_no_values() {
                 .max()
                 .unwrap_or(0);
             assert!(longest < 16, "a failure reason carries a long hex run");
+            for handle in ["list-233", "madeup"] {
+                assert!(
+                    !reason.contains(handle),
+                    "a failure reason carries a handle"
+                );
+            }
             for time in ["601000", "301000", "1203000"] {
                 assert!(!reason.contains(time), "a failure reason carries a time");
             }

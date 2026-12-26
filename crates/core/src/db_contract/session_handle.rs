@@ -2,7 +2,6 @@
 //!
 //! 秘密値ではない（`D-2026-12-26-1` の (3)(n)）が、ログ・`Debug`・誤りの文には出さない。
 //! 識別子は対象を指すだけで権限の証明にならない。本人の一致は失効の操作の中で確かめる。
-//! 保存するのは本体が作った値だけ。保存の形と URL に載せてよいかは未決で、URL に載せる前提を置かない。
 //! 名前・置き場・公開・長さは暫定で人の確認待ち（`LIB-15`）。
 
 use std::fmt;
@@ -19,7 +18,9 @@ const ENCODED_LEN: usize = (SESSION_HANDLE_RANDOM_BYTES * 4).div_ceil(3);
 
 /// 一覧の 1 行を指す不透明な識別子。認証には使わないが、ログには流さない。
 ///
-/// `Debug` は固定の文字列で、`Display`・`Serialize` は無い。
+/// - 値: 保存するのは本体が作った値だけ。保存の形は未決。
+/// - URL: 載せてよいかは未決で、URL に載せる前提を置かない。
+/// - 出力: `Debug` は固定の文字列で、`Display`・`Serialize` は無い。`Serialize` は足さない。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::SessionHandle;
@@ -34,6 +35,7 @@ impl SessionHandle {
     ///
     /// 受けるのは生成の形（16 バイトの正準な base64url、22 文字）だけ。
     /// それ以外は `None` で、理由も入力も運ばない。
+    /// 要求の値がここで `None` になったときは、未知の識別子と同じ拒否にする（`THRT-25`）。
     pub fn new(value: impl Into<String>) -> Option<Self> {
         let value = value.into();
         // 長さを先に見て、長い入力を復号しない。
@@ -44,7 +46,9 @@ impl SessionHandle {
         (decoded.len() == SESSION_HANDLE_RANDOM_BYTES).then_some(Self(value))
     }
 
-    /// 値。一覧の画面への出力と保存に使う。ログ・誤りの文には出さない。
+    /// 値。一覧の画面への出力に使う。ログ・誤りの文には出さない。
+    ///
+    /// 保存の形は未決で、同梱の実装はハッシュの入力にだけ使う。
     pub fn as_str(&self) -> &str {
         &self.0
     }

@@ -6,8 +6,8 @@
 
 | 区分 | 中身 | 状態 |
 | --- | --- | --- |
-| A | 専用の型と形の検査、契約と一覧の行の欄、crate 内の入口までの一続きの試験、記録 | この段で入れた |
-| B | 参照実装・メモリ実装が一覧で識別子を返す、公開の契約ケース「一覧で得た識別子で失効できる」 | 未了。保存の形への答えの後 |
+| A | 専用の型と形の検査、契約と一覧の行の欄、crate 内の入口までの一続きの試験、返った識別子を確かめる公開の契約ケース（5 章）、記録 | この段で入れた |
+| B | 参照実装・メモリ実装が一覧で識別子を返す、識別子が返ることを求める公開の契約ケース「一覧で得た識別子で失効できる」 | 未了。保存の形への答えの後 |
 
 参照実装（列 `handle_sha256`）とメモリ実装は識別子を鍵なし SHA-256 だけで持つため、元の値を一覧に返せない。一覧の行は `None` になる。
 平文の列の追加や、ハッシュ値を識別子に使う形には切り替えていない。受け入れ条件「一覧の各行が識別子を持ち、その識別子で失効できる」は B まで未達。
@@ -39,10 +39,18 @@
 | 一覧の行の識別子で指した 1 件だけが失効する。操作中の行だけ Cookie の消去の指示 | `a_handle_from_the_list_revokes_only_that_row`・`the_current_row_of_the_list_clears_the_cookie` |
 | 他の本人の識別子は拒否し何も変えない（陰性対照つき） | `a_handle_from_another_principals_list_is_refused`。一様の拒否は `SESS-29/refusals-are-uniform`・`another_principals_handle_*` |
 | 識別子の無い行は `None` のまま | `a_recovery_row_is_listed_without_a_handle`・`row_carries_only_the_listed_items` |
+| 公開の契約: 一覧が返す識別子は、その行に保存した値か `None` で、保存していない行に値を付けない。返した識別子はその行だけを失効させる | `SESS-37/listed-handle-is-the-stored-one`（`session::session_list_cases` の 5 件目） |
+| 上のケースの対照（偽の実装） | 陽性: `returning_the_stored_handle_passes_all_cases`。陰性: `wrong_listed_handles_are_detected`（別の行の値・保存していない行に作った値・個別失効が別の行を切る）。理由の文言に値が出ないことは `failure_reasons_carry_no_values` |
 | `Debug` と誤りに出ない | `listed_and_submitted_handles_are_hidden_in_debug`・`row_keeps_the_listed_handle_without_showing_it`・`summary_handle_is_optional_and_hidden_in_debug`・`own_session_revocation_debug_hides_the_handle` |
 | 模型のページでは本文の欄だけに出て、ヘッダに出ない〔モック〕 | `list_page_carries_the_handle_only_in_the_body` |
 
 `Model` の一覧は試験専用の模擬で、参照実装・メモリ実装の一覧が識別子を返すことは確かめていない（返さない）。
+
+公開の契約ケースは `None` を許す（保存の形が未決のため）。返さない実装は、行の対応が合っていれば通り、識別子で失効できることは確かめない。
+識別子を返す実装が個別失効（`revoke_own_session_with_notice`）に未対応なら、このケースは不合格になる（Claude の案）。
+既存の 4 ケースのうち、偽の実装の対照で「本人で絞らない」「有効な行を落とす」「成否不明」の 3 つは 5 件目でも不合格になるので、期待の位置に 4 を足した。
+参照実装の試験（`session_list_cases_pass_on_reference_impl`）と `contract_domains` の一覧の表の件数の期待は 4 から 5 にした。Docker の試験は、この対応では流していない。
+形に合わない保存値を `StoreError::Unknown` にすることは契約の doc の案で、試験は無い（公開の型は形に合わない値を作れないため、契約テストからは置けない）。
 
 ## 6. 版の扱い（`task-717-version-bump.md`）
 
@@ -55,7 +63,9 @@
 
 版は 0.0.3 から 0.0.4 へ上げた。
 
-`main` を取り込んだ後に流し直した（`task-717-version-bump.md` の手順 5）。head `5792adfc07b062b90e5515b45716fcfddba52024`（取り込みのコミット）・base `7f40a917bbbf94342ee69aee9792deaf2ed03b8d` で、`cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` を使った。これより後のこの段のコミットは、この記録だけを変える。
+`main` を取り込んだ後に流し直した（`task-717-version-bump.md` の手順 5）。head `5792adfc07b062b90e5515b45716fcfddba52024`（取り込みのコミット）・base `7f40a917bbbf94342ee69aee9792deaf2ed03b8d` で、`cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor` を使った。この後に、監査の指摘への対応で契約テスト・doc・`CHANGELOG.md`・この記録を変えたので、下の結果はその変更を含まない。
+
+最終の head での取り直し: @SEMVER@
 
 - `fandhe-auth-core`: 終了コード 100。上と同じ 2 件で、どちらも `CHANGELOG.md` の記述に対応する。
 - `fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc`: 終了コード 0（破壊的な項目 0 件）。
@@ -75,11 +85,15 @@
 
 `main` を取り込んだ後（head `5792adfc`・base `7f40a917`）に流し直した。`make lint`・`make check`・`make secret-scan`（0 件）は終了コード 0、`make test` は終了コード 0（合格 6877、失敗 0、ignored 330）。参照実装（Docker）は `session_own_revoke_pg`・`session_contract_pg`・`session_pg`・`ledger_backed_ops_pg`・`revocation_notice_pg`・`revocation_notice_contract_pg` を `--ignored` で流し、終了コード 0（合格 32、失敗 0）。`make api-diff` は、取り込みの後には流していない。
 
+監査の指摘への対応の後の最終の head: @MAKE@
+
+監査（AI）の一次結果は、この変更の分が高 0・中 3・低 5。中 1 は人の承認待ち（9 章）。中 2 は最終の head で検査を取り直す。監査の合格は安全の確定に数えない（CG-2）。
+
 ## 9. 取り出しの一覧の変更（PR 本文に写す。`task-515-expose-paths.md` の 4/4）
 
 | 欄 | 内容 |
 | --- | --- |
-| 基準と対象のコミット | 基準 `bd902f54`。対象はこの変更のコミット |
+| 基準と対象のコミット | @EXPOSE@ |
 | 変わる行 | `crates/core/src/db_contract/session_handle.rs`・`impl SessionHandle / fn new`・`expose`・1 → 0 |
 | 区分 | 削除 |
 | 用途 | 空の識別子の拒否（廃止） |
@@ -91,8 +105,8 @@
 
 ## 10. 5/8 の記録の「残り」のうち、この段で対応しない項目
 
-[`task-231-session-list.md`](task-231-session-list.md) の 5/8 の「残り」は追跡先を #7952 としていた。一覧の識別子と復旧のセッションの行は 1・4 章で扱った。次の 4 件はこの段では対応せず、追跡先を `TASK-231`（親の #1493。未了）に移す。移し方は Claude の案で、決定ではない。
-Issue の起票には利用者の承認が要るため起票せず、#1493 への投稿もしていない。#1493 を閉じる前に、この 4 件の行き先を確かめる。
+[`task-231-session-list.md`](task-231-session-list.md) の 5/8 の「残り」は追跡先を #7952 としていた。一覧の識別子と復旧のセッションの行は 1・4 章で扱った。次の 4 件はこの段では対応せず、追跡先は起票済みの #8031 にする（`TASK-231`）。
+この移し方は Claude の案で、決定ではない。
 
 | 項目 | 残る範囲 | この段で対応しない理由 |
 | --- | --- | --- |

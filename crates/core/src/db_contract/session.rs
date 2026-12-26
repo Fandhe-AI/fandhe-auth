@@ -180,7 +180,7 @@ impl PrincipalSessionSummary {
         self
     }
 
-    /// 個別失効の識別子。`None` の行は個別に失効できない。
+    /// 個別失効の識別子。`None` の行はこの一覧からは指せないので、個別失効の操作を出さない。
     pub fn handle(&self) -> Option<&SessionHandle> {
         self.handle.as_ref()
     }
@@ -561,6 +561,8 @@ pub trait SessionStore: Send + Sync {
     /// - 成否不明は `Unknown`（空と読まない。AUDB-28）。誤りに DB の誤りコード・問い合わせ文を出さない（AUDB-5）。
     /// - 識別子: 返すのはその行に保存した値だけ（[`PrincipalSessionSummary::with_handle`]）。返せない保存先と識別子の
     ///   無い行は `None` とし、別の値（ハッシュ・`SessionId`・行の番号）で埋めない（`SESS-29`）。
+    /// - 形に合わない保存値: [`SessionHandle::new`](super::SessionHandle::new) が拒む値は、黙って `None` の行にせず
+    ///   [`StoreError::Unknown`] を返す（案で、人の確認待ち）。
     ///
     /// 未決（決める人は利用者）: 欄・並び順・識別子の保存の形、無操作の期限（SESS-19）を条件に入れるか。AUDB-47 は検討中。
     fn list_principal_sessions(
