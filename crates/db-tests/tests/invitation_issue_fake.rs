@@ -1,5 +1,5 @@
 //! 招待の発行のケース（`issue_cases`）を、試験専用の偽の実装で確かめる（TASK-245 1/8。LIFE-7・SESS-38）。
-//! 陰性対照は、条件を見ない・記録を書かない・重複を上書きする・セッションの本人・失効・期限・スコープを見ない実装。
+//! 陰性対照は、条件を見ない・重複を条件より先に判定する・記録を書かない・重複を上書きする・セッションの本人・失効・期限・スコープを見ない実装。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -42,6 +42,7 @@ enum Mode {
     IgnoresRevocation,
     IgnoresSessionExpiry,
     IgnoresScope,
+    ChecksDuplicateFirst,
 }
 
 struct Session {
@@ -107,14 +108,17 @@ impl Fake {
                 && (self.mode == Mode::IgnoresSessionExpiry || acting.at_ms() < s.expires_at_ms)
                 && (self.mode == Mode::IgnoresScope || s.scope == Some(SessionScope::Standard))
         });
-        if !holds && self.mode != Mode::IgnoresCondition {
-            return Err(rejected(Rejection::AlreadyConsumed));
-        }
         let secret = issuance.invitation().secret();
         let found = t
             .invitations
             .iter()
             .position(|i| i.secret.expose() == secret.expose());
+        if self.mode == Mode::ChecksDuplicateFirst && found.is_some() {
+            return Err(rejected(Rejection::AlreadyRegistered));
+        }
+        if !holds && self.mode != Mode::IgnoresCondition {
+            return Err(rejected(Rejection::AlreadyConsumed));
+        }
         if let Some(at) = found {
             if self.mode != Mode::Overwrites {
                 return Err(rejected(Rejection::AlreadyRegistered));
@@ -397,6 +401,14 @@ fn ignoring_the_condition_is_detected() {
             "SESS-38/issue-condition-before-duplicate",
             "SESS-38/issue-after-session-renewal",
         ]
+    );
+}
+
+#[test]
+fn checking_the_duplicate_first_is_detected() {
+    assert_eq!(
+        failed(Mode::ChecksDuplicateFirst),
+        ["SESS-38/issue-condition-before-duplicate"]
     );
 }
 
