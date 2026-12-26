@@ -165,7 +165,7 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 - 許可表に足した辺は `load-harness` → `minimal-host`（試験の依存だけ）の 1 本（利用者の決定 `D-2026-12-25-3` の (3)(h)。緩める向き）。
 - `minimal-host` に、core の型を外に出さない口（`prepare_session_call`・`authenticate_session_call`）を足した。再公開する core の型と `load-harness` から core への辺は増やしていない。口の形と名前は Claude の案。
 - Host が起動中の測定の条件には、固定の `note:` が必ず出る。`docs/harness/load.md` の形式の節への反映は、ファイルの分割のときに行う。
-- 段階実行と記録のファイルは、実物の経路では流していない。区間名を `RECORD_INTERVALS` に足すのは人で、#7880 で追う。
+- 段階実行と記録のファイルは、実物の経路では流していない。区間名を `RECORD_INTERVALS` に足すのは人で、追跡先は #7880 とする。ただし、区間名の追加と実物の経路の段階実行・記録の出力は、#7880 の「この issue に残すもの」に未記載（記載は未実施）。
 - 確かめ: `crates/load-harness/tests/on_minimal_host.rs`・`crates/minimal-host/tests/session_call.rs`・注の試験・`scripts/hooks/test-hooks-7.sh` の正逆 4 件。
 - 流した結果（2026-12-26。作業ツリー上）: `make test` 6800 件合格・失敗 0・ignored 316。`make crate-deps`・`make build`・`make secret-scan`・`make load-trial` は終了コード 0。その後、注の定数の書き方だけを `concat!` に直し、`make lint`・`make check`（終了コード 0）と `load-harness`・`minimal-host` の試験（391 件合格）を流し直した。`make test-hooks` は合格 4467・失敗 0。`make it-db`（Docker）は未実施。
 - `origin/main` の `7f40a917` に載せ替えた後の結果: `make crate-deps`・`make lint`・`make build`・`make check`・`make secret-scan` は終了コード 0。`make test` は 6879 件合格・失敗 0・ignored 330。`make test-hooks` は流し直していない（載せ替えで `scripts/` と `Makefile` の差分は無い）。
