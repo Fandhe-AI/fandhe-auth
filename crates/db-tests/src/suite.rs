@@ -16,8 +16,11 @@
 //!   どのケースも呼ばない。初回の招待の表は、本人 ID・credential ID・連絡先・`state` が重複するときの
 //!   全体の巻き戻し（AUDB-15）を見ない。
 //! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存。
+//!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
 //! - `auth_code`: 提示の不一致で記録を書かないこと（AUDB-48）。
+//!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
 //! - `recovery_code`: `start_recovery` の経路での別の本人・秘密部の不一致（`recovery_flow` の表）。
+//!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
 //! - `recovery_flow`: 別の本人のセッションと、復旧でないスコープのセッションでの完了の拒否。
 //! - `session`: `insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（HOST-11・HOST-12）。
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
