@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use fandhe_auth_core::db_contract::{SessionId, SessionValueHash, StoreError};
+use fandhe_auth_core::db_contract::{SessionHandle, SessionId, SessionValueHash, StoreError};
 use fandhe_auth_secret::SecretString;
 
 /// SHA-256 の出力。`Debug` は固定の文字列（`SECR-11`）。
@@ -18,6 +18,11 @@ impl fmt::Debug for Digest {
 /// 秘密値のハッシュ。
 pub(super) fn sha256(secret: &SecretString) -> Digest {
     of(secret.expose())
+}
+
+/// 個別失効の識別子のハッシュ。
+pub(super) fn sha256_handle(handle: &SessionHandle) -> Digest {
+    of(handle.as_str())
 }
 
 /// セッション ID のハッシュ。

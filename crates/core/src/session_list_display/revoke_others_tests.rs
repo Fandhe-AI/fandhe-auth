@@ -14,7 +14,7 @@ use crate::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeKind, CredentialRevocation,
     LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalId,
     PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation, Recorded,
-    RevocationStore, SessionAuthentication, SessionId, SessionOriginRevocation,
+    RevocationStore, SessionAuthentication, SessionHandle, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
     StoreError,
 };
@@ -98,6 +98,11 @@ struct Row {
     revoked: bool,
 }
 
+/// 模型の行の識別子（作成時刻で見分ける）。
+pub(super) fn handle_text(created_at_ms: i64) -> String {
+    format!("{created_at_ms:0>21}A")
+}
+
 #[derive(Default)]
 pub(super) struct Model {
     rows: Mutex<Vec<Row>>,
@@ -143,6 +148,7 @@ impl SessionStore for Model {
                 let is_current = current.is_some_and(|c| c.expose() == r.id.expose());
                 let at = r.created_at_ms;
                 PrincipalSessionSummary::new(at, Some(at), at, 2_000, is_current)
+                    .with_handle(SessionHandle::new(handle_text(at)).expect("canonical handle"))
             })
             .collect();
         ready(if self.list_fails {

@@ -8,7 +8,7 @@ use std::fmt;
 
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
-    Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
+    Recorded, Rejection, SessionAuthentication, SessionHandle, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
     SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
@@ -16,7 +16,6 @@ use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
-use crate::recovery_code;
 use crate::revocation::revoke_presented_in;
 
 /// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れる。
@@ -159,6 +158,13 @@ pub async fn install_session_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         .map(|_| ())
 }
 
+/// 個別失効の識別子の保存の形（鍵なし SHA-256）。
+pub(crate) fn handle_sha256(handle: &SessionHandle) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, handle.as_str().as_bytes())
+        .as_ref()
+        .to_vec()
+}
+
 /// セッション ID の SHA-256（鍵なし）。平文は DB へ送らない（SECR-23）。
 pub(crate) fn session_id_sha256(id: &SessionId) -> Vec<u8> {
     // SECR-16: expose はハッシュ化の直前だけ。
@@ -205,7 +211,7 @@ fn insert_query(row: &SessionRecord, names: Vec<String>) -> Query<'static, Postg
         .bind(row.revoked_at_ms())
         .bind(row.principal().as_bytes().to_vec())
         .bind(names)
-        .bind(row.handle().map(|h| recovery_code::sha256(h.secret())))
+        .bind(row.handle().map(handle_sha256))
 }
 
 /// 入れ替えで新しい行に書く記録の種別名（渡された順）。`Revocation` は旧い行の失効と一緒に書くので含めない。
@@ -708,6 +714,7 @@ impl SessionStore for PgSessionStore {
                 .fetch_all(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
+            // 識別子はハッシュだけを持つため返せない（保存の形が未決。#7952）。
             rows.iter()
                 .map(|r| {
                     let col = |_: sqlx::Error| StoreError::Unknown;

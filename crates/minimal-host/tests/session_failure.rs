@@ -82,7 +82,7 @@ fn record(value: &SecretString, lineage: u8) -> SessionRecord {
 }
 
 fn handle(lineage: u8) -> SessionHandle {
-    SessionHandle::new(secret(&format!("handle-{lineage}"))).unwrap()
+    SessionHandle::new(format!("{:0>21}A", format!("handle-{lineage}"))).unwrap()
 }
 
 /// `scoped` が偽ならスコープを保存しない。

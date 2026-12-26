@@ -19,7 +19,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::session::RotationStop;
-use crate::{credential, invitation, recovery_code, session, token};
+use crate::{credential, invitation, session, token};
 
 /// 表の定義。時刻は UTC ミリ秒の整数で、時刻の関数は使わない（AUDB-16・AUDB-36）。
 pub(crate) const OUTBOX_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS outbox_notices (\
@@ -1013,7 +1013,7 @@ async fn revoke_own_session_statements(
     // (行, 操作中か, 対象か, 未失効か, 期限内か, 通常のスコープか)
     let rows: Vec<(i64, bool, bool, bool, bool, bool)> = sqlx::query_as(LOCK_OWN_SESSIONS)
         .bind(change.principal().as_bytes().to_vec())
-        .bind(recovery_code::sha256(change.handle().secret()))
+        .bind(session::handle_sha256(change.handle()))
         .bind(session::session_id_sha256(change.current()))
         .bind(at_ms)
         .fetch_all(&mut **tx)

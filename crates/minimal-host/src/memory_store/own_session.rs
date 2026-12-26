@@ -7,7 +7,7 @@ use fandhe_auth_core::db_contract::{
     StoreError,
 };
 
-use super::digest::{sha256, sha256_session};
+use super::digest::{sha256_handle, sha256_session};
 use super::records::{Target, check_kinds};
 use super::refresh::LineageOwner;
 use super::revocation::{Plan, apply};
@@ -24,7 +24,7 @@ impl MemoryStore {
     ) -> Result<OwnSessionRevoked, StoreError> {
         let (change, records) = revocation.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Revocation])?;
-        let handle = sha256(change.handle().secret());
+        let handle = sha256_handle(change.handle());
         let current = sha256_session(change.current());
         self.atomically(|s| {
             s.sessions

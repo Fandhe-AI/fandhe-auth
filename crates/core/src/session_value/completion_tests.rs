@@ -108,11 +108,6 @@ struct Row {
     handle: Option<SessionHandle>,
 }
 
-fn copy_of(handle: &SessionHandle) -> SessionHandle {
-    let text = handle.secret().expose().to_owned();
-    SessionHandle::new(SecretString::new(text)).expect("non-empty")
-}
-
 impl Row {
     fn live(&self, now_ms: i64) -> bool {
         !self.revoked && now_ms < self.expires_at_ms
@@ -231,7 +226,7 @@ impl Model {
         let id = Self::presented_row(&presented(value));
         let rows = self.rows.lock().unwrap();
         let row = rows.iter().find(|r| r.id.expose() == id.expose());
-        row.and_then(|r| r.handle.as_ref()).map(copy_of)
+        row.and_then(|r| r.handle.as_ref()).cloned()
     }
 
     pub(crate) fn ignoring_current() -> Self {
@@ -289,9 +284,7 @@ impl Model {
             .position(|r| {
                 (owns(r) || self.ignores_owner)
                     && !r.revoked
-                    && r.handle
-                        .as_ref()
-                        .is_some_and(|h| h.secret().expose() == handle.secret().expose())
+                    && r.handle.as_ref().is_some_and(|h| h == handle)
             })
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         for (i, r) in rows.iter_mut().enumerate() {
@@ -519,9 +512,9 @@ impl Model {
     fn push_row(rows: &mut Vec<Row>, row: &SessionRecord) -> Result<(), StoreError> {
         let id = row_id(row.value_hash().expose());
         let lineage = row.lineage().as_bytes().to_vec();
-        let handle = row.handle().map(copy_of);
+        let handle = row.handle().cloned();
         let same_handle = |r: &Row| match (&r.handle, &handle) {
-            (Some(a), Some(b)) => a.secret().expose() == b.secret().expose(),
+            (Some(a), Some(b)) => a == b,
             _ => false,
         };
         if rows
@@ -793,11 +786,32 @@ impl SessionStore for Model {
 
     fn list_principal_sessions(
         &self,
-        _: &PrincipalId,
-        _: Option<&SessionId>,
-        _: i64,
+        principal: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        // 模擬の行は作成時刻を持たないため、認証時刻で代える。
+        let rows = self.rows.lock().unwrap();
+        let listed = rows
+            .iter()
+            .filter(|r| r.principal.as_bytes() == principal.as_bytes() && r.live(now_ms))
+            .map(|r| {
+                let at = r.auth_time_ms.unwrap_or_default();
+                let is_current = current.is_some_and(|c| c.expose() == r.id.expose());
+                let row = PrincipalSessionSummary::new(
+                    at,
+                    r.auth_time_ms,
+                    at,
+                    r.expires_at_ms,
+                    is_current,
+                );
+                match &r.handle {
+                    Some(handle) => row.with_handle(handle.clone()),
+                    None => row,
+                }
+            })
+            .collect();
+        ready(Ok(listed))
     }
 }
 
@@ -1316,7 +1330,7 @@ fn a_login_row_gets_its_own_handle() {
     let handle = |n: u64, lineage: u8| {
         let value = rejection_finish(&model, n, lineage);
         let handle = model.handle_of(&value).expect("handle");
-        handle.secret().expose().to_owned()
+        handle.as_str().to_owned()
     };
     assert!(handle(1, 1) != handle(2, 2), "distinct per row");
 }

@@ -20,7 +20,7 @@ spec の本文は写さず、ID で引く。
 | --- | --- | --- | --- | --- | --- | --- |
 | WebAuthn の開始の応答 | サーバー→ブラウザ | `state_id` と `options`（`PKEY-37`） | state の本体（`PKEY-9`） | `PKEY-4`・`PKEY-9`・`PKEY-37` | 入出力の型は無い。`crates/core/src/passkey_state.rs` に crate 内限りの `StateId`・`ChallengeKind` がある | `PKEY-37` の本体の部分は `crate-passkey`、`PKEY-9` の本体の部分は `core` |
 | WebAuthn の完了の要求 | ブラウザ→サーバー | `state_id` と `credential`、登録では `name`（`PKEY-37`） | 検証の結果・本人の判定 | `PKEY-37`・`PKEY-14` | 無い | 同上（`PKEY-37`） |
-| セッション一覧の 1 行 | サーバー→ブラウザ | 不透明な識別子・作成時刻・最後の操作の時刻・操作中の印（`SESS-37`）。表示項目は `UISF-9` | セッション値・そのハッシュ・本人 ID・接続元のアドレス（`SESS-2`・`SESS-3`・`SESS-29`・`UISF-9`） | `SESS-28`・`SESS-29`・`SESS-37`・`UISF-9`・`UISF-39`・`AUDB-47` | `crates/core/src/db_contract/session.rs` の `PrincipalSessionSummary`（保存の契約の戻り値。個別失効の識別子の欄は無く未決） | `SESS-29`・`SESS-37`・`UISF-9` の本体の部分は `core` |
+| セッション一覧の 1 行 | サーバー→ブラウザ | 不透明な識別子・作成時刻・最後の操作の時刻・操作中の印（`SESS-37`）。表示項目は `UISF-9` | セッション値・そのハッシュ・本人 ID・接続元のアドレス（`SESS-2`・`SESS-3`・`SESS-29`・`UISF-9`） | `SESS-28`・`SESS-29`・`SESS-37`・`UISF-9`・`UISF-39`・`AUDB-47` | `crates/core/src/db_contract/session.rs` の `PrincipalSessionSummary`（保存の契約の戻り値。個別失効の識別子の欄は無く未決〔→ 2026-12-26: 任意の欄 `handle` を足した。`task-231-list-handle.md`〕） | `SESS-29`・`SESS-37`・`UISF-9` の本体の部分は `core` |
 | ユーザーコードの入力 | ブラウザ→サーバー | 入力のままの文字列。表記の規則は `DGRT-18`、文字集合・桁数は `DGRT-17` | 照会の結果・承認の判定・URL に載せる形（`DGRT-2`・`UISF-13`） | `DGRT-5`・`DGRT-6`・`DGRT-17`・`DGRT-18`・`UISF-13` | 入力専用の型は見当たらない（`git grep` で確認。`user_code` は `console-stub` と試験に現れるのみ） | `DGRT-17`・`DGRT-18` は `crate-provider` |
 
 - 「今のコード」は着手時の base で `git grep` した事実だけを書いた。
@@ -56,7 +56,7 @@ spec の本文は写さず、ID で引く。
 | P2 | 置き場の割れ: 1 つに集める `DPOL-39` と、形ごとに `core`・`crate-passkey`・`crate-provider` へ分かれる対応表 | `LIB-15` の判定の記録までは今の行の要求で扱う |
 | P3 | client との関係: `LIB-2`・`LIB-16` は client が共有型に依存すると読める一方、`docs/agents/core-builder/candidate-crates-table.md` は `-types` の予定の置き場を client の中としている | `D-2026-12-03-20` の (5)(l) は `D-2026-12-09-2` の (3)(P-16) で伺う時期が記録され、答えは未記入 |
 | P4 | `state_id` の型: core の `StateId` は `SecretString` を包み、秘密値の型は `Serialize` を持たない（`SECR-17`）が、`PKEY-37` では JSON で往復する | 共有型の側を別の型にするか、境界で取り出すか |
-| P5 | セッションの識別子: 個別失効の識別子は `SESS-29` の条件を満たす必要があるが、今の `PrincipalSessionSummary` には無い | 共有型を保存の契約の型と分けるか。他の本人のセッションを指せる前提を作らない |
+| P5 | セッションの識別子: 個別失効の識別子は `SESS-29` の条件を満たす必要があるが、今の `PrincipalSessionSummary` には無い（→ 2026-12-26: 任意の欄は足した。`task-231-list-handle.md`） | 共有型を保存の契約の型と分けるか。他の本人のセッションを指せる前提を作らない |
 | P6 | 直列化の手段: `serde` などの依存を足すか、JSON 文字列の受け渡しにとどめるか | 依存の追加は `dependency-policy.md` の手順による |
 | P7 | WebAuthn の options の表し方: 自前の型で全項目を持つか、外部 crate の型か、中身を解釈しない値で通すか | `PKEY-4` の既定の options を固定する `TASK-191` と合わせる |
 | P8 | ユーザーコードの正規化の置き場と `Debug` の扱い | 共有型かサーバー側だけか。ブラウザ側で正規化してもサーバー側の検査を省かない。入力値の `Debug` に値を出さない形にするか |

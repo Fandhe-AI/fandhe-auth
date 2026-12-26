@@ -20,7 +20,6 @@ use fandhe_auth_core::db_contract::{
     SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
     StoreError,
 };
-use fandhe_auth_secret::SecretString;
 
 // 時刻は試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
 const CREATED: i64 = 1_000;
@@ -87,8 +86,9 @@ fn principal(case: u8, who: u8) -> Result<PrincipalId, String> {
 }
 
 fn handle(case: u8, n: u8) -> Result<SessionHandle, String> {
-    let text = format!("own-{TAG}-{case}-{n}");
-    SessionHandle::new(SecretString::new(text)).ok_or_else(|| "handle".to_owned())
+    // 本体が作る形（22 文字の正準な base64url）に合わせる。
+    let text = format!("{:0>21}A", format!("own-{TAG}-{case}-{n}"));
+    SessionHandle::new(text).ok_or_else(|| "handle".to_owned())
 }
 
 fn value(case: u8, n: u8) -> Result<PresentedSession, String> {

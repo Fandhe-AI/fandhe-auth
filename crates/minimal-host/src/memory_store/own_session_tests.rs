@@ -30,8 +30,13 @@ fn principal(n: u8) -> PrincipalId {
     PrincipalId::new(vec![n]).unwrap()
 }
 
+/// 本体が作る形の識別子の文字列。
+fn handle_text() -> String {
+    format!("{}A", &plain()[..21])
+}
+
 fn handle(text: &str) -> SessionHandle {
-    SessionHandle::new(SecretString::new(text)).unwrap()
+    SessionHandle::new(text).unwrap()
 }
 
 fn handle_of(login: &Login) -> SessionHandle {
@@ -75,7 +80,7 @@ fn save(store: &MemoryStore, record: SessionRecord) -> Result<(), StoreError> {
 fn login(store: &MemoryStore, lineage: u8, owner: u8) -> Login {
     let l = Login {
         value: SecretString::new(plain()),
-        handle: SecretString::new(plain()),
+        handle: SecretString::new(handle_text()),
     };
     save(
         store,
@@ -159,7 +164,7 @@ fn another_principals_handle_changes_nothing() {
     let mine = login(&store, 1, 1);
     let stranger = login(&store, 2, 2);
     let before = effects(&store);
-    for text in [stranger.handle.expose(), "unknown"] {
+    for text in [stranger.handle.expose(), &"A".repeat(22)] {
         let got = revoke_from(&store, 1, text, &mine.value);
         assert_eq!(got, Err(rejected(Rejection::AlreadyConsumed)));
     }
@@ -174,10 +179,10 @@ fn rows_without_a_handle_are_not_targets_and_handles_are_unique() {
     let current = login(&store, 9, 1);
     save(&store, record(1, 1, &plain())).unwrap();
     save(&store, record(2, 1, &plain())).unwrap();
-    let got = revoke_from(&store, 1, "unknown", &current.value);
+    let got = revoke_from(&store, 1, &"A".repeat(22), &current.value);
     assert_eq!(got, Err(rejected(Rejection::AlreadyConsumed)));
     assert_eq!(effects(&store)[0], 0);
-    let text = plain();
+    let text = handle_text();
     save(&store, record(3, 1, &plain()).with_handle(handle(&text))).unwrap();
     let duplicate = save(&store, record(4, 2, &plain()).with_handle(handle(&text)));
     assert_eq!(duplicate, Err(rejected(Rejection::AlreadyRegistered)));
