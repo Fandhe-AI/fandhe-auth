@@ -14,8 +14,9 @@
 //! 安全: 検証を外す意味の分岐・feature は作らない（DPOL-30〜32）。誤りの値に秘密値・接続文字列を載せない
 //! （SECR-11・SECR-23）。stub の合格を実物の合格に数えない（A-2026-10-28-9・ACPT-7）。
 //!
+//! 最小の組込み先の構成要素は [`host`]（TASK-716。同じプロセス・保存先はメモリ）。
 //! 実行の記録（版・構成・日時）は [`record`]、障害注入の種類と記録の形式は [`fault`]（TASK-13。インスタンスの停止は Unix 限定）、
-//! 2 サービスの SSO の構成は [`sso`]（TASK-662。発行者の実体は `TASK-716` まで未起動）。
+//! 2 サービスの SSO の構成は [`sso`]（TASK-662。発行者の実体は未起動。#1020）。
 //! 追記専用の保存先への転送の差し替え口と本体は [`transfer`]（TASK-482。AAUD-11）。
 //! 実行時に生成した秘密値の登録簿（走査の針の元）は [`scan_registry`]（TASK-500 2/6。AAUD-30。書き出しは Unix 限定）。
 //! 登録簿の値の変種を面に掛ける走査は [`secret_scan`]（TASK-500 3/6。AAUD-30・AAUD-31。面の読み込みは Unix 限定）。
@@ -34,6 +35,7 @@ pub mod console_stub;
 pub mod database;
 pub mod fault;
 pub mod harness;
+pub mod host;
 pub mod record;
 pub mod rp_stub;
 pub mod scan_registry;
@@ -51,6 +53,7 @@ pub use harness::{
     CompositionEntry, CompositionRecord, Harness, HarnessConfig, HarnessError, HarnessErrorKind,
     RunningHarness,
 };
+pub use host::{HostComponent, HostHandle};
 pub use record::{RecordError, RunRecord, UtcTimestamp, VersionInfo};
 pub use rp_stub::{RpStubComponent, RpStubHandle, RpStubSession};
 pub use sso::{
