@@ -1,9 +1,9 @@
-//! 試験専用の外向き HTTP クライアント（`OutboundHttp`）と、その契約テストの入口（`HOST-7`・`HOST-24`。TASK-401）。
+//! 試験専用の外向き HTTP クライアントと、その契約テストの入口（`HOST-7`・`HOST-24`。TASK-401）。
 //!
 //! 実クライアントの選定と本番の実装は組込み先の担当で（`HOST-7`・`DPOL-46`）、ここは〔モック〕の土台。
-//! [`TestOutboundClient`] は Plugin 向けの名前解決の検査（`HOST-8`）を持たないので、Plugin に渡す口に使わない。
-//! その検査を通す口は別の型 [`TestPluginOutboundClient`]（`plugin`）で、接続の許可リストも必ず通す。
-//! [`TestOutboundClient`] は許可リストを持たない。
+//! [`TestOutboundClient`] は許可リストも解決した IP の検査（`HOST-8`）も持たない。`OutboundHttp` を
+//! 実装せず Plugin に渡せない形にし、固定したループバックの接続先にだけ送る。
+//! Plugin に渡す口は別の型 [`TestPluginOutboundClient`]（`plugin`）で、接続の許可リストと検査を通す。
 //! TLS を使う模擬の受け口は `db-tests` に置けないため、提供形への分け方は未決（#5234）。
 //! 名前・置き場は仮称で、人が確定する（`ACPT-7`）。
 
@@ -80,7 +80,8 @@ impl OutboundSettings {
 
     /// `host` の接続先を固定する（名前は大文字小文字を区別しない）。表に無い名前は DNS で引かない。
     ///
-    /// [`TestOutboundClient`] は、URL の port（省略は 443）が `address` の port と違う要求を送らない。
+    /// [`TestOutboundClient`] は、URL の port（省略は 443）が `address` の port と違う要求と、
+    /// `address` がループバックでない要求（`Denied`）を送らない。
     /// 1 つの `host` に持てる接続先は 1 つで、後の指定が前の指定を置き換える。
     #[must_use]
     pub fn with_address(mut self, host: &str, address: SocketAddr) -> Self {
