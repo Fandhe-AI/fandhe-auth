@@ -387,7 +387,15 @@ const STATES_OF_PRINCIPAL: &str = "SELECT s.row_id, s.session_lineage_id, s.crea
     FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE p.principal_id = $1";
 
-type StateRow = (i64, Option<Vec<u8>>, i64, i64, i64, i64, Option<i64>);
+type StateRow = (
+    i64,
+    Option<Vec<u8>>,
+    i64,
+    Option<i64>,
+    i64,
+    i64,
+    Option<i64>,
+);
 
 impl SessionStateReadBack for Store {
     fn session_states(
@@ -637,7 +645,7 @@ async fn session_times_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (2, 0));
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
     pool.close().await;
     running.stop().expect("stops");
@@ -715,7 +723,7 @@ async fn session_rotation_cases_pass_on_reference_impl() {
         .filter_map(|o| o.failure.clone())
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (6, 0), "{failures:?}");
+    assert_eq!((report.executed(), report.failed()), (7, 0), "{failures:?}");
 
     pool.close().await;
     running.stop().expect("stops");
@@ -756,7 +764,7 @@ async fn session_renewal_cases_pass_on_reference_impl() {
         .filter_map(|o| o.failure.clone())
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (4, 0), "{failures:?}");
+    assert_eq!((report.executed(), report.failed()), (5, 0), "{failures:?}");
 
     pool.close().await;
     running.stop().expect("stops");
@@ -899,11 +907,15 @@ impl TabDelay for TokioDelay {
     }
 }
 
-/// 2 つのタブの再認証の後、有効な値と行が 1 つのままであることを判定する（SESS-16。TASK-221 2/4）。
+const AUTH_TIME_OF_PRINCIPAL: &str = "SELECT s.auth_time_ms FROM auth_sessions s \
+    JOIN session_principals p ON p.session_row_id = s.row_id WHERE p.principal_id = $1";
+
+/// 2 つのタブの再認証の後、有効な値と行が 1 つのままで、`auth_time` が成功した側の時刻であり、
+/// 無効な値のタブがログインの誘導へ送られることを判定する（SESS-16。TASK-221 2/4〜4/4）。
 /// 参照実装が合格しても、組込み先の合格にも `SESS-16` の確定にも数えない（ACPT-7）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn reauthentication_tab_race_keeps_one_value_on_reference_impl() {
+async fn reauthentication_tab_race_sends_invalid_tab_to_sign_in_on_reference_impl() {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
@@ -933,11 +945,11 @@ async fn reauthentication_tab_race_keeps_one_value_on_reference_impl() {
     let config = TabRaceConfig::new();
     let races = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        contract::session::race_tabs_keep_one_value(&store, &TokioDelay, config),
+        contract::session::race_tabs_send_invalid_to_sign_in(&store, &TokioDelay, config),
     )
     .await
     .expect("within the time limit")
-    .expect("one value in every trial");
+    .expect("one value, confirmed auth_time and login for the invalid tab in every trial");
     assert_eq!(races.len(), 20);
     let (mut renewed, mut rejected, mut failed) = (0, 0, 0);
     for race in &races {
@@ -952,6 +964,20 @@ async fn reauthentication_tab_race_keeps_one_value_on_reference_impl() {
         }
     }
     assert_eq!((renewed, rejected, failed), (20, 20, 0));
+    // 判定の読み返しとは別に、保存された `auth_time` を直接読む。
+    for race in &races {
+        let winner = race
+            .attempts()
+            .iter()
+            .find(|a| a.outcome() == TabOutcome::Renewed)
+            .expect("renewed tab");
+        let stored: Vec<i64> = sqlx::query_scalar(AUTH_TIME_OF_PRINCIPAL)
+            .bind(race.principal().as_bytes().to_vec())
+            .fetch_all(&pool)
+            .await
+            .expect("read auth_time");
+        assert_eq!(stored, [winner.at_ms()]);
+    }
     // 契約の読み返しは本人に結び付いた行だけを見るので、全行も数える（1 試行 1 行）。
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_sessions")
         .fetch_one(&pool)

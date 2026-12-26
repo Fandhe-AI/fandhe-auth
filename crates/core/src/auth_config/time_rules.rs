@@ -13,6 +13,14 @@ use super::validate::{ConfigError, ConfigErrorKind, rejected, require};
 /// 最初の passkey の登録の許可の期限の範囲（`IDLK-22`・`D-2026-12-18-5` の (3)(c)）。
 const MIN_FIRST_PASSKEY_GRANT_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_FIRST_PASSKEY_GRANT_TTL: Duration = Duration::from_secs(60 * 60);
+/// client assertion の寿命の上限の設定値は、これ未満だけを受ける（1 時間ちょうども拒否。`OCL-25`。`D-2026-12-25-4` の (3)(b)。#7894）。
+const CLIENT_ASSERTION_LIFETIME_BOUND: Duration = Duration::from_secs(60 * 60);
+/// RP の受理側の `iat` の未来側の許容の上限（ちょうどは受ける。`CLM-20`・`PLG-10`。`D-2026-12-25-4` の (3)(h)。#7878 の追加の決定と #5297 の 3 回目の決定）。
+const MAX_RP_IAT_FUTURE_TOLERANCE: Duration = Duration::from_secs(300);
+
+// T_skew の上限（`TSkew::INITIAL`）が許容の上限を超えると、許容は「T_skew 以上」を満たす値が無くなる。
+const _: () =
+    assert!(super::DEFAULT_CLOCK_SKEW.as_nanos() <= MAX_RP_IAT_FUTURE_TOLERANCE.as_nanos());
 
 pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     let retry = config.notice_retry_cutoff();
@@ -24,11 +32,20 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     let touch = config.session_touch_interval();
     let state = config.passkey_state_ttl();
     let pending = config.pending_authz_ttl();
+    let assertion = require(
+        "client_assertion_max_lifetime",
+        config.client_assertion_max_lifetime(),
+    )?;
 
     finite("notice_retry_cutoff", retry)?;
     finite("change_feed_retention", feed)?;
     finite("max_partition", partition)?;
     finite("rp_iat_future_tolerance", tolerance)?;
+    within(
+        "rp_iat_future_tolerance",
+        tolerance,
+        MAX_RP_IAT_FUTURE_TOLERANCE,
+    )?;
     // 上限は各行の初期値で、緩める側は受けない（`SESS-19`・`SESS-20`・`SESS-39`・`PKEY-12`・`OPRV-24`）。
     within(
         "session_idle_timeout",
@@ -62,6 +79,8 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
         MIN_FIRST_PASSKEY_GRANT_TTL,
     )?;
 
+    later_items(config, assertion)?;
+
     // R ≥ F ≥ B（`RVPG-30`・`RVPG-43`）。
     at_least("notice_retry_cutoff", retry, feed)?;
     at_least("change_feed_retention", feed, partition)?;
@@ -70,6 +89,67 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     at_least("rp_iat_future_tolerance", tolerance, config.clock_skew())?;
     // 今の範囲では破れないが、行が求める式なので残す（`IDLK-22`）。
     at_least("first_passkey_grant_ttl", grant, state)
+}
+
+/// 保持期間・コード・assertion・JWKS・device flow の欄の単独の範囲（`HOST-18`）。未決の側には境界を置かない。
+fn later_items(config: &AuthConfig, assertion: Duration) -> Result<(), ConfigError> {
+    finite("client_assertion_max_lifetime", assertion)?;
+    shorter_than(
+        "client_assertion_max_lifetime",
+        assertion,
+        CLIENT_ASSERTION_LIFETIME_BOUND,
+    )?;
+    within(
+        "session_country_retention",
+        config.session_country_retention(),
+        super::DEFAULT_SESSION_COUNTRY_RETENTION,
+    )?;
+    within(
+        "auth_code_ttl",
+        config.auth_code_ttl(),
+        super::DEFAULT_AUTH_CODE_TTL,
+    )?;
+    within(
+        "rp_jwks_max_stale",
+        config.rp_jwks_max_stale(),
+        super::DEFAULT_RP_JWKS_MAX_STALE,
+    )?;
+    within(
+        "delivered_code_ttl",
+        config.delivered_code_ttl(),
+        super::DEFAULT_DELIVERED_CODE_TTL,
+    )?;
+    let expires_in = config.device_code_expires_in();
+    within(
+        "device_code_expires_in",
+        expires_in,
+        super::DEFAULT_DEVICE_CODE_EXPIRES_IN,
+    )?;
+    whole_seconds("device_code_expires_in", expires_in)?;
+    let interval = config.device_poll_interval();
+    finite("device_poll_interval", interval)?;
+    at_least(
+        "device_poll_interval",
+        interval,
+        super::DEFAULT_DEVICE_POLL_INTERVAL,
+    )?;
+    whole_seconds("device_poll_interval", interval)
+}
+
+/// `bound` 以上の値を拒否する（ちょうども拒否）。
+fn shorter_than(item: &'static str, value: Duration, bound: Duration) -> Result<(), ConfigError> {
+    if value >= bound {
+        return Err(rejected(item, ConfigErrorKind::TooLong));
+    }
+    Ok(())
+}
+
+/// 秒の値として外に出る欄は、秒未満の端数を拒否する。
+fn whole_seconds(item: &'static str, value: Duration) -> Result<(), ConfigError> {
+    if value.subsec_nanos() != 0 {
+        return Err(rejected(item, ConfigErrorKind::NotWholeSeconds));
+    }
+    Ok(())
 }
 
 fn truncated(value: Duration) -> Duration {

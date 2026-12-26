@@ -1,6 +1,6 @@
 # 秘密値を持つ型の一覧（試験専用の入れ物）
 
-`./type-list.md` から原文のまま移した試験専用の入れ物の行（SECR-10・SECR-29）。`type-list.md` が 30 KB を超えたため分けた（`.claude/rules/context-budget.md`）。試験専用の入れ物を足すときはここへ 1 行足す。`fandhe-auth-it-harness` の行は、このファイルが 30 KB を超えないように `./type-list-test-only-it-harness.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。`fandhe-auth-db-tests` の認証セッションの値の入れ替えの偽の実装の行は `./type-list-test-only-db-tests.md` に原文のまま分けた（`fandhe-auth-db-tests` の新しい試験専用の入れ物もそちらへ 1 行足す）。`fandhe-auth-minimal-host` の行は `./type-list-test-only-minimal-host.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。`fandhe-auth-plugin-oidc` の行は `./type-list-test-only-plugin-oidc.md` へ。`session_value/completion_tests.rs` と `crates/core/src/session_logout/` の試験の行は `./type-list-test-only-session.md` へ（足すときもそちら）。
+`./type-list.md` から原文のまま移した試験専用の入れ物の行（SECR-10・SECR-29）。`type-list.md` が 30 KB を超えたため分けた（`.claude/rules/context-budget.md`）。試験専用の入れ物を足すときはここへ 1 行足す。`fandhe-auth-it-harness` の行は、このファイルが 30 KB を超えないように `./type-list-test-only-it-harness.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。`fandhe-auth-db-tests` の認証セッションの値の入れ替えの偽の実装の行は `./type-list-test-only-db-tests.md` に原文のまま分けた（`fandhe-auth-db-tests` の新しい試験専用の入れ物もそちらへ 1 行足す）。`fandhe-auth-minimal-host` の行は `./type-list-test-only-minimal-host.md` に原文のまま分けた（足すときはそちらへ 1 行足す）。`fandhe-auth-plugin-oidc` の行は `./type-list-test-only-plugin-oidc.md` へ。`session_value/completion_tests.rs`・`crates/core/src/session_logout/`・`crates/core/src/session_list_display/` の `revoke_others_tests.rs` と `page_tests.rs` の行は `./type-list-test-only-session.md` へ（足すときもそちら）。adapter-pg の `two_instances.rs` の行もそちら。
 
 - `fandhe-auth-e2e-harness` の `SessionId`（`crates/e2e-harness/src/webdriver.rs`。非公開。`SecretString` を持つ）と、それを持つ `WebDriverSession`（SECR-10・SECR-29。試験専用の入れ物）
 - `fandhe-auth-e2e-harness` の `LoginTarget`（`crates/e2e-harness/src/conformance_login.rs`。公開。POST の欄の値を `SecretString` で持ち、`expose` は送信の直前だけ。`Debug` は固定の文字列で、試験で値が出ないことを確かめる。SECR-10・SECR-29・SECR-30。試験専用の入れ物）
@@ -21,7 +21,6 @@
 - `crates/core/tests/db_contract_recovery_code_reissue.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-610 1/8・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_token.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-594・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_principal_sessions.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` は実装しない。TASK-608 2/8・SECR-10・SECR-29・SECR-32）
-- `crates/core/src/session_list_display/revoke_others_tests.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` は実装しない。TASK-774・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_session_principal.rs` の `Row`・`Model`（`Row` は提示された値を `SecretString`、識別子を `SessionId` で持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` を実装しない。TASK-625 1/6・SECR-10・SECR-29・SECR-32）
 - `crates/core/tests/db_contract_first_passkey_grant.rs` の `Row`・`Model`（`Row` は `SessionId` を持ち、`Model` は `Row` を入れる。どちらも試験専用の模擬。非公開で `Debug` を実装しない。TASK-796 2/6・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/recovery_flow.rs` の `RecoveryFlowFixture`（非公開。旧い復旧コードの秘密部を実行時に作って `SecretString` で持つ試験専用の入れ物。`Debug` は固定の文字列の手書き。TASK-621 3/6・SECR-10・SECR-29・SECR-32）
@@ -96,3 +95,5 @@
 - `crates/core/src/secret_provider/contract_tests.rs` の `TableSecrets`・`Mutant`（`SecretString` を持つ試験専用の模擬。非公開で `Debug` は実装しない。TASK-722 7/8・SECR-10・SECR-29・SECR-32）
 - `fandhe-auth-adapter-pg` の `OpsCollector`・`OpsRun`（`crates/adapter-pg/tests/common/ops_registry.rs`。試験用の型。`SecretString` を持つ `ValueRegistry` を包む。`Debug` は derive で、値が出ないことを試験で確かめる。TASK-510 2/8・SECR-10・SECR-13・SECR-29。試験専用の入れ物）
 - `crates/core/src/invitation/tests/finish_tests.rs` の `OpenedStart`・`MockStore`（試験 module の非公開の型。実行時に作る招待と結び付けの値を `SecretString` で持つ。`Debug` は実装しない。TASK-247 1/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/core/src/invitation/tests/finish_verify_tests.rs` の `Flow`・`Verifier`（試験の非公開の型。state の本体を `SecretString` で持つ。`Debug` は実装しない。TASK-247 2/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/core/src/invitation/tests/finish_count_tests.rs` の `Invitation`・`Attempt` と、それらを持つ `Rows`・`SharedStore`・`Started`・`World`（試験の非公開の型。招待と結び付けの値を `SecretString` で持つ。`Debug` は実装しない。TASK-247 4/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）

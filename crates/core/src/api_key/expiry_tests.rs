@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::expiry::{
     ApiKeyExpiry, ApiKeyExpiryError, ApiKeyLifetimePolicy, LifetimePolicyError, RequestedExpiry,
 };
+use crate::auth_config::AuthConfig;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
@@ -132,4 +133,25 @@ fn amth19_requested_expiry_has_no_unbounded_form() {
             RequestedExpiry::UseDefault | RequestedExpiry::AtMs(_) => {}
         }
     }
+}
+
+/// AMTH-19: 設定の 2 欄を使う。
+#[test]
+fn from_config_uses_the_two_items() {
+    let c = AuthConfig::new();
+    assert_eq!(
+        ApiKeyLifetimePolicy::from_config(&c),
+        Ok(ApiKeyLifetimePolicy::default())
+    );
+    let short = c
+        .with_api_key_default_lifetime(DAY)
+        .with_api_key_max_lifetime(2 * DAY);
+    assert_eq!(
+        ApiKeyLifetimePolicy::from_config(&short),
+        policy(DAY, 2 * DAY)
+    );
+    assert_eq!(
+        ApiKeyLifetimePolicy::from_config(&short.with_api_key_max_lifetime(DAY / 2)),
+        Err(LifetimePolicyError::DefaultExceedsMax)
+    );
 }

@@ -11,7 +11,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 type Setter = fn(AuthConfig) -> AuthConfig;
 
 /// 既定値の無い項目と、その設定の口。
-const REQUIRED: [(&str, Setter); 7] = [
+const REQUIRED: [(&str, Setter); 8] = [
     ("max_partition", |c| c.with_max_partition(MINUTE)),
     ("first_passkey_grant_ttl", |c| {
         c.with_first_passkey_grant_ttl(MINUTE * 10)
@@ -28,6 +28,9 @@ const REQUIRED: [(&str, Setter); 7] = [
     ("outbox_lease", |c| c.with_outbox_lease(MINUTE)),
     ("rp_iat_future_tolerance", |c| {
         c.with_rp_iat_future_tolerance(MINUTE)
+    }),
+    ("client_assertion_max_lifetime", |c| {
+        c.with_client_assertion_max_lifetime(MINUTE)
     }),
 ];
 
@@ -198,7 +201,7 @@ fn upper_bounded_items_accept_the_bound_and_reject_beyond() {
     let base = complete()
         .with_passkey_state_ttl(secs(1))
         .with_session_touch_interval(secs(1));
-    let cases: [(&str, TimeSetter, u64); 6] = [
+    let cases: [(&str, TimeSetter, u64); 10] = [
         (
             "session_idle_timeout",
             AuthConfig::with_session_idle_timeout,
@@ -213,6 +216,22 @@ fn upper_bounded_items_accept_the_bound_and_reject_beyond() {
         ("passkey_state_ttl", AuthConfig::with_passkey_state_ttl, 300),
         ("pending_authz_ttl", AuthConfig::with_pending_authz_ttl, 600),
         ("clock_skew", AuthConfig::with_clock_skew, 5),
+        (
+            "session_country_retention",
+            AuthConfig::with_session_country_retention,
+            30 * 86_400,
+        ),
+        ("auth_code_ttl", AuthConfig::with_auth_code_ttl, 60),
+        (
+            "rp_jwks_max_stale",
+            AuthConfig::with_rp_jwks_max_stale,
+            3_600,
+        ),
+        (
+            "delivered_code_ttl",
+            AuthConfig::with_delivered_code_ttl,
+            600,
+        ),
     ];
     for (item, set, max) in cases {
         let max = secs(max);
@@ -396,5 +415,290 @@ fn count_limit_errors_do_not_carry_the_value() {
         assert!(!format!("{large:?}").contains("123456789"));
         let small = rejection(&set(complete(), 0));
         assert_eq!(small.to_string(), format!("invalid {item}: too small"));
+    }
+}
+
+/// DGRT-21: `expires_in` は 600 秒以下の整数の秒。
+#[test]
+fn device_code_expires_in_is_bounded_whole_seconds() {
+    use ConfigErrorKind::{NotWholeSeconds, TooLong, TooShort};
+
+    for ok in [secs(1), secs(599), secs(600)] {
+        assert_accepted(&complete().with_device_code_expires_in(ok));
+    }
+    for (value, kind) in [
+        (secs(601), TooLong),
+        (secs(600) + MS, TooLong),
+        (Duration::MAX, TooLong),
+        (Duration::ZERO, TooShort),
+        (secs(599) + MS, NotWholeSeconds),
+        (secs(1) + NS, NotWholeSeconds),
+    ] {
+        assert_rejected(
+            &complete().with_device_code_expires_in(value),
+            "device_code_expires_in",
+            kind,
+        );
+    }
+}
+
+/// DGRT-21: `interval` は 5 秒以上の整数の秒。上限は置かない。
+#[test]
+fn device_poll_interval_has_a_floor() {
+    use ConfigErrorKind::{NotRepresentable, NotWholeSeconds, TooShort};
+
+    for ok in [secs(5), secs(6), secs(3_600)] {
+        assert_accepted(&complete().with_device_poll_interval(ok));
+    }
+    for (value, kind) in [
+        (secs(4), TooShort),
+        (Duration::ZERO, TooShort),
+        (secs(5) + MS, NotWholeSeconds),
+        (Duration::MAX, NotRepresentable),
+    ] {
+        assert_rejected(
+            &complete().with_device_poll_interval(value),
+            "device_poll_interval",
+            kind,
+        );
+    }
+}
+
+/// client assertion の寿命の上限の設定値（`OCL-25`）は、0・1 時間以上・表せない値を拒否する。
+/// 境界の両側は `capped_items_accept_the_largest_and_reject_the_smallest_beyond` で見る。
+#[test]
+fn client_assertion_lifetime_is_shorter_than_one_hour() {
+    use ConfigErrorKind::{NotRepresentable, TooLong, TooShort};
+
+    for long in [secs(3_600) + NS, DAY * 3_650] {
+        assert_rejected(
+            &complete().with_client_assertion_max_lifetime(long),
+            "client_assertion_max_lifetime",
+            TooLong,
+        );
+    }
+    assert_rejected(
+        &complete().with_client_assertion_max_lifetime(Duration::ZERO),
+        "client_assertion_max_lifetime",
+        TooShort,
+    );
+    assert_rejected(
+        &complete().with_client_assertion_max_lifetime(Duration::MAX),
+        "client_assertion_max_lifetime",
+        NotRepresentable,
+    );
+}
+
+/// 上限を足した 3 欄の、受ける最大の値と拒否する最小の値（`OCL-25`・`PLG-4`・`CLM-20`・`PLG-10`）。
+/// 誤りは項目名と種類だけで、値を出さない（`HOST-17`・`SECR-23`）。
+#[test]
+fn capped_items_accept_the_largest_and_reject_the_smallest_beyond() {
+    // (欄, 設定の口, 受ける最大, 拒否する最小)
+    let cases: [(&str, TimeSetter, Duration, Duration); 3] = [
+        (
+            "client_assertion_max_lifetime",
+            AuthConfig::with_client_assertion_max_lifetime,
+            secs(3_600) - NS,
+            secs(3_600),
+        ),
+        (
+            "external_login_flow_ttl",
+            AuthConfig::with_external_login_flow_ttl,
+            secs(900),
+            secs(900) + NS,
+        ),
+        (
+            "rp_iat_future_tolerance",
+            AuthConfig::with_rp_iat_future_tolerance,
+            secs(300),
+            secs(300) + NS,
+        ),
+    ];
+    for (item, set, largest, smallest) in cases {
+        assert_accepted(&set(complete(), largest));
+        let error = rejection(&set(complete(), smallest));
+        assert_eq!(
+            (error.item(), error.kind()),
+            (item, ConfigErrorKind::TooLong)
+        );
+        assert_eq!(error.to_string(), format!("invalid {item}: too long"));
+        let error = rejection(&set(complete(), secs(123_456_789)));
+        assert!(!format!("{error} {error:?}").contains("123456789"));
+    }
+}
+
+/// AMTH-19: 既定 ≤ 最大 ≤ 366 日。
+#[test]
+fn api_key_lifetimes_are_bounded() {
+    use ConfigErrorKind::{TooLong, TooShort};
+
+    let max = DAY * 366;
+    assert_accepted(&complete().with_api_key_max_lifetime(max));
+    assert_accepted(&complete().with_api_key_default_lifetime(max));
+    assert_accepted(
+        &complete()
+            .with_api_key_default_lifetime(DAY)
+            .with_api_key_max_lifetime(DAY),
+    );
+    for (config, item, kind) in [
+        (
+            complete().with_api_key_max_lifetime(max + NS),
+            "api_key_max_lifetime",
+            TooLong,
+        ),
+        (
+            complete().with_api_key_max_lifetime(DAY),
+            "api_key_default_lifetime",
+            TooLong,
+        ),
+        (
+            complete().with_api_key_default_lifetime(Duration::ZERO),
+            "api_key_default_lifetime",
+            TooShort,
+        ),
+        (
+            complete().with_api_key_max_lifetime(Duration::ZERO),
+            "api_key_max_lifetime",
+            TooShort,
+        ),
+    ] {
+        assert_rejected(&config, item, kind);
+    }
+}
+
+/// HOST-17・SECR-23: 保持期間・コード・assertion・JWKS・device flow・API Key の欄の誤りは設定の値を出さない。
+#[test]
+fn later_item_errors_do_not_carry_the_value() {
+    let error = rejection(&complete().with_auth_code_ttl(secs(123_456_789)));
+    assert_eq!(error.to_string(), "invalid auth_code_ttl: too long");
+    assert!(!format!("{error:?}").contains("123456789"));
+}
+
+/// HOST-18: `AuthConfig` の全ての欄に、項目名で拒否される設定がある。欄を足して表を足さなければ失敗する。
+#[test]
+fn every_field_has_a_rejected_setting() {
+    let source = include_str!("../src/auth_config.rs");
+    let body = source
+        .split_once("pub struct AuthConfig {\n")
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .map(|(body, _)| body)
+        .expect("struct AuthConfig");
+    let mut fields: Vec<&str> = body
+        .lines()
+        .filter_map(|l| l.trim().split_once(':').map(|(name, _)| name))
+        .collect();
+    assert!(!fields.is_empty());
+
+    let zero = Duration::ZERO;
+    let c = complete;
+    let rejected: Vec<(&str, AuthConfig)> = vec![
+        ("notice_retry_cutoff", c().with_notice_retry_cutoff(zero)),
+        (
+            "change_feed_retention",
+            c().with_change_feed_retention(zero),
+        ),
+        ("max_partition", c().with_max_partition(zero)),
+        (
+            "first_passkey_grant_ttl",
+            c().with_first_passkey_grant_ttl(zero),
+        ),
+        (
+            "status_probe_interval",
+            c().with_status_probe_interval(zero),
+        ),
+        (
+            "status_snapshot_max_age",
+            c().with_status_snapshot_max_age(zero),
+        ),
+        (
+            "external_login_flow_ttl",
+            c().with_external_login_flow_ttl(zero),
+        ),
+        ("outbox_lease", c().with_outbox_lease(zero)),
+        ("delivered_code_length", c().with_delivered_code_length(0)),
+        (
+            "delivered_code_alphabet",
+            c().with_delivered_code_alphabet(""),
+        ),
+        (
+            "logout_token_lifetime",
+            c().with_logout_token_lifetime(zero),
+        ),
+        (
+            "logout_receiver_clock_skew",
+            c().with_logout_receiver_clock_skew(zero),
+        ),
+        (
+            "session_absolute_lifetime",
+            c().with_session_absolute_lifetime(zero),
+        ),
+        ("session_idle_timeout", c().with_session_idle_timeout(zero)),
+        (
+            "session_touch_interval",
+            c().with_session_touch_interval(zero),
+        ),
+        ("reauth_window", c().with_reauth_window(zero)),
+        ("passkey_state_ttl", c().with_passkey_state_ttl(zero)),
+        ("pending_authz_ttl", c().with_pending_authz_ttl(zero)),
+        ("clock_skew", c().with_clock_skew(zero)),
+        (
+            "rp_iat_future_tolerance",
+            c().with_rp_iat_future_tolerance(zero),
+        ),
+        ("pending_authz_capacity", c().with_pending_authz_capacity(0)),
+        (
+            "authz_requests_per_source",
+            c().with_authz_requests_per_source(0),
+        ),
+        (
+            "delivered_code_max_failures",
+            c().with_delivered_code_max_failures(0),
+        ),
+        (
+            "session_country_retention",
+            c().with_session_country_retention(zero),
+        ),
+        ("auth_code_ttl", c().with_auth_code_ttl(zero)),
+        (
+            "client_assertion_max_lifetime",
+            c().with_client_assertion_max_lifetime(zero),
+        ),
+        ("rp_jwks_max_stale", c().with_rp_jwks_max_stale(zero)),
+        ("delivered_code_ttl", c().with_delivered_code_ttl(zero)),
+        (
+            "device_code_expires_in",
+            c().with_device_code_expires_in(zero),
+        ),
+        ("device_poll_interval", c().with_device_poll_interval(zero)),
+        (
+            "api_key_default_lifetime",
+            c().with_api_key_default_lifetime(zero),
+        ),
+        ("api_key_max_lifetime", c().with_api_key_max_lifetime(zero)),
+    ];
+    let mut listed: Vec<&str> = rejected.iter().map(|(name, _)| *name).collect();
+    fields.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(fields, listed);
+    // 上限を足した欄は、超える側も項目名で拒否される。
+    let too_long = [
+        (
+            "client_assertion_max_lifetime",
+            c().with_client_assertion_max_lifetime(secs(3_600)),
+        ),
+        (
+            "external_login_flow_ttl",
+            c().with_external_login_flow_ttl(secs(901)),
+        ),
+        (
+            "rp_iat_future_tolerance",
+            c().with_rp_iat_future_tolerance(secs(301)),
+        ),
+    ];
+    for (item, config) in &rejected {
+        assert_eq!(rejection(config).item(), *item);
+    }
+    for (item, config) in &too_long {
+        assert_rejected(config, item, ConfigErrorKind::TooLong);
     }
 }

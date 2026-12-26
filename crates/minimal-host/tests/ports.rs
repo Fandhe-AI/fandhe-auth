@@ -1,9 +1,11 @@
 //! 渡したポートで本体の公開の判定が動くことの試験（`LIB-5`・`LIB-7`。〔仮想〕で、確定に数えない）。
 
 mod common;
+mod host_config;
 
 use std::future::Future;
 use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
@@ -40,7 +42,8 @@ fn run<T>(f: impl Future<Output = T>) -> T {
 }
 
 fn host(now_ms: i64, seed: u64, authz: Result<Decision, AuthorizeError>) -> MinimalHost {
-    MinimalHost::new(common::ports(now_ms, seed, authz))
+    MinimalHost::new(&host_config::config(), common::ports(now_ms, seed, authz))
+        .expect("test config is valid")
 }
 
 fn admin_allowed(host: &MinimalHost) -> bool {
@@ -55,19 +58,29 @@ fn admin_allowed(host: &MinimalHost) -> bool {
     .is_ok()
 }
 
-/// 前段が常に許可する試験用の口（`HOST-26`）。前段の試行の制限そのものではない。
-struct AllowGate;
+/// 要求ごとに作り、`admit` 1 回だけ許可する試験用の口（`HOST-26`）。前段の試行の制限そのものではない。
+#[derive(Default)]
+struct AllowOnce(AtomicBool);
 
-impl AttemptGate for AllowGate {
+impl AttemptGate for AllowOnce {
     async fn admit(&self, _: AttemptKind, _: Option<&PrincipalId>) -> AttemptDecision {
-        AttemptDecision::Allow
+        if self.0.swap(true, Ordering::SeqCst) {
+            AttemptDecision::Deny
+        } else {
+            AttemptDecision::Allow
+        }
     }
 }
 
 fn invite_starts(host: &MinimalHost) -> bool {
     let format = InviteValueFormat::new(1, 64).unwrap();
     let presented = SecretString::new(format!("v{}", 6 * 7));
-    let checked = run(check_invite_value(&AllowGate, Some(&presented), &format)).unwrap();
+    let checked = run(check_invite_value(
+        &AllowOnce::default(),
+        Some(&presented),
+        &format,
+    ))
+    .unwrap();
     let record = InviteRecord::Found(InviteRecordView::new(EXPIRES_AT_MS, InviteUseState::Unused));
     decide_invite_start(checked, &record, host.ports().clock().now_ms()).is_ok()
 }

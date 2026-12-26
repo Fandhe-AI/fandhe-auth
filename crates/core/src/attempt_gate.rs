@@ -10,26 +10,48 @@
 //!
 //! # 使い方（組込み先向け）
 //!
-//! 接続元などの要求ごとの情報は引数に無いので、要求ごとに作る実装に持たせる。
+//! 接続元などの要求ごとの情報は引数に無いので、要求ごとに作る実装に持たせる。前段の答えを実装に持たせるのは、
+//! 拒否の応答（429）を見分けるためだけで、持った答えで次の `admit` を許可しない。下の例は、この形の実装が
+//! 1 回しか許可しないことを示す（案。再試行は新しい要求として作り直し、前段が改めて数える）。
 //!
 //! ```
 //! use core::future::Future;
 //! use core::pin::pin;
+//! use core::sync::atomic::{AtomicBool, Ordering};
 //! use core::task::{Context, Poll, Waker};
 //! use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 //! use fandhe_auth_core::db_contract::PrincipalId;
 //!
-//! /// 前段の答えを要求ごとに持つ実装。
+//! /// 要求ごとに作り、`admit` 1 回で使い切る実装。
 //! struct PerRequest {
-//!     upstream_admitted: Option<bool>,
+//!     /// 前段の代わり。実物は `admit` の中で前段に問い、前段がその 1 回を数える。
+//!     upstream_allows: bool,
+//!     asked: AtomicBool,
+//!     /// 429 の応答を見分けるためだけに持つ。許可の判定には読まない。
+//!     limited: AtomicBool,
+//! }
+//!
+//! impl PerRequest {
+//!     fn new(upstream_allows: bool) -> Self {
+//!         Self {
+//!             upstream_allows,
+//!             asked: AtomicBool::new(false),
+//!             limited: AtomicBool::new(false),
+//!         }
+//!     }
 //! }
 //!
 //! impl AttemptGate for PerRequest {
 //!     async fn admit(&self, kind: AttemptKind, _: Option<&PrincipalId>) -> AttemptDecision {
-//!         match (kind, self.upstream_admitted) {
-//!             (AttemptKind::RecoveryCode, Some(true)) => AttemptDecision::Allow,
-//!             // 答えが無い・扱いを決めていない種類は拒否する。
-//!             _ => AttemptDecision::Deny,
+//!         // 扱いを決めていない種類は拒否する。2 回目以降の呼び出しも拒否する。
+//!         if kind != AttemptKind::RecoveryCode || self.asked.swap(true, Ordering::SeqCst) {
+//!             return AttemptDecision::Deny;
+//!         }
+//!         if self.upstream_allows {
+//!             AttemptDecision::Allow
+//!         } else {
+//!             self.limited.store(true, Ordering::SeqCst);
+//!             AttemptDecision::Deny
 //!         }
 //!     }
 //! }
@@ -46,10 +68,13 @@
 //!     }
 //! }
 //!
-//! let gate = PerRequest { upstream_admitted: Some(true) };
+//! let gate = PerRequest::new(true);
 //! assert_eq!(run(ask(&gate)), AttemptDecision::Allow);
-//! let gate = PerRequest { upstream_admitted: None };
 //! assert_eq!(run(ask(&gate)), AttemptDecision::Deny);
+//! assert!(!gate.limited.load(Ordering::SeqCst));
+//! let gate = PerRequest::new(false);
+//! assert_eq!(run(ask(&gate)), AttemptDecision::Deny);
+//! assert!(gate.limited.load(Ordering::SeqCst));
 //! ```
 //!
 //! # 型で閉じる道
@@ -156,6 +181,17 @@ pub enum AttemptDecision {
 /// 実装側の義務:
 /// - 判定できないとき（接続不可・時間切れ・内部の誤り）と、扱いを決めていない種類は [`AttemptDecision::Deny`] を返す。
 /// - 期限を自分で持つ。本体は期限を持たず、返らない future では検証に進まない。
+/// - 複数のインスタンス・プロセスからの並列の要求でも、上限を超えて検証へ進む試行を許可しない（`THRT-2`・`AUDB-27`）。判定と計数は 1 つの不可分の操作で行い、
+///   計数を読んでから書く形にしない。
+/// - （案。人の確認待ち）[`AttemptDecision::Allow`] を返す前に数え終える。見て許可し、後で数える作りは、
+///   並列の要求が上限を超えて検証に届く。
+/// - （案。人の確認待ち）`admit` の future が途中で捨てられても、数えた分を戻さない。
+/// - （案。人の確認待ち）上の計数の 3 つは全ての [`AttemptKind`] に当てる（`THRT-2` は復旧コードの提出の行）。
+/// - 許可を他の要求・経路の検証に使わせない（`HOST-26` の使い回し 0 件）。本体は検証 1 回につき `admit` を 1 回呼び、
+///   許可を外へ返さない（`D-2026-12-24-3` の (3)(b)）。
+/// - （案。人の確認待ち）`admit` 1 回を 1 試行として数え、1 回の許可を 2 回目以降の `admit` に使わない。
+///   再試行も新しい 1 回として数える。
+/// - （案。人の確認待ち）前段の答えを実装に持たせるのは、拒否の応答（429。`THRT-25`）を見分けるためだけにする。
 /// - `Send + Sync` を満たす（HOST-25）。
 pub trait AttemptGate: Send + Sync {
     /// `kind` の試行を検証へ進めてよいかを問う。`principal` は本人が分かっているときだけ渡る。

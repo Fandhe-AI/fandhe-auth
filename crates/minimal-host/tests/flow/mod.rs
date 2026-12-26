@@ -4,6 +4,7 @@
 use std::fmt;
 use std::future::{Future, ready};
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::support::{FAR, NOW, pending, pending_key, plain, principal, run, secret};
 use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
@@ -76,14 +77,16 @@ impl Setup {
             || StubSecrets::new(vec![ConnectionId::new(CONNECTION).unwrap()]),
             StubSecrets::failing,
         );
-        let mut host = MinimalHost::new(HostPorts::new(
+        let ports = HostPorts::new(
             FixedClock::new(self.now_ms),
             rng,
             FixedHttp::new(self.http),
             secrets,
             MemorySink::new(Ok(())),
             FixedAuthorizer::new(self.authz),
-        ));
+        );
+        let mut host =
+            MinimalHost::new(&crate::host_config::config(), ports).expect("test config is valid");
         let id = PluginId::new(PLUGIN).unwrap();
         let issuer = AssertionIssuer::new("https://idp.example").unwrap();
         let subject = ExternalSubject::new("subject").unwrap();
@@ -171,18 +174,34 @@ fn screen_step(
     Ok((found, Screen::Home.access_rule().decide(state)))
 }
 
-/// 前段の固定の答えを返す試験用の口（`HOST-26`）。前段の試行の制限そのものではない。
-pub struct FixedGate(pub AttemptDecision);
+/// 要求ごとに作り、`admit` 1 回だけ決めた答えを返す試験用の口（`HOST-26`）。2 回目以降は拒否する。
+/// 前段の試行の制限そのものではない（実物は `admit` の中で前段に問い、前段がその 1 回を数える）。
+pub struct OnceGate {
+    answer: AttemptDecision,
+    asked: AtomicBool,
+}
 
-impl AttemptGate for FixedGate {
+impl OnceGate {
+    pub fn new(answer: AttemptDecision) -> Self {
+        Self {
+            answer,
+            asked: AtomicBool::new(false),
+        }
+    }
+}
+
+impl AttemptGate for OnceGate {
     async fn admit(&self, _: AttemptKind, _: Option<&PrincipalId>) -> AttemptDecision {
-        self.0
+        if self.asked.swap(true, Ordering::SeqCst) {
+            return AttemptDecision::Deny;
+        }
+        self.answer
     }
 }
 
 /// 前段が許可する [`flow_with_gate`]。
 pub fn flow(host: &MinimalHost, invite_expires_at_ms: i64) -> Result<Trace, Stop> {
-    let gate = FixedGate(AttemptDecision::Allow);
+    let gate = OnceGate::new(AttemptDecision::Allow);
     flow_with_gate(host, &gate, invite_expires_at_ms)
 }
 
@@ -191,7 +210,7 @@ pub fn flow(host: &MinimalHost, invite_expires_at_ms: i64) -> Result<Trace, Stop
 /// `invite_expires_at_ms` は招待の照会の結果の代わりに試験が渡す期限。
 pub fn flow_with_gate(
     host: &MinimalHost,
-    gate: &FixedGate,
+    gate: &OnceGate,
     invite_expires_at_ms: i64,
 ) -> Result<Trace, Stop> {
     let host = host.accept().map_err(Stop::Accept)?;

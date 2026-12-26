@@ -25,6 +25,7 @@ pub(super) enum NoticeTarget {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(super) struct NoticeRow {
     pub(super) entry_id: OutboxEntryId,
     pub(super) jti: OutboxJti,

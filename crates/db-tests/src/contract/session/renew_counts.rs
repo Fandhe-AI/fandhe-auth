@@ -133,7 +133,9 @@ async fn auth_time<S: SessionStore>(
     now_ms: i64,
 ) -> Result<i64, String> {
     match store.session_authentication(id, now_ms).await {
-        Ok(Some(a)) => Ok(a.auth_time_ms()),
+        Ok(Some(a)) => a
+            .auth_time_ms()
+            .ok_or_else(|| format!("{stage}: auth_time absent")),
         _ => Err(format!("{stage}: authentication unreadable")),
     }
 }

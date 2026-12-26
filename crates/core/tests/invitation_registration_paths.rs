@@ -389,8 +389,13 @@ fn signatures_are_pinned() {
         i64,
     ) -> Result<InviteStartAccepted, InviteInvalid> = decide_invite_start;
     let format = InviteValueFormat::new(16, 64).unwrap();
-    let gate = FixedGate(AttemptDecision::Deny);
-    assert!(run(pinned_check(&gate, None, &format)).is_err());
+    let v = value(0);
+    // 陽性対照: 同じ値と書式は、許可の口では通る。
+    let allow = FixedGate(AttemptDecision::Allow);
+    assert!(run(pinned_check(&allow, Some(&v), &format)).is_ok());
+    // 書式の通る値でも拒否になるので、拒否の理由は口である。
+    let deny = FixedGate(AttemptDecision::Deny);
+    assert!(run(pinned_check(&deny, Some(&v), &format)).is_err());
 }
 
 // ---- 〔モック〕: 本人・credential の作成の口の模擬（受け入れ条件 2） ----

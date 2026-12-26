@@ -38,6 +38,7 @@
 //! インスタンスと DB の時計の差の記録は `clock_offset` に置く。閾値の判定と組込み先へ知らせる口はその子 module（名前・置き場は仮称で人の確認待ち。crate 内。`AVLB-31`・TASK-554 1/6〜3/6）。
 //! 登録済みの本人に最初の登録のモードを使わせない規則は `first_enrollment` に置く（仮称・crate 内・人の確認待ち。TASK-758 4/6。結線は TASK-782）。
 //! 本人トークンの 9 クレームの型は `access_claims` に置く（仮称・crate 内・人の確認待ち。TASK-327 1/8）。
+//! 重要な操作の再認証の鮮度の共通の関門は `reauth_gate` に置く（仮称・crate 内・人の確認待ち。`SESS-38`。TASK-236 2/8）。
 //! 自社 API Key／PAT の値の形式（接頭辞・乱数部・チェックサムの生成と解析。`AMTH-15`）と、平文を発行の戻り値で 1 回だけ返す形（`AMTH-16`）・保存用の鍵なし SHA-256 のハッシュ（`AMTH-17`）・保存の契約（`AUDB-77`）・ハッシュで引く定数時間の照合（`AMTH-17`・`AMTH-18`）・拒否の外向きの 1 種類化（`AMTH-18`）は `api_key` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-766）。発行時の期限の既定と上限の検査（`AMTH-19`）もここに置く（TASK-767 1/8）。
 //! メール・SMS で届けるコードの生成部は `delivered_code` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-764 1/10）。
 //! 認証 Cookie の属性を組み立てる部品は `session_cookie` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-1`・TASK-214 1/8）。Cookie の読み取りと同名重複の拒否も同じ module（`SESS-4`。TASK-214 3/8）。
@@ -257,6 +258,14 @@ mod provider_profile;
 pub(crate) mod purity_frame;
 #[cfg(test)]
 mod purity_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-236 steps"
+    )
+)]
+mod reauth_gate;
 pub mod recovery_input;
 pub mod recovery_notice;
 pub mod recovery_screen;
@@ -301,7 +310,7 @@ mod session_list_display;
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; callers land in later TASK-230 steps"
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
     )
 )]
 mod session_logout;

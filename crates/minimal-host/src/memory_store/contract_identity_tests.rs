@@ -1,0 +1,344 @@
+//! 本人・認証手段・登録状態・連結の契約テスト（`AUDB-8`・`AUDB-45`・`AUDB-49`・`AUDB-74`）。
+
+use std::cell::RefCell;
+
+use fandhe_auth_core::db_contract::{
+    ChangeKind, Contact, CredentialEnrollment, CredentialId, CredentialStore, ExternalIdentityLink,
+    ExternalIdentityUnlink, PrincipalHandle, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
+    Rejection, RoleAssignment, StoreError,
+};
+use fandhe_auth_core::external_assertion::ConnectionId;
+use fandhe_auth_db_tests::contract::credential::lifecycle::{self, WatchWindow};
+use fandhe_auth_db_tests::contract::credential::{self, counter_race};
+use fandhe_auth_db_tests::contract::identity_link::boundary::{
+    self, IdentityLinkInjection, IdentityLinkRecordCounts,
+};
+use fandhe_auth_db_tests::contract::identity_link::{self, summary, unlink};
+use fandhe_auth_db_tests::contract::{enrollment, principal};
+
+use super::contract_tests::{block_on, run_table};
+use super::credential::{CredentialRow, add_credential};
+use super::identity::LinkInjection;
+use super::redemption::PrincipalRow;
+use super::{MemoryStore, State};
+
+/// 登録済みで認証手段を 1 件持つ本人を置く（試験の準備専用）。
+pub(super) fn seed_enrolled(
+    state: &mut State,
+    principal: &PrincipalId,
+    credential: &CredentialId,
+) -> Result<(), StoreError> {
+    state
+        .principals
+        .insert(principal.clone(), PrincipalRow::default());
+    add_credential(state, principal, credential)
+}
+
+impl principal::PrincipalSeed for MemoryStore {
+    async fn seed_principal(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            s.principals
+                .insert(principal.clone(), PrincipalRow::default());
+            Ok(())
+        })
+    }
+}
+
+impl principal::PrincipalContactProbe for MemoryStore {
+    async fn count_contact_holders(
+        &self,
+        contact: &Contact,
+        principals: &[PrincipalId],
+    ) -> Result<usize, StoreError> {
+        let state = self.lock()?;
+        Ok(principals
+            .iter()
+            .filter_map(|p| state.principals.get(p))
+            .filter(|row| row.contact.as_ref() == Some(contact))
+            .count())
+    }
+}
+
+impl enrollment::EnrollmentSeed for MemoryStore {
+    async fn seed_not_enrolled(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            if s.enrollments.contains_key(principal) {
+                return Err(StoreError::Unknown);
+            }
+            s.principals
+                .insert(principal.clone(), PrincipalRow::default());
+            s.enrollments
+                .insert(principal.clone(), CredentialEnrollment::NotEnrolled);
+            Ok(())
+        })
+    }
+}
+
+impl lifecycle::CredentialLifecycleSeed for MemoryStore {
+    async fn seed_principal_handle(
+        &self,
+        handle: &PrincipalHandle,
+        principal: &PrincipalId,
+    ) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            s.handles.push((handle.clone(), principal.clone()));
+            Ok(())
+        })
+    }
+}
+
+thread_local! {
+    /// 監視を始めた時点の状態。ケースは 1 スレッドで順に流れる。
+    static WATCH: RefCell<Option<(WatchWindow, State)>> = const { RefCell::new(None) };
+}
+
+/// 窓の持ち物でない表のうち、変わったものの数。
+///
+/// ケースが中身を入れない表は「空でない」を書き込みと数える（空の表は書き換えられない）。
+fn outside(window: WatchWindow, before: &State, now: &State) -> u64 {
+    let State {
+        connections,
+        webauthn,
+        devices,
+        pending,
+        recovery,
+        sessions,
+        agents,
+        auth_codes,
+        invitations,
+        principals,
+        enrollments,
+        credentials,
+        handles,
+        links,
+        inactive_principals,
+        pairwise,
+        attempts,
+        reinvitations,
+        issuance_requests,
+        issued_clients,
+        signing_keys,
+        lineages,
+        refreshes,
+        notices,
+        notice_seq,
+        changes,
+    } = now;
+    let untouched = [
+        connections.is_empty(),
+        devices.is_empty(),
+        pending.is_empty(),
+        recovery.is_empty(),
+        sessions.is_empty(),
+        agents.is_empty(),
+        auth_codes.is_empty(),
+        invitations.is_empty(),
+        principals.is_empty(),
+        links.is_empty(),
+        inactive_principals.is_empty(),
+        pairwise.is_empty(),
+        attempts.is_empty(),
+        reinvitations.is_empty(),
+        issuance_requests.is_empty(),
+        issued_clients.is_empty(),
+        signing_keys.is_empty(),
+        lineages.is_empty(),
+        refreshes.is_empty(),
+        *handles == before.handles,
+    ];
+    let credential_write = window == WatchWindow::CredentialWrite;
+    let revocation = window == WatchWindow::Revocation;
+    let state_write = window == WatchWindow::StateWrite;
+    let consumed = |s: &std::collections::HashMap<_, super::webauthn::WebauthnRow>| {
+        let mut v: Vec<(Vec<u8>, bool)> = s
+            .iter()
+            .map(
+                |(id, row): (&fandhe_auth_core::db_contract::WebauthnStateId, _)| {
+                    (id.as_bytes().to_vec(), row.consumed)
+                },
+            )
+            .collect();
+        v.sort();
+        v
+    };
+    let owned = [
+        state_write || consumed(webauthn) == consumed(&before.webauthn),
+        credential_write || revocation || *credentials == before.credentials,
+        credential_write || *enrollments == before.enrollments,
+        revocation || (*notices == before.notices && *notice_seq == before.notice_seq),
+        revocation || *changes == before.changes,
+    ];
+    let changed = untouched.iter().chain(&owned).filter(|same| !**same);
+    u64::try_from(changed.count()).unwrap_or(u64::MAX)
+}
+
+impl lifecycle::CredentialLifecycleWriteWatch for MemoryStore {
+    async fn begin_write_watch(&self, window: WatchWindow) -> Result<(), StoreError> {
+        let snapshot = self.lock()?.clone();
+        WATCH.set(Some((window, snapshot)));
+        Ok(())
+    }
+
+    async fn writes_outside_contract(&self) -> Result<u64, StoreError> {
+        let state = self.lock()?;
+        WATCH.with_borrow(|w| {
+            let (window, before) = w.as_ref().ok_or(StoreError::Unknown)?;
+            Ok(outside(*window, before, &state))
+        })
+    }
+}
+
+impl boundary::IdentityLinkInterrupted for MemoryStore {
+    async fn link_interrupted(
+        &self,
+        link: Recorded<ExternalIdentityLink>,
+        at: IdentityLinkInjection,
+    ) -> Result<(), StoreError> {
+        let at = match at {
+            IdentityLinkInjection::AfterLinkChange => LinkInjection::AfterLink,
+            IdentityLinkInjection::AfterRecord => LinkInjection::AfterRecord,
+            IdentityLinkInjection::BeforeCommit => LinkInjection::BeforeCommit,
+        };
+        self.add_link(link, Some(at)).map(|_| ())
+    }
+
+    /// 解除は実装していない。流す表（連結の境界）は呼ばない。
+    async fn unlink_interrupted(
+        &self,
+        _: Recorded<ExternalIdentityUnlink>,
+        _: IdentityLinkInjection,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+}
+
+/// 流すのは無効な本人の 1 件だけなので、解除の判定材料は入れずに失敗を返す。
+impl unlink::IdentityLinkConditionSeed for MemoryStore {
+    async fn seed_passkey(&self, _: &PrincipalId) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn mark_connection_active(&self, _: &ConnectionId) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn mark_connection_inactive(&self, _: &ConnectionId) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
+    async fn mark_principal_inactive(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            s.inactive_principals.insert(principal.clone());
+            Ok(())
+        })
+    }
+}
+
+impl boundary::IdentityLinkReadBack for MemoryStore {
+    async fn link_record_counts(&self) -> Result<IdentityLinkRecordCounts, StoreError> {
+        let state = self.lock()?;
+        let count = |kind| state.changes.iter().filter(|c| c.kind == kind).count();
+        Ok(IdentityLinkRecordCounts {
+            link: count(ChangeKind::Link),
+            unlink: count(ChangeKind::Unlink),
+        })
+    }
+}
+
+#[test]
+fn audb_49_principal_contact() {
+    run_table(principal::cases());
+}
+
+#[test]
+fn audb_8_credential_registration() {
+    run_table(credential::cases());
+}
+
+#[test]
+fn audb_45_counter_race() {
+    run_table(counter_race::counter_race_cases());
+}
+
+#[test]
+fn audb_45_credential_lifecycle() {
+    run_table(lifecycle::lifecycle_cases());
+}
+
+#[test]
+fn idlk_21_enrollment() {
+    run_table(enrollment::cases());
+}
+
+#[test]
+fn audb_74_identity_link() {
+    run_table(identity_link::cases());
+    run_table(summary::summary_cases());
+    run_table(boundary::boundary_cases());
+}
+
+// AUDB-74・IDLK-20: 解除の表のうち、無効な本人への連結の 1 件だけを流す（解除は未実装）。
+#[test]
+fn audb_74_link_inactive_principal_rejected() {
+    let mut table = unlink::unlink_cases::<MemoryStore>();
+    table.retain(|c| c.id == "AUDB-74/link-inactive-principal-rejected");
+    assert_eq!(table.len(), 1);
+    run_table(table);
+}
+
+fn pid(n: u8) -> PrincipalId {
+    PrincipalId::new(vec![n]).unwrap()
+}
+
+// AUDB-49: role は 1 度だけ。本人が無ければ行を作らない。
+#[test]
+fn audb_49_role_is_stored_once_for_an_existing_principal() {
+    let store = MemoryStore::new();
+    let assign = |who: u8, role| {
+        let change = RoleAssignment::new(pid(who), role, 1);
+        block_on(store.assign_principal_role(Recorded::new(change, ChangeKind::Issuance)))
+    };
+    let rejected = |kind| Err(StoreError::Rejected(kind));
+    assert_eq!(
+        assign(1, PrincipalRole::Member),
+        rejected(Rejection::AlreadyConsumed)
+    );
+    assert!(store.lock().unwrap().principals.is_empty());
+    block_on(principal::PrincipalSeed::seed_principal(&store, &pid(1))).unwrap();
+    assert_eq!(assign(1, PrincipalRole::Member), Ok(()));
+    assert_eq!(
+        assign(1, PrincipalRole::Administrator),
+        rejected(Rejection::AlreadyRegistered)
+    );
+    let state = store.lock().unwrap();
+    assert_eq!(state.principals[&pid(1)].role, Some(PrincipalRole::Member));
+    assert_eq!(state.changes.len(), 1);
+}
+
+// PKEY-31・THRT-25: 0 と 0 は成功、後退は拒否。重なるハンドルはどの本人も返さない。
+#[test]
+fn pkey_31_zero_counter_and_ambiguous_handle() {
+    let store = MemoryStore::new();
+    let id = CredentialId::new(vec![1]).unwrap();
+    store
+        .atomically(|s| {
+            let handle = PrincipalHandle::new("h").unwrap();
+            s.handles.push((handle.clone(), pid(1)));
+            s.handles.push((handle, pid(2)));
+            seed_enrolled(s, &pid(1), &id)
+        })
+        .unwrap();
+    let advance = |to| block_on(store.update_sign_count(&pid(1), &id, to));
+    assert_eq!(advance(0), Ok(()));
+    assert_eq!(advance(2), Ok(()));
+    assert_eq!(advance(0), Err(StoreError::Rejected(Rejection::Reused)));
+    let handle = PrincipalHandle::new("h").unwrap();
+    assert_eq!(block_on(store.find_principal_by_handle(&handle)), Ok(None));
+    let count = |s: &State| {
+        s.credentials
+            .iter()
+            .map(|c: &CredentialRow| c.sign_count)
+            .sum::<u32>()
+    };
+    assert_eq!(count(&store.lock().unwrap()), 2);
+}

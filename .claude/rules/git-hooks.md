@@ -123,6 +123,7 @@ description: >
         （→ 2026-12-23（#5341）: part 36 を足した。`check-sign-deps.sh` を使い捨ての workspace で流し、HTTP の枠組みへの依存を足すと 1・検査不能は 2 になる対照と、`lint.sh` の結線の試験を持つ（cargo が要る。結線の試験を除き、無ければ CI では失敗、ローカルでは SKIP）。part 12 の `lint.sh` の試験にも `check-sign-deps.sh` を足した。上の文は記録した時点のもので、書き換えない）
         （→ 2026-12-24（#5718）: part 38（`check-plugin-sdk.sh` の対照と `lint.sh` の結線の試験）を足し、part 12 の `lint.sh` の試験にもスタブを足した。cargo の扱いは part 36 と同じ）
         （→ 2026-12-25（#5338。TASK-791 3/4）: part 39 を足した。`check-principal-exits.sh` を使い捨ての git の木で流す負の試験で、tomllib を持つ python3 が要る。無ければ CI では失敗、ローカルでは skip する）
+        （→ 2026-12-25（#5339。TASK-791 4/4）: part 39 に `check.sh` への結線の試験を足した。この試験は python3 が無くても流れる）
 5. 編集後に以下を実行し、summary の合計時間をユーザーへ報告する（1 秒以上なら構成を見直す）
 
 ```bash

@@ -325,6 +325,8 @@ PostgreSQL の 12 件は、今回の実行で各試験が合格した（試験�
 | `recovery_flow.rs` の `REVOKE_ALL_CREDENTIALS` | `credential_revocations` | `(credential_id)` | `PRIMARY KEY` | 合わない |
 | `revocation.rs` の `REVOKE_CREDENTIAL` | `credential_revocations` | `(credential_id)` | `PRIMARY KEY` | 合わない |
 
+2026-12-25 の追記（`TASK-616` 5/8・#867。上の表は記録した時点のもので、書き換えない）: 参照実装の `credential_revocations` は `PRIMARY KEY` をやめ、`credential_id` の hash の排他制約に変えた（長い ID の再適用のため。`AUDB-68`）。制約名は `credential_revocations_credential_id_excl` で、上の表の 2 つの文は `ON CONFLICT ON CONSTRAINT` でその名前を指定する。下の「自然キーの持ち方」の `credential_revocations` も同じ。走査は流し直していない。
+
 - 合わないのは書き方の規約で、一意性は各表の `PRIMARY KEY`・`UNIQUE` の宣言が持つ（下で流した `AUDB-8` の試験が見るのは `credentials` の `credential_id` だけ）。
 - 加算式の UPSERT は `adapter-pg` に無い。試験コードの対象なしの `ON CONFLICT DO NOTHING`（障害注入の準備）は範囲外。
 

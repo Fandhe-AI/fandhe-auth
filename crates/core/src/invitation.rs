@@ -72,6 +72,13 @@
 //! }
 //! ```
 //! ```compile_fail
+//! // HOST-26: `AttemptGate` を実装しない型は、口の位置に渡せない（陽性対照は上の「口を渡せば呼べる」）
+//! use fandhe_auth_core::invitation::{InviteValueFormat, check_invite_value};
+//! async fn start(format: &InviteValueFormat) {
+//!     let _ = check_invite_value(&(), None, format).await;
+//! }
+//! ```
+//! ```compile_fail
 //! // THRT-25: 内部の理由は crate の外に出ていない
 //! use fandhe_auth_core::invitation::InviteRejectReason;
 //! ```
@@ -332,7 +339,10 @@ pub(crate) fn decide_reason(
 /// 前段の口に問うてから、招待の値の形を検査する（`LIFE-4`・`HOST-26`）。照会の前に呼ぶ。
 ///
 /// `gate` は値の有無・書式を見る前に 1 回だけ呼ぶ。拒否も [`InviteInvalid`] で返り、戻り値では招待の無効と区別できない。
-/// 前段の拒否の応答（429 など。`THRT-25`）を分ける組込み先は、要求ごとに作る `gate` の実装に自分の答えを持たせて見分ける。
+///
+/// 組込み先の義務: 上限を超えたことによる拒否には、招待の無効の応答ではなく HTTP 429 `rate_limited` を返し、
+/// その応答は登録済みと未登録で同じにする（`THRT-25`）。見分けるには、要求ごとに作る `gate` の実装に前段の答えを持たせる。
+/// 持たせるのはこの 429 を見分けるためだけで、持った答えで次の `admit` を許可しない（案。[`AttemptGate`] の義務）。
 ///
 /// # Errors
 /// 理由を問わず [`InviteInvalid`] の 1 種類（`THRT-25`）。
@@ -350,6 +360,8 @@ pub async fn check_invite_value<G: AttemptGate + ?Sized>(
 ///
 /// 進むのは「見つかった・未使用・`now_ms < expires_at_ms`」だけ。`now_ms` は UTC のミリ秒（`AUDB-16`）で、
 /// 呼び出し元が渡す（`DPOL-3`）。
+///
+/// `checked` の印は値・要求に結び付かないので、`record` には、同じ要求の同じ値の照会結果だけを渡す。
 ///
 /// # Errors
 /// 理由を問わず [`InviteInvalid`] の 1 種類（`THRT-25`）。
@@ -387,6 +399,7 @@ impl fmt::Debug for InviteLookupFailed {
 /// 値のハッシュ化は実装側が `find` の中で行う（`DPOL-47`・`SECR-34`）。該当なしは `Ok(InviteRecord::NotFound)` で返し、
 /// `Err` は照会の失敗だけに使う。招待の状態で `Err` と `Ok` を使い分けると列挙の差になる（`THRT-25`）。
 // TODO(TASK-584): 契約 trait の置き場と同期／非同期（DPOL-38・TASK-4）を決め直す。
+// TODO(TASK-584): 公開するときに、2 段（`check_invite_value` と `decide_invite_start`）を 1 つの関数にまとめる。
 #[cfg_attr(
     not(test),
     expect(
@@ -537,7 +550,9 @@ mod tests {
 
     mod binding_mixup_tests;
     mod binding_tests;
+    mod finish_count_tests;
     mod finish_tests;
+    mod finish_verify_tests;
     mod handle_taken_tests;
     mod redeem_tests;
     mod uniform_display_tests;

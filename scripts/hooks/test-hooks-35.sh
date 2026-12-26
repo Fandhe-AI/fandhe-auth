@@ -22,7 +22,7 @@ make_check_tree() {
   local dir="$1" s
   mkdir -p "${dir}/scripts" "${dir}/dev" "${dir}/bin"
   cp "${HOOKS_DIR}/../check.sh" "${HOOKS_DIR}/../lib.sh" "${dir}/scripts/"
-  for s in check-crypto-primitives check-ci-complete check-secret-impl check-db-contract check-audit-ids check-db-writes check-test-paths check-core-calls check-storage-api check-sql-embed check-secret-expose check-set-cookie check-console-iso; do
+  for s in check-crypto-primitives check-ci-complete check-secret-impl check-db-contract check-audit-ids check-db-writes check-test-paths check-core-calls check-storage-api check-sql-embed check-secret-expose check-set-cookie check-console-iso check-principal-exits; do
     # shellcheck disable=SC2016 # スタブ内で展開させるため単引用符のままにする
     printf '#!/usr/bin/env bash\n[ "${STUB_TARGET:-}" = "%s" ] && exit "${STUB_RC:-0}"\nexit 0\n' "${s}" > "${dir}/scripts/${s}.sh"
   done

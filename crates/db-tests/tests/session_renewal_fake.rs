@@ -59,6 +59,8 @@ enum Mode {
     RejectedRenewWrites,
     /// 成否不明を返す。
     Unknown,
+    /// 無い `auth_time` を作成時刻で埋める。
+    FillsAbsentAuthTime,
 }
 
 #[derive(Clone)]
@@ -70,7 +72,7 @@ struct Row {
     stale: Option<[u8; 32]>,
     principal: Vec<u8>,
     created: i64,
-    auth: i64,
+    auth: Option<i64>,
     active: i64,
     expires: i64,
     revoked: Option<i64>,
@@ -162,7 +164,7 @@ impl Fake {
             if let Some(i) = target
                 && mode == Mode::RejectedRenewWrites
             {
-                rows[i].auth = at;
+                rows[i].auth = Some(at);
             }
             return Err(e);
         }
@@ -171,7 +173,7 @@ impl Fake {
             let who = rows[i].principal.clone();
             for (j, y) in rows.iter_mut().enumerate() {
                 if j != i && y.principal == who && y.revoked.is_none() {
-                    y.auth = y.auth.max(at);
+                    y.auth = y.auth.max(Some(at));
                 }
             }
         }
@@ -180,7 +182,7 @@ impl Fake {
             let mut copy = rows[i].clone();
             copy.marker = next_marker;
             copy.hash = new;
-            copy.auth = copy.auth.max(at);
+            copy.auth = copy.auth.max(Some(at));
             rows[i].revoked = Some(at);
             rows.push(copy);
             return Ok(());
@@ -188,9 +190,9 @@ impl Fake {
         let x = &mut rows[i];
         x.hash = new;
         x.auth = if mode == Mode::OverwritesAuthTime {
-            at
+            Some(at)
         } else {
-            x.auth.max(at)
+            x.auth.max(Some(at))
         };
         match mode {
             Mode::OldStillValid => x.stale = Some(old),
@@ -254,7 +256,10 @@ impl SessionStore for Fake {
             stale: None,
             principal: r.principal().as_bytes().to_vec(),
             created: r.created_at_ms(),
-            auth: r.auth_time_ms(),
+            auth: match self.mode {
+                Mode::FillsAbsentAuthTime => r.auth_time_ms().or(Some(r.created_at_ms())),
+                _ => r.auth_time_ms(),
+            },
             active: r.last_active_at_ms(),
             expires: r.expires_at_ms(),
             revoked: None,
@@ -326,7 +331,7 @@ impl SessionStore for Fake {
         let mut rows = self.rows.lock().unwrap();
         let out = find(&mut rows, change.id(), change.at_ms())
             .filter(|x| x.scope == Some(SessionScope::Standard))
-            .map(|x| x.auth = x.auth.max(change.at_ms()))
+            .map(|x| x.auth = x.auth.max(Some(change.at_ms())))
             .ok_or_else(expired);
         ready(out)
     }
@@ -380,7 +385,7 @@ fn run(mode: Mode) -> Report {
 
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &Report) -> Vec<usize> {
-    assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes
         .iter()
         .enumerate()
@@ -391,14 +396,14 @@ fn failed_at(r: &Report) -> Vec<usize> {
 
 const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::Correct, &[]),
-    (Mode::Noop, &[0, 1, 2, 3]),
-    (Mode::OldStillValid, &[0, 1]),
-    (Mode::RevokeAndCopy, &[0, 1, 2]),
-    (Mode::Recreate, &[0, 1, 2]),
-    (Mode::ChangesLineage, &[0, 1, 2]),
-    (Mode::ChangesCreated, &[0, 1, 2]),
-    (Mode::ChangesExpiry, &[0, 1, 2]),
-    (Mode::ChangesLastActive, &[0, 1, 2]),
+    (Mode::Noop, &[0, 1, 2, 3, 4]),
+    (Mode::OldStillValid, &[0, 1, 4]),
+    (Mode::RevokeAndCopy, &[0, 1, 2, 4]),
+    (Mode::Recreate, &[0, 1, 2, 4]),
+    (Mode::ChangesLineage, &[0, 1, 2, 4]),
+    (Mode::ChangesCreated, &[0, 1, 2, 4]),
+    (Mode::ChangesExpiry, &[0, 1, 2, 4]),
+    (Mode::ChangesLastActive, &[0, 1, 2, 4]),
     (Mode::ChangesScope, &[0]),
     (Mode::OverwritesAuthTime, &[1]),
     (Mode::UpdatesSiblings, &[0, 2]),
@@ -408,7 +413,8 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::AcceptsSameHash, &[3]),
     (Mode::IgnoresScope, &[2]),
     (Mode::RejectedRenewWrites, &[2, 3]),
-    (Mode::Unknown, &[0, 1, 2, 3]),
+    (Mode::Unknown, &[0, 1, 2, 3, 4]),
+    (Mode::FillsAbsentAuthTime, &[4]),
 ];
 
 #[test]

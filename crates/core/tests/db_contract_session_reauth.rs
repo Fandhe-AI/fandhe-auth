@@ -131,7 +131,7 @@ impl SessionStore for Model {
         let out = g
             .get(id.expose())
             .filter(|row| Self::live(row, now_ms))
-            .map(|row| SessionAuthentication::new(row.auth_time_ms, row.scope));
+            .map(|row| SessionAuthentication::new(Some(row.auth_time_ms), row.scope));
         std::future::ready(Ok(out))
     }
 
@@ -215,7 +215,7 @@ fn read(m: &Model, id: &SessionId, now: i64) -> Option<SessionAuthentication> {
 fn reauth_moves_only_auth_time_sess13_sess18() {
     let m = setup();
     assert_eq!(reauth(&m, sid(3), 500), Ok(()));
-    assert_eq!(read(&m, &sid(3), 600).unwrap().auth_time_ms(), 500);
+    assert_eq!(read(&m, &sid(3), 600).unwrap().auth_time_ms(), Some(500));
     let r = m.rows.lock().unwrap()["s3"];
     assert_eq!(
         (r.created_at_ms, r.expires_at_ms, r.last_active_at_ms),
@@ -228,7 +228,7 @@ fn reauth_never_moves_auth_time_backwards() {
     let m = setup();
     assert_eq!(reauth(&m, sid(3), 500), Ok(()));
     assert_eq!(reauth(&m, sid(3), 200), Ok(()));
-    assert_eq!(read(&m, &sid(3), 600).unwrap().auth_time_ms(), 500);
+    assert_eq!(read(&m, &sid(3), 600).unwrap().auth_time_ms(), Some(500));
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn reauth_rejects_the_recovery_scope_life29() {
         Err(StoreError::Rejected(Rejection::Expired))
     );
     let after = read(&m, &sid(1), 601).unwrap();
-    assert_eq!(after.auth_time_ms(), 10);
+    assert_eq!(after.auth_time_ms(), Some(10));
     assert_eq!(
         after.scope(),
         Some(SessionScope::RecoveryPasskeyRegistration)

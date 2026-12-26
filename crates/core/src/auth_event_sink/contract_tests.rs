@@ -16,7 +16,8 @@ use std::sync::Mutex;
 
 use super::fake::{ALL_FAILURES, FakeAuthEventSink, Injected};
 use super::{
-    ApiKeyEventDetail, AuthEvent, AuthEventSink, HaltEventDetail, SinkError, record_attempt,
+    AdminActionEventDetail, ApiKeyEventDetail, AuthEvent, AuthEventSink, HaltEventDetail,
+    SinkError, record_attempt,
 };
 use crate::db_contract::{ChangeKind, ChangeRecord, Recorded};
 use crate::uniform_failure::UniformFailure;
@@ -109,10 +110,11 @@ fn name(e: &AuthEvent) -> &'static str {
         AuthEvent::TotpRejected {} => "TotpRejected",
         AuthEvent::DeliveredCodeSendRequested {} => "DeliveredCodeSendRequested",
         AuthEvent::DeliveredCodeRejected {} => "DeliveredCodeRejected",
+        AuthEvent::AdminActionRejected { .. } => "AdminActionRejected",
     }
 }
 
-fn all_events() -> [AuthEvent; 17] {
+fn all_events() -> [AuthEvent; 18] {
     [
         AuthEvent::Rejected {},
         AuthEvent::CounterRegression {},
@@ -139,6 +141,9 @@ fn all_events() -> [AuthEvent; 17] {
         AuthEvent::ApiKeyAccepted {
             detail: ApiKeyEventDetail::sample(),
         },
+        AuthEvent::AdminActionRejected {
+            detail: AdminActionEventDetail::sample(),
+        },
     ]
 }
 
@@ -160,7 +165,7 @@ fn injections() -> Vec<Injected> {
 fn event_list_is_complete_and_distinct() {
     let all = all_events();
     let names: BTreeSet<_> = all.iter().map(name).collect();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 18);
     for e in &all {
         assert_eq!(format!("{e:?}"), name(e));
     }

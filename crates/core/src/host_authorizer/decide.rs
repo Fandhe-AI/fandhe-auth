@@ -47,10 +47,12 @@ pub struct AdminActionDenied {
 }
 
 impl AdminActionDenied {
-    // TODO(#7174): AuthEvent へ列挙子で渡す
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "AuthEvent の種別が入るまで読む箇所が無い")
+        expect(
+            dead_code,
+            reason = "本番の呼び出し箇所が入るまで到達しない（TASK-263）"
+        )
     )]
     pub(crate) fn reason(&self) -> AdminDenyReason {
         self.reason
