@@ -9,12 +9,15 @@
 
 ### Added
 
+- `fandhe-auth-client` に `refresh_coalesce::session_refresh`（`SessionRefresher`・`SessionTokenStore`・`RefreshRequestPort`・`RenewedTokens`・`StoredRefresh`・`SendMark`・`StoreRenewed`・`SessionRefreshError`・`RefreshRequestFailed`）を追加した（`TASK-325` 1/8・`OCL-56`・`AUDB-19`・`AUDB-20`）。セッションの key で呼ぶ更新の入口で、排他の中で送信前の印を置いて保存中の refresh を読み、Provider へ 1 回出し、保存してから排他を解放する。読み取りと保存は、記録が有効で世代が判断の時点と同じときだけ成り立つ条件つきの操作（結果は `StoredRefresh`・`StoreRenewed`）。排他の取得か読み取りの時点で世代が違えば Provider へ出さず `SharedRefresh::RenewedElsewhere` を返し（他の更新のほか失効・書き換えを含むので、読み直すときは失効の有無も確かめる）、更新の間に記録が失効・消去されたか書き換えられたときはアクセストークンを返さず `SessionRefreshError::Superseded` を返す。保存の口が失敗を返したら、排他の中で同じ条件の保存を 1 回だけやり直し、確かめられなければ `SessionRefreshError::StoreFailed`（保存できたかは不明）を返す。印が解けるのは、保存の成立、消費されていないと分かる失敗（`RefreshRequestFailed::NotConsumed`。Provider が refresh の消費より前に返し、経路が自動で送り直さないと確かめた失敗だけ。確かめていなければ `Unavailable`）の後の解放、失効・再ログインだけ。印がある間は Provider へ出さず `SessionRefreshError::Unresolved` を返すので、結果が分からない失敗（`Unavailable`）が実は回転していなくても再ログインになる。`Rejected` は提示した refresh が無効な場合（`invalid_grant`）だけ。失敗の後の記録の失効（`run` に渡した世代と一致するときだけ）と打ち切りは呼び出し側の義務。同じインスタンスで束ねた後続のうち、先頭と違う世代を渡したものには、先頭の結果の種類によらず `SharedRefresh::RenewedElsewhere` を返し、先頭のアクセストークンは渡さない。世代は `SessionRefresher::generation` で読む。口の実装は組込み先が持つ。名前は仮称で人の確認待ち。互換を保つ追加。
 - **破壊的変更**: `fandhe-auth-core` に、本人が自分の認証セッション 1 件を失効させる契約の形を追加した（`TASK-231` 5/8・`SESS-29`・`LIB-9`）。型 `db_contract::SessionHandle`・`db_contract::OwnSessionRevocation`・`db_contract::OwnSessionRevoked`、`SessionRecord::with_handle`・`handle`、`RevocationStore::revoke_own_session_with_notice`。名前は仮称で人の確認待ち。
   trait の新しい操作は既定の実装が未対応の誤りを返す。上書きしない保存先では個別失効が成立しない。
   破壊的とする理由は、既存の `insert_session`・`rotate_session_with_notice` の実装はコンパイルが通っても契約を満たさなくなり、行の定義に列 `handle` が増えるため。
   移行: 行に `handle` の列を足して `SessionRecord::handle` の値を保存し、一意にする。重複は `AlreadyRegistered` で拒否し、値の入れ替えでは変えない。個別失効を使うなら `revoke_own_session_with_notice` を上書きする。
   上書きする実装は、`current` が同じ本人の未失効・期限内・通常のスコープの行であることを失効と同じ原子的な操作の中で確かめ、満たさなければ何も書かず一様に拒否する。保存の形は、識別子を秘密値に含めるかが未決のため定めていない。
   PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は、`auth_sessions` に列 `handle_sha256`（識別子の SHA-256。NULL 可・一意）を足し、個別失効を実装した。表の定義は初期化の SQL だけで、列の無い既存の表には足さない。
+- **破壊的変更**: `fandhe-auth-db-tests` の `own_session_revocation_cases` にケース `SESS-29/mutual-revocation-ends-only-one` を追加した（`TASK-231` 6/8・`SESS-29`・`AUDB-2`・`LIB-12`）。同じ本人の 2 件が互いを指す失効を同時に出し、ちょうど 1 件だけが成立することを確かめる。表の件数は 6 件から 7 件になる。型・trait・署名は変えない。名前は仮称で人の確認待ち。
+  移行: この表を流す実装は、操作中のセッションの条件の確認と失効を 1 つの原子的な操作にする。負けた側は拒否（`Rejected`）か、何も反映しない `Retryable` を返す（`Unknown` と両方 `Retryable` は不合格。`Retryable` を許す扱いは暫定）。表を流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に表 `contract::session::own_session_revocation_cases`（6 件）を追加した（`TASK-231` 5/8・`SESS-29`・`LIB-12`）。識別子で指した失効、識別子の重複の拒否（値の回転で作る行を含む）、他の本人・未知・失効済みの一様の拒否、操作中のセッションの条件、値の入れ替えの前の操作中の扱いを確かめる。通知と記録の件数は見ない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。
   移行: この表を流す実装は、識別子を保存し、`revoke_own_session_with_notice`・`rotate_session_with_notice`・`renew_session_value`・`revoke_session`・`assign_session_scope` を実装する必要がある（未対応の操作があるケースは不合格になる）。表を流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::credential::deleted_login::deleted_login_cases` を追加した（`TASK-234` 5/6・`SESS-34`・`PKEY-26`・`LIB-12`）。認証手段を失効させた後、その credential が `list_credentials` で引けず、残した credential と他の本人の credential は引けることを確かめる。応答の検証・finish の判定は見ない。
@@ -56,7 +59,7 @@
   既存の型と関数の署名は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この判定を流すなら `SessionStateReadBack` も実装する。流さなければ変更は不要。
 - `fandhe-auth-core` に、組込み先の前段の試行の制限を問う口 `attempt_gate`（`AttemptGate`・`AttemptKind`・`AttemptDecision`）を追加した（`TASK-815` 1/8・`HOST-26`）。`AttemptGate` 以外の名前は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
-  検証の関数への結線はまだ無い。この口があることは、前段の制限があることを示さない。計数・上限・待ち時間は組込み先が持つ。
+  検証の関数への結線は招待の値の検査だけ（`Changed` の 2/8）。この口があることは、前段の制限があることを示さない。計数・上限・待ち時間は組込み先が持つ。
 - `fandhe-auth-core` の `Rejection` に、状態を変える台帳の記録を actor なし・自動の actor で追記しようとした拒否 `ActorNotAccepted` を追加した（`TASK-616` 3/8・`AUDB-68`・`AUDB-30`）。名前は仮称で人の確認待ち。`non_exhaustive` の列挙への追加で、互換を保つ（破壊的変更ではない）。
 - `fandhe-auth-core` の `AuthEvent` に管理操作の拒否の種別 `AdminActionRejected` と、その欄の型 `AdminActionEventDetail`（操作の語・理由の語・時刻）を追加した（`TASK-725`・`HOST-13`・`HOST-15`）。種別の名前と語は仮称で人の確認待ち。`AuthEvent` は `non_exhaustive` で、互換を保つ追加（破壊的変更ではない）。本番の呼び出し箇所はまだ無い。
 - `fandhe-auth-core` の墓標の台帳の型に、actor・対象・変更・書き手の ID の型（`LedgerActor`・`LedgerTarget`・`LedgerChange`・`LedgerWriterId`・`LedgerOperatorId`・`LedgerEntryError`）、`NewLedgerEntry::new`・`LedgerRecord::new`、actor の規則 `LedgerEntryKind::accepts_actor` を追加した（`TASK-616` 2/8・`AUDB-68`・`ORST-4`）。名前は仮称で人の確認待ち。状態を変える記録は、人の actor が無ければ組み立てられない。実装と呼び出し元はまだ無い。構築子の無かった型への追加で、互換を保つ（破壊的変更ではない）。
@@ -152,6 +155,11 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `invitation::check_invite_value` が、前段の試行の制限の口 `AttemptGate` を先頭の引数に取る `async fn` になった（`TASK-815` 2/8・`HOST-26`）。口は値の有無・書式を見る前に 1 回だけ呼び、拒否なら検査しない。`decide_invite_start` は変えない。
+  移行: `AttemptGate` の実装を先頭で渡し、`.await` する。前段の拒否も `InviteInvalid` で返る。上限を超えたことによる拒否には、組込み先は登録済みと未登録で同じ HTTP 429 `rate_limited` を返す（`THRT-25`）。見分けるには、要求ごとに作る実装に前段の答えを持たせる。持たせるのはこのためだけで、持った答えで次の `admit` を許可しない（案）。
+  `AttemptGate` の実装側の義務に、複数のインスタンス・プロセスからの並列でも上限を超えて許可しないこと（判定と計数を不可分にする。`THRT-2`・`AUDB-27`）と、許可を他の要求・経路の検証に使わせないこと（`HOST-26`）を足した。`Allow` の前に数え終える・future が捨てられても戻さない・全ての種類に当てる・`admit` 1 回を 1 試行として数え、許可を 2 回目以降の `admit` に使わない（再試行も新しい 1 回）・答えを持つのは 429 の見分けのためだけ、の各点は案で人の確認待ち。
+  この口があることは、前段の制限があることを示さない。計数・上限・待ち時間は組込み先が持つ。
+  `InviteValueChecked` の印は値・要求に結び付かないので、`decide_invite_start` には同じ要求の同じ値の照会結果だけを渡す。照会を公開するときに 2 段を 1 つの関数にまとめる（#7982）。
 - **破壊的変更**: `fandhe-auth-core` のセッションの認証時刻を「あるか、無いか」で持つ形にした（`TASK-236` 2/8・`SESS-38`・`IDLK-24`・`D-2026-12-25-3`）。passkey の UV を伴う認証が一度も無いセッションは値なしで、作成時刻などで埋めない。
   - `SessionAuthentication::new` の第 1 引数と `auth_time_ms()`、`SessionRecord::auth_time_ms()`、`PrincipalSessionSummary::new` の第 2 引数と `auth_time_ms()` が `Option<i64>` になった。
   - 値なしの行の構築子 `SessionRecord::at_login_without_active_auth`（仮称で人の確認待ち）を追加した。`at_login` は今までどおり作成時刻を持つ。

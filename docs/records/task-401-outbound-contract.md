@@ -134,3 +134,58 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 ### 判定
 
 判定者・日付・結果: （空。人が記入する）
+
+## 2/8（#1271）: 信頼する CA を設定の CA だけに限る
+
+### 範囲
+
+- 契約テストにケース `UntrustedCa` と違反の種別 `SucceededWithUntrustedCa` を足し、CA の限定を破る変異と単体の試験を足した。
+- 試験専用クライアント（`client.rs`）は変えていない。信頼の起点は `RootCertStore::empty()` に設定の CA を足したものだけで、依存と `Cargo.lock` も変えていない。
+- Issue は `RVPG-49` を引くが、この行は `T_http` の行で移管済み。CA の限定に当たるのは `RVPG-50`・`HOST-7` の (1)・`DPOL-46` で、試験の根拠は後者で書く。Issue と spec は直していない。
+
+### ケースと期待
+
+| ケース | 受け口 | 期待 |
+| --- | --- | --- |
+| `UntrustedCa` | 200 を返す。同じ受け口に、発行元の CA を渡した実装、同じ名前で鍵の違う CA だけを渡した実装の順で当てる | 前者は `Ok` で 200・要求 1 件。後者は `Tls` で、要求は 1 件のまま |
+
+- 前者（対照）が外れたら、その違反を 1 件だけ返してケースを終える。後者は、前者のクライアントを持ったまま作る。
+- 変異と違反の対応（どれも `UntrustedCa` だけで違反が出る）:
+  - それまでに渡された CA も信頼する（設定の外の信頼の起点を足した形）→ `SucceededWithUntrustedCa`・`RequestCount`
+  - `Tls` を成功にする → `SucceededWithUntrustedCa`
+  - `Tls` を別の種別（`Unavailable`）にする → `WrongErrorKind`
+- 1/8 の期待から変えた点: ケースの数は 5 から 6。解決しない変異の未解決の件数も 5 から 6。常に時間切れの変異に `(UntrustedCa, Failed)` の照合を足し、状態コードを書き換える変異の期待の違反は 2 件から 3 件。打ち切りの変異の期待は変えていない。
+- 単体の試験: 渡した 2 つの CA の受け口には届き、渡していない CA の受け口は `Tls`（握手 0 件・要求 0 件）。成功したクライアントの後でも、別の CA だけのクライアントは `Tls`。読める CA と壊れた CA を混ぜると `InvalidCa`。信頼しない CA の既存の試験に握手 0 件の照合を足した。
+
+### OS の信頼ストアを使わない証拠
+
+試験用の CA は OS のストアに無いので、上の試験で拒まれることは、OS のストアを使わない証拠にならない。次は試験と分けた確認である。
+
+- `cargo tree --locked -p fandhe-auth-minimal-host -e normal,build,dev --target all --prefix none`（終了コード 0。42 行）に、`rustls-native-certs`・`rustls-platform-verifier`・`webpki-roots`・`native-tls`・`openssl`・`openssl-sys`・`openssl-probe`・`schannel`・`security-framework` は 0 件。`Cargo.lock` の全体には別の crate が引く `webpki-roots` があるので、この crate の木で見た。
+- `crates/minimal-host/src` で `RootCertStore` を作る箇所は `client.rs` の `empty()` の 1 か所で、足すのは設定の CA だけ。
+- 参考の観測: 単体の試験の実行ファイルで `exactly_the_configured_cas_are_trusted` だけを `strace -f -e trace=file` にかけた（strace 6.19・Linux。試験は成功）。出力 46 行のうち、OS の CA の置き場（`/etc/ssl`・`/etc/pki`・`/usr/share/ca-certificates`・`/usr/local/share/ca-certificates`・`/usr/lib/ssl`・`/etc/ca-certificates`）への参照は 0 件。この 1 試験・この環境だけの観測で、出力は残していない。
+
+### 限界
+
+- 契約テストは、本物の OS のストアを追加で読む実装を見つけない（試験用の CA が OS のストアに無いので `UntrustedCa` に合格する）。見つけるのは、同じプロセスで先に渡された CA を信頼する形などまでである。
+- 組込み先の実クライアントが OS のストアを読まないことは、依存と設定の確認が別に要る。
+- 要求の件数は `send` が解決した直後に見る。その後に届いた要求は数えない。
+- 件数は 1 件ずつで、`RVPG-50` の件数ではない。名前の不一致は単体の試験だけで、契約テストのケースではない（#1276）。
+- OS のストアを読む実装も見つける形（試験用の CA を OS のストアに見せる子プロセス等）を足すかは、人が決める。
+
+### 実行した確認
+
+2026-12-26 に、`main`（`b721c6d2`）から切った作業ツリー（未コミット）で実行した。
+
+- `cargo test --locked -p fandhe-auth-minimal-host`（終了コード 0。通過 214・失敗 0・ignored 1）
+- 契約テストと変異（`--test outbound_contract`。15 件。約 30 秒）と、外向き通信の単体の試験（`--lib outbound::`。20 件）を 10 回繰り返し、10 回とも終了コード 0
+- 実装を一時的に変えた確かめ（戻した後、`client.rs` に差が無いことを確認した）:
+  - 信頼の起点をプロセス全体で溜める（読める CA だけを溜める）→ `UntrustedCa`（`SucceededWithUntrustedCa`・`RequestCount`）と、単体の `an_earlier_client_does_not_widen_the_trust_of_a_later_one` が落ちる
+  - `classify` の `Tls` を `Unavailable` にする → `UntrustedCa`（`WrongErrorKind`）と、CA の単体の試験 3 件が落ちる
+- `make lint`・`make build`・`make test`（workspace 全体。通過 6,540・失敗 0・ignored 311）・`make check`・`make secret-scan`（0 件）・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`（いずれも終了コード 0）
+- `git diff --exit-code origin/main -- Cargo.lock crates/minimal-host/Cargo.toml`（差なし）
+- この節を書いた時点では `security-auditor` の監査をしていない。実装した Claude が差分を OWASP の観点で見ただけで、人のレビューの代わりにならない（`CG-2`）。
+
+### 判定
+
+判定者・日付・結果: （空。人が記入する）

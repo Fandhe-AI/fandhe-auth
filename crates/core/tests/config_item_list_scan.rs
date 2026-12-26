@@ -80,6 +80,19 @@ const CHECKED_ELSEWHERE: &[(&str, &[(&str, &str)])] = &[
             (RP_CONFIG, "development_rejects_non_localhost_origin_hosts"),
         ],
     ),
+    (
+        "T13",
+        &[
+            (
+                "client/src/authorization_start/state_cookie/tests.rs",
+                "csrf49_max_age_accepts_only_one_to_six_hundred_seconds",
+            ),
+            (
+                "client/src/authorization_start/tests.rs",
+                "csrf49_configured_max_age_reaches_the_issued_cookie",
+            ),
+        ],
+    ),
     ("P4", LIFETIME_TESTS),
     (
         "P16",
@@ -161,7 +174,6 @@ const UNCHECKED: &[(&str, &str)] = &[
     ("T9", "TASK-250"),
     // API Key の側は固定値。復旧コードの長さは固定値で検査は要らないと決まり、定数は見つけていない（12.3）。
     ("T10", "TASK-256"),
-    ("T13", "TASK-538"),
     ("P8", "TASK-307"),
     ("P9", "TASK-310・TASK-311"),
     ("P11", "#2590"),
@@ -325,7 +337,7 @@ fn referenced_checks_exist_and_unchecked_rows_have_owners() {
         }
     }
     assert!(UNCHECKED.iter().all(|r| !r.1.is_empty()));
-    assert_eq!(UNCHECKED.len(), 40);
+    assert_eq!(UNCHECKED.len(), 39);
 }
 
 const CRATES: [&str; 4] = ["core", "client", "secret", "plugin-oidc"];
@@ -416,6 +428,12 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
         "PluginContractVersion",
         &["major", "minor"],
         Class::NotConfig("契約の版"),
+    ),
+    (
+        "client",
+        "SendMark",
+        &["0"],
+        Class::NotConfig("送信前の印の番号"),
     ),
     (
         "core",

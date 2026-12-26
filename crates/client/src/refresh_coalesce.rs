@@ -5,6 +5,7 @@
 //! を起こさない。契約（`AUDB-19`）そのものは変えない。
 //! この束ねは 1 プロセス内に限り、インスタンスをまたぐ排他の契約と合成は [`shared`] が持つ。
 //! 排他の実装は組込み先のストレージが満たす条件である（OCL-56）。
+//! セッションの key で呼ぶ更新の入口（読む・出す・保存する順の固定）は [`session_refresh`] が持つ。
 //!
 //! 束ねを外す設定・feature・環境変数は置かない。
 
@@ -16,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 
+pub mod session_refresh;
 pub mod shared;
 
 /// 更新が結果を出せなかったときの誤り。先頭・後続のどちらが受け取るかは各列挙子に書く。
