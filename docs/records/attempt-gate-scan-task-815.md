@@ -146,3 +146,54 @@
   - レビューの指摘の形: 口を取らない `verify_injected`、種の型の別名、関数と `impl` の `where` の `for<'a>`、マクロの呼び出しの中の公開の関数、raw 識別子の欄の後ろの公開の関数、許していない derive。
   - 監査の指摘の形: `PresentedSession`・`PendingAuthzKey` を受ける関数、口を持つ公開の型、囲みの `impl` で口を受ける関数、口を継ぐ公開の trait、口を戻り値で渡す公開の trait のメソッド、公開の定数の関数、検証の名前を付ける再輸出。
 - `make lint`・`make build`・`make test`・`make check`・`make secret-scan`: コミットの前に main のセッションが流した結果は PR 本文に書く。
+
+## 5/8 口の実装と許可を作る箇所（#6480）
+
+対象は `HOST-26`（Must・検討中）。走査は判定ではなく、ステータスは変えない（`ACPT-7`・`CG-2`）。
+規則 ID（G5・G6）・名前・「非公開の型への実装も 0 件に含める」は Claude の案で、人の確認待ち。変更は試験と記録だけで、公開 API と依存は変えていない。
+口の形は「検証の関数が `AttemptGate` を引数で受け、自分で 1 回呼ぶ」で、持ち回る値は無いので、この段の 0 件は口について数える。
+
+### 3 つの 0 件と確かめる仕組み
+
+| 本番（試験専用でない `crates/*/src`）で 0 件にするもの | 仕組み |
+| --- | --- |
+| 許可を返す公開の `AttemptGate` の実装 | G5（実装を、指す型の可視性によらず 0 件にする）・G6（許可を作る箇所）・`types.rs` の否定の試験 |
+| `AttemptGate` の既定の実装 | G5（trait は `attempt_gate.rs` に 1 つ、メソッドは本体の無い `admit` だけ）・`attempt_gate.rs` の `compile_fail` |
+| 口を通らずに検証へ進む公開の経路（下の「範囲の外」の分を除く） | 4/8 の G1〜G3 と G5・G6 の組み合わせ（新しい表は作らない） |
+
+- G5 は総称の実装・`&T` や `Box<T>` への委譲・feature や `cfg(any(test, ..))` で切る実装・マクロの定義の中の実装も同じに数える。
+- G6 は `AttemptDecision` を名指すファイルの `Allow` のうち、定義の列挙子と `AttemptDecision::Allow =>`（`match` の腕）のほかを違反にする（`Self::Allow`・`<AttemptDecision>::Allow`・再輸出も落ちる）。
+  列挙子は `Allow`・`Deny` の 2 つ、derive は `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq` に固定し、`AttemptDecision` と `attempt_gate` の glob の `use` は置かない（glob は名前の出所を字句で追えないため）。
+- 口を通らない経路の読み: 本番に口の実装と許可を作る箇所が無ければ、口を受け取らない公開の関数は、口を求める検証の関数に渡す口を作れない。通った後の 2 型を作る箇所が各 1 つであることは `tests/invitation_registration_paths.rs` が見る。
+- 孤児規則により、`core` の外の crate が `AttemptGate` を実装できるのは自分の型だけである。本番の crate の実装は、マクロが作るものを除き、走査する字句に現れる。
+- `types.rs` は、試験用の口を陽性対照に、`()`・`bool`・`AttemptDecision`・`AttemptKind`・`&'static`／`Box`／`Arc`／`Option` で包んだ口・関数ポインタが口を実装しないことと、`AttemptDecision` に `Default`・`From<bool>`・`From<()>`・`FromStr`・`Deserialize` が無いことを型で見る。有限の一覧で、0 件の証明ではない。
+
+### 範囲の外
+
+- 組込み先の実装が実際に計数しているか。回数・上限・待ち時間が効くことは組込み先が確かめる。
+- 組込み先が常に許可する実装を渡すことは、型でも走査でも防げない。口があることを、前段の制限があることと読まない（`D-2026-12-03-20` の (4)(c)(i)）。
+
+### 判定待ち（動かしていない）
+
+4/8 の関数 34・公開の型 2・値 1（`AttemptDecision::Allow`）は、利用者の答えが無いままである。この段の「口を通らない公開の経路が 0 件」は、これらを除いた数である。
+除いた数のまま入れるという 2026-12-26 の決定は #6479 についてのもので、この段に当てはまるとは読まない。追跡先は #6475 と #7982。
+`AttemptDecision::Allow` は外の crate から誰でも作れる公開の値のままで、G6 が見るのは本番の `src` の中だけ。
+
+### 限界
+
+- マクロが組み立てる `impl`、口の名前を引数で受けるマクロ、trait の本体の中のマクロの呼び出しが足すメソッドは見えない。
+- 試験専用の crate の `src` は走査の外で、`publish = false` の固定に頼る。
+- `match` の `Deny` の腕が検証へ進む形と、許可の使い回しは見ない（#6481）。後から足す方式の crate の網羅は #6482、CI の確かめは #6483。
+- 口を `dyn` で受けるための変換用の実装を本体に足すと G5 が落ちる。そのときは人が見て固定の一覧を足す。
+- 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。
+
+### 検証の結果（2026-12-26。`origin/main` の `54ad5407` に載せた作業ツリー）
+
+- 足す前の走査に合成の違反 17 形と実物の変異 4 つを流した。20 件は違反が 0 件だった。`fake` の `#[cfg(test)]` を外す変異だけは、G2（欄の `AttemptDecision`）で落ちた。
+- 対照: 型の否定の 1 行を試験用の口に差し替えると compile が落ちる（E0283）。`core/src/lib.rs` に許可を返す公開の実装を足すと G5・G6 で落ちる。どちらも元に戻した。
+- 走査の件数はファイル 357・公開の関数 1296・表に要らない `new` 15・表 170 行・`match` の腕の `Allow` 1。下限の値は変えていない。
+- `cargo test -p fandhe-auth-core --test attempt_gate_scan --locked`: 終了コード 0（27 passed）。`invitation_registration_paths`・`free_text_judgement_scan`・`--doc` も終了コード 0。
+- `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。`make check`・`make secret-scan` は `f0ed6abd` に載せた状態で流した。
+- `make test`: 1 回目は `minimal-host` の `contract_suite_tests::recovery_code` が 1 件落ちた（終了コード 2。この変更が触らない crate）。
+  その試験の単独の再実行と `cargo test --workspace --no-fail-fast --locked`（7122 passed・0 failed・338 ignored）は終了コード 0。原因は調べていない。
+- セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。

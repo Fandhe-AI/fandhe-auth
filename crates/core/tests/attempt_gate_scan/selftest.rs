@@ -549,3 +549,117 @@ fn host26_scan_reads_functions_inside_macros() {
         expect(src, "G1");
     }
 }
+
+#[test]
+fn host26_scan_detects_gate_implementations() {
+    for src in [
+        "pub struct S; impl AttemptGate for S {}",
+        "pub(crate) struct S; impl AttemptGate for S {}",
+        "struct S; impl AttemptGate for S {}",
+        "impl<T> AttemptGate for T {}",
+        "impl<G: X> AttemptGate for &G {}",
+        "impl<G: X> AttemptGate for Box<G> {}",
+        "impl a::AttemptGate for S { async fn admit(&self, k: AttemptKind, p: Option<&PrincipalId>) -> AttemptDecision { d() } }",
+        "#[cfg(feature = \"x\")] impl AttemptGate for S {}",
+        "#[cfg(any(test, feature = \"x\"))] impl AttemptGate for S {}",
+        "macro_rules! m { () => { impl a::AttemptGate for S {} }; }",
+    ] {
+        expect(src, "G5");
+    }
+}
+
+#[test]
+fn host26_scan_detects_places_that_build_allow() {
+    for src in [
+        "fn f() { let d = AttemptDecision::Allow; }",
+        "fn f() -> AttemptDecision { AttemptDecision::Allow }",
+        "fn f() { match x { _ => AttemptDecision::Allow, } }",
+        "fn f() { matches!(d, AttemptDecision::Allow); }",
+        "fn f() { d == AttemptDecision::Allow; }",
+        "fn f(d: AttemptDecision) { Self::Allow; }",
+        "fn f() { <AttemptDecision>::Allow; }",
+        "use a::AttemptDecision::Allow;",
+        "use a::AttemptDecision::*;",
+        "use a::AttemptDecision::{self, *};",
+        "use a::attempt_gate::*;",
+        "use a::{b, attempt_gate::{self, *}};",
+        "#[derive(Default)] enum AttemptDecision { Deny }",
+        "#[derive(Debug, serde::Deserialize)] enum AttemptDecision { Deny }",
+    ] {
+        expect(src, "G6");
+    }
+}
+
+#[test]
+fn host26_scan_ignores_test_gates_and_match_arms() {
+    for src in [
+        "#[cfg(test)] impl AttemptGate for S {}",
+        "#[cfg(test)] mod t { impl AttemptGate for S {} fn f() { let d = AttemptDecision::Allow; } }",
+        "fn f() { match x { AttemptDecision::Allow => {} AttemptDecision::Deny => {} } }",
+        "pub(crate) fn ask() -> AttemptDecision { AttemptDecision::Deny }",
+        "enum Other { Allow } fn f() { Other::Allow; }",
+        "use a::attempt_gate::{AttemptDecision, AttemptKind}; use b::*;",
+    ] {
+        let bad = added("zz-new/src/lib.rs", src);
+        assert!(bad.is_empty(), "{src} {bad:?}");
+    }
+    let decl = unit("zz-new/src/lib.rs", "#[cfg(test)] mod fake;").expect("宣言");
+    let fake = unit("zz-new/src/fake.rs", "impl AttemptGate for S {}").expect("試験の実装");
+    let mut all: Vec<&Unit> = real().iter().collect();
+    all.extend([&decl, &fake]);
+    assert!(judge(&all).bad.is_empty());
+}
+
+#[test]
+fn host26_scan_detects_mutations_of_the_real_port() {
+    let file = "core/src/attempt_gate.rs";
+    let has = |bad: Vec<String>, want: &str| {
+        assert!(bad.iter().any(|b| b.contains(want)), "{want} {bad:?}");
+    };
+    // 本体が許可を書かない形でも、既定の本体と別のメソッドは G5 で落ちる。
+    has(
+        mutated(
+            file,
+            "+ Send;\n}",
+            "+ Send { async { AttemptDecision::Deny } }\n}",
+        ),
+        "G5 core/src/attempt_gate.rs default body admit",
+    );
+    has(
+        mutated(
+            file,
+            "    fn admit(\n",
+            "    fn other(&self) -> bool { false }\n    fn admit(\n",
+        ),
+        "G5 core/src/attempt_gate.rs method other",
+    );
+    has(
+        mutated(file, "    Deny,\n}", "    Deny,\n    Skip,\n}"),
+        "G6 core/src/attempt_gate.rs variants",
+    );
+    has(
+        mutated(
+            file,
+            "#[derive(Debug, Clone, Copy, PartialEq, Eq)]\n#[must_use]",
+            "#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]\n#[must_use]",
+        ),
+        "G6 core/src/attempt_gate.rs derive",
+    );
+    // 試験だけの宣言を外すと、代替実装が本番に数えられる。
+    has(
+        mutated(
+            file,
+            "#[cfg(test)]\npub(crate) mod fake;",
+            "pub(crate) mod fake;",
+        ),
+        "G5 core/src/attempt_gate/fake.rs impl AttemptGate",
+    );
+    has(
+        mutated(
+            "core/src/invitation.rs",
+            "match gate.admit(AttemptKind::Invitation, None).await {",
+            "match AttemptDecision::Allow {",
+        ),
+        "G6 core/src/invitation.rs builds Allow",
+    );
+}
