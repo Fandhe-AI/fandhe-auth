@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-core` に、操作中のセッションの条件の型 `db_contract::ActingSessionCondition` を追加した（`TASK-236`・`SESS-38`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)）。有効の条件の定義はこの型の doc に置き、`OwnSessionRevocation` の公開の署名は変えない。型だけでは、実装が書き込みの中で条件を確かめることまでは強制しない。名前は仮称で人の確認待ち。
 - **破壊的変更**: `fandhe-auth-core` の `OutboundHttp` のうち、失効の通知の送出に使う口の実装に、内容の符号化（圧縮）をかけず、渡された本文のバイト列をそのまま送る義務を足した（`TASK-401` 4/8・`RVPG-16`・`D-2026-10-23-6`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。Plugin に渡す口は対象外。
   移行: 通知を送る HTTP クライアントで、要求の本文の自動の圧縮を切り、`Content-Encoding` を付けない。
 - **破壊的変更**: `fandhe-auth-core` の `CredentialRevocation` に `with_ledger_entry`・`ledger_entry`、`RecoveryCompletion` に `with_ledger_records`・`ledger_records` を追加し、`RevocationStore::revoke_credential_with_notice`・`RecoveryFlowStore::complete_recovery` の実装に、台帳の記録が付いた呼び出しの義務を足した（`TASK-616` 6/8・`AUDB-68`・`ORST-9`・`ORST-16`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
