@@ -116,6 +116,7 @@ Claude の案（決定ではない）: #1165 の子に issue を 1 件起票し�
 #### (iii) ほかの残り（#1165 が閉じると追跡先が無くなりうる）
 
 - `thin_verifier.rs` の `TODO(TASK-320)` 2 件: 未来の `iat` の拒否（許容幅が未決。専用の issue は無い）と、開発の入口の `cfg(test)`
+  （→ 2026-12-26: 未来の `iat` の拒否は #7878 で実装。下の節）
   （外すのは `DPOL-32` の人の記録の後。記録の側は #3570・`TASK-273` が指されているが、結線の追跡先ではない）。
 - `lib.rs` の未使用の理由の文が `TASK-320` を指す。
 - 口の本番の実装（`TASK-685`・`TASK-672`）、`state` の一度だけの使用（`TASK-321`）。
@@ -128,6 +129,41 @@ Claude の案（決定ではない）: #1165 の子に issue を 1 件起票し�
 - 本物の SHA-256・署名・JWKS の取得・Provider・ブラウザでは確かめていない。`PartiallyMatched` はセッションの発行の根拠にしない。
 - この段は文書だけの変更。専用の監査エージェント（`security-auditor`）による監査は実行していない。行ったのは実装者の
   OWASP Top 10 の観点の自己点検（秘密値の混入と、満たしたと読める書き方の有無）だけで、人のセキュリティレビュー（`TASK-83`）の代わりにならない。
+
+判定者:
+判定日:
+結果:
+
+## 2026-12-26: 未来の `iat` の ID トークンの拒否（#7878）
+
+上の節は記録した時点のもので、書き換えない。根拠は `CLM-20`・`OCL-55`・`OCL-59`・`D-2026-12-25-3` の (3)(e)・
+`D-2026-12-25-4` の (3)(h) と #7878 の決定事項。計画の段が読んだ spec の版は `cdce86e`（実装の段では読み直していない。pin は動かさない）。
+
+### 入れた形（名前は仮称）
+
+- `IatFutureTolerance`: 必須で既定値なし。5 秒未満と 300 秒超は `IatFutureToleranceOutOfRange`。秒未満は切り捨てる。
+- `PolicyKind::Id` が許容幅を持つので、許容幅の無い ID トークンの方針は作れない。
+- `iat - now` が許容幅を越えたら `issued_in_future`（記録用は `id_token:issued_in_future`。綴りは〔提案〕）。ちょうどは通す。
+- アクセストークン・`logout_token`・`exp`・`nbf` の扱いは変えていない。
+- 下限は 5 秒の固定で、発行側の T_skew との食い違いは起動時に見つからない（doc に書いた。正しいトークンを拒む側に倒れる）。
+
+### 確かめたこと
+
+- 偽の口〔モック〕だけで確かめた（`thin_verifier/tests/iat_future.rs`・`callback/tests/id_token_wiring.rs`）。
+  許容ちょうどの受理 100 件、許容を 1 秒越える拒否 100 件。
+- 変異の確認（一時的に入れて戻した）。どれも `iat_future.rs` の試験が落ちた。
+  - `>` を `>=` にする・許容幅を足さない: `a_fraction_of_a_second_is_truncated`・
+    `an_iat_at_the_tolerance_is_accepted_and_one_second_beyond_is_rejected`・`the_time_comes_from_the_clock_port`
+  - 判定を外す: 上の 3 件と `extreme_and_past_values_do_not_overflow`・`the_tolerance_does_not_apply_to_exp_or_nbf`・
+    `a_future_iat_fails_the_callback_with_its_own_label`
+  - 設定の上限の検査を外す・下限の検査を外す: `a_tolerance_outside_the_range_is_refused`
+
+### 限界と人が確かめる点
+
+- 公開 API への結線は無い（#7877）。本物の解析・署名・時計では確かめていない。
+- アクセストークンにも当てるか（`CLM-20` の「本人トークンの `iat`」と、追記が種別を明示していないこと）。
+- 型の名前、綴り、設定の誤りを 1 変種にまとめること。
+- `CLM-20`・`OCL-55`・`OCL-59` を満たしたとは言わない（`ACPT-7`・`CG-2`）。人のセキュリティレビューは `TASK-83`。
 
 判定者:
 判定日:

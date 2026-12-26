@@ -22,7 +22,7 @@ fn logout_policy(max_token_len: usize) -> VerifierPolicy {
     VerifierPolicy::new(
         ExpectedIssuer::new(ISS).unwrap(),
         ExpectedAudience::new(AUD).unwrap(),
-        TokenKind::Logout,
+        PolicyKind::Logout,
         ALGS.to_vec(),
         max_token_len,
     )
