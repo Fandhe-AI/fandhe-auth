@@ -247,7 +247,7 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 
 - `outbound/cert.rs` の DER の手組みを `rcgen` に置き換えた。承認は `D-2026-12-26-1` の (3)(p): 0.14.12・`default-features = false`・`ring`・`minimal-host` だけ。関係する行は `DPOL-47`・`LIB-21`。満たした根拠にも確定にもしない（`ACPT-7`）。
 - `Cargo.lock` は 14 個増え、新しくコンパイルするのは `rcgen`・`yasna` の 2 個。既存の版は動かず、`synstructure` が 2 版になった。
-- K11: MSRV 1.88（repo は 1.100）・`MIT OR Apache-2.0`・advisory の指摘なし・feature は `ring`（と内包する `crypto`）。
+- K11: 最新の安定版（0.14.12。2026-12-07 公開）・`cargo-audit` の指摘なし（手元の DB）・feature は `ring`（と内包する `crypto`）・`rust-version` 1.88（MSRV 1.100 以下）。ライセンスは `MIT OR Apache-2.0`。
 - 証明書の形の差: CA に SKI の拡張が付く。通し番号は公開鍵のハッシュ由来（前は乱数）。有効期間の終わりは 2049-12-31 の 00:00:00（前は 23:59:59）。
 - 限界: CA と末端の鍵は消去しない（前と同じ。試験専用）。
 
