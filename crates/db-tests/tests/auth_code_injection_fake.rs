@@ -18,7 +18,7 @@ use fandhe_auth_db_tests::contract::{
     },
     session::SessionExpirySeed,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
 use std::sync::Mutex;
@@ -34,7 +34,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run(make: impl Fn() -> Fake) -> Report {
+fn run(make: impl Fn() -> Fake) -> TableRun {
     block_on(run_cases(
         "fake",
         make,
@@ -294,8 +294,8 @@ fn broken_stores_fail_the_expected_case() {
     for (mode, want) in table {
         let r = run(|| Fake::new(mode));
         assert_eq!(r.executed(), 2);
-        for (i, o) in r.outcomes.iter().enumerate() {
-            assert_eq!(o.failure.is_some(), want.contains(&i), "case {i}");
+        for (i, o) in r.outcomes().iter().enumerate() {
+            assert_eq!(o.failure().is_some(), want.contains(&i), "case {i}");
         }
     }
 }
@@ -308,8 +308,8 @@ fn failure_reasons_do_not_contain_secret_parts() {
         Mode::NotInjected,
     ] {
         let r = run(|| Fake::new(mode));
-        for o in &r.outcomes {
-            let msg = o.failure.as_deref().unwrap_or("");
+        for o in r.outcomes() {
+            let msg = o.failure().unwrap_or("");
             // 段の名前・注入点・試行の番号・件数だけ。32 桁以上の 16 進の連なり（値）を含まない。
             let longest = msg
                 .split(|c: char| !c.is_ascii_hexdigit())
@@ -329,13 +329,17 @@ fn run_suite(mode: Mode) -> Vec<&'static str> {
         ("ADB-3/AUDB-52/replay-path", 1),
     ];
     for (id, n) in expected {
-        assert_eq!(r.outcomes.iter().filter(|o| o.id == id).count(), n, "{id}");
+        assert_eq!(
+            r.outcomes().iter().filter(|o| o.id() == id).count(),
+            n,
+            "{id}"
+        );
     }
     assert_eq!(r.executed(), 2);
-    r.outcomes
+    r.outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect()
 }
 

@@ -15,28 +15,30 @@ pub enum Kind {
 }
 
 /// 判定待ちの行の数。
-pub const PENDING: usize = 16;
+pub const PENDING: usize = 34;
 
 const DECIDE: &str = "口を取らない第 2 段。1 つにまとめるのは #7982（`D-2026-12-26-1` の (3)(c)）";
 const STORE: &str = "公開の保存の操作。検証の関数に数えるかは判定待ち（3/8 の記録の伺い 4）";
 const PKCE: &str = "交換の束縛の照合（`THRT-22` の提出の部品と読めるかは判定待ち。Claude の読み）";
 const EXTERNAL: &str =
     "外部 IdP へのコードの交換。ログインの上限の行に当たるかは判定待ち（Claude の読み）";
+const REFRESHER: &str =
+    "利用側が保存中の refresh を送る入口と口。3/8 の記録に読みが無いので判定待ち";
 const HOLD: &str = "値を要求に入れるだけで、照合しない（Claude の読み）";
 const SHAPE: &str =
     "値の形（空・長さ・時刻の順）を見て型に入れるだけで、照合しない（Claude の読み）";
-const WRITE: &str = "発行した値の書き込みで、提示の検証でない（Claude の読み）";
+const WRITE: &str = "発行した値の書き込み。3/8 の記録に読みが無いので判定待ち";
 const SESSION: &str = "セッションの値の操作（3/8 の記録の (d)）";
+const PENDING_KEY: &str = "保留した認可要求の鍵を受け取る操作（3/8 の記録の (d)）";
 const GRANT: &str = "許可の ID を受け取る操作（3/8 の記録の (d)）";
-const SENDER: &str = "利用側が更新の要求を送る口で、照合しない（Claude の読み）";
-const RULE: &str = "`HOST-26` が引く行の検証に当たらない設定・規則の判定（Claude の読み）";
+const RULE: &str = "`HOST-26` が引く行の検証に当たるかの読みが記録に無い設定・規則の判定。判定待ち";
 const ACCESSOR: &str = "持っている値を読み出すだけで、照合しない（本体を読んだ Claude の読み）";
-const OUTBOX: &str = "失効の通知の送出の完了の記録で、提示の検証でない（Claude の読み）";
+const OUTBOX: &str = "失効の通知の送出の完了の記録。3/8 の記録に読みが無いので判定待ち";
 const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻し・結果の判定）";
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 120] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 170] = [
     ("core/src/invitation.rs", "", "decide_invite_start", Kind::Pending, DECIDE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "find_recovery_code_owner", Kind::Pending, STORE),
@@ -53,6 +55,24 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 120] = [
     ("core/src/db_contract/webauthn_state.rs", "WebauthnStateStore", "consume_webauthn_state", Kind::Pending, STORE),
     ("core/src/db_contract/auth_code.rs", "AuthCodeGrant", "matches", Kind::Pending, PKCE),
     ("plugin-oidc/src/token_exchange.rs", "", "exchange_code", Kind::Pending, EXTERNAL),
+    ("client/src/refresh_coalesce/session_refresh.rs", "SessionRefresher", "run", Kind::Pending, REFRESHER),
+    ("client/src/refresh_coalesce/session_refresh.rs", "RefreshRequestPort", "request_refresh", Kind::Pending, REFRESHER),
+    ("core/src/db_contract/revocation.rs", "RevocationStore", "complete_outbox_notice", Kind::Pending, OUTBOX),
+    ("core/src/db_contract/auth_code.rs", "AuthCodeStore", "issue_auth_code", Kind::Pending, WRITE),
+    ("core/src/db_contract/device_request.rs", "DeviceRequestStore", "insert_unique_user_code", Kind::Pending, WRITE),
+    ("core/src/db_contract/pending_authz.rs", "PendingAuthzStore", "hold_pending_authz", Kind::Pending, WRITE),
+    ("core/src/auth_config/validate.rs", "AuthConfig", "validate", Kind::Pending, RULE),
+    ("core/src/csrf_gate.rs", "", "decide", Kind::Pending, RULE),
+    ("core/src/db_contract/tombstone_ledger.rs", "LedgerEntryKind", "accepts_actor", Kind::Pending, RULE),
+    ("core/src/outbound_http/allowlist.rs", "OutboundAllowlist", "check", Kind::Pending, RULE),
+    ("core/src/outbound_http/resolution.rs", "", "check_plugin_resolution", Kind::Pending, RULE),
+    ("core/src/recovery_input.rs", "RecoveryInputField", "check_placement", Kind::Pending, RULE),
+    ("core/src/recovery_screen.rs", "RecoveryScreen", "check_field", Kind::Pending, RULE),
+    ("core/src/return_to.rs", "", "validate_return_to", Kind::Pending, RULE),
+    ("core/src/screen_access.rs", "ScreenAccessRule", "decide", Kind::Pending, RULE),
+    ("core/src/screen_access.rs", "RegistrationEntryRule", "decide", Kind::Pending, RULE),
+    ("core/src/security_headers/response_check.rs", "SecurityHeaders", "check_response", Kind::Pending, RULE),
+    ("plugin-oidc/src/discovery.rs", "", "verify_connection_discovery", Kind::Pending, RULE),
     ("core/src/outbound_http.rs", "OutboundRequest", "with_header", Kind::Constructor, HOLD),
     ("core/src/outbound_http.rs", "OutboundRequest", "with_body", Kind::Constructor, HOLD),
     ("core/src/db_contract/auth_code.rs", "AuthCodeValue", "new", Kind::Constructor, SHAPE),
@@ -60,7 +80,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 120] = [
     ("core/src/db_contract/invitation.rs", "PresentedReinvitation", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "RegistrationBinding", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/pending_authz.rs", "PendingAuthzKey", "new", Kind::Constructor, SHAPE),
-    ("core/src/db_contract/pending_authz.rs", "name", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/pending_authz.rs", "$name", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/recovery_code.rs", "NewRecoveryCode", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/recovery_code.rs", "PresentedRecoveryCode", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/recovery_flow.rs", "RecoveryStart", "new", Kind::Constructor, SHAPE),
@@ -71,6 +91,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 120] = [
     ("core/src/db_contract/token.rs", "PresentedRefresh", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/token.rs", "RefreshRotation", "new", Kind::Constructor, SHAPE),
     ("plugin-oidc/src/id_token.rs", "IdToken", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/pending_authz.rs", "NewPendingAuthz", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/auth_code.rs", "AuthCodeValue", "secret", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/auth_code.rs", "NewAuthCode", "expires_at_ms", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/auth_code.rs", "NewAuthCode", "grant", Kind::Accessor, ACCESSOR),
@@ -110,24 +131,37 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 120] = [
     ("core/src/db_contract/token.rs", "RefreshRotation", "now_ms", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/token.rs", "RefreshRotation", "presented", Kind::Accessor, ACCESSOR),
     ("secret/src/lib.rs", "SecretString", "expose", Kind::Accessor, ACCESSOR),
-    ("core/src/db_contract/auth_code.rs", "AuthCodeStore", "issue_auth_code", Kind::OutOfScope, WRITE),
-    ("core/src/db_contract/device_request.rs", "DeviceRequestStore", "insert_unique_user_code", Kind::OutOfScope, WRITE),
+    ("client/src/refresh_coalesce/session_refresh.rs", "RenewedTokens", "access_token", Kind::Accessor, ACCESSOR),
+    ("client/src/refresh_coalesce/session_refresh.rs", "RenewedTokens", "refresh_token", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationBinding", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/pending_authz.rs", "NewPendingAuthz", "created_at_ms", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/pending_authz.rs", "NewPendingAuthz", "expires_at_ms", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/pending_authz.rs", "NewPendingAuthz", "key", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/pending_authz.rs", "NewPendingAuthz", "request", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/pending_authz.rs", "PendingAuthzKey", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/recovery_code.rs", "NewRecoveryCode", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/session.rs", "PresentedSession", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/session_handle.rs", "SessionHandle", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/token.rs", "IssuedTokenSet", "refresh", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/token.rs", "NewRefresh", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/external_assertion/untrusted.rs", "UntrustedExternalInput", "expose_for_verification", Kind::Accessor, ACCESSOR),
+    ("core/src/external_assertion/untrusted.rs", "UntrustedExternalInput", "kind", Kind::Accessor, ACCESSOR),
+    ("core/src/external_login.rs", "BeginRequest", "connection_id", Kind::Accessor, ACCESSOR),
+    ("core/src/external_login.rs", "BeginRequest", "purpose", Kind::Accessor, ACCESSOR),
+    ("core/src/outbound_http.rs", "OutboundRequest", "body", Kind::Accessor, ACCESSOR),
+    ("core/src/outbound_http.rs", "OutboundRequest", "headers", Kind::Accessor, ACCESSOR),
+    ("core/src/outbound_http.rs", "OutboundResponse", "body", Kind::Accessor, ACCESSOR),
+    ("core/src/outbound_http.rs", "OutboundResponse", "headers", Kind::Accessor, ACCESSOR),
+    ("core/src/secret_provider.rs", "ConnectionSecrets", "client_secret", Kind::Accessor, ACCESSOR),
+    ("plugin-oidc/src/id_token.rs", "SignatureInput", "alg", Kind::Accessor, ACCESSOR),
+    ("plugin-oidc/src/id_token.rs", "SignatureInput", "connection_id", Kind::Accessor, ACCESSOR),
+    ("plugin-oidc/src/token_exchange.rs", "ExchangedIdToken", "connection_id", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/session.rs", "SessionStore", "authenticate_session", Kind::OutOfScope, SESSION),
     ("core/src/db_contract/enrollment.rs", "EnrollmentStore", "consume_first_passkey_grant", Kind::OutOfScope, GRANT),
-    ("client/src/refresh_coalesce/session_refresh.rs", "RefreshRequestPort", "request_refresh", Kind::OutOfScope, SENDER),
-    ("core/src/db_contract/revocation.rs", "RevocationStore", "complete_outbox_notice", Kind::OutOfScope, OUTBOX),
-    ("core/src/auth_config/validate.rs", "AuthConfig", "validate", Kind::OutOfScope, RULE),
-    ("core/src/csrf_gate.rs", "", "decide", Kind::OutOfScope, RULE),
-    ("core/src/db_contract/tombstone_ledger.rs", "LedgerEntryKind", "accepts_actor", Kind::OutOfScope, RULE),
-    ("core/src/outbound_http/allowlist.rs", "OutboundAllowlist", "check", Kind::OutOfScope, RULE),
-    ("core/src/outbound_http/resolution.rs", "", "check_plugin_resolution", Kind::OutOfScope, RULE),
-    ("core/src/recovery_input.rs", "RecoveryInputField", "check_placement", Kind::OutOfScope, RULE),
-    ("core/src/recovery_screen.rs", "RecoveryScreen", "check_field", Kind::OutOfScope, RULE),
-    ("core/src/return_to.rs", "", "validate_return_to", Kind::OutOfScope, RULE),
-    ("core/src/screen_access.rs", "ScreenAccessRule", "decide", Kind::OutOfScope, RULE),
-    ("core/src/screen_access.rs", "RegistrationEntryRule", "decide", Kind::OutOfScope, RULE),
-    ("core/src/security_headers/response_check.rs", "SecurityHeaders", "check_response", Kind::OutOfScope, RULE),
-    ("plugin-oidc/src/discovery.rs", "", "verify_connection_discovery", Kind::OutOfScope, RULE),
+    ("core/src/db_contract/pending_authz.rs", "PendingAuthzStore", "find_pending_authz", Kind::OutOfScope, PENDING_KEY),
+    ("core/src/db_contract/pending_authz.rs", "PendingAuthzStore", "resume_pending_authz", Kind::OutOfScope, PENDING_KEY),
+    ("core/src/db_contract/session.rs", "SessionStore", "renew_session_value", Kind::OutOfScope, SESSION),
+    ("core/src/db_contract/session.rs", "SessionStore", "rotate_session_with_notice", Kind::OutOfScope, SESSION),
     ("db-tests/src/contract/auth_code.rs", "AuthCodeIssuedReadBack", "count_issued", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/auth_code.rs", "AuthCodePausedExchange", "exchange_auth_code_paused", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/auth_code/injection.rs", "AuthCodeInterruptedExchange", "exchange_auth_code_interrupted", Kind::Contract, CONTRACT),
@@ -157,4 +191,22 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 120] = [
     ("db-tests/src/contract/recovery_flow.rs", "RecoveryFlowInterruptedComplete", "complete_recovery_interrupted", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/revocation.rs", "OutboxSendTally", "complete_false", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/revocation.rs", "OutboxSenderOutcome", "complete_false", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/revocation/principal_scope.rs", "PrincipalScopeFixture", "refresh_secret", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/authenticate.rs", "SessionPresentedSeed", "seed_presented_session", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "", "race_tabs_all", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "", "race_tabs_once", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "TabAttempt", "at_ms", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "TabAttempt", "delay_ms", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "TabAttempt", "new_value", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "TabAttempt", "outcome", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "TabAttempt", "tab", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "TabRace", "attempts", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "TabRace", "old_value", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "TabRace", "principal", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs.rs", "TabRace", "trial", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs/auth_time.rs", "", "race_tabs_keep_confirmed_auth_time", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs/destination.rs", "", "race_tabs_send_invalid_to_sign_in", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/renew_tabs/one_value.rs", "", "race_tabs_keep_one_value", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/rotate.rs", "SessionInterruptedRotate", "rotate_session_with_notice_interrupted", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/session/times.rs", "SessionValueHashSource", "session_value_hash", Kind::Contract, CONTRACT),
 ];

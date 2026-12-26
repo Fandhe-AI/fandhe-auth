@@ -236,7 +236,7 @@ async fn m4_1_is_caught_by_the_delayed_cases() {
     .await;
     assert_eq!(report.executed(), 3);
     let failed: Vec<usize> = (0..report.executed())
-        .filter(|i| report.outcomes[*i].failure.is_some())
+        .filter(|i| report.outcomes()[*i].failure().is_some())
         .collect();
     assert_eq!(failed, vec![1, 2]);
 

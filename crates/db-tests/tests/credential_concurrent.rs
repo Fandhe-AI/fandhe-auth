@@ -3,7 +3,7 @@
 
 use fandhe_auth_core::db_contract::{CredentialStore, NewCredential, Rejection, StoreError};
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Mutex;
@@ -19,7 +19,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run<S: CredentialStore>(make: impl Fn() -> S) -> Report {
+fn run<S: CredentialStore>(make: impl Fn() -> S) -> TableRun {
     block_on(run_cases("fake", make, &contract::credential::cases()))
 }
 

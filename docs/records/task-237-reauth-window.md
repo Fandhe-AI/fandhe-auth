@@ -71,3 +71,38 @@
 
 - `security-auditor` の監査（AI）は push の前に行い、結果は PR 本文に書いた。安全の確定ではない（`CG-2`）。
 - `SESS-39` のステータスと確定の範囲は変えていない（`ACPT-7`）。残りは #1720〜#1722 と #7965。
+
+## 4/6（#1720）ログインの `auth_time` を鮮度に数える（2026-12-26）
+
+数える形はもとからあり、この段は試験と doc の 1 行だけ。本番の振る舞いと公開 API は変えていない。
+
+- 能動的な認証のあるログインの完了は、`auth_time` = 完了時刻の行を作る（`session_value` の `prepare_session` と `SessionRecord::at_login`）。
+- 関門は `auth_time` からの経過だけを見て、ログインと再認証を区別しない（`check_recent_auth`）。
+- 能動的な認証の無い完了は `auth_time` を持たず、拒否される（`IDLK-24`）。
+
+足した試験は `reauth_gate/stale_session_tests/login_freshness_tests.rs` の 4 件。窓は起動の検査を通した設定の既定値（5 分は初期値）。
+
+| 試験 | 見ること |
+| --- | --- |
+| `sess_40_a_login_inside_the_window_needs_no_reauthentication` | 経過 0・W の半分・W − 1 ms で、6 つの入口を各 100 回 |
+| `sess_40_one_login_covers_every_operation` | ログイン 1 回のセッションで 6 つの入口を続けて呼ぶ（各 1 回） |
+| `sess_40_a_new_login_starts_its_own_freshness` | 窓を過ぎた後の新しいログインは自分の時刻が起点。旧い値は `SessionInvalid`（6 つの入口、拒否は各 100 回） |
+| `sess_40_a_login_without_active_authentication_is_not_counted` | 陰性対照。窓の内の旧いセッションを提示した `Absent` の完了は、6 つの入口の各 100 回が全て専用のエラー |
+
+- 結果（〔モック〕）: 4 件とも通る（成功の側は毎回成功して期待の状態だけが変わり、拒否の側は状態の変化 0 件）。
+
+手元の変異（コミットしていない）と、4 件のうち失敗した件数:
+
+| 変異 | 失敗 | 失敗した場所 |
+| --- | --- | --- |
+| `SessionRecord::at_login` の `auth_time_ms` を `None` | 4 | 4 件とも準備（state の発行）で止まり、判定までは見ていない |
+| `prepare_session` の `Verified` と `Absent` の対応を入れ替える | 4 | 同上 |
+| `prepare_session` の `Absent` にも `at_login` を使う | 1 | 陰性対照の「起点が無い」の事前の確認（操作の呼び出しより前） |
+
+分かっている範囲と残り:
+
+- `SESS-40` の「passkey の操作を重ねて求めない」で確かめたのは、5 操作の 6 つの入口まで。行が挙げるエージェントの承認の流れ（`SESS-47`）の窓の判定は `TASK-238`（#4115 ほか）に残る。
+- ログインの完了はスコープを保存しない。呼び出し側が通常のスコープを保存するまで、窓の内でも `SessionInvalid`。本番の配線は未実装。
+- `security-auditor` の監査は未実施（この段の実行環境に専門のサブエージェントが無い）。安全の確定ではない（`CG-2`）。
+- `SESS-39`・`SESS-40` のステータスと確定の範囲は変えていない（`ACPT-7`）。
+- 残りは #1721（W を過ぎた側）、#1722（受け入れた性質の記録。判断は利用者）、#7965（本番の経路へつなぐ前に要る）。

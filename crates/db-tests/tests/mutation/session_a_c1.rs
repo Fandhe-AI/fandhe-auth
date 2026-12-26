@@ -245,7 +245,7 @@ fn detect(make: fn() -> Sessions) -> Detection {
 #[test]
 fn control_passes_strengthened_table() {
     let r = block_on(run_cases("control", control, &strengthened()));
-    assert_eq!((r.executed(), r.failed()), (5, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (5, 0), "{:?}", r.outcomes());
 }
 
 #[test]

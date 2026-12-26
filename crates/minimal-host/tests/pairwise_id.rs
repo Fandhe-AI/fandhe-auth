@@ -73,9 +73,9 @@ fn run_table(table: Vec<Case<Observed>>) {
         std::thread::yield_now();
     };
     let failures: Vec<_> = report
-        .outcomes
+        .outcomes()
         .iter()
-        .filter_map(|o| o.failure.as_ref().map(|f| format!("{}: {f}", o.id)))
+        .filter_map(|o| o.failure().map(|f| format!("{}: {f}", o.id())))
         .collect();
     assert_eq!(failures, Vec::<String>::new());
     assert_eq!(report.failed(), 0);

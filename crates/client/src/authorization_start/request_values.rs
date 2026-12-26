@@ -52,7 +52,11 @@ pub(super) fn random_hex<const N: usize>(
 
 /// 長さと SHA-256 が一致した後で値を比べる。値の直接の比較に進むのはダイジェストが一致したときだけで、
 /// 結果の正しさは `sha256` の実装に頼らない。定数時間比較は自作せず（`DPOL-47`）、時間差は測っていない。
-fn digest_eq(expected: &SecretString, presented: &SecretString, sha256: &dyn Sha256Port) -> bool {
+pub(super) fn digest_eq(
+    expected: &SecretString,
+    presented: &SecretString,
+    sha256: &dyn Sha256Port,
+) -> bool {
     let (expected, presented) = (expected.expose(), presented.expose());
     expected.len() == presented.len()
         && sha256.digest(expected.as_bytes()) == sha256.digest(presented.as_bytes())

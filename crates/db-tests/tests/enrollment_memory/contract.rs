@@ -14,7 +14,7 @@ fn memory_store_passes_the_contract_table() {
     let table = cases();
     assert_eq!(table.len(), 4);
     let r = block_on(run_cases("memory", MemoryEnrollmentStore::new, &table));
-    assert_eq!((r.executed(), r.failed()), (4, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (4, 0), "{:?}", r.outcomes());
 }
 
 #[test]
@@ -22,7 +22,7 @@ fn memory_store_passes_the_grant_table() {
     let table = grant_cases();
     assert_eq!(table.len(), 12);
     let r = block_on(run_cases("memory", MemoryEnrollmentStore::new, &table));
-    assert_eq!((r.executed(), r.failed()), (12, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (12, 0), "{:?}", r.outcomes());
 }
 
 #[test]
@@ -30,5 +30,14 @@ fn memory_store_passes_the_grant_injection_table() {
     let table = grant_injection_cases();
     assert_eq!(table.len(), 2);
     let r = block_on(run_cases("memory", MemoryEnrollmentStore::new, &table));
-    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes());
+}
+
+/// 登録状態の全ての表を入口で流す（TASK-718 2/10）。
+#[test]
+fn the_suite_entry_passes() {
+    block_on(fandhe_auth_db_tests::suite::enrollment(
+        "memory",
+        MemoryEnrollmentStore::new,
+    ));
 }

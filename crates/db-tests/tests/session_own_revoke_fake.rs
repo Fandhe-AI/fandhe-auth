@@ -14,7 +14,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
@@ -412,7 +412,7 @@ impl RevocationStore for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake {
@@ -427,10 +427,10 @@ fn run(mode: Mode) -> Report {
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
     assert_eq!(r.executed(), 7, "0 件や欠けを合格と読まない（AUDB-6）");
-    r.outcomes
+    r.outcomes()
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.failure.is_some())
+        .filter(|(_, o)| o.failure().is_some())
         .map(|(i, _)| i)
         .collect()
 }

@@ -10,14 +10,15 @@ use std::num::NonZeroU32;
 
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, ChangeRecord, CredentialRevocation,
-    LeasedOutboxNotice, NewRefresh, OutboxEntryId, OutboxJti, OutboxSenderId, OwnSessionRevocation,
-    OwnSessionRevoked, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
-    Rejection, RevocationStore, SessionId, SessionRevocation, StoreError,
-    outbox_lease_expires_at_ms,
+    LeasedOutboxNotice, LedgerRecord, NewRefresh, OutboxEntryId, OutboxJti, OutboxSenderId,
+    OwnSessionRevocation, OwnSessionRevoked, PrincipalId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionId,
+    SessionRevocation, StoreError, outbox_lease_expires_at_ms,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
+use crate::ledger_application::{advance_applied, begin_ledger_backed, mark_applied};
 use crate::session::RotationStop;
 use crate::{credential, invitation, recovery_code, session, token};
 
@@ -172,6 +173,10 @@ const REVOKE_AGENT_OF_LINEAGE: &str = "UPDATE agent_registrations a SET revoked_
     RETURNING a.registration_id, a.client_id";
 const REVOKE_AGENT: &str = "UPDATE agent_registrations SET revoked_at_ms = $2 \
     WHERE registration_id = $1 AND revoked_at_ms IS NULL RETURNING client_id";
+
+/// 台帳の記録を伴う削除で、印が 0 行のときの持ち主の確かめ。本人の失効済みは成功にし、未知と他人は区別せず拒否する。
+const CREDENTIAL_OWNED: &str = "SELECT EXISTS (SELECT 1 FROM credentials \
+    WHERE credential_id = $1 AND principal_id = $2)";
 
 /// 本人の判定専用の読み取り（書いた対象が 0 件のときだけ、同じトランザクションで行う。何も書かない）。
 const PRINCIPAL_KNOWN: &str = "SELECT EXISTS (SELECT 1 FROM principals WHERE principal_id = $1) \
@@ -467,6 +472,7 @@ impl PgRevocationStore {
         let credential = change.credential_id().as_bytes().to_vec();
         let keep = change.keep_session().map(session::session_id_sha256);
         let at_ms = change.at_ms();
+        let ledger_record = change.ledger_entry().cloned();
         let kinds = kinds_of(&records);
         async move {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
@@ -476,6 +482,7 @@ impl PgRevocationStore {
                 credential: &credential,
                 keep: keep.as_deref(),
                 at_ms,
+                ledger_record: ledger_record.as_ref(),
                 kinds: &kinds,
                 stop,
             };
@@ -789,6 +796,19 @@ async fn record_and_notify(
     revoked: &Revoked,
     stop: Stop,
 ) -> Result<(), StoreError> {
+    write_records_and_notices(tx, operation, kinds, at_ms, revoked, stop).await?;
+    inject(stop, Point::BeforeCommit)
+}
+
+/// [`record_and_notify`] の書き込み。commit の前に書く文が続く呼び出しは、こちらを使い `BeforeCommit` を最後に置く。
+async fn write_records_and_notices(
+    tx: &mut Tx,
+    operation: &str,
+    kinds: &[&'static str],
+    at_ms: i64,
+    revoked: &Revoked,
+    stop: Stop,
+) -> Result<(), StoreError> {
     inject(stop, Point::AfterRevoke)?;
     let r = sqlx::query(INSERT_RECORDS)
         .bind(operation)
@@ -816,8 +836,7 @@ async fn record_and_notify(
     };
     let total = pairs.len() + revoked.agents.len() + revoked.lineages.len();
     if total == 0 {
-        inject(stop, Point::AfterNotice)?;
-        return inject(stop, Point::BeforeCommit);
+        return inject(stop, Point::AfterNotice);
     }
     let mut entries = Vec::with_capacity(total);
     let mut jtis = Vec::with_capacity(total);
@@ -868,7 +887,7 @@ async fn record_and_notify(
             .map_err(|e| classify_revoke_sqlx(&e))?;
         expect_rows(r.rows_affected(), revoked.lineages.len())?;
     }
-    inject(stop, Point::BeforeCommit)
+    Ok(())
 }
 
 impl RevocationStore for PgRevocationStore {
@@ -1206,12 +1225,20 @@ struct CredentialArgs<'a> {
     at_ms: i64,
     kinds: &'a [&'static str],
     stop: Stop,
+    /// 台帳に先に書いた記録。あれば番号の記録と前進を同じトランザクションで行う。
+    ledger_record: Option<&'a LedgerRecord>,
 }
 
 async fn revoke_credential_statements(
     tx: &mut Tx,
     a: &CredentialArgs<'_>,
 ) -> Result<(), StoreError> {
+    if let Some(record) = a.ledger_record {
+        begin_ledger_backed(tx).await?;
+        // 同じ書き手で記録済み（`false`）でも続ける（再適用は印だけで、セッションを失効させない）。
+        // 記録済みの書き手が違えば `mark_applied` が `Unknown` を返し、何も書かない。
+        mark_applied(tx, record).await?;
+    }
     // 未知・他人のもの・失効済みは同じ拒否（THRT-25）。
     let marked: Vec<Vec<u8>> = sqlx::query_scalar(REVOKE_CREDENTIAL)
         .bind(a.credential)
@@ -1221,6 +1248,19 @@ async fn revoke_credential_statements(
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
     match marked.len() {
+        // 台帳に書いた削除は、本人のものが失効済みでも残りの失効を続ける。操作中のセッションの有効性は
+        // 確かめない。TODO(#7965)
+        0 if a.ledger_record.is_some() => {
+            let owned: bool = sqlx::query_scalar(CREDENTIAL_OWNED)
+                .bind(a.credential)
+                .bind(a.principal)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(|e| classify_revoke_sqlx(&e))?;
+            if !owned {
+                return Err(rejected());
+            }
+        }
         0 => return Err(rejected()),
         1 => {}
         _ => return Err(StoreError::Unknown),
@@ -1241,7 +1281,11 @@ async fn revoke_credential_statements(
         agents: Vec::new(),
         lineages,
     };
-    record_and_notify(tx, "credential", a.kinds, a.at_ms, &revoked, a.stop).await
+    write_records_and_notices(tx, "credential", a.kinds, a.at_ms, &revoked, a.stop).await?;
+    if a.ledger_record.is_some() {
+        advance_applied(tx).await?;
+    }
+    inject(a.stop, Point::BeforeCommit)
 }
 
 async fn revoke_agent_statements(

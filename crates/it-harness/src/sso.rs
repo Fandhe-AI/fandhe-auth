@@ -8,7 +8,7 @@
 //! 発行者だけであることの確認（3/4）、結果の記録（4/4）、`iss` を引数で受ける規則（`TASK-780`・`DPOL-48`）、
 //! 複数インスタンス（組込み先）。
 //!
-//! 未達: 発行者の実体（最小の組込み先。`TASK-716`）は未起動で、Fake の発行者は置かない（`ACPT-7`）。
+//! 未達: 発行者の実体はこの構成では未起動で（#1020）、Fake の発行者は置かない（`ACPT-7`）。
 //! stub の合格を実物の合格に数えない（`A-2026-10-28-9`）。
 //!
 //! 安全: 誤り・`Debug` に設定の値を載せない（`SECR-11`・`SECR-23`）。名前はすべて仮称で、人が確定する。
@@ -54,11 +54,11 @@ pub enum IdentitySource {
     Issuer,
 }
 
-/// 発行者の実体の状態。`TASK-716` の完了まで起動していない。
+/// 発行者の実体の状態。この構成ではまだ起動していない（#1020）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IssuerInstance {
     /// 未起動。Fake の発行者を置かず、達成に数えない（ACPT-7）。
-    // TODO(TASK-716): 最小の組込み先の完了後に、起動して登録した状態を足す
+    // TODO(#1020): 最小の組込み先（`host`）を発行者として起動して登録した状態を足す
     NotStarted,
 }
 
@@ -169,7 +169,7 @@ impl TwoServiceSso {
         IdentitySource::Issuer
     }
 
-    /// 発行者の実体の状態。`TASK-716` まで常に未起動。
+    /// 発行者の実体の状態。今は常に未起動（#1020）。
     pub fn issuer_instance(&self) -> IssuerInstance {
         IssuerInstance::NotStarted
     }

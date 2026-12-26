@@ -6,7 +6,7 @@ use fandhe_auth_db_tests::contract::audit::{
     AuditBusinessReadBack, AuditBusinessUnit, AuditReadBack, AuditedBusiness, BusinessUnitEnd,
     BusinessUnitOutcome, ReadBackAuditEntry, failure_cases,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::Future;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
@@ -157,7 +157,7 @@ impl AuditReadBack for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake(mode, Mutex::new(State::default())),
@@ -165,8 +165,8 @@ fn run(mode: Mode) -> Report {
     ))
 }
 
-fn failed(r: &Report) -> Vec<bool> {
-    r.outcomes.iter().map(|o| o.failure.is_some()).collect()
+fn failed(r: &TableRun) -> Vec<bool> {
+    r.outcomes().iter().map(|o| o.failure().is_some()).collect()
 }
 
 #[test]
@@ -197,8 +197,8 @@ fn mutants_fail_the_case_they_hit() {
 #[test]
 fn failure_reasons_carry_no_values() {
     // 理由は段の名前・番号・件数だけ。鍵・時刻の値（試験の値）を出さない。
-    for o in &run(Mode::AppendLost).outcomes {
-        let msg = o.failure.as_deref().expect("failed");
+    for o in run(Mode::AppendLost).outcomes() {
+        let msg = o.failure().expect("failed");
         assert!(
             !["1000000", "2000000", "3000000", "4000000"]
                 .iter()

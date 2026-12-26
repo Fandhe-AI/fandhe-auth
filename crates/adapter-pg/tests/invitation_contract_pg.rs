@@ -620,7 +620,7 @@ async fn m6_1_is_caught_by_the_injection_case() {
     )
     .await;
     let failed: Vec<usize> = (0..report.executed())
-        .filter(|i| report.outcomes[*i].failure.is_some())
+        .filter(|i| report.outcomes()[*i].failure().is_some())
         .collect();
     assert_eq!(report.executed(), 5);
     assert_eq!(failed, vec![0, 2]);

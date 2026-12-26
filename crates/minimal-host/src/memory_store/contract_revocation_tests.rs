@@ -1,18 +1,20 @@
 //! 失効の 5 口と送信 outbox の契約テスト（`AUDB-22`・`AUDB-47`・`AUDB-62`）。
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, ChangeKind, CredentialRevocation, OutboxEntryId, OutboxJti,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, SessionId, SessionRevocation,
-    SessionScope, StoreError,
+    AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialRevocation, LedgerActor,
+    LedgerChange, LedgerRecord, LedgerSeq, OutboxEntryId, OutboxJti, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RevocationStore, SessionId,
+    SessionRevocation, SessionScope, StoreError,
 };
 use fandhe_auth_db_tests::contract::revocation::{
-    self, credential_delete, notice, principal_injection, principal_notice, principal_notice_only,
-    principal_scope,
+    self, credential_delete, notice, principal_injection, principal_notice, principal_scope,
 };
+use fandhe_auth_db_tests::suite;
 
 use super::contract_identity_tests::seed_enrolled;
 use super::contract_session_tests::is_operation;
-use super::contract_tests::run_table;
+use super::contract_tests::block_on;
+use super::credential::add_credential;
 use super::digest::{sha256, sha256_session};
 use super::outbox::{NoticeRow, NoticeTarget};
 use super::refresh::{LineageOwner, add_lineage};
@@ -401,36 +403,40 @@ fn scope_point(at: principal_injection::PrincipalRevokeInjection) -> RevocationI
 }
 
 #[test]
-fn audb_22_outbox_lease() {
-    run_table(revocation::outbox_lease_cases());
+fn every_revocation_table_passes() {
+    block_on(suite::revocation("memory", MemoryStore::new));
 }
 
+// AUDB-68・ORST-16: 適用済みの番号を持たないので、台帳の記録を伴う失効は何も変えず Unknown を返す。
 #[test]
-fn audb_62_notice() {
-    run_table(notice::notice_cases());
-}
-
-#[test]
-fn audb_47_principal_scope() {
-    run_table(principal_scope::principal_scope_cases());
-}
-
-#[test]
-fn audb_47_principal_notice() {
-    run_table(principal_notice::principal_notice_cases());
-}
-
-#[test]
-fn audb_47_principal_notice_only() {
-    run_table(principal_notice_only::principal_notice_only_cases());
-}
-
-#[test]
-fn audb_47_credential_delete() {
-    run_table(credential_delete::credential_delete_cases());
-}
-
-#[test]
-fn audb_47_principal_injection() {
-    run_table(principal_injection::principal_injection_cases());
+fn audb68_revocation_with_a_ledger_record_changes_nothing() {
+    let store = MemoryStore::new();
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let id = CredentialId::new(vec![2]).unwrap();
+    add_credential(&mut store.lock().unwrap(), &owner, &id).unwrap();
+    let change = || CredentialRevocation::new(owner.clone(), id.clone(), None, 1);
+    let record = LedgerRecord::new(
+        LedgerSeq::new(1).unwrap(),
+        LedgerChange::credential_removal(id.clone()),
+        Some(LedgerActor::Principal(owner.clone())),
+        1,
+        None,
+    );
+    let with_record = change().with_ledger_entry(record).expect("accepted record");
+    let recorded = Recorded::new(with_record, ChangeKind::Revocation);
+    assert_eq!(
+        block_on(store.revoke_credential_with_notice(recorded)),
+        Err(StoreError::Unknown)
+    );
+    {
+        let state = store.lock().unwrap();
+        assert!(state.credentials.iter().all(|c| c.revoked_at_ms.is_none()));
+        assert!(state.changes.is_empty() && state.notices.is_empty());
+    }
+    // 陽性対照: 同じ状態で記録を付けなければ成功する。
+    let recorded = Recorded::new(change(), ChangeKind::Revocation);
+    assert_eq!(
+        block_on(store.revoke_credential_with_notice(recorded)),
+        Ok(())
+    );
 }

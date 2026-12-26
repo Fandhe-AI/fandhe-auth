@@ -11,7 +11,7 @@ use fandhe_auth_core::db_contract::{
     Rejection, StoreError, WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::future::Future;
@@ -197,15 +197,15 @@ fn state(tag: u8, exp: i64) -> WebauthnState {
 }
 
 /// 変異に契約表を流した報告。落ちたケースの位置（[0] 同時消費、[1] 期限の境界）を見る。
-fn report<S: WebauthnStateStore>(factory: impl Fn() -> S) -> Report {
+fn report<S: WebauthnStateStore>(factory: impl Fn() -> S) -> TableRun {
     block_on(run_cases("m", factory, &contract::webauthn_state::cases()))
 }
 
-fn failed_positions(r: &Report) -> Vec<usize> {
-    r.outcomes
+fn failed_positions(r: &TableRun) -> Vec<usize> {
+    r.outcomes()
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.failure.is_some())
+        .filter(|(_, o)| o.failure().is_some())
         .map(|(i, _)| i)
         .collect()
 }

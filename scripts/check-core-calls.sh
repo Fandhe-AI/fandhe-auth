@@ -223,7 +223,7 @@ DENY = []
 # workspace の member の分類（SECR-28）。表に無い member は検査不能。足すのは人が分類を確かめてから（ACPT-7。Provider 層に当たるかは未決）
 MEMBER_CLASS = {"crates/core": "gate", **{"crates/" + m: "outside-gate" for m in (
     "secret", "db-tests", "client", "plugin-oidc", "rp-stub", "console-stub", "it-harness", "e2e-harness", "load-harness",
-    "backend", "trial-deps", "minimal-host", "adapter-pg")}}
+    "backend", "trial-deps", "minimal-host", "adapter-pg", "third-party-host")}}
 
 
 def deny_norm(name):

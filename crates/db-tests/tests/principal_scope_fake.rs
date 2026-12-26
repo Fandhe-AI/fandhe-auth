@@ -25,7 +25,7 @@ use fandhe_auth_db_tests::contract::revocation::principal_scope::{
     PrincipalScopeFixture, PrincipalScopeMarks, PrincipalScopeReadBack, PrincipalScopeSeed,
     PrincipalScopeState, principal_scope_cases,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU32;
@@ -719,7 +719,7 @@ impl CredentialDeleteSessionTimesReadBack for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -727,11 +727,11 @@ fn run(mode: Mode) -> Report {
     ))
 }
 
-fn failed_ids(r: &Report) -> Vec<&'static str> {
-    r.outcomes
+fn failed_ids(r: &TableRun) -> Vec<&'static str> {
+    r.outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect()
 }
 
@@ -798,7 +798,7 @@ fn credential_revocation_leaving_lineage_is_caught() {
     assert_eq!(failed_ids(&r), vec!["AUDB-47/credential-lineages"]);
 }
 
-fn run_notice(mode: Mode) -> Report {
+fn run_notice(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -865,7 +865,7 @@ fn notice_for_already_revoked_session_is_caught() {
     assert!(!failed.contains(&"AUDB-47/principal-notices"));
 }
 
-fn run_delete(mode: Mode) -> Report {
+fn run_delete(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -928,7 +928,7 @@ fn credential_delete_negative_controls_are_caught() {
     }
 }
 
-fn run_injection(mode: Mode) -> Report {
+fn run_injection(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -984,7 +984,7 @@ fn stop_reported_as_rejection_is_caught() {
     assert_eq!(run_injection(Mode::StopAsRejected).failed(), 3);
 }
 
-fn run_notice_only(mode: Mode) -> Report {
+fn run_notice_only(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -992,11 +992,11 @@ fn run_notice_only(mode: Mode) -> Report {
     ))
 }
 
-fn failure_of<'a>(r: &'a Report, id: &str) -> Option<&'a str> {
-    r.outcomes
+fn failure_of<'a>(r: &'a TableRun, id: &str) -> Option<&'a str> {
+    r.outcomes()
         .iter()
-        .find(|o| o.id == id)
-        .and_then(|o| o.failure.as_deref())
+        .find(|o| o.id() == id)
+        .and_then(|o| o.failure())
 }
 
 const NO_PRINCIPAL: &str = "AUDB-47/notice-only-principal";
@@ -1096,12 +1096,12 @@ fn run_suite(mode: Mode) -> Vec<&'static str> {
     for id in SUITE_IDS {
         let n = reports
             .iter()
-            .flat_map(|r| r.outcomes.iter())
-            .filter(|o| o.id == id)
+            .flat_map(|r| r.outcomes().iter())
+            .filter(|o| o.id() == id)
             .count();
         assert_eq!(n, 1, "case {id} not executed exactly once");
     }
-    let executed: usize = reports.iter().map(Report::executed).sum();
+    let executed: usize = reports.iter().map(TableRun::executed).sum();
     assert_eq!(executed, SUITE_IDS.len(), "unexpected extra cases");
     reports.iter().flat_map(failed_ids).collect()
 }

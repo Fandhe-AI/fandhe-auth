@@ -12,7 +12,7 @@ use fandhe_auth_db_tests::contract::{
     auth_code::{AuthCodeIssuedReadBack, AuthCodePausedExchange, ExchangePause, IssuedCounts},
     session::SessionExpirySeed,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
 use std::sync::Mutex;
@@ -28,7 +28,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -345,10 +345,10 @@ fn broken_stores_fail_where_expected() {
         let r = run(mode);
         assert_eq!(r.executed(), 2, "{mode:?}");
         for i in fails {
-            assert!(r.outcomes[*i].failure.is_some(), "{mode:?} case {i}");
+            assert!(r.outcomes()[*i].failure().is_some(), "{mode:?} case {i}");
         }
         for i in passes {
-            assert!(r.outcomes[*i].failure.is_none(), "{mode:?} case {i}");
+            assert!(r.outcomes()[*i].failure().is_none(), "{mode:?} case {i}");
         }
     }
 }
@@ -362,8 +362,8 @@ fn failure_reasons_do_not_contain_secret_parts() {
         Mode::NeverArrives,
     ] {
         let r = run(mode);
-        for o in &r.outcomes {
-            let msg = o.failure.as_deref().unwrap_or("");
+        for o in r.outcomes() {
+            let msg = o.failure().unwrap_or("");
             // 失敗の理由は段の名前・試行の番号・件数だけ。32 桁以上の 16 進の連なり（値）を含まない。
             let longest = msg
                 .split(|c: char| !c.is_ascii_hexdigit())

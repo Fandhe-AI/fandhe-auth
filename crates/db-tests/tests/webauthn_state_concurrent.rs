@@ -5,7 +5,7 @@ use fandhe_auth_core::db_contract::{
     Rejection, StoreError, WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::future::Future;
@@ -22,7 +22,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run<S: WebauthnStateStore>(make: impl Fn() -> S) -> Report {
+fn run<S: WebauthnStateStore>(make: impl Fn() -> S) -> TableRun {
     block_on(run_cases("fake", make, &contract::webauthn_state::cases()))
 }
 

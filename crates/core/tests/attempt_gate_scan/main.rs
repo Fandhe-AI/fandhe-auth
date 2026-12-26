@@ -1,14 +1,14 @@
 //! 前段の口（`AttemptGate`）を取らない公開の検証の関数の走査（`TASK-815` 4/8。`HOST-26`）。Docker 不要。
 //!
 //! 範囲は `crates/*/src` のうち試験専用でない全 crate（`#[cfg(test)]` を除く）。外す口は置かない。
-//! G1 検証の関数の候補（`self` の受け手も型を受けると数える）は、口を引数に取るか固定の表にあること。G2 口の答えを外へ出さない・持たない。
-//! G3 前段を通ったことを示す型（定義は欄が非公開の struct）と、口を取る関数の戻り値を固定する。G4 `InviteLookup` を公開しない（#7982）。
+//! G1 検証の関数の候補（`self` の受け手・戻り値・公開の定数・再輸出の名前も見る）は、口を引数に取るか固定の表にあること。G2 口の答えを外へ出さない・持たない。
+//! G3 前段を通ったことを示す型（定義は欄が非公開の struct）と、口を取る関数（囲みで取る形を含む）の戻り値を固定し、口を持つ公開の型を置かない。G4 `InviteLookup` を公開しない（#7982）。
 //! 表の区分 `Pending` は利用者の判定待ちで、「0 件」はこれを除いた件数。`HOST-26` は検討中のまま（`ACPT-7`）。
 //!
-//! 限界: マクロが作るコード・別名の再輸出・外部 crate の型と trait の実装の引数は見えない。
-//! `SecretString` を欄に持つ型は、種の型を除き G1 の候補に広げない。
-//! 種の型を受けず動詞で始まらない関数は候補に入らない。trait のメソッドの `self` は実装する型と読まない。口を欄に持つ型の `self`・`AttemptGate` を継ぐ trait は
-//! 口と読まない。`Option` で包んだ口は見分けない。口を引数に取ることは、検証の前に 1 回呼ぶことを示さない。
+//! 限界（詳細は `docs/records/attempt-gate-scan-task-815.md`）: マクロが組み立てる名前・外部 crate の型と trait の実装の引数は見えない。
+//! `SecretString` を欄に持つ型は、種の型を除き G1 の候補に広げない（`SecretString` の別名は数える）。
+//! 種の型を受けも返しもせず動詞で始まらない関数は候補に入らない。trait のメソッドの `self` は実装する型と読まない。
+//! `Option` で包んだ口は見分けない。口を引数に取ることは、検証の前に 1 回呼ぶことを示さない。
 //! 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。規則 ID と表の形は案で人の確認待ち。
 
 mod lex;
@@ -49,9 +49,9 @@ const PRODUCTION: [&str; 6] = [
     "secret",
 ];
 /// 試験専用の crate の数。script の表が増えて走査の外が広がるのを検知する。
-const TEST_ONLY_COUNT: usize = 8;
-/// 提示された秘密の型。`SecretString` だけは、欄に持つ型へ広げない。
-const SEEDS: [&str; 10] = [
+const TEST_ONLY_COUNT: usize = 9;
+/// 種の型: 外から提示された秘密の値の型。足さない型の理由は記録に書く。`SecretString` だけは、欄に持つ型へ広げない。
+const SEEDS: [&str; 19] = [
     "PresentedInvitation",
     "PresentedReinvitation",
     "PresentedRecoveryCode",
@@ -61,6 +61,15 @@ const SEEDS: [&str; 10] = [
     "UserCode",
     "DeliveredCode",
     "InviteValueChecked",
+    "PresentedSession",
+    "PendingAuthzKey",
+    "RegistrationBinding",
+    "BrowserBinding",
+    "UntrustedExternalInput",
+    "IdToken",
+    "ApiKeyValue",
+    "CallbackParams",
+    "PresentedToken",
     "SecretString",
 ];
 /// 検証の動詞。名前の最初の語（`try` は読み飛ばす）が、この語か三人称の形なら候補。
@@ -108,15 +117,18 @@ struct Unit {
     whole_file_is_test: bool,
 }
 
+/// 子の mod のファイルを置くディレクトリ。`lib.rs`・`main.rs`・`mod.rs` は同じ、ほかは自分の名前。
+fn module_dir(path: &str) -> &str {
+    path.trim_end_matches(".rs")
+        .trim_end_matches("/lib")
+        .trim_end_matches("/main")
+        .trim_end_matches("/mod")
+}
+
 fn unit(path: &str, src: &str) -> Result<Unit, String> {
     let read = || -> Result<Unit, String> {
         let p = lex::production(lex::tokens(src)?)?;
-        // `lib.rs`・`main.rs`・`mod.rs` の mod は同じディレクトリ、ほかは自分の名前のディレクトリ。
-        let base = path
-            .trim_end_matches(".rs")
-            .trim_end_matches("/lib")
-            .trim_end_matches("/main")
-            .trim_end_matches("/mod");
+        let base = module_dir(path);
         Ok(Unit {
             path: path.to_owned(),
             parsed: lex::parse(&p.tokens)?,
@@ -141,28 +153,108 @@ fn production_units<'a>(all: &[&'a Unit]) -> Vec<&'a Unit> {
         .collect()
 }
 
-/// 秘密の型と、それを欄に持つ公開の型。
-fn carriers(units: &[&Unit]) -> Vec<String> {
-    let mut out: Vec<String> = SEEDS
-        .iter()
-        .filter(|s| **s != "SecretString")
-        .map(|s| (*s).to_owned())
-        .collect();
-    loop {
-        let before = out.len();
-        for t in units.iter().flat_map(|u| &u.parsed.types) {
-            if t.public && !out.contains(&t.name) && t.fields.iter().any(|f| out.contains(f)) {
-                out.push(t.name.clone());
+/// 秘密を持つ名前と、その名前が見える範囲（`None` は全体）。
+type Named = (String, Option<String>);
+
+/// 可視性の印が無い名前が見えるのは、定義した module とその子孫だけ。短い名前の衝突を全体へ広げない。
+fn scope(path: &str, private: bool) -> Option<String> {
+    private.then(|| module_dir(path).to_owned())
+}
+
+fn named(set: &[Named], path: &str, x: &str) -> bool {
+    set.iter().any(|(name, scope)| {
+        name == x
+            && scope.as_deref().is_none_or(|dir| {
+                module_dir(path)
+                    .strip_prefix(dir)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    })
+}
+
+/// `set` に、その名前を指す別名（`type`・`use .. as ..`）を足す。非公開の別名も公開の署名に書けるので数える。
+fn add_aliases(units: &[&Unit], set: &mut Vec<Named>) {
+    for u in units {
+        for d in &u.parsed.decls {
+            let holds = d.body.iter().any(|x| named(set, &u.path, x));
+            if d.kind == "type" && holds && !named(set, &u.path, &d.name) {
+                set.push((d.name.clone(), scope(&u.path, d.private)));
             }
-        }
-        if before == out.len() {
-            return out;
+            for (from, to) in d.renames() {
+                if named(set, &u.path, from) && !named(set, &u.path, to) {
+                    set.push((to.to_owned(), scope(&u.path, d.private)));
+                }
+            }
         }
     }
 }
 
+/// `set` に、その別名と、それを欄か型引数に持つ型を、増えなくなるまで足す。
+fn spread(units: &[&Unit], mut set: Vec<Named>) -> Vec<Named> {
+    loop {
+        let before = set.len();
+        add_aliases(units, &mut set);
+        for u in units {
+            for t in &u.parsed.types {
+                let mut parts = t.fields.iter().chain(&t.bounds);
+                if parts.any(|f| named(&set, &u.path, f)) && !named(&set, &u.path, &t.name) {
+                    set.push((t.name.clone(), scope(&u.path, t.private)));
+                }
+            }
+        }
+        if before == set.len() {
+            return set;
+        }
+    }
+}
+
+/// 秘密の型・その別名・それを持つ型。`SecretString` は別名だけを足し、欄に持つ型へは広げない。
+fn carriers(units: &[&Unit]) -> Vec<Named> {
+    let (mut plain, held): (Vec<Named>, Vec<Named>) = SEEDS
+        .iter()
+        .map(|s| ((*s).to_owned(), None))
+        .partition(|s| s.0 == "SecretString");
+    loop {
+        let before = plain.len();
+        add_aliases(units, &mut plain);
+        if before == plain.len() {
+            break;
+        }
+    }
+    let mut out = spread(units, held);
+    out.append(&mut plain);
+    out
+}
+
+/// `set` の型を引数に取る関数ポインタ・`Fn` 系の型があるか。値として渡せる検証の関数を見る。
+fn calls_with(set: &[Named], path: &str, t: &[String]) -> bool {
+    (0..t.len()).any(|i| {
+        let callable = matches!(
+            t[i].as_str(),
+            "fn" | "Fn" | "FnMut" | "FnOnce" | "AsyncFn" | "AsyncFnMut" | "AsyncFnOnce"
+        );
+        callable
+            && lex::closing(t, i + 1)
+                .is_ok_and(|end| t[i + 1..end].iter().any(|x| named(set, path, x)))
+    })
+}
+
+/// 種の型を引数に取る関数の型の別名。
+fn callable_aliases(units: &[&Unit], carriers: &[Named]) -> Vec<Named> {
+    let mut out = Vec::new();
+    for u in units {
+        for d in u.parsed.decls.iter().filter(|d| d.kind == "type") {
+            if calls_with(carriers, &u.path, &d.body) {
+                out.push((d.name.clone(), scope(&u.path, d.private)));
+            }
+        }
+    }
+    spread(units, out)
+}
+
 fn is_verb(name: &str) -> bool {
-    let mut words = name.split('_');
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    let mut words = name.split('_').filter(|w| !w.is_empty());
     let mut first = words.next().unwrap_or_default();
     if first == "try" {
         first = words.next().unwrap_or_default();
@@ -192,16 +284,30 @@ fn takes_gate(input: &[String]) -> bool {
 
 /// 名前を `_` と大文字の境目で語に分け、通ったことを示す語があるか。
 fn says_passed(name: &str) -> bool {
+    let c: Vec<char> = name.chars().collect();
     let mut spaced = String::new();
-    let mut lower = false;
-    for c in name.chars() {
-        if c == '_' || (c.is_uppercase() && lower) {
+    for (i, ch) in c.iter().enumerate() {
+        // `OTPPassed` は `P` と `Passed` の間、`Gate2Passed` は `2` と `P` の間でも分ける。
+        let after_upper = i > 0 && c[i - 1].is_uppercase();
+        let before_lower = c.get(i + 1).is_some_and(|n| n.is_lowercase());
+        if *ch == '_' || (ch.is_uppercase() && (!after_upper || before_lower)) {
             spaced.push(' ');
         }
-        lower = c.is_lowercase();
-        spaced.extend(c.to_lowercase().filter(|c| *c != '_'));
+        spaced.extend(ch.to_lowercase().filter(|c| *c != '_'));
     }
     spaced.split_whitespace().any(|w| PASS_WORDS.contains(&w))
+}
+
+/// 外の crate が見る名前が、通ったことを示すか、口の名前に似ているか。
+fn names_proof(name: &str) -> bool {
+    says_passed(name) || (name.starts_with(GATE) && name != GATE)
+}
+
+/// 通った後の型に付けてよい derive だけか。値を作る・複製する derive は外から型を得る道になる。
+fn derives_are_allowed(traits: &[String]) -> bool {
+    traits
+        .split(|x| x == ",")
+        .all(|one| one.is_empty() || matches!(one, [x] if x == "Debug"))
 }
 
 struct Report {
@@ -214,6 +320,8 @@ struct Report {
 fn judge(all: &[&Unit]) -> Report {
     let units = production_units(all);
     let carriers = carriers(&units);
+    let callables = callable_aliases(&units, &carriers);
+    let gate_holders = spread(&units, vec![(GATE.to_owned(), None)]);
     let mut r = Report {
         bad: Vec::new(),
         constructors: 0,
@@ -224,10 +332,16 @@ fn judge(all: &[&Unit]) -> Report {
     let mut lookup = 0;
     for u in &units {
         let path = u.path.as_str();
+        let mentions = |t: &[String]| t.iter().any(|x| named(&carriers, path, x));
+        // 種の型を受ける関数を、値として持つ型か。
+        let hands_out = |t: &[String]| {
+            calls_with(&carriers, path, t) || t.iter().any(|x| named(&callables, path, x))
+        };
         for f in &u.parsed.funcs {
             // G2: 許すのは `AttemptGate::admit` の戻り値だけ。
             let admit = path == GATE_FILE && f.owner == GATE && f.name == "admit";
-            if f.public && (has(&f.input, &[ANSWER]) || (!admit && has(&f.output, &[ANSWER]))) {
+            let takes_answer = has(&f.input, &[ANSWER]) || has(&f.outer, &[ANSWER]);
+            if f.public && (takes_answer || (!admit && has(&f.output, &[ANSWER]))) {
                 r.bad.push(format!("G2 {path} fn {}", f.name));
             }
             if !f.public {
@@ -239,12 +353,19 @@ fn judge(all: &[&Unit]) -> Report {
                 if has(&f.output, &[marker]) && !returned_by.contains(&f.name.as_str()) {
                     r.bad.push(format!("G3 {path} returns {marker} {}", f.name));
                 }
-                let takes = has(&f.input, &[marker]) || (f.receiver && f.owner == marker);
+                let takes = has(&f.input, &[marker])
+                    || has(&f.outer, &[marker])
+                    || (f.receiver && f.owner == marker);
                 if takes && !taken_by.contains(&f.name.as_str()) {
                     r.bad.push(format!("G3 {path} takes {marker} {}", f.name));
                 }
             }
-            if takes_gate(&f.input) {
+            // 口を戻り値で渡すと、受けた側が検証の外で口を持てる。
+            if has(&f.output, &[GATE]) {
+                r.bad.push(format!("G3 {path} returns the gate {}", f.name));
+            }
+            // 囲みの `impl`・`trait` で口を受ける形も、口を取る関数として固定に掛ける。
+            if takes_gate(&f.input) || takes_gate(&f.outer) {
                 let out = f.output.join(" ");
                 let at = gated
                     .iter()
@@ -259,9 +380,9 @@ fn judge(all: &[&Unit]) -> Report {
             }
             // G1
             // `self` の受け手は、指す型を受けるのと同じに数える。
-            let secret = has(&f.input, &["SecretString"])
-                || f.input.iter().any(|x| carriers.contains(x))
-                || (f.receiver && (f.owner == "SecretString" || carriers.contains(&f.owner)));
+            let secret = [&f.input, &f.outer, &f.output].iter().any(|t| mentions(t))
+                || (f.receiver && named(&carriers, path, &f.owner))
+                || hands_out(&f.output);
             if !secret && !is_verb(&f.name) {
                 continue;
             }
@@ -279,11 +400,11 @@ fn judge(all: &[&Unit]) -> Report {
             }
         }
         for t in &u.parsed.types {
-            if has(&t.fields, &[ANSWER]) {
+            if has(&t.fields, &[ANSWER]) || has(&t.bounds, &[ANSWER]) {
                 r.bad.push(format!("G2 {path} field of {}", t.name));
             }
             for (marker, ..) in MARKERS {
-                if has(&t.fields, &[marker]) {
+                if has(&t.fields, &[marker]) || has(&t.bounds, &[marker]) {
                     r.bad
                         .push(format!("G3 {path} field {marker} of {}", t.name));
                 }
@@ -291,13 +412,31 @@ fn judge(all: &[&Unit]) -> Report {
             if MARKERS.iter().any(|m| m.0 == t.name) && !t.sealed {
                 r.bad.push(format!("G3 {path} open {}", t.name));
             }
-            if t.public && (says_passed(&t.name) || t.name.starts_with(GATE)) {
+            if t.public && named(&gate_holders, path, &t.name) {
+                r.bad.push(format!("G3 {path} holds the gate {}", t.name));
+            }
+            if t.public && hands_out(&t.fields) {
+                r.bad.push(format!("G1 {path} field of {}", t.name));
+            }
+            // 口と同じ名前の型は、非公開でも口と読み違える。
+            if t.name == GATE || (t.public && names_proof(&t.name)) {
                 r.bad.push(format!("G3 {path} name {}", t.name));
             }
         }
         for (name, public, header) in &u.parsed.traits {
             if *public && has(header, &[ANSWER]) {
                 r.bad.push(format!("G2 {path} trait {name}"));
+            }
+            for (marker, ..) in MARKERS {
+                if *public && has(header, &[marker]) {
+                    r.bad.push(format!("G3 {path} trait {name} {marker}"));
+                }
+            }
+            if *public && takes_gate(header) {
+                r.bad.push(format!("G3 {path} trait {name} on the gate"));
+            }
+            if *public && names_proof(name) {
+                r.bad.push(format!("G3 {path} name {name}"));
             }
             if name == GATE && path != GATE_FILE {
                 r.bad.push(format!("G3 {path} second {GATE}"));
@@ -310,7 +449,8 @@ fn judge(all: &[&Unit]) -> Report {
             }
         }
         for i in &u.parsed.impls {
-            let header: Vec<String> = i.trait_part.iter().chain(&i.target).cloned().collect();
+            let parts = i.trait_part.iter().chain(&i.target).chain(&i.bounds);
+            let header: Vec<String> = parts.cloned().collect();
             if has(&header, &[ANSWER]) {
                 r.bad.push(format!("G2 {path} impl"));
             }
@@ -321,12 +461,12 @@ fn judge(all: &[&Unit]) -> Report {
             }
         }
         for (name, traits) in &u.parsed.derives {
-            if MARKERS.iter().any(|m| m.0 == name) && has(traits, &["Clone", "Copy", "Default"]) {
+            if MARKERS.iter().any(|m| m.0 == name) && !derives_are_allowed(traits) {
                 r.bad.push(format!("G3 {path} derive {name}"));
             }
         }
         for d in &u.parsed.decls {
-            let renamed = |w: &str| d.body.windows(2).any(|p| p[0] == w && p[1] == "as");
+            let renamed = |w: &str| d.renames().any(|(from, _)| from == w);
             // 別名は非公開でも、公開の署名から名前を隠せるので数える。
             let exposes = |w: &str| match d.kind {
                 "type" => has(&d.body, &[w]),
@@ -341,13 +481,37 @@ fn judge(all: &[&Unit]) -> Report {
                     r.bad.push(format!("G3 {path} {} {marker}", d.kind));
                 }
             }
-            if d.kind == "use" && d.body.windows(2).any(|p| p[0] == "as" && p[1] == GATE) {
+            // 口の別名は、口を取る関数の判定から名前を隠す。
+            if (d.kind == "type" && has(&d.body, &[GATE])) || renamed(GATE) {
+                r.bad.push(format!("G3 {path} alias of {GATE}"));
+            }
+            // 公開の定数の関数と、検証の名前を付ける再輸出も、公開の関数と同じに表へ掛ける。
+            let mut exposed: Vec<&str> = Vec::new();
+            if d.public && d.kind == "use" {
+                exposed.extend(d.renames().map(|(_, to)| to).filter(|to| is_verb(to)));
+            }
+            if d.public
+                && matches!(d.kind, "const" | "static")
+                && (mentions(&d.body) || hands_out(&d.body))
+            {
+                exposed.push(&d.name);
+            }
+            for name in exposed {
+                match rows.iter().position(|x| *x == (path, "", name)) {
+                    Some(i) => {
+                        rows.remove(i);
+                    }
+                    None => r.bad.push(format!("G1 {path} ::{name}")),
+                }
+            }
+            let is_gate = d.kind == "type" && d.name == GATE;
+            if is_gate || d.renames().any(|(_, to)| to == GATE) {
                 r.bad.push(format!("G3 {path} alias as {GATE}"));
             }
             if d.kind == "use" && d.public && has(&d.body, &[LOOKUP]) {
                 r.bad.push(format!("G4 {path} pub use {LOOKUP}"));
             }
-            if d.public && matches!(d.kind, "const" | "static") && says_passed(&d.name) {
+            if d.public && (names_proof(&d.name) || d.renames().any(|(_, to)| names_proof(to))) {
                 r.bad.push(format!("G3 {path} name {}", d.name));
             }
         }
@@ -418,13 +582,13 @@ fn host26_public_verifiers_take_the_attempt_gate() {
     let all: Vec<&Unit> = real().iter().collect();
     let r = judge(&all);
     assert!(r.bad.is_empty(), "{:#?}", r.bad);
-    // 空振りの防止（実数より十分小さい下限）。
+    // 空振りの防止（実数 342・1280・15 の約 9 割）。
     assert!(
-        production_units(&all).len() >= 250,
+        production_units(&all).len() >= 308,
         "走査したファイルが少ない"
     );
-    assert!(r.public_funcs >= 900, "公開の関数が少ない");
-    assert!(r.constructors >= 7, "構築子が少ない");
+    assert!(r.public_funcs >= 1150, "公開の関数が少ない");
+    assert!(r.constructors >= 13, "構築子が少ない");
 }
 
 #[test]

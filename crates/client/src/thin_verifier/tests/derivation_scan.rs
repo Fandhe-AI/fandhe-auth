@@ -436,8 +436,9 @@ fn ocl59_d7_positive_controls() {
 }
 
 /// D8（`TASK-320`。`OCL-59` の (a)）: 照合と口の呼び出しの形。
-const CALLBACK_CALLS: [&str; 6] = [
+const CALLBACK_CALLS: [&str; 7] = [
     ".state.matches(",
+    ".browser_binding.matches(",
     ".issuer.as_str()",
     "at_hash(&",
     ".nonce.matches(",

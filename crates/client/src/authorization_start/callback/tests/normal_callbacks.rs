@@ -46,7 +46,7 @@ fn run_client(
     let starter = starter_for(name, redirect_uri);
     let rig = Setup::new(ISSUER, name, alg).build().unwrap();
     let pending: Vec<_> = (0..CALLBACKS)
-        .map(|_| starter.start(random, &FakeSha).unwrap())
+        .map(|_| starter.start(random, &FakeSha, &CLOCK).unwrap())
         .collect();
     let outcomes = pending
         .into_iter()
@@ -65,9 +65,11 @@ fn run_client(
             exchange.id_token = rig.token.compact.clone();
             exchange.access_token = SecretString::new(access);
             let code = runtime_value(&format!("code-{name}-{i}"));
+            let binding = binding_of(started.state_cookie);
             let outcome = ready(started.pending.complete(
-                params(Some(&state), Some(&code)),
+                params(Some(&state), Some(&code), &binding),
                 &FakeSha,
+                &CLOCK,
                 &exchange,
                 &rig.verifier,
             ))

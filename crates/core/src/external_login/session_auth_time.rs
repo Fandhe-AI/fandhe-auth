@@ -21,7 +21,7 @@ use crate::access_claims::ClaimsBuildError;
 use crate::db_contract::{SessionAuthentication, SessionOrigin, SessionRecord, SessionScope};
 
 // TODO(TASK-282): 発行への結線はこの型を使って足す。
-// TODO(TASK-733): 外部ログインのセッションの値は利用者の決定待ち。
+// TODO(TASK-733): 外部ログインのセッションの値は利用者の決定待ち。追跡は #8018。
 
 /// セッションを確立した時刻（UTC ミリ秒）。行の作成時刻からだけ作れる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

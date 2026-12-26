@@ -97,10 +97,10 @@ fn m21_2_signature_is_millis_mismatch_only() {
 fn failure_reason_has_counts_only() {
     let r = block_on(run_cases("m21_2", m21_2, &table()));
     let reason = r
-        .outcomes
+        .outcomes()
         .iter()
-        .find(|o| o.id == "ADB-21/millis")
-        .and_then(|o| o.failure.clone())
+        .find(|o| o.id() == "ADB-21/millis")
+        .and_then(|o| o.failure().map(str::to_string))
         .expect("millis fails");
     assert!(reason.starts_with("ADB-21/millis"), "{reason}");
     assert!(reason.contains("mismatches="), "{reason}");

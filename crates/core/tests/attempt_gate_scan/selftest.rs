@@ -63,6 +63,177 @@ fn host26_scan_detects_verifiers_without_the_gate() {
 }
 
 #[test]
+fn host26_scan_reads_where_and_bounds_of_the_enclosing_item() {
+    for src in [
+        // `where` の中と型の中の `for<..>` を、trait の実装の `for` と読まない。
+        "impl<F> PresentedRefresh where F: for<'a> Fn(&'a u8) { pub fn same(&self) -> bool {} }",
+        "impl PresentedRefresh<for<'a> fn(&'a u8)> { pub fn same(&self) -> bool {} }",
+        // 囲みの型引数・`where`・指す型の型引数。
+        "impl<T: Into<PresentedRefresh>> S<T> { pub fn take(v: T) {} }",
+        "impl<T> S<T> where T: AsRef<SecretString> { pub fn take(v: T) {} }",
+        "impl S<PresentedRefresh> { pub fn same(&self) -> bool {} }",
+        "pub trait T<V: Into<PresentedRefresh>> { fn take(v: V); }",
+        "pub struct S<T = PresentedRefresh>(T); pub fn take(v: S) {}",
+        // 非公開の型を挟む形。
+        "pub struct Outer(Inner); struct Inner(PresentedRefresh); pub fn take(v: Outer) {}",
+        // マクロの定義の中の可視性の変数と、繰り返しの後ろの `impl`。
+        "macro_rules! m { ($vis:vis) => { $vis fn verify_x() {} }; }",
+        "macro_rules! m { ($(#[$m:meta])*) => { $(#[$m])* impl PresentedRefresh { pub fn same(&self) {} } }; }",
+        "pub fn _verify_x() {}",
+    ] {
+        expect(src, "G1");
+    }
+    for src in [
+        "impl<T: Into<AttemptDecision>> From<T> for S {}",
+        "impl<T> From<T> for S where T: Into<AttemptDecision> {}",
+        "impl<T: From<AttemptDecision>> S<T> { pub fn ask() -> T {} }",
+        "pub struct S<T = AttemptDecision>(T);",
+    ] {
+        expect(src, "G2");
+    }
+    for src in [
+        "impl<T: Into<InviteValueChecked>> From<T> for Ticket {}",
+        "impl S<InviteStartAccepted> { pub fn into_ticket(self) -> Ticket {} }",
+        "pub trait T: Into<InviteValueChecked> {}",
+        "pub struct S<T = InviteValueChecked>(T);",
+    ] {
+        expect(src, "G3");
+    }
+}
+
+#[test]
+fn host26_scan_reads_raw_identifiers_as_names() {
+    for src in [
+        "pub struct S { pub r#type: u8, r#fn: u8, r#use: u8 } pub fn verify_x() {}",
+        "pub struct S { r#impl: u8, c: PresentedRefresh } pub fn take(v: S) {}",
+        "pub fn r#match(v: &[u8]) {}",
+        "pub fn r#verify_x() {}",
+        "pub fn take(v: r#PresentedRefresh) {}",
+        "impl r#type { pub fn same(&self, v: PresentedRefresh) {} }",
+    ] {
+        expect(src, "G1");
+    }
+}
+
+#[test]
+fn host26_scan_counts_aliases_of_presented_secrets() {
+    for src in [
+        "pub type Code = PresentedRefresh; pub fn take(v: Code) {}",
+        "type Code = PresentedRefresh; pub fn take(v: &Code) {}",
+        "use a::PresentedRefresh as Code; pub fn take(v: Code) {}",
+        "use a::{b, c::{self as d, PresentedRefresh as Code}}; pub fn take(v: Code) {}",
+        "use a::SecretString as Raw; pub fn take(v: Raw) {}",
+        "pub type Raw = Option<SecretString>; pub fn take(v: Raw) {}",
+        "use a::PresentedRefresh as A1; type B1 = A1; use self::B1 as C1; pub fn take(v: C1) {}",
+        "use a::PresentedRefresh as Code; pub struct W { c: Code } pub fn take(v: W) {}",
+        "pub struct W(PresentedRefresh); pub type V = W; pub fn take(v: V) {}",
+        "use a::PresentedRefresh as Code; impl Code { pub fn same(&self) -> bool {} }",
+    ] {
+        expect(src, "G1");
+    }
+}
+
+#[test]
+fn host26_scan_counts_every_presented_value_type() {
+    for ty in [
+        "PresentedSession",
+        "PendingAuthzKey",
+        "RegistrationBinding",
+        "BrowserBinding",
+        "UntrustedExternalInput",
+        "IdToken",
+        "ApiKeyValue",
+        "CallbackParams",
+        "PresentedToken",
+    ] {
+        expect(&format!("pub fn take(v: &{ty}) {{}}"), "G1");
+    }
+}
+
+#[test]
+fn host26_scan_detects_gates_held_outside_the_arguments() {
+    for src in [
+        // 囲みの `impl`・`trait` の型引数・`where`・継承。
+        "impl<G: AttemptGate> Guard<G> { pub async fn enter(&self) -> Option<Ticket> {} }",
+        "impl<G> Guard<G> where G: Send + AttemptGate { pub fn enter(&self) -> Ticket {} }",
+        "pub trait Door<G: AttemptGate> { fn enter(&self) -> Ticket; }",
+        "pub trait SubGate: AttemptGate {}",
+        // 口を欄・型引数の境界に持つ公開の型（非公開の型を挟む形を含む）。
+        "pub struct Guard { gate: Box<dyn AttemptGate> }",
+        "pub struct Guard<G: AttemptGate> { gate: G }",
+        "pub struct Guard<G> where G: AttemptGate { gate: G }",
+        "pub struct Guard(Inner); struct Inner(Box<dyn a::AttemptGate>);",
+        // 口の別名は、口を取る関数の判定から名前を隠す。
+        "use a::AttemptGate as Port; pub fn enter<G: Port>(g: &G) -> Ticket {}",
+        "type Port = dyn AttemptGate; pub fn enter(g: &Port) -> Ticket {}",
+        "pub trait Host { type Gate: AttemptGate; }",
+        // 口を戻り値で渡す公開の関数・公開の trait のメソッド。
+        "pub trait HostPorts { fn gate(&self) -> &impl AttemptGate; }",
+        "pub fn gate() -> Box<dyn AttemptGate> {}",
+        "pub trait HostPorts { fn gate(&self) -> Option<Arc<dyn a::AttemptGate>>; }",
+        "impl Host { pub fn gate<G>(&self) -> &G where G: AttemptGate {} }",
+    ] {
+        expect(src, "G3");
+    }
+    for src in [
+        "use a::AttemptGate;",
+        "use a::AttemptGate as _;",
+        "struct Guard { gate: Box<dyn AttemptGate> }",
+        "pub(crate) struct Guard<G: AttemptGate> { gate: G }",
+        "impl<G: AttemptGate> Guard<G> { pub(crate) fn enter(&self) -> Ticket {} }",
+        "pub(crate) fn gate() -> Box<dyn AttemptGate> {}",
+    ] {
+        let bad = added("zz-new/src/lib.rs", src);
+        assert!(bad.is_empty(), "{src} {bad:?}");
+    }
+}
+
+#[test]
+fn host26_scan_detects_verifiers_exposed_as_values_or_renamed() {
+    for src in [
+        "pub use inner::same as verify_x;",
+        "pub use inner::{a, b::{same as check_y}};",
+        "pub const F: fn(&PresentedRefresh) -> bool = same;",
+        "pub static F: &(dyn Fn(PresentedRecoveryCode) -> bool + Sync) = &same;",
+        "pub trait T { const F: fn(&SecretString) -> bool; }",
+        "pub fn same() -> impl Fn(&PresentedRefresh) -> bool {}",
+        "pub fn same() -> Box<dyn FnOnce(u8, Option<AuthCodeValue>) -> bool> {}",
+        "pub fn same() -> for<'a> fn(&'a PresentedRefresh) -> bool {}",
+        "type Same = fn(&PresentedRefresh) -> bool; pub fn same() -> Same {}",
+        "pub struct Table { pub same: fn(&PresentedRefresh) -> bool }",
+        "pub fn make() -> Option<PresentedRefresh> {}",
+        "pub fn make() -> &'static SecretString {}",
+        "pub static LAST: Option<PresentedRefresh> = None;",
+    ] {
+        expect(src, "G1");
+    }
+    for src in [
+        "use inner::same as verify_x;",
+        "pub use inner::same as other;",
+        "const F: fn(&PresentedRefresh) -> bool = same;",
+        "pub fn make() -> impl Fn(u8) -> bool {}",
+        "pub const N: Option<u8> = None;",
+    ] {
+        let bad = added("zz-new/src/lib.rs", src);
+        assert!(bad.is_empty(), "{src} {bad:?}");
+    }
+}
+
+#[test]
+fn host26_scan_keeps_private_names_inside_their_module() {
+    let root = unit("zz-new/src/x.rs", "type Code = PresentedRefresh;").expect("別名");
+    let judged = |path: &str| {
+        let user = unit(path, "pub fn take(v: Code) {}").expect("利用側");
+        let mut all: Vec<&Unit> = real().iter().collect();
+        all.extend([&root, &user]);
+        judge(&all).bad
+    };
+    // 子孫の module からは見え、無関係の module の同じ名前は別の型。
+    assert!(!judged("zz-new/src/x/y.rs").is_empty());
+    assert!(judged("zz-new/src/xy.rs").is_empty());
+}
+
+#[test]
 fn host26_scan_detects_answers_leaving_the_port() {
     for src in [
         "pub fn ask() -> AttemptDecision {}",
@@ -91,11 +262,23 @@ fn host26_scan_detects_new_proof_of_passing() {
         "pub struct Holder { v: InviteValueChecked }",
         "impl Clone for InviteValueChecked {}",
         "#[derive(Clone)] pub struct InviteStartAccepted { _p: () }",
+        "#[derive(Debug, serde::Deserialize)] pub struct InviteValueChecked { _p: () }",
+        "#[derive(Serialize)] pub struct InviteStartAccepted { _p: () }",
+        "#[derive(a::Debug)] pub struct InviteStartAccepted { _p: () }",
+        "#[cfg_attr(x, derive(Zeroable))] pub struct InviteStartAccepted { _p: () }",
         "pub use a::InviteStartAccepted;",
         "pub struct GatePassed;",
         "pub struct AdmittedAttempt;",
         "pub struct AttemptGateToken;",
+        "pub struct OTPPassed;",
+        "pub struct Gate2Passed;",
+        "pub trait AdmittedUser {}",
+        "pub type GatePassed = u8;",
+        "pub use a::Other as GatePassed;",
+        "pub type AttemptGateToken = u8;",
         "use a::Other as AttemptGate;",
+        "type AttemptGate = Other;",
+        "struct AttemptGate;",
         "impl InviteValueChecked { pub fn into_ticket(self) -> Ticket {} }",
         "impl InviteStartAccepted { pub fn duplicate(&self) -> Ticket {} }",
     ] {
@@ -122,6 +305,7 @@ fn host26_scan_detects_markers_that_anyone_can_build() {
     for src in [
         "pub struct InviteValueChecked { pub(crate) _p: () }",
         "pub struct InviteStartAccepted(());",
+        "#[derive(Debug)] pub struct InviteStartAccepted(());",
         "pub struct InviteValueChecked<F> where F: Fn(u8) { pub(crate) f: F }",
     ] {
         let bad = added("zz-new/src/lib.rs", src);
@@ -144,6 +328,9 @@ fn host26_scan_ignores_allowed_forms() {
         "pub(crate) fn ask() -> AttemptDecision {}",
         "impl S { pub fn new(c: PresentedRecoveryCode) -> Self {} }",
         "impl S { pub fn equals(&self, stored: &[u8]) -> bool {} }",
+        "use a::Other as Code; type Plain = u8; pub fn take(v: Code, w: Plain) {}",
+        "impl<T: for<'a> Fn(&'a u8)> a::Tr for S<T> where T: for<'a> Fn(&'a u8) {}",
+        "pub struct S { pub r#type: u8, pub r#use: u8 }",
     ] {
         let bad = added("zz-new/src/lib.rs", src);
         assert!(bad.is_empty(), "{src} {bad:?}");
@@ -156,7 +343,10 @@ fn host26_scan_ignores_allowed_forms() {
     ] {
         // 口つきの関数は G1 に出ない（固定の一覧に無いので G3 には出る）。
         let bad = added("zz-new/src/lib.rs", src);
-        assert!(bad.iter().all(|b| b.starts_with("G3")), "{src} {bad:?}");
+        assert!(
+            !bad.is_empty() && bad.iter().all(|b| b.starts_with("G3")),
+            "{src} {bad:?}"
+        );
     }
 }
 
@@ -195,6 +385,10 @@ fn host26_scan_fails_closed_on_unreadable_sources() {
     for src in [
         "include!(\"x.rs\");",
         "#[path = \"x.rs\"] mod x;",
+        "#[cfg_attr(unix, path = \"x.rs\")] mod x;",
+        // 別ファイルの場所を取り違えて本番のファイルを外しうる形。
+        "mod a { #[cfg(test)] mod t; }",
+        "macro_rules! m { ($n:ident $a:tt) => { pub fn $n $a {} }; }",
         "pub fn f( {",
         "pub struct S<F> where F: Fn(u8)",
         "/* open",
@@ -225,4 +419,22 @@ fn host26_scan_detects_mutations_of_the_real_gated_function() {
         "pub trait InviteLookup",
     );
     assert!(bad.iter().any(|b| b.starts_with("G4")), "{bad:?}");
+}
+
+#[test]
+fn host26_scan_reads_functions_inside_macros() {
+    // 関数宣言の形でない `fn 名` は、マクロに渡す名前として読む。
+    let dsl = "m! { fn audit / audit_report where [A + B] { a::cases, } }";
+    assert!(added("zz-new/src/lib.rs", dsl).is_empty());
+    let pattern = "macro_rules! m { (fn $name:ident / $report:ident where [$($b:tt)+] { $h:ident }) => { pub async fn $report<S>(f: S) where S: $($b)+ {} }; }";
+    assert!(added("zz-new/src/lib.rs", pattern).is_empty());
+    for src in [
+        // マクロの中に書いた本物の公開関数と、検証の動詞で始まる名前。
+        "m! { fn audit / audit_report where [A] { a::cases, } pub fn verify_x() {} }",
+        "macro_rules! m { ($n:ident) => { pub fn $n(c: &PresentedRefresh) {} }; }",
+        "macro_rules! m { () => { pub fn verify_x() {} }; }",
+        "m! { fn verify_x / x_report where [A] { a::cases, } }",
+    ] {
+        expect(src, "G1");
+    }
 }

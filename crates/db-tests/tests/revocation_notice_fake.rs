@@ -12,7 +12,7 @@ use fandhe_auth_db_tests::contract::revocation::notice::{
     NoticeFixture, RevocationEffects, RevocationInterruptedRevoke, RevocationNoticeReadBack,
     RevocationNoticeSeed, RevokeInjection, notice_cases,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -319,7 +319,7 @@ impl RevocationNoticeReadBack for Fake {
     }
 }
 
-fn run(atomic: bool) -> Report {
+fn run(atomic: bool) -> TableRun {
     block_on(run_cases("fake", || Fake::new(atomic), &notice_cases()))
 }
 
@@ -334,10 +334,10 @@ fn fake_that_keeps_partial_writes_fails_only_the_injection_case() {
     let r = run(false);
     assert_eq!((r.executed(), r.failed()), (2, 1));
     let bad: Vec<_> = r
-        .outcomes
+        .outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect();
     assert_eq!(bad, ["ADB-13/injection"]);
 }

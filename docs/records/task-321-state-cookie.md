@@ -113,3 +113,48 @@ URL と `Debug` に値が出ないこと、消去値を返す区分と返さな�
 | `expose` の一覧の変更 | |
 | `StateCookieName` の分類 `ID` | |
 | 置き場（`crate-web` か `crate-client` か。`D-2026-12-05-5` の (5)(b) で未決） | |
+
+## 3/6 別のブラウザと未開始の `state` の拒否（#1177）
+
+根拠の ID: `OCL-49`・`CSRF-49`（どちらも検討中）、`OCL-55`、`OCL-59` の (a)、`SECR-11`、`DPOL-4`・`DPOL-47`、`HOST-23`。
+置き場は `authorization_start.rs`、`authorization_start/callback.rs`、`state_cookie.rs`。
+1/6・2/6 の「未達」にある #1177 の項は記録した時点のもので、書き換えない。
+
+### 読み（Claude の読み・案。決定ではない）
+
+- 照合の順は `state` → ブラウザの結び付け → 期限 → `iss` 以降。前の 3 つで落ちたら、交換と ID トークンの検証の口を呼ばない。
+- Cookie の値は利用側が解析して `CallbackParams` に必須の引数で渡す。同じ名前の Cookie が 2 つ以上あれば `None` を渡すのは利用側の義務で、型では保証できない。
+- 比較は `state`・`nonce` と同じ `digest_eq` を使う。定数時間比較は自作せず、時間差は測っていない。
+- 期限は開始の時刻にその設定の Cookie の有効時間を足した UNIX 秒で、`now < 期限` だけを受ける。許容幅は置かない。
+- 時計は検証の口の `VerificationClock` の `unix_seconds` を使う。時刻が分からなければ、開始は失敗し、コールバックは拒否する。
+- 拒否の区分は `browser_binding_missing`・`browser_binding_mismatch`・`request_expired`。記録にだけ使い、応答・画面に出さない。
+- 結び付けが合わないときは消去値を返さない（開始したブラウザと言えないため）。期限切れでは返す。
+
+### 未達
+
+- 同じ `state` の再使用の拒否と、開始した値の保存の口（#1178）。保存に無い `state` の拒否は本番のコードに無く、#1178 で入れる。
+- 2 タブの試験（#1179）。保存、`SameSite` の 2 構成のブラウザの比較、Cookie の数の上限（`TASK-538`・#1982）。
+- `authorization_start` は #1178 が入るまで公開 API にせず、`PartiallyMatched` をセッションの発行の根拠にしない。
+
+### 残る危険
+
+- `complete` は開始の値を消費する。#1178 で保存を足すときに `state` で引いた時点で消すと、別のブラウザの偽のコールバックで本人の要求が使えなくなる。結び付けを確かめてから原子的に消費する順が要る。
+- 期限は壁時計の時刻なので、時計が大きく戻ると、その分だけ延びる。
+
+### 試験〔モック〕
+
+`callback/tests/browser_binding.rs` と、`authorization_start/tests.rs`・`state_cookie/tests.rs`・`callback/tests.rs` の追加。
+別のブラウザ、未開始の `state`、`state` で引く形、期限の境界、時刻が分からない場合、照合の順を偽の口で確かめる。
+ブラウザは通さない。通っても `OCL-49` を満たしたことにならない（`ACPT-7`・`CG-2`）。
+`derivation_scan.rs` の D8 の表に `.browser_binding.matches(` を足した。`secret-expose-list.txt` は変えていない。
+自由文の判定の走査（`free_text_judgement_scan.rs`）の型の表に `VerificationClock`（文字列を運ばない port）を足した。走査の規則は変えていない。
+
+### 人が確かめる点
+
+| 点 | 判定 |
+| --- | --- |
+| 拒否の区分の名前と、結び付けを欠落と不一致の 2 つに分けたこと | |
+| 期限ちょうどを拒否し、許容幅を置かないこと | |
+| 時計が大きく戻ると期限がその分延びること | |
+| 結び付けの欠落・不一致で Cookie を消さないこと | |
+| `VerificationClock` を走査で port（文字列を運ばない）に分類したこと | |

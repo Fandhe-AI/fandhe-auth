@@ -189,8 +189,8 @@ fn m11_1_is_detected_at_both_widths() {
 fn m11_1_fails_because_rotated_count_is_not_one() {
     let r = block_on(run_cases("m11-1", m11_1, &table()));
     assert_eq!(r.failed(), 2);
-    for o in &r.outcomes {
-        let msg = o.failure.clone().unwrap_or_default();
+    for o in r.outcomes() {
+        let msg = o.failure().unwrap_or_default().to_string();
         assert!(msg.contains("rotated count is not exactly one"), "{msg}");
     }
 }

@@ -19,7 +19,7 @@ use fandhe_auth_db_tests::contract::{
     },
     session::SessionExpirySeed,
 };
-use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
+use fandhe_auth_db_tests::runner::{Case, TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
 use std::sync::Mutex;
@@ -466,13 +466,13 @@ fn table_without_pause() -> Vec<Case<Sim>> {
     v
 }
 
-fn failed_positions(r: &Report) -> Vec<usize> {
+fn failed_positions(r: &TableRun) -> Vec<usize> {
     (0..r.executed())
-        .filter(|i| r.outcomes[*i].failure.is_some())
+        .filter(|i| r.outcomes()[*i].failure().is_some())
         .collect()
 }
 
-fn run_table(name: &'static str, make: fn() -> Sim) -> Report {
+fn run_table(name: &'static str, make: fn() -> Sim) -> TableRun {
     block_on(run_cases(name, make, &table()))
 }
 
@@ -615,8 +615,8 @@ fn failure_reasons_do_not_contain_secret_parts() {
         ("m3-2", m3_2),
         ("m3-3", m3_3),
     ] {
-        for o in run_table(name, make).outcomes.iter() {
-            let msg = o.failure.clone().unwrap_or_default();
+        for o in run_table(name, make).outcomes().iter() {
+            let msg = o.failure().unwrap_or_default().to_string();
             let longest = msg
                 .split(|c: char| !c.is_ascii_hexdigit())
                 .map(str::len)

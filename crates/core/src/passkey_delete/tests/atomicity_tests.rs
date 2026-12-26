@@ -1,5 +1,5 @@
 //! 削除と他セッションの失効が、両方起きるか両方起きないか（`SESS-33`・`AUDB-47`）と、操作中が残ること（`SESS-34`・検討中）の試験。
-//! 見るのは入口が契約の 1 操作だけを呼び、結果をそのまま返すこと。1 操作の原子性は契約テストと参照実装の試験が見る。
+//! 見るのは入口が DB の側で契約の 1 操作だけを呼び、結果をそのまま返すこと。台帳の再適用の経路は見ない。1 操作の原子性は契約テストと参照実装の試験が見る。
 //! 保存先は〔モック〕で、合格を充足や確定の根拠にしない（`ACPT-7`）。
 //! 値は実行時に作り、失敗の表示には分類名と件数だけを出す（`SECR-23`）。
 
@@ -9,9 +9,9 @@ use fandhe_auth_secret::SecretString;
 
 use super::{
     AUTH_AT, Credentials, FRESH, SPARE, STRANGER, Split, TARGET, UNKNOWN_ID, WINDOW, credential_id,
-    delete, logged_in,
+    delete, logged_in, writer,
 };
-use crate::db_contract::{Rejection, StoreError};
+use crate::db_contract::StoreError;
 use crate::passkey_delete::{
     PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_session,
 };
@@ -180,8 +180,11 @@ fn a_rejected_deletion_ends_no_session() {
         let store = Credentials::new(&model);
         let before = store.rows();
         let got = delete(&model, &store, &s.current, id, FRESH, WINDOW);
-        let want = StoreError::Rejected(Rejection::AlreadyConsumed);
-        assert!(got == Err(PasskeyDeleteError::Delete(want)), "{got:?}");
+        assert!(got == Err(PasskeyDeleteError::Denied), "{got:?}");
+        assert!(
+            store.call_count() == 0 && store.ledger.calls() == 0,
+            "nothing written"
+        );
         assert!(store.rows() == before, "rows unchanged");
         assert!(all_live(&model, &s), "sessions stay");
     }
@@ -200,8 +203,15 @@ fn the_entry_writes_nothing_to_the_session_store() {
         credential_id: credential_id(TARGET.1),
         now_ms: FRESH,
         window: WINDOW,
+        writer: writer(),
     };
-    let got = block_on(delete_passkey_with_session(&sessions, &store, request));
+    let got = block_on(delete_passkey_with_session(
+        &store.ledger,
+        &sessions,
+        &store,
+        &store,
+        request,
+    ));
     assert!(got == Ok(()), "{got:?}");
     assert!(sessions.unused.load(Ordering::SeqCst) == 0, "no write");
 }

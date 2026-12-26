@@ -8,7 +8,7 @@ use fandhe_auth_core::db_contract::{
     StoreError,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::{Future, ready};
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
@@ -172,7 +172,7 @@ impl SessionStore for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -181,12 +181,12 @@ fn run(mode: Mode) -> Report {
 }
 
 /// 不合格になったケースの位置（表の順）。
-fn failed_at(r: &Report) -> Vec<usize> {
+fn failed_at(r: &TableRun) -> Vec<usize> {
     assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
-    r.outcomes
+    r.outcomes()
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.failure.is_some())
+        .filter(|(_, o)| o.failure().is_some())
         .map(|(i, _)| i)
         .collect()
 }

@@ -1,0 +1,201 @@
+//! 契約ごとの全部流す入口（`fandhe_auth_db_tests::suite`）をメモリ実装に流す（`LIB-6`・`LIB-11`）。
+//!
+//! ここに無い契約（失効は `contract_revocation_tests.rs`）は、入口で流していない。
+//! 同じプロセスの中の〔仮想〕の結果で、確定に数えない（`ACPT-7`）。
+
+use std::future::poll_fn;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use fandhe_auth_core::db_contract::{
+    AuthCodeBinding, AuthCodeGrant, AuthCodeValue, Contact, CredentialId, InvitationRedemption,
+    IssuedTokenSet, PresentedInvitation, PresentedRecoveryCode, PresentedReinvitation, PrincipalId,
+    Recorded, RecoveryCodeStore, Rejection, StoreError,
+};
+use fandhe_auth_db_tests::contract::auth_code::injection::{
+    self, AuthCodeInterruptedExchange, AuthCodeRecordReadBack,
+};
+use fandhe_auth_db_tests::contract::invitation::{
+    self, InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
+    ReinvitationSeed,
+};
+use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
+use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
+use fandhe_auth_db_tests::suite;
+
+use super::auth_code::ExchangeInjection;
+use super::contract_identity_tests::seed_enrolled;
+use super::contract_tests::block_on;
+use super::redemption::RedeemInjection;
+use super::{MemoryStore, rejected};
+
+impl IssuanceStopSeed for MemoryStore {
+    async fn seed_stop_principal(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        let credential =
+            CredentialId::new(principal.as_bytes().to_vec()).ok_or(StoreError::Unknown)?;
+        self.atomically(|s| seed_enrolled(s, principal, &credential))
+    }
+}
+
+impl AuthCodeInterruptedExchange for MemoryStore {
+    async fn exchange_auth_code_interrupted(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+        at: injection::ExchangeInjection,
+    ) -> Result<AuthCodeGrant, StoreError> {
+        use ExchangeInjection as E;
+        use injection::ExchangeInjection as P;
+        let at = match at {
+            P::AfterConsume => E::AfterConsume,
+            P::AfterIssue => E::AfterIssue,
+            P::AfterIssueRecord => E::AfterIssueRecord,
+            P::AfterRevoke => E::AfterRevoke,
+            P::AfterRevocationRecord => E::AfterRevocationRecord,
+        };
+        MemoryStore::exchange_auth_code_interrupted(self, code, presented, now_ms, issued, at).await
+    }
+}
+
+impl AuthCodeRecordReadBack for MemoryStore {
+    async fn count_records(
+        &self,
+        code: &AuthCodeValue,
+    ) -> Result<injection::RecordCounts, StoreError> {
+        let counts = MemoryStore::count_records(self, code).await?;
+        Ok(injection::RecordCounts {
+            issuance: counts.issuance,
+            revocation: counts.revocation,
+        })
+    }
+}
+
+impl RecoveryCodeSeed for MemoryStore {
+    async fn seed_recovery_code(&self, code: &PresentedRecoveryCode) -> Result<(), StoreError> {
+        self.put_recovery_code(code)
+    }
+}
+
+impl RecoveryCodeDelayedConsume for MemoryStore {
+    /// 照合・待ち・条件付きの更新の順で、照合と更新を 1 つのロックで包まない。
+    async fn consume_recovery_code_after_delay(
+        &self,
+        code: &PresentedRecoveryCode,
+        delay: Duration,
+    ) -> Result<(), StoreError> {
+        let owner = self
+            .find_recovery_code_owner(code.id(), code.secret())
+            .await?;
+        if owner.as_ref() != Some(code.principal()) {
+            return Err(rejected(Rejection::AlreadyConsumed));
+        }
+        // 待つ間は `Pending` を返し、同時の消費が照合の後に重なるようにする。
+        let deadline = Instant::now() + delay;
+        poll_fn(|cx| {
+            if Instant::now() >= deadline {
+                Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
+        self.spend_recovery_code(code)
+    }
+}
+
+impl InvitationSeed for MemoryStore {
+    async fn seed_invitation(
+        &self,
+        invitation: &PresentedInvitation,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        MemoryStore::seed_invitation(self, invitation, expires_at_ms).await
+    }
+}
+
+impl InvitationContactSeed for MemoryStore {
+    async fn seed_invitation_with_contact(
+        &self,
+        invitation: &PresentedInvitation,
+        contact: &Contact,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        MemoryStore::seed_invitation_with_contact(self, invitation, contact, expires_at_ms).await
+    }
+}
+
+impl InvitationInterruptedRedeem for MemoryStore {
+    async fn redeem_invitation_interrupted(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+        at: invitation::RedeemInjection,
+    ) -> Result<(), StoreError> {
+        use RedeemInjection as R;
+        use invitation::RedeemInjection as P;
+        let at = match at {
+            P::AfterConsume => R::AfterConsume,
+            P::AfterPrincipal => R::AfterPrincipal,
+            P::AfterCredential => R::AfterCredential,
+            P::AfterContact => R::AfterContact,
+            P::AfterRole => R::AfterRole,
+            P::AfterAttempt => R::AfterAttempt,
+            P::BeforeCommit => R::BeforeCommit,
+        };
+        MemoryStore::redeem_invitation_interrupted(self, redemption, now_ms, at).await
+    }
+}
+
+impl InvitationReadBack for MemoryStore {
+    async fn count_redemption_effects(
+        &self,
+        principals: &[PrincipalId],
+    ) -> Result<invitation::RedemptionEffects, StoreError> {
+        let e = MemoryStore::count_redemption_effects(self, principals).await?;
+        Ok(invitation::RedemptionEffects {
+            principals: e.principals,
+            credentials: e.credentials,
+            records: e.records,
+            contacts: e.contacts,
+            roles: e.roles,
+            attempts: e.attempts,
+        })
+    }
+}
+
+impl ReinvitationSeed for MemoryStore {
+    async fn seed_reinvitation(
+        &self,
+        reinvitation: &PresentedReinvitation,
+        principal: &PrincipalId,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        MemoryStore::seed_reinvitation(self, reinvitation, principal, expires_at_ms).await
+    }
+}
+
+macro_rules! entry_passes {
+    ($($name:ident),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                block_on(suite::$name("memory", MemoryStore::new));
+            }
+        )+
+    };
+}
+
+entry_passes!(
+    auth_code,
+    device_request,
+    external,
+    invitation,
+    issuance,
+    pending_authz,
+    recovery_code,
+    signing_key,
+    webauthn_state,
+);

@@ -578,9 +578,9 @@ fn detect(m: &Mutant) -> Detection {
 #[test]
 fn control_passes_both_tables() {
     let r = block_on(run_cases("control", control, &grant_cases()));
-    assert_eq!((r.executed(), r.failed()), (12, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (12, 0), "{:?}", r.outcomes());
     let r = block_on(run_cases("control", control, &grant_injection_cases()));
-    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (2, 0), "{:?}", r.outcomes());
 }
 
 #[test]

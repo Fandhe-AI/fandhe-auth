@@ -13,7 +13,7 @@ tp_src="${HOOKS_DIR}/../check-test-paths.sh"
 tp_lib="${HOOKS_DIR}/../lib.sh"
 tp_rules="F1 F2 F3 F4 F5 E1 E2 E3 E4 E5 E6"
 tp_prod="core secret db-tests client plugin-oidc backend"
-tp_test="rp-stub console-stub it-harness e2e-harness load-harness trial-deps adapter-pg minimal-host"
+tp_test="rp-stub console-stub it-harness e2e-harness load-harness trial-deps adapter-pg minimal-host third-party-host"
 
 # tp_tree <名前>: 番兵（secret の serde の feature と cfg）を満たす最小の基準の木。script の置き場は ${work_dir}/tp-<名前>/scripts
 tp_tree() {

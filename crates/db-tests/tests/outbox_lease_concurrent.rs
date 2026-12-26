@@ -11,7 +11,7 @@ use fandhe_auth_db_tests::contract::revocation::{
     OutboxNoticeSeed, OutboxSendStep, OutboxSenderOutcome, outbox_lease_cases, run_outbox_sender,
     seed_outbox_notices, send_with_senders, tally_outbox_sends_after_kill,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::sync::Mutex;
@@ -27,7 +27,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run<S: RevocationStore + OutboxNoticeSeed>(make: impl Fn() -> S) -> Report {
+fn run<S: RevocationStore + OutboxNoticeSeed>(make: impl Fn() -> S) -> TableRun {
     block_on(run_cases("fake", make, &outbox_lease_cases()))
 }
 

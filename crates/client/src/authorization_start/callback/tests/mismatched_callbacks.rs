@@ -88,7 +88,8 @@ impl<'a> Harness<'a> {
     /// `issued` には流した要求の `state`・`nonce`・`code_challenge` を足す。
     fn run(&self, defect: Option<Defect>, i: usize, issued: &mut HashSet<String>) -> Run {
         let name = self.client.0;
-        let [mine, other] = [(); 2].map(|()| self.starter.start(self.random, &FakeSha).unwrap());
+        let [mine, other] =
+            [(); 2].map(|()| self.starter.start(self.random, &FakeSha, &CLOCK).unwrap());
         let [mut state, mut nonce, challenge] =
             ["state", "nonce", "code_challenge"].map(|p| param(&mine, p));
         issued.extend([state.clone(), nonce.clone(), challenge]);
@@ -151,6 +152,10 @@ impl<'a> Harness<'a> {
             ("id", exchange.id_token.expose().to_owned()),
         ];
         flowed.extend(iss.clone().map(|v| ("iss", v)));
+        let binding = binding_of(mine.state_cookie);
+        let other_binding = binding_of(other.state_cookie);
+        values.extend([binding.clone(), other_binding]);
+        flowed.push(("browser_binding", binding.clone()));
         for (kind, value) in &flowed {
             assert!(leaks(value, &values), "{name} {i}: {kind} not watched");
         }
@@ -158,8 +163,9 @@ impl<'a> Harness<'a> {
         let seen = |calls: &Mutex<Vec<bool>>| calls.lock().unwrap().len();
         let (decoded, signed) = (seen(&self.rig.decoded), seen(&self.rig.signed));
         let outcome = ready(mine.pending.complete(
-            params_with_iss(Some(&state), iss.as_deref(), Some(&code)),
+            params_with_iss(Some(&state), iss.as_deref(), Some(&code), Some(&binding)),
             &FakeSha,
+            &CLOCK,
             &exchange,
             &self.rig.verifier,
         ));

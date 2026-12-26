@@ -299,7 +299,7 @@ async fn run_on_reference_impl(cases: Vec<Case<Store>>, want: usize) {
         (report.executed(), report.failed()),
         (want, 0),
         "{:?}",
-        report.outcomes
+        report.outcomes()
     );
 
     pool.close().await;

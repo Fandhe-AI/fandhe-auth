@@ -32,4 +32,5 @@ core|uniform_failure|type-judgment|a,b|LIB-1,THRT-25
 secret|.|secret|e|LIB-1,SECR-11
 db-tests|contract|contract-test|-|LIB-1,LIB-13（要確認。運用の行との選択は未決）
 db-tests|runner|contract-test|-|LIB-1,LIB-13（要確認）
+db-tests|suite|contract-test|-|LIB-1,LIB-13（要確認）
 client|refresh_coalesce|type-judgment|a,b|LIB-1,OCL-56（要確認。セッション単位の更新の束ねの規則）

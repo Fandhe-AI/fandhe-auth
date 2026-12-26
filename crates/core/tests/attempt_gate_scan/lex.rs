@@ -1,5 +1,14 @@
 //! 字句と項目の解析（`attempt_gate_scan` の部品）。型の解決はせず、字句の並びだけを見る。
 
+/// キーワード。同じ綴りの raw 識別子だけ `r#` を残し、宣言の始まりと区別する。
+const KEYWORDS: [&str; 52] = [
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "crate",
+    "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl",
+    "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
+    "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield", "Self",
+];
+
 /// コメントと文字列・文字の中身を除いた字句の列。`->` と `::` は 1 字句。閉じない形は `Err`。
 pub fn tokens(src: &str) -> Result<Vec<String>, String> {
     let c: Vec<char> = src.chars().collect();
@@ -47,8 +56,10 @@ pub fn tokens(src: &str) -> Result<Vec<String>, String> {
                 i += 1;
             }
             i += 1;
-        } else if ident(ch) {
+        } else if ident(ch) || (ch == '$' && ident(at(i + 1))) {
+            // マクロの変数（`$name`）は 1 字句にする。
             let s = i;
+            i += 1;
             while ident(at(i)) {
                 i += 1;
             }
@@ -66,9 +77,15 @@ pub fn tokens(src: &str) -> Result<Vec<String>, String> {
                     return Err("raw 文字列が閉じない".into());
                 }
                 i += hashes + 1;
-            } else if word == "r" && hashes == 1 {
-                // raw 識別子（`r#type`）は後ろの語だけを残す。
-                i += 1;
+            } else if word == "r" && hashes == 1 && ident(at(i + 1)) {
+                let s = i + 1;
+                i = s;
+                while ident(at(i)) {
+                    i += 1;
+                }
+                let raw: String = c[s..i].iter().collect();
+                let keyword = KEYWORDS.contains(&raw.as_str());
+                out.push(if keyword { format!("r#{raw}") } else { raw });
             } else {
                 out.push(word);
             }
@@ -106,7 +123,7 @@ fn until(t: &[String], from: usize, stop: &[&str]) -> Result<usize, String> {
 }
 
 /// `open`（`(`・`[`・`{`）に対応する閉じ。ほかの括弧と比較の `<`・`>` は数えない。
-fn closing(t: &[String], open: usize) -> Result<usize, String> {
+pub fn closing(t: &[String], open: usize) -> Result<usize, String> {
     let (o, c) = match t.get(open).map(String::as_str) {
         Some("(") => ("(", ")"),
         Some("[") => ("[", "]"),
@@ -131,8 +148,39 @@ pub fn has(t: &[String], names: &[&str]) -> bool {
     t.iter().any(|x| names.contains(&x.as_str()))
 }
 
+/// 名前の字句（マクロの変数と raw 識別子を含む）。
+fn is_name(x: &str) -> bool {
+    let x = x.strip_prefix('$').or(x.strip_prefix("r#")).unwrap_or(x);
+    !x.is_empty() && x.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 fn is(t: &[String], i: usize, w: &str) -> bool {
     t.get(i).is_some_and(|x| x == w)
+}
+
+/// マクロの照合部の変数（`$name:ident`）。`$name: 型` の宣言とは種別の語で分ける。
+fn is_matcher(t: &[String], i: usize) -> bool {
+    const KINDS: [&str; 16] = [
+        "ident",
+        "ty",
+        "tt",
+        "expr",
+        "expr_2021",
+        "path",
+        "pat",
+        "pat_param",
+        "vis",
+        "item",
+        "block",
+        "stmt",
+        "meta",
+        "lifetime",
+        "literal",
+        "guard",
+    ];
+    t.get(i).is_some_and(|x| x.starts_with('$'))
+        && is(t, i + 1, ":")
+        && t.get(i + 2).is_some_and(|x| KINDS.contains(&x.as_str()))
 }
 
 /// `#[cfg(test)]` の項目を除いた字句と、そこで宣言した別ファイルの mod の名前。
@@ -164,6 +212,12 @@ pub fn production(t: Vec<String>) -> Result<Production, String> {
         {
             return Err("`include!` か `#[path]` がある".into());
         }
+        if is(&t, i, "cfg_attr") && is(&t, i + 1, "(") {
+            let args = &t[i + 1..closing(&t, i + 1)?];
+            if args.windows(2).any(|w| w[0] == "path" && w[1] == "=") {
+                return Err("`cfg_attr` の中に `path` がある".into());
+            }
+        }
         if braces == 0
             && is(&t, i, "#")
             && is(&t, i + 1, "!")
@@ -194,6 +248,10 @@ pub fn production(t: Vec<String>) -> Result<Production, String> {
         }
         let item = t.get(k).is_some_and(|x| ITEMS.contains(&x.as_str()));
         if is(&t, k, "mod") && is(&t, k + 2, ";") {
+            // 囲みの mod の名前を追わないので、除くファイルの場所を決められない。
+            if braces != 0 {
+                return Err("囲みの中に `#[cfg(test)] mod 名;` がある".into());
+            }
             test_mods.push(t[k + 1].clone());
         }
         // `mod tests { mod x; }` の中の別ファイルは `tests/x`。
@@ -249,6 +307,8 @@ pub struct Block {
     pub owner: String,
     /// `pub trait` の宣言。
     pub public_trait: bool,
+    /// 囲みの型引数・`where`・指す型の型引数（trait は名前の後ろの全部）。
+    bounds: Vec<String>,
 }
 
 pub struct Func {
@@ -260,6 +320,8 @@ pub struct Func {
     pub input: Vec<String>,
     /// 戻り値（`Self` は指す型に置き換える）。
     pub output: Vec<String>,
+    /// 囲みの `impl`・`trait` の型引数と `where`。
+    pub outer: Vec<String>,
     /// 第 1 引数が `self`（`&`・`mut`・生存期間つきを含む）。`input` には型が現れない。
     pub receiver: bool,
     pub is_async: bool,
@@ -269,13 +331,18 @@ pub struct Func {
 pub struct Type {
     pub name: String,
     pub public: bool,
+    /// 可視性の印が無い（`pub(..)` は含めない）。
+    pub private: bool,
     pub fields: Vec<String>,
+    /// 型引数（既定の型を含む）と `where`。
+    pub bounds: Vec<String>,
     /// 欄のある `struct` で、公開の欄が無い（外の crate は値を組み立てられない）。
     pub sealed: bool,
 }
 
-/// trait の実装の頭。
+/// trait の実装の頭。`bounds` は型引数と `where`。
 pub struct Impl {
+    pub bounds: Vec<String>,
     pub trait_part: Vec<String>,
     pub target: Vec<String>,
 }
@@ -285,7 +352,19 @@ pub struct Decl {
     pub kind: &'static str,
     pub name: String,
     pub public: bool,
+    /// 可視性の印が無い（`pub(..)` は含めない）。
+    pub private: bool,
     pub body: Vec<String>,
+}
+
+impl Decl {
+    /// `use` の `元の名前 as 新しい名前`。
+    pub fn renames(&self) -> impl Iterator<Item = (&str, &str)> {
+        let body: &[String] = if self.kind == "use" { &self.body } else { &[] };
+        body.windows(3)
+            .filter(|w| w[1] == "as" && w[2] != "_")
+            .map(|w| (w[0].as_str(), w[2].as_str()))
+    }
 }
 
 #[derive(Default)]
@@ -299,7 +378,7 @@ pub struct Parsed {
     pub derives: Vec<(String, Vec<String>)>,
 }
 
-/// 項目の直前が単独の `pub`（修飾子は読み飛ばす）。
+/// 項目の直前が単独の `pub`（修飾子は読み飛ばす）。マクロの変数（`$vis`）は公開の側に倒す。
 fn is_public(t: &[String], i: usize) -> bool {
     let mut head = i;
     while head > 0
@@ -310,7 +389,34 @@ fn is_public(t: &[String], i: usize) -> bool {
     {
         head -= 1;
     }
-    head > 0 && t[head - 1] == "pub"
+    head > 0 && (t[head - 1] == "pub" || t[head - 1].starts_with('$'))
+}
+
+/// 可視性の印（`pub`・`pub(..)`・マクロの変数）が無い `struct`・`type`・`use` などの宣言か。
+fn is_private(t: &[String], i: usize) -> bool {
+    !is_public(t, i) && !(i > 0 && t[i - 1] == ")")
+}
+
+/// `impl` が項目の始まり（型の位置の `impl Trait` でない）か。`*`・`+`・`?` はマクロの繰り返しの後ろ。
+fn starts_item(t: &[String], i: usize) -> bool {
+    i == 0
+        || matches!(
+            t[i - 1].as_str(),
+            "}" | ";" | "]" | "{" | "unsafe" | "*" | "+" | "?"
+        )
+        // `m!(impl ..)` と `=> (impl ..)`。
+        || (i >= 2 && matches!(t[i - 1].as_str(), "(" | "[") && matches!(t[i - 2].as_str(), "!" | ">"))
+}
+
+/// `impl` の頭（型引数の後ろ）の中の、trait と型を分ける `for`。`where` の後ろと `for<'a>` は除く。
+fn impl_for(header: &[String]) -> Option<usize> {
+    (0..header.len())
+        .take_while(|&p| header[p] != "where")
+        .find(|&p| {
+            let bound =
+                is(header, p + 1, "<") && (is(header, p + 2, "'") || is(header, p + 2, ">"));
+            header[p] == "for" && !bound
+        })
 }
 
 /// 単独の `pub`。`pub(crate)` などの限定は数えない。読めない形は公開の側に倒す。
@@ -352,25 +458,27 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
             .filter(|b| b.start < i && i < b.end)
             .max_by_key(|b| b.start)
             .cloned();
-        let owner = inner.as_ref().map_or(String::new(), |b| b.owner.clone());
-        let item_start = i == 0 || matches!(t[i - 1].as_str(), "}" | ";" | "]" | "{" | "unsafe");
+        let (owner, outer) = inner
+            .as_ref()
+            .map_or_else(Default::default, |b| (b.owner.clone(), b.bounds.clone()));
         match t[i].as_str() {
-            "trait" => {
+            "trait" if !is_matcher(t, i + 1) => {
                 let open = until(t, i + 1, &["{", ";"])?;
                 let name = t.get(i + 1).cloned().unwrap_or_default();
                 let public = is_public(t, i);
                 let header = t[i + 2..open].to_vec();
-                out.traits.push((name.clone(), public, header));
+                out.traits.push((name.clone(), public, header.clone()));
                 if t[open] == "{" {
                     blocks.push(Block {
                         start: open,
                         end: closing(t, open)?,
                         owner: name,
                         public_trait: public,
+                        bounds: header,
                     });
                 }
             }
-            "impl" if item_start => {
+            "impl" if starts_item(t, i) => {
                 let open = until(t, i + 1, &["{", ";"])?;
                 if t[open] != "{" {
                     continue;
@@ -381,7 +489,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     from = until(t, from + 1, &[">"])? + 1;
                 }
                 let header = &t[from..open];
-                let for_at = header.iter().position(|x| x == "for");
+                let for_at = impl_for(header);
                 let target = &header[for_at.map_or(0, |p| p + 1)..];
                 let target: Vec<String> = target
                     .iter()
@@ -392,31 +500,37 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                 let name = target
                     .iter()
                     .take_while(|x| *x != "<")
-                    .filter(|x| x.chars().all(|c| c.is_alphanumeric() || c == '_'))
+                    .filter(|x| is_name(x))
                     .last()
                     .cloned()
                     .unwrap_or_default();
+                let mut bounds = t[i + 1..from].to_vec();
+                bounds.extend(header.iter().skip_while(|x| *x != "where").cloned());
                 if let Some(p) = for_at {
                     out.impls.push(Impl {
+                        bounds: bounds.clone(),
                         trait_part: header[..p].to_vec(),
-                        target,
+                        target: target.clone(),
                     });
                 }
+                bounds.extend(target.into_iter().skip_while(|x| x != "<"));
                 blocks.push(Block {
                     start: open,
                     end,
                     owner: name,
                     public_trait: false,
+                    bounds,
                 });
             }
+            // `union` は文脈依存の語なので、項目の始まりで後ろに名前がある形だけ。
             "struct" | "enum" | "union"
-                if item_start || matches!(t[i - 1].as_str(), "pub" | ")") =>
+                if !is_matcher(t, i + 1)
+                    && (t[i] != "union"
+                        || starts_item(t, i)
+                        || is_public(t, i)
+                        || is(t, i.wrapping_sub(1), ")")) =>
             {
-                // `union` は文脈依存の語なので、後ろに名前がある形だけ。
-                let Some(name) = t
-                    .get(i + 1)
-                    .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_'))
-                else {
+                let Some(name) = t.get(i + 1).filter(|n| is_name(n)) else {
                     continue;
                 };
                 let mut at = until(t, i + 2, &["{", "(", ";", "where"])?;
@@ -424,25 +538,38 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                 if t[at] == "where" {
                     at = until(t, at + 1, &["{", ";"])?;
                 }
+                let mut bounds = t[i + 2..at].to_vec();
                 let fields = match t[at].as_str() {
                     ";" => Vec::new(),
-                    _ => t[at + 1..closing(t, at)?].to_vec(),
+                    _ => {
+                        // タプル struct の `where` は欄の後ろにある。
+                        let close = closing(t, at)?;
+                        if t[at] == "(" {
+                            bounds.extend_from_slice(&t[close..until(t, close + 1, &[";"])?]);
+                        }
+                        t[at + 1..close].to_vec()
+                    }
                 };
                 out.types.push(Type {
                     name: name.clone(),
                     public: is_public(t, i),
+                    private: is_private(t, i),
                     sealed: t[i] == "struct" && !fields.is_empty() && !has_public_field(&fields),
                     fields,
+                    bounds,
                 });
             }
             "derive" if i >= 2 && is(t, i + 1, "(") => {
                 let close = closing(t, i + 1)?;
-                if let Some(k) = t[close..].iter().position(|x| x == "struct" || x == "enum") {
+                if let Some(k) = t[close..]
+                    .iter()
+                    .position(|x| matches!(x.as_str(), "struct" | "enum" | "union"))
+                {
                     let name = t.get(close + k + 1).cloned().unwrap_or_default();
                     out.derives.push((name, t[i + 2..close].to_vec()));
                 }
             }
-            "type" => {
+            "type" if !is_matcher(t, i + 1) => {
                 let end = until(t, i + 1, &[";"])?;
                 let name = t.get(i + 1).cloned().unwrap_or_default();
                 let public = is_public(t, i) || inner.as_ref().is_some_and(|b| b.public_trait);
@@ -452,6 +579,8 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     kind: "type",
                     name,
                     public,
+                    // 関連型は、囲みの trait を通して外から指せる。
+                    private: !public && inner.is_none() && is_private(t, i),
                     body,
                 });
             }
@@ -459,7 +588,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                 // 型引数の `const N` と `'static` は宣言でない。`名前 :` の形だけを見る。
                 let parameter = i > 0 && matches!(t[i - 1].as_str(), "'" | "<" | ",");
                 let at = i + 1 + usize::from(is(t, i + 1, "mut"));
-                if parameter || !is(t, at + 1, ":") {
+                if parameter || !is(t, at + 1, ":") || is_matcher(t, at) {
                     continue;
                 }
                 let end = until(t, at + 2, &["=", ";"])?;
@@ -469,6 +598,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     kind: if t[i] == "const" { "const" } else { "static" },
                     name: t[at].clone(),
                     public: is_public(t, i) || inner.as_ref().is_some_and(|b| b.public_trait),
+                    private: is_private(t, i),
                     body,
                 });
             }
@@ -479,12 +609,34 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     kind: "use",
                     name: String::new(),
                     public: is_public(t, i),
+                    private: is_private(t, i),
                     body: t[i + 1..end].to_vec(),
                 });
             }
             // `fn(` は関数ポインタ型。
             "fn" if !is(t, i + 1, "(") => {
                 let name = t.get(i + 1).cloned().ok_or("名前の無い fn")?;
+                // 名前の後ろが `(`・`<` でない形は関数宣言でない（マクロの定義の照合部と、呼び出しに渡す名前）。
+                if !is(t, i + 2, "(") && !is(t, i + 2, "<") {
+                    // 引数の並びをマクロの変数で受ける形は読めない。
+                    if name == "$" || t.get(i + 2).is_some_and(|x| x.starts_with('$')) {
+                        return Err("マクロの変数で作る fn".into());
+                    }
+                    // 渡す名前は、引数の無い公開の関数として名前だけを見る。
+                    if !name.starts_with('$') {
+                        out.funcs.push(Func {
+                            name,
+                            owner,
+                            public: true,
+                            input: Vec::new(),
+                            output: Vec::new(),
+                            outer: Vec::new(),
+                            receiver: false,
+                            is_async: false,
+                        });
+                    }
+                    continue;
+                }
                 let open = until(t, i + 2, &["("])?;
                 let close = closing(t, open)?;
                 let mut end = until(t, close + 1, &["{", ";", "where"])?;
@@ -511,6 +663,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     owner,
                     input,
                     output,
+                    outer,
                     receiver: takes_self(&t[open + 1..close]),
                     is_async: head > 0 && t[head - 1] == "async",
                 });

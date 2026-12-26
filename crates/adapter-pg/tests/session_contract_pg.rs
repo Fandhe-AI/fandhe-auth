@@ -762,9 +762,9 @@ async fn session_rotation_cases_pass_on_reference_impl() {
     )
     .await;
     let failures: Vec<_> = report
-        .outcomes
+        .outcomes()
         .iter()
-        .filter_map(|o| o.failure.clone())
+        .filter_map(|o| o.failure().map(str::to_string))
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (7, 0), "{failures:?}");
@@ -803,9 +803,9 @@ async fn session_renewal_cases_pass_on_reference_impl() {
     )
     .await;
     let failures: Vec<_> = report
-        .outcomes
+        .outcomes()
         .iter()
-        .filter_map(|o| o.failure.clone())
+        .filter_map(|o| o.failure().map(str::to_string))
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (5, 0), "{failures:?}");
@@ -844,9 +844,9 @@ async fn session_renewal_notice_cases_pass_on_reference_impl() {
     )
     .await;
     let failures: Vec<_> = report
-        .outcomes
+        .outcomes()
         .iter()
-        .filter_map(|o| o.failure.clone())
+        .filter_map(|o| o.failure().map(str::to_string))
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (2, 0), "{failures:?}");
@@ -891,9 +891,9 @@ async fn session_renewal_record_cases_pass_on_reference_impl() {
     )
     .await;
     let failures: Vec<_> = report
-        .outcomes
+        .outcomes()
         .iter()
-        .filter_map(|o| o.failure.clone())
+        .filter_map(|o| o.failure().map(str::to_string))
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (2, 0), "{failures:?}");
@@ -932,9 +932,9 @@ async fn session_renewal_count_cases_pass_on_reference_impl() {
     )
     .await;
     let failures: Vec<_> = report
-        .outcomes
+        .outcomes()
         .iter()
-        .filter_map(|o| o.failure.clone())
+        .filter_map(|o| o.failure().map(str::to_string))
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (2, 0), "{failures:?}");
