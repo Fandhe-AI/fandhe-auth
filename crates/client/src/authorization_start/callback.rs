@@ -238,7 +238,8 @@ impl fmt::Debug for PartiallyMatched {
 #[derive(Debug)]
 pub(crate) struct CallbackOutcome {
     pub(crate) result: Result<PartiallyMatched, CallbackRejected>,
-    /// `state` と結び付けの値が一致したときだけ `Some`。利用側は成否によらず応答に付ける。
+    /// `state` と結び付けの値が一致したときだけ `Some`（消費前の `RequestNotYetStarted` は除く）。
+    /// 利用側は成否によらず応答に付ける。
     /// どちらかの欠落・不一致で `None` にするのは、取り違えた照合や別のブラウザで、まだ使える Cookie を
     /// 消さない側に倒すため。残る Cookie は有効時間で消える。
     pub(crate) clear_state_cookie: Option<StateSetCookieValue>,
@@ -318,7 +319,9 @@ pub(crate) async fn complete_callback<
     // 保存で見つかった `state` なので、提示の値から開始時の Cookie の名前を求める。
     let clear = StateSetCookieValue::clear(&StateCookieName::derive(presented, sha256));
     if let Err(rejected) = guard.check_time(clock) {
-        return CallbackOutcome::refused(rejected, Some(clear));
+        // 開始前は時計が追い付けば通るので、未消費の行と対の Cookie を残す。
+        let clear = (rejected != R::RequestNotYetStarted).then_some(clear);
+        return CallbackOutcome::refused(rejected, clear);
     }
     // 一度だけの使用はここで決まる。
     match store.consume_once(&key).await {

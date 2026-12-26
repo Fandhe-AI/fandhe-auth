@@ -139,21 +139,28 @@ fn ocl49_a_callback_from_another_browser_does_not_consume() {
     }
 }
 
-// OCL-49・CSRF-49: 期限と開始の時刻の外では、消費の前に拒んで消去値を返す。
+// OCL-49・CSRF-49: 期限の外では、消費の前に拒んで消去値を返す。
 #[test]
-fn ocl49_time_is_checked_before_consuming() {
+fn ocl49_an_expired_request_is_refused_before_consuming() {
     use CallbackRejected as R;
     let store = MemoryPendingStore::default();
     let random = CountingRandom::default();
     let flow = Flow::begin(&store, &random);
-    for (now, want) in [
-        (Some(NOW + 600), R::RequestExpired),
-        (None, R::RequestExpired),
-        (Some(NOW - 1), R::RequestNotYetStarted),
-    ] {
+    for now in [Some(NOW + 600), None] {
         let got = seen(flow.call(&store, flow.params(), now));
-        assert_eq!(got, (Some(want), true), "{now:?}");
+        assert_eq!(got, (Some(R::RequestExpired), true), "{now:?}");
     }
+    assert_eq!((store.consume_calls(), flow.ports()), (0, (0, 0)));
+}
+
+// OCL-49: 開始の時刻より前は消費せず Cookie も消さないので、時刻が追い付けば通る。
+#[test]
+fn ocl49_a_request_before_its_start_keeps_the_cookie() {
+    let store = MemoryPendingStore::default();
+    let random = CountingRandom::default();
+    let flow = Flow::begin(&store, &random);
+    let got = seen(flow.call(&store, flow.params(), Some(NOW - 1)));
+    assert_eq!(got, (Some(CallbackRejected::RequestNotYetStarted), false));
     assert_eq!((store.consume_calls(), flow.ports()), (0, (0, 0)));
     // 開始の時刻ちょうどは通る。
     assert_eq!(seen(flow.genuine(&store)), PASSED);
@@ -247,6 +254,7 @@ struct Broken {
     inner: MemoryPendingStore,
     fail_peek: bool,
     fail_consume: bool,
+    vanish: bool,
     swapped: Mutex<Option<PendingAuthorization>>,
     consumes: AtomicUsize,
 }
@@ -282,6 +290,7 @@ impl PendingAuthorizationStore for Broken {
         let swapped = self.swapped.lock().unwrap().take();
         std::future::ready(match swapped {
             _ if self.fail_consume => Err(PendingStoreFailed),
+            _ if self.vanish => Ok(ConsumeOutcome::NotFound),
             Some(other) => Ok(ConsumeOutcome::Consumed(Box::new(other))),
             None => consumed,
         })
@@ -305,6 +314,20 @@ fn ocl49_store_failures_are_refused_without_retry() {
         assert_eq!(store.consumes.load(Ordering::SeqCst), consumes);
         assert_eq!(flow.ports(), (0, 0));
     }
+}
+
+// OCL-49: 読み出しの後に行が無くなっていたら、交換せずに拒む。
+#[test]
+fn ocl49_a_row_gone_at_consume_is_rejected() {
+    let store = Broken {
+        vanish: true,
+        ..Broken::default()
+    };
+    let flow = Flow::begin(&store, &CountingRandom::default());
+    let got = seen(flow.genuine(&store));
+    assert_eq!(got, (Some(CallbackRejected::StateNotFound), true));
+    assert_eq!(store.consumes.load(Ordering::SeqCst), 1);
+    assert_eq!(flow.ports(), (0, 0));
 }
 
 // OCL-59 の (a): 消費で別の要求の値が返っても、値の再照合で拒む。
