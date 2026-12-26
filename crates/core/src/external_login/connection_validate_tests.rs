@@ -150,6 +150,24 @@ fn plg42_complete_oidc_and_oauth_connections_become_valid() {
 }
 
 #[test]
+fn plg42_blank_connection_id_is_rejected_for_every_method() {
+    let expected = error(CheckId::ConnectionId, Kind::Unset);
+    for id in [" ", " \t\n", "\u{3000}"] {
+        for config in [oidc(id), oauth(id)] {
+            assert_eq!(run(config).unwrap_err(), expected, "{id:?}");
+        }
+        let mut config = saml(saml_parts());
+        config.connection_id = cid(id);
+        let d = descriptor("p-saml", ExternalAuthMethod::Saml);
+        let got = check_connection_for_test(&config, Some(&d), OWN);
+        assert_eq!(got, Err(expected), "saml {id:?}");
+    }
+    // 前後に空白がある ID は、切り詰めずそのまま持つ。
+    let valid = run(oidc(" conn-a ")).unwrap();
+    assert_eq!(valid.connection_id(), &cid(" conn-a "));
+}
+
+#[test]
 fn plg23_unregistered_plugin_is_rejected() {
     let mut c = oidc("conn-a");
     c.plugin_id = pid("unknown");

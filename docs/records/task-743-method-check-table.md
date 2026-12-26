@@ -187,7 +187,7 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 
 | 共通の登録の行 | 検査 |
 |---|---|
-| `ConnectionId` | 空は `ConnectionId::new` が拒むので型で満たす |
+| `ConnectionId` | 空は `ConnectionId::new` が拒む。空白だけの値は検査が未設定として拒む（値は切り詰めない） |
 | `PluginId` | `PluginRegistry` で記述子が引ける（`PLG-23`） |
 | `DescriptorMethodConsistency` | 記述子の方式と設定の方式が一致する |
 | `SelfIssuerCollision` | 外部の `issuer`・IdP のエンティティ ID が自社の発行者の並びと一致しない（`PLG-29`） |

@@ -133,10 +133,13 @@ fn check_item(
     descriptor: Option<&PluginDescriptor>,
     own_issuers: &[&str],
 ) -> Result<(), ConnectionConfigError> {
-    use ConnectionConfigErrorKind::{NotAllowed, NotImplemented};
+    use ConnectionConfigErrorKind::{NotAllowed, NotImplemented, Unset};
     let reject = |kind| ConnectionConfigError { item, kind };
     match item {
-        // 空の ID は `ConnectionId::new` が拒むので、型で満たす。
+        // 型は空文字だけを拒むので、空白だけの ID はここで未設定にする（ID は切り詰めない）。
+        CheckId::ConnectionId if config.connection_id.as_str().trim().is_empty() => {
+            Err(reject(Unset))
+        }
         CheckId::ConnectionId => Ok(()),
         // 未登録の Plugin の接続は有効にしない（`PLG-23`）。
         CheckId::PluginId => descriptor.map(drop).ok_or_else(|| reject(NotAllowed)),
