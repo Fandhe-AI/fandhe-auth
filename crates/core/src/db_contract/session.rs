@@ -560,9 +560,10 @@ pub trait SessionStore: Send + Sync {
     ///   `RevocationStore::revoke_principal_sessions_with_notice`）。
     /// - 成否不明は `Unknown`（空と読まない。AUDB-28）。誤りに DB の誤りコード・問い合わせ文を出さない（AUDB-5）。
     /// - 識別子: 返すのはその行に保存した値だけ（[`PrincipalSessionSummary::with_handle`]）。返せない保存先と識別子の
-    ///   無い行は `None` とし、別の値（ハッシュ・`SessionId`・行の番号）で埋めない（`SESS-29`）。
+    ///   無い行は `None` とし、別の値（ハッシュ・`SessionId`・行の番号）で埋めない（`SESS-29`）。識別子を返す保存先は
+    ///   `RevocationStore::revoke_own_session_with_notice` にも対応する（案で、人の確認待ち）。
     /// - 形に合わない保存値: [`SessionHandle::new`](super::SessionHandle::new) が拒む値は、黙って `None` の行にせず
-    ///   [`StoreError::Unknown`] を返す（案で、人の確認待ち）。
+    ///   [`StoreError::Unknown`] を返す（案で、人の確認待ち）。1 件でもあると、その本人の一覧の全体が返らない。
     ///
     /// 未決（決める人は利用者）: 欄・並び順・識別子の保存の形、無操作の期限（SESS-19）を条件に入れるか。AUDB-47 は検討中。
     fn list_principal_sessions(

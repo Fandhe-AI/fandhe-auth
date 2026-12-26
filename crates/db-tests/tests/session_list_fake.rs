@@ -72,6 +72,8 @@ enum Mode {
     InventsHandle,
     /// 返す識別子は正しいが、個別失効が別の行を切る。
     OwnRevokesWrongRow,
+    /// 返す識別子は正しいが、個別失効に未対応。
+    OwnRevokeUnsupported,
 }
 
 impl Mode {
@@ -82,6 +84,7 @@ impl Mode {
                 | Self::SwapsHandles
                 | Self::InventsHandle
                 | Self::OwnRevokesWrongRow
+                | Self::OwnRevokeUnsupported
         )
     }
 }
@@ -320,6 +323,9 @@ impl RevocationStore for Fake {
         &self,
         revocation: Recorded<OwnSessionRevocation>,
     ) -> impl Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
+        if self.mode == Mode::OwnRevokeUnsupported {
+            return ready(Err(StoreError::Unknown));
+        }
         let (change, _) = revocation.into_parts();
         let current = change.current().expose();
         let own = |x: &Row| x.principal == change.principal().as_bytes() && !x.revoked;
@@ -541,6 +547,7 @@ fn wrong_listed_handles_are_detected() {
             Mode::OwnRevokesWrongRow,
             "listed handle: unexpected validity",
         ),
+        (Mode::OwnRevokeUnsupported, "listed handle: not revoked"),
     ] {
         assert_eq!(failed_at(mode), vec![4]);
         let r = run(mode);
@@ -563,6 +570,7 @@ fn failure_reasons_carry_no_values() {
         Mode::SwapsHandles,
         Mode::InventsHandle,
         Mode::OwnRevokesWrongRow,
+        Mode::OwnRevokeUnsupported,
     ];
     let mut seen = 0;
     for mode in modes {
