@@ -14,6 +14,9 @@ const NONCE_BYTES: usize = 16;
 const CODE_VERIFIER_BYTES: usize = 32;
 /// Cookie の名前に使う `state` のダイジェストの先頭のバイト数（仮の値）。
 const STATE_TAG_BYTES: usize = 9;
+/// 保存の鍵のハッシュの入力の前に付ける用途の語（仮の値）。
+/// ブラウザに出る Cookie の名前の値が、保存の鍵の一部にならないようにする。
+const STATE_STORE_KEY_PURPOSE: &[u8] = b"fandhe-auth/client/state-store-key/v1";
 
 // 128 ビット以上と、RFC 7636 の `code_verifier` の 43〜128 文字（16 進で 2 倍）。
 const _: () = assert!(STATE_BYTES >= 16 && NONCE_BYTES >= 16 && CODE_VERIFIER_BYTES >= 16);
@@ -143,19 +146,15 @@ pub(super) fn code_challenge(verifier: &CodeVerifier, sha256: &dyn Sha256Port) -
     base64url(&sha256.digest(verifier.expose().as_bytes()))
 }
 
-/// `state` の SHA-256。Cookie の名前と保存の鍵の導出は、`state` の取り出しをここで共用する（`SECR-16`）。
-fn state_tag(value: &SecretString, sha256: &dyn Sha256Port) -> [u8; 32] {
-    sha256.digest(value.expose().as_bytes())
-}
-
 /// `state` から導く保存の鍵。SHA-256 の全体で、`state` そのものは含まない。
 pub(super) fn state_store_key(value: &SecretString, sha256: &dyn Sha256Port) -> SecretString {
-    SecretString::new(base64url(&state_tag(value, sha256)))
+    let input = [STATE_STORE_KEY_PURPOSE, value.expose().as_bytes()].concat();
+    SecretString::new(base64url(&sha256.digest(&input)))
 }
 
 /// `state` から導く、Cookie の名前に付ける短い値。`state` そのものは含まない。
-pub(super) fn state_cookie_suffix(value: &SecretString, sha256: &dyn Sha256Port) -> String {
-    base64url(&state_tag(value, sha256)[..STATE_TAG_BYTES])
+pub(super) fn state_tag(value: &SecretString, sha256: &dyn Sha256Port) -> String {
+    base64url(&sha256.digest(value.expose().as_bytes())[..STATE_TAG_BYTES])
 }
 
 /// ID トークンの `at_hash` の期待値。SHA-256 の左半分で、許可する署名方式はどちらも SHA-256 を使う。

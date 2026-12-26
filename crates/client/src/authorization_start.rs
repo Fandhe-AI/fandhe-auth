@@ -171,6 +171,13 @@ impl fmt::Debug for PendingAuthorization {
     }
 }
 
+impl PendingAuthorization {
+    /// 期限（UNIX 秒）。この時刻ちょうどから無効。保存の実装が、期限の過ぎた行を消すために読む。
+    pub(crate) fn expires_at_unix_secs(&self) -> i64 {
+        self.guard.expires_at
+    }
+}
+
 /// 1 回の認可要求。
 #[derive(Debug)]
 pub(crate) struct StartedAuthorization {

@@ -506,7 +506,7 @@ pub(super) fn without_spaces(lines: &[(usize, String)]) -> String {
 
 /// D9（`TASK-320`）: `RequestState`・`Nonce` の `expose` の呼び出しは、認可要求の URL の引数の 2 箇所だけ。
 /// 比較用の `digest_eq` が内側の値を取り出す箇所は、D9 の対象外。
-/// Cookie の名前と保存の鍵を導く `state_tag` の取り出しも対象外で、`make secret-expose` が受け持つ。
+/// Cookie の名前を導く `state_tag` と保存の鍵を導く `state_store_key` の取り出しも対象外で、`make secret-expose` が受け持つ。
 /// 例外の範囲は `docs/records/authz-request-url-state-nonce-exception.md`。増やすなら範囲の見直しが要る。
 /// 別名の変数からの取り出しは見えない（件数の増加は `make secret-expose` が受け持つ）。`TASK-83` の代わりにならない。
 fn d9_uses(lines: &[(usize, String)]) -> usize {

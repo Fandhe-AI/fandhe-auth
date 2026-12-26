@@ -285,8 +285,9 @@ impl CallbackGuard {
 
 /// コールバックを受ける入口。結び付けと時刻を確かめてから、開始した値を 1 回だけ消費して照合する。
 ///
-/// 消費より前の拒否では保存を変えず、交換と ID トークンの検証は消費に成功するまで呼ばない。
-/// 消費の後の失敗でも値は戻さない（開始からやり直す）。
+/// - 結び付けの不一致と、開始の時刻より前の拒否では、保存を変えない。期限切れは消費してから拒む。
+/// - 交換と ID トークンの検証は、期限内の消費に成功するまで呼ばない。
+/// - 消費の後の失敗でも値は戻さない（開始からやり直す）。
 pub(crate) async fn complete_callback<
     S: PendingAuthorizationStore,
     E: CodeExchangePort,
@@ -318,13 +319,17 @@ pub(crate) async fn complete_callback<
     }
     // 保存で見つかった `state` なので、提示の値から開始時の Cookie の名前を求める。
     let clear = StateSetCookieValue::clear(&StateCookieName::derive(presented, sha256));
-    if let Err(rejected) = guard.check_time(clock) {
+    let in_time = guard.check_time(clock);
+    if in_time == Err(R::RequestNotYetStarted) {
         // 開始前は時計が追い付けば通るので、未消費の行と対の Cookie を残す。
-        let clear = (rejected != R::RequestNotYetStarted).then_some(clear);
-        return CallbackOutcome::refused(rejected, clear);
+        return CallbackOutcome::refused(R::RequestNotYetStarted, None);
     }
-    // 一度だけの使用はここで決まる。
-    match store.consume_once(&key).await {
+    // 一度だけの使用はここで決まる。期限切れでも消費し、時計の遅れた別の台で後から成立させない。
+    let consumed = store.consume_once(&key).await;
+    if let Err(rejected) = in_time {
+        return CallbackOutcome::refused(rejected, Some(clear));
+    }
+    match consumed {
         Ok(ConsumeOutcome::Consumed(pending)) => {
             pending
                 .complete(params, sha256, clock, exchange, verifier)

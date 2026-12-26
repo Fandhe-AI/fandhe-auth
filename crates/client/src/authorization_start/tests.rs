@@ -93,8 +93,12 @@ pub(super) struct FakeSha {
 impl Sha256Port for FakeSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        // `code_verifier`（64 文字）と、Cookie の名前に使う `state`（32 文字）。
-        assert!(matches!(input.len(), 32 | 64));
+        // `code_verifier`（64 文字）と、Cookie の名前と保存の鍵に使う `state`（32 文字。鍵では用途の語が前に付く）。
+        let value = input.strip_prefix(b"fandhe-auth/client/state-store-key/v1");
+        assert!(match value {
+            Some(state) => state.len() == 32,
+            None => matches!(input.len(), 32 | 64),
+        });
         let mut out = [0; 32];
         for (lane, chunk) in (0u8..).zip(out.chunks_mut(8)) {
             let mut hasher = DefaultHasher::new();
@@ -879,6 +883,29 @@ fn ocl49_begin_returns_only_after_the_values_are_stored() {
     let key = PendingKey::derive(&SecretString::new(state.as_str()), &sha);
     let stored = ready(store.peek(&key)).unwrap();
     assert!(matches!(stored, PeekOutcome::Pending(_)));
+}
+
+// SECR-11: 保存できた認可要求の表示に値を出さない。
+#[test]
+fn secr11_begun_authorization_debug_has_no_values() {
+    let store = MemoryPendingStore::default();
+    let sha = FakeSha::default();
+    let begun = ready(starter().begin(&store, &CountingRandom::default(), &sha, &CLOCK)).unwrap();
+    let shown = format!("{begun:?}");
+    assert!(
+        shown
+            == "BegunAuthorization { redirect: AuthorizationRedirect(<redacted>), \
+                state_cookie: StateSetCookieValue(<redacted>) }",
+        "unexpected Debug"
+    );
+    let shown = format!("{shown}{begun:#?}");
+    let params = query(begun.redirect.expose());
+    for name in ["state", "nonce", "code_challenge"] {
+        let (_, value) = params.iter().find(|(k, _)| k == name).unwrap();
+        assert!(!shown.contains(value.as_str()), "{name} in Debug");
+    }
+    let binding = cookie_value(begun.state_cookie);
+    assert!(!shown.contains(&binding), "binding in Debug");
 }
 
 // OCL-49: 鍵の重なりと保存の失敗では何も返さない。

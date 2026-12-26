@@ -142,18 +142,60 @@ fn ocl49_a_callback_from_another_browser_does_not_consume() {
     }
 }
 
-// OCL-49・CSRF-49: 期限の外では、消費の前に拒んで消去値を返す。
+const EXPIRED: (Option<CallbackRejected>, bool) = (Some(CallbackRejected::RequestExpired), true);
+
+// OCL-49・CSRF-49: 期限の外では、消費してから拒んで消去値を返す。
 #[test]
-fn ocl49_an_expired_request_is_refused_before_consuming() {
-    use CallbackRejected as R;
+fn ocl49_an_expired_request_is_consumed_and_refused() {
+    for now in [Some(NOW + 600), Some(i64::MAX), None] {
+        let store = MemoryPendingStore::default();
+        let flow = Flow::begin(&store, &CountingRandom::default());
+        let got = seen(flow.call(&store, flow.params(), now));
+        assert_eq!(got, EXPIRED, "{now:?}");
+        assert_eq!((store.consume_calls(), flow.ports()), (1, (0, 0)));
+    }
+}
+
+/// `now` で拒まれた後に、期限内の時計の台へ同じコールバックを送る。
+fn assert_never_completes_after_refusal_at(now: Option<i64>) {
+    let store = MemoryPendingStore::default();
+    let flow = Flow::begin(&store, &CountingRandom::default());
+    assert_eq!(seen(flow.call(&store, flow.params(), now)), EXPIRED);
+    let used = (Some(CallbackRejected::StateAlreadyUsed), false);
+    for behind in [NOW, NOW + 599] {
+        let got = seen(flow.call(&store, flow.params(), Some(behind)));
+        assert_eq!(got, used, "behind={behind}");
+    }
+    assert_eq!(flow.ports(), (0, 0));
+}
+
+// OCL-49: 期限切れで拒んだ `state` は、時計が戻っても成立しない。
+#[test]
+fn ocl49_an_expired_state_never_completes_when_the_clock_goes_back() {
+    assert_never_completes_after_refusal_at(Some(NOW + 600));
+}
+
+// OCL-49: 時刻が分からずに拒んだ `state` は、時刻が分かっても成立しない。
+#[test]
+fn ocl49_a_state_refused_without_a_clock_never_completes_later() {
+    assert_never_completes_after_refusal_at(None);
+}
+
+// OCL-49: 期限の外でも、結び付けが合わないコールバックでは消費しない。
+#[test]
+fn ocl49_an_expired_callback_from_another_browser_does_not_consume() {
     let store = MemoryPendingStore::default();
     let random = CountingRandom::default();
-    let flow = Flow::begin(&store, &random);
+    let victim = Flow::begin(&store, &random);
+    let attacker = Flow::begin(&store, &random);
     for now in [Some(NOW + 600), None] {
-        let got = seen(flow.call(&store, flow.params(), now));
-        assert_eq!(got, (Some(R::RequestExpired), true), "{now:?}");
+        let state = Some(victim.state.expose());
+        let callback = params(state, Some("code"), attacker.binding.expose());
+        let got = seen(victim.call(&store, callback, now));
+        let want = (Some(CallbackRejected::BrowserBindingMismatch), false);
+        assert_eq!(got, want, "{now:?}");
     }
-    assert_eq!((store.consume_calls(), flow.ports()), (0, (0, 0)));
+    assert_eq!((store.consume_calls(), victim.ports()), (0, (0, 0)));
 }
 
 // OCL-49: 開始の時刻より前は消費せず Cookie も消さないので、時刻が追い付けば通る。
@@ -222,6 +264,22 @@ fn ocl49_concurrent_callbacks_complete_exactly_once() {
         assert_eq!(store.inner.consume_calls(), callers);
         assert_eq!(flow.ports(), (1, 1), "callers={callers}");
     }
+}
+
+// OCL-49: 期限切れの区分は、消費に負けても変わらない。
+#[test]
+fn ocl49_concurrent_expired_callbacks_are_all_refused_as_expired() {
+    let store = Gated {
+        inner: MemoryPendingStore::default(),
+        gate: Barrier::new(2),
+    };
+    let flow = Flow::begin(&store, &CountingRandom::default());
+    let call = || seen(flow.call(&store, flow.params(), Some(NOW + 600)));
+    let results = std::thread::scope(|scope| {
+        [scope.spawn(call), scope.spawn(call)].map(|t| t.join().unwrap())
+    });
+    assert_eq!(results, [EXPIRED, EXPIRED]);
+    assert_eq!((store.inner.consume_calls(), flow.ports()), (2, (0, 0)));
 }
 
 // OCL-49: 消費の後に失敗した `state` も、2 回目は使えない。
@@ -315,6 +373,23 @@ fn ocl49_store_failures_are_refused_without_retry() {
         let got = seen(flow.genuine(&store));
         assert_eq!(got, (Some(CallbackRejected::StateStoreUnavailable), clears));
         assert_eq!(store.consumes.load(Ordering::SeqCst), consumes);
+        assert_eq!(flow.ports(), (0, 0));
+    }
+}
+
+// OCL-49: 期限切れの区分は、消費の口が失敗しても行が無くなっていても変わらない。
+#[test]
+fn ocl49_an_expired_refusal_does_not_depend_on_the_consume_result() {
+    for (fail_consume, vanish) in [(true, false), (false, true)] {
+        let store = Broken {
+            fail_consume,
+            vanish,
+            ..Broken::default()
+        };
+        let flow = Flow::begin(&store, &CountingRandom::default());
+        let got = seen(flow.call(&store, flow.params(), Some(NOW + 600)));
+        assert_eq!(got, EXPIRED);
+        assert_eq!(store.consumes.load(Ordering::SeqCst), 1);
         assert_eq!(flow.ports(), (0, 0));
     }
 }

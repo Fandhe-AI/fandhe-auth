@@ -13,7 +13,7 @@ use super::{CallbackGuard, PendingAuthorization};
 #[cfg(test)]
 pub(super) mod tests;
 
-/// 保存の鍵。`state` の SHA-256 で、`state` そのものは持たない。
+/// 保存の鍵。`state` から SHA-256 で導き、`state` そのものは持たない。
 pub(crate) struct PendingKey(SecretString);
 
 impl PendingKey {
@@ -50,7 +50,7 @@ impl fmt::Debug for PeekOutcome {
 }
 
 pub(crate) enum ConsumeOutcome {
-    /// この呼び出しが消費した。
+    /// この呼び出しが消費し、変更が確定した。
     Consumed(Box<PendingAuthorization>),
     AlreadyConsumed,
     NotFound,
@@ -62,30 +62,31 @@ impl fmt::Debug for ConsumeOutcome {
     }
 }
 
-/// 保存の口の失敗。値も原因も運ばない。
+/// 保存の口の失敗。成否が分からない場合を含む。値も原因も運ばない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PendingStoreFailed;
 
-/// 開始した値の保存の口。既定の実装は置かない（`HOST-23`）。
-///
-/// 実装の義務（型では保証できない）:
-/// - `put` は既存の鍵を上書きしない（消費済みの印がある鍵も同じ）。
-/// - `peek` は状態を変えない。
-/// - `consume_once` は未消費の判定と消費済みへの変更を 1 つの原子的な操作で行う。
-///   消費後は中身を残さず印だけにし、印は少なくとも期限まで残す。
+/// 開始した値の保存の口。既定の実装は置かない（`HOST-23`）。実装の義務（型では保証できない）:
+/// - 1 回だけの消費は、保存を共有する全プロセス・全台で成り立つ。プロセス内のロックや、遅れた複製からの読み出しでは満たさない。
+/// - 期限（[`PendingAuthorization::expires_at_unix_secs`]）が過ぎた未消費の行は消す。消費済みの印は期限まで残す。
+/// - `state`・`nonce`・`code_verifier`・結び付けの値を平文のまま永続化しない。保存の形は未定（`TASK-538` で決める）。
 /// - 値と鍵を記録しない。
 pub(crate) trait PendingAuthorizationStore: Send + Sync {
+    /// 既存の鍵を上書きしない（消費済みの印がある鍵も同じ）。
     fn put(
         &self,
         key: PendingKey,
         pending: PendingAuthorization,
     ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send;
 
+    /// 状態を変えない。
     fn peek(
         &self,
         key: &PendingKey,
     ) -> impl Future<Output = Result<PeekOutcome, PendingStoreFailed>> + Send;
 
+    /// 未消費の判定と消費済みへの変更を、1 つの条件付きの更新で行う（`AUDB-2`）。消費後は中身を残さず印だけにする。
+    /// `Consumed` は変更が確定した後だけ返す。成否が分からなければ `Err` にする（`AUDB-28`）。
     fn consume_once(
         &self,
         key: &PendingKey,
