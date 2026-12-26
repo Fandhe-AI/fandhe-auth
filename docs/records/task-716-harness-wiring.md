@@ -157,6 +157,20 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 - 限界: 保存先はメモリだけ。stub への接続、DB、別プロセス、時計、負荷は確かめていない。結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
 
 
+> 2026-12-26 の追記（#7891。上の記述は記録した時点のもので、書き換えない）
+
+結線（#7891）の結果と限界:
+
+- 測るのは同じプロセスの `minimal-host` のメモリの保存先で、通信と DB を含まない。取るロックは状態の 1 つのほかに、失敗の切り替えのロックと `HostHandle` の読みのロックがあり、測った時間には提示値の SHA-256 も入る。
+- 許可表に足した辺は `load-harness` → `minimal-host`（試験の依存だけ）の 1 本（利用者の決定 `D-2026-12-25-3` の (3)(h)。緩める向き）。
+- `minimal-host` に、core の型を外に出さない口（`prepare_session_call`・`authenticate_session_call`）を足した。再公開する core の型と `load-harness` から core への辺は増やしていない。口の形と名前は Claude の案。
+- Host が起動中の測定の条件には、固定の `note:` が必ず出る。`docs/harness/load.md` の形式の節への反映は、ファイルの分割のときに行う。
+- 段階実行と記録のファイルは、実物の経路では流していない。区間名を `RECORD_INTERVALS` に足すのは人で、#7880 で追う。
+- 確かめ: `crates/load-harness/tests/on_minimal_host.rs`・`crates/minimal-host/tests/session_call.rs`・注の試験・`scripts/hooks/test-hooks-7.sh` の正逆 4 件。
+- 流した結果（2026-12-26。作業ツリー上）: `make test` 6800 件合格・失敗 0・ignored 316。`make crate-deps`・`make build`・`make secret-scan`・`make load-trial` は終了コード 0。その後、注の定数の書き方だけを `concat!` に直し、`make lint`・`make check`（終了コード 0）と `load-harness`・`minimal-host` の試験（391 件合格）を流し直した。`make test-hooks` は合格 4467・失敗 0。`make it-db`（Docker）は未実施。
+- `origin/main` の `7f40a917` に載せ替えた後の結果: `make crate-deps`・`make lint`・`make build`・`make check`・`make secret-scan` は終了コード 0。`make test` は 6879 件合格・失敗 0・ignored 330。`make test-hooks` は流し直していない（載せ替えで `scripts/` と `Makefile` の差分は無い）。
+- 結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。stub の合格を実物の合格に数えない。
+
 ### 限界・人の判定
 
 - 案はコードの読み取りによるもので、結線は試していない。`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。

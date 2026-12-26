@@ -360,6 +360,7 @@ name = "fandhe-auth-load-harness"
 version = "0.0.3"
 dependencies = [
  "fandhe-auth-it-harness",
+ "fandhe-auth-minimal-host",
  "fandhe-auth-rp-stub",
  "fandhe-auth-secret",
  "ring",

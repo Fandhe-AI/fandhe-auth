@@ -641,6 +641,24 @@ fn run_session_binds_exercised_components_to_conditions() {
     assert!(t.contains("note: stub results are not counted as real results\n"));
 }
 
+/// 記録のファイルの本文にも Host の範囲の注が出る。
+#[test]
+fn record_body_carries_scope_note_for_started_host() {
+    let calls = AtomicU64::new(0);
+    let host = conditions_of(&[(ConditionComponent::Host, false)]);
+    let evidence = run_in(
+        RunSession::new(file_at(0), 0, host).unwrap(),
+        &[ConditionComponent::Host],
+        &plan(),
+        &calls,
+    )
+    .unwrap();
+    let t = LoadRecord::new(&evidence, 0, vec![]).unwrap().to_string();
+    assert!(t.contains("condition_component: Host started real "));
+    assert!(t.contains("note: Host is the in-process test-only minimal host"));
+    assert!(t.contains("network and database are not included\n"));
+}
+
 /// 段階の実行の誤りは `Stage` で返し、記録の元を作らない（区間名が固定語彙の外なら最初の回の前に拒否）。
 #[test]
 fn run_session_stage_error_is_reported() {
