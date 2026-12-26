@@ -1,7 +1,7 @@
 //! OAuth 2.0 の接続の登録の検査（仮称 `validate_oauth_connection`。`PLG-42`）。
 //!
 //! 役割: 検査表（`method_check`）の OAuth 2.0 の登録の段の固有の行を順に確かめ、欠け・許されない値を拒否する。
-//! 共通の項目と、登録・有効化の口はここに無い。署名方式と issuer は要求しない（`PLG-42`）。
+//! 共通の項目は `connection_validate`、登録の口は `connection_registry` が持つ。署名方式と issuer は要求しない（`PLG-42`）。
 //! 契約: 検査を省く引数・設定・feature を置かない（`PLG-43`・`DPOL-30`）。検査の無い行は拒否する。
 //! client secret の値は受けない（`HOST-3`）。I/O・時刻・乱数・ログは持たない（`DPOL-1`）。
 //!
@@ -11,7 +11,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "no connection registration entry calls this yet (TASK-743, #5434); only tests call these"
+        reason = "no public registration entry exists yet (TASK-743); only tests call these"
     )
 )]
 

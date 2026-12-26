@@ -477,7 +477,7 @@ pub async fn run_with_stores<S: TokenStore + RefreshSeed, R: RecoveryCodeStore>(
         auth_codes(pool),
         invitations(pool),
         device_requests(pool),
-        recovery_codes(recovery),
+        recovery_codes(recovery, pool),
     );
     let stage = StageLabel::new(STAGE).expect("stage");
     let mut registry = ValueRegistry::new();

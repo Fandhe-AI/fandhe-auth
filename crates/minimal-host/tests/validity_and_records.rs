@@ -108,11 +108,11 @@ fn audb_49_recovery_code_changes_are_recorded_in_the_same_unit() {
     // 対象が 0 件の失効は記録を足さない。
     revoke().unwrap();
     assert_eq!(count(), records(0, 0));
-    run(store.reissue_recovery_codes(reissue(1, &[(1, &plain())]))).unwrap();
+    run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &plain())]))).unwrap();
     assert_eq!(count(), records(1, 1));
     for at in [P::AfterRevoke, P::AfterStore, P::BeforeCommit] {
         assert_eq!(
-            run(store.reissue_recovery_codes_interrupted(reissue(1, &[(2, &plain())]), at)),
+            run(store.reissue_recovery_codes_interrupted(reissue(&store, 1, &[(2, &plain())]), at)),
             Err(StoreError::Unknown),
             "{at:?}"
         );

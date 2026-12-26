@@ -2,15 +2,22 @@
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-12` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値だけを見る。行数の確認はここだけが持つ。
 
+mod common;
+
+use common::recovery_acting::delegate_session_store;
 use fandhe_auth_adapter_pg::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
+    install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    PresentedRecoveryCode, RecoveryCodeStore, Rejection, StoreError,
+    PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeStore, Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
-    recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed},
+    recovery_code::{
+        RecoveryCodeDelayedConsume, RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack,
+        RecoveryCodeSeed,
+    },
 };
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -132,6 +139,29 @@ impl RecoveryCodeSeed for Store {
     }
 }
 
+delegate_session_store!(Store, pool);
+
+const RECORD_COUNTS: &str = "SELECT count(*) FILTER (WHERE kind = 'issuance'), \
+    count(*) FILTER (WHERE kind = 'revocation') \
+    FROM recovery_code_change_records WHERE principal_id = $1";
+
+impl RecoveryCodeRecordReadBack for Store {
+    async fn recovery_code_record_counts(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<RecoveryCodeRecordCounts, StoreError> {
+        let (issuance, revocation): (i64, i64) = sqlx::query_as(RECORD_COUNTS)
+            .bind(principal.as_bytes())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(unknown)?;
+        Ok(RecoveryCodeRecordCounts {
+            issuance: usize::try_from(issuance).map_err(unknown)?,
+            revocation: usize::try_from(revocation).map_err(unknown)?,
+        })
+    }
+}
+
 async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
@@ -152,6 +182,7 @@ async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
         .await
         .expect("connect");
     install_recovery_code_schema(&pool).await.expect("schema");
+    install_session_schema(&pool).await.expect("schema");
     (running, pool)
 }
 
@@ -216,6 +247,15 @@ WHERE consumed = FALSE AND revoked = FALSE AND substring(code_id from 1 for 1) =
     .await
     .expect("unused count");
     assert_eq!(unused, 80);
+
+    // 書き込みの時の操作中のセッションの条件（SESS-38・AUDB-49）。
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool, false),
+        &contract::recovery_code::reissue_condition_cases(),
+    )
+    .await;
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
     pool.close().await;
     running.stop().expect("stops");

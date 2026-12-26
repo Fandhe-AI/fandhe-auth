@@ -73,7 +73,7 @@ fn plg42_no_signing_alg_is_allowed_while_the_candidates_are_undecided() {
 #[test]
 fn plg42_each_missing_or_empty_item_is_rejected_as_that_item() {
     for (item, set) in FIELDS {
-        for value in [None, Some(String::new())] {
+        for value in [None, Some(String::new()), Some(" \t".to_owned())] {
             let mut c = config();
             set(&mut c, value);
             assert_eq!(one(item, &c), rejected(item, Kind::Unset), "{item:?}");

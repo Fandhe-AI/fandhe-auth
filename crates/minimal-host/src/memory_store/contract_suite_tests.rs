@@ -21,7 +21,10 @@ use fandhe_auth_db_tests::contract::invitation::{
     ReinvitationSeed,
 };
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
-use fandhe_auth_db_tests::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
+use fandhe_auth_db_tests::contract::recovery_code::{
+    RecoveryCodeDelayedConsume, RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack,
+    RecoveryCodeSeed,
+};
 use fandhe_auth_db_tests::suite;
 
 use super::auth_code::ExchangeInjection;
@@ -78,6 +81,19 @@ impl AuthCodeRecordReadBack for MemoryStore {
 impl RecoveryCodeSeed for MemoryStore {
     async fn seed_recovery_code(&self, code: &PresentedRecoveryCode) -> Result<(), StoreError> {
         self.put_recovery_code(code)
+    }
+}
+
+impl RecoveryCodeRecordReadBack for MemoryStore {
+    async fn recovery_code_record_counts(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<RecoveryCodeRecordCounts, StoreError> {
+        let counts = self.count_recovery_records(principal).await?;
+        Ok(RecoveryCodeRecordCounts {
+            issuance: counts.issuance,
+            revocation: counts.revocation,
+        })
     }
 }
 
