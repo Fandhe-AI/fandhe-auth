@@ -128,48 +128,53 @@
 
 - この段で新しく結線した関数は 0 件。前提が名指す復旧コード・ユーザーコード・TOTP・メール／SMS のコード・確認コードの検証の入口は、core にまだ無い。関数の署名と本体は変えていない。
 - 調べた base は `3b944f6c`。`HOST-26` が引く行の ID で `crates/*/src` を grep し、提示された秘密を消費・比較する操作（下の (b)〜(d) の名前）の、試験以外の呼び出し元を grep した。`verify`・`check`・`consume` 等で始まる関数名の一覧にも目を通した。
-- 型の側からも確かめた。提示される値の型（`PresentedRecoveryCode`・`UserCode`・`LowEntropyHmac`・`DeliveredCode` など）を定義の外で使う箇所は、保存の契約とその実装・代替・契約テストで、照会や消費をする本体の検証の入口は見つからなかった。
+- 型の側からも確かめた。`PresentedRecoveryCode`・`PresentedReinvitation`・`AuthCodeValue`・`PresentedRefresh`・`UserCode`・`LowEntropyHmac`・`DeliveredCode` などを定義の外で使う箇所に、照会や消費をする本体の検証の入口は見つからなかった。`PresentedInvitation` は 完了の側の照合（(b)・(c)）も使う。
 - spec の本文は共有の checkout の `docs/spec`（HEAD `9d9f12c5`）を読んだ。この repo の pin は `70fde470` で、2 つの差は確かめていない。
 - 以下の区分はすべて Claude の読みで、決定ではない。`HOST-26` を満たしたとは読まない。
 
 ### 一覧
 
-(a) 結線済み: `check_invite_value`（`check_value_reason` の中で 1 回）と `redeem_invite_start`（`pub(crate)`。同じ 1 回を通る）。第 2 段の `decide_invite_start` は口を呼ばない（#7982）。
+(a) 結線済み: `check_invite_value`（`check_value_reason` の中で 1 回）と `redeem_invite_start`（`pub(crate)`。同じ 1 回を通る）。第 2 段の `decide_invite_start` は口を呼ばない（#7982）。引く行は `THRT-19`（招待の受け取り）と、`THRT-6` の招待の部分。
 
 (b) 実装があり、対象に入るかが未決（結線していない。公開の口か本番の経路につなぐ前に伺う）:
 
 | 関数（`pub(crate)`） | 入ると読む材料 | 入らないと読む材料 |
 | --- | --- | --- |
-| `verify_registration_finish`（`invitation/finish.rs`） | 招待の値を、再送の照合と結び付けの照合で確かめる | 開始の側で口を通る。完了でも呼ぶと 1 回の登録で 2 回数え、確定済みの再送（`LIFE-11`）も数える |
+| `verify_registration_finish` と `complete_registration`（`invitation/finish.rs`） | 前者は招待の値を再送の照合と結び付けの照合（`bind_registration`）で確かめ、後者は `redeem_invitation` で消費する（後者の呼び出し元は試験だけ） | 開始の側で口を通る。完了でも呼ぶと 1 回の登録で 2 回数え、確定済みの再送（`LIFE-11`）も数える |
 | `verify_api_key_recorded`（`api_key/audit.rs`。中で `verify_api_key` を呼ぶ） | 根拠が引く `AMTH-1` が方式に API Key／PAT を挙げ、検証の前に上限が掛かることを前提に引くとする | 前提の例に API Key は無く、`AMTH-15`〜`AMTH-24` の各行の全文に試行の制限の記述は見当たらない（`AMTH-19` の「上限」は期限の上限、`AMTH-18` が引く `THRT-25` は応答の同形）。口は成否を受けないので正しいキーも 1 試行になる。結線には `AttemptKind` の列挙子が要る |
 
 (c) 部品と、部品を使う別の入口:
 
-- `consume_login_state`・`consume_finish_state_id`・`consume_finish_state`・`consume_state_text`（`passkey_state`）は部品。`consume_finish_state` と `consume_state_text` は文字列の `state_id` を受け、今の呼び出し元は前者が試験だけ、後者が `consume_login_state` と試験。部品に口を足すと、入口（#1783・#1920）ができたときに 1 試行で 2 回呼ぶ。
-- `consume_finish_state_id` の今の呼び出し元（試験以外）は `verify_registration_finish`・`finish_passkey_add`（`passkey_add.rs`。`pub(crate)`）・`consume_finish_state` の 3 つ。後者は直近の認証を条件にした credential の追加で、(e)・(f) に挙げた行の全文を追加・登録の語で確かめ、追加の応答の検証を挙げるものは見当たらないので、対象外と読む。(b) の伺いに含める。
+- `consume_state`・`consume_login_state`・`consume_finish_state_id`・`consume_finish_state`・`consume_state_text`（`passkey_state`）は部品。`consume_finish_state` と `consume_state_text` は文字列の `state_id` を受け、今の呼び出し元は前者が試験だけ、後者が `consume_login_state` と試験。部品に口を足すと、入口（#1783・#1920）ができたときに 1 試行で 2 回呼ぶ。
+- `consume_finish_state_id` の今の呼び出し元（試験以外）は `verify_registration_finish`・`finish_passkey_add`（`passkey_add.rs`。`pub(crate)`）・`consume_finish_state` の 3 つ。`finish_passkey_add` は直近の認証を条件にした credential の追加で、(e)・(f) に挙げた行の全文を追加・登録の語で確かめ、追加の応答の検証を挙げるものは見当たらないので、対象外と読む。(b) の伺いに含める。
 - `UserCode::normalize`、`low_entropy_hmac`・`keyless_hash` の比較、`invitation/binding.rs` の照合、`verify_api_key` は部品。口は、これを使う入口が 1 回だけ呼ぶ。
+- `exchange_approval_once`（`approval_exchange.rs`。承認済みの要求の ID で 1 回だけ交換する）と `check_public_code_exchange`（`client_registry/public_exchange.rs`。public クライアントの交換を受け付けるかの判定で、コードの照合はしない）は、どちらも `pub(crate)` で、試験以外の呼び出し元は見つからない。トークンエンドポイント（`THRT-22`）の部品と読み、口は入口（(e)）が呼ぶ。
 
-(d) 保存の操作（公開の契約。本体の検証の関数ではないと読む）: `RecoveryCodeStore` の `consume_recovery_code`・`find_recovery_code_owner`、`RecoveryFlowStore::start_recovery`・`complete_recovery`、`InvitationStore::match_registration_attempt`、試験専用の `adapter-pg` の `consume_recovery_code_in`（`ApiKeyStore::lookup_api_key` は `pub(crate)` の trait）。公開の操作は口を通らずに呼べるので、#6479 の走査で数えるかを #6479 の計画で伺う。
+(d) 保存の操作（公開の契約。本体の検証の関数ではないと読む）: `RecoveryCodeStore` の `consume_recovery_code`・`find_recovery_code_owner`、`RecoveryFlowStore::start_recovery`・`complete_recovery`、`InvitationStore` の `redeem_invitation`・`redeem_reinvitation`（提示された招待・再招待の値を受け取って消費する）・`match_registration_attempt`、`AuthCodeStore::exchange_auth_code`、`TokenStore::rotate_refresh`、`DeviceRequestStore::exchange_device_request`（要求の ID で交換する）、`WebauthnStateStore::consume_webauthn_state`、試験専用の `adapter-pg` の `consume_recovery_code_in`（`ApiKeyStore::lookup_api_key` は `pub(crate)` の trait）。公開の操作は口を通らずに呼べるので、#6479 の走査で数えるかを #6479 の計画で伺う。セッションの値（`PresentedSession`）と保留した認可要求の鍵（`PendingAuthzKey`）を受け取る操作と、許可の ID を受け取る `EnrollmentStore::consume_first_passkey_grant` は、`HOST-26` が引く行の検証に当たらないと読み、挙げていない。
 
-(e) まだ実装が無い（残り）。下の検証に対応する `AttemptKind` の列挙子は `RecoveryCode`（既存）だけで、ほかは足す段で末尾に足す。
+(e) まだ実装が無い（残り）。下の検証のうち、対応する `AttemptKind` の列挙子があるのは復旧コード（`RecoveryCode`）で、再招待に `Invitation` を使うかは未決。ほかは足す段で末尾に足す。移管済みの ID は、上限の実行が組込み先で、当たる本体の検証を示すために引く。
 
 | 検証 | 引く行 | 入れる issue |
 | --- | --- | --- |
-| 復旧コードの検証・消費（`RecoveryCode`） | `THRT-1`・`THRT-2`・`IRUI-14` | #1740・#6340 |
+| 復旧コードの検証・消費（`RecoveryCode`） | `THRT-1`・`THRT-2`・`THRT-18`・`IRUI-14` | #1740・#6340 |
 | 復旧の確認コード | `LIFE-63` | #6340 |
-| ユーザーコードの照会 | `THRT-4`・`THRT-5`・`DGRT-16`・`DGRT-19` | #2910（保留中）。照会の入口を作る issue は未確認 |
+| ユーザーコードの照会 | `THRT-4`・`THRT-5`・`THRT-24`・`DGRT-16`・`DGRT-19` | #2910（保留中）。照会の入口を作る issue は未確認 |
 | TOTP | `THRT-31`・`AMTH-7` | #5614（保留中） |
 | メール・SMS のコード | `THRT-32`・`AMTH-10` | #5634。提出の照合の段は未確認 |
 | 招待の確認コード | `LIFE-16`・`IDLK-15` | #4139・#5550 |
-| ログイン | `THRT-3`・`THRT-13`・`CSRF-45` | #1782・#1783 |
-| 再認証 | `OPRV-30`・`THRT-17`（`THRT-13` も当たる） | #1920 |
-| クライアント認証 | `THRT-21` | #3556（保留中） |
+| ログイン | `THRT-3`・`THRT-12`・`THRT-13`・`CSRF-45` | #1782・#1783 |
+| 再認証 | `OPRV-30`・`THRT-15`・`THRT-17`（`THRT-13` も当たる） | #1920 |
+| クライアント認証 | `THRT-20`・`THRT-21` | #3556（保留中） |
+| トークンエンドポイントの提出（認可コード・refresh・デバイスコード） | `THRT-22` | #3579・#3233。refresh の入口を作る issue は未確認 |
+| 再招待の値の受け取り | `THRT-19`（再招待に当たるかは未確認。`rate-limit.md` に再招待の語は無い） | #2307・#2308 |
 
 (f) 検証の関数を持たないと読んだ行:
 
 - 計数・単位・値・記録・送信元の上限: `THRT-9`・`THRT-26`・`THRT-30`・`AUDB-27`・`CSRF-18`・`CSRF-43`・`CSRF-52`・`AAUD-39`・`OPRV-24`・`LIB-1`
 - 上限に達した後の判定と表示: `LGUI-12`
-- 移管済み（実行は組込み先）: `THRT-6`・`THRT-7`・`THRT-8`・`THRT-10`・`THRT-11`・`THRT-12`・`THRT-14`・`THRT-15`・`THRT-18`・`THRT-19`・`THRT-20`・`THRT-22`・`THRT-23`・`THRT-24`
+- 移管済み（実行は組込み先）の行のうち、計数・待ち時間・通知の規則と、発行の要求の上限（検証ではないと読む）: `THRT-7`・`THRT-8`・`THRT-10`・`THRT-11`・`THRT-14`・`THRT-23`
+
+移管は上限の実行の置き場の話で、本体の検証の関数が無いことは意味しない。検証に当たる移管済みの行は (a)・(e) に挙げた（`THRT-12`・`THRT-15`・`THRT-18`・`THRT-19`・`THRT-20`・`THRT-22`・`THRT-24`。`THRT-6` は複数の入口にまたがる）。
 
 ### 検証の関数を足す段への引き継ぎ
 
@@ -196,7 +201,7 @@
 
 ### 利用者への伺い（答えはまだ無い）
 
-1. `verify_registration_finish` は `HOST-26` の対象か。Claude の案は、開始の側で 1 回通るので対象外とし、公開の口につなぐ前に決める（`finish_passkey_add` を対象外と読んだことも併せて）。
+1. `verify_registration_finish`（と `complete_registration`）は `HOST-26` の対象か。Claude の案は、開始の側で 1 回通るので対象外とし、公開の口につなぐ前に決める（`finish_passkey_add` を対象外と読んだことも併せて）。
 2. `verify_api_key_recorded` は対象か。対象なら `AttemptKind` に列挙子を足す別の段が要る。
 3. 応答の形は案 A でよいか。よければ義務の文を doc に足す段を作る。
 4. (d) の保存の操作を #6479 の走査で数えるか（#6479 の計画のとき）。
