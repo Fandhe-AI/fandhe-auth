@@ -9,6 +9,14 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` に、本人が自分の認証セッション 1 件を失効させる契約の形を追加した（`TASK-231` 5/8・`SESS-29`・`LIB-9`）。型 `db_contract::SessionHandle`・`db_contract::OwnSessionRevocation`・`db_contract::OwnSessionRevoked`、`SessionRecord::with_handle`・`handle`、`RevocationStore::revoke_own_session_with_notice`。名前は仮称で人の確認待ち。
+  trait の新しい操作は既定の実装が未対応の誤りを返す。上書きしない保存先では個別失効が成立しない。
+  破壊的とする理由は、既存の `insert_session`・`rotate_session_with_notice` の実装はコンパイルが通っても契約を満たさなくなり、行の定義に列 `handle` が増えるため。
+  移行: 行に `handle` の列を足して `SessionRecord::handle` の値を保存し、一意にする。重複は `AlreadyRegistered` で拒否し、値の入れ替えでは変えない。個別失効を使うなら `revoke_own_session_with_notice` を上書きする。
+  上書きする実装は、`current` が同じ本人の未失効・期限内・通常のスコープの行であることを失効と同じ原子的な操作の中で確かめ、満たさなければ何も書かず一様に拒否する。保存の形は、識別子を秘密値に含めるかが未決のため定めていない。
+  PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は、`auth_sessions` に列 `handle_sha256`（識別子の SHA-256。NULL 可・一意）を足し、個別失効を実装した。表の定義は初期化の SQL だけで、列の無い既存の表には足さない。
+- **破壊的変更**: `fandhe-auth-db-tests` に表 `contract::session::own_session_revocation_cases`（6 件）を追加した（`TASK-231` 5/8・`SESS-29`・`LIB-12`）。識別子で指した失効、識別子の重複の拒否（値の回転で作る行を含む）、他の本人・未知・失効済みの一様の拒否、操作中のセッションの条件、値の入れ替えの前の操作中の扱いを確かめる。通知と記録の件数は見ない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。
+  移行: この表を流す実装は、識別子を保存し、`revoke_own_session_with_notice`・`rotate_session_with_notice`・`renew_session_value`・`revoke_session`・`assign_session_scope` を実装する必要がある（未対応の操作があるケースは不合格になる）。表を流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::credential::deleted_login::deleted_login_cases` を追加した（`TASK-234` 5/6・`SESS-34`・`PKEY-26`・`LIB-12`）。認証手段を失効させた後、その credential が `list_credentials` で引けず、残した credential と他の本人の credential は引けることを確かめる。応答の検証・finish の判定は見ない。
   既存の型と関数の署名は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この表を流さなければ変更は不要。流す実装は、失効の直後から一覧に返さないことが要る（契約の doc に既にある義務）。

@@ -2,6 +2,7 @@
 //!
 //! 見るもの: 各入口の本体で関門の呼び出しが書き込みより前にあり結果を `?` で返すこと、書き込みの呼び出しが
 //! 入口と既存の定義の外に無いこと、関門と入口に feature・環境変数の分岐と `bool` の切り替えが無いこと。
+//! あわせて、セッションの再認証の時刻を進める関数の出現を固定する（`TASK-236` 7/8）。
 //! 発見的な走査で（別名・マクロ経由・別の module を挟む呼び出しは見えない）、人のレビュー（`TASK-83`）の代わりにならない。
 //! 正当な呼び出し箇所を足すときは期待の表を意図して更新する。許可を外す引数・環境変数は置かない。
 
@@ -58,7 +59,7 @@ const ENTRIES: [Entry; 6] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 11] = [
+const SITES: [(&str, &str, usize); 17] = [
     // passkey の追加の state の発行と消費は、`issue_state` などが共用なので種類の値で数える。
     ("StateBinding::AddPasskey", "passkey_add.rs", 1),
     ("StateBinding::AddPasskey", "passkey_state/payload.rs", 2),
@@ -75,6 +76,18 @@ const SITES: [(&str, &str, usize); 11] = [
     ("revoke_credential_with_notice", "passkey_delete.rs", 1),
     ("AdminOperation::Invite", "host_authorizer/audit.rs", 1),
     ("AdminOperation::Invite", "invitation_issue.rs", 1),
+    // HAPR-1・HAPR-3: 再認証の時刻を進める入口。呼び出しは UV を伴う検証の後にだけ足す。
+    ("record_passkey_reauthentication", "session_value.rs", 1),
+    ("reauthenticate_session", "session_value.rs", 1),
+    // 上の 2 つの入口が使う保存の契約（宣言と呼び出し）。
+    (
+        "record_session_reauthentication",
+        "db_contract/session.rs",
+        1,
+    ),
+    ("record_session_reauthentication", "session_value.rs", 1),
+    ("renew_session_value", "db_contract/session.rs", 1),
+    ("renew_session_value", "session_value.rs", 1),
 ];
 
 const GATED_FILES: [&str; 6] = [
@@ -292,6 +305,18 @@ fn the_scan_detects_broken_copies() {
     let src = load("contact_change.rs");
     let extra = format!("{src}\nfn f() {{ g(ContactChange {{}}) }}");
     assert!(constructions(&extra) == 2);
+    // 時刻を進める呼び出しを、入口のファイルの写しへ足すと数に出る。
+    let src = load("contact_change.rs");
+    for word in [
+        "record_passkey_reauthentication",
+        "reauthenticate_session",
+        "record_session_reauthentication",
+        "renew_session_value",
+    ] {
+        assert!(count(&src, word) == 0, "{word}");
+        let added = format!("{src}\nfn f() {{ {word}(); }}");
+        assert!(count(&added, word) == 1, "{word}");
+    }
     let entry = &ENTRIES[0];
     let ignored = format!(
         "async fn {}<S>()\n{{\n    let _ = require_fresh(s).await;\n    issue_state(x);\n}}",
