@@ -498,8 +498,8 @@ where
     report.longest_resend_delay = report
         .longest_resend_delay
         .max(delay.unwrap_or(Duration::ZERO));
-    if delay.is_none_or(|delay| delay > HEALTHY_DELAY_LIMIT) {
-        report.fail(StalledPeerViolation::ResendDelayed);
+    if let Some(violation) = judge_resend_delay(delay) {
+        report.fail(violation);
     }
     let end = window_end(&attempts[first..], deadline);
     check_heartbeats(&heartbeat, &attempts, begin, end, report);
@@ -577,8 +577,8 @@ fn check_heartbeats<F>(
     }
     let gap = longest_gap(begin, &peer.arrivals(), end);
     report.longest_heartbeat_interval = report.longest_heartbeat_interval.max(gap);
-    if gap > HEARTBEAT_INTERVAL + HEARTBEAT_TOLERANCE {
-        report.fail(StalledPeerViolation::HeartbeatIntervalExceeded);
+    if let Some(violation) = judge_heartbeat_gap(gap) {
+        report.fail(violation);
     }
 }
 
@@ -613,6 +613,18 @@ fn longest_resend_delay(planned: &[Instant], arrived: &[Instant]) -> Option<Dura
     })
 }
 
+fn judge_heartbeat_gap(gap: Duration) -> Option<StalledPeerViolation> {
+    (gap > HEARTBEAT_INTERVAL + HEARTBEAT_TOLERANCE)
+        .then_some(StalledPeerViolation::HeartbeatIntervalExceeded)
+}
+
+/// `None` は予定と到着の件数が揃わない形で、違反にする。
+fn judge_resend_delay(delay: Option<Duration>) -> Option<StalledPeerViolation> {
+    delay
+        .is_none_or(|delay| delay > HEALTHY_DELAY_LIMIT)
+        .then_some(StalledPeerViolation::ResendDelayed)
+}
+
 /// 応答しない宛先への送出の判定。`None` は期限までに解決しない形。
 fn judge_stalled(resolved: Option<Resolved>) -> Option<StalledPeerViolation> {
     let Some(resolved) = resolved else {
@@ -644,8 +656,8 @@ fn judge_healthy(resolved: Option<Resolved>) -> Option<StalledPeerViolation> {
 #[cfg(test)]
 mod tests {
     use super::StalledPeerViolation::{
-        CutOffEarly, CutOffLate, HealthyDelayed, HealthyFailed, NotResolved,
-        SucceededInsteadOfTimeout, WrongErrorKind,
+        CutOffEarly, CutOffLate, HealthyDelayed, HealthyFailed, HeartbeatIntervalExceeded,
+        NotResolved, ResendDelayed, SucceededInsteadOfTimeout, WrongErrorKind,
     };
     use super::*;
 
@@ -738,6 +750,19 @@ mod tests {
                 expected.map(Duration::from_millis)
             );
         }
+    }
+
+    #[test]
+    fn the_heartbeat_gap_and_the_resend_delay_are_judged_at_the_limits() {
+        let millis = Duration::from_millis;
+        assert_eq!(judge_heartbeat_gap(millis(1250)), None);
+        assert_eq!(
+            judge_heartbeat_gap(millis(1251)),
+            Some(HeartbeatIntervalExceeded)
+        );
+        assert_eq!(judge_resend_delay(Some(millis(1000))), None);
+        assert_eq!(judge_resend_delay(Some(millis(1001))), Some(ResendDelayed));
+        assert_eq!(judge_resend_delay(None), Some(ResendDelayed));
     }
 
     #[test]

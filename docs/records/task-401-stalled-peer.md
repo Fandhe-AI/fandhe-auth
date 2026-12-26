@@ -145,7 +145,7 @@ CI での時間と揺れは確かめていない。
 
 ### 実行した確認
 
-`main`（`624dba5f`）から切った作業ツリー（未コミット）で実行した。推定工数は直さない。
+`main`（`624dba5f`）から切った作業ツリーで実行した。着手は 15:13、検証の完了は 16:16（UTC。実績は約 1 時間）。推定工数は直さない。
 
 - `cargo test --locked -p fandhe-auth-minimal-host`（終了コード 0。通過 326・失敗 0・ignored 5）
 - `cargo test --workspace --locked --exclude fandhe-auth-minimal-host`（終了コード 0。通過 6,619・失敗 0・ignored 328）
@@ -155,6 +155,7 @@ CI での時間と揺れは確かめていない。
   - 間隔の判定から両端（開始と終わり）を外すと、生存確認を送らない変異の試験と、間隔の単体試験が落ちる。待たせる変異は、遅れた到着を終わりに丸めるので落ちない
 
 - `make check`・`make secret-scan`・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`（終了コード 0。この記録と CHANGELOG を書く前の状態で実行）
+- その後、間隔と遅れの判定を関数に分けて境界の単体試験を足した。最終の形で確かめたのは、`--lib stalled`（6 件）、`--test outbound_stalled_contract`（14 件）、`make lint`（どれも終了コード 0）。上の全体の件数と `make check` ほかは、この変更の前の値
 
 ### セキュリティの見直し
 
