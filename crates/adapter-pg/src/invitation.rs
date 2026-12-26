@@ -1,15 +1,16 @@
 //! `InvitationStore` の PostgreSQL 実装（AUDB-14）。試験専用で、本番の DB 実装ではない。
 //!
 //! 招待の消費・本人の作成・最初の credential の登録・連絡先・role・冪等の記録・記録を 1 トランザクションで書く（AUDB-53）。
-//! 招待の値は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
+//! 発行は操作中のセッションの条件・招待の行・記録を 1 文で書く（SESS-38）。招待の値は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
 //! AUDB-14 の確定の範囲を広げない（ACPT-7）。失敗の注入・同時消費の契約テストは `tests/invitation_contract_pg.rs`、変異 M6-1 は同ファイルと db-tests の `tests/mutation/invitation_m6_1.rs`（TASK-592 4/4）。
 
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PresentedReinvitation, PrincipalId, PrincipalRole, Recorded, RegistrationAttempt,
-    RegistrationReplay, ReinvitationRedemption, Rejection, SecretString, StoreError,
+    ChangeKind, Contact, InvitationIssuance, InvitationRedemption, InvitationStore,
+    PresentedInvitation, PresentedReinvitation, PrincipalId, PrincipalRole, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, SecretString,
+    StoreError,
 };
 use sqlx::PgPool;
 
@@ -18,6 +19,7 @@ use crate::principal::{self, CONTACT_PK, CONTACT_UNIQUE, ROLE_PK};
 
 const PRINCIPAL_CONSTRAINT: &str = "principals_principal_id_key";
 const ATTEMPT_CONSTRAINT: &str = "registration_attempts_state_id_key";
+const INVITATION_CONSTRAINT: &str = "invitations_secret_sha256_key";
 
 /// 再招待。本人は行に結び付き、呼び出し側は選べない（LIFE-5）。平文・可逆な形の列は持たない（SECR-4）。
 /// `revoked` を書く契約の操作はこの段に無く（TASK-263・TASK-264）、消費の条件に入れるためだけに置く。
@@ -86,6 +88,18 @@ pub(crate) const CHANGE_RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS chang
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation', 'link', 'unlink', \
     'principal_creation', 'first_passkey_grant_issuance', 'first_passkey_grant_consumption')))";
 
+/// 条件・招待の挿入・記録を 1 文で書く。先に読まない（AUDB-2）。`FOR SHARE` で並行する失効・値の入れ替えと直列化し、
+/// 待った後の最新の行で条件を見直す。条件が不成立なら 0 行で、値の重複は見ない。
+const ISSUE: &str = "WITH acting AS (\
+    SELECT s.row_id FROM auth_sessions s \
+    JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 AND s.revoked_at_ms IS NULL \
+    AND $3 < s.expires_at_ms AND s.scope = 'standard' FOR SHARE OF s), \
+    ins AS (INSERT INTO invitations (secret_sha256, expires_at_ms, contact) \
+    SELECT $4, $5, $6 FROM acting RETURNING 1) \
+    INSERT INTO change_records (principal_id, kind) \
+    SELECT $2, k FROM ins CROSS JOIN unnest($7::text[]) AS k";
+
 const SEED: &str = "INSERT INTO invitations (secret_sha256, expires_at_ms) VALUES ($1, $2)";
 const SEED_WITH_CONTACT: &str =
     "INSERT INTO invitations (secret_sha256, expires_at_ms, contact) VALUES ($1, $2, $3)";
@@ -112,6 +126,7 @@ const INSERT_ATTEMPT: &str = "INSERT INTO registration_attempts \
     VALUES ($1, $2, $3, $4, $5, $6)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
+/// 発行には [`crate::install_session_schema`] の表も要る。
 /// `credentials` は AUDB-8 の一意を同じ制約で守るため、credential 登録と同じ定義を使う。
 pub async fn install_invitation_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     for ddl in [
@@ -301,8 +316,9 @@ fn reinvitation_rejection(row: Option<(bool, bool, i64, bool)>, now_ms: i64) -> 
     }
 }
 
-/// 冪等の記録の書き込みの行数（書いた記録の件数）から契約の結果へ。0 行は本人が居ない。
-fn attempt_from_rows(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
+/// 条件つきの書き込みの行数（書いた記録の件数）から契約の結果へ。0 行は条件の不成立（冪等の記録では本人が居ない、
+/// 発行では操作中のセッションの条件）。
+fn rows_from_conditional_write(rows: u64, kinds_len: usize) -> Result<(), StoreError> {
     if kinds_len == 0 {
         Err(StoreError::Unknown)
     } else if rows == 0 {
@@ -357,6 +373,7 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
                 | CONTACT_PK
                 | CONTACT_UNIQUE
                 | ROLE_PK
+                | INVITATION_CONSTRAINT
                 | credential::UNIQUE_CONSTRAINT,
             ),
         ) => StoreError::Rejected(Rejection::AlreadyRegistered),
@@ -374,6 +391,43 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
 }
 
 impl InvitationStore for PgInvitationStore {
+    fn issue_invitation(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = issuance.into_parts();
+        let acting = change.acting_session();
+        let session = crate::session::session_id_sha256(acting.session());
+        let principal = acting.principal().as_bytes().to_vec();
+        let at_ms = acting.at_ms();
+        let invitation = secret_sha256(change.invitation());
+        let contact = change.contact().as_str().to_owned();
+        let expires_at_ms = change.expires_at_ms();
+        let kinds: Option<Vec<String>> = records
+            .iter()
+            .map(|r| kind_name(r.kind()).map(str::to_owned))
+            .collect();
+        async move {
+            // HOST-11・HOST-12: 未知の種別と `Issuance` の無い記録（0 件を含む）は DB に触れず失敗にする。
+            let kinds = kinds
+                .filter(|k| k.iter().any(|name| name == "issuance"))
+                .ok_or(StoreError::Unknown)?;
+            let n = kinds.len();
+            sqlx::query(ISSUE)
+                .bind(session)
+                .bind(principal)
+                .bind(at_ms)
+                .bind(invitation)
+                .bind(expires_at_ms)
+                .bind(contact)
+                .bind(kinds)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))
+                .and_then(|r| rows_from_conditional_write(r.rows_affected(), n))
+        }
+    }
     fn record_registration_attempt(
         &self,
         attempt: Recorded<RegistrationAttempt>,
@@ -408,7 +462,7 @@ impl InvitationStore for PgInvitationStore {
                 .execute(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))
-                .and_then(|r| attempt_from_rows(r.rows_affected(), n))
+                .and_then(|r| rows_from_conditional_write(r.rows_affected(), n))
         }
     }
     fn match_registration_attempt(
@@ -697,6 +751,34 @@ mod tests {
     }
 
     #[test]
+    fn issue_is_one_statement_with_every_condition_and_no_plaintext_column() {
+        for part in [
+            "s.session_id_sha256 = $1",
+            "p.principal_id = $2",
+            "s.revoked_at_ms IS NULL",
+            "$3 < s.expires_at_ms",
+            "s.scope = 'standard'",
+            "FOR SHARE OF s",
+            "FROM acting",
+            "INSERT INTO change_records",
+            "(secret_sha256, expires_at_ms, contact)",
+        ] {
+            assert!(ISSUE.contains(part), "{part}");
+        }
+        assert!(!ISSUE.contains("ON CONFLICT"));
+        assert!(!ISSUE.contains(';'));
+    }
+
+    #[test]
+    fn duplicate_invitation_value_is_already_registered() {
+        assert_eq!(
+            classify(Some("23505"), Some(INVITATION_CONSTRAINT)),
+            StoreError::Rejected(Rejection::AlreadyRegistered)
+        );
+        assert!(INVITATIONS_SCHEMA.contains(INVITATION_CONSTRAINT));
+    }
+
+    #[test]
     fn consume_returns_contact_and_never_inserts() {
         assert!(CONSUME.contains("RETURNING contact"));
         assert!(CONSUME.contains("contact IS NOT NULL"));
@@ -755,13 +837,13 @@ mod tests {
 
     #[test]
     fn attempt_rows_mapping() {
-        assert_eq!(attempt_from_rows(1, 1), Ok(()));
+        assert_eq!(rows_from_conditional_write(1, 1), Ok(()));
         assert_eq!(
-            attempt_from_rows(0, 1),
+            rows_from_conditional_write(0, 1),
             Err(StoreError::Rejected(Rejection::AlreadyConsumed))
         );
-        assert_eq!(attempt_from_rows(1, 2), Err(StoreError::Unknown));
-        assert_eq!(attempt_from_rows(0, 0), Err(StoreError::Unknown));
+        assert_eq!(rows_from_conditional_write(1, 2), Err(StoreError::Unknown));
+        assert_eq!(rows_from_conditional_write(0, 0), Err(StoreError::Unknown));
         assert_eq!(
             classify(Some("23505"), Some(ATTEMPT_CONSTRAINT)),
             StoreError::Rejected(Rejection::AlreadyRegistered)
