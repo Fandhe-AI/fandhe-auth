@@ -20,7 +20,9 @@ use crate::frame::{block_on, join_all, yield_once};
 use crate::provider::{Exchange, FakeProvider, RefreshId};
 use crate::shared::{MemGuard, MemLock, MockError};
 
+mod instances;
 mod sharing;
+mod store_contract;
 
 const KEY: u32 = 1;
 /// 合成のアクセストークンは、新しい refresh の番号にこれを足した数にする。
@@ -193,6 +195,10 @@ enum Answer<'a> {
     LostResponse(&'a FakeProvider),
     /// Provider で回転した後、応答を返す前に共有の記録へ別の書き手が割り込む。
     Interfere(&'a FakeProvider, &'a MemLock, fn(&MemLock)),
+    /// Provider に届いたが消費されず、口が `NotConsumed` を返す。
+    StoppedBeforeConsumption(&'a FakeProvider),
+    /// 陰性対照: Provider は回転したのに、口が `NotConsumed` を返す。
+    MisreportConsumed(&'a FakeProvider),
 }
 
 #[derive(Clone)]
@@ -224,6 +230,16 @@ impl RefreshRequestPort for Port<'_> {
                 Answer::LostResponse(p) => {
                     exchange(p, presented).await?;
                     Err(RefreshRequestFailed::Unavailable)
+                }
+                Answer::StoppedBeforeConsumption(p) => {
+                    p.fail_next_exchange();
+                    let failed = exchange(p, presented).await;
+                    assert!(failed.is_err());
+                    Err(RefreshRequestFailed::NotConsumed)
+                }
+                Answer::MisreportConsumed(p) => {
+                    exchange(p, presented).await?;
+                    Err(RefreshRequestFailed::NotConsumed)
                 }
                 Answer::Never => std::future::pending().await,
                 Answer::Derive => {

@@ -1,7 +1,7 @@
 //! 共有の記録の模擬（試験専用。TASK-597 3/6。OCL-56・AUDB-20）。
 //! 排他・世代・今の refresh を 1 つの記録に持つ。値は連番の数値で、トークンは作らない。
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -26,7 +26,7 @@ struct Slot {
 }
 
 struct State {
-    slots: HashMap<u32, Slot>,
+    slots: BTreeMap<u32, Slot>,
     next_waiter: u64,
     held_now: usize,
     max_held: usize,
@@ -62,6 +62,17 @@ impl Inner {
     }
 }
 
+/// 1 つの key の記録の欄。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Peek {
+    pub present: bool,
+    pub generation: u64,
+    pub refresh: RefreshId,
+    pub mark: Option<u64>,
+    /// 印の番号の数え上げ。
+    pub marks: u64,
+}
+
 /// インスタンス間で共有する記録。`clone` した全員が同じ記録を見る。
 #[derive(Clone)]
 pub struct MemLock(Arc<Inner>);
@@ -73,7 +84,7 @@ impl MemLock {
             exclusive,
             bump_generation,
             state: Mutex::new(State {
-                slots: HashMap::new(),
+                slots: BTreeMap::new(),
                 next_waiter: 0,
                 held_now: 0,
                 max_held: 0,
@@ -146,6 +157,56 @@ impl MemLock {
         if slot.generation == observed && slot.mark == Some(mark) {
             slot.mark = None;
         }
+    }
+
+    // 以下の 4 つは、契約を破って操作を割る模擬のためのもの。
+    pub fn mark_count(&self, key: u32) -> u64 {
+        let mut s = self.0.st();
+        self.0.slot(&mut s, key).marks
+    }
+
+    /// 確認せずに、指定の番号の印を置く。
+    pub fn put_mark(&self, key: u32, number: u64) {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        slot.marks = slot.marks.max(number);
+        slot.mark = Some(SendMark::new(number));
+    }
+
+    /// 世代を進めずに refresh を書き換える。
+    pub fn set_refresh(&self, key: u32, next: RefreshId) {
+        let mut s = self.0.st();
+        self.0.slot(&mut s, key).refresh = next;
+    }
+
+    /// refresh を書かずに、世代を進めて印を消す。
+    pub fn advance(&self, key: u32) {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        slot.generation += 1;
+        slot.mark = None;
+    }
+
+    pub fn peek(&self, key: u32) -> Peek {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        Peek {
+            present: !slot.removed,
+            generation: slot.generation,
+            refresh: slot.refresh,
+            mark: slot.mark.map(SendMark::number),
+            marks: slot.marks,
+        }
+    }
+
+    pub fn poke(&self, key: u32, next: Peek) {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        slot.removed = !next.present;
+        slot.generation = next.generation;
+        slot.refresh = next.refresh;
+        slot.mark = next.mark.map(SendMark::new);
+        slot.marks = next.marks;
     }
 
     pub fn is_marked(&self, key: u32) -> bool {
