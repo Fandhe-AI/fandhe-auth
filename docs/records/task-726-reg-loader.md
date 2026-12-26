@@ -31,6 +31,8 @@
 | B | `ValidConfig` のメソッド | 型の縛りは同じ。`auth_config` から `client_registry` への依存ができ、別 crate へ移すときに壊れる |
 | C | `AuthConfig` が登録を持ち、`validate` の中で検査する | 起動時の検査が 1 か所になる。`AuthConfig` の形と意味が変わる破壊的変更で、Provider を使わない組込み先にも掛かる |
 
+spec の行が名指す仮称との対応（Claude の読み）: `OCL-7`・`OCL-9`・`OCL-10` の分担は拒否する入口を `AuthConfig::validate`、`SESS-25` は `SessionPolicy::validate`（どちらも仮称。後者に当たる型はコードに無い）としている。`OCL` の行の名指しに近いのは案 C。案 A では、起動時に `validate` と登録の入口の両方を呼び、どちらかの拒否で受付を始めないことを合わせて、行の期待の拒否と読むことになる。この読みでよいかは人が決める。
+
 案 A の呼び方の例（文書の例で、コードには足していない）。
 
 ```text
@@ -56,6 +58,8 @@ let registrations = load_registrations(&config, limits, entries)?;
 - 内側の型（`LoadFailure`・`UnknownItem`・`RegistrationRejected`・`CombinationRejected`・`ClientSecretFormRejected`・`BackchannelLogoutRejected`・`LifetimeLimitRejected`・`LifetimeLimitReason`）は公開せず、5 章の形に要約する。
 - 項目名の一覧（`CLIENT_REGISTRATION_ITEM_NAMES`。18 項目）は、公開の入口ができた時点で事実上の契約になる。必須の項目を後で足すと破壊的変更になる。定数として公開するか、文書だけにするかは伺う。
 
+公開パスの案（仮称）: `lib.rs` の `mod client_registry` を `pub mod client_registry` にし、入口の関数と上の表の型を `fandhe_auth_core::client_registry` の直下に置く。別名の module と crate 直下の再公開は足さない。下位の module と他の項目は、非公開か `pub(crate)` のままにする。公開済みの `SigningAlg` は今の `signing_alg` のまま。
+
 ## 4. 引数
 
 - `ProviderProfile` は公開の引数にしない案。入口の中で `Production` に固定し、開発の区分は #3570 が `ValidConfig` から導く。組込み先が `Development` を直接選べる口は作らない（`DPOL-30`〜`DPOL-32`・`OPRV-73`）。
@@ -67,6 +71,20 @@ let registrations = load_registrations(&config, limits, entries)?;
 - `RegistrationLoadError` の公開の読み出しは `index() -> Option<usize>`・`item() -> Option<&'static str>`・`kind() -> RegistrationLoadErrorKind` と、`Display`・`Error`。
 - 設定の側の失敗は `index` を `None` にする。
 - 入力の値・一覧に無い項目の名前・秘密値は、今と同じく持たない（`SECR-11`・`SECR-23`）。
+
+`RegistrationLoadErrorKind` の列挙子の案（仮称）と、今の `LoadFailure` からの要約:
+
+| 列挙子 | 要約するもの | `index()` | `item()` |
+| --- | --- | --- | --- |
+| `MissingItem` | `MissingItem` | `Some` | `Some`（その項目名） |
+| `InvalidItem` | `InvalidItem`（登録の項目） | `Some` | `Some`（その項目名） |
+| `RepeatedItem` | `RepeatedItem` | `Some` | `Some`（その項目名） |
+| `UnknownItem` | `UnknownItem` | `Some` | `None`（項目の位置は `Display` の文にだけ出す） |
+| `RepeatedClientId` | `RepeatedClientId` | `Some` | `Some("client_id")` |
+| `RejectedValue` | `RejectedItem`・`RejectedClientSecretForm`・`RejectedBackchannelLogoutUri` | `Some` | `Some`（その項目名） |
+| `RejectedCombination` | `RejectedCombination` | `Some` | `Some`（その項目名） |
+| `ExceedsLifetimeLimit` | `RejectedLifetime`（`SESS-25` を含む） | `Some` | `Some`（その項目名） |
+| `InvalidConfig` | 設定の側の失敗（今は `index: 0` の `InvalidItem`） | `None` | `Some("session_absolute_lifetime")` |
 
 ## 6. 検査を飛ばせる口
 
