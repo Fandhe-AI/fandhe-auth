@@ -66,7 +66,7 @@ fn ocl55_every_rejection_has_a_distinct_label() {
         );
         assert!(labels.insert(label), "duplicated: {rejected:?}");
     }
-    assert_eq!(labels.len(), 30);
+    assert_eq!(labels.len(), 31);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn ocl55_id_token_labels_follow_the_verifier_spelling() {
             "{reason:?}"
         );
     }
-    assert_eq!(ALL_REJECTIONS.len(), 14);
+    assert_eq!(ALL_REJECTIONS.len(), 15);
 }
 
 #[test]

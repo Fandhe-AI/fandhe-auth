@@ -6,6 +6,7 @@ use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use super::super::provider_metadata::{
     MetadataFetchFailed, ProviderMetadata, ProviderMetadataSource,
@@ -22,8 +23,8 @@ mod normal_callbacks;
 mod rejection_labels;
 mod state_reuse;
 use crate::thin_verifier::{
-    AllowedAlg, ClaimSet, DecodedJws, ExpectedAudience, JwkEntry, SignatureRejected,
-    ThinJwsVerifyPort, TokenKind, VerifierPolicy, check_claims, check_header, select_key,
+    AllowedAlg, ClaimSet, DecodedJws, ExpectedAudience, IatFutureTolerance, JwkEntry, PolicyKind,
+    SignatureRejected, ThinJwsVerifyPort, VerifierPolicy, check_claims, check_header, select_key,
     verify_signature,
 };
 
@@ -273,7 +274,7 @@ impl Verifier {
         let policy = VerifierPolicy::new(
             issuer.clone(),
             ExpectedAudience::new(client_id).unwrap(),
-            TokenKind::Id,
+            PolicyKind::Id(IatFutureTolerance::new(Duration::from_secs(5)).unwrap()),
             vec![AllowedAlg::Es256],
             64,
         )

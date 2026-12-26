@@ -69,7 +69,7 @@ fn rejection_names_are_distinct_snake_case_and_match_display() {
     }
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 14);
+    assert_eq!(names.len(), 15);
 }
 
 #[test]

@@ -75,6 +75,20 @@ fn verifier_rejections_keep_their_reason() {
     }
 }
 
+// CLM-20: 未来の `iat` は、区別できる理由でコールバックを失敗にする。
+#[test]
+fn a_future_iat_fails_the_callback_with_its_own_label() {
+    let (got, _) = run(AllowedAlg::Es256, |s| {
+        s.segments.set("iat", Some(Val::Int(i64::MAX)));
+    });
+    let rejected = got.unwrap_err();
+    assert_eq!(
+        rejected,
+        CallbackRejected::IdToken(Rejection::IssuedInFuture)
+    );
+    assert_eq!(rejected.record_label(), "id_token:issued_in_future");
+}
+
 // OCL-47: 検証を通っても `nonce` が合わなければ拒む。
 #[test]
 fn nonce_is_checked_after_verification() {
