@@ -16,7 +16,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::cert::TestCa;
 use super::peer::{Behavior, OK_RESPONSE, Peer};
-use super::wire::{self, MAX_BODY, MAX_HEAD, MAX_HEADERS, MAX_REQUEST};
+use super::wire::{self, MAX_BODY, MAX_HEAD, MAX_HEADERS, MAX_REQUEST, Persistence};
 use super::{OutboundClientError, OutboundSettings, TestOutboundClient};
 
 const HOST: &str = "peer.test";
@@ -100,7 +100,7 @@ fn encoded_message_matches_the_expected_bytes() {
         ),
     ];
     for (request, expected) in cases {
-        let encoded = wire::encode(&request).expect("encode");
+        let encoded = wire::encode(&request, Persistence::Close).expect("encode");
         assert_eq!(encoded.host, "peer.test");
         let port = if request.url().contains(":8443") {
             8443
@@ -110,6 +110,43 @@ fn encoded_message_matches_the_expected_bytes() {
         assert_eq!(encoded.port, port);
         assert_eq!(encoded.message.expose(), expected);
     }
+}
+
+/// IPv6 リテラルは、接続先の値は角かっこを外し、`Host` には付けたまま書く。
+#[test]
+fn an_ipv6_literal_keeps_brackets_only_in_the_host_header() {
+    let request = OutboundRequest::new(OutboundMethod::Get, "https://[2a00:1::1]:8443/p");
+    let encoded = wire::encode(&request, Persistence::Close).expect("encode");
+    assert_eq!((encoded.host.as_str(), encoded.port), ("2a00:1::1", 8443));
+    assert_eq!(
+        encoded.message.expose(),
+        "GET /p HTTP/1.1\r\nHost: [2a00:1::1]:8443\r\nConnection: close\r\n\r\n"
+    );
+    for url in [
+        "https://[2a00:1::1/p",
+        "https://[2a00:1::1]x/p",
+        "https://[2a00:1::1]:/p",
+        "https://user@[2a00:1::1]/p",
+    ] {
+        let request = OutboundRequest::new(OutboundMethod::Get, url);
+        assert_eq!(
+            wire::encode(&request, Persistence::Close).err(),
+            Some(OutboundError::Denied),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn an_ipv6_literal_without_a_fixed_address_is_not_contacted() {
+    let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
+    let url = format!("https://[::1]:{}/", peer.address().port());
+    let request = OutboundRequest::new(OutboundMethod::Get, url);
+    assert_eq!(
+        send(&settings, request).err(),
+        Some(OutboundError::Unavailable)
+    );
+    assert_eq!(peer.settled_connections(), Some(0));
 }
 
 #[test]
@@ -272,7 +309,7 @@ fn redirect_is_returned_once_and_not_followed() {
             (status, vec![location.as_str()])
         );
         assert_eq!((origin.connections(), origin.requests()), (1, 1));
-        assert_eq!(next.connections(), 0);
+        assert_eq!(next.settled_connections(), Some(0));
     }
 }
 
@@ -300,7 +337,10 @@ fn scoped_client_rejects_a_redirect_without_resending() {
             block_on(scoped.send(request)).err(),
             Some(OutboundError::Redirected)
         );
-        assert_eq!((origin.requests(), next.connections()), (1, 0));
+        assert_eq!(
+            (origin.requests(), next.settled_connections()),
+            (1, Some(0))
+        );
 
         let direct = OutboundRequest::new(OutboundMethod::Get, location);
         assert_eq!(block_on(scoped.send(direct)).map(|r| r.status()), Ok(200));
@@ -447,7 +487,7 @@ fn request_size_is_limited() {
             .with_body(SecretString::new("a".repeat(length)))
     };
     // 本文の長さが 5 桁の間は、本文のほかの大きさは変わらない。
-    let probe = wire::encode(&request(10_000)).expect("encode");
+    let probe = wire::encode(&request(10_000), Persistence::Close).expect("encode");
     let overhead = probe.message.expose().len() - 10_000;
     let largest = MAX_REQUEST - overhead;
     assert_eq!(

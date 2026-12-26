@@ -2,6 +2,7 @@
 //!
 //! 本人性の証拠は提示されたセッションと `SessionStore` の 2 つの読み取りだけ。結果はキャッシュしない（`SESS-9`）。
 //! 起点は `auth_time` で、無ければ拒否する。端（経過 = 窓）は拒否する（`SESS-13`・`SESS-39`・`IDLK-24`）。
+//! ログインの完了の `auth_time` も再認証と同じく起点に数える（`SESS-40`。検討中）。
 //! 復旧セッションと、スコープが未保存のセッションは通さない（`LIFE-29`・`AUDB-49`）。
 //! 外へ返す種類は [`rejection`] が持つ。
 //! 外部 IdP の step-up の検査（`external_login`）と承認の `recently_authenticated`（`TASK-238`）は別の判定。
@@ -11,7 +12,7 @@ use core::fmt;
 use std::time::Duration;
 
 use crate::db_contract::{
-    PresentedSession, PrincipalId, SessionId, SessionScope, SessionStore, StoreError,
+    AuthenticatedSession, PresentedSession, PrincipalId, SessionScope, SessionStore, StoreError,
 };
 use window::ReauthWindow;
 
@@ -20,23 +21,22 @@ use window::ReauthWindow;
 /// これだけでは鮮度を確かめていない。重要な操作の前に [`check_recent_auth`] を通す。
 /// 照会で得たセッションの ID も持つ（操作中を残す操作が使う）。
 pub(crate) struct SessionHolder {
-    principal: PrincipalId,
-    session: SessionId,
+    session: AuthenticatedSession,
     auth_time_ms: Option<i64>,
 }
 
 impl SessionHolder {
     pub(crate) fn into_principal(self) -> PrincipalId {
-        self.principal
+        self.session.principal().clone()
     }
 
     pub(crate) fn principal(&self) -> &PrincipalId {
-        &self.principal
+        self.session.principal()
     }
 
-    /// 本人と、提示されたセッションの ID。
-    pub(crate) fn into_principal_and_session(self) -> (PrincipalId, SessionId) {
-        (self.principal, self.session)
+    /// 確かめたセッション。続く操作が同じセッションを指すときに使う。
+    pub(crate) fn session(&self) -> &AuthenticatedSession {
+        &self.session
     }
 }
 
@@ -86,8 +86,7 @@ pub(crate) async fn resolve_session<S: SessionStore>(
         }
     }
     Ok(SessionHolder {
-        principal: session.principal().clone(),
-        session: session.session().clone(),
+        session,
         auth_time_ms: auth.auth_time_ms(),
     })
 }
