@@ -9,8 +9,9 @@ use std::task::{Context, Poll, Waker};
 use fandhe_auth_secret::SecretString;
 
 use super::{
-    RecoveryCodeVerifyError, RecoveryConfirmationAccepted, RecoveryRedeemError,
-    VerifiedRecoveryCode, start_recovery_with_verified_codes, verify_recovery_code,
+    RECOVERY_SESSION_MAX_TTL_MS, RecoveryCodeVerifyError, RecoveryConfirmationAccepted,
+    RecoveryRedeemError, RecoveryRequestId, VerifiedRecoveryCode,
+    start_recovery_with_verified_codes, verify_recovery_code,
 };
 use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
 use crate::attempt_gate::{AttemptDecision, AttemptKind};
@@ -47,6 +48,7 @@ assert_not_impl!(RecoveryConfirmationAccepted: std::fmt::Display);
 
 const NOW: i64 = 1_000;
 const EXPIRY: i64 = 2_000;
+const CONFIRM_EXPIRY: i64 = 1_500;
 
 struct RedeemModelRow {
     owner: PrincipalId,
@@ -193,6 +195,18 @@ fn allow() -> FakeAttemptGate {
     FakeAttemptGate::always(Injected::Respond(AttemptDecision::Allow))
 }
 
+fn request(n: u8) -> RecoveryRequestId {
+    RecoveryRequestId::new(vec![n]).expect("request")
+}
+
+fn confirmation(principal: u8, request_no: u8) -> RecoveryConfirmationAccepted {
+    RecoveryConfirmationAccepted {
+        principal: who(principal),
+        request: request(request_no),
+        expires_at_ms: CONFIRM_EXPIRY,
+    }
+}
+
 fn verify(
     store: &RedeemModelStore,
     principal: Option<u8>,
@@ -203,6 +217,7 @@ fn verify(
         &allow(),
         store,
         principal.as_ref(),
+        request(1),
         code,
     ))
 }
@@ -216,9 +231,7 @@ fn redeem_at(
     block_on(start_recovery_with_verified_codes(
         store,
         code,
-        RecoveryConfirmationAccepted {
-            principal: who(confirmed),
-        },
+        confirmation(confirmed, 1),
         SessionId::new("recovery-session").expect("session"),
         expires_at_ms,
         NOW,
@@ -300,6 +313,82 @@ fn a_confirmation_of_another_principal_starts_nothing() {
     assert!(store.used() == 0 && store.counts() == (1, 0, 0));
 }
 
+// LIFE-62・LIFE-63: 同じ本人でも、別の復旧の要求の確認の印では開始せず、コードは残る。
+#[test]
+fn a_confirmation_of_another_request_starts_nothing() {
+    let store = RedeemModelStore::default();
+    let codes = issue(&store, 1);
+    let verified = verify(&store, Some(1), &codes[0]).expect("verified");
+    let got = block_on(start_recovery_with_verified_codes(
+        &store,
+        verified,
+        confirmation(1, 2),
+        SessionId::new("recovery-session").expect("session"),
+        EXPIRY,
+        NOW,
+    ));
+    assert!(got == Err(REJECTED));
+    assert!(store.used() == 0 && store.counts() == (1, 0, 0));
+    assert!(RecoveryRequestId::new(Vec::new()).is_none());
+}
+
+// LIFE-63・AMTH-9: 確認の印は期限の 1 ms 前だけ有効。ちょうどと 1 ms 後は開始を呼ばず、コードは残る。
+#[test]
+fn a_confirmation_is_refused_from_its_expiry() {
+    for (now, accepted) in [
+        (CONFIRM_EXPIRY - 1, true),
+        (CONFIRM_EXPIRY, false),
+        (CONFIRM_EXPIRY + 1, false),
+    ] {
+        let store = RedeemModelStore::default();
+        let codes = issue(&store, 1);
+        let verified = verify(&store, Some(1), &codes[0]).expect("verified");
+        let got = block_on(start_recovery_with_verified_codes(
+            &store,
+            verified,
+            confirmation(1, 1),
+            SessionId::new("recovery-session").expect("session"),
+            now + 1_000,
+            now,
+        ));
+        if accepted {
+            assert!(got == Ok(()));
+            assert!(store.used() == 1 && store.counts().1 == 1);
+        } else {
+            assert!(got == Err(REJECTED));
+            assert!(store.used() == 0 && store.counts() == (1, 0, 0));
+        }
+    }
+}
+
+// LIFE-17: 有効時間が上限を超える期限と桁あふれは、消費の前に拒否する。ちょうどは通す。
+#[test]
+fn a_lifetime_over_the_limit_starts_nothing() {
+    const { assert!(RECOVERY_SESSION_MAX_TTL_MS == 15 * 60 * 1_000) };
+    let store = RedeemModelStore::default();
+    let codes = issue(&store, 1);
+    for (expires, now) in [
+        (NOW + RECOVERY_SESSION_MAX_TTL_MS + 1, NOW),
+        (i64::MAX, NOW),
+        (i64::MAX, -1),
+    ] {
+        let verified = verify(&store, Some(1), &codes[0]).expect("verified");
+        let got = block_on(start_recovery_with_verified_codes(
+            &store,
+            verified,
+            confirmation(1, 1),
+            SessionId::new("recovery-session").expect("session"),
+            expires,
+            now,
+        ));
+        assert!(got == Err(RecoveryRedeemError::InvalidExpiry));
+    }
+    assert!(store.counts().1 == 0 && store.used() == 0);
+    let verified = verify(&store, Some(1), &codes[0]).expect("verified");
+    assert!(redeem_at(&store, verified, 1, NOW + RECOVERY_SESSION_MAX_TTL_MS) == Ok(()));
+    assert!(store.used() == 1);
+}
+
 // LIFE-25・HOST-26: 拒否と応答なしでは保存先に触れず、コードは残る。
 #[test]
 fn a_refused_attempt_touches_nothing() {
@@ -307,7 +396,13 @@ fn a_refused_attempt_touches_nothing() {
     let codes = issue(&store, 1);
     let owner = who(1);
     let deny = FakeAttemptGate::always(Injected::Respond(AttemptDecision::Deny));
-    let got = block_on(verify_recovery_code(&deny, &store, Some(&owner), &codes[0]));
+    let got = block_on(verify_recovery_code(
+        &deny,
+        &store,
+        Some(&owner),
+        request(1),
+        &codes[0],
+    ));
     assert!(got.err() == Some(RecoveryCodeVerifyError::NotAdmitted));
 
     let silent = FakeAttemptGate::always(Injected::NoResponse);
@@ -316,6 +411,7 @@ fn a_refused_attempt_touches_nothing() {
             &silent,
             &store,
             Some(&owner),
+            request(1),
             &codes[0]
         ));
         let mut cx = Context::from_waker(Waker::noop());
@@ -332,7 +428,13 @@ fn verification_asks_the_gate_once() {
     let codes = issue(&store, 1);
     let gate = allow();
     let owner = who(1);
-    let got = block_on(verify_recovery_code(&gate, &store, Some(&owner), &codes[0]));
+    let got = block_on(verify_recovery_code(
+        &gate,
+        &store,
+        Some(&owner),
+        request(1),
+        &codes[0],
+    ));
     assert!(redeem(&store, got.expect("verified"), 1) == Ok(()));
     assert!(gate.requests() == [(AttemptKind::RecoveryCode, Some(owner))]);
 }
@@ -418,7 +520,8 @@ fn debug_output_is_fixed() {
     let codes = issue(&store, 1);
     let verified = verify(&store, Some(1), &codes[0]).expect("verified");
     assert!(format!("{verified:?}") == "VerifiedRecoveryCode(..)");
-    let accepted = RecoveryConfirmationAccepted { principal: who(1) };
+    let accepted = confirmation(1, 1);
+    assert!(format!("{:?}", request(1)) == "RecoveryRequestId(..)");
     assert!(format!("{accepted:?}") == "RecoveryConfirmationAccepted(..)");
     let error = RecoveryCodeVerifyError::Refused(RecoveryFailureReason::CodeRejected);
     assert!(format!("{error:?}") == "RecoveryCodeVerifyError(..)");

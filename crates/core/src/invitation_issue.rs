@@ -6,16 +6,17 @@
 //! HTTP は受けず、CSRF の検査も持たない。呼び出し側は `csrf_gate` の `decide` が `Allow` を返した要求だけを通す（`CSRF-1`）。
 //! 招待の保存は持たず、状態を変える側が持つ（`TASK-245`）。名前・置き場は仮称で人の確認待ち（`LIB-15`・`ACPT-7`）。
 
+use core::future::Future;
 use std::time::Duration;
 
 use crate::auth_event_sink::{AuthEventSink, SinkError};
-use crate::db_contract::{PresentedSession, SessionStore};
+use crate::db_contract::{ActingSessionCondition, PresentedSession, SessionStore};
 use crate::host_authorizer::admin_operation::{
     AdminOperation, AdminOperationEffect, AdminOperationRefusal, AdminOperationRefused,
 };
 use crate::host_authorizer::audit::{AdminAuditDeps, run_admin_operation_recorded};
 use crate::host_authorizer::human_approval::{HumanApprovalInput, HumanApprovalRefusal};
-use crate::host_authorizer::{ActorId, HostAuthorizer, ResourceId, principal_ref};
+use crate::host_authorizer::{ActorId, HostAuthorized, HostAuthorizer, ResourceId, principal_ref};
 use crate::reauth_gate::{ReauthGateRefusal, check_recent_auth, resolve_session};
 
 #[cfg(test)]
@@ -32,6 +33,38 @@ pub(crate) struct InvitationIssueRequest<'a> {
     pub(crate) now_ms: i64,
     /// 組込み先が設定で渡す再認証の窓。未設定は拒否する。
     pub(crate) window: Option<Duration>,
+}
+
+/// 招待を発行する側の口。関門・認可・人の確認を全部通ったときだけ 1 回呼ばれる。
+///
+/// 実装の義務: `acting` の条件（定義は [`ActingSessionCondition`]）を招待の書き込みと同じ 1 つの操作の中で確かめ、
+/// 不成立なら何も変えず、理由を区別しない失敗を `Output` で返す。条件を読まずに書く実装は契約違反。
+/// 印の扱いは [`AdminOperationEffect`] と同じ（`HOST-16`）。
+// TODO(TASK-245): 招待の保存の契約と実装。
+pub(crate) trait InvitationIssueEffect: Send {
+    /// 発行の結果。
+    type Output;
+
+    /// 招待を発行する。
+    fn apply(
+        self,
+        mark: &HostAuthorized<'_>,
+        acting: ActingSessionCondition,
+    ) -> impl Future<Output = Self::Output> + Send;
+}
+
+/// 条件を持たせて管理操作の関門へ渡す。
+struct ActingIssue<E> {
+    effect: E,
+    acting: ActingSessionCondition,
+}
+
+impl<E: InvitationIssueEffect> AdminOperationEffect for ActingIssue<E> {
+    type Output = E::Output;
+
+    fn apply(self, mark: &HostAuthorized<'_>) -> impl Future<Output = Self::Output> + Send {
+        self.effect.apply(mark, self.acting)
+    }
 }
 
 /// 拒否。値を持たない（`SECR-23`）。
@@ -75,7 +108,7 @@ where
     S: SessionStore,
     H: HostAuthorizer,
     K: AuthEventSink,
-    E: AdminOperationEffect,
+    E: InvitationIssueEffect,
 {
     let holder = resolve_session(sessions, request.presented, request.now_ms)
         .await
@@ -100,6 +133,10 @@ where
         recently_authenticated,
         human_confirmed: request.human_confirmed,
         method: None,
+    };
+    let effect = ActingIssue {
+        effect,
+        acting: holder.into_acting_session(),
     };
     run_admin_operation_recorded(
         deps,

@@ -186,6 +186,22 @@ fn malformed_codes_are_rejected() {
     }
 }
 
+// SECR-23: 正しい 34 文字のコードの前後に空白・改行を足した入力は、除かずに拒否する。
+#[test]
+fn surrounding_whitespace_is_not_trimmed() {
+    let (_, good) = one_code();
+    assert!(good.len() == CODE_CHARS && parse(&good).is_some());
+    for (i, space) in [" ", "\t", "\n", "\r\n"].iter().enumerate() {
+        for text in [
+            format!("{space}{good}"),
+            format!("{good}{space}"),
+            format!("{space}{good}{space}"),
+        ] {
+            assert!(parse(&text).is_none(), "case {i}");
+        }
+    }
+}
+
 // SECR-2: 大小を畳まない。
 #[test]
 fn case_is_not_folded() {

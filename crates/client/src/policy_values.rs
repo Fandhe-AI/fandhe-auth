@@ -6,7 +6,8 @@
 
 use crate::authorization_start::VerifiedIssuer;
 use crate::thin_verifier::{
-    AllowedAlg, ExpectedAudience, ExpectedIssuer, PolicyRejected, TokenKind, VerifierPolicy,
+    AllowedAlg, ExpectedAudience, ExpectedIssuer, PolicyKind, PolicyRejected, TokenKind,
+    VerifierPolicy,
 };
 
 #[cfg(test)]
@@ -71,7 +72,7 @@ impl PolicyValues {
         VerifierPolicy::new(
             self.issuer,
             self.audience,
-            TokenKind::Access,
+            PolicyKind::Access,
             self.allowed,
             max_token_len,
         )

@@ -3,7 +3,8 @@
 //! 2 段に分ける。段 1 [`verify_recovery_code`] は状態を変えない。段 2 [`start_recovery_with_verified_codes`] だけが、
 //! 復旧コードと確認コードの両方の印を受けて、消費と復旧セッションの発行を 1 操作で行う（`D-2026-12-12-14` の (3)(a)）。
 //! 消費だけの契約の操作は呼ばない。確認コードの印の本番の作り方は無く、本番から段 2 へ届く道はまだ無い。
-//! 試行の制限の口は段 1 でだけ呼ぶ（要求ごとの 2 回目の `admit` は拒否されうる）。
+//! この module は試行の制限の口を段 1 で呼ぶ。確認コードの検証は別に口を通す（`HOST-26`・`LIFE-63`）。
+//! 1 要求で 2 回になる形の扱いは #6340 で決める。
 //! HTTP は受けない。名前・置き場は仮称で人の確認待ち（`LIB-15`・`ACPT-7`）。
 
 use core::fmt;
@@ -18,13 +19,38 @@ use crate::db_contract::{
 use crate::recovery_code_issue::parse_recovery_code;
 use crate::uniform_failure::RecoveryFailureReason;
 
+/// 復旧セッションの有効時間の上限（ミリ秒。`LIFE-17` の初期値 15 分）。
+///
+/// 初期値を上限として扱うのは締める側に倒した Claude の案で、向きは未決。設定の検査（#2322）を足すときも、
+/// 値を写さずにこの定数を使う。
+pub(crate) const RECOVERY_SESSION_MAX_TTL_MS: i64 = 15 * 60 * 1_000;
+
 #[cfg(test)]
 mod tests;
+
+/// 復旧の要求の識別子（推測できない ID。`LIFE-63`）。段 1 の結果と確認コードの印の両方が持つ。
+/// 空は作れない。`Debug` は固定の文字列（`SECR-23`）。`new` は短い ID も作れる。固定の長さで作る本番の作り方は #6340。
+#[derive(PartialEq, Eq)]
+pub(crate) struct RecoveryRequestId(Vec<u8>);
+
+impl RecoveryRequestId {
+    /// 空なら `None`。
+    pub(crate) fn new(bytes: Vec<u8>) -> Option<Self> {
+        (!bytes.is_empty()).then_some(Self(bytes))
+    }
+}
+
+impl fmt::Debug for RecoveryRequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RecoveryRequestId(..)")
+    }
+}
 
 /// 段 1 を通った復旧コード。受理ではなく、確認コードの段へ進んでよいことだけを表す。
 /// `Clone`・`PartialEq`・`Display` を持たず、`Debug` は固定の文字列（`SECR-11`・`SECR-23`）。
 pub(crate) struct VerifiedRecoveryCode {
     code: PresentedRecoveryCode,
+    request: RecoveryRequestId,
 }
 
 impl fmt::Debug for VerifiedRecoveryCode {
@@ -33,9 +59,13 @@ impl fmt::Debug for VerifiedRecoveryCode {
     }
 }
 
-/// 本人の確認コードの検証が通った印。本番で作る関数は、確認コードの検証と一緒に足す。
+/// 本人の確認コードの検証が通った印。どの復旧の要求の確認かと、期限（`expires_at_ms`。`now < 期限` の間だけ有効。
+/// `LIFE-63`・`AMTH-9`）も持つ。有効期間の長さの上限はここでは検査しない（値と検査は #6341）。
+/// 本番で作る関数は、確認コードの検証と一緒に足す。
 pub(crate) struct RecoveryConfirmationAccepted {
     principal: PrincipalId,
+    request: RecoveryRequestId,
+    expires_at_ms: i64,
 }
 
 impl fmt::Debug for RecoveryConfirmationAccepted {
@@ -64,9 +94,9 @@ impl fmt::Debug for RecoveryCodeVerifyError {
 /// 段 2 の拒否。値を持たない（`SECR-23`）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RecoveryRedeemError {
-    /// 印の本人の不一致か、保存先の拒否（使用済みを含む）。
+    /// 印の本人か復旧の要求の不一致、確認コードの印の期限切れか、保存先の拒否（使用済みを含む）。
     Refused(RecoveryFailureReason),
-    /// 期限が時刻以前。保存先は呼んでいない。
+    /// 期限が時刻以前か、有効時間が上限を超える。保存先は呼んでいない。
     InvalidExpiry,
     /// 開始の操作の失敗。`Unknown` は反映済みかもしれず、成功と読まない（`AUDB-28`）。
     Start(StoreError),
@@ -81,12 +111,18 @@ impl fmt::Debug for RecoveryRedeemError {
 /// 段 1: 提示されたコードが、本人の未使用のコードかを確かめる。状態は変えない。
 ///
 /// - 前提: `principal` はハンドルから引いた本人。引けなければ `None`（照会の回数は変えない。`THRT-25`）。
+/// - 前提: `request` はこの復旧の要求の識別子。通った印が持ち、段 2 で確認コードの印と照合する。
+/// - 前提（Claude の案）: `None` のときも、口の実装は提示されたハンドルなどの単位で同じ上限を掛ける
+///   （[`AttemptGate::admit`]。`THRT-25`）。
+/// - 前提: 有効でない本人（停止中・削除済み）は、保存先が拒否しコードを使用済みにしないことに頼る。この段は本人の状態を
+///   見ず、今の契約にはその義務が無い（追跡は #2331。入るまで公開・結線しない）。
 /// - 戻り値: 通ったときだけ [`VerifiedRecoveryCode`]。
 /// - エラー: 値を見る前に `gate` を 1 回だけ問い、拒否なら保存先に触れない。再試行しない（`AUDB-30`）。
 pub(crate) async fn verify_recovery_code<G, R>(
     gate: &G,
     store: &R,
     principal: Option<&PrincipalId>,
+    request: RecoveryRequestId,
     presented: &SecretString,
 ) -> Result<VerifiedRecoveryCode, RecoveryCodeVerifyError>
 where
@@ -111,14 +147,18 @@ where
     }
     let code = PresentedRecoveryCode::new(principal.clone(), id, secret)
         .ok_or(Refused(RecoveryFailureReason::CodeMalformed))?;
-    Ok(VerifiedRecoveryCode { code })
+    Ok(VerifiedRecoveryCode { code, request })
 }
 
 /// 段 2: 2 つの印を使い切り、コードの消費と復旧セッションの発行を 1 操作で行う（`LIFE-62`）。
 ///
-/// - 前提: `session` と `expires_at_ms` は呼び出し側が決める。試行の制限はここでは問わない。
+/// - 前提: `session` と `expires_at_ms` は呼び出し側が決める。有効時間（`expires_at_ms - now_ms`）は
+///   [`RECOVERY_SESSION_MAX_TTL_MS`] まで（ちょうどは通す）。試行の制限はここでは問わない。
+/// - 前提: 有効でない本人（停止中・削除済み）は、保存先が拒否しコードを使用済みにしないことに頼る。この段は本人の状態を
+///   見ず、今の契約にはその義務が無い（追跡は #2331。入るまで公開・結線しない）。
 /// - 戻り値: 保存先が成功を返したときだけ `Ok`。
-/// - エラー: 本人の不一致と期限の不正は保存先を呼ばない。再試行しない（`AUDB-30`）。
+/// - エラー: 本人・復旧の要求の不一致、確認コードの印の期限切れ（`now_ms >= 期限`）、復旧セッションの期限の不正は
+///   保存先を呼ばない（コードは消費しない）。再試行しない（`AUDB-30`）。
 pub(crate) async fn start_recovery_with_verified_codes<F: RecoveryFlowStore>(
     flow: &F,
     code: VerifiedRecoveryCode,
@@ -128,8 +168,18 @@ pub(crate) async fn start_recovery_with_verified_codes<F: RecoveryFlowStore>(
     now_ms: i64,
 ) -> Result<(), RecoveryRedeemError> {
     let refused = RecoveryRedeemError::Refused(RecoveryFailureReason::CodeRejected);
-    if code.code.principal() != &confirmation.principal {
+    if code.code.principal() != &confirmation.principal
+        || code.request != confirmation.request
+        || now_ms >= confirmation.expires_at_ms
+    {
         return Err(refused);
+    }
+    // 桁あふれは上限を超えた扱いにする。時刻以前の期限は `RecoveryStart::new` が拒否する。
+    if expires_at_ms
+        .checked_sub(now_ms)
+        .is_none_or(|ttl| ttl > RECOVERY_SESSION_MAX_TTL_MS)
+    {
+        return Err(RecoveryRedeemError::InvalidExpiry);
     }
     let start = RecoveryStart::new(code.code, session, expires_at_ms, now_ms)
         .ok_or(RecoveryRedeemError::InvalidExpiry)?;

@@ -111,7 +111,9 @@ pub(crate) fn parse_recovery_code(
     }
     let id = base64url::decode(code.get(..ID_CHARS)?.as_bytes())?;
     let secret = code.get(ID_CHARS + 1..)?;
-    if id.len() != ID_BYTES || base64url::decode(secret.as_bytes())?.len() != SECRET_BYTES {
+    // 秘密部は復号せずに文字と末尾の正準さだけを見る（消去されない写しを作らない）。
+    // 長さは上の全体の長さと区切りの位置で 22 文字に決まり、正準なら 16 バイトになる。
+    if id.len() != ID_BYTES || !base64url::is_canonical(secret.as_bytes()) {
         return None;
     }
     Some((
