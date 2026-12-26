@@ -9,6 +9,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
+use super::pending_store::tests::MemoryPendingStore;
+use super::pending_store::{
+    ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingKey, PendingStoreFailed,
+    PutOutcome,
+};
 use super::provider_metadata::{MetadataFetchFailed, ProviderMetadata};
 use super::request_values::{RandomFailed, base64url};
 use super::*;
@@ -81,7 +86,7 @@ impl RandomSource for CountingRandom {
 
 /// 偽の SHA-256。入力を復元できない値を返し、入力は保持しない。暗号の強さは持たない。
 #[derive(Default)]
-struct FakeSha {
+pub(super) struct FakeSha {
     calls: AtomicUsize,
 }
 
@@ -151,7 +156,7 @@ fn starter_from(
     ))
 }
 
-fn starter() -> AuthorizationStarter {
+pub(super) fn starter() -> AuthorizationStarter {
     starter_from(Ok(metadata())).unwrap()
 }
 
@@ -767,7 +772,10 @@ fn debug_output_has_no_values() {
         "{started:?}{started:#?}{:?}{:?}{:?}{:?}{:?}",
         started.redirect, p, p.state, p.nonce, p.code_verifier
     );
-    let shown = format!("{shown}{:?}{:?}", started.state_cookie, p.browser_binding);
+    let shown = format!(
+        "{shown}{:?}{:?}",
+        started.state_cookie, p.guard.browser_binding
+    );
     let binding = cookie_value(started.state_cookie);
     for value in [
         p.state.expose(),
@@ -796,7 +804,7 @@ fn csrf49_each_start_issues_its_own_cookie() {
         let header = started.state_cookie.into_secret();
         let expected = StateSetCookieValue::issue(
             &name,
-            &pending.browser_binding,
+            &pending.guard.browser_binding,
             StateCookieMaxAge::default(),
         )
         .into_secret();
@@ -804,7 +812,7 @@ fn csrf49_each_start_issues_its_own_cookie() {
         assert!(!header.expose().contains(pending.state.expose()));
         let value = cookie_value(StateSetCookieValue::issue(
             &name,
-            &pending.browser_binding,
+            &pending.guard.browser_binding,
             StateCookieMaxAge::default(),
         ));
         assert!(!started.redirect.expose().contains(&value));
@@ -822,4 +830,65 @@ fn ocl49_unknown_clock_starts_nothing() {
         assert_eq!(got.unwrap_err(), StartRejected::ClockUnavailable, "{now:?}");
         assert_eq!(random.calls.load(Ordering::SeqCst), 0, "{now:?}");
     }
+}
+
+struct FailingPut;
+
+impl PendingAuthorizationStore for FailingPut {
+    fn put(
+        &self,
+        _: PendingKey,
+        _: PendingAuthorization,
+    ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
+        std::future::ready(Err(PendingStoreFailed))
+    }
+
+    fn peek(
+        &self,
+        _: &PendingKey,
+    ) -> impl Future<Output = Result<PeekOutcome, PendingStoreFailed>> + Send {
+        std::future::ready(Err(PendingStoreFailed))
+    }
+
+    fn consume_once(
+        &self,
+        _: &PendingKey,
+    ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
+        std::future::ready(Err(PendingStoreFailed))
+    }
+}
+
+/// 毎回同じバイトを返し、同じ `state` を作らせる。
+struct RepeatingRandom;
+
+impl RandomSource for RepeatingRandom {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RandomFailed> {
+        buf.fill(7);
+        Ok(())
+    }
+}
+
+// OCL-49: 開始した値を保存できたときだけ、URL と Cookie を返す。
+#[test]
+fn ocl49_begin_returns_only_after_the_values_are_stored() {
+    let store = MemoryPendingStore::default();
+    let sha = FakeSha::default();
+    let begun = ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK)).unwrap();
+    let params = query(begun.redirect.expose());
+    let (_, state) = params.iter().find(|(k, _)| k == "state").unwrap();
+    let key = PendingKey::derive(&SecretString::new(state.as_str()), &sha);
+    let stored = ready(store.peek(&key)).unwrap();
+    assert!(matches!(stored, PeekOutcome::Pending(_)));
+}
+
+// OCL-49: 鍵の重なりと保存の失敗では何も返さない。
+#[test]
+fn ocl49_begin_returns_nothing_when_the_values_cannot_be_stored() {
+    let store = MemoryPendingStore::default();
+    let sha = FakeSha::default();
+    let begin = || ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK));
+    assert!(begin().is_ok());
+    assert_eq!(begin().unwrap_err(), StartRejected::StateStoreUnavailable);
+    let failed = ready(starter().begin(&FailingPut, &RepeatingRandom, &sha, &CLOCK));
+    assert_eq!(failed.unwrap_err(), StartRejected::StateStoreUnavailable);
 }

@@ -20,6 +20,7 @@ mod id_token_wiring;
 mod mismatched_callbacks;
 mod normal_callbacks;
 mod rejection_labels;
+mod state_reuse;
 use crate::thin_verifier::{
     AllowedAlg, ClaimSet, DecodedJws, ExpectedAudience, JwkEntry, SignatureRejected,
     ThinJwsVerifyPort, TokenKind, VerifierPolicy, check_claims, check_header, select_key,
@@ -145,8 +146,12 @@ struct Exchange {
 
 impl Exchange {
     fn for_request(started: &StartedAuthorization) -> Self {
+        Self::with_challenge(param(started, "code_challenge"))
+    }
+
+    fn with_challenge(challenge: String) -> Self {
         Self {
-            challenge: param(started, "code_challenge"),
+            challenge,
             failure: None,
             id_token: SecretString::new(
                 [

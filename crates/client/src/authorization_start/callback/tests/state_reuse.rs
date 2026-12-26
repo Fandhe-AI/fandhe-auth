@@ -1,0 +1,337 @@
+//! 同じ `state` の再使用と、保存に無い `state` を拒む試験（`OCL-49`・`CSRF-49`）。
+//! 全て偽の口〔モック〕で、保存はプロセス内のメモリ。通っても満たしたことにならない（`ACPT-7`・`CG-2`）。
+//! 失敗の表示に値を出さない。
+
+use std::sync::Barrier;
+
+use super::super::super::pending_store::tests::MemoryPendingStore;
+use super::super::super::pending_store::{
+    ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingKey, PendingStoreFailed,
+    PutOutcome,
+};
+use super::*;
+
+const ATTEMPTS: usize = 100;
+const CONCURRENT: usize = 8;
+
+/// 1 回の認可要求について、ブラウザと偽の Provider が持つ値。
+struct Flow {
+    state: String,
+    binding: String,
+    exchange: Exchange,
+    verifier: Verifier,
+}
+
+impl Flow {
+    fn begin<S: PendingAuthorizationStore>(store: &S, random: &CountingRandom) -> Self {
+        let starter = starter_for(CLIENT, REDIRECT);
+        let begun = ready(starter.begin(store, random, &FakeSha, &CLOCK)).unwrap();
+        let url = begun.redirect.expose();
+        let value = |name: &str| {
+            let (_, query) = url.split_once('?').unwrap();
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                .unwrap()
+                .to_owned()
+        };
+        Self {
+            state: value("state"),
+            exchange: Exchange::with_challenge(value("code_challenge")),
+            verifier: Verifier::with(TestClaim::Str(SecretString::new(value("nonce")))),
+            binding: binding_of(begun.state_cookie),
+        }
+    }
+
+    fn params(&self) -> CallbackParams {
+        params(Some(&self.state), Some("code"), &self.binding)
+    }
+
+    fn call<S: PendingAuthorizationStore>(
+        &self,
+        store: &S,
+        params: CallbackParams,
+        now: Option<i64>,
+    ) -> CallbackOutcome {
+        ready(complete_callback(
+            store,
+            params,
+            &FakeSha,
+            &FixedClock(now),
+            &self.exchange,
+            &self.verifier,
+        ))
+    }
+
+    /// 本人のブラウザからの正しいコールバック。
+    fn genuine<S: PendingAuthorizationStore>(&self, store: &S) -> CallbackOutcome {
+        self.call(store, self.params(), Some(NOW))
+    }
+
+    fn ports(&self) -> (usize, usize) {
+        (self.exchange.count(), self.verifier.count())
+    }
+}
+
+/// 拒否の区分と、消去値の有無。成立は `None`。
+fn seen(outcome: CallbackOutcome) -> (Option<CallbackRejected>, bool) {
+    (outcome.result.err(), outcome.clear_state_cookie.is_some())
+}
+
+const PASSED: (Option<CallbackRejected>, bool) = (None, true);
+
+// OCL-49: 同じ `state` の 2 回目は、Cookie が残っていても成立しない。
+#[test]
+fn ocl49_the_same_state_never_completes_twice() {
+    let store = MemoryPendingStore::default();
+    let random = CountingRandom::default();
+    for i in 0..ATTEMPTS {
+        let flow = Flow::begin(&store, &random);
+        assert_eq!(seen(flow.genuine(&store)), PASSED, "i={i}");
+        let second = seen(flow.genuine(&store));
+        assert_eq!(
+            second,
+            (Some(CallbackRejected::StateAlreadyUsed), false),
+            "i={i}"
+        );
+        assert_eq!(flow.ports(), (1, 1), "i={i}");
+    }
+    assert_eq!(store.consume_calls(), ATTEMPTS);
+}
+
+// OCL-49: 保存に無い `state` は、どの口も呼ばずに拒む。
+#[test]
+fn ocl49_a_state_that_was_never_stored_is_rejected() {
+    let store = MemoryPendingStore::default();
+    let random = CountingRandom::default();
+    let flow = Flow::begin(&store, &random);
+    for i in 0..ATTEMPTS {
+        let unknown = format!("{i:0>32}");
+        let callback = params(Some(&unknown), Some("code"), &flow.binding);
+        let got = seen(flow.call(&store, callback, Some(NOW)));
+        assert_eq!(got, (Some(CallbackRejected::StateNotFound), false), "i={i}");
+    }
+    assert_eq!((store.consume_calls(), flow.ports()), (0, (0, 0)));
+}
+
+// OCL-49: 結び付けが合わないコールバックでは消費せず、本人の要求は使えるまま残る。
+#[test]
+fn ocl49_a_callback_from_another_browser_does_not_consume() {
+    use CallbackRejected as R;
+    let store = MemoryPendingStore::default();
+    let random = CountingRandom::default();
+    for i in 0..ATTEMPTS {
+        let victim = Flow::begin(&store, &random);
+        let attacker = Flow::begin(&store, &random);
+        let wrong = format!("{}0", victim.binding);
+        for (binding, want) in [
+            (None, R::BrowserBindingMissing),
+            (Some(wrong.as_str()), R::BrowserBindingMismatch),
+            (Some(attacker.binding.as_str()), R::BrowserBindingMismatch),
+        ] {
+            let callback =
+                params_with_iss(Some(&victim.state), Some(ISSUER), Some("code"), binding);
+            let got = seen(victim.call(&store, callback, Some(NOW)));
+            assert_eq!(got, (Some(want), false), "i={i}");
+        }
+        assert_eq!(store.consume_calls(), i, "i={i}");
+        assert_eq!(seen(victim.genuine(&store)), PASSED, "i={i}");
+    }
+}
+
+// OCL-49・CSRF-49: 期限と開始の時刻の外では、消費の前に拒んで消去値を返す。
+#[test]
+fn ocl49_time_is_checked_before_consuming() {
+    use CallbackRejected as R;
+    let store = MemoryPendingStore::default();
+    let random = CountingRandom::default();
+    let flow = Flow::begin(&store, &random);
+    for (now, want) in [
+        (Some(NOW + 600), R::RequestExpired),
+        (None, R::RequestExpired),
+        (Some(NOW - 1), R::RequestNotYetStarted),
+    ] {
+        let got = seen(flow.call(&store, flow.params(), now));
+        assert_eq!(got, (Some(want), true), "{now:?}");
+    }
+    assert_eq!((store.consume_calls(), flow.ports()), (0, (0, 0)));
+    // 開始の時刻ちょうどは通る。
+    assert_eq!(seen(flow.genuine(&store)), PASSED);
+}
+
+/// 全員が `peek` を通ってから消費へ進ませる保存。
+struct Gated {
+    inner: MemoryPendingStore,
+    gate: Barrier,
+}
+
+impl PendingAuthorizationStore for Gated {
+    fn put(
+        &self,
+        key: PendingKey,
+        pending: PendingAuthorization,
+    ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
+        self.inner.put(key, pending)
+    }
+
+    fn peek(
+        &self,
+        key: &PendingKey,
+    ) -> impl Future<Output = Result<PeekOutcome, PendingStoreFailed>> + Send {
+        let looked = self.inner.peek(key);
+        self.gate.wait();
+        looked
+    }
+
+    fn consume_once(
+        &self,
+        key: &PendingKey,
+    ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
+        self.inner.consume_once(key)
+    }
+}
+
+// OCL-49: 同時に届いても成立は 1 件だけで、交換も 1 回だけ。
+#[test]
+fn ocl49_concurrent_callbacks_complete_exactly_once() {
+    for callers in [2, CONCURRENT] {
+        let store = Gated {
+            inner: MemoryPendingStore::default(),
+            gate: Barrier::new(callers),
+        };
+        let flow = Flow::begin(&store, &CountingRandom::default());
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..callers)
+                .map(|_| scope.spawn(|| seen(flow.genuine(&store))))
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let lost = (Some(CallbackRejected::StateAlreadyUsed), true);
+        assert_eq!(results.iter().filter(|r| **r == PASSED).count(), 1);
+        assert_eq!(results.iter().filter(|r| **r == lost).count(), callers - 1);
+        assert_eq!(store.inner.consume_calls(), callers);
+        assert_eq!(flow.ports(), (1, 1), "callers={callers}");
+    }
+}
+
+// OCL-49: 消費の後に失敗した `state` も、2 回目は使えない。
+#[test]
+fn ocl49_a_state_that_failed_after_consuming_stays_used() {
+    let store = MemoryPendingStore::default();
+    let random = CountingRandom::default();
+    let used = (Some(CallbackRejected::StateAlreadyUsed), false);
+
+    let flow = Flow::begin(&store, &random);
+    let other_issuer = params_with_iss(
+        Some(&flow.state),
+        Some("https://other.example"),
+        Some("code"),
+        Some(&flow.binding),
+    );
+    let got = seen(flow.call(&store, other_issuer, Some(NOW)));
+    assert_eq!(got, (Some(CallbackRejected::IssParamMismatch), true));
+    assert_eq!(seen(flow.genuine(&store)), used);
+    assert_eq!(flow.ports(), (0, 0));
+
+    let mut flow = Flow::begin(&store, &random);
+    flow.exchange.failure = Some(CodeExchangeFailed::Unavailable);
+    let got = seen(flow.genuine(&store));
+    assert_eq!(got, (Some(CallbackRejected::CodeExchangeUnavailable), true));
+    assert_eq!(seen(flow.genuine(&store)), used);
+    assert_eq!(flow.ports(), (1, 0));
+}
+
+/// 指定した操作だけを失敗させるか、消費で別の行を返す壊れた保存。
+#[derive(Default)]
+struct Broken {
+    inner: MemoryPendingStore,
+    fail_peek: bool,
+    fail_consume: bool,
+    swapped: Mutex<Option<PendingAuthorization>>,
+    consumes: AtomicUsize,
+}
+
+impl PendingAuthorizationStore for Broken {
+    fn put(
+        &self,
+        key: PendingKey,
+        pending: PendingAuthorization,
+    ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
+        self.inner.put(key, pending)
+    }
+
+    fn peek(
+        &self,
+        key: &PendingKey,
+    ) -> impl Future<Output = Result<PeekOutcome, PendingStoreFailed>> + Send {
+        let looked = ready(self.inner.peek(key));
+        std::future::ready(if self.fail_peek {
+            Err(PendingStoreFailed)
+        } else {
+            looked
+        })
+    }
+
+    fn consume_once(
+        &self,
+        key: &PendingKey,
+    ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
+        self.consumes.fetch_add(1, Ordering::SeqCst);
+        // 失敗でも行は消費しておく（成否が分からない形）。
+        let consumed = ready(self.inner.consume_once(key));
+        let swapped = self.swapped.lock().unwrap().take();
+        std::future::ready(match swapped {
+            _ if self.fail_consume => Err(PendingStoreFailed),
+            Some(other) => Ok(ConsumeOutcome::Consumed(Box::new(other))),
+            None => consumed,
+        })
+    }
+}
+
+// OCL-49: 保存の口の失敗は拒否にし、再試行も交換もしない。
+#[test]
+fn ocl49_store_failures_are_refused_without_retry() {
+    for (fail_peek, fail_consume, clears, consumes) in
+        [(true, false, false, 0), (false, true, true, 1)]
+    {
+        let store = Broken {
+            fail_peek,
+            fail_consume,
+            ..Broken::default()
+        };
+        let flow = Flow::begin(&store, &CountingRandom::default());
+        let got = seen(flow.genuine(&store));
+        assert_eq!(got, (Some(CallbackRejected::StateStoreUnavailable), clears));
+        assert_eq!(store.consumes.load(Ordering::SeqCst), consumes);
+        assert_eq!(flow.ports(), (0, 0));
+    }
+}
+
+// OCL-59 の (a): 消費で別の要求の値が返っても、値の再照合で拒む。
+#[test]
+fn ocl59_a_store_returning_another_row_is_still_rejected() {
+    let store = Broken::default();
+    let random = CountingRandom::default();
+    let flow = Flow::begin(&store, &random);
+    let other = starter_for(CLIENT, REDIRECT)
+        .start(&random, &FakeSha, &CLOCK)
+        .unwrap();
+    *store.swapped.lock().unwrap() = Some(other.pending);
+    let got = seen(flow.genuine(&store));
+    assert_eq!(got, (Some(CallbackRejected::StateMismatch), false));
+    assert_eq!(flow.ports(), (0, 0));
+}
+
+// OCL-49: `state` が無いコールバックは、保存を読まない。
+#[test]
+fn ocl49_a_callback_without_state_does_not_read_the_store() {
+    let store = Broken {
+        fail_peek: true,
+        ..Broken::default()
+    };
+    let flow = Flow::begin(&store, &CountingRandom::default());
+    let callback = params(None, Some("code"), &flow.binding);
+    let got = seen(flow.call(&store, callback, Some(NOW)));
+    assert_eq!(got, (Some(CallbackRejected::StateMismatch), false));
+    assert_eq!(store.consumes.load(Ordering::SeqCst), 0);
+}

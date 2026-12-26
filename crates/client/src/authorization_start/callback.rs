@@ -1,4 +1,4 @@
-//! コールバックの `state`・ブラウザの結び付け・期限・`iss`・`nonce`・`at_hash`・PKCE の照合
+//! コールバックの `state`・一度だけの使用・ブラウザの結び付け・期限・`iss`・`nonce`・`at_hash`・PKCE の照合
 //! （`OCL-47`・`OCL-48`・`OCL-49`・`OCL-59` の (a)）。
 //!
 //! 期待値は [`PendingAuthorization`] と交換の結果からだけ読み、照合を利用側の口や引数に委ねない。
@@ -10,9 +10,10 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::PendingAuthorization;
+use super::pending_store::{ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingKey};
 use super::request_values::{CodeVerifier, Sha256Port, at_hash};
-use super::state_cookie::StateSetCookieValue;
+use super::state_cookie::{StateCookieName, StateSetCookieValue};
+use super::{CallbackGuard, PendingAuthorization};
 use crate::thin_verifier::id_token::VerificationClock;
 use crate::thin_verifier::{AcceptedClaims, ClaimValue, ExpectedIssuer, PresentedToken, Rejection};
 
@@ -57,12 +58,20 @@ impl fmt::Debug for CallbackParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallbackRejected {
     StateMismatch,
+    /// `state` に当たる開始した値が保存に無い。
+    StateNotFound,
+    /// `state` に当たる開始した値は消費済み。
+    StateAlreadyUsed,
+    /// 保存の口が失敗した（消費の成否が分からない場合を含む）。
+    StateStoreUnavailable,
     /// 結び付けの Cookie の値が無い。
     BrowserBindingMissing,
     /// 結び付けの Cookie の値が開始時の値と違う。
     BrowserBindingMismatch,
     /// 開始からの有効時間が過ぎたか、時刻が分からない。
     RequestExpired,
+    /// 今の時刻が開始の時刻より前。
+    RequestNotYetStarted,
     /// 認可応答の `iss` パラメータが無い。
     IssParamMissing,
     /// 認可応答の `iss` パラメータが開始時の発行者と違う。
@@ -87,9 +96,13 @@ impl CallbackRejected {
     pub(crate) fn record_label(self) -> &'static str {
         match self {
             Self::StateMismatch => "state_mismatch",
+            Self::StateNotFound => "state_not_found",
+            Self::StateAlreadyUsed => "state_already_used",
+            Self::StateStoreUnavailable => "state_store_unavailable",
             Self::BrowserBindingMissing => "browser_binding_missing",
             Self::BrowserBindingMismatch => "browser_binding_mismatch",
             Self::RequestExpired => "request_expired",
+            Self::RequestNotYetStarted => "request_not_yet_started",
             Self::IssParamMissing => "iss_param_missing",
             Self::IssParamMismatch => "iss_param_mismatch",
             Self::CodeMissing => "code_missing",
@@ -197,7 +210,7 @@ pub(crate) trait IdTokenVerifyPort {
     ) -> impl Future<Output = Result<AcceptedClaims, Rejection>> + Send;
 }
 
-/// コールバックの照合を通った結果。検証部の本番の口と、`state` の一度だけの使用が未実装のため、
+/// コールバックの照合を通った結果。検証部の本番の口と、開始した値の本番の保存が未実装のため、
 /// セッションの発行の根拠にしない。
 pub(crate) struct PartiallyMatched {
     claims: AcceptedClaims,
@@ -231,12 +244,103 @@ pub(crate) struct CallbackOutcome {
     pub(crate) clear_state_cookie: Option<StateSetCookieValue>,
 }
 
+impl CallbackOutcome {
+    fn refused(rejected: CallbackRejected, clear: Option<StateSetCookieValue>) -> Self {
+        Self {
+            result: Err(rejected),
+            clear_state_cookie: clear,
+        }
+    }
+}
+
+impl CallbackGuard {
+    /// 開始したブラウザか（`OCL-49`）。結び付けの値の欠落も拒む。
+    fn check_browser(
+        &self,
+        presented: Option<&SecretString>,
+        sha256: &dyn Sha256Port,
+    ) -> Result<(), CallbackRejected> {
+        match presented {
+            None => Err(CallbackRejected::BrowserBindingMissing),
+            Some(value) if self.browser_binding.matches(value, sha256) => Ok(()),
+            Some(_) => Err(CallbackRejected::BrowserBindingMismatch),
+        }
+    }
+
+    /// 開始の時刻以降で期限より前か。時刻が分からなければ期限切れとする。
+    fn check_time(&self, clock: &dyn VerificationClock) -> Result<(), CallbackRejected> {
+        let now = clock
+            .unix_seconds()
+            .ok_or(CallbackRejected::RequestExpired)?;
+        if now < self.started_at {
+            Err(CallbackRejected::RequestNotYetStarted)
+        } else if now < self.expires_at {
+            Ok(())
+        } else {
+            Err(CallbackRejected::RequestExpired)
+        }
+    }
+}
+
+/// コールバックを受ける入口。結び付けと時刻を確かめてから、開始した値を 1 回だけ消費して照合する。
+///
+/// 消費より前の拒否では保存を変えず、交換と ID トークンの検証は消費に成功するまで呼ばない。
+/// 消費の後の失敗でも値は戻さない（開始からやり直す）。
+pub(crate) async fn complete_callback<
+    S: PendingAuthorizationStore,
+    E: CodeExchangePort,
+    V: IdTokenVerifyPort,
+>(
+    store: &S,
+    params: CallbackParams,
+    sha256: &(dyn Sha256Port + Sync),
+    clock: &(dyn VerificationClock + Sync),
+    exchange: &E,
+    verifier: &V,
+) -> CallbackOutcome {
+    use CallbackRejected as R;
+    let Some(presented) = params.state.as_ref() else {
+        return CallbackOutcome::refused(R::StateMismatch, None);
+    };
+    let key = PendingKey::derive(presented, sha256);
+    let guard = match store.peek(&key).await {
+        Ok(PeekOutcome::Pending(guard)) => guard,
+        Ok(PeekOutcome::Consumed) => {
+            return CallbackOutcome::refused(R::StateAlreadyUsed, None);
+        }
+        Ok(PeekOutcome::NotFound) => return CallbackOutcome::refused(R::StateNotFound, None),
+        Err(_) => return CallbackOutcome::refused(R::StateStoreUnavailable, None),
+    };
+    // 結び付けが合わない要求は消費しない。`state` を知る第三者が本人の要求を使えなくするのを防ぐ。
+    if let Err(rejected) = guard.check_browser(params.browser_binding.as_ref(), sha256) {
+        return CallbackOutcome::refused(rejected, None);
+    }
+    // 保存で見つかった `state` なので、提示の値から開始時の Cookie の名前を求める。
+    let clear = StateSetCookieValue::clear(&StateCookieName::derive(presented, sha256));
+    if let Err(rejected) = guard.check_time(clock) {
+        return CallbackOutcome::refused(rejected, Some(clear));
+    }
+    // 一度だけの使用はここで決まる。
+    match store.consume_once(&key).await {
+        Ok(ConsumeOutcome::Consumed(pending)) => {
+            pending
+                .complete(params, sha256, clock, exchange, verifier)
+                .await
+        }
+        Ok(ConsumeOutcome::AlreadyConsumed) => {
+            CallbackOutcome::refused(R::StateAlreadyUsed, Some(clear))
+        }
+        Ok(ConsumeOutcome::NotFound) => CallbackOutcome::refused(R::StateNotFound, Some(clear)),
+        Err(_) => CallbackOutcome::refused(R::StateStoreUnavailable, Some(clear)),
+    }
+}
+
 impl PendingAuthorization {
     /// コールバックを照合する。成否によらず `self` を消費する。
     /// `state`・結び付けの値・期限・`iss` の順に見て、合わなければ交換も ID トークンの検証も呼ばない。
     /// 結び付けの値・`iss`・`at_hash` は欠落も拒否し、時刻が分からなければ期限切れとする。
     /// 消去値の有無は [`CallbackOutcome::clear_state_cookie`]。
-    pub(crate) async fn complete<E: CodeExchangePort, V: IdTokenVerifyPort>(
+    async fn complete<E: CodeExchangePort, V: IdTokenVerifyPort>(
         self,
         params: CallbackParams,
         sha256: &(dyn Sha256Port + Sync),
@@ -249,34 +353,23 @@ impl PendingAuthorization {
             .is_some_and(|presented| self.state.matches(&presented, sha256));
         if !state_matches {
             // 取り違えた照合で、まだ使える Cookie を消さない側に倒す。残る Cookie は有効時間で消える。
-            return CallbackOutcome {
-                result: Err(CallbackRejected::StateMismatch),
-                clear_state_cookie: None,
-            };
+            return CallbackOutcome::refused(CallbackRejected::StateMismatch, None);
         }
         // `state` で引いた値では `state` は必ず一致するので、開始したブラウザかをここで比べる（OCL-49）。
-        let unbound = match &params.browser_binding {
-            None => Some(CallbackRejected::BrowserBindingMissing),
-            Some(presented) if self.browser_binding.matches(presented, sha256) => None,
-            Some(_) => Some(CallbackRejected::BrowserBindingMismatch),
-        };
-        if let Some(rejected) = unbound {
-            return CallbackOutcome {
-                result: Err(rejected),
-                clear_state_cookie: None,
-            };
+        if let Err(rejected) = self
+            .guard
+            .check_browser(params.browser_binding.as_ref(), sha256)
+        {
+            return CallbackOutcome::refused(rejected, None);
         }
         // 名前は提示された値でなく開始時の `state` から求める。
         let clear = StateSetCookieValue::clear(&self.state.cookie_name(sha256));
-        // 期限ちょうどは拒否する。時刻が分からなければ拒否する。
-        let in_time = clock
-            .unix_seconds()
-            .is_some_and(|now| now < self.expires_at);
-        let result = if in_time {
-            self.complete_matched(params.iss, params.code, sha256, exchange, verifier)
-                .await
-        } else {
-            Err(CallbackRejected::RequestExpired)
+        let result = match self.guard.check_time(clock) {
+            Ok(()) => {
+                self.complete_matched(params.iss, params.code, sha256, exchange, verifier)
+                    .await
+            }
+            Err(rejected) => Err(rejected),
         };
         CallbackOutcome {
             result,

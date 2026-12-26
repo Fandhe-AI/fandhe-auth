@@ -6,6 +6,7 @@ use std::fmt::{self, Write as _};
 
 use fandhe_auth_secret::SecretString;
 
+use super::pending_store::PendingKey;
 use super::state_cookie::StateCookieName;
 
 const STATE_BYTES: usize = 16;
@@ -80,6 +81,11 @@ impl RequestState {
         StateCookieName::derive(&self.0, sha256)
     }
 
+    /// この要求の開始した値を保存する鍵。
+    pub(super) fn store_key(&self, sha256: &dyn Sha256Port) -> PendingKey {
+        PendingKey::derive(&self.0, sha256)
+    }
+
     pub(super) fn expose(&self) -> &str {
         self.0.expose()
     }
@@ -135,6 +141,11 @@ impl fmt::Debug for CodeVerifier {
 /// `S256` の `code_challenge`（RFC 7636 の 4.2）。
 pub(super) fn code_challenge(verifier: &CodeVerifier, sha256: &dyn Sha256Port) -> String {
     base64url(&sha256.digest(verifier.expose().as_bytes()))
+}
+
+/// `state` から導く保存の鍵。SHA-256 の全体で、`state` そのものは含まない。
+pub(super) fn state_store_key(value: &SecretString, sha256: &dyn Sha256Port) -> SecretString {
+    SecretString::new(base64url(&sha256.digest(value.expose().as_bytes())))
 }
 
 /// `state` から導く、Cookie の名前に付ける短い値。`state` そのものは含まない。

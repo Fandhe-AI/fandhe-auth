@@ -328,7 +328,7 @@ fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
             assert!(hits.is_empty(), "D6 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 6, "D6 target files");
+    assert_eq!(seen, 7, "D6 target files");
 }
 
 #[test]
@@ -344,7 +344,7 @@ fn ocl54_d6_positive_controls() {
 }
 
 /// D7（`TASK-320`。`OCL-59` の (a)）: 照合に関わる型・口の名前。
-const CALLBACK_TYPES: [&str; 12] = [
+const CALLBACK_TYPES: [&str; 15] = [
     "RequestState",
     "Nonce",
     "CodeVerifier",
@@ -357,6 +357,9 @@ const CALLBACK_TYPES: [&str; 12] = [
     "BrowserBindingValue",
     "StateSetCookieValue",
     "CallbackOutcome",
+    "PendingKey",
+    "CallbackGuard",
+    "BegunAuthorization",
 ];
 
 /// D7: 素の `pub`（`pub(..)` は除く）の行が、照合の型・口の名前を出す。
@@ -436,7 +439,7 @@ fn ocl59_d7_positive_controls() {
 }
 
 /// D8（`TASK-320`。`OCL-59` の (a)）: 照合と口の呼び出しの形。
-const CALLBACK_CALLS: [&str; 7] = [
+const CALLBACK_CALLS: [&str; 8] = [
     ".state.matches(",
     ".browser_binding.matches(",
     ".issuer.as_str()",
@@ -444,6 +447,7 @@ const CALLBACK_CALLS: [&str; 7] = [
     ".nonce.matches(",
     ".exchange(",
     ".verify_id_token(",
+    ".consume_once(",
 ];
 
 fn d8(lines: &[(usize, String)], call: &str) -> usize {
@@ -578,7 +582,7 @@ fn secr11_d10_authorization_start_writes_no_log() {
             assert!(hits.is_empty(), "D10 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 6, "D10 target files");
+    assert_eq!(seen, 7, "D10 target files");
 }
 
 #[test]
