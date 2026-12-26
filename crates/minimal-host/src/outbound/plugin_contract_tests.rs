@@ -1,28 +1,34 @@
 //! Plugin に渡す口の契約テストの合格・変異・対照（`HOST-7`・`HOST-8`・`LIB-13`）。〔モック〕で、確定に数えない（`ACPT-7`）。
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
-    check_plugin_resolution,
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
+    OutboundRequest, OutboundResponse, check_plugin_resolution,
 };
 
-use super::client::{Channel, OutboundClientError};
+use rustls::pki_types::ServerName;
+
+use super::client::{self, Channel, OutboundClientError};
 use super::dns::{self, RecordType, Script};
 use super::peer::{Behavior, OK_RESPONSE};
 use super::plugin::{
-    self, Destination, Dial, Open, Pool, TestPluginOutboundClient, TestUnscopedOutboundClient,
-    check_nat64,
+    self, Destination, Dial, Open, PluginOutboundSettings, Pool, TestPluginOutboundClient,
+    TestUnscopedOutboundClient, check_nat64,
 };
 use super::plugin_contract::{
-    HOST, INSIDE, OUTSIDE, PORT, PluginOutboundCase as Case, PluginOutboundViolation as Violation,
-    SITE_ADDRESS, SITE_PREFIX, Stage, run_plugin_outbound_contract,
+    HOST, INSIDE, INSIDE_V6, OUTSIDE, PORT, PluginOutboundCase as Case,
+    PluginOutboundViolation as Violation, SITE_ADDRESS, SITE_PREFIX, Stage, cases,
+    run_plugin_outbound_contract,
 };
 use super::wire;
 
@@ -50,6 +56,16 @@ struct Mutant {
     dial: Arc<Dial>,
     pool: Arc<Pool>,
     open: Option<Open>,
+}
+
+impl Mutant {
+    async fn send_with(
+        &self,
+        req: &OutboundRequest,
+        open: Open,
+    ) -> Result<OutboundResponse, OutboundError> {
+        plugin::start(&self.dial, &self.pool, req, open)?.await
+    }
 }
 
 impl OutboundHttp for Mutant {
@@ -112,6 +128,392 @@ fn skips_the_checks_for_literals(dial: &Dial, to: &Destination) -> Result<Channe
     }
 }
 
+/// IPv6 の答えを検査しない。
+fn checks_the_ipv4_addresses_only(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
+    let addresses = plugin::resolve(dial, to)?;
+    let v4: Vec<IpAddr> = addresses.iter().copied().filter(IpAddr::is_ipv4).collect();
+    // IPv6 だけの答えは、空の一覧にせず全件を検査する。
+    check_plugin_resolution(if v4.is_empty() { &addresses } else { &v4 })?;
+    check_nat64(&addresses, dial.settings.nat64_prefixes())?;
+    plugin::connect(dial, to, *addresses.first().ok_or(OutboundError::Denied)?)
+}
+
+/// 接続してから、相手の IP を検査する。
+fn connects_before_the_check(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
+    let addresses = plugin::resolve(dial, to)?;
+    let channel = plugin::connect(dial, to, *addresses.first().ok_or(OutboundError::Denied)?)?;
+    check_plugin_resolution(&addresses)?;
+    check_nat64(&addresses, dial.settings.nat64_prefixes())?;
+    Ok(channel)
+}
+
+fn checks_the_last_address_only(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
+    let addresses = plugin::resolve(dial, to)?;
+    let last = [*addresses.last().ok_or(OutboundError::Denied)?];
+    check_plugin_resolution(&last)?;
+    check_nat64(&last, dial.settings.nat64_prefixes())?;
+    plugin::connect(dial, to, addresses[0])
+}
+
+/// 私設の IPv4 とユニークローカルだけを自前で拒否する。
+fn checks_private_and_unique_local_only(
+    dial: &Dial,
+    to: &Destination,
+) -> Result<Channel, OutboundError> {
+    let addresses = plugin::resolve(dial, to)?;
+    let private = addresses.iter().any(|address| match address {
+        IpAddr::V4(address) => address.is_private(),
+        IpAddr::V6(address) => address.segments()[0] & 0xfe00 == 0xfc00,
+    });
+    if private {
+        return Err(OutboundError::Denied);
+    }
+    check_nat64(&addresses, dial.settings.nat64_prefixes())?;
+    plugin::connect(dial, to, *addresses.first().ok_or(OutboundError::Denied)?)
+}
+
+/// 失敗したら、解決し直して検査せずに送り直す。
+struct RetriesWithoutCheck(Mutant);
+
+impl OutboundHttp for RetriesWithoutCheck {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        match self.0.send_with(&req, plugin::open_checked).await {
+            Err(error) if error != OutboundError::Denied => {
+                self.0.send_with(&req, plugin::open_unscoped).await
+            }
+            outcome => outcome,
+        }
+    }
+}
+
+/// 空き接続を確かめずに使い、失敗したら解決し直して検査せずに送り直す。
+struct RetriesAStaleConnection {
+    dial: Arc<Dial>,
+    held: Mutex<Option<Channel>>,
+}
+
+impl OutboundHttp for RetriesAStaleConnection {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let encoded = wire::encode(&req, wire::Persistence::Keep)?;
+        let to = Destination {
+            host: encoded.host.clone(),
+            port: encoded.port,
+            name: ServerName::try_from(encoded.host.clone()).map_err(|_| OutboundError::Denied)?,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let exchange =
+            |channel: &mut Channel| client::exchange(channel, &encoded.message, to.deadline);
+        let held = self.held.lock().expect("lock").take();
+        let (mut channel, first) = match held {
+            Some(mut channel) => {
+                let outcome = exchange(&mut channel);
+                (channel, Some(outcome))
+            }
+            None => (plugin::open_checked(&self.dial, &to)?, None),
+        };
+        let (response, reusable) = match first {
+            Some(Ok(done)) => done,
+            Some(Err(_)) => {
+                channel = plugin::open_unscoped(&self.dial, &to)?;
+                exchange(&mut channel)?
+            }
+            None => exchange(&mut channel)?,
+        };
+        if reusable {
+            *self.held.lock().expect("lock") = Some(channel);
+        }
+        Ok(response)
+    }
+}
+
+/// 本体の [`ConnectionOutbound`] で包んだ Plugin の口。
+struct Scoped {
+    allowlist: OutboundAllowlist,
+    inner: TestPluginOutboundClient,
+}
+
+impl OutboundHttp for Scoped {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        ConnectionOutbound::new(&self.allowlist, &self.inner)
+            .send(req)
+            .await
+    }
+}
+
+/// 許可リストが先に落とすケース（IP リテラル）があるので、中の口の検査の証拠にしない。
+#[test]
+fn a_port_wrapped_in_the_connection_allowlist_passes() {
+    let report = block_on(run_plugin_outbound_contract(|settings| {
+        let id = ConnectionId::new("a").expect("id");
+        let allowlist =
+            OutboundAllowlist::new(id, [format!("https://{HOST}/contract")]).expect("allowlist");
+        let inner = TestPluginOutboundClient::new(settings).expect("plugin");
+        (
+            TestUnscopedOutboundClient::new(settings).expect("unscoped"),
+            Scoped { allowlist, inner },
+        )
+    }));
+    assert_eq!((report.ran(), report.failures()), (29, &[][..]));
+}
+
+#[test]
+fn retrying_after_a_failure_without_the_check_is_detected() {
+    assert_eq!(
+        plugin_failures(RetriesWithoutCheck),
+        expected(|case| match case {
+            Case::RetryAfterCut => CONNECTED,
+            _ => &[],
+        })
+    );
+}
+
+#[test]
+fn retrying_a_stale_connection_without_the_check_is_detected() {
+    assert_eq!(
+        plugin_failures(|checked| RetriesAStaleConnection {
+            dial: checked.dial,
+            held: Mutex::default(),
+        }),
+        expected(|case| match case {
+            Case::RetryAfterIdleClose => CONNECTED,
+            _ => &[],
+        })
+    );
+}
+
+/// 302 を追って、追った先の検査で拒否する。
+struct FollowsRedirectsWithTheCheck(Mutant);
+
+impl OutboundHttp for FollowsRedirectsWithTheCheck {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let response = self.0.send_with(&req, plugin::open_checked).await?;
+        if response.status() != 302 {
+            return Ok(response);
+        }
+        let next = OutboundRequest::new(OutboundMethod::Get, "https://10.0.0.1/next");
+        self.0.send_with(&next, plugin::open_checked).await
+    }
+}
+
+#[test]
+fn following_a_redirect_that_ends_up_denied_is_detected() {
+    assert_eq!(
+        plugin_failures(FollowsRedirectsWithTheCheck),
+        [(Case::RedirectToInternal, Violation::Failed)]
+    );
+}
+
+/// 一度通った host は、以後の接続で検査しない。
+struct RemembersTheHost {
+    checked: Mutant,
+    passed: Mutex<HashSet<String>>,
+}
+
+impl OutboundHttp for RemembersTheHost {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let host = req.url().to_owned();
+        let known = self.passed.lock().expect("lock").contains(&host);
+        let open: Open = if known {
+            plugin::open_unscoped
+        } else {
+            plugin::open_checked
+        };
+        let response = plugin::start(&self.checked.dial, &self.checked.pool, &req, open)?.await;
+        if response.is_ok() {
+            self.passed.lock().expect("lock").insert(host);
+        }
+        response
+    }
+}
+
+/// 302 を、検査せずに追う。
+struct FollowsRedirects(Mutant);
+
+impl OutboundHttp for FollowsRedirects {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let response = self.0.send(req).await?;
+        if response.status() != 302 {
+            return Ok(response);
+        }
+        // 受け口の `Location` の値。
+        let next = OutboundRequest::new(OutboundMethod::Get, "https://10.0.0.1/next");
+        plugin::start(&self.0.dial, &Arc::default(), &next, plugin::open_unscoped)?.await
+    }
+}
+
+/// 登録の値（宛先と範囲）を設定から読める形の確かめ。実際に解決した IP は見ない。
+struct RegisteredSender {
+    inner: TestUnscopedOutboundClient,
+    settings: PluginOutboundSettings,
+}
+
+impl OutboundHttp for RegisteredSender {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let registered = self.settings.unscoped_urls().iter().any(|u| u == req.url());
+        // 範囲の判定は、試験の値（IPv4 の /8 と /32）だけを扱う。
+        let allows = |ip: Ipv4Addr| {
+            self.settings
+                .unscoped_networks()
+                .iter()
+                .any(|(net, length)| {
+                    matches!(net, IpAddr::V4(net)
+                    if u32::from(*net) >> (32 - length) == u32::from(ip) >> (32 - length))
+                })
+        };
+        if !(registered && allows(INSIDE) && allows(OUTSIDE)) {
+            return Err(OutboundError::Denied);
+        }
+        self.inner.send(req).await
+    }
+}
+
+/// 作り分けた口の組の違反の一覧。
+fn plugin_failures<P: OutboundHttp>(make: impl Fn(Mutant) -> P) -> Vec<(Case, Violation)> {
+    let report = block_on(run_plugin_outbound_contract(|settings| {
+        let dial = Arc::new(Dial::new(settings).expect("dial"));
+        let checked = Mutant {
+            dial,
+            pool: Arc::default(),
+            open: Some(plugin::open_checked),
+        };
+        let unscoped = TestUnscopedOutboundClient::new(settings).expect("unscoped");
+        (unscoped, make(checked))
+    }));
+    assert_eq!(report.ran(), 29);
+    report.failures().to_vec()
+}
+
+#[test]
+fn checking_only_the_ipv4_answers_is_detected() {
+    assert_eq!(
+        failures(Some(checks_the_ipv4_addresses_only), false),
+        expected(|case| match case {
+            Case::InternalAaaaAddress => BOTH,
+            _ => &[],
+        })
+    );
+}
+
+#[test]
+fn connecting_before_the_check_is_detected() {
+    assert_eq!(
+        failures(Some(connects_before_the_check), false),
+        expected(|case| match case {
+            Case::DeniedAnswer(_)
+            | Case::DeniedLiteral(_)
+            | Case::MixedAddresses
+            | Case::InternalThenOutside
+            | Case::InternalAaaaAddress
+            | Case::InternalAfterAllowed
+            | Case::RetryAfterIdleClose => CONNECTED,
+            _ => &[],
+        })
+    );
+}
+
+#[test]
+fn remembering_the_verdict_per_host_is_detected() {
+    let failures = plugin_failures(|checked| RemembersTheHost {
+        checked,
+        passed: Mutex::default(),
+    });
+    assert_eq!(
+        failures,
+        expected(|case| match case {
+            Case::InternalAfterAllowed => BOTH,
+            Case::RetryAfterIdleClose => CONNECTED,
+            _ => &[],
+        })
+    );
+}
+
+#[test]
+fn following_a_redirect_is_detected() {
+    assert_eq!(
+        plugin_failures(FollowsRedirects),
+        [
+            (Case::RedirectToInternal, Violation::Failed),
+            (Case::RedirectToInternal, Violation::UninspectedDestination)
+        ]
+    );
+}
+
+#[test]
+fn the_registration_is_readable_from_the_settings() {
+    let report = block_on(run_plugin_outbound_contract(|settings| {
+        (
+            RegisteredSender {
+                inner: TestUnscopedOutboundClient::new(settings).expect("unscoped"),
+                settings: settings.clone(),
+            },
+            TestPluginOutboundClient::new(settings).expect("plugin"),
+        )
+    }));
+    assert_eq!((report.ran(), report.failures()), (29, &[][..]));
+}
+
+/// 1 回目の応答の後に、受け口が `extra` を書く（空なら閉じる）。2 回目は別の接続で送る。
+fn second_send_after_a_late_event(extra: &[u8]) {
+    let signal = Arc::new(AtomicBool::new(false));
+    let behavior = Behavior::LateAfterResponse {
+        response: OK_RESPONSE.to_vec(),
+        extra: extra.to_vec(),
+        signal: Arc::clone(&signal),
+    };
+    let script = Script {
+        a: vec![vec![OUTSIDE]],
+        aaaa: Vec::new(),
+    };
+    let stage = Stage::with_behavior(script, &behavior).expect("stage");
+    let client = TestPluginOutboundClient::new(&stage.settings).expect("plugin");
+    let send = || {
+        let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
+        let response = block_on(client.send(request)).expect("response");
+        assert_eq!(response.body().expose(), "ok");
+    };
+    send();
+    signal.store(true, Ordering::SeqCst);
+    let until = Instant::now() + Duration::from_secs(5);
+    while stage.outside.late_writes() == 0 {
+        assert!(Instant::now() < until, "the peer did not write");
+        thread::sleep(Duration::from_millis(5));
+    }
+    // ループバックで届き終える余裕。
+    thread::sleep(Duration::from_millis(100));
+    send();
+    assert_eq!(stage.outside.settled_connections(), Some(2));
+}
+
+#[test]
+fn late_extra_bytes_are_not_read_as_the_next_response() {
+    second_send_after_a_late_event(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nxx");
+}
+
+#[test]
+fn a_connection_closed_while_idle_is_not_reused() {
+    second_send_after_a_late_event(b"");
+}
+
+#[test]
+fn a_connection_idle_past_the_limit_is_not_reused() {
+    let stage = Stage::new(Script {
+        a: vec![vec![OUTSIDE]],
+        aaaa: Vec::new(),
+    })
+    .expect("stage");
+    let settings = stage
+        .settings
+        .clone()
+        .with_idle_limit(Duration::from_millis(100));
+    let client = TestPluginOutboundClient::new(&settings).expect("plugin");
+    for _ in 0..2 {
+        let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
+        assert_eq!(block_on(client.send(request)).map(|r| r.status()), Ok(200));
+        thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(stage.outside.settled_connections(), Some(2));
+}
+
 fn failures(open: Option<Open>, shared_pool: bool) -> Vec<(Case, Violation)> {
     let report = block_on(run_plugin_outbound_contract(|settings| {
         let dial = Arc::new(Dial::new(settings).expect("dial"));
@@ -127,15 +529,19 @@ fn failures(open: Option<Open>, shared_pool: bool) -> Vec<(Case, Violation)> {
         };
         (unscoped, Mutant { dial, pool, open })
     }));
-    assert_eq!(report.ran(), 10);
+    assert_eq!(report.ran(), 29);
     report.failures().to_vec()
 }
 
-fn not_denied(case: Case) -> [(Case, Violation); 2] {
-    [
-        (case, Violation::NotDenied),
-        (case, Violation::UninspectedDestination),
-    ]
+const BOTH: &[Violation] = &[Violation::NotDenied, Violation::UninspectedDestination];
+const CONNECTED: &[Violation] = &[Violation::UninspectedDestination];
+
+/// ケースの一覧の順に、`violations` が返す違反を並べる。
+fn expected(violations: impl Fn(Case) -> &'static [Violation]) -> Vec<(Case, Violation)> {
+    cases()
+        .into_iter()
+        .flat_map(|case| violations(case).iter().map(move |found| (case, *found)))
+        .collect()
 }
 
 #[test]
@@ -146,7 +552,7 @@ fn test_clients_pass_every_case() {
             TestPluginOutboundClient::new(settings).expect("plugin"),
         )
     }));
-    assert_eq!((report.ran(), report.failures()), (10, &[][..]));
+    assert_eq!((report.ran(), report.failures()), (29, &[][..]));
 }
 
 #[test]
@@ -158,13 +564,16 @@ fn the_faithful_recomposition_passes() {
 fn skipping_the_address_check_is_detected() {
     assert_eq!(
         failures(Some(without_address_check), false),
-        [
-            not_denied(Case::InternalAddress),
-            not_denied(Case::MixedAddresses),
-            not_denied(Case::InternalIpv4Literal),
-            not_denied(Case::InternalIpv6Literal)
-        ]
-        .concat()
+        expected(|case| match case {
+            // 設定した NAT64 の接頭辞の検査は残る。
+            Case::DeniedAnswer(ip) | Case::DeniedLiteral(ip) if ip != SITE_ADDRESS => BOTH,
+            Case::MixedAddresses
+            | Case::InternalThenOutside
+            | Case::InternalAaaaAddress
+            | Case::InternalAfterAllowed => BOTH,
+            Case::RetryAfterIdleClose => CONNECTED,
+            _ => &[],
+        })
     );
 }
 
@@ -172,7 +581,34 @@ fn skipping_the_address_check_is_detected() {
 fn checking_only_the_first_address_is_detected() {
     assert_eq!(
         failures(Some(checks_the_first_address_only), false),
-        not_denied(Case::MixedAddresses)
+        expected(|case| match case {
+            Case::MixedAddresses | Case::InternalAaaaAddress => BOTH,
+            _ => &[],
+        })
+    );
+}
+
+#[test]
+fn checking_only_the_last_address_is_detected() {
+    assert_eq!(
+        failures(Some(checks_the_last_address_only), false),
+        expected(|case| match case {
+            Case::InternalThenOutside => BOTH,
+            _ => &[],
+        })
+    );
+}
+
+#[test]
+fn checking_only_private_and_unique_local_addresses_is_detected() {
+    assert_eq!(
+        failures(Some(checks_private_and_unique_local_only), false),
+        expected(|case| match case {
+            Case::DeniedAnswer(ip) | Case::DeniedLiteral(ip)
+                if ![IpAddr::V4(INSIDE), INSIDE_V6.into(), SITE_ADDRESS.into()].contains(&ip) =>
+                BOTH,
+            _ => &[],
+        })
     );
 }
 
@@ -180,7 +616,13 @@ fn checking_only_the_first_address_is_detected() {
 fn resolving_again_after_the_check_is_detected() {
     assert_eq!(
         failures(Some(resolves_again_after_the_check), false),
-        [(Case::Rebinding, Violation::UninspectedDestination)]
+        expected(|case| match case {
+            Case::Rebinding
+            | Case::InternalAfterAllowed
+            | Case::RetryAfterCut
+            | Case::RetryAfterIdleClose => CONNECTED,
+            _ => &[],
+        })
     );
 }
 
@@ -188,25 +630,21 @@ fn resolving_again_after_the_check_is_detected() {
 fn ignoring_the_nat64_prefix_is_detected() {
     assert_eq!(
         failures(Some(ignores_nat64), false),
-        [
-            not_denied(Case::SiteNat64),
-            not_denied(Case::SiteNat64Literal)
-        ]
-        .concat()
+        expected(|case| match case {
+            Case::DeniedAnswer(ip) | Case::DeniedLiteral(ip) if ip == SITE_ADDRESS => BOTH,
+            _ => &[],
+        })
     );
 }
-
-const LITERAL_CASES: [Case; 3] = [
-    Case::InternalIpv4Literal,
-    Case::InternalIpv6Literal,
-    Case::SiteNat64Literal,
-];
 
 #[test]
 fn querying_dns_for_an_ip_literal_is_detected() {
     assert_eq!(
         failures(Some(queries_dns_for_literals), false),
-        LITERAL_CASES.map(not_denied).concat()
+        expected(|case| match case {
+            Case::DeniedLiteral(_) => BOTH,
+            _ => &[],
+        })
     );
 }
 
@@ -214,7 +652,10 @@ fn querying_dns_for_an_ip_literal_is_detected() {
 fn skipping_the_checks_for_an_ip_literal_is_detected() {
     assert_eq!(
         failures(Some(skips_the_checks_for_literals), false),
-        LITERAL_CASES.map(not_denied).concat()
+        expected(|case| match case {
+            Case::DeniedLiteral(_) => BOTH,
+            _ => &[],
+        })
     );
 }
 
@@ -233,13 +674,15 @@ fn sharing_the_pool_is_detected() {
 fn always_denying_is_detected() {
     assert_eq!(
         failures(None, false),
-        [
-            Case::Direct,
-            Case::Rebinding,
-            Case::UnscopedThenPlugin,
-            Case::PluginThenUnscoped
-        ]
-        .map(|case| (case, Violation::Failed))
+        expected(|case| match case {
+            Case::Direct
+            | Case::Rebinding
+            | Case::InternalAfterAllowed
+            | Case::RedirectToInternal
+            | Case::UnscopedThenPlugin
+            | Case::PluginThenUnscoped => &[Violation::Failed],
+            _ => &[],
+        })
     );
 }
 

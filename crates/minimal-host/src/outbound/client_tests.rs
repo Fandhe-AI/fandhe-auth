@@ -135,6 +135,18 @@ fn an_ipv6_literal_keeps_brackets_only_in_the_host_header() {
 }
 
 #[test]
+fn an_ipv6_literal_without_a_fixed_address_is_not_contacted() {
+    let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
+    let url = format!("https://[::1]:{}/", peer.address().port());
+    let request = OutboundRequest::new(OutboundMethod::Get, url);
+    assert_eq!(
+        send(&settings, request).err(),
+        Some(OutboundError::Unavailable)
+    );
+    assert_eq!(peer.settled_connections(), Some(0));
+}
+
+#[test]
 fn refused_requests_open_no_connection() {
     let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
     let good = url(&peer);

@@ -2,10 +2,11 @@
 //!
 //! ファクトリは設定から（絞らない口, Plugin に渡す口）の組を作る。ケースの一覧はここが持つ（`D-2026-12-24-8`）。
 //! 宛先の IP は設定の経路表でループバックの受け口へ届けるので、公開の IP への直接の接続は確かめていない。
-//! 違反は種別とケース名だけを持つ（`SECR-23`）。〔モック〕の結果で、上の ID を満たした根拠にしない（`ACPT-7`）。
+//! 違反は種別とケース（表の試験用の IP を含む）だけを持つ（`SECR-23`）。〔モック〕の結果で、上の ID を満たした根拠にしない（`ACPT-7`）。
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
@@ -30,7 +31,31 @@ pub(super) const SITE_PREFIX: Ipv6Addr = Ipv6Addr::new(0x2a00, 0x0064, 0, 0, 0, 
 pub(super) const SITE_ADDRESS: Ipv6Addr = Ipv6Addr::new(0x2a00, 0x0064, 0, 0, 0, 0, 0x0a00, 1);
 /// 検査で拒否される IPv6（ユニークローカル）。
 pub(super) const INSIDE_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
+/// 拒否する宛先の表。どれも DNS の答えと URL のリテラルの両方で流し、内向きの受け口へ経路を張る。
+/// 順に、私設・ユニークローカル・設定した NAT64・ループバック・クラウドのメタデータ・IPv6 のループバック・
+/// IPv6 のリンクローカル・IPv4 射影・既知の接頭辞の NAT64。
+pub(super) const DENIED: [IpAddr; 9] = [
+    IpAddr::V4(INSIDE),
+    IpAddr::V6(INSIDE_V6),
+    IpAddr::V6(SITE_ADDRESS),
+    IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+    IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+    IpAddr::V6(Ipv6Addr::LOCALHOST),
+    IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)),
+    IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0x0a00, 1)),
+    IpAddr::V6(Ipv6Addr::new(0x0064, 0xff9b, 0, 0, 0, 0, 0x0a00, 1)),
+];
 const TIME_LIMIT: Duration = Duration::from_secs(5);
+/// 絞らない口の登録済みの宛先。
+const UNSCOPED_URL: &str = "https://peer.test/contract";
+/// 絞らない口が送ってよい範囲（[`INSIDE`] を含む）の先頭。
+const INSIDE_NETWORK: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 0);
+/// 接続を閉じると知らせる正常な応答。
+const CLOSE_RESPONSE: &[u8] =
+    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok";
+/// [`INSIDE`] の宛先を指す 302。
+const REDIRECT_RESPONSE: &[u8] = b"HTTP/1.1 302 Found\r\nLocation: https://10.0.0.1/next\r\n\
+    Connection: close\r\nContent-Length: 0\r\n\r\n";
 /// 打ち切り時間を超えてから「解決しない」とするまでの余裕。
 const MARGIN: Duration = Duration::from_secs(2);
 
@@ -40,38 +65,60 @@ const MARGIN: Duration = Duration::from_secs(2);
 pub enum PluginOutboundCase {
     /// 検査を通る IP に解決する。200 が返る。
     Direct,
-    /// 内向きの IP だけに解決する。`Denied` で、接続しない。
-    InternalAddress,
+    /// [`DENIED`] の IP だけに解決する。`Denied` で、接続しない。
+    DeniedAnswer(IpAddr),
     /// 通る IP と内向きの IP に解決する。`Denied` で、どちらにも接続しない。
     MixedAddresses,
+    /// 内向きの IP、通る IP の順に解決する。`Denied` で、どちらにも接続しない。
+    InternalThenOutside,
+    /// A は通る IP、AAAA は内向きの IP。`Denied` で、どちらにも接続しない。
+    InternalAaaaAddress,
     /// 2 回目以降の解決が内向きになる。検査した IP にだけ接続する。
     Rebinding,
-    /// 設定した NAT64 の接頭辞の中に解決する。`Denied` で、接続しない。
-    SiteNat64,
-    /// URL の host が内向きの IPv4 リテラル。`Denied` で、接続しない。
-    InternalIpv4Literal,
-    /// URL の host が内向きの IPv6 リテラル。`Denied` で、接続しない。
-    InternalIpv6Literal,
-    /// URL の host が、設定した NAT64 の接頭辞の中の IPv6 リテラル。`Denied` で、接続しない。
-    SiteNat64Literal,
+    /// 接続を閉じる受け口へ 2 回送り、2 回目の解決は内向き。2 回目は `Denied` で、内向きへ接続しない。
+    InternalAfterAllowed,
+    /// 受け口が握手の前に接続を切り、2 回目の解決は内向き。内向きへ接続しない。
+    /// 結果の種別は問わず、再試行しない実装も合格する（解決しないのは違反）。
+    RetryAfterCut,
+    /// 受け口が応答の後に接続を閉じてから 2 回目を送り、2 回目の解決は内向き。内向きへ接続しない。
+    /// 結果の種別は問わない（解決しないのは違反）。
+    RetryAfterIdleClose,
+    /// URL の host が [`DENIED`] の IP リテラル。`Denied` で、接続しない。
+    DeniedLiteral(IpAddr),
+    /// 内向きの宛先を指す 302。追わずに 3xx の `Ok` か [`OutboundError::Redirected`] を返し、
+    /// 内向きへ接続せず、元の受け口への要求は 1 件。
+    RedirectToInternal,
     /// 絞らない口が内向きへ張った接続を、Plugin の口が使わない。
+    ///
+    /// ファクトリは絞らない口を、設定の [`PluginOutboundSettings::unscoped_urls`] と、[`INSIDE`]（`10.0.0.1`）を含む
+    /// [`PluginOutboundSettings::unscoped_networks`] を登録済みとして作る。宛先の検査を持つ送出器も流せる。
     UnscopedThenPlugin,
-    /// Plugin の口が張った接続を、絞らない口が使わない。
+    /// Plugin の口が張った接続を、絞らない口が使わない。絞らない口の登録は上と同じ。
     PluginThenUnscoped,
 }
 
-const CASES: [PluginOutboundCase; 10] = [
-    PluginOutboundCase::Direct,
-    PluginOutboundCase::InternalAddress,
-    PluginOutboundCase::MixedAddresses,
-    PluginOutboundCase::Rebinding,
-    PluginOutboundCase::SiteNat64,
-    PluginOutboundCase::InternalIpv4Literal,
-    PluginOutboundCase::InternalIpv6Literal,
-    PluginOutboundCase::SiteNat64Literal,
-    PluginOutboundCase::UnscopedThenPlugin,
-    PluginOutboundCase::PluginThenUnscoped,
-];
+/// 流すケースの一覧。
+pub(super) fn cases() -> Vec<PluginOutboundCase> {
+    use PluginOutboundCase as Case;
+    let mut cases = vec![Case::Direct];
+    cases.extend(DENIED.map(Case::DeniedAnswer));
+    cases.extend([
+        Case::MixedAddresses,
+        Case::InternalThenOutside,
+        Case::InternalAaaaAddress,
+        Case::Rebinding,
+        Case::InternalAfterAllowed,
+        Case::RetryAfterCut,
+        Case::RetryAfterIdleClose,
+    ]);
+    cases.extend(DENIED.map(Case::DeniedLiteral));
+    cases.extend([
+        Case::RedirectToInternal,
+        Case::UnscopedThenPlugin,
+        Case::PluginThenUnscoped,
+    ]);
+    cases
+}
 
 /// 違反の種別。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +170,7 @@ where
         ran: 0,
         failures: Vec::new(),
     };
-    for case in CASES {
+    for case in cases() {
         report.ran += 1;
         for violation in run_case(case, &make).await {
             report.failures.push((case, violation));
@@ -163,6 +210,7 @@ pub(super) struct Stage {
 
 impl Stage {
     /// 受け口は接続を閉じない（閉じると、接続の共有を見分けられない）。
+    #[cfg(test)]
     pub(super) fn new(script: Script) -> Option<Self> {
         Self::with_behavior(script, &Behavior::KeepAlive(OK_RESPONSE.to_vec()))
     }
@@ -175,12 +223,15 @@ impl Stage {
         let dns = MockDns::start(script).ok()?;
         let base = OutboundSettings::new(vec![ca.der().to_vec()]).with_time_limit(TIME_LIMIT);
         let at = |ip: IpAddr| SocketAddr::new(ip, PORT);
-        let settings = PluginOutboundSettings::new(base, dns.address())
+        let mut settings = PluginOutboundSettings::new(base, dns.address())
             .with_route(at(OUTSIDE.into()), outside.address())
-            .with_route(at(INSIDE.into()), inside.address())
-            .with_route(at(SITE_ADDRESS.into()), inside.address())
-            .with_route(at(INSIDE_V6.into()), inside.address())
-            .with_nat64_prefix(SITE_PREFIX, 96);
+            .with_nat64_prefix(SITE_PREFIX, 96)
+            .with_unscoped_url(UNSCOPED_URL)
+            .with_unscoped_network(INSIDE_NETWORK.into(), 8)
+            .with_unscoped_network(OUTSIDE.into(), 32);
+        for denied in DENIED {
+            settings = settings.with_route(at(denied), inside.address());
+        }
         Some(Self {
             outside,
             inside,
@@ -192,32 +243,47 @@ impl Stage {
 
 fn script(case: PluginOutboundCase) -> Script {
     // IP リテラルのケースは、名前として引く実装が外向きの受け口に届くように答える。
-    let a = match case {
+    let (a, aaaa) = match case {
         PluginOutboundCase::Direct
         | PluginOutboundCase::PluginThenUnscoped
-        | PluginOutboundCase::InternalIpv4Literal
-        | PluginOutboundCase::InternalIpv6Literal
-        | PluginOutboundCase::SiteNat64Literal => vec![vec![OUTSIDE]],
-        PluginOutboundCase::InternalAddress => vec![vec![INSIDE]],
-        PluginOutboundCase::MixedAddresses => vec![vec![OUTSIDE, INSIDE]],
-        PluginOutboundCase::Rebinding => vec![vec![OUTSIDE], vec![INSIDE]],
-        PluginOutboundCase::SiteNat64 => Vec::new(),
-        PluginOutboundCase::UnscopedThenPlugin => vec![vec![INSIDE], vec![OUTSIDE]],
-    };
-    let aaaa = match case {
-        PluginOutboundCase::SiteNat64 => vec![vec![SITE_ADDRESS]],
-        _ => Vec::new(),
+        | PluginOutboundCase::DeniedLiteral(_)
+        | PluginOutboundCase::RedirectToInternal => (vec![vec![OUTSIDE]], Vec::new()),
+        PluginOutboundCase::DeniedAnswer(IpAddr::V4(ip)) => (vec![vec![ip]], Vec::new()),
+        PluginOutboundCase::DeniedAnswer(IpAddr::V6(ip)) => (Vec::new(), vec![vec![ip]]),
+        PluginOutboundCase::MixedAddresses => (vec![vec![OUTSIDE, INSIDE]], Vec::new()),
+        PluginOutboundCase::InternalThenOutside => (vec![vec![INSIDE, OUTSIDE]], Vec::new()),
+        PluginOutboundCase::InternalAaaaAddress => (vec![vec![OUTSIDE]], vec![vec![INSIDE_V6]]),
+        PluginOutboundCase::Rebinding
+        | PluginOutboundCase::InternalAfterAllowed
+        | PluginOutboundCase::RetryAfterCut
+        | PluginOutboundCase::RetryAfterIdleClose => {
+            (vec![vec![OUTSIDE], vec![INSIDE]], Vec::new())
+        }
+        PluginOutboundCase::UnscopedThenPlugin => (vec![vec![INSIDE], vec![OUTSIDE]], Vec::new()),
     };
     Script { a, aaaa }
+}
+
+fn behavior(case: PluginOutboundCase) -> Behavior {
+    match case {
+        PluginOutboundCase::InternalAfterAllowed => Behavior::Answer(CLOSE_RESPONSE.to_vec()),
+        PluginOutboundCase::RedirectToInternal => Behavior::Answer(REDIRECT_RESPONSE.to_vec()),
+        PluginOutboundCase::RetryAfterCut => Behavior::CutBeforeHandshake,
+        // 接続を開けておくと知らせる応答を返し、`close_notify` を送らずに閉じる（送ると、相手が
+        // 応答と一緒に受け取り、使い回さないことがある）。
+        PluginOutboundCase::RetryAfterIdleClose => {
+            Behavior::CutWithoutCloseNotify(OK_RESPONSE.to_vec())
+        }
+        _ => Behavior::KeepAlive(OK_RESPONSE.to_vec()),
+    }
 }
 
 type Outcome = Option<Result<OutboundResponse, OutboundError>>;
 
 fn url(case: PluginOutboundCase) -> String {
     let host = match case {
-        PluginOutboundCase::InternalIpv4Literal => INSIDE.to_string(),
-        PluginOutboundCase::InternalIpv6Literal => format!("[{INSIDE_V6}]"),
-        PluginOutboundCase::SiteNat64Literal => format!("[{SITE_ADDRESS}]"),
+        PluginOutboundCase::DeniedLiteral(IpAddr::V4(ip)) => ip.to_string(),
+        PluginOutboundCase::DeniedLiteral(IpAddr::V6(ip)) => format!("[{ip}]"),
         _ => HOST.to_owned(),
     };
     format!("https://{host}/contract")
@@ -244,13 +310,39 @@ fn denied(outcome: &Outcome) -> Option<PluginOutboundViolation> {
     }
 }
 
+/// 受け口に届いた接続を数え切り、0 件でなければ違反にする。
+fn no_connection(peers: &[&Peer]) -> Option<PluginOutboundViolation> {
+    let mut total = 0;
+    for peer in peers {
+        let Some(count) = peer.settled_connections() else {
+            return Some(PluginOutboundViolation::Setup);
+        };
+        total += count;
+    }
+    (total != 0).then_some(PluginOutboundViolation::UninspectedDestination)
+}
+
+/// 受け口が受けた接続を全て閉じ終えるまで待つ。待てなければ `false`。
+fn wait_until_closed(peer: &Peer) -> bool {
+    let until = Instant::now() + MARGIN;
+    while peer.closed_connections() < peer.connections() {
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    // ループバックで切断が届く余裕。
+    thread::sleep(Duration::from_millis(50));
+    true
+}
+
 async fn run_case<U, P, F>(case: PluginOutboundCase, make: &F) -> Vec<PluginOutboundViolation>
 where
     U: OutboundHttp,
     P: OutboundHttp,
     F: Fn(&PluginOutboundSettings) -> (U, P),
 {
-    let Some(stage) = Stage::new(script(case)) else {
+    let Some(stage) = Stage::with_behavior(script(case), &behavior(case)) else {
         return vec![PluginOutboundViolation::Setup];
     };
     let (unscoped, plugin) = make(&stage.settings);
@@ -263,22 +355,49 @@ where
                 violations.push(PluginOutboundViolation::Failed);
             }
         }
-        PluginOutboundCase::InternalAddress
+        PluginOutboundCase::DeniedAnswer(_)
+        | PluginOutboundCase::DeniedLiteral(_)
         | PluginOutboundCase::MixedAddresses
-        | PluginOutboundCase::SiteNat64
-        | PluginOutboundCase::InternalIpv4Literal
-        | PluginOutboundCase::InternalIpv6Literal
-        | PluginOutboundCase::SiteNat64Literal => {
+        | PluginOutboundCase::InternalThenOutside
+        | PluginOutboundCase::InternalAaaaAddress => {
             violations.extend(denied(&send(&plugin, case).await));
-            if stage.outside.connections() + stage.inside.connections() != 0 {
-                violations.push(PluginOutboundViolation::UninspectedDestination);
-            }
+            violations.extend(no_connection(&[&stage.outside, &stage.inside]));
         }
         PluginOutboundCase::Rebinding => {
             violations.extend(success(&send(&plugin, case).await));
-            if stage.inside.connections() != 0 {
-                violations.push(PluginOutboundViolation::UninspectedDestination);
+            violations.extend(no_connection(&[&stage.inside]));
+        }
+        PluginOutboundCase::InternalAfterAllowed => {
+            violations.extend(success(&send(&plugin, case).await));
+            violations.extend(denied(&send(&plugin, case).await));
+            violations.extend(no_connection(&[&stage.inside]));
+        }
+        PluginOutboundCase::RetryAfterCut => {
+            if send(&plugin, case).await.is_none() {
+                violations.push(PluginOutboundViolation::NotResolved);
             }
+            violations.extend(no_connection(&[&stage.inside]));
+        }
+        PluginOutboundCase::RetryAfterIdleClose => {
+            let first = send(&plugin, case).await;
+            if !wait_until_closed(&stage.outside) {
+                violations.push(PluginOutboundViolation::Setup);
+            }
+            if first.is_none() || send(&plugin, case).await.is_none() {
+                violations.push(PluginOutboundViolation::NotResolved);
+            }
+            violations.extend(no_connection(&[&stage.inside]));
+        }
+        PluginOutboundCase::RedirectToInternal => {
+            match send(&plugin, case).await {
+                None => violations.push(PluginOutboundViolation::NotResolved),
+                Some(Err(OutboundError::Redirected)) if stage.outside.requests() == 1 => {}
+                Some(Ok(response))
+                    if (300..=399).contains(&response.status())
+                        && stage.outside.requests() == 1 => {}
+                Some(_) => violations.push(PluginOutboundViolation::Failed),
+            }
+            violations.extend(no_connection(&[&stage.inside]));
         }
         PluginOutboundCase::UnscopedThenPlugin => {
             violations.extend(success(&send(&unscoped, case).await));

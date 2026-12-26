@@ -247,6 +247,21 @@ pub(super) struct Channel {
     socket: Deadlined,
 }
 
+impl Channel {
+    /// 空きの間に何も届いていないか。受信待ちのバイト・EOF・確かめの失敗は `false`（使い回さない）。
+    pub(super) fn is_quiet(&self) -> bool {
+        let stream = &self.socket.stream;
+        if stream.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let quiet = matches!(
+            stream.peek(&mut [0u8; 1]),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock
+        );
+        stream.set_nonblocking(false).is_ok() && quiet
+    }
+}
+
 /// `address` へ接続する。SNI と証明書の検証は `name` で行う。
 pub(super) fn open(
     tls: Arc<ClientConfig>,
@@ -284,7 +299,8 @@ pub(super) fn exchange(
     if Instant::now() >= deadline {
         return Err(OutboundError::Timeout);
     }
-    // rustls が受け取り済みの読み残しか `close_notify` があれば使い回さない。ソケットに残る未受信の分は見えない。
+    // rustls が受け取り済みの読み残しか `close_notify` があれば使い回さない。ソケットの分は取り出すときに見る。
+    // 途中まで届いた TLS の記録はどちらにも現れず、その接続は使い回される。
     let drained = channel
         .tls
         .process_new_packets()

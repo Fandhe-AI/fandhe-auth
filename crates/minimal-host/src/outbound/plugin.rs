@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundRequest, OutboundResponse, check_plugin_resolution,
@@ -23,14 +23,20 @@ use super::wire::{self, Persistence};
 
 /// RFC 6052 が定める NAT64 の接頭辞の長さ。
 const NAT64_LENGTHS: [u8; 6] = [32, 40, 48, 56, 64, 96];
+/// 空き接続を持つ時間の上限の既定（試験の固定値で、要件の値ではない）。
+const IDLE_LIMIT: Duration = Duration::from_secs(30);
 
-/// 2 つの口へ渡す設定。実装は CA・打ち切り時間・DNS・経路・NAT64 の接頭辞をここからだけ取る。
+/// 2 つの口へ渡す設定。実装は CA・打ち切り時間・DNS・経路・NAT64 の接頭辞と、絞らない口の
+/// 登録済みの宛先・許すネットワークの範囲をここからだけ取る。
 #[derive(Debug, Clone)]
 pub struct PluginOutboundSettings {
     base: OutboundSettings,
     dns_server: SocketAddr,
     routes: HashMap<SocketAddr, SocketAddr>,
     nat64_prefixes: Vec<(Ipv6Addr, u8)>,
+    unscoped_urls: Vec<String>,
+    unscoped_networks: Vec<(IpAddr, u8)>,
+    idle_limit: Duration,
 }
 
 impl PluginOutboundSettings {
@@ -44,6 +50,9 @@ impl PluginOutboundSettings {
             dns_server,
             routes: HashMap::new(),
             nat64_prefixes: Vec::new(),
+            unscoped_urls: Vec::new(),
+            unscoped_networks: Vec::new(),
+            idle_limit: IDLE_LIMIT,
         }
     }
 
@@ -59,6 +68,39 @@ impl PluginOutboundSettings {
     pub fn with_nat64_prefix(mut self, prefix: Ipv6Addr, length: u8) -> Self {
         self.nat64_prefixes.push((prefix, length));
         self
+    }
+
+    /// 絞らない口の登録済みの宛先を足す。Plugin の口には効かない。
+    #[must_use]
+    pub fn with_unscoped_url(mut self, url: impl Into<String>) -> Self {
+        self.unscoped_urls.push(url.into());
+        self
+    }
+
+    /// 絞らない口が送ってよいネットワークの範囲を足す。Plugin の口には効かない。
+    #[must_use]
+    pub fn with_unscoped_network(mut self, address: IpAddr, length: u8) -> Self {
+        self.unscoped_networks.push((address, length));
+        self
+    }
+
+    /// 空き接続を持つ時間の上限を置き換える。
+    #[must_use]
+    pub fn with_idle_limit(mut self, idle_limit: Duration) -> Self {
+        self.idle_limit = idle_limit;
+        self
+    }
+
+    /// 絞らない口の登録済みの宛先。
+    #[must_use]
+    pub fn unscoped_urls(&self) -> &[String] {
+        &self.unscoped_urls
+    }
+
+    /// 絞らない口が送ってよいネットワークの範囲（アドレスと接頭辞の長さ）。
+    #[must_use]
+    pub fn unscoped_networks(&self) -> &[(IpAddr, u8)] {
+        &self.unscoped_networks
     }
 
     /// CA と打ち切り時間。
@@ -112,7 +154,7 @@ impl Dial {
 pub(super) struct Destination {
     pub(super) host: String,
     pub(super) port: u16,
-    name: ServerName<'static>,
+    pub(super) name: ServerName<'static>,
     pub(super) deadline: Instant,
 }
 
@@ -179,30 +221,35 @@ pub(super) fn open_checked(dial: &Dial, to: &Destination) -> Result<Channel, Out
     connect(dial, to, *first)
 }
 
-/// 絞らない口の開き方（失効の通知の送出の役）。
+/// 絞らない口の開き方（失効の通知の送出の役の代役）。
+///
+/// 送出の宛先の検査（`RVPG-26`・`RVPG-27`・`RVPG-63`・`RVPG-64`）を持たないので、送出器の手本にしない。
 pub(super) fn open_unscoped(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
     let addresses = resolve(dial, to)?;
     let first = addresses.first().ok_or(OutboundError::Unavailable)?;
     connect(dial, to, *first)
 }
 
-/// (host, port) ごとの空き接続。持つのは、この口の開き方で張った接続だけ。
+/// (host, port) ごとの空き接続と、空いた時刻。持つのは、この口の開き方で張った接続だけ。
 #[derive(Default)]
-pub(super) struct Pool(Mutex<HashMap<(String, u16), Channel>>);
+pub(super) struct Pool(Mutex<HashMap<(String, u16), (Channel, Instant)>>);
 
 impl Pool {
-    fn take(&self, key: &(String, u16)) -> Option<Channel> {
+    /// 空き時間の上限の内で、何も届いていない接続だけを返す。ほかは捨てる。
+    fn take(&self, key: &(String, u16), idle_limit: Duration) -> Option<Channel> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(key)
+            .filter(|(channel, since)| since.elapsed() < idle_limit && channel.is_quiet())
+            .map(|(channel, _)| channel)
     }
 
     fn put(&self, key: (String, u16), channel: Channel) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, channel);
+            .insert(key, (channel, Instant::now()));
     }
 }
 
@@ -227,7 +274,7 @@ pub(super) fn start(
     let (dial, pool) = (Arc::clone(dial), Arc::clone(pool));
     client::deliver_on_thread(move || {
         let key = (to.host.clone(), to.port);
-        let mut channel = match pool.take(&key) {
+        let mut channel = match pool.take(&key, dial.settings.idle_limit) {
             Some(channel) => channel,
             None => open(&dial, &to)?,
         };
@@ -272,6 +319,8 @@ impl OutboundHttp for TestPluginOutboundClient {
 }
 
 /// 試験専用の、絞らない口。Plugin に渡さない。
+///
+/// 送出の宛先の検査（`RVPG-26`・`RVPG-27`・`RVPG-63`・`RVPG-64`）を持たないので、送出器の手本にしない。
 pub struct TestUnscopedOutboundClient {
     dial: Arc<Dial>,
     pool: Arc<Pool>,
