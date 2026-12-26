@@ -19,7 +19,7 @@ use crate::access_claims::ClaimsBuildError;
 use crate::db_contract::{SessionAuthentication, SessionOrigin, SessionScope};
 
 // TODO(TASK-341): 発行規則と値の形の検査はこの型を使って足す。
-// TODO(TASK-733): 外部ログインのセッションの値は利用者の決定待ち。呼び出しを足す作業の受け先は未定。
+// TODO(TASK-733): 外部ログインのセッションの値は利用者の決定待ち。呼び出しを足す作業の受け先は未定。追跡は #8018。
 
 const PASSKEY_UV_PATH: &str = "/acr/passkey-uv";
 const RECOVERY_PATH: &str = "/acr/recovery";
