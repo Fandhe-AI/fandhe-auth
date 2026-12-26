@@ -13,7 +13,7 @@
 //! （`std::time::Duration`）は仮称・〔提案〕で、人の確認待ち（spec に定めが無い）。根拠の行は検討中のものを含み、
 //! この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
-//! 境界と関係式を持つ全項目の一覧（`HOST-18`）は `docs/records/task-726-config-items.md`。
+//! 境界と関係式を持つ全項目の一覧（`HOST-18`）は `docs/records/task-726-config-items.md`。使い方は `docs/records/task-726-usage.md`。
 //! 初期値の照合（`HOST-19`）は `docs/records/` の TASK-726 の `-checks` の記録の 13 章。
 //! 秘密の欄が無いことの走査（`HOST-20`）は `tests/config_secret_field_scan.rs`。
 //! ```
