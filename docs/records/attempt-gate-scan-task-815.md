@@ -147,3 +147,12 @@
   - 監査の指摘の形: `PresentedSession`・`PendingAuthzKey` を受ける関数、口を持つ公開の型、囲みの `impl` で口を受ける関数、口を継ぐ公開の trait、口を戻り値で渡す公開の trait のメソッド、公開の定数の関数、検証の名前を付ける再輸出。
 - `make lint`・`make build`・`make test`・`make check`・`make secret-scan`: コミットの前に main のセッションが流した結果は PR 本文に書く。
 - 2026-12-26 の追記（`TASK-718` 3/10・#5233。上の数は記録した時点のもので、書き換えない）: 外部ログイン Plugin の契約試験の 10 関数（`PluginUnderTest::begin`・`complete`、`PluginFlow` の値を読み出す 5 つ、`IdpAnswer::nonce`・`access_token`、`CodeChallengeSource::code_challenge`）を、「契約テストの部品」の行に足した。`db-tests` は本番の依存に入らず、提示された値の検証をしない（Claude の読み）。走査の規則・判定待ちの 34 行・下限は変えていない。
+
+## 追記: 招待の発行の操作の 9 行（TASK-245 1/8・#1724）
+
+上の件数は記録した時点のもので、書き換えない。表は 170 行から 179 行、判定待ちは 34 から 35 になった。外部ログイン Plugin の契約試験の 10 行（#5233）と合わせると 189 行。
+
+- 判定待ち（1 行）: `InvitationStore::issue_invitation`。発行した値の書き込みで、ほかの `WRITE` の行と同じ扱い（Claude の読みで、判定は利用者）。
+- 値を型に入れるだけ（1 行）: `InvitationIssuance::new`。期限と発行の時刻の順を見るだけで、照合しない。
+- 読み出し（4 行）: `InvitationIssuance` の `acting_session`・`contact`・`expires_at_ms`・`invitation`。
+- 契約テストの部品（3 行）: `InvitationIssueReadBack::count_invitation_rows`・`InvitationInterruptedIssue::issue_invitation_interrupted`・`InvitationInterleavedRevocation::issue_invitation_with_interleaved_revocation`。

@@ -32,6 +32,10 @@ use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
 };
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
+use fandhe_auth_db_tests::contract::invitation::issue::{
+    InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
+    InvitationIssueReadBack,
+};
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
     RedeemInjection, RedemptionEffects, ReinvitationSeed,
@@ -545,6 +549,39 @@ impl InvitationInterruptedRedeem for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl InvitationIssueReadBack for Unit {
+    fn count_issuer_records(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn count_invitation_rows(
+        &self,
+        _: &PresentedInvitation,
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl InvitationInterruptedIssue for Unit {
+    fn issue_invitation_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationIssuance>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl InvitationInterleavedRevocation for Unit {
+    fn issue_invitation_with_interleaved_revocation(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationIssuance>,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl InvitationReadBack for Unit {
     fn count_redemption_effects(
         &self,
@@ -1387,6 +1424,13 @@ fn invitation_table_has_six_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::cases());
     assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
+}
+
+#[test]
+fn invitation_issue_table_has_ten_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::invitation::issue::issue_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (10, 10, 10));
 }
 
 #[test]
