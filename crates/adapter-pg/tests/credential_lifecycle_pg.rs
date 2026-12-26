@@ -1,4 +1,5 @@
 //! 登録から削除までの一連（AUDB-45。TASK-606 4/6）を PostgreSQL 参照実装に流す。Docker が要るので `#[ignore]`。
+//! 削除した credential が引けないこと（TASK-234 5/6）もここで流す。
 //! 参照実装での合格で、組込み先の合格にも `AUDB-45` の確定にも数えない（ACPT-7）。
 //! 契約ケースは戻り値と窓ごとの件数を見る。窓ごとに書いてよい保存先の区切り（読み取りは 0 件）はここだけが持つ。
 //! 書き込みの記録は試験の準備（トリガ）で、migration ではない。失敗の文に ID・ハンドル・名前を出さない（SECR-23〜27）。
@@ -8,7 +9,7 @@ use fandhe_auth_adapter_pg::{
     install_schema, install_webauthn_state_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, CredentialId, CredentialName, CredentialRevocation,
+    AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialName, CredentialRevocation,
     CredentialStore, LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId,
     PrincipalHandle, PrincipalId, PrincipalRevocation, Recorded, RevocationStore,
     SessionRevocation, StoreError, StoredCredential, WebauthnState, WebauthnStateId,
@@ -312,6 +313,62 @@ async fn counter_race_runs_on_pg() {
     .await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (1, 0));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 削除した credential が一覧で引けないこと（PKEY-26。TASK-234 5/6）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn deleted_credential_is_not_listed_on_pg() {
+    let (running, pool) = start().await;
+
+    let seen = Arc::new(AtomicU64::new(0));
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool, &seen),
+        &contract::credential::deleted_login::deleted_login_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (1, 0));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 失効後のカウンタの更新の拒否は契約の約束ではなく、参照実装の今の挙動。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn sign_count_update_is_rejected_after_revocation_on_pg() {
+    let (running, pool) = start().await;
+
+    let creds = PgCredentialStore::new(pool.clone());
+    let p = PrincipalId::new(vec![0x73; 16]).expect("principal id");
+    let gone = CredentialId::new(vec![0x74; 16]).expect("credential id");
+    let kept = CredentialId::new(vec![0x75; 16]).expect("credential id");
+    for id in [&gone, &kept] {
+        creds
+            .register_credential(&NewCredential::new(p.clone(), id.clone()))
+            .await
+            .expect("register");
+    }
+    PgRevocationStore::new(pool.clone())
+        .revoke_credential_with_notice(Recorded::new(
+            CredentialRevocation::new(p.clone(), gone.clone(), None, 1_700_000_000_000),
+            ChangeKind::Revocation,
+        ))
+        .await
+        .expect("revoke");
+    assert!(matches!(
+        creds.update_sign_count(&p, &gone, 5).await,
+        Err(StoreError::Rejected(_))
+    ));
+    creds
+        .update_sign_count(&p, &kept, 5)
+        .await
+        .expect("kept advances");
 
     pool.close().await;
     running.stop().expect("stops");

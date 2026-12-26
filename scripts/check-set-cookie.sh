@@ -258,6 +258,10 @@ def selftest():
               "crates/client/Cargo.toml": mf, "crates/client/src/lib.rs": "mod authorization_start;\n",
               start + ".rs": "mod state_cookie;\n", start + "/state_cookie.rs": "mod set_cookie;\n" + state,
               RP_FILE: rp}
+        # rp=None は部品が無い木。親の mod も外し、番兵のほかに検査不能を出さない。
+        if rp is None:
+            del t[RP_FILE]
+            t[start + "/state_cookie.rs"] = state
         t.update(extra or {})
         ms = members or ["crates/core", "crates/client"]
         return scan_tree(ms, t, ("core", "client"), ("stub",))
@@ -346,7 +350,7 @@ def selftest():
         ("no-clear", dict(value=GOOD_VALUE.replace("fn clear", "fn clean"))),
         ("no-attr", dict(attr="mod set_cookie_value;\n")),
         ("rp-no-clear", dict(rp=GOOD_RP.replace("fn clear", "fn clean"))),
-        ("rp-missing", dict(state="", extra={"crates/client/src/authorization_start/state_cookie.rs": ""})),
+        ("rp-missing", dict(rp=None)),
         ("unclassified", dict(members=["crates/core", "crates/client", "crates/web"],
                               extra={"crates/web/Cargo.toml": mf, "crates/web/src/lib.rs": ""})),
         ("unreachable", dict(extra={"crates/core/src/a.rs": ""})),

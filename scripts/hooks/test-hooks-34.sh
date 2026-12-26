@@ -158,8 +158,11 @@ sc_reset
 printf 'fn hand(n: &str) -> String { format!("{n}=v; Secure") }\n' >> "${rp_parent}/state_cookie.rs"
 sc_expect "SC26 hand-built value in the parent module -> 1" 1 "A1 crates/client/src/authorization_start/state_cookie.rs:2"
 sc_reset
+# 親の mod も消し、mod の欠けでなく番兵で止まることを確かめる。
+sed '/^mod set_cookie;$/d' "${rp_parent}/state_cookie.rs" > "${rp_parent}/state_cookie.rs.tmp"
+mv "${rp_parent}/state_cookie.rs.tmp" "${rp_parent}/state_cookie.rs"
 rm "${rp}"
-sc_expect "SC27 state cookie part removed -> 2 (cannot inspect)" 2 "error:"
+sc_expect "SC27 state cookie part removed -> 2 (cannot inspect)" 2 "sentinel: crates/client/src/authorization_start/state_cookie/set_cookie.rs is not in the production range"
 sc_reset
 sed 's/fn clear/fn wipe/' "${rp}" > "${rp}.tmp"
 mv "${rp}.tmp" "${rp}"

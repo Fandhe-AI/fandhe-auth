@@ -75,7 +75,13 @@ URL と `Debug` に値が出ないこと、消去値を返す区分と返さな�
 ### 走査と一覧の変更
 
 - `check-set-cookie.sh` の境界に `set_cookie.rs` を足し、`test-hooks-34.sh` に対照を足した。
-- `secret-expose-list.txt` に `issue` の 1 件を足し、`complete` の 3 件を `complete_matched` に改めた。
+- `secret-expose-list.txt` のデータ行は次の 2 行が変わる。一覧の変更は人の承認が要り、この変更は未承認（承認の様式は `task-515-expose-paths.md` の 4/4）。
+
+| 区分 | ファイル・囲む項目（`expose`） | 件数 | 用途と行き先 |
+| --- | --- | --- | --- |
+| 改名 | `callback.rs` の `fn complete` → `fn complete_matched` | 3 → 3 | `iss` の照合、認可コードの非空の確認、`at_hash` の照合。値は外へ出さない |
+| 追加 | `state_cookie/set_cookie.rs` の `StateSetCookieValue` の `fn issue` | 0 → 1 | 外への送信。`Set-Cookie` の値に入れ、秘密値の型のまま利用側へ返す |
+
 - `derivation_scan.rs` の D6・D10 の対象ファイル数を 5 から 6 にし、D7 の型の名前を 3 つ足した。
 - 自由文の判定の走査（`crates/core/tests/free_text_judgement_scan.rs`）の型の表に `StateCookieName`（分類 `ID`）を足した。
 
