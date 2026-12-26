@@ -113,6 +113,11 @@ impl AuthenticatedSession {
     pub fn principal(&self) -> &PrincipalId {
         &self.principal
     }
+
+    /// 複製せずに（セッション ID, 本人）へ分ける。
+    pub(crate) fn into_parts(self) -> (SessionId, PrincipalId) {
+        (self.session, self.principal)
+    }
 }
 
 /// セッションの失効 1 件（仮称）。欄は private。失効の時刻は呼び出し側が渡す（AUDB-16）。

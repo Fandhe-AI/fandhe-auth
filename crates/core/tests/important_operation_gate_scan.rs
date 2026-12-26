@@ -59,7 +59,14 @@ const ENTRIES: [Entry; 6] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 19] = [
+const SITES: [(&str, &str, usize); 21] = [
+    // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
+    ("ActingSessionCondition::new", "reauth_gate.rs", 1),
+    (
+        "ActingSessionCondition::new",
+        "db_contract/revocation.rs",
+        1,
+    ),
     // passkey の追加の state の発行と消費は、`issue_state` などが共用なので種類の値で数える。
     ("StateBinding::AddPasskey", "passkey_add.rs", 1),
     ("StateBinding::AddPasskey", "passkey_state/payload.rs", 2),
