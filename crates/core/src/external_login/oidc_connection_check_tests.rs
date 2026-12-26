@@ -3,7 +3,7 @@
 use super::method_check::{CheckId, CheckItem, CheckStage, ContractSuite, method_check_table};
 use super::oidc_connection_check::{
     ConnectionConfigError, ConnectionConfigErrorKind as Kind, OidcConnectionConfig,
-    validate_oidc_connection, validate_rows,
+    validate_oidc_connection, validate_rows_for_test,
 };
 use super::{ClientSecretMethod, ConnectionId};
 use crate::outbound_http::OutboundAllowlist;
@@ -228,7 +228,7 @@ fn host8_destination_item_alone_rejects_missing_urls() {
     for break_it in cases {
         let mut c = config();
         break_it(&mut c);
-        let got = validate_rows(&row, &id("conn-a"), &c, &allow_all());
+        let got = validate_rows_for_test(&row, &id("conn-a"), &c, &allow_all());
         assert_eq!(got, rejected(CheckId::DestinationAllowlist, Kind::Unset));
     }
 }
@@ -241,7 +241,7 @@ fn plg43_row_without_a_check_is_rejected() {
         suite: ContractSuite::Oidc,
         refs: &[],
     }];
-    let got = validate_rows(&row, &id("conn-a"), &config(), &allow_all());
+    let got = validate_rows_for_test(&row, &id("conn-a"), &config(), &allow_all());
     assert_eq!(got, rejected(CheckId::IdpEntityId, Kind::NotImplemented));
 }
 

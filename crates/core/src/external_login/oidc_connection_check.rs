@@ -83,7 +83,7 @@ pub(crate) fn validate_oidc_connection(
 }
 
 /// `rows` の登録の段の行を順に確かめる。表と分けているのは、検査の無い行の拒否を試験するため。
-pub(super) fn validate_rows(
+fn validate_rows(
     rows: &[CheckItem],
     connection_id: &ConnectionId,
     config: &OidcConnectionConfig,
@@ -94,6 +94,17 @@ pub(super) fn validate_rows(
             .map_err(|kind| ConnectionConfigError { item: row.id, kind })?;
     }
     Ok(())
+}
+
+/// 試験だけが任意の行を渡す口。本番ビルドには無い（`PLG-43`）。
+#[cfg(test)]
+pub(super) fn validate_rows_for_test(
+    rows: &[CheckItem],
+    connection_id: &ConnectionId,
+    config: &OidcConnectionConfig,
+    allowlist: &OutboundAllowlist,
+) -> Result<(), ConnectionConfigError> {
+    validate_rows(rows, connection_id, config, allowlist)
 }
 
 /// 1 項目の検査。ほかの項目が先に通ったことを前提にしない。
