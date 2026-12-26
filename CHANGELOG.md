@@ -11,6 +11,14 @@
 
 - **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: この入口を流す実装は、応答しない宛先への送出が残っていても、ほかの宛先への送出と再送を待たせない。流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::RecoveryCodeReissue::new` が、本人と時刻の代わりに `ActingSessionCondition` と復旧コードを受ける形になった。`RecoveryCodeStore::reissue_recovery_codes` の実装には、操作中のセッションの条件を発行と同じ原子的な操作の中で確かめる義務が増える（`TASK-236`・`SESS-38`・`AUDB-49`・`D-2026-12-26-1` の (3)(l)）。
+  移行: 呼び出し側は `ActingSessionCondition` を渡す。実装側は、同じトランザクションの中で条件を確かめ（値の入れ替え・失効と直列化する）、満たさなければ識別部の衝突より先に `StoreError::Rejected(Rejection::AlreadyConsumed)` を返して何も変えない。
+- **破壊的変更**: `fandhe-auth-db-tests` の `contract::recovery_code::reissue_cases` と `suite` の復旧コードの入口に、`SessionStore` などの境界が増えた。表 `reissue_condition_cases`（3 件）と trait `RecoveryCodeRecordReadBack` を追加した（`TASK-236`・`LIB-12`）。
+  移行: 契約テストを流す型に `SessionStore`・`SessionValueHashSource` を実装し、条件の表と `suite` を使う場合は `RecoveryCodeRecordReadBack` も実装する。
+- **破壊的変更**: `fandhe-auth-core` の `TokenStore::rotate_refresh` の実装に、持ち主が認証セッションの系列は保存済みのスコープが `SessionScope::Standard` のときだけ回転を成立させる義務を足した（`TASK-232`・`LIFE-29`。仮置き・人の確認待ち）。署名は変えない。復旧スコープとスコープ未保存の持ち主は、未知の値と同じ拒否にして行を変えない。
+  移行: 回転の消費の条件に通常のスコープを足す（消費と同じ原子的な操作の中で判定する）。スコープを保存していない既存のセッションは回転できなくなるので、ログインの完了の時に `SessionStore::assign_session_scope` で保存する。
+- **破壊的変更**: `fandhe-auth-db-tests` に、持ち主のスコープと回転の表 `contract::token::session_scope::session_scope_cases`（2 件）を追加し、`suite::token` の表にも入れた（`TASK-232`・`LIB-12`）。`suite::token` の `SessionExpirySeed` は、通常のスコープの行を置くことを前提にする。
+  移行: 回転の実装に上の条件を足し、試験の準備の口（`SessionExpirySeed`・`RefreshSeed`）で置くセッションに通常のスコープを付ける。
 - **破壊的変更**: `fandhe-auth-minimal-host` の契約テストに、応答しない受け口への送出を流す入口 `run_stalled_peer_contract`・`assert_stalled_peer_contract` と型 `StalledPeerReport`・`StalledPeerViolation` を追加した（`TASK-401` 5/8・`HOST-7`・`LIB-12`）。20 回 × 失効 50 件で、打ち切りと正常な宛先の遅れ、要求の件数と本文を確かめる。打ち切りの許容と遅れの上限は試験の値（提案）。既存の入口は変えないが、契約テストの追加のため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: この入口を流す組込み先は、渡された設定（CA・接続先・打ち切り時間）に従うクライアントを作る。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に、墓標の台帳の表 `contract::tombstone_ledger::cases`（4 件）・`contract::ledger_application::cases`（3 件）と入口 `suite::tombstone_ledger`・`suite::ledger_application`（`_report` を含む）を追加した（`TASK-616` 7/8・`AUDB-68`・`ORST-3`・`ORST-4`・`ORST-13`・`LIB-12`）。追記と採番、人の actor の拒否、受けた ID の再適用、接続の 2 つの一覧を確かめる。2 プロセス・途中停止・台帳先行・同時の再適用・記録が付いた通常の操作は見ない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
@@ -170,6 +178,8 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `SessionRecord::at_login`・`at_login_without_active_auth` が、末尾に現在の時刻 `now_ms` を受け取り、`Result<SessionRecord, SessionRecordError>` を返すようになった（`TASK-223`・`SESS-18`・`HOST-17`）。作成時刻が現在より後の行、絶対期限が作成時刻以前の行、作成時刻から 24 時間を超える行は作れない（ちょうど 24 時間は通す）。型 `db_contract::SessionRecordError` を追加した。名前は仮称で人の確認待ち。
+  移行: 呼び出しの末尾に、行を作る直前に時計の口から取った現在の時刻を足し、`Result` を処理する。24 時間を超える期限、作成時刻以前の期限、未来の作成時刻を渡している箇所は直す。
 - `fandhe-auth-client` の薄い検証部は、許容幅を越えて未来の `iat` を持つ ID トークンを拒否する（`TASK-320`・`CLM-20`）。内部の ID トークンの検証部の組み立てに、許容幅（5〜300 秒。既定値なし）が必須の引数として加わった。変更は crate の外へ出さない型だけで、今の公開 API は変わらず、利用側の移行は要らない。
 - **破壊的変更**: `fandhe-auth-core` の `invitation::check_invite_value` が、前段の試行の制限の口 `AttemptGate` を先頭の引数に取る `async fn` になった（`TASK-815` 2/8・`HOST-26`）。口は値の有無・書式を見る前に 1 回だけ呼び、拒否なら検査しない。`decide_invite_start` は変えない。
   移行: `AttemptGate` の実装を先頭で渡し、`.await` する。前段の拒否も `InviteInvalid` で返る。上限を超えたことによる拒否には、組込み先は登録済みと未登録で同じ HTTP 429 `rate_limited` を返す（`THRT-25`）。見分けるには、要求ごとに作る実装に前段の答えを持たせる。持たせるのはこのためだけで、持った答えで次の `admit` を許可しない（案）。

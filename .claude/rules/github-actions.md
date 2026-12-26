@@ -536,7 +536,7 @@ GitHub Actions のキャッシュ（`actions/cache`・`actions/setup-node` の `
 - Rust の 3 ジョブ（`build-test`・`lint`・`it-db-ci`）に cargo の依存と `target/` のキャッシュを入れた（TASK-6 8/10・#55）。
   方式は公式の `actions/cache/restore` と `actions/cache/save` の分離（v6.1.0。SHA 固定）で、第三者の action は使わない。
   保存は `main` への push だけ（PR は復元のみ）。キャッシュはジョブごとに分ける
-- キー: `cargo-<ジョブ名>-v1-<OS>-<rustc -vV のハッシュ>-<ルートの Cargo.lock のハッシュ>`。restore-keys は同じジョブ・同じ toolchain の版までで、
+- キー: `cargo-<ジョブ名>-<版>-<OS>-<rustc -vV のハッシュ>-<ルートの Cargo.lock のハッシュ>`。版はジョブごとに持つ（`build-test` は `v2`、ほかは `v1`）。restore-keys は同じジョブ・同じ toolchain の版までで、
   toolchain の版が変われば cold にする。版セグメントを上げる条件は `ci.yml` の `build-test` 直前のコメントに書く
 - パス: cargo の registry（index・cache）・cargo の取得元 DB・`target/`。`target/tmp`（試験の一時ファイル・記録）は保存から外す
 - 入れる前の計測（手元の cold ビルド）: `Compiling` は build で 33 件・test の build で 32 件、`target/` は約 780 MB、registry の index と cache は約 370 MB。
@@ -553,8 +553,8 @@ registry と `target/` をジョブ間で共有する方式は、そのまま受
   `restore-keys` の前方一致に合う項目を作れる。復元した `target/` の依存は再ビルドされないため、混入した成果物がそのまま使われる。
   キャッシュに書ける workflow を足す・発火を変えるときは、この境界に入るかを見る（`scheduled.yml` に `schedule` を足す TASK-681 も同じ）（→ 2026-12-22: `scheduled.yml` は `actions/cache` を使わないが、`main` の上で `schedule` でも動くので、この境界に入るとして扱う〔Claude の読み〕）
 - 汚染を疑ったときの手順:
-    1. `main` スコープの `cargo-*-v1-*` のキャッシュを消す（`gh cache list -L 100 --ref refs/heads/main --key cargo- --json id,key` で確かめ、`gh cache delete <id>`）
-    2. `ci.yml` の key と restore-keys の版のセグメント（`v1`）を同時に上げる。上げないと、消す前に作られた項目や、消した後の `main` の push が同じ世代を作り直す
+    1. `main` スコープの `cargo-*` のキャッシュ（どの版も）を消す（`gh cache list -L 100 --ref refs/heads/main --key cargo- --json id,key` で確かめ、`gh cache delete <id>`）
+    2. `ci.yml` の key と restore-keys の版のセグメント（ジョブごと）を同時に上げる。上げないと、消す前に作られた項目や、消した後の `main` の push が同じ世代を作り直す
 
 ### 前提: 容量と課金
 

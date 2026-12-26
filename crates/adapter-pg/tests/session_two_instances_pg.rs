@@ -88,7 +88,9 @@ async fn two_instances_start_on_one_database() {
             hash,
             CREATED,
             EXPIRES,
-        );
+            CREATED,
+        )
+        .expect("row");
         assert_eq!(
             writer
                 .sessions
@@ -138,7 +140,9 @@ async fn insert(
         hash,
         CREATED,
         EXPIRES,
-    );
+        CREATED,
+    )
+    .expect("row");
     let inserted = writer
         .sessions
         .insert_session(Recorded::new(row, ChangeKind::Issuance))

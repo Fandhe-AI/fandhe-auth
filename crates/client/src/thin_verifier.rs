@@ -78,6 +78,7 @@ const MIN_IAT_FUTURE_TOLERANCE: Duration = Duration::from_secs(5);
 const MAX_IAT_FUTURE_TOLERANCE: Duration = Duration::from_secs(300);
 
 /// ID トークンの `iat` が現在より未来でよい幅（`CLM-20`・`D-2026-12-25-4` の (3)(h)）。既定値は持たない。
+/// - 同じ値を、開始の時刻より前に見えるコールバックの許容にも使う（`OCL-49`）
 /// - 前提: 発行側の T_skew を長くしたら、この値もそれ以上にする
 /// - この crate は発行側の T_skew を知らず、食い違いは起動時に見つからない（正しいトークンを拒む側に倒れる）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +94,10 @@ impl IatFutureTolerance {
         i64::try_from(value.as_secs())
             .map(Self)
             .map_err(|_| PolicyRejected::IatFutureToleranceOutOfRange)
+    }
+
+    pub(crate) fn as_secs(self) -> i64 {
+        self.0
     }
 }
 

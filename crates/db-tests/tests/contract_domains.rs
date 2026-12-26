@@ -1224,6 +1224,13 @@ fn token_session_validity_table_has_two_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn token_session_scope_table_has_two_cases_and_unknown_is_a_failure() {
+    // 準備・回転の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::token::session_scope::session_scope_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
 fn credential_table_has_one_case_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
     let (report, calls) = run(contract::credential::cases());
@@ -1334,6 +1341,12 @@ fn recovery_code_reissue_table_has_four_cases_and_unknown_is_a_failure() {
     let (report, calls) = run(contract::recovery_code::reissue_cases());
     assert_eq!((report.executed(), report.failed()), (4, 4));
     assert!(calls >= 4);
+}
+
+#[test]
+fn recovery_code_reissue_condition_table_has_three_cases_and_unknown_is_a_failure() {
+    let (report, _) = run(contract::recovery_code::reissue_condition_cases());
+    assert_eq!((report.executed(), report.failed()), (3, 3));
 }
 
 #[test]

@@ -34,6 +34,8 @@ pub(crate) enum RecoveryCodeReissueError {
 ///
 /// - 前提: CSRF の検査は呼び出し側。本人は引数で受けず、提示されたセッションからだけ取る。
 /// - 戻り値: 保存に成功したときだけ平文の組。
+/// - 保存先は書き込みの中で操作中のセッションの条件を確かめる。`Reissue(Rejected(AlreadyConsumed))` は書き込みの時点で
+///   条件を満たさなかったことを表し、平文は捨て、再試行も再認証の促しもしない（`SESS-38`・`AUDB-2`）。
 /// - エラー: `Err` は発行済みと扱わず平文を捨てる。再試行しない（`AUDB-30`）。拒否でセッションは失効させない（`SESS-45`）。
 ///   `Unknown` は反映済みかもしれず、本人は発行し直す（`AUDB-28`）。
 pub(crate) async fn reissue_recovery_codes_with_session<S, R>(
@@ -54,7 +56,7 @@ where
     let (codes, issued) = generate_recovery_codes(rng)
         .map_err(RecoveryCodeReissueError::Random)?
         .into_parts();
-    let reissue = RecoveryCodeReissue::new(holder.into_principal(), codes, now_ms)
+    let reissue = RecoveryCodeReissue::new(holder.into_acting_session(), codes)
         .ok_or(RecoveryCodeReissueError::InvalidCodes)?;
     store
         .reissue_recovery_codes(
