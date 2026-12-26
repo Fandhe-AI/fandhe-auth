@@ -33,6 +33,8 @@ const TOKEN_ENDPOINT: &str = "https://issuer.example/token";
 const REDIRECT: &str = "https://rp.example/callback";
 const CLIENT: &str = "client-a";
 const NOW: i64 = 1_000;
+/// 時計のずれの許容幅（秒）。
+const TOLERANCE: i64 = 5;
 const CLOCK: FixedClock = FixedClock(Some(NOW));
 
 /// 待たない future だけを駆動する。
@@ -88,11 +90,20 @@ impl ProviderMetadataSource for Source {
 }
 
 fn settings_for(client_id: &str, redirect_uri: &str) -> AuthorizationSettings {
+    settings_with_tolerance(client_id, redirect_uri, TOLERANCE)
+}
+
+fn settings_with_tolerance(
+    client_id: &str,
+    redirect_uri: &str,
+    secs: i64,
+) -> AuthorizationSettings {
     AuthorizationSettings::new(
         ExpectedIssuer::new(ISSUER).unwrap(),
         client_id,
         redirect_uri,
         vec!["openid".to_owned()],
+        IatFutureTolerance::new(Duration::from_secs(secs.unsigned_abs())).unwrap(),
     )
     .unwrap()
 }

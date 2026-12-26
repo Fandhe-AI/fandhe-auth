@@ -1083,7 +1083,7 @@ const EXTERNAL: [(&str, bool, &str); 59] = [
     (
         "PendingAuthorizationStore",
         false,
-        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+        "crate の中だけの port の trait。データを運ばず、公開した後は組込み先が実装を持つ",
     ),
     (
         "CodeVerifierCipherPort",

@@ -8,6 +8,7 @@ use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use super::pending_store::tests::MemoryPendingStore;
 use super::pending_store::{
@@ -134,13 +135,17 @@ fn scopes(values: &[&str]) -> Vec<String> {
     values.iter().map(|s| (*s).to_owned()).collect()
 }
 
+fn tolerance() -> IatFutureTolerance {
+    IatFutureTolerance::new(Duration::from_secs(5)).unwrap()
+}
+
 fn settings_with(
     client_id: &str,
     redirect_uri: &str,
     scope: &[&str],
 ) -> Result<AuthorizationSettings, SettingsRejected> {
     let issuer = ExpectedIssuer::new(ISSUER).unwrap();
-    AuthorizationSettings::new(issuer, client_id, redirect_uri, scopes(scope))
+    AuthorizationSettings::new(issuer, client_id, redirect_uri, scopes(scope), tolerance())
 }
 
 fn source(reply: Result<ProviderMetadata, MetadataFetchFailed>) -> FakeSource {
@@ -655,7 +660,8 @@ fn invalid_settings_are_rejected() {
 fn development_issuer_cannot_start_authorization() {
     let issuer = ExpectedIssuer::new_development("http://localhost").unwrap();
     assert_eq!(
-        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"])).unwrap_err(),
+        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"]), tolerance())
+            .unwrap_err(),
         SettingsRejected::Issuer
     );
 }
@@ -665,7 +671,7 @@ fn development_issuer_cannot_start_authorization() {
 fn unusable_issuers_are_rejected() {
     let build = |value: &str| {
         let issuer = ExpectedIssuer::new(value).unwrap();
-        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"]))
+        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"]), tolerance())
     };
     for issuer in [
         "https://user@issuer.example",
@@ -721,8 +727,14 @@ fn unsafe_characters_and_broken_percent_encoding_are_rejected() {
         for issuer in [format!("{ISSUER}/a{bad}"), format!("{ISSUER}?a={bad}")] {
             let expected = ExpectedIssuer::new(issuer.clone()).unwrap();
             assert_eq!(
-                AuthorizationSettings::new(expected, "a", CALLBACK, scopes(&["openid"]))
-                    .unwrap_err(),
+                AuthorizationSettings::new(
+                    expected,
+                    "a",
+                    CALLBACK,
+                    scopes(&["openid"]),
+                    tolerance()
+                )
+                .unwrap_err(),
                 SettingsRejected::Issuer,
                 "{issuer:?}"
             );
@@ -742,6 +754,7 @@ fn valid_percent_encoding_and_url_punctuation_are_accepted() {
         "a",
         redirect,
         scopes(&["openid"]),
+        tolerance(),
     )
     .unwrap();
     let reply = ProviderMetadata {

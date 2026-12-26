@@ -70,7 +70,7 @@ pub(crate) enum CallbackRejected {
     BrowserBindingMismatch,
     /// 開始からの有効時間が過ぎたか、時刻が分からない。
     RequestExpired,
-    /// 今の時刻が開始の時刻より前。
+    /// 今の時刻が、開始の時刻より許容幅を越えて前。
     RequestNotYetStarted,
     /// 認可応答の `iss` パラメータが無い。
     IssParamMissing,
@@ -268,12 +268,15 @@ impl CallbackGuard {
         }
     }
 
-    /// 開始の時刻以降で期限より前か。時刻が分からなければ期限切れとする。
+    /// 期限より前で、開始の時刻より前なら差が許容幅の内（ちょうどを含む）か。時刻が分からなければ期限切れとする。
+    /// 許容幅は台ごとの時計のずれのためで、期限には足さない。
     fn check_time(&self, clock: &dyn VerificationClock) -> Result<(), CallbackRejected> {
         let now = clock
             .unix_seconds()
             .ok_or(CallbackRejected::RequestExpired)?;
-        if now < self.started_at {
+        // 下限を表せないときは、許容幅を縮めて通さず拒む。
+        let earliest = self.started_at.checked_sub(self.clock_tolerance.as_secs());
+        if earliest.is_none_or(|earliest| now < earliest) {
             Err(CallbackRejected::RequestNotYetStarted)
         } else if now < self.expires_at {
             Ok(())
@@ -285,7 +288,7 @@ impl CallbackGuard {
 
 /// コールバックを受ける入口。結び付けと時刻を確かめてから、開始した値を 1 回だけ消費して照合する。
 ///
-/// - 結び付けの不一致と、開始の時刻より前の拒否では、保存を変えない。期限切れは消費してから拒む。
+/// - 結び付けの不一致と、許容幅を越えて開始より前の拒否では、保存を変えない。期限切れは消費してから拒む。
 /// - 交換と ID トークンの検証は、期限内の消費に成功するまで呼ばない。
 /// - 消費の後の失敗でも値は戻さない（開始からやり直す）。
 pub(crate) async fn complete_callback<

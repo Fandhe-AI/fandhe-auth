@@ -22,8 +22,8 @@ pub(crate) use callback::IdTokenVerifyPort;
 use pending_store::{PendingAuthorizationStore, PutOutcome};
 pub(crate) use provider_metadata::VerifiedIssuer;
 
-use crate::thin_verifier::ExpectedIssuer;
 use crate::thin_verifier::id_token::VerificationClock;
+use crate::thin_verifier::{ExpectedIssuer, IatFutureTolerance};
 use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
 use request_values::{CodeVerifier, Nonce, RandomSource, RequestState, Sha256Port, code_challenge};
 use state_cookie::{BrowserBindingValue, StateCookieMaxAge, StateSetCookieValue};
@@ -48,6 +48,8 @@ pub(crate) struct AuthorizationSettings {
     scopes: Vec<String>,
     /// `state` の Cookie の有効時間。`Max-Age` と、開始した値の期限の両方に使う。
     state_cookie_max_age: StateCookieMaxAge,
+    /// 開始した台より遅れた時計で受けるコールバックの許容幅。
+    clock_tolerance: IatFutureTolerance,
 }
 
 impl AuthorizationSettings {
@@ -55,11 +57,13 @@ impl AuthorizationSettings {
     /// - `client_id`: 非空で制御文字なし
     /// - `redirect_uri`: [`is_https_url`] を満たし、fragment なし
     /// - `scopes`: `openid` を含み、重複なしの RFC 6749 の scope-token
+    /// - `clock_tolerance`: ID トークンの検証部に渡す許容幅と同じ値
     pub(crate) fn new(
         issuer: ExpectedIssuer,
         client_id: impl Into<String>,
         redirect_uri: impl Into<String>,
         scopes: Vec<String>,
+        clock_tolerance: IatFutureTolerance,
     ) -> Result<Self, SettingsRejected> {
         if !is_https_url(issuer.as_str()) || issuer.as_str().contains(['?', '#']) {
             return Err(SettingsRejected::Issuer);
@@ -90,6 +94,7 @@ impl AuthorizationSettings {
             redirect_uri,
             scopes,
             state_cookie_max_age: StateCookieMaxAge::default(),
+            clock_tolerance,
         })
     }
 
@@ -153,8 +158,9 @@ pub(crate) struct PendingAuthorization {
 pub(crate) struct CallbackGuard {
     /// 開始時の Cookie の値。コールバックで受けた値と比べる（`OCL-49`）。
     browser_binding: BrowserBindingValue,
-    /// 開始の時刻（UNIX 秒）。これより前の時刻では受けない。
+    /// 開始の時刻（UNIX 秒）。これより `clock_tolerance` を越えて前の時刻では受けない。
     started_at: i64,
+    clock_tolerance: IatFutureTolerance,
     /// 期限（UNIX 秒）。この時刻ちょうどからは受けない。
     expires_at: i64,
 }
@@ -295,6 +301,7 @@ impl AuthorizationStarter {
                 guard: CallbackGuard {
                     browser_binding,
                     started_at,
+                    clock_tolerance: self.settings.clock_tolerance,
                     expires_at,
                 },
             },

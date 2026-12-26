@@ -24,8 +24,17 @@ struct Flow {
 
 impl Flow {
     fn begin<S: PendingAuthorizationStore>(store: &S, random: &CountingRandom) -> Self {
-        let starter = starter_for(CLIENT, REDIRECT);
-        let begun = ready(starter.begin(store, random, &FakeSha, &CLOCK)).unwrap();
+        Self::begin_at(store, random, settings_for(CLIENT, REDIRECT), NOW)
+    }
+
+    fn begin_at<S: PendingAuthorizationStore>(
+        store: &S,
+        random: &CountingRandom,
+        settings: AuthorizationSettings,
+        started_at: i64,
+    ) -> Self {
+        let clock = FixedClock(Some(started_at));
+        let begun = ready(starter_with(settings).begin(store, random, &FakeSha, &clock)).unwrap();
         let url = begun.redirect.expose();
         let value = |name: &str| {
             let (_, query) = url.split_once('?').unwrap();
@@ -198,14 +207,87 @@ fn ocl49_an_expired_callback_from_another_browser_does_not_consume() {
     assert_eq!((store.consume_calls(), victim.ports()), (0, (0, 0)));
 }
 
-// OCL-49: 開始の時刻より前は消費せず Cookie も消さないので、時刻が追い付けば通る。
+const NOT_YET: (Option<CallbackRejected>, bool) =
+    (Some(CallbackRejected::RequestNotYetStarted), false);
+
+// OCL-49: 時計の遅れは許容幅ちょうどまで受け、越えれば消費せずに拒む。
+#[test]
+fn ocl49_a_clock_behind_the_start_is_accepted_up_to_the_tolerance() {
+    let random = CountingRandom::default();
+    for tolerance in [TOLERANCE, 300] {
+        let settings = || settings_with_tolerance(CLIENT, REDIRECT, tolerance);
+        for behind in [0, 1, tolerance] {
+            let store = MemoryPendingStore::default();
+            let flow = Flow::begin_at(&store, &random, settings(), NOW);
+            let got = seen(flow.call(&store, flow.params(), Some(NOW - behind)));
+            assert_eq!(got, PASSED, "tolerance={tolerance} behind={behind}");
+            assert_eq!((store.consume_calls(), flow.ports()), (1, (1, 1)));
+        }
+        let store = MemoryPendingStore::default();
+        let flow = Flow::begin_at(&store, &random, settings(), NOW);
+        let got = seen(flow.call(&store, flow.params(), Some(NOW - tolerance - 1)));
+        assert_eq!(got, NOT_YET, "tolerance={tolerance}");
+        assert_eq!((store.consume_calls(), flow.ports()), (0, (0, 0)));
+    }
+}
+
+// OCL-49: 許容幅は期限を延ばさない。
+#[test]
+fn ocl49_the_tolerance_does_not_extend_the_expiry() {
+    for (tolerance, max_age) in [(TOLERANCE, 600), (300, 600), (300, 1)] {
+        for past in [0, 1, tolerance] {
+            let settings = settings_with_tolerance(CLIENT, REDIRECT, tolerance)
+                .with_state_cookie_max_age_secs(max_age)
+                .unwrap();
+            let store = MemoryPendingStore::default();
+            let flow = Flow::begin_at(&store, &CountingRandom::default(), settings, NOW);
+            let now = NOW + i64::from(max_age) + past;
+            let got = seen(flow.call(&store, flow.params(), Some(now)));
+            assert_eq!(got, EXPIRED, "tolerance={tolerance} max_age={max_age}");
+            assert_eq!(flow.ports(), (0, 0));
+        }
+    }
+}
+
+// OCL-49: 許容幅の内で受けた `state` も 1 回だけで、時計が戻っても 2 回目は使えない。
+#[test]
+fn ocl49_a_state_accepted_within_the_tolerance_stays_used() {
+    let used = (Some(CallbackRejected::StateAlreadyUsed), false);
+    for first in [NOW - TOLERANCE, NOW] {
+        let store = MemoryPendingStore::default();
+        let flow = Flow::begin(&store, &CountingRandom::default());
+        assert_eq!(seen(flow.call(&store, flow.params(), Some(first))), PASSED);
+        for again in [NOW - TOLERANCE, NOW - 1, NOW] {
+            let got = seen(flow.call(&store, flow.params(), Some(again)));
+            assert_eq!(got, used, "first={first} again={again}");
+        }
+        assert_eq!(flow.ports(), (1, 1), "first={first}");
+    }
+}
+
+// OCL-49: 許容幅を引いた下限を表せなければ拒む。
+#[test]
+fn ocl49_an_unrepresentable_lower_bound_is_refused() {
+    for (started_at, want) in [
+        (i64::MIN + TOLERANCE - 1, NOT_YET),
+        (i64::MIN + TOLERANCE, PASSED),
+    ] {
+        let store = MemoryPendingStore::default();
+        let settings = settings_for(CLIENT, REDIRECT);
+        let flow = Flow::begin_at(&store, &CountingRandom::default(), settings, started_at);
+        let got = seen(flow.call(&store, flow.params(), Some(i64::MIN)));
+        assert_eq!(got, want);
+    }
+}
+
+// OCL-49: 許容幅を越えて開始より前なら消費せず Cookie も消さないので、時刻が追い付けば通る。
 #[test]
 fn ocl49_a_request_before_its_start_keeps_the_cookie() {
     let store = MemoryPendingStore::default();
     let random = CountingRandom::default();
     let flow = Flow::begin(&store, &random);
-    let got = seen(flow.call(&store, flow.params(), Some(NOW - 1)));
-    assert_eq!(got, (Some(CallbackRejected::RequestNotYetStarted), false));
+    let got = seen(flow.call(&store, flow.params(), Some(NOW - TOLERANCE - 1)));
+    assert_eq!(got, NOT_YET);
     assert_eq!((store.consume_calls(), flow.ports()), (0, (0, 0)));
     // 開始の時刻ちょうどは通る。
     assert_eq!(seen(flow.genuine(&store)), PASSED);
