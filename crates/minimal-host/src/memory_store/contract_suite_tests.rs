@@ -1,6 +1,6 @@
 //! 契約ごとの全部流す入口（`fandhe_auth_db_tests::suite`）をメモリ実装に流す（`LIB-6`・`LIB-11`）。
 //!
-//! ここに無い契約（失効は `contract_revocation_tests.rs`）は、入口で流していない。
+//! `session` の入口は `contract_session_suite_tests.rs`、失効は `contract_revocation_tests.rs`。ほかの契約は入口で流していない。
 //! 同じプロセスの中の〔仮想〕の結果で、確定に数えない（`ACPT-7`）。
 
 use std::future::poll_fn;
@@ -213,5 +213,6 @@ entry_passes!(
     pending_authz,
     recovery_code,
     signing_key,
+    token,
     webauthn_state,
 );
