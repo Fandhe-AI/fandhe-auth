@@ -1067,7 +1067,9 @@ async fn rotation_keeps_extra_records_on_new_row() {
             store.session_value_hash(p),
             at_ms,
             1_000_000,
+            at_ms,
         )
+        .expect("row")
     };
     let kinds_of = async |p: &PresentedSession| -> Vec<String> {
         let id = store.inner.session_id_for_presented(p);

@@ -42,6 +42,7 @@ struct State {
     in_flight: usize,
     max_in_flight: usize,
     fail_next: bool,
+    revoke_on_reuse: bool,
 }
 
 /// 最初の提示だけ回転に成功し、消費済みの値の再提示で系列を失効する（AUDB-19）。
@@ -49,6 +50,15 @@ pub struct FakeProvider(Mutex<State>);
 
 impl FakeProvider {
     pub fn new() -> Self {
+        Self::build(true)
+    }
+
+    /// 陰性対照: 再提示を拒否するが系列を失効しない（AUDB-19 に反する形）。
+    pub fn without_reuse_revocation() -> Self {
+        Self::build(false)
+    }
+
+    fn build(revoke_on_reuse: bool) -> Self {
         FakeProvider(Mutex::new(State {
             current: RefreshId(1),
             consumed: HashSet::new(),
@@ -58,6 +68,7 @@ impl FakeProvider {
             in_flight: 0,
             max_in_flight: 0,
             fail_next: false,
+            revoke_on_reuse,
         }))
     }
 
@@ -89,7 +100,7 @@ impl FakeProvider {
             s.consumed.insert(old);
             return Exchange::Renewed { next };
         }
-        if s.consumed.contains(&presented) {
+        if s.revoke_on_reuse && s.consumed.contains(&presented) {
             s.revoked = true;
         }
         Exchange::Rejected

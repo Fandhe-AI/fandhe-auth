@@ -109,7 +109,9 @@ where
         store.session_value_hash(&presented),
         CREATED,
         SESSION_EXP,
-    );
+        CREATED,
+    )
+    .map_err(|_| "record".to_owned())?;
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await

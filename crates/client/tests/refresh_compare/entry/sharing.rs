@@ -21,7 +21,7 @@ impl Wake for Unpark {
 }
 
 /// 起こされたときだけ poll し直す。最初に待ちへ入った時点で `on_wait` を 1 回呼ぶ。
-fn drive(mut fut: Req<'_>, on_wait: impl FnOnce()) -> Got {
+pub(super) fn drive(mut fut: Req<'_>, on_wait: impl FnOnce()) -> Got {
     let waker = Waker::from(Arc::new(Unpark(thread::current())));
     let mut cx = Context::from_waker(&waker);
     let mut on_wait = Some(on_wait);
@@ -39,21 +39,23 @@ fn drive(mut fut: Req<'_>, on_wait: impl FnOnce()) -> Got {
 }
 
 /// `width` 件が待ちに入るまで、先頭の送信を止める門。
-struct Gate {
-    width: usize,
-    state: Mutex<(usize, Option<Waker>)>,
+pub(super) struct Gate {
+    pub(super) width: usize,
+    pub(super) state: Mutex<(usize, Vec<Waker>)>,
 }
 
 impl Gate {
-    fn arrive(&self) {
-        let waker = {
+    pub(super) fn arrive(&self) {
+        let wakers = {
             let mut s = self.state.lock().expect("gate");
             s.0 += 1;
-            if s.0 == self.width { s.1.take() } else { None }
+            if s.0 == self.width {
+                std::mem::take(&mut s.1)
+            } else {
+                Vec::new()
+            }
         };
-        if let Some(w) = waker {
-            w.wake();
-        }
+        wakers.into_iter().for_each(Waker::wake);
     }
 
     async fn wait(&self) {
@@ -62,16 +64,16 @@ impl Gate {
             if s.0 >= self.width {
                 return Poll::Ready(());
             }
-            s.1 = Some(cx.waker().clone());
+            s.1.push(cx.waker().clone());
             Poll::Pending
         })
         .await
     }
 }
 
-struct GatedPort<'a> {
-    provider: &'a FakeProvider,
-    gate: &'a Gate,
+pub(super) struct GatedPort<'a> {
+    pub(super) provider: &'a FakeProvider,
+    pub(super) gate: &'a Gate,
 }
 
 impl RefreshRequestPort for GatedPort<'_> {

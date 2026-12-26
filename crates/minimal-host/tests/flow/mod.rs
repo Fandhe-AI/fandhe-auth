@@ -256,7 +256,10 @@ pub fn flow_with_gate(
         SessionValueHash::new(value_hash),
         now_ms,
         FAR,
-    );
+        // 行を作る直前に時計の口から取り直す（作成時刻を使い回さない）。
+        ports.clock().now_ms(),
+    )
+    .expect("row");
     run(host
         .store()
         .insert_session(Recorded::new(record, ChangeKind::Issuance)))

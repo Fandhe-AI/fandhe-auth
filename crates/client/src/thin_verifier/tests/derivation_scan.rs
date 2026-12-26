@@ -332,7 +332,7 @@ fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
             assert!(hits.is_empty(), "D6 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 6, "D6 target files");
+    assert_eq!(seen, 7, "D6 target files");
 }
 
 #[test]
@@ -348,7 +348,7 @@ fn ocl54_d6_positive_controls() {
 }
 
 /// D7（`TASK-320`。`OCL-59` の (a)）: 照合に関わる型・口の名前。
-const CALLBACK_TYPES: [&str; 12] = [
+const CALLBACK_TYPES: [&str; 18] = [
     "RequestState",
     "Nonce",
     "CodeVerifier",
@@ -361,6 +361,12 @@ const CALLBACK_TYPES: [&str; 12] = [
     "BrowserBindingValue",
     "StateSetCookieValue",
     "CallbackOutcome",
+    "PendingKey",
+    "CallbackGuard",
+    "BegunAuthorization",
+    "PeekOutcome",
+    "ConsumeOutcome",
+    "PendingAuthorizationStore",
 ];
 
 /// D7: 素の `pub`（`pub(..)` は除く）の行が、照合の型・口の名前を出す。
@@ -440,7 +446,7 @@ fn ocl59_d7_positive_controls() {
 }
 
 /// D8（`TASK-320`。`OCL-59` の (a)）: 照合と口の呼び出しの形。
-const CALLBACK_CALLS: [&str; 7] = [
+const CALLBACK_CALLS: [&str; 8] = [
     ".state.matches(",
     ".browser_binding.matches(",
     ".issuer.as_str()",
@@ -448,6 +454,7 @@ const CALLBACK_CALLS: [&str; 7] = [
     ".nonce.matches(",
     ".exchange(",
     ".verify_id_token(",
+    ".consume_once(",
 ];
 
 fn d8(lines: &[(usize, String)], call: &str) -> usize {
@@ -499,7 +506,7 @@ pub(super) fn without_spaces(lines: &[(usize, String)]) -> String {
 
 /// D9（`TASK-320`）: `RequestState`・`Nonce` の `expose` の呼び出しは、認可要求の URL の引数の 2 箇所だけ。
 /// 比較用の `digest_eq` が内側の値を取り出す箇所は、D9 の対象外。
-/// Cookie の名前を導く `state_tag` の取り出しも対象外で、`make secret-expose` が受け持つ。
+/// Cookie の名前を導く `state_tag` と保存の鍵を導く `state_store_key` の取り出しも対象外で、`make secret-expose` が受け持つ。
 /// 例外の範囲は `docs/records/authz-request-url-state-nonce-exception.md`。増やすなら範囲の見直しが要る。
 /// 別名の変数からの取り出しは見えない（件数の増加は `make secret-expose` が受け持つ）。`TASK-83` の代わりにならない。
 fn d9_uses(lines: &[(usize, String)]) -> usize {
@@ -582,7 +589,7 @@ fn secr11_d10_authorization_start_writes_no_log() {
             assert!(hits.is_empty(), "D10 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 6, "D10 target files");
+    assert_eq!(seen, 7, "D10 target files");
 }
 
 #[test]

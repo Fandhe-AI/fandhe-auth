@@ -51,6 +51,24 @@ fn handle(store: &MemoryStore, r: &mut R) -> Option<W> {
             let record = codec::recorded(codec::get_session_record(r)?, &kinds)?;
             unit(block_on(store.insert_session(record)))
         }
+        "session.authenticate" => {
+            let presented = PresentedSession::new(r.secret()?)?;
+            let result = block_on(store.authenticate_session(&presented, r.num()?));
+            reply(result, |w, found| {
+                Some(w.opt(found, |w, a| {
+                    codec::put_principal(w.text(a.session().expose()), a.principal())
+                }))
+            })
+        }
+        "session.scope" => {
+            let kinds = codec::get_kinds(r)?;
+            let id = codec::get_session_id(r)?;
+            let scope = codec::get_session_scope(r)?;
+            let change = SessionScopeAssignment::new(id, scope, r.num()?);
+            unit(block_on(
+                store.assign_session_scope(codec::recorded(change, &kinds)?),
+            ))
+        }
         "session.revoke" => {
             let kinds = codec::get_kinds(r)?;
             let change = SessionRevocation::new(codec::get_session_id(r)?, r.num()?);

@@ -4,11 +4,11 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, ChangeKind, NewRecoveryCode, NewRefresh, PresentedRecoveryCode,
-    PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
-    RecoveryCodeStore, RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshRotation,
-    RefreshRotationOutcome, Rejection, SessionId, SessionScope, SessionScopeAssignment,
-    SessionStore, StoreError, TokenStore,
+    ActingSessionCondition, AgentRegistrationId, AuthenticatedSession, ChangeKind, NewRecoveryCode,
+    NewRefresh, PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId,
+    RecoveryCodeReissue, RecoveryCodeStore, RecoveryFlowStore, RecoveryStart, RefreshJti,
+    RefreshRotation, RefreshRotationOutcome, Rejection, SessionId, SessionScope,
+    SessionScopeAssignment, SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::token;
 use fandhe_auth_db_tests::contract::token::agent_reuse::{self, injection};
@@ -221,7 +221,18 @@ fn life_29_recovery_session_owned_lineage_does_not_rotate() {
     let code_id = RecoveryCodeId::new(vec![1]).unwrap();
     let code = plain();
     let new = NewRecoveryCode::new(code_id.clone(), SecretString::new(&code)).unwrap();
-    let reissue = RecoveryCodeReissue::new(principal.clone(), vec![new], NOW).unwrap();
+    let current = SessionId::new(plain()).unwrap();
+    block_on(store.seed_session_with_expiry(&current, NOW, NOW, EXP)).unwrap();
+    // 再発行の条件は本人と通常のスコープの行。
+    let owned = store.atomically(|s| {
+        let row = s.sessions.get_mut(&sha256_session(&current));
+        row.ok_or(StoreError::Unknown)?.principal = Some(principal.clone());
+        Ok(())
+    });
+    owned.unwrap();
+    let current = AuthenticatedSession::new(current, principal.clone());
+    let acting = ActingSessionCondition::new(current, NOW);
+    let reissue = RecoveryCodeReissue::new(acting, vec![new]).unwrap();
     let reissue = Recorded::new(reissue, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
     block_on(store.reissue_recovery_codes(reissue)).unwrap();
     let presented =

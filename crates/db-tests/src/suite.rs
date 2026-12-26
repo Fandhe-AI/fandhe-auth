@@ -24,8 +24,9 @@
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
 //!   記録が付いた通常の操作の義務（TASK-617）。
 //!
-//! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は
-//! 置いたままのセッションで交換・回転が通ること（スコープを条件にする実装は通常のスコープ）を前提にする。
+//! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` の表は
+//! 置いたままのセッションで交換が通ること（スコープを条件にする実装は通常のスコープ）を、`token` の表は
+//! 通常のスコープの行を置くこと（回転はスコープを条件にする）を前提にする。
 //! 契約ごとに別の包みの型を渡してよい。前提が食い違っても期待は緩めない（AUDB-6）。
 //! [`crate::contract::grant_suite`]（AUDB-48。一部の表だけの照合）は、この入口の代わりではない。
 
@@ -49,7 +50,9 @@ use crate::contract::invitation::{
 };
 use crate::contract::issuance::IssuanceStopSeed;
 use crate::contract::principal::{PrincipalContactProbe, PrincipalSeed};
-use crate::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
+use crate::contract::recovery_code::{
+    RecoveryCodeDelayedConsume, RecoveryCodeRecordReadBack, RecoveryCodeSeed,
+};
 use crate::contract::recovery_flow::{
     RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart, RecoveryFlowReadBack,
     RecoveryFlowSeed,
@@ -334,9 +337,11 @@ contracts! {
 
     fn recovery_code / recovery_code_report where [
         RecoveryCodeStore + RecoveryCodeSeed + RecoveryCodeDelayedConsume
+            + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack
     ] {
         recovery_code::cases,
         recovery_code::reissue_cases,
+        recovery_code::reissue_condition_cases,
     }
 
     fn recovery_flow / recovery_flow_report where [
@@ -406,6 +411,7 @@ contracts! {
         token::session_renewal::session_renewal_token_cases,
         token::session_validity::session_validity_cases,
         token::session_revoked_tokens::session_revoked_token_cases,
+        token::session_scope::session_scope_cases,
     }
 
     fn tombstone_ledger / tombstone_ledger_report where [TombstoneLedger] {

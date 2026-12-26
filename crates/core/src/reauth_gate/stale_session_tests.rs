@@ -326,6 +326,12 @@ impl RecoveryCodeStore for World {
         reissue: Recorded<RecoveryCodeReissue>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (reissue, _) = reissue.into_parts();
+        let acting = reissue.acting_session();
+        let copy = ActingSessionCondition::new(
+            AuthenticatedSession::new(acting.session().clone(), acting.principal().clone()),
+            acting.at_ms(),
+        );
+        self.conditions.lock().unwrap().push(copy);
         self.account.lock().unwrap().recovery_codes = reissue
             .codes()
             .iter()
@@ -655,7 +661,11 @@ fn sess_45_the_same_session_works_after_reauthentication() {
 #[test]
 fn sess_38_the_condition_points_at_the_issued_session() {
     let now_ms = DONE + 1;
-    for operation in [Operation::ChangeContact, Operation::Invite] {
+    for operation in [
+        Operation::Reissue,
+        Operation::ChangeContact,
+        Operation::Invite,
+    ] {
         let (world, value, state_id) = World::new(DONE);
         let current = block_on(world.model.authenticate_session(&presented(&value), now_ms))
             .expect("store")
