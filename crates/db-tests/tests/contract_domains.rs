@@ -1238,10 +1238,10 @@ fn credential_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn credential_additional_table_has_four_cases_and_unknown_is_a_failure() {
+fn credential_additional_table_has_five_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を拒否にも成功にも数えない（AUDB-28）。
     let (report, calls) = run(contract::credential::additional::additional_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
 }
 
 #[test]

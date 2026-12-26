@@ -65,7 +65,7 @@ impl LedgerSeq {
 /// 残り（`AUDB-68` の (e) の 2 つの記録の種類はまだ無い）:
 ///
 /// - 「印」（`AUDB-70`）: TODO(#1556)
-/// - 直前のクライアントの登録の記録: TODO(#862)
+/// - 直前のクライアントの登録の記録: TODO(#1590)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LedgerEntryKind {
@@ -520,7 +520,7 @@ pub trait LedgerApplicationStore: Send + Sync {
     /// - 適用と同じトランザクションで、適用済みの番号が [`LedgerReapplyBatch::after`] 以上であることを確かめる
     ///   （`None` は最小）。満たさなければ何も適用せず、番号も進めず、`Err` を返す（fail-closed。DB が `after` より
     ///   前に戻ると、間の失効・削除が抜けるため）。今の誤りの値は [`StoreError::Unknown`]。
-    ///   専用の拒否の種類を足すかは未決（決める人は利用者）。TODO(#862)
+    ///   専用の拒否の種類を足すかは未決（決める人は利用者）。TODO(#7896)
     ///   `Err` の後にそのまま自動で再適用せず、下の判定の前提からやり直す（Claude の案）。
     /// - DB の更新と適用済みの番号の更新は 1 つのトランザクション（AUDB-68）。冪等で、同時に流しても二重に適用しない。
     /// - 同じ対象は番号が最大の記録に合わせ、削除は戻さない。より新しい番号が適用済みなら状態を戻さない（ORST-5）。

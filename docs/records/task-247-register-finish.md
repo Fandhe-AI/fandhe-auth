@@ -253,3 +253,36 @@
 - 結び付けの Cookie は未実施。Cookie は `TASK-539`（#4387）が持つ。
 - 応答の時間差は `TASK-473`、監査の語は `TASK-210`・#6236。
 - 人の確認待ちは、1/8〜3/8 は各段の「人の確認待ち」の節のとおり。4/8〜7/8 には節が無い。8/8 は、内部の記録を通知に数えないという Claude の読み。
+
+## 残りの確かめ（#7970。2026-12-26）
+
+上の「残り」の、実 DB とつないだ並列・再送・セッションの計数と Firefox の節である。上の文は書き換えない。
+
+### つなぎ方（Claude の案。人の確認待ち）
+
+- 親は `crates/adapter-pg/tests/registration_finish_pg.rs`（`#[ignore]`）、子は `crates/core/src/invitation/tests/finish_bridge_tests.rs`。子は本物の完了の入口を呼び、契約の操作を stdin / stdout の行で親へ渡す。
+- 入口は crate の外に出さず、core から adapter-pg への依存も足さないためにこの形にした。本番のコード・契約・`Cargo.toml` は変えていない。
+- 実物は PostgreSQL（dev/postgres）・参照実装・完了の入口・state の発行と消費。模擬は結び付けの照会と応答の検証。行の転送は試験の道具である。
+
+### 結果
+
+- `cargo test -p fandhe-auth-adapter-pg --locked --test registration_finish_pg -- --ignored --nocapture`: 最初の 1 回と続く 10 回が終了コード 0（各 1 件成功）。
+- 16 並列は 1 回の実行で 10 回。毎回、成功 1・招待の使用済み 15・その他 0 で、16 件の確定の要求は同時にそろった。増えた行は本人・認証手段・登録状態・連絡先・role・冪等の記録・変更の記録・招待・消費済みの招待が各 1、state が 16 である。残った認証手段の持ち主は成功した要求の本人だった。
+- 再送: 3 件の招待に各 3 回で、9 回とも最初と同じ本人。全ての表の件数と消費済みの招待の数は変わらない。
+- セッション: `auth_sessions`・`session_principals`・`session_change_records`・`refresh_` で始まる表は、並列と再送の後で 0 件。
+- 陰性対照: 消費を忘れる保存先（専用の DB で連絡先の一意制約を外す）は 16 件が成功して並列の判定で落ちる。鍵を照らさない照合は同じ本人が 0 件になる。セッションを 1 行入れると同じ数え方が 1 を返す。
+- 手の変異（確かめて戻した。いずれも終了コード 101）: 子の転送を 1 つのロックで囲むと同時の要求が 1 件で落ちる。再送の照合を「なし」にすると再送が 0 件になる。`AlreadyConsumed` の写しを変えると並列の 1 回目で落ちる。
+- `make build`・`make lint`・`make check`・`make secret-expose`・`make secret-scan` は終了コード 0。`make test` は 1 回目に `fandhe-auth-minimal-host` の `memory_store::contract_suite_tests::recovery_code` が 1 件失敗し（この変更が触らない crate）、そのパッケージの再実行と 2 回目の `make test` は終了コード 0（成功 6875・失敗 0）。失敗の原因は調べていない。
+- `make it-db`: 1 回目は終了コード 2 で、この変更が触らない `outbox_lease_sigkill_pg` の 1 件（`no leased open notice before kill`）が落ち、以降の試験は流れなかった。単独の再実行も同じで落ちた（原因と `main` での再現は確かめていない）。残りの 60 本（`registration_finish_pg` を含む）を `--no-fail-fast` で流すと終了コード 0（成功 140・失敗 0）
+
+### Firefox は未検証
+
+- 理由: 作業環境に geckodriver と Firefox が無い（`command -v geckodriver firefox` が該当なし）。7/8 の試験 `firefox_invite_register` はあるが、流していない。取得・導入はしていない。
+- 代わりの手段: 動作の記録がある組み合わせ（`scripts/e2e-firefox.sh` の冒頭と `task-524-csrf-e2e.md` の「Firefox の実行」）で人が `make e2e-firefox` を流すか、使い捨てのコンテナでの実行を利用者が許可する。Chrome の結果は Firefox に数えない。
+
+### 残り
+
+- HTTP の経路の再送（完了の受け口が無い）、結び付けの Cookie（`TASK-539`）、実物の応答の検証（`TASK-191`）、照会の実装と入口の公開（`TASK-584`）、Firefox の実行。
+- `make it-db` は CI の外で、この試験は PR の CI では流れない。
+- 参照実装の合格は組込み先の合格に数えない。`LIFE-10`・`LIFE-11` を満たした・確定したとは記録しない。判定は人が行う（`ACPT-7`）。
+- セキュリティの確認は実装の担当の自己点検だけで、独立の監査は受けていない（未実施）。

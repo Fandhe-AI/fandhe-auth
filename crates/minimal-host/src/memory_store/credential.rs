@@ -31,6 +31,14 @@ pub(super) fn add_credential(
     Ok(())
 }
 
+/// 追加の条件: 本人の登録状態が登録済みであること（`IDLK-17`）。未登録・記録なしは、セッションの条件の不成立と同じ拒否。
+fn require_enrolled(state: &State, principal: &PrincipalId) -> Result<(), StoreError> {
+    match enrollment_of(state, principal) {
+        Some(CredentialEnrollment::Enrolled) => Ok(()),
+        _ => Err(rejected(Rejection::AlreadyConsumed)),
+    }
+}
+
 /// 認証手段の行を足す。ID は失効済みの行も含めて全ての本人で一意（`AUDB-8`）。
 pub(super) fn insert_credential(
     state: &mut State,
@@ -83,7 +91,8 @@ impl CredentialStore for MemoryStore {
         self.atomically(|s| add_credential(s, credential.principal(), credential.credential_id()))
     }
 
-    /// 操作中のセッションの条件の確認と保存を 1 回のロックで行う（`SESS-38`・`AUDB-2`）。
+    /// 操作中のセッションと登録済みの条件の確認と保存を 1 回のロックで行う（`SESS-38`・`IDLK-17`・`AUDB-2`）。
+    /// 登録状態は変えない。
     async fn register_additional_credential(
         &self,
         addition: &CredentialAddition,
@@ -92,7 +101,8 @@ impl CredentialStore for MemoryStore {
         let session = sha256_session(acting.session());
         self.atomically(|s| {
             require_acting_session(s, addition.principal(), &session, acting.at_ms())?;
-            add_credential(s, addition.principal(), addition.credential_id())
+            require_enrolled(s, addition.principal())?;
+            insert_credential(s, addition.principal(), addition.credential_id())
         })
     }
 

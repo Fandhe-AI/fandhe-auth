@@ -118,13 +118,19 @@ fn debug_does_not_print_values() {
 // SESS-38・SECR-23: 本人は条件からだけ取り、`Debug` は値を出さない。
 #[test]
 fn an_addition_takes_the_principal_from_the_condition() {
-    let session = SessionId::new("tst-current".to_owned()).expect("session id");
+    // 固定の文字列を置かず、実行ごとの値にする（SECR-26）。
+    let value = {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        format!("{:016x}", RandomState::new().build_hasher().finish())
+    };
+    let session = SessionId::new(value.clone()).expect("session id");
     let current = AuthenticatedSession::new(session, pid(b"p"));
     let id = CredentialId::new(vec![9; 4]).expect("credential id");
     let addition = CredentialAddition::new(ActingSessionCondition::new(current, 42), id.clone());
     assert!(addition.principal() == &pid(b"p"));
     assert!(addition.credential_id() == &id);
-    assert!(addition.acting().session().expose() == "tst-current");
+    assert!(addition.acting().session().expose() == value.as_str());
     assert!(addition.acting().at_ms() == 42);
     assert_eq!(format!("{addition:?}"), "CredentialAddition(..)");
     assert_eq!(format!("{addition:#?}"), "CredentialAddition(..)");

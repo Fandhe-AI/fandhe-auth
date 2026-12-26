@@ -112,6 +112,32 @@ impl SessionStore for Fake {
         ready(r.ok_or(StoreError::Unknown))
     }
 
+    fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (r, _) = record.into_parts();
+        let old = fake_hash(presented);
+        let mut g = self.lock();
+        let now = r.created_at_ms();
+        for s in g.sessions.iter_mut() {
+            if s.hash == old && now < s.expires {
+                s.revoked = true;
+            }
+        }
+        let id = SessionId::new(format!("s{}", g.sessions.len())).expect("id");
+        g.sessions.push(SessionRow {
+            id,
+            hash: r.value_hash().expose(),
+            principal: r.principal().as_bytes().to_vec(),
+            expires: r.expires_at_ms(),
+            revoked: false,
+            scope: None,
+        });
+        ready(Ok(()))
+    }
+
     fn touch_session(
         &self,
         _: &SessionId,

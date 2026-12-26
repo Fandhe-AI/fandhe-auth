@@ -285,7 +285,7 @@ impl StoredCredential {
 /// このトレイトを実装する側（組込み先のストレージ実装・`adapter-pg`・試験用の見本）は、4 操作を実装するまでコンパイルできない。
 ///
 /// 破壊的変更（LIB-12）: `register_additional_credential`（`SESS-38`・`AUDB-2`。TASK-236）を必須メソッドとして足した。
-/// 実装する側は、条件の確認と書き込みを 1 つの原子的な操作にし、不成立なら何も書かず一様に拒否する。
+/// 実装する側は、条件（有効なセッションと登録済みの本人）の確認と書き込みを 1 つの原子的な操作にし、不成立なら何も書かず一様に拒否する。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::CredentialStore;
@@ -318,17 +318,20 @@ pub trait CredentialStore: Send + Sync {
         credential: &NewCredential,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
-    /// 操作中のセッションが有効な場合にだけ、その本人に credential を足す（`SESS-38`・`AUDB-2`・`AUDB-8`）。
+    /// 操作中のセッションが有効で、本人が登録済みの場合にだけ、その本人に credential を足す
+    /// （`SESS-38`・`IDLK-17`・`AUDB-2`・`AUDB-8`）。
     ///
     /// 契約:
-    /// - 条件は [`ActingSessionCondition`] の有効の条件。確認・credential の保存・登録状態の更新を 1 つの原子的な操作で行い、
-    ///   先に読んでから書く 2 往復にしない。
+    /// - 条件は [`ActingSessionCondition`] の有効の条件と、本人の登録状態が登録済み（`Enrolled`）であること。
+    ///   確認と credential の保存を 1 つの原子的な操作で行い、先に読んでから書く 2 往復にしない。
+    /// - 未登録の本人（登録状態の記録が無い本人を含む）の最初の登録はこの操作で行わない（`IDLK-17`・`IDLK-21`）。
+    ///   登録済みの条件は `IDLK-17` に合わせて厳しくした Claude の案で、`D-2026-12-26-1` の (3)(l) の決定には無い。
     /// - 条件の不成立は理由を区別せず、何も変えずに `Rejected` の [`AlreadyConsumed`](super::Rejection::AlreadyConsumed)
     ///   （仮置き。`THRT-25`）。
     /// - 条件の不成立は credential ID の重複より優先する（仮置き）。条件が成立し ID が重複するときだけ `AlreadyRegistered`。
     /// - 一意性・成否不明・再試行しないことは [`CredentialStore::register_credential`] と同じ。
     ///
-    /// - 登録状態の保存（`IDLK-21`・`AUDB-79`）: credential の保存と同じ原子的な単位で、登録状態を未登録のときだけ登録済みへ進める条件付き更新を行う。確定した拒否・ロールバックでは登録状態を変えない。`Unknown` は credential と登録状態が一体で反映済みかもしれない（`AUDB-28`）。
+    /// - 登録状態の保存（`IDLK-21`・`AUDB-79`）: 登録済みの本人にだけ保存し、登録状態は変えない。`Unknown` は credential が反映済みかもしれない（`AUDB-28`）。
     ///
     /// 型は条件の確認を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
     ///

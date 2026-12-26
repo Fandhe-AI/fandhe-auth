@@ -6,7 +6,8 @@ mod common;
 use common::{rand_secret, sha256};
 
 use fandhe_auth_adapter_pg::{
-    PgCredentialStore, PgEnrollmentStore, PgSessionStore, install_schema, install_session_schema,
+    PgCredentialStore, PgEnrollmentStore, PgSessionStore, install_revocation_schema,
+    install_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialAddition,
@@ -56,6 +57,8 @@ async fn start_database() -> (RunningHarness, PgPool) {
         .expect("connect");
     install_session_schema(&pool).await.expect("schema");
     install_schema(&pool).await.expect("schema");
+    // 値の入れ替えは失効の通知と記録の表を使う。
+    install_revocation_schema(&pool).await.expect("schema");
     (running, pool)
 }
 
@@ -173,6 +176,13 @@ impl SessionStore for Store {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.sessions.revoke_session(r)
     }
+    fn rotate_session_with_notice(
+        &self,
+        p: &PresentedSession,
+        r: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.rotate_session_with_notice(p, r)
+    }
     fn revoke_sessions_by_connection(
         &self,
         r: Recorded<SessionOriginRevocation>,
@@ -213,12 +223,12 @@ impl SessionStore for Store {
 async fn additional_table_runs_on_pg() {
     let (running, pool) = start_database().await;
     let table = additional_cases();
-    assert_eq!(table.len(), 4);
+    assert_eq!(table.len(), 5);
     let report = run_cases("adapter-pg", || Store::new(&pool), &table).await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!(
         (report.executed(), report.failed()),
-        (4, 0),
+        (5, 0),
         "{:?}",
         report.outcomes()
     );
@@ -231,13 +241,21 @@ struct Login {
     current: SessionId,
 }
 
-/// 未登録の本人に、通常のスコープのセッションを 1 件作る。
+/// 最初の登録で作る credential の印（追加で使う印と重ねない）。
+const FIRST: u8 = 0xF0;
+
+/// 登録済みの本人（credential が 1 件）に、通常のスコープのセッションを 1 件作る。
 async fn login(pool: &PgPool, n: u8) -> Login {
     let principal = PrincipalId::new(vec![n]).expect("principal");
     PgEnrollmentStore::new(pool.clone())
         .seed_not_enrolled(&principal)
         .await
         .expect("seed");
+    let first = CredentialId::new(vec![FIRST, n]).expect("credential id");
+    PgCredentialStore::new(pool.clone())
+        .register_credential(&NewCredential::new(principal.clone(), first))
+        .await
+        .expect("first registration");
     let sessions = PgSessionStore::new(pool.clone());
     let value = rand_secret();
     let mut hash = [0u8; 32];
@@ -335,9 +353,9 @@ async fn add_while_current_changes(pool: &PgPool, n: u8, change: &'static str) {
     tx.commit().await.expect("commit");
 
     assert_eq!(pending.await.expect("join"), REFUSED);
-    assert_eq!(rows(pool, &login.principal).await, 0);
+    assert_eq!(rows(pool, &login.principal).await, 1);
     let state = enrollment(pool, &login.principal).await;
-    assert_eq!(state, Some(CredentialEnrollment::NotEnrolled));
+    assert_eq!(state, Some(CredentialEnrollment::Enrolled));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -376,7 +394,7 @@ async fn a_concurrent_change_of_the_current_session_refuses_the_addition() {
         .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
         .await
         .expect("revoke");
-    assert_eq!(rows(&pool, &later.principal).await, 1);
+    assert_eq!(rows(&pool, &later.principal).await, 2);
     let state = enrollment(&pool, &later.principal).await;
     assert_eq!(state, Some(CredentialEnrollment::Enrolled));
 

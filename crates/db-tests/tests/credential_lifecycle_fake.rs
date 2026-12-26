@@ -66,6 +66,10 @@ enum Fault {
     AddWritesThenRefuses,
     /// 追加が登録状態だけ進めてから拒否する。
     AddEnrollsThenRefuses,
+    /// 追加が拒否する前に、セッションの持ち主の登録状態を進める。
+    AddEnrollsSessionOwnerThenRefuses,
+    /// 追加が登録済みの条件を見ない。
+    AddIgnoresEnrollment,
     /// 追加が条件より先に ID の重複を見る。
     AddChecksDuplicateFirst,
     /// 追加が ID の一意性を本人ごとにしか見ない。
@@ -154,7 +158,9 @@ impl CredentialStore for Fake {
         let duplicate = g.rows.iter().any(|r| {
             r.id == id && (fault != Fault::AddUniquePerPrincipal || r.principal == principal)
         });
-        let holds = fault == Fault::AddIgnoresSession
+        let enrolled = fault == Fault::AddIgnoresEnrollment
+            || g.enrollments.get(&principal) == Some(&CredentialEnrollment::Enrolled);
+        let session_holds = fault == Fault::AddIgnoresSession
             || g.sessions.iter().any(|s| {
                 s.id.expose() == acting.session().expose()
                     && (fault == Fault::AddIgnoresOwner || s.principal == principal)
@@ -162,11 +168,21 @@ impl CredentialStore for Fake {
                     && (fault == Fault::AddIgnoresExpiry || acting.at_ms() < s.expires)
                     && (fault == Fault::AddIgnoresScope || s.scope == Some(SessionScope::Standard))
             });
+        let holds = session_holds && enrolled;
         let r = if fault == Fault::AddChecksDuplicateFirst && duplicate {
             Err(rejected(Rejection::AlreadyRegistered))
         } else if !holds {
             if fault == Fault::AddWritesThenRefuses && !duplicate {
                 g.add_row(principal, id);
+            } else if fault == Fault::AddEnrollsSessionOwnerThenRefuses {
+                let owner = g
+                    .sessions
+                    .iter()
+                    .find(|s| s.id.expose() == acting.session().expose())
+                    .map(|s| s.principal.clone());
+                if let Some(owner) = owner {
+                    g.enrollments.insert(owner, CredentialEnrollment::Enrolled);
+                }
             } else if fault == Fault::AddEnrollsThenRefuses {
                 g.enrollments
                     .insert(principal, CredentialEnrollment::Enrolled);
@@ -480,7 +496,7 @@ fn write_in_a_read_only_window_is_caught() {
 /// 追加の表を 1 件ずつ流し、不合格になったケースの ID を返す。
 fn failed_additions(fault: Fault) -> Vec<&'static str> {
     let cases = additional_cases::<Fake>();
-    assert_eq!(cases.len(), 4);
+    assert_eq!(cases.len(), 5);
     let mut failed = Vec::new();
     for case in cases {
         let id = case.id;
@@ -496,6 +512,7 @@ fn failed_additions(fault: Fault) -> Vec<&'static str> {
 const INVALID: &str = "SESS-38/invalid-session-is-refused";
 const HIDES: &str = "SESS-38/refusal-does-not-depend-on-the-id";
 const UNIQUE: &str = "AUDB-8/id-of-other-principal-is-refused";
+const NOT_ENROLLED: &str = "IDLK-17/not-enrolled-is-refused";
 
 #[test]
 fn a_conditional_addition_passes() {
@@ -511,9 +528,18 @@ fn an_addition_without_the_condition_is_caught() {
         (Fault::AddIgnoresExpiry, vec![INVALID]),
         (Fault::AddIgnoresScope, vec![INVALID]),
         (Fault::AddIgnoresOwner, vec![INVALID]),
-        (Fault::AddWritesThenRefuses, vec![INVALID, HIDES]),
-        (Fault::AddEnrollsThenRefuses, vec![INVALID]),
-        (Fault::AddChecksDuplicateFirst, vec![HIDES]),
+        (
+            Fault::AddWritesThenRefuses,
+            vec![INVALID, HIDES, NOT_ENROLLED],
+        ),
+        // 登録状態を進める誤りは、未登録の本人（名乗る側・セッションの持ち主）で見える。
+        (Fault::AddEnrollsThenRefuses, vec![INVALID, NOT_ENROLLED]),
+        (
+            Fault::AddEnrollsSessionOwnerThenRefuses,
+            vec![INVALID, NOT_ENROLLED],
+        ),
+        (Fault::AddIgnoresEnrollment, vec![NOT_ENROLLED]),
+        (Fault::AddChecksDuplicateFirst, vec![HIDES, NOT_ENROLLED]),
         (Fault::AddUniquePerPrincipal, vec![UNIQUE]),
     ] {
         assert_eq!(failed_additions(fault), want);

@@ -255,3 +255,26 @@
 - `403`・`reauth_required` は最終ではなく、エラー形式の統一（`TASK-34`・#2273）は未了。
 - 直す箇所の一覧と未決は、同じ場所の `error-format-diff` の記録（`TASK-236`）が持つ（8 章の一覧を補う）。
 - 最終にする判断は利用者が行う。ステータスと確定の範囲は変えていない（`ACPT-7`）。
+
+## 14. #7965（#7990）の記録（2026-12-26 追記。上の文は記録した時点のもので、書き換えない）
+
+9 章の残り（鮮度の判定と書き込みの間にセッションが失効する隙間）と、同じ章の「`finish_passkey_add` は `register_credential` を呼ぶだけ」の記述への追記。
+
+- この変更で、passkey の追加の隙間を塞いだ。`finish_passkey_add` は `register_additional_credential` を呼び、操作中のセッションが今も有効であること（`ActingSessionCondition`）を書き込みと同じ 1 操作の条件にする（`SESS-38`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)）。
+- 同じ操作は、本人が登録済み（`Enrolled`）であることも条件にする。未登録・記録なしは、セッションの条件の不成立と同じ 1 種類の拒否で、credential も登録状態も変えない。この操作から登録状態を進める処理は外した。`register_credential` と許可の消費は変えていない。
+- 登録済みの条件は `IDLK-17`（`IDLK-21` の (a)(b)）に合わせて厳しくする向きの Claude の案で、`D-2026-12-26-1` の (3)(l) の決定には無い。判定は利用者が行う。
+- メモリ実装と PostgreSQL の参照実装（試験専用）にそろえた。契約テストの追加の表は 5 件になり、値を入れ替えた旧いセッション ID の拒否と未登録の本人の拒否を含む。
+
+残り（決める人は利用者）:
+
+- 塞いだのは passkey の追加だけで、他の 4 操作の隙間の扱いはこの段で確かめていない。
+- `start_passkey_add` は登録状態を見ず、未登録の本人にも state を発行する（finish で拒否する）。「最初の登録が要る」の区別は作っていない（`TASK-759`）。
+- 本番の呼び出しは無い。通知と記録（`TASK-254`・`TASK-484`）は 9 章のまま。
+
+検証（2026-12-26）:
+
+- `cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-adapter-pg -p fandhe-auth-load-harness --no-fail-fast`: 終了コード 0（成功 5501、失敗 0、無視 283）。
+- `cargo test --locked -p fandhe-auth-adapter-pg --test <名前> -- --ignored --test-threads=1`: `credential_additional_pg`（2 件）・`enrollment_contract_pg`（1 件）・`credential_lifecycle_pg`（4 件）とも終了コード 0。
+- `make lint`・`make secret-expose`・`make secret-impl`・`make crate-deps`・`make crypto-scan`・`make db-contract`・`make audit-ids`・`make check`: いずれも終了コード 0。
+- 手元の変異（コミットしていない）: メモリ実装の登録済みの条件を外すと追加の表の 1 件が落ちた。PostgreSQL の保存の文から `e.enrolled` を外すと追加の表の 1 件と `enrollment_no_revert_scan`（R5）が落ちた。偽の実装では条件を省く陰性対照を試験に持つ。
+- `security-auditor` の監査はこの修正の後には流していない。安全の確定ではない（`CG-2`）。

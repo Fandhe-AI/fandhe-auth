@@ -6,6 +6,7 @@
 //! 正当な書き込みを足すときは列挙を意図して更新し、規則は緩めない。語の一覧は提案で人の確認待ち。
 //! 保存の義務の走査（`TASK-796` 3/6。規則は案で人の確認待ち）: C5 は trait の `fn` のうち credential を運ぶ入力（`NewCredential`、または欄の型が
 //! `NewCredential`・欄名が `first_credential`/`new_credential` の構造体）を取るものが固定の 6 つ（`WRITERS`）と一致し、各 doc が保存の義務の語を持つこと。
+//! そのうち `ENROLLED_ONLY` の操作は、進める語の代わりに「登録済みの本人にだけ保存し、登録状態は変えない」の語を持つこと（`IDLK-17`）。
 //! C6 は取り除く 2 操作（`REMOVERS`）の doc が登録状態を変えない義務の語を持つこと。doc の文字列の照合で、意味までは見ない。
 //! 〔仮想〕の確認で、`IDLK-21` を確定にせず（`ACPT-7`・`CG-2`）、人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 
@@ -145,6 +146,12 @@ const WRITERS: [&str; 6] = [
     "redeem_reinvitation",
     "complete_recovery",
     "consume_first_passkey_grant",
+];
+/// `WRITERS` のうち、登録済みの本人にだけ保存して登録状態を進めない操作（`IDLK-17`）。
+const ENROLLED_ONLY: [&str; 1] = ["register_additional_credential"];
+const SE_KEYS: [&str; 2] = [
+    "登録状態の保存（",
+    "登録済みの本人にだけ保存し、登録状態は変えない",
 ];
 /// credential を取り除く操作の固定の列挙。
 const REMOVERS: [&str; 2] = ["revoke_credential_with_notice", "complete_recovery"];
@@ -354,10 +361,15 @@ fn check_enrollment_writes(files: &[(String, String)]) -> Result<Vec<&'static st
         bad.push("C5");
     }
     for w in WRITERS {
+        let keys = if ENROLLED_ONLY.contains(&w) {
+            &SE_KEYS
+        } else {
+            &SW_KEYS
+        };
         let ok = all_fns
             .iter()
             .filter(|f| f.name == w)
-            .all(|f| has_line(&f.doc, &SW_KEYS));
+            .all(|f| has_line(&f.doc, keys));
         if !ok || !all_fns.iter().any(|f| f.name == w) {
             bad.push("C5");
         }
@@ -560,13 +572,15 @@ fn contract_docs_carry_the_enrollment_write_obligations() {
 const SW: &str =
     "登録状態の保存（`IDLK-21`）: 同じ単位で、登録状態を未登録のときだけ登録済みへ進める。";
 const SR: &str = "登録状態の保存（`IDLK-25`）: 取り除いても登録状態は変えない。";
+const SE: &str = "登録状態の保存（`IDLK-21`）: 登録済みの本人にだけ保存し、登録状態は変えない。";
 
 /// 合成の契約のソース。`extra` は trait に足す `fn`。
 fn writes_src(sw: &[&str], sr: &[&str], extra: &str) -> String {
     let doc = |n: &str| {
         let mut d = String::new();
         if sw.contains(&n) {
-            d.push_str(&format!("    /// {SW}\n"));
+            let line = if ENROLLED_ONLY.contains(&n) { SE } else { SW };
+            d.push_str(&format!("    /// {line}\n"));
         }
         if sr.contains(&n) {
             d.push_str(&format!("    /// {SR}\n"));
@@ -627,6 +641,10 @@ fn write_scan_flags_synthetic_violations_and_accepts_the_good_shape() {
     let mut w = ALL_W.to_vec();
     w.retain(|n| *n != "redeem_reinvitation");
     assert_eq!(run(&writes_src(&w, &ALL_R, "")), Ok(vec!["C5"]));
+
+    // C5: 登録済みの本人だけの操作が、進める側の語しか持たない。
+    let advancing = writes_src(&ALL_W, &ALL_R, "").replace(SE, SW);
+    assert_eq!(run(&advancing), Ok(vec!["C5"]));
 
     // C5: 運ぶ入力を取る 7 つ目の fn（名前が似ていても列挙に無ければ立つ）。
     let extra = "    fn register_credential_again(\n        &self,\n        a: &NewCredential,\n    ) -> impl Future<Output = Result<(), StoreError>> + Send;\n";
