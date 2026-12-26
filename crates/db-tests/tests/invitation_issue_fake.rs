@@ -1,5 +1,5 @@
 //! 招待の発行のケース（`issue_cases`）を、試験専用の偽の実装で確かめる（TASK-245 1/8。LIFE-7・SESS-38）。
-//! 陰性対照は、条件を見ない・記録を書かない・重複を上書きする・セッションの期限を見ない・スコープを見ない実装。
+//! 陰性対照は、条件を見ない・記録を書かない・重複を上書きする・セッションの本人・失効・期限・スコープを見ない実装。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -38,6 +38,8 @@ enum Mode {
     IgnoresCondition,
     DropsRecord,
     Overwrites,
+    IgnoresOwner,
+    IgnoresRevocation,
     IgnoresSessionExpiry,
     IgnoresScope,
 }
@@ -100,8 +102,8 @@ impl Fake {
         let mut t = self.tables.lock().unwrap();
         let holds = t.sessions.iter().any(|s| {
             s.id.expose() == acting.session().expose()
-                && s.principal == acting.principal().as_bytes()
-                && !s.revoked
+                && (self.mode == Mode::IgnoresOwner || s.principal == acting.principal().as_bytes())
+                && (self.mode == Mode::IgnoresRevocation || !s.revoked)
                 && (self.mode == Mode::IgnoresSessionExpiry || acting.at_ms() < s.expires_at_ms)
                 && (self.mode == Mode::IgnoresScope || s.scope == Some(SessionScope::Standard))
         });
@@ -409,6 +411,22 @@ fn dropping_the_record_is_detected() {
 #[test]
 fn overwriting_a_duplicate_is_detected() {
     assert_eq!(failed(Mode::Overwrites), ["LIFE-7/issue-no-overwrite"]);
+}
+
+#[test]
+fn ignoring_the_owner_is_detected() {
+    assert_eq!(failed(Mode::IgnoresOwner), ["SESS-38/issue-condition"]);
+}
+
+#[test]
+fn ignoring_the_revocation_is_detected() {
+    assert_eq!(
+        failed(Mode::IgnoresRevocation),
+        [
+            "SESS-38/issue-condition",
+            "SESS-38/issue-condition-before-duplicate",
+        ]
+    );
 }
 
 #[test]
