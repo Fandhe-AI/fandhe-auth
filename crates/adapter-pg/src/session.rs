@@ -398,6 +398,17 @@ fn scope_rejection(row: Option<(bool, bool)>) -> Rejection {
     }
 }
 
+/// 期限の 2 つの制約の違反か。復旧の開始の経路も同じ判定で拒否にする。
+pub(crate) fn is_lifetime_violation(code: Option<&str>, constraint: Option<&str>) -> bool {
+    matches!(
+        (code, constraint),
+        (
+            Some("23514"),
+            Some(EXPIRY_AFTER_CREATION_CHECK | LIFETIME_LIMIT_CHECK)
+        )
+    )
+}
+
 /// SQLSTATE と制約名から契約の分類へ。既定は `Unknown`（AUDB-28）。
 fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
     match (code, constraint) {
@@ -405,9 +416,7 @@ fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
             StoreError::Rejected(Rejection::AlreadyRegistered)
         }
         // 専用の拒否の種別は無いので、期限の検査の違反は `Expired`（仮置き）。
-        (Some("23514"), Some(EXPIRY_AFTER_CREATION_CHECK | LIFETIME_LIMIT_CHECK)) => {
-            StoreError::Rejected(Rejection::Expired)
-        }
+        _ if is_lifetime_violation(code, constraint) => StoreError::Rejected(Rejection::Expired),
         (Some("40001" | "40P01"), _) => StoreError::Retryable,
         _ => StoreError::Unknown,
     }

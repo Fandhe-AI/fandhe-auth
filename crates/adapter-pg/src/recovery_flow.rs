@@ -19,7 +19,7 @@ use crate::recovery_code::{
     revoke_for_reissue, sha256, store_reissued,
 };
 use crate::revocation::{Tx, install_revocation_schema, kinds_of, revoke_principal_in};
-use crate::session::session_id_sha256;
+use crate::session::{is_lifetime_violation, session_id_sha256};
 
 /// 試験専用の完了の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
 /// 既定の build の公開面にも本番の操作経路にも入らない。検証を外さず、止めた誤りは必ず rollback して
@@ -168,7 +168,7 @@ pub async fn install_recovery_flow_schema(pool: &PgPool) -> Result<(), sqlx::Err
 /// `RecoveryFlowStore` の参照実装。
 ///
 /// コード・復旧セッションの不一致、期限切れ、スコープ違い、使用済み、別の本人は区別せず同じ拒否で、どの行も記録も変えない
-/// （THRT-25・LIFE-24）。DB の誤りコード・文・値・秘密部・セッション値は外へ出さない（AUDB-5・SECR-23）。
+/// （THRT-25・LIFE-24）。開始の期限が表の制約に反するときだけは `Expired` で拒否し、コードは消費しない。DB の誤りコード・文・値・秘密部・セッション値は外へ出さない（AUDB-5・SECR-23）。
 pub struct PgRecoveryFlowStore {
     pool: PgPool,
 }
@@ -304,6 +304,18 @@ async fn stage_register_credential(
         .map_err(|e| credential::classify_sqlx(&e))
 }
 
+/// 復旧セッションの行の書き込みの誤り。期限の制約の違反は確定した拒否（AUDB-5・AUDB-28）で、ほかは共通の分類。
+fn classify_session_insert(e: &sqlx::Error) -> StoreError {
+    match e {
+        sqlx::Error::Database(db)
+            if is_lifetime_violation(db.code().as_deref(), db.constraint()) =>
+        {
+            StoreError::Rejected(Rejection::Expired)
+        }
+        _ => classify_sqlx(e),
+    }
+}
+
 /// 段 A・B: コードの条件付き消費と復旧セッションの発行。
 async fn start_statements(
     tx: &mut Tx,
@@ -321,7 +333,7 @@ async fn start_statements(
         .bind(start.expires_at_ms())
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| classify_sqlx(&e))?;
+        .map_err(|e| classify_session_insert(&e))?;
     let r = sqlx::query(INSERT_SESSION_PRINCIPAL)
         .bind(row_id)
         .bind(principal)

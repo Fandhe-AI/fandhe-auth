@@ -8,6 +8,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::session::{SessionPresentedSeed, session_lifetime_cases};
 use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_secret::SecretString;
 use std::future::{Future, ready};
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
@@ -61,8 +62,9 @@ impl Mode {
     }
 }
 
+/// 提示された値は秘密値の型で持つ（SECR-10・SECR-29・SECR-30）。`Debug` は実装しない。
 struct Row {
-    value: String,
+    value: Option<SecretString>,
     principal: Vec<u8>,
     created: i64,
     auth: Option<i64>,
@@ -98,7 +100,7 @@ impl SessionPresentedSeed for Fake {
         expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         ready(self.save(Row {
-            value: presented.secret().expose().to_owned(),
+            value: Some(presented.secret().clone()),
             principal: principal.as_bytes().to_vec(),
             created: created_at_ms,
             auth: Some(auth_time_ms),
@@ -114,7 +116,7 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, _) = record.into_parts();
         ready(self.save(Row {
-            value: String::new(),
+            value: None,
             principal: r.principal().as_bytes().to_vec(),
             created: r.created_at_ms(),
             auth: r.auth_time_ms(),
@@ -145,7 +147,12 @@ impl SessionStore for Fake {
         let rows = self.rows.lock().unwrap();
         let found = rows
             .iter()
-            .find(|x| x.value == presented.secret().expose() && now_ms < x.expires)
+            .find(|x| {
+                x.value
+                    .as_ref()
+                    .is_some_and(|v| v.expose() == presented.secret().expose())
+                    && now_ms < x.expires
+            })
             .and_then(|x| {
                 Some(AuthenticatedSession::new(
                     SessionId::new("fake".to_owned())?,
