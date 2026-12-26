@@ -370,19 +370,20 @@ fn a_heartbeat_without_a_successful_result_is_detected() {
     }
 }
 
-/// 応答しない宛先への通算 51 件目からの送出（1 ラウンド目の再送）を 1.25 秒待たせ、残りの 0.75 秒で打ち切る。
-/// 打ち切りまでの時間は設定のままになる。
+/// 応答しない宛先への通算の番号が `delays` に当たる送出（1 ラウンド目の再送は 50 番から）を 1.25 秒待たせ、
+/// 残りの 0.75 秒で打ち切る。打ち切りまでの時間は設定のままになる。
 struct LateResend {
     usual: TestOutboundClient,
     short: TestOutboundClient,
     stalled_sends: Arc<AtomicUsize>,
+    delays: fn(usize) -> bool,
 }
 
 impl OutboundHttp for LateResend {
     async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        let resent = req.url().starts_with(STALLED_PREFIX)
-            && self.stalled_sends.fetch_add(1, Ordering::SeqCst) >= 50;
-        if !resent {
+        let late = req.url().starts_with(STALLED_PREFIX)
+            && (self.delays)(self.stalled_sends.fetch_add(1, Ordering::SeqCst));
+        if !late {
             return self.usual.send(req).await;
         }
         let slots = Slots::default();
@@ -396,16 +397,30 @@ impl OutboundHttp for LateResend {
     }
 }
 
-#[test]
-fn delaying_the_resend_is_detected() {
+fn run_late_resend(delays: fn(usize) -> bool) -> StalledPeerReport {
     let stalled_sends = Arc::new(AtomicUsize::new(0));
-    let report = run(|settings| LateResend {
+    run(|settings| LateResend {
         usual: client(settings),
         short: client(&settings.clone().with_time_limit(Duration::from_millis(750))),
         stalled_sends: Arc::clone(&stalled_sends),
-    });
+        delays,
+    })
+}
+
+#[test]
+fn delaying_the_resend_is_detected() {
+    let report = run_late_resend(|sent| sent >= 50);
     assert_eq!(report.failures(), [StalledPeerViolation::ResendDelayed]);
     assert_eq!(report.resent_attempts(), 50);
+}
+
+/// 予定が最も早い再送の 1 件だけが遅れる形。到着を予定と順位で対にすると見逃す。
+#[test]
+fn delaying_only_one_resend_is_detected() {
+    let report = run_late_resend(|sent| sent == 50);
+    assert_eq!(report.failures(), [StalledPeerViolation::ResendDelayed]);
+    assert_eq!(report.resent_attempts(), 50);
+    assert!(report.longest_resend_delay() >= Duration::from_millis(1250));
 }
 
 /// 応答しない宛先への通算 150 件目の送出（2 ラウンド目の最後）だけ、長い打ち切り時間の実装に通す。

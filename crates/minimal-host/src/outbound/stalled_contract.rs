@@ -1,8 +1,8 @@
-//! 応答しない受け口への送出の契約テストの入口（`HOST-7` の (3)。TASK-401 5/8）。
+//! 応答しない受け口への送出の契約テストの入口（`HOST-7` の (3)。`TASK-401`）。
 //!
 //! 失効の通知の宛先に応答しない受け口が混じっても、全ての送出が打ち切り時間で切れ、正常な受け口への送出が
 //! 遅れないことを見る。同じクライアントで 1 秒ごとに送る生存確認の到着の間隔と、1 ラウンド目の打ち切りの後の
-//! 再送の到着の遅れも見る。回数・件数・時間の値はここが持ち、引数で受けない（`D-2026-12-24-8`）。
+//! 再送の到着の遅れも見る。再送は URL の末尾の番号で 1 件ずつ見分ける。回数・件数・時間の値はここが持ち、引数で受けない（`D-2026-12-24-8`）。
 //! 許容・上限・間隔は PoC や TASK の値を使う試験の値で、要件の値にするかは人が決める（〔提案〕）。
 //! 1 回（ラウンド）ごとに CA・受け口・クライアントを作り直し、ラウンド内の全ての送出を 1 つのクライアントに通す。
 //! 測る時間は呼ぶ側の実行器の中の値で、本番の実測ではない。`poll` の中で塞ぎ続ける実装は検出できない。
@@ -78,7 +78,7 @@ pub enum StalledPeerViolation {
     HeartbeatFailed,
     /// 生存確認の受け口への到着の間隔が上限を超えた。
     HeartbeatIntervalExceeded,
-    /// 再送が予定から [`HEALTHY_DELAY_LIMIT`] より遅れて届いたか、届いた数が足りない。
+    /// 再送が予定から 1 秒より遅れて届いたか、届いていない再送がある。
     ResendDelayed,
 }
 
@@ -146,7 +146,7 @@ impl StalledPeerReport {
         self.resent_attempts
     }
 
-    /// 再送の予定時刻から受け口に届くまでの最大の時間。件数が揃わないときは数えない。
+    /// 再送ごとの、予定時刻から受け口に届くまでの時間の最大。届いていない再送があるときは数えない。
     #[must_use]
     pub fn longest_resend_delay(&self) -> Duration {
         self.longest_resend_delay
@@ -235,7 +235,8 @@ enum Kind {
     Stalled,
     Healthy,
     Heartbeat,
-    Resend,
+    /// 値は再送の番号（予定の時刻順）。
+    Resend(usize),
 }
 
 struct Attempt<F> {
@@ -448,7 +449,9 @@ where
     let heartbeat_url = url(HEARTBEAT_HOST, &heartbeat);
     let send = |kind: Kind| {
         let request = match kind {
-            Kind::Stalled | Kind::Resend => unencoded_request(stalled_url.clone(), &body),
+            Kind::Stalled => unencoded_request(stalled_url.clone(), &body),
+            // 本文は受け口が照合するので変えず、URL の末尾の番号で見分ける。
+            Kind::Resend(number) => unencoded_request(format!("{stalled_url}/{number}"), &body),
             Kind::Healthy => unencoded_request(healthy_url.clone(), &body),
             Kind::Heartbeat => OutboundRequest::new(OutboundMethod::Post, heartbeat_url.clone()),
         };
@@ -483,7 +486,11 @@ where
         .filter_map(|attempt| attempt.resolved.map(|r| r.at + RESEND_INTERVAL))
         .collect();
     planned.sort_unstable();
-    let resends: Vec<(Instant, Kind)> = planned.iter().map(|at| (*at, Kind::Resend)).collect();
+    let resends: Vec<(Instant, Kind)> = planned
+        .iter()
+        .enumerate()
+        .map(|(number, at)| (*at, Kind::Resend(number)))
+        .collect();
     let deadline = planned.last().copied().unwrap_or(end) + INITIAL_TIME_LIMIT + ROUND_MARGIN;
     let first = attempts.len();
     drive(&resends, deadline, &mut beat, &mut attempts, &send).await;
@@ -491,10 +498,7 @@ where
     judge_attempts(&attempts[first..], report);
     check_peer(&stalled, 2 * REVOCATIONS, report);
     check_peer(&healthy, REVOCATIONS, report);
-    // 要求は区別できないので、最初の送出の後の到着と予定を時刻順に対にする。
-    let arrivals = stalled.arrivals();
-    let arrived = arrivals.get(REVOCATIONS..).unwrap_or_default();
-    let delay = longest_resend_delay(&planned, arrived);
+    let delay = longest_resend_delay(&planned, &stalled.numbered_arrivals());
     report.longest_resend_delay = report
         .longest_resend_delay
         .max(delay.unwrap_or(Duration::ZERO));
@@ -509,7 +513,7 @@ where
 fn judge_attempts<F>(attempts: &[Attempt<F>], report: &mut StalledPeerReport) {
     for attempt in attempts {
         let violation = match attempt.kind {
-            Kind::Stalled | Kind::Resend => {
+            Kind::Stalled | Kind::Resend(_) => {
                 if attempt.kind == Kind::Stalled {
                     report.stalled_attempts += 1;
                 } else {
@@ -601,16 +605,18 @@ fn longest_gap(begin: Instant, arrivals: &[Instant], end: Instant) -> Duration {
     longest
 }
 
-/// 予定と到着（どちらも時刻順）を対にした遅れの最大。件数が違えば `None`。
-fn longest_resend_delay(planned: &[Instant], arrived: &[Instant]) -> Option<Duration> {
-    (planned.len() == arrived.len()).then(|| {
-        planned
-            .iter()
-            .zip(arrived)
-            .map(|(planned, arrived)| arrived.saturating_duration_since(*planned))
-            .max()
-            .unwrap_or(Duration::ZERO)
-    })
+/// 番号が同じ予定と到着の差の最大。件数が違うか、到着の無い番号があれば `None`。
+fn longest_resend_delay(planned: &[Instant], arrived: &[(usize, Instant)]) -> Option<Duration> {
+    if planned.len() != arrived.len() {
+        return None;
+    }
+    planned
+        .iter()
+        .enumerate()
+        .try_fold(Duration::ZERO, |longest, (number, planned)| {
+            let (_, at) = arrived.iter().find(|(found, _)| *found == number)?;
+            Some(longest.max(at.saturating_duration_since(*planned)))
+        })
 }
 
 fn judge_heartbeat_gap(gap: Duration) -> Option<StalledPeerViolation> {
@@ -739,14 +745,22 @@ mod tests {
         let begin = Instant::now();
         let planned = after(begin, &[1000, 1010]);
         for (arrived, expected) in [
-            (&[1000, 1010][..], Some(0)),
-            (&[2000, 2011], Some(1001)),
-            (&[990, 1500], Some(490)),
-            (&[1000], None),
-            (&[1000, 1010, 1020], None),
+            (&[(0, 1000), (1, 1010)][..], Some(0)),
+            (&[(0, 2000), (1, 2011)], Some(1001)),
+            (&[(0, 990), (1, 1500)], Some(490)),
+            // 早い予定の 1 件だけが遅い。届いた順ではなく番号で対にする。
+            (&[(1, 1010), (0, 2300)], Some(1300)),
+            (&[(0, 1000)], None),
+            (&[(0, 1000), (1, 1010), (2, 1020)], None),
+            // 件数は同じでも、同じ番号が重なれば到着の無い番号がある。
+            (&[(0, 1000), (0, 1010)], None),
         ] {
+            let arrived: Vec<(usize, Instant)> = arrived
+                .iter()
+                .map(|(number, millis)| (*number, begin + Duration::from_millis(*millis)))
+                .collect();
             assert_eq!(
-                longest_resend_delay(&planned, &after(begin, arrived)),
+                longest_resend_delay(&planned, &arrived),
                 expected.map(Duration::from_millis)
             );
         }
