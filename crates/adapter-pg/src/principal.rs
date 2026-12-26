@@ -260,7 +260,11 @@ async fn interrupt(
         PrincipalFault::AfterState => {
             // CHECK に反する種別を 1 件足し、状態の挿入の後の記録の挿入で文ごと失敗させる（HOST-12）。
             write.kinds.push("injected_fault".to_owned());
-            execute(&pool, write).await.map(|_| ())
+            let n = write.kinds.len();
+            // 0 行（本人が居ない）は実操作と同じ拒否にして、注入が効いていないことを見せる。
+            execute(&pool, write)
+                .await
+                .and_then(|rows| from_rows(rows, n))
         }
         PrincipalFault::AfterRecord => {
             let n = write.kinds.len();

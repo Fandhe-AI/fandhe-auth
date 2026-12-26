@@ -26,6 +26,8 @@ const INJECT_CONTACT: u8 = 0xD7;
 const INJECT_ROLE: u8 = 0xD8;
 
 /// 1 人の本人について保存されている行（観測用。連絡先の値は載せない。`SECR-23`）。
+///
+/// non_exhaustive を付けない理由: 読み返しを実装する側が全ての欄を組み立てる。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PrincipalProfileRows {
     /// 本人の行の数。
@@ -49,7 +51,7 @@ pub trait PrincipalProfileReadBack: Send + Sync {
 
 /// 失敗を注入する位置（仮称）。位置は文の番号でなく契約の意味で決める。
 ///
-/// 点を足したとき、実装する側が網羅の誤りで気付けるよう `non_exhaustive` にしない。
+/// non_exhaustive を付けない理由: 点を足したとき、実装する側が網羅の誤りで気付けるようにする。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrincipalWriteInjection {
     /// 状態の更新の後。
