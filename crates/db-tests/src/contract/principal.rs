@@ -19,7 +19,7 @@ use std::future::Future;
 const PARALLEL: usize = 64;
 /// 同時のケースの繰り返し回数。
 const ATTEMPTS: usize = 100;
-pub(super) const NOW: i64 = 1_000;
+const NOW: i64 = 1_000;
 const CASE_SEQ: u8 = 0xC1;
 const CASE_CONC: u8 = 0xC2;
 
@@ -56,7 +56,7 @@ pub fn cases<S: PrincipalStore + PrincipalSeed + PrincipalContactProbe>() -> Vec
     ]
 }
 
-pub(super) fn pid(case: u8, attempt: usize, worker: usize) -> Option<PrincipalId> {
+fn pid(case: u8, attempt: usize, worker: usize) -> Option<PrincipalId> {
     let mut v = vec![case, 1, 0, 0];
     v.extend_from_slice(&(attempt as u32).to_be_bytes());
     v.extend_from_slice(&(worker as u32).to_be_bytes());
@@ -64,7 +64,7 @@ pub(super) fn pid(case: u8, attempt: usize, worker: usize) -> Option<PrincipalId
 }
 
 /// 試行ごとに別の連絡先（実行時に作る。例示用の予約ドメイン）。
-pub(super) fn contact(case: u8, attempt: usize) -> Option<Contact> {
+fn contact(case: u8, attempt: usize) -> Option<Contact> {
     Contact::new(format!("c{case:02x}-{attempt}@example.test"))
 }
 
