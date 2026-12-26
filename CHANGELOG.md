@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `OutboundHttp` のうち、失効の通知の送出に使う口の実装に、内容の符号化（圧縮）をかけず、渡された本文のバイト列をそのまま送る義務を足した（`TASK-401` 4/8・`RVPG-16`・`D-2026-10-23-6`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。Plugin に渡す口は対象外。
+  移行: 通知を送る HTTP クライアントで、要求の本文の自動の圧縮を切り、`Content-Encoding` を付けない。
 - **破壊的変更**: `fandhe-auth-core` の `CredentialRevocation` に `with_ledger_entry`・`ledger_entry`、`RecoveryCompletion` に `with_ledger_records`・`ledger_records` を追加し、`RevocationStore::revoke_credential_with_notice`・`RecoveryFlowStore::complete_recovery` の実装に、台帳の記録が付いた呼び出しの義務を足した（`TASK-616` 6/8・`AUDB-68`・`ORST-9`・`ORST-16`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: 実装は、記録があるときに状態の更新・番号の記録・適用済みの番号の前進を 1 つのトランザクションにする。番号を持てない実装は、何も変えず `StoreError::Unknown` を返す（黙って無視しない）。詳しくは各操作の doc。記録を付けない呼び出しの挙動は変えない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、契約ごとに全部の表を流す入口の module `suite`（`suite::<契約>`・`suite::<契約>_report`・`suite::Report`・`suite::TABLES`・`suite::EMPTY_TABLES`）を追加した。あわせて `runner::Report` を `runner::TableRun` に改名し、`TableRun`・`CaseOutcome` の欄を非公開にした（`TASK-718` 2/10・`LIB-8`・`LIB-11`・`LIB-12`・`AUDB-6`）。名前は仮称で人の確認待ち。
@@ -161,6 +163,7 @@
 
 ### Changed
 
+- `fandhe-auth-client` の薄い検証部は、許容幅を越えて未来の `iat` を持つ ID トークンを拒否する（`TASK-320`・`CLM-20`）。内部の ID トークンの検証部の組み立てに、許容幅（5〜300 秒。既定値なし）が必須の引数として加わった。変更は crate の外へ出さない型だけで、今の公開 API は変わらず、利用側の移行は要らない。
 - **破壊的変更**: `fandhe-auth-core` の `invitation::check_invite_value` が、前段の試行の制限の口 `AttemptGate` を先頭の引数に取る `async fn` になった（`TASK-815` 2/8・`HOST-26`）。口は値の有無・書式を見る前に 1 回だけ呼び、拒否なら検査しない。`decide_invite_start` は変えない。
   移行: `AttemptGate` の実装を先頭で渡し、`.await` する。前段の拒否も `InviteInvalid` で返る。上限を超えたことによる拒否には、組込み先は登録済みと未登録で同じ HTTP 429 `rate_limited` を返す（`THRT-25`）。見分けるには、要求ごとに作る実装に前段の答えを持たせる。持たせるのはこのためだけで、持った答えで次の `admit` を許可しない（案）。
   `AttemptGate` の実装側の義務に、複数のインスタンス・プロセスからの並列でも上限を超えて許可しないこと（判定と計数を不可分にする。`THRT-2`・`AUDB-27`）と、許可を他の要求・経路の検証に使わせないこと（`HOST-26`）を足した。`Allow` の前に数え終える・future が捨てられても戻さない・全ての種類に当てる・`admit` 1 回を 1 試行として数え、許可を 2 回目以降の `admit` に使わない（再試行も新しい 1 回）・答えを持つのは 429 の見分けのためだけ、の各点は案で人の確認待ち。

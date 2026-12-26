@@ -169,7 +169,7 @@ fn ocl52_hs_only_discovery_cannot_build_a_policy() {
     let r = VerifierPolicy::new(
         ExpectedIssuer::new(ISS).unwrap(),
         ExpectedAudience::new(AUD).unwrap(),
-        TokenKind::Id,
+        policy_kind(TokenKind::Id),
         allowed,
         64,
     );

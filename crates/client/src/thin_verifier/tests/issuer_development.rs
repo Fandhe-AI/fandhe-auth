@@ -109,7 +109,7 @@ fn build_policy(i: ExpectedIssuer) -> VerifierPolicy {
     VerifierPolicy::new(
         i,
         ExpectedAudience::new(AUD).unwrap(),
-        TokenKind::Id,
+        policy_kind(TokenKind::Id),
         vec![AllowedAlg::Es256],
         64,
     )
@@ -188,7 +188,7 @@ fn dev_policy(kind: TokenKind) -> VerifierPolicy {
     VerifierPolicy::new(
         ExpectedIssuer::new_development("http://localhost:18201").unwrap(),
         ExpectedAudience::new(AUD).unwrap(),
-        kind,
+        policy_kind(kind),
         vec![AllowedAlg::Es256],
         64,
     )

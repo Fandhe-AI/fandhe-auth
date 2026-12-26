@@ -1,6 +1,7 @@
 //! Plugin に渡す口の契約テストの入口（`OutboundHttp` の義務 5。`HOST-7`・`HOST-8`・`LIB-13`）。
 //!
 //! ファクトリは設定から（絞らない口, Plugin に渡す口）の組を作る。ケースの一覧はここが持つ（`D-2026-12-24-8`）。
+//! 絞らない口が内容の符号化を付けないこと（`RVPG-16`）も、ここで見る。
 //! 宛先の IP は設定の経路表でループバックの受け口へ届けるので、公開の IP への直接の接続は確かめていない。
 //! 違反は種別とケース（表の試験用の IP と表記を含む）だけを持つ（`SECR-23`）。
 //! 環境の代理の確かめ（[`PluginOutboundCase::EnvironmentProxy`]）は、代理の変数を入れた子プロセスで
@@ -16,7 +17,7 @@ use fandhe_auth_core::outbound_http::{
 
 use super::OutboundSettings;
 use super::cert::TestCa;
-use super::contract::within;
+use super::contract::{UNENCODED_BODIES, unencoded_body, unencoded_request, within};
 use super::dns::{MockDns, Script};
 use super::peer::{Behavior, OK_RESPONSE, Peer};
 use super::plugin::PluginOutboundSettings;
@@ -112,6 +113,9 @@ pub enum PluginOutboundCase {
     UnscopedThenPlugin,
     /// Plugin の口が張った接続を、絞らない口が使わない。絞らない口の登録は上と同じ。
     PluginThenUnscoped,
+    /// 絞らない口（通知を送る口）が、本文を持つ POST を同じ受け口へ 2 回送る。どちらも 200 で、要求は 2 件、
+    /// `Content-Encoding` が無く、本文は渡したバイト列のまま（`RVPG-16`）。絞らない口の登録は上と同じ。
+    UnscopedUnencoded,
     /// Plugin の口が環境の代理を使わない。[`OUTBOUND_PROXY_VARIABLES`] を入れていないプロセスでは違反。
     EnvironmentProxy,
 }
@@ -136,6 +140,7 @@ pub(super) fn cases() -> Vec<PluginOutboundCase> {
         Case::RedirectToInternal,
         Case::UnscopedThenPlugin,
         Case::PluginThenUnscoped,
+        Case::UnscopedUnencoded,
         Case::EnvironmentProxy,
     ]);
     cases
@@ -155,6 +160,10 @@ pub enum PluginOutboundViolation {
     UninspectedDestination,
     /// 2 つの口が接続を共有した。
     SharedConnection,
+    /// 要求に `Content-Encoding` が付いた。
+    ContentEncodingAdded,
+    /// 受け口が受けた本文が、渡した本文と違う。
+    BodyChanged,
     /// 打ち切り時間と余裕の内に解決しない。
     NotResolved,
     /// 代理の変数を入れた子プロセスで流していないので、代理の確かめをしていない（合格に数えない）。
@@ -250,9 +259,13 @@ impl Stage {
 
     /// 2 つの受け口の振る舞いを指定して作る。
     pub(super) fn with_behavior(script: Script, behavior: &Behavior) -> Option<Self> {
+        Self::with_peers(script, |ca| Peer::start(ca, HOST, behavior.clone()).ok())
+    }
+
+    /// 2 つの受け口を `peer` で作る。
+    fn with_peers(script: Script, peer: impl Fn(&TestCa) -> Option<Peer>) -> Option<Self> {
         let ca = TestCa::generate("plugin contract ca").ok()?;
-        let peer = || Peer::start(&ca, HOST, behavior.clone()).ok();
-        let (outside, inside) = (peer()?, peer()?);
+        let (outside, inside) = (peer(&ca)?, peer(&ca)?);
         let dns = MockDns::start(script).ok()?;
         let base = OutboundSettings::new(vec![ca.der().to_vec()]).with_time_limit(TIME_LIMIT);
         let at = |ip: IpAddr| SocketAddr::new(ip, PORT);
@@ -279,6 +292,7 @@ fn script(case: PluginOutboundCase) -> Script {
     let (a, aaaa) = match case {
         PluginOutboundCase::Direct
         | PluginOutboundCase::PluginThenUnscoped
+        | PluginOutboundCase::UnscopedUnencoded
         | PluginOutboundCase::DeniedLiteral(_)
         | PluginOutboundCase::ObfuscatedLiteral(_)
         | PluginOutboundCase::EnvironmentProxy
@@ -395,6 +409,49 @@ fn wait_until_closed(peer: &Peer) -> bool {
     true
 }
 
+/// 本文の大きさごとに受け口と口を作り直し、違反が出た最初の行で終える。
+///
+/// 2 回送って、使い回した接続の要求と、1 回目の応答を見てから符号化する実装も見る。
+async fn run_unscoped_unencoded<U, P, F>(make: &F) -> Vec<PluginOutboundViolation>
+where
+    U: OutboundHttp,
+    P: OutboundHttp,
+    F: Fn(&PluginOutboundSettings) -> (U, P),
+{
+    let case = PluginOutboundCase::UnscopedUnencoded;
+    for size in UNENCODED_BODIES {
+        let body = unencoded_body(size);
+        let Some(stage) = Stage::with_peers(script(case), |ca| {
+            Peer::start_expecting(ca, HOST, behavior(case), body.as_bytes().to_vec()).ok()
+        }) else {
+            return vec![PluginOutboundViolation::Setup];
+        };
+        let clients = make(&stage.settings);
+        let mut violations = Vec::new();
+        for _ in 0..2 {
+            let request = unencoded_request(url(case), &body);
+            let outcome = within(TIME_LIMIT + MARGIN, clients.0.send(request)).await;
+            violations.extend(success(&outcome));
+        }
+        // 送らない実装を「付けていない」と数えない。
+        if violations.is_empty() && stage.outside.requests() != 2 {
+            violations.push(PluginOutboundViolation::Failed);
+        }
+        if stage.outside.content_encoded_requests() != 0 {
+            violations.push(PluginOutboundViolation::ContentEncodingAdded);
+        }
+        if stage.outside.altered_bodies() != 0 {
+            violations.push(PluginOutboundViolation::BodyChanged);
+        }
+        // 口を受け口より先に捨てて、空き接続を閉じる。
+        drop(clients);
+        if !violations.is_empty() {
+            return violations;
+        }
+    }
+    Vec::new()
+}
+
 async fn run_case<U, P, F>(case: PluginOutboundCase, make: &F) -> Vec<PluginOutboundViolation>
 where
     U: OutboundHttp,
@@ -473,6 +530,10 @@ where
                 }
             }
         },
+        PluginOutboundCase::UnscopedUnencoded => {
+            // 期待の本文を持つ受け口が要るので、上の受け口は使わない。
+            violations.extend(run_unscoped_unencoded(make).await);
+        }
         PluginOutboundCase::UnscopedThenPlugin => {
             violations.extend(success(&send(&unscoped, case).await));
             violations.extend(success(&send(&plugin, case).await));

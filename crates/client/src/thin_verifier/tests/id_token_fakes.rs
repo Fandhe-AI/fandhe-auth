@@ -16,8 +16,9 @@ use crate::thin_verifier::jwks_refresh::{
     jwks_refresh,
 };
 use crate::thin_verifier::{
-    AllowedAlg, ClaimSet, ClaimValue, DecodeFailed, DecodedSegments, ExpectedIssuer, JwkEntry,
-    JwsDecodePort, PolicyRejected, SignatureRejected, ThinJwsVerifyPort,
+    AllowedAlg, ClaimSet, ClaimValue, DecodeFailed, DecodedSegments, ExpectedIssuer,
+    IatFutureTolerance, JwkEntry, JwsDecodePort, PolicyRejected, SignatureRejected,
+    ThinJwsVerifyPort,
 };
 
 pub(crate) const NOW: i64 = 1_000;
@@ -213,6 +214,7 @@ pub(crate) struct Setup {
     pub(crate) key_alg: AllowedAlg,
     pub(crate) signature_accepts: bool,
     pub(crate) max_token_len: usize,
+    pub(crate) iat_future_tolerance: Duration,
     pub(crate) fetched: bool,
     pub(crate) segments: Segments,
     pub(crate) token: FakeToken,
@@ -237,6 +239,7 @@ impl Setup {
             key_alg: alg,
             signature_accepts: true,
             max_token_len: 4096,
+            iat_future_tolerance: Duration::from_secs(5),
             fetched: true,
             segments: Segments {
                 alg: alg_name(alg).to_owned(),
@@ -277,6 +280,7 @@ impl Setup {
             &self.client_id,
             self.registered,
             self.max_token_len,
+            IatFutureTolerance::new(self.iat_future_tolerance)?,
             keys,
             ports,
         )?;

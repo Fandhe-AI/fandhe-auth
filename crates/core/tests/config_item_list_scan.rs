@@ -166,7 +166,7 @@ const UNCHECKED: &[(&str, &str)] = &[
     ("T7", "TASK-250"),
     ("T8", "TASK-250"),
     ("T9", "TASK-250"),
-    // API Key の側は固定値。復旧コードの長さは固定値で検査は要らないと決まり、定数は見つけていない（12.3）。
+    // 固定値で、検査は要らないと決まった行。API Key は `RANDOM_BYTES`、復旧コードは `recovery_code_issue` の `SECRET_BYTES`。
     ("T10", "TASK-256"),
     ("P8", "TASK-307"),
     ("P9", "TASK-310・TASK-311"),

@@ -50,7 +50,7 @@ fn ocl54_sign50_values_reach_the_verifier_policy_unchanged() {
         let p = wired(AUD, &algs);
         assert_eq!(p.issuer, ExpectedIssuer::new(ISS).unwrap());
         assert_eq!(p.audience, ExpectedAudience::new(AUD).unwrap());
-        assert_eq!(p.kind, TokenKind::Access);
+        assert_eq!(p.kind, PolicyKind::Access);
         assert_eq!(p.allowed, algs);
         assert_eq!(p.max_token_len, LIMIT);
     }
