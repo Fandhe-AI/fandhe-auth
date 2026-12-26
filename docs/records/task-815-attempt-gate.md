@@ -128,6 +128,7 @@
 
 - この段で新しく結線した関数は 0 件。前提が名指す復旧コード・ユーザーコード・TOTP・メール／SMS のコード・確認コードの検証の入口は、core にまだ無い。関数の署名と本体は変えていない。
 - 調べた base は `3b944f6c`。`HOST-26` が引く行の ID で `crates/*/src` を grep し、提示された秘密を消費・比較する操作（下の (b)〜(d) の名前）の、試験以外の呼び出し元を grep した。`verify`・`check`・`consume` 等で始まる関数名の一覧にも目を通した。
+- 型の側からも確かめた。提示される値の型（`PresentedRecoveryCode`・`UserCode`・`LowEntropyHmac`・`DeliveredCode` など）を定義の外で使う箇所は、保存の契約とその実装・代替・契約テストで、照会や消費をする本体の検証の入口は見つからなかった。
 - spec の本文は共有の checkout の `docs/spec`（HEAD `9d9f12c5`）を読んだ。この repo の pin は `70fde470` で、2 つの差は確かめていない。
 - 以下の区分はすべて Claude の読みで、決定ではない。`HOST-26` を満たしたとは読まない。
 
@@ -140,12 +141,12 @@
 | 関数（`pub(crate)`） | 入ると読む材料 | 入らないと読む材料 |
 | --- | --- | --- |
 | `verify_registration_finish`（`invitation/finish.rs`） | 招待の値を、再送の照合と結び付けの照合で確かめる | 開始の側で口を通る。完了でも呼ぶと 1 回の登録で 2 回数え、確定済みの再送（`LIFE-11`）も数える |
-| `verify_api_key_recorded`（`api_key/audit.rs`。中で `verify_api_key` を呼ぶ） | 根拠が引く `AMTH-1` が方式に API Key／PAT を挙げ、検証の前に上限が掛かることを前提に引くとする | 前提の例に API Key は無く、`AMTH-15`〜`AMTH-24` に試行の制限の記述は見当たらない。口は成否を受けないので正しいキーも 1 試行になる。結線には `AttemptKind` の列挙子が要る |
+| `verify_api_key_recorded`（`api_key/audit.rs`。中で `verify_api_key` を呼ぶ） | 根拠が引く `AMTH-1` が方式に API Key／PAT を挙げ、検証の前に上限が掛かることを前提に引くとする | 前提の例に API Key は無く、`AMTH-15`〜`AMTH-24` の各行の全文に試行の制限の記述は見当たらない（`AMTH-19` の「上限」は期限の上限、`AMTH-18` が引く `THRT-25` は応答の同形）。口は成否を受けないので正しいキーも 1 試行になる。結線には `AttemptKind` の列挙子が要る |
 
 (c) 部品と、部品を使う別の入口:
 
 - `consume_login_state`・`consume_finish_state_id`（`passkey_state`）は部品。部品に口を足すと、入口（#1783・#1920）ができたときに 1 試行で 2 回呼ぶ。
-- `consume_finish_state_id` の今の呼び出し元は `verify_registration_finish` と `finish_passkey_add`（`passkey_add.rs`。`pub(crate)`）の 2 つ。後者は直近の認証を条件にした credential の追加で、根拠の行に追加の応答の検証を挙げるものは見当たらないので、対象外と読む。(b) の伺いに含める。
+- `consume_finish_state_id` の今の呼び出し元は `verify_registration_finish` と `finish_passkey_add`（`passkey_add.rs`。`pub(crate)`）の 2 つ。後者は直近の認証を条件にした credential の追加で、(e)・(f) に挙げた行の全文を追加・登録の語で確かめ、追加の応答の検証を挙げるものは見当たらないので、対象外と読む。(b) の伺いに含める。
 - `UserCode::normalize`、`low_entropy_hmac`・`keyless_hash` の比較、`invitation/binding.rs` の照合、`verify_api_key` は部品。口は、これを使う入口が 1 回だけ呼ぶ。
 
 (d) 保存の操作（公開の契約。本体の検証の関数ではないと読む）: `RecoveryCodeStore` の `consume_recovery_code`・`find_recovery_code_owner`、`RecoveryFlowStore::start_recovery`・`complete_recovery`、`InvitationStore::match_registration_attempt`、試験専用の `adapter-pg` の `consume_recovery_code_in`（`ApiKeyStore::lookup_api_key` は `pub(crate)` の trait）。公開の操作は口を通らずに呼べるので、#6479 の走査で数えるかを #6479 の計画で伺う。
@@ -189,7 +190,7 @@
 | D | `check_invite_value` に前段の拒否を区別する公開の誤りを足す | 型で分けられる | 破壊的変更。口の答えを持つ公開の型になり、#6479 の走査と `D-2026-12-24-3` の (3)(b) に触れる |
 
 - どの案でも応答は招待・ハンドルの有無で変えず（`THRT-25`）、本文に内部の理由を書かない。口は値を見る前に呼ぶので、この拒否は値の有効性に依存しない。
-- 出典（2026-12-26 に確認）: RFC 6585 の 4 章（429。`Retry-After` は任意）。RFC 9110 の 15.6.4（503）と 10.2.3（`Retry-After`）。15.6.4 の字句は一時的な過負荷・保守で、口の失敗に当てるのは読み。OWASP の Authentication Cheat Sheet の「Authentication and Error Messages」（誤りの応答の一様化。要約の道具を通して読み、逐語は確かめていない）。
+- 出典（2026-12-26 に確認）: RFC 6585 の 4 章（429。`Retry-After` は任意。原文のテキストを読んだ）。RFC 9110 の 15.6.4（503）と 10.2.3（`Retry-After`）。15.6.4 の字句は一時的な過負荷・保守で、口の失敗に当てるのは読み。OWASP の Authentication Cheat Sheet の「Authentication and Error Messages」（誤りの応答の一様化。要約の道具を通して読み、逐語は確かめていない）。
 - `AVLB-22` の 503 は前提が違うので、近い先行の形としてだけ引く。
 - 案 A の義務の文は、答えが出るまで doc に足さない。
 
