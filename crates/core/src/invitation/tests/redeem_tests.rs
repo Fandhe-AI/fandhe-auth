@@ -6,9 +6,16 @@
 
 use std::cell::{Cell, RefCell};
 
+use core::pin::pin;
+use core::task::{Context, Waker};
+
+use super::{allow, run};
+use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
+use crate::attempt_gate::{AttemptDecision, AttemptKind};
 use crate::invitation::{
     InviteInvalid, InviteLookup, InviteLookupFailed, InviteRecord, InviteRecordView,
-    InviteRedeemError, InviteUseState, InviteValueFormat, redeem_invite_start,
+    InviteRedeemError, InviteRejectReason, InviteStartAccepted, InviteUseState, InviteValueFormat,
+    check_invite_value, check_value_reason, redeem_invite_start,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -77,6 +84,29 @@ fn seeded(i: usize, state: InviteUseState, exp: i64, fail: bool) -> FakeLookup {
     )
 }
 
+fn deny() -> FakeAttemptGate {
+    FakeAttemptGate::always(Injected::Respond(AttemptDecision::Deny))
+}
+
+/// 前段が許可する入口の呼び出し。
+fn start(
+    value: Option<&SecretString>,
+    format: &InviteValueFormat,
+    lookup: &FakeLookup,
+    now: i64,
+) -> Result<InviteStartAccepted, InviteRedeemError> {
+    run(redeem_invite_start(&allow(), value, format, lookup, now))
+}
+
+/// 有効・値なし・不正な形。
+fn inputs() -> [Option<SecretString>; 3] {
+    [
+        Some(valid_value(1)),
+        None,
+        Some(SecretString::new("a b".to_string())),
+    ]
+}
+
 const INVALID: Option<InviteRedeemError> = Some(InviteRedeemError::Invalid(InviteInvalid));
 
 // LIFE-4: 招待なしでは成立 0 件で、照会も呼ばない。
@@ -84,7 +114,7 @@ const INVALID: Option<InviteRedeemError> = Some(InviteRedeemError::Invalid(Invit
 fn missing_never_starts_and_never_looks_up() {
     for i in 0..N {
         let l = seeded(i, InviteUseState::Unused, i64::MAX, false);
-        let r = redeem_invite_start(None, &format(), &l, NOW);
+        let r = start(None, &format(), &l, NOW);
         assert_eq!(r.err(), INVALID);
         assert_eq!(l.calls.get(), 0);
     }
@@ -107,7 +137,7 @@ fn malformed_never_starts_and_never_looks_up() {
     }
     for b in bad {
         let l = seeded(0, InviteUseState::Unused, i64::MAX, false);
-        let r = redeem_invite_start(Some(&b), &format(), &l, NOW);
+        let r = start(Some(&b), &format(), &l, NOW);
         assert_eq!(r.err(), INVALID);
         assert_eq!(l.calls.get(), 0);
     }
@@ -119,7 +149,7 @@ fn unknown_never_starts() {
     for i in 0..N {
         let l = seeded(i + 1000, InviteUseState::Unused, i64::MAX, false);
         let v = valid_value(i);
-        let r = redeem_invite_start(Some(&v), &format(), &l, NOW);
+        let r = start(Some(&v), &format(), &l, NOW);
         assert_eq!(r.err(), INVALID);
         assert_eq!(l.calls.get(), 1);
     }
@@ -137,7 +167,7 @@ fn consumed_revoked_expired_never_start() {
             (InviteUseState::Unused, NOW - 1),
         ] {
             let l = seeded(i, state, exp, false);
-            let r = redeem_invite_start(Some(&v), &format(), &l, NOW);
+            let r = start(Some(&v), &format(), &l, NOW);
             assert_eq!(r.err(), INVALID);
         }
     }
@@ -149,7 +179,7 @@ fn lookup_failure_never_starts() {
     for i in 0..N {
         let l = seeded(i, InviteUseState::Unused, i64::MAX, true);
         let v = valid_value(i);
-        let r = redeem_invite_start(Some(&v), &format(), &l, NOW);
+        let r = start(Some(&v), &format(), &l, NOW);
         assert_eq!(r.err(), Some(InviteRedeemError::LookupFailed));
     }
 }
@@ -161,7 +191,7 @@ fn valid_invitation_starts_with_same_value() {
     for i in 0..N {
         let l = seeded(i, InviteUseState::Unused, NOW + 1, false);
         let v = valid_value(i);
-        if redeem_invite_start(Some(&v), &format(), &l, NOW).is_ok() {
+        if start(Some(&v), &format(), &l, NOW).is_ok() {
             ok += 1;
         }
         assert_eq!(l.calls.get(), 1);
@@ -179,9 +209,7 @@ fn valid_invitation_starts_with_same_value() {
 fn error_debug_is_fixed() {
     let v = valid_value(1);
     let l = seeded(1, InviteUseState::Consumed, i64::MAX, false);
-    let e = redeem_invite_start(Some(&v), &format(), &l, NOW)
-        .err()
-        .unwrap();
+    let e = start(Some(&v), &format(), &l, NOW).err().unwrap();
     assert_eq!(format!("{e:?}"), "InviteRedeemError");
     assert!(!format!("{e:#?}").contains(v.expose()));
 }
@@ -191,7 +219,7 @@ fn error_debug_is_fixed() {
 fn fake_lookup_debug_hides_values() {
     let v = valid_value(3);
     let l = seeded(3, InviteUseState::Consumed, i64::MAX, false);
-    let _ = redeem_invite_start(Some(&v), &format(), &l, NOW);
+    let _ = start(Some(&v), &format(), &l, NOW);
     assert_eq!(l.received.borrow().len(), 1);
     for out in [format!("{l:?}"), format!("{l:#?}")] {
         assert_eq!(out, "FakeLookup");
@@ -204,6 +232,139 @@ fn fake_lookup_debug_hides_values() {
 fn rejection_leaves_seed_unchanged() {
     let l = seeded(2, InviteUseState::Consumed, i64::MAX, false);
     let before = l.seed.len();
-    let _ = redeem_invite_start(Some(&valid_value(2)), &format(), &l, NOW);
+    let _ = start(Some(&valid_value(2)), &format(), &l, NOW);
     assert_eq!(l.seed.len(), before);
+}
+
+// HOST-26: 前段が拒否なら、有効な招待でも成立 0 件・照会 0 件（消費の口は無い）。
+#[test]
+fn denied_attempt_never_starts_and_never_looks_up() {
+    for value in inputs() {
+        let gate = deny();
+        let l = seeded(1, InviteUseState::Unused, i64::MAX, false);
+        let r = run(redeem_invite_start(
+            &gate,
+            value.as_ref(),
+            &format(),
+            &l,
+            NOW,
+        ));
+        assert_eq!(r.err(), INVALID);
+        assert_eq!(l.calls.get(), 0);
+        assert_eq!(gate.calls(), 1);
+    }
+}
+
+// HOST-26: 拒否は値の検査より先で、不正な形・値なしでも理由は NotAdmitted（検証 0 件）。
+#[test]
+fn denial_precedes_value_checks() {
+    for value in inputs() {
+        let r = run(check_value_reason(&deny(), value.as_ref(), &format()));
+        assert_eq!(r.err(), Some(InviteRejectReason::NotAdmitted));
+    }
+}
+
+// HOST-26: 前段が返らなければ検査にも照会にも進まない。future を捨てた後も同じ。
+#[test]
+fn no_response_never_reaches_lookup() {
+    let gate = FakeAttemptGate::always(Injected::NoResponse);
+    let l = seeded(1, InviteUseState::Unused, i64::MAX, false);
+    let v = valid_value(1);
+    let format = format();
+    {
+        let mut f = pin!(redeem_invite_start(&gate, Some(&v), &format, &l, NOW));
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..3 {
+            assert!(f.as_mut().poll(&mut cx).is_pending());
+        }
+    }
+    assert_eq!(l.calls.get(), 0);
+    assert_eq!(gate.calls(), 1);
+}
+
+// HOST-26: 成否と理由によらず 1 回の試行で 1 回だけ呼び、値も本人も渡さない。
+#[test]
+fn each_attempt_asks_exactly_once() {
+    let v = valid_value(1);
+    let mut cases: Vec<(Option<SecretString>, FakeLookup)> = vec![
+        (None, seeded(1, InviteUseState::Unused, i64::MAX, false)),
+        (
+            Some(SecretString::new("a b".to_string())),
+            seeded(1, InviteUseState::Unused, i64::MAX, false),
+        ),
+    ];
+    for (state, exp, fail) in [
+        (InviteUseState::Unused, i64::MAX, false),
+        (InviteUseState::Consumed, i64::MAX, false),
+        (InviteUseState::Revoked, i64::MAX, false),
+        (InviteUseState::Unused, NOW, false),
+        (InviteUseState::Unused, i64::MAX, true),
+    ] {
+        cases.push((Some(v.clone()), seeded(1, state, exp, fail)));
+    }
+    cases.push((
+        Some(valid_value(2)),
+        seeded(1, InviteUseState::Unused, i64::MAX, false),
+    ));
+    for (value, l) in &cases {
+        let gate = allow();
+        let _ = run(redeem_invite_start(
+            &gate,
+            value.as_ref(),
+            &format(),
+            l,
+            NOW,
+        ));
+        assert_eq!(gate.calls(), 1);
+        assert_eq!(gate.requests(), vec![(AttemptKind::Invitation, None)]);
+    }
+}
+
+/// 照会の時点の前段の呼び出し回数を記録する照会。
+struct OrderLookup<'a> {
+    gate: &'a FakeAttemptGate,
+    seen: Cell<Option<usize>>,
+}
+
+impl InviteLookup for OrderLookup<'_> {
+    fn find(&self, _: &SecretString) -> Result<InviteRecord, InviteLookupFailed> {
+        self.seen.set(Some(self.gate.calls()));
+        Ok(InviteRecord::NotFound)
+    }
+}
+
+// HOST-26: 照会より先に前段を呼ぶ。
+#[test]
+fn gate_is_asked_before_lookup() {
+    let gate = allow();
+    let l = OrderLookup {
+        gate: &gate,
+        seen: Cell::new(None),
+    };
+    let v = valid_value(1);
+    let _ = run(redeem_invite_start(&gate, Some(&v), &format(), &l, NOW));
+    assert_eq!(l.seen.get(), Some(1));
+}
+
+// HOST-26: 許可は持ち越さず、次の試行は改めて問う。
+#[test]
+fn permission_is_not_reused() {
+    let gate = FakeAttemptGate::scripted([Injected::Respond(AttemptDecision::Allow)]);
+    let l = seeded(1, InviteUseState::Unused, i64::MAX, false);
+    let v = valid_value(1);
+    let first = run(redeem_invite_start(&gate, Some(&v), &format(), &l, NOW));
+    assert!(first.is_ok());
+    let second = run(redeem_invite_start(&gate, Some(&v), &format(), &l, NOW));
+    assert_eq!(second.err(), INVALID);
+    assert_eq!(l.calls.get(), 1);
+    assert_eq!(gate.calls(), 2);
+}
+
+// HOST-25: 公開の入口の future は Send。
+#[test]
+fn check_future_is_send() {
+    fn assert_send<T: Send>(_: &T) {}
+    let gate = allow();
+    let format = format();
+    assert_send(&check_invite_value(&gate, None, &format));
 }

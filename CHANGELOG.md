@@ -57,7 +57,7 @@
   既存の型と関数の署名は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この判定を流すなら `SessionStateReadBack` も実装する。流さなければ変更は不要。
 - `fandhe-auth-core` に、組込み先の前段の試行の制限を問う口 `attempt_gate`（`AttemptGate`・`AttemptKind`・`AttemptDecision`）を追加した（`TASK-815` 1/8・`HOST-26`）。`AttemptGate` 以外の名前は仮称で人の確認待ち。互換を保つ追加で、破壊的変更ではない。
-  検証の関数への結線はまだ無い。この口があることは、前段の制限があることを示さない。計数・上限・待ち時間は組込み先が持つ。
+  検証の関数への結線は招待の値の検査だけ（`Changed` の 2/8）。この口があることは、前段の制限があることを示さない。計数・上限・待ち時間は組込み先が持つ。
 - `fandhe-auth-core` の `Rejection` に、状態を変える台帳の記録を actor なし・自動の actor で追記しようとした拒否 `ActorNotAccepted` を追加した（`TASK-616` 3/8・`AUDB-68`・`AUDB-30`）。名前は仮称で人の確認待ち。`non_exhaustive` の列挙への追加で、互換を保つ（破壊的変更ではない）。
 - `fandhe-auth-core` の `AuthEvent` に管理操作の拒否の種別 `AdminActionRejected` と、その欄の型 `AdminActionEventDetail`（操作の語・理由の語・時刻）を追加した（`TASK-725`・`HOST-13`・`HOST-15`）。種別の名前と語は仮称で人の確認待ち。`AuthEvent` は `non_exhaustive` で、互換を保つ追加（破壊的変更ではない）。本番の呼び出し箇所はまだ無い。
 - `fandhe-auth-core` の墓標の台帳の型に、actor・対象・変更・書き手の ID の型（`LedgerActor`・`LedgerTarget`・`LedgerChange`・`LedgerWriterId`・`LedgerOperatorId`・`LedgerEntryError`）、`NewLedgerEntry::new`・`LedgerRecord::new`、actor の規則 `LedgerEntryKind::accepts_actor` を追加した（`TASK-616` 2/8・`AUDB-68`・`ORST-4`）。名前は仮称で人の確認待ち。状態を変える記録は、人の actor が無ければ組み立てられない。実装と呼び出し元はまだ無い。構築子の無かった型への追加で、互換を保つ（破壊的変更ではない）。
@@ -153,6 +153,11 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `invitation::check_invite_value` が、前段の試行の制限の口 `AttemptGate` を先頭の引数に取る `async fn` になった（`TASK-815` 2/8・`HOST-26`）。口は値の有無・書式を見る前に 1 回だけ呼び、拒否なら検査しない。`decide_invite_start` は変えない。
+  移行: `AttemptGate` の実装を先頭で渡し、`.await` する。前段の拒否も `InviteInvalid` で返る。上限を超えたことによる拒否には、組込み先は登録済みと未登録で同じ HTTP 429 `rate_limited` を返す（`THRT-25`）。見分けるには、要求ごとに作る実装に前段の答えを持たせる。持たせるのはこのためだけで、持った答えで次の `admit` を許可しない（案）。
+  `AttemptGate` の実装側の義務に、複数のインスタンス・プロセスからの並列でも上限を超えて許可しないこと（判定と計数を不可分にする。`THRT-2`・`AUDB-27`）と、許可を他の要求・経路の検証に使わせないこと（`HOST-26`）を足した。`Allow` の前に数え終える・future が捨てられても戻さない・全ての種類に当てる・`admit` 1 回を 1 試行として数え、許可を 2 回目以降の `admit` に使わない（再試行も新しい 1 回）・答えを持つのは 429 の見分けのためだけ、の各点は案で人の確認待ち。
+  この口があることは、前段の制限があることを示さない。計数・上限・待ち時間は組込み先が持つ。
+  `InviteValueChecked` の印は値・要求に結び付かないので、`decide_invite_start` には同じ要求の同じ値の照会結果だけを渡す。照会を公開するときに 2 段を 1 つの関数にまとめる（#7982）。
 - **破壊的変更**: `fandhe-auth-core` のセッションの認証時刻を「あるか、無いか」で持つ形にした（`TASK-236` 2/8・`SESS-38`・`IDLK-24`・`D-2026-12-25-3`）。passkey の UV を伴う認証が一度も無いセッションは値なしで、作成時刻などで埋めない。
   - `SessionAuthentication::new` の第 1 引数と `auth_time_ms()`、`SessionRecord::auth_time_ms()`、`PrincipalSessionSummary::new` の第 2 引数と `auth_time_ms()` が `Option<i64>` になった。
   - 値なしの行の構築子 `SessionRecord::at_login_without_active_auth`（仮称で人の確認待ち）を追加した。`at_login` は今までどおり作成時刻を持つ。
@@ -173,7 +178,7 @@
   理由は、`DeviceRequestStore` に必須のメソッド `insert_unique_user_code` を足した破壊的変更を、`make api-diff` が版を上げた変更として通すため（`0.0.x` の上げは cargo の読みで major）。
   公開した版はまだ無い（`publish = false`）。移行は上の `TASK-504` 4/8 の項のとおり。
   `D-2026-12-17-4` の (3)(b)（版を上げる変更は人のリリース PR に限り、公開前は `0.0.0` を維持）の、この PR に限った例外として利用者が決めた。(3)(b) は改めていない。
-  （→ 2026-12-21: 版を上げた決定は `D-2026-12-21-1` の (3)(a)(b)（`D-2026-12-17-4` の (3)(b) の、#7295 に限った例外）。`D-2026-12-17-3` は `make api-diff` の判定の根拠として引く。上の文は記録した時点のもので、書き換えない。#7318）
+  （→ 2026-12-21: 版を上げた決定は `D-2026-12-21-1` の (3)(a)(b)（`D-2026-12-17-4` の (3)(b) の、#7295 に限った例外）。`D-2026-12-17-3` は `make api-diff` の判定の根拠として引く。上の文は記録した時点のもので、書き換えない。#7318） （→ 2026-12-25: 最初の公開までの意図した破壊的変更の PR は、`D-2026-12-25-4` の (3)(j) で改められた。手順は `docs/records/task-717-versioning.md`）
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore` の契約の doc に、トランザクション境界の節を足した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`・`IDLK-20`）。
   無効な本人への連結は `Err(Rejected(AlreadyLinked))` で拒否し、判定材料（本人の状態・接続の有効・passkey の失効の状態）は実装が同じ単位の中で読む義務を足した。
   署名は同じだが契約が厳しくなる（承認なしの先取りで人の確認待ち）。移行: 連結の実装は本人の行を固定して有効かを判定し、解除の実装は残る認証手段を同じ単位の中で数える。

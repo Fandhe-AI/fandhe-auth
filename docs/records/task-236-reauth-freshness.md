@@ -249,3 +249,9 @@
 - 上の走査・`reauth_gate`・`passkey_start`・`return_to_contract` の試験と、`make check`・`make lint`・`make test` は終了コード 0（`make test` は失敗 0、無視 311）。
 - 手元の変異（コミットしていない）: `contact_change.rs` に `record_passkey_reauthentication` の呼び出しを足すと、`sess_38_writes_have_no_other_call_site` が失敗した（陰性対照の試験も失敗した）。
 - `security-auditor` の監査は未実施（この段の実行環境に専門のサブエージェントが無い）。安全の確定ではない（`CG-2`）。
+
+## 13. 8/8（#1715）の記録（2026-12-26 追記。上の文は記録した時点のもので、書き換えない）
+
+- `403`・`reauth_required` は最終ではなく、エラー形式の統一（`TASK-34`・#2273）は未了。
+- 直す箇所の一覧と未決は、同じ場所の `error-format-diff` の記録（`TASK-236`）が持つ（8 章の一覧を補う）。
+- 最終にする判断は利用者が行う。ステータスと確定の範囲は変えていない（`ACPT-7`）。
