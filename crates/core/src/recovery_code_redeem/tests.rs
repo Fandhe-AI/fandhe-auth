@@ -51,7 +51,7 @@ const EXPIRY: i64 = 2_000;
 struct RedeemModelRow {
     owner: PrincipalId,
     id: Vec<u8>,
-    secret: String,
+    secret: SecretString,
     used: bool,
 }
 
@@ -118,7 +118,7 @@ impl RecoveryCodeStore for RedeemModelStore {
         }
         Ok(s.rows
             .iter()
-            .find(|r| !r.used && r.id == id.as_bytes() && r.secret == secret.expose())
+            .find(|r| !r.used && r.id == id.as_bytes() && r.secret.expose() == secret.expose())
             .map(|r| r.owner.clone()))
     }
 
@@ -154,7 +154,7 @@ impl RecoveryFlowStore for RedeemModelStore {
                 !r.used
                     && r.owner == *code.principal()
                     && r.id == code.id().as_bytes()
-                    && r.secret == code.secret().expose()
+                    && r.secret.expose() == code.secret().expose()
             })
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.used = true;
@@ -183,7 +183,7 @@ fn issue(store: &RedeemModelStore, n: u8) -> Vec<SecretString> {
     s.rows.extend(stored.iter().map(|c| RedeemModelRow {
         owner: who(n),
         id: c.id().as_bytes().to_vec(),
-        secret: c.secret().expose().to_owned(),
+        secret: SecretString::new(c.secret().expose().to_owned()),
         used: false,
     }));
     issued.into_plaintexts()
@@ -250,7 +250,7 @@ fn a_verified_code_starts_one_recovery_and_is_consumed() {
     assert!(store.used() == 1);
     assert!(store.counts() == (1, 1, 0));
     let state = store.state.lock().unwrap();
-    assert!(state.sessions == [(who(1), vec![ChangeKind::Issuance])]);
+    assert!(state.sessions == [(who(1), vec![ChangeKind::Revocation, ChangeKind::Issuance])]);
 }
 
 // LIFE-62: 段 1 の成功だけではコードは減らない。

@@ -133,11 +133,10 @@ pub(crate) async fn start_recovery_with_verified_codes<F: RecoveryFlowStore>(
     }
     let start = RecoveryStart::new(code.code, session, expires_at_ms, now_ms)
         .ok_or(RecoveryRedeemError::InvalidExpiry)?;
-    // 消費の記録の種別は契約で未決。ここは復旧セッションの発行だけを記録する。
-    flow.start_recovery(Recorded::new(start, ChangeKind::Issuance))
-        .await
-        .map_err(|e| match e {
-            StoreError::Rejected(_) => refused,
-            StoreError::Retryable | StoreError::Unknown => RecoveryRedeemError::Start(e),
-        })
+    // 消費（失効）と復旧セッションの発行を同じ単位で記録する（`HOST-11`）。消費の記録の種別は契約で未決。
+    let recorded = Recorded::new(start, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
+    flow.start_recovery(recorded).await.map_err(|e| match e {
+        StoreError::Rejected(_) => refused,
+        StoreError::Retryable | StoreError::Unknown => RecoveryRedeemError::Start(e),
+    })
 }
