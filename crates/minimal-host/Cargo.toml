@@ -15,6 +15,7 @@ workspace = true
 # 試験専用・仮称（人が確定する）。本番の crate・Plugin からは依存されない（LIB-2・LIB-4。試験専用の crate からの辺は後続で足しうる）。
 # 2026-12-26 の追記（#7886）: it-harness の通常の依存の辺を足した（D-2026-12-25-3 の (3)(h)）。
 # 上の「後続で足しうる」の残り: 試験専用の crate からこの crate への辺で残るのは load-harness・adapter-pg の試験の依存だけ（D-2026-12-25-3 の (3)(h)）。
+# 2026-12-26 の追記（#7888）: adapter-pg の試験の依存（dev）の辺を足した。上の残りは load-harness だけ。
 # 依存先は本体の公開 API（core・secret。試験だけ db-tests）へ一方向だけで、辺は使う段で足し、許可表の行は人の確認待ち。
 # 実 Plugin（plugin-oidc）・rp-stub・console-stub・it-harness・backend・組込み先の crate には依存しない（この crate の方針。2026-12-01 の利用者の決定）。
 # 試験用の feature は作らない（DPOL-28・DPOL-30〜32）。LIB-6 の「試験用 feature の後ろ」は、本番の依存解決に現れない
