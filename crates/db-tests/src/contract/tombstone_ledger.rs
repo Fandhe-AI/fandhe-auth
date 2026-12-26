@@ -53,7 +53,7 @@ pub fn cases<S: TombstoneLedger>() -> Vec<Case<S>> {
 }
 
 /// 対象の ID 型がある 10 種類の変更。`tag` で ID を分ける。
-fn all_changes(tag: &str) -> Result<Vec<LedgerChange>, String> {
+pub(super) fn all_changes(tag: &str) -> Result<Vec<LedgerChange>, String> {
     let bytes = |name: &str| format!("{tag}-{name}").into_bytes();
     let principal = |name: &str| PrincipalId::new(bytes(name)).ok_or("principal id");
     let credential = |name: &str| CredentialId::new(bytes(name)).ok_or("credential id");

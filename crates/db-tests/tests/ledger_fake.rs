@@ -75,6 +75,10 @@ enum Mode {
     HidesSkipped,
     /// 飛ばした番号を越えて進める。
     AdvancesPastSkipped,
+    /// 飛ばした後も止まらず、後続の記録で番号を進める。
+    ContinuesAfterSkipped,
+    /// actor の判定を接続の記録にだけ掛ける。
+    ChecksConnectionActorOnly,
 }
 
 #[derive(Default)]
@@ -228,13 +232,16 @@ impl LedgerApplicationStore for Fake {
         let mut halted = false;
         for record in batch.records() {
             let seq = record.seq().get();
-            let accepted =
-                self.0 == Mode::AppliesAutomatic || record.kind().accepts_actor(record.actor());
+            let unchecked_kind = self.0 == Mode::ChecksConnectionActorOnly
+                && !matches!(record.target(), LedgerTarget::Connection(_));
+            let accepted = self.0 == Mode::AppliesAutomatic
+                || unchecked_kind
+                || record.kind().accepts_actor(record.actor());
             if !accepted {
                 skipped.push(record.seq());
                 if self.0 == Mode::AdvancesPastSkipped {
                     state.applied = state.applied.max(seq);
-                } else {
+                } else if self.0 != Mode::ContinuesAfterSkipped {
                     halted |= seq > state.applied;
                 }
                 continue;
@@ -363,6 +370,14 @@ fn broken_reapplications_fail_the_aimed_case() {
         (Mode::HidesSkipped, "ORST-13/automatic-actor-not-applied"),
         (
             Mode::AdvancesPastSkipped,
+            "ORST-13/automatic-actor-not-applied",
+        ),
+        (
+            Mode::ContinuesAfterSkipped,
+            "ORST-13/automatic-actor-not-applied",
+        ),
+        (
+            Mode::ChecksConnectionActorOnly,
             "ORST-13/automatic-actor-not-applied",
         ),
     ] {

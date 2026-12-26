@@ -7,7 +7,7 @@
 //!
 //! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
-use super::tombstone_ledger::{append, entry, principal_actor, read_rest, same, tag};
+use super::tombstone_ledger::{all_changes, append, entry, principal_actor, read_rest, same, tag};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind,
@@ -294,8 +294,9 @@ fn connection_in_one_list<S: TombstoneLedger + LedgerApplicationStore>(
     })
 }
 
-/// ORST-13 の再適用の側: 人の actor でない記録は適用せず、その手前で番号が止まる。
+/// ORST-13 の再適用の側: 人の actor でない記録は適用せず、後ろに記録があっても番号がその手前で止まる。
 ///
+/// ID 型がある全種類の変更で確かめる。
 /// 契約を通らずに足された行の代わりに、読んだ記録の actor だけを差し替える（台帳の行は変えない）。
 fn automatic_actor_not_applied<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
@@ -307,53 +308,69 @@ fn automatic_actor_not_applied<S: TombstoneLedger + LedgerApplicationStore>(
             (Some(LedgerActor::AutomaticRecord), "automatic record"),
         ];
         let human = principal_actor()?;
-        for (n, (actor, ctx)) in (1..).zip(actors) {
-            let after = applied(store).await?;
-            let id = connection(format!("{}-{n}", tag("automatic", after)))?;
-            let disable = entry(
-                LedgerChange::connection_disable(id.clone()),
-                human.clone(),
-                1,
-            )?;
-            let disabled_at = append(store, &disable).await?;
-            let change = LedgerChange::connection_reenable(id.clone());
-            let reenable = entry(change.clone(), human.clone(), 2)?;
-            let reenabled_at = append(store, &reenable).await?;
+        let kinds = all_changes("kinds")?.len();
+        let mut n = 0;
+        for (actor, actor_name) in actors {
+            for kind_at in 0..kinds {
+                n += 1;
+                let after = applied(store).await?;
+                let tag = format!("{}-{n}", tag("automatic", after));
+                let id = connection(format!("{tag}-off"))?;
+                let mut change = all_changes(&tag)?
+                    .into_iter()
+                    .nth(kind_at)
+                    .ok_or("change")?;
+                let reenables = change.kind() == LedgerEntryKind::ConnectionReenable;
+                if reenables {
+                    change = LedgerChange::connection_reenable(id.clone());
+                }
+                let ctx = format!("{actor_name}, {:?}", change.kind());
 
-            let mut records = read_rest(store, after).await?;
-            // 並びの最後に置くので、後ろの記録の扱いには依存しない。
-            match records.pop() {
-                Some(last) if last.seq() == reenabled_at => records.push(LedgerRecord::new(
-                    reenabled_at,
+                let disable = LedgerChange::connection_disable(id.clone());
+                let disabled_at = append(store, &entry(disable, human.clone(), 1)?).await?;
+                let target = entry(change.clone(), human.clone(), 2)?;
+                let target_at = append(store, &target).await?;
+                let follower = PrincipalId::new(format!("{tag}-next").into_bytes())
+                    .map(LedgerChange::contact_change)
+                    .ok_or("principal id")?;
+                append(store, &entry(follower, human.clone(), 3)?).await?;
+
+                let mut records = read_rest(store, after).await?;
+                let record = records
+                    .iter_mut()
+                    .find(|r| r.seq() == target_at)
+                    .ok_or_else(|| format!("{ctx}: the appended record was not read"))?;
+                *record = LedgerRecord::new(
+                    target_at,
                     change,
-                    actor,
-                    last.at_ms(),
-                    last.writer(),
-                )),
-                _ => return Err(format!("{ctx}: the last record is not the latest append")),
-            }
-            let report = reapply(store, after, &records, ctx).await?;
-            let skipped = report
-                .skipped_without_actor()
-                .iter()
-                .filter(|s| **s == reenabled_at)
-                .count();
-            if skipped != 1 || report.halted_at_skipped() != Some(reenabled_at) {
-                return Err(format!(
-                    "{ctx}: the record was not skipped and halted at its seq"
-                ));
-            }
-            let reached = report.applied_seq();
-            if reached < Some(disabled_at)
-                || reached >= Some(reenabled_at)
-                || reached != applied(store).await?
-            {
-                return Err(format!("{ctx}: applied seq is not just before the record"));
-            }
-            let off = report.connections_to_disable();
-            let on = report.connections_to_reenable();
-            if off.iter().filter(|c| **c == id).count() != 1 || on.contains(&id) {
-                return Err(format!("{ctx}: the connection is not only disabled"));
+                    actor.clone(),
+                    record.at_ms(),
+                    record.writer(),
+                );
+                let report = reapply(store, after, &records, &ctx).await?;
+                let skipped = report
+                    .skipped_without_actor()
+                    .iter()
+                    .filter(|s| **s == target_at)
+                    .count();
+                if skipped != 1 || report.halted_at_skipped() != Some(target_at) {
+                    return Err(format!(
+                        "{ctx}: the record was not skipped and halted at its seq"
+                    ));
+                }
+                let reached = report.applied_seq();
+                if reached < Some(disabled_at)
+                    || reached >= Some(target_at)
+                    || reached != applied(store).await?
+                {
+                    return Err(format!("{ctx}: applied seq is not just before the record"));
+                }
+                let off = report.connections_to_disable();
+                let on = report.connections_to_reenable();
+                if reenables && (off.iter().filter(|c| **c == id).count() != 1 || on.contains(&id))
+                {
+                    return Err(format!("{ctx}: the connection is not only disabled"));
+                }
             }
         }
         Ok(())
