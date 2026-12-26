@@ -1798,7 +1798,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 73] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 74] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1806,6 +1806,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 73] = [
         "本人・操作者の ID。空だけを拒み、字種・長さは検査しない",
     ),
     ("AgentRegistrationId", "ID", "マクロ生成の不透明な ID"),
+    (
+        "StateCookieName",
+        "ID",
+        "`state` のダイジェストから導く Cookie の名前。人が書く文ではない",
+    ),
     (
         "ApiKeyName",
         "DISPLAY",

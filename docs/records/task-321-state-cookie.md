@@ -47,3 +47,46 @@ SHA-256 と乱数の本番の実装はまだ無い。
 | 結び付けの乱数の量 16 バイト（仮の値） | |
 | 属性を #1176 に送ったこと | |
 | `expose` の一覧の追加 | |
+
+## 2/6 発行と使用後の消去（#1176）
+
+根拠の ID: `OCL-49`・`CSRF-49`（どちらも検討中）、`D-2026-10-17-44` の (1)(2)、`D-2026-12-05-4`、`SECR-11`。
+置き場は `state_cookie/set_cookie.rs`、開始の処理（`authorization_start.rs`）、コールバック（`callback.rs`）。
+
+### 読み（Claude の読み・案。決定ではない）
+
+- crate は `Set-Cookie` の値だけを返し、応答に付ける実行は利用側とする。
+- 属性は `__Host-` の名前に `Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600`。`Domain` は付けない。`Lax` は仮の値。
+- 消去値は同じ名前と属性で、値が空、`Max-Age=0`。
+- `state` が一致したコールバックは、成否によらず消去値を返す。欠落・不一致では返さない。
+- 乱数は `state`・`nonce`・`code_verifier`・結び付けの値の順に引き、1 つでも失敗したら何も返さない。
+
+### 未達
+
+- 受けた Cookie の値の照合と期限の検査（#1177）、同じ `state` の再使用の拒否（#1178）、2 タブの試験（#1179）。
+- 開始した値の保存と `SameSite` の 2 構成のブラウザの比較（`TASK-538`）。
+- この段だけでは、別のブラウザからのコールバックを拒めない。
+
+### 試験〔モック〕
+
+`state_cookie/tests.rs`・`authorization_start/tests.rs`・`callback/tests.rs`。属性の完全一致、開始ごとの違い、
+URL と `Debug` に値が出ないこと、消去値を返す区分と返さない区分を偽の口で確かめる。ブラウザは通さない。
+
+### 走査と一覧の変更
+
+- `check-set-cookie.sh` の境界に `set_cookie.rs` を足し、`test-hooks-34.sh` に対照を足した。
+- `secret-expose-list.txt` に `issue` の 1 件を足し、`complete` の 3 件を `complete_matched` に改めた。
+- `derivation_scan.rs` の D6・D10 の対象ファイル数を 5 から 6 にし、D7 の型の名前を 3 つ足した。
+- 自由文の判定の走査（`crates/core/tests/free_text_judgement_scan.rs`）の型の表に `StateCookieName`（分類 `ID`）を足した。
+
+### 人が確かめる点
+
+| 点 | 判定 |
+| --- | --- |
+| `SameSite=Lax`（仮の値） | |
+| 有効時間 600 秒を固定にしたこと（設定の口は置かない） | |
+| `state` の一致後の拒否でも消去値を返すこと | |
+| 走査の境界の表の変更 | |
+| `expose` の一覧の変更 | |
+| `StateCookieName` の分類 `ID` | |
+| 置き場（`crate-web` か `crate-client` か。`D-2026-12-05-5` の (5)(b) で未決） | |

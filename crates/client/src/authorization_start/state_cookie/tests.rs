@@ -150,3 +150,44 @@ fn secr11_debug_shows_no_inner_value() {
     let value = BrowserBindingValue::generate(&CountingRandom::default()).unwrap();
     assert_eq!(format!("{value:?}"), "BrowserBindingValue(<redacted>)");
 }
+
+// CSRF-49: 発行値の属性は固定で、`Domain` を持たず、有効時間は 10 分。
+#[test]
+fn csrf49_issued_value_has_exact_attributes() {
+    assert_eq!(STATE_COOKIE_MAX_AGE_SECS, 600);
+    let name = StateCookieName::derive(&secret("s"), &FakeSha);
+    let value = BrowserBindingValue::generate(&CountingRandom::default()).unwrap();
+    let header = StateSetCookieValue::issue(&name, &value).into_secret();
+    let expected = format!(
+        "{}={}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600",
+        name.as_str(),
+        value.0.expose()
+    );
+    assert!(header.expose() == expected, "header differs");
+    assert!(!header.expose().contains("Domain"));
+}
+
+// CSRF-49: 消去値は発行と同じ名前と属性で、値が空、`Max-Age=0`。
+#[test]
+fn csrf49_clear_value_is_empty_with_max_age_zero() {
+    let name = StateCookieName::derive(&secret("s"), &FakeSha);
+    let header = StateSetCookieValue::clear(&name).into_secret();
+    let expected = format!(
+        "{}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
+        name.as_str()
+    );
+    assert!(header.expose() == expected, "header differs");
+}
+
+#[test]
+fn secr11_debug_shows_no_cookie_value() {
+    let name = StateCookieName::derive(&secret("s"), &FakeSha);
+    let value = BrowserBindingValue::generate(&CountingRandom::default()).unwrap();
+    for header in [
+        StateSetCookieValue::issue(&name, &value),
+        StateSetCookieValue::clear(&name),
+    ] {
+        assert_eq!(format!("{header:?}"), "StateSetCookieValue(<redacted>)");
+        assert_eq!(format!("{header:#?}"), "StateSetCookieValue(<redacted>)");
+    }
+}

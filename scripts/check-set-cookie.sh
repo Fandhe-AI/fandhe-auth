@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# `Set-Cookie` を組み立てる・付ける箇所が、認証 Cookie の発行と消去の部品の中だけかを走査する（TASK-214 5/8・SESS-1）。
-# 規則 H1 ヘッダ名（本番の全域で 0 件）/ A1 Cookie の形の文字列 / C1 SetCookieValue の構築 / C2 assemble の参照 / N1 SameSite の None / R1 ATTRIBUTES・R2 attributes の参照。
-# A1・C1・C2・R1・R2 は境界の 2 ファイルで件数がちょうど一致し、ほかは 0 件（C2 は値の型、R1・R2 は属性のファイルの子 module を含む）。N1 は境界の中も 0 件。
+# `Set-Cookie` を組み立てる・付ける箇所が、認証 Cookie（core）と `state` の Cookie（client）の発行と消去の部品の中だけかを走査する
+# （TASK-214 5/8・SESS-1、TASK-321 2/6・CSRF-49）。
+# 規則 H1 ヘッダ名（本番の全域で 0 件）/ A1 Cookie の形の文字列 / C1 値の型（SetCookieValue・StateSetCookieValue）の構築 / C2 assemble の参照 / N1 SameSite の None / R1 ATTRIBUTES・R2 attributes の参照。
+# A1・C1・C2・R1・R2 は境界の 3 ファイルで件数がちょうど一致し、ほかは 0 件（C2 は値の型と client の部品、R1 は属性のファイルと client の部品、R2 は属性のファイルで、子 module を含む）。N1 は境界の中も 0 件。
 # 合否の範囲: 本番メンバー（PROD_DIRS）の src/（lib.rs から mod をたどり cfg(test) の外）と build.rs。試験の範囲は件数だけの参考。
-# 別の Cookie（state の Cookie・__Host-reg など）を本番に足すと A1 か H1 で止まる。その PR で境界の表と件数を足し、人のレビューで確かめる。
+# 別の Cookie（__Host-reg など）を本番に足すと A1 か H1 で止まる。その PR で境界の表と件数を足し、人のレビューで確かめる。
 # 範囲・規則 ID・名前は〔提案〕（決めるのは人。ACPT-7）。引数・環境変数・除外の口は作らない（DPOL-30〜32）。
 # 限界: concat!・実行時の連結で作る名前、エスケープを含むバイト文字列、外部マクロの展開、依存の中、組込み先の実装、
 # Self 以外の別名や関数参照による構築、use の別名などで書く SameSite の None、属性の語を含まない name=value だけの文字列は
@@ -39,13 +40,19 @@ VALUE_DIR = VALUE_FILE[:-len(".rs")] + "/"
 # 共有の属性は private だが子 module から使えるので、属性のファイルの配下の全部で参照を数える。
 ATTR_DIR = ATTR_FILE[:-len(".rs")] + "/"
 SHARED_IDS = {"ATTRIBUTES": "R1", "attributes": "R2"}
+# RP の `state` の Cookie の部品（属性・構築・組み立てが 1 ファイル）。子 module からも欄と assemble が見える。
+RP_FILE = "crates/client/src/authorization_start/state_cookie/set_cookie.rs"
+RP_DIR = RP_FILE[:-len(".rs")] + "/"
+VALUE_TYPES = ("SetCookieValue", "StateSetCookieValue")
 # format! の引数の取り込み（{ATTRIBUTES}）は識別子の語にならない。
 CAPTURE_RE = re.compile(r"\{ATTRIBUTES[\s:}]")
 # 境界の (規則, ファイル) -> ちょうどの件数。載っていない組は 0 件。
 BOUNDARY = {("A1", ATTR_FILE): 1, ("A1", VALUE_FILE): 1, ("C1", VALUE_FILE): 1, ("C2", VALUE_FILE): 2,
-            ("R1", ATTR_FILE): 2, ("R2", ATTR_FILE): 1, ("R2", VALUE_FILE): 1}
+            ("R1", ATTR_FILE): 2, ("R2", ATTR_FILE): 1, ("R2", VALUE_FILE): 1,
+            ("A1", RP_FILE): 1, ("C1", RP_FILE): 1, ("C2", RP_FILE): 2, ("R1", RP_FILE): 2}
 # 部品の定義。改名・移動で走査が空振りしないための番兵。
-SENTINELS = (("fn", "build"), ("fn", "clear"), ("fn", "assemble"), ("struct", "SetCookieValue"))
+SENTINELS = {VALUE_FILE: (("fn", "build"), ("fn", "clear"), ("fn", "assemble"), ("struct", "SetCookieValue")),
+              RP_FILE: (("fn", "issue"), ("fn", "clear"), ("fn", "assemble"), ("struct", "StateSetCookieValue"))}
 HEADER_RE = re.compile(r"set-cookie", re.I)
 HEADER_IDS = ("SET_COOKIE", "SetCookie")
 ATTR_RE = re.compile(
@@ -56,10 +63,11 @@ TEST_DIRS = ("tests/", "benches/", "examples/")
 
 
 def hits(toks, rel):
-    """[(規則, 行)]。C2 と Self の構築は値の型、R1・R2 は属性のファイルとその配下だけで数える。"""
+    """[(規則, 行)]。C2 と Self の構築は値の型と RP の部品、R1 は属性のファイルと RP の部品、R2 は属性のファイル（各配下を含む）。"""
     out = []
     in_value = rel == VALUE_FILE or rel.startswith(VALUE_DIR)
     in_attr = rel == ATTR_FILE or rel.startswith(ATTR_DIR)
+    in_rp = rel == RP_FILE or rel.startswith(RP_DIR)
     for i, t in enumerate(toks):
         kind, v, line = t[0], t[1], t[2]
         if kind == "str":
@@ -69,21 +77,21 @@ def hits(toks, rel):
                 out.append(("A1", line))
             if NONE_RE.search(v):
                 out.append(("N1", line))
-            if in_attr and CAPTURE_RE.search(v):
+            if (in_attr or in_rp) and CAPTURE_RE.search(v):
                 out.append(("R1", line))
         elif kind == "id":
-            if in_attr and v in SHARED_IDS:
+            if (in_attr and v in SHARED_IDS) or (in_rp and v == "ATTRIBUTES"):
                 out.append((SHARED_IDS[v], line))
             if v in HEADER_IDS:
                 out.append(("H1", line))
-            if v == "SetCookieValue" or (v == "Self" and in_value):
+            if v in VALUE_TYPES or (v == "Self" and (in_value or in_rp)):
                 # 構築は `名前(..)` と `名前 { 0: .. }` の 2 形。
                 call = isp(toks, i + 1, "(") and not isid(toks, i - 1, "struct")
                 zero = i + 2 < len(toks) and toks[i + 2][:2] == ("num", "0")
                 brace = isp(toks, i + 1, "{") and zero and isp(toks, i + 3, ":")
                 if call or brace:
                     out.append(("C1", line))
-            if v == "assemble" and in_value and not isid(toks, i - 1, "fn"):
+            if v == "assemble" and (in_value or in_rp) and not isid(toks, i - 1, "fn"):
                 out.append(("C2", line))
             if (v == "SameSite" and isp(toks, i + 1, ":") and isp(toks, i + 2, ":")
                     and isid(toks, i + 3, "None")):
@@ -200,14 +208,15 @@ def scan_tree(members, texts, prod_dirs, test_dirs):
             for rule, line in hits(toks, rel):
                 count[(rule, rel)] += 1
                 lines.setdefault((rule, rel), []).append(line)
-            if rel == VALUE_FILE:
-                defs.update((toks[i][1], toks[i + 1][1]) for i in range(len(toks) - 1)
+            if rel in SENTINELS:
+                defs.update((rel, toks[i][1], toks[i + 1][1]) for i in range(len(toks) - 1)
                             if isid(toks, i) and isid(toks, i + 1))
-    for p in (ATTR_FILE, VALUE_FILE):
+    for p in (ATTR_FILE, VALUE_FILE, RP_FILE):
         if p not in seen:
             err.append("sentinel: %s is not in the production range" % p)
-    if VALUE_FILE in seen:
-        err.extend("sentinel: %s lacks %s %s" % (VALUE_FILE, k, n) for k, n in SENTINELS if (k, n) not in defs)
+    for p, wanted in sorted(SENTINELS.items()):
+        if p in seen:
+            err.extend("sentinel: %s lacks %s %s" % (p, k, n) for k, n in wanted if (p, k, n) not in defs)
     for key, want in sorted(BOUNDARY.items()):
         if key[1] in seen and count[key] < want:
             err.append("sentinel: %s %s count %d is below the expected %d" % (key[0], key[1], count[key], want))
@@ -228,18 +237,30 @@ impl S {
     fn assemble(&self, v: &str, s: &str) -> SetCookieValue { SetCookieValue(v, self.attributes()) }
 }
 """
+GOOD_RP = """const ATTRIBUTES: &str = "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=";
+pub(crate) struct StateSetCookieValue(SecretString);
+impl StateSetCookieValue {
+    fn issue(n: &N) -> Self { Self::assemble(n, "v") }
+    fn clear(n: &N) -> Self { Self::assemble(n, "") }
+    fn assemble(n: &N, v: &str) -> Self { Self([n, v, ATTRIBUTES].concat()) }
+}
+"""
 
 
 def selftest():
     bad = []
     mf = "[package]\nname = \"x\"\n"
 
-    def tree(attr=GOOD_ATTR, value=GOOD_VALUE, other="", extra=None, members=None):
+    def tree(attr=GOOD_ATTR, value=GOOD_VALUE, other="", extra=None, members=None, rp=GOOD_RP, state=""):
+        start = "crates/client/src/authorization_start"
         t = {"crates/core/Cargo.toml": mf, "crates/core/src/lib.rs": "mod session_cookie;\n" + other,
-              ATTR_FILE: attr, VALUE_FILE: value}
+              ATTR_FILE: attr, VALUE_FILE: value,
+              "crates/client/Cargo.toml": mf, "crates/client/src/lib.rs": "mod authorization_start;\n",
+              start + ".rs": "mod state_cookie;\n", start + "/state_cookie.rs": "mod set_cookie;\n" + state,
+              RP_FILE: rp}
         t.update(extra or {})
-        ms = members or ["crates/core"]
-        return scan_tree(ms, t, ("core",), ("stub",))
+        ms = members or ["crates/core", "crates/client"]
+        return scan_tree(ms, t, ("core", "client"), ("stub",))
 
     def rules(**kw):
         v, e, _, _ = tree(**kw)
@@ -293,6 +314,13 @@ def selftest():
         "sibling-cfg-test": (dict(
             attr=GOOD_ATTR + "mod extra;",
             extra={ATTR_DIR + "extra.rs": "#[cfg(test)]\nmod t { fn f() { build().attributes(); } }"}), []),
+        "rp-extra-attr": (dict(rp=GOOD_RP + 'const B: &str = "HttpOnly";'), ["A1"]),
+        "rp-third-assemble": (dict(rp=GOOD_RP + "fn g(n: &N) { StateSetCookieValue::assemble(n, \"\"); }"), ["C2"]),
+        "rp-second-build": (dict(rp=GOOD_RP + "fn g() { StateSetCookieValue(x); }"), ["C1"]),
+        "rp-attr-reuse": (dict(rp=GOOD_RP + "fn g() -> &str { ATTRIBUTES }"), ["R1"]),
+        "rp-child-self": (dict(rp=GOOD_RP + "mod extra;",
+                                extra={RP_DIR + "extra.rs": "impl S { fn g() -> Self { Self(x) } }"}), ["C1"]),
+        "rp-parent-hand-built": (dict(state='fn f() { format!("{n}={v}; Secure"); }'), ["A1"]),
     }
     for name, (kw, want) in edge.items():
         if rules(**kw) != want:
@@ -317,7 +345,9 @@ def selftest():
     for name, kw in (
         ("no-clear", dict(value=GOOD_VALUE.replace("fn clear", "fn clean"))),
         ("no-attr", dict(attr="mod set_cookie_value;\n")),
-        ("unclassified", dict(members=["crates/core", "crates/web"],
+        ("rp-no-clear", dict(rp=GOOD_RP.replace("fn clear", "fn clean"))),
+        ("rp-missing", dict(state="", extra={"crates/client/src/authorization_start/state_cookie.rs": ""})),
+        ("unclassified", dict(members=["crates/core", "crates/client", "crates/web"],
                               extra={"crates/web/Cargo.toml": mf, "crates/web/src/lib.rs": ""})),
         ("unreachable", dict(extra={"crates/core/src/a.rs": ""})),
         ("unterminated", dict(other='const A: &str = "x;')),

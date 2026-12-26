@@ -1,8 +1,8 @@
 //! `state` をブラウザに結び付ける Cookie の名前と値の規則（`OCL-49`・`CSRF-49`）。
 //!
 //! 名前は `state` ごとに分け、`state` そのものは名前にも値にも入れない。
-//! 属性・発行・消去・照合はここに持たない。接頭辞と長さは仮の値。
-// TODO(TASK-321): 属性（`CSRF-49`）・有効時間・開始の処理への結線と、コールバックでの照合。
+//! 属性と発行・消去の値は `set_cookie`。照合はここに持たない。接頭辞と長さは仮の値。
+// TODO(TASK-321): コールバックで受けた値の照合と、期限の検査。
 
 use std::fmt;
 
@@ -10,8 +10,14 @@ use fandhe_auth_secret::SecretString;
 
 use super::request_values::{RandomFailed, RandomSource, Sha256Port, random_hex, state_tag};
 
+mod set_cookie;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use set_cookie::StateSetCookieValue;
+
+/// Cookie の有効時間の秒数（10 分の初期値。`CSRF-49`）。
+pub(super) const STATE_COOKIE_MAX_AGE_SECS: u32 = 600;
 
 const NAME_PREFIX: &str = "__Host-fandhe-state-";
 const BROWSER_BINDING_BYTES: usize = 16;
@@ -45,6 +51,14 @@ impl BrowserBindingValue {
     /// 乱数が失敗したら値を作らない。
     pub(super) fn generate(random: &dyn RandomSource) -> Result<Self, RandomFailed> {
         random_hex::<BROWSER_BINDING_BYTES>(random).map(Self)
+    }
+}
+
+#[cfg(test)]
+impl BrowserBindingValue {
+    /// 開始の試験が、同じ module の外から値を照らすためだけの口。
+    pub(super) fn expose_for_test(&self) -> &str {
+        self.0.expose()
     }
 }
 

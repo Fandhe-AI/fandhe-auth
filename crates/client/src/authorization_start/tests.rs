@@ -72,7 +72,8 @@ struct FakeSha {
 impl Sha256Port for FakeSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(input.len(), 64);
+        // `code_verifier`（64 文字）と、Cookie の名前に使う `state`（32 文字）。
+        assert!(matches!(input.len(), 32 | 64));
         let mut out = [0; 32];
         for (lane, chunk) in (0u8..).zip(out.chunks_mut(8)) {
             let mut hasher = DefaultHasher::new();
@@ -321,6 +322,7 @@ fn every_request_gets_new_values() {
     let mut seen = HashSet::new();
     for _ in 0..N {
         let pending = starter.start(&random, &sha).unwrap().pending;
+        assert!(seen.insert(pending.browser_binding.expose_for_test().to_owned()));
         assert!(seen.insert(pending.state.expose().to_owned()));
         assert!(seen.insert(pending.nonce.expose().to_owned()));
         assert!(seen.insert(pending.code_verifier.expose().to_owned()));
@@ -328,14 +330,14 @@ fn every_request_gets_new_values() {
         assert_eq!(pending.nonce.expose().len(), 32);
         assert_eq!(pending.code_verifier.expose().len(), 64);
     }
-    assert_eq!(seen.len(), 3 * N);
-    assert_eq!(random.calls.load(Ordering::SeqCst), 3 * N);
+    assert_eq!(seen.len(), 4 * N);
+    assert_eq!(random.calls.load(Ordering::SeqCst), 4 * N);
 }
 
 // OCL-47: 新しい値を作れなければ認可要求を返さない（読み）。
 #[test]
 fn random_failure_at_any_value_returns_nothing() {
-    for fail_at in 1..=3 {
+    for fail_at in 1..=4 {
         let random = CountingRandom {
             fail_at,
             ..CountingRandom::default()
@@ -363,7 +365,8 @@ fn url_carries_each_parameter_once_and_matches_the_pending_values() {
     third[..8].copy_from_slice(&3u64.to_be_bytes());
     let third_hex: String = third.iter().map(|b| format!("{b:02x}")).collect();
     assert!(third_hex == pending.code_verifier.expose());
-    assert_eq!(sha.calls.load(Ordering::SeqCst), 1);
+    // `code_challenge` と Cookie の名前の 2 回。
+    assert_eq!(sha.calls.load(Ordering::SeqCst), 2);
     let digest = FakeSha::default().digest(pending.code_verifier.expose().as_bytes());
     let challenge = base64url(&digest);
     let expected = [
@@ -688,8 +691,41 @@ fn debug_output_has_no_values() {
         "{started:?}{started:#?}{:?}{:?}{:?}{:?}{:?}",
         started.redirect, p, p.state, p.nonce, p.code_verifier
     );
-    for value in [p.state.expose(), p.nonce.expose(), p.code_verifier.expose()] {
-        assert!(!shown.contains(value));
+    let shown = format!("{shown}{:?}{:?}", started.state_cookie, p.browser_binding);
+    for value in [
+        p.state.expose(),
+        p.nonce.expose(),
+        p.code_verifier.expose(),
+        p.browser_binding.expose_for_test(),
+    ] {
+        assert!(!shown.contains(value), "value in Debug");
     }
+    let name = p.state.cookie_name(&FakeSha::default());
+    assert!(!shown.contains(name.as_str()), "name in Debug");
     assert!(!shown.contains("https://"));
+}
+
+// OCL-49・CSRF-49: 開始は、その要求の `state` から導いた名前と結び付けの値を持つ Cookie を返す。
+#[test]
+fn csrf49_each_start_issues_its_own_cookie() {
+    let starter = starter();
+    let random = CountingRandom::default();
+    let mut names = HashSet::new();
+    let mut values = HashSet::new();
+    for _ in 0..100 {
+        let started = starter.start(&random, &FakeSha::default()).unwrap();
+        let pending = &started.pending;
+        let name = pending.state.cookie_name(&FakeSha::default());
+        let value = pending.browser_binding.expose_for_test();
+        let header = started.state_cookie.into_secret();
+        let expected = format!(
+            "{}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600",
+            name.as_str()
+        );
+        assert!(header.expose() == expected, "header differs");
+        assert!(!header.expose().contains(pending.state.expose()));
+        assert!(!started.redirect.expose().contains(value));
+        assert!(names.insert(name.as_str().to_owned()));
+        assert!(values.insert(value.to_owned()));
+    }
 }
