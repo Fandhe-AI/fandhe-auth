@@ -10,12 +10,13 @@ mod common;
 use common::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRecoveryCodeStore, PgRecoveryFlowStore, install_recovery_flow_schema,
+    install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialStore, NewCredential, NewRecoveryCode,
-    PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
-    RecoveryCodeStore, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, SessionId,
-    StoreError,
+    ActingSessionCondition, ChangeKind, CredentialId, CredentialStore, NewCredential,
+    NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
+    RecoveryCodeReissue, RecoveryCodeStore, RecoveryCompletion, RecoveryFlowStore, RecoveryStart,
+    Rejection, SessionId, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
@@ -119,7 +120,10 @@ async fn recovery_flow_passes_with_sha256_storage() {
 
     // 1. 契約の口で発行する（seed は使わない）。
     let first = batch(1);
-    let reissue = RecoveryCodeReissue::new(p.clone(), new_codes(&first), T0).expect("reissue");
+    install_session_schema(&pool).await.expect("schema");
+    let current = common::recovery_acting::standard_session(&pool, &p).await;
+    let acting = ActingSessionCondition::new(current, T0);
+    let reissue = RecoveryCodeReissue::new(acting, new_codes(&first)).expect("reissue");
     codes
         .reissue_recovery_codes(rec(reissue))
         .await

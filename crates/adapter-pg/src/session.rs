@@ -16,6 +16,7 @@ use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
+use crate::recovery_code;
 use crate::revocation::revoke_presented_in;
 
 /// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れる。
@@ -147,6 +148,42 @@ const ASSIGN_SCOPE: &str = "WITH upd AS (\
 /// スコープの保存が 0 行だったときの分類専用の読み取り（何も書かない）。
 const CLASSIFY_SCOPE: &str = "SELECT (revoked_at_ms IS NULL AND $2 < expires_at_ms), \
     (scope IS NOT NULL) FROM auth_sessions WHERE session_id_sha256 = $1";
+
+/// 操作中の行を共有ロックして読む。並行する失効・値の入れ替えの UPDATE を待ち、待った後の行で条件を見直す。
+const LOCK_ACTING: &str = "SELECT s.row_id FROM auth_sessions s \
+    JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 \
+    AND s.revoked_at_ms IS NULL AND $3 < s.expires_at_ms AND s.scope = 'standard' \
+    FOR SHARE OF s";
+
+/// 書き込みの条件（`ActingSessionCondition` の doc）を確かめる。
+///
+/// - 前提: 書き込みと同じトランザクションで呼ぶ（AUDB-2）。
+/// - 引数: `session_hash` は [`session_id_sha256`] の値。
+/// - エラー: 不成立は理由を区別しない拒否（THRT-25）。
+pub(crate) async fn require_acting_session(
+    tx: &mut Transaction<'_, Postgres>,
+    session_hash: &[u8],
+    principal: &[u8],
+    at_ms: i64,
+) -> Result<(), StoreError> {
+    let rows = sqlx::query(LOCK_ACTING)
+        .bind(session_hash)
+        .bind(principal)
+        .bind(at_ms)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| recovery_code::classify_sqlx(&e))?;
+    acting_from_rows(rows.len())
+}
+
+fn acting_from_rows(rows: usize) -> Result<(), StoreError> {
+    match rows {
+        1 => Ok(()),
+        0 => Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+        _ => Err(StoreError::Unknown),
+    }
+}
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_session_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -774,6 +811,28 @@ mod tests {
         for q in [REAUTH, RENEW] {
             assert!(q.contains("AND scope = 'standard' RETURNING"));
         }
+    }
+
+    // SESS-38・LIFE-29・AUDB-2: 条件の読み取りは行を共有ロックし、本人・未失効・期限・スコープを条件に持つ。
+    #[test]
+    fn the_acting_session_read_locks_the_row_with_every_condition() {
+        for w in [
+            "s.session_id_sha256 = $1",
+            "p.principal_id = $2",
+            "s.revoked_at_ms IS NULL",
+            "$3 < s.expires_at_ms",
+            "s.scope = 'standard'",
+            "FOR SHARE OF s",
+        ] {
+            assert!(LOCK_ACTING.contains(w), "{w}");
+        }
+        assert_eq!(scope_name(SessionScope::Standard), Some("standard"));
+        assert_eq!(acting_from_rows(1), Ok(()));
+        assert_eq!(
+            acting_from_rows(0),
+            Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+        );
+        assert_eq!(acting_from_rows(2), Err(StoreError::Unknown));
     }
 
     #[test]

@@ -50,7 +50,9 @@ use crate::contract::invitation::{
 };
 use crate::contract::issuance::IssuanceStopSeed;
 use crate::contract::principal::{PrincipalContactProbe, PrincipalSeed};
-use crate::contract::recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed};
+use crate::contract::recovery_code::{
+    RecoveryCodeDelayedConsume, RecoveryCodeRecordReadBack, RecoveryCodeSeed,
+};
 use crate::contract::recovery_flow::{
     RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart, RecoveryFlowReadBack,
     RecoveryFlowSeed,
@@ -335,9 +337,11 @@ contracts! {
 
     fn recovery_code / recovery_code_report where [
         RecoveryCodeStore + RecoveryCodeSeed + RecoveryCodeDelayedConsume
+            + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack
     ] {
         recovery_code::cases,
         recovery_code::reissue_cases,
+        recovery_code::reissue_condition_cases,
     }
 
     fn recovery_flow / recovery_flow_report where [

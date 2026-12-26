@@ -6,6 +6,7 @@ use std::fmt::{self, Write as _};
 
 use fandhe_auth_secret::SecretString;
 
+use super::pending_store::PendingKey;
 use super::state_cookie::StateCookieName;
 
 const STATE_BYTES: usize = 16;
@@ -13,6 +14,9 @@ const NONCE_BYTES: usize = 16;
 const CODE_VERIFIER_BYTES: usize = 32;
 /// Cookie の名前に使う `state` のダイジェストの先頭のバイト数（仮の値）。
 const STATE_TAG_BYTES: usize = 9;
+/// 保存の鍵のハッシュの入力の前に付ける用途の語（仮の値）。
+/// ブラウザに出る Cookie の名前の値が、保存の鍵の一部にならないようにする。
+const STATE_STORE_KEY_PURPOSE: &[u8] = b"fandhe-auth/client/state-store-key/v1";
 
 // 128 ビット以上と、RFC 7636 の `code_verifier` の 43〜128 文字（16 進で 2 倍）。
 const _: () = assert!(STATE_BYTES >= 16 && NONCE_BYTES >= 16 && CODE_VERIFIER_BYTES >= 16);
@@ -80,6 +84,11 @@ impl RequestState {
         StateCookieName::derive(&self.0, sha256)
     }
 
+    /// この要求の開始した値を保存する鍵。
+    pub(super) fn store_key(&self, sha256: &dyn Sha256Port) -> PendingKey {
+        PendingKey::derive(&self.0, sha256)
+    }
+
     pub(super) fn expose(&self) -> &str {
         self.0.expose()
     }
@@ -135,6 +144,12 @@ impl fmt::Debug for CodeVerifier {
 /// `S256` の `code_challenge`（RFC 7636 の 4.2）。
 pub(super) fn code_challenge(verifier: &CodeVerifier, sha256: &dyn Sha256Port) -> String {
     base64url(&sha256.digest(verifier.expose().as_bytes()))
+}
+
+/// `state` から導く保存の鍵。SHA-256 の全体で、`state` そのものは含まない。
+pub(super) fn state_store_key(value: &SecretString, sha256: &dyn Sha256Port) -> SecretString {
+    let input = [STATE_STORE_KEY_PURPOSE, value.expose().as_bytes()].concat();
+    SecretString::new(base64url(&sha256.digest(&input)))
 }
 
 /// `state` から導く、Cookie の名前に付ける短い値。`state` そのものは含まない。

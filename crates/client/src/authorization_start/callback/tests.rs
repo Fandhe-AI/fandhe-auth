@@ -21,6 +21,7 @@ mod id_token_wiring;
 mod mismatched_callbacks;
 mod normal_callbacks;
 mod rejection_labels;
+mod state_reuse;
 use crate::thin_verifier::{
     AllowedAlg, ClaimSet, DecodedJws, ExpectedAudience, IatFutureTolerance, JwkEntry, PolicyKind,
     SignatureRejected, ThinJwsVerifyPort, VerifierPolicy, check_claims, check_header, select_key,
@@ -32,6 +33,8 @@ const TOKEN_ENDPOINT: &str = "https://issuer.example/token";
 const REDIRECT: &str = "https://rp.example/callback";
 const CLIENT: &str = "client-a";
 const NOW: i64 = 1_000;
+/// 時計のずれの許容幅（秒）。
+const TOLERANCE: i64 = 5;
 const CLOCK: FixedClock = FixedClock(Some(NOW));
 
 /// 待たない future だけを駆動する。
@@ -87,11 +90,20 @@ impl ProviderMetadataSource for Source {
 }
 
 fn settings_for(client_id: &str, redirect_uri: &str) -> AuthorizationSettings {
+    settings_with_tolerance(client_id, redirect_uri, TOLERANCE)
+}
+
+fn settings_with_tolerance(
+    client_id: &str,
+    redirect_uri: &str,
+    secs: i64,
+) -> AuthorizationSettings {
     AuthorizationSettings::new(
         ExpectedIssuer::new(ISSUER).unwrap(),
         client_id,
         redirect_uri,
         vec!["openid".to_owned()],
+        IatFutureTolerance::new(Duration::from_secs(secs.unsigned_abs())).unwrap(),
     )
     .unwrap()
 }
@@ -146,8 +158,12 @@ struct Exchange {
 
 impl Exchange {
     fn for_request(started: &StartedAuthorization) -> Self {
+        Self::with_challenge(param(started, "code_challenge"))
+    }
+
+    fn with_challenge(challenge: String) -> Self {
         Self {
-            challenge: param(started, "code_challenge"),
+            challenge,
             failure: None,
             id_token: SecretString::new(
                 [

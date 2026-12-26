@@ -86,7 +86,9 @@
 - `fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc`: 終了コード 0（破壊的な項目 0 件）。
 - `make api-diff`: 版を上げたので互換性の検査は 0 件で、公開の関数の署名の変化は `SessionHandle::new` の 1 件（`SecretString` → `impl Into<String>`。意図した項目）。署名の変化を人が確かめるよう求める終了コード 2（script は 3）。
 
-その後に取り込んだ `main`（`43f90f29d37cf2daf97d2f7594b55d6913fb7403`）も、別の理由で 0.0.4 へ上げていた。この取り込みでは版を `main` と同じ 0.0.4 にし、この変更の分で次の版へ上げるのは #8063 が `main` に入った後に行う。上の `cargo semver-checks` と `make api-diff` の結果は、この取り込みを含まない。
+その後に取り込んだ `main`（`43f90f29d37cf2daf97d2f7594b55d6913fb7403`）も、別の理由で 0.0.4 へ上げていた。この取り込みでは版を `main` と同じ 0.0.4 にし、上の `cargo semver-checks` と `make api-diff` の結果は、この取り込みを含まない。
+
+さらに `main`（`e6a76995a0a733574851f66ee8bf39610e156eec`。版 0.0.5）を取り込み、版が同じ 0.0.5 の状態で `cargo semver-checks -p <crate> --baseline-rev e6a76995… --release-type minor` を流した（2026-12-26）。`fandhe-auth-core` は上と同じ 2 件、`fandhe-auth-secret`・`fandhe-auth-db-tests`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc` は 0 件。その後に版を 0.0.6 へ上げた。上げた後の結果は、対象のコミットと合わせて PR 本文に書く。
 
 ## 7. 変異の確認（戻した）
 
@@ -112,19 +114,23 @@
 - `cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-adapter-pg`: 終了コード 0（合格 5390・失敗 0・ignored 281）。ignored の試験（参照実装の Docker の試験を含む）は、取り込みの後には流していない。
 - `cargo clippy --workspace --all-targets --locked -- -D warnings`・`cargo fmt --check`: 終了コード 0。
 
-監査（AI）の一次結果は、この変更の分が高 0・中 3・低 5。中 1 は人の承認待ち（9 章）。中 2 は最終の head で検査を取り直す。監査の合格は安全の確定に数えない（CG-2）。
+その後に `main`（`e6a76995`）を取り込んで版を 0.0.6 へ上げた後の結果は、対象のコミットと合わせて PR 本文に書く。
+
+監査（AI）は、`main`（`43f90f29`）の取り込みの後の版で、この変更の分が高 0・中 1・低 1（中は走査の表の 2 行で、直した。低はこの記録）。以前からの中 4 件は #8031 で追い、悪化は無かった。
+
+監査（AI）の最初の一次結果は、この変更の分が高 0・中 3・低 5。中 1 は人の承認待ち（9 章）。中 2 は最終の head で検査を取り直す。監査の合格は安全の確定に数えない（CG-2）。
 
 ## 9. 取り出しの一覧の変更（PR 本文に写す。`task-515-expose-paths.md` の 4/4）
 
 | 欄 | 内容 |
 | --- | --- |
-| 基準と対象のコミット | 基準 `6e3fcf516f6c1bb2539ad5b2251a88d247bfa0b3`・対象 `082ff518899d10d88555d357ef861853d9db6905` |
+| 基準と対象のコミット | 基準 `e6a76995a0a733574851f66ee8bf39610e156eec`（`main`。版 0.0.5）。対象のコミットは PR 本文の表に書く（この記録のコミット自身の値は書けないため） |
 | 変わる行 | `crates/core/src/db_contract/session_handle.rs`・`impl SessionHandle / fn new`・`expose`・1 → 0 |
 | 区分 | 削除 |
 | 用途 | 空の識別子の拒否（廃止） |
 | 取り出しが要る理由 | なし（識別子は秘密値の型で持たない） |
 | 取り出した値の行き先 | 該当なし。`as_str` で読む値は一覧に載らないため、ログ・誤りに出ないことは 5 章の試験と人のレビューで見る |
-| `make secret-expose` の結果 | 終了コード 0。呼び出しの総数（本番の範囲）は 179 |
+| `make secret-expose` の結果 | 終了コード 0。呼び出しの総数（本番の範囲）は 180（`main` は 181） |
 
 承認の欄は人だけが書く。未承認。
 

@@ -2,6 +2,8 @@
 
 mod common;
 mod host_config;
+#[allow(dead_code)]
+mod support;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -146,8 +148,8 @@ fn debug_does_not_show_contents() {
         SecretString::new("marker"),
     )
     .expect("code");
-    let owner = PrincipalId::new(vec![1]).expect("owner");
-    let reissue = RecoveryCodeReissue::new(owner, vec![code], 0).expect("reissue");
+    let reissue =
+        RecoveryCodeReissue::new(support::acting(&store, 1), vec![code]).expect("reissue");
     let reissue = Recorded::new(reissue, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
     run(store.reissue_recovery_codes(reissue)).expect("reissue");
     assert_eq!(format!("{store:?}"), "MemoryStore { .. }");

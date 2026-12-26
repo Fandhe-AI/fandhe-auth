@@ -5,14 +5,17 @@
 //! 値は試験専用で、形は発行（`recovery_code_issue`）に合わせる（base64url の識別部 8 バイト + `.` + 秘密部 16 バイト）。
 //! 識別部は ID として正当にダンプへ入るので針にしない。参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。
 
+use super::recovery_acting::standard_session;
 use super::storage_dump::{BEFORE, Issued, REVOKE_AT, id16};
 use super::{base64url, rand_secret, sha256};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, Rejection, StoreError,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, NewRecoveryCode,
+    PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeRevocation, RecoveryCodeStore, Rejection, StoreError,
 };
 use fandhe_auth_it_harness::scan_registry::RegistryKind;
 use fandhe_auth_secret::SecretString;
+use sqlx::PgPool;
 
 pub const PRINCIPALS: usize = 100;
 pub const PER_PRINCIPAL: usize = 8;
@@ -68,22 +71,29 @@ fn new_codes(codes: &[Code]) -> Vec<NewRecoveryCode> {
         .collect()
 }
 
-fn reissue(p: &PrincipalId, codes: &[Code], at: i64) -> Recorded<RecoveryCodeReissue> {
-    rec(RecoveryCodeReissue::new(p.clone(), new_codes(codes), at).expect("reissue"))
+fn reissue(
+    current: &AuthenticatedSession,
+    codes: &[Code],
+    at: i64,
+) -> Recorded<RecoveryCodeReissue> {
+    let acting = ActingSessionCondition::new(current.clone(), at);
+    rec(RecoveryCodeReissue::new(acting, new_codes(codes)).expect("reissue"))
 }
 
 /// 契約の trait で受け、変異の store に差し替えられる形にする（#741）。
 /// 戻りの 3 つ目は陽性対照用の、手つかずの 1 本の秘密部（試験の中だけで使い、出さない）。
 pub async fn recovery_codes<R: RecoveryCodeStore>(
     store: &R,
+    pool: &PgPool,
 ) -> (Issued, RecoveryOutcomes, SecretString) {
     let (mut issued, mut o, mut next) = (Issued::new(), RecoveryOutcomes::default(), 0usize);
     let mut probe = None;
     for n in 0..PRINCIPALS {
         let p = PrincipalId::new(id16(0xF1, n)).expect("principal");
         let codes = mint(&mut next, &mut issued);
+        let current = standard_session(pool, &p).await;
         store
-            .reissue_recovery_codes(reissue(&p, &codes, BEFORE))
+            .reissue_recovery_codes(reissue(&current, &codes, BEFORE))
             .await
             .expect("issue");
         o.issued += PER_PRINCIPAL;
@@ -118,7 +128,7 @@ pub async fn recovery_codes<R: RecoveryCodeStore>(
             2 => {
                 let fresh = mint(&mut next, &mut issued);
                 let r = store
-                    .reissue_recovery_codes(reissue(&p, &fresh, REVOKE_AT))
+                    .reissue_recovery_codes(reissue(&current, &fresh, REVOKE_AT))
                     .await;
                 assert_eq!(r, Ok(()));
                 o.issued += PER_PRINCIPAL;
