@@ -149,6 +149,8 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の `principal`・招待の再送の照合・台帳のほかに次がある。
   - #8007: `recovery_code` の別の本人・秘密部の不一致の一様な拒否と行を変えないこと（`LIFE-24`・`THRT-25`）。`auth_code` の `redirect_uri`・PKCE の不一致と省略の拒否（`OPRV-32`・`OPRV-34`）と同じハッシュの再保存の拒否。`webauthn_state` の同じ ID の再保存の拒否（`AUDB-9`・`AUDB-30`）。
   - #8008: `recovery_flow` の別の本人・復旧でないスコープのセッションでの完了の拒否。初回の招待の表（`invitation::cases`）の本人 ID・credential ID・連絡先・`state` の重複での全体の巻き戻し（`AUDB-15`）。`insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（`HOST-11`・`HOST-12`）。
+    - 追記（上は記録した時点の文）: 3 点のケースを足した（`recovery_flow::session_condition_cases` 2 件、`invitation::cases` の `AUDB-15/redeem-duplicate-rolls-back`、`session::session_write_record_cases` 3 件。名前は仮称で人の確認待ち）。模擬の違反する実装で不合格になること、`MemoryStore` と PostgreSQL 参照実装（`--ignored` の該当する試験）で通ることを流した（〔仮想〕〔モック〕。行の充足・確定ではない。`ACPT-7`）。記録の書き込みの失敗は `SessionRecordFailure` を実装者が正しくつなぐことが前提で、型では防げない。
+    - 流したもの: `make test`・`make lint`・`make check`、`cargo test -p fandhe-auth-adapter-pg --test <recovery_flow_contract_pg|invitation_contract_pg|session_contract_pg|session_insert_pg|serializable_tables_pg> -- --ignored`（いずれも終了コード 0 の回を確認）。
 - 公開 API の破壊的変更（`runner::Report` の改名と `TableRun`・`CaseOutcome` の欄の非公開）のため、この PR で workspace の版を 0.0.2 から 0.0.3 に上げた（`docs/records/task-717-version-bump.md`。確認は上の「利用者の確認」）。版を上げた crate の `api-diff` は走る検査が 0 件で、互換を示さない。
 
 ### 検証の記録（2/10）

@@ -21,9 +21,10 @@ use fandhe_auth_db_tests::contract::{
     session::{
         SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
         SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed,
-        SessionReauthRecordReadBack, SessionRevocationEffects, SessionRevocationReadBack,
-        SessionRotateInjection, SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource,
-        TabDelay, TabOutcome, TabRaceConfig, TouchPause,
+        SessionReauthRecordReadBack, SessionRecordFailure, SessionRevocationEffects,
+        SessionRevocationReadBack, SessionRotateInjection, SessionStateReadBack,
+        SessionStateSnapshot, SessionValueHashSource, TabDelay, TabOutcome, TabRaceConfig,
+        TouchPause,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -49,6 +50,51 @@ impl Store {
             revocation: PgRevocationStore::new(pool.clone()),
             pool: pool.clone(),
         }
+    }
+}
+
+// 記録の表への挿入だけを拒む罠。表全体に効くので、ケースは逐次で流す。文は固定の文字列だけ。
+const FAIL_FUNCTION: &str = "CREATE OR REPLACE FUNCTION fail_record() RETURNS trigger \
+    LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'blocked'; END $$";
+const FAIL_TRIGGER: &str = "CREATE TRIGGER fail_record BEFORE INSERT ON session_change_records \
+    FOR EACH ROW EXECUTE FUNCTION fail_record()";
+const DROP_TRIGGER: &str = "DROP TRIGGER fail_record ON session_change_records";
+
+impl Store {
+    /// 記録の保存が失敗する状態で `op` を流し、成否によらず罠を外す。
+    async fn with_failing_record(
+        &self,
+        op: impl Future<Output = Result<(), StoreError>>,
+    ) -> Result<(), StoreError> {
+        for sql in [FAIL_FUNCTION, FAIL_TRIGGER] {
+            sqlx::query(sql)
+                .execute(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+        }
+        let out = op.await;
+        // 外せなければ後続が全部壊れるので、試験を止める。
+        sqlx::query(DROP_TRIGGER)
+            .execute(&self.pool)
+            .await
+            .expect("drop trigger");
+        out
+    }
+}
+
+impl SessionRecordFailure for Store {
+    fn insert_session_failing_record(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.with_failing_record(self.inner.insert_session(record))
+    }
+
+    fn assign_session_scope_failing_record(
+        &self,
+        assignment: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.with_failing_record(self.inner.assign_session_scope(assignment))
     }
 }
 
@@ -938,6 +984,48 @@ async fn session_renewal_count_cases_pass_on_reference_impl() {
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (2, 0), "{failures:?}");
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 保存の記録と、記録の失敗の巻き戻し（HOST-11・HOST-12）。
+/// 参照実装が合格しても、組込み先の合格にも行の確定にも数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_write_record_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::session_write_record_cases(),
+    )
+    .await;
+    let failures: Vec<_> = report
+        .outcomes()
+        .iter()
+        .filter_map(|o| o.failure().map(str::to_string))
+        .collect();
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (3, 0), "{failures:?}");
 
     pool.close().await;
     running.stop().expect("stops");

@@ -77,12 +77,27 @@ enum Mode {
     ConsumesContactless,
     /// 連絡先の無い招待の準備だけが成否不明。
     ContactlessSeedUnknown,
+    /// 本人 ID の重複を見ない。
+    AcceptsDuplicatePrincipal,
+    /// credential ID の重複を見ない。
+    AcceptsDuplicateCredential,
+    /// 連絡先の重複を見ない。
+    AcceptsDuplicateContact,
+    /// `state` の重複を見ない。
+    AcceptsDuplicateState,
+    /// 重複は拒否するが、途中の行を残す。
+    DuplicateLeavesRows,
+    /// 重複は拒否するが、招待を消費する。
+    DuplicateConsumes,
+    /// 重複の拒否の種類が違う。
+    DuplicateWrongKind,
 }
 
 struct Row {
     secret: SecretString,
     consumed: bool,
-    has_contact: bool,
+    /// 招待に結び付いた連絡先（試験の値で実在しない）。
+    contact: Option<String>,
     expires_at_ms: i64,
 }
 
@@ -95,6 +110,8 @@ struct State {
     contacts: Vec<Vec<u8>>,
     roles: Vec<Vec<u8>>,
     attempts: Vec<Vec<u8>>,
+    used_contacts: Vec<String>,
+    states: Vec<Vec<u8>>,
 }
 
 struct Fake {
@@ -130,7 +147,7 @@ impl Fake {
         if now_ms >= s.invitations[i].expires_at_ms {
             return Err(StoreError::Rejected(Rejection::Expired));
         }
-        if !s.invitations[i].has_contact && self.mode != Mode::AcceptsContactless {
+        if s.invitations[i].contact.is_none() && self.mode != Mode::AcceptsContactless {
             if self.mode == Mode::ConsumesContactless {
                 s.invitations[i].consumed = true;
             }
@@ -154,11 +171,12 @@ impl Fake {
             .as_bytes()
             .to_vec();
         let mut s = self.state.lock().expect("lock");
+        let state_id = change.state().as_bytes().to_vec();
         let i = match self.gate(&mut s, change.invitation(), now_ms) {
             Ok(i) => i,
             Err(e) => {
                 let with_contact = Self::find(&s, change.invitation())
-                    .is_some_and(|i| s.invitations[i].has_contact);
+                    .is_some_and(|i| s.invitations[i].contact.is_some());
                 if self.mode == Mode::LoserWritesContact
                     && with_contact
                     && e == StoreError::Rejected(Rejection::AlreadyConsumed)
@@ -168,8 +186,9 @@ impl Fake {
                 return Err(e);
             }
         };
+        self.duplicate(&mut s, i, &principal, &cred, &state_id)?;
         let eager = self.mode == Mode::NoRollback;
-        let has_contact = s.invitations[i].has_contact;
+        let has_contact = s.invitations[i].contact.is_some();
         for step in [
             RedeemInjection::AfterConsume,
             RedeemInjection::AfterPrincipal,
@@ -186,6 +205,9 @@ impl Fake {
                     RedeemInjection::AfterCredential => s.credentials.push(cred.clone()),
                     RedeemInjection::AfterContact => {
                         if has_contact {
+                            if let Some(contact) = s.invitations[i].contact.clone() {
+                                s.used_contacts.push(contact);
+                            }
                             s.contacts.push(principal.clone());
                         }
                     }
@@ -203,6 +225,7 @@ impl Fake {
                     Mode::InjectionIgnored => {
                         if !eager {
                             Self::commit(&mut s, i, &principal, &cred, records.len());
+                            s.states.push(state_id);
                         }
                         Ok(())
                     }
@@ -216,14 +239,50 @@ impl Fake {
         if !eager {
             Self::commit(&mut s, i, &principal, &cred, records.len());
         }
+        s.states.push(state_id);
         Ok(())
+    }
+
+    /// 本人 ID・credential ID・連絡先・`state` の重複の判定（AUDB-15）。
+    fn duplicate(
+        &self,
+        s: &mut State,
+        i: usize,
+        principal: &[u8],
+        cred: &[u8],
+        state_id: &[u8],
+    ) -> Result<(), StoreError> {
+        let principal_dup = self.mode != Mode::AcceptsDuplicatePrincipal
+            && s.principals.iter().any(|p| p == principal);
+        let credential_dup = self.mode != Mode::AcceptsDuplicateCredential
+            && s.credentials.iter().any(|c| c == cred);
+        let contact_dup = self.mode != Mode::AcceptsDuplicateContact
+            && s.invitations[i]
+                .contact
+                .as_ref()
+                .is_some_and(|c| s.used_contacts.contains(c));
+        let state_dup =
+            self.mode != Mode::AcceptsDuplicateState && s.states.iter().any(|x| x == state_id);
+        if !(principal_dup || credential_dup || contact_dup || state_dup) {
+            return Ok(());
+        }
+        match self.mode {
+            Mode::DuplicateLeavesRows => s.roles.push(principal.to_vec()),
+            Mode::DuplicateConsumes => s.invitations[i].consumed = true,
+            Mode::DuplicateWrongKind => {
+                return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+            }
+            _ => {}
+        }
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
     }
 
     fn commit(s: &mut State, i: usize, principal: &[u8], cred: &[u8], records: usize) {
         s.invitations[i].consumed = true;
         s.principals.push(principal.to_vec());
         s.credentials.push(cred.to_vec());
-        if s.invitations[i].has_contact {
+        if let Some(contact) = s.invitations[i].contact.clone() {
+            s.used_contacts.push(contact);
             s.contacts.push(principal.to_vec());
         }
         s.roles.push(principal.to_vec());
@@ -246,7 +305,7 @@ impl InvitationSeed for Fake {
             self.state.lock().expect("lock").invitations.push(Row {
                 secret: SecretString::new(invitation.secret().expose().to_owned()),
                 consumed: false,
-                has_contact: false,
+                contact: None,
                 expires_at_ms,
             });
             Ok(())
@@ -259,7 +318,7 @@ impl InvitationContactSeed for Fake {
     fn seed_invitation_with_contact(
         &self,
         invitation: &PresentedInvitation,
-        _contact: &Contact,
+        contact: &Contact,
         expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let r = if matches!(self.mode, Mode::SeedUnknown | Mode::ContactSeedUnknown) {
@@ -268,7 +327,7 @@ impl InvitationContactSeed for Fake {
             self.state.lock().expect("lock").invitations.push(Row {
                 secret: SecretString::new(invitation.secret().expose().to_owned()),
                 consumed: false,
-                has_contact: true,
+                contact: Some(contact.as_str().to_owned()),
                 expires_at_ms,
             });
             Ok(())
@@ -331,8 +390,11 @@ impl InvitationStore for Fake {
                 };
                 yield_once().await;
                 let i = i?;
+                let state_id = change.state().as_bytes().to_vec();
                 let mut s = self.state.lock().expect("lock");
+                self.duplicate(&mut s, i, &principal, &cred, &state_id)?;
                 Self::commit(&mut s, i, &principal, &cred, records.len());
+                s.states.push(state_id);
                 return Ok(());
             }
             match self.apply(redemption, now_ms, None) {
@@ -406,7 +468,7 @@ fn failed(r: &TableRun) -> Vec<usize> {
 #[test]
 fn correct_store_passes() {
     let r = run(|| Fake::new(Mode::Correct));
-    assert_eq!((r.executed(), r.failed()), (5, 0));
+    assert_eq!((r.executed(), r.failed()), (6, 0));
 }
 
 #[test]
@@ -432,7 +494,7 @@ fn check_then_act_fails_only_the_concurrent_cases() {
 fn contact_seed_unknown_fails_every_case() {
     // 連絡先つきの準備が成否不明なら、成功に数えず全てのケースが不合格になる（AUDB-28・IDLK-26）。
     let r = run(|| Fake::new(Mode::ContactSeedUnknown));
-    assert_eq!(failed(&r), vec![0, 1, 2, 3, 4]);
+    assert_eq!(failed(&r), vec![0, 1, 2, 3, 4, 5]);
 }
 
 #[test]
@@ -454,13 +516,13 @@ fn losers_with_other_errors_fail_every_case() {
 #[test]
 fn read_back_zero_fails_every_case() {
     let r = run(|| Fake::new(Mode::ReadBackZero));
-    assert_eq!(failed(&r), vec![0, 1, 2, 3, 4]);
+    assert_eq!(failed(&r), vec![0, 1, 2, 3, 4, 5]);
 }
 
 #[test]
 fn unknown_seed_is_a_failure() {
     let r = run(|| Fake::new(Mode::SeedUnknown));
-    assert_eq!((r.executed(), r.failed()), (5, 5));
+    assert_eq!((r.executed(), r.failed()), (6, 6));
 }
 
 #[test]
@@ -498,5 +560,43 @@ fn contactless_defects_fail_only_the_contactless_case() {
     ] {
         let r = run(|| Fake::new(mode));
         assert_eq!(failed(&r), vec![4]);
+    }
+}
+
+#[test]
+fn duplicate_defects_fail_only_the_duplicate_case() {
+    for (mode, reason) in [
+        (
+            Mode::AcceptsDuplicatePrincipal,
+            "Principal attempt 0: duplicate not already_registered",
+        ),
+        (
+            Mode::AcceptsDuplicateCredential,
+            "Credential attempt 0: duplicate not already_registered",
+        ),
+        (
+            Mode::AcceptsDuplicateContact,
+            "Contact attempt 0: duplicate not already_registered",
+        ),
+        (
+            Mode::AcceptsDuplicateState,
+            "State attempt 0: duplicate not already_registered",
+        ),
+        (
+            Mode::DuplicateLeavesRows,
+            "Principal attempt 0: existing rows changed",
+        ),
+        (
+            Mode::DuplicateConsumes,
+            "Principal attempt 0: invitation was consumed",
+        ),
+        (
+            Mode::DuplicateWrongKind,
+            "Principal attempt 0: duplicate not already_registered",
+        ),
+    ] {
+        let r = run(|| Fake::new(mode));
+        assert_eq!(failed(&r), vec![5]);
+        assert_eq!(r.outcomes()[5].failure(), Some(reason));
     }
 }
