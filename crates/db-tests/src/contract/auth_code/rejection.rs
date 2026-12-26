@@ -15,15 +15,16 @@ use fandhe_auth_core::db_contract::{
     Rejection, StoreError,
 };
 
-const TAG_REDIRECT: u8 = 0xE1;
-const TAG_REDIRECT_CONTROL: u8 = 0xE2;
-const TAG_PKCE: u8 = 0xE3;
-const TAG_PKCE_CONTROL: u8 = 0xE4;
-const TAG_DUP: u8 = 0xE5;
-const TAG_DUP_OTHER: u8 = 0xE6;
-const TAG_USED: u8 = 0xE7;
-const TAG_USED_OTHER: u8 = 0xE8;
-const TAG_USED_MISMATCH: u8 = 0xE9;
+// 同じ保存先に流す他の表と、付与 ID・jti が重ならない印にする。
+const TAG_REDIRECT: u8 = 0x91;
+const TAG_REDIRECT_CONTROL: u8 = 0x92;
+const TAG_PKCE: u8 = 0x93;
+const TAG_PKCE_CONTROL: u8 = 0x94;
+const TAG_DUP: u8 = 0x95;
+const TAG_DUP_OTHER: u8 = 0x96;
+const TAG_USED: u8 = 0x97;
+const TAG_USED_OTHER: u8 = 0x98;
+const TAG_USED_MISMATCH: u8 = 0x99;
 
 /// `redirect_uri` の変え方の数。
 const REDIRECT_VARIANTS: usize = 7;

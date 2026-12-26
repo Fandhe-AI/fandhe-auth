@@ -31,7 +31,6 @@ pub fn rejection_cases<S: WebauthnStateStore>() -> Vec<Case<S>> {
 /// 元の保存と、同じ ID の別の内容の保存。
 struct Pair {
     id: WebauthnStateId,
-    body: Vec<u8>,
     original: WebauthnState,
     same: WebauthnState,
     other: WebauthnState,
@@ -56,7 +55,6 @@ fn pair(tag: u8, attempt: usize) -> Option<Pair> {
         same: state(&body, EXPIRES_AT_MS)?,
         other: state(&changed, LONGER_EXPIRES_MS)?,
         id,
-        body,
     })
 }
 
@@ -64,7 +62,7 @@ fn pair(tag: u8, attempt: usize) -> Option<Pair> {
 fn matches_saved(state: &WebauthnState, pair: &Pair) -> bool {
     state.id().as_bytes() == pair.id.as_bytes()
         && state.expires_at_ms() == EXPIRES_AT_MS
-        && state.payload().expose() == pair.body
+        && state.payload().expose() == pair.original.payload().expose()
 }
 
 /// 同一の内容と別の内容の再保存が、どちらも「登録済み」の拒否であること（`Ok`・`Unknown` などは不合格）。
