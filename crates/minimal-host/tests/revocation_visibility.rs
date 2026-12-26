@@ -32,7 +32,9 @@ fn login_unscoped(store: &MemoryStore, who: u8) -> (String, SessionId) {
         SessionValueHash::new(hash),
         NOW,
         FAR,
-    );
+        NOW,
+    )
+    .expect("row");
     run(store.insert_session(Recorded::new(record, ChangeKind::Issuance))).unwrap();
     let id = authenticated(store, &value).expect("positive control");
     (value, id)

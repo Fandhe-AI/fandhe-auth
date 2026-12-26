@@ -176,6 +176,8 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `SessionRecord::at_login`・`at_login_without_active_auth` が、末尾に現在の時刻 `now_ms` を受け取り、`Result<SessionRecord, SessionRecordError>` を返すようになった（`TASK-223`・`SESS-18`・`HOST-17`）。作成時刻が現在より後の行、絶対期限が作成時刻以前の行、作成時刻から 24 時間を超える行は作れない（ちょうど 24 時間は通す）。型 `db_contract::SessionRecordError` を追加した。名前は仮称で人の確認待ち。
+  移行: 呼び出しの末尾に、行を作る直前に時計の口から取った現在の時刻を足し、`Result` を処理する。24 時間を超える期限、作成時刻以前の期限、未来の作成時刻を渡している箇所は直す。
 - `fandhe-auth-client` の薄い検証部は、許容幅を越えて未来の `iat` を持つ ID トークンを拒否する（`TASK-320`・`CLM-20`）。内部の ID トークンの検証部の組み立てに、許容幅（5〜300 秒。既定値なし）が必須の引数として加わった。変更は crate の外へ出さない型だけで、今の公開 API は変わらず、利用側の移行は要らない。
 - **破壊的変更**: `fandhe-auth-core` の `invitation::check_invite_value` が、前段の試行の制限の口 `AttemptGate` を先頭の引数に取る `async fn` になった（`TASK-815` 2/8・`HOST-26`）。口は値の有無・書式を見る前に 1 回だけ呼び、拒否なら検査しない。`decide_invite_start` は変えない。
   移行: `AttemptGate` の実装を先頭で渡し、`.await` する。前段の拒否も `InviteInvalid` で返る。上限を超えたことによる拒否には、組込み先は登録済みと未登録で同じ HTTP 429 `rate_limited` を返す（`THRT-25`）。見分けるには、要求ごとに作る実装に前段の答えを持たせる。持たせるのはこのためだけで、持った答えで次の `admit` を許可しない（案）。

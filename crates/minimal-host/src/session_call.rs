@@ -104,7 +104,10 @@ impl MinimalHost {
             now_ms
                 .checked_add(LIFETIME_MS)
                 .ok_or(SessionCallError::Store)?,
-        );
+            // 行を作る直前に時計の口から取り直す（作成時刻を使い回さない）。
+            ports.clock().now_ms(),
+        )
+        .map_err(|_| SessionCallError::Store)?;
         poll_once(
             host.store()
                 .insert_session(Recorded::new(record, ChangeKind::Issuance)),
