@@ -16,6 +16,7 @@
 - `rustls` 0.23.49（`ring`・`std`・`tls12`。既定 feature なし）を `minimal-host` に足した。`Cargo.lock` の差は依存の行 1 つで、package は増えない。常設の承認は `D-2026-12-14-1` の (3)(c)（期限 2027-06-14）。
 - `rustls::crypto::ring::default_provider` は 0.23.48 から非推奨（耐量子の鍵交換なし）。試験専用なので `ring` のままにし、`#[expect(deprecated)]` を 1 か所に置いた（`DPOL-46`）。
 - 証明書は実行時に `ring` の鍵と署名で作り、repo に鍵を置かない。新しい crate（`rcgen` 等）は足していない。
+  - → 2026-12-26: 上の文は記録した時点のもの。#7975 で `rcgen` を足した（末尾の「試験用の証明書の置き換え」）。
 
 ### ケースと期待
 
@@ -100,6 +101,7 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 ### 残り
 
 - 試験用の証明書の DER を手で組むことを許すかは、人が決める。
+  - → 2026-12-26: `D-2026-12-26-1` の (3)(p)（この repo の `docs/spec` の pin より後の決定）で、`rcgen` への置き換えが決まり、#7975 で置き換えた（末尾の節）。
 - ヘッダ名の大文字小文字を型の契約で定めるかは、人が決める。
 
 ### 実行した確認
@@ -244,3 +246,25 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 ## #7810: 接続の使い回し・代理サーバー・網固有の NAT64
 
 記録は `task-401-plugin-port.md`。
+
+## 試験用の証明書の置き換え（#7975・2026-12-26）
+
+- `outbound/cert.rs` の DER の手組みを `rcgen` に置き換えた。承認は `D-2026-12-26-1` の (3)(p): 0.14.12・`default-features = false`・`ring`・`minimal-host` だけ。関係する行は `DPOL-47`・`LIB-21`。満たした根拠にも確定にもしない（`ACPT-7`）。
+- `Cargo.lock` は 14 個増え、新しくコンパイルするのは `rcgen`・`yasna` の 2 個。既存の版は動かず、`synstructure` が 2 版になった。
+- K11: 最新の安定版（0.14.12。2026-12-07 公開）・`cargo-audit` の指摘なし（手元の DB）・feature は `ring`（と内包する `crypto`）・`rust-version` 1.88（MSRV 1.100 以下）。ライセンスは `MIT OR Apache-2.0`。
+- 証明書の形の差: CA に SKI の拡張が付く。通し番号は公開鍵のハッシュ由来（前は乱数）。有効期間の終わりは 2049-12-31 の 00:00:00（前は 23:59:59）。
+- 限界: CA と末端の鍵は消去しない（前と同じ。試験専用）。
+
+確認（`origin/main` `564cb365` から切った作業ツリー・未コミット。どれも終了コード 0）:
+
+- `cargo test --locked -p fandhe-auth-minimal-host`（通過 240・失敗 0・ignored 1）。`--test outbound_contract` と `--lib outbound::` を 10 回ずつ、10 回とも成功。試験の期待は変えていない
+- `make build`・`make lint`・`make test`（通過 6,782・失敗 0・ignored 316）・`make check`・`make secret-scan`（0 件）・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`
+- `make audit-cfg-nofetch`・`cargo deny --locked check --disable-fetch`（0.19.8。4 検査とも ok・警告 7）・`cargo-audit audit --no-fetch --file Cargo.lock`（0.22.2。223 件・脆弱性 0）・`make audit-run`
+- 逆依存: `rcgen` を引くのは `minimal-host` だけ。`core`・`secret`・`db-tests`・`client`・`plugin-oidc` の木（全 feature・dev 込み）に `rcgen`・`yasna` は 0 件。`rsa`・`native-tls`・`openssl`・`reqwest` は lock の木に無く、`web-sys` は逆依存の表示なし。`minimal-host` の木に OS の信頼ストアを読む crate は 0 件
+
+監査は手元の advisory-db を使った参考結果で、`DPOL-18`・`20`〜`22`・`24`・`25`・`33`・`34` は未評価。
+`security-auditor`・`dependency-auditor` は流していない（実装した agent に起動の手段が無い）。実装した Claude の見直しだけで、監査でも人のレビューでもない（`CG-2`）。
+
+### 判定
+
+判定者・日付・結果: （空。人が記入する）

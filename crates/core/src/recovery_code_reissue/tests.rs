@@ -2,25 +2,29 @@
 
 use std::future::{Future, ready};
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fandhe_auth_secret::SecretString;
 
 use super::{RecoveryCodeReissueError, reissue_recovery_codes_with_session};
 use crate::db_contract::{
-    ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, StoreError,
+    ChangeKind, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeRevocation, RecoveryCodeStore, StoreError,
 };
+use crate::ports::fixed::FixedRng;
+use crate::ports::{Rng, RngError};
 use crate::reauth_gate::fake_tests::{
     AUTH_AT, FRESH, FakeSessions, WINDOW, presented, principal, refusals,
 };
 use crate::reauth_gate::rejection::ReauthGateRejection;
+use crate::recovery_code_issue::{IssuedRecoveryCodes, generate_recovery_codes};
 use crate::session_value::completion_tests::block_on;
 
 const WHO: u8 = 1;
+const SEED: u64 = 1;
 
-/// 受けた再発行の（本人が `WHO` か・本数・時刻・記録の種別）。
-type ReissueCall = (bool, usize, i64, Vec<ChangeKind>);
+/// 受けた再発行の（本人が `WHO` か・識別部の並び・時刻・記録の種別）。秘密部は持たない。
+type ReissueCall = (bool, Vec<Vec<u8>>, i64, Vec<ChangeKind>);
 
 #[derive(Default)]
 struct ReissueStore {
@@ -71,7 +75,10 @@ impl RecoveryCodeStore for ReissueStore {
         let (r, records) = reissue.into_parts();
         self.calls.lock().unwrap().push((
             r.principal().as_bytes() == principal(WHO).as_bytes(),
-            r.codes().len(),
+            r.codes()
+                .iter()
+                .map(|c| c.id().as_bytes().to_vec())
+                .collect(),
             r.at_ms(),
             records.iter().map(|r| r.kind()).collect(),
         ));
@@ -79,54 +86,80 @@ impl RecoveryCodeStore for ReissueStore {
     }
 }
 
-fn codes(ids: &[u8]) -> Vec<NewRecoveryCode> {
-    ids.iter()
-        .map(|n| {
-            let id = RecoveryCodeId::new(vec![*n]).expect("id");
-            NewRecoveryCode::new(id, SecretString::new(format!("tst-{n}"))).expect("code")
-        })
-        .collect()
+/// 呼び出しを数える乱数。`fails` なら失敗し、それ以外は常に同じ値を返す。
+#[derive(Default)]
+struct CountingRng {
+    calls: AtomicUsize,
+    fails: bool,
+}
+
+impl Rng for CountingRng {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.fails {
+            return Err(RngError::Unavailable);
+        }
+        buf.fill(7);
+        Ok(())
+    }
 }
 
 fn run(
     sessions: &FakeSessions,
     store: &ReissueStore,
-    ids: &[u8],
+    rng: &dyn Rng,
     now_ms: i64,
     window: Option<std::time::Duration>,
-) -> Result<(), RecoveryCodeReissueError> {
+) -> Result<IssuedRecoveryCodes, RecoveryCodeReissueError> {
     block_on(reissue_recovery_codes_with_session(
         sessions,
         store,
         &presented(),
-        codes(ids),
+        rng,
         now_ms,
         window,
     ))
 }
 
-// SESS-38: 窓の内（端の 1 ms 前）はセッションの本人で 1 回だけ呼ぶ。
+// SESS-38・LIFE-28: 窓の内（端の 1 ms 前）はセッションの本人の 8 本を 1 回で渡し、同じ組の平文を返す。
 #[test]
-fn a_recent_authentication_reissues_once() {
+fn a_recent_authentication_reissues_eight_codes_once() {
     let sessions = FakeSessions::ok(WHO, AUTH_AT);
     let store = ReissueStore::default();
-    let got = run(&sessions, &store, &[1, 2], FRESH, WINDOW);
-    assert!(got == Ok(()), "{got:?}");
+    let got = run(&sessions, &store, &FixedRng::new(SEED), FRESH, WINDOW);
+    let plaintexts = got.expect("issued").into_plaintexts();
+
+    let (stored, expected) = generate_recovery_codes(&FixedRng::new(SEED))
+        .expect("generated")
+        .into_parts();
+    let ids: Vec<Vec<u8>> = stored.iter().map(|c| c.id().as_bytes().to_vec()).collect();
+    assert!(ids.len() == 8);
     let calls = store.calls.lock().unwrap();
     let kinds = vec![ChangeKind::Revocation, ChangeKind::Issuance];
-    assert!(*calls == [(true, 2, FRESH, kinds)]);
+    assert!(*calls == [(true, ids, FRESH, kinds)]);
     assert!(*store.others.lock().unwrap() == 0);
+    let same = plaintexts
+        .iter()
+        .map(SecretString::expose)
+        .eq(expected.into_plaintexts().iter().map(SecretString::expose));
+    assert!(plaintexts.len() == 8 && same);
 }
 
-// SESS-38・SESS-45・LIFE-29: 関門の拒否は保存先に触れず、セッションも失効させない。
+// SESS-38・SESS-45・LIFE-29: 関門の拒否は乱数も保存先も使わず、セッションも失効させない。
 #[test]
 fn a_gate_refusal_writes_nothing() {
     for case in refusals(WHO) {
         let store = ReissueStore::default();
-        let got = run(&case.sessions, &store, &[1], case.now_ms, case.window);
-        let want = Err(RecoveryCodeReissueError::Gate(case.want));
+        let rng = CountingRng::default();
+        let got = run(&case.sessions, &store, &rng, case.now_ms, case.window).err();
+        let want = Some(RecoveryCodeReissueError::Gate(case.want));
         assert!(got == want, "{}: {got:?}", case.label);
         assert!(store.count() == 0, "{}: no call", case.label);
+        assert!(
+            rng.calls.load(Ordering::SeqCst) == 0,
+            "{}: no random",
+            case.label
+        );
         let writes = case.sessions.unused.load(Ordering::SeqCst);
         assert!(writes == 0, "{}: session untouched", case.label);
         let dedicated = matches!(case.want.fold(), ReauthGateRejection::ReauthRequired(_));
@@ -135,20 +168,29 @@ fn a_gate_refusal_writes_nothing() {
     }
 }
 
+// HOST-2・LIFE-28: 乱数の失敗と識別部の重複は保存先に届かない。
 #[test]
-fn an_unusable_set_of_codes_does_not_reach_the_store() {
-    for ids in [&[][..], &[1, 1][..]] {
+fn unusable_random_output_does_not_reach_the_store() {
+    for (fails, want) in [
+        (
+            true,
+            RecoveryCodeReissueError::Random(RngError::Unavailable),
+        ),
+        (false, RecoveryCodeReissueError::InvalidCodes),
+    ] {
         let store = ReissueStore::default();
-        let got = run(&FakeSessions::ok(WHO, AUTH_AT), &store, ids, FRESH, WINDOW);
-        assert!(
-            got == Err(RecoveryCodeReissueError::InvalidCodes),
-            "{got:?}"
-        );
+        let rng = CountingRng {
+            fails,
+            ..CountingRng::default()
+        };
+        let sessions = FakeSessions::ok(WHO, AUTH_AT);
+        let got = run(&sessions, &store, &rng, FRESH, WINDOW).err();
+        assert!(got == Some(want), "{got:?}");
         assert!(store.count() == 0);
     }
 }
 
-// AUDB-28・AUDB-30: 保存の失敗は成功にせず、再試行しない。
+// AUDB-28・AUDB-30: 保存の失敗は成功にせず、平文を返さず、再試行しない。
 #[test]
 fn a_failed_reissue_stays_a_failure_without_retry() {
     for error in [StoreError::Retryable, StoreError::Unknown] {
@@ -156,9 +198,10 @@ fn a_failed_reissue_stays_a_failure_without_retry() {
             fails_with: Some(error),
             ..ReissueStore::default()
         };
-        let got = run(&FakeSessions::ok(WHO, AUTH_AT), &store, &[1], FRESH, WINDOW);
+        let sessions = FakeSessions::ok(WHO, AUTH_AT);
+        let got = run(&sessions, &store, &FixedRng::new(SEED), FRESH, WINDOW).err();
         assert!(
-            got == Err(RecoveryCodeReissueError::Reissue(error)),
+            got == Some(RecoveryCodeReissueError::Reissue(error)),
             "{got:?}"
         );
         assert!(store.count() == 1, "no retry");
