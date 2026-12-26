@@ -53,7 +53,8 @@ pub enum SharedRefresh<T> {
 ///   世代を基準にすると、他が保存した後・解放前に来た要求が重複して更新する（OCL-56・AUDB-20）。
 ///   `lead` の読み取りと保存は、記録が有効（失効・ログアウト済みでない）で世代が `observed` と
 ///   等しいときだけ行う。読み取りと保存は、それぞれ 1 つの原子的な操作で行う。通常は
-///   [`SessionRefresher`](super::session_refresh::SessionRefresher) を使う。
+///   [`SessionRefresher`](super::session_refresh::SessionRefresher) を使う（送信前の印も置く）。直接
+///   使う場合も、送信の前に共有の記録へ印を原子的に置き、結果不明・保存失敗では解かない。
 /// - 戻り値: 先頭は `lead` の結果、後続はその複製。排他を取った時点の世代が `observed` と違えば
 ///   [`SharedRefresh::RenewedElsewhere`]（`lead` は呼ばない）。
 /// - 誤り: 排他の取得に失敗したら [`CoalesceError::SharedLockFailed`]。`lead` は呼ばず、
