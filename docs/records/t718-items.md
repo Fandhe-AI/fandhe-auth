@@ -123,9 +123,9 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `recovery_code` | 2 | 7 | `MemoryStore` | |
 | `recovery_flow` | 3 | 10 | `recovery_flow_fake` の偽の実装 | |
 | `revocation` | 7 | 27 | `MemoryStore` | |
-| `session` | 15 | 55 | 無し（未実施。表ごとの既存の試験はある） | |
+| `session` | 15 | 55 | `MemoryStore` を包んだ `Unscoped` | |
 | `signing_key` | 1 | 3 | `MemoryStore` | |
-| `token` | 9 | 20 | 無し（未実施。表ごとの既存の試験はある） | |
+| `token` | 10 | 22 | `MemoryStore` | |
 | `type_roundtrip` | 1 | 4 | `type_roundtrip_frame` の偽の実装 | |
 | `webauthn_state` | 1 | 2 | `MemoryStore`・第三者役 | |
 
@@ -134,12 +134,10 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 表でない枠（`consume_once`・`expiry_boundary`・`token::concurrent`・`pairwise_id::race`・outbox の送信者の枠）は入口に入らない。
 - 複数プロセスにまたがる原子性（`AUDB-15`）は見ない（`TASK-793` と分担）。流す実装が本番の実装と同じことは型で防げない。
 - 組込み先の依存のどれかが通常の依存で `db-tests` を取ると本番に入りうる（確かめる手順の文書は #5240）。
-- `SessionExpirySeed` の置くセッションの前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は置いたままで交換・回転が通ることを前提にする（契約ごとに別の包みの型を渡してよい）。`session` の全部の表を 1 つの実装で流しての確認はしていない。
-- 受け入れ条件「メモリ実装で通る」は、`audit`・`session`・`token` の入口を流す恒久の試験が無く、満たした記録が無い（`3ad28889` を取り込んだ後の状態）。
-  - `token`: 入口に要る trait は `MemoryStore` にそろった。一時の試験で `suite::token_report` を流すと 9 表 20 件が不合格 0 だった（試験は残していない。〔仮想〕）。
-  - `session`: 入口に要る trait は `MemoryStore` にそろっている（#7899。入口を参照するだけの一時の型の確認が通った。`SessionRotationFixture` は条件を満たす型に自動で実装され、`contract_session_value_tests.rs` の `sess_10_rotation` が入れ替えの表を流している）。入口全体は流していないので、通るかは未確認。
-  - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。
-  - `session`・`token` の入口をメモリの保存先に流す試験は #8009。`audit` の入口と残りの追跡先は親 #5230（`TASK-718`）。
+- `SessionExpirySeed` の置くセッションの前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は置いたままで交換・回転が通ることを前提にする（契約ごとに別の包みの型を渡してよい）。`session` の入口は、スコープ未保存で置く包み `Unscoped` で全部の表を流している。
+- `session`・`token`: `crates/minimal-host/src/memory_store/` の `contract_session_suite_tests.rs` の `session` と `contract_suite_tests.rs` の `token` が入口を流し、不合格 0・0 件の表なし（#8009。〔モック〕。確定に数えない）。
+- 受け入れ条件「メモリ実装で通る」のうち `audit` の入口は、流す恒久の試験が無い。
+  - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。追跡先は親 #5230（`TASK-718`）。
 - ケース表 `contract::principal::cases` は、連絡先の一意性の 2 件だけである。本人が無いときに行を作らず拒否すること（`LIFE-5`）、本人が既に持つ連絡先を上書きせず拒否すること（`AUDB-49`）、渡された記録を捨てないこと・同じ単位で書くこと（`HOST-11`・`HOST-12`）、`assign_principal_role` は見ていない。表に足すのは既存の実装に影響するので、この issue では足さない。追跡先は #8002。本人が無いときと上書きの拒否は、第三者役の分を `crates/third-party-host/tests/contracts.rs` で個別に確かめる。
 - 第三者役（`crates/third-party-host/src/lib.rs`）の `records` は書くだけで読まず、`assign_principal_role` は常に `Unknown` を返す。
 - `TombstoneLedger`・`LedgerApplicationStore` は、入口も表も無い。追跡先は #1546（`TASK-617`）。
@@ -221,6 +219,8 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `make check` の内容を 4 並列で実行（16 検査）・`make secret-scan`・`make lib-api` | 終了コード 0 |
 | `make api-diff`（`API_BASELINE_REV=c2b56a01`） | script の終了コード 3（走る検査は 4 crate とも 0 件。署名の変化は `run_cases`・`run_all` の 2 件で、人の確認が要る） |
 | `cargo semver-checks --release-type minor --baseline-rev c2b56a01` | `db-tests` は 100（不合格 3 件。前の節と同じ項目）。`core`・`client`・`plugin-oidc`・`secret` は 0 |
+
+#8009 で `session`・`token` の入口の試験を足した後（base は `b99fbb072`）。`session` は 15 表 55 件、`token` は 10 表 22 件で、どちらも不合格 0（実測。〔モック〕）。
 
 ## 3/10 Plugin の契約テストの提供形（#5233）
 

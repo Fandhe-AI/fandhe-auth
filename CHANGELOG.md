@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。
+  移行: 契約テストの入口に渡すときは、`OutboundHttp` を実装した自分の型で包む。Plugin に渡すときは `TestPluginOutboundClient` を使う。
 - **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: この入口を流す実装は、応答しない宛先への送出が残っていても、ほかの宛先への送出と再送を待たせない。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に、招待の登録の再送の照合の表 `contract::invitation::replay::replay_cases`（4 件。名前は仮称で人の確認待ち）を追加し、`suite::invitation`（`_report` を含む）にも入れた（`TASK-718`・`LIFE-11`・`THRT-25`・`LIB-12`）。4 値が全て一致したときだけ記録済みの本人を返すこと、一部の一致と記録なしが同じ `None` であること、記録を `state` ごとに 1 度だけ書くことを確かめる。招待の期限を過ぎた再送でも本人を返すことを求める（契約に期限の条件が無いことからの Claude の読みで、記録の保存期間は未決。人の確認待ち）。
