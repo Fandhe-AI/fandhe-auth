@@ -47,3 +47,69 @@ SHA-256 と乱数の本番の実装はまだ無い。
 | 結び付けの乱数の量 16 バイト（仮の値） | |
 | 属性を #1176 に送ったこと | |
 | `expose` の一覧の追加 | |
+
+## 2/6 発行と使用後の消去（#1176）
+
+根拠の ID: `OCL-49`・`CSRF-49`（どちらも検討中）、`D-2026-10-17-44` の (1)(2)、`D-2026-12-05-4`、`SECR-11`。
+置き場は `state_cookie/set_cookie.rs`、開始の処理（`authorization_start.rs`）、コールバック（`callback.rs`）。
+
+### 読み（Claude の読み・案。決定ではない）
+
+- crate は `Set-Cookie` の値だけを返し、応答に付ける実行は利用側とする。
+- 属性は `__Host-` の名前に `Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=<有効時間>`。`Domain` は付けない。`Lax` は仮の値。
+- 有効時間は `AuthorizationSettings` の設定値で、既定は 600 秒、受けるのは 1〜600 秒（範囲の外は `StateCookieMaxAge` で拒む）。
+  `CSRF-49`・`OCL-49` の 10 分は初期値で短く保つ、という書き方から、600 秒を上限にもするのは厳しい側の読み。
+- 開始した値の期限の検査（#1177）は、この設定の値を読み、別の値を置かない。
+- 消去値は同じ名前と属性で、値が空、`Max-Age=0`。
+- `state` が一致したコールバックは、成否によらず消去値を返す。欠落・不一致では返さない。
+- 乱数は `state`・`nonce`・`code_verifier`・結び付けの値の順に引き、1 つでも失敗したら何も返さない。
+
+### 未達
+
+- 受けた Cookie の値の照合と期限の検査（#1177）、同じ `state` の再使用の拒否（#1178）、2 タブの試験（#1179）。
+- 開始した値の保存と `SameSite` の 2 構成のブラウザの比較（`TASK-538`）。
+- この段だけでは、別のブラウザからのコールバックを拒めない。
+- `authorization_start` は、#1177（Cookie の値の照合と期限）と #1178（保存を含む一度だけの使用）が入るまで公開 API にしない。
+
+### 残る危険
+
+- 開始のたびに別名の Cookie が増え、この crate に上限は無い（要求ヘッダの膨らみ・ほかの Cookie の追い出し）。
+  開始の経路の回数か、同時に持つ数の扱いは伺う。追跡先は #1982（`TASK-538` の 2/8）。
+- `state` の欠落・不一致では消去値を返さない。交換の待ちの途中で `complete` が捨てられたときも消去値は届かない。
+  どちらも Cookie が最大 600 秒残る。
+- `into_secret` は取り出しの一覧の対象外（名前が `expose`・`reveal` で始まらない）。戻り値は `SecretString` で、広がりはソースの差分で見る。
+
+### 試験〔モック〕
+
+`state_cookie/tests.rs`・`authorization_start/tests.rs`・`callback/tests.rs`。属性の完全一致、開始ごとの違い、
+URL と `Debug` に値が出ないこと、消去値を返す区分と返さない区分を偽の口で確かめる。ブラウザは通さない。
+
+### 走査と一覧の変更
+
+- `check-set-cookie.sh` の境界に `set_cookie.rs` を足し、`test-hooks-34.sh` に対照を足した。
+- `secret-expose-list.txt` のデータ行は次の 2 行が変わる。一覧の変更は人の承認が要る（様式は `task-515-expose-paths.md` の 4/4）。承認は #7984 の利用者のコメント（`issuecomment-8083690464`。対象のコミット `673616ff`）を正とし、ここには書き写さない。
+
+| 区分 | ファイル・囲む項目（`expose`） | 件数 | 用途と行き先 |
+| --- | --- | --- | --- |
+| 改名 | `callback.rs` の `fn complete` → `fn complete_matched` | 3 → 3 | `iss` の照合、認可コードの非空の確認、`at_hash` の照合。値は外へ出さない |
+| 追加 | `state_cookie/set_cookie.rs` の `StateSetCookieValue` の `fn issue` | 0 → 1 | 外への送信。`Set-Cookie` の値に入れ、秘密値の型のまま利用側へ返す |
+
+- `derivation_scan.rs` の D6・D10 の対象ファイル数を 5 から 6 にし、D7 の型の名前を 3 つ足した。
+- 自由文の判定の走査（`crates/core/tests/free_text_judgement_scan.rs`）の型の表に `StateCookieName`（分類 `ID`）を足した。
+
+### 人が確かめる点
+
+一覧の承認と走査の境界の確認は、上のコメント（`issuecomment-8083690464`）を正とする。`TASK-83` の人のレビューには当たらない。
+
+| 点 | 判定 |
+| --- | --- |
+| `SameSite=Lax`（仮の値） | |
+| 有効時間の既定値 600 秒と、受ける範囲 1〜600 秒（600 秒を上限にするのは厳しい側の Claude の読み） | |
+| `state` の一致後の拒否でも消去値を返すこと | |
+| `state` の欠落・不一致で、Cookie が最大 600 秒残ること | |
+| 交換の待ちの途中で捨てられたときに、Cookie が最大 600 秒残ること | |
+| 開始のたびに増える Cookie に上限が無いことと、その追跡先 | |
+| 走査の境界の表の変更 | |
+| `expose` の一覧の変更 | |
+| `StateCookieName` の分類 `ID` | |
+| 置き場（`crate-web` か `crate-client` か。`D-2026-12-05-5` の (5)(b) で未決） | |
