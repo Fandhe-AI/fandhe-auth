@@ -93,8 +93,9 @@ const SITES: [(&str, &str, usize); 19] = [
     ("renew_session_value", "session_value.rs", 1),
 ];
 
-const GATED_FILES: [&str; 6] = [
+const GATED_FILES: [&str; 7] = [
     "reauth_gate.rs",
+    "reauth_gate/window.rs",
     "passkey_add.rs",
     "passkey_delete.rs",
     "recovery_code_reissue.rs",

@@ -202,6 +202,13 @@ pub(crate) fn refusals(who: u8) -> Vec<Refusal> {
             Some(std::time::Duration::MAX),
             WindowInvalid,
         ),
+        case(
+            "window over the limit",
+            ok(),
+            FRESH,
+            Some(crate::auth_config::DEFAULT_REAUTH_WINDOW + std::time::Duration::from_nanos(1)),
+            WindowInvalid,
+        ),
     ];
     for error in [StoreError::Retryable, StoreError::Unknown] {
         cases.push(case(

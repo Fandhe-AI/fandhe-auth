@@ -2,13 +2,15 @@
 //!
 //! 範囲を先、関係式を後に見る。丸めず、既定値で埋めず、検査を外す口は作らない（`DPOL-32`）。
 //! 上限は `Duration` のまま比べる。関係式は左辺だけを 1 ms 未満で切り捨てて比べる（厳しい側）。
-//! 写しの有効期間と周期は `StatusTiming`、T_skew の範囲は `TSkew`、`logout_token` は `LogoutTokenLifetime` が見る。
+//! 写しの有効期間と周期は `StatusTiming`、T_skew の範囲は `TSkew`、`logout_token` は `LogoutTokenLifetime`、
+//! 再認証の窓は `ReauthWindow` が見る。
 //! 承認の窓（`SESS-47`）と `options.timeout`（`PKEY-12`）は別の欄を持たず、1 つの値を使う。
 
 use std::time::Duration;
 
 use super::AuthConfig;
 use super::validate::{ConfigError, ConfigErrorKind, rejected, require};
+use crate::reauth_gate::window::{ReauthWindow, ReauthWindowError};
 
 /// 最初の passkey の登録の許可の期限の範囲（`IDLK-22`・`D-2026-12-18-5` の (3)(c)）。
 const MIN_FIRST_PASSKEY_GRANT_TTL: Duration = Duration::from_secs(5 * 60);
@@ -57,11 +59,13 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
         touch,
         super::DEFAULT_SESSION_TOUCH_INTERVAL,
     )?;
-    within(
-        "reauth_window",
-        config.reauth_window(),
-        super::DEFAULT_REAUTH_WINDOW,
-    )?;
+    ReauthWindow::from_config(config).map_err(|error| {
+        let kind = match error {
+            ReauthWindowError::TooLong => ConfigErrorKind::TooLong,
+            ReauthWindowError::TooShort => ConfigErrorKind::TooShort,
+        };
+        rejected("reauth_window", kind)
+    })?;
     within("passkey_state_ttl", state, super::DEFAULT_PASSKEY_STATE_TTL)?;
     within(
         "pending_authz_ttl",

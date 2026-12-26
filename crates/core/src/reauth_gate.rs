@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, SessionScope, SessionStore, StoreError,
 };
+use window::ReauthWindow;
 
 /// 有効な通常のセッションの本人。作れるのは [`resolve_session`] だけで、`Clone`・`Default`・`Display`・変換を持たない。
 ///
@@ -90,25 +91,21 @@ pub(crate) async fn resolve_session<S: SessionStore>(
 }
 
 /// `auth_time` からの経過が窓の内かを確かめる。
-/// - 前提: `window` は組込み先が設定で渡す再認証の窓。未設定・0・桁あふれは起点の有無によらず拒否
-/// - 窓の上限（緩める側）は判定しない
+/// - 前提: `window` は組込み先が設定で渡す再認証の窓（`AuthConfig::reauth_window`）
+/// - 未設定と [`ReauthWindow`] の範囲の外（5 分超・1 ms 未満）は、起点の有無によらず拒否
 ///
 /// # Errors
 ///
 /// 窓が不正（`WindowInvalid`）。起点が無い・未来・経過が窓以上（`ReauthRequired`）。
-// TODO(TASK-237): 窓の設定（`AuthConfig::reauth_window`）との結線と上限。
 pub(crate) fn check_recent_auth(
     holder: &SessionHolder,
     now_ms: i64,
     window: Option<Duration>,
 ) -> Result<(), ReauthGateRefusal> {
     let window = window.ok_or(ReauthGateRefusal::WindowInvalid)?;
-    // 切り捨ては窓が短くなる側。
-    let window_ms =
-        i64::try_from(window.as_millis()).map_err(|_| ReauthGateRefusal::WindowInvalid)?;
-    if window_ms == 0 {
-        return Err(ReauthGateRefusal::WindowInvalid);
-    }
+    let window_ms = ReauthWindow::new(window)
+        .map_err(|_| ReauthGateRefusal::WindowInvalid)?
+        .as_millis();
     let auth_time_ms = holder
         .auth_time_ms
         .ok_or(ReauthGateRefusal::ReauthRequired)?;
@@ -138,6 +135,7 @@ pub(crate) async fn require_fresh<S: SessionStore>(
 }
 
 pub(crate) mod rejection;
+pub(crate) mod window;
 
 #[cfg(test)]
 pub(crate) mod fake_tests;
@@ -145,3 +143,5 @@ pub(crate) mod fake_tests;
 mod stale_session_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;
