@@ -1,5 +1,5 @@
 //! 入れ替えの後の refresh と発行済みトークンの契約ケース（TASK-219 3/8。SESS-12）と、
-//! 失効の前後を比べる契約ケース（TASK-232 1/4・2/4・3/4。SESS-30）を PostgreSQL 参照実装に流す。
+//! 失効の前後を比べる契約ケース（TASK-232 1/4・2/4・3/4。SESS-30）と、持ち主のスコープと回転の契約ケース（LIFE-29）を PostgreSQL 参照実装に流す。
 //! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_adapter_pg::{
@@ -19,6 +19,7 @@ use fandhe_auth_db_tests::contract::{
     session::SessionValueHashSource,
     token::session_renewal::session_renewal_token_cases,
     token::session_revoked_tokens::session_revoked_token_cases,
+    token::session_scope::session_scope_cases,
     token::session_validity::SessionOwnedRefreshSeed,
     token::{RefreshReuseEffects, RefreshReuseReadBack},
 };
@@ -316,4 +317,10 @@ async fn session_renewal_token_cases_pass_on_reference_impl() {
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn session_revoked_token_cases_pass_on_reference_impl() {
     run_on_reference_impl(session_revoked_token_cases(), 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_scope_cases_pass_on_reference_impl() {
+    run_on_reference_impl(session_scope_cases(), 2).await;
 }

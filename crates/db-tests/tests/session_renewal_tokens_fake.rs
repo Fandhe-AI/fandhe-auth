@@ -1,5 +1,6 @@
 //! 入れ替えの後の refresh と発行済みトークンのケース（`session_renewal_token_cases`。TASK-219 3/8。SESS-12）と、
-//! 失効の前後を比べるケース（`session_revoked_token_cases`。TASK-232 1/4・2/4・3/4。SESS-30）の検知力を、試験専用の偽の実装で確かめる。
+//! 失効の前後を比べるケース（`session_revoked_token_cases`。TASK-232 1/4・2/4・3/4。SESS-30）の検知力と、
+//! 持ち主のスコープと回転のケース（`session_scope_cases`）の検知力を、試験専用の偽の実装で確かめる。
 //! 値は摘要だけを持つ。合格は組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -14,6 +15,7 @@ use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCo
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
+use fandhe_auth_db_tests::contract::token::session_scope::session_scope_cases;
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
 use fandhe_auth_db_tests::contract::token::{RefreshReuseEffects, RefreshReuseReadBack};
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
@@ -78,10 +80,16 @@ enum Mode {
     IssuesOnRejection,
     /// 失効したセッションの回転を、未知の値と別の拒否で返す。
     RejectsDifferently,
+    /// 回転がスコープを見ない。
+    RotateIgnoresScope,
+    /// 回転がスコープ未保存を通常とみなす。
+    RotateTreatsUnsavedAsStandard,
+    /// 回転が保存済みならどのスコープも通す。
+    RotateAcceptsAnySavedScope,
 }
 
 struct Session {
-    standard: bool,
+    scope: Option<SessionScope>,
     hash: [u8; 32],
     /// 通るままになっている旧い値。
     stale: Option<[u8; 32]>,
@@ -97,6 +105,10 @@ struct Session {
 impl Session {
     fn live(&self, now_ms: i64) -> bool {
         !self.revoked && now_ms < self.expires
+    }
+
+    fn standard(&self) -> bool {
+        self.scope == Some(SessionScope::Standard)
     }
 }
 
@@ -144,6 +156,24 @@ impl State {
                 .sessions
                 .iter()
                 .any(|s| id_of(s.hash) == id.expose() && s.live(now_ms)),
+            Owner::Detached => true,
+        }
+    }
+
+    /// 系列の持ち主のスコープが回転を通すか。
+    fn owner_scope_allows(&self, lineage: usize, mode: Mode) -> bool {
+        let allows = |s: &Session| match mode {
+            Mode::RotateIgnoresScope => true,
+            Mode::RotateTreatsUnsavedAsStandard => s.scope.is_none() || s.standard(),
+            Mode::RotateAcceptsAnySavedScope => s.scope.is_some(),
+            _ => s.standard(),
+        };
+        match &self.lineages[lineage].owner {
+            Owner::Row(i) => allows(&self.sessions[*i]),
+            Owner::ById(id) => self
+                .sessions
+                .iter()
+                .any(|s| id_of(s.hash) == id.expose() && allows(s)),
             Owner::Detached => true,
         }
     }
@@ -212,13 +242,13 @@ impl Fake {
         let i = st
             .sessions
             .iter()
-            .position(|s| s.hash == old && s.live(at) && s.standard)
+            .position(|s| s.hash == old && s.live(at) && s.standard())
             .ok_or_else(expired)?;
         if self.mode == Mode::RevokeAndCopy {
             let row = &mut st.sessions[i];
             row.revoked = true;
             let copy = Session {
-                standard: true,
+                scope: Some(SessionScope::Standard),
                 hash: new,
                 stale: None,
                 principal: row.principal.clone(),
@@ -284,7 +314,8 @@ impl Fake {
             return Ok(RefreshRotationOutcome::ReuseDetected);
         }
         let owner_live = self.mode == Mode::RotateIgnoresRevocation || st.owner_live(lineage, now);
-        if !owner_live && self.mode == Mode::UnknownOnRevoked {
+        let scope_allows = st.owner_scope_allows(lineage, self.mode);
+        if !(owner_live && scope_allows) && self.mode == Mode::UnknownOnRevoked {
             return Err(StoreError::Unknown);
         }
         let next = || {
@@ -297,7 +328,7 @@ impl Fake {
             (digest(change.next().secret().expose()), row)
         };
         let mut seen_once = false;
-        if !owner_live && st.owner_revoked(lineage) {
+        if (!owner_live && st.owner_revoked(lineage)) || !scope_allows {
             match self.mode {
                 Mode::RotateSeesRevocationOnce => seen_once = st.already_rejected(lineage),
                 Mode::ConsumesOnRejection => st.consume(&key),
@@ -308,7 +339,8 @@ impl Fake {
                 _ => {}
             }
         }
-        if st.lineages[lineage].revoked || !(owner_live || seen_once) || now >= expires {
+        let owner_ok = (owner_live || seen_once) && scope_allows;
+        if st.lineages[lineage].revoked || !owner_ok || now >= expires {
             return Err(expired());
         }
         st.consume(&key);
@@ -353,7 +385,7 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, _) = record.into_parts();
         self.state.lock().unwrap().sessions.push(Session {
-            standard: false,
+            scope: None,
             hash: r.value_hash().expose(),
             stale: None,
             principal: r.principal().as_bytes().to_vec(),
@@ -452,7 +484,7 @@ impl SessionStore for Fake {
             .sessions
             .iter_mut()
             .find(|r| id_of(r.hash) == change.id().expose())
-            .map(|r| r.standard = change.scope() == SessionScope::Standard)
+            .map(|r| r.scope = Some(change.scope()))
             .ok_or_else(expired);
         ready(out)
     }
@@ -481,10 +513,7 @@ impl SessionStore for Fake {
                 } else {
                     ignores
                 };
-                (seen || s.live(now_ms)).then(|| {
-                    let scope = s.standard.then_some(SessionScope::Standard);
-                    SessionAuthentication::new(Some(0), scope)
-                })
+                (seen || s.live(now_ms)).then(|| SessionAuthentication::new(Some(0), s.scope))
             });
         ready(Ok(found))
     }
@@ -650,6 +679,14 @@ fn run_revoked(mode: Mode) -> TableRun {
     ))
 }
 
+fn run_scope(mode: Mode) -> TableRun {
+    block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &session_scope_cases(),
+    ))
+}
+
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &TableRun) -> Vec<usize> {
     assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
@@ -683,6 +720,9 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::ConsumesOnRejection, &[1]),
     (Mode::IssuesOnRejection, &[1]),
     (Mode::RejectsDifferently, &[1]),
+    (Mode::RotateIgnoresScope, &[]),
+    (Mode::RotateTreatsUnsavedAsStandard, &[]),
+    (Mode::RotateAcceptsAnySavedScope, &[]),
 ];
 
 /// 失効の前後を比べる表（3 件。表の順）の期待。`None` は合格、`Some` は不合格の理由の段。
@@ -731,6 +771,26 @@ const REVOKED_EXPECTED: &[(Mode, [Option<&str>; 3])] = &[
     (Mode::RejectsDifferently, [None, None, Some(FIRST_REFRESH)]),
 ];
 
+/// 持ち主のスコープと回転の表（2 件。表の順）の期待。`None` は合格、`Some` は不合格の理由の段。
+const SCOPE_EXPECTED: &[(Mode, [Option<&str>; 2])] = &[
+    (Mode::Correct, [None, None]),
+    (
+        Mode::RotateIgnoresScope,
+        [Some(NOT_REJECTED), Some(NOT_REJECTED)],
+    ),
+    (
+        Mode::RotateTreatsUnsavedAsStandard,
+        [None, Some(NOT_REJECTED)],
+    ),
+    (Mode::RotateAcceptsAnySavedScope, [Some(NOT_REJECTED), None]),
+    (Mode::ConsumesOnRejection, [Some(ROWS_CHANGED_SCOPE); 2]),
+    (Mode::IssuesOnRejection, [Some(ROWS_CHANGED_SCOPE); 2]),
+    (Mode::RejectsDifferently, [Some(NOT_REJECTED); 2]),
+    (Mode::UnknownOnRevoked, [Some(NOT_REJECTED); 2]),
+];
+
+const NOT_REJECTED: &str = "rotation without the standard scope was not rejected";
+const ROWS_CHANGED_SCOPE: &str = "rejected rotation changed stored rows";
 const AFTER_PAIR: &str = "session A after revocation";
 const AFTER_EACH: &str = "each read after revocation";
 const AFTER_ROTATE: &str = "refresh each after revocation";
@@ -773,6 +833,21 @@ fn a_single_rejected_rotation_is_counted_once() {
 }
 
 #[test]
+fn each_broken_store_is_detected_by_the_scope_cases() {
+    for (mode, want) in SCOPE_EXPECTED {
+        let r = run_scope(*mode);
+        assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
+        let stages: Vec<_> = r
+            .outcomes()
+            .iter()
+            .map(|o| o.failure())
+            .map(|f| f.map(|f| f.split_once(": ").map_or(f, |(_, stage)| stage)))
+            .collect();
+        assert_eq!(stages, want, "{mode:?}");
+    }
+}
+
+#[test]
 fn each_broken_store_fails_the_expected_cases() {
     for (mode, want) in EXPECTED {
         assert_eq!(failed_at(&run(*mode)), *want, "{mode:?}");
@@ -784,7 +859,9 @@ fn each_broken_store_fails_the_expected_cases() {
 fn failure_reasons_carry_no_values() {
     let mut seen = 0;
     let revoked = REVOKED_EXPECTED.iter().map(|(mode, _)| run_revoked(*mode));
-    for r in EXPECTED.iter().map(|(mode, _)| run(*mode)).chain(revoked) {
+    let scope = SCOPE_EXPECTED.iter().map(|(mode, _)| run_scope(*mode));
+    let renewal = EXPECTED.iter().map(|(mode, _)| run(*mode));
+    for r in renewal.chain(revoked).chain(scope) {
         for o in r.outcomes() {
             let Some(reason) = o.failure() else { continue };
             seen += 1;

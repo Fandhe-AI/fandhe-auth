@@ -20,7 +20,7 @@ DB を共有する 2 つの呼び出し元で表す試験（`TASK-241`）は、�
 | 種類（`ComponentKind`） | 担当の段 | 実体 | 形 |
 | --- | --- | --- | --- |
 | `Database` | 2/6（#91。実体あり: `database::Database`） | `dev/postgres`（`TASK-5`） | 外部プロセス（`docker compose`） |
-| `Host` | `TASK-716`（#7886。実体あり: `host::HostComponent`） | 最小の組込み先 `crates/minimal-host`（保存先はメモリ） | in-process |
+| `Host` | `TASK-716`（#7886。実体あり: `host::HostComponent`） | 最小の組込み先 `crates/minimal-host`（保存先は型で選ぶ。既定はメモリ） | in-process |
 | `RpStub` | 3/6（#92。実体あり: `rp_stub::RpStubComponent`） | `crates/rp-stub`（`TASK-7`） | in-process（sans-IO。ソケットなし） |
 | `ConsoleStub` | 4/6（#93。実体あり: `console_stub::ConsoleStubComponent`） | `crates/console-stub`（`TASK-8`） | in-process（sans-IO。ソケットなし） |
 
@@ -61,8 +61,20 @@ Host の起動（`TASK-716`・#7886）は次の順で組む。
 4. `Harness::start` で起動する。
 
 試験は `handle.with(|h| ..)` で起動中の組込み先を呼ぶ。起動前と停止後は `None`。`f` の中で同じハンドルは触らない。
-再起動はできず、状態はメモリだけで停止すると消える。`started real` は「stub の構成要素ではない」の意味で、
+再起動はできず、停止すると保存先の値は捨てる（メモリの保存先は状態も消える）。`started real` は「stub の構成要素ではない」の意味で、
 本番の組込み先を動かした意味ではない。結果は〔仮想〕〔モック〕で、確定に数えない（`ACPT-7`）。
+
+保存先は型で選ぶ（`MinimalHost::with_store`。`new` はメモリ版）。起動後にしか作れない保存先は
+`HostComponent::deferred(build)` で起動時に組み立て、`build` が `None` なら起動の失敗になる（#7888）。
+DB 版は `adapter-pg` の試験の側で組む（`crates/adapter-pg/tests/common/minimal_host.rs`。`PgHostStores` が参照実装の store を欄に持つ）。
+
+1. `Database` の `endpoint_handle()` を先に取る。
+2. `deferred` の中で接続情報を読み、接続して表を作り、`pg_host` で組み立てる。`build` と `handle.with` の中で `block_on` するので、
+    試験は `#[tokio::test]` でなく同期の `#[test]` と multi-thread の runtime にする。
+3. 停止の前にプールを閉じる（`PgHostStores::close`）。
+
+`adapter-pg` の `tests/minimal_host_pg.rs` が例で、DB を使う試験は `make it-db` で流す。参照実装に無い保存先は
+`docs/records/task-716-harness-wiring.md` に挙げる。
 
 ## DB の接続情報の受け方
 
@@ -71,7 +83,7 @@ Host の起動（`TASK-716`・#7886）は次の順で組む。
   環境変数だけで渡し、argv・誤り・`Debug`・記録に載せない（`SECR-6`・`SECR-11`・`SECR-23`・`SECR-30`）。
   `docker compose config`・`docker inspect` は展開した値を出すので呼ばない。
 - 接続情報は `EndpointHandle`（共有のハンドル）で渡す。試験が `Database::endpoint_handle()` を先に取る。
-  受け取る側の Host は未実装（TODO(#7888)）。起動前と停止後は `None`。URL の形（userinfo 付き）の接続文字列は作らない。
+  Host は `HostComponent::deferred` の組み立ての中で受け取る。起動前と停止後は `None`。URL の形（userinfo 付き）の接続文字列は作らない。
 
 ## 後処理での DB 全体の取り出し（TASK-510 1/8）
 
@@ -209,7 +221,7 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 
 ### この段で使えないもの
 
-- DB につながる Host（#7888）。Host を渡さない構成では記録は `not_started`。Fake の Host は置かない。
+- DB につながる Host は `adapter-pg` の試験だけが組む（#7888）。Host を渡さない構成では記録は `not_started`。Fake の Host は置かない。
 - Host から RP・console の stub への接続、2 サービスの SSO の発行者の実体（#1020）。
 - 障害注入: `TASK-13`（[fault-injection.md](fault-injection.md)）。
 - 複数インスタンス・前段のリバースプロキシ・TLS の終端: 組込み先の担当。本番の前段: `TASK-97`。
@@ -263,6 +275,7 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 - 6/6 の未対応: Database を含むサンプルは未追加（実装の環境で `make it-db` を流せなかったため）。Host の結線は残り（`TASK-716`）で、
   TASK-10 は Host の結線が済むまで未達の部分を持つ
 - 2026-12-26 の追記（#7886）: 上の 5/6・6/6 の「Host の行は常に `not_started`」「Host の結線は残り」は記録した時点のもの。
-  Host の起動は `tests/host.rs` で確かめる。DB につながる Host（#7888）と stub への接続は残る。許可表の辺
+  Host の起動は `tests/host.rs` で確かめる。DB につながる Host（#7888）と stub への接続は残る。（DB につながる Host は
+  #7888 で `adapter-pg` の試験に置いた。前の文は記録した時点のもの。）許可表の辺
   `fandhe-auth-it-harness` → `fandhe-auth-minimal-host` は利用者の決定（`D-2026-12-25-3` の (3)(h)。緩める向き）
 - `LIB-14`・`LIB-15` との関係（段階 1 のリリースのメンバーに含めない扱い）
