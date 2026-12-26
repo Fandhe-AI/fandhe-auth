@@ -15,6 +15,8 @@
   移行: 契約テストの入口に渡すときは、`OutboundHttp` を実装した自分の型で包む。Plugin に渡すときは `TestPluginOutboundClient` を使う。
 - **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: この入口を流す実装は、応答しない宛先への送出が残っていても、ほかの宛先への送出と再送を待たせない。流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-db-tests` に、招待の登録の再送の照合の表 `contract::invitation::replay::replay_cases`（4 件。名前は仮称で人の確認待ち）を追加し、`suite::invitation`（`_report` を含む）にも入れた（`TASK-718`・`LIFE-11`・`THRT-25`・`LIB-12`）。4 値が全て一致したときだけ記録済みの本人を返すこと、一部の一致と記録なしが同じ `None` であること、記録を `state` ごとに 1 度だけ書くことを確かめる。招待の期限を過ぎた再送でも本人を返すことを求める（契約に期限の条件が無いことからの Claude の読みで、記録の保存期間は未決。人の確認待ち）。
+  移行: `suite::invitation` を流す実装は、`InvitationStore::record_registration_attempt`・`match_registration_attempt` を契約の doc のとおりに実装する（拒否や固定の誤りを返すだけの実装は不合格になる）。
 - **破壊的変更**: `fandhe-auth-db-tests` に、完了に使う復旧セッションの条件の表 `contract::recovery_flow::session_condition_cases`（2 件）と、`contract::invitation::cases` の重複の巻き戻しのケース `AUDB-15/redeem-duplicate-rolls-back` を追加した。`suite::recovery_flow` は新しい表を流し、`recovery_flow::SUITE` は 12 件になった（`TASK-718`・`LIB-12`・`AUDB-15`・`AUDB-54`）。
   移行: `RecoveryFlowSeed` は `other_session` を有効な通常のスコープのセッションとして置く。復旧の完了は本人と復旧のスコープを条件にする。招待の受諾は本人 ID・credential ID・連絡先・`state` の重複を `AlreadyRegistered` で拒み、全体を巻き戻す。
 - **破壊的変更**: `fandhe-auth-db-tests` に表 `contract::session::session_write_record_cases`（3 件）と trait `SessionRecordFailure`（仮称）を追加し、`suite::session` の表と境界（`SessionRecordFailure`）に入れた（`TASK-718`・`LIB-12`・`HOST-11`・`HOST-12`）。
@@ -188,6 +190,8 @@
 
 ### Changed
 
+- `fandhe-auth-core` の登録の読み込み（crate 内。公開 API は変わらない）で、「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録にも寿命の上限 L を掛けるようにした（`TASK-726`・`OCL-10`）。L を超える登録が 1 件でもあると、これまで受理していた設定でも読み込み全体が拒否に変わる。L ちょうどは受理する。
+  移行: 該当する登録の寿命を L 以内にする。例外の対象の登録は「ステートレス検証のみ」の印を付け、例外の上限以内にする（印は検査を避ける目的で付けるものではない）。
 - **破壊的変更**: `fandhe-auth-core` の `SessionRecord::at_login`・`at_login_without_active_auth` が、末尾に現在の時刻 `now_ms` を受け取り、`Result<SessionRecord, SessionRecordError>` を返すようになった（`TASK-223`・`SESS-18`・`HOST-17`）。作成時刻が現在より後の行、絶対期限が作成時刻以前の行、作成時刻から 24 時間を超える行は作れない（ちょうど 24 時間は通す）。型 `db_contract::SessionRecordError` を追加した。名前は仮称で人の確認待ち。
   移行: 呼び出しの末尾に、行を作る直前に時計の口から取った現在の時刻を足し、`Result` を処理する。24 時間を超える期限、作成時刻以前の期限、未来の作成時刻を渡している箇所は直す。
 - `fandhe-auth-client` の薄い検証部は、許容幅を越えて未来の `iat` を持つ ID トークンを拒否する（`TASK-320`・`CLM-20`）。内部の ID トークンの検証部の組み立てに、許容幅（5〜300 秒。既定値なし）が必須の引数として加わった。変更は crate の外へ出さない型だけで、今の公開 API は変わらず、利用側の移行は要らない。
