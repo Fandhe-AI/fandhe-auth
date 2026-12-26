@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use fandhe_auth_core::db_contract::*;
 use fandhe_auth_core::signing_alg::SigningAlg;
+use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_minimal_host::MemoryStore;
 use fandhe_auth_secret::SecretString;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -175,6 +176,12 @@ fn counts(r: &mut R) -> Option<Counts> {
     Some([r.num()?, r.num()?, r.num()?])
 }
 
+impl SessionValueHashSource for Remote {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        crate::support::value_hash(presented)
+    }
+}
+
 impl SessionStore for Remote {
     async fn insert_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
         let w = codec::put_recorded(W::new("session.insert"), record, |w, s| {
@@ -185,11 +192,18 @@ impl SessionStore for Remote {
 
     async fn authenticate_session(
         &self,
-        _: &PresentedSession,
-        _: i64,
+        presented: &PresentedSession,
+        now_ms: i64,
     ) -> Result<Option<AuthenticatedSession>, StoreError> {
-        self.log.mark_incomparable();
-        Err(StoreError::Unknown)
+        let w = W::new("session.authenticate")
+            .text(presented.secret().expose())
+            .num(now_ms);
+        self.call(w, |r| {
+            r.opt(|r| {
+                let session = codec::get_session_id(r)?;
+                Some(AuthenticatedSession::new(session, codec::get_principal(r)?))
+            })
+        })
     }
 
     async fn touch_session(&self, _: &SessionId, _: i64) -> Result<(), StoreError> {
@@ -234,10 +248,12 @@ impl SessionStore for Remote {
 
     async fn assign_session_scope(
         &self,
-        _: Recorded<SessionScopeAssignment>,
+        assignment: Recorded<SessionScopeAssignment>,
     ) -> Result<(), StoreError> {
-        self.log.mark_incomparable();
-        Err(StoreError::Unknown)
+        let w = codec::put_recorded(W::new("session.scope"), assignment, |w, c| {
+            codec::put_session_scope(w.text(c.id().expose()), c.scope()).num(c.at_ms())
+        });
+        self.unit(w)
     }
 
     async fn list_principal_sessions(
@@ -561,8 +577,8 @@ fn secr13_secr32_secret_holders_debug_is_fixed() {
         SecretString::new(secret.as_str()),
     )
     .expect("code");
-    let owner = PrincipalId::new(vec![1]).expect("owner");
-    let reissue = RecoveryCodeReissue::new(owner, vec![code], 0).expect("reissue");
+    let acting = crate::support::acting(&store, 1);
+    let reissue = RecoveryCodeReissue::new(acting, vec![code]).expect("reissue");
     let reissue = Recorded::new(reissue, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
     block_on(store.reissue_recovery_codes(reissue)).expect("reissue");
     check(&Traced::new(store, Arc::default()), "Traced { .. }");

@@ -73,6 +73,7 @@ impl fmt::Debug for StateCookieName {
 }
 
 /// Cookie の値。ブラウザへの結び付けの乱数（小文字の 16 進）で、`state` から導かない。
+#[derive(Clone)]
 pub(crate) struct BrowserBindingValue(SecretString);
 
 impl BrowserBindingValue {

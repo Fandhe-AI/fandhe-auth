@@ -11,6 +11,10 @@
 
 - **破壊的変更**: `fandhe-auth-core` の `AttemptGate` の実装側の義務に、本人が `None` のときも、提示されたハンドルなどの単位で、本人があるときと同じ上限を掛けることを足した（`TASK-256` 3/6・`HOST-26`・`THRT-25`）。Claude の案で人の確認待ち。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した。`AttemptKind::RecoveryCode` を使う復旧コードの検証は crate 内にあり、公開の口はまだ無い。
   移行: 本人だけで数えている実装は、要求ごとに作る実装にハンドルなどを持たせ、本人が引けない要求も数える。本人だけで数えると、登録済みのハンドルだけが上限で拒否され、ハンドルの有無が分かる。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::RecoveryCodeReissue::new` が、本人と時刻の代わりに `ActingSessionCondition` と復旧コードを受ける形になった。`RecoveryCodeStore::reissue_recovery_codes` の実装には、操作中のセッションの条件を発行と同じ原子的な操作の中で確かめる義務が増える（`TASK-236`・`SESS-38`・`AUDB-49`・`D-2026-12-26-1` の (3)(l)）。
+  移行: 呼び出し側は `ActingSessionCondition` を渡す。実装側は、同じトランザクションの中で条件を確かめ（値の入れ替え・失効と直列化する）、満たさなければ識別部の衝突より先に `StoreError::Rejected(Rejection::AlreadyConsumed)` を返して何も変えない。
+- **破壊的変更**: `fandhe-auth-db-tests` の `contract::recovery_code::reissue_cases` と `suite` の復旧コードの入口に、`SessionStore` などの境界が増えた。表 `reissue_condition_cases`（3 件）と trait `RecoveryCodeRecordReadBack` を追加した（`TASK-236`・`LIB-12`）。
+  移行: 契約テストを流す型に `SessionStore`・`SessionValueHashSource` を実装し、条件の表と `suite` を使う場合は `RecoveryCodeRecordReadBack` も実装する。
 - **破壊的変更**: `fandhe-auth-core` の `TokenStore::rotate_refresh` の実装に、持ち主が認証セッションの系列は保存済みのスコープが `SessionScope::Standard` のときだけ回転を成立させる義務を足した（`TASK-232`・`LIFE-29`。仮置き・人の確認待ち）。署名は変えない。復旧スコープとスコープ未保存の持ち主は、未知の値と同じ拒否にして行を変えない。
   移行: 回転の消費の条件に通常のスコープを足す（消費と同じ原子的な操作の中で判定する）。スコープを保存していない既存のセッションは回転できなくなるので、ログインの完了の時に `SessionStore::assign_session_scope` で保存する。
 - **破壊的変更**: `fandhe-auth-db-tests` に、持ち主のスコープと回転の表 `contract::token::session_scope::session_scope_cases`（2 件）を追加し、`suite::token` の表にも入れた（`TASK-232`・`LIB-12`）。`suite::token` の `SessionExpirySeed` は、通常のスコープの行を置くことを前提にする。

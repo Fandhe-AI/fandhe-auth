@@ -60,7 +60,7 @@ const ENTRIES: [Entry; 6] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 27] = [
+const SITES: [(&str, &str, usize); 28] = [
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -76,6 +76,8 @@ const SITES: [(&str, &str, usize); 27] = [
     ("register_credential", "passkey_add.rs", 1),
     ("reissue_recovery_codes", "db_contract/recovery_code.rs", 1),
     ("reissue_recovery_codes", "recovery_code_reissue.rs", 1),
+    // 発行の書き込みの入力は、関門の後の 1 か所でだけ作る。
+    ("RecoveryCodeReissue::new", "recovery_code_reissue.rs", 1),
     (
         "revoke_credential_with_notice",
         "db_contract/revocation.rs",
