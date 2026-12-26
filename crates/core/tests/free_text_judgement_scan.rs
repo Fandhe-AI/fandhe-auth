@@ -1014,7 +1014,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 58] = [
+const EXTERNAL: [(&str, bool, &str); 59] = [
     (
         "RecoveryFlowStore",
         false,
@@ -1079,6 +1079,11 @@ const EXTERNAL: [(&str, bool, &str); 58] = [
         "CodeExchangePort",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "PendingAuthorizationStore",
+        false,
+        "crate の中だけの port の trait。データを運ばず、公開した後は組込み先が実装を持つ",
     ),
     (
         "CodeVerifierCipherPort",

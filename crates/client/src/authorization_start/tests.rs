@@ -8,7 +8,13 @@ use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
+use super::pending_store::tests::MemoryPendingStore;
+use super::pending_store::{
+    ConsumeOutcome, PeekOutcome, PendingAuthorizationStore, PendingKey, PendingStoreFailed,
+    PutOutcome,
+};
 use super::provider_metadata::{MetadataFetchFailed, ProviderMetadata};
 use super::request_values::{RandomFailed, base64url};
 use super::*;
@@ -81,15 +87,19 @@ impl RandomSource for CountingRandom {
 
 /// 偽の SHA-256。入力を復元できない値を返し、入力は保持しない。暗号の強さは持たない。
 #[derive(Default)]
-struct FakeSha {
+pub(super) struct FakeSha {
     calls: AtomicUsize,
 }
 
 impl Sha256Port for FakeSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        // `code_verifier`（64 文字）と、Cookie の名前に使う `state`（32 文字）。
-        assert!(matches!(input.len(), 32 | 64));
+        // `code_verifier`（64 文字）と、Cookie の名前と保存の鍵に使う `state`（32 文字。鍵では用途の語が前に付く）。
+        let value = input.strip_prefix(b"fandhe-auth/client/state-store-key/v1");
+        assert!(match value {
+            Some(state) => state.len() == 32,
+            None => matches!(input.len(), 32 | 64),
+        });
         let mut out = [0; 32];
         for (lane, chunk) in (0u8..).zip(out.chunks_mut(8)) {
             let mut hasher = DefaultHasher::new();
@@ -125,13 +135,17 @@ fn scopes(values: &[&str]) -> Vec<String> {
     values.iter().map(|s| (*s).to_owned()).collect()
 }
 
+fn tolerance() -> IatFutureTolerance {
+    IatFutureTolerance::new(Duration::from_secs(5)).unwrap()
+}
+
 fn settings_with(
     client_id: &str,
     redirect_uri: &str,
     scope: &[&str],
 ) -> Result<AuthorizationSettings, SettingsRejected> {
     let issuer = ExpectedIssuer::new(ISSUER).unwrap();
-    AuthorizationSettings::new(issuer, client_id, redirect_uri, scopes(scope))
+    AuthorizationSettings::new(issuer, client_id, redirect_uri, scopes(scope), tolerance())
 }
 
 fn source(reply: Result<ProviderMetadata, MetadataFetchFailed>) -> FakeSource {
@@ -151,7 +165,7 @@ fn starter_from(
     ))
 }
 
-fn starter() -> AuthorizationStarter {
+pub(super) fn starter() -> AuthorizationStarter {
     starter_from(Ok(metadata())).unwrap()
 }
 
@@ -646,7 +660,8 @@ fn invalid_settings_are_rejected() {
 fn development_issuer_cannot_start_authorization() {
     let issuer = ExpectedIssuer::new_development("http://localhost").unwrap();
     assert_eq!(
-        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"])).unwrap_err(),
+        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"]), tolerance())
+            .unwrap_err(),
         SettingsRejected::Issuer
     );
 }
@@ -656,7 +671,7 @@ fn development_issuer_cannot_start_authorization() {
 fn unusable_issuers_are_rejected() {
     let build = |value: &str| {
         let issuer = ExpectedIssuer::new(value).unwrap();
-        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"]))
+        AuthorizationSettings::new(issuer, "a", CALLBACK, scopes(&["openid"]), tolerance())
     };
     for issuer in [
         "https://user@issuer.example",
@@ -712,8 +727,14 @@ fn unsafe_characters_and_broken_percent_encoding_are_rejected() {
         for issuer in [format!("{ISSUER}/a{bad}"), format!("{ISSUER}?a={bad}")] {
             let expected = ExpectedIssuer::new(issuer.clone()).unwrap();
             assert_eq!(
-                AuthorizationSettings::new(expected, "a", CALLBACK, scopes(&["openid"]))
-                    .unwrap_err(),
+                AuthorizationSettings::new(
+                    expected,
+                    "a",
+                    CALLBACK,
+                    scopes(&["openid"]),
+                    tolerance()
+                )
+                .unwrap_err(),
                 SettingsRejected::Issuer,
                 "{issuer:?}"
             );
@@ -733,6 +754,7 @@ fn valid_percent_encoding_and_url_punctuation_are_accepted() {
         "a",
         redirect,
         scopes(&["openid"]),
+        tolerance(),
     )
     .unwrap();
     let reply = ProviderMetadata {
@@ -767,7 +789,10 @@ fn debug_output_has_no_values() {
         "{started:?}{started:#?}{:?}{:?}{:?}{:?}{:?}",
         started.redirect, p, p.state, p.nonce, p.code_verifier
     );
-    let shown = format!("{shown}{:?}{:?}", started.state_cookie, p.browser_binding);
+    let shown = format!(
+        "{shown}{:?}{:?}",
+        started.state_cookie, p.guard.browser_binding
+    );
     let binding = cookie_value(started.state_cookie);
     for value in [
         p.state.expose(),
@@ -796,7 +821,7 @@ fn csrf49_each_start_issues_its_own_cookie() {
         let header = started.state_cookie.into_secret();
         let expected = StateSetCookieValue::issue(
             &name,
-            &pending.browser_binding,
+            &pending.guard.browser_binding,
             StateCookieMaxAge::default(),
         )
         .into_secret();
@@ -804,7 +829,7 @@ fn csrf49_each_start_issues_its_own_cookie() {
         assert!(!header.expose().contains(pending.state.expose()));
         let value = cookie_value(StateSetCookieValue::issue(
             &name,
-            &pending.browser_binding,
+            &pending.guard.browser_binding,
             StateCookieMaxAge::default(),
         ));
         assert!(!started.redirect.expose().contains(&value));
@@ -822,4 +847,88 @@ fn ocl49_unknown_clock_starts_nothing() {
         assert_eq!(got.unwrap_err(), StartRejected::ClockUnavailable, "{now:?}");
         assert_eq!(random.calls.load(Ordering::SeqCst), 0, "{now:?}");
     }
+}
+
+struct FailingPut;
+
+impl PendingAuthorizationStore for FailingPut {
+    fn put(
+        &self,
+        _: PendingKey,
+        _: PendingAuthorization,
+    ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
+        std::future::ready(Err(PendingStoreFailed))
+    }
+
+    fn peek(
+        &self,
+        _: &PendingKey,
+    ) -> impl Future<Output = Result<PeekOutcome, PendingStoreFailed>> + Send {
+        std::future::ready(Err(PendingStoreFailed))
+    }
+
+    fn consume_once(
+        &self,
+        _: &PendingKey,
+    ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
+        std::future::ready(Err(PendingStoreFailed))
+    }
+}
+
+/// 毎回同じバイトを返し、同じ `state` を作らせる。
+struct RepeatingRandom;
+
+impl RandomSource for RepeatingRandom {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RandomFailed> {
+        buf.fill(7);
+        Ok(())
+    }
+}
+
+// OCL-49: 開始した値を保存できたときだけ、URL と Cookie を返す。
+#[test]
+fn ocl49_begin_returns_only_after_the_values_are_stored() {
+    let store = MemoryPendingStore::default();
+    let sha = FakeSha::default();
+    let begun = ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK)).unwrap();
+    let params = query(begun.redirect.expose());
+    let (_, state) = params.iter().find(|(k, _)| k == "state").unwrap();
+    let key = PendingKey::derive(&SecretString::new(state.as_str()), &sha);
+    let stored = ready(store.peek(&key)).unwrap();
+    assert!(matches!(stored, PeekOutcome::Pending(_)));
+}
+
+// SECR-11: 保存できた認可要求の表示に値を出さない。
+#[test]
+fn secr11_begun_authorization_debug_has_no_values() {
+    let store = MemoryPendingStore::default();
+    let sha = FakeSha::default();
+    let begun = ready(starter().begin(&store, &CountingRandom::default(), &sha, &CLOCK)).unwrap();
+    let shown = format!("{begun:?}");
+    assert!(
+        shown
+            == "BegunAuthorization { redirect: AuthorizationRedirect(<redacted>), \
+                state_cookie: StateSetCookieValue(<redacted>) }",
+        "unexpected Debug"
+    );
+    let shown = format!("{shown}{begun:#?}");
+    let params = query(begun.redirect.expose());
+    for name in ["state", "nonce", "code_challenge"] {
+        let (_, value) = params.iter().find(|(k, _)| k == name).unwrap();
+        assert!(!shown.contains(value.as_str()), "{name} in Debug");
+    }
+    let binding = cookie_value(begun.state_cookie);
+    assert!(!shown.contains(&binding), "binding in Debug");
+}
+
+// OCL-49: 鍵の重なりと保存の失敗では何も返さない。
+#[test]
+fn ocl49_begin_returns_nothing_when_the_values_cannot_be_stored() {
+    let store = MemoryPendingStore::default();
+    let sha = FakeSha::default();
+    let begin = || ready(starter().begin(&store, &RepeatingRandom, &sha, &CLOCK));
+    assert!(begin().is_ok());
+    assert_eq!(begin().unwrap_err(), StartRejected::StateStoreUnavailable);
+    let failed = ready(starter().begin(&FailingPut, &RepeatingRandom, &sha, &CLOCK));
+    assert_eq!(failed.unwrap_err(), StartRejected::StateStoreUnavailable);
 }

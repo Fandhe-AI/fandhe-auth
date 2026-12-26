@@ -133,7 +133,7 @@ fn oprv_17_pending_authz_is_resumed_once() {
 fn audb_12_recovery_code_is_consumed_once() {
     let store = MemoryStore::new();
     let code = plain();
-    run(store.reissue_recovery_codes(reissue(1, &[(1, &code)]))).unwrap();
+    run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &code)]))).unwrap();
     race(|_| {
         judge(
             run(store.consume_recovery_code(&presented_recovery(1, 1, &code))),
@@ -278,7 +278,7 @@ fn audb_49_reinvitation_is_redeemed_once() {
 fn audb_54_recovery_starts_once_per_code() {
     let store = MemoryStore::new();
     let code = plain();
-    run(store.reissue_recovery_codes(reissue(1, &[(1, &code)]))).unwrap();
+    run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &code)]))).unwrap();
     race(|i| {
         judge(
             run(store.start_recovery(recovery_start(1, &code, &format!("r{i}")))),

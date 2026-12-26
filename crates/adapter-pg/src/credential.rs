@@ -9,7 +9,7 @@ use fandhe_auth_core::db_contract::{
 use sqlx::PgPool;
 
 use crate::recovery_code::{finish, lock_principal};
-use crate::session::session_id_sha256;
+use crate::session::{require_acting_session, session_id_sha256};
 
 pub(crate) const UNIQUE_CONSTRAINT: &str = "credentials_credential_id_key";
 
@@ -69,14 +69,6 @@ pub(crate) const INSERT: &str = "WITH enrolled AS (\
 const INSERT_ADDITIONAL: &str = "INSERT INTO credentials (credential_id, principal_id) \
     SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM principal_enrollments e \
     WHERE e.principal_id = $2 AND e.enrolled)";
-
-/// 追加の条件にする操作中の行を、本人（`$1`）とセッション ID の SHA-256（`$2`）で絞ってロックし、条件を判定する。
-/// ロックの後の最新の値を読むので、先に commit した失効・値の入れ替えは条件を満たさない。
-/// `FOR KEY SHARE` は失効の更新と競合しないので使わない。
-const LOCK_ACTING_SESSION: &str = "SELECT \
-    s.revoked_at_ms IS NULL AND $3 < s.expires_at_ms AND COALESCE(s.scope = 'standard', false) \
-    FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
-    WHERE p.principal_id = $1 AND s.session_id_sha256 = $2 FOR UPDATE OF s";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -194,16 +186,7 @@ async fn add_statements(
     cid: Vec<u8>,
 ) -> Result<(), StoreError> {
     lock_principal(tx, pid).await?;
-    let holds: Option<bool> = sqlx::query_scalar(LOCK_ACTING_SESSION)
-        .bind(pid)
-        .bind(session)
-        .bind(at_ms)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|e| classify_sqlx(&e))?;
-    if holds != Some(true) {
-        return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
-    }
+    require_acting_session(tx, &session, pid, at_ms).await?;
     let r = sqlx::query(INSERT_ADDITIONAL)
         .bind(cid)
         .bind(pid)

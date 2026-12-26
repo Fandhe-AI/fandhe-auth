@@ -7,8 +7,7 @@ use fandhe_auth_core::db_contract::{
     NewCredential, PrincipalHandle, PrincipalId, Rejection, StoreError, StoredCredential,
 };
 
-use super::digest::sha256_session;
-use super::own_session::require_acting_session;
+use super::own_session::require_acting;
 use super::{MemoryStore, State, rejected};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -97,10 +96,8 @@ impl CredentialStore for MemoryStore {
         &self,
         addition: &CredentialAddition,
     ) -> Result<(), StoreError> {
-        let acting = addition.acting();
-        let session = sha256_session(acting.session());
         self.atomically(|s| {
-            require_acting_session(s, addition.principal(), &session, acting.at_ms())?;
+            require_acting(s, addition.acting())?;
             require_enrolled(s, addition.principal())?;
             insert_credential(s, addition.principal(), addition.credential_id())
         })

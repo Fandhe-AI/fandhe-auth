@@ -2,15 +2,17 @@
 //!
 //! 〔モック〕。契約の形の確認だけで、AUDB-49 の充足の根拠にならない。PG 実装・同時性・変異は #839〜#841。
 
+use std::collections::hash_map::RandomState;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::pin::pin;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, Rejection, StoreError,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, NewRecoveryCode,
+    PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeRevocation, RecoveryCodeStore, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -156,6 +158,18 @@ fn rid(b: &[u8]) -> RecoveryCodeId {
     RecoveryCodeId::new(b.to_vec()).unwrap()
 }
 
+/// 本人 `p` の操作中のセッション ID。実行時に決まり、同じ実行の中では同じ値（`SECR-26`・`SECR-27`）。
+fn session_id(p: u8) -> SessionId {
+    static KEY: OnceLock<RandomState> = OnceLock::new();
+    let key = KEY.get_or_init(RandomState::new);
+    SessionId::new(format!("{:016x}", key.hash_one(p))).unwrap()
+}
+
+/// 本人 `p` の操作中のセッションの条件。
+fn acting(p: u8, at: i64) -> ActingSessionCondition {
+    ActingSessionCondition::new(AuthenticatedSession::new(session_id(p), pid(p)), at)
+}
+
 /// 本人 `p` に、識別部 `<prefix>0..n` の新しいコード n 本と、その秘密部を返す。
 type Code = (Vec<u8>, SecretString);
 
@@ -180,7 +194,7 @@ fn reissue_of(p: u8, codes: &[Code], at: i64) -> Recorded<RecoveryCodeReissue> {
         .map(|(i, s)| NewRecoveryCode::new(rid(i), SecretString::new(s.expose())).unwrap())
         .collect();
     Recorded::new(
-        RecoveryCodeReissue::new(pid(p), news, at).unwrap(),
+        RecoveryCodeReissue::new(acting(p, at), news).unwrap(),
         ChangeKind::Revocation,
     )
     .with_kind(ChangeKind::Issuance)
@@ -202,17 +216,17 @@ fn owner(m: &Mem, c: &Code) -> Option<PrincipalId> {
 fn new_types_reject_empty_and_duplicate() {
     let empty = NewRecoveryCode::new(rid(b"a"), SecretString::new(""));
     assert!(empty.is_none());
-    assert!(RecoveryCodeReissue::new(pid(1), Vec::new(), 0).is_none());
+    assert!(RecoveryCodeReissue::new(acting(1, 0), Vec::new()).is_none());
     let dup = || NewRecoveryCode::new(rid(b"a"), SecretString::new(gen_secret("d"))).unwrap();
-    assert!(RecoveryCodeReissue::new(pid(1), vec![dup(), dup()], 0).is_none());
-    assert!(RecoveryCodeReissue::new(pid(1), vec![dup()], 0).is_some());
+    assert!(RecoveryCodeReissue::new(acting(1, 0), vec![dup(), dup()]).is_none());
+    assert!(RecoveryCodeReissue::new(acting(1, 0), vec![dup()]).is_some());
 }
 
 #[test]
 fn debug_does_not_expose_values() {
     let secret = gen_secret("dbg");
     let n = NewRecoveryCode::new(rid(b"idbytes"), SecretString::new(secret.as_str())).unwrap();
-    let r = RecoveryCodeReissue::new(pid(7), vec![n], 1).unwrap();
+    let r = RecoveryCodeReissue::new(acting(7, 1), vec![n]).unwrap();
     let rev = RecoveryCodeRevocation::new(pid(7), 1);
     for d in [
         format!("{:?}", r.codes()[0]),
@@ -220,7 +234,18 @@ fn debug_does_not_expose_values() {
         format!("{rev:?}"),
     ] {
         assert!(!d.contains(&secret) && !d.contains("idbytes"));
+        assert!(!d.contains(session_id(7).expose()));
     }
+}
+
+// SESS-38: 本人と時刻は条件から読む。
+#[test]
+fn the_reissue_carries_the_acting_session() {
+    let n = NewRecoveryCode::new(rid(b"a"), SecretString::new(gen_secret("c"))).unwrap();
+    let r = RecoveryCodeReissue::new(acting(7, 9), vec![n]).unwrap();
+    assert!(r.acting_session().session().expose() == session_id(7).expose());
+    assert!(r.principal() == &pid(7) && r.acting_session().principal() == &pid(7));
+    assert!(r.at_ms() == 9 && r.acting_session().at_ms() == 9);
 }
 
 // AUDB-49・LIFE-26・LIFE-28: 再発行で旧い未使用分も消費済み分も受理されず、新しい組は受理される。

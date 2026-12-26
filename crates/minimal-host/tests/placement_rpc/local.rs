@@ -135,6 +135,12 @@ fn counts(v: &Counts) -> String {
     format!("ok:{v:?}")
 }
 
+impl<S: SessionStore> session::SessionValueHashSource for Traced<S> {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        crate::support::value_hash(presented)
+    }
+}
+
 impl<S: SessionStore> SessionStore for Traced<S> {
     async fn insert_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
         let r = self.inner.insert_session(record).await;
@@ -159,10 +165,11 @@ impl<S: SessionStore> SessionStore for Traced<S> {
 
     async fn authenticate_session(
         &self,
-        _: &PresentedSession,
-        _: i64,
+        presented: &PresentedSession,
+        now_ms: i64,
     ) -> Result<Option<AuthenticatedSession>, StoreError> {
-        self.unsent("authenticate_session")
+        let r = self.inner.authenticate_session(presented, now_ms).await;
+        self.note("authenticate_session", r, found)
     }
 
     async fn touch_session(&self, _: &SessionId, _: i64) -> Result<(), StoreError> {
@@ -201,9 +208,10 @@ impl<S: SessionStore> SessionStore for Traced<S> {
 
     async fn assign_session_scope(
         &self,
-        _: Recorded<SessionScopeAssignment>,
+        assignment: Recorded<SessionScopeAssignment>,
     ) -> Result<(), StoreError> {
-        self.unsent("assign_session_scope")
+        let r = self.inner.assign_session_scope(assignment).await;
+        self.note("assign_session_scope", r, done)
     }
 
     async fn list_principal_sessions(

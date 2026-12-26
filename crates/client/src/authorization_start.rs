@@ -3,10 +3,10 @@
 //! `state`・`nonce`・PKCE の `code_verifier` は認可要求ごとにここで作り、呼び出し側から受ける口は置かない
 //! （`OCL-59` の (a) の開始側）。HTTP・乱数・SHA-256 は trait で受け、依存は足さない（`LIB-16`・`DPOL-4`）。
 //! 本番の `https` だけを扱う。名前は仮称で、満たしたとは言わない（`ACPT-7`）。
-// TODO(TASK-321): `state` の一度だけの使用と、開始した値の保存の口。
-// TODO(TASK-538): 開始した値の保存と、Cookie の `SameSite` の 2 構成の比較（CSRF-49）。
+// TODO(TASK-538): 開始した値の永続化の形と本番の保存、Cookie の `SameSite` の 2 構成の比較（CSRF-49）。
 
 mod callback;
+mod pending_store;
 mod provider_metadata;
 mod request_values;
 mod state_cookie;
@@ -19,10 +19,11 @@ use std::fmt;
 use fandhe_auth_secret::SecretString;
 
 pub(crate) use callback::IdTokenVerifyPort;
+use pending_store::{PendingAuthorizationStore, PutOutcome};
 pub(crate) use provider_metadata::VerifiedIssuer;
 
-use crate::thin_verifier::ExpectedIssuer;
 use crate::thin_verifier::id_token::VerificationClock;
+use crate::thin_verifier::{ExpectedIssuer, IatFutureTolerance};
 use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
 use request_values::{CodeVerifier, Nonce, RandomSource, RequestState, Sha256Port, code_challenge};
 use state_cookie::{BrowserBindingValue, StateCookieMaxAge, StateSetCookieValue};
@@ -47,6 +48,8 @@ pub(crate) struct AuthorizationSettings {
     scopes: Vec<String>,
     /// `state` の Cookie の有効時間。`Max-Age` と、開始した値の期限の両方に使う。
     state_cookie_max_age: StateCookieMaxAge,
+    /// 開始した台より遅れた時計で受けるコールバックの許容幅。
+    clock_tolerance: IatFutureTolerance,
 }
 
 impl AuthorizationSettings {
@@ -54,11 +57,13 @@ impl AuthorizationSettings {
     /// - `client_id`: 非空で制御文字なし
     /// - `redirect_uri`: [`is_https_url`] を満たし、fragment なし
     /// - `scopes`: `openid` を含み、重複なしの RFC 6749 の scope-token
+    /// - `clock_tolerance`: ID トークンの検証部に渡す許容幅と同じ値
     pub(crate) fn new(
         issuer: ExpectedIssuer,
         client_id: impl Into<String>,
         redirect_uri: impl Into<String>,
         scopes: Vec<String>,
+        clock_tolerance: IatFutureTolerance,
     ) -> Result<Self, SettingsRejected> {
         if !is_https_url(issuer.as_str()) || issuer.as_str().contains(['?', '#']) {
             return Err(SettingsRejected::Issuer);
@@ -89,6 +94,7 @@ impl AuthorizationSettings {
             redirect_uri,
             scopes,
             state_cookie_max_age: StateCookieMaxAge::default(),
+            clock_tolerance,
         })
     }
 
@@ -115,6 +121,8 @@ pub(crate) enum StartRejected {
     RandomUnavailable,
     /// 時刻が分からないか、期限を表せない。
     ClockUnavailable,
+    /// 開始した値を保存できない（鍵の重なりを含む）。
+    StateStoreUnavailable,
 }
 
 /// 認可要求の URL。`state`・`nonce` を含むので秘密値の型で持つ。
@@ -142,10 +150,25 @@ pub(crate) struct PendingAuthorization {
     client_id: String,
     redirect_uri: String,
     token_endpoint: String,
+    guard: CallbackGuard,
+}
+
+/// 開始した値を消費する前に確かめる値。`state`・`nonce`・`code_verifier` は持たない。
+#[derive(Clone)]
+pub(crate) struct CallbackGuard {
     /// 開始時の Cookie の値。コールバックで受けた値と比べる（`OCL-49`）。
     browser_binding: BrowserBindingValue,
+    /// 開始の時刻（UNIX 秒）。これより `clock_tolerance` を越えて前の時刻では受けない。
+    started_at: i64,
+    clock_tolerance: IatFutureTolerance,
     /// 期限（UNIX 秒）。この時刻ちょうどからは受けない。
     expires_at: i64,
+}
+
+impl fmt::Debug for CallbackGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CallbackGuard(<redacted>)")
+    }
 }
 
 impl fmt::Debug for PendingAuthorization {
@@ -154,11 +177,26 @@ impl fmt::Debug for PendingAuthorization {
     }
 }
 
+impl PendingAuthorization {
+    /// 期限（UNIX 秒）。この時刻ちょうどから無効。保存の実装が、期限の過ぎた行を消すために読む。
+    pub(crate) fn expires_at_unix_secs(&self) -> i64 {
+        self.guard.expires_at
+    }
+}
+
 /// 1 回の認可要求。
 #[derive(Debug)]
 pub(crate) struct StartedAuthorization {
     pub(crate) redirect: AuthorizationRedirect,
     pub(crate) pending: PendingAuthorization,
+    /// 利用側は `redirect` と同じ応答の `Set-Cookie` に付ける。
+    pub(crate) state_cookie: StateSetCookieValue,
+}
+
+/// 開始した値を保存できた認可要求。照合に使う値は持たない。
+#[derive(Debug)]
+pub(crate) struct BegunAuthorization {
+    pub(crate) redirect: AuthorizationRedirect,
     /// 利用側は `redirect` と同じ応答の `Set-Cookie` に付ける。
     pub(crate) state_cookie: StateSetCookieValue,
 }
@@ -184,18 +222,46 @@ impl AuthorizationStarter {
         Ok(Self { settings, metadata })
     }
 
+    /// 認可要求を 1 つ作り、照合に使う値を `store` に保存する。
+    /// 保存できたときだけ URL と Cookie を返す。
+    pub(crate) async fn begin<S: PendingAuthorizationStore>(
+        &self,
+        store: &S,
+        random: &dyn RandomSource,
+        sha256: &(dyn Sha256Port + Sync),
+        clock: &(dyn VerificationClock + Sync),
+    ) -> Result<BegunAuthorization, StartRejected> {
+        let StartedAuthorization {
+            redirect,
+            pending,
+            state_cookie,
+        } = self.start(random, sha256, clock)?;
+        let key = pending.state.store_key(sha256);
+        match store.put(key, pending).await {
+            Ok(PutOutcome::Stored) => Ok(BegunAuthorization {
+                redirect,
+                state_cookie,
+            }),
+            Ok(PutOutcome::AlreadyExists) | Err(_) => Err(StartRejected::StateStoreUnavailable),
+        }
+    }
+
     /// 認可要求を 1 つ作る。呼ぶたびに 4 つの値を新しく作り、`self` には残さない。
     /// `clock` はコールバックと同じ時刻の基準にする。時刻が分からなければ何も返さない。
-    pub(crate) fn start(
+    fn start(
         &self,
         random: &dyn RandomSource,
         sha256: &dyn Sha256Port,
         clock: &dyn VerificationClock,
     ) -> Result<StartedAuthorization, StartRejected> {
         // 期限が Cookie の寿命より後ろにずれないよう、時刻は値を作る前に読む。
-        let expires_at = clock
+        let started_at = clock
             .unix_seconds()
-            .and_then(|now| self.settings.state_cookie_max_age.expires_at(now))
+            .ok_or(StartRejected::ClockUnavailable)?;
+        let expires_at = self
+            .settings
+            .state_cookie_max_age
+            .expires_at(started_at)
             .ok_or(StartRejected::ClockUnavailable)?;
         let unavailable = |_| StartRejected::RandomUnavailable;
         let state = RequestState::generate(random).map_err(unavailable)?;
@@ -232,8 +298,12 @@ impl AuthorizationStarter {
                 client_id: self.settings.client_id.clone(),
                 redirect_uri: self.settings.redirect_uri.clone(),
                 token_endpoint: self.metadata.token_endpoint().to_owned(),
-                browser_binding,
-                expires_at,
+                guard: CallbackGuard {
+                    browser_binding,
+                    started_at,
+                    clock_tolerance: self.settings.clock_tolerance,
+                    expires_at,
+                },
             },
             state_cookie,
         })

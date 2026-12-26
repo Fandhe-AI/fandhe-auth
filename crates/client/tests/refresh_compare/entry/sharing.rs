@@ -41,19 +41,21 @@ pub(super) fn drive(mut fut: Req<'_>, on_wait: impl FnOnce()) -> Got {
 /// `width` 件が待ちに入るまで、先頭の送信を止める門。
 pub(super) struct Gate {
     pub(super) width: usize,
-    pub(super) state: Mutex<(usize, Option<Waker>)>,
+    pub(super) state: Mutex<(usize, Vec<Waker>)>,
 }
 
 impl Gate {
     pub(super) fn arrive(&self) {
-        let waker = {
+        let wakers = {
             let mut s = self.state.lock().expect("gate");
             s.0 += 1;
-            if s.0 == self.width { s.1.take() } else { None }
+            if s.0 == self.width {
+                std::mem::take(&mut s.1)
+            } else {
+                Vec::new()
+            }
         };
-        if let Some(w) = waker {
-            w.wake();
-        }
+        wakers.into_iter().for_each(Waker::wake);
     }
 
     async fn wait(&self) {
@@ -62,7 +64,7 @@ impl Gate {
             if s.0 >= self.width {
                 return Poll::Ready(());
             }
-            s.1 = Some(cx.waker().clone());
+            s.1.push(cx.waker().clone());
             Poll::Pending
         })
         .await
