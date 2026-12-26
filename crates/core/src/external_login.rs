@@ -809,6 +809,7 @@ mod reauth_check;
 mod saml_strength;
 mod session_acr;
 mod session_amr;
+mod session_auth_time;
 mod start;
 pub use reauth::ReauthRequirement;
 mod registration;
@@ -873,6 +874,8 @@ pub(crate) mod secrecy_scan;
 mod session_acr_tests;
 #[cfg(test)]
 mod session_amr_tests;
+#[cfg(test)]
+mod session_auth_time_tests;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]
