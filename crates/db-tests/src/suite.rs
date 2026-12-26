@@ -21,7 +21,8 @@
 //! - `webauthn_state`: 消費済みを含む同じ ID の再保存の拒否（AUDB-9・AUDB-30）。
 //! - `recovery_flow`: 別の本人のセッションと、復旧でないスコープのセッションでの完了の拒否。
 //! - `session`: `insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（HOST-11・HOST-12）。
-//! - 入口も表も無い契約: `TombstoneLedger`・`LedgerApplicationStore`。
+//! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
+//!   記録が付いた通常の操作の義務（TASK-617）。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は
 //! 置いたままのセッションで交換・回転が通ること（スコープを条件にする実装は通常のスコープ）を前提にする。
@@ -75,15 +76,16 @@ use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, Ref
 use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
     audit, auth_code, credential, device_request, enrollment, external, identity_link, invitation,
-    issuance, pending_authz, principal, recovery_code, recovery_flow, revocation, session,
-    signing_key, token, type_roundtrip, webauthn_state,
+    issuance, ledger_application, pending_authz, principal, recovery_code, recovery_flow,
+    revocation, session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
 use fandhe_auth_core::db_contract::{
     AuditCopyReconciler, AuditStore, AuthCodeStore, CredentialStore, DeviceRequestStore,
     EnrollmentStore, ExternalStore, IdentityLinkStore, InvitationStore, IssuanceStore,
-    PendingAuthzStore, PrincipalStore, RecoveryCodeStore, RecoveryFlowStore, RevocationStore,
-    SessionStore, SigningKeyStore, TokenStore, WebauthnStateStore,
+    LedgerApplicationStore, PendingAuthzStore, PrincipalStore, RecoveryCodeStore,
+    RecoveryFlowStore, RevocationStore, SessionStore, SigningKeyStore, TokenStore, TombstoneLedger,
+    WebauthnStateStore,
 };
 
 /// 表はあるがケースが 0 件で、入口が流さないもの（契約名、表の名前）。
@@ -316,6 +318,12 @@ contracts! {
         issuance::stop_race_cases,
     }
 
+    fn ledger_application / ledger_application_report where [
+        TombstoneLedger + LedgerApplicationStore
+    ] {
+        ledger_application::cases,
+    }
+
     fn pending_authz / pending_authz_report where [PendingAuthzStore] {
         pending_authz::cases,
     }
@@ -398,6 +406,10 @@ contracts! {
         token::session_renewal::session_renewal_token_cases,
         token::session_validity::session_validity_cases,
         token::session_revoked_tokens::session_revoked_token_cases,
+    }
+
+    fn tombstone_ledger / tombstone_ledger_report where [TombstoneLedger] {
+        tombstone_ledger::cases,
     }
 
     fn type_roundtrip / type_roundtrip_report where [TypeRoundTrip + Sync] {
