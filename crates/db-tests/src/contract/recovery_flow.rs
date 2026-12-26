@@ -198,8 +198,8 @@ pub const SUITE: [(&str, &str); 12] = [
     ("AUDB-54/race-complete-same-session", "AUDB-54"),
     ("AUDB-54/race-complete-two-sessions", "AUDB-54"),
     ("AUDB-54/race-start-same-code", "AUDB-54"),
-    ("AUDB-54/complete-other-principal-session", "LIFE-29"),
-    ("AUDB-54/complete-non-recovery-session", "LIFE-24"),
+    ("AUDB-54/complete-other-principal-session", "LIFE-24"),
+    ("AUDB-54/complete-non-recovery-session", "LIFE-29"),
 ];
 
 fn id16(case: u8, sub: u8, attempt: usize, kind: u8, n: u8) -> Vec<u8> {

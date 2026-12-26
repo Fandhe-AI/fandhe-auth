@@ -54,30 +54,48 @@ impl Store {
 }
 
 // 記録の表への挿入だけを拒む罠。表全体に効くので、ケースは逐次で流す。文は固定の文字列だけ。
+// 順序は巻き戻らないので、罠が働いた回数を数えられる。
+const FAIL_SEQUENCE: &str = "CREATE SEQUENCE IF NOT EXISTS fail_record_hits";
 const FAIL_FUNCTION: &str = "CREATE OR REPLACE FUNCTION fail_record() RETURNS trigger \
-    LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'blocked'; END $$";
+    LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('fail_record_hits'); \
+    RAISE EXCEPTION 'blocked'; END $$";
+const FAIL_HITS: &str =
+    "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM fail_record_hits";
 const FAIL_TRIGGER: &str = "CREATE TRIGGER fail_record BEFORE INSERT ON session_change_records \
     FOR EACH ROW EXECUTE FUNCTION fail_record()";
 const DROP_TRIGGER: &str = "DROP TRIGGER fail_record ON session_change_records";
 
 impl Store {
+    async fn failing_record_hits(&self) -> i64 {
+        sqlx::query_scalar(FAIL_HITS)
+            .fetch_one(&self.pool)
+            .await
+            .expect("read trap hits")
+    }
+
     /// 記録の保存が失敗する状態で `op` を流し、成否によらず罠を外す。
+    /// 罠を置けない・`op` が罠に届かないときは、何も確かめていないので試験を止める。
     async fn with_failing_record(
         &self,
         op: impl Future<Output = Result<(), StoreError>>,
     ) -> Result<(), StoreError> {
-        for sql in [FAIL_FUNCTION, FAIL_TRIGGER] {
+        for sql in [FAIL_SEQUENCE, FAIL_FUNCTION, FAIL_TRIGGER] {
             sqlx::query(sql)
                 .execute(&self.pool)
                 .await
-                .map_err(|_| StoreError::Unknown)?;
+                .expect("install trap");
         }
+        let before = self.failing_record_hits().await;
         let out = op.await;
         // 外せなければ後続が全部壊れるので、試験を止める。
         sqlx::query(DROP_TRIGGER)
             .execute(&self.pool)
             .await
             .expect("drop trigger");
+        assert!(
+            self.failing_record_hits().await > before,
+            "trap not reached"
+        );
         out
     }
 }

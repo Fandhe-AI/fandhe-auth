@@ -87,6 +87,10 @@ enum Mode {
     AcceptsDuplicateState,
     /// 重複は拒否するが、途中の行を残す。
     DuplicateLeavesRows,
+    /// 重複は拒否するが、新しい本人の側にだけ行を残す。
+    DuplicateLeavesNewRows,
+    /// 重複の拒否の後、同じ招待の受諾が通らない。
+    DuplicateBlocksRetry,
     /// 重複は拒否するが、招待を消費する。
     DuplicateConsumes,
     /// 重複の拒否の種類が違う。
@@ -112,6 +116,7 @@ struct State {
     attempts: Vec<Vec<u8>>,
     used_contacts: Vec<String>,
     states: Vec<Vec<u8>>,
+    blocked: Vec<usize>,
 }
 
 struct Fake {
@@ -252,6 +257,9 @@ impl Fake {
         cred: &[u8],
         state_id: &[u8],
     ) -> Result<(), StoreError> {
+        if s.blocked.contains(&i) {
+            return Err(StoreError::Unknown);
+        }
         let principal_dup = self.mode != Mode::AcceptsDuplicatePrincipal
             && s.principals.iter().any(|p| p == principal);
         let credential_dup = self.mode != Mode::AcceptsDuplicateCredential
@@ -268,6 +276,8 @@ impl Fake {
         }
         match self.mode {
             Mode::DuplicateLeavesRows => s.roles.push(principal.to_vec()),
+            Mode::DuplicateLeavesNewRows if !principal_dup => s.roles.push(principal.to_vec()),
+            Mode::DuplicateBlocksRetry => s.blocked.push(i),
             Mode::DuplicateConsumes => s.invitations[i].consumed = true,
             Mode::DuplicateWrongKind => {
                 return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
@@ -585,6 +595,14 @@ fn duplicate_defects_fail_only_the_duplicate_case() {
         (
             Mode::DuplicateLeavesRows,
             "Principal attempt 0: existing rows changed",
+        ),
+        (
+            Mode::DuplicateLeavesNewRows,
+            "Credential attempt 0: partial rows left",
+        ),
+        (
+            Mode::DuplicateBlocksRetry,
+            "Principal attempt 0: retry did not complete",
         ),
         (
             Mode::DuplicateConsumes,
