@@ -54,14 +54,6 @@ impl BrowserBindingValue {
     }
 }
 
-#[cfg(test)]
-impl BrowserBindingValue {
-    /// 開始の試験が、同じ module の外から値を照らすためだけの口。
-    pub(super) fn expose_for_test(&self) -> &str {
-        self.0.expose()
-    }
-}
-
 impl fmt::Debug for BrowserBindingValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("BrowserBindingValue(<redacted>)")

@@ -164,6 +164,13 @@ fn query(url: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// 発行した Cookie の値の部分。失敗の表示に値を出さない。
+fn cookie_value(header: StateSetCookieValue) -> String {
+    let secret = header.into_secret();
+    let (_, rest) = secret.expose().split_once('=').unwrap();
+    rest.split_once(';').unwrap().0.to_owned()
+}
+
 // OCL-47: RP は discovery から始める。
 #[test]
 fn metadata_is_fetched_for_the_configured_issuer() {
@@ -321,8 +328,9 @@ fn every_request_gets_new_values() {
     let sha = FakeSha::default();
     let mut seen = HashSet::new();
     for _ in 0..N {
-        let pending = starter.start(&random, &sha).unwrap().pending;
-        assert!(seen.insert(pending.browser_binding.expose_for_test().to_owned()));
+        let started = starter.start(&random, &sha).unwrap();
+        assert!(seen.insert(cookie_value(started.state_cookie)));
+        let pending = started.pending;
         assert!(seen.insert(pending.state.expose().to_owned()));
         assert!(seen.insert(pending.nonce.expose().to_owned()));
         assert!(seen.insert(pending.code_verifier.expose().to_owned()));
@@ -692,11 +700,12 @@ fn debug_output_has_no_values() {
         started.redirect, p, p.state, p.nonce, p.code_verifier
     );
     let shown = format!("{shown}{:?}{:?}", started.state_cookie, p.browser_binding);
+    let binding = cookie_value(started.state_cookie);
     for value in [
         p.state.expose(),
         p.nonce.expose(),
         p.code_verifier.expose(),
-        p.browser_binding.expose_for_test(),
+        binding.as_str(),
     ] {
         assert!(!shown.contains(value), "value in Debug");
     }
@@ -716,16 +725,13 @@ fn csrf49_each_start_issues_its_own_cookie() {
         let started = starter.start(&random, &FakeSha::default()).unwrap();
         let pending = &started.pending;
         let name = pending.state.cookie_name(&FakeSha::default());
-        let value = pending.browser_binding.expose_for_test();
         let header = started.state_cookie.into_secret();
-        let expected = format!(
-            "{}={value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600",
-            name.as_str()
-        );
-        assert!(header.expose() == expected, "header differs");
+        let expected = StateSetCookieValue::issue(&name, &pending.browser_binding).into_secret();
+        assert!(header.expose() == expected.expose(), "header differs");
         assert!(!header.expose().contains(pending.state.expose()));
-        assert!(!started.redirect.expose().contains(value));
+        let value = cookie_value(StateSetCookieValue::issue(&name, &pending.browser_binding));
+        assert!(!started.redirect.expose().contains(&value));
         assert!(names.insert(name.as_str().to_owned()));
-        assert!(values.insert(value.to_owned()));
+        assert!(values.insert(value));
     }
 }

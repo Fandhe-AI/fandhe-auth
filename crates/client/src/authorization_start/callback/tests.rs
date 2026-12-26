@@ -657,8 +657,17 @@ fn debug_output_shows_no_values() {
     let mut shown =
         format!("{callback:?}{callback:#?}{request:?}{request:#?}{tokens:?}{tokens:#?}");
     shown.push_str(&format!("{unverified:?}{unverified:#?}"));
-    let matched = complete(started.pending, callback, &exchange, &verifier).unwrap();
+    let (name, _) = split_cookie(started.state_cookie);
+    let outcome = ready(
+        started
+            .pending
+            .complete(callback, &FakeSha, &exchange, &verifier),
+    );
+    assert!(outcome.clear_state_cookie.is_some());
+    shown.push_str(&format!("{outcome:?}{outcome:#?}"));
+    let matched = outcome.result.unwrap();
     shown.push_str(&format!("{matched:?}{matched:#?}"));
+    assert!(!shown.contains(&name), "cookie name in Debug");
     for secret in &secrets {
         assert!(!shown.contains(secret.as_str()), "value in Debug");
     }
