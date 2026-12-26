@@ -5,13 +5,13 @@
 
 use super::{
     EXPIRES, FLOW_ATTEMPTS, Ids, InvitationContactSeed, InvitationReadBack, NONE, NOW, ONE,
-    RedemptionEffects, binding, effects_of, ids, invitation, redemption, rejected_with,
-    runtime_contact, runtime_secret,
+    RedemptionEffects, effects_of, ids, invitation, redemption, rejected_with, runtime_contact,
+    runtime_secret,
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, InvitationStore, PrincipalId, Recorded, RegistrationAttempt,
-    RegistrationReplay, Rejection, WebauthnStateId,
+    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PrincipalId, Recorded,
+    RegistrationAttempt, RegistrationBinding, RegistrationReplay, Rejection, WebauthnStateId,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -48,9 +48,10 @@ pub fn replay_cases<S: InvitationStore + InvitationContactSeed + InvitationReadB
     ]
 }
 
-/// 1 件の登録の 4 値と本人。結び付けは招待の値から [`binding`] で作る（[`redemption`] と同じ）。
+/// 1 件の登録の 4 値と本人。招待の値と結び付けの値は別々に実行時に作る。
 struct ReplayRegistration {
     secret: SecretString,
+    binding: SecretString,
     ids: Ids,
 }
 
@@ -58,8 +59,27 @@ impl ReplayRegistration {
     fn new(case: u8, sub: u8, attempt: usize) -> Option<Self> {
         Some(Self {
             secret: runtime_secret(case ^ sub, attempt),
+            binding: runtime_secret(case ^ sub, attempt),
             ids: ids(case, sub, attempt, 0)?,
         })
+    }
+
+    fn binding(&self) -> Option<RegistrationBinding> {
+        RegistrationBinding::new(self.binding.clone())
+    }
+
+    /// この登録の招待と結び付けを使う消費の入力（本人・credential・`state` は `ids` のもの）。
+    fn redemption(&self, ids: &Ids) -> Option<Recorded<InvitationRedemption>> {
+        Some(Recorded::new(
+            InvitationRedemption::new(
+                invitation(&self.secret)?,
+                ids.principal.clone(),
+                ids.credential.clone(),
+                ids.state.clone(),
+                self.binding()?,
+            ),
+            ChangeKind::PrincipalCreation,
+        ))
     }
 }
 
@@ -74,7 +94,7 @@ fn replay(
         state.ids.state.clone(),
         invitation(&invited.secret)?,
         credential.ids.credential.clone(),
-        binding(&bound.secret)?,
+        bound.binding()?,
     ))
 }
 
@@ -94,7 +114,7 @@ fn attempt_of(
             invitation(&r.secret)?,
             principal,
             credential,
-            binding(&r.secret)?,
+            r.binding()?,
             NOW,
         ),
         // 記録の種別は契約で未決。
@@ -127,7 +147,7 @@ async fn register<S: InvitationStore + InvitationContactSeed>(
 ) -> Result<(), String> {
     seed(store, r, case, attempt, expires_at_ms).await?;
     store
-        .redeem_invitation(redemption(&r.secret, &r.ids).ok_or("redemption")?, NOW)
+        .redeem_invitation(r.redemption(&r.ids).ok_or("redemption")?, NOW)
         .await
         .map_err(|_| format!("attempt {attempt}: setup: registration failed"))
 }
@@ -243,7 +263,7 @@ fn replay_and_expiry<S: InvitationStore + InvitationContactSeed + InvitationRead
 
             seed(store, &b, CASE_EXPIRY ^ 2, attempt, NOW).await?;
             let expired = store
-                .redeem_invitation(redemption(&b.secret, &b.ids).ok_or("redemption")?, NOW)
+                .redeem_invitation(b.redemption(&b.ids).ok_or("redemption")?, NOW)
                 .await;
             if !rejected_with(&expired, Rejection::Expired) {
                 return Err(format!("attempt {attempt}: boundary not expired"));
@@ -259,8 +279,8 @@ fn replay_and_expiry<S: InvitationStore + InvitationContactSeed + InvitationRead
 
 /// LIFE-11・LIFE-5: 単独の記録は `state` ごとに 1 度だけ書け、上書きせず、本人を作らない。
 ///
-/// 成功させる記録は、発行していない招待と登録していない credential を指す。単独の記録が招待と credential の
-/// 存在を要らないという前提で、契約の doc に定めは無い（Claude の読み。人の確認待ち）。
+/// 成功させる記録は、完了済みの登録の招待・結び付け・credential と新しい `state` で作る（招待と credential の
+/// 存在を確かめる実装も通る）。
 fn attempt_is_recorded_once<S: InvitationStore + InvitationContactSeed + InvitationReadBack>(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -271,20 +291,24 @@ fn attempt_is_recorded_once<S: InvitationStore + InvitationContactSeed + Invitat
             register(store, &a, CASE_ONCE, attempt, EXPIRES).await?;
             register(store, &b, CASE_ONCE ^ 1, attempt, EXPIRES).await?;
 
-            // 既存の本人 A への新しい `state` の記録。
-            let first = ReplayRegistration::new(CASE_ONCE, 2, attempt).ok_or("ids")?;
+            // 既存の本人 A の招待・credential への、新しい `state` の記録。
+            let fresh = ids(CASE_ONCE, 2, attempt, 0).ok_or("ids")?.state;
             let owner = &a.ids.principal;
-            let written = attempt_of(
-                &first,
-                first.ids.state.clone(),
-                owner.clone(),
-                first.ids.credential.clone(),
-            )
-            .ok_or("attempt")?;
+            let written = attempt_of(&a, fresh.clone(), owner.clone(), a.ids.credential.clone())
+                .ok_or("attempt")?;
             if store.record_registration_attempt(written).await.is_err() {
                 return Err(format!("attempt {attempt}: record not ok"));
             }
-            expect_match(store, own_replay(&first), Some(owner), attempt, "recorded").await?;
+            // 新しい `state` と、`r` の招待・credential・結び付けを組にした照合の入力。
+            let with_fresh = |r: &ReplayRegistration| {
+                Some(RegistrationReplay::new(
+                    fresh.clone(),
+                    invitation(&r.secret)?,
+                    r.ids.credential.clone(),
+                    r.binding()?,
+                ))
+            };
+            expect_match(store, with_fresh(&a), Some(owner), attempt, "recorded").await?;
             let recorded = RedemptionEffects {
                 records: 2,
                 attempts: 2,
@@ -294,13 +318,12 @@ fn attempt_is_recorded_once<S: InvitationStore + InvitationContactSeed + Invitat
                 return Err(format!("attempt {attempt}: rows after record"));
             }
 
-            // 同じ `state` を別の本人・招待・credential・結び付けで出す。
-            let second = ReplayRegistration::new(CASE_ONCE, 3, attempt).ok_or("ids")?;
+            // 同じ `state` を別の本人 B の招待・credential・結び付けで出す。
             let clash = attempt_of(
-                &second,
-                first.ids.state.clone(),
+                &b,
+                fresh.clone(),
                 b.ids.principal.clone(),
-                second.ids.credential.clone(),
+                b.ids.credential.clone(),
             )
             .ok_or("attempt")?;
             let got = store.record_registration_attempt(clash).await;
@@ -309,9 +332,8 @@ fn attempt_is_recorded_once<S: InvitationStore + InvitationContactSeed + Invitat
                     "attempt {attempt}: same state not already_registered"
                 ));
             }
-            expect_match(store, own_replay(&first), Some(owner), attempt, "kept").await?;
-            let later = replay(&first, &second, &second, &second);
-            expect_match(store, later, None, attempt, "overwrite").await?;
+            expect_match(store, with_fresh(&a), Some(owner), attempt, "kept").await?;
+            expect_match(store, with_fresh(&b), None, attempt, "overwrite").await?;
             if effects_of(store, owner).await? != recorded
                 || effects_of(store, &b.ids.principal).await? != ONE
             {

@@ -27,8 +27,6 @@
 
 - 期限を過ぎた再送でも本人を返すという読み（契約の操作は時刻を受け取らず、期限の条件が無い。Claude の読みで、記録の保存期間は未決。`task-247-register-finish.md`）。
 - 表とケースの名前（仮称）。
-- 単独の記録（`record_registration_attempt`）が招待と credential の存在を要らないという前提。`LIFE-11/attempt-is-recorded-once` は、発行していない招待と登録していない credential を指す記録の成功を求めるので、存在を確かめる実装は不合格になる。契約の doc に定めは無い（Claude の読み）。
-- `scripts/secret-expose-list.txt` の 1 行の置き換え（`contract/invitation.rs` の `redemption` の行を `binding` の行に。試験の値から結び付けの値を作る呼び出しを 1 つの関数にまとめた。一覧の変更は人の承認が要る。`SECR-16`）。
 - 本人が無いときの拒否の分類と、単独の記録の種別（どちらも契約で未決。ケースは `AlreadyConsumed` と `ChangeKind::Issuance` を使う）。
 
 ## 検証の記録
@@ -47,3 +45,17 @@
 | `make api-diff` | 未検証（`cargo-public-api` が無い） |
 | セキュリティの確認 | 実装した agent が OWASP Top 10 の観点で差分を確かめた（値のリテラル・不合格の理由への値と ID の出力・SQL への値の埋め込みは無し）。`security-auditor` の監査と人のレビューはしていない |
 | `1f17a0b5` に積み直した後の `make check`・`make lint`、`db-tests` と `minimal-host` の `cargo test` | 終了コード 0（試験は合格 1159・不合格 0・`#[ignore]` 5） |
+
+### レビューの指摘の後（PR #8078）
+
+上の表はレビューの前の記録で、次の変更の前の結果である。
+
+- `LIFE-11/attempt-is-recorded-once` の成功させる記録を、完了済みの登録の招待・結び付け・credential と新しい `state` に替えた。模擬の `IgnoresState` は、このケースでも不合格になる。
+- `scripts/secret-expose-list.txt` の変更を取り下げた（base と同じ）。結び付けの値は `replay.rs` で別に作り、`contract/invitation.rs` の `redemption` は元の形に戻した。一覧の変更の承認は取得していない。
+- base を取り込み、ケースの ID の印が重ならないように `replay.rs` の 1 つを替えた。
+
+| コマンド | 結果 |
+| --- | --- |
+| `make lint`・`make check`・`make secret-scan` | 終了コード 0 |
+| `cargo test --locked -p fandhe-auth-db-tests -p fandhe-auth-minimal-host` | 終了コード 0。合格 1172・不合格 0・`#[ignore]` 5 |
+| `cargo test --locked -p fandhe-auth-adapter-pg --test invitation_contract_pg -- --ignored`（Docker） | 終了コード 0。5 件合格 |

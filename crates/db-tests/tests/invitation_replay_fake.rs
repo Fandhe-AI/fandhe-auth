@@ -323,7 +323,7 @@ fn correct_store_passes_all_cases() {
 
 #[test]
 fn ignoring_one_of_the_four_values_is_detected() {
-    assert_eq!(failed_at(Mode::IgnoresState), vec![1]);
+    assert_eq!(failed_at(Mode::IgnoresState), vec![1, 3]);
     assert_eq!(failed_at(Mode::IgnoresInvitation), vec![1]);
     assert_eq!(failed_at(Mode::IgnoresCredential), vec![1]);
     assert_eq!(failed_at(Mode::IgnoresBinding), vec![1, 2]);
