@@ -4,6 +4,7 @@
 //! 役割: core の試験の子（`finish_bridge_tests.rs`）を起こし、転送される契約の操作を参照実装で実行して、行の数を数える。
 //! 照会と応答の検証は子の模擬。参照実装での合格は組込み先の合格にも行の確定にも数えない（ACPT-7）。
 //! 値は stdin・stdout のパイプだけで渡し、argv・環境変数・失敗の文言に置かない（`SECR-6`・`SECR-23`）。
+//! 行と欄は `SecretString` で持つ。入出力の内部のバッファと、契約の型が返す `Vec` は消去の対象外（`SECR-22`）。
 //! 壊し方（陰性対照）は親の中の非公開の切り替えで、本番の経路に無い（DPOL-30〜32）。
 #![cfg(unix)]
 
@@ -164,10 +165,11 @@ impl Db {
     }
 
     /// 子の要求 1 件を実行し、応答の行を返す。読めない要求は `None`。
-    async fn execute(&self, op: &str, f: &[Vec<u8>]) -> Option<String> {
-        let number = |b: &[u8]| std::str::from_utf8(b).ok()?.parse::<i64>().ok();
-        let secret = |b: &[u8]| String::from_utf8(b.to_vec()).ok().map(SecretString::new);
-        let invitation = |b: &[u8]| PresentedInvitation::new(secret(b)?);
+    async fn execute(&self, op: &str, f: &[SecretString]) -> Option<SecretString> {
+        let bytes = |v: &SecretString| unhex(v.expose());
+        let number = |v: &SecretString| std::str::from_utf8(&bytes(v)?).ok()?.parse::<i64>().ok();
+        let secret = |v: &SecretString| String::from_utf8(bytes(v)?).ok().map(SecretString::new);
+        let invitation = |v: &SecretString| PresentedInvitation::new(secret(v)?);
         let reply = match (op, f) {
             ("seed", [value]) => {
                 // SECR-23: 連絡先は実行時の値と予約済みの無効なドメインで作る（IDLK-26）。
@@ -185,21 +187,20 @@ impl Db {
             }
             ("issue", [id, expires, payload]) => {
                 let state = WebauthnState::new(
-                    WebauthnStateId::new(id.clone())?,
+                    WebauthnStateId::new(bytes(id)?)?,
                     number(expires)?,
-                    WebauthnStatePayload::new(payload.clone())?,
+                    WebauthnStatePayload::new(bytes(payload)?)?,
                 );
                 done(self.states.issue_webauthn_state(&state).await)
             }
             ("consume", [id, now]) => {
-                let id = WebauthnStateId::new(id.clone())?;
+                let id = WebauthnStateId::new(bytes(id)?)?;
                 match self.states.consume_webauthn_state(&id, number(now)?).await {
-                    Ok(None) => "ok".to_owned(),
-                    Ok(Some(s)) => format!(
-                        "ok {} {}",
+                    Ok(None) => SecretString::new("ok"),
+                    Ok(Some(s)) => ok_with(&[
                         hex(s.expires_at_ms().to_string().as_bytes()),
-                        hex(&s.payload().expose())
-                    ),
+                        hex(&s.payload().expose()),
+                    ]),
                     Err(e) => failure(e),
                 }
             }
@@ -211,17 +212,17 @@ impl Db {
                     .fetch_optional(&self.pool)
                     .await
                     .ok()?;
-                    return Some(first.map_or("ok".to_owned(), |p| format!("ok {}", hex(&p))));
+                    return Some(ok_with(first.map(|p| hex(&p)).as_slice()));
                 }
                 let replay = RegistrationReplay::new(
-                    WebauthnStateId::new(state.clone())?,
+                    WebauthnStateId::new(bytes(state)?)?,
                     invitation(value)?,
-                    CredentialId::new(credential.clone())?,
+                    CredentialId::new(bytes(credential)?)?,
                     RegistrationBinding::new(secret(binding)?)?,
                 );
                 match self.invitations.match_registration_attempt(&replay).await {
-                    Ok(None) => "ok".to_owned(),
-                    Ok(Some(p)) => format!("ok {}", hex(p.as_bytes())),
+                    Ok(None) => SecretString::new("ok"),
+                    Ok(Some(p)) => ok_with(&[hex(p.as_bytes())]),
                     Err(e) => failure(e),
                 }
             }
@@ -236,14 +237,14 @@ impl Db {
                             "gate timed out: arrived={}",
                             self.arrived.load(Ordering::SeqCst)
                         );
-                        return Some("unknown".to_owned());
+                        return Some(SecretString::new("unknown"));
                     }
                 }
                 let redemption = InvitationRedemption::new(
                     invitation(value)?,
-                    PrincipalId::new(principal.clone())?,
-                    CredentialId::new(credential.clone())?,
-                    WebauthnStateId::new(state.clone())?,
+                    PrincipalId::new(bytes(principal)?)?,
+                    CredentialId::new(bytes(credential)?)?,
+                    WebauthnStateId::new(bytes(state)?)?,
                     RegistrationBinding::new(secret(binding)?)?,
                 );
                 let redemption = Recorded::new(redemption, ChangeKind::PrincipalCreation);
@@ -265,33 +266,53 @@ impl Db {
     }
 }
 
-fn done(result: Result<(), StoreError>) -> String {
-    result.map_or_else(failure, |()| "ok".to_owned())
+/// `ok` と欄を 1 行にする。`join` は長さを先に数えるので伸長の写しを残さない。
+fn ok_with(fields: &[SecretString]) -> SecretString {
+    let mut parts = vec!["ok"];
+    parts.extend(fields.iter().map(SecretString::expose));
+    SecretString::new(parts.join(" "))
 }
 
-fn failure(error: StoreError) -> String {
-    match error {
+fn done(result: Result<(), StoreError>) -> SecretString {
+    result.map_or_else(failure, |()| SecretString::new("ok"))
+}
+
+fn failure(error: StoreError) -> SecretString {
+    SecretString::new(match error {
         StoreError::Rejected(Rejection::AlreadyConsumed) => "rej consumed",
         StoreError::Rejected(Rejection::Expired) => "rej expired",
         StoreError::Rejected(Rejection::AlreadyRegistered) => "rej registered",
         StoreError::Retryable => "retryable",
         _ => "unknown",
+    })
+}
+
+/// 欄の形（空でない偶数桁の 16 進）。
+fn is_hex(text: &str) -> bool {
+    !text.is_empty() && text.len().is_multiple_of(2) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// 欄の符号化。容量を先に取り、伸長で写しを残さない（SECR-10）。
+fn hex(bytes: &[u8]) -> SecretString {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        text.push(char::from(DIGITS[usize::from(b >> 4)]));
+        text.push(char::from(DIGITS[usize::from(b & 0x0f)]));
     }
-    .to_owned()
+    SecretString::new(text)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
+/// 使う直前の復号。戻りは写さず、そのまま型へ移す。
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.is_empty() || !text.len().is_multiple_of(2) || !text.is_ascii() {
+    if !is_hex(text) {
         return None;
     }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
-        .collect()
+    let mut bytes = Vec::with_capacity(text.len() / 2);
+    for i in (0..text.len()).step_by(2) {
+        bytes.push(u8::from_str_radix(&text[i..i + 2], 16).ok()?);
+    }
+    Some(bytes)
 }
 
 /// 子のプロセス。drop で必ず止める。
@@ -310,9 +331,14 @@ impl Drop for ChildProcess {
     }
 }
 
-fn write_line(stdin: &Mutex<ChildStdin>, line: &SecretString) {
+/// 行を組み立てず、部分ごとに書く。
+fn write_line(stdin: &Mutex<ChildStdin>, head: &str, rest: &SecretString) {
     let mut stdin = stdin.lock().unwrap();
-    let _ = writeln!(stdin, "{}", line.expose()).and_then(|()| stdin.flush());
+    let _ = stdin
+        .write_all(head.as_bytes())
+        .and_then(|()| stdin.write_all(rest.expose().as_bytes()))
+        .and_then(|()| stdin.write_all(b"\n"))
+        .and_then(|()| stdin.flush());
 }
 
 impl ChildProcess {
@@ -334,6 +360,8 @@ impl ChildProcess {
         let reader = std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
+                let line = SecretString::new(line);
+                let line = line.expose();
                 if let Some(at) = line.find(MARK) {
                     if tx
                         .send(SecretString::new(&line[at + MARK.len()..]))
@@ -365,7 +393,7 @@ impl ChildProcess {
     /// 指示を 1 つ送り、子の要求を `db` で実行しながら結果の行を待つ。
     async fn run(&mut self, db: &Arc<Db>, command: &str) -> Vec<String> {
         let stdin = Arc::clone(self.stdin.as_ref().expect("child stdin"));
-        write_line(&stdin, &SecretString::new(format!("cmd {command}")));
+        write_line(&stdin, "cmd ", &SecretString::new(command));
         loop {
             let line = tokio::time::timeout(COMMAND_WAIT, self.lines.recv())
                 .await
@@ -380,20 +408,26 @@ impl ChildProcess {
             if op == "result" {
                 return words.map(str::to_owned).collect();
             }
-            let fields: Vec<Vec<u8>> = words.map(|w| unhex(w).expect("hex field")).collect();
+            let fields: Vec<SecretString> = words
+                .map(|w| {
+                    // 失敗の文言に欄の中身を出さない（SECR-23）。
+                    assert!(is_hex(w), "hex field");
+                    SecretString::new(w)
+                })
+                .collect();
             let (db, stdin, op) = (Arc::clone(db), Arc::clone(&stdin), op.to_owned());
             tokio::spawn(async move {
                 // 読めない要求には子の知らない応答を返し、子を失敗させる。
                 let reply = db.execute(&op, &fields).await;
-                let reply = reply.unwrap_or_else(|| "unreadable".to_owned());
-                write_line(&stdin, &SecretString::new(format!("{id} {reply}")));
+                let reply = reply.unwrap_or_else(|| SecretString::new("unreadable"));
+                write_line(&stdin, &format!("{id} "), &reply);
             });
         }
     }
 
     async fn finish(mut self) {
         let stdin = self.stdin.take().expect("child stdin");
-        write_line(&stdin, &SecretString::new("cmd quit"));
+        write_line(&stdin, "cmd ", &SecretString::new("quit"));
         drop(stdin);
         let until = Instant::now() + COMMAND_WAIT;
         let status = loop {

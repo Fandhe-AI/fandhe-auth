@@ -3,7 +3,8 @@
 //! 役割: 本物の `verify_registration_finish`・`complete_registration` を呼び、契約の操作を stdin / stdout の行で親へ転送する。
 //! 親は `crates/adapter-pg/tests/registration_finish_pg.rs`（PostgreSQL の参照実装）。照会と応答の検証は〔モック〕。
 //! 入口を crate の外へ出さず、core から adapter-pg への依存も足さないためにプロセスで分ける（`LIB-2`・`LIB-4`。Claude の案で人の確認待ち）。
-//! 行は秘密値を含むので `SecretString` で持ち、パイプだけで渡す（`SECR-6`・`SECR-23`）。
+//! 行と欄は秘密値を含むので `SecretString` で持ち、パイプだけで渡す（`SECR-6`・`SECR-23`）。
+//! 標準入出力の内部のバッファと、契約の型が返す `Vec` は消去の対象外（`SECR-22` は最善努力）。
 
 use std::collections::HashMap;
 use std::future::{Future, ready};
@@ -39,25 +40,44 @@ const NOW: i64 = 1_000;
 /// 1 つの招待への同時の完了の数。
 const PARALLEL: usize = 16;
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// 欄の形（空でない偶数桁の 16 進）。
+fn is_hex(text: &str) -> bool {
+    !text.is_empty() && text.len().is_multiple_of(2) && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// 欄の符号化。容量を先に取り、伸長で写しを残さない（SECR-10）。
+fn hex(bytes: &[u8]) -> SecretString {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        text.push(char::from(DIGITS[usize::from(b >> 4)]));
+        text.push(char::from(DIGITS[usize::from(b & 0x0f)]));
+    }
+    SecretString::new(text)
+}
+
+/// 使う直前の復号。戻りは写さず、そのまま型へ移す。
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if text.is_empty() || !text.len().is_multiple_of(2) || !text.is_ascii() {
+    if !is_hex(text) {
         return None;
     }
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
-        .collect()
+    let mut bytes = Vec::with_capacity(text.len() / 2);
+    for i in (0..text.len()).step_by(2) {
+        bytes.push(u8::from_str_radix(&text[i..i + 2], 16).ok()?);
+    }
+    Some(bytes)
 }
 
 /// 親の応答。知らない形は `None`（別の値に丸めない）。
-fn parse_reply(line: &str) -> Option<Result<Vec<Vec<u8>>, StoreError>> {
+fn parse_reply(line: &str) -> Option<Result<Vec<SecretString>, StoreError>> {
     let mut words = line.split(' ');
     let reply = match words.next()? {
-        "ok" => return words.map(unhex).collect::<Option<Vec<_>>>().map(Ok),
+        "ok" => {
+            return words
+                .map(|w| is_hex(w).then(|| SecretString::new(w)))
+                .collect::<Option<Vec<_>>>()
+                .map(Ok);
+        }
         "rej" => StoreError::Rejected(match words.next()? {
             "consumed" => Rejection::AlreadyConsumed,
             "expired" => Rejection::Expired,
@@ -90,6 +110,8 @@ impl Bridge {
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 let Ok(line) = line else { break };
+                let line = SecretString::new(line);
+                let line = line.expose();
                 if let Some(command) = line.strip_prefix("cmd ") {
                     if commands.send(command.to_owned()).is_err() {
                         break;
@@ -112,17 +134,16 @@ impl Bridge {
         (bridge, command_rx)
     }
 
-    fn send(&self, id: u64, op: &str, fields: &[String]) {
-        let mut line = format!("\n{MARK}{id} {op}");
-        for field in fields {
-            line.push(' ');
-            line.push_str(field);
-        }
-        line.push('\n');
-        let line = SecretString::new(line);
+    fn send(&self, id: u64, op: &str, fields: &[SecretString]) {
+        // 行を組み立てず欄ごとに書く。ロックの間は他の出力が割り込まない。
         let mut out = std::io::stdout().lock();
-        let written = out
-            .write_all(line.expose().as_bytes())
+        let written = write!(out, "\n{MARK}{id} {op}")
+            .and_then(|()| {
+                fields
+                    .iter()
+                    .try_for_each(|field| write!(out, " {}", field.expose()))
+            })
+            .and_then(|()| writeln!(out))
             .and_then(|()| out.flush());
         if written.is_err() {
             self.fail();
@@ -134,7 +155,7 @@ impl Bridge {
         StoreError::Unknown
     }
 
-    fn call(&self, op: &str, fields: &[String]) -> Result<Vec<Vec<u8>>, StoreError> {
+    fn call(&self, op: &str, fields: &[SecretString]) -> Result<Vec<SecretString>, StoreError> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = channel();
         self.pending.lock().unwrap().insert(id, tx);
@@ -145,7 +166,7 @@ impl Bridge {
         parse_reply(reply.expose()).unwrap_or_else(|| Err(self.fail()))
     }
 
-    fn done(&self, call: Result<Vec<Vec<u8>>, StoreError>) -> Result<(), StoreError> {
+    fn done(&self, call: Result<Vec<SecretString>, StoreError>) -> Result<(), StoreError> {
         match call {
             Ok(fields) if fields.is_empty() => Ok(()),
             Ok(_) => Err(self.fail()),
@@ -163,12 +184,12 @@ impl Bridge {
         match reply.as_slice() {
             [] => Ok(None),
             [expires, payload] => {
-                let expires = std::str::from_utf8(expires)
-                    .ok()
-                    .and_then(|s| s.parse().ok())
+                let expires = unhex(expires.expose())
+                    .and_then(|b| std::str::from_utf8(&b).ok()?.parse().ok())
                     .ok_or_else(|| self.fail())?;
-                let payload =
-                    WebauthnStatePayload::new(payload.clone()).ok_or_else(|| self.fail())?;
+                let payload = unhex(payload.expose())
+                    .and_then(WebauthnStatePayload::new)
+                    .ok_or_else(|| self.fail())?;
                 Ok(Some(WebauthnState::new(id.clone(), expires, payload)))
             }
             _ => Err(self.fail()),
@@ -185,7 +206,8 @@ impl Bridge {
         let reply = self.call("match", &fields)?;
         match reply.as_slice() {
             [] => Ok(None),
-            [principal] => PrincipalId::new(principal.clone())
+            [principal] => unhex(principal.expose())
+                .and_then(PrincipalId::new)
                 .map(Some)
                 .ok_or_else(|| self.fail()),
             _ => Err(self.fail()),
@@ -375,7 +397,7 @@ impl Opener<'_> {
 
     /// 同じ招待への別々の開始を [`PARALLEL`] 個開き、一斉に完了する。
     /// 返す欄は成功・招待の使用済み・その他の件数と、成功ごとの本人と credential。
-    fn race(&mut self) -> Vec<String> {
+    fn race(&mut self) -> Vec<SecretString> {
         let first = OpenedStart::new();
         self.seed(&first);
         let others: Vec<OpenedStart> = (1..PARALLEL)
@@ -419,14 +441,18 @@ impl Opener<'_> {
             }
         }
         let success = winners.len() / 2;
-        let mut fields = vec![
-            success.to_string(),
-            consumed.to_string(),
-            (PARALLEL - success - consumed).to_string(),
-        ];
+        let mut fields = counts(&[success, consumed, PARALLEL - success - consumed]);
         fields.extend(winners);
         fields
     }
+}
+
+/// 件数の欄。
+fn counts(values: &[usize]) -> Vec<SecretString> {
+    values
+        .iter()
+        .map(|n| SecretString::new(n.to_string()))
+        .collect()
 }
 
 /// 親の指示で場面を流す子。親なしで起こすと指示の待ちが切れて失敗する。
@@ -458,7 +484,7 @@ fn registration_finish_bridge_child() {
                         completed.push(attempt);
                     }
                 }
-                vec![completed.len().to_string()]
+                counts(&[completed.len()])
             }
             // 同じ要求を送り直す。欄は最初と同じ本人・別の本人・それ以外の件数。
             ("replay", times) => {
@@ -477,7 +503,7 @@ fn registration_finish_bridge_child() {
                         }
                     }
                 }
-                vec![same.to_string(), different.to_string(), other.to_string()]
+                counts(&[same, different, other])
             }
             ("quit", "") => break,
             _ => panic!("unknown command"),
@@ -490,10 +516,20 @@ fn registration_finish_bridge_child() {
 // AUDB-28: 親の知らない応答を成功や「記録なし」に丸めない。
 #[test]
 fn unknown_replies_are_not_read_as_success() {
-    assert_eq!(parse_reply("ok"), Some(Ok(vec![])));
-    assert_eq!(parse_reply("ok 6162"), Some(Ok(vec![b"ab".to_vec()])));
-    assert_eq!(parse_reply("unknown"), Some(Err(StoreError::Unknown)));
+    let parsed = |line| {
+        parse_reply(line).map(|reply| {
+            reply.map(|fields| {
+                fields
+                    .iter()
+                    .map(|f| f.expose().to_owned())
+                    .collect::<Vec<_>>()
+            })
+        })
+    };
+    assert_eq!(parsed("ok"), Some(Ok(vec![])));
+    assert_eq!(parsed("ok 6162"), Some(Ok(vec!["6162".to_owned()])));
+    assert_eq!(parsed("unknown"), Some(Err(StoreError::Unknown)));
     for bad in ["", "OK", "ok 6", "ok zz", "rej", "rej other", "unknown x"] {
-        assert_eq!(parse_reply(bad), None, "{bad}");
+        assert_eq!(parsed(bad), None, "{bad}");
     }
 }
