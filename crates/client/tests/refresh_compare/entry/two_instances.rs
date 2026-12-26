@@ -362,7 +362,8 @@ fn elsewhere_after_a_revocation_yields_no_access_token() {
     let first = block_on(Box::pin(async { view(a.run(KEY, 0).await) }));
     assert_eq!(store.reread().map(Got::Access), Some(first));
     revoke_record(&fx.store.lock);
-    let second = block_on(Box::pin(async { view(b.run(KEY, 0).await) }));
+    // 最初の更新の後の世代を渡し、`Elsewhere` の原因を失効だけにする。
+    let second = block_on(Box::pin(async { view(b.run(KEY, 1).await) }));
     assert_eq!(second, Got::Elsewhere);
     assert_eq!(store.reread(), None);
     assert_eq!(provider.arrivals(), 1);
