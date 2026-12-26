@@ -9,7 +9,8 @@ use std::future::Future;
 use std::num::NonZeroU32;
 
 use super::{
-    CredentialId, PrincipalId, Recorded, SessionHandle, SessionId, SessionRevocation, StoreError,
+    CredentialId, LedgerEntryKind, LedgerRecord, LedgerTarget, PrincipalId, Recorded,
+    SessionHandle, SessionId, SessionRevocation, StoreError,
 };
 use crate::auth_config::AuthConfig;
 
@@ -189,6 +190,7 @@ pub struct CredentialRevocation {
     credential_id: CredentialId,
     keep_session: Option<super::SessionId>,
     at_ms: i64,
+    ledger_record: Option<LedgerRecord>,
 }
 
 impl CredentialRevocation {
@@ -204,7 +206,27 @@ impl CredentialRevocation {
             credential_id,
             keep_session,
             at_ms,
+            ledger_record: None,
         }
+    }
+
+    /// 台帳に先に書いた記録（仮称）を添える。適用済みの番号は実装が進める。
+    ///
+    /// 種類が passkey の削除でない・対象が [`Self::credential_id`] でない・
+    /// [`LedgerEntryKind::accepts_actor`] を満たさない記録は `None`。
+    pub fn with_ledger_entry(mut self, record: LedgerRecord) -> Option<Self> {
+        let matches = record.kind() == LedgerEntryKind::CredentialRemoval
+            && matches!(record.target(), LedgerTarget::Credential(id) if *id == self.credential_id)
+            && record.kind().accepts_actor(record.actor());
+        matches.then(|| {
+            self.ledger_record = Some(record);
+            self
+        })
+    }
+
+    /// 添えた台帳の記録。
+    pub fn ledger_entry(&self) -> Option<&LedgerRecord> {
+        self.ledger_record.as_ref()
     }
 
     /// 認証手段を持つ本人。
@@ -563,6 +585,17 @@ pub trait RevocationStore: Send + Sync {
     ///   作成時刻と絶対期限、失効済みの `keep_session` を残さないことを見る。
     /// - 登録状態の保存（`IDLK-21`・`IDLK-25`）: credential を取り除いても登録状態は変えない（登録済みのまま。件数から導かない）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
+    ///
+    /// [`CredentialRevocation::ledger_entry`] があるときの実装の義務（上の失効済みの拒否より優先する）:
+    /// - 状態の更新・番号の記録・適用済みの番号の前進を 1 つのトランザクションにし、失敗したら全部戻す。
+    /// - 番号は続けて済んでいる所までしか進めず、番号の行は最後にロックする（`D-2026-12-12-17`）。
+    /// - 本人の認証手段が失効済みでも、残るセッションと系列を失効させ、番号を済みにして `Ok`（通知は二重にしない）。
+    ///   未知・他人の認証手段は拒否し、番号も変えない。
+    /// - 番号を記録できない実装は、何も変えずに [`StoreError::Unknown`] を返す（記録を黙って無視しない）。
+    /// - 遅れて届いた削除も残りのセッションを失効させる。間に復旧の完了と新しいログインが挟まると、
+    ///   その新しいセッションも失効しうる。
+    ///
+    /// 記録を付けない呼び出しは台帳先行（`AUDB-68`・`ORST-12`）を満たさないので、本番の削除に使わない。
     fn revoke_credential_with_notice(
         &self,
         revocation: Recorded<CredentialRevocation>,
