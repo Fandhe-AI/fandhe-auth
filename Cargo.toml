@@ -41,6 +41,8 @@
 # TASK-587 (2/4)・#714: crates/adapter-pg は credential 登録の PostgreSQL 参照実装で、試験専用（publish = false）。
 # 段階 1 のリリースのメンバーではない（LIB-14・DPOL-37・DPOL-38）。置き場の根拠は #714 のコメントの記録で、承認は確かめていない。
 # 本番の crate からは依存されない。名前・置き場は仮称で、人が確定する（許可表の行は人の確認待ち）。
+# TASK-718 (2/10)・#5232: crates/third-party-host は第三者の組込み先に見立てて契約テストを流す試験専用の crate（publish = false）。
+# 段階 1 のリリースのメンバーではない（LIB-14）。どの crate からも依存されない。名前は仮称で、人が確定する（D-2026-12-24-9 の (3)(a)）。
 [workspace]
 resolver = "3" # 暫定。人が確定する。
 members = [
@@ -58,11 +60,12 @@ members = [
   "crates/trial-deps",
   "crates/minimal-host",
   "crates/adapter-pg",
+  "crates/third-party-host",
 ]
 exclude = ["crates/trial-deps/fuzz"]
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 # MSRV は 1.100、edition は 2024（利用者の決定 D-2026-11-20-12）。MSRV の値は CI も読む
 # （scripts/msrv.sh。.github/workflows/ci.yml の build-test・lint・it-db-ci・api-diff が scripts/install-msrv.sh 経由で入れる）ので、変えるときはここだけを直す。
 edition = "2024"

@@ -32,7 +32,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${DIR}/lib.sh"
 
 PROD_DIRS=(core secret db-tests client plugin-oidc backend)
-TEST_ONLY_DIRS=(rp-stub console-stub it-harness e2e-harness load-harness trial-deps adapter-pg minimal-host)
+TEST_ONLY_DIRS=(rp-stub console-stub it-harness e2e-harness load-harness trial-deps adapter-pg third-party-host minimal-host)
 
 WORK=""
 cleanup() { [ -n "${WORK}" ] && rm -rf "${WORK}" 2>/dev/null || true; }

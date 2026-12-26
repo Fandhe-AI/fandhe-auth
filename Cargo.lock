@@ -276,7 +276,7 @@ dependencies = [
 
 [[package]]
 name = "fandhe-auth-adapter-pg"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "fandhe-auth-adapter-pg",
  "fandhe-auth-core",
@@ -290,25 +290,25 @@ dependencies = [
 
 [[package]]
 name = "fandhe-auth-backend"
-version = "0.0.2"
+version = "0.0.3"
 
 [[package]]
 name = "fandhe-auth-client"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "fandhe-auth-secret",
 ]
 
 [[package]]
 name = "fandhe-auth-console-stub"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "fandhe-auth-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "aws-lc-rs",
  "fandhe-auth-secret",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "fandhe-auth-db-tests"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "fandhe-auth-core",
  "fandhe-auth-secret",
@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "fandhe-auth-e2e-harness"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "fandhe-auth-core",
  "fandhe-auth-secret",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "fandhe-auth-it-harness"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64 0.22.1",
  "fandhe-auth-console-stub",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "fandhe-auth-load-harness"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "fandhe-auth-it-harness",
  "fandhe-auth-rp-stub",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "fandhe-auth-minimal-host"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "fandhe-auth-core",
  "fandhe-auth-db-tests",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "fandhe-auth-plugin-oidc"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "fandhe-auth-core",
  "fandhe-auth-secret",
@@ -387,7 +387,7 @@ dependencies = [
 
 [[package]]
 name = "fandhe-auth-rp-stub"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "base64 0.22.1",
  "fandhe-auth-secret",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "fandhe-auth-secret"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "fandhe-auth-secret",
  "serde",
@@ -405,8 +405,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fandhe-auth-third-party-host"
+version = "0.0.3"
+dependencies = [
+ "fandhe-auth-core",
+ "fandhe-auth-db-tests",
+]
+
+[[package]]
 name = "fandhe-auth-trial-deps"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "aws-lc-rs",
  "fandhe-auth-secret",

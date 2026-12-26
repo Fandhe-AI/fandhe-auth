@@ -4,7 +4,7 @@
 //! 領域ごとの壊した実装は各領域の TASK が足し、全数の検知は TASK-627 で確かめる。
 //! 不合格の理由にはケースの id と固定の文言だけを入れる（SECR-23〜27）。
 
-use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
+use fandhe_auth_db_tests::runner::{Case, TableRun, run_cases};
 
 /// 壊し方の形（AUDB-2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,30 +118,30 @@ pub enum Detection {
     Mismatched,
 }
 
-fn failed_ids(report: &Report) -> Vec<&'static str> {
+fn failed_ids(report: &TableRun) -> Vec<&'static str> {
     report
-        .outcomes
+        .outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect()
 }
 
 /// 対照と変異の報告から検知を判定する。
-pub fn assess(baseline: &Report, mutant: &Report, targets: &[&str]) -> Detection {
+pub fn assess(baseline: &TableRun, mutant: &TableRun, targets: &[&str]) -> Detection {
     if baseline.executed() == 0 || mutant.executed() == 0 {
         return Detection::NoCases;
     }
     let same_ids = baseline.executed() == mutant.executed()
         && baseline
-            .outcomes
+            .outcomes()
             .iter()
-            .zip(&mutant.outcomes)
-            .all(|(a, b)| a.id == b.id);
+            .zip(mutant.outcomes())
+            .all(|(a, b)| a.id() == b.id());
     let targets_known = !targets.is_empty()
         && targets
             .iter()
-            .all(|t| baseline.outcomes.iter().any(|o| o.id == *t));
+            .all(|t| baseline.outcomes().iter().any(|o| o.id() == *t));
     if !same_ids || !targets_known {
         return Detection::Mismatched;
     }

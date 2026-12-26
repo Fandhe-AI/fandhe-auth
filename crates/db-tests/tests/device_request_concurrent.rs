@@ -7,7 +7,7 @@ use fandhe_auth_core::db_contract::{
     NewDeviceRequest, Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -25,7 +25,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run<T: DeviceRequestStore>(make: impl Fn() -> T) -> Report {
+fn run<T: DeviceRequestStore>(make: impl Fn() -> T) -> TableRun {
     block_on(run_cases("fake", make, &contract::device_request::cases()))
 }
 
@@ -258,11 +258,11 @@ fn fails(mode: Mode, needle: &str, positions: &[usize]) {
     let r = run(|| Fake::new(mode));
     assert_eq!(r.executed(), 4);
     let failed: Vec<usize> = (0..4)
-        .filter(|i| r.outcomes[*i].failure.is_some())
+        .filter(|i| r.outcomes()[*i].failure().is_some())
         .collect();
     assert_eq!(failed, positions);
     if positions.contains(&0) {
-        let msg = r.outcomes[0].failure.clone().expect("failure reason");
+        let msg = r.outcomes()[0].failure().expect("failure reason");
         assert!(msg.contains(needle), "unexpected reason: {msg}");
     }
 }

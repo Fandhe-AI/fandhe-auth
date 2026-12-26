@@ -56,6 +56,7 @@ TEST_ONLY_PKGS=(
   fandhe-auth-trial-deps
   fandhe-auth-adapter-pg
   fandhe-auth-minimal-host
+  fandhe-auth-third-party-host
 )
 EXCLUDE_ARGS=()
 for p in "${TEST_ONLY_PKGS[@]}"; do EXCLUDE_ARGS+=(--exclude "${p}"); done

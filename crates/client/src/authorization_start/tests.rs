@@ -13,6 +13,7 @@ use super::provider_metadata::{MetadataFetchFailed, ProviderMetadata};
 use super::request_values::{RandomFailed, base64url};
 use super::*;
 use crate::policy_values::{PolicyValues, RegisteredAlgs};
+use crate::thin_verifier::id_token::VerificationClock;
 use crate::thin_verifier::{AllowedAlg, ExpectedAudience};
 
 const ISSUER: &str = "https://issuer.example";
@@ -42,6 +43,21 @@ impl ProviderMetadataSource for FakeSource {
         std::future::ready(self.reply.clone())
     }
 }
+
+/// 固定の時刻（UNIX 秒）を返す偽の時計。`None` は時刻が分からない状態。
+pub(super) struct FixedClock(pub(super) Option<i64>);
+
+impl VerificationClock for FixedClock {
+    fn instant(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+
+    fn unix_seconds(&self) -> Option<i64> {
+        self.0
+    }
+}
+
+const CLOCK: FixedClock = FixedClock(Some(1_000));
 
 /// 呼び出しごとに違う値を返す偽の乱数。`fail_at` 回目（1 始まり）で失敗する。
 #[derive(Default)]
@@ -175,7 +191,7 @@ fn cookie_value(header: StateSetCookieValue) -> String {
 #[test]
 fn csrf49_cookie_name_is_the_digest_of_the_state_in_the_url() {
     let started = starter()
-        .start(&CountingRandom::default(), &FakeSha::default())
+        .start(&CountingRandom::default(), &FakeSha::default(), &CLOCK)
         .unwrap();
     let params = query(started.redirect.expose());
     let (_, state) = params.iter().find(|(k, _)| k == "state").unwrap();
@@ -213,7 +229,7 @@ fn csrf49_configured_max_age_reaches_the_issued_cookie() {
         ))
         .unwrap();
         let started = starter
-            .start(&CountingRandom::default(), &FakeSha::default())
+            .start(&CountingRandom::default(), &FakeSha::default(), &CLOCK)
             .unwrap();
         let header = started.state_cookie.into_secret();
         let suffix = format!("; SameSite=Lax; Max-Age={want}");
@@ -378,7 +394,7 @@ fn every_request_gets_new_values() {
     let sha = FakeSha::default();
     let mut seen = HashSet::new();
     for _ in 0..N {
-        let started = starter.start(&random, &sha).unwrap();
+        let started = starter.start(&random, &sha, &CLOCK).unwrap();
         assert!(seen.insert(cookie_value(started.state_cookie)));
         let pending = started.pending;
         assert!(seen.insert(pending.state.expose().to_owned()));
@@ -402,7 +418,7 @@ fn random_failure_at_any_value_returns_nothing() {
         };
         let sha = FakeSha::default();
         assert_eq!(
-            starter().start(&random, &sha).unwrap_err(),
+            starter().start(&random, &sha, &CLOCK).unwrap_err(),
             StartRejected::RandomUnavailable,
             "{fail_at}"
         );
@@ -414,7 +430,9 @@ fn random_failure_at_any_value_returns_nothing() {
 #[test]
 fn url_carries_each_parameter_once_and_matches_the_pending_values() {
     let sha = FakeSha::default();
-    let started = starter().start(&CountingRandom::default(), &sha).unwrap();
+    let started = starter()
+        .start(&CountingRandom::default(), &sha, &CLOCK)
+        .unwrap();
     let (url, pending) = (started.redirect.expose(), &started.pending);
     assert!(url.starts_with(&format!("{ENDPOINT}?")));
     assert!(url.contains("&scope=openid%20profile&"));
@@ -478,7 +496,7 @@ fn decode_hex(hex: &str) -> Vec<u8> {
 #[test]
 fn code_verifier_is_not_in_the_url_in_listed_encodings() {
     let started = starter()
-        .start(&CountingRandom::default(), &FakeSha::default())
+        .start(&CountingRandom::default(), &FakeSha::default(), &CLOCK)
         .unwrap();
     let hex = started.pending.code_verifier.expose();
     let found = leaked_forms(started.redirect.expose(), hex, &decode_hex(hex));
@@ -489,7 +507,7 @@ fn code_verifier_is_not_in_the_url_in_listed_encodings() {
 #[test]
 fn code_verifier_leak_check_positive_controls() {
     let started = starter()
-        .start(&CountingRandom::default(), &FakeSha::default())
+        .start(&CountingRandom::default(), &FakeSha::default(), &CLOCK)
         .unwrap();
     let hex = started.pending.code_verifier.expose();
     let raw = decode_hex(hex);
@@ -519,7 +537,7 @@ fn configured_values_cannot_add_parameters() {
     ))
     .unwrap();
     let started = starter
-        .start(&CountingRandom::default(), &FakeSha::default())
+        .start(&CountingRandom::default(), &FakeSha::default(), &CLOCK)
         .unwrap();
     let params = query(started.redirect.expose());
     assert_eq!(params.len(), 8);
@@ -728,7 +746,7 @@ fn valid_percent_encoding_and_url_punctuation_are_accepted() {
     ))
     .unwrap();
     let started = starter
-        .start(&CountingRandom::default(), &FakeSha::default())
+        .start(&CountingRandom::default(), &FakeSha::default(), &CLOCK)
         .unwrap();
     assert!(
         started
@@ -742,7 +760,7 @@ fn valid_percent_encoding_and_url_punctuation_are_accepted() {
 #[test]
 fn debug_output_has_no_values() {
     let started = starter()
-        .start(&CountingRandom::default(), &FakeSha::default())
+        .start(&CountingRandom::default(), &FakeSha::default(), &CLOCK)
         .unwrap();
     let p = &started.pending;
     let shown = format!(
@@ -772,7 +790,7 @@ fn csrf49_each_start_issues_its_own_cookie() {
     let mut names = HashSet::new();
     let mut values = HashSet::new();
     for _ in 0..100 {
-        let started = starter.start(&random, &FakeSha::default()).unwrap();
+        let started = starter.start(&random, &FakeSha::default(), &CLOCK).unwrap();
         let pending = &started.pending;
         let name = pending.state.cookie_name(&FakeSha::default());
         let header = started.state_cookie.into_secret();
@@ -792,5 +810,16 @@ fn csrf49_each_start_issues_its_own_cookie() {
         assert!(!started.redirect.expose().contains(&value));
         assert!(names.insert(name.as_str().to_owned()));
         assert!(values.insert(value));
+    }
+}
+
+// OCL-49: 時刻が分からないか期限を表せなければ、認可要求を返さず、乱数も引かない。
+#[test]
+fn ocl49_unknown_clock_starts_nothing() {
+    for now in [None, Some(i64::MAX)] {
+        let random = CountingRandom::default();
+        let got = starter().start(&random, &FakeSha::default(), &FixedClock(now));
+        assert_eq!(got.unwrap_err(), StartRejected::ClockUnavailable, "{now:?}");
+        assert_eq!(random.calls.load(Ordering::SeqCst), 0, "{now:?}");
     }
 }

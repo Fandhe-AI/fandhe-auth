@@ -216,10 +216,10 @@ fn m23_1_is_detected() {
 fn m23_1_fails_rollback_with_audit_lost() {
     let r = block_on(run_cases("m23_1", m23_1, &failure_cases()));
     let reason = r
-        .outcomes
+        .outcomes()
         .iter()
-        .find(|o| o.id == "ADB-23/rollback")
-        .and_then(|o| o.failure.as_deref())
+        .find(|o| o.id() == "ADB-23/rollback")
+        .and_then(|o| o.failure())
         .unwrap_or("");
     assert!(reason.contains("failure audits 0"), "{reason}");
 }
@@ -279,8 +279,8 @@ fn summary_records_m23_1() {
 #[test]
 fn failure_reasons_carry_no_values() {
     let r = block_on(run_cases("m23_1", m23_1, &failure_cases()));
-    for o in &r.outcomes {
-        let Some(msg) = o.failure.as_deref() else {
+    for o in r.outcomes() {
+        let Some(msg) = o.failure() else {
             continue;
         };
         assert!(

@@ -775,8 +775,8 @@ async fn audb29_serializable_contract_cases_pass() {
         &contract::webauthn_state::cases(),
     )
     .await;
-    for o in r.outcomes.iter().filter(|o| o.failure.is_some()) {
-        println!("case-failure {} {:?}", o.id, o.failure);
+    for o in r.outcomes().iter().filter(|o| o.failure().is_some()) {
+        println!("case-failure {} {:?}", o.id(), o.failure());
     }
     summary.push(("webauthn_state", r.executed(), r.failed()));
 
@@ -789,8 +789,8 @@ async fn audb29_serializable_contract_cases_pass() {
         &contract::device_request::cases(),
     )
     .await;
-    for o in r.outcomes.iter().filter(|o| o.failure.is_some()) {
-        println!("case-failure {} {:?}", o.id, o.failure);
+    for o in r.outcomes().iter().filter(|o| o.failure().is_some()) {
+        println!("case-failure {} {:?}", o.id(), o.failure());
     }
     summary.push(("device_request", r.executed(), r.failed()));
 
@@ -802,8 +802,8 @@ async fn audb29_serializable_contract_cases_pass() {
         &contract::token::rotation_cases(),
     )
     .await;
-    for o in r.outcomes.iter().filter(|o| o.failure.is_some()) {
-        println!("case-failure {} {:?}", o.id, o.failure);
+    for o in r.outcomes().iter().filter(|o| o.failure().is_some()) {
+        println!("case-failure {} {:?}", o.id(), o.failure());
     }
     summary.push(("token_rotation", r.executed(), r.failed()));
 
@@ -816,8 +816,8 @@ async fn audb29_serializable_contract_cases_pass() {
         &contract::recovery_code::reissue_cases(),
     )
     .await;
-    for o in r.outcomes.iter().filter(|o| o.failure.is_some()) {
-        println!("case-failure {} {:?}", o.id, o.failure);
+    for o in r.outcomes().iter().filter(|o| o.failure().is_some()) {
+        println!("case-failure {} {:?}", o.id(), o.failure());
     }
     summary.push(("recovery_reissue", r.executed(), r.failed()));
 

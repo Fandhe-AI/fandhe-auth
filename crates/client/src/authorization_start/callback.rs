@@ -1,4 +1,5 @@
-//! コールバックの `state`・`iss`・`nonce`・`at_hash`・PKCE の照合（`OCL-47`・`OCL-48`・`OCL-59` の (a)）。
+//! コールバックの `state`・ブラウザの結び付け・期限・`iss`・`nonce`・`at_hash`・PKCE の照合
+//! （`OCL-47`・`OCL-48`・`OCL-49`・`OCL-59` の (a)）。
 //!
 //! 期待値は [`PendingAuthorization`] と交換の結果からだけ読み、照合を利用側の口や引数に委ねない。
 //! `code_verifier` は RP では比べられないので交換の要求に結び付け、比較は Provider が行う。
@@ -12,17 +13,22 @@ use fandhe_auth_secret::SecretString;
 use super::PendingAuthorization;
 use super::request_values::{CodeVerifier, Sha256Port, at_hash};
 use super::state_cookie::StateSetCookieValue;
+use crate::thin_verifier::id_token::VerificationClock;
 use crate::thin_verifier::{AcceptedClaims, ClaimValue, ExpectedIssuer, PresentedToken, Rejection};
 
 #[cfg(test)]
 mod tests;
 
 /// コールバックの、復号済みの値。重複したパラメータと `error` 応答はここでは扱わない。
+///
+/// `browser_binding` は、応答の `state` から求めた名前の Cookie の値（ヘッダの解析は利用側）。
+/// 同じ名前の Cookie が 2 つ以上あれば `None` を渡す。
 pub(crate) struct CallbackParams {
     state: Option<SecretString>,
     /// RFC 9207 の `iss`。秘密値ではないが、未検証の値なので表示しない型で持つ。
     iss: Option<SecretString>,
     code: Option<SecretString>,
+    browser_binding: Option<SecretString>,
 }
 
 impl CallbackParams {
@@ -30,8 +36,14 @@ impl CallbackParams {
         state: Option<SecretString>,
         iss: Option<SecretString>,
         code: Option<SecretString>,
+        browser_binding: Option<SecretString>,
     ) -> Self {
-        Self { state, iss, code }
+        Self {
+            state,
+            iss,
+            code,
+            browser_binding,
+        }
     }
 }
 
@@ -45,6 +57,12 @@ impl fmt::Debug for CallbackParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallbackRejected {
     StateMismatch,
+    /// 結び付けの Cookie の値が無い。
+    BrowserBindingMissing,
+    /// 結び付けの Cookie の値が開始時の値と違う。
+    BrowserBindingMismatch,
+    /// 開始からの有効時間が過ぎたか、時刻が分からない。
+    RequestExpired,
     /// 認可応答の `iss` パラメータが無い。
     IssParamMissing,
     /// 認可応答の `iss` パラメータが開始時の発行者と違う。
@@ -69,6 +87,9 @@ impl CallbackRejected {
     pub(crate) fn record_label(self) -> &'static str {
         match self {
             Self::StateMismatch => "state_mismatch",
+            Self::BrowserBindingMissing => "browser_binding_missing",
+            Self::BrowserBindingMismatch => "browser_binding_mismatch",
+            Self::RequestExpired => "request_expired",
             Self::IssParamMissing => "iss_param_missing",
             Self::IssParamMismatch => "iss_param_mismatch",
             Self::CodeMissing => "code_missing",
@@ -176,8 +197,8 @@ pub(crate) trait IdTokenVerifyPort {
     ) -> impl Future<Output = Result<AcceptedClaims, Rejection>> + Send;
 }
 
-/// コールバックの照合を通った結果。検証部の本番の口、ブラウザへの結び付けの照合、`state` の一度だけの
-/// 使用が未実装のため、セッションの発行の根拠にしない。
+/// コールバックの照合を通った結果。検証部の本番の口と、`state` の一度だけの使用が未実装のため、
+/// セッションの発行の根拠にしない。
 pub(crate) struct PartiallyMatched {
     claims: AcceptedClaims,
     access_token: SecretString,
@@ -204,22 +225,22 @@ impl fmt::Debug for PartiallyMatched {
 #[derive(Debug)]
 pub(crate) struct CallbackOutcome {
     pub(crate) result: Result<PartiallyMatched, CallbackRejected>,
-    /// `state` が一致して開始の値を使い終えたときだけ `Some`。利用側は成否によらず応答に付ける。
-    /// 欠落・不一致で `None` にするのは、取り違えた照合で、まだ使える Cookie を消さない側に倒すため。
-    /// 残る Cookie は有効時間で消える。
+    /// `state` と結び付けの値が一致したときだけ `Some`。利用側は成否によらず応答に付ける。
+    /// どちらかの欠落・不一致で `None` にするのは、取り違えた照合や別のブラウザで、まだ使える Cookie を
+    /// 消さない側に倒すため。残る Cookie は有効時間で消える。
     pub(crate) clear_state_cookie: Option<StateSetCookieValue>,
 }
 
 impl PendingAuthorization {
     /// コールバックを照合する。成否によらず `self` を消費する。
-    /// `state` か `iss` が合わなければ、交換も ID トークンの検証も呼ばない。
-    /// `iss` と `at_hash` は欠落も拒否する。
-    /// `state` が合わないコールバックでは消去値を返さない。取り違えた照合で、まだ使える Cookie を
-    /// 消さない側に倒す。残る Cookie は有効時間で消える。
+    /// `state`・結び付けの値・期限・`iss` の順に見て、合わなければ交換も ID トークンの検証も呼ばない。
+    /// 結び付けの値・`iss`・`at_hash` は欠落も拒否し、時刻が分からなければ期限切れとする。
+    /// 消去値の有無は [`CallbackOutcome::clear_state_cookie`]。
     pub(crate) async fn complete<E: CodeExchangePort, V: IdTokenVerifyPort>(
         self,
         params: CallbackParams,
         sha256: &(dyn Sha256Port + Sync),
+        clock: &(dyn VerificationClock + Sync),
         exchange: &E,
         verifier: &V,
     ) -> CallbackOutcome {
@@ -233,18 +254,37 @@ impl PendingAuthorization {
                 clear_state_cookie: None,
             };
         }
+        // `state` で引いた値では `state` は必ず一致するので、開始したブラウザかをここで比べる（OCL-49）。
+        let unbound = match &params.browser_binding {
+            None => Some(CallbackRejected::BrowserBindingMissing),
+            Some(presented) if self.browser_binding.matches(presented, sha256) => None,
+            Some(_) => Some(CallbackRejected::BrowserBindingMismatch),
+        };
+        if let Some(rejected) = unbound {
+            return CallbackOutcome {
+                result: Err(rejected),
+                clear_state_cookie: None,
+            };
+        }
         // 名前は提示された値でなく開始時の `state` から求める。
         let clear = StateSetCookieValue::clear(&self.state.cookie_name(sha256));
-        let result = self
-            .complete_matched(params.iss, params.code, sha256, exchange, verifier)
-            .await;
+        // 期限ちょうどは拒否する。時刻が分からなければ拒否する。
+        let in_time = clock
+            .unix_seconds()
+            .is_some_and(|now| now < self.expires_at);
+        let result = if in_time {
+            self.complete_matched(params.iss, params.code, sha256, exchange, verifier)
+                .await
+        } else {
+            Err(CallbackRejected::RequestExpired)
+        };
         CallbackOutcome {
             result,
             clear_state_cookie: Some(clear),
         }
     }
 
-    /// `state` の一致を確かめた後の照合。[`Self::complete`] だけが呼ぶ。
+    /// `state`・結び付けの値・期限を確かめた後の照合。[`Self::complete`] だけが呼ぶ。
     async fn complete_matched<E: CodeExchangePort, V: IdTokenVerifyPort>(
         self,
         iss: Option<SecretString>,

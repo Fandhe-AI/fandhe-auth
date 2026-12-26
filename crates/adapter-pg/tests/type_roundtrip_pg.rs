@@ -16,7 +16,7 @@ use fandhe_auth_db_tests::contract::type_roundtrip::{
     CASE_SEED, RoundTripKind, RoundTripSamples, TypeRoundTrip, cases, judge_roundtrip,
     run_type_roundtrip,
 };
-use fandhe_auth_db_tests::runner::{CaseOutcome, Report, run_cases};
+use fandhe_auth_db_tests::runner::{Case, CaseFuture, CaseOutcome, TableRun, run_cases};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{PgPool, Row};
@@ -194,15 +194,15 @@ enum M212Reading {
     NoMeasure,
 }
 
-fn failed_ids(r: &Report) -> Vec<&'static str> {
-    r.outcomes
+fn failed_ids(r: &TableRun) -> Vec<&'static str> {
+    r.outcomes()
         .iter()
-        .filter(|o: &&CaseOutcome| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o: &&CaseOutcome| o.failure().is_some())
+        .map(|o| o.id())
         .collect()
 }
 
-fn read_m21_2(control: &Report, mutant: &Report, expected_millis_diff: usize) -> M212Reading {
+fn read_m21_2(control: &TableRun, mutant: &TableRun, expected_millis_diff: usize) -> M212Reading {
     if control.executed() != 4
         || mutant.executed() != 4
         || control.failed() != 0
@@ -389,9 +389,9 @@ async fn contract_cases_pass_on_reference() {
     )
     .await;
     let failures: Vec<String> = report
-        .outcomes
+        .outcomes()
         .iter()
-        .filter_map(|o| o.failure.clone())
+        .filter_map(|o| o.failure().map(str::to_string))
         .collect();
     assert_eq!(report.executed(), 4);
     assert!(failures.is_empty(), "{failures:?}");
@@ -437,41 +437,53 @@ async fn m21_2_is_detected() {
     );
 }
 
-fn report(ids_failed: &[&'static str], n: usize) -> Report {
-    let all = [
-        "ADB-21/uuid",
-        "ADB-21/bytea",
-        "ADB-21/millis",
-        "ADB-21/text",
-    ];
-    Report {
-        implementation: "t",
-        outcomes: all
-            .iter()
-            .take(n)
-            .map(|id| CaseOutcome {
-                id,
-                failure: ids_failed.contains(id).then(|| "x".to_string()),
-            })
-            .collect(),
-    }
+type FailedIds = &'static [&'static str];
+
+fn fail_if_listed<'a>(failed: &'a FailedIds, id: &str) -> CaseFuture<'a> {
+    let result = if failed.contains(&id) {
+        Err("x".to_string())
+    } else {
+        Ok(())
+    };
+    Box::pin(async move { result })
 }
 
-#[test]
-fn reading_requires_a_complete_run() {
-    let ok = report(&[], 4);
-    let millis = report(&["ADB-21/millis"], 4);
+/// `ids_failed` のケースだけが落ちる表の先頭 `n` 件を流す。
+async fn report(ids_failed: FailedIds, n: usize) -> TableRun {
+    let table: [Case<FailedIds>; 4] = [
+        Case {
+            id: "ADB-21/uuid",
+            run: |f| fail_if_listed(f, "ADB-21/uuid"),
+        },
+        Case {
+            id: "ADB-21/bytea",
+            run: |f| fail_if_listed(f, "ADB-21/bytea"),
+        },
+        Case {
+            id: "ADB-21/millis",
+            run: |f| fail_if_listed(f, "ADB-21/millis"),
+        },
+        Case {
+            id: "ADB-21/text",
+            run: |f| fail_if_listed(f, "ADB-21/text"),
+        },
+    ];
+    run_cases("t", || ids_failed, &table[..n]).await
+}
+
+#[tokio::test]
+async fn reading_requires_a_complete_run() {
+    let ok = report(&[], 4).await;
+    let millis = report(&["ADB-21/millis"], 4).await;
+    let empty = report(&[], 0).await;
     assert_eq!(read_m21_2(&ok, &millis, 1), M212Reading::Detected);
-    assert_eq!(
-        read_m21_2(&report(&[], 0), &millis, 1),
-        M212Reading::NoMeasure
-    );
-    assert_eq!(read_m21_2(&ok, &report(&[], 0), 1), M212Reading::NoMeasure);
+    assert_eq!(read_m21_2(&empty, &millis, 1), M212Reading::NoMeasure);
+    assert_eq!(read_m21_2(&ok, &empty, 1), M212Reading::NoMeasure);
     assert_eq!(read_m21_2(&millis, &millis, 1), M212Reading::NoMeasure);
     assert_eq!(read_m21_2(&ok, &millis, 0), M212Reading::NoMeasure);
     assert_eq!(read_m21_2(&ok, &ok, 1), M212Reading::Undetected);
-    let other = report(&["ADB-21/uuid"], 4);
+    let other = report(&["ADB-21/uuid"], 4).await;
     assert_eq!(read_m21_2(&ok, &other, 1), M212Reading::Undetected);
-    let both = report(&["ADB-21/uuid", "ADB-21/millis"], 4);
+    let both = report(&["ADB-21/uuid", "ADB-21/millis"], 4).await;
     assert_eq!(read_m21_2(&ok, &both, 1), M212Reading::Undetected);
 }

@@ -9,7 +9,7 @@ use fandhe_auth_core::db_contract::{
     RevocationStore, SessionRevocation, StoreError,
 };
 use fandhe_auth_db_tests::contract::{self, issuance::IssuanceStopSeed};
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashSet;
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -188,7 +188,7 @@ impl IssuanceStopSeed for Fake {
     }
 }
 
-fn run(variant: Variant) -> Report {
+fn run(variant: Variant) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(variant),
@@ -196,12 +196,12 @@ fn run(variant: Variant) -> Report {
     ))
 }
 
-fn failed_ids(r: &Report) -> Vec<&'static str> {
+fn failed_ids(r: &TableRun) -> Vec<&'static str> {
     let mut v: Vec<&'static str> = r
-        .outcomes
+        .outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect();
     v.sort_unstable();
     v
@@ -277,8 +277,8 @@ fn run_suite(variant: Variant) -> Vec<&'static str> {
     for (kind, id) in RECORD_SUITE {
         let n = [&base, &race]
             .iter()
-            .flat_map(|r| r.outcomes.iter())
-            .filter(|o| o.id == id)
+            .flat_map(|r| r.outcomes().iter())
+            .filter(|o| o.id() == id)
             .count();
         // 0 件を合格と読まない（AUDB-6）。
         assert_eq!(n, 1, "kind {kind}: case not executed exactly once");

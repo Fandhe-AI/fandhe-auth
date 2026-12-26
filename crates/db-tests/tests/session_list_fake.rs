@@ -11,7 +11,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::num::NonZeroU32;
@@ -335,7 +335,7 @@ impl RevocationStore for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake {
@@ -350,10 +350,10 @@ fn run(mode: Mode) -> Report {
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
     assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
-    r.outcomes
+    r.outcomes()
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.failure.is_some())
+        .filter(|(_, o)| o.failure().is_some())
         .map(|(i, _)| i)
         .collect()
 }
@@ -467,8 +467,8 @@ fn failure_reasons_carry_no_values() {
     ];
     let mut seen = 0;
     for mode in modes {
-        for o in &run(mode).outcomes {
-            let Some(reason) = &o.failure else { continue };
+        for o in run(mode).outcomes() {
+            let Some(reason) = o.failure() else { continue };
             seen += 1;
             let longest = reason
                 .split(|c: char| !c.is_ascii_hexdigit())

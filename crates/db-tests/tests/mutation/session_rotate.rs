@@ -614,13 +614,13 @@ fn control() -> Rotations {
 fn control_passes_rotation_table() {
     let r = block_on(run_cases("control", control, &session_rotation_cases()));
     let failures: Vec<_> = r
-        .outcomes
+        .outcomes()
         .iter()
-        .filter_map(|o| o.failure.clone())
+        .filter_map(|o| o.failure().map(str::to_string))
         .collect();
     assert_eq!((r.executed(), r.failed()), (7, 0), "{failures:?}");
     assert_eq!(
-        r.outcomes.iter().map(|o| o.id).collect::<Vec<_>>(),
+        r.outcomes().iter().map(|o| o.id()).collect::<Vec<_>>(),
         [C0, C1, C2, C3, C4, C5, C6]
     );
 }

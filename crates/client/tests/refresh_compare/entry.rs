@@ -20,6 +20,8 @@ use crate::frame::{block_on, join_all, yield_once};
 use crate::provider::{Exchange, FakeProvider, RefreshId};
 use crate::shared::{MemGuard, MemLock, MockError};
 
+mod sharing;
+
 const KEY: u32 = 1;
 /// 合成のアクセストークンは、新しい refresh の番号にこれを足した数にする。
 const ACCESS_OFFSET: u64 = 1_000;

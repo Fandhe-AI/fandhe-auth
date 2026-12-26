@@ -11,7 +11,7 @@ use fandhe_auth_db_tests::contract::token::{
     RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
     RotateInjection,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -306,7 +306,7 @@ impl Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -314,9 +314,9 @@ fn run(mode: Mode) -> Report {
     ))
 }
 
-fn failed(report: &Report) -> Vec<usize> {
+fn failed(report: &TableRun) -> Vec<usize> {
     (0..report.executed())
-        .filter(|i| report.outcomes[*i].failure.is_some())
+        .filter(|i| report.outcomes()[*i].failure().is_some())
         .collect()
 }
 
@@ -346,7 +346,7 @@ fn store_that_issues_on_reject_fails_the_reject_case() {
     assert_eq!(failed(&run(Mode::IssueOnReject)), vec![1]);
 }
 
-fn run_injection(mode: Mode) -> Report {
+fn run_injection(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -375,7 +375,7 @@ fn store_that_does_not_issue_fails_the_injection_and_chain_cases() {
     assert_eq!(failed(&run_injection(Mode::NoIssue)), vec![0, 1]);
 }
 
-fn run_reuse(mode: Mode) -> Report {
+fn run_reuse(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -406,7 +406,7 @@ fn store_that_rejects_a_replay_also_fails_the_rotation_case() {
     assert_eq!(failed(&run(Mode::RejectOnReuse)), vec![0]);
 }
 
-fn run_lineage(mode: Mode) -> Report {
+fn run_lineage(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -442,6 +442,6 @@ fn suite_ids_match_the_grant_suite_table() {
     assert_eq!(r.failed(), 0);
     contract::grant_suite::assert_table_matches(
         "token::lineage_revocation_cases",
-        r.outcomes.iter().map(|o| o.id).collect(),
+        r.outcomes().iter().map(|o| o.id()).collect(),
     );
 }
