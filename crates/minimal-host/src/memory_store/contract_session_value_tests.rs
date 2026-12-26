@@ -64,6 +64,22 @@ impl session::SessionReauthRecordReadBack for MemoryStore {
     }
 }
 
+impl session::SessionRecordFailure for MemoryStore {
+    async fn insert_session_failing_record(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> Result<(), StoreError> {
+        self.put_session(record, Some(SessionWriteInjection::AfterState))
+    }
+
+    async fn assign_session_scope_failing_record(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> Result<(), StoreError> {
+        self.put_session_scope(assignment, Some(SessionWriteInjection::AfterState))
+    }
+}
+
 impl session::SessionInterruptedRotate for MemoryStore {
     async fn rotate_session_with_notice_interrupted(
         &self,
@@ -104,6 +120,11 @@ impl session::SessionStateReadBack for MemoryStore {
             })
             .collect())
     }
+}
+
+#[test]
+fn host_11_session_write_records() {
+    run_table(session::session_write_record_cases());
 }
 
 #[test]
