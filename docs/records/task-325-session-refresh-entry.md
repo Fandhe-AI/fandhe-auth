@@ -110,3 +110,37 @@ Claude の案で、人の決定ではない（厳しくする向き）。結果�
 - 契約ケースは `client` の `tests/` にあり、組込み先はまだ流せない。追跡先は #8029（渡す形の案を書く）。近いのは契約テストの提供形の `TASK-718`（#5230。`LIB-11`・`LIB-12`）と、組込み先のストレージの下限の `TASK-801`（#5380）だが、本文と子の issue に、この保存の口（`SessionTokenStore`・`SessionLock`）は無い。提供形の置き場の `fandhe-auth-db-tests` は、今の依存の許可表では `client` に依存できない。
 - 保存しなかった（捨てた）新しい組が、Provider で有効なまま残ることの扱いは未決で、決める人は利用者。
 - 模擬だけなので `OCL-56`・`AUDB-20` は検討中のまま（ACPT-7）。
+
+## TASK-325 4/8: 束ねない構成の対照試験
+
+`tests/refresh_compare/entry/unbundled.rs` の 3 件（`OCL-56`・`AUDB-19`・`AUDB-20`）。本番コード（`src/`）は変えず、束ねや排他を外す口は足していない。`TASK-597` の束ねない対照（`UnbundledPath`）は入口を通らない経路を 1 スレッドの poll で流すもので、今回は入口の読み取り・送信・保存を実スレッドで通す。
+
+束ねない構成は次の 3 つをそろえて作る。
+
+- 要求ごとに別の `SessionRefresher` を作る
+- 排他を効かなくする（`MemLock::without_exclusion` と `lease_expired`）
+- 送信前の印を外す（`ignore_mark`。この陰性対照用の読み取りは世代も確かめない）
+
+全要求が refresh を読んで送信の直前で待つまで、どの送信も始めない。幅 2・8 の各 100 試行で、束ねない構成は再ログインが 100 試行。同じ流し方で束ねた場合と、再提示で系列を失効しない Provider の場合は 0 試行で、束ねない構成の判定に落ちる。
+
+契約テスト（`crates/db-tests/src/contract/token/concurrent.rs`）の判定との対応。直接はつないでいない。
+
+| 契約の判定 | この試験 |
+|---|---|
+| 全件を提示（`judge_exactly_one_rotation`） | Provider への到達 = 並列数 |
+| 回転が 1 件 | 成功 1 |
+| 敗者は全て再利用の検知 | 拒否 = 並列数 - 1 |
+| 有効な refresh が残らない（`check_relogin_required`） | 保存した refresh が無効で、次の世代の更新が `Rejected` |
+
+手元（10 コア。ほかの作業の負荷あり）の結果。
+
+- `cargo test -p fandhe-auth-client --locked --test refresh_compare`: 113 件が通過。続けて 20 回で失敗 0、表示の実行時間は 5.0〜10.6 秒。
+- `cargo test -p fandhe-auth-db-tests --locked --test refresh_concurrent_frame`: 24 件が通過。
+- 3 つのうち 1 つだけを一時的に戻すと、どれでも `unbundled.rs` の試験が落ちた（戻した後の差分は無い）。
+
+限界:
+
+- 契約テストの並列数は 2 と 64 で、8 は無い。8 を `AUDB-19` の「2 つ以上」に含まれると読むのは Claude の読み。
+- RP からは、再利用の検知と失効後の拒否を区別できない（どちらも同じ拒否）。
+- PostgreSQL での契約の結果は `TASK-595` の記録（2026-12-16 の実行）にあり、今回は流していない。
+- 模擬だけなので `OCL-56`・`AUDB-19`・`AUDB-20` のステータスは変えない（ACPT-7）。

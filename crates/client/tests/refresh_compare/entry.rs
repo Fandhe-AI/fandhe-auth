@@ -23,6 +23,7 @@ use crate::shared::{MemGuard, MemLock, MockError};
 mod instances;
 mod sharing;
 mod store_contract;
+mod unbundled;
 
 const KEY: u32 = 1;
 /// 合成のアクセストークンは、新しい refresh の番号にこれを足した数にする。
