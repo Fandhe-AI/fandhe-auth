@@ -202,11 +202,11 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
     ];
     for (want, table) in &tables {
         let report = run_cases("pg", || Store::new(&pool), table).await;
-        for o in &report.outcomes {
-            if let Some(f) = &o.failure {
-                eprintln!("case {} failed: {f}", o.id);
+        for o in report.outcomes() {
+            if let Some(f) = o.failure() {
+                eprintln!("case {} failed: {f}", o.id());
             }
-            ids.push(o.id);
+            ids.push(o.id());
         }
         assert_eq!(
             (report.executed(), report.failed()),

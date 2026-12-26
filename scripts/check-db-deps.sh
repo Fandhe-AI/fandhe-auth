@@ -4,7 +4,7 @@
 # 対象（gate）: client・rp-stub、将来足される types・frontend。それ以外の workspace メンバーは対象外（out）で、区分の表（dpol7_class）に無い
 # メンバーは検査不能（2。区分を書かないまま通る形を防ぐ）。区分は Claude の案で、決定は人（ACPT-7）。
 # 走査（合否）: gate の crate ごとに `cargo tree --locked --all-features -e normal,build,dev --target all` を流し、推移の依存も含めて
-#   表（db-impl: fandhe-auth-db と fandhe-auth-db-*、storage-impl: adapter-pg・minimal-host、db: check-lib-deps.sh の区分 db を source して導く）と照合する。
+#   表（db-impl: fandhe-auth-db と fandhe-auth-db-*、storage-impl: adapter-pg・minimal-host・third-party-host、db: check-lib-deps.sh の区分 db を source して導く）と照合する。
 #   dev の辺・全 feature を合否に入れるのは厳しい側の案で、人が決める（check-lib-deps.sh は dev・全 feature を見ない）。
 # 群 2（DPOL-37・TASK-684 4/8）: 契約テストの本体 db-tests も同じ木と表で照合する（根の行は除く）。gate（dpol7_class）には入れない
 #   （表の prefix の行が db-tests 自身に当たる）。dev の辺・全 feature まで見るのは厳しい側の案で、人が決める。試験専用の adapter-pg の sqlx は対象外。
@@ -27,7 +27,7 @@ dpol7_class() {
     # out: DPOL-7 の区分の外か判断待ち（docs/records/task-663-db-deps.md の 1/4 の表）。
     fandhe-auth-core | fandhe-auth-secret | fandhe-auth-db-tests | fandhe-auth-plugin-oidc | fandhe-auth-console-stub | \
       fandhe-auth-it-harness | fandhe-auth-e2e-harness | fandhe-auth-load-harness | fandhe-auth-backend | fandhe-auth-trial-deps | \
-      fandhe-auth-minimal-host | fandhe-auth-adapter-pg) echo out ;;
+      fandhe-auth-minimal-host | fandhe-auth-third-party-host | fandhe-auth-adapter-pg) echo out ;;
     *) return 1 ;;
   esac
 }
@@ -41,6 +41,7 @@ build_table() {
     'db-impl|prefix|fandhe-auth-db-'
     'storage-impl|exact|fandhe-auth-adapter-pg'
     'storage-impl|exact|fandhe-auth-minimal-host'
+    'storage-impl|exact|fandhe-auth-third-party-host'
   )
   for ent in ${LIB_FORBIDDEN[@]+"${LIB_FORBIDDEN[@]}"}; do
     case "${ent}" in

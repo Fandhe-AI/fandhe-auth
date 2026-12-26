@@ -10,26 +10,26 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::session::{
     SessionLineageSeed, SessionSeed, connection_revocation_cases, lineage_revocation_cases,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::Future;
 
-fn run<S: SessionStore + SessionSeed>(factory: impl Fn() -> S) -> Report {
+fn run<S: SessionStore + SessionSeed>(factory: impl Fn() -> S) -> TableRun {
     block_on(run_cases("memory", factory, &connection_revocation_cases()))
 }
 
-fn failed_ids(r: &Report) -> Vec<&'static str> {
-    r.outcomes
+fn failed_ids(r: &TableRun) -> Vec<&'static str> {
+    r.outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect()
 }
 
 #[test]
 fn contract_connection_revocation_cases_pass_on_memory() {
     let r = run(MemorySessionStore::new);
-    assert_eq!(r.executed(), 4, "{:?}", r.outcomes);
-    assert_eq!(r.failed(), 0, "{:?}", r.outcomes);
+    assert_eq!(r.executed(), 4, "{:?}", r.outcomes());
+    assert_eq!(r.failed(), 0, "{:?}", r.outcomes());
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn contract_lineage_revocation_cases_pass_on_memory() {
         MemorySessionStore::new,
         &lineage_revocation_cases(),
     ));
-    assert_eq!((r.executed(), r.failed()), (1, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (1, 0), "{:?}", r.outcomes());
 }
 
 /// 内側の実装を包み、失効の操作だけを差し替える試験用の型。
@@ -188,7 +188,7 @@ fn noop_revocation_fails_every_case() {
         mode: Mode::Noop,
     });
     assert_eq!(r.executed(), 4);
-    assert_eq!(r.failed(), 4, "{:?}", r.outcomes);
+    assert_eq!(r.failed(), 4, "{:?}", r.outcomes());
 }
 
 #[test]
@@ -198,7 +198,7 @@ fn revocation_that_ignores_connection_fails_connection_case() {
         mode: Mode::IgnoreConnection,
     });
     let failed = failed_ids(&r);
-    assert!(failed.contains(&"AUDB-78/connection"), "{:?}", r.outcomes);
+    assert!(failed.contains(&"AUDB-78/connection"), "{:?}", r.outcomes());
 }
 
 #[test]
@@ -211,5 +211,5 @@ fn noop_revocation_fails_the_lineage_case() {
         },
         &lineage_revocation_cases(),
     ));
-    assert_eq!((r.executed(), r.failed()), (1, 1), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (1, 1), "{:?}", r.outcomes());
 }

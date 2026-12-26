@@ -16,7 +16,7 @@ use fandhe_auth_db_tests::contract::session::{
     SessionReauthRecordReadBack, SessionRevocationEffects, SessionRevocationReadBack,
     SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource,
 };
-use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
+use fandhe_auth_db_tests::runner::{Case, TableRun, run_cases};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::num::NonZeroU32;
@@ -690,25 +690,25 @@ impl SessionStore for Fake {
     }
 }
 
-fn run(mode: Mode, cases: &[Case<Fake>]) -> Report {
+fn run(mode: Mode, cases: &[Case<Fake>]) -> TableRun {
     block_on(run_cases("fake", || Fake::new(mode), cases))
 }
 
-fn run_notice(mode: Mode) -> Report {
+fn run_notice(mode: Mode) -> TableRun {
     run(mode, &contract::session::session_renewal_notice_cases())
 }
 
-fn run_count(mode: Mode) -> Report {
+fn run_count(mode: Mode) -> TableRun {
     run(mode, &contract::session::session_renewal_count_cases())
 }
 
 /// 不合格になったケースの位置（表の順）。
-fn failed_at(r: &Report) -> Vec<usize> {
+fn failed_at(r: &TableRun) -> Vec<usize> {
     assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
-    r.outcomes
+    r.outcomes()
         .iter()
         .enumerate()
-        .filter(|(_, o)| o.failure.is_some())
+        .filter(|(_, o)| o.failure().is_some())
         .map(|(i, _)| i)
         .collect()
 }
@@ -773,9 +773,9 @@ fn count_table_own_checks_catch_their_broken_stores() {
     for &(mode, want) in OWN_CHECKS {
         let report = run_count(mode);
         let reasons: Vec<&str> = report
-            .outcomes
+            .outcomes()
             .iter()
-            .filter_map(|o| o.failure.as_deref())
+            .filter_map(|o| o.failure())
             .collect();
         assert_eq!(reasons, [want], "{mode:?}");
     }
@@ -795,8 +795,8 @@ fn failure_reasons_carry_no_values() {
     let mut seen = 0;
     for (mode, _, _) in EXPECTED {
         for report in [run_notice(*mode), run_count(*mode)] {
-            for o in &report.outcomes {
-                let Some(reason) = &o.failure else { continue };
+            for o in report.outcomes() {
+                let Some(reason) = o.failure() else { continue };
                 seen += 1;
                 let longest = reason
                     .split(|c: char| !c.is_ascii_hexdigit())

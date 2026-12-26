@@ -429,7 +429,7 @@ async fn other_client_exchange_issues_nothing() {
     assert_eq!((report.executed(), report.failed()), (2, 0));
     contract::grant_suite::assert_table_matches(
         "auth_code::binding_mismatch_cases",
-        report.outcomes.iter().map(|o| o.id).collect(),
+        report.outcomes().iter().map(|o| o.id()).collect(),
     );
 
     // 直列は対象と対照で 200、競合は 100。どのコードも消費済みになる。
@@ -481,7 +481,7 @@ async fn grant_values_round_trip_through_exchange() {
     assert_eq!((report.executed(), report.failed()), (1, 0));
     contract::grant_suite::assert_table_matches(
         "auth_code::grant_reflection_cases",
-        report.outcomes.iter().map(|o| o.id).collect(),
+        report.outcomes().iter().map(|o| o.id()).collect(),
     );
 
     // 1 試行に 2 コード。全て消費済みで、発行物は 200 件とも有効。不一致の印は 0 件。
@@ -586,7 +586,7 @@ async fn auth_code_issuance_suite_passes_on_postgres() {
         let report = run_cases("adapter-pg", || Store::new(&pool), &table).await;
         // 0 件を合格と読まない（AUDB-6）。
         assert_eq!(report.executed(), table.len());
-        outcomes.extend(report.outcomes);
+        outcomes.extend(report.outcomes().iter().cloned());
         pool.close().await;
         running.stop().expect("stops");
     }
@@ -601,15 +601,15 @@ async fn auth_code_issuance_suite_passes_on_postgres() {
         ("AUDB-48/grant_reflection", 1),
     ];
     for (id, n) in expected {
-        let got = outcomes.iter().filter(|o| o.id == id).count();
+        let got = outcomes.iter().filter(|o| o.id() == id).count();
         assert_eq!(got, n, "case id {id}");
     }
     assert_eq!(outcomes.len(), 10);
     // 不合格の理由は段・番号・件数だけで、値を含まない（SECR-23〜27）。
     let failed: Vec<&str> = outcomes
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect();
     assert!(failed.is_empty(), "failed case ids: {failed:?}");
 }
