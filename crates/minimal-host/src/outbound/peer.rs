@@ -35,6 +35,8 @@ pub(super) enum Behavior {
     CutWithoutCloseNotify(Vec<u8>),
     /// 接続を受けて、握手をせず黙る。
     SilentBeforeHandshake,
+    /// 接続を閉じず、要求を読むたびにこの応答を返す。
+    KeepAlive(Vec<u8>),
     /// 要求を読んで黙る。
     SilentAfterRequest,
     /// 本文を `interval` ごとに 1 バイトずつ、16 回で返し終える。
@@ -124,7 +126,6 @@ impl Peer {
         self.address
     }
 
-    #[cfg(test)]
     pub(super) fn connections(&self) -> usize {
         self.counters.connections.load(Ordering::SeqCst)
     }
@@ -174,6 +175,15 @@ fn serve(
     match behavior {
         Behavior::SilentBeforeHandshake => {}
         Behavior::SilentAfterRequest => counters.hold(),
+        Behavior::KeepAlive(response) => loop {
+            secured.write_all(response)?;
+            secured.flush()?;
+            if !next_request_arrives(secured.sock, counters)? {
+                return Ok(());
+            }
+            read_request(&mut secured)?;
+            counters.requests.fetch_add(1, Ordering::SeqCst);
+        },
         Behavior::Answer(response) => secured.write_all(response)?,
         Behavior::AnswerAfter { delay, response } => {
             if !counters.pause(*delay) {
@@ -202,6 +212,29 @@ fn serve(
         connection.write_tls(&mut socket)?;
     }
     Ok(())
+}
+
+/// 次の要求の先頭が届くまで待つ。相手が閉じたか、受け口が止まるなら `false`。
+///
+/// `peek` で待つので、途中まで届いた要求を打ち切りで捨てない。
+fn next_request_arrives(socket: &TcpStream, counters: &Counters) -> io::Result<bool> {
+    socket.set_read_timeout(Some(IDLE))?;
+    let arrived = loop {
+        if counters.stopped() {
+            break false;
+        }
+        match socket.peek(&mut [0u8; 1]) {
+            Ok(count) => break count > 0,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    };
+    socket.set_read_timeout(Some(READ_LIMIT))?;
+    Ok(arrived)
 }
 
 /// ヘッダと `Content-Length` 分の本文を読み切る。中身は捨てる。

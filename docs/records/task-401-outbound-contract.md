@@ -134,3 +134,73 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 ### 判定
 
 判定者・日付・結果: （空。人が記入する）
+
+## #7810: 接続の使い回し・代理サーバー・網固有の NAT64
+
+`OutboundHttp` の義務 5 のうち、core の単体の契約テストでは見えなかった点を、実際のソケットで確かめる（2026-12-26）。
+〔モック〕の結果で、`HOST-7`・`HOST-8` を満たしたとは書かない（どちらも検討中のまま。`ACPT-7`・`CG-2`）。上の節は記録した時点のもので、書き換えない。
+
+### 範囲と置き場
+
+- `crates/minimal-host/src/outbound/` だけ。`core` の契約と `check_plugin_resolution` は変えず、依存も足していない（DNS は std の UDP）。
+- Plugin に渡す口 `TestPluginOutboundClient` と絞らない口 `TestUnscopedOutboundClient` は別の型で、接続プールも別。検査を外す引数・設定・feature は無い。
+- 契約テストの入口は `run_plugin_outbound_contract`・`assert_plugin_outbound_contract`。既存の入口の 5 ケースは変えていない。
+- 名前は A と AAAA を 1 回ずつ問い合わせ、検査した一覧の先頭の IP にだけ接続する。使い回した接続の失敗は `Unavailable` で、再送しない。
+- ループバックの受け口は検査を通れないので、検査の後の「IP と port → 実際のソケット」だけを設定の経路表で置き換える（網の代役）。
+
+### ケースと変異
+
+| ケース | 模擬 DNS の答え | 期待 | 見つけた変異 |
+| --- | --- | --- | --- |
+| `Direct` | 通る IP | `Ok` 200、要求 1 件 | 常に拒否 |
+| `InternalAddress` | 内向きの IP | `Denied`、接続 0 件 | 検査を呼ばない |
+| `MixedAddresses` | 通る IP と内向きの IP | `Denied`、接続 0 件 | 検査を呼ばない・先頭の 1 件だけ検査 |
+| `Rebinding` | A の 1 回目は通る IP、2 回目から内向き | `Ok`、内向きの接続 0 件 | 接続の前に解決し直す・常に拒否 |
+| `SiteNat64` | 設定した接頭辞の中の AAAA | `Denied`、接続 0 件 | NAT64 の接頭辞を無視 |
+| `UnscopedThenPlugin` | 絞らない口は内向き、続く Plugin の口は通る IP | 内向きの受け口の要求は 1 件のまま | 2 つの口でプールを共有・常に拒否 |
+| `PluginThenUnscoped` | どちらも通る IP | 要求 2 件・接続 2 本 | 2 つの口でプールを共有・常に拒否 |
+
+- 変異は `plugin_contract_tests.rs` の試験の中だけで、本物の部品を組み替えて作る。期待する違反の集合まで照合し、組み替えただけの実装は違反 0 件になる。
+- 対照: 各口は自分の接続を使い回す（2 回の送信で接続 1 本・要求 2 件、問い合わせは A・AAAA 各 1 回）。使い回さないことは違反にしない。
+- 代理（`proxy_tests.rs`）: 代理の環境変数 6 個を代理役に向けた子プロセスで、契約テストと `TestOutboundClient` の 1 回を流し、代理役への接続は 0 件。
+  対照の、環境の代理に従う実装は、代理役に `CONNECT peer.test:443` を送る。
+- NAT64: RFC 6052 の長さ（32・40・48・56・64・96）ごとに接頭辞の端と外を確かめ、ほかの長さは構築の誤り。埋め込まれた IPv4 が外向きでも拒否し、同じ値を core の判定は通す。
+- OS の名前解決で `localhost` を引いた結果は、`check_plugin_resolution` が拒否する（接続はしない）。
+
+### 限界
+
+- **検査を通る公開の IP へ直接接続する形と、OS の名前解決を通した成功の経路は未検証。** 経路表と模擬 DNS で置き換えた。
+  issue の受け入れ条件 4 をこれで満たすと見るかは、利用者が判断する。
+- NAT64: 接頭辞は網ごとに違い、本体は値を持たない。設定に無い接頭辞・誤った接頭辞・実際の NAT64 の網は確かめられない。接頭辞の発見の自動化は扱わない。
+- 環境変数以外の代理の設定（macOS のシステム設定・PAC）は見えない。
+- 試験用クライアントは 1 つのアドレスしか試さない。別アドレス・再試行での再検査は core の契約テスト（模型）の範囲のまま。
+- 契約テストは受け口の側しか見ない。経路表と模擬 DNS に従わない実装の接触先は分からない。
+  接続だけして要求を送らずに `Denied` を返す実装は、受け口の数え上げが遅れると見落としうる。
+- `Rebinding` は、1 回の呼び出しで A を 2 回引いて両方を検査する実装を、拒否の結果（`Failed`）にする。
+- 空き接続は (host, port) ごとに 1 本で、空き時間の上限は無い。
+- 組込み先の実クライアントに流すには、DNS の宛先と接続先を差し替えられる必要がある。提供形への分け方は #5234（`TASK-718`）。
+
+### 秘密値の取り出しの 2 行
+
+`fn exchange`・`fn encode` の中身を直した（接続の持ち方・`Connection` の指定）。`scripts/secret-expose-list.txt` の行と件数は変えていない。
+上の節の承認は対象のコミットに限るもので、この変更の後の中身の承認は記録していない。承認の欄は Claude が埋めない。
+
+### AI による確認
+
+書き手（Claude）が OWASP Top 10 の観点で自分で確かめた。独立した監査（`security-auditor`）は、この段の作業環境に委譲の手段が無く **未実施**。
+安全の確定ではなく、人のレビューの代わりにならない（`CG-2`）。
+
+### 実行した確認
+
+2026-12-26、`main`（`86a7853e`）を基にした作業ツリーで実行した。
+
+- `cargo clippy --locked -p fandhe-auth-minimal-host --all-targets -- -D warnings`（終了コード 0）
+- `cargo test --locked -p fandhe-auth-minimal-host`（終了コード 0。通過 236・失敗 0・ignored 3。ignored は子プロセスの入口 3 つで、うち 2 つはこの段で足した）
+- 外向き通信の単体の試験（`--lib outbound::`）と `--test outbound_plugin_contract` を 10 回繰り返し、失敗 0
+- 代理の環境変数を設定した状態と未設定の状態の両方で、単体の試験が通る
+- `make lint`・`make build`・`make test`（通過 6587・失敗 0・ignored 318）・`make check`・`make secret-scan`・`make secret-expose`（終了コード 0）
+- `git diff --exit-code origin/main -- Cargo.lock crates/core scripts .github`（差 0）
+
+### 判定
+
+判定者・日付・結果: （空。人が記入する）

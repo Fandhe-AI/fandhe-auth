@@ -38,7 +38,10 @@ pub use memory_store::signing::SwitchInjection;
 pub use mock_plugin::{MockCompletion, MockPlugin};
 pub use outbound::{
     INITIAL_TIME_LIMIT, OutboundCase, OutboundClientError, OutboundReport, OutboundSettings,
-    OutboundViolation, TestOutboundClient, assert_outbound_contract, run_outbound_contract,
+    OutboundViolation, PluginOutboundCase, PluginOutboundReport, PluginOutboundSettings,
+    PluginOutboundViolation, TestOutboundClient, TestPluginOutboundClient,
+    TestUnscopedOutboundClient, assert_outbound_contract, assert_plugin_outbound_contract,
+    run_outbound_contract, run_plugin_outbound_contract,
 };
 pub use ports::{
     FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink, StubSecrets,

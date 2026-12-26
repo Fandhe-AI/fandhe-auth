@@ -1,4 +1,4 @@
-//! URL の解釈・要求の書き出し・応答の読み取り（HTTP/1.1。1 接続 1 要求）。
+//! URL の解釈・要求の書き出し・応答の読み取り（HTTP/1.1。同時に送るのは 1 接続 1 要求）。
 //!
 //! 受けるのは `https` だけ。URL の空白・制御文字、ヘッダの値の CR・LF・NUL、長さや接続を指定する
 //! ヘッダ、大きすぎる要求は送らずに拒む。
@@ -21,6 +21,13 @@ pub(super) const MAX_REQUEST: usize = 64 * 1024;
 
 /// 呼び出し側に指定させないヘッダ（長さと接続はここで決める）。
 const RESERVED: [&str; 4] = ["host", "content-length", "transfer-encoding", "connection"];
+
+/// 応答の後に接続をどうするか（`Connection` ヘッダで相手に伝える）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Persistence {
+    Close,
+    Keep,
+}
 
 /// 送る形にした要求。ヘッダの値と本文を含むので、全体を秘密値の型で持つ（`SECR-30`）。
 pub(super) struct Encoded {
@@ -85,15 +92,22 @@ fn has_line_break_or_nul(value: &str) -> bool {
 }
 
 /// 要求を書き出す。`Err` は `Denied` で、何も送っていない。
-pub(super) fn encode(req: &OutboundRequest) -> Result<Encoded, OutboundError> {
+pub(super) fn encode(
+    req: &OutboundRequest,
+    persistence: Persistence,
+) -> Result<Encoded, OutboundError> {
     let target = parse_url(req.url()).ok_or(OutboundError::Denied)?;
     let method = match req.method() {
         OutboundMethod::Get => "GET",
         OutboundMethod::Post => "POST",
         _ => return Err(OutboundError::Denied),
     };
+    let connection = match persistence {
+        Persistence::Close => "close",
+        Persistence::Keep => "keep-alive",
+    };
     let mut message = format!(
-        "{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: {connection}\r\n",
         target.path_and_query, target.authority
     );
     for (name, value) in req.headers() {
@@ -129,12 +143,15 @@ struct Head {
     status: u16,
     headers: Vec<(String, SecretString)>,
     content_length: Option<usize>,
+    /// HTTP/1.1 で、`Connection: close` が無い。
+    keep_alive: bool,
 }
 
 fn parse_head(head: &[u8]) -> Option<Head> {
     let text = std::str::from_utf8(head).ok()?;
     let mut lines = text.split("\r\n");
     let status_line = lines.next()?;
+    let mut keep_alive = status_line.starts_with("HTTP/1.1 ");
     let rest = status_line
         .strip_prefix("HTTP/1.1 ")
         .or_else(|| status_line.strip_prefix("HTTP/1.0 "))?;
@@ -157,6 +174,13 @@ fn parse_head(head: &[u8]) -> Option<Head> {
         {
             return None;
         }
+        if name.eq_ignore_ascii_case("connection")
+            && value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("close"))
+        {
+            keep_alive = false;
+        }
         if name.eq_ignore_ascii_case("content-length") {
             let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
             if !digits || content_length.is_some() {
@@ -173,17 +197,19 @@ fn parse_head(head: &[u8]) -> Option<Head> {
         status,
         headers,
         content_length,
+        keep_alive,
     })
 }
 
 /// 応答を 1 つ読む。3xx も受けた状態のまま返し、追わない。
 ///
 /// 長さの指定が無い本文は、相手が TLS を正しく閉じたときだけ受ける（切り詰めを成功にしない）。
+/// 真偽値は接続を使い回せるか（長さの指定があり、相手が閉じると言っていない）。
 pub(super) fn read_response(
     source: &mut impl Read,
     deadline: Instant,
     fail: impl Fn(io::Error) -> OutboundError,
-) -> Result<OutboundResponse, OutboundError> {
+) -> Result<(OutboundResponse, bool), OutboundError> {
     let mut received = Vec::new();
     let mut chunk = [0u8; 4096];
     let mut read_more = |received: &mut Vec<u8>| -> Result<usize, OutboundError> {
@@ -230,9 +256,7 @@ pub(super) fn read_response(
         }
     }
     let body = String::from_utf8(body).map_err(|_| OutboundError::InvalidResponse)?;
-    Ok(OutboundResponse::new(
-        head.status,
-        head.headers,
-        SecretString::new(body),
-    ))
+    let reusable = head.keep_alive && head.content_length.is_some();
+    let response = OutboundResponse::new(head.status, head.headers, SecretString::new(body));
+    Ok((response, reusable))
 }

@@ -14,7 +14,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::cert::TestCa;
 use super::peer::{Behavior, OK_RESPONSE, Peer};
-use super::wire::{self, MAX_BODY, MAX_HEAD, MAX_HEADERS, MAX_REQUEST};
+use super::wire::{self, MAX_BODY, MAX_HEAD, MAX_HEADERS, MAX_REQUEST, Persistence};
 use super::{OutboundClientError, OutboundSettings, TestOutboundClient};
 
 const HOST: &str = "peer.test";
@@ -97,7 +97,7 @@ fn encoded_message_matches_the_expected_bytes() {
         ),
     ];
     for (request, expected) in cases {
-        let encoded = wire::encode(&request).expect("encode");
+        let encoded = wire::encode(&request, Persistence::Close).expect("encode");
         assert_eq!(encoded.host, "peer.test");
         let port = if request.url().contains(":8443") {
             8443
@@ -334,7 +334,7 @@ fn request_size_is_limited() {
             .with_body(SecretString::new("a".repeat(length)))
     };
     // 本文の長さが 5 桁の間は、本文のほかの大きさは変わらない。
-    let probe = wire::encode(&request(10_000)).expect("encode");
+    let probe = wire::encode(&request(10_000), Persistence::Close).expect("encode");
     let overhead = probe.message.expose().len() - 10_000;
     let largest = MAX_REQUEST - overhead;
     assert_eq!(

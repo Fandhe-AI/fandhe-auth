@@ -233,7 +233,7 @@ fn judge(
 }
 
 /// `limit` の内に解決しなければ `None`。見張りのスレッドが期限に `Waker` を起こす。
-async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Option<T> {
+pub(super) async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Option<T> {
     let mut future = pin!(future);
     let until = Instant::now() + limit;
     let waker: Arc<Mutex<Option<Waker>>> = Arc::default();

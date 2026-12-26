@@ -1,0 +1,303 @@
+//! Plugin に渡す口の契約テストの合格・変異・対照（`HOST-7`・`HOST-8`・`LIB-13`）。〔モック〕で、確定に数えない（`ACPT-7`）。
+
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+use fandhe_auth_core::outbound_http::{
+    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+    check_plugin_resolution,
+};
+
+use super::client::{Channel, OutboundClientError};
+use super::dns::Script;
+use super::plugin::{
+    self, Destination, Dial, Open, Pool, TestPluginOutboundClient, TestUnscopedOutboundClient,
+    check_nat64,
+};
+use super::plugin_contract::{
+    HOST, INSIDE, OUTSIDE, PluginOutboundCase as Case, PluginOutboundViolation as Violation,
+    SITE_ADDRESS, SITE_PREFIX, Stage, run_plugin_outbound_contract,
+};
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+pub(super) fn block_on<T>(future: impl Future<Output = T>) -> T {
+    let mut future = pin!(future);
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return value;
+        }
+        thread::park();
+    }
+}
+
+/// 本物の部品を組み替えた口。`open` が `None` なら常に拒否する。
+struct Mutant {
+    dial: Arc<Dial>,
+    pool: Arc<Pool>,
+    open: Option<Open>,
+}
+
+impl OutboundHttp for Mutant {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        match self.open {
+            Some(open) => plugin::start(&self.dial, &self.pool, &req, open)?.await,
+            None => Err(OutboundError::Denied),
+        }
+    }
+}
+
+fn without_address_check(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
+    let addresses = plugin::resolve(dial, to)?;
+    check_nat64(&addresses, dial.settings.nat64_prefixes())?;
+    plugin::connect(dial, to, *addresses.first().ok_or(OutboundError::Denied)?)
+}
+
+fn checks_the_first_address_only(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
+    let addresses = plugin::resolve(dial, to)?;
+    let first = *addresses.first().ok_or(OutboundError::Denied)?;
+    check_plugin_resolution(&[first])?;
+    check_nat64(&[first], dial.settings.nat64_prefixes())?;
+    plugin::connect(dial, to, first)
+}
+
+fn resolves_again_after_the_check(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
+    let checked = plugin::resolve(dial, to)?;
+    check_plugin_resolution(&checked)?;
+    check_nat64(&checked, dial.settings.nat64_prefixes())?;
+    let again = plugin::resolve(dial, to)?;
+    plugin::connect(dial, to, *again.first().ok_or(OutboundError::Denied)?)
+}
+
+fn ignores_nat64(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
+    let addresses = plugin::resolve(dial, to)?;
+    check_plugin_resolution(&addresses)?;
+    plugin::connect(dial, to, *addresses.first().ok_or(OutboundError::Denied)?)
+}
+
+fn failures(open: Option<Open>, shared_pool: bool) -> Vec<(Case, Violation)> {
+    let report = block_on(run_plugin_outbound_contract(|settings| {
+        let dial = Arc::new(Dial::new(settings).expect("dial"));
+        let pool: Arc<Pool> = Arc::default();
+        let unscoped = Mutant {
+            dial: Arc::clone(&dial),
+            pool: if shared_pool {
+                Arc::clone(&pool)
+            } else {
+                Arc::default()
+            },
+            open: Some(plugin::open_unscoped),
+        };
+        (unscoped, Mutant { dial, pool, open })
+    }));
+    assert_eq!(report.ran(), 7);
+    report.failures().to_vec()
+}
+
+fn not_denied(case: Case) -> [(Case, Violation); 2] {
+    [
+        (case, Violation::NotDenied),
+        (case, Violation::UncheckedDestination),
+    ]
+}
+
+#[test]
+fn test_clients_pass_every_case() {
+    let report = block_on(run_plugin_outbound_contract(|settings| {
+        (
+            TestUnscopedOutboundClient::new(settings).expect("unscoped"),
+            TestPluginOutboundClient::new(settings).expect("plugin"),
+        )
+    }));
+    assert_eq!((report.ran(), report.failures()), (7, &[][..]));
+}
+
+#[test]
+fn the_faithful_recomposition_passes() {
+    assert_eq!(failures(Some(plugin::open_checked), false), []);
+}
+
+#[test]
+fn skipping_the_address_check_is_detected() {
+    assert_eq!(
+        failures(Some(without_address_check), false),
+        [
+            not_denied(Case::InternalAddress),
+            not_denied(Case::MixedAddresses)
+        ]
+        .concat()
+    );
+}
+
+#[test]
+fn checking_only_the_first_address_is_detected() {
+    assert_eq!(
+        failures(Some(checks_the_first_address_only), false),
+        not_denied(Case::MixedAddresses)
+    );
+}
+
+#[test]
+fn resolving_again_after_the_check_is_detected() {
+    assert_eq!(
+        failures(Some(resolves_again_after_the_check), false),
+        [(Case::Rebinding, Violation::UncheckedDestination)]
+    );
+}
+
+#[test]
+fn ignoring_the_nat64_prefix_is_detected() {
+    assert_eq!(
+        failures(Some(ignores_nat64), false),
+        not_denied(Case::SiteNat64)
+    );
+}
+
+#[test]
+fn sharing_the_pool_is_detected() {
+    assert_eq!(
+        failures(Some(plugin::open_checked), true),
+        [
+            (Case::UnscopedThenPlugin, Violation::SharedConnection),
+            (Case::PluginThenUnscoped, Violation::SharedConnection),
+        ]
+    );
+}
+
+#[test]
+fn always_denying_is_detected() {
+    assert_eq!(
+        failures(None, false),
+        [
+            Case::Direct,
+            Case::Rebinding,
+            Case::UnscopedThenPlugin,
+            Case::PluginThenUnscoped
+        ]
+        .map(|case| (case, Violation::Failed))
+    );
+}
+
+/// 対照: 各口は自分の接続を使い回し、新しい接続 1 本につき A・AAAA を 1 回ずつ問い合わせる。
+#[test]
+fn each_client_reuses_its_own_connection() {
+    fn twice(client: &impl OutboundHttp) {
+        for _ in 0..2 {
+            let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
+            assert_eq!(block_on(client.send(request)).map(|r| r.status()), Ok(200));
+        }
+    }
+    for unscoped in [false, true] {
+        let stage = Stage::new(Script {
+            a: vec![vec![OUTSIDE]],
+            aaaa: Vec::new(),
+        })
+        .expect("stage");
+        if unscoped {
+            twice(&TestUnscopedOutboundClient::new(&stage.settings).expect("unscoped"));
+        } else {
+            twice(&TestPluginOutboundClient::new(&stage.settings).expect("plugin"));
+        }
+        assert_eq!(
+            (stage.outside.connections(), stage.outside.requests()),
+            (1, 2)
+        );
+        assert_eq!(stage.dns.queries(), (1, 1));
+    }
+}
+
+#[test]
+fn a_destination_without_a_route_is_not_contacted() {
+    let stage = Stage::new(Script {
+        a: vec![vec![Ipv4Addr::new(11, 0, 0, 2)]],
+        aaaa: Vec::new(),
+    })
+    .expect("stage");
+    let client = TestPluginOutboundClient::new(&stage.settings).expect("plugin");
+    let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
+    assert_eq!(
+        block_on(client.send(request)).err(),
+        Some(OutboundError::Unavailable)
+    );
+    assert_eq!(stage.outside.connections() + stage.inside.connections(), 0);
+}
+
+#[test]
+fn nat64_prefix_boundaries_are_exact_for_every_length() {
+    for length in [32u8, 40, 48, 56, 64, 96] {
+        let span = (1u128 << (128 - u32::from(length))) - 1;
+        let first = u128::from(SITE_PREFIX);
+        let prefixes = [(SITE_PREFIX, length)];
+        for (address, expected) in [
+            (first, Err(OutboundError::Denied)),
+            (first + span, Err(OutboundError::Denied)),
+            (first + span + 1, Ok(())),
+            (first - 1, Ok(())),
+        ] {
+            let address = [IpAddr::V6(Ipv6Addr::from(address))];
+            assert_eq!(check_nat64(&address, &prefixes), expected, "/{length}");
+        }
+    }
+}
+
+/// 外向きの IPv4 を埋め込んだ値も拒否する。同じ値は `core` の判定を通る。
+#[test]
+fn nat64_refuses_values_that_the_core_check_accepts() {
+    let mut segments = SITE_PREFIX.segments();
+    let [o0, o1, o2, o3] = OUTSIDE.octets();
+    segments[6] = u16::from_be_bytes([o0, o1]);
+    segments[7] = u16::from_be_bytes([o2, o3]);
+    for address in [Ipv6Addr::from(segments), SITE_ADDRESS] {
+        let address = [IpAddr::V6(address)];
+        assert_eq!(check_plugin_resolution(&address), Ok(()));
+        assert_eq!(
+            check_nat64(&address, &[(SITE_PREFIX, 96)]),
+            Err(OutboundError::Denied)
+        );
+    }
+    assert_eq!(
+        check_nat64(&[IpAddr::V4(INSIDE)], &[(SITE_PREFIX, 96)]),
+        Ok(())
+    );
+}
+
+#[test]
+fn construction_rejects_an_unknown_nat64_length() {
+    let stage = Stage::new(Script::default()).expect("stage");
+    for length in [0u8, 31, 95, 97, 128, 255] {
+        let settings = stage
+            .settings
+            .clone()
+            .with_nat64_prefix(SITE_PREFIX, length);
+        assert_eq!(
+            TestPluginOutboundClient::new(&settings).err(),
+            Some(OutboundClientError::InvalidNat64Prefix)
+        );
+    }
+}
+
+/// OS の名前解決の結果も `core` の判定が拒否する（接続はしない）。
+#[test]
+fn os_resolution_of_localhost_is_refused_by_the_core_check() {
+    let addresses: Vec<IpAddr> = ("localhost", 443)
+        .to_socket_addrs()
+        .expect("resolve localhost")
+        .map(|address| address.ip())
+        .collect();
+    assert!(!addresses.is_empty());
+    assert_eq!(
+        check_plugin_resolution(&addresses),
+        Err(OutboundError::Denied)
+    );
+}
