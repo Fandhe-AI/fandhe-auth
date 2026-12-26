@@ -203,6 +203,7 @@ fn ocl49_unknown_time_rejects_the_callback() {
     );
     assert_eq!(got.rejected, Some(CallbackRejected::RequestExpired));
     assert_eq!(got.ports, (0, 0));
+    assert!(got.clears);
 }
 
 // `state`、結び付け、期限、`iss` の順に見る。

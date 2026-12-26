@@ -810,37 +810,37 @@ fn csrf49_clear_value_ignores_the_configured_max_age() {
 #[test]
 fn csrf49_unmatched_state_or_binding_returns_no_clear_value() {
     use CallbackRejected as R;
+    // (期待する区分, `state` を落とすか)。欠落は `state` の場合だけ区別がある。
     let cases = [
-        R::StateMismatch,
-        R::BrowserBindingMissing,
-        R::BrowserBindingMismatch,
+        (R::StateMismatch, false),
+        (R::StateMismatch, true),
+        (R::BrowserBindingMissing, false),
+        (R::BrowserBindingMismatch, false),
     ];
-    for expected in cases {
-        for missing_state in [false, true] {
-            let [started, other] = start();
-            let exchange = Exchange::for_request(&started);
-            let verifier = Verifier::for_request(&started);
-            let mut state = Some(param(&started, "state"));
-            let other_state = param(&other, "state");
-            let mine = binding_of(started.state_cookie);
-            let theirs = binding_of(other.state_cookie);
-            let binding = match expected {
-                R::StateMismatch => {
-                    state = (!missing_state).then_some(other_state);
-                    Some(mine.as_str())
-                }
-                R::BrowserBindingMissing => None,
-                _ => Some(theirs.as_str()),
-            };
-            let outcome = ready(started.pending.complete(
-                params_with_iss(state.as_deref(), Some(ISSUER), Some("code"), binding),
-                &FakeSha,
-                &CLOCK,
-                &exchange,
-                &verifier,
-            ));
-            assert_eq!(outcome.result.unwrap_err(), expected);
-            assert!(outcome.clear_state_cookie.is_none(), "{expected:?}");
-        }
+    for (expected, missing_state) in cases {
+        let [started, other] = start();
+        let exchange = Exchange::for_request(&started);
+        let verifier = Verifier::for_request(&started);
+        let mut state = Some(param(&started, "state"));
+        let other_state = param(&other, "state");
+        let mine = binding_of(started.state_cookie);
+        let theirs = binding_of(other.state_cookie);
+        let binding = match expected {
+            R::StateMismatch => {
+                state = (!missing_state).then_some(other_state);
+                Some(mine.as_str())
+            }
+            R::BrowserBindingMissing => None,
+            _ => Some(theirs.as_str()),
+        };
+        let outcome = ready(started.pending.complete(
+            params_with_iss(state.as_deref(), Some(ISSUER), Some("code"), binding),
+            &FakeSha,
+            &CLOCK,
+            &exchange,
+            &verifier,
+        ));
+        assert_eq!(outcome.result.unwrap_err(), expected);
+        assert!(outcome.clear_state_cookie.is_none(), "{expected:?}");
     }
 }
