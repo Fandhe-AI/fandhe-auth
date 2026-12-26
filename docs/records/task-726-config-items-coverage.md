@@ -117,6 +117,9 @@ E の行は、その場所の検査があることを指すだけで、`validate
 
 - 関数の引数だけで受ける設定、`pub(crate)` の型、公開の enum・型の別名・マクロや型引数の欄、`bool` や文字列の設定は見ない。
 - crate の外から届く型かの判定はしない。
+- このため「一覧に無い」2 型は公開の struct に限った結果で、一覧に無い設定の全部ではない。走査が見ない `pub(crate)` の型には、
+  `client` の `RefreshIntervals`・`VerifierPolicy`（`max_token_len` は一覧の 8 章が表に無いと記す）、`core` の `DpopLimits`・`IatWindow`・
+  `ProofLengthLimits`・`JtiRetention`・寿命の上限の 3 型がある（`VerifierPolicy` のほかは一覧の 8 章が表 B に対応させている）。
 - 発見的な走査で、人のレビュー（`TASK-83`）の代わりにならない。
 
 ## 8. 確かめ
