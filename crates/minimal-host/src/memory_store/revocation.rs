@@ -316,6 +316,10 @@ impl MemoryStore {
     ) -> Result<(), StoreError> {
         let (change, records) = revocation.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Revocation])?;
+        // 適用済みの番号を持たないので、台帳の記録を伴う呼び出しは何も変えない（黙って無視しない）。
+        if change.ledger_entry().is_some() {
+            return Err(StoreError::Unknown);
+        }
         let principal = change.principal();
         self.atomically(|s| {
             let credential = live_credential(s, principal, change.credential_id())

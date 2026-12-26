@@ -2,6 +2,8 @@
 
 `task-504-storage-forms.md` の分母 8 の下に付いていた TASK-505 の節を、そこから原文のまま移した（30 KB の予算のため）。
 
+全体の形（識別部 + 区切り + 秘密部）の案は `task-256-recovery-code.md` にある。案で、決定ではない。
+
 ## TASK-505 1/6（#737）復旧コードの保存の列の形（分母 8 は変えない）
 
 - 列の形は既存（`recovery_codes`: `code_id`・`principal_id`・`secret_sha256`〔32 バイトの CHECK〕・`consumed`・`revoked`）のまま。形は spec の `D-2026-12-19-5` の (3)(a)（128 ビット・鍵なしの SHA-256・salt なし）による。人が NIST の原文を確かめた記録ではなく、同 (5)(a) の差が残る。salt・HMAC・argon2 は足していない。

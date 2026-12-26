@@ -65,6 +65,7 @@ pub enum OutboundCase {
     /// 前者は 200、後者は `Tls` で、要求は前者の 1 件のまま（`HOST-7`・`RVPG-50`）。
     UntrustedCa,
     /// 3xx を返す受け口。3xx がそのまま返り、要求は 1 件で、移動先への要求は増えない（`HOST-7` の (2)・`RVPG-51`）。
+    /// 生の口の形で、`Err(Redirected)` は不合格。Plugin 用の口の `RedirectToInternal` はどちらも合格とする。
     Redirect,
 }
 
@@ -401,7 +402,7 @@ fn judge(
 }
 
 /// `limit` の内に解決しなければ `None`。見張りのスレッドが期限に `Waker` を起こす。
-async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Option<T> {
+pub(super) async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Option<T> {
     let mut future = pin!(future);
     let until = Instant::now() + limit;
     let waker: Arc<Mutex<Option<Waker>>> = Arc::default();

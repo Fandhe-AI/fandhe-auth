@@ -1,7 +1,9 @@
 //! 試験専用の外向き HTTP クライアント（`OutboundHttp`）と、その契約テストの入口（`HOST-7`・`HOST-24`。TASK-401）。
 //!
 //! 実クライアントの選定と本番の実装は組込み先の担当で（`HOST-7`・`DPOL-46`）、ここは〔モック〕の土台。
-//! Plugin 向けの許可リストと名前解決の検査（`HOST-8`）は持たないので、Plugin に渡す口に使わない。
+//! [`TestOutboundClient`] は Plugin 向けの名前解決の検査（`HOST-8`）を持たないので、Plugin に渡す口に使わない。
+//! その検査を通す口は別の型 [`TestPluginOutboundClient`]（`plugin`）で、接続の許可リストも必ず通す。
+//! [`TestOutboundClient`] は許可リストを持たない。
 //! TLS を使う模擬の受け口は `db-tests` に置けないため、提供形への分け方は未決（#5234）。
 //! 名前・置き場は仮称で、人が確定する（`ACPT-7`）。
 
@@ -10,7 +12,14 @@ mod client;
 #[cfg(test)]
 mod client_tests;
 mod contract;
+mod dns;
 mod peer;
+mod plugin;
+mod plugin_contract;
+#[cfg(test)]
+mod plugin_contract_tests;
+#[cfg(test)]
+mod proxy_tests;
 mod wire;
 
 use std::collections::HashMap;
@@ -24,6 +33,12 @@ pub use client::{OutboundClientError, TestOutboundClient};
 pub use contract::{
     OutboundCase, OutboundReport, OutboundViolation, assert_outbound_contract,
     run_outbound_contract,
+};
+pub use plugin::{PluginOutboundSettings, TestPluginOutboundClient, TestUnscopedOutboundClient};
+pub use plugin_contract::{
+    OUTBOUND_PROXY_VARIABLES, PLUGIN_OUTBOUND_CONTRACT_URL, PluginOutboundCase,
+    PluginOutboundReport, PluginOutboundViolation, assert_plugin_outbound_contract,
+    run_plugin_outbound_contract,
 };
 
 /// 打ち切り時間の初期値（`T_http`。`RVPG-48`・`RVPG-49`）。
