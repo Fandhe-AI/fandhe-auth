@@ -1,19 +1,27 @@
-//! 失敗の注入・同時消費・全文の後の注入と再試行の契約ケースを PostgreSQL 参照実装に流す（TASK-592 3/4・TASK-620 3/4。ADB-6・AUDB-14・AUDB-53）。Docker が要るので `#[ignore]`。
+//! 発行の契約ケース（TASK-245 1/8。LIFE-7・SESS-38）と、失敗の注入・同時消費・全文の後の注入と再試行の契約ケースを PostgreSQL 参照実装に流す（TASK-592 3/4・TASK-620 3/4。ADB-6・AUDB-14・AUDB-53）。Docker が要るので `#[ignore]`。
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-14` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と読み返しだけを見る。表の全体の数え直しはここだけが持つ。
 //! 変異 M6-1（全文を別々の自動 commit にする）は試験の中の包み `M6Store` で PostgreSQL に流す（TASK-592 4/4）。
 
-use fandhe_auth_adapter_pg::{InvitationFault, PgInvitationStore, install_invitation_schema};
+use fandhe_auth_adapter_pg::{
+    InvitationFault, PgInvitationStore, PgSessionStore, install_invitation_schema,
+    install_session_schema,
+};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, RegistrationBinding, Rejection, StoreError, WebauthnStateId,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, CredentialId,
+    InvitationIssuance, InvitationRedemption, InvitationStore, PresentedInvitation,
+    PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded, RegistrationBinding,
+    Rejection, SessionAuthentication, SessionId, SessionLineageId, SessionOriginRevocation,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::{
     self,
     invitation::{
         InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
-        RedeemInjection, RedemptionEffects, ReinvitationSeed,
+        RedeemInjection, RedemptionEffects, ReinvitationSeed, issue::InvitationIssueReadBack,
     },
+    session::SessionValueHashSource,
 };
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -26,6 +34,7 @@ use std::hash::{BuildHasher, Hasher};
 /// 孤児規則のための包み。注入は参照実装の固有の口へ、ほかは契約の操作・固有の準備へ委譲する。
 struct Store {
     inner: PgInvitationStore,
+    sessions: PgSessionStore,
     pool: PgPool,
 }
 
@@ -33,6 +42,7 @@ impl Store {
     fn new(pool: &PgPool) -> Self {
         Self {
             inner: PgInvitationStore::new(pool.clone()),
+            sessions: PgSessionStore::new(pool.clone()),
             pool: pool.clone(),
         }
     }
@@ -51,6 +61,12 @@ fn fault(at: RedeemInjection) -> InvitationFault {
 }
 
 impl InvitationStore for Store {
+    fn issue_invitation(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.issue_invitation(issuance)
+    }
     fn record_registration_attempt(
         &self,
         attempt: fandhe_auth_core::db_contract::Recorded<
@@ -134,6 +150,119 @@ impl InvitationInterruptedRedeem for Store {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner
             .redeem_invitation_interrupted(redemption, now_ms, fault(at))
+    }
+}
+
+impl SessionValueHashSource for Store {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        // 参照実装の `authenticate_session` が引ける形（値の SHA-256）。
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&sha256(presented.secret()));
+        SessionValueHash::new(out)
+    }
+}
+
+impl SessionStore for Store {
+    fn insert_session(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.insert_session(record)
+    }
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.renew_session_value(presented, renewal)
+    }
+    fn authenticate_session(
+        &self,
+        presented: &PresentedSession,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+        self.sessions.authenticate_session(presented, now_ms)
+    }
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.touch_session(id, now_ms)
+    }
+    fn revoke_session(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.revoke_session(revocation)
+    }
+    fn revoke_sessions_by_connection(
+        &self,
+        revocation: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.revoke_sessions_by_connection(revocation)
+    }
+    fn record_session_reauthentication(
+        &self,
+        reauthentication: Recorded<SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions
+            .record_session_reauthentication(reauthentication)
+    }
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+        self.sessions.session_authentication(id, now_ms)
+    }
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.assign_session_scope(assignment)
+    }
+    fn list_principal_sessions(
+        &self,
+        principal: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+        self.sessions
+            .list_principal_sessions(principal, current, now_ms)
+    }
+}
+
+impl InvitationIssueReadBack for Store {
+    fn count_issuer_records(
+        &self,
+        issuer: &PrincipalId,
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        let id = issuer.as_bytes().to_vec();
+        async move {
+            let n: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM change_records WHERE principal_id = $1")
+                    .bind(id)
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(|_| StoreError::Unknown)?;
+            usize::try_from(n).map_err(|_| StoreError::Unknown)
+        }
+    }
+    fn count_invitation_rows(
+        &self,
+        invitation: &PresentedInvitation,
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        let hash = sha256(invitation.secret());
+        async move {
+            let n: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM invitations WHERE secret_sha256 = $1")
+                    .bind(hash)
+                    .fetch_one(&self.pool)
+                    .await
+                    .map_err(|_| StoreError::Unknown)?;
+            usize::try_from(n).map_err(|_| StoreError::Unknown)
+        }
     }
 }
 
@@ -429,6 +558,7 @@ async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
         .connect_with(opts)
         .await
         .expect("connect");
+    install_session_schema(&pool).await.expect("session schema");
     install_invitation_schema(&pool).await.expect("schema");
     (running, pool)
 }
@@ -481,6 +611,124 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
         count(&pool, "SELECT count(*) FROM principal_contacts").await,
         1_300
     );
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 発行の契約ケース（LIFE-7・SESS-38）を流し、招待の表の文字列・JSON の列が連絡先だけであることを確かめる（SECR-1）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn issue_cases_pass_on_reference_impl() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::invitation::issue::issue_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (5, 0));
+
+    let text_columns: Vec<String> = sqlx::query_scalar(concat!(
+        "SELECT column_name::text FROM information_schema.columns ",
+        "WHERE table_schema = 'public' AND table_name = 'invitations' ",
+        "AND data_type IN ('text', 'character varying', 'json', 'jsonb')"
+    ))
+    .fetch_all(&pool)
+    .await
+    .expect("columns");
+    assert_eq!(text_columns, ["contact"]);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 失効のトランザクションが開いたままの発行は、失効の確定を待って拒否される（SESS-38・AUDB-2）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn issue_waits_for_a_concurrent_revocation_and_is_refused() {
+    let (running, pool) = start().await;
+    let store = Store::new(&pool);
+    // SECR-23: 値は実行ごとに変わる値から作る。
+    let random = || {
+        let r = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        SecretString::new(format!("v{r:016x}"))
+    };
+    let principal = PrincipalId::new(vec![0xC4]).expect("principal");
+    let value = PresentedSession::new(random()).expect("presented");
+    let record = SessionRecord::at_login(
+        SessionLineageId::new(vec![0xC4]).expect("lineage"),
+        principal.clone(),
+        store.session_value_hash(&value),
+        1_000,
+        10_000,
+        1_000,
+    )
+    .expect("record");
+    store
+        .insert_session(Recorded::new(record, ChangeKind::Issuance))
+        .await
+        .expect("insert");
+    let session = store
+        .authenticate_session(&value, 1_000)
+        .await
+        .expect("authenticate")
+        .expect("session")
+        .session()
+        .clone();
+    let scope = SessionScopeAssignment::new(session.clone(), SessionScope::Standard, 1_000);
+    store
+        .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
+        .await
+        .expect("scope");
+
+    let mut tx = pool.begin().await.expect("begin");
+    sqlx::query("UPDATE auth_sessions SET revoked_at_ms = 2000")
+        .execute(&mut *tx)
+        .await
+        .expect("revoke");
+
+    let issuance = InvitationIssuance::new(
+        ActingSessionCondition::new(AuthenticatedSession::new(session, principal), 2_000),
+        PresentedInvitation::new(random()).expect("invitation"),
+        Contact::new("waiting@example.invalid".to_owned()).expect("contact"),
+        1_000_000,
+    )
+    .expect("issuance");
+    let inner = PgInvitationStore::new(pool.clone());
+    let issuing = tokio::spawn(async move {
+        inner
+            .issue_invitation(Recorded::new(issuance, ChangeKind::Issuance))
+            .await
+    });
+    // 発行の文がロックの待ちに入るまで待ってから、失効を確定させる。
+    let mut waiting = false;
+    for _ in 0..500 {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("activity");
+        if n > 0 {
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(waiting, "issue did not wait for the revocation");
+    tx.commit().await.expect("commit");
+
+    assert_eq!(
+        issuing.await.expect("join"),
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    );
+    assert_eq!(count(&pool, "SELECT count(*) FROM invitations").await, 0);
+    assert_eq!(count(&pool, "SELECT count(*) FROM change_records").await, 0);
 
     pool.close().await;
     running.stop().expect("stops");

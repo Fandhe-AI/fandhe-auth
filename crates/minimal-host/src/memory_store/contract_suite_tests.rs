@@ -15,6 +15,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::auth_code::injection::{
     self, AuthCodeInterruptedExchange, AuthCodeRecordReadBack,
 };
+use fandhe_auth_db_tests::contract::invitation::issue::InvitationIssueReadBack;
 use fandhe_auth_db_tests::contract::invitation::{
     self, InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
     ReinvitationSeed,
@@ -26,6 +27,8 @@ use fandhe_auth_db_tests::suite;
 use super::auth_code::ExchangeInjection;
 use super::contract_identity_tests::seed_enrolled;
 use super::contract_tests::block_on;
+use super::digest::sha256;
+use super::records::Target;
 use super::redemption::RedeemInjection;
 use super::{MemoryStore, rejected};
 
@@ -163,6 +166,25 @@ impl InvitationReadBack for MemoryStore {
             roles: e.roles,
             attempts: e.attempts,
         })
+    }
+}
+
+impl InvitationIssueReadBack for MemoryStore {
+    async fn count_issuer_records(&self, issuer: &PrincipalId) -> Result<usize, StoreError> {
+        Ok(self
+            .lock()?
+            .changes
+            .iter()
+            .filter(|c| matches!(&c.target, Target::Principal(p) if p == issuer))
+            .count())
+    }
+
+    async fn count_invitation_rows(
+        &self,
+        invitation: &PresentedInvitation,
+    ) -> Result<usize, StoreError> {
+        let key = sha256(invitation.secret());
+        Ok(usize::from(self.lock()?.invitations.contains_key(&key)))
     }
 }
 

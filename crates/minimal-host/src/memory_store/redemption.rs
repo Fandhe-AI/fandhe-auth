@@ -2,12 +2,12 @@
 //! （`AUDB-14`・`AUDB-53`・`IDLK-21`・`IDLK-26`・`LIFE-10`）。
 
 use fandhe_auth_core::db_contract::{
-    Contact, CredentialId, InvitationRedemption, PresentedInvitation, PrincipalId, PrincipalRole,
-    Recorded, Rejection, StoreError,
+    Contact, CredentialId, InvitationIssuance, InvitationRedemption, PresentedInvitation,
+    PrincipalId, PrincipalRole, Recorded, Rejection, StoreError,
 };
 
 use super::credential::add_credential;
-use super::digest::{Digest, sha256};
+use super::digest::{Digest, sha256, sha256_session};
 use super::records::{ChangeEntry, Target, check_kinds};
 use super::{MemoryStore, fail_at, rejected};
 
@@ -144,6 +144,44 @@ impl MemoryStore {
                 });
             }
             fail_at(stop, RedeemInjection::BeforeCommit)
+        })
+    }
+
+    /// 操作中のセッション（同じ本人・未失効・期限内・通常のスコープ）の確認と、招待の行・記録の追加を
+    /// 1 回のロックで行う（`SESS-38`・`AUDB-2`）。招待はハッシュだけを鍵にする（`SECR-1`）。
+    ///
+    /// 条件の不成立は理由を区別せず、値の重複より先に拒否する（`THRT-25`）。
+    pub(super) fn issue(&self, issuance: Recorded<InvitationIssuance>) -> Result<(), StoreError> {
+        let (change, records) = issuance.into_parts();
+        let kinds = check_kinds(&records, &[])?;
+        let key = sha256(change.invitation().secret());
+        let acting = change.acting_session();
+        let current = sha256_session(acting.session());
+        self.atomically(|s| {
+            s.sessions
+                .get(&current)
+                .filter(|r| {
+                    r.principal.as_ref() == Some(acting.principal())
+                        && r.serves_tokens(acting.at_ms())
+                })
+                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            if s.invitations.contains_key(&key) {
+                return Err(rejected(Rejection::AlreadyRegistered));
+            }
+            let row = InvitationRow {
+                expires_at_ms: change.expires_at_ms(),
+                consumed: false,
+                contact: Some(change.contact().clone()),
+            };
+            s.invitations.insert(key, row);
+            for kind in kinds {
+                s.changes.push(ChangeEntry {
+                    target: Target::Principal(acting.principal().clone()),
+                    kind,
+                    at_ms: acting.at_ms(),
+                });
+            }
+            Ok(())
         })
     }
 

@@ -32,6 +32,7 @@ use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
 };
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
+use fandhe_auth_db_tests::contract::invitation::issue::InvitationIssueReadBack;
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
     RedeemInjection, RedemptionEffects, ReinvitationSeed,
@@ -544,6 +545,21 @@ impl InvitationInterruptedRedeem for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl InvitationIssueReadBack for Unit {
+    fn count_issuer_records(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn count_invitation_rows(
+        &self,
+        _: &PresentedInvitation,
+    ) -> impl Future<Output = Result<usize, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl InvitationReadBack for Unit {
     fn count_redemption_effects(
         &self,
@@ -1368,6 +1384,13 @@ fn audit_failure_table_has_three_cases_and_unknown_is_a_failure() {
 fn invitation_table_has_five_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::cases());
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
+}
+
+#[test]
+fn invitation_issue_table_has_five_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::invitation::issue::issue_cases());
     assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
 }
 
