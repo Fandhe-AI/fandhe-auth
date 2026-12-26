@@ -9,6 +9,8 @@
 
 pub mod replay;
 
+pub mod issue;
+
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -505,7 +507,7 @@ where
 /// 拒否は無い・消費済みと同じ `AlreadyConsumed`（THRT-25）。続けて `now == expires` で出して `Expired` が返ること
 /// （存在し未消費のときだけ返る分類なので、準備の空振りと、拒否での消費の両方を見分ける）。
 /// 陽性対照として、連絡先つきの招待は成功して全部が 1 件ずつ残ること。
-/// 連絡先の無い招待の発行の拒否は、発行の操作が無いのでここでは見ない（TASK-245）。
+/// 発行の操作は連絡先を型で必須にするので、連絡先の無い発行のケースは無い（[`issue`]）。
 fn registration_without_contact<
     S: InvitationStore + InvitationSeed + InvitationContactSeed + InvitationReadBack,
 >(

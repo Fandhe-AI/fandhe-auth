@@ -24,6 +24,7 @@ mod bundled;
 mod instances;
 mod sharing;
 mod store_contract;
+mod two_instances;
 mod unbundled;
 
 const KEY: u32 = 1;
