@@ -135,8 +135,8 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 複数プロセスにまたがる原子性（`AUDB-15`）は見ない（`TASK-793` と分担）。流す実装が本番の実装と同じことは型で防げない。
 - 組込み先の依存のどれかが通常の依存で `db-tests` を取ると本番に入りうる（確かめる手順の文書は #5240）。
 - `SessionExpirySeed` の置くセッションの前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は置いたままで交換・回転が通ることを前提にする（契約ごとに別の包みの型を渡してよい）。`session` の入口は、スコープ未保存で置く包み `Unscoped` で全部の表を流している。
+- `session`・`token`: `crates/minimal-host/src/memory_store/` の `contract_session_suite_tests.rs` の `session` と `contract_suite_tests.rs` の `token` が入口を流し、不合格 0・0 件の表なし（#8009。〔モック〕。確定に数えない）。
 - 受け入れ条件「メモリ実装で通る」のうち `audit` の入口は、流す恒久の試験が無い。
-  - `session`・`token`: `crates/minimal-host/src/memory_store/` の `contract_session_suite_tests.rs` の `session` と `contract_suite_tests.rs` の `token` が入口を流し、不合格 0・0 件の表なし（#8009。〔モック〕。確定に数えない）。
   - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。追跡先は親 #5230（`TASK-718`）。
 - ケース表 `contract::principal::cases` は、連絡先の一意性の 2 件だけである。本人が無いときに行を作らず拒否すること（`LIFE-5`）、本人が既に持つ連絡先を上書きせず拒否すること（`AUDB-49`）、渡された記録を捨てないこと・同じ単位で書くこと（`HOST-11`・`HOST-12`）、`assign_principal_role` は見ていない。表に足すのは既存の実装に影響するので、この issue では足さない。追跡先は #8002。本人が無いときと上書きの拒否は、第三者役の分を `crates/third-party-host/tests/contracts.rs` で個別に確かめる。
 - 第三者役（`crates/third-party-host/src/lib.rs`）の `records` は書くだけで読まず、`assign_principal_role` は常に `Unknown` を返す。
