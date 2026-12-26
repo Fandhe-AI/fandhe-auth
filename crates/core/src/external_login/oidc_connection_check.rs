@@ -18,16 +18,19 @@
 
 use core::fmt;
 
-use super::method_check::{CheckId, CheckItem, CheckStage, method_check_table};
+use super::connection_check::{
+    ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration, pkce_s256,
+    present, same_connection,
+};
+use super::method_check::CheckId;
+#[cfg(test)]
+use super::method_check::CheckItem;
 use super::{ClientSecretMethod, ConnectionId};
 use crate::outbound_http::{OutboundAllowlist, OutboundMethod, OutboundRequest};
 use crate::plugin_registry::ExternalAuthMethod;
 
 /// ID トークンの署名方式の候補（`PLG-42`・`D-2026-12-19-6`）。完全一致だけを受ける。自社の発行用の型は使わない（`PLG-28`）。
 const ID_TOKEN_ALGS: [&str; 2] = ["RS256", "ES256"];
-
-/// PKCE の必須の方式（`PLG-6`）。
-const PKCE_METHOD: &str = "S256";
 
 /// 未検査の OIDC の接続の設定。欠けを表せる形で受け、既定値で埋めない（`HOST-17`）。`Default` は実装しない。
 pub(crate) struct OidcConnectionConfig {
@@ -50,24 +53,6 @@ impl fmt::Debug for OidcConnectionConfig {
     }
 }
 
-/// 拒否の種類。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ConnectionConfigErrorKind {
-    /// 未設定・空。
-    Unset,
-    /// 許されない値・宛先。
-    NotAllowed,
-    /// 表の項目に検査が無い。
-    NotImplemented,
-}
-
-/// 拒否した項目と種類。設定の値は持たない。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ConnectionConfigError {
-    pub(crate) item: CheckId,
-    pub(crate) kind: ConnectionConfigErrorKind,
-}
-
 /// OIDC の接続の設定の固有の項目を確かめる。
 ///
 /// - 前提: `allowlist` はその接続の登録済みの許可リスト。提供元の応答から作らない（`HOST-8`）。
@@ -78,22 +63,9 @@ pub(crate) fn validate_oidc_connection(
     config: &OidcConnectionConfig,
     allowlist: &OutboundAllowlist,
 ) -> Result<(), ConnectionConfigError> {
-    let rows = method_check_table(ExternalAuthMethod::Oidc).specific;
-    validate_rows(rows, connection_id, config, allowlist)
-}
-
-/// `rows` の登録の段の行を順に確かめる。表と分けているのは、検査の無い行の拒否を試験するため。
-fn validate_rows(
-    rows: &[CheckItem],
-    connection_id: &ConnectionId,
-    config: &OidcConnectionConfig,
-    allowlist: &OutboundAllowlist,
-) -> Result<(), ConnectionConfigError> {
-    for row in rows.iter().filter(|r| r.stage == CheckStage::Registration) {
-        validate_item(row.id, connection_id, config, allowlist)
-            .map_err(|kind| ConnectionConfigError { item: row.id, kind })?;
-    }
-    Ok(())
+    check_registration(ExternalAuthMethod::Oidc, |item| {
+        validate_item(item, connection_id, config, allowlist)
+    })
 }
 
 /// 試験だけが任意の行を渡す口。本番ビルドには無い（`PLG-43`）。
@@ -104,7 +76,9 @@ pub(super) fn validate_rows_for_test(
     config: &OidcConnectionConfig,
     allowlist: &OutboundAllowlist,
 ) -> Result<(), ConnectionConfigError> {
-    validate_rows(rows, connection_id, config, allowlist)
+    super::connection_check::check_rows_for_test(rows, |item| {
+        validate_item(item, connection_id, config, allowlist)
+    })
 }
 
 /// 1 項目の検査。ほかの項目が先に通ったことを前提にしない。
@@ -127,28 +101,11 @@ fn validate_item(
             }
         }
         CheckId::JwksUri => present(&config.jwks_uri).map(drop),
-        CheckId::PkceS256Support => {
-            let methods = &config.code_challenge_methods;
-            if methods.is_empty() {
-                Err(Unset)
-            } else if methods.iter().any(|m| m == PKCE_METHOD) {
-                Ok(())
-            } else {
-                Err(NotAllowed)
-            }
-        }
+        CheckId::PkceS256Support => pkce_s256(&config.code_challenge_methods),
         CheckId::ClientSecretMethod => config.client_secret_method.map(drop).ok_or(Unset),
         CheckId::DestinationAllowlist => destinations(connection_id, config, allowlist),
         _ => Err(NotImplemented),
     }
-}
-
-/// 未設定と空文字を拒否して値を返す。
-fn present(value: &Option<String>) -> Result<&str, ConnectionConfigErrorKind> {
-    value
-        .as_deref()
-        .filter(|v| !v.is_empty())
-        .ok_or(ConnectionConfigErrorKind::Unset)
 }
 
 /// discovery・`jwks_uri`・`token_endpoint` の宛先がこの接続の許可リスト内か。URL の形の拒否も照合が兼ねる。
@@ -160,9 +117,7 @@ fn destinations(
     config: &OidcConnectionConfig,
     allowlist: &OutboundAllowlist,
 ) -> Result<(), ConnectionConfigErrorKind> {
-    if allowlist.connection_id() != connection_id {
-        return Err(ConnectionConfigErrorKind::NotAllowed);
-    }
+    same_connection(connection_id, allowlist)?;
     let issuer = present(&config.issuer)?;
     let jwks_uri = present(&config.jwks_uri)?;
     let token_endpoint = present(&config.token_endpoint)?;
@@ -174,9 +129,5 @@ fn destinations(
         OutboundRequest::new(OutboundMethod::Get, jwks_uri),
         OutboundRequest::new(OutboundMethod::Post, token_endpoint),
     ];
-    requests.iter().try_for_each(|r| {
-        allowlist
-            .check(r)
-            .map_err(|_| ConnectionConfigErrorKind::NotAllowed)
-    })
+    all_allowed(allowlist, &requests)
 }
