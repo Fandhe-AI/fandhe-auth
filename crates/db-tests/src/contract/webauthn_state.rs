@@ -1,7 +1,12 @@
 //! 領域「WebAuthn の state」の契約テストの本体（TASK-588 3/4）。
 //!
 //! 同時消費と再提示、期限の境界の 2 ケース（ADB-2・AUDB-9）は戻り値だけで判定する。
+//! 同じ ID の再保存の拒否は [`rejection_cases`]（TASK-718。AUDB-9・AUDB-30）。
 //! 失敗の理由は件数だけで、ID・本体の値を出さない（SECR-23〜27）。
+
+mod rejection;
+
+pub use rejection::rejection_cases;
 
 use super::join_all;
 use crate::runner::{Case, CaseFuture};

@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、拒否の表 `contract::recovery_code::rejection_cases`（2 件）・`contract::auth_code::rejection_cases`（4 件）・`contract::webauthn_state::rejection_cases`（2 件）を追加し、`suite::recovery_code`・`suite::auth_code`・`suite::webauthn_state`（`_report` を含む）でも流すようにした（`TASK-718`・`LIB-12`・`AUDB-6`）。trait の境界は変えない。版は上げていない。
+  移行: この 3 つの入口を流す実装は次を満たす。復旧コードの別の本人・秘密部の不一致は `Rejected(AlreadyConsumed)` で拒んで行を変えない（`LIFE-24`・`THRT-25`）。認可コードの `redirect_uri`・PKCE の不一致と省略はコードを消費して拒む（`OPRV-32`・`OPRV-34`）。同じ値の認可コードと同じ ID の state の再保存は、消費済みを含めて `Rejected(AlreadyRegistered)` で拒み、上書きしない（`AUDB-9`・`AUDB-30`）。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::RecoveryCodeReissue::new` が、本人と時刻の代わりに `ActingSessionCondition` と復旧コードを受ける形になった。`RecoveryCodeStore::reissue_recovery_codes` の実装には、操作中のセッションの条件を発行と同じ原子的な操作の中で確かめる義務が増える（`TASK-236`・`SESS-38`・`AUDB-49`・`D-2026-12-26-1` の (3)(l)）。
   移行: 呼び出し側は `ActingSessionCondition` を渡す。実装側は、同じトランザクションの中で条件を確かめ（値の入れ替え・失効と直列化する）、満たさなければ識別部の衝突より先に `StoreError::Rejected(Rejection::AlreadyConsumed)` を返して何も変えない。
 - **破壊的変更**: `fandhe-auth-db-tests` の `contract::recovery_code::reissue_cases` と `suite` の復旧コードの入口に、`SessionStore` などの境界が増えた。表 `reissue_condition_cases`（3 件）と trait `RecoveryCodeRecordReadBack` を追加した（`TASK-236`・`LIB-12`）。

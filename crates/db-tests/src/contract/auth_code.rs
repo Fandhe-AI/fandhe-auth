@@ -4,12 +4,16 @@
 //! セッションの失効後の交換と、書き込みの直前で止める競合は [`session_validity_cases`]（TASK-589 6/8。AUDB-11）。
 //! 別クライアントの提示の拒否は [`binding_mismatch_cases`]（TASK-609 5/8。AUDB-48・OPRV-32）。
 //! 交換の戻り値が発行時に結び付けた値と欄ごとに一致することは [`grant_reflection_cases`]（TASK-609 6/8。AUDB-48）。
+//! `redirect_uri`・PKCE の不一致と省略の拒否、同じ値の再保存の拒否は [`rejection_cases`]（TASK-718。OPRV-32・OPRV-34・AUDB-30）。
 //! 新しい口と表は仮称で人の確認待ち。変異 M3-1〜M3-3 は `tests/mutation/auth_code_m3.rs`。
 //! 未決（契約の doc のとおり）: 期限の後・セッション無効の後の再提示での失効と、拒否の種類。合否に入れない。
 //! 同時交換で負けた側が勝った側の発行物を失効させるかは人の確認待ちで、同時交換の合否に使わない。
 //! 失敗の理由は段の名前・試行の番号・件数だけで、値・jti・セッション値を出さない（SECR-23〜27）。
 
 pub mod injection;
+mod rejection;
+
+pub use rejection::rejection_cases;
 
 use super::pause::PauseGate;
 use super::session::SessionExpirySeed;
@@ -282,12 +286,8 @@ async fn seed_grant<S: AuthCodeStore + SessionExpirySeed>(
     {
         return Err(format!("attempt {attempt}: session seed failed"));
     }
-    let new = NewAuthCode::new(
-        AuthCodeValue::new(SecretString::new(value.secret().expose().to_owned())).ok_or("code")?,
-        grant.clone(),
-        session.clone(),
-        CODE_EXPIRES_MS,
-    );
+    let new =
+        new_auth_code(&value, grant.clone(), session.clone(), CODE_EXPIRES_MS).ok_or("code")?;
     if store.issue_auth_code(&new).await.is_err() {
         return Err(format!("attempt {attempt}: issue failed"));
     }
@@ -297,6 +297,17 @@ async fn seed_grant<S: AuthCodeStore + SessionExpirySeed>(
         grant,
         session,
     })
+}
+
+/// `value` と同じ値のコードの発行の引数を作る（再保存の試みでも使う）。
+fn new_auth_code(
+    value: &AuthCodeValue,
+    grant: AuthCodeGrant,
+    session: SessionId,
+    expires_at_ms: i64,
+) -> Option<NewAuthCode> {
+    let value = AuthCodeValue::new(SecretString::new(value.secret().expose().to_owned()))?;
+    Some(NewAuthCode::new(value, grant, session, expires_at_ms))
 }
 
 fn is_already_consumed(r: &Result<AuthCodeGrant, StoreError>) -> bool {

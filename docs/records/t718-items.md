@@ -147,7 +147,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」はしていない。招待の照会の口の公開は `crates/core/src/invitation.rs` の `TODO(TASK-584)` の判断を待つ。追跡先は #8003。
 - `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
 - 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の `principal`・招待の再送の照合・台帳のほかに次がある。
-  - #8007: `recovery_code` の別の本人・秘密部の不一致の一様な拒否と行を変えないこと（`LIFE-24`・`THRT-25`）。`auth_code` の `redirect_uri`・PKCE の不一致と省略の拒否（`OPRV-32`・`OPRV-34`）と同じハッシュの再保存の拒否。`webauthn_state` の同じ ID の再保存の拒否（`AUDB-9`・`AUDB-30`）。
+  - #8007 の分（`recovery_code`・`auth_code`・`webauthn_state` の拒否）はケースを足した。件数と見ていない範囲は [`task-718-rejection-cases.md`](./task-718-rejection-cases.md)。
   - #8008: `recovery_flow` の別の本人・復旧でないスコープのセッションでの完了の拒否。初回の招待の表（`invitation::cases`）の本人 ID・credential ID・連絡先・`state` の重複での全体の巻き戻し（`AUDB-15`）。`insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（`HOST-11`・`HOST-12`）。
 - 公開 API の破壊的変更（`runner::Report` の改名と `TableRun`・`CaseOutcome` の欄の非公開）のため、この PR で workspace の版を 0.0.2 から 0.0.3 に上げた（`docs/records/task-717-version-bump.md`。確認は上の「利用者の確認」）。版を上げた crate の `api-diff` は走る検査が 0 件で、互換を示さない。
 

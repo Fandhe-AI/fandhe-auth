@@ -15,10 +15,9 @@
 //! - `invitation`: `record_registration_attempt`・`match_registration_attempt`（LIFE-11・THRT-25）は、
 //!   どのケースも呼ばない。初回の招待の表は、本人 ID・credential ID・連絡先・`state` が重複するときの
 //!   全体の巻き戻し（AUDB-15）を見ない。
-//! - `recovery_code`: 別の本人の提示と秘密部の不一致を一様に拒み、行を変えないこと（LIFE-24・THRT-25）。
-//! - `auth_code`: `redirect_uri`・PKCE の不一致と省略の拒否（OPRV-32・OPRV-34）、同じハッシュのコードの
-//!   再保存の拒否。
-//! - `webauthn_state`: 消費済みを含む同じ ID の再保存の拒否（AUDB-9・AUDB-30）。
+//! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存。
+//! - `auth_code`: 提示の不一致で記録を書かないこと（AUDB-48）。
+//! - `recovery_code`: `start_recovery` の経路での別の本人・秘密部の不一致（`recovery_flow` の表）。
 //! - `recovery_flow`: 別の本人のセッションと、復旧でないスコープのセッションでの完了の拒否。
 //! - `session`: `insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（HOST-11・HOST-12）。
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
@@ -267,6 +266,7 @@ contracts! {
         auth_code::binding_mismatch_cases,
         auth_code::grant_reflection_cases,
         auth_code::injection::injection_cases,
+        auth_code::rejection_cases,
     }
 
     fn credential / credential_report where [
@@ -342,6 +342,7 @@ contracts! {
         recovery_code::cases,
         recovery_code::reissue_cases,
         recovery_code::reissue_condition_cases,
+        recovery_code::rejection_cases,
     }
 
     fn recovery_flow / recovery_flow_report where [
@@ -424,6 +425,7 @@ contracts! {
 
     fn webauthn_state / webauthn_state_report where [WebauthnStateStore] {
         webauthn_state::cases,
+        webauthn_state::rejection_cases,
     }
 }
 

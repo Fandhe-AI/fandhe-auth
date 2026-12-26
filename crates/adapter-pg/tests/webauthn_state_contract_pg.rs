@@ -64,3 +64,52 @@ async fn concurrent_consume_leaves_every_row_consumed() {
     pool.close().await;
     running.stop().expect("stops");
 }
+
+/// 同じ ID の再保存の拒否（AUDB-9・AUDB-30）を参照実装に流す。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn rejection_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_webauthn_state_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || PgWebauthnStateStore::new(pool.clone()),
+        &contract::webauthn_state::rejection_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0));
+
+    // 参照実装に固有の確認: 再保存で行は増えず、全ての行が消費済みのまま。
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM webauthn_states")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(total, 200);
+    let unconsumed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM webauthn_states WHERE consumed = FALSE")
+            .fetch_one(&pool)
+            .await
+            .expect("unconsumed count");
+    assert_eq!(unconsumed, 0);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}

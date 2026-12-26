@@ -1287,6 +1287,17 @@ fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn rejection_tables_have_2_4_and_2_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, _) = run(contract::recovery_code::rejection_cases());
+    assert_eq!((report.executed(), report.failed()), (2, 2));
+    let (report, _) = run(contract::auth_code::rejection_cases());
+    assert_eq!((report.executed(), report.failed()), (4, 4));
+    let (report, _) = run(contract::webauthn_state::rejection_cases());
+    assert_eq!((report.executed(), report.failed()), (2, 2));
+}
+
+#[test]
 fn pending_authz_table_has_five_cases_and_unknown_is_a_failure() {
     // 保存・取り出しの成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::pending_authz::cases());
