@@ -76,3 +76,30 @@ NIST SP 800-63B-4 との関係は、2 つの記録を並べるだけで差を判
 
 - 文書だけで、試験は足していない。`SECR-2`・`SECR-3`・`SECR-4`・`LIFE-24`・`LIFE-28` を満たした・確定にしたとは読まない。
 - 前提の `TASK-247` は付け替えられただけで、その成果が受け入れられたとは読まない（`ACPT-7`）。
+
+## 2/6（#1739）8 本の発行
+
+対象は `LIFE-24`・`LIFE-28`（関連 `SECR-2`・`SECR-3`・`SECR-4`・`AUDB-49`・`HOST-2`）。上の 2 章の案の形で作った。形・名前は決定ではない。
+
+### 作ったもの
+
+- `crates/core/src/recovery_code_issue.rs`: 8 本の生成。本数は `RECOVERY_CODE_COUNT`、秘密部は `SECRET_BYTES`（16 バイト）の固定の定数で、呼び出しの引数にも設定にも口が無い。乱数の失敗では値を作らない。
+- `recovery_code_reissue.rs`: 入口の引数を「コードの組」から `Rng` に変え、保存に成功したときだけ平文の組を返す（Claude の案）。関門の拒否では乱数も保存先も使わない。
+- 平文は `IssuedRecoveryCodes::into_plaintexts` で 1 回だけ move で渡す。`expose` の本番の呼び出しは足していない。
+- PG の走査の試験の「全体」を発行の形に合わせた（5 章の引き継ぎ）。
+
+### 流した試験（2026-12-26）
+
+- `make lint`・`make build`・`make test`・`make check` は終了コード 0。生成部と入口の試験（〔モック〕）は `make test` に含み、8 本・秘密部 128 ビット・拒否・乱数の失敗・保存の失敗を見る。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test storage_dump_pg --test storage_dump_m4_2_pg --test storage_dump_m25_1_pg --test recovery_code_pg --test recovery_sha256_pg -- --ignored`: 6 件 passed、failed 0、終了コード 0（〔仮想〕）。
+
+### 限界
+
+- PG の試験の値は生成部と同じ形の試験用の値で、生成部の値を DB に入れた走査ではない。
+- 参照実装と〔モック〕の合格は、組込み先の DB の合格に数えない。`LIFE-24`・`LIFE-28`・`SECR-2`〜`SECR-4` を満たした・確定にしたとは読まない（`ACPT-7`・`CG-2`）。
+- `security-auditor` の監査は未実施（この実装の実行環境ではサブエージェントを起動できない）。
+
+### 人の確認待ち（決める人は利用者）
+
+- 文字列の形（base64url か Crockford の Base32 か）。発行した後に変えると旧いコードの照合に影響する。
+- module と型の名前・置き場（`LIB-15`）、入口が中で生成する形、本数の検査を契約にも入れるか。
