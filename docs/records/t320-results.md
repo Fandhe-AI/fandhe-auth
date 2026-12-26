@@ -116,8 +116,8 @@ Claude の案（決定ではない）: #1165 の子に issue を 1 件起票し�
 #### (iii) ほかの残り（#1165 が閉じると追跡先が無くなりうる）
 
 - `thin_verifier.rs` の `TODO(TASK-320)` 2 件: 未来の `iat` の拒否（許容幅が未決。専用の issue は無い）と、開発の入口の `cfg(test)`
-  （→ 2026-12-26: 未来の `iat` の拒否は #7878 で実装。下の節）
   （外すのは `DPOL-32` の人の記録の後。記録の側は #3570・`TASK-273` が指されているが、結線の追跡先ではない）。
+  （→ 2026-12-26: 未来の `iat` の拒否は #7878 で実装。下の節）
 - `lib.rs` の未使用の理由の文が `TASK-320` を指す。
 - 口の本番の実装（`TASK-685`・`TASK-672`）、`state` の一度だけの使用（`TASK-321`）。
 - 重複したパラメータと `error` 応答の扱い。#6353 は `temporarily_unavailable` だけを扱う。
@@ -151,7 +151,8 @@ Claude の案（決定ではない）: #1165 の子に issue を 1 件起票し�
 
 - 偽の口〔モック〕だけで確かめた（`thin_verifier/tests/iat_future.rs`・`callback/tests/id_token_wiring.rs`）。
   許容ちょうどの受理 100 件、許容を 1 秒越える拒否 100 件。
-- 変異の確認（一時的に入れて戻した）。どれも `iat_future.rs` の試験が落ちた。
+- 変異の確認（一時的に入れて戻した）。どれも次の試験が落ちた（`a_future_iat_fails_the_callback_with_its_own_label` は
+  `id_token_wiring.rs`、ほかは `iat_future.rs`）。
   - `>` を `>=` にする・許容幅を足さない: `a_fraction_of_a_second_is_truncated`・
     `an_iat_at_the_tolerance_is_accepted_and_one_second_beyond_is_rejected`・`the_time_comes_from_the_clock_port`
   - 判定を外す: 上の 3 件と `extreme_and_past_values_do_not_overflow`・`the_tolerance_does_not_apply_to_exp_or_nbf`・
