@@ -51,6 +51,9 @@ pub(crate) enum CheckId {
     DescriptorMethodConsistency,
     SelfIssuerCollision,
     ConfigCheck,
+    /// 宛先が許可リスト内であること（`PLG-42`・`HOST-8`。名前は仮称）。
+    /// その接続で使う全ての宛先（`HOST-8` の一覧）を対象にする。
+    DestinationAllowlist,
     Issuer,
     ClientId,
     AllowedSigningAlgorithms,
@@ -74,18 +77,34 @@ pub(crate) enum CheckId {
     DisabledConnectionRejection,
     EvidenceMatch,
     InvariantViolationRejection,
+    State,
+    /// 進行中の状態の期限切れの拒否（`PLG-4`）。
+    FlowExpiry,
+    /// 外部のトークン・任意の JSON の直接の受け入れの拒否（`PLG-12`）。
+    ExternalTokenRejection,
+    /// 不正・巨大な応答の拒否（`PLG-30`）。
+    MalformedResponseRejection,
+    /// 外向きの拒否が種別によらず同じ形（`PLG-32`）。
+    UniformOutwardRejection,
+    // 認証強度と step-up
+    /// 署名で守られていない・信頼する設定の無い強度の値を MFA 済みとしない（`PLG-16`）。
+    UnsignedStrengthRejection,
+    /// 再認証を確かめられない結果を step-up の充足としない（`PLG-39`。Should の行）。
+    StepUpSatisfaction,
     // OIDC・OAuth 2.0
     PkceS256,
-    State,
     Nonce,
     Iss,
     Aud,
     Alg,
     Azp,
     IdTokenSignature,
+    /// ID トークンの時刻。`exp`・`iat`・`nbf`（あれば検証する）を含む（`PLG-10`・`D-2026-12-19-4`）。
     IdTokenTime,
     AccessTokenAudience,
     UserinfoSubject,
+    /// OAuth の根拠を OIDC の認証強度とみなさない（`PLG-13`）。
+    OAuthEvidenceStrength,
     // SAML
     InResponseTo,
     SamlAudience,
@@ -108,6 +127,7 @@ pub(crate) struct CheckItem {
     pub(crate) id: CheckId,
     pub(crate) stage: CheckStage,
     /// 段によらず、その項目を確かめる契約テストの組。組に入れる項目は、`stage` ではなく `suite` で引く。
+    /// 組の中身の正は `PLG-36` の割り当ての一覧（この表の行が組の全部とは限らない）。
     pub(crate) suite: ContractSuite,
     /// 根拠のビヘイビア ID。
     pub(crate) refs: &'static [&'static str],
@@ -155,6 +175,8 @@ const fn contract(id: CheckId, suite: ContractSuite, refs: &'static [&'static st
     }
 }
 
+// `state` の照合は全方式の必須項目にする（`PLG-36` の割り当ての一覧が `PLG-5` の `state` を共通の組に置く）。
+// SAML にも当てるのは厳しい側の読みで、Claude の読み（決定ではない）。
 const COMMON: &[CheckItem] = {
     use CheckId as I;
     use ContractSuite::Common as C;
@@ -166,16 +188,23 @@ const COMMON: &[CheckItem] = {
         registration(I::ConfigCheck, C, &["HOST-17", "PLG-42"]),
         runtime(I::StartSelectionBinding, C, &["PLG-1"]),
         runtime(I::FlowResultBinding, C, &["PLG-2"]),
+        runtime(I::State, C, &["PLG-5"]),
         runtime(I::SingleUse, C, &["PLG-3"]),
+        runtime(I::FlowExpiry, C, &["PLG-4"]),
         runtime(I::StableSubject, C, &["PLG-15"]),
         runtime(I::SecretRedaction, C, &["PLG-38"]),
         runtime(I::DisabledConnectionRejection, C, &["PLG-40"]),
         runtime(I::EvidenceMatch, C, &["PLG-43"]),
+        runtime(I::UniformOutwardRejection, C, &["PLG-32"]),
         contract(
             I::InvariantViolationRejection,
             C,
             &["PLG-1", "PLG-2", "PLG-3", "PLG-15", "PLG-38", "PLG-40"],
         ),
+        contract(I::FlowExpiry, C, &["PLG-4"]),
+        contract(I::ExternalTokenRejection, C, &["PLG-12"]),
+        contract(I::MalformedResponseRejection, C, &["PLG-30"]),
+        contract(I::UniformOutwardRejection, C, &["PLG-32"]),
     ]
 };
 
@@ -191,19 +220,24 @@ const OIDC_SPECIFIC: &[CheckItem] = {
         registration(I::JwksUri, O, &["PLG-42"]),
         registration(I::PkceS256Support, O, &["PLG-42"]),
         registration(I::ClientSecretMethod, O, &["PLG-42"]),
+        registration(I::DestinationAllowlist, O, &["HOST-8", "PLG-42"]),
         runtime(I::PkceS256, O, &["PLG-6"]),
-        runtime(I::State, C, &["PLG-5"]),
         runtime(I::Nonce, O, &["PLG-5", "PLG-7"]),
         runtime(I::Iss, C, &["PLG-43"]),
         runtime(I::Aud, C, &["PLG-43"]),
         runtime(I::Alg, C, &["PLG-43"]),
         runtime(I::Azp, C, &["PLG-43"]),
+        runtime(I::UnsignedStrengthRejection, O, &["PLG-16"]),
+        runtime(I::StepUpSatisfaction, O, &["PLG-39"]),
         contract(I::IdTokenSignature, O, &["PLG-8"]),
         contract(I::Alg, O, &["PLG-8"]),
         contract(I::Iss, O, &["PLG-9"]),
         contract(I::Aud, O, &["PLG-9"]),
         contract(I::Azp, O, &["PLG-9"]),
         contract(I::IdTokenTime, O, &["PLG-10"]),
+        contract(I::UnsignedStrengthRejection, O, &["PLG-16"]),
+        // `PLG-39` は Should の行。その方式の Plugin を登録する構成では組の合格条件になる（`PLG-36`）ので項目に置く。
+        contract(I::StepUpSatisfaction, O, &["PLG-39"]),
     ]
 };
 
@@ -219,15 +253,23 @@ const OAUTH_SPECIFIC: &[CheckItem] = {
         registration(I::PkceS256Support, O, &["PLG-42"]),
         registration(I::SubjectSource, O, &["PLG-42"]),
         registration(I::ClientSecretMethod, O, &["PLG-42"]),
+        registration(I::DestinationAllowlist, O, &["HOST-8", "PLG-42"]),
         runtime(I::PkceS256, O, &["PLG-6"]),
         runtime(I::AccessTokenAudience, C, &["PLG-43"]),
         runtime(I::UserinfoSubject, C, &["PLG-43"]),
+        runtime(I::UnsignedStrengthRejection, O, &["PLG-16"]),
+        runtime(I::StepUpSatisfaction, O, &["PLG-39"]),
         contract(I::AccessTokenAudience, O, &["PLG-14"]),
         contract(I::UserinfoSubject, O, &["PLG-14"]),
+        contract(I::OAuthEvidenceStrength, O, &["PLG-13"]),
+        contract(I::UnsignedStrengthRejection, O, &["PLG-16"]),
+        // Should の行（`PLG-39`）。
+        contract(I::StepUpSatisfaction, O, &["PLG-39"]),
     ]
 };
 
 // `Recipient`・`Destination` は ACS の URL から導く実行時の検査で、登録の項目にしない（`PLG-42`）。
+// 宛先の許可リストの項目は置かない（`PLG-42` の SAML の必須項目に、本体から送る宛先が無い）。
 // 否定の試験の 4 種類は必須の最小で、減らすには利用者の決定が要る（`D-2026-12-19-8` の (3)(b)）。
 const SAML_SPECIFIC: &[CheckItem] = {
     use CheckId as I;
@@ -243,6 +285,8 @@ const SAML_SPECIFIC: &[CheckItem] = {
         runtime(I::Recipient, C, &["PLG-43"]),
         runtime(I::Destination, C, &["PLG-43"]),
         runtime(I::ReplayRejection, S, &["PLG-34"]),
+        runtime(I::UnsignedStrengthRejection, S, &["PLG-16"]),
+        runtime(I::StepUpSatisfaction, S, &["PLG-39"]),
         contract(I::XmlSignature, S, &["PLG-33"]),
         contract(I::SignedElementMatch, S, &["PLG-33"]),
         contract(I::InResponseTo, S, &["PLG-33", "PLG-34"]),
@@ -255,6 +299,9 @@ const SAML_SPECIFIC: &[CheckItem] = {
         contract(I::CommentInjectionRejection, S, &["PLG-36"]),
         contract(I::KeyInfoKeyRejection, S, &["PLG-36"]),
         contract(I::UnsignedAssertionRejection, S, &["PLG-33"]),
+        contract(I::UnsignedStrengthRejection, S, &["PLG-16"]),
+        // Should の行（`PLG-39`）。
+        contract(I::StepUpSatisfaction, S, &["PLG-39"]),
     ]
 };
 

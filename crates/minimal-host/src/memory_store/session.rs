@@ -10,12 +10,12 @@ use std::num::NonZeroU32;
 use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, AuthenticatedSession, ChangeKind, CredentialRevocation,
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, LeasedOutboxNotice,
-    NewIssuance, OutboxEntryId, OutboxSenderId, PresentedSession, PrincipalId, PrincipalRevocation,
-    PrincipalSessionSummary, PrincipalSessionsRevocation, Recorded, RefreshLineageRevocation,
-    RefreshRotation, RefreshRotationOutcome, Rejection, RevocationStore, SessionAuthentication,
-    SessionId, SessionOrigin, SessionOriginRevocation, SessionReauthentication, SessionRecord,
-    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError, TokenStore,
+    NewIssuance, OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked,
+    PresentedSession, PrincipalId, PrincipalRevocation, PrincipalSessionSummary,
+    PrincipalSessionsRevocation, Recorded, RefreshLineageRevocation, RefreshRotation,
+    RefreshRotationOutcome, Rejection, RevocationStore, SessionAuthentication, SessionId,
+    SessionOrigin, SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError, TokenStore,
 };
 
 use super::digest::{Digest, session_id_of, sha256, sha256_session, sha256_value_hash};
@@ -37,6 +37,8 @@ pub(super) struct SessionRow {
     pub(super) last_active_at_ms: i64,
     pub(super) expires_at_ms: i64,
     pub(super) revoked_at_ms: Option<i64>,
+    /// 個別失効で行を指す識別子のハッシュ（`SESS-29`・`SECR-34`）。無い行は対象にならない。
+    pub(super) handle: Option<Digest>,
     /// トークンを交換したクライアント（失効の通知の宛先）。
     pub(super) clients: Vec<Vec<u8>>,
     /// 行ごとの連番（試験の読み返しの印）。値やハッシュから作らない。
@@ -63,6 +65,7 @@ impl SessionRow {
             last_active_at_ms: at_ms,
             expires_at_ms,
             revoked_at_ms: None,
+            handle: None,
             clients: Vec::new(),
             marker: next_marker(),
         }
@@ -94,6 +97,7 @@ pub(super) fn new_row(record: &SessionRecord) -> Result<(Digest, SessionRow), St
         auth_time_ms: record.auth_time_ms(),
         last_active_at_ms: record.last_active_at_ms(),
         revoked_at_ms: record.revoked_at_ms(),
+        handle: record.handle().map(|h| sha256(h.secret())),
         ..SessionRow::new(
             Some(record.principal().clone()),
             record.created_at_ms(),
@@ -103,14 +107,15 @@ pub(super) fn new_row(record: &SessionRecord) -> Result<(Digest, SessionRow), St
     Ok((key, row))
 }
 
-/// 行を足す。値のハッシュか系譜 ID の重複は `AlreadyRegistered`。
+/// 行を足す。値のハッシュ・系譜 ID・識別子の重複は `AlreadyRegistered`。
 pub(super) fn add_row(state: &mut State, key: Digest, row: SessionRow) -> Result<(), StoreError> {
     let taken = state.sessions.contains_key(&key)
         || (row.lineage_id.is_some()
             && state
                 .sessions
                 .values()
-                .any(|r| r.lineage_id == row.lineage_id));
+                .any(|r| r.lineage_id == row.lineage_id))
+        || (row.handle.is_some() && state.sessions.values().any(|r| r.handle == row.handle));
     if taken {
         return Err(rejected(Rejection::AlreadyRegistered));
     }
@@ -340,6 +345,15 @@ impl RevocationStore for MemoryStore {
     ) -> Result<(), StoreError> {
         self.guarded(Op::RevokeSessionWithNotice, || {
             self.end_session(revocation, true, None)
+        })
+    }
+
+    async fn revoke_own_session_with_notice(
+        &self,
+        revocation: Recorded<OwnSessionRevocation>,
+    ) -> Result<OwnSessionRevoked, StoreError> {
+        self.guarded(Op::RevokeOwnSessionWithNotice, || {
+            self.end_own_session(revocation)
         })
     }
 

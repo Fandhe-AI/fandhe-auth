@@ -122,26 +122,52 @@ fn rows(items: &[CheckItem], stage: CheckStage) -> Vec<Row> {
         .collect()
 }
 
-#[test]
-fn plg42_method_specific_registration_items_match_exactly() {
+/// 方式に固有の項目の期待値。
+struct Specific {
+    registration: &'static [Row],
+    runtime: &'static [Row],
+    contract: &'static [Row],
+}
+
+/// 方式の網羅の `match`。方式を足すと、ここに期待値を書くまでコンパイルできない。
+fn expected_specific(method: ExternalAuthMethod) -> Specific {
     use CheckId as I;
-    use ContractSuite::{OAuth as A, Oidc as O, Saml as S};
-    let expected: [(ExternalAuthMethod, &[Row]); 3] = [
-        (
-            ExternalAuthMethod::Oidc,
-            &[
+    use ContractSuite::{Common as C, OAuth as A, Oidc as O, Saml as S};
+    match method {
+        ExternalAuthMethod::Oidc => Specific {
+            registration: &[
                 (I::Issuer, O, &["PLG-42"]),
                 (I::ClientId, O, &["PLG-42"]),
                 (I::AllowedSigningAlgorithms, O, &["PLG-42"]),
                 (I::JwksUri, O, &["PLG-42"]),
                 (I::PkceS256Support, O, &["PLG-42"]),
                 (I::ClientSecretMethod, O, &["PLG-42"]),
+                (I::DestinationAllowlist, O, &["HOST-8", "PLG-42"]),
             ],
-        ),
-        (
-            ExternalAuthMethod::OAuth,
-            // 許可する署名方式は無い。
-            &[
+            runtime: &[
+                (I::PkceS256, O, &["PLG-6"]),
+                (I::Nonce, O, &["PLG-5", "PLG-7"]),
+                (I::Iss, C, &["PLG-43"]),
+                (I::Aud, C, &["PLG-43"]),
+                (I::Alg, C, &["PLG-43"]),
+                (I::Azp, C, &["PLG-43"]),
+                (I::UnsignedStrengthRejection, O, &["PLG-16"]),
+                (I::StepUpSatisfaction, O, &["PLG-39"]),
+            ],
+            contract: &[
+                (I::IdTokenSignature, O, &["PLG-8"]),
+                (I::Alg, O, &["PLG-8"]),
+                (I::Iss, O, &["PLG-9"]),
+                (I::Aud, O, &["PLG-9"]),
+                (I::Azp, O, &["PLG-9"]),
+                (I::IdTokenTime, O, &["PLG-10"]),
+                (I::UnsignedStrengthRejection, O, &["PLG-16"]),
+                (I::StepUpSatisfaction, O, &["PLG-39"]),
+            ],
+        },
+        // 許可する署名方式は無い。
+        ExternalAuthMethod::OAuth => Specific {
+            registration: &[
                 (I::ClientId, A, &["PLG-42"]),
                 (I::AuthorizationEndpoint, A, &["PLG-42"]),
                 (I::TokenEndpoint, A, &["PLG-42"]),
@@ -149,23 +175,107 @@ fn plg42_method_specific_registration_items_match_exactly() {
                 (I::PkceS256Support, A, &["PLG-42"]),
                 (I::SubjectSource, A, &["PLG-42"]),
                 (I::ClientSecretMethod, A, &["PLG-42"]),
+                (I::DestinationAllowlist, A, &["HOST-8", "PLG-42"]),
             ],
-        ),
-        (
-            ExternalAuthMethod::Saml,
-            // OAuth 固有の項目・送り方・`Recipient`・`Destination` は無い。
-            &[
+            runtime: &[
+                (I::PkceS256, A, &["PLG-6"]),
+                (I::AccessTokenAudience, C, &["PLG-43"]),
+                (I::UserinfoSubject, C, &["PLG-43"]),
+                (I::UnsignedStrengthRejection, A, &["PLG-16"]),
+                (I::StepUpSatisfaction, A, &["PLG-39"]),
+            ],
+            contract: &[
+                (I::AccessTokenAudience, A, &["PLG-14"]),
+                (I::UserinfoSubject, A, &["PLG-14"]),
+                (I::OAuthEvidenceStrength, A, &["PLG-13"]),
+                (I::UnsignedStrengthRejection, A, &["PLG-16"]),
+                (I::StepUpSatisfaction, A, &["PLG-39"]),
+            ],
+        },
+        // OAuth 固有の項目・送り方・`Recipient`・`Destination` の登録・宛先の許可リストは無い。
+        ExternalAuthMethod::Saml => Specific {
+            registration: &[
                 (I::IdpEntityId, S, &["PLG-42"]),
                 (I::IdpVerificationKey, S, &["PLG-42"]),
                 (I::AllowedSigningAlgorithms, S, &["PLG-42"]),
                 (I::SpAudience, S, &["PLG-42"]),
                 (I::AcsUrl, S, &["PLG-42"]),
             ],
-        ),
-    ];
-    for (method, expected) in expected {
+            runtime: &[
+                (I::InResponseTo, C, &["PLG-43"]),
+                (I::SamlAudience, C, &["PLG-43"]),
+                (I::Recipient, C, &["PLG-43"]),
+                (I::Destination, C, &["PLG-43"]),
+                (I::ReplayRejection, S, &["PLG-34"]),
+                (I::UnsignedStrengthRejection, S, &["PLG-16"]),
+                (I::StepUpSatisfaction, S, &["PLG-39"]),
+            ],
+            contract: &[
+                (I::XmlSignature, S, &["PLG-33"]),
+                (I::SignedElementMatch, S, &["PLG-33"]),
+                (I::InResponseTo, S, &["PLG-33", "PLG-34"]),
+                (I::SamlAudience, S, &["PLG-33"]),
+                (I::Recipient, S, &["PLG-33"]),
+                (I::Destination, S, &["PLG-33"]),
+                (I::AssertionExpiry, S, &["PLG-33"]),
+                (I::SignatureWrappingRejection, S, &["PLG-33", "PLG-36"]),
+                (I::ParserDifferentialRejection, S, &["PLG-36"]),
+                (I::CommentInjectionRejection, S, &["PLG-36"]),
+                (I::KeyInfoKeyRejection, S, &["PLG-36"]),
+                (I::UnsignedAssertionRejection, S, &["PLG-33"]),
+                (I::UnsignedStrengthRejection, S, &["PLG-16"]),
+                (I::StepUpSatisfaction, S, &["PLG-39"]),
+            ],
+        },
+    }
+}
+
+/// `METHODS` が列挙の全部であることを、定義の列挙子の数との一致で確かめる（`non_exhaustive` でも
+/// 列挙子を数える手段が言語に無いため、定義の本文を読む）。
+#[test]
+fn plg41_methods_list_covers_every_variant() {
+    let source = include_str!("../plugin_registry.rs");
+    let body = source
+        .split_once("pub enum ExternalAuthMethod {")
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map(|(body, _)| body)
+        .expect("enum definition");
+    let variants: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//") && !l.starts_with("#["))
+        .collect();
+    let listed: Vec<String> = METHODS.iter().map(|m| format!("{m:?},")).collect();
+    assert_eq!(variants, listed);
+}
+
+/// 方式を足して既存の固有の表を使い回す・空の表を返すと落ちる。
+#[test]
+fn plg41_specific_tables_are_non_empty_and_distinct() {
+    for (index, method) in METHODS.iter().enumerate() {
+        let specific = method_check_table(*method).specific;
+        assert!(!specific.is_empty(), "{method:?}");
+        for other in &METHODS[index + 1..] {
+            let other_specific = method_check_table(*other).specific;
+            assert!(
+                STAGES
+                    .iter()
+                    .any(|s| rows(specific, *s) != rows(other_specific, *s)),
+                "{method:?} {other:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn plg42_method_specific_registration_items_match_exactly() {
+    for method in METHODS {
         let table = method_check_table(method);
-        assert_eq!(rows(table.specific, Registration), expected, "{method:?}");
+        assert_eq!(
+            rows(table.specific, Registration),
+            expected_specific(method).registration,
+            "{method:?}"
+        );
     }
 }
 
@@ -173,7 +283,7 @@ fn plg42_method_specific_registration_items_match_exactly() {
 #[test]
 fn plg41_plg43_remaining_items_match_exactly() {
     use CheckId as I;
-    use ContractSuite::{Common as C, OAuth as A, Oidc as O, Saml as S};
+    use ContractSuite::Common as C;
     let common: [(CheckStage, &[Row]); 3] = [
         (
             Registration,
@@ -190,88 +300,58 @@ fn plg41_plg43_remaining_items_match_exactly() {
             &[
                 (I::StartSelectionBinding, C, &["PLG-1"]),
                 (I::FlowResultBinding, C, &["PLG-2"]),
+                (I::State, C, &["PLG-5"]),
                 (I::SingleUse, C, &["PLG-3"]),
+                (I::FlowExpiry, C, &["PLG-4"]),
                 (I::StableSubject, C, &["PLG-15"]),
                 (I::SecretRedaction, C, &["PLG-38"]),
                 (I::DisabledConnectionRejection, C, &["PLG-40"]),
                 (I::EvidenceMatch, C, &["PLG-43"]),
+                (I::UniformOutwardRejection, C, &["PLG-32"]),
             ],
         ),
         (
             PluginContract,
-            &[(
-                I::InvariantViolationRejection,
-                C,
-                &["PLG-1", "PLG-2", "PLG-3", "PLG-15", "PLG-38", "PLG-40"],
-            )],
-        ),
-    ];
-    // (方式, 本体の実行時, 契約テスト)
-    let specific: [(ExternalAuthMethod, &[Row], &[Row]); 3] = [
-        (
-            ExternalAuthMethod::Oidc,
             &[
-                (I::PkceS256, O, &["PLG-6"]),
-                (I::State, C, &["PLG-5"]),
-                (I::Nonce, O, &["PLG-5", "PLG-7"]),
-                (I::Iss, C, &["PLG-43"]),
-                (I::Aud, C, &["PLG-43"]),
-                (I::Alg, C, &["PLG-43"]),
-                (I::Azp, C, &["PLG-43"]),
-            ],
-            &[
-                (I::IdTokenSignature, O, &["PLG-8"]),
-                (I::Alg, O, &["PLG-8"]),
-                (I::Iss, O, &["PLG-9"]),
-                (I::Aud, O, &["PLG-9"]),
-                (I::Azp, O, &["PLG-9"]),
-                (I::IdTokenTime, O, &["PLG-10"]),
-            ],
-        ),
-        (
-            ExternalAuthMethod::OAuth,
-            &[
-                (I::PkceS256, A, &["PLG-6"]),
-                (I::AccessTokenAudience, C, &["PLG-43"]),
-                (I::UserinfoSubject, C, &["PLG-43"]),
-            ],
-            &[
-                (I::AccessTokenAudience, A, &["PLG-14"]),
-                (I::UserinfoSubject, A, &["PLG-14"]),
-            ],
-        ),
-        (
-            ExternalAuthMethod::Saml,
-            &[
-                (I::InResponseTo, C, &["PLG-43"]),
-                (I::SamlAudience, C, &["PLG-43"]),
-                (I::Recipient, C, &["PLG-43"]),
-                (I::Destination, C, &["PLG-43"]),
-                (I::ReplayRejection, S, &["PLG-34"]),
-            ],
-            &[
-                (I::XmlSignature, S, &["PLG-33"]),
-                (I::SignedElementMatch, S, &["PLG-33"]),
-                (I::InResponseTo, S, &["PLG-33", "PLG-34"]),
-                (I::SamlAudience, S, &["PLG-33"]),
-                (I::Recipient, S, &["PLG-33"]),
-                (I::Destination, S, &["PLG-33"]),
-                (I::AssertionExpiry, S, &["PLG-33"]),
-                (I::SignatureWrappingRejection, S, &["PLG-33", "PLG-36"]),
-                (I::ParserDifferentialRejection, S, &["PLG-36"]),
-                (I::CommentInjectionRejection, S, &["PLG-36"]),
-                (I::KeyInfoKeyRejection, S, &["PLG-36"]),
-                (I::UnsignedAssertionRejection, S, &["PLG-33"]),
+                (
+                    I::InvariantViolationRejection,
+                    C,
+                    &["PLG-1", "PLG-2", "PLG-3", "PLG-15", "PLG-38", "PLG-40"],
+                ),
+                (I::FlowExpiry, C, &["PLG-4"]),
+                (I::ExternalTokenRejection, C, &["PLG-12"]),
+                (I::MalformedResponseRejection, C, &["PLG-30"]),
+                (I::UniformOutwardRejection, C, &["PLG-32"]),
             ],
         ),
     ];
-    for (method, runtime, contract) in specific {
+    for method in METHODS {
         let table = method_check_table(method);
-        for (stage, expected) in common {
-            assert_eq!(rows(table.common, stage), expected, "{method:?} {stage:?}");
+        let expected = expected_specific(method);
+        for (stage, common_rows) in common {
+            assert_eq!(
+                rows(table.common, stage),
+                common_rows,
+                "{method:?} {stage:?}"
+            );
         }
-        assert_eq!(rows(table.specific, CoreRuntime), runtime, "{method:?}");
-        assert_eq!(rows(table.specific, PluginContract), contract, "{method:?}");
+        assert_eq!(
+            rows(table.specific, CoreRuntime),
+            expected.runtime,
+            "{method:?}"
+        );
+        assert_eq!(
+            rows(table.specific, PluginContract),
+            expected.contract,
+            "{method:?}"
+        );
+    }
+}
+
+#[test]
+fn plg5_state_is_required_for_every_method() {
+    for method in METHODS {
+        assert!(has(method, CheckId::State, CoreRuntime), "{method:?}");
     }
 }
 
