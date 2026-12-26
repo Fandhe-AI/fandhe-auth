@@ -166,7 +166,7 @@ fn sess_39_a_window_over_the_limit_does_not_open_the_gate() {
     ];
     let limit_ms = configured_window().1;
     for origin in LAST_ACTIVE {
-        // 10 分と `MAX` では「窓の内」で、上限の検査が無ければ通りうる時刻。
+        // 10 分では「窓の内」で、上限の検査が無ければ通りうる時刻。
         let now_ms = origin + limit_ms + 1;
         for window in over {
             for operation in ALL {
