@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
+use fandhe_auth_client::refresh_coalesce::session_refresh::{SendMark, StoredRefresh};
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
 use crate::provider::RefreshId;
@@ -18,6 +19,9 @@ struct Slot {
     holders: usize,
     generation: u64,
     refresh: RefreshId,
+    removed: bool,
+    mark: Option<SendMark>,
+    marks: u64,
     waiters: Vec<(u64, Waker)>,
 }
 
@@ -50,6 +54,9 @@ impl Inner {
             holders: 0,
             generation: 0,
             refresh: self.initial,
+            removed: false,
+            mark: None,
+            marks: 0,
             waiters: Vec::new(),
         })
     }
@@ -104,9 +111,92 @@ impl MemLock {
         let bump = self.0.bump_generation;
         let slot = self.0.slot(&mut s, key);
         slot.refresh = next;
+        slot.removed = false;
+        slot.mark = None;
         if bump {
             slot.generation += 1;
         }
+    }
+
+    /// 失効・世代・印の確認と、印を置いて今の refresh を返すことを、同じ lock の中で行う。
+    pub fn begin_at(&self, key: u32, observed: u64) -> StoredRefresh {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        if slot.removed {
+            StoredRefresh::Missing
+        } else if slot.generation != observed {
+            StoredRefresh::Superseded
+        } else if slot.mark.is_some() {
+            StoredRefresh::Unresolved
+        } else {
+            slot.marks += 1;
+            let mark = SendMark::new(slot.marks);
+            slot.mark = Some(mark);
+            StoredRefresh::Current {
+                refresh: slot.refresh.to_secret(),
+                mark,
+            }
+        }
+    }
+
+    /// 世代と印の番号が一致するときだけ、印を解く。
+    pub fn release_mark(&self, key: u32, observed: u64, mark: SendMark) {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        if slot.generation == observed && slot.mark == Some(mark) {
+            slot.mark = None;
+        }
+    }
+
+    pub fn is_marked(&self, key: u32) -> bool {
+        let mut s = self.0.st();
+        self.0.slot(&mut s, key).mark.is_some()
+    }
+
+    /// 記録があり世代が `observed` と等しいときだけ、同じ lock の中で書き換えて世代を進める。
+    pub fn store_if(&self, key: u32, observed: u64, next: RefreshId) -> bool {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        if slot.removed || slot.generation != observed {
+            return false;
+        }
+        slot.refresh = next;
+        slot.generation += 1;
+        slot.mark = None;
+        true
+    }
+
+    /// 失効を模す。排他は取らず、印を付けて世代を進め、refresh は残す。
+    pub fn revoke(&self, key: u32) {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        slot.removed = true;
+        slot.generation += 1;
+        slot.mark = None;
+    }
+
+    /// 世代が `observed` と一致するときだけ、同じ lock の中で失効させる（呼び出し側の義務の役）。
+    pub fn revoke_if(&self, key: u32, observed: u64) -> bool {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        if slot.removed || slot.generation != observed {
+            return false;
+        }
+        slot.removed = true;
+        slot.generation += 1;
+        slot.mark = None;
+        true
+    }
+
+    /// 契約に反して世代を進めずに消す（有無の条件だけで弾けることを見る）。
+    pub fn remove_without_bump(&self, key: u32) {
+        let mut s = self.0.st();
+        self.0.slot(&mut s, key).removed = true;
+    }
+
+    pub fn is_present(&self, key: u32) -> bool {
+        let mut s = self.0.st();
+        !self.0.slot(&mut s, key).removed
     }
 
     pub fn generation_of(&self, key: u32) -> u64 {
@@ -129,6 +219,12 @@ impl MemLock {
 
     pub fn max_held(&self) -> usize {
         self.0.st().max_held
+    }
+
+    /// `key` の排他を今持っている数。
+    pub fn holders_of(&self, key: u32) -> usize {
+        let mut s = self.0.st();
+        self.0.slot(&mut s, key).holders
     }
 
     pub fn held_now(&self) -> usize {
