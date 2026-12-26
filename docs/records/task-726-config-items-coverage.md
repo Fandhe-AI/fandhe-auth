@@ -65,25 +65,34 @@
 | 分類 | 件数 | 内容 |
 | --- | --- | --- |
 | V | 40 | `validate` が検査する。欄の集合は `AuthConfig` の 32 欄と一致する |
-| E | 12 | 別の場所の検査（T12・T13・P4・P16・P19・G9・M6・C7・C14・C16。1 行に 1 つ以上の試験を指し、関数があることを確かめる）か、設定の口が無い（P22・P23。`task-726-config-items.md` の 11 章で欄を作らないとした行） |
-| N | 39 | 検査していない（4 章） |
+| E | 11 | 別の場所の検査（T12・T13・P4・P16・P19・G9・M6・C7・C14・C16。1 行に 1 つ以上の試験を指し、関数があることを確かめる）か、設定の口が無い（P22。`task-726-config-items.md` の 11 章で欄を作らないとした行） |
+| N | 40 | 検査していない（4 章） |
 
 G8・M9・M10・T10（復旧コードの長さ）は固定値で、検査は要らないか設定の口を置かないと決まった行だが、
 `-checks` の 12.3（実装しない行）に載るので N に置く（Claude の分類で、人の確認待ち）。
 このため検査を足しても N は 0 件にならない。
 
 E の行は、その場所の検査があることを指すだけで、`validate` を通ることはその検査が済んだことを意味しない。
-C7・C16・P4・P19 の登録の検査は `pub(crate)` で本番の呼び出し元が無く、公開の口からは起動時の拒否に届かない（公開の口に結ぶ形の案は #7914。open）。
+E の「別の場所の検査」の行のうち、公開の口から届くのは M6（`plugin-oidc` の `ClockSkewTolerance::from_secs`）だけである。ほかは届かない。
+
+- C7・C16・P4・P19: 登録の検査は `pub(crate)` で本番の呼び出し元が無い（公開の口に結ぶ形の案は #7914。open）。
+- T12: `RpConfig` が `pub(crate)`。
+- P16: `rs256_sign` が非公開のモジュール。
+- G9・C14: `dpop` が非公開のモジュール（入口は #7173 待ち）。
+- T13: `authorization_start` が非公開のモジュール。
+
+指す試験は、直前の属性に `#[test]`（tokio を含む）があり、`ignore` もコメントアウトも無いことまで確かめる。`cfg` での無効化と、読み込まれないモジュールも見ない。
+P23（掃除の周期。上限 10 分）は、固定でも検査済みでもなく、本体はどこも検査していないので N に置く（実行は組込み先）。
 
 T13 は、分岐点のコードでは N だった。取り込んだ `main` の `TASK-321`（2/6）が `client` の `StateCookieMaxAge`（`pub(super)`）で
 1〜600 秒の外を設定の組み立て時に拒むので、E へ移した（Claude の分類で、人の確認待ち）。
 一覧の表 B の T13 は上限 10 分（向き未決）で、600 秒を上限にするのは実装側の厳しい側の読み（`task-321-state-cookie.md` の 2/6。
-人の判定欄は空）。`-checks` の記録の 12.3 の T13 の行は取り込みの前の状態を書いたもので、向きが決まったことも意味しない。
-`authorization_start` は非公開のモジュールで、公開の口からはこの拒否に届かない。
+人の判定欄は空）。上限の向きが未決であることの持ち主は `TASK-538`（#1980）。
+この検査は `Max-Age` を縛るだけで、古いコールバックを拒む検査ではない（期限の検査の #1177 は未実装）。
 
 ## 4. 未検査の行（N）と持ち主
 
-持ち主は `-checks` の記録の 12.3 の表による（受け持ちは同節の 2026-12-25 の追記）。issue の状態は 2026-12-26 に `gh` で確かめた。
+持ち主は `-checks` の記録の 12.3 の表による（受け持ちは同節の 2026-12-25 の追記。P23 は `task-726-config-items.md` の 11 章）。issue の状態は 2026-12-26 に `gh` で確かめた。
 行の要求は有効なままで、`validate` の `Ok` はこれらを保証しない。
 
 | 行 | 持ち主 | issue（注の無いものは open） |
@@ -100,6 +109,7 @@ T13 は、分岐点のコードでは N だった。取り込んだ `main` の `
 | P15・C13 | — | #2829 |
 | P17・P18 | — | #2147・#2148 |
 | P20 | `TASK-451` | #4347（`owner:joint`） |
+| P23 | `TASK-279` | #3743（`hold:boundary`） |
 | G1・G2・C10 | `TASK-424` | #2878 |
 | G3・G4 | — | #7173（`hold:boundary`） |
 | G5 | `TASK-429` | #1299 |
@@ -115,7 +125,8 @@ M8 の持ち主のうち `TASK-723` は閉じていて、`core` の `outbound_ht
 
 ## 5. 公開の設定の型の走査
 
-- 対象は `core`・`client`・`secret`・`plugin-oidc` の `src/`（`tests/` の下・`tests.rs`・`*_tests.rs` は除く）。
+- 対象は `core`・`client`・`secret`・`plugin-oidc`・`backend` の `src/`（`tests/` の下・`tests.rs`・`*_tests.rs` は除く）。
+- `crates/` の全 crate を、下の「crate の割り当て」の表で対象か対象外に割り当てる。
 - 裸の `pub struct` の欄の型に `Duration`・整数・浮動小数・`NonZero*` を含むものを数える。`Vec<u8>`・`[u8; N]` は数えない。
 - 名前が `*_at_ms`・`at_ms`・`now_ms`・`auth_time_ms` の `i64` は時点として数えない。
 - 読めない形（`where` 節・行末のコメントつきの欄・ブロックコメントなど）は U で失敗する。外す口は無い。
@@ -130,9 +141,37 @@ M8 の持ち主のうち `TASK-723` は閉じていて、`core` の `outbound_ht
 一覧に無い 2 型は、一覧の表への行の追加も値の決定もしていない。持ち主の候補は、前者が `TASK-245`、後者が M7 と同じ `TASK-740` で、
 どちらも Claude の案。扱いは利用者の判断を待つ。
 
+crate の割り当て（下の表）は Claude の分類で、人の確認待ち。割り当ての無い crate、表にあって無い crate、読めない行は失敗する。
+crate を足したら表に 1 行足す。対象外にできるのは、`coding-rust.md` の区分の表（`check-crate-deps.sh` が読んで検査する表）で
+試験専用の crate と、例外の `db-tests` だけで、区分を読めないときも失敗する。表を記録に置くのは、本体の試験のコードに検証用 stub の名前を書けないため（`SESS-41` の走査）。
+
+公開の `PendingAuthzCapacity::new` は 60,000 を超える値も作れ、`ValidConfig` を通さずに渡せる（P2。受け先は `TASK-279`）。
+外部 IdP の応答などの上限の型（`TokenExchangeLimits`・`DiscoveryLimits`・`JwksFetchLimits`・`JwksUriLimits`。`PLG-30`）は、
+0 から上限なしまで受ける（値は未決）。
+
+### crate の割り当て
+
+| crate | 走査 | 理由 |
+| --- | --- | --- |
+| `core` | 対象 | 本体 |
+| `client` | 対象 | 本体 |
+| `secret` | 対象 | 本体 |
+| `plugin-oidc` | 対象 | 同梱の Plugin |
+| `db-tests` | 対象外 | 例外（段階 1）。数値の欄を持つ型は契約テストの試行の条件と集計で、本体の設定ではない |
+| `adapter-pg` | 対象外 | 試験専用の参照実装 |
+| `backend` | 対象 | 段階 2 の本番の crate（今は当たる型が無い） |
+| `console-stub` | 対象外 | 試験専用 |
+| `e2e-harness` | 対象外 | 試験専用 |
+| `it-harness` | 対象外 | 試験専用 |
+| `load-harness` | 対象外 | 試験専用 |
+| `minimal-host` | 対象外 | 試験・開発専用 |
+| `rp-stub` | 対象外 | 試験専用 |
+| `trial-deps` | 対象外 | 試験専用 |
+
 ## 6. 所見（境界を足すかは未決で、決める人は利用者）
 
-- `status_snapshot_max_age` に上端が無く、`Duration::MAX` を受理する。
+- `status_snapshot_max_age` に上端が無く、`Duration::MAX` を受理する。`RVPG-62` の (5) は、検査関数が持つ範囲を
+  確認の周期との関係だけと定めている。
 - `delivered_code_length` に上限が無く、255 を受理する。
 
 この 2 点の追跡先は無い（2026-12-26 に欄の名前で open の issue を検索して 0 件）。起票は利用者の承認が要る。
@@ -148,18 +187,24 @@ M8 の持ち主のうち `TASK-723` は閉じていて、`core` の `outbound_ht
 
 ## 8. 確かめ
 
-`origin/main`（fa90c0ff）を取り込んだ後に流し直した結果（終了コードはどれも 0）。
+`origin/main`（3ad28889）を取り込んだ後に流した結果（終了コードはどれも 0）。
 
-- `cargo test -p fandhe-auth-core --locked --test config_boundary_points --test config_item_list_scan`: 4・9 件が成功。
-- `cargo test --locked -p fandhe-auth-core`: 3825 件が成功、失敗 0・無視 0。
-- `cargo test -p fandhe-auth-client --locked --lib csrf49`: 11 件が成功（T13 の行が指す 2 件を含む）。
+- `cargo test -p fandhe-auth-core --locked --test config_boundary_points --test config_item_list_scan`: 4・14 件が成功。
+- `cargo test --locked -p fandhe-auth-core`: 3845 件が成功、失敗 0・無視 0。
+- `cargo test --locked -p fandhe-auth-client`: 344 件が成功、失敗 0・無視 0。
 - `make lint`・`make check`・`make secret-scan`（0 件）。
-- 取り込んだ直後は、`main` で増えた `SendMark` が `STRUCTS` に無く、照合の試験 1 件が失敗した。表に足した後は上のとおり。
-  走査の対象の型で増えたのは、この 1 件だった。
 
-次の変異は取り込みの前のコードでの結果で、流し直していない。
+次の変異は同じ取り込みの後に一時的に入れて戻した結果で、どれも終了コード 101。
 
-- 変異 4 件（一時的に入れて戻した）はどれも終了コード 101: `time_rules.rs` の上限の比較を緩める、`logout_token.rs` の 2 倍の式を外す、
+- `first_passkey_grant_ttl` の上側の行、下側の行を、それぞれ境界の表から消す。
+- 一覧の T13 の行を字下げする。同じ行の行頭の `|` を消す。
+- T13 が指す試験に `#[ignore]` を付ける。同じ試験の `#[test]` をコメントにする。
+- `crates/` に割り当ての無い crate のディレクトリを足す。割り当ての表の行を消す。
+- 本番の crate（`backend`・`client`）を対象外と書く（表だけ、表と `CRATES` の両方）。T13 が指す試験に `#[ignore]` と空行を付ける。
+
+次の変異は、以前の取り込み（fa90c0ff）より前のコードでの結果で、流し直していない。
+
+- 4 件はどれも終了コード 101: `time_rules.rs` の上限の比較を緩める、`logout_token.rs` の 2 倍の式を外す、
   本番のファイルに `Duration` の欄を持つ `pub struct` を足す、記録の表から M8 の行を消す。
 - C9 の変異（`time_rules.rs` の C9 の行を `Ok(())` に置き換えて戻した）: `cargo test -p fandhe-auth-core --locked` は終了コード 0。
   この行を落とす試験が無いことの確認（2 章）。

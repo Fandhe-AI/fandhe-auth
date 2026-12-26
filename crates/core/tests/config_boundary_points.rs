@@ -508,7 +508,16 @@ fn whole_second_items_reject_fractions() {
     }
 }
 
-/// HOST-18: `AuthConfig` の欄を足して境界の表に足さなければ失敗する。
+/// 上側の境界を持たない欄。ほかの欄は上側と下側の両方を持つ（文字集合は別の試験）。
+const LOWER_ONLY: [&str; 5] = [
+    "notice_retry_cutoff",
+    "change_feed_retention",
+    "status_snapshot_max_age",
+    "delivered_code_length",
+    "device_poll_interval",
+];
+
+/// HOST-18: `AuthConfig` の欄と側（上側・下側）の組が、境界の表と一致する。
 #[test]
 fn boundary_table_covers_every_field() {
     let source = include_str!("../src/auth_config.rs");
@@ -521,7 +530,25 @@ fn boundary_table_covers_every_field() {
         .lines()
         .filter_map(|l| l.trim().split_once(": ").map(|(name, _)| name))
         .collect();
-    let mut covered: BTreeSet<&str> = all_rows().iter().map(|r| r.field).collect();
-    covered.insert("delivered_code_alphabet");
-    assert_eq!(fields, covered);
+    assert!(fields.contains("delivered_code_alphabet"));
+    assert!(LOWER_ONLY.iter().all(|f| fields.contains(f)));
+    let mut expected = BTreeSet::new();
+    for field in fields {
+        if field == "delivered_code_alphabet" {
+            continue;
+        }
+        expected.insert((field, "lower"));
+        if !LOWER_ONLY.contains(&field) {
+            expected.insert((field, "upper"));
+        }
+    }
+    let mut covered = BTreeSet::new();
+    for r in all_rows() {
+        let side = ["upper", "lower"]
+            .into_iter()
+            .find(|s| r.side.starts_with(s))
+            .expect("side");
+        assert!(covered.insert((r.field, side)), "{} {side} twice", r.field);
+    }
+    assert_eq!(expected, covered);
 }

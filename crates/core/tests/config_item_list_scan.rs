@@ -158,13 +158,7 @@ const DPOP_TESTS: &[(&str, &str)] = &[(
 )];
 
 /// E: 設定の口が無い行と理由。
-const NO_SETTING: &[(&str, &str)] = &[
-    ("P22", "固定の幅で、欄を作らない（記録の 11 章）"),
-    (
-        "P23",
-        "設定で受けるのは件数だけと読み、欄を作らない（記録の 11 章）",
-    ),
-];
+const NO_SETTING: &[(&str, &str)] = &[("P22", "固定の幅で、欄を作らない（記録の 11 章）")];
 
 /// N: 検査していない行と持ち主。検査が入ったら V か E へ移し、記録も直す。
 const UNCHECKED: &[(&str, &str)] = &[
@@ -184,6 +178,8 @@ const UNCHECKED: &[(&str, &str)] = &[
     ("P17", "#2147"),
     ("P18", "#2148"),
     ("P20", "TASK-451"),
+    // 掃除の周期。欄を作らず、本体はどこも検査していない（実行は組込み先）。
+    ("P23", "TASK-279"),
     ("G1", "TASK-424"),
     ("G2", "TASK-424"),
     ("G3", "#7173"),
@@ -222,10 +218,18 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|_| panic!("unreadable: {}", path.display()))
 }
 
+fn is_row_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    let head = chars.next().is_some_and(|c| c.is_ascii_uppercase());
+    let number = chars.as_str();
+    head && !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
+}
+
 /// 一覧の表の行 ID。`sections` が空なら全部の表、そうでなければ `## n. ` の章に限る。
 fn list_ids(md: &str, sections: &[u32]) -> Result<Vec<String>, usize> {
     let mut ids = Vec::new();
     let mut section = 0;
+    let mut in_table = false;
     for (i, line) in md.lines().enumerate() {
         if let Some(rest) = line.strip_prefix("## ") {
             section = rest
@@ -233,18 +237,31 @@ fn list_ids(md: &str, sections: &[u32]) -> Result<Vec<String>, usize> {
                 .and_then(|(n, _)| n.parse().ok())
                 .unwrap_or(0);
         }
-        if !line.starts_with('|') || !(sections.is_empty() || sections.contains(&section)) {
+        if !(sections.is_empty() || sections.contains(&section)) {
+            in_table = false;
             continue;
         }
+        if !line.starts_with('|') {
+            // 字下げした行と行頭の `|` が無い行は、読み飛ばさず失敗にする。
+            let text = line.trim_start();
+            let first = text.split('|').next().unwrap_or("").trim();
+            let first = first.trim_end_matches('※').trim();
+            if text.starts_with('|')
+                || (in_table && !text.is_empty() && !text.starts_with('#'))
+                || (text.contains('|') && is_row_id(first))
+            {
+                return Err(i + 1);
+            }
+            in_table = false;
+            continue;
+        }
+        in_table = true;
         let cell = line.split('|').nth(1).unwrap_or("").trim();
         let id = cell.trim_end_matches('※').trim();
         if id == "#" || id.chars().all(|c| c == '-') && !id.is_empty() {
             continue;
         }
-        let mut chars = id.chars();
-        let head = chars.next().is_some_and(|c| c.is_ascii_uppercase());
-        let number = chars.as_str();
-        if !head || number.is_empty() || !number.bytes().all(|c| c.is_ascii_digit()) {
+        if !is_row_id(id) {
             return Err(i + 1);
         }
         ids.push(id.to_owned());
@@ -323,6 +340,57 @@ fn validated_fields() -> BTreeSet<&'static str> {
     VALIDATED.iter().flat_map(|r| r.1.iter().copied()).collect()
 }
 
+/// `name` の試験が、直前の属性に `#[test]`（tokio を含む）を持ち、`ignore` もコメントアウトも無いか。
+/// `cfg` での無効化と、読み込まれないモジュールは見ない。
+fn is_live_test(source: &str, name: &str) -> bool {
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let heads = [format!("fn {name}("), format!("async fn {name}(")];
+    let Some(at) = lines
+        .iter()
+        .position(|l| heads.iter().any(|h| l.starts_with(h.as_str())))
+    else {
+        return false;
+    };
+    let before = lines[..at].join("\n");
+    if before.matches("/*").count() > before.matches("*/").count() {
+        return false;
+    }
+    let attributes: Vec<&str> = lines[..at]
+        .iter()
+        .rev()
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .take_while(|l| !l.ends_with(['{', '}', ';']))
+        .copied()
+        .collect();
+    attributes
+        .iter()
+        .any(|l| *l == "#[test]" || l.starts_with("#[tokio::test"))
+        && !attributes.iter().any(|l| l.contains("ignore"))
+}
+
+#[test]
+fn disabled_tests_are_not_counted_as_checks() {
+    for live in [
+        "#[test]\nfn a() {}\n",
+        "}\n\n#[tokio::test]\n// note;\nasync fn a() {}\n",
+    ] {
+        assert!(is_live_test(live, "a"), "{live}");
+    }
+    for dead in [
+        "fn a() {}\n",
+        "// #[test]\nfn a() {}\n",
+        "#[test]\n// fn a() {}\n",
+        "#[test]\n#[ignore]\nfn a() {}\n",
+        "#[ignore = \"x\"]\n#[test]\nfn a() {}\n",
+        "#[ignore]\n\n#[test]\nfn a() {}\n",
+        "#[test]\n#[cfg_attr(x, ignore)]\nfn a() {}\n",
+        "/*\n#[test]\nfn a() {}\n*/\n",
+        "#[test]\nfn b() {}\nfn a() {}\n",
+    ] {
+        assert!(!is_live_test(dead, "a"), "{dead}");
+    }
+}
+
 /// E の行が指す試験が存在し、N は持ち主を持つ。N の件数は 0 ではない。
 #[test]
 fn referenced_checks_exist_and_unchecked_rows_have_owners() {
@@ -330,17 +398,150 @@ fn referenced_checks_exist_and_unchecked_rows_have_owners() {
         assert!(!tests.is_empty(), "{row}");
         for (file, name) in *tests {
             let source = read(&crates_dir().join(file));
-            assert!(
-                source.contains(&format!("fn {name}(")),
-                "{row}: {file} {name}"
-            );
+            assert!(is_live_test(&source, name), "{row}: {file} {name}");
         }
     }
     assert!(UNCHECKED.iter().all(|r| !r.1.is_empty()));
-    assert_eq!(UNCHECKED.len(), 39);
+    assert_eq!(UNCHECKED.len(), 40);
 }
 
-const CRATES: [&str; 4] = ["core", "client", "secret", "plugin-oidc"];
+/// 公開の設定の型の走査の対象。`crates/` の全 crate の割り当ては記録の 5 章の表が持つ。
+const CRATES: [&str; 5] = ["core", "client", "secret", "plugin-oidc", "backend"];
+
+const COVERAGE: &str = concat!("task-", "726-config-items-coverage.md");
+
+/// 記録の割り当ての表の（crate, 走査の対象か）。読めない行は（行）で失敗する。
+fn crate_scopes(md: &str) -> Result<Vec<(String, bool)>, usize> {
+    let mut rows = Vec::new();
+    let mut inside = false;
+    for (i, line) in md.lines().enumerate() {
+        if line.starts_with('#') {
+            inside = line == "### crate の割り当て";
+            continue;
+        }
+        if !inside
+            || line.is_empty()
+            || line == "| crate | 走査 | 理由 |"
+            || line == "| --- | --- | --- |"
+        {
+            continue;
+        }
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        if !line.starts_with('|') {
+            return Err(i + 1);
+        }
+        let ["", name, scope, reason, ""] = cells[..] else {
+            return Err(i + 1);
+        };
+        let scanned = match scope {
+            "対象" => true,
+            "対象外" => false,
+            _ => return Err(i + 1),
+        };
+        let name = name.strip_prefix('`').and_then(|n| n.strip_suffix('`'));
+        match name {
+            Some(name) if !reason.is_empty() => rows.push((name.to_owned(), scanned)),
+            _ => return Err(i + 1),
+        }
+    }
+    Ok(rows)
+}
+
+/// crate の区分の表（`scripts/check-crate-deps.sh` が読み、区分を検査する表）。
+const CATEGORY_MAP: &str = ".claude/rules/coding-rust.md";
+
+/// 区分が試験専用でなくても対象外にできる crate。理由は記録の割り当ての表に書く。
+const EXCLUDED_EXCEPTION: &str = "db-tests";
+
+/// 区分の表の（`crates/` のディレクトリ名, 区分）。同じ crate が 2 行なら `None`。
+fn crate_categories(md: &str) -> Option<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let mut inside = false;
+    for line in md.lines() {
+        if line.starts_with("## ") {
+            inside = line == "## workspace と crate";
+            continue;
+        }
+        if !inside || !line.starts_with("| ") {
+            continue;
+        }
+        let mut cells = line.split('|').skip(1).map(str::trim);
+        let (Some(category), Some(names)) = (cells.next(), cells.next()) else {
+            continue;
+        };
+        for part in names.split("`crates/").skip(1) {
+            let name = part.split_once('`')?.0;
+            if out.insert(name.to_owned(), category.to_owned()).is_some() {
+                return None;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// 対象外にできない crate。区分が無い crate も含む。
+fn wrongly_excluded<'a>(
+    rows: &'a [(String, bool)],
+    categories: &BTreeMap<String, String>,
+) -> Vec<&'a str> {
+    rows.iter()
+        .filter(|(name, scanned)| !scanned && name != EXCLUDED_EXCEPTION)
+        .filter(|(name, _)| categories.get(name).map(String::as_str) != Some("試験専用"))
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+#[test]
+fn only_test_only_crates_can_be_excluded() {
+    let map = "## workspace と crate\n| 区分 | crate |\n| 段階 2 | `x`（`crates/a`） |\n| 試験専用 | `crates/b` |\n## 次\n| 試験専用 | `crates/c` |\n";
+    let categories = crate_categories(map).expect("categories");
+    let rows: Vec<(String, bool)> = ["a", "b", "c", "db-tests"]
+        .map(|n| (n.to_owned(), false))
+        .into();
+    assert_eq!(wrongly_excluded(&rows, &categories), ["a", "c"]);
+    let twice = format!("{map}## workspace と crate\n| 試験専用 | `crates/a` |\n");
+    assert_eq!(crate_categories(&twice), None);
+}
+
+/// HOST-18: `crates/` の crate は、走査の対象か対象外かのどちらかに割り当てる。
+#[test]
+fn every_crate_has_a_scan_scope() {
+    let mut actual = Vec::new();
+    for entry in fs::read_dir(crates_dir()).expect("readable directory") {
+        let path = entry.expect("directory entry").path();
+        if path.join("Cargo.toml").is_file() {
+            let name = path.file_name().and_then(|n| n.to_str());
+            actual.push(name.expect("crate directory name").to_owned());
+        }
+    }
+    let record = crates_dir().join("../docs/records").join(COVERAGE);
+    let rows = crate_scopes(&read(&record))
+        .unwrap_or_else(|line| panic!("U: unreadable row in docs/records/{COVERAGE}:{line}"));
+    let assigned = rows.iter().map(|r| r.0.clone()).collect();
+    assert_eq!(sorted(actual), sorted(assigned));
+    let scanned = rows.iter().filter(|r| r.1).map(|r| r.0.as_str()).collect();
+    assert_eq!(sorted(scanned), sorted(CRATES.to_vec()));
+    let map = read(&crates_dir().join("..").join(CATEGORY_MAP));
+    let categories =
+        crate_categories(&map).unwrap_or_else(|| panic!("U: unreadable table in {CATEGORY_MAP}"));
+    assert_eq!(wrongly_excluded(&rows, &categories), Vec::<&str>::new());
+}
+
+#[test]
+fn crate_scope_table_rejects_unreadable_rows() {
+    let head = "### crate の割り当て\n\n| crate | 走査 | 理由 |\n| --- | --- | --- |\n";
+    let ok = format!("{head}| `a` | 対象 | x |\n## 6\nprose\n");
+    assert_eq!(crate_scopes(&ok), Ok(vec![("a".to_owned(), true)]));
+    for row in [
+        "  | `a` | 対象 | x |",
+        "`a` | 対象 | x",
+        "| `a` | 対象 |  |",
+        "| `a` | 保留 | x |",
+        "| a | 対象 | x |",
+    ] {
+        assert_eq!(crate_scopes(&format!("{head}{row}\n")), Err(5), "{row}");
+    }
+}
 
 enum Class {
     /// `AuthConfig`。欄は [`VALIDATED`] が持つ。
@@ -866,4 +1067,20 @@ fn list_parser_reads_rows_and_rejects_others() {
     assert_eq!(list_ids("| total | 1 |\n", &[]), Err(1));
     assert!(!is_target(Path::new("a_tests.rs")) && !is_target(Path::new("tests.rs")));
     assert!(is_target(Path::new("fake.rs")));
+}
+
+#[test]
+fn list_parser_rejects_rows_it_would_skip() {
+    let head = "| # | x |\n| --- | --- |\n| A1 | y |\n";
+    for (tail, line) in [
+        ("  | A2 | y |\n", 4),
+        ("A2 | y |\n", 4),
+        ("note\n", 4),
+        ("\nA2 | y\n", 5),
+        ("\n  | A2 | y |\n", 5),
+    ] {
+        assert_eq!(list_ids(&format!("{head}{tail}"), &[]), Err(line), "{tail}");
+    }
+    let prose = format!("{head}\n`a | b` の形。\n## 4. b\n");
+    assert_eq!(list_ids(&prose, &[]), Ok(vec!["A1".to_owned()]));
 }
