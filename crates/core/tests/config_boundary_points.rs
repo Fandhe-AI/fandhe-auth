@@ -97,55 +97,41 @@ fn capped(field: &'static str, set: TimeSetter, base: &AuthConfig, max: Duration
 
 /// 時間の欄のうち、単独の範囲だけを持つもの。
 fn capped_rows() -> Vec<Row> {
-    // 下限を確かめる欄が関係式に当たらないよう、相手側を短くする。
-    let base = complete()
-        .with_passkey_state_ttl(MS)
-        .with_session_touch_interval(MS);
-    let c = complete();
-    let cases: [(&str, TimeSetter, &AuthConfig, u64); 9] = [
+    let base = complete();
+    let cases: [(&str, TimeSetter, u64); 9] = [
         (
             "session_absolute_lifetime",
             AuthConfig::with_session_absolute_lifetime,
-            &c,
             86_400,
         ),
-        ("reauth_window", AuthConfig::with_reauth_window, &c, 300),
-        (
-            "passkey_state_ttl",
-            AuthConfig::with_passkey_state_ttl,
-            &c,
-            300,
-        ),
-        ("clock_skew", AuthConfig::with_clock_skew, &c, 5),
+        ("reauth_window", AuthConfig::with_reauth_window, 300),
+        ("passkey_state_ttl", AuthConfig::with_passkey_state_ttl, 300),
+        ("clock_skew", AuthConfig::with_clock_skew, 5),
         (
             "session_country_retention",
             AuthConfig::with_session_country_retention,
-            &c,
             30 * 86_400,
         ),
-        ("auth_code_ttl", AuthConfig::with_auth_code_ttl, &c, 60),
+        ("auth_code_ttl", AuthConfig::with_auth_code_ttl, 60),
         (
             "rp_jwks_max_stale",
             AuthConfig::with_rp_jwks_max_stale,
-            &c,
             3_600,
         ),
         (
             "delivered_code_ttl",
             AuthConfig::with_delivered_code_ttl,
-            &c,
             600,
         ),
         (
             "session_touch_interval",
             AuthConfig::with_session_touch_interval,
-            &base,
             60,
         ),
     ];
     cases
         .into_iter()
-        .flat_map(|(field, set, base, max)| capped(field, set, base, secs(max)))
+        .flat_map(|(field, set, max)| capped(field, set, &base, secs(max)))
         .collect()
 }
 

@@ -36,8 +36,11 @@
 | `client_assertion_max_lifetime` | 1 ms・1 時間未満 |
 | `pending_authz_capacity`・`authz_requests_per_source`・`delivered_code_max_failures` | 1・各初期値 |
 | `device_code_expires_in` | 1 秒・600 秒（秒未満の端数は拒否） |
-| `device_poll_interval` | 下は 5 秒。上は無い（秒未満の端数は拒否） |
+| `device_poll_interval` | 下は 5 秒。境界の上端は無い（秒未満の端数は拒否） |
 | `api_key_default_lifetime`・`api_key_max_lifetime` | 1 ms・最大の値、366 日 |
+
+`notice_retry_cutoff`・`change_feed_retention`・`max_partition`・`device_poll_interval` は、`i64` のミリ秒で表せない値を
+`NotRepresentable` で拒否する（`auth_config/time_rules.rs`）。これは 3 点の境界には数えない。
 
 違反した欄と、報告される項目名が違う組:
 
@@ -70,11 +73,15 @@ G8・M9・M10・T10（復旧コードの長さ）は固定値で、検査は要�
 このため検査を足しても N は 0 件にならない。
 
 E の行は、その場所の検査があることを指すだけで、`validate` を通ることはその検査が済んだことを意味しない。
+C7・C16・P4・P19 の登録の検査は `pub(crate)` で本番の呼び出し元が無く、公開の口からは起動時の拒否に届かない（公開の口に結ぶ形の案は #7914。open）。
 
 ## 4. 未検査の行（N）と持ち主
 
 持ち主は `-checks` の記録の 12.3 の表による（受け持ちは同節の 2026-12-25 の追記）。issue の状態は 2026-12-26 に `gh` で確かめた。
 行の要求は有効なままで、`validate` の `Ok` はこれらを保証しない。
+
+T13 の分類はこのブランチの分岐点のコードに対するもの。その後の `main` の `TASK-321`（2/6）は `client` に `StateCookieMaxAge`
+（1〜600 秒の検査。非公開の型）を足しているので、取り込むときに T13 の分類を見直す。
 
 | 行 | 持ち主 | issue（注の無いものは open） |
 | --- | --- | --- |

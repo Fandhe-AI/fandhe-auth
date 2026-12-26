@@ -547,14 +547,21 @@ fn skip_generics(rest: &str) -> Option<&str> {
     None
 }
 
-fn bracket_depth(line: &str) -> i32 {
-    line.chars()
-        .map(|c| match c {
-            '[' => 1,
-            ']' => -1,
-            _ => 0,
-        })
-        .sum()
+/// 属性の行を読み、閉じていない `[` の数を返す。閉じた後ろに残りがあれば欄を隠せるので `None`。
+fn attribute_depth(mut depth: i32, line: &str) -> Option<i32> {
+    for (i, c) in line.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 && !line[i + 1..].is_empty() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(depth)
 }
 
 /// `lines[at]` の `pub struct` の（名前, 数値の欄）。読めない形は `None`。
@@ -582,7 +589,7 @@ fn definition(lines: &[&str], at: usize) -> Option<Found> {
                 continue;
             }
             if attribute > 0 || l.starts_with("#[") {
-                attribute += bracket_depth(l);
+                attribute = attribute_depth(attribute, l)?;
                 continue;
             }
             // 行末のコメントは欄を隠せるので読まない。
@@ -819,6 +826,8 @@ fn scanner_rejects_unreadable_shapes() {
         "pub struct A {\n    n: u8,\n",
         "pub struct A(\n    u8,\n",
         "pub struct A {\n    #[cfg(\n    n: u8,\n}\n",
+        "pub struct A {\n    #[doc(hidden)] pub ttl: Duration,\n}\n",
+        "pub struct A {\n    #[cfg(\n        x\n    )] ttl: u8,\n}\n",
         "#[derive(Debug)] pub struct A(u8);\n",
         "pub\nstruct A(u8);\n",
         "pub  struct A(u8);\n",
