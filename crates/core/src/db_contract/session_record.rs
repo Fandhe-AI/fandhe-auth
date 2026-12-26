@@ -5,10 +5,12 @@
 //! 値の生成とハッシュ化は後続の段。作成・保存の操作もここには置かない。
 
 use std::fmt;
+use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
 use super::{PrincipalId, SessionHandle};
+use crate::auth_config::DEFAULT_SESSION_ABSOLUTE_LIFETIME;
 
 /// セッションの系譜 ID（不透明なバイト列。仮称）。
 ///
@@ -76,7 +78,7 @@ impl fmt::Debug for SessionValueHash {
 /// 認証セッションの行（仮称 `SessionRecord`。SESS-13）。
 ///
 /// 系譜 ID・本人 ID・値のハッシュ・4 つの時刻（作成・`auth_time`〔無い場合がある〕・最後の操作・絶対期限）・失効の時刻・識別子（任意）を持つ。
-/// 時刻は UTC ミリ秒で、呼び出し側が渡す（AUDB-16）。欄は private で、期限などの不変条件は足さない（判定は操作の側）。
+/// 時刻は UTC ミリ秒で、呼び出し側が渡す（AUDB-16）。欄は private で、作る関数が時刻の 3 条件を確かめる（[`SessionRecordError`]）。
 /// `Debug` は固定の文字列で、`Clone`・`PartialEq` は無い。
 pub struct SessionRecord {
     lineage: SessionLineageId,
@@ -90,18 +92,76 @@ pub struct SessionRecord {
     handle: Option<SessionHandle>,
 }
 
+/// 行を作れない理由。値を持たない（`SECR-23`）。名前は仮称で人の確認待ち（`LIB-15`）。
+///
+/// 外に出す失敗理由は分けない（`THRT-25`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SessionRecordError {
+    /// 作成時刻が現在の時刻より後。
+    CreatedInFuture,
+    /// 絶対期限が作成時刻以前。
+    ExpiresNotAfterCreation,
+    /// 作成から絶対期限までが 24 時間を超える（差を表せない場合を含む）。
+    LifetimeTooLong,
+}
+
+impl fmt::Display for SessionRecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::CreatedInFuture => "session creation time is in the future",
+            Self::ExpiresNotAfterCreation => "session expiry is not after its creation time",
+            Self::LifetimeTooLong => "session lifetime exceeds the maximum",
+        })
+    }
+}
+
+impl std::error::Error for SessionRecordError {}
+
+/// 行の時刻の検査。上限は設定の検査と同じ定数（`SESS-18`・`HOST-17`）。
+fn check_times(
+    created_at_ms: i64,
+    expires_at_ms: i64,
+    now_ms: i64,
+) -> Result<(), SessionRecordError> {
+    if created_at_ms > now_ms {
+        return Err(SessionRecordError::CreatedInFuture);
+    }
+    if expires_at_ms <= created_at_ms {
+        return Err(SessionRecordError::ExpiresNotAfterCreation);
+    }
+    let length = expires_at_ms
+        .checked_sub(created_at_ms)
+        .and_then(|ms| u64::try_from(ms).ok())
+        .map(Duration::from_millis)
+        .ok_or(SessionRecordError::LifetimeTooLong)?;
+    if length > DEFAULT_SESSION_ABSOLUTE_LIFETIME {
+        return Err(SessionRecordError::LifetimeTooLong);
+    }
+    Ok(())
+}
+
 impl SessionRecord {
     /// ログイン直後の行。`auth_time`・最後の操作は作成時刻と同じで、失効はなし（SESS-13）。
     ///
     /// passkey の UV を伴う認証の直後だけに使う。無い確立（外部ログインだけなど）は [`Self::at_login_without_active_auth`]。
+    /// `now_ms` は、行を作る直前に組込み先の時計の口（`HOST-1`）から取った値を渡す。作成時刻を使い回さない。
+    /// 許容幅は無いので、時計が進んだ別のインスタンスで取った作成時刻は拒否されうる。
+    /// 両方に同じ誤った値を渡した行、保存先が自分で作る行、外から書き込まれた行は、この検査では止まらない。
+    ///
+    /// # Errors
+    ///
+    /// 作成時刻が `now_ms` より後、期限が作成時刻以前、作成から期限までが 24 時間超（ちょうどは通す）。
     pub fn at_login(
         lineage: SessionLineageId,
         principal: PrincipalId,
         value_hash: SessionValueHash,
         created_at_ms: i64,
         expires_at_ms: i64,
-    ) -> Self {
-        Self {
+        now_ms: i64,
+    ) -> Result<Self, SessionRecordError> {
+        check_times(created_at_ms, expires_at_ms, now_ms)?;
+        Ok(Self {
             lineage,
             principal,
             value_hash,
@@ -111,7 +171,7 @@ impl SessionRecord {
             expires_at_ms,
             revoked_at_ms: None,
             handle: None,
-        }
+        })
     }
 
     /// 一覧と個別失効で行を指す識別子を付ける（`SESS-29`・`SESS-37`）。
@@ -124,17 +184,30 @@ impl SessionRecord {
     /// passkey の UV を伴う認証が無いまま確立した直後の行（仮称。外部ログインだけなど。IDLK-17・IDLK-24）。
     ///
     /// `auth_time` は無く、ほかは [`Self::at_login`] と同じ。保存先は作成時刻などで埋めない。
+    ///
+    /// # Errors
+    ///
+    /// [`Self::at_login`] と同じ。
     pub fn at_login_without_active_auth(
         lineage: SessionLineageId,
         principal: PrincipalId,
         value_hash: SessionValueHash,
         created_at_ms: i64,
         expires_at_ms: i64,
-    ) -> Self {
-        Self {
+        now_ms: i64,
+    ) -> Result<Self, SessionRecordError> {
+        let record = Self::at_login(
+            lineage,
+            principal,
+            value_hash,
+            created_at_ms,
+            expires_at_ms,
+            now_ms,
+        )?;
+        Ok(Self {
             auth_time_ms: None,
-            ..Self::at_login(lineage, principal, value_hash, created_at_ms, expires_at_ms)
-        }
+            ..record
+        })
     }
 
     /// 系譜 ID。

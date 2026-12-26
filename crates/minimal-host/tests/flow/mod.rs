@@ -256,7 +256,9 @@ pub fn flow_with_gate(
         SessionValueHash::new(value_hash),
         now_ms,
         FAR,
-    );
+        now_ms,
+    )
+    .expect("row");
     run(host
         .store()
         .insert_session(Recorded::new(record, ChangeKind::Issuance)))

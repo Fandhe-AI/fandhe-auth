@@ -20,7 +20,7 @@ workspace = true
 # どちらも試験（dev）だけに置く（#6050・SECR-23・SECR-31・AAUD-30）。
 # 版は rp-stub・it-harness と同じ。本番の依存の木には入らない。許可表の行は人の確認待ち。
 [dev-dependencies]
-fandhe-auth-it-harness = { path = "../it-harness", version = "=0.0.3" }
-fandhe-auth-rp-stub = { path = "../rp-stub", version = "=0.0.3" }
-fandhe-auth-secret = { path = "../secret", version = "=0.0.3" }
+fandhe-auth-it-harness = { path = "../it-harness", version = "=0.0.4" }
+fandhe-auth-rp-stub = { path = "../rp-stub", version = "=0.0.4" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.4" }
 ring = "0.17.14"

@@ -79,7 +79,9 @@ fn record(lineage: u8, value: &str, handle_text: &str) -> SessionRecord {
         SessionValueHash::new(hash),
         CREATED,
         EXPIRES,
+        CREATED,
     )
+    .expect("row")
     .with_handle(handle(handle_text))
 }
 

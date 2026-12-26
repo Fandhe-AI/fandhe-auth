@@ -14,10 +14,10 @@ cargo-fuzz = true
 # #![forbid(unsafe_code)] を置く（利用者の決定 2026-11-13）。試験専用で公開しない。
 [dependencies]
 libfuzzer-sys = "0.4.13"
-fandhe-auth-secret = { path = "../../secret", version = "=0.0.3" }
+fandhe-auth-secret = { path = "../../secret", version = "=0.0.4" }
 # TASK-732 6/8 の fuzz 用。試験専用で公開しない。置き場は仮で、人が確定する。
 # この辺は別 workspace のため、check-crate-deps.sh の許可表（ルートの workspace だけを見る）の対象外。
-fandhe-auth-core = { path = "../../core", version = "=0.0.3" }
+fandhe-auth-core = { path = "../../core", version = "=0.0.4" }
 
 [[bin]]
 name = "secret_debug"

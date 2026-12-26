@@ -309,7 +309,9 @@ pub trait SessionStore: Send + Sync {
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` を含める（型では縛れない）。スコープは保存しない
     /// （`assign_session_scope` で別に保存し、未保存は `session_authentication` が fail-closed で読む）。
     ///
-    /// 未決（決める人は利用者）: 名前、系譜 ID・`SessionId`・値の関係（`TASK-213`）、期限が作成時刻以前の行を契約で拒否するか、拒否の種別。
+    /// 時刻の検査: 期限が作成時刻以前の行は、[`SessionRecord`] を作る関数が拒否するので渡ってこない（`D-2026-12-25-5` の (3)(g)）。
+    ///
+    /// 未決（決める人は利用者）: 名前、系譜 ID・`SessionId`・値の関係（`TASK-213`）、保存先での拒否を義務にするか（契約テストと表の制約を含む）。
     /// この宣言だけで `SESS-2`・`SESS-13` を満たしたと読まない（`ACPT-7`）。
     ///
     /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。未対応を成功と読ませない。`HOST-23`）。

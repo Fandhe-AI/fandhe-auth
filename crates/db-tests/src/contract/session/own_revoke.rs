@@ -111,7 +111,9 @@ fn record<S: SessionValueHashSource>(
         store.session_value_hash(value),
         CREATED,
         expires_at_ms,
+        CREATED,
     )
+    .map_err(|_| "record".to_owned())?
     .with_handle(handle(case, handle_n)?))
 }
 

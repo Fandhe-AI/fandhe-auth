@@ -40,7 +40,9 @@ fn new_row(
         SessionValueHash::new(digest),
         CREATED,
         EXPIRES,
-    );
+        CREATED,
+    )
+    .expect("row");
     let presented = PresentedSession::new(SecretString::new(raw)).expect("presented");
     (presented, Recorded::new(row, ChangeKind::Issuance))
 }
