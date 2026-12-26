@@ -11,6 +11,27 @@
 
 - **破壊的変更**: `fandhe-auth-core` の `CredentialRevocation` に `with_ledger_entry`・`ledger_entry`、`RecoveryCompletion` に `with_ledger_records`・`ledger_records` を追加し、`RevocationStore::revoke_credential_with_notice`・`RecoveryFlowStore::complete_recovery` の実装に、台帳の記録が付いた呼び出しの義務を足した（`TASK-616` 6/8・`AUDB-68`・`ORST-9`・`ORST-16`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: 実装は、記録があるときに状態の更新・番号の記録・適用済みの番号の前進を 1 つのトランザクションにする。番号を持てない実装は、何も変えず `StoreError::Unknown` を返す（黙って無視しない）。詳しくは各操作の doc。記録を付けない呼び出しの挙動は変えない。
+- **破壊的変更**: `fandhe-auth-core` に、本人が自分の認証セッション 1 件を失効させる契約の形を追加した（`TASK-231` 5/8・`SESS-29`・`LIB-9`）。型 `db_contract::SessionHandle`・`db_contract::OwnSessionRevocation`・`db_contract::OwnSessionRevoked`、`SessionRecord::with_handle`・`handle`、`RevocationStore::revoke_own_session_with_notice`。名前は仮称で人の確認待ち。
+  trait の新しい操作は既定の実装が未対応の誤りを返す。上書きしない保存先では個別失効が成立しない。
+  破壊的とする理由は、既存の `insert_session`・`rotate_session_with_notice` の実装はコンパイルが通っても契約を満たさなくなり、行の定義に列 `handle` が増えるため。
+  移行: 行に `handle` の列を足して `SessionRecord::handle` の値を保存し、一意にする。重複は `AlreadyRegistered` で拒否し、値の入れ替えでは変えない。個別失効を使うなら `revoke_own_session_with_notice` を上書きする。
+  上書きする実装は、`current` が同じ本人の未失効・期限内・通常のスコープの行であることを失効と同じ原子的な操作の中で確かめ、満たさなければ何も書かず一様に拒否する。保存の形は、識別子を秘密値に含めるかが未決のため定めていない。
+  PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は、`auth_sessions` に列 `handle_sha256`（識別子の SHA-256。NULL 可・一意）を足し、個別失効を実装した。表の定義は初期化の SQL だけで、列の無い既存の表には足さない。
+- **破壊的変更**: `fandhe-auth-db-tests` に表 `contract::session::own_session_revocation_cases`（6 件）を追加した（`TASK-231` 5/8・`SESS-29`・`LIB-12`）。識別子で指した失効、識別子の重複の拒否（値の回転で作る行を含む）、他の本人・未知・失効済みの一様の拒否、操作中のセッションの条件、値の入れ替えの前の操作中の扱いを確かめる。通知と記録の件数は見ない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。
+  移行: この表を流す実装は、識別子を保存し、`revoke_own_session_with_notice`・`rotate_session_with_notice`・`renew_session_value`・`revoke_session`・`assign_session_scope` を実装する必要がある（未対応の操作があるケースは不合格になる）。表を流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::credential::deleted_login::deleted_login_cases` を追加した（`TASK-234` 5/6・`SESS-34`・`PKEY-26`・`LIB-12`）。認証手段を失効させた後、その credential が `list_credentials` で引けず、残した credential と他の本人の credential は引けることを確かめる。応答の検証・finish の判定は見ない。
+  既存の型と関数の署名は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この表を流さなければ変更は不要。流す実装は、失効の直後から一覧に返さないことが要る（契約の doc に既にある義務）。
+- **破壊的変更**: `fandhe-auth-db-tests` の `credential_delete_cases` にケース `AUDB-47/credential-delete-revoked-keep` を追加し、`AUDB-47/credential-delete-keep-session` に残したセッションの作成時刻・絶対期限が変わらないことの確かめを足した（`TASK-234` 4/6・`SESS-34`・`LIB-12`）。表の関数の境界に `CredentialDeleteSessionTimesReadBack`（型 `CredentialDeleteSessionTimes` を返す）が増え、表の件数は 4 件から 5 件になる。名前は仮称で人の確認待ち。
+  移行: この表を流している実装は、`CredentialDeleteSessionTimesReadBack` を実装する。あわせて、残したセッションの作成時刻と絶対期限を変えないこと、失効済みの `keep_session` は残さずその系列も失効させることが要る。
+- **破壊的変更**: `fandhe-auth-core` の `RevocationStore::revoke_credential_with_notice` の実装の義務に、「`keep_session` で残したセッションの作成時刻と絶対期限を変えない」を足した（`TASK-234` 4/6・`SESS-34`）。シグネチャは変えない。
+  移行: 実装が残したセッションの行の時刻を書き換えている場合は、書き換えをやめる。
+- **破壊的変更**: `fandhe-auth-db-tests` の `credential_delete_cases` にケース `AUDB-47/credential-delete-keep-session` を追加した（`TASK-234` 3/6・`SESS-33`・`SESS-34`・`LIB-12`）。認証手段の失効で操作中のセッションを `keep_session` に渡し、そのセッションと系列は失効も通知も無く、他のセッションと系列は失効して通知が積まれることを確かめる。契約の操作までで、削除の入口は見ない。
+  表の件数は 3 件から 4 件になる。型・trait・署名は変えない。名前は仮称で人の確認待ち。
+  移行: この表を流している実装は、`keep_session` のセッションと系列を失効させずその通知を 0 件にし、他のセッションと系列の通知を積む必要がある（契約の doc に既にある義務）。
+- **破壊的変更**: `fandhe-auth-db-tests` の `session_revoked_token_cases` にケース `SESS-30/refresh-rejected-each` を追加した（`TASK-232` 3/4・`SESS-30`・`LIB-12`）。1 つのセッションに属する未消費の refresh 20 件の回転が、失効後は 20 件とも未知の値と同じ拒否になって行を変えず、別のセッションの 20 件は回転できることを確かめる。ストレージ契約の回転までで、HTTP の refresh grant の応答は見ない。
+  表の件数は 2 件から 3 件になる。表の関数の境界に `RefreshReuseReadBack` が増える。名前は仮称で人の確認待ち。
+  移行: この表を流している実装は、`RefreshReuseReadBack` を実装し、追加のケースも通す必要がある。
 - **破壊的変更**: `fandhe-auth-db-tests` の `session_revoked_token_cases` にケース `SESS-30/access-session-checked-each` を追加した（`TASK-232` 2/4・`SESS-30`・`LIB-12`）。1 つのセッションから発行したアクセストークン 20 件のそれぞれで発行元のセッションを読み直し、失効後は 20 件とも無効、別のセッションは 20 件とも有効であることを確かめる。ストレージ契約の読みまでで、introspection の応答は見ない。
   表の件数は 1 件から 2 件になる。既存の型と関数の署名は変えない。
   移行: この表を流している実装は、追加のケースも通す必要がある（失効後の `session_authentication` が呼び出しごとに無効を返す）。
@@ -153,7 +174,7 @@
   理由は、`DeviceRequestStore` に必須のメソッド `insert_unique_user_code` を足した破壊的変更を、`make api-diff` が版を上げた変更として通すため（`0.0.x` の上げは cargo の読みで major）。
   公開した版はまだ無い（`publish = false`）。移行は上の `TASK-504` 4/8 の項のとおり。
   `D-2026-12-17-4` の (3)(b)（版を上げる変更は人のリリース PR に限り、公開前は `0.0.0` を維持）の、この PR に限った例外として利用者が決めた。(3)(b) は改めていない。
-  （→ 2026-12-21: 版を上げた決定は `D-2026-12-21-1` の (3)(a)(b)（`D-2026-12-17-4` の (3)(b) の、#7295 に限った例外）。`D-2026-12-17-3` は `make api-diff` の判定の根拠として引く。上の文は記録した時点のもので、書き換えない。#7318）
+  （→ 2026-12-21: 版を上げた決定は `D-2026-12-21-1` の (3)(a)(b)（`D-2026-12-17-4` の (3)(b) の、#7295 に限った例外）。`D-2026-12-17-3` は `make api-diff` の判定の根拠として引く。上の文は記録した時点のもので、書き換えない。#7318） （→ 2026-12-25: 最初の公開までの意図した破壊的変更の PR は、`D-2026-12-25-4` の (3)(j) で改められた。手順は `docs/records/task-717-versioning.md`）
 - **破壊的変更**: `fandhe-auth-core` の `IdentityLinkStore` の契約の doc に、トランザクション境界の節を足した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`・`IDLK-20`）。
   無効な本人への連結は `Err(Rejected(AlreadyLinked))` で拒否し、判定材料（本人の状態・接続の有効・passkey の失効の状態）は実装が同じ単位の中で読む義務を足した。
   署名は同じだが契約が厳しくなる（承認なしの先取りで人の確認待ち）。移行: 連結の実装は本人の行を固定して有効かを判定し、解除の実装は残る認証手段を同じ単位の中で数える。

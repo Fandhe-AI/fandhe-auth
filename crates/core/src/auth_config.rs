@@ -14,8 +14,8 @@
 //! この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! 境界と関係式を持つ全項目の一覧（`HOST-18`）は `docs/records/task-726-config-items.md`。
-//! TODO(#5298): 初期値の照合（`HOST-19`）。
-//! TODO(#5299): 秘密値の走査（`HOST-20`）。
+//! 初期値の照合（`HOST-19`）は `docs/records/` の TASK-726 の `-checks` の記録の 13 章。
+//! 秘密の欄が無いことの走査（`HOST-20`）は `tests/config_secret_field_scan.rs`。
 //! ```
 //! use std::time::Duration;
 //! use fandhe_auth_core::auth_config::AuthConfig;

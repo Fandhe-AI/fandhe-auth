@@ -32,6 +32,8 @@ pub(crate) enum LedgerWriteError<R> {
 pub(crate) enum EntranceRefusal {
     /// 理由は区別しない（`THRT-25`）。
     Denied,
+    /// 削除の入口で、操作中のセッションが失効・期限切れか、通常のスコープでない。credential を読む前に分かる。
+    SessionInvalid,
     /// 判定の読み取りの失敗。通さない（`AUDB-28`）。
     Read(StoreError),
 }
@@ -100,12 +102,15 @@ where
 ///
 /// - 前提（呼び出し元の義務）: 直近の再認証（`SESS-38`）と CSRF の確認を済ませる。ここでは確かめない。
 ///   本番の呼び出し元は `passkey_delete` の `delete_passkey_with_session`（再認証を確かめる削除の入口）だけにする。
-/// - 拒否: 通常のスコープでない、または本人の passkey でなければ、区別せず [`EntranceRefusal::Denied`]。
-/// - 本人の全セッション（操作中を含む）を失効させる。残す形は未決。TODO(TASK-234)
+/// - 拒否: 通常のスコープの有効なセッションでなければ [`EntranceRefusal::SessionInvalid`]。
+///   本人の passkey でなければ [`EntranceRefusal::Denied`]（他の本人と未知は区別しない）。
+/// - **外へつながない**: DB の更新は操作中のセッションの有効性を確かめない。判定の後に失効したセッションの
+///   削除も成立し、他のセッションを失効させる（決定の向きは拒否。`D-2026-12-26-1` の (3)(l)）。TODO(#7965)
+/// - 操作中（`holder`）のセッションを残し、本人の他の全セッションを失効させる（`SESS-34`・検討中）。
 /// - **外へつながない**: 最後の 1 つの保護（`AUDB-66`）が無く、passkey が 1 件の本人の単発の削除も通る。
 ///   拒否は追記の前に要る。DB の側だけの拒否では記録が台帳に残り（拒否された操作の記録は 0 件の期待を
 ///   満たせない）、再適用で最後の passkey が消えうる。TODO(#2238)
-/// - **外へつながない**: 追記の後に DB の更新が失敗し、再適用が passkey を失効させると、本人のセッションと
+/// - **外へつながない**: 追記の後に DB の更新が失敗し、再適用が passkey を失効させると、本人の他のセッションと
 ///   refresh の系列は残る（再適用は印だけ。`SESS-33`）。以後の再試行は本人の一覧に無いので
 ///   [`EntranceRefusal::Denied`] で、残りの失効に届かない。TODO(#7896)
 pub(crate) async fn remove_credential_ledger_first<L, S, C, R>(
@@ -125,8 +130,11 @@ where
     let at_ms = write.at_ms;
     let principal = holder.principal();
     let target = credential_id.clone();
+    let keep = holder.session().clone();
     let judge = async move {
-        require_scope(sessions, holder, at_ms, SessionScope::Standard).await?;
+        if !in_scope(sessions, holder, at_ms, SessionScope::Standard).await? {
+            return Err(EntranceRefusal::SessionInvalid);
+        }
         let owned = passkeys_of(credentials, holder).await?;
         if !owned.iter().any(|c| *c.credential_id() == target) {
             return Err(EntranceRefusal::Denied);
@@ -136,7 +144,7 @@ where
     let actor = Some(LedgerActor::Principal(principal.clone()));
     write_ledger_first(write, actor, judge, |mut records| async move {
         let record = records.pop().ok_or(StoreError::Unknown)?;
-        let change = CredentialRevocation::new(principal.clone(), credential_id, None, at_ms)
+        let change = CredentialRevocation::new(principal.clone(), credential_id, Some(keep), at_ms)
             .with_ledger_entry(record)
             .ok_or(StoreError::Unknown)?;
         revocations
@@ -154,8 +162,8 @@ where
 /// - **外へつながない**: 次の場合は追記の前に拒否できず、追記の後に DB が拒否して、旧い passkey の削除の
 ///   記録だけが残る。再適用で旧い passkey が失効し、新しい passkey は登録されない。TODO(#1582)
 ///   - 新しい passkey の ID が、本人の失効済みの ID か他の本人の ID。
-///   - 判定と DB の更新の間に復旧セッションが失効する（例: 並行の passkey の削除は本人の全セッションを
-///     失効させる）。このセッションでは再試行できず、消費した復旧コードは戻らないので、未使用の別のコードで
+///   - 判定と DB の更新の間に復旧セッションが失効する（例: 並行の passkey の削除は、その操作中を除く本人の
+///     全セッションを失効させる）。このセッションでは再試行できず、消費した復旧コードは戻らないので、未使用の別のコードで
 ///     開始し直せなければ passkey が 0 件のままになる。
 ///   - 判定と DB の更新の間に passkey が追加される（記録の無い passkey があるので拒否する。`ORST-16`）。
 /// - 旧い passkey 1 件につき 1 記録。途中の追記の失敗では、書けた記録が台帳に残る。TODO(#1582)
@@ -188,13 +196,10 @@ where
         // 一覧を読んでからセッションを確かめる。逆にすると、間に成立した別の完了の新しい passkey を
         // 旧い passkey として台帳に書き、再適用で消してしまう。
         let old = passkeys_of(credentials, holder).await?;
-        require_scope(
-            sessions,
-            holder,
-            at_ms,
-            SessionScope::RecoveryPasskeyRegistration,
-        )
-        .await?;
+        let scope = SessionScope::RecoveryPasskeyRegistration;
+        if !in_scope(sessions, holder, at_ms, scope).await? {
+            return Err(EntranceRefusal::Denied);
+        }
         if old.iter().any(|c| *c.credential_id() == new_id) {
             return Err(EntranceRefusal::Denied);
         }
@@ -216,23 +221,18 @@ where
     .await
 }
 
-/// 有効なセッションの保存済みのスコープが `want` のときだけ通す。未保存は通さない（`AUDB-49`・`LIFE-29`）。
-async fn require_scope<S: SessionStore>(
+/// 有効なセッションの保存済みのスコープが `want` のときだけ真。失効と未保存は偽（`AUDB-49`・`LIFE-29`）。
+async fn in_scope<S: SessionStore>(
     sessions: &S,
     holder: &AuthenticatedSession,
     now_ms: i64,
     want: SessionScope,
-) -> Result<(), EntranceRefusal> {
+) -> Result<bool, EntranceRefusal> {
     let auth = sessions
         .session_authentication(holder.session(), now_ms)
         .await
-        .map_err(EntranceRefusal::Read)?
-        .ok_or(EntranceRefusal::Denied)?;
-    if auth.scope() == Some(want) {
-        Ok(())
-    } else {
-        Err(EntranceRefusal::Denied)
-    }
+        .map_err(EntranceRefusal::Read)?;
+    Ok(auth.and_then(|a| a.scope()) == Some(want))
 }
 
 async fn passkeys_of<C: CredentialStore>(

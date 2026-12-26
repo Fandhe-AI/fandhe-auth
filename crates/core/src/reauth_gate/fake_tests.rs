@@ -112,3 +112,115 @@ impl SessionStore for FakeSessions {
         self.unused().map(|()| vec![])
     }
 }
+
+/// 入口の試験が使う認証の時刻と窓（試験の値で、要件の値ではない）。
+pub(crate) const AUTH_AT: i64 = 100;
+pub(crate) const WINDOW: Option<std::time::Duration> =
+    Some(std::time::Duration::from_millis(1_000));
+/// 窓の内の最後の時刻。
+pub(crate) const FRESH: i64 = AUTH_AT + 999;
+
+#[cfg(test)]
+/// 関門が拒否する入力の 1 件。
+pub(crate) struct Refusal {
+    pub(crate) label: &'static str,
+    pub(crate) sessions: FakeSessions,
+    pub(crate) now_ms: i64,
+    pub(crate) window: Option<std::time::Duration>,
+    pub(crate) want: super::ReauthGateRefusal,
+}
+
+#[cfg(test)]
+/// 窓の端・起点・スコープ・照会の失敗・窓の設定の拒否の一覧。本人は `who`。
+pub(crate) fn refusals(who: u8) -> Vec<Refusal> {
+    use super::ReauthGateRefusal::{ReauthRequired, SessionInvalid, SessionStore, WindowInvalid};
+    let case = |label, sessions, now_ms, window, want| Refusal {
+        label,
+        sessions,
+        now_ms,
+        window,
+        want,
+    };
+    let ok = || FakeSessions::ok(who, AUTH_AT);
+    let with_info = |info| FakeSessions { info, ..ok() };
+    let standard = Some(SessionScope::Standard);
+    let recovery = Some(SessionScope::RecoveryPasskeyRegistration);
+    let mut cases = vec![
+        case("edge", ok(), FRESH + 1, WINDOW, ReauthRequired),
+        case("past", ok(), FRESH + 2, WINDOW, ReauthRequired),
+        case("future", ok(), AUTH_AT - 1, WINDOW, ReauthRequired),
+        case(
+            "no auth time",
+            with_info(Ok(Some((None, standard)))),
+            FRESH,
+            WINDOW,
+            ReauthRequired,
+        ),
+        case(
+            "recovery",
+            with_info(Ok(Some((Some(AUTH_AT), recovery)))),
+            FRESH,
+            WINDOW,
+            SessionInvalid,
+        ),
+        case(
+            "unassigned",
+            with_info(Ok(Some((Some(AUTH_AT), None)))),
+            FRESH,
+            WINDOW,
+            SessionInvalid,
+        ),
+        case(
+            "no info",
+            with_info(Ok(None)),
+            FRESH,
+            WINDOW,
+            SessionInvalid,
+        ),
+        case(
+            "unknown session",
+            FakeSessions {
+                auth: Ok(None),
+                ..ok()
+            },
+            FRESH,
+            WINDOW,
+            SessionInvalid,
+        ),
+        case("unset window", ok(), FRESH, None, WindowInvalid),
+        case(
+            "zero window",
+            ok(),
+            FRESH,
+            Some(std::time::Duration::ZERO),
+            WindowInvalid,
+        ),
+        case(
+            "huge window",
+            ok(),
+            FRESH,
+            Some(std::time::Duration::MAX),
+            WindowInvalid,
+        ),
+    ];
+    for error in [StoreError::Retryable, StoreError::Unknown] {
+        cases.push(case(
+            "lookup failed",
+            FakeSessions {
+                auth: Err(error),
+                ..ok()
+            },
+            FRESH,
+            WINDOW,
+            SessionStore(error),
+        ));
+        cases.push(case(
+            "info lookup failed",
+            with_info(Err(error)),
+            FRESH,
+            WINDOW,
+            SessionStore(error),
+        ));
+    }
+    cases
+}

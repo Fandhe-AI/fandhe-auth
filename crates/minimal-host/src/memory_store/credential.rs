@@ -19,9 +19,18 @@ pub(super) struct CredentialRow {
 }
 
 /// 認証手段を足し、登録状態を登録済みにする。招待・再招待の消費と登録が同じ単位で呼ぶ。
-///
-/// ID は失効済みの行も含めて全ての本人で一意（`AUDB-8`）。
 pub(super) fn add_credential(
+    state: &mut State,
+    principal: &PrincipalId,
+    id: &CredentialId,
+) -> Result<(), StoreError> {
+    insert_credential(state, principal, id)?;
+    mark_enrolled(state, principal);
+    Ok(())
+}
+
+/// 認証手段の行を足す。ID は失効済みの行も含めて全ての本人で一意（`AUDB-8`）。
+pub(super) fn insert_credential(
     state: &mut State,
     principal: &PrincipalId,
     id: &CredentialId,
@@ -36,10 +45,23 @@ pub(super) fn add_credential(
         sign_count: 0,
         revoked_at_ms: None,
     });
+    Ok(())
+}
+
+/// 登録状態を登録済みにする。戻す操作は無い。
+pub(super) fn mark_enrolled(state: &mut State, principal: &PrincipalId) {
     state
         .enrollments
         .insert(principal.clone(), CredentialEnrollment::Enrolled);
-    Ok(())
+}
+
+/// 本人の登録状態。本人の行が無ければ `None` で、未登録とも登録済みとも読まない。
+pub(super) fn enrollment_of(
+    state: &State,
+    principal: &PrincipalId,
+) -> Option<CredentialEnrollment> {
+    state.principals.get(principal)?;
+    state.enrollments.get(principal).copied()
 }
 
 /// 本人のもので失効していない認証手段。未知・他の本人のもの・失効済みは区別しない（`THRT-25`）。

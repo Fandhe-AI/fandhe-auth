@@ -6,9 +6,13 @@ use std::fmt::{self, Write as _};
 
 use fandhe_auth_secret::SecretString;
 
+use super::state_cookie::StateCookieName;
+
 const STATE_BYTES: usize = 16;
 const NONCE_BYTES: usize = 16;
 const CODE_VERIFIER_BYTES: usize = 32;
+/// Cookie の名前に使う `state` のダイジェストの先頭のバイト数（仮の値）。
+const STATE_TAG_BYTES: usize = 9;
 
 // 128 ビット以上と、RFC 7636 の `code_verifier` の 43〜128 文字（16 進で 2 倍）。
 const _: () = assert!(STATE_BYTES >= 16 && NONCE_BYTES >= 16 && CODE_VERIFIER_BYTES >= 16);
@@ -34,7 +38,9 @@ pub(crate) trait Sha256Port {
 }
 
 /// `N` バイトの乱数を小文字の 16 進にする。
-fn random_hex<const N: usize>(random: &dyn RandomSource) -> Result<SecretString, RandomFailed> {
+pub(super) fn random_hex<const N: usize>(
+    random: &dyn RandomSource,
+) -> Result<SecretString, RandomFailed> {
     let mut bytes = [0u8; N];
     random.fill(&mut bytes)?;
     let mut hex = String::with_capacity(N * 2);
@@ -63,6 +69,11 @@ impl RequestState {
     /// 提示された値がこの要求の値と同じか。
     pub(super) fn matches(&self, presented: &SecretString, sha256: &dyn Sha256Port) -> bool {
         digest_eq(&self.0, presented, sha256)
+    }
+
+    /// この要求に結び付ける Cookie の名前。
+    pub(super) fn cookie_name(&self, sha256: &dyn Sha256Port) -> StateCookieName {
+        StateCookieName::derive(&self.0, sha256)
     }
 
     pub(super) fn expose(&self) -> &str {
@@ -120,6 +131,11 @@ impl fmt::Debug for CodeVerifier {
 /// `S256` の `code_challenge`（RFC 7636 の 4.2）。
 pub(super) fn code_challenge(verifier: &CodeVerifier, sha256: &dyn Sha256Port) -> String {
     base64url(&sha256.digest(verifier.expose().as_bytes()))
+}
+
+/// `state` から導く、Cookie の名前に付ける短い値。`state` そのものは含まない。
+pub(super) fn state_tag(value: &SecretString, sha256: &dyn Sha256Port) -> String {
+    base64url(&sha256.digest(value.expose().as_bytes())[..STATE_TAG_BYTES])
 }
 
 /// ID トークンの `at_hash` の期待値。SHA-256 の左半分で、許可する署名方式はどちらも SHA-256 を使う。

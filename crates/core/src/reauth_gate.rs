@@ -5,6 +5,7 @@
 //! 復旧セッションと、スコープが未保存のセッションは通さない（`LIFE-29`・`AUDB-49`）。
 //! 外へ返す種類は [`rejection`] が持つ。
 //! 外部 IdP の step-up の検査（`external_login`）と承認の `recently_authenticated`（`TASK-238`）は別の判定。
+//! `SESS-38` の 5 操作の入口は `passkey_add`・`passkey_delete`・`recovery_code_reissue`・`contact_change`・`invitation_issue`。
 
 use core::fmt;
 use std::time::Duration;
@@ -16,6 +17,7 @@ use crate::db_contract::{
 /// 有効な通常のセッションの本人。作れるのは [`resolve_session`] だけで、`Clone`・`Default`・`Display`・変換を持たない。
 ///
 /// これだけでは鮮度を確かめていない。重要な操作の前に [`check_recent_auth`] を通す。
+/// 照会で得たセッションの ID も持つ（操作中を残す操作が使う）。
 pub(crate) struct SessionHolder {
     session: AuthenticatedSession,
     auth_time_ms: Option<i64>,
@@ -36,7 +38,7 @@ impl SessionHolder {
     }
 }
 
-// AAUD-42・SECR-23: 本人の内部 ID を出さない固定の文字列。
+// AAUD-42・SECR-23: 本人の内部 ID とセッションの ID を出さない固定の文字列。
 impl fmt::Debug for SessionHolder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SessionHolder(..)")
@@ -46,7 +48,7 @@ impl fmt::Debug for SessionHolder {
 /// 関門の拒否の内部の理由。外向きには出さず、呼び出し側が監査の理由へ写す（`THRT-25`）。
 ///
 /// 専用のエラーを返す操作は [`ReauthGateRefusal::fold`] を通す。API Key の発行・失効は通さない。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReauthGateRefusal {
     SessionInvalid,
     SessionStore(StoreError),
@@ -139,5 +141,7 @@ pub(crate) mod rejection;
 
 #[cfg(test)]
 pub(crate) mod fake_tests;
+#[cfg(test)]
+mod stale_session_tests;
 #[cfg(test)]
 mod tests;

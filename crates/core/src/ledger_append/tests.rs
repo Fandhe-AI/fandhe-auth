@@ -476,7 +476,11 @@ impl RevocationStore for World {
         let (change, records) = revocation.into_parts();
         self.keep_kinds(&records);
         assert_eq!(change.principal(), &principal());
-        assert!(change.keep_session().is_none());
+        let kept = change.keep_session().expect("kept session");
+        assert!(
+            kept.expose() == holder().session().expose(),
+            "current session"
+        );
         self.removals
             .lock()
             .unwrap()
@@ -608,15 +612,17 @@ fn orst9_ledger_failure_leaves_the_db_untouched() {
 }
 
 #[test]
-fn thrt25_removal_refusals_are_identical_and_write_nothing() {
+fn thrt25_credential_refusals_are_identical_and_refusals_write_nothing() {
     let standard = || World::new(&[3], SessionScope::Standard);
-    // 他人の passkey も未知の ID も、本人の一覧に無い。
+    let invalid = LedgerWriteError::Refused(EntranceRefusal::SessionInvalid);
+    // 他人の passkey も未知の ID も、本人の一覧に無い。使えないセッションは credential を読む前に拒否する。
     let cases = [
-        (standard(), 8),
-        (World::new(&[], SessionScope::Standard), 3),
+        (standard(), 8, REFUSED),
+        (World::new(&[], SessionScope::Standard), 3, REFUSED),
         (
             World::new(&[3], SessionScope::RecoveryPasskeyRegistration),
             3,
+            invalid,
         ),
         (
             World {
@@ -624,6 +630,7 @@ fn thrt25_removal_refusals_are_identical_and_write_nothing() {
                 ..standard()
             },
             3,
+            invalid,
         ),
         (
             World {
@@ -631,11 +638,12 @@ fn thrt25_removal_refusals_are_identical_and_write_nothing() {
                 ..standard()
             },
             3,
+            invalid,
         ),
     ];
-    for (world, id) in cases {
+    for (world, id, want) in cases {
         let ledger = CountingLedger::default();
-        assert_eq!(remove(&ledger, &world, id), Err(REFUSED));
+        assert_eq!(remove(&ledger, &world, id), Err(want));
         assert_eq!((ledger.calls(), world.db_calls()), (0, 0));
     }
 }
@@ -754,13 +762,10 @@ fn audb68_recovery_reads_passkeys_before_checking_the_session() {
     let world = raced();
     let holder = holder();
     let swapped = async {
-        require_scope(
-            &world,
-            &holder,
-            5,
-            SessionScope::RecoveryPasskeyRegistration,
-        )
-        .await?;
+        let scope = SessionScope::RecoveryPasskeyRegistration;
+        if !in_scope(&world, &holder, 5, scope).await? {
+            return Err(EntranceRefusal::Denied);
+        }
         let listed = passkeys_of(&world, &holder).await?;
         Ok::<_, EntranceRefusal>(
             listed

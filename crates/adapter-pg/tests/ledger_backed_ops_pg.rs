@@ -451,3 +451,45 @@ async fn a_reused_number_from_another_writer_is_refused() {
     assert_eq!(live_sessions(&pool).await, 0);
     drop(running);
 }
+
+/// 限界を固定する試験で、望ましい振る舞いではない（決定の向きは拒否）。先の削除で失効したセッションを残す
+/// 指定の削除も成立し、先の操作中のセッションまで失効する。2 件とも判定を通った後の順を直列で表す。
+/// TODO(#7965): 書き込みの条件が入ったら、後の削除の期待を拒否へ置き換える。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
+    let (running, pool) = setup().await;
+    seed(&pool, 1).await;
+    let store = PgRevocationStore::new(pool.clone());
+    let mut sids = Vec::new();
+    for _ in 0..2 {
+        let sid = SessionId::new(rand_secret()).expect("sid");
+        PgSessionStore::new(pool.clone())
+            .seed_session(&sid, 1, 1, EXPIRES)
+            .await
+            .expect("session");
+        store
+            .seed_session_principal(&sid, &pid(1))
+            .await
+            .expect("owner");
+        sids.push(sid);
+    }
+    let keeping = |seq: i64, sid: &SessionId| {
+        let change = CredentialRevocation::new(pid(1), cid(1, 10), Some(sid.clone()), T0 + 1)
+            .with_ledger_entry(removal_record(seq, 1, 10))
+            .expect("record matches");
+        Recorded::new(change, ChangeKind::Revocation)
+    };
+
+    store
+        .revoke_credential_with_notice(keeping(1, &sids[0]))
+        .await
+        .expect("first removal");
+    assert_eq!(live_sessions(&pool).await, 1);
+    store
+        .revoke_credential_with_notice(keeping(2, &sids[1]))
+        .await
+        .expect("removal from the revoked session");
+    assert_eq!(live_sessions(&pool).await, 0);
+    drop(running);
+}

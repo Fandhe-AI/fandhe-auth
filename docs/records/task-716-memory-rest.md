@@ -15,6 +15,7 @@
 
 - 認証手段と登録状態は、本人の行から別の表に分けた。招待を消費していない本人の `register_credential` が本人の行を作らないようにするためで、
   登録状態は登録済みになる（`adapter-pg` の参照実装と同じ向き）。招待・再招待の消費と失効もこの表を読む。
+  2026-12-25 追記（#7903）: 本人の行が無い本人の読みは `None` になる（下の節）。`adapter-pg` は同じ場面で登録済みを返し、この点は同じ向きでない。
 - ハンドルを書き込む契約の操作は無い。試験の準備だけが入れ、本番の呼び出しでは引き当ては常に `None`。
 - 連結の入力は時刻を持たないので、連結の記録の時刻は 0 にした（扱いは未定）。
 - pairwise ID の実装は `identity.rs` に置く。値と鍵の型を名指してよい `minimal-host` の `src` のファイルは、core の出口の走査でこれだけ。
@@ -31,6 +32,7 @@ core の契約の doc で、足した操作が本人の有効性を条件にす�
 `PrincipalStore` の 2 操作は本人の行が要る（契約どおり）。`CredentialStore` の 5 操作・`PairwiseIdStore` の 4 操作・
 `find_linked_principal`・`list_external_identities` の doc に有効性の条件は無く、変えていない。
 「本人が有効」を条件にするもう 1 つの契約は、まだ足していない許可の消費（#7903）。
+2026-12-25 追記: 許可の消費は #7903 で足した（下の節）。
 
 復旧の開始と完了（`start_recovery`・`complete_recovery`）と、この変更より前からある復旧コード単独の消費（`consume_recovery_code`）・再招待の消費（`redeem_reinvitation`）も無効な本人を拒否する。
 この条件は契約の doc には無く、spec の `LIFE-52`・`LIFE-54` による。
@@ -44,7 +46,7 @@ pairwise ID の 2 つの取得は `at_ms` を保存しない。契約の doc と
 
 | 内容 | 理由 | 追跡先 |
 | --- | --- | --- |
-| 最初の passkey の許可の 3 操作 | 差分の大きさで分けた。契約と契約テストはある（`contract::enrollment::grant`） | #7903 |
+| 最初の passkey の許可の 3 操作 | 差分の大きさで分けた。契約と契約テストはある（`contract::enrollment::grant`） | #7903（→ 2026-12-25: 解消。下の節） |
 | コード交換からの refresh の系列の開始 | `IssuedTokenSet` に `RefreshJti` が無く、回転できる系列の失効の記録（`AUDB-18` の jti の全件）を作れない。jti を保存先で作るか型を変えるかは人が決める。`adapter-pg` も未充足 | 決定は #7905・実装は #7906 |
 | 連結の解除 `unlink_external_identity` | trait の既定の実装（`Ok(Unsupported)`＝何も解除しない）のまま | #7904 |
 | 本人を無効化する操作 | core に契約の操作が無い。無効な本人の状態は持ち、連結・復旧・再招待の消費は拒否するが、状態を入れるのは試験の準備の口だけ | 本人の状態と遷移は #1870、停止の効果は #2327 |
@@ -61,11 +63,13 @@ pairwise ID の 2 つの取得は `at_ms` を保存しない。契約の doc と
 | `recovery_flow` の `start_cases`・`cases`・`race_cases` | `contract_recovery_tests.rs` |
 
 流していないもの: `unlink_cases` のうち `AUDB-74/link-inactive-principal-rejected` を除く 11 件と `unlink_boundary_cases`（解除が無い）、`tamper_cases`（保存先の制約を直接破る口が要る）、許可の表（操作が無い）。
+2026-12-25 追記: 許可の表は #7903 で流した（下の節）。
 `boundary_cases` が要る trait の `unlink_interrupted` は、呼ばれないので失敗を返すだけにした。
 `lifecycle_cases` の書き込みの監視は試験の側で状態の写しを比べる（中身を入れない表は「空でない」を書き込みと数える）。
 同時実行の表は、各操作が途中で待たないので順に実行され、読みと書きの割り込みは見ない。
 
 `crates/minimal-host/tests/memory_store.rs` の「未実装の操作は `Unknown`」の試験は、実装した操作を外し、未実装の許可の照会に置き換えた。
+2026-12-25 追記（#7903）: 未実装の例は監査の追記（#7772）に替え、許可の照会は「知らない本人は `Ok(None)`」にした。
 契約テスト・core の `src`・許可表・依存・`scripts/secret-expose-list.txt` は変えていない。
 
 ## 分岐を壊した確かめ
@@ -94,8 +98,37 @@ pairwise ID の 2 つの取得は `at_ms` を保存しない。契約の doc と
 | `cargo fmt --check`・`make lint`・`make build`・`make crate-deps`・`make db-contract`・`make pid-exits`・`make secret-impl`・`make secret-expose`・`make check` | 0 | - |
 | `make secret-scan` | 0 | 検出 0 件（追跡ファイル 4208） |
 
+## 許可の 3 操作（#7903。2026-12-25）
+
+`issue_first_passkey_grant`・`consume_first_passkey_grant`・`find_pending_first_passkey_grant` を `memory_store/grant.rs` に足した（`AUDB-79`・`IDLK-22`）。
+契約の `src`・契約テスト・依存・許可表・`scripts/` は変えていない。下も〔仮想〕の結果で、確定にしない（`ACPT-7`・`CG-2`）。
+
+- 消費と照会は、同じロックの中で連結の行・接続・本人の有効性を見る。連結の行が無ければ拒否する。
+- 登録状態は本人の行があるときだけ返す。行が無ければ `None` で、3 操作は未登録と読まない。書き込みの側は条件にしていない。
+- 無効な接続の状態は試験の準備だけが入れる（契約の操作が無い）。
+- 流した表: `grant_cases` の 12 件と `grant_injection_cases` の 2 件（全件）。表は連結を準備しないので、試験の包み `LinkedOnIssue` が発行の直前に鍵ごとに 1 回だけ連結する。期待と操作の結果は変えていない。
+- 表が見ない点は、包まずに試験した: 連結の無い鍵、本人の行が無い本人、無効な本人への発行、種別の欠け、実スレッドの同時消費、毒されたロック。
+- 復元の後の全部の取り消しは、表の準備の口を試験の側で実装した（保存先の操作ではない）。
+
+分岐を一時的に壊し、試験が落ちることを見て戻した（`cargo test -p fandhe-auth-minimal-host --lib --locked grant`）: 本人の行の確認、連結、接続、本人の有効性、
+消費の状態・本人・鍵・`sid`・期限の境界・登録状態、発行の無効な本人・登録状態・行の無い本人・ID の重複・旧い許可の取り消し、
+消費済みの更新、登録状態の更新、認証手段の追加、発行と消費の記録、照会の状態・本人・`sid`・期限・登録状態・有効性。
+
+| コマンド | 終了コード | 件数 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-minimal-host --locked` | 0 | 成功 177・失敗 0・ignored 1 |
+| `make test` | 0 | 成功 6400・失敗 0・ignored 301 |
+| `make build`・`make lint`・`make crate-deps`・`make db-contract`・`make pid-exits`・`make secret-impl`・`make secret-expose`・`make check`・`make secret-scan` | 0 | - |
+
+DB を使う ignored の試験は流していない。
+
 ## 人の確認待ち
 
+- （#7903）本人の行が無い本人に `register_credential` を通した後の読みが、`adapter-pg`（登録済み）とこの保存先（`None`）で違う。`adapter-pg` は変えていない。
+- （#7903）試験の準備が無効にしていない接続は、知らない接続も有効とみなす。
+- （#7903）許可の `sid` のセッションが有効か・存在するかは見ない（契約の成立条件に無い）。
+- （#7903）発行の入力は時刻を持たないので、発行の記録の時刻は 0。
+- （#7903）発行は連結を条件にしない（契約の doc に無い）。消費と照会で拒否する。
 - `register_credential` などの残りの足した操作は、無効な本人でも通る。契約の doc に条件が無く、直接禁じる行は見つけていない。
 
 ## 人の判定

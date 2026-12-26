@@ -80,8 +80,9 @@
 | `ports` | `HostPorts`・`FixedClock`・`FixedRng`・`FixedHttp`・`StubSecrets`・`MemorySink`・`FixedAuthorizer` | 依存ポートの代替実装（固定値と失敗の注入） |
 | `memory_store` | `MemoryStore` と、失敗の注入・読み返しの型（`*Injection`・`*Counts`・`*Effects`） | ストレージ契約のメモリ実装 |
 | `mock_plugin` | `MockPlugin`・`MockCompletion` | 模擬の外部ログイン Plugin（OIDC 型・OAuth 型） |
+| `outbound` | `TestOutboundClient`・`OutboundSettings`・`Outbound*`（誤り・ケース・報告・違反） | 試験専用の外向き HTTP クライアントと、その契約テストの入口（詳細は `docs/records/` の TASK-401 の外向き通信の契約の記録） |
 
-依存は `core`・`secret`・`ring`、試験だけ `db-tests`。
+依存は `core`・`secret`・`ring`・`rustls`、試験だけ `db-tests`。
 本番の crate・Plugin からは依存されない（`dev-dependencies` も含む）。守る検査は上の「9/10」の節。
 
 ### 使い方
@@ -152,8 +153,8 @@ Host と DB・stub の結線は未実施。minimal-host の側からは stub・`
 | `Clock` の trait の実装が無い | #5234 |
 | `AuthEventSink` を本体の判定に通す試験が無い（`AuthEvent` を core の外で作れない） | 追跡先なし（人の確認待ち） |
 | 設定の検査による起動の拒否（`HOST-17`）が無い | #5294・#5295（core の側。minimal-host への結線の追跡先なし）→ 2026-12-25: #7771 |
-| `MemoryStore` の未実装の操作と、足した操作・流した表は `task-716-memory-rest.md`（#7769） | #7903・#7904・#7906・#7772 |
-| 契約テストは一部の表だけで、`LIB-6` の全ての合格は示していない（2026-12-25 に足した表は `task-716-memory-rest.md`） | #5201 は閉じた。残りは #7903・#7904・#7906 ほか |
+| `MemoryStore` の未実装の操作と、足した操作・流した表は `task-716-memory-rest.md`（#7769） | #7903・#7904・#7906・#7772（→ 2026-12-25: #7903 で足した） |
+| 契約テストは一部の表だけで、`LIB-6` の全ての合格は示していない（2026-12-25 に足した表は `task-716-memory-rest.md`） | #5201 は閉じた。残りは #7903・#7904・#7906 ほか（→ 2026-12-25: #7903 で足した） |
 | 認証セッションの保存先の失敗の注入の口が無い | 追跡先なし（人の確認待ち） |
 | `it-harness` の Host の結線と 2 サービスの SSO の発行者の実体（`component.rs`・`sso.rs`・`docs/harness/integration.md`） | 追跡先なし（人の確認待ち。`TASK-10` の親 #89 は閉じている） |
 | `it-harness` の障害注入の Host への結線（`src/fault/`・`docs/harness/fault-injection.md`） | 追跡先なし（人の確認待ち） |

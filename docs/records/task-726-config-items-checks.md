@@ -118,3 +118,131 @@ R の行（R1〜R9）をこの段で検査しないことと持ち主は、利�
 | 一覧に載らない設定項目が公開の設定の型にあるかの走査 | `every_field_has_a_rejected_setting` が `AuthConfig` の欄の名前と試験の中の表を突き合わせる | 表 A・B との突き合わせと、`AuthConfig` 以外の公開の設定の型の走査 |
 | 境界を持つのに検査していない項目が 0 件であることの確認 | `validate` が `..` なしの分解で欄の追加に気付かせ、上の試験が欄ごとに 1 つの拒否（0 や空など）を見る | 欄ごとの境界の有無の確認。12.3 に未検査の行がある |
 
+## 13. 初期値の照合（7/10。#5298）
+
+### 13.1 目的と範囲
+
+- `HOST-19`（検討中）・`A-2026-10-30-6` の「初期の設定値は 2026-10-29 までの決定の値と同じ」を、本体の既定値（`AuthConfig::new()`）の側から欄ごとに照合した記録。判定ではなく、行を確定にしない（`ACPT-7`）。
+- 読んだ spec は `70fde47`。組込み先の名前・ID・値は書かない。数値はすべて初期値で、要件の値として確かめたものではない。
+
+### 13.2 手順
+
+- 欄ごとに、行の根拠の決定を拾い、2026-10-29 以前の決定の値と `new()` の値を突き合わせた。
+- 既定値の固定は `crates/core/tests/auth_config.rs` の `new_has_*`（24 欄）と `new_leaves_undecided_values_unset` など（8 欄）。assert は足していない。
+- `crates/core/tests/auth_config_validate.rs` に 2 件を足した。
+  - `initial_values_cannot_be_loosened`: 初期値から 1 欄だけを最小の単位で緩めると、項目名と種類つきで拒否される。`api_key_default_lifetime` だけは例外で、既定（30 日）が境界でないため最小の単位の増加は受理され、上限（`api_key_max_lifetime`）を超える値で拒否を見る。表の欄と除外の 2 欄の和が、型が `Option` でない欄の全体と一致することも確かめる。緩める前の値は `new()` から取るので、既定値と境界が一緒に変わる変更は検出しない（`new_has_*` などが見る）。
+  - `host_held_items_have_no_default`: 型が `Option` の欄は `REQUIRED` の 8 欄と一致し、`new()` はどれも埋めない。
+- 組込み先の値の固定は、構造の走査 `crates/core/tests/host_value_copy_scan.rs`（規則 V1〜V3。数値の一覧は持たない。対象は寿命の上限の 3 型、`client` の `RefreshIntervals`、8 欄の設定の口）。V1 は `::new`・`型名(..)`・`型名 {..}` と、対象の型の `impl`（trait の実装を含む）の中の `Self::new` を見る。走査する 4 つの型名は、`src/` の本番部に `struct` の定義があることを確かめる。`#[cfg(test)]` が項目以外（欄・`match` の腕・引数・式）に付くと検査不能（U）で失敗し、後続の本番コードは除かない。設定の口の一覧は、`AuthConfig` の型が `Option` の欄と一致することを確かめる。
+- 時間・件数・長さの上下限の定数は、次で列挙し、定数・型・module の doc の出典を手で読んだ。試験だけの項目、乱数と形式の固定の長さ、タグ、版、文字列の集合、HTTP の状態とポートは数えない。
+
+```bash
+git grep -nE '^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]+: *(Duration|u8|u16|u32|u64|usize|i32|i64|u128)\b|^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]*(TTL|MAX|MIN|LIMIT|SECS|MS|MILLIS|WINDOW|LIFETIME|INTERVAL|TIMEOUT|DEFAULT|INITIAL|SKEW|RETENTION|BOUND)[A-Z0-9_]*:' -- crates/core/src crates/client/src crates/secret/src crates/plugin-oidc/src ':!*tests.rs' ':!*test_support.rs'
+```
+
+- 本体の行の ID が出典（定数・型・module の doc のどれか。`auth_config.rs` 19、ほか 19 の計 38 件）:
+    - `auth_config.rs`: `DEFAULT_` で始まる定数のうち文字集合を除く 19 件
+    - `auth_config/time_rules.rs`: `MIN_FIRST_PASSKEY_GRANT_TTL`・`MAX_FIRST_PASSKEY_GRANT_TTL`・`CLIENT_ASSERTION_LIFETIME_BOUND`・`MAX_RP_IAT_FUTURE_TOLERANCE`
+    - `core` のほか: `DEFAULT_LIFETIME`・`LIFETIME_LIMIT`・`INITIAL_T_SKEW_MS`・`MAX_FLOW_TTL`・`MAX_CHARS`・`MIN_LENGTH`・`CODE_LEN`・`USER_CODE_INPUT_MAX_LEN`・`RS256_MIN_MODULUS_BITS`・`FIXED_WORD_MAX_LEN`・`SID_MAX_CHARS`・`PENDING_AUTHZ_KEY_MIN_CHARS`
+    - `plugin-oidc`: `MAX_SECS`・`MAX_AGE_MS`・`REFETCH_INTERVAL_MS`
+- 実装の内部の値（8 件）: `client_secret.rs` の `MAX_LEN`・`MAX_LANES`、`delivered_code.rs` の `REJECT_LIMIT`・`CHUNK`、`user_code.rs` の `GROUP_LEN`・`REJECT_LIMIT`・`CHUNK`・`MAX_FILLS`
+- 出典が読み取れない定数は 0 件。組込み先の値と疑われるものは見つからなかった。
+
+### 13.3 結果
+
+(a) 2026-10-29 までの決定の値と同じ: 14 欄（不一致 0 件）。
+
+| 欄 | 本体の既定値 | 行 | 従来の決定 |
+| --- | --- | --- | --- |
+| `notice_retry_cutoff`・`change_feed_retention` | 各 7 日 | `RVPG-30`・`RVPG-43` | `D-2026-10-17-28` の (1)・`D-2026-10-27-4` |
+| `session_absolute_lifetime` | 24 時間 | `SESS-18` | `D-2026-10-16-24` の (1) |
+| `session_idle_timeout` | 1 時間 | `SESS-19` | `D-2026-10-16-24` の (1) |
+| `session_touch_interval` | 1 分 | `SESS-20` | `D-2026-10-17-7` の (4) |
+| `reauth_window` | 5 分 | `SESS-39`・`SESS-47` | `D-2026-10-17-7` の (1)(2) |
+| `passkey_state_ttl` | 5 分 | `PKEY-12` | `D-2026-10-17-8` の (1) |
+| `auth_code_ttl` | 60 秒 | `OPRV-36` | `D-2026-10-17-8` の (2) |
+| `pending_authz_ttl` | 10 分 | `OPRV-24` | `D-2026-10-17-4` |
+| `clock_skew` | 5 秒 | `CLM-20` | `D-2026-10-17-19` の (2) |
+| `logout_token_lifetime` | 120 秒 | `RVPG-9` | `D-2026-10-17-48` の (1) |
+| `rp_jwks_max_stale` | 1 時間 | `OCL-34` | `D-2026-10-17-20` の (2) |
+| `device_code_expires_in`・`device_poll_interval` | 600 秒・5 秒 | `DGRT-21` | `D-2026-10-17-9` の (2) |
+
+(b) 既定値の決定が 2026-10-30 以後で、従来の値と比べられない: 10 欄。
+
+| 欄 | 本体の既定値 | 決定 |
+| --- | --- | --- |
+| `delivered_code_length`・`delivered_code_alphabet`・`delivered_code_ttl`・`delivered_code_max_failures` | 6・数字だけ・10 分・5 回 | `D-2026-12-19-5` の (3)(c) |
+| `pending_authz_capacity`・`authz_requests_per_source` | 60,000・1,000 | `D-2026-12-23-3` の (3)(e)（従来は `D-2026-10-17-4` の (3) で数値を持ち越し） |
+| `api_key_default_lifetime`・`api_key_max_lifetime` | 30 日・366 日 | `D-2026-12-22-7` の (3)(h)・`D-2026-12-23-3` の (3)(f) |
+| `session_country_retention` | 30 日 | `D-2026-12-03-8`・`D-2026-12-03-16`・`D-2026-12-08-5` の (3)(e)（従来の `D-2026-10-17-37` の (4) に保持期間の値が無い） |
+| `logout_receiver_clock_skew` | 5 秒（T_skew の初期値） | `D-2026-12-19-4` の (3)(d)（元の値は `D-2026-10-17-19` の (2)） |
+
+(c) 本体に既定値が無く、この repo では値を照合できない: 8 欄。
+
+| 欄 | 理由 |
+| --- | --- |
+| `max_partition` | 組込み先の値（B）。F・R が B の制約を満たすことは `RVPG-30`・`D-2026-10-27-4` |
+| `client_assertion_max_lifetime` | 自社 RP の側の値（`OCL-25`・`D-2026-10-17-47` の (3)） |
+| `rp_iat_future_tolerance` | RP の受理側の値（`CLM-20`・`D-2026-10-21-17` の (1) は関係だけ） |
+| `outbox_lease` | 組込み先が値を決める（`AUDB-23`） |
+| `external_login_flow_ttl`・`first_passkey_grant_ttl`・`status_probe_interval`・`status_snapshot_max_age` | 2026-10-30 以後に足された項目で、従来の決定に値が無い |
+
+### 13.4 食い違いの一覧（直さず、判定しない）
+
+1. 値の不一致は 0 件（(a) の 14 欄の範囲）。
+2. (b) の 10 欄の既定値は、従来の決定に値が無い。`HOST-19` の前提の文はこの欄に当てられない。
+3. (c) の 8 欄はこの repo で照合できない。組込み先の側の確認が残る。`TASK-410`（#5024）は B の当てはめを持つ。
+4. 従来の決定に本体の値があるが `AuthConfig` に欄が無く、`validate` で照合できないもの（持ち主は 12.3）。
+    - 招待・bootstrap・登録開始の結び付け・復旧セッション（`LIFE-17`・`D-2026-10-17-8` の (3)）
+    - 端末認可の固定の長さ（`DGRT-21`・`D-2026-10-17-9` の (2)）
+    - client assertion の時計のずれ（`OCL-26`・`D-2026-10-17-19` の (1)）
+    - 自社 RP の JWKS の取得の周期と下限（`OCL-32`・`OCL-33`・`D-2026-10-17-20` の (1)）
+    - DPoP の窓・長さと nonce の区切り（`AGCR-26`・`AGCR-25`・`D-2026-10-17-33` の (2)・`D-2026-10-17-49` の (1)）。窓と長さの初期値は `crates/core/src/dpop/limits.rs` の試験用の定数にある
+    - エージェントの寿命（`AGCR-4`〜`AGCR-6`・`D-2026-10-17-1`・`D-2026-10-17-33` の (1)）
+    - 失敗の回数と窓（`THRT-26`・`D-2026-10-17-10`）
+    - 送出の再送・取り出しの間隔（`D-2026-10-17-28` の (3)〜(5)）
+5. 従来の決定の値が後の決定で変わったもの: ユーザーコードの失敗の上限（`D-2026-10-17-10` の (1) → `D-2026-12-03-4`。`DGRT-19`）。`AuthConfig` に欄は無い。
+6. `HOST-19` の「1 項目だけを境界の外へ」のうち、数値の外側が無い側がある。
+    - `notice_retry_cutoff`・`change_feed_retention` の長い側
+    - `outbox_lease` の長短（0・未設定・表せない値だけを拒否）
+    - `status_probe_interval` は写しの有効期間との関係式だけ
+    - `api_key_default_lifetime` は既定が境界でなく、最小の単位の増加は受理される（拒否は `api_key_max_lifetime` を超える側）
+
+### 13.5 限界と残り
+
+- 組込み先の実際の初期値の一式を `validate` に通す確認は、組込み先の側に残る。`complete_config_is_accepted_unchanged` の (c) の 8 欄は試験用の仮の値で、組込み先の値ではない。
+- 走査が見るのは 13.2 の型と設定の口だけ。`HOST-19` の L は寿命の上限の型、U は `RefreshIntervals` の `max_stale` に当たると読む（Claude の読み）。T_hb に当たる型や設定の口は、対象の `src/` を `heartbeat` で探して見当たらなかった。
+- 走査は数値の一致・別の名前の定数・`Self(..)`・`Self {..}`・`<Self>::new` で組む関数・マクロを見ない。人のレビュー（`TASK-83`）の代わりにならない。
+- 走査は `tests/` の下・`tests.rs`・`*_tests.rs`・`test_support.rs` を除く。ほかの試験用のファイル（`fake.rs` など）は本番として数える。今は 0 件だが、そこで対象を呼ぶと失敗する。
+- V1 は、`match` の腕や引数の分解（`型名 {..}`）も組み立てと区別できず違反にする（`let` の分解と戻り値の型は除く）。
+- V1 は、組込み先から渡された値を包むだけの本番コードの組み立ても違反にし、外す口は無い。今は該当する経路が無いが、結線（`TODO(TASK-372)` など）で該当する組み立てを足すと失敗し、そのときに規則の見直しが要る。
+- 境界の両側の網羅と一覧の走査は #5300。`HOST-17`〜`HOST-19` は検討中のまま。
+
+### 13.6 確かめ
+
+- `cargo test -p fandhe-auth-core --locked --test auth_config --test auth_config_validate --test host_value_copy_scan`: 終了コード 0（13・23・6 件が成功、失敗 0）。
+- 変異 3 件（一時的に入れて戻した）。どれも終了コード 101。
+  - 再認証の窓の既定値を変える: `new_has_default_time_values`・`time_setters_change_only_their_field`・`upper_bounded_items_accept_the_bound_and_reject_beyond` が失敗
+  - `outbox_lease` に既定値を入れる: `new_leaves_undecided_values_unset`・`host_held_items_have_no_default`・`each_missing_item_is_rejected_by_name` が失敗
+  - 本番コードに `CommonLifetimeMax::new(1)` を足す: `production_code_does_not_fix_host_held_values` が失敗
+- `make lint`・`make build`・`make test`・`make check`・`make secret-scan`: 終了コード 0（`make test` は失敗 0 件、`make secret-scan` は 0 件）。
+
+## 14. 秘密値の欄の走査（8/10。#5299）
+
+- 対象は `AuthConfig` の module（`src/auth_config.rs`・`src/auth_config/`）。走査は `crates/core/tests/config_secret_field_scan.rs`。規則の名前・語の一覧は仮称で、人の確認待ち。
+
+| 規則 | 違反にするもの |
+| --- | --- |
+| S1 | `AuthConfig` の欄の型が `Duration`・`Option<Duration>`・`u8`・`u32`・`delivered_code_alphabet: String` のどれでもない |
+| S2 | 欄の名前が `secret`・`password`・`passwd`・`passphrase`・`private_key`・`pepper`・`kek`・`credential`・`connection_string`・`dsn` を含む（大文字小文字を区別せず、語の `_` が無い綴りも数える） |
+| S3 | `AuthConfig`・`ValidConfig`・`ConfigError`・`ConfigErrorKind` のほかの型の定義 |
+| S4 | 残り 3 つの型の欄・列挙子が想定と違う |
+| U | 型が無い・重複・欄 0 件・読めない行・読めない形の型の定義の候補（コメントでない行の `struct`・`enum`・`union`・`type` の語）・ブロックコメント・下位のディレクトリ |
+
+- 結果: `AuthConfig` の 32 欄で違反 0 件。
+- 4 つの型が `serde::Serialize` を実装しないことを否定の型試験で固定した。
+- `{:?}`・`{:#?}` の秘密値の照合は、秘密の欄が 0 件の間は対象が無い（合格として数えない）。欄を足すと S1 が止めるので、その時に出力の試験を足す。この扱いは Claude の案で、人の確認待ち。
+- 対象外: 一覧に載らない設定項目の走査（#5300）、crate 全体の生の型の秘密値（`SECR-21`・`TASK-514`）、他の module の設定に近い型。
+- 限界: 整数や時間に符号化した秘密、名前を付け替えた型、マクロで作る欄は見えない。`AuthConfig` の `Debug` は値を出すので、`delivered_code_alphabet` に秘密を渡すと検査の前は出る。組込み先の設定の型は組込み先が確かめる。人のレビュー（`TASK-83`）の代わりにならず、`HOST-20`・`SECR-30` は確定にしない（`ACPT-7`）。
+- 過剰に当たる形: `impl` の中の関連型と試験 module の型（ファイル内の module も、`src/auth_config/` の `tests.rs`・`*_tests.rs` も走査する）は S3 になる。S2 は部分一致で、秘密でない名前も当たる。行末のコメントや文字列の中の `struct`・`enum`・`union`・`type` の語は U になる。どれも失敗の側で、外す口は無い。
+- 変異 3 件（一時的に入れて戻した）はどれも終了コード 101: `String` の欄（S1）、`Duration` の `client_secret_ttl`（S2）、`validate.rs` の構造体の追加（S3）。
+- 確かめ: `config_secret_field_scan`・`auth_config`・`auth_config_validate`・`host_value_copy_scan`・`--doc auth_config`、`make lint`・`make build`・`make test`・`make check`・`make secret-scan` が終了コード 0（`make secret-scan` は 0 件）。

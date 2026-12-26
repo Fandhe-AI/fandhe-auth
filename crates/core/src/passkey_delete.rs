@@ -2,7 +2,10 @@
 //!
 //! 再認証の鮮度を確かめてから、台帳先行の削除の入口（`ledger_append`）を通す。確認で拒否した要求は台帳にも保存先にも書かない。
 //! DB の側では、削除と他セッションの失効はこの 1 操作の原子性に任せ、2 回の呼び出しに分けない（`SESS-33`・`AUDB-47`）。
+//! 操作中のセッションは残す（`SESS-34`・検討中）。残す対象は関門の照会の結果からだけ取る。
 //! 台帳の再適用は認証手段の印だけでセッションを失効させないので、解けるまで入口を外へつながない。TODO(#7896)
+//! DB の更新は操作中のセッションの有効性を確かめないので、解けるまで入口を外へつながず、本番の経路へ結線しない。
+//! TODO(#7965)
 //! 再認証をしていなくても、ログインの `auth_time` が窓の内なら通る（`SESS-40`・検討中）。
 //! HTTP は受けず、CSRF の検査も持たない。呼び出し側は `csrf_gate` の `decide` が `Allow` を返した要求だけを通す（`CSRF-1`・`CSRF-2`）。
 //! 最後の 1 つの削除の拒否（`PKEY-28`・`AUDB-66`）が無いので、`TASK-614` の前に本番の経路へつながない。
@@ -37,15 +40,9 @@ pub(crate) struct PasskeyDeleteRequest<'a> {
 /// 拒否の内部の分類。値を持たない（`SECR-23`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PasskeyDeleteError {
-    /// 未知・失効・期限切れ・復旧・スコープ未保存（区別しない）。
-    SessionInvalid,
-    /// 鮮度の起点が無いか未来、または経過が窓以上。
-    ReauthRequired,
-    /// 窓の設定の誤り。再認証では直らない。
-    WindowInvalid,
-    /// 確認の照会の失敗。削除は始めていない。
-    SessionStore(StoreError),
-    /// 台帳の入口の拒否。本人の passkey でない（他の本人と未知は区別しない。`THRT-25`）など。台帳にも書いていない。
+    /// 関門の拒否。削除は始めていない。専用のエラーは [`ReauthGateRefusal::fold`] で得る（`SESS-45`）。
+    Gate(ReauthGateRefusal),
+    /// 台帳の入口の拒否。本人の passkey でない（他の本人と未知は区別しない。`THRT-25`）。台帳にも書いていない。
     Denied,
     /// 台帳の入口の読み取りの失敗。台帳にも書いていない。
     Read(StoreError),
@@ -53,25 +50,19 @@ pub(crate) enum PasskeyDeleteError {
     Ledger(StoreError),
     /// 台帳に書けた後の DB の更新の失敗。この時点では削除済みとも未削除とも扱わない。
     ///
-    /// 台帳が先行し、再適用（`ORST-10`）は passkey を失効させるだけで、本人のセッションと refresh の系列は
+    /// 台帳が先行し、再適用（`ORST-10`）は passkey を失効させるだけで、本人の他のセッションと refresh の系列は
     /// 残る（`SESS-33`）。再適用の後に入口から再試行しても [`Self::Denied`] で、残りの失効に届かない。
     /// 解けるまで入口を外へつながない。TODO(#7896)
     Delete(StoreError),
 }
 
-// 列挙子を全部書く。足されたらここでコンパイルが止まる（fail-closed）。
-fn refused(refusal: ReauthGateRefusal) -> PasskeyDeleteError {
-    match refusal {
-        ReauthGateRefusal::SessionInvalid => PasskeyDeleteError::SessionInvalid,
-        ReauthGateRefusal::SessionStore(e) => PasskeyDeleteError::SessionStore(e),
-        ReauthGateRefusal::ReauthRequired => PasskeyDeleteError::ReauthRequired,
-        ReauthGateRefusal::WindowInvalid => PasskeyDeleteError::WindowInvalid,
-    }
-}
-
 fn failed(error: LedgerWriteError<EntranceRefusal>) -> PasskeyDeleteError {
     match error {
         LedgerWriteError::Refused(EntranceRefusal::Denied) => PasskeyDeleteError::Denied,
+        // 関門の後に操作中のセッションが使えなくなった。関門の拒否と同じ種類にする。
+        LedgerWriteError::Refused(EntranceRefusal::SessionInvalid) => {
+            PasskeyDeleteError::Gate(ReauthGateRefusal::SessionInvalid)
+        }
         LedgerWriteError::Refused(EntranceRefusal::Read(e)) => PasskeyDeleteError::Read(e),
         LedgerWriteError::Ledger(e) => PasskeyDeleteError::Ledger(e),
         LedgerWriteError::Update(e) => PasskeyDeleteError::Delete(e),
@@ -81,7 +72,11 @@ fn failed(error: LedgerWriteError<EntranceRefusal>) -> PasskeyDeleteError {
 /// 本人の passkey の削除のただ 1 つの入口。再認証を確かめてから、台帳先行で失効させ、通知を記録する。
 ///
 /// - 前提: CSRF の検査は呼び出し側。持ち主の照合は台帳の追記の前に行う（他の本人と未知の credential は区別しない）。
-/// - セッション: 操作中を含む本人の全セッションが失効する。拒否ではセッションを失効させない（`SESS-45`）。
+/// - セッション: 操作中を残し、本人の他の全セッションが失効する。拒否ではどれも失効させない（`SESS-45`）。
+///   関門から判定までに操作中が失効すると [`ReauthGateRefusal::SessionInvalid`] の拒否。
+/// - **限界**: 判定の後に操作中が失効するか値が替わっても削除は成立し、残らず全て失効しうる。失効が増える側
+///   だが、決定の向き（拒否する。`D-2026-12-26-1` の (3)(l)）とは違う。解けるまで外へつながず、結線しない。
+///   TODO(#7965)
 /// - エラー: `Err` は削除済みと扱わない。再試行しない（`AUDB-28`・`AUDB-30`）。
 pub(crate) async fn delete_passkey_with_session<L, S, C, R>(
     ledger: &L,
@@ -105,9 +100,8 @@ where
     } = request;
     let holder = require_fresh(sessions, presented, now_ms, window)
         .await
-        .map_err(refused)?;
+        .map_err(PasskeyDeleteError::Gate)?;
     // TODO(TASK-614): 最後の 1 つの拒否は契約の側で原子的に行う。一覧の件数を読んで判定しない。
-    // TODO(TASK-234): 操作中のセッションを残す形（`SESS-34`）は #1511。
     let write = LedgerWrite {
         ledger,
         at_ms: now_ms,

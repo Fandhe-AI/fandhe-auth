@@ -113,11 +113,18 @@ fn state_is_not_shared_between_instances() {
 #[test]
 fn unimplemented_operations_are_unknown() {
     let store = MemoryStore::new();
+    let kind = AuditKind::new("marker").expect("kind");
+    let entry = NewAuditEntry::new(kind, 0);
+    assert_eq!(
+        run(store.append_audit_entry(&entry)),
+        Err(StoreError::Unknown)
+    );
+    // 知らない本人の許可の照会は「該当なし」。
     let principal = PrincipalId::new(b"principal-marker".to_vec()).expect("principal");
     let sid = SessionId::new("sid-marker".to_owned()).expect("sid");
     assert_eq!(
         run(store.find_pending_first_passkey_grant(&principal, &sid, 0)).map(|v| v.is_some()),
-        Err(StoreError::Unknown)
+        Ok(false)
     );
     // 未知の提示値は、誤りではなく「該当なし」。
     let presented = PresentedSession::new(SecretString::new("marker")).expect("session");

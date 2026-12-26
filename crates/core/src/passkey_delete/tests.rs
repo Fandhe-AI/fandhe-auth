@@ -10,15 +10,17 @@ use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_session};
+use super::{PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_session, failed};
 use crate::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialName, CredentialRevocation,
     CredentialStore, LeasedOutboxNotice, LedgerActor, LedgerEntryKind, LedgerRecord,
     LedgerWriterId, NewCredential, OutboxEntryId, OutboxSenderId, PrincipalHandle, PrincipalId,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore,
-    SessionRevocation, SessionScope, StoreError, StoredCredential,
+    SessionRevocation, SessionScope, SessionStore, StoreError, StoredCredential,
 };
 use crate::ledger_append::tests::CountingLedger;
+use crate::ledger_append::{EntranceRefusal, LedgerWriteError};
+use crate::reauth_gate::ReauthGateRefusal;
 use crate::reauth_gate::fake_tests::{FakeSessions, presented as fake_presented};
 use crate::session_value::completion_tests::{
     EXPIRY, Model, attempt_reauthentication, authenticated_at, begin_recovery, block_on,
@@ -80,6 +82,8 @@ struct Credentials<'a> {
     fails_with: Option<StoreError>,
     ledger: CountingLedger,
     split: Option<Split>,
+    /// 次の失効の直前に先に成立する、並行の失効。
+    rival: Mutex<Option<CredentialRevocation>>,
 }
 
 impl<'a> Credentials<'a> {
@@ -97,6 +101,7 @@ impl<'a> Credentials<'a> {
             fails_with: None,
             ledger: CountingLedger::default(),
             split: None,
+            rival: Mutex::default(),
         }
     }
 
@@ -221,6 +226,9 @@ impl RevocationStore for Credentials<'_> {
             kinds: records.iter().map(|r| r.kind()).collect(),
             record: r.ledger_entry().cloned(),
         });
+        if let Some(rival) = self.rival.lock().unwrap().take() {
+            self.apply(&rival).expect("rival applies first");
+        }
         ready(self.apply(&r))
     }
 
@@ -349,7 +357,7 @@ fn assert_untouched(
     );
 }
 
-// SESS-38・PKEY-26: 窓の内（端の 1 ms 前）は成功し、対象だけが有効から外れる（陽性対照）。
+// SESS-38・PKEY-26・SESS-34（検討中）: 窓の内（端の 1 ms 前）は成功し、対象だけが有効から外れ、操作中は残る。
 // SESS-40（検討中）: ログインだけのセッション（再認証なし）でも、窓の内なら通る。
 #[test]
 fn a_recent_authentication_deletes_the_target_only() {
@@ -361,15 +369,15 @@ fn a_recent_authentication_deletes_the_target_only() {
     assert!(store.active_ids() == [SPARE.1, STRANGER.1], "target only");
     assert!(store.other_count() == 0, "no other operation");
     assert!(
-        authenticated_at(&model, &value, FRESH).is_err(),
-        "current session ends"
+        authenticated_at(&model, &value, FRESH).is_ok(),
+        "current session stays"
     );
     let calls = store.calls.lock().unwrap();
     assert!(calls.len() == 1, "exactly once");
     let call = &calls[0];
     assert!(call.principal == Some(TARGET.0), "principal of the session");
     assert!(call.id == Some(TARGET.1), "requested credential");
-    assert!(!call.keeps_session, "no kept session");
+    assert!(call.keeps_session, "keeps the current session");
     assert!(call.at_ms == FRESH, "time as given");
     assert!(call.kinds == [ChangeKind::Revocation], "revocation record");
     // AUDB-68・ORST-9: 台帳へ 1 件だけ追記し、その記録を付けて失効させる。
@@ -401,7 +409,7 @@ fn a_stale_authentication_is_refused() {
             &value,
             now_ms,
             WINDOW,
-            PasskeyDeleteError::ReauthRequired,
+            PasskeyDeleteError::Gate(ReauthGateRefusal::ReauthRequired),
             label,
         );
     }
@@ -432,7 +440,10 @@ fn a_session_without_an_active_authentication_is_refused() {
         &store,
         request,
     ));
-    assert!(got == Err(PasskeyDeleteError::ReauthRequired), "{got:?}");
+    assert!(
+        got == Err(PasskeyDeleteError::Gate(ReauthGateRefusal::ReauthRequired)),
+        "{got:?}"
+    );
     assert!(
         store.call_count() == 0 && store.other_count() == 0 && store.ledger.calls() == 0,
         "no call"
@@ -453,7 +464,7 @@ fn a_reauthentication_opens_the_window_again() {
         &value,
         now_ms,
         WINDOW,
-        PasskeyDeleteError::ReauthRequired,
+        PasskeyDeleteError::Gate(ReauthGateRefusal::ReauthRequired),
         "before",
     );
     assert!(
@@ -481,7 +492,7 @@ fn an_unusable_window_is_refused() {
             &value,
             FRESH,
             window,
-            PasskeyDeleteError::WindowInvalid,
+            PasskeyDeleteError::Gate(ReauthGateRefusal::WindowInvalid),
             label,
         );
     }
@@ -535,7 +546,7 @@ fn an_unusable_session_is_refused() {
             &value,
             now_ms,
             WINDOW,
-            PasskeyDeleteError::SessionInvalid,
+            PasskeyDeleteError::Gate(ReauthGateRefusal::SessionInvalid),
             &format!("{kind:?}"),
         );
     }
@@ -552,7 +563,7 @@ fn a_failed_session_lookup_is_refused() {
             &value,
             FRESH,
             WINDOW,
-            PasskeyDeleteError::SessionStore(error),
+            PasskeyDeleteError::Gate(ReauthGateRefusal::SessionStore(error)),
             "lookup",
         );
     }
@@ -625,6 +636,42 @@ fn a_retry_after_reapply_is_denied_and_sessions_remain() {
         store.call_count() == 1 && store.ledger.calls() == 1,
         "the retry writes nothing"
     );
+}
+
+// 限界を固定する試験で、望ましい振る舞いではない（決定の向きは拒否。`D-2026-12-26-1` の (3)(l)）。
+// 判定の後に別のセッションの削除が先に成立し、操作中が失効しても、削除は成立して相手も失効する。
+// TODO(#7965): 書き込みの条件が入ったら、この期待を拒否へ置き換える。
+#[test]
+fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
+    let model = Model::default();
+    let value = logged_in(&model);
+    let other = finish(&model, None, 2, 2, TARGET.0);
+    let other_id = block_on(model.authenticate_session(&presented(&other), FRESH))
+        .expect("lookup")
+        .expect("live")
+        .session()
+        .clone();
+    let store = Credentials::new(&model);
+    let rival = CredentialRevocation::new(
+        person(TARGET.0),
+        credential_id(TARGET.1),
+        Some(other_id),
+        FRESH,
+    );
+    *store.rival.lock().unwrap() = Some(rival);
+
+    let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+    assert!(got == Ok(()), "{got:?}");
+    assert!(authenticated_at(&model, &value, FRESH).is_err(), "current");
+    assert!(authenticated_at(&model, &other, FRESH).is_err(), "rival");
+}
+
+// SESS-45: 関門の後に操作中が使えなくなった拒否は、credential の拒否と混ぜず関門と同じ種類にする。
+#[test]
+fn a_session_lost_after_the_gate_maps_to_the_gate_refusal() {
+    let lost = LedgerWriteError::Refused(EntranceRefusal::SessionInvalid);
+    let want = PasskeyDeleteError::Gate(ReauthGateRefusal::SessionInvalid);
+    assert!(failed(lost) == want);
 }
 
 // ORST-9・AUDB-28: 台帳へ追記できなければ、DB を更新せず失敗にする。

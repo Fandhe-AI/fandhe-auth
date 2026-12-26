@@ -1,4 +1,4 @@
-//! 削除と他セッションの失効が、両方起きるか両方起きないかの試験（`SESS-33`・`AUDB-47`）。
+//! 削除と他セッションの失効が、両方起きるか両方起きないか（`SESS-33`・`AUDB-47`）と、操作中が残ること（`SESS-34`・検討中）の試験。
 //! 見るのは入口が DB の側で契約の 1 操作だけを呼び、結果をそのまま返すこと。台帳の再適用の経路は見ない。1 操作の原子性は契約テストと参照実装の試験が見る。
 //! 保存先は〔モック〕で、合格を充足や確定の根拠にしない（`ACPT-7`）。
 //! 値は実行時に作り、失敗の表示には分類名と件数だけを出す（`SECR-23`）。
@@ -19,7 +19,7 @@ use crate::reauth_gate::fake_tests::{FakeSessions, presented as fake_presented};
 use crate::session_value::SessionAuthError;
 use crate::session_value::completion_tests::{
     EXPIRY, Model, authenticated_at, begin_recovery, block_on, foreign_value, grant_standard,
-    person,
+    person, renew_by_reauthentication,
 };
 use crate::session_value::rejection_tests::{TRIALS, finish};
 
@@ -27,6 +27,8 @@ use crate::session_value::rejection_tests::{TRIALS, finish};
 const TIMES: [i64; 2] = [FRESH, EXPIRY - 1];
 /// 復旧セッションの値の seed の始まり。
 const RECOVERY_SEED: u64 = 60_000;
+/// 回転後の値の乱数の seed。
+const ROTATION_SEED: u64 = 61_000;
 
 /// 本人 1 の 4 件と本人 2 の 1 件。
 struct Sessions {
@@ -38,14 +40,9 @@ struct Sessions {
 }
 
 impl Sessions {
-    /// 削除で終わる本人 1 のセッション。操作中を残す形（`SESS-34`・#1511）はここを変える。
-    fn ending(&self) -> [&SecretString; 4] {
-        [
-            &self.current,
-            &self.standard,
-            &self.unassigned,
-            &self.recovery,
-        ]
+    /// 削除で終わる本人 1 のセッション。操作中は含めない（`SESS-34`）。
+    fn ending(&self) -> [&SecretString; 3] {
+        [&self.standard, &self.unassigned, &self.recovery]
     }
 }
 
@@ -84,16 +81,20 @@ fn ended(model: &Model, value: &SecretString) -> bool {
 }
 
 fn all_live(model: &Model, s: &Sessions) -> bool {
-    s.ending().iter().all(|v| live(model, v, TARGET.0)) && live(model, &s.stranger, STRANGER.0)
+    live(model, &s.current, TARGET.0)
+        && s.ending().iter().all(|v| live(model, v, TARGET.0))
+        && live(model, &s.stranger, STRANGER.0)
 }
 
 fn target_revoked(store: &Credentials<'_>) -> bool {
     !store.active_ids().contains(&TARGET.1)
 }
 
-/// 削除と失効が、両方起きたか両方起きていないか。
+/// 削除と失効が、両方起きたか両方起きていないか。どちらでも操作中は有効なまま。
 fn both_or_neither(model: &Model, store: &Credentials<'_>, s: &Sessions) -> bool {
-    if target_revoked(store) {
+    if !live(model, &s.current, TARGET.0) {
+        false
+    } else if target_revoked(store) {
         s.ending().iter().all(|v| ended(model, v))
     } else {
         s.ending().iter().all(|v| live(model, v, TARGET.0))
@@ -107,6 +108,7 @@ struct Tally {
     target_only_revoked: u64,
     own_session_succeeded: u64,
     own_sessions_ended: u64,
+    current_kept: u64,
     stranger_kept: u64,
     one_call: u64,
     consistent: u64,
@@ -127,6 +129,7 @@ fn tally(make: impl Fn() -> Model) -> Tally {
                 .any(|at| authenticated_at(&model, v, *at).is_ok())
         }));
         t.own_sessions_ended += u64::from(s.ending().iter().all(|v| ended(&model, v)));
+        t.current_kept += u64::from(live(&model, &s.current, TARGET.0));
         t.stranger_kept += u64::from(live(&model, &s.stranger, STRANGER.0));
         t.one_call += u64::from(store.call_count() == 1 && store.other_count() == 0);
         t.consistent += u64::from(both_or_neither(&model, &store, &s));
@@ -134,14 +137,15 @@ fn tally(make: impl Fn() -> Model) -> Tally {
     t
 }
 
-// SESS-33: 成功の後、本人の全セッションの成功は 0 件で、対象の passkey だけが失効する。
+// SESS-33・SESS-34: 成功の後、操作中を除く本人のセッションの成功は 0 件で、対象の passkey だけが失効する。
 #[test]
-fn a_deletion_ends_every_session_of_the_principal() {
+fn a_deletion_ends_every_other_session_of_the_principal() {
     let want = Tally {
         ok: TRIALS,
         target_only_revoked: TRIALS,
         own_session_succeeded: 0,
         own_sessions_ended: TRIALS,
+        current_kept: TRIALS,
         stranger_kept: TRIALS,
         one_call: TRIALS,
         consistent: TRIALS,
@@ -272,4 +276,48 @@ fn a_store_that_commits_the_sessions_first_is_detected() {
     assert!(!target_revoked(&store), "split state");
     assert!(s.ending().iter().all(|v| ended(&model, v)), "split state");
     assert!(!both_or_neither(&model, &store, &s), "detected");
+}
+
+// SESS-34: 削除は操作中のセッションの期限を延ばさず、縮めない。
+#[test]
+fn the_kept_session_expires_at_the_same_time() {
+    let model = Model::default();
+    let s = log_in(&model, 0);
+    let store = Credentials::new(&model);
+    let got = delete(&model, &store, &s.current, TARGET.1, FRESH, WINDOW);
+    assert!(got == Ok(()), "{got:?}");
+    let before = authenticated_at(&model, &s.current, EXPIRY - 1);
+    assert!(before == Ok(person(TARGET.0)), "valid before the expiry");
+    let at = authenticated_at(&model, &s.current, EXPIRY);
+    assert!(
+        at == Err(SessionAuthError::Invalid),
+        "invalid at the expiry"
+    );
+}
+
+// SESS-12・SESS-34: 値を替えた後の削除で残るのは新しい値だけで、旧い値は使えないまま。
+#[test]
+fn a_rotated_session_keeps_only_the_new_value() {
+    let model = Model::default();
+    let old = logged_in(&model);
+    let new = renew_by_reauthentication(&model, &old, ROTATION_SEED, FRESH);
+    let store = Credentials::new(&model);
+    let got = delete(&model, &store, &new, TARGET.1, FRESH, WINDOW);
+    assert!(got == Ok(()), "{got:?}");
+    assert!(live(&model, &new, TARGET.0), "new value stays");
+    assert!(ended(&model, &old), "old value stays unusable");
+}
+
+// 陰性対照: 操作中も失効させる保存先を集計が検知する。
+#[test]
+fn a_store_that_ends_the_current_session_is_detected() {
+    let got = tally(Model::revoking_whole_principal);
+    assert!(got.current_kept == 0 && got.consistent == 0, "{got:?}");
+}
+
+// 陰性対照: 他の本人に及ぶ保存先を集計が検知する。
+#[test]
+fn a_store_that_reaches_other_principals_is_detected() {
+    let got = tally(Model::reaching_other_principals);
+    assert!(got.stranger_kept == 0, "{got:?}");
 }
