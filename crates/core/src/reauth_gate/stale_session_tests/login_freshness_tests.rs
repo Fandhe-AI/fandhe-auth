@@ -20,8 +20,9 @@ fn elapsed_inside_the_window() -> [i64; 3] {
     [0, window_ms / 2, window_ms - 1]
 }
 
-/// `now_ms` に期限内で、`login_at` より前ではない state の発行の時刻。
-fn state_time(login_at: i64, now_ms: i64) -> i64 {
+/// `now_ms` に state が期限内となる、`login_at` 以後の時刻。
+/// state の発行の時刻と、2 回目のログインの完了の時刻に使う。
+fn time_within_state_ttl(login_at: i64, now_ms: i64) -> i64 {
     login_at.max(now_ms - TTL / 2)
 }
 
@@ -46,7 +47,8 @@ fn sess_40_a_login_inside_the_window_needs_no_reauthentication() {
             let label = format!("{operation:?} now={now_ms}");
             let (mut succeeded, mut expected) = (0, 0);
             for trial in 0..TRIALS {
-                let (world, value, state_id) = with_session(LOGIN_AT, state_time(LOGIN_AT, now_ms));
+                let (world, value, state_id) =
+                    with_session(LOGIN_AT, time_within_state_ttl(LOGIN_AT, now_ms));
                 let before = live_before(&world, &value, LOGIN_AT, now_ms, &label);
                 let want = expected_after(operation, before);
                 let got = attempt(&world, operation, &value, &state_id, now_ms, trial);
@@ -98,7 +100,11 @@ fn sess_40_a_new_login_starts_its_own_freshness() {
             run(&world.model, Some(&old), second_login(&rng, NEXT_LOGIN_AT)).expect("completed");
         grant_standard(&world.model, &value, NEXT_LOGIN_AT);
         let state_id = world
-            .start_add(&value, state_time(NEXT_LOGIN_AT, now_ms), SETUP_SEED + 1)
+            .start_add(
+                &value,
+                time_within_state_ttl(NEXT_LOGIN_AT, now_ms),
+                SETUP_SEED + 1,
+            )
             .expect("state issued inside the window");
 
         let before = live_before(&world, &value, NEXT_LOGIN_AT, now_ms, &label);
@@ -126,7 +132,7 @@ fn sess_40_a_new_login_starts_its_own_freshness() {
 fn sess_40_a_login_without_active_authentication_is_not_counted() {
     for elapsed in elapsed_inside_the_window() {
         let now_ms = LOGIN_AT + elapsed;
-        let login_at = state_time(LOGIN_AT, now_ms);
+        let login_at = time_within_state_ttl(LOGIN_AT, now_ms);
         for operation in ALL {
             let label = format!("{operation:?} now={now_ms}");
             let (world, old, state_id) = with_session(LOGIN_AT, login_at);
