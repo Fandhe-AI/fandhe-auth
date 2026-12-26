@@ -20,6 +20,7 @@ mod plugin_contract;
 mod plugin_contract_tests;
 #[cfg(test)]
 mod proxy_tests;
+mod stalled_contract;
 mod wire;
 
 use std::collections::HashMap;
@@ -39,6 +40,10 @@ pub use plugin_contract::{
     OUTBOUND_PROXY_VARIABLES, PLUGIN_OUTBOUND_CONTRACT_URL, PluginOutboundCase,
     PluginOutboundReport, PluginOutboundViolation, assert_plugin_outbound_contract,
     run_plugin_outbound_contract,
+};
+pub use stalled_contract::{
+    StalledPeerReport, StalledPeerViolation, assert_stalled_peer_contract,
+    run_stalled_peer_contract,
 };
 
 /// 打ち切り時間の初期値（`T_http`。`RVPG-48`・`RVPG-49`）。
