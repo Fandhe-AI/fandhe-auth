@@ -116,7 +116,8 @@ impl PrincipalStore for HostStore {
         if tables
             .principals
             .values()
-            .any(|c| c.as_ref() == Some(contact))
+            .flatten()
+            .any(|c| c.comparison_key() == contact.comparison_key())
         {
             return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
         }

@@ -489,7 +489,7 @@ pub trait InvitationStore: Send + Sync {
     /// - 同じトランザクションで、連絡先（必須。連絡先の無い招待は拒否する。下記）・role（`Member` に固定）・冪等の記録（`state` で一意）も書く
     ///   （AUDB-53・LIFE-12）。成功なら全部が残り、失敗なら全部が無かったことになる。
     ///   連絡先は招待の行から実装が引き、呼び出し側は渡せない（LIFE-18）。role は呼び出し側が選べない（LIFE-10。
-    ///   管理者の付与は別の操作の担当）。行の連絡先は [`Contact`](super::Contact) の正規形で保存する。招待に連絡先が無いときは消費せず、
+    ///   管理者の付与は別の操作の担当）。行の連絡先は [`Contact`](super::Contact) の規則に通して元の値を保存し、一意は比較用キーで判定する。招待に連絡先が無いときは消費せず、
     ///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を返して何も書かない（IDLK-26。無い・消費済みと区別しない一様な拒否〔THRT-25〕。
     ///   期限切れなら連絡先の有無によらず `Expired`）。拒否の種類を一様の `AlreadyConsumed` に寄せることは Claude の案で、決める人は利用者。
     /// - `state` が既に記録されている・連絡先が別の本人と重なるときは [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)

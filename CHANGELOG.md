@@ -226,8 +226,8 @@
   公開の型 `AuditConfirmation`・`AuditConfirmationId`・`AuditConfirmationMethod` と、`NewAuditEntry::with_confirmation`・`confirmation()` を足した。型と口の追加は互換を保つが、
   契約テスト `AUDB-50/fields`・`AUDB-50/missing` の期待が確認の欄まで厳しくなる（`LIB-12`）。
   移行: 監査の保存の実装は確認の 3 項目を保存して読み返せるようにする（3 項目はそろうか全て無し）。`fandhe-auth-db-tests` の `ReadBackAuditEntry` にも `with_confirmation`・`confirmation()` を足した。
-- **破壊的変更**: `fandhe-auth-core` の `db_contract::Contact` が受ける値と `as_str()` の意味を変えた（`TASK-253` 1/4・`LIFE-18`）。`Contact::new` は ASCII の図形文字だけを受け（非 ASCII は `None`）、大文字を小文字にそろえて持つ。署名は変えない。この正規形は仮の案で人の確認待ち。非 ASCII の連絡先は登録できず、配送先も小文字になる。
-  移行: 保存済みの連絡先と未消費の招待の連絡先を小文字へそろえる。そろえると重なる行と非 ASCII の行は、自動で統合や削除をせず、組込み先の人が扱う（`LIFE-19`）。試験専用の PostgreSQL 参照実装は列に CHECK を足したが、既存の表には足さない。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::Contact` が受ける値と、連絡先の一意の判定を変えた（`TASK-253` 1/4・`LIFE-18`）。`Contact::new` は ASCII の図形文字だけを受ける（非 ASCII は `None`）。`as_str()` は渡した値のままで、一意の比較用キー `comparison_key()`（大文字を小文字にそろえた値）を足した。この正規化の方針は仮の案で人の確認待ち。非 ASCII の連絡先は登録できない。
+  移行: 連絡先の一意は `comparison_key()` で判定し、保存・配送には `as_str()` を使う。保存済みの連絡先のうち比較用キーが重なる行と非 ASCII の行は、自動で統合や削除をせず、組込み先の人が扱う（`LIFE-19`）。試験専用の PostgreSQL 参照実装は比較用キーの列を足したが、既存の表には足さない。
 - **破壊的変更**: `fandhe-auth-core` の `InvitationStore::redeem_invitation` は、連絡先の無い招待を消費せず `Rejection::AlreadyConsumed` で拒否する（`IDLK-26`・`TASK-253`）。
   シグネチャは同じだが契約が厳しくなり、契約テストにケース `IDLK-26/registration-without-contact` を足した。
   移行: 連絡先の無い未消費の招待は完了できなくなるので、連絡先つきで発行し直す。試験の準備は連絡先つきの口（`InvitationContactSeed`）へ移す。

@@ -11,15 +11,15 @@
 
 ### 足したもの
 
-- `Contact::new` の 1 か所に正規形を置いた。ASCII の図形文字だけを受け、大文字を小文字にそろえる。
-- 参照実装の 2 つの表に小文字の CHECK を足し、招待の行の値も `Contact` の規則を通す（外れる行は `Unknown`）。
+- `Contact` を、保存・配送に使う元の値（`as_str`。書き換えない）と、一意の比較用キー（`comparison_key`）に分けた。`new` は ASCII の図形文字だけを受ける。
+- 参照実装は連絡先の表に比較用キーの生成列を足し、一意制約をその列に移した。招待の行の値も `Contact` の規則を通す（外れる行は `Unknown`）。
 
-### 正規形は仮の案（決定ではない。人の確認待ち）
+### 比較用キーの正規化は仮の案（決定ではない。人の確認待ち）
 
 - 根拠: PoC-8 の実行前の固定は小文字化。空白は PoC が前後を削るのに対し、この案は拒否する（より厳しい側）。
-- 代償: 非 ASCII のアドレスは登録できない。元の大文字小文字は残らず、配送先も小文字になる（ローカル部を区別するサーバーでは別の宛先になりうる）。
-- 別案: 元の値と比較用のキーを分けて持つ（契約と表の変更が要る）。
+- 代償: 非 ASCII のアドレスは登録できない。ローカル部の大小を区別するサーバーの別の宛先どうしは、同じ連絡先として 2 件目を拒否する（拒否の側）。
 - 事業者ごとの同一視（`+tag`・ドット）はしない。
+- `Contact` の `==` は元の値の完全一致。一意の判定には `comparison_key` を使う（実装の義務）。変種の契約テストは #1734。
 
 ### 含めないもの
 
@@ -40,6 +40,7 @@
 - `make check`・`make lint`・`make build`・`make test`・`make db-contract`・`make secret-scan` は終了コード 0。
 - `adapter-pg` の Docker の試験（`#[ignore]`）を全部流した。1 回目の失敗は 2 件: `invitation_pg` は追加した試験の連絡先の衝突で、直して単独で通した。`outbox_lease_sigkill_pg` は kill 前の状態が作れない失敗で、変更の対象外の経路。単独の流し直しは通った。
 - `it-harness` の Docker の試験は流していない（変更していない）。
-- `make api-diff` は未検証（`cargo-public-api` が無い）。公開の署名は変えていない。
-- 手元の変異（コミットしない）: 小文字化を外すと、core・`minimal-host`・`third-party-host` の変種の試験が落ちた。
+- `make api-diff` は未検証（`cargo-public-api` が無い）。公開の口の変更は `Contact::comparison_key` の追加だけ。
+- 手元の変異（コミットしない。比較用キーを分ける前の形で流した。分けた後は流していない）: 小文字化を外すと、core・`minimal-host`・`third-party-host` の変種の試験が落ちた。
 - 手元の変異（コミットしない）: 招待の行の値を `Contact` に通す処理を外すと、非 ASCII の行の確かめが落ちた（消費が成功した）。
+- 比較用キーを分けた後の確かめ: 上の make の `check`・`lint`・`build`・`test`・`db-contract`・`secret-scan` と、`adapter-pg` の Docker の試験 5 本（`invitation_pg`・`invitation_contract_pg`・`principal_contract_pg`・`profile_ops_pg`・`registration_finish_pg`）は終了コード 0。

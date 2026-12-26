@@ -380,7 +380,7 @@ async fn invitation_redeem_on_postgres() {
     );
     assert_eq!(all_rows(&pool).await, rows);
 
-    // 陽性対照: 別の連絡先は成功し、招待の連絡先の正規形が本人に固定される。
+    // 陽性対照: 別の連絡先は成功し、招待の連絡先が元の値のまま本人に固定される。
     let inv8 = invitation("eight");
     store
         .seed_invitation_with_contact(&inv8, &upper("F"), 9000)
@@ -396,23 +396,9 @@ async fn invitation_redeem_on_postgres() {
             .fetch_one(&pool)
             .await
             .expect("contact row");
-    assert_eq!(stored, format!("f{r:016x}@mail.invalid"));
+    assert_eq!(stored, format!("F{r:016X}@MAIL.INVALID"));
 
-    // 大文字を含む値は、2 つの表とも DB が拒否する（CHECK 違反）。
-    for sql in [
-        "UPDATE invitations SET contact = $1 WHERE expires_at_ms = 8000",
-        "UPDATE principal_contacts SET contact = $1",
-    ] {
-        let refused = sqlx::query(sql)
-            .bind(format!("X{r:016x}@mail.invalid"))
-            .execute(&pool)
-            .await
-            .expect_err("check");
-        let code = refused.as_database_error().and_then(|e| e.code());
-        assert_eq!(code.as_deref(), Some("23514"));
-    }
-
-    // CHECK を通る非 ASCII の行は、消費を `Unknown` で全体を巻き戻す（AUDB-28）。
+    // 直接書いた非 ASCII の行は、消費を `Unknown` で全体を巻き戻す（AUDB-28）。
     sqlx::query("UPDATE invitations SET contact = $1 WHERE expires_at_ms = 8000")
         .bind(format!("\u{e9}{r:016x}@mail.invalid"))
         .execute(&pool)

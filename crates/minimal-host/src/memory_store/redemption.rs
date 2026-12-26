@@ -112,7 +112,8 @@ impl MemoryStore {
 
             if s.principals
                 .values()
-                .any(|p| p.contact.as_ref() == Some(&contact))
+                .filter_map(|p| p.contact.as_ref())
+                .any(|c| c.comparison_key() == contact.comparison_key())
             {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }

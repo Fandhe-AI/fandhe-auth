@@ -166,7 +166,8 @@ impl PrincipalStore for MemoryStore {
             if row.contact.is_some()
                 || s.principals
                     .values()
-                    .any(|p| p.contact.as_ref() == Some(change.contact()))
+                    .filter_map(|p| p.contact.as_ref())
+                    .any(|c| c.comparison_key() == change.contact().comparison_key())
             {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }

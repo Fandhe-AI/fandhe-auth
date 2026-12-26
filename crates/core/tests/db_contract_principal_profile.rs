@@ -133,16 +133,17 @@ fn role_is_inserted_once() {
     assert_eq!(m.0.lock().unwrap().roles.len(), 1);
 }
 
-/// LIFE-18: 大文字小文字だけが違う連絡先は同じ値になる。正規形を通し直しても変わらない。
+/// LIFE-18: 大文字小文字だけが違う連絡先は同じ比較用キーになり、元の値は書き換わらない。
 #[test]
-fn contact_case_variants_are_one_value() {
+fn contact_case_variants_share_a_key_and_keep_the_value() {
     let new = |v: &str| Contact::new(v.to_owned()).unwrap();
     let lower = new("user+tag@example.test");
     for variant in ["User+Tag@Example.Test", "USER+TAG@EXAMPLE.TEST"] {
-        assert!(new(variant) == lower, "{variant}");
-        assert_eq!(new(variant).as_str(), "user+tag@example.test");
+        let contact = new(variant);
+        assert_eq!(contact.as_str(), variant);
+        assert_eq!(contact.comparison_key(), lower.comparison_key());
+        assert!(contact != lower, "{variant}");
     }
-    assert!(new(lower.as_str()) == lower);
     // SMS の宛先の形も通る（`@` は必須にしない）。
     assert_eq!(new("+810000000000").as_str(), "+810000000000");
 }

@@ -73,8 +73,7 @@ pub(crate) const INVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS invitati
     secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
     expires_at_ms bigint NOT NULL, \
     consumed boolean NOT NULL DEFAULT FALSE, \
-    contact text COLLATE \"C\" NULL \
-        CHECK (contact IS NULL OR (length(contact) > 0 AND contact = lower(contact))), \
+    contact text COLLATE \"C\" NULL CHECK (contact IS NULL OR length(contact) > 0), \
     CONSTRAINT invitations_secret_sha256_key PRIMARY KEY (secret_sha256))";
 
 pub(crate) const PRINCIPALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principals (\
