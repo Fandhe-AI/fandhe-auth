@@ -1,5 +1,6 @@
 //! 同じ DB を使う 2 インスタンス構成の起動、要求ごとの DB の照会、ログアウトと他の全セッションの失効の直後の拒否の確認
-//! （TASK-241 1/6〜5/6。`SESS-9`・`SESS-28`・`D-2026-12-19-2`）。失効の後の拒否は A→B と B→A の両方で見る。
+//! （TASK-241。`SESS-9`・`SESS-28`・`D-2026-12-19-2`）。失効の後の拒否は A→B と B→A の両方で見る。
+//! 両方向の別々の DB での試験と、1 つの DB でインスタンスを作り直しながら繰り返す試験がある。
 //! Docker が要る試験は `#[ignore]`。
 //! core の判定の入口は crate の外から呼べないので、公開の契約の操作で駆動する。
 //! 参照実装での合格で、組込み先の合格にも `SESS-9` の確定にも数えない（ACPT-7）。
@@ -27,6 +28,10 @@ const REQUESTS: usize = 20;
 /// 失効の試行の回数と、同時に出す認証の本数（プールの接続より多くする）。試験の値で、要件の値ではない。
 const ATTEMPTS: u8 = 100;
 const PARALLEL: usize = 8;
+/// インスタンスを作り直す巡の数。試験の値で、要件の値ではない。
+const ROUNDS: u8 = 100;
+/// 試行の番号（`2 * ROUNDS` 未満）は `u8` で持つ。
+const _: () = assert!(ROUNDS <= 128 && ROUNDS.is_multiple_of(2));
 /// 失効（ログアウト・他の全セッションの失効）の時刻と、その後の認証に渡す時刻。`LOGOUT_AT - 1` は確かめる側の時計の遅れに当たる。
 const LOGOUT_AT: i64 = 50_000;
 const TIMES: [i64; 2] = [LOGOUT_AT - 1, LOGOUT_AT];
@@ -345,6 +350,43 @@ async fn oriented(two: &TwoInstances, direction: Direction) -> (&Instance, &Inst
     (writer, reader)
 }
 
+/// ログアウトの 1 試行。失効の後に確かめる側で成功した件数（要求は `PARALLEL` 本）を返す。
+/// 陽性対照と巻き込みが無いことの対照もここで見る。`trial` は 1 つの DB の中で重ねない。
+async fn logout_trial(
+    writer: &Instance,
+    reader: &Instance,
+    direction: Direction,
+    trial: u8,
+) -> usize {
+    let owner = PrincipalId::new(vec![0x31; 4]).expect("principal");
+    let other = PrincipalId::new(vec![0x32; 4]).expect("principal");
+    // 対象、同じ本人の別セッション、別の本人のセッション。
+    let (target, target_hash) = presented();
+    let (sibling, sibling_hash) = presented();
+    let (stranger, stranger_hash) = presented();
+    insert(writer, &[0x36, trial, 0], &owner, target_hash).await;
+    insert(writer, &[0x36, trial, 1], &owner, sibling_hash).await;
+    insert(writer, &[0x36, trial, 2], &other, stranger_hash).await;
+
+    // 陽性対照: 失効の前は確かめる側で全件が成功する。
+    let before = granted_in_parallel(reader, &target, &owner).await;
+    assert_eq!(before, PARALLEL, "{direction:?} attempt #{trial}");
+
+    log_out(writer, &target).await;
+    // `Ok`（commit の完了）の直後に出す。間に他の DB の操作を挟まない。
+    let after = granted_in_parallel(reader, &target, &owner).await;
+
+    // 巻き込みがないこと（全てを拒否しているだけではない）。
+    for (value, principal) in [(&sibling, &owner), (&stranger, &other)] {
+        let kept = granted_in_parallel(reader, value, principal).await;
+        assert_eq!(
+            kept, PARALLEL,
+            "{direction:?} attempt #{trial}: other session"
+        );
+    }
+    after
+}
+
 /// A の失効の commit の後、B で旧い値の認証が成功する件数は 0（`SESS-9` の期待の一部）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
@@ -363,37 +405,11 @@ async fn logout_on_b_rejects_the_old_value_on_a() {
 async fn check_logout(direction: Direction) {
     let two = TwoInstances::start().await;
     let (writer, reader) = oriented(&two, direction).await;
-    let owner = PrincipalId::new(vec![0x31; 4]).expect("principal");
-    let other = PrincipalId::new(vec![0x32; 4]).expect("principal");
 
     let (mut requests, mut granted) = (0, 0);
     for attempt in 0..ATTEMPTS {
-        // 対象、同じ本人の別セッション、別の本人のセッション。
-        let (target, target_hash) = presented();
-        let (sibling, sibling_hash) = presented();
-        let (stranger, stranger_hash) = presented();
-        insert(writer, &[0x36, attempt, 0], &owner, target_hash).await;
-        insert(writer, &[0x36, attempt, 1], &owner, sibling_hash).await;
-        insert(writer, &[0x36, attempt, 2], &other, stranger_hash).await;
-
-        // 陽性対照: 失効の前は確かめる側で全件が成功する。
-        let before = granted_in_parallel(reader, &target, &owner).await;
-        assert_eq!(before, PARALLEL, "{direction:?} attempt #{attempt}");
-
-        log_out(writer, &target).await;
-        // `Ok`（commit の完了）の直後に出す。間に他の DB の操作を挟まない。
-        let after = granted_in_parallel(reader, &target, &owner).await;
-        granted += after;
+        granted += logout_trial(writer, reader, direction, attempt).await;
         requests += PARALLEL;
-
-        // 巻き込みがないこと（全てを拒否しているだけではない）。
-        for (value, principal) in [(&sibling, &owner), (&stranger, &other)] {
-            let kept = granted_in_parallel(reader, value, principal).await;
-            assert_eq!(
-                kept, PARALLEL,
-                "{direction:?} attempt #{attempt}: other session"
-            );
-        }
     }
     assert_eq!(granted, 0, "{direction:?}: granted after logout");
     assert_eq!(requests, usize::from(ATTEMPTS) * PARALLEL);
@@ -458,6 +474,52 @@ async fn end_others(instance: &Instance, value: &PresentedSession) {
     assert_eq!(revoked, Ok(()));
 }
 
+/// 他の全セッションの失効の 1 試行。失効の後に確かめる側で成功した件数（要求は `2 * PARALLEL` 本）を返す。
+/// 陽性対照と巻き込みが無いことの対照もここで見る。`trial` は 1 つの DB の中で重ねない。
+async fn revoke_others_trial(
+    writer: &Instance,
+    reader: &Instance,
+    direction: Direction,
+    trial: u8,
+) -> usize {
+    // 本人は試行ごとに新しくする（前の試行で残したセッションを巻き込まない）。
+    let owner = PrincipalId::new(vec![0x41, trial]).expect("principal");
+    let stranger_owner = PrincipalId::new(vec![0x42; 4]).expect("principal");
+    let (kept, kept_hash) = presented();
+    // 失効の対象は、操作する側と確かめる側が 1 件ずつ作る。
+    let (by_writer, by_writer_hash) = presented();
+    let (by_reader, by_reader_hash) = presented();
+    let (stranger, stranger_hash) = presented();
+    insert(writer, &[0x46, trial, 0], &owner, kept_hash).await;
+    insert(writer, &[0x46, trial, 1], &owner, by_writer_hash).await;
+    insert(reader, &[0x46, trial, 2], &owner, by_reader_hash).await;
+    insert(writer, &[0x46, trial, 3], &stranger_owner, stranger_hash).await;
+    assign_standard_scope(writer, &kept).await;
+
+    // 陽性対照: 失効の前は確かめる側で全件が成功する。
+    for value in [&by_writer, &by_reader] {
+        let before = granted_in_parallel(reader, value, &owner).await;
+        assert_eq!(before, PARALLEL, "{direction:?} attempt #{trial}");
+    }
+
+    end_others(writer, &kept).await;
+    // `Ok`（commit の完了）の直後に出す。間に他の DB の操作を挟まない。
+    let (first, second) = tokio::join!(
+        granted_in_parallel(reader, &by_writer, &owner),
+        granted_in_parallel(reader, &by_reader, &owner),
+    );
+
+    // 残したセッションと別の本人には及ばないこと。
+    for (value, principal) in [(&kept, &owner), (&stranger, &stranger_owner)] {
+        let alive = granted_in_parallel(reader, value, principal).await;
+        assert_eq!(
+            alive, PARALLEL,
+            "{direction:?} attempt #{trial}: untouched session"
+        );
+    }
+    first + second
+}
+
 /// A の失効の commit の後、残したセッション以外の旧い値で B の認証が成功する件数は 0（`SESS-9`・`SESS-28`）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
@@ -476,46 +538,11 @@ async fn revoking_others_on_b_rejects_their_old_values_on_a() {
 async fn check_revoking_others(direction: Direction) {
     let two = TwoInstances::start().await;
     let (writer, reader) = oriented(&two, direction).await;
-    let stranger_owner = PrincipalId::new(vec![0x42; 4]).expect("principal");
 
     let (mut requests, mut granted) = (0, 0);
     for attempt in 0..ATTEMPTS {
-        // 本人は試行ごとに新しくする（前の試行で残したセッションを巻き込まない）。
-        let owner = PrincipalId::new(vec![0x41, attempt]).expect("principal");
-        let (kept, kept_hash) = presented();
-        // 失効の対象は、操作する側と確かめる側が 1 件ずつ作る。
-        let (by_writer, by_writer_hash) = presented();
-        let (by_reader, by_reader_hash) = presented();
-        let (stranger, stranger_hash) = presented();
-        insert(writer, &[0x46, attempt, 0], &owner, kept_hash).await;
-        insert(writer, &[0x46, attempt, 1], &owner, by_writer_hash).await;
-        insert(reader, &[0x46, attempt, 2], &owner, by_reader_hash).await;
-        insert(writer, &[0x46, attempt, 3], &stranger_owner, stranger_hash).await;
-        assign_standard_scope(writer, &kept).await;
-
-        // 陽性対照: 失効の前は確かめる側で全件が成功する。
-        for value in [&by_writer, &by_reader] {
-            let before = granted_in_parallel(reader, value, &owner).await;
-            assert_eq!(before, PARALLEL, "{direction:?} attempt #{attempt}");
-        }
-
-        end_others(writer, &kept).await;
-        // `Ok`（commit の完了）の直後に出す。間に他の DB の操作を挟まない。
-        let (first, second) = tokio::join!(
-            granted_in_parallel(reader, &by_writer, &owner),
-            granted_in_parallel(reader, &by_reader, &owner),
-        );
-        granted += first + second;
+        granted += revoke_others_trial(writer, reader, direction, attempt).await;
         requests += 2 * PARALLEL;
-
-        // 残したセッションと別の本人には及ばないこと。
-        for (value, principal) in [(&kept, &owner), (&stranger, &stranger_owner)] {
-            let alive = granted_in_parallel(reader, value, principal).await;
-            assert_eq!(
-                alive, PARALLEL,
-                "{direction:?} attempt #{attempt}: untouched session"
-            );
-        }
     }
     assert_eq!(
         granted, 0,
@@ -536,6 +563,134 @@ async fn check_revoking_others(direction: Direction) {
     assert_eq!((revoked, live), (expected, expected));
     println!(
         "{direction:?}: granted after revoking other sessions: {granted} / {requests} requests in {ATTEMPTS} attempts"
+    );
+
+    two.stop().await.expect("stops");
+}
+
+/// インスタンスの接続のバックエンドの PID の一覧（準備用のプールから見る）。
+async fn backend_pids(two: &TwoInstances, name: &str) -> Vec<i32> {
+    sqlx::query_scalar(concat!(
+        "SELECT pid FROM pg_stat_activity ",
+        "WHERE datname = current_database() AND application_name = $1",
+    ))
+    .bind(name)
+    .fetch_all(two.admin())
+    .await
+    .expect("activity")
+}
+
+/// 1 つの向きの件数。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Count {
+    trials: usize,
+    requests: usize,
+    granted: usize,
+}
+
+impl Count {
+    fn add(&mut self, requests: usize, granted: usize) {
+        self.trials += 1;
+        self.requests += requests;
+        self.granted += granted;
+    }
+}
+
+/// 片側のインスタンスを交互に作り直し、両方向の失効を同じ DB の上で繰り返しても、
+/// 失効の後の旧い値の認証の成功は 0（`SESS-9`・`SESS-28`）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn replacing_instances_keeps_old_values_rejected() {
+    let mut two = TwoInstances::start().await;
+    // 添字は `Direction::ALL` の順。持ち越しの向きは作り直した側が操作する向き。
+    let mut carried = [Count::default(); 2];
+    let mut logouts = [Count::default(); 2];
+    let mut others = [Count::default(); 2];
+    let mut replaced = [0_usize; 2];
+
+    for round in 0..ROUNDS {
+        let side = usize::from(round % 2);
+        let fresh = Direction::ALL[side];
+
+        // 作り直す側が持ち越しのセッションを作り、残る側にも一度読ませる。
+        let owner = PrincipalId::new(vec![0x51, round]).expect("principal");
+        let (value, hash) = presented();
+        let (old, remaining) = two.pair(fresh);
+        let name = old.name();
+        insert(old, &[0x56, round], &owner, hash).await;
+        for instance in [old, remaining] {
+            let before = granted_in_parallel(instance, &value, &owner).await;
+            assert_eq!(before, PARALLEL, "{fresh:?} round #{round}");
+        }
+
+        let old_pids = backend_pids(&two, name).await;
+        assert!(!old_pids.is_empty(), "{fresh:?} round #{round}");
+        two.replace(fresh).await;
+        replaced[side] += 1;
+
+        let (new, remaining) = two.pair(fresh);
+        let (new_name, new_pid) = probe(new).await;
+        assert_eq!(new_name, name, "{fresh:?} round #{round}");
+        assert!(
+            !old_pids.contains(&new_pid),
+            "{fresh:?} round #{round}: not replaced"
+        );
+        log_out(new, &value).await;
+        // `Ok`（commit の完了）の直後に、動かし続けた側で出す。
+        let after = granted_in_parallel(remaining, &value, &owner).await;
+        carried[side].add(PARALLEL, after);
+
+        for (index, direction) in (0_u8..).zip(Direction::ALL) {
+            let (writer, reader) = oriented(&two, direction).await;
+            let trial = 2 * round + index;
+            let slot = usize::from(index);
+            let after = logout_trial(writer, reader, direction, trial).await;
+            logouts[slot].add(PARALLEL, after);
+            let after = revoke_others_trial(writer, reader, direction, trial).await;
+            others[slot].add(2 * PARALLEL, after);
+        }
+    }
+
+    for (label, counts) in [
+        ("carried over", &carried),
+        ("logout", &logouts),
+        ("revoking other sessions", &others),
+    ] {
+        for (direction, c) in Direction::ALL.iter().zip(counts) {
+            println!(
+                "replacing: {direction:?} {label}: granted {} / {} requests in {} trials",
+                c.granted, c.requests, c.trials
+            );
+        }
+    }
+    println!(
+        "replacing: replaced A {} times, B {} times",
+        replaced[0], replaced[1]
+    );
+
+    let rounds = usize::from(ROUNDS);
+    let expected = |trials: usize, per_trial: usize| Count {
+        trials,
+        requests: trials * per_trial,
+        granted: 0,
+    };
+    assert_eq!(carried, [expected(rounds / 2, PARALLEL); 2]);
+    assert_eq!(logouts, [expected(rounds, PARALLEL); 2]);
+    assert_eq!(others, [expected(rounds, 2 * PARALLEL); 2]);
+    assert_eq!(replaced, [rounds / 2; 2]);
+
+    // 巡ごとに、失効は持ち越し 1・ログアウト 2・他の全セッション 4、未失効は 4 と 4。
+    let (revoked, live): (i64, i64) = sqlx::query_as(concat!(
+        "SELECT count(*) FILTER (WHERE revoked_at_ms = $1), ",
+        "count(*) FILTER (WHERE revoked_at_ms IS NULL) FROM auth_sessions",
+    ))
+    .bind(LOGOUT_AT)
+    .fetch_one(two.admin())
+    .await
+    .expect("count");
+    assert_eq!(
+        (revoked, live),
+        (7 * i64::from(ROUNDS), 8 * i64::from(ROUNDS))
     );
 
     two.stop().await.expect("stops");
