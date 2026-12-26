@@ -198,7 +198,7 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 - 試験専用クライアント（`client.rs`・`wire.rs`）は変えていない（3xx を受けた状態のまま `Ok` で 1 回返し、追わない）。依存と `Cargo.lock` も変えていない。
 - Issue は `RVPG-50` を引くが、この行は CA の限定の行。3xx の行は `RVPG-51` で、試験の根拠は `HOST-7` の (2)・`RVPG-51` で書く。Issue と spec は直していない。
 - 生の口は `Ok` のまま、拒否（`Redirected`）にするのは `ConnectionOutbound` という読みにした。core の `OutboundHttp` の義務 2（〔提案〕）に揃えたもので、生の口の `Err` は違反にする。決めるのは人。
-- 失敗の通知の送出は `ConnectionOutbound` を通らないので、3xx を拒否として記録するのは使う側に残る。
+- 失効の通知の送出は `ConnectionOutbound` を通らないので、3xx を拒否として記録するのは使う側に残る。
 
 ### ケースと期待
 
