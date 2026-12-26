@@ -188,7 +188,7 @@ async fn reissue(
         })
         .collect();
     let current = common::recovery_acting::standard_session(pool, principal).await;
-    let acting = ActingSessionCondition::new(current, 1_700_000_000_000);
+    let acting = ActingSessionCondition::new(current, 1_000);
     let change = RecoveryCodeReissue::new(acting, new).expect("reissue");
     let rec = Recorded::new(change, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
     store

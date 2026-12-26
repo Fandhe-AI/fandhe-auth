@@ -105,7 +105,9 @@ pub fn acting(store: &MemoryStore, owner: u8) -> ActingSessionCondition {
             value_hash(&value),
             NOW,
             FAR,
-        );
+            NOW,
+        )
+        .unwrap();
         run(store.insert_session(Recorded::new(record, ChangeKind::Issuance))).unwrap();
         let id = found().unwrap().session().clone();
         let scope = SessionScopeAssignment::new(id, SessionScope::Standard, NOW);

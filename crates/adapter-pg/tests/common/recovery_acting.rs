@@ -16,7 +16,7 @@ pub fn value_hash(presented: &PresentedSession) -> SessionValueHash {
     SessionValueHash::new(digest.try_into().expect("sha256 length"))
 }
 
-/// 本人の通常のスコープのセッションを 1 件保存する。期限は試験の時刻より十分先。表は呼び出し側が作る。
+/// 本人の通常のスコープのセッションを 1 件保存する。期限は作成（時刻 0）から上限の 24 時間後で、試験の時刻より先。表は呼び出し側が作る。
 pub async fn standard_session(pool: &PgPool, principal: &PrincipalId) -> AuthenticatedSession {
     let store = PgSessionStore::new(pool.clone());
     let value = PresentedSession::new(SecretString::new(rand_secret())).expect("value");
@@ -25,8 +25,10 @@ pub async fn standard_session(pool: &PgPool, principal: &PrincipalId) -> Authent
         principal.clone(),
         value_hash(&value),
         0,
-        4_000_000_000_000_000,
-    );
+        86_400_000,
+        0,
+    )
+    .expect("record");
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await

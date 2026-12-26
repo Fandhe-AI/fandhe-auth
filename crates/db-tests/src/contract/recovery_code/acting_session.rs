@@ -114,7 +114,9 @@ async fn insert<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&value),
         CREATED,
         expires_at_ms,
-    );
+        CREATED,
+    )
+    .map_err(|_| "setup: record".to_owned())?;
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
