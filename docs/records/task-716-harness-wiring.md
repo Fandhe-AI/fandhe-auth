@@ -160,7 +160,7 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 
 - `MinimalHost<S = MemoryStore>` に `with_store` を置き、`HostComponent`・`HostHandle` を同じ型引数にして、起動時に組み立てる `HostComponent::deferred` を足した。束ねる trait は作っていない（Claude の案）。
 - DB 版は `adapter-pg` の試験の側だけで組み（`tests/common/minimal_host.rs`・`tests/minimal_host_pg.rs`）、許可表に `adapter-pg` → `minimal-host`（dev だけ）を足した（`D-2026-12-25-3` の (3)(h)）。
-- 流した結果（作業ツリー上）: `tests/minimal_host_pg.rs` を `--include-ignored`（Docker）で流し 2 件合格。19 種の表の作成は同じ DB に 2 回流して通った。`make it-db` の全体は流していない。
+- 流した結果（作業ツリー上）: `tests/minimal_host_pg.rs` を `--include-ignored`（Docker）で流し 2 件合格。18 個の表作成の関数は同じ DB に 2 回流して通った。`make it-db` の全体は流していない。
 - `make build`・`make lint`・`make check`・`make secret-scan`・`make secret-expose`・`make crate-deps`・`make db-deps` は終了コード 0。`make test` は 6797 件合格・失敗 0・ignored 317。`make test-hooks` は合格 4467・失敗 0。
 - 限界: 確かめた操作はセッションの保存・認証・失効と認可要求の保留の保存・参照だけ。流れの通しは組んでいない。結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
 

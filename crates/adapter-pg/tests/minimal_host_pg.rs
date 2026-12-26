@@ -70,11 +70,6 @@ fn host_on_postgres_keeps_state_in_the_database() {
     .expect("harness starts");
     let ep = endpoint.get().expect("endpoint");
 
-    let version = VersionInfo::new("0.0.0", REV, false, REV, "rustc 1.100.0").unwrap();
-    let record = running.run_record(version).unwrap().to_string();
-    assert!(record.contains("component: Database started real\n"));
-    assert!(record.contains("component: Host started real\n"));
-
     // 別のプール。表の作成を繰り返しても通ることも兼ねる。
     let other = rt.block_on(connect(&ep)).expect("second pool");
 
@@ -160,6 +155,12 @@ fn host_on_postgres_keeps_state_in_the_database() {
             });
         })
         .expect("running host");
+
+    // 秘密値の非露出は、DB の操作の後に取った記録で照合する（`SECR-6`・`SECR-23`）。
+    let version = VersionInfo::new("0.0.0", REV, false, REV, "rustc 1.100.0").unwrap();
+    let record = running.run_record(version).unwrap().to_string();
+    assert!(record.contains("component: Database started real\n"));
+    assert!(record.contains("component: Host started real\n"));
 
     let shown = format!("{handle:?}{}", handle.with(|h| format!("{h:?}")).unwrap());
     for secret in [ep.password.expose(), raw.as_str(), key_value.as_str()] {

@@ -52,6 +52,7 @@ cd "${ROOT_DIR}"
 # 本番の crate・Plugin からは依存されない（試験専用の crate からの辺は後続で足しうる。本番の crate からの辺は拒否する）。
 # 2026-12-26 の追記: it-harness の通常の依存の辺を足した（D-2026-12-25-3 の (3)(h)。#7886）。
 # 上の「後続で足しうる」の残りは、minimal-host への load-harness・adapter-pg の試験の依存だけ（同じ (3)(h)）。
+# 2026-12-26 の追記（#7888）: adapter-pg の試験の依存（dev）の辺を足した（下の adapter-pg の行）。上の残りは load-harness だけ。
 # adapter-pg も試験専用（TASK-587 2/4・#714）。通常の依存は core のみ（CredentialStore の実装）。試験（dev）だけ it-harness・db-tests・secret（dev_only_deps の表。TASK-590 2/4 で secret も足した。この辺は利用者の承認済み（2026-12-14。PR #6741 のコメント）。db-tests は契約テストを参照実装に流すため。LIB-11）。
 # 本番の crate・Plugin からは依存されない。この行は人の確認待ち。名前・置き場は仮称。
 # adapter-pg -> minimal-host は dev の辺だけ（DB 版の組込み先を試験で組む。TASK-716・#7888。利用者の決定 D-2026-12-25-3 の (3)(h)）。
