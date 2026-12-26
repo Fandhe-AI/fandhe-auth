@@ -74,7 +74,7 @@ fn ocl53_rejected_issuer_creates_no_policy() {
             VerifierPolicy::new(
                 i,
                 ExpectedAudience::new(AUD).unwrap(),
-                TokenKind::Id,
+                policy_kind(TokenKind::Id),
                 vec![AllowedAlg::Es256],
                 64,
             )
@@ -98,7 +98,7 @@ fn ocl53_https_issuer_builds_policy() {
         VerifierPolicy::new(
             i,
             ExpectedAudience::new(AUD).unwrap(),
-            TokenKind::Id,
+            policy_kind(TokenKind::Id),
             vec![AllowedAlg::Es256],
             64,
         )

@@ -113,7 +113,9 @@ fn d3(lines: &[(usize, String)]) -> Vec<usize> {
                     || l.contains("for VerifierPolicy")
                     || l.contains("for PolicyValues")
                     || l.contains("for RegisteredAlgs")
-                    || l.contains("for VerifiedIssuer"))
+                    || l.contains("for VerifiedIssuer")
+                    || l.contains("for IatFutureTolerance")
+                    || l.contains("for PolicyKind"))
                 && TRAITS.iter().any(|t| l.contains(t));
             let der = l.contains("#[derive(")
                 && (l.contains("Deserialize") || l.contains("Default"))
@@ -125,6 +127,8 @@ fn d3(lines: &[(usize, String)]) -> Vec<usize> {
                         "PolicyValues",
                         "RegisteredAlgs",
                         "VerifiedIssuer",
+                        "IatFutureTolerance",
+                        "PolicyKind",
                     ],
                 );
             imp || der
@@ -608,13 +612,15 @@ fn secr11_d10_positive_controls() {
 
 /// D11（`TASK-324` 3/6。`OCL-54`・`SIGN-6`・`SIGN-50`）: 許可する方式・方針と照合済みの発行者を作る入口。
 /// (語, その定義の行の語)。
-const ENTRY_WORDS: [(&str, Option<&str>); 8] = [
+const ENTRY_WORDS: [(&str, Option<&str>); 9] = [
     ("RegisteredAlgs::new", None),
     ("RegisteredAlgs(", Some("struct RegisteredAlgs")),
     ("from_registration", Some("fn from_registration")),
     ("PolicyValues::new", None),
     ("IdTokenVerifier::new", None),
     ("VerifierPolicy::new", None),
+    // 許容幅は組込み先の設定の値だけを使う（本番の呼び出しは 0 件）。
+    ("IatFutureTolerance::new", None),
     ("VerifiedIssuer(", Some("struct VerifiedIssuer")),
     ("into_verifier_policy", Some("fn into_verifier_policy")),
 ];
@@ -812,6 +818,25 @@ fn detectors_flag_positive_controls() {
         1
     );
     assert_eq!(d3(&numbered("impl PolicyValues {")).len(), 0);
+    assert_eq!(
+        d3(&numbered("impl From<Duration> for IatFutureTolerance {")).len(),
+        1
+    );
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Default)]\npub(crate) struct IatFutureTolerance(i64);"
+        ))
+        .len(),
+        1
+    );
+    assert_eq!(d3(&numbered("impl Default for PolicyKind {")).len(), 1);
+    assert_eq!(
+        d3(&numbered(
+            "#[derive(Default)]\npub(crate) enum PolicyKind {"
+        ))
+        .len(),
+        1
+    );
     assert_eq!(
         d3(&numbered(
             "#[derive(Default)]\npub(crate) struct PolicyValues {"

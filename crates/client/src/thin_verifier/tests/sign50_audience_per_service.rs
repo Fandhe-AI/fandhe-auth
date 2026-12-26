@@ -11,7 +11,7 @@ fn policy_for(aud: &str, kind: TokenKind, allowed: Vec<AllowedAlg>) -> VerifierP
     VerifierPolicy::new(
         ExpectedIssuer::new(ISS).unwrap(),
         ExpectedAudience::new(aud).unwrap(),
-        kind,
+        policy_kind(kind),
         allowed,
         64,
     )

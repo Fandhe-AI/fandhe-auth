@@ -144,6 +144,7 @@ fn case_ids_are_unique_and_reasons_are_known() {
         Rejection::AudMismatch,
         Rejection::Expired,
         Rejection::NotYetValid,
+        Rejection::IssuedInFuture,
         Rejection::MissingClaim,
         Rejection::ForbiddenClaim,
     ]
