@@ -82,14 +82,21 @@ impl ProviderMetadataSource for Source {
     }
 }
 
-fn starter_for(client_id: &str, redirect_uri: &str) -> AuthorizationStarter {
-    let settings = AuthorizationSettings::new(
+fn settings_for(client_id: &str, redirect_uri: &str) -> AuthorizationSettings {
+    AuthorizationSettings::new(
         ExpectedIssuer::new(ISSUER).unwrap(),
         client_id,
         redirect_uri,
         vec!["openid".to_owned()],
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn starter_for(client_id: &str, redirect_uri: &str) -> AuthorizationStarter {
+    starter_with(settings_for(client_id, redirect_uri))
+}
+
+fn starter_with(settings: AuthorizationSettings) -> AuthorizationStarter {
     ready(AuthorizationStarter::from_metadata_source(
         settings, &Source,
     ))
@@ -307,7 +314,7 @@ fn complete(
     exchange: &Exchange,
     verifier: &Verifier,
 ) -> Result<PartiallyMatched, CallbackRejected> {
-    ready(pending.complete(params, &FakeSha, exchange, verifier))
+    ready(pending.complete(params, &FakeSha, exchange, verifier)).result
 }
 
 // OCL-47: 全て一致すれば通り、交換の要求は開始した要求の値を運ぶ。
@@ -391,7 +398,8 @@ fn a_broken_sha256_port_does_not_make_values_match() {
             &ConstantSha,
             &exchange,
             &verifier,
-        ));
+        ))
+        .result;
         let expected = if swap_state {
             CallbackRejected::StateMismatch
         } else {
@@ -656,9 +664,123 @@ fn debug_output_shows_no_values() {
     let mut shown =
         format!("{callback:?}{callback:#?}{request:?}{request:#?}{tokens:?}{tokens:#?}");
     shown.push_str(&format!("{unverified:?}{unverified:#?}"));
-    let matched = complete(started.pending, callback, &exchange, &verifier).unwrap();
+    let (name, _) = split_cookie(started.state_cookie);
+    let outcome = ready(
+        started
+            .pending
+            .complete(callback, &FakeSha, &exchange, &verifier),
+    );
+    assert!(outcome.clear_state_cookie.is_some());
+    shown.push_str(&format!("{outcome:?}{outcome:#?}"));
+    let matched = outcome.result.unwrap();
     shown.push_str(&format!("{matched:?}{matched:#?}"));
+    assert!(!shown.contains(&name), "cookie name in Debug");
     for secret in &secrets {
         assert!(!shown.contains(secret.as_str()), "value in Debug");
+    }
+}
+
+/// 発行値・消去値の Cookie の名前と残り。失敗の表示に値を出さない。
+fn split_cookie(value: StateSetCookieValue) -> (String, String) {
+    let secret = value.into_secret();
+    let (name, rest) = secret.expose().split_once('=').unwrap();
+    (name.to_owned(), rest.to_owned())
+}
+
+const CLEARED: &str = "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
+
+// CSRF-49: `state` が一致したコールバックは、成否によらず同じ名前の消去値を返す（拒否でも消すのは読み）。
+#[test]
+fn csrf49_matched_state_returns_the_clear_value_for_its_own_cookie() {
+    use CallbackRejected as R;
+    let cases = [
+        None,
+        Some(R::IssParamMissing),
+        Some(R::IssParamMismatch),
+        Some(R::CodeMissing),
+        Some(R::CodeExchangeRejected),
+        Some(R::CodeExchangeUnavailable),
+        Some(R::IdToken(Rejection::Expired)),
+        Some(R::NonceMismatch),
+        Some(R::AtHashMissing),
+        Some(R::AtHashMismatch),
+    ];
+    for expected in cases {
+        let [started, other] = start();
+        let mut exchange = Exchange::for_request(&started);
+        let mut verifier = Verifier::for_request(&started);
+        let state = param(&started, "state");
+        let (mut iss, mut code) = (Some(ISSUER), Some("code"));
+        match expected {
+            Some(R::IssParamMissing) => iss = None,
+            Some(R::IssParamMismatch) => iss = Some("https://other.example"),
+            Some(R::CodeMissing) => code = None,
+            Some(R::CodeExchangeRejected) => exchange.failure = Some(CodeExchangeFailed::Rejected),
+            Some(R::CodeExchangeUnavailable) => {
+                exchange.failure = Some(CodeExchangeFailed::Unavailable);
+            }
+            Some(R::IdToken(_)) => verifier.exp = NOW,
+            Some(R::NonceMismatch) => verifier.nonce = TestClaim::Absent,
+            Some(R::AtHashMissing) => verifier.at_hash = TestClaim::Absent,
+            Some(R::AtHashMismatch) => verifier.at_hash = TestClaim::Int,
+            _ => {}
+        }
+        let (name, _) = split_cookie(started.state_cookie);
+        let (other_name, _) = split_cookie(other.state_cookie);
+        let outcome = ready(started.pending.complete(
+            params_with_iss(Some(&state), iss, code),
+            &FakeSha,
+            &exchange,
+            &verifier,
+        ));
+        assert_eq!(outcome.result.err(), expected);
+        let (cleared, rest) = split_cookie(outcome.clear_state_cookie.unwrap());
+        assert!(cleared == name, "{expected:?}: name differs");
+        assert!(
+            cleared != other_name,
+            "{expected:?}: clears another request"
+        );
+        assert!(rest == CLEARED, "{expected:?}: not a clear value");
+    }
+}
+
+// CSRF-49: 有効時間を設定で短くしても、消去値の `Max-Age` は 0 のまま。
+#[test]
+fn csrf49_clear_value_ignores_the_configured_max_age() {
+    let settings = settings_for(CLIENT, REDIRECT)
+        .with_state_cookie_max_age_secs(30)
+        .unwrap();
+    let started = starter_with(settings)
+        .start(&CountingRandom::default(), &FakeSha)
+        .unwrap();
+    let exchange = Exchange::for_request(&started);
+    let verifier = Verifier::for_request(&started);
+    let state = param(&started, "state");
+    let outcome = ready(started.pending.complete(
+        params_with_iss(Some(&state), Some(ISSUER), Some("code")),
+        &FakeSha,
+        &exchange,
+        &verifier,
+    ));
+    let (_, rest) = split_cookie(outcome.clear_state_cookie.unwrap());
+    assert!(rest == CLEARED, "not a clear value");
+}
+
+// CSRF-49: `state` の欠落・不一致では消去値を返さない（他の要求の Cookie を消さない）。
+#[test]
+fn csrf49_unmatched_state_returns_no_clear_value() {
+    for missing in [false, true] {
+        let [started, other] = start();
+        let exchange = Exchange::for_request(&started);
+        let verifier = Verifier::for_request(&started);
+        let state = param(&other, "state");
+        let outcome = ready(started.pending.complete(
+            params((!missing).then_some(state.as_str()), Some("code")),
+            &FakeSha,
+            &exchange,
+            &verifier,
+        ));
+        assert_eq!(outcome.result.unwrap_err(), CallbackRejected::StateMismatch);
+        assert!(outcome.clear_state_cookie.is_none(), "{missing}");
     }
 }

@@ -41,6 +41,8 @@
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
 //! 外部ログインの結果の型（仮称 `AcceptedLogin`。`PLG-18`）は `accepted_login` module に置く（TASK-735 2/6）。
+//! 方式ごとの検査表（仮称 `MethodCheckTable`。`PLG-41`）は crate 内の `method_check` module に置く（型と項目の一覧だけで、検査は実行しない）。
+//! client secret の送り方の型 [`ClientSecretMethod`] は本体に定義を置く（`PLG-42`）。
 //!
 //! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
 //! 名指しする合格の例を先に置く。stable の rustdoc は誤りコードを照合しない）。
@@ -784,6 +786,8 @@ pub(crate) fn begin_external_login(
 }
 
 mod binding;
+mod client_secret_method;
+pub use client_secret_method::ClientSecretMethod;
 mod connection_secrets;
 mod flow_store;
 pub(crate) mod flow_ttl;
@@ -801,6 +805,9 @@ mod complete_error;
 pub use complete_error::CompleteError;
 mod completion_target;
 mod connection_status;
+mod method_check;
+#[cfg(test)]
+mod method_check_tests;
 mod plugin_error;
 pub use plugin_error::PluginError;
 mod oidc_strength;
@@ -809,6 +816,7 @@ mod reauth_check;
 mod saml_strength;
 mod session_acr;
 mod session_amr;
+mod session_auth_time;
 mod start;
 pub use reauth::ReauthRequirement;
 mod registration;
@@ -874,9 +882,13 @@ mod session_acr_tests;
 #[cfg(test)]
 mod session_amr_tests;
 #[cfg(test)]
+mod session_auth_time_tests;
+#[cfg(test)]
 mod start_tests;
 #[cfg(test)]
 mod state_tests;
+#[cfg(test)]
+mod strength_negative_tests;
 
 #[cfg(test)]
 mod tests {

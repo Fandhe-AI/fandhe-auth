@@ -1,11 +1,13 @@
 //! `OutboundHttp` の契約テストの入口（`HOST-7`・`HOST-24`・`LIB-13`）。実装はファクトリで受ける。
 //!
-//! ケースの一覧はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答（遅れて届く形を含む）と打ち切りだけ。
+//! ケースの一覧はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答（遅れて届く形を含む）・打ち切り・CA の限定。
+//! CA の限定は試験の CA どうしで見るので、OS の信頼ストアを追加で読む実装は見つけない。
 //! 報告に合否の bool は置かない（`AUDB-6` の向き）。違反は種別とケース名だけを持つ。
 //! 時間の値は試験の値で、`RVPG-48` の許容幅ではない。`poll` の中で塞ぎ続ける実装は検出できない。
 //! 〔モック〕の結果で、上の ID を満たした根拠にも確定にもしない（`ACPT-7`）。
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
@@ -21,6 +23,7 @@ use super::peer::{Behavior, OK_RESPONSE, Peer};
 use super::{INITIAL_TIME_LIMIT, OutboundSettings};
 
 const HOST: &str = "peer.test";
+const CA_NAME: &str = "outbound contract ca";
 /// 握手の前に黙るケースで設定する時間。余裕を足しても初期値より短くし、初期値を下限にする実装を見つける。
 const HANDSHAKE_LIMIT: Duration = Duration::from_millis(500);
 /// そのケースの余裕。従う実装が遅い CI で揺れない幅を残す。
@@ -55,14 +58,18 @@ pub enum OutboundCase {
     SilentAfterRequest,
     /// 小刻みに返す受け口。`Timeout`（遅れた応答を成功にしない）。
     Drip,
+    /// 同じ受け口に、発行元の CA を渡した実装と、同じ名前の別の CA だけを渡した実装を続けて当てる。
+    /// 前者は 200、後者は `Tls` で、要求は前者の 1 件のまま（`HOST-7`・`RVPG-50`）。
+    UntrustedCa,
 }
 
-const CASES: [OutboundCase; 5] = [
+const CASES: [OutboundCase; 6] = [
     OutboundCase::Success,
     OutboundCase::SlowSuccess,
     OutboundCase::SilentBeforeHandshake,
     OutboundCase::SilentAfterRequest,
     OutboundCase::Drip,
+    OutboundCase::UntrustedCa,
 ];
 
 /// 違反の種別。
@@ -77,7 +84,7 @@ pub enum OutboundViolation {
     WrongStatus,
     /// 打ち切るはずの受け口で `Ok`。
     SucceededInsteadOfTimeout,
-    /// `Timeout` でない誤り。
+    /// 期待と違う種別の誤り（打ち切りのケースは `Timeout`、CA の限定は `Tls` を期待する）。
     WrongErrorKind,
     /// 打ち切り時間の半分より前に `Timeout`。
     TimedOutTooEarly,
@@ -85,6 +92,8 @@ pub enum OutboundViolation {
     NotResolved,
     /// 受け口が数えた要求の件数が違う。
     RequestCount,
+    /// 渡していない CA が出した証明書の受け口で `Ok`。
+    SucceededWithUntrustedCa,
 }
 
 /// 流した件数と不合格。
@@ -152,58 +161,111 @@ where
     H: OutboundHttp,
     F: Fn(&OutboundSettings) -> H,
 {
-    let (behavior, limit) = match case {
-        OutboundCase::Success => (Behavior::Answer(OK_RESPONSE.to_vec()), AMPLE_LIMIT),
+    let (behavior, limit, requests) = match case {
+        OutboundCase::Success => (Behavior::Answer(OK_RESPONSE.to_vec()), AMPLE_LIMIT, Some(1)),
         OutboundCase::SlowSuccess => (
             Behavior::AnswerAfter {
                 delay: LATE_ANSWER,
                 response: OK_RESPONSE.to_vec(),
             },
             LONG_LIMIT,
+            Some(1),
         ),
-        OutboundCase::SilentBeforeHandshake => (Behavior::SilentBeforeHandshake, HANDSHAKE_LIMIT),
-        OutboundCase::SilentAfterRequest => (Behavior::SilentAfterRequest, SHORT_LIMIT),
+        OutboundCase::SilentBeforeHandshake => {
+            (Behavior::SilentBeforeHandshake, HANDSHAKE_LIMIT, Some(0))
+        }
+        OutboundCase::SilentAfterRequest => (Behavior::SilentAfterRequest, SHORT_LIMIT, Some(1)),
         OutboundCase::Drip => (
             Behavior::Drip {
                 interval: DRIP_INTERVAL,
             },
             SHORT_LIMIT,
+            None,
         ),
+        OutboundCase::UntrustedCa => return run_untrusted_ca(make).await,
     };
-    let Ok(ca) = TestCa::generate("outbound contract ca") else {
+    let Ok(ca) = TestCa::generate(CA_NAME) else {
         return vec![OutboundViolation::Setup];
     };
     let Ok(peer) = Peer::start(&ca, HOST, behavior) else {
         return vec![OutboundViolation::Setup];
     };
-    let settings = OutboundSettings::new(vec![ca.der().to_vec()])
-        .with_address(HOST, peer.address())
-        .with_time_limit(limit);
-    let client = make(&settings);
-    let url = format!("https://{HOST}:{}/contract", peer.address().port());
-    let request = OutboundRequest::new(OutboundMethod::Get, url);
+    let client = make(&settings_for(&ca, peer.address(), limit));
     let started = Instant::now();
     let margin = if case == OutboundCase::SilentBeforeHandshake {
         HANDSHAKE_MARGIN
     } else {
         MARGIN
     };
-    let outcome = within(limit + margin, client.send(request)).await;
+    let outcome = send_within(&client, peer.address(), limit + margin).await;
     let elapsed = started.elapsed();
 
     let mut violations = Vec::new();
     violations.extend(judge(case, outcome, elapsed, limit));
-    let requests = match case {
-        OutboundCase::Success | OutboundCase::SlowSuccess | OutboundCase::SilentAfterRequest => {
-            Some(1)
-        }
-        OutboundCase::SilentBeforeHandshake => Some(0),
-        OutboundCase::Drip => None,
-    };
     if requests.is_some_and(|expected| peer.requests() != expected) {
         violations.push(OutboundViolation::RequestCount);
     }
     violations
+}
+
+/// 先に発行元の CA で成功させ（対照）、本体の失敗を受け口の不調ではなく CA の違いと読めるようにする。
+///
+/// 対照のクライアントは本体の間も残し、実装が前に渡された信頼や接続を引き継ぐ形を見る。
+async fn run_untrusted_ca<H, F>(make: &F) -> Vec<OutboundViolation>
+where
+    H: OutboundHttp,
+    F: Fn(&OutboundSettings) -> H,
+{
+    // 名前を同じにして、名前だけで CA を照合する実装も見つける。
+    let (Ok(issuer), Ok(other)) = (TestCa::generate(CA_NAME), TestCa::generate(CA_NAME)) else {
+        return vec![OutboundViolation::Setup];
+    };
+    let Ok(peer) = Peer::start(&issuer, HOST, Behavior::Answer(OK_RESPONSE.to_vec())) else {
+        return vec![OutboundViolation::Setup];
+    };
+    let limit = AMPLE_LIMIT;
+
+    let trusting = make(&settings_for(&issuer, peer.address(), limit));
+    let started = Instant::now();
+    let outcome = send_within(&trusting, peer.address(), limit + MARGIN).await;
+    if let Some(violation) = judge(OutboundCase::Success, outcome, started.elapsed(), limit) {
+        return vec![violation];
+    }
+    if peer.requests() != 1 {
+        return vec![OutboundViolation::RequestCount];
+    }
+
+    let distrusting = make(&settings_for(&other, peer.address(), limit));
+    let outcome = send_within(&distrusting, peer.address(), limit + MARGIN).await;
+    let mut violations = Vec::new();
+    violations.extend(match outcome {
+        None => Some(OutboundViolation::NotResolved),
+        Some(Ok(_)) => Some(OutboundViolation::SucceededWithUntrustedCa),
+        Some(Err(OutboundError::Tls)) => None,
+        Some(Err(_)) => Some(OutboundViolation::WrongErrorKind),
+    });
+    if peer.requests() != 1 {
+        violations.push(OutboundViolation::RequestCount);
+    }
+    violations
+}
+
+/// `ca` だけを信頼し、`HOST` を `address` へ固定する設定。
+fn settings_for(ca: &TestCa, address: SocketAddr, limit: Duration) -> OutboundSettings {
+    OutboundSettings::new(vec![ca.der().to_vec()])
+        .with_address(HOST, address)
+        .with_time_limit(limit)
+}
+
+/// 受け口へ 1 回送る。`limit` の内に解決しなければ `None`。
+async fn send_within<H: OutboundHttp>(
+    client: &H,
+    address: SocketAddr,
+    limit: Duration,
+) -> Option<Result<OutboundResponse, OutboundError>> {
+    let url = format!("https://{HOST}:{}/contract", address.port());
+    let request = OutboundRequest::new(OutboundMethod::Get, url);
+    within(limit, client.send(request)).await
 }
 
 fn judge(

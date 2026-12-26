@@ -163,7 +163,7 @@ impl<'a> Harness<'a> {
             &exchange,
             &self.rig.verifier,
         ));
-        let rejected = outcome.err();
+        let rejected = outcome.result.err();
         let label = rejected.map(CallbackRejected::record_label);
         let recorded = format!("{label:?} {rejected:?} {rejected:#?}");
         Run {

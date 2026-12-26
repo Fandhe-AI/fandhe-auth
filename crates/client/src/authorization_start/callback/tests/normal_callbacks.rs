@@ -70,7 +70,8 @@ fn run_client(
                 &FakeSha,
                 &exchange,
                 &rig.verifier,
-            ));
+            ))
+            .result;
             let calls = exchange.calls.lock().unwrap();
             assert_eq!(calls.len(), 1, "{name} {i}");
             assert_eq!(calls[0].0, [TOKEN_ENDPOINT, name, redirect_uri], "{i}");

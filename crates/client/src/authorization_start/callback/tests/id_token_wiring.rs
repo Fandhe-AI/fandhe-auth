@@ -32,7 +32,8 @@ fn run(
         &FakeSha,
         &exchange,
         &rig.verifier,
-    ));
+    ))
+    .result;
     (got, rig)
 }
 
