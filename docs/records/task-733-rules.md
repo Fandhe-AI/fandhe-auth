@@ -79,7 +79,8 @@ OIDC の (2) は型で判定せず、署名で守られていない値を入力�
 - 「不明」や障害を MFA 済みとして扱う（`PLG-31`）。
 - 本体に既定の対応表や個別 IdP の分岐を置く（`PLG-41`）。
 - 外部の値を自社の `acr`・`amr` に転記する。外部の認証を passkey と同じ強さで発行する（`PLG-17`）。
-- 強度や外部ログインの成功で、再認証・step-up・最初の passkey の登録の許可を満たす（`IDLK-17`・`PLG-39`・`IDLK-22`）。
+- 強度で、重要な操作の再認証や step-up を満たす（`IDLK-17`・`PLG-39`）。
+- 強度を、最初の passkey の登録の許可の発行の入力にする（`PLG-16` の 2026-10-31 の追記）。
 - 外部の値をログ・誤り・`Debug` に出す。
 
 `pwd` のような弱い外部値を強い強度へ写す設定は、弱い認証を強く扱うことになる。
@@ -103,6 +104,7 @@ OIDC の (2) は型で判定せず、署名で守られていない値を入力�
 | SAML の対応表の 3 項目（順に ア・イ・ウ） | `plg_16_saml_covered_value_in_table_maps`／`plg_16_saml_unlisted_or_missing_value_is_unknown`・`plg_16_saml_value_outside_signature_is_unknown`／`plg_16_saml_without_trusted_table_is_unknown` |
 | 弱い主張に強い値を混ぜる・方式の取り違え | `strength_negative_tests` の 6 件（段の記録の 7/8） |
 | 外部の値を受けない・自社の値を上げない（`PLG-17`） | `session_acr`・`session_amr`・`session_auth_time` の `plg_17_signature_takes_no_external_value`、`plg_17_amr_agrees_with_acr`、`plg_17_mapped_strong_external_login_gets_no_own_acr_or_amr` |
+| 外部ログインの値（暫定） | `plg_17_external_login_is_undecided`（`session_acr`・`session_amr`）・`plg_17_external_login_after_reauth_is_not_passkey_uv`・`plg_17_external_login_uses_establishment_time` |
 | `acr` の 2 値と復旧（`CLM-21`・`CLM-37`） | `clm_21_passkey_session_gets_passkey_uv`・`clm_21_claim_values_are_the_two_fixed_strings`・`clm_21_bad_issuer_is_refused`・`clm_37_recovery_session_stays_recovery` |
 | `amr`（`CLM-23`） | `clm_23_passkey_session_gets_pop_mfa`・`clm_23_recovery_session_omits_amr`・`clm_23_claim_values_are_a_closed_set` |
 | `auth_time`（`CLM-19`） | `clm_19_reauthentication_time_wins_over_establishment`・`clm_19_claim_value_truncates_to_seconds`・`clm_19_claim_value_rejects_negative_time` |
