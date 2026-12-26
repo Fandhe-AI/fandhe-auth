@@ -22,7 +22,7 @@ const EXTERNAL: &str =
     "外部 IdP へのコードの交換。ログインの上限の行に当たるかは判定待ち（Claude の読み）";
 const HOLD: &str = "値を要求に入れるだけで、照合しない（Claude の読み）";
 const SHAPE: &str =
-    "値の形（空・長さ・時刻の順・重複）を見て型に入れるだけで、照合しない（Claude の読み）";
+    "値の形（空・長さ・時刻の順）を見て型に入れるだけで、照合しない（Claude の読み）";
 const WRITE: &str = "発行した値の書き込みで、提示の検証でない（Claude の読み）";
 const SESSION: &str = "セッションの値の操作（3/8 の記録の (d)）";
 const GRANT: &str = "許可の ID を受け取る操作（3/8 の記録の (d)）";

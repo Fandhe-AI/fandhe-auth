@@ -314,10 +314,13 @@ fn is_public(t: &[String], i: usize) -> bool {
 /// 単独の `pub`。`pub(crate)` などの限定は数えない。読めない形は公開の側に倒す。
 fn has_public_field(fields: &[String]) -> bool {
     fields.iter().enumerate().any(|(i, x)| {
+        // `pub (crate::X, u8)` はタプル型の公開の欄なので、直後の `)` まで見る。
         let restricted = is(fields, i + 1, "(")
-            && ["crate", "super", "self", "in"]
-                .iter()
-                .any(|w| is(fields, i + 2, w));
+            && (is(fields, i + 2, "in")
+                || (["crate", "super", "self"]
+                    .iter()
+                    .any(|w| is(fields, i + 2, w))
+                    && is(fields, i + 3, ")")));
         x == "pub" && !restricted
     })
 }

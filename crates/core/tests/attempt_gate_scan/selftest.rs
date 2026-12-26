@@ -104,6 +104,7 @@ fn host26_scan_detects_markers_that_anyone_can_build() {
         "pub struct InviteValueChecked();",
         "pub struct InviteValueChecked { pub _p: () }",
         "pub struct InviteStartAccepted(pub (u8, u8));",
+        "pub struct InviteStartAccepted(pub (crate::X, u8));",
         "pub enum InviteStartAccepted { V(()) }",
     ] {
         expect(src, "G3");
