@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-core` の `external_login` に client secret の送り方の型 `ClientSecretMethod` を追加した（`TASK-743` 1/10・`PLG-42`）。定義は本体に 1 つだけ置き、`fandhe-auth-plugin-oidc` の `token_exchange::ClientSecretMethod` は再公開として今のパスのまま使える（再公開で残すのは Claude の案）。値・`from_name`・実装する trait は変えない。名前は仮称で人の確認待ち。
 - **破壊的変更**: `fandhe-auth-db-tests` の `credential_delete_cases` にケース `AUDB-47/credential-delete-revoked-keep` を追加し、`AUDB-47/credential-delete-keep-session` に残したセッションの作成時刻・絶対期限が変わらないことの確かめを足した（`TASK-234` 4/6・`SESS-34`・`LIB-12`）。表の関数の境界に `CredentialDeleteSessionTimesReadBack`（型 `CredentialDeleteSessionTimes` を返す）が増え、表の件数は 4 件から 5 件になる。名前は仮称で人の確認待ち。
   移行: この表を流している実装は、`CredentialDeleteSessionTimesReadBack` を実装する。あわせて、残したセッションの作成時刻と絶対期限を変えないこと、失効済みの `keep_session` は残さずその系列も失効させることが要る。
 - **破壊的変更**: `fandhe-auth-core` の `RevocationStore::revoke_credential_with_notice` の実装の義務に、「`keep_session` で残したセッションの作成時刻と絶対期限を変えない」を足した（`TASK-234` 4/6・`SESS-34`）。シグネチャは変えない。
