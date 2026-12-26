@@ -1,5 +1,5 @@
 //! 個別失効のケース（`own_session_revocation_cases`）を、試験専用の偽の実装で確かめる（TASK-231 5/8。SESS-29・LIFE-29）。
-//! 陰性対照は、本人を見ない・操作中のセッションを見ない・識別子を捨てる・重複を受ける・未対応の実装。
+//! 陰性対照は、本人を見ない・操作中のセッションを見ない・識別子を捨てる・重複を受ける・未対応・確認と失効を分けた実装。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -41,6 +41,8 @@ enum Mode {
     DropsHandle,
     AcceptsDuplicateHandle,
     Unsupported,
+    /// 操作中の条件を読んでから、別の操作で失効させる。
+    SplitsCheckAndRevoke,
 }
 
 struct Row {
@@ -110,24 +112,25 @@ impl Fake {
         Ok(())
     }
 
-    fn revoke_own(&self, change: &OwnSessionRevocation) -> Result<OwnSessionRevoked, StoreError> {
-        if self.mode == Mode::Unsupported {
-            return Err(StoreError::Unknown);
-        }
-        let at = change.at_ms();
+    /// 操作中のセッションの条件（本人・未失効・期限内・通常のスコープ）。
+    fn current_holds(&self, rows: &[Row], change: &OwnSessionRevocation) -> bool {
+        rows.iter().any(|x| {
+            id_of(&x.hash) == change.current().expose()
+                && x.principal == change.principal().as_bytes()
+                && !x.revoked
+                && change.at_ms() < x.expires
+                && x.scope == Some(SessionScope::Standard)
+        })
+    }
+
+    /// 対象を失効させる。操作中の条件は見ない。
+    fn revoke_target(
+        &self,
+        rows: &mut [Row],
+        change: &OwnSessionRevocation,
+    ) -> Result<OwnSessionRevoked, StoreError> {
         let principal = change.principal().as_bytes();
         let current = change.current().expose();
-        let mut rows = self.rows.lock().unwrap();
-        let holds = rows.iter().any(|x| {
-            id_of(&x.hash) == current
-                && x.principal == principal
-                && !x.revoked
-                && at < x.expires
-                && x.scope == Some(SessionScope::Standard)
-        });
-        if !holds && self.mode != Mode::IgnoresCurrent {
-            return Err(refused());
-        }
         let target = rows
             .iter_mut()
             .find(|x| {
@@ -143,6 +146,45 @@ impl Fake {
             OwnSessionRevoked::Other
         })
     }
+
+    /// 条件の確認と失効を 1 回のロックで行う。
+    fn revoke_own(&self, change: &OwnSessionRevocation) -> Result<OwnSessionRevoked, StoreError> {
+        if self.mode == Mode::Unsupported {
+            return Err(StoreError::Unknown);
+        }
+        let mut rows = self.rows.lock().unwrap();
+        if !self.current_holds(&rows, change) && self.mode != Mode::IgnoresCurrent {
+            return Err(refused());
+        }
+        self.revoke_target(&mut rows, change)
+    }
+
+    /// 条件を読み、順を譲ってから、条件を見直さずに失効させる。
+    async fn revoke_own_split(
+        &self,
+        change: &OwnSessionRevocation,
+    ) -> Result<OwnSessionRevoked, StoreError> {
+        let holds = self.current_holds(&self.rows.lock().unwrap(), change);
+        yield_once().await;
+        if !holds {
+            return Err(refused());
+        }
+        self.revoke_target(&mut self.rows.lock().unwrap(), change)
+    }
+}
+
+/// 1 回だけ順を譲る。
+fn yield_once() -> impl Future<Output = ()> + Send {
+    let mut yielded = false;
+    std::future::poll_fn(move |cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
 }
 
 impl SessionValueHashSource for Fake {
@@ -287,7 +329,13 @@ impl RevocationStore for Fake {
         revocation: Recorded<OwnSessionRevocation>,
     ) -> impl Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
         let (change, _) = revocation.into_parts();
-        ready(self.revoke_own(&change))
+        async move {
+            if self.mode == Mode::SplitsCheckAndRevoke {
+                self.revoke_own_split(&change).await
+            } else {
+                self.revoke_own(&change)
+            }
+        }
     }
 
     fn lease_outbox_notice(
@@ -351,7 +399,7 @@ fn run(mode: Mode) -> Report {
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
-    assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 7, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes
         .iter()
         .enumerate()
@@ -372,12 +420,12 @@ fn ignoring_the_owner_is_detected() {
 
 #[test]
 fn ignoring_the_current_session_is_detected() {
-    assert_eq!(failed_at(Mode::IgnoresCurrent), vec![4, 5]);
+    assert_eq!(failed_at(Mode::IgnoresCurrent), vec![4, 5, 6]);
 }
 
 #[test]
 fn dropping_the_handle_is_detected() {
-    assert_eq!(failed_at(Mode::DropsHandle), vec![0, 1, 2, 4]);
+    assert_eq!(failed_at(Mode::DropsHandle), vec![0, 1, 2, 4, 6]);
 }
 
 #[test]
@@ -387,5 +435,11 @@ fn accepting_a_duplicate_handle_is_detected() {
 
 #[test]
 fn an_unsupported_store_fails() {
-    assert_eq!(failed_at(Mode::Unsupported), vec![0, 2, 3, 4, 5]);
+    assert_eq!(failed_at(Mode::Unsupported), vec![0, 2, 3, 4, 5, 6]);
+}
+
+// AUDB-2: 確認と失効を分けた実装は、順に呼ぶケースを通り、同時のケースだけで落ちる。
+#[test]
+fn splitting_the_check_from_the_revocation_is_detected() {
+    assert_eq!(failed_at(Mode::SplitsCheckAndRevoke), vec![6]);
 }

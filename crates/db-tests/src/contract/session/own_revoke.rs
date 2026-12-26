@@ -1,13 +1,14 @@
 //! 本人が識別子で指す個別失効の契約テストの本体（TASK-231 5/8。SESS-29・LIFE-29）。
 //!
-//! 保存した行を識別子で失効できること、識別子の重複の拒否、一様の拒否、操作中のセッションの条件を、
-//! 戻り値と `authenticate_session` の結果で確かめる。通知・記録の件数は見ない（`revocation::notice` の表の範囲外で、実装の試験が持つ）。
+//! 保存した行を識別子で失効できること、識別子の重複の拒否、一様の拒否、操作中のセッションの条件と、互いを指す 2 件の
+//! 同時の失効で 1 件だけが成立することを、戻り値と `authenticate_session` の結果で確かめる。通知・記録の件数は見ない（`revocation::notice` の表の範囲外で、実装の試験が持つ）。
 //! 個別失効（`RevocationStore::revoke_own_session_with_notice`）が未対応の実装は不合格になる（任意の操作のほかの表と同じ扱い）。
 //! 失敗の理由は段の名前だけで、提示値・識別子・セッション ID・本人を出さない（SECR-23〜27）。
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-29` の確定にも数えない（ACPT-7）。
 
 use super::authenticate::presented;
 use super::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::join_all;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId, Recorded,
@@ -23,6 +24,8 @@ const AT: i64 = 6_000;
 /// 期限切れにする操作中の行の絶対期限。失効の時刻をここに置く。
 const SHORT_EXPIRES: i64 = AT;
 const EXPIRES: i64 = 3_600_000;
+/// 互いを指す失効を繰り返す回数（試験の値で、要件の値ではない）。
+const MUTUAL_TRIALS: u8 = 20;
 const TAG: u8 = 0xEA;
 const P: u8 = 1;
 const Q: u8 = 2;
@@ -30,7 +33,12 @@ const Q: u8 = 2;
 /// 個別失効の契約のケース表（SESS-29）。
 /// [0] 指した 1 件だけが失効し、操作中を指したかを返す、[1] 識別子の重複の保存を拒否する、
 /// [2] 値の回転で作る行も識別子を保存し重複を拒否する、[3] 他の本人・未知・失効済みは同じ拒否、
-/// [4] 操作中のセッションが条件を満たさなければ同じ拒否、[5] 値の入れ替えの前の操作中では取り違えない。
+/// [4] 操作中のセッションが条件を満たさなければ同じ拒否、[5] 値の入れ替えの前の操作中では取り違えない、
+/// [6] 互いを指す 2 件を同時に出すと、ちょうど 1 件だけが成立する（`AUDB-2`）。
+///
+/// [6] は同じタスクの中で順に進める形で、複数接続・複数プロセスの並行（`AUDB-15`）の代わりではない。
+/// 実 DB では確認と失効を分けた実装を必ず検知するとは言えず、合格はそうでない証明にならない。
+/// 見るのは操作中のセッションの失効との競合だけで、値の入れ替えとの競合は実装の試験が持つ。
 pub fn own_session_revocation_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore + RevocationStore + SessionValueHashSource,
@@ -59,6 +67,10 @@ where
         Case {
             id: "SESS-29/replaced-current-value",
             run: replaced_current::<S>,
+        },
+        Case {
+            id: "SESS-29/mutual-revocation-ends-only-one",
+            run: mutual_revocation::<S>,
         },
     ]
 }
@@ -366,5 +378,38 @@ where
         }
         expect_refused(got, "replaced id")?;
         expect_live(store, &after, true, "replaced id").await
+    })
+}
+
+/// 確認と失効を別の操作にした実装は、両方が成立する（`AUDB-2`）。
+fn mutual_revocation<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore + RevocationStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        for trial in 0..MUTUAL_TRIALS {
+            let (n_a, n_b) = (trial * 2 + 1, trial * 2 + 2);
+            let a = login(store, 6, P, n_a).await?;
+            let b = login(store, 6, P, n_b).await?;
+            let got = join_all(vec![
+                Box::pin(revoke(store, 6, P, n_b, &a.id)),
+                Box::pin(revoke(store, 6, P, n_a, &b.id)),
+            ])
+            .await;
+            let mut outcomes = Vec::new();
+            for outcome in got {
+                outcomes.push(outcome?);
+            }
+            let other = Ok(OwnSessionRevoked::Other);
+            let (a_won, stage) = match outcomes.as_slice() {
+                [x, Err(StoreError::Rejected(_))] if *x == other => (true, "first won"),
+                [Err(StoreError::Rejected(_)), y] if *y == other => (false, "second won"),
+                _ => return Err(format!("mutual {trial}: not exactly one")),
+            };
+            let stage = format!("mutual {trial}: {stage}");
+            expect_live(store, &a, a_won, &stage).await?;
+            expect_live(store, &b, !a_won, &stage).await?;
+        }
+        Ok(())
     })
 }
