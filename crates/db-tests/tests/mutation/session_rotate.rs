@@ -29,6 +29,7 @@ struct Row {
     principal: Vec<u8>,
     lineage: Vec<u8>,
     expires: i64,
+    auth_time: Option<i64>,
     revoked_at: Option<i64>,
     lineage_revoked: Option<bool>,
     has_target: bool,
@@ -57,6 +58,7 @@ enum Mode {
     DropsIssuance,
     IssuanceBeforeCommit,
     RejectsExtraRecord,
+    FillsAbsentAuthTime,
 }
 
 fn mark_of(bytes: &[u8]) -> u64 {
@@ -111,6 +113,14 @@ impl State {
         }
     }
 
+    /// `auth_time` の無い新しい行を、旧い行の時刻（無ければ作成時刻）で埋める変異。
+    fn fill_auth_time(&mut self, old: Option<usize>, new: u64, at_ms: i64) {
+        let old_time = old.and_then(|i| self.rows[i].auth_time);
+        for r in self.rows.iter_mut().filter(|r| r.mark == new) {
+            r.auth_time = r.auth_time.or(old_time).or(Some(at_ms));
+        }
+    }
+
     /// 行と発行の記録。発行の記録の変異では `mode` に応じて記録を書かない。
     fn save(&mut self, record: &SessionRecord, mark: u64, mode: Mode) -> Result<(), StoreError> {
         let lineage = record.lineage().as_bytes().to_vec();
@@ -126,6 +136,7 @@ impl State {
             principal: record.principal().as_bytes().to_vec(),
             lineage,
             expires: record.expires_at_ms(),
+            auth_time: record.auth_time_ms(),
             revoked_at: record.revoked_at_ms(),
             lineage_revoked: None,
             has_target: false,
@@ -178,7 +189,8 @@ impl Rotations {
             | Mode::InclusiveExpiry
             | Mode::KeepsLineage
             | Mode::DropsIssuance
-            | Mode::RejectsExtraRecord => self.tx(|s| {
+            | Mode::RejectsExtraRecord
+            | Mode::FillsAbsentAuthTime => self.tx(|s| {
                 let found = s.live(old, at_ms, mode);
                 if let Some(i) = found {
                     s.revoke(i, at_ms, mode);
@@ -189,6 +201,9 @@ impl Rotations {
                 }
                 stop_at(stop, AfterNotice)?;
                 s.save(&record, new, mode)?;
+                if mode == Mode::FillsAbsentAuthTime {
+                    s.fill_auth_time(found, new, at_ms);
+                }
                 stop_at(stop, AfterSave)
             }),
             Mode::SaveAfterRevokeCommit => {
@@ -376,10 +391,14 @@ impl SessionStore for Rotations {
 
     fn session_authentication(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        ready(self.tx(|s| {
+            Ok(s.by_id(id)
+                .filter(|r| r.revoked_at.is_none() && now_ms < r.expires)
+                .map(|r| SessionAuthentication::new(r.auth_time, None)))
+        }))
     }
 
     fn assign_session_scope(
@@ -497,6 +516,7 @@ const C2: &str = "SESS-10/rotate-duplicate-keeps-old";
 const C3: &str = "AUDB-2/rotate-injection";
 const C4: &str = "SESS-10/rotate-concurrent";
 const C5: &str = "HOST-11/rotate-extra-record";
+const C6: &str = "SESS-10/rotate-absent-auth-time-stays-absent";
 
 macro_rules! spec {
     ($id:literal, $shape:ident, $mode:ident, $targets:expr, $failed:expr) => {
@@ -513,7 +533,7 @@ macro_rules! spec {
     };
 }
 
-const SPECS: [Spec; 9] = [
+const SPECS: [Spec; 10] = [
     spec!(
         "rotate-save-after-revoke-commit",
         SeparateAutocommit,
@@ -577,6 +597,13 @@ const SPECS: [Spec; 9] = [
         &[C5],
         &[C5]
     ),
+    spec!(
+        "rotate-fills-absent-auth-time",
+        FillsAbsentAuthTime,
+        FillsAbsentAuthTime,
+        &[C6],
+        &[C6]
+    ),
 ];
 
 fn control() -> Rotations {
@@ -591,10 +618,10 @@ fn control_passes_rotation_table() {
         .iter()
         .filter_map(|o| o.failure.clone())
         .collect();
-    assert_eq!((r.executed(), r.failed()), (6, 0), "{failures:?}");
+    assert_eq!((r.executed(), r.failed()), (7, 0), "{failures:?}");
     assert_eq!(
         r.outcomes.iter().map(|o| o.id).collect::<Vec<_>>(),
-        [C0, C1, C2, C3, C4, C5]
+        [C0, C1, C2, C3, C4, C5, C6]
     );
 }
 

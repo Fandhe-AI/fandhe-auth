@@ -7,6 +7,7 @@
 //! handle なしのログインと resident key の登録の手順（`handle_less`。TASK-33 2/8）も置く。
 //!
 //! 招待の開始の送信の手順（`invite_start`。TASK-246 6/6）も置く。観測だけで、判定は試験側の受付が持つ。
+//! その後の登録と完了の送信の手順（`invite_register`。TASK-247 7/8）も置く。同じく観測だけ。
 //!
 //! 範囲外: 画面の E2E と画面の識別子・適合性試験の suite の起動と実行環境（組込み先の担当。
 //! 通常のログイン画面を操作する部品は `TASK-675` の [`conformance_login`] に置く）、Safari と実機（`TASK-784`・`TASK-75`〜`78`）、
@@ -43,6 +44,8 @@ pub mod firefox;
 pub mod handle_less;
 pub mod harness;
 #[cfg(unix)]
+pub mod invite_register;
+#[cfg(unix)]
 pub mod invite_start;
 pub mod record;
 #[cfg(unix)]
@@ -78,6 +81,10 @@ pub use handle_less::{
     authenticate_handle_less_once, diagnose_once, register_resident_once,
 };
 pub use harness::{E2eConfig, E2eError, E2eErrorKind, E2eHarness, RunningE2e};
+#[cfg(unix)]
+pub use invite_register::{
+    InvitedRegistrationOutcome, RegisterFinishObservation, register_invited_once,
+};
 #[cfg(unix)]
 pub use invite_start::{InviteStartObservation, post_invite_start_once};
 pub use record::{BrowserVersion, E2eRunRecord, MAX_RUNS, RECORD_FORMAT, RecordError, RunResult};

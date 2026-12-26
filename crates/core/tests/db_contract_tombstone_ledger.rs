@@ -4,7 +4,12 @@
 //! マクロ生成は見えない。対象が 0 件・見出しが無い形は失敗にする。
 //! 〔仮想〕の確認で、AUDB-68 を確定にせず（ACPT-7・CG-2）、人のセキュリティレビュー（TASK-83）の代わりにならない。
 
-use fandhe_auth_core::db_contract::{LedgerReapplyBatch, LedgerReapplyReport, LedgerSeq};
+use fandhe_auth_core::db_contract::{
+    CredentialId, LedgerActor, LedgerChange, LedgerEntryError, LedgerOperatorId,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerWriterId,
+    NewLedgerEntry, PrincipalId, SigningKeyId,
+};
+use fandhe_auth_core::external_login::ConnectionId;
 use std::fs;
 
 const LEDGER_FILE: &str = "tombstone_ledger.rs";
@@ -52,6 +57,70 @@ fn batch_and_report_are_usable_from_outside() {
     let report = LedgerReapplyReport::new(Some(seq), vec![seq]);
     assert_eq!(report.applied_seq(), Some(seq));
     assert_eq!(report.skipped_without_actor(), [seq]);
+    let off = ConnectionId::new("c1").unwrap();
+    let on = ConnectionId::new("c2").unwrap();
+    let report = report.with_connection_changes(vec![off.clone()], vec![on.clone()]);
+    assert_eq!(report.connections_to_disable(), [off]);
+    assert_eq!(report.connections_to_reenable(), [on]);
+    assert_eq!(report.applied_seq(), Some(seq));
+}
+
+/// 対象の ID がある 10 種類の変更。
+fn changes() -> Vec<LedgerChange> {
+    let p = PrincipalId::new(vec![1]).unwrap();
+    let c = CredentialId::new(vec![2]).unwrap();
+    let k = SigningKeyId::new("k1".to_string()).unwrap();
+    let n = ConnectionId::new("c1").unwrap();
+    vec![
+        LedgerChange::credential_removal(c.clone()),
+        LedgerChange::recovery_credential_removal(c),
+        LedgerChange::principal_suspension(p.clone()),
+        LedgerChange::principal_reactivation(p.clone()),
+        LedgerChange::principal_deletion(p.clone()),
+        LedgerChange::principal_api_keys_revocation(p.clone()),
+        LedgerChange::contact_change(p),
+        LedgerChange::signing_key_retirement(k),
+        LedgerChange::connection_disable(n.clone()),
+        LedgerChange::connection_reenable(n),
+    ]
+}
+
+#[test]
+fn only_human_actors_can_build_a_new_entry() {
+    let writer = LedgerWriterId::new([1; 16]);
+    let humans = [
+        LedgerActor::Principal(PrincipalId::new(vec![1]).unwrap()),
+        LedgerActor::Operator(LedgerOperatorId::new(vec![2]).unwrap()),
+    ];
+    for change in changes() {
+        for actor in &humans {
+            let entry = NewLedgerEntry::new(change.clone(), actor.clone(), 5, writer).unwrap();
+            assert_eq!(
+                (entry.kind(), entry.target()),
+                (change.kind(), change.target())
+            );
+            assert_eq!(entry.actor(), actor);
+        }
+        for actor in [LedgerActor::AutomaticMark, LedgerActor::AutomaticRecord] {
+            let err = NewLedgerEntry::new(change.clone(), actor, 5, writer).unwrap_err();
+            assert_eq!(err, LedgerEntryError::HumanActorRequired);
+        }
+    }
+}
+
+#[test]
+fn stored_rows_can_be_rebuilt_from_outside() {
+    let records: Vec<LedgerRecord> = changes()
+        .into_iter()
+        .zip(1..)
+        .map(|(change, n)| LedgerRecord::new(LedgerSeq::new(n).unwrap(), change, None, n, None))
+        .collect();
+    let batch = LedgerReapplyBatch::new(None, records).unwrap();
+    assert_eq!(batch.records().len(), 10);
+    for r in batch.records() {
+        assert_eq!((r.actor(), r.writer()), (None, None));
+        assert!(!r.kind().accepts_actor(r.actor()));
+    }
 }
 
 fn code(src: &str) -> String {

@@ -315,6 +315,11 @@ impl RegistrationReplay {
     pub fn binding(&self) -> &RegistrationBinding {
         &self.binding
     }
+
+    /// 照合で一致しなかった要求の招待と結び付けを、平文を複製せずに戻す。
+    pub(crate) fn into_presented(self) -> (PresentedInvitation, RegistrationBinding) {
+        (self.invitation, self.binding)
+    }
 }
 
 impl fmt::Debug for RegistrationReplay {

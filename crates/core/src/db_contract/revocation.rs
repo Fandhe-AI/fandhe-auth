@@ -261,7 +261,8 @@ impl std::error::Error for OutboxLeaseError {}
 /// 設定から貸出の期限のミリ秒を検査して作る。未設定は拒否し、既定値で埋めない（fail-closed。`HOST-17`）。
 /// 切り捨ては期限を短くする向きで、重複は増えうるが取りこぼしは増えない。
 ///
-/// TODO(#5297): 数値の下限・上限。
+/// 数値の上限は置かない（実際の値の決定は組込み先。`AUDB-23`。`D-2026-12-25-4` の (3)(b)。#7894）。
+/// 数値の下限は置かない（利用者の決定。`D-2026-12-25-5` の (3)(d)）。短すぎる値は、送り直しの側に倒れる。
 pub(crate) fn outbox_lease_ms(config: &AuthConfig) -> Result<NonZeroU32, OutboxLeaseError> {
     let lease = config.outbox_lease().ok_or(OutboxLeaseError::Unset)?;
     let millis =
@@ -462,6 +463,7 @@ pub trait RevocationStore: Send + Sync {
     ///
     /// - 対象: その本人に属する認証手段と、同じ本人の認証セッションのうち `keep_session` 以外。
     ///   `keep_session` は失効させず、その `sid` の通知も 0 件。エージェントの登録は変えない（AGCR-41・RVPG-4）。
+    ///   残したセッションの作成時刻と絶対期限は変えない（SESS-34・検討中）。
     /// - 結果: 本人に属さない・未知の認証手段は [`StoreError::Rejected`] で、行も記録も通知も変えない（形は仮置き）。
     ///   2 回目の呼び出しで通知を二重にしない。
     /// - 失効済みの認証手段への 2 回目の呼び出し: 未知と区別せず [`StoreError::Rejected`] を返し、行も記録も通知も変えない
@@ -470,7 +472,8 @@ pub trait RevocationStore: Send + Sync {
     ///   通知は新しく失効した系列ごとに 1 件（数え方は仮置きで、決める人は利用者。契約ケース `AUDB-47/*-notices` が見る）。`keep_session` の系列と登録に属する系列は変えない。
     ///   `keep_session` が失効済みなら残す対象にならず、その系列も失効させる。
     /// - passkey の削除（SESS-33）はこの失効で表す（物理的な削除か失効の印かの語と形は仮置きで、決める人は利用者）。
-    ///   `keep_session` を残す形は SESS-34・TASK-234 が決める。契約ケース `AUDB-47/credential-delete-*` が全セッション失効の形を見る。
+    ///   契約ケース `AUDB-47/credential-delete-*` が、全セッション失効の形、`keep_session` を残す形（SESS-34・検討中）の印・通知の件数・
+    ///   作成時刻と絶対期限、失効済みの `keep_session` を残さないことを見る。
     /// - 登録状態の保存（`IDLK-21`・`IDLK-25`）: credential を取り除いても登録状態は変えない（登録済みのまま。件数から導かない）。
     /// - 原子性・`jti`・時刻・誤りは [`Self::revoke_session_with_notice`] と同じ。
     fn revoke_credential_with_notice(

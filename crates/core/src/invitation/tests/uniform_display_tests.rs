@@ -6,11 +6,13 @@ use core::hash::{Hash, Hasher};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 
+use crate::db_contract::{PresentedInvitation, WebauthnStateId};
 use crate::invitation::InviteValueChecked as Checked;
 use crate::invitation::binding::{
-    BindingMatch, BindingRejectReason, RegistrationBinding, RegistrationBindingError,
-    RegistrationStateKind, RegistrationStateLookup, RegistrationStateLookupFailed,
-    RegistrationStateRecord, RegistrationStateUse, RegistrationStateView, decide_binding_reason,
+    BindingMatch, BindingRejectReason, InvitationMatch, RegistrationBinding,
+    RegistrationBindingError, RegistrationStateKind, RegistrationStateLookup,
+    RegistrationStateLookupFailed, RegistrationStateRecord, RegistrationStateUse,
+    RegistrationStateView, decide_binding_reason,
 };
 use crate::invitation::{
     InviteInvalid, InviteRecord, InviteRecordView, InviteRejectReason, InviteUseState,
@@ -88,9 +90,11 @@ const fn binding_index(r: BindingRejectReason) -> usize {
         BindingRejectReason::WrongKind => 4,
         BindingRejectReason::Consumed => 5,
         BindingRejectReason::Expired => 6,
+        BindingRejectReason::InvitationMismatched => 7,
+        BindingRejectReason::InvitationNotStored => 8,
     }
 }
-const BINDING_COUNT: usize = 7;
+const BINDING_COUNT: usize = 9;
 
 fn found(state: InviteUseState) -> InviteRecord {
     InviteRecord::Found(InviteRecordView::new(EXP, state))
@@ -116,7 +120,23 @@ fn rec(
     u: RegistrationStateUse,
     b: BindingMatch,
 ) -> RegistrationStateRecord {
-    RegistrationStateRecord::Found(RegistrationStateView::new(kind, u, b, EXP))
+    let i = InvitationMatch::Matched;
+    RegistrationStateRecord::Found(RegistrationStateView::new(sid(), kind, u, b, i, EXP))
+}
+
+fn rec_invite(i: InvitationMatch) -> RegistrationStateRecord {
+    RegistrationStateRecord::Found(RegistrationStateView::new(
+        sid(),
+        RegistrationStateKind::InviteRegistration,
+        RegistrationStateUse::Unused,
+        BindingMatch::Matched,
+        i,
+        EXP,
+    ))
+}
+
+fn invite() -> PresentedInvitation {
+    PresentedInvitation::new(valid()).unwrap()
 }
 
 fn binding_reasons() -> Vec<BindingRejectReason> {
@@ -131,7 +151,13 @@ fn binding_reasons() -> Vec<BindingRejectReason> {
         case(K::AddCredential, ok.1, ok.2, 1_000),
         case(ok.0, U::Consumed, ok.2, 1_000),
         case(ok.0, ok.1, ok.2, EXP),
+        decide_binding_reason(&rec_invite(InvitationMatch::Mismatched), 1_000).unwrap_err(),
+        decide_binding_reason(&rec_invite(InvitationMatch::NotStored), 1_000).unwrap_err(),
     ]
+}
+
+fn sid() -> WebauthnStateId {
+    WebauthnStateId::new(vec![1]).unwrap()
 }
 
 struct MissingLookup;
@@ -139,6 +165,7 @@ impl RegistrationStateLookup for MissingLookup {
     fn find(
         &self,
         _: &SecretString,
+        _: &PresentedInvitation,
     ) -> Result<RegistrationStateRecord, RegistrationStateLookupFailed> {
         Ok(RegistrationStateRecord::NotFound)
     }
@@ -198,7 +225,8 @@ fn uisf_31_public_entry_rejection_is_single_and_fixed() {
     for r in binding_reasons() {
         errs.push(InviteInvalid::from(r));
     }
-    let err = RegistrationBinding::verify(None, &MissingLookup, 1_000).unwrap_err();
+    let err =
+        RegistrationBinding::verify(&sid(), None, &invite(), &MissingLookup, 1_000).unwrap_err();
     let RegistrationBindingError::Invalid(e) = err else {
         panic!("Missing must be Invalid");
     };

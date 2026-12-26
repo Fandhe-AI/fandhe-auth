@@ -53,9 +53,12 @@ pub(crate) const SCHEMA_SESSION_CLIENTS: &str = "CREATE TABLE IF NOT EXISTS sess
     client_id bytea NOT NULL CHECK (octet_length(client_id) > 0), \
     UNIQUE (session_row_id, client_id))";
 
+/// 一意性は hash の排他制約で持つ。長い ID は btree の主キーに入らず、台帳の再適用が失敗するため（AUDB-68）。
+/// 排他制約は列の指定で競合の対象にできないので、書く側は名前で指定する（`ON CONFLICT ON CONSTRAINT`。`DO NOTHING` だけ）。
 pub(crate) const SCHEMA_CREDENTIAL_REVOCATIONS: &str = "CREATE TABLE IF NOT EXISTS credential_revocations (\
-    credential_id bytea PRIMARY KEY, \
-    revoked_at_ms bigint NOT NULL)";
+    credential_id bytea NOT NULL, \
+    revoked_at_ms bigint NOT NULL, \
+    CONSTRAINT credential_revocations_credential_id_excl EXCLUDE USING hash (credential_id WITH =))";
 
 pub(crate) const SCHEMA_AGENT_REGISTRATIONS: &str = "CREATE TABLE IF NOT EXISTS agent_registrations (\
     registration_id bytea PRIMARY KEY CHECK (octet_length(registration_id) > 0), \
@@ -145,7 +148,8 @@ const REVOKE_PRINCIPAL_AGENTS: &str = "UPDATE agent_registrations SET revoked_at
     WHERE principal_id = $1 AND revoked_at_ms IS NULL RETURNING registration_id, client_id";
 const REVOKE_CREDENTIAL: &str = "INSERT INTO credential_revocations (credential_id, revoked_at_ms) \
     SELECT credential_id, $3 FROM credentials WHERE credential_id = $1 AND principal_id = $2 \
-    ON CONFLICT (credential_id) DO NOTHING RETURNING credential_id";
+    ON CONFLICT ON CONSTRAINT credential_revocations_credential_id_excl DO NOTHING \
+    RETURNING credential_id";
 const REVOKE_OTHER_SESSIONS: &str = "UPDATE auth_sessions s SET revoked_at_ms = $2 \
     FROM session_principals p \
     WHERE p.session_row_id = s.row_id AND p.principal_id = $1 AND s.revoked_at_ms IS NULL \

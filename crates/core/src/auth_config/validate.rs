@@ -6,12 +6,12 @@
 //! 名前・置き場・最初の 1 件だけを返す形は仮称・〔提案〕で、人の確認待ち。
 //!
 //! TODO(TASK-476): `THRT-26` の回数・窓・待ち時間の検査。
-//! TODO(#5297): 残りの項目の検査と登録の結線。
-//! TODO(TASK-764): 確認コードの失敗・送信回数の上限の検査（未実装。追跡先は未確定。記録 `task-726-config-items.md` の 11 章）。
+//! TODO(TASK-764): `LIFE-63` の確認コードの失敗・送信回数の上限の検査。
 
 use core::fmt;
 
 use super::{AuthConfig, limit_rules, time_rules};
+use crate::api_key::{ApiKeyLifetimePolicy, LifetimePolicyError};
 use crate::clock_offset::{TSkew, TSkewError};
 use crate::db_contract::{OutboxLeaseError, outbox_lease_ms};
 use crate::delivered_code::{CodeFormat, CodeFormatError};
@@ -22,9 +22,9 @@ use crate::status_observer::timing::{StatusTiming, StatusTimingError};
 
 /// [`AuthConfig::validate`] を通った設定（仮称）。欄は非公開で、`validate` でしか作れない。
 ///
-/// `THRT-26` の回数・窓・待ち時間と、登録ごとの寿命の上限は検査していない（`TODO(TASK-476)`・`TODO(#5297)`）。
-/// 確認コードの失敗・送信回数の上限も検査していない（`TODO(TASK-764)`。追跡先は未確定）。
-/// ほかにも検査していない項目があり、この型はそれらを保証しない。
+/// `THRT-26` の回数・窓・待ち時間、`LIFE-63` の回数、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`・`SESS-25`）、招待・開始・challenge・TOTP・
+/// クライアント認証の上限などは検査せず、この型はそれらを保証しない（一覧は `docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
+/// `client_assertion_max_lifetime` は設定値が 1 時間未満であることを見るだけで、assertion の実行時の検査はしない（`OCL-25`）。
 /// この型があることは `HOST-17` を満たしたことを意味しない（`ACPT-7`）。
 ///
 /// `#[non_exhaustive]` を付けない理由: 欄が非公開で、crate の外から構造体リテラルで作れないため。
@@ -107,9 +107,10 @@ impl std::error::Error for ConfigError {}
 impl AuthConfig {
     /// 設定を検査する（仮称）。範囲の外は丸めず、既定値で埋めずに拒否する（fail-closed。`HOST-17`）。
     ///
-    /// `Ok` でも、`THRT-26` の回数・窓・待ち時間と、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`）は検査していない
-    /// （`TODO(TASK-476)`・`TODO(#5297)`）。確認コードの失敗・送信回数の上限も検査していない（`TODO(TASK-764)`。
-    /// 追跡先は未確定）。ほかにも検査していない項目があり、`Ok` はそれらを保証しない。
+    /// `Ok` は、`THRT-26` の回数・窓・待ち時間、`LIFE-63` の回数、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`・`SESS-25`）、招待・開始・challenge・
+    /// TOTP・クライアント認証の上限などを保証しない（一覧は `docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
+    /// `client_assertion_max_lifetime` は設定値が 1 時間未満であることを見るだけで、assertion の実行時の検査はせず、`OCL-25` の
+    /// 「`exp − iat` が 1 時間の assertion の受理 0 件」の期待は `Ok` だけでは保証されない。
     ///
     /// # Errors
     ///
@@ -140,6 +141,15 @@ impl AuthConfig {
             pending_authz_capacity: _,
             authz_requests_per_source: _,
             delivered_code_max_failures: _,
+            session_country_retention: _,
+            auth_code_ttl: _,
+            client_assertion_max_lifetime,
+            rp_jwks_max_stale: _,
+            delivered_code_ttl: _,
+            device_code_expires_in: _,
+            device_poll_interval: _,
+            api_key_default_lifetime: _,
+            api_key_max_lifetime: _,
         } = self;
 
         require("max_partition", *max_partition)?;
@@ -149,6 +159,10 @@ impl AuthConfig {
         require("external_login_flow_ttl", *external_login_flow_ttl)?;
         require("outbox_lease", *outbox_lease)?;
         require("rp_iat_future_tolerance", *rp_iat_future_tolerance)?;
+        require(
+            "client_assertion_max_lifetime",
+            *client_assertion_max_lifetime,
+        )?;
         StatusTiming::from_config(self).map_err(status_error)?;
         FlowTtl::from_config(self).map_err(flow_error)?;
         outbox_lease_ms(self).map_err(outbox_error)?;
@@ -158,6 +172,7 @@ impl AuthConfig {
         TSkew::from_config(self).map_err(skew_error)?;
         time_rules::check(self)?;
         limit_rules::check(self)?;
+        ApiKeyLifetimePolicy::from_config(self).map_err(|error| api_key_error(self, error))?;
 
         Ok(ValidConfig {
             config: self.clone(),
@@ -171,6 +186,19 @@ pub(super) fn require<T>(item: &'static str, value: Option<T>) -> Result<T, Conf
 
 pub(super) fn rejected(item: &'static str, kind: ConfigErrorKind) -> ConfigError {
     ConfigError { item, kind }
+}
+
+fn api_key_error(config: &AuthConfig, error: LifetimePolicyError) -> ConfigError {
+    use ConfigErrorKind::{TooLong, TooShort};
+    match error {
+        LifetimePolicyError::ExceedsLimit => rejected("api_key_max_lifetime", TooLong),
+        // `ApiKeyLifetimePolicy::new` と同じ「ミリ秒で 0」で、どちらの欄かを決める。
+        LifetimePolicyError::Zero if config.api_key_default_lifetime().as_millis() == 0 => {
+            rejected("api_key_default_lifetime", TooShort)
+        }
+        LifetimePolicyError::Zero => rejected("api_key_max_lifetime", TooShort),
+        LifetimePolicyError::DefaultExceedsMax => rejected("api_key_default_lifetime", TooLong),
+    }
 }
 
 fn status_error(error: StatusTimingError) -> ConfigError {
@@ -189,6 +217,7 @@ fn flow_error(error: FlowTtlError) -> ConfigError {
     let kind = match error {
         FlowTtlError::Unset => ConfigErrorKind::Unset,
         FlowTtlError::TooShort => ConfigErrorKind::TooShort,
+        FlowTtlError::TooLong => ConfigErrorKind::TooLong,
         FlowTtlError::NotRepresentable => ConfigErrorKind::NotRepresentable,
     };
     rejected("external_login_flow_ttl", kind)

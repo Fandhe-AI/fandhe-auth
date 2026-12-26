@@ -17,6 +17,10 @@
 //!
 //! CI の DB ジョブは枠の試験（`tests/db_job_frame.rs`。#52）と `adapter-pg` の `function_privilege_pg`（#7753）だけを流す。他の Docker の試験を CI に載せるかは人が決める（TASK-6）。この構成要素の合格は実物の DB の合格に数えない（ACPT-7）。
 
+mod backup;
+
+pub use backup::BackupHandle;
+
 use std::collections::hash_map::RandomState;
 use std::fmt;
 use std::hash::{BuildHasher, Hasher};
@@ -189,12 +193,12 @@ fn dump_command(compose_file: &Path, project: &str, port: u16, password: &Secret
     cmd
 }
 
-/// ダンプを取れない理由の種類。出力・パス・値は持たない（SECR-11・SECR-23）。
+/// ダンプ・バックアップ・リストアができない理由の種類。出力・パス・値は持たない（SECR-11・SECR-23）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DumpError {
     /// 起動前または停止後で、接続情報が無い。
     NotRunning,
-    /// `pg_dump` の失敗、または出力がプレーンのダンプの形でない。
+    /// コマンドの失敗、または出力・入力の形が違う。
     Failed,
 }
 

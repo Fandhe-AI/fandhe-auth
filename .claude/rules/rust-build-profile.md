@@ -76,6 +76,7 @@ cargo を流すときのビルド出力の置き場（開発の運用の決ま�
   ビルド出力はこの決まりを優先する
 - 既存のスクリプト・手順（`scripts/check-api-diff.sh`・`check-deprecation.sh`・`check-lib-api.sh`・`check-non-exhaustive.sh`、`docs/harness/e2e.md`、
   `docs/records/task-677-login.md`）が `mktemp -d` の下に出力を置く形は当面このままとし、揃えるかは #7591 で決める
+  （2026-12-25 追記: `check-api-diff.sh` のうち `cargo public-api` の補完の出力は、#7956 で `${XDG_CACHE_HOME:-$HOME/.cache}/fandhe-auth-target/` の下へ移した。`cargo-semver-checks` の出力は `mktemp -d` の下のまま）
 - 自分が作った別の出力先は、残す記録（例: 出力先の `tmp/` の下の e2e の記録）を移してから `cargo clean --target-dir <自分の出力先>` で消す。
   親の `fandhe-auth-target` 自体は渡さず、ほかの作業のものは消さない。`rm -rf` は使わない（`./context-budget.md`・`./worktree.md`）
 - 分けた出力先は `git worktree remove` では消えない。持ち主の分からない残りを見つけたら、消さずに一覧を示して利用者に確かめる

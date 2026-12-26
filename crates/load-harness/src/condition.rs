@@ -433,7 +433,7 @@ impl ComponentConditions {
     ///
     /// # Errors
     /// 重複は [`ConditionError::DuplicateComponent`]、stub の印が種類と食い違えば [`ConditionError::StubMismatch`]。
-    // TODO(TASK-716): Host の実体ができるまで、Host が StartedReal になる経路は試験に無い。
+    // TODO(#7773): Host の実体ができるまで、Host が StartedReal になる経路は試験に無い。
     pub fn new(started: &[(ConditionComponent, bool)]) -> Result<Self, ConditionError> {
         let mut states = [ComponentState::NotStarted; 4];
         for (i, (kind, stub)) in started.iter().enumerate() {

@@ -5,7 +5,10 @@
 //! この段は操作の形だけを置く。どの操作もトランザクション・接続・ロック・DB の誤りコードを署名に出さない
 //! （AUDB-3・AUDB-5・DPOL-37）。
 
-use super::StoreError;
+use super::{
+    LedgerActor, LedgerChange, LedgerEntryError, LedgerTarget, LedgerWriterId, StoreError,
+};
+use crate::external_login::ConnectionId;
 use std::future::Future;
 use std::num::NonZeroU32;
 
@@ -96,54 +99,158 @@ pub enum LedgerEntryKind {
     ConnectionReenable,
 }
 
-/// 追記する 1 件。
+impl LedgerEntryKind {
+    /// この種類の記録を、この actor で追記・適用してよいか（`AUDB-68`・`ORST-4`）。
+    ///
+    /// 今ある種類はすべて状態を変えるので、人（本人・管理者・運用担当）の actor が要る。
+    /// 追記の側と再適用の側の両方がこの判定を使う。
+    pub fn accepts_actor(self, actor: Option<&LedgerActor>) -> bool {
+        let human = match actor {
+            Some(LedgerActor::Principal(_) | LedgerActor::Operator(_)) => true,
+            Some(LedgerActor::AutomaticMark | LedgerActor::AutomaticRecord) | None => false,
+        };
+        match self {
+            Self::CredentialRemoval
+            | Self::RecoveryCredentialRemoval
+            | Self::PrincipalSuspension
+            | Self::PrincipalReactivation
+            | Self::PrincipalDeletion
+            | Self::SigningKeyRetirement
+            | Self::ApiKeyRevocation
+            | Self::PrincipalApiKeysRevocation
+            | Self::IdentityUnlink
+            | Self::TotpRemoval
+            | Self::ContactChange
+            | Self::ConsentWithdrawal
+            | Self::ConnectionDisable
+            | Self::ConnectionReenable => human,
+        }
+    }
+}
+
+/// 追記する 1 件。[`NewLedgerEntry::new`] だけで作れ、actor を省けない。
 ///
-/// actor の無い記録を追記できる口を公開しないため、crate の外から作れる構築子はまだ無い（fail-closed）。
-///
-/// 残り: actor・対象の ID・書いたサービスの起動ごとの ID（`D-2026-12-12-17`）の欄と、公開の構築子はまだ無い。
-/// [`LedgerRecord`] も同じで、構築子が無い間、外の crate の
-/// [`TombstoneLedger::read_ledger_records_after`] は空の並びしか返せない。TODO(#864)
+/// 欄を直接書いて規則を迂回することはできない。
 ///
 /// ```compile_fail
-/// use fandhe_auth_core::db_contract::{LedgerEntryKind, NewLedgerEntry};
-/// let _ = NewLedgerEntry { kind: LedgerEntryKind::TotpRemoval, at_ms: 0 };
+/// use fandhe_auth_core::db_contract::*;
+/// let id = PrincipalId::new(vec![1]).unwrap();
+/// let _ = NewLedgerEntry {
+///     change: LedgerChange::principal_deletion(id),
+///     actor: LedgerActor::AutomaticMark,
+///     at_ms: 0,
+///     writer: LedgerWriterId::new([0; 16]),
+/// };
 /// ```
 ///
-/// 型と読み出しは外から使える。
+/// actor の無い呼び出しは書けない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::*;
+/// let change = LedgerChange::principal_deletion(PrincipalId::new(vec![1]).unwrap());
+/// let _ = NewLedgerEntry::new(change, 0, LedgerWriterId::new([0; 16]));
+/// ```
+///
+/// actor を渡せば作れる。
 ///
 /// ```
-/// use fandhe_auth_core::db_contract::{LedgerEntryKind, NewLedgerEntry};
-/// fn read(e: &NewLedgerEntry) -> (LedgerEntryKind, i64) {
-///     (e.kind(), e.at_ms())
-/// }
+/// use fandhe_auth_core::db_contract::*;
+/// let id = PrincipalId::new(vec![1]).unwrap();
+/// let change = LedgerChange::principal_deletion(id.clone());
+/// let actor = LedgerActor::Principal(id);
+/// let entry = NewLedgerEntry::new(change, actor, 0, LedgerWriterId::new([0; 16])).unwrap();
+/// assert_eq!(entry.kind(), LedgerEntryKind::PrincipalDeletion);
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewLedgerEntry {
-    kind: LedgerEntryKind,
+    change: LedgerChange,
+    actor: LedgerActor,
     at_ms: i64,
+    writer: LedgerWriterId,
 }
 
 impl NewLedgerEntry {
+    /// 変更・actor・操作の時刻（ミリ秒）・書き手の ID から作る。
+    ///
+    /// [`LedgerEntryKind::accepts_actor`] を満たさなければ
+    /// [`LedgerEntryError::HumanActorRequired`]。
+    pub fn new(
+        change: LedgerChange,
+        actor: LedgerActor,
+        at_ms: i64,
+        writer: LedgerWriterId,
+    ) -> Result<Self, LedgerEntryError> {
+        if !change.kind().accepts_actor(Some(&actor)) {
+            return Err(LedgerEntryError::HumanActorRequired);
+        }
+        Ok(Self {
+            change,
+            actor,
+            at_ms,
+            writer,
+        })
+    }
+
     /// 記録の種類。
     pub fn kind(&self) -> LedgerEntryKind {
-        self.kind
+        self.change.kind()
+    }
+
+    /// 対象。
+    pub fn target(&self) -> &LedgerTarget {
+        self.change.target()
+    }
+
+    /// actor。
+    pub fn actor(&self) -> &LedgerActor {
+        &self.actor
     }
 
     /// 操作の時刻（ミリ秒）。
     pub fn at_ms(&self) -> i64 {
         self.at_ms
     }
+
+    /// 書いたサービスの起動ごとの ID。
+    pub fn writer(&self) -> LedgerWriterId {
+        self.writer
+    }
 }
 
-/// 台帳から読み戻した 1 件。公開の構築子はまだ無い。TODO(#864)
+/// 台帳から読み戻した 1 件。保存された行を検査せずに表す。
+///
+/// 契約を通らずに足された行（actor なし・自動の actor・書き手の ID なし）も表せる。
+/// 再適用が適用しないのは、[`LedgerEntryKind::accepts_actor`] を満たさない行（`ORST-13`）。
+/// 書き手の ID が無いことは、ここでは適用しない条件にしない。書き手の ID は自動で再開してよいかの判定
+/// （`D-2026-12-12-17`）で扱う。TODO(#2128)
+/// 読む実装の義務: 知らない種別の actor を人の actor に写さない。読めない行は黙って落とさず `Err` にする。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerRecord {
     seq: LedgerSeq,
-    kind: LedgerEntryKind,
+    change: LedgerChange,
+    actor: Option<LedgerActor>,
     at_ms: i64,
+    writer: Option<LedgerWriterId>,
 }
 
 impl LedgerRecord {
+    /// 保存された値から作る。検査はしない。
+    pub fn new(
+        seq: LedgerSeq,
+        change: LedgerChange,
+        actor: Option<LedgerActor>,
+        at_ms: i64,
+        writer: Option<LedgerWriterId>,
+    ) -> Self {
+        Self {
+            seq,
+            change,
+            actor,
+            at_ms,
+            writer,
+        }
+    }
+
     /// 採番された番号。
     pub fn seq(&self) -> LedgerSeq {
         self.seq
@@ -151,12 +258,27 @@ impl LedgerRecord {
 
     /// 記録の種類。
     pub fn kind(&self) -> LedgerEntryKind {
-        self.kind
+        self.change.kind()
+    }
+
+    /// 対象。
+    pub fn target(&self) -> &LedgerTarget {
+        self.change.target()
+    }
+
+    /// actor。保存された行に無ければ `None`。
+    pub fn actor(&self) -> Option<&LedgerActor> {
+        self.actor.as_ref()
     }
 
     /// 操作の時刻（ミリ秒）。
     pub fn at_ms(&self) -> i64 {
         self.at_ms
+    }
+
+    /// 書いたサービスの起動ごとの ID。保存された行に無ければ `None`。
+    pub fn writer(&self) -> Option<LedgerWriterId> {
+        self.writer
     }
 }
 
@@ -197,21 +319,66 @@ impl LedgerReapplyBatch {
 
 /// 再適用の結果。
 ///
-/// 残り: 接続の「無効にし直す」「有効に戻す」の 2 つの一覧（ORST-4 の案）はまだ持たない。
-/// 足すと構築の形が変わる。形は TODO(#867) で決める。
+/// 接続の 2 つの一覧（ORST-4。名前は仮称）。義務の置き方は Claude の案。
+///
+/// - 実装の義務: 並びに [`LedgerEntryKind::accepts_actor`] を満たす接続の記録があれば、適用済みで今回は
+///   適用しなかった記録の接続も含め、適用後の状態でどちらか一方の一覧に必ず入れる。
+/// - 呼び出し元の義務: 一覧の接続の処理を行い、無効にし直す処理が済むまで発行を再開しない（`D-2026-12-12-17`）。
+/// - 呼び出し元の義務: 一覧に入るのは並びに含まれる接続だけ。並びを分けて呼ぶなら一覧を積み上げ、同じ接続は
+///   後の結果で置き換える。
+/// - 呼び出し元の義務: 有効に戻す処理は、最後の並びまで積み上げた後に行う。ページごとに処理すると、後ろのページで
+///   無効にされる接続が一時的に有効へ戻る。
+/// - 呼び出し元の義務: 処理が済む前に中断したら、[`LedgerApplicationStore::applied_ledger_seq`] からではなく、
+///   未処理の接続の記録より前の `after`（分からなければ `None`）から読み直して適用し直す。
+///
+/// 番号が止まった場合（[`Self::halted_at_skipped`] が `Some`）。置き方は Claude の案。
+///
+/// - 呼び出し元の義務: 止まっている間は再適用が終わったと扱わず、発行を再開しない。
+/// - 呼び出し元の義務: 残りは、適用済みの番号を `after` にした残り全部を 1 回の並びで渡す。
+///   ページ送りだけでは、同じページが返り続けて進まず、次のページの位置を `after` にすると
+///   [`LedgerApplicationStore::reapply_ledger_records`] が `Err` を返すので、ページの外の失効・停止・削除が適用されない。
+///   台帳の読み取りは分けてよく、読んだ番号を次の読み取りの `after` にして空になるまで読み、つないで 1 つの並びにする
+///   （並びの `after` は適用済みの番号のまま）。
+/// - 残り全部を渡しても番号は飛ばした記録を越えず、止まった状態のまま残る。解き方は未決（決める人は利用者）。TODO(#2132)
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "halted_at_skipped() が Some の間は再適用が終わっていない"]
 pub struct LedgerReapplyReport {
     applied_seq: Option<LedgerSeq>,
     skipped_without_actor: Vec<LedgerSeq>,
+    connections_to_disable: Vec<ConnectionId>,
+    connections_to_reenable: Vec<ConnectionId>,
 }
 
 impl LedgerReapplyReport {
-    /// 適用済みの番号と、actor が無くて適用しなかった番号から作る（実装する側が使う）。
+    /// 適用済みの番号と、[`LedgerEntryKind::accepts_actor`] を満たさず適用しなかった番号から作る（実装する側が使う）。
     pub fn new(applied_seq: Option<LedgerSeq>, skipped_without_actor: Vec<LedgerSeq>) -> Self {
         Self {
             applied_seq,
             skipped_without_actor,
+            connections_to_disable: Vec::new(),
+            connections_to_reenable: Vec::new(),
         }
+    }
+
+    /// 接続の 2 つの一覧を持たせる（実装する側が使う。[`Self::new`] では空）。
+    pub fn with_connection_changes(
+        mut self,
+        to_disable: Vec<ConnectionId>,
+        to_reenable: Vec<ConnectionId>,
+    ) -> Self {
+        self.connections_to_disable = to_disable;
+        self.connections_to_reenable = to_reenable;
+        self
+    }
+
+    /// 再適用の後に無効のままの接続（無効にし直す）。
+    pub fn connections_to_disable(&self) -> &[ConnectionId] {
+        &self.connections_to_disable
+    }
+
+    /// 再適用の後に有効な接続（有効に戻す）。
+    pub fn connections_to_reenable(&self) -> &[ConnectionId] {
+        &self.connections_to_reenable
     }
 
     /// 再適用の後の適用済みの番号（[`LedgerApplicationStore::applied_ledger_seq`] と同じ意味）。
@@ -219,9 +386,24 @@ impl LedgerReapplyReport {
         self.applied_seq
     }
 
-    /// actor が無くて適用しなかった記録の番号。
+    /// [`LedgerEntryKind::accepts_actor`] を満たさず適用しなかった記録の番号
+    /// （今ある種類では actor なし・自動の actor）。
     pub fn skipped_without_actor(&self) -> &[LedgerSeq] {
         &self.skipped_without_actor
+    }
+
+    /// 適用済みの番号が、適用しなかった記録の手前で止まっていれば、その記録の番号。
+    ///
+    /// 適用済みの番号より大きい [`Self::skipped_without_actor`] の最小の番号で、残りの記録があるかもしれないことを示す
+    /// （並びの外は見ていない）。呼び出し元の義務は型の説明。`None` は、この並びで止まらなかったことだけを示し、
+    /// 台帳を最後まで適用したことは示さない。
+    pub fn halted_at_skipped(&self) -> Option<LedgerSeq> {
+        let applied = self.applied_seq;
+        self.skipped_without_actor
+            .iter()
+            .copied()
+            .filter(|&seq| Some(seq) > applied)
+            .min()
     }
 }
 
@@ -262,7 +444,7 @@ pub trait TombstoneLedger: Send + Sync {
     ///
     /// - 採番と追記は保存先の 1 つの原子的な操作。番号は単調に増えて重複せず、追記済みの記録は変えない（AUDB-2）。
     /// - 欠番は許す（`D-2026-10-30-3`。`Q-2026-10-30-21`）。
-    /// - 保存先の形は `docs/records/` の TASK-27 の確かめの記録の「利用者の決定」を参照（spec への反映はまだ無い）。
+    /// - 保存先の形は `docs/records/` の TASK-27 の確かめの記録の「利用者の決定」と `D-2026-12-24-1` の (3)(f) を参照。
     /// - 呼び出し元は `Ok` を得てから DB を更新し、`Err` なら DB を更新せず失敗を返す（ORST-9）。
     /// - `Unknown` は書けたと読まず、そのまま繰り返さない（AUDB-28）。
     fn append_ledger_entry(
@@ -312,12 +494,14 @@ pub trait TombstoneLedger: Send + Sync {
 /// impl LedgerApplicationStore for Unit {}
 /// ```
 ///
-/// 残り: 通常の操作が適用済みの番号を進める口と、適用した番号を起動ごとの ID を添えて 1 件ずつ記録する形
-/// （`D-2026-12-12-17`）はまだ無い。TODO(#867)
+/// 実装の義務（`D-2026-12-12-17`）: 適用した番号を 1 件ずつ記録し、番号の更新と同じトランザクションで書く。
+/// 書き手の ID があれば添える。
+///
+/// 残り: 通常の操作が、状態の更新と同じトランザクションで適用済みの番号を進める口はまだ無い。TODO(#868)
 pub trait LedgerApplicationStore: Send + Sync {
     /// そこまでの全部が適用済みの最後の番号（単なる最大ではない）。減らない。失敗を `None` に倒さない。
     ///
-    /// 未決（決める人は利用者）: actor の無い記録を越えて進めるか。AUDB-70 の案（Claude の案）は、
+    /// 未決（決める人は利用者）: [`LedgerEntryKind::accepts_actor`] を満たさない記録を越えて進めるか。AUDB-70 の案（Claude の案）は、
     /// 警報の後に「適用しない」と記録して済みと数え、越えて進める。
     fn applied_ledger_seq(
         &self,
@@ -327,12 +511,28 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///
     /// - 適用と同じトランザクションで、適用済みの番号が [`LedgerReapplyBatch::after`] 以上であることを確かめる
     ///   （`None` は最小）。満たさなければ何も適用せず、番号も進めず、`Err` を返す（fail-closed。DB が `after` より
-    ///   前に戻ると、間の失効・削除が抜けるため）。どの誤りの値にするかは未決。TODO(#867)
+    ///   前に戻ると、間の失効・削除が抜けるため）。今の誤りの値は [`StoreError::Unknown`]。
+    ///   専用の拒否の種類を足すかは未決（決める人は利用者）。TODO(#862)
     ///   `Err` の後にそのまま自動で再適用せず、下の判定の前提からやり直す（Claude の案）。
     /// - DB の更新と適用済みの番号の更新は 1 つのトランザクション（AUDB-68）。冪等で、同時に流しても二重に適用しない。
     /// - 同じ対象は番号が最大の記録に合わせ、削除は戻さない。より新しい番号が適用済みなら状態を戻さない（ORST-5）。
-    /// - actor の無い記録は適用せず、番号を結果で返す。その番号を越えて進めるかは未決
-    ///   （[`LedgerApplicationStore::applied_ledger_seq`]）。
+    /// - 適用してよいかは [`LedgerEntryKind::accepts_actor`] で判定する。満たさない記録（今ある種類では actor なし・
+    ///   自動の actor）はどれも適用せず（`ORST-13`・`AUDB-68`）、番号を [`LedgerReapplyReport::skipped_without_actor`]
+    ///   で返す。自動の actor の番号もこの結果に含めるのは Claude の読み（`ORST-13` の結果の文言は「actor のない記録」）。
+    ///   再適用はその番号を越えて適用済みの番号を進めない。警報の後に越えるかは未決
+    ///   （[`LedgerApplicationStore::applied_ledger_seq`]）。TODO(#2132)
+    ///   番号が止まったことは [`LedgerReapplyReport::halted_at_skipped`] で分かる。止まっている間、呼び出し元は
+    ///   再適用が終わったと扱わず、発行を再開せず、残り全部を 1 回の並びで渡す（[`LedgerReapplyReport`]）。
+    /// - 接続の状態を同じトランザクションで更新できない実装は、その記録を適用済みと数えない。
+    ///   適用先の無い種類の記録も同じで、済みにしない。
+    /// - 接続の記録を含む並びの結果と、呼び出し元の扱いの義務は [`LedgerReapplyReport`]。
+    /// - 台帳が受ける ID は、必ず適用できるようにする（長さ・NUL を理由に並びを止めない）。
+    /// - 呼び出し元の義務（`ORST-5`・`ORST-7`・`AUDB-68` の当てはめで、新しい決定ではない）: 適用した状態（停止・削除・
+    ///   API Key の失効・連絡先・接続・退役した `kid`）は、認証・発行・鍵の登録と切替が拒否の条件として読む。
+    ///   読む経路が無い種類があるうちは、`Ok` を理由に発行を再開しない。
+    /// - 同じく当てはめ（`AUDB-47`・`LIFE-32`・`SESS-33`）: 本操作は、停止・削除・passkey の削除（復旧での全削除を含む）の
+    ///   適用で、既存のセッション・refresh・エージェントの登録を失効させることを定めていない（未決。TODO(#7896)）。
+    ///   それらが使えるまま残るうちは、`Ok` を理由に発行を再開しない。
     /// - 前提（呼び出し元の義務）: `batch` は、適用済みの番号（かそれより前）を `after` にして
     ///   [`TombstoneLedger::read_ledger_records_after`] で読んだ結果を、同じ `after` で、先頭も途中も抜かさず渡したもの。
     ///   実装は途中と先頭の抜けを検出できない。抜けたまま番号が進むと、抜けた失効・削除が再適用されなくなる。
@@ -348,13 +548,20 @@ pub trait LedgerApplicationStore: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db_contract::{CredentialId, LedgerOperatorId, PrincipalId};
+
+    fn principal() -> PrincipalId {
+        PrincipalId::new(vec![211, 212]).unwrap()
+    }
 
     fn record(seq: i64) -> LedgerRecord {
-        LedgerRecord {
-            seq: LedgerSeq(seq),
-            kind: LedgerEntryKind::PrincipalDeletion,
-            at_ms: 7,
-        }
+        LedgerRecord::new(
+            LedgerSeq(seq),
+            LedgerChange::principal_deletion(principal()),
+            Some(LedgerActor::Principal(principal())),
+            7,
+            Some(LedgerWriterId::new([3; 16])),
+        )
     }
 
     #[test]
@@ -383,15 +590,120 @@ mod tests {
         assert_eq!(batch.after(), after);
     }
 
+    fn operator() -> LedgerActor {
+        LedgerActor::Operator(LedgerOperatorId::new(vec![213, 214]).unwrap())
+    }
+
     #[test]
     fn accessors_return_stored_values() {
         let r = record(5);
         assert_eq!((r.seq().get(), r.at_ms()), (5, 7));
         assert_eq!(r.kind(), LedgerEntryKind::PrincipalDeletion);
-        let e = NewLedgerEntry {
-            kind: LedgerEntryKind::TotpRemoval,
-            at_ms: 9,
+        assert_eq!(r.target(), &LedgerTarget::Principal(principal()));
+        assert_eq!(r.actor(), Some(&LedgerActor::Principal(principal())));
+        assert_eq!(r.writer(), Some(LedgerWriterId::new([3; 16])));
+        let writer = LedgerWriterId::new([4; 16]);
+        let change = LedgerChange::contact_change(principal());
+        let e = NewLedgerEntry::new(change, operator(), 9, writer).unwrap();
+        assert_eq!((e.kind(), e.at_ms()), (LedgerEntryKind::ContactChange, 9));
+        assert_eq!(e.target(), &LedgerTarget::Principal(principal()));
+        assert_eq!((e.actor(), e.writer()), (&operator(), writer));
+    }
+
+    #[test]
+    fn every_kind_requires_a_human_actor() {
+        use LedgerEntryKind as K;
+        let kinds = [
+            K::CredentialRemoval,
+            K::RecoveryCredentialRemoval,
+            K::PrincipalSuspension,
+            K::PrincipalReactivation,
+            K::PrincipalDeletion,
+            K::SigningKeyRetirement,
+            K::ApiKeyRevocation,
+            K::PrincipalApiKeysRevocation,
+            K::IdentityUnlink,
+            K::TotpRemoval,
+            K::ContactChange,
+            K::ConsentWithdrawal,
+            K::ConnectionDisable,
+            K::ConnectionReenable,
+        ];
+        let actors = [
+            (None, false),
+            (Some(LedgerActor::Principal(principal())), true),
+            (Some(operator()), true),
+            (Some(LedgerActor::AutomaticMark), false),
+            (Some(LedgerActor::AutomaticRecord), false),
+        ];
+        for kind in kinds {
+            for (actor, allowed) in &actors {
+                assert_eq!(
+                    kind.accepts_actor(actor.as_ref()),
+                    *allowed,
+                    "{kind:?} {actor:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unchecked_rows_are_kept_and_not_accepted() {
+        for actor in [
+            None,
+            Some(LedgerActor::AutomaticMark),
+            Some(LedgerActor::AutomaticRecord),
+        ] {
+            let r = LedgerRecord::new(
+                LedgerSeq(1),
+                LedgerChange::principal_suspension(principal()),
+                actor.clone(),
+                1,
+                None,
+            );
+            assert_eq!((r.actor(), r.writer()), (actor.as_ref(), None));
+            assert!(!r.kind().accepts_actor(r.actor()));
+        }
+    }
+
+    #[test]
+    fn report_connection_lists_start_empty() {
+        let report = LedgerReapplyReport::new(None, Vec::new());
+        assert!(report.connections_to_disable().is_empty());
+        assert!(report.connections_to_reenable().is_empty());
+    }
+
+    #[test]
+    fn report_halts_only_at_a_skipped_number_above_the_applied_one() {
+        let seq = |n| LedgerSeq::new(n).unwrap();
+        let halted = |applied: Option<i64>, skipped: &[i64]| {
+            let skipped = skipped.iter().map(|&n| seq(n)).collect();
+            LedgerReapplyReport::new(applied.map(seq), skipped)
+                .halted_at_skipped()
+                .map(LedgerSeq::get)
         };
-        assert_eq!((e.kind(), e.at_ms()), (LedgerEntryKind::TotpRemoval, 9));
+        assert_eq!(halted(None, &[]), None);
+        assert_eq!(halted(Some(5), &[]), None);
+        assert_eq!(halted(None, &[1]), Some(1));
+        assert_eq!(halted(Some(2), &[5, 3]), Some(3));
+        // 適用済みの番号以下の飛ばしは、止まった理由ではない。
+        assert_eq!(halted(Some(5), &[2, 5]), None);
+        assert_eq!(halted(Some(5), &[2, 6]), Some(6));
+    }
+
+    #[test]
+    fn debug_output_hides_identifiers() {
+        let credential = CredentialId::new(vec![215, 216]).unwrap();
+        let e = NewLedgerEntry::new(
+            LedgerChange::credential_removal(credential),
+            operator(),
+            1,
+            LedgerWriterId::new([0; 16]),
+        )
+        .unwrap();
+        let shown = format!("{e:?} {:?}", record(1));
+        for value in ["211", "212", "213", "214", "215", "216"] {
+            assert!(!shown.contains(value), "{value}");
+        }
     }
 }

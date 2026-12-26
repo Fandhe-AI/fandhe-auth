@@ -4,7 +4,7 @@
 //! 契約の「系列の開始」のうち回転できる系列は作れていない（未実装）。
 //!
 //! 系列につないでいなくても、セッションの失効はその発行物に届く（[`revoke_issued_of_sessions`]）。
-// TODO(TASK-594): `IssuedTokenSet` の形（共有は未決）が決まったら系列へつなぐ。
+// TODO(#7906): `IssuedTokenSet` の形（共有は未決。決定は #7905）が決まったら系列へつなぐ。
 
 use std::collections::HashSet;
 
@@ -85,6 +85,17 @@ pub(super) fn revoke_issued_of_sessions(state: &mut State, sessions: &HashSet<Di
                 kind: ChangeKind::Revocation,
                 at_ms,
             });
+        }
+    }
+}
+
+/// 発行物のあるコードのセッションの鍵を付け替える（値の入れ替え）。
+///
+/// 未交換のコードは付け替えず、交換は `Expired` になる（fail-closed。扱いは未決で、決めるのは利用者）。
+pub(super) fn move_issued_session(state: &mut State, from: Digest, to: Digest) {
+    for row in state.auth_codes.values_mut() {
+        if row.session == from && row.issued.is_some() {
+            row.session = to;
         }
     }
 }
@@ -197,7 +208,7 @@ impl MemoryStore {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
             let row = SessionRow {
-                auth_time_ms,
+                auth_time_ms: Some(auth_time_ms),
                 scope: Some(SessionScope::Standard),
                 ..SessionRow::new(None, created_at_ms, expires_at_ms)
             };

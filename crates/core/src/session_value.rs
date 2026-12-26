@@ -5,6 +5,7 @@
 //! 未決: 値・`SessionId`・系譜 ID の関係（`TASK-213`）、ハッシュ化の置き場の食い違い（`SESS-2` の追記は本体）。
 //! 完了で旧い値を終わらせて新しい値を渡す入口は `complete_login_session`（TASK-218 1/6。`SESS-10`）。
 //! 要求ごとの照会の入口は `authenticate_presented_session`（TASK-213 4/8。`SESS-9`）。
+//! 「認証なし」に当てる状態コードの指示は `SessionAuthError::unauthenticated_status`（`SESS-5`・`SESS-27`・`SESS-44`）。
 //! 再認証の時刻の記録の入口は `record_passkey_reauthentication`（TASK-213 5/8。`SESS-13`）。
 //! 引き継ぐ再認証で値を替える入口は `reauthenticate_session`（TASK-219 1/8。`SESS-12`）。
 //! 絶対期限の長さの検査と期限の計算は `lifetime`（TASK-223。`SESS-18`）。
@@ -114,11 +115,22 @@ pub(crate) enum SessionCreateError {
     Store(StoreError),
 }
 
+/// 確立のときに passkey の UV を伴う認証があったか（仮称。`SESS-13`・`IDLK-24`）。既定値は置かない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActiveAuthentication {
+    /// UV を伴う assertion を検証した。`auth_time` は完了時刻。
+    Verified,
+    /// 無い（外部ログインだけなど。`IDLK-17`）。`auth_time` は持たない。
+    Absent,
+}
+
 /// セッションを確立する完了 1 件の入力。時刻は UTC ミリ秒で、呼び出し側が渡す（`AUDB-16`）。
 pub(crate) struct CompletedLogin {
     pub(crate) lineage: SessionLineageId,
     pub(crate) principal: PrincipalId,
     pub(crate) completed_at_ms: i64,
+    /// 鮮度の起点を持つか。呼び出し側が必ず指定する。
+    pub(crate) active_authentication: ActiveAuthentication,
     /// 検査済みの S_max。期限の時刻は受けず、`completed_at_ms` から計算する（`SESS-18`）。
     /// 完了ごとにその時点の設定から作って渡す。設定の変更は後に作るセッションだけに当たる（`SESS-24`）。
     pub(crate) lifetime: SessionAbsoluteLifetime,
@@ -139,7 +151,11 @@ fn prepare_session(
     let plaintext = issued
         .take_plaintext()
         .ok_or(SessionCreateError::Random(RngError::Unavailable))?;
-    let record = SessionRecord::at_login(
+    let construct = match login.active_authentication {
+        ActiveAuthentication::Verified => SessionRecord::at_login,
+        ActiveAuthentication::Absent => SessionRecord::at_login_without_active_auth,
+    };
+    let record = construct(
         login.lineage,
         login.principal,
         issued.into_hash(),
@@ -205,6 +221,30 @@ pub(crate) enum SessionAuthError {
     Invalid,
     /// ストアの失敗。認証済みとして扱わず、再試行しない（`AUDB-28`・`AUDB-30`）。
     Store(StoreError),
+}
+
+/// 認証が要る経路の種類。組込み先が経路の定義で固定し、要求の内容（ヘッダなど）から選ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionRouteKind {
+    Api,
+    Page,
+}
+
+impl SessionAuthError {
+    /// 「認証なし」の要求に当てる状態コード（`SESS-5`・`SESS-27`・`SESS-28`・`SESS-44`）。応答を返す実行は組込み先。
+    ///
+    /// 保存先の失敗は「認証なし」と扱わず `None`。`None` を成功と読まない（応答の形は `AVLB-22`）。
+    // TODO(TASK-217): `screen_access` の `SessionState`・`AccessDecision` との関係（まとめるか変換するか）を決める。
+    #[must_use]
+    pub(crate) const fn unauthenticated_status(self, route: SessionRouteKind) -> Option<u16> {
+        match self {
+            Self::Missing | Self::Invalid => Some(match route {
+                SessionRouteKind::Api => 401,
+                SessionRouteKind::Page => 303,
+            }),
+            Self::Store(_) => None,
+        }
+    }
 }
 
 /// 提示された値で、要求ごとに DB の行を引いて認証する（`SESS-2`・`SESS-9`・`AUDB-59`）。
@@ -345,6 +385,7 @@ async fn create_login_session<S: SessionStore>(
         lineage,
         principal,
         completed_at_ms: created_at_ms,
+        active_authentication: ActiveAuthentication::Verified,
         lifetime,
     };
     let (record, plaintext) = prepare_session(rng, sha, login)?;
@@ -381,3 +422,6 @@ mod reauth_expiry_tests;
 
 #[cfg(test)]
 mod config_change_tests;
+
+#[cfg(test)]
+mod unauthenticated_status_tests;

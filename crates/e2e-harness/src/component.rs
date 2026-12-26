@@ -34,7 +34,7 @@ impl E2eComponentKind {
 ///
 /// BrowserDriver の実体は Chrome・Firefox とも置き済み（`chrome`・`firefox`（unix のみ））。
 ///
-/// TODO(TASK-716): RelyingParty の実体は最小の組込み先の完成後に置く。
+/// TODO(#7773): RelyingParty の実体は最小の組込み先の完成後に置く。
 pub trait E2eComponent {
     /// 種類。
     fn kind(&self) -> E2eComponentKind;

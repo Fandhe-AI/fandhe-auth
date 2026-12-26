@@ -336,6 +336,7 @@ mod hex32;
 mod identity_link;
 mod invitation;
 mod issuance;
+mod ledger_entry;
 mod pairwise_id;
 mod pending_authz;
 mod principal;
@@ -397,6 +398,9 @@ pub use invitation::{
 pub use issuance::{
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
     PrincipalClientIssuance,
+};
+pub use ledger_entry::{
+    LedgerActor, LedgerChange, LedgerEntryError, LedgerOperatorId, LedgerTarget, LedgerWriterId,
 };
 pub use pairwise_id::{
     ObtainOutcome, ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSector, PairwiseSectorKind,

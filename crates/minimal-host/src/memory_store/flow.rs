@@ -1,5 +1,5 @@
 //! WebAuthn state・認可コード・認可の保留・デバイス認可・復旧の領域の trait の実装。
-//! 中身は領域ごとの module にある。復旧の完了は `Err(StoreError::Unknown)`。
+//! 中身は領域ごとの module にある。
 
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, DeviceRequestId,
@@ -149,13 +149,15 @@ impl RecoveryCodeStore for MemoryStore {
     }
 }
 
-// TODO(#5201): 復旧の完了を入れる（旧いセッション等の失効と通知が同じ単位に要る）。担当の段は未定。
 impl RecoveryFlowStore for MemoryStore {
     async fn start_recovery(&self, start: Recorded<RecoveryStart>) -> Result<(), StoreError> {
         self.begin_recovery(start, None)
     }
 
-    async fn complete_recovery(&self, _: Recorded<RecoveryCompletion>) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn complete_recovery(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+    ) -> Result<(), StoreError> {
+        self.finish_recovery(completion, None)
     }
 }

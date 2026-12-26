@@ -139,7 +139,7 @@ const MARK_USED: &str = "UPDATE auth_sessions s SET revoked_at_ms = $3 \
 /// 本人の既存の passkey を全て失効の印にする（物理削除しない。新しい passkey の登録より前に実行する）。
 const REVOKE_ALL_CREDENTIALS: &str = "INSERT INTO credential_revocations (credential_id, revoked_at_ms) \
     SELECT credential_id, $2 FROM credentials WHERE principal_id = $1 \
-    ON CONFLICT (credential_id) DO NOTHING";
+    ON CONFLICT ON CONSTRAINT credential_revocations_credential_id_excl DO NOTHING";
 
 const INSERT_RECOVERY_SESSION: &str = "INSERT INTO auth_sessions \
     (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, scope) \

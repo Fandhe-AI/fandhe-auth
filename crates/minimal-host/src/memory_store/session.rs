@@ -2,7 +2,7 @@
 //!
 //! - 参照は毎回 1 回のロックで状態を読み、結果を持ち越さない（`SESS-9`）。
 //! - 識別子は提示値の SHA-256 の 16 進で、値との関係は仮置き（未定。`TASK-213`・`TASK-504`）。
-//! - 再認証の記録は未実装で `Err(StoreError::Unknown)`。
+//! - 値の回転・入れ替え・再認証の記録の本体は session_value.rs。trait の各操作は失敗の切り替え（session_failure.rs）を通る。
 //! - トークンの持ち主になれるのは、スコープに通常を保存したセッションだけ（`SESS-40`・`LIFE-29`）。
 
 use std::num::NonZeroU32;
@@ -14,13 +14,15 @@ use fandhe_auth_core::db_contract::{
     PrincipalSessionSummary, PrincipalSessionsRevocation, Recorded, RefreshLineageRevocation,
     RefreshRotation, RefreshRotationOutcome, Rejection, RevocationStore, SessionAuthentication,
     SessionId, SessionOrigin, SessionOriginRevocation, SessionReauthentication, SessionRecord,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError, TokenStore,
+    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
+    StoreError, TokenStore,
 };
 
 use super::digest::{Digest, session_id_of, sha256, sha256_session, sha256_value_hash};
 use super::records::{Target, check_kinds};
 use super::revocation::record_change;
-use super::{MemoryStore, rejected};
+use super::session_failure::SessionOperation as Op;
+use super::{MemoryStore, State, rejected};
 
 /// 認証セッションの行。復旧セッションもスコープで区別して同じ表に置き、失効を同じく受ける。
 #[derive(Clone)]
@@ -31,12 +33,21 @@ pub(super) struct SessionRow {
     pub(super) origin: SessionOrigin,
     pub(super) scope: Option<SessionScope>,
     pub(super) created_at_ms: i64,
-    pub(super) auth_time_ms: i64,
+    pub(super) auth_time_ms: Option<i64>,
     pub(super) last_active_at_ms: i64,
     pub(super) expires_at_ms: i64,
     pub(super) revoked_at_ms: Option<i64>,
     /// トークンを交換したクライアント（失効の通知の宛先）。
     pub(super) clients: Vec<Vec<u8>>,
+    /// 行ごとの連番（試験の読み返しの印）。値やハッシュから作らない。
+    #[allow(dead_code)] // 読むのは試験の読み返しだけ。
+    pub(super) marker: u64,
+}
+
+/// 次の行の連番。
+fn next_marker() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl SessionRow {
@@ -48,11 +59,12 @@ impl SessionRow {
             origin: SessionOrigin::OtherMethod,
             scope: None,
             created_at_ms: at_ms,
-            auth_time_ms: at_ms,
+            auth_time_ms: Some(at_ms),
             last_active_at_ms: at_ms,
             expires_at_ms,
             revoked_at_ms: None,
             clients: Vec::new(),
+            marker: next_marker(),
         }
     }
 
@@ -74,33 +86,46 @@ impl SessionRow {
     }
 }
 
+/// 保存する記録から行の鍵と行を作る。
+pub(super) fn new_row(record: &SessionRecord) -> Result<(Digest, SessionRow), StoreError> {
+    let key = sha256_value_hash(record.value_hash())?;
+    let row = SessionRow {
+        lineage_id: Some(record.lineage().as_bytes().to_vec()),
+        auth_time_ms: record.auth_time_ms(),
+        last_active_at_ms: record.last_active_at_ms(),
+        revoked_at_ms: record.revoked_at_ms(),
+        ..SessionRow::new(
+            Some(record.principal().clone()),
+            record.created_at_ms(),
+            record.expires_at_ms(),
+        )
+    };
+    Ok((key, row))
+}
+
+/// 行を足す。値のハッシュか系譜 ID の重複は `AlreadyRegistered`。
+pub(super) fn add_row(state: &mut State, key: Digest, row: SessionRow) -> Result<(), StoreError> {
+    let taken = state.sessions.contains_key(&key)
+        || (row.lineage_id.is_some()
+            && state
+                .sessions
+                .values()
+                .any(|r| r.lineage_id == row.lineage_id));
+    if taken {
+        return Err(rejected(Rejection::AlreadyRegistered));
+    }
+    state.sessions.insert(key, row);
+    Ok(())
+}
+
 impl MemoryStore {
-    /// 行と記録を同じ単位で保存する。値のハッシュか系譜 ID の重複は `AlreadyRegistered`。
+    /// 行と記録を同じ単位で保存する。
     fn put_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
         let (record, records) = record.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Issuance])?;
-        let key = sha256_value_hash(record.value_hash())?;
-        let lineage = record.lineage().as_bytes();
-        let row = SessionRow {
-            lineage_id: Some(lineage.to_vec()),
-            auth_time_ms: record.auth_time_ms(),
-            last_active_at_ms: record.last_active_at_ms(),
-            revoked_at_ms: record.revoked_at_ms(),
-            ..SessionRow::new(
-                Some(record.principal().clone()),
-                record.created_at_ms(),
-                record.expires_at_ms(),
-            )
-        };
+        let (key, row) = new_row(&record)?;
         self.atomically(|s| {
-            let taken = s.sessions.contains_key(&key)
-                || s.sessions
-                    .values()
-                    .any(|r| r.lineage_id.as_deref() == Some(lineage));
-            if taken {
-                return Err(rejected(Rejection::AlreadyRegistered));
-            }
-            s.sessions.insert(key, row);
+            add_row(s, key, row)?;
             record_change(s, &Target::Session(key), &kinds, record.created_at_ms());
             Ok(())
         })
@@ -130,7 +155,9 @@ impl MemoryStore {
     }
 
     /// 提示値の識別子と行の鍵。
-    fn presented_key(presented: &PresentedSession) -> Result<(SessionId, Digest), StoreError> {
+    pub(super) fn presented_key(
+        presented: &PresentedSession,
+    ) -> Result<(SessionId, Digest), StoreError> {
         let id = session_id_of(sha256(presented.secret())).ok_or(StoreError::Unknown)?;
         let key = sha256_session(&id);
         Ok((id, key))
@@ -139,7 +166,27 @@ impl MemoryStore {
 
 impl SessionStore for MemoryStore {
     async fn insert_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
-        self.put_session(record)
+        self.guarded(Op::InsertSession, || self.put_session(record))
+    }
+
+    async fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> Result<(), StoreError> {
+        self.guarded(Op::RotateSessionWithNotice, || {
+            self.rotate_session(presented, record, None)
+        })
+    }
+
+    async fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> Result<(), StoreError> {
+        self.guarded(Op::RenewSessionValue, || {
+            self.renew_value(presented, renewal, None)
+        })
     }
 
     async fn authenticate_session(
@@ -147,49 +194,58 @@ impl SessionStore for MemoryStore {
         presented: &PresentedSession,
         now_ms: i64,
     ) -> Result<Option<AuthenticatedSession>, StoreError> {
-        let (id, key) = Self::presented_key(presented)?;
-        let principal = self
-            .lock()?
-            .sessions
-            .get(&key)
-            .filter(|r| r.valid(now_ms))
-            .and_then(|r| r.principal.clone());
-        Ok(principal.map(|p| AuthenticatedSession::new(id, p)))
+        self.guarded(Op::AuthenticateSession, || {
+            let (id, key) = Self::presented_key(presented)?;
+            let principal = self
+                .lock()?
+                .sessions
+                .get(&key)
+                .filter(|r| r.valid(now_ms))
+                .and_then(|r| r.principal.clone());
+            Ok(principal.map(|p| AuthenticatedSession::new(id, p)))
+        })
     }
 
     /// 条件の確認と更新を同じロックで行い、`last_active_at` だけを書く（`AUDB-21`）。
     async fn touch_session(&self, id: &SessionId, now_ms: i64) -> Result<(), StoreError> {
-        let key = sha256_session(id);
-        let mut state = self.lock()?;
-        let row = state
-            .sessions
-            .get_mut(&key)
-            .filter(|r| r.valid(now_ms))
-            .ok_or_else(|| rejected(Rejection::Expired))?;
-        row.last_active_at_ms = row.last_active_at_ms.max(now_ms);
-        Ok(())
+        self.guarded(Op::TouchSession, || {
+            let key = sha256_session(id);
+            let mut state = self.lock()?;
+            let row = state
+                .sessions
+                .get_mut(&key)
+                .filter(|r| r.valid(now_ms))
+                .ok_or_else(|| rejected(Rejection::Expired))?;
+            row.last_active_at_ms = row.last_active_at_ms.max(now_ms);
+            Ok(())
+        })
     }
 
     async fn revoke_session(
         &self,
         revocation: Recorded<SessionRevocation>,
     ) -> Result<(), StoreError> {
-        self.end_session(revocation, false, None)
+        self.guarded(Op::RevokeSession, || {
+            self.end_session(revocation, false, None)
+        })
     }
 
     async fn revoke_sessions_by_connection(
         &self,
         revocation: Recorded<SessionOriginRevocation>,
     ) -> Result<(), StoreError> {
-        self.end_connection_sessions(revocation)
+        self.guarded(Op::RevokeSessionsByConnection, || {
+            self.end_connection_sessions(revocation)
+        })
     }
 
-    // TODO(#5201): 再認証の記録（状態と記録の同じ単位）を入れる。担当の段は未定。
     async fn record_session_reauthentication(
         &self,
-        _: Recorded<SessionReauthentication>,
+        reauthentication: Recorded<SessionReauthentication>,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        self.guarded(Op::RecordSessionReauthentication, || {
+            self.record_reauthentication(reauthentication, None)
+        })
     }
 
     async fn session_authentication(
@@ -197,20 +253,24 @@ impl SessionStore for MemoryStore {
         id: &SessionId,
         now_ms: i64,
     ) -> Result<Option<SessionAuthentication>, StoreError> {
-        let key = sha256_session(id);
-        Ok(self
-            .lock()?
-            .sessions
-            .get(&key)
-            .filter(|r| r.valid(now_ms))
-            .map(|r| SessionAuthentication::new(r.auth_time_ms, r.scope)))
+        self.guarded(Op::SessionAuthentication, || {
+            let key = sha256_session(id);
+            Ok(self
+                .lock()?
+                .sessions
+                .get(&key)
+                .filter(|r| r.valid(now_ms))
+                .map(|r| SessionAuthentication::new(r.auth_time_ms, r.scope)))
+        })
     }
 
     async fn assign_session_scope(
         &self,
         assignment: Recorded<SessionScopeAssignment>,
     ) -> Result<(), StoreError> {
-        self.put_session_scope(assignment)
+        self.guarded(Op::AssignSessionScope, || {
+            self.put_session_scope(assignment)
+        })
     }
 
     async fn list_principal_sessions(
@@ -219,22 +279,24 @@ impl SessionStore for MemoryStore {
         current: Option<&SessionId>,
         now_ms: i64,
     ) -> Result<Vec<PrincipalSessionSummary>, StoreError> {
-        let current = current.map(sha256_session);
-        let state = self.lock()?;
-        Ok(state
-            .sessions
-            .iter()
-            .filter(|(_, r)| r.principal.as_ref() == Some(principal) && r.valid(now_ms))
-            .map(|(key, r)| {
-                PrincipalSessionSummary::new(
-                    r.created_at_ms,
-                    r.auth_time_ms,
-                    r.last_active_at_ms,
-                    r.expires_at_ms,
-                    current == Some(*key),
-                )
-            })
-            .collect())
+        self.guarded(Op::ListPrincipalSessions, || {
+            let current = current.map(sha256_session);
+            let state = self.lock()?;
+            Ok(state
+                .sessions
+                .iter()
+                .filter(|(_, r)| r.principal.as_ref() == Some(principal) && r.valid(now_ms))
+                .map(|(key, r)| {
+                    PrincipalSessionSummary::new(
+                        r.created_at_ms,
+                        r.auth_time_ms,
+                        r.last_active_at_ms,
+                        r.expires_at_ms,
+                        current == Some(*key),
+                    )
+                })
+                .collect())
+        })
     }
 }
 
@@ -276,7 +338,9 @@ impl RevocationStore for MemoryStore {
         &self,
         revocation: Recorded<SessionRevocation>,
     ) -> Result<(), StoreError> {
-        self.end_session(revocation, true, None)
+        self.guarded(Op::RevokeSessionWithNotice, || {
+            self.end_session(revocation, true, None)
+        })
     }
 
     async fn revoke_principal_with_notice(

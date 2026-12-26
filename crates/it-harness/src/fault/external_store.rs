@@ -7,7 +7,7 @@
 //!
 //! 保存先の実体は未決（ORST-2。組込み先の決定待ち）。ここでは仮に「ループバックの上流への経路の
 //! 遮断」とし、ディレクトリの権限を外す形（PoC-10）は入れない。
-//! TODO(TASK-716): Host の構築時に転送器の接続情報を渡す結線を置く。
+//! TODO(#7773): Host の構築時に転送器の接続情報を渡す結線を置く。
 //!
 //! 設計上の約束（2/8 と同じ）:
 //! - ループバックだけを相手にする。
@@ -114,7 +114,7 @@ impl ExternalStoreFaultProxy {
     }
 
     /// 上流の接続情報のポートを転送器のものに差し替えた複製。
-    /// TODO(TASK-716): Host の構築時にこの値を渡す結線を置く。
+    /// TODO(#7773): Host の構築時にこの値を渡す結線を置く。
     pub fn proxied_endpoint(&self) -> Option<DatabaseEndpoint> {
         self.inner.proxied_endpoint()
     }

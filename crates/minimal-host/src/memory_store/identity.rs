@@ -1,66 +1,155 @@
-//! 本人・資格情報・登録・連結・pairwise ID・招待の領域。中身があるのは登録状態の読み取りと招待の領域で、
-//! ほかの必須の操作は `Err(StoreError::Unknown)`。最初の passkey の許可の 3 操作は trait の既定の実装のまま。
+//! 本人・登録状態・連結・招待の領域。認証手段は `credential` が持つ。
+//! pairwise ID もここに置く（値と鍵の型を名指してよい `minimal-host` のファイルは、core の出口の走査でこれだけ）。
+//! 最初の passkey の許可の 3 操作は `grant` へ渡す。連結の解除は trait の既定の実装のまま（`Ok(Unsupported)`）。
+//!
+//! 連結は無効な本人を拒否する（`AUDB-74`・`IDLK-20`）。無効化する契約の操作は core に無いので、状態は試験の準備だけが入れる。
+//! 本人の行の有無は条件にしない（契約テストは行を置かない本人の連結を成功とする）。
+
+use std::collections::HashMap;
 
 use fandhe_auth_core::db_contract::{
-    ContactRegistration, CredentialEnrollment, CredentialId, CredentialName, CredentialStore,
-    EnrollmentStore, ExternalIdentityKey, ExternalIdentityLink, IdentityLinkOutcome,
-    IdentityLinkStore, InvitationRedemption, InvitationStore, NewCredential, ObtainedSid,
-    ObtainedSub, PairwiseIdStore, PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey,
-    PrincipalHandle, PrincipalId, PrincipalStore, Recorded, RegistrationAttempt,
-    RegistrationReplay, ReinvitationRedemption, RoleAssignment, StoreError, StoredCredential,
+    ChangeKind, ContactRegistration, CredentialEnrollment, EnrollmentStore, ExternalIdentityKey,
+    ExternalIdentityLink, FirstPasskeyGrantRedemption, IdentityLinkOutcome, IdentityLinkStore,
+    InvitationRedemption, InvitationStore, NewFirstPasskeyGrant, ObtainOutcome, ObtainedSid,
+    ObtainedSub, PairwiseIdStore, PairwiseSector, PairwiseSid, PairwiseSidKey, PairwiseSub,
+    PairwiseSubKey, PendingFirstPasskeyGrant, PrincipalId, PrincipalStore, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment,
+    SessionId, SidClientId, SidLineageKind, StoreError,
 };
 
-use super::MemoryStore;
+use super::credential::enrollment_of;
+use super::records::{ChangeEntry, Target, check_kinds};
+use super::{MemoryStore, State, fail_at, rejected};
 
-// TODO(#5201): 単純な登録・参照を入れる。
-// TODO(#5201): 外部の本人の連結・ロールと連絡先の登録（状態と記録の同じ単位）と、pairwise の `sub`・`sid` の
-// 確定（一度だけ）を入れる。担当の段は未定。
-// TODO(TASK-796): 最初の passkey の許可の 3 操作を入れる（連結・接続・本人の有効性の状態が要る）。
-impl PrincipalStore for MemoryStore {
-    async fn register_principal_contact(
-        &self,
-        _: Recorded<ContactRegistration>,
-    ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
-    }
+/// pairwise の `sub`・`sid` の行（`AUDB-72`）。更新・削除の操作は置かない。時刻は持たない。
+#[derive(Clone, Default)]
+pub(super) struct PairwiseRows {
+    /// 本人 × sector。
+    subs: HashMap<(PrincipalId, PairwiseSector), PairwiseSub>,
+    /// エージェントの系譜か × 系譜の ID × `client_id`。
+    sids: HashMap<(bool, Vec<u8>, SidClientId), PairwiseSid>,
+}
 
-    async fn assign_principal_role(&self, _: Recorded<RoleAssignment>) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+impl PairwiseRows {
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.subs.is_empty() && self.sids.is_empty()
     }
 }
 
-impl CredentialStore for MemoryStore {
-    async fn register_credential(&self, _: &NewCredential) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
-    }
+/// 連結の失敗の注入点（試験専用。仮称）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LinkInjection {
+    /// 連結の行を足した後。
+    AfterLink,
+    /// 記録を書いた後。
+    AfterRecord,
+    /// 確定の直前。
+    BeforeCommit,
+}
 
-    async fn list_credentials(&self, _: &PrincipalId) -> Result<Vec<StoredCredential>, StoreError> {
-        Err(StoreError::Unknown)
+pub(super) fn record_principal(
+    state: &mut State,
+    principal: &PrincipalId,
+    kinds: &[ChangeKind],
+    at_ms: i64,
+) {
+    for kind in kinds {
+        state.changes.push(ChangeEntry {
+            target: Target::Principal(principal.clone()),
+            kind: *kind,
+            at_ms,
+        });
     }
+}
 
-    async fn update_sign_count(
+impl MemoryStore {
+    /// 一意（鍵、本人と接続 ID の組）の確認・追加・記録を 1 回のロックで行う（`IDLK-2`・`IDLK-3`）。
+    pub(super) fn add_link(
         &self,
-        _: &PrincipalId,
-        _: &CredentialId,
-        _: u32,
+        link: Recorded<ExternalIdentityLink>,
+        stop: Option<LinkInjection>,
+    ) -> Result<IdentityLinkOutcome, StoreError> {
+        let (change, records) = link.into_parts();
+        let kinds = check_kinds(&records, &[ChangeKind::Link])?;
+        let (principal, key) = (change.principal(), change.key());
+        self.atomically(|s| {
+            // 本人の有効性は同じロックの中で見る。拒否の種類は `AlreadyLinked` に寄せる（`THRT-25`）。
+            if s.inactive_principals.contains(principal) {
+                return Err(rejected(Rejection::AlreadyLinked));
+            }
+            if let Some((_, owner)) = s.links.iter().find(|(k, _)| k == key) {
+                return if owner == principal {
+                    Ok(IdentityLinkOutcome::Unchanged)
+                } else {
+                    Err(rejected(Rejection::AlreadyLinked))
+                };
+            }
+            if s.links
+                .iter()
+                .any(|(k, p)| p == principal && k.connection_id() == key.connection_id())
+            {
+                return Err(rejected(Rejection::AlreadyLinked));
+            }
+            s.links.push((key.clone(), principal.clone()));
+            fail_at(stop, LinkInjection::AfterLink)?;
+            // 連結の入力は時刻を持たないので、記録の時刻は 0（`AUDB-16`。時計を読まない）。
+            record_principal(s, principal, &kinds, 0);
+            fail_at(stop, LinkInjection::AfterRecord)?;
+            fail_at(stop, LinkInjection::BeforeCommit)?;
+            Ok(IdentityLinkOutcome::Linked)
+        })
+    }
+}
+
+impl PrincipalStore for MemoryStore {
+    /// 本人が無ければ行を作らない。上書きせず、別の本人と同じ連絡先も拒否する（`AUDB-49`）。
+    async fn register_principal_contact(
+        &self,
+        registration: Recorded<ContactRegistration>,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        let (change, records) = registration.into_parts();
+        let kinds = check_kinds(&records, &[])?;
+        self.atomically(|s| {
+            let row = s
+                .principals
+                .get(change.principal())
+                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            if row.contact.is_some()
+                || s.principals
+                    .values()
+                    .any(|p| p.contact.as_ref() == Some(change.contact()))
+            {
+                return Err(rejected(Rejection::AlreadyRegistered));
+            }
+            let row = s
+                .principals
+                .get_mut(change.principal())
+                .ok_or(StoreError::Unknown)?;
+            row.contact = Some(change.contact().clone());
+            record_principal(s, change.principal(), &kinds, change.at_ms());
+            Ok(())
+        })
     }
 
-    async fn find_principal_by_handle(
+    async fn assign_principal_role(
         &self,
-        _: &PrincipalHandle,
-    ) -> Result<Option<PrincipalId>, StoreError> {
-        Err(StoreError::Unknown)
-    }
-
-    async fn rename_credential(
-        &self,
-        _: &PrincipalId,
-        _: &CredentialId,
-        _: &CredentialName,
+        assignment: Recorded<RoleAssignment>,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        let (change, records) = assignment.into_parts();
+        let kinds = check_kinds(&records, &[])?;
+        self.atomically(|s| {
+            let row = s
+                .principals
+                .get_mut(change.principal())
+                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            if row.role.is_some() {
+                return Err(rejected(Rejection::AlreadyRegistered));
+            }
+            row.role = Some(change.role());
+            record_principal(s, change.principal(), &kinds, change.at_ms());
+            Ok(())
+        })
     }
 }
 
@@ -69,64 +158,126 @@ impl EnrollmentStore for MemoryStore {
         &self,
         principal: &PrincipalId,
     ) -> Result<Option<CredentialEnrollment>, StoreError> {
-        Ok(self.lock()?.principals.get(principal).map(|p| p.enrollment))
+        Ok(enrollment_of(&*self.lock()?, principal))
+    }
+
+    async fn issue_first_passkey_grant(
+        &self,
+        grant: Recorded<NewFirstPasskeyGrant>,
+    ) -> Result<(), StoreError> {
+        self.issue_grant(grant, None)
+    }
+
+    async fn consume_first_passkey_grant(
+        &self,
+        redemption: Recorded<FirstPasskeyGrantRedemption>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.consume_grant(redemption, now_ms, None)
+    }
+
+    async fn find_pending_first_passkey_grant(
+        &self,
+        principal: &PrincipalId,
+        sid: &SessionId,
+        now_ms: i64,
+    ) -> Result<Option<PendingFirstPasskeyGrant>, StoreError> {
+        self.find_grant(principal, sid, now_ms)
     }
 }
 
+// TODO(#7904): 連結の解除を入れる。
 impl IdentityLinkStore for MemoryStore {
     async fn link_external_identity(
         &self,
-        _: Recorded<ExternalIdentityLink>,
+        link: Recorded<ExternalIdentityLink>,
     ) -> Result<IdentityLinkOutcome, StoreError> {
-        Err(StoreError::Unknown)
+        self.add_link(link, None)
     }
 
     async fn find_linked_principal(
         &self,
-        _: &ExternalIdentityKey,
+        key: &ExternalIdentityKey,
     ) -> Result<Option<PrincipalId>, StoreError> {
-        Err(StoreError::Unknown)
+        let state = self.lock()?;
+        let found = state.links.iter().find(|(k, _)| k == key);
+        Ok(found.map(|(_, p)| p.clone()))
     }
 
     async fn list_external_identities(
         &self,
-        _: &PrincipalId,
+        principal: &PrincipalId,
     ) -> Result<Vec<ExternalIdentityKey>, StoreError> {
-        Err(StoreError::Unknown)
+        let state = self.lock()?;
+        let own = state.links.iter().filter(|(_, p)| p == principal);
+        Ok(own.map(|(k, _)| k.clone()).collect())
     }
 }
 
 impl PairwiseIdStore for MemoryStore {
     async fn obtain_pairwise_sub(
         &self,
-        _: &PairwiseSubKey,
-        _: &PairwiseSub,
-        _: i64,
+        key: &PairwiseSubKey,
+        candidate: &PairwiseSub,
+        _at_ms: i64,
     ) -> Result<ObtainedSub, StoreError> {
-        Err(StoreError::Unknown)
+        let row = (key.principal().clone(), key.sector().clone());
+        self.atomically(|s| {
+            Ok(match s.pairwise.subs.get(&row) {
+                Some(kept) => ObtainedSub::new(kept.clone(), ObtainOutcome::AlreadyStored),
+                None => {
+                    s.pairwise.subs.insert(row, candidate.clone());
+                    ObtainedSub::new(candidate.clone(), ObtainOutcome::Inserted)
+                }
+            })
+        })
     }
 
     async fn find_pairwise_sub(
         &self,
-        _: &PairwiseSubKey,
+        key: &PairwiseSubKey,
     ) -> Result<Option<PairwiseSub>, StoreError> {
-        Err(StoreError::Unknown)
+        let row = (key.principal().clone(), key.sector().clone());
+        Ok(self.lock()?.pairwise.subs.get(&row).cloned())
     }
 
     async fn obtain_pairwise_sid(
         &self,
-        _: &PairwiseSidKey,
-        _: &PairwiseSid,
-        _: i64,
+        key: &PairwiseSidKey,
+        candidate: &PairwiseSid,
+        _at_ms: i64,
     ) -> Result<ObtainedSid, StoreError> {
-        Err(StoreError::Unknown)
+        // 知らない系譜の区分は、別の区分と混ぜずに失敗にする。
+        let agent = match key.lineage().kind() {
+            SidLineageKind::Session => false,
+            SidLineageKind::AgentRegistration => true,
+            _ => return Err(StoreError::Unknown),
+        };
+        let lineage = key.lineage().as_bytes().to_vec();
+        let row = (agent, lineage, key.client().clone());
+        self.atomically(|s| {
+            Ok(match s.pairwise.sids.get(&row) {
+                Some(kept) => ObtainedSid::new(kept.clone(), ObtainOutcome::AlreadyStored),
+                None => {
+                    s.pairwise.sids.insert(row, candidate.clone());
+                    ObtainedSid::new(candidate.clone(), ObtainOutcome::Inserted)
+                }
+            })
+        })
     }
 
     async fn find_pairwise_sid(
         &self,
-        _: &PairwiseSidKey,
+        key: &PairwiseSidKey,
     ) -> Result<Option<PairwiseSid>, StoreError> {
-        Err(StoreError::Unknown)
+        let agent = match key.lineage().kind() {
+            SidLineageKind::Session => false,
+            SidLineageKind::AgentRegistration => true,
+            _ => return Err(StoreError::Unknown),
+        };
+        let lineage = key.lineage().as_bytes().to_vec();
+        let row = (agent, lineage, key.client().clone());
+        Ok(self.lock()?.pairwise.sids.get(&row).cloned())
     }
 }
 

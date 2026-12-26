@@ -2,7 +2,11 @@
 
 #![allow(dead_code)] // 統合試験ごとに使う補助が違う。
 
+#[cfg(unix)]
+pub mod backup_values;
 pub mod deadlock_absorb;
+pub mod dump_lines;
+pub mod idle;
 pub mod issuance_double;
 #[cfg(unix)]
 pub mod issuance_resend_run;
@@ -11,15 +15,20 @@ pub mod issuance_same_tx;
 pub mod issuance_stop;
 #[cfg(unix)]
 pub mod issuance_stop_run;
+pub mod ops_registry;
+#[cfg(unix)]
+pub mod ops_run;
 #[cfg(unix)]
 pub mod outbox_proc;
 pub mod pairwise_mutant;
 pub mod refresh;
 pub mod serializable;
+pub mod statement_log;
 pub mod storage_dump;
 pub mod storage_dump_recovery;
 pub mod storage_dump_session;
 pub mod transfer_source;
+pub mod two_instances;
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
