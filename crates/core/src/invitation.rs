@@ -98,6 +98,7 @@ mod binding;
     )
 )]
 mod finish;
+pub(crate) use finish::{RegistrationResponseRejection, RegistrationVerifyPort};
 
 use core::fmt;
 
@@ -399,7 +400,7 @@ impl fmt::Debug for InviteLookupFailed {
 /// 値のハッシュ化は実装側が `find` の中で行う（`DPOL-47`・`SECR-34`）。該当なしは `Ok(InviteRecord::NotFound)` で返し、
 /// `Err` は照会の失敗だけに使う。招待の状態で `Err` と `Ok` を使い分けると列挙の差になる（`THRT-25`）。
 // TODO(TASK-584): 契約 trait の置き場と同期／非同期（DPOL-38・TASK-4）を決め直す。
-// TODO(TASK-584): 公開するときに、2 段（`check_invite_value` と `decide_invite_start`）を 1 つの関数にまとめる。
+// TODO(TASK-815): 照会を公開するときに、2 段（`check_invite_value` と `decide_invite_start`）を 1 つの関数にまとめる（#7982・TASK-584）。
 #[cfg_attr(
     not(test),
     expect(

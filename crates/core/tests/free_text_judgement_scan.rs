@@ -1014,7 +1014,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 52] = [
+const EXTERNAL: [(&str, bool, &str); 54] = [
     (
         "AdminOperationEffect",
         false,
@@ -1032,6 +1032,16 @@ const EXTERNAL: [(&str, bool, &str); 52] = [
     ),
     (
         "AuthEventSink",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "CredentialStore",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "RecoveryCodeStore",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -1793,7 +1803,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 67] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 73] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1958,6 +1968,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 67] = [
     ("ProofRequest", "STRUCT", "1 つの要求の文脈"),
     ("ProofSite", "STRUCT", "proof が提示された場所"),
     (
+        "RecoveryCodeId",
+        "ID",
+        "復旧コードの識別部の不透明なバイト列",
+    ),
+    (
         "RedirectUri",
         "PUBLIC",
         "登録された redirect URI。完全一致で比べる",
@@ -2036,6 +2051,31 @@ const CARRIER_CLASSES: [(&str, &str, &str); 67] = [
         "WebauthnStateId",
         "ID",
         "WebAuthn の state の不透明な識別子。空だけを拒み、字種・長さは検査しない",
+    ),
+    (
+        "MappedStrength",
+        "PUBLIC",
+        "接続の設定が持つ自社の認証強度の値。空だけを拒む不透明な値で、`Debug` は値を出さない",
+    ),
+    (
+        "OidcStrengthTable",
+        "PUBLIC",
+        "接続の設定の対応表。外部の値は完全一致の照合だけに使い、`Debug` は値を出さない",
+    ),
+    (
+        "SignedOidcClaims",
+        "PUBLIC",
+        "署名を検証した `amr`・`acr` の値。表との完全一致の照合だけに使い、`Debug` は値を出さない",
+    ),
+    (
+        "SamlStrengthTable",
+        "PUBLIC",
+        "接続の設定の対応表。外部の値は完全一致の照合だけに使い、`Debug` は値を出さない",
+    ),
+    (
+        "SamlAuthnContext",
+        "PUBLIC",
+        "署名の内の認証コンテキストの値。表との完全一致の照合だけに使い、`Debug` は値を出さない",
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。

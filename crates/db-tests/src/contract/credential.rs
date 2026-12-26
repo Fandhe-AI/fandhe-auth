@@ -4,6 +4,7 @@
 //! 実際の複数接続の並行は実装側（接続プール）が担い、ここは future を同時に poll して出す。
 
 pub mod counter_race;
+pub mod deleted_login;
 pub mod lifecycle;
 
 use super::{StoreFuture, join_all};

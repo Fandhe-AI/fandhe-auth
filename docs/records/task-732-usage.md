@@ -76,6 +76,7 @@
   `external_login/reauth_check.rs` の `check_step_up_result` の `match` でも、新しい種別の扱いを選ぶ
 - `crates/trial-deps/fuzz/fuzz_targets/external_assertion_inputs.rs` の `INPUT_KINDS`・`EVIDENCE_KINDS`
 - `Debug` の伏せ字
+- `external_login/oidc_strength.rs`・`external_login/saml_strength.rs` の `match`（根拠の種別を足すとき）と、それぞれの試験の種別の一覧
 
 手書きの一覧は、列挙子の追加を型で検知できないものがある。
 

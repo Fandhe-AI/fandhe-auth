@@ -5,7 +5,7 @@
 //! 同じ refresh の同時の提示の枠は [`concurrent`]（AUDB-19。TASK-595 1/8）。
 //! 失効・期限切れのセッションが持ち主の系列の回転の拒否は [`session_validity`]（AUDB-48。TASK-609 7/8）。
 //! 引き継ぐ再認証の値の入れ替えの後の refresh と発行済みトークンの表は [`session_renewal`]（SESS-12。TASK-219 3/8）。
-//! セッションの失効の前後で発行物を比べる表は [`session_revoked_tokens`]（SESS-30。TASK-232 1/4）。
+//! セッションの失効の前後で発行物を比べる表は [`session_revoked_tokens`]（SESS-30。TASK-232 1/4・2/4・3/4）。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{

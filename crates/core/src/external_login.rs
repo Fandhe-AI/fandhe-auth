@@ -40,6 +40,7 @@
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
+//! 外部ログインの結果の型（仮称 `AcceptedLogin`。`PLG-18`）は `accepted_login` module に置く（TASK-735 2/6）。
 //!
 //! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
 //! 名指しする合格の例を先に置く。stable の rustdoc は誤りコードを照合しない）。
@@ -795,14 +796,19 @@ use pkce::{CodeChallenge, CodeVerifierCipherPort, SealedCodeVerifier};
 mod memory_flow_store;
 use binding::{BindingDigest, BrowserBindingPort};
 use nonce::{IssuedNonce, NonceDigest, NonceDigestPort};
+mod accepted_login;
 mod complete_error;
 pub use complete_error::CompleteError;
 mod completion_target;
 mod connection_status;
 mod plugin_error;
 pub use plugin_error::PluginError;
+mod oidc_strength;
 mod reauth;
 mod reauth_check;
+mod saml_strength;
+mod session_acr;
+mod session_amr;
 mod start;
 pub use reauth::ReauthRequirement;
 mod registration;
@@ -840,6 +846,8 @@ mod flow_ttl_tests;
 #[cfg(test)]
 mod nonce_tests;
 #[cfg(test)]
+mod oidc_strength_tests;
+#[cfg(test)]
 mod output_secrecy_tests;
 #[cfg(test)]
 mod pkce_exchange_tests;
@@ -856,9 +864,15 @@ mod reauth_check_tests;
 #[cfg(test)]
 mod reauth_tests;
 #[cfg(test)]
+mod saml_strength_tests;
+#[cfg(test)]
 mod secrecy_mutation_tests;
 #[cfg(test)]
 pub(crate) mod secrecy_scan;
+#[cfg(test)]
+mod session_acr_tests;
+#[cfg(test)]
+mod session_amr_tests;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]

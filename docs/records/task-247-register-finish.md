@@ -152,3 +152,44 @@
 - 1 プロセス内のスレッドの競合で、同時の消費を 1 件に絞るのは store の実装の義務である。DB での同時消費は契約テスト（`ADB-6/concurrent`・`AUDB-53/concurrent`）が持つが、core の完了の経路と DB をつないだ並列は流していない。
 - HTTP・ブラウザ・実物の authenticator・WebAuthn の検証は流していない。
 - 残り: 再送 3 回の件数（#1625）、ブラウザ（#1626）、外部通知の経路（#1627）。
+
+## 6/8（#1625）再送 3 回の件数（`LIFE-11`・`LIFE-10`・`AUDB-6`）
+
+本番のコード・契約の trait は変えていない。試験 `crates/core/src/invitation/tests/finish_count_tests.rs` に足した。
+100 件の招待の完了を 1 つの模擬の store に確定させた後、同じ要求を招待ごとに 3 回ずつ送り直す（再送は計 300 件で、初回は 3 回に含めない）。
+全招待を一巡してから次の回へ進む。確定の後の照会は state を使用済みと返す。
+
+### 確かめたこと（〔モック〕の単体試験。`LIFE-11` を満たしたとは読まない）
+
+- 300 件とも成功し、同じ招待の最初の本人と一致する（不一致 0）。
+- 本人・異なる本人の ID・credential・`PrincipalCreation` の記録・使用済みの招待は各 100 のまま。冪等の記録と記録全体も 100 件のままで、照会は増えない。
+- 陰性対照（`AUDB-6`）: 鍵を照らさず最初の記録の本人を返す store では、300 件とも成功するが、一致は 3 件だけになる。
+- 手の変異（戻し済み）: 照合の一致で返さない・上の試験の store を陰性対照の壊し方にする。2 つとも試験が落ちた。
+- 2026-12-25: 件数の試験 `finish_count_tests`（lib の招待）は 20 回繰り返して 20 回とも通った。`make lint`・`make build`・`make test`・`make check`・`make secret-expose`・`make secret-scan` は終了コード 0。`make test` は成功 6351・失敗 0・無視 298。
+
+### 限界と残り
+
+- セッションの発行 0 は数えていない。言えるのは、完了の経路がセッションの口を受け取らず、戻り値が本人の ID だけであることまで。
+- 成功の応答で結び付けの Cookie が消えた後の HTTP の経路の再送は試していない。
+- 実 DB・HTTP・ブラウザ・実物の WebAuthn の検証は流していない。同じ要求の並列の再送は見ていない。
+- 残り: ブラウザ（#1626）、外部通知の経路（#1627）。
+
+## 7/8（#1626）ブラウザの仮想 authenticator での試験（`LIFE-10`・`LIFE-11`・`AUDB-6`）
+
+本番の crate は変えていない。`crates/e2e-harness` に手順・模擬の受付・試験を足した（構成は `docs/harness/e2e-invite-register.md`）。
+ブラウザ・仮想 authenticator・loopback の HTTP は実物（〔仮想〕）、完了の受付と保存は模擬で、WebAuthn の検証と core の完了の経路は通らない。
+
+### 確かめたこと（2026-12-25。`LIFE-10`・`LIFE-11`・`PKEY-13` を満たしたとは読まない）
+
+- Chrome 159: `make e2e-chrome` は終了コード 0。招待からの登録は 3 回中 3 回成立した（`runs: 3`・`established: 3`・`completed: true`）。
+- 陰性対照: 別の challenge を期待する受付では、ブラウザの登録は成功し、完了は `RegisterFailed`、成立は 0/1。
+- 上の実行は、作業環境が設定していた `CARGO_PROFILE_DEV_DEBUG`・`CARGO_PROFILE_TEST_DEBUG`・`CARGO_INCREMENTAL` を外して流した。
+- 手の変異（戻し済み）: 台帳の challenge の照合を外すと陰性対照が落ちた。完了の送信を止めると 2 件とも落ちた。
+- `make lint`・`make build`・`make test`・`make check`・`make secret-expose`・`make secret-scan` は終了コード 0。`make test` は成功 6403・失敗 0・無視 305。
+
+### 限界と残り
+
+- Firefox は未検証。作業環境に geckodriver・Firefox が無く、試験は書いたが流していない。「各ブラウザで 3 回とも成立」は残っている。
+- 実物の完了の経路とブラウザをつなぐには、core の入口の公開（`TASK-584`）と応答の検証（`TASK-191`）が要る。
+- 成功の応答の後の再送（`LIFE-11`）と結び付けの Cookie は扱っていない。
+- 残り: 外部通知の経路（#1627）。

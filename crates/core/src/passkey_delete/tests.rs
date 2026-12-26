@@ -1,0 +1,529 @@
+//! passkey の削除の入口の試験（`SESS-38`・`SESS-45`・`PKEY-26`）。本番の入口だけを通す。
+//! 保存先は〔モック〕で、合格を充足や確定の根拠にしない（`ACPT-7`）。時刻と窓は試験の値で、要件の値ではない。
+//! 値は実行時に作り、失敗の表示には分類名と件数だけを出す（`SECR-23`）。
+
+use std::future::{Future, ready};
+use std::num::NonZeroU32;
+use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use fandhe_auth_secret::SecretString;
+
+use super::{PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_session};
+use crate::db_contract::{
+    AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialRevocation,
+    LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionRevocation,
+    SessionScope, StoreError,
+};
+use crate::reauth_gate::ReauthGateRefusal;
+use crate::reauth_gate::fake_tests::{FakeSessions, presented as fake_presented};
+use crate::session_value::completion_tests::{
+    EXPIRY, Model, attempt_reauthentication, authenticated_at, begin_recovery, block_on,
+    foreign_value, grant_standard, person, presented,
+};
+use crate::session_value::rejection_tests::finish;
+
+#[cfg(test)]
+mod atomicity_tests;
+
+/// ログインの完了の時刻（`finish` が使う時刻と同じで、鮮度の起点）。
+const AUTH_AT: i64 = 100;
+const WINDOW_MS: i64 = 1_000;
+const WINDOW: Option<Duration> = Some(Duration::from_millis(1_000));
+/// 窓の内の最後の時刻。
+const FRESH: i64 = AUTH_AT + WINDOW_MS - 1;
+
+/// 対象・同じ本人のもう 1 本・他の本人の 1 本。
+const TARGET: (u8, u8) = (1, 1);
+const SPARE: (u8, u8) = (1, 2);
+const STRANGER: (u8, u8) = (2, 3);
+const UNKNOWN_ID: u8 = 9;
+
+fn credential_id(n: u8) -> CredentialId {
+    CredentialId::new(vec![n; 8]).expect("credential id")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Credential {
+    principal: u8,
+    id: u8,
+    revoked: bool,
+}
+
+/// 模擬が受けた呼び出しの分類。識別子そのものは出さない。
+struct Call {
+    principal: Option<u8>,
+    id: Option<u8>,
+    keeps_session: bool,
+    at_ms: i64,
+    kinds: Vec<ChangeKind>,
+}
+
+/// 1 操作の契約を守らない形。`LostReply` は両方を反映して応答だけを失う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Split {
+    CredentialFirst,
+    SessionsFirst,
+    LostReply,
+}
+
+/// credential の行と呼び出しを持つ失効の側の模擬。
+struct Credentials<'a> {
+    model: &'a Model,
+    rows: Mutex<Vec<Credential>>,
+    calls: Mutex<Vec<Call>>,
+    other_operations: Mutex<usize>,
+    fails_with: Option<StoreError>,
+    split: Option<Split>,
+}
+
+impl<'a> Credentials<'a> {
+    fn new(model: &'a Model) -> Self {
+        let rows = [TARGET, SPARE, STRANGER].map(|(principal, id)| Credential {
+            principal,
+            id,
+            revoked: false,
+        });
+        Self {
+            model,
+            rows: Mutex::new(rows.to_vec()),
+            calls: Mutex::default(),
+            other_operations: Mutex::default(),
+            fails_with: None,
+            split: None,
+        }
+    }
+
+    fn rows(&self) -> Vec<Credential> {
+        self.rows.lock().unwrap().clone()
+    }
+
+    fn active_ids(&self) -> Vec<u8> {
+        let rows = self.rows();
+        rows.iter().filter(|c| !c.revoked).map(|c| c.id).collect()
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+
+    fn other_count(&self) -> usize {
+        *self.other_operations.lock().unwrap()
+    }
+
+    fn apply(&self, r: &CredentialRevocation) -> Result<(), StoreError> {
+        if let Some(e) = self.fails_with {
+            return Err(e);
+        }
+        let mut rows = self.rows.lock().unwrap();
+        let row = rows
+            .iter_mut()
+            .find(|c| {
+                !c.revoked
+                    && credential_id(c.id).as_bytes() == r.credential_id().as_bytes()
+                    && person(c.principal).as_bytes() == r.principal().as_bytes()
+            })
+            .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+        if self.split == Some(Split::CredentialFirst) {
+            row.revoked = true;
+        }
+        self.model
+            .end_other_sessions(r.principal(), r.keep_session(), r.at_ms())?;
+        if self.split == Some(Split::SessionsFirst) {
+            return Err(StoreError::Unknown);
+        }
+        row.revoked = true;
+        match self.split {
+            Some(Split::LostReply) => Err(StoreError::Unknown),
+            _ => Ok(()),
+        }
+    }
+
+    fn other<T>(&self) -> impl Future<Output = Result<T, StoreError>> + Send + use<T>
+    where
+        T: Send,
+    {
+        *self.other_operations.lock().unwrap() += 1;
+        ready(Err(StoreError::Unknown))
+    }
+}
+
+#[cfg(test)]
+impl RevocationStore for Credentials<'_> {
+    fn revoke_credential_with_notice(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (r, records) = revocation.into_parts();
+        self.calls.lock().unwrap().push(Call {
+            principal: [1, 2]
+                .into_iter()
+                .find(|n| person(*n).as_bytes() == r.principal().as_bytes()),
+            id: [TARGET.1, SPARE.1, STRANGER.1, UNKNOWN_ID]
+                .into_iter()
+                .find(|n| credential_id(*n).as_bytes() == r.credential_id().as_bytes()),
+            keeps_session: r.keep_session().is_some(),
+            at_ms: r.at_ms(),
+            kinds: records.iter().map(|r| r.kind()).collect(),
+        });
+        ready(self.apply(&r))
+    }
+
+    fn lease_outbox_notice(
+        &self,
+        _: &OutboxSenderId,
+        _: i64,
+        _: NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        self.other()
+    }
+
+    fn complete_outbox_notice(
+        &self,
+        _: &OutboxEntryId,
+        _: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        self.other()
+    }
+
+    fn revoke_session_with_notice(
+        &self,
+        _: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.other()
+    }
+
+    fn revoke_principal_with_notice(
+        &self,
+        _: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.other()
+    }
+
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        _: Recorded<PrincipalSessionsRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.other()
+    }
+
+    fn revoke_agent_registration_with_notice(
+        &self,
+        _: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.other()
+    }
+}
+
+/// 本人 1 の通常のセッションを 1 件作る。
+fn logged_in(model: &Model) -> SecretString {
+    let value = finish(model, None, 1, 1, TARGET.0);
+    grant_standard(model, &value, AUTH_AT);
+    value
+}
+
+fn delete(
+    model: &Model,
+    store: &Credentials<'_>,
+    value: &SecretString,
+    id: u8,
+    now_ms: i64,
+    window: Option<Duration>,
+) -> Result<(), PasskeyDeleteError> {
+    let value = presented(value);
+    let request = PasskeyDeleteRequest {
+        presented: &value,
+        credential_id: credential_id(id),
+        now_ms,
+        window,
+    };
+    block_on(delete_passkey_with_session(model, store, request))
+}
+
+/// 拒否の前後で比べる状態。
+#[derive(Debug, PartialEq, Eq)]
+struct State {
+    calls: usize,
+    other_operations: usize,
+    rows: Vec<Credential>,
+    session_alive: bool,
+}
+
+fn state(model: &Model, store: &Credentials<'_>, value: &SecretString, at_ms: i64) -> State {
+    State {
+        calls: store.call_count(),
+        other_operations: store.other_count(),
+        rows: store.rows(),
+        session_alive: authenticated_at(model, value, at_ms).is_ok(),
+    }
+}
+
+/// 拒否が期待の分類で、保存先とセッションが不変であることを確かめる。
+fn assert_untouched(
+    model: &Model,
+    value: &SecretString,
+    now_ms: i64,
+    window: Option<Duration>,
+    want: PasskeyDeleteError,
+    label: &str,
+) {
+    let store = Credentials::new(model);
+    let before = state(model, &store, value, now_ms);
+    let got = delete(model, &store, value, TARGET.1, now_ms, window);
+    assert!(got == Err(want), "{label}: {got:?}");
+    assert!(before.calls == 0, "{label}: no call before");
+    assert!(
+        state(model, &store, value, now_ms) == before,
+        "{label}: unchanged"
+    );
+}
+
+// SESS-38・PKEY-26・SESS-34（検討中）: 窓の内（端の 1 ms 前）は成功し、対象だけが有効から外れ、操作中は残る。
+// SESS-40（検討中）: ログインだけのセッション（再認証なし）でも、窓の内なら通る。
+#[test]
+fn a_recent_authentication_deletes_the_target_only() {
+    let model = Model::default();
+    let value = logged_in(&model);
+    let store = Credentials::new(&model);
+    let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+    assert!(got == Ok(()), "{got:?}");
+    assert!(store.active_ids() == [SPARE.1, STRANGER.1], "target only");
+    assert!(store.other_count() == 0, "no other operation");
+    assert!(
+        authenticated_at(&model, &value, FRESH).is_ok(),
+        "current session stays"
+    );
+    let calls = store.calls.lock().unwrap();
+    assert!(calls.len() == 1, "exactly once");
+    let call = &calls[0];
+    assert!(call.principal == Some(TARGET.0), "principal of the session");
+    assert!(call.id == Some(TARGET.1), "requested credential");
+    assert!(call.keeps_session, "keeps the current session");
+    assert!(call.at_ms == FRESH, "time as given");
+    assert!(call.kinds == [ChangeKind::Revocation], "revocation record");
+}
+
+// SESS-38・SESS-45: 経過が窓以上、または起点が未来なら、保存先に触れず、セッションも残す。
+#[test]
+fn a_stale_authentication_is_refused() {
+    let edge = AUTH_AT + WINDOW_MS;
+    for (now_ms, label) in [
+        (edge, "elapsed equals the window"),
+        (edge + 1, "elapsed exceeds the window"),
+        (AUTH_AT - 1, "origin in the future"),
+    ] {
+        let model = Model::default();
+        let value = logged_in(&model);
+        assert_untouched(
+            &model,
+            &value,
+            now_ms,
+            WINDOW,
+            PasskeyDeleteError::Gate(ReauthGateRefusal::ReauthRequired),
+            label,
+        );
+    }
+}
+
+// SESS-38・IDLK-24: 能動的な認証が無い（`auth_time` が無い）通常のセッションは拒否する。
+#[test]
+fn a_session_without_an_active_authentication_is_refused() {
+    let model = Model::default();
+    let store = Credentials::new(&model);
+    let before = store.rows();
+    let sessions = FakeSessions {
+        info: Ok(Some((None, Some(SessionScope::Standard)))),
+        ..FakeSessions::ok(TARGET.0, AUTH_AT)
+    };
+    let value = fake_presented();
+    let request = PasskeyDeleteRequest {
+        presented: &value,
+        credential_id: credential_id(TARGET.1),
+        now_ms: FRESH,
+        window: WINDOW,
+    };
+    let got = block_on(delete_passkey_with_session(&sessions, &store, request));
+    assert!(
+        got == Err(PasskeyDeleteError::Gate(ReauthGateRefusal::ReauthRequired)),
+        "{got:?}"
+    );
+    assert!(
+        store.call_count() == 0 && store.other_count() == 0,
+        "no call"
+    );
+    assert!(store.rows() == before, "rows unchanged");
+    let writes = sessions.unused.load(Ordering::SeqCst);
+    assert!(writes == 0, "no other session operation");
+}
+
+// SESS-38: 再認証を記録して呼び直すと通る。
+#[test]
+fn a_reauthentication_opens_the_window_again() {
+    let model = Model::default();
+    let value = logged_in(&model);
+    let now_ms = AUTH_AT + WINDOW_MS;
+    assert_untouched(
+        &model,
+        &value,
+        now_ms,
+        WINDOW,
+        PasskeyDeleteError::Gate(ReauthGateRefusal::ReauthRequired),
+        "before",
+    );
+    assert!(
+        attempt_reauthentication(&model, &value, now_ms).is_ok(),
+        "recorded"
+    );
+    let store = Credentials::new(&model);
+    let got = delete(&model, &store, &value, TARGET.1, now_ms, WINDOW);
+    assert!(got == Ok(()) && store.call_count() == 1, "{got:?}");
+}
+
+// SESS-38: 窓が未設定・0・1 ms 未満・表せない長さなら拒否する。
+#[test]
+fn an_unusable_window_is_refused() {
+    for (window, label) in [
+        (None, "unset"),
+        (Some(Duration::ZERO), "zero"),
+        (Some(Duration::from_nanos(999_999)), "below 1 ms"),
+        (Some(Duration::MAX), "not representable"),
+    ] {
+        let model = Model::default();
+        let value = logged_in(&model);
+        assert_untouched(
+            &model,
+            &value,
+            FRESH,
+            window,
+            PasskeyDeleteError::Gate(ReauthGateRefusal::WindowInvalid),
+            label,
+        );
+    }
+}
+
+/// 使えないセッションの分類。
+#[derive(Debug, Clone, Copy)]
+enum Unusable {
+    Unknown,
+    Revoked,
+    Expired,
+    Recovery,
+    Unassigned,
+}
+
+// LIFE-29・AUDB-49: 通常のスコープの有効なセッションでなければ拒否し、互いに区別しない。
+#[test]
+fn an_unusable_session_is_refused() {
+    for kind in [
+        Unusable::Unknown,
+        Unusable::Revoked,
+        Unusable::Expired,
+        Unusable::Recovery,
+        Unusable::Unassigned,
+    ] {
+        let model = Model::default();
+        let value = match kind {
+            Unusable::Unknown => foreign_value(70_000),
+            Unusable::Recovery => {
+                let value = foreign_value(70_001);
+                begin_recovery(&model, &value, TARGET.0, AUTH_AT);
+                value
+            }
+            Unusable::Unassigned => finish(&model, None, 1, 1, TARGET.0),
+            Unusable::Revoked => {
+                let value = logged_in(&model);
+                let owner = person(TARGET.0);
+                model
+                    .end_other_sessions(&owner, None, AUTH_AT)
+                    .expect("revoked first");
+                value
+            }
+            Unusable::Expired => logged_in(&model),
+        };
+        let now_ms = match kind {
+            Unusable::Expired => EXPIRY,
+            _ => FRESH,
+        };
+        assert_untouched(
+            &model,
+            &value,
+            now_ms,
+            WINDOW,
+            PasskeyDeleteError::Gate(ReauthGateRefusal::SessionInvalid),
+            &format!("{kind:?}"),
+        );
+    }
+}
+
+// AUDB-28: セッションの照会の失敗は通さない。
+#[test]
+fn a_failed_session_lookup_is_refused() {
+    for error in [StoreError::Retryable, StoreError::Unknown] {
+        let model = Model::failing_authentication(error);
+        let value = logged_in(&model);
+        assert_untouched(
+            &model,
+            &value,
+            FRESH,
+            WINDOW,
+            PasskeyDeleteError::Gate(ReauthGateRefusal::SessionStore(error)),
+            "lookup",
+        );
+    }
+}
+
+// THRT-25: 他の本人の credential と未知の credential は同じ拒否で、どの行も変わらない。
+#[test]
+fn another_principals_credential_looks_unknown() {
+    let got = [STRANGER.1, UNKNOWN_ID].map(|id| {
+        let model = Model::default();
+        let value = logged_in(&model);
+        let store = Credentials::new(&model);
+        let before = store.rows();
+        let got = delete(&model, &store, &value, id, FRESH, WINDOW);
+        assert!(store.rows() == before, "rows unchanged");
+        assert!(authenticated_at(&model, &value, FRESH).is_ok(), "session");
+        got
+    });
+    let want = Err(PasskeyDeleteError::Delete(StoreError::Rejected(
+        Rejection::AlreadyConsumed,
+    )));
+    assert!(got == [want, want], "{got:?}");
+}
+
+// AUDB-28・AUDB-30: 契約の操作の失敗は成功にせず、再試行しない。
+#[test]
+fn a_failed_deletion_stays_a_failure_without_retry() {
+    for error in [StoreError::Retryable, StoreError::Unknown] {
+        let model = Model::default();
+        let value = logged_in(&model);
+        let store = Credentials {
+            fails_with: Some(error),
+            ..Credentials::new(&model)
+        };
+        let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+        assert!(got == Err(PasskeyDeleteError::Delete(error)), "{got:?}");
+        assert!(store.call_count() == 1, "no retry");
+        assert!(store.other_count() == 0, "no other operation");
+    }
+}
+
+// 陰性対照: 確認を通さず契約の操作を呼ぶ写しは、同じ状態の比較で検出される。
+#[test]
+fn skipping_the_check_is_detected() {
+    let model = Model::default();
+    let value = logged_in(&model);
+    let store = Credentials::new(&model);
+    let stale = AUTH_AT + WINDOW_MS;
+    let before = state(&model, &store, &value, stale);
+    let target = CredentialRevocation::new(person(TARGET.0), credential_id(TARGET.1), None, stale);
+    let got = block_on(
+        store.revoke_credential_with_notice(Recorded::new(target, ChangeKind::Revocation)),
+    );
+    assert!(got == Ok(()), "{got:?}");
+    let after = state(&model, &store, &value, stale);
+    assert!(after.calls == 1 && after.rows != before.rows);
+    assert!(before.session_alive && !after.session_alive);
+}

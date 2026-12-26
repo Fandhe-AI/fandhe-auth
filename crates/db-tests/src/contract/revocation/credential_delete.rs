@@ -1,7 +1,7 @@
 //! passkey の削除（認証手段の失効）が全セッション・系列の失効と 1 回の呼び出しでそろうことの契約テスト（TASK-608 5/8。AUDB-47・SESS-33）。
 //!
-//! 対象は `keep_session = None`（操作中のセッションも含めて全て失効させる形。`SESS-33` の確定の範囲の形）だけ。
-//! `keep_session` を残す形は `SESS-34`・`TASK-234` が決め、ここでは見ない（既存の `AUDB-47/credential-lineages`）。
+//! `keep_session = None`（全て失効させる形。`SESS-33` の確定の範囲の形）に加え、操作中のセッションを残す形（`SESS-34`・検討中）の
+//! 失効の印・通知の件数・残したセッションの作成時刻と絶対期限、失効済みの `keep_session` を残さないことを見る。
 //! 同じトランザクションであることの契約上の証拠は、注入（`notice.rs`・6/8）と変異 M13-1 が持つ。この束は、1 回の呼び出しの結果がそろうことと、
 //! 拒否のとき何も変わらないことだけを見る。ケースの id・型の名前はすべて仮称で人の確認待ち。試験の回数は要件の値ではない（AUDB-23）。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-47`・`SESS-33` の確定にも数えない（ACPT-7）。
@@ -17,7 +17,8 @@ use super::principal_scope::{
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialRevocation, Recorded, RevocationStore, StoreError,
+    ChangeKind, CredentialId, CredentialRevocation, Recorded, RevocationStore, SessionId,
+    StoreError,
 };
 use std::future::Future;
 
@@ -33,6 +34,24 @@ pub trait CredentialDeleteReadBack: Send + Sync {
     ) -> impl Future<Output = Result<[bool; 2], StoreError>> + Send;
 }
 
+/// セッション 1 件の作成時刻と絶対期限（UTC ミリ秒。仮称・観測専用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CredentialDeleteSessionTimes {
+    /// 作成時刻。
+    pub created_at_ms: i64,
+    /// 絶対期限。
+    pub expires_at_ms: i64,
+}
+
+/// 試験専用の時刻の読み返し（仮称・観測専用）。既定の実装は置かない（HOST-23）。
+pub trait CredentialDeleteSessionTimesReadBack: Send + Sync {
+    /// 保存した行の値を返す。行が無ければ `Err`（失効の有無は問わない）。
+    fn read_session_times(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<CredentialDeleteSessionTimes, StoreError>> + Send;
+}
+
 trait Stores:
     RevocationStore
     + PrincipalScopeSeed
@@ -40,6 +59,7 @@ trait Stores:
     + PrincipalNoticeSeed
     + PrincipalNoticeReadBack
     + CredentialDeleteReadBack
+    + CredentialDeleteSessionTimesReadBack
 {
 }
 impl<T> Stores for T where
@@ -49,17 +69,19 @@ impl<T> Stores for T where
         + PrincipalNoticeSeed
         + PrincipalNoticeReadBack
         + CredentialDeleteReadBack
+        + CredentialDeleteSessionTimesReadBack
 {
 }
 
-/// 認証手段の失効と全セッション失効の 1 操作のケース表（`AUDB-47`・`SESS-33`）。
+/// 認証手段の失効とセッション失効の 1 操作のケース表（`AUDB-47`・`SESS-33`・`SESS-34`）。
 pub fn credential_delete_cases<
     S: RevocationStore
         + PrincipalScopeSeed
         + PrincipalScopeReadBack
         + PrincipalNoticeSeed
         + PrincipalNoticeReadBack
-        + CredentialDeleteReadBack,
+        + CredentialDeleteReadBack
+        + CredentialDeleteSessionTimesReadBack,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -73,6 +95,14 @@ pub fn credential_delete_cases<
         Case {
             id: "AUDB-47/credential-delete-rejected",
             run: rejected::<S>,
+        },
+        Case {
+            id: "AUDB-47/credential-delete-keep-session",
+            run: keep_session::<S>,
+        },
+        Case {
+            id: "AUDB-47/credential-delete-revoked-keep",
+            run: revoked_keep::<S>,
         },
     ]
 }
@@ -121,6 +151,18 @@ fn want_deleted() -> Want {
             records: 1,
         },
     }
+}
+
+/// A のセッション 0 を残した形。残したセッションとその系列は、失効も通知も無い。
+fn want_kept() -> Want {
+    let mut want = want_deleted();
+    let marks = &mut want.scope.who[0];
+    marks.sessions[0] = false;
+    marks.session_lineages[0] = false;
+    let notices = &mut want.notices.who[0];
+    notices.sessions[0] = expected_session_notices(false);
+    notices.session_lineages[0] = expected_lineage_notices(false);
+    want
 }
 
 async fn check<S: Stores>(
@@ -184,14 +226,15 @@ async fn setup<S: Stores>(
     Ok((fx, op_at))
 }
 
-/// `keep_session = None` で認証手段の口を 1 回呼ぶ。
+/// 認証手段の口を 1 回呼ぶ。`keep` は残す操作中のセッション。
 async fn delete<S: RevocationStore>(
     store: &S,
     principal: &fandhe_auth_core::db_contract::PrincipalId,
     credential: &CredentialId,
+    keep: Option<&SessionId>,
     at_ms: i64,
 ) -> Result<(), StoreError> {
-    let r = CredentialRevocation::new(principal.clone(), credential.clone(), None, at_ms);
+    let r = CredentialRevocation::new(principal.clone(), credential.clone(), keep.cloned(), at_ms);
     store
         .revoke_credential_with_notice(Recorded::new(r, ChangeKind::Revocation))
         .await
@@ -207,7 +250,7 @@ fn all_sessions<S: Stores>(store: &S) -> CaseFuture<'_> {
         for n in 0..ATTEMPTS {
             let label = format!("credential-delete-all-sessions attempt {n}");
             let (fx, op_at) = setup(store, 20001 + 4 * n, &label).await?;
-            delete(store, fx.principal(0), fx.credential(0), op_at)
+            delete(store, fx.principal(0), fx.credential(0), None, op_at)
                 .await
                 .map_err(|_| format!("{label}: revoke failed"))?;
             check(store, &fx, op_at, &want_deleted(), &label).await?;
@@ -222,10 +265,10 @@ fn twice<S: Stores>(store: &S) -> CaseFuture<'_> {
         for n in 0..ATTEMPTS {
             let label = format!("credential-delete-twice attempt {n}");
             let (fx, op_at) = setup(store, 21001 + 4 * n, &label).await?;
-            delete(store, fx.principal(0), fx.credential(0), op_at)
+            delete(store, fx.principal(0), fx.credential(0), None, op_at)
                 .await
                 .map_err(|_| format!("{label}: revoke failed"))?;
-            let again = delete(store, fx.principal(0), fx.credential(0), op_at + 1).await;
+            let again = delete(store, fx.principal(0), fx.credential(0), None, op_at + 1).await;
             if !is_rejected(&again) {
                 return Err(format!("{label}: second revoke not rejected"));
             }
@@ -255,13 +298,13 @@ fn rejected<S: Stores>(store: &S) -> CaseFuture<'_> {
         for n in 0..ATTEMPTS {
             let label = format!("credential-delete-rejected attempt {n}");
             let (fx, op_at) = setup(store, 22001 + 4 * n, &label).await?;
-            let other = delete(store, fx.principal(0), fx.credential(1), op_at).await;
+            let other = delete(store, fx.principal(0), fx.credential(1), None, op_at).await;
             if !is_rejected(&other) {
                 return Err(format!("{label}: other principal credential not rejected"));
             }
             check(store, &fx, op_at, &want_clean(), &format!("{label} other")).await?;
             let unknown_id = CredentialId::new(vec![0xD1; 16]).ok_or("credential id")?;
-            let unknown = delete(store, fx.principal(0), &unknown_id, op_at).await;
+            let unknown = delete(store, fx.principal(0), &unknown_id, None, op_at).await;
             if !is_rejected(&unknown) {
                 return Err(format!("{label}: unknown credential not rejected"));
             }
@@ -273,6 +316,64 @@ fn rejected<S: Stores>(store: &S) -> CaseFuture<'_> {
                 &format!("{label} unknown"),
             )
             .await?;
+        }
+        Ok(())
+    })
+}
+
+/// 操作中のセッションを残すと、その `sid` と系列は失効も通知も無く、作成時刻と絶対期限は変わらない。
+/// 他のセッションと系列は失効して通知が積まれる。
+/// 0 件は空の確かめではない（セッション 0 にもクライアントが結び付き、`None` の形では通知が積まれる）。
+fn keep_session<S: Stores>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            let label = format!("credential-delete-keep-session attempt {n}");
+            let (fx, op_at) = setup(store, 23001 + 4 * n, &label).await?;
+            let kept = &fx.sessions(0)[0];
+            let before = store
+                .read_session_times(kept)
+                .await
+                .map_err(|_| format!("{label}: read times failed"))?;
+            // 空の一致で通さない（AUDB-6）。
+            if before.created_at_ms >= before.expires_at_ms {
+                return Err(format!("{label}: prepared times unusable"));
+            }
+            delete(store, fx.principal(0), fx.credential(0), Some(kept), op_at)
+                .await
+                .map_err(|_| format!("{label}: revoke failed"))?;
+            check(store, &fx, op_at, &want_kept(), &label).await?;
+            let after = store
+                .read_session_times(kept)
+                .await
+                .map_err(|_| format!("{label}: read times failed"))?;
+            if after != before {
+                return Err(format!("{label}: kept session times differ"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 失効済みの `keep_session` は残す対象にならず、その系列も失効する。先に失効していた `sid` の通知は積まない。
+fn revoked_keep<S: Stores>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            let label = format!("credential-delete-revoked-keep attempt {n}");
+            let (fx, op_at) = setup(store, 24001 + 4 * n, &label).await?;
+            store
+                .revoke_session_mark_only(&fx, 0, 0, fx.at_ms())
+                .await
+                .map_err(|_| format!("{label}: prepare failed"))?;
+            let mut pre = want_clean();
+            pre.scope.who[0].sessions[0] = true;
+            check(store, &fx, op_at, &pre, &format!("{label} pre")).await?;
+            let keep = Some(&fx.sessions(0)[0]);
+            delete(store, fx.principal(0), fx.credential(0), keep, op_at)
+                .await
+                .map_err(|_| format!("{label}: revoke failed"))?;
+            let mut want = want_deleted();
+            want.notices.who[0].sessions[0] = expected_session_notices(false);
+            check(store, &fx, op_at, &want, &label).await?;
         }
         Ok(())
     })

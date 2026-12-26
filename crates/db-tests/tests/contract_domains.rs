@@ -1219,6 +1219,13 @@ fn credential_lifecycle_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn credential_deleted_login_table_has_one_case_and_unknown_is_a_failure() {
+    // 登録の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::credential::deleted_login::deleted_login_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
 fn credential_counter_race_table_has_one_case_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::credential::counter_race::counter_race_cases());
@@ -1374,6 +1381,13 @@ fn session_list_table_has_four_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn own_session_revocation_table_has_six_cases_and_unknown_is_a_failure() {
+    // 未対応・成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::own_session_revocation_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
+}
+
+#[test]
 fn session_rotation_table_has_seven_cases_and_unknown_is_a_failure() {
     // 準備と操作の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::session_rotation_cases());
@@ -1415,11 +1429,11 @@ fn session_renewal_token_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn session_revoked_token_table_has_one_case_and_unknown_is_a_failure() {
+fn session_revoked_token_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) =
         run(contract::token::session_revoked_tokens::session_revoked_token_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]
