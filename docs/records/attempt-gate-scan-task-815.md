@@ -159,7 +159,7 @@
 | --- | --- |
 | 許可を返す公開の `AttemptGate` の実装 | G5（実装を、指す型の可視性によらず 0 件にする）・G6（許可を作る箇所）・`types.rs` の否定の試験 |
 | `AttemptGate` の既定の実装 | G5（trait は `attempt_gate.rs` に 1 つ、メソッドは本体の無い `admit` だけ）・`attempt_gate.rs` の `compile_fail` |
-| 口を通らずに検証へ進む公開の経路（下の「範囲の外」の分を除く） | 4/8 の G1〜G3 と G5・G6 の組み合わせ（新しい表は作らない） |
+| 口を通らずに検証へ進む公開の経路（下の「範囲の外」と「判定待ち」の分を除く） | 4/8 の G1〜G3 と G5・G6 の組み合わせ（新しい表は作らない） |
 
 - G5 は総称の実装・`&T` や `Box<T>` への委譲・feature や `cfg(any(test, ..))` で切る実装・マクロの定義の中の実装も同じに数える。
 - G6 は `AttemptDecision` を名指すファイルの `Allow` のうち、定義の列挙子と `AttemptDecision::Allow =>`（`match` の腕）のほかを違反にする（`Self::Allow`・`<AttemptDecision>::Allow`・再輸出も落ちる）。
@@ -193,7 +193,7 @@
 - 対照: 型の否定の 1 行を試験用の口に差し替えると compile が落ちる（E0283）。`core/src/lib.rs` に許可を返す公開の実装を足すと G5・G6 で落ちる。どちらも元に戻した。
 - 走査の件数はファイル 357・公開の関数 1296・表に要らない `new` 15・表 170 行・`match` の腕の `Allow` 1。下限の値は変えていない。
 - `cargo test -p fandhe-auth-core --test attempt_gate_scan --locked`: 終了コード 0（27 passed）。`invitation_registration_paths`・`free_text_judgement_scan`・`--doc` も終了コード 0。
-- `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。`make check`・`make secret-scan` は `f0ed6abd` に載せた状態で流した。
+- `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。
 - `make test`: 1 回目は `minimal-host` の `contract_suite_tests::recovery_code` が 1 件落ちた（終了コード 2。この変更が触らない crate）。
   その試験の単独の再実行と `cargo test --workspace --no-fail-fast --locked`（7122 passed・0 failed・338 ignored）は終了コード 0。原因は調べていない。
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
