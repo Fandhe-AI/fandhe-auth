@@ -73,6 +73,7 @@ const ADVANCE: &str = "UPDATE public.ledger_application_state SET applied_seq = 
     WHERE state_id = 1 AND applied_seq < $1";
 const MARK_APPLIED: &str = "INSERT INTO public.ledger_applied_records (seq, writer) VALUES ($1, $2) \
     ON CONFLICT (seq) DO NOTHING RETURNING seq";
+const APPLIED_WRITER: &str = "SELECT writer FROM public.ledger_applied_records WHERE seq = $1";
 const APPLIED_AFTER: &str =
     "SELECT seq FROM public.ledger_applied_records WHERE seq > $1 ORDER BY seq LIMIT $2";
 /// 1 回に読む適用済みの番号の上限。欠番の後ろが増えても、番号の行のロック中に読む量を抑える。
@@ -312,18 +313,34 @@ pub(crate) async fn begin_ledger_backed(conn: &mut PgConnection) -> Result<(), S
         .map_err(|e| classify_sqlx(&e))
 }
 
-/// 番号を適用済みとして記録する。`false` は記録済み（再適用が先）。
+/// 番号を適用済みとして記録する。`false` は同じ書き手で記録済み（再適用か通常の操作が先）。
+///
+/// 記録済みの書き手の ID が違えば `Unknown`（台帳と DB の食い違いを成功にしない）。書き手が同じ別の記録は
+/// 見分けない（適用済みの表は番号と書き手だけを持つ）。
 pub(crate) async fn mark_applied(
     conn: &mut PgConnection,
     record: &LedgerRecord,
 ) -> Result<bool, StoreError> {
+    let writer = record.writer().map(|w| w.to_bytes().to_vec());
     let first: Option<i64> = sqlx::query_scalar(MARK_APPLIED)
         .bind(record.seq().get())
-        .bind(record.writer().map(|w| w.to_bytes().to_vec()))
-        .fetch_optional(conn)
+        .bind(writer.clone())
+        .fetch_optional(&mut *conn)
         .await
         .map_err(|e| classify_sqlx(&e))?;
-    Ok(first.is_some())
+    if first.is_some() {
+        return Ok(true);
+    }
+    let stored: Option<Vec<u8>> = sqlx::query_scalar(APPLIED_WRITER)
+        .bind(record.seq().get())
+        .fetch_one(conn)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    if stored == writer {
+        Ok(false)
+    } else {
+        Err(StoreError::Unknown)
+    }
 }
 
 /// 通常の操作の最後に、適用済みの番号を続けて済んでいる所まで進める。番号の行のロックはここで取る。

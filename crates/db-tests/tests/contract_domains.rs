@@ -1415,11 +1415,11 @@ fn session_renewal_token_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn session_revoked_token_table_has_one_case_and_unknown_is_a_failure() {
+fn session_revoked_token_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) =
         run(contract::token::session_revoked_tokens::session_revoked_token_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
 }
 
 #[test]

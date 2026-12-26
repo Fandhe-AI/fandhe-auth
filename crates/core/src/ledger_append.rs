@@ -22,7 +22,8 @@ pub(crate) enum LedgerWriteError<R> {
     Refused(R),
     /// 台帳へ書けなかった（actor の拒否を含む）。DB は更新していない。
     Ledger(StoreError),
-    /// 台帳に書けた後の DB の更新の失敗。台帳が先行し、再適用で解消する（`ORST-10`）。
+    /// 台帳に書けた後の DB の更新の失敗。台帳が先行する（`ORST-10`）。この module の入口で再適用が反映するのは
+    /// 旧い passkey の失効だけで、セッションの失効と新しい passkey の登録は反映しない。TODO(#7896)・TODO(#1582)
     Update(StoreError),
 }
 
@@ -101,8 +102,12 @@ where
 ///   本番の呼び出し元は `passkey_delete` の `delete_passkey_with_session`（再認証を確かめる削除の入口）だけにする。
 /// - 拒否: 通常のスコープでない、または本人の passkey でなければ、区別せず [`EntranceRefusal::Denied`]。
 /// - 本人の全セッション（操作中を含む）を失効させる。残す形は未決。TODO(TASK-234)
-/// - **外へつながない**: 最後の 1 つの保護（`AUDB-66`）が無い。並行の削除を DB が拒否すると記録が台帳に残り、
-///   再適用で最後の passkey が消えうる。TODO(#2238)
+/// - **外へつながない**: 最後の 1 つの保護（`AUDB-66`）が無く、passkey が 1 件の本人の単発の削除も通る。
+///   拒否は追記の前に要る。DB の側だけの拒否では記録が台帳に残り（拒否された操作の記録は 0 件の期待を
+///   満たせない）、再適用で最後の passkey が消えうる。TODO(#2238)
+/// - **外へつながない**: 追記の後に DB の更新が失敗し、再適用が passkey を失効させると、本人のセッションと
+///   refresh の系列は残る（再適用は印だけ。`SESS-33`）。以後の再試行は本人の一覧に無いので
+///   [`EntranceRefusal::Denied`] で、残りの失効に届かない。TODO(#7896)
 pub(crate) async fn remove_credential_ledger_first<L, S, C, R>(
     write: LedgerWrite<'_, L>,
     sessions: &S,
@@ -146,9 +151,16 @@ where
 /// - 前提（呼び出し元の義務）: 新しい passkey の登録の検証と CSRF の確認を済ませる。
 /// - 拒否: 別の本人の passkey、空か重複のコードの組、本人の未失効の passkey と同じ ID、復旧のスコープでない
 ///   セッションは区別せず [`EntranceRefusal::Denied`]。
-/// - **外へつながない**: 本人の失効済みの ID と他の本人の ID は追記の前に拒否できない。追記の後に DB が拒否し、
-///   旧い passkey の削除の記録だけが残るので、再適用で本人の passkey が 0 件になりうる。TODO(#1582)
+/// - **外へつながない**: 次の場合は追記の前に拒否できず、追記の後に DB が拒否して、旧い passkey の削除の
+///   記録だけが残る。再適用で旧い passkey が失効し、新しい passkey は登録されない。TODO(#1582)
+///   - 新しい passkey の ID が、本人の失効済みの ID か他の本人の ID。
+///   - 判定と DB の更新の間に復旧セッションが失効する（例: 並行の passkey の削除は本人の全セッションを
+///     失効させる）。このセッションでは再試行できず、消費した復旧コードは戻らないので、未使用の別のコードで
+///     開始し直せなければ passkey が 0 件のままになる。
+///   - 判定と DB の更新の間に passkey が追加される（記録の無い passkey があるので拒否する。`ORST-16`）。
 /// - 旧い passkey 1 件につき 1 記録。途中の追記の失敗では、書けた記録が台帳に残る。TODO(#1582)
+/// - 再適用は旧い passkey の印だけで、セッションは失効させない。復旧セッションが有効な間の再試行は
+///   旧い passkey が 0 件でも通って失効まで行うが、通るまでセッションは残る。TODO(#7896)
 pub(crate) async fn complete_recovery_ledger_first<L, S, C, F>(
     write: LedgerWrite<'_, L>,
     sessions: &S,

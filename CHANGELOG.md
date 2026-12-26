@@ -11,6 +11,9 @@
 
 - **破壊的変更**: `fandhe-auth-core` の `CredentialRevocation` に `with_ledger_entry`・`ledger_entry`、`RecoveryCompletion` に `with_ledger_records`・`ledger_records` を追加し、`RevocationStore::revoke_credential_with_notice`・`RecoveryFlowStore::complete_recovery` の実装に、台帳の記録が付いた呼び出しの義務を足した（`TASK-616` 6/8・`AUDB-68`・`ORST-9`・`ORST-16`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: 実装は、記録があるときに状態の更新・番号の記録・適用済みの番号の前進を 1 つのトランザクションにする。番号を持てない実装は、何も変えず `StoreError::Unknown` を返す（黙って無視しない）。詳しくは各操作の doc。記録を付けない呼び出しの挙動は変えない。
+- **破壊的変更**: `fandhe-auth-db-tests` の `session_revoked_token_cases` にケース `SESS-30/access-session-checked-each` を追加した（`TASK-232` 2/4・`SESS-30`・`LIB-12`）。1 つのセッションから発行したアクセストークン 20 件のそれぞれで発行元のセッションを読み直し、失効後は 20 件とも無効、別のセッションは 20 件とも有効であることを確かめる。ストレージ契約の読みまでで、introspection の応答は見ない。
+  表の件数は 1 件から 2 件になる。既存の型と関数の署名は変えない。
+  移行: この表を流している実装は、追加のケースも通す必要がある（失効後の `session_authentication` が呼び出しごとに無効を返す）。
 - **破壊的変更**: `fandhe-auth-db-tests` に `contract::token::session_revoked_tokens::session_revoked_token_cases` を追加した（`TASK-232` 1/4・`SESS-30`・`LIB-12`）。1 つのセッションからアクセストークンと refresh を各 20 件用意し、失効の前後の状態を比べる。introspection の応答と、失効後の拒否が 20/20 であることは見ない。
   新しい trait は無く、既存の型と関数の署名と判定は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この表を流さなければ変更は不要。

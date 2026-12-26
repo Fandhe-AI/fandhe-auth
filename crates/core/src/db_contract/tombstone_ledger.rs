@@ -224,6 +224,7 @@ impl NewLedgerEntry {
 /// 書き手の ID が無いことは、ここでは適用しない条件にしない。書き手の ID は自動で再開してよいかの判定
 /// （`D-2026-12-12-17`）で扱う。TODO(#2128)
 /// 読む実装の義務: 知らない種別の actor を人の actor に写さない。読めない行は黙って落とさず `Err` にする。
+/// 通常の操作に記録を渡すときは、台帳に書いた書き手の ID をそのまま渡す（省かない・差し替えない）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerRecord {
     seq: LedgerSeq,
@@ -496,6 +497,11 @@ pub trait TombstoneLedger: Send + Sync {
 ///
 /// 実装の義務（`D-2026-12-12-17`）: 適用した番号を 1 件ずつ記録し、番号の更新と同じトランザクションで書く。
 /// 書き手の ID があれば添える。
+///
+/// 通常の操作に渡す記録には、台帳に書いた書き手の ID をそのまま渡す。記録済みの番号と書き手の ID が食い違うと
+/// `Unknown` にする実装（PostgreSQL の参照実装）では、その番号を含む並びは全体が毎回 `Unknown` になり、
+/// 自動では解消しない。起きるのは、台帳と DB が本当に食い違う場合と、組込み先が書き手の ID を省いた記録を
+/// 通常の操作に渡し、後で ID のある台帳の行を再適用した場合。解き方は未決。TODO(#7896)・TODO(#2128)
 ///
 /// 通常の操作は、記録を添えた操作（[`super::CredentialRevocation::with_ledger_entry`]・
 /// [`super::RecoveryCompletion::with_ledger_records`]）で、状態の更新と同じトランザクションで番号を進める。

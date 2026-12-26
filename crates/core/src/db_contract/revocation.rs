@@ -505,6 +505,10 @@ pub trait RevocationStore: Send + Sync {
     /// - 本人の認証手段が失効済みでも、残るセッションと系列を失効させ、番号を済みにして `Ok`（通知は二重にしない）。
     ///   未知・他人の認証手段は拒否し、番号も変えない。
     /// - 番号を記録できない実装は、何も変えずに [`StoreError::Unknown`] を返す（記録を黙って無視しない）。
+    /// - 遅れて届いた削除も残りのセッションを失効させる。間に復旧の完了と新しいログインが挟まると、
+    ///   その新しいセッションも失効しうる。
+    ///
+    /// 記録を付けない呼び出しは台帳先行（`AUDB-68`・`ORST-12`）を満たさないので、本番の削除に使わない。
     fn revoke_credential_with_notice(
         &self,
         revocation: Recorded<CredentialRevocation>,

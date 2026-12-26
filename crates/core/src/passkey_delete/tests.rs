@@ -26,6 +26,9 @@ use crate::session_value::completion_tests::{
 };
 use crate::session_value::rejection_tests::finish;
 
+#[cfg(test)]
+mod atomicity_tests;
+
 /// ログインの完了の時刻（`finish` が使う時刻と同じで、鮮度の起点）。
 const AUTH_AT: i64 = 100;
 const WINDOW_MS: i64 = 1_000;
@@ -60,6 +63,14 @@ struct Call {
     record: Option<LedgerRecord>,
 }
 
+/// 1 操作の契約を守らない形。`LostReply` は両方を反映して応答だけを失う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Split {
+    CredentialFirst,
+    SessionsFirst,
+    LostReply,
+}
+
 /// credential の行と呼び出し、台帳を持つ模擬。
 struct Credentials<'a> {
     model: &'a Model,
@@ -68,6 +79,7 @@ struct Credentials<'a> {
     other_operations: Mutex<usize>,
     fails_with: Option<StoreError>,
     ledger: CountingLedger,
+    split: Option<Split>,
 }
 
 impl<'a> Credentials<'a> {
@@ -84,6 +96,7 @@ impl<'a> Credentials<'a> {
             other_operations: Mutex::default(),
             fails_with: None,
             ledger: CountingLedger::default(),
+            split: None,
         }
     }
 
@@ -112,15 +125,25 @@ impl<'a> Credentials<'a> {
         let row = rows
             .iter_mut()
             .find(|c| {
-                !c.revoked
+                // 台帳の記録が付いた削除は、本人のものが失効済みでも続けて成功にする（契約の義務）。
+                (!c.revoked || r.ledger_entry().is_some())
                     && credential_id(c.id).as_bytes() == r.credential_id().as_bytes()
                     && person(c.principal).as_bytes() == r.principal().as_bytes()
             })
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+        if self.split == Some(Split::CredentialFirst) {
+            row.revoked = true;
+        }
         self.model
             .end_other_sessions(r.principal(), r.keep_session(), r.at_ms())?;
+        if self.split == Some(Split::SessionsFirst) {
+            return Err(StoreError::Unknown);
+        }
         row.revoked = true;
-        Ok(())
+        match self.split {
+            Some(Split::LostReply) => Err(StoreError::Unknown),
+            _ => Ok(()),
+        }
     }
 
     fn other<T>(&self) -> impl Future<Output = Result<T, StoreError>> + Send + use<T>
@@ -572,6 +595,36 @@ fn a_failed_deletion_stays_a_failure_without_retry() {
         assert!(store.ledger.entries().len() == 1, "the ledger stays ahead");
         assert!(store.other_count() == 0, "no other operation");
     }
+}
+
+// 限界を固定する試験で、望ましい振る舞いではない（`SESS-33`）。追記の後に DB が失敗し、再適用が passkey の
+// 印だけを付けると、入口からの再試行は拒否になり、本人のセッションが残る。再適用は模擬が行を書き換えて表す。
+// TODO(#7896): 解いたらこの期待を置き換える。
+#[test]
+fn a_retry_after_reapply_is_denied_and_sessions_remain() {
+    let model = Model::default();
+    let value = logged_in(&model);
+    let other = finish(&model, None, 2, 2, TARGET.0);
+    let mut store = Credentials {
+        fails_with: Some(StoreError::Unknown),
+        ..Credentials::new(&model)
+    };
+    let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+    let want = PasskeyDeleteError::Delete(StoreError::Unknown);
+    assert!(got == Err(want), "{got:?}");
+
+    store.fails_with = None;
+    for row in store.rows.lock().unwrap().iter_mut() {
+        row.revoked |= (row.principal, row.id) == TARGET;
+    }
+    let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+    assert!(got == Err(PasskeyDeleteError::Denied), "{got:?}");
+    assert!(authenticated_at(&model, &value, FRESH).is_ok(), "current");
+    assert!(authenticated_at(&model, &other, FRESH).is_ok(), "other");
+    assert!(
+        store.call_count() == 1 && store.ledger.calls() == 1,
+        "the retry writes nothing"
+    );
 }
 
 // ORST-9・AUDB-28: 台帳へ追記できなければ、DB を更新せず失敗にする。

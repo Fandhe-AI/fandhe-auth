@@ -13,9 +13,9 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, CredentialRevocation, CredentialStore, LedgerActor,
     LedgerApplicationStore, LedgerChange, LedgerReapplyBatch, LedgerRecord, LedgerSeq,
-    NewCredential, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, RevocationStore, SessionId,
-    StoreError,
+    LedgerWriterId, NewCredential, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded,
+    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
+    RevocationStore, SessionId, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -343,5 +343,111 @@ async fn unmatched_records_are_refused_and_change_nothing() {
         REJECTED
     );
     assert_eq!(snapshot(&pool).await, before);
+    drop(running);
+}
+
+/// 同じ passkey の並行の削除は 2 件とも成功し、記録は 2 件になる。通知は増えない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn concurrent_removals_of_one_passkey_both_succeed() {
+    let (running, pool) = setup().await;
+    seed(&pool, 1).await;
+    let sid = SessionId::new(rand_secret()).expect("sid");
+    PgSessionStore::new(pool.clone())
+        .seed_session(&sid, 1, 1, EXPIRES)
+        .await
+        .expect("session");
+    let store = PgRevocationStore::new(pool.clone());
+    store
+        .seed_session_principal(&sid, &pid(1))
+        .await
+        .expect("owner");
+    store
+        .seed_session_client(&sid, b"client")
+        .await
+        .expect("client");
+
+    // 番号の行を押さえ、先の削除が確定する前に後の削除を並ばせる。
+    let mut blocker = pool.begin().await.expect("begin");
+    sqlx::query("SELECT applied_seq FROM ledger_application_state FOR UPDATE")
+        .execute(&mut *blocker)
+        .await
+        .expect("lock");
+    let spawn = |seq: i64| {
+        let store = PgRevocationStore::new(pool.clone());
+        tokio::spawn(async move {
+            store
+                .revoke_credential_with_notice(removal(1, cid(1, 10), removal_record(seq, 1, 10)))
+                .await
+        })
+    };
+    let first = spawn(1);
+    wait_for_lock_waiters(&pool, 1).await;
+    let second = spawn(2);
+    wait_for_lock_waiters(&pool, 2).await;
+    blocker.commit().await.expect("release");
+
+    assert_eq!(first.await.expect("join"), Ok(()));
+    assert_eq!(second.await.expect("join"), Ok(()));
+    assert_eq!(applied(&pool).await, Some(2));
+    assert_eq!(live_sessions(&pool).await, 0);
+    // [適用済み, 番号の記録, passkey, 失効の印, 失効セッション, 変更の記録, 通知, 失効コード]
+    assert_eq!(snapshot(&pool).await, [2, 2, 2, 1, 2, 2, 1, 0]);
+    drop(running);
+}
+
+/// ロック待ちの接続が `count` 件になるまで待つ。
+async fn wait_for_lock_waiters(pool: &PgPool, count: i64) {
+    for _ in 0..500 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+            WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(pool)
+        .await
+        .expect("activity");
+        if waiting >= count {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("lock waiters did not reach {count}");
+}
+
+/// 適用済みの番号と同じ番号で書き手が違う記録は、成功にせず何も変えない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_reused_number_from_another_writer_is_refused() {
+    let (running, pool) = setup().await;
+    seed(&pool, 1).await;
+    let by = |writer: u8, c: u8| {
+        LedgerRecord::new(
+            LedgerSeq::new(1).expect("seq"),
+            LedgerChange::credential_removal(cid(1, c)),
+            Some(LedgerActor::Principal(pid(1))),
+            T0,
+            Some(LedgerWriterId::new([writer; 16])),
+        )
+    };
+    reapply(&pool, vec![by(1, 10)]).await;
+    let before = snapshot(&pool).await;
+
+    let result = PgRevocationStore::new(pool.clone())
+        .revoke_credential_with_notice(removal(1, cid(1, 11), by(2, 11)))
+        .await;
+    assert_eq!(result, Err(StoreError::Unknown));
+    let batch = LedgerReapplyBatch::new(None, vec![by(2, 11)]).expect("batch");
+    let result = PgLedgerApplicationStore::new(pool.clone())
+        .reapply_ledger_records(&batch)
+        .await;
+    assert_eq!(result.err(), Some(StoreError::Unknown));
+    assert_eq!(snapshot(&pool).await, before);
+
+    // 同じ書き手なら続けて通る。
+    PgRevocationStore::new(pool.clone())
+        .revoke_credential_with_notice(removal(1, cid(1, 10), by(1, 10)))
+        .await
+        .expect("same writer");
+    assert_eq!(live_sessions(&pool).await, 0);
     drop(running);
 }
