@@ -289,7 +289,9 @@ const SHOWN: &str = "a secret is shown";
 const CROSSED: &str = "carries a value of another connection";
 
 /// 認可要求の URL の検査。client secret・認可コード・`code_verifier` と、ほかの流れの値が無い
-/// （`PLG-38`・`PLG-20`・`PLG-21`）。当該の流れの `state`・`nonce` を載せる範囲は見ない（未決）。
+/// （`PLG-38`・`PLG-20`・`PLG-21`）。当該の流れの `state`・`nonce` は載せてよい
+/// （`D-2026-12-26-3` の (3)(k)。緩める向き。要求ごとに新しい値を秘密値の型の URL に載せ、ログや `Debug` に
+/// 出さない範囲）。
 pub(super) fn url_exits(
     flow: &PluginFlow,
     others: &[PluginFlow],
@@ -441,6 +443,37 @@ fn fingerprint(response: &OutboundResponse) -> String {
         .map(|(name, value)| (name.as_str(), text(value)))
         .collect();
     format!("{}{headers:?}{}", response.status(), text(response.body()))
+}
+
+/// 作者の `encode` が、鍵の入れ替え（`PLG-21`）を応答に出しているか。`requests` は `good` で通った流れの
+/// 要求。鍵の一覧を別に取る形では、トークンの応答は変えず、ほかの応答を変える。
+pub(super) fn shows_new_keys<S: PluginUnderTest>(
+    plugin: &S,
+    requests: &[OutboundRequest],
+    good: &IdpAnswer,
+    rotated: &IdpAnswer,
+) -> Result<(), String> {
+    let token = plugin.token_destination();
+    let separate = requests.iter().any(|r| r.url() != token);
+    let mut shown = false;
+    for request in requests {
+        let before = fingerprint(&plugin.encode(request, good));
+        // 応答が毎回違う作りでは、同じかどうかを比べられない。
+        let stable = before == fingerprint(&plugin.encode(request, good));
+        let changed = before != fingerprint(&plugin.encode(request, rotated));
+        if separate && request.url() == token {
+            if stable && changed {
+                return Err("encode changes the token response when the keys rotate".into());
+            }
+        } else {
+            shown |= changed;
+        }
+    }
+    if shown {
+        Ok(())
+    } else {
+        Err("encode does not express the rotated keys".into())
+    }
 }
 
 /// 作者の `encode` が、違う状態を同じ応答に潰していないか。潰すと、対応する検査が無い実装も

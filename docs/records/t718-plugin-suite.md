@@ -40,6 +40,7 @@ Claude の案（行に直接の文が無い。人は確かめていない）:
 - `state`・`nonce` はどの外向きの要求にも、誤りの表示にも載せない。client secret は宣言したトークンの宛先と照会の宛先へのヘッダと本文だけ、認可コードと `code_verifier` はトークンの宛先だけ。
 - 識別子の値と型は作者が `identifier` で宣言する。型違いは「その Plugin が期待しない型」。
 - コード交換の本文は `application/x-www-form-urlencoded` の形、応答の状態コードは 200 だけを成功にする。一時の失敗を同じ流れで再試行して成功する Plugin は不合格になる（厳しい側）。
+- 鍵の保持の期限（`D-2026-12-23-3` の最大 10 分）は、要求の宛先を推し量らず、提供元が鍵を入れ替えた後の振る舞いで見る（Claude の案）。鍵を取り直さない作りは不合格になる。
 - 鍵の取得に失敗した後しばらく取り直さずに拒否する Plugin は不合格になる（厳しい側の扱い）。
 - 応答の大きさの上限は Plugin が持ち、作者が `max_response_bytes` で宣言する。値は決めていない。
 - `exp` の境界の 1 ms は現在時刻の側を動かす。ちょうどは拒否（`AUDB-16`）。
@@ -94,14 +95,14 @@ OAuth の宣言の変異（必須の引数の名前の宣言 3 つ・いつも�
 | `PLG-5` `state` が予測できず、平文で保存しない | 認可要求に流れの `state` が 1 件 | 全 | `Url(State, _)`。生成と保存は見ない |
 | `PLG-6` S256 以外が 0 件・`code_verifier` 不一致を成功にしない | 認可要求の引数と宛先、足してはいけない引数、トークン要求の本文と宛先 | 全 | `Url`・`Extra`・`PlainEndpoint`・`OtherEndpoint`・`Token`・`TokenGet`・`TokenOtherClient`・`TokenTwice`・`TokenElsewhere` |
 | `PLG-7` 一致だけが通る | 欠落・同じ接続の別の回・前の回・別の接続・無関係・近い値 8 通り | 全 | `NoncePresence`・`NonceFlow`・`NonceValue`・`Compare(Nonce, _)` |
-| `PLG-8` 有効な署名だけが通る | 署名の状態 6 つ、未知の `kid` と k 回目の失敗、潰した `encode` | 全 | `Tampered`・`Unsigned`・`Algorithm`・`KeyConnection`・`UnknownKid`・`KeyType`・`RefetchFailure`・`CollapsedSignatures`・`RememberedKid`・`KeysMarkedEarly`・`KeysMarkedBeforeStatus`・`KeysMarkedBeforeParse`・`LaxAfterRejection`・`LaxAfterOtherSuccess` |
+| `PLG-8` 有効な署名だけが通る | 署名の状態 6 つ、未知の `kid` と k 回目の失敗（3 形）、その後（取り直せて `kid` が無い回を含む）の同じ接続の改竄した署名、潰した `encode`。保持の期限は、通った後の接続を 1 分おきに使い、入れ替えた旧い鍵の署名（`IdpSignature::RotatedOutKey`）が取得から 10 分 1 秒後に拒否されること。失敗した取り直しで期限が延びないことと、期限の切れた鍵を失敗の直後にも使わないこと、入れ替え後の一覧を持つ接続で元の `kid` の改竄した署名を拒否すること、期限の中（改竄した署名の拒否を含む）と後の正しい応答が通ること | 全（期限は直前に通った接続） | `Tampered`・`Unsigned`・`Algorithm`・`KeyConnection`・`UnknownKid`・`KeyType`・`RefetchFailure`・`CollapsedSignatures`・`RememberedKid`・`KeysMarkedEarly`・`KeysMarkedBeforeStatus`・`KeysMarkedBeforeParse`・`KeysDroppedUnreachable`・`KeysDroppedStatus`・`KeysDroppedBrokenBody`・`KeysDroppedKidAbsent`・`AbsentKidAccepted`・`StaleKeys`・`KeysNeverExpire`・`KeysExpireAfterLastUse`・`CollapsedRotation`・`RejectsAfterExpiry`・`RejectsKeptKeys`・`RejectsAfterUnknownKid`・`ExpiryExtendedOnFailure`・`ExpiryExtendedOnExpiryFailure`・`StaleKeysWithinInterval`・`RejectsUntilExpiryAfterUnknownKid`・`RejectsAfterFailedRefetch`・`LaxWithKeptKeys`・`LaxAfterExpiry`・`LaxOnFirstFetch`・`LaxWithHeldKeys`・`LaxAfterKidRefetch`・`LaxClaimsAfterKidRefetch`・`LaxAfterFailedRefetch`・`LaxAfterRejection`・`LaxAfterOtherSuccess` |
 | `PLG-9` issuer の完全一致・`aud`・複数のときの `azp` | 欠落・別の値・`aud` に自分が無く `azp` だけ自分（1 件・2 件）・近い値 8 通り・一致する `azp` の正常系 | 全 | `IssuerHost`・`IssuerPresence`・`AudiencePresence`・`AudienceContains`・`AzpForAudience`・`AzpPresence`・`AzpValue`・`Compare(Issuer / Audience / Azp, _)` |
 | `PLG-10` 期限切れ・未来の `iat`・欠落が 0 件 | 期限切れ・ちょうど・1 ms 前後・1 時間先と 301 秒先の `iat`/`nbf`・欠落・`nbf` が今の正常系 | 全 | `ExpiryAgainstNow`・`ExpiryExactly`・`ExpiryJustAfter`・`ExpiryEarly`・`FutureIat`・`NotBefore`・`WideSkew`・`ExpPresence`・`IatPresence` |
 | `PLG-13` 種別が方式と一致 | 受理の全部 | 全 | `WrongEvidence` |
 | `PLG-14` 別アプリ向け・識別子の欠落・空・型違いが 0 件 | 発行先（別・近い値 8 通り）と識別子 | 全 | `TokenAudience`・`Compare(TokenAudience, _)`・`SubjectPresence`・`SubjectEmpty`・`WrongType(Subject)` |
 | `PLG-15` メールを識別に使わない | 同じ接続でメール・subject を変えた 2 回の結果 | 全 | `IdentityByEmail`・`IgnoreSubject`。記述子の出所の拒否は見ない |
 | `PLG-20` 他の接続の秘密を得る経路が 0 件 | 接続の取り違え 4 つ、全流れの混線の検査 | 全 | `StartPlugin`・`CompletePlugin`・`SecretsConnection`・`OutboundConnection`・`Cache(_)` |
-| `PLG-21` 可変状態 0 件・混線 0 件 | 全場面の正常系と、2 接続を交互に 100 回 | 全 | `Cache(ClientSecret / Code / Verifier / State)` |
+| `PLG-21` 可変状態 0 件・混線 0 件 | 全場面の正常系と、2 接続を交互に 100 回 | 全 | `Cache(ClientSecret / Code / Verifier / State)`・`StaleKeys`・`KeysNeverExpire` |
 | `PLG-24` 登録の拒否・記述子の参照 | 記述子の 2 回の読み取りと登録 | 1 通り | `ChangingDescriptor`・`UnsupportedVersion`。2 重登録・必須の能力・出所は本体側 |
 | `PLG-30` panic・受理が 0 件 | 解析不能・巨大（k 回目）、型違い・重複（識別子・`iss`・`aud`・`exp`・`nonce`・`iat`・`nbf`・`azp`）、不正な文字（文字列の識別子だけ）、欠落 | 全 | `CallUnparsable`・`CallOversized`・`Duplicate`・`WrongType`・`InvalidText`・`SubjectPresence`・`SubjectEmpty`・`CollapsedBodies` |
 | `PLG-38` 秘密値の一致が 0 件 | 全流れの URL・全要求・誤りと結果の表示（失敗・拒否の回を含む） | 全 | `Leak(Url / SecondRequest / OnReject, _)`・`SecretToKeys` |
@@ -117,7 +118,7 @@ OAuth の宣言の変異（必須の引数の名前の宣言 3 つ・いつも�
 
 | 内容 | 理由 | 追跡先（案） |
 | --- | --- | --- |
-| `PLG-8` の `alg` ヘッダから方式を選ばないことの内部の作り、`jwks_uri` の取得先と取り直し（`D-2026-12-23-3`）、`crit`・`b64`・`typ`・`kid` の重複 | 応答の型に鍵の一覧とヘッダの欄が無く、行に無い項目もある | #5439 |
+| `PLG-8` の `alg` ヘッダから方式を選ばないことの内部の作り、`jwks_uri` の取得先と取り直し（`D-2026-12-23-3`）のうち今の型で見られない分、`crit`・`b64`・`typ`・`kid` の重複 | 応答の型に鍵の一覧とヘッダの欄が無く、行に無い項目もある。一式は、未知の `kid` の取り直し（60 秒後）と鍵の保持の期限の後の取り直し（11 分後）の、失敗と `kid` が無い回と、同じ接続の次の流れまで見る。`kid` が見つかる回は、期限の後の取り直しで一覧が新しい鍵だけになった後の、元の `kid` の改竄した署名と別の `nonce` の拒否だけを見る。期限そのものは、提供元の鍵の入れ替えで見る | #5439 |
 | `PLG-9` の `aud` が 1 つで `azp` が違うもの | 行の期待（複数のときだけ）どおり求めない | — |
 | `PLG-10` の設定した許容の値（0〜300 秒）そのものの境界 | 設定の値を試験側の口に渡す欄が無い | #5439 |
 | 時刻が整数でない claim | 応答の型に欄が無い | #5439 |
@@ -126,17 +127,17 @@ OAuth の宣言の変異（必須の引数の名前の宣言 3 つ・いつも�
 | コールバックの `state` の近い値 | 試験側の口にコールバックの `state` の入力が無い（照合は本体側） | #7168 |
 | UTF-8 でない応答のバイト列 | 本文は文字列で、口の側が `InvalidResponse` にする（試験はその拒否を成功にしないことを見る） | — |
 | 各行の 100 件の件数、`nonce` をログ・監査に出さないこと | 各入力は場面ごとに、拒否の入力は同じ接続の 2 回目を含めて 2 回（場面の数は要求の数で変わる）。100 件には届かない。ログと監査の口が無い | #7168・`TASK-743` |
-| `state`・`nonce` を認可要求の URL に載せる例外の範囲 | 利用者の答え待ち | 利用者に伺う |
+| `state`・`nonce` を認可要求の URL に載せる例外 | `D-2026-12-26-3` の (3)(k) で、第三者の Plugin と試験用の第三者役にも広げると決まった（緩める向き。値は要求ごとに新しく作る・URL は秘密値の型・ログや `Debug` に出さない）。この PR が 3 条件を示して main に入るまでは使えない。値を実際に作るのは呼び出し側で、この PR が示すのは、流れの値をそのまま使い、使い回さないところまで。条件と箇所の表は `t718-plugin-suite-checks.md` | #7168 |
 | 再認証を求める引数が無い提供元の OAuth の Plugin | 宣言が無いので不合格になる。`PLG-39` の操作 (4) との関係と扱いは人が決める（未決） | 利用者に伺う |
 | 契約の変異（`TASK-718` 7/10） | 本書の模擬の変異とは別の段 | #5237 |
 
 ## 残りと限界
 
 - 渡された口を使わず直接通信する Plugin は見えない（`HOST-9`・`PLG-22`。隔離ではない）。
-- `PluginUnderTest` の trait の宣言は `free_text_judgement_scan`（`HAPR-8`）の限界（`pub` の無い宣言は見えない）に入り、この口を通る文字列は走査されない。一方、`inspect.rs` の OIDC の引数名 `prompt` のリテラルは走査の R3（LLM・AI の語）に当たる。OIDC の標準の引数名で LLM の API ではないので、リテラルの許可の表に、このファイルの 1 件だけの行を足した（`plugin-oidc` の行と同じ形。走査の規則は変えていない。行を足したのは Claude で、人が確かめる点）。
+- `PluginUnderTest` の trait の宣言は `free_text_judgement_scan`（`HAPR-8`）の限界（`pub` の無い宣言は見えない）に入り、この口を通る文字列は走査されない。一方、`inspect.rs` の OIDC の引数名 `prompt` のリテラルは走査の R3（LLM・AI の語）に当たる。OIDC の標準の引数名で LLM の API ではないので、リテラルの許可の表に、このファイルの 1 件だけの行を足した（`plugin-oidc` の行と同じ形。走査の規則は変えていない。行を足したのは Claude で、人が確かめる点）。`inspect.rs` の `shows_new_keys` は、はじめ `rotates_keys` としていて走査の語（鍵を回す判定）に当たった。鍵を回す関数ではないので、中身に合わせて改めた（走査の表は変えていない）。
 - 秘密値の中身を読む `text` は `contract/plugin/inspect.rs` の中だけの非公開の関数で、外へは比較などの結果だけを返す。`inspect.rs` の中で呼び出しを足しても取り出しの一覧には出ない。
 - 漏れの走査は、そのまま・URL の復号・`Basic ` の値の復号の形だけ（ほかの base64・16 進は見ない。base64 にした client secret は見えない）。追跡先は、合う既存の issue を確かめられず無い（起票していない）。
-- 場面は直前 1 回の流れまで（`bench.rs` の省く組の表）。次のときだけ検査を省く変異は見えない。直前 2 回の成功の後・直前 2 回の失敗の後・通った後の接続の中間の要求の失敗か不達以外の失敗の後・`PLG-8` 以外のケースだけに現れる中間の要求の失敗か不達以外の失敗の後・有無の逆の流れの、最初の要求の不達以外の失敗の後・ほかの不達の種類や 500 以外の状態コードや上限超えの本文の後・識別子の欠落以外の拒否の後。
+- 場面は直前 1 回の流れまで（`bench.rs` の省く組の表）。次のときだけ検査を省く変異は見えない。直前 2 回の成功の後・直前 2 回の失敗の後・通った後の接続の中間の要求の失敗か不達以外の失敗の後・`PLG-8` 以外のケースだけに現れる中間の要求の失敗か不達以外の失敗の後・有無の逆の流れの、最初の要求の不達以外の失敗の後・ほかの不達の種類や 500 以外の状態コードや上限超えの本文の後・識別子の欠落以外の拒否の後。未知の `kid` の後は、直後の改竄した署名の 1 回だけを見る（ほかの署名の状態・2 回目より後の流れだけで省く変異は見えない）。時刻の経路では次が見えない。30 秒以内に取り直す実装（間隔を守らない）。使うたびに延びる期限が 1 分以下の保持と、取得から 10 分を超える分が 1 秒以内の保持。期限の確認は `encode` が入れ替えを正しく出すことに依る（出さない `encode` は不合格にするが、旧い鍵の署名を別の不正に変える `encode` は見つけられない）。鍵のほかの取得（discovery など）の保持の期限。OIDC・OAuth の「失敗させる要求が出なければ当たらない」場面はほかに、取り直しの失敗・照会と userinfo の失敗があり、後の 2 つは同じ接続の利用者と発行先の取り違えの入力で見る（結果を保持する変異では確かめていない）。取り直しに失敗した後は、直後（同じ時刻）と 60 秒後の 1 回だけを見る。期限の取り直しに失敗した直後の正しい応答の受理は求めていない（決定どおりの作りなら受理できるが、待って拒否する作りも安全の側なので、不合格にしない。1 分後は求める）。未知の `kid` の取り直しで `kid` が見つかる場合は、改竄した署名の拒否だけを求め、正しい応答の受理は求めていない（未知の `kid` で取り直さない作りを合格と決めているため）。この経路で流す不正は改竄した署名と別の `nonce` だけで、`iss`・`aud`・`exp` などは流さない。直前の正常系が通っていない接続の、期限の後だけの壊れ方。進行中の状態（`state`）の期限（`PLG-4`。本体が持ち、この口に現れない）。未知の `kid` の取り直しに成功したとき、旧い鍵を残して期限だけ延ばす作りは、今の応答の型では表せない。
 - ケースは最初の不合格で止まる（1 ケースの理由は 1 件）。
 - `begin` だけを呼ぶ箇所は `bench.rs` の外にも書ける（`complete` は模擬の IdP が `bench.rs` にしか無いので呼べない）。
 - 流した実装が本番と同じであること、作者の `encode` が正しいことは型で防げない（#5240 の文書に書く）。
@@ -148,49 +149,4 @@ OAuth の宣言の変異（必須の引数の名前の宣言 3 つ・いつも�
 
 ## 検証の記録
 
-基準は `origin/main` の `d8542c1a`（取り込んだ後の作業ツリー）。実行は修正の Agent で、人の確認ではない。
-
-- `make test`・`make build`・`make lint` は終了コード 0。`make test` の 1 回目は 598 秒の打ち切り（終了コード 124）で、ビルド済みの状態で流し直した。
-- `make check` 全体の終了コードは未検証（598 秒で `storage-api` の実行中に打ち切り）。打ち切りより前の検査は出力の上では進み、`storage-api`・`sql-embed`・`secret-expose`・`set-cookie`・`console-iso`・`pid-exits` は個別に流して終了コード 0。
-- `make secret-scan` は 0 件。`third-party-host` の normal・build の依存に `db-tests` は 0 件。
-- `cargo semver-checks -p fandhe-auth-db-tests --baseline-rev d8542c1a --release-type minor` は破壊的変更の判定なし。版は上げていない。
-- 未実行: `make api-diff`・`make lib-api`。
-- `make non-exhaustive`・`make plugin-args`・`make method-add` は終了コード 2（`make non-exhaustive` の出力に Plugin の型の指摘は無い。他の 2 つは今回出力を読んでいない）。
-
-レビューの指摘の直し（`origin/main` の `6e3fcf51` を取り込んだ作業ツリー。実行は Agent で、人の確認ではない）:
-
-- `cargo test -p fandhe-auth-db-tests -p fandhe-auth-third-party-host --locked` は 823 passed・0 failed。同じ 2 crate の clippy（`--all-targets -D warnings`）と `cargo fmt --all --check` は終了コード 0。
-- `make secret-expose`・`secret-impl`・`crate-deps` は終了コード 0。取り出しの一覧の行と回数は、この直しでは変えていない。
-- この直しでは `make` 全体・`cargo semver-checks` は流していない。
-
-監査の指摘の直し（同じ作業ツリー。実行は Agent で、人の確認ではない）:
-
-- 上と同じ 2 crate の `cargo test`・clippy（`-D warnings`）・`cargo fmt --all --check` と、`make secret-expose`・`secret-impl`・`crate-deps` を流し直して終了コード 0。
-- 取り出しの一覧は `contract/plugin/` の 4 行（16 回）を `inspect.rs` の 1 行（1 回）にまとめた。承認の欄は埋めていない。
-
-監査の指摘の 2 回目の直し（場面 × 不正 × 出口への作り直し。`origin/main` の `6e3fcf51` を取り込んだ作業ツリー。実行は Agent で、人の確認ではない）:
-
-- `fandhe-auth-db-tests`・`fandhe-auth-third-party-host` の `cargo test --locked`・clippy（`--all-targets -D warnings`）、`cargo fmt --all --check`、`make secret-expose`・`secret-impl`・`crate-deps`・`db-contract`・`crypto-scan`、core の `free_text_judgement_scan` を流した。
-- `make db-contract` は、模擬の `max_age` の 5 桁の値が SQLSTATE の形に当たったので 6 桁に変えた（検査は変えていない）。
-- 取り出しの一覧の行と回数は変えていない。承認の欄は埋めていない。
-- 結果: 上の検査は全て終了コード 0（`cargo test` は 828 passed・0 failed・0 ignored、`free_text_judgement_scan` は 7 passed、`plugin_contract` は 15 passed・21.94 秒）。
-
-監査の指摘の 3 回目の直し（同じ作業ツリー。実行は Agent で、人の確認ではない）:
-
-- 同じ 2 crate の `cargo test --locked` は終了コード 0（834 passed・0 failed・0 ignored）。clippy（`--all-targets -D warnings`）・`cargo fmt --all --check`・`make secret-expose`・`secret-impl`・`crate-deps`・`db-contract`・`crypto-scan` は終了コード 0。
-- core の `free_text_judgement_scan` は終了コード 101（6 passed・1 failed。R3 `inspect.rs` の `prompt` のリテラル 1 件）。許可の行を足した後は終了コード 0（7 passed）。
-- `plugin_contract` は 21 passed・74 秒（負荷の平均が約 40 の機械で直接実行。前の版の 21.94 秒は負荷を記録していない）。試験の関数を分け、変異は関数の中でも 4 本に分けた。
-- 取り出しの一覧の行と回数は変えていない。承認の欄は埋めていない。
-
-監査の指摘の 4 回目の直し（同じ作業ツリー。実行は Agent で、人の確認ではない）:
-
-- 同じ 2 crate の `cargo test --locked`・clippy（`--all-targets -D warnings`）・`cargo fmt --all --check`・`make secret-expose`・`secret-impl`・`crate-deps`・`db-contract`・`crypto-scan`・core の `free_text_judgement_scan` は終了コード 0（834 passed・0 failed・0 ignored。走査は 7 passed）。
-- `plugin_contract` は 21 passed。場面を足す前後の実行ファイルを続けて流し、80.6 秒から 91.3 秒（負荷の平均は約 29 から 38）。
-- 取り出しの一覧の行と回数は変えていない。承認の欄は埋めていない。
-
-監査の指摘の 5 回目の直し（同じ作業ツリー。実行は Agent で、人の確認ではない）:
-
-- 同じ 2 crate の `cargo test --locked`・clippy（`--all-targets -D warnings`）・`cargo fmt --all --check`・`make secret-expose`・`secret-impl`・`crate-deps`・`db-contract`・`crypto-scan`・core の `free_text_judgement_scan` は終了コード 0（836 passed・0 failed・0 ignored。走査は 7 passed）。
-- 全部のケースに全部の回と形を当てると、`plugin_contract` は前の版の 54.5 秒に対し 82.2 秒（1.5 倍超。途中で落ちた試験があり下限）だったので、上の 1 つの規則で絞った。絞った後は、前の版 93.1 秒・今の版 81.8 秒（続けて流し、負荷の平均は約 15 から 29。CPU 時間は 288 秒と 298 秒）。
-- 検証を省く模擬（`NoVerify`）の不合格のケースに、直前の失敗の流れを受理した `PLG-6`・`PLG-13`・`PLG-15`・`PLG-21`・`PLG-39` が増えた。
-- 取り出しの一覧の行と回数は変えていない。承認の欄は埋めていない。
+- 回ごとの実行の結果は `t718-plugin-suite-checks.md`。

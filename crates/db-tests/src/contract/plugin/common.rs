@@ -117,7 +117,7 @@ fn identity_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
             let subject = Input::new("another subject", move |_, a| {
                 a.subject = Some(other.value());
             });
-            let another = bench.accepts_on(scene, &base, &subject).await?;
+            let another = bench.accepts_on(scene, &moved, &subject).await?;
             if another.outcome.identity() == base.outcome.identity() {
                 return Err(at(scene)("identity ignores the subject".into()));
             }
@@ -203,6 +203,7 @@ fn malformed_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
                         ("unparsable body", Fault::Body(IdpBody::Unparsable)),
                         ("oversized body", Fault::Body(IdpBody::Oversized)),
                     ],
+                    None,
                 )
                 .await?;
         }
@@ -235,7 +236,7 @@ fn transport_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
         while let Some(scene) = bench.scene(index).await? {
             index += 1;
             bench
-                .rejects_at_each_call(scene, &Input::good(), &faults)
+                .rejects_at_each_call(scene, &Input::good(), &faults, None)
                 .await?;
         }
         Ok(())
@@ -254,7 +255,7 @@ fn leak_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
             bench.accepts(scene, &Input::good()).await?;
             let status = [("failure status", Fault::Status(500))];
             bench
-                .rejects_at_each_call(scene, &Input::good(), &status)
+                .rejects_at_each_call(scene, &Input::good(), &status, None)
                 .await?;
             let refused = Input::new("missing identifier", |_, a| a.subject = None);
             bench.rejects(scene, &refused).await?;

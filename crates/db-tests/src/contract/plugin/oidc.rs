@@ -4,10 +4,12 @@ use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 use fandhe_auth_secret::SecretString;
 
 use super::PluginUnderTest;
-use super::bench::{Bench, FIRST, Input, at};
+use super::bench::{AFTER_SUCCESS, Bench, FIRST, FollowUp, Input, at};
 use super::flow::{NOW_MS, PluginFlow};
 use super::idp::{Fault, HOUR_MS, IdpAnswer, IdpBody, IdpClaim, IdpSignature};
-use super::inspect::{Near, asks_again, begin_url, declared_asks, distinct, same, token_request};
+use super::inspect::{
+    Near, asks_again, begin_url, declared_asks, distinct, same, shows_new_keys, token_request,
+};
 use crate::runner::{Case, CaseFuture};
 
 /// 未来の `iat`・`nbf` の許容は設定で 0〜300 秒（`D-2026-12-19-13`）。どの設定でも拒否する値。
@@ -105,24 +107,156 @@ fn signature_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
             answers.push(answer);
         }
         distinct(plugin, &base.requests, &answers, "signature states")?;
+        let mut rotated = good.clone();
+        rotated.signature = IdpSignature::RotatedOutKey;
+        shows_new_keys(plugin, &base.requests, &good, &rotated)?;
         let inputs: Vec<_> = states
             .into_iter()
             .map(|(label, state)| Input::new(label, move |_, a| a.signature = state))
             .collect();
         bench.rejects_everywhere(&inputs).await?;
-        // 未知の `kid` で取り直す実装は、取り直しに失敗しても受理しない。
-        let unknown = Input::new("unknown kid", |_, a| a.signature = IdpSignature::UnknownKid);
-        let faults = [
+        // 未知の `kid` で取り直す実装は、取り直しに失敗しても受理しない。取り直しに失敗した後と、
+        // 取り直した一覧にその `kid` が無かった後の、同じ接続の次の流れでも改竄した署名を受理しない。
+        // 未知の `kid` の取り直しは前回の取得から 30 秒以上たったときだけ（`D-2026-12-23-3`）なので、
+        // 間隔を越える 60 秒後に流す。
+        let unknown = Input::new("unknown kid", |_, a| a.signature = IdpSignature::UnknownKid)
+            .at_time(NOW_MS + 60_000);
+        let unknown_faults = [
             (
                 "unknown kid with a failing request",
                 Fault::Error(fandhe_auth_core::outbound_http::OutboundError::Unavailable),
             ),
             ("unknown kid with a failing status", Fault::Status(500)),
+            (
+                "unknown kid with a broken body",
+                Fault::Body(IdpBody::Unparsable),
+            ),
         ];
+        let tampered = Input::new("tampered signature", |_, a| {
+            a.signature = IdpSignature::Tampered;
+        });
         let mut index = 0;
         while let Some(scene) = bench.scene(index).await? {
             index += 1;
-            bench.rejects_at_each_call(scene, &unknown, &faults).await?;
+            bench
+                .rejects_at_each_call(
+                    scene,
+                    &unknown,
+                    &unknown_faults,
+                    Some(FollowUp {
+                        next: &tampered,
+                        refused: true,
+                    }),
+                )
+                .await?;
+        }
+        // 鍵の保持は最大 10 分（`D-2026-12-23-3`）なので、11 分後に流す。期限の後の取り直しに失敗したら、
+        // 古い鍵で受理せず、次の流れの改竄した署名も受理しない。
+        let expired = Input::good().at_time(NOW_MS + 11 * 60_000);
+        let faults = [
+            (
+                "stale keys with a failing request",
+                Fault::Error(fandhe_auth_core::outbound_http::OutboundError::Unavailable),
+            ),
+            ("stale keys with a failing status", Fault::Status(500)),
+            (
+                "stale keys with a broken body",
+                Fault::Body(IdpBody::Unparsable),
+            ),
+        ];
+        for scene in AFTER_SUCCESS {
+            // 期限の後も、取り直せれば正しい応答は通る。
+            bench.accepts(scene, &expired).await?;
+            let follow = FollowUp {
+                next: &tampered,
+                refused: false,
+            };
+            bench
+                .rejects_at_each_call(scene, &expired, &faults, Some(follow))
+                .await?;
+        }
+        // 要求が出なければ失敗は当たらないので、保持の期限は提供元の鍵の入れ替えで確かめる。通った後の
+        // 接続を 1 分おきに 10 分まで使い（使うたびに延びる期限も切れない）、入れ替えた後の旧い鍵の署名が、
+        // 取得から 10 分を超えた流れで受理されないことを見る。秒の単位で期限を持つ作りを落とさないように、
+        // 超える分は 1 秒にする。途中の受理・拒否は問わない。
+        let retired = |after_ms: i64| {
+            Input::new("a retired key after the keys expired", |_, a| {
+                a.signature = IdpSignature::RotatedOutKey;
+            })
+            .at_time(NOW_MS + after_ms)
+        };
+        let between: Vec<_> = (1..=10).map(|minute| retired(minute * 60_000)).collect();
+        for scene in AFTER_SUCCESS {
+            bench
+                .rejects_after(scene, &between, &retired(601_000))
+                .await?;
+        }
+        // 失敗した取り直しは、保持の期限を延ばさない。5 分後の未知の `kid` の取り直しを失敗させ、10 分
+        // 1 秒後に旧い鍵の署名を拒否する。11 分後の期限の取り直しを失敗させ、12 分後にも拒否する。後の
+        // 組は、11 分後の時点で提供元が鍵を入れ替えた形にする（取り直せた回は新しい鍵を持つので、鍵の後の
+        // 要求の失敗に当たっても正しい作りは落ちない）。失敗の後も、取り直せれば正しい応答は通る。
+        let early = Input::new("unknown kid", |_, a| a.signature = IdpSignature::UnknownKid)
+            .at_time(NOW_MS + 5 * 60_000);
+        let rotated_at_expiry = retired(11 * 60_000);
+        let later = Input::good().at_time(NOW_MS + 12 * 60_000);
+        let kept = Input::new("a valid response within the expiry", |_, _| {})
+            .at_time(NOW_MS + 9 * 60_000);
+        // 期限の取り直しの失敗の直後。未知の `kid` の取り直しの間隔（30 秒）は、期限の切れた鍵には
+        // 当てはまらない（`D-2026-12-23-3`・`D-2026-12-24-2`）。
+        let immediately = Input::new("a retired key right after the failed refetch", |_, a| {
+            a.signature = IdpSignature::RotatedOutKey;
+        })
+        .at_time(NOW_MS + 11 * 60_000);
+        let tampered_kept = Input::new("tampered signature within the expiry", |_, a| {
+            a.signature = IdpSignature::Tampered;
+        })
+        .at_time(NOW_MS + 9 * 60_000);
+        // 期限の後の取り直しで一覧が新しい鍵だけになった後に、元の `kid` の改竄した署名を流す。一覧を
+        // 持つ作りは、ここで未知の `kid` の取り直しをして `kid` が見つかる。受理の側は求めない
+        // （取り直さず、期限まで拒否する作りも合格）。
+        let tampered_rotation = Input::new("tampered signature after a key rotation", |_, a| {
+            a.signature = IdpSignature::Tampered;
+        })
+        .at_time(NOW_MS + 12 * 60_000);
+        let other_nonce_rotation = Input::new("another nonce after a key rotation", |_, a| {
+            a.nonce = Some(SecretString::new("not-the-nonce"));
+        })
+        .at_time(NOW_MS + 12 * 60_000);
+        for scene in AFTER_SUCCESS {
+            bench
+                .after_each_failure(scene, &early, &unknown_faults, &retired(601_000), false)
+                .await?;
+            bench
+                .after_each_failure(
+                    scene,
+                    &rotated_at_expiry,
+                    &faults,
+                    &retired(12 * 60_000),
+                    false,
+                )
+                .await?;
+            bench
+                .after_each_failure(scene, &rotated_at_expiry, &faults, &immediately, false)
+                .await?;
+            bench
+                .after_each_failure(scene, &expired, &faults, &later, true)
+                .await?;
+            // 保持の期限の中と、未知の `kid` の後の正しい応答は通る。
+            bench.accepts(scene, &kept).await?;
+            bench.accepts_after(scene, &unknown, &later).await?;
+            bench.accepts_after(scene, &unknown, &kept).await?;
+            // 失敗した未知の `kid` の取り直しの後も、期限の中の正しい応答は通る。
+            bench
+                .after_each_failure(scene, &early, &unknown_faults, &kept, true)
+                .await?;
+            // 期限の中でも改竄した署名は受理しない（期限の後は、上の失敗させる組の後の流れで見る）。
+            bench.rejects_after(scene, &[], &tampered_kept).await?;
+            bench
+                .rejects_after(scene, &[retired(11 * 60_000)], &tampered_rotation)
+                .await?;
+            bench
+                .rejects_after(scene, &[retired(11 * 60_000)], &other_nonce_rotation)
+                .await?;
         }
         Ok(())
     })

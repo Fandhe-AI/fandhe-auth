@@ -305,6 +305,54 @@ pub enum Check {
     KeysMarkedBeforeStatus,
     /// 本文を解析する前に取得済みと記録する。
     KeysMarkedBeforeParse,
+    /// 取り直しの前に鍵を消し、不達でも取得済みとみなす。
+    KeysDroppedUnreachable,
+    /// 同じく、失敗の状態コードでも。
+    KeysDroppedStatus,
+    /// 同じく、崩れた本文でも。
+    KeysDroppedBrokenBody,
+    /// 同じく、取り直した一覧に `kid` が無くても。
+    KeysDroppedKidAbsent,
+    /// 取り直せた一覧に `kid` が無いまま受理する。
+    AbsentKidAccepted,
+    /// 鍵の保持の期限の後の取り直しに失敗しても、古い鍵で受理する。
+    StaleKeys,
+    /// 一度取った鍵を、期限なく使い続ける。
+    KeysNeverExpire,
+    /// 鍵の保持の期限を、使うたびに延ばす。
+    KeysExpireAfterLastUse,
+    /// `encode` が鍵の入れ替えを応答に出さない。
+    CollapsedRotation,
+    /// 保持の期限を過ぎた接続では、取り直した後も正しい応答を拒否する。
+    RejectsAfterExpiry,
+    /// 失敗した取り直しで、鍵の保持の期限が延びる。
+    ExpiryExtendedOnFailure,
+    /// 失敗した期限の取り直しで、鍵の保持の期限が延びる。
+    ExpiryExtendedOnExpiryFailure,
+    /// 期限切れの取り直しに失敗した後、30 秒以内は手元の鍵を使う。
+    StaleKeysWithinInterval,
+    /// 未知の `kid` を見た接続では、鍵の期限まで正しい応答を拒否し続ける。
+    RejectsUntilExpiryAfterUnknownKid,
+    /// 取り直しに失敗した接続では、鍵の期限まで正しい応答を拒否する。
+    RejectsAfterFailedRefetch,
+    /// 取得から時間がたった鍵を持つ接続では、検証を省く。
+    LaxWithKeptKeys,
+    /// 期限の後は、取り直しても検証を省く。
+    LaxAfterExpiry,
+    /// 署名の検証を省く: 手元に鍵が無く、この流れで初めて取る。
+    LaxOnFirstFetch,
+    /// 署名の検証を省く: 期限の中の手元の鍵を使う。
+    LaxWithHeldKeys,
+    /// 署名の検証を省く: 未知の `kid` で取り直して、その `kid` が見つかった。
+    LaxAfterKidRefetch,
+    /// claim の照合を省く: 未知の `kid` で取り直して、その `kid` が見つかった。
+    LaxClaimsAfterKidRefetch,
+    /// 署名の検証を省く: 取り直しに失敗した後に、手元の鍵を使う。
+    LaxAfterFailedRefetch,
+    /// 期限の中でも、取得から時間がたつと正しい応答を拒否する。
+    RejectsKeptKeys,
+    /// 未知の `kid` を見た接続では、後の正しい応答も拒否する。
+    RejectsAfterUnknownKid,
     /// OIDC なのに鍵の一覧の宛先を照会先と宣言し、そこへ client secret を送る。
     SecretToKeys,
     /// 何も足さず、認可要求の必須の引数を再認証の引数と宣言する。

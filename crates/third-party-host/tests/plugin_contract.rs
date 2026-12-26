@@ -130,10 +130,18 @@ impl PluginUnderTest for UnderTest {
             S::OtherConnectionKey => (ALGORITHM, "other-connection", "valid"),
             S::UnknownKid => (ALGORITHM, "unknown", "valid"),
             S::KeyTypeMismatch => ("HS256", KEY_ID, "hmac-with-public-key"),
+            // 旧い鍵の署名は、入れ替え前の正しい署名と同じ。
+            S::RotatedOutKey => (ALGORITHM, KEY_ID, "valid"),
+        };
+        // 提供元が今公開している鍵。入れ替えた後は旧い鍵が無い。
+        let published = match answer.signature() {
+            S::RotatedOutKey => "key-2",
+            _ => KEY_ID,
         };
         let mut lines = vec![
             format!("alg: {alg}"),
             format!("kid: {kid}"),
+            format!("published-kid: {published}"),
             format!("signature: {signature}"),
             format!("email: {}", answer.email()),
         ];

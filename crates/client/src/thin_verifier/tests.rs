@@ -2,6 +2,7 @@
 //! 相手は `for_test` と偽の口で、解析も本物の署名も無い。件数つきの契約テストは別の TASK が持つ。
 
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
@@ -14,6 +15,7 @@ mod downstream_negative_cases;
 mod downstream_negative_run;
 mod downstream_positive_data;
 mod downstream_positive_run;
+mod iat_future;
 mod id_token;
 pub(crate) mod id_token_fakes;
 mod issuer_development;
@@ -39,7 +41,7 @@ const KINDS: [TokenKind; 3] = [TokenKind::Id, TokenKind::Access, TokenKind::Logo
 const ALGS: [AllowedAlg; 2] = [AllowedAlg::Es256, AllowedAlg::Rs256];
 
 /// `Rejection` の全ての変種（試験で共用する）。
-pub(crate) const ALL_REJECTIONS: [Rejection; 14] = [
+pub(crate) const ALL_REJECTIONS: [Rejection; 15] = [
     Rejection::TooLong,
     Rejection::Malformed,
     Rejection::AlgNotAllowed,
@@ -52,6 +54,7 @@ pub(crate) const ALL_REJECTIONS: [Rejection; 14] = [
     Rejection::AudMismatch,
     Rejection::Expired,
     Rejection::NotYetValid,
+    Rejection::IssuedInFuture,
     Rejection::MissingClaim,
     Rejection::ForbiddenClaim,
 ];
@@ -71,8 +74,18 @@ fn _exhaustive(r: Rejection) {
         | Rejection::AudMismatch
         | Rejection::Expired
         | Rejection::NotYetValid
+        | Rejection::IssuedInFuture
         | Rejection::MissingClaim
         | Rejection::ForbiddenClaim => {}
+    }
+}
+
+/// ID トークンの許容幅は試験用の仮の値（5 秒）。
+fn policy_kind(kind: TokenKind) -> PolicyKind {
+    match kind {
+        TokenKind::Id => PolicyKind::Id(IatFutureTolerance::new(Duration::from_secs(5)).unwrap()),
+        TokenKind::Access => PolicyKind::Access,
+        TokenKind::Logout => PolicyKind::Logout,
     }
 }
 
@@ -80,7 +93,7 @@ fn policy_with(kind: TokenKind, allowed: Vec<AllowedAlg>) -> VerifierPolicy {
     VerifierPolicy::new(
         ExpectedIssuer::new(ISS).unwrap(),
         ExpectedAudience::new(AUD).unwrap(),
-        kind,
+        policy_kind(kind),
         allowed,
         64,
     )
@@ -314,11 +327,13 @@ fn policy_values_are_validated() {
         ExpectedAudience::new(AUD).unwrap(),
     );
     assert_eq!(
-        VerifierPolicy::new(i.clone(), a.clone(), TokenKind::Id, vec![], 1).unwrap_err(),
+        VerifierPolicy::new(i.clone(), a.clone(), policy_kind(TokenKind::Id), vec![], 1)
+            .unwrap_err(),
         PolicyRejected::NoAllowedAlg
     );
     assert_eq!(
-        VerifierPolicy::new(i, a, TokenKind::Id, vec![AllowedAlg::Es256], 0).unwrap_err(),
+        VerifierPolicy::new(i, a, policy_kind(TokenKind::Id), vec![AllowedAlg::Es256], 0)
+            .unwrap_err(),
         PolicyRejected::MaxLenZero
     );
 }

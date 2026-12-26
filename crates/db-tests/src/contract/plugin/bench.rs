@@ -14,6 +14,13 @@
 //! | 直前の失敗の、ほかの不達の種類・500 以外の状態コード・上限超えの本文 | 失敗の形は 3 つに代表させる |
 //! | 直前の拒否の、識別子の欠落以外 | 拒否の形は 1 つに代表させる |
 //! | 直前の 2 回以上の流れの組 | 直前の 1 回まで |
+//! | 未知の `kid` の後の流れは、直後の改竄した署名の 1 回だけ（ほかの署名の状態・2 回目より後の流れは流さない） | 鍵を失った接続は改竄した署名の受理で分かる |
+//! | 鍵の入れ替えの後の未知の `kid` の取り直しで `kid` が見つかる流れは、改竄した署名と別の `nonce` だけ（`iss`・`aud`・`exp` などは流さない） | 照合を省くことは `nonce` の 1 つで代表させる |
+//! | 鍵の保持の期限の後の流れは、直前に正常系が通った接続だけ | 鍵を保持しうる接続はこの形で足りる |
+//! | 使うたびに延びる期限が 1 分以下の保持 | 期限の確認は 1 分おきに使う |
+//! | 取得から 10 分を超える分が 1 秒以内の保持 | 秒の単位で期限を持つ作りを落とさない |
+//! | 取り直しの間隔の中（30 秒以内）で取り直すか | 要求の回数の上限は、この試験の合否の条件にしていない |
+//! | 鍵のほかの取得（discovery など）の保持の期限 | 値が未決 |
 
 use std::fmt;
 use std::sync::Mutex;
@@ -95,6 +102,18 @@ pub(super) struct Scene {
 
 const fn scene(again: bool, prior: Prior) -> Scene {
     Scene { again, prior }
+}
+
+/// 直前に正常系が通った接続の場面。
+pub(super) const AFTER_SUCCESS: [Scene; 2] =
+    [scene(false, Prior::Success), scene(true, Prior::Success)];
+
+/// 失敗させた回の後に、同じ接続で続けて流すもの。
+pub(super) struct FollowUp<'a> {
+    /// 次の流れの入力。拒否を求める。
+    pub(super) next: &'a Input,
+    /// 要求を失敗させない回でも、流した入力そのものの拒否を求める。
+    pub(super) refused: bool,
 }
 
 /// 初めて使う接続の場面。
@@ -695,23 +714,29 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
 
     /// `input` を流したときの各要求を 1 つずつ失敗させ、どれも拒否されることを確かめる
     /// （`LIB-7`・`PLG-30`）。回数は同じ条件の新しい接続で数え、失敗が届かなければ不合格にする。
+    ///
+    /// `follow` があれば、流した後の同じ接続でその入力をもう 1 回流し、拒否を求める（要求を失敗させ
+    /// なかった回の後も同じ）。失敗させる要求が無い作りは、その組が当たらない。
     pub(super) async fn rejects_at_each_call(
         &mut self,
         scene: Scene,
         input: &Input,
         faults: &[(&str, Fault)],
+        follow: Option<FollowUp<'_>>,
     ) -> Result<(), String> {
+        let next = follow.as_ref().map(|f| f.next);
         let run = async {
             let (flow, answer) = self.prepare(scene, input).await?;
             let scope = self.scope(flow.n)?;
-            let calls = self
-                .drive(&flow, &scope, Reply::Answer(answer))
-                .await?
-                .requests
-                .len();
+            let counted = self.drive(&flow, &scope, Reply::Answer(answer)).await?;
+            if counted.result.is_ok() && follow.as_ref().is_some_and(|f| f.refused) {
+                return Err(format!("accepted: {}", input.label));
+            }
+            let calls = counted.requests.len();
             if calls == 0 {
                 return Err(format!("never asked: {}", input.label));
             }
+            self.rejects_next(&flow, next, &input.label).await?;
             for call in 1..=calls {
                 for (reason, fault) in faults {
                     let (flow, answer) = self.prepare(scene, input).await?;
@@ -724,11 +749,141 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
                     if ran.result.is_ok() {
                         return Err(format!("accepted: {reason} at request {call}"));
                     }
+                    let before = format!("{reason} at request {call}");
+                    self.rejects_next(&flow, next, &before).await?;
                 }
             }
             Ok(())
         };
         run.await.map_err(at(scene))
+    }
+
+    /// `flow` と同じ接続の次の流れで、`next` が拒否されることを確かめる（`next` が無ければ何もしない）。
+    async fn rejects_next(
+        &mut self,
+        flow: &PluginFlow,
+        next: Option<&Input>,
+        before: &str,
+    ) -> Result<(), String> {
+        let Some(next) = next else {
+            return Ok(());
+        };
+        let again = flow.reauth().is_required();
+        let mut following = self.flow(flow.n, flow.round + 1, again)?;
+        // 時刻は戻さない（取り直しの間隔や鍵の保持の期限を持つ実装が、同じ経路を通るように）。
+        following.now_ms = next.now_ms.map_or(flow.now_ms, |now| now.max(flow.now_ms));
+        let mut answer = self.answer(&following);
+        (next.edit)(&following, &mut answer);
+        let label = format!("{} after {before}", next.label);
+        self.refused(following, answer, &label).await
+    }
+
+    /// 通った後の同じ接続で `between` を順に流し（受理も拒否も問わない）、続けて `last` が拒否される
+    /// ことを確かめる。
+    pub(super) async fn rejects_after(
+        &mut self,
+        scene: Scene,
+        between: &[Input],
+        last: &Input,
+    ) -> Result<(), String> {
+        let run = async {
+            let start = self.stage(scene).await?;
+            let mut round = start.round;
+            for input in between {
+                let (flow, answer) = self.edited(start.n, round, scene.again, input)?;
+                let scope = self.scope(flow.n)?;
+                self.drive(&flow, &scope, Reply::Answer(answer)).await?;
+                round += 1;
+            }
+            let (flow, answer) = self.edited(start.n, round, scene.again, last)?;
+            self.refused(flow, answer, &last.label).await
+        };
+        run.await.map_err(at(scene))
+    }
+
+    /// 通った後の同じ接続で、`failing` の要求を 1 つずつ失敗させた後に、`last` を流す。`accepted` なら
+    /// 受理、そうでなければ拒否を求める。要求を失敗させた回の後だけを見る（失敗させない回の後は見ない）。
+    pub(super) async fn after_each_failure(
+        &mut self,
+        scene: Scene,
+        failing: &Input,
+        faults: &[(&str, Fault)],
+        last: &Input,
+        accepted: bool,
+    ) -> Result<(), String> {
+        let run = async {
+            let start = self.stage(scene).await?;
+            let (flow, answer) = self.edited(start.n, start.round, scene.again, failing)?;
+            let scope = self.scope(flow.n)?;
+            let counted = self.drive(&flow, &scope, Reply::Answer(answer)).await?;
+            let calls = counted.requests.len();
+            if calls == 0 {
+                return Err(format!("never asked: {}", failing.label));
+            }
+            for call in 1..=calls {
+                for (reason, fault) in faults {
+                    let start = self.stage(scene).await?;
+                    let (flow, answer) = self.edited(start.n, start.round, scene.again, failing)?;
+                    let scope = self.scope(flow.n)?;
+                    let reply = Reply::AtCall(call, *fault, answer);
+                    let ran = self.drive(&flow, &scope, reply).await?;
+                    if ran.requests.len() < call {
+                        return Err(format!("request {call} never arrived: {reason}"));
+                    }
+                    if ran.result.is_ok() {
+                        return Err(format!("accepted: {reason} at request {call}"));
+                    }
+                    let (flow, answer) =
+                        self.edited(start.n, start.round + 1, scene.again, last)?;
+                    let label = format!("{} after {reason} at request {call}", last.label);
+                    if accepted {
+                        self.accept(flow, answer, &label).await?;
+                    } else {
+                        self.refused(flow, answer, &label).await?;
+                    }
+                }
+            }
+            Ok(())
+        };
+        run.await.map_err(at(scene))
+    }
+
+    /// 通った後の同じ接続で `between` を流し（受理も拒否も問わない）、続けて `last` が受理されることを
+    /// 確かめる。
+    pub(super) async fn accepts_after(
+        &mut self,
+        scene: Scene,
+        between: &Input,
+        last: &Input,
+    ) -> Result<(), String> {
+        let run = async {
+            let start = self.stage(scene).await?;
+            let (flow, answer) = self.edited(start.n, start.round, scene.again, between)?;
+            let scope = self.scope(flow.n)?;
+            self.drive(&flow, &scope, Reply::Answer(answer)).await?;
+            let (flow, answer) = self.edited(start.n, start.round + 1, scene.again, last)?;
+            let label = format!("{} after {}", last.label, between.label);
+            self.accept(flow, answer, &label).await?;
+            Ok(())
+        };
+        run.await.map_err(at(scene))
+    }
+
+    /// 接続 `n` の `round` 回目の流れと、入力を当てた応答。
+    fn edited(
+        &self,
+        n: u32,
+        round: u32,
+        again: bool,
+        input: &Input,
+    ) -> Result<(PluginFlow, IdpAnswer), String> {
+        let mut flow = self.flow(n, round, again)?;
+        if let Some(now_ms) = input.now_ms {
+            flow.now_ms = now_ms;
+        }
+        let mut answer = self.answer(&flow);
+        (input.edit)(&flow, &mut answer);
+        Ok((flow, answer))
     }
 
     /// 何も送らずに拒否することを確かめる。`change` は流れか通信の口を取り違える。

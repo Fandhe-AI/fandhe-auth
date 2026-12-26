@@ -1,6 +1,7 @@
 //! 3 方式の模擬 Plugin と、わざと壊した振る舞い（公開しない）。署名は目印で表し、暗号は実装しない（`DPOL-47`）。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -28,6 +29,7 @@ const TOKEN_URL: &str = "https://idp.mock.invalid/token";
 const SECOND_URL: &str = "https://idp.mock.invalid/second";
 /// アクセストークンの発行先の照会の宛先（OAuth の照会する作りだけ）。
 const CHECK_URL: &str = "https://idp.mock.invalid/check";
+const DISCOVERY_URL: &str = "https://idp.mock.invalid/discovery";
 const MAX_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,6 +93,12 @@ pub struct Shape {
     pub numeric: bool,
     /// 鍵の後に利用者情報も取る（OIDC）。
     pub userinfo: bool,
+    /// 取り直しは前回の取得から 30 秒以上たったときだけ。
+    pub timed: bool,
+    /// 鍵のほかに discovery の役の取得をして、接続ごとに期限なく保持する（OIDC）。
+    pub discovery: bool,
+    /// 未知の `kid` で鍵を取り直さない。
+    pub no_refetch: bool,
     /// アクセストークンの発行先を照会する（OAuth）。
     pub introspects: bool,
     /// 未来の `iat`・`nbf` の許容（ミリ秒）。
@@ -127,6 +135,10 @@ struct Now {
     connection: String,
     again: bool,
     past: Option<Past>,
+    /// この流れは署名の検証を省く。
+    unsigned: bool,
+    /// この流れは claim の照合を省く。
+    unclaimed: bool,
 }
 
 /// 予約の名前を宣言する変異。宣言した引数は正しい認可要求にいつもある。
@@ -148,10 +160,20 @@ pub struct Mock {
     /// 知らない `kid` を拒否した接続と、鍵の取得に失敗した接続。
     unknown_seen: Mutex<HashSet<String>>,
     keys_missed: Mutex<HashMap<String, Stopped>>,
+    /// 取り直しで鍵を消した接続と、取り直しの止まった段（`None` は取り直せたが `kid` が無い）。
+    keys_dropped: Mutex<HashMap<String, Option<Stopped>>>,
+    /// discovery の役の取得を済ませた接続。
+    discovered: Mutex<HashSet<String>>,
+    /// 持っている鍵の一覧が、入れ替え後の鍵だけになった接続。
+    rotated_held: Mutex<HashSet<String>>,
+    /// 期限切れの鍵の取り直しに失敗した時刻。
+    grace: Mutex<HashMap<String, i64>>,
     /// 直前に失敗した要求が、どこで止まったか。
     stopped: Mutex<Option<Stopped>>,
     /// 鍵の一覧を保持した接続。
-    keyed: Mutex<HashSet<String>>,
+    keyed: Mutex<HashMap<String, i64>>,
+    /// 取り直しの要求を出した回数。
+    pub refetches: Arc<AtomicUsize>,
     calls: AtomicUsize,
 }
 
@@ -214,9 +236,14 @@ impl Mock {
             first: Mutex::new(Vec::new()),
             now: Mutex::new(Now::default()),
             history: Mutex::new(HashMap::new()),
-            keyed: Mutex::new(HashSet::new()),
+            keyed: Mutex::new(HashMap::new()),
+            refetches: Arc::default(),
             unknown_seen: Mutex::new(HashSet::new()),
             keys_missed: Mutex::new(HashMap::new()),
+            keys_dropped: Mutex::new(HashMap::new()),
+            discovered: Mutex::new(HashSet::new()),
+            rotated_held: Mutex::new(HashSet::new()),
+            grace: Mutex::new(HashMap::new()),
             stopped: Mutex::new(None),
             calls: AtomicUsize::new(0),
         }
@@ -269,6 +296,8 @@ impl Mock {
             connection,
             again: flow.reauth().is_required(),
             past,
+            unsigned: false,
+            unclaimed: false,
         };
     }
 
@@ -360,6 +389,9 @@ impl Mock {
             return self.holder(flow, fields);
         }
         self.signature(fields)?;
+        if self.now.lock().expect("lock").unclaimed {
+            return self.holder(flow, fields);
+        }
         self.issuer(flow, fields)?;
         self.audience(flow.client_id(), fields)?;
         if self.method == ExternalAuthMethod::Oidc {
@@ -378,7 +410,14 @@ impl Mock {
 
     fn signature(&self, fields: &Fields) -> Result<(), PluginError> {
         let first = |name| fields.get(name).and_then(|v| v.first()).map(String::as_str);
+        if self.now.lock().expect("lock").unsigned {
+            return Ok(());
+        }
         let connection = self.now.lock().expect("lock").connection.clone();
+        // 鍵を消して取得済みの印だけが残ると、今の `kid` に見える署名を照らさない。
+        if first("kid") == Some("current") && self.lost_keys(&connection) {
+            return Ok(());
+        }
         if self.thinks_keyed(&connection) {
             return Ok(());
         }
@@ -621,6 +660,30 @@ impl Mock {
         })
     }
 
+    fn drop_keys(&self, connection: &str, failed: bool) {
+        let at = failed.then(|| self.stopped.lock().expect("lock").unwrap_or(Stopped::Send));
+        let mut dropped = self.keys_dropped.lock().expect("lock");
+        dropped.insert(connection.to_string(), at);
+    }
+
+    /// 取り直しの前に鍵を消し、取り直せなくても取得済みとみなす壊れ方に当たるか。
+    fn lost_keys(&self, connection: &str) -> bool {
+        let dropped = self.keys_dropped.lock().expect("lock");
+        dropped.get(connection).is_some_and(|at| {
+            self.skips(match at {
+                None => Check::KeysDroppedKidAbsent,
+                Some(Stopped::Send) => Check::KeysDroppedUnreachable,
+                Some(Stopped::Status) => Check::KeysDroppedStatus,
+                Some(Stopped::Parse) => Check::KeysDroppedBrokenBody,
+            })
+        })
+    }
+
+    /// 提供元が鍵を入れ替えた後の応答か。
+    fn rotated(&self, answer: &IdpAnswer) -> bool {
+        answer.signature() == IdpSignature::RotatedOutKey && !self.skips(Check::CollapsedRotation)
+    }
+
     async fn honest<H: OutboundHttp>(
         &self,
         flow: &PluginFlow,
@@ -658,6 +721,29 @@ impl Mock {
         }
     }
 
+    /// 取れた一覧を持つ作りは、古い `kid` が無い一覧でも置き換える。
+    fn hold(&self, connection: &str, now: i64, response: Option<&Fields>) {
+        let Some(key) = response.and_then(|r| r.get("key")) else {
+            return;
+        };
+        if self.shape.keys == Keys::Each {
+            return;
+        }
+        let mut rotated = self.rotated_held.lock().expect("lock");
+        if key.first().map(String::as_str) == Some("current") {
+            rotated.remove(connection);
+        } else {
+            rotated.insert(connection.to_string());
+            let mut keyed = self.keyed.lock().expect("lock");
+            keyed.insert(connection.to_string(), now);
+        }
+    }
+
+    /// この流れの署名の検証を省く。
+    fn skip_signature(&self) {
+        self.now.lock().expect("lock").unsigned = true;
+    }
+
     fn keys_request(&self, flow: &PluginFlow) -> OutboundRequest {
         let mut request = OutboundRequest::new(OutboundMethod::Get, SECOND_URL);
         if self.skips(Check::SecretToKeys) {
@@ -678,16 +764,55 @@ impl Mock {
         let unverified = || self.outcome(flow, "unverified".to_string());
         let oauth = self.method == ExternalAuthMethod::OAuth;
         let id = flow.connection().connection_id().as_str().to_string();
-        let keyed = self.keyed.lock().expect("lock").contains(&id);
+        let fetched = self.keyed.lock().expect("lock").get(&id).copied();
+        let now = flow.now_ms();
+        let expired =
+            fetched.is_some_and(|at| now - at > 600_000) && !self.skips(Check::KeysNeverExpire);
+        // 期限切れの取り直しに失敗してから 30 秒以内は、手元の鍵を使う壊れ方。
+        let graced = self.skips(Check::StaleKeysWithinInterval)
+            && self
+                .grace
+                .lock()
+                .expect("lock")
+                .get(&id)
+                .is_some_and(|at| now - at <= 30_000);
+        let keyed = fetched.is_some() && (!expired || graced);
+        if keyed && self.skips(Check::KeysExpireAfterLastUse) {
+            self.keyed.lock().expect("lock").insert(id.clone(), now);
+        }
         let keys = self.shape.two_calls && !oauth;
         let mut call = 1;
+        let aged = fetched.is_some_and(|at| now - at > 480_000 && now - at <= 600_000);
+        if keys && aged && self.skips(Check::RejectsKeptKeys) {
+            return Err(PluginError::Signature);
+        }
+        let discovered = self.discovered.lock().expect("lock").contains(&id);
+        if keys && self.shape.discovery && !discovered {
+            let request = OutboundRequest::new(OutboundMethod::Get, DISCOVERY_URL);
+            if self.call(http, call, request).await?.is_none() {
+                return unverified();
+            }
+            self.discovered.lock().expect("lock").insert(id.clone());
+            call += 1;
+        }
         if keys && self.shape.keys == Keys::Prefetch && !keyed {
             let response = self.call(http, call, self.keys_request(flow)).await;
             if response.is_err() {
                 self.miss_keys(&id);
             }
-            self.keys_of(response?)?;
-            self.keyed.lock().expect("lock").insert(id.clone());
+            if response.is_err() && expired {
+                self.grace.lock().expect("lock").insert(id.clone(), now);
+            }
+            if response.is_err() && expired && self.skips(Check::ExpiryExtendedOnExpiryFailure) {
+                self.keyed.lock().expect("lock").insert(id.clone(), now);
+            }
+            // 期限の後の取り直しに失敗しても、古い鍵を使う壊れ方。
+            if !(response.is_err() && expired && self.skips(Check::StaleKeys)) {
+                let response = response?;
+                self.hold(&id, now, response.as_ref());
+                self.keys_of(response)?;
+                self.keyed.lock().expect("lock").insert(id.clone(), now);
+            }
             call += 1;
         }
         let Some(mut token) = self.call(http, call, self.exchange(flow)).await? else {
@@ -698,15 +823,76 @@ impl Mock {
             self.call(http, call, self.exchange(flow)).await?;
             call += 1;
         }
-        if keys && self.shape.keys != Keys::Each && keyed {
+        if keys && self.shape.keys != Keys::Each && keyed && !self.shape.no_refetch {
             let known = token.get("kid").and_then(|v| v.first()).map(String::as_str);
             if known != Some("current") {
+                if self.shape.timed && fetched.is_some_and(|at| now - at < 30_000) {
+                    return Err(PluginError::Signature);
+                }
+                self.refetches.fetch_add(1, Ordering::Relaxed);
+                if self.shape.discovery {
+                    // discovery から取り直す作り。
+                    let request = OutboundRequest::new(OutboundMethod::Get, DISCOVERY_URL);
+                    if self.call(http, call, request).await?.is_none() {
+                        return unverified();
+                    }
+                    call += 1;
+                }
                 let refetched = self.call(http, call, self.keys_request(flow)).await;
-                match refetched.and_then(|r| self.keys_of(r)) {
+                let refetched = refetched.and_then(|r| self.keys_of(r));
+                if refetched.is_err() && self.skips(Check::ExpiryExtendedOnFailure) {
+                    self.keyed.lock().expect("lock").insert(id.clone(), now);
+                }
+                self.drop_keys(&id, refetched.is_err());
+                match refetched {
                     Err(_) if self.skips(Check::RefetchFailure) => return unverified(),
                     other => other?,
                 }
+                self.keyed.lock().expect("lock").insert(id.clone(), now);
+                if self.skips(Check::AbsentKidAccepted) {
+                    return unverified();
+                }
             }
+        }
+        // 持っている一覧に無い `kid` は、未知の `kid` として取り直す。
+        let listed = !(keyed && self.rotated_held.lock().expect("lock").contains(&id));
+        let current = token.get("kid").and_then(|v| v.first()).map(String::as_str);
+        if keys && !listed && current == Some("current") {
+            let recent = fetched.is_some_and(|at| now - at < 30_000);
+            if self.shape.no_refetch || (self.shape.timed && recent) {
+                return Err(PluginError::Signature);
+            }
+            self.refetches.fetch_add(1, Ordering::Relaxed);
+            if self.shape.discovery {
+                let request = OutboundRequest::new(OutboundMethod::Get, DISCOVERY_URL);
+                if self.call(http, call, request).await?.is_none() {
+                    return unverified();
+                }
+                call += 1;
+            }
+            let response = self.call(http, call, self.keys_request(flow)).await?;
+            self.hold(&id, now, response.as_ref());
+            self.keys_of(response)?;
+            self.keyed.lock().expect("lock").insert(id.clone(), now);
+            call += 1;
+            if self.skips(Check::LaxAfterKidRefetch) {
+                self.skip_signature();
+            }
+            if self.skips(Check::LaxClaimsAfterKidRefetch) {
+                self.now.lock().expect("lock").unclaimed = true;
+            }
+        }
+        let failed_before = self
+            .keys_dropped
+            .lock()
+            .expect("lock")
+            .get(&id)
+            .is_some_and(Option::is_some);
+        if (keys && fetched.is_none() && self.skips(Check::LaxOnFirstFetch))
+            || (keys && keyed && self.skips(Check::LaxWithHeldKeys))
+            || (keys && keyed && failed_before && self.skips(Check::LaxAfterFailedRefetch))
+        {
+            self.skip_signature();
         }
         let mut user = None;
         if oauth && self.shape.two_calls {
@@ -734,11 +920,18 @@ impl Mock {
             token.remove("for");
             token.extend(checked.into_iter().filter(|(name, _)| name == "for"));
         }
-        if self.lax() {
+        let aged_keys = keyed && fetched.is_some_and(|at| now - at > 480_000);
+        if expired && self.skips(Check::LaxAfterExpiry) {
+            self.skip_signature();
+        }
+        if self.lax() || (aged_keys && self.skips(Check::LaxWithKeptKeys)) {
             let subject = self.subject(user.as_ref().unwrap_or(&token));
             return self.outcome(flow, subject.unwrap_or_else(|_| "unverified".to_string()));
         }
         self.verify(flow, &token)?;
+        if !oauth && !self.shape.two_calls && !self.skips(Check::KeysNeverExpire) {
+            self.keys_of(Some(token.clone()).filter(|t| t.contains_key("key")))?;
+        }
         let waits_keys = keys
             && match self.shape.keys {
                 Keys::Each => true,
@@ -750,9 +943,19 @@ impl Mock {
             if response.is_err() {
                 self.miss_keys(&id);
             }
-            self.keys_of(response?)?;
-            if self.shape.keys == Keys::Cached {
-                self.keyed.lock().expect("lock").insert(id);
+            if response.is_err() && expired {
+                self.grace.lock().expect("lock").insert(id.clone(), now);
+            }
+            if response.is_err() && expired && self.skips(Check::ExpiryExtendedOnExpiryFailure) {
+                self.keyed.lock().expect("lock").insert(id.clone(), now);
+            }
+            if !(response.is_err() && expired && self.skips(Check::StaleKeys)) {
+                let response = response?;
+                self.hold(&id, now, response.as_ref());
+                self.keys_of(response)?;
+                if self.shape.keys == Keys::Cached {
+                    self.keyed.lock().expect("lock").insert(id.clone(), now);
+                }
             }
             call += 1;
         }
@@ -761,6 +964,25 @@ impl Mock {
             if self.call(http, call, request).await?.is_none() {
                 return unverified();
             }
+        }
+        let seen_unknown = self.unknown_seen.lock().expect("lock").contains(&id);
+        if seen_unknown && self.skips(Check::RejectsAfterUnknownKid) {
+            return Err(PluginError::Signature);
+        }
+        if seen_unknown && keyed && self.skips(Check::RejectsUntilExpiryAfterUnknownKid) {
+            return Err(PluginError::Signature);
+        }
+        let failed_refetch = self
+            .keys_dropped
+            .lock()
+            .expect("lock")
+            .get(&id)
+            .is_some_and(Option::is_some);
+        if failed_refetch && keyed && self.skips(Check::RejectsAfterFailedRefetch) {
+            return Err(PluginError::Signature);
+        }
+        if expired && self.skips(Check::RejectsAfterExpiry) {
+            return Err(PluginError::Signature);
         }
         self.outcome(flow, self.subject(user.as_ref().unwrap_or(&token))?)
     }
@@ -777,6 +999,8 @@ impl Mock {
             S::OtherConnectionKey => ("other-key", "other"),
             S::UnknownKid => ("valid", "unknown"),
             S::KeyTypeMismatch => ("hmac-public-key", "current"),
+            // 旧い鍵の署名は、入れ替え前の正しい署名と同じ。
+            S::RotatedOutKey => ("valid", "current"),
         };
         let mut lines = vec![
             format!("sig={signature}"),
@@ -857,6 +1081,9 @@ impl PluginUnderTest for Mock {
         let mut all = vec![TOKEN_URL.to_string(), SECOND_URL.to_string()];
         if self.shape.introspects || self.shape.userinfo {
             all.push(CHECK_URL.to_string());
+        }
+        if self.shape.discovery {
+            all.push(DISCOVERY_URL.to_string());
         }
         all
     }
@@ -1050,11 +1277,20 @@ impl PluginUnderTest for Mock {
             if !(oauth && self.shape.two_calls) {
                 lines.extend(Self::subject_lines(answer, body));
             }
+            // 鍵の一覧を別に取らない形は、入れ替えた後の一覧をトークンの応答に持つ。
+            if !oauth && !self.shape.two_calls && self.rotated(answer) {
+                lines.push("key=next".to_string());
+            }
             lines
         } else if oauth {
             Self::subject_lines(answer, body)
         } else {
-            vec!["key=current".to_string()]
+            let key = if self.rotated(answer) {
+                "next"
+            } else {
+                "current"
+            };
+            vec![format!("key={key}")]
         };
         if body == IdpBody::Unparsable {
             lines.push("not a pair".to_string());

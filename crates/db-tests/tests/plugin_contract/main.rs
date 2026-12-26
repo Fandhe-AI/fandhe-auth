@@ -8,6 +8,8 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use check::{Check, When};
@@ -117,7 +119,11 @@ fn honest_oidc_plugins_with_three_calls_pass() {
         keys: Keys::Prefetch,
         ..three_calls()
     };
-    passes(ExternalAuthMethod::Oidc, &[three_calls(), prefetch]);
+    let cached = Shape {
+        keys: Keys::Cached,
+        ..three_calls()
+    };
+    passes(ExternalAuthMethod::Oidc, &[three_calls(), prefetch, cached]);
 }
 
 #[test]
@@ -448,6 +454,329 @@ fn mutants_that_mark_the_keys_as_fetched_too_early_fail() {
         let reason =
             format!("accepted: tampered signature [plain/{scene}: {kind} at request {call}]");
         assert_eq!(found, Some(reason), "{keys:?} {check:?}");
+    }
+}
+
+/// 取り直しの前に鍵を消す変異は、次の流れの改竄した署名の受理で落ちる。理由の全文まで固定する
+/// （取り直しの要求が届かなければ落ちない）。
+#[test]
+fn mutants_that_lose_the_keys_on_a_refetch_fail() {
+    for keys in [Keys::Cached, Keys::Prefetch] {
+        for (check, after) in [
+            (
+                Check::KeysDroppedUnreachable,
+                "unknown kid with a failing request at request 2",
+            ),
+            (
+                Check::KeysDroppedStatus,
+                "unknown kid with a failing status at request 2",
+            ),
+            (
+                Check::KeysDroppedBrokenBody,
+                "unknown kid with a broken body at request 2",
+            ),
+            (Check::KeysDroppedKidAbsent, "unknown kid"),
+        ] {
+            let shape = Shape {
+                keys,
+                ..two_calls()
+            };
+            let mode = Mode::Skip(check, When::Always);
+            let found = failure_of(ExternalAuthMethod::Oidc, mode, shape, table::SIGNATURE);
+            let reason =
+                format!("accepted: tampered signature after {after} [plain/after success]");
+            assert_eq!(found, Some(reason), "{keys:?} {check:?}");
+        }
+    }
+}
+
+/// 取り直しの間隔（30 秒）と鍵の保持の期限（10 分）を持つ作り。
+fn timed_shapes() -> [Shape; 3] {
+    let timed = |keys, base| Shape {
+        keys,
+        timed: true,
+        ..base
+    };
+    [
+        timed(Keys::Cached, two_calls()),
+        timed(Keys::Prefetch, two_calls()),
+        timed(Keys::Cached, three_calls()),
+    ]
+}
+
+#[test]
+fn honest_oidc_plugins_that_limit_refetches_pass() {
+    passes(ExternalAuthMethod::Oidc, &timed_shapes());
+}
+
+/// 間隔を守る作りでも、取り直しが実際に試される（試されなければ、取り直しの壊れ方は見えない）。
+#[test]
+fn a_plugin_that_limits_refetches_is_made_to_refetch() {
+    let mut cases = oidc_cases::<Mock>();
+    cases.retain(|case| case.id == table::SIGNATURE);
+    for shape in timed_shapes() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let make = || {
+            let mut mock = Mock::new(ExternalAuthMethod::Oidc, Mode::Honest, shape);
+            mock.refetches = Arc::clone(&count);
+            mock
+        };
+        let run = block_on(run_cases("timed", make, &cases));
+        assert_eq!(run.outcomes()[0].failure(), None, "{shape:?}");
+        assert!(count.load(Ordering::Relaxed) > 0, "{shape:?}");
+    }
+}
+
+/// 間隔と期限を持つ作りの取り直しの壊れ方は、理由の全文まで固定する。
+#[test]
+fn mutants_of_plugins_that_limit_refetches_fail() {
+    let failing = "unknown kid with a failing request at request 2";
+    for shape in timed_shapes().into_iter().take(2) {
+        // 期限の後の鍵の要求は、先に取る作りでは 1 回目、交換の後に取る作りでは 2 回目。
+        let keys_call = if shape.keys == Keys::Prefetch { 1 } else { 2 };
+        for (check, reason) in [
+            (
+                Check::KeysDroppedUnreachable,
+                format!("accepted: tampered signature after {failing}"),
+            ),
+            (
+                Check::KeysDroppedStatus,
+                "accepted: tampered signature after unknown kid with a failing status at request 2"
+                    .to_string(),
+            ),
+            (
+                Check::KeysDroppedBrokenBody,
+                "accepted: tampered signature after unknown kid with a broken body at request 2"
+                    .to_string(),
+            ),
+            (
+                Check::KeysDroppedKidAbsent,
+                "accepted: tampered signature after unknown kid".to_string(),
+            ),
+            (Check::RefetchFailure, format!("accepted: {failing}")),
+            (
+                Check::AbsentKidAccepted,
+                "accepted: unknown kid".to_string(),
+            ),
+            (
+                Check::StaleKeys,
+                format!("accepted: stale keys with a failing request at request {keys_call}"),
+            ),
+        ] {
+            let mode = Mode::Skip(check, When::Always);
+            let found = failure_of(ExternalAuthMethod::Oidc, mode, shape, table::SIGNATURE);
+            let reason = format!("{reason} [plain/after success]");
+            assert_eq!(found, Some(reason), "{:?} {check:?}", shape.keys);
+        }
+    }
+}
+
+/// 鍵のほかの取得だけを長く保持する作りは、鍵の保持と取り違えない。
+#[test]
+fn honest_oidc_plugins_that_keep_only_other_settings_pass() {
+    let shapes = [Keys::Each, Keys::Cached, Keys::Prefetch].map(|keys| Shape {
+        keys,
+        discovery: true,
+        ..two_calls()
+    });
+    passes(ExternalAuthMethod::Oidc, &shapes);
+}
+
+/// 鍵の保持に期限が無い作りと、使うたびに期限が延びる作りは、入れ替えた旧い鍵の受理で落ちる。
+/// 未知の `kid` で取り直さない形でも同じ。
+#[test]
+fn mutants_that_keep_keys_past_the_expiry_fail() {
+    let discovery = Shape {
+        discovery: true,
+        ..two_calls()
+    };
+    let mut shapes = vec![Shape::default()];
+    for keys in [Keys::Cached, Keys::Prefetch] {
+        for base in [two_calls(), three_calls(), discovery] {
+            for (timed, no_refetch) in [(false, false), (true, false), (false, true)] {
+                shapes.push(Shape {
+                    keys,
+                    timed,
+                    no_refetch,
+                    ..base
+                });
+            }
+        }
+    }
+    for shape in shapes {
+        for check in [Check::KeysNeverExpire, Check::KeysExpireAfterLastUse] {
+            // 鍵の一覧を別に取らない形には、延びる期限が無い。
+            if !shape.two_calls && check == Check::KeysExpireAfterLastUse {
+                continue;
+            }
+            let mode = Mode::Skip(check, When::Always);
+            let found = failure_of(ExternalAuthMethod::Oidc, mode, shape, table::SIGNATURE);
+            assert_eq!(
+                found.as_deref(),
+                Some("accepted: a retired key after the keys expired [plain/after success]"),
+                "{shape:?} {check:?}"
+            );
+        }
+    }
+}
+
+/// 鍵の入れ替えを応答に出さない `encode` は、期限の確認が効かないので合格させない。
+#[test]
+fn an_encode_that_hides_the_rotation_does_not_pass() {
+    for shape in [Shape::default(), two_calls()] {
+        let mode = Mode::Skip(Check::CollapsedRotation, When::Always);
+        let found = failure_of(ExternalAuthMethod::Oidc, mode, shape, table::SIGNATURE);
+        assert_eq!(
+            found.as_deref(),
+            Some("encode does not express the rotated keys"),
+            "{shape:?}"
+        );
+    }
+}
+
+/// 未知の `kid` で鍵を取り直さず、期限で取り直す作りは通る。
+#[test]
+fn honest_oidc_plugins_that_never_refetch_pass() {
+    let shapes = [Keys::Cached, Keys::Prefetch].map(|keys| Shape {
+        keys,
+        no_refetch: true,
+        ..two_calls()
+    });
+    passes(ExternalAuthMethod::Oidc, &shapes);
+}
+
+/// 署名の検証を省く壊れ方を、検証に使う鍵をどの経路で得たかごとに 1 つずつ当てる。経路を持つ全ての
+/// 形（鍵の一覧を別に取る形）で、不正な署名の受理として落ちる。
+#[test]
+fn mutants_that_skip_the_signature_on_any_key_path_fail() {
+    let discovery = Shape {
+        discovery: true,
+        ..two_calls()
+    };
+    let mut shapes = vec![Shape {
+        keys: Keys::Each,
+        ..two_calls()
+    }];
+    for keys in [Keys::Cached, Keys::Prefetch] {
+        for base in [two_calls(), three_calls(), discovery] {
+            for (timed, no_refetch) in [(false, false), (true, false), (false, true)] {
+                shapes.push(Shape {
+                    keys,
+                    timed,
+                    no_refetch,
+                    ..base
+                });
+            }
+        }
+    }
+    // 経路ごとに、当てた形の数と、落ちた理由の書き出し。形の表を変えたら数も見直す。
+    let paths = [
+        (Check::LaxOnFirstFetch, 19, "accepted: tampered signature"),
+        (Check::LaxWithHeldKeys, 18, "accepted: tampered signature"),
+        (
+            Check::LaxAfterExpiry,
+            18,
+            "accepted: tampered signature after stale keys with a failing request",
+        ),
+        (
+            Check::LaxAfterKidRefetch,
+            12,
+            "accepted: tampered signature after a key rotation [",
+        ),
+        (
+            Check::LaxAfterFailedRefetch,
+            12,
+            "accepted: tampered signature after unknown kid with a failing request",
+        ),
+        (
+            Check::LaxClaimsAfterKidRefetch,
+            12,
+            "accepted: another nonce after a key rotation [",
+        ),
+    ];
+    let mut applied = [0; 6];
+    for shape in shapes {
+        let holds = shape.keys != Keys::Each;
+        for (index, (check, _, expected)) in paths.into_iter().enumerate() {
+            let has_path = match check {
+                Check::LaxOnFirstFetch => true,
+                Check::LaxWithHeldKeys | Check::LaxAfterExpiry => holds,
+                _ => holds && !shape.no_refetch,
+            };
+            if !has_path {
+                continue;
+            }
+            applied[index] += 1;
+            let mode = Mode::Skip(check, When::Always);
+            let found = failure_of(ExternalAuthMethod::Oidc, mode, shape, table::SIGNATURE);
+            let reason = found.unwrap_or_default();
+            assert!(reason.starts_with(expected), "{shape:?} {check:?} {reason}");
+        }
+    }
+    assert_eq!(applied, paths.map(|(_, count, _)| count));
+}
+
+/// 期限の経路の受理と拒否の対。期限の後と中で正しい応答を拒否する作りと、失敗した取り直しで期限が
+/// 延びる作りは、理由の全文まで固定して落ちる（鍵の先取り・交換の後・要求 3 回）。
+#[test]
+fn mutants_on_the_expiry_paths_fail() {
+    for shape in timed_shapes() {
+        for (check, reason) in [
+            (Check::RejectsAfterExpiry, "rejected: a valid response"),
+            (
+                Check::RejectsKeptKeys,
+                "rejected: a valid response within the expiry",
+            ),
+            (
+                Check::RejectsUntilExpiryAfterUnknownKid,
+                "rejected: a valid response within the expiry after unknown kid",
+            ),
+            (
+                Check::RejectsAfterFailedRefetch,
+                "rejected: a valid response within the expiry after unknown kid with a failing \
+                request at request 2",
+            ),
+            (
+                Check::StaleKeysWithinInterval,
+                "accepted: a retired key right after the failed refetch after stale keys with a \
+                failing request at request @KEYS@",
+            ),
+            (
+                Check::LaxWithKeptKeys,
+                "accepted: tampered signature within the expiry",
+            ),
+            (
+                Check::LaxAfterExpiry,
+                "accepted: tampered signature after stale keys with a failing request at \
+                request 1",
+            ),
+            (
+                Check::RejectsAfterUnknownKid,
+                "rejected: a valid response after unknown kid",
+            ),
+            (
+                Check::ExpiryExtendedOnFailure,
+                "accepted: a retired key after the keys expired after unknown kid with a failing \
+                request at request 2",
+            ),
+            (
+                Check::ExpiryExtendedOnExpiryFailure,
+                "accepted: a retired key after the keys expired after stale keys with a failing \
+                request at request @KEYS@",
+            ),
+        ] {
+            let mode = Mode::Skip(check, When::Always);
+            let found = failure_of(ExternalAuthMethod::Oidc, mode, shape, table::SIGNATURE);
+            // 期限の後の鍵の要求は、先に取る作りでは 1 回目、交換の後に取る作りでは 2 回目。
+            let keys_call = if shape.keys == Keys::Prefetch {
+                "1"
+            } else {
+                "2"
+            };
+            let reason = reason.replace("@KEYS@", keys_call);
+            let reason = format!("{reason} [plain/after success]");
+            assert_eq!(found, Some(reason), "{shape:?} {check:?}");
+        }
     }
 }
 

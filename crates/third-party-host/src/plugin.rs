@@ -22,7 +22,8 @@ use fandhe_auth_secret::SecretString;
 /// トークンの宛先。
 pub const TOKEN_URL: &str = "https://idp.third-party.invalid/token";
 
-/// 署名の鍵の `kid`。模擬の鍵の一覧はこの 1 件だけ。
+/// 署名の鍵の `kid`。模擬の提供元は、今公開している鍵の `kid` を応答の `published-kid` に毎回載せ、
+/// この Plugin は鍵を保持しない。
 pub const KEY_ID: &str = "key-1";
 
 /// 受ける署名の方式（接続の許可リストの役）。
@@ -32,9 +33,10 @@ pub const ALGORITHM: &str = "ES256";
 pub const MAX_RESPONSE_BYTES: usize = 8192;
 
 /// 応答に現れてよい名前。ほかがあれば、型違いや重複したキーとして拒否する。
-const KNOWN: [&str; 13] = [
+const KNOWN: [&str; 14] = [
     "alg",
     "kid",
+    "published-kid",
     "signature",
     "iss",
     "aud",
@@ -207,7 +209,9 @@ fn verify(flow: &HostFlow<'_>, body: &str) -> Result<(), PluginError> {
         return Err(PluginError::Signature);
     }
     // 未知の `kid` と別の接続の鍵は、別の鍵へ倒さず拒否する（`PLG-8`）。
-    if one(body, "kid") != Some(KEY_ID) {
+    // 本番は鍵を接続の `jwks_uri` から取る。応答の中の値を信頼しない（`PLG-8`）。
+    let published = one(body, "published-kid");
+    if published.is_none() || one(body, "kid") != published {
         return Err(PluginError::Signature);
     }
     // 改竄は署名の検証で拒む（目印の確認）。
