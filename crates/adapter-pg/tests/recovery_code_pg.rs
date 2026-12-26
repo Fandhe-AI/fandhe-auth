@@ -6,10 +6,11 @@ mod common;
 use common::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
+    install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryCodeReissue, RecoveryCodeStore, Rejection, StoreError,
+    ActingSessionCondition, ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId,
+    Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeStore, Rejection, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
@@ -174,6 +175,7 @@ fn batch(tag: u8) -> Vec<(Vec<u8>, SecretString)> {
 }
 
 async fn reissue(
+    pool: &sqlx::PgPool,
     store: &PgRecoveryCodeStore,
     principal: &PrincipalId,
     codes: &[(Vec<u8>, SecretString)],
@@ -185,8 +187,9 @@ async fn reissue(
                 .expect("new code")
         })
         .collect();
-    let change =
-        RecoveryCodeReissue::new(principal.clone(), new, 1_700_000_000_000).expect("reissue");
+    let current = common::recovery_acting::standard_session(pool, principal).await;
+    let acting = ActingSessionCondition::new(current, 1_000);
+    let change = RecoveryCodeReissue::new(acting, new).expect("reissue");
     let rec = Recorded::new(change, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
     store
         .reissue_recovery_codes(rec)
@@ -246,6 +249,7 @@ async fn reissue_stores_one_row_per_code_with_sha256_only() {
         .await
         .expect("connect");
     install_recovery_code_schema(&pool).await.expect("schema");
+    install_session_schema(&pool).await.expect("schema");
     let store = PgRecoveryCodeStore::new(pool.clone());
     let principal = PrincipalId::new(vec![7u8; 16]).expect("principal");
 
@@ -287,7 +291,7 @@ async fn reissue_stores_one_row_per_code_with_sha256_only() {
     assert_eq!(cols, want, "recovery_codes column set is fixed");
 
     let first = batch(1);
-    reissue(&store, &principal, &first).await;
+    reissue(&pool, &store, &principal, &first).await;
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM recovery_codes WHERE principal_id = $1")
         .bind(principal.as_bytes())
         .fetch_one(&pool)
@@ -298,7 +302,7 @@ async fn reissue_stores_one_row_per_code_with_sha256_only() {
 
     // 再発行しても 1 コード 1 行のまま。旧い組は失効、新しい組は未使用。
     let second = batch(2);
-    reissue(&store, &principal, &second).await;
+    reissue(&pool, &store, &principal, &second).await;
     let n: i64 = sqlx::query_scalar("SELECT count(*) FROM recovery_codes WHERE principal_id = $1")
         .bind(principal.as_bytes())
         .fetch_one(&pool)

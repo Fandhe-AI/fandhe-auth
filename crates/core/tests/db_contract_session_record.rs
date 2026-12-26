@@ -1,7 +1,8 @@
 //! 認証セッションの行の型の公開 API 試験（TASK-213 1/8。SESS-13・SECR-11）。
 
 use fandhe_auth_core::db_contract::{
-    PrincipalId, SessionHandle, SessionLineageId, SessionRecord, SessionValueHash,
+    PrincipalId, SessionHandle, SessionLineageId, SessionRecord, SessionRecordError,
+    SessionValueHash,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -20,7 +21,83 @@ fn record() -> SessionRecord {
         SessionValueHash::new(hash_bytes()),
         1_000,
         9_000,
+        1_000,
     )
+    .unwrap()
+}
+
+/// 2 つの構築子に同じ時刻を渡した結果。
+fn build_both(
+    created: i64,
+    expires: i64,
+    now: i64,
+) -> [Result<SessionRecord, SessionRecordError>; 2] {
+    [
+        SessionRecord::at_login,
+        SessionRecord::at_login_without_active_auth,
+    ]
+    .map(|construct| {
+        construct(
+            SessionLineageId::new(vec![1]).unwrap(),
+            PrincipalId::new(vec![2]).unwrap(),
+            SessionValueHash::new(hash_bytes()),
+            created,
+            expires,
+            now,
+        )
+    })
+}
+
+// SESS-18・HOST-17・D-2026-12-25-5・D-2026-12-26-1: 拒否と受理の境界。
+#[test]
+fn time_boundaries_apply_to_both_constructors() {
+    use SessionRecordError::{CreatedInFuture, ExpiresNotAfterCreation, LifetimeTooLong};
+    const T: i64 = 1_000_000;
+    let cases: [(i64, i64, i64, Option<SessionRecordError>); 12] = [
+        (T, T, T, Some(ExpiresNotAfterCreation)),
+        (T, T - 1, T, Some(ExpiresNotAfterCreation)),
+        (T, T + 1, T, None),
+        (T, T + 86_399_999, T, None),
+        (T, T + 86_400_000, T, None),
+        (T, T + 86_400_001, T, Some(LifetimeTooLong)),
+        (i64::MIN, i64::MAX, 0, Some(LifetimeTooLong)),
+        (i64::MAX, i64::MIN, i64::MAX, Some(ExpiresNotAfterCreation)),
+        (T, T + 1_000, T + 1, None),
+        (T + 1, T + 1_000, T, Some(CreatedInFuture)),
+        // 期限が過ぎた行は作れる（照会の側が拒否する）。
+        (T, T + 1, T + 10, None),
+        (T - 1, T + 1_000, T, None),
+    ];
+    for (created, expires, now, want) in cases {
+        for got in build_both(created, expires, now) {
+            assert_eq!(got.err(), want, "{created} {expires} {now}");
+        }
+    }
+}
+
+// SESS-13・IDLK-24: 通った行は渡した時刻のままで、auth_time の有無だけが違う。
+#[test]
+fn accepted_rows_keep_the_given_times() {
+    let [with, without] = build_both(5, 7, 6).map(|r| r.unwrap());
+    for row in [&with, &without] {
+        assert_eq!((row.created_at_ms(), row.expires_at_ms()), (5, 7));
+        assert_eq!(row.last_active_at_ms(), 5);
+    }
+    assert_eq!(with.auth_time_ms(), Some(5));
+    assert_eq!(without.auth_time_ms(), None);
+}
+
+// SECR-23: 誤りの表示は固定の文字列で、値を載せない。
+#[test]
+fn record_error_shows_fixed_text() {
+    for error in [
+        SessionRecordError::CreatedInFuture,
+        SessionRecordError::ExpiresNotAfterCreation,
+        SessionRecordError::LifetimeTooLong,
+    ] {
+        let shown = format!("{error:?} {error}");
+        assert!(!shown.chars().any(|c| c.is_ascii_digit()), "value shown");
+    }
 }
 
 #[test]

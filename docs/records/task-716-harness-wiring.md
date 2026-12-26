@@ -156,6 +156,38 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 - レビュー指摘の反映（2026-12-26。上の行の件数は反映前）: 模擬 Plugin の登録の試験を 1 件足し、`tests/host.rs` は 8 件合格。反映後の `make lint`・`make crate-deps` は終了コード 0。ポートの代替実装へ `Err` を注入する誤りの型は再公開しておらず、`it-harness` からは誤りの型を名指しできないと考えられる（コンパイルでは未確認）。
 - 限界: 保存先はメモリだけ。stub への接続、DB、別プロセス、時計、負荷は確かめていない。結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
 
+結線の 3 つ目（#7888。2026-12-26。案の表の順 3）の結果と限界:
+
+- `MinimalHost<S = MemoryStore>` に `with_store` を置き、`HostComponent`・`HostHandle` を同じ型引数にして、起動時に組み立てる `HostComponent::deferred` を足した。束ねる trait は作っていない（Claude の案）。
+- DB 版は `adapter-pg` の試験の側だけで組み（`tests/common/minimal_host.rs`・`tests/minimal_host_pg.rs`）、許可表に `adapter-pg` → `minimal-host`（dev だけ）を足した（`D-2026-12-25-3` の (3)(h)）。
+- 流した結果（作業ツリー上）: `tests/minimal_host_pg.rs` を `--include-ignored`（Docker）で流し 2 件合格。18 個の表作成の関数は同じ DB に 2 回流して通った。`make it-db` の全体は流していない。
+- `make build`・`make lint`・`make check`・`make secret-scan`・`make secret-expose`・`make crate-deps`・`make db-deps` は終了コード 0。`make test` は 6797 件合格・失敗 0・ignored 317。`make test-hooks` は合格 4467・失敗 0。
+- 限界: 確かめた操作はセッションの保存・認証・失効と認可要求の保留の保存・参照だけ。流れの通しは組んでいない。結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
+
+参照実装に足りない保存先（作っていない。2026-12-26 に `crates/core/src` と `crates/adapter-pg/src` を `grep` で確かめた。core の契約の trait 23 件のうち、参照実装があるのは 19 件）:
+
+| 契約 | 参照実装の状態 | 追跡先 |
+| --- | --- | --- |
+| `ExternalStore`（接続の登録） | 実装なし | 追跡先なし |
+| `IdentityLinkStore`（外部 Identity の連結） | 実装なし | 追跡先なし（契約の作業は #5519。本文に参照実装の記載なし） |
+| `EnrollmentStore` の最初の passkey の許可の 3 操作（発行・消費・照会） | 上書きなし。既定の未対応の誤り | 消費の経路は #5573（`TASK-759`。`adapter-pg` の `tests/enrollment_pg.rs` の記載）。発行・照会は追跡先なし（許可の作業は #5567） |
+| `AuditCopyReconciler`（監査の写しの照合） | 実装なし（メモリ版にも無い） | 追跡先なし |
+| `RateLimitStore` | 実装なし。操作が 0 件の trait | 契約の作業は #806（`TASK-603`）。参照実装は追跡先なし |
+| `PgFlowStateStore`（外部ログインの進行中の状態） | core の trait につながっていない。束に入れていない | 追跡先なし |
+
+> 2026-12-26 の追記（#7891。上の記述は記録した時点のもので、書き換えない）
+
+結線（#7891）の結果と限界:
+
+- 測るのは同じプロセスの `minimal-host` のメモリの保存先で、通信と DB を含まない。取るロックは状態の 1 つのほかに、失敗の切り替えのロックと `HostHandle` の読みのロックがあり、測った時間には提示値の SHA-256 も入る。
+- 許可表に足した辺は `load-harness` → `minimal-host`（試験の依存だけ）の 1 本（利用者の決定 `D-2026-12-25-3` の (3)(h)。緩める向き）。
+- `minimal-host` に、core の型を外に出さない口（`prepare_session_call`・`authenticate_session_call`）を足した。再公開する core の型と `load-harness` から core への辺は増やしていない。口の形と名前は Claude の案。
+- Host が起動中の測定の条件には、固定の `note:` が必ず出る。`docs/harness/load.md` の形式の節への反映は、ファイルの分割のときに行う。
+- 段階実行と記録のファイルは、実物の経路では流していない。区間名を `RECORD_INTERVALS` に足すのは人で、追跡先は #7880 とする。ただし、区間名の追加と実物の経路の段階実行・記録の出力は、#7880 の「この issue に残すもの」に未記載（記載は未実施）。
+- 確かめ: `crates/load-harness/tests/on_minimal_host.rs`・`crates/minimal-host/tests/session_call.rs`・注の試験・`scripts/hooks/test-hooks-7.sh` の正逆 4 件。
+- 流した結果（2026-12-26。作業ツリー上）: `make test` 6800 件合格・失敗 0・ignored 316。`make crate-deps`・`make build`・`make secret-scan`・`make load-trial` は終了コード 0。その後、注の定数の書き方だけを `concat!` に直し、`make lint`・`make check`（終了コード 0）と `load-harness`・`minimal-host` の試験（391 件合格）を流し直した。`make test-hooks` は合格 4467・失敗 0。`make it-db`（Docker）は未実施。
+- `origin/main` の `7f40a917` に載せ替えた後の結果: `make crate-deps`・`make lint`・`make build`・`make check`・`make secret-scan` は終了コード 0。`make test` は 6879 件合格・失敗 0・ignored 330。`make test-hooks` は流し直していない（載せ替えで `scripts/` と `Makefile` の差分は無い）。
+- 結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。stub の合格を実物の合格に数えない。
 
 ### 限界・人の判定
 

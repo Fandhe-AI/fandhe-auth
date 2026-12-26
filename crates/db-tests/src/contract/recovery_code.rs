@@ -3,11 +3,20 @@
 //! 同時消費と再提示のケース（ADB-4・AUDB-12）と、照合と消費の間に遅延（5 ms・50 ms）を入れたケースは戻り値だけで判定する。行数の確認は参照実装の試験が持つ。
 //! 失敗の理由は試行の番号と件数だけで、識別部・本人・秘密部を出さない（SECR-23〜27）。
 
+mod acting_session;
+
+pub use acting_session::{
+    RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack, reissue_condition_cases,
+};
+
+use super::session::SessionValueHashSource;
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
+use acting_session::acting_of;
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId,
-    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, Rejection, StoreError,
+    ActingSessionCondition, ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId,
+    Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore,
+    Rejection, SessionStore, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -241,7 +250,9 @@ const TAG_RACE_CONSUME: u8 = 0xAB;
 
 /// 再発行・失効の契約のケース表。[0] 旧い組の失効、[1] 衝突での全体の拒否、[2] 未使用の失効、[3] 同時の再発行（AUDB-49）。
 /// 準備も契約の操作（最初の発行も再発行の操作。AUDB-2）で行い、準備専用の口を持たない。
-pub fn reissue_cases<S: RecoveryCodeStore>() -> Vec<Case<S>> {
+/// 再発行には有効なセッションが要るので、セッションの契約の操作も使う（条件のケースは [`reissue_condition_cases`]）。
+pub fn reissue_cases<S: RecoveryCodeStore + SessionStore + SessionValueHashSource>() -> Vec<Case<S>>
+{
     vec![
         Case {
             id: "AUDB-49/reissue-revokes-all-old",
@@ -307,28 +318,29 @@ fn presented(tag: u8, who: u8, attempt: usize, set: u8, idx: u8) -> Option<Prese
 }
 
 fn reissue_of(
-    principal: PrincipalId,
+    acting: ActingSessionCondition,
     codes: Vec<NewRecoveryCode>,
 ) -> Result<Recorded<RecoveryCodeReissue>, String> {
-    let r = RecoveryCodeReissue::new(principal, codes, NOW).ok_or("reissue")?;
+    let r = RecoveryCodeReissue::new(acting, codes).ok_or("reissue")?;
     Ok(Recorded::new(r, ChangeKind::Revocation).with_kind(ChangeKind::Issuance))
 }
 
-fn set_reissue(
+async fn set_reissue<S: SessionStore + SessionValueHashSource>(
+    store: &S,
     tag: u8,
     who: u8,
     attempt: usize,
     set: u8,
     n: u8,
 ) -> Result<Recorded<RecoveryCodeReissue>, String> {
-    let p = owner_id(tag, who, attempt).ok_or("principal")?;
+    let acting = acting_of(store, tag, who, attempt).await?;
     let codes = (0..n)
         .map(|i| new_code(tag, who, attempt, set, i).ok_or("code"))
         .collect::<Result<Vec<_>, _>>()?;
-    reissue_of(p, codes)
+    reissue_of(acting, codes)
 }
 
-async fn issue<S: RecoveryCodeStore>(
+async fn issue<S: RecoveryCodeStore + SessionStore + SessionValueHashSource>(
     store: &S,
     tag: u8,
     who: u8,
@@ -336,7 +348,7 @@ async fn issue<S: RecoveryCodeStore>(
     set: u8,
     n: u8,
 ) -> Result<(), String> {
-    let r = set_reissue(tag, who, attempt, set, n)?;
+    let r = set_reissue(store, tag, who, attempt, set, n).await?;
     match store.reissue_recovery_codes(r).await {
         Ok(()) => Ok(()),
         Err(_) => Err(format!("attempt {attempt}: reissue set {set} not ok")),
@@ -429,7 +441,9 @@ async fn whole_set<S: RecoveryCodeStore>(
 
 /// AUDB-49（LIFE-26・LIFE-28）: 再発行で旧い組が全部使えなくなる（消費済みも生き返らない）。
 /// 新しい組は全部使え、消費は 1 回だけ。別の本人の組は変わらない。再発行を重ねても旧い組が残らない。
-fn reissue_revokes_all_old<S: RecoveryCodeStore>(store: &S) -> CaseFuture<'_> {
+fn reissue_revokes_all_old<S: RecoveryCodeStore + SessionStore + SessionValueHashSource>(
+    store: &S,
+) -> CaseFuture<'_> {
     Box::pin(async move {
         for a in 0..REISSUE_ATTEMPTS {
             let t = TAG_REISSUE;
@@ -467,21 +481,23 @@ fn reissue_revokes_all_old<S: RecoveryCodeStore>(store: &S) -> CaseFuture<'_> {
 /// AUDB-49: 新しい識別部が既存の行と衝突したら操作全体が `AlreadyRegistered` で、旧い組は失効せず、
 /// 新しい組の衝突しない分も保存されない。衝突先が別の本人の行でも、同じ本人の旧い行でも同じ。
 /// 衝突の拒否の値は未決の項（trait の doc）で、今の記述に合わせる（決める人は利用者）。
-fn reissue_collision_keeps_old<S: RecoveryCodeStore>(store: &S) -> CaseFuture<'_> {
+fn reissue_collision_keeps_old<S: RecoveryCodeStore + SessionStore + SessionValueHashSource>(
+    store: &S,
+) -> CaseFuture<'_> {
     Box::pin(async move {
         for a in 0..REISSUE_ATTEMPTS / 2 {
             let t = TAG_COLLISION;
             issue(store, t, 1, a, 0, SET_SIZE).await?;
             issue(store, t, 2, a, 0, 1).await?;
             for victim in [(2u8, 0u8, 0u8), (1, 0, 0)] {
-                let p = owner_id(t, 1, a).ok_or("principal")?;
+                let acting = acting_of(store, t, 1, a).await?;
                 let mut codes = vec![
                     new_code(t, 1, a, 1, 0).ok_or("code")?,
                     new_code(t, 1, a, 1, 1).ok_or("code")?,
                 ];
                 let clash = set_code_id(t, victim.0, a, victim.1, victim.2).ok_or("id")?;
                 codes.push(NewRecoveryCode::new(clash, set_secret(t, 1, a, 1, 2)).ok_or("code")?);
-                let r = reissue_of(p, codes)?;
+                let r = reissue_of(acting, codes)?;
                 match store.reissue_recovery_codes(r).await {
                     Err(StoreError::Rejected(Rejection::AlreadyRegistered)) => {}
                     _ => return Err(format!("attempt {a}: collision not already_registered")),
@@ -505,7 +521,9 @@ fn reissue_collision_keeps_old<S: RecoveryCodeStore>(store: &S) -> CaseFuture<'_
 
 /// AUDB-49（LIFE-26）: 未使用の失効で、本人の未使用の全部が使えなくなる。消費済みは消費済みのまま、別の本人は変わらない。
 /// 対象が 0 件のときの戻り値は未決のため、ここでは確かめない。
-fn revoke_unused<S: RecoveryCodeStore>(store: &S) -> CaseFuture<'_> {
+fn revoke_unused<S: RecoveryCodeStore + SessionStore + SessionValueHashSource>(
+    store: &S,
+) -> CaseFuture<'_> {
     Box::pin(async move {
         for a in 0..REISSUE_ATTEMPTS / 2 {
             let t = TAG_REVOKE;
@@ -550,13 +568,15 @@ async fn live_sets<S: RecoveryCodeStore>(
 /// AUDB-49・AUDB-15: (a) 同じ本人への再発行 8 本の同時で、使える組がちょうど 1 組（8 本とも）で、ほかは全部使えない。
 /// (b) 旧い組の 1 本への消費 63 本と再発行 1 本の同時で、消費の成功は 0 か 1 件、残りは「消費済み」。
 /// その後、旧い組は全部使えず、新しい組は全部使える。`Retryable`・`Unknown` は不合格（AUDB-6・AUDB-28）。
-fn reissue_concurrent<S: RecoveryCodeStore>(store: &S) -> CaseFuture<'_> {
+fn reissue_concurrent<S: RecoveryCodeStore + SessionStore + SessionValueHashSource>(
+    store: &S,
+) -> CaseFuture<'_> {
     Box::pin(async move {
         for a in 0..REISSUE_CONCURRENT_ATTEMPTS {
             let t = TAG_RACE_SETS;
             let mut futs: Vec<StoreFuture<'_>> = Vec::new();
             for set in 0..REISSUERS {
-                let r = set_reissue(t, 1, a, set, SET_SIZE)?;
+                let r = set_reissue(store, t, 1, a, set, SET_SIZE).await?;
                 futs.push(Box::pin(store.reissue_recovery_codes(r)));
             }
             if join_all(futs).await.iter().any(|r| r.is_err()) {
@@ -577,9 +597,8 @@ fn reissue_concurrent<S: RecoveryCodeStore>(store: &S) -> CaseFuture<'_> {
                     async move { store.consume_recovery_code(&c).await },
                 ));
             }
-            futs.push(Box::pin(
-                store.reissue_recovery_codes(set_reissue(t, 1, a, 1, SET_SIZE)?),
-            ));
+            let r = set_reissue(store, t, 1, a, 1, SET_SIZE).await?;
+            futs.push(Box::pin(store.reissue_recovery_codes(r)));
             let results = join_all(futs).await;
             let (consumes, reissue) = results.split_at(PARALLEL - 1);
             let (ok, used) = count(consumes);

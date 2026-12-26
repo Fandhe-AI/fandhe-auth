@@ -220,6 +220,23 @@ pub fn get_session_id(r: &mut R) -> Option<SessionId> {
     SessionId::new(r.text()?)
 }
 
+/// 知らないスコープは読めない語にする（子が拒否する）。
+pub fn put_session_scope(w: W, scope: SessionScope) -> W {
+    w.word(match scope {
+        SessionScope::Standard => "standard",
+        SessionScope::RecoveryPasskeyRegistration => "recovery",
+        _ => "uncodable",
+    })
+}
+
+pub fn get_session_scope(r: &mut R) -> Option<SessionScope> {
+    match r.word()? {
+        "standard" => Some(SessionScope::Standard),
+        "recovery" => Some(SessionScope::RecoveryPasskeyRegistration),
+        _ => None,
+    }
+}
+
 pub fn put_session_record(w: W, s: &SessionRecord) -> W {
     w.bytes(s.lineage().as_bytes())
         .bytes(s.principal().as_bytes())
@@ -250,7 +267,8 @@ pub fn get_session_record(r: &mut R) -> Option<SessionRecord> {
         None => SessionRecord::at_login_without_active_auth,
         Some(_) => return None,
     };
-    let record = construct(lineage, principal, hash, created, expires);
+    // 電文に現在の時刻は無い。未来の作成時刻の検査は送り手で済み、復号では期限の検査だけが効く。
+    let record = construct(lineage, principal, hash, created, expires, created).ok()?;
     match handle {
         Some(h) => Some(record.with_handle(SessionHandle::new(h)?)),
         None => Some(record),
@@ -585,7 +603,11 @@ pub fn get_presented_recovery(r: &mut R) -> Option<PresentedRecoveryCode> {
 }
 
 pub fn put_reissue(w: W, c: &RecoveryCodeReissue) -> W {
-    let w = w.bytes(c.principal().as_bytes()).num(c.at_ms());
+    let acting = c.acting_session();
+    let w = w
+        .bytes(acting.principal().as_bytes())
+        .text(acting.session().expose())
+        .num(acting.at_ms());
     put_list(w, c.codes(), |w, n| {
         w.bytes(n.id().as_bytes()).text(n.secret().expose())
     })
@@ -593,7 +615,8 @@ pub fn put_reissue(w: W, c: &RecoveryCodeReissue) -> W {
 
 pub fn get_reissue(r: &mut R) -> Option<RecoveryCodeReissue> {
     let principal = get_principal(r)?;
-    let at_ms = r.num()?;
+    let current = AuthenticatedSession::new(get_session_id(r)?, principal);
+    let acting = ActingSessionCondition::new(current, r.num()?);
     let codes = r.list(|r| NewRecoveryCode::new(get_recovery_id(r)?, r.secret()?))?;
-    RecoveryCodeReissue::new(principal, codes, at_ms)
+    RecoveryCodeReissue::new(acting, codes)
 }

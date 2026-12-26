@@ -54,6 +54,8 @@ use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
 use fandhe_auth_db_tests::contract::plugin::{
     IdpAnswer, IdpIdentifier, PluginFlow, PluginOutcome, PluginUnderTest,
 };
+use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordCounts;
+use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordReadBack;
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedComplete;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedStart;
@@ -513,6 +515,15 @@ fn an_entry_fails_the_test_for_a_failing_implementation() {
     block_on(suite::external("unit", || Unit));
 }
 
+impl RecoveryCodeRecordReadBack for Unit {
+    fn recovery_code_record_counts(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<RecoveryCodeRecordCounts, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
 impl fandhe_auth_core::db_contract::TombstoneLedger for Unit {
     fn append_ledger_entry(
         &self,

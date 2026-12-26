@@ -51,6 +51,8 @@
 
 監査 13（同じ条件）: 鍵の入れ替えの後の取り直しで claim の照合を省く変異 `LaxClaimsAfterKidRefetch` を足し、12 形で別の `nonce` の受理として落ちた。上の表の形の数は試験で固定した。2 crate の `cargo test` は 851 passed・0 failed。
 
+`main` の `b99fbb07` を取り込んだ後（本体の版の定数を 0.0.5 に合わせた）: 1 回目は `attempt_gate_scan` の 8 件が落ちた。`main` に入った `HOST-26` の走査の表に、この段の公開の関数の行が無かったため。「契約テストの部品」の行を 8 つ足し（走査の規則は変えていない）、流し直した。`core`・`db-tests`・`third-party-host`・`minimal-host` の `cargo test` は 5182 passed・0 failed・6 ignored、`make lint`、`make check` の中身の 16 種、`make secret-scan`、`make secret-expose` は終了コード 0。`cargo semver-checks`（`--release-type minor`。基準は `b99fbb07`）は、`core`・`secret`・`db-tests`・`client`・`plugin-oidc` とも破壊的変更の検出 0 件。
+
 ## `state`・`nonce` の例外の 3 条件と箇所（`D-2026-12-26-3` の (3)(k)）
 
 AI が箇所を挙げた表で、条件を満たすかの判定は人がする。

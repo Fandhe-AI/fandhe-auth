@@ -1,9 +1,9 @@
 //! OIDC の接続の登録の検査の試験（`PLG-42`）。値は試験専用の合成で、要件の値ではない。
 
+use super::connection_check::{ConnectionConfigError, ConnectionConfigErrorKind as Kind};
 use super::method_check::{CheckId, CheckItem, CheckStage, ContractSuite, method_check_table};
 use super::oidc_connection_check::{
-    ConnectionConfigError, ConnectionConfigErrorKind as Kind, OidcConnectionConfig,
-    validate_oidc_connection, validate_rows_for_test,
+    OidcConnectionConfig, validate_oidc_connection, validate_rows_for_test,
 };
 use super::{ClientSecretMethod, ConnectionId};
 use crate::outbound_http::OutboundAllowlist;
@@ -115,6 +115,27 @@ fn plg42_empty_strings_are_unset() {
         (CheckId::JwksUri, |c| c.jwks_uri = Some(String::new())),
         (CheckId::DestinationAllowlist, |c| {
             c.token_endpoint = Some(String::new())
+        }),
+    ];
+    for (item, break_it) in cases {
+        let mut c = config();
+        break_it(&mut c);
+        assert_eq!(run(&c), rejected(item, Kind::Unset), "{item:?}");
+    }
+}
+
+#[test]
+fn host17_blank_values_are_unset() {
+    let cases: [(CheckId, Break); 4] = [
+        (CheckId::Issuer, |c| c.issuer = Some(" ".to_owned())),
+        (CheckId::ClientId, |c| {
+            c.client_id = Some(" \t\n".to_owned())
+        }),
+        (CheckId::AllowedSigningAlgorithms, |c| {
+            c.id_token_signing_alg = Some("  ".to_owned())
+        }),
+        (CheckId::JwksUri, |c| {
+            c.jwks_uri = Some("\u{3000}".to_owned())
         }),
     ];
     for (item, break_it) in cases {

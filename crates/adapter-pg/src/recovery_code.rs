@@ -11,7 +11,7 @@ use fandhe_auth_core::db_contract::{
 };
 use sqlx::{PgExecutor, PgPool};
 
-use crate::session::kind_name;
+use crate::session::{kind_name, require_acting_session, session_id_sha256};
 
 const PRIMARY_KEY: &str = "recovery_codes_code_id_key";
 
@@ -67,6 +67,8 @@ const CONSUME: &str = "UPDATE recovery_codes SET consumed = TRUE \
     AND consumed = FALSE AND revoked = FALSE";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
+///
+/// 再発行は操作中のセッションを読むので、[`install_session_schema`](crate::install_session_schema) の表も要る。
 pub async fn install_recovery_code_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(SCHEMA).execute(pool).await?;
     sqlx::query(RECORDS_SCHEMA).execute(pool).await.map(|_| ())
@@ -256,8 +258,10 @@ fn reject_empty_reissue(codes: usize) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// 順は、本人の直列化、操作中の行（共有ロック）、旧いコードの失効、保存と記録。
 pub(crate) async fn reissue_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    session_hash: &[u8],
     principal: &[u8],
     at_ms: i64,
     ids: Vec<Vec<u8>>,
@@ -265,6 +269,7 @@ pub(crate) async fn reissue_statements(
     names: Vec<String>,
 ) -> Result<(), StoreError> {
     lock_principal(tx, principal).await?;
+    require_acting_session(tx, session_hash, principal, at_ms).await?;
     revoke_for_reissue(tx, principal).await?;
     store_reissued(tx, principal, at_ms, ids, hashes, names).await
 }
@@ -362,6 +367,7 @@ impl RecoveryCodeStore for PgRecoveryCodeStore {
         let (change, records) = reissue.into_parts();
         let principal = change.principal().as_bytes().to_vec();
         let at_ms = change.at_ms();
+        let session = session_id_sha256(change.acting_session().session());
         let ids: Vec<Vec<u8>> = change
             .codes()
             .iter()
@@ -374,7 +380,8 @@ impl RecoveryCodeStore for PgRecoveryCodeStore {
             // AUDB-28: 挿入するコードが 0 件なら、旧コードの失効より前に DB へ触れず拒否する
             reject_empty_reissue(ids.len())?;
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-            let r = reissue_statements(&mut tx, &principal, at_ms, ids, hashes, names).await;
+            let r =
+                reissue_statements(&mut tx, &session, &principal, at_ms, ids, hashes, names).await;
             finish(tx, r).await
         }
     }

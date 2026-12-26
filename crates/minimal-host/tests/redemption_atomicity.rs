@@ -109,7 +109,7 @@ fn audb_54_interrupted_recovery_start_keeps_the_code() {
     use RecoveryStartInjection as P;
     let store = MemoryStore::new();
     let code = plain();
-    run(store.reissue_recovery_codes(reissue(1, &[(1, &code)]))).unwrap();
+    run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &code)]))).unwrap();
     let sessions = || run(store.count_recovery_sessions(&principal(1), NOW)).unwrap();
     let records = || run(store.count_recovery_records(&principal(1))).unwrap();
     let before = RecordCounts {

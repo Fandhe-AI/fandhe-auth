@@ -8,7 +8,7 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{PrincipalId, Recorded, StoreError};
+use super::{ActingSessionCondition, PrincipalId, Recorded, StoreError};
 
 /// 復旧コードの識別部（不透明なバイト列。仮称）。比較はバイト列の完全一致。
 ///
@@ -129,18 +129,24 @@ impl fmt::Debug for NewRecoveryCode {
 
 /// 復旧コードの再発行 1 回分（仮称）。欄は private。
 ///
-/// 本人・新しいコードの組・時刻（UTC ミリ秒。AUDB-16）を持つ。本数（`LIFE-24`・`LIFE-27`）は契約の型では固定せず、
-/// 本数の検査は発行の側（TASK-164 など）が持つ（未決。決める人は利用者）。
+/// 操作中のセッションの条件（本人と時刻はここから取る）と新しいコードの組を持つ。条件なしでは作れない。
+/// 本数（`LIFE-24`・`LIFE-27`）は契約の型では固定せず、本数の検査は発行の側（TASK-164 など）が持つ（未決。決める人は利用者）。
 /// `Debug` は固定の文字列で、`Display`・`PartialEq`・`Clone` は実装しない（SECR-11・SECR-30）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{NewRecoveryCode, PrincipalId, RecoveryCodeReissue};
+/// fn f(principal: PrincipalId, codes: Vec<NewRecoveryCode>) {
+///     let _ = RecoveryCodeReissue::new(principal, codes, 1);
+/// }
+/// ```
 pub struct RecoveryCodeReissue {
-    principal: PrincipalId,
+    acting: ActingSessionCondition,
     codes: Vec<NewRecoveryCode>,
-    at_ms: i64,
 }
 
 impl RecoveryCodeReissue {
     /// 組が空のとき、または識別部が重複するときは `None`。
-    pub fn new(principal: PrincipalId, codes: Vec<NewRecoveryCode>, at_ms: i64) -> Option<Self> {
+    pub fn new(acting: ActingSessionCondition, codes: Vec<NewRecoveryCode>) -> Option<Self> {
         if codes.is_empty() {
             return None;
         }
@@ -149,16 +155,17 @@ impl RecoveryCodeReissue {
                 return None;
             }
         }
-        Some(Self {
-            principal,
-            codes,
-            at_ms,
-        })
+        Some(Self { acting, codes })
     }
 
-    /// 本人。
+    /// 書き込みの条件にする操作中のセッション。
+    pub fn acting_session(&self) -> &ActingSessionCondition {
+        &self.acting
+    }
+
+    /// 本人（条件の本人）。
     pub fn principal(&self) -> &PrincipalId {
-        &self.principal
+        self.acting.principal()
     }
 
     /// 新しいコードの組。
@@ -166,9 +173,9 @@ impl RecoveryCodeReissue {
         &self.codes
     }
 
-    /// 再発行の時刻（UTC ミリ秒）。
+    /// 再発行の時刻（UTC ミリ秒。条件の判定の時刻）。
     pub fn at_ms(&self) -> i64 {
-        self.at_ms
+        self.acting.at_ms()
     }
 }
 
@@ -323,18 +330,23 @@ pub trait RecoveryCodeStore: Send + Sync {
     /// 復旧コードを再発行する（AUDB-49。LIFE-26・LIFE-27・LIFE-28）。
     ///
     /// 契約:
-    /// - 1 つの原子的な操作で、(a) 本人の未使用の旧いコードを全て失効済みにし、(b) 新しいコードを 1 コード 1 行の未使用で保存し
-    ///   （SECR-3。秘密部は鍵なしの SHA-256 だけ。SECR-4・SECR-2）、(c) 記録を書く。最初の発行も同じ操作で行う（AUDB-2）。
+    /// - 1 つの原子的な操作で、(0) [`RecoveryCodeReissue::acting_session`] の条件（定義は
+    ///   [`ActingSessionCondition`]）を確かめ、(a) 本人の未使用の旧いコードを全て失効済みにし、(b) 新しいコードを 1 コード 1 行の
+    ///   未使用で保存し（SECR-3。秘密部は鍵なしの SHA-256 だけ。SECR-4・SECR-2）、(c) 記録を書く。先に読んでから書く 2 往復にしない（AUDB-2）。
+    /// - 条件の不成立は理由を区別せず [`StoreError::Rejected`]（[`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed)）で、
+    ///   旧いコード・新しいコード・記録を変えない（THRT-25）。識別部の衝突より先に判定し、無効なセッションに識別部の有無を知らせない。
+    /// - 最初の発行も同じ操作。セッションの無い発行はこの操作で行わない（復旧の完了は `RecoveryFlowStore::complete_recovery`）。
     /// - 新しい識別部が既存のどの行とも衝突したら、操作全体を
     ///   [`StoreError::Rejected`]（[`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)）にし、どの行も記録も変えない
     ///   （旧いコードは失効しない）。再試行しない（AUDB-30）。成否不明は `Unknown`（AUDB-28）。
     /// - 別の本人の行・消費済みの行は変えない（使用済みを生き返らせない）。
     /// - 呼び出し側は種別に `Revocation` と `Issuance` を含める。記録を書けないときは操作ごと失敗にする（HOST-11・HOST-12）。
-    /// - 再認証の鮮度（SESS-38・SESS-39）と復旧セッションでの拒否（LIFE-29）は含まない。呼び出し側の関門の担当で、
-    ///   この操作だけで LIFE-28 を満たしたと読まない。
+    /// - 再認証の鮮度（SESS-38・SESS-39）は見直さない。呼び出し側の関門の担当で、この操作だけで LIFE-28 を満たしたと読まない。
+    ///   セッションの有効性とスコープ（復旧スコープの拒否。LIFE-29）は上の条件に含む。
     /// - 時刻は引数だけで受ける（AUDB-16）。誤りに秘密部を出さない（SECR-23・SECR-24）。
     ///
-    /// 未決（決める人は利用者）: 本数の検査を契約に入れるか、衝突の拒否に `AlreadyRegistered` を使うこと。
+    /// 未決（決める人は利用者）: 本数の検査を契約に入れるか、衝突の拒否に `AlreadyRegistered`、条件の拒否に `AlreadyConsumed` を
+    /// 使うこと、条件を衝突より先に判定する順序。
     fn reissue_recovery_codes(
         &self,
         reissue: Recorded<RecoveryCodeReissue>,
