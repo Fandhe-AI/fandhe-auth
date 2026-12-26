@@ -96,6 +96,9 @@ pub(crate) enum CheckId {
     SignedElementMatch,
     AssertionExpiry,
     SignatureWrappingRejection,
+    ParserDifferentialRejection,
+    CommentInjectionRejection,
+    KeyInfoKeyRejection,
     UnsignedAssertionRejection,
 }
 
@@ -189,7 +192,7 @@ const OIDC_SPECIFIC: &[CheckItem] = {
         registration(I::ClientSecretMethod, O, &["PLG-42"]),
         runtime(I::PkceS256, O, &["PLG-6"]),
         runtime(I::State, C, &["PLG-5"]),
-        runtime(I::Nonce, O, &["PLG-7"]),
+        runtime(I::Nonce, O, &["PLG-5", "PLG-7"]),
         runtime(I::Iss, C, &["PLG-43"]),
         runtime(I::Aud, C, &["PLG-43"]),
         runtime(I::Alg, C, &["PLG-43"]),
@@ -224,6 +227,7 @@ const OAUTH_SPECIFIC: &[CheckItem] = {
 };
 
 // `Recipient`・`Destination` は ACS の URL から導く実行時の検査で、登録の項目にしない（`PLG-42`）。
+// 否定の試験の 4 種類は必須の最小で、減らすには利用者の決定が要る（`D-2026-12-19-8` の (3)(b)）。
 const SAML_SPECIFIC: &[CheckItem] = {
     use CheckId as I;
     use ContractSuite::{Common as C, Saml as S};
@@ -245,7 +249,10 @@ const SAML_SPECIFIC: &[CheckItem] = {
         contract(I::Recipient, S, &["PLG-33"]),
         contract(I::Destination, S, &["PLG-33"]),
         contract(I::AssertionExpiry, S, &["PLG-33"]),
-        contract(I::SignatureWrappingRejection, S, &["PLG-33"]),
+        contract(I::SignatureWrappingRejection, S, &["PLG-33", "PLG-36"]),
+        contract(I::ParserDifferentialRejection, S, &["PLG-36"]),
+        contract(I::CommentInjectionRejection, S, &["PLG-36"]),
+        contract(I::KeyInfoKeyRejection, S, &["PLG-36"]),
         contract(I::UnsignedAssertionRejection, S, &["PLG-33"]),
     ]
 };

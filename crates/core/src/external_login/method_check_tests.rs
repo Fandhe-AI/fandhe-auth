@@ -195,6 +195,19 @@ fn plg6_pkce_s256_is_required_for_code_flow_methods_only() {
     assert!(!all(saml).any(|i| matches!(i.id, CheckId::PkceS256 | CheckId::PkceS256Support)));
 }
 
+#[test]
+fn plg36_saml_minimum_negative_tests_are_contract_items() {
+    use CheckId as I;
+    for id in [
+        I::SignatureWrappingRejection,
+        I::ParserDifferentialRejection,
+        I::CommentInjectionRejection,
+        I::KeyInfoKeyRejection,
+    ] {
+        assert!(has(ExternalAuthMethod::Saml, id, PluginContract), "{id:?}");
+    }
+}
+
 /// 上の試験が使う判定が、壊した見本で落ちることの対照。
 #[test]
 fn plg41_consistency_predicates_detect_broken_tables() {
