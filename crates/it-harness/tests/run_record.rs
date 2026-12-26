@@ -1,6 +1,6 @@
 //! TASK-10 (5/6): 実行の記録（版・構成・日時）の出力と、秘密値・設定値が入らないことの試験。
 //! Docker・ネットワークなし。値は試験の中だけの仮の値（A-2026-10-28-1）。
-//! 記録は事実の出力で、合否の判定ではない（ACPT-7）。Host は未起動のまま `not_started` と残る（TASK-716）。
+//! 記録は事実の出力で、合否の判定ではない（ACPT-7）。この構成では Host を起動しないので `not_started` と残る（TASK-716）。
 
 use std::time::Duration;
 
@@ -99,7 +99,7 @@ fn run_record_has_version_composition_time_and_no_values() {
         "true" | "false"
     ));
 
-    // 構成（Host・Database は起動していない）
+    // 構成（この試験は Host・Database を渡さない）
     assert!(text.contains("component: Database not_started\n"));
     assert!(text.contains("component: Host not_started\n"));
     assert!(text.contains("component: RpStub started stub\n"));
