@@ -152,7 +152,7 @@ impl CredentialStore for Fake {
         let duplicate = g.rows.iter().any(|r| r.id == id);
         let holds = fault == Fault::AddIgnoresSession
             || g.sessions.iter().any(|s| {
-                s.id == acting.session().expose()
+                s.id.expose() == acting.session().expose()
                     && (fault == Fault::AddIgnoresOwner || s.principal == principal)
                     && (fault == Fault::AddIgnoresRevoked || !s.revoked)
                     && (fault == Fault::AddIgnoresExpiry || acting.at_ms() < s.expires)

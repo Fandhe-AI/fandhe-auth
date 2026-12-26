@@ -15,7 +15,7 @@ use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 
 pub struct SessionRow {
-    pub id: String,
+    pub id: SessionId,
     pub hash: [u8; 32],
     pub principal: Vec<u8>,
     pub expires: i64,
@@ -52,7 +52,7 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, _) = record.into_parts();
         let mut g = self.lock();
-        let id = format!("s{}", g.sessions.len());
+        let id = SessionId::new(format!("s{}", g.sessions.len())).expect("id");
         g.sessions.push(SessionRow {
             id,
             hash: r.value_hash().expose(),
@@ -77,7 +77,7 @@ impl SessionStore for Fake {
             .find(|s| s.hash == hash && !s.revoked && now_ms < s.expires)
             .and_then(|s| {
                 Some(AuthenticatedSession::new(
-                    SessionId::new(s.id.clone())?,
+                    s.id.clone(),
                     PrincipalId::new(s.principal.clone())?,
                 ))
             });
@@ -90,7 +90,10 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (a, _) = assignment.into_parts();
         let mut g = self.lock();
-        let row = g.sessions.iter_mut().find(|s| s.id == a.id().expose());
+        let row = g
+            .sessions
+            .iter_mut()
+            .find(|s| s.id.expose() == a.id().expose());
         let r = row.map(|s| s.scope = Some(a.scope()));
         ready(r.ok_or(StoreError::Unknown))
     }
@@ -101,7 +104,10 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (change, _) = revocation.into_parts();
         let mut g = self.lock();
-        let row = g.sessions.iter_mut().find(|s| s.id == change.id().expose());
+        let row = g
+            .sessions
+            .iter_mut()
+            .find(|s| s.id.expose() == change.id().expose());
         let r = row.map(|s| s.revoked = true);
         ready(r.ok_or(StoreError::Unknown))
     }

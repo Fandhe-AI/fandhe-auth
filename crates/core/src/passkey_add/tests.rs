@@ -45,14 +45,9 @@ impl AddCredentials {
 
 #[cfg(test)]
 impl CredentialStore for AddCredentials {
-    fn register_credential(
-        &self,
-        _: &NewCredential,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    async fn register_credential(&self, _: &NewCredential) -> Result<(), StoreError> {
         // 追加の入口は条件の無い書き込みを使わない。
         panic!("passkey の追加が条件の無い書き込みを呼んだ");
-        #[allow(unreachable_code)]
-        ready(Ok(()))
     }
 
     fn register_additional_credential(
