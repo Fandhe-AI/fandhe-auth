@@ -2105,7 +2105,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 77] = [
     (
         "OidcConnectionConfig",
         "PUBLIC",
-        "OIDC の接続の登録の値（issuer・client ID・宛先・方式の名前）。有無と完全一致の照合だけに使い、`Debug` は値を出さない",
+        "OIDC の接続の登録の値（issuer・client ID・宛先・方式の名前）。有無の確かめ・宛先の許可リストの照合・方式の名前の完全一致に使う。`issuer` は表記をそろえて自社の発行者と比べ、discovery の URL の組み立てにも使う。`Debug` は値を出さない",
     ),
     (
         "OAuthConnectionConfig",
@@ -2115,7 +2115,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 77] = [
     (
         "SamlConnectionConfig",
         "PUBLIC",
-        "SAML の接続の登録の値（識別子・検証鍵・URL）。有無と照合だけに使い、`Debug` は値を出さない",
+        "SAML の接続の登録の値（識別子・検証鍵・URL）。有無の確かめと署名方式の完全一致に使う。IdP のエンティティ ID は表記をそろえて自社の発行者と比べる。`Debug` は値を出さない",
     ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。

@@ -1,8 +1,10 @@
 //! 検査済みの接続の登録の口の試験（`PLG-42`）。値は試験専用の合成で、要件の値ではない。
 
+use super::connection_check::{ConnectionConfigError, ConnectionConfigErrorKind};
 use super::connection_registry::{ConnectionRegisterError, ConnectionRegistry};
 use super::connection_validate::validate_connection;
 use super::connection_validate_tests::{oidc, plugins};
+use super::method_check::CheckId;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding,
     ConnectionId, ConnectionLookup, FlowId, FlowPurpose, begin_external_login,
@@ -69,10 +71,15 @@ fn plg42_duplicate_connection_id_changes_nothing() {
 fn plg42_rejected_connection_does_not_change_the_registered_set() {
     let mut registry = ConnectionRegistry::new();
     register(&mut registry, "corp-idp").unwrap();
-    let rejected = validate_connection(oidc("other"), &plugins(), &[]);
-    if let Ok(valid) = rejected {
-        registry.register(valid).unwrap();
-    }
+    // 検査を通らない接続は `ValidConnection` にならず、登録の口へ渡せない。
+    let error = validate_connection(oidc("other"), &plugins(), &[]).unwrap_err();
+    assert_eq!(
+        error,
+        ConnectionConfigError {
+            item: CheckId::SelfIssuerCollision,
+            kind: ConnectionConfigErrorKind::Unset,
+        }
+    );
     assert_eq!(registry.len(), 1);
     assert!(registry.lookup(&cid("other")).is_none());
 }

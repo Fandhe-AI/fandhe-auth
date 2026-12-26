@@ -138,7 +138,7 @@ use crate::external_login::PluginId;
 /// 方式を足す変更は、検査表の行と契約テストの組を同じ変更で足す（`D-2026-11-21-9` の (4)(f)。検査は `make method-add`）。
 /// 検査表は crate 内の `external_login/method_check.rs`。
 ///
-/// 接続の方式との一致と方式ごとの検査は crate 内の `external_login/connection_validate.rs`。この型の置き場を移すかは未決。
+/// 接続の方式との一致と方式ごとの検査は crate 内の `external_login/connection_validate.rs`。この型の置き場を移すかは未定（`TASK-743` で決める）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ExternalAuthMethod {

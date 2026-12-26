@@ -202,7 +202,7 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 - 値の有無の確かめは、空白だけの値も未設定として拒む（値は切り詰めない）。
 - SAML は署名方式の候補が空のため、`SpAudience`・`AcsUrl` の欠けは署名方式の行が先に拒む。SAML の Plugin は `PluginRegistry` に登録できないので、入口では `PluginId` の行で拒まれる。
 
-走査の表: `crates/core/tests/free_text_judgement_scan.rs` の `CARRIER_CLASSES` に 3 方式の設定の型を `PUBLIC` で足した（74 → 77 行）。`register` の引数が文字列を運ぶ型を持つため。値は有無・完全一致の照合だけに使う。分類は Claude の案で、人の確認待ち。
+走査の表: `crates/core/tests/free_text_judgement_scan.rs` の `CARRIER_CLASSES` に 3 方式の設定の型を `PUBLIC` で足した（74 → 77 行）。`register` の引数が文字列を運ぶ型を持つため。値は有無の確かめ・完全一致・宛先の許可リストの照合に使う。加えて OIDC の `issuer` と SAML の IdP のエンティティ ID は表記をそろえて自社の発行者と比べ、OIDC の `issuer` は discovery の URL の組み立てにも使う。分類は Claude の案で、人の確認待ち。
 
 残り:
 
@@ -212,15 +212,15 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 
 変異（それぞれ `cargo test -p fandhe-auth-core --locked --lib external_login` が終了コード 101 になり、戻した）: 表の `SelfIssuerCollision` の行を外す、`PluginId` の検査を常に合格にする、方式の一致の比較を外す、`refuse_saml` を素通しにする、登録の口の重複の検査を外す、SAML の署名方式の候補に `RS256` を足す。
 
-4/10 の実行結果（2026-12-26。基準は `origin/main` の `8e8bfbfa`）:
+4/10 の実行結果（2026-12-26。基準は `origin/main` の `8e8bfbfa`。流したのは `b0234c05c` にレビュー指摘の修正〔コメント・試験・走査の表の理由の文〕を加えた内容。`api-diff` だけは行に書いた別の時点の値）:
 
 | コマンド | 結果 |
 |---|---|
-| `cargo test -p fandhe-auth-core --locked` | 終了コード 0（passed 3966・failed 0） |
+| `cargo test -p fandhe-auth-core --locked` | 終了コード 0（passed 3967・failed 0） |
 | `make lint`・`make build`・`make check` | 終了コード 0 |
-| `make test` | 終了コード 0（passed 6982・failed 0・ignored 333） |
+| `make test` | 終了コード 0（passed 6983・failed 0・ignored 333） |
 | `make secret-scan` | 終了コード 0（0 件） |
-| `API_BASELINE_REV=8e8bfbfa make api-diff`（`cargo-public-api` を PATH に足した） | 終了コード 0（比較 4 crate、公開 API のシグネチャの変化 0） |
+| `API_BASELINE_REV=8e8bfbfa make api-diff`（`cargo-public-api` を PATH に足した） | 終了コード 0（比較 4 crate、公開 API のシグネチャの変化 0）。レビュー指摘の修正の前の値で、修正の後は流し直していない（`cargo-public-api` が見当たらなかった） |
 | `make method-add` | 終了コード 2（検査不能。2/10 の節と同じ M0）。合格ではない |
 
 この段のセキュリティの確認は実装者の自己確認だけで、`security-auditor` の監査は未実施（実行する手段が無かった）。
