@@ -220,6 +220,10 @@ impl MemoryStore {
         use RecoveryCompleteInjection as P;
         let (change, records) = completion.into_parts();
         let kinds = check_kinds(&records, &[])?;
+        // 適用済みの番号を持たないので、台帳の記録を伴う呼び出しは何も変えない（黙って無視しない）。
+        if change.ledger_records().is_some() {
+            return Err(StoreError::Unknown);
+        }
         let key = sha256_session(change.session());
         let principal = change.credential().principal();
         let at_ms = change.at_ms();

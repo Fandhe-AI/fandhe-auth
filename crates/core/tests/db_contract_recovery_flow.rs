@@ -107,3 +107,44 @@ fn trait_is_implementable_and_callable_from_outside() {
     let mut cx = Context::from_waker(Waker::noop());
     assert!(matches!(f.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
 }
+
+/// 復旧の記録は、狭義の昇順・重複なし・新しい passkey を含まない・人の actor のものだけ（`ORST-16`）。
+#[test]
+fn orst16_completion_accepts_only_well_formed_ledger_records() {
+    use fandhe_auth_core::db_contract::{LedgerActor, LedgerChange, LedgerRecord, LedgerSeq};
+    let id = |n| CredentialId::new(vec![n]).expect("cid");
+    let record = |seq, change| {
+        let actor = Some(LedgerActor::Principal(principal()));
+        LedgerRecord::new(LedgerSeq::new(seq).expect("seq"), change, actor, 5, None)
+    };
+    let removal = |seq, n| record(seq, LedgerChange::recovery_credential_removal(id(n)));
+    let base =
+        || RecoveryCompletion::new(session(), credential(), vec![code(1)], 5).expect("completion");
+    assert!(base().ledger_records().is_none());
+    let empty = base().with_ledger_records(Vec::new()).expect("empty");
+    assert_eq!(empty.ledger_records(), Some(&[][..]));
+    let two = vec![removal(1, 2), removal(3, 4)];
+    let with = base().with_ledger_records(two.clone()).expect("two");
+    assert_eq!(with.ledger_records(), Some(&two[..]));
+    let new_passkey =
+        LedgerChange::recovery_credential_removal(credential().credential_id().clone());
+    let without_actor = LedgerRecord::new(
+        LedgerSeq::new(1).expect("seq"),
+        LedgerChange::recovery_credential_removal(id(2)),
+        None,
+        5,
+        None,
+    );
+    let refused = [
+        vec![removal(2, 2), removal(1, 4)],
+        vec![removal(1, 2), removal(1, 4)],
+        vec![removal(1, 2), removal(2, 2)],
+        vec![record(1, new_passkey)],
+        vec![record(1, LedgerChange::credential_removal(id(2)))],
+        vec![record(1, LedgerChange::principal_deletion(principal()))],
+        vec![without_actor],
+    ];
+    for records in refused {
+        assert!(base().with_ledger_records(records).is_none());
+    }
+}

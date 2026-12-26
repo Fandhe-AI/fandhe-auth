@@ -154,6 +154,12 @@ const EXPECTED: [(&str, &str, usize); 53] = [
         1,
     ),
     ("core/src/db_contract/token.rs", "revoke_refresh_lineage", 1),
+    // 本人の passkey の削除の入口（台帳先行）で、外部の状態の変化を見て自動で呼ぶ経路ではない（`IDLK-11`・`ORST-12`）。
+    (
+        "core/src/ledger_append.rs",
+        "revoke_credential_with_notice",
+        1,
+    ),
     (
         "core/src/principal_revocation.rs",
         "revoke_all_of_principal",
@@ -168,11 +174,6 @@ const EXPECTED: [(&str, &str, usize); 53] = [
     (
         "core/src/passkey_delete.rs",
         "delete_passkey_with_session",
-        1,
-    ),
-    (
-        "core/src/passkey_delete.rs",
-        "revoke_credential_with_notice",
         1,
     ),
     // 本人が明示に行うログアウトで、外部の状態の変化を見て自動で呼ぶ経路ではない（`IDLK-11`・`SESS-27`）。

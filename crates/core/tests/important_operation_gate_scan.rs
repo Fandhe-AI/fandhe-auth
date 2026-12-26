@@ -35,7 +35,7 @@ const ENTRIES: [Entry; 6] = [
         file: "passkey_delete.rs",
         function: "delete_passkey_with_session",
         gates: &["require_fresh("],
-        writes: &[".revoke_credential_with_notice("],
+        writes: &["remove_credential_ledger_first("],
     },
     Entry {
         file: "recovery_code_reissue.rs",
@@ -59,7 +59,7 @@ const ENTRIES: [Entry; 6] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 17] = [
+const SITES: [(&str, &str, usize); 19] = [
     // passkey の追加の state の発行と消費は、`issue_state` などが共用なので種類の値で数える。
     ("StateBinding::AddPasskey", "passkey_add.rs", 1),
     ("StateBinding::AddPasskey", "passkey_state/payload.rs", 2),
@@ -73,7 +73,10 @@ const SITES: [(&str, &str, usize); 17] = [
         "db_contract/revocation.rs",
         1,
     ),
-    ("revoke_credential_with_notice", "passkey_delete.rs", 1),
+    // 削除は台帳先行の入口を通す。入口は鮮度を確かめないので、呼ぶのは関門を持つ 1 か所だけ（取り込みと呼び出し）。
+    ("revoke_credential_with_notice", "ledger_append.rs", 1),
+    ("remove_credential_ledger_first", "ledger_append.rs", 1),
+    ("remove_credential_ledger_first", "passkey_delete.rs", 2),
     ("AdminOperation::Invite", "host_authorizer/audit.rs", 1),
     ("AdminOperation::Invite", "invitation_issue.rs", 1),
     // HAPR-1・HAPR-3: 再認証の時刻を進める入口。呼び出しは UV を伴う検証の後にだけ足す。

@@ -10,13 +10,16 @@ use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_session};
+use super::{PasskeyDeleteError, PasskeyDeleteRequest, delete_passkey_with_session, failed};
 use crate::db_contract::{
-    AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialRevocation,
-    LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionRevocation,
-    SessionScope, StoreError,
+    AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialName, CredentialRevocation,
+    CredentialStore, LeasedOutboxNotice, LedgerActor, LedgerEntryKind, LedgerRecord,
+    LedgerWriterId, NewCredential, OutboxEntryId, OutboxSenderId, PrincipalHandle, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore,
+    SessionRevocation, SessionScope, SessionStore, StoreError, StoredCredential,
 };
+use crate::ledger_append::tests::CountingLedger;
+use crate::ledger_append::{EntranceRefusal, LedgerWriteError};
 use crate::reauth_gate::ReauthGateRefusal;
 use crate::reauth_gate::fake_tests::{FakeSessions, presented as fake_presented};
 use crate::session_value::completion_tests::{
@@ -59,6 +62,7 @@ struct Call {
     keeps_session: bool,
     at_ms: i64,
     kinds: Vec<ChangeKind>,
+    record: Option<LedgerRecord>,
 }
 
 /// 1 操作の契約を守らない形。`LostReply` は両方を反映して応答だけを失う。
@@ -69,14 +73,17 @@ enum Split {
     LostReply,
 }
 
-/// credential の行と呼び出しを持つ失効の側の模擬。
+/// credential の行と呼び出し、台帳を持つ模擬。
 struct Credentials<'a> {
     model: &'a Model,
     rows: Mutex<Vec<Credential>>,
     calls: Mutex<Vec<Call>>,
     other_operations: Mutex<usize>,
     fails_with: Option<StoreError>,
+    ledger: CountingLedger,
     split: Option<Split>,
+    /// 次の失効の直前に先に成立する、並行の失効。
+    rival: Mutex<Option<CredentialRevocation>>,
 }
 
 impl<'a> Credentials<'a> {
@@ -92,7 +99,9 @@ impl<'a> Credentials<'a> {
             calls: Mutex::default(),
             other_operations: Mutex::default(),
             fails_with: None,
+            ledger: CountingLedger::default(),
             split: None,
+            rival: Mutex::default(),
         }
     }
 
@@ -121,7 +130,8 @@ impl<'a> Credentials<'a> {
         let row = rows
             .iter_mut()
             .find(|c| {
-                !c.revoked
+                // 台帳の記録が付いた削除は、本人のものが失効済みでも続けて成功にする（契約の義務）。
+                (!c.revoked || r.ledger_entry().is_some())
                     && credential_id(c.id).as_bytes() == r.credential_id().as_bytes()
                     && person(c.principal).as_bytes() == r.principal().as_bytes()
             })
@@ -151,6 +161,53 @@ impl<'a> Credentials<'a> {
 }
 
 #[cfg(test)]
+impl CredentialStore for Credentials<'_> {
+    fn register_credential(
+        &self,
+        _: &NewCredential,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.other()
+    }
+
+    fn list_credentials(
+        &self,
+        owner: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<StoredCredential>, StoreError>> + Send {
+        ready(Ok(self
+            .rows()
+            .into_iter()
+            .filter(|c| !c.revoked && person(c.principal).as_bytes() == owner.as_bytes())
+            .map(|c| StoredCredential::new(credential_id(c.id), None, 0))
+            .collect()))
+    }
+
+    fn update_sign_count(
+        &self,
+        _: &PrincipalId,
+        _: &CredentialId,
+        _: u32,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.other()
+    }
+
+    fn find_principal_by_handle(
+        &self,
+        _: &PrincipalHandle,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        self.other()
+    }
+
+    fn rename_credential(
+        &self,
+        _: &PrincipalId,
+        _: &CredentialId,
+        _: &CredentialName,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.other()
+    }
+}
+
+#[cfg(test)]
 impl RevocationStore for Credentials<'_> {
     fn revoke_credential_with_notice(
         &self,
@@ -167,7 +224,11 @@ impl RevocationStore for Credentials<'_> {
             keeps_session: r.keep_session().is_some(),
             at_ms: r.at_ms(),
             kinds: records.iter().map(|r| r.kind()).collect(),
+            record: r.ledger_entry().cloned(),
         });
+        if let Some(rival) = self.rival.lock().unwrap().take() {
+            self.apply(&rival).expect("rival applies first");
+        }
         ready(self.apply(&r))
     }
 
@@ -217,6 +278,10 @@ impl RevocationStore for Credentials<'_> {
     }
 }
 
+fn writer() -> LedgerWriterId {
+    LedgerWriterId::new([7; 16])
+}
+
 /// 本人 1 の通常のセッションを 1 件作る。
 fn logged_in(model: &Model) -> SecretString {
     let value = finish(model, None, 1, 1, TARGET.0);
@@ -238,14 +303,22 @@ fn delete(
         credential_id: credential_id(id),
         now_ms,
         window,
+        writer: writer(),
     };
-    block_on(delete_passkey_with_session(model, store, request))
+    block_on(delete_passkey_with_session(
+        &store.ledger,
+        model,
+        store,
+        store,
+        request,
+    ))
 }
 
 /// 拒否の前後で比べる状態。
 #[derive(Debug, PartialEq, Eq)]
 struct State {
     calls: usize,
+    ledger_appends: u32,
     other_operations: usize,
     rows: Vec<Credential>,
     session_alive: bool,
@@ -254,6 +327,7 @@ struct State {
 fn state(model: &Model, store: &Credentials<'_>, value: &SecretString, at_ms: i64) -> State {
     State {
         calls: store.call_count(),
+        ledger_appends: store.ledger.calls(),
         other_operations: store.other_count(),
         rows: store.rows(),
         session_alive: authenticated_at(model, value, at_ms).is_ok(),
@@ -273,7 +347,10 @@ fn assert_untouched(
     let before = state(model, &store, value, now_ms);
     let got = delete(model, &store, value, TARGET.1, now_ms, window);
     assert!(got == Err(want), "{label}: {got:?}");
-    assert!(before.calls == 0, "{label}: no call before");
+    assert!(
+        before.calls == 0 && before.ledger_appends == 0,
+        "{label}: no call before"
+    );
     assert!(
         state(model, &store, value, now_ms) == before,
         "{label}: unchanged"
@@ -303,6 +380,17 @@ fn a_recent_authentication_deletes_the_target_only() {
     assert!(call.keeps_session, "keeps the current session");
     assert!(call.at_ms == FRESH, "time as given");
     assert!(call.kinds == [ChangeKind::Revocation], "revocation record");
+    // AUDB-68・ORST-9: 台帳へ 1 件だけ追記し、その記録を付けて失効させる。
+    let entries = store.ledger.entries();
+    assert!(entries.len() == 1, "one ledger entry");
+    assert!(
+        entries[0].kind() == LedgerEntryKind::CredentialRemoval,
+        "kind"
+    );
+    let actor = LedgerActor::Principal(person(TARGET.0));
+    assert!(entries[0].actor() == &actor, "actor is the holder");
+    let record = call.record.as_ref().expect("ledger record");
+    assert!(record.target() == entries[0].target(), "same target");
 }
 
 // SESS-38・SESS-45: 経過が窓以上、または起点が未来なら、保存先に触れず、セッションも残す。
@@ -343,14 +431,21 @@ fn a_session_without_an_active_authentication_is_refused() {
         credential_id: credential_id(TARGET.1),
         now_ms: FRESH,
         window: WINDOW,
+        writer: writer(),
     };
-    let got = block_on(delete_passkey_with_session(&sessions, &store, request));
+    let got = block_on(delete_passkey_with_session(
+        &store.ledger,
+        &sessions,
+        &store,
+        &store,
+        request,
+    ));
     assert!(
         got == Err(PasskeyDeleteError::Gate(ReauthGateRefusal::ReauthRequired)),
         "{got:?}"
     );
     assert!(
-        store.call_count() == 0 && store.other_count() == 0,
+        store.call_count() == 0 && store.other_count() == 0 && store.ledger.calls() == 0,
         "no call"
     );
     assert!(store.rows() == before, "rows unchanged");
@@ -485,11 +580,13 @@ fn another_principals_credential_looks_unknown() {
         let got = delete(&model, &store, &value, id, FRESH, WINDOW);
         assert!(store.rows() == before, "rows unchanged");
         assert!(authenticated_at(&model, &value, FRESH).is_ok(), "session");
+        assert!(
+            store.call_count() == 0 && store.ledger.calls() == 0,
+            "nothing written"
+        );
         got
     });
-    let want = Err(PasskeyDeleteError::Delete(StoreError::Rejected(
-        Rejection::AlreadyConsumed,
-    )));
+    let want = Err(PasskeyDeleteError::Denied);
     assert!(got == [want, want], "{got:?}");
 }
 
@@ -506,7 +603,96 @@ fn a_failed_deletion_stays_a_failure_without_retry() {
         let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
         assert!(got == Err(PasskeyDeleteError::Delete(error)), "{got:?}");
         assert!(store.call_count() == 1, "no retry");
+        assert!(store.ledger.entries().len() == 1, "the ledger stays ahead");
         assert!(store.other_count() == 0, "no other operation");
+    }
+}
+
+// 限界を固定する試験で、望ましい振る舞いではない（`SESS-33`）。追記の後に DB が失敗し、再適用が passkey の
+// 印だけを付けると、入口からの再試行は拒否になり、本人のセッションが残る。再適用は模擬が行を書き換えて表す。
+// TODO(#7896): 解いたらこの期待を置き換える。
+#[test]
+fn a_retry_after_reapply_is_denied_and_sessions_remain() {
+    let model = Model::default();
+    let value = logged_in(&model);
+    let other = finish(&model, None, 2, 2, TARGET.0);
+    let mut store = Credentials {
+        fails_with: Some(StoreError::Unknown),
+        ..Credentials::new(&model)
+    };
+    let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+    let want = PasskeyDeleteError::Delete(StoreError::Unknown);
+    assert!(got == Err(want), "{got:?}");
+
+    store.fails_with = None;
+    for row in store.rows.lock().unwrap().iter_mut() {
+        row.revoked |= (row.principal, row.id) == TARGET;
+    }
+    let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+    assert!(got == Err(PasskeyDeleteError::Denied), "{got:?}");
+    assert!(authenticated_at(&model, &value, FRESH).is_ok(), "current");
+    assert!(authenticated_at(&model, &other, FRESH).is_ok(), "other");
+    assert!(
+        store.call_count() == 1 && store.ledger.calls() == 1,
+        "the retry writes nothing"
+    );
+}
+
+// 限界を固定する試験で、望ましい振る舞いではない（決定の向きは拒否。`D-2026-12-26-1` の (3)(l)）。
+// 判定の後に別のセッションの削除が先に成立し、操作中が失効しても、削除は成立して相手も失効する。
+// TODO(#7965): 書き込みの条件が入ったら、この期待を拒否へ置き換える。
+#[test]
+fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
+    let model = Model::default();
+    let value = logged_in(&model);
+    let other = finish(&model, None, 2, 2, TARGET.0);
+    let other_id = block_on(model.authenticate_session(&presented(&other), FRESH))
+        .expect("lookup")
+        .expect("live")
+        .session()
+        .clone();
+    let store = Credentials::new(&model);
+    let rival = CredentialRevocation::new(
+        person(TARGET.0),
+        credential_id(TARGET.1),
+        Some(other_id),
+        FRESH,
+    );
+    *store.rival.lock().unwrap() = Some(rival);
+
+    let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+    assert!(got == Ok(()), "{got:?}");
+    assert!(authenticated_at(&model, &value, FRESH).is_err(), "current");
+    assert!(authenticated_at(&model, &other, FRESH).is_err(), "rival");
+}
+
+// SESS-45: 関門の後に操作中が使えなくなった拒否は、credential の拒否と混ぜず関門と同じ種類にする。
+#[test]
+fn a_session_lost_after_the_gate_maps_to_the_gate_refusal() {
+    let lost = LedgerWriteError::Refused(EntranceRefusal::SessionInvalid);
+    let want = PasskeyDeleteError::Gate(ReauthGateRefusal::SessionInvalid);
+    assert!(failed(lost) == want);
+}
+
+// ORST-9・AUDB-28: 台帳へ追記できなければ、DB を更新せず失敗にする。
+#[test]
+fn a_failed_ledger_append_leaves_the_store_untouched() {
+    for error in [StoreError::Retryable, StoreError::Unknown] {
+        let model = Model::default();
+        let value = logged_in(&model);
+        let store = Credentials {
+            ledger: CountingLedger::failing(error),
+            ..Credentials::new(&model)
+        };
+        let before = store.rows();
+        let got = delete(&model, &store, &value, TARGET.1, FRESH, WINDOW);
+        assert!(got == Err(PasskeyDeleteError::Ledger(error)), "{got:?}");
+        assert!(
+            store.call_count() == 0 && store.ledger.calls() == 1,
+            "no update, no retry"
+        );
+        assert!(store.rows() == before, "rows unchanged");
+        assert!(authenticated_at(&model, &value, FRESH).is_ok(), "session");
     }
 }
 
