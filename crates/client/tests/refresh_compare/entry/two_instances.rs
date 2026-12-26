@@ -368,3 +368,30 @@ fn elsewhere_after_a_revocation_yields_no_access_token() {
     assert_eq!(store.reread(), None);
     assert_eq!(provider.arrivals(), 1);
 }
+
+/// 記録が有効でも、世代が進んだ後に残る前の世代のアクセストークンは、読み直しで返さない。
+#[test]
+fn a_stored_access_token_from_an_older_generation_is_not_reread() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    let store = pair_store(&fx, true);
+    let gate = Gate {
+        width: 0,
+        state: Mutex::default(),
+    };
+    let entry = SessionRefresher::new(
+        store.clone(),
+        GatedPort {
+            provider: &provider,
+            gate: &gate,
+        },
+    );
+    let first = block_on(Box::pin(async { view(entry.run(KEY, 0).await) }));
+    assert_eq!(store.reread().map(Got::Access), Some(first));
+    write_elsewhere(&fx.store.lock);
+    // 記録は有効のままで世代だけが進み、アクセストークンは前の世代の値が残る。
+    let now = fx.store.lock.peek(KEY);
+    assert_eq!((now.present, now.generation), (true, 2));
+    assert!(store.access.lock().expect("access").is_some());
+    assert_eq!(store.reread(), None);
+}

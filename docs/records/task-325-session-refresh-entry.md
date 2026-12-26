@@ -181,7 +181,7 @@ Claude の案で、人の決定ではない（厳しくする向き）。結果�
 
 ## TASK-325 6/8: 2 インスタンスの契約規模の試験
 
-`tests/refresh_compare/entry/two_instances.rs` の 6 件（`OCL-56`・`AUDB-19`・`AUDB-20`）。本番コード（`src/`）は変えていない。同じ共有の記録を見る 2 つの `SessionRefresher` に要求を交互に割り当て、実スレッドで流す。
+`tests/refresh_compare/entry/two_instances.rs` の 7 件（`OCL-56`・`AUDB-19`・`AUDB-20`）。本番コード（`src/`）は変えていない。同じ共有の記録を見る 2 つの `SessionRefresher` に要求を交互に割り当て、実スレッドで流す。
 
 次の 2 点は Claude の読みで、決定ではない。`OCL-56` の行には書かれていない。
 
@@ -207,19 +207,21 @@ Claude の案で、人の決定ではない（厳しくする向き）。結果�
 - アクセストークンを保存しない記録では、到達 1・再ログイン 0 でも `NotAllRenewed` で落ちる。
 - 全要求を 1 インスタンスに寄せると、競合の検査が偽になる。
 - 失効で世代が進んだ後の要求は `RenewedElsewhere` を受けるが、読み直しで値を得ない。
+- 記録が有効のままで世代が進み、前の世代のアクセストークンが残る場合は、読み直しで値を得ない。
 
-手元で 1 つずつ一時的に入れた変異の結果（フィルタ `entry::two_instances` に当たる 7 件。うち 1 件は `entry.rs` の既存の試験。戻した後の `src/` の差分は無い）。
+手元で 1 つずつ一時的に入れた変異の結果（フィルタ `entry::two_instances` に当たる 8 件。うち 1 件は `entry.rs` の既存の試験。戻した後の `src/` と試験の差分は無い）。
 
 | 変異 | 結果 |
 |---|---|
-| `refresh_coalesce.rs` の `run` で、登録済みの先頭があっても先頭として扱う | 7 件中 4 件が落ちた |
-| `session_refresh.rs` の `run` で、結果を常に `RenewedElsewhere` にする | 7 件とも落ちた |
-| `shared.rs` の `run` で、`lead` の前に排他を解放する | 7 件とも落ちた（試験の保存の口の「排他を持つ間」の確認による） |
+| `refresh_coalesce.rs` の `run` で、登録済みの先頭があっても先頭として扱う | 8 件中 4 件が落ちた |
+| `session_refresh.rs` の `run` で、結果を常に `RenewedElsewhere` にする | 8 件とも落ちた |
+| `shared.rs` の `run` で、`lead` の前に排他を解放する | 8 件とも落ちた（試験の保存の口の「排他を持つ間」の確認による） |
+| 試験の `PairStore::reread` から世代の一致の条件を外す | 8 件中 1 件（前の世代の値が残る場合の試験）が落ちた |
 
 手元（10 コア。ほかの作業の負荷あり）の結果。
 
-- `cargo test -p fandhe-auth-client --locked --test refresh_compare`: 122 件が通過。続けて 20 回で失敗 0、表示の実行時間は 4.4〜9.0 秒。
-- `make lint`・`make build`・`make test`（7106 件が通過、失敗 0）・`make check` は終了コード 0。
+- `cargo test -p fandhe-auth-client --locked --test refresh_compare`: 123 件が通過。続けて 20 回で失敗 0、表示の実行時間は 3.9〜5.8 秒。
+- `make lint`・`make build`・`make test`（7107 件が通過、失敗 0）・`make check` は終了コード 0。
 
 限界:
 
