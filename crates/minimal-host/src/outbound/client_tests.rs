@@ -7,8 +7,10 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
+use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
+    OutboundRequest, OutboundResponse,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -18,6 +20,7 @@ use super::wire::{self, MAX_BODY, MAX_HEAD, MAX_HEADERS, MAX_REQUEST, Persistenc
 use super::{OutboundClientError, OutboundSettings, TestOutboundClient};
 
 const HOST: &str = "peer.test";
+const NEXT_HOST: &str = "next.test";
 
 struct Unpark(Thread);
 
@@ -271,15 +274,78 @@ fn an_earlier_client_does_not_widen_the_trust_of_a_later_one() {
     assert_eq!((peer.handshakes(), peer.requests()), (1, 1));
 }
 
+/// 3xx の受け口（`HOST`）と移動先（`NEXT_HOST`・200）。設定は両方の接続先を持つ。
+fn redirecting(status: u16) -> (Peer, Peer, OutboundSettings, String) {
+    let ca = TestCa::generate("client test ca").expect("ca");
+    let next =
+        Peer::start(&ca, NEXT_HOST, Behavior::Answer(OK_RESPONSE.to_vec())).expect("next peer");
+    let location = format!("https://{NEXT_HOST}:{}/next", next.address().port());
+    let response =
+        format!("HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+    let origin =
+        Peer::start(&ca, HOST, Behavior::Answer(response.into_bytes())).expect("origin peer");
+    let settings = OutboundSettings::new(vec![ca.der().to_vec()])
+        .with_address(HOST, origin.address())
+        .with_address(NEXT_HOST, next.address())
+        .with_time_limit(Duration::from_secs(5));
+    (origin, next, settings, location)
+}
+
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 3xx と `Location` をそのまま返し、移動先へ接続しない。
 #[test]
 fn redirect_is_returned_once_and_not_followed() {
-    let (_ca, peer, settings) = setup(Behavior::Answer(
-        b"HTTP/1.1 302 Found\r\nLocation: https://peer.test/next\r\nContent-Length: 0\r\n\r\n"
-            .to_vec(),
-    ));
-    let request = OutboundRequest::new(OutboundMethod::Get, url(&peer));
-    assert_eq!(send(&settings, request).map(|r| r.status()), Ok(302));
-    assert_eq!((peer.connections(), peer.requests()), (1, 1));
+    for status in [302, 307, 308] {
+        let (origin, next, settings, location) = redirecting(status);
+        let request = OutboundRequest::new(OutboundMethod::Get, url(&origin));
+        let response = send(&settings, request).expect("response");
+        let locations: Vec<&str> = response
+            .headers()
+            .iter()
+            .filter(|(name, _)| name == "Location")
+            .map(|(_, value)| value.expose())
+            .collect();
+        assert_eq!(
+            (response.status(), locations),
+            (status, vec![location.as_str()])
+        );
+        assert_eq!((origin.connections(), origin.requests()), (1, 1));
+        assert_eq!(next.settled_connections(), Some(0));
+    }
+}
+
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 絞った口は実通信の 3xx を `Redirected` にし、再送しない。
+///
+/// 移動先も許可リストに載せ、止めたのが許可リストでないことを直接の送信で示す。
+#[test]
+fn scoped_client_rejects_a_redirect_without_resending() {
+    for (status, method) in [(302, OutboundMethod::Get), (308, OutboundMethod::Post)] {
+        let (origin, next, settings, location) = redirecting(status);
+        let from = format!("https://{HOST}:{}/p", origin.address().port());
+        let allowlist = OutboundAllowlist::new(
+            ConnectionId::new("redirect-test").expect("id"),
+            [from.as_str(), location.as_str()],
+        )
+        .expect("allowlist");
+        let client = TestOutboundClient::new(&settings).expect("client");
+        let scoped = ConnectionOutbound::new(&allowlist, &client);
+
+        let mut request = OutboundRequest::new(method, from);
+        if method == OutboundMethod::Post {
+            request = request.with_body(SecretString::new("a=1"));
+        }
+        assert_eq!(
+            block_on(scoped.send(request)).err(),
+            Some(OutboundError::Redirected)
+        );
+        assert_eq!(
+            (origin.requests(), next.settled_connections()),
+            (1, Some(0))
+        );
+
+        let direct = OutboundRequest::new(OutboundMethod::Get, location);
+        assert_eq!(block_on(scoped.send(direct)).map(|r| r.status()), Ok(200));
+        assert_eq!(next.requests(), 1);
+    }
 }
 
 #[test]

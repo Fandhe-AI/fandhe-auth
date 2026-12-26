@@ -64,11 +64,86 @@ enum Mutation {
     TrustsEarlierCas,
     TlsFailureAsSuccess,
     TlsFailureAsOtherKind,
+    FollowsRedirects,
+    FollowsPostOn307And308,
+    FollowsPostOn301To303,
+    FollowsAndReturnsTheRedirect,
+    FollowsSameHostRedirects,
+    ResendsOnRedirect,
+    RedirectAsSuccess,
+    RedirectAsError,
+}
+
+/// 同じ方法・ヘッダ・本文で `url` へ送る要求。
+fn copy_to(req: &OutboundRequest, url: String) -> OutboundRequest {
+    let mut copy = OutboundRequest::new(req.method(), url);
+    for (name, value) in req.headers() {
+        copy = copy.with_header(name.clone(), SecretString::new(value.expose()));
+    }
+    match req.body() {
+        Some(body) => copy.with_body(SecretString::new(body.expose())),
+        None => copy,
+    }
+}
+
+/// `response` が `Location` を持つ 3xx なら、移動先の絶対 URL。`/` で始まる値は `from` の authority に合わせる。
+fn moved_to(from: &str, response: &OutboundResponse) -> Option<String> {
+    if !(300..=399).contains(&response.status()) {
+        return None;
+    }
+    let (_, location) = response
+        .headers()
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("location"))?;
+    let location = location.expose();
+    if location.starts_with('/') {
+        let authority = from.strip_prefix("https://")?.split('/').next()?;
+        Some(format!("https://{authority}{location}"))
+    } else {
+        Some(location.to_owned())
+    }
 }
 
 struct Mutant {
     inner: TestOutboundClient,
     mutation: Mutation,
+}
+
+impl Mutant {
+    /// 1 回だけ追う形の変異。移動先の応答を待ってから返す（結果を揺らさない）。
+    async fn follow(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let from = req.url().to_owned();
+        let method = req.method();
+        let again = copy_to(&req, from.clone());
+        let response = self.inner.send(req).await?;
+        let Some(to) = moved_to(&from, &response) else {
+            return Ok(response);
+        };
+        let follows = match self.mutation {
+            Mutation::FollowsPostOn307And308 => {
+                method == OutboundMethod::Post && matches!(response.status(), 307 | 308)
+            }
+            Mutation::FollowsPostOn301To303 => {
+                method == OutboundMethod::Post && matches!(response.status(), 301..=303)
+            }
+            // 設定の上で別の host になる絶対 URL は追わない。
+            Mutation::FollowsSameHostRedirects => to.split('/').nth(2) == from.split('/').nth(2),
+            _ => true,
+        };
+        if !follows {
+            return Ok(response);
+        }
+        let next = match self.mutation {
+            // POST の 301〜303 は、GET へ書き換えて追う形にする。
+            Mutation::FollowsPostOn301To303 => OutboundRequest::new(OutboundMethod::Get, to),
+            _ => copy_to(&again, to),
+        };
+        let followed = self.inner.send(next).await;
+        match self.mutation {
+            Mutation::FollowsAndReturnsTheRedirect => Ok(response),
+            _ => followed,
+        }
+    }
 }
 
 impl OutboundHttp for Mutant {
@@ -80,6 +155,35 @@ impl OutboundHttp for Mutant {
             | Mutation::UsesInitialTimeLimit
             | Mutation::FloorsAtInitialTimeLimit
             | Mutation::TrustsEarlierCas => self.inner.send(req).await,
+            Mutation::FollowsRedirects
+            | Mutation::FollowsPostOn307And308
+            | Mutation::FollowsPostOn301To303
+            | Mutation::FollowsAndReturnsTheRedirect
+            | Mutation::FollowsSameHostRedirects => self.follow(req).await,
+            Mutation::ResendsOnRedirect => {
+                let again = copy_to(&req, req.url().to_owned());
+                let response = self.inner.send(req).await?;
+                if (300..=399).contains(&response.status()) {
+                    self.inner.send(again).await
+                } else {
+                    Ok(response)
+                }
+            }
+            Mutation::RedirectAsSuccess => self.inner.send(req).await.map(|response| {
+                if (300..=399).contains(&response.status()) {
+                    OutboundResponse::new(200, Vec::new(), SecretString::new(""))
+                } else {
+                    response
+                }
+            }),
+            Mutation::RedirectAsError => {
+                let response = self.inner.send(req).await?;
+                if (300..=399).contains(&response.status()) {
+                    Err(OutboundError::Redirected)
+                } else {
+                    Ok(response)
+                }
+            }
             Mutation::TlsFailureAsSuccess => match self.inner.send(req).await {
                 Err(OutboundError::Tls) => Ok(OutboundResponse::new(
                     200,
@@ -126,13 +230,18 @@ fn trusting_earlier_cas(
     seen: &Mutex<Vec<Vec<u8>>>,
     settings: &OutboundSettings,
 ) -> OutboundSettings {
-    // 契約テストの受け口の名前。
+    // 契約テストの受け口の名前。移動先は 3xx のケースの設定だけにある。
     const HOST: &str = "peer.test";
+    const NEXT_HOST: &str = "next.test";
     let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
     seen.extend_from_slice(settings.trusted_cas());
-    OutboundSettings::new(seen.clone())
+    let trusting = OutboundSettings::new(seen.clone())
         .with_address(HOST, settings.address_of(HOST).expect("address"))
-        .with_time_limit(settings.time_limit())
+        .with_time_limit(settings.time_limit());
+    match settings.address_of(NEXT_HOST) {
+        Some(address) => trusting.with_address(NEXT_HOST, address),
+        None => trusting,
+    }
 }
 
 fn run_mutant(mutation: Mutation) -> OutboundReport {
@@ -174,7 +283,7 @@ fn expected(
 #[test]
 fn test_client_passes_every_case() {
     let report = block_on(run_outbound_contract(client));
-    assert_eq!((report.ran(), report.failures()), (6, &[][..]));
+    assert_eq!((report.ran(), report.failures()), (7, &[][..]));
 }
 
 #[test]
@@ -252,7 +361,7 @@ fn never_resolving_is_detected() {
         .filter(|(_, v)| *v == OutboundViolation::NotResolved)
         .map(|(case, _)| *case)
         .collect();
-    assert_eq!(unresolved.len(), 6);
+    assert_eq!(unresolved.len(), 7);
 }
 
 #[test]
@@ -261,6 +370,7 @@ fn always_timing_out_is_detected() {
     assert!(failures.contains(&(OutboundCase::Success, OutboundViolation::Failed)));
     assert!(failures.contains(&(OutboundCase::SlowSuccess, OutboundViolation::Failed)));
     assert!(failures.contains(&(OutboundCase::UntrustedCa, OutboundViolation::Failed)));
+    assert!(failures.contains(&(OutboundCase::Redirect, OutboundViolation::Failed)));
     for case in TIMEOUT_CASES {
         assert!(failures.contains(&(case, OutboundViolation::TimedOutTooEarly)));
     }
@@ -285,7 +395,8 @@ fn rewriting_the_status_is_detected() {
             &[
                 OutboundCase::Success,
                 OutboundCase::SlowSuccess,
-                OutboundCase::UntrustedCa
+                OutboundCase::UntrustedCa,
+                OutboundCase::Redirect
             ],
             OutboundViolation::WrongStatus
         )
@@ -328,5 +439,71 @@ fn returning_another_kind_on_an_untrusted_ca_is_detected() {
             &[OutboundCase::UntrustedCa],
             OutboundViolation::WrongErrorKind
         )
+    );
+}
+
+fn redirect_violations(violations: &[OutboundViolation]) -> Vec<(OutboundCase, OutboundViolation)> {
+    violations
+        .iter()
+        .map(|violation| (OutboundCase::Redirect, *violation))
+        .collect()
+}
+
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: `Location` を追わない。
+#[test]
+fn following_redirects_is_detected() {
+    for mutation in [
+        Mutation::FollowsRedirects,
+        Mutation::FollowsPostOn307And308,
+        Mutation::FollowsPostOn301To303,
+    ] {
+        assert_eq!(
+            run_mutant(mutation).failures(),
+            redirect_violations(&[
+                OutboundViolation::WrongStatus,
+                OutboundViolation::RedirectFollowed
+            ])
+        );
+    }
+}
+
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 返す応答が 3xx のままでも、移動先へ送らない。
+#[test]
+fn following_behind_the_returned_redirect_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::FollowsAndReturnsTheRedirect).failures(),
+        redirect_violations(&[OutboundViolation::RedirectFollowed])
+    );
+}
+
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 同じ host への移動も追わず、同じ要求を送り直さない。
+#[test]
+fn a_second_request_to_the_same_host_is_detected() {
+    for mutation in [
+        Mutation::FollowsSameHostRedirects,
+        Mutation::ResendsOnRedirect,
+    ] {
+        assert_eq!(
+            run_mutant(mutation).failures(),
+            redirect_violations(&[OutboundViolation::RequestCount])
+        );
+    }
+}
+
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 3xx を成功にしない。
+#[test]
+fn turning_a_redirect_into_success_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::RedirectAsSuccess).failures(),
+        redirect_violations(&[OutboundViolation::WrongStatus])
+    );
+}
+
+/// TASK-401 3/8: 生の口は 3xx を `Ok` で返す（`OutboundHttp` の義務 2。〔提案〕）。
+#[test]
+fn returning_an_error_for_a_redirect_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::RedirectAsError).failures(),
+        redirect_violations(&[OutboundViolation::Failed])
     );
 }

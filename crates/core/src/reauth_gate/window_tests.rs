@@ -31,7 +31,7 @@ fn table() -> [(Duration, Result<i64, ReauthWindowError>); 8] {
 }
 
 /// 既定値の無い欄を埋め、起動の検査を通る設定。値は試験の値で、要件の値ではない。
-fn complete() -> AuthConfig {
+pub(super) fn complete() -> AuthConfig {
     let minute = Duration::from_secs(60);
     AuthConfig::new()
         .with_max_partition(minute)

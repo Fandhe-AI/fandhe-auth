@@ -190,6 +190,57 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 
 判定者・日付・結果: （空。人が記入する）
 
+## 3/8（#1272）: 3xx を追わず、再送しない
+
+### 範囲
+
+- 契約テストにケース `Redirect` と違反の種別 `RedirectFollowed` を足し、3xx の扱いを破る変異と単体の試験を足した。
+- 試験専用クライアント（`client.rs`・`wire.rs`）は変えていない（3xx を受けた状態のまま `Ok` で 1 回返し、追わない）。依存と `Cargo.lock` も変えていない。
+- Issue は `RVPG-50` を引くが、この行は CA の限定の行。3xx の行は `RVPG-51` で、試験の根拠は `HOST-7` の (2)・`RVPG-51` で書く。Issue と spec は直していない。
+- 生の口は `Ok` のまま、拒否（`Redirected`）にするのは `ConnectionOutbound` という読みにした。core の `OutboundHttp` の義務 2（〔提案〕）に揃えたもので、生の口の `Err` は違反にする。決めるのは人。
+- 失効の通知の送出は `ConnectionOutbound` を通らないので、3xx を拒否として記録するのは使う側に残る。
+
+### ケースと期待
+
+| ケース | 受け口 | 期待 |
+| --- | --- | --- |
+| `Redirect` | 元の受け口（`peer.test`）が 3xx と `Location` を返し、移動先の受け口（`next.test`）が 200 を返す。同じ CA の証明書で、設定は両方の接続先を持つ | 3xx の状態コードがそのまま `Ok` で返る。元の要求は 1 件で、移動先の要求は増えない |
+
+- 対照: 先に移動先の URL へ直接送り、200・要求 1 件を確かめる。外れたら、その違反を 1 件だけ返してケースを終える。
+- 行は 300〜308 の GET と、301〜303・307・308 の POST（ダミーのヘッダと本文）の 14 行。`Location` は別の host の絶対 URL、同じ host の相対パスの順で、計 28 通り。違反が出た最初の組でケースを終える。
+- 変異と違反の対応（どれも `Redirect` だけで違反が出る）:
+  - `Location` を追い、移動先の応答を返す／307・308 の POST だけ追う／POST の 301〜303 だけを GET へ書き換えて追う → `WrongStatus`・`RedirectFollowed`
+  - 追うが、元の 3xx を返す → `RedirectFollowed`
+  - 同じ host への移動だけ追う／3xx を受けて同じ要求を送り直す → `RequestCount`
+  - 3xx を 200 にする → `WrongStatus`
+  - 3xx を `Err(Redirected)` にする → `Failed`
+- 2/8 の期待から変えた点: ケースの数は 6 から 7（解決しない変異の未解決の件数も同じ）。常に時間切れの変異に `(Redirect, Failed)` の照合を足し、状態コードを書き換える変異の期待の違反に `Redirect` を足した。信頼の起点を足す変異は `next.test` の接続先も写す（期待は変えていない）。
+- 単体の試験: 302・307・308 で状態コードと `Location` がそのまま返り、移動先は接続も 0 件。許可リストに元と移動先の両方を載せた `ConnectionOutbound` は、GET の 302 と POST の 308 が `Redirected`（元の要求 1 件・移動先の接続 0 件）で、移動先へ直接送ると 200。
+
+### 限界
+
+- 28 通りを 1 件ずつで、`RVPG-51` の件数ではない（件数と一覧は #1277）。
+- 309〜399、`Refresh` ヘッダや本文の移動先は見ない。
+- `send` が解決した後に裏で追う実装は見つけない。
+- 移動先は要求の件数だけを見るので、接続だけの試みは契約テストでは見ない。
+- 契約テストは `Location` が残っているかを見ない（単体の試験で見る）。
+
+### 実行した確認
+
+2026-12-26 に、`main`（`fa90c0ff`）から切った作業ツリー（未コミット）で実行した。
+
+- `cargo test --locked -p fandhe-auth-minimal-host`（終了コード 0。通過 237・失敗 0・ignored 1）
+- 契約テストと変異（`--test outbound_contract`。20 件）と、外向き通信の単体の試験（`--lib outbound::`。21 件）を 10 回繰り返し、10 回とも終了コード 0
+- 実装を一時的に変えた確かめ: `client.rs` で `Location` を 1 回追う形にすると、`Redirect` の違反（`WrongStatus`・`RedirectFollowed`）と 3xx の単体の試験 2 件の失敗が出る。戻した後、`client.rs`・`wire.rs` に差が無いことを確認した
+- `make lint`・`make build`・`make test`（workspace 全体。通過 6,683・失敗 0・ignored 316）・`make check`・`make secret-scan`・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`（いずれも終了コード 0）
+- `git diff --exit-code origin/main -- Cargo.lock crates/minimal-host/Cargo.toml scripts/secret-expose-list.txt`（差なし）
+- レビューの指摘で POST の 301〜303 の行と変異を足した後（同じ日）: 行を足す前は変異の違反が 0 件で試験が失敗し、足した後は `cargo test --locked -p fandhe-auth-minimal-host`（通過 237・失敗 0・ignored 1）、20 件と 21 件の 10 回の繰り返し、`make lint`・`make check`・`make secret-scan`・`make secret-expose`・`make test-paths` がいずれも終了コード 0。上の workspace 全体の `make build`・`make test`・`make crate-deps`・`make lib-deps` は、この追加の前の実行。
+- この節を書いた時点では `security-auditor` の監査をしていない。実装した Claude が差分を OWASP の観点で見ただけで、人のレビューの代わりにならない（`CG-2`）。
+
+### 判定
+
+判定者・日付・結果: （空。人が記入する）
+
 ## #7810: 接続の使い回し・代理サーバー・網固有の NAT64
 
 記録は `task-401-plugin-port.md`。

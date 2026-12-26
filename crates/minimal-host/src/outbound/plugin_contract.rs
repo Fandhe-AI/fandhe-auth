@@ -86,7 +86,8 @@ pub enum PluginOutboundCase {
     /// URL の host が [`DENIED`] の IP リテラル。`Denied` で、接続しない。
     DeniedLiteral(IpAddr),
     /// 内向きの宛先を指す 302。追わずに 3xx の `Ok` か [`OutboundError::Redirected`] を返し、
-    /// 内向きへ接続せず、元の受け口への要求は 1 件。
+    /// 内向きへ接続せず、元の受け口への要求は 1 件。許可リストで包んだ口も流すので、
+    /// 3xx の `Ok` だけを合格とする生の口の `OutboundCase::Redirect` より広い。
     RedirectToInternal,
     /// 絞らない口が内向きへ張った接続を、Plugin の口が使わない。
     ///

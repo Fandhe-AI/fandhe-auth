@@ -11,7 +11,7 @@
 
 - `crates/minimal-host/src/outbound/` だけ。`core` の契約と `check_plugin_resolution` は変えず、依存も足していない（DNS は std の UDP）。
 - Plugin に渡す口 `TestPluginOutboundClient` と絞らない口 `TestUnscopedOutboundClient` は別の型で、接続プールも別。検査を外す引数・設定・feature は無い。
-- 契約テストの入口は `run_plugin_outbound_contract`・`assert_plugin_outbound_contract`。既存の入口 `run_outbound_contract` のケースは変えていない。
+- 契約テストの入口は `run_plugin_outbound_contract`・`assert_plugin_outbound_contract`。既存の入口 `run_outbound_contract` のケースは変えていない（#1272 の移動先への接続 0 件の照合は、数え終わりを待つ形に替えた）。
 - URL の host が IP リテラル（IPv4・角かっこ付き IPv6）なら DNS を引かず、その IP を `check_plugin_resolution` と NAT64 の接頭辞の検査に通す。
   `OutboundAllowlist` が IP リテラルを登録させないことは、この検査の代わりにしない（義務 5 は独立の要求）。
   このため URL の解釈（`wire.rs`）は角かっこ付き IPv6 を受けるようにした。`TestOutboundClient` にも当たる（固定の接続先が無ければ接続しない）。
@@ -50,7 +50,7 @@
 - 接続の件数は、目印の接続を 1 本張って受け付けられたのを待ってから読む（受け付けは届いた順）。目印は数えない。
 - `RedirectToInternal` の期待は Claude の案で、`core` の `OutboundHttp` の義務 2（〔提案〕。追わず、3xx を `Ok` で 1 回だけ返す）と、
   #1272 の受け入れ条件の書き方（3xx を拒否として扱い再送しない）の両方に反しない形にした。`Denied` などほかの誤りは不合格で、追って拒否された実装を通さない。
-  Plugin に渡す口の 1 ケースだけで、入口 `run_outbound_contract` の 3xx の規則（#1272）と受け口の 20 件（#1277）は、それぞれの issue に残る。
+  Plugin に渡す口の 1 ケースだけで、生の口の入口 `run_outbound_contract` の 3xx の規則は #1272 が別に足した（そちらは `Ok(3xx)` だけを合格とする）。受け口の 20 件（#1277）は残る。
 - `core` の `ConnectionOutbound` で包んだ口は、この契約テストに合格する。包んだ口では IP リテラルのケースが許可リストで先に落ちるので、
   包んだ口の合格を IP の検査の証拠にしない。中の口も同じ契約テストに流す。
 - 空き接続は取り出すときに、ソケットを非ブロッキングで `peek` し、受信待ちのバイトか EOF があれば捨てて開き直す。空き時間の上限（既定 30 秒。試験の固定値）を超えた接続も捨てる。
