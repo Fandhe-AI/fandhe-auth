@@ -162,6 +162,104 @@ fn plg42_method_specific_registration_items_match_exactly() {
     }
 }
 
+/// 上の固有の登録の項目を除く、残りの必須項目。行を消すと落ちる。
+#[test]
+fn plg41_plg43_remaining_items_match_exactly() {
+    use CheckId as I;
+    let ids = |items: &[CheckItem], stage: CheckStage| -> Vec<CheckId> {
+        items
+            .iter()
+            .filter(|i| i.stage == stage)
+            .map(|i| i.id)
+            .collect()
+    };
+    let common: [(CheckStage, &[CheckId]); 3] = [
+        (
+            Registration,
+            &[
+                I::ConnectionId,
+                I::PluginId,
+                I::DescriptorMethodConsistency,
+                I::SelfIssuerCollision,
+                I::ConfigCheck,
+            ],
+        ),
+        (
+            CoreRuntime,
+            &[
+                I::StartSelectionBinding,
+                I::FlowResultBinding,
+                I::SingleUse,
+                I::StableSubject,
+                I::SecretRedaction,
+                I::DisabledConnectionRejection,
+                I::EvidenceMatch,
+            ],
+        ),
+        (PluginContract, &[I::InvariantViolationRejection]),
+    ];
+    // (方式, 本体の実行時, 契約テスト)
+    let specific: [(ExternalAuthMethod, &[CheckId], &[CheckId]); 3] = [
+        (
+            ExternalAuthMethod::Oidc,
+            &[
+                I::PkceS256,
+                I::State,
+                I::Nonce,
+                I::Iss,
+                I::Aud,
+                I::Alg,
+                I::Azp,
+            ],
+            &[
+                I::IdTokenSignature,
+                I::Alg,
+                I::Iss,
+                I::Aud,
+                I::Azp,
+                I::IdTokenTime,
+            ],
+        ),
+        (
+            ExternalAuthMethod::OAuth,
+            &[I::PkceS256, I::AccessTokenAudience, I::UserinfoSubject],
+            &[I::AccessTokenAudience, I::UserinfoSubject],
+        ),
+        (
+            ExternalAuthMethod::Saml,
+            &[
+                I::InResponseTo,
+                I::SamlAudience,
+                I::Recipient,
+                I::Destination,
+                I::ReplayRejection,
+            ],
+            &[
+                I::XmlSignature,
+                I::SignedElementMatch,
+                I::InResponseTo,
+                I::SamlAudience,
+                I::Recipient,
+                I::Destination,
+                I::AssertionExpiry,
+                I::SignatureWrappingRejection,
+                I::ParserDifferentialRejection,
+                I::CommentInjectionRejection,
+                I::KeyInfoKeyRejection,
+                I::UnsignedAssertionRejection,
+            ],
+        ),
+    ];
+    for (method, runtime, contract) in specific {
+        let table = method_check_table(method);
+        for (stage, expected) in common {
+            assert_eq!(ids(table.common, stage), expected, "{method:?} {stage:?}");
+        }
+        assert_eq!(ids(table.specific, CoreRuntime), runtime, "{method:?}");
+        assert_eq!(ids(table.specific, PluginContract), contract, "{method:?}");
+    }
+}
+
 #[test]
 fn plg43_evidence_values_are_checked_by_core_and_contract() {
     use CheckId as I;
