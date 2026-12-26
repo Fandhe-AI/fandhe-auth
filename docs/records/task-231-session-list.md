@@ -289,3 +289,14 @@
 - `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。`make test`: 終了コード 0（合格 6633、失敗 0、ignored 316）。
 - `make api-diff`: 未検証（`cargo-public-api` が PATH に無く終了コード 2）。
 - 変異の確認: `matches` を固定の経路との比較に一時的に変えると 5 件が落ちた（戻した）。
+
+## 8/8: 経路の一覧（#1501）
+
+- 一覧は [`task-231-routes.md`](task-231-routes.md)（30 KB の上限のため分けた）。`TASK-35`（#3664）の入力で、経路名は決めていない。
+- 足したものは文書だけ。
+- 残り: 一覧の行の識別子（#7952）、認証の確認の経路（`TASK-217`）、経路名の確定（`TASK-35`）、経路・Gate の登録と実際の HTTP の確認（組込み先）。
+
+### 流したコマンドと結果（base `a6b4083c`）
+
+- `make check`・`make secret-scan`（新しいファイルを index に載せた状態）: 終了コード 0（`secret-scan` は 0 件）。
+- `make lint`・`make build`・`make test`: 未実行（Rust の変更なし）。ブラウザ・HTTP の確認は対象外。
