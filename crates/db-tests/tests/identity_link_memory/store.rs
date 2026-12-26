@@ -13,7 +13,9 @@ use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::identity_link::boundary::{
     IdentityLinkInjection, IdentityLinkInterrupted, IdentityLinkReadBack, IdentityLinkRecordCounts,
 };
-use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
+use fandhe_auth_db_tests::contract::identity_link::unlink::{
+    IdentityLinkConditionSeed, IdentityLinkPasskeyRevocationSeed,
+};
 use std::future::{Future, ready};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
@@ -422,5 +424,20 @@ impl IdentityLinkConditionSeed for MemoryIdentityLinkStore {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.deactivate_principal_for_test(principal);
         ready(Ok(()))
+    }
+}
+
+impl IdentityLinkPasskeyRevocationSeed for MemoryIdentityLinkStore {
+    // `passkeys` は失効していないものだけを持つので、本人の行を取り除く。
+    fn revoke_seeded_passkeys(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(
+            self.state
+                .lock()
+                .map_err(|_| StoreError::Unknown)
+                .map(|mut g| g.passkeys.retain(|p| p != principal)),
+        )
     }
 }
