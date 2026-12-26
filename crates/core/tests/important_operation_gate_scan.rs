@@ -3,6 +3,7 @@
 //! 見るもの: 各入口の本体で関門の呼び出しが書き込みより前にあり結果を `?` で返すこと、書き込みの呼び出しが
 //! 入口と既存の定義の外に無いこと、関門と入口に feature・環境変数の分岐と `bool` の切り替えが無いこと。
 //! あわせて、セッションの再認証の時刻を進める関数の出現を固定する（`TASK-236` 7/8）。
+//! 復旧コードの消費に届く呼び出しの出現も固定する（`TASK-256` 3/6）。
 //! 発見的な走査で（別名・マクロ経由・別の module を挟む呼び出しは見えない）、人のレビュー（`TASK-83`）の代わりにならない。
 //! 正当な呼び出し箇所を足すときは期待の表を意図して更新する。許可を外す引数・環境変数は置かない。
 
@@ -59,7 +60,7 @@ const ENTRIES: [Entry; 6] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 19] = [
+const SITES: [(&str, &str, usize); 25] = [
     // passkey の追加の state の発行と消費は、`issue_state` などが共用なので種類の値で数える。
     ("StateBinding::AddPasskey", "passkey_add.rs", 1),
     ("StateBinding::AddPasskey", "passkey_state/payload.rs", 2),
@@ -91,6 +92,18 @@ const SITES: [(&str, &str, usize); 19] = [
     ("record_session_reauthentication", "session_value.rs", 1),
     ("renew_session_value", "db_contract/session.rs", 1),
     ("renew_session_value", "session_value.rs", 1),
+    // LIFE-62: 復旧コードの消費は開始の 1 操作だけ。消費だけの操作は宣言のほかに呼び出しを置かない。
+    ("start_recovery", "db_contract/recovery_flow.rs", 1),
+    ("start_recovery", "recovery_code_redeem.rs", 1),
+    ("consume_recovery_code", "db_contract/recovery_code.rs", 1),
+    (
+        "find_recovery_code_owner",
+        "db_contract/recovery_code.rs",
+        1,
+    ),
+    ("find_recovery_code_owner", "recovery_code_redeem.rs", 1),
+    // 確認コードの印。作る口を足すときに件数が変わる。
+    ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
 ];
 
 const GATED_FILES: [&str; 7] = [

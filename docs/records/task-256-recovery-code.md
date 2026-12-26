@@ -103,3 +103,42 @@ NIST SP 800-63B-4 との関係は、2 つの記録を並べるだけで差を判
 
 - 文字列の形（base64url か Crockford の Base32 か）。発行した後に変えると旧いコードの照合に影響する。
 - module と型の名前・置き場（`LIB-15`）、入口が中で生成する形、本数の検査を契約にも入れるか。
+
+## 3/6（#1740）検証と消費
+
+対象は `LIFE-24`・`LIFE-25`・`LIFE-62`（関連 `LIFE-63`・`THRT-25`・`HOST-26`・`AUDB-12`・`AUDB-28`・`AUDB-30`・`SECR-11`・`SECR-23`）。名前・形は決定ではない。
+
+`AUDB-54` の字句は消費を完了の操作に含めるが、ここは消費を開始の 1 操作で行う読み替え（`D-2026-12-12-13` の (3)(b)・`D-2026-12-12-14` の (3)(a)）に従う。読み方を実装の根拠にしてよいことは `D-2026-12-13-1` の (3)(a)。
+
+### 作ったもの
+
+- `recovery_code_issue.rs` の `parse_recovery_code`: 上の 3 章の案のとおりの解析。
+- `recovery_code_redeem.rs` の段 1 `verify_recovery_code`: 値を見る前に `AttemptGate` を 1 回問い、状態を変えない照会で確かめる。
+- 同じく段 2 `start_recovery_with_verified_codes`: 復旧コードの印と確認コードの印を使い切り、`start_recovery` を 1 回呼ぶ。消費だけの操作は呼ばない（走査の表で出現を固定した）。
+- 確認コードの印 `RecoveryConfirmationAccepted` は本番の作り方を置いていない。本番から消費に届く道は無い。
+
+### 流した試験（2026-12-26）
+
+- `make lint`・`make build` は終了コード 0。段 1・段 2 の試験は〔モック〕の保存先による。
+- 試験と検査は実行時間の上限のため分けて流した。`cargo test -p fandhe-auth-core --locked`（failed 0）と `cargo test --workspace --exclude fandhe-auth-core --locked`（failed 0）は終了コード 0。`make check` の各段（editorconfig-checker・shellcheck・各 `scripts/check-*.sh`）も 1 段ずつ終了コード 0。`make test`・`make check` をそのまま通した結果は無い。
+- `make it-db` は未検証（契約の trait と PostgreSQL の参照実装は変えていない）。
+
+### 限界
+
+- 〔モック〕の合格で `LIFE-24`・`LIFE-25`・`LIFE-62` を満たした・確定にしたとは読まない（`ACPT-7`・`CG-2`）。
+- 本番から復旧を始める経路はまだ無い。応答時間の差の許容値は置いていない（`THRT-29`）。
+- 保存先の開始の拒否は、理由を分けずに `CodeRejected` にする。復旧セッションの ID の衝突も同じ扱いになる。
+- `security-auditor` の監査は未実施（この実装の実行環境ではサブエージェントを起動できない）。
+
+### 人の確認待ち（決める人は利用者）
+
+- 名前と置き場（`LIB-15`）。
+- 開始の記録の種別を `Issuance` だけにしたこと（消費の記録の種別は契約の未決）。
+- 文字列の形（2/6 からの持ち越し。形が変わると解析も変わる）。
+- `scripts/secret-expose-list.txt` に 1 行足した（`parse_recovery_code` の形の検査と秘密部の切り出し）。一覧の変更は人の承認が要る。
+
+### 後続への引き継ぎ
+
+- #6340: `RecoveryConfirmationAccepted` を作る口、確認コードの使用済み化を同じ操作に入れること（`RecoveryStart` に欄が無く契約の変更が要る）、要求をまたぐときのコードの持ち方。`AttemptGate` を呼ぶ入口は段 1 だけ（要求ごとの 2 回目の `admit` は拒否されうる）。
+- #1745: ハンドルから本人を引くこと、セッションの値の生成、期限の長さ、停止中の本人の扱い（`LIFE-52`）。
+- #1741: 64 並列 × 10 本人、他人のコード 100 件。#5810: 画面への結線。

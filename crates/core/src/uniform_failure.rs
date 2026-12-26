@@ -257,7 +257,7 @@ impl LoginFailureReason {
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5810, #6236); no code constructs the variants yet"
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5810, #6236); only the crate-private redeem functions construct the variants, and they have no production caller yet"
     )
 )]
 // `#[non_exhaustive]` は crate の中では効かない。公開に戻すときのために残す（#6236）。
