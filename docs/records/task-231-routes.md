@@ -46,7 +46,7 @@
 - 行 4 は候補名を書かない。試験の経路の文字列は代わりの名前で、候補でも決定でもない。
 - 保存先に届かない間（fail-closed）の応答は、行 3・5 が `D-2026-10-17-77` の (4) の対象で `503`。行 1・2・4 を対象にするかは同決定に含まれず、
   `D-2026-10-17-26` の (3) の一覧のままである。ここでは決めない。
-- `crates/core` の本番のコードは経路の文字列を持たない。`/logout` などが現れる `csrf_gate/test_receiver.rs`・
+- `crates/core` の本番のコードは、この一覧の 5 行の経路の文字列を持たない（一覧の外では、デバイス認可の `verification_uri` の経路 `/device` を持つ）。`/logout` などが現れる `csrf_gate/test_receiver.rs`・
   `session_cookie/cookie_receiver.rs`・`session_cookie/response_tests.rs` は `#[cfg(test)]` の module で、試験の代わりの名前である。
 
 ## 3. この一覧に入れない経路
@@ -55,7 +55,8 @@
 |---|---|
 | `GET /authorize`（再認証の起点） | `api-session.md` の一覧で「他ファイル」の行。Provider の経路は `TASK-292`（#3653）が挙げる |
 | passkey の認証 API（再認証の起点） | 同上。passkey の API は `TASK-211`（#1845）が挙げる |
-| `/`・`/home`・`/passkeys` | 遷移先や `SESS-44` の対象として出るだけ。画面の一覧は `TASK-522`（#3130） |
+| `/`・`/home`・`/passkeys`・`/login` | 遷移先や `SESS-44` の対象として出るだけ。画面の一覧は `TASK-522`（#3130） |
+| `/device` | デバイス認可の画面の経路で、認証セッションの操作ではない |
 
 `SESS-46` は欠番で、対応する経路は無い。
 
