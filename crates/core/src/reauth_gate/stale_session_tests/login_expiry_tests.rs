@@ -74,7 +74,8 @@ fn sess_40_a_successful_operation_does_not_extend_the_login() {
         let (world, value, state_id) = with_session(LOGIN_AT, inside - TTL / 2);
         let before = live_before(&world, &value, LOGIN_AT, inside, &label);
         let want = expected_after(operation, before);
-        let got = attempt(&world, operation, &value, &state_id, inside, 0);
+        // 後の拒否の試行と乱数の seed を重ねない。
+        let got = attempt(&world, operation, &value, &state_id, inside, TRIALS);
         assert!(got.is_ok(), "{label}: succeeds inside the window");
         assert!(
             world.snapshot(&value, inside) == want,
