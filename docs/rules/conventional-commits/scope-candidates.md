@@ -15,3 +15,21 @@
 - それ以外: `skills`（外部取得スキルの更新）・`claude`（`.claude/` の agents・rules 等）・`ci`・`hooks`
   （`lefthook.yml`・`scripts/hooks/`）・`deps`（依存の更新）
 - 複数 crate にまたがる場合は scope を省略する。新しい crate を足したら同じ変更で本リストに足す
+
+次の節は、2026-12-25 に `.claude/rules/conventional-commits.md` から原文のまま移した（context 予算）。
+
+## type の使い分け
+
+| type | 用途 |
+| --- | --- |
+| `feat` | 振る舞いの追加（spec の振る舞い ID を満たす実装） |
+| `fix` | 不具合の修正 |
+| `docs` | 文書のみの変更（README・rustdoc のみ） |
+| `style` | 振る舞いを変えない書式のみの変更（rustfmt・空白） |
+| `refactor` | 振る舞いを変えない構造の変更 |
+| `perf` | 性能の改善 |
+| `test` | 試験の追加・修正のみ |
+| `build` | Cargo 設定・依存・`deny.toml`・ビルド手順の変更 |
+| `ci` | `.github/workflows/` の変更 |
+| `chore` | 上記に当たらない補助的な変更（Makefile・scripts・`.claude/` の整備等） |
+| `revert` | 取り消し |

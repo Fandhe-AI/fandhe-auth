@@ -109,6 +109,31 @@ fn encoded_message_matches_the_expected_bytes() {
     }
 }
 
+/// IPv6 リテラルは、接続先の値は角かっこを外し、`Host` には付けたまま書く。
+#[test]
+fn an_ipv6_literal_keeps_brackets_only_in_the_host_header() {
+    let request = OutboundRequest::new(OutboundMethod::Get, "https://[2a00:1::1]:8443/p");
+    let encoded = wire::encode(&request, Persistence::Close).expect("encode");
+    assert_eq!((encoded.host.as_str(), encoded.port), ("2a00:1::1", 8443));
+    assert_eq!(
+        encoded.message.expose(),
+        "GET /p HTTP/1.1\r\nHost: [2a00:1::1]:8443\r\nConnection: close\r\n\r\n"
+    );
+    for url in [
+        "https://[2a00:1::1/p",
+        "https://[2a00:1::1]x/p",
+        "https://[2a00:1::1]:/p",
+        "https://user@[2a00:1::1]/p",
+    ] {
+        let request = OutboundRequest::new(OutboundMethod::Get, url);
+        assert_eq!(
+            wire::encode(&request, Persistence::Close).err(),
+            Some(OutboundError::Denied),
+            "{url}"
+        );
+    }
+}
+
 #[test]
 fn refused_requests_open_no_connection() {
     let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
@@ -174,7 +199,7 @@ fn untrusted_ca_and_name_mismatch_fail_without_a_request() {
         .with_time_limit(Duration::from_secs(5));
     let request = OutboundRequest::new(OutboundMethod::Get, url(&peer));
     assert_eq!(send(&distrusting, request).err(), Some(OutboundError::Tls));
-    assert_eq!(peer.requests(), 0);
+    assert_eq!((peer.handshakes(), peer.requests()), (0, 0));
 
     let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
     let settings = settings.with_address("other.test", peer.address());
@@ -182,6 +207,56 @@ fn untrusted_ca_and_name_mismatch_fail_without_a_request() {
     let request = OutboundRequest::new(OutboundMethod::Get, other_url);
     assert_eq!(send(&settings, request).err(), Some(OutboundError::Tls));
     assert_eq!(peer.requests(), 0);
+}
+
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 渡した CA は全て使い、渡していない CA は信頼しない。
+#[test]
+fn exactly_the_configured_cas_are_trusted() {
+    let peers: Vec<(TestCa, Peer, OutboundSettings)> = (0..3)
+        .map(|_| setup(Behavior::Answer(OK_RESPONSE.to_vec())))
+        .collect();
+    let trusted = vec![peers[0].0.der().to_vec(), peers[1].0.der().to_vec()];
+    let outcomes: Vec<_> = peers
+        .iter()
+        .map(|(_, peer, _)| {
+            let settings = OutboundSettings::new(trusted.clone())
+                .with_address(HOST, peer.address())
+                .with_time_limit(Duration::from_secs(5));
+            let request = OutboundRequest::new(OutboundMethod::Get, url(peer));
+            let status = send(&settings, request).map(|r| r.status());
+            (status, peer.handshakes(), peer.requests())
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (Ok(200), 1, 1),
+            (Ok(200), 1, 1),
+            (Err(OutboundError::Tls), 0, 0)
+        ]
+    );
+}
+
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 先に作ったクライアントの信頼を引き継がない。
+#[test]
+fn an_earlier_client_does_not_widen_the_trust_of_a_later_one() {
+    let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
+    let trusting = TestOutboundClient::new(&settings).expect("client");
+    let request = || OutboundRequest::new(OutboundMethod::Get, url(&peer));
+    assert_eq!(
+        block_on(trusting.send(request())).map(|r| r.status()),
+        Ok(200)
+    );
+
+    let other = TestCa::generate("client test ca").expect("ca");
+    let distrusting = OutboundSettings::new(vec![other.der().to_vec()])
+        .with_address(HOST, peer.address())
+        .with_time_limit(Duration::from_secs(5));
+    assert_eq!(
+        send(&distrusting, request()).err(),
+        Some(OutboundError::Tls)
+    );
+    assert_eq!((peer.handshakes(), peer.requests()), (1, 1));
 }
 
 #[test]
@@ -369,6 +444,16 @@ fn construction_rejects_missing_ca_broken_ca_and_zero_limit() {
         make(OutboundSettings::new(vec![vec![1, 2, 3]])),
         Err(OutboundClientError::InvalidCa)
     );
+    // 読める CA があっても、壊れた CA を黙って捨てない（`HOST-7` の (1)）。
+    for mixed in [
+        vec![ca.der().to_vec(), vec![1, 2, 3]],
+        vec![vec![1, 2, 3], ca.der().to_vec()],
+    ] {
+        assert_eq!(
+            make(OutboundSettings::new(mixed)),
+            Err(OutboundClientError::InvalidCa)
+        );
+    }
     let zero = OutboundSettings::new(vec![ca.der().to_vec()]).with_time_limit(Duration::ZERO);
     assert_eq!(make(zero), Err(OutboundClientError::ZeroTimeLimit));
 }

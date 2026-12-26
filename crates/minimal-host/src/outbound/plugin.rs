@@ -119,8 +119,14 @@ pub(super) struct Destination {
 /// 接続の開き方。口ごとの違いはこの関数だけ。
 pub(super) type Open = fn(&Dial, &Destination) -> Result<Channel, OutboundError>;
 
-/// A と AAAA を 1 回ずつ問い合わせる。
+/// 宛先の IP の一覧。host が IP リテラルなら DNS を引かずにその値を返し、名前なら A と AAAA を
+/// 1 回ずつ問い合わせる。どちらも呼び出し側が同じ検査に掛ける。
+///
+/// 10 進の 1 語・16 進・先頭 0 などの変則の IPv4 表記は、[`start`] の `ServerName` が受けず、ここに来ない。
 pub(super) fn resolve(dial: &Dial, to: &Destination) -> Result<Vec<IpAddr>, OutboundError> {
+    if let Ok(address) = to.host.parse() {
+        return Ok(vec![address]);
+    }
     let server = dial.settings.dns_server;
     let mut addresses = dns::lookup(server, &to.host, RecordType::A, to.deadline)?;
     addresses.extend(dns::lookup(

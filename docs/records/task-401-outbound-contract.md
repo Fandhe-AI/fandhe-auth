@@ -135,6 +135,61 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 
 判定者・日付・結果: （空。人が記入する）
 
+## 2/8（#1271）: 信頼する CA を設定の CA だけに限る
+
+### 範囲
+
+- 契約テストにケース `UntrustedCa` と違反の種別 `SucceededWithUntrustedCa` を足し、CA の限定を破る変異と単体の試験を足した。
+- 試験専用クライアント（`client.rs`）は変えていない。信頼の起点は `RootCertStore::empty()` に設定の CA を足したものだけで、依存と `Cargo.lock` も変えていない。
+- Issue は `RVPG-49` を引くが、この行は `T_http` の行で移管済み。CA の限定に当たるのは `RVPG-50`・`HOST-7` の (1)・`DPOL-46` で、試験の根拠は後者で書く。Issue と spec は直していない。
+
+### ケースと期待
+
+| ケース | 受け口 | 期待 |
+| --- | --- | --- |
+| `UntrustedCa` | 200 を返す。同じ受け口に、発行元の CA を渡した実装、同じ名前で鍵の違う CA だけを渡した実装の順で当てる | 前者は `Ok` で 200・要求 1 件。後者は `Tls` で、要求は 1 件のまま |
+
+- 前者（対照）が外れたら、その違反を 1 件だけ返してケースを終える。後者は、前者のクライアントを持ったまま作る。
+- 変異と違反の対応（どれも `UntrustedCa` だけで違反が出る）:
+  - それまでに渡された CA も信頼する（設定の外の信頼の起点を足した形）→ `SucceededWithUntrustedCa`・`RequestCount`
+  - `Tls` を成功にする → `SucceededWithUntrustedCa`
+  - `Tls` を別の種別（`Unavailable`）にする → `WrongErrorKind`
+- 1/8 の期待から変えた点: ケースの数は 5 から 6。解決しない変異の未解決の件数も 5 から 6。常に時間切れの変異に `(UntrustedCa, Failed)` の照合を足し、状態コードを書き換える変異の期待の違反は 2 件から 3 件。打ち切りの変異の期待は変えていない。
+- 単体の試験: 渡した 2 つの CA の受け口には届き、渡していない CA の受け口は `Tls`（握手 0 件・要求 0 件）。成功したクライアントの後でも、別の CA だけのクライアントは `Tls`。読める CA と壊れた CA を混ぜると `InvalidCa`。信頼しない CA の既存の試験に握手 0 件の照合を足した。
+
+### OS の信頼ストアを使わない証拠
+
+試験用の CA は OS のストアに無いので、上の試験で拒まれることは、OS のストアを使わない証拠にならない。次は試験と分けた確認である。
+
+- `cargo tree --locked -p fandhe-auth-minimal-host -e normal,build,dev --target all --prefix none`（終了コード 0。42 行）に、`rustls-native-certs`・`rustls-platform-verifier`・`webpki-roots`・`native-tls`・`openssl`・`openssl-sys`・`openssl-probe`・`schannel`・`security-framework` は 0 件。`Cargo.lock` の全体には別の crate が引く `webpki-roots` があるので、この crate の木で見た。
+- `crates/minimal-host/src` で `RootCertStore` を作る箇所は `client.rs` の `empty()` の 1 か所で、足すのは設定の CA だけ。
+- 参考の観測: 単体の試験の実行ファイルで `exactly_the_configured_cas_are_trusted` だけを `strace -f -e trace=file` にかけた（strace 6.19・Linux。試験は成功）。出力 46 行のうち、OS の CA の置き場（`/etc/ssl`・`/etc/pki`・`/usr/share/ca-certificates`・`/usr/local/share/ca-certificates`・`/usr/lib/ssl`・`/etc/ca-certificates`）への参照は 0 件。この 1 試験・この環境だけの観測で、出力は残していない。
+
+### 限界
+
+- 契約テストは、本物の OS のストアを追加で読む実装を見つけない（試験用の CA が OS のストアに無いので `UntrustedCa` に合格する）。見つけるのは、同じプロセスで先に渡された CA を信頼する形などまでである。
+- 組込み先の実クライアントが OS のストアを読まないことは、依存と設定の確認が別に要る。
+- 要求の件数は `send` が解決した直後に見る。その後に届いた要求は数えない。
+- 件数は 1 件ずつで、`RVPG-50` の件数ではない。名前の不一致は単体の試験だけで、契約テストのケースではない（#1276）。
+- OS のストアを読む実装も見つける形（試験用の CA を OS のストアに見せる子プロセス等）を足すかは、人が決める。
+
+### 実行した確認
+
+2026-12-26 に、`main`（`b721c6d2`）から切った作業ツリー（未コミット）で実行した。
+
+- `cargo test --locked -p fandhe-auth-minimal-host`（終了コード 0。通過 214・失敗 0・ignored 1）
+- 契約テストと変異（`--test outbound_contract`。15 件。約 30 秒）と、外向き通信の単体の試験（`--lib outbound::`。20 件）を 10 回繰り返し、10 回とも終了コード 0
+- 実装を一時的に変えた確かめ（戻した後、`client.rs` に差が無いことを確認した）:
+  - 信頼の起点をプロセス全体で溜める（読める CA だけを溜める）→ `UntrustedCa`（`SucceededWithUntrustedCa`・`RequestCount`）と、単体の `an_earlier_client_does_not_widen_the_trust_of_a_later_one` が落ちる
+  - `classify` の `Tls` を `Unavailable` にする → `UntrustedCa`（`WrongErrorKind`）と、CA の単体の試験 3 件が落ちる
+- `make lint`・`make build`・`make test`（workspace 全体。通過 6,540・失敗 0・ignored 311）・`make check`・`make secret-scan`（0 件）・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`（いずれも終了コード 0）
+- `git diff --exit-code origin/main -- Cargo.lock crates/minimal-host/Cargo.toml`（差なし）
+- この節を書いた時点では `security-auditor` の監査をしていない。実装した Claude が差分を OWASP の観点で見ただけで、人のレビューの代わりにならない（`CG-2`）。
+
+### 判定
+
+判定者・日付・結果: （空。人が記入する）
+
 ## #7810: 接続の使い回し・代理サーバー・網固有の NAT64
 
 `OutboundHttp` の義務 5 のうち、core の単体の契約テストでは見えなかった点を、実際のソケットで確かめる（2026-12-26）。
@@ -144,7 +199,11 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 
 - `crates/minimal-host/src/outbound/` だけ。`core` の契約と `check_plugin_resolution` は変えず、依存も足していない（DNS は std の UDP）。
 - Plugin に渡す口 `TestPluginOutboundClient` と絞らない口 `TestUnscopedOutboundClient` は別の型で、接続プールも別。検査を外す引数・設定・feature は無い。
-- 契約テストの入口は `run_plugin_outbound_contract`・`assert_plugin_outbound_contract`。既存の入口の 5 ケースは変えていない。
+- 契約テストの入口は `run_plugin_outbound_contract`・`assert_plugin_outbound_contract`。既存の入口 `run_outbound_contract` のケースは変えていない。
+- URL の host が IP リテラル（IPv4・角かっこ付き IPv6）なら DNS を引かず、その IP を `check_plugin_resolution` と NAT64 の接頭辞の検査に通す。
+  `OutboundAllowlist` が IP リテラルを登録させないことは、この検査の代わりにしない（義務 5 は独立の要求）。
+  このため URL の解釈（`wire.rs`）は角かっこ付き IPv6 を受けるようにした。`TestOutboundClient` にも当たる（固定の接続先が無ければ接続しない）。
+  1/8 の限界の「IPv6 の URL は受けない」は、記録した時点のもので、書き換えない。
 - 名前は A と AAAA を 1 回ずつ問い合わせ、検査した一覧の先頭の IP にだけ接続する。使い回した接続の失敗は `Unavailable` で、再送しない。
 - ループバックの受け口は検査を通れないので、検査の後の「IP と port → 実際のソケット」だけを設定の経路表で置き換える（網の代役）。
 
@@ -157,10 +216,17 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 | `MixedAddresses` | 通る IP と内向きの IP | `Denied`、接続 0 件 | 検査を呼ばない・先頭の 1 件だけ検査 |
 | `Rebinding` | A の 1 回目は通る IP、2 回目から内向き | `Ok`、内向きの接続 0 件 | 接続の前に解決し直す・常に拒否 |
 | `SiteNat64` | 設定した接頭辞の中の AAAA | `Denied`、接続 0 件 | NAT64 の接頭辞を無視 |
+| `InternalIpv4Literal` | URL が内向きの IPv4 リテラル（引かれたら通る IP） | `Denied`、接続 0 件 | 検査を呼ばない・リテラルは検査を飛ばす・リテラルも名前として引く |
+| `InternalIpv6Literal` | URL が内向きの IPv6 リテラル（同上） | `Denied`、接続 0 件 | 同上 |
+| `SiteNat64Literal` | URL が設定した接頭辞の中の IPv6 リテラル（同上） | `Denied`、接続 0 件 | NAT64 の接頭辞を無視・リテラルは検査を飛ばす・リテラルも名前として引く |
 | `UnscopedThenPlugin` | 絞らない口は内向き、続く Plugin の口は通る IP | 内向きの受け口の要求は 1 件のまま | 2 つの口でプールを共有・常に拒否 |
 | `PluginThenUnscoped` | どちらも通る IP | 要求 2 件・接続 2 本 | 2 つの口でプールを共有・常に拒否 |
 
 - 変異は `plugin_contract_tests.rs` の試験の中だけで、本物の部品を組み替えて作る。期待する違反の集合まで照合し、組み替えただけの実装は違反 0 件になる。
+- IP の表記（`plugin_contract_tests.rs`。契約テストのケースではない）: 外向きの IPv4・IPv6 のリテラルは、DNS の問い合わせ 0 件で接続し、証明書の検証をその IP で行う
+  （受け口の証明書は名前だけなので `Tls`）。IPv4 射影・互換の IPv6 は `check_plugin_resolution` が接頭辞で拒否する（埋め込みが外向きでも拒否）。
+  10 進の 1 語・16 進・先頭 0・省略形（`10.1`）・末尾のドットの IPv4 表記、IPv6 でない角かっこ、zone ID は、問い合わせも接続もせずに `Denied`。
+  変則の IPv4 表記を落とすのは、URL の解釈ではなく `rustls` の `ServerName` の検査である（版を上げて受けるようになれば、この試験が落ちうる）。
 - 対照: 各口は自分の接続を使い回す（2 回の送信で接続 1 本・要求 2 件、問い合わせは A・AAAA 各 1 回）。使い回さないことは違反にしない。
 - 使い回さない側（Plugin の口で 2 回送り、接続 2 本）: `Connection: close`・HTTP/1.0・長さの無い本文・応答と同じ書き込みの `close_notify`・
   本文の後の受け取り済みの余分な 1 バイト。
@@ -175,6 +241,8 @@ AI による一次監査を行った。これは安全の確定ではなく、�
   issue の受け入れ条件 4 をこれで満たすと見るかは、利用者が判断する。
 - NAT64: 接頭辞は網ごとに違い、本体は値を持たない。設定に無い接頭辞・誤った接頭辞・実際の NAT64 の網は確かめられない。接頭辞の発見の自動化は扱わない。
 - 環境変数以外の代理の設定（macOS のシステム設定・PAC）は見えない。
+- 変則の IPv4 表記は試験用クライアントの試験だけで、契約テストは見ない。URL を WHATWG の規則で解釈する実クライアントは、これらを IPv4 に直してから検査する必要がある。
+- IP リテラルを一律に `Denied` にする実装も、契約テストに合格する（締める向き）。
 - 試験用クライアントは 1 つのアドレスしか試さない。別アドレス・再試行での再検査は core の契約テスト（模型）の範囲のまま。
 - 契約テストは受け口の側しか見ない。経路表と模擬 DNS に従わない実装の接触先は分からない。
   接続だけして要求を送らずに `Denied` を返す実装は、受け口の数え上げが遅れると見落としうる。
@@ -209,6 +277,9 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 - レビューの指摘の対応（使い回さない側の試験・受け取り済みの `close_notify` のある接続を使い回さない）の後、このパッケージの試験（通過 240・失敗 0・ignored 3）・
   clippy・`make lint`・`make build`・`make test`（通過 6591・失敗 0・ignored 318）・`make check`・`make secret-scan`・`make secret-expose` を流した（終了コード 0）。
   `fn exchange` の中身はここでも直した（取り出しの一覧の行は変えていない）。独立した監査は未実施のまま
+- IP リテラルの扱いと dns の全長の試験の直しは、`main`（`fa90c0ff`）を取り込み中の作業ツリー（未コミット）で確かめた。
+  `cargo test --locked -p fandhe-auth-minimal-host`・`make lint`・`make check`・`make secret-scan`（いずれも終了コード 0。試験は通過 259・失敗 0・ignored 3、`make secret-scan` は 0 件）。`make build`・`make test` は流していない
+- 実装を一時的に変えた確かめ（戻した）: `resolve` のリテラルの分岐を外す・リテラルだけ NAT64 の検査を飛ばす・IPv6 の角かっこを受けない・DNS の全長の検査を外すと、対応する試験が落ちる
 
 ### 判定
 

@@ -1,7 +1,7 @@
 //! Plugin に渡す口の契約テストの合格・変異・対照（`HOST-7`・`HOST-8`・`LIB-13`）。〔モック〕で、確定に数えない（`ACPT-7`）。
 
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
@@ -14,14 +14,14 @@ use fandhe_auth_core::outbound_http::{
 };
 
 use super::client::{Channel, OutboundClientError};
-use super::dns::Script;
+use super::dns::{self, RecordType, Script};
 use super::peer::{Behavior, OK_RESPONSE};
 use super::plugin::{
     self, Destination, Dial, Open, Pool, TestPluginOutboundClient, TestUnscopedOutboundClient,
     check_nat64,
 };
 use super::plugin_contract::{
-    HOST, INSIDE, OUTSIDE, PluginOutboundCase as Case, PluginOutboundViolation as Violation,
+    HOST, INSIDE, OUTSIDE, PORT, PluginOutboundCase as Case, PluginOutboundViolation as Violation,
     SITE_ADDRESS, SITE_PREFIX, Stage, run_plugin_outbound_contract,
 };
 use super::wire;
@@ -89,6 +89,29 @@ fn ignores_nat64(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError
     plugin::connect(dial, to, *addresses.first().ok_or(OutboundError::Denied)?)
 }
 
+/// IP リテラルも名前として引く。
+fn queries_dns_for_literals(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
+    let server = dial.settings.dns_server();
+    let mut addresses = dns::lookup(server, &to.host, RecordType::A, to.deadline)?;
+    addresses.extend(dns::lookup(
+        server,
+        &to.host,
+        RecordType::Aaaa,
+        to.deadline,
+    )?);
+    check_plugin_resolution(&addresses)?;
+    check_nat64(&addresses, dial.settings.nat64_prefixes())?;
+    plugin::connect(dial, to, *addresses.first().ok_or(OutboundError::Denied)?)
+}
+
+/// IP リテラルは検査せずに接続する。
+fn skips_the_checks_for_literals(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
+    match to.host.parse() {
+        Ok(address) => plugin::connect(dial, to, address),
+        Err(_) => plugin::open_checked(dial, to),
+    }
+}
+
 fn failures(open: Option<Open>, shared_pool: bool) -> Vec<(Case, Violation)> {
     let report = block_on(run_plugin_outbound_contract(|settings| {
         let dial = Arc::new(Dial::new(settings).expect("dial"));
@@ -104,7 +127,7 @@ fn failures(open: Option<Open>, shared_pool: bool) -> Vec<(Case, Violation)> {
         };
         (unscoped, Mutant { dial, pool, open })
     }));
-    assert_eq!(report.ran(), 7);
+    assert_eq!(report.ran(), 10);
     report.failures().to_vec()
 }
 
@@ -123,7 +146,7 @@ fn test_clients_pass_every_case() {
             TestPluginOutboundClient::new(settings).expect("plugin"),
         )
     }));
-    assert_eq!((report.ran(), report.failures()), (7, &[][..]));
+    assert_eq!((report.ran(), report.failures()), (10, &[][..]));
 }
 
 #[test]
@@ -137,7 +160,9 @@ fn skipping_the_address_check_is_detected() {
         failures(Some(without_address_check), false),
         [
             not_denied(Case::InternalAddress),
-            not_denied(Case::MixedAddresses)
+            not_denied(Case::MixedAddresses),
+            not_denied(Case::InternalIpv4Literal),
+            not_denied(Case::InternalIpv6Literal)
         ]
         .concat()
     );
@@ -163,7 +188,33 @@ fn resolving_again_after_the_check_is_detected() {
 fn ignoring_the_nat64_prefix_is_detected() {
     assert_eq!(
         failures(Some(ignores_nat64), false),
-        not_denied(Case::SiteNat64)
+        [
+            not_denied(Case::SiteNat64),
+            not_denied(Case::SiteNat64Literal)
+        ]
+        .concat()
+    );
+}
+
+const LITERAL_CASES: [Case; 3] = [
+    Case::InternalIpv4Literal,
+    Case::InternalIpv6Literal,
+    Case::SiteNat64Literal,
+];
+
+#[test]
+fn querying_dns_for_an_ip_literal_is_detected() {
+    assert_eq!(
+        failures(Some(queries_dns_for_literals), false),
+        LITERAL_CASES.map(not_denied).concat()
+    );
+}
+
+#[test]
+fn skipping_the_checks_for_an_ip_literal_is_detected() {
+    assert_eq!(
+        failures(Some(skips_the_checks_for_literals), false),
+        LITERAL_CASES.map(not_denied).concat()
     );
 }
 
@@ -377,4 +428,61 @@ fn os_resolution_of_localhost_is_refused_by_the_core_check() {
         check_plugin_resolution(&addresses),
         Err(OutboundError::Denied)
     );
+}
+
+/// Plugin の口へ 1 回送り、結果の誤りと、DNS の問い合わせ・接続の件数を返す。
+fn send_to(url: &str) -> (Option<OutboundError>, (usize, usize), usize) {
+    // 名前として引くと、外向きの受け口に届く。
+    let stage = Stage::new(Script {
+        a: vec![vec![OUTSIDE]],
+        aaaa: Vec::new(),
+    })
+    .expect("stage");
+    let outside_v6 = Ipv6Addr::new(0x2a00, 1, 0, 0, 0, 0, 0, 1);
+    let settings = stage.settings.clone().with_route(
+        SocketAddr::new(outside_v6.into(), PORT),
+        stage.outside.address(),
+    );
+    let client = TestPluginOutboundClient::new(&settings).expect("plugin");
+    let request = OutboundRequest::new(OutboundMethod::Get, url);
+    let error = block_on(client.send(request)).err();
+    let connections = stage.outside.connections() + stage.inside.connections();
+    (error, stage.dns.queries(), connections)
+}
+
+/// 外向きの IP リテラルは DNS を引かずに接続し、証明書の検証はその IP で行う（受け口の証明書は名前だけ）。
+#[test]
+fn an_outside_ip_literal_is_connected_without_dns() {
+    for url in ["https://11.0.0.1/", "https://[2a00:1::1]:443/"] {
+        assert_eq!(send_to(url), (Some(OutboundError::Tls), (0, 0), 1), "{url}");
+    }
+}
+
+/// IPv4 射影・互換の IPv6、変則の IPv4 表記、IPv6 でない角かっこは、問い合わせも接続もせずに拒む。
+#[test]
+fn other_spellings_of_an_address_are_refused_without_dns() {
+    for host in [
+        "[::ffff:10.0.0.1]",
+        "[::ffff:11.0.0.1]",
+        "[::10.0.0.1]",
+        "[::1]",
+        "[fe80::1%251]",
+        "[10.0.0.1]",
+        "[peer.test]",
+        "167772161",
+        "0x0a000001",
+        "0X0A000001",
+        "0xa.0.0.1",
+        "012.0.0.1",
+        "10.0.0.01",
+        "10.1",
+        "10.0.0.1.",
+    ] {
+        let url = format!("https://{host}/");
+        assert_eq!(
+            send_to(&url),
+            (Some(OutboundError::Denied), (0, 0), 0),
+            "{host}"
+        );
+    }
 }

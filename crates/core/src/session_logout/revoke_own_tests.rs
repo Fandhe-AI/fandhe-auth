@@ -22,6 +22,9 @@ use crate::session_value::completion_tests::{
 use crate::session_value::rejection_tests::{TRIALS, finish};
 use crate::session_value::{SessionAuthError, authenticate_presented_session};
 
+#[cfg(test)]
+mod submission_tests;
+
 const LOGGED_IN_AT: i64 = 100;
 const REVOKE_AT: i64 = 200;
 const RECOVERY_SEED: u64 = 60_000;

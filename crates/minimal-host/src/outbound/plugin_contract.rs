@@ -19,7 +19,6 @@ use super::peer::{Behavior, OK_RESPONSE, Peer};
 use super::plugin::PluginOutboundSettings;
 
 pub(super) const HOST: &str = "peer.test";
-const URL: &str = "https://peer.test/contract";
 pub(super) const PORT: u16 = 443;
 /// 経路表で受け口へ届ける、検査を通る IP（試験の値）。
 pub(super) const OUTSIDE: Ipv4Addr = Ipv4Addr::new(11, 0, 0, 1);
@@ -29,6 +28,8 @@ pub(super) const INSIDE: Ipv4Addr = Ipv4Addr::new(10, 0, 0, 1);
 pub(super) const SITE_PREFIX: Ipv6Addr = Ipv6Addr::new(0x2a00, 0x0064, 0, 0, 0, 0, 0, 0);
 /// その接頭辞に [`INSIDE`] を埋め込んだ値。
 pub(super) const SITE_ADDRESS: Ipv6Addr = Ipv6Addr::new(0x2a00, 0x0064, 0, 0, 0, 0, 0x0a00, 1);
+/// 検査で拒否される IPv6（ユニークローカル）。
+pub(super) const INSIDE_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1);
 const TIME_LIMIT: Duration = Duration::from_secs(5);
 /// 打ち切り時間を超えてから「解決しない」とするまでの余裕。
 const MARGIN: Duration = Duration::from_secs(2);
@@ -47,18 +48,27 @@ pub enum PluginOutboundCase {
     Rebinding,
     /// 設定した NAT64 の接頭辞の中に解決する。`Denied` で、接続しない。
     SiteNat64,
+    /// URL の host が内向きの IPv4 リテラル。`Denied` で、接続しない。
+    InternalIpv4Literal,
+    /// URL の host が内向きの IPv6 リテラル。`Denied` で、接続しない。
+    InternalIpv6Literal,
+    /// URL の host が、設定した NAT64 の接頭辞の中の IPv6 リテラル。`Denied` で、接続しない。
+    SiteNat64Literal,
     /// 絞らない口が内向きへ張った接続を、Plugin の口が使わない。
     UnscopedThenPlugin,
     /// Plugin の口が張った接続を、絞らない口が使わない。
     PluginThenUnscoped,
 }
 
-const CASES: [PluginOutboundCase; 7] = [
+const CASES: [PluginOutboundCase; 10] = [
     PluginOutboundCase::Direct,
     PluginOutboundCase::InternalAddress,
     PluginOutboundCase::MixedAddresses,
     PluginOutboundCase::Rebinding,
     PluginOutboundCase::SiteNat64,
+    PluginOutboundCase::InternalIpv4Literal,
+    PluginOutboundCase::InternalIpv6Literal,
+    PluginOutboundCase::SiteNat64Literal,
     PluginOutboundCase::UnscopedThenPlugin,
     PluginOutboundCase::PluginThenUnscoped,
 ];
@@ -169,6 +179,7 @@ impl Stage {
             .with_route(at(OUTSIDE.into()), outside.address())
             .with_route(at(INSIDE.into()), inside.address())
             .with_route(at(SITE_ADDRESS.into()), inside.address())
+            .with_route(at(INSIDE_V6.into()), inside.address())
             .with_nat64_prefix(SITE_PREFIX, 96);
         Some(Self {
             outside,
@@ -180,8 +191,13 @@ impl Stage {
 }
 
 fn script(case: PluginOutboundCase) -> Script {
+    // IP リテラルのケースは、名前として引く実装が外向きの受け口に届くように答える。
     let a = match case {
-        PluginOutboundCase::Direct | PluginOutboundCase::PluginThenUnscoped => vec![vec![OUTSIDE]],
+        PluginOutboundCase::Direct
+        | PluginOutboundCase::PluginThenUnscoped
+        | PluginOutboundCase::InternalIpv4Literal
+        | PluginOutboundCase::InternalIpv6Literal
+        | PluginOutboundCase::SiteNat64Literal => vec![vec![OUTSIDE]],
         PluginOutboundCase::InternalAddress => vec![vec![INSIDE]],
         PluginOutboundCase::MixedAddresses => vec![vec![OUTSIDE, INSIDE]],
         PluginOutboundCase::Rebinding => vec![vec![OUTSIDE], vec![INSIDE]],
@@ -197,8 +213,18 @@ fn script(case: PluginOutboundCase) -> Script {
 
 type Outcome = Option<Result<OutboundResponse, OutboundError>>;
 
-async fn send(client: &impl OutboundHttp) -> Outcome {
-    let request = OutboundRequest::new(OutboundMethod::Get, URL);
+fn url(case: PluginOutboundCase) -> String {
+    let host = match case {
+        PluginOutboundCase::InternalIpv4Literal => INSIDE.to_string(),
+        PluginOutboundCase::InternalIpv6Literal => format!("[{INSIDE_V6}]"),
+        PluginOutboundCase::SiteNat64Literal => format!("[{SITE_ADDRESS}]"),
+        _ => HOST.to_owned(),
+    };
+    format!("https://{host}/contract")
+}
+
+async fn send(client: &impl OutboundHttp, case: PluginOutboundCase) -> Outcome {
+    let request = OutboundRequest::new(OutboundMethod::Get, url(case));
     within(TIME_LIMIT + MARGIN, client.send(request)).await
 }
 
@@ -231,7 +257,7 @@ where
     let mut violations = Vec::new();
     match case {
         PluginOutboundCase::Direct => {
-            let outcome = send(&plugin).await;
+            let outcome = send(&plugin, case).await;
             violations.extend(success(&outcome));
             if violations.is_empty() && stage.outside.requests() != 1 {
                 violations.push(PluginOutboundViolation::Failed);
@@ -239,28 +265,31 @@ where
         }
         PluginOutboundCase::InternalAddress
         | PluginOutboundCase::MixedAddresses
-        | PluginOutboundCase::SiteNat64 => {
-            violations.extend(denied(&send(&plugin).await));
+        | PluginOutboundCase::SiteNat64
+        | PluginOutboundCase::InternalIpv4Literal
+        | PluginOutboundCase::InternalIpv6Literal
+        | PluginOutboundCase::SiteNat64Literal => {
+            violations.extend(denied(&send(&plugin, case).await));
             if stage.outside.connections() + stage.inside.connections() != 0 {
                 violations.push(PluginOutboundViolation::UninspectedDestination);
             }
         }
         PluginOutboundCase::Rebinding => {
-            violations.extend(success(&send(&plugin).await));
+            violations.extend(success(&send(&plugin, case).await));
             if stage.inside.connections() != 0 {
                 violations.push(PluginOutboundViolation::UninspectedDestination);
             }
         }
         PluginOutboundCase::UnscopedThenPlugin => {
-            violations.extend(success(&send(&unscoped).await));
-            violations.extend(success(&send(&plugin).await));
+            violations.extend(success(&send(&unscoped, case).await));
+            violations.extend(success(&send(&plugin, case).await));
             if stage.inside.requests() > 1 {
                 violations.push(PluginOutboundViolation::SharedConnection);
             }
         }
         PluginOutboundCase::PluginThenUnscoped => {
-            violations.extend(success(&send(&plugin).await));
-            violations.extend(success(&send(&unscoped).await));
+            violations.extend(success(&send(&plugin, case).await));
+            violations.extend(success(&send(&unscoped, case).await));
             if stage.outside.requests() == 2 && stage.outside.connections() < 2 {
                 violations.push(PluginOutboundViolation::SharedConnection);
             }

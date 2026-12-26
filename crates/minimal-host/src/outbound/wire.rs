@@ -1,10 +1,11 @@
 //! URL の解釈・要求の書き出し・応答の読み取り（HTTP/1.1。同時に送るのは 1 接続 1 要求）。
 //!
-//! 受けるのは `https` だけ。URL の空白・制御文字、ヘッダの値の CR・LF・NUL、長さや接続を指定する
+//! 受けるのは `https` だけで、host は名前か IP リテラル（IPv6 は角かっこ付き）。URL の空白・制御文字、ヘッダの値の CR・LF・NUL、長さや接続を指定する
 //! ヘッダ、大きすぎる要求は送らずに拒む。
 //! 応答は大きさとヘッダの件数に上限を置き、形が不正なら `InvalidResponse`。上限は試験の固定値で、要件の値ではない。
 
 use std::io::{self, Read};
+use std::net::Ipv6Addr;
 use std::time::Instant;
 
 use fandhe_auth_core::outbound_http::{
@@ -38,6 +39,7 @@ pub(super) struct Encoded {
 }
 
 struct Target<'a> {
+    /// IPv6 リテラルは角かっこを外した値。
     host: &'a str,
     port: u16,
     authority: &'a str,
@@ -50,21 +52,38 @@ fn parse_url(url: &str) -> Option<Target<'_>> {
         return None;
     }
     let (authority, tail) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
-    let (host, port) = match authority.split_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (authority, None),
+    // userinfo の `@` は、どちらの形でも host の検査か port の検査で落ちる。
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(bracketed) => {
+            let (host, after) = bracketed.split_once(']')?;
+            host.parse::<Ipv6Addr>().ok()?;
+            let port = match after {
+                "" => None,
+                _ => Some(after.strip_prefix(':')?),
+            };
+            (host, port)
+        }
+        None => {
+            let (host, port) = match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            };
+            let host_ok = !host.is_empty()
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+            if !host_ok {
+                return None;
+            }
+            (host, port)
+        }
     };
-    // userinfo の `@` と IPv6 の `[` は host の文字の検査で落ちる。
-    let host_ok = !host.is_empty()
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
     let port = match port {
         None => 443,
         Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => p.parse::<u16>().ok()?,
         Some(_) => return None,
     };
-    if !host_ok || port == 0 {
+    if port == 0 {
         return None;
     }
     let path_and_query = if tail.starts_with('/') {

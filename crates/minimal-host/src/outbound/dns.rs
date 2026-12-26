@@ -291,7 +291,9 @@ mod tests {
 
     #[test]
     fn names_with_bad_labels_are_not_queried() {
-        for host in ["", "a..b", &"a".repeat(64), &"abcdefgh.".repeat(32)] {
+        // 最後の値は、ラベルは全て正しく、全長だけが上限を超える。
+        let too_long = ["abcdefgh"; 32].join(".");
+        for host in ["", "a..b", &"a".repeat(64), &too_long] {
             assert_eq!(query(1, host, RecordType::A), None);
         }
     }
