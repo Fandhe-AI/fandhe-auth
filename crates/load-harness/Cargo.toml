@@ -19,8 +19,10 @@ workspace = true
 # 試験で作る署名鍵の秘密値を共有の秘密値型で持つため secret を、照合の登録簿に入れる鍵を作るため ring を、
 # どちらも試験（dev）だけに置く（#6050・SECR-23・SECR-31・AAUD-30）。
 # 版は rp-stub・it-harness と同じ。本番の依存の木には入らない。許可表の行は人の確認待ち。
+# minimal-host は負荷の実物の経路を呼ぶ試験だけ（#7891。緩める向き。利用者の決定 D-2026-12-25-3 の (3)(h)）。
 [dev-dependencies]
 fandhe-auth-it-harness = { path = "../it-harness", version = "=0.0.3" }
+fandhe-auth-minimal-host = { path = "../minimal-host", version = "=0.0.3" }
 fandhe-auth-rp-stub = { path = "../rp-stub", version = "=0.0.3" }
 fandhe-auth-secret = { path = "../secret", version = "=0.0.3" }
 ring = "0.17.14"
