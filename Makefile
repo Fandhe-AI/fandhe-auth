@@ -102,7 +102,7 @@ secret-expose: ## 秘密値の取り出し（expose・reveal 系）の呼び出�
 	@scripts/check-secret-expose.sh
 
 # set-cookie は暫定の名前（人が確定する）。TASK-214 5/8・SESS-1。check から呼ばれる。
-set-cookie: ## Set-Cookie を組み立てる箇所が認証 Cookie の発行と消去の部品の中だけかの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-set-cookie.sh
+set-cookie: ## Set-Cookie を組み立てる箇所が認証 Cookie と state の Cookie の発行と消去の部品の中だけかの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-set-cookie.sh
 	@scripts/check-set-cookie.sh
 
 # console-iso は暫定の名前（人が確定する）。TASK-239 1/4〜3/4・SESS-41・SESS-42。check から呼ばれる。

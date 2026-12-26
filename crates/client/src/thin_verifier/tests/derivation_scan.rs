@@ -328,7 +328,7 @@ fn ocl54_d6_authorization_start_does_not_touch_the_allowlist() {
             assert!(hits.is_empty(), "D6 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 5, "D6 target files");
+    assert_eq!(seen, 6, "D6 target files");
 }
 
 #[test]
@@ -344,7 +344,7 @@ fn ocl54_d6_positive_controls() {
 }
 
 /// D7（`TASK-320`。`OCL-59` の (a)）: 照合に関わる型・口の名前。
-const CALLBACK_TYPES: [&str; 9] = [
+const CALLBACK_TYPES: [&str; 12] = [
     "RequestState",
     "Nonce",
     "CodeVerifier",
@@ -354,6 +354,9 @@ const CALLBACK_TYPES: [&str; 9] = [
     "ExchangedTokens",
     "PartiallyMatched",
     "IdTokenVerifyPort",
+    "BrowserBindingValue",
+    "StateSetCookieValue",
+    "CallbackOutcome",
 ];
 
 /// D7: 素の `pub`（`pub(..)` は除く）の行が、照合の型・口の名前を出す。
@@ -574,7 +577,7 @@ fn secr11_d10_authorization_start_writes_no_log() {
             assert!(hits.is_empty(), "D10 {} lines={hits:?}", rel.display());
         }
     }
-    assert_eq!(seen, 5, "D10 target files");
+    assert_eq!(seen, 6, "D10 target files");
 }
 
 #[test]

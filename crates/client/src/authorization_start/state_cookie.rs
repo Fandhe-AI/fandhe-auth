@@ -1,8 +1,8 @@
 //! `state` をブラウザに結び付ける Cookie の名前と値の規則（`OCL-49`・`CSRF-49`）。
 //!
 //! 名前は `state` ごとに分け、`state` そのものは名前にも値にも入れない。
-//! 属性・発行・消去・照合はここに持たない。接頭辞と長さは仮の値。
-// TODO(TASK-321): 属性（`CSRF-49`）・有効時間・開始の処理への結線と、コールバックでの照合。
+//! 属性と発行・消去の値は `set_cookie`。照合はここに持たない。接頭辞と長さは仮の値。
+// TODO(TASK-321): コールバックで受けた値の照合と、期限の検査。
 
 use std::fmt;
 
@@ -10,13 +10,41 @@ use fandhe_auth_secret::SecretString;
 
 use super::request_values::{RandomFailed, RandomSource, Sha256Port, random_hex, state_tag};
 
+mod set_cookie;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use set_cookie::StateSetCookieValue;
 
 const NAME_PREFIX: &str = "__Host-fandhe-state-";
 const BROWSER_BINDING_BYTES: usize = 16;
 
 const _: () = assert!(BROWSER_BINDING_BYTES >= 16);
+
+/// Cookie の有効時間。1 秒以上 [`Self::MAX_SECS`] 以下の値だけを持つ（`CSRF-49`・`OCL-49`・`DPOL-32`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct StateCookieMaxAge(u32);
+
+impl StateCookieMaxAge {
+    /// 上限。10 分は初期値で、短く保つ。上限にもするのは厳しい側の読み。
+    pub(super) const MAX_SECS: u32 = 600;
+
+    /// 範囲の外は作らない。
+    pub(super) fn new(secs: u32) -> Option<Self> {
+        (1..=Self::MAX_SECS).contains(&secs).then_some(Self(secs))
+    }
+
+    fn secs(self) -> u32 {
+        self.0
+    }
+}
+
+/// 既定値は 10 分（`CSRF-49` の初期値）。
+impl Default for StateCookieMaxAge {
+    fn default() -> Self {
+        Self(Self::MAX_SECS)
+    }
+}
 
 /// Cookie の名前。接頭辞と base64url の文字だけでできる。`state` のダイジェストを含むので表示しない。
 pub(crate) struct StateCookieName(String);

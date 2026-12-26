@@ -11,6 +11,7 @@ use fandhe_auth_secret::SecretString;
 
 use super::PendingAuthorization;
 use super::request_values::{CodeVerifier, Sha256Port, at_hash};
+use super::state_cookie::StateSetCookieValue;
 use crate::thin_verifier::{AcceptedClaims, ClaimValue, ExpectedIssuer, PresentedToken, Rejection};
 
 #[cfg(test)]
@@ -175,8 +176,8 @@ pub(crate) trait IdTokenVerifyPort {
     ) -> impl Future<Output = Result<AcceptedClaims, Rejection>> + Send;
 }
 
-/// コールバックの照合を通った結果。検証部の本番の口が未実装で `state` の一度だけの使用も未実装のため、
-/// セッションの発行の根拠にしない。
+/// コールバックの照合を通った結果。検証部の本番の口、ブラウザへの結び付けの照合、`state` の一度だけの
+/// 使用が未実装のため、セッションの発行の根拠にしない。
 pub(crate) struct PartiallyMatched {
     claims: AcceptedClaims,
     access_token: SecretString,
@@ -198,30 +199,66 @@ impl fmt::Debug for PartiallyMatched {
     }
 }
 
+/// コールバックの照合の結果と、応答に付ける Cookie の消去。
+#[must_use]
+#[derive(Debug)]
+pub(crate) struct CallbackOutcome {
+    pub(crate) result: Result<PartiallyMatched, CallbackRejected>,
+    /// `state` が一致して開始の値を使い終えたときだけ `Some`。利用側は成否によらず応答に付ける。
+    /// 欠落・不一致で `None` にするのは、取り違えた照合で、まだ使える Cookie を消さない側に倒すため。
+    /// 残る Cookie は有効時間で消える。
+    pub(crate) clear_state_cookie: Option<StateSetCookieValue>,
+}
+
 impl PendingAuthorization {
     /// コールバックを照合する。成否によらず `self` を消費する。
     /// `state` か `iss` が合わなければ、交換も ID トークンの検証も呼ばない。
     /// `iss` と `at_hash` は欠落も拒否する。
+    /// `state` が合わないコールバックでは消去値を返さない。取り違えた照合で、まだ使える Cookie を
+    /// 消さない側に倒す。残る Cookie は有効時間で消える。
     pub(crate) async fn complete<E: CodeExchangePort, V: IdTokenVerifyPort>(
         self,
         params: CallbackParams,
         sha256: &(dyn Sha256Port + Sync),
         exchange: &E,
         verifier: &V,
-    ) -> Result<PartiallyMatched, CallbackRejected> {
+    ) -> CallbackOutcome {
         let state_matches = params
             .state
             .is_some_and(|presented| self.state.matches(&presented, sha256));
         if !state_matches {
-            return Err(CallbackRejected::StateMismatch);
+            // 取り違えた照合で、まだ使える Cookie を消さない側に倒す。残る Cookie は有効時間で消える。
+            return CallbackOutcome {
+                result: Err(CallbackRejected::StateMismatch),
+                clear_state_cookie: None,
+            };
         }
+        // 名前は提示された値でなく開始時の `state` から求める。
+        let clear = StateSetCookieValue::clear(&self.state.cookie_name(sha256));
+        let result = self
+            .complete_matched(params.iss, params.code, sha256, exchange, verifier)
+            .await;
+        CallbackOutcome {
+            result,
+            clear_state_cookie: Some(clear),
+        }
+    }
+
+    /// `state` の一致を確かめた後の照合。[`Self::complete`] だけが呼ぶ。
+    async fn complete_matched<E: CodeExchangePort, V: IdTokenVerifyPort>(
+        self,
+        iss: Option<SecretString>,
+        code: Option<SecretString>,
+        sha256: &(dyn Sha256Port + Sync),
+        exchange: &E,
+        verifier: &V,
+    ) -> Result<PartiallyMatched, CallbackRejected> {
         // RFC 9207: コードと `code_verifier` を送る前に、応答の発行者を完全一致で確かめる。
-        let iss = params.iss.ok_or(CallbackRejected::IssParamMissing)?;
+        let iss = iss.ok_or(CallbackRejected::IssParamMissing)?;
         if iss.expose() != self.issuer.as_str() {
             return Err(CallbackRejected::IssParamMismatch);
         }
-        let code = params
-            .code
+        let code = code
             .filter(|code| !code.expose().is_empty())
             .ok_or(CallbackRejected::CodeMissing)?;
         let request = CodeExchangeRequest {

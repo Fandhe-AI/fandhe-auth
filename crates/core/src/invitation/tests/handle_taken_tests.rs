@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 
+use super::{allow, run};
 use crate::invitation::{
     HandleState, HandleTaken, InviteRecord, InviteRecordView, InviteStartAccepted, InviteUseState,
     InviteValueFormat, check_value_reason, decide_reason, decide_registration_handle,
@@ -41,7 +42,8 @@ fn start(
     handle: HandleState,
     calls: &Cell<usize>,
 ) -> Result<(), Outcome> {
-    let checked = check_value_reason(value, &format()).map_err(|_| Outcome::InviteInvalid)?;
+    let checked = run(check_value_reason(&allow(), value, &format()));
+    let checked = checked.map_err(|_| Outcome::InviteInvalid)?;
     let accepted = decide_reason(checked, record, now).map_err(|_| Outcome::InviteInvalid)?;
     calls.set(calls.get() + 1);
     decide_registration_handle(&accepted, handle).map_err(|HandleTaken| Outcome::HandleTaken)

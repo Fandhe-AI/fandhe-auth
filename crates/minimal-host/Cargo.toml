@@ -22,12 +22,12 @@ workspace = true
 # 試験専用 crate に workspace にある版を足す常設の承認（D-2026-12-14-1 の (3)(c)。期限 2027-06-14）による。
 [dependencies]
 ring = { version = "0.17.14", default-features = false }
-fandhe-auth-core = { path = "../core", version = "=0.0.1" }
-fandhe-auth-secret = { path = "../secret", version = "=0.0.1" }
+fandhe-auth-core = { path = "../core", version = "=0.0.2" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.2" }
 # 試験専用の外向きクライアントと模擬の受け口の TLS（`src/outbound`。TASK-401 1/8・#1270）。本番の crate には足さない。
 # lock 済みの版と有効な feature の範囲（package は増やさない）。常設の承認（D-2026-12-14-1 の (3)(c)。期限 2027-06-14）による。
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 # 契約テストを流す試験だけが使う。
-fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.1" }
+fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.2" }

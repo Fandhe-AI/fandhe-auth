@@ -10,8 +10,9 @@
 //! 依存の向き: 依存は秘密値の型と共有型に限り、本体のサーバー側（Provider 層・ストレージ契約・
 //! DB 層）への依存は置かない（LIB-16・LIB-2・DPOL-7）。置き場所は未決（`Q-2026-10-30-7`）。
 //!
-//! `state` の結び付けと一度だけの使用はこの crate の規則とし、Cookie の発行と属性は
-//! 組込み先が受け持つ（OCL-49）。
+//! `state` の結び付けと一度だけの使用はこの crate の規則とする。Cookie の属性を含む値はこの crate が作り、
+//! 応答に付ける実行は利用側が行う（OCL-49・CSRF-49）。値を作る置き場（`crate-web` か `crate-client` か）は
+//! 未決（`D-2026-12-05-5` の (5)(b)）。
 
 //! セッション単位の更新の束ねは [`refresh_coalesce`] が持つ（OCL-56 の (b)）。複数インスタンスの
 //! 排他は、契約（trait）と束ねへの結び付けを [`refresh_coalesce::shared`] が持ち、排他の実装は
@@ -53,7 +54,7 @@ mod thin_verifier;
 )]
 mod authorization_start;
 
-// TODO(TASK-538): state に結び付ける Cookie の扱いを決めて置く。
+// TODO(TASK-538): state の Cookie の `SameSite` の比較と、開始した値の保存を決めて置く。
 // TODO(TASK-714): 本体のサーバー側へ依存しないことの検査を置く（LIB-16）。
 // TODO(TASK-685): compact JWS の base64url・JSON の読み取りの置き場を決めて置く。
 // TODO(TASK-672): 署名の口の本番の実装・暗号 crate の採否・RSA の鍵長の下限（人の記録待ち）。
