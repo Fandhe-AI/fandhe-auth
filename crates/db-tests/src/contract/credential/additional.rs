@@ -28,7 +28,8 @@ const Q: u8 = 2;
 
 /// セッションのある追加の契約のケース表（SESS-38）。
 /// [0] 有効なセッションで 1 回だけ成立し登録状態が進む、[1] 条件を満たさないセッションは同じ拒否で何も変えない、
-/// [2] 拒否は credential ID が登録済みかどうかで変わらない。
+/// [2] 拒否は credential ID が登録済みかどうかで変わらない、
+/// [3] credential ID は全ての本人をまたいで一意（AUDB-8）。
 pub fn additional_cases<S>() -> Vec<Case<S>>
 where
     S: CredentialStore + SessionStore + SessionValueHashSource + EnrollmentStore + EnrollmentSeed,
@@ -45,6 +46,10 @@ where
         Case {
             id: "SESS-38/refusal-does-not-depend-on-the-id",
             run: refusal_hides_the_id::<S>,
+        },
+        Case {
+            id: "AUDB-8/id-of-other-principal-is-refused",
+            run: other_principals_id_refused::<S>,
         },
     ]
 }
@@ -262,5 +267,29 @@ where
             expect_listed(store, 2, P, &[&registered], stage).await?;
         }
         Ok(())
+    })
+}
+
+fn other_principals_id_refused<S>(store: &S) -> CaseFuture<'_>
+where
+    S: CredentialStore + SessionStore + SessionValueHashSource + EnrollmentStore + EnrollmentSeed,
+{
+    Box::pin(async move {
+        not_enrolled(store, 3, P).await?;
+        not_enrolled(store, 3, Q).await?;
+        let owner = login(store, 3, P, 1, EXPIRES).await?;
+        let other = login(store, 3, Q, 2, EXPIRES).await?;
+        let id = credential(3, 1)?;
+        if add(store, 3, P, owner.session(), &id).await?.is_err() {
+            return Err("setup: not added".to_owned());
+        }
+        let got = add(store, 3, Q, other.session(), &id).await?;
+        if got != Err(StoreError::Rejected(Rejection::AlreadyRegistered)) {
+            return Err("other principal: not already registered".to_owned());
+        }
+        expect_listed(store, 3, Q, &[], "other principal").await?;
+        let want = CredentialEnrollment::NotEnrolled;
+        expect_enrollment(store, 3, Q, want, "other principal").await?;
+        expect_listed(store, 3, P, &[&id], "owner").await
     })
 }

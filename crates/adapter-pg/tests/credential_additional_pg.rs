@@ -213,12 +213,12 @@ impl SessionStore for Store {
 async fn additional_table_runs_on_pg() {
     let (running, pool) = start_database().await;
     let table = additional_cases();
-    assert_eq!(table.len(), 3);
+    assert_eq!(table.len(), 4);
     let report = run_cases("adapter-pg", || Store::new(&pool), &table).await;
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!(
         (report.executed(), report.failed()),
-        (3, 0),
+        (4, 0),
         "{:?}",
         report.outcomes()
     );

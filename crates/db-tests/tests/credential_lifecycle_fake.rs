@@ -68,6 +68,8 @@ enum Fault {
     AddEnrollsThenRefuses,
     /// 追加が条件より先に ID の重複を見る。
     AddChecksDuplicateFirst,
+    /// 追加が ID の一意性を本人ごとにしか見ない。
+    AddUniquePerPrincipal,
 }
 
 struct Row {
@@ -149,7 +151,9 @@ impl CredentialStore for Fake {
         let id = a.credential_id().as_bytes().to_vec();
         let principal = a.principal().as_bytes().to_vec();
         let acting = a.acting();
-        let duplicate = g.rows.iter().any(|r| r.id == id);
+        let duplicate = g.rows.iter().any(|r| {
+            r.id == id && (fault != Fault::AddUniquePerPrincipal || r.principal == principal)
+        });
         let holds = fault == Fault::AddIgnoresSession
             || g.sessions.iter().any(|s| {
                 s.id.expose() == acting.session().expose()
@@ -476,7 +480,7 @@ fn write_in_a_read_only_window_is_caught() {
 /// 追加の表を 1 件ずつ流し、不合格になったケースの ID を返す。
 fn failed_additions(fault: Fault) -> Vec<&'static str> {
     let cases = additional_cases::<Fake>();
-    assert_eq!(cases.len(), 3);
+    assert_eq!(cases.len(), 4);
     let mut failed = Vec::new();
     for case in cases {
         let id = case.id;
@@ -491,6 +495,7 @@ fn failed_additions(fault: Fault) -> Vec<&'static str> {
 
 const INVALID: &str = "SESS-38/invalid-session-is-refused";
 const HIDES: &str = "SESS-38/refusal-does-not-depend-on-the-id";
+const UNIQUE: &str = "AUDB-8/id-of-other-principal-is-refused";
 
 #[test]
 fn a_conditional_addition_passes() {
@@ -509,6 +514,7 @@ fn an_addition_without_the_condition_is_caught() {
         (Fault::AddWritesThenRefuses, vec![INVALID, HIDES]),
         (Fault::AddEnrollsThenRefuses, vec![INVALID]),
         (Fault::AddChecksDuplicateFirst, vec![HIDES]),
+        (Fault::AddUniquePerPrincipal, vec![UNIQUE]),
     ] {
         assert_eq!(failed_additions(fault), want);
     }
