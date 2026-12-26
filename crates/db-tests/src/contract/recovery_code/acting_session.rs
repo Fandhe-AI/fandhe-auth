@@ -66,8 +66,8 @@ where
     ]
 }
 
-/// 実行時に決まる提示値（SECR-26・SECR-27）。同じ引数なら同じ値で、値は保持しない。
-fn session_value(tag: u8, who: u8, attempt: usize, n: u8) -> Result<PresentedSession, String> {
+/// 実行時に決まる値（SECR-26・SECR-27）。同じ引数なら同じ値で、値は保持しない。
+fn runtime_value(tag: u8, who: u8, attempt: usize, n: u8) -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     static KEYS: OnceLock<(RandomState, RandomState)> = OnceLock::new();
@@ -78,8 +78,12 @@ fn session_value(tag: u8, who: u8, attempt: usize, n: u8) -> Result<PresentedSes
         h.write_usize(attempt);
         h.finish()
     };
-    let value = format!("{:016x}{:016x}", part(k1), part(k2));
-    PresentedSession::new(SecretString::new(value)).ok_or_else(|| "session value".to_owned())
+    format!("{:016x}{:016x}", part(k1), part(k2))
+}
+
+fn session_value(tag: u8, who: u8, attempt: usize, n: u8) -> Result<PresentedSession, String> {
+    let value = SecretString::new(runtime_value(tag, who, attempt, n));
+    PresentedSession::new(value).ok_or_else(|| "session value".to_owned())
 }
 
 async fn authenticate<S: SessionStore>(
@@ -264,7 +268,8 @@ where
         let unassigned = insert(store, t, 1, 0, 5, EXPIRES).await?;
         let other = login(store, t, 2, 0, 6, EXPIRES).await?;
         let other = AuthenticatedSession::new(other.session().clone(), principal.clone());
-        let unknown = SessionId::new("unknown-recovery-reissue-session").ok_or("session")?;
+        // どの行にも登録していない生成値。
+        let unknown = SessionId::new(runtime_value(t, 1, 0, 7)).ok_or("session")?;
         let unknown = AuthenticatedSession::new(unknown, principal);
 
         let before = counts(store, t).await?;

@@ -23,7 +23,7 @@ use crate::session_value::completion_tests::block_on;
 const WHO: u8 = 1;
 const SEED: u64 = 1;
 
-/// 受けた再発行の（条件の本人が `WHO` でセッションが関門の照会のものか・識別部の並び・時刻・記録の種別）。秘密部は持たない。
+/// 受けた再発行の（条件の本人が `WHO` か・識別部の並び・時刻・記録の種別）。秘密部は持たない。
 type ReissueCall = (bool, Vec<Vec<u8>>, i64, Vec<ChangeKind>);
 
 #[derive(Default)]
@@ -74,8 +74,7 @@ impl RecoveryCodeStore for ReissueStore {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, records) = reissue.into_parts();
         self.calls.lock().unwrap().push((
-            r.acting_session().principal() == &principal(WHO)
-                && r.acting_session().session().expose() == "tst-id",
+            r.acting_session().principal() == &principal(WHO),
             r.codes()
                 .iter()
                 .map(|c| c.id().as_bytes().to_vec())

@@ -4,6 +4,7 @@ use std::collections::hash_map::RandomState;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::pin::pin;
+use std::sync::OnceLock;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::*;
@@ -85,15 +86,23 @@ pub fn value_hash(presented: &PresentedSession) -> SessionValueHash {
     SessionValueHash::new(digest.as_ref().try_into().unwrap())
 }
 
+/// 本人ごとの操作中の提示値。実行時に決まり、同じ実行の中では同じ値（`SECR-26`・`SECR-27`）。
+fn acting_value(owner: u8) -> PresentedSession {
+    static KEYS: OnceLock<(RandomState, RandomState)> = OnceLock::new();
+    let (k1, k2) = KEYS.get_or_init(|| (RandomState::new(), RandomState::new()));
+    let value = format!("{:016x}{:016x}", k1.hash_one(owner), k2.hash_one(owner));
+    PresentedSession::new(SecretString::new(value)).unwrap()
+}
+
 /// 本人の通常のスコープのセッションを保存先に置き（本人ごとに 1 回）、操作中の条件を返す。
 pub fn acting(store: &MemoryStore, owner: u8) -> ActingSessionCondition {
-    let value = || PresentedSession::new(secret(&format!("acting-{owner}"))).unwrap();
-    let found = || run(store.authenticate_session(&value(), NOW)).unwrap();
+    let value = acting_value(owner);
+    let found = || run(store.authenticate_session(&value, NOW)).unwrap();
     let current = found().unwrap_or_else(|| {
         let record = SessionRecord::at_login(
             SessionLineageId::new(vec![0xAC, owner]).unwrap(),
             principal(owner),
-            value_hash(&value()),
+            value_hash(&value),
             NOW,
             FAR,
         );
