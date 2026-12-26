@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-minimal-host` の契約テストに、応答しない受け口への送出を流す入口 `run_stalled_peer_contract`・`assert_stalled_peer_contract` と型 `StalledPeerReport`・`StalledPeerViolation` を追加した（`TASK-401` 5/8・`HOST-7`・`LIB-12`）。20 回 × 失効 50 件で、打ち切りと正常な宛先の遅れ、要求の件数と本文を確かめる。打ち切りの許容と遅れの上限は試験の値（提案）。既存の入口は変えないが、契約テストの追加のため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
+  移行: この入口を流す組込み先は、渡された設定（CA・接続先・打ち切り時間）に従うクライアントを作る。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-core` の `OutboundHttp` のうち、失効の通知の送出に使う口の実装に、内容の符号化（圧縮）をかけず、渡された本文のバイト列をそのまま送る義務を足した（`TASK-401` 4/8・`RVPG-16`・`D-2026-10-23-6`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。Plugin に渡す口は対象外。
   移行: 通知を送る HTTP クライアントで、要求の本文の自動の圧縮を切り、`Content-Encoding` を付けない。
 - **破壊的変更**: `fandhe-auth-core` の `CredentialRevocation` に `with_ledger_entry`・`ledger_entry`、`RecoveryCompletion` に `with_ledger_records`・`ledger_records` を追加し、`RevocationStore::revoke_credential_with_notice`・`RecoveryFlowStore::complete_recovery` の実装に、台帳の記録が付いた呼び出しの義務を足した（`TASK-616` 6/8・`AUDB-68`・`ORST-9`・`ORST-16`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。

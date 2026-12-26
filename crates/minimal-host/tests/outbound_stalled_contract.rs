@@ -6,7 +6,7 @@
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use fandhe_auth_core::outbound_http::{
 };
 use fandhe_auth_minimal_host::{
     OutboundSettings, StalledPeerReport, StalledPeerViolation, TestOutboundClient,
-    run_stalled_peer_contract,
+    assert_stalled_peer_contract, run_stalled_peer_contract,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -43,9 +43,13 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 }
 
 /// 時間の測定を並走させない。
-fn run<H: OutboundHttp>(make: impl Fn(&OutboundSettings) -> H) -> StalledPeerReport {
+fn serial() -> MutexGuard<'static, ()> {
     static SERIAL: Mutex<()> = Mutex::new(());
-    let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn run<H: OutboundHttp>(make: impl Fn(&OutboundSettings) -> H) -> StalledPeerReport {
+    let _serial = serial();
     block_on(run_stalled_peer_contract(make))
 }
 
@@ -217,23 +221,20 @@ fn run_with_limit(limit: fn(Duration) -> Duration) -> StalledPeerReport {
 }
 
 /// `HOST-7` の (3): 20 回 × 失効 50 件の全てが打ち切りの許容の内で切れ、正常な宛先は遅れない。
+/// 回数と件数の照合は入口が行う。値の固定は入口の側の単体試験が見る。
 #[test]
 fn test_client_passes_the_stalled_peer_contract() {
-    let report = run(client);
-    assert_eq!(report.failures(), &[]);
-    assert_eq!(
-        (
-            report.rounds(),
-            report.stalled_attempts(),
-            report.healthy_attempts()
-        ),
-        (20, 1000, 1000)
-    );
-    println!(
-        "longest cutoff: {:?}, longest healthy delay: {:?}",
-        report.longest_cutoff(),
-        report.longest_healthy_delay()
-    );
+    let _serial = serial();
+    block_on(assert_stalled_peer_contract(client));
+}
+
+#[test]
+#[should_panic(expected = "stalled peer contract violations")]
+fn the_assert_entry_panics_on_a_violation() {
+    let _serial = serial();
+    block_on(assert_stalled_peer_contract(|settings| {
+        client(&settings.clone().with_time_limit(settings.time_limit() / 2))
+    }));
 }
 
 #[test]
