@@ -38,7 +38,8 @@ pub enum RegistrationValue {
     Flag(bool),
     /// 文字列の一覧。
     TextList(Vec<String>),
-    /// `id_token_alg` だけが受ける。文字列からの変換は TODO(#3700)。
+    /// `id_token_alg` だけが受ける。
+    // TODO(#3700): 文字列からの変換。
     Alg(SigningAlg),
     /// `client_secret_hash` だけが受ける（`SECR-30`・`HOST-20`）。
     Secret(SecretString),
@@ -53,7 +54,7 @@ impl std::fmt::Debug for RegistrationValue {
 
 /// 1 クライアント分の入力。項目名と値の組を渡された順に持つ（二重指定を見つけるため、マップにしない）。
 ///
-/// 受ける項目名は [`load_registrations`] の説明に書く。
+/// 受ける項目名と、項目ごとの値の種類・綴りは [`load_registrations`] の説明に書く。
 pub struct RegistrationEntry {
     items: Vec<(String, RegistrationValue)>,
 }
@@ -200,34 +201,24 @@ impl RegistrationLoadError {
 impl std::fmt::Display for RegistrationLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // 位置が無いのは設定の側の失敗だけで、登録を名指さない文にする。
-        let i = match (self.index, &self.failure) {
-            (_, LoadFailure::InvalidConfig(n)) => return write!(f, "invalid config item {n}"),
-            (Some(i), _) => i,
-            (None, _) => return f.write_str("registration load failed"),
-        };
+        if let Some(i) = self.index {
+            write!(f, "registration {i}: ")?;
+        }
         match &self.failure {
-            LoadFailure::MissingItem(n) => write!(f, "registration {i}: missing item {n}"),
-            LoadFailure::InvalidItem(n) => write!(f, "registration {i}: invalid item {n}"),
-            LoadFailure::RepeatedItem(n) => write!(f, "registration {i}: repeated item {n}"),
+            LoadFailure::MissingItem(n) => write!(f, "missing item {n}"),
+            LoadFailure::InvalidItem(n) => write!(f, "invalid item {n}"),
+            LoadFailure::RepeatedItem(n) => write!(f, "repeated item {n}"),
             LoadFailure::UnknownItem(u) => write!(
                 f,
-                "registration {i}: unknown item at position {} (name withheld)",
+                "unknown item at position {} (name withheld)",
                 u.position()
             ),
-            LoadFailure::RepeatedClientId => {
-                write!(f, "registration {i}: duplicate client_id")
-            }
-            LoadFailure::RejectedItem(r) => write!(f, "registration {i}: rejected item {r}"),
-            LoadFailure::RejectedCombination(r) => {
-                write!(f, "registration {i}: rejected combination {r}")
-            }
-            LoadFailure::RejectedClientSecretForm(r) => {
-                write!(f, "registration {i}: rejected item {r}")
-            }
-            LoadFailure::RejectedBackchannelLogoutUri(r) => {
-                write!(f, "registration {i}: rejected item {r}")
-            }
-            LoadFailure::RejectedLifetime(r) => write!(f, "registration {i}: rejected item {r}"),
+            LoadFailure::RepeatedClientId => f.write_str("duplicate client_id"),
+            LoadFailure::RejectedItem(r) => write!(f, "rejected item {r}"),
+            LoadFailure::RejectedCombination(r) => write!(f, "rejected combination {r}"),
+            LoadFailure::RejectedClientSecretForm(r) => write!(f, "rejected item {r}"),
+            LoadFailure::RejectedBackchannelLogoutUri(r) => write!(f, "rejected item {r}"),
+            LoadFailure::RejectedLifetime(r) => write!(f, "rejected item {r}"),
             LoadFailure::InvalidConfig(n) => write!(f, "invalid config item {n}"),
         }
     }
@@ -305,13 +296,45 @@ impl std::fmt::Debug for LoadedRegistrations {
 /// どちらかが拒否したら受付を始めないこと。呼び忘れは型で防げない。この関数に渡した設定と実行に使う設定が
 /// 同じことも、型では縛れない。開発の区分は選べず、本番の区分で検査する。
 ///
-/// # 項目名
+/// # 項目名と値
 ///
-/// 必須: `client_id`・`client_name`・`client_type`・`redirect_uris`・`default_scopes`・`grantable_scopes`・
-/// `token_lifetime_secs`（0 は拒否）・`declared_max_lifetime_secs`・`dpop_required`・`first_party_rp`・
-/// `stateless_verification_only`。任意: `backchannel_logout_uri`・`id_token_alg`・`token_endpoint_auth_method`・
-/// `verification_keys`・`client_secret_hash`・`sector_identifier`・`introspect_audiences`。
+/// 項目ごとに受ける [`RegistrationValue`] の種類は 1 つで、違う種類は拒否する。
+///
+/// 必須の項目:
+///
+/// | 項目名 | 種類 | 値 |
+/// | --- | --- | --- |
+/// | `client_id` | `Text` | 識別子。登録どうしで重複させない |
+/// | `client_name` | `Text` | 表示名。1〜64 文字の NFC。前後の空白と、制御文字などの拒否する符号位置は不可 |
+/// | `client_type` | `Text` | `"public"` か `"confidential"` |
+/// | `redirect_uris` | `TextList` | redirect URI の一覧 |
+/// | `default_scopes` | `TextList` | 既定の scope |
+/// | `grantable_scopes` | `TextList` | 付与できる scope |
+/// | `token_lifetime_secs` | `Integer` | 寿命の秒数。1 以上 |
+/// | `declared_max_lifetime_secs` | `Integer` | 宣言する寿命の上限の秒数。`token_lifetime_secs` 以上 |
+/// | `dpop_required` | `Flag` | DPoP を必須にするか |
+/// | `first_party_rp` | `Flag` | 自社 RP 向けか |
+/// | `stateless_verification_only` | `Flag` | ステートレス検証のみか |
+///
+/// 任意の項目:
+///
+/// | 項目名 | 種類 | 値 |
+/// | --- | --- | --- |
+/// | `backchannel_logout_uri` | `Text` | バックチャネルログアウトの宛先の https の URI |
+/// | `id_token_alg` | `Alg` | [`SigningAlg`]。`Text` は拒否する |
+/// | `token_endpoint_auth_method` | `Text` | `"private_key_jwt"` か `"client_secret_basic"` |
+/// | `verification_keys` | `TextList` | 公開鍵の JWK の文字列の一覧 |
+/// | `client_secret_hash` | `Secret` | client secret の argon2id の PHC 文字列（`$argon2id$v=19$m=…,t=…,p=…$salt$hash`）。平文は不可 |
+/// | `sector_identifier` | `Text` | sector の識別子 |
+/// | `introspect_audiences` | `TextList` | introspection の宛先の一覧 |
+///
 /// これ以外の項目（`jwks_uri` など）を書いた登録は拒否する。
+///
+/// 資格情報の 3 項目の組み合わせは、次の 3 通りだけを受ける。
+///
+/// - `"public"`: `token_endpoint_auth_method`・`verification_keys`・`client_secret_hash` を書かない
+/// - `"confidential"` と `"private_key_jwt"`: 空でない `verification_keys` を書き、`client_secret_hash` は書かない
+/// - `"confidential"` と `"client_secret_basic"`: `client_secret_hash` を書き、`verification_keys` は書かない
 ///
 /// # `Ok` が保証しないこと
 ///

@@ -1,36 +1,42 @@
-//! 登録済みクライアントの登録の項目の型と、項目名の一覧（TASK-296 の 1/8。`OCL-1`・`OCL-3`・`OCL-5`）。
+//! 静的な設定から、登録済みクライアントの登録を読み込む（`OCL-1`・`OCL-3`）。
 //!
-//! 分担（`D-2026-10-30-1`）: 登録は本体が読み取り専用の契約（仮称 `ClientRegistry`。TASK-297 系）で受け取る。
-//! 検査（仮称 `AuthConfig::validate`）は本体が持ち、必須の項目と表示名（#420）・型と一覧に無い項目（#421）は `load` が読み込みの中で行い、
-//! 組み合わせ（#422）は `credentials` が読み込みの中で行う。読み込み（静的な設定の項目名と値の組から登録への変換）は #419 の `load`。起動時の呼び出しは組込み先。
-//! この module は値の入れ物と項目名だけを持ち、検査・解析・省略時の既定値の解決をしない。
-//!
-//! 名前（module・型・項目名）はすべて仮称で、spec に定めが無い（人が決める。提案）。公開するのは読み込みの入口と
-//! その引数・戻り値の型だけ（`docs/records/task-726-reg-loader.md` の 11 章）。RP 側の設定（`rp_config`）とは別の module・別の型に
-//! する（〔提案〕）。根拠の行は検討中のものを含み、この型があることは `OCL-1`・`OCL-3`・`OCL-5` を満たしたことを意味しない（`ACPT-7`）。
-//!
-//! `sub`・`sid` の単位を切り替える項目は置かない（`OCL-3`・`CLM-9`・`D-2026-10-16-24`）。`sector_identifier` は `sub` の単位を
-//! 決める登録の値で、切り替えの項目ではない。種別と資格情報の欄は `Option` のまま持ち、誤った組み合わせも値として表せる
-//! （項目名つきで拒否する検査〔`credentials`。`OCL-5`〕が書けるようにするため。型で不正な状態を消すと検査の対象が無くなる）。
-//!
-//! 登録の型（`ClientRegistration`）は crate 内にとどめる（検査を経ない登録を組込み先が作れないようにする）。
-//! 「ステートレス検証のみ」の印（`OCL-10`）は `stateless_verification_only`。寿命の検査は `lifetime_limit` の `check_stateless_exception_lifetime`（境界の試験は `lifetime_limit` の `stateless_exception_boundary_tests`・`stateless_exception_issued_tests`、#468）。
-//! 「トークン交換を許す」の印（`OCL-61`。延期、`D-2026-11-06-4`）も入れていない。TODO(#3353)。
-//! `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）の「クライアントの表示名」`client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）は一覧と型にある。
-//! 名前の検査（`OCL-63`）は `client_name` module の `check_client_name` が持ち、`load::load_registrations` が必ず呼ぶ（TASK-296 の #6292・#420）。
-//! 名前の検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
-//! 認証セッションの絶対期限との関係（`SESS-25`）は公開の入口 [`load_registrations`] が検査する。
-//! `backchannel_logout_uri` の https 検査と開発プロファイルの localhost の例外（`OCL-13`。TASK-302 1/4・3/4・4/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
-//! public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
-//! 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。自社 RP 向けの寿命の上限 L の検査（`OCL-9`。TASK-299 1/6・#464）も同じ module。
-//! 再読み込みの口が無いことの走査は `tests/no_config_reload_scan.rs`、列挙は `docs/records/task-298-config-reload.md`（TASK-298 6/8・`OCL-8`）。
-//! 違反する設定の拒否が旧い写しに影響しないことの試験は `lifetime_limit/old_snapshot_tests.rs`（TASK-298 7/8・#461）。
-//! scope の付与の規則（省略は既定・明示は既定 ∪ 明示・許可の外は拒否。`OCL-11`）は `scope_grant`（TASK-300 の #427）。
-//! 登録の寿命から `iat`・`exp` を決める部品は `token_lifetime`（TASK-298 の 1/8。`OCL-6`）。
-//! エージェント用クライアントの試験用の登録の入力は `agent_clients`（TASK-301。`OCL-12`）。
-//! DPoP 必須の登録で証明の無い要求を拒否する判定（`OCL-12`。TASK-301 4/4）は `dpop_requirement`。証明の検証には繋げていない。
-//! client secret を使う登録の判定（`SECR-8`・`OCL-18`。TASK-507 1/4）と、保存値が argon2id の PHC 文字列の形かの検査（2/4）は `client_secret`。
-//! 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
+//! 入口は [`load_registrations`] だけで、検査済みの設定を必須にする。検査が保証しないことは同関数の説明に書く。
+//! 1 件でも拒否すれば全体を拒否し、読み込んだ登録を変える口はない。ファイル・環境変数は読まない。
+//! 名前（module・型・項目名）はすべて仮称である。根拠の行は検討中のものを含み、この型があることは
+//! それらの行を満たしたことを意味しない。
+
+// 内部メモ（TASK-296 ほか）。公開の rustdoc には出さない。
+//
+// 分担（`D-2026-10-30-1`）: 登録は本体が読み取り専用の契約（仮称 `ClientRegistry`。TASK-297 系）で受け取る。
+// 検査（仮称 `AuthConfig::validate`）は本体が持ち、必須の項目と表示名（#420）・型と一覧に無い項目（#421）は `load` が読み込みの中で行い、
+// 組み合わせ（#422）は `credentials` が読み込みの中で行う。読み込み（静的な設定の項目名と値の組から登録への変換）は #419 の `load`。起動時の呼び出しは組込み先。
+//
+// 名前（module・型・項目名）はすべて仮称で、spec に定めが無い（人が決める。提案）。公開するのは読み込みの入口と
+// その引数・戻り値の型だけ（`docs/records/task-726-reg-loader.md` の 11 章）。RP 側の設定（`rp_config`）とは別の module・別の型に
+// する（〔提案〕）。根拠の行は検討中のものを含み、この型があることは `OCL-1`・`OCL-3`・`OCL-5` を満たしたことを意味しない（`ACPT-7`）。
+//
+// `sub`・`sid` の単位を切り替える項目は置かない（`OCL-3`・`CLM-9`・`D-2026-10-16-24`）。`sector_identifier` は `sub` の単位を
+// 決める登録の値で、切り替えの項目ではない。種別と資格情報の欄は `Option` のまま持ち、誤った組み合わせも値として表せる
+// （項目名つきで拒否する検査〔`credentials`。`OCL-5`〕が書けるようにするため。型で不正な状態を消すと検査の対象が無くなる）。
+//
+// 登録の型（`ClientRegistration`）は crate 内にとどめる（検査を経ない登録を組込み先が作れないようにする）。
+// 「ステートレス検証のみ」の印（`OCL-10`）は `stateless_verification_only`。寿命の検査は `lifetime_limit` の `check_stateless_exception_lifetime`（境界の試験は `lifetime_limit` の `stateless_exception_boundary_tests`・`stateless_exception_issued_tests`、#468）。
+// 「トークン交換を許す」の印（`OCL-61`。延期、`D-2026-11-06-4`）も入れていない。TODO(#3353)。
+// `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）の「クライアントの表示名」`client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）は一覧と型にある。
+// 名前の検査（`OCL-63`）は `client_name` module の `check_client_name` が持ち、`load::load_registrations` が必ず呼ぶ（TASK-296 の #6292・#420）。
+// 名前の検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
+// 認証セッションの絶対期限との関係（`SESS-25`）は公開の入口 [`load_registrations`] が検査する。
+// `backchannel_logout_uri` の https 検査と開発プロファイルの localhost の例外（`OCL-13`。TASK-302 1/4・3/4・4/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
+// public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
+// 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。自社 RP 向けの寿命の上限 L の検査（`OCL-9`。TASK-299 1/6・#464）も同じ module。
+// 再読み込みの口が無いことの走査は `tests/no_config_reload_scan.rs`、列挙は `docs/records/task-298-config-reload.md`（TASK-298 6/8・`OCL-8`）。
+// 違反する設定の拒否が旧い写しに影響しないことの試験は `lifetime_limit/old_snapshot_tests.rs`（TASK-298 7/8・#461）。
+// scope の付与の規則（省略は既定・明示は既定 ∪ 明示・許可の外は拒否。`OCL-11`）は `scope_grant`（TASK-300 の #427）。
+// 登録の寿命から `iat`・`exp` を決める部品は `token_lifetime`（TASK-298 の 1/8。`OCL-6`）。
+// エージェント用クライアントの試験用の登録の入力は `agent_clients`（TASK-301。`OCL-12`）。
+// DPoP 必須の登録で証明の無い要求を拒否する判定（`OCL-12`。TASK-301 4/4）は `dpop_requirement`。証明の検証には繋げていない。
+// client secret を使う登録の判定（`SECR-8`・`OCL-18`。TASK-507 1/4）と、保存値が argon2id の PHC 文字列の形かの検査（2/4）は `client_secret`。
+// 整合検査の入力の型・(A)(B) の検知・仮称 `check_consistency` は `consistency`（TASK-790。`OCL-62`）。
 
 mod backchannel_logout;
 mod client_name;
