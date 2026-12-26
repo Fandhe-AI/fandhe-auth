@@ -18,7 +18,7 @@ use super::credentials::{CombinationRejected, check_credentials};
 use super::lifetime_limit::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitRejected,
     StatelessExceptionLifetimeMax, check_first_party_rp_lifetime, check_lifetime_limit,
-    check_session_bound_lifetime, check_stateless_exception_lifetime,
+    check_session_bound_lifetime, check_stateless_exception_lifetime, check_unmarked_lifetime,
 };
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
@@ -103,7 +103,7 @@ pub(crate) enum LoadFailure {
     RejectedClientSecretForm(ClientSecretFormRejected),
     /// `backchannel_logout_uri` の検査を通らない（`OCL-13`）。項目名と理由だけを持つ。
     RejectedBackchannelLogoutUri(BackchannelLogoutRejected),
-    /// 寿命が宣言した上限を超える（`OCL-7` の (ア)）、または自社 RP 向けの L を超える（`OCL-9`）。項目名と理由だけを持つ。
+    /// 寿命の上限の検査を通らない（`OCL-7`・`OCL-9`・`OCL-10`・`SESS-25`）。項目名と理由だけを持つ。
     RejectedLifetime(LifetimeLimitRejected),
 }
 
@@ -188,7 +188,7 @@ impl std::fmt::Debug for LoadedRegistrations {
 
 /// 入力を登録へ変換する。1 件でも拒否すれば全体を `Err` にし、一部だけの結果は返さない。
 /// 空の入力は空の写しを返す（仮の扱い）。
-/// 共通の上限・自社 RP 向けの上限 L（`OCL-9`）・「ステートレス検証のみ」の例外の上限（`OCL-10`）は必須で、寿命の検査の中で必ず使う。
+/// 共通の上限・上限 L（自社 RP 向けの登録と、どちらの印も無い登録。`OCL-9`・`OCL-10`）・「ステートレス検証のみ」の例外の上限（`OCL-10`）は必須で、寿命の検査の中で必ず使う。
 /// `SESS-25` は見ない。公開の口に結ぶのは [`load_registrations_checked`]。
 pub(crate) fn load_registrations(
     entries: Vec<RegistrationEntry>,
@@ -210,6 +210,8 @@ pub(crate) fn load_registrations(
         check_lifetime_limit(&reg, common_max)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
         check_first_party_rp_lifetime(&reg, first_party_max)
+            .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
+        check_unmarked_lifetime(&reg, first_party_max)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
         check_stateless_exception_lifetime(&reg, stateless_max)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
