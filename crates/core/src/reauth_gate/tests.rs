@@ -47,6 +47,16 @@ fn judge(s: &FakeSessions, now: i64, window: Option<Duration>) -> Result<(), Rea
 }
 
 #[test]
+fn sess38_the_acting_session_is_the_one_that_was_looked_up() {
+    let s = sessions(standard(Some(NOW)));
+    let holder = run(require_fresh(&s, &presented(), NOW + 1, window())).expect("fresh");
+    let acting = holder.into_acting_session();
+    assert_eq!(acting.principal(), &principal(1));
+    assert_eq!(acting.session().expose(), "tst-id");
+    assert_eq!(acting.at_ms(), NOW + 1);
+}
+
+#[test]
 fn sess38_passes_only_inside_the_window() {
     for elapsed in [0, W - 1] {
         let s = sessions(standard(Some(NOW - elapsed)));

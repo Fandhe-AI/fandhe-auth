@@ -15,6 +15,7 @@ use crate::reauth_gate::fake_tests::{
 use crate::session_value::completion_tests::block_on;
 
 const WHO: u8 = 1;
+const OTHER: u8 = 2;
 const ADDRESS: &str = "tst@example.invalid";
 
 /// 受けた変更の（本人が `WHO` か・連絡先が同じか・時刻・`Debug`）。
@@ -66,6 +67,44 @@ fn a_recent_authentication_changes_once() {
     assert!(got == Ok(Ok(())), "{got:?}");
     let want = (true, true, FRESH, "ContactChange(..)".to_owned());
     assert!(*calls.lock().unwrap() == [want]);
+}
+
+/// 受けた条件の本人・セッション・時刻と、変更の本人との一致を見る側。
+struct ConditionEffect(u8);
+
+impl ContactChangeEffect for ConditionEffect {
+    type Output = bool;
+
+    fn apply(self, change: ContactChange) -> impl Future<Output = bool> + Send {
+        let acting = change.acting_session();
+        ready(
+            acting.principal() == &principal(self.0)
+                && change.principal() == acting.principal()
+                && acting.session().expose() == "tst-id"
+                && acting.at_ms() == FRESH,
+        )
+    }
+}
+
+// SESS-38: 条件は提示されたセッションの本人・セッション・判定の時刻になる。
+#[test]
+fn the_condition_points_at_the_acting_session() {
+    for who in [WHO, OTHER] {
+        let presented = presented();
+        let request = ContactChangeRequest {
+            presented: &presented,
+            contact: Contact::new(ADDRESS.to_owned()).expect("contact"),
+            now_ms: FRESH,
+            window: WINDOW,
+        };
+        let sessions = FakeSessions::ok(who, AUTH_AT);
+        let got = block_on(change_contact_with_session(
+            &sessions,
+            request,
+            ConditionEffect(who),
+        ));
+        assert!(got == Ok(true), "{who}: {got:?}");
+    }
 }
 
 // SESS-38・SESS-45: 関門の拒否は変更の側を呼ばず、セッションも失効させない。

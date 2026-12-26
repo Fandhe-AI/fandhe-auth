@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-core` に、操作中のセッションの条件の型 `db_contract::ActingSessionCondition` を追加した（`TASK-236`・`SESS-38`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)）。有効の条件の定義はこの型の doc に置き、`OwnSessionRevocation` の公開の署名は変えない。型だけでは、実装が書き込みの中で条件を確かめることまでは強制しない。名前は仮称で人の確認待ち。
 - **破壊的変更**: `fandhe-auth-db-tests` に、契約ごとに全部の表を流す入口の module `suite`（`suite::<契約>`・`suite::<契約>_report`・`suite::Report`・`suite::TABLES`・`suite::EMPTY_TABLES`）を追加した。あわせて `runner::Report` を `runner::TableRun` に改名し、`TableRun`・`CaseOutcome` の欄を非公開にした（`TASK-718` 2/10・`LIB-8`・`LIB-11`・`LIB-12`・`AUDB-6`）。名前は仮称で人の確認待ち。
   入口は、不合格・表が 0・実行 0 件の表のどれかで試験を失敗させ、合格を表す値は返さない。ケースが 0 件の表（`EMPTY_TABLES`）と、表でない枠は流さない。
   移行: `runner::Report` を `runner::TableRun` に置き換える。欄の `implementation`・`outcomes`・`id`・`failure` は同じ名前の読み出し（`outcomes()`・`id()`・`failure() -> Option<&str>`）に置き換える。`TableRun`・`CaseOutcome` は外で組み立てられないので、要る場合は自前の表を `run_cases` に流して作る。契約を全部流すなら `suite` の入口を使う（表ごとの `run_cases` も残る）。
