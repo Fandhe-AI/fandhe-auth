@@ -7,7 +7,7 @@ use std::fmt;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{BrowserBindingValue, STATE_COOKIE_MAX_AGE_SECS, StateCookieName};
+use super::{BrowserBindingValue, StateCookieMaxAge, StateCookieName};
 
 /// 発行と消去で共通の属性。末尾に `Max-Age` の秒数が続く。`Domain` は付けない。
 const ATTRIBUTES: &str = "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=";
@@ -17,8 +17,12 @@ pub(crate) struct StateSetCookieValue(SecretString);
 
 impl StateSetCookieValue {
     /// 認可要求の開始で付ける値。
-    pub(crate) fn issue(name: &StateCookieName, value: &BrowserBindingValue) -> Self {
-        Self::assemble(name, value.0.expose(), STATE_COOKIE_MAX_AGE_SECS)
+    pub(in super::super) fn issue(
+        name: &StateCookieName,
+        value: &BrowserBindingValue,
+        max_age: StateCookieMaxAge,
+    ) -> Self {
+        Self::assemble(name, value.0.expose(), max_age.secs())
     }
 
     /// `state` を使い終えた応答で付ける消去の値。

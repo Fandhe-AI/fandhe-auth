@@ -82,14 +82,21 @@ impl ProviderMetadataSource for Source {
     }
 }
 
-fn starter_for(client_id: &str, redirect_uri: &str) -> AuthorizationStarter {
-    let settings = AuthorizationSettings::new(
+fn settings_for(client_id: &str, redirect_uri: &str) -> AuthorizationSettings {
+    AuthorizationSettings::new(
         ExpectedIssuer::new(ISSUER).unwrap(),
         client_id,
         redirect_uri,
         vec!["openid".to_owned()],
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn starter_for(client_id: &str, redirect_uri: &str) -> AuthorizationStarter {
+    starter_with(settings_for(client_id, redirect_uri))
+}
+
+fn starter_with(settings: AuthorizationSettings) -> AuthorizationStarter {
     ready(AuthorizationStarter::from_metadata_source(
         settings, &Source,
     ))
@@ -735,6 +742,28 @@ fn csrf49_matched_state_returns_the_clear_value_for_its_own_cookie() {
         );
         assert!(rest == CLEARED, "{expected:?}: not a clear value");
     }
+}
+
+// CSRF-49: 有効時間を設定で短くしても、消去値の `Max-Age` は 0 のまま。
+#[test]
+fn csrf49_clear_value_ignores_the_configured_max_age() {
+    let settings = settings_for(CLIENT, REDIRECT)
+        .with_state_cookie_max_age_secs(30)
+        .unwrap();
+    let started = starter_with(settings)
+        .start(&CountingRandom::default(), &FakeSha)
+        .unwrap();
+    let exchange = Exchange::for_request(&started);
+    let verifier = Verifier::for_request(&started);
+    let state = param(&started, "state");
+    let outcome = ready(started.pending.complete(
+        params_with_iss(Some(&state), Some(ISSUER), Some("code")),
+        &FakeSha,
+        &exchange,
+        &verifier,
+    ));
+    let (_, rest) = split_cookie(outcome.clear_state_cookie.unwrap());
+    assert!(rest == CLEARED, "not a clear value");
 }
 
 // CSRF-49: `state` の欠落・不一致では消去値を返さない（他の要求の Cookie を消さない）。

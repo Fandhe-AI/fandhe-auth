@@ -24,7 +24,7 @@ pub(crate) use provider_metadata::VerifiedIssuer;
 use crate::thin_verifier::ExpectedIssuer;
 use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
 use request_values::{CodeVerifier, Nonce, RandomSource, RequestState, Sha256Port, code_challenge};
-use state_cookie::{BrowserBindingValue, StateSetCookieValue};
+use state_cookie::{BrowserBindingValue, StateCookieMaxAge, StateSetCookieValue};
 
 /// 設定の不正。値は運ばない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,15 +33,20 @@ pub(crate) enum SettingsRejected {
     ClientId,
     RedirectUri,
     Scopes,
+    /// `state` の Cookie の有効時間が範囲の外。
+    StateCookieMaxAge,
 }
 
-/// RP の登録の設定。全て必須で、既定値は持たない。
+/// RP の登録の設定。登録の値は全て必須で、既定値を持つのは `state` の Cookie の有効時間だけ。
 #[derive(Debug, Clone)]
 pub(crate) struct AuthorizationSettings {
     issuer: ExpectedIssuer,
     client_id: String,
     redirect_uri: String,
     scopes: Vec<String>,
+    /// `state` の Cookie の有効時間。今は `Max-Age` だけに効く。
+    // TODO(TASK-321): 開始した値の期限の検査（#1177）も、この値を読む。
+    state_cookie_max_age: StateCookieMaxAge,
 }
 
 impl AuthorizationSettings {
@@ -83,7 +88,19 @@ impl AuthorizationSettings {
             client_id,
             redirect_uri,
             scopes,
+            state_cookie_max_age: StateCookieMaxAge::default(),
         })
+    }
+
+    /// `state` の Cookie の `Max-Age` の秒数を短くする。1〜600 だけを受ける（既定は 600。`CSRF-49`）。
+    /// 古いコールバックを拒む検査ではない。
+    pub(crate) fn with_state_cookie_max_age_secs(
+        mut self,
+        secs: u32,
+    ) -> Result<Self, SettingsRejected> {
+        self.state_cookie_max_age =
+            StateCookieMaxAge::new(secs).ok_or(SettingsRejected::StateCookieMaxAge)?;
+        Ok(self)
     }
 }
 
@@ -175,7 +192,11 @@ impl AuthorizationStarter {
         let code_verifier = CodeVerifier::generate(random).map_err(unavailable)?;
         let browser_binding = BrowserBindingValue::generate(random).map_err(unavailable)?;
         let challenge = code_challenge(&code_verifier, sha256);
-        let state_cookie = StateSetCookieValue::issue(&state.cookie_name(sha256), &browser_binding);
+        let state_cookie = StateSetCookieValue::issue(
+            &state.cookie_name(sha256),
+            &browser_binding,
+            self.settings.state_cookie_max_age,
+        );
         let scope = self.settings.scopes.join(" ");
         let url = authorization_url(
             self.metadata.authorization_endpoint(),

@@ -171,6 +171,56 @@ fn cookie_value(header: StateSetCookieValue) -> String {
     rest.split_once(';').unwrap().0.to_owned()
 }
 
+// CSRF-49: Cookie の名前は、認可要求の URL の `state` そのもののダイジェストから作る。
+#[test]
+fn csrf49_cookie_name_is_the_digest_of_the_state_in_the_url() {
+    let started = starter()
+        .start(&CountingRandom::default(), &FakeSha::default())
+        .unwrap();
+    let params = query(started.redirect.expose());
+    let (_, state) = params.iter().find(|(k, _)| k == "state").unwrap();
+    let tag = base64url(&FakeSha::default().digest(state.as_bytes())[..9]);
+    let header = started.state_cookie.into_secret();
+    let (name, _) = header.expose().split_once('=').unwrap();
+    assert!(name == format!("__Host-fandhe-state-{tag}"), "name differs");
+}
+
+// CSRF-49・DPOL-32: 設定した有効時間が `Max-Age` に出る。既定は 600 で、範囲の外は拒む。
+#[test]
+fn csrf49_configured_max_age_reaches_the_issued_cookie() {
+    let build = |secs: Option<u32>| {
+        let settings = settings_with("client-a", CALLBACK, &["openid"]).unwrap();
+        match secs {
+            Some(secs) => settings.with_state_cookie_max_age_secs(secs),
+            None => Ok(settings),
+        }
+    };
+    for secs in [0, 601] {
+        assert_eq!(
+            build(Some(secs)).unwrap_err(),
+            SettingsRejected::StateCookieMaxAge
+        );
+    }
+    for (secs, want) in [
+        (None, 600),
+        (Some(1), 1),
+        (Some(300), 300),
+        (Some(600), 600),
+    ] {
+        let starter = ready(AuthorizationStarter::from_metadata_source(
+            build(secs).unwrap(),
+            &source(Ok(metadata())),
+        ))
+        .unwrap();
+        let started = starter
+            .start(&CountingRandom::default(), &FakeSha::default())
+            .unwrap();
+        let header = started.state_cookie.into_secret();
+        let suffix = format!("; SameSite=Lax; Max-Age={want}");
+        assert!(header.expose().ends_with(&suffix), "{secs:?}");
+    }
+}
+
 // OCL-47: RP は discovery から始める。
 #[test]
 fn metadata_is_fetched_for_the_configured_issuer() {
@@ -726,10 +776,19 @@ fn csrf49_each_start_issues_its_own_cookie() {
         let pending = &started.pending;
         let name = pending.state.cookie_name(&FakeSha::default());
         let header = started.state_cookie.into_secret();
-        let expected = StateSetCookieValue::issue(&name, &pending.browser_binding).into_secret();
+        let expected = StateSetCookieValue::issue(
+            &name,
+            &pending.browser_binding,
+            StateCookieMaxAge::default(),
+        )
+        .into_secret();
         assert!(header.expose() == expected.expose(), "header differs");
         assert!(!header.expose().contains(pending.state.expose()));
-        let value = cookie_value(StateSetCookieValue::issue(&name, &pending.browser_binding));
+        let value = cookie_value(StateSetCookieValue::issue(
+            &name,
+            &pending.browser_binding,
+            StateCookieMaxAge::default(),
+        ));
         assert!(!started.redirect.expose().contains(&value));
         assert!(names.insert(name.as_str().to_owned()));
         assert!(values.insert(value));
