@@ -30,7 +30,7 @@ const C2: &[&str] = &[
 ];
 
 /// 既定の実装が未対応を返すための補助（`StoreError::unsupported`）の許す形。(`db_contract/` からの相対パス, 行の全体〔前後の空白を除く〕, 最大の件数)。
-/// 定義は `pub(super)`（契約側の module の中に限る）で、呼び出しは `EnrollmentStore` の既定の実装の 3 件と `SessionStore` の既定の実装の 3 件（`insert_session`〔TASK-213 3/8〕・`rotate_session_with_notice`〔TASK-218 1/6〕・`renew_session_value`〔TASK-219 1/8〕）だけ。
+/// 定義は `pub(super)`（契約側の module の中に限る）で、呼び出しは `EnrollmentStore` の既定の実装の 3 件と `SessionStore` の既定の実装の 3 件（`insert_session`〔TASK-213 3/8〕・`rotate_session_with_notice`〔TASK-218 1/6〕・`renew_session_value`〔TASK-219 1/8〕）と、`RevocationStore` の既定の実装の 1 件（`revoke_own_session_with_notice`〔TASK-231 5/8〕）だけ。
 /// 可視性を `pub(crate)` 以上に戻した定義の行・別のファイル（サブディレクトリの同名のファイルを含む）・別の形・件数の超過は C2 の当たりになる。
 const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
     (
@@ -40,6 +40,7 @@ const UNSUPPORTED_ALLOWED: &[(&str, &str, usize)] = &[
     ),
     ("enrollment.rs", "Err(StoreError::unsupported())", 3),
     ("session.rs", "Err(StoreError::unsupported())", 3),
+    ("revocation.rs", "Err(StoreError::unsupported())", 1),
 ];
 /// `StoreError`・`Rejection` の定義のファイル（`db_contract/` からの相対パス）。ここでだけ型への `impl` を持てる。
 const ERROR_TYPES_FILE: &str = "store_error.rs";
