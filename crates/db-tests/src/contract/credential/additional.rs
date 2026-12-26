@@ -137,7 +137,9 @@ async fn rotated_out<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&value),
         ROTATED,
         EXPIRES,
-    );
+        ROTATED,
+    )
+    .map_err(|e| format!("session record: {e:?}"))?;
     let record = Recorded::new(record, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
     store
         .rotate_session_with_notice(&old_value, record)
@@ -180,7 +182,9 @@ async fn insert<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&value),
         CREATED,
         expires_at_ms,
-    );
+        CREATED,
+    )
+    .map_err(|e| format!("session record: {e:?}"))?;
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await

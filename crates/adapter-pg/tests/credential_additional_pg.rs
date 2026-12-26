@@ -266,7 +266,9 @@ async fn login(pool: &PgPool, n: u8) -> Login {
         SessionValueHash::new(hash),
         CREATED,
         EXPIRES,
-    );
+        CREATED,
+    )
+    .expect("record");
     sessions
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await

@@ -109,6 +109,11 @@
 
 流し方は `cargo test -p fandhe-auth-minimal-host --locked`（Docker は要らない。`make test` にも含まれる）。
 
+2026-12-26 の追記（#7888。上の文は記録した時点のもの）: 保存先は型で選ぶようになった。上の手順 2 の `MinimalHost::new` は
+空の `MemoryStore` を持つ版で、別の保存先は `MinimalHost::with_store` に渡す。PostgreSQL の参照実装を使う DB 版は
+`adapter-pg` の試験の側で組む（`crates/adapter-pg/tests/common/minimal_host.rs`。例は `tests/minimal_host_pg.rs`。
+Docker が要り、`make it-db` で流す）。組み方は `docs/harness/integration.md`。
+
 ### `TASK-7`・`TASK-10` との受け皿の関係
 
 | TASK | 置き場 | 受け持つもの |

@@ -4,7 +4,7 @@
 //! （SECR-1・SECR-4）。消費済みの再提示は、系列の失効・失効した jti の記録・失効の通知の記録（outbox）を同じトランザクションで確定して `ReuseDetected` を返す（AUDB-18。#780）。
 //! 持ち主が未失効の登録の系列なら、登録の失効・他の系列・通知も同じトランザクションで書く（AUDB-55。ロック順は登録の失効と同じ「登録、系列」。TASK-622 3/6）。
 //! 通知の宛先（クライアント・`sid`）と内容は未充足で、系列との結び付けの表は仮置き。
-//! 回転は系列の持ち主のセッションが有効なときだけ成立し、持ち主の無い系列は拒否する（AUDB-48。TASK-609 4/8）。系列 1 本の失効は `revoke_refresh_lineage`。
+//! 回転は系列の持ち主のセッションが有効で通常のスコープのときだけ成立し、持ち主の無い系列は拒否する（AUDB-48・LIFE-29）。系列 1 本の失効は `revoke_refresh_lineage`。
 //! 失敗の注入は `fault-injection` feature（既定で無効）の `RefreshFault`・`ReuseFault` で行う（#779・#780）。
 //! 系列のロックは排他の 1 回で、順は「系列、refresh」に固定する（AUDB-33。参照実装での形で、R は未決）。
 //! 同時提示・途中失敗のもとでの記録と失効の整合は `tests/refresh_revocation_records_pg.rs` で読み返す（TASK-595 4/8）。
@@ -75,14 +75,15 @@ const LOOKUP_LINEAGE: &str = "SELECT lineage_id FROM refresh_tokens WHERE refres
 
 /// 条件付きの 1 文の消費。読んでから書かない（AUDB-2）。持ち主のセッションを `LOCK_OWNER_SESSION` で先に共有ロックし、
 /// 系列を排他（`FOR NO KEY UPDATE`）で 1 回だけロックしてから refresh を更新する（順は「セッション、登録、系列、refresh」。登録は `LOCK_OWNER_REGISTRATION` で先に取る。AUDB-33・AUDB-19・AUDB-55）。
-/// 持ち主が認証セッションなら未失効かつ `$2 < s.expires_at_ms`、登録なら行があること、持ち主が無ければ 0 行（AUDB-48）。DB の時計は使わない（AUDB-16）。
+/// 持ち主が認証セッションなら未失効・`$2 < s.expires_at_ms`・通常のスコープ（未保存の NULL は不成立。LIFE-29）、登録なら行があること、
+/// 持ち主が無ければ 0 行（AUDB-48）。DB の時計は使わない（AUDB-16）。
 const CONSUME: &str = "WITH l AS (SELECT l.lineage_id FROM refresh_lineages l \
     JOIN refresh_tokens t ON t.lineage_id = l.lineage_id \
     WHERE t.refresh_sha256 = $1 AND l.revoked_at_ms IS NULL \
     AND EXISTS (SELECT 1 FROM refresh_lineage_owners o \
     LEFT JOIN auth_sessions s ON s.row_id = o.session_row_id \
     WHERE o.lineage_id = l.lineage_id AND (o.agent_registration_id IS NOT NULL \
-    OR (s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms))) FOR NO KEY UPDATE OF l) \
+    OR (s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms AND s.scope = 'standard'))) FOR NO KEY UPDATE OF l) \
     UPDATE refresh_tokens t SET consumed_at_ms = $2 FROM l \
     WHERE t.refresh_sha256 = $1 AND t.lineage_id = l.lineage_id \
     AND t.consumed_at_ms IS NULL AND $2 < t.expires_at_ms \
@@ -145,7 +146,7 @@ impl PgTokenStore {
     }
 
     /// 新しい系列を始め、未消費の refresh を 1 件置く。試験の準備専用で、契約の操作ではない。
-    /// 期限が `i64::MAX` で未失効の合成のセッションを作り、系列の持ち主にする（回転できる系列を 1 本作る）。
+    /// 期限が `i64::MAX` で未失効・通常のスコープの合成のセッションを作り、系列の持ち主にする（回転できる系列を 1 本作る）。
     /// 最初の発行の記録は書かない（認可コードの交換の範囲。TASK-589）。
     pub async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
         let hash = refresh_sha256(first);
@@ -187,8 +188,8 @@ pub(crate) async fn seed_lineage_tx(
 
 /// 合成のセッション。ID のハッシュは OS の乱数で作る（実際のセッション ID ではない）。
 const SEED_SESSION: &str = "INSERT INTO auth_sessions \
-    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms) \
-    VALUES ($1, 0, 0, $2, 0) RETURNING row_id";
+    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, scope) \
+    VALUES ($1, 0, 0, $2, 0, 'standard') RETURNING row_id";
 const SEED_OWNER: &str =
     "INSERT INTO refresh_lineage_owners (lineage_id, session_row_id) VALUES ($1, $2)";
 
@@ -859,6 +860,7 @@ mod tests {
             "$2 < t.expires_at_ms",
             "FOR NO KEY UPDATE OF l",
             "s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms",
+            "s.scope = 'standard'",
             "o.agent_registration_id IS NOT NULL",
             "refresh_lineage_owners o",
         ] {

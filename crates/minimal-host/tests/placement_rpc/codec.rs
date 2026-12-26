@@ -250,7 +250,8 @@ pub fn get_session_record(r: &mut R) -> Option<SessionRecord> {
         None => SessionRecord::at_login_without_active_auth,
         Some(_) => return None,
     };
-    let record = construct(lineage, principal, hash, created, expires);
+    // 電文に現在の時刻は無い。未来の作成時刻の検査は送り手で済み、復号では期限の検査だけが効く。
+    let record = construct(lineage, principal, hash, created, expires, created).ok()?;
     match handle {
         Some(h) => Some(record.with_handle(SessionHandle::new(h)?)),
         None => Some(record),
