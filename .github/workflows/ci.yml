@@ -206,13 +206,13 @@ jobs:
   # rust-toolchain.toml の有無は未定（決める TASK は spec に無い）。キャッシュは下記。
   # キャッシュ（#55。.claude/rules/github-actions.md の「キャッシュ方針」）: actions/cache の restore と save を分け、
   # 保存は main への push だけにする（PR は復元だけ）。キーは ジョブ名・版セグメント・OS・rustc -vV のハッシュ・ルートの Cargo.lock のハッシュ。
-  # 版セグメント（v1）を上げる条件: ルートの Cargo.toml の [profile]・RUSTFLAGS や CARGO_PROFILE_* の env・.cargo/config.toml・rust-toolchain.toml の
+  # 版セグメント（版はジョブごと。build-test は v2、ほかは v1）を上げる条件: ルートの Cargo.toml の [profile]・RUSTFLAGS や CARGO_PROFILE_* の env・.cargo/config.toml・rust-toolchain.toml の
   # 追加と変更、各ジョブが流す cargo のコマンドとフラグの変更。上げるときは restore-keys の版も同時に上げる。
   # 部分復元のあとの保存で古い成果物が混ざって 1 件が見積もりを大きく超えたときも版を上げる。target/tmp（試験の一時ファイル・記録）は保存の前に消して保存しない。
   build-test:
     name: "make build + make test"
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -246,9 +246,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-build-test-v1-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-${{ hashFiles('Cargo.lock') }}
+          key: cargo-build-test-v2-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            cargo-build-test-v1-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-
+            cargo-build-test-v2-${{ runner.os }}-${{ steps.rustc.outputs.hash }}-
 
       - name: make build
         run: make build
