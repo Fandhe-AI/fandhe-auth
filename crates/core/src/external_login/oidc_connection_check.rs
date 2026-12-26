@@ -23,7 +23,7 @@ use super::{ClientSecretMethod, ConnectionId};
 use crate::outbound_http::{OutboundAllowlist, OutboundMethod, OutboundRequest};
 use crate::plugin_registry::ExternalAuthMethod;
 
-/// ID トークンの署名方式の候補（`PLG-42`）。完全一致だけを受ける。自社の発行用の型は使わない（`PLG-28`）。
+/// ID トークンの署名方式の候補（`PLG-42`・`D-2026-12-19-6`）。完全一致だけを受ける。自社の発行用の型は使わない（`PLG-28`）。
 const ID_TOKEN_ALGS: [&str; 2] = ["RS256", "ES256"];
 
 /// PKCE の必須の方式（`PLG-6`）。
