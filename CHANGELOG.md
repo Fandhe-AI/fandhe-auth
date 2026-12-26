@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の `suite::identity_link` に、試験専用の trait `IdentityLinkPasskeyRevocationSeed`（仮称）の境界と、失効した passkey を残る認証手段に数えない表 `contract::identity_link::unlink::unlink_revoked_passkey_cases`（1 件）を足した。`unlink_cases` には別の本人の認証手段を数えないケース `AUDB-74/unlink-other-principal-methods-not-counted` を足した（13 件。`TASK-753`・`IDLK-8`・`LIB-12`）。
+  移行: `suite::identity_link` を流す型は `IdentityLinkPasskeyRevocationSeed` を実装する。解除の実装は、失効した passkey と別の本人の認証手段を残る手段に数えない。
 - **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。
   移行: 契約テストの入口に渡すときは、`OutboundHttp` を実装した自分の型で包む。Plugin に渡すときは `TestPluginOutboundClient` を使う。
 - **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
