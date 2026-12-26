@@ -56,6 +56,24 @@ async fn counts(pool: &PgPool) -> [i64; 3] {
     ]
 }
 
+/// 本人・credential・記録・連絡先・role・冪等の記録・未消費の招待の件数。
+async fn all_rows(pool: &PgPool) -> [i64; 7] {
+    let [p, c, r] = counts(pool).await;
+    [
+        p,
+        c,
+        r,
+        count(pool, "SELECT count(*) FROM principal_contacts").await,
+        count(pool, "SELECT count(*) FROM principal_roles").await,
+        count(pool, "SELECT count(*) FROM registration_attempts").await,
+        count(
+            pool,
+            "SELECT count(*) FROM invitations WHERE consumed = FALSE",
+        )
+        .await,
+    ]
+}
+
 async fn consumed_flags(pool: &PgPool) -> Vec<bool> {
     sqlx::query_scalar("SELECT consumed FROM invitations ORDER BY expires_at_ms")
         .fetch_all(pool)
@@ -347,6 +365,65 @@ async fn invitation_redeem_on_postgres() {
         .await,
         3
     );
+
+    // LIFE-18: 大文字の変種を持つ招待は同じ連絡先として拒否し、何も増やさず未消費のまま。
+    let upper = |tag: &str| Contact::new(format!("{tag}{r:016X}@MAIL.INVALID")).expect("contact");
+    let inv7 = invitation("seven");
+    store
+        .seed_invitation_with_contact(&inv7, &upper("C"), 8000)
+        .await
+        .expect("seed 7");
+    let rows = all_rows(&pool).await;
+    assert_eq!(
+        store.redeem_invitation(recorded(&inv7, 10, 10), 0).await,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
+    assert_eq!(all_rows(&pool).await, rows);
+
+    // 陽性対照: 別の連絡先は成功し、招待の連絡先の正規形が本人に固定される。
+    let inv8 = invitation("eight");
+    store
+        .seed_invitation_with_contact(&inv8, &upper("F"), 9000)
+        .await
+        .expect("seed 8");
+    store
+        .redeem_invitation(recorded(&inv8, 11, 11), 0)
+        .await
+        .expect("redeem 8");
+    let stored: String =
+        sqlx::query_scalar("SELECT contact FROM principal_contacts WHERE principal_id = $1")
+            .bind(vec![11u8; 4])
+            .fetch_one(&pool)
+            .await
+            .expect("contact row");
+    assert_eq!(stored, format!("f{r:016x}@mail.invalid"));
+
+    // 大文字を含む値は、2 つの表とも DB が拒否する（CHECK 違反）。
+    for sql in [
+        "UPDATE invitations SET contact = $1 WHERE expires_at_ms = 8000",
+        "UPDATE principal_contacts SET contact = $1",
+    ] {
+        let refused = sqlx::query(sql)
+            .bind(format!("X{r:016x}@mail.invalid"))
+            .execute(&pool)
+            .await
+            .expect_err("check");
+        let code = refused.as_database_error().and_then(|e| e.code());
+        assert_eq!(code.as_deref(), Some("23514"));
+    }
+
+    // CHECK を通る非 ASCII の行は、消費を `Unknown` で全体を巻き戻す（AUDB-28）。
+    sqlx::query("UPDATE invitations SET contact = $1 WHERE expires_at_ms = 8000")
+        .bind(format!("\u{e9}{r:016x}@mail.invalid"))
+        .execute(&pool)
+        .await
+        .expect("raw contact");
+    let rows = all_rows(&pool).await;
+    assert_eq!(
+        store.redeem_invitation(recorded(&inv7, 10, 10), 0).await,
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(all_rows(&pool).await, rows);
 
     pool.close().await;
     running.stop().expect("stops");

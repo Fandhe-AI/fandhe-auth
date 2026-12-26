@@ -73,7 +73,8 @@ pub(crate) const INVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS invitati
     secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
     expires_at_ms bigint NOT NULL, \
     consumed boolean NOT NULL DEFAULT FALSE, \
-    contact text COLLATE \"C\" NULL CHECK (contact IS NULL OR length(contact) > 0), \
+    contact text COLLATE \"C\" NULL \
+        CHECK (contact IS NULL OR (length(contact) > 0 AND contact = lower(contact))), \
     CONSTRAINT invitations_secret_sha256_key PRIMARY KEY (secret_sha256))";
 
 pub(crate) const PRINCIPALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principals (\
@@ -564,7 +565,8 @@ async fn redeem_statements(
         .map_err(|e| classify_sqlx(&e))?;
     // 連絡先は招待の行から引く（LIFE-18）。値は誤りにも `Debug` にも出さない（SECR-23）。
     let contact = match consumed.as_slice() {
-        [(contact,)] => contact.as_str(),
+        // 行の値も `Contact` の規則を通す。外れる行は `Unknown` で全体を巻き戻す（AUDB-28）。
+        [(contact,)] => Contact::new(contact.clone()).ok_or(StoreError::Unknown)?,
         [] => {
             let row: Option<(bool, i64)> = sqlx::query_as(CLASSIFY_READ)
                 .bind(a.hash)
@@ -604,7 +606,7 @@ async fn redeem_statements(
     // 文 4: 連絡先。重なれば一意違反で全体を巻き戻す（AUDB-53）。連絡先の無い招待は文 1 で拒否済み（IDLK-26）。
     let n = sqlx::query(INSERT_CONTACT)
         .bind(a.principal)
-        .bind(contact)
+        .bind(contact.as_str())
         .bind(a.now_ms)
         .execute(&mut **tx)
         .await

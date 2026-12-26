@@ -128,6 +128,21 @@ fn a_second_contact_does_not_overwrite_the_first() {
     assert_eq!(store.contact_holders(&second, only).expect("read"), 0);
 }
 
+/// 大文字小文字だけが違う連絡先は別の本人に保存できない（`LIFE-18`）。
+#[test]
+fn a_case_variant_contact_is_rejected() {
+    let store = HostStore::default();
+    let [first, second] = [principal_id(b"first"), principal_id(b"second")];
+    store.add_principal(&first).expect("add");
+    store.add_principal(&second).expect("add");
+    register(&store, &first, &contact("variant@example.test")).expect("first");
+
+    assert!(matches!(
+        register(&store, &second, &contact("Variant@EXAMPLE.test")),
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    ));
+}
+
 /// 件数を記録に残すときは、報告を読んでから失敗を判定する。
 #[test]
 fn counts_can_be_recorded_before_judging() {

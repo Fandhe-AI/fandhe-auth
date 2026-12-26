@@ -5,7 +5,8 @@
 
 use fandhe_auth_adapter_pg::{PgPrincipalStore, install_principal_schema};
 use fandhe_auth_core::db_contract::{
-    Contact, ContactRegistration, PrincipalId, PrincipalStore, Recorded, RoleAssignment, StoreError,
+    ChangeKind, Contact, ContactRegistration, PrincipalId, PrincipalStore, Recorded, Rejection,
+    RoleAssignment, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -108,6 +109,25 @@ async fn contact_unique_cases_pass_on_reference_impl() {
     .await
     .expect("count");
     assert_eq!(dup, 0);
+
+    // LIFE-18: 大文字小文字の変種は別の本人でも拒否する。
+    let store = PgPrincipalStore::new(pool.clone());
+    let ids = [0xD1u8, 0xD2].map(|b| PrincipalId::new(vec![b; 4]).expect("id"));
+    for id in &ids {
+        store.seed_principal(id).await.expect("seed");
+    }
+    let register = |id: &PrincipalId, value: &str| {
+        let contact = Contact::new(value.to_owned()).expect("contact");
+        store.register_principal_contact(Recorded::new(
+            ContactRegistration::new(id.clone(), contact, 1),
+            ChangeKind::Issuance,
+        ))
+    };
+    assert_eq!(register(&ids[0], "variant@example.test").await, Ok(()));
+    assert_eq!(
+        register(&ids[1], "Variant@EXAMPLE.test").await,
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
 
     pool.close().await;
     running.stop().expect("stops");

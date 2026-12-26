@@ -1,7 +1,8 @@
 //! TASK-610 2/8: 連絡先と role を既存の本人へ 1 度だけ保存する口の形が使える（AUDB-49・LIFE-18）。
 //!
 //! 〔モック〕のメモリの参照モデル。AUDB-49 の充足の根拠にならない（ACPT-7）。
-//! 連絡先の一意の契約ケースは db-tests の `contract::principal`、正規形は TASK-253、実 DB の確認は #841。
+//! 連絡先の一意の契約ケースは db-tests の `contract::principal`、実 DB の確認は #841。
+//! 連絡先の正規形は仮の案で人の確認待ち（TASK-253）。
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -132,18 +133,35 @@ fn role_is_inserted_once() {
     assert_eq!(m.0.lock().unwrap().roles.len(), 1);
 }
 
+/// LIFE-18: 大文字小文字だけが違う連絡先は同じ値になる。正規形を通し直しても変わらない。
+#[test]
+fn contact_case_variants_are_one_value() {
+    let new = |v: &str| Contact::new(v.to_owned()).unwrap();
+    let lower = new("user+tag@example.test");
+    for variant in ["User+Tag@Example.Test", "USER+TAG@EXAMPLE.TEST"] {
+        assert!(new(variant) == lower, "{variant}");
+        assert_eq!(new(variant).as_str(), "user+tag@example.test");
+    }
+    assert!(new(lower.as_str()) == lower);
+    // SMS の宛先の形も通る（`@` は必須にしない）。
+    assert_eq!(new("+810000000000").as_str(), "+810000000000");
+}
+
 /// LIFE-18 の変種を作る段で落とす。`Debug` に連絡先が出ない（SECR-23）。
 #[test]
 fn contact_rejects_odd_values_and_hides_debug() {
-    for bad in [
-        "",
-        " a@example.test",
-        "a b@example.test",
-        "a\t@example.test",
-        "a\n@example.test",
-        "a\u{0}@example.test",
+    assert!(Contact::new(String::new()).is_none());
+    for odd in [
+        ' ', '\t', '\n', '\0', '\u{7f}', '\u{a0}', '\u{3000}', '\u{200b}', '\u{feff}', '\u{202e}',
+        '\u{ff21}', '\u{e9}', '\u{212a}',
     ] {
-        assert!(Contact::new(bad.to_owned()).is_none(), "{bad:?}");
+        for bad in [
+            format!("{odd}a@example.test"),
+            format!("a{odd}@example.test"),
+            format!("a@example.test{odd}"),
+        ] {
+            assert!(Contact::new(bad.clone()).is_none(), "{bad:?}");
+        }
     }
     let c = Contact::new("a@example.test".to_owned()).unwrap();
     assert!(!format!("{c:?}").contains("example"));

@@ -38,23 +38,23 @@ impl fmt::Debug for PrincipalId {
 
 /// 連絡先（メールアドレスを想定。仮称）。
 ///
+/// 使える文字は ASCII の図形文字だけで、大文字は小文字にそろえて持つ（LIFE-18 の変種を同じ値にするか落とす）。
+/// この正規形は仮の案で人の確認待ち（TASK-253。決める人は利用者）。比較は正規形の完全一致。
 /// 個人情報なので `Debug` は値を出さず、`Display` は実装しない（SECR-23）。
-/// 空・空白類・制御文字を含む値は作れない（LIFE-18 の変種を作る段で落とす）。
-/// 比較は正規化前の完全一致。大文字小文字などの正規形は TASK-253 が決める（未決。決める人は利用者）。
 #[derive(Clone, PartialEq, Eq)]
 pub struct Contact(String);
 
 impl Contact {
-    /// 空・空白類・制御文字を含む値は `None`。
-    pub fn new(value: String) -> Option<Self> {
-        if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            None
-        } else {
-            Some(Self(value))
+    /// 正規形にして作る。空、または ASCII の図形文字（`!`〜`~`）でない文字を含む値は `None`。
+    pub fn new(mut value: String) -> Option<Self> {
+        if value.is_empty() || !value.bytes().all(|b| b.is_ascii_graphic()) {
+            return None;
         }
+        value.make_ascii_lowercase();
+        Some(Self(value))
     }
 
-    /// 元の値。
+    /// 正規形の値。渡した値の大文字は残らない。
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -190,7 +190,8 @@ pub trait PrincipalStore: Send + Sync {
     ///   （本人を作る経路にしない。LIFE-5）。分類は未決（決める人は利用者）。
     /// - その本人に連絡先が既にあれば、または別の本人が同じ連絡先を持てば
     ///   [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)。上書きしない。
-    ///   一意は DB の条件で守る（AUDB-15）。一意の制約は db-tests の契約ケース（`contract::principal`）で確かめ、正規形の試験は TASK-253 で足す。
+    ///   一意は DB の条件で守る（AUDB-15）。一意の制約は db-tests の契約ケース（`contract::principal`）で確かめる。
+    /// - 保存と比較は [`Contact::as_str`] の完全一致。保存先から読んだ値は [`Contact::new`] を通して使う。
     /// - 連絡先で本人を引く口は足さない（LIFE-18・LIFE-19）。
     ///
     /// 型は原子性を縛れない。実装（組込み先）の義務で、契約テストで確かめる。

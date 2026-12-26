@@ -3,10 +3,10 @@
 use std::cell::RefCell;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, CredentialEnrollment, CredentialId, CredentialRevocation, CredentialStore,
-    ExternalIdentityLink, ExternalIdentityUnlink, NewCredential, PrincipalHandle, PrincipalId,
-    PrincipalRole, PrincipalStore, Recorded, Rejection, RevocationStore, RoleAssignment,
-    StoreError,
+    ChangeKind, Contact, ContactRegistration, CredentialEnrollment, CredentialId,
+    CredentialRevocation, CredentialStore, ExternalIdentityLink, ExternalIdentityUnlink,
+    NewCredential, PrincipalHandle, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
+    Rejection, RevocationStore, RoleAssignment, StoreError,
 };
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{self, WatchWindow};
@@ -268,6 +268,26 @@ impl boundary::IdentityLinkReadBack for MemoryStore {
 #[test]
 fn audb_49_principal_contact() {
     run_table(principal::cases());
+}
+
+/// `LIFE-18`: 大文字小文字だけが違う連絡先は別の本人に保存できない。
+#[test]
+fn life_18_contact_case_variant_is_rejected() {
+    let store = MemoryStore::new();
+    let [first, second] = [pid(1), pid(2)];
+    let register = |principal: &PrincipalId, value: &str| {
+        block_on(principal::PrincipalSeed::seed_principal(&store, principal)).expect("seed");
+        let contact = Contact::new(value.to_owned()).expect("contact");
+        block_on(store.register_principal_contact(Recorded::new(
+            ContactRegistration::new(principal.clone(), contact, 1),
+            ChangeKind::Issuance,
+        )))
+    };
+    assert_eq!(register(&first, "variant@example.test"), Ok(()));
+    assert_eq!(
+        register(&second, "Variant@EXAMPLE.test"),
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
 }
 
 #[test]

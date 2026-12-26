@@ -18,10 +18,11 @@ pub(crate) const CONTACT_PK: &str = "principal_contacts_principal_id_key";
 pub(crate) const CONTACT_UNIQUE: &str = "principal_contacts_contact_key";
 pub(crate) const ROLE_PK: &str = "principal_roles_principal_id_key";
 
-/// 連絡先は正規化せず完全一致で保存する（正規形は TASK-253 で決まるまで未決）。時刻は UTC ミリ秒の整数（AUDB-16）。
+/// 連絡先は `Contact` の正規形（仮の案・人の確認待ち。TASK-253）を完全一致で保存し、大文字は CHECK でも拒否する。
+/// 時刻は UTC ミリ秒の整数（AUDB-16）。
 pub(crate) const CONTACTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_contacts (\
     principal_id bytea NOT NULL REFERENCES principals (principal_id), \
-    contact text COLLATE \"C\" NOT NULL CHECK (length(contact) > 0), \
+    contact text COLLATE \"C\" NOT NULL CHECK (length(contact) > 0 AND contact = lower(contact)), \
     at_ms bigint NOT NULL, \
     CONSTRAINT principal_contacts_principal_id_key PRIMARY KEY (principal_id), \
     CONSTRAINT principal_contacts_contact_key UNIQUE (contact))";
