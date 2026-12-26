@@ -13,16 +13,13 @@
 //! - `principal`: 本人が無いときの拒否（LIFE-5）、本人が既に持つ連絡先の上書きの拒否（AUDB-49）、渡した記録を
 //!   捨てないことと同じ単位で書くこと（HOST-11・HOST-12）、`assign_principal_role`。
 //! - `invitation`: `record_registration_attempt`・`match_registration_attempt`（LIFE-11・THRT-25）は、
-//!   どのケースも呼ばない。初回の招待の表は、本人 ID・credential ID・連絡先・`state` が重複するときの
-//!   全体の巻き戻し（AUDB-15）を見ない。
+//!   どのケースも呼ばない。
 //! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存。
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
 //! - `auth_code`: 提示の不一致で記録を書かないこと（AUDB-48）。
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
 //! - `recovery_code`: `start_recovery` の経路での別の本人・秘密部の不一致（`recovery_flow` の表）。
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
-//! - `recovery_flow`: 別の本人のセッションと、復旧でないスコープのセッションでの完了の拒否。
-//! - `session`: `insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（HOST-11・HOST-12）。
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
 //!   記録が付いた通常の操作の義務（TASK-617）。
 //!
@@ -46,6 +43,9 @@ use crate::contract::enrollment::grant::GrantStore;
 use crate::contract::enrollment::grant::injection::FirstPasskeyGrantInterrupted;
 use crate::contract::identity_link::boundary::{IdentityLinkInterrupted, IdentityLinkReadBack};
 use crate::contract::identity_link::unlink::IdentityLinkConditionSeed;
+use crate::contract::invitation::issue::{
+    InvitationInterleavedRevocation, InvitationInterruptedIssue, InvitationIssueReadBack,
+};
 use crate::contract::invitation::{
     InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
     ReinvitationSeed,
@@ -71,8 +71,9 @@ use crate::contract::revocation::principal_notice::{PrincipalNoticeReadBack, Pri
 use crate::contract::revocation::principal_scope::{PrincipalScopeReadBack, PrincipalScopeSeed};
 use crate::contract::session::{
     SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed, SessionPausedTouch,
-    SessionPresentedSeed, SessionReauthRecordReadBack, SessionRevocationReadBack,
-    SessionRotationFixture, SessionSeed, SessionStateReadBack, SessionValueHashSource,
+    SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
+    SessionRevocationReadBack, SessionRotationFixture, SessionSeed, SessionStateReadBack,
+    SessionValueHashSource,
 };
 use crate::contract::token::agent_reuse::injection::AgentReuseInterrupted;
 use crate::contract::token::agent_reuse::{AgentLineageSeed, AgentReuseReadBack};
@@ -313,9 +314,11 @@ contracts! {
 
     fn invitation / invitation_report where [
         InvitationStore + InvitationSeed + InvitationContactSeed + InvitationInterruptedRedeem
-            + InvitationReadBack + ReinvitationSeed
+            + InvitationReadBack + ReinvitationSeed + InvitationIssueReadBack + InvitationInterruptedIssue
+            + InvitationInterleavedRevocation + SessionStore + SessionValueHashSource
     ] {
         invitation::cases,
+        invitation::issue::issue_cases,
         invitation::reinvitation_cases,
     }
 
@@ -354,6 +357,7 @@ contracts! {
     ] {
         recovery_flow::cases,
         recovery_flow::race_cases,
+        recovery_flow::session_condition_cases,
         recovery_flow::start_cases,
     }
 
@@ -378,6 +382,7 @@ contracts! {
             + SessionPresentedSeed + SessionExpirySeed + SessionPausedTouch
             + SessionValueHashSource + SessionStateReadBack + RevocationStore
             + SessionNoticeTargetSeed + SessionRevocationReadBack + SessionReauthRecordReadBack
+            + SessionRecordFailure
     ] {
         session::connection_revocation_cases,
         session::lineage_revocation_cases,
@@ -394,6 +399,7 @@ contracts! {
         session::session_renewal_record_cases,
         session::session_rotation_cases,
         session::session_times_cases,
+        session::session_write_record_cases,
     }
 
     fn signing_key / signing_key_report where [SigningKeyStore] {

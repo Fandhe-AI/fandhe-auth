@@ -12,10 +12,10 @@ use crate::frame::{
     CompareConfig, CompareReport, Composition, DEFAULT_TRIALS, TrialError, TrialTally, Width,
 };
 
-const WIDTHS: [Width; 2] = [Width::Two, Width::Eight];
+pub(super) const WIDTHS: [Width; 2] = [Width::Two, Width::Eight];
 
 /// 束ねない構成は、インスタンスを分けたうえで排他と送信前の印を効かなくする。
-fn fixture(composition: Composition, initial: RefreshId) -> Fixture {
+pub(super) fn fixture(composition: Composition, initial: RefreshId) -> Fixture {
     match composition {
         Composition::Bundled => Fixture::new(initial),
         Composition::Unbundled => {
@@ -99,11 +99,11 @@ fn run_trial(
     })
 }
 
-fn config(composition: Composition, width: Width) -> CompareConfig {
+pub(super) fn config(composition: Composition, width: Width) -> CompareConfig {
     CompareConfig::new(composition, width, DEFAULT_TRIALS).expect("trials > 0")
 }
 
-fn run_all(
+pub(super) fn run_all(
     composition: Composition,
     width: Width,
     provider: fn() -> FakeProvider,

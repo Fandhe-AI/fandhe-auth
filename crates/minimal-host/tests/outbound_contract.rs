@@ -41,7 +41,7 @@ fn client(settings: &OutboundSettings) -> TestOutboundClient {
     TestOutboundClient::new(settings).expect("client")
 }
 
-/// 組込み先の役。入口は crate の外で定義した型を受ける。
+/// 組込み先の役。入口は crate の外で定義した型を受ける（試験用クライアントは `OutboundHttp` を実装しない）。
 struct EmbeddingAdapter(TestOutboundClient);
 
 impl OutboundHttp for EmbeddingAdapter {
@@ -333,7 +333,9 @@ fn expected(
 
 #[test]
 fn test_client_passes_every_case() {
-    let report = block_on(run_outbound_contract(client));
+    let report = block_on(run_outbound_contract(|settings| {
+        EmbeddingAdapter(client(settings))
+    }));
     assert_eq!((report.ran(), report.failures()), (8, &[][..]));
 }
 

@@ -1,4 +1,4 @@
-//! 試験専用の `OutboundHttp` の実装。TLS は `rustls`（`ring`）で、信頼の起点は設定の CA だけ（`HOST-7`・`DPOL-46`）。
+//! 試験専用の外向きクライアント（送出の契約テスト用）。TLS は `rustls`（`ring`）で、信頼の起点は設定の CA だけ（`HOST-7`・`DPOL-46`）。
 //!
 //! 期限は呼び出し全体で 1 つ。通信は呼び出しごとのスレッドで行い、ランタイムに依存しない。
 //! リダイレクトを追わず、OS の信頼ストア・DNS・環境の代理の設定を使わない。検証を緩める口は持たない。
@@ -14,9 +14,7 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundRequest, OutboundResponse,
-};
+use fandhe_auth_core::outbound_http::{OutboundError, OutboundRequest, OutboundResponse};
 use fandhe_auth_secret::SecretString;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
@@ -78,7 +76,29 @@ pub(super) fn tls_config(
     Ok(Arc::new(tls))
 }
 
-/// 試験専用の外向きクライアント。本番で使わない。
+/// 固定した接続先（ループバックだけ）へ送る、契約テスト用のクライアント。本番で使わない。
+///
+/// 許可リストも解決した IP の検査も持たないので、`OutboundHttp` を実装せず、Plugin に渡せない。
+/// Plugin に渡す口は [`TestPluginOutboundClient`](super::TestPluginOutboundClient)。
+/// `OutboundHttp` を実装した型で包めばループバックへは送れる（取り違えを防ぐもので、隔離ではない）。
+///
+/// ```
+/// use fandhe_auth_core::outbound_http::{ConnectionOutbound, OutboundAllowlist};
+/// use fandhe_auth_minimal_host::TestPluginOutboundClient;
+///
+/// fn pass<'a>(allowlist: &'a OutboundAllowlist, client: &'a TestPluginOutboundClient) {
+///     let _ = ConnectionOutbound::new(allowlist, client);
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use fandhe_auth_core::outbound_http::{ConnectionOutbound, OutboundAllowlist};
+/// use fandhe_auth_minimal_host::TestOutboundClient;
+///
+/// fn pass<'a>(allowlist: &'a OutboundAllowlist, client: &'a TestOutboundClient) {
+///     let _ = ConnectionOutbound::new(allowlist, client);
+/// }
+/// ```
 pub struct TestOutboundClient {
     tls: Arc<ClientConfig>,
     settings: OutboundSettings,
@@ -103,6 +123,15 @@ impl TestOutboundClient {
         })
     }
 
+    /// 要求を、その host の固定の接続先へ 1 回送る。
+    ///
+    /// # Errors
+    /// 要求の形が不正か接続先がループバックでなければ `Denied`、接続先が無いか port が違えば
+    /// `Unavailable`。通信の失敗は種別（`Timeout`・`Tls`・`Unavailable`）だけを返す。
+    pub async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        self.start(&req)?.await
+    }
+
     /// 検査を通った要求を別スレッドで送る。`Err` は何も送っていない。
     fn start(&self, req: &OutboundRequest) -> Result<Pending, OutboundError> {
         let deadline = Instant::now()
@@ -114,6 +143,9 @@ impl TestOutboundClient {
             .address_of(&encoded.host)
             .filter(|address| address.port() == encoded.port)
             .ok_or(OutboundError::Unavailable)?;
+        if !address.ip().is_loopback() {
+            return Err(OutboundError::Denied);
+        }
         let name = ServerName::try_from(encoded.host.clone()).map_err(|_| OutboundError::Denied)?;
         let tls = Arc::clone(&self.tls);
         deliver_on_thread(move || {
@@ -133,12 +165,6 @@ pub(super) fn deliver_on_thread(
         .spawn(move || guard.set(work()))
         .map_err(|_| OutboundError::Unavailable)?;
     Ok(Pending(slot))
-}
-
-impl OutboundHttp for TestOutboundClient {
-    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        self.start(&req)?.await
-    }
 }
 
 #[derive(Default)]
