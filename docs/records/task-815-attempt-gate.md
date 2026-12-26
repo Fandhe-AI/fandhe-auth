@@ -121,3 +121,93 @@
 - `make lint`・`make check`・`make secret-scan`: 終了コード 0。
 - `make test`: 終了コード 0（6582 passed・0 failed・316 ignored）。1 回目は出力先に `CACHEDIR.TAG` が無く、`it-harness` の置き場の試験 1 件が落ちた。cargo が書くのと同じタグを置いて全体を流し直した（試験は変えていない）。
 - この版の上げと検査の `security-auditor` の監査結果は PR 本文に書く。
+
+## 3/8 残りの検証の関数（#6478）
+
+### 結論と調べ方
+
+- この段で新しく結線した関数は 0 件。前提が名指す復旧コード・ユーザーコード・TOTP・メール／SMS のコード・確認コードの検証の入口は、core にまだ無い。関数の署名と本体は変えていない。
+- 調べた base は `3b944f6c`。`HOST-26` が引く行の ID で `crates/*/src` を grep し、提示された秘密を消費・比較する操作（下の (b)〜(d) の名前）の、試験以外の呼び出し元を grep した。`verify`・`check`・`consume` 等で始まる関数名の一覧にも目を通した。
+- spec の本文は共有の checkout の `docs/spec`（HEAD `9d9f12c5`）を読んだ。この repo の pin は `70fde470` で、2 つの差は確かめていない。
+- 以下の区分はすべて Claude の読みで、決定ではない。`HOST-26` を満たしたとは読まない。
+
+### 一覧
+
+(a) 結線済み: `check_invite_value`（`check_value_reason` の中で 1 回）と `redeem_invite_start`（`pub(crate)`。同じ 1 回を通る）。第 2 段の `decide_invite_start` は口を呼ばない（#7982）。
+
+(b) 実装があり、対象に入るかが未決（結線していない。公開の口か本番の経路につなぐ前に伺う）:
+
+| 関数（`pub(crate)`） | 入ると読む材料 | 入らないと読む材料 |
+| --- | --- | --- |
+| `verify_registration_finish`（`invitation/finish.rs`） | 招待の値を、再送の照合と結び付けの照合で確かめる | 開始の側で口を通る。完了でも呼ぶと 1 回の登録で 2 回数え、確定済みの再送（`LIFE-11`）も数える |
+| `verify_api_key_recorded`（`api_key/audit.rs`。中で `verify_api_key` を呼ぶ） | 根拠が引く `AMTH-1` が方式に API Key／PAT を挙げ、検証の前に上限が掛かることを前提に引くとする | 前提の例に API Key は無く、`AMTH-15`〜`AMTH-24` に試行の制限の記述は見当たらない。口は成否を受けないので正しいキーも 1 試行になる。結線には `AttemptKind` の列挙子が要る |
+
+(c) 部品と、部品を使う別の入口:
+
+- `consume_login_state`・`consume_finish_state_id`（`passkey_state`）は部品。部品に口を足すと、入口（#1783・#1920）ができたときに 1 試行で 2 回呼ぶ。
+- `consume_finish_state_id` の今の呼び出し元は `verify_registration_finish` と `finish_passkey_add`（`passkey_add.rs`。`pub(crate)`）の 2 つ。後者は直近の認証を条件にした credential の追加で、根拠の行に追加の応答の検証を挙げるものは見当たらないので、対象外と読む。(b) の伺いに含める。
+- `UserCode::normalize`、`low_entropy_hmac`・`keyless_hash` の比較、`invitation/binding.rs` の照合、`verify_api_key` は部品。口は、これを使う入口が 1 回だけ呼ぶ。
+
+(d) 保存の操作（公開の契約。本体の検証の関数ではないと読む）: `RecoveryCodeStore` の `consume_recovery_code`・`find_recovery_code_owner`、`RecoveryFlowStore::start_recovery`・`complete_recovery`、`InvitationStore::match_registration_attempt`、試験専用の `adapter-pg` の `consume_recovery_code_in`（`ApiKeyStore::lookup_api_key` は `pub(crate)` の trait）。公開の操作は口を通らずに呼べるので、#6479 の走査で数えるかを #6479 の計画で伺う。
+
+(e) まだ実装が無い（残り）。`AttemptKind` は、`RecoveryCode`（既存）以外は無く、足す段で末尾に足す。
+
+| 検証 | 引く行 | 入れる issue |
+| --- | --- | --- |
+| 復旧コードの検証・消費（`RecoveryCode`） | `THRT-1`・`THRT-2`・`IRUI-14` | #1740・#6340 |
+| 復旧の確認コード | `LIFE-63` | #6340 |
+| ユーザーコードの照会 | `THRT-4`・`THRT-5`・`DGRT-16`・`DGRT-19` | #2910（保留中）。照会の入口を作る issue は未確認 |
+| TOTP | `THRT-31`・`AMTH-7` | #5614（保留中） |
+| メール・SMS のコード | `THRT-32`・`AMTH-10` | #5634。提出の照合の段は未確認 |
+| 招待の確認コード | `LIFE-16`・`IDLK-15` | #4139・#5550 |
+| ログイン | `THRT-3`・`THRT-13`・`CSRF-45` | #1782・#1783 |
+| 再認証 | `OPRV-30`・`THRT-17`（`THRT-13` も当たる） | #1920 |
+| クライアント認証 | `THRT-21` | #3556（保留中） |
+
+(f) 検証の関数を持たないと読んだ行:
+
+- 計数・単位・値・記録・送信元の上限: `THRT-9`・`THRT-26`・`THRT-30`・`AUDB-27`・`CSRF-18`・`CSRF-43`・`CSRF-52`・`AAUD-39`・`OPRV-24`・`LIB-1`
+- 上限に達した後の判定と表示: `LGUI-12`
+- 移管済み（実行は組込み先）: `THRT-6`・`THRT-7`・`THRT-8`・`THRT-10`・`THRT-11`・`THRT-12`・`THRT-14`・`THRT-15`・`THRT-18`・`THRT-19`・`THRT-20`・`THRT-22`・`THRT-23`・`THRT-24`
+
+### 検証の関数を足す段への引き継ぎ
+
+- 口は入口で 1 回だけ、値を見る前に呼ぶ。部品には足さない。
+- `G: AttemptGate + ?Sized` で受けて `match` し、許可を外へ返さない。
+- 種類は `AttemptKind` の末尾に足す。本人 ID は、検証の前に分かっているときだけ渡す。
+- 拒否なら検証・照会・消費が 0 件、呼び出し 1 回、種類と本人の一致の試験を、同じ PR で足す（手本は `invitation/tests/redeem_tests.rs`）。
+
+### 上限超過でない拒否の応答の案（決定ではない）
+
+口は許可か拒否だけを返し、口の失敗も拒否になる。本体の戻り値は `InviteInvalid` の 1 種類なので、理由を知るのは要求ごとに作る組込み先の実装だけである。
+
+| 案 | 内容 | 長所 | 代償 |
+| --- | --- | --- | --- |
+| A（推奨） | 上限超過は今のとおり 429 `rate_limited`。接続不可・時間切れ・内部の誤りは 503（戻る時刻が分かるときだけ `Retry-After`）。公開の型は足さず義務の文だけ足す | 障害が、試行のしすぎや招待の無効と混ざらない。公開 API は変わらない | 見分けは組込み先の実装に頼り、型では強制できない |
+| B | 拒否は全て 429 | 形が 1 つ | 障害中に、試行していない人へ「多すぎる」と返す |
+| C | 上限超過でない拒否は招待の無効と同じ 401 | 今の戻り値のまま写せる | 有効な招待を無効と伝える |
+| D | `check_invite_value` に前段の拒否を区別する公開の誤りを足す | 型で分けられる | 破壊的変更。口の答えを持つ公開の型になり、#6479 の走査と `D-2026-12-24-3` の (3)(b) に触れる |
+
+- どの案でも応答は招待・ハンドルの有無で変えず（`THRT-25`）、本文に内部の理由を書かない。口は値を見る前に呼ぶので、この拒否は値の有効性に依存しない。
+- 出典（2026-12-26 に確認）: RFC 6585 の 4 章（429。`Retry-After` は任意）。RFC 9110 の 15.6.4（503）と 10.2.3（`Retry-After`）。15.6.4 の字句は一時的な過負荷・保守で、口の失敗に当てるのは読み。OWASP の Authentication Cheat Sheet の「Authentication and Error Messages」（誤りの応答の一様化。要約の道具を通して読み、逐語は確かめていない）。
+- `AVLB-22` の 503 は前提が違うので、近い先行の形としてだけ引く。
+- 案 A の義務の文は、答えが出るまで doc に足さない。
+
+### 利用者への伺い（答えはまだ無い）
+
+1. `verify_registration_finish` は `HOST-26` の対象か。Claude の案は、開始の側で 1 回通るので対象外とし、公開の口につなぐ前に決める（`finish_passkey_add` を対象外と読んだことも併せて）。
+2. `verify_api_key_recorded` は対象か。対象なら `AttemptKind` に列挙子を足す別の段が要る。
+3. 応答の形は案 A でよいか。よければ義務の文を doc に足す段を作る。
+4. (d) の保存の操作を #6479 の走査で数えるか（#6479 の計画のとき）。
+
+この段が閉じた後の追跡先は親の #6475（`TASK-815`）とする。(e) の各 issue への追記と起票はこの段では行わない。
+
+### 限界と検証の結果
+
+- 調べ方は名前と行の ID の grep で、漏れが無いことの証明ではない。公開の関数の走査は #6479、使い回しの試験は #6481、後から足す関数への走査は #6482。
+- 振る舞いを変えないので、試験は足していない。
+- 2026-12-26、`origin/main` の `3b944f6c` にこの段の変更を載せた作業ツリーで実行した。
+  - `make check`・`make lint`・`make build`・`make secret-scan`: 終了コード 0（`secret-scan` は 0 件）。
+  - `make test`: 終了コード 0（6596 passed・0 failed・316 ignored）。
+  - `cargo test -p fandhe-auth-core --doc --locked`: 終了コード 0（128 passed と 252 passed、0 failed）。
+- セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
