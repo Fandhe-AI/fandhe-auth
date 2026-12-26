@@ -262,6 +262,7 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 
 - 「全件」はこのケースの 2 件である。`RVPG-16` の件数の送出は #1274 で、受け口の件数はそこで使える。
 - 受け口は `Transfer-Encoding: chunked` の本文を復号して照合する（受け口の単体の試験。chunked で送るクライアントを契約テストに流す試験は無い）。`chunked` 以外の値を含む要求は `BodyChanged` になる。
+- chunked でない本文は `Content-Length` の分（無ければ 0）だけを照合し、渡した本文と違えば `BodyChanged` になる。それを超える余りは、本文を読み終えた時点で届いていた分だけを `BodyChanged` に数え、後から届く分は見ない。
 - 48 KiB より大きい本文だけを符号化する実装と、応答を見て次の要求から符号化する実装は見つけない。
 - 通知の本文の最大の構成の測定は `TASK-384`、組込み先の実クライアントでの確認は組込み先の担当。
 - 〔モック〕の結果で、`RVPG-16` は検討中のまま、確定にしない（`ACPT-7`・`CG-2`）。
@@ -273,13 +274,13 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 
 ### 実行した確認
 
-2026-12-26 に、`main`（`564cb365`）から切った作業ツリー（未コミット）で実行した。着手は 07:04（UTC）。
+2026-12-26 に、`main`（`564cb365`）から切ったブランチの `b5eacf75`（受け口の照合を `Content-Length` の分にしたコミット）の上で実行した。着手は 07:04（UTC）。
 
-- `cargo test --locked -p fandhe-auth-minimal-host`（終了コード 0。通過 243・失敗 0・ignored 1）
-- `--test outbound_contract`（21 件）と `--lib outbound::`（23 件）を 10 回繰り返し、10 回とも終了コード 0
-- 実装を一時的に変えた確かめ: `wire.rs` で `Content-Encoding: gzip` を必ず足すと `ContentEncodingAdded`、本文を短い文字列に置き換えると `BodyChanged` で、`test_client_passes_every_case` が落ちる。戻した後、`client.rs`・`wire.rs` に差が無いことを確認した
-- `make lint`・`make build`・`make test`（workspace 全体。通過 6,785・失敗 0・ignored 316）・`make check`・`make secret-scan`（0 件）・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`（いずれも終了コード 0）
-- `git diff --exit-code origin/main -- Cargo.lock crates/minimal-host/Cargo.toml scripts/secret-expose-list.txt`（差なし）
+- `cargo test --locked -p fandhe-auth-minimal-host`（終了コード 0。通過 248・失敗 0・ignored 1）
+- `--test outbound_contract`（21 件）と `--lib outbound::`（28 件）を 10 回繰り返し、10 回とも終了コード 0
+- 実装を一時的に変えた確かめ: `wire.rs` で `Content-Encoding: gzip` を必ず足すと `ContentEncodingAdded`、本文を `Content-Length` の計算の前に短い文字列へ置き換えると `BodyChanged` で、`test_client_passes_every_case` が落ちる。戻した後、`client.rs`・`wire.rs` に差が無いことを確認した
+- `make lint`・`make build`・`make test`（workspace 全体。通過 6,790・失敗 0・ignored 316）・`make check`・`make secret-scan`（0 件）・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`（いずれも終了コード 0）
+- `git diff --exit-code origin/main...HEAD -- Cargo.lock crates/minimal-host/Cargo.toml scripts/secret-expose-list.txt`（分岐点からの差なし）
 - この節を書いた時点では `security-auditor` の監査をしていない。実装した Claude が差分を OWASP の観点で見ただけで、人のレビューの代わりにならない（`CG-2`）。
 
 ### 判定
