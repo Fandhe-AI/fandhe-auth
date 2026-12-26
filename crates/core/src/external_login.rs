@@ -36,14 +36,15 @@
 //! やらないこと（受け先）: 処理 ID の生成（呼び出し元から受ける。`DPOL-3`）／
 //! 保存と一度だけの消費の契約は `flow_store` module に置く（TASK-729 5/10。メモリ実装は試験専用）。契約の公開と置き場 → `TASK-793`／期限の判定も同 module（`PLG-4`）／
 //! `return_to` → `TASK-774`／連結の目的での本人への結び付け → `TASK-752`／`nonce`・`code_verifier` → `TASK-730`（`code_challenge` の付与は 3/8、暗号化した保存と交換での利用は 4/8、`nonce` の比較用の形での保管は 5/8 で crate 内に置いた。ID トークンとの照合は 6/8 で `nonce::verify_id_token_nonce` に置いた。公開は `TASK-793`）／
-//! 接続の登録の検査・方式の列挙・有効化の側の未登録の Plugin の拒否（`PLG-23`）→ `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否 → `TASK-743`。
+//! 接続の登録の公開の口・有効化と無効化の対 → `TASK-743`／完了の時点の無効化された接続の拒否（`PLG-40`）は `connection_status` module（`TASK-746` 4/6）、開始の側の早い拒否 → `TASK-743`。
 //!
 //! 完了の誤りの型（仮称 `CompleteError`。`PLG-32`・`PLG-38`）は `complete_error` module に置く（TASK-741 2/6）。
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
 //! 外部ログインの結果の型（仮称 `AcceptedLogin`。`PLG-18`）は `accepted_login` module に置く（TASK-735 2/6）。
-//! 方式ごとの検査表（仮称 `MethodCheckTable`。`PLG-41`）は crate 内の `method_check` module に置く（型と項目の一覧だけで、検査は実行しない）。
+//! 方式ごとの検査表（仮称 `MethodCheckTable`。`PLG-41`）は crate 内の `method_check` module に置く（型と項目の一覧だけを持つ）。
 //! OIDC・OAuth 2.0・SAML の固有の登録の項目の検査は crate 内の `oidc_connection_check`・`oauth_connection_check`・
-//! `saml_connection_check` module に置く（呼び出し元はまだ無い。`PLG-42`）。
+//! `saml_connection_check` module に置く。共通の項目と固有をまとめて流す入口は `connection_validate`、通った接続だけを受ける
+//! 登録の口は `connection_registry` module に置く（どれも crate 内で、公開の登録の API はまだ無い。`PLG-42`）。
 //! client secret の送り方の型 [`ClientSecretMethod`] は本体に定義を置く（`PLG-42`）。
 //!
 //! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
@@ -791,7 +792,13 @@ mod binding;
 mod client_secret_method;
 pub use client_secret_method::ClientSecretMethod;
 mod connection_check;
+mod connection_registry;
+#[cfg(test)]
+mod connection_registry_tests;
 mod connection_secrets;
+mod connection_validate;
+#[cfg(test)]
+mod connection_validate_tests;
 mod flow_store;
 pub(crate) mod flow_ttl;
 mod nonce;

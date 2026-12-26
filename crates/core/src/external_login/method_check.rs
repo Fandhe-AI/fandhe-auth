@@ -12,7 +12,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "only the uncalled registration checks and tests read the table (TASK-743)"
+        reason = "no public registration entry exists yet (TASK-743); only tests read the table"
     )
 )]
 
