@@ -350,6 +350,7 @@ dependencies = [
  "fandhe-auth-core",
  "fandhe-auth-db-tests",
  "fandhe-auth-it-harness",
+ "fandhe-auth-minimal-host",
  "fandhe-auth-secret",
  "ring",
  "sqlx",
@@ -428,6 +429,7 @@ name = "fandhe-auth-load-harness"
 version = "0.0.4"
 dependencies = [
  "fandhe-auth-it-harness",
+ "fandhe-auth-minimal-host",
  "fandhe-auth-rp-stub",
  "fandhe-auth-secret",
  "ring",

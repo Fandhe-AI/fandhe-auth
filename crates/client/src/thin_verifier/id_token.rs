@@ -7,9 +7,9 @@ use std::time::Instant;
 
 use super::jwks_refresh::JwksKeys;
 use super::{
-    AcceptedClaims, AllowedAlg, ExpectedAudience, ExpectedIssuer, JwsDecodePort, PolicyRejected,
-    PresentedToken, Rejection, ThinJwsVerifyPort, TokenKind, VerifierPolicy, check_claims,
-    check_header, check_shape, verify_signature,
+    AcceptedClaims, AllowedAlg, ExpectedAudience, ExpectedIssuer, IatFutureTolerance,
+    JwsDecodePort, PolicyKind, PolicyRejected, PresentedToken, Rejection, ThinJwsVerifyPort,
+    VerifierPolicy, check_claims, check_header, check_shape, verify_signature,
 };
 use crate::authorization_start::IdTokenVerifyPort;
 
@@ -39,18 +39,20 @@ impl IdTokenVerifier {
     /// - 前提: `keys` は `issuer` の JWKS から作ったもの（型では確かめられない）
     /// - `registered`: 登録の署名方式の 1 つ（`SIGN-5`）。署名の口の方式と一致しなければ作らない
     /// - `max_token_len`: バイト長の上限。値は呼び出し側が決める
+    /// - `iat_future_tolerance`: 必須。発行側の T_skew を長くしたら、この値もそれ以上にする
     pub(crate) fn new(
         issuer: ExpectedIssuer,
         client_id: &str,
         registered: AllowedAlg,
         max_token_len: usize,
+        iat_future_tolerance: IatFutureTolerance,
         keys: JwksKeys,
         ports: IdTokenPorts,
     ) -> Result<Self, PolicyRejected> {
         let policy = VerifierPolicy::new(
             issuer,
             ExpectedAudience::new(client_id)?,
-            TokenKind::Id,
+            PolicyKind::Id(iat_future_tolerance),
             vec![registered],
             max_token_len,
         )?;

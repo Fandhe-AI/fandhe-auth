@@ -44,7 +44,7 @@ fn prepared(origin: i64, now_ms: i64) -> (World, SecretString, StateId) {
 }
 
 /// 同じ要求を `TRIALS` 回送り、（成功・専用のエラー・状態の変化）の件数を返す。
-fn tally(
+pub(super) fn tally(
     world: &World,
     operation: Operation,
     value: &SecretString,
@@ -63,7 +63,7 @@ fn tally(
 }
 
 /// 全件が専用のエラーで、状態が変わらないときの件数。
-const ALL_REFUSED: (u64, u64, u64) = (0, TRIALS, 0);
+pub(super) const ALL_REFUSED: (u64, u64, u64) = (0, TRIALS, 0);
 
 // SESS-39・SESS-38: どの W でも、その W を 1 ms 過ぎたセッションの件数は同じ（成功 0 件）。
 #[test]

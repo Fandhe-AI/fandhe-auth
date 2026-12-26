@@ -84,25 +84,40 @@ async fn login<S: SessionStore + SessionValueHashSource>(
 ) -> Result<(PresentedSession, PrincipalId, SessionId), String> {
     let p = value(role, attempt)?;
     let id = bytes(case, role, attempt);
+    let (who, session) = insert_session_row(store, &p, id, attempt, CREATED, expires_at_ms).await?;
+    assign_standard_scope(store, &p, CREATED + 1)
+        .await
+        .map_err(|e| format!("attempt {attempt}: {e}"))?;
+    Ok((p, who, session))
+}
+
+/// ログインの行を足し（スコープは保存しない）、認証で本人の `SessionId` を得る。`id` は系譜 ID と本人 ID に使う。
+pub(super) async fn insert_session_row<S: SessionStore + SessionValueHashSource>(
+    store: &S,
+    presented: &PresentedSession,
+    id: Vec<u8>,
+    attempt: u32,
+    created_at_ms: i64,
+    expires_at_ms: i64,
+) -> Result<(PrincipalId, SessionId), String> {
     let who = PrincipalId::new(id.clone()).ok_or("principal")?;
     let record = SessionRecord::at_login(
         SessionLineageId::new(id).ok_or("lineage")?,
         who.clone(),
-        store.session_value_hash(&p),
-        CREATED,
+        store.session_value_hash(presented),
+        created_at_ms,
         expires_at_ms,
-    );
+        CREATED,
+    )
+    .map_err(|_| "record".to_owned())?;
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
         .map_err(|_| format!("attempt {attempt}: setup insert not ok"))?;
-    assign_standard_scope(store, &p, CREATED + 1)
-        .await
-        .map_err(|e| format!("attempt {attempt}: {e}"))?;
-    let session = accepted(store, &p, &who, CREATED + 1)
+    let session = accepted(store, presented, &who, created_at_ms + 1)
         .await?
         .ok_or_else(|| format!("attempt {attempt}: setup value denied"))?;
-    Ok((p, who, session))
+    Ok((who, session))
 }
 
 /// 値が本人のセッションとして通ればその ID、拒否なら `None`。読めなければ失敗。

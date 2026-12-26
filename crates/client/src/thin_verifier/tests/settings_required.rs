@@ -12,7 +12,7 @@ fn policy_from_names(kind: TokenKind, names: &[&str]) -> Result<VerifierPolicy, 
     VerifierPolicy::new(
         ExpectedIssuer::new(ISS).unwrap(),
         ExpectedAudience::new(AUD).unwrap(),
-        kind,
+        policy_kind(kind),
         allowed,
         64,
     )

@@ -293,7 +293,7 @@ impl SessionStore for MemoryStore {
                 .sessions
                 .iter()
                 .filter(|(_, r)| r.principal.as_ref() == Some(principal) && r.valid(now_ms))
-                // 識別子はハッシュだけを持つため返せない（保存の形が未決。#7952）。
+                // 識別子はハッシュだけを持つため返せない（そのまま保存する形への変更は次の PR。#7952）。
                 .map(|(key, r)| {
                     PrincipalSessionSummary::new(
                         r.created_at_ms,

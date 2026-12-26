@@ -11,9 +11,18 @@
 
 - **破壊的変更**: `fandhe-auth-core` の個別失効の識別子 `db_contract::SessionHandle` を秘密値の型から専用の型にし、`db_contract::PrincipalSessionSummary` に任意の欄 `handle`（`with_handle`・`handle`）を追加した（`TASK-231`・`SESS-29`・`SESS-37`・`D-2026-12-26-1` の (3)(n)・`LIB-9`）。名前は仮称で人の確認待ち。
   `SessionHandle::new` は `impl Into<String>` を受け、本体が生成する形（16 バイトの正準な base64url、22 文字）以外を `None` で拒否する。`secret()` は削除し、`as_str()` を置いた。`Clone`・`PartialEq`・`Eq` を実装する。`PrincipalSessionSummary` は `Copy` でなくなる。
-  同梱の参照実装とメモリ実装は、識別子をハッシュだけで持つため、一覧ではまだ識別子を返さない（保存の形は未決）。
-  移行: `SessionHandle::new(SecretString::new(v))` は `SessionHandle::new(v)` に、`handle.secret().expose()` は `handle.as_str()` に置き換える。本体の生成が作った値は以前から同じ 22 文字で、影響を受けない。22 文字の形でない値を保存している行は個別失効の対象にできない。識別子を平文で持つ保存先は、上げる前に該当する行の識別子を空にする（残すと、契約の案ではその本人の一覧の全体が `StoreError::Unknown` になる）。ハッシュだけを持つ保存先では該当する行を見つけられず、その行は他の全セッションの失効か期限切れで切れる。`PrincipalSessionSummary` を暗黙に複製していた箇所は `clone()` にする。行に保存した値をそのまま読み出せる保存先だけが、その値を `with_handle` で付ける。ハッシュだけを持つ保存先は `None` のままにする（この変更は、識別子を平文で保存することを求めない。保存の形は未決）。
+  同梱の参照実装とメモリ実装は、識別子をハッシュだけで持つため、一覧ではまだ識別子を返さない。保存の形は、ハッシュにせずそのまま保存する形に決まった（緩める向き。2026-12-26 の利用者の答え。spec への記録は未了）が、同梱の実装の変更は次の PR で行う。識別子は URL に載せず、POST の本文で送る。
+  移行: `SessionHandle::new(SecretString::new(v))` は `SessionHandle::new(v)` に、`handle.secret().expose()` は `handle.as_str()` に置き換える。本体の生成が作った値は以前から同じ 22 文字で、影響を受けない。22 文字の形でない値を保存している行は個別失効の対象にできない。識別子を平文で持つ保存先は、上げる前に該当する行の識別子を空にする（残すと、契約の案ではその本人の一覧の全体が `StoreError::Unknown` になる）。ハッシュだけを持つ保存先では該当する行を見つけられず、その行は他の全セッションの失効か期限切れで切れる。`PrincipalSessionSummary` を暗黙に複製していた箇所は `clone()` にする。行に保存した値をそのまま読み出せる保存先だけが、その値を `with_handle` で付ける。ハッシュだけを持つ保存先は `None` のままにする（保存の形は、ハッシュにせずそのまま保存する形に決まったが、この版の公開の契約ケースは、識別子を返さない保存先も通す）。
   契約テスト: `fandhe-auth-db-tests` の `session::session_list_cases` に `SESS-37/listed-handle-is-the-stored-one` を足した（4 件から 5 件）。一覧が識別子を返す実装は、行に保存した値と違う値を返すと不合格になり、その識別子の個別失効（`revoke_own_session_with_notice`）にも対応していないと不合格になる。識別子を返さない実装は、一覧の行が合っていれば通る。
+- **破壊的変更**: `fandhe-auth-core` の `TokenStore::rotate_refresh` の実装に、持ち主が認証セッションの系列は保存済みのスコープが `SessionScope::Standard` のときだけ回転を成立させる義務を足した（`TASK-232`・`LIFE-29`。仮置き・人の確認待ち）。署名は変えない。復旧スコープとスコープ未保存の持ち主は、未知の値と同じ拒否にして行を変えない。
+  移行: 回転の消費の条件に通常のスコープを足す（消費と同じ原子的な操作の中で判定する）。スコープを保存していない既存のセッションは回転できなくなるので、ログインの完了の時に `SessionStore::assign_session_scope` で保存する。
+- **破壊的変更**: `fandhe-auth-db-tests` に、持ち主のスコープと回転の表 `contract::token::session_scope::session_scope_cases`（2 件）を追加し、`suite::token` の表にも入れた（`TASK-232`・`LIB-12`）。`suite::token` の `SessionExpirySeed` は、通常のスコープの行を置くことを前提にする。
+  移行: 回転の実装に上の条件を足し、試験の準備の口（`SessionExpirySeed`・`RefreshSeed`）で置くセッションに通常のスコープを付ける。
+- **破壊的変更**: `fandhe-auth-minimal-host` の契約テストに、応答しない受け口への送出を流す入口 `run_stalled_peer_contract`・`assert_stalled_peer_contract` と型 `StalledPeerReport`・`StalledPeerViolation` を追加した（`TASK-401` 5/8・`HOST-7`・`LIB-12`）。20 回 × 失効 50 件で、打ち切りと正常な宛先の遅れ、要求の件数と本文を確かめる。打ち切りの許容と遅れの上限は試験の値（提案）。既存の入口は変えないが、契約テストの追加のため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
+  移行: この入口を流す組込み先は、渡された設定（CA・接続先・打ち切り時間）に従うクライアントを作る。流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-db-tests` に、墓標の台帳の表 `contract::tombstone_ledger::cases`（4 件）・`contract::ledger_application::cases`（3 件）と入口 `suite::tombstone_ledger`・`suite::ledger_application`（`_report` を含む）を追加した（`TASK-616` 7/8・`AUDB-68`・`ORST-3`・`ORST-4`・`ORST-13`・`LIB-12`）。追記と採番、人の actor の拒否、受けた ID の再適用、接続の 2 つの一覧を確かめる。2 プロセス・途中停止・台帳先行・同時の再適用・記録が付いた通常の操作は見ない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この 2 つの入口を流す実装は `TombstoneLedger`・`LedgerApplicationStore` を満たす必要がある。流さなければ変更は不要。
+- `fandhe-auth-core` に、操作中のセッションの条件の型 `db_contract::ActingSessionCondition` を追加した（`TASK-236`・`SESS-38`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)）。有効の条件の定義はこの型の doc に置き、`OwnSessionRevocation` の公開の署名は変えない。型だけでは、実装が書き込みの中で条件を確かめることまでは強制しない。名前は仮称で人の確認待ち。
 - **破壊的変更**: `fandhe-auth-core` の `OutboundHttp` のうち、失効の通知の送出に使う口の実装に、内容の符号化（圧縮）をかけず、渡された本文のバイト列をそのまま送る義務を足した（`TASK-401` 4/8・`RVPG-16`・`D-2026-10-23-6`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。Plugin に渡す口は対象外。
   移行: 通知を送る HTTP クライアントで、要求の本文の自動の圧縮を切り、`Content-Encoding` を付けない。
 - **破壊的変更**: `fandhe-auth-core` の `CredentialRevocation` に `with_ledger_entry`・`ledger_entry`、`RecoveryCompletion` に `with_ledger_records`・`ledger_records` を追加し、`RevocationStore::revoke_credential_with_notice`・`RecoveryFlowStore::complete_recovery` の実装に、台帳の記録が付いた呼び出しの義務を足した（`TASK-616` 6/8・`AUDB-68`・`ORST-9`・`ORST-16`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
@@ -168,6 +177,9 @@
 
 ### Changed
 
+- **破壊的変更**: `fandhe-auth-core` の `SessionRecord::at_login`・`at_login_without_active_auth` が、末尾に現在の時刻 `now_ms` を受け取り、`Result<SessionRecord, SessionRecordError>` を返すようになった（`TASK-223`・`SESS-18`・`HOST-17`）。作成時刻が現在より後の行、絶対期限が作成時刻以前の行、作成時刻から 24 時間を超える行は作れない（ちょうど 24 時間は通す）。型 `db_contract::SessionRecordError` を追加した。名前は仮称で人の確認待ち。
+  移行: 呼び出しの末尾に、行を作る直前に時計の口から取った現在の時刻を足し、`Result` を処理する。24 時間を超える期限、作成時刻以前の期限、未来の作成時刻を渡している箇所は直す。
+- `fandhe-auth-client` の薄い検証部は、許容幅を越えて未来の `iat` を持つ ID トークンを拒否する（`TASK-320`・`CLM-20`）。内部の ID トークンの検証部の組み立てに、許容幅（5〜300 秒。既定値なし）が必須の引数として加わった。変更は crate の外へ出さない型だけで、今の公開 API は変わらず、利用側の移行は要らない。
 - **破壊的変更**: `fandhe-auth-core` の `invitation::check_invite_value` が、前段の試行の制限の口 `AttemptGate` を先頭の引数に取る `async fn` になった（`TASK-815` 2/8・`HOST-26`）。口は値の有無・書式を見る前に 1 回だけ呼び、拒否なら検査しない。`decide_invite_start` は変えない。
   移行: `AttemptGate` の実装を先頭で渡し、`.await` する。前段の拒否も `InviteInvalid` で返る。上限を超えたことによる拒否には、組込み先は登録済みと未登録で同じ HTTP 429 `rate_limited` を返す（`THRT-25`）。見分けるには、要求ごとに作る実装に前段の答えを持たせる。持たせるのはこのためだけで、持った答えで次の `admit` を許可しない（案）。
   `AttemptGate` の実装側の義務に、複数のインスタンス・プロセスからの並列でも上限を超えて許可しないこと（判定と計数を不可分にする。`THRT-2`・`AUDB-27`）と、許可を他の要求・経路の検証に使わせないこと（`HOST-26`）を足した。`Allow` の前に数え終える・future が捨てられても戻さない・全ての種類に当てる・`admit` 1 回を 1 試行として数え、許可を 2 回目以降の `admit` に使わない（再試行も新しい 1 回）・答えを持つのは 429 の見分けのためだけ、の各点は案で人の確認待ち。

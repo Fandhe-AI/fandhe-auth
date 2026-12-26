@@ -347,6 +347,7 @@ mod recovery_flow;
 mod revocation;
 mod session;
 mod session_auth;
+mod session_condition;
 pub(crate) mod session_handle;
 mod session_origin;
 mod session_record;
@@ -437,9 +438,10 @@ pub use session_auth::{
     SessionAuthentication, SessionReauthentication, SessionRenewal, SessionScope,
     SessionScopeAssignment,
 };
+pub use session_condition::ActingSessionCondition;
 pub use session_handle::SessionHandle;
 pub use session_origin::{SessionOrigin, SessionOriginRevocation};
-pub use session_record::{SessionLineageId, SessionRecord, SessionValueHash};
+pub use session_record::{SessionLineageId, SessionRecord, SessionRecordError, SessionValueHash};
 pub use signing_key::{NewSigningKey, SigningKeyId, SigningKeyStore};
 pub use store_error::{Rejection, StoreError};
 pub use token::{

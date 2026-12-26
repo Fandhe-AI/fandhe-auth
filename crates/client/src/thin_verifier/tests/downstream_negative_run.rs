@@ -235,7 +235,7 @@ impl Parts {
             policy: VerifierPolicy::new(
                 ExpectedIssuer::new(ISS).unwrap(),
                 ExpectedAudience::new(AUD).unwrap(),
-                verifier,
+                policy_kind(verifier),
                 vec![alg],
                 MAX_LEN,
             )

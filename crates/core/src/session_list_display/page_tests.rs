@@ -142,7 +142,7 @@ fn push_row(body: &mut SafeHtml, row: &SessionListRow) {
     if is_current {
         body.push(html_literal!(" <strong>current</strong>"));
     }
-    // 識別子は URL に載せず、本文の欄にだけ出す（模型の形。保存の形と URL の扱いは未決）。
+    // 識別子は URL に載せず、本文の欄にだけ出す（模型の形。URL には載せず POST の本文で送る。2026-12-26 の利用者の答え）。
     if let Some(handle) = handle {
         body.push(html_literal!("<input type=hidden name=handle value=\""));
         body.push_text(handle.as_str());

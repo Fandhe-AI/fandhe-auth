@@ -714,7 +714,7 @@ impl SessionStore for PgSessionStore {
                 .fetch_all(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
-            // 識別子はハッシュだけを持つため返せない（保存の形が未決。#7952）。
+            // 識別子はハッシュだけを持つため返せない（そのまま保存する形への変更は次の PR。#7952）。
             rows.iter()
                 .map(|r| {
                     let col = |_: sqlx::Error| StoreError::Unknown;
