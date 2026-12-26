@@ -563,6 +563,11 @@ fn host26_scan_detects_gate_implementations() {
         "#[cfg(feature = \"x\")] impl AttemptGate for S {}",
         "#[cfg(any(test, feature = \"x\"))] impl AttemptGate for S {}",
         "macro_rules! m { () => { impl a::AttemptGate for S {} }; }",
+        // `impl` が項目の始まりと読めず、解析した実装に入らない形。
+        "macro_rules! m { ($($t:ty),*) => { $(impl AttemptGate for $t {})* }; }",
+        "m!(x, impl AttemptGate for S {});",
+        "trait_impls! { S => impl AttemptGate for S {} }",
+        "impl AttemptGate<> for S {}",
     ] {
         expect(src, "G5");
     }

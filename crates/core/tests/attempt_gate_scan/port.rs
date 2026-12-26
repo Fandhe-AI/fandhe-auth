@@ -16,12 +16,8 @@ pub(super) fn check(units: &[&Unit], bad: &mut Vec<String>) -> usize {
     let (mut traits, mut enums) = (0, 0);
     for u in units {
         let path = u.path.as_str();
-        for i in &u.parsed.impls {
-            let name = i.trait_part.iter().take_while(|x| *x != "<").last();
-            if name.is_some_and(|x| x == GATE) {
-                let target = i.target.join(" ");
-                bad.push(format!("G5 {path} impl {GATE} for {target}"));
-            }
+        for target in gate_impls(&u.tokens) {
+            bad.push(format!("G5 {path} impl {GATE} for {target}"));
         }
         if path == GATE_FILE {
             traits += u.parsed.traits.iter().filter(|t| t.0 == GATE).count();
@@ -71,6 +67,38 @@ pub(super) fn check(units: &[&Unit], bad: &mut Vec<String>) -> usize {
         bad.push(format!("G6 {GATE_FILE} enum {ANSWER} x{enums}"));
     }
     arms
+}
+
+/// 字句の `AttemptGate for 型`（`<..>` を挟む形を含む）の型を並べる。
+/// マクロの定義や呼び出しの中の `impl` は解析した実装に入らないことがあるので、字句を直接見る。
+fn gate_impls(t: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for i in (0..t.len()).filter(|&i| t[i] == GATE) {
+        let mut at = i + 1;
+        if is(t, at, "<") {
+            let mut depth = 0;
+            while at < t.len() {
+                match t[at].as_str() {
+                    "<" => depth += 1,
+                    ">" => depth -= 1,
+                    _ => {}
+                }
+                at += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        if is(t, at, "for") {
+            let target: Vec<&str> = t[at + 1..]
+                .iter()
+                .map(String::as_str)
+                .take_while(|x| !matches!(*x, "{" | ";" | "where"))
+                .collect();
+            out.push(target.join(" "));
+        }
+    }
+    out
 }
 
 /// `use` の字句が `module::*` か `module::{.., *}` を含むか。
