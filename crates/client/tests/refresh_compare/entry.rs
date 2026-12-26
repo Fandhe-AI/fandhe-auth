@@ -20,6 +20,7 @@ use crate::frame::{block_on, join_all, yield_once};
 use crate::provider::{Exchange, FakeProvider, RefreshId};
 use crate::shared::{MemGuard, MemLock, MockError};
 
+mod bundled;
 mod instances;
 mod sharing;
 mod store_contract;
