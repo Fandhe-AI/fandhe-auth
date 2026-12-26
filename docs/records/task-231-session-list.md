@@ -241,4 +241,5 @@
 
 - `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。`make test`: 終了コード 0（合格 6573、失敗 0、ignored 316）。
 - `session_contract_pg`・`session_own_revoke_pg`（Docker。`--ignored`）: 合格 17、失敗 0。
+- `make api-diff`: 未検証（`cargo-public-api` が PATH に無く終了コード 2）。
 - 変異の確認: 送信の模型を常に代用する形に一時的に変えると、認証できない送信の試験が落ちた（戻した）。
