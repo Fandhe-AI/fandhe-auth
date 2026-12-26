@@ -254,13 +254,16 @@ fn receive(source: &mut impl Read, expected: Option<&[u8]>, counters: &Counters)
 struct Received {
     /// ヘッダかトレーラーに `Content-Encoding` がある（値は見ない。`RVPG-16` は付けた件数を数える）。
     content_encoded: bool,
-    /// 本文（chunked は復号後）が期待と違うか、`chunked` 以外の `Transfer-Encoding` を含む。
+    /// 本文（chunked は復号後）が期待と違うか、`Content-Length` を超える余りがあるか、
+    /// `chunked` 以外の `Transfer-Encoding` を含む。
     altered: bool,
 }
 
 /// ヘッダと本文（`Content-Length` 分か chunked の終わりまで）を読み切る。中身は照合して捨てる。
 ///
 /// `Transfer-Encoding` は `chunked` だけを復号し、ほかの値を含む要求は本文の改変に数える。
+/// chunked でない本文は `Content-Length` の分（無ければ 0）だけを照合する。それを超える余りは、
+/// 本文を読み終えた時点で届いていた分だけを改変に数える。
 fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<Received> {
     let mut received = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -274,6 +277,7 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
                 .map(|coding| coding.trim().to_ascii_lowercase())
                 .collect();
             let rest = &received[at + 4..];
+            let mut excess = false;
             let body = if codings.last().is_some_and(|last| last == "chunked") {
                 dechunk(rest)?
             } else {
@@ -283,14 +287,16 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
                             .then(|| value.trim().parse::<usize>().ok())?
                     })
                     .unwrap_or(0);
-                (rest.len() >= length).then(|| (rest.to_vec(), false))
+                excess = rest.len() > length;
+                rest.get(..length).map(|body| (body.to_vec(), false))
             };
             if let Some((body, encoded_trailer)) = body {
                 let other_coding = !(codings.is_empty() || codings == ["chunked"]);
                 return Ok(Received {
                     content_encoded: encoded_trailer
                         || fields().any(|(name, _)| is_content_encoding(name)),
-                    altered: expected.is_some_and(|expected| other_coding || expected != body),
+                    altered: expected
+                        .is_some_and(|expected| other_coding || excess || expected != body),
                 });
             }
         }
@@ -405,6 +411,27 @@ mod tests {
             assert!(read("", body, Some(expected)).altered, "{body:?}");
         }
         assert!(!read("", b"anything", None).altered);
+    }
+
+    #[test]
+    fn a_body_not_matching_content_length_is_altered() {
+        let body = "logout_token=aaaa";
+        let expected = body.as_bytes();
+        for (length, sent) in [
+            ("", body.to_owned()),
+            ("Content-Length: 0\r\n", body.to_owned()),
+            ("Content-Length: 3\r\n", body.to_owned()),
+            ("Content-Length: 17\r\n", format!("{body}a")),
+        ] {
+            let head = format!("POST / HTTP/1.1\r\n{length}\r\n");
+            // ヘッダと本文が 1 回の読みで届く形と、分かれて届く形。
+            let whole = format!("{head}{sent}");
+            let joined = read_request(&mut whole.as_bytes(), Some(expected)).expect("request");
+            assert!(joined.altered, "{length:?}");
+            let mut source = head.as_bytes().chain(sent.as_bytes());
+            let split = read_request(&mut source, Some(expected)).expect("request");
+            assert!(split.altered, "{length:?}");
+        }
     }
 
     fn read_raw(message: &str, expected: &[u8]) -> io::Result<Received> {
