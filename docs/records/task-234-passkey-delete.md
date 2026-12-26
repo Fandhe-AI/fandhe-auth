@@ -251,7 +251,7 @@ core に login/finish の検証は無いため、確かめたのはログイン�
 | --- | --- | --- |
 | `cargo test -p fandhe-auth-core --lib passkey_delete` | 0 | 22 passed・0 failed |
 | `cargo test -p fandhe-auth-core --lib reauth_gate` | 0 | 14 passed・0 failed |
-| `cargo test -p fandhe-auth-core --test important_operation_gate_scan --test deprovision_call_site_scan` | 0 | 3 passed・4 passed |
+| `cargo test -p fandhe-auth-core --test deprovision_call_site_scan --test important_operation_gate_scan` | 0 | 3 passed・4 passed |
 | `cargo test -p fandhe-auth-db-tests --test principal_scope_fake --test credential_lifecycle_fake --test contract_domains` | 0 | 90 passed・0 failed |
 | `cargo test -p fandhe-auth-minimal-host audb_47`・`pkey_26` | 0 | 8・2 passed・0 failed |
 | `cargo test -p fandhe-auth-adapter-pg --test principal_scope_pg --test credential_lifecycle_pg -- --ignored` | 0 | 12・4 passed・0 failed（Docker の PostgreSQL） |
