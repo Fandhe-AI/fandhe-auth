@@ -86,7 +86,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 
 - 入口は `fandhe_auth_db_tests::suite`（関数。仮称）。表の一覧は `suite::TABLES`、ケースが 0 件で流さない表は `suite::EMPTY_TABLES`（`audit`・`rate_limit`・`revocation`・`session`・`token` の `cases`）。足し忘れは `tests/suite_entries.rs` が照合する。
 - 任意の表の実行結果は `runner::TableRun`、契約の報告は `suite::Report`。どちらも欄は非公開。
-- 第三者役の crate は `crates/third-party-host`（仮称。`publish = false`）。`external`・`principal`・`webauthn_state` を流す。path の依存なので取得の形（Q6・#7818）は確かめていない。`plugin-oidc` を使う形は確かめられない。
+- 第三者役の crate は `crates/third-party-host`（仮称。`publish = false`）。`external`・`principal`・`webauthn_state` を流す。取得の形は #7818 の利用者の決定（2026-12-25）で、crates.io から取得し、版の番号と `Cargo.lock` の checksum で見分ける。公開した版はまだ無いので、ここでは path の依存でしか確かめていない。`plugin-oidc` を使う形は確かめられない。
 - 走査の表の追加: `crates/core/tests/pairwise_id_exit_scan.rs` の E1・E6 に、入口の `db-tests/src/suite/pairwise_id.rs` を足した（値も鍵も返さない。E2〜E5 は変えていない）。確認は下の「利用者の確認」。
 - 走査・区分の表への第三者役（`third-party-host`）の追加。区分は Claude の案で、確認は下の「利用者の確認」。
   - `scripts/check-core-calls.sh` の `MEMBER_CLASS` に `outside-gate`。表の注は「足すのは人が分類を確かめてから」で、確かめた記録は下の「利用者の確認」。
@@ -100,6 +100,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 
 - 正は PR #7863 の利用者の確認コメント（issuecomment-8080771414。2026-12-26 01:01 UTC）で、中身はここに書き写さない。文面の下書きは Claude、利用者が自分でコマンドを実行して投稿した。
 - 対象は、第三者役の走査・区分の表への分類、`pairwise_id_exit_scan.rs` の E1・E6 への追加、この PR の中の版の上げの 3 点。
+- コメントの本文に書かれた日付（UTC 2026-12-25）は、投稿の時刻（2026-12-26 01:01:10 UTC）と 1 日ずれている。コメントの文は変えていない。
 
 ### 入口ごとの実行
 
@@ -134,14 +135,20 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 複数プロセスにまたがる原子性（`AUDB-15`）は見ない（`TASK-793` と分担）。流す実装が本番の実装と同じことは型で防げない。
 - 組込み先の依存のどれかが通常の依存で `db-tests` を取ると本番に入りうる（確かめる手順の文書は #5240）。
 - `SessionExpirySeed` の置くセッションの前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は置いたままで交換・回転が通ることを前提にする（契約ごとに別の包みの型を渡してよい）。`session` の全部の表を 1 つの実装で流しての確認はしていない。
-- 受け入れ条件「メモリ実装で通る」は、`audit`・`session`・`token` の入口を流す恒久の試験が無く、満たした記録が無い（`3b944f6c` を取り込んだ後の状態）。
+- 受け入れ条件「メモリ実装で通る」は、`audit`・`session`・`token` の入口を流す恒久の試験が無く、満たした記録が無い（`3ad28889` を取り込んだ後の状態）。
   - `token`: 入口に要る trait は `MemoryStore` にそろった。一時の試験で `suite::token_report` を流すと 9 表 20 件が不合格 0 だった（試験は残していない。〔仮想〕）。
-  - `session`: trait の実装を名前で照らした限り、`MemoryStore` に無いのは `SessionRotationFixture`。流して確かめてはいない。
+  - `session`: 入口に要る trait は `MemoryStore` にそろっている（#7899。入口を参照するだけの一時の型の確認が通った。`SessionRotationFixture` は条件を満たす型に自動で実装され、`contract_session_value_tests.rs` の `sess_10_rotation` が入れ替えの表を流している）。入口全体は流していないので、通るかは未確認。
   - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。
-  - `session`・`token` の入口を通すことは後続の #7768。`audit` の入口と、#7768 が持たない分の追跡先は、#5233 以降の親 #5230（`TASK-718`）の残り（別の issue は起票していない）。
-- ケース表 `contract::principal::cases` は、本人が無いときに行を作らず拒否すること（`LIFE-5`）と、連絡先がある本人を上書きせず拒否すること（`AUDB-49`）を見ていない。表に足すのは既存の実装に影響するので、この issue では足さない。追跡先は親 #5230 の残り。第三者役は `crates/third-party-host/tests/contracts.rs` で個別に確かめる。
-- 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」はしていない。招待の照会の口の公開は `crates/core/src/invitation.rs` の `TODO(TASK-584)` の判断を待つ。追跡先は親 #5230。
-- `MemoryStore` の残りの操作は #7768・#7769。core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。
+  - `session`・`token` の入口をメモリの保存先に流す試験は #8009。`audit` の入口と残りの追跡先は親 #5230（`TASK-718`）。
+- ケース表 `contract::principal::cases` は、連絡先の一意性の 2 件だけである。本人が無いときに行を作らず拒否すること（`LIFE-5`）、本人が既に持つ連絡先を上書きせず拒否すること（`AUDB-49`）、渡された記録を捨てないこと・同じ単位で書くこと（`HOST-11`・`HOST-12`）、`assign_principal_role` は見ていない。表に足すのは既存の実装に影響するので、この issue では足さない。追跡先は #8002。本人が無いときと上書きの拒否は、第三者役の分を `crates/third-party-host/tests/contracts.rs` で個別に確かめる。
+- 第三者役（`crates/third-party-host/src/lib.rs`）の `records` は書くだけで読まず、`assign_principal_role` は常に `Unknown` を返す。
+- `record_registration_attempt`・`match_registration_attempt`（`LIFE-11`・`THRT-25`）は、`invitation` のどのケースも呼ばない。追跡先は #8003。
+- `TombstoneLedger`・`LedgerApplicationStore` は、入口も表も無い。追跡先は #1546（`TASK-617`）。
+- 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」はしていない。招待の照会の口の公開は `crates/core/src/invitation.rs` の `TODO(TASK-584)` の判断を待つ。追跡先は #8003。
+- `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
+- 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の `principal`・招待の再送の照合・台帳のほかに次がある。
+  - #8007: `recovery_code` の別の本人・秘密部の不一致の一様な拒否と行を変えないこと（`LIFE-24`・`THRT-25`）。`auth_code` の `redirect_uri`・PKCE の不一致と省略の拒否（`OPRV-32`・`OPRV-34`）と同じハッシュの再保存の拒否。`webauthn_state` の同じ ID の再保存の拒否（`AUDB-9`・`AUDB-30`）。
+  - #8008: `recovery_flow` の別の本人・復旧でないスコープのセッションでの完了の拒否。初回の招待の表（`invitation::cases`）の本人 ID・credential ID・連絡先・`state` の重複での全体の巻き戻し（`AUDB-15`）。`insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（`HOST-11`・`HOST-12`）。
 - 公開 API の破壊的変更（`runner::Report` の改名と `TableRun`・`CaseOutcome` の欄の非公開）のため、この PR で workspace の版を 0.0.2 から 0.0.3 に上げた（`docs/records/task-717-version-bump.md`。確認は上の「利用者の確認」）。版を上げた crate の `api-diff` は走る検査が 0 件で、互換を示さない。
 
 ### 検証の記録（2/10）
@@ -187,6 +194,25 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `make api-diff`（`API_BASELINE_REV=fa90c0ff`） | script の終了コード 3（走る検査は 4 crate とも 0 件。署名の変化は `run_cases`・`run_all` の 2 件で、人の確認が要る） |
 | `cargo semver-checks --release-type minor --baseline-rev fa90c0ff` | `db-tests` は 100（不合格 3 件。前の節と同じ項目）。`core`・`client` は 0 |
 | Docker を使う試験 | 流していない |
+
+続けて `origin/main`（`3ad28889`。版 0.0.2）を取り込み、監査の指摘を直した後。head は `b8a730af` と取り込み・修正の作業中の差分（コミット前）、base は `3ad28889`。直したのは `suite` の文書の「確かめていない範囲」、入口の説明、`runner::TableRun` の `#[must_use]`、この記録の残り、秘密値の型の一覧の分割。main は `db-tests` と保存先の契約を変えていないので、表の数と件数は上と同じ。
+
+| コマンド | 結果 |
+| --- | --- |
+| `make lint`・`make test`（6722 件合格・不合格 0・`#[ignore]` 316 件） | 終了コード 0 |
+| `make check` の内容を 4 並列で実行（16 検査）・`make secret-scan`・`make lib-api` | 終了コード 0 |
+| `make api-diff`（`API_BASELINE_REV=3ad28889`） | script の終了コード 3（走る検査は 4 crate とも 0 件。署名の変化は `run_cases`・`run_all` の 2 件で、人の確認が要る） |
+| `cargo semver-checks --release-type minor --baseline-rev 3ad28889` | `db-tests` は 100（不合格 3 件。前の節と同じ項目で、`#[must_use]` の追加で増えない）。`core`・`client`・`plugin-oidc` は 0 |
+| `RUSTDOCFLAGS='-D warnings' cargo doc -p fandhe-auth-db-tests --no-deps` | 101。誤りは `src/contract/` の既存の文書のリンクだけで、`suite.rs`・`runner.rs` には無い |
+| `make test-hooks` | main の取り込み分のほかに `scripts/` を直していないので流していない |
+| Docker を使う試験 | 流していない |
+
+続けて再監査の指摘を直した後（base は同じ `3ad28889`）。直したのは `suite` の module の文書とこの記録だけで、ケースは足していない。上の表の全体の試験（`make test`）と差分検査は、この文書の直しの前の木の結果である。
+
+| コマンド | 結果 |
+| --- | --- |
+| `make lint`・`cargo test --locked -p fandhe-auth-db-tests`（800 件合格・不合格 0・`#[ignore]` 0 件） | 終了コード 0 |
+| `make check` の内容を 4 並列で実行（16 検査）・`make secret-scan` | 終了コード 0 |
 
 ## 3/10 Plugin の契約テストの提供形（#5233）
 

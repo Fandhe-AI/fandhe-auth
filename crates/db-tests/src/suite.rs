@@ -1,4 +1,4 @@
-//! 契約ごとに全部の表を流す入口と、その報告（LIB-11・AUDB-6。名前は全て仮称）。
+//! 契約ごとにケースがある表を全部流す入口と、その報告（LIB-11・AUDB-6。名前は全て仮称）。
 //!
 //! 組込み先は、`factory` を `dev-dependencies` の試験から入口に渡す（通常の依存に入ると本番に入りうる）。
 //! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
@@ -7,6 +7,21 @@
 //! [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）、
 //! [`EMPTY_TABLES`]（0 件で実測が無い）、複数プロセスにまたがる原子性（AUDB-15）、
 //! 流した実装が本番と同じであること（型では防げない）。
+//!
+//! 入口が合格しても、次は確かめていない。挙げたのは見つけた分で、全部ではない。
+//!
+//! - `principal`: 本人が無いときの拒否（LIFE-5）、本人が既に持つ連絡先の上書きの拒否（AUDB-49）、渡した記録を
+//!   捨てないことと同じ単位で書くこと（HOST-11・HOST-12）、`assign_principal_role`。
+//! - `invitation`: `record_registration_attempt`・`match_registration_attempt`（LIFE-11・THRT-25）は、
+//!   どのケースも呼ばない。初回の招待の表は、本人 ID・credential ID・連絡先・`state` が重複するときの
+//!   全体の巻き戻し（AUDB-15）を見ない。
+//! - `recovery_code`: 別の本人の提示と秘密部の不一致を一様に拒み、行を変えないこと（LIFE-24・THRT-25）。
+//! - `auth_code`: `redirect_uri`・PKCE の不一致と省略の拒否（OPRV-32・OPRV-34）、同じハッシュのコードの
+//!   再保存の拒否。
+//! - `webauthn_state`: 消費済みを含む同じ ID の再保存の拒否（AUDB-9・AUDB-30）。
+//! - `recovery_flow`: 別の本人のセッションと、復旧でないスコープのセッションでの完了の拒否。
+//! - `session`: `insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（HOST-11・HOST-12）。
+//! - 入口も表も無い契約: `TombstoneLedger`・`LedgerApplicationStore`。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は
 //! 置いたままのセッションで交換・回転が通ること（スコープを条件にする実装は通常のスコープ）を前提にする。
@@ -174,7 +189,7 @@ macro_rules! contracts {
         }
     )+) => {
         $(
-            #[doc = concat!("`", stringify!($name), "` の全ての表を流し、件数を読める報告を返す。")]
+            #[doc = concat!("`", stringify!($name), "` のケースがある表を全て流し（[`EMPTY_TABLES`] は流さない）、件数を読める報告を返す。")]
             pub async fn $report<S>(implementation: &'static str, factory: impl Fn() -> S) -> Report
             where
                 S: $($bound)+,
@@ -194,7 +209,7 @@ macro_rules! contracts {
                 }
             }
 
-            #[doc = concat!("`", stringify!($name), "` の全ての表を流し、不合格か 0 件なら試験を失敗させる。")]
+            #[doc = concat!("`", stringify!($name), "` のケースがある表を全て流し（[`EMPTY_TABLES`] は流さない）、不合格か 0 件なら試験を失敗させる。")]
             ///
             /// # Panics
             ///

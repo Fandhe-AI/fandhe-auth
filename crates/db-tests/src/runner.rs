@@ -65,6 +65,7 @@ impl CaseOutcome {
 /// let r = fandhe_auth_db_tests::runner::TableRun { implementation: "a", outcomes: Vec::new() };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
 pub struct TableRun {
     implementation: &'static str,
     outcomes: Vec<CaseOutcome>,
