@@ -103,9 +103,9 @@ struct Snapshot {
 }
 
 impl World {
-    /// `origin` を鮮度の起点にした有効なセッションと、窓の内で発行した追加の state を作る。
-    fn new(origin: i64) -> (Self, SecretString, StateId) {
-        let world = Self {
+    /// セッションを持たない、操作の前の資源だけの模擬。
+    fn empty() -> Self {
+        Self {
             model: Model::default(),
             states: MemStore::default(),
             account: Mutex::new(Account {
@@ -116,7 +116,12 @@ impl World {
             }),
             verifications: AtomicUsize::new(0),
             other_operations: AtomicUsize::new(0),
-        };
+        }
+    }
+
+    /// `origin` を鮮度の起点にした有効なセッションと、窓の内で発行した追加の state を作る。
+    fn new(origin: i64) -> (Self, SecretString, StateId) {
+        let world = Self::empty();
         let value = finish(&world.model, None, 1, 1, WHO);
         grant_standard(&world.model, &value, DONE);
         if origin != DONE {
@@ -220,7 +225,7 @@ impl CredentialStore for World {
 
 #[cfg(test)]
 impl RevocationStore for World {
-    // 削除は本人の全セッションの失効と 1 操作。
+    // 削除は本人の操作中以外のセッションの失効と 1 操作。
     fn revoke_credential_with_notice(
         &self,
         revocation: Recorded<CredentialRevocation>,
@@ -499,6 +504,35 @@ fn attempt(
     }
 }
 
+/// 操作が 1 回成功したときの、`before` からの期待の状態。
+fn expected_after(operation: Operation, before: Snapshot) -> Snapshot {
+    let mut want = before;
+    match operation {
+        Operation::AddStart => want.states.0 += 1,
+        Operation::AddFinish => {
+            want.account.passkeys.push(ADDED);
+            want.states.1 += 1;
+            want.verifications += 1;
+        }
+        // 操作中のセッションは認証時刻とスコープを含めて変わらない（`SESS-34`）。
+        Operation::Delete => want.account.passkeys = vec![SPARE],
+        Operation::Reissue => want.account.recovery_codes = vec![ADDED],
+        Operation::ChangeContact => {
+            want.account.contact = Contact::new("tst@example.invalid".to_owned());
+        }
+        Operation::Invite => want.account.invitations += 1,
+    }
+    want
+}
+
+/// 専用のエラー（再認証が要る）になる拒否か。
+fn needs_reauthentication(got: Result<(), ReauthGateRefusal>) -> bool {
+    got.is_err_and(|refusal| {
+        refusal == ReauthGateRefusal::ReauthRequired
+            && matches!(refusal.fold(), ReauthGateRejection::ReauthRequired(_))
+    })
+}
+
 // SESS-38・SESS-45: 窓を過ぎたセッションの成功は 0 件で、拒否のたびに状態は変わらない。
 #[test]
 fn sess_38_a_stale_session_never_succeeds() {
@@ -514,18 +548,9 @@ fn sess_38_a_stale_session_never_succeeds() {
                 );
                 let (mut succeeded, mut reauth_required, mut changed) = (0, 0, 0);
                 for trial in 0..TRIALS {
-                    match attempt(&world, operation, &value, &state_id, now_ms, trial) {
-                        Ok(()) => succeeded += 1,
-                        Err(refusal) => {
-                            reauth_required += u64::from(
-                                refusal == ReauthGateRefusal::ReauthRequired
-                                    && matches!(
-                                        refusal.fold(),
-                                        ReauthGateRejection::ReauthRequired(_)
-                                    ),
-                            );
-                        }
-                    }
+                    let got = attempt(&world, operation, &value, &state_id, now_ms, trial);
+                    succeeded += u64::from(got.is_ok());
+                    reauth_required += u64::from(needs_reauthentication(got));
                     changed += u64::from(world.snapshot(&value, now_ms) != before);
                 }
                 assert!(succeeded == 0, "{label}: succeeded {succeeded}");
@@ -557,24 +582,7 @@ fn sess_45_the_same_session_works_after_reauthentication() {
         );
 
         attempt_reauthentication(&world.model, &value, now_ms).expect("reauthenticated");
-        let mut want = world.snapshot(&value, now_ms);
-        match operation {
-            Operation::AddStart => want.states.0 += 1,
-            Operation::AddFinish => {
-                want.account.passkeys.push(ADDED);
-                want.states.1 += 1;
-                want.verifications += 1;
-            }
-            Operation::Delete => {
-                want.account.passkeys = vec![SPARE];
-                want.session = None;
-            }
-            Operation::Reissue => want.account.recovery_codes = vec![ADDED],
-            Operation::ChangeContact => {
-                want.account.contact = Contact::new("tst@example.invalid".to_owned());
-            }
-            Operation::Invite => want.account.invitations += 1,
-        }
+        let want = expected_after(operation, world.snapshot(&value, now_ms));
         let got = attempt(&world, operation, &value, &state_id, now_ms, 1);
         assert!(
             got.is_ok(),
@@ -586,3 +594,6 @@ fn sess_45_the_same_session_works_after_reauthentication() {
         );
     }
 }
+
+#[cfg(test)]
+mod no_origin_tests;

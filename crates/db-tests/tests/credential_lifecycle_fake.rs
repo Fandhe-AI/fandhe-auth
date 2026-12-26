@@ -8,6 +8,7 @@ use fandhe_auth_core::db_contract::{
     SessionRevocation, StoreError, StoredCredential, WebauthnState, WebauthnStateId,
     WebauthnStateStore,
 };
+use fandhe_auth_db_tests::contract::credential::deleted_login::deleted_login_cases;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch, WatchWindow, lifecycle_cases,
 };
@@ -41,6 +42,12 @@ enum Fault {
     ListMixesPrincipals,
     /// カウンタの更新が本人を照合しない。
     CounterIgnoresPrincipal,
+    /// 一覧が失効済みの credential も返す。
+    ListKeepsRevoked,
+    /// 失効が成功を返すのに印を付けない。
+    RevokeDoesNothing,
+    /// 失効がその本人の全ての credential に印を付ける。
+    RevokeHidesAll,
 }
 
 struct Row {
@@ -115,10 +122,12 @@ impl CredentialStore for Fake {
             g.outside += 1;
         }
         let mix = self.fault == Fault::ListMixesPrincipals;
+        let keep = self.fault == Fault::ListKeepsRevoked;
         let out = g
             .rows
             .iter()
             .filter(|r| mix || r.principal == principal.as_bytes())
+            .filter(|r| keep || !g.revoked.contains(&r.id))
             .filter_map(|r| {
                 Some(StoredCredential::new(
                     CredentialId::new(r.id.clone())?,
@@ -273,10 +282,22 @@ impl RevocationStore for Fake {
         let owned = g.rows.iter().any(|r| {
             r.id == c.credential_id().as_bytes() && r.principal == c.principal().as_bytes()
         });
-        let res = if owned && g.revoked.insert(c.credential_id().as_bytes().to_vec()) {
-            Ok(())
-        } else {
+        let id = c.credential_id().as_bytes();
+        let res = if !owned || g.revoked.contains(id) {
             Err(rejected(Rejection::AlreadyConsumed))
+        } else {
+            let ids: Vec<Vec<u8>> = match self.fault {
+                Fault::RevokeDoesNothing => Vec::new(),
+                Fault::RevokeHidesAll => g
+                    .rows
+                    .iter()
+                    .filter(|r| r.principal == c.principal().as_bytes())
+                    .map(|r| r.id.clone())
+                    .collect(),
+                _ => vec![id.to_vec()],
+            };
+            g.revoked.extend(ids);
+            Ok(())
         };
         ready(res)
     }
@@ -323,6 +344,35 @@ fn run(fault: Fault) -> (usize, usize) {
         &lifecycle_cases::<Fake>(),
     ));
     (report.executed(), report.failed())
+}
+
+fn run_deleted_login(fault: Fault) -> (usize, usize) {
+    let report = block_on(run_cases(
+        "fake",
+        || Fake::new(fault),
+        &deleted_login_cases::<Fake>(),
+    ));
+    (report.executed(), report.failed())
+}
+
+#[test]
+fn deleted_credential_is_not_listed() {
+    assert_eq!(run_deleted_login(Fault::None), (1, 0));
+}
+
+#[test]
+fn listing_a_revoked_credential_is_caught() {
+    assert_eq!(run_deleted_login(Fault::ListKeepsRevoked), (1, 1));
+}
+
+#[test]
+fn revocation_without_a_mark_is_caught() {
+    assert_eq!(run_deleted_login(Fault::RevokeDoesNothing), (1, 1));
+}
+
+#[test]
+fn hiding_the_remaining_credential_is_caught() {
+    assert_eq!(run_deleted_login(Fault::RevokeHidesAll), (1, 1));
 }
 
 #[test]

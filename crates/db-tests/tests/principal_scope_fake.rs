@@ -10,7 +10,8 @@ use fandhe_auth_core::db_contract::{
     RevocationStore, SessionId, SessionRevocation, StoreError,
 };
 use fandhe_auth_db_tests::contract::revocation::credential_delete::{
-    CredentialDeleteReadBack, credential_delete_cases,
+    CredentialDeleteReadBack, CredentialDeleteSessionTimes, CredentialDeleteSessionTimesReadBack,
+    credential_delete_cases,
 };
 use fandhe_auth_db_tests::contract::revocation::principal_injection::{
     PrincipalInterruptedRevoke, PrincipalRevokeInjection, principal_injection_cases,
@@ -106,7 +107,17 @@ enum Mode {
     RejectedStillNotices,
     /// (n28) 拒否の経路で記録を積む。
     RejectedStillRecords,
+    /// (n29) 認証手段の失効が、残したセッションの作成時刻を変える。
+    KeptCreatedChanged,
+    /// (n30) 認証手段の失効が、残したセッションの絶対期限を変える。
+    KeptExpiryChanged,
 }
+
+/// 準備で置く時刻（試験の値）。
+const SEEDED_TIMES: CredentialDeleteSessionTimes = CredentialDeleteSessionTimes {
+    created_at_ms: 1,
+    expires_at_ms: 4_000_000_000_000,
+};
 
 type P = PrincipalRevokeInjection;
 
@@ -135,6 +146,8 @@ struct Lineage {
 struct State {
     /// (本人, 印, 失効済みか)。
     sessions: Vec<(Vec<u8>, u64, bool)>,
+    /// (印, 作成時刻と絶対期限)。
+    times: Vec<(u64, CredentialDeleteSessionTimes)>,
     agents: Vec<(Vec<u8>, u64, bool)>,
     /// (本人, 認証手段, 失効済みか)。
     credentials: Vec<(Vec<u8>, u64, bool)>,
@@ -435,7 +448,7 @@ impl Fake {
             };
             match found {
                 Some(false) if self.mode == Mode::CredentialMarkOnly => Ok(()),
-                Some(false) => revoke_all(self),
+                Some(false) => revoke_all(self).and_then(|()| self.disturb_times(keep)),
                 Some(true) if self.mode == Mode::CredentialRepeat => revoke_all(self),
                 _ => {
                     if self.mode == Mode::RejectedStillRevokes {
@@ -459,6 +472,19 @@ impl Fake {
                 }
             }
         }
+    }
+
+    /// (n29)(n30) 残したセッションの時刻だけを変える。
+    fn disturb_times(&self, keep: Option<u64>) -> Result<(), StoreError> {
+        let mut s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+        for (_, t) in s.times.iter_mut().filter(|e| Some(e.0) == keep) {
+            match self.mode {
+                Mode::KeptCreatedChanged => t.created_at_ms += 1,
+                Mode::KeptExpiryChanged => t.expires_at_ms += 1,
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// 注入つきの操作。止めた点で、正しい形は書き込みを戻して `Unknown`、陰性対照は壊れた形を返す。
@@ -540,6 +566,7 @@ impl PrincipalScopeSeed for Fake {
                 for sid in fx.sessions(who).iter() {
                     let k = key(sid);
                     s.sessions.push((p.clone(), k, false));
+                    s.times.push((k, SEEDED_TIMES));
                     s.lineages.push(Lineage {
                         principal: p.clone(),
                         owner: Owner::Session(k),
@@ -672,6 +699,21 @@ impl CredentialDeleteReadBack for Fake {
                 let c = agent_key(fx.credential(who).as_bytes());
                 s.credentials.iter().any(|e| e.1 == c && e.2)
             }))
+        })();
+        ready(res)
+    }
+}
+
+impl CredentialDeleteSessionTimesReadBack for Fake {
+    fn read_session_times(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<CredentialDeleteSessionTimes, StoreError>> + Send {
+        let k = key(session);
+        let res = (|| {
+            let s = self.state.lock().map_err(|_| StoreError::Unknown)?;
+            let found = s.times.iter().find(|e| e.0 == k);
+            found.map(|e| e.1).ok_or(StoreError::Unknown)
         })();
         ready(res)
     }
@@ -835,7 +877,7 @@ fn run_delete(mode: Mode) -> Report {
 fn correct_fake_passes_every_credential_delete_case() {
     let r = run_delete(Mode::Correct);
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((r.executed(), r.failed()), (4, 0));
+    assert_eq!((r.executed(), r.failed()), (5, 0));
 }
 
 #[test]
@@ -844,6 +886,7 @@ fn credential_delete_negative_controls_are_caught() {
     let twice = "AUDB-47/credential-delete-twice";
     let rejected = "AUDB-47/credential-delete-rejected";
     let keep = "AUDB-47/credential-delete-keep-session";
+    let revoked = "AUDB-47/credential-delete-revoked-keep";
     for (mode, must_fail, must_pass) in [
         (Mode::CredentialMarkOnly, vec![all], vec![rejected]),
         (Mode::CredentialSkipsMark, vec![all], vec![rejected]),
@@ -857,6 +900,22 @@ fn credential_delete_negative_controls_are_caught() {
         (Mode::NoSessionNotices, vec![all, keep], vec![rejected]),
         (Mode::NoLineageNotices, vec![all, keep], vec![rejected]),
         (Mode::NoRecord, vec![all, keep], vec![rejected]),
+        // 時刻の変化は、残す形のケースだけが見つける。
+        (
+            Mode::KeptCreatedChanged,
+            vec![keep],
+            vec![all, twice, rejected, revoked],
+        ),
+        (
+            Mode::KeptExpiryChanged,
+            vec![keep],
+            vec![all, twice, rejected, revoked],
+        ),
+        (
+            Mode::KeepRevokedLineage,
+            vec![revoked],
+            vec![all, keep, rejected],
+        ),
     ] {
         let r = run_delete(mode);
         let failed = failed_ids(&r);
@@ -999,7 +1058,7 @@ fn partial_revoke_is_not_misread_as_notice_only() {
 }
 
 // 8/8: 5 つの表を一式で流す。
-const SUITE_IDS: [&str; 22] = [
+const SUITE_IDS: [&str; 23] = [
     "AUDB-47/principal-lineages",
     "AUDB-47/principal-sessions-lineages",
     "AUDB-47/revoked-owner-lineage",
@@ -1015,6 +1074,7 @@ const SUITE_IDS: [&str; 22] = [
     "AUDB-47/credential-delete-twice",
     "AUDB-47/credential-delete-rejected",
     "AUDB-47/credential-delete-keep-session",
+    "AUDB-47/credential-delete-revoked-keep",
     "AUDB-47/principal-injection",
     "AUDB-47/principal-sessions-injection",
     "AUDB-47/credential-delete-injection",

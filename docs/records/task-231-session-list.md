@@ -189,7 +189,7 @@
 - 名前・置き場・公開（`LIB-15`）、識別子の長さと符号化。
 - 識別子を秘密値に含めるか。暫定は `SecretString`。
 - 一様の拒否の種別。暫定は `AlreadyConsumed`。
-- `scripts/secret-expose-list.txt` に 1 行足した（`SessionHandle::new` の空の検査）。一覧の変更の人の承認は得ていない。参照実装の識別子のハッシュは既存の `recovery_code::sha256` を使い、行は足していない。
+- `scripts/secret-expose-list.txt` に 1 行足した（`SessionHandle::new` の空の検査）。変更の内容は、`crates/core/src/db_contract/session_handle.rs` の `impl SessionHandle / fn new`・`expose` 1 件（対象のコミット `73215b0b`。用途は空の識別子の拒否だけで、値を外へ出さない）。この行の承認は、利用者本人が PR に書いたコメント（https://github.com/Fandhe-AI/fandhe-auth/pull/7959#issuecomment-8080771846）を正とし、範囲はこの 1 行と対象のコミットに限る。文面の下書きは Claude が作り、利用者が中身を確かめる案内を受けて、自分でコマンドを実行して投稿した（投稿は 2026-12-26 UTC。文面の承認日は下書きの日の 2026-12-25 のまま）。GitHub のアカウントは Claude の作業と同じなので、投稿者の名前だけでは見分けられない。Claude は承認の欄をこの記録に書き写していない。参照実装の識別子のハッシュは既存の `recovery_code::sha256` を使い、行は足していない。
 
 ### 残り
 
