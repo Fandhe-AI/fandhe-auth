@@ -382,11 +382,12 @@ pin と spec の main の `70fde47` の間で、`PLG-17`・`CLM-19`・`SESS-13`�
 | 自社の値の名前を名乗る | `plg_16_own_strength_names_…` | なし |
 | 別の接続の表なら強い値 | `plg_16_value_strong_in_another_…` | なし |
 | 弱い主張に強い値を混ぜる | `plg_16_adding_strong_values_…` | 表に無い `amr` を読み飛ばす・食い違いで `acr` を採る |
-| 署名の外の強い値 | `plg_16_saml_unsigned_strong_…` | 署名の外の値を残す |
+| 署名の外の強い値・弱い値と混ざる強い値 | `plg_16_saml_strong_value_outside_…` | 署名の外の値を残す |
 | 方式の取り違え | `plg_13_method_swap_…` | OAuth を OIDC と同じに扱う |
 | 対応づいた強い値から自社の値 | `plg_17_mapped_strong_…` | 外部ログインをその他の手段と同じに扱う |
 
-強度の型から自社の `acr`・`amr` へ移す口が無いことは、コンパイル時に確かめる。変異はコミットしていない。
+強度の型から自社の `acr`・`amr` へ移す trait の実装（`TryInto`。`Into` を含む）が無いことは、コンパイル時に確かめる。
+固有メソッドと自由関数は、この確認の対象外である。変異はコミットしていない。
 
 この層で確かめないこと（受け先）:
 

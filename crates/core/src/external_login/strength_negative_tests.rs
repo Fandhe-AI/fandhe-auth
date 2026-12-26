@@ -41,33 +41,39 @@ macro_rules! assert_not_impl {
 }
 
 // PLG-17: 強度の型と外部の主張の型から、自社の `acr`・`amr` へ移す口を持たない。順序も持たない。
-assert_not_impl!(MappedStrength: Into<SessionAcr>);
-assert_not_impl!(MappedStrength: Into<SessionAmr>);
+assert_not_impl!(MappedStrength: TryInto<SessionAcr>);
+assert_not_impl!(MappedStrength: TryInto<SessionAmr>);
 assert_not_impl!(MappedStrength: Into<bool>);
 assert_not_impl!(MappedStrength: Into<String>);
 assert_not_impl!(MappedStrength: core::fmt::Display);
 assert_not_impl!(MappedStrength: PartialOrd);
 assert_not_impl!(MappedStrength: serde::Serialize);
-assert_not_impl!(&'static MappedStrength: Into<SessionAcr>);
-assert_not_impl!(&'static MappedStrength: Into<SessionAmr>);
+assert_not_impl!(MappedStrength: AsRef<str>);
+assert_not_impl!(MappedStrength: core::ops::Deref);
+assert_not_impl!(MappedStrength: core::borrow::Borrow<str>);
+assert_not_impl!(&'static MappedStrength: TryInto<SessionAcr>);
+assert_not_impl!(&'static MappedStrength: TryInto<SessionAmr>);
 assert_not_impl!(&'static MappedStrength: Into<bool>);
 assert_not_impl!(&'static MappedStrength: Into<String>);
-assert_not_impl!(ExternalStrength: Into<SessionAcr>);
-assert_not_impl!(ExternalStrength: Into<SessionAmr>);
+assert_not_impl!(ExternalStrength: TryInto<SessionAcr>);
+assert_not_impl!(ExternalStrength: TryInto<SessionAmr>);
 assert_not_impl!(ExternalStrength: Into<bool>);
 assert_not_impl!(ExternalStrength: Into<String>);
 assert_not_impl!(ExternalStrength: core::fmt::Display);
 assert_not_impl!(ExternalStrength: PartialOrd);
 assert_not_impl!(ExternalStrength: serde::Serialize);
-assert_not_impl!(&'static ExternalStrength: Into<SessionAcr>);
-assert_not_impl!(&'static ExternalStrength: Into<SessionAmr>);
+assert_not_impl!(ExternalStrength: AsRef<str>);
+assert_not_impl!(ExternalStrength: core::ops::Deref);
+assert_not_impl!(ExternalStrength: core::borrow::Borrow<str>);
+assert_not_impl!(&'static ExternalStrength: TryInto<SessionAcr>);
+assert_not_impl!(&'static ExternalStrength: TryInto<SessionAmr>);
 assert_not_impl!(&'static ExternalStrength: Into<bool>);
 assert_not_impl!(&'static ExternalStrength: Into<String>);
-assert_not_impl!(SignedOidcClaims: Into<SessionAcr>);
-assert_not_impl!(SignedOidcClaims: Into<SessionAmr>);
+assert_not_impl!(SignedOidcClaims: TryInto<SessionAcr>);
+assert_not_impl!(SignedOidcClaims: TryInto<SessionAmr>);
 assert_not_impl!(SignedOidcClaims: Into<String>);
-assert_not_impl!(SamlAuthnContext: Into<SessionAcr>);
-assert_not_impl!(SamlAuthnContext: Into<SessionAmr>);
+assert_not_impl!(SamlAuthnContext: TryInto<SessionAcr>);
+assert_not_impl!(SamlAuthnContext: TryInto<SessionAmr>);
 assert_not_impl!(SamlAuthnContext: Into<String>);
 
 fn mapped_strong() -> ExternalStrength {
@@ -220,7 +226,7 @@ fn plg_16_adding_strong_values_to_a_weak_claim_never_raises() {
 }
 
 #[test]
-fn plg_16_saml_unsigned_strong_value_beside_signed_weak_value_does_not_raise() {
+fn plg_16_saml_strong_value_outside_signature_or_mixed_with_weak_does_not_raise() {
     let trust = saml::trusted();
     let run = |coverage, refs: &[&str]| run_saml(EvidenceKind::Saml, &trust, coverage, refs);
     assert_eq!(
