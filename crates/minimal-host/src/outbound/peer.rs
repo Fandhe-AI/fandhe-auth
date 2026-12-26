@@ -1,7 +1,7 @@
 //! TLS の模擬の受け口（`127.0.0.1`）。故障は実装へ注入せず、受け口の側で起こす。
 //!
 //! 持つのは件数（接続・握手・読み終えた要求・`Content-Encoding` の付いた要求・本文の不一致・合図で書いた後続など）と、
-//! 数え切る目印だけで、受けたヘッダの値と本文を残さない。期待の本文として持つのは試験のダミーだけ。
+//! 要求を読み終えた時刻、要求の行の末尾の番号、数え切る目印だけで、受けたヘッダの値と本文を残さない。期待の本文として持つのは試験のダミーだけ。
 //! `Drop` で待ち受けと全ての接続を止める。
 
 use std::io::{self, Read, Write};
@@ -63,6 +63,10 @@ struct Counters {
     connections: AtomicUsize,
     handshakes: AtomicUsize,
     requests: AtomicUsize,
+    /// 要求を読み終えた時刻（時刻順）。
+    arrivals: Mutex<Vec<Instant>>,
+    /// 宛先の末尾が番号の要求の、番号と読み終えた時刻。
+    numbered: Mutex<Vec<(usize, Instant)>>,
     content_encoded: AtomicUsize,
     altered_bodies: AtomicUsize,
     /// 合図の後の書き込みか切断を終えた件数。
@@ -225,6 +229,24 @@ impl Peer {
         self.counters.requests.load(Ordering::SeqCst)
     }
 
+    /// 要求を読み終えた時刻の列（時刻順）。
+    pub(super) fn arrivals(&self) -> Vec<Instant> {
+        self.counters
+            .arrivals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 宛先の末尾が番号の要求の、番号と読み終えた時刻の列。
+    pub(super) fn numbered_arrivals(&self) -> Vec<(usize, Instant)> {
+        self.counters
+            .numbered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// `Content-Encoding` のヘッダが付いていた要求の件数。
     pub(super) fn content_encoded_requests(&self) -> usize {
         self.counters.content_encoded.load(Ordering::SeqCst)
@@ -378,12 +400,30 @@ fn receive(source: &mut impl Read, expected: Option<&[u8]>, counters: &Counters)
     if received.altered {
         counters.altered_bodies.fetch_add(1, Ordering::SeqCst);
     }
+    {
+        // 列が時刻順になるよう、時刻は鍵を取ってから読む。件数より先に足す。
+        let mut arrivals = counters
+            .arrivals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        arrivals.push(now);
+        if let Some(number) = received.number {
+            counters
+                .numbered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((number, now));
+        }
+    }
     counters.requests.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
 
 /// 読んだ要求の照合結果。ヘッダの値と本文は持たない。
 struct Received {
+    /// 要求の行の宛先の末尾が番号なら、その値。
+    number: Option<usize>,
     /// ヘッダかトレーラーに `Content-Encoding` がある（値は見ない。`RVPG-16` は付けた件数を数える）。
     content_encoded: bool,
     /// 本文（chunked は復号後）が期待と違うか、本文の終わりの後に余りがあるか、
@@ -427,6 +467,7 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
             if let Some(body) = body {
                 let other_coding = !(codings.is_empty() || codings == ["chunked"]);
                 return Ok(Received {
+                    number: request_number(&head),
                     content_encoded: body.encoded_trailer
                         || fields().any(|(name, _)| is_content_encoding(name)),
                     altered: expected.is_some_and(|expected| {
@@ -441,6 +482,12 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
         }
         received.extend_from_slice(&chunk[..count]);
     }
+}
+
+/// 要求の行の宛先の、最後の `/` より後が番号なら返す。
+fn request_number(head: &str) -> Option<usize> {
+    let target = head.split("\r\n").next()?.split(' ').nth(1)?;
+    target.rsplit('/').next()?.parse().ok()
 }
 
 fn is_content_encoding(name: &str) -> bool {
@@ -526,6 +573,21 @@ mod tests {
         );
         let mut source = head.as_bytes().chain(body);
         read_request(&mut source, expected).expect("request")
+    }
+
+    #[test]
+    fn only_a_numeric_end_of_the_target_is_a_number() {
+        for (target, expected) in [
+            ("/contract/0", Some(0)),
+            ("/contract/49", Some(49)),
+            ("/contract", None),
+            ("/contract/", None),
+            ("/", None),
+        ] {
+            let message = format!("POST {target} HTTP/1.1\r\nX-Test: /7\r\n\r\n");
+            let received = read_request(&mut message.as_bytes(), None).expect("request");
+            assert_eq!(received.number, expected, "{target}");
+        }
     }
 
     #[test]
