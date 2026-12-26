@@ -140,7 +140,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
   - `session`: 入口に要る trait は `MemoryStore` にそろっている（#7899。入口を参照するだけの一時の型の確認が通った。`SessionRotationFixture` は条件を満たす型に自動で実装され、`contract_session_value_tests.rs` の `sess_10_rotation` が入れ替えの表を流している）。入口全体は流していないので、通るかは未確認。
   - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。
   - `session`・`token` の入口をメモリの保存先に流す試験は #8009。`audit` の入口と残りの追跡先は親 #5230（`TASK-718`）。
-- `principal` の拒否・上書き・記録・role は表 `contract::principal::profile::profile_cases`（8 件）で見る（#8002）。同じ本人への別の連絡先・role の同時の保存（`AUDB-15`）と保存した時刻（`AUDB-16`）は見ない。拒否の分類と記録の種別は未決で、変われば期待も直す。
+- `principal` の拒否・上書き・記録・role は表 `contract::principal::profile::profile_cases`（8 件）で見る（#8002）。同じ本人への別の連絡先・role の同時の保存（`AUDB-15`）と保存した時刻（`AUDB-16`）は見ない（追跡先は親 #5230）。拒否の分類と記録の種別は未決で、変われば期待も直す。
 - `record_registration_attempt`・`match_registration_attempt`（`LIFE-11`・`THRT-25`）は、`invitation` のどのケースも呼ばない。追跡先は #8003。
 - `TombstoneLedger`・`LedgerApplicationStore` は、入口も表も無い。追跡先は #1546（`TASK-617`）。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」はしていない。招待の照会の口の公開は `crates/core/src/invitation.rs` の `TODO(TASK-584)` の判断を待つ。追跡先は #8003。
