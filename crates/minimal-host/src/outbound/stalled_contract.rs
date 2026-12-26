@@ -35,7 +35,7 @@ const ROUNDS: usize = 20;
 const REVOCATIONS: usize = 50;
 /// 打ち切り時間（[`INITIAL_TIME_LIMIT`]）の前後の許容。
 const CUTOFF_TOLERANCE: Duration = Duration::from_millis(250);
-/// 失効の予定時刻から正常な受け口の応答が返るまでの上限（`T_send`）。
+/// 失効の予定時刻から正常な受け口の応答が返るまでの上限（`T_send`）。再送が予定から受け口に届くまでの上限にも使う。
 const HEALTHY_DELAY_LIMIT: Duration = Duration::from_secs(1);
 /// 失効の間隔。
 const STAGGER: Duration = Duration::from_millis(8);
@@ -223,7 +223,7 @@ struct Resolved {
     result: Result<u16, OutboundError>,
     /// 最初の `poll` の直前から解決までの時間。
     took: Duration,
-    /// 失効の予定時刻から解決までの時間。
+    /// 送出（失効・生存確認・再送）の予定時刻から解決までの時間。
     delay: Duration,
     /// 解決した時刻。
     at: Instant,
@@ -350,7 +350,7 @@ impl Drop for Watch {
 
 /// `sends`（時刻順）を予定の時刻に始め、全て解決するか `deadline` まで流す。
 ///
-/// `sends` が残る間は、`beat` から 1 秒ごとに生存確認も始める。`beat` は次の予定で、次の呼び出しへ引き継ぐ。
+/// `sends` が残るか、生存確認以外の送出が未解決の間は、`beat` から 1 秒ごとに生存確認も始める。`beat` は次の予定で、次の呼び出しへ引き継ぐ。
 async fn drive<F>(
     sends: &[(Instant, Kind)],
     deadline: Instant,
