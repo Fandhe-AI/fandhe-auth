@@ -1,0 +1,24 @@
+# TASK-236 追記: passkey の追加の書き込みにセッションの条件を足す（2026-12-26。#7965 の 2/5。#7990）
+
+鮮度の判定の記録（同じ `TASK-236`）の 9 章の残り（鮮度の判定と書き込みの間にセッションが失効する隙間）と、同じ章の「`finish_passkey_add` は `register_credential` を呼ぶだけ」の記述への追記。
+
+- この変更で、passkey の追加の隙間を塞いだ。`finish_passkey_add` は `register_additional_credential` を呼び、操作中のセッションが今も有効であること（`ActingSessionCondition`）を書き込みと同じ 1 操作の条件にする（`SESS-38`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)）。
+- 同じ操作は、本人が登録済み（`Enrolled`）であることも条件にする。未登録・記録なしは、セッションの条件の不成立と同じ 1 種類の拒否で、credential も登録状態も変えない。この操作から登録状態を進める処理は外した。`register_credential` と許可の消費は変えていない。
+- 登録済みの条件は `IDLK-17`（`IDLK-21` の (a)(b)）に合わせて厳しくする向きの Claude の案で、`D-2026-12-26-1` の (3)(l) の決定には無い。判定は利用者が行う。
+- メモリ実装と PostgreSQL の参照実装（試験専用）にそろえた。契約テストの追加の表は 5 件になり、値を入れ替えた旧いセッション ID の拒否と未登録の本人の拒否を含む。
+
+残り（決める人は利用者）:
+
+- 塞いだのは passkey の追加だけ。復旧コードの発行は #7991、passkey の削除は #7992 で直す。連絡先の変更と招待の発行は #7989 で扱った。
+- `start_passkey_add` は登録状態を見ず、未登録の本人にも state を発行する（finish で拒否する）。「最初の登録が要る」の区別は作っていない（`TASK-759`）。
+- 本番の呼び出しは無い。通知と記録（`TASK-254`・`TASK-484`）は、鮮度の判定の記録（同じ `TASK-236`）の 9 章のまま。
+
+検証（2026-12-26）:
+
+- `cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-adapter-pg -p fandhe-auth-load-harness --no-fail-fast`: 終了コード 0（成功 5501、失敗 0、無視 283）。
+- `cargo test --locked -p fandhe-auth-adapter-pg --test <名前> -- --ignored --test-threads=1`: `credential_additional_pg`（2 件）・`enrollment_contract_pg`（1 件）・`credential_lifecycle_pg`（4 件）とも終了コード 0。
+- `make lint`・`make secret-expose`・`make secret-impl`・`make crate-deps`・`make crypto-scan`・`make db-contract`・`make audit-ids`・`make check`: いずれも終了コード 0。
+- 手元の変異（コミットしていない）: メモリ実装の登録済みの条件を外すと追加の表の 1 件が落ちた。PostgreSQL の保存の文から `e.enrolled` を外すと追加の表の 1 件と `enrollment_no_revert_scan`（R5）が落ちた。偽の実装では条件を省く陰性対照を試験に持つ。
+- `security-auditor` の監査は 3 回流した（AI による一次監査。安全の確定ではない。`CG-2`）。3 回目は高 0・中 0・低 2 で、低は直した。
+- 上の件数は `main` の取り込みの前のもの。取り込みと版上げの後に流し直し、`fandhe-auth-client` を足した 6 crate の `cargo test` は終了コード 0（成功 5919、失敗 0、無視 285）、上の PostgreSQL の 3 本も終了コード 0 だった。
+- 以前からの中 3 件は、この変更で悪化しておらず、直す issue が開いているので持ち越した: 追加で通知と監査の記録が残らない（#2498・#2451）、復旧コードの発行の同じ隙間（#7991）、passkey の削除の同じ隙間（#7992）。
