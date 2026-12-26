@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、墓標の台帳の表 `contract::tombstone_ledger::cases`（4 件）・`contract::ledger_application::cases`（3 件）と入口 `suite::tombstone_ledger`・`suite::ledger_application`（`_report` を含む）を追加した（`TASK-616` 7/8・`AUDB-68`・`ORST-3`・`ORST-4`・`ORST-13`・`LIB-12`）。追記と採番、人の actor の拒否、受けた ID の再適用、接続の 2 つの一覧を確かめる。2 プロセス・途中停止・台帳先行・同時の再適用・記録が付いた通常の操作は見ない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この 2 つの入口を流す実装は `TombstoneLedger`・`LedgerApplicationStore` を満たす必要がある。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-core` の `CredentialRevocation` に `with_ledger_entry`・`ledger_entry`、`RecoveryCompletion` に `with_ledger_records`・`ledger_records` を追加し、`RevocationStore::revoke_credential_with_notice`・`RecoveryFlowStore::complete_recovery` の実装に、台帳の記録が付いた呼び出しの義務を足した（`TASK-616` 6/8・`AUDB-68`・`ORST-9`・`ORST-16`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: 実装は、記録があるときに状態の更新・番号の記録・適用済みの番号の前進を 1 つのトランザクションにする。番号を持てない実装は、何も変えず `StoreError::Unknown` を返す（黙って無視しない）。詳しくは各操作の doc。記録を付けない呼び出しの挙動は変えない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、契約ごとに全部の表を流す入口の module `suite`（`suite::<契約>`・`suite::<契約>_report`・`suite::Report`・`suite::TABLES`・`suite::EMPTY_TABLES`）を追加した。あわせて `runner::Report` を `runner::TableRun` に改名し、`TableRun`・`CaseOutcome` の欄を非公開にした（`TASK-718` 2/10・`LIB-8`・`LIB-11`・`LIB-12`・`AUDB-6`）。名前は仮称で人の確認待ち。

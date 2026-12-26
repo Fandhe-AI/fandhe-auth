@@ -68,3 +68,11 @@ PostgreSQL の参照実装の試験は `crates/adapter-pg/tests/ledger_backed_op
 - 削除の側の構築子と読み取りの名前は `with_ledger_entry`・`ledger_entry`（`tests/db_contract_tombstone_ledger.rs` の L3 が、`ledger` と書き込みの語を持つ関数名を台帳へ書く別の口とみなすため。走査は変えない）。復旧の側は `with_ledger_records`・`ledger_records`。
 - 固定の表の更新 3 件: `deprovision_call_site_scan.rs` に `ledger_append.rs` の失効の呼び出し 1 件を足し、`passkey_delete.rs` の同じ呼び出し 1 件を外した（`passkey_delete` が台帳先行の入口を通すため）。`free_text_judgement_scan.rs` に port の trait 3 件の分類を足した。`important_operation_gate_scan.rs` は、削除の入口の書き込みの語を `.revoke_credential_with_notice(` から `remove_credential_ledger_first(` に替え、呼び出し箇所の表を 17 件から 19 件にした（書き込みが `ledger_append` に移り、入口の本体には台帳先行の関数の呼び出しだけがあるため。その関数は鮮度を確かめないので、呼ぶのが関門を持つ `passkey_delete` だけであることも固定した）。
 - 復旧の完了の入口は、完了の入力を呼び出し元から受けず、認証済みのセッションから組み立てる形にした（`SessionId` を `expose()` で比べないため）。
+
+## 7/8 の契約テスト（2026-12-26。#869）
+
+- 足した表: `tombstone_ledger::cases`（`AUDB-68/append-read-back`・`concurrent-append`・`no-late-record`・`automatic-actor-refused`）と `ledger_application::cases`（`AUDB-68/accepted-ids-reapply`・`ORST-4/connection-in-one-list`・`ORST-13/automatic-actor-not-applied`）。検知の確認は `crates/db-tests/tests/ledger_fake.rs`、参照実装に流すのは `crates/adapter-pg/tests/ledger_contract_pg.rs`（`#[ignore]`。CI では流れない）。
+- 見ない範囲: 保存先の差し替えの枠、2 プロセス・途中停止、台帳先行、`ledger_ahead`、再適用の 2 回連続・同時、契約を経ない記録と警報の守り全体、変異の一式（`TASK-617`）。記録が付いた通常の操作の義務（#1546）。対象の ID 型が無い 4 種類（#1583）。漏えい報告による自動の失効の種別（#1582・#5671）。
+- 限界: 自動の actor の追記の拒否は core の型が行い、保存先には届かない。`no-late-record` は実際の DB では重なりが確率的で、合格は証明にならない。番号を越えて進めるかは未決（#2132）で、期待は今の契約の doc に合わせた。
+- 人の確認待ち（Claude の案）: ケースの ID・名前。NUL を含む ID・長い ID の追記を台帳が拒む実装を合格にする扱い。`Retryable` を 20 回までやり直す扱い。
+- 参照実装の合格は組込み先の合格に数えず、`AUDB-68`・`ORST-3`・`ORST-4`・`ORST-13` を満たした・確定したとはしない（`ACPT-7`）。
