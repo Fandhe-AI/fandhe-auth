@@ -229,7 +229,7 @@ pub(crate) fn load_registrations(
     not(test),
     expect(
         dead_code,
-        reason = "no production caller until the registry loader is published (TASK-726)"
+        reason = "no production caller until the registry loader is published (TODO(TASK-726): #7977)"
     )
 )]
 pub(crate) fn load_registrations_checked(

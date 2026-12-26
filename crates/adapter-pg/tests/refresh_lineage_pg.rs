@@ -10,8 +10,8 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     ChangeKind, NewRefresh, PresentedRefresh, Recorded, RefreshJti, RefreshLineageRevocation,
-    RefreshRotation, RefreshRotationOutcome, Rejection, SessionId, SessionRevocation, SessionStore,
-    StoreError, TokenStore,
+    RefreshRotation, RefreshRotationOutcome, Rejection, SessionId, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
@@ -66,6 +66,23 @@ async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
         .await
         .expect("revocation schema");
     (running, pool)
+}
+
+async fn assign(sessions: &PgSessionStore, id: &SessionId, scope: SessionScope) {
+    let change = SessionScopeAssignment::new(id.clone(), scope, 1);
+    sessions
+        .assign_session_scope(Recorded::new(change, ChangeKind::Issuance))
+        .await
+        .expect("scope");
+}
+
+/// 期限が `expires_at_ms` の通常のスコープのセッションを置く。
+async fn seed_standard(sessions: &PgSessionStore, id: &SessionId, expires_at_ms: i64) {
+    sessions
+        .seed_session(id, 1, 1, expires_at_ms)
+        .await
+        .expect("session");
+    assign(sessions, id, SessionScope::Standard).await;
 }
 
 /// 失効の観測: (未失効の系列数, jti の失効の記録数, 通知の結び付き数)。
@@ -173,10 +190,7 @@ async fn rotation_requires_a_valid_owner_session() {
 
     // 陽性の対照: 有効なセッションの系列は回転できる。
     let (s1, a0, a1) = (rand_secret(), rand_secret(), rand_secret());
-    sessions
-        .seed_session(&sid(&s1), 1, 1, exp)
-        .await
-        .expect("session");
+    seed_standard(&sessions, &sid(&s1), exp).await;
     rev.seed_session_lineage(&sid(&s1), &refresh(10, &a0, 1_000_000))
         .await
         .expect("lineage");
@@ -187,10 +201,7 @@ async fn rotation_requires_a_valid_owner_session() {
 
     // 期限の境界: exp-1 は成立、exp と exp+1 は一様の拒否で行は変わらない。
     let (s2, b0, b1) = (rand_secret(), rand_secret(), rand_secret());
-    sessions
-        .seed_session(&sid(&s2), 1, 1, exp)
-        .await
-        .expect("session");
+    seed_standard(&sessions, &sid(&s2), exp).await;
     rev.seed_session_lineage(&sid(&s2), &refresh(20, &b0, 1_000_000))
         .await
         .expect("lineage");
@@ -207,10 +218,7 @@ async fn rotation_requires_a_valid_owner_session() {
 
     // セッションの失効（系列を失効させない口）の後の回転は拒否。行は変わらない。
     let (s3, c0, c1) = (rand_secret(), rand_secret(), rand_secret());
-    sessions
-        .seed_session(&sid(&s3), 1, 1, 10_000)
-        .await
-        .expect("session");
+    seed_standard(&sessions, &sid(&s3), 10_000).await;
     rev.seed_session_lineage(&sid(&s3), &refresh(30, &c0, 1_000_000))
         .await
         .expect("lineage");
@@ -230,6 +238,41 @@ async fn rotation_requires_a_valid_owner_session() {
         Err(REJECTED)
     );
     assert_eq!(consumed().await, n0);
+
+    // 復旧スコープ・スコープ未保存の持ち主の回転は拒否し、行は変わらない（LIFE-29）。
+    let tokens = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM refresh_tokens")
+            .fetch_one(&pool)
+            .await
+            .expect("count")
+    };
+    for (jti, scope) in [
+        (50, Some(SessionScope::RecoveryPasskeyRegistration)),
+        (60, None),
+    ] {
+        let (s, e0, e1) = (rand_secret(), rand_secret(), rand_secret());
+        sessions
+            .seed_session(&sid(&s), 1, 1, 10_000)
+            .await
+            .expect("session");
+        if let Some(scope) = scope {
+            assign(&sessions, &sid(&s), scope).await;
+        }
+        rev.seed_session_lineage(&sid(&s), &refresh(jti, &e0, 1_000_000))
+            .await
+            .expect("lineage");
+        let before = (consumed().await, counts(&pool).await, tokens().await);
+        assert_eq!(
+            store.rotate_refresh(rotate(&e0, jti + 1, &e1, 100)).await,
+            Err(REJECTED),
+            "{scope:?}"
+        );
+        assert_eq!(
+            (consumed().await, counts(&pool).await, tokens().await),
+            before,
+            "{scope:?}"
+        );
+    }
 
     // 持ち主の無い系列の回転は拒否（安全側）。
     let d0 = rand_secret();
