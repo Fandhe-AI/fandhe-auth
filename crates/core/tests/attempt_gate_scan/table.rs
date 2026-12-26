@@ -4,7 +4,7 @@
 pub enum Kind {
     /// 利用者の判定待ち。「0 件」に数えない。
     Pending,
-    /// 値を型に入れるだけ（`new` は表に要らない）。
+    /// 値を型に入れるだけ（戻り値が型そのものの `new` は表に要らない）。
     Constructor,
     /// `HOST-26` が引く行の検証に当たらないという読み。
     OutOfScope,
@@ -21,6 +21,8 @@ const PKCE: &str = "交換の束縛の照合（`THRT-22` の提出の部品と�
 const EXTERNAL: &str =
     "外部 IdP へのコードの交換。ログインの上限の行に当たるかは判定待ち（Claude の読み）";
 const HOLD: &str = "値を要求に入れるだけで、照合しない（Claude の読み）";
+const SHAPE: &str =
+    "値の形（空・長さ・時刻の順・重複）を見て型に入れるだけで、照合しない（Claude の読み）";
 const WRITE: &str = "発行した値の書き込みで、提示の検証でない（Claude の読み）";
 const SESSION: &str = "セッションの値の操作（3/8 の記録の (d)）";
 const GRANT: &str = "許可の ID を受け取る操作（3/8 の記録の (d)）";
@@ -32,7 +34,7 @@ const OUTBOX: &str = "失効の通知の送出の完了の記録で、提示の�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 65] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 81] = [
     ("core/src/invitation.rs", "", "decide_invite_start", Kind::Pending, DECIDE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "find_recovery_code_owner", Kind::Pending, STORE),
@@ -51,6 +53,22 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 65] = [
     ("plugin-oidc/src/token_exchange.rs", "", "exchange_code", Kind::Pending, EXTERNAL),
     ("core/src/outbound_http.rs", "OutboundRequest", "with_header", Kind::Constructor, HOLD),
     ("core/src/outbound_http.rs", "OutboundRequest", "with_body", Kind::Constructor, HOLD),
+    ("core/src/db_contract/auth_code.rs", "AuthCodeValue", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/invitation.rs", "PresentedInvitation", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/invitation.rs", "PresentedReinvitation", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/invitation.rs", "RegistrationBinding", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/pending_authz.rs", "PendingAuthzKey", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/pending_authz.rs", "name", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/recovery_code.rs", "NewRecoveryCode", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/recovery_code.rs", "PresentedRecoveryCode", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/recovery_flow.rs", "RecoveryStart", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/session.rs", "PresentedSession", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/session_handle.rs", "SessionHandle", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/token.rs", "IssuedTokenSet", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/token.rs", "NewRefresh", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/token.rs", "PresentedRefresh", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/token.rs", "RefreshRotation", "new", Kind::Constructor, SHAPE),
+    ("plugin-oidc/src/id_token.rs", "IdToken", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/auth_code.rs", "AuthCodeStore", "issue_auth_code", Kind::OutOfScope, WRITE),
     ("core/src/db_contract/device_request.rs", "DeviceRequestStore", "insert_unique_user_code", Kind::OutOfScope, WRITE),
     ("core/src/db_contract/session.rs", "SessionStore", "authenticate_session", Kind::OutOfScope, SESSION),

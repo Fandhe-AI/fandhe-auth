@@ -1,11 +1,11 @@
 //! 前段の口（`AttemptGate`）を取らない公開の検証の関数の走査（`TASK-815` 4/8。`HOST-26`）。Docker 不要。
 //!
-//! 範囲は `crates/*/src` のうち試験専用でない全 crate（`#[cfg(test)]` を除く）。外す口は置かない。
-//! G1 検証の関数の候補は、口を引数に取るか固定の表にあること。G2 口の答えを外へ出さない・持たない。
-//! G3 前段を通ったことを示す型と、口を取る関数の戻り値を固定する。G4 `InviteLookup` を公開しない（#7982）。
+//! 範囲は `crates/*/src` のうち試験専用でない全 crate（`#[cfg(test)]` を除く）。G1 検証の関数の候補は、口を引数に取るか固定の表にあること。G2 口の答えを外へ出さない・持たない。
+//! G3 前段を通ったことを示す型（定義は欄が非公開の struct）と、口を取る関数の戻り値を固定する。G4 `InviteLookup` を公開しない（#7982）。
 //! 表の区分 `Pending` は利用者の判定待ちで、「0 件」はこれを除いた件数。`HOST-26` は検討中のまま（`ACPT-7`）。
 //!
 //! 限界: マクロが作るコード・別名の再輸出・外部 crate の型と trait の実装の引数は見えない。
+//! `SecretString` を欄に持つ型は、種の型を除き G1 の候補に広げない。
 //! 種の型を受けず動詞で始まらない関数は候補に入らない。口を欄に持つ型の `self`・`AttemptGate` を継ぐ trait は
 //! 口と読まない。`Option` で包んだ口は見分けない。口を引数に取ることは、検証の前に 1 回呼ぶことを示さない。
 //! 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。規則 ID と表の形は案で人の確認待ち。
@@ -205,7 +205,7 @@ fn says_passed(name: &str) -> bool {
 
 struct Report {
     bad: Vec<String>,
-    /// 表を要らない `new`（値を型に入れるだけ）の数。
+    /// 表を要らない `new`（戻り値が型そのもの）の数。
     constructors: usize,
     public_funcs: usize,
 }
@@ -261,7 +261,8 @@ fn judge(all: &[&Unit]) -> Report {
             if !secret && !is_verb(&f.name) {
                 continue;
             }
-            if f.name == "new" && f.returns_self {
+            // 照合の結果を返せる形（`Option`・`Result`・async など）の `new` は表に要る。
+            if f.name == "new" && !f.is_async && f.output == [f.owner.clone()] {
                 r.constructors += 1;
                 continue;
             }
@@ -282,6 +283,9 @@ fn judge(all: &[&Unit]) -> Report {
                     r.bad
                         .push(format!("G3 {path} field {marker} of {}", t.name));
                 }
+            }
+            if MARKERS.iter().any(|m| m.0 == t.name) && !t.sealed {
+                r.bad.push(format!("G3 {path} open {}", t.name));
             }
             if t.public && (says_passed(&t.name) || t.name.starts_with(GATE)) {
                 r.bad.push(format!("G3 {path} name {}", t.name));
@@ -416,7 +420,7 @@ fn host26_public_verifiers_take_the_attempt_gate() {
         "走査したファイルが少ない"
     );
     assert!(r.public_funcs >= 900, "公開の関数が少ない");
-    assert!(r.constructors >= 25, "構築子が少ない");
+    assert!(r.constructors >= 7, "構築子が少ない");
 }
 
 #[test]

@@ -43,6 +43,9 @@ fn host26_scan_detects_verifiers_without_the_gate() {
         "pub fn take<T>(v: T) where T: AsRef<SecretString> {}",
         "impl PresentedRefresh { pub fn matches(&self, other: &[u8]) -> bool {} }",
         "pub fn try_verify_x(v: &[u8]) {}",
+        "impl S { pub fn new(c: &PresentedRecoveryCode, stored: &[u8]) -> Option<Self> {} }",
+        "impl S { pub fn new(c: &PresentedRecoveryCode) -> Result<Self, ()> {} }",
+        "impl S { pub async fn new(c: &PresentedRecoveryCode) -> Self {} }",
         // 口の名前に似た型・型引数の名前・戻り値の口は、口を取ると読まない。
         "pub fn verify_x<G: MyAttemptGate>(g: &G) {}",
         "pub fn verify_x<AttemptGate>(g: AttemptGate) {}",
@@ -94,6 +97,27 @@ fn host26_scan_detects_new_proof_of_passing() {
 }
 
 #[test]
+fn host26_scan_detects_markers_that_anyone_can_build() {
+    for src in [
+        "pub struct InviteValueChecked;",
+        "pub struct InviteValueChecked {}",
+        "pub struct InviteValueChecked();",
+        "pub struct InviteValueChecked { pub _p: () }",
+        "pub struct InviteStartAccepted(pub (u8, u8));",
+        "pub enum InviteStartAccepted { V(()) }",
+    ] {
+        expect(src, "G3");
+    }
+    for src in [
+        "pub struct InviteValueChecked { pub(crate) _p: () }",
+        "pub struct InviteStartAccepted(());",
+    ] {
+        let bad = added("zz-new/src/lib.rs", src);
+        assert!(bad.is_empty(), "{src} {bad:?}");
+    }
+}
+
+#[test]
 fn host26_scan_ignores_allowed_forms() {
     for src in [
         "pub(crate) fn verify_x(code: &PresentedRecoveryCode) {}",
@@ -106,6 +130,7 @@ fn host26_scan_ignores_allowed_forms() {
         "pub fn checked_add(a: u8) {}",
         "use a::AttemptDecision; fn f() { match x { AttemptDecision::Allow => {} } }",
         "pub(crate) fn ask() -> AttemptDecision {}",
+        "impl S { pub fn new(c: PresentedRecoveryCode) -> Self {} }",
     ] {
         let bad = added("zz-new/src/lib.rs", src);
         assert!(bad.is_empty(), "{src} {bad:?}");

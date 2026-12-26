@@ -260,8 +260,7 @@ pub struct Func {
     pub input: Vec<String>,
     /// 戻り値（`Self` は指す型に置き換える）。
     pub output: Vec<String>,
-    /// 戻り値の字句に `Self` が現れた。
-    pub returns_self: bool,
+    pub is_async: bool,
 }
 
 /// 型の定義。`fields` は欄・列挙子の字句（非公開の欄も含む）。
@@ -269,6 +268,8 @@ pub struct Type {
     pub name: String,
     pub public: bool,
     pub fields: Vec<String>,
+    /// 欄のある `struct` で、公開の欄が無い（外の crate は値を組み立てられない）。
+    pub sealed: bool,
 }
 
 /// trait の実装の頭。
@@ -308,6 +309,17 @@ fn is_public(t: &[String], i: usize) -> bool {
         head -= 1;
     }
     head > 0 && t[head - 1] == "pub"
+}
+
+/// 単独の `pub`。`pub(crate)` などの限定は数えない。読めない形は公開の側に倒す。
+fn has_public_field(fields: &[String]) -> bool {
+    fields.iter().enumerate().any(|(i, x)| {
+        let restricted = is(fields, i + 1, "(")
+            && ["crate", "super", "self", "in"]
+                .iter()
+                .any(|w| is(fields, i + 2, w));
+        x == "pub" && !restricted
+    })
 }
 
 fn replace_self(t: &mut [String], owner: &str) {
@@ -400,6 +412,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                 out.types.push(Type {
                     name: name.clone(),
                     public: is_public(t, i),
+                    sealed: t[i] == "struct" && !fields.is_empty() && !has_public_field(&fields),
                     fields,
                 });
             }
@@ -467,7 +480,10 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                 if output.first().is_some_and(|x| x == "->") {
                     output.remove(0);
                 }
-                let returns_self = output.iter().any(|x| x == "Self");
+                let mut head = i;
+                while head > 0 && matches!(t[head - 1].as_str(), "const" | "unsafe" | "extern") {
+                    head -= 1;
+                }
                 replace_self(&mut input, &owner);
                 replace_self(&mut output, &owner);
                 out.funcs.push(Func {
@@ -476,7 +492,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     owner,
                     input,
                     output,
-                    returns_self,
+                    is_async: head > 0 && t[head - 1] == "async",
                 });
             }
             _ => {}
