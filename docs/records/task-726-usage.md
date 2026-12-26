@@ -61,7 +61,9 @@
 - `ConfigError` は項目名（`item()`）と種類（`kind()`）だけを持ち、設定の値を持たない（`SECR-23`）。
 - 返るのは最初の 1 件だけで、未設定を先に見る。直してもう一度呼ぶ。複数の欠陥でどれが先に出るかに依存しない。
 - `ConfigErrorKind` は `non_exhaustive`。種類は rustdoc を読み、`match` には残りの腕を置く。
-- 関係式の違反では、変えた欄と報告される欄が違う組がある（`-coverage` の 2 章の 2 つ目の表の 3 組）。
+- 関係式の違反では、変えた欄と報告される欄が違う組がある。`-coverage` の 2 章の 2 つ目の表の 3 組のほかに、少なくとも次の 2 組がある。
+  - `api_key_max_lifetime` を既定の期限（`api_key_default_lifetime`）より短くすると、`api_key_default_lifetime`・`TooLong` が返る。
+  - `change_feed_retention` を `notice_retry_cutoff` より長くすると、`notice_retry_cutoff`・`TooShort` が返る。
 
 ## 5. `Ok` が保証しないこと
 
@@ -71,6 +73,7 @@
 - 検査だけがあり、値を使う処理が無い欄がある。`crates/*/src/` を欄の読み出しの呼び出し形
   （`.欄名()`）で検索し、`auth_config` の module と試験のファイルを除くと、読み出しがある欄は 13、無い欄は 19 だった。
   読み出し側は、欄の値を各領域の型へ移すところである。別の呼び方は拾わない発見的な数えである。
+  読み出しがあることは、設定した値が実行時の処理に効くことを意味しない。
 - `status_snapshot_max_age` と `delivered_code_length` は上限が無く、`InviteValueFormat`・`TokenExchangeLimits` は一覧に無い。扱いは #8021。
 - `client_assertion_max_lifetime` は設定値を見るだけで、assertion の実行時の検査はしない（`OCL-25`）。
 
