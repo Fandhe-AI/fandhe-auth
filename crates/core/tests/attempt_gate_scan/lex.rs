@@ -260,6 +260,8 @@ pub struct Func {
     pub input: Vec<String>,
     /// 戻り値（`Self` は指す型に置き換える）。
     pub output: Vec<String>,
+    /// 第 1 引数が `self`（`&`・`mut`・生存期間つきを含む）。`input` には型が現れない。
+    pub receiver: bool,
     pub is_async: bool,
 }
 
@@ -323,6 +325,16 @@ fn has_public_field(fields: &[String]) -> bool {
                     && is(fields, i + 3, ")")));
         x == "pub" && !restricted
     })
+}
+
+/// 引数の並びの先頭が受け手の `self` か。
+fn takes_self(params: &[String]) -> bool {
+    let mut i = usize::from(is(params, 0, "&"));
+    if is(params, i, "'") {
+        i += 2;
+    }
+    i += usize::from(is(params, i, "mut"));
+    is(params, i, "self") && !is(params, i + 1, "::")
 }
 
 fn replace_self(t: &mut [String], owner: &str) {
@@ -407,7 +419,11 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                 else {
                     continue;
                 };
-                let at = until(t, i + 2, &["{", "(", ";"])?;
+                let mut at = until(t, i + 2, &["{", "(", ";", "where"])?;
+                // `where` 節の丸括弧は欄でないので、節を飛ばして本体を取る。
+                if t[at] == "where" {
+                    at = until(t, at + 1, &["{", ";"])?;
+                }
                 let fields = match t[at].as_str() {
                     ";" => Vec::new(),
                     _ => t[at + 1..closing(t, at)?].to_vec(),
@@ -495,6 +511,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     owner,
                     input,
                     output,
+                    receiver: takes_self(&t[open + 1..close]),
                     is_async: head > 0 && t[head - 1] == "async",
                 });
             }

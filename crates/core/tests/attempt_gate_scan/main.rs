@@ -1,13 +1,13 @@
 //! 前段の口（`AttemptGate`）を取らない公開の検証の関数の走査（`TASK-815` 4/8。`HOST-26`）。Docker 不要。
 //!
 //! 範囲は `crates/*/src` のうち試験専用でない全 crate（`#[cfg(test)]` を除く）。外す口は置かない。
-//! G1 検証の関数の候補は、口を引数に取るか固定の表にあること。G2 口の答えを外へ出さない・持たない。
+//! G1 検証の関数の候補（`self` の受け手も型を受けると数える）は、口を引数に取るか固定の表にあること。G2 口の答えを外へ出さない・持たない。
 //! G3 前段を通ったことを示す型（定義は欄が非公開の struct）と、口を取る関数の戻り値を固定する。G4 `InviteLookup` を公開しない（#7982）。
 //! 表の区分 `Pending` は利用者の判定待ちで、「0 件」はこれを除いた件数。`HOST-26` は検討中のまま（`ACPT-7`）。
 //!
 //! 限界: マクロが作るコード・別名の再輸出・外部 crate の型と trait の実装の引数は見えない。
 //! `SecretString` を欄に持つ型は、種の型を除き G1 の候補に広げない。
-//! 種の型を受けず動詞で始まらない関数は候補に入らない。口を欄に持つ型の `self`・`AttemptGate` を継ぐ trait は
+//! 種の型を受けず動詞で始まらない関数は候補に入らない。trait のメソッドの `self` は実装する型と読まない。口を欄に持つ型の `self`・`AttemptGate` を継ぐ trait は
 //! 口と読まない。`Option` で包んだ口は見分けない。口を引数に取ることは、検証の前に 1 回呼ぶことを示さない。
 //! 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。規則 ID と表の形は案で人の確認待ち。
 
@@ -239,7 +239,8 @@ fn judge(all: &[&Unit]) -> Report {
                 if has(&f.output, &[marker]) && !returned_by.contains(&f.name.as_str()) {
                     r.bad.push(format!("G3 {path} returns {marker} {}", f.name));
                 }
-                if has(&f.input, &[marker]) && !taken_by.contains(&f.name.as_str()) {
+                let takes = has(&f.input, &[marker]) || (f.receiver && f.owner == marker);
+                if takes && !taken_by.contains(&f.name.as_str()) {
                     r.bad.push(format!("G3 {path} takes {marker} {}", f.name));
                 }
             }
@@ -257,8 +258,10 @@ fn judge(all: &[&Unit]) -> Report {
                 continue;
             }
             // G1
-            let secret =
-                has(&f.input, &["SecretString"]) || f.input.iter().any(|x| carriers.contains(x));
+            // `self` の受け手は、指す型を受けるのと同じに数える。
+            let secret = has(&f.input, &["SecretString"])
+                || f.input.iter().any(|x| carriers.contains(x))
+                || (f.receiver && (f.owner == "SecretString" || carriers.contains(&f.owner)));
             if !secret && !is_verb(&f.name) {
                 continue;
             }

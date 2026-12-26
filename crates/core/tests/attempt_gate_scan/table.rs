@@ -6,6 +6,8 @@ pub enum Kind {
     Pending,
     /// 値を型に入れるだけ（戻り値が型そのものの `new` は表に要らない）。
     Constructor,
+    /// `self` を受けて持っている値を返すだけ。
+    Accessor,
     /// `HOST-26` が引く行の検証に当たらないという読み。
     OutOfScope,
     /// 契約テストの部品（`db-tests`）。
@@ -28,13 +30,13 @@ const SESSION: &str = "セッションの値の操作（3/8 の記録の (d)）"
 const GRANT: &str = "許可の ID を受け取る操作（3/8 の記録の (d)）";
 const SENDER: &str = "利用側が更新の要求を送る口で、照合しない（Claude の読み）";
 const RULE: &str = "`HOST-26` が引く行の検証に当たらない設定・規則の判定（Claude の読み）";
-const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻し・結果の判定）";
-
+const ACCESSOR: &str = "持っている値を読み出すだけで、照合しない（本体を読んだ Claude の読み）";
 const OUTBOX: &str = "失効の通知の送出の完了の記録で、提示の検証でない（Claude の読み）";
+const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻し・結果の判定）";
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 81] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 120] = [
     ("core/src/invitation.rs", "", "decide_invite_start", Kind::Pending, DECIDE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "find_recovery_code_owner", Kind::Pending, STORE),
@@ -69,11 +71,51 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 81] = [
     ("core/src/db_contract/token.rs", "PresentedRefresh", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/token.rs", "RefreshRotation", "new", Kind::Constructor, SHAPE),
     ("plugin-oidc/src/id_token.rs", "IdToken", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/auth_code.rs", "AuthCodeValue", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/auth_code.rs", "NewAuthCode", "expires_at_ms", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/auth_code.rs", "NewAuthCode", "grant", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/auth_code.rs", "NewAuthCode", "session", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/auth_code.rs", "NewAuthCode", "value", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/device_request.rs", "UserCodeHmac", "expose", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationRedemption", "binding", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationRedemption", "first_credential", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationRedemption", "invitation", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationRedemption", "principal", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationRedemption", "state", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "PresentedInvitation", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "PresentedReinvitation", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationAttempt", "at_ms", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationAttempt", "binding", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationAttempt", "credential", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationAttempt", "invitation", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationAttempt", "principal", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationAttempt", "state", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationReplay", "binding", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationReplay", "credential", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationReplay", "invitation", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "RegistrationReplay", "state", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "ReinvitationRedemption", "new_credential", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "ReinvitationRedemption", "reinvitation", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/recovery_code.rs", "PresentedRecoveryCode", "id", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/recovery_code.rs", "PresentedRecoveryCode", "principal", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/recovery_code.rs", "PresentedRecoveryCode", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/recovery_flow.rs", "RecoveryStart", "at_ms", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/recovery_flow.rs", "RecoveryStart", "code", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/recovery_flow.rs", "RecoveryStart", "expires_at_ms", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/recovery_flow.rs", "RecoveryStart", "session", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/token.rs", "PresentedRefresh", "secret", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/token.rs", "RefreshLineageRevocation", "at_ms", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/token.rs", "RefreshLineageRevocation", "presented", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/token.rs", "RefreshRotation", "next", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/token.rs", "RefreshRotation", "now_ms", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/token.rs", "RefreshRotation", "presented", Kind::Accessor, ACCESSOR),
+    ("secret/src/lib.rs", "SecretString", "expose", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/auth_code.rs", "AuthCodeStore", "issue_auth_code", Kind::OutOfScope, WRITE),
     ("core/src/db_contract/device_request.rs", "DeviceRequestStore", "insert_unique_user_code", Kind::OutOfScope, WRITE),
     ("core/src/db_contract/session.rs", "SessionStore", "authenticate_session", Kind::OutOfScope, SESSION),
     ("core/src/db_contract/enrollment.rs", "EnrollmentStore", "consume_first_passkey_grant", Kind::OutOfScope, GRANT),
     ("client/src/refresh_coalesce/session_refresh.rs", "RefreshRequestPort", "request_refresh", Kind::OutOfScope, SENDER),
+    ("core/src/db_contract/revocation.rs", "RevocationStore", "complete_outbox_notice", Kind::OutOfScope, OUTBOX),
     ("core/src/auth_config/validate.rs", "AuthConfig", "validate", Kind::OutOfScope, RULE),
     ("core/src/csrf_gate.rs", "", "decide", Kind::OutOfScope, RULE),
     ("core/src/db_contract/tombstone_ledger.rs", "LedgerEntryKind", "accepts_actor", Kind::OutOfScope, RULE),
@@ -112,7 +154,6 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 81] = [
     ("db-tests/src/contract/token/concurrent/ratio.rs", "", "judge_run_time_ratio", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/type_roundtrip.rs", "", "judge_kind", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/type_roundtrip.rs", "", "judge_roundtrip", Kind::Contract, CONTRACT),
-    ("core/src/db_contract/revocation.rs", "RevocationStore", "complete_outbox_notice", Kind::OutOfScope, OUTBOX),
     ("db-tests/src/contract/recovery_flow.rs", "RecoveryFlowInterruptedComplete", "complete_recovery_interrupted", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/revocation.rs", "OutboxSendTally", "complete_false", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/revocation.rs", "OutboxSenderOutcome", "complete_false", Kind::Contract, CONTRACT),

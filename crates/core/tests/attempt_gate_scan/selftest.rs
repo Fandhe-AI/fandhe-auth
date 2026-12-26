@@ -50,6 +50,13 @@ fn host26_scan_detects_verifiers_without_the_gate() {
         "pub fn verify_x<G: MyAttemptGate>(g: &G) {}",
         "pub fn verify_x<AttemptGate>(g: AttemptGate) {}",
         "pub fn verify_x() -> Box<dyn AttemptGate> {}",
+        // `self` で受ける形は、動詞でない名前でも候補にする。
+        "impl PresentedRecoveryCode { pub fn equals(&self, stored: &[u8]) -> bool {} }",
+        "impl PresentedRefresh { pub fn is_same(self, stored: &[u8]) -> bool {} }",
+        "impl PresentedRefresh { pub fn value<'a>(&'a mut self) -> &'a str {} }",
+        "impl SecretString { pub fn same(mut self: Box<Self>) -> bool {} }",
+        // `where` の中の丸括弧を欄の開始と読まない。
+        "pub struct S<F> where F: Fn(u8) { c: PresentedRefresh, f: F } pub fn take(v: S<u8>) {}",
     ] {
         expect(src, "G1");
     }
@@ -89,6 +96,8 @@ fn host26_scan_detects_new_proof_of_passing() {
         "pub struct AdmittedAttempt;",
         "pub struct AttemptGateToken;",
         "use a::Other as AttemptGate;",
+        "impl InviteValueChecked { pub fn into_ticket(self) -> Ticket {} }",
+        "impl InviteStartAccepted { pub fn duplicate(&self) -> Ticket {} }",
     ] {
         expect(src, "G3");
     }
@@ -106,12 +115,14 @@ fn host26_scan_detects_markers_that_anyone_can_build() {
         "pub struct InviteStartAccepted(pub (u8, u8));",
         "pub struct InviteStartAccepted(pub (crate::X, u8));",
         "pub enum InviteStartAccepted { V(()) }",
+        "pub struct InviteValueChecked<F> where F: Fn(u8) { pub f: F }",
     ] {
         expect(src, "G3");
     }
     for src in [
         "pub struct InviteValueChecked { pub(crate) _p: () }",
         "pub struct InviteStartAccepted(());",
+        "pub struct InviteValueChecked<F> where F: Fn(u8) { pub(crate) f: F }",
     ] {
         let bad = added("zz-new/src/lib.rs", src);
         assert!(bad.is_empty(), "{src} {bad:?}");
@@ -132,6 +143,7 @@ fn host26_scan_ignores_allowed_forms() {
         "use a::AttemptDecision; fn f() { match x { AttemptDecision::Allow => {} } }",
         "pub(crate) fn ask() -> AttemptDecision {}",
         "impl S { pub fn new(c: PresentedRecoveryCode) -> Self {} }",
+        "impl S { pub fn equals(&self, stored: &[u8]) -> bool {} }",
     ] {
         let bad = added("zz-new/src/lib.rs", src);
         assert!(bad.is_empty(), "{src} {bad:?}");
@@ -184,6 +196,7 @@ fn host26_scan_fails_closed_on_unreadable_sources() {
         "include!(\"x.rs\");",
         "#[path = \"x.rs\"] mod x;",
         "pub fn f( {",
+        "pub struct S<F> where F: Fn(u8)",
         "/* open",
     ] {
         assert!(unit("zz-new/src/lib.rs", src).is_err(), "{src}");
