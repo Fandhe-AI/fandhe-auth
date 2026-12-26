@@ -4,7 +4,8 @@
 //! it-harness の `HostComponent` が `start`/`stop` の語で包む。
 //! 1 つの値は 1 回だけ起動する（試験ごとに作り直す）。
 //!
-//! 構築時に設定とポート（[`HostPorts`]）を全て受け、空の [`MemoryStore`] を持つ。設定は構築の中で
+//! 構築時に設定とポート（[`HostPorts`]）を全て受ける。保存先は型引数で、[`MinimalHost::new`] は空の [`MemoryStore`]、
+//! [`MinimalHost::with_store`] は渡された値を持つ。この crate は保存先の契約を要求しない。設定は構築の中で
 //! [`AuthConfig::validate`] に通し、拒否されたら値を作らないので起動もできない（`HOST-17`）。保持するのは検査を通った [`ValidConfig`]。
 //! 流れは [`MinimalHost::accept`] の戻り値から始め、受け付け中だけ通す。`ports`・`store` は準備と読み返しの口で、状態を見ない。
 //! 模擬 Plugin は起動前にだけ明示的に登録する（`PLG-23`）。
@@ -62,29 +63,51 @@ impl fmt::Display for HostError {
 
 impl std::error::Error for HostError {}
 
-/// 最小の組込み先（試験専用）。認証・承認の判定を持たない。
-#[derive(Debug)]
-pub struct MinimalHost {
+/// 最小の組込み先（試験専用）。認証・承認の判定を持たない。`S` は保存先の型。
+pub struct MinimalHost<S = MemoryStore> {
     state: HostState,
     config: ValidConfig,
     ports: HostPorts,
-    store: MemoryStore,
+    store: S,
     registry: PluginRegistry,
     mock_plugins: Vec<MockPlugin>,
 }
 
+/// 保存先の中身も `Debug` も呼ばず、状態だけを出す（`SECR-11`）。
+impl<S> fmt::Debug for MinimalHost<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MinimalHost")
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
 impl MinimalHost {
-    /// 設定を検査し、通ったときだけ構築済み（`Built`）の組込み先を作る。作り方はこれだけ。
+    /// 空の [`MemoryStore`] を持つ組込み先を作る。検査は [`MinimalHost::with_store`] と同じ。
     ///
     /// # Errors
     /// [`AuthConfig::validate`] の拒否をそのまま返す（項目名と種類だけで、設定の値を持たない）。
     pub fn new(config: &AuthConfig, ports: HostPorts) -> Result<Self, ConfigError> {
+        Self::with_store(config, ports, MemoryStore::new())
+    }
+}
+
+impl<S> MinimalHost<S> {
+    /// 設定を検査し、通ったときだけ、渡された保存先を持つ構築済み（`Built`）の組込み先を作る。
+    ///
+    /// # Errors
+    /// [`AuthConfig::validate`] の拒否をそのまま返す。
+    pub fn with_store(
+        config: &AuthConfig,
+        ports: HostPorts,
+        store: S,
+    ) -> Result<Self, ConfigError> {
         let config = config.validate()?;
         Ok(Self {
             state: HostState::Built,
             config,
             ports,
-            store: MemoryStore::new(),
+            store,
             registry: PluginRegistry::new(),
             mock_plugins: Vec::new(),
         })
@@ -102,9 +125,9 @@ impl MinimalHost {
         &self.ports
     }
 
-    /// ストレージ契約のメモリ実装。
+    /// 保存先（[`MinimalHost::new`] ではストレージ契約のメモリ実装）。
     #[must_use]
-    pub fn store(&self) -> &MemoryStore {
+    pub fn store(&self) -> &S {
         &self.store
     }
 

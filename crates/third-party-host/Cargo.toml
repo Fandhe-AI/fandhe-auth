@@ -15,7 +15,7 @@ workspace = true
 # 仮称（人が確定する）。通常の依存は core だけ、db-tests は試験だけ（D-2026-12-24-9 の (3)(a)）。
 # 許可表は secret も認めるが、コードで使わないので宣言しない。どの crate からも依存されない。
 [dependencies]
-fandhe-auth-core = { path = "../core", version = "=0.0.3" }
+fandhe-auth-core = { path = "../core", version = "=0.0.4" }
 
 [dev-dependencies]
-fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.3" }
+fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.4" }
