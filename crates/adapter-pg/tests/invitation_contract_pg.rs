@@ -516,6 +516,43 @@ async fn reinvitation_cases_pass_on_reference_impl() {
     running.stop().expect("stops");
 }
 
+/// 登録の再送の照合の契約ケース（LIFE-11・THRT-25）を流す。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn replay_cases_pass_on_reference_impl() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::invitation::replay::replay_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (4, 0));
+
+    // 1 回につき本人は一致 1・混ぜ合わせ 2・期限 1・記録 2。冪等の記録と変更記録は単独の記録の分が 1 増える。
+    assert_eq!(count(&pool, "SELECT count(*) FROM principals").await, 60);
+    for sql in [
+        "SELECT count(*) FROM registration_attempts",
+        "SELECT count(*) FROM change_records",
+    ] {
+        assert_eq!(count(&pool, sql).await, 70);
+    }
+    // 期限切れで拒んだ招待だけが未消費で残る。
+    assert_eq!(
+        count(
+            &pool,
+            "SELECT count(*) FROM invitations WHERE consumed = FALSE"
+        )
+        .await,
+        10
+    );
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
 /// 注入点ごとに 100 回、注入つきの消費の直後に表の件数が変わらず、招待が未消費のままであること（AUDB-14）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]

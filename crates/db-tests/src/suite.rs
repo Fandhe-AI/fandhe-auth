@@ -12,9 +12,10 @@
 //!
 //! - `principal`: 本人が無いときの拒否（LIFE-5）、本人が既に持つ連絡先の上書きの拒否（AUDB-49）、渡した記録を
 //!   捨てないことと同じ単位で書くこと（HOST-11・HOST-12）、`assign_principal_role`。
-//! - `invitation`: `record_registration_attempt`・`match_registration_attempt`（LIFE-11・THRT-25）は、
-//!   どのケースも呼ばない。初回の招待の表は、本人 ID・credential ID・連絡先・`state` が重複するときの
-//!   全体の巻き戻し（AUDB-15）を見ない。
+//! - `invitation`: 初回の招待の表は、本人 ID・credential ID・連絡先・`state` が重複するときの
+//!   全体の巻き戻し（AUDB-15）を見ない。再送の照合の表は、照会の失敗を `None` に倒さず `Err` で返すこと
+//!   （LIFE-11。失敗を起こす口が無い）、記録の同時の呼び出しと途中の失敗での原子性、
+//!   応答時間の差（TASK-473）を見ない。
 //! - `recovery_code`: 別の本人の提示と秘密部の不一致を一様に拒み、行を変えないこと（LIFE-24・THRT-25）。
 //! - `auth_code`: `redirect_uri`・PKCE の不一致と省略の拒否（OPRV-32・OPRV-34）、同じハッシュのコードの
 //!   再保存の拒否。
@@ -314,6 +315,7 @@ contracts! {
     ] {
         invitation::cases,
         invitation::reinvitation_cases,
+        invitation::replay::replay_cases,
     }
 
     fn issuance / issuance_report where [IssuanceStore + RevocationStore + IssuanceStopSeed] {
