@@ -29,12 +29,10 @@
 
 | コマンド | 結果 |
 | --- | --- |
-| `make build`・`make test`・`make lint`・`make check`・`make secret-scan`・`make db-contract` | 終了コード 0（`make test` は 7122 passed・0 failed・338 ignored） |
-| `cargo test -p fandhe-auth-db-tests --locked` | 823 passed・0 failed |
+| `make build`・`make test`・`make lint`・`make check`・`make secret-scan`・`make db-contract` | 終了コード 0（`make test` は 7157 passed・0 failed・339 ignored） |
 | `make api-diff` | 未検証（`cargo-public-api` が無く終了コード 2） |
 
-上の確認は、base（`f0ed6abd`）の `fandhe-auth-minimal-host` の試験がコンパイルできないため、PR #8080 の差分を
-作業ツリーに一時的に当てて流した。その差分はこの変更に含めていない。
+上の確認は、`origin/main` の `056faf66`（#8080〜#8082）を取り込んだ木で流した。
 
 ### 残り
 
