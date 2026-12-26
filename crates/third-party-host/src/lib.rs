@@ -2,10 +2,13 @@
 //!
 //! - 本体の公開 API だけを使う。`minimal-host` とは別に書き、std だけで持つ。
 //! - 対象は外部接続の登録・本人・WebAuthn の state の 3 契約。未実装の操作は `Unknown`（fail-closed）。
+//! - 外部ログイン Plugin の見立ては [`plugin`]。
 //! - 依存は path なので、公開した crate の取得の形は確かめていない（#7818）。`plugin-oidc` を使う形は確かめられない。
 //! - 同じプロセスのロックで守るだけの〔仮想〕で、`LIB-11` を確定にしない（`ACPT-7`）。
 
 #![forbid(unsafe_code)]
+
+pub mod plugin;
 
 use std::collections::HashMap;
 use std::fmt;

@@ -13,6 +13,7 @@
     - ルートの `Cargo.toml` の `[workspace.package] version`。
     - crate 間の固定 `=0.0.x`（`crates/*/Cargo.toml` と `crates/trial-deps/fuzz/Cargo.toml`。自分自身への dev-dependency を含む）。
     - `Cargo.lock` と `crates/trial-deps/fuzz/Cargo.lock`。
+    - `crates/db-tests/src/suite/plugin.rs` の版の定数 `CORE_VERSION`（ずれは `tests/plugin_contract` の試験が落とす。`TASK-718` 3/10 で足した行）。
     - `crates/core/plugin-contract-versions.md` の表の末尾に新しい版の行を足す（無いと `make test` が失敗する。既にある行は書き換えない）。
     - ほかに現在の版を書いている所が無いかは `git grep -nF '<旧い版>'` で確かめる。`docs/records/` と `CHANGELOG.md` の過去の記述は書き換えない。
 3. この PR の差分で、この変更について `CHANGELOG.md` に「**破壊的変更**: … 移行: …」を足す（(3)(j)）。手順 1・5 の結果に出た各項目が、この記述のどれかに対応することを突き合わせる。対応しない項目があれば、記述を足すか、その変更を直す。

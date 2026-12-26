@@ -410,6 +410,7 @@ version = "0.0.3"
 dependencies = [
  "fandhe-auth-core",
  "fandhe-auth-db-tests",
+ "fandhe-auth-secret",
 ]
 
 [[package]]

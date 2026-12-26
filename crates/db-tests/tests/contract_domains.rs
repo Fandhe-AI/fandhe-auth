@@ -1082,12 +1082,16 @@ fn block_on<F: Future>(fut: F) -> F::Output {
 }
 
 fn run(table: Vec<Case<Unit>>) -> (TableRun, usize) {
+    run_with(table, || Unit)
+}
+
+fn run_with<S>(table: Vec<Case<S>>, make: impl Fn() -> S) -> (TableRun, usize) {
     let calls = Cell::new(0usize);
     let report = block_on(run_cases(
         "unit",
         || {
             calls.set(calls.get() + 1);
-            Unit
+            make()
         },
         &table,
     ));
@@ -1099,6 +1103,13 @@ fn run(table: Vec<Case<Unit>>) -> (TableRun, usize) {
 fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [
         (("audit", "audit::cases"), run(contract::audit::cases())),
+        (
+            ("plugin", "plugin::saml::saml_cases"),
+            run_with(
+                contract::plugin::saml::saml_cases(),
+                unit_suite::saml_plugin,
+            ),
+        ),
         (
             ("rate_limit", "rate_limit::cases"),
             run(contract::rate_limit::cases()),

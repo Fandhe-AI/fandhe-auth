@@ -22,6 +22,8 @@
 //! - `recovery_flow`: 別の本人のセッションと、復旧でないスコープのセッションでの完了の拒否。
 //! - `session`: `insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（HOST-11・HOST-12）。
 //! - 入口も表も無い契約: `TombstoneLedger`・`LedgerApplicationStore`。
+//! - `plugin`: 模擬の外部 IdP だけを相手にする。開始と完了の本体の照合、SAML の方式の組は見ない
+//!   （一覧は `docs/records/t718-plugin-suite.md`）。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は
 //! 置いたままのセッションで交換・回転が通ること（スコープを条件にする実装は通常のスコープ）を前提にする。
@@ -91,6 +93,7 @@ use fandhe_auth_core::db_contract::{
 /// これらの範囲は確かめていない。0 件を充足の根拠にしない（AUDB-6）。
 pub const EMPTY_TABLES: &[(&str, &str)] = &[
     ("audit", "audit::cases"),
+    ("plugin", "plugin::saml::saml_cases"),
     ("rate_limit", "rate_limit::cases"),
     ("revocation", "revocation::cases"),
     ("session", "session::cases"),
@@ -235,11 +238,17 @@ macro_rules! contracts {
 mod pairwise_id;
 pub use pairwise_id::{pairwise_id, pairwise_id_report};
 
+mod plugin;
+pub use plugin::{PluginReport, plugin, plugin_report};
+
 contracts! {
     listed [
         ("pairwise_id", "pairwise_id::cases"),
         ("pairwise_id", "pairwise_id::tamper::tamper_cases"),
         ("pairwise_id", "pairwise_id::use_order::use_order_cases"),
+        ("plugin", "plugin::common::common_cases"),
+        ("plugin", "plugin::oauth::oauth_cases"),
+        ("plugin", "plugin::oidc::oidc_cases"),
     ]
 
     fn audit / audit_report where [

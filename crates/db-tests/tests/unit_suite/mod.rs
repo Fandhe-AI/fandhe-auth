@@ -29,6 +29,13 @@ use fandhe_auth_core::db_contract::RecoveryStart;
 use fandhe_auth_core::db_contract::SessionId;
 use fandhe_auth_core::db_contract::StoreError;
 use fandhe_auth_core::external_assertion::ConnectionId;
+use fandhe_auth_core::external_login::{PluginError, PluginId};
+use fandhe_auth_core::outbound_http::{
+    ConnectionOutbound, OutboundHttp, OutboundRequest, OutboundResponse,
+};
+use fandhe_auth_core::plugin_registry::{
+    ExternalAuthMethod, PluginContractVersion, PluginDescriptor,
+};
 use fandhe_auth_db_tests::contract::audit::AuditTamperOutcome;
 use fandhe_auth_db_tests::contract::audit::AuditTamperProbe;
 use fandhe_auth_db_tests::contract::audit::copy::AuditCopyRewriteScope;
@@ -43,6 +50,9 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkReadBac
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkRecordCounts;
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
+use fandhe_auth_db_tests::contract::plugin::{
+    IdpAnswer, PluginFlow, PluginOutcome, PluginUnderTest,
+};
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedComplete;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedStart;
@@ -65,6 +75,7 @@ use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeS
 use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeState;
 use fandhe_auth_db_tests::contract::type_roundtrip::TypeRoundTrip;
 use fandhe_auth_db_tests::suite::{self, Report};
+use fandhe_auth_secret::SecretString;
 use std::collections::BTreeSet;
 use std::future::Future;
 
@@ -389,6 +400,40 @@ impl TypeRoundTrip for Unit {
     }
 }
 
+/// 常に失敗する Plugin。
+struct FailingPlugin(ExternalAuthMethod);
+
+pub(crate) fn saml_plugin() -> impl PluginUnderTest {
+    FailingPlugin(ExternalAuthMethod::Saml)
+}
+
+impl PluginUnderTest for FailingPlugin {
+    fn descriptor(&self) -> PluginDescriptor {
+        PluginDescriptor::new(
+            PluginId::new("unit").expect("id"),
+            self.0,
+            PluginContractVersion::CURRENT,
+            BTreeSet::new(),
+        )
+    }
+    fn destinations(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn begin(&self, _: &PluginFlow) -> Result<SecretString, PluginError> {
+        Err(PluginError::InvalidResponse)
+    }
+    async fn complete<H: OutboundHttp>(
+        &self,
+        _: &PluginFlow,
+        _: &ConnectionOutbound<'_, H>,
+    ) -> Result<PluginOutcome, PluginError> {
+        Err(PluginError::InvalidResponse)
+    }
+    fn encode(&self, _: &OutboundRequest, _: &IdpAnswer) -> OutboundResponse {
+        OutboundResponse::new(500, Vec::new(), SecretString::new(""))
+    }
+}
+
 /// 全部の入口の報告を `Unit` に対して取る。
 fn all_reports() -> Vec<Report> {
     vec![
@@ -418,10 +463,23 @@ fn all_reports() -> Vec<Report> {
 #[test]
 fn every_entry_runs_every_listed_table_and_unknown_is_a_failure() {
     let reports = all_reports();
+    let plugins: Vec<_> = [ExternalAuthMethod::Oidc, ExternalAuthMethod::OAuth]
+        .into_iter()
+        .map(|method| block_on(suite::plugin_report("unit", || FailingPlugin(method))))
+        .collect();
     let run: BTreeSet<(&str, &str)> = reports
         .iter()
         .flat_map(|r| r.tables().iter().map(|(t, _)| (r.contract(), *t)))
+        .chain(
+            plugins
+                .iter()
+                .flat_map(|r| r.tables().iter().map(|(t, _)| (r.contract(), *t))),
+        )
         .collect();
+    for report in &plugins {
+        assert!(report.executed() > 0);
+        assert_eq!(report.failed(), report.executed());
+    }
     assert_eq!(run, suite::TABLES.iter().copied().collect());
     for report in &reports {
         for (table, outcomes) in report.tables() {

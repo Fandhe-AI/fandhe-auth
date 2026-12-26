@@ -34,6 +34,8 @@ pub mod issuance;
 pub mod pairwise_id;
 mod pause;
 pub mod pending_authz;
+/// 外部ログイン Plugin の契約テスト（DB の契約ではない。`PLG-36`・`PLG-44`）。
+pub mod plugin;
 pub mod principal;
 pub mod rate_limit;
 pub mod recovery_code;

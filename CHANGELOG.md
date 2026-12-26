@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、外部ログイン Plugin の契約テストを追加した（`TASK-718` 3/10・`PLG-36`・`PLG-44`・`LIB-12`）。試験側の口 `contract::plugin::PluginUnderTest`、値の型（`PluginFlow`・`PluginOutcome`・`IdpAnswer`・`IdpSignature`・`IdpBody`）、共通の組 `common_cases`・OIDC の組 `oidc_cases`・OAuth の組 `oauth_cases`・0 件の SAML の組 `saml_cases`、入口 `suite::plugin`・`suite::plugin_report` と報告 `suite::PluginReport`。`suite::TABLES`・`suite::EMPTY_TABLES` に `plugin` の行が増える。名前は仮称で人の確認待ち。本番の Plugin の trait ではない。
+  移行: Plugin の契約テストを流さなければ変更は不要。流すには、自分の Plugin を包む型に `PluginUnderTest` を実装し、`suite::plugin` を `dev-dependencies` の試験から呼ぶ。SAML の Plugin は方式の組が 0 件のため入口に合格しない。`TABLES`・`EMPTY_TABLES` の全件を数える利用側は `plugin` の行を足す。
 - **破壊的変更**: `fandhe-auth-db-tests` に、契約ごとに全部の表を流す入口の module `suite`（`suite::<契約>`・`suite::<契約>_report`・`suite::Report`・`suite::TABLES`・`suite::EMPTY_TABLES`）を追加した。あわせて `runner::Report` を `runner::TableRun` に改名し、`TableRun`・`CaseOutcome` の欄を非公開にした（`TASK-718` 2/10・`LIB-8`・`LIB-11`・`LIB-12`・`AUDB-6`）。名前は仮称で人の確認待ち。
   入口は、不合格・表が 0・実行 0 件の表のどれかで試験を失敗させ、合格を表す値は返さない。ケースが 0 件の表（`EMPTY_TABLES`）と、表でない枠は流さない。
   移行: `runner::Report` を `runner::TableRun` に置き換える。欄の `implementation`・`outcomes`・`id`・`failure` は同じ名前の読み出し（`outcomes()`・`id()`・`failure() -> Option<&str>`）に置き換える。`TableRun`・`CaseOutcome` は外で組み立てられないので、要る場合は自前の表を `run_cases` に流して作る。契約を全部流すなら `suite` の入口を使う（表ごとの `run_cases` も残る）。
