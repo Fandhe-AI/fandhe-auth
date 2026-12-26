@@ -19,3 +19,5 @@
 - `crates/db-tests/src/contract/webauthn_state/rejection.rs` の `Pair`（非公開。同じ ID の `WebauthnState`〔本体は秘密値の型〕3 件と `WebauthnStateId` を持つ。`Debug` は実装しない。値は試行番号から決まる試験の値。TASK-718・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/tests/webauthn_state_rejection_fake.rs` の `Row`・`Fake`（`Row` は本体を `WebauthnStatePayload` で持ち、`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-718・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/tests/recovery_code_rejection_fake.rs` の `Row`・`Fake`（`Row` は秘密部を `SecretString` で持ち、`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-718・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/db-tests/src/contract/invitation/replay.rs` の `ReplayRegistration`（非公開。招待の値と結び付けの値を `SecretString` で持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-718・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/tests/invitation_replay_fake.rs` の `Invitation`・`Attempt`・`Tables`・`Fake`（`Invitation` は招待の値を、`Attempt` は招待と結び付けの値を `SecretString` で持つ。`Tables` は両方を、`Fake` は `Tables` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-718・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
