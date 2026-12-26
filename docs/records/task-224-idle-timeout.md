@@ -34,6 +34,11 @@ DB 側の長さの上限の制約は置いていない（#8050 で期限の制�
 - `authenticate_session` 以外の照会・書き込みに同じ条件を足すか。
 - 名前（`idle_timeout`・`idle_timeout_ms`・`session_idle_cases`・`IdleTimeoutTooLong`・`IdleTimeoutTooShort`）。
 
+### 参照実装の差
+
+PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigint` を超えると、`None` ではなく保存先の誤りになる（通さない向き）。
+そうなる行は試験の準備の行でだけ作れる。
+
 ### 版の検査
 
 - base `c16c4c0fa`（`origin/main`）、head はこの段のコミット（版を上げる前は未コミットの作業ツリー）。
@@ -43,7 +48,8 @@ DB 側の長さの上限の制約は置いていない（#8050 で期限の制�
 ### 流した確かめ（2026-12-26。版を上げた後の作業ツリー）
 
 - `make build`・`make test`・`make check`・`make lint`・`make db-contract`・`make secret-scan`: 終了コード 0。
-- Docker を使う試験（`#[ignore]`）: `it-harness` は終了コード 0。`adapter-pg` は `make it-db` を一度に流さず、試験ファイルごとに分けて流し、全ファイルの合格を確かめた（版を上げる前の作業ツリー）。
+- Docker を使う試験（`#[ignore]`）: `it-harness` は終了コード 0。`adapter-pg` は `make it-db` を一度に流さず、試験ファイルごとに分けて流し、全ファイルの合格を確かめた（版を上げる前で、`main` の取り込み前の作業ツリー）。
+  コミット `9bf25298c` では、セッション系と `minimal_host_pg`・`principal_scope_pg` の 14 ファイルを流し直し、55 件合格・失敗 0（終了コード 0）。ほかのファイルは流し直していない。
   分けて流す途中で、コンテナの起動の失敗（`principal_scope_pg`）と、直す前の形の deadlock が 0 件（`refresh_deadlock_repro_pg`）が 1 回ずつ出て、流し直しで通った。
 - 検知力（メモリの代替の `session_idle_cases`）: `<` を `<=`、条件の削除、行の値の代わりに固定の 1 時間、起点を作成時刻にする、の 4 つで落ちることを確かめ、元に戻した。
 - 版を上げた後の `cargo semver-checks --release-type minor` は、`core` が同じ 2 関数だけを指摘し、`db-tests` は指摘なし。
