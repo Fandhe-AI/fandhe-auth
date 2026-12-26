@@ -12,14 +12,14 @@ use super::super::window_tests::complete;
 use super::*;
 use crate::session_value::completion_tests::{Request, lifetime_of_ms, run};
 
-const LOGIN_AT: i64 = 1_700_000_000_000;
+pub(super) const LOGIN_AT: i64 = 1_700_000_000_000;
 /// 起点にする再認証の時刻。
-const ORIGIN: i64 = LOGIN_AT + 30 * 60 * 1_000;
+pub(super) const ORIGIN: i64 = LOGIN_AT + 30 * 60 * 1_000;
 /// どの判定の時刻でもセッションが期限内になる長さ。
 const LIFETIME_MS: u64 = 24 * 60 * 60 * 1_000;
 
 /// 起動の検査を通した設定の窓と、そのミリ秒。
-fn configured_window() -> (Duration, i64) {
+pub(super) fn configured_window() -> (Duration, i64) {
     let window = complete()
         .validate()
         .expect("valid")
@@ -29,38 +29,52 @@ fn configured_window() -> (Duration, i64) {
     (window, millis)
 }
 
+/// 設定の既定の窓で準備した、`origin` を起点に持つセッションと追加の state。
+///
+/// - 前提: `origin` は [`LOGIN_AT`]（再認証をしない）か、再認証の時刻。`state_at` は `origin` から窓の内
+pub(super) fn with_session(origin: i64, state_at: i64) -> (World, SecretString, StateId) {
+    let world = World {
+        window: Some(configured_window().0),
+        ..World::empty()
+    };
+    let request = Request {
+        rng: &FixedRng::new(1),
+        lineage: 1,
+        principal: WHO,
+        at_ms: LOGIN_AT,
+        lifetime: lifetime_of_ms(LIFETIME_MS),
+    };
+    let value = run(&world.model, None, request).expect("completed");
+    grant_standard(&world.model, &value, LOGIN_AT);
+    if origin != LOGIN_AT {
+        attempt_reauthentication(&world.model, &value, origin).expect("reauthenticated");
+    }
+    let state_id = world
+        .start_add(&value, state_at, SETUP_SEED)
+        .expect("state issued inside the window");
+    (world, value, state_id)
+}
+
 impl World {
-    /// 再認証の時刻を起点に持つセッションと追加の state を作る。
+    /// 再認証の時刻を起点にした [`with_session`]。
     ///
     /// state は端から `TTL` の半分だけ前に発行する。準備が端の判定に依存せず、端の 1 ms 後も期限内。
     fn with_configured_window() -> (Self, SecretString, StateId) {
-        let (window, window_ms) = configured_window();
-        let world = Self {
-            window: Some(window),
-            ..Self::empty()
-        };
-        let request = Request {
-            rng: &FixedRng::new(1),
-            lineage: 1,
-            principal: WHO,
-            at_ms: LOGIN_AT,
-            lifetime: lifetime_of_ms(LIFETIME_MS),
-        };
-        let value = run(&world.model, None, request).expect("completed");
-        grant_standard(&world.model, &value, LOGIN_AT);
-        attempt_reauthentication(&world.model, &value, ORIGIN).expect("reauthenticated");
-        let state_id = world
-            .start_add(&value, ORIGIN + window_ms - TTL / 2, SETUP_SEED)
-            .expect("state issued inside the window");
-        (world, value, state_id)
+        with_session(ORIGIN, ORIGIN + configured_window().1 - TTL / 2)
     }
 }
 
 /// 操作の前の状態。期限切れの拒否で空振りしないよう、セッションの生存と起点を確かめる。
-fn live_before(world: &World, value: &SecretString, now_ms: i64, label: &str) -> Snapshot {
+pub(super) fn live_before(
+    world: &World,
+    value: &SecretString,
+    origin: i64,
+    now_ms: i64,
+    label: &str,
+) -> Snapshot {
     let before = world.snapshot(value, now_ms);
     assert!(
-        before.session.is_some_and(|(at, _)| at == Some(ORIGIN)),
+        before.session.is_some_and(|(at, _)| at == Some(origin)),
         "{label}: the session is live"
     );
     before
@@ -75,7 +89,10 @@ fn sess_39_one_ms_before_the_configured_window_succeeds() {
         let (mut succeeded, mut expected) = (0, 0);
         for trial in 0..TRIALS {
             let (world, value, state_id) = World::with_configured_window();
-            let want = expected_after(operation, live_before(&world, &value, now_ms, &label));
+            let want = expected_after(
+                operation,
+                live_before(&world, &value, ORIGIN, now_ms, &label),
+            );
             let got = attempt(&world, operation, &value, &state_id, now_ms, trial);
             succeeded += u64::from(got.is_ok());
             expected += u64::from(world.snapshot(&value, now_ms) == want);
@@ -98,7 +115,7 @@ fn sess_39_one_ms_after_the_configured_window_is_refused() {
         for operation in ALL {
             let (world, value, state_id) = World::with_configured_window();
             let label = format!("{operation:?} {case} now={now_ms}");
-            let before = live_before(&world, &value, now_ms, &label);
+            let before = live_before(&world, &value, ORIGIN, now_ms, &label);
             let (mut succeeded, mut reauth_required, mut changed) = (0, 0, 0);
             for trial in 0..TRIALS {
                 let got = attempt(&world, operation, &value, &state_id, now_ms, trial);
