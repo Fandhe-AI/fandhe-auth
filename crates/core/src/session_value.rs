@@ -20,8 +20,8 @@ use fandhe_auth_secret::SecretString;
 
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, Recorded, Rejection,
-    SessionHandle, SessionLineageId, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionStore, SessionValueHash, StoreError,
+    SessionHandle, SessionLineageId, SessionReauthentication, SessionRecord, SessionRecordError,
+    SessionRenewal, SessionStore, SessionValueHash, StoreError,
 };
 use crate::dpop::base64url;
 use crate::dpop::thumbprint::Sha256Port;
@@ -109,6 +109,8 @@ pub(crate) fn session_value_hash(
 pub(crate) enum SessionCreateError {
     /// 期限の時刻を表せない（桁あふれ）。乱数もストアも使わずに拒否する（fail-closed）。
     ExpiryOverflow,
+    /// 行の時刻の検査の拒否。ストアは呼ばない（`SESS-18`）。
+    InvalidTimes(SessionRecordError),
     /// 乱数の失敗。ストアは呼ばない（`HOST-2`）。
     Random(RngError),
     /// 新しい行の保存（旧いセッションがあれば失効を含む）の拒否・失敗。再試行しない（`AUDB-28`・`AUDB-30`）。
@@ -129,6 +131,8 @@ pub(crate) struct CompletedLogin {
     pub(crate) lineage: SessionLineageId,
     pub(crate) principal: PrincipalId,
     pub(crate) completed_at_ms: i64,
+    /// 行を作る時点の現在の時刻。組込み先の時計の口から取り、`completed_at_ms` を使い回さない（`HOST-1`）。
+    pub(crate) now_ms: i64,
     /// 鮮度の起点を持つか。呼び出し側が必ず指定する。
     pub(crate) active_authentication: ActiveAuthentication,
     /// 検査済みの S_max。期限の時刻は受けず、`completed_at_ms` から計算する（`SESS-18`）。
@@ -163,7 +167,9 @@ fn prepare_session(
         issued.into_hash(),
         login.completed_at_ms,
         expires_at_ms,
+        login.now_ms,
     )
+    .map_err(SessionCreateError::InvalidTimes)?
     .with_handle(handle);
     Ok((record, plaintext))
 }
@@ -190,7 +196,7 @@ async fn store_session<S: SessionStore>(
 ///
 /// # Errors
 ///
-/// 期限の桁あふれ・乱数の失敗・ストアの失敗。
+/// 期限の桁あふれ・乱数の失敗・行の時刻の拒否・ストアの失敗。
 pub(crate) async fn complete_login_session<S: SessionStore>(
     store: &S,
     rng: &dyn Rng,
@@ -388,6 +394,7 @@ async fn create_login_session<S: SessionStore>(
         lineage,
         principal,
         completed_at_ms: created_at_ms,
+        now_ms: created_at_ms,
         active_authentication: ActiveAuthentication::Verified,
         lifetime,
     };

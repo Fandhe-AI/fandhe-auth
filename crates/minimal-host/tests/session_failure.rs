@@ -13,7 +13,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_minimal_host::{MemoryStore, SessionOperation, SessionStoreFailure};
 use fandhe_auth_secret::SecretString;
-use support::{FAR, plain, principal, run, secret};
+use support::{plain, principal, run, secret};
 
 use SessionOperation as Op;
 
@@ -40,6 +40,7 @@ const FAILURES: [(SessionStoreFailure, StoreError); 3] = [
 ];
 
 const CREATED: i64 = 1_000;
+const EXPIRES: i64 = CREATED + 3_600_000;
 const LATER: i64 = 2_000;
 
 /// ログイン済みの保存先と、操作に渡す値。値は秘密値の型で持ち、ハッシュは使う直前に求める（`SECR-10`・`SECR-30`）。
@@ -76,8 +77,10 @@ fn record(value: &SecretString, lineage: u8) -> SessionRecord {
         principal(1),
         value_hash(value),
         CREATED,
-        FAR,
+        EXPIRES,
+        CREATED,
     )
+    .expect("row")
     .with_handle(handle(lineage))
 }
 

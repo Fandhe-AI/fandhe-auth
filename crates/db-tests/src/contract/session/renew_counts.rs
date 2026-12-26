@@ -247,7 +247,9 @@ where
         store.session_value_hash(&presented),
         created_at_ms,
         created_at_ms + LIFETIME,
-    );
+        created_at_ms,
+    )
+    .map_err(|_| "record".to_owned())?;
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await

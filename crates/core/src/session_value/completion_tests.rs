@@ -22,8 +22,9 @@ use crate::db_contract::{
     OwnSessionRevoked, PresentedRecoveryCode, PresentedSession, PrincipalId,
     PrincipalSessionSummary, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore,
     RecoveryStart, Rejection, SessionAuthentication, SessionHandle, SessionId, SessionLineageId,
-    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRecordError,
+    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
+    StoreError,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
@@ -928,6 +929,7 @@ pub(crate) fn run_with(
         lineage: SessionLineageId::new(vec![request.lineage]).expect("lineage"),
         principal: person(request.principal),
         completed_at_ms: request.at_ms,
+        now_ms: request.at_ms,
         active_authentication,
         lifetime: request.lifetime,
     };
@@ -1294,6 +1296,7 @@ fn a_store_without_rotation_fails_closed() {
         lineage: SessionLineageId::new(vec![1]).expect("lineage"),
         principal: person(1),
         completed_at_ms: 100,
+        now_ms: 100,
         active_authentication: ActiveAuthentication::Verified,
         lifetime: lifetime_until_expiry(100),
     };
@@ -1347,6 +1350,7 @@ fn a_handle_rng_failure_never_calls_the_store() {
         lineage: SessionLineageId::new(vec![1]).expect("non-empty"),
         principal: person(1),
         completed_at_ms: 100,
+        now_ms: 100,
         active_authentication: ActiveAuthentication::Verified,
         lifetime: lifetime_until_expiry(100),
     };
@@ -1375,6 +1379,7 @@ fn idlk24_the_completion_stores_auth_time_only_for_an_active_authentication() {
                 lineage: SessionLineageId::new(vec![1]).expect("lineage"),
                 principal: person(1),
                 completed_at_ms: 200,
+                now_ms: 200,
                 active_authentication: active,
                 lifetime: lifetime_until_expiry(200),
             };
@@ -1393,4 +1398,33 @@ fn idlk24_the_completion_stores_auth_time_only_for_an_active_authentication() {
             );
         }
     }
+}
+
+// SESS-18: 作成時刻が現在より後の完了は拒否し、ストアを呼ばず旧いセッションを残す。
+#[test]
+fn a_completion_created_in_the_future_never_calls_the_store() {
+    let model = Model::default();
+    let old = foreign_value(68);
+    model.add(&old, 1, EXPIRY, false);
+    let old_presented = presented(&old);
+    let login = CompletedLogin {
+        lineage: SessionLineageId::new(vec![1]).expect("lineage"),
+        principal: person(1),
+        completed_at_ms: 101,
+        now_ms: 100,
+        active_authentication: ActiveAuthentication::Verified,
+        lifetime: lifetime_until_expiry(101),
+    };
+    let got = block_on(complete_login_session(
+        &model,
+        &FixedRng::new(1),
+        &RingSha,
+        Some(&old_presented),
+        login,
+    ));
+    assert!(got.is_err_and(|e| {
+        e == SessionCreateError::InvalidTimes(SessionRecordError::CreatedInFuture)
+    }));
+    assert!(model.take_calls().is_empty(), "no store call");
+    assert!(authenticated(&model, &old) == Ok(person(1)), "unchanged");
 }

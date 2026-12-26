@@ -23,7 +23,8 @@ const TAG: u8 = 0x6A;
 const SUCCESS_BASE: i64 = 2_000_000_000;
 const REJECTED_BASE: i64 = 2_100_000_000;
 const STEP: i64 = 1_000;
-const EXPIRES: i64 = 2_500_000_000;
+/// 行の寿命。24 時間の上限より短い（SESS-18）。
+const LIFETIME: i64 = 3_600_000;
 
 /// 再認証の完了の記録の試験専用の読み返し（仮称・人の確認待ち・観測専用）。既定の実装は置かない（HOST-23）。
 pub trait SessionReauthRecordReadBack: Send + Sync {
@@ -73,8 +74,10 @@ async fn login<S: SessionStore + SessionValueHashSource>(
         PrincipalId::new(mark).ok_or("principal")?,
         store.session_value_hash(&p),
         created_at_ms,
-        EXPIRES,
-    );
+        created_at_ms + LIFETIME,
+        created_at_ms,
+    )
+    .map_err(|_| "record".to_owned())?;
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
@@ -213,7 +216,7 @@ where
         let attempts = [
             ("used value", &used, &fresh, REJECTED_BASE + 3 * STEP),
             ("unknown value", &unknown, &fresh, REJECTED_BASE + 4 * STEP),
-            ("at expiry", &current, &fresh, EXPIRES),
+            ("at expiry", &current, &fresh, REJECTED_BASE + LIFETIME),
             ("duplicate hash", &current, &taken, REJECTED_BASE + 5 * STEP),
             ("revoked", &revoked, &fresh, REJECTED_BASE + 6 * STEP),
         ];

@@ -89,7 +89,9 @@ async fn login(store: &PgSessionStore) -> String {
         value_hash(&value),
         CREATED_MS,
         EXPIRES_MS,
-    );
+        CREATED_MS,
+    )
+    .expect("row");
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await

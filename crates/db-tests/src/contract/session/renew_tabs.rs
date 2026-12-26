@@ -300,7 +300,9 @@ where
         store.session_value_hash(&old_value),
         CREATED,
         EXPIRES,
-    );
+        CREATED,
+    )
+    .map_err(|_| fail("record"))?;
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await

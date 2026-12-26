@@ -83,7 +83,9 @@ fn record(
             hash(tag, hash_n),
             CREATED,
             expires,
-        ),
+            CREATED,
+        )
+        .ok()?,
         ChangeKind::Issuance,
     ))
 }
@@ -208,7 +210,9 @@ fn absent_auth_time<S: SessionStore>(store: &S) -> CaseFuture<'_> {
             hash(TAG_ABSENT, 1),
             CREATED,
             EXPIRES,
-        );
+            CREATED,
+        )
+        .map_err(|_| "record".to_owned())?;
         if store
             .insert_session(Recorded::new(rec, ChangeKind::Issuance))
             .await

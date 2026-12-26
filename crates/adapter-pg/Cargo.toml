@@ -16,7 +16,7 @@ workspace = true
 # sqlx は PoC の adapter-pg と同じ版に固定し、macros・migrate・native-tls は入れない（DPOL-18・DPOL-20）。
 # 名前・置き場は仮称で、人が確定する。
 [dependencies]
-fandhe-auth-core = { path = "../core", version = "=0.0.3" }
+fandhe-auth-core = { path = "../core", version = "=0.0.4" }
 # ring は復旧コードの秘密部の SHA-256 用（SECR-4。TASK-590 2/4・#733。自前の暗号は書かない。DPOL-47）。この依存は利用者の承認済み（2026-12-14。PR #6741 のコメント）。
 ring = "0.17.14"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "tls-rustls"] }
@@ -27,9 +27,9 @@ fault-injection = []
 
 [dev-dependencies]
 # 試験の build だけで自分の fault-injection を有効にする（既定の build には入らない。secret の serde と同じ形）。
-fandhe-auth-adapter-pg = { path = ".", version = "=0.0.3", features = ["fault-injection"] }
-fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.3" }
-fandhe-auth-it-harness = { path = "../it-harness", version = "=0.0.3" }
+fandhe-auth-adapter-pg = { path = ".", version = "=0.0.4", features = ["fault-injection"] }
+fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.4" }
+fandhe-auth-it-harness = { path = "../it-harness", version = "=0.0.4" }
 # 試験で秘密部の型（SecretString）を作る辺。許可表の行は利用者の承認済み（2026-12-14。PR #6741 のコメント）。
-fandhe-auth-secret = { path = "../secret", version = "=0.0.3" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.4" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

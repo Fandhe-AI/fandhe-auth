@@ -29,11 +29,12 @@ fn record(clock: &dyn Clock, active: bool) -> SessionRecord {
     let hash = SessionValueHash::new([0; 32]);
     let now = clock.now();
     let expires = now + 3_600_000;
-    if active {
-        SessionRecord::at_login(lineage, principal, hash, now, expires)
+    let row = if active {
+        SessionRecord::at_login(lineage, principal, hash, now, expires, now)
     } else {
-        SessionRecord::at_login_without_active_auth(lineage, principal, hash, now, expires)
-    }
+        SessionRecord::at_login_without_active_auth(lineage, principal, hash, now, expires, now)
+    };
+    row.expect("行")
 }
 
 fn decide(

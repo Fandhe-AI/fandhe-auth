@@ -4,6 +4,9 @@ use std::time::Duration;
 
 use super::lifetime::{SessionAbsoluteLifetime, SessionAbsoluteLifetimeError};
 use crate::auth_config::AuthConfig;
+use crate::db_contract::{
+    PrincipalId, SessionLineageId, SessionRecord, SessionRecordError, SessionValueHash,
+};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -86,4 +89,24 @@ fn expiry_overflow_is_none() {
     assert_eq!(expires_at(DAY, last), Some(i64::MAX));
     assert_eq!(expires_at(DAY, last + 1), None);
     assert_eq!(expires_at(Duration::from_millis(1), i64::MAX), None);
+}
+
+/// SESS-18・D-2026-12-25-5: 行を作る関数の上限は、設定の検査の上限と一致する。
+#[test]
+fn record_limit_matches_config_limit() {
+    let ms = Duration::from_millis(1);
+    for value in [DAY - ms, DAY, DAY + ms] {
+        let row = SessionRecord::at_login(
+            SessionLineageId::new(vec![1]).expect("lineage"),
+            PrincipalId::new(vec![2]).expect("principal"),
+            SessionValueHash::new([0; 32]),
+            0,
+            i64::try_from(value.as_millis()).expect("fits"),
+            0,
+        );
+        assert_eq!(check(value).is_ok(), row.is_ok());
+        if let Err(error) = row {
+            assert_eq!(error, SessionRecordError::LifetimeTooLong);
+        }
+    }
 }

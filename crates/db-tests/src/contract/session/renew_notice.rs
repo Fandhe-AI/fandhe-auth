@@ -30,7 +30,8 @@ pub(super) const TAG: u8 = 0xC4;
 const NO_NOTICE_BASE: i64 = 250_000_000;
 const REJECTED_BASE: i64 = 500_000_000;
 const STEP: i64 = 1_000;
-const EXPIRES: i64 = 900_000_000;
+/// 行の寿命。24 時間の上限より短い（SESS-18）。
+const LIFETIME: i64 = 3_600_000;
 const SHORT_EXPIRES: i64 = REJECTED_BASE + 100 * STEP;
 /// 取り出しの時刻。ほかの表が持つ貸出の期限より後にする。
 const DRAIN_AT: i64 = 1_900_000_000_000;
@@ -100,7 +101,9 @@ where
         store.session_value_hash(&p),
         created_at_ms,
         expires_at_ms,
-    );
+        created_at_ms,
+    )
+    .map_err(|_| "record".to_owned())?;
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
@@ -257,7 +260,8 @@ where
 {
     Box::pin(async move {
         const CASE: u8 = 0;
-        let (mut current, mut id) = login(store, CASE, 0, NO_NOTICE_BASE, EXPIRES).await?;
+        let (mut current, mut id) =
+            login(store, CASE, 0, NO_NOTICE_BASE, NO_NOTICE_BASE + LIFETIME).await?;
         drain(store, "flush", CASE, FLUSH_LIMIT).await?;
 
         for n in 1..=RENEWALS {
@@ -290,10 +294,10 @@ where
     Box::pin(async move {
         const CASE: u8 = 1;
         let at = |n: i64| REJECTED_BASE + n * STEP;
-        let (used, _) = login(store, CASE, 0, at(0), EXPIRES).await?;
+        let (used, _) = login(store, CASE, 0, at(0), at(0) + LIFETIME).await?;
         // 期限ちょうどの試みは、陽性対照の行と分けた短い期限の行で出す。
         let (short, short_id) = login(store, CASE, 1, at(0), SHORT_EXPIRES).await?;
-        let (other, other_id) = login(store, CASE, 2, at(0), EXPIRES).await?;
+        let (other, other_id) = login(store, CASE, 2, at(0), at(0) + LIFETIME).await?;
         drain(store, "flush", CASE, FLUSH_LIMIT).await?;
 
         // 旧い値を使い終えた状態を作る。

@@ -87,7 +87,9 @@ pub async fn run_sessions(pool: &PgPool) -> SessionRun {
             SessionValueHash::new(digest),
             CREATED,
             EXPIRES,
-        );
+            CREATED,
+        )
+        .expect("row");
         let inserted = store
             .insert_session(Recorded::new(row, ChangeKind::Issuance))
             .await;

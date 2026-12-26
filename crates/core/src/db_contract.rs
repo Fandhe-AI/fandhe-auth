@@ -439,7 +439,7 @@ pub use session_auth::{
 };
 pub use session_handle::SessionHandle;
 pub use session_origin::{SessionOrigin, SessionOriginRevocation};
-pub use session_record::{SessionLineageId, SessionRecord, SessionValueHash};
+pub use session_record::{SessionLineageId, SessionRecord, SessionRecordError, SessionValueHash};
 pub use signing_key::{NewSigningKey, SigningKeyId, SigningKeyStore};
 pub use store_error::{Rejection, StoreError};
 pub use token::{

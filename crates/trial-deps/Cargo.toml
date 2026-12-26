@@ -15,7 +15,7 @@ workspace = true
 # feature は必要最小に絞る（利用者の方針 2026-11-20）。この組は D-2026-11-20-14 の (4)(b)(c) で決まった（試し実装の時点の組。K11 は同 (4)(d)）。
 # 版は D-2026-11-20-8〜10 の選定による。
 [dependencies]
-fandhe-auth-secret = { path = "../secret", version = "=0.0.3" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.4" }
 # マクロだけを使う。attributes（tracing-attributes → syn 2.x）は外す。
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 metrics = "0.24.6"

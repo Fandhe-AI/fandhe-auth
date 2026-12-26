@@ -23,7 +23,7 @@ const ATTEMPTS: u16 = 100;
 const PARALLEL: usize = 8;
 /// 旧い行の作成時刻と、生きた行の絶対期限。
 const CREATED: i64 = 1_000;
-const EXPIRES: i64 = 1_000_000_000;
+const EXPIRES: i64 = 86_000_000;
 const TAG: u8 = 0xB7;
 
 /// 通知の宛先の準備専用の口（仮称・人の確認待ち。契約の操作ではない）。
@@ -162,13 +162,15 @@ fn row<S: SessionValueHashSource>(
     created_at_ms: i64,
     expires_at_ms: i64,
 ) -> Result<SessionRecord, String> {
-    Ok(SessionRecord::at_login(
+    SessionRecord::at_login(
         SessionLineageId::new(lineage).ok_or("lineage")?,
         who.clone(),
         store.session_value_hash(p),
         created_at_ms,
         expires_at_ms,
-    ))
+        created_at_ms,
+    )
+    .map_err(|_| "record".to_owned())
 }
 
 /// 入れ替えに渡す組。呼び出し側の義務どおり発行と失効の記録を持つ。
@@ -643,7 +645,9 @@ fn absent_auth_time<S: SessionRotationFixture>(store: &S) -> CaseFuture<'_> {
                     store.session_value_hash(&new),
                     at,
                     EXPIRES,
+                    at,
                 )
+                .map_err(|_| "record".to_owned())?
             };
             store
                 .rotate_session_with_notice(&old.value, rotation(record))
