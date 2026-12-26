@@ -22,6 +22,32 @@ use fandhe_auth_secret::SecretString;
 /// トークンの宛先。
 pub const TOKEN_URL: &str = "https://idp.third-party.invalid/token";
 
+/// 署名の鍵の `kid`。模擬の鍵の一覧はこの 1 件だけ。
+pub const KEY_ID: &str = "key-1";
+
+/// 受ける署名の方式（接続の許可リストの役）。
+pub const ALGORITHM: &str = "ES256";
+
+/// 受ける応答の本文の上限（バイト）。この見本の設定で、要件の値ではない。
+pub const MAX_RESPONSE_BYTES: usize = 8192;
+
+/// 応答に現れてよい名前。ほかがあれば、型違いや重複したキーとして拒否する。
+const KNOWN: [&str; 13] = [
+    "alg",
+    "kid",
+    "signature",
+    "iss",
+    "aud",
+    "azp",
+    "nonce",
+    "exp",
+    "iat",
+    "nbf",
+    "sub",
+    "email",
+    "pad",
+];
+
 /// この Plugin が受ける当該の接続と流れの値（`PLG-20`）。
 pub struct HostFlow<'a> {
     pub connection: &'a RegisteredConnection,
@@ -35,6 +61,8 @@ pub struct HostFlow<'a> {
     pub code: &'a SecretString,
     pub now_ms: i64,
     pub reauth: ReauthRequirement,
+    pub authorization_endpoint: &'a str,
+    pub redirect_uri: &'a str,
 }
 
 /// 中身を出さない（`SECR-23`）。
@@ -42,6 +70,18 @@ impl std::fmt::Debug for HostFlow<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("HostFlow(..)")
     }
+}
+
+/// `application/x-www-form-urlencoded` の値の形にする。
+fn encoded(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'-' | b'.' | b'_' | b'~' => char::from(b).to_string(),
+            b if b.is_ascii_alphanumeric() => char::from(b).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// OIDC 型の Plugin。状態を持たない。
@@ -94,8 +134,10 @@ impl HostPlugin {
             ""
         };
         Ok(SecretString::new(format!(
-            "https://idp.third-party.invalid/authorize?client_id={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256{prompt}",
+            "{}?response_type=code&client_id={}&redirect_uri={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256{prompt}",
+            flow.authorization_endpoint,
             flow.client_id,
+            encoded(flow.redirect_uri),
             flow.state.expose(),
             flow.nonce.expose(),
             flow.code_challenge.expose(),
@@ -119,7 +161,8 @@ impl HostPlugin {
             return Err(PluginError::InvalidResponse);
         }
         let form = format!(
-            "grant_type=authorization_code&code={}&code_verifier={}&client_id={}",
+            "grant_type=authorization_code&redirect_uri={}&code={}&code_verifier={}&client_id={}",
+            encoded(flow.redirect_uri),
             flow.code.expose(),
             flow.code_verifier.expose(),
             flow.client_id
@@ -135,11 +178,20 @@ impl HostPlugin {
             return Err(PluginError::IdpUnavailable);
         }
         let body = response.body().expose();
-        if body.lines().any(|line| !line.contains(": ")) {
+        if body.len() > MAX_RESPONSE_BYTES {
+            return Err(PluginError::InvalidResponse);
+        }
+        let known = |line: &str| {
+            line.split_once(": ")
+                .is_some_and(|(n, _)| KNOWN.contains(&n))
+        };
+        if !body.lines().all(known) {
             return Err(PluginError::InvalidResponse);
         }
         verify(flow, body)?;
-        let subject = one(body, "sub").ok_or(PluginError::InvalidResponse)?;
+        let subject = one(body, "sub")
+            .filter(|s| !s.contains("\\u"))
+            .ok_or(PluginError::InvalidResponse)?;
         let identity = ExternalIdentityKey::new(
             connection.clone(),
             AssertionIssuer::new(flow.issuer).map_err(|_| PluginError::InvalidResponse)?,
@@ -150,6 +202,15 @@ impl HostPlugin {
 }
 
 fn verify(flow: &HostFlow<'_>, body: &str) -> Result<(), PluginError> {
+    // 方式は接続の許可で固定し、応答の `alg` から選ばない（`none`・許可外・鍵の種別の取り違えを拒む）。
+    if one(body, "alg") != Some(ALGORITHM) {
+        return Err(PluginError::Signature);
+    }
+    // 未知の `kid` と別の接続の鍵は、別の鍵へ倒さず拒否する（`PLG-8`）。
+    if one(body, "kid") != Some(KEY_ID) {
+        return Err(PluginError::Signature);
+    }
+    // 改竄は署名の検証で拒む（目印の確認）。
     if one(body, "signature") != Some("valid") {
         return Err(PluginError::Signature);
     }
@@ -159,12 +220,20 @@ fn verify(flow: &HostFlow<'_>, body: &str) -> Result<(), PluginError> {
     if one(body, "nonce") != Some(flow.nonce.expose()) {
         return Err(PluginError::Nonce);
     }
+    // `aud` は `, ` で区切った 1 行で受ける。同じ名前の行が 2 つあれば重複したキーとして拒否する。
     let client = flow.client_id;
-    let several = all(body, "aud").count() > 1;
-    if !all(body, "aud").any(|a| a == client) || (several && one(body, "azp") != Some(client)) {
+    let audiences = one(body, "aud").ok_or(PluginError::Claim)?;
+    let several = audiences.split(", ").count() > 1;
+    if !audiences.split(", ").any(|a| a == client)
+        || (several && one(body, "azp") != Some(client))
+        || (all(body, "azp").count() > 1)
+    {
         return Err(PluginError::Claim);
     }
     let time = |name| one(body, name).and_then(|v| v.parse::<i64>().ok());
+    if all(body, "nbf").next().is_some() && time("nbf").is_none_or(|nbf| nbf > flow.now_ms) {
+        return Err(PluginError::Claim);
+    }
     match (time("exp"), time("iat")) {
         (Some(exp), Some(iat)) if flow.now_ms < exp && iat <= flow.now_ms => Ok(()),
         _ => Err(PluginError::Claim),

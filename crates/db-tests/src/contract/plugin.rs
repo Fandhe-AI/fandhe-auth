@@ -14,16 +14,18 @@ use fandhe_auth_core::outbound_http::{
 use fandhe_auth_core::plugin_registry::PluginDescriptor;
 use fandhe_auth_secret::SecretString;
 
+mod bench;
 mod flow;
 mod idp;
+mod inspect;
 
 pub mod common;
 pub mod oauth;
 pub mod oidc;
 pub mod saml;
 
-pub use flow::{PluginFlow, PluginOutcome};
-pub use idp::{IdpAnswer, IdpBody, IdpSignature};
+pub use flow::{IdpIdentifier, PluginFlow, PluginOutcome, ReauthenticationParameter};
+pub use idp::{IdpAnswer, IdpBody, IdpClaim, IdpSignature};
 
 /// 契約テストにかける Plugin。
 ///
@@ -31,6 +33,8 @@ pub use idp::{IdpAnswer, IdpBody, IdpSignature};
 /// - 次のどれかが当てはまれば、何も送らず `Err` を返すことを合格の条件にする: 接続の Plugin が自分でない、
 ///   秘密の接続が違う、`http` の接続が違う。
 /// - OIDC・OAuth 型のコード交換の本文は `application/x-www-form-urlencoded` の形を前提にする。
+/// - client secret を送ってよいのは、宣言したトークンの宛先と発行先の照会の宛先のヘッダと本文。
+///   認可コードと `code_verifier` はトークンの宛先だけ。`state`・`nonce` はどの要求にも載せない。
 pub trait PluginUnderTest: Send + Sync {
     /// 登録する記述子。呼ぶたびに同じ値を返す。
     fn descriptor(&self) -> PluginDescriptor;
@@ -38,7 +42,27 @@ pub trait PluginUnderTest: Send + Sync {
     /// 接続の許可リスト（`OutboundAllowlist`）に載せる宛先。クエリの無い https。
     fn destinations(&self) -> Vec<String>;
 
-    /// 認可要求の URL を返す。同じ流れには同じ URL を返し、再認証の要求があれば変える（`PLG-39`）。
+    /// トークン要求の宛先。client secret・認可コード・`code_verifier` を送ってよい。
+    fn token_destination(&self) -> String;
+
+    /// アクセストークンの発行先を確かめる照会の宛先（無ければ `None`）。client secret だけは送ってよい。
+    /// 宣言できるのは OAuth だけで、トークンの宛先と違う許可リストの宛先にする。
+    fn issued_to_destination(&self) -> Option<String>;
+
+    /// OAuth の Plugin が、再認証の要求で認可要求に足す引数の宣言（`PLG-39`）。OIDC の Plugin は
+    /// 標準の引数を見るので使わない。認可要求の必須の引数などの名前は宣言できない。
+    fn reauthentication_parameter(&self) -> Option<ReauthenticationParameter>;
+
+    /// 接続の番号 `n` の利用者の識別子。`n` が違えば違う値にする。
+    fn identifier(&self, n: u32) -> IdpIdentifier;
+
+    /// 受ける応答の本文の上限（バイト。`PLG-30`）。値は実装の設定で、試験は値を決めない。
+    /// 本体の通信の口は上限を持たないので、Plugin が拒む。
+    fn max_response_bytes(&self) -> usize;
+
+    /// 認可要求の URL を返す。同じ流れには同じ URL を返す。再認証の要求があれば、OIDC は `prompt` の値の
+    /// 一覧の `login` か `max_age` を付け、OAuth は [`Self::reauthentication_parameter`] で宣言した引数を
+    /// 付ける（`PLG-39`）。
     ///
     /// # Errors
     /// 流れを始められないとき。
@@ -54,6 +78,9 @@ pub trait PluginUnderTest: Send + Sync {
         http: &ConnectionOutbound<'_, H>,
     ) -> impl Future<Output = Result<PluginOutcome, PluginError>> + Send;
 
-    /// 模擬 IdP の応答の中身を、この Plugin の wire 形式にする。状態コードは成功（2xx）にする。
+    /// `request` への応答を、この Plugin の wire 形式にする。状態コードは 200 にする。
+    ///
+    /// 通信が複数回のときは要求ごとに呼び、[`IdpAnswer::body`] の崩し方はその要求の応答に当てる。
+    /// 署名の状態と崩し方は、それぞれ違う応答にする（同じになると不合格）。
     fn encode(&self, request: &OutboundRequest, answer: &IdpAnswer) -> OutboundResponse;
 }

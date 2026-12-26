@@ -1,33 +1,31 @@
 //! OAuth（ID トークンなし）の方式の組。`nonce` は求めない。
 
 use super::PluginUnderTest;
-use super::idp::{Change, IdpAnswer, IdpBody, Reply, happy, rejects};
-use super::oidc::{pkce_round_trip, reauthentication};
+use super::bench::{Bench, Input};
+use super::common::identifier_inputs;
+use super::flow::PluginFlow;
+use super::oidc::{near, pkce_round_trip, reauthentication};
 use crate::runner::{Case, CaseFuture};
 
 fn exchange_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
-    Box::pin(async move { pkce_round_trip(plugin).await.map(drop) })
+    Box::pin(pkce_round_trip(plugin, false))
 }
 
 fn token_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let base = happy(plugin, "a").await?;
-        let changes: [Change; 4] = [
-            ("token for another client", |a| {
-                a.token_audience = "client-other".into();
-            }),
-            ("missing identifier", |a| a.subject = None),
-            ("empty identifier", |a| a.subject = Some(String::new())),
-            ("identifier of another type", |a| {
-                a.body = IdpBody::SubjectWrongType;
-            }),
-        ];
-        for (reason, change) in changes {
-            let mut answer = IdpAnswer::good(&base.flow, "a");
-            change(&mut answer);
-            rejects(plugin, &base.flow, "a", Reply::Answer(answer), reason).await?;
-        }
-        Ok(())
+        let mut inputs = vec![Input::new("token for another client", |_, a| {
+            a.token_audience = "client-other".into();
+        })];
+        inputs.extend(near(
+            "token audience",
+            PluginFlow::client_id,
+            "x",
+            |a, v| {
+                a.token_audience = v;
+            },
+        ));
+        inputs.extend(identifier_inputs(plugin));
+        Bench::new(plugin).rejects_everywhere(&inputs).await
     })
 }
 

@@ -1,6 +1,7 @@
 //! TLS の模擬の受け口（`127.0.0.1`）。故障は実装へ注入せず、受け口の側で起こす。
 //!
-//! 持つのは接続・握手・読み終えた要求・合図で書いた後続の件数と、数え切る目印だけで、ヘッダの値と本文を残さない。
+//! 持つのは件数（接続・握手・読み終えた要求・`Content-Encoding` の付いた要求・本文の不一致・合図で書いた後続など）と、
+//! 数え切る目印だけで、受けたヘッダの値と本文を残さない。期待の本文として持つのは試験のダミーだけ。
 //! `Drop` で待ち受けと全ての接続を止める。
 
 use std::io::{self, Read, Write};
@@ -62,6 +63,8 @@ struct Counters {
     connections: AtomicUsize,
     handshakes: AtomicUsize,
     requests: AtomicUsize,
+    content_encoded: AtomicUsize,
+    altered_bodies: AtomicUsize,
     /// 合図の後の書き込みか切断を終えた件数。
     late: AtomicUsize,
     /// 数えない目印の接続の送り元。
@@ -105,6 +108,25 @@ impl Peer {
         dns_name: &str,
         behavior: Behavior,
     ) -> Result<Self, CertError> {
+        Self::start_with(ca, dns_name, behavior, None)
+    }
+
+    /// [`Self::start`] に加えて、受けた本文を `expected` とバイト単位で照合する。
+    pub(super) fn start_expecting(
+        ca: &TestCa,
+        dns_name: &str,
+        behavior: Behavior,
+        expected: Vec<u8>,
+    ) -> Result<Self, CertError> {
+        Self::start_with(ca, dns_name, behavior, Some(expected.into()))
+    }
+
+    fn start_with(
+        ca: &TestCa,
+        dns_name: &str,
+        behavior: Behavior,
+        expected: Option<Arc<[u8]>>,
+    ) -> Result<Self, CertError> {
         let (cert, key) = ca.issue(dns_name)?;
         let config = ServerConfig::builder_with_provider(super::ring_provider())
             .with_safe_default_protocol_versions()
@@ -135,9 +157,10 @@ impl Peer {
                 shared.connections.fetch_add(1, Ordering::SeqCst);
                 let (config, behavior, counters) =
                     (Arc::clone(&config), behavior.clone(), Arc::clone(&shared));
+                let expected = expected.clone();
                 handlers.push(thread::spawn(move || {
                     // 相手が先に閉じるのは試験の範囲なので、失敗は捨てる。
-                    let _ = serve(stream, config, &behavior, &counters);
+                    let _ = serve(stream, config, &behavior, expected.as_deref(), &counters);
                     counters.closed.fetch_add(1, Ordering::SeqCst);
                 }));
             }
@@ -201,6 +224,16 @@ impl Peer {
     pub(super) fn requests(&self) -> usize {
         self.counters.requests.load(Ordering::SeqCst)
     }
+
+    /// `Content-Encoding` のヘッダが付いていた要求の件数。
+    pub(super) fn content_encoded_requests(&self) -> usize {
+        self.counters.content_encoded.load(Ordering::SeqCst)
+    }
+
+    /// 本文が期待と違った要求の件数。[`Self::start_expecting`] の受け口だけが数える。
+    pub(super) fn altered_bodies(&self) -> usize {
+        self.counters.altered_bodies.load(Ordering::SeqCst)
+    }
 }
 
 impl Drop for Peer {
@@ -219,6 +252,7 @@ fn serve(
     mut socket: TcpStream,
     config: Arc<ServerConfig>,
     behavior: &Behavior,
+    expected: Option<&[u8]>,
     counters: &Counters,
 ) -> io::Result<()> {
     if matches!(behavior, Behavior::SilentBeforeHandshake) {
@@ -236,8 +270,7 @@ fn serve(
     }
     counters.handshakes.fetch_add(1, Ordering::SeqCst);
     let mut secured = Stream::new(&mut connection, &mut socket);
-    read_request(&mut secured)?;
-    counters.requests.fetch_add(1, Ordering::SeqCst);
+    receive(&mut secured, expected, counters)?;
     match behavior {
         Behavior::CutBeforeHandshake | Behavior::SilentBeforeHandshake => {}
         Behavior::SilentAfterRequest => counters.hold(),
@@ -247,8 +280,7 @@ fn serve(
             if !next_request_arrives(secured.sock, counters)? {
                 return Ok(());
             }
-            read_request(&mut secured)?;
-            counters.requests.fetch_add(1, Ordering::SeqCst);
+            receive(&mut secured, expected, counters)?;
         },
         Behavior::LateAfterResponse {
             response,
@@ -337,22 +369,70 @@ fn next_request_arrives(socket: &TcpStream, counters: &Counters) -> io::Result<b
     Ok(arrived)
 }
 
-/// ヘッダと `Content-Length` 分の本文を読み切る。中身は捨てる。
-fn read_request(source: &mut impl Read) -> io::Result<()> {
+/// 要求を 1 つ読んで数える。要求の件数を最後に足し、応答を受けた側が古い件数を読まないようにする。
+fn receive(source: &mut impl Read, expected: Option<&[u8]>, counters: &Counters) -> io::Result<()> {
+    let received = read_request(source, expected)?;
+    if received.content_encoded {
+        counters.content_encoded.fetch_add(1, Ordering::SeqCst);
+    }
+    if received.altered {
+        counters.altered_bodies.fetch_add(1, Ordering::SeqCst);
+    }
+    counters.requests.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+}
+
+/// 読んだ要求の照合結果。ヘッダの値と本文は持たない。
+struct Received {
+    /// ヘッダかトレーラーに `Content-Encoding` がある（値は見ない。`RVPG-16` は付けた件数を数える）。
+    content_encoded: bool,
+    /// 本文（chunked は復号後）が期待と違うか、本文の終わりの後に余りがあるか、
+    /// `chunked` 以外の `Transfer-Encoding` を含む。
+    altered: bool,
+}
+
+/// ヘッダと本文（`Content-Length` 分か chunked の終わりまで）を読み切る。中身は照合して捨てる。
+///
+/// `Transfer-Encoding` は `chunked` だけを復号し、ほかの値を含む要求は本文の改変に数える。
+/// chunked でない本文は `Content-Length` の分（無ければ 0）だけを照合する。本文の終わりの後の余りは、
+/// chunked も含めて、本文を読み終えた時点で届いていた分だけを改変に数える。
+fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<Received> {
     let mut received = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
         if let Some(at) = received.windows(4).position(|w| w == b"\r\n\r\n") {
-            let length = String::from_utf8_lossy(&received[..at])
-                .split("\r\n")
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().ok())?
+            let head = String::from_utf8_lossy(&received[..at]);
+            let fields = || head.split("\r\n").filter_map(|line| line.split_once(':'));
+            let codings: Vec<String> = fields()
+                .filter(|(name, _)| name.trim().eq_ignore_ascii_case("transfer-encoding"))
+                .flat_map(|(_, value)| value.split(','))
+                .map(|coding| coding.trim().to_ascii_lowercase())
+                .collect();
+            let rest = &received[at + 4..];
+            let body = if codings.last().is_some_and(|last| last == "chunked") {
+                dechunk(rest)?
+            } else {
+                let length = fields()
+                    .find_map(|(name, value)| {
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                rest.get(..length).map(|body| Body {
+                    bytes: body.to_vec(),
+                    encoded_trailer: false,
+                    excess: rest.len() > length,
                 })
-                .unwrap_or(0);
-            if received.len() >= at + 4 + length {
-                return Ok(());
+            };
+            if let Some(body) = body {
+                let other_coding = !(codings.is_empty() || codings == ["chunked"]);
+                return Ok(Received {
+                    content_encoded: body.encoded_trailer
+                        || fields().any(|(name, _)| is_content_encoding(name)),
+                    altered: expected.is_some_and(|expected| {
+                        other_coding || body.excess || expected != body.bytes
+                    }),
+                });
             }
         }
         let count = source.read(&mut chunk)?;
@@ -360,6 +440,68 @@ fn read_request(source: &mut impl Read) -> io::Result<()> {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         received.extend_from_slice(&chunk[..count]);
+    }
+}
+
+fn is_content_encoding(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("content-encoding")
+}
+
+/// 終わりまで届いた本文。
+struct Body {
+    bytes: Vec<u8>,
+    /// トレーラーに `Content-Encoding` がある。
+    encoded_trailer: bool,
+    /// 本文の終わりの後に、届いているバイトがある。
+    excess: bool,
+}
+
+/// chunked の本文を復号する。終わりが未着なら `None`。
+/// - エラー: 大きさの行やチャンクの区切りが壊れている
+fn dechunk(mut data: &[u8]) -> io::Result<Option<Body>> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let line_end = |data: &[u8]| data.windows(2).position(|w| w == b"\r\n");
+    let mut bytes = Vec::new();
+    loop {
+        let Some(at) = line_end(data) else {
+            return Ok(None);
+        };
+        let line = String::from_utf8_lossy(&data[..at]);
+        let digits = line.split(';').next().unwrap_or_default().trim();
+        if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
+        let size = usize::from_str_radix(digits, 16).map_err(|_| invalid())?;
+        data = &data[at + 2..];
+        if size == 0 {
+            break;
+        }
+        let Some(end) = size.checked_add(2).filter(|end| *end <= data.len()) else {
+            return Ok(None);
+        };
+        if &data[size..end] != b"\r\n" {
+            return Err(invalid());
+        }
+        bytes.extend_from_slice(&data[..size]);
+        data = &data[end..];
+    }
+    let mut encoded_trailer = false;
+    loop {
+        let Some(at) = line_end(data) else {
+            return Ok(None);
+        };
+        if at == 0 {
+            return Ok(Some(Body {
+                bytes,
+                encoded_trailer,
+                excess: data.len() > 2,
+            }));
+        }
+        let line = String::from_utf8_lossy(&data[..at]);
+        encoded_trailer |= line
+            .split_once(':')
+            .is_some_and(|(name, _)| is_content_encoding(name));
+        data = &data[at + 2..];
     }
 }
 
@@ -371,9 +513,149 @@ mod tests {
     fn lowercase_content_length_reads_the_whole_body() {
         let head: &[u8] = b"POST / HTTP/1.1\r\ncontent-length: 3\r\n\r\n";
         let mut source = head.chain(&b"a=1"[..]);
-        read_request(&mut source).expect("request");
+        read_request(&mut source, None).expect("request");
         let mut rest = Vec::new();
         source.read_to_end(&mut rest).expect("rest");
         assert!(rest.is_empty());
+    }
+
+    fn read(header: &str, body: &[u8], expected: Option<&[u8]>) -> Received {
+        let head = format!(
+            "POST / HTTP/1.1\r\n{header}Content-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut source = head.as_bytes().chain(body);
+        read_request(&mut source, expected).expect("request")
+    }
+
+    #[test]
+    fn any_content_encoding_header_is_counted() {
+        for header in [
+            "content-encoding: gzip\r\n",
+            "Content-Encoding: identity\r\n",
+            "CONTENT-ENCODING:\r\n",
+            // 同じ名前の行が 2 つある形・ほかの行の後にある形・値を次の行へ折り返した形。
+            "Content-Encoding: gzip\r\nContent-Encoding: br\r\n",
+            "Content-Type: text/plain\r\nContent-Encoding: gzip\r\n",
+            "Content-Encoding:\r\n gzip\r\n",
+        ] {
+            assert!(read(header, b"a=1", None).content_encoded, "{header:?}");
+        }
+        for header in [
+            "",
+            "Accept-Encoding: gzip\r\n",
+            "Content-Type: text/plain\r\n",
+        ] {
+            assert!(!read(header, b"a=1", None).content_encoded, "{header:?}");
+        }
+    }
+
+    #[test]
+    fn a_body_differing_from_the_expected_bytes_is_altered() {
+        let expected: &[u8] = b"logout_token=aaaa";
+        assert!(!read("", expected, Some(expected)).altered);
+        for body in [
+            &[0x1f, 0x8b, 0x08, 0xff][..],
+            b"logout_token=aaa",
+            b"logout_token=aaaaa",
+        ] {
+            assert!(read("", body, Some(expected)).altered, "{body:?}");
+        }
+        assert!(!read("", b"anything", None).altered);
+    }
+
+    #[test]
+    fn a_body_not_matching_content_length_is_altered() {
+        let body = "logout_token=aaaa";
+        let expected = body.as_bytes();
+        for (length, sent) in [
+            ("", body.to_owned()),
+            ("Content-Length: 0\r\n", body.to_owned()),
+            ("Content-Length: 3\r\n", body.to_owned()),
+            ("Content-Length: 17\r\n", format!("{body}a")),
+        ] {
+            let head = format!("POST / HTTP/1.1\r\n{length}\r\n");
+            // ヘッダと本文が 1 回の読みで届く形と、分かれて届く形。
+            let whole = format!("{head}{sent}");
+            let joined = read_request(&mut whole.as_bytes(), Some(expected)).expect("request");
+            assert!(joined.altered, "{length:?}");
+            let mut source = head.as_bytes().chain(sent.as_bytes());
+            let split = read_request(&mut source, Some(expected)).expect("request");
+            assert!(split.altered, "{length:?}");
+        }
+    }
+
+    fn read_raw(message: &str, expected: &[u8]) -> io::Result<Received> {
+        // 1 回の読みで届かない形にする。
+        let (first, second) = message.as_bytes().split_at(message.len() - 3);
+        read_request(&mut first.chain(second), Some(expected))
+    }
+
+    fn chunked(coding: &str, rest: &str) -> String {
+        format!("POST / HTTP/1.1\r\nTransfer-Encoding: {coding}\r\n\r\n{rest}")
+    }
+
+    #[test]
+    fn a_chunked_body_is_decoded_before_comparing() {
+        let split = "4;ext=1\r\nlogo\r\nA\r\nut_token=a\r\n0\r\n\r\n";
+        let expected: &[u8] = b"logout_token=a";
+        for coding in ["chunked", "Chunked"] {
+            let received = read_raw(&chunked(coding, split), expected).expect("request");
+            assert!(!received.altered, "{coding}");
+            assert!(!received.content_encoded, "{coding}");
+        }
+        let other = read_raw(&chunked("chunked", split), b"logout_token=b").expect("request");
+        assert!(other.altered);
+    }
+
+    #[test]
+    fn bytes_after_a_chunked_body_are_altered() {
+        for ending in ["0\r\n\r\n", "0\r\nX-Test: v\r\n\r\n"] {
+            for (excess, altered) in [("", false), ("a", true), ("0\r\n\r\n", true)] {
+                let message = chunked("chunked", &format!("3\r\na=1\r\n{ending}{excess}"));
+                // 1 回の読みで届く形と、分かれて届く形。
+                let whole = read_request(&mut message.as_bytes(), Some(b"a=1")).expect("request");
+                assert_eq!(whole.altered, altered, "{ending:?} {excess:?}");
+                let (first, second) = message
+                    .as_bytes()
+                    .split_at(message.len() - excess.len() - 1);
+                let split = read_request(&mut first.chain(second), Some(b"a=1")).expect("request");
+                assert_eq!(split.altered, altered, "{ending:?} {excess:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_transfer_coding_other_than_chunked_is_altered() {
+        let body = "3\r\na=1\r\n0\r\n\r\n";
+        for coding in ["gzip, chunked", "chunked, chunked"] {
+            let received = read_raw(&chunked(coding, body), b"a=1").expect("request");
+            assert!(received.altered, "{coding}");
+        }
+        let received = read_raw(&chunked("gzip", "a=1"), b"a=1").expect("request");
+        assert!(received.altered);
+    }
+
+    #[test]
+    fn content_encoding_in_a_chunked_trailer_is_counted() {
+        let body = "3\r\na=1\r\n0\r\nContent-Encoding: gzip\r\n\r\n";
+        let received = read_raw(&chunked("chunked", body), b"a=1").expect("request");
+        assert!(received.content_encoded);
+    }
+
+    #[test]
+    fn a_broken_or_unfinished_chunked_body_is_not_a_request() {
+        for body in [
+            "x\r\n",
+            "+3\r\na=1\r\n0\r\n\r\n",
+            "2\r\na=1\r\n0\r\n\r\n",
+            "3\r\na=1\r\n",
+            "ffffffffffffffff\r\na=1\r\n",
+        ] {
+            assert!(
+                read_raw(&chunked("chunked", body), b"a=1").is_err(),
+                "{body:?}"
+            );
+        }
     }
 }

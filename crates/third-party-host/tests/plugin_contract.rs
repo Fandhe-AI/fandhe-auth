@@ -15,12 +15,16 @@ use fandhe_auth_core::outbound_http::{
 use fandhe_auth_core::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
 };
+use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
 use fandhe_auth_db_tests::contract::plugin::{
-    IdpAnswer, IdpBody, IdpSignature, PluginFlow, PluginOutcome, PluginUnderTest,
+    IdpAnswer, IdpBody, IdpClaim, IdpIdentifier, IdpSignature, PluginFlow, PluginOutcome,
+    PluginUnderTest,
 };
 use fandhe_auth_db_tests::suite;
 use fandhe_auth_secret::SecretString;
-use fandhe_auth_third_party_host::plugin::{HostFlow, HostPlugin, TOKEN_URL};
+use fandhe_auth_third_party_host::plugin::{
+    ALGORITHM, HostFlow, HostPlugin, KEY_ID, MAX_RESPONSE_BYTES, TOKEN_URL,
+};
 
 fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
@@ -58,6 +62,8 @@ fn host_flow(flow: &PluginFlow) -> HostFlow<'_> {
         code: flow.code(),
         now_ms: flow.now_ms(),
         reauth: flow.reauth(),
+        authorization_endpoint: flow.authorization_endpoint(),
+        redirect_uri: flow.redirect_uri(),
     }
 }
 
@@ -68,6 +74,26 @@ impl PluginUnderTest for UnderTest {
 
     fn destinations(&self) -> Vec<String> {
         vec![TOKEN_URL.to_string()]
+    }
+
+    fn token_destination(&self) -> String {
+        TOKEN_URL.to_string()
+    }
+
+    fn issued_to_destination(&self) -> Option<String> {
+        None
+    }
+
+    fn reauthentication_parameter(&self) -> Option<ReauthenticationParameter> {
+        None
+    }
+
+    fn identifier(&self, n: u32) -> IdpIdentifier {
+        IdpIdentifier::Text(format!("subject-{n}"))
+    }
+
+    fn max_response_bytes(&self) -> usize {
+        MAX_RESPONSE_BYTES
     }
 
     fn begin(&self, flow: &PluginFlow) -> Result<SecretString, PluginError> {
@@ -94,36 +120,65 @@ impl PluginUnderTest for UnderTest {
     }
 
     fn encode(&self, _: &OutboundRequest, answer: &IdpAnswer) -> OutboundResponse {
-        let signature = match answer.signature() {
-            IdpSignature::Valid => "valid",
-            IdpSignature::Tampered
-            | IdpSignature::Unsigned
-            | IdpSignature::DisallowedAlgorithm
-            | IdpSignature::OtherConnectionKey => "invalid",
+        use IdpSignature as S;
+        // 状態ごとに違う印と `kid` を出す。潰すと一式が不合格にする。
+        let (alg, kid, signature) = match answer.signature() {
+            S::Valid => (ALGORITHM, KEY_ID, "valid"),
+            S::Tampered => (ALGORITHM, KEY_ID, "tampered"),
+            S::Unsigned => ("none", KEY_ID, ""),
+            S::DisallowedAlgorithm => ("RS512", KEY_ID, "valid"),
+            S::OtherConnectionKey => (ALGORITHM, "other-connection", "valid"),
+            S::UnknownKid => (ALGORITHM, "unknown", "valid"),
+            S::KeyTypeMismatch => ("HS256", KEY_ID, "hmac-with-public-key"),
         };
         let mut lines = vec![
+            format!("alg: {alg}"),
+            format!("kid: {kid}"),
             format!("signature: {signature}"),
-            format!("iss: {}", answer.issuer()),
+            format!("email: {}", answer.email()),
         ];
-        lines.extend(answer.audiences().iter().map(|a| format!("aud: {a}")));
-        lines.extend(answer.authorized_party().map(|a| format!("azp: {a}")));
-        lines.extend(answer.nonce().map(|n| format!("nonce: {}", n.expose())));
-        lines.extend(answer.expires_at_ms().map(|t| format!("exp: {t}")));
-        lines.extend(answer.issued_at_ms().map(|t| format!("iat: {t}")));
-        if let Some(subject) = answer.subject() {
-            match answer.body() {
-                IdpBody::SubjectWrongType => lines.push("sub-number: 7".to_string()),
-                IdpBody::DuplicateSubject => {
-                    lines.push(format!("sub: {subject}"));
-                    lines.push("sub: another".to_string());
-                }
-                IdpBody::WellFormed | IdpBody::Unparsable => {
-                    lines.push(format!("sub: {subject}"));
-                }
+        let mut claim = |claim, name: &str, value: String| match answer.body() {
+            IdpBody::WrongType(c) if c == claim => lines.push(format!("{name} (typed): {value}")),
+            IdpBody::Duplicate(c) if c == claim => {
+                lines.push(format!("{name}: {value}"));
+                lines.push(format!("{name}: {value}"));
             }
+            IdpBody::InvalidText if claim == IdpClaim::Subject => {
+                lines.push(format!("{name}: {value}\\uD800"));
+            }
+            _ => lines.push(format!("{name}: {value}")),
+        };
+        if let Some(iss) = answer.issuer() {
+            claim(IdpClaim::Issuer, "iss", iss.to_string());
         }
-        if answer.body() == IdpBody::Unparsable {
-            lines.push("not-a-pair".to_string());
+        if let Some(nonce) = answer.nonce() {
+            claim(IdpClaim::Nonce, "nonce", nonce.expose().to_string());
+        }
+        if let Some(exp) = answer.expires_at_ms() {
+            claim(IdpClaim::Expiry, "exp", exp.to_string());
+        }
+        if let Some(subject) = answer.subject() {
+            claim(IdpClaim::Subject, "sub", subject.to_string());
+        }
+        if !answer.audiences().is_empty() {
+            let joined = answer.audiences().join(", ");
+            claim(IdpClaim::Audience, "aud", joined);
+        }
+        if let Some(azp) = answer.authorized_party() {
+            claim(IdpClaim::AuthorizedParty, "azp", azp.to_string());
+        }
+        if let Some(t) = answer.issued_at_ms() {
+            claim(IdpClaim::IssuedAt, "iat", t.to_string());
+        }
+        if let Some(t) = answer.not_before_ms() {
+            claim(IdpClaim::NotBefore, "nbf", t.to_string());
+        }
+        match answer.body() {
+            IdpBody::Unparsable => lines.push("not-a-pair".to_string()),
+            IdpBody::Oversized => {
+                lines.push(format!("pad: {}", "x".repeat(MAX_RESPONSE_BYTES)));
+            }
+            _ => {}
         }
         OutboundResponse::new(200, Vec::new(), SecretString::new(lines.join("\n")))
     }

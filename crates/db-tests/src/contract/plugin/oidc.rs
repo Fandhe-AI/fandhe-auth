@@ -1,164 +1,310 @@
 //! OIDC の方式の組。
 
-use fandhe_auth_core::external_login::ReauthRequirement;
+use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 use fandhe_auth_secret::SecretString;
 
 use super::PluginUnderTest;
+use super::bench::{Bench, FIRST, Input, at};
 use super::flow::{NOW_MS, PluginFlow};
-use super::idp::{
-    Change, HOUR_MS, IdpAnswer, IdpSignature, Reply, allowlist, attempt, flow, happy, has_pair,
-    rejects,
-};
+use super::idp::{Fault, HOUR_MS, IdpAnswer, IdpBody, IdpClaim, IdpSignature};
+use super::inspect::{Near, asks_again, begin_url, declared_asks, distinct, same, token_request};
 use crate::runner::{Case, CaseFuture};
 
-/// 認可要求に S256・`code_challenge`・`state` が載り、コード交換に `code_verifier` とコードが載るか。
+/// 未来の `iat`・`nbf` の許容は設定で 0〜300 秒（`D-2026-12-19-13`）。どの設定でも拒否する値。
+const BEYOND_SKEW_MS: i64 = 301_000;
+
+/// 全部の場面で、認可要求とトークン要求の引数を確かめる（`PLG-6`）。
 pub(super) async fn pkce_round_trip<S: PluginUnderTest>(
     plugin: &S,
-) -> Result<(PluginFlow, SecretString), String> {
-    let base = happy(plugin, "a").await?;
-    let url = base.url.expose();
-    if !has_pair(url, "code_challenge_method", "S256")
-        || !has_pair(url, "code_challenge", base.flow.code_challenge.expose())
-        || !has_pair(url, "state", base.flow.state.expose())
-    {
-        return Err("authorization request lacks S256, code_challenge or state".into());
-    }
-    let exchanged = base.requests.iter().any(|request| {
-        request.body().is_some_and(|body| {
-            has_pair(
-                body.expose(),
-                "code_verifier",
-                base.flow.code_verifier.expose(),
-            ) && has_pair(body.expose(), "code", base.flow.code.expose())
-        })
-    });
-    if !exchanged {
-        return Err("code exchange lacks code_verifier or code".into());
-    }
-    Ok((base.flow, base.url))
-}
-
-fn pkce_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
-    Box::pin(async move {
-        let (flow, url) = pkce_round_trip(plugin).await?;
-        if !has_pair(url.expose(), "nonce", flow.nonce.expose()) {
-            return Err("authorization request lacks nonce".into());
-        }
-        Ok(())
-    })
-}
-
-/// 正しい応答を 1 つ変えたものが、全て拒否されるか。
-async fn rejects_each<S: PluginUnderTest>(plugin: &S, changes: &[Change]) -> Result<(), String> {
-    let base = happy(plugin, "a").await?;
-    for (reason, change) in changes {
-        let mut answer = IdpAnswer::good(&base.flow, "a");
-        change(&mut answer);
-        rejects(plugin, &base.flow, "a", Reply::Answer(answer), reason).await?;
+    with_nonce: bool,
+) -> Result<(), String> {
+    let mut bench = Bench::new(plugin);
+    let mut index = 0;
+    while let Some(scene) = bench.scene(index).await? {
+        index += 1;
+        let done = bench.accepts(scene, &Input::good()).await?;
+        begin_url(&done.flow, &done.url, with_nonce).map_err(at(scene))?;
+        token_request(&done.flow, &done.requests).map_err(at(scene))?;
     }
     Ok(())
 }
 
+fn pkce_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
+    Box::pin(pkce_round_trip(plugin, true))
+}
+
+/// `field` の近い値を 1 つずつ入れた入力。
+pub(super) fn near(
+    field: &'static str,
+    expected: fn(&PluginFlow) -> &str,
+    suffix: &'static str,
+    set: fn(&mut IdpAnswer, String),
+) -> impl Iterator<Item = Input> {
+    Near::ALL.into_iter().map(move |kind| {
+        Input::new(format!("{field} {}", kind.label()), move |f, a| {
+            set(a, kind.apply(expected(f), suffix));
+        })
+    })
+}
+
 fn nonce_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        rejects_each(plugin, &[("missing nonce", |a| a.nonce = None)]).await?;
-        let base = happy(plugin, "a").await?;
-        // 別の流れの値（`PLG-7`）。
-        for other in [flow(plugin, "b")?.nonce, SecretString::new("not-the-nonce")] {
-            let mut answer = IdpAnswer::good(&base.flow, "a");
-            answer.nonce = Some(other);
-            let reply = Reply::Answer(answer);
-            rejects(plugin, &base.flow, "a", reply, "wrong nonce").await?;
-        }
-        Ok(())
+        // 別の流れの値（`PLG-7`）。同じ接続の別の回と、別の接続。
+        let other = |n: u32, round: u32| {
+            move |f: &PluginFlow, a: &mut IdpAnswer| {
+                if let Ok(flow) =
+                    PluginFlow::new(f.n + n, f.round + round, f.connection().plugin_id())
+                {
+                    a.nonce = Some(flow.nonce);
+                }
+            }
+        };
+        let mut inputs = vec![
+            Input::new("missing nonce", |_, a| a.nonce = None),
+            Input::new("nonce of another flow", other(0, 7)),
+            // 場面の 1 回目の流れ（直前に使い終えた値）。初めての接続では使っていない値になる。
+            Input::new("nonce of an earlier flow", |f, a| {
+                if let Ok(flow) = PluginFlow::new(f.n, 1, f.connection().plugin_id()) {
+                    a.nonce = Some(flow.nonce);
+                }
+            }),
+            Input::new("nonce of another connection", other(9000, 0)),
+            Input::new("unrelated nonce", |_, a| {
+                a.nonce = Some(SecretString::new("not-the-nonce"));
+            }),
+        ];
+        inputs.extend(Near::ALL.into_iter().map(|kind| {
+            Input::new(format!("nonce {}", kind.label()), move |f, a| {
+                a.nonce = Some(kind.apply_secret(f.nonce()));
+            })
+        }));
+        Bench::new(plugin).rejects_everywhere(&inputs).await
     })
 }
 
 fn signature_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let changes: [Change; 4] = [
-            ("tampered signature", |a| {
-                a.signature = IdpSignature::Tampered
-            }),
-            ("unsigned", |a| a.signature = IdpSignature::Unsigned),
-            ("disallowed algorithm", |a| {
-                a.signature = IdpSignature::DisallowedAlgorithm;
-            }),
-            ("key of another connection", |a| {
-                a.signature = IdpSignature::OtherConnectionKey;
-            }),
+        let states = [
+            ("tampered signature", IdpSignature::Tampered),
+            ("unsigned", IdpSignature::Unsigned),
+            ("disallowed algorithm", IdpSignature::DisallowedAlgorithm),
+            (
+                "key of another connection",
+                IdpSignature::OtherConnectionKey,
+            ),
+            ("unknown kid", IdpSignature::UnknownKid),
+            ("key type mismatch", IdpSignature::KeyTypeMismatch),
         ];
-        rejects_each(plugin, &changes).await
+        let mut bench = Bench::with_every_failure(plugin);
+        let base = bench.accepts(FIRST, &Input::good()).await?;
+        let good = bench.answer(&base.flow);
+        let mut answers = vec![good.clone()];
+        for (_, state) in states {
+            let mut answer = good.clone();
+            answer.signature = state;
+            answers.push(answer);
+        }
+        distinct(plugin, &base.requests, &answers, "signature states")?;
+        let inputs: Vec<_> = states
+            .into_iter()
+            .map(|(label, state)| Input::new(label, move |_, a| a.signature = state))
+            .collect();
+        bench.rejects_everywhere(&inputs).await?;
+        // 未知の `kid` で取り直す実装は、取り直しに失敗しても受理しない。
+        let unknown = Input::new("unknown kid", |_, a| a.signature = IdpSignature::UnknownKid);
+        let faults = [
+            (
+                "unknown kid with a failing request",
+                Fault::Error(fandhe_auth_core::outbound_http::OutboundError::Unavailable),
+            ),
+            ("unknown kid with a failing status", Fault::Status(500)),
+        ];
+        let mut index = 0;
+        while let Some(scene) = bench.scene(index).await? {
+            index += 1;
+            bench.rejects_at_each_call(scene, &unknown, &faults).await?;
+        }
+        Ok(())
     })
+}
+
+const OTHER: &str = "client-other";
+
+fn several(f: &PluginFlow, a: &mut IdpAnswer) {
+    a.audiences.push(OTHER.into());
+    a.authorized_party = Some(f.client_id.clone());
 }
 
 fn issuer_audience_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let changes: [Change; 6] = [
-            ("issuer with a trailing slash", |a| a.issuer.push('/')),
-            ("issuer in another case", |a| {
-                a.issuer = a.issuer.to_ascii_uppercase();
+        let mut inputs = vec![
+            Input::new("another issuer", |_, a| {
+                a.issuer = Some("https://other.idp.invalid".into());
             }),
-            ("another issuer", |a| {
-                a.issuer = "https://other.idp.invalid".into();
+            Input::new("missing issuer", |_, a| a.issuer = None),
+            Input::new("missing audience", |_, a| a.audiences.clear()),
+            Input::new("audience without the client", |_, a| {
+                a.audiences = vec![OTHER.into()];
             }),
-            ("audience without the client", |a| {
-                a.audiences = vec!["client-other".into()];
+            Input::new("another audience with azp of the client", |f, a| {
+                a.audiences = vec![OTHER.into()];
+                a.authorized_party = Some(f.client_id.clone());
             }),
-            ("several audiences without azp", |a| {
-                a.audiences.push("client-other".into());
+            Input::new("two other audiences with azp of the client", |f, a| {
+                a.audiences = vec![OTHER.into(), "client-third".into()];
+                a.authorized_party = Some(f.client_id.clone());
             }),
-            ("several audiences with another azp", |a| {
-                a.audiences.push("client-other".into());
-                a.authorized_party = Some("client-other".into());
+            Input::new("several audiences without azp", |_, a| {
+                a.audiences.push(OTHER.into());
+            }),
+            Input::new("several audiences with another azp", |_, a| {
+                a.audiences.push(OTHER.into());
+                a.authorized_party = Some(OTHER.into());
             }),
         ];
-        rejects_each(plugin, &changes).await?;
-        let base = happy(plugin, "a").await?;
-        let mut answer = IdpAnswer::good(&base.flow, "a");
-        answer.audiences.push("client-other".into());
-        answer.authorized_party = Some(base.flow.client_id.clone());
-        let scope = allowlist(plugin, "a")?;
-        attempt(plugin, &base.flow, &scope, Reply::Answer(answer))
-            .await?
-            .result
-            .map(drop)
-            .map_err(|_| "rejected several audiences with a matching azp".to_string())
+        inputs.extend(near("issuer", PluginFlow::issuer, "/", |a, v| {
+            a.issuer = Some(v);
+        }));
+        inputs.extend(near("audience", PluginFlow::client_id, "x", |a, v| {
+            a.audiences = vec![v];
+        }));
+        // `aud` が 1 つで `azp` が違うものは、行の期待（複数のときだけ）どおり求めない。
+        inputs.extend(near("azp", PluginFlow::client_id, "x", |a, v| {
+            a.audiences.push(OTHER.into());
+            a.authorized_party = Some(v);
+        }));
+        let mut bench = Bench::new(plugin);
+        bench.rejects_everywhere(&inputs).await?;
+        let matching = Input::new("several audiences with a matching azp", several);
+        bench.accepts_everywhere(&[matching]).await
     })
 }
 
+/// 期限と発行の時刻を決めた入力。
+fn times(label: &str, issued: i64, expires: i64) -> Input {
+    Input::new(label, move |_, a| {
+        a.issued_at_ms = Some(issued);
+        a.expires_at_ms = Some(expires);
+    })
+}
+
+fn not_before(label: &str, from: i64) -> Input {
+    Input::new(label, move |_, a| {
+        a.not_before_ms = Some(from);
+        a.expires_at_ms = Some(NOW_MS + HOUR_MS + HOUR_MS);
+    })
+}
+
+// 各入力の不正は 1 つだけにする。`exp` が過去の入力も `iat` より後にする（`exp` と現在を比べない
+// 実装を通さない）。`exp` の claim は秒なので、境界の 1 ms は現在時刻の側で動かす。
 fn time_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let changes: [Change; 4] = [
-            ("expired", |a| a.expires_at_ms = Some(NOW_MS - HOUR_MS)),
-            ("issued in the future", |a| {
-                a.issued_at_ms = Some(NOW_MS + HOUR_MS);
-                a.expires_at_ms = Some(NOW_MS + HOUR_MS + HOUR_MS);
-            }),
-            ("missing exp", |a| a.expires_at_ms = None),
-            ("missing iat", |a| a.issued_at_ms = None),
+        let later = NOW_MS + HOUR_MS + HOUR_MS;
+        let boundary = |label| times(label, NOW_MS - HOUR_MS, NOW_MS);
+        let inputs = [
+            times("expired", NOW_MS - HOUR_MS - HOUR_MS, NOW_MS - HOUR_MS),
+            // ちょうどは期限切れ（`AUDB-16`: `now < exp`）。
+            boundary("expires now"),
+            boundary("1 ms after exp").at_time(NOW_MS + 1),
+            times("issued in the future", NOW_MS + HOUR_MS, later),
+            times("issued beyond the skew", NOW_MS + BEYOND_SKEW_MS, later),
+            not_before("not yet valid", NOW_MS + HOUR_MS),
+            not_before("not valid beyond the skew", NOW_MS + BEYOND_SKEW_MS),
+            Input::new("missing exp", |_, a| a.expires_at_ms = None),
+            Input::new("missing iat", |_, a| a.issued_at_ms = None),
         ];
-        rejects_each(plugin, &changes).await
+        let mut bench = Bench::new(plugin);
+        bench.rejects_everywhere(&inputs).await?;
+        bench
+            .accepts_everywhere(&[
+                boundary("1 ms before exp").at_time(NOW_MS - 1),
+                Input::new("nbf of now", |_, a| a.not_before_ms = Some(NOW_MS)),
+            ])
+            .await
     })
 }
 
-// 手段の引数と値は Plugin ごとなので、要求の有無で認可要求が変わることだけを見る（`PLG-39`）。
+/// claim を載せた正しい応答にしてから崩す。
+fn shaped(claim: IdpClaim, kind: &str, body: IdpBody) -> Input {
+    Input::new(format!("{claim:?} {kind}"), move |f, a| {
+        match claim {
+            IdpClaim::NotBefore => a.not_before_ms = Some(NOW_MS),
+            IdpClaim::AuthorizedParty => several(f, a),
+            _ => {}
+        }
+        a.body = body;
+    })
+}
+
+// ID トークンの claim の型違いと重複したキー（`PLG-30`）。subject は共通の組が見る。
+fn id_token_claims_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let claims = [
+            IdpClaim::Issuer,
+            IdpClaim::Audience,
+            IdpClaim::Expiry,
+            IdpClaim::Nonce,
+            IdpClaim::IssuedAt,
+            IdpClaim::NotBefore,
+            IdpClaim::AuthorizedParty,
+        ];
+        let mut bench = Bench::new(plugin);
+        let base = bench.accepts(FIRST, &Input::good()).await?;
+        let mut answers = Vec::new();
+        let mut inputs = Vec::new();
+        for claim in claims {
+            let mut plain = bench.answer(&base.flow);
+            match claim {
+                IdpClaim::NotBefore => plain.not_before_ms = Some(NOW_MS),
+                IdpClaim::AuthorizedParty => several(&base.flow, &mut plain),
+                _ => {}
+            }
+            let mut typed = plain.clone();
+            typed.body = IdpBody::WrongType(claim);
+            let mut doubled = plain.clone();
+            doubled.body = IdpBody::Duplicate(claim);
+            distinct(
+                plugin,
+                &base.requests,
+                &[plain, typed.clone(), doubled.clone()],
+                "claim shapes",
+            )?;
+            answers.extend([typed, doubled]);
+            inputs.push(shaped(claim, "of another type", IdpBody::WrongType(claim)));
+            inputs.push(shaped(claim, "duplicated", IdpBody::Duplicate(claim)));
+        }
+        distinct(plugin, &base.requests, &answers, "claim shapes")?;
+        bench.rejects_everywhere(&inputs).await
+    })
+}
+
+// 同じ流れに同じ URL を返し、再認証ありの URL が再認証を求めること（`PLG-39`）。
 fn reauthentication_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        let base = happy(plugin, "a").await?;
-        let again = plugin
-            .begin(&base.flow)
-            .map_err(|_| "a valid flow did not start".to_string())?;
-        if again.expose() != base.url.expose() {
-            return Err("authorization request differs for the same flow".into());
-        }
-        let mut required = flow(plugin, "a")?;
-        required.reauth = ReauthRequirement::Required;
-        let url = plugin
-            .begin(&required)
-            .map_err(|_| "a valid flow did not start".to_string())?;
-        if url.expose() == base.url.expose() {
-            return Err("does not ask to reauthenticate".into());
+        let mut bench = Bench::new(plugin);
+        let oidc = plugin.descriptor().method() == ExternalAuthMethod::Oidc;
+        let mut index = 0;
+        while let Some(scene) = bench.scene(index).await? {
+            index += 1;
+            let run = async {
+                let flow = bench.stage(scene).await?;
+                let url = bench.url(&flow)?;
+                if !same(&url, &bench.url(&flow)?) {
+                    return Err("authorization request differs for the same flow".into());
+                }
+                if scene.again {
+                    begin_url(&flow, &url, oidc)?;
+                    let plain = bench.flow(flow.n, flow.round, false)?;
+                    let plain = bench.url(&plain)?;
+                    if !oidc {
+                        declared_asks(&plain, &url, plugin.reauthentication_parameter())?;
+                    } else if !asks_again(&plain, &url) {
+                        return Err("does not ask to reauthenticate".to_string());
+                    }
+                }
+                Ok(())
+            };
+            run.await.map_err(at(scene))?;
         }
         Ok(())
     })
@@ -194,6 +340,10 @@ pub fn oidc_cases<S: PluginUnderTest>() -> Vec<Case<S>> {
         Case {
             id: "PLG-10/time",
             run: time_case,
+        },
+        Case {
+            id: "PLG-30/id-token-claims",
+            run: id_token_claims_case,
         },
         reauthentication(),
     ]

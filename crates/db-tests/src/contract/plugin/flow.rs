@@ -16,6 +16,9 @@ pub(super) const NOW_MS: i64 = 1_800_000_000_000;
 ///
 /// `Debug` は固定の文字列（`SECR-11`・`SECR-23`）。
 pub struct PluginFlow {
+    /// 接続の番号と、その接続の何回目か。
+    pub(super) n: u32,
+    pub(super) round: u32,
     pub(super) connection: RegisteredConnection,
     pub(super) secrets: ConnectionSecrets,
     pub(super) issuer: String,
@@ -26,31 +29,45 @@ pub struct PluginFlow {
     pub(super) code_verifier: SecretString,
     pub(super) code: SecretString,
     pub(super) reauth: ReauthRequirement,
+    pub(super) now_ms: i64,
+    pub(super) authorization_endpoint: String,
+    pub(super) redirect_uri: String,
+}
+
+/// 接続の番号から作る印。桁をそろえ、ある接続の値が別の接続の値の一部にならないようにする。
+fn tag(n: u32) -> String {
+    format!("t{n:05}")
 }
 
 /// 接続 ID は空にならない形で組み立てる。
-pub(super) fn connection_id(tag: &str) -> Result<ConnectionId, String> {
-    ConnectionId::new(format!("conn-{tag}")).map_err(|_| "connection id rejected".to_string())
-}
-
-fn marker(kind: &str, tag: &str) -> SecretString {
-    SecretString::new(format!("{kind}-marker-{tag}"))
+pub(super) fn connection_id(n: u32) -> Result<ConnectionId, String> {
+    ConnectionId::new(format!("conn-{}", tag(n))).map_err(|_| "connection id rejected".to_string())
 }
 
 impl PluginFlow {
-    pub(super) fn new(tag: &str, plugin_id: &PluginId) -> Result<Self, String> {
-        let connection_id = connection_id(tag)?;
+    pub(super) fn new(n: u32, round: u32, plugin_id: &PluginId) -> Result<Self, String> {
+        let tag = tag(n);
+        let connection_id = connection_id(n)?;
+        let marker = |kind: &str| SecretString::new(format!("{kind}-marker-{tag}-r{round:04}-end"));
         Ok(Self {
+            n,
+            round,
             connection: RegisteredConnection::new(connection_id.clone(), plugin_id.clone()),
-            secrets: ConnectionSecrets::new(connection_id, marker("cs", tag)),
+            secrets: ConnectionSecrets::new(
+                connection_id,
+                SecretString::new(format!("cs-marker-{tag}")),
+            ),
             issuer: format!("https://{tag}.idp.invalid"),
             client_id: format!("client-{tag}"),
-            state: marker("st", tag),
-            nonce: marker("nc", tag),
-            code_challenge: marker("cc", tag),
-            code_verifier: marker("cv", tag),
-            code: marker("grant", tag),
+            state: marker("st"),
+            nonce: marker("nc"),
+            code_challenge: marker("cc"),
+            code_verifier: marker("cv"),
+            code: marker("grant"),
             reauth: ReauthRequirement::NotRequired,
+            now_ms: NOW_MS,
+            authorization_endpoint: format!("https://{tag}.idp.invalid/authorize"),
+            redirect_uri: format!("https://app.invalid/callback/{tag}"),
         })
     }
 
@@ -99,9 +116,19 @@ impl PluginFlow {
         &self.code
     }
 
-    /// 現在時刻（ミリ秒）。
+    /// 現在時刻（ミリ秒）。期限の判定はこの値で行う（`HOST-1`）。
     pub fn now_ms(&self) -> i64 {
-        NOW_MS
+        self.now_ms
+    }
+
+    /// 接続に登録した認可の口（https。クエリは無い）。
+    pub fn authorization_endpoint(&self) -> &str {
+        &self.authorization_endpoint
+    }
+
+    /// 接続に登録した `redirect_uri`。
+    pub fn redirect_uri(&self) -> &str {
+        &self.redirect_uri
     }
 
     /// 再認証の要求。
@@ -138,5 +165,60 @@ impl PluginOutcome {
     /// 認証根拠。
     pub fn evidence(&self) -> &AuthEvidence {
         &self.evidence
+    }
+}
+
+/// OAuth の Plugin が、再認証の要求で認可要求に足す引数の宣言（`PLG-39`。名前は仮称で人の確認待ち）。
+/// 名前と値が提供元で再認証を意味するか、宣言が正しいかは、試験では分からず人が見る。意味の無い引数を
+/// 宣言すると、再認証の要求を無視する Plugin も合格する（いつも付ける形も、再認証のときだけ付ける形も）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReauthenticationParameter {
+    name: String,
+    value: String,
+    always: bool,
+}
+
+impl ReauthenticationParameter {
+    /// 引数の名前と値から作る。`always` は、再認証の要求が無い流れにも同じ引数を付けるとき `true`。
+    #[must_use]
+    pub fn new(name: impl Into<String>, value: impl Into<String>, always: bool) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+            always,
+        }
+    }
+
+    /// 引数の名前。
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// 引数の値。
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    /// 再認証の要求が無い流れにも付けるか。
+    pub fn always(&self) -> bool {
+        self.always
+    }
+}
+
+/// 外部 IdP が返す識別子の値と型。作者が接続の番号ごとに違う値を宣言する（`PLG-15`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdpIdentifier {
+    /// 文字列の識別子（OIDC の `sub` など）。
+    Text(String),
+    /// 数値の識別子。結果の subject は 10 進の文字列にする。
+    Number(u64),
+}
+
+impl IdpIdentifier {
+    pub(super) fn value(&self) -> String {
+        match self {
+            Self::Text(value) => value.clone(),
+            Self::Number(value) => value.to_string(),
+        }
     }
 }

@@ -290,6 +290,11 @@ impl std::error::Error for OutboundError {}
 /// 型と検査は [`OutboundAllowlist`]、`send` の前に必ず検査を通す口は [`ConnectionOutbound`]。条件そのものはこの契約の文面で課す。
 ///
 /// 失効の通知の送出の口は 1〜3 だけを共有し、4・5 の絞りは掛けない。宛先は登録済みと https で限る（`RVPG-24`・`RVPG-26`・`RVPG-27`）。
+///
+/// 失効の通知の送出に使う口だけの義務（1〜5 とは別で、Plugin に渡す口には広げない）: 内容の符号化（圧縮）をかけず
+/// （`Content-Encoding` を付けない）、渡された本文のバイト列をそのまま送る（`RVPG-16`・`D-2026-10-23-6`）。
+/// 契約テストは、試験専用の crate の `OutboundCase::Unencoded` と `PluginOutboundCase::UnscopedUnencoded`。
+///
 /// 通信の失敗は必ず `Err` で返し、成功の応答として扱う経路を作らない。Plugin はこの口を介さずに通信しない（`HOST-9`・`PLG-22`。隔離の保証ではない）。
 ///
 /// 返り値は `async fn` と同じ意味で future に `Send` を課す形にしている（`async_fn_in_trait` の警告を避けるため）。実装は `async fn send` と書ける。

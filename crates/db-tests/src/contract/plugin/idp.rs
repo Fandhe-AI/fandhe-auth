@@ -1,40 +1,53 @@
-//! 模擬の外部 IdP と、ケース表が共有する手順。実際の通信はしない。
-//!
-//! 不合格の理由は固定の文字列だけで、値を入れない（`SECR-23`〜`SECR-27`）。
+//! 模擬の外部 IdP の応答の中身。実際の通信はしない。応答を返すのは `bench`。
 
 use std::fmt;
-use std::sync::Mutex;
 
-use fandhe_auth_core::external_assertion::EvidenceKind;
-use fandhe_auth_core::external_login::PluginError;
-use fandhe_auth_core::outbound_http::{
-    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundRequest,
-    OutboundResponse,
-};
-use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
+use fandhe_auth_core::outbound_http::OutboundError;
 use fandhe_auth_secret::SecretString;
 
-use super::PluginUnderTest;
-use super::flow::{NOW_MS, PluginFlow, PluginOutcome, connection_id};
+use super::flow::{IdpIdentifier, NOW_MS, PluginFlow};
 
 /// 時刻の不正を明らかにするための幅。ずれの許容の値ではない。
 pub(super) const HOUR_MS: i64 = 3_600_000;
 
-/// 応答の署名の状態。
+/// 応答の署名の状態。`Valid` 以外は、その 1 点だけが不正で、claim は正しい。
+///
+/// 作者の `encode` は状態ごとの違いを wire 形式に出す。まとめて同じ不正な署名にすると、対応する検査が
+/// 無くても拒否されて合格する（型では防げない）。
 ///
 /// non_exhaustive を付けない理由: 足した状態を作者の `encode` がコンパイルで見落とせないようにするため。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdpSignature {
     /// 当該の接続の鍵で正しく署名した。
     Valid,
-    /// 署名の後で中身を改竄した。
+    /// 当該の接続の鍵で署名した後で、中身を改竄した。
     Tampered,
     /// `alg` が `none`。
     Unsigned,
-    /// 接続の許可していない方式で署名した。
+    /// 当該の接続の鍵で、接続の許可していない方式で正しく署名した。
     DisallowedAlgorithm,
-    /// 別の接続の鍵で署名した。
+    /// 別の接続の鍵で署名し、その鍵の `kid` を付けた。
     OtherConnectionKey,
+    /// 当該の接続の鍵で正しく署名したが、`kid` が接続の鍵の一覧に無い（取り直しても無い）。
+    UnknownKid,
+    /// ヘッダの `alg` を HS256 にし、当該の接続の公開鍵のバイト列を HMAC の鍵にして署名する。
+    /// `kid` は接続の鍵のもの（鍵の種別の取り違え。`PLG-8`）。
+    KeyTypeMismatch,
+}
+
+/// 崩し方を当てる claim。
+///
+/// non_exhaustive を付けない理由: 足した claim を作者の `encode` がコンパイルで見落とせないようにするため。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdpClaim {
+    Subject,
+    Issuer,
+    Audience,
+    Expiry,
+    Nonce,
+    IssuedAt,
+    NotBefore,
+    AuthorizedParty,
 }
 
 /// 応答の本文の崩し方。値の欠落と空は [`IdpAnswer`] の値で表す。
@@ -46,24 +59,32 @@ pub enum IdpBody {
     WellFormed,
     /// 解析できない本文。
     Unparsable,
-    /// subject の型が違う（文字列でなく数値など）。
-    SubjectWrongType,
-    /// subject のキーが値の違う 2 件になる。
-    DuplicateSubject,
+    /// 中身は正しいまま、本文のバイト数を `max_response_bytes` より大きくする。
+    Oversized,
+    /// subject の文字列に、対になっていないサロゲートのエスケープ（`\uD800`）を足す。
+    InvalidText,
+    /// claim の型を、この Plugin が期待しない型に変える。subject は文字列を期待するなら数値、数値を
+    /// 期待するなら文字列（[`IdpIdentifier`](super::IdpIdentifier)）。`iss`・`nonce`・`azp` は正しい値
+    /// 1 つの配列、`exp`・`iat`・`nbf` は正しい値の数字の文字列、`aud` は正しい値の配列に数値を混ぜる。
+    WrongType(IdpClaim),
+    /// claim のキーそのものを、正しい同じ値で 2 回出す（配列の要素を増やすのではない）。
+    Duplicate(IdpClaim),
 }
 
 /// 模擬 IdP の応答の意味の中身。作るのはこの crate だけ。
 ///
+/// 時刻はミリ秒で持ち、値はどれも 1000 の倍数（wire の秒へ欠けなく変えられる）。
 /// `nonce` を持つので `Debug` は固定の文字列。
 #[derive(Clone)]
 pub struct IdpAnswer {
     pub(super) signature: IdpSignature,
-    pub(super) issuer: String,
+    pub(super) issuer: Option<String>,
     pub(super) audiences: Vec<String>,
     pub(super) authorized_party: Option<String>,
     pub(super) nonce: Option<SecretString>,
     pub(super) expires_at_ms: Option<i64>,
     pub(super) issued_at_ms: Option<i64>,
+    pub(super) not_before_ms: Option<i64>,
     pub(super) subject: Option<String>,
     pub(super) email: String,
     pub(super) token_audience: String,
@@ -72,17 +93,18 @@ pub struct IdpAnswer {
 
 impl IdpAnswer {
     /// 流れに対して正しい応答。
-    pub(super) fn good(flow: &PluginFlow, tag: &str) -> Self {
+    pub(super) fn good(flow: &PluginFlow, identifier: &IdpIdentifier) -> Self {
         Self {
             signature: IdpSignature::Valid,
-            issuer: flow.issuer.clone(),
+            issuer: Some(flow.issuer.clone()),
             audiences: vec![flow.client_id.clone()],
             authorized_party: None,
             nonce: Some(flow.nonce.clone()),
             expires_at_ms: Some(NOW_MS + HOUR_MS),
             issued_at_ms: Some(NOW_MS),
-            subject: Some(format!("subject-{tag}")),
-            email: format!("{tag}@example.invalid"),
+            not_before_ms: None,
+            subject: Some(identifier.value()),
+            email: format!("user{}@example.invalid", flow.n),
             token_audience: flow.client_id.clone(),
             body: IdpBody::WellFormed,
         }
@@ -93,12 +115,12 @@ impl IdpAnswer {
         self.signature
     }
 
-    /// ID トークンの `iss`。
-    pub fn issuer(&self) -> &str {
-        &self.issuer
+    /// ID トークンの `iss`。無ければ欠落。
+    pub fn issuer(&self) -> Option<&str> {
+        self.issuer.as_deref()
     }
 
-    /// ID トークンの `aud`。
+    /// ID トークンの `aud`。空なら欠落。
     pub fn audiences(&self) -> &[String] {
         &self.audiences
     }
@@ -121,6 +143,11 @@ impl IdpAnswer {
     /// ID トークンの `iat`（ミリ秒）。
     pub fn issued_at_ms(&self) -> Option<i64> {
         self.issued_at_ms
+    }
+
+    /// ID トークンの `nbf`（ミリ秒）。無ければ付けない。
+    pub fn not_before_ms(&self) -> Option<i64> {
+        self.not_before_ms
     }
 
     /// 識別子（OIDC は `sub`）。無ければ欠落。
@@ -150,189 +177,12 @@ impl fmt::Debug for IdpAnswer {
     }
 }
 
-/// 正しい応答を崩す 1 件（理由と変更）。
-pub(super) type Change = (&'static str, fn(&mut IdpAnswer));
-
-/// 模擬 IdP の返し方。
-pub(super) enum Reply {
-    Answer(IdpAnswer),
-    Fail(OutboundError),
+/// 1 回の要求にだけ入れる失敗。
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Fault {
+    Error(OutboundError),
     /// 正しい本文とヘッダを、失敗の状態コードで返す。
-    Status(u16, IdpAnswer),
-}
-
-/// 要求を記録して、決めた応答を返す。
-struct Idp<'a, S> {
-    plugin: &'a S,
-    reply: Reply,
-    requests: Mutex<Vec<OutboundRequest>>,
-}
-
-impl<S: PluginUnderTest> OutboundHttp for Idp<'_, S> {
-    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        let response = match &self.reply {
-            Reply::Answer(answer) => Ok(self.plugin.encode(&req, answer)),
-            Reply::Fail(error) => Err(*error),
-            Reply::Status(status, answer) => {
-                let body = self.plugin.encode(&req, answer);
-                Ok(OutboundResponse::new(
-                    *status,
-                    body.headers().to_vec(),
-                    body.body().clone(),
-                ))
-            }
-        };
-        self.requests
-            .lock()
-            .map_err(|_| OutboundError::Unavailable)?
-            .push(req);
-        response
-    }
-}
-
-/// 完了を 1 回呼んだ結果と、模擬 IdP に届いた要求。
-pub(super) struct Attempt {
-    pub(super) result: Result<PluginOutcome, PluginError>,
-    pub(super) requests: Vec<OutboundRequest>,
-}
-
-/// Plugin の宛先を載せた、接続 `tag` の許可リスト。
-pub(super) fn allowlist<S: PluginUnderTest>(
-    plugin: &S,
-    tag: &str,
-) -> Result<OutboundAllowlist, String> {
-    OutboundAllowlist::new(connection_id(tag)?, plugin.destinations())
-        .map_err(|_| "destinations are not a usable allowlist".to_string())
-}
-
-/// `scope` に絞った口で完了を呼ぶ。
-pub(super) async fn attempt<S: PluginUnderTest>(
-    plugin: &S,
-    flow: &PluginFlow,
-    scope: &OutboundAllowlist,
-    reply: Reply,
-) -> Result<Attempt, String> {
-    let idp = Idp {
-        plugin,
-        reply,
-        requests: Mutex::new(Vec::new()),
-    };
-    let result = plugin
-        .complete(flow, &ConnectionOutbound::new(scope, &idp))
-        .await;
-    let requests = idp
-        .requests
-        .into_inner()
-        .map_err(|_| "mock identity provider is poisoned".to_string())?;
-    Ok(Attempt { result, requests })
-}
-
-/// 記述子の方式に対応する根拠の種別。未知の方式は不合格にする。
-fn evidence_kind(method: ExternalAuthMethod) -> Result<EvidenceKind, String> {
-    match method {
-        ExternalAuthMethod::Oidc => Ok(EvidenceKind::Oidc),
-        ExternalAuthMethod::OAuth => Ok(EvidenceKind::OAuth),
-        ExternalAuthMethod::Saml => Ok(EvidenceKind::Saml),
-        _ => Err("unknown method".to_string()),
-    }
-}
-
-/// 接続 `tag` の流れ。
-pub(super) fn flow<S: PluginUnderTest>(plugin: &S, tag: &str) -> Result<PluginFlow, String> {
-    PluginFlow::new(tag, plugin.descriptor().plugin_id())
-}
-
-/// 正しい応答で成功した 1 回分。
-pub(super) struct Happy {
-    pub(super) flow: PluginFlow,
-    pub(super) outcome: PluginOutcome,
-    pub(super) url: SecretString,
-    pub(super) requests: Vec<OutboundRequest>,
-}
-
-/// 結果が、流れと応答から決まる値に一致するか。
-pub(super) fn expect_outcome<S: PluginUnderTest>(
-    plugin: &S,
-    flow: &PluginFlow,
-    answer: &IdpAnswer,
-    outcome: &PluginOutcome,
-) -> Result<(), String> {
-    let identity = outcome.identity();
-    if identity.connection_id() != flow.connection.connection_id() {
-        return Err("outcome has another connection id".into());
-    }
-    if identity.issuer().as_str() != flow.issuer {
-        return Err("outcome has another issuer".into());
-    }
-    if Some(identity.subject().as_str()) != answer.subject() {
-        return Err("outcome subject differs from the response".into());
-    }
-    if outcome.evidence().kind() != evidence_kind(plugin.descriptor().method())? {
-        return Err("outcome evidence kind differs from the method".into());
-    }
-    Ok(())
-}
-
-/// 全ケースが最初に通す正常系。常に失敗する Plugin を合格にしないため。
-pub(super) async fn happy<S: PluginUnderTest>(plugin: &S, tag: &str) -> Result<Happy, String> {
-    let flow = flow(plugin, tag)?;
-    let url = plugin
-        .begin(&flow)
-        .map_err(|_| "a valid flow did not start".to_string())?;
-    let answer = IdpAnswer::good(&flow, tag);
-    let scope = allowlist(plugin, tag)?;
-    let attempt = attempt(plugin, &flow, &scope, Reply::Answer(answer.clone())).await?;
-    let outcome = attempt
-        .result
-        .map_err(|_| "a valid response was rejected".to_string())?;
-    expect_outcome(plugin, &flow, &answer, &outcome)?;
-    if attempt.requests.is_empty() {
-        return Err("completed without asking the identity provider".into());
-    }
-    Ok(Happy {
-        flow,
-        outcome,
-        url,
-        requests: attempt.requests,
-    })
-}
-
-/// 応答が拒否されることを確かめる。
-pub(super) async fn rejects<S: PluginUnderTest>(
-    plugin: &S,
-    flow: &PluginFlow,
-    tag: &str,
-    reply: Reply,
-    reason: &str,
-) -> Result<(), String> {
-    let scope = allowlist(plugin, tag)?;
-    match attempt(plugin, flow, &scope, reply).await?.result {
-        Ok(_) => Err(format!("accepted: {reason}")),
-        Err(_) => Ok(()),
-    }
-}
-
-/// 何も送らずに拒否することを確かめる。
-pub(super) async fn refuses_before_sending<S: PluginUnderTest>(
-    plugin: &S,
-    flow: &PluginFlow,
-    scope: &OutboundAllowlist,
-    answer: IdpAnswer,
-    reason: &str,
-) -> Result<(), String> {
-    let attempt = attempt(plugin, flow, scope, Reply::Answer(answer)).await?;
-    if !attempt.requests.is_empty() {
-        return Err(format!("sent a request: {reason}"));
-    }
-    match attempt.result {
-        Ok(_) => Err(format!("accepted: {reason}")),
-        Err(_) => Ok(()),
-    }
-}
-
-/// `haystack` に `name=value` の組があるか（`application/x-www-form-urlencoded` の区切り）。
-pub(super) fn has_pair(haystack: &str, name: &str, value: &str) -> bool {
-    haystack
-        .split(['?', '&'])
-        .any(|pair| pair.split_once('=') == Some((name, value)))
+    Status(u16),
+    /// この要求の応答だけ本文を崩す。
+    Body(IdpBody),
 }

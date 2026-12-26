@@ -50,8 +50,9 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkReadBac
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkRecordCounts;
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
+use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
 use fandhe_auth_db_tests::contract::plugin::{
-    IdpAnswer, PluginFlow, PluginOutcome, PluginUnderTest,
+    IdpAnswer, IdpIdentifier, PluginFlow, PluginOutcome, PluginUnderTest,
 };
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedComplete;
@@ -418,6 +419,21 @@ impl PluginUnderTest for FailingPlugin {
     }
     fn destinations(&self) -> Vec<String> {
         Vec::new()
+    }
+    fn token_destination(&self) -> String {
+        String::new()
+    }
+    fn issued_to_destination(&self) -> Option<String> {
+        None
+    }
+    fn reauthentication_parameter(&self) -> Option<ReauthenticationParameter> {
+        None
+    }
+    fn identifier(&self, n: u32) -> IdpIdentifier {
+        IdpIdentifier::Number(u64::from(n))
+    }
+    fn max_response_bytes(&self) -> usize {
+        1
     }
     fn begin(&self, _: &PluginFlow) -> Result<SecretString, PluginError> {
         Err(PluginError::InvalidResponse)

@@ -2356,7 +2356,13 @@ const LLM_WORD_ALLOW_IDENT: [(&str, &str, &str); 11] = [
         "外部ログインの完了の拒否の区分",
     ),
 ];
-const LLM_WORD_ALLOW_LIT: [(&str, &str, usize, &str); 10] = [
+const LLM_WORD_ALLOW_LIT: [(&str, &str, usize, &str); 11] = [
+    (
+        "db-tests/src/contract/plugin/inspect.rs",
+        "prompt",
+        1,
+        "OIDC の `prompt` の値の検査",
+    ),
     (
         "db-tests/src/contract/recovery_flow.rs",
         "completion",
