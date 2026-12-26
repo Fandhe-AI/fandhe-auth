@@ -140,8 +140,6 @@ fn ocl49_lookup_by_state_still_requires_the_browser_binding() {
         assert_eq!(got.rejected, Some(expected), "{i}");
         assert_eq!(got.ports, (0, 0), "{i}");
     }
-    // 表に無い `state` は引けない。これは試験の表の動作で、本番の拒否の証拠ではない。
-    assert!(!store.contains_key("unstarted"));
 }
 
 /// 有効時間 `max_age`（`None` は既定）で開始し、`elapsed` 秒後に正しい Cookie で流す。
