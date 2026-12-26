@@ -9,6 +9,9 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に `contract::credential::deleted_login::deleted_login_cases` を追加した（`TASK-234` 5/6・`SESS-34`・`PKEY-26`・`LIB-12`）。認証手段を失効させた後、その credential が `list_credentials` で引けず、残した credential と他の本人の credential は引けることを確かめる。応答の検証・finish の判定は見ない。
+  既存の型と関数の署名は変えない。`grant_suite` に結線しない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この表を流さなければ変更は不要。流す実装は、失効の直後から一覧に返さないことが要る（契約の doc に既にある義務）。
 - **破壊的変更**: `fandhe-auth-db-tests` の `credential_delete_cases` にケース `AUDB-47/credential-delete-revoked-keep` を追加し、`AUDB-47/credential-delete-keep-session` に残したセッションの作成時刻・絶対期限が変わらないことの確かめを足した（`TASK-234` 4/6・`SESS-34`・`LIB-12`）。表の関数の境界に `CredentialDeleteSessionTimesReadBack`（型 `CredentialDeleteSessionTimes` を返す）が増え、表の件数は 4 件から 5 件になる。名前は仮称で人の確認待ち。
   移行: この表を流している実装は、`CredentialDeleteSessionTimesReadBack` を実装する。あわせて、残したセッションの作成時刻と絶対期限を変えないこと、失効済みの `keep_session` は残さずその系列も失効させることが要る。
 - **破壊的変更**: `fandhe-auth-core` の `RevocationStore::revoke_credential_with_notice` の実装の義務に、「`keep_session` で残したセッションの作成時刻と絶対期限を変えない」を足した（`TASK-234` 4/6・`SESS-34`）。シグネチャは変えない。

@@ -3,13 +3,14 @@
 use std::cell::RefCell;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, CredentialEnrollment, CredentialId, CredentialStore, ExternalIdentityLink,
-    ExternalIdentityUnlink, PrincipalHandle, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
-    Rejection, RoleAssignment, StoreError,
+    ChangeKind, Contact, CredentialEnrollment, CredentialId, CredentialRevocation, CredentialStore,
+    ExternalIdentityLink, ExternalIdentityUnlink, NewCredential, PrincipalHandle, PrincipalId,
+    PrincipalRole, PrincipalStore, Recorded, Rejection, RevocationStore, RoleAssignment,
+    StoreError,
 };
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{self, WatchWindow};
-use fandhe_auth_db_tests::contract::credential::{self, counter_race};
+use fandhe_auth_db_tests::contract::credential::{self, counter_race, deleted_login};
 use fandhe_auth_db_tests::contract::identity_link::boundary::{
     self, IdentityLinkInjection, IdentityLinkRecordCounts,
 };
@@ -267,6 +268,33 @@ fn audb_45_counter_race() {
 #[test]
 fn audb_45_credential_lifecycle() {
     run_table(lifecycle::lifecycle_cases());
+}
+
+#[test]
+fn pkey_26_deleted_credential_not_listed() {
+    run_table(deleted_login::deleted_login_cases());
+}
+
+// 失効後のカウンタの更新の拒否は契約の約束ではなく、この実装の今の挙動。
+#[test]
+fn pkey_26_sign_count_update_is_rejected_after_revocation() {
+    let store = MemoryStore::new();
+    let p = pid(1);
+    let gone = CredentialId::new(vec![1; 16]).unwrap();
+    let kept = CredentialId::new(vec![2; 16]).unwrap();
+    for id in [&gone, &kept] {
+        block_on(store.register_credential(&NewCredential::new(p.clone(), id.clone()))).unwrap();
+    }
+    block_on(store.revoke_credential_with_notice(Recorded::new(
+        CredentialRevocation::new(p.clone(), gone.clone(), None, 1_700_000_000_000),
+        ChangeKind::Revocation,
+    )))
+    .unwrap();
+    assert!(matches!(
+        block_on(store.update_sign_count(&p, &gone, 5)),
+        Err(StoreError::Rejected(_))
+    ));
+    block_on(store.update_sign_count(&p, &kept, 5)).unwrap();
 }
 
 #[test]
