@@ -103,14 +103,15 @@
 out="$(cargo tree --locked -p "$PROD_CRATE" -e normal,build --target all --features "$PROD_FEATURES" --prefix none)" || exit 2
 printf '%s\n' "$out" | grep -c '^fandhe-auth-db-tests ' # 合格は 0（grep の終了コードは 1）
 
-# P2: client の当該 feature が 0 件（FEATURE は仮の名前）
-out="$(cargo tree --locked -p "$PROD_CRATE" -e features,normal,build --target all --features "$PROD_FEATURES" --prefix none)" || exit 2
-printf '%s\n' "$out" | grep -c "^fandhe-auth-client feature \"$FEATURE\""
+# P2: client の当該 feature が 0 件（FEATURE は仮の名前）。{f} は有効な feature の一覧
+out="$(cargo tree --locked -p "$PROD_CRATE" -e normal,build --target all --features "$PROD_FEATURES" --prefix none -f '{p} [{f}]')" || exit 2
+printf '%s\n' "$out" | grep '^fandhe-auth-client ' | grep -cE "\[([^][]*,)?$FEATURE(,[^][]*)?\]( \(\*\))?$" # 合格は 0
 ```
 
 - `cargo tree` の失敗を 0 件と読まないよう、終了コードを先に確かめる。
-- 陰性対照: 試験の依存を一時的に通常の依存に置き、1 件以上になることを確かめてから戻す。
-- P1 はこの方法で区別できない。P2 の形は、対象の feature がまだ無いので**未検証**（出力の行の形だけ 8 章で確かめた）。P4 の crate もまだ無いので未検証。
+- P2 は `-e features` の `feature "<名前>"` の行を数えない。本番や中間の crate の `[features]`、`--features` の直接指定で有効にしても 0 件になる（8 章。偽の合格）。
+- 陰性対照: 試験の依存を一時的に通常の依存に置き、1 件以上になることを確かめてから戻す。P2 は、依存の宣言の `features` だけでなく、本番の crate の `[features]` 経由で有効にした場合も確かめる。
+- P1 はこの方法で区別できない。P2 のコマンドは、対象の feature がまだ無いのでこの repo では**未検証**（最小の workspace でだけ 8 章で確かめた）。P4 の crate もまだ無いので未検証。
 - 本体の側: P3・P4 は `make crate-deps`・`make lib-deps`。P2 は `client` の既定の feature の集合の検査が要る。
 - 限界: 組込み先が CI に入れなければ効かない。別名の再公開やソースの写しは見えない。手順の本文は #5240 の文書とそろえる。
 
@@ -141,6 +142,7 @@ pub trait StoreEnvironment {
 どの形でも書く条件:
 
 - 2 つの口は、接続の束・写し・lock の表を共有せずに作る。1 つの口の `clone` を返さない。共有するのは保存先（DB・共有キャッシュ）だけにする。これは型では確かめられないので、組込み先の手順の確認項目にする。
+- key ごとのケースと無い key のケースは、1 つの store で複数の key（`KEY`・`SECOND_KEY`・`ABSENT_KEY` にあたる値）を使う。2 件目の記録も同じ口から見えるように作れる形にする（上の例は 1 件と 1 個だけで、足りない）。
 - 同じプロセスの 2 つの口は、別のプロセスの証拠にならない。別のプロセスは、`db-tests` の `contract/pairwise_id/race.rs`（実装側の試験が起動し、部品は件数と勝者の番号を受ける）が先例になる。
 
 記録を動かす口についても、次を決める必要がある。
@@ -204,7 +206,16 @@ S6 の選択肢の比較（Claude の読み）:
 | `db-tests` 自身の `-e normal,build`（根の行） | 0 | 1 |
 | 陰性対照: `third-party-host` の dev の辺を一時的に通常の依存へ移し、`-e normal,build`（戻した後の差分は無い） | 0 | 1 |
 
-- `-e features` の出力の行の形（`<crate> feature "<名前>"`）は、`client` の木の `fandhe-auth-secret feature "default"` の行で確かめた。
+- 5 章の P2 のコマンドは、repo の外の最小の workspace（`client` と同じ名前の代わりの crate・中間の crate・本番の crate、cargo 1.100.0）で確かめた。この repo では未検証。
+
+| 有効にした経路 | 5 章の P2 の件数 | `-e features` の行を数える形の件数 |
+|---|---|---|
+| 無効／dev の依存だけで有効 | 0 | 0 |
+| 本番の crate の `[features]` | 1 以上 | 0 |
+| 中間の crate の feature | 1 以上 | 0 |
+| `--features fandhe-auth-client/<名前>` | 1 以上 | 0 |
+| 依存の宣言の `features`（通常の依存・ビルドの依存） | 1 以上 | 1 |
+
 - `Send` の最小の例（本体のコードではない単独のファイル）: `fn read(&self) -> impl Future<Output = u64>;` を持つ trait の総称の型から `Pin<Box<dyn Future + Send>>` を作ると「future cannot be sent between threads safely」で失敗し、`Send` を外すと通る。
 
 していないこと: ケースの移設、公開 API・許可表・走査の変更。実際の保存先でケースを流すこと。これは `OCL-56`・`AUDB-20`・`LIB-11`・`LIB-12` を満たしたという記録ではなく、どれも確定にしない。実装の issue は、答えの後に要る（この段では起票していない）。
