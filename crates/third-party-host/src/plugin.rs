@@ -33,7 +33,8 @@ pub const ALGORITHM: &str = "ES256";
 pub const MAX_RESPONSE_BYTES: usize = 8192;
 
 /// 応答に現れてよい名前。ほかがあれば、型違いや重複したキーとして拒否する。
-const KNOWN: [&str; 14] = [
+const KNOWN: [&str; 15] = [
+    "access_token",
     "alg",
     "kid",
     "published-kid",
@@ -136,13 +137,13 @@ impl HostPlugin {
             ""
         };
         Ok(SecretString::new(format!(
-            "{}?response_type=code&client_id={}&redirect_uri={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256{prompt}",
+            "{}?response_type=code&scope=openid&client_id={}&redirect_uri={}&state={}&nonce={}&code_challenge={}&code_challenge_method=S256{prompt}",
             flow.authorization_endpoint,
-            flow.client_id,
+            encoded(flow.client_id),
             encoded(flow.redirect_uri),
-            flow.state.expose(),
-            flow.nonce.expose(),
-            flow.code_challenge.expose(),
+            encoded(flow.state.expose()),
+            encoded(flow.nonce.expose()),
+            encoded(flow.code_challenge.expose()),
         )))
     }
 
@@ -165,9 +166,9 @@ impl HostPlugin {
         let form = format!(
             "grant_type=authorization_code&redirect_uri={}&code={}&code_verifier={}&client_id={}",
             encoded(flow.redirect_uri),
-            flow.code.expose(),
-            flow.code_verifier.expose(),
-            flow.client_id
+            encoded(flow.code.expose()),
+            encoded(flow.code_verifier.expose()),
+            encoded(flow.client_id)
         );
         let request = OutboundRequest::new(OutboundMethod::Post, TOKEN_URL)
             .with_header("x-client-secret", flow.secrets.client_secret().clone())

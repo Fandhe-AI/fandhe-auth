@@ -146,4 +146,4 @@
   - レビューの指摘の形: 口を取らない `verify_injected`、種の型の別名、関数と `impl` の `where` の `for<'a>`、マクロの呼び出しの中の公開の関数、raw 識別子の欄の後ろの公開の関数、許していない derive。
   - 監査の指摘の形: `PresentedSession`・`PendingAuthzKey` を受ける関数、口を持つ公開の型、囲みの `impl` で口を受ける関数、口を継ぐ公開の trait、口を戻り値で渡す公開の trait のメソッド、公開の定数の関数、検証の名前を付ける再輸出。
 - `make lint`・`make build`・`make test`・`make check`・`make secret-scan`: コミットの前に main のセッションが流した結果は PR 本文に書く。
-- 2026-12-26 の追記（`TASK-718` 3/10・#5233。上の数は記録した時点のもので、書き換えない）: 外部ログイン Plugin の契約試験の 8 関数（`PluginUnderTest::begin`・`complete`、`PluginFlow` の値を読み出す 5 つ、`IdpAnswer::nonce`）を、「契約テストの部品」の行に足した。`db-tests` は本番の依存に入らず、提示された値の検証をしない（Claude の読み）。走査の規則・判定待ちの 34 行・下限は変えていない。
+- 2026-12-26 の追記（`TASK-718` 3/10・#5233。上の数は記録した時点のもので、書き換えない）: 外部ログイン Plugin の契約試験の 10 関数（`PluginUnderTest::begin`・`complete`、`PluginFlow` の値を読み出す 5 つ、`IdpAnswer::nonce`・`access_token`、`CodeChallengeSource::code_challenge`）を、「契約テストの部品」の行に足した。`db-tests` は本番の依存に入らず、提示された値の検証をしない（Claude の読み）。走査の規則・判定待ちの 34 行・下限は変えていない。

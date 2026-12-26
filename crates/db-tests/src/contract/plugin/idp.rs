@@ -5,7 +5,7 @@ use std::fmt;
 use fandhe_auth_core::outbound_http::OutboundError;
 use fandhe_auth_secret::SecretString;
 
-use super::flow::{IdpIdentifier, NOW_MS, PluginFlow};
+use super::flow::{IdpIdentifier, PluginFlow};
 
 /// 時刻の不正を明らかにするための幅。ずれの許容の値ではない。
 pub(super) const HOUR_MS: i64 = 3_600_000;
@@ -26,7 +26,7 @@ pub enum IdpSignature {
     Unsigned,
     /// 当該の接続の鍵で、接続の許可していない方式で正しく署名した。
     DisallowedAlgorithm,
-    /// 別の接続の鍵で署名し、その鍵の `kid` を付けた。
+    /// 別の接続の鍵で署名し、その鍵の `kid` を付けた。鍵の組は [`IdpAnswer::signing_key_set`]。
     OtherConnectionKey,
     /// 当該の接続の鍵で正しく署名したが、`kid` が接続の鍵の一覧に無い（取り直しても無い）。
     UnknownKid,
@@ -75,10 +75,17 @@ pub enum IdpBody {
     Duplicate(IdpClaim),
 }
 
+/// 別の接続の値。
+#[derive(Clone)]
+pub(super) struct Peer {
+    pub(super) issuer: String,
+    pub(super) client_id: String,
+}
+
 /// 模擬 IdP の応答の意味の中身。作るのはこの crate だけ。
 ///
 /// 時刻はミリ秒で持ち、値はどれも 1000 の倍数（wire の秒へ欠けなく変えられる）。
-/// `nonce` を持つので `Debug` は固定の文字列。
+/// `nonce` とアクセストークンを持つので `Debug` は固定の文字列。
 #[derive(Clone)]
 pub struct IdpAnswer {
     pub(super) signature: IdpSignature,
@@ -93,25 +100,61 @@ pub struct IdpAnswer {
     pub(super) email: String,
     pub(super) token_audience: String,
     pub(super) body: IdpBody,
+    key_set: String,
+    /// 先に流れが通った別の接続（別の接続の値を使う入力の元）。
+    pub(super) peer: Peer,
+    access_token: SecretString,
 }
 
 impl IdpAnswer {
-    /// 流れに対して正しい応答。
+    /// 流れに対して正しい応答。`iat` は流れの時刻（秒の単位に切り下げる）にする。
     pub(super) fn good(flow: &PluginFlow, identifier: &IdpIdentifier) -> Self {
+        let issued = flow.now_ms - flow.now_ms.rem_euclid(1000);
         Self {
             signature: IdpSignature::Valid,
             issuer: Some(flow.issuer.clone()),
             audiences: vec![flow.client_id.clone()],
             authorized_party: None,
             nonce: Some(flow.nonce.clone()),
-            expires_at_ms: Some(NOW_MS + HOUR_MS),
-            issued_at_ms: Some(NOW_MS),
+            expires_at_ms: Some(issued + HOUR_MS),
+            issued_at_ms: Some(issued),
             not_before_ms: None,
             subject: Some(identifier.value()),
             email: format!("user{}@example.invalid", flow.n),
             token_audience: flow.client_id.clone(),
             body: IdpBody::WellFormed,
+            key_set: flow.issuer.clone(),
+            peer: Peer {
+                issuer: flow.issuer.clone(),
+                client_id: flow.client_id.clone(),
+            },
+            access_token: flow.access_token.clone(),
         }
+    }
+
+    /// 鍵の一覧の応答に載せる鍵の組の名前（接続の issuer）。鍵と `kid` は組ごとに違う値にする。
+    pub fn key_set(&self) -> &str {
+        &self.key_set
+    }
+
+    /// 署名する鍵の組の名前。[`IdpSignature::OtherConnectionKey`] では、先に流れが通った接続の組。
+    pub fn signing_key_set(&self) -> &str {
+        match self.signature {
+            IdpSignature::OtherConnectionKey => &self.peer.issuer,
+            _ => &self.key_set,
+        }
+    }
+
+    /// トークンの応答に載せるアクセストークン（流れごとに違う）。`encode` はこの値をそのまま載せる。
+    pub fn access_token(&self) -> &SecretString {
+        &self.access_token
+    }
+
+    /// 鍵の組を別の接続の組に替えた応答（`encode` が接続ごとの鍵を出し分けるかの確認用）。
+    pub(super) fn with_peer_keys(&self) -> Self {
+        let mut other = self.clone();
+        other.key_set = self.peer.issuer.clone();
+        other
     }
 
     /// 署名の状態。

@@ -3,19 +3,24 @@
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
+use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::external_assertion::{
     AssertionIssuer, AuthEvidence, EvidenceKind, ExternalIdentityKey, ExternalSubject,
 };
-use fandhe_auth_core::external_login::{PluginError, PluginId};
+use fandhe_auth_core::external_login::{
+    ConnectionId, PluginError, PluginId, ReauthRequirement, RegisteredConnection,
+};
 use fandhe_auth_core::outbound_http::{
-    ConnectionOutbound, OutboundHttp, OutboundRequest, OutboundResponse,
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundRequest,
+    OutboundResponse,
 };
 use fandhe_auth_core::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
 };
-use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
+use fandhe_auth_core::secret_provider::ConnectionSecrets;
+use fandhe_auth_db_tests::contract::plugin::{CodeChallengeSource, ReauthenticationParameter};
 use fandhe_auth_db_tests::contract::plugin::{
     IdpAnswer, IdpBody, IdpClaim, IdpIdentifier, IdpSignature, PluginFlow, PluginOutcome,
     PluginUnderTest,
@@ -67,20 +72,39 @@ fn host_flow(flow: &PluginFlow) -> HostFlow<'_> {
     }
 }
 
+// 試験専用の S256（`ring` の SHA-256。パディングなしの base64url）。
+impl CodeChallengeSource for UnderTest {
+    fn code_challenge(&self, code_verifier: &SecretString) -> SecretString {
+        const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let bytes = code_verifier.expose().as_bytes();
+        let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+        let mut out = String::new();
+        for chunk in digest.as_ref().chunks(3) {
+            let mut block = [0; 3];
+            block[..chunk.len()].copy_from_slice(chunk);
+            let bits = u32::from_be_bytes([0, block[0], block[1], block[2]]);
+            for i in 0..=chunk.len() {
+                out.push(char::from(URL[(bits >> (18 - 6 * i)) as usize & 63]));
+            }
+        }
+        SecretString::new(out)
+    }
+}
+
 impl PluginUnderTest for UnderTest {
     fn descriptor(&self) -> PluginDescriptor {
         self.plugin.descriptor()
     }
 
-    fn destinations(&self) -> Vec<String> {
+    fn destinations(&self, _: &PluginFlow) -> Vec<String> {
         vec![TOKEN_URL.to_string()]
     }
 
-    fn token_destination(&self) -> String {
+    fn token_destination(&self, _: &PluginFlow) -> String {
         TOKEN_URL.to_string()
     }
 
-    fn issued_to_destination(&self) -> Option<String> {
+    fn issued_to_destination(&self, _: &PluginFlow) -> Option<String> {
         None
     }
 
@@ -121,22 +145,24 @@ impl PluginUnderTest for UnderTest {
 
     fn encode(&self, _: &OutboundRequest, answer: &IdpAnswer) -> OutboundResponse {
         use IdpSignature as S;
-        // 状態ごとに違う印と `kid` を出す。潰すと一式が不合格にする。
+        // 状態ごとに違う印と `kid` を出す。潰すと一式が不合格にする。鍵と `kid` は接続ごとに違う。
+        let own = format!("{KEY_ID}-{}", answer.key_set());
+        let signer = format!("{KEY_ID}-{}", answer.signing_key_set());
         let (alg, kid, signature) = match answer.signature() {
-            S::Valid => (ALGORITHM, KEY_ID, "valid"),
-            S::Tampered => (ALGORITHM, KEY_ID, "tampered"),
-            S::Unsigned => ("none", KEY_ID, ""),
-            S::DisallowedAlgorithm => ("RS512", KEY_ID, "valid"),
-            S::OtherConnectionKey => (ALGORITHM, "other-connection", "valid"),
+            S::Valid => (ALGORITHM, signer.as_str(), "valid"),
+            S::Tampered => (ALGORITHM, signer.as_str(), "tampered"),
+            S::Unsigned => ("none", signer.as_str(), ""),
+            S::DisallowedAlgorithm => ("RS512", signer.as_str(), "valid"),
+            S::OtherConnectionKey => (ALGORITHM, signer.as_str(), "valid"),
             S::UnknownKid => (ALGORITHM, "unknown", "valid"),
-            S::KeyTypeMismatch => ("HS256", KEY_ID, "hmac-with-public-key"),
+            S::KeyTypeMismatch => ("HS256", signer.as_str(), "hmac-with-public-key"),
             // 旧い鍵の署名は、入れ替え前の正しい署名と同じ。
-            S::RotatedOutKey => (ALGORITHM, KEY_ID, "valid"),
+            S::RotatedOutKey => (ALGORITHM, signer.as_str(), "valid"),
         };
         // 提供元が今公開している鍵。入れ替えた後は旧い鍵が無い。
         let published = match answer.signature() {
             S::RotatedOutKey => "key-2",
-            _ => KEY_ID,
+            _ => own.as_str(),
         };
         let mut lines = vec![
             format!("alg: {alg}"),
@@ -144,6 +170,7 @@ impl PluginUnderTest for UnderTest {
             format!("published-kid: {published}"),
             format!("signature: {signature}"),
             format!("email: {}", answer.email()),
+            format!("access_token: {}", answer.access_token().expose()),
         ];
         let mut claim = |claim, name: &str, value: String| match answer.body() {
             IdpBody::WrongType(c) if c == claim => lines.push(format!("{name} (typed): {value}")),
@@ -219,4 +246,103 @@ fn a_broken_plugin_does_not_reach_the_registry() {
     let mut registry = PluginRegistry::new();
     assert!(!register_if_clean(&mut registry, true));
     assert!(registry.is_empty());
+}
+
+/// 送った要求を覚えて、失敗を返す。
+#[derive(Default)]
+struct Capture(Mutex<Vec<String>>);
+
+impl OutboundHttp for Capture {
+    async fn send(&self, request: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let body = request.body().expect("body").expose().to_string();
+        self.0.lock().expect("lock").push(body);
+        Err(OutboundError::Unavailable)
+    }
+}
+
+/// `application/x-www-form-urlencoded` として読む（`+` は空白）。
+fn form(text: &str) -> Vec<(String, String)> {
+    let decode = |value: &str| {
+        let mut bytes = value.bytes();
+        let mut out = Vec::new();
+        while let Some(b) = bytes.next() {
+            out.push(match b {
+                b'+' => b' ',
+                b'%' => {
+                    let hex = [bytes.next().expect("hex"), bytes.next().expect("hex")];
+                    let hex = std::str::from_utf8(&hex).expect("ascii");
+                    u8::from_str_radix(hex, 16).expect("hex")
+                }
+                other => other,
+            });
+        }
+        String::from_utf8(out).expect("utf-8")
+    };
+    text.split('&')
+        .map(|pair| pair.split_once('=').expect("pair"))
+        .map(|(n, v)| (decode(n), decode(v)))
+        .collect()
+}
+
+/// クエリと本文の値は、区切りの記号を含んでも崩れない。値は試験用の印。
+#[test]
+fn values_with_delimiters_survive_the_query_and_the_form() {
+    let marked = |kind: &str| format!("{kind} &x=+%23#?/");
+    let id = PluginId::new("third-party-oidc").expect("id");
+    let connection_id = ConnectionId::new("conn-encoding").expect("id");
+    let connection = RegisteredConnection::new(connection_id.clone(), id.clone());
+    let secrets = ConnectionSecrets::new(connection_id.clone(), SecretString::new(marked("cs")));
+    let [state, nonce, challenge, verifier, code] =
+        ["st", "nc", "cc", "cv", "grant"].map(|kind| SecretString::new(marked(kind)));
+    let client_id = marked("client");
+    let flow = HostFlow {
+        connection: &connection,
+        secrets: &secrets,
+        issuer: "https://idp.invalid",
+        client_id: &client_id,
+        state: &state,
+        nonce: &nonce,
+        code_challenge: &challenge,
+        code_verifier: &verifier,
+        code: &code,
+        now_ms: 0,
+        reauth: ReauthRequirement::NotRequired,
+        authorization_endpoint: "https://idp.invalid/authorize",
+        redirect_uri: "https://app.invalid/callback?a=1&b=2",
+    };
+    let plugin = HostPlugin::new(id);
+    let value = |found: &[(String, String)], name: &str| {
+        let mut values = found.iter().filter(|(n, _)| n == name);
+        let first = values.next().map(|(_, v)| v.clone());
+        first.filter(|_| values.next().is_none())
+    };
+
+    let url = plugin.begin(&flow).expect("url");
+    let (_, query) = url.expose().split_once('?').expect("query");
+    let query = form(query);
+    assert_eq!(query.len(), 8);
+    for (name, kind) in [
+        ("client_id", "client"),
+        ("state", "st"),
+        ("nonce", "nc"),
+        ("code_challenge", "cc"),
+    ] {
+        assert!(value(&query, name) == Some(marked(kind)), "{name}");
+    }
+
+    let scope = OutboundAllowlist::new(connection_id, vec![TOKEN_URL.to_string()]).expect("scope");
+    let http = Capture::default();
+    let sent = block_on(plugin.complete(&flow, &ConnectionOutbound::new(&scope, &http)));
+    assert!(matches!(sent, Err(PluginError::IdpUnavailable)));
+    let bodies = http.0.into_inner().expect("lock");
+    assert_eq!(bodies.len(), 1);
+    let body = form(&bodies[0]);
+    assert_eq!(body.len(), 5);
+    for (name, kind) in [
+        ("client_id", "client"),
+        ("code", "grant"),
+        ("code_verifier", "cv"),
+    ] {
+        assert!(value(&body, name) == Some(marked(kind)), "{name}");
+    }
 }

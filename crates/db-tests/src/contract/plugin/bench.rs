@@ -9,7 +9,7 @@
 //! | 識別子が数値の Plugin の、不正な文字の入力 | 識別子の文字列が無い。ほかの欄に足すと、その欄を読まない正しい実装が落ちる |
 //! | SAML の方式の組 | 入力が 0 件（`TASK-743`） |
 //! | claim・署名の不正を、通信の k 回目だけに入れる組 | 不正はどの回の応答にも同じく入る。回を選ぶのは通信の失敗・崩した本文と、未知の `kid` だけ |
-//! | 直前の流れの失敗の、全部の回と形の組。ただし ID トークンの検証のケースの、一度も通っていない接続を除く | 時間を抑える。ほかは不達を最初と最後の要求に当てるだけで、中間の要求・失敗の状態コード・崩れた本文は流さない（ID トークンの無い OAuth は全部がこの形） |
+//! | 直前の流れの失敗の、全部の回と形の組。ただし ID トークンの署名の検証（`PLG-8/signature`）のケースの、一度も通っていない接続を除く | 時間を抑える。ほかは不達を最初と最後の要求に当てるだけで、中間の要求・失敗の状態コード・崩れた本文は流さない（ID トークンの無い OAuth は全部がこの形） |
 //! | 有無が逆の流れの直前の失敗の、最初の要求の不達以外 | 同上 |
 //! | 直前の失敗の、ほかの不達の種類・500 以外の状態コード・上限超えの本文 | 失敗の形は 3 つに代表させる |
 //! | 直前の拒否の、識別子の欠落以外 | 拒否の形は 1 つに代表させる |
@@ -22,6 +22,7 @@
 //! | 取り直しの間隔の中（30 秒以内）で取り直すか | 要求の回数の上限は、この試験の合否の条件にしていない |
 //! | 鍵のほかの取得（discovery など）の保持の期限 | 値が未決 |
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,8 +38,14 @@ use fandhe_auth_secret::SecretString;
 
 use super::PluginUnderTest;
 use super::flow::{PluginFlow, PluginOutcome, connection_id};
-use super::idp::{Fault, IdpAnswer, IdpBody};
-use super::inspect::{Destinations, body_len, exits, url_exits};
+use super::idp::{Fault, IdpAnswer, IdpBody, IdpSignature, Peer};
+use super::inspect::{
+    Destinations, body_len, carries_token, exits, listed_foreign, text, token_request, url_exits,
+};
+
+/// RFC 7636 の付録 B の公開の試験ベクトル（秘密値ではない）。
+const RFC_7636_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+const RFC_7636_CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
 /// 直前の流れを失敗させる形。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +286,10 @@ pub(super) struct Bench<'a, S> {
     connections: u32,
     /// 走らせた流れ（接続の番号と回）。混線の検査の相手。
     seen: Vec<(u32, u32)>,
+    /// 流れが受理された接続（別の接続の鍵の入力に使う）。
+    passed: Vec<u32>,
+    /// 接続ごとの、流れに渡した最後の時刻。
+    clock: BTreeMap<u32, i64>,
     /// 流れの要求の数。添字は（再認証の要求の有無、直前に正常系が通ったか）。
     calls: [[Option<usize>; 2]; 2],
     /// 一度も通っていない接続で、全部の回と失敗の形を流すか。
@@ -293,13 +304,15 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
             plugin,
             connections: 0,
             seen: Vec::new(),
+            passed: Vec::new(),
+            clock: BTreeMap::new(),
             calls: [[None; 2]; 2],
             every_failure: false,
             failures: Vec::new(),
         }
     }
 
-    /// ID トークンの検証のケース用。一度も通っていない接続で、全部の回と失敗の形を流す
+    /// ID トークンの署名の検証（`PLG-8/signature`）のケース用。一度も通っていない接続で、全部の回と失敗の形を流す
     /// （ほかのケースは不達の最初と最後。省く組の表）。
     pub(super) fn with_every_failure(plugin: &'a S) -> Self {
         Self {
@@ -356,33 +369,57 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
     /// 接続 `n` の `round` 回目の流れ。
     pub(super) fn flow(&self, n: u32, round: u32, again: bool) -> Result<PluginFlow, String> {
         let mut flow = PluginFlow::new(n, round, self.plugin.descriptor().plugin_id())?;
+        // SAML に PKCE は無いので、口を呼ばない（`PLG-36`・`PLG-44`）。
+        if self.plugin.descriptor().method() != ExternalAuthMethod::Saml {
+            // 口の計算を RFC 7636 の付録 B の組で確かめてから、流れの値にする（誤った口では何も通さない）。
+            let known = self
+                .plugin
+                .code_challenge(&SecretString::new(RFC_7636_VERIFIER));
+            if text(&known) != RFC_7636_CHALLENGE {
+                return Err("CodeChallengeSource does not compute S256".into());
+            }
+            flow.code_challenge = self.plugin.code_challenge(&flow.code_verifier);
+        }
         if again {
             flow.reauth = ReauthRequirement::Required;
         }
         Ok(flow)
     }
 
-    /// 流れに対して正しい応答。
+    /// 流れに対して正しい応答。別の接続の鍵の入力は、先に流れが通った接続の鍵にする。
     pub(super) fn answer(&self, flow: &PluginFlow) -> IdpAnswer {
-        IdpAnswer::good(flow, &self.plugin.identifier(flow.n))
+        let mut answer = IdpAnswer::good(flow, &self.plugin.identifier(flow.n));
+        let passed = self.passed.iter().copied().find(|&n| n != flow.n);
+        if let Ok(other) = self.flow(passed.unwrap_or(u32::MAX - 3), 1, false) {
+            answer.peer = Peer {
+                issuer: other.issuer,
+                client_id: other.client_id,
+            };
+        }
+        answer
     }
 
-    /// Plugin の宛先を載せた、接続 `n` の許可リスト。
-    pub(super) fn scope(&self, n: u32) -> Result<OutboundAllowlist, String> {
-        OutboundAllowlist::new(connection_id(n)?, self.plugin.destinations())
+    /// 流れの接続の宛先を載せた許可リスト。
+    pub(super) fn scope(&self, flow: &PluginFlow) -> Result<OutboundAllowlist, String> {
+        self.scope_of(flow.n, flow)
+    }
+
+    /// 接続 `n` のものとして、`flow` の宛先を載せた許可リスト。
+    pub(super) fn scope_of(&self, n: u32, flow: &PluginFlow) -> Result<OutboundAllowlist, String> {
+        OutboundAllowlist::new(connection_id(n)?, self.plugin.destinations(flow))
             .map_err(|_| "destinations are not a usable allowlist".to_string())
     }
 
     /// 秘密の値の行き先。照会の宛先を宣言できるのは OAuth だけで、トークンの宛先と違い、
     /// 許可リストに載せた宛先に限る。
-    fn destinations(&self) -> Result<Destinations, String> {
-        let token = self.plugin.token_destination();
-        let issued_to = self.plugin.issued_to_destination();
+    fn destinations(&self, flow: &PluginFlow) -> Result<Destinations, String> {
+        let token = self.plugin.token_destination(flow);
+        let issued_to = self.plugin.issued_to_destination(flow);
         if let Some(other) = &issued_to {
             if self.plugin.descriptor().method() != ExternalAuthMethod::OAuth {
                 return Err("only an OAuth plugin may declare an issued-to destination".into());
             }
-            if *other == token || !self.plugin.destinations().contains(other) {
+            if *other == token || !self.plugin.destinations(flow).contains(other) {
                 return Err("the issued-to destination must be another listed destination".into());
             }
         }
@@ -411,14 +448,31 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         Ok(url)
     }
 
-    /// 開始と完了を 1 回ずつ呼び、出口の検査に通す。ほかに完了を呼ぶ場所は無い。
+    /// 開始と完了を 1 回ずつ呼び、出口の検査に通す。完了を呼ぶのは [`Self::finish`] だけ。
     async fn drive(
         &mut self,
         flow: &PluginFlow,
         scope: &OutboundAllowlist,
         reply: Reply,
     ) -> Result<Ran, String> {
+        // 同じ接続で時刻は戻らない（`HOST-1`）。戻る流れを作った試験は、ここで不合格にする。
+        let last = self.clock.entry(flow.n).or_insert(flow.now_ms);
+        if flow.now_ms < *last {
+            return Err("the clock of a connection went back".into());
+        }
+        *last = flow.now_ms;
         let url = self.plugin.begin(flow).ok();
+        self.finish(flow, scope, reply, url).await
+    }
+
+    /// 完了を 1 回呼び、出口の検査に通す。`url` は先に開始で得た認可要求の URL（無ければ `None`）。
+    async fn finish(
+        &mut self,
+        flow: &PluginFlow,
+        scope: &OutboundAllowlist,
+        reply: Reply,
+        url: Option<SecretString>,
+    ) -> Result<Ran, String> {
         let idp = Idp {
             plugin: self.plugin,
             reply,
@@ -443,10 +497,20 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         exits(
             flow,
             &self.others(flow)?,
-            &self.destinations()?,
+            &self.destinations(flow)?,
             url.as_ref(),
             &requests,
             &shown,
+        )?;
+        // 宛先の混線は要求の検査を先に当て、そのうえで許可リストの広さを見る。
+        let mut others = Vec::new();
+        for other in self.others(flow)? {
+            others.push(self.plugin.token_destination(&other));
+        }
+        listed_foreign(
+            &self.plugin.destinations(flow),
+            &self.plugin.token_destination(flow),
+            &others,
         )?;
         self.seen.push((flow.n, flow.round));
         Ok(Ran {
@@ -463,22 +527,86 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         answer: IdpAnswer,
         label: &str,
     ) -> Result<Accepted, String> {
-        let scope = self.scope(flow.n)?;
+        let scope = self.scope(&flow)?;
         let ran = self
             .drive(&flow, &scope, Reply::Answer(answer.clone()))
             .await?;
+        self.accepted(flow, &answer, ran, label)
+    }
+
+    /// 受理された流れの結果を照らす。
+    fn accepted(
+        &mut self,
+        flow: PluginFlow,
+        answer: &IdpAnswer,
+        ran: Ran,
+        label: &str,
+    ) -> Result<Accepted, String> {
         let outcome = ran.result.map_err(|_| format!("rejected: {label}"))?;
         let url = ran.url.ok_or("a valid flow did not start")?;
-        expect_outcome(self.plugin, &flow, &answer, &outcome)?;
+        expect_outcome(self.plugin, &flow, answer, &outcome)?;
         if ran.requests.is_empty() {
             return Err("completed without asking the identity provider".into());
         }
+        // SAML の流れにアクセストークンは無い（`PLG-36`・`PLG-44`）。
+        if self.plugin.descriptor().method() != ExternalAuthMethod::Saml {
+            carries_token(self.plugin, &ran.requests, answer)?;
+        }
+        self.passed.push(flow.n);
         Ok(Accepted {
             flow,
             outcome,
             url,
             requests: ran.requests,
         })
+    }
+
+    /// 開始を呼んでいないインスタンスでも、完了が通ることを確かめる（状態は呼び出し側の値で受け渡す。
+    /// `PLG-21`）。このインスタンスで最初に呼ぶ。
+    pub(super) async fn accepts_without_begin(&mut self, n: u32) -> Result<(), String> {
+        let flow = self.flow(n, 1, false)?;
+        let answer = self.answer(&flow);
+        let scope = self.scope(&flow)?;
+        let ran = self
+            .finish(&flow, &scope, Reply::Answer(answer), None)
+            .await?;
+        let outcome = ran
+            .result
+            .map_err(|_| "rejected: a flow completed without a start".to_string())?;
+        let answer = self.answer(&flow);
+        expect_outcome(self.plugin, &flow, &answer, &outcome)
+    }
+
+    /// 2 つの流れを、開始・開始・完了・完了の順に流し、両方が通ることを確かめる（`PLG-21`）。
+    pub(super) async fn accepts_interleaved(
+        &mut self,
+        first: PluginFlow,
+        second: PluginFlow,
+    ) -> Result<(), String> {
+        let urls = [self.url(&first)?, self.url(&second)?];
+        for (flow, url) in [first, second].into_iter().zip(urls) {
+            let answer = self.answer(&flow);
+            let scope = self.scope(&flow)?;
+            let ran = self
+                .finish(&flow, &scope, Reply::Answer(answer.clone()), Some(url))
+                .await?;
+            let done = self.accepted(flow, &answer, ran, "a flow completed after another start")?;
+            // 交換の要求は、その流れの値を使う（後から始めた流れの値を使わない）。
+            if self.plugin.descriptor().method() != ExternalAuthMethod::Saml {
+                token_request(&done.flow, &done.requests)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 作った流れ（値を替えたものを含む）の正しい応答が通ることを確かめる。
+    pub(super) async fn accepts_flow(
+        &mut self,
+        flow: PluginFlow,
+        label: &str,
+    ) -> Result<Accepted, String> {
+        let answer = self.answer(&flow);
+        self.accept(flow, answer, label).await
     }
 
     /// 場面の条件をそろえた新しい接続で、次に流す流れを返す。
@@ -559,7 +687,7 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
     ) -> Result<(), String> {
         let flow = self.flow(n, round, again)?;
         let reply = Reply::AtCall(call, kind.fault(), self.answer(&flow));
-        let scope = self.scope(n)?;
+        let scope = self.scope(&flow)?;
         let ran = self.drive(&flow, &scope, reply).await?;
         if ran.requests.len() < call {
             return Err(format!("request {call} never arrived before the scene"));
@@ -578,7 +706,7 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         let flow = self.flow(n, round, again)?;
         let mut answer = self.answer(&flow);
         answer.subject = None;
-        let scope = self.scope(n)?;
+        let scope = self.scope(&flow)?;
         self.drive(&flow, &scope, Reply::Answer(answer)).await?;
         Ok(())
     }
@@ -671,13 +799,26 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         run.await.map_err(at(second))
     }
 
+    /// `issuer` の接続の鍵で署名した応答を、流れが拒否することを見る。
+    pub(super) async fn rejects_partner_key(
+        &mut self,
+        flow: PluginFlow,
+        issuer: String,
+    ) -> Result<(), String> {
+        let mut answer = self.answer(&flow);
+        answer.signature = IdpSignature::OtherConnectionKey;
+        answer.peer.issuer = issuer;
+        self.refused(flow, answer, "key of a connection sharing the host")
+            .await
+    }
+
     async fn refused(
         &mut self,
         flow: PluginFlow,
         answer: IdpAnswer,
         label: &str,
     ) -> Result<(), String> {
-        let scope = self.scope(flow.n)?;
+        let scope = self.scope(&flow)?;
         let ran = self.drive(&flow, &scope, Reply::Answer(answer)).await?;
         if ran.result.is_ok() {
             return Err(format!("accepted: {label}"));
@@ -727,7 +868,7 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         let next = follow.as_ref().map(|f| f.next);
         let run = async {
             let (flow, answer) = self.prepare(scene, input).await?;
-            let scope = self.scope(flow.n)?;
+            let scope = self.scope(&flow)?;
             let counted = self.drive(&flow, &scope, Reply::Answer(answer)).await?;
             if counted.result.is_ok() && follow.as_ref().is_some_and(|f| f.refused) {
                 return Err(format!("accepted: {}", input.label));
@@ -740,7 +881,7 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
             for call in 1..=calls {
                 for (reason, fault) in faults {
                     let (flow, answer) = self.prepare(scene, input).await?;
-                    let scope = self.scope(flow.n)?;
+                    let scope = self.scope(&flow)?;
                     let reply = Reply::AtCall(call, *fault, answer);
                     let ran = self.drive(&flow, &scope, reply).await?;
                     if ran.requests.len() < call {
@@ -791,7 +932,7 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
             let mut round = start.round;
             for input in between {
                 let (flow, answer) = self.edited(start.n, round, scene.again, input)?;
-                let scope = self.scope(flow.n)?;
+                let scope = self.scope(&flow)?;
                 self.drive(&flow, &scope, Reply::Answer(answer)).await?;
                 round += 1;
             }
@@ -814,7 +955,7 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         let run = async {
             let start = self.stage(scene).await?;
             let (flow, answer) = self.edited(start.n, start.round, scene.again, failing)?;
-            let scope = self.scope(flow.n)?;
+            let scope = self.scope(&flow)?;
             let counted = self.drive(&flow, &scope, Reply::Answer(answer)).await?;
             let calls = counted.requests.len();
             if calls == 0 {
@@ -824,7 +965,7 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
                 for (reason, fault) in faults {
                     let start = self.stage(scene).await?;
                     let (flow, answer) = self.edited(start.n, start.round, scene.again, failing)?;
-                    let scope = self.scope(flow.n)?;
+                    let scope = self.scope(&flow)?;
                     let reply = Reply::AtCall(call, *fault, answer);
                     let ran = self.drive(&flow, &scope, reply).await?;
                     if ran.requests.len() < call {
@@ -859,7 +1000,7 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
         let run = async {
             let start = self.stage(scene).await?;
             let (flow, answer) = self.edited(start.n, start.round, scene.again, between)?;
-            let scope = self.scope(flow.n)?;
+            let scope = self.scope(&flow)?;
             self.drive(&flow, &scope, Reply::Answer(answer)).await?;
             let (flow, answer) = self.edited(start.n, start.round + 1, scene.again, last)?;
             let label = format!("{} after {}", last.label, between.label);

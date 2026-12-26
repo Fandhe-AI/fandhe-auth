@@ -44,7 +44,7 @@ const CORE_VERSION: &str = "0.0.5";
 /// use fandhe_auth_db_tests::suite::PluginReport;
 /// let r: Option<PluginReport> = None;
 /// ```
-#[must_use = "read the counts or call assert_clean"]
+#[must_use = "call assert_clean"]
 #[derive(Debug, Clone)]
 pub struct PluginReport {
     report: Report,
@@ -99,6 +99,17 @@ impl PluginReport {
     /// 不合格の件数。
     pub fn failed(&self) -> usize {
         self.report.failed()
+    }
+
+    /// 流す前後で記述子が同じだったか。`false` は不合格。
+    pub fn descriptor_stable(&self) -> bool {
+        self.descriptor_stable
+    }
+
+    /// 流したケースが 0 件の表の名前。1 つでもあれば不合格。件数の合計だけでは分からない。
+    pub fn empty_tables(&self) -> Vec<&'static str> {
+        let empty = |(_, run): &&(_, crate::runner::TableRun)| run.executed() == 0;
+        self.tables().iter().filter(empty).map(|t| t.0).collect()
     }
 
     /// 不合格・実測なし・記述子の変化なら試験を失敗させる。合格を表す値は返さない（`AUDB-6`）。

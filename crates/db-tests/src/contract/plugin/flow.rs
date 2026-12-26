@@ -32,6 +32,10 @@ pub struct PluginFlow {
     pub(super) now_ms: i64,
     pub(super) authorization_endpoint: String,
     pub(super) redirect_uri: String,
+    /// この流れのトークンの応答のアクセストークン。
+    pub(super) access_token: SecretString,
+    /// 同じ接続で入れ替える前の client secret（入れ替えた流れだけ）。
+    pub(super) retired_secret: Option<SecretString>,
 }
 
 /// 接続の番号から作る印。桁をそろえ、ある接続の値が別の接続の値の一部にならないようにする。
@@ -42,6 +46,14 @@ fn tag(n: u32) -> String {
 /// 接続 ID は空にならない形で組み立てる。
 pub(super) fn connection_id(n: u32) -> Result<ConnectionId, String> {
     ConnectionId::new(format!("conn-{}", tag(n))).map_err(|_| "connection id rejected".to_string())
+}
+
+/// 同じホストの issuer の組のパス。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tenant {
+    Shared,
+    First,
+    Second,
 }
 
 impl PluginFlow {
@@ -59,16 +71,45 @@ impl PluginFlow {
             ),
             issuer: format!("https://{tag}.idp.invalid"),
             client_id: format!("client-{tag}"),
-            state: marker("st"),
+            // `state`・認可コードには、符号化しないと崩れる文字を入れる（RFC 6749 の VSCHAR）。
+            // `redirect_uri` にクエリは足さない（共通部品の `RedirectUri` が受けない）。
+            state: SecretString::new(format!("st-marker-{tag}-r{round:04} &=+%-end")),
             nonce: marker("nc"),
+            // 仮の値。実行器が `CodeChallengeSource` の値に置き換える。
             code_challenge: marker("cc"),
-            code_verifier: marker("cv"),
-            code: marker("grant"),
+            // RFC 7636 の 4.1 の形（unreserved の 43〜128 文字）。短いと共通部品が送らずに拒否する。
+            // 64 文字以上にして、SHA-256 の入力が 2 ブロックになる形にする。
+            code_verifier: SecretString::new(format!(
+                "cv-marker-{tag}-r{round:04}-end-pkce-verifier-longer-than-one-sha256-block"
+            )),
+            code: SecretString::new(format!("grant-marker-{tag}-r{round:04} &=+%-end")),
             reauth: ReauthRequirement::NotRequired,
             now_ms: NOW_MS,
             authorization_endpoint: format!("https://{tag}.idp.invalid/authorize"),
             redirect_uri: format!("https://app.invalid/callback/{tag}"),
+            access_token: marker("at"),
+            retired_secret: None,
         })
+    }
+
+    /// 同じ接続の client secret を入れ替えた後の流れにする（`PLG-21`）。
+    pub(super) fn rotate_secret(&mut self) {
+        let fresh = format!("cs2-marker-{}", tag(self.n));
+        let connection = self.connection.connection_id().clone();
+        let secrets = ConnectionSecrets::new(connection, SecretString::new(fresh));
+        let old = std::mem::replace(&mut self.secrets, secrets);
+        self.retired_secret = Some(old.client_secret().clone());
+    }
+
+    /// issuer と、そこから決まる認可の口を、接続 `pair` の組のホストの `tenant` に置き換える。
+    pub(super) fn set_tenant(&mut self, pair: u32, tenant: Tenant) {
+        let path = match tenant {
+            Tenant::Shared => "shared",
+            Tenant::First => "tenant-a",
+            Tenant::Second => "tenant-b",
+        };
+        self.issuer = format!("https://pair{pair}.idp.invalid/{path}");
+        self.authorization_endpoint = format!("{}/authorize", self.issuer);
     }
 
     /// 固定した接続。
@@ -179,7 +220,8 @@ pub struct ReauthenticationParameter {
 }
 
 impl ReauthenticationParameter {
-    /// 引数の名前と値から作る。`always` は、再認証の要求が無い流れにも同じ引数を付けるとき `true`。
+    /// 引数の名前と値から作る。値は空白を含まない 1 語にする（`login consent` のように並べて送る
+    /// Plugin は、再認証を意味する 1 語 `login` を宣言する。複数の語の宣言は不合格）。`always` は、再認証の要求が無い流れにも同じ引数を付けるとき `true`。
     #[must_use]
     pub fn new(name: impl Into<String>, value: impl Into<String>, always: bool) -> Self {
         Self {

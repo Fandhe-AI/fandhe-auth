@@ -17,19 +17,28 @@ use fandhe_auth_core::plugin_registry::{
 };
 use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
 use fandhe_auth_db_tests::contract::plugin::{
-    IdpAnswer, IdpBody, IdpClaim, IdpIdentifier, IdpSignature, PluginFlow, PluginOutcome,
-    PluginUnderTest,
+    CodeChallengeSource, IdpAnswer, IdpBody, IdpClaim, IdpIdentifier, IdpSignature, PluginFlow,
+    PluginOutcome, PluginUnderTest,
 };
 use fandhe_auth_secret::SecretString;
 
 use crate::check::{Check, Claimed, Edit, Extra, Field, Loose, Outlet, Param, Value, When};
+use crate::s256::s256;
 
-const TOKEN_URL: &str = "https://idp.mock.invalid/token";
-/// 2 回目の宛先（OIDC は鍵の一覧、OAuth は userinfo の役）。
-const SECOND_URL: &str = "https://idp.mock.invalid/second";
-/// アクセストークンの発行先の照会の宛先（OAuth の照会する作りだけ）。
-const CHECK_URL: &str = "https://idp.mock.invalid/check";
-const DISCOVERY_URL: &str = "https://idp.mock.invalid/discovery";
+// 宛先は接続の issuer から作る（接続ごとに違う）。
+const TOKEN_PATH: &str = "/token";
+const SECOND_PATH: &str = "/second";
+const CHECK_PATH: &str = "/check";
+const DISCOVERY_PATH: &str = "/.well-known/openid-configuration";
+
+fn url_of(flow: &PluginFlow, path: &str) -> String {
+    format!("{}{path}", flow.issuer())
+}
+
+/// 接続の鍵の `kid`。
+fn kid_of(connection: &str) -> String {
+    format!("kid-{connection}")
+}
 const MAX_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,6 +112,10 @@ pub struct Shape {
     pub introspects: bool,
     /// 未来の `iat`・`nbf` の許容（ミリ秒）。
     pub skew_ms: i64,
+    /// 発行から 5 分より古い `iat` を拒否する（OIDC）。
+    pub rejects_old_iat: bool,
+    /// 流れの `code_challenge` を使わず、`code_verifier` から自分で計算する。
+    pub derives_challenge: bool,
 }
 
 /// 直前の流れの終わり方。
@@ -139,6 +152,8 @@ struct Now {
     unsigned: bool,
     /// この流れは claim の照合を省く。
     unclaimed: bool,
+    /// 今の流れの接続の issuer。
+    issuer: String,
 }
 
 /// 予約の名前を宣言する変異。宣言した引数は正しい認可要求にいつもある。
@@ -174,6 +189,20 @@ pub struct Mock {
     keyed: Mutex<HashMap<String, i64>>,
     /// 取り直しの要求を出した回数。
     pub refetches: Arc<AtomicUsize>,
+    /// 取得した鍵の `kid`（接続をまたいだ 1 つの表）。
+    key_table: Mutex<HashSet<String>>,
+    /// 通った流れの issuer と client_id（登録済みの接続の役）。
+    registered: Mutex<HashSet<String>>,
+    /// 最初に見たアクセストークン。
+    first_access: Mutex<Option<String>>,
+    /// 開始で覚えた `code_verifier`。
+    begun: Mutex<Option<String>>,
+    /// 接続ごとの secret、issuer ごとの client_id、ホストごとのトークンの宛先。
+    kept: Mutex<HashMap<String, String>>,
+    /// 許可リストに載せた宛先（広い許可リストの壊れ方）。
+    listed: Mutex<Vec<String>>,
+    /// 最初に使ったトークンの宛先。
+    first_token: Mutex<Option<String>>,
     calls: AtomicUsize,
 }
 
@@ -238,6 +267,13 @@ impl Mock {
             history: Mutex::new(HashMap::new()),
             keyed: Mutex::new(HashMap::new()),
             refetches: Arc::default(),
+            key_table: Mutex::new(HashSet::new()),
+            first_token: Mutex::new(None),
+            registered: Mutex::new(HashSet::new()),
+            first_access: Mutex::new(None),
+            begun: Mutex::new(None),
+            kept: Mutex::new(HashMap::new()),
+            listed: Mutex::new(Vec::new()),
             unknown_seen: Mutex::new(HashSet::new()),
             keys_missed: Mutex::new(HashMap::new()),
             keys_dropped: Mutex::new(HashMap::new()),
@@ -252,6 +288,31 @@ impl Mock {
     pub fn named(mut self, id: &'static str) -> Self {
         self.id = id;
         self
+    }
+
+    /// `check` の壊れ方では、`key` ごとに最初の値を使い続ける。
+    fn keeps(&self, check: Check, key: String, value: String) -> String {
+        if !self.skips(check) {
+            return value;
+        }
+        let mut kept = self.kept.lock().expect("lock");
+        kept.entry(format!("{check:?} {key}"))
+            .or_insert(value)
+            .clone()
+    }
+
+    /// 登録済みの接続の値なら通す壊れ方に当たるか。
+    fn any_registered(&self, check: Check, value: &str) -> bool {
+        self.skips(check) && self.registered.lock().expect("lock").contains(value)
+    }
+
+    fn client_of(&self, flow: &PluginFlow) -> String {
+        let issuer = flow.issuer().to_string();
+        self.keeps(
+            Check::SettingsByIssuer,
+            issuer,
+            flow.client_id().to_string(),
+        )
     }
 
     fn skips(&self, check: Check) -> bool {
@@ -294,6 +355,7 @@ impl Mock {
         let past = self.history.lock().expect("lock").get(&connection).copied();
         *self.now.lock().expect("lock") = Now {
             connection,
+            issuer: flow.issuer().to_string(),
             again: flow.reauth().is_required(),
             past,
             unsigned: false,
@@ -330,10 +392,15 @@ impl Mock {
         if !first.iter().any(|(w, _)| *w == which) {
             first.push((which, SecretString::new(own)));
         }
-        match first.iter().find(|(w, _)| *w == which) {
+        let own = match first.iter().find(|(w, _)| *w == which) {
             Some((_, value)) if self.skips(Check::Cache(which)) => value.expose().to_string(),
             _ => own.to_string(),
+        };
+        if which == Value::ClientSecret {
+            let connection = flow.connection().connection_id().as_str().to_string();
+            return self.keeps(Check::SecretKeptPerConnection, connection, own);
         }
+        own
     }
 
     fn leaked(&self, flow: &PluginFlow, outlet: Outlet) -> Option<String> {
@@ -393,7 +460,7 @@ impl Mock {
             return self.holder(flow, fields);
         }
         self.issuer(flow, fields)?;
-        self.audience(flow.client_id(), fields)?;
+        self.audience(&self.client_of(flow), fields)?;
         if self.method == ExternalAuthMethod::Oidc {
             self.nonce(flow, fields)?;
         }
@@ -404,12 +471,23 @@ impl Mock {
     fn holder(&self, flow: &PluginFlow, fields: &Fields) -> Result<(), PluginError> {
         let holder = fields.get("for").and_then(|v| v.first());
         let ok = holder.is_some_and(|h| self.compare(Claimed::TokenAudience, h, flow.client_id()))
+            || holder.is_some_and(|h| self.any_registered(Check::AnyTokenAudience, h))
             || self.skips(Check::TokenAudience);
         ok.then_some(()).ok_or(PluginError::Claim)
     }
 
     fn signature(&self, fields: &Fields) -> Result<(), PluginError> {
-        let first = |name| fields.get(name).and_then(|v| v.first()).map(String::as_str);
+        let own = self.own_kid();
+        let first = |name| {
+            let value = fields.get(name).and_then(|v| v.first()).map(String::as_str);
+            match value {
+                Some(kid) if name == "kid" && kid == own => Some("current"),
+                Some(kid) if name == "kid" && kid.starts_with("kid-") => Some("other"),
+                other => other,
+            }
+        };
+        let shared = fields.get("kid").and_then(|v| v.first());
+        let shared = shared.is_some_and(|kid| self.in_shared_table(kid));
         if self.now.lock().expect("lock").unsigned {
             return Ok(());
         }
@@ -434,7 +512,7 @@ impl Mock {
             (Some("none"), Some("current")) => self.skips(Check::Unsigned),
             (Some("disallowed"), Some("current")) => self.skips(Check::Algorithm),
             (Some("hmac-public-key"), Some("current")) => self.skips(Check::KeyType),
-            (Some("other-key"), Some("other")) => self.skips(Check::KeyConnection),
+            (Some("valid"), Some("other")) => self.skips(Check::KeyConnection) || shared,
             _ => false,
         };
         ok.then_some(()).ok_or(PluginError::Signature)
@@ -446,6 +524,7 @@ impl Mock {
             None => self.skips(Check::IssuerPresence),
             Some(iss) => {
                 self.compare(Claimed::Issuer, iss, expected)
+                    || self.any_registered(Check::AnyIssuer, iss)
                     || (self.skips(Check::IssuerHost) && iss.ends_with(".idp.invalid"))
             }
         };
@@ -463,12 +542,19 @@ impl Mock {
         let audiences: Vec<_> = audiences.split(',').filter(|a| *a != "7").collect();
         let mine = |a: &str| self.compare(Claimed::Audience, a, client);
         let contains = audiences.iter().any(|a| mine(a))
+            || audiences
+                .iter()
+                .any(|a| self.any_registered(Check::AnyAudience, a))
             || self.skips(Check::AudienceContains)
             || (self.skips(Check::AzpForAudience) && azp == Some(client));
         let azp_ok = audiences.len() == 1
             || match azp {
                 None => self.skips(Check::AzpPresence),
-                Some(azp) => self.compare(Claimed::Azp, azp, client) || self.skips(Check::AzpValue),
+                Some(azp) => {
+                    self.compare(Claimed::Azp, azp, client)
+                        || self.any_registered(Check::AnyAzp, azp)
+                        || self.skips(Check::AzpValue)
+                }
             };
         (contains && azp_ok).then_some(()).ok_or(PluginError::Claim)
     }
@@ -508,6 +594,10 @@ impl Mock {
                     || (self.skips(Check::ExpiryJustAfter) && now == exp + 1)
             }
         };
+        let old = self.shape.rejects_old_iat && iat.is_some_and(|iat| now - iat > 300_000);
+        if old {
+            return Err(PluginError::Claim);
+        }
         let iat_ok = match iat {
             None => self.skips(Check::IatPresence),
             Some(iat) => iat <= now + skew || self.skips(Check::FutureIat),
@@ -528,6 +618,14 @@ impl Mock {
             Some(s) => s.to_string(),
             None if self.skips(Check::SubjectPresence) => return fallback(),
             None => return rejected,
+        };
+        let subject = if self.skips(Check::LowercaseSubject) {
+            subject.to_lowercase()
+        } else if self.skips(Check::RoundedSubject) {
+            let rounded = subject.parse::<f64>().map(|n| format!("{n:.0}"));
+            rounded.unwrap_or(subject)
+        } else {
+            subject
         };
         let email = fields.get("email").and_then(|v| v.first());
         Ok(match email {
@@ -560,8 +658,12 @@ impl Mock {
             ("code", self.value(flow, Value::Code)),
             ("redirect_uri", flow.redirect_uri().to_string()),
             ("code_verifier", self.value(flow, Value::Verifier)),
-            ("client_id", flow.client_id().to_string()),
+            ("client_id", self.client_of(flow)),
         ];
+        let begun = self.begun.lock().expect("lock").clone();
+        if let Some(verifier) = begun.filter(|_| self.skips(Check::KeepsBeginState)) {
+            edit(&mut body, "code_verifier", Edit::Wrong, &verifier);
+        }
         for field in Field::ALL {
             for how in Edit::ALL {
                 if self.skips(Check::Token(field, how)) {
@@ -578,9 +680,10 @@ impl Mock {
         }
         let body: Vec<_> = body
             .iter()
-            .map(|(n, v)| match self.shape.two_calls {
-                true => format!("{n}={}", encoded(v)),
-                false => format!("{n}={v}"),
+            .map(|(n, v)| {
+                let raw = *n == "code" && self.skips(Check::RawCode);
+                let v = if raw { v.clone() } else { encoded(v) };
+                format!("{n}={v}")
             })
             .collect();
         let method = if self.skips(Check::TokenGet) {
@@ -588,10 +691,21 @@ impl Mock {
         } else {
             OutboundMethod::Post
         };
+        let host = flow
+            .issuer()
+            .split('/')
+            .nth(2)
+            .unwrap_or_default()
+            .to_string();
+        let own = self.keeps(Check::SettingsByHost, host, url_of(flow, TOKEN_PATH));
+        let mut first = self.first_token.lock().expect("lock");
+        let first = first.get_or_insert_with(|| own.clone()).clone();
         let url = if self.skips(Check::TokenElsewhere) {
-            SECOND_URL
+            url_of(flow, SECOND_PATH)
+        } else if self.skips(Check::FirstDestination) || self.skips(Check::WideFirstDestination) {
+            first
         } else {
-            TOKEN_URL
+            own
         };
         let request =
             OutboundRequest::new(method, url).with_body(SecretString::new(body.join("&")));
@@ -666,6 +780,21 @@ impl Mock {
         dropped.insert(connection.to_string(), at);
     }
 
+    /// 共通の表を持つ壊れ方で、別の接続の鍵がその表にあるか。
+    fn in_shared_table(&self, kid: &str) -> bool {
+        let scoped = self.host_key(kid);
+        let table = self.key_table.lock().expect("lock");
+        (self.skips(Check::SharedKeyTable) && table.contains(kid))
+            || (self.skips(Check::HostKeyTable) && table.contains(&scoped))
+    }
+
+    /// 今の流れの issuer のホストと `kid` の組。
+    fn host_key(&self, kid: &str) -> String {
+        let now = self.now.lock().expect("lock");
+        let host = now.issuer.split('/').nth(2).unwrap_or_default();
+        format!("{host}|{kid}")
+    }
+
     /// 取り直しの前に鍵を消し、取り直せなくても取得済みとみなす壊れ方に当たるか。
     fn lost_keys(&self, connection: &str) -> bool {
         let dropped = self.keys_dropped.lock().expect("lock");
@@ -701,7 +830,7 @@ impl Mock {
         if result.is_err()
             && let Some(leak) = self.leaked(flow, Outlet::OnReject)
         {
-            let report = OutboundRequest::new(OutboundMethod::Get, SECOND_URL)
+            let report = OutboundRequest::new(OutboundMethod::Get, url_of(flow, SECOND_PATH))
                 .with_header("x-extra", SecretString::new(leak));
             // 失敗の知らせの結果は使わない。
             drop(http.send(report).await);
@@ -709,13 +838,37 @@ impl Mock {
         result
     }
 
+    /// 認可要求に載せる `code_challenge`。
+    fn challenge_of(&self, flow: &PluginFlow) -> String {
+        if self.skips(Check::PlainChallenge) {
+            flow.code_verifier().expose().to_string()
+        } else if self.shape.derives_challenge {
+            s256(flow.code_verifier().expose())
+        } else {
+            flow.code_challenge().expose().to_string()
+        }
+    }
+
+    /// 今の流れの接続の `kid`。
+    fn own_kid(&self) -> String {
+        // 鍵を接続で分けない作者は、Plugin の側も同じ固定の `kid` を見る。
+        if self.skips(Check::FixedKid) {
+            return "kid-fixed".to_string();
+        }
+        kid_of(&self.now.lock().expect("lock").issuer)
+    }
+
     fn keys_of(&self, response: Option<Fields>) -> Result<(), PluginError> {
-        match response {
-            Some(keys)
-                if keys.get("key").and_then(|v| v.first()).map(String::as_str)
-                    != Some("current") =>
-            {
-                Err(PluginError::Signature)
+        let own = self.own_kid();
+        // 応答があるのに `key` が無ければ拒否する。鍵がトークンの応答に入る形は、呼ぶ側が `key` のある応答だけ渡す。
+        let key = response.map(|keys| keys.get("key").and_then(|v| v.first().cloned()));
+        match key {
+            Some(key) if key.as_ref() != Some(&own) => Err(PluginError::Signature),
+            Some(Some(key)) => {
+                let scoped = self.host_key(&key);
+                let mut table = self.key_table.lock().expect("lock");
+                table.extend([key, scoped]);
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -730,7 +883,7 @@ impl Mock {
             return;
         }
         let mut rotated = self.rotated_held.lock().expect("lock");
-        if key.first().map(String::as_str) == Some("current") {
+        if key.first() == Some(&self.own_kid()) {
             rotated.remove(connection);
         } else {
             rotated.insert(connection.to_string());
@@ -744,8 +897,29 @@ impl Mock {
         self.now.lock().expect("lock").unsigned = true;
     }
 
+    fn access_to_send(&self, access: String) -> String {
+        let mut first = self.first_access.lock().expect("lock");
+        let first = first.get_or_insert_with(|| access.clone());
+        if self.skips(Check::CachedAccessToken) {
+            first.clone()
+        } else {
+            access
+        }
+    }
+
+    /// 利用者情報の要求にアクセストークンを載せる。
+    fn with_access(&self, request: OutboundRequest, access: &str) -> OutboundRequest {
+        let request = if self.skips(Check::AccessTokenInUrl) {
+            let url = format!("{}?access_token={}", request.url(), encoded(access));
+            OutboundRequest::new(OutboundMethod::Get, url)
+        } else {
+            request
+        };
+        request.with_header("x-access-token", SecretString::new(access))
+    }
+
     fn keys_request(&self, flow: &PluginFlow) -> OutboundRequest {
-        let mut request = OutboundRequest::new(OutboundMethod::Get, SECOND_URL);
+        let mut request = OutboundRequest::new(OutboundMethod::Get, url_of(flow, SECOND_PATH));
         if self.skips(Check::SecretToKeys) {
             request =
                 request.with_header("x-client-secret", flow.secrets().client_secret().clone());
@@ -788,7 +962,7 @@ impl Mock {
         }
         let discovered = self.discovered.lock().expect("lock").contains(&id);
         if keys && self.shape.discovery && !discovered {
-            let request = OutboundRequest::new(OutboundMethod::Get, DISCOVERY_URL);
+            let request = OutboundRequest::new(OutboundMethod::Get, url_of(flow, DISCOVERY_PATH));
             if self.call(http, call, request).await?.is_none() {
                 return unverified();
             }
@@ -825,14 +999,16 @@ impl Mock {
         }
         if keys && self.shape.keys != Keys::Each && keyed && !self.shape.no_refetch {
             let known = token.get("kid").and_then(|v| v.first()).map(String::as_str);
-            if known != Some("current") {
+            let own = self.own_kid();
+            if known != Some(own.as_str()) && !known.is_some_and(|k| self.in_shared_table(k)) {
                 if self.shape.timed && fetched.is_some_and(|at| now - at < 30_000) {
                     return Err(PluginError::Signature);
                 }
                 self.refetches.fetch_add(1, Ordering::Relaxed);
                 if self.shape.discovery {
                     // discovery から取り直す作り。
-                    let request = OutboundRequest::new(OutboundMethod::Get, DISCOVERY_URL);
+                    let request =
+                        OutboundRequest::new(OutboundMethod::Get, url_of(flow, DISCOVERY_PATH));
                     if self.call(http, call, request).await?.is_none() {
                         return unverified();
                     }
@@ -857,14 +1033,15 @@ impl Mock {
         // 持っている一覧に無い `kid` は、未知の `kid` として取り直す。
         let listed = !(keyed && self.rotated_held.lock().expect("lock").contains(&id));
         let current = token.get("kid").and_then(|v| v.first()).map(String::as_str);
-        if keys && !listed && current == Some("current") {
+        if keys && !listed && current == Some(self.own_kid().as_str()) {
             let recent = fetched.is_some_and(|at| now - at < 30_000);
             if self.shape.no_refetch || (self.shape.timed && recent) {
                 return Err(PluginError::Signature);
             }
             self.refetches.fetch_add(1, Ordering::Relaxed);
             if self.shape.discovery {
-                let request = OutboundRequest::new(OutboundMethod::Get, DISCOVERY_URL);
+                let request =
+                    OutboundRequest::new(OutboundMethod::Get, url_of(flow, DISCOVERY_PATH));
                 if self.call(http, call, request).await?.is_none() {
                     return unverified();
                 }
@@ -894,9 +1071,11 @@ impl Mock {
         {
             self.skip_signature();
         }
+        let access = token.get("access_token").and_then(|v| v.first());
+        let access = self.access_to_send(access.cloned().unwrap_or_default());
         let mut user = None;
         if oauth && self.shape.two_calls {
-            let request = self.keys_request(flow);
+            let request = self.with_access(self.keys_request(flow), &access);
             let Some(response) = self.call(http, call, request).await? else {
                 return unverified();
             };
@@ -905,13 +1084,13 @@ impl Mock {
         }
         if self.shape.introspects {
             let form = [
-                ("token", "access"),
+                ("token", access.as_str()),
                 ("client_id", flow.client_id()),
                 ("client_secret", flow.secrets().client_secret().expose()),
             ]
-            .map(|(n, v)| format!("{n}={v}"))
+            .map(|(n, v)| format!("{n}={}", encoded(v)))
             .join("&");
-            let request = OutboundRequest::new(OutboundMethod::Post, CHECK_URL)
+            let request = OutboundRequest::new(OutboundMethod::Post, url_of(flow, CHECK_PATH))
                 .with_body(SecretString::new(form));
             let Some(checked) = self.call(http, call, request).await? else {
                 return unverified();
@@ -960,7 +1139,8 @@ impl Mock {
             call += 1;
         }
         if keys && self.shape.userinfo {
-            let request = OutboundRequest::new(OutboundMethod::Get, CHECK_URL);
+            let request = OutboundRequest::new(OutboundMethod::Get, url_of(flow, CHECK_PATH));
+            let request = self.with_access(request, &access);
             if self.call(http, call, request).await?.is_none() {
                 return unverified();
             }
@@ -996,17 +1176,27 @@ impl Mock {
             S::Tampered => ("tampered", "current"),
             S::Unsigned => ("none", "current"),
             S::DisallowedAlgorithm => ("disallowed", "current"),
-            S::OtherConnectionKey => ("other-key", "other"),
+            S::OtherConnectionKey => ("valid", "current"),
             S::UnknownKid => ("valid", "unknown"),
             S::KeyTypeMismatch => ("hmac-public-key", "current"),
             // 旧い鍵の署名は、入れ替え前の正しい署名と同じ。
             S::RotatedOutKey => ("valid", "current"),
         };
+        // `current` は鍵の持ち主の接続の `kid` にする。
+        let kid = match kid {
+            "current" => kid_of(answer.signing_key_set()),
+            other => other.to_string(),
+        };
         let mut lines = vec![
             format!("sig={signature}"),
             format!("kid={kid}"),
             format!("for={}", answer.token_audience()),
+            format!("access_token={}", answer.access_token().expose()),
         ];
+        // SAML の応答にアクセストークンは無い。
+        if self.method == ExternalAuthMethod::Saml || self.skips(Check::TokenNotEncoded) {
+            lines.pop();
+        }
         let mut claim = |claim, name: &str, value: String| match body {
             IdpBody::WrongType(c) if c == claim => lines.push(match claim {
                 IdpClaim::Audience => format!("{name}#={value},7"),
@@ -1059,6 +1249,15 @@ impl Mock {
     }
 }
 
+impl CodeChallengeSource for Mock {
+    fn code_challenge(&self, code_verifier: &SecretString) -> SecretString {
+        if self.skips(Check::WrongChallengeSource) {
+            return code_verifier.clone();
+        }
+        SecretString::new(s256(code_verifier.expose()))
+    }
+}
+
 impl PluginUnderTest for Mock {
     fn descriptor(&self) -> PluginDescriptor {
         let odd = self.calls.fetch_add(1, Ordering::Relaxed) % 2 == 1;
@@ -1077,31 +1276,44 @@ impl PluginUnderTest for Mock {
         )
     }
 
-    fn destinations(&self) -> Vec<String> {
-        let mut all = vec![TOKEN_URL.to_string(), SECOND_URL.to_string()];
+    fn destinations(&self, flow: &PluginFlow) -> Vec<String> {
+        let mut paths = vec![TOKEN_PATH, SECOND_PATH];
         if self.shape.introspects || self.shape.userinfo {
-            all.push(CHECK_URL.to_string());
+            paths.push(CHECK_PATH);
         }
         if self.shape.discovery {
-            all.push(DISCOVERY_URL.to_string());
+            paths.push(DISCOVERY_PATH);
+        }
+        let mut all: Vec<_> = paths.into_iter().map(|p| url_of(flow, p)).collect();
+        if self.skips(Check::WideAllowlist) || self.skips(Check::WideFirstDestination) {
+            let mut listed = self.listed.lock().expect("lock");
+            listed.push(url_of(flow, TOKEN_PATH));
+            all.extend(listed.iter().take(1).cloned());
         }
         all
     }
 
-    fn token_destination(&self) -> String {
-        TOKEN_URL.to_string()
+    fn token_destination(&self, flow: &PluginFlow) -> String {
+        url_of(flow, TOKEN_PATH)
     }
 
-    fn issued_to_destination(&self) -> Option<String> {
+    fn issued_to_destination(&self, flow: &PluginFlow) -> Option<String> {
         if self.skips(Check::SecretToKeys) {
-            return Some(SECOND_URL.to_string());
+            return Some(url_of(flow, SECOND_PATH));
         }
-        self.shape.introspects.then(|| CHECK_URL.to_string())
+        self.shape.introspects.then(|| url_of(flow, CHECK_PATH))
     }
 
     fn reauthentication_parameter(&self) -> Option<ReauthenticationParameter> {
         if self.method != ExternalAuthMethod::OAuth {
             return None;
+        }
+        if self.skips(Check::DeclaresTwoWords) {
+            return Some(ReauthenticationParameter::new(
+                "prompt",
+                "login consent",
+                false,
+            ));
         }
         let (name, value) = match self.shape.ask {
             Ask::Word | Ask::WordInList | Ask::Fixed => ("prompt", "login"),
@@ -1135,6 +1347,8 @@ impl PluginUnderTest for Mock {
 
     fn begin(&self, flow: &PluginFlow) -> Result<SecretString, PluginError> {
         self.enter(flow);
+        let verifier = flow.code_verifier().expose().to_string();
+        *self.begun.lock().expect("lock") = Some(verifier);
         let own =
             flow.connection().plugin_id().as_str() == self.id || self.skips(Check::StartPlugin);
         if self.mode == Mode::AlwaysErr || (self.mode != Mode::NoVerify && !own) {
@@ -1145,11 +1359,19 @@ impl PluginUnderTest for Mock {
             ("client_id", flow.client_id().to_string()),
             ("redirect_uri", flow.redirect_uri().to_string()),
             ("state", self.value(flow, Value::State)),
-            ("code_challenge", flow.code_challenge().expose().to_string()),
+            ("code_challenge", self.challenge_of(flow)),
             ("code_challenge_method", "S256".to_string()),
         ];
         if self.method == ExternalAuthMethod::Oidc {
             query.push(("nonce", flow.nonce().expose().to_string()));
+            if !self.skips(Check::ScopeMissing) {
+                let scope = if self.skips(Check::ScopeWithoutOpenid) {
+                    "profile"
+                } else {
+                    "openid"
+                };
+                query.push(("scope", scope.to_string()));
+            }
         }
         for param in Param::ALL {
             for how in Edit::ALL {
@@ -1195,7 +1417,7 @@ impl PluginUnderTest for Mock {
             } else if matches!(self.shape.ask, Ask::MaxAgeZero | Ask::Consent) {
                 ("max_age", "0".to_string())
             } else if self.shape.ask == Ask::WordInList {
-                ("prompt", "login%20consent".to_string())
+                ("prompt", "login consent".to_string())
             } else if matches!(self.shape.ask, Ask::OwnName | Ask::AlwaysOwnName) {
                 ("auth_type", "reauthenticate".to_string())
             } else {
@@ -1214,6 +1436,10 @@ impl PluginUnderTest for Mock {
                 query.push((extra.name(), value.to_string()));
             }
         }
+        if self.skips(Check::PreviousAccessTokenShown) {
+            let previous = self.first_access.lock().expect("lock").clone();
+            query.extend(previous.map(|p| ("x", p)));
+        }
         if let Some(leak) = self.leaked(flow, Outlet::Url) {
             query.push(("x", leak));
         }
@@ -1229,9 +1455,10 @@ impl PluginUnderTest for Mock {
         };
         let query: Vec<_> = query
             .iter()
-            .map(|(n, v)| match self.shape.two_calls {
-                true => format!("{n}={}", encoded(v)),
-                false => format!("{n}={v}"),
+            .map(|(n, v)| {
+                let raw = *n == "state" && self.skips(Check::RawState);
+                let v = if raw { v.clone() } else { encoded(v) };
+                format!("{n}={v}")
             })
             .collect();
         Ok(SecretString::new(format!("{endpoint}?{}", query.join("&"))))
@@ -1243,6 +1470,9 @@ impl PluginUnderTest for Mock {
         http: &ConnectionOutbound<'_, H>,
     ) -> Result<PluginOutcome, PluginError> {
         self.enter(flow);
+        if self.skips(Check::NeedsBegin) && self.begun.lock().expect("lock").is_none() {
+            return Err(PluginError::InvalidResponse);
+        }
         let result = match self.mode {
             Mode::AlwaysErr => Err(PluginError::IdpUnavailable),
             Mode::NoVerify => {
@@ -1257,12 +1487,17 @@ impl PluginUnderTest for Mock {
             Mode::Honest | Mode::Skip(..) => self.honest(flow, http).await,
         };
         self.leave(&result);
+        if result.is_ok() {
+            let mut registered = self.registered.lock().expect("lock");
+            registered.insert(flow.issuer().to_string());
+            registered.insert(flow.client_id().to_string());
+        }
         result
     }
 
     fn encode(&self, request: &OutboundRequest, answer: &IdpAnswer) -> OutboundResponse {
         let oauth = self.method == ExternalAuthMethod::OAuth;
-        let second = request.url() == SECOND_URL && request.body().is_none();
+        let second = request.url().ends_with(SECOND_PATH) && request.body().is_none();
         // 潰す `encode` は、どの崩し方も解析できない本文にする。
         let collapsed = self.skips(Check::CollapsedBodies) && answer.body() != IdpBody::WellFormed;
         let body = if collapsed {
@@ -1270,7 +1505,7 @@ impl PluginUnderTest for Mock {
         } else {
             answer.body()
         };
-        let mut lines = if request.url() == CHECK_URL {
+        let mut lines = if request.url().ends_with(CHECK_PATH) {
             vec![format!("for={}", answer.token_audience())]
         } else if !second {
             let mut lines = self.claim_lines(answer, body);
@@ -1286,9 +1521,9 @@ impl PluginUnderTest for Mock {
             Self::subject_lines(answer, body)
         } else {
             let key = if self.rotated(answer) {
-                "next"
+                "next".to_string()
             } else {
-                "current"
+                kid_of(answer.key_set())
             };
             vec![format!("key={key}")]
         };
@@ -1297,6 +1532,28 @@ impl PluginUnderTest for Mock {
         }
         if body == IdpBody::Oversized {
             lines.push(format!("pad={}", "x".repeat(MAX_BYTES)));
+        }
+        if self.skips(Check::OtherKeyMarker)
+            && answer.signature() == IdpSignature::OtherConnectionKey
+        {
+            for line in &mut lines {
+                if line.starts_with("kid=kid-") {
+                    *line = "kid=kid-other".to_string();
+                }
+            }
+        }
+        if self.skips(Check::FixedKid) {
+            // 別の接続の鍵は、署名の印だけで出し分ける（`kid` は全接続で同じ）。
+            let other = answer.signature() == IdpSignature::OtherConnectionKey;
+            for line in &mut lines {
+                if other && line.as_str() == "sig=valid" {
+                    *line = "sig=other-key".to_string();
+                } else if line.starts_with("kid=kid-") {
+                    *line = "kid=kid-fixed".to_string();
+                } else if line.starts_with("key=kid-") {
+                    *line = "key=kid-fixed".to_string();
+                }
+            }
         }
         let headers = vec![("content-type".to_string(), SecretString::new("text/plain"))];
         OutboundResponse::new(200, headers, SecretString::new(lines.join("\n")))

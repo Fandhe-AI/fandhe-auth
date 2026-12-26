@@ -67,6 +67,7 @@ use std::cell::Cell;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
+mod s256;
 mod unit_suite;
 
 struct Unit;

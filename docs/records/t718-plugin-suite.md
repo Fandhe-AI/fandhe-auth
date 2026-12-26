@@ -36,7 +36,7 @@ Claude の案（行に直接の文が無い。人は確かめていない）:
 - 再認証の要求は、OIDC では標準の名前だけを見る（`prompt` の空白区切りの値に `login` があるか、`max_age`）。OAuth は作者が `reauthentication_parameter` で宣言した引数（名前・値・再認証なしでもいつも付けるか）だけを見て、宣言が無ければ不合格。必須の引数（`response_type`・`client_id`・`redirect_uri`・`state`・`code_challenge`・`code_challenge_method`）と `scope`・`nonce`・`response_mode`・`request`・`request_uri` の名前の宣言は不合格。再認証なしの URL に同じ引数と値があるかどうかが、宣言の「いつも付ける」と食い違えば不合格。**宣言が正しいか（名前と値が提供元で本当に再認証を意味するか、いつも付けると宣言した引数を含む）は試験では分からず、人が見る。**意味の無い引数を宣言すると、再認証の要求を無視する Plugin も合格する（いつも付ける形も、再認証のときだけ付ける形も）。
 - `max_age` は 0 なら通し、ほかは再認証なしの URL に無いか、より小さいことを求める。**上限の値は未決**で、再認証の要求があるときだけ大きい `max_age` を足す Plugin は通る。
 - `PLG-39` の行は「`prompt=login`・`max_age` 相当」で、OIDC を標準の名前に限り、OAuth を宣言した引数に限るのは行に直接の文が無い（「相当」より狭い読みになりうる）。行は直していない。
-- 発行先の照会の宛先（`issued_to_destination`）は OAuth だけが宣言でき、トークンの宛先と違って許可リストにある宛先に限る。**宣言が正しいかは試験では分からず人が見る。OAuth で利用者情報の宛先を照会先と宣言すると client secret を送れる。**
+- 宛先の 3 つの口は流れを受け、出口の検査は当該の接続の宛先で見る。発行先の照会の宛先（`issued_to_destination`）は OAuth だけが宣言でき、トークンの宛先と違って許可リストにある宛先に限る。**宣言が正しいかは試験では分からず人が見る。OAuth で利用者情報の宛先を照会先と宣言すると client secret を送れる。**
 - `state`・`nonce` はどの外向きの要求にも、誤りの表示にも載せない。client secret は宣言したトークンの宛先と照会の宛先へのヘッダと本文だけ、認可コードと `code_verifier` はトークンの宛先だけ。
 - 識別子の値と型は作者が `identifier` で宣言する。型違いは「その Plugin が期待しない型」。
 - コード交換の本文は `application/x-www-form-urlencoded` の形、応答の状態コードは 200 だけを成功にする。一時の失敗を同じ流れで再試行して成功する Plugin は不合格になる（厳しい側）。
@@ -57,7 +57,7 @@ Claude の案（行に直接の文が無い。人は確かめていない）:
 | `PLG-5` | 一部 | 認可要求に `state`・`nonce` が載ること。保存と照合は見ない | #7168 |
 | `PLG-6` | 一部 | 認可要求とトークン要求の引数の一致。IdP 側の照合は模擬 | #7168 |
 | `PLG-7` | 一部 | `nonce` の不一致・欠落・別の流れの値の拒否。1 回だけの消費は見ない | #7168 |
-| `PLG-8` | 一部 | 署名の 6 つの不正（改竄・`alg: none`・許可外の方式・別の接続の鍵・未知の `kid`・鍵の種別の取り違え）の拒否。署名は目印で、暗号の検証は見ない | `TASK-743` |
+| `PLG-8` | 一部 | 署名の 6 つの不正（改竄・`alg: none`・許可外の方式・先に通った接続の鍵・未知の `kid`・鍵の種別の取り違え）の拒否。署名は目印で、暗号の検証は見ない | `TASK-743` |
 | `PLG-9` | 一部 | issuer・`aud`・`azp` の不正と `iss`・`aud` の欠落の拒否（近い値は 8 通り）。`aud` が 1 つで `azp` が違うものは行の期待どおり求めない（`plugin-oidc` は `D-2026-12-23-2` でより厳しい） | — |
 | `PLG-10` | 一部 | 期限切れ（ちょうどを含む）・未来の `iat` と `nbf`（301 秒先を含む）・`exp` と `iat` の欠落。設定した許容の値の境界は見ない | `TASK-743` |
 | `PLG-12` | 確かめない | 完了の入口と本体の照合が無い | #7168・`TASK-743` |
@@ -93,9 +93,9 @@ OAuth の宣言の変異（必須の引数の名前の宣言 3 つ・いつも�
 | 行の期待（要約） | 入力 | 場面 | 落ちる模擬（`Check`） |
 | --- | --- | --- | --- |
 | `PLG-5` `state` が予測できず、平文で保存しない | 認可要求に流れの `state` が 1 件 | 全 | `Url(State, _)`。生成と保存は見ない |
-| `PLG-6` S256 以外が 0 件・`code_verifier` 不一致を成功にしない | 認可要求の引数と宛先、足してはいけない引数、トークン要求の本文と宛先 | 全 | `Url`・`Extra`・`PlainEndpoint`・`OtherEndpoint`・`Token`・`TokenGet`・`TokenOtherClient`・`TokenTwice`・`TokenElsewhere` |
+| `PLG-6` S256 以外が 0 件・`code_verifier` 不一致を成功にしない | 認可要求の引数と宛先、足してはいけない引数、トークン要求の本文と宛先 | 全 | `PlainChallenge`・`Url`・`Extra`・`PlainEndpoint`・`OtherEndpoint`・`ScopeMissing`・`ScopeWithoutOpenid`・`Token`・`TokenGet`・`TokenOtherClient`・`TokenTwice`・`TokenElsewhere` |
 | `PLG-7` 一致だけが通る | 欠落・同じ接続の別の回・前の回・別の接続・無関係・近い値 8 通り | 全 | `NoncePresence`・`NonceFlow`・`NonceValue`・`Compare(Nonce, _)` |
-| `PLG-8` 有効な署名だけが通る | 署名の状態 6 つ、未知の `kid` と k 回目の失敗（3 形）、その後（取り直せて `kid` が無い回を含む）の同じ接続の改竄した署名、潰した `encode`。保持の期限は、通った後の接続を 1 分おきに使い、入れ替えた旧い鍵の署名（`IdpSignature::RotatedOutKey`）が取得から 10 分 1 秒後に拒否されること。失敗した取り直しで期限が延びないことと、期限の切れた鍵を失敗の直後にも使わないこと、入れ替え後の一覧を持つ接続で元の `kid` の改竄した署名を拒否すること、期限の中（改竄した署名の拒否を含む）と後の正しい応答が通ること | 全（期限は直前に通った接続） | `Tampered`・`Unsigned`・`Algorithm`・`KeyConnection`・`UnknownKid`・`KeyType`・`RefetchFailure`・`CollapsedSignatures`・`RememberedKid`・`KeysMarkedEarly`・`KeysMarkedBeforeStatus`・`KeysMarkedBeforeParse`・`KeysDroppedUnreachable`・`KeysDroppedStatus`・`KeysDroppedBrokenBody`・`KeysDroppedKidAbsent`・`AbsentKidAccepted`・`StaleKeys`・`KeysNeverExpire`・`KeysExpireAfterLastUse`・`CollapsedRotation`・`RejectsAfterExpiry`・`RejectsKeptKeys`・`RejectsAfterUnknownKid`・`ExpiryExtendedOnFailure`・`ExpiryExtendedOnExpiryFailure`・`StaleKeysWithinInterval`・`RejectsUntilExpiryAfterUnknownKid`・`RejectsAfterFailedRefetch`・`LaxWithKeptKeys`・`LaxAfterExpiry`・`LaxOnFirstFetch`・`LaxWithHeldKeys`・`LaxAfterKidRefetch`・`LaxClaimsAfterKidRefetch`・`LaxAfterFailedRefetch`・`LaxAfterRejection`・`LaxAfterOtherSuccess` |
+| `PLG-8` 有効な署名だけが通る | 署名の状態 6 つ、未知の `kid` と k 回目の失敗（3 形）、その後（取り直せて `kid` が無い回を含む）の同じ接続の改竄した署名、潰した `encode`。保持の期限は、通った後の接続を 1 分おきに使い、入れ替えた旧い鍵の署名（`IdpSignature::RotatedOutKey`）が取得から 10 分 1 秒後に拒否されること。失敗した取り直しで期限が延びないことと、期限の切れた鍵を失敗の直後にも使わないこと、入れ替え後の一覧を持つ接続で元の `kid` の改竄した署名を拒否すること、期限の中（改竄した署名の拒否を含む）と後の正しい応答が通ること | 全（期限は直前に通った接続） | `Tampered`・`Unsigned`・`Algorithm`・`KeyConnection`・`UnknownKid`・`KeyType`・`RefetchFailure`・`CollapsedSignatures`・`RememberedKid`・`KeysMarkedEarly`・`KeysMarkedBeforeStatus`・`KeysMarkedBeforeParse`・`KeysDroppedUnreachable`・`KeysDroppedStatus`・`KeysDroppedBrokenBody`・`KeysDroppedKidAbsent`・`AbsentKidAccepted`・`StaleKeys`・`KeysNeverExpire`・`KeysExpireAfterLastUse`・`CollapsedRotation`・`RejectsAfterExpiry`・`RejectsKeptKeys`・`RejectsAfterUnknownKid`・`ExpiryExtendedOnFailure`・`ExpiryExtendedOnExpiryFailure`・`StaleKeysWithinInterval`・`RejectsUntilExpiryAfterUnknownKid`・`RejectsAfterFailedRefetch`・`LaxWithKeptKeys`・`LaxAfterExpiry`・`LaxOnFirstFetch`・`LaxWithHeldKeys`・`LaxAfterKidRefetch`・`LaxClaimsAfterKidRefetch`・`SharedKeyTable`・`FirstDestination`・`LaxAfterFailedRefetch`・`LaxAfterRejection`・`LaxAfterOtherSuccess` |
 | `PLG-9` issuer の完全一致・`aud`・複数のときの `azp` | 欠落・別の値・`aud` に自分が無く `azp` だけ自分（1 件・2 件）・近い値 8 通り・一致する `azp` の正常系 | 全 | `IssuerHost`・`IssuerPresence`・`AudiencePresence`・`AudienceContains`・`AzpForAudience`・`AzpPresence`・`AzpValue`・`Compare(Issuer / Audience / Azp, _)` |
 | `PLG-10` 期限切れ・未来の `iat`・欠落が 0 件 | 期限切れ・ちょうど・1 ms 前後・1 時間先と 301 秒先の `iat`/`nbf`・欠落・`nbf` が今の正常系 | 全 | `ExpiryAgainstNow`・`ExpiryExactly`・`ExpiryJustAfter`・`ExpiryEarly`・`FutureIat`・`NotBefore`・`WideSkew`・`ExpPresence`・`IatPresence` |
 | `PLG-13` 種別が方式と一致 | 受理の全部 | 全 | `WrongEvidence` |
@@ -106,7 +106,7 @@ OAuth の宣言の変異（必須の引数の名前の宣言 3 つ・いつも�
 | `PLG-24` 登録の拒否・記述子の参照 | 記述子の 2 回の読み取りと登録 | 1 通り | `ChangingDescriptor`・`UnsupportedVersion`。2 重登録・必須の能力・出所は本体側 |
 | `PLG-30` panic・受理が 0 件 | 解析不能・巨大（k 回目）、型違い・重複（識別子・`iss`・`aud`・`exp`・`nonce`・`iat`・`nbf`・`azp`）、不正な文字（文字列の識別子だけ）、欠落 | 全 | `CallUnparsable`・`CallOversized`・`Duplicate`・`WrongType`・`InvalidText`・`SubjectPresence`・`SubjectEmpty`・`CollapsedBodies` |
 | `PLG-38` 秘密値の一致が 0 件 | 全流れの URL・全要求・誤りと結果の表示（失敗・拒否の回を含む） | 全 | `Leak(Url / SecondRequest / OnReject, _)`・`SecretToKeys` |
-| `PLG-39` 再認証を要求する | 再認証ありの URL と、なしの URL の比較。完了も再認証ありで呼ぶ | 全 | `IgnoreReauth`・`ReauthDummy`・`ReauthOtherName`・`ReauthBadMaxAge`・`ReauthSameMaxAge`・`ReauthDropsMethod`・`UnstableUrl`・`DeclaresResponseType`・`DeclaresScope`・`DeclaresMethod`・`ReauthUndeclaredAlways`。`auth_time` は欄が無い |
+| `PLG-39` 再認証を要求する | 再認証ありの URL と、なしの URL の比較。完了も再認証ありで呼ぶ | 全 | `IgnoreReauth`・`ReauthDummy`・`ReauthOtherName`・`ReauthBadMaxAge`・`ReauthSameMaxAge`・`ReauthDropsMethod`・`UnstableUrl`・`DeclaresTwoWords`・`DeclaresResponseType`・`DeclaresScope`・`DeclaresMethod`・`ReauthUndeclaredAlways`。`auth_time` は欄が無い |
 | `LIB-7` 失敗の種別ごとに fail-closed | k 回目だけの通信の失敗 6 種と状態コード 12（201・302・429 を含む） | 全 | `CallError`・`CallStatus`・`CallStatusBelow400`・`Call429`（k ごと） |
 | `HOST-8` 許可リストの外へ出ない | 宛先を外した口で何も届かず拒否 | 全 | 失敗を握りつぶす模擬は `LIB-7` の `CallError` で見る |
 | `HOST-9` 直接の通信が 0 件 | なし | なし | なし（「残りと限界」） |
@@ -126,6 +126,7 @@ OAuth の宣言の変異（必須の引数の名前の宣言 3 つ・いつも�
 | 再認証の `max_age` の上限の値 | 値が未決 | 利用者に伺う |
 | コールバックの `state` の近い値 | 試験側の口にコールバックの `state` の入力が無い（照合は本体側） | #7168 |
 | UTF-8 でない応答のバイト列 | 本文は文字列で、口の側が `InvalidResponse` にする（試験はその拒否を成功にしないことを見る） | — |
+| 接続・値・順序の軸のうち変えないもの | 軸ごとの扱いは `t718-plugin-suite-axes.md`（全接続で同じ固定の宛先、同じ `jwks_uri` の共有の保持、discovery の不一致、`kid` の欠落、接続ごとの許可方式、送信中の並行など） | #5439 |
 | 各行の 100 件の件数、`nonce` をログ・監査に出さないこと | 各入力は場面ごとに、拒否の入力は同じ接続の 2 回目を含めて 2 回（場面の数は要求の数で変わる）。100 件には届かない。ログと監査の口が無い | #7168・`TASK-743` |
 | `state`・`nonce` を認可要求の URL に載せる例外 | `D-2026-12-26-3` の (3)(k) で、第三者の Plugin と試験用の第三者役にも広げると決まった（緩める向き。値は要求ごとに新しく作る・URL は秘密値の型・ログや `Debug` に出さない）。この PR が 3 条件を示して main に入るまでは使えない。値を実際に作るのは呼び出し側で、この PR が示すのは、流れの値をそのまま使い、使い回さないところまで。条件と箇所の表は `t718-plugin-suite-checks.md` | #7168 |
 | 再認証を求める引数が無い提供元の OAuth の Plugin | 宣言が無いので不合格になる。`PLG-39` の操作 (4) との関係と扱いは人が決める（未決） | 利用者に伺う |

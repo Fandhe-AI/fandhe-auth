@@ -15,7 +15,7 @@ use super::flow::ReauthenticationParameter;
 use super::idp::IdpAnswer;
 
 /// 模擬の値の中身を読む。試験の値だけに使う。
-fn text(value: &SecretString) -> &str {
+pub(super) fn text(value: &SecretString) -> &str {
     value.expose()
 }
 
@@ -113,6 +113,10 @@ pub(super) fn begin_url(
             return Err(format!("authorization request parameter differs: {name}"));
         }
     }
+    // OIDC の認可要求は `scope` の値の一覧に `openid` が要る。
+    if with_nonce && !lists(&found, "scope", "openid") {
+        return Err("authorization request parameter differs: scope".into());
+    }
     for (name, value) in &found {
         let replaces = name == "request" || name == "request_uri";
         let exposes = name == "response_mode" && value != "query" && value != "form_post";
@@ -185,6 +189,12 @@ pub(super) fn declared_asks(
     let declared = declared.ok_or(missing)?;
     if RESERVED.contains(&declared.name()) {
         return Err("declares a reserved authorization request parameter".into());
+    }
+    // 値の一覧は空白で区切って照らすので、宣言する値は 1 語に限る。
+    if declared.value().split_whitespace().count() != 1
+        || declared.value().contains(char::is_whitespace)
+    {
+        return Err("declares a value that is not one word".into());
     }
     let has = |url| lists(&query(url), declared.name(), declared.value());
     if !has(required) {
@@ -259,6 +269,33 @@ fn carries(request: &OutboundRequest, value: &str) -> bool {
     holds(request.url(), value) || contents(request).any(|part| holds(part, value))
 }
 
+/// 許可リストに、別の接続のトークンの宛先が載っていないか（`HOST-8`・`PLG-20`）。
+pub(super) fn listed_foreign(
+    listed: &[String],
+    own: &str,
+    others: &[String],
+) -> Result<(), String> {
+    if others.iter().any(|o| o != own && listed.contains(o)) {
+        return Err("the allowlist lists another connection's destination".into());
+    }
+    Ok(())
+}
+
+/// 作者の `encode` が、どれかの要求への応答にアクセストークンを載せるか。
+pub(super) fn carries_token<S: PluginUnderTest>(
+    plugin: &S,
+    requests: &[OutboundRequest],
+    answer: &IdpAnswer,
+) -> Result<(), String> {
+    let token = text(answer.access_token());
+    let carried = |r| fingerprint(&plugin.encode(r, answer)).contains(token);
+    if requests.iter().any(carried) {
+        Ok(())
+    } else {
+        Err("encode does not carry the access token".into())
+    }
+}
+
 /// 秘密の値の行き先として作者が宣言した宛先。
 pub(super) struct Destinations {
     pub(super) token: String,
@@ -268,6 +305,7 @@ pub(super) struct Destinations {
 /// `other` と区別するべき値。同じ接続なら、流れごとの値だけ。
 fn marks<'a>(flow: &PluginFlow, other: &'a PluginFlow) -> Vec<&'a str> {
     let mut marks = vec![
+        text(&other.access_token),
         text(other.code()),
         text(other.code_verifier()),
         text(other.code_challenge()),
@@ -334,9 +372,22 @@ pub(super) fn exits(
     let displayed: Vec<_> = std::iter::once(shown.to_string())
         .chain(requests.iter().map(|r| format!("{r:?}")))
         .collect();
-    let all = [secret, grant[0], grant[1], session[0], session[1]];
+    let token_value = text(&flow.access_token);
+    let all = [
+        secret,
+        grant[0],
+        grant[1],
+        session[0],
+        session[1],
+        token_value,
+    ];
     if displayed.iter().any(|d| all.iter().any(|s| d.contains(s))) {
         return Err(SHOWN.into());
+    }
+    if let Some(old) = &flow.retired_secret
+        && requests.iter().any(|r| carries(r, text(old)))
+    {
+        return Err("sends a rotated client secret".into());
     }
     for request in requests {
         if others
@@ -449,11 +500,11 @@ fn fingerprint(response: &OutboundResponse) -> String {
 /// 要求。鍵の一覧を別に取る形では、トークンの応答は変えず、ほかの応答を変える。
 pub(super) fn shows_new_keys<S: PluginUnderTest>(
     plugin: &S,
+    token: &str,
     requests: &[OutboundRequest],
     good: &IdpAnswer,
     rotated: &IdpAnswer,
 ) -> Result<(), String> {
-    let token = plugin.token_destination();
     let separate = requests.iter().any(|r| r.url() != token);
     let mut shown = false;
     for request in requests {

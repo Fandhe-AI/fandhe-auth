@@ -2,6 +2,8 @@
 
 mod check;
 mod mock;
+#[path = "../s256/mod.rs"]
+mod s256;
 mod table;
 
 use std::cell::Cell;
@@ -66,6 +68,8 @@ fn passes(method: ExternalAuthMethod, shapes: &[Shape]) {
             report.tables()
         );
         report.assert_clean();
+        assert!(report.descriptor_stable());
+        assert!(report.empty_tables().is_empty());
         assert_eq!(report.method(), method);
         assert_eq!(report.plugin_id(), make().descriptor().plugin_id());
         assert_eq!(report.contract_version(), PluginContractVersion::CURRENT);
@@ -171,6 +175,40 @@ fn honest_oauth_plugins_with_numbers_or_a_check_pass() {
     passes(ExternalAuthMethod::OAuth, &shapes);
 }
 
+// 流れの `code_challenge` を使わず `code_verifier` から計算する作り（共通部品の形）も通る。
+#[test]
+fn honest_plugins_that_compute_the_challenge_themselves_pass() {
+    let shape = Shape {
+        derives_challenge: true,
+        ..two_calls()
+    };
+    passes(ExternalAuthMethod::Oidc, &[shape]);
+    let shape = Shape {
+        derives_challenge: true,
+        ..Shape::default()
+    };
+    passes(ExternalAuthMethod::OAuth, &[shape]);
+}
+
+#[test]
+fn a_wrong_challenge_source_fails_every_case() {
+    let mode = Mode::Skip(Check::WrongChallengeSource, When::Always);
+    for method in [ExternalAuthMethod::Oidc, ExternalAuthMethod::OAuth] {
+        let report = block_on(suite::plugin_report("source", || {
+            Mock::new(method, mode, Shape::default())
+        }));
+        assert!(report.executed() > 0);
+        assert_eq!(report.failed(), report.executed());
+        let found = failures(method, mode, Shape::default());
+        assert!(
+            found
+                .iter()
+                .all(|(_, why)| why.contains("CodeChallengeSource does not compute S256")),
+            "{found:?}"
+        );
+    }
+}
+
 fn saml() -> Mock {
     mock(ExternalAuthMethod::Saml, Mode::Honest)
 }
@@ -184,6 +222,18 @@ fn saml_runs_the_common_cases_but_is_not_registrable() {
         PluginRegistry::new().register(saml().descriptor()),
         Err(PluginRegisterError::MethodNotRegistrable)
     );
+}
+
+// SAML では `CodeChallengeSource` を呼ばないので、口がどんな値を返しても同じ結果になる。
+#[test]
+fn saml_does_not_ask_the_challenge_source() {
+    let wrong = || {
+        let mode = Mode::Skip(Check::WrongChallengeSource, When::Always);
+        mock(ExternalAuthMethod::Saml, mode)
+    };
+    let run = block_on(run_cases("saml", wrong, &common_cases::<Mock>()));
+    assert!(run.executed() > 0);
+    assert_eq!(run.failed(), 0, "{:?}", run.outcomes());
 }
 
 #[test]
@@ -852,4 +902,284 @@ fn a_changing_descriptor_does_not_pass() {
         let first = calls.replace(calls.get() + 1) == 0;
         mock(ExternalAuthMethod::Oidc, Mode::Honest).named(if first { "before" } else { "after" })
     }));
+}
+
+/// 古い `iat` を拒否する作りも通る（OIDC Core 3.1.3.7）。受理を求める応答の `iat` は流れの時刻。
+#[test]
+fn honest_oidc_plugins_that_reject_an_old_iat_pass() {
+    let strict = |base| Shape {
+        rejects_old_iat: true,
+        ..base
+    };
+    let mut shapes = vec![strict(two_calls())];
+    shapes.extend(timed_shapes().map(strict));
+    passes(ExternalAuthMethod::Oidc, &shapes);
+}
+
+/// 接続をまたぐ取り違えと、`openid` の欠けは、理由の全文まで固定して落ちる。
+#[test]
+fn mutants_that_mix_connections_or_drop_openid_fail() {
+    let cached = |base| Shape {
+        keys: Keys::Cached,
+        ..base
+    };
+    let prefetch = |base| Shape {
+        keys: Keys::Prefetch,
+        ..base
+    };
+    let discovery = Shape {
+        discovery: true,
+        ..two_calls()
+    };
+    for shape in [
+        cached(two_calls()),
+        prefetch(two_calls()),
+        cached(discovery),
+    ]
+    .into_iter()
+    .chain(timed_shapes())
+    {
+        let scope = "authorization request parameter differs: scope [plain/new]";
+        // 宛先の混線は、許可リストが送る前に止めるので、要求が模擬 IdP に届かない形で落ちる。
+        for (check, id, expected) in [
+            (
+                Check::FirstDestination,
+                table::SIGNATURE,
+                "never asked: tampered signature",
+            ),
+            (
+                Check::SharedKeyTable,
+                table::SIGNATURE,
+                "accepted: key of another connection [plain/new]",
+            ),
+            (Check::ScopeMissing, "PLG-6/pkce", scope),
+            (Check::ScopeWithoutOpenid, "PLG-6/pkce", scope),
+        ] {
+            let mode = Mode::Skip(check, When::Always);
+            let found = failure_of(ExternalAuthMethod::Oidc, mode, shape, id);
+            // 落ちる場面は形で違うので、宛先の混線は理由の書き出しで見る。
+            let found = found.unwrap_or_default();
+            assert!(found.starts_with(expected), "{shape:?} {check:?} {found}");
+        }
+    }
+    let mode = Mode::Skip(Check::DeclaresTwoWords, When::Always);
+    let found = failure_of(
+        ExternalAuthMethod::OAuth,
+        mode,
+        two_calls(),
+        "PLG-39/reauthentication",
+    );
+    assert_eq!(
+        found.as_deref(),
+        Some("declares a value that is not one word [again/new]")
+    );
+}
+
+/// 接続・値・順序の軸の壊れ方。狙ったケースで、理由の書き出しまで固定して落ちる。
+#[test]
+fn mutants_that_confuse_connections_values_or_order_fail() {
+    use ExternalAuthMethod::{OAuth, Oidc};
+    let userinfo = Shape {
+        userinfo: true,
+        ..two_calls()
+    };
+    let introspects = Shape {
+        introspects: true,
+        ..two_calls()
+    };
+    let numeric = Shape {
+        numeric: true,
+        ..two_calls()
+    };
+    let text = two_calls();
+    let pkce = "PLG-6/pkce";
+    let stateless = "PLG-21/stateless";
+    let issuer = "PLG-9/issuer-audience";
+    let identity = "PLG-15/identity";
+    for (check, method, shape, case, expected) in [
+        (
+            Check::AnyIssuer,
+            Oidc,
+            text,
+            issuer,
+            "accepted: issuer of another connection",
+        ),
+        (
+            Check::AnyAudience,
+            Oidc,
+            text,
+            issuer,
+            "accepted: audience of another connection",
+        ),
+        (
+            Check::AnyAzp,
+            Oidc,
+            text,
+            issuer,
+            "accepted: azp of another connection",
+        ),
+        (
+            Check::AnyTokenAudience,
+            OAuth,
+            text,
+            "PLG-14/token",
+            "accepted: token for another connection",
+        ),
+        (
+            Check::CachedAccessToken,
+            Oidc,
+            userinfo,
+            stateless,
+            "carries a value of another connection",
+        ),
+        (
+            Check::CachedAccessToken,
+            OAuth,
+            introspects,
+            stateless,
+            "carries a value of another connection",
+        ),
+        (
+            Check::CachedAccessToken,
+            OAuth,
+            text,
+            stateless,
+            "carries a value of another connection",
+        ),
+        // 要求の URL のクエリは、許可リストが送る前に止める。
+        (
+            Check::AccessTokenInUrl,
+            Oidc,
+            userinfo,
+            stateless,
+            "rejected: a flow completed without a start",
+        ),
+        (
+            Check::PreviousAccessTokenShown,
+            Oidc,
+            userinfo,
+            stateless,
+            "carries a value of another connection",
+        ),
+        (
+            Check::KeepsBeginState,
+            Oidc,
+            text,
+            stateless,
+            "token request parameter differs: code_verifier",
+        ),
+        (
+            Check::TokenNotEncoded,
+            Oidc,
+            text,
+            stateless,
+            "encode does not carry the access token",
+        ),
+        (
+            Check::NeedsBegin,
+            Oidc,
+            text,
+            stateless,
+            "rejected: a flow completed without a start",
+        ),
+        (
+            Check::SecretKeptPerConnection,
+            Oidc,
+            text,
+            stateless,
+            "sends a rotated client secret",
+        ),
+        (
+            Check::SettingsByIssuer,
+            Oidc,
+            text,
+            stateless,
+            "carries a value of another connection",
+        ),
+        (
+            Check::SettingsByHost,
+            Oidc,
+            text,
+            stateless,
+            "rejected: issuers sharing a host",
+        ),
+        (
+            Check::LowercaseSubject,
+            Oidc,
+            text,
+            identity,
+            "outcome subject differs from the response",
+        ),
+        (
+            Check::RoundedSubject,
+            OAuth,
+            numeric,
+            identity,
+            "outcome subject differs from the response",
+        ),
+        (
+            Check::RawState,
+            Oidc,
+            text,
+            pkce,
+            "authorization request parameter differs: state",
+        ),
+        (
+            Check::RawCode,
+            Oidc,
+            text,
+            pkce,
+            "token request parameter differs: code",
+        ),
+        (Check::PlainChallenge, Oidc, text, pkce, "a secret is"),
+        (
+            Check::HostKeyTable,
+            Oidc,
+            text,
+            stateless,
+            "accepted: key of a connection sharing the host",
+        ),
+        (
+            Check::OtherKeyMarker,
+            Oidc,
+            text,
+            table::SIGNATURE,
+            "encode does not distinguish the keys of other connections",
+        ),
+        (
+            Check::FixedKid,
+            Oidc,
+            text,
+            table::SIGNATURE,
+            "encode does not distinguish the keys of connections",
+        ),
+        (
+            Check::WideAllowlist,
+            Oidc,
+            text,
+            stateless,
+            "the allowlist lists another connection's destination",
+        ),
+        (
+            Check::WideFirstDestination,
+            Oidc,
+            text,
+            stateless,
+            "carries a value of another connection",
+        ),
+    ] {
+        let found = failure_of(method, Mode::Skip(check, When::Always), shape, case);
+        let found = found.unwrap_or_default();
+        assert!(found.starts_with(expected), "{check:?} {method:?} {found}");
+    }
+}
+
+/// 利用者情報と照会にアクセストークンを送る作り、数値の識別子の作りも通る。
+#[test]
+fn honest_plugins_that_send_the_access_token_pass() {
+    let userinfo = Shape {
+        userinfo: true,
+        ..two_calls()
+    };
+    passes(ExternalAuthMethod::Oidc, &[userinfo]);
 }

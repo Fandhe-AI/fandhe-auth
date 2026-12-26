@@ -1779,7 +1779,10 @@ fn word_hits(srcs: &[(String, String)]) -> Result<Vec<Hit>, String> {
             }
         }
         for l in &p.lits {
-            collect(&mut hits, file, p.line(l.pos), "lit", &l.decoded, "", l.pos);
+            // リテラルの `name` は置いた行（[`LLM_WORD_LIT_LINES`] の照合に使う）。
+            let line = p.line(l.pos);
+            let text = src.lines().nth(line - 1).unwrap_or_default().trim();
+            collect(&mut hits, file, line, "lit", &l.decoded, text, l.pos);
         }
     }
     Ok(hits.into_iter().collect())
@@ -2450,6 +2453,14 @@ const LLM_WORD_ALLOW_LIT: [(&str, &str, usize, &str); 11] = [
     ),
 ];
 
+/// 件数の上限に加えて、置く行まで照合するリテラル `(ファイルの末尾, 語, 行（前後の空白を除く）)`。
+/// 同じファイルの別の用途に置き換えて、同じ件数で通ることを防ぐ。
+const LLM_WORD_LIT_LINES: [(&str, &str, &str); 1] = [(
+    "db-tests/src/contract/plugin/inspect.rs",
+    "prompt",
+    "if lists(&after, \"prompt\", \"login\") {",
+)];
+
 // ---- 規則と合否 ----
 
 fn rel(file: &str) -> String {
@@ -2672,6 +2683,17 @@ fn word_violations(hits: &[Hit]) -> Vec<String> {
                 ));
             }
         } else {
+            if LLM_WORD_LIT_LINES
+                .iter()
+                .any(|a| rel(&h.file) == a.0 && a.1 == h.word && a.2 != h.name)
+            {
+                v.push(format!(
+                    "R3 {}:{} LLM・AI の語 {} のリテラルが、許可した行に無い",
+                    rel(&h.file),
+                    h.line,
+                    h.word
+                ));
+            }
             *lit_counts
                 .entry((rel(&h.file), h.word.clone()))
                 .or_default() += 1;
@@ -3006,4 +3028,16 @@ fn real_source_mutations_are_detected() {
     let mut s = base;
     s.push(("src/injected.rs".into(), "pub fn call_llm() {}".into()));
     assert!(has(&word_violations(&word_hits(&s).unwrap()), "R3"));
+}
+
+#[test]
+fn a_literal_bound_to_a_line_is_rejected_elsewhere() {
+    let hits = |line: &str| {
+        let file = "../db-tests/src/contract/plugin/inspect.rs".to_string();
+        let src = format!("fn f() {{\n    {line}\n}}\n");
+        word_violations(&word_hits(&[(file, src)]).unwrap())
+    };
+    assert!(hits("if lists(&after, \"prompt\", \"login\") {}").len() == 1);
+    assert!(hits("if lists(&after, \"prompt\", \"login\") {\n    }").is_empty());
+    assert!(has(&hits("send(\"prompt\");"), "R3"));
 }

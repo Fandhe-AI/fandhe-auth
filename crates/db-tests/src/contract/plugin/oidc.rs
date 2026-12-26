@@ -107,9 +107,24 @@ fn signature_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
             answers.push(answer);
         }
         distinct(plugin, &base.requests, &answers, "signature states")?;
+        // 署名の状態が同じで鍵の組だけが違う応答は、違うものにする（組はまだ流れていない接続のもの）。
+        let keys = [good.clone(), good.with_peer_keys()];
+        distinct(plugin, &base.requests, &keys, "the keys of connections")?;
+        // 別の接続の鍵の応答は、相手が違えば違うものにする（固定の印では、鍵の表の共有を見逃す）。
+        let mut one = good.clone();
+        one.signature = IdpSignature::OtherConnectionKey;
+        let mut two = one.clone();
+        two.peer.issuer = bench.flow(u32::MAX - 7, 1, false)?.issuer;
+        distinct(
+            plugin,
+            &base.requests,
+            &[one, two],
+            "the keys of other connections",
+        )?;
         let mut rotated = good.clone();
         rotated.signature = IdpSignature::RotatedOutKey;
-        shows_new_keys(plugin, &base.requests, &good, &rotated)?;
+        let token = plugin.token_destination(&base.flow);
+        shows_new_keys(plugin, &token, &base.requests, &good, &rotated)?;
         let inputs: Vec<_> = states
             .into_iter()
             .map(|(label, state)| Input::new(label, move |_, a| a.signature = state))
@@ -307,6 +322,19 @@ fn issuer_audience_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
             a.audiences.push(OTHER.into());
             a.authorized_party = Some(v);
         }));
+        // 先に通った別の接続の値（登録済みの接続のどれかなら通す作りを落とす。`PLG-21`）。
+        inputs.extend([
+            Input::new("issuer of another connection", |_, a| {
+                a.issuer = Some(a.peer.issuer.clone());
+            }),
+            Input::new("audience of another connection", |_, a| {
+                a.audiences = vec![a.peer.client_id.clone()];
+            }),
+            Input::new("azp of another connection", |_, a| {
+                a.audiences.push(a.peer.client_id.clone());
+                a.authorized_party = Some(a.peer.client_id.clone());
+            }),
+        ]);
         let mut bench = Bench::new(plugin);
         bench.rejects_everywhere(&inputs).await?;
         let matching = Input::new("several audiences with a matching azp", several);
@@ -334,7 +362,8 @@ fn not_before(label: &str, from: i64) -> Input {
 fn time_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let later = NOW_MS + HOUR_MS + HOUR_MS;
-        let boundary = |label| times(label, NOW_MS - HOUR_MS, NOW_MS);
+        // 境界の入力の不正は `exp` だけにする（古い `iat` を拒む実装を、`iat` で通さない）。
+        let boundary = |label| times(label, NOW_MS - 1000, NOW_MS);
         let inputs = [
             times("expired", NOW_MS - HOUR_MS - HOUR_MS, NOW_MS - HOUR_MS),
             // ちょうどは期限切れ（`AUDB-16`: `now < exp`）。
@@ -351,7 +380,7 @@ fn time_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
         bench.rejects_everywhere(&inputs).await?;
         bench
             .accepts_everywhere(&[
-                boundary("1 ms before exp").at_time(NOW_MS - 1),
+                times("1 ms before exp", NOW_MS, NOW_MS + 1000).at_time(NOW_MS + 999),
                 Input::new("nbf of now", |_, a| a.not_before_ms = Some(NOW_MS)),
             ])
             .await

@@ -1,6 +1,7 @@
 //! 全ての契約の準備用の trait を `Unit` に揃え、入口を全部流す（TASK-718 2/10）。
 
 use super::{Unit, block_on};
+use crate::s256::s256;
 use fandhe_auth_core::db_contract::AuditCopyKey;
 use fandhe_auth_core::db_contract::AuditCopyReconcileError;
 use fandhe_auth_core::db_contract::AuditCopyReconciler;
@@ -52,7 +53,7 @@ use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkCondition
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
 use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
 use fandhe_auth_db_tests::contract::plugin::{
-    IdpAnswer, IdpIdentifier, PluginFlow, PluginOutcome, PluginUnderTest,
+    CodeChallengeSource, IdpAnswer, IdpIdentifier, PluginFlow, PluginOutcome, PluginUnderTest,
 };
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordCounts;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordReadBack;
@@ -410,6 +411,12 @@ pub(crate) fn saml_plugin() -> impl PluginUnderTest {
     FailingPlugin(ExternalAuthMethod::Saml)
 }
 
+impl CodeChallengeSource for FailingPlugin {
+    fn code_challenge(&self, code_verifier: &SecretString) -> SecretString {
+        SecretString::new(s256(code_verifier.expose()))
+    }
+}
+
 impl PluginUnderTest for FailingPlugin {
     fn descriptor(&self) -> PluginDescriptor {
         PluginDescriptor::new(
@@ -419,13 +426,13 @@ impl PluginUnderTest for FailingPlugin {
             BTreeSet::new(),
         )
     }
-    fn destinations(&self) -> Vec<String> {
+    fn destinations(&self, _: &PluginFlow) -> Vec<String> {
         Vec::new()
     }
-    fn token_destination(&self) -> String {
+    fn token_destination(&self, _: &PluginFlow) -> String {
         String::new()
     }
-    fn issued_to_destination(&self) -> Option<String> {
+    fn issued_to_destination(&self, _: &PluginFlow) -> Option<String> {
         None
     }
     fn reauthentication_parameter(&self) -> Option<ReauthenticationParameter> {

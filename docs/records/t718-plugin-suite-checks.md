@@ -37,6 +37,8 @@
 
 監査 12（同じ条件）: 未知の `kid` の取り直しで `kid` が見つかる経路を足した。2 crate の `cargo test` は 851 passed・0 failed、`free_text_judgement_scan` は 7 passed。
 
+監査 r19 までの直しの後（2026-12-26。AI が流した結果で、判定ではない）: db-tests と third-party-host の `cargo test --no-fail-fast` は 866 passed・0 failed・0 ignored、`free_text_judgement_scan` は 8 passed、`attempt_gate_scan` は 22 passed。clippy（core を含む 3 crate）・fmt・`make secret-expose`・editorconfig-checker は終了コード 0。
+
 署名の検証を省く変異を、検証に使う鍵の経路ごとに当てた結果（`mutants_that_skip_the_signature_on_any_key_path_fail`。模擬の実装で確かめた。形は鍵の一覧を別に取る 19 形）。
 
 | 鍵の経路 | 変異 | 当てた形 | 落ちた理由 |
@@ -52,6 +54,13 @@
 監査 13（同じ条件）: 鍵の入れ替えの後の取り直しで claim の照合を省く変異 `LaxClaimsAfterKidRefetch` を足し、12 形で別の `nonce` の受理として落ちた。上の表の形の数は試験で固定した。2 crate の `cargo test` は 851 passed・0 failed。
 
 `main` の `b99fbb07` を取り込んだ後（本体の版の定数を 0.0.5 に合わせた）: 1 回目は `attempt_gate_scan` の 8 件が落ちた。`main` に入った `HOST-26` の走査の表に、この段の公開の関数の行が無かったため。「契約テストの部品」の行を 8 つ足し（走査の規則は変えていない）、流し直した。`core`・`db-tests`・`third-party-host`・`minimal-host` の `cargo test` は 5182 passed・0 failed・6 ignored、`make lint`、`make check` の中身の 16 種、`make secret-scan`、`make secret-expose` は終了コード 0。`cargo semver-checks`（`--release-type minor`。基準は `b99fbb07`）は、`core`・`secret`・`db-tests`・`client`・`plugin-oidc` とも破壊的変更の検出 0 件。
+
+PR #8071 の AI レビューへの対応: 見本の Plugin はクエリと本文の値をすべて符号化し、記号を含む値の試験を足した。走査の `inspect.rs` の `prompt` の許可は、置く行まで照合する（別の行に置き換えた手元の変異で落ちることを確かめた）。
+
+独立したコードレビューへの対応（AI の作業の記録で、判定ではない）: 宛先の口を接続ごとにし、模擬の宛先を issuer から作る形にした（discovery は `{issuer}/.well-known/openid-configuration`）。別の接続の鍵の入力は、先に通った接続の鍵にした。変異 `FirstDestination`（送る前に許可リストで止まる）・`SharedKeyTable`（受理）を 6 形に当てた。応答の既定の `iat` を流れの時刻にし、古い `iat` を拒む作りが通ることを足した。`exp` の境界は時刻を戻さない形にし、実行器は同じ接続で時刻が戻ると不合格にする。OIDC の `openid` と、再認証の値が 1 語であることを見る（1 語に限るのは、値の全体の一致を足すと通る範囲が広がるため。`login consent` を送る Plugin は `login` を宣言する）。
+4 crate（core・db-tests・third-party-host・minimal-host）の `cargo test --no-fail-fast` は 5193 passed・1 failed・6 ignored で、失敗は見本の試験の `encode` が別の接続の鍵に同じ `kid` を出したもの。`kid` を接続ごとにして third-party-host を流し直し、12 passed・0 failed。
+
+軸の監査への対応（AI の作業の記録で、判定ではない）: 軸の表は `t718-plugin-suite-axes.md`。db-tests と third-party-host の `cargo test --no-fail-fast` は core・minimal-host と合わせた 4 crate で 5196 passed・0 failed・6 ignored。
 
 ## `state`・`nonce` の例外の 3 条件と箇所（`D-2026-12-26-3` の (3)(k)）
 

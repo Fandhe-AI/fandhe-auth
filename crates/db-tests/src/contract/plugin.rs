@@ -27,6 +27,17 @@ pub mod saml;
 pub use flow::{IdpIdentifier, PluginFlow, PluginOutcome, ReauthenticationParameter};
 pub use idp::{IdpAnswer, IdpBody, IdpClaim, IdpSignature};
 
+/// PKCE の `code_challenge`（方式は S256。RFC 7636 の 4.2）を計算する口。契約を流す側が、検証済みの暗号の
+/// 実装で満たす。この crate は暗号の依存を通常の依存に持たず、自作もしない（`DPOL-47`・`LIB-21`）。既定の実装は置かない
+/// （`HOST-23`）。
+///
+/// 実行器は流れを作るたびに RFC 7636 の付録 B の組で計算を確かめ、違えばそのケースを不合格にする。
+/// SAML の Plugin は PKCE を持たないので、SAML では呼ばない（`PLG-36`・`PLG-44`。実装は要るが値は使わない）。
+pub trait CodeChallengeSource: Send + Sync {
+    /// `code_verifier` の ASCII のバイト列の SHA-256 を、パディングなしの base64url にした値。
+    fn code_challenge(&self, code_verifier: &SecretString) -> SecretString;
+}
+
 /// 契約テストにかける Plugin。
 ///
 /// - 渡すのは当該の接続と流れの値だけ（`PLG-20`）。
@@ -35,19 +46,22 @@ pub use idp::{IdpAnswer, IdpBody, IdpClaim, IdpSignature};
 /// - OIDC・OAuth 型のコード交換の本文は `application/x-www-form-urlencoded` の形を前提にする。
 /// - client secret を送ってよいのは、宣言したトークンの宛先と発行先の照会の宛先のヘッダと本文。
 ///   認可コードと `code_verifier` はトークンの宛先だけ。`state`・`nonce` はどの要求にも載せない。
-pub trait PluginUnderTest: Send + Sync {
+pub trait PluginUnderTest: CodeChallengeSource + Send + Sync {
     /// 登録する記述子。呼ぶたびに同じ値を返す。
     fn descriptor(&self) -> PluginDescriptor;
 
-    /// 接続の許可リスト（`OutboundAllowlist`）に載せる宛先。クエリの無い https。
-    fn destinations(&self) -> Vec<String>;
+    /// `flow` の接続の許可リスト（`OutboundAllowlist`）に載せる宛先。クエリの無い https。
+    ///
+    /// 接続ごとに違う宛先（issuer から作る discovery の URL など。`flow.issuer()`）は `flow` から作る。
+    /// 全部の接続で同じ固定の宛先を返す Plugin では、接続をまたぐ宛先の取り違えは試験できない。
+    fn destinations(&self, flow: &PluginFlow) -> Vec<String>;
 
-    /// トークン要求の宛先。client secret・認可コード・`code_verifier` を送ってよい。
-    fn token_destination(&self) -> String;
+    /// `flow` の接続のトークン要求の宛先。client secret・認可コード・`code_verifier` を送ってよい。
+    fn token_destination(&self, flow: &PluginFlow) -> String;
 
     /// アクセストークンの発行先を確かめる照会の宛先（無ければ `None`）。client secret だけは送ってよい。
     /// 宣言できるのは OAuth だけで、トークンの宛先と違う許可リストの宛先にする。
-    fn issued_to_destination(&self) -> Option<String>;
+    fn issued_to_destination(&self, flow: &PluginFlow) -> Option<String>;
 
     /// OAuth の Plugin が、再認証の要求で認可要求に足す引数の宣言（`PLG-39`）。OIDC の Plugin は
     /// 標準の引数を見るので使わない。認可要求の必須の引数などの名前は宣言できない。
@@ -82,5 +96,9 @@ pub trait PluginUnderTest: Send + Sync {
     ///
     /// 通信が複数回のときは要求ごとに呼び、[`IdpAnswer::body`] の崩し方はその要求の応答に当てる。
     /// 署名の状態と崩し方は、それぞれ違う応答にする（同じになると不合格）。
+    ///
+    /// 署名する鍵と `kid` は [`IdpAnswer::signing_key_set`] の組のもの、鍵の一覧の応答は
+    /// [`IdpAnswer::key_set`] の組のものにする。組が違えば鍵と `kid` も違う値にする（同じだと不合格）。
+    /// トークンの応答には [`IdpAnswer::access_token`] をそのまま載せる（無いと不合格。SAML を除く）。
     fn encode(&self, request: &OutboundRequest, answer: &IdpAnswer) -> OutboundResponse;
 }

@@ -347,6 +347,64 @@ pub enum Check {
     LaxAfterKidRefetch,
     /// claim の照合を省く: 未知の `kid` で取り直して、その `kid` が見つかった。
     LaxClaimsAfterKidRefetch,
+    /// 認可要求の `scope` が無い。
+    ScopeMissing,
+    /// 認可要求の `scope` に `openid` が無い。
+    ScopeWithoutOpenid,
+    /// 最初の接続のトークンの宛先を、ほかの接続にも使う。
+    FirstDestination,
+    /// 全接続で共通の鍵の表から、`kid` だけで鍵を選ぶ。
+    SharedKeyTable,
+    /// `code_challenge` に `code_verifier` をそのまま載せる（plain）。
+    PlainChallenge,
+    /// 試験側の `code_challenge` の計算の口が、S256 でない値を返す。
+    WrongChallengeSource,
+    /// 鍵の表をホストの単位で持つ。
+    HostKeyTable,
+    /// 作者の `encode` が、別の接続の鍵に、相手によらない固定の `kid` を出す。
+    OtherKeyMarker,
+    /// 再認証の引数の値を 2 語で宣言する。
+    DeclaresTwoWords,
+    /// 登録済みのどの接続の issuer でも通す。
+    AnyIssuer,
+    /// 登録済みのどの接続の client_id を `aud` にしても通す。
+    AnyAudience,
+    /// 登録済みのどの接続の client_id を `azp` にしても通す。
+    AnyAzp,
+    /// 登録済みのどの接続向けのトークンでも通す（OAuth）。
+    AnyTokenAudience,
+    /// 最初の流れのアクセストークンを使い回す。
+    CachedAccessToken,
+    /// アクセストークンを要求の URL に載せる。
+    AccessTokenInUrl,
+    /// 作者の `encode` がアクセストークンを載せない。
+    TokenNotEncoded,
+    /// 前の流れのアクセストークンを認可要求の URL に出す。
+    PreviousAccessTokenShown,
+    /// 開始で覚えた値（`code_verifier`）を完了で使う。覚える場所は 1 つ。
+    KeepsBeginState,
+    /// 開始を呼んでいないと完了しない。
+    NeedsBegin,
+    /// 接続ごとに client secret を覚えて、入れ替えに追随しない。
+    SecretKeptPerConnection,
+    /// client_id を issuer ごとに覚える。
+    SettingsByIssuer,
+    /// トークンの宛先をホストごとに覚える。
+    SettingsByHost,
+    /// 識別子の大文字小文字を畳む。
+    LowercaseSubject,
+    /// 数値の識別子を倍精度の浮動小数点で読む。
+    RoundedSubject,
+    /// `state` を符号化せずに URL に載せる。
+    RawState,
+    /// 認可コードを符号化せずに本文に載せる。
+    RawCode,
+    /// 作者の `encode` が、どの接続にも同じ `kid` を出す。
+    FixedKid,
+    /// 許可リストに、ほかの接続のトークンの宛先も載せる。
+    WideAllowlist,
+    /// 広い許可リストで、最初の接続のトークンの宛先を使い続ける。
+    WideFirstDestination,
     /// 署名の検証を省く: 取り直しに失敗した後に、手元の鍵を使う。
     LaxAfterFailedRefetch,
     /// 期限の中でも、取得から時間がたつと正しい応答を拒否する。

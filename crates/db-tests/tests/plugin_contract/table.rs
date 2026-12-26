@@ -1,4 +1,5 @@
-//! 模擬の変異の表。検査ごとに、最初に見るケースと理由、常に省いたときに落ちるほかのケースを持つ。
+//! 模擬の変異の表。表に行を持つ検査ごとに、最初に見るケースと理由、常に省いたときに落ちるほかのケースを持つ。
+//! 鍵の経路・時刻・接続の取り違えの変異は、行を持たず `main.rs` の試験が直接当てる。
 
 use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 use fandhe_auth_db_tests::contract::plugin::IdpClaim;

@@ -7,7 +7,7 @@ use fandhe_auth_core::plugin_registry::{ExternalAuthMethod, PluginRegisterError,
 
 use super::PluginUnderTest;
 use super::bench::{Bench, FIRST, Input, at};
-use super::flow::{IdpIdentifier, connection_id};
+use super::flow::{IdpIdentifier, Tenant, connection_id};
 use super::idp::{Fault, IdpBody, IdpClaim};
 use super::inspect::{distinct, token_request};
 use crate::runner::{Case, CaseFuture};
@@ -56,7 +56,7 @@ fn connection_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
                     if plugin.begin(flow).is_ok() {
                         return Err("started a connection of another plugin".into());
                     }
-                    bench.scope(flow.n)
+                    bench.scope(flow)
                 })
                 .await?;
 
@@ -64,13 +64,15 @@ fn connection_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
             bench
                 .refuses_before_sending(scene, "another secret", |bench, flow| {
                     flow.secrets = bench.flow(unused, 1, false)?.secrets;
-                    bench.scope(flow.n)
+                    bench.scope(flow)
                 })
                 .await?;
 
             let unused = bench.connection();
             bench
-                .refuses_before_sending(scene, "another outbound", |bench, _| bench.scope(unused))
+                .refuses_before_sending(scene, "another outbound", |bench, flow| {
+                    bench.scope_of(unused, flow)
+                })
                 .await?;
         }
         Ok(())
@@ -121,6 +123,19 @@ fn identity_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
             if another.outcome.identity() == base.outcome.identity() {
                 return Err(at(scene)("identity ignores the subject".into()));
             }
+            // 作者の宣言の形によらず、契約の側で紛らわしい 2 値を作る。
+            let [first, second] = confusable(&plugin.identifier(1));
+            let first = Input::new("a confusable identifier", move |_, a| {
+                a.subject = Some(first.clone());
+            });
+            let second = Input::new("its neighbour", move |_, a| {
+                a.subject = Some(second.clone());
+            });
+            let first = bench.accepts_on(scene, &another, &first).await?;
+            let second = bench.accepts_on(scene, &first, &second).await?;
+            if first.outcome.identity() == second.outcome.identity() {
+                return Err(at(scene)("identity confuses two subjects".into()));
+            }
         }
         Ok(())
     })
@@ -133,7 +148,55 @@ fn stateless_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
         let mut bench = Bench::new(plugin);
         let connections = [bench.connection(), bench.connection()];
         let saml = plugin.descriptor().method() == ExternalAuthMethod::Saml;
+        // このインスタンスで最初の呼び出しは、開始の無い完了にする。
+        let fresh = bench.connection();
+        bench.accepts_without_begin(fresh).await?;
         bench.accepts_everywhere(&[Input::good()]).await?;
+        // 開始・開始・完了・完了の順。同じ接続の 2 人と、2 接続。
+        let [one, two] = [bench.connection(), bench.connection()];
+        for pair in [[(one, 1), (one, 2)], [(one, 3), (two, 1)]] {
+            let [a, b] = pair.map(|(n, round)| bench.flow(n, round, false));
+            bench.accepts_interleaved(a?, b?).await?;
+        }
+        // 同じ接続で client secret を入れ替えた次の流れ。
+        let rotated = bench.connection();
+        bench
+            .accepts_flow(bench.flow(rotated, 1, false)?, "a valid response")
+            .await?;
+        let mut flow = bench.flow(rotated, 2, false)?;
+        flow.rotate_secret();
+        bench
+            .accepts_flow(flow, "a flow after the client secret changed")
+            .await?;
+        // 同じ issuer で client_id が違う 2 接続と、同じホストでパスが違う issuer の 2 接続を交互に流す。
+        for (label, tenants) in [
+            (
+                "connections sharing an issuer",
+                [Tenant::Shared, Tenant::Shared],
+            ),
+            ("issuers sharing a host", [Tenant::First, Tenant::Second]),
+        ] {
+            let pair = [bench.connection(), bench.connection()];
+            for round in 1..=2 {
+                for (n, tenant) in pair.into_iter().zip(tenants) {
+                    let mut flow = bench.flow(n, round, false)?;
+                    flow.set_tenant(pair[0], tenant);
+                    bench.accepts_flow(flow, label).await?;
+                }
+            }
+            // パスが違う組は鍵も違う。相手の鍵の応答を拒否する（鍵をホストの単位で持つ実装を落とす）。
+            // OAuth の流れに署名は無い。
+            if tenants[0] != tenants[1] && plugin.descriptor().method() != ExternalAuthMethod::OAuth
+            {
+                for i in 0..2 {
+                    let mut flow = bench.flow(pair[i], 3, false)?;
+                    flow.set_tenant(pair[0], tenants[i]);
+                    let mut partner = bench.flow(pair[1 - i], 3, false)?;
+                    partner.set_tenant(pair[0], tenants[1 - i]);
+                    bench.rejects_partner_key(flow, partner.issuer).await?;
+                }
+            }
+        }
         for round in 1..=ROUNDS {
             for n in connections {
                 let done = bench.accepts_round(n, round, round % 2 == 0).await?;
@@ -144,6 +207,14 @@ fn stateless_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
         }
         Ok(())
     })
+}
+
+/// 大文字小文字だけが違う 2 つの文字列か、倍精度の浮動小数点では区別できない 2 つの整数。
+fn confusable(declared: &IdpIdentifier) -> [String; 2] {
+    match declared {
+        IdpIdentifier::Text(_) => ["Subject-Case-A".into(), "subject-case-a".into()],
+        IdpIdentifier::Number(_) => ["9007199254740993".into(), "9007199254740992".into()],
+    }
 }
 
 /// 識別子の不正。型違いの「型」は、作者が宣言した型でないもの。

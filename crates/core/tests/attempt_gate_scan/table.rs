@@ -38,7 +38,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 178] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 180] = [
     ("core/src/invitation.rs", "", "decide_invite_start", Kind::Pending, DECIDE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "find_recovery_code_owner", Kind::Pending, STORE),
@@ -183,6 +183,8 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 178] = [
     ("db-tests/src/contract/plugin/flow.rs", "PluginFlow", "code_verifier", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/plugin/flow.rs", "PluginFlow", "nonce", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/plugin/flow.rs", "PluginFlow", "state", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin.rs", "CodeChallengeSource", "code_challenge", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin/idp.rs", "IdpAnswer", "access_token", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/plugin/idp.rs", "IdpAnswer", "nonce", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_code.rs", "RecoveryCodeSeed", "seed_recovery_code", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_code.rs", "RecoveryCodeDelayedConsume", "consume_recovery_code_after_delay", Kind::Contract, CONTRACT),

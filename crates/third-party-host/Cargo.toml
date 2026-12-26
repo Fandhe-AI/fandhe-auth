@@ -20,3 +20,7 @@ fandhe-auth-secret = { path = "../secret", version = "=0.0.5" }
 
 [dev-dependencies]
 fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.5" }
+# 試験専用: 外部ログイン Plugin の契約テストに渡す S256 の計算（`CodeChallengeSource`。SHA-256 は自作しない。DPOL-47）。
+# 既に Cargo.lock にある版（core と plugin-oidc の dev 依存と同じ）。本番の依存の木に入れない。
+# D-2026-12-14-1 の常設の承認の範囲と読む（Claude の読み）。
+ring = { version = "0.17.14", default-features = false }
