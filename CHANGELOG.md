@@ -10,6 +10,8 @@
 ### Added
 
 - `fandhe-auth-core` に、操作中のセッションの条件の型 `db_contract::ActingSessionCondition` を追加した（`TASK-236`・`SESS-38`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)）。有効の条件の定義はこの型の doc に置き、`OwnSessionRevocation` の公開の署名は変えない。型だけでは、実装が書き込みの中で条件を確かめることまでは強制しない。名前は仮称で人の確認待ち。
+- **破壊的変更**: `fandhe-auth-core` の `OutboundHttp` のうち、失効の通知の送出に使う口の実装に、内容の符号化（圧縮）をかけず、渡された本文のバイト列をそのまま送る義務を足した（`TASK-401` 4/8・`RVPG-16`・`D-2026-10-23-6`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。Plugin に渡す口は対象外。
+  移行: 通知を送る HTTP クライアントで、要求の本文の自動の圧縮を切り、`Content-Encoding` を付けない。
 - **破壊的変更**: `fandhe-auth-core` の `CredentialRevocation` に `with_ledger_entry`・`ledger_entry`、`RecoveryCompletion` に `with_ledger_records`・`ledger_records` を追加し、`RevocationStore::revoke_credential_with_notice`・`RecoveryFlowStore::complete_recovery` の実装に、台帳の記録が付いた呼び出しの義務を足した（`TASK-616` 6/8・`AUDB-68`・`ORST-9`・`ORST-16`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: 実装は、記録があるときに状態の更新・番号の記録・適用済みの番号の前進を 1 つのトランザクションにする。番号を持てない実装は、何も変えず `StoreError::Unknown` を返す（黙って無視しない）。詳しくは各操作の doc。記録を付けない呼び出しの挙動は変えない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、契約ごとに全部の表を流す入口の module `suite`（`suite::<契約>`・`suite::<契約>_report`・`suite::Report`・`suite::TABLES`・`suite::EMPTY_TABLES`）を追加した。あわせて `runner::Report` を `runner::TableRun` に改名し、`TableRun`・`CaseOutcome` の欄を非公開にした（`TASK-718` 2/10・`LIB-8`・`LIB-11`・`LIB-12`・`AUDB-6`）。名前は仮称で人の確認待ち。

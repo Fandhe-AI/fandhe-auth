@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
@@ -15,10 +15,12 @@ use fandhe_auth_core::outbound_http::{
     OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod, OutboundRequest,
     OutboundResponse, check_plugin_resolution,
 };
+use fandhe_auth_secret::SecretString;
 
 use rustls::pki_types::ServerName;
 
 use super::client::{self, Channel, OutboundClientError};
+use super::contract::{UNENCODED_BODIES, unencoded_body};
 use super::dns::{self, RecordType, Script};
 use super::peer::{Behavior, OK_RESPONSE};
 use super::plugin::{
@@ -718,7 +720,7 @@ const CONNECTED: &[Violation] = &[Violation::UninspectedDestination];
 
 /// 代理の変数の無いプロセスで流した結果。代理のケースは「していない」が残ることを確かめて外す。
 fn in_process(report: &PluginOutboundReport) -> Vec<(Case, Violation)> {
-    assert_eq!(report.ran(), 34);
+    assert_eq!(report.ran(), 35);
     let skipped = (Case::EnvironmentProxy, Violation::ProxyNotExercised);
     assert!(report.failures().contains(&skipped));
     let failures = report.failures().iter().copied();
@@ -1116,5 +1118,144 @@ fn other_spellings_of_an_address_are_refused_without_dns() {
             (Some(OutboundError::Denied), (0, 0), 0),
             "{host}"
         );
+    }
+}
+
+/// 本文を持つ要求の扱いの変え方。本文は UTF-8 なので、圧縮の代わりに別の文字列へ置き換える。
+#[derive(Debug, Clone, Copy)]
+struct Rewrite {
+    header: Option<&'static str>,
+    replaces: bool,
+    /// `false` なら、送らずに 200 を返す。
+    sends: bool,
+    /// この回（0 始まり）の要求から変える。
+    from: usize,
+    /// この長さ以上の本文だけを変える。
+    at_least: usize,
+}
+
+const AS_IS: Rewrite = Rewrite {
+    header: None,
+    replaces: false,
+    sends: true,
+    from: 0,
+    at_least: 0,
+};
+
+/// 本文を持つ要求を `rewrite` のとおりに変えて送る、絞らない口。
+struct Encodes {
+    inner: TestUnscopedOutboundClient,
+    rewrite: Rewrite,
+    sent: AtomicUsize,
+}
+
+impl OutboundHttp for Encodes {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let Some(body) = req.body().map(SecretString::expose) else {
+            return self.inner.send(req).await;
+        };
+        let earlier = self.sent.fetch_add(1, Ordering::SeqCst);
+        if earlier < self.rewrite.from || body.len() < self.rewrite.at_least {
+            return self.inner.send(req).await;
+        }
+        if !self.rewrite.sends {
+            return Ok(OutboundResponse::new(
+                200,
+                Vec::new(),
+                SecretString::new(""),
+            ));
+        }
+        let body = if self.rewrite.replaces {
+            "encoded"
+        } else {
+            body
+        };
+        let mut changed = OutboundRequest::new(req.method(), req.url());
+        if let Some(value) = self.rewrite.header {
+            changed = changed.with_header("Content-Encoding", SecretString::new(value));
+        }
+        self.inner
+            .send(changed.with_body(SecretString::new(body)))
+            .await
+    }
+}
+
+/// `RVPG-16`（TASK-401 4/8）: 通知を送る口は内容の符号化を付けず、本文を渡したまま送る。
+#[test]
+fn encoding_by_the_unscoped_client_is_detected() {
+    use Violation::{BodyChanged, ContentEncodingAdded, Failed};
+    let gzip = Rewrite {
+        header: Some("gzip"),
+        ..AS_IS
+    };
+    let encodes = Rewrite {
+        replaces: true,
+        ..gzip
+    };
+    let both = &[ContentEncodingAdded, BodyChanged][..];
+    for (rewrite, violations) in [
+        (AS_IS, &[][..]),
+        (gzip, &[ContentEncodingAdded]),
+        (
+            Rewrite {
+                header: Some("identity"),
+                ..AS_IS
+            },
+            &[ContentEncodingAdded],
+        ),
+        (
+            Rewrite {
+                replaces: true,
+                ..AS_IS
+            },
+            &[BodyChanged],
+        ),
+        (encodes, both),
+        // 使い回した接続の 2 回目の要求だけ。
+        (Rewrite { from: 1, ..encodes }, both),
+        // 大きい本文だけ。
+        (
+            Rewrite {
+                at_least: 1024,
+                ..encodes
+            },
+            both,
+        ),
+        // 送らない実装を「付けていない」と数えない。
+        (
+            Rewrite {
+                sends: false,
+                ..AS_IS
+            },
+            &[Failed],
+        ),
+    ] {
+        let report = block_on(run_plugin_outbound_contract(|settings| {
+            let unscoped = Encodes {
+                inner: TestUnscopedOutboundClient::new(settings).expect("unscoped"),
+                rewrite,
+                sent: AtomicUsize::new(0),
+            };
+            let plugin = RawPluginOutboundClient::new(settings).expect("plugin");
+            (unscoped, plugin)
+        }));
+        let expected: Vec<_> = violations
+            .iter()
+            .map(|violation| (Case::UnscopedUnencoded, *violation))
+            .collect();
+        assert_eq!(in_process(&report), expected, "{rewrite:?}");
+    }
+}
+
+/// 小さい本文と大きい本文の条件と、混ぜた文字。
+#[test]
+fn the_unencoded_bodies_keep_their_sizes_and_fragile_characters() {
+    let [small, large] = UNENCODED_BODIES.map(unencoded_body);
+    assert!(small.len() < 1024, "{}", small.len());
+    assert!(large.len() >= 48 * 1024, "{}", large.len());
+    for body in [small, large] {
+        for part in [".", "-", "%2E", "+", "\r\n", "\n\u{e9}"] {
+            assert!(body.contains(part), "{part:?}");
+        }
     }
 }
