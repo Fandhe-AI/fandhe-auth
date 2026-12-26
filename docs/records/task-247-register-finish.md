@@ -199,21 +199,24 @@
 本番のコード・契約の trait は変えていない。走査の試験 `crates/core/tests/registration_finish_no_external_notice.rs` を足した。
 事実の記録で、判定は人が行う（`ACPT-7`）。
 
-### 確かめたこと（2026-12-25。ソースの走査）
+### 確かめたこと（2026-12-25・26。ソースの走査）
 
 - 登録の完了を本体の外へ通知する経路は 0 件だった。
 - 完了の段が使う trait の口は `InvitationStore`・`WebauthnStateStore`・`RegistrationStateLookup`・`RegistrationVerifyPort` の 4 つで、結び付けの段は `RegistrationStateLookup` だけ。
-- 関数の引数の型（`Fn` 系・関数ポインタの `fn(`）・`dyn`・`std`・`spawn` などの出口は 0 件、`.await` は再送の照合・state の消費・確定の 3 つ、`use` の根は本体・秘密値の型だけ。
+- 完了の段と結び付けの段（`invitation/finish.rs`・`binding.rs`）は、関数の引数の型（`Fn` 系・関数ポインタの `fn(`）・`dyn`・`std`・`spawn` などの出口が 0 件、`.await` は再送の照合・state の消費・確定の 3 つ、`use` の根は本体・秘密値の型だけ。
+- state の消費の経路（`passkey_state.rs` と `passkey_state/` の `finish.rs`・`consume.rs`・`payload.rs`）の出口の語は、`Debug` の実装の `std` と、state ID の生成の `dyn`（乱数の口）だけ。`use` の根は、本体・秘密値の型のほかは crate 内の名前（`finish`・`issue`・`ConsumeStateError`）だけ。`.await` は `finish.rs` と `consume.rs` が各 2、ほかは 0。いずれも現状の値との完全一致で固定した。
 - 完了の 2 関数に本番の呼び出し元は無く、`redeem_invitation` は宣言・呼び出し・2 つの実装の 4 ファイルに各 1 件（`db-tests` と試験 module を除く）。
-- 通知を思わせる語は、走査した 6 ファイルで 0 件。
+- 通知を思わせる語は、走査した 11 ファイル（上の段と消費の経路、招待と state の保存の契約、参照実装の 3 ファイル）で 0 件。
 - 内部の記録は通知に数えない。`PrincipalCreation` は確定と同じ操作で保存先へ渡す記録で、`account_created` の記録は未実装。
 - 参照実装 2 つ（`adapter-pg`・`minimal-host`）の確定が書くのは、招待の消費・本人・credential と登録状態・連絡先・role・冪等の記録・変更の記録（読んで確かめた。outbox の行は無い）。
+- 手の変異（戻し済み）: `WebauthnStateStore` に既定の実装を持つ `notify_completed` を足して消費の後に呼ぶと、語の走査と `.await` の数の試験が落ちた。
 - 手の変異（戻し済み）: 完了に `AuthEventSink` の引数を足す・`FnOnce` の引数を足して確定の後に呼ぶ・別の module から `complete_registration` を呼ぶ・`fn(&PrincipalId)` の引数を足して呼ぶ。4 つとも対応する試験が落ちた。
 - `make lint`・`make build`・`make test`・`make check`・`make secret-expose`・`make secret-scan` は終了コード 0。`make test` は成功 6451・失敗 0・無視 308。
 
 ### 限界
 
 - 文字列の発見的な走査で、マクロ・別名・ブロックコメントは見えない。trait でない型の引数で渡る口は禁止語だけが頼り。
+- 走査の表に無い file の関数の中は見ない。
 - 組込み先の実装（保存先・照会・検証の口の中の動作、DB の側の仕掛け）は対象外。DB・ブラウザの試験は流していない。
 
 ## 一式のまとめ（1/8〜8/8）
@@ -231,9 +234,10 @@
 
 ### 残り
 
-- Firefox は未検証。
+- Firefox は未検証。この試験の残りを追う issue は見つからず、追跡先なし（招待の登録の画面の E2E は `TASK-159`・#4029 が Chrome・Firefox で流すが、この残りを引き取るとは書いていない）。
 - ブラウザの試験の完了は模擬で、本体の完了の経路を通らない（`TASK-584`・`TASK-191`・#1767）。
 - `account_created` の記録は未実装（`TASK-254`・#2498）。
-- 実 DB と完了の経路をつないだ並列、HTTP の経路の再送、結び付けの Cookie、セッションの発行 0 件の計数は未実施。
+- 実 DB と完了の経路をつないだ並列、HTTP の経路の再送、セッションの発行 0 件の計数は未実施。追跡先なし。
+- 結び付けの Cookie は未実施。Cookie は `TASK-539`（#4387）が持つ。
 - 応答の時間差は `TASK-473`、監査の語は `TASK-210`・#6236。
 - 人の確認待ちは各段の「人の確認待ち」の節のとおり。

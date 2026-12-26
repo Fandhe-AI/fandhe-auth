@@ -5,7 +5,7 @@
 //! 正当な結線（#1767・`TASK-584` など）を足すときは、期待の値を意図して更新する。許可を外す引数・環境変数は置かない。
 //!
 //! 限界: 文字列の発見的な走査で、マクロ・別名・ブロックコメントは見えない。trait でない型の引数で渡る口は禁止語だけが頼り。
-//! 口の実装（組込み先の保存先・照会・検証）の中の動作は縛れない。
+//! 口の実装（組込み先の保存先・照会・検証）の中の動作は縛れない。走査の表に無い file の関数の中も見ない。
 //! 〔仮想〕の確認で、`LIFE-10`・`LIFE-11` を満たした根拠や「確定」ではない（`ACPT-7`）。人のレビュー（`TASK-83`）の代わりにならない。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,13 +32,68 @@ const NOTICE_WORDS: [&str; 14] = [
 ];
 // `(ファイル, cfg(test) の数, 末尾の試験 module で切るか)`。
 // `identity.rs` の cfg(test) は途中のメソッド 1 つで、切ると確定の実装が走査から外れるため全体を見る。
-const NOTICE_TARGETS: [(&str, usize, bool); 6] = [
+const NOTICE_TARGETS: [(&str, usize, bool); 11] = [
     ("src/invitation/finish.rs", 1, true),
     ("src/invitation/binding.rs", 0, false),
     ("src/db_contract/invitation.rs", 0, false),
     ("../adapter-pg/src/invitation.rs", 1, true),
     ("../minimal-host/src/memory_store/redemption.rs", 0, false),
     ("../minimal-host/src/memory_store/identity.rs", 1, false),
+    // state の消費の経路と、その口の契約。
+    ("src/passkey_state.rs", 9, false),
+    ("src/passkey_state/finish.rs", 0, false),
+    ("src/passkey_state/consume.rs", 0, false),
+    ("src/passkey_state/payload.rs", 0, false),
+    ("src/db_contract/webauthn_state.rs", 0, false),
+];
+// `(ファイル, cfg(test) の数, 末尾の試験 module で切るか, .await の数, 出口の語, 許可の根以外の use)`。
+// 出口の語と use は現状の完全一致で、増えても減っても落ちる（`std` は Debug の実装、`dyn` は state ID の生成の乱数の口）。
+type ExitTarget = (
+    &'static str,
+    usize,
+    bool,
+    usize,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+const EXIT_TARGETS: [ExitTarget; 6] = [
+    // .await は再送の照合・state の消費・確定。
+    ("src/invitation/finish.rs", 1, true, 3, &[], &[]),
+    ("src/invitation/binding.rs", 0, false, 0, &[], &[]),
+    (
+        "src/passkey_state.rs",
+        9,
+        false,
+        0,
+        &["dyn", "std", "std", "std"],
+        &["finish", "issue"],
+    ),
+    // .await は文字列の入口からの呼び出しと、消費。
+    (
+        "src/passkey_state/finish.rs",
+        0,
+        false,
+        2,
+        &["std", "std", "std"],
+        &[],
+    ),
+    // .await は文字列の入口からの呼び出しと、口の消費。
+    (
+        "src/passkey_state/consume.rs",
+        0,
+        false,
+        2,
+        &[],
+        &["ConsumeStateError"],
+    ),
+    (
+        "src/passkey_state/payload.rs",
+        0,
+        false,
+        0,
+        &["std", "std", "std"],
+        &[],
+    ),
 ];
 // `(crates/ からのファイル, 名前, 件数)`。定義・宣言・実装と、完了からの 1 回の呼び出し。
 const CALL_SITES: [(&str, &str, usize); 6] = [
@@ -103,6 +158,15 @@ fn checked_source(rel: &str, markers: usize) -> String {
 fn production(rel: &str, markers: usize) -> String {
     let src = checked_source(rel, markers);
     code(src.split(TEST_MARKER).next().unwrap())
+}
+
+/// 走査の対象のコード。`cut` は末尾の試験 module を対象外にする。
+fn target(rel: &str, markers: usize, cut: bool) -> String {
+    if cut {
+        production(rel, markers)
+    } else {
+        code(&checked_source(rel, markers))
+    }
 }
 
 fn trait_names(code: &str) -> impl Iterator<Item = &str> {
@@ -231,14 +295,10 @@ fn finish_takes_only_the_listed_ports() {
 // trait の引数を通らない出口（関数の引数・タスクの起動・外の crate）が無い。
 #[test]
 fn finish_has_no_other_exit() {
-    for (rel, markers, expected_awaits) in [
-        ("src/invitation/finish.rs", 1, 3),
-        ("src/invitation/binding.rs", 0, 0),
-    ] {
-        let src = production(rel, markers);
-        assert_eq!(exit_words(&src), Vec::<&str>::new(), "{rel}");
-        assert_eq!(foreign_uses(&src), Vec::<&str>::new(), "{rel}");
-        // 再送の照合・state の消費・確定の 3 つだけ。
+    for (rel, markers, cut, expected_awaits, expected_exits, expected_uses) in EXIT_TARGETS {
+        let src = target(rel, markers, cut);
+        assert_eq!(exit_words(&src), expected_exits, "{rel}");
+        assert_eq!(foreign_uses(&src), expected_uses, "{rel}");
         assert_eq!(awaits(&src), expected_awaits, "{rel}: .await の数");
     }
 }
@@ -246,12 +306,7 @@ fn finish_has_no_other_exit() {
 #[test]
 fn finish_path_has_no_notice_words() {
     for (rel, markers, cut) in NOTICE_TARGETS {
-        // 末尾の試験 module は対象外。
-        let src = if cut {
-            production(rel, markers)
-        } else {
-            code(&checked_source(rel, markers))
-        };
+        let src = target(rel, markers, cut);
         assert!(!src.trim().is_empty(), "{rel} が空");
         assert_eq!(notice_words(&src), Vec::<&str>::new(), "{rel}");
     }
