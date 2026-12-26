@@ -2,8 +2,8 @@
 //! （`AUDB-14`・`AUDB-53`・`IDLK-21`・`IDLK-26`・`LIFE-10`）。
 
 use fandhe_auth_core::db_contract::{
-    Contact, CredentialId, InvitationIssuance, InvitationRedemption, PresentedInvitation,
-    PrincipalId, PrincipalRole, Recorded, Rejection, StoreError,
+    ChangeKind, Contact, CredentialId, InvitationIssuance, InvitationRedemption,
+    PresentedInvitation, PrincipalId, PrincipalRole, Recorded, Rejection, StoreError,
 };
 
 use super::credential::add_credential;
@@ -151,9 +151,15 @@ impl MemoryStore {
     /// 1 回のロックで行う（`SESS-38`・`AUDB-2`）。招待はハッシュだけを鍵にする（`SECR-1`）。
     ///
     /// 条件の不成立は理由を区別せず、値の重複より先に拒否する（`THRT-25`）。
-    pub(super) fn issue(&self, issuance: Recorded<InvitationIssuance>) -> Result<(), StoreError> {
+    /// `Issuance` を含まない記録は、状態に触れる前に失敗にする（`HOST-11`・`HOST-12`）。
+    /// `interrupted` は試験専用の失敗の注入で、招待の行を足した後、記録の前に失敗する。
+    pub(super) fn issue(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+        interrupted: bool,
+    ) -> Result<(), StoreError> {
         let (change, records) = issuance.into_parts();
-        let kinds = check_kinds(&records, &[])?;
+        let kinds = check_kinds(&records, &[ChangeKind::Issuance])?;
         let key = sha256(change.invitation().secret());
         let acting = change.acting_session();
         let current = sha256_session(acting.session());
@@ -174,6 +180,9 @@ impl MemoryStore {
                 contact: Some(change.contact().clone()),
             };
             s.invitations.insert(key, row);
+            if interrupted {
+                return Err(StoreError::Unknown);
+            }
             for kind in kinds {
                 s.changes.push(ChangeEntry {
                     target: Target::Principal(acting.principal().clone()),

@@ -2,13 +2,20 @@
 //!
 //! 発行は操作中のセッションの条件を書き込みの中で確かめる。連絡先の無い発行は型で作れないのでケースを持たない。
 //! 保存の形（ハッシュだけ）は読み返しの口では見えないので、DB ごとのダンプの走査が見る。
-//! 見ないもの: 全ケースが逐次の呼び出しなので、条件の確認と書き込みを分けた実装（AUDB-2 違反）、同じ値の同時発行、
-//! 記録の書き込みの途中失敗は検知しない。このケースの合格で原子性を確かめたと読まない。
+//! 同じ値の同時発行、記録の書き込みの失敗の注入、発行の途中の失効の割り込みは見る（AUDB-2・HOST-11・SESS-38）。
+//! 見ないもの: 口の実装が失効を正しい位置に挟まない実装（口が契約の操作を呼ばずに拒否を返す形を含む）は検知しない。
+//! 確認のロックを書き込みの前に手放す保存先で、失効を確認より前に始める口も、確認と書き込みの分割を見逃す。
+//! 接続が 1 本の保存先では同時発行が直列になり、重複の確認と書き込みを分けた実装を検知しない。
+//! 注入の口が何もせず `Unknown` を返しても、失敗の注入のケースは通る。
+//! 記録の種別ごとの件数は読めないので、件数が同じままの種別の取り違えは検知しない。
+//! 作成時刻が発行の時刻より後のセッションは、操作中の条件が見ないので確かめない。
+//! このケースの合格で原子性を確かめたと読まない。
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `LIFE-7`・`SESS-38` の確定にも数えない（ACPT-7）。
 //! 失敗の理由は段の名前だけで、ID・招待の値・連絡先を出さない（SECR-23〜27）。
 
 use super::{InvitationReadBack, RedemptionEffects};
 use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, CredentialId,
@@ -27,6 +34,9 @@ const CREATED: i64 = 1_000;
 const NOW: i64 = 2_000;
 const SESSION_EXPIRES: i64 = 10_000;
 const EXPIRES: i64 = 1_000_000;
+/// 同じ値を同時に出す本数と、繰り返す試行の回数。
+const PARALLEL: usize = 64;
+const ATTEMPTS: usize = 20;
 
 /// 発行の観測専用の読み返し（仮称）。既定の実装は置かない（HOST-23）。
 pub trait InvitationIssueReadBack: Send + Sync {
@@ -43,10 +53,45 @@ pub trait InvitationIssueReadBack: Send + Sync {
     ) -> impl Future<Output = Result<usize, StoreError>> + Send;
 }
 
+/// 試験専用の、記録の書き込みで失敗させる発行（仮称）。既定の実装は置かない（HOST-23）。
+pub trait InvitationInterruptedIssue: Send + Sync {
+    /// 契約の操作と同じ原子的な単位で招待の行を書き、記録の書き込みで失敗させる。成功を返さない。
+    fn issue_invitation_interrupted(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+/// 割り込ませた失効と書き込みの順と、書き込みの結果（仮称）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterleavedWrite {
+    /// 失効が書き込みの確定より前に確定した。`false` は割り込ませられなかったことで、ケースは不合格にする。
+    pub revocation_committed_first: bool,
+    /// 書き込みの操作の結果。
+    pub outcome: Result<(), StoreError>,
+}
+
+/// 試験専用の、書き込みの途中に操作中のセッションの失効を割り込ませる口（仮称）。既定の実装は置かない（HOST-23）。
+pub trait InvitationInterleavedRevocation: Send + Sync {
+    /// 契約の書き込みの操作を呼び、呼び出しの後・書き込みの確定の前に、操作中のセッションの失効を確定させる。
+    ///
+    /// 保存先が許す限り遅い位置（条件を確認した後、書き込みの前）に挟む。確認の時点で行をロックする保存先では、
+    /// 失効を先に始め、書き込みが待ちに入ったことを確かめてから確定する（時間の当て推量にしない）。
+    /// ただし、確認で取ったロックを書き込みの確定まで持たない保存先では、ロックを手放した後・書き込みの前に挟む
+    /// （先に始めた失効では、待った後の確認が拒否するので、確認と書き込みの分割が見えない）。
+    /// 失効が書き込みの後に並んだときは `revocation_committed_first` を `false` にする。準備の失敗は外側の `Err`。
+    fn issue_invitation_with_interleaved_revocation(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send;
+}
+
 /// 発行のケース表。
 pub fn issue_cases<
     S: InvitationStore
         + InvitationIssueReadBack
+        + InvitationInterruptedIssue
+        + InvitationInterleavedRevocation
         + InvitationReadBack
         + SessionStore
         + SessionValueHashSource,
@@ -71,6 +116,26 @@ pub fn issue_cases<
         Case {
             id: "SESS-38/issue-after-session-renewal",
             run: after_renewal::<S>,
+        },
+        Case {
+            id: "HOST-12/issue-bad-kinds",
+            run: bad_kinds_leave_nothing::<S>,
+        },
+        Case {
+            id: "HOST-11/issue-two-records",
+            run: two_records::<S>,
+        },
+        Case {
+            id: "AUDB-2/issue-injection",
+            run: interrupted_leaves_nothing::<S>,
+        },
+        Case {
+            id: "AUDB-2/issue-concurrent",
+            run: concurrent_same_value::<S>,
+        },
+        Case {
+            id: "SESS-38/issue-interleaved-revocation",
+            run: interleaved_revocation::<S>,
         },
     ]
 }
@@ -114,6 +179,7 @@ struct IssuerSession {
 async fn insert<S: SessionStore + SessionValueHashSource>(
     store: &S,
     who: PrincipalId,
+    expires_at_ms: i64,
 ) -> Result<IssuerSession, String> {
     let value = PresentedSession::new(secret()).ok_or("presented")?;
     let lineage = SessionLineageId::new(random_hex().into_bytes()).ok_or("lineage")?;
@@ -122,7 +188,7 @@ async fn insert<S: SessionStore + SessionValueHashSource>(
         who.clone(),
         store.session_value_hash(&value),
         CREATED,
-        SESSION_EXPIRES,
+        expires_at_ms,
         CREATED,
     )
     .map_err(|_| "session record".to_string())?;
@@ -142,9 +208,33 @@ async fn login<S: SessionStore + SessionValueHashSource>(
     store: &S,
     who: PrincipalId,
 ) -> Result<IssuerSession, String> {
-    let login = insert(store, who).await?;
+    login_until(store, who, SESSION_EXPIRES).await
+}
+
+async fn login_until<S: SessionStore + SessionValueHashSource>(
+    store: &S,
+    who: PrincipalId,
+    expires_at_ms: i64,
+) -> Result<IssuerSession, String> {
+    let login = insert(store, who, expires_at_ms).await?;
     assign_standard_scope(store, &login.value, CREATED).await?;
     Ok(login)
+}
+
+fn issuance(
+    session: &SessionId,
+    who: &PrincipalId,
+    at_ms: i64,
+    value: &SecretString,
+    contact: &Contact,
+    expires_at_ms: i64,
+) -> Result<InvitationIssuance, String> {
+    let acting = ActingSessionCondition::new(
+        AuthenticatedSession::new(session.clone(), who.clone()),
+        at_ms,
+    );
+    InvitationIssuance::new(acting, presented(value)?, contact.clone(), expires_at_ms)
+        .ok_or_else(|| "issuance".to_owned())
 }
 
 /// 発行を 1 回呼ぶ。外側の `Err` は準備の失敗。
@@ -157,13 +247,7 @@ async fn issue<S: InvitationStore>(
     contact: &Contact,
     expires_at_ms: i64,
 ) -> Result<Result<(), StoreError>, String> {
-    let acting = ActingSessionCondition::new(
-        AuthenticatedSession::new(session.clone(), who.clone()),
-        at_ms,
-    );
-    let issuance =
-        InvitationIssuance::new(acting, presented(value)?, contact.clone(), expires_at_ms)
-            .ok_or("issuance")?;
+    let issuance = issuance(session, who, at_ms, value, contact, expires_at_ms)?;
     Ok(store
         .issue_invitation(Recorded::new(issuance, ChangeKind::Issuance))
         .await)
@@ -273,14 +357,19 @@ where
     S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
 {
     Box::pin(async move {
+        // 失効・期限切れ・復旧・スコープ無しの各本人は、別の有効なセッションも持つ（本人と ID を別々に見る実装を落とす）。
         let revoked = login(store, principal(1, 1)?).await?;
+        login(store, revoked.who.clone()).await?;
         let revocation = SessionRevocation::new(revoked.id.clone(), CREATED);
         store
             .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
             .await
             .map_err(|_| "setup: revoke not ok".to_owned())?;
-        let expired = login(store, principal(1, 2)?).await?;
-        let recovery = insert(store, principal(1, 3)?).await?;
+        // 絶対期限が発行の時刻と同じ行は、期限切れ。
+        let expired = login_until(store, principal(1, 2)?, NOW).await?;
+        login(store, expired.who.clone()).await?;
+        let recovery = insert(store, principal(1, 3)?, SESSION_EXPIRES).await?;
+        login(store, recovery.who.clone()).await?;
         let scope = SessionScopeAssignment::new(
             recovery.id.clone(),
             SessionScope::RecoveryPasskeyRegistration,
@@ -290,23 +379,24 @@ where
             .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
             .await
             .map_err(|_| "setup: scope not ok".to_owned())?;
-        let unscoped = insert(store, principal(1, 4)?).await?;
+        let unscoped = insert(store, principal(1, 4)?, SESSION_EXPIRES).await?;
+        login(store, unscoped.who.clone()).await?;
         let valid = login(store, principal(1, 5)?).await?;
-        let other = principal(1, 6)?;
+        let other = login(store, principal(1, 6)?).await?.who;
         let unknown = SessionId::new(random_hex()).ok_or("session")?;
 
         let cases = [
-            ("revoked", &revoked.id, &revoked.who, NOW),
-            ("expired", &expired.id, &expired.who, SESSION_EXPIRES),
-            ("recovery scope", &recovery.id, &recovery.who, NOW),
-            ("no scope", &unscoped.id, &unscoped.who, NOW),
-            ("other principal", &valid.id, &other, NOW),
-            ("unknown session", &unknown, &valid.who, NOW),
+            ("revoked", &revoked.id, &revoked.who),
+            ("expired", &expired.id, &expired.who),
+            ("recovery scope", &recovery.id, &recovery.who),
+            ("no scope", &unscoped.id, &unscoped.who),
+            ("other principal", &valid.id, &other),
+            ("unknown session", &unknown, &valid.who),
         ];
-        for (stage, id, who, at_ms) in cases {
+        for (stage, id, who) in cases {
             let value = secret();
             let before = counts(store, who, &value).await?;
-            let got = issue(store, id, who, at_ms, &value, &contact()?, EXPIRES).await?;
+            let got = issue(store, id, who, NOW, &value, &contact()?, EXPIRES).await?;
             if got != refused(Rejection::AlreadyConsumed) {
                 return Err(format!("{stage}: not refused uniformly"));
             }
@@ -449,6 +539,18 @@ where
             EXPIRES,
         )
         .await?;
+        // 入れ替えで `SessionId` が変わるかは未決。旧い ID が同じ行を指し続ける実装だけは成功を許す。
+        if got == Ok(()) {
+            let revocation = SessionRevocation::new(admin.id.clone(), NOW);
+            store
+                .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+                .await
+                .map_err(|_| "stable id: revoke not ok".to_owned())?;
+            return match store.authenticate_session(&next, NOW).await {
+                Ok(None) => Ok(()),
+                _ => Err("replaced id: issued".to_owned()),
+            };
+        }
         if got != refused(Rejection::AlreadyConsumed) {
             return Err("old id: not refused".to_owned());
         }
@@ -461,6 +563,208 @@ where
         };
         if issue(store, &id, &admin.who, NOW, &value, &contact()?, EXPIRES).await? != Ok(()) {
             return Err("new id: not ok".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// `Issuance` の無い記録は、条件と重複より先に失敗し、何も書かない（HOST-11・HOST-12）。
+/// 0 件の記録は型で作れず、未知の種別はこの表から作れないので見ない。
+fn bad_kinds_leave_nothing<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(5, 1)?).await?;
+        let unknown = SessionId::new(random_hex()).ok_or("session")?;
+        let value = secret();
+        let before = counts(store, &admin.who, &value).await?;
+        let cases = [
+            ("revocation only", &admin.id, ChangeKind::Revocation),
+            ("link only", &admin.id, ChangeKind::Link),
+            ("before the condition", &unknown, ChangeKind::Revocation),
+        ];
+        for (stage, session, kind) in cases {
+            let bad = issuance(session, &admin.who, NOW, &value, &contact()?, EXPIRES)?;
+            if store.issue_invitation(Recorded::new(bad, kind)).await != Err(StoreError::Unknown) {
+                return Err(format!("{stage}: not unknown"));
+            }
+            if counts(store, &admin.who, &value).await? != (before.0, 0) {
+                return Err(format!("{stage}: something changed"));
+            }
+        }
+        // 陽性対照: 同じ値を `Issuance` で発行できる。
+        if issue(
+            store,
+            &admin.id,
+            &admin.who,
+            NOW,
+            &value,
+            &contact()?,
+            EXPIRES,
+        )
+        .await?
+            != Ok(())
+        {
+            return Err("control: not ok".to_owned());
+        }
+        let after = counts(store, &admin.who, &value).await?;
+        let bad = issuance(&admin.id, &admin.who, NOW, &value, &contact()?, EXPIRES)?;
+        if store
+            .issue_invitation(Recorded::new(bad, ChangeKind::Revocation))
+            .await
+            != Err(StoreError::Unknown)
+        {
+            return Err("before the duplicate: not unknown".to_owned());
+        }
+        if counts(store, &admin.who, &value).await? != after {
+            return Err("before the duplicate: something changed".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 2 種別の記録は 2 件とも残る（HOST-11）。
+fn two_records<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(6, 1)?).await?;
+        let value = secret();
+        let before = counts(store, &admin.who, &value).await?;
+        let two = issuance(&admin.id, &admin.who, NOW, &value, &contact()?, EXPIRES)?;
+        let recorded = Recorded::new(two, ChangeKind::Issuance).with_kind(ChangeKind::Link);
+        if store.issue_invitation(recorded).await != Ok(()) {
+            return Err("issue: not ok".to_owned());
+        }
+        let after = counts(store, &admin.who, &value).await?;
+        if after != (before.0 + 2, 1) {
+            return Err(format!("two records: records={} rows={}", after.0, after.1));
+        }
+        Ok(())
+    })
+}
+
+/// 記録の書き込みで失敗した発行は、招待の行も記録も残さない（AUDB-2・HOST-11）。
+fn interrupted_leaves_nothing<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + InvitationInterruptedIssue
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(7, 1)?).await?;
+        let (value, address) = (secret(), contact()?);
+        let before = counts(store, &admin.who, &value).await?;
+        let cut = issuance(&admin.id, &admin.who, NOW, &value, &address, EXPIRES)?;
+        let got = store
+            .issue_invitation_interrupted(Recorded::new(cut, ChangeKind::Issuance))
+            .await;
+        if got.is_ok() || matches!(got, Err(StoreError::Rejected(_))) {
+            return Err("injection not effective".to_owned());
+        }
+        let left = counts(store, &admin.who, &value).await?;
+        if left != (before.0, 0) {
+            return Err(format!("partial: records={} rows={}", left.0, left.1));
+        }
+        if issue(store, &admin.id, &admin.who, NOW, &value, &address, EXPIRES).await? != Ok(()) {
+            return Err("retry: not ok".to_owned());
+        }
+        if counts(store, &admin.who, &value).await? != (before.0 + 1, 1) {
+            return Err("retry: not one each".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 同じ値の同時発行は、成功 1 件・残りは重複・行 1 件・記録 1 件（AUDB-2）。
+fn concurrent_same_value<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(8, 1)?).await?;
+        for attempt in 0..ATTEMPTS {
+            let value = secret();
+            let before = counts(store, &admin.who, &value).await?;
+            let mut futs: Vec<StoreFuture<'_>> = Vec::with_capacity(PARALLEL);
+            for _ in 0..PARALLEL {
+                let one = issuance(&admin.id, &admin.who, NOW, &value, &contact()?, EXPIRES)?;
+                futs.push(Box::pin(
+                    store.issue_invitation(Recorded::new(one, ChangeKind::Issuance)),
+                ));
+            }
+            let results = join_all(futs).await;
+            let ok = results.iter().filter(|r| r.is_ok()).count();
+            let duplicate = results
+                .iter()
+                .filter(|r| **r == refused(Rejection::AlreadyRegistered))
+                .count();
+            if (ok, duplicate) != (1, PARALLEL - 1) {
+                return Err(format!(
+                    "attempt {attempt}: ok={ok} duplicate={duplicate} of {PARALLEL}"
+                ));
+            }
+            let after = counts(store, &admin.who, &value).await?;
+            if after != (before.0 + 1, 1) {
+                return Err(format!(
+                    "attempt {attempt}: records={} rows={}",
+                    after.0, after.1
+                ));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 発行の途中で失効が確定したら、その後に招待も記録も書かれない（SESS-38・AUDB-2）。
+fn interleaved_revocation<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + InvitationInterleavedRevocation
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(9, 1)?).await?;
+        let value = secret();
+        let before = counts(store, &admin.who, &value).await?;
+        let cut = issuance(&admin.id, &admin.who, NOW, &value, &contact()?, EXPIRES)?;
+        let got = store
+            .issue_invitation_with_interleaved_revocation(Recorded::new(cut, ChangeKind::Issuance))
+            .await
+            .map_err(|_| "setup: interleave failed".to_owned())?;
+        if !got.revocation_committed_first {
+            return Err("injection not effective".to_owned());
+        }
+        let after = counts(store, &admin.who, &value).await?;
+        if after != (before.0, 0) {
+            return Err(format!(
+                "written after revocation: records={} rows={}",
+                after.0, after.1
+            ));
+        }
+        if got.outcome != refused(Rejection::AlreadyConsumed) {
+            return Err("interleaved: not refused".to_owned());
+        }
+        // 失効が本当に確定したことの確認。
+        let later = secret();
+        let got = issue(
+            store,
+            &admin.id,
+            &admin.who,
+            NOW,
+            &later,
+            &contact()?,
+            EXPIRES,
+        )
+        .await?;
+        if got != refused(Rejection::AlreadyConsumed) {
+            return Err("session not revoked".to_owned());
         }
         Ok(())
     })

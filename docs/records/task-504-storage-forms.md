@@ -163,4 +163,5 @@ TASK-505 の節（1/6〜）は `recovery-code-storage.md` へ移した。
 - 全表のダンプの走査（`storage_dump_pg.rs`）の招待 1,000 件は、準備用の `seed_invitation_with_contact` でなく、契約の操作 `issue_invitation` で保存した値になった。発行した本人のセッションの値も登録簿に入れる。
 - 陽性対照として、手つかずの 1 件の SHA-256（16 進）がダンプに入っていることを足した。
 - 2026-12-26 に作業中の差分で `--include-ignored` をつけて `storage_dump_pg`・`storage_dump_m25_1_pg`・`storage_dump_m4_2_pg`・`invitation_contract_pg`・`invitation_pg` を流し、全件合格。`make it-db` 全体は流していない。
+- 追記（監査の指摘を直した後の差分で流し直した。上の行は記録した時点のもの）: `--include-ignored` をつけて `storage_dump_pg`（2 件）・`storage_dump_m25_1_pg`（2 件）・`storage_dump_m4_2_pg`（2 件）・`invitation_contract_pg`（5 件。発行の契約ケースは 10 件中 0 件が不合格）・`invitation_pg`（1 件）・`registration_finish_pg`（1 件）を流し、全件合格。`make it-db` 全体は流していない。
 - 走査の実行結果の記録は #1731 が持つ。この合格は〔仮想〕の参照実装での確かめで、`LIFE-7`・`SECR-1`・`SECR-34` を満たした・確定にしたことにはならない（`ACPT-7`・`CG-2`）。

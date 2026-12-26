@@ -8,14 +8,18 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeBinding, AuthCodeGrant, AuthCodeValue, Contact, CredentialId, InvitationRedemption,
-    IssuedTokenSet, PresentedInvitation, PresentedRecoveryCode, PresentedReinvitation, PrincipalId,
-    Recorded, RecoveryCodeStore, Rejection, StoreError,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeValue, Contact, CredentialId, InvitationIssuance,
+    InvitationRedemption, IssuedTokenSet, PresentedInvitation, PresentedRecoveryCode,
+    PresentedReinvitation, PrincipalId, Recorded, RecoveryCodeStore, Rejection, StoreError,
 };
+use fandhe_auth_core::db_contract::{ChangeKind, SessionRevocation, SessionStore};
 use fandhe_auth_db_tests::contract::auth_code::injection::{
     self, AuthCodeInterruptedExchange, AuthCodeRecordReadBack,
 };
-use fandhe_auth_db_tests::contract::invitation::issue::InvitationIssueReadBack;
+use fandhe_auth_db_tests::contract::invitation::issue::{
+    InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
+    InvitationIssueReadBack,
+};
 use fandhe_auth_db_tests::contract::invitation::{
     self, InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
     ReinvitationSeed,
@@ -201,6 +205,36 @@ impl InvitationIssueReadBack for MemoryStore {
     ) -> Result<usize, StoreError> {
         let key = sha256(invitation.secret());
         Ok(usize::from(self.lock()?.invitations.contains_key(&key)))
+    }
+}
+
+impl InvitationInterruptedIssue for MemoryStore {
+    async fn issue_invitation_interrupted(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> Result<(), StoreError> {
+        self.issue(issuance, true)
+    }
+}
+
+impl InvitationInterleavedRevocation for MemoryStore {
+    /// 1 回のロックで確かめて書くので、失効は書き込みの前に並べる。
+    async fn issue_invitation_with_interleaved_revocation(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> Result<InterleavedWrite, StoreError> {
+        let (change, records) = issuance.into_parts();
+        let acting = change.acting_session();
+        let revocation = SessionRevocation::new(acting.session().clone(), acting.at_ms());
+        self.revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+            .await?;
+        let mut kinds = records.iter().map(|r| r.kind());
+        let first = kinds.next().ok_or(StoreError::Unknown)?;
+        let recorded = kinds.fold(Recorded::new(change, first), Recorded::with_kind);
+        Ok(InterleavedWrite {
+            revocation_committed_first: true,
+            outcome: self.issue(recorded, false),
+        })
     }
 }
 

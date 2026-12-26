@@ -1,16 +1,22 @@
 //! 招待の発行のケース（`issue_cases`）を、試験専用の偽の実装で確かめる（TASK-245 1/8。LIFE-7・SESS-38）。
-//! 陰性対照は、条件を見ない・重複を条件より先に判定する・記録を書かない・重複を上書きする・セッションの本人・失効・期限・スコープを見ない実装。
+//! 陰性対照は、条件を見ない・重複を条件より先に判定する・記録を書かない・重複を上書きする・`Issuance` の無い記録を通す・セッションの本人・失効・期限・スコープを見ない・
+//! ID の有無と本人のセッションを別々に見る（2 形）・置き換わった ID を受ける・2 件目の記録を捨てる・重複の確認と書き込みを分ける・
+//! 記録の失敗で招待の行を残す・
+//! 条件の確認の後に失効が確定しても書く実装。入れ替えで ID が変わらない実装は合格する。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    AuthenticatedSession, InvitationIssuance, InvitationRedemption, InvitationStore,
-    PresentedInvitation, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
-    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection,
+    AuthenticatedSession, ChangeKind, ChangeRecord, InvitationIssuance, InvitationRedemption,
+    InvitationStore, PresentedInvitation, PresentedSession, PrincipalId, PrincipalSessionSummary,
+    Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection,
     SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment,
     SessionStore, SessionValueHash, StoreError,
 };
-use fandhe_auth_db_tests::contract::invitation::issue::{InvitationIssueReadBack, issue_cases};
+use fandhe_auth_db_tests::contract::invitation::issue::{
+    InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
+    InvitationIssueReadBack, issue_cases,
+};
 use fandhe_auth_db_tests::contract::invitation::{InvitationReadBack, RedemptionEffects};
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::run_cases;
@@ -43,11 +49,24 @@ enum Mode {
     IgnoresSessionExpiry,
     IgnoresScope,
     ChecksDuplicateFirst,
+    IgnoresRecordKind,
+    /// `$1` の行があることと、本人に有効なセッションがあることを別々に見る。
+    SeparatesExistenceFromValidity,
+    /// `$1` が有効なことと、本人のセッションの行があることを別々に見る。
+    SeparatesValidityFromOwner,
+    KeepsIdOnRenewal,
+    AcceptsReplacedId,
+    DropsSecondRecord,
+    SplitsDuplicateCheck,
+    LeavesRowOnRecordFailure,
+    /// 条件を確認した後に失効が確定しても、そのまま書く。
+    SplitsSessionCheck,
 }
 
 struct Session {
     hash: SessionValueHash,
     id: SecretString,
+    old_id: Option<SecretString>,
     principal: Vec<u8>,
     expires_at_ms: i64,
     revoked: bool,
@@ -98,21 +117,54 @@ fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
 }
 
 impl Fake {
-    fn issue(&self, issuance: &InvitationIssuance) -> Result<(), StoreError> {
+    fn issue(
+        &self,
+        issuance: &InvitationIssuance,
+        records: &[ChangeRecord],
+        read_before: Option<bool>,
+        between: &dyn Fn(&mut Tables),
+    ) -> Result<(), StoreError> {
+        let has_issuance = records.iter().any(|r| r.kind() == ChangeKind::Issuance);
+        if !has_issuance && self.mode != Mode::IgnoresRecordKind {
+            return Err(StoreError::Unknown);
+        }
         let acting = issuance.acting_session();
         let mut t = self.tables.lock().unwrap();
-        let holds = t.sessions.iter().any(|s| {
+        let id_matches = |s: &Session| {
             s.id.expose() == acting.session().expose()
-                && (self.mode == Mode::IgnoresOwner || s.principal == acting.principal().as_bytes())
-                && (self.mode == Mode::IgnoresRevocation || !s.revoked)
+                || (self.mode == Mode::AcceptsReplacedId
+                    && s.old_id
+                        .as_ref()
+                        .is_some_and(|o| o.expose() == acting.session().expose()))
+        };
+        let owned = |s: &Session| {
+            self.mode == Mode::IgnoresOwner || s.principal == acting.principal().as_bytes()
+        };
+        let valid = |s: &Session| {
+            (self.mode == Mode::IgnoresRevocation || !s.revoked)
                 && (self.mode == Mode::IgnoresSessionExpiry || acting.at_ms() < s.expires_at_ms)
                 && (self.mode == Mode::IgnoresScope || s.scope == Some(SessionScope::Standard))
-        });
+        };
+        let holds = match self.mode {
+            Mode::SeparatesExistenceFromValidity => {
+                t.sessions.iter().any(id_matches) && t.sessions.iter().any(|s| owned(s) && valid(s))
+            }
+            Mode::SeparatesValidityFromOwner => {
+                t.sessions.iter().any(|s| id_matches(s) && valid(s)) && t.sessions.iter().any(owned)
+            }
+            _ => t
+                .sessions
+                .iter()
+                .any(|s| id_matches(s) && owned(s) && valid(s)),
+        };
+        between(&mut t);
         let secret = issuance.invitation().secret();
+        // 先に読んだ結果が「無い」なら、その後に書かれた行を見ない。
         let found = t
             .invitations
             .iter()
-            .position(|i| i.secret.expose() == secret.expose());
+            .position(|i| i.secret.expose() == secret.expose())
+            .filter(|_| read_before != Some(false));
         if self.mode == Mode::ChecksDuplicateFirst && found.is_some() {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
@@ -131,7 +183,12 @@ impl Fake {
             expires_at_ms: issuance.expires_at_ms(),
             consumed: false,
         });
-        if self.mode != Mode::DropsRecord {
+        let written = match self.mode {
+            Mode::DropsRecord => 0,
+            Mode::DropsSecondRecord => 1,
+            _ => records.len(),
+        };
+        for _ in 0..written {
             t.records.push(acting.principal().as_bytes().to_vec());
         }
         Ok(())
@@ -164,7 +221,32 @@ impl InvitationStore for Fake {
         &self,
         issuance: Recorded<InvitationIssuance>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(self.issue(&issuance.into_parts().0))
+        let (change, records) = issuance.into_parts();
+        async move {
+            if self.mode != Mode::SplitsDuplicateCheck {
+                return self.issue(&change, &records, None, &|_| {});
+            }
+            // 先に重複を読み、一度譲ってから、重複を見ずに書く。
+            let secret = change.invitation().secret();
+            let taken = self
+                .tables
+                .lock()
+                .unwrap()
+                .invitations
+                .iter()
+                .any(|i| i.secret.expose() == secret.expose());
+            let mut yielded = false;
+            std::future::poll_fn(|cx| {
+                if std::mem::replace(&mut yielded, true) {
+                    Poll::Ready(())
+                } else {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            })
+            .await;
+            self.issue(&change, &records, Some(taken), &|_| {})
+        }
     }
     fn redeem_invitation(
         &self,
@@ -191,6 +273,51 @@ impl InvitationStore for Fake {
         _: &RegistrationReplay,
     ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
         unknown()
+    }
+}
+
+impl InvitationInterruptedIssue for Fake {
+    fn issue_invitation_interrupted(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        if self.mode == Mode::LeavesRowOnRecordFailure {
+            let change = issuance.into_parts().0;
+            self.tables.lock().unwrap().invitations.push(Invitation {
+                secret: change.invitation().secret().clone(),
+                contact: change.contact().as_str().to_owned(),
+                expires_at_ms: change.expires_at_ms(),
+                consumed: false,
+            });
+        }
+        unknown()
+    }
+}
+
+impl InvitationInterleavedRevocation for Fake {
+    fn issue_invitation_with_interleaved_revocation(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        let (change, records) = issuance.into_parts();
+        let acting = change.acting_session();
+        let revoke = |t: &mut Tables| {
+            for s in &mut t.sessions {
+                if s.id.expose() == acting.session().expose() {
+                    s.revoked = true;
+                }
+            }
+        };
+        let outcome = if self.mode == Mode::SplitsSessionCheck {
+            self.issue(&change, &records, None, &revoke)
+        } else {
+            revoke(&mut self.tables.lock().unwrap());
+            self.issue(&change, &records, None, &|_| {})
+        };
+        ready(Ok(InterleavedWrite {
+            revocation_committed_first: true,
+            outcome,
+        }))
     }
 }
 
@@ -259,6 +386,7 @@ impl SessionStore for Fake {
         t.sessions.push(Session {
             hash: SessionValueHash::new(r.value_hash().expose()),
             id,
+            old_id: None,
             principal: r.principal().as_bytes().to_vec(),
             expires_at_ms: r.expires_at_ms(),
             revoked: false,
@@ -299,7 +427,9 @@ impl SessionStore for Fake {
         let got = match t.sessions.iter_mut().find(|s| s.hash.expose() == old) {
             Some(s) => {
                 s.hash = SessionValueHash::new(new.value_hash().expose());
-                s.id = id;
+                if self.mode != Mode::KeepsIdOnRenewal {
+                    s.old_id = Some(std::mem::replace(&mut s.id, id));
+                }
                 Ok(())
             }
             None => Err(rejected(Rejection::Expired)),
@@ -379,7 +509,7 @@ fn failed(mode: Mode) -> Vec<&'static str> {
         },
         &table,
     ));
-    assert_eq!(run.executed(), 5);
+    assert_eq!(run.executed(), 10);
     run.outcomes()
         .iter()
         .filter(|o| o.failure().is_some())
@@ -400,6 +530,7 @@ fn ignoring_the_condition_is_detected() {
             "SESS-38/issue-condition",
             "SESS-38/issue-condition-before-duplicate",
             "SESS-38/issue-after-session-renewal",
+            "SESS-38/issue-interleaved-revocation",
         ]
     );
 }
@@ -416,13 +547,22 @@ fn checking_the_duplicate_first_is_detected() {
 fn dropping_the_record_is_detected() {
     assert_eq!(
         failed(Mode::DropsRecord),
-        ["LIFE-7/issue-then-redeem", "LIFE-7/issue-no-overwrite"]
+        [
+            "LIFE-7/issue-then-redeem",
+            "LIFE-7/issue-no-overwrite",
+            "HOST-11/issue-two-records",
+            "AUDB-2/issue-injection",
+            "AUDB-2/issue-concurrent",
+        ]
     );
 }
 
 #[test]
 fn overwriting_a_duplicate_is_detected() {
-    assert_eq!(failed(Mode::Overwrites), ["LIFE-7/issue-no-overwrite"]);
+    assert_eq!(
+        failed(Mode::Overwrites),
+        ["LIFE-7/issue-no-overwrite", "AUDB-2/issue-concurrent"]
+    );
 }
 
 #[test]
@@ -437,6 +577,7 @@ fn ignoring_the_revocation_is_detected() {
         [
             "SESS-38/issue-condition",
             "SESS-38/issue-condition-before-duplicate",
+            "SESS-38/issue-interleaved-revocation",
         ]
     );
 }
@@ -452,4 +593,70 @@ fn ignoring_the_session_expiry_is_detected() {
 #[test]
 fn ignoring_the_scope_is_detected() {
     assert_eq!(failed(Mode::IgnoresScope), ["SESS-38/issue-condition"]);
+}
+
+#[test]
+fn ignoring_the_record_kind_is_detected() {
+    assert_eq!(failed(Mode::IgnoresRecordKind), ["HOST-12/issue-bad-kinds"]);
+}
+
+#[test]
+fn separating_existence_from_validity_is_detected() {
+    assert_eq!(
+        failed(Mode::SeparatesExistenceFromValidity),
+        ["SESS-38/issue-condition"]
+    );
+}
+
+#[test]
+fn separating_validity_from_owner_is_detected() {
+    assert_eq!(
+        failed(Mode::SeparatesValidityFromOwner),
+        ["SESS-38/issue-condition"]
+    );
+}
+
+#[test]
+fn keeping_the_id_on_renewal_passes_all() {
+    assert_eq!(failed(Mode::KeepsIdOnRenewal), Vec::<&str>::new());
+}
+
+#[test]
+fn accepting_a_replaced_id_is_detected() {
+    assert_eq!(
+        failed(Mode::AcceptsReplacedId),
+        ["SESS-38/issue-after-session-renewal"]
+    );
+}
+
+#[test]
+fn dropping_the_second_record_is_detected() {
+    assert_eq!(
+        failed(Mode::DropsSecondRecord),
+        ["HOST-11/issue-two-records"]
+    );
+}
+
+#[test]
+fn splitting_the_duplicate_check_is_detected() {
+    assert_eq!(
+        failed(Mode::SplitsDuplicateCheck),
+        ["AUDB-2/issue-concurrent"]
+    );
+}
+
+#[test]
+fn leaving_the_row_on_record_failure_is_detected() {
+    assert_eq!(
+        failed(Mode::LeavesRowOnRecordFailure),
+        ["AUDB-2/issue-injection"]
+    );
+}
+
+#[test]
+fn writing_after_an_interleaved_revocation_is_detected() {
+    assert_eq!(
+        failed(Mode::SplitsSessionCheck),
+        ["SESS-38/issue-interleaved-revocation"]
+    );
 }

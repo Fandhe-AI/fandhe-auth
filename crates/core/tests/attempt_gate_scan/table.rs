@@ -38,7 +38,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 177] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 179] = [
     ("core/src/invitation.rs", "", "decide_invite_start", Kind::Pending, DECIDE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "find_recovery_code_owner", Kind::Pending, STORE),
@@ -177,6 +177,8 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 177] = [
     ("db-tests/src/contract/expiry_boundary.rs", "TimePlacement", "check_against", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/expiry_boundary.rs", "", "judge_boundary", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/invitation/issue.rs", "InvitationIssueReadBack", "count_invitation_rows", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/invitation/issue.rs", "InvitationInterruptedIssue", "issue_invitation_interrupted", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/invitation/issue.rs", "InvitationInterleavedRevocation", "issue_invitation_with_interleaved_revocation", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/invitation.rs", "InvitationSeed", "seed_invitation", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/invitation.rs", "InvitationContactSeed", "seed_invitation_with_contact", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/invitation.rs", "InvitationInterruptedRedeem", "redeem_invitation_interrupted", Kind::Contract, CONTRACT),

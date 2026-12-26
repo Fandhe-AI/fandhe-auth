@@ -340,7 +340,7 @@ impl InvitationStore for MemoryStore {
         &self,
         issuance: Recorded<InvitationIssuance>,
     ) -> Result<(), StoreError> {
-        self.issue(issuance)
+        self.issue(issuance, false)
     }
 
     async fn redeem_invitation(

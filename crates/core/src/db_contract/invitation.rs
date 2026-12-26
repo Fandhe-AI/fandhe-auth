@@ -108,6 +108,7 @@ impl fmt::Debug for InvitationRedemption {
 /// 招待の発行 1 回分の入力（仮称）。欄は private。`Debug` は固定の文字列（SECR-11）。
 ///
 /// 本人と時刻は `acting` からだけ取る。連絡先は必須（IDLK-26）。`Clone`・`PartialEq` は実装しない。
+/// 期限の上限はこの型では見ず、呼び出し側が守る（[`Self::new`]）。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
@@ -164,6 +165,7 @@ impl InvitationIssuance {
     /// 操作中のセッションの条件・招待の値・連絡先・期限（UTC の Unix ミリ秒）から作る。
     ///
     /// 期限が発行の時刻（`acting.at_ms()`）以前なら `None`（作った時点で期限切れの招待を作らない。AUDB-16）。
+    /// 期限の上限（LIFE-8・LIFE-17）はこの型では見ず、呼び出し側が守る（追跡は TASK-245 の 3/8、#1726）。
     pub fn new(
         acting: ActingSessionCondition,
         invitation: PresentedInvitation,
@@ -697,7 +699,9 @@ pub trait InvitationStore: Send + Sync {
     /// - 判定の順は条件が先、値の重複が後。重複は [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
     ///   で、上書きしない。
     /// - 時刻は `acting.at_ms()` だけを使う（AUDB-16）。成否不明は `Unknown` で、成功と読まず、そのまま繰り返さない（AUDB-28）。
-    /// - 記録の種別は `Issuance` で、記録の対象は発行した本人（Claude の案）。記録が 0 件・未知の種別なら何も書かず失敗する。
+    /// - 記録の種別は `Issuance` で、記録の対象は発行した本人（Claude の案）。
+    /// - 保存先の義務: 記録に `Issuance` が無い（0 件を含む）か未知の種別があれば、何も書かず [`StoreError::Unknown`]
+    ///   を返す（HOST-11・HOST-12）。この検査は操作中のセッションの条件と値の重複より先に行う。
     /// - 既存の本人の連絡先との重複はこの操作では見ない（消費の操作が拒否する）。
     /// - 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
     // TODO(TASK-253): 既存の本人の連絡先と一致する招待の発行を拒否する。

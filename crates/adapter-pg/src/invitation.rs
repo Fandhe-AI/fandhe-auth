@@ -409,12 +409,11 @@ impl InvitationStore for PgInvitationStore {
             .map(|r| kind_name(r.kind()).map(str::to_owned))
             .collect();
         async move {
-            // HOST-12: 未知の種別・記録 0 件は DB に触れない（0 件だと招待だけが残る）。
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            // HOST-11・HOST-12: 未知の種別と `Issuance` の無い記録（0 件を含む）は DB に触れず失敗にする。
+            let kinds = kinds
+                .filter(|k| k.iter().any(|name| name == "issuance"))
+                .ok_or(StoreError::Unknown)?;
             let n = kinds.len();
-            if n == 0 {
-                return Err(StoreError::Unknown);
-            }
             sqlx::query(ISSUE)
                 .bind(session)
                 .bind(principal)
