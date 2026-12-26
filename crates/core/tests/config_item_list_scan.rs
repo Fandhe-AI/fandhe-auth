@@ -71,54 +71,78 @@ const VALIDATED: &[(&str, &[&str])] = &[
     ("C15", &["api_key_default_lifetime", "api_key_max_lifetime"]),
 ];
 
-/// E: 別の場所の検査を、（行, `crates/` からのファイル, 試験の関数）で指す。
-const CHECKED_ELSEWHERE: &[(&str, &str, &str)] = &[
+/// E: 別の場所の検査を持つ行と、その（`crates/` からのファイル, 試験の関数）。
+const CHECKED_ELSEWHERE: &[(&str, &[(&str, &str)])] = &[
     (
         "T12",
-        "core/src/rp_config.rs",
-        "production_rejects_non_suffix_hosts",
+        &[
+            (RP_CONFIG, "production_rejects_non_suffix_hosts"),
+            (RP_CONFIG, "development_rejects_non_localhost_origin_hosts"),
+        ],
     ),
-    (
-        "P4",
-        "core/src/client_registry/lifetime_limit/tests.rs",
-        "ocl7_loader_rejects_lifetime_over_declared_max",
-    ),
+    ("P4", LIFETIME_TESTS),
     (
         "P16",
-        "core/src/rs256_sign/tests.rs",
-        "sign3_modulus_bit_boundary",
+        &[("core/src/rs256_sign/tests.rs", "sign3_modulus_bit_boundary")],
     ),
     (
         "P19",
-        "core/src/client_registry/client_name/tests.rs",
-        "length_bounds_in_scalar_values",
+        &[
+            (
+                "core/src/client_registry/client_name/tests.rs",
+                "length_bounds_in_scalar_values",
+            ),
+            (
+                "core/src/client_registry/load_tests.rs",
+                "ocl63_bad_client_name_is_rejected_by_the_loader",
+            ),
+        ],
     ),
-    (
-        "G9",
-        "core/src/dpop/limits_tests.rs",
-        "agcr_26_retention_below_window_is_rejected_at_the_boundary",
-    ),
+    ("G9", DPOP_TESTS),
     (
         "M6",
-        "plugin-oidc/src/claims/iat_tests.rs",
-        "plg_10_tolerance_range_and_default",
+        &[(
+            "plugin-oidc/src/claims/iat_tests.rs",
+            "plg_10_tolerance_range_and_default",
+        )],
     ),
+    ("C7", LIFETIME_TESTS),
+    ("C14", DPOP_TESTS),
     (
-        "C7",
+        "C16",
+        &[(
+            "core/src/client_registry/lifetime_limit/session_bound_tests.rs",
+            "sess25_lifetime_is_bounded_by_the_session_lifetime",
+        )],
+    ),
+];
+
+const RP_CONFIG: &str = "core/src/rp_config.rs";
+
+/// 寿命の上限（`OCL-7`・`OCL-9`・`OCL-10`）の拒否。
+const LIFETIME_TESTS: &[(&str, &str)] = &[
+    (
         "core/src/client_registry/lifetime_limit/tests.rs",
         "ocl7_loader_rejects_lifetime_over_declared_max",
     ),
     (
-        "C14",
-        "core/src/dpop/limits_tests.rs",
-        "agcr_26_retention_below_window_is_rejected_at_the_boundary",
+        "core/src/client_registry/lifetime_limit/tests.rs",
+        "ocl7_loader_rejects_declared_max_over_common_max",
     ),
     (
-        "C16",
-        "core/src/client_registry/lifetime_limit/session_bound_tests.rs",
-        "sess25_lifetime_is_bounded_by_the_session_lifetime",
+        "core/src/client_registry/lifetime_limit/first_party_tests.rs",
+        "ocl9_loader_always_applies_l_and_rejects_all",
+    ),
+    (
+        "core/src/client_registry/lifetime_limit/stateless_exception_tests.rs",
+        "ocl10_loader_always_applies_the_exception_and_rejects_all",
     ),
 ];
+
+const DPOP_TESTS: &[(&str, &str)] = &[(
+    "core/src/dpop/limits_tests.rs",
+    "agcr_26_retention_below_window_is_rejected_at_the_boundary",
+)];
 
 /// E: 設定の口が無い行と理由。
 const NO_SETTING: &[(&str, &str)] = &[
@@ -135,7 +159,7 @@ const UNCHECKED: &[(&str, &str)] = &[
     ("T7", "TASK-250"),
     ("T8", "TASK-250"),
     ("T9", "TASK-250"),
-    // API Key の側は固定値で、復旧コードの側が未検査。
+    // API Key の側は固定値。復旧コードの長さは固定値で検査は要らないと決まり、定数は見つけていない（12.3）。
     ("T10", "TASK-256"),
     ("T13", "TASK-538"),
     ("P8", "TASK-307"),
@@ -290,12 +314,15 @@ fn validated_fields() -> BTreeSet<&'static str> {
 /// E の行が指す試験が存在し、N は持ち主を持つ。N の件数は 0 ではない。
 #[test]
 fn referenced_checks_exist_and_unchecked_rows_have_owners() {
-    for (row, file, name) in CHECKED_ELSEWHERE {
-        let source = read(&crates_dir().join(file));
-        assert!(
-            source.contains(&format!("fn {name}(")),
-            "{row}: {file} {name}"
-        );
+    for (row, tests) in CHECKED_ELSEWHERE {
+        assert!(!tests.is_empty(), "{row}");
+        for (file, name) in *tests {
+            let source = read(&crates_dir().join(file));
+            assert!(
+                source.contains(&format!("fn {name}(")),
+                "{row}: {file} {name}"
+            );
+        }
     }
     assert!(UNCHECKED.iter().all(|r| !r.1.is_empty()));
     assert_eq!(UNCHECKED.len(), 40);
