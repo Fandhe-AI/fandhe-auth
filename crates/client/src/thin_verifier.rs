@@ -1,6 +1,6 @@
 //! RP 向けの自前の薄い検証部の骨格（TASK-672 2/6。`DPOL-21`・`OCL-54`・`OCL-55`）。
 //!
-//! 署名の検証以外の検査（長さと形・`alg`・`typ`・`kid`・`iss`・`aud`・`exp`・`nbf`・種別ごとのクレーム）を持つ。
+//! 署名の検証以外の検査（長さと形・`alg`・`typ`・`kid`・`iss`・`aud`・`exp`・`nbf`・`iat`・種別ごとのクレーム）を持つ。
 //! 署名の計算は既存の crate に任せ、ここには口（[`ThinJwsVerifyPort`]）だけを置く（`DPOL-4`・`DPOL-47`）。
 //! 段は前の段の成功だけが次の入力型を作れる鎖で、検証を外す設定・feature は置かない（`DPOL-28`）。
 //! `REQ-16` の固定した版を補う下流向けの検証部（`SIGN-49`・`SIGN-50`）の骨組みを兼ねる。第一は固定した版で、
@@ -8,6 +8,7 @@
 //! 名前はどれも仮称で、crate の外へ出さない。満たしたとは言わない（`ACPT-7`）。
 
 use std::fmt;
+use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
@@ -70,6 +71,49 @@ impl TokenKind {
     }
 }
 
+/// ID トークンの `iat` の未来の許容幅の下限。写しの元は core の `DEFAULT_CLOCK_SKEW`。
+const MIN_IAT_FUTURE_TOLERANCE: Duration = Duration::from_secs(5);
+
+/// 同じく上限。写しの元は core の `MAX_RP_IAT_FUTURE_TOLERANCE`（client は core に依存できない。`LIB-16`）。
+const MAX_IAT_FUTURE_TOLERANCE: Duration = Duration::from_secs(300);
+
+/// ID トークンの `iat` が現在より未来でよい幅（`CLM-20`・`D-2026-12-25-4` の (3)(h)）。既定値は持たない。
+/// - 前提: 発行側の T_skew を長くしたら、この値もそれ以上にする
+/// - この crate は発行側の T_skew を知らず、食い違いは起動時に見つからない（正しいトークンを拒む側に倒れる）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IatFutureTolerance(i64);
+
+impl IatFutureTolerance {
+    /// 秒未満は切り捨てる（厳しい側）。
+    /// - エラー: 5 秒未満か 300 秒超なら [`PolicyRejected::IatFutureToleranceOutOfRange`]
+    pub(crate) fn new(value: Duration) -> Result<Self, PolicyRejected> {
+        if !(MIN_IAT_FUTURE_TOLERANCE..=MAX_IAT_FUTURE_TOLERANCE).contains(&value) {
+            return Err(PolicyRejected::IatFutureToleranceOutOfRange);
+        }
+        i64::try_from(value.as_secs())
+            .map(Self)
+            .map_err(|_| PolicyRejected::IatFutureToleranceOutOfRange)
+    }
+}
+
+/// 方針の種別。ID トークンは許容幅なしでは作れない（`OCL-59`・`DPOL-28`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PolicyKind {
+    Id(IatFutureTolerance),
+    Access,
+    Logout,
+}
+
+impl PolicyKind {
+    pub(crate) fn token_kind(self) -> TokenKind {
+        match self {
+            PolicyKind::Id(_) => TokenKind::Id,
+            PolicyKind::Access => TokenKind::Access,
+            PolicyKind::Logout => TokenKind::Logout,
+        }
+    }
+}
+
 /// 許可できる署名方式。非対称の 2 方式だけで、`none`・HS 系は表せない（`SIGN-50`・`OCL-52`）。
 /// `FromStr`・`Default` は置かず、discovery・ヘッダ・JWKS から導く経路を持たない（`OCL-54`・`SIGN-6`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +143,8 @@ pub(crate) enum PolicyRejected {
     MaxLenZero,
     /// 署名の口の方式が登録の方式と違う。
     SignaturePortAlgMismatch,
+    /// `iat` の未来の許容幅が 5 秒未満か 300 秒超。
+    IatFutureToleranceOutOfRange,
 }
 
 /// 期待する `iss`。`https://` で始まり後ろが空でない値だけ（`SIGN-50`）。固定値は置かない（`DPOL-48`）。
@@ -198,18 +244,18 @@ impl ExpectedAudience {
 pub(crate) struct VerifierPolicy {
     issuer: ExpectedIssuer,
     audience: ExpectedAudience,
-    kind: TokenKind,
+    kind: PolicyKind,
     allowed: Vec<AllowedAlg>,
     max_token_len: usize,
 }
 
 impl VerifierPolicy {
-    /// `max_token_len` はバイト長の上限。`TokenKind::Logout` では、最悪の形の N_max 件の組を載せた
+    /// `max_token_len` はバイト長の上限。`PolicyKind::Logout` では、最悪の形の N_max 件の組を載せた
     /// `logout_token` の長さ以上を渡す（`SIGN-16` の関連・`RVPG-16`・`OCL-41`）。この関数は下限を強制しない。
     pub(crate) fn new(
         issuer: ExpectedIssuer,
         audience: ExpectedAudience,
-        kind: TokenKind,
+        kind: PolicyKind,
         allowed: Vec<AllowedAlg>,
         max_token_len: usize,
     ) -> Result<Self, PolicyRejected> {
@@ -245,6 +291,8 @@ pub(crate) enum Rejection {
     Expired,
     /// `nbf` が未来（`now < nbf`。許容 0。`SIGN-16`）。
     NotYetValid,
+    /// ID トークンの `iat` が許容幅を越えて未来（`CLM-20`）。
+    IssuedInFuture,
     MissingClaim,
     ForbiddenClaim,
 }
@@ -264,6 +312,7 @@ impl Rejection {
             Rejection::AudMismatch => "aud_mismatch",
             Rejection::Expired => "expired",
             Rejection::NotYetValid => "not_yet_valid",
+            Rejection::IssuedInFuture => "issued_in_future",
             Rejection::MissingClaim => "missing_claim",
             Rejection::ForbiddenClaim => "forbidden_claim",
         }
@@ -288,6 +337,7 @@ impl Rejection {
             Rejection::AudMismatch => prefixed!("aud_mismatch"),
             Rejection::Expired => prefixed!("expired"),
             Rejection::NotYetValid => prefixed!("not_yet_valid"),
+            Rejection::IssuedInFuture => prefixed!("issued_in_future"),
             Rejection::MissingClaim => prefixed!("missing_claim"),
             Rejection::ForbiddenClaim => prefixed!("forbidden_claim"),
         }
@@ -465,7 +515,7 @@ pub(crate) fn check_header(
     let alg = AllowedAlg::from_exact_name(&jws.alg)
         .filter(|a| policy.allowed.contains(a))
         .ok_or(Rejection::AlgNotAllowed)?;
-    if jws.typ.as_deref() != Some(policy.kind.typ()) {
+    if jws.typ.as_deref() != Some(policy.kind.token_kind().typ()) {
         return Err(Rejection::TypMismatch);
     }
     // 空の `kid` は無いものとして扱う。
@@ -615,14 +665,14 @@ impl fmt::Debug for AcceptedClaims {
 /// 段 5: クレーム。方針は段 2 で結び付いたものだけを使う。`now` は UNIX 秒で、時計は直接読まない。`exp <= now` は拒否し許容は置かない（`SIGN-17`）。
 /// `nbf` は任意で、あるなら整数の秒に限り `now < nbf` を拒む。許容は置かない（全種別。`SIGN-16`）。
 /// ID トークンは、他の `aud` と、`client_id` でない `azp` も拒否する（OIDC Core 3.1.3.7。信頼する追加の `aud` は無い）。
-// TODO(TASK-320): 未来の `iat` の拒否（許容幅の扱いが未決）。
+/// ID トークンの `iat` は、現在から方針の許容幅を越えて未来なら拒む（ちょうどは通す。`CLM-20`）。
 pub(crate) fn check_claims(
     accepted: SignatureAccepted,
     now: i64,
 ) -> Result<AcceptedClaims, Rejection> {
     let policy = accepted.policy;
     let claims = accepted.claims;
-    let kind = policy.kind;
+    let kind = policy.kind.token_kind();
     if kind
         .forbidden_claims()
         .iter()
@@ -662,8 +712,13 @@ pub(crate) fn check_claims(
         Some(_) => return Err(Rejection::Malformed),
     }
     // `iat` は整数、文字列のクレームは空でない文字列に限る（クレームの形。あるものだけ見る）。
-    if !matches!(claims.get("iat"), Some(ClaimValue::Int(_))) {
+    let Some(ClaimValue::Int(iat)) = claims.get("iat") else {
         return Err(Rejection::Malformed);
+    };
+    if let PolicyKind::Id(tolerance) = policy.kind
+        && iat.saturating_sub(now) > tolerance.0
+    {
+        return Err(Rejection::IssuedInFuture);
     }
     for name in ["sub", "sid", "jti", "client_id", "scope"] {
         match claims.get(name) {

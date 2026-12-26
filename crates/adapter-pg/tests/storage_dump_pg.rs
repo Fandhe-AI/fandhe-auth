@@ -275,7 +275,8 @@ fn recovery_reading_detects_plain_forms_only() {
     use fandhe_auth_it_harness::scan_registry::{StageLabel, ValueRegistry};
     use fandhe_auth_secret::SecretString;
 
-    let (id, secret) = (rand_secret(), rand_secret());
+    let id = base64url(&sha256(&rand_secret())[..8]);
+    let secret = base64url(&sha256(&rand_secret())[..16]);
     let whole = format!("{id}.{secret}");
     let mut reg = ValueRegistry::new();
     let stage = StageLabel::new(common::storage_dump::STAGE).expect("stage");

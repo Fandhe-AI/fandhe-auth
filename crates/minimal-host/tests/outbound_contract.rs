@@ -72,6 +72,13 @@ enum Mutation {
     ResendsOnRedirect,
     RedirectAsSuccess,
     RedirectAsError,
+    AddsGzipEncodingHeader,
+    AddsIdentityEncodingHeader,
+    ReplacesBody,
+    EncodesBody,
+    EncodesLargeBodyOnly,
+    NormalizesBody,
+    SkipsRequestsWithBody,
 }
 
 /// 同じ方法・ヘッダ・本文で `url` へ送る要求。
@@ -84,6 +91,38 @@ fn copy_to(req: &OutboundRequest, url: String) -> OutboundRequest {
         Some(body) => copy.with_body(SecretString::new(body.expose())),
         None => copy,
     }
+}
+
+/// 本文を持つ要求だけを、符号化した形に書き換える。本文は UTF-8 なので、圧縮の代わりに別の文字列へ置き換える。
+fn encoded(req: OutboundRequest, mutation: Mutation) -> OutboundRequest {
+    let Some(length) = req.body().map(|body| body.expose().len()) else {
+        return req;
+    };
+    if matches!(mutation, Mutation::EncodesLargeBodyOnly) && length < 1024 {
+        return req;
+    }
+    let header = match mutation {
+        Mutation::ReplacesBody => None,
+        Mutation::AddsIdentityEncodingHeader => Some(("content-encoding", "identity")),
+        _ => Some(("Content-Encoding", "gzip")),
+    };
+    let replaces = matches!(
+        mutation,
+        Mutation::ReplacesBody | Mutation::EncodesBody | Mutation::EncodesLargeBodyOnly
+    );
+    if matches!(mutation, Mutation::NormalizesBody) {
+        let body = req.body().map_or("", SecretString::expose);
+        let normalized = body.replace("%2E", ".");
+        return copy_to(&req, req.url().to_owned()).with_body(SecretString::new(normalized));
+    }
+    let mut changed = copy_to(&req, req.url().to_owned());
+    if let Some((name, value)) = header {
+        changed = changed.with_header(name, SecretString::new(value));
+    }
+    if replaces {
+        changed = changed.with_body(SecretString::new(format!("encoded:{length}")));
+    }
+    changed
 }
 
 /// `response` が `Location` を持つ 3xx なら、移動先の絶対 URL。`/` で始まる値は `from` の authority に合わせる。
@@ -221,6 +260,18 @@ impl OutboundHttp for Mutant {
                 .send(req)
                 .await
                 .map(|_| OutboundResponse::new(201, Vec::new(), SecretString::new(""))),
+            Mutation::SkipsRequestsWithBody if req.body().is_some() => Ok(OutboundResponse::new(
+                200,
+                Vec::new(),
+                SecretString::new(""),
+            )),
+            Mutation::SkipsRequestsWithBody => self.inner.send(req).await,
+            Mutation::AddsGzipEncodingHeader
+            | Mutation::AddsIdentityEncodingHeader
+            | Mutation::ReplacesBody
+            | Mutation::EncodesBody
+            | Mutation::EncodesLargeBodyOnly
+            | Mutation::NormalizesBody => self.inner.send(encoded(req, self.mutation)).await,
         }
     }
 }
@@ -283,7 +334,7 @@ fn expected(
 #[test]
 fn test_client_passes_every_case() {
     let report = block_on(run_outbound_contract(client));
-    assert_eq!((report.ran(), report.failures()), (7, &[][..]));
+    assert_eq!((report.ran(), report.failures()), (8, &[][..]));
 }
 
 #[test]
@@ -361,7 +412,7 @@ fn never_resolving_is_detected() {
         .filter(|(_, v)| *v == OutboundViolation::NotResolved)
         .map(|(case, _)| *case)
         .collect();
-    assert_eq!(unresolved.len(), 7);
+    assert_eq!(unresolved.len(), 8);
 }
 
 #[test]
@@ -371,6 +422,7 @@ fn always_timing_out_is_detected() {
     assert!(failures.contains(&(OutboundCase::SlowSuccess, OutboundViolation::Failed)));
     assert!(failures.contains(&(OutboundCase::UntrustedCa, OutboundViolation::Failed)));
     assert!(failures.contains(&(OutboundCase::Redirect, OutboundViolation::Failed)));
+    assert!(failures.contains(&(OutboundCase::Unencoded, OutboundViolation::Failed)));
     for case in TIMEOUT_CASES {
         assert!(failures.contains(&(case, OutboundViolation::TimedOutTooEarly)));
     }
@@ -396,7 +448,8 @@ fn rewriting_the_status_is_detected() {
                 OutboundCase::Success,
                 OutboundCase::SlowSuccess,
                 OutboundCase::UntrustedCa,
-                OutboundCase::Redirect
+                OutboundCase::Redirect,
+                OutboundCase::Unencoded
             ],
             OutboundViolation::WrongStatus
         )
@@ -505,5 +558,47 @@ fn returning_an_error_for_a_redirect_is_detected() {
     assert_eq!(
         run_mutant(Mutation::RedirectAsError).failures(),
         redirect_violations(&[OutboundViolation::Failed])
+    );
+}
+
+/// `RVPG-16`（TASK-401 4/8）: 内容の符号化を付けず、本文を渡したまま送る。
+#[test]
+fn encoding_the_content_is_detected() {
+    use OutboundViolation::{BodyChanged, ContentEncodingAdded};
+    for (mutation, violations) in [
+        (
+            Mutation::AddsGzipEncodingHeader,
+            &[ContentEncodingAdded][..],
+        ),
+        (
+            Mutation::AddsIdentityEncodingHeader,
+            &[ContentEncodingAdded],
+        ),
+        (Mutation::ReplacesBody, &[BodyChanged]),
+        (Mutation::NormalizesBody, &[BodyChanged]),
+        (Mutation::EncodesBody, &[ContentEncodingAdded, BodyChanged]),
+        (
+            Mutation::EncodesLargeBodyOnly,
+            &[ContentEncodingAdded, BodyChanged],
+        ),
+    ] {
+        let expected: Vec<_> = violations
+            .iter()
+            .map(|violation| (OutboundCase::Unencoded, *violation))
+            .collect();
+        assert_eq!(run_mutant(mutation).failures(), expected);
+    }
+}
+
+/// 要求の件数を見て、送らない実装を「付けていない」と数えない。
+#[test]
+fn answering_without_sending_the_body_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::SkipsRequestsWithBody).failures(),
+        [
+            (OutboundCase::Redirect, OutboundViolation::WrongStatus),
+            (OutboundCase::Redirect, OutboundViolation::RequestCount),
+            (OutboundCase::Unencoded, OutboundViolation::RequestCount),
+        ]
     );
 }

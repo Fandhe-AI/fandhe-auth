@@ -1,7 +1,7 @@
 //! ログインの完了の時刻が鮮度の起点に数えられ、窓の内は再認証なしで通ることの試験（`SESS-40`・`IDLK-24`）。
 //!
 //! 保存先などは親の〔モック〕で、合格を充足や確定の根拠にしない（`ACPT-7`）。5 分は初期値で、
-//! 要件の値として確かめたものではない。W を過ぎた側は #1721、エージェントの承認の流れは `TASK-238`。
+//! 要件の値として確かめたものではない。W を過ぎた側は `login_expiry_tests`、エージェントの承認の流れは `TASK-238`。
 //! 失敗の表示には操作の名前・時刻・件数だけを出す（`SECR-23`）。
 
 use super::window_boundary_tests::{
@@ -27,7 +27,7 @@ fn time_within_state_ttl(login_at: i64, now_ms: i64) -> i64 {
 }
 
 /// 2 回目の完了の要求。系譜と乱数は [`with_session`] の 1 回目と重ねない。
-fn second_login(rng: &FixedRng, at_ms: i64) -> Request<'_> {
+pub(super) fn second_login(rng: &FixedRng, at_ms: i64) -> Request<'_> {
     Request {
         rng,
         lineage: 2,

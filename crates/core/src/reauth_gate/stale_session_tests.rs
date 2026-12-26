@@ -21,19 +21,20 @@ use crate::contact_change::{
     change_contact_with_session,
 };
 use crate::db_contract::{
-    AgentRegistrationRevocation, Contact, CredentialId, CredentialName, CredentialRevocation,
-    CredentialStore, LeasedOutboxNotice, LedgerWriterId, NewCredential, NewRecoveryCode,
-    OutboxEntryId, OutboxSenderId, PresentedRecoveryCode, PrincipalHandle, PrincipalId,
-    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCodeId,
-    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RevocationStore,
-    SessionRevocation, SessionScope, StoreError, StoredCredential,
+    ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession, Contact,
+    CredentialId, CredentialName, CredentialRevocation, CredentialStore, LeasedOutboxNotice,
+    LedgerWriterId, NewCredential, OutboxEntryId, OutboxSenderId, PresentedRecoveryCode,
+    PrincipalHandle, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore,
+    RevocationStore, SessionRevocation, SessionScope, SessionStore, StoreError, StoredCredential,
 };
-use crate::host_authorizer::admin_operation::AdminOperationEffect;
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{FakeHostAuthorizer, Injected as HostInjected};
 use crate::host_authorizer::{Decision, HostAuthorized, ResourceId};
 use crate::invitation::{RegistrationResponseRejection, RegistrationVerifyPort};
-use crate::invitation_issue::{InvitationIssueRequest, issue_invitation_with_session};
+use crate::invitation_issue::{
+    InvitationIssueEffect, InvitationIssueRequest, issue_invitation_with_session,
+};
 use crate::ledger_append::tests::CountingLedger;
 use crate::passkey_add::{
     PasskeyAddFinishError, PasskeyAddFinishRequest, PasskeyAddStartError, PasskeyAddStartRequest,
@@ -46,10 +47,11 @@ use crate::passkey_state::StateId;
 use crate::passkey_state::consume_tests::MemStore;
 use crate::ports::Clock;
 use crate::ports::fixed::FixedRng;
+use crate::recovery_code_issue::generate_recovery_codes;
 use crate::recovery_code_reissue::{RecoveryCodeReissueError, reissue_recovery_codes_with_session};
 use crate::session_value::completion_tests::{
     EXPIRY, Model, attempt_reauthentication, authenticated_at, authentication_of, block_on,
-    foreign_value, grant_standard, person, presented,
+    grant_standard, person, presented,
 };
 use crate::session_value::rejection_tests::{TRIALS, finish};
 
@@ -72,6 +74,16 @@ const TARGET: u8 = 1;
 const SPARE: u8 = 2;
 const ADDED: u8 = 7;
 
+/// 再発行に使う乱数の seed。
+const CODE_SEED: u64 = 100;
+
+/// `CODE_SEED` で発行される識別部の先頭バイトの並び。
+fn reissued_ids() -> Vec<u8> {
+    let generated = generate_recovery_codes(&FixedRng::new(CODE_SEED)).expect("generated");
+    let (codes, _) = generated.into_parts();
+    codes.iter().map(|c| c.id().as_bytes()[0]).collect()
+}
+
 /// 保存された資源。秘密値は持たない。
 #[derive(Clone, PartialEq)]
 struct Account {
@@ -93,6 +105,8 @@ struct World {
     other_operations: AtomicUsize,
     /// 操作に渡す再認証の窓。
     window: Option<Duration>,
+    /// 状態を変える側が受けた条件。
+    conditions: Mutex<Vec<ActingSessionCondition>>,
 }
 
 /// 拒否の前後で比べる状態。`Debug` は実装しない。
@@ -124,6 +138,7 @@ impl World {
             verifications: AtomicUsize::new(0),
             other_operations: AtomicUsize::new(0),
             window: WINDOW,
+            conditions: Mutex::default(),
         }
     }
 
@@ -360,15 +375,26 @@ impl ContactChangeEffect for Effect<'_> {
 
     fn apply(self, change: ContactChange) -> impl Future<Output = ()> + Send {
         self.0.account.lock().unwrap().contact = Some(change.contact().clone());
+        let acting = change.acting_session();
+        let copy = ActingSessionCondition::new(
+            AuthenticatedSession::new(acting.session().clone(), acting.principal().clone()),
+            acting.at_ms(),
+        );
+        self.0.conditions.lock().unwrap().push(copy);
         ready(())
     }
 }
 
-impl AdminOperationEffect for Effect<'_> {
+impl InvitationIssueEffect for Effect<'_> {
     type Output = ();
 
-    fn apply(self, _: &HostAuthorized<'_>) -> impl Future<Output = ()> + Send {
+    fn apply(
+        self,
+        _: &HostAuthorized<'_>,
+        acting: ActingSessionCondition,
+    ) -> impl Future<Output = ()> + Send {
         self.0.account.lock().unwrap().invitations += 1;
+        self.0.conditions.lock().unwrap().push(acting);
         ready(())
     }
 }
@@ -466,23 +492,20 @@ fn attempt(
             }
         }
         Operation::Reissue => {
-            let code = NewRecoveryCode::new(
-                RecoveryCodeId::new(vec![ADDED]).expect("code id"),
-                foreign_value(trial),
-            )
-            .expect("code");
             match block_on(reissue_recovery_codes_with_session(
                 &world.model,
                 world,
                 &presented,
-                vec![code],
+                &FixedRng::new(CODE_SEED),
                 now_ms,
                 world.window,
             )) {
-                Ok(()) => Ok(()),
+                Ok(_) => Ok(()),
                 Err(RecoveryCodeReissueError::Gate(refusal)) => Err(refusal),
                 Err(
-                    RecoveryCodeReissueError::InvalidCodes | RecoveryCodeReissueError::Reissue(_),
+                    RecoveryCodeReissueError::Random(_)
+                    | RecoveryCodeReissueError::InvalidCodes
+                    | RecoveryCodeReissueError::Reissue(_),
                 ) => panic!("{operation:?}: not the gate"),
             }
         }
@@ -549,7 +572,7 @@ fn expected_after(operation: Operation, before: Snapshot) -> Snapshot {
             want.account.passkeys = vec![SPARE];
             want.ledger_appends += 1;
         }
-        Operation::Reissue => want.account.recovery_codes = vec![ADDED],
+        Operation::Reissue => want.account.recovery_codes = reissued_ids(),
         Operation::ChangeContact => {
             want.account.contact = Contact::new("tst@example.invalid".to_owned());
         }
@@ -628,6 +651,32 @@ fn sess_45_the_same_session_works_after_reauthentication() {
     }
 }
 
+// SESS-38: 本番の完了の入口で作ったセッションでも、条件はそのセッションと本人を指す。
+#[test]
+fn sess_38_the_condition_points_at_the_issued_session() {
+    let now_ms = DONE + 1;
+    for operation in [Operation::ChangeContact, Operation::Invite] {
+        let (world, value, state_id) = World::new(DONE);
+        let current = block_on(world.model.authenticate_session(&presented(&value), now_ms))
+            .expect("store")
+            .expect("live");
+        let got = attempt(&world, operation, &value, &state_id, now_ms, 0);
+        assert!(got.is_ok(), "{operation:?}");
+        let conditions = world.conditions.lock().unwrap();
+        assert!(conditions.len() == 1, "{operation:?}");
+        let acting = &conditions[0];
+        assert!(
+            acting.session().expose() == current.session().expose()
+                && acting.principal() == current.principal()
+                && acting.principal() == &person(WHO)
+                && acting.at_ms() == now_ms,
+            "{operation:?}: another session"
+        );
+    }
+}
+
+#[cfg(test)]
+mod login_expiry_tests;
 #[cfg(test)]
 mod login_freshness_tests;
 #[cfg(test)]
