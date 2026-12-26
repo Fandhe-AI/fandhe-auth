@@ -111,152 +111,167 @@ fn plg41_common_invariants_are_core_runtime_checks_for_every_method() {
     }
 }
 
+/// 期待値の 1 行。組と根拠も固定する（組の割り当ての正本は `PLG-36`）。
+type Row = (CheckId, ContractSuite, &'static [&'static str]);
+
+fn rows(items: &[CheckItem], stage: CheckStage) -> Vec<Row> {
+    items
+        .iter()
+        .filter(|i| i.stage == stage)
+        .map(|i| (i.id, i.suite, i.refs))
+        .collect()
+}
+
 #[test]
 fn plg42_method_specific_registration_items_match_exactly() {
     use CheckId as I;
-    let expected: [(ExternalAuthMethod, &[CheckId]); 3] = [
+    use ContractSuite::{OAuth as A, Oidc as O, Saml as S};
+    let expected: [(ExternalAuthMethod, &[Row]); 3] = [
         (
             ExternalAuthMethod::Oidc,
             &[
-                I::Issuer,
-                I::ClientId,
-                I::AllowedSigningAlgorithms,
-                I::JwksUri,
-                I::PkceS256Support,
-                I::ClientSecretMethod,
+                (I::Issuer, O, &["PLG-42"]),
+                (I::ClientId, O, &["PLG-42"]),
+                (I::AllowedSigningAlgorithms, O, &["PLG-42"]),
+                (I::JwksUri, O, &["PLG-42"]),
+                (I::PkceS256Support, O, &["PLG-42"]),
+                (I::ClientSecretMethod, O, &["PLG-42"]),
             ],
         ),
         (
             ExternalAuthMethod::OAuth,
             // 許可する署名方式は無い。
             &[
-                I::ClientId,
-                I::AuthorizationEndpoint,
-                I::TokenEndpoint,
-                I::UserinfoEndpoint,
-                I::PkceS256Support,
-                I::SubjectSource,
-                I::ClientSecretMethod,
+                (I::ClientId, A, &["PLG-42"]),
+                (I::AuthorizationEndpoint, A, &["PLG-42"]),
+                (I::TokenEndpoint, A, &["PLG-42"]),
+                (I::UserinfoEndpoint, A, &["PLG-42"]),
+                (I::PkceS256Support, A, &["PLG-42"]),
+                (I::SubjectSource, A, &["PLG-42"]),
+                (I::ClientSecretMethod, A, &["PLG-42"]),
             ],
         ),
         (
             ExternalAuthMethod::Saml,
             // OAuth 固有の項目・送り方・`Recipient`・`Destination` は無い。
             &[
-                I::IdpEntityId,
-                I::IdpVerificationKey,
-                I::AllowedSigningAlgorithms,
-                I::SpAudience,
-                I::AcsUrl,
+                (I::IdpEntityId, S, &["PLG-42"]),
+                (I::IdpVerificationKey, S, &["PLG-42"]),
+                (I::AllowedSigningAlgorithms, S, &["PLG-42"]),
+                (I::SpAudience, S, &["PLG-42"]),
+                (I::AcsUrl, S, &["PLG-42"]),
             ],
         ),
     ];
-    for (method, ids) in expected {
-        let actual: Vec<CheckId> = method_check_table(method)
-            .specific
-            .iter()
-            .filter(|i| i.stage == Registration)
-            .map(|i| i.id)
-            .collect();
-        assert_eq!(actual, ids, "{method:?}");
+    for (method, expected) in expected {
+        let table = method_check_table(method);
+        assert_eq!(rows(table.specific, Registration), expected, "{method:?}");
     }
 }
 
-/// 上の固有の登録の項目を除く、残りの必須項目。行を消すと落ちる。
+/// 上の固有の登録の項目を除く、残りの必須項目。行を消すか、組・根拠を変えると落ちる。
 #[test]
 fn plg41_plg43_remaining_items_match_exactly() {
     use CheckId as I;
-    let ids = |items: &[CheckItem], stage: CheckStage| -> Vec<CheckId> {
-        items
-            .iter()
-            .filter(|i| i.stage == stage)
-            .map(|i| i.id)
-            .collect()
-    };
-    let common: [(CheckStage, &[CheckId]); 3] = [
+    use ContractSuite::{Common as C, OAuth as A, Oidc as O, Saml as S};
+    let common: [(CheckStage, &[Row]); 3] = [
         (
             Registration,
             &[
-                I::ConnectionId,
-                I::PluginId,
-                I::DescriptorMethodConsistency,
-                I::SelfIssuerCollision,
-                I::ConfigCheck,
+                (I::ConnectionId, C, &["PLG-42"]),
+                (I::PluginId, C, &["PLG-42"]),
+                (I::DescriptorMethodConsistency, C, &["PLG-42", "PLG-43"]),
+                (I::SelfIssuerCollision, C, &["PLG-29", "PLG-42"]),
+                (I::ConfigCheck, C, &["HOST-17", "PLG-42"]),
             ],
         ),
         (
             CoreRuntime,
             &[
-                I::StartSelectionBinding,
-                I::FlowResultBinding,
-                I::SingleUse,
-                I::StableSubject,
-                I::SecretRedaction,
-                I::DisabledConnectionRejection,
-                I::EvidenceMatch,
+                (I::StartSelectionBinding, C, &["PLG-1"]),
+                (I::FlowResultBinding, C, &["PLG-2"]),
+                (I::SingleUse, C, &["PLG-3"]),
+                (I::StableSubject, C, &["PLG-15"]),
+                (I::SecretRedaction, C, &["PLG-38"]),
+                (I::DisabledConnectionRejection, C, &["PLG-40"]),
+                (I::EvidenceMatch, C, &["PLG-43"]),
             ],
         ),
-        (PluginContract, &[I::InvariantViolationRejection]),
+        (
+            PluginContract,
+            &[(
+                I::InvariantViolationRejection,
+                C,
+                &["PLG-1", "PLG-2", "PLG-3", "PLG-15", "PLG-38", "PLG-40"],
+            )],
+        ),
     ];
     // (方式, 本体の実行時, 契約テスト)
-    let specific: [(ExternalAuthMethod, &[CheckId], &[CheckId]); 3] = [
+    let specific: [(ExternalAuthMethod, &[Row], &[Row]); 3] = [
         (
             ExternalAuthMethod::Oidc,
             &[
-                I::PkceS256,
-                I::State,
-                I::Nonce,
-                I::Iss,
-                I::Aud,
-                I::Alg,
-                I::Azp,
+                (I::PkceS256, O, &["PLG-6"]),
+                (I::State, C, &["PLG-5"]),
+                (I::Nonce, O, &["PLG-5", "PLG-7"]),
+                (I::Iss, C, &["PLG-43"]),
+                (I::Aud, C, &["PLG-43"]),
+                (I::Alg, C, &["PLG-43"]),
+                (I::Azp, C, &["PLG-43"]),
             ],
             &[
-                I::IdTokenSignature,
-                I::Alg,
-                I::Iss,
-                I::Aud,
-                I::Azp,
-                I::IdTokenTime,
+                (I::IdTokenSignature, O, &["PLG-8"]),
+                (I::Alg, O, &["PLG-8"]),
+                (I::Iss, O, &["PLG-9"]),
+                (I::Aud, O, &["PLG-9"]),
+                (I::Azp, O, &["PLG-9"]),
+                (I::IdTokenTime, O, &["PLG-10"]),
             ],
         ),
         (
             ExternalAuthMethod::OAuth,
-            &[I::PkceS256, I::AccessTokenAudience, I::UserinfoSubject],
-            &[I::AccessTokenAudience, I::UserinfoSubject],
+            &[
+                (I::PkceS256, A, &["PLG-6"]),
+                (I::AccessTokenAudience, C, &["PLG-43"]),
+                (I::UserinfoSubject, C, &["PLG-43"]),
+            ],
+            &[
+                (I::AccessTokenAudience, A, &["PLG-14"]),
+                (I::UserinfoSubject, A, &["PLG-14"]),
+            ],
         ),
         (
             ExternalAuthMethod::Saml,
             &[
-                I::InResponseTo,
-                I::SamlAudience,
-                I::Recipient,
-                I::Destination,
-                I::ReplayRejection,
+                (I::InResponseTo, C, &["PLG-43"]),
+                (I::SamlAudience, C, &["PLG-43"]),
+                (I::Recipient, C, &["PLG-43"]),
+                (I::Destination, C, &["PLG-43"]),
+                (I::ReplayRejection, S, &["PLG-34"]),
             ],
             &[
-                I::XmlSignature,
-                I::SignedElementMatch,
-                I::InResponseTo,
-                I::SamlAudience,
-                I::Recipient,
-                I::Destination,
-                I::AssertionExpiry,
-                I::SignatureWrappingRejection,
-                I::ParserDifferentialRejection,
-                I::CommentInjectionRejection,
-                I::KeyInfoKeyRejection,
-                I::UnsignedAssertionRejection,
+                (I::XmlSignature, S, &["PLG-33"]),
+                (I::SignedElementMatch, S, &["PLG-33"]),
+                (I::InResponseTo, S, &["PLG-33", "PLG-34"]),
+                (I::SamlAudience, S, &["PLG-33"]),
+                (I::Recipient, S, &["PLG-33"]),
+                (I::Destination, S, &["PLG-33"]),
+                (I::AssertionExpiry, S, &["PLG-33"]),
+                (I::SignatureWrappingRejection, S, &["PLG-33", "PLG-36"]),
+                (I::ParserDifferentialRejection, S, &["PLG-36"]),
+                (I::CommentInjectionRejection, S, &["PLG-36"]),
+                (I::KeyInfoKeyRejection, S, &["PLG-36"]),
+                (I::UnsignedAssertionRejection, S, &["PLG-33"]),
             ],
         ),
     ];
     for (method, runtime, contract) in specific {
         let table = method_check_table(method);
         for (stage, expected) in common {
-            assert_eq!(ids(table.common, stage), expected, "{method:?} {stage:?}");
+            assert_eq!(rows(table.common, stage), expected, "{method:?} {stage:?}");
         }
-        assert_eq!(ids(table.specific, CoreRuntime), runtime, "{method:?}");
-        assert_eq!(ids(table.specific, PluginContract), contract, "{method:?}");
+        assert_eq!(rows(table.specific, CoreRuntime), runtime, "{method:?}");
+        assert_eq!(rows(table.specific, PluginContract), contract, "{method:?}");
     }
 }
 

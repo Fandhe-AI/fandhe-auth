@@ -107,6 +107,7 @@ pub(crate) enum CheckId {
 pub(crate) struct CheckItem {
     pub(crate) id: CheckId,
     pub(crate) stage: CheckStage,
+    /// 段によらず、その項目を確かめる契約テストの組。組に入れる項目は、`stage` ではなく `suite` で引く。
     pub(crate) suite: ContractSuite,
     /// 根拠のビヘイビア ID。
     pub(crate) refs: &'static [&'static str],
