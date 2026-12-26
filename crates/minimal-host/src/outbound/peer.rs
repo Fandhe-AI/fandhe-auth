@@ -258,7 +258,9 @@ struct Received {
     altered: bool,
 }
 
-/// ヘッダと `Content-Length` 分の本文を読み切る。中身は照合して捨てる。
+/// ヘッダと本文（`Content-Length` 分か chunked の終わりまで）を読み切る。中身は照合して捨てる。
+///
+/// `Transfer-Encoding` は `chunked` だけを復号し、ほかの値を含む要求は本文の改変に数える。
 fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<Received> {
     let mut received = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -266,17 +268,29 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
         if let Some(at) = received.windows(4).position(|w| w == b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&received[..at]);
             let fields = || head.split("\r\n").filter_map(|line| line.split_once(':'));
-            let length = fields()
-                .find_map(|(name, value)| {
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse::<usize>().ok())?
-                })
-                .unwrap_or(0);
-            if received.len() >= at + 4 + length {
+            let codings: Vec<String> = fields()
+                .filter(|(name, _)| name.trim().eq_ignore_ascii_case("transfer-encoding"))
+                .flat_map(|(_, value)| value.split(','))
+                .map(|coding| coding.trim().to_ascii_lowercase())
+                .collect();
+            let rest = &received[at + 4..];
+            let body = if codings.last().is_some_and(|last| last == "chunked") {
+                dechunk(rest)?
+            } else {
+                let length = fields()
+                    .find_map(|(name, value)| {
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                (rest.len() >= length).then(|| (rest.to_vec(), false))
+            };
+            if let Some((body, encoded_trailer)) = body {
+                let other_coding = !(codings.is_empty() || codings == ["chunked"]);
                 return Ok(Received {
-                    content_encoded: fields()
-                        .any(|(name, _)| name.trim().eq_ignore_ascii_case("content-encoding")),
-                    altered: expected.is_some_and(|body| body != &received[at + 4..]),
+                    content_encoded: encoded_trailer
+                        || fields().any(|(name, _)| is_content_encoding(name)),
+                    altered: expected.is_some_and(|expected| other_coding || expected != body),
                 });
             }
         }
@@ -285,6 +299,56 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         received.extend_from_slice(&chunk[..count]);
+    }
+}
+
+fn is_content_encoding(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("content-encoding")
+}
+
+/// chunked の本文を復号する。
+/// - 戻り値: 本文と、トレーラーに `Content-Encoding` があるか。終わりが未着なら `None`
+/// - エラー: 大きさの行やチャンクの区切りが壊れている
+fn dechunk(mut data: &[u8]) -> io::Result<Option<(Vec<u8>, bool)>> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidData);
+    let line_end = |data: &[u8]| data.windows(2).position(|w| w == b"\r\n");
+    let mut body = Vec::new();
+    loop {
+        let Some(at) = line_end(data) else {
+            return Ok(None);
+        };
+        let line = String::from_utf8_lossy(&data[..at]);
+        let digits = line.split(';').next().unwrap_or_default().trim();
+        if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
+        let size = usize::from_str_radix(digits, 16).map_err(|_| invalid())?;
+        data = &data[at + 2..];
+        if size == 0 {
+            break;
+        }
+        let Some(end) = size.checked_add(2).filter(|end| *end <= data.len()) else {
+            return Ok(None);
+        };
+        if &data[size..end] != b"\r\n" {
+            return Err(invalid());
+        }
+        body.extend_from_slice(&data[..size]);
+        data = &data[end..];
+    }
+    let mut encoded = false;
+    loop {
+        let Some(at) = line_end(data) else {
+            return Ok(None);
+        };
+        if at == 0 {
+            return Ok(Some((body, encoded)));
+        }
+        let line = String::from_utf8_lossy(&data[..at]);
+        encoded |= line
+            .split_once(':')
+            .is_some_and(|(name, _)| is_content_encoding(name));
+        data = &data[at + 2..];
     }
 }
 
@@ -341,5 +405,62 @@ mod tests {
             assert!(read("", body, Some(expected)).altered, "{body:?}");
         }
         assert!(!read("", b"anything", None).altered);
+    }
+
+    fn read_raw(message: &str, expected: &[u8]) -> io::Result<Received> {
+        // 1 回の読みで届かない形にする。
+        let (first, second) = message.as_bytes().split_at(message.len() - 3);
+        read_request(&mut first.chain(second), Some(expected))
+    }
+
+    fn chunked(coding: &str, rest: &str) -> String {
+        format!("POST / HTTP/1.1\r\nTransfer-Encoding: {coding}\r\n\r\n{rest}")
+    }
+
+    #[test]
+    fn a_chunked_body_is_decoded_before_comparing() {
+        let split = "4;ext=1\r\nlogo\r\nA\r\nut_token=a\r\n0\r\n\r\n";
+        let expected: &[u8] = b"logout_token=a";
+        for coding in ["chunked", "Chunked"] {
+            let received = read_raw(&chunked(coding, split), expected).expect("request");
+            assert!(!received.altered, "{coding}");
+            assert!(!received.content_encoded, "{coding}");
+        }
+        let other = read_raw(&chunked("chunked", split), b"logout_token=b").expect("request");
+        assert!(other.altered);
+    }
+
+    #[test]
+    fn a_transfer_coding_other_than_chunked_is_altered() {
+        let body = "3\r\na=1\r\n0\r\n\r\n";
+        for coding in ["gzip, chunked", "chunked, chunked"] {
+            let received = read_raw(&chunked(coding, body), b"a=1").expect("request");
+            assert!(received.altered, "{coding}");
+        }
+        let received = read_raw(&chunked("gzip", "a=1"), b"a=1").expect("request");
+        assert!(received.altered);
+    }
+
+    #[test]
+    fn content_encoding_in_a_chunked_trailer_is_counted() {
+        let body = "3\r\na=1\r\n0\r\nContent-Encoding: gzip\r\n\r\n";
+        let received = read_raw(&chunked("chunked", body), b"a=1").expect("request");
+        assert!(received.content_encoded);
+    }
+
+    #[test]
+    fn a_broken_or_unfinished_chunked_body_is_not_a_request() {
+        for body in [
+            "x\r\n",
+            "+3\r\na=1\r\n0\r\n\r\n",
+            "2\r\na=1\r\n0\r\n\r\n",
+            "3\r\na=1\r\n",
+            "ffffffffffffffff\r\na=1\r\n",
+        ] {
+            assert!(
+                read_raw(&chunked("chunked", body), b"a=1").is_err(),
+                "{body:?}"
+            );
+        }
     }
 }
