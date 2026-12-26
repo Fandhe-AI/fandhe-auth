@@ -3,7 +3,7 @@
 //! `state`・`nonce`・PKCE の `code_verifier` は認可要求ごとにここで作り、呼び出し側から受ける口は置かない
 //! （`OCL-59` の (a) の開始側）。HTTP・乱数・SHA-256 は trait で受け、依存は足さない（`LIB-16`・`DPOL-4`）。
 //! 本番の `https` だけを扱う。名前は仮称で、満たしたとは言わない（`ACPT-7`）。
-// TODO(TASK-321): コールバックでの結び付けの照合と期限の検査、`state` の一度だけの使用。
+// TODO(TASK-321): `state` の一度だけの使用と、開始した値の保存の口。
 // TODO(TASK-538): 開始した値の保存と、Cookie の `SameSite` の 2 構成の比較（CSRF-49）。
 
 mod callback;
@@ -22,6 +22,7 @@ pub(crate) use callback::IdTokenVerifyPort;
 pub(crate) use provider_metadata::VerifiedIssuer;
 
 use crate::thin_verifier::ExpectedIssuer;
+use crate::thin_verifier::id_token::VerificationClock;
 use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
 use request_values::{CodeVerifier, Nonce, RandomSource, RequestState, Sha256Port, code_challenge};
 use state_cookie::{BrowserBindingValue, StateCookieMaxAge, StateSetCookieValue};
@@ -44,8 +45,7 @@ pub(crate) struct AuthorizationSettings {
     client_id: String,
     redirect_uri: String,
     scopes: Vec<String>,
-    /// `state` の Cookie の有効時間。今は `Max-Age` だけに効く。
-    // TODO(TASK-321): 開始した値の期限の検査（#1177）も、この値を読む。
+    /// `state` の Cookie の有効時間。`Max-Age` と、開始した値の期限の両方に使う。
     state_cookie_max_age: StateCookieMaxAge,
 }
 
@@ -92,8 +92,8 @@ impl AuthorizationSettings {
         })
     }
 
-    /// `state` の Cookie の `Max-Age` の秒数を短くする。1〜600 だけを受ける（既定は 600。`CSRF-49`）。
-    /// 古いコールバックを拒む検査ではない。
+    /// `state` の Cookie の有効時間（秒）を短くする。1〜600 だけを受ける（既定は 600。`CSRF-49`）。
+    /// 開始からこの秒数が過ぎたコールバックは、Cookie が残っていても拒む（`OCL-49`）。
     pub(crate) fn with_state_cookie_max_age_secs(
         mut self,
         secs: u32,
@@ -113,6 +113,8 @@ pub(crate) enum StartRejected {
     TokenEndpointInvalid,
     S256NotSupported,
     RandomUnavailable,
+    /// 時刻が分からないか、期限を表せない。
+    ClockUnavailable,
 }
 
 /// 認可要求の URL。`state`・`nonce` を含むので秘密値の型で持つ。
@@ -140,8 +142,10 @@ pub(crate) struct PendingAuthorization {
     client_id: String,
     redirect_uri: String,
     token_endpoint: String,
-    /// 開始時の Cookie の値。コールバックではまだ照合していない。
+    /// 開始時の Cookie の値。コールバックで受けた値と比べる（`OCL-49`）。
     browser_binding: BrowserBindingValue,
+    /// 期限（UNIX 秒）。この時刻ちょうどからは受けない。
+    expires_at: i64,
 }
 
 impl fmt::Debug for PendingAuthorization {
@@ -181,11 +185,18 @@ impl AuthorizationStarter {
     }
 
     /// 認可要求を 1 つ作る。呼ぶたびに 4 つの値を新しく作り、`self` には残さない。
+    /// `clock` はコールバックと同じ時刻の基準にする。時刻が分からなければ何も返さない。
     pub(crate) fn start(
         &self,
         random: &dyn RandomSource,
         sha256: &dyn Sha256Port,
+        clock: &dyn VerificationClock,
     ) -> Result<StartedAuthorization, StartRejected> {
+        // 期限が Cookie の寿命より後ろにずれないよう、時刻は値を作る前に読む。
+        let expires_at = clock
+            .unix_seconds()
+            .and_then(|now| self.settings.state_cookie_max_age.expires_at(now))
+            .ok_or(StartRejected::ClockUnavailable)?;
         let unavailable = |_| StartRejected::RandomUnavailable;
         let state = RequestState::generate(random).map_err(unavailable)?;
         let nonce = Nonce::generate(random).map_err(unavailable)?;
@@ -222,6 +233,7 @@ impl AuthorizationStarter {
                 redirect_uri: self.settings.redirect_uri.clone(),
                 token_endpoint: self.metadata.token_endpoint().to_owned(),
                 browser_binding,
+                expires_at,
             },
             state_cookie,
         })
