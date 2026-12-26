@@ -102,6 +102,7 @@ fn record_limit_matches_config_limit() {
             SessionValueHash::new([0; 32]),
             0,
             i64::try_from(value.as_millis()).expect("fits"),
+            AuthConfig::new().session_idle_timeout(),
             0,
         );
         assert_eq!(check(value).is_ok(), row.is_ok());

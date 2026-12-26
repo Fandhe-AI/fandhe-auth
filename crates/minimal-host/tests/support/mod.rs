@@ -105,6 +105,7 @@ pub fn acting(store: &MemoryStore, owner: u8) -> ActingSessionCondition {
             value_hash(&value),
             NOW,
             FAR,
+            fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
             NOW,
         )
         .unwrap();

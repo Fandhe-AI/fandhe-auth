@@ -1406,6 +1406,13 @@ fn session_times_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn session_idle_table_has_three_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::session_idle_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
+}
+
+#[test]
 fn session_list_table_has_four_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::session_list_cases());

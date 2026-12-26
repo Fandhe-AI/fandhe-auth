@@ -7,6 +7,7 @@
 //! 失敗の理由は段の名前と件数だけで、接続 ID・本人・セッション ID を出さない（SECR-23〜27）。
 
 mod authenticate;
+mod idle;
 mod insert;
 mod list;
 mod own_revoke;
@@ -22,6 +23,7 @@ mod rotate;
 mod times;
 
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
+pub use idle::session_idle_cases;
 pub use insert::insertion_cases;
 pub use list::session_list_cases;
 pub use own_revoke::own_session_revocation_cases;

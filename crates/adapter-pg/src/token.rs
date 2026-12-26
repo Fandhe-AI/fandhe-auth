@@ -188,8 +188,8 @@ pub(crate) async fn seed_lineage_tx(
 
 /// 合成のセッション。ID のハッシュは OS の乱数で作る（実際のセッション ID ではない）。
 const SEED_SESSION: &str = "INSERT INTO auth_sessions \
-    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, scope) \
-    VALUES ($1, 0, 0, $2, 0, 'standard') RETURNING row_id";
+    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, scope, idle_timeout_ms) \
+    VALUES ($1, 0, 0, $2, 0, 'standard', GREATEST($2, 1)) RETURNING row_id";
 const SEED_OWNER: &str =
     "INSERT INTO refresh_lineage_owners (lineage_id, session_row_id) VALUES ($1, $2)";
 

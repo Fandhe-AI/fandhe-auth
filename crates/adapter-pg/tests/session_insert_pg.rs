@@ -40,6 +40,7 @@ fn new_row(
         SessionValueHash::new(digest),
         CREATED,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         CREATED,
     )
     .expect("row");

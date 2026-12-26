@@ -54,6 +54,7 @@ fn mismatches(model: &Model, lifetime: SessionAbsoluteLifetime) -> Vec<i64> {
             } else {
                 Err(SessionAuthError::Invalid)
             };
+            model.keep_active(expiry + offset);
             authenticated_at(model, &value, expiry + offset) != expected
         })
         .collect()
@@ -90,6 +91,7 @@ fn expired_session_is_no_authentication_like_revoked_and_unknown() {
         let unknown = foreign_value(4);
         for offset in [0, 1_000] {
             let now_ms = CREATED_AT + lifetime.as_millis() + offset;
+            model.keep_active(now_ms);
             for value in [&expired, &revoked, &unknown] {
                 let got = authenticated_at(&model, value, now_ms);
                 assert!(got == Err(SessionAuthError::Invalid), "same rejection");

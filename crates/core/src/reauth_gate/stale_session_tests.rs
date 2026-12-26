@@ -180,6 +180,7 @@ impl World {
     }
 
     fn snapshot(&self, value: &SecretString, now_ms: i64) -> Snapshot {
+        self.model.keep_active(now_ms);
         let live = authenticated_at(&self.model, value, now_ms) == Ok(person(WHO));
         Snapshot {
             account: self.account.lock().unwrap().clone(),

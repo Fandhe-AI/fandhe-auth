@@ -55,6 +55,7 @@ pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessio
     expires_at_ms bigint NOT NULL, \
     last_active_at_ms bigint NOT NULL, \
     revoked_at_ms bigint NULL, \
+    idle_timeout_ms bigint NOT NULL CHECK (idle_timeout_ms > 0), \
     scope text NULL CHECK (scope IN ('standard','recovery_passkey_registration')), \
     session_lineage_id bytea NULL CHECK (session_lineage_id IS NULL OR octet_length(session_lineage_id) > 0), \
     handle_sha256 bytea NULL CHECK (handle_sha256 IS NULL OR octet_length(handle_sha256) = 32), \
@@ -82,15 +83,15 @@ const LIST_PRINCIPAL: &str = "SELECT s.created_at_ms, s.auth_time_ms, s.last_act
     WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
 
 const SEED: &str = "INSERT INTO auth_sessions \
-    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms) \
-    VALUES ($1, $2, $3, $4, $2)";
+    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, idle_timeout_ms) \
+    VALUES ($1, $2, $3, $4, $2, GREATEST($4 - $2, 1))";
 
 /// 行・本人の結び付き・発行の記録を 1 文で書く。途中で失敗すれば全体が戻る（HOST-11・HOST-12）。先に読まない（AUDB-2）。
 /// `session_lineage_id` は論理名 `lineage_id`（SessionRecordColumn）の列。refresh の系譜の列と JOIN で混ざらない名前にした。
 const INSERT_SESSION: &str = "WITH s AS (\
     INSERT INTO auth_sessions (session_id_sha256, session_lineage_id, created_at_ms, auth_time_ms, \
-    expires_at_ms, last_active_at_ms, revoked_at_ms, handle_sha256) \
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $10) RETURNING row_id), \
+    expires_at_ms, last_active_at_ms, revoked_at_ms, handle_sha256, idle_timeout_ms) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $10, $11) RETURNING row_id), \
     p AS (INSERT INTO session_principals (session_row_id, principal_id) \
     SELECT row_id, $8 FROM s RETURNING session_row_id) \
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
@@ -133,9 +134,11 @@ const READ_AUTH: &str = "SELECT auth_time_ms, scope FROM auth_sessions \
 
 /// 提示された値の 1 文の引き当て（読み取り専用。延長しない。時刻は引数だけ。AUDB-16・AUDB-59）。
 /// `$1` は [`presented_session_id`] の `SessionId` の SHA-256。
+/// 無操作の期限は行の値で判定する（`SESS-19`・`SESS-24`）。和の桁あふれは DB の誤りになり、認証しない。
 const AUTHENTICATE: &str = "SELECT p.principal_id FROM auth_sessions s \
     JOIN session_principals p ON p.session_row_id = s.row_id \
-    WHERE s.session_id_sha256 = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
+    WHERE s.session_id_sha256 = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms \
+    AND $2 < s.last_active_at_ms + s.idle_timeout_ms";
 
 /// スコープは 1 度だけ書く（`scope IS NULL` の条件付き更新）。上書きしない（LIFE-29）。
 const ASSIGN_SCOPE: &str = "WITH upd AS (\
@@ -242,6 +245,7 @@ fn insert_query(row: &SessionRecord, names: Vec<String>) -> Query<'static, Postg
         .bind(row.principal().as_bytes().to_vec())
         .bind(names)
         .bind(row.handle().map(|h| recovery_code::sha256(h.secret())))
+        .bind(row.idle_timeout_ms())
 }
 
 /// 入れ替えで新しい行に書く記録の種別名（渡された順）。`Revocation` は旧い行の失効と一緒に書くので含めない。
@@ -836,6 +840,7 @@ mod tests {
         }
         assert!(q.contains("revoked_at_ms is null"));
         assert!(q.contains("$2 < s.expires_at_ms"));
+        assert!(q.contains("$2 < s.last_active_at_ms + s.idle_timeout_ms"));
         assert!(q.contains("join session_principals"));
         assert!(!q.contains("$3"));
     }

@@ -82,6 +82,7 @@ fn host_on_postgres_keeps_state_in_the_database() {
         SessionValueHash::new(digest),
         NOW,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         NOW,
     )
     .expect("record");

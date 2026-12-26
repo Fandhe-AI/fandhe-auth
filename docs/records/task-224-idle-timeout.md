@@ -1,0 +1,54 @@
+# TASK-224 無操作の期限
+
+## 1/8（#1132）: 無操作の期限の長さを行に持つ
+
+根拠は `SESS-19`・`SESS-24`・`D-2026-12-25-3`（(3)(f)(g)）・`D-2026-12-22-10`（(3)(a)(b)）。どの行も満たしたとは記録しない（`ACPT-7`）。
+
+### 範囲
+
+| 対象 | この段の扱い |
+| --- | --- |
+| `insert_session`・`rotate` が作る行 | 作成時の長さ（`idle_timeout_ms`）を書く |
+| `authenticate_session` | 「現在 < 期限」に加え「現在 < 最終操作の時刻 + 行の長さ」。桁あふれは拒否 |
+| 操作の定義 | 変えない（#1133） |
+| `touch_session` の条件 | 変えない（#1134） |
+| refresh の回転 | 変えない（#1135） |
+| 最終操作の更新の間引き | 変えない（#1136・#1137） |
+| 設定の変更・時計の差の試験 | 足さない（#1138） |
+| `list_principal_sessions`、再認証の記録・更新・スコープの保存、`ActingSessionCondition`、コードの交換 | 変えない（条件を足すかは未決） |
+
+### 途中の状態
+
+- #1134 まで `touch_session` は無操作の期限を見ない。無操作の期限が切れた行にも直接呼べば最終操作の時刻が進み、照会がまた通る。
+- 照会以外の操作は、無操作の期限が切れた行も有効として扱う。
+
+### 行を直接作る経路（提案。人の確認待ち）
+
+復旧セッションと試験の準備の行は、長さを「絶対期限 − 作成時刻」（最小 1）にし、無操作の期限で先に切れないようにした。
+`RecoveryStart` の形は変えていない。復旧セッションに設定の長さを使うかは未決（決める人は利用者）。
+DB 側の長さの上限の制約は置いていない（#8050 で期限の制約と合わせて扱える）。
+
+### 未決（決める人は利用者）
+
+- 復旧セッションの無操作の期限の扱い。
+- `authenticate_session` 以外の照会・書き込みに同じ条件を足すか。
+- 名前（`idle_timeout`・`idle_timeout_ms`・`session_idle_cases`・`IdleTimeoutTooLong`・`IdleTimeoutTooShort`）。
+
+### 版の検査
+
+- base `c16c4c0fa`（`origin/main`）、head はこの段のコミット（版を上げる前は未コミットの作業ツリー）。
+- `cargo semver-checks --baseline-rev c16c4c0fa --release-type minor`: `core` は `SessionRecord::at_login`・`at_login_without_active_auth` の引数の数の変化だけで不合格。`secret`・`db-tests`・`client`・`plugin-oidc` は指摘なし。
+- `make api-diff` はローカルに `cargo-public-api` が無く実行できなかった（終了コード 2）。このため版を 0.0.6 に上げた根拠は `cargo semver-checks` の結果である。
+
+### 流した確かめ（2026-12-26。版を上げた後の作業ツリー）
+
+- `make build`・`make test`・`make check`・`make lint`・`make db-contract`・`make secret-scan`: 終了コード 0。
+- Docker を使う試験（`#[ignore]`）: `it-harness` は終了コード 0。`adapter-pg` は `make it-db` を一度に流さず、試験ファイルごとに分けて流し、全ファイルの合格を確かめた（版を上げる前の作業ツリー）。
+  分けて流す途中で、コンテナの起動の失敗（`principal_scope_pg`）と、直す前の形の deadlock が 0 件（`refresh_deadlock_repro_pg`）が 1 回ずつ出て、流し直しで通った。
+- 検知力（メモリの代替の `session_idle_cases`）: `<` を `<=`、条件の削除、行の値の代わりに固定の 1 時間、起点を作成時刻にする、の 4 つで落ちることを確かめ、元に戻した。
+- 版を上げた後の `cargo semver-checks --release-type minor` は、`core` が同じ 2 関数だけを指摘し、`db-tests` は指摘なし。
+
+### 確かめていないこと
+
+- 参照実装・メモリの代替・fake の合格は、組込み先の実装の合格ではない。
+- `security-auditor` への委譲の監査は実行していない（実装の担当が自分で差分を見ただけ）。

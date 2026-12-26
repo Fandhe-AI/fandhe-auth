@@ -75,6 +75,7 @@ async fn login<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&p),
         created_at_ms,
         created_at_ms + LIFETIME,
+        crate::contract::SEED_IDLE_TIMEOUT,
         created_at_ms,
     )
     .map_err(|_| "record".to_owned())?;

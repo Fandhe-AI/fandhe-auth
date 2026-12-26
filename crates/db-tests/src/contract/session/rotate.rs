@@ -22,8 +22,9 @@ use std::future::Future;
 const ATTEMPTS: u16 = 100;
 const PARALLEL: usize = 8;
 /// 旧い行の作成時刻と、生きた行の絶対期限。
-const CREATED: i64 = 1_000;
 const EXPIRES: i64 = 86_000_000;
+/// 旧い行の作成から入れ替えまでの間。無操作の期限の中で、ほかの試行の時刻とも重ならない値。
+const SEEDED_BEFORE: i64 = 59_999;
 const TAG: u8 = 0xB7;
 
 /// 通知の宛先の準備専用の口（仮称・人の確認待ち。契約の操作ではない）。
@@ -168,6 +169,7 @@ fn row<S: SessionValueHashSource>(
         store.session_value_hash(p),
         created_at_ms,
         expires_at_ms,
+        crate::contract::SEED_IDLE_TIMEOUT,
         created_at_ms,
     )
     .map_err(|_| "record".to_owned())
@@ -264,6 +266,7 @@ struct Old {
     value: PresentedSession,
     who: PrincipalId,
     id: SessionId,
+    created_at_ms: i64,
 }
 
 /// 系列と通知の宛先を持つ行を 1 件置き、認証が通ることを確かめる（陽性対照）。
@@ -276,12 +279,20 @@ async fn seed<S: SessionRotationFixture>(
     expires_at_ms: i64,
 ) -> Result<Old, String> {
     let p = value(case, n, sub)?;
-    let record = row(store, mark(case, n, sub), &who, &p, CREATED, expires_at_ms)?;
+    let created_at_ms = rotate_at(case, n) - SEEDED_BEFORE;
+    let record = row(
+        store,
+        mark(case, n, sub),
+        &who,
+        &p,
+        created_at_ms,
+        expires_at_ms,
+    )?;
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
         .map_err(|_| format!("attempt {n}: setup insert not ok"))?;
-    let id = accepted(store, "control before rotate", &p, &who, CREATED + 1).await?;
+    let id = accepted(store, "control before rotate", &p, &who, created_at_ms + 1).await?;
     store
         .seed_lineage_credential(&id)
         .await
@@ -290,7 +301,12 @@ async fn seed<S: SessionRotationFixture>(
         .seed_notice_target(&id)
         .await
         .map_err(|_| format!("attempt {n}: setup notice target not ok"))?;
-    Ok(Old { value: p, who, id })
+    Ok(Old {
+        value: p,
+        who,
+        id,
+        created_at_ms,
+    })
 }
 
 /// 旧い行が操作の前のままで、この時刻の発行・失効の記録と通知が無いこと。
@@ -301,7 +317,7 @@ async fn untouched<S: SessionRotationFixture>(
     at_ms: i64,
 ) -> Result<(), String> {
     // 認証が返した ID で系列を読むので、別の行にすり替わっていれば系列の準備が無く不合格になる。
-    let id = accepted(store, stage, &old.value, &old.who, CREATED + 1).await?;
+    let id = accepted(store, stage, &old.value, &old.who, old.created_at_ms + 1).await?;
     effects(
         store,
         stage,
@@ -645,6 +661,7 @@ fn absent_auth_time<S: SessionRotationFixture>(store: &S) -> CaseFuture<'_> {
                     store.session_value_hash(&new),
                     at,
                     EXPIRES,
+                    crate::contract::SEED_IDLE_TIMEOUT,
                     at,
                 )
                 .map_err(|_| "record".to_owned())?

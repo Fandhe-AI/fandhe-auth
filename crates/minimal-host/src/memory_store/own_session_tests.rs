@@ -64,6 +64,7 @@ fn record(lineage: u8, owner: u8, value: &str) -> SessionRecord {
         value_hash_of(sha256(&SecretString::new(value))),
         AT,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         AT,
     )
     .expect("row")

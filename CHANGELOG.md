@@ -9,6 +9,10 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::SessionRecord::at_login`・`at_login_without_active_auth` に無操作の期限の長さ `idle_timeout` の引数が増え、保存する列に `idle_timeout`、誤りに `IdleTimeoutTooLong`・`IdleTimeoutTooShort` が増えた。`SessionStore` の実装には、行にこの長さ（ミリ秒）を保存し、`authenticate_session` で「現在 < 最終操作の時刻 + 行の長さ」も求める義務が増える（`TASK-224`・`SESS-19`・`SESS-24`・`D-2026-12-25-3`・`D-2026-12-22-10`）。照会以外の操作（`touch_session` など）の条件はまだ変えていない。設定を短くしても既存のセッションには当たらないので、急ぐ場合は失効を使う。
+  移行: 呼び出し側は `AuthConfig::session_idle_timeout()` の値を渡す。実装側は列を追加して作成時の値を書き、照会の条件を足す。値の無い行を無期限として扱わない。
+- **破壊的変更**: `fandhe-auth-db-tests` に表 `contract::session::session_idle_cases`（3 件）を追加し、`suite::session` の表にも入れた。ほかの表の準備は行に無操作の期限を持たせる（`TASK-224`・`LIB-12`）。
+  移行: 実装に上の列と照会の条件を足す。
 - **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。
   移行: 契約テストの入口に渡すときは、`OutboundHttp` を実装した自分の型で包む。Plugin に渡すときは `TestPluginOutboundClient` を使う。
 - **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。

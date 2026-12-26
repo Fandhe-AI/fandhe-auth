@@ -309,6 +309,8 @@ pub trait SessionStore: Send + Sync {
     /// - 識別子: ある行は `RevocationStore::revoke_own_session_with_notice` が引ける形で保存する（`SESS-29`）。
     /// - 時刻: 記録の時刻を含め `record` の欄だけを使い、DB の時計を読まない（`AUDB-16`）。成否不明は `Unknown`（`AUDB-28`）。
     ///   DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
+    /// - 無操作の期限: `record.idle_timeout_ms()` を渡された値のまま保存し、後から設定で書き換えない（`SESS-24`）。
+    ///   値の欠けた行を「無制限」と読まない。
     /// - 認証時刻なし: `record` の `auth_time` が `None` なら値なしのまま保存し、作成時刻などで埋めない（`IDLK-17`・`IDLK-24`）。
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` を含める（型では縛れない）。スコープは保存しない
@@ -405,8 +407,10 @@ pub trait SessionStore: Send + Sync {
     /// 提示されたセッションの値から（セッション ID, 本人）を 1 回の操作で引く（`AUDB-59`。検討中）。
     ///
     /// - 読み取り専用: 行も記録も変えない。延長（`touch_session`）はしない。
-    /// - 戻り値: 未失効で `now_ms < expires_at` の行に一致したときだけ `Some`。未知の値・失効済み・期限切れ
-    ///   （`now_ms == expires_at` を含む）は区別せず `None`（THRT-25・SESS-21・AUDB-21）。本人を引けない行も `None`（fail-closed。仮置き）。
+    /// - 戻り値: 未失効で `now_ms < expires_at` かつ `now_ms < last_active_at + idle_timeout`（行の値。`SESS-19`）の
+    ///   行に一致したときだけ `Some`。未知の値・失効済み・期限切れ（どちらの期限もちょうどを含む）は区別せず `None`
+    ///   （THRT-25・SESS-21・AUDB-21）。和を表せないときと、本人を引けない行も `None`（fail-closed。本人の扱いは仮置き）。
+    ///   今の設定は参照しない（`SESS-24`）。
     /// - 時刻: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（AUDB-16）。
     /// - 1 回: セッションと本人は 1 つの操作（1 文）で引き、行を読んでから本人を読む 2 往復に割らない（AUDB-2・AUDB-59）。
     ///   型では縛れない実装の義務で、確かめは TASK-625 の後続の段が持つ。

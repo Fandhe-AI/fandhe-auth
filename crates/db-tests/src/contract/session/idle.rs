@@ -1,0 +1,143 @@
+//! 領域「認証セッション」の無操作の期限の契約テストの本体（TASK-224 1/8。SESS-19・SESS-24）。
+//!
+//! 行が持つ長さで切れること、延長で起点が移ること、絶対期限を越えないことを、契約の戻り値だけで判定する。
+//! 延長は期限の中でだけ呼ぶ（期限の後の延長の拒否は後続の段）。
+//! 失敗の理由は段の名前だけで、提示値・ハッシュ・セッション ID・本人を出さない（SECR-23〜27）。
+//! 参照実装・偽の実装の合格は、組込み先の合格にも `SESS-19` の確定にも数えない（ACPT-7）。
+
+use super::SessionValueHashSource;
+use crate::runner::{Case, CaseFuture};
+use fandhe_auth_core::db_contract::{
+    ChangeKind, PresentedSession, PrincipalId, Recorded, SessionId, SessionLineageId,
+    SessionRecord, SessionStore,
+};
+use fandhe_auth_secret::SecretString;
+use std::time::Duration;
+
+// 時刻と長さは試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
+const MINUTE_MS: i64 = 60_000;
+const CREATED: i64 = 1_000;
+const DAY_EXPIRES: i64 = CREATED + 24 * 60 * MINUTE_MS;
+const TAG_ROW_VALUE: u8 = 0xD1;
+const TAG_TOUCH: u8 = 0xD2;
+const TAG_ABSOLUTE: u8 = 0xD3;
+
+/// 無操作の期限の契約のケース表（名前・id は仮称で人の確認待ち）。
+pub fn session_idle_cases<S: SessionStore + SessionValueHashSource>() -> Vec<Case<S>> {
+    vec![
+        Case {
+            id: "SESS-19/idle-boundary-uses-row-value",
+            run: boundary_uses_row_value::<S>,
+        },
+        Case {
+            id: "SESS-19/touch-moves-idle-deadline",
+            run: touch_moves_deadline::<S>,
+        },
+        Case {
+            id: "SESS-19/idle-does-not-extend-absolute",
+            run: does_not_extend_absolute::<S>,
+        },
+    ]
+}
+
+/// 実行時に作る提示値（SECR-26・SECR-27）。試験専用の疑似乱数で、暗号用ではない。
+fn presented(tag: u8, n: u8) -> Option<PresentedSession> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let part = |salt: u64| {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u8(tag);
+        h.write_u8(n);
+        h.write_u64(salt);
+        h.finish()
+    };
+    let v = format!("{:016x}{:016x}{:016x}", part(1), part(2), part(3));
+    PresentedSession::new(SecretString::new(v))
+}
+
+/// 作成時刻 `CREATED` の行を 1 件置き、提示値を返す。
+async fn login<S: SessionStore + SessionValueHashSource>(
+    store: &S,
+    tag: u8,
+    n: u8,
+    expires_at_ms: i64,
+    idle_minutes: u64,
+) -> Result<PresentedSession, String> {
+    let p = presented(tag, n).ok_or("presented")?;
+    let record = SessionRecord::at_login(
+        SessionLineageId::new(vec![tag, n, 0x5A]).ok_or("lineage")?,
+        PrincipalId::new(vec![tag, n, 0xA5]).ok_or("principal")?,
+        store.session_value_hash(&p),
+        CREATED,
+        expires_at_ms,
+        Duration::from_secs(idle_minutes * 60),
+        CREATED,
+    )
+    .map_err(|_| "record".to_owned())?;
+    store
+        .insert_session(Recorded::new(record, ChangeKind::Issuance))
+        .await
+        .map_err(|_| "insert not ok".to_owned())?;
+    Ok(p)
+}
+
+/// `now_ms` の認証が通るかを確かめ、通ればセッション ID を返す。成否不明は不合格（AUDB-28）。
+async fn expect<S: SessionStore>(
+    store: &S,
+    stage: &str,
+    p: &PresentedSession,
+    now_ms: i64,
+    live: bool,
+) -> Result<Option<SessionId>, String> {
+    match store.authenticate_session(p, now_ms).await {
+        Ok(found) if found.is_some() == live => Ok(found.map(|a| a.session().clone())),
+        Ok(_) if live => Err(format!("{stage}: not accepted")),
+        Ok(_) => Err(format!("{stage}: accepted")),
+        Err(_) => Err(format!("{stage}: indeterminate")),
+    }
+}
+
+/// 期限の 1 ms 前は通り、ちょうどと 1 ms 後は拒否する。
+async fn expect_boundary<S: SessionStore>(
+    store: &S,
+    stage: &str,
+    p: &PresentedSession,
+    deadline_ms: i64,
+) -> Result<(), String> {
+    expect(store, stage, p, deadline_ms - 1, true).await?;
+    expect(store, stage, p, deadline_ms, false).await?;
+    expect(store, stage, p, deadline_ms + 1, false).await?;
+    Ok(())
+}
+
+fn boundary_uses_row_value<S: SessionStore + SessionValueHashSource>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let short = login(store, TAG_ROW_VALUE, 0, DAY_EXPIRES, 30).await?;
+        let long = login(store, TAG_ROW_VALUE, 1, DAY_EXPIRES, 60).await?;
+        expect_boundary(store, "30 minutes", &short, CREATED + 30 * MINUTE_MS).await?;
+        expect_boundary(store, "60 minutes", &long, CREATED + 60 * MINUTE_MS).await
+    })
+}
+
+fn touch_moves_deadline<S: SessionStore + SessionValueHashSource>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let touched_at = CREATED + 50 * MINUTE_MS;
+        let p = login(store, TAG_TOUCH, 0, DAY_EXPIRES, 60).await?;
+        let id = expect(store, "before touch", &p, touched_at, true)
+            .await?
+            .ok_or("session")?;
+        store
+            .touch_session(&id, touched_at)
+            .await
+            .map_err(|_| "touch not ok".to_owned())?;
+        expect_boundary(store, "after touch", &p, touched_at + 60 * MINUTE_MS).await
+    })
+}
+
+fn does_not_extend_absolute<S: SessionStore + SessionValueHashSource>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let expires = CREATED + 30 * MINUTE_MS;
+        let p = login(store, TAG_ABSOLUTE, 0, expires, 60).await?;
+        expect_boundary(store, "absolute", &p, expires).await
+    })
+}

@@ -237,6 +237,11 @@ fn sess_13_session_times() {
 }
 
 #[test]
+fn sess_19_session_idle() {
+    run_table(session::session_idle_cases());
+}
+
+#[test]
 fn audb_49_reauthentication() {
     run_table_with(
         || Unscoped(MemoryStore::new()),
@@ -356,6 +361,7 @@ fn login(store: &MemoryStore) -> (String, SessionId) {
         value_hash_of(digest),
         AT,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         AT,
     )
     .expect("row");
@@ -515,6 +521,7 @@ fn host_12_wrong_record_kinds_change_nothing() {
             value_hash_of(sha256(&SecretString::new(&new))),
             AT + 1,
             EXPIRES,
+            fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
             AT + 1,
         )
         .expect("row");
@@ -551,6 +558,7 @@ fn rotation_without_live_match_still_fails_at_the_injected_point() {
             value_hash_of(sha256(&SecretString::new(&new))),
             AT,
             EXPIRES,
+            fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
             AT,
         )
         .expect("row");

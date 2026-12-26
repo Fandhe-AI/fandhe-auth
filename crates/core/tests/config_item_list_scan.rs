@@ -602,6 +602,12 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
     ("core", "StartedAt", &["0"], Class::NotConfig("時点の値")),
     (
         "core",
+        "SessionRecord",
+        &["idle_timeout_ms"],
+        Class::NotConfig("行に保存する作成時の値で、設定は `AuthConfig` が持つ"),
+    ),
+    (
+        "core",
         "AuditCopyReport",
         &["compared", "uncopied"],
         Class::NotConfig("照合の結果の件数"),

@@ -26,6 +26,7 @@ pub async fn standard_session(pool: &PgPool, principal: &PrincipalId) -> Authent
         value_hash(&value),
         0,
         86_400_000,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         0,
     )
     .expect("record");

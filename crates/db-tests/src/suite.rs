@@ -390,6 +390,7 @@ contracts! {
         session::session_renewal_record_cases,
         session::session_rotation_cases,
         session::session_times_cases,
+        session::session_idle_cases,
     }
 
     fn signing_key / signing_key_report where [SigningKeyStore] {
