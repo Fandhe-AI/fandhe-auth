@@ -72,6 +72,8 @@ spec は submodule の pin（`282746f`）に加えて、pin より後の `D-2026
 
 `make test-hooks` の passed は、この記録の前の版の 4455 から 4452 に減った。取り込んだ `origin/main` の側で、merge-base（`61e672e7`）から `scripts/hooks/`・`lefthook.yml` の変更は無く、`scripts/` の変更は `secret-expose-list.txt` の 3 行の追加だけで、このブランチも `scripts/hooks/` を変えていない。減った理由は分かっていない。
 
+2026-12-26 追記: CI の `hook script tests (ubuntu-latest)` のログでは、`main`（`00dcc402`）とこのブランチ（`ac981075`）の passed の合計はどちらも 4461 で、減っていない。上の差は手元の 2 回の実行の間だけのもので、どの試験かは突き止めていない。
+
 項目を足す前の木（取り込みの後）で流し、この後は流し直していないもの:
 
 | コマンド | 結果 |
