@@ -21,7 +21,7 @@
 | 駆動 | `Waker::noop()` で続けて poll し、1,000 回で panic する | 非同期ランタイムが要る実装は進まないか、動かない |
 | 待ちの判定 | poll の回数で「待っている」「終わらない」を決める | 通信の待ちと排他の待ちを区別できない（下） |
 | 結果 | 合格・不合格・確かめられないの 3 値 | `db-tests` の `suite::Report` には 3 つ目の区分が無い |
-| 依存する部品 | 試験の `frame.rs`・`provider.rs`（`block_on`・`join_all`・`KEY`・`RefreshId` など） | ケースと一緒に切り出す必要がある |
+| 依存する部品 | 試験の `frame.rs`（`block_on`・`join_all`）・`provider.rs`（`RefreshId`）・`entry.rs`（`KEY`・`secret` など） | ケースと一緒に切り出す必要がある |
 | 秘密値 | `RefreshId::from_secret` が `SecretString::expose` を呼ぶ | どの `src/` に移しても `scripts/secret-expose-list.txt` に行が増え、人の承認が要る |
 
 ### 2.1 待ちの判定は、実際の保存先で偽の合格になりうる
