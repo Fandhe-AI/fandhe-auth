@@ -474,15 +474,18 @@ where
         release(store, 0, first)?;
         mark(store, 0).map(|_| ())
     })?;
-    unresolved(store, 0)?;
-    // 途中で保存が成立し、新しい世代に印が置かれる場合。
-    store.revoke(KEY);
-    store.login_again(KEY);
-    let observed = generation(store)?;
-    let second = mark(store, observed)?;
-    delayed_release(store, observed, second, || {
+    unresolved(store, 0)
+}
+
+/// 遅れた解放は、途中で保存が成立した後の新しい世代の印を消さない。
+fn a_late_release_keeps_the_mark_after_a_store<S>(store: &S) -> Outcome
+where
+    S: SessionTokenStore<u32> + RecordProbe,
+{
+    let first = mark(store, 0)?;
+    delayed_release(store, 0, first, || {
         ensure(
-            save(store, observed, 10)? == StoreRenewed::Stored,
+            save(store, 0, 10)? == StoreRenewed::Stored,
             "store was not accepted",
         )?;
         mark(store, generation(store)?).map(|_| ())
@@ -593,7 +596,7 @@ fn marks_outlive_the_exclusion<S: SessionTokenStore<u32> + RecordProbe>(store: &
     unresolved(store, held)
 }
 
-const CASES: usize = 10;
+const CASES: usize = 11;
 
 type Case = fn(&Subject) -> Outcome;
 
@@ -611,6 +614,10 @@ fn cases() -> [(&'static str, Case); CASES] {
         ),
         ("mark numbers are unique", mark_numbers_are_not_reused),
         ("late release", a_late_release_keeps_a_later_mark),
+        (
+            "late release after a store",
+            a_late_release_keeps_the_mark_after_a_store,
+        ),
         ("store is unique", only_one_store_wins),
         (
             "refused store writes nothing",
@@ -668,7 +675,13 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::ReleaseIgnoringGeneration,
             &[("release is conditional", STAYED)],
         ),
-        (Fault::SplitRelease, &[("late release", STAYED)]),
+        (
+            Fault::SplitRelease,
+            &[
+                ("late release", STAYED),
+                ("late release after a store", STAYED),
+            ],
+        ),
         (
             Fault::StoreIgnoringGeneration,
             &[
