@@ -376,6 +376,7 @@ pub(crate) async fn reauthenticate_session<S: SessionStore>(
 /// - 試験専用（提示値の無い発行と保存の確認）。提示された旧い値を終わらせないので、完了の入口は `complete_login_session`。
 /// - 戻り値: Cookie に載せる平文。ストアが失敗したら返さず捨てる。成否不明（`Unknown`）で行が残っても、値を誰も持たず使えない。
 /// - 記録の種別は `Issuance`。スコープは保存しない（`assign_session_scope` の範囲）。
+/// - 現在の時刻: 時計の口を持たない試験の経路なので `created_at_ms` を使い回す。未来の作成時刻の拒否（`SESS-18`）はこの経路では働かず、完了の入口の試験で確かめる。
 ///
 /// # Errors
 ///
