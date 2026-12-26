@@ -5,13 +5,13 @@
 
 use super::{
     EXPIRES, FLOW_ATTEMPTS, Ids, InvitationContactSeed, InvitationReadBack, NONE, NOW, ONE,
-    RedemptionEffects, effects_of, ids, invitation, redemption, rejected_with, runtime_contact,
-    runtime_secret,
+    RedemptionEffects, binding, effects_of, ids, invitation, redemption, rejected_with,
+    runtime_contact, runtime_secret,
 };
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, InvitationStore, PrincipalId, Recorded, RegistrationAttempt,
-    RegistrationBinding, RegistrationReplay, Rejection, WebauthnStateId,
+    RegistrationReplay, Rejection, WebauthnStateId,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -48,7 +48,7 @@ pub fn replay_cases<S: InvitationStore + InvitationContactSeed + InvitationReadB
     ]
 }
 
-/// 1 件の登録の 4 値と本人。結び付けは招待の値から [`redemption`] と同じ形で作る。
+/// 1 件の登録の 4 値と本人。結び付けは招待の値から [`binding`] で作る（[`redemption`] と同じ）。
 struct ReplayRegistration {
     secret: SecretString,
     ids: Ids,
@@ -61,10 +61,6 @@ impl ReplayRegistration {
             ids: ids(case, sub, attempt, 0)?,
         })
     }
-}
-
-fn binding(secret: &SecretString) -> Option<RegistrationBinding> {
-    RegistrationBinding::new(SecretString::new(format!("b{}", secret.expose())))
 }
 
 /// 4 値を別々の登録から選んで照合の入力を作る。
@@ -262,6 +258,9 @@ fn replay_and_expiry<S: InvitationStore + InvitationContactSeed + InvitationRead
 }
 
 /// LIFE-11・LIFE-5: 単独の記録は `state` ごとに 1 度だけ書け、上書きせず、本人を作らない。
+///
+/// 成功させる記録は、発行していない招待と登録していない credential を指す。単独の記録が招待と credential の
+/// 存在を要らないという前提で、契約の doc に定めは無い（Claude の読み。人の確認待ち）。
 fn attempt_is_recorded_once<S: InvitationStore + InvitationContactSeed + InvitationReadBack>(
     store: &S,
 ) -> CaseFuture<'_> {

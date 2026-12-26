@@ -27,7 +27,8 @@
 
 - 期限を過ぎた再送でも本人を返すという読み（契約の操作は時刻を受け取らず、期限の条件が無い。Claude の読みで、記録の保存期間は未決。`task-247-register-finish.md`）。
 - 表とケースの名前（仮称）。
-- `scripts/secret-expose-list.txt` に足した 1 行（`replay.rs` の `binding`。試験の値から結び付けの値を作る呼び出し。一覧の変更は人の承認が要る。`SECR-16`）。
+- 単独の記録（`record_registration_attempt`）が招待と credential の存在を要らないという前提。`LIFE-11/attempt-is-recorded-once` は、発行していない招待と登録していない credential を指す記録の成功を求めるので、存在を確かめる実装は不合格になる。契約の doc に定めは無い（Claude の読み）。
+- `scripts/secret-expose-list.txt` の 1 行の置き換え（`contract/invitation.rs` の `redemption` の行を `binding` の行に。試験の値から結び付けの値を作る呼び出しを 1 つの関数にまとめた。一覧の変更は人の承認が要る。`SECR-16`）。
 - 本人が無いときの拒否の分類と、単独の記録の種別（どちらも契約で未決。ケースは `AlreadyConsumed` と `ChangeKind::Issuance` を使う）。
 
 ## 検証の記録

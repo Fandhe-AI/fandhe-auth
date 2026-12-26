@@ -228,6 +228,11 @@ fn ids(case: u8, sub: u8, attempt: usize, worker: usize) -> Option<Ids> {
     })
 }
 
+/// 招待の値から作る結び付け（試験の値）。消費と再送の照合で同じ形を使う。
+fn binding(secret: &SecretString) -> Option<RegistrationBinding> {
+    RegistrationBinding::new(SecretString::new(format!("b{}", secret.expose())))
+}
+
 fn redemption(secret: &SecretString, ids: &Ids) -> Option<Recorded<InvitationRedemption>> {
     Some(Recorded::new(
         InvitationRedemption::new(
@@ -235,7 +240,7 @@ fn redemption(secret: &SecretString, ids: &Ids) -> Option<Recorded<InvitationRed
             ids.principal.clone(),
             ids.credential.clone(),
             ids.state.clone(),
-            RegistrationBinding::new(SecretString::new(format!("b{}", secret.expose())))?,
+            binding(secret)?,
         ),
         ChangeKind::PrincipalCreation,
     ))
