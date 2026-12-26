@@ -113,6 +113,7 @@ fn outside(window: WatchWindow, before: &State, now: &State) -> u64 {
         handles,
         links,
         inactive_principals,
+        active_connections,
         inactive_connections,
         grants,
         pairwise,
@@ -139,6 +140,7 @@ fn outside(window: WatchWindow, before: &State, now: &State) -> u64 {
         principals.is_empty(),
         links.is_empty(),
         inactive_principals.is_empty(),
+        active_connections.is_empty(),
         inactive_connections.is_empty(),
         grants.is_empty(),
         pairwise.is_empty(),
@@ -193,42 +195,55 @@ impl lifecycle::CredentialLifecycleWriteWatch for MemoryStore {
     }
 }
 
+fn link_injection(at: IdentityLinkInjection) -> LinkInjection {
+    match at {
+        IdentityLinkInjection::AfterLinkChange => LinkInjection::AfterLink,
+        IdentityLinkInjection::AfterRecord => LinkInjection::AfterRecord,
+        IdentityLinkInjection::BeforeCommit => LinkInjection::BeforeCommit,
+    }
+}
+
 impl boundary::IdentityLinkInterrupted for MemoryStore {
     async fn link_interrupted(
         &self,
         link: Recorded<ExternalIdentityLink>,
         at: IdentityLinkInjection,
     ) -> Result<(), StoreError> {
-        let at = match at {
-            IdentityLinkInjection::AfterLinkChange => LinkInjection::AfterLink,
-            IdentityLinkInjection::AfterRecord => LinkInjection::AfterRecord,
-            IdentityLinkInjection::BeforeCommit => LinkInjection::BeforeCommit,
-        };
-        self.add_link(link, Some(at)).map(|_| ())
+        self.add_link(link, Some(link_injection(at))).map(|_| ())
     }
 
-    /// 解除は実装していない。流す表（連結の境界）は呼ばない。
     async fn unlink_interrupted(
         &self,
-        _: Recorded<ExternalIdentityUnlink>,
-        _: IdentityLinkInjection,
+        unlink: Recorded<ExternalIdentityUnlink>,
+        at: IdentityLinkInjection,
     ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+        self.remove_link(unlink, Some(link_injection(at)))
+            .map(|_| ())
     }
 }
 
-/// 流すのは無効な本人の 1 件だけなので、解除の判定材料は入れずに失敗を返す。
+/// 解除の判定材料の準備（契約の操作ではない）。
 impl unlink::IdentityLinkConditionSeed for MemoryStore {
-    async fn seed_passkey(&self, _: &PrincipalId) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn seed_passkey(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        // 認証手段の ID は全ての本人で一意なので、本人のバイト列から作る。
+        let id = [b"seed-passkey:".as_slice(), principal.as_bytes()].concat();
+        let id = CredentialId::new(id).ok_or(StoreError::Unknown)?;
+        self.atomically(|s| add_credential(s, principal, &id))
     }
 
-    async fn mark_connection_active(&self, _: &ConnectionId) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    async fn mark_connection_active(&self, connection: &ConnectionId) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            s.active_connections.insert(connection.clone());
+            Ok(())
+        })
     }
 
-    async fn mark_connection_inactive(&self, _: &ConnectionId) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
+    // 「確認済み」は外さない。無効を除く判定を、表が単独で見られる形にする。
+    async fn mark_connection_inactive(&self, connection: &ConnectionId) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            s.inactive_connections.insert(connection.clone());
+            Ok(())
+        })
     }
 
     async fn mark_principal_inactive(&self, principal: &PrincipalId) -> Result<(), StoreError> {
@@ -309,13 +324,11 @@ fn audb_74_identity_link() {
     run_table(boundary::boundary_cases());
 }
 
-// AUDB-74・IDLK-20: 解除の表のうち、無効な本人への連結の 1 件だけを流す（解除は未実装）。
+// AUDB-74・IDLK-8・IDLK-20: 解除の表と解除の境界の表を全件流す。
 #[test]
-fn audb_74_link_inactive_principal_rejected() {
-    let mut table = unlink::unlink_cases::<MemoryStore>();
-    table.retain(|c| c.id == "AUDB-74/link-inactive-principal-rejected");
-    assert_eq!(table.len(), 1);
-    run_table(table);
+fn audb_74_identity_unlink() {
+    run_table(unlink::unlink_cases());
+    run_table(boundary::unlink_boundary_cases());
 }
 
 fn pid(n: u8) -> PrincipalId {

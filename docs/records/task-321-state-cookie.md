@@ -47,3 +47,114 @@ SHA-256 と乱数の本番の実装はまだ無い。
 | 結び付けの乱数の量 16 バイト（仮の値） | |
 | 属性を #1176 に送ったこと | |
 | `expose` の一覧の追加 | |
+
+## 2/6 発行と使用後の消去（#1176）
+
+根拠の ID: `OCL-49`・`CSRF-49`（どちらも検討中）、`D-2026-10-17-44` の (1)(2)、`D-2026-12-05-4`、`SECR-11`。
+置き場は `state_cookie/set_cookie.rs`、開始の処理（`authorization_start.rs`）、コールバック（`callback.rs`）。
+
+### 読み（Claude の読み・案。決定ではない）
+
+- crate は `Set-Cookie` の値だけを返し、応答に付ける実行は利用側とする。
+- 属性は `__Host-` の名前に `Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=<有効時間>`。`Domain` は付けない。`Lax` は仮の値。
+- 有効時間は `AuthorizationSettings` の設定値で、既定は 600 秒、受けるのは 1〜600 秒（範囲の外は `StateCookieMaxAge` で拒む）。
+  `CSRF-49`・`OCL-49` の 10 分は初期値で短く保つ、という書き方から、600 秒を上限にもするのは厳しい側の読み。
+- 開始した値の期限の検査（#1177）は、この設定の値を読み、別の値を置かない。
+- 消去値は同じ名前と属性で、値が空、`Max-Age=0`。
+- `state` が一致したコールバックは、成否によらず消去値を返す。欠落・不一致では返さない。
+- 乱数は `state`・`nonce`・`code_verifier`・結び付けの値の順に引き、1 つでも失敗したら何も返さない。
+
+### 未達
+
+- 受けた Cookie の値の照合と期限の検査（#1177）、同じ `state` の再使用の拒否（#1178）、2 タブの試験（#1179）。
+- 開始した値の保存と `SameSite` の 2 構成のブラウザの比較（`TASK-538`）。
+- この段だけでは、別のブラウザからのコールバックを拒めない。
+- `authorization_start` は、#1177（Cookie の値の照合と期限）と #1178（保存を含む一度だけの使用）が入るまで公開 API にしない。
+
+### 残る危険
+
+- 開始のたびに別名の Cookie が増え、この crate に上限は無い（要求ヘッダの膨らみ・ほかの Cookie の追い出し）。
+  開始の経路の回数か、同時に持つ数の扱いは伺う。追跡先は #1982（`TASK-538` の 2/8）。
+- `state` の欠落・不一致では消去値を返さない。交換の待ちの途中で `complete` が捨てられたときも消去値は届かない。
+  どちらも Cookie が最大 600 秒残る。
+- `into_secret` は取り出しの一覧の対象外（名前が `expose`・`reveal` で始まらない）。戻り値は `SecretString` で、広がりはソースの差分で見る。
+
+### 試験〔モック〕
+
+`state_cookie/tests.rs`・`authorization_start/tests.rs`・`callback/tests.rs`。属性の完全一致、開始ごとの違い、
+URL と `Debug` に値が出ないこと、消去値を返す区分と返さない区分を偽の口で確かめる。ブラウザは通さない。
+
+### 走査と一覧の変更
+
+- `check-set-cookie.sh` の境界に `set_cookie.rs` を足し、`test-hooks-34.sh` に対照を足した。
+- `secret-expose-list.txt` のデータ行は次の 2 行が変わる。一覧の変更は人の承認が要る（様式は `task-515-expose-paths.md` の 4/4）。承認は #7984 の利用者のコメント（`issuecomment-8083690464`。対象のコミット `673616ff`）を正とし、ここには書き写さない。
+
+| 区分 | ファイル・囲む項目（`expose`） | 件数 | 用途と行き先 |
+| --- | --- | --- | --- |
+| 改名 | `callback.rs` の `fn complete` → `fn complete_matched` | 3 → 3 | `iss` の照合、認可コードの非空の確認、`at_hash` の照合。値は外へ出さない |
+| 追加 | `state_cookie/set_cookie.rs` の `StateSetCookieValue` の `fn issue` | 0 → 1 | 外への送信。`Set-Cookie` の値に入れ、秘密値の型のまま利用側へ返す |
+
+- `derivation_scan.rs` の D6・D10 の対象ファイル数を 5 から 6 にし、D7 の型の名前を 3 つ足した。
+- 自由文の判定の走査（`crates/core/tests/free_text_judgement_scan.rs`）の型の表に `StateCookieName`（分類 `ID`）を足した。
+
+### 人が確かめる点
+
+一覧の承認と走査の境界の確認は、上のコメント（`issuecomment-8083690464`）を正とする。`TASK-83` の人のレビューには当たらない。
+
+| 点 | 判定 |
+| --- | --- |
+| `SameSite=Lax`（仮の値） | |
+| 有効時間の既定値 600 秒と、受ける範囲 1〜600 秒（600 秒を上限にするのは厳しい側の Claude の読み） | |
+| `state` の一致後の拒否でも消去値を返すこと | |
+| `state` の欠落・不一致で、Cookie が最大 600 秒残ること | |
+| 交換の待ちの途中で捨てられたときに、Cookie が最大 600 秒残ること | |
+| 開始のたびに増える Cookie に上限が無いことと、その追跡先 | |
+| 走査の境界の表の変更 | |
+| `expose` の一覧の変更 | |
+| `StateCookieName` の分類 `ID` | |
+| 置き場（`crate-web` か `crate-client` か。`D-2026-12-05-5` の (5)(b) で未決） | |
+
+## 3/6 別のブラウザと未開始の `state` の拒否（#1177）
+
+根拠の ID: `OCL-49`・`CSRF-49`（どちらも検討中）、`OCL-55`、`OCL-59` の (a)、`SECR-11`、`DPOL-4`・`DPOL-47`、`HOST-23`。
+置き場は `authorization_start.rs`、`authorization_start/callback.rs`、`state_cookie.rs`。
+1/6・2/6 の「未達」にある #1177 の項は記録した時点のもので、書き換えない。
+
+### 読み（Claude の読み・案。決定ではない）
+
+- 照合の順は `state` → ブラウザの結び付け → 期限 → `iss` 以降。前の 3 つで落ちたら、交換と ID トークンの検証の口を呼ばない。
+- Cookie の値は利用側が解析して `CallbackParams` に必須の引数で渡す。同じ名前の Cookie が 2 つ以上あれば `None` を渡すのは利用側の義務で、型では保証できない。
+- 比較は `state`・`nonce` と同じ `digest_eq` を使う。定数時間比較は自作せず、時間差は測っていない。
+- 期限は開始の時刻にその設定の Cookie の有効時間を足した UNIX 秒で、`now < 期限` だけを受ける。許容幅は置かない。
+- 時計は検証の口の `VerificationClock` の `unix_seconds` を使う。時刻が分からなければ、開始は失敗し、コールバックは拒否する。
+- 拒否の区分は `browser_binding_missing`・`browser_binding_mismatch`・`request_expired`。記録にだけ使い、応答・画面に出さない。
+- 結び付けが合わないときは消去値を返さない（開始したブラウザと言えないため）。期限切れでは返す。
+
+### 未達
+
+- 同じ `state` の再使用の拒否と、開始した値の保存の口（#1178）。保存に無い `state` の拒否は本番のコードに無く、#1178 で入れる。
+- 2 タブの試験（#1179）。保存、`SameSite` の 2 構成のブラウザの比較、Cookie の数の上限（`TASK-538`・#1982）。
+- `authorization_start` は #1178 が入るまで公開 API にせず、`PartiallyMatched` をセッションの発行の根拠にしない。
+
+### 残る危険
+
+- `complete` は開始の値を消費する。#1178 で保存を足すときに `state` で引いた時点で消すと、別のブラウザの偽のコールバックで本人の要求が使えなくなる。結び付けを確かめてから原子的に消費する順が要る。
+- 期限は壁時計の時刻なので、時計が大きく戻ると、その分だけ延びる。
+
+### 試験〔モック〕
+
+`callback/tests/browser_binding.rs` と、`authorization_start/tests.rs`・`state_cookie/tests.rs`・`callback/tests.rs` の追加。
+別のブラウザ、未開始の `state`、`state` で引く形、期限の境界、時刻が分からない場合、照合の順を偽の口で確かめる。
+ブラウザは通さない。通っても `OCL-49` を満たしたことにならない（`ACPT-7`・`CG-2`）。
+`derivation_scan.rs` の D8 の表に `.browser_binding.matches(` を足した。`secret-expose-list.txt` は変えていない。
+自由文の判定の走査（`free_text_judgement_scan.rs`）の型の表に `VerificationClock`（文字列を運ばない port）を足した。走査の規則は変えていない。
+
+### 人が確かめる点
+
+| 点 | 判定 |
+| --- | --- |
+| 拒否の区分の名前と、結び付けを欠落と不一致の 2 つに分けたこと | |
+| 期限ちょうどを拒否し、許容幅を置かないこと | |
+| 時計が大きく戻ると期限がその分延びること | |
+| 結び付けの欠落・不一致で Cookie を消さないこと | |
+| `VerificationClock` を走査で port（文字列を運ばない）に分類したこと | |

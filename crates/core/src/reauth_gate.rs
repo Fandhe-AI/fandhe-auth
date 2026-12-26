@@ -2,6 +2,7 @@
 //!
 //! 本人性の証拠は提示されたセッションと `SessionStore` の 2 つの読み取りだけ。結果はキャッシュしない（`SESS-9`）。
 //! 起点は `auth_time` で、無ければ拒否する。端（経過 = 窓）は拒否する（`SESS-13`・`SESS-39`・`IDLK-24`）。
+//! ログインの完了の `auth_time` も再認証と同じく起点に数える（`SESS-40`。検討中）。
 //! 復旧セッションと、スコープが未保存のセッションは通さない（`LIFE-29`・`AUDB-49`）。
 //! 外へ返す種類は [`rejection`] が持つ。
 //! 外部 IdP の step-up の検査（`external_login`）と承認の `recently_authenticated`（`TASK-238`）は別の判定。
@@ -11,31 +12,31 @@ use core::fmt;
 use std::time::Duration;
 
 use crate::db_contract::{
-    PresentedSession, PrincipalId, SessionId, SessionScope, SessionStore, StoreError,
+    AuthenticatedSession, PresentedSession, PrincipalId, SessionScope, SessionStore, StoreError,
 };
+use window::ReauthWindow;
 
 /// 有効な通常のセッションの本人。作れるのは [`resolve_session`] だけで、`Clone`・`Default`・`Display`・変換を持たない。
 ///
 /// これだけでは鮮度を確かめていない。重要な操作の前に [`check_recent_auth`] を通す。
 /// 照会で得たセッションの ID も持つ（操作中を残す操作が使う）。
 pub(crate) struct SessionHolder {
-    principal: PrincipalId,
-    session: SessionId,
+    session: AuthenticatedSession,
     auth_time_ms: Option<i64>,
 }
 
 impl SessionHolder {
     pub(crate) fn into_principal(self) -> PrincipalId {
-        self.principal
+        self.session.principal().clone()
     }
 
     pub(crate) fn principal(&self) -> &PrincipalId {
-        &self.principal
+        self.session.principal()
     }
 
-    /// 本人と、提示されたセッションの ID。
-    pub(crate) fn into_principal_and_session(self) -> (PrincipalId, SessionId) {
-        (self.principal, self.session)
+    /// 確かめたセッション。続く操作が同じセッションを指すときに使う。
+    pub(crate) fn session(&self) -> &AuthenticatedSession {
+        &self.session
     }
 }
 
@@ -85,32 +86,27 @@ pub(crate) async fn resolve_session<S: SessionStore>(
         }
     }
     Ok(SessionHolder {
-        principal: session.principal().clone(),
-        session: session.session().clone(),
+        session,
         auth_time_ms: auth.auth_time_ms(),
     })
 }
 
 /// `auth_time` からの経過が窓の内かを確かめる。
-/// - 前提: `window` は組込み先が設定で渡す再認証の窓。未設定・0・桁あふれは起点の有無によらず拒否
-/// - 窓の上限（緩める側）は判定しない
+/// - 前提: `window` は組込み先が設定で渡す再認証の窓（`AuthConfig::reauth_window`）
+/// - 未設定と [`ReauthWindow`] の範囲の外（5 分超・1 ms 未満）は、起点の有無によらず拒否
 ///
 /// # Errors
 ///
 /// 窓が不正（`WindowInvalid`）。起点が無い・未来・経過が窓以上（`ReauthRequired`）。
-// TODO(TASK-237): 窓の設定（`AuthConfig::reauth_window`）との結線と上限。
 pub(crate) fn check_recent_auth(
     holder: &SessionHolder,
     now_ms: i64,
     window: Option<Duration>,
 ) -> Result<(), ReauthGateRefusal> {
     let window = window.ok_or(ReauthGateRefusal::WindowInvalid)?;
-    // 切り捨ては窓が短くなる側。
-    let window_ms =
-        i64::try_from(window.as_millis()).map_err(|_| ReauthGateRefusal::WindowInvalid)?;
-    if window_ms == 0 {
-        return Err(ReauthGateRefusal::WindowInvalid);
-    }
+    let window_ms = ReauthWindow::new(window)
+        .map_err(|_| ReauthGateRefusal::WindowInvalid)?
+        .as_millis();
     let auth_time_ms = holder
         .auth_time_ms
         .ok_or(ReauthGateRefusal::ReauthRequired)?;
@@ -140,6 +136,7 @@ pub(crate) async fn require_fresh<S: SessionStore>(
 }
 
 pub(crate) mod rejection;
+pub(crate) mod window;
 
 #[cfg(test)]
 pub(crate) mod fake_tests;
@@ -147,3 +144,5 @@ pub(crate) mod fake_tests;
 mod stale_session_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;

@@ -404,3 +404,11 @@ fn counter_ignoring_principal_is_caught() {
 fn write_in_a_read_only_window_is_caught() {
     assert_eq!(run(Fault::ListWrites), (1, 1));
 }
+
+/// credential の全ての表を入口で流す（TASK-718 2/10）。
+#[test]
+fn the_suite_entry_passes() {
+    block_on(fandhe_auth_db_tests::suite::credential("fake", || {
+        Fake::new(Fault::None)
+    }));
+}

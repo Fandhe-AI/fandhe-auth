@@ -7,7 +7,7 @@ use fandhe_auth_core::db_contract::{
     SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::{self, session::SessionPresentedSeed};
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::Future;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
@@ -212,7 +212,7 @@ impl SessionStore for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -220,9 +220,9 @@ fn run(mode: Mode) -> Report {
     ))
 }
 
-fn failed(r: &Report) -> Vec<usize> {
+fn failed(r: &TableRun) -> Vec<usize> {
     (0..r.executed())
-        .filter(|i| r.outcomes[*i].failure.is_some())
+        .filter(|i| r.outcomes()[*i].failure().is_some())
         .collect()
 }
 
@@ -263,8 +263,8 @@ fn failure_reasons_do_not_contain_session_values() {
         Mode::AuthIgnoresExpiry,
     ] {
         let r = run(mode);
-        for o in &r.outcomes {
-            let msg = o.failure.as_deref().unwrap_or("");
+        for o in r.outcomes() {
+            let msg = o.failure().unwrap_or("");
             let longest = msg
                 .split(|c: char| !c.is_ascii_hexdigit())
                 .map(str::len)

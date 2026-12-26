@@ -1,31 +1,248 @@
-//! 墓標の台帳へ追記する入口（名前・置き場は仮称で人の確認待ち。crate 内）。
+//! 台帳へ書く経路の 1 つの入口（`AUDB-68`・`ORST-9`・`ORST-12`。名前・置き場は仮称で人の確認待ち。crate 内）。
 //!
-//! 人の actor の無い変更を、契約の結果の拒否にする（`AUDB-68`・`AUDB-30`・`ORST-4`）。
-//! actor の判定は持たず、[`NewLedgerEntry::new`] の検査を使う。本人確認・復旧・権限は判断しない（`ORST-13`）。
+//! 順序は [`write_ledger_first`] だけが決める: 判定 → 台帳へ追記 → DB の更新。
+//! 台帳へ追記する呼び出しと、台帳の記録を伴う DB の操作は、本番ではこの module だけに置く
+//! （`tests/ledger_write_paths_scan.rs` が走査する）。
+//!
+//! 残り: 本人の状態の遷移は保存の操作が無く、専用の入口も無い。TODO(#1870)
+
+use std::future::Future;
 
 use crate::db_contract::{
-    LedgerActor, LedgerChange, LedgerEntryError, LedgerSeq, LedgerWriterId, NewLedgerEntry,
-    Rejection, StoreError, TombstoneLedger,
+    AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation, CredentialStore,
+    LedgerActor, LedgerChange, LedgerEntryError, LedgerRecord, LedgerWriterId, NewCredential,
+    NewLedgerEntry, NewRecoveryCode, Recorded, RecoveryCompletion, RecoveryFlowStore, Rejection,
+    RevocationStore, SessionScope, SessionStore, StoreError, StoredCredential, TombstoneLedger,
 };
 
-/// 変更を台帳に 1 件追記する。
+/// 失敗した段。ID・値を持たない（`SECR-23`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LedgerWriteError<R> {
+    /// 判定の拒否。台帳も DB も呼んでいない（読み取りを除く）。
+    Refused(R),
+    /// 台帳へ書けなかった（actor の拒否を含む）。DB は更新していない。
+    Ledger(StoreError),
+    /// 台帳に書けた後の DB の更新の失敗。台帳が先行する（`ORST-10`）。この module の入口で再適用が反映するのは
+    /// 旧い passkey の失効だけで、セッションの失効と新しい passkey の登録は反映しない。TODO(#7896)・TODO(#1582)
+    Update(StoreError),
+}
+
+/// 入口の判定の拒否。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntranceRefusal {
+    /// 理由は区別しない（`THRT-25`）。
+    Denied,
+    /// 削除の入口で、操作中のセッションが失効・期限切れか、通常のスコープでない。credential を読む前に分かる。
+    SessionInvalid,
+    /// 判定の読み取りの失敗。通さない（`AUDB-28`）。
+    Read(StoreError),
+}
+
+/// 1 回の操作の台帳の書き先・時刻（UTC ミリ秒）・書き手の ID。
+pub(crate) struct LedgerWrite<'a, L> {
+    pub(crate) ledger: &'a L,
+    pub(crate) at_ms: i64,
+    pub(crate) writer: LedgerWriterId,
+}
+
+/// 台帳先行の書き手（`ORST-9`）。
 ///
-/// - 前提: `actor` が認証済みであることは呼び出し元が確かめる。
-/// - 戻り値: 採番された番号。`Ok` を得てから DB を更新する（`ORST-9`）。
-/// - エラー: actor なし・自動の actor は [`Rejection::ActorNotAccepted`] で、台帳を呼ばない。
-///   台帳の失敗はそのまま返し、再試行しない。
-pub(crate) async fn append_ledger_change<L: TombstoneLedger>(
-    ledger: &L,
-    change: LedgerChange,
+/// - 前提: `actor` が認証済みであること、`judge` が本人と対象を確かめることは呼び出し元が保証する。
+/// - `judge` が `Err` なら何も書かない。actor の規則に 1 件でも反すれば 1 件も追記しない（`AUDB-30`）。
+/// - 追記が 1 件でも失敗したら `update` を呼ばない。再試行・補償の削除はしない（`AUDB-28`）。
+/// - `update` は、追記した記録を番号順に受けて 1 回だけ呼ばれる。
+pub(crate) async fn write_ledger_first<L, R, T, J, U, F>(
+    write: LedgerWrite<'_, L>,
     actor: Option<LedgerActor>,
-    at_ms: i64,
-    writer: LedgerWriterId,
-) -> Result<LedgerSeq, StoreError> {
-    let entry = actor
-        .ok_or(LedgerEntryError::HumanActorRequired)
-        .and_then(|a| NewLedgerEntry::new(change, a, at_ms, writer))
-        .map_err(refused)?;
-    ledger.append_ledger_entry(&entry).await
+    judge: J,
+    update: U,
+) -> Result<T, LedgerWriteError<R>>
+where
+    L: TombstoneLedger,
+    J: Future<Output = Result<Vec<LedgerChange>, R>>,
+    U: FnOnce(Vec<LedgerRecord>) -> F,
+    F: Future<Output = Result<T, StoreError>>,
+{
+    let LedgerWrite {
+        ledger,
+        at_ms,
+        writer,
+    } = write;
+    let changes = judge.await.map_err(LedgerWriteError::Refused)?;
+    let mut entries = Vec::with_capacity(changes.len());
+    for change in changes {
+        let actor = actor
+            .clone()
+            .ok_or(LedgerEntryError::HumanActorRequired)
+            .map_err(refused)
+            .map_err(LedgerWriteError::Ledger)?;
+        let entry = NewLedgerEntry::new(change.clone(), actor.clone(), at_ms, writer)
+            .map_err(refused)
+            .map_err(LedgerWriteError::Ledger)?;
+        entries.push((change, actor, entry));
+    }
+    let mut records = Vec::with_capacity(entries.len());
+    for (change, actor, entry) in entries {
+        let seq = ledger
+            .append_ledger_entry(&entry)
+            .await
+            .map_err(LedgerWriteError::Ledger)?;
+        records.push(LedgerRecord::new(
+            seq,
+            change,
+            Some(actor),
+            at_ms,
+            Some(writer),
+        ));
+    }
+    update(records).await.map_err(LedgerWriteError::Update)
+}
+
+/// passkey の削除の入口。本人と actor は `holder` からだけ取る。
+///
+/// - 前提（呼び出し元の義務）: 直近の再認証（`SESS-38`）と CSRF の確認を済ませる。ここでは確かめない。
+///   本番の呼び出し元は `passkey_delete` の `delete_passkey_with_session`（再認証を確かめる削除の入口）だけにする。
+/// - 拒否: 通常のスコープの有効なセッションでなければ [`EntranceRefusal::SessionInvalid`]。
+///   本人の passkey でなければ [`EntranceRefusal::Denied`]（他の本人と未知は区別しない）。
+/// - **外へつながない**: DB の更新は操作中のセッションの有効性を確かめない。判定の後に失効したセッションの
+///   削除も成立し、他のセッションを失効させる（決定の向きは拒否。`D-2026-12-26-1` の (3)(l)）。TODO(#7965)
+/// - 操作中（`holder`）のセッションを残し、本人の他の全セッションを失効させる（`SESS-34`・検討中）。
+/// - **外へつながない**: 最後の 1 つの保護（`AUDB-66`）が無く、passkey が 1 件の本人の単発の削除も通る。
+///   拒否は追記の前に要る。DB の側だけの拒否では記録が台帳に残り（拒否された操作の記録は 0 件の期待を
+///   満たせない）、再適用で最後の passkey が消えうる。TODO(#2238)
+/// - **外へつながない**: 追記の後に DB の更新が失敗し、再適用が passkey を失効させると、本人の他のセッションと
+///   refresh の系列は残る（再適用は印だけ。`SESS-33`）。以後の再試行は本人の一覧に無いので
+///   [`EntranceRefusal::Denied`] で、残りの失効に届かない。TODO(#7896)
+pub(crate) async fn remove_credential_ledger_first<L, S, C, R>(
+    write: LedgerWrite<'_, L>,
+    sessions: &S,
+    credentials: &C,
+    revocations: &R,
+    holder: &AuthenticatedSession,
+    credential_id: CredentialId,
+) -> Result<(), LedgerWriteError<EntranceRefusal>>
+where
+    L: TombstoneLedger,
+    S: SessionStore,
+    C: CredentialStore,
+    R: RevocationStore,
+{
+    let at_ms = write.at_ms;
+    let principal = holder.principal();
+    let target = credential_id.clone();
+    let keep = holder.session().clone();
+    let judge = async move {
+        if !in_scope(sessions, holder, at_ms, SessionScope::Standard).await? {
+            return Err(EntranceRefusal::SessionInvalid);
+        }
+        let owned = passkeys_of(credentials, holder).await?;
+        if !owned.iter().any(|c| *c.credential_id() == target) {
+            return Err(EntranceRefusal::Denied);
+        }
+        Ok(vec![LedgerChange::credential_removal(target)])
+    };
+    let actor = Some(LedgerActor::Principal(principal.clone()));
+    write_ledger_first(write, actor, judge, |mut records| async move {
+        let record = records.pop().ok_or(StoreError::Unknown)?;
+        let change = CredentialRevocation::new(principal.clone(), credential_id, Some(keep), at_ms)
+            .with_ledger_entry(record)
+            .ok_or(StoreError::Unknown)?;
+        revocations
+            .revoke_credential_with_notice(Recorded::new(change, ChangeKind::Revocation))
+            .await
+    })
+    .await
+}
+
+/// 復旧の完了の入口。完了の入力のセッションは `holder` のもので組み立てる。
+///
+/// - 前提（呼び出し元の義務）: 新しい passkey の登録の検証と CSRF の確認を済ませる。
+/// - 拒否: 別の本人の passkey、空か重複のコードの組、本人の未失効の passkey と同じ ID、復旧のスコープでない
+///   セッションは区別せず [`EntranceRefusal::Denied`]。
+/// - **外へつながない**: 次の場合は追記の前に拒否できず、追記の後に DB が拒否して、旧い passkey の削除の
+///   記録だけが残る。再適用で旧い passkey が失効し、新しい passkey は登録されない。TODO(#1582)
+///   - 新しい passkey の ID が、本人の失効済みの ID か他の本人の ID。
+///   - 判定と DB の更新の間に復旧セッションが失効する（例: 並行の passkey の削除は、その操作中を除く本人の
+///     全セッションを失効させる）。このセッションでは再試行できず、消費した復旧コードは戻らないので、未使用の別のコードで
+///     開始し直せなければ passkey が 0 件のままになる。
+///   - 判定と DB の更新の間に passkey が追加される（記録の無い passkey があるので拒否する。`ORST-16`）。
+/// - 旧い passkey 1 件につき 1 記録。途中の追記の失敗では、書けた記録が台帳に残る。TODO(#1582)
+/// - 再適用は旧い passkey の印だけで、セッションは失効させない。復旧セッションが有効な間の再試行は
+///   旧い passkey が 0 件でも通って失効まで行うが、通るまでセッションは残る。TODO(#7896)
+pub(crate) async fn complete_recovery_ledger_first<L, S, C, F>(
+    write: LedgerWrite<'_, L>,
+    sessions: &S,
+    credentials: &C,
+    flow: &F,
+    holder: &AuthenticatedSession,
+    credential: NewCredential,
+    codes: Vec<NewRecoveryCode>,
+) -> Result<(), LedgerWriteError<EntranceRefusal>>
+where
+    L: TombstoneLedger,
+    S: SessionStore,
+    C: CredentialStore,
+    F: RecoveryFlowStore,
+{
+    let at_ms = write.at_ms;
+    let owner = credential.principal().clone();
+    let new_id = credential.credential_id().clone();
+    let completion = RecoveryCompletion::new(holder.session().clone(), credential, codes, at_ms)
+        .ok_or(LedgerWriteError::Refused(EntranceRefusal::Denied))?;
+    let judge = async move {
+        if owner != *holder.principal() {
+            return Err(EntranceRefusal::Denied);
+        }
+        // 一覧を読んでからセッションを確かめる。逆にすると、間に成立した別の完了の新しい passkey を
+        // 旧い passkey として台帳に書き、再適用で消してしまう。
+        let old = passkeys_of(credentials, holder).await?;
+        let scope = SessionScope::RecoveryPasskeyRegistration;
+        if !in_scope(sessions, holder, at_ms, scope).await? {
+            return Err(EntranceRefusal::Denied);
+        }
+        if old.iter().any(|c| *c.credential_id() == new_id) {
+            return Err(EntranceRefusal::Denied);
+        }
+        Ok(old
+            .iter()
+            .map(|c| LedgerChange::recovery_credential_removal(c.credential_id().clone()))
+            .collect())
+    };
+    let actor = Some(LedgerActor::Principal(holder.principal().clone()));
+    write_ledger_first(write, actor, judge, |records| async move {
+        let completion = completion
+            .with_ledger_records(records)
+            .ok_or(StoreError::Unknown)?;
+        // 完了は旧いものの失効と、新しいコード・passkey の発行の両方を記録する（`HOST-11`）。
+        let recorded =
+            Recorded::new(completion, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
+        flow.complete_recovery(recorded).await
+    })
+    .await
+}
+
+/// 有効なセッションの保存済みのスコープが `want` のときだけ真。失効と未保存は偽（`AUDB-49`・`LIFE-29`）。
+async fn in_scope<S: SessionStore>(
+    sessions: &S,
+    holder: &AuthenticatedSession,
+    now_ms: i64,
+    want: SessionScope,
+) -> Result<bool, EntranceRefusal> {
+    let auth = sessions
+        .session_authentication(holder.session(), now_ms)
+        .await
+        .map_err(EntranceRefusal::Read)?;
+    Ok(auth.and_then(|a| a.scope()) == Some(want))
+}
+
+async fn passkeys_of<C: CredentialStore>(
+    credentials: &C,
+    holder: &AuthenticatedSession,
+) -> Result<Vec<StoredCredential>, EntranceRefusal> {
+    credentials
+        .list_credentials(holder.principal())
+        .await
+        .map_err(EntranceRefusal::Read)
 }
 
 /// 組み立ての拒否を契約の結果にする。列挙子が増えたらコンパイルが止まるよう wildcard を置かない。
@@ -35,218 +252,5 @@ fn refused(error: LedgerEntryError) -> StoreError {
     }
 }
 
-/// 人の actor の無い追記の拒否の試験（`AUDB-68`・`AUDB-30`・`ORST-9`）。
-///
-/// 〔モック〕の台帳と DB の更新の計数で見るだけで、`AUDB-68` を確定にしない（`ACPT-7`・`CG-2`）。
-/// 人のレビュー（`TASK-83`）の代わりにならない。
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::db_contract::{
-        CredentialId, LedgerOperatorId, LedgerRecord, PrincipalId, SigningKeyId,
-    };
-    use crate::external_login::ConnectionId;
-    use std::cell::Cell;
-    use std::future::{Future, ready};
-    use std::num::NonZeroU32;
-    use std::pin::pin;
-    use std::sync::Mutex;
-    use std::task::{Context, Poll, Waker};
-
-    const MAX_ATTEMPTS: u32 = 3;
-
-    fn block_on<F: Future>(f: F) -> F::Output {
-        let mut f = pin!(f);
-        let mut cx = Context::from_waker(Waker::noop());
-        loop {
-            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-                return v;
-            }
-        }
-    }
-
-    /// 追記の呼び出しと残った記録を数える台帳。`failure` があれば何も残さず返す。
-    #[derive(Default)]
-    struct CountingLedger {
-        failure: Option<StoreError>,
-        calls: Mutex<u32>,
-        entries: Mutex<Vec<NewLedgerEntry>>,
-    }
-
-    impl CountingLedger {
-        fn failing(failure: StoreError) -> Self {
-            Self {
-                failure: Some(failure),
-                ..Self::default()
-            }
-        }
-
-        fn calls(&self) -> u32 {
-            *self.calls.lock().unwrap()
-        }
-
-        fn entries(&self) -> Vec<NewLedgerEntry> {
-            self.entries.lock().unwrap().clone()
-        }
-    }
-
-    impl TombstoneLedger for CountingLedger {
-        fn append_ledger_entry(
-            &self,
-            entry: &NewLedgerEntry,
-        ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
-            *self.calls.lock().unwrap() += 1;
-            ready(match self.failure {
-                Some(e) => Err(e),
-                None => {
-                    let mut entries = self.entries.lock().unwrap();
-                    entries.push(entry.clone());
-                    Ok(LedgerSeq::new(entries.len() as i64).unwrap())
-                }
-            })
-        }
-
-        fn last_ledger_seq(
-            &self,
-        ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
-            ready(Err(StoreError::Unknown))
-        }
-
-        fn read_ledger_records_after(
-            &self,
-            _: Option<LedgerSeq>,
-            _: NonZeroU32,
-        ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
-            ready(Err(StoreError::Unknown))
-        }
-    }
-
-    /// 台帳先行（`ORST-9`）の模擬。`Retryable` だけを上限まで繰り返し、追記が `Ok` のときだけ DB を更新する。
-    ///
-    /// 戻り値は最後の結果と試行回数。
-    fn ledger_first(
-        ledger: &CountingLedger,
-        change: &LedgerChange,
-        actor: Option<&LedgerActor>,
-        db_updates: &Cell<u32>,
-    ) -> (Result<LedgerSeq, StoreError>, u32) {
-        let mut attempts = 0;
-        loop {
-            attempts += 1;
-            let result = block_on(append_ledger_change(
-                ledger,
-                change.clone(),
-                actor.cloned(),
-                5,
-                writer(),
-            ));
-            if result == Err(StoreError::Retryable) && attempts < MAX_ATTEMPTS {
-                continue;
-            }
-            if result.is_ok() {
-                db_updates.set(db_updates.get() + 1);
-            }
-            return (result, attempts);
-        }
-    }
-
-    fn writer() -> LedgerWriterId {
-        LedgerWriterId::new([9; 16])
-    }
-
-    fn principal() -> PrincipalId {
-        PrincipalId::new(vec![1]).unwrap()
-    }
-
-    fn operator() -> LedgerActor {
-        LedgerActor::Operator(LedgerOperatorId::new(vec![2]).unwrap())
-    }
-
-    /// 今作れる全ての変更（残りの種類は構築子が無い。TODO(#1583)）。
-    fn changes() -> [LedgerChange; 10] {
-        let c = CredentialId::new(vec![3]).unwrap();
-        let k = SigningKeyId::new("k1".to_string()).unwrap();
-        let n = ConnectionId::new("c1").unwrap();
-        type C = LedgerChange;
-        [
-            C::credential_removal(c.clone()),
-            C::recovery_credential_removal(c),
-            C::principal_suspension(principal()),
-            C::principal_reactivation(principal()),
-            C::principal_deletion(principal()),
-            C::principal_api_keys_revocation(principal()),
-            C::contact_change(principal()),
-            C::signing_key_retirement(k),
-            C::connection_disable(n.clone()),
-            C::connection_reenable(n),
-        ]
-    }
-
-    fn assert_refused(actor: Option<LedgerActor>) {
-        for change in changes() {
-            let ledger = CountingLedger::default();
-            let db_updates = Cell::new(0);
-            let (result, attempts) = ledger_first(&ledger, &change, actor.as_ref(), &db_updates);
-            let kind = change.kind();
-            assert_eq!(
-                result,
-                Err(StoreError::Rejected(Rejection::ActorNotAccepted)),
-                "{kind:?}"
-            );
-            assert_eq!(attempts, 1, "{kind:?}");
-            assert_eq!(ledger.calls(), 0, "{kind:?}");
-            assert!(ledger.entries().is_empty(), "{kind:?}");
-            assert_eq!(db_updates.get(), 0, "{kind:?}");
-        }
-    }
-
-    #[test]
-    fn audb68_automatic_actor_is_refused_before_the_ledger() {
-        assert_refused(Some(LedgerActor::AutomaticMark));
-        assert_refused(Some(LedgerActor::AutomaticRecord));
-    }
-
-    #[test]
-    fn audb68_missing_actor_is_refused_before_the_ledger() {
-        assert_refused(None);
-    }
-
-    #[test]
-    fn audb68_human_actor_is_appended_once() {
-        for actor in [LedgerActor::Principal(principal()), operator()] {
-            for change in changes() {
-                let ledger = CountingLedger::default();
-                let db_updates = Cell::new(0);
-                let (result, attempts) = ledger_first(&ledger, &change, Some(&actor), &db_updates);
-                assert_eq!(result, Ok(LedgerSeq::new(1).unwrap()));
-                assert_eq!((attempts, ledger.calls(), db_updates.get()), (1, 1, 1));
-                let want = NewLedgerEntry::new(change, actor.clone(), 5, writer()).unwrap();
-                assert_eq!(ledger.entries(), [want]);
-            }
-        }
-    }
-
-    /// 陽性対照: 再試行のループは働き、尽きたら DB を更新しない。
-    #[test]
-    fn audb30_retryable_ledger_failure_is_retried_without_db_update() {
-        let ledger = CountingLedger::failing(StoreError::Retryable);
-        let db_updates = Cell::new(0);
-        let change = LedgerChange::principal_deletion(principal());
-        let (result, attempts) = ledger_first(&ledger, &change, Some(&operator()), &db_updates);
-        assert_eq!(result, Err(StoreError::Retryable));
-        assert_eq!(
-            (attempts, ledger.calls(), db_updates.get()),
-            (MAX_ATTEMPTS, MAX_ATTEMPTS, 0)
-        );
-    }
-
-    #[test]
-    fn orst9_unknown_ledger_failure_is_returned_as_is() {
-        let ledger = CountingLedger::failing(StoreError::Unknown);
-        let db_updates = Cell::new(0);
-        let change = LedgerChange::principal_deletion(principal());
-        let (result, attempts) = ledger_first(&ledger, &change, Some(&operator()), &db_updates);
-        assert_eq!(result, Err(StoreError::Unknown));
-        assert_eq!((attempts, ledger.calls(), db_updates.get()), (1, 1, 0));
-    }
-}
+pub(crate) mod tests;

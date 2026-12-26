@@ -35,7 +35,7 @@ const PROD_DIRS: [&str; 6] = [
     "backend",
 ];
 /// 試験専用メンバー。同上（`TEST_ONLY_DIRS`）。
-const TEST_ONLY_DIRS: [&str; 8] = [
+const TEST_ONLY_DIRS: [&str; 9] = [
     "rp-stub",
     "console-stub",
     "it-harness",
@@ -43,6 +43,7 @@ const TEST_ONLY_DIRS: [&str; 8] = [
     "load-harness",
     "trial-deps",
     "adapter-pg",
+    "third-party-host",
     "minimal-host",
 ];
 /// 走査から除く 2 ファイル（完全一致の repo ルートからの相対パス）。

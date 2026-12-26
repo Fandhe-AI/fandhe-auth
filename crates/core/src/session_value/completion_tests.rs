@@ -19,11 +19,11 @@ use super::{complete_login_session, session_value_hash};
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, CredentialId, NewCredential, NewRecoveryCode,
-    PresentedRecoveryCode, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
-    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
-    SessionAuthentication, SessionId, SessionLineageId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError,
+    OwnSessionRevoked, PresentedRecoveryCode, PresentedSession, PrincipalId,
+    PrincipalSessionSummary, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore,
+    RecoveryStart, Rejection, SessionAuthentication, SessionHandle, SessionId, SessionLineageId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
 };
 use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
@@ -105,6 +105,12 @@ struct Row {
     revoked: bool,
     auth_time_ms: Option<i64>,
     scope: Option<SessionScope>,
+    handle: Option<SessionHandle>,
+}
+
+fn copy_of(handle: &SessionHandle) -> SessionHandle {
+    let text = handle.secret().expose().to_owned();
+    SessionHandle::new(SecretString::new(text)).expect("non-empty")
 }
 
 impl Row {
@@ -134,6 +140,19 @@ pub(super) enum ExpiryFlaw {
     Ignored,
 }
 
+/// 認証の後・失効の前に操作中の行に起こす変化。
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Disturbance {
+    Revoked,
+    /// 値の入れ替え（`SessionId` が変わる）。
+    Replaced,
+    /// 絶対期限をこの時刻にする。
+    Expired(i64),
+    OtherPrincipal,
+    Recovery,
+    Unassigned,
+}
+
 #[derive(Default)]
 pub(crate) struct Model {
     rows: Mutex<Vec<Row>>,
@@ -147,6 +166,10 @@ pub(crate) struct Model {
     revokes_whole_principal: bool,
     /// 本人単位の失効が他の本人の行にも及ぶ（陰性対照）。
     reaches_other_principals: bool,
+    /// 個別失効が本人を見ない（陰性対照）。
+    ignores_owner: bool,
+    /// 個別失効が操作中のセッションの条件を見ない（陰性対照）。
+    ignores_current: bool,
     /// スコープの照会を失敗させる。
     authentication_error: Option<StoreError>,
     /// 値の入れ替えで行を足す（新しい行を作らないことの陰性対照）。
@@ -194,6 +217,93 @@ impl Model {
             reaches_other_principals: true,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn ignoring_owner() -> Self {
+        Self {
+            ignores_owner: true,
+            ..Self::default()
+        }
+    }
+
+    /// `value` の行の識別子の写し（試験の読み出し）。
+    pub(crate) fn handle_of(&self, value: &SecretString) -> Option<SessionHandle> {
+        let id = Self::presented_row(&presented(value));
+        let rows = self.rows.lock().unwrap();
+        let row = rows.iter().find(|r| r.id.expose() == id.expose());
+        row.and_then(|r| r.handle.as_ref()).map(copy_of)
+    }
+
+    pub(crate) fn ignoring_current() -> Self {
+        Self {
+            ignores_current: true,
+            ..Self::default()
+        }
+    }
+
+    /// 認証の後・失効の前に、別の操作が `id` の行を変えた状況を作る。
+    pub(crate) fn disturb(&self, id: &SessionId, change: Disturbance) {
+        let mut rows = self.rows.lock().unwrap();
+        let row = rows
+            .iter_mut()
+            .find(|r| r.id.expose() == id.expose())
+            .expect("row");
+        match change {
+            Disturbance::Revoked => row.revoked = true,
+            Disturbance::Replaced => row.id = row_id([0xAB; 32]),
+            Disturbance::Expired(at_ms) => row.expires_at_ms = at_ms,
+            Disturbance::OtherPrincipal => row.principal = person(249),
+            Disturbance::Recovery => row.scope = Some(SessionScope::RecoveryPasskeyRegistration),
+            Disturbance::Unassigned => row.scope = None,
+        }
+    }
+
+    /// 個別失効の模擬。`current` が同じ本人の有効な通常のセッションのときだけ、本人と識別子が一致する
+    /// 未失効の 1 行を失効させ、ほかは一様に拒否する。
+    pub(crate) fn end_own_session(
+        &self,
+        principal: &PrincipalId,
+        handle: &SessionHandle,
+        current: &SessionId,
+        at_ms: i64,
+    ) -> Result<OwnSessionRevoked, StoreError> {
+        let mut rows = self.rows.lock().unwrap();
+        if let Some(e) = self.revoke_error {
+            return Err(e);
+        }
+        if self.ignores_revocation {
+            return Ok(OwnSessionRevoked::Other);
+        }
+        let owns = |r: &Row| r.principal.as_bytes() == principal.as_bytes();
+        let current_holds = rows.iter().any(|r| {
+            r.id.expose() == current.expose()
+                && owns(r)
+                && r.live(at_ms)
+                && r.scope == Some(SessionScope::Standard)
+        });
+        if !current_holds && !self.ignores_current {
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        let target = rows
+            .iter()
+            .position(|r| {
+                (owns(r) || self.ignores_owner)
+                    && !r.revoked
+                    && r.handle
+                        .as_ref()
+                        .is_some_and(|h| h.secret().expose() == handle.secret().expose())
+            })
+            .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+        for (i, r) in rows.iter_mut().enumerate() {
+            if i == target || (self.revokes_whole_principal && owns(r)) {
+                r.revoked = true;
+            }
+        }
+        Ok(if rows[target].id.expose() == current.expose() {
+            OwnSessionRevoked::Current
+        } else {
+            OwnSessionRevoked::Other
+        })
     }
 
     pub(crate) fn failing_authentication(e: StoreError) -> Self {
@@ -399,6 +509,7 @@ impl Model {
             revoked,
             auth_time_ms: Some(100),
             scope: None,
+            handle: None,
         });
     }
 }
@@ -408,9 +519,14 @@ impl Model {
     fn push_row(rows: &mut Vec<Row>, row: &SessionRecord) -> Result<(), StoreError> {
         let id = row_id(row.value_hash().expose());
         let lineage = row.lineage().as_bytes().to_vec();
+        let handle = row.handle().map(copy_of);
+        let same_handle = |r: &Row| match (&r.handle, &handle) {
+            (Some(a), Some(b)) => a.secret().expose() == b.secret().expose(),
+            _ => false,
+        };
         if rows
             .iter()
-            .any(|r| r.id.expose() == id.expose() || r.lineage == lineage)
+            .any(|r| r.id.expose() == id.expose() || r.lineage == lineage || same_handle(r))
         {
             return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
         }
@@ -422,6 +538,7 @@ impl Model {
             revoked: false,
             auth_time_ms: row.auth_time_ms(),
             scope: None,
+            handle,
         });
         Ok(())
     }
@@ -489,6 +606,7 @@ impl SessionStore for Model {
                 revoked: false,
                 auth_time_ms: row.auth_time_ms(),
                 scope: None,
+                handle: None,
             });
         }
         ready(result)
@@ -529,6 +647,7 @@ impl SessionStore for Model {
                         revoked: true,
                         auth_time_ms: Some(renewal.at_ms()),
                         scope: None,
+                        handle: None,
                     };
                     rows.push(extra);
                 }
@@ -541,6 +660,7 @@ impl SessionStore for Model {
                         revoked: false,
                         auth_time_ms: rows[i].auth_time_ms,
                         scope: rows[i].scope,
+                        handle: None,
                     };
                     rows.push(kept);
                 }
@@ -700,6 +820,7 @@ impl RecoveryFlowStore for Model {
             revoked: false,
             auth_time_ms: Some(start.at_ms()),
             scope: Some(SessionScope::RecoveryPasskeyRegistration),
+            handle: None,
         });
         ready(Ok(()))
     }
@@ -1186,6 +1307,54 @@ fn a_store_without_rotation_fails_closed() {
     assert!(matches!(r, Err(SessionCreateError::Store(_))), "rejected");
     assert!(store.0.take_calls().is_empty(), "nothing written");
     assert!(authenticated(&store.0, &old) == Ok(person(1)), "unchanged");
+}
+
+// SESS-29: ログインの完了で作った行に、互いに異なる識別子が付く。
+#[test]
+fn a_login_row_gets_its_own_handle() {
+    let model = Model::default();
+    let handle = |n: u64, lineage: u8| {
+        let value = rejection_finish(&model, n, lineage);
+        let handle = model.handle_of(&value).expect("handle");
+        handle.secret().expose().to_owned()
+    };
+    assert!(handle(1, 1) != handle(2, 2), "distinct per row");
+}
+
+fn rejection_finish(model: &Model, n: u64, lineage: u8) -> SecretString {
+    crate::session_value::rejection_tests::finish(model, None, n, lineage, 1)
+}
+
+/// 値の分（1 回目）だけ成功し、以後は失敗する乱数。
+struct FailsOnSecondDraw(Mutex<usize>);
+
+impl Rng for FailsOnSecondDraw {
+    fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
+        let mut draws = self.0.lock().unwrap();
+        *draws += 1;
+        if *draws > 1 {
+            return Err(RngError::Unavailable);
+        }
+        FixedRng::new(1).fill(buf)
+    }
+}
+
+// HOST-2: 識別子の乱数が失敗したら、ストアを呼ばない。
+#[test]
+fn a_handle_rng_failure_never_calls_the_store() {
+    let model = Model::default();
+    let login = CompletedLogin {
+        lineage: SessionLineageId::new(vec![1]).expect("non-empty"),
+        principal: person(1),
+        completed_at_ms: 100,
+        active_authentication: ActiveAuthentication::Verified,
+        lifetime: lifetime_until_expiry(100),
+    };
+    let rng = FailsOnSecondDraw(Mutex::new(0));
+    let got = block_on(complete_login_session(&model, &rng, &RingSha, None, login));
+    assert!(got.is_err_and(|e| e == SessionCreateError::Random(RngError::Unavailable)));
+    assert!(*rng.0.lock().unwrap() == 2, "value, then handle");
+    assert!(model.take_calls().is_empty(), "no store call");
 }
 
 // SESS-13・IDLK-24: 能動的な認証の有無で `auth_time` の保存が決まり、無いときは作成時刻で埋めない。

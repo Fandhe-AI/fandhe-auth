@@ -13,6 +13,7 @@ use std::time::Duration;
 use fandhe_auth_secret::SecretString;
 
 use super::finish_tests::{OpenedStart, STATE_EXP, block_on, principal, runtime_value};
+use super::{allow, run};
 use crate::db_contract::{
     ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PrincipalId, Recorded,
     RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, StoreError,
@@ -380,7 +381,14 @@ impl World {
     fn invite_start(&self, start: &OpenedStart) -> Result<(), InviteRedeemError> {
         let format = InviteValueFormat::new(8, 64).unwrap();
         let value = start.presented_invitation();
-        redeem_invite_start(Some(value.secret()), &format, &self.store, NOW).map(|_| ())
+        run(redeem_invite_start(
+            &allow(),
+            Some(value.secret()),
+            &format,
+            &self.store,
+            NOW,
+        ))
+        .map(|_| ())
     }
 
     fn count_accepted_starts(&self, starts: &[Started]) -> usize {

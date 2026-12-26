@@ -27,12 +27,15 @@ fn run(
     change(&mut setup);
     let rig = setup.build().unwrap();
     let state = param(&started, "state");
+    let binding = binding_of(started.state_cookie);
     let got = ready(started.pending.complete(
-        params(Some(&state), Some(&runtime_value("code"))),
+        params(Some(&state), Some(&runtime_value("code")), &binding),
         &FakeSha,
+        &CLOCK,
         &exchange,
         &rig.verifier,
-    ));
+    ))
+    .result;
     (got, rig)
 }
 

@@ -348,6 +348,8 @@ pub(crate) struct VerifyDeps<'a, S, K, H> {
 /// - 前提: `required` はこの呼び出しに要る scope。受理されないキーでは組込み先に問わない。
 /// - 期限: `deps.clock` を引き当ての前と認可の後に読み、どちらかで期限切れなら `NotAccepted`（`AMTH-19`）。
 /// - 戻り値: `ApiKeyPrincipal`（人の本人の結果とは別の型。`AMTH-23`）。scope は `required` の要素だけ。
+// TODO(TASK-815): `AttemptGate` は呼ばない。`HOST-26` の対象かは未決で、公開の口につなぐ前に伺う
+// （`docs/records/task-815-attempt-gate.md` の 3/8 の節）。
 pub(crate) async fn verify_api_key_recorded<S, K, H>(
     deps: &VerifyDeps<'_, S, K, H>,
     raw: &str,

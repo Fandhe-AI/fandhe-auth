@@ -102,7 +102,7 @@ secret-expose: ## 秘密値の取り出し（expose・reveal 系）の呼び出�
 	@scripts/check-secret-expose.sh
 
 # set-cookie は暫定の名前（人が確定する）。TASK-214 5/8・SESS-1。check から呼ばれる。
-set-cookie: ## Set-Cookie を組み立てる箇所が認証 Cookie の発行と消去の部品の中だけかの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-set-cookie.sh
+set-cookie: ## Set-Cookie を組み立てる箇所が認証 Cookie と state の Cookie の発行と消去の部品の中だけかの走査（発見的。自己試験つき。検査のみ）。直接: scripts/check-set-cookie.sh
 	@scripts/check-set-cookie.sh
 
 # console-iso は暫定の名前（人が確定する）。TASK-239 1/4〜3/4・SESS-41・SESS-42。check から呼ばれる。
@@ -199,8 +199,8 @@ pid-exits: ## 公開 API・ログ・イベント・エラーに内部の本人 I
 plugin-args: ## Plugin の引数が当該の接続と流れに限られることの走査（合否は P1〜P3。trait が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-plugin-args.sh
 	@scripts/check-plugin-args.sh
 
-# method-add は暫定の名前（人が決める）。make check・CI へは結線しない（検査表と組が repo に無い間は 2。結線は TASK-743・TASK-718 の後に人が決める）。PLG-37・PLG-41〜PLG-43・TASK-717 の追記（#6331）。
-method-add: ## 方式の追加に検査表の行と契約テストの組が同時にそろうことの走査（合否は M0〜M4。表と組が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-method-addition.sh
+# method-add は暫定の名前（人が決める）。make check・CI へは結線しない（契約テストの組が repo に無い間は 2。結線は TASK-743・TASK-718 の後に人が決める）。PLG-37・PLG-41〜PLG-43・TASK-717 の追記（#6331）。
+method-add: ## 方式の追加に検査表の行と契約テストの組が同時にそろうことの走査（合否は M0〜M4。契約テストの組が repo に無い間は検査不能で終了コード 2。発見的で人のレビューの代わりにならない。検査のみ）。直接: scripts/check-method-addition.sh
 	@scripts/check-method-addition.sh
 
 # pg-check は暫定の名前（人が確定する）。起動・停止の make ターゲットは置かない

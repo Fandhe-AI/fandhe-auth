@@ -1,7 +1,7 @@
 //! DB 構成要素の起動・停止の試験（TASK-10 (2/6)）。Docker が要るので `#[ignore]`。`make it-db` で流す。
 //!
 //! 下の Fake Host は Host の実体の代わりではなく、起動順（Database が先）の確認だけに使う。
-//! Host の起動は未達で、この試験の合格に数えない（ACPT-7・TODO(#7773)）。
+//! Host の起動は `tests/host.rs` が確かめ、この試験の合格に数えない（ACPT-7）。DB につながる Host は TODO(#7888)。
 
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::process::Command;

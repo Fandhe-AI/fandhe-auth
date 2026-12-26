@@ -20,7 +20,7 @@ DB を共有する 2 つの呼び出し元で表す試験（`TASK-241`）は、�
 | 種類（`ComponentKind`） | 担当の段 | 実体 | 形 |
 | --- | --- | --- | --- |
 | `Database` | 2/6（#91。実体あり: `database::Database`） | `dev/postgres`（`TASK-5`） | 外部プロセス（`docker compose`） |
-| `Host` | `TASK-716` の完了待ち（未設置） | 最小の組込み先（`TASK-716`。2/6 では代用を作らない） | in-process |
+| `Host` | `TASK-716`（#7886。実体あり: `host::HostComponent`） | 最小の組込み先 `crates/minimal-host`（保存先はメモリ） | in-process |
 | `RpStub` | 3/6（#92。実体あり: `rp_stub::RpStubComponent`） | `crates/rp-stub`（`TASK-7`） | in-process（sans-IO。ソケットなし） |
 | `ConsoleStub` | 4/6（#93。実体あり: `console_stub::ConsoleStubComponent`） | `crates/console-stub`（`TASK-8`） | in-process（sans-IO。ソケットなし） |
 
@@ -53,14 +53,25 @@ console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentC
 相手側の口の偽物（`Scripted*Ports`）はセッションに含めず、試験が渡す。console の stub と RP の stub の結線は作らない
 （RP の stub に `ADLG-31` ③ の口が無い）。
 
+Host の起動（`TASK-716`・#7886）は次の順で組む。
+
+1. `MinimalHost::new(&config, ports)` で作る（設定の検査 `HOST-17` を通らなければ作れない。認可の結果は呼び出し側が明示する）。
+2. 要る模擬 Plugin を `register_plugin` で登録する（`MockPlugin` と引数の型は `fandhe_auth_minimal_host` の再公開から使う）。
+3. `HostComponent::new(host)` を作り、`Box` に入れる前に `handle()` で `HostHandle` を取る。
+4. `Harness::start` で起動する。
+
+試験は `handle.with(|h| ..)` で起動中の組込み先を呼ぶ。起動前と停止後は `None`。`f` の中で同じハンドルは触らない。
+再起動はできず、状態はメモリだけで停止すると消える。`started real` は「stub の構成要素ではない」の意味で、
+本番の組込み先を動かした意味ではない。結果は〔仮想〕〔モック〕で、確定に数えない（`ACPT-7`）。
+
 ## DB の接続情報の受け方
 
 - 設定は `DatabaseConfig`（引数の型）で試験ごとに差し替える。環境変数・ファイルは読まない（`DPOL-32`）。
 - パスワードは `openssl rand -hex 16` を試験プロセスの中で呼んで生成し、`SecretString` で持つ。子プロセスへは
   環境変数だけで渡し、argv・誤り・`Debug`・記録に載せない（`SECR-6`・`SECR-11`・`SECR-23`・`SECR-30`）。
   `docker compose config`・`docker inspect` は展開した値を出すので呼ばない。
-- 接続情報は `EndpointHandle`（共有のハンドル）で渡す。試験が `Database::endpoint_handle()` を先に取り、Host へ
-  構築時に渡す。起動前と停止後は `None`。URL の形（userinfo 付き）の接続文字列は作らない。
+- 接続情報は `EndpointHandle`（共有のハンドル）で渡す。試験が `Database::endpoint_handle()` を先に取る。
+  受け取る側の Host は未実装（TODO(#7888)）。起動前と停止後は `None`。URL の形（userinfo 付き）の接続文字列は作らない。
 
 ## 後処理での DB 全体の取り出し（TASK-510 1/8）
 
@@ -145,7 +156,7 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 
 `*_at_record` は記録を作った時点の情報で、`*_at_build` はビルド時の情報である。記録時の作業ツリーとビルド対象が食い違いうるため、キー名で時点を区別する。
 
-未起動の種類も `not_started` と出すのは、Host（`TASK-716` 待ち）を試したと読まれないようにするため。
+未起動の種類も `not_started` と出すのは、渡していない構成要素（Host など）を試したと読まれないようにするため。
 
 ### 出してはいけないものと守り方
 
@@ -198,7 +209,8 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 
 ### この段で使えないもの
 
-- Host: `TASK-716` の完了待ち。記録では常に `not_started`。Fake の Host は置かない。
+- DB につながる Host（#7888）。Host を渡さない構成では記録は `not_started`。Fake の Host は置かない。
+- Host から RP・console の stub への接続、2 サービスの SSO の発行者の実体（#1020）。
 - 障害注入: `TASK-13`（[fault-injection.md](fault-injection.md)）。
 - 複数インスタンス・前段のリバースプロキシ・TLS の終端: 組込み先の担当。本番の前段: `TASK-97`。
   どれも種類を足して作らない。同じ種類の 2 つ目の拒否は見本の 2 本目の試験と `tests/lifecycle.rs` で確かめる。
@@ -225,11 +237,13 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 - 662 の「2 サービス」の当て方（書き手の読み）: PoC-4 の汎用 RP の模擬 Service-A・B か、`ACPT-2` の console ともう 1 つの自社サービスか。
   型は特定の stub に結び付けていない
 - 662 の未達: 発行者の実体への登録。`TASK-716` の完了待ち
+  - 2026-12-26 の追記（#7886）: Host の構成要素は置いた。発行者の実体への登録は未達のままで、#1020 が追う
 
 - crate の追加・名前 `fandhe-auth-it-harness`・置き場 `crates/it-harness`・許可表の行
 - 2/6 の追加: `fandhe-auth-it-harness` → `fandhe-auth-secret` の辺（許可表の行）、make ターゲット名 `it-db`、
   Database の待ち時間の既定 60 秒（開発の値で要件の値ではない）
 - 2/6 の未達: Host（最小の組込み先）の起動。`TASK-716` の完了待ちで、試験内の Fake Host を達成に数えない（`ACPT-7`）
+  - 2026-12-26 の追記（#7886）: メモリの保存先の Host は `host::HostComponent` で起動する。DB につながる Host は #7888
 - 3/6 の追加: `fandhe-auth-it-harness` → `fandhe-auth-rp-stub` の辺（許可表の行。`Cargo.toml`・`coding-rust.md` の記述も）、
   構成の記録の文言（仮置き）
 - 3/6 の未達: Host（最小の組込み先）から RP の stub への接続。`TASK-716` の完了待ちで、試験内の Fake Host を達成に数えない（`ACPT-7`）
@@ -248,4 +262,7 @@ UTF-8・LF の 1 行 1 項目 `key: value`。キーは ASCII 固定。
 - 6/6 の追加（すべて仮置き。人が確認する）: サンプルの試験のファイル名 `tests/sample.rs`・試験名・使い方の節立て
 - 6/6 の未対応: Database を含むサンプルは未追加（実装の環境で `make it-db` を流せなかったため）。Host の結線は残り（`TASK-716`）で、
   TASK-10 は Host の結線が済むまで未達の部分を持つ
+- 2026-12-26 の追記（#7886）: 上の 5/6・6/6 の「Host の行は常に `not_started`」「Host の結線は残り」は記録した時点のもの。
+  Host の起動は `tests/host.rs` で確かめる。DB につながる Host（#7888）と stub への接続は残る。許可表の辺
+  `fandhe-auth-it-harness` → `fandhe-auth-minimal-host` は利用者の決定（`D-2026-12-25-3` の (3)(h)。緩める向き）
 - `LIB-14`・`LIB-15` との関係（段階 1 のリリースのメンバーに含めない扱い）

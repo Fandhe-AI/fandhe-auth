@@ -80,12 +80,12 @@ fn run_form<S>(
     ));
     let logs = logs.into_inner().expect("logs");
     report
-        .outcomes
+        .outcomes()
         .iter()
         .zip(logs)
         .map(|(o, log)| CaseRun {
-            id: o.id,
-            failed: o.failure.is_some(),
+            id: o.id(),
+            failed: o.failure().is_some(),
             trace: log.trace.lock().expect("trace").clone(),
             incomparable: log.incomparable.load(Ordering::SeqCst),
         })

@@ -48,7 +48,7 @@ pairwise ID の 2 つの取得は `at_ms` を保存しない。契約の doc と
 | --- | --- | --- |
 | 最初の passkey の許可の 3 操作 | 差分の大きさで分けた。契約と契約テストはある（`contract::enrollment::grant`） | #7903（→ 2026-12-25: 解消。下の節） |
 | コード交換からの refresh の系列の開始 | `IssuedTokenSet` に `RefreshJti` が無く、回転できる系列の失効の記録（`AUDB-18` の jti の全件）を作れない。jti を保存先で作るか型を変えるかは人が決める。`adapter-pg` も未充足 | 決定は #7905・実装は #7906 |
-| 連結の解除 `unlink_external_identity` | trait の既定の実装（`Ok(Unsupported)`＝何も解除しない）のまま | #7904 |
+| 連結の解除 `unlink_external_identity` | trait の既定の実装（`Ok(Unsupported)`＝何も解除しない）のまま | #7904（→ 2026-12-26: 解消。下の節） |
 | 本人を無効化する操作 | core に契約の操作が無い。無効な本人の状態は持ち、連結・復旧・再招待の消費は拒否するが、状態を入れるのは試験の準備の口だけ | 本人の状態と遷移は #1870、停止の効果は #2327 |
 | 監査の追記 | 別の担当 | #7772 |
 | 試行の制限 | 契約に操作が無い | `TASK-603` |
@@ -64,6 +64,7 @@ pairwise ID の 2 つの取得は `at_ms` を保存しない。契約の doc と
 
 流していないもの: `unlink_cases` のうち `AUDB-74/link-inactive-principal-rejected` を除く 11 件と `unlink_boundary_cases`（解除が無い）、`tamper_cases`（保存先の制約を直接破る口が要る）、許可の表（操作が無い）。
 2026-12-25 追記: 許可の表は #7903 で流した（下の節）。
+2026-12-26 追記: 残りの 11 件と解除の境界の表は #7904 で流した（下の節）。
 `boundary_cases` が要る trait の `unlink_interrupted` は、呼ばれないので失敗を返すだけにした。
 `lifecycle_cases` の書き込みの監視は試験の側で状態の写しを比べる（中身を入れない表は「空でない」を書き込みと数える）。
 同時実行の表は、各操作が途中で待たないので順に実行され、読みと書きの割り込みは見ない。
@@ -122,7 +123,55 @@ pairwise ID の 2 つの取得は `at_ms` を保存しない。契約の doc と
 
 DB を使う ignored の試験は流していない。
 
+## 連結の解除（#7904。2026-12-26）
+
+`unlink_external_identity` を `memory_store/identity.rs` に足した（`AUDB-74`・`IDLK-8`・`IDLK-20`）。契約の `src`・契約テスト・依存・許可表・`scripts/` は変えていない。
+下も〔仮想〕〔モック〕の結果で、`LIB-4`〜`LIB-7`・`AUDB-74`・`IDLK` の行を確定にしない（`ACPT-7`・`CG-2`）。
+
+- 判定・行の削除・記録を 1 回のロックで行う。本人と鍵の両方が一致する行だけを消し、別の本人の鍵は `NotLinked`（`THRT-25`）。
+- 残る認証手段に数えるのは、本人の失効していない passkey と、有効と確認済みで無効でない接続の連結だけ。確認済みの接続を入れる契約の操作は無く、本番の呼び出しで数えるのは passkey だけになる。
+- 流した表: `unlink_cases` の 12 件と `unlink_boundary_cases` の 2 件（全件。絞り込みと期待の変更は無い）。
+- 表が見ない点は `contract_unlink_tests.rs`: 失効済みの passkey、別の本人の手段、種別の欠け、記録の対象と種別、実スレッドの同時の解除、毒されたロック、解除した連結の許可。
+
+分岐を 1 か所ずつ一時的に壊し、`cargo test -p fandhe-auth-minimal-host --lib --locked unlink` が落ちることを見て戻した（表 = `audb_74_identity_unlink`）。
+
+| 壊した点 | 落ちた試験 |
+| --- | --- |
+| 本人の一致・接続の「確認済み」・「無効でない」 | 表 |
+| 鍵の一致 | 表・`idlk_20_unlink_threads_keep_one_method` |
+| 最後の認証手段の判定・対象の行を残りから除く条件 | 表・`idlk_20`・`idlk_8_unlink_does_not_count_revoked_passkey`・`idlk_8_unlink_counts_only_own_methods` |
+| passkey の本人・連結の本人 | 表・`idlk_8_unlink_counts_only_own_methods` |
+| passkey の失効 | `idlk_8_unlink_does_not_count_revoked_passkey` |
+| 行の削除 | 表・`idlk_20`・`audb_79_unlink_disables_the_bound_grant` |
+| 記録の追加 | 表・`host_11_unlink_records_one_entry_for_the_principal` |
+| 種別の検査 | `host_12_unlink_without_record_kind_writes_nothing` |
+
+足りない契約と追跡先は次のとおり。
+
+| 内容 | 追跡先 |
+| --- | --- |
+| 接続を有効・無効にする契約の操作が無い | `TASK-754`（#5537） |
+| 本人を無効にする契約の操作が無い | 遷移は #1870、停止の効果は #2327 |
+| passkey の失効（`end_credential`）は最後の認証手段かを見ない。解除の後に失効させると手段が 0 件になりうる | `TASK-753`（#5531・#5532） |
+| 本体の側の連結・解除、step-up、復元の後の再適用、台帳の未適用の扱い | `TASK-752`（#5519） |
+
+| コマンド | 終了コード | 件数 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-minimal-host --locked` | 0 | 成功 216・失敗 0・ignored 1 |
+| `make test` | 0 | 成功 6542・失敗 0・ignored 311 |
+| `make build`・`make lint`・`make crate-deps`・`make db-contract`・`make pid-exits`・`make secret-impl`・`make secret-expose`・`make check` | 0 | - |
+| `make secret-scan` | 0 | 検出 0 件（追跡ファイル 4280） |
+
+DB を使う ignored の試験は流していない。
+
+OWASP Top 10 の観点の確認は実装者が行った。`security-auditor` の監査は未実施。
+
 ## 人の確認待ち
+
+- （#7904）接続の読みが違う。許可の消費と照会は、無効の印が無い接続を有効とみなす。解除は、有効と確認していない接続を数えない。
+- （#7904）解除の入力は時刻を持たないので、解除の記録の時刻は 0。
+- （#7904）解除は無効な本人でも通る。契約の doc に条件が無い。
+- （#7904）解除の後に同じ鍵で連結し直すと、期限内の未消費の許可がまた使えるようになる（試験はしていない。コードの読み）。
 
 - （#7903）本人の行が無い本人に `register_credential` を通した後の読みが、`adapter-pg`（登録済み）とこの保存先（`None`）で違う。`adapter-pg` は変えていない。
 - （#7903）試験の準備が無効にしていない接続は、知らない接続も有効とみなす。

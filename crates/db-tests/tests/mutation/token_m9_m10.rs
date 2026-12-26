@@ -19,7 +19,7 @@ use fandhe_auth_db_tests::contract::token::{
     RefreshInterruptedRotate, RefreshReuseEffects, RefreshReuseReadBack, RefreshSeed,
     RotateInjection,
 };
-use fandhe_auth_db_tests::runner::{Case, Report, run_cases};
+use fandhe_auth_db_tests::runner::{Case, TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -268,15 +268,15 @@ fn detect(m: &Mutant, build: fn() -> Refreshes) -> Detection {
     ))
 }
 
-fn report(build: fn() -> Refreshes, table: &[Case<Refreshes>]) -> Report {
+fn report(build: fn() -> Refreshes, table: &[Case<Refreshes>]) -> TableRun {
     block_on(run_cases("sim", build, table))
 }
 
-fn failure_of(r: &Report, id: &str) -> String {
-    r.outcomes
+fn failure_of(r: &TableRun, id: &str) -> String {
+    r.outcomes()
         .iter()
-        .find(|o| o.id == id)
-        .and_then(|o| o.failure.clone())
+        .find(|o| o.id() == id)
+        .and_then(|o| o.failure().map(str::to_string))
         .unwrap_or_default()
 }
 

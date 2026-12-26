@@ -12,7 +12,7 @@ use fandhe_auth_db_tests::contract::{
     self,
     recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed},
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
 use std::sync::Mutex;
@@ -198,9 +198,9 @@ fn m4_1() -> Codes {
     Codes::new(true)
 }
 
-fn failed_positions(r: &Report) -> Vec<usize> {
+fn failed_positions(r: &TableRun) -> Vec<usize> {
     (0..r.executed())
-        .filter(|i| r.outcomes[*i].failure.is_some())
+        .filter(|i| r.outcomes()[*i].failure().is_some())
         .collect()
 }
 

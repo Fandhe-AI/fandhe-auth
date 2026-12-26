@@ -9,7 +9,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract::audit::{
     AuditReadBack, ReadBackAuditEntry, append_cases, sector_kinds_cases,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::Future;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
@@ -182,7 +182,7 @@ impl AuditReadBack for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake(mode, Mutex::new(Vec::new())),
@@ -190,7 +190,7 @@ fn run(mode: Mode) -> Report {
     ))
 }
 
-fn run_sector(mode: Mode) -> Report {
+fn run_sector(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake(mode, Mutex::new(Vec::new())),
@@ -198,8 +198,8 @@ fn run_sector(mode: Mode) -> Report {
     ))
 }
 
-fn failed(r: &Report) -> Vec<bool> {
-    r.outcomes.iter().map(|o| o.failure.is_some()).collect()
+fn failed(r: &TableRun) -> Vec<bool> {
+    r.outcomes().iter().map(|o| o.failure().is_some()).collect()
 }
 
 #[test]
@@ -250,8 +250,8 @@ fn sector_kinds_mutants_fail() {
 #[test]
 fn sector_kinds_failure_reasons_carry_no_values() {
     let r = run_sector(Mode::SwapsAuthEvent);
-    for o in &r.outcomes {
-        let msg = o.failure.as_deref().expect("failed");
+    for o in r.outcomes() {
+        let msg = o.failure().expect("failed");
         assert!(!msg.contains("[65,") && !msg.contains("0x41"), "{msg}");
     }
 }
@@ -259,8 +259,8 @@ fn sector_kinds_failure_reasons_carry_no_values() {
 #[test]
 fn failure_reasons_carry_no_values() {
     let r = run(Mode::DropsClient);
-    for o in &r.outcomes {
-        let msg = o.failure.as_deref().expect("failed");
+    for o in r.outcomes() {
+        let msg = o.failure().expect("failed");
         assert!(
             !msg.contains("192.0.2") && !msg.contains("2001:db8"),
             "{msg}"

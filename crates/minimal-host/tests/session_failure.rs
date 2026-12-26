@@ -5,10 +5,10 @@
 mod support;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, PresentedSession, Recorded, RevocationStore, SessionId, SessionLineageId,
-    SessionOrigin, SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    ChangeKind, OwnSessionRevocation, PresentedSession, Recorded, RevocationStore, SessionHandle,
+    SessionId, SessionLineageId, SessionOrigin, SessionOriginRevocation, SessionReauthentication,
+    SessionRecord, SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment,
+    SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_minimal_host::{MemoryStore, SessionOperation, SessionStoreFailure};
@@ -17,7 +17,7 @@ use support::{FAR, plain, principal, run, secret};
 
 use SessionOperation as Op;
 
-const OPERATIONS: [Op; 12] = [
+const OPERATIONS: [Op; 13] = [
     Op::InsertSession,
     Op::RotateSessionWithNotice,
     Op::RenewSessionValue,
@@ -30,6 +30,7 @@ const OPERATIONS: [Op; 12] = [
     Op::AssignSessionScope,
     Op::ListPrincipalSessions,
     Op::RevokeSessionWithNotice,
+    Op::RevokeOwnSessionWithNotice,
 ];
 
 const FAILURES: [(SessionStoreFailure, StoreError); 3] = [
@@ -77,6 +78,11 @@ fn record(value: &SecretString, lineage: u8) -> SessionRecord {
         CREATED,
         FAR,
     )
+    .with_handle(handle(lineage))
+}
+
+fn handle(lineage: u8) -> SessionHandle {
+    SessionHandle::new(secret(&format!("handle-{lineage}"))).unwrap()
 }
 
 /// `scoped` が偽ならスコープを保存しない。
@@ -156,6 +162,11 @@ fn call(f: &Fixture, op: Op) -> Result<(), StoreError> {
             run(store.list_principal_sessions(&principal(1), None, LATER)).map(drop)
         }
         Op::RevokeSessionWithNotice => run(store.revoke_session_with_notice(revocation())),
+        Op::RevokeOwnSessionWithNotice => {
+            let change = OwnSessionRevocation::new(principal(1), handle(1), id.clone(), LATER);
+            let change = Recorded::new(change, ChangeKind::Revocation);
+            run(store.revoke_own_session_with_notice(change)).map(drop)
+        }
     }
 }
 

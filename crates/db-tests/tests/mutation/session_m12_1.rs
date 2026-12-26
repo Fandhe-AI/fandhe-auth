@@ -359,9 +359,9 @@ fn revocation(id: &SessionId) -> Recorded<SessionRevocation> {
     )
 }
 
-fn failed_positions(r: &fandhe_auth_db_tests::runner::Report) -> Vec<usize> {
+fn failed_positions(r: &fandhe_auth_db_tests::runner::TableRun) -> Vec<usize> {
     (0..r.executed())
-        .filter(|i| r.outcomes[*i].failure.is_some())
+        .filter(|i| r.outcomes()[*i].failure().is_some())
         .collect()
 }
 

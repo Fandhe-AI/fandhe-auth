@@ -9,7 +9,7 @@ description: >
 
 ## 詳細の置き場（場面 → ファイル）
 
-- scope を選ぶときは `docs/rules/conventional-commits/scope-candidates.md`、件名・コミット実行の例は `examples.md`、破壊的変更の追記の「答えの範囲」は `breaking-answers.md`（同じディレクトリ）を読む。他のファイルの「`./conventional-commits.md` の「scope の候補」」の参照は `scope-candidates.md` を指す
+- type の使い分けと scope を選ぶときは `docs/rules/conventional-commits/scope-candidates.md`、件名・コミット実行の例は `examples.md`、破壊的変更の追記の「答えの範囲」は `breaking-answers.md`（同じディレクトリ）を読む。他のファイルの「`./conventional-commits.md` の「scope の候補」」の参照は `scope-candidates.md` を指す
 
 ## 形式（フックが検証する）
 
@@ -35,22 +35,6 @@ description: >
 PR タイトルも CI の `pr-title` ジョブ（`.github/workflows/pr-title.yml`）で同じスクリプトに通す。squash merge では PR タイトルがそのまま
 `main` のコミットの件名になるため、PR タイトルも同じ形式で書く。
 
-## type の使い分け
-
-| type | 用途 |
-| --- | --- |
-| `feat` | 振る舞いの追加（spec の振る舞い ID を満たす実装） |
-| `fix` | 不具合の修正 |
-| `docs` | 文書のみの変更（README・rustdoc のみ） |
-| `style` | 振る舞いを変えない書式のみの変更（rustfmt・空白） |
-| `refactor` | 振る舞いを変えない構造の変更 |
-| `perf` | 性能の改善 |
-| `test` | 試験の追加・修正のみ |
-| `build` | Cargo 設定・依存・`deny.toml`・ビルド手順の変更 |
-| `ci` | `.github/workflows/` の変更 |
-| `chore` | 上記に当たらない補助的な変更（Makefile・scripts・`.claude/` の整備等） |
-| `revert` | 取り消し |
-
 ## 慣習（フックは検証しない）
 
 - 要約は **72 文字以下**、末尾に句点・ピリオドを付けない。日本語可（`./japanese-style.md`）
@@ -64,6 +48,7 @@ PR タイトルも CI の `pr-title` ジョブ（`.github/workflows/pr-title.yml
 
 件名の `type!` / `type(scope)!`、または本文の `BREAKING CHANGE:` footer で表す。両方書いてもよい。
 公開 crate（`client`・`secret`・`types` 等）の公開 API・設定の型・DB の列の形を変える場合が該当する。
+最初の公開までの版の上げ方（`D-2026-12-25-4` の (3)(j)）は `docs/records/task-717-versioning.md` の「追記: 版を上げる手順」。
 
 2026-12-12 追記（#6214。上の文は記録した時点のもので、書き換えない）:
 公開 API の、互換を保つ追加は、破壊的変更の印（`!`・`BREAKING CHANGE:`）の対象外とする（利用者の決定）。

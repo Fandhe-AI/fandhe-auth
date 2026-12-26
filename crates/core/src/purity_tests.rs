@@ -3,6 +3,8 @@
 //! 同じ入力から 2 回流して出力が一致することを確かめる。入力は strategy 側で `Generated` に包み、比較は固定の文言の `prop_assert!` で、値を書式に入れない。
 
 use crate::access_claims::jti::new_access_jti;
+use crate::attempt_gate::AttemptDecision;
+use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
 use crate::db_contract::outbox_lease_expires_at_ms;
 use crate::invitation::{
     InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat, check_value_reason,
@@ -12,7 +14,10 @@ use crate::ports::fixed::ScriptedRng;
 use crate::purity_frame::{Generated, config, same_output};
 use fandhe_auth_secret::SecretString;
 use proptest::prelude::*;
+use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
 
 fn use_state() -> impl Strategy<Value = InviteUseState> {
     prop_oneof![
@@ -30,7 +35,13 @@ fn record() -> impl Strategy<Value = Option<(i64, InviteUseState)>> {
 fn decide(rec: Option<(i64, InviteUseState)>, now_ms: i64) -> Result<(), bool> {
     // 印は試験の固定の値から作る。判定は時刻と記録だけで決まる。
     let format = InviteValueFormat::new(8, 16).unwrap();
-    let checked = check_value_reason(Some(&SecretString::new("ABCDEFGH1234")), &format).unwrap();
+    let gate = FakeAttemptGate::always(Injected::Respond(AttemptDecision::Allow));
+    let value = SecretString::new("ABCDEFGH1234");
+    let mut f = pin!(check_value_reason(&gate, Some(&value), &format));
+    let Poll::Ready(checked) = f.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+        panic!("not ready");
+    };
+    let checked = checked.unwrap();
     let record = match rec {
         None => InviteRecord::NotFound,
         Some((exp, st)) => InviteRecord::Found(InviteRecordView::new(exp, st)),

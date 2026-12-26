@@ -5,7 +5,7 @@ use fandhe_auth_core::db_contract::{ExternalRegistration, ExternalStore, Rejecti
 use fandhe_auth_core::external_login::{ConnectionId, PluginId};
 use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -238,7 +238,7 @@ impl ExternalStore for Fake {
     }
 }
 
-fn run(m: Mode) -> Report {
+fn run(m: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         move || Fake::new(m),
@@ -246,24 +246,24 @@ fn run(m: Mode) -> Report {
     ))
 }
 
-fn list_all_failure(r: &Report) -> String {
+fn list_all_failure(r: &TableRun) -> String {
     failure_of(r, LIST_ALL)
 }
 
-fn failure_of(r: &Report, id: &str) -> String {
-    r.outcomes
+fn failure_of(r: &TableRun, id: &str) -> String {
+    r.outcomes()
         .iter()
-        .find(|o| o.id == id)
-        .and_then(|o| o.failure.clone())
+        .find(|o| o.id() == id)
+        .and_then(|o| o.failure().map(str::to_string))
         .unwrap_or_default()
 }
 
-fn failed_ids(r: &Report) -> Vec<&'static str> {
+fn failed_ids(r: &TableRun) -> Vec<&'static str> {
     let mut v: Vec<_> = r
-        .outcomes
+        .outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect();
     v.sort_unstable();
     v

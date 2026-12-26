@@ -27,7 +27,7 @@ use crate::external_assertion::{EvidenceKind, VerificationScope};
 // TODO(TASK-743): 認証根拠と接続の設定の欄を足す。
 // TODO(TASK-742): XML 署名を検証し、署名の範囲を確かめる。
 // TODO(TASK-742): Assertion から `AuthnContextClassRef` を読む。受け先は読みによる候補で未定（記録の 3/8 の節）。
-// TODO(TASK-733): 完了の処理から呼ぶ。呼び出しを足す作業の受け先は未定（記録の 2/8 の節）。
+// TODO(TASK-733): 完了の処理から呼ぶ。呼び出しを足す作業の受け先は未定（記録の 2/8 の節）。追跡は #8018。
 
 /// 値を読んだ要素が、検証済みの署名の範囲の内か外か。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

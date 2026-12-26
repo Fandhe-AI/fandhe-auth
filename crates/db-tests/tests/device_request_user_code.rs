@@ -7,7 +7,7 @@ use fandhe_auth_core::db_contract::{
     StoreError, UserCodeHmac,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -199,7 +199,7 @@ impl DeviceRequestStore for ArcStore {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || ArcStore(Arc::new(Fake::new(mode))),

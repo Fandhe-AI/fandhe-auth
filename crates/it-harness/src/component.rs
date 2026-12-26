@@ -9,7 +9,7 @@ use crate::harness::HarnessError;
 /// 複数インスタンス・前段のプロキシ・TLS の終端の種類は作らない（組込み先の担当）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ComponentKind {
-    /// 最小の組込み先（TASK-716。実体は TASK-716 の完成後に置く）。
+    /// 最小の組込み先（TASK-716。実体は [`crate::host`]）。
     Host,
     /// DB（`dev/postgres`。TASK-5。実体は 2/6）。
     Database,
@@ -51,7 +51,7 @@ impl ComponentKind {
 /// Database の実体は 2/6（#91）で [`crate::database::Database`] に置いた。
 /// RP stub の実体は 3/6（#92）で [`crate::rp_stub::RpStubComponent`] に置いた。
 /// console stub の実体は 4/6（#93）で [`crate::console_stub::ConsoleStubComponent`] に置いた。
-/// TODO(#7773): Host の実体は最小の組込み先の完成後に置く（2/6 では置かない）。
+/// Host の実体は [`crate::host::HostComponent`]（TASK-716・#7886）。
 pub trait Component {
     /// 種類。
     fn kind(&self) -> ComponentKind;

@@ -1,6 +1,12 @@
 //! 招待の開始の判定の公開 API の試験（#411・`TASK-246` 1/6。`LIFE-4`・`THRT-25`・`AUDB-16`）。
 //! 値は実行時に生成し、秘密値らしい固定の値をコミットしない。
 
+use core::future::Future;
+use core::pin::pin;
+use core::task::{Context, Poll, Waker};
+
+use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
+use fandhe_auth_core::db_contract::PrincipalId;
 use fandhe_auth_core::invitation::{
     InviteInvalid, InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat,
     check_invite_value, decide_invite_start,
@@ -26,12 +32,31 @@ fn found(state: InviteUseState, exp: i64) -> InviteRecord {
     InviteRecord::Found(InviteRecordView::new(exp, state))
 }
 
+/// 前段の固定の答えを返す試験用の口（`HOST-26`）。
+struct FixedGate(AttemptDecision);
+
+impl AttemptGate for FixedGate {
+    async fn admit(&self, _: AttemptKind, _: Option<&PrincipalId>) -> AttemptDecision {
+        self.0
+    }
+}
+
+fn run<T>(f: impl Future<Output = T>) -> T {
+    let mut f = pin!(f);
+    match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("not ready"),
+    }
+}
+
+const ALLOW: FixedGate = FixedGate(AttemptDecision::Allow);
+
 fn start(
     value: Option<&SecretString>,
     record: &InviteRecord,
     now: i64,
 ) -> Result<(), InviteInvalid> {
-    let checked = check_invite_value(value, &format())?;
+    let checked = run(check_invite_value(&ALLOW, value, &format()))?;
     decide_invite_start(checked, record, now).map(|_| ())
 }
 
@@ -70,7 +95,7 @@ fn malformed_never_starts() {
     assert!(bad.len() >= 100);
     for b in bad {
         let v = SecretString::new(b);
-        assert!(check_invite_value(Some(&v), &format()).is_err());
+        assert!(run(check_invite_value(&ALLOW, Some(&v), &format())).is_err());
         let r = found(InviteUseState::Unused, i64::MAX);
         assert_eq!(start(Some(&v), &r, 0), Err(InviteInvalid));
     }
@@ -128,5 +153,16 @@ fn rejection_is_single_and_fixed() {
             assert_eq!(s, "InviteInvalid");
             assert!(!s.contains(v.expose()));
         }
+    }
+}
+
+// HOST-26: 前段が拒否なら、有効な招待でも InviteInvalid。
+#[test]
+fn denied_attempt_is_rejected_as_invite_invalid() {
+    let gate = FixedGate(AttemptDecision::Deny);
+    for i in 0..100 {
+        let v = valid_value(i);
+        let r = run(check_invite_value(&gate, Some(&v), &format()));
+        assert_eq!(r.err(), Some(InviteInvalid));
     }
 }

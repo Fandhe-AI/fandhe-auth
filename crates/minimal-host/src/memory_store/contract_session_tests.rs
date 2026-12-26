@@ -214,6 +214,11 @@ fn sess_37_session_list() {
 }
 
 #[test]
+fn sess_29_own_session_revocation() {
+    run_table(session::own_session_revocation_cases());
+}
+
+#[test]
 fn audb_59_revoked_authentication() {
     run_table(session::revoked_authentication_cases());
 }

@@ -9,7 +9,7 @@ use fandhe_auth_core::db_contract::StoreError;
 
 use super::MemoryStore;
 
-/// 失敗させる操作（`SessionStore` の全操作と、通知つきの 1 件の失効）。
+/// 失敗させる操作（`SessionStore` の全操作と、通知つきの 1 件の失効 2 種）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SessionOperation {
     /// `insert_session`
@@ -36,6 +36,8 @@ pub enum SessionOperation {
     ListPrincipalSessions,
     /// `RevocationStore::revoke_session_with_notice`
     RevokeSessionWithNotice,
+    /// `RevocationStore::revoke_own_session_with_notice`
+    RevokeOwnSessionWithNotice,
 }
 
 /// 失敗のさせ方。

@@ -17,6 +17,12 @@
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
 
+use core::future::Future;
+use core::pin::pin;
+use core::task::{Context, Poll, Waker};
+
+use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
+use fandhe_auth_core::db_contract::PrincipalId;
 use fandhe_auth_core::invitation::{
     InviteInvalid, InviteRecord, InviteRecordView, InviteStartAccepted, InviteUseState,
     InviteValueChecked, InviteValueFormat, check_invite_value, decide_invite_start,
@@ -348,7 +354,33 @@ fn markers_cannot_be_duplicated_or_defaulted() {
     assert!(!has_trait!(InviteValueChecked, Default));
 }
 
-// LIFE-4: 開始には形の検査の印が、形の検査には招待の値が要ることを署名で固定する。
+/// 前段の固定の答えを返す試験用の口（`HOST-26`）。
+struct FixedGate(AttemptDecision);
+
+impl AttemptGate for FixedGate {
+    async fn admit(&self, _: AttemptKind, _: Option<&PrincipalId>) -> AttemptDecision {
+        self.0
+    }
+}
+
+fn run<T>(f: impl Future<Output = T>) -> T {
+    let mut f = pin!(f);
+    match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("not ready"),
+    }
+}
+
+// 総称の async fn は fn ポインタにできないので、同じ署名の関数から呼んで引数と戻り値の型を固定する。
+async fn pinned_check<G: AttemptGate + ?Sized>(
+    gate: &G,
+    presented: Option<&SecretString>,
+    format: &InviteValueFormat,
+) -> Result<InviteValueChecked, InviteInvalid> {
+    check_invite_value(gate, presented, format).await
+}
+
+// LIFE-4・HOST-26: 開始には形の検査の印が、形の検査には前段の口と招待の値が要ることを署名で固定する。
 #[test]
 fn signatures_are_pinned() {
     let _: fn(
@@ -356,10 +388,14 @@ fn signatures_are_pinned() {
         &InviteRecord,
         i64,
     ) -> Result<InviteStartAccepted, InviteInvalid> = decide_invite_start;
-    let _: fn(
-        Option<&SecretString>,
-        &InviteValueFormat,
-    ) -> Result<InviteValueChecked, InviteInvalid> = check_invite_value;
+    let format = InviteValueFormat::new(16, 64).unwrap();
+    let v = value(0);
+    // 陽性対照: 同じ値と書式は、許可の口では通る。
+    let allow = FixedGate(AttemptDecision::Allow);
+    assert!(run(pinned_check(&allow, Some(&v), &format)).is_ok());
+    // 書式の通る値でも拒否になるので、拒否の理由は口である。
+    let deny = FixedGate(AttemptDecision::Deny);
+    assert!(run(pinned_check(&deny, Some(&v), &format)).is_err());
 }
 
 // ---- 〔モック〕: 本人・credential の作成の口の模擬（受け入れ条件 2） ----
@@ -380,12 +416,13 @@ impl FakeRegistry {
 
     fn register(
         &mut self,
+        gate: &FixedGate,
         value: Option<&SecretString>,
         record: &InviteRecord,
         now: i64,
     ) -> Result<(), InviteInvalid> {
         let format = InviteValueFormat::new(16, 64).unwrap();
-        let checked = check_invite_value(value, &format)?;
+        let checked = run(check_invite_value(gate, value, &format))?;
         let accepted = decide_invite_start(checked, record, now)?;
         self.create(accepted);
         Ok(())
@@ -413,17 +450,33 @@ fn found(state: InviteUseState, exp: i64) -> InviteRecord {
 fn rejected_invites_create_nothing() {
     let mut reg = FakeRegistry::default();
     let now = 1_000_000_i64;
+    let allow = FixedGate(AttemptDecision::Allow);
     for i in 0..100 {
         let v = value(i);
         let unused = found(InviteUseState::Unused, now + 1000);
-        let _ = reg.register(None, &unused, now);
-        let _ = reg.register(Some(&v), &InviteRecord::NotFound, now);
+        let _ = reg.register(&allow, None, &unused, now);
+        let _ = reg.register(&allow, Some(&v), &InviteRecord::NotFound, now);
         let bad = SecretString::new("+".repeat(16 + i % 20));
-        let _ = reg.register(Some(&bad), &unused, now);
-        let _ = reg.register(Some(&v), &found(InviteUseState::Consumed, now + 1000), now);
-        let _ = reg.register(Some(&v), &found(InviteUseState::Revoked, now + 1000), now);
-        let _ = reg.register(Some(&v), &found(InviteUseState::Unused, now), now);
-        let _ = reg.register(Some(&v), &found(InviteUseState::Unused, now - 1), now);
+        let _ = reg.register(&allow, Some(&bad), &unused, now);
+        let _ = reg.register(
+            &allow,
+            Some(&v),
+            &found(InviteUseState::Consumed, now + 1000),
+            now,
+        );
+        let _ = reg.register(
+            &allow,
+            Some(&v),
+            &found(InviteUseState::Revoked, now + 1000),
+            now,
+        );
+        let _ = reg.register(&allow, Some(&v), &found(InviteUseState::Unused, now), now);
+        let _ = reg.register(
+            &allow,
+            Some(&v),
+            &found(InviteUseState::Unused, now - 1),
+            now,
+        );
     }
     assert_eq!(reg.users, 0);
     assert_eq!(reg.passkeys, 0);
@@ -436,11 +489,25 @@ fn valid_invites_create_exactly_once_each() {
     let now = 1_000_000_i64;
     for i in 0..100 {
         let v = value(i);
-        assert!(
-            reg.register(Some(&v), &found(InviteUseState::Unused, now + 1), now)
-                .is_ok()
-        );
+        let allow = FixedGate(AttemptDecision::Allow);
+        let unused = found(InviteUseState::Unused, now + 1);
+        assert!(reg.register(&allow, Some(&v), &unused, now).is_ok());
     }
     assert_eq!(reg.users, 100);
     assert_eq!(reg.passkeys, 100);
+}
+
+// HOST-26: 前段が拒否なら、有効な招待 100 件でも本人も passkey も作られない（陽性対照は上の試験）。
+#[test]
+fn denied_attempts_create_nothing() {
+    let mut reg = FakeRegistry::default();
+    let now = 1_000_000_i64;
+    let deny = FixedGate(AttemptDecision::Deny);
+    for i in 0..100 {
+        let v = value(i);
+        let unused = found(InviteUseState::Unused, now + 1);
+        assert!(reg.register(&deny, Some(&v), &unused, now).is_err());
+    }
+    assert_eq!(reg.users, 0);
+    assert_eq!(reg.passkeys, 0);
 }

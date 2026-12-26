@@ -229,6 +229,7 @@ pub fn put_session_record(w: W, s: &SessionRecord) -> W {
         .num(s.last_active_at_ms())
         .num(s.expires_at_ms())
         .opt(s.revoked_at_ms(), W::num)
+        .opt(s.handle().map(|h| h.secret().expose()), W::text)
 }
 
 /// 公開の構築子はログイン時の形だけなので、それ以外の値は組み直せない。
@@ -240,6 +241,7 @@ pub fn get_session_record(r: &mut R) -> Option<SessionRecord> {
     let auth: Option<i64> = r.opt(R::num)?;
     let [active, expires]: [i64; 2] = [r.num()?, r.num()?];
     let revoked: Option<i64> = r.opt(R::num)?;
+    let handle = r.opt(R::secret)?;
     if active != created || revoked.is_some() {
         return None;
     }
@@ -248,7 +250,11 @@ pub fn get_session_record(r: &mut R) -> Option<SessionRecord> {
         None => SessionRecord::at_login_without_active_auth,
         Some(_) => return None,
     };
-    Some(construct(lineage, principal, hash, created, expires))
+    let record = construct(lineage, principal, hash, created, expires);
+    match handle {
+        Some(h) => Some(record.with_handle(SessionHandle::new(h)?)),
+        None => Some(record),
+    }
 }
 
 pub fn put_summary(w: W, s: &PrincipalSessionSummary) -> W {

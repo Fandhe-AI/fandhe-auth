@@ -1,0 +1,219 @@
+//! 台帳へ書く経路の走査（`ORST-12`・`AUDB-68`）。
+//!
+//! 読み方: `crates/core/src` の本番の部分で、次の識別子の呼び出し（`fn` の定義を除く。メソッド形と
+//! `Trait::method` 形の両方）が `src/ledger_append.rs` にだけあることを見る。追記はちょうど 1 件。
+//! 除くもの: コメント・文字列、ファイル名が `tests.rs`・`*_tests.rs` か `tests/` の下のもの（試験の module）、
+//! `#[cfg(test)]` の付いた波括弧の module。
+//! 見えない範囲: マクロ生成、別の名前で取り込んだ呼び出し、他の crate（組込み先・参照実装）の呼び出し。
+//! 発見的で、人のセキュリティレビュー（`TASK-83`）の代わりにならず、`ORST-12` の確定でもない（`ACPT-7`）。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const SITE: &str = "ledger_append.rs";
+const APPEND: &str = "append_ledger_entry";
+const UPDATES: [&str; 2] = ["revoke_credential_with_notice", "complete_recovery"];
+
+fn is_id(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// 行コメント・ブロックコメント・文字列・文字リテラルの中身を落とす（生文字列は `#` の数まで見る）。
+fn strip(src: &str) -> String {
+    let b: Vec<char> = src.chars().collect();
+    let at = |i: usize| b.get(i).copied();
+    let mut out = String::with_capacity(src.len());
+    let (mut i, mut depth) = (0, 0usize);
+    while i < b.len() {
+        let c = b[i];
+        if c == '/' && at(i + 1) == Some('*') {
+            depth += 1;
+            i += 2;
+        } else if depth > 0 {
+            if c == '*' && at(i + 1) == Some('/') {
+                depth -= 1;
+                i += 1;
+            }
+            i += 1;
+        } else if c == '/' && at(i + 1) == Some('/') {
+            while i < b.len() && b[i] != '\n' {
+                i += 1;
+            }
+        } else if c == 'r' && matches!(at(i + 1), Some('"' | '#')) {
+            let hashes = b[i + 1..].iter().take_while(|&&h| h == '#').count();
+            if at(i + 1 + hashes) != Some('"') {
+                out.push(c);
+                i += 1;
+                continue;
+            }
+            i += hashes + 2;
+            while i < b.len() && !(b[i] == '"' && (1..=hashes).all(|k| at(i + k) == Some('#'))) {
+                i += 1;
+            }
+            i += 1 + hashes;
+            out.push(' ');
+        } else if c == '"' {
+            i += 1;
+            while i < b.len() && b[i] != '"' {
+                i += if b[i] == '\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.push(' ');
+        } else if c == '\'' && at(i + 1) == Some('\\') {
+            i += 3;
+            while i < b.len() && b[i] != '\'' {
+                i += 1;
+            }
+            i += 1;
+        } else if c == '\'' && at(i + 2) == Some('\'') {
+            i += 3;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `#[cfg(test)]` の直後の波括弧の module を落とす。
+fn without_test_modules(stripped: &str) -> String {
+    const MARK: &str = "#[cfg(test)]";
+    let mut out = String::new();
+    let mut rest = stripped;
+    while let Some(pos) = rest.find(MARK) {
+        let (head, tail) = rest.split_at(pos);
+        out.push_str(head);
+        let tail = &tail[MARK.len()..];
+        let item = tail.trim_start();
+        let is_module = item.starts_with("mod ") || item.starts_with("pub(crate) mod ");
+        let brace = tail.find('{');
+        let semicolon = tail.find(';');
+        match brace {
+            Some(open) if is_module && semicolon.is_none_or(|s| open < s) => {
+                let mut depth = 0usize;
+                let mut end = tail.len();
+                for (i, c) in tail[open..].char_indices() {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = open + i + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                rest = &tail[end..];
+            }
+            _ => rest = tail,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `fn` の定義でない識別子の出現数。
+fn uses(src: &str, ident: &str) -> usize {
+    let s = without_test_modules(&strip(src));
+    s.match_indices(ident)
+        .filter(|&(pos, _)| {
+            let before = &s[..pos];
+            let after = s[pos + ident.len()..].chars().next();
+            let whole = !before.chars().next_back().is_some_and(is_id) && !after.is_some_and(is_id);
+            let trimmed = before.trim_end();
+            let definition = trimmed
+                .strip_suffix("fn")
+                .is_some_and(|head| !head.ends_with(is_id));
+            whole && !definition
+        })
+        .count()
+}
+
+fn is_test_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name == "tests.rs"
+        || name.ends_with("_tests.rs")
+        || path.components().any(|c| c.as_os_str() == "tests")
+}
+
+fn production_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read src") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            production_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// 違反の一覧（`相対パス: 識別子: 件数`）。
+fn violations(files: &[(String, String)]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut appends = 0;
+    for (path, src) in files {
+        let n = uses(src, APPEND);
+        appends += n;
+        for ident in UPDATES.iter().chain([&APPEND]) {
+            let n = uses(src, ident);
+            if n > 0 && path != SITE {
+                found.push(format!("{path}: {ident}: {n}"));
+            }
+        }
+    }
+    if appends != 1 {
+        found.push(format!("{APPEND}: total {appends}"));
+    }
+    found
+}
+
+fn sources() -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = Vec::new();
+    production_files(&root, &mut paths);
+    paths
+        .iter()
+        .map(|p| (p.strip_prefix(&root).expect("under src"), p))
+        .filter(|(rel, _)| !is_test_file(rel))
+        .map(|(rel, p)| {
+            (
+                rel.to_string_lossy().into_owned(),
+                fs::read_to_string(p).expect("read"),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn orst12_ledger_and_ledger_backed_updates_have_one_site() {
+    let files = sources();
+    let site = files.iter().find(|(p, _)| p == SITE).expect("site exists");
+    for ident in UPDATES {
+        assert_eq!(uses(&site.1, ident), 1, "{ident}");
+    }
+    assert_eq!(violations(&files), Vec::<String>::new());
+}
+
+/// 自己試験: 合成した違反を検出し、定義・コメント・文字列・試験の module は数えない。
+#[test]
+fn orst12_scan_detects_synthetic_violations() {
+    let file = |p: &str, s: &str| (p.to_string(), s.to_string());
+    let site = file(SITE, "fn f(l: L) { l.append_ledger_entry(&e); }");
+    assert!(violations(std::slice::from_ref(&site)).is_empty());
+    for bad in [
+        "fn g(l: L) { l.append_ledger_entry(&e); }",
+        "fn g(l: L) { TombstoneLedger::append_ledger_entry(l, &e); }",
+        "fn g(r: R) { r.revoke_credential_with_notice(x); }",
+        "fn g(f: F) { RecoveryFlowStore::complete_recovery(f, x); }",
+    ] {
+        let files = [site.clone(), file("other.rs", bad)];
+        assert!(!violations(&files).is_empty(), "{bad}");
+    }
+    assert!(!violations(&[]).is_empty());
+    let ignored = "// x.complete_recovery()\nfn complete_recovery() { \"append_ledger_entry\"; }\n\
+        #[cfg(test)]\nmod tests { fn t() { if a { r.complete_recovery(x); } } }\n\
+        fn complete_recovery_ledger_first() {}";
+    assert!(violations(&[site, file("other.rs", ignored)]).is_empty());
+}

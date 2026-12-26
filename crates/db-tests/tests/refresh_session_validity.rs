@@ -11,7 +11,7 @@ use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionExpirySeed;
 use fandhe_auth_db_tests::contract::token::session_validity::SessionOwnedRefreshSeed;
 use fandhe_auth_db_tests::contract::token::{RefreshReuseEffects, RefreshReuseReadBack};
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::future::Future;
@@ -308,7 +308,7 @@ impl RefreshReuseReadBack for Fake {
     }
 }
 
-fn run(mode: Mode) -> Report {
+fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
         || Fake::new(mode),
@@ -339,10 +339,10 @@ fn broken_stores_fail_where_expected() {
         let r = run(mode);
         assert_eq!(r.executed(), 2, "{mode:?}");
         for i in fails {
-            assert!(r.outcomes[*i].failure.is_some(), "{mode:?} case {i}");
+            assert!(r.outcomes()[*i].failure().is_some(), "{mode:?} case {i}");
         }
         for i in passes {
-            assert!(r.outcomes[*i].failure.is_none(), "{mode:?} case {i}");
+            assert!(r.outcomes()[*i].failure().is_none(), "{mode:?} case {i}");
         }
     }
 }
@@ -354,8 +354,8 @@ fn failure_reasons_do_not_contain_secret_parts() {
         Mode::IgnoresExpiry,
         Mode::NeverRotates,
     ] {
-        for o in &run(mode).outcomes {
-            let msg = o.failure.as_deref().unwrap_or("");
+        for o in run(mode).outcomes() {
+            let msg = o.failure().unwrap_or("");
             let longest = msg
                 .split(|c: char| !c.is_ascii_hexdigit())
                 .map(str::len)
@@ -373,6 +373,6 @@ fn suite_ids_match_the_grant_suite_table() {
     assert_eq!(r.failed(), 0);
     contract::grant_suite::assert_table_matches(
         "token::session_validity::session_validity_cases",
-        r.outcomes.iter().map(|o| o.id).collect(),
+        r.outcomes().iter().map(|o| o.id()).collect(),
     );
 }

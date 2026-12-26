@@ -13,7 +13,7 @@ use fandhe_auth_db_tests::contract::pairwise_id::tamper::{
 };
 use fandhe_auth_db_tests::contract::pairwise_id::use_order::use_order_cases;
 use fandhe_auth_db_tests::contract::pairwise_id::{PairwiseIdReadBack, PairwiseTarget, cases};
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Mutex;
@@ -184,7 +184,7 @@ impl PairwiseTamperProbe for Fake {
     }
 }
 
-fn counts(report: &Report) -> (usize, usize) {
+fn counts(report: &TableRun) -> (usize, usize) {
     (report.executed(), report.failed())
 }
 
@@ -277,4 +277,13 @@ fn judge_rejects_missing_participation_extra_inserts_mismatches_and_failures() {
     }
     let empty = ObtainTally::default();
     assert!(judge_single_insert(&empty, 0, 0).is_err());
+}
+
+/// `pairwise_id` の全ての表を入口で流す（TASK-718 2/10）。
+#[test]
+fn the_suite_entry_passes() {
+    block_on(fandhe_auth_db_tests::suite::pairwise_id(
+        "fake",
+        Fake::default,
+    ));
 }

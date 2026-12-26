@@ -13,7 +13,7 @@
 //! （`std::time::Duration`）は仮称・〔提案〕で、人の確認待ち（spec に定めが無い）。根拠の行は検討中のものを含み、
 //! この型があることは各行を満たしたことを意味しない（`ACPT-7`）。
 //!
-//! 境界と関係式を持つ全項目の一覧（`HOST-18`）は `docs/records/task-726-config-items.md`。
+//! 境界と関係式を持つ全項目の一覧（`HOST-18`）は `docs/records/task-726-config-items.md`。使い方は `docs/records/task-726-usage.md`。
 //! 初期値の照合（`HOST-19`）は `docs/records/` の TASK-726 の `-checks` の記録の 13 章。
 //! 秘密の欄が無いことの走査（`HOST-20`）は `tests/config_secret_field_scan.rs`。
 //! ```
@@ -137,7 +137,7 @@ const DEFAULT_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// 最後の操作の時刻の更新の間引き T_touch（`SESS-20`）。
 const DEFAULT_SESSION_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 /// 重要な操作の再認証の窓 W（`SESS-39`・`SESS-47`）。
-const DEFAULT_REAUTH_WINDOW: Duration = Duration::from_secs(5 * 60);
+pub(crate) const DEFAULT_REAUTH_WINDOW: Duration = Duration::from_secs(5 * 60);
 /// passkey の state の有効期間（`PKEY-12`）。
 const DEFAULT_PASSKEY_STATE_TTL: Duration = Duration::from_secs(5 * 60);
 /// 保留した認可要求の有効期間 T（`OPRV-24`）。
@@ -372,6 +372,8 @@ impl AuthConfig {
     }
 
     /// 重要な操作の再認証の窓 W を設定する。承認の窓と同じ 1 つの値（`SESS-39`・`SESS-47`）。上限は 5 分。
+    ///
+    /// 窓は `auth_time` からの経過で測る。1 ms 未満と 5 分超は起動時の検査で拒否する。
     #[must_use]
     pub fn with_reauth_window(mut self, value: Duration) -> Self {
         self.reauth_window = value;

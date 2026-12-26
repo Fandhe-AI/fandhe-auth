@@ -8,6 +8,7 @@ use std::time::Duration;
 use super::fake_tests::{FakeInfo, FakeSessions, presented, principal};
 use super::rejection::ReauthGateRejection;
 use super::{ReauthGateRefusal, require_fresh};
+use crate::auth_config::DEFAULT_REAUTH_WINDOW;
 use crate::db_contract::{SessionScope, StoreError};
 
 const NOW: i64 = 5_000;
@@ -68,10 +69,10 @@ fn sess38_passes_only_inside_the_window() {
     ));
 }
 
-// IDLK-24: 起点が無ければ、時刻が 0 や負でも、表せる最大の窓でも通さない。
+// IDLK-24: 起点が無ければ、時刻が 0 や負でも、受け付ける最大の窓でも通さない。
 #[test]
 fn idlk24_a_session_without_an_origin_never_passes() {
-    let longest = Some(Duration::from_millis(i64::MAX.unsigned_abs()));
+    let longest = Some(DEFAULT_REAUTH_WINDOW);
     for now in [i64::MIN, -1, 0, NOW, i64::MAX] {
         for w in [window(), longest] {
             let s = sessions(standard(None));
@@ -85,7 +86,8 @@ fn idlk24_a_session_without_an_origin_never_passes() {
 
 #[test]
 fn sess39_unusable_window_is_refused_with_or_without_an_origin() {
-    for w in [None, Some(Duration::ZERO), Some(Duration::MAX)] {
+    let over = DEFAULT_REAUTH_WINDOW + Duration::from_nanos(1);
+    for w in [None, Some(Duration::ZERO), Some(over), Some(Duration::MAX)] {
         for auth_time in [None, Some(NOW)] {
             let s = sessions(standard(auth_time));
             assert!(matches!(
@@ -190,7 +192,8 @@ fn sess45_other_refusals_never_get_the_dedicated_error() {
         assert_eq!(out, ReauthGateRejection::Unavailable);
         assert_eq!(dedicated(out), None);
     }
-    for w in [None, Some(Duration::ZERO), Some(Duration::MAX)] {
+    let over = DEFAULT_REAUTH_WINDOW + Duration::from_nanos(1);
+    for w in [None, Some(Duration::ZERO), Some(over), Some(Duration::MAX)] {
         let s = sessions(standard(Some(NOW)));
         let out = outward(&s, NOW, w);
         assert_eq!(out, ReauthGateRejection::Unavailable);

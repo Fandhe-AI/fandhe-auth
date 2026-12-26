@@ -10,6 +10,7 @@
 //!
 //! 依存の向き: 本番の crate・Plugin からは依存されない（`LIB-2`・`LIB-4`）。この crate から依存してよいのは
 //! 本体の公開 API へ一方向だけで、実 Plugin・stub・組込み先の crate には依存しない（この crate の方針。2026-12-01 の利用者の決定）。
+//! この crate に依存するのは、試験専用の it-harness だけ（`D-2026-12-25-3` の (3)(h)。#7886）。
 //! 向きは `scripts/check-crate-deps.sh`（`make crate-deps`）が推移の到達も含めて守る（`LIB-6`）。
 //! 段階 1 のリリースのメンバーではない（`LIB-14`・`LIB-15`）。名前・置き場は仮称で、人が確定する。
 //!
@@ -24,6 +25,12 @@ mod mock_plugin;
 mod outbound;
 mod ports;
 
+// 試験専用の crate が core への辺を足さずに組み立てと模擬 Plugin の登録をするための型だけ（#7886）。
+// ポートの代替実装へ `Err` を注入する誤りの型は再公開していない。
+pub use fandhe_auth_core::auth_config::AuthConfig;
+pub use fandhe_auth_core::external_assertion::{AssertionIssuer, ExternalSubject};
+pub use fandhe_auth_core::external_login::{PluginError, PluginId};
+pub use fandhe_auth_core::host_authorizer::Decision;
 pub use host::{HostError, HostState, MinimalHost};
 pub use memory_store::MemoryStore;
 pub use memory_store::auth_code::{ExchangeInjection, IssuedCounts, RecordCounts};
@@ -37,8 +44,12 @@ pub use memory_store::session_value::{SessionRotateInjection, SessionWriteInject
 pub use memory_store::signing::SwitchInjection;
 pub use mock_plugin::{MockCompletion, MockPlugin};
 pub use outbound::{
-    INITIAL_TIME_LIMIT, OutboundCase, OutboundClientError, OutboundReport, OutboundSettings,
-    OutboundViolation, TestOutboundClient, assert_outbound_contract, run_outbound_contract,
+    INITIAL_TIME_LIMIT, OUTBOUND_PROXY_VARIABLES, OutboundCase, OutboundClientError,
+    OutboundReport, OutboundSettings, OutboundViolation, PLUGIN_OUTBOUND_CONTRACT_URL,
+    PluginOutboundCase, PluginOutboundReport, PluginOutboundSettings, PluginOutboundViolation,
+    TestOutboundClient, TestPluginOutboundClient, TestUnscopedOutboundClient,
+    assert_outbound_contract, assert_plugin_outbound_contract, run_outbound_contract,
+    run_plugin_outbound_contract,
 };
 pub use ports::{
     FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink, StubSecrets,

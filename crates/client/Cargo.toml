@@ -14,4 +14,4 @@ workspace = true
 [dependencies]
 # 許可表（scripts/check-crate-deps.sh）にある辺。秘密値の型だけに依存する（LIB-16・DPOL-7）。
 # version は厳格版 bans の wildcard を避けるため（DPOL-20・DPOL-21。TASK-672 4/6）。workspace の version を変えたらここも直す。
-fandhe-auth-secret = { path = "../secret", version = "=0.0.1" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.3" }

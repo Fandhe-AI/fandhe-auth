@@ -262,8 +262,8 @@ async fn record_suite_passes_on_one_database() {
     for id in SUITE_IDS {
         let n = [&base, &race]
             .iter()
-            .flat_map(|r| r.outcomes.iter())
-            .filter(|o| o.id == id)
+            .flat_map(|r| r.outcomes().iter())
+            .filter(|o| o.id() == id)
             .count();
         assert_eq!(n, 1, "case {id} not executed exactly once");
     }

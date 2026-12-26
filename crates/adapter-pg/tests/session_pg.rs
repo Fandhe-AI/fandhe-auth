@@ -82,6 +82,8 @@ async fn session_touch_and_revoke() {
             "auth_time_ms",
             "created_at_ms",
             "expires_at_ms",
+            // 個別失効の識別子の SHA-256（SESS-29・TASK-231 5/8 で足した列）。
+            "handle_sha256",
             "last_active_at_ms",
             "revoked_at_ms",
             "row_id",

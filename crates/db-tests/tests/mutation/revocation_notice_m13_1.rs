@@ -375,10 +375,10 @@ fn m13_1_is_detected() {
 fn m13_1_fails_with_revoked_without_notice() {
     let r = block_on(run_cases("m13_1", m13_1, &notice_cases()));
     let reason = r
-        .outcomes
+        .outcomes()
         .iter()
-        .find(|o| o.id == "ADB-13/injection")
-        .and_then(|o| o.failure.as_deref())
+        .find(|o| o.id() == "ADB-13/injection")
+        .and_then(|o| o.failure())
         .unwrap_or("");
     assert!(reason.contains("revoked without notice"), "{reason}");
 }

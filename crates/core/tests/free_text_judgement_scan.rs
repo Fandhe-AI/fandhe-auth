@@ -1014,7 +1014,17 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 53] = [
+const EXTERNAL: [(&str, bool, &str); 57] = [
+    (
+        "RecoveryFlowStore",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "TombstoneLedger",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
     (
         "AdminOperationEffect",
         false,
@@ -1022,6 +1032,11 @@ const EXTERNAL: [(&str, bool, &str); 53] = [
     ),
     (
         "ApiKeyStore",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "AttemptGate",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -1207,6 +1222,11 @@ const EXTERNAL: [(&str, bool, &str); 53] = [
     ),
     (
         "TokenStore",
+        false,
+        "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "VerificationClock",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
     ),
@@ -1798,7 +1818,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 73] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 74] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -2020,6 +2040,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 73] = [
         "SigningKeyId",
         "ID",
         "署名鍵の識別子。`Debug` は値を出さない",
+    ),
+    (
+        "StateCookieName",
+        "ID",
+        "`state` のダイジェストから導く Cookie の名前。人が書く文ではない",
     ),
     (
         "TokenEndpoint",

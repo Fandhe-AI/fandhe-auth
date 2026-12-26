@@ -6,7 +6,7 @@ use fandhe_auth_core::db_contract::{
     PendingAuthzRequest, PendingAuthzStore, Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::future::{Future, ready};
 use std::sync::Mutex;
@@ -22,7 +22,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run<S: PendingAuthzStore>(make: impl Fn() -> S) -> Report {
+fn run<S: PendingAuthzStore>(make: impl Fn() -> S) -> TableRun {
     block_on(run_cases("fake", make, &contract::pending_authz::cases()))
 }
 
@@ -180,6 +180,6 @@ fn suite_ids_match_the_grant_suite_table() {
     assert_eq!(r.failed(), 0);
     contract::grant_suite::assert_table_matches(
         "pending_authz::cases",
-        r.outcomes.iter().map(|o| o.id).collect(),
+        r.outcomes().iter().map(|o| o.id()).collect(),
     );
 }

@@ -15,9 +15,9 @@ workspace = true
 
 [dependencies]
 # 本体の公開 API へ一方向に依存する（PLG-26・LIB-2。本体からこの crate への辺は作らない）。
-fandhe-auth-core = { path = "../core", version = "=0.0.1" }
+fandhe-auth-core = { path = "../core", version = "=0.0.3" }
 # ID トークンを秘密値の型で持つ（SECR-10・SECR-11）。辺は scripts/check-crate-deps.sh の許可表にある。
-fandhe-auth-secret = { path = "../secret", version = "=0.0.1" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.3" }
 
 [dev-dependencies]
 # 試験専用: 署名の検証の試験で本物の ES256 の署名・検証を流す（PLG-8 の受け入れ 1・2）。本番の暗号 crate の採否の決定ではない

@@ -6,7 +6,7 @@ use fandhe_auth_core::db_contract::{
     Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Mutex;
@@ -22,7 +22,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run<S: IssuanceStore>(make: impl Fn() -> S) -> Report {
+fn run<S: IssuanceStore>(make: impl Fn() -> S) -> TableRun {
     block_on(run_cases("fake", make, &contract::issuance::cases()))
 }
 
@@ -259,17 +259,21 @@ fn pair_duplicate_rejected_or_already_issued_fails() {
     ] {
         let r = run(|| Fake::with_pair_dup(dup));
         assert_eq!(r.executed(), 6);
-        let failed = |id: &str| r.outcomes.iter().any(|o| o.id == id && o.failure.is_some());
+        let failed = |id: &str| {
+            r.outcomes()
+                .iter()
+                .any(|o| o.id() == id && o.failure().is_some())
+        };
         assert!(failed("AUDB-67/record-same-pair"));
     }
 }
 
-fn failed_ids(r: &Report) -> Vec<&'static str> {
+fn failed_ids(r: &TableRun) -> Vec<&'static str> {
     let mut v: Vec<&'static str> = r
-        .outcomes
+        .outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect();
     v.sort_unstable();
     v

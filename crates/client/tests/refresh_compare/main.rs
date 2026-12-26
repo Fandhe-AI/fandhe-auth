@@ -6,6 +6,7 @@
 //! 模擬（`FakeProvider`）の合格は AUDB-20・OCL-56 の根拠にならない（ACPT-7）。
 
 mod contract;
+mod entry;
 mod exclusion;
 mod frame;
 mod instances;

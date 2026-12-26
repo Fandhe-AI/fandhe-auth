@@ -13,7 +13,7 @@ use fandhe_auth_core::db_contract::{
     NewDeviceRequest, Rejection, StoreError,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::future::Future;
@@ -198,9 +198,9 @@ fn detect() -> Detection {
     ))
 }
 
-fn failed_positions(r: &Report) -> Vec<usize> {
+fn failed_positions(r: &TableRun) -> Vec<usize> {
     (0..r.executed())
-        .filter(|i| r.outcomes[*i].failure.is_some())
+        .filter(|i| r.outcomes()[*i].failure().is_some())
         .collect()
 }
 

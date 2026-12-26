@@ -7,17 +7,20 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::Duration;
 
+use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
+    OutboundRequest, OutboundResponse,
 };
 use fandhe_auth_secret::SecretString;
 
 use super::cert::TestCa;
 use super::peer::{Behavior, OK_RESPONSE, Peer};
-use super::wire::{self, MAX_BODY, MAX_HEAD, MAX_HEADERS, MAX_REQUEST};
+use super::wire::{self, MAX_BODY, MAX_HEAD, MAX_HEADERS, MAX_REQUEST, Persistence};
 use super::{OutboundClientError, OutboundSettings, TestOutboundClient};
 
 const HOST: &str = "peer.test";
+const NEXT_HOST: &str = "next.test";
 
 struct Unpark(Thread);
 
@@ -97,7 +100,7 @@ fn encoded_message_matches_the_expected_bytes() {
         ),
     ];
     for (request, expected) in cases {
-        let encoded = wire::encode(&request).expect("encode");
+        let encoded = wire::encode(&request, Persistence::Close).expect("encode");
         assert_eq!(encoded.host, "peer.test");
         let port = if request.url().contains(":8443") {
             8443
@@ -107,6 +110,43 @@ fn encoded_message_matches_the_expected_bytes() {
         assert_eq!(encoded.port, port);
         assert_eq!(encoded.message.expose(), expected);
     }
+}
+
+/// IPv6 リテラルは、接続先の値は角かっこを外し、`Host` には付けたまま書く。
+#[test]
+fn an_ipv6_literal_keeps_brackets_only_in_the_host_header() {
+    let request = OutboundRequest::new(OutboundMethod::Get, "https://[2a00:1::1]:8443/p");
+    let encoded = wire::encode(&request, Persistence::Close).expect("encode");
+    assert_eq!((encoded.host.as_str(), encoded.port), ("2a00:1::1", 8443));
+    assert_eq!(
+        encoded.message.expose(),
+        "GET /p HTTP/1.1\r\nHost: [2a00:1::1]:8443\r\nConnection: close\r\n\r\n"
+    );
+    for url in [
+        "https://[2a00:1::1/p",
+        "https://[2a00:1::1]x/p",
+        "https://[2a00:1::1]:/p",
+        "https://user@[2a00:1::1]/p",
+    ] {
+        let request = OutboundRequest::new(OutboundMethod::Get, url);
+        assert_eq!(
+            wire::encode(&request, Persistence::Close).err(),
+            Some(OutboundError::Denied),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn an_ipv6_literal_without_a_fixed_address_is_not_contacted() {
+    let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
+    let url = format!("https://[::1]:{}/", peer.address().port());
+    let request = OutboundRequest::new(OutboundMethod::Get, url);
+    assert_eq!(
+        send(&settings, request).err(),
+        Some(OutboundError::Unavailable)
+    );
+    assert_eq!(peer.settled_connections(), Some(0));
 }
 
 #[test]
@@ -174,7 +214,7 @@ fn untrusted_ca_and_name_mismatch_fail_without_a_request() {
         .with_time_limit(Duration::from_secs(5));
     let request = OutboundRequest::new(OutboundMethod::Get, url(&peer));
     assert_eq!(send(&distrusting, request).err(), Some(OutboundError::Tls));
-    assert_eq!(peer.requests(), 0);
+    assert_eq!((peer.handshakes(), peer.requests()), (0, 0));
 
     let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
     let settings = settings.with_address("other.test", peer.address());
@@ -184,15 +224,128 @@ fn untrusted_ca_and_name_mismatch_fail_without_a_request() {
     assert_eq!(peer.requests(), 0);
 }
 
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 渡した CA は全て使い、渡していない CA は信頼しない。
+#[test]
+fn exactly_the_configured_cas_are_trusted() {
+    let peers: Vec<(TestCa, Peer, OutboundSettings)> = (0..3)
+        .map(|_| setup(Behavior::Answer(OK_RESPONSE.to_vec())))
+        .collect();
+    let trusted = vec![peers[0].0.der().to_vec(), peers[1].0.der().to_vec()];
+    let outcomes: Vec<_> = peers
+        .iter()
+        .map(|(_, peer, _)| {
+            let settings = OutboundSettings::new(trusted.clone())
+                .with_address(HOST, peer.address())
+                .with_time_limit(Duration::from_secs(5));
+            let request = OutboundRequest::new(OutboundMethod::Get, url(peer));
+            let status = send(&settings, request).map(|r| r.status());
+            (status, peer.handshakes(), peer.requests())
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (Ok(200), 1, 1),
+            (Ok(200), 1, 1),
+            (Err(OutboundError::Tls), 0, 0)
+        ]
+    );
+}
+
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 先に作ったクライアントの信頼を引き継がない。
+#[test]
+fn an_earlier_client_does_not_widen_the_trust_of_a_later_one() {
+    let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
+    let trusting = TestOutboundClient::new(&settings).expect("client");
+    let request = || OutboundRequest::new(OutboundMethod::Get, url(&peer));
+    assert_eq!(
+        block_on(trusting.send(request())).map(|r| r.status()),
+        Ok(200)
+    );
+
+    let other = TestCa::generate("client test ca").expect("ca");
+    let distrusting = OutboundSettings::new(vec![other.der().to_vec()])
+        .with_address(HOST, peer.address())
+        .with_time_limit(Duration::from_secs(5));
+    assert_eq!(
+        send(&distrusting, request()).err(),
+        Some(OutboundError::Tls)
+    );
+    assert_eq!((peer.handshakes(), peer.requests()), (1, 1));
+}
+
+/// 3xx の受け口（`HOST`）と移動先（`NEXT_HOST`・200）。設定は両方の接続先を持つ。
+fn redirecting(status: u16) -> (Peer, Peer, OutboundSettings, String) {
+    let ca = TestCa::generate("client test ca").expect("ca");
+    let next =
+        Peer::start(&ca, NEXT_HOST, Behavior::Answer(OK_RESPONSE.to_vec())).expect("next peer");
+    let location = format!("https://{NEXT_HOST}:{}/next", next.address().port());
+    let response =
+        format!("HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+    let origin =
+        Peer::start(&ca, HOST, Behavior::Answer(response.into_bytes())).expect("origin peer");
+    let settings = OutboundSettings::new(vec![ca.der().to_vec()])
+        .with_address(HOST, origin.address())
+        .with_address(NEXT_HOST, next.address())
+        .with_time_limit(Duration::from_secs(5));
+    (origin, next, settings, location)
+}
+
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 3xx と `Location` をそのまま返し、移動先へ接続しない。
 #[test]
 fn redirect_is_returned_once_and_not_followed() {
-    let (_ca, peer, settings) = setup(Behavior::Answer(
-        b"HTTP/1.1 302 Found\r\nLocation: https://peer.test/next\r\nContent-Length: 0\r\n\r\n"
-            .to_vec(),
-    ));
-    let request = OutboundRequest::new(OutboundMethod::Get, url(&peer));
-    assert_eq!(send(&settings, request).map(|r| r.status()), Ok(302));
-    assert_eq!((peer.connections(), peer.requests()), (1, 1));
+    for status in [302, 307, 308] {
+        let (origin, next, settings, location) = redirecting(status);
+        let request = OutboundRequest::new(OutboundMethod::Get, url(&origin));
+        let response = send(&settings, request).expect("response");
+        let locations: Vec<&str> = response
+            .headers()
+            .iter()
+            .filter(|(name, _)| name == "Location")
+            .map(|(_, value)| value.expose())
+            .collect();
+        assert_eq!(
+            (response.status(), locations),
+            (status, vec![location.as_str()])
+        );
+        assert_eq!((origin.connections(), origin.requests()), (1, 1));
+        assert_eq!(next.settled_connections(), Some(0));
+    }
+}
+
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 絞った口は実通信の 3xx を `Redirected` にし、再送しない。
+///
+/// 移動先も許可リストに載せ、止めたのが許可リストでないことを直接の送信で示す。
+#[test]
+fn scoped_client_rejects_a_redirect_without_resending() {
+    for (status, method) in [(302, OutboundMethod::Get), (308, OutboundMethod::Post)] {
+        let (origin, next, settings, location) = redirecting(status);
+        let from = format!("https://{HOST}:{}/p", origin.address().port());
+        let allowlist = OutboundAllowlist::new(
+            ConnectionId::new("redirect-test").expect("id"),
+            [from.as_str(), location.as_str()],
+        )
+        .expect("allowlist");
+        let client = TestOutboundClient::new(&settings).expect("client");
+        let scoped = ConnectionOutbound::new(&allowlist, &client);
+
+        let mut request = OutboundRequest::new(method, from);
+        if method == OutboundMethod::Post {
+            request = request.with_body(SecretString::new("a=1"));
+        }
+        assert_eq!(
+            block_on(scoped.send(request)).err(),
+            Some(OutboundError::Redirected)
+        );
+        assert_eq!(
+            (origin.requests(), next.settled_connections()),
+            (1, Some(0))
+        );
+
+        let direct = OutboundRequest::new(OutboundMethod::Get, location);
+        assert_eq!(block_on(scoped.send(direct)).map(|r| r.status()), Ok(200));
+        assert_eq!(next.requests(), 1);
+    }
 }
 
 #[test]
@@ -334,7 +487,7 @@ fn request_size_is_limited() {
             .with_body(SecretString::new("a".repeat(length)))
     };
     // 本文の長さが 5 桁の間は、本文のほかの大きさは変わらない。
-    let probe = wire::encode(&request(10_000)).expect("encode");
+    let probe = wire::encode(&request(10_000), Persistence::Close).expect("encode");
     let overhead = probe.message.expose().len() - 10_000;
     let largest = MAX_REQUEST - overhead;
     assert_eq!(
@@ -369,6 +522,16 @@ fn construction_rejects_missing_ca_broken_ca_and_zero_limit() {
         make(OutboundSettings::new(vec![vec![1, 2, 3]])),
         Err(OutboundClientError::InvalidCa)
     );
+    // 読める CA があっても、壊れた CA を黙って捨てない（`HOST-7` の (1)）。
+    for mixed in [
+        vec![ca.der().to_vec(), vec![1, 2, 3]],
+        vec![vec![1, 2, 3], ca.der().to_vec()],
+    ] {
+        assert_eq!(
+            make(OutboundSettings::new(mixed)),
+            Err(OutboundClientError::InvalidCa)
+        );
+    }
     let zero = OutboundSettings::new(vec![ca.der().to_vec()]).with_time_limit(Duration::ZERO);
     assert_eq!(make(zero), Err(OutboundClientError::ZeroTimeLimit));
 }

@@ -183,7 +183,7 @@ const ALL: [&Mutant; 6] = [
 #[test]
 fn control_passes_contract_table() {
     let r = block_on(run_cases("control", control, &cases()));
-    assert_eq!((r.executed(), r.failed()), (6, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (6, 0), "{:?}", r.outcomes());
 }
 
 #[test]

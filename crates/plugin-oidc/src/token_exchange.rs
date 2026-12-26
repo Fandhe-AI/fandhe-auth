@@ -2,8 +2,8 @@
 //!
 //! - client secret の送り方は接続ごとに [`ClientSecretMethod`] の 1 つを必ず指定する。既定値と自動の選択は無い
 //!   （`D-2026-12-24-6` の (3)(a)。この決定は、この repo の submodule の pin より後の spec にある）。
-//!   ID トークンを使わない OAuth の接続にも同じ決まりを当てる。接続の登録時の検査は `TASK-743` で、
-//!   そのとき型を本体へ移すか、本体にも同じ値を置く。
+//!   ID トークンを使わない OAuth の接続にも同じ決まりを当てる。型の定義は本体にあり、ここは再公開（再公開で
+//!   今のパスを残すのは Claude の案）。接続の登録時の検査は `TASK-743`。
 //! - 送信は接続に絞った口 [`ConnectionOutbound`] だけを通る（`HOST-8`・`HOST-9`・`PLG-22`）。秘密は URL に載せない。
 //! - 応答の ID トークンは crate 内の検証の入口にだけ渡す。アクセストークンと refresh トークンは取り出さない。
 //! - 交換の成功はログインの受理ではない（ID トークンの検証と `nonce` の照合は別の段。`ACPT-7`）。
@@ -12,7 +12,7 @@
 //! - ID トークンの無い応答は必ず拒否する。ID トークンを使わない OAuth だけの接続のコード交換は未実装
 //!   （実装するときは、client secret の送り方に同じ決まりを当てる）。
 //!
-//! 送り方は 2 つの名前の完全一致だけで作れる。
+//! 送り方の型は今のパスでも名指せる。
 //!
 //! ```
 //! use fandhe_auth_plugin_oidc::token_exchange::ClientSecretMethod;
@@ -20,19 +20,6 @@
 //!     ClientSecretMethod::from_name("client_secret_post"),
 //!     Some(ClientSecretMethod::ClientSecretPost)
 //! );
-//! assert_eq!(ClientSecretMethod::from_name(""), None);
-//! ```
-//!
-//! `Default` と `FromStr` は無い。
-//!
-//! ```compile_fail
-//! use fandhe_auth_plugin_oidc::token_exchange::ClientSecretMethod;
-//! let _ = ClientSecretMethod::default();
-//! ```
-//!
-//! ```compile_fail
-//! use fandhe_auth_plugin_oidc::token_exchange::ClientSecretMethod;
-//! let _: ClientSecretMethod = "client_secret_basic".parse().unwrap();
 //! ```
 //!
 //! 接続の設定は、送り方を省いて（`Option` で）作れない。
@@ -56,6 +43,7 @@
 
 use core::fmt;
 
+pub use fandhe_auth_core::external_login::ClientSecretMethod;
 use fandhe_auth_core::external_login::{ConnectionId, PluginError};
 use fandhe_auth_core::outbound_http::{ConnectionOutbound, OutboundHttp};
 use fandhe_auth_core::secret_provider::ConnectionSecrets;
@@ -67,28 +55,6 @@ use crate::id_token::{ConnectionClientId, IdToken};
 use crate::jose::json::{TopMember, decode_string, top_level_members};
 use crate::outbound::post_form_once;
 use crate::pkce::is_code_verifier_shape;
-
-/// トークンエンドポイントへの client secret の送り方（RFC 6749 の 2.3.1）。
-///
-/// 値は接続の登録済みの設定からだけ渡す。discovery などの応答から作らない。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClientSecretMethod {
-    /// `Authorization: Basic` ヘッダで送る。
-    ClientSecretBasic,
-    /// 本文の `client_secret` で送る。
-    ClientSecretPost,
-}
-
-impl ClientSecretMethod {
-    /// 設定の名前から作る。`client_secret_basic`・`client_secret_post` の完全一致だけを受け、ほかは `None`。
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "client_secret_basic" => Some(Self::ClientSecretBasic),
-            "client_secret_post" => Some(Self::ClientSecretPost),
-            _ => None,
-        }
-    }
-}
 
 /// 接続に登録したトークンエンドポイント。`Debug` は値を出さない。
 #[derive(Clone, PartialEq, Eq)]

@@ -8,7 +8,7 @@ use fandhe_auth_db_tests::contract::{
     self,
     recovery_code::{RecoveryCodeDelayedConsume, RecoveryCodeSeed},
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::collections::HashSet;
 use std::future::Future;
@@ -28,7 +28,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
 
 fn run<S: RecoveryCodeStore + RecoveryCodeSeed + RecoveryCodeDelayedConsume>(
     make: impl Fn() -> S,
-) -> Report {
+) -> TableRun {
     block_on(run_cases("fake", make, &contract::recovery_code::cases()))
 }
 
@@ -236,7 +236,7 @@ fn delay_defects_fail_only_the_delayed_cases() {
     for mode in [Mode::DelayedUnconditional, Mode::DelayIgnored] {
         let r = run(|| Fake::new(mode));
         let failed: Vec<usize> = (0..r.executed())
-            .filter(|i| r.outcomes[*i].failure.is_some())
+            .filter(|i| r.outcomes()[*i].failure().is_some())
             .collect();
         assert_eq!(failed, vec![1, 2]);
     }
@@ -254,7 +254,7 @@ fn broken_stores_fail() {
     ] {
         let r = run(|| Fake::new(mode));
         assert_eq!(r.executed(), 3);
-        assert!(r.outcomes[0].failure.is_some());
+        assert!(r.outcomes()[0].failure().is_some());
         // 遅延のケースの合否は壊し方による（契約の操作の壊れ方が再提示に出るかどうか）。
     }
 }
@@ -269,8 +269,8 @@ fn unknown_seed_is_a_failure() {
 fn failure_reasons_do_not_contain_secret_parts() {
     for mode in [Mode::AlwaysOk, Mode::NeverOk, Mode::SeedUnknown] {
         let r = run(|| Fake::new(mode));
-        for o in &r.outcomes {
-            let msg = o.failure.as_deref().unwrap_or("");
+        for o in r.outcomes() {
+            let msg = o.failure().unwrap_or("");
             // 失敗の理由は試行の番号と件数だけ。32 桁以上の 16 進の連なり（秘密部）を含まない。
             let longest = msg
                 .split(|c: char| !c.is_ascii_hexdigit())

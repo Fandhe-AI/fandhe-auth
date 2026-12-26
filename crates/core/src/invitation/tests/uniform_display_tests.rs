@@ -6,6 +6,9 @@ use core::hash::{Hash, Hasher};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 
+use super::{allow, run};
+use crate::attempt_gate::AttemptDecision;
+use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
 use crate::db_contract::{PresentedInvitation, WebauthnStateId};
 use crate::invitation::InviteValueChecked as Checked;
 use crate::invitation::binding::{
@@ -31,8 +34,19 @@ fn valid() -> SecretString {
     SecretString::new("k".repeat(10))
 }
 
+fn gate(d: AttemptDecision) -> FakeAttemptGate {
+    FakeAttemptGate::always(Injected::Respond(d))
+}
+
+fn value_reason(
+    d: AttemptDecision,
+    presented: Option<&SecretString>,
+) -> Result<Checked, InviteRejectReason> {
+    run(check_value_reason(&gate(d), presented, &format()))
+}
+
 fn checked() -> Checked {
-    check_value_reason(Some(&valid()), &format()).unwrap()
+    value_reason(AttemptDecision::Allow, Some(&valid())).unwrap()
 }
 
 // 本体が外へ出す表示の面。文言は試験用の仮の表を鍵で引いた結果。
@@ -77,9 +91,10 @@ const fn start_index(r: InviteRejectReason) -> usize {
         InviteRejectReason::Consumed => 3,
         InviteRejectReason::Revoked => 4,
         InviteRejectReason::Expired => 5,
+        InviteRejectReason::NotAdmitted => 6,
     }
 }
-const START_COUNT: usize = 6;
+const START_COUNT: usize = 7;
 
 const fn binding_index(r: BindingRejectReason) -> usize {
     match r {
@@ -104,8 +119,9 @@ fn found(state: InviteUseState) -> InviteRecord {
 fn start_reasons() -> Vec<InviteRejectReason> {
     let bad = SecretString::new("k".repeat(2));
     let mut out = vec![
-        check_value_reason(None, &format()).unwrap_err(),
-        check_value_reason(Some(&bad), &format()).unwrap_err(),
+        value_reason(AttemptDecision::Deny, Some(&valid())).unwrap_err(),
+        value_reason(AttemptDecision::Allow, None).unwrap_err(),
+        value_reason(AttemptDecision::Allow, Some(&bad)).unwrap_err(),
         decide_reason(checked(), &InviteRecord::NotFound, 1_000).unwrap_err(),
         decide_reason(checked(), &found(InviteUseState::Consumed), 1_000).unwrap_err(),
         decide_reason(checked(), &found(InviteUseState::Revoked), 1_000).unwrap_err(),
@@ -210,8 +226,19 @@ fn uisf_31_start_and_binding_share_one_surface() {
 fn uisf_31_public_entry_rejection_is_single_and_fixed() {
     let bad = SecretString::new("k".repeat(2));
     let mut errs = vec![
-        check_invite_value(None, &format()).err().unwrap(),
-        check_invite_value(Some(&bad), &format()).err().unwrap(),
+        run(check_invite_value(&allow(), None, &format()))
+            .err()
+            .unwrap(),
+        run(check_invite_value(&allow(), Some(&bad), &format()))
+            .err()
+            .unwrap(),
+        run(check_invite_value(
+            &gate(AttemptDecision::Deny),
+            Some(&valid()),
+            &format(),
+        ))
+        .err()
+        .unwrap(),
     ];
     for (rec, now) in [
         (InviteRecord::NotFound, 1_000),
@@ -219,7 +246,7 @@ fn uisf_31_public_entry_rejection_is_single_and_fixed() {
         (found(InviteUseState::Revoked), 1_000),
         (found(InviteUseState::Unused), EXP),
     ] {
-        let c = check_invite_value(Some(&valid()), &format()).unwrap();
+        let c = run(check_invite_value(&allow(), Some(&valid()), &format())).unwrap();
         errs.push(decide_invite_start(c, &rec, now).err().unwrap());
     }
     for r in binding_reasons() {
