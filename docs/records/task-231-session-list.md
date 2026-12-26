@@ -182,6 +182,13 @@
 - 参照実装の `session_own_revoke_pg`・`session_contract_pg`・`session_pg`・`principal_scope_pg`（Docker）: 終了コード 0（合格 30、失敗 0）。
 - `make api-diff`: base は上の `c1ea3066…`。#7956 の直し（基準の木と今の側の target を分ける。この時点で未マージ）を入れた script の写しで流し、終了コード 0（比較 4 crate、署名の変化 0 件、破壊的変更の指摘 0 件）。版は上げていない。
 
+`origin/main` の `fc366857` を取り込んだ後の結果:
+
+- `make lint`・`make check`・`make secret-scan`: 終了コード 0。`make test`: 終了コード 0（合格 6519、失敗 0、ignored 316）。
+- `make api-diff`（base `fc366857eaa4720aab8e410c3628b6cb0dc0601f`。#7961 で直った `main` の script）: 終了コード 0（比較 4 crate、署名の変化 0 件、破壊的変更の指摘 0 件）。版は上げていない。
+- その後に `5a0ec571`（設定の型の走査の追加）も取り込み、`make lint`・`make check`・`make secret-scan` と、足された走査の試験は終了コード 0。`make test` の全体は流し直していない。
+- 参照実装の試験（Docker）: `session_own_revoke_pg`・`session_contract_pg`・`session_pg`・`principal_scope_pg`・`session_two_instances_pg`・`credential_manage_pg`・`revocation_notice_contract_pg`・`session_renewal_record_pg` で合格 46、失敗 0。
+
 個別失効は再認証の関門を通さない。`SESS-38` の 5 つの操作に入っておらず、`SESS-29` も再認証を求めないため（Claude の読み）。
 
 ### 暫定の扱い（決める人は利用者）
