@@ -272,6 +272,18 @@ async fn seed_grant<S: AuthCodeStore + SessionExpirySeed>(
     salt_base: u64,
     grant: AuthCodeGrant,
 ) -> Result<Seeded, String> {
+    seed_grant_until(store, tag, attempt, salt_base, grant, SESSION_EXPIRES_MS).await
+}
+
+/// [`seed_grant`] のセッションの期限を指定する形。
+async fn seed_grant_until<S: AuthCodeStore + SessionExpirySeed>(
+    store: &S,
+    tag: u8,
+    attempt: usize,
+    salt_base: u64,
+    grant: AuthCodeGrant,
+    session_expires_ms: i64,
+) -> Result<Seeded, String> {
     let session = SessionId::new(runtime_secret(tag, attempt, salt_base + 1)).ok_or("session")?;
     let value = AuthCodeValue::new(SecretString::new(runtime_secret(
         tag,
@@ -280,7 +292,7 @@ async fn seed_grant<S: AuthCodeStore + SessionExpirySeed>(
     )))
     .ok_or("code")?;
     if store
-        .seed_session_with_expiry(&session, NOW_MS - 1_000, NOW_MS - 1_000, SESSION_EXPIRES_MS)
+        .seed_session_with_expiry(&session, NOW_MS - 1_000, NOW_MS - 1_000, session_expires_ms)
         .await
         .is_err()
     {

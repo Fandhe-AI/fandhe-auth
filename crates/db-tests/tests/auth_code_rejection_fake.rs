@@ -53,6 +53,8 @@ enum Mode {
     Overwrites,
     /// 再保存を拒むが、付与を上書きする。
     RefusesButOverwritesGrant,
+    /// 再保存を拒むが、セッションの参照だけを上書きする。
+    RefusesButOverwritesSession,
     /// 再保存を拒むが、消費済みを未消費に戻す。
     RefusesButRevives,
     /// 再保存を何も変えずに成功で返す。
@@ -128,6 +130,10 @@ impl Fake {
             Mode::OkWithoutChange => Ok(()),
             Mode::RefusesButOverwritesGrant => {
                 old.grant = row.grant;
+                refused
+            }
+            Mode::RefusesButOverwritesSession => {
+                old.session = row.session;
                 refused
             }
             Mode::RefusesButRevives => {
@@ -281,6 +287,7 @@ fn every_broken_binding_check_is_detected() {
 fn every_broken_reissue_check_is_detected() {
     assert_eq!(failed_at(Mode::Overwrites), vec![2, 3]);
     assert_eq!(failed_at(Mode::RefusesButOverwritesGrant), vec![2]);
+    assert_eq!(failed_at(Mode::RefusesButOverwritesSession), vec![2]);
     assert_eq!(failed_at(Mode::RefusesButRevives), vec![3]);
     assert_eq!(failed_at(Mode::OkWithoutChange), vec![2, 3]);
     assert_eq!(failed_at(Mode::ExtendsExpiry), vec![2]);

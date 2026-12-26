@@ -30,7 +30,7 @@
 | `cargo test -p fandhe-auth-db-tests --locked` | 820 件合格・不合格 0 |
 | `cargo test -p fandhe-auth-minimal-host -p fandhe-auth-third-party-host --locked` | 337 件合格・不合格 0 |
 | `cargo test -p fandhe-auth-adapter-pg --locked --test auth_code_contract_pg --test recovery_code_contract_pg --test webauthn_state_contract_pg -- --ignored` | 13 件合格・不合格 0 |
-| `make test` | 7097 件合格・不合格 0 |
+| `make test` | 7097 件合格・不合格 0（Review の指摘の修正後は、db-tests・minimal-host・third-party-host の 1157 件と、残りのメンバーの 5940 件の 2 回に分けて流した） |
 | `make lint`・`make build`・`make check`・`make secret-scan` | 終了コード 0 |
 | `cargo semver-checks -p fandhe-auth-db-tests --baseline-rev b99fbb072 --release-type minor` | 208 検査合格・不合格 0 |
 | `make lib-api` | 未検証（`cargo-public-api` が無い） |
@@ -39,6 +39,7 @@
 ## 見ていない範囲（見つけた分で、全部ではない）
 
 - 同じ値の認可コード・同じ ID の state の同時の保存。
-- 同じ値の認可コードの再保存を拒みつつ、認証セッションの参照だけを差し替える実装（ケースは区別しない）。
 - 提示の不一致で記録を書かないこと（`AUDB-48`）。
 - `start_recovery` の経路での別の本人・秘密部の不一致。
+
+残りの個別の Issue は未起票（起票には利用者の承認が要る）。追跡は `TASK-718`（#5230）の記録 [`t718-items.md`](./t718-items.md) からこの節を引く。

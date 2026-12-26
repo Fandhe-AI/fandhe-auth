@@ -5,8 +5,8 @@
 
 use super::{
     ATTEMPTS, AuthCodeIssuedReadBack, CODE_EXPIRES_MS, IssuedCounts, LATER_MS, NOW_MS, Seeded,
-    TOKEN_EXPIRES_MS, control_exchange_ok, counts, is_already_consumed, issued_set, new_auth_code,
-    nothing_issued, recorded_issued, revoked_counts, seed,
+    TOKEN_EXPIRES_MS, control_exchange_ok, counts, grant_for, is_already_consumed, issued_set,
+    new_auth_code, nothing_issued, recorded_issued, revoked_counts, seed, seed_grant_until,
 };
 use crate::contract::session::SessionExpirySeed;
 use crate::runner::{Case, CaseFuture};
@@ -25,6 +25,10 @@ const TAG_DUP_OTHER: u8 = 0x96;
 const TAG_USED: u8 = 0x97;
 const TAG_USED_OTHER: u8 = 0x98;
 const TAG_USED_MISMATCH: u8 = 0x99;
+
+/// 後の時刻（`LATER_MS`）の交換より前に切れるセッションの期限。再保存でセッションの参照が差し替わると、その交換が通らない。
+const SHORT_SESSION_EXPIRES_MS: i64 = NOW_MS + 500;
+const _: () = assert!(NOW_MS < SHORT_SESSION_EXPIRES_MS && SHORT_SESSION_EXPIRES_MS < LATER_MS);
 
 /// `redirect_uri` の変え方の数。
 const REDIRECT_VARIANTS: usize = 7;
@@ -244,7 +248,7 @@ async fn expect_reissue_refused<S: AuthCodeStore>(
     Ok(())
 }
 
-/// AUDB-30: 未消費のコードと同じ値の保存を拒み、期限と付与が元のままであること。
+/// AUDB-30: 未消費のコードと同じ値の保存を拒み、期限・付与・セッションの結び付けが元のままであること（AUDB-11）。
 /// 元の提示は元の付与を返して成功し（陽性対照。AUDB-6）、保存し直そうとした付与の提示は通らない。
 fn duplicate_unconsumed<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBack>(
     store: &S,
@@ -252,7 +256,17 @@ fn duplicate_unconsumed<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedRea
     Box::pin(async move {
         for attempt in 0..ATTEMPTS {
             let target = seed(store, TAG_DUP, attempt).await?;
-            let other = seed(store, TAG_DUP_OTHER, attempt).await?;
+            // 最後に試す保存の側のセッションだけを短くする（差し替わると後の時刻の交換が通らない）。
+            let grant = grant_for(TAG_DUP_OTHER, attempt).ok_or("grant")?;
+            let other = seed_grant_until(
+                store,
+                TAG_DUP_OTHER,
+                attempt,
+                0,
+                grant,
+                SHORT_SESSION_EXPIRES_MS,
+            )
+            .await?;
             expect_reissue_refused(store, &target, &other, "unconsumed", attempt).await?;
 
             let r = exchange(
