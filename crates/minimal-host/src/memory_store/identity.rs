@@ -1,6 +1,6 @@
 //! 本人・登録状態・連結・招待の領域。認証手段は `credential` が持つ。
 //! pairwise ID もここに置く（値と鍵の型を名指してよい `minimal-host` のファイルは、core の出口の走査でこれだけ）。
-//! 最初の passkey の許可の 3 操作は `grant` へ渡す。連結の解除は trait の既定の実装のまま（`Ok(Unsupported)`）。
+//! 最初の passkey の許可の 3 操作は `grant` へ渡す。
 //!
 //! 連結は無効な本人を拒否する（`AUDB-74`・`IDLK-20`）。無効化する契約の操作は core に無いので、状態は試験の準備だけが入れる。
 //! 本人の行の有無は条件にしない（契約テストは行を置かない本人の連結を成功とする）。
@@ -9,12 +9,13 @@ use std::collections::HashMap;
 
 use fandhe_auth_core::db_contract::{
     ChangeKind, ContactRegistration, CredentialEnrollment, EnrollmentStore, ExternalIdentityKey,
-    ExternalIdentityLink, FirstPasskeyGrantRedemption, IdentityLinkOutcome, IdentityLinkStore,
-    InvitationRedemption, InvitationStore, NewFirstPasskeyGrant, ObtainOutcome, ObtainedSid,
-    ObtainedSub, PairwiseIdStore, PairwiseSector, PairwiseSid, PairwiseSidKey, PairwiseSub,
-    PairwiseSubKey, PendingFirstPasskeyGrant, PrincipalId, PrincipalStore, Recorded,
-    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment,
-    SessionId, SidClientId, SidLineageKind, StoreError,
+    ExternalIdentityLink, ExternalIdentityUnlink, FirstPasskeyGrantRedemption, IdentityLinkOutcome,
+    IdentityLinkStore, IdentityUnlinkOutcome, InvitationRedemption, InvitationStore,
+    NewFirstPasskeyGrant, ObtainOutcome, ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSector,
+    PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey, PendingFirstPasskeyGrant,
+    PrincipalId, PrincipalStore, Recorded, RegistrationAttempt, RegistrationReplay,
+    ReinvitationRedemption, Rejection, RoleAssignment, SessionId, SidClientId, SidLineageKind,
+    StoreError,
 };
 
 use super::credential::enrollment_of;
@@ -37,10 +38,10 @@ impl PairwiseRows {
     }
 }
 
-/// 連結の失敗の注入点（試験専用。仮称）。
+/// 連結・解除の失敗の注入点（試験専用。仮称）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LinkInjection {
-    /// 連結の行を足した後。
+    /// 連結の行を変えた（足した・消した）後。
     AfterLink,
     /// 記録を書いた後。
     AfterRecord,
@@ -61,6 +62,26 @@ pub(super) fn record_principal(
             at_ms,
         });
     }
+}
+
+/// 対象の連結のほかに、ログインできる認証手段が残るか（`IDLK-8`）。
+/// 数えるのは、失効していない passkey と、有効と確認済みで無効でない接続の連結だけ。
+fn has_other_login_method(
+    state: &State,
+    principal: &PrincipalId,
+    except: &ExternalIdentityKey,
+) -> bool {
+    let passkey = state
+        .credentials
+        .iter()
+        .any(|c| c.principal == *principal && c.revoked_at_ms.is_none());
+    passkey
+        || state.links.iter().any(|(k, p)| {
+            p == principal
+                && k != except
+                && state.active_connections.contains(k.connection_id())
+                && !state.inactive_connections.contains(k.connection_id())
+        })
 }
 
 impl MemoryStore {
@@ -98,6 +119,33 @@ impl MemoryStore {
             fail_at(stop, LinkInjection::AfterRecord)?;
             fail_at(stop, LinkInjection::BeforeCommit)?;
             Ok(IdentityLinkOutcome::Linked)
+        })
+    }
+
+    /// 判定・行の削除・記録を 1 回のロックで行う（`IDLK-8`・`AUDB-74`）。
+    pub(super) fn remove_link(
+        &self,
+        unlink: Recorded<ExternalIdentityUnlink>,
+        stop: Option<LinkInjection>,
+    ) -> Result<IdentityUnlinkOutcome, StoreError> {
+        let (change, records) = unlink.into_parts();
+        let kinds = check_kinds(&records, &[ChangeKind::Unlink])?;
+        let (principal, key) = (change.principal(), change.key());
+        self.atomically(|s| {
+            // 別の本人の連結は、未連結と区別しない（`THRT-25`）。
+            let Some(at) = s.links.iter().position(|(k, p)| k == key && p == principal) else {
+                return Ok(IdentityUnlinkOutcome::NotLinked);
+            };
+            if !has_other_login_method(s, principal, key) {
+                return Err(rejected(Rejection::LastLoginMethod));
+            }
+            s.links.remove(at);
+            fail_at(stop, LinkInjection::AfterLink)?;
+            // 解除の入力は時刻を持たないので、記録の時刻は 0（`AUDB-16`）。
+            record_principal(s, principal, &kinds, 0);
+            fail_at(stop, LinkInjection::AfterRecord)?;
+            fail_at(stop, LinkInjection::BeforeCommit)?;
+            Ok(IdentityUnlinkOutcome::Unlinked)
         })
     }
 }
@@ -186,7 +234,6 @@ impl EnrollmentStore for MemoryStore {
     }
 }
 
-// TODO(#7904): 連結の解除を入れる。
 impl IdentityLinkStore for MemoryStore {
     async fn link_external_identity(
         &self,
@@ -211,6 +258,13 @@ impl IdentityLinkStore for MemoryStore {
         let state = self.lock()?;
         let own = state.links.iter().filter(|(_, p)| p == principal);
         Ok(own.map(|(k, _)| k.clone()).collect())
+    }
+
+    async fn unlink_external_identity(
+        &self,
+        unlink: Recorded<ExternalIdentityUnlink>,
+    ) -> Result<IdentityUnlinkOutcome, StoreError> {
+        self.remove_link(unlink, None)
     }
 }
 

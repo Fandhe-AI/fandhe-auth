@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-fandhe-auth-secret = { path = "../secret", version = "=0.0.1" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.2" }
 psl = { version = "2.1.278", default-features = false }
 # AMTH-17・DPOL-47: 定数時間の比較は自作せず subtle に任せる。
 # 承認の所在: spec の D-2026-12-17-1 の (3)、.claude/rules/dependency-policy.md の 2026-12-17 の追記（その索引）。
