@@ -250,11 +250,11 @@ fn a_broken_plugin_does_not_reach_the_registry() {
 
 /// 送った要求を覚えて、失敗を返す。
 #[derive(Default)]
-struct Capture(Mutex<Vec<String>>);
+struct Capture(Mutex<Vec<SecretString>>);
 
 impl OutboundHttp for Capture {
     async fn send(&self, request: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        let body = request.body().expect("body").expose().to_string();
+        let body = request.body().expect("body").clone();
         self.0.lock().expect("lock").push(body);
         Err(OutboundError::Unavailable)
     }
@@ -336,7 +336,7 @@ fn values_with_delimiters_survive_the_query_and_the_form() {
     assert!(matches!(sent, Err(PluginError::IdpUnavailable)));
     let bodies = http.0.into_inner().expect("lock");
     assert_eq!(bodies.len(), 1);
-    let body = form(&bodies[0]);
+    let body = form(bodies[0].expose());
     assert_eq!(body.len(), 5);
     for (name, kind) in [
         ("client_id", "client"),

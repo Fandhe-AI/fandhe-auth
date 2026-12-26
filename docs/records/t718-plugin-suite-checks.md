@@ -39,6 +39,8 @@
 
 監査 r19 までの直しの後（2026-12-26。AI が流した結果で、判定ではない）: db-tests と third-party-host の `cargo test --no-fail-fast` は 866 passed・0 failed・0 ignored、`free_text_judgement_scan` は 8 passed、`attempt_gate_scan` は 22 passed。clippy（core を含む 3 crate）・fmt・`make secret-expose`・editorconfig-checker は終了コード 0。
 
+PR のレビューの指摘の後（`SECR-16`・`SECR-30`。2026-12-26。AI が流した結果で、判定ではない）: 生の値を返す共通の関数をやめ、取り出しの一覧の `contract/plugin/inspect.rs` の行は 1 行（1 回）から用途ごとの 10 行（12 回）になった。承認の欄は埋めていない。模擬と見本の試験の入れ物の秘密値は `SecretString` にした。db-tests・third-party-host・core の `cargo test --no-fail-fast` は 4895 passed・0 failed・1 ignored、clippy（workspace）・fmt・`make secret-expose`・`make secret-scan`・`make crate-deps`・editorconfig-checker は終了コード 0。
+
 署名の検証を省く変異を、検証に使う鍵の経路ごとに当てた結果（`mutants_that_skip_the_signature_on_any_key_path_fail`。模擬の実装で確かめた。形は鍵の一覧を別に取る 19 形）。
 
 | 鍵の経路 | 変異 | 当てた形 | 落ちた理由 |

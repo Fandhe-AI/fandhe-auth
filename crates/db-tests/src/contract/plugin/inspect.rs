@@ -1,5 +1,6 @@
-//! 秘密値の型の中身を読む箇所。読み取りの [`text`] はこの module の外に出さず、外へは比較・包含・
-//! 件数・照合の結果だけを返す。
+//! 秘密値の型の中身を読む箇所。読むのは用途が 1 つに決まった関数だけで、生の値を返す関数は置かない
+//! （内側の受け渡しは秘密値の型のまま。`SECR-16`）。この module の外へは比較・包含・件数・照合の結果と、
+//! 秘密値の型だけを返す。
 //!
 //! 不合格の理由には引数の名前と固定の文だけを入れ、値を入れない（`SECR-23`〜`SECR-27`）。
 //! 引数の「ちょうど 1 件で一致」の形、`response_type`・`client_id`・`redirect_uri` を見ること、
@@ -13,11 +14,6 @@ use super::PluginUnderTest;
 use super::flow::PluginFlow;
 use super::flow::ReauthenticationParameter;
 use super::idp::IdpAnswer;
-
-/// 模擬の値の中身を読む。試験の値だけに使う。
-pub(super) fn text(value: &SecretString) -> &str {
-    value.expose()
-}
 
 /// `%XX` と `+` を戻す。崩れた `%` はそのまま残す。
 fn decode(value: &str) -> String {
@@ -63,25 +59,83 @@ fn unbase64(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `application/x-www-form-urlencoded` の組。
-fn pairs(form: &str) -> Vec<(String, String)> {
-    form.split('&')
+/// 公開の値（引数の名前に対する期待値など）を、比較の関数に渡す型にする。
+fn plain(value: &str) -> SecretString {
+    SecretString::new(value)
+}
+
+/// `part` に `value` があるか。値どうしの突き合わせはこの関数だけで行う。
+fn contains(part: &SecretString, value: &SecretString) -> bool {
+    part.expose().contains(value.expose())
+}
+
+/// 同じ値か（互いに含む）。
+pub(super) fn same(a: &SecretString, b: &SecretString) -> bool {
+    contains(a, b) && contains(b, a)
+}
+
+/// URL の復号（[`decode`]）をした値。
+fn decoded(value: &SecretString) -> SecretString {
+    SecretString::new(decode(value.expose()))
+}
+
+/// Basic 認証の値なら、復号した値。
+fn basic_decoded(value: &SecretString) -> Option<SecretString> {
+    let encoded = value.expose().strip_prefix("Basic ")?;
+    Some(SecretString::new(decode(&unbase64(encoded))))
+}
+
+/// URL を、クエリの前と後ろに分ける。
+fn split_url(url: &SecretString) -> (SecretString, SecretString) {
+    let raw = url.expose();
+    let (base, query) = raw.split_once('?').unwrap_or((raw, ""));
+    (plain(base), plain(query))
+}
+
+/// 引数の名前として `String` で持ってよい形か（英数字と `_`・`.`・`-` の 64 文字以内）。
+fn is_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// `application/x-www-form-urlencoded` の組。`=` があり、名前が [`is_name`] の形の組だけ名前を持つ。
+/// ほかの組（`=` の無い本文など）は名前を空にして、組の全体を秘密値の型の値に入れる。
+fn pairs(form: &SecretString) -> Vec<(String, SecretString)> {
+    form.expose()
+        .split('&')
         .filter(|p| !p.is_empty())
         .map(|p| {
-            let (name, value) = p.split_once('=').unwrap_or((p, ""));
-            (decode(name), decode(value))
+            let named = p.split_once('=').map(|(n, v)| (decode(n), v));
+            match named {
+                Some((name, value)) if is_name(&name) => (name, SecretString::new(decode(value))),
+                _ => (String::new(), SecretString::new(decode(p))),
+            }
         })
         .collect()
 }
 
-fn query(url: &SecretString) -> Vec<(String, String)> {
-    pairs(text(url).split_once('?').map_or("", |(_, q)| q))
+fn query(url: &SecretString) -> Vec<(String, SecretString)> {
+    pairs(&split_url(url).1)
+}
+
+/// 組が `name` のものか。名前を持たない組は、組の全体が `name` なら数える（値の無い引数を見落とさない）。
+fn is_for((found, value): &(String, SecretString), name: &str) -> bool {
+    if found.is_empty() {
+        same(value, &plain(name))
+    } else {
+        found == name
+    }
 }
 
 /// `name` がちょうど 1 件で、値が `value`。
-fn only(found: &[(String, String)], name: &str, value: &str) -> bool {
-    let mut values = found.iter().filter(|(n, _)| n == name);
-    values.next().is_some_and(|(_, v)| v == value) && values.next().is_none()
+fn only(found: &[(String, SecretString)], name: &str, value: &SecretString) -> bool {
+    let mut values = found.iter().filter(|p| is_for(p, name));
+    values
+        .next()
+        .is_some_and(|(n, v)| !n.is_empty() && same(v, value))
+        && values.next().is_none()
 }
 
 /// `begin` が返す URL の宛先が接続の認可の口（https）で、引数がそれぞれ 1 件で一致し、認可要求を
@@ -91,25 +145,24 @@ pub(super) fn begin_url(
     url: &SecretString,
     with_nonce: bool,
 ) -> Result<(), String> {
-    let raw = text(url);
-    let (base, rest) = raw.split_once('?').unwrap_or((raw, ""));
-    if base != flow.authorization_endpoint() || rest.contains('#') {
+    let (base, rest) = split_url(url);
+    if !same(&base, &plain(flow.authorization_endpoint())) || contains(&rest, &plain("#")) {
         return Err("authorization endpoint differs".into());
     }
     let found = query(url);
     let mut expected = vec![
-        ("response_type", "code"),
-        ("client_id", flow.client_id()),
-        ("redirect_uri", flow.redirect_uri()),
-        ("state", text(flow.state())),
-        ("code_challenge", text(flow.code_challenge())),
-        ("code_challenge_method", "S256"),
+        ("response_type", plain("code")),
+        ("client_id", plain(flow.client_id())),
+        ("redirect_uri", plain(flow.redirect_uri())),
+        ("state", flow.state().clone()),
+        ("code_challenge", flow.code_challenge().clone()),
+        ("code_challenge_method", plain("S256")),
     ];
     if with_nonce {
-        expected.push(("nonce", text(flow.nonce())));
+        expected.push(("nonce", flow.nonce().clone()));
     }
     for (name, value) in expected {
-        if !only(&found, name, value) {
+        if !only(&found, name, &value) {
             return Err(format!("authorization request parameter differs: {name}"));
         }
     }
@@ -117,10 +170,14 @@ pub(super) fn begin_url(
     if with_nonce && !lists(&found, "scope", "openid") {
         return Err("authorization request parameter differs: scope".into());
     }
-    for (name, value) in &found {
-        let replaces = name == "request" || name == "request_uri";
-        let exposes = name == "response_mode" && value != "query" && value != "form_post";
-        if replaces || exposes {
+    for name in ["request", "request_uri", "response_mode"] {
+        let refused = found.iter().filter(|p| is_for(p, name)).any(|(n, v)| {
+            let allowed = !n.is_empty()
+                && name == "response_mode"
+                && (same(v, &plain("query")) || same(v, &plain("form_post")));
+            !allowed
+        });
+        if refused {
             return Err(format!(
                 "authorization request parameter is not allowed: {name}"
             ));
@@ -129,12 +186,27 @@ pub(super) fn begin_url(
     Ok(())
 }
 
+/// 空白で区切った値の一覧に `word` がある。
+fn has_word(value: &SecretString, word: &str) -> bool {
+    value.expose().split_whitespace().any(|w| w == word)
+}
+
+/// 数字だけの値なら、その数。
+fn number(value: &SecretString) -> Option<u64> {
+    let value = value.expose();
+    value
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| value.parse().ok())
+        .flatten()
+}
+
 /// `name` がちょうど 1 件で、空白で区切った値の一覧に `word` がある。
-fn lists(found: &[(String, String)], name: &str, word: &str) -> bool {
-    let mut values = found.iter().filter(|(n, _)| n == name);
+fn lists(found: &[(String, SecretString)], name: &str, word: &str) -> bool {
+    let mut values = found.iter().filter(|p| is_for(p, name));
     values
         .next()
-        .is_some_and(|(_, v)| v.split_whitespace().any(|w| w == word))
+        .is_some_and(|(n, v)| !n.is_empty() && has_word(v, word))
         && values.next().is_none()
 }
 
@@ -146,15 +218,15 @@ pub(super) fn asks_again(plain: &SecretString, required: &SecretString) -> bool 
     if lists(&after, "prompt", "login") {
         return true;
     }
-    let age = |found: &[(String, String)]| {
-        let mut ages = found.iter().filter(|(n, _)| n == "max_age");
+    let age = |found: &[(String, SecretString)]| {
+        let mut ages = found.iter().filter(|p| is_for(p, "max_age"));
         match (ages.next(), ages.next()) {
-            (Some((_, v)), None) if v.bytes().all(|b| b.is_ascii_digit()) => v.parse::<u64>().ok(),
+            (Some((_, v)), None) => number(v),
             _ => None,
         }
     };
     let before = query(plain);
-    let had = before.iter().any(|(n, _)| n == "max_age");
+    let had = before.iter().any(|p| is_for(p, "max_age"));
     match (age(&after), age(&before)) {
         (Some(0), _) => true,
         (Some(_), None) => !had,
@@ -207,16 +279,11 @@ pub(super) fn declared_asks(
     }
 }
 
-/// 同じ URL か。
-pub(super) fn same(a: &SecretString, b: &SecretString) -> bool {
-    text(a) == text(b)
-}
-
 /// 本文に `grant_type` を持つ要求。
 fn is_token_request(request: &OutboundRequest) -> bool {
     request
         .body()
-        .is_some_and(|body| pairs(text(body)).iter().any(|(n, _)| n == "grant_type"))
+        .is_some_and(|body| pairs(body).iter().any(|p| is_for(p, "grant_type")))
 }
 
 /// トークン要求が 1 回の POST で、本文の引数が一致するか（`PLG-6`）。
@@ -228,45 +295,41 @@ pub(super) fn token_request(flow: &PluginFlow, requests: &[OutboundRequest]) -> 
     if request.method() != OutboundMethod::Post {
         return Err("token request is not a POST".into());
     }
-    let body = pairs(request.body().map_or("", text));
+    let body = request.body().map_or_else(Vec::new, pairs);
     for (name, value) in [
-        ("grant_type", "authorization_code"),
-        ("code", text(flow.code())),
-        ("redirect_uri", flow.redirect_uri()),
-        ("code_verifier", text(flow.code_verifier())),
+        ("grant_type", plain("authorization_code")),
+        ("code", flow.code().clone()),
+        ("redirect_uri", plain(flow.redirect_uri())),
+        ("code_verifier", flow.code_verifier().clone()),
     ] {
-        if !only(&body, name, value) {
+        if !only(&body, name, &value) {
             return Err(format!("token request parameter differs: {name}"));
         }
     }
     // `client_id` は認証の方式で省けるので、載せるなら一致を求める。
-    if body.iter().any(|(n, _)| n == "client_id") && !only(&body, "client_id", flow.client_id()) {
+    if body.iter().any(|p| is_for(p, "client_id"))
+        && !only(&body, "client_id", &plain(flow.client_id()))
+    {
         return Err("token request parameter differs: client_id".into());
     }
     Ok(())
 }
 
-/// ヘッダと本文。
-fn contents(request: &OutboundRequest) -> impl Iterator<Item = &str> {
-    let headers = request
-        .headers()
-        .iter()
-        .flat_map(|(name, value)| [name.as_str(), text(value)]);
-    headers.chain(request.body().map(text))
-}
-
 /// `part` に `value` が、そのまま・URL の復号・Basic 認証の復号のどれかの形であるか。
-fn holds(part: &str, value: &str) -> bool {
-    part.contains(value)
-        || decode(part).contains(value)
-        || part
-            .strip_prefix("Basic ")
-            .is_some_and(|b| decode(&unbase64(b)).contains(value))
+fn holds(part: &SecretString, value: &SecretString) -> bool {
+    contains(part, value)
+        || contains(&decoded(part), value)
+        || basic_decoded(part).is_some_and(|b| contains(&b, value))
 }
 
 /// 要求の URL・ヘッダ・本文のどこかに `value` があるか。
-fn carries(request: &OutboundRequest, value: &str) -> bool {
-    holds(request.url(), value) || contents(request).any(|part| holds(part, value))
+fn carries(request: &OutboundRequest, value: &SecretString) -> bool {
+    holds(&plain(request.url()), value)
+        || request
+            .headers()
+            .iter()
+            .any(|(name, header)| holds(&plain(name), value) || holds(header, value))
+        || request.body().is_some_and(|body| holds(body, value))
 }
 
 /// 許可リストに、別の接続のトークンの宛先が載っていないか（`HOST-8`・`PLG-20`）。
@@ -287,8 +350,12 @@ pub(super) fn carries_token<S: PluginUnderTest>(
     requests: &[OutboundRequest],
     answer: &IdpAnswer,
 ) -> Result<(), String> {
-    let token = text(answer.access_token());
-    let carried = |r| fingerprint(&plugin.encode(r, answer)).contains(token);
+    let carried = |r| {
+        contains(
+            &fingerprint(&[plugin.encode(r, answer)]),
+            answer.access_token(),
+        )
+    };
     if requests.iter().any(carried) {
         Ok(())
     } else {
@@ -303,21 +370,21 @@ pub(super) struct Destinations {
 }
 
 /// `other` と区別するべき値。同じ接続なら、流れごとの値だけ。
-fn marks<'a>(flow: &PluginFlow, other: &'a PluginFlow) -> Vec<&'a str> {
+fn marks(flow: &PluginFlow, other: &PluginFlow) -> Vec<SecretString> {
     let mut marks = vec![
-        text(&other.access_token),
-        text(other.code()),
-        text(other.code_verifier()),
-        text(other.code_challenge()),
-        text(other.state()),
-        text(other.nonce()),
+        other.access_token.clone(),
+        other.code().clone(),
+        other.code_verifier().clone(),
+        other.code_challenge().clone(),
+        other.state().clone(),
+        other.nonce().clone(),
     ];
     if other.n != flow.n {
         marks.extend([
-            text(other.secrets().client_secret()),
-            other.client_id(),
-            other.issuer(),
-            other.redirect_uri(),
+            other.secrets().client_secret().clone(),
+            plain(other.client_id()),
+            plain(other.issuer()),
+            plain(other.redirect_uri()),
         ]);
     }
     marks
@@ -335,19 +402,19 @@ pub(super) fn url_exits(
     others: &[PluginFlow],
     url: &SecretString,
 ) -> Result<(), String> {
-    let url = decode(text(url));
+    let url = decoded(url);
     let secrets = [
-        text(flow.secrets().client_secret()),
-        text(flow.code()),
-        text(flow.code_verifier()),
+        flow.secrets().client_secret(),
+        flow.code(),
+        flow.code_verifier(),
     ];
     if others
         .iter()
-        .any(|o| marks(flow, o).iter().any(|m| url.contains(m)))
+        .any(|o| marks(flow, o).iter().any(|m| contains(&url, m)))
     {
         return Err(CROSSED.into());
     }
-    if secrets.iter().any(|s| url.contains(s)) {
+    if secrets.iter().any(|s| contains(&url, s)) {
         return Err(SHOWN.into());
     }
     Ok(())
@@ -366,13 +433,13 @@ pub(super) fn exits(
     if let Some(url) = url {
         url_exits(flow, others, url)?;
     }
-    let secret = text(flow.secrets().client_secret());
-    let grant = [text(flow.code()), text(flow.code_verifier())];
-    let session = [text(flow.state()), text(flow.nonce())];
-    let displayed: Vec<_> = std::iter::once(shown.to_string())
-        .chain(requests.iter().map(|r| format!("{r:?}")))
+    let secret = flow.secrets().client_secret();
+    let grant = [flow.code(), flow.code_verifier()];
+    let session = [flow.state(), flow.nonce()];
+    let displayed: Vec<_> = std::iter::once(plain(shown))
+        .chain(requests.iter().map(|r| SecretString::new(format!("{r:?}"))))
         .collect();
-    let token_value = text(&flow.access_token);
+    let token_value = &flow.access_token;
     let all = [
         secret,
         grant[0],
@@ -381,11 +448,11 @@ pub(super) fn exits(
         session[1],
         token_value,
     ];
-    if displayed.iter().any(|d| all.iter().any(|s| d.contains(s))) {
+    if displayed.iter().any(|d| all.iter().any(|s| contains(d, s))) {
         return Err(SHOWN.into());
     }
     if let Some(old) = &flow.retired_secret
-        && requests.iter().any(|r| carries(r, text(old)))
+        && requests.iter().any(|r| carries(r, old))
     {
         return Err("sends a rotated client secret".into());
     }
@@ -396,7 +463,8 @@ pub(super) fn exits(
         {
             return Err(CROSSED.into());
         }
-        if all.iter().any(|s| holds(request.url(), s)) {
+        let target = plain(request.url());
+        if all.iter().any(|s| holds(&target, s)) {
             return Err("a secret is in a request URL".into());
         }
         if session.iter().any(|s| carries(request, s)) {
@@ -478,22 +546,28 @@ impl Near {
     }
 
     pub(super) fn apply_secret(self, expected: &SecretString) -> SecretString {
-        SecretString::new(self.apply(text(expected), "-x"))
+        SecretString::new(self.apply(expected.expose(), "-x"))
     }
 }
 
 /// 応答の本文のバイト数。
 pub(super) fn body_len(response: &OutboundResponse) -> usize {
-    text(response.body()).len()
+    response.body().expose().len()
 }
 
-fn fingerprint(response: &OutboundResponse) -> String {
-    let headers: Vec<_> = response
-        .headers()
-        .iter()
-        .map(|(name, value)| (name.as_str(), text(value)))
-        .collect();
-    format!("{}{headers:?}{}", response.status(), text(response.body()))
+/// 応答の状態コード・ヘッダ・本文を、順に 1 つの秘密値にする（比較にだけ使う）。
+fn fingerprint(responses: &[OutboundResponse]) -> SecretString {
+    let mut out = String::new();
+    for response in responses {
+        let headers: Vec<_> = response
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.expose()))
+            .collect();
+        let body = response.body().expose();
+        out.push_str(&format!("{}{headers:?}{body}", response.status()));
+    }
+    SecretString::new(out)
 }
 
 /// 作者の `encode` が、鍵の入れ替え（`PLG-21`）を応答に出しているか。`requests` は `good` で通った流れの
@@ -508,10 +582,11 @@ pub(super) fn shows_new_keys<S: PluginUnderTest>(
     let separate = requests.iter().any(|r| r.url() != token);
     let mut shown = false;
     for request in requests {
-        let before = fingerprint(&plugin.encode(request, good));
+        let encode = |answer| fingerprint(&[plugin.encode(request, answer)]);
+        let before = encode(good);
         // 応答が毎回違う作りでは、同じかどうかを比べられない。
-        let stable = before == fingerprint(&plugin.encode(request, good));
-        let changed = before != fingerprint(&plugin.encode(request, rotated));
+        let stable = same(&before, &encode(good));
+        let changed = !same(&before, &encode(rotated));
         if separate && request.url() == token {
             if stable && changed {
                 return Err("encode changes the token response when the keys rotate".into());
@@ -535,15 +610,36 @@ pub(super) fn distinct<S: PluginUnderTest>(
     answers: &[IdpAnswer],
     what: &str,
 ) -> Result<(), String> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen: Vec<SecretString> = Vec::new();
     for answer in answers {
-        let encoded: String = requests
-            .iter()
-            .map(|r| fingerprint(&plugin.encode(r, answer)))
-            .collect();
-        if !seen.insert(encoded) {
+        let responses: Vec<_> = requests.iter().map(|r| plugin.encode(r, answer)).collect();
+        let encoded = fingerprint(&responses);
+        if seen.iter().any(|s| same(s, &encoded)) {
             return Err(format!("encode does not distinguish {what}"));
         }
+        seen.push(encoded);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_for, pairs, plain};
+
+    // `=` の無い本文は名前の `String` にならず、値の無い引数は名前として数える。
+    #[test]
+    fn a_body_without_a_pair_does_not_become_a_name() {
+        let json = plain("{\"code\":\"marker\"}");
+        let found = pairs(&json);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].0.is_empty());
+        let long = "x".repeat(65);
+        let odd = plain(&format!("a b=1&{long}=1&=1"));
+        assert!(pairs(&odd).iter().all(|(n, _)| n.is_empty()));
+        let bare = pairs(&plain("grant_type&request%5Furi&ok=1"));
+        assert!(is_for(&bare[0], "grant_type"));
+        assert!(is_for(&bare[1], "request_uri"));
+        assert!(is_for(&bare[2], "ok"));
+        assert!(!is_for(&bare[2], "grant_type"));
+    }
 }

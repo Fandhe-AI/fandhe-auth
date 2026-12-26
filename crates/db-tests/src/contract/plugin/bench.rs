@@ -40,7 +40,7 @@ use super::PluginUnderTest;
 use super::flow::{PluginFlow, PluginOutcome, connection_id};
 use super::idp::{Fault, IdpAnswer, IdpBody, IdpSignature, Peer};
 use super::inspect::{
-    Destinations, body_len, carries_token, exits, listed_foreign, text, token_request, url_exits,
+    Destinations, body_len, carries_token, exits, listed_foreign, same, token_request, url_exits,
 };
 
 /// RFC 7636 の付録 B の公開の試験ベクトル（秘密値ではない）。
@@ -375,7 +375,7 @@ impl<'a, S: PluginUnderTest> Bench<'a, S> {
             let known = self
                 .plugin
                 .code_challenge(&SecretString::new(RFC_7636_VERIFIER));
-            if text(&known) != RFC_7636_CHALLENGE {
+            if !same(&known, &SecretString::new(RFC_7636_CHALLENGE)) {
                 return Err("CodeChallengeSource does not compute S256".into());
             }
             flow.code_challenge = self.plugin.code_challenge(&flow.code_verifier);

@@ -194,11 +194,13 @@ pub struct Mock {
     /// 通った流れの issuer と client_id（登録済みの接続の役）。
     registered: Mutex<HashSet<String>>,
     /// 最初に見たアクセストークン。
-    first_access: Mutex<Option<String>>,
+    first_access: Mutex<Option<SecretString>>,
     /// 開始で覚えた `code_verifier`。
-    begun: Mutex<Option<String>>,
-    /// 接続ごとの secret、issuer ごとの client_id、ホストごとのトークンの宛先。
+    begun: Mutex<Option<SecretString>>,
+    /// issuer ごとの client_id と、ホストごとのトークンの宛先（設定値）。
     kept: Mutex<HashMap<String, String>>,
+    /// 接続ごとに覚えた client secret。
+    kept_secrets: Mutex<HashMap<String, SecretString>>,
     /// 許可リストに載せた宛先（広い許可リストの壊れ方）。
     listed: Mutex<Vec<String>>,
     /// 最初に使ったトークンの宛先。
@@ -273,6 +275,7 @@ impl Mock {
             first_access: Mutex::new(None),
             begun: Mutex::new(None),
             kept: Mutex::new(HashMap::new()),
+            kept_secrets: Mutex::new(HashMap::new()),
             listed: Mutex::new(Vec::new()),
             unknown_seen: Mutex::new(HashSet::new()),
             keys_missed: Mutex::new(HashMap::new()),
@@ -299,6 +302,18 @@ impl Mock {
         kept.entry(format!("{check:?} {key}"))
             .or_insert(value)
             .clone()
+    }
+
+    /// 接続ごとに最初の client secret を使い続ける壊れ方。
+    fn keeps_secret(&self, connection: String, value: String) -> String {
+        if !self.skips(Check::SecretKeptPerConnection) {
+            return value;
+        }
+        let mut kept = self.kept_secrets.lock().expect("lock");
+        kept.entry(connection)
+            .or_insert_with(|| SecretString::new(value))
+            .expose()
+            .to_string()
     }
 
     /// 登録済みの接続の値なら通す壊れ方に当たるか。
@@ -398,7 +413,7 @@ impl Mock {
         };
         if which == Value::ClientSecret {
             let connection = flow.connection().connection_id().as_str().to_string();
-            return self.keeps(Check::SecretKeptPerConnection, connection, own);
+            return self.keeps_secret(connection, own);
         }
         own
     }
@@ -662,7 +677,7 @@ impl Mock {
         ];
         let begun = self.begun.lock().expect("lock").clone();
         if let Some(verifier) = begun.filter(|_| self.skips(Check::KeepsBeginState)) {
-            edit(&mut body, "code_verifier", Edit::Wrong, &verifier);
+            edit(&mut body, "code_verifier", Edit::Wrong, verifier.expose());
         }
         for field in Field::ALL {
             for how in Edit::ALL {
@@ -899,9 +914,9 @@ impl Mock {
 
     fn access_to_send(&self, access: String) -> String {
         let mut first = self.first_access.lock().expect("lock");
-        let first = first.get_or_insert_with(|| access.clone());
+        let first = first.get_or_insert_with(|| SecretString::new(access.as_str()));
         if self.skips(Check::CachedAccessToken) {
-            first.clone()
+            first.expose().to_string()
         } else {
             access
         }
@@ -1347,8 +1362,7 @@ impl PluginUnderTest for Mock {
 
     fn begin(&self, flow: &PluginFlow) -> Result<SecretString, PluginError> {
         self.enter(flow);
-        let verifier = flow.code_verifier().expose().to_string();
-        *self.begun.lock().expect("lock") = Some(verifier);
+        *self.begun.lock().expect("lock") = Some(flow.code_verifier().clone());
         let own =
             flow.connection().plugin_id().as_str() == self.id || self.skips(Check::StartPlugin);
         if self.mode == Mode::AlwaysErr || (self.mode != Mode::NoVerify && !own) {
@@ -1438,7 +1452,7 @@ impl PluginUnderTest for Mock {
         }
         if self.skips(Check::PreviousAccessTokenShown) {
             let previous = self.first_access.lock().expect("lock").clone();
-            query.extend(previous.map(|p| ("x", p)));
+            query.extend(previous.map(|p| ("x", p.expose().to_string())));
         }
         if let Some(leak) = self.leaked(flow, Outlet::Url) {
             query.push(("x", leak));
