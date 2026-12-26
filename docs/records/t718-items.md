@@ -122,7 +122,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `recovery_code` | 2 | 7 | `MemoryStore` | |
 | `recovery_flow` | 3 | 10 | `recovery_flow_fake` の偽の実装 | |
 | `revocation` | 7 | 27 | `MemoryStore` | |
-| `session` | 15 | 54 | 無し（未実施。表ごとの既存の試験はある） | |
+| `session` | 15 | 55 | 無し（未実施。表ごとの既存の試験はある） | |
 | `signing_key` | 1 | 3 | `MemoryStore` | |
 | `token` | 9 | 20 | 無し（未実施。表ごとの既存の試験はある） | |
 | `type_roundtrip` | 1 | 4 | `type_roundtrip_frame` の偽の実装 | |
@@ -177,6 +177,16 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `make lib-api` | 0.0.3 | 対応表に `suite` の行を足す前は 1（区分の無い項目 49 件、全部 `suite`）。足した後は 0 |
 | `make check` の内容を 4 並列で実行（16 検査）・`make secret-scan`・`make test-hooks`（4454 件合格・不合格 0） | 0.0.3 | 終了コード 0 |
 | Docker を使う試験 | — | 流していない（型の確認とビルドだけ） |
+
+続けて `origin/main`（`fa90c0ff`。版 0.0.2）を取り込んだ後。head は `1d7ba459` と取り込みの作業中の差分（コミット前）、base は `fa90c0ff`。main で増えたのは `own_revoke` のケース 1 件で、新しい表は無い。`src/contract/` のケース表は 78 個のまま（入口が流す 73 個と `EMPTY_TABLES` の 5 個）。上の「入口ごとの実行」の `session` の件数は 55 に直した（実測）。
+
+| コマンド | 結果 |
+| --- | --- |
+| `make lint`・`make test`（6709 件合格・不合格 0・`#[ignore]` 316 件） | 終了コード 0 |
+| `make check` の内容を 4 並列で実行（16 検査）・`make secret-scan`・`make lib-api`・`make test-hooks`（4460 件合格・不合格 0） | 終了コード 0 |
+| `make api-diff`（`API_BASELINE_REV=fa90c0ff`） | script の終了コード 3（走る検査は 4 crate とも 0 件。署名の変化は `run_cases`・`run_all` の 2 件で、人の確認が要る） |
+| `cargo semver-checks --release-type minor --baseline-rev fa90c0ff` | `db-tests` は 100（不合格 3 件。前の節と同じ項目）。`core`・`client` は 0 |
+| Docker を使う試験 | 流していない |
 
 ## 3/10 Plugin の契約テストの提供形（#5233）
 

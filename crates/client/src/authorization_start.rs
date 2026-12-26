@@ -3,8 +3,8 @@
 //! `state`・`nonce`・PKCE の `code_verifier` は認可要求ごとにここで作り、呼び出し側から受ける口は置かない
 //! （`OCL-59` の (a) の開始側）。HTTP・乱数・SHA-256 は trait で受け、依存は足さない（`LIB-16`・`DPOL-4`）。
 //! 本番の `https` だけを扱う。名前は仮称で、満たしたとは言わない（`ACPT-7`）。
-// TODO(TASK-321): `state` の一度だけの使用と、ブラウザへの結び付け。
-// TODO(TASK-538): 開始した値の保存と、結び付けの Cookie の発行・消去・属性（CSRF-49）。
+// TODO(TASK-321): コールバックでの結び付けの照合と期限の検査、`state` の一度だけの使用。
+// TODO(TASK-538): 開始した値の保存と、Cookie の `SameSite` の 2 構成の比較（CSRF-49）。
 
 mod callback;
 mod provider_metadata;
@@ -24,6 +24,7 @@ pub(crate) use provider_metadata::VerifiedIssuer;
 use crate::thin_verifier::ExpectedIssuer;
 use provider_metadata::{ProviderMetadataSource, VerifiedMetadata, is_https_url};
 use request_values::{CodeVerifier, Nonce, RandomSource, RequestState, Sha256Port, code_challenge};
+use state_cookie::{BrowserBindingValue, StateCookieMaxAge, StateSetCookieValue};
 
 /// 設定の不正。値は運ばない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,15 +33,20 @@ pub(crate) enum SettingsRejected {
     ClientId,
     RedirectUri,
     Scopes,
+    /// `state` の Cookie の有効時間が範囲の外。
+    StateCookieMaxAge,
 }
 
-/// RP の登録の設定。全て必須で、既定値は持たない。
+/// RP の登録の設定。登録の値は全て必須で、既定値を持つのは `state` の Cookie の有効時間だけ。
 #[derive(Debug, Clone)]
 pub(crate) struct AuthorizationSettings {
     issuer: ExpectedIssuer,
     client_id: String,
     redirect_uri: String,
     scopes: Vec<String>,
+    /// `state` の Cookie の有効時間。今は `Max-Age` だけに効く。
+    // TODO(TASK-321): 開始した値の期限の検査（#1177）も、この値を読む。
+    state_cookie_max_age: StateCookieMaxAge,
 }
 
 impl AuthorizationSettings {
@@ -82,7 +88,19 @@ impl AuthorizationSettings {
             client_id,
             redirect_uri,
             scopes,
+            state_cookie_max_age: StateCookieMaxAge::default(),
         })
+    }
+
+    /// `state` の Cookie の `Max-Age` の秒数を短くする。1〜600 だけを受ける（既定は 600。`CSRF-49`）。
+    /// 古いコールバックを拒む検査ではない。
+    pub(crate) fn with_state_cookie_max_age_secs(
+        mut self,
+        secs: u32,
+    ) -> Result<Self, SettingsRejected> {
+        self.state_cookie_max_age =
+            StateCookieMaxAge::new(secs).ok_or(SettingsRejected::StateCookieMaxAge)?;
+        Ok(self)
     }
 }
 
@@ -122,6 +140,8 @@ pub(crate) struct PendingAuthorization {
     client_id: String,
     redirect_uri: String,
     token_endpoint: String,
+    /// 開始時の Cookie の値。コールバックではまだ照合していない。
+    browser_binding: BrowserBindingValue,
 }
 
 impl fmt::Debug for PendingAuthorization {
@@ -135,6 +155,8 @@ impl fmt::Debug for PendingAuthorization {
 pub(crate) struct StartedAuthorization {
     pub(crate) redirect: AuthorizationRedirect,
     pub(crate) pending: PendingAuthorization,
+    /// 利用側は `redirect` と同じ応答の `Set-Cookie` に付ける。
+    pub(crate) state_cookie: StateSetCookieValue,
 }
 
 /// 検査を通ったメタデータを持つ開始の口。[`Self::from_metadata_source`] だけで作る。
@@ -158,7 +180,7 @@ impl AuthorizationStarter {
         Ok(Self { settings, metadata })
     }
 
-    /// 認可要求を 1 つ作る。呼ぶたびに 3 つの値を新しく作り、`self` には残さない。
+    /// 認可要求を 1 つ作る。呼ぶたびに 4 つの値を新しく作り、`self` には残さない。
     pub(crate) fn start(
         &self,
         random: &dyn RandomSource,
@@ -168,7 +190,13 @@ impl AuthorizationStarter {
         let state = RequestState::generate(random).map_err(unavailable)?;
         let nonce = Nonce::generate(random).map_err(unavailable)?;
         let code_verifier = CodeVerifier::generate(random).map_err(unavailable)?;
+        let browser_binding = BrowserBindingValue::generate(random).map_err(unavailable)?;
         let challenge = code_challenge(&code_verifier, sha256);
+        let state_cookie = StateSetCookieValue::issue(
+            &state.cookie_name(sha256),
+            &browser_binding,
+            self.settings.state_cookie_max_age,
+        );
         let scope = self.settings.scopes.join(" ");
         let url = authorization_url(
             self.metadata.authorization_endpoint(),
@@ -193,7 +221,9 @@ impl AuthorizationStarter {
                 client_id: self.settings.client_id.clone(),
                 redirect_uri: self.settings.redirect_uri.clone(),
                 token_endpoint: self.metadata.token_endpoint().to_owned(),
+                browser_binding,
             },
+            state_cookie,
         })
     }
 }

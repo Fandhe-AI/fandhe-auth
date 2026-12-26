@@ -726,7 +726,7 @@ async fn own_session_revocation_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (6, 0));
+    assert_eq!((report.executed(), report.failed()), (7, 0));
 
     pool.close().await;
     running.stop().expect("stops");
