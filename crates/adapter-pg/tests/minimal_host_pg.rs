@@ -82,7 +82,9 @@ fn host_on_postgres_keeps_state_in_the_database() {
         SessionValueHash::new(digest),
         NOW,
         EXPIRES,
-    );
+        NOW,
+    )
+    .expect("record");
     let presented = PresentedSession::new(SecretString::new(raw.clone())).expect("presented");
     let key_value = rand_secret();
     let key = || PendingAuthzKey::new(SecretString::new(key_value.clone())).expect("key");
