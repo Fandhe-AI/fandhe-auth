@@ -9,8 +9,6 @@
 
 ### Added
 
-- **破壊的変更**: `fandhe-auth-core` の `db_contract::Contact` が受ける値と `as_str()` の意味を変えた（`TASK-253` 1/4・`LIFE-18`）。`Contact::new` は ASCII の図形文字だけを受け（非 ASCII は `None`）、大文字を小文字にそろえて持つ。署名は変えない。この正規形は仮の案で人の確認待ち。非 ASCII の連絡先は登録できず、配送先も小文字になる。
-  移行: 保存済みの連絡先と未消費の招待の連絡先を小文字へそろえる。そろえると重なる行と非 ASCII の行は、自動で統合や削除をせず、組込み先の人が扱う（`LIFE-19`）。試験専用の PostgreSQL 参照実装は列に CHECK を足したが、既存の表には足さない。
 - **破壊的変更**: `fandhe-auth-minimal-host` の契約テストに、応答しない受け口への送出を流す入口 `run_stalled_peer_contract`・`assert_stalled_peer_contract` と型 `StalledPeerReport`・`StalledPeerViolation` を追加した（`TASK-401` 5/8・`HOST-7`・`LIB-12`）。20 回 × 失効 50 件で、打ち切りと正常な宛先の遅れ、要求の件数と本文を確かめる。打ち切りの許容と遅れの上限は試験の値（提案）。既存の入口は変えないが、契約テストの追加のため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: この入口を流す組込み先は、渡された設定（CA・接続先・打ち切り時間）に従うクライアントを作る。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に、墓標の台帳の表 `contract::tombstone_ledger::cases`（4 件）・`contract::ledger_application::cases`（3 件）と入口 `suite::tombstone_ledger`・`suite::ledger_application`（`_report` を含む）を追加した（`TASK-616` 7/8・`AUDB-68`・`ORST-3`・`ORST-4`・`ORST-13`・`LIB-12`）。追記と採番、人の actor の拒否、受けた ID の再適用、接続の 2 つの一覧を確かめる。2 プロセス・途中停止・台帳先行・同時の再適用・記録が付いた通常の操作は見ない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
@@ -218,6 +216,8 @@
   公開の型 `AuditConfirmation`・`AuditConfirmationId`・`AuditConfirmationMethod` と、`NewAuditEntry::with_confirmation`・`confirmation()` を足した。型と口の追加は互換を保つが、
   契約テスト `AUDB-50/fields`・`AUDB-50/missing` の期待が確認の欄まで厳しくなる（`LIB-12`）。
   移行: 監査の保存の実装は確認の 3 項目を保存して読み返せるようにする（3 項目はそろうか全て無し）。`fandhe-auth-db-tests` の `ReadBackAuditEntry` にも `with_confirmation`・`confirmation()` を足した。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::Contact` が受ける値と `as_str()` の意味を変えた（`TASK-253` 1/4・`LIFE-18`）。`Contact::new` は ASCII の図形文字だけを受け（非 ASCII は `None`）、大文字を小文字にそろえて持つ。署名は変えない。この正規形は仮の案で人の確認待ち。非 ASCII の連絡先は登録できず、配送先も小文字になる。
+  移行: 保存済みの連絡先と未消費の招待の連絡先を小文字へそろえる。そろえると重なる行と非 ASCII の行は、自動で統合や削除をせず、組込み先の人が扱う（`LIFE-19`）。試験専用の PostgreSQL 参照実装は列に CHECK を足したが、既存の表には足さない。
 - **破壊的変更**: `fandhe-auth-core` の `InvitationStore::redeem_invitation` は、連絡先の無い招待を消費せず `Rejection::AlreadyConsumed` で拒否する（`IDLK-26`・`TASK-253`）。
   シグネチャは同じだが契約が厳しくなり、契約テストにケース `IDLK-26/registration-without-contact` を足した。
   移行: 連絡先の無い未消費の招待は完了できなくなるので、連絡先つきで発行し直す。試験の準備は連絡先つきの口（`InvitationContactSeed`）へ移す。
