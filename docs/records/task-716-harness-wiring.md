@@ -164,13 +164,13 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 - `make build`・`make lint`・`make check`・`make secret-scan`・`make secret-expose`・`make crate-deps`・`make db-deps` は終了コード 0。`make test` は 6797 件合格・失敗 0・ignored 317。`make test-hooks` は合格 4467・失敗 0。
 - 限界: 確かめた操作はセッションの保存・認証・失効と認可要求の保留の保存・参照だけ。流れの通しは組んでいない。結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
 
-参照実装に足りない保存先（作っていない。2026-12-26 に `crates/core/src` と `crates/adapter-pg/src` を `grep` で確かめた）:
+参照実装に足りない保存先（作っていない。2026-12-26 に `crates/core/src` と `crates/adapter-pg/src` を `grep` で確かめた。core の契約の trait 23 件のうち、参照実装があるのは 19 件）:
 
 | 契約 | 参照実装の状態 | 追跡先 |
 | --- | --- | --- |
 | `ExternalStore`（接続の登録） | 実装なし | 追跡先なし |
 | `IdentityLinkStore`（外部 Identity の連結） | 実装なし | 追跡先なし（契約の作業は #5519。本文に参照実装の記載なし） |
-| `EnrollmentStore` の最初の passkey の許可の 3 操作（発行・消費・照会） | 上書きなし。既定の未対応の誤り | 追跡先なし（許可の作業は #5567。本文に参照実装の記載なし） |
+| `EnrollmentStore` の最初の passkey の許可の 3 操作（発行・消費・照会） | 上書きなし。既定の未対応の誤り | 消費の経路は #5573（`TASK-759`。`adapter-pg` の `tests/enrollment_pg.rs` の記載）。発行・照会は追跡先なし（許可の作業は #5567） |
 | `AuditCopyReconciler`（監査の写しの照合） | 実装なし（メモリ版にも無い） | 追跡先なし |
 | `RateLimitStore` | 実装なし。操作が 0 件の trait | 契約の作業は #806（`TASK-603`）。参照実装は追跡先なし |
 | `PgFlowStateStore`（外部ログインの進行中の状態） | core の trait につながっていない。束に入れていない | 追跡先なし |
