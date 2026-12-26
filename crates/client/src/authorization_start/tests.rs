@@ -72,7 +72,8 @@ struct FakeSha {
 impl Sha256Port for FakeSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(input.len(), 64);
+        // `code_verifier`（64 文字）と、Cookie の名前に使う `state`（32 文字）。
+        assert!(matches!(input.len(), 32 | 64));
         let mut out = [0; 32];
         for (lane, chunk) in (0u8..).zip(out.chunks_mut(8)) {
             let mut hasher = DefaultHasher::new();
@@ -161,6 +162,63 @@ fn query(url: &str) -> Vec<(String, String)> {
             (k.to_owned(), decode_percent(v))
         })
         .collect()
+}
+
+/// 発行した Cookie の値の部分。失敗の表示に値を出さない。
+fn cookie_value(header: StateSetCookieValue) -> String {
+    let secret = header.into_secret();
+    let (_, rest) = secret.expose().split_once('=').unwrap();
+    rest.split_once(';').unwrap().0.to_owned()
+}
+
+// CSRF-49: Cookie の名前は、認可要求の URL の `state` そのもののダイジェストから作る。
+#[test]
+fn csrf49_cookie_name_is_the_digest_of_the_state_in_the_url() {
+    let started = starter()
+        .start(&CountingRandom::default(), &FakeSha::default())
+        .unwrap();
+    let params = query(started.redirect.expose());
+    let (_, state) = params.iter().find(|(k, _)| k == "state").unwrap();
+    let tag = base64url(&FakeSha::default().digest(state.as_bytes())[..9]);
+    let header = started.state_cookie.into_secret();
+    let (name, _) = header.expose().split_once('=').unwrap();
+    assert!(name == format!("__Host-fandhe-state-{tag}"), "name differs");
+}
+
+// CSRF-49・DPOL-32: 設定した有効時間が `Max-Age` に出る。既定は 600 で、範囲の外は拒む。
+#[test]
+fn csrf49_configured_max_age_reaches_the_issued_cookie() {
+    let build = |secs: Option<u32>| {
+        let settings = settings_with("client-a", CALLBACK, &["openid"]).unwrap();
+        match secs {
+            Some(secs) => settings.with_state_cookie_max_age_secs(secs),
+            None => Ok(settings),
+        }
+    };
+    for secs in [0, 601] {
+        assert_eq!(
+            build(Some(secs)).unwrap_err(),
+            SettingsRejected::StateCookieMaxAge
+        );
+    }
+    for (secs, want) in [
+        (None, 600),
+        (Some(1), 1),
+        (Some(300), 300),
+        (Some(600), 600),
+    ] {
+        let starter = ready(AuthorizationStarter::from_metadata_source(
+            build(secs).unwrap(),
+            &source(Ok(metadata())),
+        ))
+        .unwrap();
+        let started = starter
+            .start(&CountingRandom::default(), &FakeSha::default())
+            .unwrap();
+        let header = started.state_cookie.into_secret();
+        let suffix = format!("; SameSite=Lax; Max-Age={want}");
+        assert!(header.expose().ends_with(&suffix), "{secs:?}");
+    }
 }
 
 // OCL-47: RP は discovery から始める。
@@ -320,7 +378,9 @@ fn every_request_gets_new_values() {
     let sha = FakeSha::default();
     let mut seen = HashSet::new();
     for _ in 0..N {
-        let pending = starter.start(&random, &sha).unwrap().pending;
+        let started = starter.start(&random, &sha).unwrap();
+        assert!(seen.insert(cookie_value(started.state_cookie)));
+        let pending = started.pending;
         assert!(seen.insert(pending.state.expose().to_owned()));
         assert!(seen.insert(pending.nonce.expose().to_owned()));
         assert!(seen.insert(pending.code_verifier.expose().to_owned()));
@@ -328,14 +388,14 @@ fn every_request_gets_new_values() {
         assert_eq!(pending.nonce.expose().len(), 32);
         assert_eq!(pending.code_verifier.expose().len(), 64);
     }
-    assert_eq!(seen.len(), 3 * N);
-    assert_eq!(random.calls.load(Ordering::SeqCst), 3 * N);
+    assert_eq!(seen.len(), 4 * N);
+    assert_eq!(random.calls.load(Ordering::SeqCst), 4 * N);
 }
 
 // OCL-47: 新しい値を作れなければ認可要求を返さない（読み）。
 #[test]
 fn random_failure_at_any_value_returns_nothing() {
-    for fail_at in 1..=3 {
+    for fail_at in 1..=4 {
         let random = CountingRandom {
             fail_at,
             ..CountingRandom::default()
@@ -363,7 +423,8 @@ fn url_carries_each_parameter_once_and_matches_the_pending_values() {
     third[..8].copy_from_slice(&3u64.to_be_bytes());
     let third_hex: String = third.iter().map(|b| format!("{b:02x}")).collect();
     assert!(third_hex == pending.code_verifier.expose());
-    assert_eq!(sha.calls.load(Ordering::SeqCst), 1);
+    // `code_challenge` と Cookie の名前の 2 回。
+    assert_eq!(sha.calls.load(Ordering::SeqCst), 2);
     let digest = FakeSha::default().digest(pending.code_verifier.expose().as_bytes());
     let challenge = base64url(&digest);
     let expected = [
@@ -688,8 +749,48 @@ fn debug_output_has_no_values() {
         "{started:?}{started:#?}{:?}{:?}{:?}{:?}{:?}",
         started.redirect, p, p.state, p.nonce, p.code_verifier
     );
-    for value in [p.state.expose(), p.nonce.expose(), p.code_verifier.expose()] {
-        assert!(!shown.contains(value));
+    let shown = format!("{shown}{:?}{:?}", started.state_cookie, p.browser_binding);
+    let binding = cookie_value(started.state_cookie);
+    for value in [
+        p.state.expose(),
+        p.nonce.expose(),
+        p.code_verifier.expose(),
+        binding.as_str(),
+    ] {
+        assert!(!shown.contains(value), "value in Debug");
     }
+    let name = p.state.cookie_name(&FakeSha::default());
+    assert!(!shown.contains(name.as_str()), "name in Debug");
     assert!(!shown.contains("https://"));
+}
+
+// OCL-49・CSRF-49: 開始は、その要求の `state` から導いた名前と結び付けの値を持つ Cookie を返す。
+#[test]
+fn csrf49_each_start_issues_its_own_cookie() {
+    let starter = starter();
+    let random = CountingRandom::default();
+    let mut names = HashSet::new();
+    let mut values = HashSet::new();
+    for _ in 0..100 {
+        let started = starter.start(&random, &FakeSha::default()).unwrap();
+        let pending = &started.pending;
+        let name = pending.state.cookie_name(&FakeSha::default());
+        let header = started.state_cookie.into_secret();
+        let expected = StateSetCookieValue::issue(
+            &name,
+            &pending.browser_binding,
+            StateCookieMaxAge::default(),
+        )
+        .into_secret();
+        assert!(header.expose() == expected.expose(), "header differs");
+        assert!(!header.expose().contains(pending.state.expose()));
+        let value = cookie_value(StateSetCookieValue::issue(
+            &name,
+            &pending.browser_binding,
+            StateCookieMaxAge::default(),
+        ));
+        assert!(!started.redirect.expose().contains(&value));
+        assert!(names.insert(name.as_str().to_owned()));
+        assert!(values.insert(value));
+    }
 }

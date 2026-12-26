@@ -8,9 +8,7 @@
 //! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
 //! - 一度だけの消費・原子性の操作のうち未実装のもの:
 //!   - #7905（決定）・#7906（実装）: コード交換からの refresh の系列の開始。
-//!   - #7904: 連結の解除（trait の既定の実装のまま）。
 //!   - #7772: 監査の追記。
-//! - trait の既定の実装は上書きしない（解除は `Ok(Unsupported)`＝何も解除していない）。
 //! - `Debug` は中身を出さない（`SECR-23`）。
 //! - `seed_*`・`count_*`・`*_interrupted`・`fail_session_operation` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。
 //!
@@ -36,6 +34,8 @@ mod contract_session_value_tests;
 mod contract_tests;
 #[cfg(test)]
 mod contract_token_tests;
+#[cfg(test)]
+mod contract_unlink_tests;
 mod credential;
 mod device;
 mod digest;
@@ -45,6 +45,9 @@ mod identity;
 pub(crate) mod issuance;
 mod ops;
 mod outbox;
+mod own_session;
+#[cfg(test)]
+mod own_session_tests;
 mod pending;
 pub(crate) mod records;
 pub(crate) mod recovery;
@@ -93,6 +96,8 @@ struct State {
     links: Vec<(ExternalIdentityKey, PrincipalId)>,
     /// 無効な本人。無効化する契約の操作は無く、試験の準備だけが入れる。
     inactive_principals: HashSet<PrincipalId>,
+    /// 有効と確認済みの接続。書き込む契約の操作は無く、試験の準備だけが入れる。解除はこれだけを数える。
+    active_connections: HashSet<ConnectionId>,
     /// 無効な接続。無効化する契約の操作は無く、試験の準備だけが入れる。
     inactive_connections: HashSet<ConnectionId>,
     grants: HashMap<FirstPasskeyGrantId, grant::GrantRow>,

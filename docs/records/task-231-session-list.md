@@ -151,3 +151,97 @@
 - `Cache-Control`・`Vary`（`TASK-530`）。値の一部・圧縮・ここに無い符号化。
 - 識別子（`SessionHandle`）はまだ一覧の行に無いので走査の対象に入っていない。欄を足す段でこの模型にも足す。
 - 合格は `SESS-36` の充足・確定にも、組込み先の合格にも数えない（ACPT-7）。
+
+## 5/8: 個別失効の処理
+
+### 足したもの
+
+- 契約: `db_contract::SessionHandle`・`OwnSessionRevocation`・`OwnSessionRevoked`、`SessionRecord` の任意の識別子、`RevocationStore::revoke_own_session_with_notice`（既定の実装は未対応の誤り）。
+- 失効の条件: 対象は本人と識別子が一致する未失効の行。`current` は同じ本人の行で、未失効・期限内・通常のスコープであること。確認と失効は契約の 1 操作の中で行い、満たさなければ一様の拒否で行・通知・記録を変えない（`SESS-29`・`LIFE-29`・`AUDB-2`）。
+- 値の入れ替えの後は、入れ替え前の `current` がどの行も指さず拒否になる（`SessionId` が値につながる参照実装の場合）。「操作中でない」と返して Cookie の消去の指示が落ちることは無い。
+- crate 内の入口 `session_logout::revoke_own_session`。本人は認証結果からだけ取る。入口の通常のスコープの確認は早い拒否で、条件は保存先の操作が確かめる。`Refused` は対象が有効である証拠ではなく、`Unknown` の後は一覧で確かめる。
+- ログインの完了の行に識別子を付ける（値の後に引く）。復旧セッションの行には付かず、個別失効の対象にならない。
+- 操作中のセッションを指した失効は Cookie の消去の指示を返し、ほかの行では返さない（`LGUI-22` の本体の判定）。`LGUI-22` は検討中で、この追加を充足・確定に数えない（ACPT-7）。
+- 試験専用のメモリ実装と、PostgreSQL の参照実装（試験専用）。識別子はどちらも SHA-256 で持つ。
+- 参照実装の表は初期化の SQL だけを持つ。`auth_sessions` に列 `handle_sha256`（NULL 可・一意）を足した。列の無い既存の表には足さない（移行は持たない。本番の移行は組込み先）。
+- 参照実装の個別失効は 1 トランザクションで、操作中の行と対象の行を `row_id` の順にロックしてから判定し、系列・通知・記録は `revoke_session_with_notice` と同じ経路を通る。
+- 公開の契約テスト `session::own_session_revocation_cases`（6 件）と、本人を見ない・操作中を見ない・識別子を捨てる・重複を受ける・未対応の偽の実装の陰性対照。
+
+### 実行した結果
+
+`make api-diff` の base は `7fac6b87a5405ec7cf0df7c8b4751ab91a5ef086`。
+
+- `make lint`・`make check`・`make secret-scan`: 終了コード 0。
+- `make test`: 終了コード 0（合格 6443、失敗 0、ignored 307）。
+- `cargo test -p fandhe-auth-adapter-pg --locked -- --ignored`（Docker）: 試験の実行ファイル 107 本で失敗 0。`ops_registry_pg` は debug ビルドでは長くかかるため `--release` で流した（2 件合格）。
+- `make api-diff`: そのままでは終了コード 2（`fandhe-auth-db-tests` の `cargo public-api` が失敗する）。原因は、`scripts/check-api-diff.sh` が基準の木と HEAD で同じ target を使い、後から取り出した基準の木の `fandhe-auth-core` の成果物を HEAD が使うこと。`cargo-public-api` を包んで基準の木の側だけ別の target にすると終了コード 0（比較 4 crate、署名の変化 0 件、破壊的変更なし）。script はこの段では変えていない。
+
+`origin/main` の `c1ea30669a71fa665367451957a0dcb646d3a1ae` を取り込んだ後の結果（上は取り込みの前のもの）:
+
+- `make lint`・`make check`・`make secret-scan`: 終了コード 0。`make test`: 終了コード 0（合格 6479、失敗 0、ignored 311）。
+- 参照実装の `session_own_revoke_pg`・`session_contract_pg`・`session_pg`・`principal_scope_pg`（Docker）: 終了コード 0（合格 30、失敗 0）。
+- `make api-diff`: base は上の `c1ea3066…`。#7956 の直し（基準の木と今の側の target を分ける。この時点で未マージ）を入れた script の写しで流し、終了コード 0（比較 4 crate、署名の変化 0 件、破壊的変更の指摘 0 件）。版は上げていない。
+
+`origin/main` の `fc366857` を取り込んだ後の結果:
+
+- `make lint`・`make check`・`make secret-scan`: 終了コード 0。`make test`: 終了コード 0（合格 6519、失敗 0、ignored 316）。
+- `make api-diff`（base `fc366857eaa4720aab8e410c3628b6cb0dc0601f`。#7961 で直った `main` の script）: 終了コード 0（比較 4 crate、署名の変化 0 件、破壊的変更の指摘 0 件）。版は上げていない。
+- その後に `5a0ec571`（設定の型の走査の追加）も取り込み、`make lint`・`make check`・`make secret-scan` と、足された走査の試験は終了コード 0。`make test` の全体は流し直していない。
+- 参照実装の試験（Docker）: `session_own_revoke_pg`・`session_contract_pg`・`session_pg`・`principal_scope_pg`・`session_two_instances_pg`・`credential_manage_pg`・`revocation_notice_contract_pg`・`session_renewal_record_pg` で合格 46、失敗 0。
+
+個別失効は再認証の関門を通さない。`SESS-38` の 5 つの操作に入っておらず、`SESS-29` も再認証を求めないため（Claude の読み）。
+
+### 暫定の扱い（決める人は利用者）
+
+- 名前・置き場・公開（`LIB-15`）、識別子の長さと符号化。
+- 識別子を秘密値に含めるか。暫定は `SecretString`。
+- 一様の拒否の種別。暫定は `AlreadyConsumed`。
+- `scripts/secret-expose-list.txt` に 1 行足した（`SessionHandle::new` の空の検査）。変更の内容は、`crates/core/src/db_contract/session_handle.rs` の `impl SessionHandle / fn new`・`expose` 1 件（対象のコミット `73215b0b`。用途は空の識別子の拒否だけで、値を外へ出さない）。この行の承認は、利用者本人が PR に書いたコメント（https://github.com/Fandhe-AI/fandhe-auth/pull/7959#issuecomment-8080771846）を正とし、範囲はこの 1 行と対象のコミットに限る。文面の下書きは Claude が作り、利用者が中身を確かめる案内を受けて、自分でコマンドを実行して投稿した（投稿は 2026-12-26 UTC。文面の承認日は下書きの日の 2026-12-25 のまま）。GitHub のアカウントは Claude の作業と同じなので、投稿者の名前だけでは見分けられない。Claude は承認の欄をこの記録に書き写していない。参照実装の識別子のハッシュは既存の `recovery_code::sha256` を使い、行は足していない。
+
+### 残り
+
+追跡先は #7952（TASK-231 の残り）。
+
+- 一覧の行に識別子はまだ無い（`SESS-37`）。これが無いと本人は画面から対象の識別子を得られない。`PrincipalSessionSummary` に欄を足すと破壊的変更になる。
+- 復旧セッションは一覧に出るが識別子が無く、個別には失効できない。他の全セッションの失効（`revoke_other_sessions`）では切れる。
+- 契約テストは戻り値と認証の結果だけを見る。通知・記録・系列の件数は、メモリ実装と参照実装の試験だけが見る。
+- 契約テストは順番に呼ぶだけで、確認と失効を別の操作に分けた実装を見つけられない（`AUDB-2`）。並行の場合は参照実装の試験だけが見る。
+- 参照実装の個別失効に、途中の失敗を注入する試験は無い。
+- 参照実装で、本人の複数行を変える操作（本人単位の失効・passkey の削除・復旧の完了）と並行すると、DB がデッドロックを検出しうる。複数行の側はロックの順を指定していないため。どちらの側が `Retryable` で戻るかは選べず、戻った側は何も変えない（未検証）。
+- 組込み先の実装では流していない。
+- 合格は `SESS-29` の充足・確定に数えない（ACPT-7）。
+
+## 6/8: 他の本人の識別子と Cookie なしの送信の拒否の試験（#1499）
+
+本番のコードの振る舞い・公開 API の署名・依存は変えていない。足したのは試験と記録だけ。
+
+### 試験の対応
+
+| 見ること | 試験 | 既存か追加か |
+| --- | --- | --- |
+| 他の本人の識別子の拒否（入口・契約の表・メモリ実装） | `another_principals_handle_is_refused`・`SESS-29/refusals-are-uniform`・`another_principals_handle_changes_nothing` | 既存 |
+| 一覧の範囲（`SESS-37`） | `session_list_cases` の `SESS-37/only-own-valid-sessions` ほか | 既存 |
+| 認証できない Cookie の送信は失効の契約に届かない（6 分類・2 対象・2 経路） | `a_submission_without_a_usable_cookie_is_unauthenticated` | 追加 |
+| 他の本人の識別子の送信は未知と同じ拒否（`THRT-25`） | `another_principals_handle_in_a_submission_is_refused_like_an_unknown_one` | 追加 |
+| 陽性対照・陰性対照 | `an_own_handle_in_a_submission_revokes_only_that_session`・`a_model_that_falls_back_to_another_authentication_is_detected` | 追加 |
+| 互いを指す 2 件の同時の失効は 1 件だけ成立（`AUDB-2`） | 表の `SESS-29/mutual-revocation-ends-only-one`（表は 7 件） | 追加 |
+
+- 送信の模型は〔モック〕で、本番の経路ではない。本番の順序は CSRF の Gate → 認証 → 入口。
+- 5/8 の「契約テストは確認と失効を分けた実装を見つけられない」は、上のケースで一部変わった。偽の実装 `SplitsCheckAndRevoke` は順に呼ぶ 6 件を通り、このケースだけで落ちる。
+- このケースは同じタスクの中で順に進める形で、複数接続・複数プロセスの並行（`AUDB-15`）の代わりではない。実 DB では分けた実装を必ず検知するとは言えない。値の入れ替えとの競合は見ない。
+- 試行は 20 回（試験の値で、要件の値ではない）。負けた側の `Retryable` は、負けた側の対象が残り、勝った側の対象だけが失効していれば許す。`Unknown` と両方 `Retryable`（成立 0 件）は不合格。この扱いは暫定（Claude の案）で、`Rejected` を必須にするかを含め決める人は利用者。
+- 偽の実装の `RetryableOnConflict` は 7 件を通り、`AppliesThenRetryable` はこのケースだけで落ちる。ほかの競合の表（`contract/session/race.rs` など）の扱いは変えていない。
+
+### 残り
+
+- 一覧の行に識別子を載せる作業は #7952。
+- 本番の経路・Gate の登録・実際の HTTP の応答は組込み先。組込み先の実装では流していない。
+- 合格は `SESS-29`・`SESS-37` の充足・確定に数えない（ACPT-7）。
+
+### 流したコマンドと結果（base `447f12d4`）
+
+- `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。`make test`: 終了コード 0（合格 6573、失敗 0、ignored 316）。
+- `session_contract_pg`・`session_own_revoke_pg`（Docker。`--ignored`）: 合格 17、失敗 0。
+- `make api-diff`: 未検証（`cargo-public-api` が PATH に無く終了コード 2）。
+- 変異の確認: 送信の模型を常に代用する形に一時的に変えると、認証できない送信の試験が落ちた（戻した）。
+- 指摘の修正（負けた側の `Retryable` を許す）の後に流し直した（base `6f1c9a14`）: `make lint`・`make build`・`make check`・`make secret-scan` は終了コード 0、`make test` は終了コード 0（合格 6589、失敗 0、ignored 316）。Docker の試験は流し直していない（未検証）。
