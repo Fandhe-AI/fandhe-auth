@@ -1,6 +1,6 @@
 //! 設定の型が秘密値を直接持たないことの走査（`HOST-20`・`SECR-30`。TASK-726 の 8/10）。
 //!
-//! 対象は `src/auth_config.rs` と `src/auth_config/*.rs`（`tests.rs`・`*_tests.rs` を除く）。次が 0 件で合格する。
+//! 対象は `src/auth_config.rs` と `src/auth_config/*.rs`（試験のファイルも除かない）。次が 0 件で合格する。
 //! - S1: `AuthConfig` の欄の型が `Duration`・`Option<Duration>`・`u8`・`u32` でも `delivered_code_alphabet: String` でもない
 //! - S2: `AuthConfig` の欄の名前が秘密を示す語を含む（型によらない）
 //! - S3: 下の 4 つの型のほかに型の定義がある
@@ -23,6 +23,7 @@ const EXPECTED: [(&str, &str); 4] = [
     ("enum", "ConfigErrorKind"),
 ];
 
+// ここか `ALPHABET` に足すときは、`{:?}`・`{:#?}`・`serde` の出力の照合の試験も足す（`HOST-20`）。
 const ALLOWED_TYPES: [&str; 4] = ["Duration", "Option<Duration>", "u8", "u32"];
 
 /// 秘密値でない文字列の欄（`validate` が数字の並び以外を拒否する）。
@@ -183,6 +184,11 @@ fn violations(files: &[(&str, &str)]) -> Vec<Violation> {
     hits
 }
 
+/// `auth_config/` の中で走査するファイル。名前による除外は置かない。
+fn is_target(name: &str) -> bool {
+    name.ends_with(".rs")
+}
+
 /// 対象のファイルの（名前, ソース）。
 fn target_sources() -> Vec<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -195,7 +201,7 @@ fn target_sources() -> Vec<(String, String)> {
         let path = entry.expect("directory entry").path();
         assert!(!path.is_dir(), "U: subdirectory under auth_config");
         let name = path.file_name().and_then(|n| n.to_str()).expect("name");
-        if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
+        if is_target(name) {
             out.push((format!("auth_config/{name}"), read(&path)));
         }
     }
@@ -270,6 +276,14 @@ fn clean_source_has_no_violation() {
     ] {
         assert!(with_field(&format!("{name}: Duration,")).is_empty());
     }
+}
+
+#[test]
+fn test_named_files_are_scanned_too() {
+    for name in ["validate.rs", "tests.rs", "x_tests.rs"] {
+        assert!(is_target(name), "{name}");
+    }
+    assert!(!is_target("notes.md"));
 }
 
 #[test]
