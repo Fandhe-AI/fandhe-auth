@@ -17,10 +17,10 @@ workspace = true
 # minimal-host（TASK-716・#7886）は Host の構成要素のための通常の依存で、許可表の緩和は利用者の決定（D-2026-12-25-3 の (3)(h)）。
 # rp-stub・console-stub の辺の行は人の確認待ち。
 [dependencies]
-fandhe-auth-secret = { path = "../secret", version = "=0.0.1" }
-fandhe-auth-rp-stub = { path = "../rp-stub", version = "=0.0.1" }
-fandhe-auth-console-stub = { path = "../console-stub", version = "=0.0.1" }
-fandhe-auth-minimal-host = { path = "../minimal-host", version = "=0.0.1" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.2" }
+fandhe-auth-rp-stub = { path = "../rp-stub", version = "=0.0.2" }
+fandhe-auth-console-stub = { path = "../console-stub", version = "=0.0.2" }
+fandhe-auth-minimal-host = { path = "../minimal-host", version = "=0.0.2" }
 # フィードのクレームの値（JSON）を欄ごとに書き出すため（TASK-518 3/6）。版は rp-stub と同じ。試験専用の crate で本番の木に入らない。
 serde_json = "1"
 
