@@ -10,9 +10,10 @@ use crate::client_registry::lifetime_limit::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
 };
 use crate::client_registry::load::{
-    LoadedRegistrations, RegistrationEntry, RegistrationValue as V, load_registrations,
+    LoadedRegistrations, RegistrationEntry, RegistrationValue as V,
 };
 use crate::client_registry::tests::base;
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{ClientRegistration, ClientType, TokenEndpointAuthMethod};
 use crate::dpop::base64url;
 use crate::provider_profile::ProviderProfile;

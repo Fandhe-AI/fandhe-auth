@@ -10,8 +10,9 @@ use super::lifetime_limit::{
 };
 use super::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
-    RegistrationValue as V, UnknownItem, load_registrations as load_with_limit,
+    RegistrationValue as V, UnknownItem,
 };
+use super::unbound::load_registrations as load_with_limit;
 use super::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
 use crate::provider_profile::ProviderProfile;
 use crate::signing_alg::SigningAlg;
@@ -278,7 +279,7 @@ fn unknown_repeated_and_duplicate_client_id_are_rejected() {
     let e = e.unwrap();
     assert_eq!(
         (e.index(), e.failure()),
-        (1, &LoadFailure::RepeatedClientId)
+        (Some(1), &LoadFailure::RepeatedClientId)
     );
 }
 
@@ -289,7 +290,7 @@ fn one_bad_entry_rejects_everything_with_its_position() {
     let e = load_registrations(vec![entry(required("a")), entry(bad)])
         .err()
         .unwrap();
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert_eq!(e.failure(), &LoadFailure::MissingItem("client_type"));
 }
 
@@ -438,7 +439,7 @@ fn ocl5_bad_second_entry_rejects_everything_at_position_one() {
     ])
     .err()
     .unwrap();
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert!(matches!(e.failure(), LoadFailure::RejectedCombination(_)));
 }
 
@@ -534,7 +535,7 @@ fn ocl63_bad_client_name_is_rejected_by_the_loader() {
         ])
         .err()
         .unwrap();
-        assert_eq!(e.index(), 1);
+        assert_eq!(e.index(), Some(1));
         let LoadFailure::RejectedItem(r) = e.failure() else {
             panic!("expected RejectedItem");
         };
@@ -658,7 +659,7 @@ fn unknown_or_wrong_kind_in_second_entry_rejects_everything_at_position_one() {
     let e = load_registrations(vec![entry(required("a")), entry(unknown)])
         .err()
         .unwrap();
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert_eq!(
         e.to_string(),
         "registration 1: unknown item at position 0 (name withheld)"
@@ -669,7 +670,7 @@ fn unknown_or_wrong_kind_in_second_entry_rejects_everything_at_position_one() {
     ])
     .err()
     .unwrap();
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert_eq!(e.to_string(), "registration 1: invalid item dpop_required");
 }
 
@@ -707,7 +708,7 @@ fn ocl13_loaded_http_bcl_is_rejected_with_index() {
     let e = load_registrations(vec![entry(required("a")), entry(bad)])
         .err()
         .unwrap();
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     match e.failure() {
         LoadFailure::RejectedBackchannelLogoutUri(r) => {
             assert_eq!(r.item(), "backchannel_logout_uri");
@@ -730,7 +731,7 @@ fn ocl13_loaded_userinfo_bcl_is_rejected_with_index() {
     let e = load_registrations(vec![entry(required("a")), entry(bad)])
         .err()
         .unwrap();
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     match e.failure() {
         LoadFailure::RejectedBackchannelLogoutUri(r) => {
             assert_eq!(r.item(), "backchannel_logout_uri");
@@ -797,7 +798,7 @@ fn secr8_non_phc_client_secret_rejects_whole_set_without_value() {
         ])
         .err()
         .unwrap();
-        assert_eq!(e.index(), 1);
+        assert_eq!(e.index(), Some(1));
         let LoadFailure::RejectedClientSecretForm(r) = e.failure() else {
             panic!("not a client secret form rejection");
         };

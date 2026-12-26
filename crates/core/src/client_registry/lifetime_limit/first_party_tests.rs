@@ -6,10 +6,9 @@ use super::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
     StatelessExceptionLifetimeMax, check_first_party_rp_lifetime,
 };
-use crate::client_registry::load::{
-    LoadFailure, RegistrationEntry, RegistrationValue as V, load_registrations,
-};
+use crate::client_registry::load::{LoadFailure, RegistrationEntry, RegistrationValue as V};
 use crate::client_registry::tests::base;
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{ClientType, LifetimeSecs};
 
 pub(super) fn verdict(first_party: bool, lifetime: u64, l: u64) -> Result<(), R> {
@@ -106,7 +105,7 @@ fn ocl9_loader_always_applies_l_and_rejects_all() {
         300,
     )
     .expect_err("must reject all");
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert!(matches!(
         e.failure(),
         LoadFailure::RejectedLifetime(r) if r.reason() == R::FirstPartyRpOverLimit

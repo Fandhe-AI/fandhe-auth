@@ -5,21 +5,21 @@
 //! 組み合わせ（#422）は `credentials` が読み込みの中で行う。読み込み（静的な設定の項目名と値の組から登録への変換）は #419 の `load`。起動時の呼び出しは組込み先。
 //! この module は値の入れ物と項目名だけを持ち、検査・解析・省略時の既定値の解決をしない。
 //!
-//! 名前（module・型・項目名）はすべて仮称で、spec に定めが無い（人が決める。提案）。人の判断待ちのため、module ごと
-//! crate の外に出さない（2026-12-01 の利用者の決定。`lib.rs` の宣言）。RP 側の設定（`rp_config`）とは別の module・別の型に
+//! 名前（module・型・項目名）はすべて仮称で、spec に定めが無い（人が決める。提案）。公開するのは読み込みの入口と
+//! その引数・戻り値の型だけ（`docs/records/task-726-reg-loader.md` の 11 章）。RP 側の設定（`rp_config`）とは別の module・別の型に
 //! する（〔提案〕）。根拠の行は検討中のものを含み、この型があることは `OCL-1`・`OCL-3`・`OCL-5` を満たしたことを意味しない（`ACPT-7`）。
 //!
 //! `sub`・`sid` の単位を切り替える項目は置かない（`OCL-3`・`CLM-9`・`D-2026-10-16-24`）。`sector_identifier` は `sub` の単位を
 //! 決める登録の値で、切り替えの項目ではない。種別と資格情報の欄は `Option` のまま持ち、誤った組み合わせも値として表せる
 //! （項目名つきで拒否する検査〔`credentials`。`OCL-5`〕が書けるようにするため。型で不正な状態を消すと検査の対象が無くなる）。
 //!
-//! 読み込みの口は crate 内にとどめる（検査を経ない登録を組込み先が作れないようにする）。公開の範囲は、検査が揃った（#420〜#422）ので人が決める。
+//! 登録の型（`ClientRegistration`）は crate 内にとどめる（検査を経ない登録を組込み先が作れないようにする）。
 //! 「ステートレス検証のみ」の印（`OCL-10`）は `stateless_verification_only`。寿命の検査は `lifetime_limit` の `check_stateless_exception_lifetime`（境界の試験は `lifetime_limit` の `stateless_exception_boundary_tests`・`stateless_exception_issued_tests`、#468）。
 //! 「トークン交換を許す」の印（`OCL-61`。延期、`D-2026-11-06-4`）も入れていない。TODO(#3353)。
 //! `OCL-3` の 2026-11-30 の追記（`D-2026-11-30-4`）の「クライアントの表示名」`client_name`（必須。`D-2026-12-11-1` の (3)(問5)(i)）は一覧と型にある。
 //! 名前の検査（`OCL-63`）は `client_name` module の `check_client_name` が持ち、`load::load_registrations` が必ず呼ぶ（TASK-296 の #6292・#420）。
 //! 名前の検査は `OCL-63` の 2026-12-01 追記・2026-12-11 の注と追記、`D-2026-12-11-1` の (3)(問5)、`D-2026-12-11-3` の (3)(表8) に従い、どれも狭めない。
-//! 認証セッションの絶対期限との関係（`SESS-25`）は `load::load_registrations_checked` が検査する。公開の口への結線は TODO(TASK-726): #7977。
+//! 認証セッションの絶対期限との関係（`SESS-25`）は公開の入口 [`load_registrations`] が検査する。
 //! `backchannel_logout_uri` の https 検査と開発プロファイルの localhost の例外（`OCL-13`。TASK-302 1/4・3/4・4/4）は `backchannel_logout` が持ち、`load` が必ず呼ぶ。
 //! public の交換の判定（資格情報不要・PKCE 必須。`OCL-5`）は `public_exchange`（#423）。
 //! 寿命と宣言した上限・共通の上限の起動時の検査（`OCL-7` の (ア)(イ)。TASK-298 の 3/8・4/8）は `lifetime_limit` が持ち、`load` が必ず呼ぶ。自社 RP 向けの寿命の上限 L の検査（`OCL-9`。TASK-299 1/6・#464）も同じ module。
@@ -35,25 +35,56 @@
 mod backchannel_logout;
 mod client_name;
 mod client_secret;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller until an entry point that consumes registrations is published"
+    )
+)]
 mod consistency;
 mod credentials;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller until an entry point that consumes registrations is published"
+    )
+)]
 mod dpop_requirement;
 mod lifetime_limit;
 mod load;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller until an entry point that consumes registrations is published"
+    )
+)]
 mod public_exchange;
 mod scope_grant;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller until an entry point that consumes registrations is published"
+    )
+)]
 mod token_lifetime;
 
 use std::collections::BTreeSet;
 
-// デバイス認可の開始（`device_authorization`）が登録を引くための crate 内の再公開。試験の登録は検査つきの `load_registrations` で作る。
-#[cfg(test)]
-pub(crate) use lifetime_limit::{
-    CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
+pub use lifetime_limit::{
+    CommonLifetimeMax, FirstPartyRpLifetimeMax, RegistrationLifetimeLimits,
+    StatelessExceptionLifetimeMax,
 };
-pub(crate) use load::LoadedRegistrations;
+pub use load::{
+    LoadedRegistrations, RegistrationEntry, RegistrationLoadError, RegistrationLoadErrorKind,
+    RegistrationValue, load_registrations,
+};
+// `SESS-25` を見ない読み込み。crate 内の試験だけが使う。
 #[cfg(test)]
-pub(crate) use load::{RegistrationEntry, RegistrationValue, load_registrations};
+pub(crate) use load::unbound;
 // 開始の scope の検査（`device_authorization`）が許可の集合との照合に使う。
 pub(crate) use scope_grant::{ScopeRejection, check_registered};
 // 既定 scope のフローの試験（`access_claims`）が付与を引く。本番のビルドには入らない。
@@ -127,6 +158,13 @@ pub(crate) struct RedirectUri(String);
 
 impl RedirectUri {
     /// 登録の値を文字列として返す。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -152,6 +190,13 @@ pub(crate) struct VerificationKey(String);
 
 impl VerificationKey {
     /// 保持している文字列を返す。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -230,6 +275,13 @@ impl ClientRegistration {
         self.client_type
     }
     /// 登録された redirect URI。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     pub(crate) fn redirect_uris(&self) -> &[RedirectUri] {
         &self.redirect_uris
     }
@@ -238,6 +290,13 @@ impl ClientRegistration {
         &self.default_scopes
     }
     /// 付与できる scope（`OCL-11`）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     pub(crate) fn grantable_scopes(&self) -> &BTreeSet<String> {
         &self.grantable_scopes
     }
@@ -250,6 +309,13 @@ impl ClientRegistration {
         self.declared_max_lifetime_secs
     }
     /// DPoP を必須にするか（`OCL-12`）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     pub(crate) fn dpop_required(&self) -> bool {
         self.dpop_required
     }
@@ -258,6 +324,13 @@ impl ClientRegistration {
         self.backchannel_logout_uri.as_deref()
     }
     /// 登録で選ぶ ID トークンの署名方式（省略は `None`。省略時の既定は `SigningAlg::for_registration` が決める。`OCL-14`・`SIGN-1`）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     pub(crate) fn id_token_alg(&self) -> Option<SigningAlg> {
         self.id_token_alg
     }
@@ -297,6 +370,13 @@ impl ClientRegistration {
         self.stateless_verification_only
     }
     /// introspection を許す audience（`OCL-57`・`OCL-58`。省略は空）。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     pub(crate) fn introspect_audiences(&self) -> &BTreeSet<String> {
         &self.introspect_audiences
     }

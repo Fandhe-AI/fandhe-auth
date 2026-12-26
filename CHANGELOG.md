@@ -9,6 +9,9 @@
 
 ### Added
 
+- `fandhe-auth-core` に module `client_registry` を公開した。検査済みの設定を必須にした登録の読み込みの入口 `load_registrations` と、型 `RegistrationEntry`・`RegistrationValue`・`LoadedRegistrations`（件数だけ）・`RegistrationLoadError`・`RegistrationLoadErrorKind`・`RegistrationLifetimeLimits`・上限の 3 型（`TASK-726`・`SESS-25`・`OCL-7`。名前は仮称）。
+  `Ok` が保証しない検査があり（入口の rustdoc）、後から検査や必須の項目を足すと、`Ok` だった登録が拒否になる破壊的変更になりうる。
+- `fandhe-auth-minimal-host` に、設定と登録の両方を検査する `MinimalHost::with_registrations`・`registration_count` と誤りの型 `HostBuildError` を追加した（`TASK-726`）。
 - **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。
   移行: 契約テストの入口に渡すときは、`OutboundHttp` を実装した自分の型で包む。Plugin に渡すときは `TestPluginOutboundClient` を使う。
 - **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。

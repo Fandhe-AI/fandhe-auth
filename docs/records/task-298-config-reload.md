@@ -133,4 +133,5 @@
 - 8/8（拒否理由の通知と更新手順）は済み（#462）。
 - `AuthConfig::validate`（仮称）への結線は TODO(#5294)。
   2026-12-26 の追記: #5294 は閉じた。本ファイルの `TODO(#5294)`・`#5294 の結線` の記述（上の行と、7/8 の限界、8/8 の更新手順の 2 と限界）は全て、登録の読み込みを公開の口に結ぶ作業の追跡先を #7977 と読み替える（形の答えは #7976。未回答）。
+  2026-12-26 追記（#7977）: 登録の読み込みの公開の入口 `client_registry::load_registrations` を実装した（`task-726-reg-loader.md` の 12 章）。RL5 の型名に `RegistrationEntry`・`RegistrationLifetimeLimits` を足した。
 - 監視・シグナルの crate を `check-lib-deps.sh` の禁止の表に足すかは人が決める。

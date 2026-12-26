@@ -9,8 +9,9 @@ use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifeti
 use crate::access_claims::AccessTokenClaims;
 use crate::access_claims::draft::AccessTokenClaimsDraft;
 use crate::client_registry::ClientRegistration;
-use crate::client_registry::load::{RegistrationEntry, load_registrations};
+use crate::client_registry::load::RegistrationEntry;
 use crate::client_registry::token_lifetime::issued_window;
+use crate::client_registry::unbound::load_registrations;
 
 const PER_CLIENT: usize = 1_000;
 const BASE_MS: i64 = 1_700_001_000_000;

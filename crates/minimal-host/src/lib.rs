@@ -32,7 +32,7 @@ pub use fandhe_auth_core::auth_config::AuthConfig;
 pub use fandhe_auth_core::external_assertion::{AssertionIssuer, ExternalSubject};
 pub use fandhe_auth_core::external_login::{PluginError, PluginId};
 pub use fandhe_auth_core::host_authorizer::Decision;
-pub use host::{HostError, HostState, MinimalHost};
+pub use host::{HostBuildError, HostError, HostState, MinimalHost};
 pub use memory_store::MemoryStore;
 pub use memory_store::auth_code::{ExchangeInjection, IssuedCounts, RecordCounts};
 pub use memory_store::issuance::IssuanceInjection;
