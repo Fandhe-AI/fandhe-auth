@@ -367,6 +367,23 @@ fandhe-auth-it-harness = { path = "../it-harness" }'
   rc_run "NG: minimal-host -> it-harness" 1 "forbidden dependency: fandhe-auth-minimal-host -> fandhe-auth-it-harness"
   rc_write minimal-host 'publish = false' ""
   rm -rf "${rc_fx}/crates/it-harness"
+  # adapter-pg -> minimal-host は dev の辺だけ許可し、normal・build と逆向きは拒否する（#7888。D-2026-12-25-3 の (3)(h)）。
+  cm_table "${rc_fx}" "段階 1|crates/secret" "段階 1|crates/core" "試験専用|crates/minimal-host" "試験専用|crates/adapter-pg"
+  rc_mh_dep='fandhe-auth-minimal-host = { path = "../minimal-host" }'
+  rc_write adapter-pg 'publish = false' "[dev-dependencies]
+${rc_mh_dep}"
+  rc_run "OK: adapter-pg -> minimal-host as dev-dependencies" 0
+  for rc_section in dependencies build-dependencies; do
+    rc_write adapter-pg 'publish = false' "[${rc_section}]
+${rc_mh_dep}"
+    rc_run "NG: adapter-pg -> minimal-host as ${rc_section}" 1 "forbidden dependency: fandhe-auth-adapter-pg -> fandhe-auth-minimal-host"
+  done
+  rc_write adapter-pg 'publish = false' ""
+  rc_write minimal-host 'publish = false' '[dependencies]
+fandhe-auth-adapter-pg = { path = "../adapter-pg" }'
+  rc_run "NG: minimal-host -> adapter-pg" 1 "forbidden dependency: fandhe-auth-minimal-host -> fandhe-auth-adapter-pg"
+  rc_write minimal-host 'publish = false' ""
+  rm -rf "${rc_fx}/crates/adapter-pg"
   # 区分による拒否: 許可表で許される core -> secret を、secret が試験専用の表で dev・build に置く（normal は map の試験）。
   cm_table "${rc_fx}" "試験専用|crates/secret" "段階 1|crates/core" "試験専用|crates/minimal-host"
   rc_write secret 'publish = false' ""

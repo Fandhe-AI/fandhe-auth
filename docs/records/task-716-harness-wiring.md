@@ -156,6 +156,24 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 - レビュー指摘の反映（2026-12-26。上の行の件数は反映前）: 模擬 Plugin の登録の試験を 1 件足し、`tests/host.rs` は 8 件合格。反映後の `make lint`・`make crate-deps` は終了コード 0。ポートの代替実装へ `Err` を注入する誤りの型は再公開しておらず、`it-harness` からは誤りの型を名指しできないと考えられる（コンパイルでは未確認）。
 - 限界: 保存先はメモリだけ。stub への接続、DB、別プロセス、時計、負荷は確かめていない。結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
 
+結線の 3 つ目（#7888。2026-12-26。案の表の順 3）の結果と限界:
+
+- `MinimalHost<S = MemoryStore>` に `with_store` を置き、`HostComponent`・`HostHandle` を同じ型引数にして、起動時に組み立てる `HostComponent::deferred` を足した。束ねる trait は作っていない（Claude の案）。
+- DB 版は `adapter-pg` の試験の側だけで組み（`tests/common/minimal_host.rs`・`tests/minimal_host_pg.rs`）、許可表に `adapter-pg` → `minimal-host`（dev だけ）を足した（`D-2026-12-25-3` の (3)(h)）。
+- 流した結果（作業ツリー上）: `tests/minimal_host_pg.rs` を `--include-ignored`（Docker）で流し 2 件合格。19 種の表の作成は同じ DB に 2 回流して通った。`make it-db` の全体は流していない。
+- `make build`・`make lint`・`make check`・`make secret-scan`・`make secret-expose`・`make crate-deps`・`make db-deps` は終了コード 0。`make test` は 6797 件合格・失敗 0・ignored 317。`make test-hooks` は合格 4467・失敗 0。
+- 限界: 確かめた操作はセッションの保存・認証・失効と認可要求の保留の保存・参照だけ。流れの通しは組んでいない。結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
+
+参照実装に足りない保存先（作っていない。2026-12-26 に `crates/core/src` と `crates/adapter-pg/src` を `grep` で確かめた）:
+
+| 契約 | 参照実装の状態 | 追跡先 |
+| --- | --- | --- |
+| `ExternalStore`（接続の登録） | 実装なし | 追跡先なし |
+| `IdentityLinkStore`（外部 Identity の連結） | 実装なし | 追跡先なし（契約の作業は #5519。本文に参照実装の記載なし） |
+| `EnrollmentStore` の最初の passkey の許可の 3 操作（発行・消費・照会） | 上書きなし。既定の未対応の誤り | 追跡先なし（許可の作業は #5567。本文に参照実装の記載なし） |
+| `AuditCopyReconciler`（監査の写しの照合） | 実装なし（メモリ版にも無い） | 追跡先なし |
+| `RateLimitStore` | 実装なし。操作が 0 件の trait | 契約の作業は #806（`TASK-603`）。参照実装は追跡先なし |
+| `PgFlowStateStore`（外部ログインの進行中の状態） | core の trait につながっていない。束に入れていない | 追跡先なし |
 
 ### 限界・人の判定
 

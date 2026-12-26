@@ -282,6 +282,7 @@ dependencies = [
  "fandhe-auth-core",
  "fandhe-auth-db-tests",
  "fandhe-auth-it-harness",
+ "fandhe-auth-minimal-host",
  "fandhe-auth-secret",
  "ring",
  "sqlx",
