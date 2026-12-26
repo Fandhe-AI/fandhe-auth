@@ -145,13 +145,13 @@
 
 (c) 部品と、部品を使う別の入口:
 
-- `consume_login_state`・`consume_finish_state_id`（`passkey_state`）は部品。部品に口を足すと、入口（#1783・#1920）ができたときに 1 試行で 2 回呼ぶ。
-- `consume_finish_state_id` の今の呼び出し元は `verify_registration_finish` と `finish_passkey_add`（`passkey_add.rs`。`pub(crate)`）の 2 つ。後者は直近の認証を条件にした credential の追加で、(e)・(f) に挙げた行の全文を追加・登録の語で確かめ、追加の応答の検証を挙げるものは見当たらないので、対象外と読む。(b) の伺いに含める。
+- `consume_login_state`・`consume_finish_state_id`・`consume_finish_state`・`consume_state_text`（`passkey_state`）は部品。`consume_finish_state` と `consume_state_text` は文字列の `state_id` を受け、今の呼び出し元は前者が試験だけ、後者が `consume_login_state` と試験。部品に口を足すと、入口（#1783・#1920）ができたときに 1 試行で 2 回呼ぶ。
+- `consume_finish_state_id` の今の呼び出し元（試験以外）は `verify_registration_finish`・`finish_passkey_add`（`passkey_add.rs`。`pub(crate)`）・`consume_finish_state` の 3 つ。後者は直近の認証を条件にした credential の追加で、(e)・(f) に挙げた行の全文を追加・登録の語で確かめ、追加の応答の検証を挙げるものは見当たらないので、対象外と読む。(b) の伺いに含める。
 - `UserCode::normalize`、`low_entropy_hmac`・`keyless_hash` の比較、`invitation/binding.rs` の照合、`verify_api_key` は部品。口は、これを使う入口が 1 回だけ呼ぶ。
 
 (d) 保存の操作（公開の契約。本体の検証の関数ではないと読む）: `RecoveryCodeStore` の `consume_recovery_code`・`find_recovery_code_owner`、`RecoveryFlowStore::start_recovery`・`complete_recovery`、`InvitationStore::match_registration_attempt`、試験専用の `adapter-pg` の `consume_recovery_code_in`（`ApiKeyStore::lookup_api_key` は `pub(crate)` の trait）。公開の操作は口を通らずに呼べるので、#6479 の走査で数えるかを #6479 の計画で伺う。
 
-(e) まだ実装が無い（残り）。`AttemptKind` は、`RecoveryCode`（既存）以外は無く、足す段で末尾に足す。
+(e) まだ実装が無い（残り）。下の検証に対応する `AttemptKind` の列挙子は `RecoveryCode`（既存）だけで、ほかは足す段で末尾に足す。
 
 | 検証 | 引く行 | 入れる issue |
 | --- | --- | --- |
