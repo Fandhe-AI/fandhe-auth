@@ -792,12 +792,22 @@ pub(crate) fn run(
     old: Option<&SecretString>,
     request: Request<'_>,
 ) -> Result<SecretString, SessionCreateError> {
+    run_with(model, old, ActiveAuthentication::Verified, request)
+}
+
+/// [`run`] の、鮮度の起点の有無（`active_authentication`）を選べる形。
+pub(crate) fn run_with(
+    model: &Model,
+    old: Option<&SecretString>,
+    active_authentication: ActiveAuthentication,
+    request: Request<'_>,
+) -> Result<SecretString, SessionCreateError> {
     let old = old.map(presented);
     let login = CompletedLogin {
         lineage: SessionLineageId::new(vec![request.lineage]).expect("lineage"),
         principal: person(request.principal),
         completed_at_ms: request.at_ms,
-        active_authentication: ActiveAuthentication::Verified,
+        active_authentication,
         lifetime: request.lifetime,
     };
     block_on(complete_login_session(
