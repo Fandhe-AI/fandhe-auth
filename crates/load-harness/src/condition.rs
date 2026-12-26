@@ -22,6 +22,12 @@ use crate::generate::LoopModel;
 /// 出力する各行の末尾の固定部分（区分と出典。形式の 2 に従う）。
 const TAIL: &str = "class=test_condition refs=harness_config";
 
+/// Host の起動中に必ず出す注。測定の範囲を呼び出し元の書き忘れに任せない（`ACPT-7`）。
+const MINIMAL_HOST_NOTE: &str = concat!(
+    "note: Host is the in-process test-only minimal host with the in-memory store,",
+    " network and database are not included",
+);
+
 /// 条件の組み立ての誤り。種類だけを持ち、値・名前の中身・パスを載せない（SECR-11・SECR-23）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConditionError {
@@ -433,7 +439,6 @@ impl ComponentConditions {
     ///
     /// # Errors
     /// 重複は [`ConditionError::DuplicateComponent`]、stub の印が種類と食い違えば [`ConditionError::StubMismatch`]。
-    // TODO(#7891): 負荷の実物の経路ができるまで、Host が StartedReal になる経路は試験に無い。
     pub fn new(started: &[(ConditionComponent, bool)]) -> Result<Self, ConditionError> {
         let mut states = [ComponentState::NotStarted; 4];
         for (i, (kind, stub)) in started.iter().enumerate() {
@@ -501,7 +506,10 @@ impl MeasurementConditions {
 }
 
 impl fmt::Display for MeasurementConditions {
-    /// 機材 6 行・構成 4 行・（stub があれば）`note:`・`condition_loop` の順。各行は LF で終える。
+    /// 機材 6 行・構成 4 行・`note:`・`condition_loop` の順。各行は LF で終える。
+    ///
+    /// `note:` は stub の起動と Host の起動のそれぞれで 1 行。今 Host の実物は試験専用の `minimal-host` だけで、
+    /// 別の実物を足すときは Host の注を直す。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.machine)?;
         for kind in ConditionComponent::ORDER {
@@ -514,6 +522,9 @@ impl fmt::Display for MeasurementConditions {
         }
         if self.components.has_stub() {
             writeln!(f, "note: stub results are not counted as real results")?;
+        }
+        if self.components.state(ConditionComponent::Host) == ComponentState::StartedReal {
+            writeln!(f, "{MINIMAL_HOST_NOTE}")?;
         }
         writeln!(f, "condition_loop: {} {TAIL}", self.loop_model.as_str())
     }
