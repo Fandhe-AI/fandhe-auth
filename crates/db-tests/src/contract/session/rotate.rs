@@ -21,7 +21,7 @@ use std::future::Future;
 /// 繰り返す試行の回数と同時に出す本数（試験の値で、要件の値ではない）。
 const ATTEMPTS: u16 = 100;
 const PARALLEL: usize = 8;
-/// 旧い行の作成時刻と、生きた行の絶対期限。
+/// 生きた行の絶対期限。
 const EXPIRES: i64 = 86_000_000;
 /// 旧い行の作成から入れ替えまでの間。無操作の期限の中で、ほかの試行の時刻とも重ならない値。
 const SEEDED_BEFORE: i64 = 59_999;

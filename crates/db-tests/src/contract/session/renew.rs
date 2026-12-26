@@ -23,7 +23,8 @@ const CREATED_OTHER: i64 = CREATED + 60_000;
 const FIRST_AUTH: i64 = CREATED + 300_000;
 const TOUCHED: i64 = CREATED + 600_000;
 const RENEWED: i64 = CREATED + 1_800_000;
-const EXPIRES: i64 = CREATED + 3_600_000;
+/// 絶対期限は無操作の期限（`SEED_IDLE_TIMEOUT`）より短くし、期限の拒否が絶対期限だけで決まるようにする（SESS-19）。
+const EXPIRES: i64 = CREATED + 3_300_000;
 const TAG: u8 = 0xE8;
 
 /// 保存されている 1 件のセッションの状態（試験の読み返し専用。仮称・人の確認待ち）。

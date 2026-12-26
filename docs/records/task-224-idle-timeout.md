@@ -52,6 +52,7 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
   コミット `9bf25298c` では、セッション系と `minimal_host_pg`・`principal_scope_pg` の 14 ファイルを流し直し、55 件合格・失敗 0（終了コード 0）。ほかのファイルは流し直していない。
   分けて流す途中で、コンテナの起動の失敗（`principal_scope_pg`）と、直す前の形の deadlock が 0 件（`refresh_deadlock_repro_pg`）が 1 回ずつ出て、流し直しで通った。
 - 検知力（メモリの代替の `session_idle_cases`）: `<` を `<=`、条件の削除、行の値の代わりに固定の 1 時間、起点を作成時刻にする、の 4 つで落ちることを確かめ、元に戻した。
+- 検知力（絶対期限。レビュー指摘の後）: メモリの代替の `authenticate_session` から「現在 < 期限」を外すと、直す前は `sess_12_renewal`・`oprv_26_renewal_count` が通った（無操作の期限が絶対期限と同じ時刻で、先に拒否していた）。2 つの表の絶対期限を無操作の期限より短く（55 分）直した後は 2 件とも落ちることを確かめ、元に戻した。更新の拒否（`renew_session_value`）はこの段で無操作の期限を見ないため、該当の表は変えていない。
 - 版を上げた後の `cargo semver-checks --release-type minor` は、`core` が同じ 2 関数だけを指摘し、`db-tests` は指摘なし。
 
 ### 確かめていないこと
