@@ -3,11 +3,12 @@
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AgentRegistrationId, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant,
     AuthCodeGrantId, AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind,
-    CredentialId, InvitationStore, IssuedTokenSet, NewAuthCode, NewCredential, NewRecoveryCode,
-    NewRefresh, PkceS256Challenge, PresentedRecoveryCode, PresentedRefresh, PresentedReinvitation,
-    PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeStore, RecoveryCompletion,
-    RecoveryFlowStore, RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome,
-    ReinvitationRedemption, Rejection, SessionId, SessionScope, StoreError, TokenStore,
+    CredentialId, InvitationStore, IssuedTokenSet, LedgerActor, LedgerChange, LedgerRecord,
+    LedgerSeq, NewAuthCode, NewCredential, NewRecoveryCode, NewRefresh, PkceS256Challenge,
+    PresentedRecoveryCode, PresentedRefresh, PresentedReinvitation, PrincipalId, Recorded,
+    RecoveryCodeId, RecoveryCodeStore, RecoveryCompletion, RecoveryFlowStore, RecoveryStart,
+    RefreshJti, RefreshRotation, RefreshRotationOutcome, ReinvitationRedemption, Rejection,
+    SessionId, SessionScope, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::recovery_flow;
 use fandhe_auth_secret::SecretString;
@@ -414,4 +415,60 @@ fn audb_54_recovery_complete() {
 #[test]
 fn audb_54_recovery_race() {
     run_table(recovery_flow::race_cases());
+}
+
+// AUDB-68・ORST-16: 適用済みの番号を持たないので、台帳の記録を伴う完了は何も変えず Unknown を返す。
+#[test]
+fn audb68_recovery_completion_with_ledger_records_changes_nothing() {
+    let store = MemoryStore::new();
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let old = CredentialId::new(vec![2]).unwrap();
+    let session = SessionId::new("session-ledger").unwrap();
+    let key = sha256_session(&session);
+    {
+        let mut state = store.lock().unwrap();
+        state
+            .principals
+            .insert(owner.clone(), PrincipalRow::default());
+        add_credential(&mut state, &owner, &old).unwrap();
+        let row = SessionRow {
+            scope: Some(SessionScope::RecoveryPasskeyRegistration),
+            ..SessionRow::new(Some(owner.clone()), 0, i64::MAX)
+        };
+        state.sessions.insert(key, row);
+    }
+    let completion = || {
+        let credential = NewCredential::new(owner.clone(), CredentialId::new(vec![3]).unwrap());
+        let code = NewRecoveryCode::new(
+            RecoveryCodeId::new(vec![4]).unwrap(),
+            SecretString::new("marker"),
+        )
+        .unwrap();
+        RecoveryCompletion::new(session.clone(), credential, vec![code], 1).unwrap()
+    };
+    let record = LedgerRecord::new(
+        LedgerSeq::new(1).unwrap(),
+        LedgerChange::recovery_credential_removal(old.clone()),
+        Some(LedgerActor::Principal(owner.clone())),
+        1,
+        None,
+    );
+    let with_records = completion()
+        .with_ledger_records(vec![record])
+        .expect("accepted records");
+    let recorded = Recorded::new(with_records, ChangeKind::Revocation);
+    assert_eq!(
+        block_on(store.complete_recovery(recorded)),
+        Err(StoreError::Unknown)
+    );
+    {
+        let state = store.lock().unwrap();
+        assert_eq!(state.credentials.len(), 1);
+        assert!(state.credentials.iter().all(|c| c.revoked_at_ms.is_none()));
+        assert_eq!(state.sessions[&key].revoked_at_ms, None);
+        assert!(state.changes.is_empty() && state.notices.is_empty());
+    }
+    // 陽性対照: 同じ状態で記録を付けなければ成功する。
+    let recorded = Recorded::new(completion(), ChangeKind::Revocation);
+    assert_eq!(block_on(store.complete_recovery(recorded)), Ok(()));
 }

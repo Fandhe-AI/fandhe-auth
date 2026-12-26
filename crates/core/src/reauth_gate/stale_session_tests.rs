@@ -22,11 +22,11 @@ use crate::contact_change::{
 };
 use crate::db_contract::{
     AgentRegistrationRevocation, Contact, CredentialId, CredentialName, CredentialRevocation,
-    CredentialStore, LeasedOutboxNotice, NewCredential, NewRecoveryCode, OutboxEntryId,
-    OutboxSenderId, PresentedRecoveryCode, PrincipalHandle, PrincipalId, PrincipalRevocation,
-    PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCodeReissue,
-    RecoveryCodeRevocation, RecoveryCodeStore, RevocationStore, SessionRevocation, SessionScope,
-    StoreError, StoredCredential,
+    CredentialStore, LeasedOutboxNotice, LedgerWriterId, NewCredential, NewRecoveryCode,
+    OutboxEntryId, OutboxSenderId, PresentedRecoveryCode, PrincipalHandle, PrincipalId,
+    PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RecoveryCodeId,
+    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RevocationStore,
+    SessionRevocation, SessionScope, StoreError, StoredCredential,
 };
 use crate::host_authorizer::admin_operation::AdminOperationEffect;
 use crate::host_authorizer::audit::AdminAuditDeps;
@@ -34,6 +34,7 @@ use crate::host_authorizer::fake::{FakeHostAuthorizer, Injected as HostInjected}
 use crate::host_authorizer::{Decision, HostAuthorized, ResourceId};
 use crate::invitation::{RegistrationResponseRejection, RegistrationVerifyPort};
 use crate::invitation_issue::{InvitationIssueRequest, issue_invitation_with_session};
+use crate::ledger_append::tests::CountingLedger;
 use crate::passkey_add::{
     PasskeyAddFinishError, PasskeyAddFinishRequest, PasskeyAddStartError, PasskeyAddStartRequest,
     finish_passkey_add, start_passkey_add,
@@ -84,6 +85,8 @@ struct Account {
 struct World {
     model: Model,
     states: MemStore,
+    /// passkey の削除が先に書く台帳。
+    ledger: CountingLedger,
     account: Mutex<Account>,
     verifications: AtomicUsize,
     /// この試験で使わない保存先の操作の呼び出し数。
@@ -98,6 +101,7 @@ struct Snapshot {
     account: Account,
     /// state の発行数と消費数。
     states: (usize, usize),
+    ledger_appends: u32,
     verifications: usize,
     other_operations: usize,
     /// セッションが有効なときの認証の時刻とスコープ。
@@ -110,6 +114,7 @@ impl World {
         Self {
             model: Model::default(),
             states: MemStore::default(),
+            ledger: CountingLedger::default(),
             account: Mutex::new(Account {
                 passkeys: vec![TARGET, SPARE],
                 recovery_codes: vec![TARGET],
@@ -164,6 +169,7 @@ impl World {
         Snapshot {
             account: self.account.lock().unwrap().clone(),
             states: self.states.counts(),
+            ledger_appends: self.ledger.calls(),
             verifications: self.verifications.load(Ordering::SeqCst),
             other_operations: self.other_operations.load(Ordering::SeqCst),
             session: live.then(|| {
@@ -197,7 +203,16 @@ impl CredentialStore for World {
         &self,
         _: &PrincipalId,
     ) -> impl Future<Output = Result<Vec<StoredCredential>, StoreError>> + Send {
-        self.unused()
+        // 削除の入口が持ち主の照合に読む。
+        let account = self.account.lock().unwrap();
+        ready(Ok(account
+            .passkeys
+            .iter()
+            .map(|p| {
+                let id = CredentialId::new(vec![*p; 8]).expect("credential id");
+                StoredCredential::new(id, None, 0)
+            })
+            .collect()))
     }
 
     fn update_sign_count(
@@ -431,11 +446,23 @@ fn attempt(
                 credential_id: CredentialId::new(vec![TARGET; 8]).expect("credential id"),
                 now_ms,
                 window: world.window,
+                writer: LedgerWriterId::new([7; 16]),
             };
-            match block_on(delete_passkey_with_session(&world.model, world, request)) {
+            match block_on(delete_passkey_with_session(
+                &world.ledger,
+                &world.model,
+                world,
+                world,
+                request,
+            )) {
                 Ok(()) => Ok(()),
                 Err(PasskeyDeleteError::Gate(refusal)) => Err(refusal),
-                Err(PasskeyDeleteError::Delete(_)) => panic!("{operation:?}: not the gate"),
+                Err(
+                    PasskeyDeleteError::Denied
+                    | PasskeyDeleteError::Read(_)
+                    | PasskeyDeleteError::Ledger(_)
+                    | PasskeyDeleteError::Delete(_),
+                ) => panic!("{operation:?}: not the gate"),
             }
         }
         Operation::Reissue => {
@@ -518,7 +545,10 @@ fn expected_after(operation: Operation, before: Snapshot) -> Snapshot {
             want.verifications += 1;
         }
         // 操作中のセッションは認証時刻とスコープを含めて変わらない（`SESS-34`）。
-        Operation::Delete => want.account.passkeys = vec![SPARE],
+        Operation::Delete => {
+            want.account.passkeys = vec![SPARE];
+            want.ledger_appends += 1;
+        }
         Operation::Reissue => want.account.recovery_codes = vec![ADDED],
         Operation::ChangeContact => {
             want.account.contact = Contact::new("tst@example.invalid".to_owned());
