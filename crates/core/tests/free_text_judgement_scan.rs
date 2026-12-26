@@ -1807,11 +1807,6 @@ const CARRIER_CLASSES: [(&str, &str, &str); 74] = [
     ),
     ("AgentRegistrationId", "ID", "マクロ生成の不透明な ID"),
     (
-        "StateCookieName",
-        "ID",
-        "`state` のダイジェストから導く Cookie の名前。人が書く文ではない",
-    ),
-    (
         "ApiKeyName",
         "DISPLAY",
         "API キーの名前。人が付ける表示用の名前で、判定には使わない",
@@ -2025,6 +2020,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 74] = [
         "SigningKeyId",
         "ID",
         "署名鍵の識別子。`Debug` は値を出さない",
+    ),
+    (
+        "StateCookieName",
+        "ID",
+        "`state` のダイジェストから導く Cookie の名前。人が書く文ではない",
     ),
     (
         "TokenEndpoint",
