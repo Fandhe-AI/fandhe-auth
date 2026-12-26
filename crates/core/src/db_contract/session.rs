@@ -113,6 +113,11 @@ impl AuthenticatedSession {
     pub fn principal(&self) -> &PrincipalId {
         &self.principal
     }
+
+    /// 複製せずに（セッション ID, 本人）へ分ける。
+    pub(crate) fn into_parts(self) -> (SessionId, PrincipalId) {
+        (self.session, self.principal)
+    }
 }
 
 /// セッションの失効 1 件（仮称）。欄は private。失効の時刻は呼び出し側が渡す（AUDB-16）。
@@ -309,9 +314,11 @@ pub trait SessionStore: Send + Sync {
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` を含める（型では縛れない）。スコープは保存しない
     /// （`assign_session_scope` で別に保存し、未保存は `session_authentication` が fail-closed で読む）。
     ///
-    /// 時刻の検査: 期限が作成時刻以前の行は、[`SessionRecord`] を作る関数が拒否するので渡ってこない（`D-2026-12-25-5` の (3)(g)）。
+    /// 時刻の検査: 期限が作成時刻以前・作成から 24 時間超・作成時刻が未来の行は、[`SessionRecord`] を作る関数が拒否する
+    /// （`SessionRecordError`。`D-2026-12-25-5` の (3)(g)・`D-2026-12-26-1` の (3)(i)）。作る側が正しい現在の時刻を渡した場合に限る。
     ///
-    /// 未決（決める人は利用者）: 名前、系譜 ID・`SessionId`・値の関係（`TASK-213`）、保存先での拒否を義務にするか（契約テストと表の制約を含む）。
+    /// 未決（決める人は利用者）: 名前、系譜 ID・`SessionId`・値の関係（`TASK-213`）。
+    /// 保存先の側にも同じ期限の検査を足すこと（契約テストと PostgreSQL の表の制約）は #8050 で行う。今は無く、保存先での拒否は約束しない。
     /// この宣言だけで `SESS-2`・`SESS-13` を満たしたと読まない（`ACPT-7`）。
     ///
     /// 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。未対応を成功と読ませない。`HOST-23`）。

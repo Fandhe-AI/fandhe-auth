@@ -12,22 +12,24 @@ use core::fmt;
 use std::time::Duration;
 
 use crate::db_contract::{
-    AuthenticatedSession, PresentedSession, PrincipalId, SessionScope, SessionStore, StoreError,
+    ActingSessionCondition, AuthenticatedSession, PresentedSession, PrincipalId, SessionScope,
+    SessionStore, StoreError,
 };
 use window::ReauthWindow;
 
 /// 有効な通常のセッションの本人。作れるのは [`resolve_session`] だけで、`Clone`・`Default`・`Display`・変換を持たない。
 ///
 /// これだけでは鮮度を確かめていない。重要な操作の前に [`check_recent_auth`] を通す。
-/// 照会で得たセッションの ID も持つ（操作中を残す操作が使う）。
+/// 照会で得たセッションと、照会に使った時刻も持つ（操作中を残す操作・条件にする操作が使う）。
 pub(crate) struct SessionHolder {
     session: AuthenticatedSession,
+    checked_at_ms: i64,
     auth_time_ms: Option<i64>,
 }
 
 impl SessionHolder {
     pub(crate) fn into_principal(self) -> PrincipalId {
-        self.session.principal().clone()
+        self.session.into_parts().1
     }
 
     pub(crate) fn principal(&self) -> &PrincipalId {
@@ -37,6 +39,13 @@ impl SessionHolder {
     /// 確かめたセッション。続く操作が同じセッションを指すときに使う。
     pub(crate) fn session(&self) -> &AuthenticatedSession {
         &self.session
+    }
+
+    /// 書き込みの条件。時刻は照会に使ったもの。
+    ///
+    /// 鮮度は確かめていない。重要な操作では [`check_recent_auth`] の後に呼ぶ。
+    pub(crate) fn into_acting_session(self) -> ActingSessionCondition {
+        ActingSessionCondition::new(self.session, self.checked_at_ms)
     }
 }
 
@@ -87,6 +96,7 @@ pub(crate) async fn resolve_session<S: SessionStore>(
     }
     Ok(SessionHolder {
         session,
+        checked_at_ms: now_ms,
         auth_time_ms: auth.auth_time_ms(),
     })
 }

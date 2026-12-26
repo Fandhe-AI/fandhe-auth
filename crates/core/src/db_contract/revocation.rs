@@ -9,8 +9,8 @@ use std::future::Future;
 use std::num::NonZeroU32;
 
 use super::{
-    CredentialId, LedgerEntryKind, LedgerRecord, LedgerTarget, PrincipalId, Recorded,
-    SessionHandle, SessionId, SessionRevocation, StoreError,
+    ActingSessionCondition, AuthenticatedSession, CredentialId, LedgerEntryKind, LedgerRecord,
+    LedgerTarget, PrincipalId, Recorded, SessionHandle, SessionId, SessionRevocation, StoreError,
 };
 use crate::auth_config::AuthConfig;
 
@@ -128,10 +128,8 @@ impl PrincipalSessionsRevocation {
 /// `principal` と `current`（操作中のセッション）は要求の認証結果から取り、利用者の入力から組み立てない。`handle` は入力でよい。
 #[derive(Debug)]
 pub struct OwnSessionRevocation {
-    principal: PrincipalId,
+    acting: ActingSessionCondition,
     handle: SessionHandle,
-    current: SessionId,
-    at_ms: i64,
 }
 
 impl OwnSessionRevocation {
@@ -142,17 +140,16 @@ impl OwnSessionRevocation {
         current: SessionId,
         at_ms: i64,
     ) -> Self {
+        let current = AuthenticatedSession::new(current, principal);
         Self {
-            principal,
+            acting: ActingSessionCondition::new(current, at_ms),
             handle,
-            current,
-            at_ms,
         }
     }
 
     /// 失効を求めた本人。
     pub fn principal(&self) -> &PrincipalId {
-        &self.principal
+        self.acting.principal()
     }
 
     /// 対象を指す識別子。
@@ -160,14 +157,14 @@ impl OwnSessionRevocation {
         &self.handle
     }
 
-    /// 操作中のセッション。同じ本人の有効な通常のセッションであることが失効の条件で、結果（[`OwnSessionRevoked`]）の判定にも使う。
+    /// 操作中のセッション。[`ActingSessionCondition`] の条件を満たすことが失効の条件で、結果（[`OwnSessionRevoked`]）の判定にも使う。
     pub fn current(&self) -> &SessionId {
-        &self.current
+        self.acting.session()
     }
 
     /// 失効の時刻（UTC ミリ秒）。
     pub fn at_ms(&self) -> i64 {
-        self.at_ms
+        self.acting.at_ms()
     }
 }
 
@@ -545,10 +542,8 @@ pub trait RevocationStore: Send + Sync {
     ///
     /// 契約:
     /// - 対象: 本人が一致し、識別子が一致し、未失効である行だけ。識別子の無い行は対象にならない。
-    /// - 操作中のセッションの条件: [`OwnSessionRevocation::current`] が指す行が、同じ本人の行で、未失効・期限内
-    ///   （`at_ms < 絶対期限`）・スコープが通常（[`SessionScope::Standard`](super::SessionScope::Standard)。
-    ///   未保存と復旧は満たさない。`LIFE-29`）。値の入れ替えで `current` が行を指さなくなった場合も満たさない。
-    ///   呼び出し側の事前の確認には頼らず、失効と同じ原子的な操作の中で判定する。
+    /// - 操作中のセッションの条件: [`OwnSessionRevocation::current`] と本人・時刻が [`ActingSessionCondition`] の
+    ///   有効の条件を満たす。呼び出し側の事前の確認には頼らず、失効と同じ原子的な操作の中で判定する。
     /// - 原子性: 上の条件の確認と失効は 1 つの原子的な操作で行い、引いてから失効させる 2 往復に分けない（`AUDB-2`）。
     ///   操作中のセッションの失効が並行するときも、失効した後の `current` で別の行を失効させない。
     /// - 結果: 失効させた行が `current` の行なら [`OwnSessionRevoked::Current`]、ほかは

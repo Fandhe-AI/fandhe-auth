@@ -75,17 +75,18 @@ fn record(
     lineage_n: u8,
     principal: PrincipalId,
     expires: i64,
-) -> Option<Recorded<SessionRecord>> {
-    Some(Recorded::new(
+) -> Result<Recorded<SessionRecord>, String> {
+    Ok(Recorded::new(
         SessionRecord::at_login(
-            lineage(tag, lineage_n)?,
+            lineage(tag, lineage_n).ok_or("lineage")?,
             principal,
             hash(tag, hash_n),
             CREATED,
             expires,
             CREATED,
         )
-        .ok()?,
+        // 組み立てに失敗したらケースは不合格。誤りの文言は値を持たない。
+        .map_err(|e| format!("record: {e}"))?,
         ChangeKind::Issuance,
     ))
 }
@@ -109,7 +110,7 @@ async fn count<S: SessionStore>(
 fn listed<S: SessionStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let who = principal(TAG_FLOW, 0).ok_or("principal")?;
-        let rec = record(TAG_FLOW, 1, 1, who.clone(), EXPIRES).ok_or("record")?;
+        let rec = record(TAG_FLOW, 1, 1, who.clone(), EXPIRES)?;
         if store.insert_session(rec).await.is_err() {
             return Err("insert not ok".to_owned());
         }
@@ -134,11 +135,11 @@ fn listed<S: SessionStore>(store: &S) -> CaseFuture<'_> {
 fn duplicate_hash<S: SessionStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let who = principal(TAG_DUP, 0).ok_or("principal")?;
-        let first = record(TAG_DUP, 1, 1, who.clone(), EXPIRES).ok_or("record")?;
+        let first = record(TAG_DUP, 1, 1, who.clone(), EXPIRES)?;
         if store.insert_session(first).await.is_err() {
             return Err("setup: first insert failed".to_owned());
         }
-        let again = record(TAG_DUP, 1, 2, who.clone(), EXPIRES).ok_or("record")?;
+        let again = record(TAG_DUP, 1, 2, who.clone(), EXPIRES)?;
         if !rejected(&store.insert_session(again).await) {
             return Err("same hash was not rejected as already registered".to_owned());
         }
@@ -152,11 +153,11 @@ fn duplicate_hash<S: SessionStore>(store: &S) -> CaseFuture<'_> {
 fn duplicate_lineage<S: SessionStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let who = principal(TAG_LINEAGE, 0).ok_or("principal")?;
-        let first = record(TAG_LINEAGE, 1, 1, who.clone(), EXPIRES).ok_or("record")?;
+        let first = record(TAG_LINEAGE, 1, 1, who.clone(), EXPIRES)?;
         if store.insert_session(first).await.is_err() {
             return Err("setup: first insert failed".to_owned());
         }
-        let again = record(TAG_LINEAGE, 2, 1, who.clone(), EXPIRES).ok_or("record")?;
+        let again = record(TAG_LINEAGE, 2, 1, who.clone(), EXPIRES)?;
         if !rejected(&store.insert_session(again).await) {
             return Err("same lineage was not rejected as already registered".to_owned());
         }
@@ -171,7 +172,7 @@ fn duplicate_lineage<S: SessionStore>(store: &S) -> CaseFuture<'_> {
 fn expiry_boundary<S: SessionStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let who = principal(TAG_EXPIRY, 0).ok_or("principal")?;
-        let rec = record(TAG_EXPIRY, 1, 1, who.clone(), EXPIRES).ok_or("record")?;
+        let rec = record(TAG_EXPIRY, 1, 1, who.clone(), EXPIRES)?;
         if store.insert_session(rec).await.is_err() {
             return Err("setup: insert failed".to_owned());
         }
@@ -189,7 +190,7 @@ fn other_principal<S: SessionStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let who = principal(TAG_OTHER, 0).ok_or("principal")?;
         let other = principal(TAG_OTHER, 1).ok_or("principal")?;
-        let rec = record(TAG_OTHER, 1, 1, who, EXPIRES).ok_or("record")?;
+        let rec = record(TAG_OTHER, 1, 1, who, EXPIRES)?;
         if store.insert_session(rec).await.is_err() {
             return Err("setup: insert failed".to_owned());
         }
