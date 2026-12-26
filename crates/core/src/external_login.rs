@@ -42,6 +42,7 @@
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
 //! 外部ログインの結果の型（仮称 `AcceptedLogin`。`PLG-18`）は `accepted_login` module に置く（TASK-735 2/6）。
 //! 方式ごとの検査表（仮称 `MethodCheckTable`。`PLG-41`）は crate 内の `method_check` module に置く（型と項目の一覧だけで、検査は実行しない）。
+//! OIDC の固有の登録の項目の検査は crate 内の `oidc_connection_check` module に置く（呼び出し元はまだ無い。`PLG-42`）。
 //! client secret の送り方の型 [`ClientSecretMethod`] は本体に定義を置く（`PLG-42`）。
 //!
 //! 外から [`PinnedConnection`] を作れないことは次で確かめる（`compile_fail` は別の誤りでも合格になるため、同じ形で公開の型を
@@ -792,6 +793,9 @@ mod connection_secrets;
 mod flow_store;
 pub(crate) mod flow_ttl;
 mod nonce;
+mod oidc_connection_check;
+#[cfg(test)]
+mod oidc_connection_check_tests;
 mod pkce;
 mod pkce_exchange;
 use flow_ttl::FlowExpiry;
