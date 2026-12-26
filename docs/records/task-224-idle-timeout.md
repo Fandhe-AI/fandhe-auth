@@ -59,3 +59,9 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 
 - 参照実装・メモリの代替・fake の合格は、組込み先の実装の合格ではない。
 - `security-auditor` への委譲の監査は実行していない（実装の担当が自分で差分を見ただけ）。
+
+### 入れ替えで作る行の確かめ（2026-12-26。上の確かめの後）
+
+- `session_idle_cases` に `SESS-19/rotate-new-row-keeps-idle`（仮称）を足し、表は 4 件になった。長さ 60 分の行を 30 分の行へ入れ替え、新しい行が 30 分で切れることを見る。表を流すには `rotate_session_with_notice` の実装が要る。
+- 検知力: 偽の実装で入れ替えの行だけ固定の 1 時間を書くと、このケースだけが落ちる。
+- `cargo test --locked -p fandhe-auth-db-tests -p fandhe-auth-minimal-host` と、参照実装の `session_idle_cases_pass_on_reference_impl`（Docker）は終了コード 0。

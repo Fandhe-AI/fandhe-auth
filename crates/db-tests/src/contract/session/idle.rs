@@ -1,6 +1,7 @@
 //! 領域「認証セッション」の無操作の期限の契約テストの本体（TASK-224 1/8。SESS-19・SESS-24）。
 //!
-//! 行が持つ長さで切れること、延長で起点が移ること、絶対期限を越えないことを、契約の戻り値だけで判定する。
+//! 行が持つ長さで切れること、延長で起点が移ること、絶対期限を越えないこと、入れ替えで作る行も
+//! 渡した長さを持つことを、契約の戻り値だけで判定する。
 //! 延長は期限の中でだけ呼ぶ（期限の後の延長の拒否は後続の段）。
 //! 失敗の理由は段の名前だけで、提示値・ハッシュ・セッション ID・本人を出さない（SECR-23〜27）。
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `SESS-19` の確定にも数えない（ACPT-7）。
@@ -21,6 +22,7 @@ const DAY_EXPIRES: i64 = CREATED + 24 * 60 * MINUTE_MS;
 const TAG_ROW_VALUE: u8 = 0xD1;
 const TAG_TOUCH: u8 = 0xD2;
 const TAG_ABSOLUTE: u8 = 0xD3;
+const TAG_ROTATE: u8 = 0xD4;
 
 /// 無操作の期限の契約のケース表（名前・id は仮称で人の確認待ち）。
 pub fn session_idle_cases<S: SessionStore + SessionValueHashSource>() -> Vec<Case<S>> {
@@ -36,6 +38,10 @@ pub fn session_idle_cases<S: SessionStore + SessionValueHashSource>() -> Vec<Cas
         Case {
             id: "SESS-19/idle-does-not-extend-absolute",
             run: does_not_extend_absolute::<S>,
+        },
+        Case {
+            id: "SESS-19/rotate-new-row-keeps-idle",
+            run: rotated_row_keeps_idle::<S>,
         },
     ]
 }
@@ -139,5 +145,30 @@ fn does_not_extend_absolute<S: SessionStore + SessionValueHashSource>(store: &S)
         let expires = CREATED + 30 * MINUTE_MS;
         let p = login(store, TAG_ABSOLUTE, 0, expires, 60).await?;
         expect_boundary(store, "absolute", &p, expires).await
+    })
+}
+
+/// 旧い値を提示した入れ替えで作る行は、旧い行の長さや固定値でなく、渡した記録の長さで切れる。
+fn rotated_row_keeps_idle<S: SessionStore + SessionValueHashSource>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let rotated_at = CREATED + 10 * MINUTE_MS;
+        let old = login(store, TAG_ROTATE, 0, DAY_EXPIRES, 60).await?;
+        let new = presented(TAG_ROTATE, 1).ok_or("presented")?;
+        let record = SessionRecord::at_login(
+            SessionLineageId::new(vec![TAG_ROTATE, 1, 0x5A]).ok_or("lineage")?,
+            PrincipalId::new(vec![TAG_ROTATE, 1, 0xA5]).ok_or("principal")?,
+            store.session_value_hash(&new),
+            rotated_at,
+            DAY_EXPIRES,
+            Duration::from_secs(30 * 60),
+            rotated_at,
+        )
+        .map_err(|_| "record".to_owned())?;
+        let record = Recorded::new(record, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
+        store
+            .rotate_session_with_notice(&old, record)
+            .await
+            .map_err(|_| "rotate not ok".to_owned())?;
+        expect_boundary(store, "after rotate", &new, rotated_at + 30 * MINUTE_MS).await
     })
 }

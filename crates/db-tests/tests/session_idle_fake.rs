@@ -40,6 +40,8 @@ enum Mode {
     FromCreation,
     /// 絶対期限を見ない。
     IgnoresAbsolute,
+    /// 入れ替えで作る行だけ、渡された長さを捨てて固定の 1 時間を書く。
+    RotateDropsIdle,
 }
 
 struct Row {
@@ -85,6 +87,17 @@ fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
     SessionValueHash::new(out)
 }
 
+fn row_of(r: &SessionRecord) -> Row {
+    Row {
+        hash: SessionValueHash::new(r.value_hash().expose()),
+        principal: r.principal().as_bytes().to_vec(),
+        created: r.created_at_ms(),
+        active: r.last_active_at_ms(),
+        expires: r.expires_at_ms(),
+        idle: r.idle_timeout_ms(),
+    }
+}
+
 /// 行の `SessionId`（偽の実装の中の対応づけ）。
 fn id_of(hash: &SessionValueHash) -> String {
     hash.expose().iter().map(|b| format!("{b:02x}")).collect()
@@ -102,14 +115,25 @@ impl SessionStore for Fake {
         record: Recorded<SessionRecord>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, _) = record.into_parts();
-        self.rows.lock().unwrap().push(Row {
-            hash: SessionValueHash::new(r.value_hash().expose()),
-            principal: r.principal().as_bytes().to_vec(),
-            created: r.created_at_ms(),
-            active: r.last_active_at_ms(),
-            expires: r.expires_at_ms(),
-            idle: r.idle_timeout_ms(),
-        });
+        self.rows.lock().unwrap().push(row_of(&r));
+        ready(Ok(()))
+    }
+
+    /// 旧い行を消して新しい行を置く。失効の記録と通知は持たない。
+    fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (r, _) = record.into_parts();
+        let old = fake_hash(presented).expose();
+        let mut row = row_of(&r);
+        if matches!(self.mode, Mode::RotateDropsIdle) {
+            row.idle = 3_600_000;
+        }
+        let mut rows = self.rows.lock().unwrap();
+        rows.retain(|x| x.hash.expose() != old);
+        rows.push(row);
         ready(Ok(()))
     }
 
@@ -207,7 +231,7 @@ fn run(mode: Mode) -> TableRun {
 
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &TableRun) -> Vec<usize> {
-    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -223,17 +247,17 @@ fn correct_store_passes_all_cases() {
 
 #[test]
 fn ignoring_the_idle_timeout_is_detected() {
-    assert_eq!(failed_at(&run(Mode::IgnoresIdle)), vec![0, 1]);
+    assert_eq!(failed_at(&run(Mode::IgnoresIdle)), vec![0, 1, 3]);
 }
 
 #[test]
 fn accepting_the_idle_boundary_is_detected() {
-    assert_eq!(failed_at(&run(Mode::IncludesBoundary)), vec![0, 1]);
+    assert_eq!(failed_at(&run(Mode::IncludesBoundary)), vec![0, 1, 3]);
 }
 
 #[test]
 fn a_fixed_one_hour_timeout_is_detected() {
-    assert_eq!(failed_at(&run(Mode::FixedHour)), vec![0]);
+    assert_eq!(failed_at(&run(Mode::FixedHour)), vec![0, 3]);
 }
 
 #[test]
@@ -244,4 +268,9 @@ fn measuring_from_the_creation_time_is_detected() {
 #[test]
 fn ignoring_the_absolute_expiry_is_detected() {
     assert_eq!(failed_at(&run(Mode::IgnoresAbsolute)), vec![2]);
+}
+
+#[test]
+fn dropping_the_idle_timeout_on_rotate_is_detected() {
+    assert_eq!(failed_at(&run(Mode::RotateDropsIdle)), vec![3]);
 }
