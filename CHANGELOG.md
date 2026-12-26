@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。
+  移行: 契約テストの入口に渡すときは、`OutboundHttp` を実装した自分の型で包む。Plugin に渡すときは `TestPluginOutboundClient` を使う。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::RecoveryCodeReissue::new` が、本人と時刻の代わりに `ActingSessionCondition` と復旧コードを受ける形になった。`RecoveryCodeStore::reissue_recovery_codes` の実装には、操作中のセッションの条件を発行と同じ原子的な操作の中で確かめる義務が増える（`TASK-236`・`SESS-38`・`AUDB-49`・`D-2026-12-26-1` の (3)(l)）。
   移行: 呼び出し側は `ActingSessionCondition` を渡す。実装側は、同じトランザクションの中で条件を確かめ（値の入れ替え・失効と直列化する）、満たさなければ識別部の衝突より先に `StoreError::Rejected(Rejection::AlreadyConsumed)` を返して何も変えない。
 - **破壊的変更**: `fandhe-auth-db-tests` の `contract::recovery_code::reissue_cases` と `suite` の復旧コードの入口に、`SessionStore` などの境界が増えた。表 `reissue_condition_cases`（3 件）と trait `RecoveryCodeRecordReadBack` を追加した（`TASK-236`・`LIB-12`）。

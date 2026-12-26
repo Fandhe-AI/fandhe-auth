@@ -57,6 +57,15 @@ fn client(settings: &OutboundSettings) -> TestOutboundClient {
     TestOutboundClient::new(settings).expect("client")
 }
 
+/// 試験用クライアントは `OutboundHttp` を実装しないので、入口に渡すときに包む。
+struct Port(TestOutboundClient);
+
+impl OutboundHttp for Port {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        self.0.send(req).await
+    }
+}
+
 #[derive(Default)]
 struct Gate {
     held: usize,
@@ -212,11 +221,11 @@ fn run_mutant(mutation: &Mutation) -> StalledPeerReport {
 /// 打ち切り時間の設定だけを変えた実装を流す。
 fn run_with_limit(limit: fn(Duration) -> Duration) -> StalledPeerReport {
     run(|settings| {
-        client(
+        Port(client(
             &settings
                 .clone()
                 .with_time_limit(limit(settings.time_limit())),
-        )
+        ))
     })
 }
 
@@ -225,7 +234,9 @@ fn run_with_limit(limit: fn(Duration) -> Duration) -> StalledPeerReport {
 #[test]
 fn test_client_passes_the_stalled_peer_contract() {
     let _serial = serial();
-    block_on(assert_stalled_peer_contract(client));
+    block_on(assert_stalled_peer_contract(|settings| {
+        Port(client(settings))
+    }));
 }
 
 #[test]
@@ -233,7 +244,9 @@ fn test_client_passes_the_stalled_peer_contract() {
 fn the_assert_entry_panics_on_a_violation() {
     let _serial = serial();
     block_on(assert_stalled_peer_contract(|settings| {
-        client(&settings.clone().with_time_limit(settings.time_limit() / 2))
+        Port(client(
+            &settings.clone().with_time_limit(settings.time_limit() / 2),
+        ))
     }));
 }
 
