@@ -16,7 +16,7 @@ pub(super) const LOGIN_AT: i64 = 1_700_000_000_000;
 /// 起点にする再認証の時刻。
 pub(super) const ORIGIN: i64 = LOGIN_AT + 30 * 60 * 1_000;
 /// どの判定の時刻でもセッションが期限内になる長さ。
-const LIFETIME_MS: u64 = 24 * 60 * 60 * 1_000;
+pub(super) const LIFETIME_MS: u64 = 24 * 60 * 60 * 1_000;
 
 /// 起動の検査を通した設定の窓と、そのミリ秒。
 pub(super) fn configured_window() -> (Duration, i64) {

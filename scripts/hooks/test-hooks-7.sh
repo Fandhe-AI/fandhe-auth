@@ -357,6 +357,15 @@ ${rc_secret_dep}"
   rc_write it-harness 'publish = false' '[dependencies]
 bridge = { path = "../../ext/bridge" }'
   rc_run "OK: test-only -> bridge -> test-only" 0
+  # it-harness -> minimal-host は許可し、逆向きは拒否する（#7886。D-2026-12-25-3 の (3)(h)）。
+  rc_write it-harness 'publish = false' '[dependencies]
+fandhe-auth-minimal-host = { path = "../minimal-host" }'
+  rc_run "OK: it-harness -> minimal-host" 0
+  rc_write it-harness 'publish = false' ""
+  rc_write minimal-host 'publish = false' '[dependencies]
+fandhe-auth-it-harness = { path = "../it-harness" }'
+  rc_run "NG: minimal-host -> it-harness" 1 "forbidden dependency: fandhe-auth-minimal-host -> fandhe-auth-it-harness"
+  rc_write minimal-host 'publish = false' ""
   rm -rf "${rc_fx}/crates/it-harness"
   # 区分による拒否: 許可表で許される core -> secret を、secret が試験専用の表で dev・build に置く（normal は map の試験）。
   cm_table "${rc_fx}" "試験専用|crates/secret" "段階 1|crates/core" "試験専用|crates/minimal-host"

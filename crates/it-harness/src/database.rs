@@ -1,7 +1,7 @@
 //! ハーネスの DB 構成要素（`dev/postgres` の compose を試験ごとに起動・停止する。TASK-10 (2/6)・TASK-5）。
 //!
 //! 役割: 結合試験が試験ごとに独立した PostgreSQL を持てるようにし、接続情報を [`EndpointHandle`] で
-//! 試験と Host（最小の組込み先。TASK-716 の完成後に受け取る側を置く）へ渡す。呼び出し元は
+//! 試験と Host（最小の組込み先。受け取る側は未実装。TODO(#7888)）へ渡す。呼び出し元は
 //! [`crate::harness::Harness`]（`Component` として起動・停止する）と結合試験だけ。
 //!
 //! 方針:
@@ -126,7 +126,7 @@ pub struct DatabaseEndpoint {
 
 /// 起動後の接続情報を受け渡す共有のハンドル。起動前と停止後は `None`。
 ///
-/// 使い方: 試験が [`Database::endpoint_handle`] を先に取り、Host へ構築時に渡す。起動順は Database が
+/// 使い方: 試験が [`Database::endpoint_handle`] を先に取り、使う側の構成要素へ構築時に渡す。起動順は Database が
 /// 先なので Host の `start` の時点で値がある。
 #[derive(Debug, Clone, Default)]
 pub struct EndpointHandle(Arc<Mutex<Option<DatabaseEndpoint>>>);

@@ -8,7 +8,7 @@
 //! （`docs/stubs/console-stub.md`）。起動は設定から模擬一式を組んでハンドルに置くことで、試験が起動中のハンドルから
 //! 模擬を呼び応答を受けることが「つながる」にあたる。console の stub は `fandhe-auth` を呼ぶ側の模擬なので、
 //! 相手の口（`DeliveryPorts`・`CredentialPorts`）は試験が渡す Scripted の偽物で、セッションには含めない。
-//! 未達: 最小の組込み先（TASK-716）から stub への接続は Host の実体が無いので示せない。
+//! 未達: 最小の組込み先（TASK-716）から stub への接続は、Host の中に stub の呼び出し元が無いので示せない。
 //! RP の stub との結線もしない（RP の stub に ADLG-31 ③ の口が無い）。試験内の Fake の Host は達成に数えない（ACPT-7）。
 //!
 //! 安全: 環境変数・ファイル・ネットワークを使わない（DPOL-32）。stub を飛ばす・検証を外す分岐は作らない

@@ -13,11 +13,13 @@ publish = false
 workspace = true
 
 # 試験専用・仮称（人が確定する）。本番の crate・Plugin からは依存されない（LIB-2・LIB-4。試験専用の crate からの辺は後続で足しうる）。
+# 2026-12-26 の追記（#7886）: it-harness の通常の依存の辺を足した（D-2026-12-25-3 の (3)(h)）。
+# 上の「後続で足しうる」の残り: 試験専用の crate からこの crate への辺で残るのは load-harness・adapter-pg の試験の依存だけ（D-2026-12-25-3 の (3)(h)）。
 # 依存先は本体の公開 API（core・secret。試験だけ db-tests）へ一方向だけで、辺は使う段で足し、許可表の行は人の確認待ち。
 # 実 Plugin（plugin-oidc）・rp-stub・console-stub・it-harness・backend・組込み先の crate には依存しない（この crate の方針。2026-12-01 の利用者の決定）。
 # 試験用の feature は作らない（DPOL-28・DPOL-30〜32）。LIB-6 の「試験用 feature の後ろ」は、本番の依存解決に現れない
 # 試験専用の別 crate（本番の crate・Plugin から依存されない）に置けば満たすと読む（2026-12-01 の利用者の決定）。
-# ring はメモリ実装が秘密値を保存する形（鍵なし SHA-256。SECR-34）と、模擬の受け口の証明書の鍵と署名（`src/outbound`）のため。
+# ring はメモリ実装が秘密値を保存する形（鍵なし SHA-256。SECR-34）と、模擬の受け口の証明書の鍵と署名（`src/outbound`。`rcgen` を通す）のため。
 # 暗号を自作しない（DPOL-47）。
 # 試験専用 crate に workspace にある版を足す常設の承認（D-2026-12-14-1 の (3)(c)。期限 2027-06-14）による。
 [dependencies]
@@ -27,6 +29,9 @@ fandhe-auth-secret = { path = "../secret", version = "=0.0.3" }
 # 試験専用の外向きクライアントと模擬の受け口の TLS（`src/outbound`。TASK-401 1/8・#1270）。本番の crate には足さない。
 # lock 済みの版と有効な feature の範囲（package は増やさない）。常設の承認（D-2026-12-14-1 の (3)(c)。期限 2027-06-14）による。
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+# 模擬の受け口の証明書を作る（`src/outbound`。鍵は実行時に作り repo に置かない。`SECR-23`・`SECR-26`）。個別の承認は
+# `D-2026-12-26-1` の (3)(p)（常設の承認 `D-2026-12-14-1` の対象外）。範囲はこの crate だけで、本番の crate には足さない。
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
 
 [dev-dependencies]
 # 契約テストを流す試験だけが使う。

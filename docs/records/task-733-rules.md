@@ -147,6 +147,15 @@ ignored の 316 件は実行していない。`make check`・`make secret-scan` 
 - `TODO(TASK-733)` が `oidc_strength.rs`・`saml_strength.rs`・`session_acr.rs`・`session_amr.rs`・
   `session_auth_time.rs` に残る。親を閉じると追跡先を失うため、閉じる前に付け替え先を決める必要がある。
 
+2026-12-26 追記（上の文は記録した時点のもので、書き換えない）:
+
+- 利用者の決定（一括の答え「推奨で」。記録したのは Claude。spec への記録はまだ）: 残りを追う issue を 1 件作ってから
+  #5405 を閉じる。`CG2-3` の (c) は `TASK-734`（#5703）で追う。満たしたかの判定ではない（`ACPT-7`）。
+- 作業の記録: 残りの issue は #8018。この章の表の未決・暫定の値、結線の受け先、4 章・5 章の呼び出し元の契約を渡した。
+  5 ファイルの印 `TODO(TASK-733)` に番号を足した。外部ログインのセッションに passkey の値を発行しない条件は、
+  発行の側の #2291・#2358 の受け入れ条件にも足した。
+- Claude の案: 受け先が決まったら、印をその issue の番号に付け替える。
+
 ## 9. 変えるときの手順
 
 - 根拠の種別（`EvidenceKind`）を足すときは、`oidc_strength.rs`・`saml_strength.rs` の `match` と試験の種別の一覧を直す。
