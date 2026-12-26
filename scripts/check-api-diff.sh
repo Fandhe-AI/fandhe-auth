@@ -8,7 +8,8 @@
 # 対象は本体の 4 crate。基準の木に無い crate は「基準なし」として比較から外し、数を出す。実際に比べた数が足りなければ 2。
 # major を許す・対象を減らす引数や環境変数は作らない（DPOL-30〜32 の向き）。major を通すのは Cargo.toml の版を上げたとき（X.Y.Z の数字だけで、base より大きい）だけ。
 # 実行のたびに自己試験（workspace 外の見本 crate での陰性・陽性対照）を先に流し、検出器が常に 0 を返す状態を防ぐ。
-# 道具の版は出すだけで止めない（版は人が確定する）。基準の木・target は mktemp の下だけに置き、作業ツリーを変えない。
+# 道具の版は出すだけで止めない（版は人が確定する）。基準の木と semver-checks の target は mktemp の下に置き、作業ツリーを変えない。
+# 補完のビルド出力は ${XDG_CACHE_HOME:-$HOME/.cache}/fandhe-auth-target/ の下の、このたび作ったディレクトリだけに置いて終了時に消す。
 # 出力は crate 名・道具名・件数・lint 名・判定と、変わった公開関数の経路・旧新の署名だけ（生の出力・絶対パスは出さない）。
 # CI では API_DIFF_SEMVER_ONLY=1 で cargo-semver-checks だけを流す（cargo-public-api と nightly は CI に載せない。利用者の決定 2026-12-14）。
 # cargo-public-api の補完（署名の変化の人の確認）はローカルで人が確かめる補助のまま残す。API_DIFF_SEMVER_ONLY=1 のときは補完を流さず、終了コード 3 は出ない（署名の変化は検査されない。0 は「semver-checks が破壊的変更を検出しなかった」だけを指す）。
@@ -39,6 +40,7 @@ TARGET_PKGS=(
 )
 
 TMP=""
+PA_ROOT=""
 ACTIVE_REPO=""
 ACTIVE_WT=""
 cleanup() {
@@ -46,8 +48,12 @@ cleanup() {
     git -C "${ACTIVE_REPO}" worktree remove --force "${ACTIVE_WT}" >/dev/null 2>&1 || true
     git -C "${ACTIVE_REPO}" worktree prune >/dev/null 2>&1 || true
   fi
+  # 後始末の失敗で止めず、残りの片付けと元の終了コードを保つ。
   if [ -n "${TMP}" ]; then
-    rm -rf "${TMP}"
+    rm -rf "${TMP}" 2>/dev/null || log "warning: could not remove the temporary directory"
+  fi
+  if [ -n "${PA_ROOT}" ]; then
+    find "${PA_ROOT}" -depth -delete 2>/dev/null || log "warning: could not remove the cargo public-api build directory"
   fi
 }
 trap cleanup EXIT
@@ -90,6 +96,28 @@ BASE_SHA="$(git rev-parse --verify --end-of-options "${REV_IN}^{commit}" 2>/dev/
 
 TMP="$(mktemp -d)"
 export CARGO_TARGET_DIR="${TMP}/target"
+# 補完（cargo public-api）のビルド出力の置き場。/tmp・TMPDIR の下には置かない（数 GB になる）。このたび作った分だけを cleanup で消す。
+if [ "${SEMVER_ONLY}" -eq 0 ]; then
+  require_cmd find || exit 2
+  pa_parent="${XDG_CACHE_HOME:-${HOME:-}/.cache}/fandhe-auth-target"
+  case "${pa_parent}" in
+    /.cache/*) die2 "HOME or XDG_CACHE_HOME is required for the cargo public-api build directory" ;;
+    /*) ;;
+    *) die2 "XDG_CACHE_HOME and HOME must be absolute paths" ;;
+  esac
+  mkdir -p "${pa_parent}" || die2 "cannot create the cargo public-api build directory"
+  pa_parent="$(cd -P "${pa_parent}" && pwd -P)" || die2 "cannot resolve the cargo public-api build directory"
+  pa_tmp="$(cd -P "${TMPDIR:-/tmp}" && pwd -P)" || die2 "cannot resolve TMPDIR"
+  # macOS の /tmp は別の場所へのリンクなので、実パスでも照合する。
+  pa_systmp="$(cd -P /tmp && pwd -P)" || die2 "cannot resolve /tmp"
+  # 末尾の / を付けてから照合する（実体が / のときも一致させ、拒否する）。
+  pa_tmp="${pa_tmp%/}/"
+  pa_systmp="${pa_systmp%/}/"
+  case "${pa_parent}/" in
+    /tmp/* | "${pa_systmp}"* | "${pa_tmp}"*) die2 "the cargo public-api build directory must not be under /tmp or TMPDIR" ;;
+  esac
+  PA_ROOT="$(mktemp -d "${pa_parent}/api-diff.XXXXXX")" || die2 "cannot create the cargo public-api build directory"
+fi
 # 版は変数で受け、失敗は 2 にする。先頭行は head を使わず取り出す（SIGPIPE で中断させない）。
 # 結果は VER_LINE へ置く（コマンド置換の中で die2 しても親が止まらないため）。
 VER_LINE=""
@@ -179,7 +207,7 @@ semver_class() {
   fi
 }
 api_check() {
-  local repo="$1" sha="$2" pkg d out rc n mode vers label checks req cls
+  local repo="$1" sha="$2" pkg d out rc n mode vers label checks req cls pa
   shift 2
   R_SEMVER=0 R_PUBAPI=0 R_COMPARED=0 R_SKIPPED=0 R_RULES="" R_SIGCHG=0 R_NOTRAISED=0
   : >"${TMP}/sigdetail.txt"
@@ -243,8 +271,11 @@ api_check() {
     if [ "${SEMVER_ONLY}" -eq 1 ]; then
       continue
     fi
-    if (cd "${ACTIVE_WT}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/base.txt" \
-      && (cd "${repo}" && cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/cur.txt" \
+    # 基準と今で出力を共有しない。共有すると、後から取り出した基準の木の依存の成果物を今の側が使い回し、署名の変化を見落とす。
+    # build.build-dir の設定は中間成果物の置き場を別に指すので、target と一緒に固定する（環境変数は設定ファイルより優先）。
+    pa="${PA_ROOT}/${work##*/}"
+    if (cd "${ACTIVE_WT}" && CARGO_TARGET_DIR="${pa}/base" CARGO_BUILD_BUILD_DIR="${pa}/base" cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/base.txt" \
+      && (cd "${repo}" && CARGO_TARGET_DIR="${pa}/cur" CARGO_BUILD_BUILD_DIR="${pa}/cur" cargo public-api -sss -p "${pkg}") 2>/dev/null | sort >"${work}/cur.txt" \
       && [ -s "${work}/base.txt" ] && [ -s "${work}/cur.txt" ]; then
       sig_list "${work}/base.txt" "${work}/cur.txt" >"${work}/sig.txt"
       n="$(awk 'END { print NR }' "${work}/sig.txt")"
@@ -262,6 +293,9 @@ api_check() {
   git -C "${repo}" worktree prune >/dev/null 2>&1 || true
   ACTIVE_WT=""
   ACTIVE_REPO=""
+  if [ "${SEMVER_ONLY}" -eq 0 ] && [ -d "${PA_ROOT}/${work##*/}" ]; then
+    find "${PA_ROOT}/${work##*/}" -depth -delete 2>/dev/null || die2 "could not remove the cargo public-api build directory"
+  fi
   rm -rf "${work}"
 }
 
@@ -390,6 +424,49 @@ self_test() {
   done
   rm -rf "${fx}"
 }
+# 補完の置き場の自己試験（依存される側と依存する側の 2 crate）。基準の木の成果物を HEAD の側が使い回すと、下の 2 つを見落とすか失敗する。
+#   W1: 依存先の定数の値だけを変え、依存する側の署名が変わる（使い回すと変化 0）。W2: 依存先に型を足し、署名で使う（使い回すと道具が失敗する）。
+# 見本の .cargo/config.toml は両方の木が同じ target-dir・build-dir を指す設定（外の設定があっても分かれることを確かめる。環境変数の CARGO_TARGET_DIR は常に設定されている）。
+self_test_deps() {
+  local fx="${TMP}/dfixture" sha c got exp
+  mkdir -p "${fx}/.cargo" "${fx}/crates/dep/src" "${fx}/crates/fixture/src"
+  case "${PA_ROOT}" in *[\"\\]*) die2 "the cargo public-api build directory path contains a quote or a backslash" ;; esac
+  printf '[build]\ntarget-dir = "%s"\nbuild-dir = "%s"\n' "${PA_ROOT}/shared-by-config" "${PA_ROOT}/shared-by-config" >"${fx}/.cargo/config.toml"
+  printf '[workspace]\nmembers = ["crates/dep", "crates/fixture"]\nresolver = "2"\n' >"${fx}/Cargo.toml"
+  printf '[package]\nname = "fandhe-auth-dep"\nversion = "1.0.0"\nedition = "2021"\n' >"${fx}/crates/dep/Cargo.toml"
+  printf '[package]\nname = "fandhe-auth-fixture"\nversion = "1.0.0"\nedition = "2021"\n[dependencies]\nfandhe-auth-dep = { path = "../dep" }\n' >"${fx}/crates/fixture/Cargo.toml"
+  printf 'pub const LEN: usize = 1;\npub struct Old;\n' >"${fx}/crates/dep/src/lib.rs"
+  printf 'pub fn keep(_: [u8; fandhe_auth_dep::LEN], _: fandhe_auth_dep::Old) {}\n' >"${fx}/crates/fixture/src/lib.rs"
+  git -C "${fx}" init -q
+  git -C "${fx}" add -A
+  git -C "${fx}" -c user.name=fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m base
+  sha="$(git -C "${fx}" rev-parse HEAD)"
+  for c in W1 W2; do
+    case "${c}" in
+      W1) printf 'pub const LEN: usize = 2;\npub struct Old;\n' >"${fx}/crates/dep/src/lib.rs" ;;
+      W2)
+        printf 'pub const LEN: usize = 1;\npub struct Old;\npub struct New;\n' >"${fx}/crates/dep/src/lib.rs"
+        printf 'pub fn keep(_: [u8; fandhe_auth_dep::LEN], _: fandhe_auth_dep::New) {}\n' >"${fx}/crates/fixture/src/lib.rs"
+        ;;
+    esac
+    api_check "${fx}" "${sha}" fandhe-auth-fixture
+    got="$(verdict)"
+    exp="$(expect_for S)"
+    log "self-test ${c}: semver=${R_SEMVER} public-api=${R_PUBAPI} signature-changes=${R_SIGCHG} verdict=${got} expected=${exp}"
+    if [ "${got}" = "2" ]; then
+      die2 "self-test ${c}: a tool failed (semver=${R_SEMVER} public-api=${R_PUBAPI})"
+    fi
+    if [ "${R_COMPARED}" -ne 1 ]; then
+      die2 "self-test ${c}: cargo-semver-checks did not compare the fixture"
+    fi
+    if [ "${R_SIGCHG}" -lt 1 ] || [ "${got}" != "${exp}" ]; then
+      echo "error: self-test ${c}: a signature change through a dependency was not counted (detector abnormal)" >&2
+      exit 1
+    fi
+  done
+  rm -rf "${fx}"
+}
+
 # 版の切り替えの自己試験（D-2026-12-17-3）。ケースは 名前:基準の版:今の版:ソースのケース:期待。
 #   V1: 0.0.0 のまま公開関数を消すと 1（版を上げない破壊的変更は落ちる。0.0.x の空振りを防ぐ）。V2: 0.0.0 のまま追加は 0。
 #   V3: 1.0.0 -> 2.0.0 で消すのは 0（major に上げれば通る。走る検査は 0 件）。V4: 1.0.0 -> 1.1.0 で消すのは 1（minor の上げでは通らない）。
@@ -695,6 +772,9 @@ sig_unit_test() {
 
 sig_unit_test
 verdict_unit_test
+if [ "${SEMVER_ONLY}" -eq 0 ]; then
+  self_test_deps
+fi
 self_test
 self_test_versions
 self_test_lintcfg

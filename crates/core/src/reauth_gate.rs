@@ -10,13 +10,17 @@
 use core::fmt;
 use std::time::Duration;
 
-use crate::db_contract::{PresentedSession, PrincipalId, SessionScope, SessionStore, StoreError};
+use crate::db_contract::{
+    PresentedSession, PrincipalId, SessionId, SessionScope, SessionStore, StoreError,
+};
 
 /// 有効な通常のセッションの本人。作れるのは [`resolve_session`] だけで、`Clone`・`Default`・`Display`・変換を持たない。
 ///
 /// これだけでは鮮度を確かめていない。重要な操作の前に [`check_recent_auth`] を通す。
+/// 照会で得たセッションの ID も持つ（操作中を残す操作が使う）。
 pub(crate) struct SessionHolder {
     principal: PrincipalId,
+    session: SessionId,
     auth_time_ms: Option<i64>,
 }
 
@@ -28,9 +32,14 @@ impl SessionHolder {
     pub(crate) fn principal(&self) -> &PrincipalId {
         &self.principal
     }
+
+    /// 本人と、提示されたセッションの ID。
+    pub(crate) fn into_principal_and_session(self) -> (PrincipalId, SessionId) {
+        (self.principal, self.session)
+    }
 }
 
-// AAUD-42・SECR-23: 本人の内部 ID を出さない固定の文字列。
+// AAUD-42・SECR-23: 本人の内部 ID とセッションの ID を出さない固定の文字列。
 impl fmt::Debug for SessionHolder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SessionHolder(..)")
@@ -77,6 +86,7 @@ pub(crate) async fn resolve_session<S: SessionStore>(
     }
     Ok(SessionHolder {
         principal: session.principal().clone(),
+        session: session.session().clone(),
         auth_time_ms: auth.auth_time_ms(),
     })
 }

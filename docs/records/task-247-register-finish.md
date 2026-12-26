@@ -199,24 +199,34 @@
 本番のコード・契約の trait は変えていない。走査の試験 `crates/core/tests/registration_finish_no_external_notice.rs` を足した。
 事実の記録で、判定は人が行う（`ACPT-7`）。
 
-### 確かめたこと（2026-12-25・26。ソースの走査）
+### 確かめたこと（2026-12-25・26。ソースの走査。`LIFE-10`・`LIFE-11` を満たしたとは読まない）
 
-- 登録の完了を本体の外へ通知する経路は 0 件だった。
+- 登録の完了を本体の外へ通知する経路は、走査した 20 ファイルと呼び出し箇所の範囲では見つからなかった（0 件）。
 - 完了の段が使う trait の口は `InvitationStore`・`WebauthnStateStore`・`RegistrationStateLookup`・`RegistrationVerifyPort` の 4 つで、結び付けの段は `RegistrationStateLookup` だけ。
 - 完了の段と結び付けの段（`invitation/finish.rs`・`binding.rs`）は、関数の引数の型（`Fn` 系・関数ポインタの `fn(`）・`dyn`・`std`・`spawn` などの出口が 0 件、`.await` は再送の照合・state の消費・確定の 3 つ、`use` の根は本体・秘密値の型だけ。
 - state の消費の経路（`passkey_state.rs` と `passkey_state/` の `finish.rs`・`consume.rs`・`payload.rs`）の出口の語は、`Debug` の実装の `std` と、state ID の生成の `dyn`（乱数の口）だけ。`use` の根は、本体・秘密値の型のほかは crate 内の名前（`finish`・`issue`・`ConsumeStateError`）だけ。`.await` は `finish.rs` と `consume.rs` が各 2、ほかは 0。いずれも現状の値との完全一致で固定した。
+- 上の 4 つの trait の見出し（上位の trait）と全ての `fn` の名前を完全一致で固定した。
+- 完了・結び付け・消費の 6 ファイルは、`use` の文の全体と、本文に直に書いた module の経路（`crate::`・`super::`・外の crate・子の module）を完全一致で固定した。
+- 末尾の試験 module で切るファイルは、印の後ろが 1 つの module だけで、その閉じ括弧でファイルが終わることも確かめる。
 - 完了の 2 関数に本番の呼び出し元は無く、`redeem_invitation` は宣言・呼び出し・2 つの実装の 4 ファイルに各 1 件（`db-tests` と試験 module を除く）。
-- 通知を思わせる語は、走査した 11 ファイル（上の段と消費の経路、招待と state の保存の契約、参照実装の 3 ファイル）で 0 件。
-- 内部の記録は通知に数えない。`PrincipalCreation` は確定と同じ操作で保存先へ渡す記録で、`account_created` の記録は未実装。
+- 通知を思わせる語は、走査した 20 ファイル（上の段と消費の経路、招待と state の保存の契約、参照実装の 12 ファイル）で 0 件。
+- 参照実装の 12 ファイルは、完了が呼ぶ契約の操作（再送の照合・state の消費・確定）とその補助。`adapter-pg` の `invitation.rs`・`webauthn_state.rs`・`credential.rs`・`principal.rs` と、`minimal-host` の `memory_store/` の `identity.rs`・`reinvitation.rs`・`redemption.rs`・`credential.rs`・`records.rs`・`digest.rs`・`flow.rs`・`webauthn.rs`。
+- `RegistrationStateLookup` と `RegistrationVerifyPort` の参照実装は無い（試験の模擬だけ）。
+- 内部の記録は通知に数えないと読んだ（Claude の読み。人の確認待ち）。`PrincipalCreation` は確定と同じ操作で保存先へ渡す記録で、`account_created` の記録は未実装。
 - 参照実装 2 つ（`adapter-pg`・`minimal-host`）の確定が書くのは、招待の消費・本人・credential と登録状態・連絡先・role・冪等の記録・変更の記録（読んで確かめた。outbox の行は無い）。
 - 手の変異（戻し済み）: `WebauthnStateStore` に既定の実装を持つ `notify_completed` を足して消費の後に呼ぶと、語の走査と `.await` の数の試験が落ちた。
 - 手の変異（戻し済み）: 完了に `AuthEventSink` の引数を足す・`FnOnce` の引数を足して確定の後に呼ぶ・別の module から `complete_registration` を呼ぶ・`fn(&PrincipalId)` の引数を足して呼ぶ。4 つとも対応する試験が落ちた。
-- `make lint`・`make build`・`make test`・`make check`・`make secret-expose`・`make secret-scan` は終了コード 0。`make test` は成功 6451・失敗 0・無視 308。
+- 手の変異（戻し済み）: 走査に足した 9 ファイル（`webauthn_state.rs`・`flow.rs` など）に通知の語を 1 つずつ入れる。9 回とも語の走査の試験が落ちた。
+- 手の変異（戻し済み）: 4 つの trait に既定の実装つきの同期のメソッドを 1 つずつ足す（`InvitationStore` は確定の後に呼ぶ）・完了と消費の file で `crate::relay::announce` を直に呼ぶ・`finish.rs` と `credential.rs` の試験 module の後ろに関数を足す。対応する試験が落ちた。
+- 2026-12-26: `origin/main` の `b6a197d4` までを取り込んだ木で、`make lint`・`make test`・`make check`・`make secret-scan` は終了コード 0。`make test` は成功 6477・失敗 0・無視 309。
 
 ### 限界
 
 - 文字列の発見的な走査で、マクロ・別名・ブロックコメントは見えない。trait でない型の引数で渡る口は禁止語だけが頼り。
-- 走査の表に無い file の関数の中は見ない。
+- 別の file で型に足した固有のメソッドや、固定していない trait のメソッドを呼ぶ形は見えない。
+- 参照実装の 12 ファイルは、通知を思わせる語（と `redeem_invitation` の件数）だけで見る。`use`・経路・出口・`.await`・関数の引数の型の固定は、完了・結び付け・消費の 6 ファイルだけ。
+- AI による一次監査を行い、高・中の指摘は残っていない（安全の確定ではない。`CG-2`）。
+- 走査の表に無い file の関数の中は見ない。`minimal-host` の `memory_store.rs`（書き込みを 1 単位にする `atomically` など）は、別の領域の通知の記録（outbox）も持つので語の走査に入れていない。
 - 組込み先の実装（保存先・照会・検証の口の中の動作、DB の側の仕掛け）は対象外。DB・ブラウザの試験は流していない。
 
 ## 一式のまとめ（1/8〜8/8）
@@ -230,14 +240,16 @@
 | 5/8 | #1624 | 16 並列の完了は 1 件だけ成功 | 〔モック〕 |
 | 6/8 | #1625 | 再送 3 回で本人が増えない | 〔モック〕 |
 | 7/8 | #1626 | Chrome の仮想 authenticator での登録 | 〔仮想〕（完了の受付と保存は模擬） |
-| 8/8 | #1627 | 外部への通知の経路が 0 件 | ソースの走査 |
+| 8/8 | #1627 | 外部への通知の経路は、走査した 20 ファイルと呼び出し箇所の範囲では見つからなかった（0 件） | ソースの走査 |
+
+表のどの段も、`LIFE-10`・`LIFE-11` を満たしたとは読まない（`ACPT-7`）。
 
 ### 残り
 
-- Firefox は未検証。この試験の残りを追う issue は見つからず、追跡先なし（招待の登録の画面の E2E は `TASK-159`・#4029 が Chrome・Firefox で流すが、この残りを引き取るとは書いていない）。
+- Firefox は未検証。追跡は #7970。
 - ブラウザの試験の完了は模擬で、本体の完了の経路を通らない（`TASK-584`・`TASK-191`・#1767）。
 - `account_created` の記録は未実装（`TASK-254`・#2498）。
-- 実 DB と完了の経路をつないだ並列、HTTP の経路の再送、セッションの発行 0 件の計数は未実施。追跡先なし。
+- 実 DB と完了の経路をつないだ並列、HTTP の経路の再送、セッションの発行 0 件の計数は未実施。追跡は #7970。
 - 結び付けの Cookie は未実施。Cookie は `TASK-539`（#4387）が持つ。
 - 応答の時間差は `TASK-473`、監査の語は `TASK-210`・#6236。
-- 人の確認待ちは各段の「人の確認待ち」の節のとおり。
+- 人の確認待ちは、1/8〜3/8 は各段の「人の確認待ち」の節のとおり。4/8〜7/8 には節が無い。8/8 は、内部の記録を通知に数えないという Claude の読み。

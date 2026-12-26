@@ -1,10 +1,11 @@
 //! 登録の完了を本体の外へ通知する経路が 0 件であることの走査（`TASK-247` 8/8・`LIFE-11`・`LIFE-10`・`Q-2026-10-15-11`）。
 //!
-//! 主は許可リストの完全一致（完了が使う trait の口・`.await`・`use` の根・呼び出し箇所）で、禁止語は補助。
-//! 確定と同じ操作で渡す記録（`ChangeKind`）は内部の記録で、外部への通知に数えない。
+//! 主は許可リストの完全一致（完了が使う trait の口とその `fn` 名・`.await`・`use` と module の経路・呼び出し箇所）で、禁止語は補助。
+//! 確定と同じ操作で渡す記録（`ChangeKind`）は内部の記録で、外部への通知に数えないと読んだ（Claude の読み。人の確認待ち）。
 //! 正当な結線（#1767・`TASK-584` など）を足すときは、期待の値を意図して更新する。許可を外す引数・環境変数は置かない。
 //!
 //! 限界: 文字列の発見的な走査で、マクロ・別名・ブロックコメントは見えない。trait でない型の引数で渡る口は禁止語だけが頼り。
+//! 別の file で型に足した固有のメソッドや、固定していない trait のメソッドを呼ぶ形は見えない。
 //! 口の実装（組込み先の保存先・照会・検証）の中の動作は縛れない。走査の表に無い file の関数の中も見ない。
 //! 〔仮想〕の確認で、`LIFE-10`・`LIFE-11` を満たした根拠や「確定」ではない（`ACPT-7`）。人のレビュー（`TASK-83`）の代わりにならない。
 
@@ -20,6 +21,141 @@ const FINISH_PORTS: [&str; 4] = [
     "WebauthnStateStore",
 ];
 const BINDING_PORTS: [&str; 1] = ["RegistrationStateLookup"];
+// `(定義の file, cfg(test) の数, 末尾の試験 module で切るか, trait の見出し, fn の名前)`。空白は除いて比べる。
+type PortShape = (
+    &'static str,
+    usize,
+    bool,
+    &'static str,
+    &'static [&'static str],
+);
+const PORT_SHAPES: [PortShape; 4] = [
+    (
+        "src/db_contract/invitation.rs",
+        0,
+        false,
+        "InvitationStore:Send+Sync",
+        &[
+            "redeem_invitation",
+            "redeem_reinvitation",
+            "record_registration_attempt",
+            "match_registration_attempt",
+        ],
+    ),
+    (
+        "src/db_contract/webauthn_state.rs",
+        0,
+        false,
+        "WebauthnStateStore:Send+Sync",
+        &["issue_webauthn_state", "consume_webauthn_state"],
+    ),
+    (
+        "src/invitation/binding.rs",
+        0,
+        false,
+        "RegistrationStateLookup",
+        &["find"],
+    ),
+    (
+        "src/invitation/finish.rs",
+        1,
+        true,
+        "RegistrationVerifyPort",
+        &["verify_registration"],
+    ),
+];
+// `(ファイル, use の文, 本文の module の経路)`。`use` は空白を除いた文の全体、経路は小文字で始まる `a::b` の形。
+// 対象と区切りの数は `EXIT_TARGETS` と同じ。
+type PathTarget = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+const PATH_TARGETS: [PathTarget; 6] = [
+    (
+        "src/invitation/finish.rs",
+        &[
+            "usecore::fmt;",
+            "usecrate::db_contract::{ChangeKind,CredentialId,InvitationRedemption,InvitationStore,PresentedInvitation,PrincipalId,Recorded,RegistrationBinding,RegistrationReplay,Rejection,StoreError,WebauthnStateId,WebauthnStateStore,};",
+            "usecrate::passkey_state::{FinishExpectation,FinishStateError,FinishStateRejection,StateId,consume_finish_state_id,store_id_from_text,};",
+            "usecrate::uniform_failure::UniformFailure;",
+            "usefandhe_auth_secret::SecretString;",
+            "usesuper::binding::{self,BindingRejectReason,RegistrationBindingFailure,RegistrationBindingVerified,RegistrationStateLookup,};",
+        ],
+        &[
+            "binding::RegistrationBinding::verify_reason",
+            "fmt::Debug",
+            "fmt::Formatter",
+            "fmt::Result",
+        ],
+    ),
+    (
+        "src/invitation/binding.rs",
+        &[
+            "usecore::fmt;",
+            "usecrate::db_contract::{PresentedInvitation,WebauthnStateId};",
+            "usecrate::uniform_failure::UniformFailure;",
+            "usefandhe_auth_secret::SecretString;",
+            "usesuper::InviteInvalid;",
+        ],
+        &["fmt::Debug", "fmt::Formatter", "fmt::Result"],
+    ),
+    (
+        "src/passkey_state.rs",
+        &[
+            "pub(crate)usefinish::{FinishExpectation,FinishStateError,FinishStateRejection,consume_finish_state_id,};",
+            "pub(crate)useissue::{IssueStateError,issue_state};",
+            "usecrate::db_contract::{PrincipalId,WebauthnStateId};",
+            "usecrate::ports::{Rng,RngError};",
+            "usefandhe_auth_secret::SecretString;",
+        ],
+        &[
+            "char::from",
+            "std::fmt::Debug",
+            "std::fmt::Formatter",
+            "std::fmt::Result",
+            "usize::from",
+        ],
+    ),
+    (
+        "src/passkey_state/finish.rs",
+        &[
+            "usecrate::db_contract::{PrincipalId,StoreError,WebauthnStateStore};",
+            "usesuper::{ChallengeKind,StateBinding,StateId,consume::{ConsumeStateError,consume_state},payload::DecodedState,};",
+        ],
+        &[
+            "fandhe_auth_secret::SecretString",
+            "std::fmt::Debug",
+            "std::fmt::Formatter",
+            "std::fmt::Result",
+        ],
+    ),
+    (
+        "src/passkey_state/consume.rs",
+        &[
+            "useConsumeStateError::{Internal,StateInvalid,Store};",
+            "usecrate::db_contract::{Rejection,StoreError,WebauthnStateStore};",
+            "usesuper::{StateId,payload,payload::DecodedState};",
+        ],
+        &["payload::decode", "super::store_id_from_text"],
+    ),
+    (
+        "src/passkey_state/payload.rs",
+        &[
+            "usecrate::db_contract::{PrincipalId,WebauthnStatePayload};",
+            "usecrate::passkey_state::StateBinding;",
+            "usefandhe_auth_secret::SecretString;",
+        ],
+        &[
+            "std::fmt::Debug",
+            "std::fmt::Formatter",
+            "std::fmt::Result",
+            "u32::from_be_bytes",
+            "u32::try_from",
+            "usize::try_from",
+        ],
+    ),
+];
 // trait の引数を通らない出口になりうる語。
 const EXIT_WORDS: [&str; 8] = [
     "dyn", "Fn", "FnOnce", "FnMut", "std", "spawn", "unsafe", "extern",
@@ -32,13 +168,24 @@ const NOTICE_WORDS: [&str; 14] = [
 ];
 // `(ファイル, cfg(test) の数, 末尾の試験 module で切るか)`。
 // `identity.rs` の cfg(test) は途中のメソッド 1 つで、切ると確定の実装が走査から外れるため全体を見る。
-const NOTICE_TARGETS: [(&str, usize, bool); 11] = [
+const NOTICE_TARGETS: [(&str, usize, bool); 20] = [
     ("src/invitation/finish.rs", 1, true),
     ("src/invitation/binding.rs", 0, false),
     ("src/db_contract/invitation.rs", 0, false),
+    // 参照実装。完了が呼ぶ契約の操作（再送の照合・state の消費・確定）と、その補助の file。
+    // `memory_store.rs` は別の領域の通知の記録も持つので入れていない。
     ("../adapter-pg/src/invitation.rs", 1, true),
+    ("../adapter-pg/src/webauthn_state.rs", 1, true),
+    ("../adapter-pg/src/credential.rs", 1, true),
+    ("../adapter-pg/src/principal.rs", 1, true),
     ("../minimal-host/src/memory_store/redemption.rs", 0, false),
     ("../minimal-host/src/memory_store/identity.rs", 1, false),
+    ("../minimal-host/src/memory_store/reinvitation.rs", 0, false),
+    ("../minimal-host/src/memory_store/credential.rs", 0, false),
+    ("../minimal-host/src/memory_store/records.rs", 0, false),
+    ("../minimal-host/src/memory_store/digest.rs", 1, false),
+    ("../minimal-host/src/memory_store/flow.rs", 0, false),
+    ("../minimal-host/src/memory_store/webauthn.rs", 0, false),
     // state の消費の経路と、その口の契約。
     ("src/passkey_state.rs", 9, false),
     ("src/passkey_state/finish.rs", 0, false),
@@ -154,10 +301,29 @@ fn checked_source(rel: &str, markers: usize) -> String {
     src
 }
 
-/// 本番のコード（最初の `#[cfg(test)]` より前）。
+/// 印の後ろが 1 つの module だけで、その閉じ括弧でファイルが終わるか（rustfmt 済みの字下げを前提にする）。
+fn ends_with_one_module(tail: &str) -> bool {
+    let tail = code(tail);
+    let top: Vec<&str> = tail
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with(' ') && !l.starts_with("#["))
+        .collect();
+    matches!(top[..], [open, "}"] if open.trim_start_matches("pub(crate) ").starts_with("mod ") && open.ends_with('{'))
+        && tail.trim_end().ends_with("\n}")
+}
+
+/// 本番のコード（最初の `#[cfg(test)]` より前）。後ろに本番のコードがあれば失敗する。
 fn production(rel: &str, markers: usize) -> String {
     let src = checked_source(rel, markers);
-    code(src.split(TEST_MARKER).next().unwrap())
+    if markers == 0 {
+        return code(&src);
+    }
+    let (head, tail) = src.split_once(TEST_MARKER).expect("区切りの数は確認済み");
+    assert!(
+        ends_with_one_module(tail),
+        "{rel}: 試験 module の後ろにコードがある"
+    );
+    code(head)
 }
 
 /// 走査の対象のコード。`cut` は末尾の試験 module を対象外にする。
@@ -228,6 +394,91 @@ fn foreign_uses(code: &str) -> Vec<&str> {
         .collect()
 }
 
+/// trait の `(見出し, fn の名前)`。見出しは `trait` の後ろから `{` まで（空白は除く）。
+fn trait_shape<'a>(code: &'a str, name: &str) -> (String, Vec<&'a str>) {
+    let start = code
+        .match_indices("trait ")
+        .map(|(i, m)| i + m.len())
+        .find(|i| words(&code[*i..]).next() == Some(name))
+        .unwrap_or_else(|| panic!("trait {name} が無い"));
+    let open = start + code[start..].find('{').expect("trait の本体");
+    let mut depth = 0usize;
+    let close = code[open..]
+        .char_indices()
+        .find(|(_, c)| {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .map(|(i, _)| open + i)
+        .expect("trait の閉じ括弧");
+    let header = code[start..open].split_whitespace().collect();
+    let mut body = words(&code[open..close]);
+    let mut fns = Vec::new();
+    while let Some(w) = body.next() {
+        if w == "fn" {
+            fns.extend(body.next());
+        }
+    }
+    (header, fns)
+}
+
+/// `use` の文の全体（空白を除く）と、残りの本文にある小文字で始まる `a::b` の経路。
+fn module_paths(code: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut uses = BTreeSet::new();
+    let mut body = String::new();
+    let mut statement: Option<String> = None;
+    for line in code.lines() {
+        let head = line.trim_start();
+        let head = head
+            .strip_prefix("pub(crate) ")
+            .or_else(|| head.strip_prefix("pub(super) "))
+            .or_else(|| head.strip_prefix("pub "))
+            .unwrap_or(head);
+        if statement.is_none() && head.starts_with("use ") {
+            statement = Some(String::new());
+        }
+        if let Some(mut s) = statement.take() {
+            s.extend(line.split_whitespace());
+            s.push(' ');
+            if line.contains(';') {
+                uses.insert(s.split_whitespace().collect());
+            } else {
+                statement = Some(s);
+            }
+        } else {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    // `::` の前後の空白と改行を詰めてから、経路の文字だけの塊に分ける。
+    let body = body
+        .split("::")
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("::");
+    let paths = body
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | ':' | '$'))
+        .flat_map(|chunk| {
+            // 型の注記などの単独の `:` で切る。
+            chunk
+                .replace("::", "\0")
+                .split(':')
+                .map(|p| p.replace('\0', "::"))
+                .collect::<Vec<_>>()
+        })
+        .filter(|p| {
+            let p = p.trim_end_matches("::");
+            p.contains("::") && !p.starts_with(char::is_uppercase)
+        })
+        .map(|p| p.trim_end_matches("::").to_string())
+        .collect();
+    (uses, paths)
+}
+
 fn awaits(code: &str) -> usize {
     code.matches(".await").count()
 }
@@ -292,6 +543,30 @@ fn finish_takes_only_the_listed_ports() {
     assert_eq!(ports_used(&binding, &traits), set(&BINDING_PORTS));
 }
 
+// 許可した口にメソッドや上位の trait が足されると落ちる。
+#[test]
+fn finish_ports_have_only_the_listed_methods() {
+    for (rel, markers, cut, expected_header, expected_fns) in PORT_SHAPES {
+        let src = target(rel, markers, cut);
+        let name = words(expected_header).next().unwrap();
+        let (header, fns) = trait_shape(&src, name);
+        assert_eq!(header, expected_header, "{rel}");
+        assert_eq!(fns, expected_fns, "{rel}: {name} の fn");
+    }
+}
+
+// `use` と、本文に直に書いた module の経路（`crate::`・`super::`・外の crate・子の module）は固定。
+#[test]
+fn finish_path_refers_only_to_listed_paths() {
+    for ((rel, expected_uses, expected_paths), exit) in PATH_TARGETS.iter().zip(EXIT_TARGETS) {
+        let (exit_rel, markers, cut, ..) = exit;
+        assert_eq!(*rel, exit_rel, "2 つの表の対象が違う");
+        let (uses, paths) = module_paths(&target(rel, markers, cut));
+        assert_eq!(uses, set(expected_uses), "{rel}: use");
+        assert_eq!(paths, set(expected_paths), "{rel}: 経路");
+    }
+}
+
 // trait の引数を通らない出口（関数の引数・タスクの起動・外の crate）が無い。
 #[test]
 fn finish_has_no_other_exit() {
@@ -330,9 +605,7 @@ fn finish_call_sites_are_fixed() {
         }
         rs_files(&dir.join("src"), &mut files);
     }
-    let excluded = manifest("src/invitation/tests");
-    let excluded = excluded.strip_prefix(manifest("")).unwrap();
-    let excluded = crates.join("core").join(excluded);
+    let excluded = crates.join("core/src/invitation/tests");
     let mut found = BTreeMap::new();
     let mut scanned = 0;
     for file in files {
@@ -384,6 +657,46 @@ fn scanner_controls() {
         trait_names("pub(crate) trait A<T>: B {\npub trait C {\ntrait D:\n").collect::<Vec<_>>(),
         ["A", "C", "D"]
     );
+    // 許可した口に同期のメソッドと上位の trait を足した形。
+    let widened = code(concat!(
+        "pub trait InvitationStore: Send + Relay {\n",
+        "    fn redeem_invitation(&self) -> impl Future<Output = ()> + Send;\n",
+        "    fn publish_completion(&self, _: &PrincipalId) {}\n",
+        "    async fn more(&self);\n}\n",
+        "fn outside() {}",
+    ));
+    assert_eq!(
+        trait_shape(&widened, "InvitationStore"),
+        (
+            "InvitationStore:Send+Relay".to_string(),
+            vec!["redeem_invitation", "publish_completion", "more"]
+        )
+    );
+    // `use` を使わずに経路を直に書く形。
+    let (uses, paths) = module_paths(&code(concat!(
+        "use crate::{\n    a::B,\n};\n",
+        "fn f(x: relay::T) { crate::relay::announce(x); super ::g();\n",
+        "    ::ext::send(); other_crate::\n    h(); Self::i(); Type::j(); }",
+    )));
+    assert_eq!(uses, set(&["usecrate::{a::B,};"]));
+    assert_eq!(
+        paths,
+        set(&[
+            "::ext::send",
+            "crate::relay::announce",
+            "other_crate::h",
+            "relay::T",
+            "super::g",
+        ])
+    );
+    // 試験 module の後ろに本番のコードを足した形。
+    assert!(ends_with_one_module("\nmod tests {\n    fn t() {}\n}\n"));
+    assert!(!ends_with_one_module(
+        "\nmod tests {\n    fn t() {}\n}\nfn late() {}\n"
+    ));
+    assert!(!ends_with_one_module(
+        "\nmod tests {\n}\nimpl X {\n    fn late() {}\n}\n"
+    ));
     let ignored = code("// complete_registration(); webhook\n    complete_registration_x();");
     assert!(calls(&ignored).is_empty());
     assert!(notice_words(&ignored).is_empty());
