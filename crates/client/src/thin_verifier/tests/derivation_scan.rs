@@ -348,7 +348,7 @@ fn ocl54_d6_positive_controls() {
 }
 
 /// D7（`TASK-320`。`OCL-59` の (a)）: 照合に関わる型・口の名前。
-const CALLBACK_TYPES: [&str; 17] = [
+const CALLBACK_TYPES: [&str; 18] = [
     "RequestState",
     "Nonce",
     "CodeVerifier",
@@ -366,6 +366,7 @@ const CALLBACK_TYPES: [&str; 17] = [
     "BegunAuthorization",
     "PeekOutcome",
     "ConsumeOutcome",
+    "PendingAuthorizationStore",
 ];
 
 /// D7: 素の `pub`（`pub(..)` は除く）の行が、照合の型・口の名前を出す。

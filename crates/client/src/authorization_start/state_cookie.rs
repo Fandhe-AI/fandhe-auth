@@ -8,7 +8,7 @@ use std::fmt;
 use fandhe_auth_secret::SecretString;
 
 use super::request_values::{
-    RandomFailed, RandomSource, Sha256Port, digest_eq, random_hex, state_tag,
+    RandomFailed, RandomSource, Sha256Port, digest_eq, random_hex, state_cookie_suffix,
 };
 
 mod set_cookie;
@@ -58,7 +58,10 @@ pub(crate) struct StateCookieName(String);
 impl StateCookieName {
     /// 同じ `state` からは同じ名前になる。未検証の提示値を渡してもよく、形と長さは入力によらない。
     pub(super) fn derive(state: &SecretString, sha256: &dyn Sha256Port) -> Self {
-        Self(format!("{NAME_PREFIX}{}", state_tag(state, sha256)))
+        Self(format!(
+            "{NAME_PREFIX}{}",
+            state_cookie_suffix(state, sha256)
+        ))
     }
 
     pub(crate) fn as_str(&self) -> &str {

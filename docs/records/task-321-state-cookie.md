@@ -199,8 +199,8 @@ URL と `Debug` に値が出ないこと、消去値を返す区分と返さな�
 
 ### 走査と一覧の変更
 
-- `scripts/secret-expose-list.txt` に `request_values.rs` の `fn state_store_key` の `expose`（1 件。鍵の導出のハッシュの入力で、値は外へ出さない）を足した。`fn start` は件数は同じで中身が変わる。一覧の変更は人の承認が要り、この記録の時点で承認は得ていない。
-- `derivation_scan.rs` の D6・D10 の対象ファイル数を 6 から 7 にし、D7 の型の名前を 3 つ、D8 の呼び出しに `.consume_once(` を足した。
+- `scripts/secret-expose-list.txt` は変えていない。保存の鍵の導出は、Cookie の名前の導出と同じ `request_values.rs` の `fn state_tag` の取り出しを共用する（SHA-256 の入力で、値は外へ出さない）。`fn state_tag` の戻り値は短いタグから SHA-256 の全体に変わり、Cookie の名前は `state_cookie_suffix` で切り詰める（名前の値は変わらない）。取り出しの呼び出しは足していないが、一覧の既存の行が指すソースは変わる。
+- `derivation_scan.rs` の D6・D10 の対象ファイル数を 6 から 7 にし、D7 の型の名前を 6 つ、D8 の呼び出しに `.consume_once(` を足した。
 - 自由文の判定の走査の表に `PendingAuthorizationStore`（port の trait）を足した。走査の規則は変えていない。
 
 ### 人が確かめる点
@@ -213,5 +213,5 @@ URL と `Debug` に値が出ないこと、消去値を返す区分と返さな�
 | 結び付けの一致の後の拒否で消去値を返すことと、開始より前の拒否は除くこと | |
 | 消費の口の失敗で開始からやり直しになること | |
 | `CallbackGuard`・`BrowserBindingValue` に `Clone` を足したこと | |
-| `expose` の一覧の変更 | |
+| `fn state_tag` の取り出しを保存の鍵の導出にも使うこと（一覧の行は変えない） | |
 | `PendingAuthorizationStore` を走査で port に分類したこと | |

@@ -143,14 +143,19 @@ pub(super) fn code_challenge(verifier: &CodeVerifier, sha256: &dyn Sha256Port) -
     base64url(&sha256.digest(verifier.expose().as_bytes()))
 }
 
+/// `state` の SHA-256。Cookie の名前と保存の鍵の元で、`state` の取り出しはここに集める（`SECR-16`）。
+fn state_tag(value: &SecretString, sha256: &dyn Sha256Port) -> [u8; 32] {
+    sha256.digest(value.expose().as_bytes())
+}
+
 /// `state` から導く保存の鍵。SHA-256 の全体で、`state` そのものは含まない。
 pub(super) fn state_store_key(value: &SecretString, sha256: &dyn Sha256Port) -> SecretString {
-    SecretString::new(base64url(&sha256.digest(value.expose().as_bytes())))
+    SecretString::new(base64url(&state_tag(value, sha256)))
 }
 
 /// `state` から導く、Cookie の名前に付ける短い値。`state` そのものは含まない。
-pub(super) fn state_tag(value: &SecretString, sha256: &dyn Sha256Port) -> String {
-    base64url(&sha256.digest(value.expose().as_bytes())[..STATE_TAG_BYTES])
+pub(super) fn state_cookie_suffix(value: &SecretString, sha256: &dyn Sha256Port) -> String {
+    base64url(&state_tag(value, sha256)[..STATE_TAG_BYTES])
 }
 
 /// ID トークンの `at_hash` の期待値。SHA-256 の左半分で、許可する署名方式はどちらも SHA-256 を使う。

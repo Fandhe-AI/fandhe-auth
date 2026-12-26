@@ -1,8 +1,6 @@
 //! 保存の口の契約の試験と、試験専用のメモリの保存〔モック〕。
 //! プロセス内のロックは、プロセスをまたぐ原子性の証拠にならない（`ACPT-7`・`CG-2`）。
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,8 +18,13 @@ fn ready<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// 値がある行は未消費、`None` は消費済みの印。
-type Rows = HashMap<String, Option<PendingAuthorization>>;
+/// 値がある行は未消費、`None` は消費済みの印。鍵は秘密値の型のまま持ち、探すときだけ取り出す。
+type Rows = Vec<(PendingKey, Option<PendingAuthorization>)>;
+
+fn position(rows: &Rows, key: &PendingKey) -> Option<usize> {
+    rows.iter()
+        .position(|(stored, _)| stored.0.expose() == key.0.expose())
+}
 
 #[derive(Default)]
 pub(in super::super) struct MemoryPendingStore {
@@ -41,17 +44,17 @@ impl PendingAuthorizationStore for MemoryPendingStore {
         key: PendingKey,
         pending: PendingAuthorization,
     ) -> impl Future<Output = Result<PutOutcome, PendingStoreFailed>> + Send {
-        let outcome = self
-            .rows
-            .lock()
-            .map_err(|_| PendingStoreFailed)
-            .map(|mut rows| match rows.entry(key.0.expose().to_owned()) {
-                Entry::Occupied(_) => PutOutcome::AlreadyExists,
-                Entry::Vacant(row) => {
-                    row.insert(Some(pending));
-                    PutOutcome::Stored
-                }
-            });
+        let outcome =
+            self.rows
+                .lock()
+                .map_err(|_| PendingStoreFailed)
+                .map(|mut rows| match position(&rows, &key) {
+                    Some(_) => PutOutcome::AlreadyExists,
+                    None => {
+                        rows.push((key, Some(pending)));
+                        PutOutcome::Stored
+                    }
+                });
         std::future::ready(outcome)
     }
 
@@ -63,7 +66,7 @@ impl PendingAuthorizationStore for MemoryPendingStore {
             .rows
             .lock()
             .map_err(|_| PendingStoreFailed)
-            .map(|rows| match rows.get(key.0.expose()) {
+            .map(|rows| match position(&rows, key).map(|i| &rows[i].1) {
                 Some(Some(pending)) => PeekOutcome::Pending(pending.guard.clone()),
                 Some(None) => PeekOutcome::Consumed,
                 None => PeekOutcome::NotFound,
@@ -76,17 +79,17 @@ impl PendingAuthorizationStore for MemoryPendingStore {
         key: &PendingKey,
     ) -> impl Future<Output = Result<ConsumeOutcome, PendingStoreFailed>> + Send {
         self.consumes.fetch_add(1, Ordering::SeqCst);
-        let outcome = self
-            .rows
-            .lock()
-            .map_err(|_| PendingStoreFailed)
-            .map(|mut rows| match rows.get_mut(key.0.expose()) {
-                Some(row) => match row.take() {
-                    Some(pending) => ConsumeOutcome::Consumed(Box::new(pending)),
-                    None => ConsumeOutcome::AlreadyConsumed,
-                },
-                None => ConsumeOutcome::NotFound,
-            });
+        let outcome =
+            self.rows
+                .lock()
+                .map_err(|_| PendingStoreFailed)
+                .map(|mut rows| match position(&rows, key) {
+                    Some(i) => match rows[i].1.take() {
+                        Some(pending) => ConsumeOutcome::Consumed(Box::new(pending)),
+                        None => ConsumeOutcome::AlreadyConsumed,
+                    },
+                    None => ConsumeOutcome::NotFound,
+                });
         std::future::ready(outcome)
     }
 }
@@ -143,7 +146,14 @@ fn peek_does_not_change_the_row_and_consume_leaves_only_a_mark() {
     assert!(matches!(second, ConsumeOutcome::AlreadyConsumed));
     let seen = ready(store.peek(&key("a"))).unwrap();
     assert!(matches!(seen, PeekOutcome::Consumed));
-    assert!(store.rows.lock().unwrap().values().all(Option::is_none));
+    assert!(
+        store
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, row)| row.is_none())
+    );
     let unknown = ready(store.peek(&key("b"))).unwrap();
     assert!(matches!(unknown, PeekOutcome::NotFound));
     let unknown = ready(store.consume_once(&key("b"))).unwrap();

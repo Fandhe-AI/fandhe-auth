@@ -16,8 +16,8 @@ const CONCURRENT: usize = 8;
 
 /// 1 回の認可要求について、ブラウザと偽の Provider が持つ値。
 struct Flow {
-    state: String,
-    binding: String,
+    state: SecretString,
+    binding: SecretString,
     exchange: Exchange,
     verifier: Verifier,
 }
@@ -33,18 +33,21 @@ impl Flow {
                 .split('&')
                 .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
                 .unwrap()
-                .to_owned()
         };
         Self {
-            state: value("state"),
-            exchange: Exchange::with_challenge(value("code_challenge")),
+            state: SecretString::new(value("state")),
+            exchange: Exchange::with_challenge(value("code_challenge").to_owned()),
             verifier: Verifier::with(TestClaim::Str(SecretString::new(value("nonce")))),
-            binding: binding_of(begun.state_cookie),
+            binding: SecretString::new(binding_of(begun.state_cookie)),
         }
     }
 
     fn params(&self) -> CallbackParams {
-        params(Some(&self.state), Some("code"), &self.binding)
+        params(
+            Some(self.state.expose()),
+            Some("code"),
+            self.binding.expose(),
+        )
     }
 
     fn call<S: PendingAuthorizationStore>(
@@ -107,7 +110,7 @@ fn ocl49_a_state_that_was_never_stored_is_rejected() {
     let flow = Flow::begin(&store, &random);
     for i in 0..ATTEMPTS {
         let unknown = format!("{i:0>32}");
-        let callback = params(Some(&unknown), Some("code"), &flow.binding);
+        let callback = params(Some(&unknown), Some("code"), flow.binding.expose());
         let got = seen(flow.call(&store, callback, Some(NOW)));
         assert_eq!(got, (Some(CallbackRejected::StateNotFound), false), "i={i}");
     }
@@ -123,14 +126,14 @@ fn ocl49_a_callback_from_another_browser_does_not_consume() {
     for i in 0..ATTEMPTS {
         let victim = Flow::begin(&store, &random);
         let attacker = Flow::begin(&store, &random);
-        let wrong = format!("{}0", victim.binding);
+        let wrong = SecretString::new(format!("{}0", victim.binding.expose()));
         for (binding, want) in [
             (None, R::BrowserBindingMissing),
-            (Some(wrong.as_str()), R::BrowserBindingMismatch),
-            (Some(attacker.binding.as_str()), R::BrowserBindingMismatch),
+            (Some(wrong.expose()), R::BrowserBindingMismatch),
+            (Some(attacker.binding.expose()), R::BrowserBindingMismatch),
         ] {
-            let callback =
-                params_with_iss(Some(&victim.state), Some(ISSUER), Some("code"), binding);
+            let state = Some(victim.state.expose());
+            let callback = params_with_iss(state, Some(ISSUER), Some("code"), binding);
             let got = seen(victim.call(&store, callback, Some(NOW)));
             assert_eq!(got, (Some(want), false), "i={i}");
         }
@@ -230,10 +233,10 @@ fn ocl49_a_state_that_failed_after_consuming_stays_used() {
 
     let flow = Flow::begin(&store, &random);
     let other_issuer = params_with_iss(
-        Some(&flow.state),
+        Some(flow.state.expose()),
         Some("https://other.example"),
         Some("code"),
-        Some(&flow.binding),
+        Some(flow.binding.expose()),
     );
     let got = seen(flow.call(&store, other_issuer, Some(NOW)));
     assert_eq!(got, (Some(CallbackRejected::IssParamMismatch), true));
@@ -353,7 +356,7 @@ fn ocl49_a_callback_without_state_does_not_read_the_store() {
         ..Broken::default()
     };
     let flow = Flow::begin(&store, &CountingRandom::default());
-    let callback = params(None, Some("code"), &flow.binding);
+    let callback = params(None, Some("code"), flow.binding.expose());
     let got = seen(flow.call(&store, callback, Some(NOW)));
     assert_eq!(got, (Some(CallbackRejected::StateMismatch), false));
     assert_eq!(store.consumes.load(Ordering::SeqCst), 0);
