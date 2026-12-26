@@ -2,7 +2,7 @@
 //!
 //! 試験の書き手が最初に写す見本で、文書の手順の番号とコメントの番号が対応する。呼び出し元は試験ビルドだけ。
 //! Docker・ネットワークなし（`make test` で必ず流れる。`#[ignore]` を付けない）。値は試験の中だけの仮の値
-//! （A-2026-10-28-1・A-2026-10-28-14）。Host は TASK-716 の完了まで起動しない。Fake の Host は置かず、達成に数えない（ACPT-7）。
+//! （A-2026-10-28-1・A-2026-10-28-14）。このサンプルは Host を渡さない（Host の起動は `tests/host.rs`）。Fake の Host は置かず、達成に数えない（ACPT-7）。
 //! stub の合格を実物の合格に数えない（A-2026-10-28-9）。複数インスタンスは作らない（組込み先の担当）。
 
 use std::path::Path;
@@ -95,7 +95,7 @@ fn sample_starts_stubs_records_and_stops() {
     )
     .unwrap();
 
-    // 手順 4: 起動した種類を確かめる（Host・Database は起動しない）。
+    // 手順 4: 起動した種類を確かめる（この構成では Host・Database を起動しない）。
     assert_eq!(
         running.kinds(),
         vec![ComponentKind::RpStub, ComponentKind::ConsoleStub]

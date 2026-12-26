@@ -77,6 +77,8 @@ enum Mutation {
     ReplacesBody,
     EncodesBody,
     EncodesLargeBodyOnly,
+    NormalizesBody,
+    SkipsRequestsWithBody,
 }
 
 /// 同じ方法・ヘッダ・本文で `url` へ送る要求。
@@ -108,6 +110,11 @@ fn encoded(req: OutboundRequest, mutation: Mutation) -> OutboundRequest {
         mutation,
         Mutation::ReplacesBody | Mutation::EncodesBody | Mutation::EncodesLargeBodyOnly
     );
+    if matches!(mutation, Mutation::NormalizesBody) {
+        let body = req.body().map_or("", SecretString::expose);
+        let normalized = body.replace("%2E", ".");
+        return copy_to(&req, req.url().to_owned()).with_body(SecretString::new(normalized));
+    }
     let mut changed = copy_to(&req, req.url().to_owned());
     if let Some((name, value)) = header {
         changed = changed.with_header(name, SecretString::new(value));
@@ -253,11 +260,18 @@ impl OutboundHttp for Mutant {
                 .send(req)
                 .await
                 .map(|_| OutboundResponse::new(201, Vec::new(), SecretString::new(""))),
+            Mutation::SkipsRequestsWithBody if req.body().is_some() => Ok(OutboundResponse::new(
+                200,
+                Vec::new(),
+                SecretString::new(""),
+            )),
+            Mutation::SkipsRequestsWithBody => self.inner.send(req).await,
             Mutation::AddsGzipEncodingHeader
             | Mutation::AddsIdentityEncodingHeader
             | Mutation::ReplacesBody
             | Mutation::EncodesBody
-            | Mutation::EncodesLargeBodyOnly => self.inner.send(encoded(req, self.mutation)).await,
+            | Mutation::EncodesLargeBodyOnly
+            | Mutation::NormalizesBody => self.inner.send(encoded(req, self.mutation)).await,
         }
     }
 }
@@ -561,6 +575,7 @@ fn encoding_the_content_is_detected() {
             &[ContentEncodingAdded],
         ),
         (Mutation::ReplacesBody, &[BodyChanged]),
+        (Mutation::NormalizesBody, &[BodyChanged]),
         (Mutation::EncodesBody, &[ContentEncodingAdded, BodyChanged]),
         (
             Mutation::EncodesLargeBodyOnly,
@@ -573,4 +588,17 @@ fn encoding_the_content_is_detected() {
             .collect();
         assert_eq!(run_mutant(mutation).failures(), expected);
     }
+}
+
+/// 要求の件数を見て、送らない実装を「付けていない」と数えない。
+#[test]
+fn answering_without_sending_the_body_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::SkipsRequestsWithBody).failures(),
+        [
+            (OutboundCase::Redirect, OutboundViolation::WrongStatus),
+            (OutboundCase::Redirect, OutboundViolation::RequestCount),
+            (OutboundCase::Unencoded, OutboundViolation::RequestCount),
+        ]
+    );
 }

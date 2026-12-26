@@ -20,7 +20,7 @@ use super::session_acr::{AcrUndecided, SessionAcr, decide_session_acr};
 use crate::db_contract::{SessionAuthentication, SessionOrigin};
 
 // TODO(TASK-342): `amr` の発行規則の全体と、発行への結線はこの型を使って足す。
-// TODO(TASK-733): 外部ログインのセッションの値は利用者の決定待ち。
+// TODO(TASK-733): 外部ログインのセッションの値は利用者の決定待ち。追跡は #8018。
 
 const PASSKEY_UV_AMR: [&str; 2] = ["pop", "mfa"];
 

@@ -1,15 +1,15 @@
 //! TLS の模擬の受け口（`127.0.0.1`）。故障は実装へ注入せず、受け口の側で起こす。
 //!
-//! 持つのは件数だけ（接続・握手・読み終えた要求・`Content-Encoding` の付いた要求・本文の不一致）で、
-//! 受けたヘッダの値と本文を残さない。期待の本文として持つのは試験のダミーだけ。
+//! 持つのは件数（接続・握手・読み終えた要求・`Content-Encoding` の付いた要求・本文の不一致・合図で書いた後続など）と、
+//! 数え切る目印だけで、受けたヘッダの値と本文を残さない。期待の本文として持つのは試験のダミーだけ。
 //! `Drop` で待ち受けと全ての接続を止める。
 
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::{ServerConfig, ServerConnection, Stream};
 
@@ -22,6 +22,8 @@ const DRIP_BODY: usize = 16;
 const IDLE: Duration = Duration::from_millis(5);
 /// 相手が黙っても受け口のスレッドが残らないための上限（試験の固定値）。
 const READ_LIMIT: Duration = Duration::from_secs(10);
+/// 目印の接続が受け付けられるまで待つ上限（試験の固定値）。
+const MARK_LIMIT: Duration = Duration::from_secs(5);
 
 /// 受け口の振る舞い。
 #[derive(Debug, Clone)]
@@ -31,11 +33,25 @@ pub(super) enum Behavior {
     /// 要求を読み、`delay` だけ待ってから、この応答を返して閉じる。
     AnswerAfter { delay: Duration, response: Vec<u8> },
     /// 要求を読み、この応答を返して、`close_notify` を送らずに切る。
+    CutWithoutCloseNotify(Vec<u8>),
+    /// 要求を読み、この応答と `close_notify` を 1 回の書き込みで返し、TCP は閉じない。
     /// 組み立てるのはクレート内の試験だけ。
     #[cfg_attr(not(test), expect(dead_code))]
-    CutWithoutCloseNotify(Vec<u8>),
+    CloseNotifyWithResponse(Vec<u8>),
+    /// 接続を受けて、握手をせず切る。
+    CutBeforeHandshake,
     /// 接続を受けて、握手をせず黙る。
     SilentBeforeHandshake,
+    /// 要求を読んで `response` を返し、`signal` が立ったら一度だけ下ろして `extra` を書く。
+    /// `extra` が空なら、代わりに書く側を閉じる。組み立てるのはクレート内の試験だけ。
+    #[cfg_attr(not(test), expect(dead_code))]
+    LateAfterResponse {
+        response: Vec<u8>,
+        extra: Vec<u8>,
+        signal: Arc<AtomicBool>,
+    },
+    /// 接続を閉じず、要求を読むたびにこの応答を返す。
+    KeepAlive(Vec<u8>),
     /// 要求を読んで黙る。
     SilentAfterRequest,
     /// 本文を `interval` ごとに 1 バイトずつ、16 回で返し終える。
@@ -49,6 +65,13 @@ struct Counters {
     requests: AtomicUsize,
     content_encoded: AtomicUsize,
     altered_bodies: AtomicUsize,
+    /// 合図の後の書き込みか切断を終えた件数。
+    late: AtomicUsize,
+    /// 数えない目印の接続の送り元。
+    marker: Mutex<Option<SocketAddr>>,
+    marks: AtomicUsize,
+    /// 扱い終えて閉じた接続の件数。
+    closed: AtomicUsize,
     stop: AtomicBool,
 }
 
@@ -123,6 +146,14 @@ impl Peer {
                     break;
                 }
                 let Ok(stream) = stream else { continue };
+                {
+                    let mut marker = shared.marker.lock().unwrap_or_else(PoisonError::into_inner);
+                    if marker.is_some() && stream.peer_addr().ok() == *marker {
+                        *marker = None;
+                        shared.marks.fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    }
+                }
                 shared.connections.fetch_add(1, Ordering::SeqCst);
                 let (config, behavior, counters) =
                     (Arc::clone(&config), behavior.clone(), Arc::clone(&shared));
@@ -130,6 +161,7 @@ impl Peer {
                 handlers.push(thread::spawn(move || {
                     // 相手が先に閉じるのは試験の範囲なので、失敗は捨てる。
                     let _ = serve(stream, config, &behavior, expected.as_deref(), &counters);
+                    counters.closed.fetch_add(1, Ordering::SeqCst);
                 }));
             }
             for handler in handlers {
@@ -147,14 +179,46 @@ impl Peer {
         self.address
     }
 
-    #[cfg(test)]
     pub(super) fn connections(&self) -> usize {
         self.counters.connections.load(Ordering::SeqCst)
+    }
+
+    /// ここまでに届いた接続を数え切った件数。目印の接続を 1 本張り、受け付けられてから読む
+    /// （受け付けは届いた順）。目印は件数に含めない。確かめられなければ `None`。
+    pub(super) fn settled_connections(&self) -> Option<usize> {
+        let before = self.counters.marks.load(Ordering::SeqCst);
+        let _mark = {
+            let mut marker = self
+                .counters
+                .marker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let stream = TcpStream::connect_timeout(&self.address, MARK_LIMIT).ok()?;
+            *marker = Some(stream.local_addr().ok()?);
+            stream
+        };
+        let until = Instant::now() + MARK_LIMIT;
+        while self.counters.marks.load(Ordering::SeqCst) == before {
+            if Instant::now() >= until {
+                return None;
+            }
+            thread::sleep(IDLE);
+        }
+        Some(self.connections())
+    }
+
+    #[cfg(test)]
+    pub(super) fn late_writes(&self) -> usize {
+        self.counters.late.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
     pub(super) fn handshakes(&self) -> usize {
         self.counters.handshakes.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn closed_connections(&self) -> usize {
+        self.counters.closed.load(Ordering::SeqCst)
     }
 
     pub(super) fn requests(&self) -> usize {
@@ -195,6 +259,9 @@ fn serve(
         counters.hold();
         return Ok(());
     }
+    if matches!(behavior, Behavior::CutBeforeHandshake) {
+        return Ok(());
+    }
     socket.set_read_timeout(Some(READ_LIMIT))?;
     socket.set_write_timeout(Some(READ_LIMIT))?;
     let mut connection = ServerConnection::new(config).map_err(io::Error::other)?;
@@ -205,8 +272,38 @@ fn serve(
     let mut secured = Stream::new(&mut connection, &mut socket);
     receive(&mut secured, expected, counters)?;
     match behavior {
-        Behavior::SilentBeforeHandshake => {}
+        Behavior::CutBeforeHandshake | Behavior::SilentBeforeHandshake => {}
         Behavior::SilentAfterRequest => counters.hold(),
+        Behavior::KeepAlive(response) => loop {
+            secured.write_all(response)?;
+            secured.flush()?;
+            if !next_request_arrives(secured.sock, counters)? {
+                return Ok(());
+            }
+            receive(&mut secured, expected, counters)?;
+        },
+        Behavior::LateAfterResponse {
+            response,
+            extra,
+            signal,
+        } => {
+            secured.write_all(response)?;
+            secured.flush()?;
+            while !signal.swap(false, Ordering::SeqCst) {
+                if !counters.pause(IDLE) {
+                    return Ok(());
+                }
+            }
+            if extra.is_empty() {
+                secured.sock.shutdown(Shutdown::Write)?;
+            } else {
+                secured.write_all(extra)?;
+                secured.flush()?;
+            }
+            counters.late.fetch_add(1, Ordering::SeqCst);
+            counters.hold();
+            return Ok(());
+        }
         Behavior::Answer(response) => secured.write_all(response)?,
         Behavior::AnswerAfter { delay, response } => {
             if !counters.pause(*delay) {
@@ -217,6 +314,18 @@ fn serve(
         Behavior::CutWithoutCloseNotify(response) => {
             secured.write_all(response)?;
             return secured.flush();
+        }
+        Behavior::CloseNotifyWithResponse(response) => {
+            // 分けて送ると、相手が `close_notify` を受け取る前に使い回しを決めうる。
+            connection.writer().write_all(response)?;
+            connection.send_close_notify();
+            let mut records = Vec::new();
+            while connection.wants_write() {
+                connection.write_tls(&mut records)?;
+            }
+            socket.write_all(&records)?;
+            counters.hold();
+            return Ok(());
         }
         Behavior::Drip { interval } => {
             secured.write_all(DRIP_HEAD)?;
@@ -237,6 +346,29 @@ fn serve(
     Ok(())
 }
 
+/// 次の要求の先頭が届くまで待つ。相手が閉じたか、受け口が止まるなら `false`。
+///
+/// `peek` で待つので、途中まで届いた要求を打ち切りで捨てない。
+fn next_request_arrives(socket: &TcpStream, counters: &Counters) -> io::Result<bool> {
+    socket.set_read_timeout(Some(IDLE))?;
+    let arrived = loop {
+        if counters.stopped() {
+            break false;
+        }
+        match socket.peek(&mut [0u8; 1]) {
+            Ok(count) => break count > 0,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    };
+    socket.set_read_timeout(Some(READ_LIMIT))?;
+    Ok(arrived)
+}
+
 /// 要求を 1 つ読んで数える。要求の件数を最後に足し、応答を受けた側が古い件数を読まないようにする。
 fn receive(source: &mut impl Read, expected: Option<&[u8]>, counters: &Counters) -> io::Result<()> {
     let received = read_request(source, expected)?;
@@ -254,7 +386,7 @@ fn receive(source: &mut impl Read, expected: Option<&[u8]>, counters: &Counters)
 struct Received {
     /// ヘッダかトレーラーに `Content-Encoding` がある（値は見ない。`RVPG-16` は付けた件数を数える）。
     content_encoded: bool,
-    /// 本文（chunked は復号後）が期待と違うか、`Content-Length` を超える余りがあるか、
+    /// 本文（chunked は復号後）が期待と違うか、本文の終わりの後に余りがあるか、
     /// `chunked` 以外の `Transfer-Encoding` を含む。
     altered: bool,
 }
@@ -262,8 +394,8 @@ struct Received {
 /// ヘッダと本文（`Content-Length` 分か chunked の終わりまで）を読み切る。中身は照合して捨てる。
 ///
 /// `Transfer-Encoding` は `chunked` だけを復号し、ほかの値を含む要求は本文の改変に数える。
-/// chunked でない本文は `Content-Length` の分（無ければ 0）だけを照合する。それを超える余りは、
-/// 本文を読み終えた時点で届いていた分だけを改変に数える。
+/// chunked でない本文は `Content-Length` の分（無ければ 0）だけを照合する。本文の終わりの後の余りは、
+/// chunked も含めて、本文を読み終えた時点で届いていた分だけを改変に数える。
 fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<Received> {
     let mut received = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -277,7 +409,6 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
                 .map(|coding| coding.trim().to_ascii_lowercase())
                 .collect();
             let rest = &received[at + 4..];
-            let mut excess = false;
             let body = if codings.last().is_some_and(|last| last == "chunked") {
                 dechunk(rest)?
             } else {
@@ -287,16 +418,20 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
                             .then(|| value.trim().parse::<usize>().ok())?
                     })
                     .unwrap_or(0);
-                excess = rest.len() > length;
-                rest.get(..length).map(|body| (body.to_vec(), false))
+                rest.get(..length).map(|body| Body {
+                    bytes: body.to_vec(),
+                    encoded_trailer: false,
+                    excess: rest.len() > length,
+                })
             };
-            if let Some((body, encoded_trailer)) = body {
+            if let Some(body) = body {
                 let other_coding = !(codings.is_empty() || codings == ["chunked"]);
                 return Ok(Received {
-                    content_encoded: encoded_trailer
+                    content_encoded: body.encoded_trailer
                         || fields().any(|(name, _)| is_content_encoding(name)),
-                    altered: expected
-                        .is_some_and(|expected| other_coding || excess || expected != body),
+                    altered: expected.is_some_and(|expected| {
+                        other_coding || body.excess || expected != body.bytes
+                    }),
                 });
             }
         }
@@ -312,13 +447,21 @@ fn is_content_encoding(name: &str) -> bool {
     name.trim().eq_ignore_ascii_case("content-encoding")
 }
 
-/// chunked の本文を復号する。
-/// - 戻り値: 本文と、トレーラーに `Content-Encoding` があるか。終わりが未着なら `None`
+/// 終わりまで届いた本文。
+struct Body {
+    bytes: Vec<u8>,
+    /// トレーラーに `Content-Encoding` がある。
+    encoded_trailer: bool,
+    /// 本文の終わりの後に、届いているバイトがある。
+    excess: bool,
+}
+
+/// chunked の本文を復号する。終わりが未着なら `None`。
 /// - エラー: 大きさの行やチャンクの区切りが壊れている
-fn dechunk(mut data: &[u8]) -> io::Result<Option<(Vec<u8>, bool)>> {
+fn dechunk(mut data: &[u8]) -> io::Result<Option<Body>> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let line_end = |data: &[u8]| data.windows(2).position(|w| w == b"\r\n");
-    let mut body = Vec::new();
+    let mut bytes = Vec::new();
     loop {
         let Some(at) = line_end(data) else {
             return Ok(None);
@@ -339,19 +482,23 @@ fn dechunk(mut data: &[u8]) -> io::Result<Option<(Vec<u8>, bool)>> {
         if &data[size..end] != b"\r\n" {
             return Err(invalid());
         }
-        body.extend_from_slice(&data[..size]);
+        bytes.extend_from_slice(&data[..size]);
         data = &data[end..];
     }
-    let mut encoded = false;
+    let mut encoded_trailer = false;
     loop {
         let Some(at) = line_end(data) else {
             return Ok(None);
         };
         if at == 0 {
-            return Ok(Some((body, encoded)));
+            return Ok(Some(Body {
+                bytes,
+                encoded_trailer,
+                excess: data.len() > 2,
+            }));
         }
         let line = String::from_utf8_lossy(&data[..at]);
-        encoded |= line
+        encoded_trailer |= line
             .split_once(':')
             .is_some_and(|(name, _)| is_content_encoding(name));
         data = &data[at + 2..];
@@ -387,6 +534,10 @@ mod tests {
             "content-encoding: gzip\r\n",
             "Content-Encoding: identity\r\n",
             "CONTENT-ENCODING:\r\n",
+            // 同じ名前の行が 2 つある形・ほかの行の後にある形・値を次の行へ折り返した形。
+            "Content-Encoding: gzip\r\nContent-Encoding: br\r\n",
+            "Content-Type: text/plain\r\nContent-Encoding: gzip\r\n",
+            "Content-Encoding:\r\n gzip\r\n",
         ] {
             assert!(read(header, b"a=1", None).content_encoded, "{header:?}");
         }
@@ -455,6 +606,23 @@ mod tests {
         }
         let other = read_raw(&chunked("chunked", split), b"logout_token=b").expect("request");
         assert!(other.altered);
+    }
+
+    #[test]
+    fn bytes_after_a_chunked_body_are_altered() {
+        for ending in ["0\r\n\r\n", "0\r\nX-Test: v\r\n\r\n"] {
+            for (excess, altered) in [("", false), ("a", true), ("0\r\n\r\n", true)] {
+                let message = chunked("chunked", &format!("3\r\na=1\r\n{ending}{excess}"));
+                // 1 回の読みで届く形と、分かれて届く形。
+                let whole = read_request(&mut message.as_bytes(), Some(b"a=1")).expect("request");
+                assert_eq!(whole.altered, altered, "{ending:?} {excess:?}");
+                let (first, second) = message
+                    .as_bytes()
+                    .split_at(message.len() - excess.len() - 1);
+                let split = read_request(&mut first.chain(second), Some(b"a=1")).expect("request");
+                assert_eq!(split.altered, altered, "{ending:?} {excess:?}");
+            }
+        }
     }
 
     #[test]

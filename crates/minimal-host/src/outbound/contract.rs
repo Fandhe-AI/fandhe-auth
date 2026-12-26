@@ -66,6 +66,7 @@ pub enum OutboundCase {
     /// 前者は 200、後者は `Tls` で、要求は前者の 1 件のまま（`HOST-7`・`RVPG-50`）。
     UntrustedCa,
     /// 3xx を返す受け口。3xx がそのまま返り、要求は 1 件で、移動先への要求は増えない（`HOST-7` の (2)・`RVPG-51`）。
+    /// 生の口の形で、`Err(Redirected)` は不合格。Plugin 用の口の `RedirectToInternal` はどちらも合格とする。
     Redirect,
     /// 本文を持つ POST。200 が返り、要求は 1 件で、`Content-Encoding` が無く、本文は渡したバイト列のまま（`RVPG-16`）。
     /// chunked で送る形は復号して照合する。ほかの `Transfer-Encoding` を含む要求は本文の改変とする。
@@ -74,7 +75,26 @@ pub enum OutboundCase {
 
 /// 符号化のケースで送る本文の大きさ（試験の値。受け口の上限や実際の通知の大きさではない）。
 /// 大きいほうは、一定の大きさから圧縮する実装を見つける。
-const UNENCODED_BODIES: [usize; 2] = [32, 48 * 1024];
+pub(super) const UNENCODED_BODIES: [usize; 2] = [32, 48 * 1024];
+
+/// 本文に混ぜる並び。符号化のし直し・改行の変換・文字の置き換えで変わる文字を含む。
+const FRAGILE: &str = "a.-%2E+\r\n\né";
+
+/// 符号化のケースで送る本文。値は `size` バイトのダミーで、トークンの形にしない（`SECR-23`）。
+pub(super) fn unencoded_body(size: usize) -> String {
+    let (count, rest) = (size / FRAGILE.len(), size % FRAGILE.len());
+    format!("logout_token={}{}", FRAGILE.repeat(count), "a".repeat(rest))
+}
+
+/// 符号化のケースで送る要求。
+pub(super) fn unencoded_request(url: String, body: &str) -> OutboundRequest {
+    OutboundRequest::new(OutboundMethod::Post, url)
+        .with_header(
+            "content-type",
+            SecretString::new("application/x-www-form-urlencoded"),
+        )
+        .with_body(SecretString::new(body))
+}
 
 /// 3xx のケースの行。本文を持つ POST は、301〜303（GET へ書き換えて追わない）と 307・308（再送されない）を見る。
 const REDIRECTS: [(u16, OutboundMethod); 14] = [
@@ -374,8 +394,7 @@ where
 {
     let limit = AMPLE_LIMIT;
     for size in UNENCODED_BODIES {
-        // ダミーの本文。トークンの形にしない（`SECR-23`）。
-        let body = format!("logout_token={}", "a".repeat(size));
+        let body = unencoded_body(size);
         let Ok(ca) = TestCa::generate(CA_NAME) else {
             return vec![OutboundViolation::Setup];
         };
@@ -388,12 +407,7 @@ where
             return vec![OutboundViolation::Setup];
         };
         let client = make(&settings_for(&ca, peer.address(), limit));
-        let request = OutboundRequest::new(OutboundMethod::Post, contract_url(peer.address()))
-            .with_header(
-                "content-type",
-                SecretString::new("application/x-www-form-urlencoded"),
-            )
-            .with_body(SecretString::new(body));
+        let request = unencoded_request(contract_url(peer.address()), &body);
         let started = Instant::now();
         let outcome = send_within(&client, request, limit + MARGIN).await;
 
@@ -471,7 +485,7 @@ fn judge(
 }
 
 /// `limit` の内に解決しなければ `None`。見張りのスレッドが期限に `Waker` を起こす。
-async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Option<T> {
+pub(super) async fn within<T>(limit: Duration, future: impl Future<Output = T>) -> Option<T> {
     let mut future = pin!(future);
     let until = Instant::now() + limit;
     let waker: Arc<Mutex<Option<Waker>>> = Arc::default();

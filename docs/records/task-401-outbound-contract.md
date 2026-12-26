@@ -16,6 +16,7 @@
 - `rustls` 0.23.49（`ring`・`std`・`tls12`。既定 feature なし）を `minimal-host` に足した。`Cargo.lock` の差は依存の行 1 つで、package は増えない。常設の承認は `D-2026-12-14-1` の (3)(c)（期限 2027-06-14）。
 - `rustls::crypto::ring::default_provider` は 0.23.48 から非推奨（耐量子の鍵交換なし）。試験専用なので `ring` のままにし、`#[expect(deprecated)]` を 1 か所に置いた（`DPOL-46`）。
 - 証明書は実行時に `ring` の鍵と署名で作り、repo に鍵を置かない。新しい crate（`rcgen` 等）は足していない。
+  - → 2026-12-26: 上の文は記録した時点のもの。#7975 で `rcgen` を足した（末尾の「試験用の証明書の置き換え」）。
 
 ### ケースと期待
 
@@ -100,6 +101,7 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 ### 残り
 
 - 試験用の証明書の DER を手で組むことを許すかは、人が決める。
+  - → 2026-12-26: `D-2026-12-26-1` の (3)(p)（この repo の `docs/spec` の pin より後の決定）で、`rcgen` への置き換えが決まり、#7975 で置き換えた（末尾の節）。
 - ヘッダ名の大文字小文字を型の契約で定めるかは、人が決める。
 
 ### 実行した確認
@@ -243,45 +245,29 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 
 ## 4/8（#1273）: 内容の符号化を付けない
 
-### 範囲
+記録は `task-401-encoding.md`。
 
-- 契約テストにケース `Unencoded` と違反の種別 `ContentEncodingAdded`・`BodyChanged` を足した。受け口は、符号化のヘッダが付いた要求の件数と、期待と違う本文の件数を数える（値と本文は残さない）。
-- 試験専用クライアント（`client.rs`・`wire.rs`）、依存、`Cargo.lock` は変えていない。根拠は `RVPG-16`・`D-2026-10-23-6`、置き場は `D-2026-12-25-1` の (3)(h)。
+## #7810: 接続の使い回し・代理サーバー・網固有の NAT64
 
-### ケースと期待
+記録は `task-401-plugin-port.md`。
 
-- 本文を持つ `POST` を、小さい本文と 48 KiB の本文（試験の値。ダミー）で 1 回ずつ送る。200 が返り、要求は各 1 件で、`Content-Encoding` は 0 件（値が `identity` や空でも数える）、本文は渡したバイト列と一致する。
-- 変異と違反の対応（どれも `Unencoded` だけで違反が出る）:
-  - `Content-Encoding: gzip` か `identity` を足し、本文は変えない → `ContentEncodingAdded`
-  - 本文だけを別の文字列に置き換える → `BodyChanged`
-  - ヘッダを足して本文も置き換える（全ての本文／1 KiB 以上の本文だけ） → 両方
-- 本文は UTF-8 の型なので、変異は実際の圧縮でなく別の文字列への置き換えである。
-- 3/8 の期待から変えた点: ケースの数は 7 から 8（解決しない変異の未解決の件数も同じ）。常に時間切れの変異に `(Unencoded, Failed)` の照合を足し、状態コードを書き換える変異の期待の違反に `Unencoded` を足した。
+## 試験用の証明書の置き換え（#7975・2026-12-26）
 
-### 限界
+- `outbound/cert.rs` の DER の手組みを `rcgen` に置き換えた。承認は `D-2026-12-26-1` の (3)(p): 0.14.12・`default-features = false`・`ring`・`minimal-host` だけ。関係する行は `DPOL-47`・`LIB-21`。満たした根拠にも確定にもしない（`ACPT-7`）。
+- `Cargo.lock` は 14 個増え、新しくコンパイルするのは `rcgen`・`yasna` の 2 個。既存の版は動かず、`synstructure` が 2 版になった。
+- K11: 最新の安定版（0.14.12。2026-12-07 公開）・`cargo-audit` の指摘なし（手元の DB）・feature は `ring`（と内包する `crypto`）・`rust-version` 1.88（MSRV 1.100 以下）。ライセンスは `MIT OR Apache-2.0`。
+- 証明書の形の差: CA に SKI の拡張が付く。通し番号は公開鍵のハッシュ由来（前は乱数）。有効期間の終わりは 2049-12-31 の 00:00:00（前は 23:59:59）。
+- 限界: CA と末端の鍵は消去しない（前と同じ。試験専用）。
 
-- 「全件」はこのケースの 2 件である。`RVPG-16` の件数の送出は #1274 で、受け口の件数はそこで使える。
-- 受け口は `Transfer-Encoding: chunked` の本文を復号して照合する（受け口の単体の試験。chunked で送るクライアントを契約テストに流す試験は無い）。`chunked` 以外の値を含む要求は `BodyChanged` になる。
-- chunked でない本文は `Content-Length` の分（無ければ 0）だけを照合し、渡した本文と違えば `BodyChanged` になる。それを超える余りは、本文を読み終えた時点で届いていた分だけを `BodyChanged` に数え、後から届く分は見ない。
-- 48 KiB より大きい本文だけを符号化する実装と、応答を見て次の要求から符号化する実装は見つけない。
-- 通知の本文の最大の構成の測定は `TASK-384`、組込み先の実クライアントでの確認は組込み先の担当。
-- 〔モック〕の結果で、`RVPG-16` は検討中のまま、確定にしない（`ACPT-7`・`CG-2`）。
+確認（`origin/main` `564cb365` から切った作業ツリー・未コミット。どれも終了コード 0）:
 
-### 人が決めること
+- `cargo test --locked -p fandhe-auth-minimal-host`（通過 240・失敗 0・ignored 1）。`--test outbound_contract` と `--lib outbound::` を 10 回ずつ、10 回とも成功。試験の期待は変えていない
+- `make build`・`make lint`・`make test`（通過 6,782・失敗 0・ignored 316）・`make check`・`make secret-scan`（0 件）・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`
+- `make audit-cfg-nofetch`・`cargo deny --locked check --disable-fetch`（0.19.8。4 検査とも ok・警告 7）・`cargo-audit audit --no-fetch --file Cargo.lock`（0.22.2。223 件・脆弱性 0）・`make audit-run`
+- 逆依存: `rcgen` を引くのは `minimal-host` だけ。`core`・`secret`・`db-tests`・`client`・`plugin-oidc` の木（全 feature・dev 込み）に `rcgen`・`yasna` は 0 件。`rsa`・`native-tls`・`openssl`・`reqwest` は lock の木に無く、`web-sys` は逆依存の表示なし。`minimal-host` の木に OS の信頼ストアを読む crate は 0 件
 
-- 呼び出し側が `Content-Encoding` を指定した要求を、クライアントが拒むべきか（今の試験専用クライアントはそのまま送る）。
-- `core` の `OutboundHttp` の doc に、実装の義務として書くか（今は無い）。
-
-### 実行した確認
-
-2026-12-26 に、`main`（`564cb365`）から切ったブランチの `b5eacf75`（受け口の照合を `Content-Length` の分にしたコミット）の上で実行した。着手は 07:04（UTC）。
-
-- `cargo test --locked -p fandhe-auth-minimal-host`（終了コード 0。通過 248・失敗 0・ignored 1）
-- `--test outbound_contract`（21 件）と `--lib outbound::`（28 件）を 10 回繰り返し、10 回とも終了コード 0
-- 実装を一時的に変えた確かめ: `wire.rs` で `Content-Encoding: gzip` を必ず足すと `ContentEncodingAdded`、本文を `Content-Length` の計算の前に短い文字列へ置き換えると `BodyChanged` で、`test_client_passes_every_case` が落ちる。戻した後、`client.rs`・`wire.rs` に差が無いことを確認した
-- `make lint`・`make build`・`make test`（workspace 全体。通過 6,790・失敗 0・ignored 316）・`make check`・`make secret-scan`（0 件）・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`（いずれも終了コード 0）
-- `git diff --exit-code origin/main...HEAD -- Cargo.lock crates/minimal-host/Cargo.toml scripts/secret-expose-list.txt`（分岐点からの差なし）
-- この節を書いた時点では `security-auditor` の監査をしていない。実装した Claude が差分を OWASP の観点で見ただけで、人のレビューの代わりにならない（`CG-2`）。
+監査は手元の advisory-db を使った参考結果で、`DPOL-18`・`20`〜`22`・`24`・`25`・`33`・`34` は未評価。
+`security-auditor`・`dependency-auditor` は流していない（実装した agent に起動の手段が無い）。実装した Claude の見直しだけで、監査でも人のレビューでもない（`CG-2`）。
 
 ### 判定
 

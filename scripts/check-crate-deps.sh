@@ -37,10 +37,10 @@ cd "${ROOT_DIR}"
 # console-stub も試験専用で workspace 内の依存なし（TASK-8。同じ向き。依存されるのは it-harness からだけ）。
 # it-harness も試験専用で secret・rp-stub・console-stub（DB のパスワードを秘密値の型で持つ。SECR-30。RP・console の
 # stub を構成要素に組み込む。TASK-10 (3/6)・(4/6)。どの crate からも依存されない。この行は人の確認待ち。
-# minimal-host への辺は後続の段で足し、足すときに確かめる）。
+# it-harness -> minimal-host は通常の依存（TASK-716・#7886。緩める向き。利用者の決定 D-2026-12-25-3 の (3)(h)）。逆向きは無い）。
 # e2e-harness も試験専用で secret のみ（TASK-11。セッション ID を秘密値の型で持つ。SECR-30・SECR-31。どの crate からも
 # 依存されない。e2e-harness → secret の辺は利用者が 2026-11-20 に承認済み〔#5975〕）。
-# it-harness・minimal-host への辺は後続の段で足し、足すときに確かめる）。
+# e2e-harness から it-harness・minimal-host への辺は無い。足すなら利用者の新しい決定が要る（D-2026-12-25-3 の (3)(h) の 3 本に入らない）。
 # 2026-12-21 の追記: e2e-harness → core は dev の辺だけ（tests の中で csrf_gate::decide を当てる。TASK-524 3/8。#627 のコメントの決定で、spec に記録なし。dev_only_deps の表）。
 # load-harness も試験専用で、通常（normal・build）の依存は workspace 内になし。試験（dev）だけ it-harness・rp-stub・secret に
 # 依存する（secret は試験で作る署名鍵の秘密値を共有の秘密値型で持つため。#6050・SECR-31。dev_only_deps の表。dev の辺に限って許可し、normal・build に現れたら拒否する）
@@ -50,6 +50,8 @@ cd "${ROOT_DIR}"
 # minimal-host も試験専用（TASK-716 (1/10)）。依存は core・secret（依存ポートの代替実装を渡すため。TASK-716 (3/10)・#5204。この行は人の確認待ち）。
 # db-tests への辺は契約テストを流す試験（dev）だけで、normal・build に現れたら拒否する（TASK-716 (6/10)・#5207。dev_only_deps の表。この辺は人の確認待ち）。plugin-oidc・rp-stub・console-stub・it-harness・backend へは足さない（この crate の方針。2026-12-01 の利用者の決定）。
 # 本番の crate・Plugin からは依存されない（試験専用の crate からの辺は後続で足しうる。本番の crate からの辺は拒否する）。
+# 2026-12-26 の追記: it-harness の通常の依存の辺を足した（D-2026-12-25-3 の (3)(h)。#7886）。
+# 上の「後続で足しうる」の残りは、minimal-host への load-harness・adapter-pg の試験の依存だけ（同じ (3)(h)）。
 # adapter-pg も試験専用（TASK-587 2/4・#714）。通常の依存は core のみ（CredentialStore の実装）。試験（dev）だけ it-harness・db-tests・secret（dev_only_deps の表。TASK-590 2/4 で secret も足した。この辺は利用者の承認済み（2026-12-14。PR #6741 のコメント）。db-tests は契約テストを参照実装に流すため。LIB-11）。
 # 本番の crate・Plugin からは依存されない。この行は人の確認待ち。名前・置き場は仮称。
 # backend は差し替え点の枠だけで workspace 内の依存なし（TASK-9。辺を足すのは中身の TASK で、足すときに確かめる）。
@@ -63,7 +65,7 @@ allowed_deps() {
     fandhe-auth-plugin-oidc) echo "fandhe-auth-core fandhe-auth-secret" ;;
     fandhe-auth-rp-stub) echo "fandhe-auth-secret" ;;
     fandhe-auth-console-stub) echo "" ;;
-    fandhe-auth-it-harness) echo "fandhe-auth-secret fandhe-auth-rp-stub fandhe-auth-console-stub" ;;
+    fandhe-auth-it-harness) echo "fandhe-auth-secret fandhe-auth-rp-stub fandhe-auth-console-stub fandhe-auth-minimal-host" ;;
     fandhe-auth-e2e-harness) echo "fandhe-auth-secret" ;;
     fandhe-auth-load-harness) echo "" ;;
     fandhe-auth-trial-deps) echo "fandhe-auth-secret" ;;
