@@ -299,8 +299,9 @@ pub trait SessionStore: Send + Sync {
     /// - 原子性: 行・本人の結び付き・[`Recorded`] の記録を 1 つの原子的な操作で書く。どれかが書けなければ全体を失敗にし、
     ///   「行だけ」「記録だけ」「本人なしの行」を残さない（`HOST-11`・`HOST-12`・`AUDB-2`）。型では縛れない実装の義務。
     /// - 本人: 同じ単位で結び付ける。作った行は `list_principal_sessions` と本人単位の失効の対象になる（`AUDB-47`）。
-    /// - 重複: 値のハッシュか系譜 ID が既にある行と重なれば、保存も上書きもせず
-    ///   [`StoreError::Rejected`]（[`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)）を返す。どちらが重なったかは区別しない。再試行しない（`AUDB-30`）。
+    /// - 重複: 値のハッシュ・系譜 ID・識別子（`SessionRecord::handle`）のどれかが既にある行と重なれば、保存も上書きもせず
+    ///   [`StoreError::Rejected`]（[`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)）を返す。どれが重なったかは区別しない。再試行しない（`AUDB-30`）。
+    /// - 識別子: ある行は `RevocationStore::revoke_own_session_with_notice` が引ける形で保存する（`SESS-29`）。
     /// - 時刻: 記録の時刻を含め `record` の欄だけを使い、DB の時計を読まない（`AUDB-16`）。成否不明は `Unknown`（`AUDB-28`）。
     ///   DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
     /// - 認証時刻なし: `record` の `auth_time` が `None` なら値なしのまま保存し、作成時刻などで埋めない（`IDLK-17`・`IDLK-24`）。
@@ -333,7 +334,8 @@ pub trait SessionStore: Send + Sync {
     ///   （outbox の通知と refresh の系列を含む。`AUDB-62`・`AUDB-18`）。
     /// - 一致なし（未知・失効済み・期限切れ）: 何も失効させず新しい行だけを保存し、`Revocation` の記録と通知は書かない。
     ///   一致の有無は戻り値で区別しない（`THRT-25`）。
-    /// - 新しい行: [`SessionStore::insert_session`] と同じ条件。重複は [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) で、旧い行も変えない。
+    /// - 新しい行: [`SessionStore::insert_session`] と同じ条件。値のハッシュ・系譜 ID・識別子（`SessionRecord::handle`）のどれかの重複は
+    ///   [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) で、旧い行も変えない。
     /// - 誤り: 成否不明は `Unknown` で、成功と読まず再試行しない（`AUDB-28`・`AUDB-30`）。DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` と `ChangeKind::Revocation` を含める（型では縛れない）。
@@ -362,7 +364,7 @@ pub trait SessionStore: Send + Sync {
     /// - スコープ: 条件は入れ替えと同じ原子的な操作で判定し、先に読んで分けない（`SESS-12`・`LIFE-29`・`AUDB-2`）。
     ///   条件の形は人の確認待ち（`ACPT-7`）。
     /// - 変えるもの: 値のハッシュと `auth_time`（`max(auth_time, at_ms)`。無い行は `at_ms`）だけ。
-    /// - 変えないもの: 行・系譜 ID・本人・作成時刻・絶対期限・`last_active_at`・スコープ。行を足さず、失効も通知もしない。
+    /// - 変えないもの: 行・系譜 ID・識別子・本人・作成時刻・絶対期限・`last_active_at`・スコープ。行を足さず、失効も通知もしない。
     /// - 持ち主: 入れ替えの後も refresh の系列と発行済みトークンはこのセッションに属し、入れ替えを理由に失効させない（`SESS-12`）。
     ///   契約テストは `fandhe-auth-db-tests` の `session_renewal_token_cases`・`session_renewal_notice_cases`。
     /// - 原子性: 状態と [`Recorded`] の記録を 1 つの原子的な操作で書く（`AUDB-2`・`HOST-11`・`HOST-12`）。型では縛れない実装の義務。
