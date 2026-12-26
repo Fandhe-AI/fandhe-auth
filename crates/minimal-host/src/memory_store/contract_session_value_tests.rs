@@ -19,6 +19,7 @@ use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, te
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
+use fandhe_auth_db_tests::contract::token::session_scope::session_scope_cases;
 use fandhe_auth_secret::SecretString;
 
 use super::MemoryStore;
@@ -223,6 +224,11 @@ fn sess_12_renewal_tokens() {
 #[test]
 fn sess_30_revoked_session_tokens() {
     run_table(session_revoked_token_cases());
+}
+
+#[test]
+fn life_29_rotate_needs_standard_scope() {
+    run_table(session_scope_cases());
 }
 
 #[test]

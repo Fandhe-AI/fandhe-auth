@@ -6,6 +6,7 @@
 //! 失効・期限切れのセッションが持ち主の系列の回転の拒否は [`session_validity`]（AUDB-48。TASK-609 7/8）。
 //! 引き継ぐ再認証の値の入れ替えの後の refresh と発行済みトークンの表は [`session_renewal`]（SESS-12。TASK-219 3/8）。
 //! セッションの失効の前後で発行物を比べる表は [`session_revoked_tokens`]（SESS-30。TASK-232 1/4・2/4・3/4）。
+//! 持ち主が通常のスコープでない系列の回転の拒否は [`session_scope`]（LIFE-29。TASK-232 残り）。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -19,6 +20,7 @@ pub mod agent_reuse;
 pub mod concurrent;
 pub mod session_renewal;
 pub mod session_revoked_tokens;
+pub mod session_scope;
 pub mod session_validity;
 
 /// 回転のケースごとの jti の印。同じ表を使うケースどうしで衝突させない。
@@ -69,6 +71,7 @@ pub trait RefreshInterruptedRotate: Send + Sync {
 /// 試験の準備専用の登録（仮称・人の確認待ち）。
 ///
 /// 新しい系列を始め、未消費の refresh を 1 件置く。契約の操作ではない（最初の発行は TASK-589）。既定の実装は置かない（HOST-23）。
+/// 置く系列は回転できること（持ち主がセッションなら未失効・期限内・通常のスコープ）。
 pub trait RefreshSeed: Send + Sync {
     /// 新しい系列を始め、未消費の refresh を 1 件保存する。
     fn seed_refresh(
