@@ -12,5 +12,5 @@ fn memory_store_passes_the_copy_table() {
     let table = copy_cases();
     assert_eq!(table.len(), 3);
     let r = block_on(run_cases("memory", MemoryAuditCopy::default, &table));
-    assert_eq!((r.executed(), r.failed()), (3, 0), "{:?}", r.outcomes);
+    assert_eq!((r.executed(), r.failed()), (3, 0), "{:?}", r.outcomes());
 }

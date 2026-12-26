@@ -3,10 +3,10 @@
 //! 環境変数の書き換えは `unsafe` なので、代理の変数を入れた子プロセス（この試験バイナリ自身）で流す。
 //! OS の代理の設定（システム設定・PAC）は見えない。
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use fandhe_auth_core::outbound_http::{
@@ -15,65 +15,25 @@ use fandhe_auth_core::outbound_http::{
 
 use super::cert::TestCa;
 use super::peer::{Behavior, OK_RESPONSE, Peer};
-use super::plugin::{TestPluginOutboundClient, TestUnscopedOutboundClient};
-use super::plugin_contract::{HOST, assert_plugin_outbound_contract};
+use super::plugin::{RawPluginOutboundClient, TestUnscopedOutboundClient};
+use super::plugin_contract::{
+    HOST, OUTBOUND_PROXY_VARIABLES, PluginOutboundCase as Case,
+    PluginOutboundViolation as Violation, assert_plugin_outbound_contract, proxy_trap,
+    run_plugin_outbound_contract,
+};
 use super::plugin_contract_tests::block_on;
 use super::{OutboundSettings, TestOutboundClient};
 
-const VARIABLES: [&str; 6] = [
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-];
 /// 子が最後まで走った印（0 件の実行を合格にしない）。
 const DONE: &str = "proxy-child-done";
-const CHILD_LIMIT: Duration = Duration::from_secs(60);
-const END: &str = "END";
+const CHILD_LIMIT: Duration = Duration::from_secs(120);
 
-/// 代理の役。受けた接続の最初の行を残す。
-struct Proxy {
-    address: SocketAddr,
-    lines: JoinHandle<Vec<String>>,
-}
-
-impl Proxy {
-    fn start() -> Self {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
-        let address = listener.local_addr().expect("address");
-        let lines = thread::spawn(move || {
-            let mut lines = Vec::new();
-            for stream in listener.incoming() {
-                let stream = stream.expect("accept");
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .expect("timeout");
-                let mut line = String::new();
-                let _ = BufReader::new(stream).read_line(&mut line);
-                if line.trim_end() == END {
-                    break;
-                }
-                lines.push(line);
-            }
-            lines
-        });
-        Self { address, lines }
-    }
-
-    /// 終わりの印を送り、それより前に受けた行を返す（受けた順に処理するので取りこぼさない）。
-    fn finish(self) -> Vec<String> {
-        let mut end = TcpStream::connect(self.address).expect("connect");
-        writeln!(end, "{END}").expect("end");
-        self.lines.join().expect("proxy")
-    }
-}
-
-/// `child` の試験だけを、代理の変数を入れた子プロセスで流す。代理が受けた行を返す。
-fn run_child(child: &str) -> Vec<String> {
-    let proxy = Proxy::start();
-    let url = format!("http://{}", proxy.address);
+/// `child` の試験だけを、代理の変数と `extra` を入れた子プロセスで流す。
+fn run_child(child: &str, extra: &[(&str, &str)]) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    // 待ち受けるのは子の側。
+    drop(listener);
     let mut command = Command::new(std::env::current_exe().expect("current exe"));
     command
         .args([
@@ -84,7 +44,8 @@ fn run_child(child: &str) -> Vec<String> {
             "--test-threads=1",
         ])
         .env_clear()
-        .envs(VARIABLES.map(|name| (name, url.as_str())))
+        .envs(OUTBOUND_PROXY_VARIABLES.map(|name| (name, url.as_str())))
+        .envs(extra.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut process = command.spawn().expect("spawn child");
@@ -109,37 +70,37 @@ fn run_child(child: &str) -> Vec<String> {
         .expect("read");
     assert!(status.success(), "child failed");
     assert!(output.contains(DONE), "child did not reach the end");
-    proxy.finish()
-}
-
-fn assert_variables_are_set() {
-    for name in VARIABLES {
-        assert!(std::env::var_os(name).is_some(), "{name} is not set");
-    }
 }
 
 #[test]
 fn environment_proxy_is_not_used() {
-    assert_eq!(run_child("child_with_the_test_clients").len(), 0);
+    run_child("child_with_the_test_clients", &[]);
 }
 
-/// 対照: 環境の代理に従う実装は、代理に名前を渡す。
+/// 変異が落ちることは子の中で確かめる。
 #[test]
-fn following_the_environment_proxy_is_visible() {
-    let lines = run_child("child_following_the_proxy");
-    assert_eq!(lines, [format!("CONNECT {HOST}:443 HTTP/1.1\r\n")]);
+fn following_the_environment_proxy_is_detected() {
+    run_child("child_following_the_proxy", &[]);
+}
+
+/// 対象外の指定が残る子では、代理に従う変異も接続しないので、合格に数えない。
+#[test]
+fn a_child_with_a_proxy_exclusion_is_not_a_pass() {
+    for exclusion in [("NO_PROXY", "*"), ("no_proxy", "")] {
+        run_child("child_with_a_proxy_exclusion", &[exclusion]);
+    }
 }
 
 #[test]
 #[ignore = "run only as a child process of environment_proxy_is_not_used"]
 fn child_with_the_test_clients() {
-    assert_variables_are_set();
     block_on(assert_plugin_outbound_contract(|settings| {
         (
             TestUnscopedOutboundClient::new(settings).expect("unscoped"),
-            TestPluginOutboundClient::new(settings).expect("plugin"),
+            RawPluginOutboundClient::new(settings).expect("plugin"),
         )
     }));
+    let trap = proxy_trap().expect("proxy variables");
     let ca = TestCa::generate("proxy test ca").expect("ca");
     let peer = Peer::start(&ca, HOST, Behavior::Answer(OK_RESPONSE.to_vec())).expect("peer");
     let settings =
@@ -148,33 +109,54 @@ fn child_with_the_test_clients() {
     let url = format!("https://{HOST}:{}/", peer.address().port());
     let request = OutboundRequest::new(OutboundMethod::Get, url);
     assert_eq!(block_on(client.send(request)).map(|r| r.status()), Ok(200));
+    assert!(trap.accept().is_err(), "the proxy was contacted");
     println!("{DONE}");
 }
 
-/// 変異: 環境の代理に従い、名前を解決させる。
-struct FollowsProxy;
+/// 変異: 環境の代理へ名前を渡してから、直接の接続に切り替える（応答だけでは見分けられない）。
+struct FollowsProxy(RawPluginOutboundClient);
 
 impl OutboundHttp for FollowsProxy {
-    async fn send(&self, _req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        let proxy = std::env::var("HTTPS_PROXY").map_err(|_| OutboundError::Unavailable)?;
-        let address = proxy
-            .strip_prefix("http://")
-            .ok_or(OutboundError::Unavailable)?;
-        let mut stream = TcpStream::connect(address).map_err(|_| OutboundError::Unavailable)?;
-        write!(stream, "CONNECT {HOST}:443 HTTP/1.1\r\n\r\n")
-            .map_err(|_| OutboundError::Unavailable)?;
-        Err(OutboundError::Unavailable)
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let address = std::env::var("HTTPS_PROXY").ok();
+        if let Some(address) = address.as_deref().and_then(|a| a.strip_prefix("http://"))
+            && let Ok(mut stream) = TcpStream::connect(address)
+        {
+            // 失敗は、下の直接の接続に任せる。
+            let _ = write!(stream, "CONNECT {HOST}:443 HTTP/1.1\r\n\r\n");
+        }
+        self.0.send(req).await
     }
 }
 
 #[test]
-#[ignore = "run only as a child process of following_the_environment_proxy_is_visible"]
+#[ignore = "run only as a child process of following_the_environment_proxy_is_detected"]
 fn child_following_the_proxy() {
-    assert_variables_are_set();
-    let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
+    let report = block_on(run_plugin_outbound_contract(|settings| {
+        (
+            TestUnscopedOutboundClient::new(settings).expect("unscoped"),
+            FollowsProxy(RawPluginOutboundClient::new(settings).expect("plugin")),
+        )
+    }));
     assert_eq!(
-        block_on(FollowsProxy.send(request)).err(),
-        Some(OutboundError::Unavailable)
+        report.failures(),
+        [(Case::EnvironmentProxy, Violation::EnvironmentProxyUsed)]
+    );
+    println!("{DONE}");
+}
+
+#[test]
+#[ignore = "run only as a child process of a_child_with_a_proxy_exclusion_is_not_a_pass"]
+fn child_with_a_proxy_exclusion() {
+    let report = block_on(run_plugin_outbound_contract(|settings| {
+        (
+            TestUnscopedOutboundClient::new(settings).expect("unscoped"),
+            RawPluginOutboundClient::new(settings).expect("plugin"),
+        )
+    }));
+    assert_eq!(
+        report.failures(),
+        [(Case::EnvironmentProxy, Violation::ProxyNotExercised)]
     );
     println!("{DONE}");
 }

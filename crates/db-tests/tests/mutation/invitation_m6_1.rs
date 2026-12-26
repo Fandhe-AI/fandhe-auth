@@ -18,7 +18,7 @@ use fandhe_auth_db_tests::contract::{
         RedeemInjection, RedemptionEffects,
     },
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
 use std::sync::Mutex;
@@ -294,7 +294,7 @@ fn m6_1() -> Invitations {
     Invitations::new(true)
 }
 
-fn run(make: fn() -> Invitations) -> Report {
+fn run(make: fn() -> Invitations) -> TableRun {
     block_on(run_cases("m6-1", make, &contract::invitation::cases()))
 }
 
@@ -461,8 +461,8 @@ fn summary_records_m6_1() {
 #[test]
 fn failure_reasons_do_not_contain_secret_parts() {
     for make in [m6_1 as fn() -> Invitations, tx] {
-        for o in &run(make).outcomes {
-            let msg = o.failure.as_deref().unwrap_or("");
+        for o in run(make).outcomes() {
+            let msg = o.failure().unwrap_or("");
             let longest = msg
                 .split(|c: char| !c.is_ascii_hexdigit())
                 .map(str::len)

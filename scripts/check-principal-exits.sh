@@ -16,7 +16,7 @@ source "${DIR}/check-core-calls.sh"
 
 # member の分類。check-crypto-primitives.sh の表と同じにする。
 PROD_DIRS=(core secret db-tests client plugin-oidc backend)
-TEST_ONLY_DIRS=(rp-stub console-stub it-harness e2e-harness load-harness trial-deps adapter-pg minimal-host)
+TEST_ONLY_DIRS=(rp-stub console-stub it-harness e2e-harness load-harness trial-deps adapter-pg third-party-host minimal-host)
 
 write_exits() {
   cat >"${WORK}/exits.py" <<'PY'

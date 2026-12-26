@@ -6,7 +6,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::signing_alg::SigningAlg;
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Mutex;
@@ -22,7 +22,7 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
-fn run<S: SigningKeyStore>(make: impl Fn() -> S) -> Report {
+fn run<S: SigningKeyStore>(make: impl Fn() -> S) -> TableRun {
     block_on(run_cases("fake", make, &contract::signing_key::cases()))
 }
 
@@ -119,12 +119,12 @@ impl SigningKeyStore for Fake {
     }
 }
 
-fn failed_ids(r: &Report) -> Vec<&'static str> {
+fn failed_ids(r: &TableRun) -> Vec<&'static str> {
     let mut v: Vec<_> = r
-        .outcomes
+        .outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect();
     v.sort_unstable();
     v

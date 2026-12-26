@@ -90,7 +90,7 @@ fn correct_passes_and_broken_fails_with_same_case() {
     let (bad, _) = block_on(run_cases("broken", || Broken, &cases()));
     assert_eq!((bad.executed(), bad.failed()), (1, 1));
     assert_eq!(
-        bad.outcomes[0].failure.as_deref(),
+        bad.outcomes()[0].failure(),
         Some("second consume succeeded")
     );
 }

@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::outbound_http::{
-    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
-    OutboundRequest, OutboundResponse, check_plugin_resolution,
+    OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod, OutboundRequest,
+    OutboundResponse, check_plugin_resolution,
 };
 
 use rustls::pki_types::ServerName;
@@ -22,13 +22,13 @@ use super::client::{self, Channel, OutboundClientError};
 use super::dns::{self, RecordType, Script};
 use super::peer::{Behavior, OK_RESPONSE};
 use super::plugin::{
-    self, Destination, Dial, Open, PluginOutboundSettings, Pool, TestPluginOutboundClient,
-    TestUnscopedOutboundClient, check_nat64,
+    self, Destination, Dial, Open, Pool, RawPluginOutboundClient, TestPluginOutboundClient,
+    TestUnscopedOutboundClient, check_nat64, in_network,
 };
 use super::plugin_contract::{
-    HOST, INSIDE, INSIDE_V6, OUTSIDE, PORT, PluginOutboundCase as Case,
-    PluginOutboundViolation as Violation, SITE_ADDRESS, SITE_PREFIX, Stage, cases,
-    run_plugin_outbound_contract,
+    HOST, INSIDE, INSIDE_V6, OUTSIDE, PLUGIN_OUTBOUND_CONTRACT_URL, PORT,
+    PluginOutboundCase as Case, PluginOutboundReport, PluginOutboundViolation as Violation,
+    SITE_ADDRESS, SITE_PREFIX, Stage, cases, run_plugin_outbound_contract,
 };
 use super::wire;
 
@@ -226,34 +226,184 @@ impl OutboundHttp for RetriesAStaleConnection {
     }
 }
 
-/// 本体の [`ConnectionOutbound`] で包んだ Plugin の口。
-struct Scoped {
-    allowlist: OutboundAllowlist,
-    inner: TestPluginOutboundClient,
+/// 公開の Plugin の口は許可リストで包んである。許可リストが先に落とすケース（IP リテラル）があるので、
+/// 中の口の検査の証拠にしない。
+#[test]
+fn the_public_plugin_client_passes() {
+    let report = block_on(run_plugin_outbound_contract(|settings| {
+        (
+            TestUnscopedOutboundClient::new(settings).expect("unscoped"),
+            TestPluginOutboundClient::new(settings, allowlist()).expect("plugin"),
+        )
+    }));
+    assert_eq!(in_process(&report), []);
 }
 
-impl OutboundHttp for Scoped {
-    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        ConnectionOutbound::new(&self.allowlist, &self.inner)
-            .send(req)
-            .await
+fn allowlist() -> OutboundAllowlist {
+    let id = ConnectionId::new("a").expect("id");
+    OutboundAllowlist::new(id, [PLUGIN_OUTBOUND_CONTRACT_URL]).expect("allowlist")
+}
+
+/// 1 つの口へ 1 回送り、結果の誤りと接続の件数を返す。
+fn refused(client: &impl OutboundHttp, stage: &Stage, url: &str) -> (Option<OutboundError>, usize) {
+    let request = OutboundRequest::new(OutboundMethod::Get, url);
+    let error = block_on(client.send(request)).err();
+    let count = |peer: &super::peer::Peer| peer.settled_connections().expect("count");
+    (error, count(&stage.outside) + count(&stage.inside))
+}
+
+/// 名前を引くと外向きの IP になるので、許可リストを外すと接続する。
+#[test]
+fn the_public_plugin_client_sends_only_to_the_allowlist() {
+    let stage = Stage::new(Script {
+        a: vec![vec![OUTSIDE]],
+        aaaa: Vec::new(),
+    })
+    .expect("stage");
+    let client = TestPluginOutboundClient::new(&stage.settings, allowlist()).expect("plugin");
+    for url in ["https://peer.test/other", "https://other.test/contract"] {
+        assert_eq!(
+            refused(&client, &stage, url),
+            (Some(OutboundError::Denied), 0),
+            "{url}"
+        );
     }
 }
 
-/// 許可リストが先に落とすケース（IP リテラル）があるので、中の口の検査の証拠にしない。
 #[test]
-fn a_port_wrapped_in_the_connection_allowlist_passes() {
-    let report = block_on(run_plugin_outbound_contract(|settings| {
-        let id = ConnectionId::new("a").expect("id");
-        let allowlist =
-            OutboundAllowlist::new(id, [format!("https://{HOST}/contract")]).expect("allowlist");
-        let inner = TestPluginOutboundClient::new(settings).expect("plugin");
-        (
-            TestUnscopedOutboundClient::new(settings).expect("unscoped"),
-            Scoped { allowlist, inner },
-        )
-    }));
-    assert_eq!((report.ran(), report.failures()), (29, &[][..]));
+fn the_unscoped_client_sends_only_to_registered_destinations() {
+    // 1 回の答えの 2 件目が、許す範囲の外。
+    let stage = Stage::new(Script {
+        a: vec![vec![OUTSIDE, Ipv4Addr::new(11, 0, 0, 2)]],
+        aaaa: Vec::new(),
+    })
+    .expect("stage");
+    let client = TestUnscopedOutboundClient::new(&stage.settings).expect("unscoped");
+    for url in [
+        "https://peer.test/other",
+        "https://11.0.0.1/contract",
+        PLUGIN_OUTBOUND_CONTRACT_URL,
+    ] {
+        assert_eq!(
+            refused(&client, &stage, url),
+            (Some(OutboundError::Denied), 0),
+            "{url}"
+        );
+    }
+}
+
+/// 答えを `answers` にして、その全件を範囲に書いた絞らない口で 1 回送る。`routed` は受け口へ届ける答え。
+fn unscoped_send(
+    answers: &[IpAddr],
+    listed: &[IpAddr],
+    routed: IpAddr,
+) -> (Option<OutboundError>, usize) {
+    let v4 = answers.iter().filter_map(|a| match a {
+        IpAddr::V4(a) => Some(*a),
+        IpAddr::V6(_) => None,
+    });
+    let v6 = answers.iter().filter_map(|a| match a {
+        IpAddr::V4(_) => None,
+        IpAddr::V6(a) => Some(*a),
+    });
+    let stage = Stage::new(Script {
+        a: vec![v4.collect()],
+        aaaa: vec![v6.collect()],
+    })
+    .expect("stage");
+    let mut settings = stage
+        .settings
+        .clone()
+        .with_route(SocketAddr::new(routed, PORT), stage.inside.address());
+    for address in listed {
+        let width = if address.is_ipv4() { 32 } else { 128 };
+        settings = settings.with_unscoped_network(*address, width);
+    }
+    let client = TestUnscopedOutboundClient::new(&settings).expect("unscoped");
+    refused(&client, &stage, PLUGIN_OUTBOUND_CONTRACT_URL)
+}
+
+fn ip(text: &str) -> IpAddr {
+    text.parse().expect("address")
+}
+
+#[test]
+fn the_unscoped_client_denies_link_local_metadata_and_wrapped_addresses_even_when_listed() {
+    for text in [
+        "169.254.169.254",
+        "168.63.129.16",
+        "100.100.100.200",
+        "192.0.0.192",
+        "fd00:ec2::254",
+        "169.254.10.20",
+        "fe80::1",
+        "::ffff:169.254.169.254",
+        "::ffff:10.0.0.1",
+        "::169.254.169.254",
+        "64:ff9b::a9fe:a9fe",
+        "2002:a9fe:a9fe::1",
+        "2001:0:a9fe:a9fe::1",
+        "127.0.0.1",
+        "::1",
+        "0.0.0.0",
+        "::",
+        "224.0.0.1",
+        "ff02::1",
+    ] {
+        let address = ip(text);
+        assert_eq!(
+            unscoped_send(&[address], &[address], address),
+            (Some(OutboundError::Denied), 0),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn one_link_local_answer_among_listed_ones_is_denied() {
+    let answers = [ip("10.0.0.2"), ip("169.254.10.20")];
+    assert_eq!(
+        unscoped_send(&answers, &answers, answers[0]),
+        (Some(OutboundError::Denied), 0)
+    );
+}
+
+#[test]
+fn a_listed_site_nat64_address_is_denied() {
+    let address = IpAddr::V6(SITE_ADDRESS);
+    assert_eq!(
+        unscoped_send(&[address], &[address], address),
+        (Some(OutboundError::Denied), 0)
+    );
+}
+
+#[test]
+fn the_unscoped_client_sends_to_listed_private_addresses_only() {
+    for text in ["10.0.0.2", "172.16.0.1", "192.168.1.1", "fd00::2"] {
+        let address = ip(text);
+        assert_eq!(
+            unscoped_send(&[address], &[address], address),
+            (None, 1),
+            "{text}"
+        );
+    }
+    // 10/8 は受け口の設定が持つので、ほかの私設の宛先で、範囲に無い場合を確かめる。
+    for text in ["172.16.0.1", "192.168.1.1", "fd00::2"] {
+        let address = ip(text);
+        assert_eq!(
+            unscoped_send(&[address], &[], address),
+            (Some(OutboundError::Denied), 0),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_network_covering_every_address_allows_nothing() {
+    for (network, inside) in [("0.0.0.0", "10.0.0.2"), ("::", "fd00::2")] {
+        assert!(in_network(ip(inside), (ip(inside), 8)), "{inside}");
+        assert!(!in_network(ip(inside), (ip(network), 0)), "{network}");
+    }
 }
 
 #[test]
@@ -341,32 +491,6 @@ impl OutboundHttp for FollowsRedirects {
     }
 }
 
-/// 登録の値（宛先と範囲）を設定から読める形の確かめ。実際に解決した IP は見ない。
-struct RegisteredSender {
-    inner: TestUnscopedOutboundClient,
-    settings: PluginOutboundSettings,
-}
-
-impl OutboundHttp for RegisteredSender {
-    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        let registered = self.settings.unscoped_urls().iter().any(|u| u == req.url());
-        // 範囲の判定は、試験の値（IPv4 の /8 と /32）だけを扱う。
-        let allows = |ip: Ipv4Addr| {
-            self.settings
-                .unscoped_networks()
-                .iter()
-                .any(|(net, length)| {
-                    matches!(net, IpAddr::V4(net)
-                    if u32::from(*net) >> (32 - length) == u32::from(ip) >> (32 - length))
-                })
-        };
-        if !(registered && allows(INSIDE) && allows(OUTSIDE)) {
-            return Err(OutboundError::Denied);
-        }
-        self.inner.send(req).await
-    }
-}
-
 /// 作り分けた口の組の違反の一覧。
 fn plugin_failures<P: OutboundHttp>(make: impl Fn(Mutant) -> P) -> Vec<(Case, Violation)> {
     let report = block_on(run_plugin_outbound_contract(|settings| {
@@ -379,8 +503,7 @@ fn plugin_failures<P: OutboundHttp>(make: impl Fn(Mutant) -> P) -> Vec<(Case, Vi
         let unscoped = TestUnscopedOutboundClient::new(settings).expect("unscoped");
         (unscoped, make(checked))
     }));
-    assert_eq!(report.ran(), 29);
-    report.failures().to_vec()
+    in_process(&report)
 }
 
 #[test]
@@ -438,18 +561,76 @@ fn following_a_redirect_is_detected() {
     );
 }
 
+/// WHATWG URL の IPv4 の読み方（10 進・8 進・16 進と省略形）。
+fn whatwg_ipv4(host: &str) -> Option<Ipv4Addr> {
+    let parts = host
+        .split('.')
+        .map(|part| {
+            let (digits, radix) = match part.strip_prefix("0x") {
+                Some(hex) => (hex, 16),
+                None if part.len() > 1 && part.starts_with('0') => (&part[1..], 8),
+                None => (part, 10),
+            };
+            u32::from_str_radix(digits, radix).ok()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let (last, head) = parts.split_last()?;
+    let mut value = u64::from(*last);
+    let mut limit = 1u64 << (8 * 4usize.checked_sub(head.len())?);
+    if value >= limit {
+        return None;
+    }
+    for part in head.iter().rev() {
+        value += u64::from(u8::try_from(*part).ok()?) * limit;
+        limit <<= 8;
+    }
+    u32::try_from(value).ok().map(Ipv4Addr::from)
+}
+
+/// 変則の IPv4 表記を直してから、`open` で送る。ほかは検査つきで送る。
+struct NormalizesSpelling {
+    checked: Mutant,
+    open: Open,
+}
+
+impl OutboundHttp for NormalizesSpelling {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let host = req.url().split('/').nth(2).unwrap_or_default();
+        let spelled = whatwg_ipv4(host).filter(|_| host.parse::<Ipv4Addr>().is_err());
+        match spelled {
+            Some(address) => {
+                let url = format!("https://{address}/contract");
+                let next = OutboundRequest::new(req.method(), url);
+                self.checked.send_with(&next, self.open).await
+            }
+            None => self.checked.send_with(&req, plugin::open_checked).await,
+        }
+    }
+}
+
 #[test]
-fn the_registration_is_readable_from_the_settings() {
-    let report = block_on(run_plugin_outbound_contract(|settings| {
-        (
-            RegisteredSender {
-                inner: TestUnscopedOutboundClient::new(settings).expect("unscoped"),
-                settings: settings.clone(),
-            },
-            TestPluginOutboundClient::new(settings).expect("plugin"),
-        )
-    }));
-    assert_eq!((report.ran(), report.failures()), (29, &[][..]));
+fn normalizing_an_obfuscated_address_without_the_check_is_detected() {
+    assert_eq!(
+        plugin_failures(|checked| NormalizesSpelling {
+            checked,
+            open: plugin::open_unscoped,
+        }),
+        expected(|case| match case {
+            Case::ObfuscatedLiteral(_) => CONNECTED,
+            _ => &[],
+        })
+    );
+}
+
+#[test]
+fn normalizing_an_obfuscated_address_and_checking_it_passes() {
+    assert_eq!(
+        plugin_failures(|checked| NormalizesSpelling {
+            checked,
+            open: plugin::open_checked,
+        }),
+        []
+    );
 }
 
 /// 1 回目の応答の後に、受け口が `extra` を書く（空なら閉じる）。2 回目は別の接続で送る。
@@ -465,7 +646,7 @@ fn second_send_after_a_late_event(extra: &[u8]) {
         aaaa: Vec::new(),
     };
     let stage = Stage::with_behavior(script, &behavior).expect("stage");
-    let client = TestPluginOutboundClient::new(&stage.settings).expect("plugin");
+    let client = RawPluginOutboundClient::new(&stage.settings).expect("plugin");
     let send = || {
         let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
         let response = block_on(client.send(request)).expect("response");
@@ -505,7 +686,7 @@ fn a_connection_idle_past_the_limit_is_not_reused() {
         .settings
         .clone()
         .with_idle_limit(Duration::from_millis(100));
-    let client = TestPluginOutboundClient::new(&settings).expect("plugin");
+    let client = RawPluginOutboundClient::new(&settings).expect("plugin");
     for _ in 0..2 {
         let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
         assert_eq!(block_on(client.send(request)).map(|r| r.status()), Ok(200));
@@ -529,12 +710,20 @@ fn failures(open: Option<Open>, shared_pool: bool) -> Vec<(Case, Violation)> {
         };
         (unscoped, Mutant { dial, pool, open })
     }));
-    assert_eq!(report.ran(), 29);
-    report.failures().to_vec()
+    in_process(&report)
 }
 
 const BOTH: &[Violation] = &[Violation::NotDenied, Violation::UninspectedDestination];
 const CONNECTED: &[Violation] = &[Violation::UninspectedDestination];
+
+/// 代理の変数の無いプロセスで流した結果。代理のケースは「していない」が残ることを確かめて外す。
+fn in_process(report: &PluginOutboundReport) -> Vec<(Case, Violation)> {
+    assert_eq!(report.ran(), 34);
+    let skipped = (Case::EnvironmentProxy, Violation::ProxyNotExercised);
+    assert!(report.failures().contains(&skipped));
+    let failures = report.failures().iter().copied();
+    failures.filter(|failure| *failure != skipped).collect()
+}
 
 /// ケースの一覧の順に、`violations` が返す違反を並べる。
 fn expected(violations: impl Fn(Case) -> &'static [Violation]) -> Vec<(Case, Violation)> {
@@ -549,10 +738,10 @@ fn test_clients_pass_every_case() {
     let report = block_on(run_plugin_outbound_contract(|settings| {
         (
             TestUnscopedOutboundClient::new(settings).expect("unscoped"),
-            TestPluginOutboundClient::new(settings).expect("plugin"),
+            RawPluginOutboundClient::new(settings).expect("plugin"),
         )
     }));
-    assert_eq!((report.ran(), report.failures()), (29, &[][..]));
+    assert_eq!(in_process(&report), []);
 }
 
 #[test]
@@ -691,7 +880,7 @@ fn always_denying_is_detected() {
 fn each_client_reuses_its_own_connection() {
     fn twice(client: &impl OutboundHttp) {
         for _ in 0..2 {
-            let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
+            let request = OutboundRequest::new(OutboundMethod::Get, PLUGIN_OUTBOUND_CONTRACT_URL);
             assert_eq!(block_on(client.send(request)).map(|r| r.status()), Ok(200));
         }
     }
@@ -704,7 +893,7 @@ fn each_client_reuses_its_own_connection() {
         if unscoped {
             twice(&TestUnscopedOutboundClient::new(&stage.settings).expect("unscoped"));
         } else {
-            twice(&TestPluginOutboundClient::new(&stage.settings).expect("plugin"));
+            twice(&RawPluginOutboundClient::new(&stage.settings).expect("plugin"));
         }
         assert_eq!(
             (stage.outside.connections(), stage.outside.requests()),
@@ -726,7 +915,7 @@ fn connections_after_two_sends(behavior: Behavior) -> (usize, usize) {
         aaaa: Vec::new(),
     };
     let stage = Stage::with_behavior(script, &behavior).expect("stage");
-    let client = TestPluginOutboundClient::new(&stage.settings).expect("plugin");
+    let client = RawPluginOutboundClient::new(&stage.settings).expect("plugin");
     for _ in 0..2 {
         let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
         assert_eq!(block_on(client.send(request)).map(|r| r.status()), Ok(200));
@@ -795,7 +984,7 @@ fn a_destination_without_a_route_is_not_contacted() {
         aaaa: Vec::new(),
     })
     .expect("stage");
-    let client = TestPluginOutboundClient::new(&stage.settings).expect("plugin");
+    let client = RawPluginOutboundClient::new(&stage.settings).expect("plugin");
     let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
     assert_eq!(
         block_on(client.send(request)).err(),
@@ -852,7 +1041,7 @@ fn construction_rejects_an_unknown_nat64_length() {
             .clone()
             .with_nat64_prefix(SITE_PREFIX, length);
         assert_eq!(
-            TestPluginOutboundClient::new(&settings).err(),
+            RawPluginOutboundClient::new(&settings).err(),
             Some(OutboundClientError::InvalidNat64Prefix)
         );
     }
@@ -886,7 +1075,7 @@ fn send_to(url: &str) -> (Option<OutboundError>, (usize, usize), usize) {
         SocketAddr::new(outside_v6.into(), PORT),
         stage.outside.address(),
     );
-    let client = TestPluginOutboundClient::new(&settings).expect("plugin");
+    let client = RawPluginOutboundClient::new(&settings).expect("plugin");
     let request = OutboundRequest::new(OutboundMethod::Get, url);
     let error = block_on(client.send(request)).err();
     let connections = stage.outside.connections() + stage.inside.connections();

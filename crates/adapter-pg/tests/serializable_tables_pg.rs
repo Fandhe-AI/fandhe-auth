@@ -43,7 +43,7 @@ use fandhe_auth_db_tests::contract::token::{
     RotateInjection,
 };
 use fandhe_auth_db_tests::contract::{self};
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
@@ -565,9 +565,9 @@ async fn start() -> (RunningHarness, PgPool) {
 }
 
 /// 表の結果を数える。不合格は ID と失敗の種類だけを出す（値を出さない。SECR-23〜27）。
-fn report(name: &str, r: &Report) -> (usize, usize) {
-    for o in r.outcomes.iter().filter(|o| o.failure.is_some()) {
-        println!("case-failure table={name} {} {:?}", o.id, o.failure);
+fn report(name: &str, r: &TableRun) -> (usize, usize) {
+    for o in r.outcomes().iter().filter(|o| o.failure().is_some()) {
+        println!("case-failure table={name} {} {:?}", o.id(), o.failure());
     }
     println!(
         "cases table={name} executed={} failed={}",

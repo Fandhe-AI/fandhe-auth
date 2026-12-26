@@ -6,16 +6,16 @@ use super::store::{MemorySessionStore, Revoking};
 use fandhe_auth_db_tests::contract::session::{
     connection_revocation_cases, connection_revocation_record_cases,
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 
 const REPEAT: &str = "AUDB-78/repeat-records";
 const CONCURRENT: &str = "AUDB-78/concurrent-records";
 
-fn failed_ids(r: &Report) -> Vec<&'static str> {
-    r.outcomes
+fn failed_ids(r: &TableRun) -> Vec<&'static str> {
+    r.outcomes()
         .iter()
-        .filter(|o| o.failure.is_some())
-        .map(|o| o.id)
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
         .collect()
 }
 

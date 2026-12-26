@@ -1,8 +1,9 @@
 //! 試験専用の、Plugin に渡す口と絞らない口（`OutboundHttp` の義務 5。`HOST-7`・`HOST-8`）。〔モック〕。
 //!
 //! 2 つの口は別の型で、接続プールも別。Plugin の口の検査を外す引数・設定・feature は無い（`DPOL-32`）。
+//! crate の外へ出すのは、接続の許可リストで包んだ Plugin の口と、登録済みの宛先にだけ送る絞らない口。
 //! 経路表は検査の後の「IP と port → 実際のソケット」の置き換えだけで、網の代役。表に無い宛先へは接続しない。
-//! 許可リストはここでは扱わない（`core` の `ConnectionOutbound`）。型と関数の名前は仮称（`ACPT-7`）。
+//! 許可リストの照合は `core` の `ConnectionOutbound` が行う。型と関数の名前は仮称（`ACPT-7`）。
 
 use std::collections::HashMap;
 use std::fmt;
@@ -11,7 +12,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundRequest, OutboundResponse, check_plugin_resolution,
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundRequest,
+    OutboundResponse, check_plugin_resolution,
 };
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
@@ -221,13 +223,53 @@ pub(super) fn open_checked(dial: &Dial, to: &Destination) -> Result<Channel, Out
     connect(dial, to, *first)
 }
 
-/// 絞らない口の開き方（失効の通知の送出の役の代役）。
-///
-/// 送出の宛先の検査（`RVPG-26`・`RVPG-27`・`RVPG-63`・`RVPG-64`）を持たないので、送出器の手本にしない。
+/// 宛先の検査が無い開き方。クレート内の変異だけが使う。
+#[cfg(test)]
 pub(super) fn open_unscoped(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
     let addresses = resolve(dial, to)?;
     let first = addresses.first().ok_or(OutboundError::Unavailable)?;
     connect(dial, to, *first)
+}
+
+/// `address` が `network` の接頭辞の中か。長さが幅を超える指定と、全体を覆う長さ 0 の指定（`OCL-13`）は、どれも含まない。
+pub(super) fn in_network(address: IpAddr, (network, length): (IpAddr, u8)) -> bool {
+    let (address, network, width) = match (address, network) {
+        (IpAddr::V4(a), IpAddr::V4(n)) => {
+            (u128::from(u32::from(a)), u128::from(u32::from(n)), 32u32)
+        }
+        (IpAddr::V6(a), IpAddr::V6(n)) => (u128::from(a), u128::from(n), 128),
+        _ => return false,
+    };
+    width
+        .checked_sub(u32::from(length))
+        .filter(|shift| *shift < width)
+        .is_some_and(|shift| address.checked_shr(shift) == network.checked_shr(shift))
+}
+
+/// 範囲に書けば送れる私設の宛先（IPv4 の私設と IPv6 の ULA）。
+fn is_private_destination(address: IpAddr) -> bool {
+    // `RVPG-26` の追記 3: このメタデータの宛先は、ULA の範囲を登録していても拒否する。
+    const METADATA_IN_ULA: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+    match address {
+        IpAddr::V4(address) => address.is_private(),
+        IpAddr::V6(address) => address.is_unique_local() && address != METADATA_IN_ULA,
+    }
+}
+
+/// 絞らない口の開き方: 解決した全件が、設定の範囲の中で、かつ公開か私設の宛先で、NAT64 の接頭辞の外の
+/// ときだけ、先頭の 1 件に接続する。拒否の表は持たず、通すものを列挙する（ループバックは常に拒否）。
+fn open_registered(dial: &Dial, to: &Destination) -> Result<Channel, OutboundError> {
+    let addresses = resolve(dial, to)?;
+    check_nat64(&addresses, &dial.settings.nat64_prefixes)?;
+    let allowed = addresses.iter().all(|address| {
+        let networks = &dial.settings.unscoped_networks;
+        networks
+            .iter()
+            .any(|network| in_network(*address, *network))
+            && (check_plugin_resolution(&[*address]).is_ok() || is_private_destination(*address))
+    });
+    let first = addresses.first().filter(|_| allowed);
+    connect(dial, to, *first.ok_or(OutboundError::Denied)?)
 }
 
 /// (host, port) ごとの空き接続と、空いた時刻。持つのは、この口の開き方で張った接続だけ。
@@ -286,22 +328,49 @@ pub(super) fn start(
     })
 }
 
-/// 試験専用の、Plugin に渡す口。本番で使わない。
-pub struct TestPluginOutboundClient {
+/// 許可リストを持たない Plugin の口の中身。crate の外へ出さない。
+pub(super) struct RawPluginOutboundClient {
     dial: Arc<Dial>,
     pool: Arc<Pool>,
 }
 
+impl RawPluginOutboundClient {
+    pub(super) fn new(settings: &PluginOutboundSettings) -> Result<Self, OutboundClientError> {
+        Ok(Self {
+            dial: Arc::new(Dial::new(settings)?),
+            pool: Arc::default(),
+        })
+    }
+}
+
+impl OutboundHttp for RawPluginOutboundClient {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        start(&self.dial, &self.pool, &req, open_checked)?.await
+    }
+}
+
+/// 試験専用の、Plugin に渡す口。本番で使わない。
+///
+/// 接続の許可リストを `core` の [`ConnectionOutbound`] で必ず通してから、解決した IP の検査つきで送る
+/// （`HOST-7` の (4)・`HOST-8` の代役）。
+pub struct TestPluginOutboundClient {
+    allowlist: OutboundAllowlist,
+    inner: RawPluginOutboundClient,
+}
+
 impl TestPluginOutboundClient {
-    /// 設定から作る。
+    /// 設定と、接続の許可リストから作る。
     ///
     /// # Errors
     /// CA が 0 件か読めない、打ち切り時間が 0、TLS の設定を作れない、NAT64 の接頭辞の長さが不正なときは
     /// [`OutboundClientError`]。
-    pub fn new(settings: &PluginOutboundSettings) -> Result<Self, OutboundClientError> {
+    pub fn new(
+        settings: &PluginOutboundSettings,
+        allowlist: OutboundAllowlist,
+    ) -> Result<Self, OutboundClientError> {
         Ok(Self {
-            dial: Arc::new(Dial::new(settings)?),
-            pool: Arc::default(),
+            allowlist,
+            inner: RawPluginOutboundClient::new(settings)?,
         })
     }
 }
@@ -314,13 +383,21 @@ impl fmt::Debug for TestPluginOutboundClient {
 
 impl OutboundHttp for TestPluginOutboundClient {
     async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        start(&self.dial, &self.pool, &req, open_checked)?.await
+        ConnectionOutbound::new(&self.allowlist, &self.inner)
+            .send(req)
+            .await
     }
 }
 
-/// 試験専用の、絞らない口。Plugin に渡さない。
+/// 試験専用の、絞らない口（失効の通知の送出の役の代役）。Plugin に渡さない。
 ///
-/// 送出の宛先の検査（`RVPG-26`・`RVPG-27`・`RVPG-63`・`RVPG-64`）を持たないので、送出器の手本にしない。
+/// 設定の [`PluginOutboundSettings::unscoped_urls`] と完全に一致する URL で、解決した全件が
+/// [`PluginOutboundSettings::unscoped_networks`] の中のときだけ送る。ほかは [`OutboundError::Denied`]。
+/// 範囲に書いてあっても、公開の宛先（`check_plugin_resolution` が通すもの）と私設（IPv4 の私設・IPv6 の ULA）の
+/// ほかは拒否する。リンクローカル・ループバック・IPv4 を埋め込む形の IPv6・`D-2026-12-24-9` の (3)(f) の
+/// メタデータの 5 つが入る。5 つで全ての提供元を覆うものではない。
+/// これは試験用の口の規則で、本番の送出の契約（#6327・#6328・#6329）を満たすものではない。
+/// `RVPG-26`・`RVPG-27`・`RVPG-63`・`RVPG-64` を満たす実装ではないので、送出器の手本にしない。
 pub struct TestUnscopedOutboundClient {
     dial: Arc<Dial>,
     pool: Arc<Pool>,
@@ -347,6 +424,10 @@ impl fmt::Debug for TestUnscopedOutboundClient {
 
 impl OutboundHttp for TestUnscopedOutboundClient {
     async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        start(&self.dial, &self.pool, &req, open_unscoped)?.await
+        let registered = &self.dial.settings.unscoped_urls;
+        if !registered.iter().any(|url| url == req.url()) {
+            return Err(OutboundError::Denied);
+        }
+        start(&self.dial, &self.pool, &req, open_registered)?.await
     }
 }

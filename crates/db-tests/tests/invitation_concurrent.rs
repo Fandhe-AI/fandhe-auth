@@ -12,7 +12,7 @@ use fandhe_auth_db_tests::contract::{
         RedeemInjection, RedemptionEffects,
     },
 };
-use fandhe_auth_db_tests::runner::{Report, run_cases};
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
 use std::sync::Mutex;
@@ -43,7 +43,7 @@ async fn yield_once() {
     .await;
 }
 
-fn run(make: impl Fn() -> Fake) -> Report {
+fn run(make: impl Fn() -> Fake) -> TableRun {
     block_on(run_cases("fake", make, &contract::invitation::cases()))
 }
 
@@ -397,9 +397,9 @@ impl InvitationReadBack for Fake {
     }
 }
 
-fn failed(r: &Report) -> Vec<usize> {
+fn failed(r: &TableRun) -> Vec<usize> {
     (0..r.executed())
-        .filter(|i| r.outcomes[*i].failure.is_some())
+        .filter(|i| r.outcomes()[*i].failure().is_some())
         .collect()
 }
 
@@ -476,8 +476,8 @@ fn failure_reasons_do_not_contain_secret_parts() {
         Mode::ContactlessSeedUnknown,
     ] {
         let r = run(|| Fake::new(mode));
-        for o in &r.outcomes {
-            let msg = o.failure.as_deref().unwrap_or("");
+        for o in r.outcomes() {
+            let msg = o.failure().unwrap_or("");
             let longest = msg
                 .split(|c: char| !c.is_ascii_hexdigit())
                 .map(str::len)

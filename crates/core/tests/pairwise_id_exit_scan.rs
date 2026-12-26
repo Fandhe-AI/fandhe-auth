@@ -37,7 +37,7 @@ const PG: &str = "adapter-pg/src/pairwise_id.rs";
 const MEMORY: &str = "minimal-host/src/memory_store/identity.rs";
 
 /// E1: 型を名指してよいファイル。
-const FILES: [&str; 8] = [
+const FILES: [&str; 9] = [
     "core/src/db_contract.rs",
     CORE,
     PG,
@@ -45,6 +45,8 @@ const FILES: [&str; 8] = [
     "db-tests/src/contract/pairwise_id/race.rs",
     "db-tests/src/contract/pairwise_id/tamper.rs",
     "db-tests/src/contract/pairwise_id/use_order.rs",
+    // 契約テストの入口（値も鍵も返さず、受けるのは実装を作る関数だけ）。
+    "db-tests/src/suite/pairwise_id.rs",
     MEMORY,
 ];
 
@@ -122,7 +124,7 @@ const TAKES: [(&str, &str); 18] = [
 ];
 
 /// E6: 鍵か store を受ける関数（ファイルごと。順は問わず、同じ名前は個数ぶん並べる）。
-const ACCEPTS: [(&str, &str); 7] = [
+const ACCEPTS: [(&str, &str); 8] = [
     (
         CORE,
         "from_registered_sector client_id_deemed make kind as_str fmt new principal sector \
@@ -147,6 +149,10 @@ const ACCEPTS: [(&str, &str); 7] = [
     (
         "db-tests/src/contract/pairwise_id/use_order.rs",
         "use_order_cases saved_before_use flow trial saved_before_use_run",
+    ),
+    (
+        "db-tests/src/suite/pairwise_id.rs",
+        "pairwise_id_report pairwise_id",
     ),
     (
         MEMORY,

@@ -14,7 +14,7 @@ use fandhe_auth_db_tests::contract::pairwise_id::race::{
 };
 use fandhe_auth_db_tests::contract::pairwise_id::use_order::use_order_cases;
 use fandhe_auth_db_tests::contract::pairwise_id::{PairwiseTarget, cases};
-use fandhe_auth_db_tests::runner::{CaseOutcome, Report, run_cases};
+use fandhe_auth_db_tests::runner::{Case, CaseFuture, TableRun, run_cases};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -48,14 +48,14 @@ enum Verdict {
 }
 
 /// `None` は時間切れ。
-fn read_verdict(baseline: Option<&Report>, mutant: Option<&Report>) -> Verdict {
+fn read_verdict(baseline: Option<&TableRun>, mutant: Option<&TableRun>) -> Verdict {
     let (Some(baseline), Some(mutant)) = (baseline, mutant) else {
         return Verdict::NotMeasured;
     };
     let infrastructure = mutant
-        .outcomes
+        .outcomes()
         .iter()
-        .filter_map(|o| o.failure.as_deref())
+        .filter_map(|o| o.failure())
         .any(|f| INFRASTRUCTURE.iter().any(|word| f.contains(word)));
     if baseline.executed() != CASES
         || mutant.executed() != CASES
@@ -86,7 +86,7 @@ async fn run_table(
     pool: &PgPool,
     admin: &PgPool,
     mutation: Option<PairwiseMutation>,
-) -> Option<Report> {
+) -> Option<TableRun> {
     truncate(admin).await;
     let label = mutation.map_or("control", PairwiseMutation::label);
     let factory = || MutantStore::new(pool, admin, mutation);
@@ -100,11 +100,11 @@ async fn run_table(
         report.executed(),
         report.failed()
     );
-    for o in &report.outcomes {
-        if let Some(failure) = &o.failure {
+    for o in report.outcomes() {
+        if let Some(failure) = o.failure() {
             eprintln!(
                 "pairwise-mutation id={label} case={} reason={failure}",
-                o.id
+                o.id()
             );
         }
     }
@@ -233,8 +233,8 @@ async fn pairwise_id_mutants_are_rejected_by_the_contract_cases() {
         );
         let failed: Vec<(&str, &str)> = report
             .iter()
-            .flat_map(|r| &r.outcomes)
-            .filter_map(|o| o.failure.as_deref().map(|f| (o.id, f)))
+            .flat_map(|r| r.outcomes())
+            .filter_map(|o| o.failure().map(|f| (o.id(), f)))
             .collect();
         assert_eq!(
             failed.len(),
@@ -270,36 +270,52 @@ async fn pairwise_id_mutants_are_rejected_by_the_contract_cases() {
     running.stop().expect("stops");
 }
 
-fn report_of(failures: [Option<&str>; CASES]) -> Report {
-    let ids = [CONCURRENT, KEEPS, "AUDB-72/distinct-keys", SAVED];
-    Report {
-        implementation: "synthetic",
-        outcomes: ids
-            .into_iter()
-            .zip(failures)
-            .map(|(id, failure)| CaseOutcome {
-                id,
-                failure: failure.map(str::to_owned),
-            })
-            .collect(),
-    }
+type Failures = [Option<String>; CASES];
+
+fn fail_at<const I: usize>(failures: &Failures) -> CaseFuture<'_> {
+    Box::pin(async move { failures[I].clone().map_or(Ok(()), Err) })
+}
+
+/// 指定した理由で落ちる表の先頭 `len` 件を流す。
+async fn report_of(failures: [Option<&str>; CASES], len: usize) -> TableRun {
+    let table: [Case<Failures>; CASES] = [
+        Case {
+            id: CONCURRENT,
+            run: fail_at::<0>,
+        },
+        Case {
+            id: KEEPS,
+            run: fail_at::<1>,
+        },
+        Case {
+            id: "AUDB-72/distinct-keys",
+            run: fail_at::<2>,
+        },
+        Case {
+            id: SAVED,
+            run: fail_at::<3>,
+        },
+    ];
+    let failures = || failures.map(|f| f.map(str::to_owned));
+    run_cases("synthetic", failures, &table[..len]).await
 }
 
 /// 判定の読みの確認（DB は要らない）。
-#[test]
-fn verdict_counts_only_contract_failures_as_detection() {
-    let pass = report_of([None; CASES]);
-    let broken = report_of([Some("inserted=64 (want 1)"), None, None, None]);
-    let verdict = |b: &Report, m: &Report| read_verdict(Some(b), Some(m));
+#[tokio::test]
+async fn verdict_counts_only_contract_failures_as_detection() {
+    let broken_reasons = [Some("inserted=64 (want 1)"), None, None, None];
+    let pass = report_of([None; CASES], CASES).await;
+    let broken = report_of(broken_reasons, CASES).await;
+    let verdict = |b: &TableRun, m: &TableRun| read_verdict(Some(b), Some(m));
     assert_eq!(verdict(&pass, &broken), Verdict::Detected);
     assert_eq!(verdict(&pass, &pass), Verdict::Undetected);
     assert_eq!(verdict(&broken, &broken), Verdict::NotMeasured);
     for word in INFRASTRUCTURE {
-        let failed = report_of([Some("inserted=64 (want 1)"), Some(word), None, None]);
+        let reasons = [Some("inserted=64 (want 1)"), Some(word), None, None];
+        let failed = report_of(reasons, CASES).await;
         assert_eq!(verdict(&pass, &failed), Verdict::NotMeasured, "{word}");
     }
-    let mut short = broken.clone();
-    short.outcomes.pop();
+    let short = report_of(broken_reasons, CASES - 1).await;
     assert_eq!(verdict(&pass, &short), Verdict::NotMeasured);
     assert_eq!(read_verdict(Some(&pass), None), Verdict::NotMeasured);
     assert_eq!(read_verdict(None, Some(&broken)), Verdict::NotMeasured);
