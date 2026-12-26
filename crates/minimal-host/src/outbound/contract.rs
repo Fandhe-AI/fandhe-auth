@@ -68,8 +68,8 @@ pub enum OutboundCase {
     Redirect,
 }
 
-/// 3xx のケースの行。307・308 は本文を持つ POST も見る（再送されない）。
-const REDIRECTS: [(u16, OutboundMethod); 11] = [
+/// 3xx のケースの行。本文を持つ POST は、301〜303（GET へ書き換えて追わない）と 307・308（再送されない）を見る。
+const REDIRECTS: [(u16, OutboundMethod); 14] = [
     (300, OutboundMethod::Get),
     (301, OutboundMethod::Get),
     (302, OutboundMethod::Get),
@@ -79,6 +79,9 @@ const REDIRECTS: [(u16, OutboundMethod); 11] = [
     (306, OutboundMethod::Get),
     (307, OutboundMethod::Get),
     (308, OutboundMethod::Get),
+    (301, OutboundMethod::Post),
+    (302, OutboundMethod::Post),
+    (303, OutboundMethod::Post),
     (307, OutboundMethod::Post),
     (308, OutboundMethod::Post),
 ];

@@ -207,9 +207,9 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 | `Redirect` | 元の受け口（`peer.test`）が 3xx と `Location` を返し、移動先の受け口（`next.test`）が 200 を返す。同じ CA の証明書で、設定は両方の接続先を持つ | 3xx の状態コードがそのまま `Ok` で返る。元の要求は 1 件で、移動先の要求は増えない |
 
 - 対照: 先に移動先の URL へ直接送り、200・要求 1 件を確かめる。外れたら、その違反を 1 件だけ返してケースを終える。
-- 行は 300〜308 の GET と、307・308 の POST（ダミーのヘッダと本文）の 11 行。`Location` は別の host の絶対 URL、同じ host の相対パスの順で、計 22 通り。違反が出た最初の組でケースを終える。
+- 行は 300〜308 の GET と、301〜303・307・308 の POST（ダミーのヘッダと本文）の 14 行。`Location` は別の host の絶対 URL、同じ host の相対パスの順で、計 28 通り。違反が出た最初の組でケースを終える。
 - 変異と違反の対応（どれも `Redirect` だけで違反が出る）:
-  - `Location` を追い、移動先の応答を返す／307・308 の POST だけ追う → `WrongStatus`・`RedirectFollowed`
+  - `Location` を追い、移動先の応答を返す／307・308 の POST だけ追う／POST の 301〜303 だけを GET へ書き換えて追う → `WrongStatus`・`RedirectFollowed`
   - 追うが、元の 3xx を返す → `RedirectFollowed`
   - 同じ host への移動だけ追う／3xx を受けて同じ要求を送り直す → `RequestCount`
   - 3xx を 200 にする → `WrongStatus`
@@ -219,7 +219,7 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 
 ### 限界
 
-- 22 通りを 1 件ずつで、`RVPG-51` の件数ではない（件数と一覧は #1277）。
+- 28 通りを 1 件ずつで、`RVPG-51` の件数ではない（件数と一覧は #1277）。
 - 309〜399、`Refresh` ヘッダや本文の移動先は見ない。
 - `send` が解決した後に裏で追う実装は見つけない。
 - 移動先は要求の件数だけを見るので、接続だけの試みは契約テストでは見ない。
@@ -234,6 +234,7 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 - 実装を一時的に変えた確かめ: `client.rs` で `Location` を 1 回追う形にすると、`Redirect` の違反（`WrongStatus`・`RedirectFollowed`）と 3xx の単体の試験 2 件の失敗が出る。戻した後、`client.rs`・`wire.rs` に差が無いことを確認した
 - `make lint`・`make build`・`make test`（workspace 全体。通過 6,683・失敗 0・ignored 316）・`make check`・`make secret-scan`・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`（いずれも終了コード 0）
 - `git diff --exit-code origin/main -- Cargo.lock crates/minimal-host/Cargo.toml scripts/secret-expose-list.txt`（差なし）
+- レビューの指摘で POST の 301〜303 の行と変異を足した後（同じ日）: 行を足す前は変異の違反が 0 件で試験が失敗し、足した後は `cargo test --locked -p fandhe-auth-minimal-host`（通過 237・失敗 0・ignored 1）、20 件と 21 件の 10 回の繰り返し、`make lint`・`make check`・`make secret-scan`・`make secret-expose`・`make test-paths` がいずれも終了コード 0。上の workspace 全体の `make build`・`make test`・`make crate-deps`・`make lib-deps` は、この追加の前の実行。
 - この節を書いた時点では `security-auditor` の監査をしていない。実装した Claude が差分を OWASP の観点で見ただけで、人のレビューの代わりにならない（`CG-2`）。
 
 ### 判定

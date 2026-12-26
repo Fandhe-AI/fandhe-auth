@@ -66,6 +66,7 @@ enum Mutation {
     TlsFailureAsOtherKind,
     FollowsRedirects,
     FollowsPostOn307And308,
+    FollowsPostOn301To303,
     FollowsAndReturnsTheRedirect,
     FollowsSameHostRedirects,
     ResendsOnRedirect,
@@ -122,6 +123,9 @@ impl Mutant {
             Mutation::FollowsPostOn307And308 => {
                 method == OutboundMethod::Post && matches!(response.status(), 307 | 308)
             }
+            Mutation::FollowsPostOn301To303 => {
+                method == OutboundMethod::Post && matches!(response.status(), 301..=303)
+            }
             // 設定の上で別の host になる絶対 URL は追わない。
             Mutation::FollowsSameHostRedirects => to.split('/').nth(2) == from.split('/').nth(2),
             _ => true,
@@ -129,7 +133,12 @@ impl Mutant {
         if !follows {
             return Ok(response);
         }
-        let followed = self.inner.send(copy_to(&again, to)).await;
+        let next = match self.mutation {
+            // POST の 301〜303 は、GET へ書き換えて追う形にする。
+            Mutation::FollowsPostOn301To303 => OutboundRequest::new(OutboundMethod::Get, to),
+            _ => copy_to(&again, to),
+        };
+        let followed = self.inner.send(next).await;
         match self.mutation {
             Mutation::FollowsAndReturnsTheRedirect => Ok(response),
             _ => followed,
@@ -148,6 +157,7 @@ impl OutboundHttp for Mutant {
             | Mutation::TrustsEarlierCas => self.inner.send(req).await,
             Mutation::FollowsRedirects
             | Mutation::FollowsPostOn307And308
+            | Mutation::FollowsPostOn301To303
             | Mutation::FollowsAndReturnsTheRedirect
             | Mutation::FollowsSameHostRedirects => self.follow(req).await,
             Mutation::ResendsOnRedirect => {
@@ -442,7 +452,11 @@ fn redirect_violations(violations: &[OutboundViolation]) -> Vec<(OutboundCase, O
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: `Location` を追わない。
 #[test]
 fn following_redirects_is_detected() {
-    for mutation in [Mutation::FollowsRedirects, Mutation::FollowsPostOn307And308] {
+    for mutation in [
+        Mutation::FollowsRedirects,
+        Mutation::FollowsPostOn307And308,
+        Mutation::FollowsPostOn301To303,
+    ] {
         assert_eq!(
             run_mutant(mutation).failures(),
             redirect_violations(&[
