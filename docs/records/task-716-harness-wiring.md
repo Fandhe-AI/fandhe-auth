@@ -135,6 +135,8 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 
 - `LIB-4` の「組込み先の crate」に、試験専用の `minimal-host` は当たらない（`D-2026-12-25-4` の (3)(i)）。
 - `LIB-6` の「本番の crate・Plugin」に、`it-harness`・`load-harness`・`adapter-pg` は当たらない（`D-2026-12-25-5` の (3)(b)）。
+- 本体の公開 crate と Plugin から `minimal-host` への依存は、試験用も含めて 0 本のまま検査で守る（同じ (3)(b)）。
+- `adapter-pg` を本番用に公開するときは、先に `minimal-host` への辺を外す（同じ (3)(b)）。
 
 `TODO(#7773)` の割り当て。この段（#7886）で済ませたのは `it-harness` の `component.rs`・`tests/database_docker.rs` と `load-harness` の `condition.rs`（#7891 へ付け替え）。残りは各 issue で直す。
 
@@ -148,7 +150,7 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 
 結線の 1 段目（#7886）の結果と限界:
 
-- `it-harness` に `host::HostComponent`・`HostHandle` を置き、許可表に `it-harness` → `minimal-host` の 1 本を足した。`minimal-host` が再公開する core の型は、組み立てと模擬 Plugin の登録に要る `AuthConfig`・`Decision`・`PluginId`・`AssertionIssuer`・`ExternalSubject`・`PluginError` だけ（core への辺を増やさないための Claude の案）。
+- `it-harness` に `host::HostComponent`・`HostHandle` を置き、許可表に `it-harness` → `minimal-host` の 1 本を足した。`minimal-host` が再公開する core の型は、組み立てと模擬 Plugin の登録に要る `AuthConfig`・`Decision`・`PluginId`・`AssertionIssuer`・`ExternalSubject`・`PluginError` だけ（core への辺を増やさないための Claude の案）。再公開する `core` の型を増やすときは利用者に確かめる（直接の辺の検査では見えないため。Claude の案）。
 - 確かめ: `crates/it-harness/tests/host.rs`（起動で記録が `not_started` から `started real` に変わる・ハンドル・起動順と停止・二重の起動・再起動不可・`Debug`）と、`scripts/hooks/test-hooks-7.sh` の正逆 2 件。
 - 流した結果（2026-12-26。作業ツリー上）: `tests/host.rs` 7 件合格。`make test` 6575 件合格・失敗 0・ignored 316。`make build`・`make lint`・`make check`・`make secret-scan`・`make crate-deps` は終了コード 0。`make test-hooks` は合格 4457・失敗 0。`make test`・`make build` は `tests/host.rs` の rustfmt だけの整形より前に流し、整形の後は `tests/host.rs` だけを流し直した（7 件合格）。`make it-db`（Docker）は未実施。
 - レビュー指摘の反映（2026-12-26。上の行の件数は反映前）: 模擬 Plugin の登録の試験を 1 件足し、`tests/host.rs` は 8 件合格。反映後の `make lint`・`make crate-deps` は終了コード 0。ポートの代替実装へ `Err` を注入する誤りの型は再公開しておらず、`it-harness` からは誤りの型を名指しできないと考えられる（コンパイルでは未確認）。
