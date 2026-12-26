@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use fandhe_auth_secret::SecretString;
 
 use super::{
-    GeneratedRecoveryCodes, IssuedRecoveryCodes, RECOVERY_CODE_COUNT, SECRET_BYTES,
-    generate_recovery_codes, parse_recovery_code,
+    CODE_CHARS, GeneratedRecoveryCodes, ID_CHARS, IssuedRecoveryCodes, RECOVERY_CODE_COUNT,
+    SECRET_BYTES, generate_recovery_codes, parse_recovery_code,
 };
 use crate::db_contract::{NewRecoveryCode, RecoveryCodeId};
 use crate::dpop::base64url;
@@ -190,18 +190,22 @@ fn malformed_codes_are_rejected() {
 #[test]
 fn case_is_not_folded() {
     let (stored, good) = one_code();
+    // 識別部と秘密部の末尾は正準な形に制約があるので変えない。
     let swapped: String = good
-        .chars()
-        .map(|c| {
-            if c.is_ascii_lowercase() {
+        .char_indices()
+        .map(|(i, c)| {
+            if i == ID_CHARS - 1 || i == CODE_CHARS - 1 {
+                c
+            } else if c.is_ascii_lowercase() {
                 c.to_ascii_uppercase()
             } else {
                 c.to_ascii_lowercase()
             }
         })
         .collect();
-    assert!(swapped != good);
-    if let Some((id, secret)) = parse(&swapped) {
-        assert!(&id != stored.id() || secret.expose() != stored.secret().expose());
-    }
+    let swapped_secret = &swapped[ID_CHARS + 1..];
+    assert!(swapped_secret != stored.secret().expose());
+    let (_, secret) = parse(&swapped).expect("parsed");
+    assert!(secret.expose() == swapped_secret);
+    assert!(secret.expose() != stored.secret().expose());
 }
