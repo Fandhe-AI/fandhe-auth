@@ -60,7 +60,7 @@ fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
 }
 
 /// `at` の名前を読み飛ばし、次の位置を返す。圧縮の指し先はたどらない。
-fn skip_name(message: &[u8], mut at: usize) -> Option<usize> {
+fn name_end(message: &[u8], mut at: usize) -> Option<usize> {
     loop {
         let length = usize::from(*message.get(at)?);
         match length {
@@ -93,7 +93,7 @@ pub(super) fn parse_response(
     }
     let mut addresses = Vec::new();
     for _ in 0..u16_at(response, 6)? {
-        at = skip_name(response, at)?;
+        at = name_end(response, at)?;
         let (code, class) = (u16_at(response, at)?, u16_at(response, at + 2)?);
         let length = usize::from(u16_at(response, at + 8)?);
         let data = response.get(at + 10..at + 10 + length)?;
@@ -212,7 +212,7 @@ impl Drop for MockDns {
 }
 
 fn answer(request: &[u8], script: &Script, state: &State) -> Option<Vec<u8>> {
-    let question_end = skip_name(request, HEADER)? + 4;
+    let question_end = name_end(request, HEADER)? + 4;
     let question = request.get(HEADER..question_end)?;
     let code = u16_at(request, question_end - 4)?;
     let data: Vec<Vec<u8>> = if code == RecordType::A.code() {

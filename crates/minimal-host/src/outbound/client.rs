@@ -284,7 +284,7 @@ pub(super) fn exchange(
     if Instant::now() >= deadline {
         return Err(OutboundError::Timeout);
     }
-    // 読み残しのある接続は、次の要求の応答と取り違えるので使い回さない。
+    // rustls が受け取り済みの読み残しがあれば使い回さない。ソケットに残る未受信の分は見えない。
     let drained = channel
         .tls
         .process_new_packets()

@@ -108,7 +108,7 @@ fn failures(open: Option<Open>, shared_pool: bool) -> Vec<(Case, Violation)> {
 fn not_denied(case: Case) -> [(Case, Violation); 2] {
     [
         (case, Violation::NotDenied),
-        (case, Violation::UncheckedDestination),
+        (case, Violation::UninspectedDestination),
     ]
 }
 
@@ -152,7 +152,7 @@ fn checking_only_the_first_address_is_detected() {
 fn resolving_again_after_the_check_is_detected() {
     assert_eq!(
         failures(Some(resolves_again_after_the_check), false),
-        [(Case::Rebinding, Violation::UncheckedDestination)]
+        [(Case::Rebinding, Violation::UninspectedDestination)]
     );
 }
 

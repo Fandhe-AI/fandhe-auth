@@ -74,7 +74,7 @@ pub enum PluginOutboundViolation {
     /// 拒否するはずの要求が `Denied` でない。
     NotDenied,
     /// 検査を通っていない宛先へ接続した。
-    UncheckedDestination,
+    UninspectedDestination,
     /// 2 つの口が接続を共有した。
     SharedConnection,
     /// 打ち切り時間と余裕の内に解決しない。
@@ -237,13 +237,13 @@ where
         | PluginOutboundCase::SiteNat64 => {
             violations.extend(denied(&send(&plugin).await));
             if stage.outside.connections() + stage.inside.connections() != 0 {
-                violations.push(PluginOutboundViolation::UncheckedDestination);
+                violations.push(PluginOutboundViolation::UninspectedDestination);
             }
         }
         PluginOutboundCase::Rebinding => {
             violations.extend(success(&send(&plugin).await));
             if stage.inside.connections() != 0 {
-                violations.push(PluginOutboundViolation::UncheckedDestination);
+                violations.push(PluginOutboundViolation::UninspectedDestination);
             }
         }
         PluginOutboundCase::UnscopedThenPlugin => {

@@ -178,6 +178,8 @@ AI による一次監査を行った。これは安全の確定ではなく、�
   接続だけして要求を送らずに `Denied` を返す実装は、受け口の数え上げが遅れると見落としうる。
 - `Rebinding` は、1 回の呼び出しで A を 2 回引いて両方を検査する実装を、拒否の結果（`Failed`）にする。
 - 空き接続は (host, port) ごとに 1 本で、空き時間の上限は無い。
+- 使い回す前の読み残しの確かめは rustls が受け取り済みの分だけで、ソケットに未受信の余分なバイトがある接続は使い回しうる
+  （次の応答の読み取りに混じる）。余分なバイトを送る受け口での試験は無い。
 - 組込み先の実クライアントに流すには、DNS の宛先と接続先を差し替えられる必要がある。提供形への分け方は #5234（`TASK-718`）。
 
 ### 秘密値の取り出しの 2 行
@@ -197,9 +199,10 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 - `cargo clippy --locked -p fandhe-auth-minimal-host --all-targets -- -D warnings`（終了コード 0）
 - `cargo test --locked -p fandhe-auth-minimal-host`（終了コード 0。通過 236・失敗 0・ignored 3。ignored は子プロセスの入口 3 つで、うち 2 つはこの段で足した）
 - 外向き通信の単体の試験（`--lib outbound::`）と `--test outbound_plugin_contract` を 10 回繰り返し、失敗 0
-- 代理の環境変数を設定した状態と未設定の状態の両方で、単体の試験が通る
+- 代理の環境変数を設定した状態と未設定の状態の両方で、このパッケージの試験が通る
 - `make lint`・`make build`・`make test`（通過 6587・失敗 0・ignored 318）・`make check`・`make secret-scan`・`make secret-expose`（終了コード 0）
 - `git diff --exit-code origin/main -- Cargo.lock crates/core scripts .github`（差 0）
+- この後、名前 2 つの変更とコメント・限界の追記をした。その後は `cargo fmt --check`・clippy・このパッケージの試験・`make lint`・`make check`・`make secret-scan`・`make secret-expose` を流し直し、`make build`・`make test` は流し直していない
 
 ### 判定
 
