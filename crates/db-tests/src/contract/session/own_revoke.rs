@@ -2,6 +2,8 @@
 //!
 //! 保存した行を識別子で失効できること、識別子の重複の拒否、一様の拒否、操作中のセッションの条件と、互いを指す 2 件の
 //! 同時の失効で 1 件だけが成立することを、戻り値と `authenticate_session` の結果で確かめる。通知・記録の件数は見ない（`revocation::notice` の表の範囲外で、実装の試験が持つ）。
+//! 同時の失効の負けた側は、拒否（`Rejected`）か、何も反映しない `Retryable` を許す（暫定）。`Unknown` と、成立が 0 件
+//! （両方 `Retryable` を含む）は不合格にする（AUDB-28・AUDB-6）。
 //! 同時の失効は同じタスクの中で順に進める形で、複数接続・複数プロセスの並行（`AUDB-15`）の代わりではない。実 DB では
 //! 確認と失効を分けた実装を必ず検知するとは言えない。値の入れ替えとの競合は実装の試験が持つ。
 //! 個別失効（`RevocationStore::revoke_own_session_with_notice`）が未対応の実装は不合格になる（任意の操作のほかの表と同じ扱い）。
@@ -380,6 +382,9 @@ where
 }
 
 /// 確認と失効を別の操作にした実装は、両方が成立する（`AUDB-2`）。
+///
+/// 競合で再試行が尽きた実装は負けた側に `Retryable` を返せる（`StoreError` の扱い。AUDB-30）。そのときも負けた側の対象が
+/// 残ること（未反映）と、勝った側の対象だけが失効した最終状態を確かめる。
 fn mutual_revocation<S>(store: &S) -> CaseFuture<'_>
 where
     S: SessionStore + RevocationStore + SessionValueHashSource,
@@ -400,8 +405,12 @@ where
             }
             let other = Ok(OwnSessionRevoked::Other);
             let (a_won, stage) = match outcomes.as_slice() {
-                [x, Err(StoreError::Rejected(_))] if *x == other => (true, "first won"),
-                [Err(StoreError::Rejected(_)), y] if *y == other => (false, "second won"),
+                [x, Err(StoreError::Rejected(_) | StoreError::Retryable)] if *x == other => {
+                    (true, "first won")
+                }
+                [Err(StoreError::Rejected(_) | StoreError::Retryable), y] if *y == other => {
+                    (false, "second won")
+                }
                 _ => return Err(format!("mutual {trial}: not exactly one")),
             };
             let stage = format!("mutual {trial}: {stage}");

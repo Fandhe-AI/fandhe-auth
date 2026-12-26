@@ -229,7 +229,8 @@
 - 送信の模型は〔モック〕で、本番の経路ではない。本番の順序は CSRF の Gate → 認証 → 入口。
 - 5/8 の「契約テストは確認と失効を分けた実装を見つけられない」は、上のケースで一部変わった。偽の実装 `SplitsCheckAndRevoke` は順に呼ぶ 6 件を通り、このケースだけで落ちる。
 - このケースは同じタスクの中で順に進める形で、複数接続・複数プロセスの並行（`AUDB-15`）の代わりではない。実 DB では分けた実装を必ず検知するとは言えない。値の入れ替えとの競合は見ない。
-- 試行は 20 回（試験の値で、要件の値ではない）。`Retryable`・`Unknown` を不合格にする扱いは暫定で、決める人は利用者。
+- 試行は 20 回（試験の値で、要件の値ではない）。負けた側の `Retryable` は、負けた側の対象が残り、勝った側の対象だけが失効していれば許す。`Unknown` と両方 `Retryable`（成立 0 件）は不合格。この扱いは暫定（Claude の案）で、`Rejected` を必須にするかを含め決める人は利用者。
+- 偽の実装の `RetryableOnConflict` は 7 件を通り、`AppliesThenRetryable` はこのケースだけで落ちる。ほかの競合の表（`contract/session/race.rs` など）の扱いは変えていない。
 
 ### 残り
 
@@ -243,3 +244,4 @@
 - `session_contract_pg`・`session_own_revoke_pg`（Docker。`--ignored`）: 合格 17、失敗 0。
 - `make api-diff`: 未検証（`cargo-public-api` が PATH に無く終了コード 2）。
 - 変異の確認: 送信の模型を常に代用する形に一時的に変えると、認証できない送信の試験が落ちた（戻した）。
+- 指摘の修正（負けた側の `Retryable` を許す）の後に流し直した（base `6f1c9a14`）: `make lint`・`make build`・`make check`・`make secret-scan` は終了コード 0、`make test` は終了コード 0（合格 6589、失敗 0、ignored 316）。Docker の試験は流し直していない（未検証）。

@@ -1,5 +1,6 @@
 //! 個別失効のケース（`own_session_revocation_cases`）を、試験専用の偽の実装で確かめる（TASK-231 5/8。SESS-29・LIFE-29）。
-//! 陰性対照は、本人を見ない・操作中のセッションを見ない・識別子を捨てる・重複を受ける・未対応・確認と失効を分けた実装。
+//! 陰性対照は、本人を見ない・操作中のセッションを見ない・識別子を捨てる・重複を受ける・未対応・確認と失効を分けた実装・`Retryable` を返して反映する実装。
+//! 競合の負けた側に何も書かず `Retryable` を返す原子的な実装は、陽性対照として全ケースを通る。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -43,6 +44,10 @@ enum Mode {
     Unsupported,
     /// 操作中の条件を読んでから、別の操作で失効させる。
     SplitsCheckAndRevoke,
+    /// 原子的だが、競合で条件が崩れた側には何も書かず `Retryable` を返す。
+    RetryableOnConflict,
+    /// 競合で条件が崩れた側も失効させてから `Retryable` を返す。
+    AppliesThenRetryable,
 }
 
 struct Row {
@@ -170,6 +175,26 @@ impl Fake {
             return Err(refused());
         }
         self.revoke_target(&mut self.rows.lock().unwrap(), change)
+    }
+
+    /// 条件を読み、順を譲ってから、失効と同じロックの中で条件を見直す。崩れていれば競合として `Retryable`。
+    async fn revoke_own_conflicting(
+        &self,
+        change: &OwnSessionRevocation,
+    ) -> Result<OwnSessionRevoked, StoreError> {
+        let held = self.current_holds(&self.rows.lock().unwrap(), change);
+        yield_once().await;
+        if !held {
+            return Err(refused());
+        }
+        let mut rows = self.rows.lock().unwrap();
+        if self.current_holds(&rows, change) {
+            return self.revoke_target(&mut rows, change);
+        }
+        if self.mode == Mode::AppliesThenRetryable {
+            self.revoke_target(&mut rows, change)?;
+        }
+        Err(StoreError::Retryable)
     }
 }
 
@@ -330,10 +355,12 @@ impl RevocationStore for Fake {
     ) -> impl Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
         let (change, _) = revocation.into_parts();
         async move {
-            if self.mode == Mode::SplitsCheckAndRevoke {
-                self.revoke_own_split(&change).await
-            } else {
-                self.revoke_own(&change)
+            match self.mode {
+                Mode::SplitsCheckAndRevoke => self.revoke_own_split(&change).await,
+                Mode::RetryableOnConflict | Mode::AppliesThenRetryable => {
+                    self.revoke_own_conflicting(&change).await
+                }
+                _ => self.revoke_own(&change),
             }
         }
     }
@@ -442,4 +469,16 @@ fn an_unsupported_store_fails() {
 #[test]
 fn splitting_the_check_from_the_revocation_is_detected() {
     assert_eq!(failed_at(Mode::SplitsCheckAndRevoke), vec![6]);
+}
+
+// AUDB-30: 競合の負けた側が何も反映せず `Retryable` を返す実装は、不合格にしない。
+#[test]
+fn a_retryable_loser_that_applies_nothing_passes() {
+    assert_eq!(failed_at(Mode::RetryableOnConflict), Vec::<usize>::new());
+}
+
+// AUDB-2: `Retryable` を返しても反映していれば、最終状態の確認で落ちる。
+#[test]
+fn a_retryable_loser_that_applies_is_detected() {
+    assert_eq!(failed_at(Mode::AppliesThenRetryable), vec![6]);
 }
