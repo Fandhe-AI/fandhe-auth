@@ -240,3 +240,48 @@ AI による一次監査を行った。これは安全の確定ではなく、�
 ### 判定
 
 判定者・日付・結果: （空。人が記入する）
+
+## 4/8（#1273）: 内容の符号化を付けない
+
+### 範囲
+
+- 契約テストにケース `Unencoded` と違反の種別 `ContentEncodingAdded`・`BodyChanged` を足した。受け口は、符号化のヘッダが付いた要求の件数と、期待と違う本文の件数を数える（値と本文は残さない）。
+- 試験専用クライアント（`client.rs`・`wire.rs`）、依存、`Cargo.lock` は変えていない。根拠は `RVPG-16`・`D-2026-10-23-6`、置き場は `D-2026-12-25-1` の (3)(h)。
+
+### ケースと期待
+
+- 本文を持つ `POST` を、小さい本文と 48 KiB の本文（試験の値。ダミー）で 1 回ずつ送る。200 が返り、要求は各 1 件で、`Content-Encoding` は 0 件（値が `identity` や空でも数える）、本文は渡したバイト列と一致する。
+- 変異と違反の対応（どれも `Unencoded` だけで違反が出る）:
+  - `Content-Encoding: gzip` か `identity` を足し、本文は変えない → `ContentEncodingAdded`
+  - 本文だけを別の文字列に置き換える → `BodyChanged`
+  - ヘッダを足して本文も置き換える（全ての本文／1 KiB 以上の本文だけ） → 両方
+- 本文は UTF-8 の型なので、変異は実際の圧縮でなく別の文字列への置き換えである。
+- 3/8 の期待から変えた点: ケースの数は 7 から 8（解決しない変異の未解決の件数も同じ）。常に時間切れの変異に `(Unencoded, Failed)` の照合を足し、状態コードを書き換える変異の期待の違反に `Unencoded` を足した。
+
+### 限界
+
+- 「全件」はこのケースの 2 件である。`RVPG-16` の件数の送出は #1274 で、受け口の件数はそこで使える。
+- `Transfer-Encoding: chunked` で送る実装は、受け口が本文を読まないので `BodyChanged` になる。
+- 48 KiB より大きい本文だけを符号化する実装と、応答を見て次の要求から符号化する実装は見つけない。
+- 通知の本文の最大の構成の測定は `TASK-384`、組込み先の実クライアントでの確認は組込み先の担当。
+- 〔モック〕の結果で、`RVPG-16` は検討中のまま、確定にしない（`ACPT-7`・`CG-2`）。
+
+### 人が決めること
+
+- 呼び出し側が `Content-Encoding` を指定した要求を、クライアントが拒むべきか（今の試験専用クライアントはそのまま送る）。
+- `core` の `OutboundHttp` の doc に、実装の義務として書くか（今は無い）。
+
+### 実行した確認
+
+2026-12-26 に、`main`（`564cb365`）から切った作業ツリー（未コミット）で実行した。着手は 07:04（UTC）。
+
+- `cargo test --locked -p fandhe-auth-minimal-host`（終了コード 0。通過 243・失敗 0・ignored 1）
+- `--test outbound_contract`（21 件）と `--lib outbound::`（23 件）を 10 回繰り返し、10 回とも終了コード 0
+- 実装を一時的に変えた確かめ: `wire.rs` で `Content-Encoding: gzip` を必ず足すと `ContentEncodingAdded`、本文を短い文字列に置き換えると `BodyChanged` で、`test_client_passes_every_case` が落ちる。戻した後、`client.rs`・`wire.rs` に差が無いことを確認した
+- `make lint`・`make build`・`make test`（workspace 全体。通過 6,785・失敗 0・ignored 316）・`make check`・`make secret-scan`（0 件）・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`（いずれも終了コード 0）
+- `git diff --exit-code origin/main -- Cargo.lock crates/minimal-host/Cargo.toml scripts/secret-expose-list.txt`（差なし）
+- この節を書いた時点では `security-auditor` の監査をしていない。実装した Claude が差分を OWASP の観点で見ただけで、人のレビューの代わりにならない（`CG-2`）。
+
+### 判定
+
+判定者・日付・結果: （空。人が記入する）
