@@ -199,7 +199,7 @@ URL と `Debug` に値が出ないこと、消去値を返す区分と返さな�
 
 ### 走査と一覧の変更
 
-- `scripts/secret-expose-list.txt` は変えていない。保存の鍵の導出は、Cookie の名前の導出と同じ `request_values.rs` の `fn state_tag` の取り出しを共用する（SHA-256 の入力で、値は外へ出さない）。`fn state_tag` の戻り値は短いタグから SHA-256 の全体に変わり、Cookie の名前は `state_cookie_suffix` で切り詰める（名前の値は変わらない）。取り出しの呼び出しは足していないが、一覧の既存の行が指すソースは変わる。
+- `scripts/secret-expose-list.txt` は変えていない。保存の鍵の導出は、Cookie の名前の導出と同じ `request_values.rs` の `fn state_tag` の取り出しを共用する（SHA-256 の入力で、値は外へ出さない）。`fn state_tag` の戻り値は短いタグから SHA-256 の全体に変わり、Cookie の名前は `state_cookie_suffix` で切り詰める（名前の値は変わらない）。取り出しの呼び出しは足していないが、一覧の既存の行が指すソースは変わる。`fn start` は件数は同じで中身が変わる。
 - `derivation_scan.rs` の D6・D10 の対象ファイル数を 6 から 7 にし、D7 の型の名前を 6 つ、D8 の呼び出しに `.consume_once(` を足した。
 - 自由文の判定の走査の表に `PendingAuthorizationStore`（port の trait）を足した。走査の規則は変えていない。
 

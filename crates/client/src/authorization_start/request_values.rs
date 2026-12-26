@@ -143,7 +143,7 @@ pub(super) fn code_challenge(verifier: &CodeVerifier, sha256: &dyn Sha256Port) -
     base64url(&sha256.digest(verifier.expose().as_bytes()))
 }
 
-/// `state` の SHA-256。Cookie の名前と保存の鍵の元で、`state` の取り出しはここに集める（`SECR-16`）。
+/// `state` の SHA-256。Cookie の名前と保存の鍵の導出は、`state` の取り出しをここで共用する（`SECR-16`）。
 fn state_tag(value: &SecretString, sha256: &dyn Sha256Port) -> [u8; 32] {
     sha256.digest(value.expose().as_bytes())
 }
