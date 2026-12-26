@@ -238,7 +238,61 @@ core に login/finish の検証は無いため、確かめたのはログイン�
 
 `security-auditor` の監査はしていない（実装の担当がサブエージェントを起動できないため、担当自身の OWASP の観点の確認だけ）。
 
-## 9. `TASK-616` 6/8（#868）で変わった点
+## 9. 6/6: 試験一式を流す（#1513）
+
+対象は `SESS-33`・`SESS-34`（`SESS-34` は検討中）（関連 `PKEY-26`・`SESS-38`・`AUDB-47`）。base は `a6d246b8`。この節もどの行も満たした・確定したとは書かない。
+変えたのは入口の module の doc の 1 行と本記録だけで、試験・契約・本番の振る舞いは変えていない。
+
+### 流したコマンドと結果
+
+下の `cargo test` は全て `--locked` を付けて流した。
+
+| コマンド | 終了コード | 要約 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-core --lib passkey_delete` | 0 | 22 passed・0 failed |
+| `cargo test -p fandhe-auth-core --lib reauth_gate` | 0 | 14 passed・0 failed |
+| `cargo test -p fandhe-auth-core --test deprovision_call_site_scan --test important_operation_gate_scan` | 0 | 3 passed・4 passed |
+| `cargo test -p fandhe-auth-db-tests --test principal_scope_fake --test credential_lifecycle_fake --test contract_domains` | 0 | 90 passed・0 failed |
+| `cargo test -p fandhe-auth-minimal-host audb_47`・`pkey_26` | 0 | 8・2 passed・0 failed |
+| `cargo test -p fandhe-auth-adapter-pg --test principal_scope_pg --test credential_lifecycle_pg -- --ignored` | 0 | 12・4 passed・0 failed（Docker の PostgreSQL） |
+| `make db-contract`・`make lint`・`make build` | 0 | |
+| `make test` | 0 | 6477 passed・0 failed・311 ignored |
+| `make check` | 0 | この節を置いた状態で流した |
+
+`make it-db` の全体は未実行（DB の試験は上の 2 本だけ）。`make api-diff` は流していない（公開 API は変えていない）。
+
+### 操作中のセッションを残す形の確かめ
+
+次は名前ごとに実行と成功（`ok`）を確かめた。
+
+| 見るもの | 試験・ケース | 種類 |
+| --- | --- | --- |
+| 他の全セッションが失効し、操作中は残る | `a_deletion_ends_every_other_session_of_the_principal` | 〔モック〕 |
+| 絶対期限が変わらない | `the_kept_session_expires_at_the_same_time` | 〔モック〕 |
+| 値の回転の後は新しい値だけが残る | `a_rotated_session_keeps_only_the_new_value` | 〔モック〕 |
+| 操作中まで失効させる保存先の検知（陰性対照） | `a_store_that_ends_the_current_session_is_detected` | 〔モック〕 |
+| 削除した credential が引けない | `pkey_26_deleted_credential_not_listed`・`deleted_credential_is_not_listed_on_pg` | 〔モック〕・〔仮想〕 |
+
+契約ケース `AUDB-47/credential-delete-keep-session`（操作中の失効・通知が 0 件、作成時刻・絶対期限が不変）と `AUDB-47/credential-delete-revoked-keep`（失効済みの `keep_session` は残さない）は、
+認証手段の表 5 件を流す次の 3 本で実行した: `correct_fake_passes_every_credential_delete_case`（〔モック〕）・`audb_47_credential_delete`（〔モック〕）・`credential_delete_cases_pass_on_postgres`（〔仮想〕）。
+偽の実装と参照実装の試験は、実行 5 件・不合格 0 件を試験自身が見る。
+
+### エージェントの登録は対象外
+
+- `TASK-234` では、passkey の削除がエージェントの登録に及ぼす影響を確かめない。要求は `AGCR-41`（検討中）が持ち、追跡先は `TASK-437`（#4215。該当の段は #4220）。`RVPG-4`（検討中）も満たしたとは書かない。
+- 契約の doc には登録を変えない義務があり、認証手段の表 5 件は登録の印と通知が変わらないことも見る。ただし保存先の操作の範囲だけで、削除の後の下流での受理や refresh は見ていないので、`AGCR-41` の証拠に数えない。
+
+### 限界と残り
+
+- 入口（crate 内の非公開）から実 DB まで通した試験は無い。
+- 鮮度の判定から書き込みまでの隙間は塞いでいない（追跡は #7965。本番の経路へつなぐ前に塞ぐ）。窓の内に盗まれたセッションで削除すると、そのセッションが残る（7 章）。
+- 最後の 1 つの削除の拒否は `TASK-614`・#2248。その前に本番の経路へつながない。
+- 確かめたのは credential を引く口まで。login/finish の拒否は #2246・#2247、競合は #2250・#2251、E2E は #2252。
+- 〔モック〕〔仮想〕の合格は、組込み先の合格にも確定にも数えない（`ACPT-7`）。名前・置き場・ケースの id は仮称（`LIB-15`）。
+
+`security-auditor` の監査は未実施（実装の担当がサブエージェントを起動できないため、担当自身の OWASP の観点の確認だけ）。
+
+## 10. `TASK-616` 6/8（#868）で変わった点
 
 2026-12-25 追記（上の節は 1/6 の時点の記録）: `delete_passkey_with_session` は `revoke_credential_with_notice` を直接呼ばず、鮮度の確認の後に `ledger_append` の台帳先行の削除を通す（`AUDB-68`。経路の記録は TASK-616 の台帳の記録）。
 持ち主の照合は台帳の追記の前に行い、他の本人と未知の credential は同じ拒否で、何も書かない。3 章の「最後の 1 つを拒否しない」残りはそのままで、1 件しか持たない本人の単発の削除と並行の削除については、TASK-616 の台帳の記録にある #2238 も要る。
@@ -247,6 +301,8 @@ core に login/finish の検証は無いため、確かめたのはログイン�
 
 2026-12-26 追記（`origin/main` の `4dc14aa8` の取り込み）: 7 章の「操作中のセッションを残す」形を台帳先行の入口に合わせた。残す対象は関門の照会で得たセッションで、台帳の追記の後の契約の操作に `keep_session` として渡す。
 7 章の性質のうち、関門から入口の判定までに操作中が失効した場合は、全失効ではなく `Gate(SessionInvalid)` の拒否（何も書かない）になる。判定の後の失効は 7 章のとおり全失効になりうる。失効が増える側だが、決定の向き（拒否する。`D-2026-12-26-1` の (3)(l)）とは違う（#7965）。
-記録が付いた削除は失効済みの passkey でも成功するので、同じ passkey を別のセッションから並行に削除すると、後の削除が先の操作中のセッションも失効させる（失効が増える側だが、決定の向きとは違う。`limit_7965_a_removal_from_a_just_revoked_session_still_succeeds` が固定する）。解けるまで入口を外へつながず、結線しない（#7965。受け入れ済みの 4 件に入らないので利用者の確認待ち）。
+記録が付いた削除は失効済みの passkey でも成功するので、同じ passkey を別のセッションから並行に削除すると、後の削除が先の操作中のセッションも失効させる（失効が増える側だが、決定の向きとは違う。`limit_7965_a_removal_from_a_just_revoked_session_still_succeeds` が固定する）。解けるまで入口を外へつながず、結線しない（#7965。下の追記のとおり持ち越し）。
 残り（#7896・#1582・#2238・#1546）は、2026-12-26 の利用者の一括の答え（`D-2026-12-26-1` の (3)(d)）で受け入れて PR を出すことが認められた。どの行も満たした・確定したとはしない。
 4 件が解けるまで台帳の入口は公開も結線もしない（答えが出るまで条件として扱う Claude の案。同 (5)(h)）。本人の状態の遷移の未結線（#1870・#2349・#2692）は受け入れに入らず、答えの記録まで #868 を閉じない（同 (4)(d)・(5)(c)）。
+
+2026-12-26 追記 2（2 回目の一括の答え「推奨で」。spec への記録はまだ）: #7965 の残りは持ち越し、本人の状態の遷移の条件は #1870・#2349・#2692 に引き継いで #868 を閉じる（どちらも緩める向き。行を満たした・確定したとはしない）。詳細は `TASK-616` の書く経路の記録（6/8）の「残り」。
