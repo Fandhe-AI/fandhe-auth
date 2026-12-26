@@ -1,0 +1,258 @@
+//! 接続の登録の検査の入口（仮称 `validate_connection`。`PLG-42`）と、通った接続だけを表す型。
+//!
+//! 役割: 検査表の共通の登録の行を順に確かめ、`ConfigCheck` で方式の固有の検査を流す。
+//! 契約:
+//! - [`ValidConnection`] を作るのは [`validate_connection`] だけ。
+//! - 検査を省く引数・設定・feature を置かない（`PLG-43`・`DPOL-30`）。検査の無い行は拒否する。
+//! - SAML は常に拒否する（`D-2026-12-19-12`）。誤りと `Debug` は設定の値を持たない（`SECR-23`）。
+//!
+//! I/O・時刻・乱数・ログは持たない（`DPOL-1`）。
+//! 状態: 名前は仮称で〔提案〕、人の確認待ち。この module があることは `PLG-42` を満たしたことを意味しない（`ACPT-7`）。
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no public registration entry exists yet (TASK-743); only tests call these"
+    )
+)]
+
+use core::fmt;
+
+use super::connection_check::{
+    ConnectionConfigError, ConnectionConfigErrorKind, check_common_registration,
+};
+use super::method_check::CheckId;
+#[cfg(test)]
+use super::method_check::CheckItem;
+use super::oauth_connection_check::{OAuthConnectionConfig, validate_oauth_connection};
+use super::oidc_connection_check::{OidcConnectionConfig, validate_oidc_connection};
+use super::saml_connection_check::{SamlConnectionConfig, validate_saml_connection};
+use super::{ConnectionId, PluginId};
+use crate::outbound_http::OutboundAllowlist;
+use crate::plugin_registry::{ExternalAuthMethod, PluginDescriptor, PluginRegistry};
+use crate::url_syntax;
+
+/// 方式ごとの未検査の設定。方式はここから導くので、方式と設定の型は食い違わない。
+pub(crate) enum MethodConfig {
+    Oidc {
+        config: OidcConnectionConfig,
+        allowlist: OutboundAllowlist,
+    },
+    OAuth {
+        config: OAuthConnectionConfig,
+        allowlist: OutboundAllowlist,
+    },
+    /// 本体から送る宛先が無いので、許可リストを要求しない（`PLG-42`）。
+    Saml(SamlConnectionConfig),
+}
+
+impl MethodConfig {
+    pub(crate) fn method(&self) -> ExternalAuthMethod {
+        match self {
+            Self::Oidc { .. } => ExternalAuthMethod::Oidc,
+            Self::OAuth { .. } => ExternalAuthMethod::OAuth,
+            Self::Saml(_) => ExternalAuthMethod::Saml,
+        }
+    }
+}
+
+impl fmt::Debug for MethodConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MethodConfig(..)")
+    }
+}
+
+/// 未検査の接続の設定。
+pub(crate) struct ConnectionConfig {
+    pub(crate) connection_id: ConnectionId,
+    pub(crate) plugin_id: PluginId,
+    pub(crate) method: MethodConfig,
+}
+
+impl fmt::Debug for ConnectionConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConnectionConfig(..)")
+    }
+}
+
+/// 登録の検査を通った接続。検査に使った許可リストを持ち、差し替えられない（`HOST-8`）。
+pub(crate) struct ValidConnection {
+    config: ConnectionConfig,
+}
+
+impl ValidConnection {
+    pub(crate) fn connection_id(&self) -> &ConnectionId {
+        &self.config.connection_id
+    }
+
+    pub(crate) fn plugin_id(&self) -> &PluginId {
+        &self.config.plugin_id
+    }
+
+    pub(crate) fn method_config(&self) -> &MethodConfig {
+        &self.config.method
+    }
+}
+
+impl fmt::Debug for ValidConnection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ValidConnection(..)")
+    }
+}
+
+/// 接続の設定を検査表の登録の段の全ての行で確かめる。
+///
+/// - 前提: `own_issuers` は自社の発行者と、その許可リストの値を合わせた並び（`PLG-29`）。
+/// - エラー: 最初に見つけた 1 件。並びが空か空白の要素を含むときは方式によらず拒否する。
+/// - 接続 ID の重複はここで見ない（登録の口が拒む）。
+pub(crate) fn validate_connection(
+    config: ConnectionConfig,
+    plugins: &PluginRegistry,
+    own_issuers: &[&str],
+) -> Result<ValidConnection, ConnectionConfigError> {
+    let descriptor = plugins.descriptor(&config.plugin_id);
+    check_connection(&config, descriptor, own_issuers)?;
+    Ok(ValidConnection { config })
+}
+
+fn check_connection(
+    config: &ConnectionConfig,
+    descriptor: Option<&PluginDescriptor>,
+    own_issuers: &[&str],
+) -> Result<(), ConnectionConfigError> {
+    check_common_registration(config.method.method(), |item| {
+        check_item(item, config, descriptor, own_issuers)
+    })
+}
+
+/// 共通の 1 行の検査。
+fn check_item(
+    item: CheckId,
+    config: &ConnectionConfig,
+    descriptor: Option<&PluginDescriptor>,
+    own_issuers: &[&str],
+) -> Result<(), ConnectionConfigError> {
+    use ConnectionConfigErrorKind::{NotAllowed, NotImplemented, Unset};
+    let reject = |kind| ConnectionConfigError { item, kind };
+    match item {
+        // 型は空文字だけを拒むので、空白だけの ID はここで未設定にする（ID は切り詰めない）。
+        CheckId::ConnectionId if config.connection_id.as_str().trim().is_empty() => {
+            Err(reject(Unset))
+        }
+        CheckId::ConnectionId => Ok(()),
+        // 未登録の Plugin の接続は有効にしない（`PLG-23`）。
+        CheckId::PluginId => descriptor.map(drop).ok_or_else(|| reject(NotAllowed)),
+        CheckId::DescriptorMethodConsistency => descriptor
+            .filter(|d| d.method() == config.method.method())
+            .map(drop)
+            .ok_or_else(|| reject(NotAllowed)),
+        CheckId::SelfIssuerCollision => self_issuer(&config.method, own_issuers).map_err(reject),
+        // 「その方式の設定の検査を全部通ること」と読む。
+        CheckId::ConfigCheck => check_method_config(&config.connection_id, &config.method),
+        _ => Err(reject(NotImplemented)),
+    }
+}
+
+/// 方式の固有の検査を流す。
+fn check_method_config(
+    connection_id: &ConnectionId,
+    method: &MethodConfig,
+) -> Result<(), ConnectionConfigError> {
+    match method {
+        MethodConfig::Oidc { config, allowlist } => {
+            validate_oidc_connection(connection_id, config, allowlist)
+        }
+        MethodConfig::OAuth { config, allowlist } => {
+            validate_oauth_connection(connection_id, config, allowlist)
+        }
+        MethodConfig::Saml(config) => refuse_saml(validate_saml_connection(config)),
+    }
+}
+
+/// SAML は固有の検査を通っても登録しない（`D-2026-12-19-12`）。外す口は置かない（`DPOL-30`）。
+pub(super) fn refuse_saml(
+    specific: Result<(), ConnectionConfigError>,
+) -> Result<(), ConnectionConfigError> {
+    specific?;
+    Err(ConnectionConfigError {
+        item: CheckId::ConfigCheck,
+        kind: ConnectionConfigErrorKind::MethodNotRegistrable,
+    })
+}
+
+/// 外部 IdP の識別子が自社の発行者と一致しないこと（`PLG-29`）。
+///
+/// OAuth 2.0 は issuer を持たないので並びの確かめだけ。識別子の欠けは固有の行が拒む。
+fn self_issuer(
+    method: &MethodConfig,
+    own_issuers: &[&str],
+) -> Result<(), ConnectionConfigErrorKind> {
+    if own_issuers.is_empty() || own_issuers.iter().any(|v| v.trim().is_empty()) {
+        return Err(ConnectionConfigErrorKind::Unset);
+    }
+    let external = match method {
+        MethodConfig::Oidc { config, .. } => config.issuer.as_deref(),
+        MethodConfig::OAuth { .. } => None,
+        MethodConfig::Saml(config) => config.idp_entity_id.as_deref(),
+    };
+    let Some(external) = external.map(comparison_form) else {
+        return Ok(());
+    };
+    if own_issuers
+        .iter()
+        .any(|own| comparison_form(own) == external)
+    {
+        Err(ConnectionConfigErrorKind::NotAllowed)
+    } else {
+        Ok(())
+    }
+}
+
+/// 一致の比較に使う形。広くそろえるほど拒否が増える向き。
+///
+/// 前後の空白、scheme と authority の大文字小文字、port の先頭ゼロ、https の既定 port、末尾の `/` をそろえる。
+/// percent-encoding と host の末尾の `.` はそろえない。`://` の無い値は前後の空白を除くだけ。
+fn comparison_form(value: &str) -> String {
+    let value = value.trim();
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return value.to_owned();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let (authority, tail) = url_syntax::split_authority(rest);
+    let mut authority = authority.to_ascii_lowercase();
+    if let Some((host, port)) = authority.rsplit_once(':')
+        && port.bytes().all(|b| b.is_ascii_digit())
+    {
+        let number = port.trim_start_matches('0');
+        authority = if port.is_empty() || (scheme == "https" && number == "443") {
+            host.to_owned()
+        } else {
+            format!("{host}:{number}")
+        };
+    }
+    format!("{scheme}://{authority}{}", tail.trim_end_matches('/'))
+}
+
+/// 試験だけが、登録簿を通さず記述子を渡す口。[`ValidConnection`] は作らない。
+#[cfg(test)]
+pub(super) fn check_connection_for_test(
+    config: &ConnectionConfig,
+    descriptor: Option<&PluginDescriptor>,
+    own_issuers: &[&str],
+) -> Result<(), ConnectionConfigError> {
+    check_connection(config, descriptor, own_issuers)
+}
+
+/// 試験だけが任意の行を渡す口。本番ビルドには無い（`PLG-43`）。
+#[cfg(test)]
+pub(super) fn check_rows_with_config_for_test(
+    rows: &[CheckItem],
+    config: &ConnectionConfig,
+    descriptor: Option<&PluginDescriptor>,
+    own_issuers: &[&str],
+) -> Result<(), ConnectionConfigError> {
+    super::connection_check::check_common_rows_for_test(rows, |item| {
+        check_item(item, config, descriptor, own_issuers)
+    })
+}

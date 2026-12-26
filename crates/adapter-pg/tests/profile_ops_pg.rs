@@ -6,6 +6,8 @@
 
 mod common;
 
+use common::recovery_acting::standard_session;
+
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,13 +18,13 @@ use fandhe_auth_adapter_pg::{
     install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, ContactRegistration, CredentialId, InvitationStore, NewRecoveryCode,
-    PresentedInvitation, PresentedRecoveryCode, PresentedReinvitation, PrincipalId, PrincipalRole,
-    PrincipalStore, Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation,
-    RecoveryCodeStore, RegistrationAttempt, RegistrationBinding, RegistrationReplay,
-    ReinvitationRedemption, Rejection, RoleAssignment, SecretString, SessionId,
-    SessionReauthentication, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
-    WebauthnStateId,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, ContactRegistration,
+    CredentialId, InvitationStore, NewRecoveryCode, PresentedInvitation, PresentedRecoveryCode,
+    PresentedReinvitation, PrincipalId, PrincipalRole, PrincipalStore, Recorded, RecoveryCodeId,
+    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RegistrationAttempt,
+    RegistrationBinding, RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment,
+    SecretString, SessionId, SessionReauthentication, SessionScope, SessionScopeAssignment,
+    SessionStore, StoreError, WebauthnStateId,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
@@ -104,13 +106,15 @@ fn present(p: u8, id: u8, s: &str) -> PresentedRecoveryCode {
     PresentedRecoveryCode::new(pid(p), rid(id), secret(s)).expect("code")
 }
 
-fn reissue(p: u8, ids: &[(u8, &str)]) -> Recorded<RecoveryCodeReissue> {
+/// `current` を操作中にした再発行の入力。セッションは監視の外で作る。
+fn reissue(current: &AuthenticatedSession, ids: &[(u8, &str)]) -> Recorded<RecoveryCodeReissue> {
     let codes = ids
         .iter()
         .map(|(i, s)| NewRecoveryCode::new(rid(*i), secret(s)).expect("code"))
         .collect();
     Recorded::new(
-        RecoveryCodeReissue::new(pid(p), codes, 1_000).expect("reissue"),
+        RecoveryCodeReissue::new(ActingSessionCondition::new(current.clone(), 1_000), codes)
+            .expect("reissue"),
         ChangeKind::Revocation,
     )
     .with_kind(ChangeKind::Issuance)
@@ -169,6 +173,8 @@ async fn recovery_code_reissue_revokes_old_codes() {
     let (running, pool) = start().await;
     let seen = AtomicU64::new(0);
     let store = PgRecoveryCodeStore::new(pool.clone());
+    let current1 = standard_session(&pool, &pid(1)).await;
+    let current2 = standard_session(&pool, &pid(2)).await;
     let (s1, s2, s3, s5) = (rand_secret(), rand_secret(), rand_secret(), rand_secret());
     store
         .seed_recovery_code(&present(1, 1, &s1))
@@ -200,7 +206,7 @@ async fn recovery_code_reissue_revokes_old_codes() {
         &pool,
         RECOVERY,
         &seen,
-        store.reissue_recovery_codes(reissue(1, &[(3, &s3)])),
+        store.reissue_recovery_codes(reissue(&current1, &[(3, &s3)])),
     )
     .await;
     assert_eq!(r, Ok(()));
@@ -239,7 +245,7 @@ async fn recovery_code_reissue_revokes_old_codes() {
         &pool,
         RECOVERY,
         &seen,
-        store.reissue_recovery_codes(reissue(2, &[(6, &s6), (3, &s6)])),
+        store.reissue_recovery_codes(reissue(&current2, &[(6, &s6), (3, &s6)])),
     )
     .await;
     assert_eq!(r, Err(REJECT_REGISTERED));
@@ -303,12 +309,15 @@ async fn concurrent_reissue_keeps_one_valid_set() {
     let (running, pool) = start().await;
     let store = std::sync::Arc::new(PgRecoveryCodeStore::new(pool.clone()));
     let secrets: Vec<String> = (0..8).map(|_| rand_secret()).collect();
+    let current = standard_session(&pool, &pid(1)).await;
     let mut tasks = Vec::new();
     for (i, s) in secrets.iter().enumerate() {
-        let (store, s) = (store.clone(), s.clone());
+        let (store, s, current) = (store.clone(), s.clone(), current.clone());
         let id = u8::try_from(i + 1).expect("small");
         tasks.push(tokio::spawn(async move {
-            store.reissue_recovery_codes(reissue(1, &[(id, &s)])).await
+            store
+                .reissue_recovery_codes(reissue(&current, &[(id, &s)]))
+                .await
         }));
     }
     for t in tasks {
@@ -789,6 +798,7 @@ async fn whole_flow_writes_only_contract_tables() {
         .seed_reinvitation(&reinvitation(&rein), &pid(2), 1_000)
         .await
         .expect("seed");
+    let current2 = standard_session(&pool, &pid(2)).await;
     for ddl in PROBE_DDL {
         sqlx::query(ddl).execute(&pool).await.expect("probe");
     }
@@ -859,7 +869,9 @@ async fn whole_flow_writes_only_contract_tables() {
     let fresh: Vec<(u8, String)> = (10u8..18).map(|i| (i, rand_secret())).collect();
     let fresh_ref: Vec<(u8, &str)> = fresh.iter().map(|(i, s)| (*i, s.as_str())).collect();
     assert_eq!(
-        codes.reissue_recovery_codes(reissue(2, &fresh_ref)).await,
+        codes
+            .reissue_recovery_codes(reissue(&current2, &fresh_ref))
+            .await,
         Ok(())
     );
     for (id, s) in [(1u8, &c1), (2, &c2)] {

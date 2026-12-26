@@ -229,18 +229,18 @@ fn audb_49_failed_reissue_keeps_the_old_code() {
     use ReissueInjection as P;
     let store = MemoryStore::new();
     let (old, other, new) = (plain(), plain(), plain());
-    run(store.reissue_recovery_codes(reissue(1, &[(1, &old)]))).unwrap();
-    run(store.reissue_recovery_codes(reissue(2, &[(2, &other)]))).unwrap();
+    run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &old)]))).unwrap();
+    run(store.reissue_recovery_codes(reissue(&store, 2, &[(2, &other)]))).unwrap();
     for at in [P::AfterRevoke, P::AfterStore, P::BeforeCommit] {
         assert_eq!(
-            run(store.reissue_recovery_codes_interrupted(reissue(1, &[(3, &new)]), at)),
+            run(store.reissue_recovery_codes_interrupted(reissue(&store, 1, &[(3, &new)]), at)),
             Err(StoreError::Unknown),
             "{at:?}"
         );
     }
     // 識別部の衝突は全体を捨てる。
     assert_eq!(
-        run(store.reissue_recovery_codes(reissue(1, &[(3, &new), (2, &new)]))),
+        run(store.reissue_recovery_codes(reissue(&store, 1, &[(3, &new), (2, &new)]))),
         rejected(Rejection::AlreadyRegistered)
     );
     let owner = |id, p: &str| run(store.find_recovery_code_owner(&recovery_id(id), &secret(p)));
@@ -254,7 +254,7 @@ fn audb_49_failed_reissue_keeps_the_old_code() {
 fn audb_12_recovery_refusals_are_uniform() {
     let store = MemoryStore::new();
     let code = plain();
-    run(store.reissue_recovery_codes(reissue(1, &[(1, &code)]))).unwrap();
+    run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &code)]))).unwrap();
     for presented in [
         presented_recovery(2, 1, &code),
         presented_recovery(1, 9, &code),
@@ -429,8 +429,8 @@ fn host_11_missing_kinds_change_nothing() {
     );
 
     let old = plain();
-    run(store.reissue_recovery_codes(reissue(1, &[(1, &old)]))).unwrap();
-    let (change, _) = reissue(1, &[(2, &plain())]).into_parts();
+    run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &old)]))).unwrap();
+    let (change, _) = reissue(&store, 1, &[(2, &plain())]).into_parts();
     assert_eq!(
         run(store.reissue_recovery_codes(Recorded::new(change, ChangeKind::Issuance))),
         Err(StoreError::Unknown)

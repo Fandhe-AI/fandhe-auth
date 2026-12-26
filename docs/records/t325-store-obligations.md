@@ -1,0 +1,56 @@
+# TASK-325 3/8: 型の doc の義務と対照の対応
+
+ケース・対照の一覧と見ないものは `t325-store-contract.md`。「破る形が落ちる対照」の名前は、`Fault` が対照表（`controls.rs`）、「片枝」が `branch.rs`、「写し」が `local.rs`、「保持中」が `held.rs`。模擬の合格は確定の根拠にしない（ACPT-7）。
+
+## 排他の側（`SessionLock`。`shared.rs`）
+
+| doc の文 | 破る形が落ちる対照 | 見ない |
+|---|---|---|
+| 同じ key の排他は、全インスタンスを通して同時に 1 つだけ | NoExclusion、WaitGivesUp、RecordPerInstance | 別のプロセス、貸出の期限切れで 2 者が持つ形 |
+| 世代は、保存中の refresh を書き換える（失効で消す場合を含む）たびに、書き換えと同じ原子性で進む | RevokeKeepsGeneration、LoginKeepsGeneration、StoreBumpsAfterRefresh、StoreWritesRefreshAfterGeneration | poll の境目以外の割れ、失効・再ログインの側の途中の状態 |
+| 進んだ世代は排他の解放より前に見える | GenerationHiddenUntilUnlock（generation・held store）、保持中の drop まで見せない模擬（held store） | 行の lock で別の口が待つ形（確かめられないと数える）、時間で追いつく複製 |
+| 記録の追加の条件は `SessionTokenStore` が持つ | 下の表 | |
+| `Guard` は排他を持つ間だけ生かす印で、drop（取り消し・panic の巻き戻しを含む）で解放する | GuardNeverReleases、GuardKeptOnPanic | 取り消しは通常の drop と同じ経路とみなし、別には流さない。取得を待つ途中の取り消し |
+| 貸出の期限は組込み先が決める | | 見ない |
+| 期限は更新 1 回の所要（2 回分の保存を含む）より長くする | | 見ない |
+| key は一意の非秘密の識別子。秘密値を使わず、key・結果をログ・誤りに出さない | | 見ない |
+| `generation` は排他を取らずに読む | | 排他を取る実装は、理由つきの不合格にならない（保持中の別の口の読みは確かめられないと数え、同じ口の読みは試験が止まる） |
+| `generation` は共有の記録の今の世代を読む | GenerationIgnoringKey、RecordPerInstance、写し（世代） | 時間で追いつく複製 |
+| 呼び出し側は、保存中の refresh と同時に世代を読んで `observed` に渡す | 呼び出し側の条件で、口の実装の義務ではない | |
+| `acquire` は `key` の排他を取り、取った時点の世代を返す | AcquireReadsGenerationBeforeWaiting、AcquireReturnsFirstGeneration、AcquireIgnoringKey | |
+| `Error` の内容は呼び出し側へ出さない | crate の側の扱いで、口の実装の義務ではない | |
+
+## 記録の側（`SessionTokenStore`。`session_refresh.rs`）
+
+Provider の口は別の口で、ここに含めない。
+
+| doc の文 | 破る形が落ちる対照 | 見ない |
+|---|---|---|
+| 失効した記録は世代によらず `Missing`・`Superseded`（印を付けて残す作りでも） | BeginIgnoringRevocation、SupersededBeforeMissing、StoreIgnoringRevocation、StoreRevivesRevoked、片枝（開始・保存の失効の戻り値）、写し（有無） | |
+| 失効で消すときも世代を進め、前の世代に戻さない | RevokeKeepsGeneration、LoginKeepsGeneration、片枝（失効・再ログインの世代） | 失効の重ねがけ（文から決まらない） |
+| 世代の読み取りは排他の取得と同じ最新の記録を読む | GenerationHiddenUntilUnlock、GenerationIgnoringKey、写し（世代） | 時間で追いつく複製 |
+| 読み取りと保存は、排他を条件の代わりにせず、それぞれ 1 つの原子的な操作 | 割れ方の表の包み、プロセス内の lock の 16 形 | poll の境目以外、割り込みが 2 か所要る形 |
+| 印は全インスタンスが見る共有の記録に持つ | RecordPerInstance、写し（印）、保持中の書き込みを見せない模擬（held mark） | 別のプロセス、行の lock で別の口が待つ形（確かめられないと数える） |
+| 印が解けるのは世代を進める書き換えと解放だけ | ReleaseOnAcquire、SupersededBeginClearsMark、RefusedStoreClearsMark | 試した経路（取得・解放・不成立の開始と保存・巻き戻し・時間）以外で解く形（読み取りの口、ログ書き込みなど） |
+| 世代を進める書き換えは同じ原子的な操作で印を消す | StoreKeepsMark、LoginKeepsMark、StoreClearsMarkAfterWriting | 失効・再ログインの側の途中の状態 |
+| 時間の経過や排他の解放では解かない | MarkExpiresWithTime、ReleaseOnUnlock、MarkExpiresAfterUses、LeaseExpiryDropsMark、UnwindingRollsBackMark | `pass_time` を超える実際の期限 |
+| 読み取り・保存・解放は有限の時間で返る。貸出の期限は保存 2 回分を含む | | 見ない |
+| ログアウトさせる側は Provider の系列も失効させる | | 見ない |
+| 開始は排他を取った後、送信の前にだけ呼ばれる（解放・保存の呼ばれる時も同じく呼び出し側の条件） | 口の実装の義務ではない | |
+| 開始は、確認して印を置き refresh を返すまでが 1 つの原子的な操作 | SplitBegin、BeginChecksRecordBeforeWaiting、BeginMarksAfterCheck、BeginReadsRefreshAfterWaiting、BeginTakesNumberEarly | 上と同じ |
+| 判定の順は `Missing`・`Superseded`・`Unresolved`、ほかだけ `Current` | SupersededBeforeMissing、UnresolvedBeforeSuperseded、BeginNeverMarks | |
+| 世代が違う記録の refresh は返さない | BeginIgnoringGeneration | |
+| `Current` は記録の今の refresh | AlteredRefresh、StaleRefresh、写し（refresh） | |
+| 開始が `Err` のときは印が残ってもよい | 許す条件で、破る形は無い | `Err` を起こす場面 |
+| 解放は、世代が等しく印が `mark` のときだけ、1 つの原子的な操作で解く | ReleaseIgnoringGeneration、ReleaseIgnoringNumber、ReleaseIgnoringKey、ReleaseDoesNothing、SplitRelease の 3 形 | poll の境目以外の割れ、割り込みが 2 か所要る形、保持中の解放の確定 |
+| 違えば何も変えない（遅れた・二重の解放が後の印を消さない） | ReleaseIgnoringNumberAfterLogin、ReleaseRewritesRecord、写し（番号） | |
+| 解放は `refresh` と世代を変えない | ReleaseRewritesRecord、片枝（解放の世代・refresh） | |
+| 解けなければ印が残り、以後は Provider へ出さない | | `Err` を起こす場面 |
+| 保存は、有効で世代が等しいときだけ書き、世代を 1 進め、印を消す（印があっても成立） | StoreIgnoringGeneration、StoreRefusedWhileMarked、StoreKeepsMark、StoreWritesOldRefresh、StoreReportsWithoutWriting、片枝（保存の世代） | 新しいアクセストークンが保存されたか（模擬は refresh だけを持つ） |
+| 保存の確認・書き込み・世代の加算・印の消去が 1 つの原子的な操作 | SplitStore、StoreRechecksOnlyPresence、StoreBumpsAfterRefresh、StoreWritesRefreshAfterGeneration、StoreClearsMark の 3 形 | 上と同じ |
+| 不成立なら何も書かず、消された記録を作り直さず `Superseded` | RefusedStoreWrites、RefusedStoreRevivesRevoked、RefusalAsError、StoreInsertsAbsentKey、RefusedStoreInsertsAbsentKey | |
+| 条件を確かめられない失敗は `Err` | | `Err` を起こす場面 |
+| `Err` の後の同じ引数の保存は、確定していれば何も書かない（書くのは 1 回だけ） | StoreIgnoringGeneration（繰り返し）、SplitStore（同時の 2 件） | `Err` の後の遅れた確定 |
+| 印の番号は、同じ key で使い直さない（`SendMark`） | NumbersRestartPerGeneration、BeginTakesNumberEarly、写し（番号） | |
+| 一度も無かった記録は `Missing`（`StoredRefresh::Missing`） | BeginInsertsAbsentKey | |
+| 保存は排他を持つ間に呼ばれ、保持中の書き込み（印・保存・失効の効き）は他の口に見える（Claude の読み） | 保持中の drop まで見せない模擬（held の 4 件） | 行の lock で別の口が待つ形 |

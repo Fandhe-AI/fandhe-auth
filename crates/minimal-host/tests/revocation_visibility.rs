@@ -32,7 +32,9 @@ fn login_unscoped(store: &MemoryStore, who: u8) -> (String, SessionId) {
         SessionValueHash::new(hash),
         NOW,
         FAR,
-    );
+        NOW,
+    )
+    .expect("row");
     run(store.insert_session(Recorded::new(record, ChangeKind::Issuance))).unwrap();
     let id = authenticated(store, &value).expect("positive control");
     (value, id)
@@ -166,7 +168,7 @@ fn audb_47_revocation_reaches_what_the_code_exchange_issued() {
 fn life_29_recovery_session_cannot_exchange_a_code() {
     let store = MemoryStore::new();
     let code = plain();
-    run(store.reissue_recovery_codes(reissue(1, &[(1, &code)]))).unwrap();
+    run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &code)]))).unwrap();
     let session = plain();
     run(store.start_recovery(recovery_start(1, &code, &session))).unwrap();
     let recovery = SessionId::new(session).unwrap();
@@ -255,7 +257,7 @@ fn audb_47_principal_revocation_ends_every_owner_of_that_principal_only() {
     let (value, id) = login(&store, 1);
     let (other_value, _) = login(&store, 2);
     let code = plain();
-    run(store.reissue_recovery_codes(reissue(1, &[(1, &code)]))).unwrap();
+    run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &code)]))).unwrap();
     run(store.start_recovery(recovery_start(1, &code, &plain()))).unwrap();
     let agent = AgentRegistrationId::new(vec![9]).unwrap();
     let (first, next) = (plain(), plain());

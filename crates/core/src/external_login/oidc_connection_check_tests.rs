@@ -125,6 +125,27 @@ fn plg42_empty_strings_are_unset() {
 }
 
 #[test]
+fn host17_blank_values_are_unset() {
+    let cases: [(CheckId, Break); 4] = [
+        (CheckId::Issuer, |c| c.issuer = Some(" ".to_owned())),
+        (CheckId::ClientId, |c| {
+            c.client_id = Some(" \t\n".to_owned())
+        }),
+        (CheckId::AllowedSigningAlgorithms, |c| {
+            c.id_token_signing_alg = Some("  ".to_owned())
+        }),
+        (CheckId::JwksUri, |c| {
+            c.jwks_uri = Some("\u{3000}".to_owned())
+        }),
+    ];
+    for (item, break_it) in cases {
+        let mut c = config();
+        break_it(&mut c);
+        assert_eq!(run(&c), rejected(item, Kind::Unset), "{item:?}");
+    }
+}
+
+#[test]
 fn plg42_signing_alg_outside_the_candidates_is_rejected() {
     for alg in [
         "none",

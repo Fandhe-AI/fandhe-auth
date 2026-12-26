@@ -4,6 +4,7 @@ use std::collections::hash_map::RandomState;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::pin::pin;
+use std::sync::OnceLock;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::*;
@@ -78,13 +79,55 @@ pub fn recovery_id(n: u8) -> RecoveryCodeId {
     RecoveryCodeId::new(vec![n]).unwrap()
 }
 
+/// 提示値の保存用のハッシュ（メモリ実装の鍵と同じ SHA-256。`SECR-34`）。
+pub fn value_hash(presented: &PresentedSession) -> SessionValueHash {
+    let plain = presented.secret().expose().as_bytes();
+    let digest = ring::digest::digest(&ring::digest::SHA256, plain);
+    SessionValueHash::new(digest.as_ref().try_into().unwrap())
+}
+
+/// 本人ごとの操作中の提示値。実行時に決まり、同じ実行の中では同じ値（`SECR-26`・`SECR-27`）。
+fn acting_value(owner: u8) -> PresentedSession {
+    static KEYS: OnceLock<(RandomState, RandomState)> = OnceLock::new();
+    let (k1, k2) = KEYS.get_or_init(|| (RandomState::new(), RandomState::new()));
+    let value = format!("{:016x}{:016x}", k1.hash_one(owner), k2.hash_one(owner));
+    PresentedSession::new(SecretString::new(value)).unwrap()
+}
+
+/// 本人の通常のスコープのセッションを保存先に置き（本人ごとに 1 回）、操作中の条件を返す。
+pub fn acting(store: &MemoryStore, owner: u8) -> ActingSessionCondition {
+    let value = acting_value(owner);
+    let found = || run(store.authenticate_session(&value, NOW)).unwrap();
+    let current = found().unwrap_or_else(|| {
+        let record = SessionRecord::at_login(
+            SessionLineageId::new(vec![0xAC, owner]).unwrap(),
+            principal(owner),
+            value_hash(&value),
+            NOW,
+            FAR,
+            NOW,
+        )
+        .unwrap();
+        run(store.insert_session(Recorded::new(record, ChangeKind::Issuance))).unwrap();
+        let id = found().unwrap().session().clone();
+        let scope = SessionScopeAssignment::new(id, SessionScope::Standard, NOW);
+        run(store.assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))).unwrap();
+        found().unwrap()
+    });
+    ActingSessionCondition::new(current, NOW)
+}
+
 /// 識別部と秘密部の組で復旧コードを再発行する入力。
-pub fn reissue(owner: u8, codes: &[(u8, &str)]) -> Recorded<RecoveryCodeReissue> {
+pub fn reissue(
+    store: &MemoryStore,
+    owner: u8,
+    codes: &[(u8, &str)],
+) -> Recorded<RecoveryCodeReissue> {
     let codes = codes
         .iter()
         .map(|(id, p)| NewRecoveryCode::new(recovery_id(*id), secret(p)).unwrap())
         .collect();
-    let change = RecoveryCodeReissue::new(principal(owner), codes, NOW).unwrap();
+    let change = RecoveryCodeReissue::new(acting(store, owner), codes).unwrap();
     Recorded::new(change, ChangeKind::Revocation).with_kind(ChangeKind::Issuance)
 }
 
