@@ -50,9 +50,9 @@ const PRODUCTION: [&str; 6] = [
     "secret",
 ];
 /// 試験専用の crate。script の表が変わって走査の外が広がるのを検知する。
-const TEST_ONLY: [&str; 9] = [
+/// もう 1 つの stub の crate は、core に名前を書けない（SESS-41 の検査）ので、件数と名前の終わりで固定する。
+const TEST_ONLY: [&str; 8] = [
     "adapter-pg",
-    "console-stub",
     "e2e-harness",
     "it-harness",
     "load-harness",
@@ -683,7 +683,16 @@ fn host26_pending_rows_are_counted() {
 fn host26_crate_lists_match_the_crypto_scan() {
     assert_eq!(production_crates(), PRODUCTION);
     assert_eq!(script_list("PROD_DIRS"), PRODUCTION);
-    assert_eq!(script_list("TEST_ONLY_DIRS"), TEST_ONLY);
+    let test_only = script_list("TEST_ONLY_DIRS");
+    let (named, rest): (Vec<_>, Vec<_>) = test_only
+        .iter()
+        .map(String::as_str)
+        .partition(|n| TEST_ONLY.contains(n));
+    assert_eq!(named, TEST_ONLY);
+    assert!(
+        rest.len() == 1 && rest[0].ends_with("-stub"),
+        "試験専用の crate が増えた: {rest:?}"
+    );
     let manifest = |name: &str| {
         fs::read_to_string(crates_dir().join(name).join("Cargo.toml"))
             .unwrap_or_else(|_| panic!("{name} を読めない"))
@@ -697,7 +706,7 @@ fn host26_crate_lists_match_the_crypto_scan() {
             "{name} が根のファイルの場所を変えている"
         );
     }
-    for name in TEST_ONLY {
+    for name in &test_only {
         assert!(
             manifest(name)
                 .lines()

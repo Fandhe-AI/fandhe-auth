@@ -17,7 +17,7 @@
 ## 走査（`crates/core/tests/attempt_gate_scan/`）
 
 範囲は `crates/*/src` のうち試験専用の crate を除く全て（表に無い crate は本番）。`#[cfg(test)]` の項目と別ファイルは除く。
-除く一覧は `scripts/check-crypto-primitives.sh` の `TEST_ONLY_DIRS` を読み、試験専用の 9 crate と本番の 6 crate の名前を試験で固定する。「公開」は字句の `pub` と `pub trait` のメソッド。
+除く一覧は `scripts/check-crypto-primitives.sh` の `TEST_ONLY_DIRS` を読み、本番の 6 crate と試験専用の 9 crate を試験で固定する（stub の 1 crate は `core` に名前を書けないので、件数と名前の終わりで見る。ほかは名前で見る）。「公開」は字句の `pub` と `pub trait` のメソッド。
 `include!`・`#[path]`（`cfg_attr` の中も）・閉じない形・引数の並びをマクロの変数で受ける `fn` は検査不能として落とす。
 除くのは、確かに試験だけと言える形に限る（`production.rs`）。
 
