@@ -28,12 +28,23 @@ use super::{OutboundSettings, TestOutboundClient};
 const DONE: &str = "proxy-child-done";
 const CHILD_LIMIT: Duration = Duration::from_secs(120);
 
+/// 子が後で待ち受ける、いま空いている port。OS が自動で割り当てる範囲の外から選び、
+/// 並行の試験（port 0 の待ち受けと、外へ向く接続の送り元）に先に取られないようにする。
+fn port_for_the_child() -> u16 {
+    let bind = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    (0..100)
+        .find_map(|_| {
+            // 自動の割り当ての値は、毎回違う候補を選ぶためだけに使う。
+            let seed = bind(0).ok()?.local_addr().ok()?.port();
+            let port = 10_000 + seed % 20_000;
+            bind(port).is_ok().then_some(port)
+        })
+        .expect("a free port")
+}
+
 /// `child` の試験だけを、代理の変数と `extra` を入れた子プロセスで流す。
 fn run_child(child: &str, extra: &[(&str, &str)]) {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
-    let url = format!("http://{}", listener.local_addr().expect("address"));
-    // 待ち受けるのは子の側。
-    drop(listener);
+    let url = format!("http://{}:{}", Ipv4Addr::LOCALHOST, port_for_the_child());
     let mut command = Command::new(std::env::current_exe().expect("current exe"));
     command
         .args([
@@ -47,7 +58,8 @@ fn run_child(child: &str, extra: &[(&str, &str)]) {
         .envs(OUTBOUND_PROXY_VARIABLES.map(|name| (name, url.as_str())))
         .envs(extra.iter().copied())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        // 子が落ちたときの違反の一覧を残す。
+        .stderr(Stdio::inherit());
     let mut process = command.spawn().expect("spawn child");
     let until = Instant::now() + CHILD_LIMIT;
     let status = loop {

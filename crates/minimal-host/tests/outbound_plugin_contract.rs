@@ -67,12 +67,23 @@ fn make(
     )
 }
 
+/// 子の中の契約テストが後で待ち受ける、いま空いている port。OS が自動で割り当てる範囲の外から選び、
+/// 並行の試験に先に取られないようにする（取られると `ProxyNotExercised` になる）。
+fn port_for_the_child() -> u16 {
+    let bind = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    (0..100)
+        .find_map(|_| {
+            // 自動の割り当ての値は、毎回違う候補を選ぶためだけに使う。
+            let seed = bind(0).ok()?.local_addr().ok()?.port();
+            let port = 10_000 + seed % 20_000;
+            bind(port).is_ok().then_some(port)
+        })
+        .expect("a free port")
+}
+
 #[test]
 fn adapters_defined_outside_the_crate_pass() {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
-    let proxy = format!("http://{}", listener.local_addr().expect("address"));
-    // 待ち受けるのは子の中の契約テスト。
-    drop(listener);
+    let proxy = format!("http://{}:{}", Ipv4Addr::LOCALHOST, port_for_the_child());
     let mut child = Command::new(std::env::current_exe().expect("current exe"))
         .args([
             "child_behind_a_proxy",

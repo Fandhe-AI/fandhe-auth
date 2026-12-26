@@ -139,7 +139,8 @@
   `make lint`・`make check`・`make secret-scan`（いずれも終了コード 0）。`make build`・`make test` は流していない
 - 公開する形と契約のケースを直した後は、`main`（`cc34dcd0`）を取り込み中の作業ツリー（未コミット）で確かめた。`cargo fmt --check`・`make lint`・`make check` の中身の 16 検査・`make secret-scan`（0 件）・`make secret-expose`（呼び出し 180 件で、直しの前と同じ）・`cargo test --locked -p fandhe-auth-minimal-host -p fandhe-auth-third-party-host`（通過 296・失敗 0・ignored 4。ignored は子プロセスの入口）は、いずれも終了コード 0。`make build`・`make test` は流していない。
 - 実装を一時的に変えた確かめ（戻した）: 公開の Plugin の口が許可リストを通さない・絞らない口が登録の照合をしない・範囲の照合をしないと、対応する試験が落ちる。
-  この直しの後の差分の監査は、この記録を書いた時点では受けていない
+  この直しの差分は、AI の一次監査（安全の確定ではない。`CG-2`）を受け、中 1 件・低 4 件を次の行で直した
+- 絞らない口の宛先の区分・`NO_PROXY` の扱い・全体を覆う長さ 0 の範囲（`OCL-13`）を直した後は、`main`（`bd902f54`）を取り込んだ作業ツリーで、`make lint`・`make check` の中身の 16 検査・`make secret-scan`・`make secret-expose`・`cargo test --locked -p fandhe-auth-minimal-host -p fandhe-auth-db-tests -p fandhe-auth-it-harness` を流した。終了コードと件数は PR の本文に書く。足した条件を 1 つずつ外すと、対応する試験が落ちる（長さ 0 の範囲は、関数の単位で確かめた）
 
 ### 判定
 
