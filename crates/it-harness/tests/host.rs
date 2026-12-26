@@ -9,8 +9,9 @@ use fandhe_auth_it_harness::{
     RpStubComponent, RunningHarness, VersionInfo,
 };
 use fandhe_auth_minimal_host::{
-    AuthConfig, Decision, FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, HostState,
-    MemorySink, MinimalHost, StubSecrets,
+    AssertionIssuer, AuthConfig, Decision, ExternalSubject, FixedAuthorizer, FixedClock, FixedHttp,
+    FixedRng, HostPorts, HostState, MemorySink, MinimalHost, MockPlugin, PluginError, PluginId,
+    StubSecrets,
 };
 use fandhe_auth_rp_stub::config::{RpStubConfig, StubValue};
 
@@ -93,6 +94,26 @@ fn handle_answers_only_while_running() {
     running.stop().unwrap();
     assert!(!handle.is_running());
     assert!(handle.with(|_| ()).is_none());
+}
+
+#[test]
+fn registered_mock_plugin_is_visible_through_handle() {
+    let id = PluginId::new("mock.test").unwrap();
+    let outcome: Result<(), PluginError> = Ok(());
+    let plugin = MockPlugin::oidc(
+        id.clone(),
+        AssertionIssuer::new("https://idp.example").unwrap(),
+        ExternalSubject::new("subject.test").unwrap(),
+        outcome,
+    );
+    let mut host = minimal_host();
+    host.register_plugin(plugin).unwrap();
+
+    let component = HostComponent::new(host);
+    let handle = component.handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(component))).unwrap();
+    assert_eq!(handle.with(|h| h.plugin(&id).is_some()), Some(true));
+    running.stop().unwrap();
 }
 
 #[test]

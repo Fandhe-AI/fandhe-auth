@@ -25,8 +25,11 @@ mod mock_plugin;
 mod outbound;
 mod ports;
 
-// 公開の構築子の引数の型。試験専用の crate が core への辺を足さずに組み立てるため（#7886）。
+// 試験専用の crate が core への辺を足さずに組み立てと模擬 Plugin の登録をするための型だけ（#7886）。
+// ポートの代替実装へ `Err` を注入する誤りの型は再公開していない。
 pub use fandhe_auth_core::auth_config::AuthConfig;
+pub use fandhe_auth_core::external_assertion::{AssertionIssuer, ExternalSubject};
+pub use fandhe_auth_core::external_login::{PluginError, PluginId};
 pub use fandhe_auth_core::host_authorizer::Decision;
 pub use host::{HostError, HostState, MinimalHost};
 pub use memory_store::MemoryStore;

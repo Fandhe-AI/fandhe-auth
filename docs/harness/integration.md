@@ -56,7 +56,7 @@ console の stub の起動: `ConsoleStubComponent::new(ConsoleStubConfig, AgentC
 Host の起動（`TASK-716`・#7886）は次の順で組む。
 
 1. `MinimalHost::new(&config, ports)` で作る（設定の検査 `HOST-17` を通らなければ作れない。認可の結果は呼び出し側が明示する）。
-2. 要る模擬 Plugin を `register_plugin` で登録する。
+2. 要る模擬 Plugin を `register_plugin` で登録する（`MockPlugin` と引数の型は `fandhe_auth_minimal_host` の再公開から使う）。
 3. `HostComponent::new(host)` を作り、`Box` に入れる前に `handle()` で `HostHandle` を取る。
 4. `Harness::start` で起動する。
 
@@ -70,8 +70,8 @@ Host の起動（`TASK-716`・#7886）は次の順で組む。
 - パスワードは `openssl rand -hex 16` を試験プロセスの中で呼んで生成し、`SecretString` で持つ。子プロセスへは
   環境変数だけで渡し、argv・誤り・`Debug`・記録に載せない（`SECR-6`・`SECR-11`・`SECR-23`・`SECR-30`）。
   `docker compose config`・`docker inspect` は展開した値を出すので呼ばない。
-- 接続情報は `EndpointHandle`（共有のハンドル）で渡す。試験が `Database::endpoint_handle()` を先に取り、Host へ
-  構築時に渡す。起動前と停止後は `None`。URL の形（userinfo 付き）の接続文字列は作らない。
+- 接続情報は `EndpointHandle`（共有のハンドル）で渡す。試験が `Database::endpoint_handle()` を先に取る。
+  受け取る側の Host は未実装（TODO(#7888)）。起動前と停止後は `None`。URL の形（userinfo 付き）の接続文字列は作らない。
 
 ## 後処理での DB 全体の取り出し（TASK-510 1/8）
 
