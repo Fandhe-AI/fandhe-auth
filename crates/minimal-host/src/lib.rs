@@ -10,6 +10,7 @@
 //!
 //! 依存の向き: 本番の crate・Plugin からは依存されない（`LIB-2`・`LIB-4`）。この crate から依存してよいのは
 //! 本体の公開 API へ一方向だけで、実 Plugin・stub・組込み先の crate には依存しない（この crate の方針。2026-12-01 の利用者の決定）。
+//! この crate に依存するのは、試験専用の it-harness だけ（`D-2026-12-25-3` の (3)(h)。#7886）。
 //! 向きは `scripts/check-crate-deps.sh`（`make crate-deps`）が推移の到達も含めて守る（`LIB-6`）。
 //! 段階 1 のリリースのメンバーではない（`LIB-14`・`LIB-15`）。名前・置き場は仮称で、人が確定する。
 //!
@@ -24,6 +25,9 @@ mod mock_plugin;
 mod outbound;
 mod ports;
 
+// 公開の構築子の引数の型。試験専用の crate が core への辺を足さずに組み立てるため（#7886）。
+pub use fandhe_auth_core::auth_config::AuthConfig;
+pub use fandhe_auth_core::host_authorizer::Decision;
 pub use host::{HostError, HostState, MinimalHost};
 pub use memory_store::MemoryStore;
 pub use memory_store::auth_code::{ExchangeInjection, IssuedCounts, RecordCounts};
