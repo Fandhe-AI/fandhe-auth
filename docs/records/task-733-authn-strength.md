@@ -366,7 +366,7 @@ pin と spec の main の `70fde47` の間で、`PLG-17`・`CLM-19`・`SESS-13`�
 | 条件（#5411） | 該当 | 人の判定 |
 | --- | --- | --- |
 | `auth_time` が確立の時刻になる | `plg_17_external_login_uses_establishment_time`・`sess_13_login_auth_time_equals_establishment`。再認証の後は再認証の時刻（`clm_19_reauthentication_time_wins_over_establishment`） | 未記入 |
-| 時刻の出所は `Clock` | 行の作成時刻からだけ作る。`plg_17_later_clock_does_not_move_auth_time`・`plg_17_signature_takes_no_external_value` | 未記入 |
+| 時刻の出所は `Clock` | 行の作成時刻からだけ作る。`plg_17_auth_time_follows_record_creation_time`・`plg_17_signature_takes_no_external_value` | 未記入 |
 | 試験が通る | PR の検証結果 | 未記入 |
 
 試験の合格は `PLG-17`・`CLM-19` を満たした・確定したことを表さない（`ACPT-7`・`CG-2`）。

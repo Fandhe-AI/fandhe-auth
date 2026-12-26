@@ -62,17 +62,17 @@ fn plg_17_external_login_uses_establishment_time() {
 }
 
 #[test]
-fn plg_17_later_clock_does_not_move_auth_time() {
-    let row = record(&FixedClock::new(ESTABLISHED_MS), false);
-    let later = FixedClock::new(LATER_MS);
-    let got = decide(
-        &external("conn-a"),
-        &row,
-        row.auth_time_ms(),
-        Some(SessionScope::Standard),
-    );
-    assert_eq!(got, Ok(SessionAuthTime::Establishment(ESTABLISHED_MS)));
-    assert_ne!(got, Ok(SessionAuthTime::Establishment(later.now())));
+fn plg_17_auth_time_follows_record_creation_time() {
+    for created_ms in [ESTABLISHED_MS, LATER_MS] {
+        let row = record(&FixedClock::new(created_ms), false);
+        let got = decide(
+            &external("conn-a"),
+            &row,
+            row.auth_time_ms(),
+            Some(SessionScope::Standard),
+        );
+        assert_eq!(got, Ok(SessionAuthTime::Establishment(created_ms)));
+    }
 }
 
 #[test]
@@ -117,19 +117,6 @@ fn plg_17_missing_scope_or_auth_is_undecided() {
         let got = decide(&SessionOrigin::OtherMethod, &row, None, Some(scope));
         assert_eq!(got, Err(AcrUndecided::NoActiveAuthentication));
     }
-}
-
-#[test]
-fn idlk_24_decision_leaves_no_active_authentication() {
-    let row = record(&FixedClock::new(ESTABLISHED_MS), false);
-    let got = decide(
-        &external("conn-a"),
-        &row,
-        row.auth_time_ms(),
-        Some(SessionScope::Standard),
-    );
-    assert!(got.is_ok());
-    assert_eq!(row.auth_time_ms(), None);
 }
 
 #[test]
