@@ -73,7 +73,7 @@
 - 参照実装（Docker）: `session_own_revoke_pg`・`session_contract_pg`・`session_pg` を `--ignored` で流し、終了コード 0（合格 18、失敗 0）。
 - 組込み先の実装では流していない。
 
-`main` を取り込んだ後（head `5792adfc`・base `7f40a917`）に流し直した。`make lint`・`make check`・`make secret-scan`（0 件）は終了コード 0、`make test` は終了コード 0（合格 6877、失敗 0、ignored 330）。参照実装（Docker）の試験と `make api-diff` は、取り込みの後には流していない。
+`main` を取り込んだ後（head `5792adfc`・base `7f40a917`）に流し直した。`make lint`・`make check`・`make secret-scan`（0 件）は終了コード 0、`make test` は終了コード 0（合格 6877、失敗 0、ignored 330）。参照実装（Docker）は `session_own_revoke_pg`・`session_contract_pg`・`session_pg`・`ledger_backed_ops_pg`・`revocation_notice_pg`・`revocation_notice_contract_pg` を `--ignored` で流し、終了コード 0（合格 32、失敗 0）。`make api-diff` は、取り込みの後には流していない。
 
 ## 9. 取り出しの一覧の変更（PR 本文に写す。`task-515-expose-paths.md` の 4/4）
 
