@@ -13,6 +13,8 @@
   移行: 呼び出し側は `ActingSessionCondition` を渡す。実装側は、同じトランザクションの中で条件を確かめ（値の入れ替え・失効と直列化する）、満たさなければ識別部の衝突より先に `StoreError::Rejected(Rejection::AlreadyConsumed)` を返して何も変えない。
 - **破壊的変更**: `fandhe-auth-db-tests` の `contract::recovery_code::reissue_cases` と `suite` の復旧コードの入口に、`SessionStore` などの境界が増えた。表 `reissue_condition_cases`（3 件）と trait `RecoveryCodeRecordReadBack` を追加した（`TASK-236`・`LIB-12`）。
   移行: 契約テストを流す型に `SessionStore`・`SessionValueHashSource` を実装し、条件の表と `suite` を使う場合は `RecoveryCodeRecordReadBack` も実装する。
+- **破壊的変更**: `fandhe-auth-db-tests` に、墓標の台帳の表 `contract::tombstone_ledger::cases`（4 件）・`contract::ledger_application::cases`（3 件）と入口 `suite::tombstone_ledger`・`suite::ledger_application`（`_report` を含む）を追加した（`TASK-616` 7/8・`AUDB-68`・`ORST-3`・`ORST-4`・`ORST-13`・`LIB-12`）。追記と採番、人の actor の拒否、受けた ID の再適用、接続の 2 つの一覧を確かめる。2 プロセス・途中停止・台帳先行・同時の再適用・記録が付いた通常の操作は見ない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
+  移行: この 2 つの入口を流す実装は `TombstoneLedger`・`LedgerApplicationStore` を満たす必要がある。流さなければ変更は不要。
 - `fandhe-auth-core` に、操作中のセッションの条件の型 `db_contract::ActingSessionCondition` を追加した（`TASK-236`・`SESS-38`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)）。有効の条件の定義はこの型の doc に置き、`OwnSessionRevocation` の公開の署名は変えない。型だけでは、実装が書き込みの中で条件を確かめることまでは強制しない。名前は仮称で人の確認待ち。
 - **破壊的変更**: `fandhe-auth-core` の `OutboundHttp` のうち、失効の通知の送出に使う口の実装に、内容の符号化（圧縮）をかけず、渡された本文のバイト列をそのまま送る義務を足した（`TASK-401` 4/8・`RVPG-16`・`D-2026-10-23-6`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。Plugin に渡す口は対象外。
   移行: 通知を送る HTTP クライアントで、要求の本文の自動の圧縮を切り、`Content-Encoding` を付けない。
