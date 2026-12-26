@@ -12,8 +12,8 @@ use super::{
     finish_passkey_add, start_passkey_add,
 };
 use crate::db_contract::{
-    CredentialId, CredentialName, CredentialStore, NewCredential, PrincipalHandle, PrincipalId,
-    StoreError, StoredCredential,
+    CredentialAddition, CredentialId, CredentialName, CredentialStore, NewCredential,
+    PrincipalHandle, PrincipalId, Rejection, StoreError, StoredCredential,
 };
 use crate::invitation::{RegistrationResponseRejection, RegistrationVerifyPort};
 use crate::passkey_state::consume_tests::MemStore;
@@ -32,8 +32,8 @@ const TTL: i64 = 10_000;
 
 #[derive(Default)]
 struct AddCredentials {
-    /// 登録の呼び出しごとの「本人が `WHO` か」。
-    registered: Mutex<Vec<bool>>,
+    /// 追加の呼び出しごとの「条件の本人が `WHO`・セッションが関門のもの」と時刻。
+    registered: Mutex<Vec<(bool, i64)>>,
     fails_with: Option<StoreError>,
 }
 
@@ -47,10 +47,22 @@ impl AddCredentials {
 impl CredentialStore for AddCredentials {
     fn register_credential(
         &self,
-        credential: &NewCredential,
+        _: &NewCredential,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let own = credential.principal().as_bytes() == principal(WHO).as_bytes();
-        self.registered.lock().unwrap().push(own);
+        // 追加の入口は条件の無い書き込みを使わない。
+        panic!("passkey の追加が条件の無い書き込みを呼んだ");
+        #[allow(unreachable_code)]
+        ready(Ok(()))
+    }
+
+    fn register_additional_credential(
+        &self,
+        addition: &CredentialAddition,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let acting = addition.acting();
+        let own = addition.principal().as_bytes() == principal(WHO).as_bytes()
+            && acting.session().expose() == "tst-id";
+        self.registered.lock().unwrap().push((own, acting.at_ms()));
         ready(self.fails_with.map_or(Ok(()), Err))
     }
 
@@ -198,7 +210,7 @@ fn a_recent_authentication_adds_once() {
         WINDOW,
     );
     assert!(got == Ok(()), "{got:?}");
-    assert!(*credentials.registered.lock().unwrap() == [true]);
+    assert!(*credentials.registered.lock().unwrap() == [(true, FRESH)]);
     assert!(verifier.count() == 1);
 }
 
@@ -292,6 +304,13 @@ fn a_rejected_response_or_failed_write_is_not_success() {
             true,
             Some(StoreError::Unknown),
             PasskeyAddFinishError::Register(StoreError::Unknown),
+            1,
+        ),
+        // 保存先の条件の拒否は成功にならず、再試行しない（`AUDB-30`）。
+        (
+            true,
+            Some(StoreError::Rejected(Rejection::AlreadyConsumed)),
+            PasskeyAddFinishError::Register(StoreError::Rejected(Rejection::AlreadyConsumed)),
             1,
         ),
     ] {

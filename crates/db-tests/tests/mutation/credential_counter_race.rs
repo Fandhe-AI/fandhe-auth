@@ -77,6 +77,13 @@ fn copy_state(s: &WebauthnState) -> WebauthnState {
 }
 
 impl CredentialStore for Sim {
+    async fn register_additional_credential(
+        &self,
+        _: &fandhe_auth_core::db_contract::CredentialAddition,
+    ) -> Result<(), fandhe_auth_core::db_contract::StoreError> {
+        Err(fandhe_auth_core::db_contract::StoreError::Unknown)
+    }
+
     fn register_credential(
         &self,
         c: &NewCredential,

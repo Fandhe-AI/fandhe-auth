@@ -83,6 +83,7 @@ impl CredentialEnrollment {
 ///
 /// - 遷移は `NotEnrolled` から `Enrolled` への 1 方向だけ。単独の書き込みの口は置かない（`AUDB-79`・`IDLK-21`）。
 /// - 更新する操作の固定の一覧: [`CredentialStore::register_credential`](super::CredentialStore::register_credential)・
+///   [`CredentialStore::register_additional_credential`](super::CredentialStore::register_additional_credential)・
 ///   [`InvitationStore::redeem_invitation`](super::InvitationStore::redeem_invitation)・
 ///   [`InvitationStore::redeem_reinvitation`](super::InvitationStore::redeem_reinvitation)・
 ///   [`RecoveryFlowStore::complete_recovery`](super::RecoveryFlowStore::complete_recovery)・

@@ -8,7 +8,7 @@
 use std::fmt;
 use std::future::Future;
 
-use super::{PrincipalId, StoreError};
+use super::{ActingSessionCondition, PrincipalId, StoreError};
 
 /// credential ID（不透明なバイト列。仮称）。比較はバイト列の完全一致。
 ///
@@ -65,6 +65,60 @@ impl NewCredential {
     /// credential ID。
     pub fn credential_id(&self) -> &CredentialId {
         &self.credential_id
+    }
+}
+
+/// セッションのある本人が足す credential（仮称。`SESS-38`・`AUDB-2`）。欄は private。
+///
+/// 本人は操作中のセッションの条件からだけ取る。引数に本人を取らないので、取り違えた組は作れない。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{ActingSessionCondition, CredentialAddition, CredentialId};
+/// fn f(acting: ActingSessionCondition, id: CredentialId) {
+///     let _ = CredentialAddition::new(acting, id);
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{ActingSessionCondition, CredentialAddition, CredentialId};
+/// fn f(acting: ActingSessionCondition, new_credential: CredentialId) {
+///     let _ = CredentialAddition { acting, new_credential };
+/// }
+/// ```
+pub struct CredentialAddition {
+    acting: ActingSessionCondition,
+    new_credential: CredentialId,
+}
+
+impl CredentialAddition {
+    /// 操作中のセッションの条件と、足す credential ID から作る。
+    pub fn new(acting: ActingSessionCondition, new_credential: CredentialId) -> Self {
+        Self {
+            acting,
+            new_credential,
+        }
+    }
+
+    /// 書き込みの条件にする操作中のセッション。
+    pub fn acting(&self) -> &ActingSessionCondition {
+        &self.acting
+    }
+
+    /// 属する本人（操作中のセッションの本人）。
+    pub fn principal(&self) -> &PrincipalId {
+        self.acting.principal()
+    }
+
+    /// 足す credential ID。
+    pub fn credential_id(&self) -> &CredentialId {
+        &self.new_credential
+    }
+}
+
+// SECR-23・AAUD-42: 本人・セッション・credential ID を出さない固定の文字列。
+impl fmt::Debug for CredentialAddition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CredentialAddition(..)")
     }
 }
 
@@ -177,8 +231,8 @@ impl StoredCredential {
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
-///     CredentialId, CredentialName, CredentialStore, NewCredential, PrincipalHandle, PrincipalId,
-///     StoredCredential, StoreError,
+///     CredentialAddition, CredentialId, CredentialName, CredentialStore, NewCredential,
+///     PrincipalHandle, PrincipalId, StoredCredential, StoreError,
 /// };
 /// struct Unit;
 /// impl CredentialStore for Unit {
@@ -187,6 +241,12 @@ impl StoredCredential {
 ///         _credential: &NewCredential,
 ///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 ///         std::future::ready(Ok(()))
+///     }
+///     fn register_additional_credential(
+///         &self,
+///         _addition: &CredentialAddition,
+///     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
 ///     }
 ///     fn list_credentials(
 ///         &self,
@@ -224,6 +284,9 @@ impl StoredCredential {
 /// 破壊的変更（LIB-12）: `list_credentials`・`update_sign_count`・`find_principal_by_handle`・`rename_credential`（AUDB-45。TASK-606）を必須メソッドとして足した。
 /// このトレイトを実装する側（組込み先のストレージ実装・`adapter-pg`・試験用の見本）は、4 操作を実装するまでコンパイルできない。
 ///
+/// 破壊的変更（LIB-12）: `register_additional_credential`（`SESS-38`・`AUDB-2`。TASK-236）を必須メソッドとして足した。
+/// 実装する側は、条件の確認と書き込みを 1 つの原子的な操作にし、不成立なら何も書かず一様に拒否する。
+///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::CredentialStore;
 /// struct Unit;
@@ -231,6 +294,8 @@ impl StoredCredential {
 /// ```
 pub trait CredentialStore: Send + Sync {
     /// credential を登録する（AUDB-8）。
+    ///
+    /// セッションのある本人の追加には使わず、[`CredentialStore::register_additional_credential`] を使う。
     ///
     /// 契約:
     /// - credential ID は全ての本人をまたいで一意で、1 つの credential は 1 本人だけに属する。
@@ -251,6 +316,26 @@ pub trait CredentialStore: Send + Sync {
     fn register_credential(
         &self,
         credential: &NewCredential,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 操作中のセッションが有効な場合にだけ、その本人に credential を足す（`SESS-38`・`AUDB-2`・`AUDB-8`）。
+    ///
+    /// 契約:
+    /// - 条件は [`ActingSessionCondition`] の有効の条件。確認・credential の保存・登録状態の更新を 1 つの原子的な操作で行い、
+    ///   先に読んでから書く 2 往復にしない。
+    /// - 条件の不成立は理由を区別せず、何も変えずに `Rejected` の [`AlreadyConsumed`](super::Rejection::AlreadyConsumed)
+    ///   （仮置き。`THRT-25`）。
+    /// - 条件の不成立は credential ID の重複より優先する（仮置き）。条件が成立し ID が重複するときだけ `AlreadyRegistered`。
+    /// - 一意性・成否不明・再試行しないことは [`CredentialStore::register_credential`] と同じ。
+    ///
+    /// - 登録状態の保存（`IDLK-21`・`AUDB-79`）: credential の保存と同じ原子的な単位で、登録状態を未登録のときだけ登録済みへ進める条件付き更新を行う。確定した拒否・ロールバックでは登録状態を変えない。`Unknown` は credential と登録状態が一体で反映済みかもしれない（`AUDB-28`）。
+    ///
+    /// 型は条件の確認を縛れない。実装（組込み先）の義務で、契約テストで確かめる。
+    ///
+    /// 未決（決める人は利用者）: HOST-11 の同じ単位の記録の対象にするか。
+    fn register_additional_credential(
+        &self,
+        addition: &CredentialAddition,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 
     /// 本人の credential を一覧する（AUDB-45。読み取りだけ）。

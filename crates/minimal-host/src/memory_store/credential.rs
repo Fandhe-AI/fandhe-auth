@@ -3,10 +3,12 @@
 //! ハンドルを書き込む契約の操作は無い（core の未決）。本番の呼び出しでは引き当ては常に `None` になる。
 
 use fandhe_auth_core::db_contract::{
-    CredentialEnrollment, CredentialId, CredentialName, CredentialStore, NewCredential,
-    PrincipalHandle, PrincipalId, Rejection, StoreError, StoredCredential,
+    CredentialAddition, CredentialEnrollment, CredentialId, CredentialName, CredentialStore,
+    NewCredential, PrincipalHandle, PrincipalId, Rejection, StoreError, StoredCredential,
 };
 
+use super::digest::sha256_session;
+use super::own_session::require_acting_session;
 use super::{MemoryStore, State, rejected};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -79,6 +81,19 @@ pub(super) fn live_credential<'a>(
 impl CredentialStore for MemoryStore {
     async fn register_credential(&self, credential: &NewCredential) -> Result<(), StoreError> {
         self.atomically(|s| add_credential(s, credential.principal(), credential.credential_id()))
+    }
+
+    /// 操作中のセッションの条件の確認と保存を 1 回のロックで行う（`SESS-38`・`AUDB-2`）。
+    async fn register_additional_credential(
+        &self,
+        addition: &CredentialAddition,
+    ) -> Result<(), StoreError> {
+        let acting = addition.acting();
+        let session = sha256_session(acting.session());
+        self.atomically(|s| {
+            require_acting_session(s, addition.principal(), &session, acting.at_ms())?;
+            add_credential(s, addition.principal(), addition.credential_id())
+        })
     }
 
     async fn list_credentials(

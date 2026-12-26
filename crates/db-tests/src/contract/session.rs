@@ -7,6 +7,7 @@
 //! 失敗の理由は段の名前と件数だけで、接続 ID・本人・セッション ID を出さない（SECR-23〜27）。
 
 mod authenticate;
+pub(crate) use authenticate::presented;
 mod insert;
 mod list;
 mod own_revoke;

@@ -2,12 +2,16 @@
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は `AUDB-45` の確定にも組込み先の合格にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationRevocation, CredentialId, CredentialName, CredentialRevocation,
-    CredentialStore, LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId,
-    PrincipalHandle, PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore,
-    SessionRevocation, StoreError, StoredCredential, WebauthnState, WebauthnStateId,
-    WebauthnStateStore,
+    AgentRegistrationRevocation, CredentialAddition, CredentialEnrollment, CredentialId,
+    CredentialName, CredentialRevocation, CredentialStore, LeasedOutboxNotice, NewCredential,
+    OutboxEntryId, OutboxSenderId, PrincipalHandle, PrincipalId, PrincipalRevocation, Recorded,
+    Rejection, RevocationStore, SessionRevocation, SessionScope, StoreError, StoredCredential,
+    WebauthnState, WebauthnStateId, WebauthnStateStore,
 };
+mod credential_session_side;
+
+use credential_session_side::SessionRow;
+use fandhe_auth_db_tests::contract::credential::additional::additional_cases;
 use fandhe_auth_db_tests::contract::credential::deleted_login::deleted_login_cases;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch, WatchWindow, lifecycle_cases,
@@ -48,6 +52,22 @@ enum Fault {
     RevokeDoesNothing,
     /// 失効がその本人の全ての credential に印を付ける。
     RevokeHidesAll,
+    /// 追加が操作中のセッションの条件を全部見ない。
+    AddIgnoresSession,
+    /// 追加が失効の印を見ない。
+    AddIgnoresRevoked,
+    /// 追加が期限を見ない。
+    AddIgnoresExpiry,
+    /// 追加がスコープを見ない。
+    AddIgnoresScope,
+    /// 追加がセッションの本人を照合しない。
+    AddIgnoresOwner,
+    /// 追加が credential を書いてから拒否する。
+    AddWritesThenRefuses,
+    /// 追加が登録状態だけ進めてから拒否する。
+    AddEnrollsThenRefuses,
+    /// 追加が条件より先に ID の重複を見る。
+    AddChecksDuplicateFirst,
 }
 
 struct Row {
@@ -63,8 +83,24 @@ struct Inner {
     revoked: HashSet<Vec<u8>>,
     states: HashMap<Vec<u8>, (bool, WebauthnState)>,
     handles: HashMap<String, Vec<u8>>,
+    sessions: Vec<SessionRow>,
+    enrollments: HashMap<Vec<u8>, CredentialEnrollment>,
     outside: u64,
     watching: bool,
+}
+
+impl Inner {
+    /// credential の行を足し、登録状態を登録済みにする。
+    fn add_row(&mut self, principal: Vec<u8>, id: Vec<u8>) {
+        self.enrollments
+            .insert(principal.clone(), CredentialEnrollment::Enrolled);
+        self.rows.push(Row {
+            principal,
+            id,
+            name: None,
+            count: 0,
+        });
+    }
 }
 
 struct Fake {
@@ -98,12 +134,44 @@ impl CredentialStore for Fake {
         let r = if g.rows.iter().any(|r| r.id == id) {
             Err(rejected(Rejection::AlreadyRegistered))
         } else {
-            g.rows.push(Row {
-                principal: c.principal().as_bytes().to_vec(),
-                id,
-                name: None,
-                count: 0,
+            let principal = c.principal().as_bytes().to_vec();
+            g.add_row(principal, id);
+            Ok(())
+        };
+        ready(r)
+    }
+    fn register_additional_credential(
+        &self,
+        a: &CredentialAddition,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut g = self.lock();
+        let fault = self.fault;
+        let id = a.credential_id().as_bytes().to_vec();
+        let principal = a.principal().as_bytes().to_vec();
+        let acting = a.acting();
+        let duplicate = g.rows.iter().any(|r| r.id == id);
+        let holds = fault == Fault::AddIgnoresSession
+            || g.sessions.iter().any(|s| {
+                s.id == acting.session().expose()
+                    && (fault == Fault::AddIgnoresOwner || s.principal == principal)
+                    && (fault == Fault::AddIgnoresRevoked || !s.revoked)
+                    && (fault == Fault::AddIgnoresExpiry || acting.at_ms() < s.expires)
+                    && (fault == Fault::AddIgnoresScope || s.scope == Some(SessionScope::Standard))
             });
+        let r = if fault == Fault::AddChecksDuplicateFirst && duplicate {
+            Err(rejected(Rejection::AlreadyRegistered))
+        } else if !holds {
+            if fault == Fault::AddWritesThenRefuses && !duplicate {
+                g.add_row(principal, id);
+            } else if fault == Fault::AddEnrollsThenRefuses {
+                g.enrollments
+                    .insert(principal, CredentialEnrollment::Enrolled);
+            }
+            Err(rejected(Rejection::AlreadyConsumed))
+        } else if duplicate {
+            Err(rejected(Rejection::AlreadyRegistered))
+        } else {
+            g.add_row(principal, id);
             Ok(())
         };
         ready(r)
@@ -403,6 +471,47 @@ fn counter_ignoring_principal_is_caught() {
 #[test]
 fn write_in_a_read_only_window_is_caught() {
     assert_eq!(run(Fault::ListWrites), (1, 1));
+}
+
+/// 追加の表を 1 件ずつ流し、不合格になったケースの ID を返す。
+fn failed_additions(fault: Fault) -> Vec<&'static str> {
+    let cases = additional_cases::<Fake>();
+    assert_eq!(cases.len(), 3);
+    let mut failed = Vec::new();
+    for case in cases {
+        let id = case.id;
+        let report = block_on(run_cases("fake", || Fake::new(fault), &[case]));
+        assert_eq!(report.executed(), 1);
+        if report.failed() == 1 {
+            failed.push(id);
+        }
+    }
+    failed
+}
+
+const INVALID: &str = "SESS-38/invalid-session-is-refused";
+const HIDES: &str = "SESS-38/refusal-does-not-depend-on-the-id";
+
+#[test]
+fn a_conditional_addition_passes() {
+    assert_eq!(failed_additions(Fault::None), Vec::<&str>::new());
+}
+
+// SESS-38・AUDB-2: 条件を外した実装・拒否で書く実装を、期待したケースだけで落とす。
+#[test]
+fn an_addition_without_the_condition_is_caught() {
+    for (fault, want) in [
+        (Fault::AddIgnoresSession, vec![INVALID, HIDES]),
+        (Fault::AddIgnoresRevoked, vec![INVALID]),
+        (Fault::AddIgnoresExpiry, vec![INVALID]),
+        (Fault::AddIgnoresScope, vec![INVALID]),
+        (Fault::AddIgnoresOwner, vec![INVALID]),
+        (Fault::AddWritesThenRefuses, vec![INVALID, HIDES]),
+        (Fault::AddEnrollsThenRefuses, vec![INVALID]),
+        (Fault::AddChecksDuplicateFirst, vec![HIDES]),
+    ] {
+        assert_eq!(failed_additions(fault), want);
+    }
 }
 
 /// credential の全ての表を入口で流す（TASK-718 2/10）。

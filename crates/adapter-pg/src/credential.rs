@@ -3,10 +3,13 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    CredentialId, CredentialName, CredentialStore, NewCredential, PrincipalHandle, PrincipalId,
-    Rejection, StoreError, StoredCredential,
+    CredentialAddition, CredentialId, CredentialName, CredentialStore, NewCredential,
+    PrincipalHandle, PrincipalId, Rejection, StoreError, StoredCredential,
 };
 use sqlx::PgPool;
+
+use crate::recovery_code::lock_principal;
+use crate::session::session_id_sha256;
 
 pub(crate) const UNIQUE_CONSTRAINT: &str = "credentials_credential_id_key";
 
@@ -61,6 +64,14 @@ pub(crate) const INSERT: &str = "WITH enrolled AS (\
     WHERE NOT principal_enrollments.enrolled) \
     INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)";
 
+/// 追加の条件にする操作中の行を、本人（`$1`）とセッション ID の SHA-256（`$2`）で絞ってロックし、条件を判定する。
+/// ロックの後の最新の値を読むので、先に commit した失効・値の入れ替えは条件を満たさない。
+/// `FOR KEY SHARE` は失効の更新と競合しないので使わない。
+const LOCK_ACTING_SESSION: &str = "SELECT \
+    s.revoked_at_ms IS NULL AND $3 < s.expires_at_ms AND COALESCE(s.scope = 'standard', false) \
+    FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE p.principal_id = $1 AND s.session_id_sha256 = $2 FOR UPDATE OF s";
+
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     // 一覧が失効の印を参照するため、印の表も同じ定義で先に作る。
@@ -111,6 +122,7 @@ fn update_outcome(rows: u64, rejection: Rejection) -> Result<(), StoreError> {
 /// `CredentialStore` の参照実装。
 ///
 /// 登録は自動 commit の 1 文で、読んでから書かず、`ON CONFLICT` で握りつぶさない（AUDB-2・AUDB-15）。
+/// セッションのある追加は、操作中の行をロックする 1 トランザクションで行う（`SESS-38`）。セッションの表が要る。
 /// 重複は `Rejected(AlreadyRegistered)`（AUDB-30）、分類できない失敗は `Unknown`（AUDB-28）。
 /// カウンタの更新と名前の変更も自動 commit の条件付きの 1 文で、state には触れない（AUDB-45・AUDB-9）。
 /// DB の誤りコード・文・値は外へ出さない（AUDB-5・SECR-23）。
@@ -243,6 +255,42 @@ impl CredentialStore for PgCredentialStore {
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
             update_outcome(r.rows_affected(), Rejection::AlreadyConsumed)
+        }
+    }
+    fn register_additional_credential(
+        &self,
+        addition: &CredentialAddition,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let acting = addition.acting();
+        let pid = addition.principal().as_bytes().to_vec();
+        let session = session_id_sha256(acting.session());
+        let at_ms = acting.at_ms();
+        let cid = addition.credential_id().as_bytes().to_vec();
+        async move {
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            // ロックの順は復旧の完了と同じ「本人 → セッション → 登録状態」。
+            lock_principal(&mut tx, &pid).await?;
+            let holds: Option<bool> = sqlx::query_scalar(LOCK_ACTING_SESSION)
+                .bind(&pid)
+                .bind(session)
+                .bind(at_ms)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            if holds != Some(true) {
+                // 何も書いていないので、rollback の失敗は結果を変えない。
+                let _ = tx.rollback().await;
+                return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+            }
+            // 誤りで抜けると `tx` の破棄で取り消される。
+            sqlx::query(INSERT)
+                .bind(cid)
+                .bind(pid)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
+            tx.commit().await.map_err(|e| classify_sqlx(&e))
         }
     }
     fn register_credential(

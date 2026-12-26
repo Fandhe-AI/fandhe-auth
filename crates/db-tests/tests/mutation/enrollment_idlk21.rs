@@ -100,6 +100,13 @@ impl EnrollmentSeed for Store {
 }
 
 impl CredentialStore for Store {
+    async fn register_additional_credential(
+        &self,
+        _: &fandhe_auth_core::db_contract::CredentialAddition,
+    ) -> Result<(), fandhe_auth_core::db_contract::StoreError> {
+        Err(fandhe_auth_core::db_contract::StoreError::Unknown)
+    }
+
     async fn register_credential(&self, c: &NewCredential) -> Result<(), StoreError> {
         let mut g = self.state.lock().unwrap();
         if g.creds.iter().any(|(_, id, _)| id == c.credential_id()) {

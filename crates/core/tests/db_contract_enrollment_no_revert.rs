@@ -5,7 +5,7 @@
 //! 文字列の照合でマクロ生成は見えない。対象が 0 件・見出しが無い形は失敗にし、外す口は置かない。
 //! 正当な書き込みを足すときは列挙を意図して更新し、規則は緩めない。語の一覧は提案で人の確認待ち。
 //! 保存の義務の走査（`TASK-796` 3/6。規則は案で人の確認待ち）: C5 は trait の `fn` のうち credential を運ぶ入力（`NewCredential`、または欄の型が
-//! `NewCredential`・欄名が `first_credential`/`new_credential` の構造体）を取るものが固定の 5 つ（`WRITERS`）と一致し、各 doc が保存の義務の語を持つこと。
+//! `NewCredential`・欄名が `first_credential`/`new_credential` の構造体）を取るものが固定の 6 つ（`WRITERS`）と一致し、各 doc が保存の義務の語を持つこと。
 //! C6 は取り除く 2 操作（`REMOVERS`）の doc が登録状態を変えない義務の語を持つこと。doc の文字列の照合で、意味までは見ない。
 //! 〔仮想〕の確認で、`IDLK-21` を確定にせず（`ACPT-7`・`CG-2`）、人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 
@@ -138,8 +138,9 @@ fn without_pub_use(s: &str) -> String {
 }
 
 /// 登録状態の保存の義務を持つ操作の固定の列挙（`credential` を運ぶ入力を取る trait の `fn`）。
-const WRITERS: [&str; 5] = [
+const WRITERS: [&str; 6] = [
     "register_credential",
+    "register_additional_credential",
     "redeem_invitation",
     "redeem_reinvitation",
     "complete_recovery",
@@ -585,12 +586,14 @@ fn writes_src(sw: &[&str], sr: &[&str], extra: &str) -> String {
             "pub struct Reinv {{\n    new_credential: CredentialId,\n}}\n",
             "pub struct Recov {{\n    credential: NewCredential,\n}}\n",
             "pub struct Grant {{\n    credential: NewCredential,\n}}\n",
+            "pub struct Addition {{\n    new_credential: CredentialId,\n}}\n",
             "pub struct RegistrationAttempt {{\n    credential: CredentialId,\n}}\n",
-            "pub trait Store: Send + Sync {{\n{}{}{}{}{}{}{}",
+            "pub trait Store: Send + Sync {{\n{}{}{}{}{}{}{}{}",
             "    // fn fake(&self, a: NewCredential);\n{}}}\n",
             "#[cfg(test)]\nmod tests {{ fn t(a: NewCredential) {{}} }}\n",
         ),
         w("register_credential", "&NewCredential"),
+        w("register_additional_credential", "&Addition"),
         w("redeem_invitation", "Recorded<InvRedeem>"),
         w("redeem_reinvitation", "Recorded<Reinv>"),
         w("complete_recovery", "Recorded<Recov>"),
@@ -601,8 +604,9 @@ fn writes_src(sw: &[&str], sr: &[&str], extra: &str) -> String {
     )
 }
 
-const ALL_W: [&str; 5] = [
+const ALL_W: [&str; 6] = [
     "register_credential",
+    "register_additional_credential",
     "redeem_invitation",
     "redeem_reinvitation",
     "complete_recovery",
@@ -624,7 +628,7 @@ fn write_scan_flags_synthetic_violations_and_accepts_the_good_shape() {
     w.retain(|n| *n != "redeem_reinvitation");
     assert_eq!(run(&writes_src(&w, &ALL_R, "")), Ok(vec!["C5"]));
 
-    // C5: 運ぶ入力を取る 6 つ目の fn（名前が似ていても列挙に無ければ立つ）。
+    // C5: 運ぶ入力を取る 7 つ目の fn（名前が似ていても列挙に無ければ立つ）。
     let extra = "    fn register_credential_again(\n        &self,\n        a: &NewCredential,\n    ) -> impl Future<Output = Result<(), StoreError>> + Send;\n";
     assert_eq!(run(&writes_src(&ALL_W, &ALL_R, extra)), Ok(vec!["C5"]));
     let extra =
