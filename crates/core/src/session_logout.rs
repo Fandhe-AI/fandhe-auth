@@ -8,7 +8,8 @@
 //! 認証 Cookie の消去は指示（[`ClearSessionCookie`]）だけを返し、消去の値の組み立てと応答は持たない。
 //! HTTP は受けず、CSRF の検査も持たない。呼び出し側は入口の前に `csrf_gate` の `decide` を当て、`Allow` の要求だけを通す。
 //! `NotChecked`（`rejection_status` は `None`）は通過を意味しないので通さない（`CSRF-1`・`CSRF-2`・`CSRF-4`）。
-//! 別 origin の拒否の確認は `TASK-524` が持つ（`docs/records/task-230-logout.md`）。経路名は持たず、確定は `TASK-35`。
+//! 別 origin の拒否の確認は `TASK-524` が持つ（`docs/records/task-230-logout.md`）。経路名は固定せず、個別失効は組込み先の設定を
+//! `OwnRevokeRoute` で受ける（送信先は未定で、確定は `TASK-35`）。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。置いただけで `SESS-27`〜`SESS-29` を満たしたことにはならない（`ACPT-7`）。
 
 use crate::db_contract::{
@@ -16,6 +17,8 @@ use crate::db_contract::{
     PrincipalSessionsRevocation, Recorded, RevocationStore, SessionHandle, SessionRevocation,
     SessionScope, SessionStore, StoreError,
 };
+
+mod own_revoke_route;
 
 #[cfg(test)]
 mod tests;
