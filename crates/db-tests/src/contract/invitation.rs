@@ -35,6 +35,7 @@ const CASE_REINV_CONCURRENT: u8 = 0xB5;
 const CASE_RETRY: u8 = 0xB6;
 const CASE_CONCURRENT_CONTACT: u8 = 0xB7;
 const CASE_NO_CONTACT: u8 = 0xB8;
+const CASE_DUPLICATE: u8 = 0xB9;
 /// 再招待の流れ・拒否のケースの繰り返しの回数（同時のケースは `ATTEMPTS`）。
 const FLOW_ATTEMPTS: usize = 10;
 
@@ -155,7 +156,7 @@ const ONE: RedemptionEffects = RedemptionEffects {
 
 /// 招待の契約のケース表。[0] 失敗の注入、[1] 同時消費（どちらも ADB-6・AUDB-14）、
 /// [2] 全文の後と commit の直前の失敗の注入と再試行、[3] 連絡先つきの同時消費（どちらも AUDB-53）、
-/// [4] 連絡先の無い招待の拒否（IDLK-26）。
+/// [4] 連絡先の無い招待の拒否（IDLK-26）、[5] 本人 ID・credential ID・連絡先・`state` の重複の巻き戻し（AUDB-15）。
 pub fn cases<
     S: InvitationStore
         + InvitationSeed
@@ -183,6 +184,10 @@ pub fn cases<
         Case {
             id: "IDLK-26/registration-without-contact",
             run: registration_without_contact::<S>,
+        },
+        Case {
+            id: "AUDB-15/redeem-duplicate-rolls-back",
+            run: duplicate_rolls_back::<S>,
         },
     ]
 }
@@ -554,6 +559,101 @@ fn registration_without_contact<
                 .await;
             if ok.is_err() || effects_of(store, &ok_ids.principal).await? != ONE {
                 return Err(format!("attempt {attempt}: control did not complete"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 受諾で既存の行と重ねる値。
+#[derive(Debug, Clone, Copy)]
+enum Duplicated {
+    Principal,
+    Credential,
+    Contact,
+    State,
+}
+
+/// AUDB-15・AUDB-53: 別の招待の受諾で本人 ID・credential ID・連絡先・`state` のどれか 1 つが既存と重なると、
+/// `AlreadyRegistered` で全体が巻き戻る。先の本人の行は 1 件ずつのまま、新しい本人の行は 0 件で、招待は消費されない。
+/// 連絡先は招待に固定されるので、重ならない値での再試行の成功は連絡先以外の 3 種だけで見る。
+fn duplicate_rolls_back<S: InvitationStore + InvitationContactSeed + InvitationReadBack>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let kinds = [
+            Duplicated::Principal,
+            Duplicated::Credential,
+            Duplicated::Contact,
+            Duplicated::State,
+        ];
+        for attempt in 0..FLOW_ATTEMPTS {
+            for (sub, dup) in (0u8..).zip(kinds) {
+                let case = CASE_DUPLICATE;
+                let label = format!("{dup:?} attempt {attempt}");
+                let first_secret = runtime_secret(case ^ sub, attempt);
+                let first_inv = invitation(&first_secret).ok_or("invitation")?;
+                let first_contact = runtime_contact(case ^ sub, attempt).ok_or("contact")?;
+                store
+                    .seed_invitation_with_contact(&first_inv, &first_contact, EXPIRES)
+                    .await
+                    .map_err(|_| format!("{label}: seed failed"))?;
+                let first = ids(case, sub, attempt, 0).ok_or("ids")?;
+                let ok = store
+                    .redeem_invitation(redemption(&first_secret, &first).ok_or("redemption")?, NOW)
+                    .await;
+                if ok.is_err() || effects_of(store, &first.principal).await? != ONE {
+                    return Err(format!("{label}: setup did not complete"));
+                }
+
+                let secret = runtime_secret(case ^ 0x40 ^ sub, attempt);
+                let inv = invitation(&secret).ok_or("invitation")?;
+                let contact = match dup {
+                    Duplicated::Contact => first_contact,
+                    _ => runtime_contact(case ^ 0x40 ^ sub, attempt).ok_or("contact")?,
+                };
+                store
+                    .seed_invitation_with_contact(&inv, &contact, EXPIRES)
+                    .await
+                    .map_err(|_| format!("{label}: seed failed"))?;
+                let mut second = ids(case, sub, attempt, 1).ok_or("ids")?;
+                match dup {
+                    Duplicated::Principal => second.principal = first.principal.clone(),
+                    Duplicated::Credential => second.credential = first.credential.clone(),
+                    Duplicated::State => second.state = first.state.clone(),
+                    Duplicated::Contact => {}
+                }
+                let r = store
+                    .redeem_invitation(redemption(&secret, &second).ok_or("redemption")?, NOW)
+                    .await;
+                if !rejected_with(&r, Rejection::AlreadyRegistered) {
+                    return Err(format!("{label}: duplicate not already_registered"));
+                }
+                if effects_of(store, &first.principal).await? != ONE {
+                    return Err(format!("{label}: existing rows changed"));
+                }
+                if second.principal != first.principal
+                    && effects_of(store, &second.principal).await? != NONE
+                {
+                    return Err(format!("{label}: partial rows left"));
+                }
+                // 期限ちょうどの受諾は何も変えない。消費済みなら `Expired` にならない。
+                let later = store
+                    .redeem_invitation(redemption(&secret, &second).ok_or("redemption")?, EXPIRES)
+                    .await;
+                if !rejected_with(&later, Rejection::Expired) {
+                    return Err(format!("{label}: invitation was consumed"));
+                }
+                if matches!(dup, Duplicated::Contact) {
+                    continue;
+                }
+                let fresh = ids(case, sub, attempt, 2).ok_or("ids")?;
+                let retry = store
+                    .redeem_invitation(redemption(&secret, &fresh).ok_or("redemption")?, NOW)
+                    .await;
+                if retry.is_err() || effects_of(store, &fresh.principal).await? != ONE {
+                    return Err(format!("{label}: retry did not complete"));
+                }
             }
         }
         Ok(())

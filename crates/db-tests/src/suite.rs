@@ -12,16 +12,13 @@
 //!
 //! - `principal`: 本人が無いときの拒否（LIFE-5）、本人が既に持つ連絡先の上書きの拒否（AUDB-49）、渡した記録を
 //!   捨てないことと同じ単位で書くこと（HOST-11・HOST-12）、`assign_principal_role`。
-//! - `invitation`: 初回の招待の表は、本人 ID・credential ID・連絡先・`state` が重複するときの
-//!   全体の巻き戻し（AUDB-15）を見ない。再送の照合の表は、照会の失敗を `None` に倒さず `Err` で返すこと
+//! - `invitation`: 再送の照合の表は、照会の失敗を `None` に倒さず `Err` で返すこと
 //!   （LIFE-11。失敗を起こす口が無い）、記録の同時の呼び出しと途中の失敗での原子性、
 //!   応答時間の差（TASK-473）を見ない。
 //! - `recovery_code`: 別の本人の提示と秘密部の不一致を一様に拒み、行を変えないこと（LIFE-24・THRT-25）。
 //! - `auth_code`: `redirect_uri`・PKCE の不一致と省略の拒否（OPRV-32・OPRV-34）、同じハッシュのコードの
 //!   再保存の拒否。
 //! - `webauthn_state`: 消費済みを含む同じ ID の再保存の拒否（AUDB-9・AUDB-30）。
-//! - `recovery_flow`: 別の本人のセッションと、復旧でないスコープのセッションでの完了の拒否。
-//! - `session`: `insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（HOST-11・HOST-12）。
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
 //!   記録が付いた通常の操作の義務（TASK-617）。
 //!
@@ -70,8 +67,9 @@ use crate::contract::revocation::principal_notice::{PrincipalNoticeReadBack, Pri
 use crate::contract::revocation::principal_scope::{PrincipalScopeReadBack, PrincipalScopeSeed};
 use crate::contract::session::{
     SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed, SessionPausedTouch,
-    SessionPresentedSeed, SessionReauthRecordReadBack, SessionRevocationReadBack,
-    SessionRotationFixture, SessionSeed, SessionStateReadBack, SessionValueHashSource,
+    SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
+    SessionRevocationReadBack, SessionRotationFixture, SessionSeed, SessionStateReadBack,
+    SessionValueHashSource,
 };
 use crate::contract::token::agent_reuse::injection::AgentReuseInterrupted;
 use crate::contract::token::agent_reuse::{AgentLineageSeed, AgentReuseReadBack};
@@ -352,6 +350,7 @@ contracts! {
     ] {
         recovery_flow::cases,
         recovery_flow::race_cases,
+        recovery_flow::session_condition_cases,
         recovery_flow::start_cases,
     }
 
@@ -376,6 +375,7 @@ contracts! {
             + SessionPresentedSeed + SessionExpirySeed + SessionPausedTouch
             + SessionValueHashSource + SessionStateReadBack + RevocationStore
             + SessionNoticeTargetSeed + SessionRevocationReadBack + SessionReauthRecordReadBack
+            + SessionRecordFailure
     ] {
         session::connection_revocation_cases,
         session::lineage_revocation_cases,
@@ -392,6 +392,7 @@ contracts! {
         session::session_renewal_record_cases,
         session::session_rotation_cases,
         session::session_times_cases,
+        session::session_write_record_cases,
     }
 
     fn signing_key / signing_key_report where [SigningKeyStore] {

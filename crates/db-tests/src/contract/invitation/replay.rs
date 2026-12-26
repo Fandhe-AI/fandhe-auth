@@ -16,7 +16,7 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_secret::SecretString;
 
 /// ケースごとの ID の先頭の印。
-const CASE_MATCH: u8 = 0xB9;
+const CASE_MATCH: u8 = 0xBD;
 const CASE_PARTIAL: u8 = 0xBA;
 const CASE_EXPIRY: u8 = 0xBB;
 const CASE_ONCE: u8 = 0xBC;
