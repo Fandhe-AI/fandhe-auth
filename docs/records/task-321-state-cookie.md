@@ -215,4 +215,3 @@ URL と `Debug` に値が出ないこと、消去値を返す区分と返さな�
 | `CallbackGuard`・`BrowserBindingValue` に `Clone` を足したこと | |
 | `expose` の一覧の変更 | |
 | `PendingAuthorizationStore` を走査で port に分類したこと | |
-
