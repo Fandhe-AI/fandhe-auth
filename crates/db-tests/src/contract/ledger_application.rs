@@ -324,6 +324,12 @@ fn automatic_actor_not_applied<S: TombstoneLedger + LedgerApplicationStore>(
                 if reenables {
                     change = LedgerChange::connection_reenable(id.clone());
                 }
+                // 飛ばす無効化の接続は、この記録だけに現れる ID にする。
+                let disables = change.kind() == LedgerEntryKind::ConnectionDisable;
+                let skipped_id = connection(format!("{tag}-skipped"))?;
+                if disables {
+                    change = LedgerChange::connection_disable(skipped_id.clone());
+                }
                 let ctx = format!("{actor_name}, {:?}", change.kind());
 
                 let disable = LedgerChange::connection_disable(id.clone());
@@ -370,6 +376,9 @@ fn automatic_actor_not_applied<S: TombstoneLedger + LedgerApplicationStore>(
                 if reenables && (off.iter().filter(|c| **c == id).count() != 1 || on.contains(&id))
                 {
                     return Err(format!("{ctx}: the connection is not only disabled"));
+                }
+                if disables && (off.contains(&skipped_id) || on.contains(&skipped_id)) {
+                    return Err(format!("{ctx}: the skipped connection is listed"));
                 }
             }
         }

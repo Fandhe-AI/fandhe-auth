@@ -79,6 +79,8 @@ enum Mode {
     ContinuesAfterSkipped,
     /// actor の判定を接続の記録にだけ掛ける。
     ChecksConnectionActorOnly,
+    /// 飛ばした接続の無効化を適用して一覧に入れる（番号は止める）。
+    AppliesSkippedDisable,
 }
 
 #[derive(Default)]
@@ -239,6 +241,14 @@ impl LedgerApplicationStore for Fake {
                 || record.kind().accepts_actor(record.actor());
             if !accepted {
                 skipped.push(record.seq());
+                if self.0 == Mode::AppliesSkippedDisable
+                    && record.kind() == LedgerEntryKind::ConnectionDisable
+                    && let LedgerTarget::Connection(id) = record.target()
+                {
+                    let key = id.as_str().to_owned();
+                    state.connections.insert(key.clone(), (true, seq));
+                    listed.insert((key, 0), false);
+                }
                 if self.0 == Mode::AdvancesPastSkipped {
                     state.applied = state.applied.max(seq);
                 } else if self.0 != Mode::ContinuesAfterSkipped {
@@ -378,6 +388,10 @@ fn broken_reapplications_fail_the_aimed_case() {
         ),
         (
             Mode::ChecksConnectionActorOnly,
+            "ORST-13/automatic-actor-not-applied",
+        ),
+        (
+            Mode::AppliesSkippedDisable,
             "ORST-13/automatic-actor-not-applied",
         ),
     ] {
