@@ -4,7 +4,7 @@
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::Duration;
@@ -61,6 +61,9 @@ enum Mutation {
     AlwaysTimeout,
     ResendsOnTimeout,
     RewritesStatus,
+    TrustsEarlierCas,
+    TlsFailureAsSuccess,
+    TlsFailureAsOtherKind,
 }
 
 struct Mutant {
@@ -75,7 +78,20 @@ impl OutboundHttp for Mutant {
             Mutation::AlwaysTimeout => Err(OutboundError::Timeout),
             Mutation::IgnoresTimeLimit
             | Mutation::UsesInitialTimeLimit
-            | Mutation::FloorsAtInitialTimeLimit => self.inner.send(req).await,
+            | Mutation::FloorsAtInitialTimeLimit
+            | Mutation::TrustsEarlierCas => self.inner.send(req).await,
+            Mutation::TlsFailureAsSuccess => match self.inner.send(req).await {
+                Err(OutboundError::Tls) => Ok(OutboundResponse::new(
+                    200,
+                    Vec::new(),
+                    SecretString::new(""),
+                )),
+                other => other,
+            },
+            Mutation::TlsFailureAsOtherKind => match self.inner.send(req).await {
+                Err(OutboundError::Tls) => Err(OutboundError::Unavailable),
+                other => other,
+            },
             Mutation::TimeoutAsSuccess => match self.inner.send(req).await {
                 Err(OutboundError::Timeout) => Ok(OutboundResponse::new(
                     200,
@@ -105,7 +121,22 @@ impl OutboundHttp for Mutant {
     }
 }
 
+/// それまでに渡された CA も全て信頼する設定に作り直す。設定の外の信頼の起点を足した形を模す。
+fn trusting_earlier_cas(
+    seen: &Mutex<Vec<Vec<u8>>>,
+    settings: &OutboundSettings,
+) -> OutboundSettings {
+    // 契約テストの受け口の名前。
+    const HOST: &str = "peer.test";
+    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    seen.extend_from_slice(settings.trusted_cas());
+    OutboundSettings::new(seen.clone())
+        .with_address(HOST, settings.address_of(HOST).expect("address"))
+        .with_time_limit(settings.time_limit())
+}
+
 fn run_mutant(mutation: Mutation) -> OutboundReport {
+    let seen = Mutex::default();
     block_on(run_outbound_contract(move |settings| {
         let settings = match mutation {
             Mutation::IgnoresTimeLimit => settings.clone().with_time_limit(Duration::from_secs(30)),
@@ -117,6 +148,7 @@ fn run_mutant(mutation: Mutation) -> OutboundReport {
             Mutation::ResendsOnTimeout if settings.time_limit() < INITIAL_TIME_LIMIT => {
                 settings.clone().with_time_limit(settings.time_limit() / 2)
             }
+            Mutation::TrustsEarlierCas => trusting_earlier_cas(&seen, settings),
             _ => settings.clone(),
         };
         Mutant {
@@ -142,7 +174,7 @@ fn expected(
 #[test]
 fn test_client_passes_every_case() {
     let report = block_on(run_outbound_contract(client));
-    assert_eq!((report.ran(), report.failures()), (5, &[][..]));
+    assert_eq!((report.ran(), report.failures()), (6, &[][..]));
 }
 
 #[test]
@@ -220,7 +252,7 @@ fn never_resolving_is_detected() {
         .filter(|(_, v)| *v == OutboundViolation::NotResolved)
         .map(|(case, _)| *case)
         .collect();
-    assert_eq!(unresolved.len(), 5);
+    assert_eq!(unresolved.len(), 6);
 }
 
 #[test]
@@ -228,6 +260,7 @@ fn always_timing_out_is_detected() {
     let failures = run_mutant(Mutation::AlwaysTimeout).failures().to_vec();
     assert!(failures.contains(&(OutboundCase::Success, OutboundViolation::Failed)));
     assert!(failures.contains(&(OutboundCase::SlowSuccess, OutboundViolation::Failed)));
+    assert!(failures.contains(&(OutboundCase::UntrustedCa, OutboundViolation::Failed)));
     for case in TIMEOUT_CASES {
         assert!(failures.contains(&(case, OutboundViolation::TimedOutTooEarly)));
     }
@@ -249,8 +282,51 @@ fn rewriting_the_status_is_detected() {
     assert_eq!(
         run_mutant(Mutation::RewritesStatus).failures(),
         expected(
-            &[OutboundCase::Success, OutboundCase::SlowSuccess],
+            &[
+                OutboundCase::Success,
+                OutboundCase::SlowSuccess,
+                OutboundCase::UntrustedCa
+            ],
             OutboundViolation::WrongStatus
+        )
+    );
+}
+
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 設定に無い CA を信頼しない。
+#[test]
+fn trusting_a_ca_outside_the_settings_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::TrustsEarlierCas).failures(),
+        [
+            (
+                OutboundCase::UntrustedCa,
+                OutboundViolation::SucceededWithUntrustedCa
+            ),
+            (OutboundCase::UntrustedCa, OutboundViolation::RequestCount),
+        ]
+    );
+}
+
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 証明書の検証の失敗を成功にしない。
+#[test]
+fn returning_success_on_an_untrusted_ca_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::TlsFailureAsSuccess).failures(),
+        expected(
+            &[OutboundCase::UntrustedCa],
+            OutboundViolation::SucceededWithUntrustedCa
+        )
+    );
+}
+
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 証明書の検証の失敗は `Tls` で返す。
+#[test]
+fn returning_another_kind_on_an_untrusted_ca_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::TlsFailureAsOtherKind).failures(),
+        expected(
+            &[OutboundCase::UntrustedCa],
+            OutboundViolation::WrongErrorKind
         )
     );
 }
