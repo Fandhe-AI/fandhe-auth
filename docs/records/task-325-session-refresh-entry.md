@@ -70,16 +70,17 @@ Claude の案で、人の決定ではない（厳しくする向き）。結果�
 
 ### 保存の口の契約ケース
 
-`tests/refresh_compare/entry/store_contract.rs`。ケースごとに新しい記録を作り、8 件すべてを流す。
+`tests/refresh_compare/entry/store_contract.rs`。ケースごとに新しい記録を作り、9 件すべてを流す。表は模擬の保存の口に固定していて、差し替わるのは契約を破る包みだけ。
 
 | ケース | 見ること | 陰性対照（不合格になった包み） |
 |---|---|---|
 | begin is unique | 同じ世代への同時の `begin_refresh` で印は 1 件 | 確認と印の設置の間に譲る |
 | begin judges in order | `Missing`・`Superseded`・`Unresolved` の順 | なし |
+| begin returns the stored refresh | 保存の後と再ログインの後に、記録の今の refresh を返す | 最初の refresh を返し続ける |
 | release is conditional | 世代か番号が違う解放は何も変えない | 世代を見ない解放 |
 | mark numbers are unique | 番号を使い直さず、二重の解放が後の印を消さない | 番号を見ない解放 |
-| store is unique | 同じ引数の保存は 1 回だけ成立する | 世代を見ない保存 |
-| refused store writes nothing | 世代違い・失効では何も書かない | 世代を見ない保存 |
+| store is unique | 同じ引数の保存は 1 回だけ成立し、古い世代の遅れた保存は印を消さない | 世代を見ない保存、不成立の保存で印を消す |
+| refused store writes nothing | 世代違い・失効では何も書かず、送信前の印も消さない | 世代を見ない保存、不成立の保存で印を消す |
 | generation is visible | 新しい世代が排他の解放より前に見え、戻らない | なし |
 | marks persist | 排他の解放と取り直しで印が残る | 排他の解放で印を解く |
 
@@ -119,6 +120,6 @@ Claude の案で、人の決定ではない（厳しくする向き）。結果�
 
 ### 残り
 
-- ログアウトさせる側は、Provider の系列の失効に手元の（消費済みかもしれない）refresh を渡して系列全体が失効するかを確かめる必要がある。`OPRV-53` の確定の範囲は、消費済みの refresh を渡す場合を明示していない（Claude の読み）。
-- 契約ケースは `client` の `tests/` にあり、組込み先はまだ流せない。
+- ログアウトさせる側は、Provider の系列の失効に手元の（消費済みかもしれない）refresh を渡して系列全体が失効するかを確かめる必要がある。`OPRV-53` の確定の範囲は、消費済みの refresh を渡す場合を明示していない（Claude の読み）。この確認の追跡先（TASK-N・Issue）は未定（起票するかは利用者に伺う）。
+- 契約ケースは `client` の `tests/` にあり、組込み先はまだ流せない。追跡先は未定（利用者に伺う）。契約テストの提供形の `TASK-718`（`LIB-11`・`LIB-12`）がこの保存の口を含むかは確かめていない。
 - 模擬だけなので `OCL-56`・`AUDB-20` は検討中のまま（ACPT-7）。

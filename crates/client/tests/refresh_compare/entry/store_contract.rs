@@ -1,5 +1,6 @@
 //! 更新の入口の保存の口（`SessionTokenStore`）が守る条件の契約ケース（TASK-325 3/8。OCL-56・AUDB-20）。
-//! 実装を差し替えて同じ表を流す。同時の操作は 1 スレッドで交互に poll するので、譲らない区間の競合は見ない。
+//! ケース関数は保存の口と読み戻しの口に総称だが、表は模擬の `Subject` に固定していて、差し替わるのは
+//! 契約を破る向き（`Fault`）だけ。同時の操作は 1 スレッドで交互に poll するので、譲らない区間の競合は見ない。
 //! 模擬への合格は確定の根拠にしない（ACPT-7）。
 
 use std::sync::Mutex;
@@ -24,6 +25,10 @@ enum Fault {
     StoreIgnoringGeneration,
     /// 排他の解放で印を解く。
     ReleaseOnUnlock,
+    /// 記録を読まず、最初に読んだ refresh を返し続ける。
+    StaleRefresh,
+    /// 保存が不成立のときに印を消す。
+    RefusedStoreClearsMark,
 }
 
 type Placed = Arc<Mutex<Option<(u64, SendMark)>>>;
@@ -34,14 +39,18 @@ struct Subject {
     fault: Option<Fault>,
     /// 最後に置いた印（陰性対照だけが使う）。
     placed: Placed,
+    /// 記録の最初の refresh（陰性対照だけが使う）。
+    initial: RefreshId,
 }
 
 impl Subject {
     fn new(fault: Option<Fault>) -> Self {
+        let initial = FakeProvider::new().initial();
         Subject {
-            lock: MemLock::new(FakeProvider::new().initial()),
+            lock: MemLock::new(initial),
             fault,
             placed: Arc::default(),
+            initial,
         }
     }
 
@@ -115,6 +124,12 @@ impl SessionTokenStore<u32> for Subject {
                 refresh: self.lock.read(*key).to_secret(),
                 mark: SendMark::new(0),
             },
+            StoredRefresh::Current { mark, .. } if self.fault == Some(Fault::StaleRefresh) => {
+                StoredRefresh::Current {
+                    refresh: self.initial.to_secret(),
+                    mark,
+                }
+            }
             other => other,
         };
         if let StoredRefresh::Current { mark, .. } = &result {
@@ -155,6 +170,11 @@ impl SessionTokenStore<u32> for Subject {
         Ok(if self.lock.store_if(*key, observed, next) {
             StoreRenewed::Stored
         } else {
+            if self.fault == Some(Fault::RefusedStoreClearsMark)
+                && let Some((generation, mark)) = self.placed()
+            {
+                self.lock.release_mark(*key, generation, mark);
+            }
             StoreRenewed::Superseded
         })
     }
@@ -178,12 +198,22 @@ fn begin<S: SessionTokenStore<u32>>(
     block_on(store.begin_refresh(&KEY, observed)).map_err(|_| "begin failed")
 }
 
-/// 印が置けることを確かめ、その番号を返す。
-fn mark<S: SessionTokenStore<u32>>(store: &S, observed: u64) -> Result<SendMark, &'static str> {
+/// 印が置けることを確かめ、返った refresh の番号と印の番号を返す。
+fn current<S: SessionTokenStore<u32>>(
+    store: &S,
+    observed: u64,
+) -> Result<(u64, SendMark), &'static str> {
     match begin(store, observed)? {
-        StoredRefresh::Current { mark, .. } => Ok(mark),
+        StoredRefresh::Current { refresh, mark } => {
+            Ok((RefreshId::from_secret(&refresh).number(), mark))
+        }
         _ => Err("a mark was not placed"),
     }
+}
+
+/// 印が置けることを確かめ、その番号を返す。
+fn mark<S: SessionTokenStore<u32>>(store: &S, observed: u64) -> Result<SendMark, &'static str> {
+    current(store, observed).map(|(_, mark)| mark)
 }
 
 fn unresolved<S: SessionTokenStore<u32>>(store: &S, observed: u64) -> Outcome {
@@ -254,6 +284,34 @@ fn begin_judges_in_order<S: SessionTokenStore<u32> + RecordProbe>(store: &S) -> 
     Ok(())
 }
 
+/// 古い（消費済みの）refresh を返すと、再提示で系列が失効する（AUDB-19）。
+fn begin_returns_the_stored_refresh<S>(store: &S) -> Outcome
+where
+    S: SessionTokenStore<u32> + RecordProbe,
+{
+    let (first, _) = current(store, 0)?;
+    ensure(
+        first == store.snapshot(KEY).1,
+        "begin returned another refresh",
+    )?;
+    ensure(
+        save(store, 0, 10)? == StoreRenewed::Stored,
+        "store was not accepted",
+    )?;
+    let (after_store, _) = current(store, generation(store)?)?;
+    ensure(
+        after_store == 10 && store.snapshot(KEY).1 == 10,
+        "begin after a store returned another refresh",
+    )?;
+    store.revoke(KEY);
+    store.login_again(KEY);
+    let (after_login, _) = current(store, generation(store)?)?;
+    ensure(
+        after_login == OTHER && store.snapshot(KEY).1 == OTHER,
+        "begin after a new login returned another refresh",
+    )
+}
+
 fn release_needs_generation_and_number<S>(store: &S) -> Outcome
 where
     S: SessionTokenStore<u32> + RecordProbe,
@@ -307,6 +365,12 @@ fn only_one_store_wins<S: SessionTokenStore<u32> + RecordProbe>(store: &S) -> Ou
         "the record did not advance once",
     )?;
     mark(store, 1)?;
+    // 古い世代の遅れた保存は、進行中の送信の印を消さない。
+    ensure(
+        save(store, 0, 10)? == StoreRenewed::Superseded,
+        "a late store was accepted",
+    )?;
+    unresolved(store, 1)?;
     let tokens = renewed(11);
     let got = block_on(join_all(
         (0..2)
@@ -328,12 +392,14 @@ fn only_one_store_wins<S: SessionTokenStore<u32> + RecordProbe>(store: &S) -> Ou
 }
 
 fn a_refused_store_writes_nothing<S: SessionTokenStore<u32> + RecordProbe>(store: &S) -> Outcome {
+    mark(store, 0)?;
     let before = store.snapshot(KEY);
     ensure(
         save(store, 1, 10)? == StoreRenewed::Superseded,
         "another generation was accepted",
     )?;
     ensure(store.snapshot(KEY) == before, "a refused store wrote")?;
+    unresolved(store, 0)?;
     store.revoke(KEY);
     let revoked = store.snapshot(KEY);
     for observed in [0, revoked.0] {
@@ -387,7 +453,7 @@ fn marks_outlive_the_exclusion<S: SessionTokenStore<u32> + RecordProbe>(store: &
     unresolved(store, held)
 }
 
-const CASES: usize = 8;
+const CASES: usize = 9;
 
 type Case = fn(&Subject) -> Outcome;
 
@@ -395,6 +461,10 @@ fn cases() -> [(&'static str, Case); CASES] {
     [
         ("begin is unique", only_one_begin_wins),
         ("begin judges in order", begin_judges_in_order),
+        (
+            "begin returns the stored refresh",
+            begin_returns_the_stored_refresh,
+        ),
         (
             "release is conditional",
             release_needs_generation_and_number,
@@ -447,6 +517,11 @@ fn control_the_contract_cases_catch_broken_stores() {
             &["store is unique", "refused store writes nothing"],
         ),
         (Fault::ReleaseOnUnlock, &["marks persist"]),
+        (Fault::StaleRefresh, &["begin returns the stored refresh"]),
+        (
+            Fault::RefusedStoreClearsMark,
+            &["store is unique", "refused store writes nothing"],
+        ),
     ] {
         let failed = failed_cases(Some(fault));
         assert!(
