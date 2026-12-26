@@ -345,6 +345,7 @@ version = "0.0.4"
 dependencies = [
  "base64 0.22.1",
  "fandhe-auth-console-stub",
+ "fandhe-auth-minimal-host",
  "fandhe-auth-rp-stub",
  "fandhe-auth-secret",
  "log",
