@@ -233,16 +233,16 @@ git grep -nE '^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]+: *(Duration|u8|u16|u32|u6
 | 規則 | 違反にするもの |
 | --- | --- |
 | S1 | `AuthConfig` の欄の型が `Duration`・`Option<Duration>`・`u8`・`u32`・`delivered_code_alphabet: String` のどれでもない |
-| S2 | 欄の名前が `secret`・`password`・`passwd`・`passphrase`・`private_key`・`pepper`・`kek`・`credential`・`connection_string`・`dsn` を含む |
+| S2 | 欄の名前が `secret`・`password`・`passwd`・`passphrase`・`private_key`・`pepper`・`kek`・`credential`・`connection_string`・`dsn` を含む（大文字小文字を区別せず、語の `_` が無い綴りも数える） |
 | S3 | `AuthConfig`・`ValidConfig`・`ConfigError`・`ConfigErrorKind` のほかの型の定義 |
 | S4 | 残り 3 つの型の欄・列挙子が想定と違う |
-| U | 型が無い・重複・欄 0 件・読めない行・ブロックコメント・下位のディレクトリ |
+| U | 型が無い・重複・欄 0 件・読めない行・読めない形の型の定義の候補（コメントでない行の `struct`・`enum`・`union`・`type` の語）・ブロックコメント・下位のディレクトリ |
 
 - 結果: `AuthConfig` の 32 欄で違反 0 件。
 - 4 つの型が `serde::Serialize` を実装しないことを否定の型試験で固定した。
 - `{:?}`・`{:#?}` の秘密値の照合は、秘密の欄が 0 件の間は対象が無い（合格として数えない）。欄を足すと S1 が止めるので、その時に出力の試験を足す。この扱いは Claude の案で、人の確認待ち。
 - 対象外: 一覧に載らない設定項目の走査（#5300）、crate 全体の生の型の秘密値（`SECR-21`・`TASK-514`）、他の module の設定に近い型。
 - 限界: 整数や時間に符号化した秘密、名前を付け替えた型、マクロで作る欄は見えない。`AuthConfig` の `Debug` は値を出すので、`delivered_code_alphabet` に秘密を渡すと検査の前は出る。組込み先の設定の型は組込み先が確かめる。人のレビュー（`TASK-83`）の代わりにならず、`HOST-20`・`SECR-30` は確定にしない（`ACPT-7`）。
-- 過剰に当たる形: `impl` の中の関連型と試験 module の型（ファイル内の module も、`src/auth_config/` の `tests.rs`・`*_tests.rs` も走査する）は S3 になる。S2 は部分一致で、秘密でない名前も当たる。どれも失敗の側で、外す口は無い。
+- 過剰に当たる形: `impl` の中の関連型と試験 module の型（ファイル内の module も、`src/auth_config/` の `tests.rs`・`*_tests.rs` も走査する）は S3 になる。S2 は部分一致で、秘密でない名前も当たる。行末のコメントや文字列の中の `struct`・`enum`・`union`・`type` の語は U になる。どれも失敗の側で、外す口は無い。
 - 変異 3 件（一時的に入れて戻した）はどれも終了コード 101: `String` の欄（S1）、`Duration` の `client_secret_ttl`（S2）、`validate.rs` の構造体の追加（S3）。
 - 確かめ: `config_secret_field_scan`・`auth_config`・`auth_config_validate`・`host_value_copy_scan`・`--doc auth_config`、`make lint`・`make build`・`make test`・`make check`・`make secret-scan` が終了コード 0（`make secret-scan` は 0 件）。

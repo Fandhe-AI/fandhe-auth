@@ -2,10 +2,10 @@
 //!
 //! 対象は `src/auth_config.rs` と `src/auth_config/*.rs`（試験のファイルも除かない）。次が 0 件で合格する。
 //! - S1: `AuthConfig` の欄の型が `Duration`・`Option<Duration>`・`u8`・`u32` でも `delivered_code_alphabet: String` でもない
-//! - S2: `AuthConfig` の欄の名前が秘密を示す語を含む（型によらない）
+//! - S2: `AuthConfig` の欄の名前が秘密を示す語を含む（型によらない。大文字小文字を区別せず、語の `_` が無い綴りも数える）
 //! - S3: 下の 4 つの型のほかに型の定義がある
 //! - S4: `ValidConfig`・`ConfigError` の欄か、`ConfigErrorKind` の列挙子の形が想定と違う
-//! - U: 検査不能（型が無い・2 つ以上ある・欄が 0 件・読めない行・ブロックコメント・下位のディレクトリ）
+//! - U: 検査不能（型が無い・2 つ以上ある・欄が 0 件・読めない行と型の定義の候補・ブロックコメント・下位のディレクトリ）
 //!
 //! 外す口は置かない（`DPOL-30`〜`DPOL-32`）。失敗の表示はファイル・行・規則名だけ（行が 0 なら全体）。
 //! 限界: 整数や時間への符号化、同じ名前に付け替えた別の型、マクロで作る欄、他の module の設定の型は見えない。
@@ -85,6 +85,20 @@ fn definition(line: &str) -> Option<(&str, &str, &str)> {
     is_ident(name).then_some((keyword, name, tail))
 }
 
+/// 型を定義するキーワードを語として含むか。`definition` が読めない形を U にするために使う。
+fn has_definition_keyword(line: &str) -> bool {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|word| matches!(word, "struct" | "enum" | "union" | "type"))
+}
+
+/// 欄の名前が秘密を示す語を含むか。`privateKey` のような綴りも数える。
+fn is_secret_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SECRET_WORDS
+        .iter()
+        .any(|w| name.contains(w) || name.contains(&w.replace('_', "")))
+}
+
 fn is_skipped(line: &str) -> bool {
     line.trim().is_empty() || line.trim_start().starts_with("//")
 }
@@ -116,7 +130,7 @@ fn body_line(owner: &str, line: &str) -> Vec<&'static str> {
             if !ALLOWED_TYPES.contains(&ty) && (name, ty) != ALPHABET {
                 rules.push("S1");
             }
-            if SECRET_WORDS.iter().any(|w| name.contains(w)) {
+            if is_secret_name(name) {
                 rules.push("S2");
             }
         }
@@ -149,6 +163,10 @@ fn violations(files: &[(&str, &str)]) -> Vec<Violation> {
                 hits.push(violation(file, i + 1, "U"));
             }
             let Some((keyword, name, tail)) = definition(line) else {
+                // 改行や属性で分かれた定義は読めないので通さない。
+                if has_definition_keyword(line) {
+                    hits.push(violation(file, i + 1, "U"));
+                }
                 continue;
             };
             let Some(at) = EXPECTED.iter().position(|&e| e == (keyword, name)) else {
@@ -315,6 +333,33 @@ fn s2_rejects_secret_names_whatever_the_type() {
             ["S2"],
             "{word}"
         );
+    }
+}
+
+#[test]
+fn s2_ignores_letter_case_and_word_separators() {
+    for name in [
+        "A_SECRET_TTL",
+        "clientSecret",
+        "Password_ttl",
+        "privateKey",
+        "connectionString",
+    ] {
+        assert_eq!(with_field(&format!("{name}: Duration,")), ["S2"], "{name}");
+    }
+}
+
+#[test]
+fn unrecognized_definitions_are_rejected() {
+    for added in [
+        "pub struct\nExtra {\n    password: String,\n}",
+        "enum\nExtra {",
+        "struct  Extra {",
+        "struct\tExtra {",
+        "#[derive(Debug)] struct Extra {",
+        "fn f() { struct Extra; }",
+    ] {
+        assert_eq!(rules(&format!("{CLEAN}{added}\n")), ["U"], "{added}");
     }
 }
 
