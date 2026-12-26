@@ -34,7 +34,7 @@
 | `PLG-9` | 一部 | issuer・`aud`・`azp` の不正の拒否 | — |
 | `PLG-10` | 一部 | 期限切れ・未来の `iat`・欠落。ずれの境界の値は未決 | `TASK-743` |
 | `PLG-12` | 確かめない | 完了の入口と本体の照合が無い | #7168・`TASK-743` |
-| `PLG-13` | 一部 | 根拠の種別が記述子の方式と一致すること | — |
+| `PLG-13` | 一部 | 根拠の種別が記述子の方式と一致すること。割り当ての一覧では `PLG-13` は OAuth の組、`PLG-43` は共通の組だが、種別の照合は 3 方式で要るので、ケース `PLG-13/evidence` は共通の組に置く（`PLG-43` の種別の部分も同じケースで見る） | — |
 | `PLG-14` | 一部 | 別のクライアント向けのトークンと、識別子の欠落・空・型違いの拒否 | — |
 | `PLG-15` | 一部 | メールが変わっても同じ組、subject が違えば別の組 | — |
 | `PLG-16` | 確かめない | `AuthEvidence` に認証強度の欄が無い | `TASK-743` |
@@ -44,7 +44,7 @@
 | `PLG-30` | 一部 | 崩した応答の受理 0 件。大きさの上限は値が未決 | 親 #5230 |
 | `PLG-32`・`PLG-40`・`PLG-41`・`PLG-43` | 確かめない（`PLG-43` は種別だけ） | 完了の入口と本体の照合が無い | #7168・`TASK-743`・`TASK-746` |
 | `PLG-33`・`PLG-34` | 確かめない | SAML の組は 0 件。登録は拒否のままで、具体の入力が未決 | `TASK-743` |
-| `PLG-38` | 一部 | 認可要求の URL と結果の表示に秘密の値が無いこと。Plugin のログは見ない | — |
+| `PLG-38` | 一部 | 認可要求の URL に秘密の値が無いこと。結果の表示の検査は、結果の型の `Debug` が伏せ字で、接続 ID・issuer・subject・根拠の種別も照合で固定するため、今の形では失敗しない。Plugin のログは見ない | — |
 | `PLG-39` | 一部 | OIDC・OAuth の組で、再認証の要求で認可要求が変わること。`auth_time` は欄が無い。SAML の組は 0 件 | `TASK-743` |
 
 表の外で見ているのは、記述子と登録の一致（`PLG-24`）、許可リストに無い宛先の拒否（`HOST-8`）、通信の失敗と 4xx・5xx（`LIB-7`）。
@@ -60,10 +60,11 @@
 
 ## 検証の記録
 
-基準は `origin/main` の `bd902f54`。実行は実装の Agent で、人の確認ではない。
+基準は `origin/main` の `d8542c1a`（取り込んだ後の作業ツリー）。実行は修正の Agent で、人の確認ではない。
 
-- `make test`・`make build`・`make lint` は終了コード 0。`make check` は 600 秒で打ち切られたので、`scripts/check.sh` の各検査を個別に流して終了コード 0。
+- `make test`・`make build`・`make lint` は終了コード 0。`make test` の 1 回目は 598 秒の打ち切り（終了コード 124）で、ビルド済みの状態で流し直した。
+- `make check` 全体の終了コードは未検証（598 秒で `storage-api` の実行中に打ち切り）。打ち切りより前の検査は出力の上では進み、`storage-api`・`sql-embed`・`secret-expose`・`set-cookie`・`console-iso`・`pid-exits` は個別に流して終了コード 0。
 - `make secret-scan` は 0 件。`third-party-host` の normal・build の依存に `db-tests` は 0 件。
-- `cargo semver-checks -p fandhe-auth-db-tests --baseline-rev 564cb365 --release-type minor` は破壊的変更の判定なし。版は上げていない。
-- 未実行: `make api-diff`・`make lib-api`（`cargo-public-api` が無く、検査不能の 2）。
-- `make non-exhaustive` は既存の違反で 2（足した型の指摘は無い）。`make plugin-args`・`make method-add` は検査不能の 2（違反 0 件）。
+- `cargo semver-checks -p fandhe-auth-db-tests --baseline-rev d8542c1a --release-type minor` は破壊的変更の判定なし。版は上げていない。
+- 未実行: `make api-diff`・`make lib-api`。
+- `make non-exhaustive`・`make plugin-args`・`make method-add` は終了コード 2（`make non-exhaustive` の出力に Plugin の型の指摘は無い。他の 2 つは今回出力を読んでいない）。

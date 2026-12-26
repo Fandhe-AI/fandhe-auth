@@ -2,7 +2,7 @@
 
 use super::PluginUnderTest;
 use super::idp::{Change, IdpAnswer, IdpBody, Reply, happy, rejects};
-use super::oidc::{pkce_round_trip, reauthentication_case};
+use super::oidc::{pkce_round_trip, reauthentication};
 use crate::runner::{Case, CaseFuture};
 
 fn exchange_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
@@ -42,9 +42,6 @@ pub fn oauth_cases<S: PluginUnderTest>() -> Vec<Case<S>> {
             id: "PLG-14/token",
             run: token_case,
         },
-        Case {
-            id: "PLG-39/reauthentication",
-            run: reauthentication_case,
-        },
+        reauthentication(),
     ]
 }

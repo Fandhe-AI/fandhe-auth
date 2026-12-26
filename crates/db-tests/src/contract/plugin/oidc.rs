@@ -143,7 +143,7 @@ fn time_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
 }
 
 // 手段の引数と値は Plugin ごとなので、要求の有無で認可要求が変わることだけを見る（`PLG-39`）。
-pub(super) fn reauthentication_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
+fn reauthentication_case<S: PluginUnderTest>(plugin: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         let base = happy(plugin, "a").await?;
         let again = plugin
@@ -162,6 +162,14 @@ pub(super) fn reauthentication_case<S: PluginUnderTest>(plugin: &S) -> CaseFutur
         }
         Ok(())
     })
+}
+
+/// OIDC と OAuth の組で共有するケース。
+pub(super) fn reauthentication<S: PluginUnderTest>() -> Case<S> {
+    Case {
+        id: "PLG-39/reauthentication",
+        run: reauthentication_case,
+    }
 }
 
 /// OIDC の組。
@@ -187,9 +195,6 @@ pub fn oidc_cases<S: PluginUnderTest>() -> Vec<Case<S>> {
             id: "PLG-10/time",
             run: time_case,
         },
-        Case {
-            id: "PLG-39/reauthentication",
-            run: reauthentication_case,
-        },
+        reauthentication(),
     ]
 }
