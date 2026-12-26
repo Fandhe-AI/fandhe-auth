@@ -52,6 +52,7 @@ cd "${ROOT_DIR}"
 # 本番の crate・Plugin からは依存されない（試験専用の crate からの辺は後続で足しうる。本番の crate からの辺は拒否する）。
 # 2026-12-26 の追記: it-harness の通常の依存の辺を足した（D-2026-12-25-3 の (3)(h)。#7886）。
 # 上の「後続で足しうる」の残りは、minimal-host への load-harness・adapter-pg の試験の依存だけ（同じ (3)(h)）。
+# load-harness -> minimal-host は dev の辺だけ（#7891。緩める向き。同じ (3)(h)）。残りは adapter-pg の試験の依存だけ。
 # adapter-pg も試験専用（TASK-587 2/4・#714）。通常の依存は core のみ（CredentialStore の実装）。試験（dev）だけ it-harness・db-tests・secret（dev_only_deps の表。TASK-590 2/4 で secret も足した。この辺は利用者の承認済み（2026-12-14。PR #6741 のコメント）。db-tests は契約テストを参照実装に流すため。LIB-11）。
 # 本番の crate・Plugin からは依存されない。この行は人の確認待ち。名前・置き場は仮称。
 # backend は差し替え点の枠だけで workspace 内の依存なし（TASK-9。辺を足すのは中身の TASK で、足すときに確かめる）。
@@ -81,7 +82,7 @@ allowed_deps() {
 # normal・build の辺で現れたら allowed_deps だけで判定し、ここに書いた crate でも拒否する（試験用の許可を本体側へ広げない）。
 dev_only_deps() {
   case "$1" in
-    fandhe-auth-load-harness) echo "fandhe-auth-it-harness fandhe-auth-rp-stub fandhe-auth-secret" ;;
+    fandhe-auth-load-harness) echo "fandhe-auth-it-harness fandhe-auth-rp-stub fandhe-auth-secret fandhe-auth-minimal-host" ;;
     fandhe-auth-adapter-pg) echo "fandhe-auth-db-tests fandhe-auth-it-harness fandhe-auth-secret" ;;
     fandhe-auth-e2e-harness) echo "fandhe-auth-core" ;;
     fandhe-auth-minimal-host) echo "fandhe-auth-db-tests" ;;
