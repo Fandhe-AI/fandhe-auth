@@ -1,5 +1,5 @@
 //! 鮮度の起点が無いセッションでは 5 操作が 1 件も成功しないことと、窓の 1 ms 前は成功することの試験
-//! （`SESS-38`・`SESS-45`・`IDLK-24`）。
+//! （`SESS-38`・`SESS-45`。`IDLK-24` は登録済みの本人の拒否だけ）。
 //!
 //! 起点の無いセッションは本番の完了の入口に `Absent` を渡して作る。模擬は親の〔モック〕で、
 //! 合格を充足や確定の根拠にしない（`ACPT-7`）。時刻と窓は試験の値で、要件の値ではない。
@@ -56,8 +56,10 @@ fn sess_38_a_session_without_origin_never_succeeds() {
     ];
     for now_ms in times {
         for operation in ALL {
-            let (world, value, _, state_id) = World::without_origin();
+            let (world, value, other, state_id) = World::without_origin();
             let before = world.snapshot(&value, now_ms);
+            // 同じ本人の別のセッションも、拒否のたびに変わらない。
+            let other_before = world.snapshot(&other, now_ms);
             let label = format!("{operation:?} now={now_ms}");
             assert!(
                 before.session == Some((None, Some(SessionScope::Standard))),
@@ -68,7 +70,10 @@ fn sess_38_a_session_without_origin_never_succeeds() {
                 let got = attempt(&world, operation, &value, &state_id, now_ms, trial);
                 succeeded += u64::from(got.is_ok());
                 reauth_required += u64::from(needs_reauthentication(got));
-                changed += u64::from(world.snapshot(&value, now_ms) != before);
+                changed += u64::from(
+                    world.snapshot(&value, now_ms) != before
+                        || world.snapshot(&other, now_ms) != other_before,
+                );
             }
             assert!(succeeded == 0, "{label}: succeeded {succeeded}");
             assert!(
@@ -140,7 +145,8 @@ fn sess_45_the_session_works_once_reauthentication_gives_it_an_origin() {
 }
 
 // SESS-38: 陽性対照。窓の 1 ms 前の要求は毎回成功する（常に拒否する実装を通さない）。
-// 削除はセッションを失効させ、追加は state を消費するので、試行ごとに模擬を作り直す。
+// ログインの完了だけを起点にする側は `SESS-40`（検討中）の動きで、`SESS-38` の確定の範囲に数えない。
+// 削除は対象の passkey を消し、追加の完了は state を消費するので、試行ごとに模擬を作り直す。
 #[test]
 fn sess_38_one_ms_before_the_window_always_succeeds() {
     for origin in ORIGINS {
