@@ -1,6 +1,6 @@
 //! 接続の登録の検査で方式が共有する部品（`PLG-42`）。
 //!
-//! 役割: 拒否の型、表の登録の段の行を順に回す処理、値・PKCE の宣言・宛先の確かめ。
+//! 役割: 拒否の型、表の登録の段の行（固有・共通）を順に回す処理、値・PKCE の宣言・宛先の確かめ。
 //! 契約: 本番の口は方式だけを受け、行の一覧を受けない（`PLG-43`）。誤りは設定の値を持たない（`SECR-23`）。
 //!
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち（`ACPT-7`）。
@@ -9,7 +9,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "only the uncalled registration checks use these (TASK-743, #5434)"
+        reason = "no public registration entry exists yet (TASK-743); only tests call these"
     )
 )]
 
@@ -30,6 +30,8 @@ pub(crate) enum ConnectionConfigErrorKind {
     NotAllowed,
     /// 表の項目に検査が無い。
     NotImplemented,
+    /// 方式を今は登録できない（SAML。`D-2026-12-19-12`）。
+    MethodNotRegistrable,
 }
 
 /// 拒否した項目と種類。設定の値は持たない。
@@ -47,15 +49,33 @@ pub(super) fn check_registration(
     method: ExternalAuthMethod,
     check: impl Fn(CheckId) -> Result<(), ConnectionConfigErrorKind>,
 ) -> Result<(), ConnectionConfigError> {
-    check_rows(method_check_table(method).specific, check)
+    check_rows(method_check_table(method).specific, with_item(check))
+}
+
+/// `method` の表の共通の登録の行を順に確かめる。
+///
+/// - 前提: `check` は検査の無い項目を `NotImplemented` で拒む。
+/// - エラー: `check` が返した 1 件目をそのまま返す（固有の検査の項目名を保つ）。
+pub(super) fn check_common_registration(
+    method: ExternalAuthMethod,
+    check: impl Fn(CheckId) -> Result<(), ConnectionConfigError>,
+) -> Result<(), ConnectionConfigError> {
+    check_rows(method_check_table(method).common, check)
+}
+
+/// 拒否の種類を、確かめた項目に結び付ける。
+fn with_item(
+    check: impl Fn(CheckId) -> Result<(), ConnectionConfigErrorKind>,
+) -> impl Fn(CheckId) -> Result<(), ConnectionConfigError> {
+    move |item| check(item).map_err(|kind| ConnectionConfigError { item, kind })
 }
 
 fn check_rows(
     rows: &[CheckItem],
-    check: impl Fn(CheckId) -> Result<(), ConnectionConfigErrorKind>,
+    check: impl Fn(CheckId) -> Result<(), ConnectionConfigError>,
 ) -> Result<(), ConnectionConfigError> {
     for row in rows.iter().filter(|r| r.stage == CheckStage::Registration) {
-        check(row.id).map_err(|kind| ConnectionConfigError { item: row.id, kind })?;
+        check(row.id)?;
     }
     Ok(())
 }
@@ -66,14 +86,23 @@ pub(super) fn check_rows_for_test(
     rows: &[CheckItem],
     check: impl Fn(CheckId) -> Result<(), ConnectionConfigErrorKind>,
 ) -> Result<(), ConnectionConfigError> {
+    check_rows(rows, with_item(check))
+}
+
+/// 共通の行の試験だけが任意の行を渡す口。本番ビルドには無い（`PLG-43`）。
+#[cfg(test)]
+pub(super) fn check_common_rows_for_test(
+    rows: &[CheckItem],
+    check: impl Fn(CheckId) -> Result<(), ConnectionConfigError>,
+) -> Result<(), ConnectionConfigError> {
     check_rows(rows, check)
 }
 
-/// 未設定と空文字を拒否して値を返す。
+/// 未設定・空文字・空白だけを拒否して値を返す。値は切り詰めない。
 pub(super) fn present(value: &Option<String>) -> Result<&str, ConnectionConfigErrorKind> {
     value
         .as_deref()
-        .filter(|v| !v.is_empty())
+        .filter(|v| !v.trim().is_empty())
         .ok_or(ConnectionConfigErrorKind::Unset)
 }
 
