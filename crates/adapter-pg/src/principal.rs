@@ -18,13 +18,13 @@ pub(crate) const CONTACT_PK: &str = "principal_contacts_principal_id_key";
 pub(crate) const CONTACT_UNIQUE: &str = "principal_contacts_contact_key";
 pub(crate) const ROLE_PK: &str = "principal_roles_principal_id_key";
 
-/// 連絡先は元の値を保存し、一意は比較用キーの列で守る。列の導出は `Contact::comparison_key` に合わせる
+/// 連絡先は元の値を保存し、一意は比較用キーの列で守る。列には `Contact::comparison_key` を書き、CHECK で元の値との食い違いを拒否する
 /// （仮の案・人の確認待ち。TASK-253）。
 /// 時刻は UTC ミリ秒の整数（AUDB-16）。
 pub(crate) const CONTACTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_contacts (\
     principal_id bytea NOT NULL REFERENCES principals (principal_id), \
     contact text COLLATE \"C\" NOT NULL CHECK (length(contact) > 0), \
-    contact_key text COLLATE \"C\" NOT NULL GENERATED ALWAYS AS (lower(contact)) STORED, \
+    contact_key text COLLATE \"C\" NOT NULL CHECK (contact_key = lower(contact)), \
     at_ms bigint NOT NULL, \
     CONSTRAINT principal_contacts_principal_id_key PRIMARY KEY (principal_id), \
     CONSTRAINT principal_contacts_contact_key UNIQUE (contact_key))";
@@ -39,8 +39,8 @@ const SEED_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)"
 
 /// 状態の挿入と記録を 1 文で書く。本人が居なければ 0 行（本人を作らず、上書きもしない）。
 const REGISTER_CONTACT: &str = "WITH ins AS (\
-    INSERT INTO principal_contacts (principal_id, contact, at_ms) \
-    SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM principals WHERE principal_id = $1) \
+    INSERT INTO principal_contacts (principal_id, contact, at_ms, contact_key) \
+    SELECT $1, $2, $3, $5 WHERE EXISTS (SELECT 1 FROM principals WHERE principal_id = $1) \
     RETURNING principal_id) \
     INSERT INTO change_records (principal_id, kind) \
     SELECT ins.principal_id, k FROM ins CROSS JOIN unnest($4::text[]) AS k";
@@ -146,6 +146,7 @@ impl PrincipalStore for PgPrincipalStore {
         let (change, records) = registration.into_parts();
         let principal = change.principal().as_bytes().to_vec();
         let contact = change.contact().as_str().to_owned();
+        let contact_key = change.contact().comparison_key().to_owned();
         let at_ms = change.at_ms();
         let kinds: Option<Vec<String>> = records
             .iter()
@@ -163,6 +164,7 @@ impl PrincipalStore for PgPrincipalStore {
                 .bind(contact)
                 .bind(at_ms)
                 .bind(kinds)
+                .bind(contact_key)
                 .execute(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))

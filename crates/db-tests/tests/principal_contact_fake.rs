@@ -55,7 +55,7 @@ enum Mode {
 #[derive(Default)]
 struct State {
     principals: Vec<Vec<u8>>,
-    contacts: Vec<(Vec<u8>, String)>,
+    contacts: Vec<(Vec<u8>, Contact)>,
 }
 
 struct Fake {
@@ -102,7 +102,7 @@ impl PrincipalContactProbe for Fake {
             .contacts
             .iter()
             .filter(|(p, c)| {
-                c == contact.as_str() && principals.iter().any(|q| q.as_bytes() == p.as_slice())
+                c == contact && principals.iter().any(|q| q.as_bytes() == p.as_slice())
             })
             .count();
         std::future::ready(Ok(n))
@@ -119,7 +119,7 @@ impl PrincipalStore for Fake {
         let taken = |s: &State| {
             s.contacts
                 .iter()
-                .any(|(p, c)| *p == key || c == r.contact().as_str())
+                .any(|(p, c)| *p == key || c.comparison_key() == r.contact().comparison_key())
         };
         let reject = if self.mode == Mode::WrongRejection {
             Rejection::AlreadyConsumed
@@ -136,14 +136,14 @@ impl PrincipalStore for Fake {
                 .lock()
                 .unwrap()
                 .contacts
-                .push((key, r.contact().as_str().to_owned()));
+                .push((key, r.contact().clone()));
             return Ok(());
         }
         let mut s = self.state.lock().unwrap();
         if self.mode != Mode::NoUniqueness && taken(&s) {
             return Err(StoreError::Rejected(reject));
         }
-        s.contacts.push((key, r.contact().as_str().to_owned()));
+        s.contacts.push((key, r.contact().clone()));
         Ok(())
     }
 

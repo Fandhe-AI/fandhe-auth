@@ -266,7 +266,8 @@ impl M6Store {
             return injected;
         }
         sqlx::query(
-            "INSERT INTO principal_contacts (principal_id, contact, at_ms) VALUES ($1, $2, $3)",
+            "INSERT INTO principal_contacts (principal_id, contact, at_ms, contact_key) \
+            VALUES ($1, $2, $3, lower($2))",
         )
         .bind(principal)
         .bind(contact)

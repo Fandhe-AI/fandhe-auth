@@ -28,7 +28,7 @@ fn block_on<F: Future>(f: F) -> F::Output {
 #[derive(Default)]
 struct State {
     principals: Vec<Vec<u8>>,
-    contacts: HashMap<Vec<u8>, String>,
+    contacts: HashMap<Vec<u8>, Contact>,
     roles: HashMap<Vec<u8>, PrincipalRole>,
 }
 
@@ -45,11 +45,14 @@ impl PrincipalStore for Mem {
         let res = if !st.principals.contains(&key) {
             Err(StoreError::Rejected(Rejection::AlreadyConsumed))
         } else if st.contacts.contains_key(&key)
-            || st.contacts.values().any(|c| c == r.contact().as_str())
+            || st
+                .contacts
+                .values()
+                .any(|c| c.comparison_key() == r.contact().comparison_key())
         {
             Err(StoreError::Rejected(Rejection::AlreadyRegistered))
         } else {
-            st.contacts.insert(key, r.contact().as_str().to_owned());
+            st.contacts.insert(key, r.contact().clone());
             Ok(())
         };
         std::future::ready(res)
@@ -107,7 +110,10 @@ fn contact_is_inserted_once_and_unique() {
         again,
         Err(StoreError::Rejected(Rejection::AlreadyRegistered))
     ));
-    assert_eq!(m.0.lock().unwrap().contacts[&vec![1]], "a@example.test");
+    assert_eq!(
+        m.0.lock().unwrap().contacts[&vec![1]].as_str(),
+        "a@example.test"
+    );
     let dup = block_on(m.register_principal_contact(contact_op(2, "a@example.test")));
     assert!(matches!(
         dup,

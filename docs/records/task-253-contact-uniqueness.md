@@ -12,7 +12,7 @@
 ### 足したもの
 
 - `Contact` を、保存・配送に使う元の値（`as_str`。書き換えない）と、一意の比較用キー（`comparison_key`）に分けた。`new` は ASCII の図形文字だけを受ける。
-- 参照実装は連絡先の表に比較用キーの生成列を足し、一意制約をその列に移した。招待の行の値も `Contact` の規則を通す（外れる行は `Unknown`）。
+- 参照実装は連絡先の表に比較用キーの列を足し、一意制約をその列に移した。招待の行の値も `Contact` の規則を通す（外れる行は `Unknown`）。
 
 ### 比較用キーの正規化は仮の案（決定ではない。人の確認待ち）
 
@@ -43,4 +43,4 @@
 - `make api-diff` は未検証（`cargo-public-api` が無い）。公開の口の変更は `Contact::comparison_key` の追加だけ。
 - 手元の変異（コミットしない。比較用キーを分ける前の形で流した。分けた後は流していない）: 小文字化を外すと、core・`minimal-host`・`third-party-host` の変種の試験が落ちた。
 - 手元の変異（コミットしない）: 招待の行の値を `Contact` に通す処理を外すと、非 ASCII の行の確かめが落ちた（消費が成功した）。
-- 比較用キーを分けた後の確かめ: 上の make の `check`・`lint`・`build`・`test`・`db-contract`・`secret-scan` と、`adapter-pg` の Docker の試験 5 本（`invitation_pg`・`invitation_contract_pg`・`principal_contract_pg`・`profile_ops_pg`・`registration_finish_pg`）は終了コード 0。
+- 比較用キーを分けた後の確かめ: 上の make の `check`・`lint`・`build`・`test`・`db-contract`・`secret-scan` は終了コード 0。`adapter-pg` の Docker の試験は `invitation_pg`・`invitation_contract_pg`・`principal_contract_pg`・`profile_ops_pg`・`registration_finish_pg`・`enrollment_pg`・`storage_dump_pg`・`serializable_consume_once_pg`・`expiry_boundary_pg`・`minimal_host_pg`・`type_roundtrip_pg` と `ops_registry_pg`（`operation_secrets_are_registered` の 1 件）が通った。残りの Docker の試験はこの形では流し直していない。

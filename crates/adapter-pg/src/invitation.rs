@@ -102,8 +102,8 @@ const CLASSIFY_READ: &str =
 
 const INSERT_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)";
 const INSERT_RECORD: &str = "INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)";
-const INSERT_CONTACT: &str =
-    "INSERT INTO principal_contacts (principal_id, contact, at_ms) VALUES ($1, $2, $3)";
+const INSERT_CONTACT: &str = "INSERT INTO principal_contacts (principal_id, contact, at_ms, contact_key) \
+    VALUES ($1, $2, $3, $4)";
 const INSERT_ROLE: &str =
     "INSERT INTO principal_roles (principal_id, role, at_ms) VALUES ($1, $2, $3)";
 /// 冪等の記録の単独の挿入。`RECORD_ATTEMPT` は使わない（`change_records` を二重に書かないため）。
@@ -607,6 +607,7 @@ async fn redeem_statements(
         .bind(a.principal)
         .bind(contact.as_str())
         .bind(a.now_ms)
+        .bind(contact.comparison_key())
         .execute(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?
