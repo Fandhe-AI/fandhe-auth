@@ -192,6 +192,8 @@ pub(crate) trait RegistrationVerifyPort {
 ///
 /// # Errors
 /// [`RegisterFinishError`]。`state_id` が `None` なら照会も store も呼ばない。store の失敗は再試行しない。
+// TODO(TASK-815): `AttemptGate` は呼ばない。`HOST-26` の対象かは未決で、公開の口につなぐ前に伺う
+// （`docs/records/task-815-attempt-gate.md` の 3/8 の節）。
 pub(crate) async fn verify_registration_finish<C, S, V>(
     store: &C,
     states: &S,

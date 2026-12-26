@@ -1,13 +1,29 @@
 //! RP から見た Provider の模擬と、RP が保存する「今の refresh」（AUDB-19）。
-//! 値は連番の数値 ID で表し、文字列のトークンは作らない（SECR-23〜SECR-27）。
+//! 値は連番の数値 ID で表す。更新の入口の試験に渡すときだけ、その 10 進を合成の秘密値にする（SECR-23〜SECR-27）。
 
 use std::collections::HashSet;
 use std::sync::Mutex;
+
+use fandhe_auth_secret::SecretString;
 
 use crate::frame::yield_once;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RefreshId(u64);
+
+impl RefreshId {
+    pub fn to_secret(self) -> SecretString {
+        SecretString::new(self.0.to_string())
+    }
+
+    pub fn from_secret(secret: &SecretString) -> Self {
+        RefreshId(secret.expose().parse().expect("synthetic refresh id"))
+    }
+
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
 
 /// 更新の結果。拒否の理由は一様で、区別を持たない。
 #[derive(Debug, PartialEq, Eq)]

@@ -210,3 +210,82 @@
 - 参照実装で、本人の複数行を変える操作（本人単位の失効・passkey の削除・復旧の完了）と並行すると、DB がデッドロックを検出しうる。複数行の側はロックの順を指定していないため。どちらの側が `Retryable` で戻るかは選べず、戻った側は何も変えない（未検証）。
 - 組込み先の実装では流していない。
 - 合格は `SESS-29` の充足・確定に数えない（ACPT-7）。
+
+## 6/8: 他の本人の識別子と Cookie なしの送信の拒否の試験（#1499）
+
+本番のコードの振る舞い・公開 API の署名・依存は変えていない。足したのは試験と記録だけ。
+
+### 試験の対応
+
+| 見ること | 試験 | 既存か追加か |
+| --- | --- | --- |
+| 他の本人の識別子の拒否（入口・契約の表・メモリ実装） | `another_principals_handle_is_refused`・`SESS-29/refusals-are-uniform`・`another_principals_handle_changes_nothing` | 既存 |
+| 一覧の範囲（`SESS-37`） | `session_list_cases` の `SESS-37/only-own-valid-sessions` ほか | 既存 |
+| 認証できない Cookie の送信は失効の契約に届かない（6 分類・2 対象・2 経路） | `a_submission_without_a_usable_cookie_is_unauthenticated` | 追加 |
+| 他の本人の識別子の送信は未知と同じ拒否（`THRT-25`） | `another_principals_handle_in_a_submission_is_refused_like_an_unknown_one` | 追加 |
+| 陽性対照・陰性対照 | `an_own_handle_in_a_submission_revokes_only_that_session`・`a_model_that_falls_back_to_another_authentication_is_detected` | 追加 |
+| 互いを指す 2 件の同時の失効は 1 件だけ成立（`AUDB-2`） | 表の `SESS-29/mutual-revocation-ends-only-one`（表は 7 件） | 追加 |
+
+- 送信の模型は〔モック〕で、本番の経路ではない。本番の順序は CSRF の Gate → 認証 → 入口。
+- 5/8 の「契約テストは確認と失効を分けた実装を見つけられない」は、上のケースで一部変わった。偽の実装 `SplitsCheckAndRevoke` は順に呼ぶ 6 件を通り、このケースだけで落ちる。
+- このケースは同じタスクの中で順に進める形で、複数接続・複数プロセスの並行（`AUDB-15`）の代わりではない。実 DB では分けた実装を必ず検知するとは言えない。値の入れ替えとの競合は見ない。
+- 試行は 20 回（試験の値で、要件の値ではない）。負けた側の `Retryable` は、負けた側の対象が残り、勝った側の対象だけが失効していれば許す。`Unknown` と両方 `Retryable`（成立 0 件）は不合格。この扱いは暫定（Claude の案）で、`Rejected` を必須にするかを含め決める人は利用者。
+- 偽の実装の `RetryableOnConflict` は 7 件を通り、`AppliesThenRetryable` はこのケースだけで落ちる。ほかの競合の表（`contract/session/race.rs` など）の扱いは変えていない。
+
+### 残り
+
+- 一覧の行に識別子を載せる作業は #7952。
+- 本番の経路・Gate の登録・実際の HTTP の応答は組込み先。組込み先の実装では流していない。
+- 合格は `SESS-29`・`SESS-37` の充足・確定に数えない（ACPT-7）。
+
+### 流したコマンドと結果（base `447f12d4`）
+
+- `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。`make test`: 終了コード 0（合格 6573、失敗 0、ignored 316）。
+- `session_contract_pg`・`session_own_revoke_pg`（Docker。`--ignored`）: 合格 17、失敗 0。
+- `make api-diff`: 未検証（`cargo-public-api` が PATH に無く終了コード 2）。
+- 変異の確認: 送信の模型を常に代用する形に一時的に変えると、認証できない送信の試験が落ちた（戻した）。
+- 指摘の修正（負けた側の `Retryable` を許す）の後に流し直した（base `6f1c9a14`）: `make lint`・`make build`・`make check`・`make secret-scan` は終了コード 0、`make test` は終了コード 0（合格 6589、失敗 0、ignored 316）。Docker の試験は流し直していない（未検証）。
+
+## 7/8: 個別失効の経路名を設定で受ける形（#1500）
+
+公開 API の署名・依存・既存の判定は変えていない。名前・置き場は Claude の案。
+
+### 足したもの
+
+- `crates/core/src/session_logout/own_revoke_route.rs`: crate 内の型 `OwnRevokeRoute` と誤り `InvalidOwnRevokeRoute`。組込み先の設定の文字列を検査して受け、`as_str`（経路の登録と form の `action`）と `matches`（`POST` と完全一致）を持つ。
+- 既定値・経路の定数・未設定の状態は持たない。組込み先が値を渡さなければ型を作れない。
+- 形の検査は、別 origin と読まれうる値（`//host`・`/\host` など）、`.`・`..`、`?`・`#`・`%`・`'`、`url_syntax::char_ok` が通さない文字を拒む。
+- `AuthConfig` に欄を足さなかった理由: 公開の型で、入口がまだ crate 内のため、設定だけを先に公開しない。
+
+### 送信先は未定
+
+個別失効の送信先の経路名は `D-2026-10-17-54` の持ち越しで、`TASK-35`（#3664）で利用者が決める。試験の経路の文字列は代わりの名前で、候補でも決定でもない。
+
+### 試験の対応
+
+| 見ること | 試験 |
+| --- | --- |
+| 形の検査・完全一致の照合・誤りに値が出ない | `own_revoke_route/tests.rs` |
+| 2 つの経路名のどちらでも指した 1 件だけが失効する | `sess29_each_configured_route_revokes_only_the_named_session` |
+| 差し替えの後、前の経路は失効の契約に届かない（陰性対照つき） | `sess29_a_replaced_route_no_longer_reaches_the_revocation` |
+| `GET`・別 origin・両ヘッダ無しは届かない。拒否は一様（`THRT-25`） | `submission_tests/route_tests.rs` の残り |
+
+送信の模型は〔モック〕で、本番の経路・実際の HTTP・ブラウザでは確かめていない。
+
+### 組込み先に残るもの・限界
+
+- 値の読み込み、経路の登録、Gate の登録（除外のパスに入れない。`CSRF-5`・`CSRF-20`）、form の描画とエスケープ、HTTP の応答、ほかの経路との重なりの確認。
+- 型も入口も crate 内なので、組込み先からはまだ使えない。公開は `LIB-15` の判定の後。
+
+### 残り
+
+- 8/8（#1501）: 個別失効の送信先は「未定・設定で受ける」と書く。
+- 一覧の行に識別子を載せる作業は #7952。
+- 形の検査の細目（`%`・`'`・非 ASCII を拒むこと）は暫定（決める人は利用者）。
+- 合格は `SESS-29` の充足・確定に数えない（ACPT-7）。
+
+### 流したコマンドと結果（base `17fc9e3f`）
+
+- `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。`make test`: 終了コード 0（合格 6633、失敗 0、ignored 316）。
+- `make api-diff`: 未検証（`cargo-public-api` が PATH に無く終了コード 2）。
+- 変異の確認: `matches` を固定の経路との比較に一時的に変えると 5 件が落ちた（戻した）。
