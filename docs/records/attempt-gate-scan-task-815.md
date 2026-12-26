@@ -147,6 +147,15 @@
   - 監査の指摘の形: `PresentedSession`・`PendingAuthzKey` を受ける関数、口を持つ公開の型、囲みの `impl` で口を受ける関数、口を継ぐ公開の trait、口を戻り値で渡す公開の trait のメソッド、公開の定数の関数、検証の名前を付ける再輸出。
 - `make lint`・`make build`・`make test`・`make check`・`make secret-scan`: コミットの前に main のセッションが流した結果は PR 本文に書く。
 
+## 追記: 招待の発行の操作の 9 行（TASK-245 1/8・#1724）
+
+上の件数は記録した時点のもので、書き換えない。表は 170 行から 179 行、判定待ちは 34 から 35 になった。
+
+- 判定待ち（1 行）: `InvitationStore::issue_invitation`。発行した値の書き込みで、ほかの `WRITE` の行と同じ扱い（Claude の読みで、判定は利用者）。
+- 値を型に入れるだけ（1 行）: `InvitationIssuance::new`。期限と発行の時刻の順を見るだけで、照合しない。
+- 読み出し（4 行）: `InvitationIssuance` の `acting_session`・`contact`・`expires_at_ms`・`invitation`。
+- 契約テストの部品（3 行）: `InvitationIssueReadBack::count_invitation_rows`・`InvitationInterruptedIssue::issue_invitation_interrupted`・`InvitationInterleavedRevocation::issue_invitation_with_interleaved_revocation`。
+
 ## 5/8 口の実装と許可を作る箇所（#6480）
 
 対象は `HOST-26`（Must・検討中）。走査は判定ではなく、ステータスは変えない（`ACPT-7`・`CG-2`）。
@@ -175,7 +184,7 @@
 
 ### 判定待ち（動かしていない）
 
-4/8 の関数 34・公開の型 2・値 1（`AttemptDecision::Allow`）は、利用者の答えが無いままである。この段の「口を通らない公開の経路が 0 件」は、これらを除いた数である。
+判定待ちの関数 35（4/8 の 34 と、上の追記の 1）・公開の型 2・値 1（`AttemptDecision::Allow`）は、利用者の答えが無いままである。この段の「口を通らない公開の経路が 0 件」は、これらを除いた数である。
 除いた数のまま入れるという 2026-12-26 の決定は #6479 についてのもので、この段に当てはまるとは読まない。追跡先は #6475 と #7982。
 `AttemptDecision::Allow` は外の crate から誰でも作れる公開の値のままで、G6 が見るのは本番の `src` の中だけ。
 
@@ -191,7 +200,8 @@
 
 - 足す前の走査に合成の違反 17 形と実物の変異 4 つを流した。20 件は違反が 0 件だった。`fake` の `#[cfg(test)]` を外す変異だけは、G2（欄の `AttemptDecision`）で落ちた。
 - 対照: 型の否定の 1 行を試験用の口に差し替えると compile が落ちる（E0283）。`core/src/lib.rs` に許可を返す公開の実装を足すと G5・G6 で落ちる。どちらも元に戻した。
-- 走査の件数はファイル 357・公開の関数 1296・表に要らない `new` 15・表 170 行・`match` の腕の `Allow` 1。下限の値は変えていない。
+- 走査の件数は、`056faf66` を merge した後でファイル 358・公開の関数 1307・表に要らない `new` 15・表 179 行・`match` の腕の `Allow` 1。下限の値は変えていない。
+- merge の後に `attempt_gate_scan`（27 passed）・`make lint`・`cargo test --workspace --no-fail-fast --locked`（7157 passed・0 failed・339 ignored）を流し直し、終了コード 0。下の項目の実行は merge の前である。
 - `cargo test -p fandhe-auth-core --test attempt_gate_scan --locked`: 終了コード 0（27 passed）。`invitation_registration_paths`・`free_text_judgement_scan`・`--doc` も終了コード 0。
 - `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。
 - `make test`: 1 回目は `minimal-host` の `contract_suite_tests::recovery_code` が 1 件落ちた（終了コード 2。この変更が触らない crate）。
