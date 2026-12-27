@@ -371,6 +371,8 @@ fn host26_scan_detects_foreign_trait_methods() {
         "impl PartialEq for PresentedRecoveryCode { fn eq(&self, o: &Self) -> bool {} }",
         "impl<T: Into<SecretString>> Sink for X<T> { fn send(&self, v: T) {} }",
         "impl a::Validator for X { fn validate(&self, v: &str) -> bool {} }",
+        // 秘密の型を受け手の `self` だけで受ける形。
+        "impl Display for PresentedRefresh { fn fmt(&self, f: &mut F) -> R {} }",
         "macro_rules! m { () => { impl Service for X { fn call(v: PresentedRefresh) {} } }; }",
     ] {
         expect(src, "G8");
@@ -395,6 +397,14 @@ fn host26_scan_detects_secrets_through_own_generic_traits() {
         "impl<U: Into<SecretString>> Sink<U> for X { fn send(&self, v: U) {} }",
     ] {
         expect(&format!("{SINK} {imp}"), "G8");
+    }
+    for src in [
+        // 同じ綴りの宣言は、片方が G1 の側で見えても足りない。
+        "mod a { pub trait Own { fn run(&self, v: PresentedRefresh); } } mod b { pub trait Own<T> { fn run(&self, v: T); } } impl Own<PresentedRefresh> for X { fn run(&self, v: PresentedRefresh) {} }",
+        // 宣言に無いメソッド。
+        "pub trait Own { fn run(&self); } impl Own for X { fn send(&self, v: PresentedRefresh) {} }",
+    ] {
+        expect(src, "G8");
     }
     // 宣言の側が G1 の候補になる形と、非公開の trait は、実装の側で数えない。
     for src in [
