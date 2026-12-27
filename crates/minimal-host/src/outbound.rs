@@ -12,6 +12,8 @@ mod client;
 #[cfg(test)]
 mod client_tests;
 mod contract;
+#[cfg(test)]
+mod contract_tests;
 mod dns;
 mod peer;
 mod plugin;
