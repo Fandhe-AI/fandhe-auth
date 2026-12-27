@@ -325,7 +325,7 @@ pub trait CredentialStore: Send + Sync {
     /// - 条件は [`ActingSessionCondition`] の有効の条件と、本人の登録状態が登録済み（`Enrolled`）であること。
     ///   確認と credential の保存を 1 つの原子的な操作で行い、先に読んでから書く 2 往復にしない。
     /// - 未登録の本人（登録状態の記録が無い本人を含む）の最初の登録はこの操作で行わない（`IDLK-17`・`IDLK-21`）。
-    ///   登録済みの条件は `IDLK-17` に合わせて厳しくした Claude の案で、`D-2026-12-26-1` の (3)(l) の決定には無い。
+    ///   登録済みの条件は、`IDLK-17` に合わせて厳しくする利用者の決定（2026-12-27。#7990）。
     /// - 条件の不成立は理由を区別せず、何も変えずに `Rejected` の [`AlreadyConsumed`](super::Rejection::AlreadyConsumed)
     ///   （仮置き。`THRT-25`）。
     /// - 条件の不成立は credential ID の重複より優先する（仮置き）。条件が成立し ID が重複するときだけ `AlreadyRegistered`。

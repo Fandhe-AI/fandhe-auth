@@ -65,6 +65,10 @@ enum Mode {
     DistinctRejection,
     /// スコープ違い・別の本人を拒否しつつ、記録を残す。
     RejectionLeavesRecord,
+    /// 開始が復旧コードの秘密部を見ない。
+    StartIgnoresSecret,
+    /// 開始がコードの持ち主の本人を見ない。
+    StartIgnoresPrincipal,
 }
 
 /// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
@@ -91,6 +95,8 @@ struct Counts {
     sessions: Vec<(u64, i64)>,
     /// 未使用のコードの識別部。
     unused_ids: Vec<Vec<u8>>,
+    /// コードの（識別部, 秘密部の要約）。
+    code_digests: Vec<(Vec<u8>, u64)>,
 }
 
 struct Fake {
@@ -230,11 +236,25 @@ impl Fake {
         at: Option<StartInjection>,
     ) -> Result<(), StoreError> {
         let (s, _) = start.into_parts();
-        let key = s.code().principal().as_bytes().to_vec();
+        let mut key = s.code().principal().as_bytes().to_vec();
         let mut all = self.state.lock().expect("lock");
-        let c = all.entry(key).or_default();
         let code_id = s.code().id().as_bytes().to_vec();
-        let known = c.unused_ids.contains(&code_id);
+        let secret = digest(s.code().secret().expose());
+        let ignores_secret = self.mode == Mode::StartIgnoresSecret;
+        let holds = |x: &Counts| {
+            x.unused_ids.contains(&code_id)
+                && (ignores_secret
+                    || x.code_digests
+                        .iter()
+                        .any(|(i, d)| *i == code_id && *d == secret))
+        };
+        if self.mode == Mode::StartIgnoresPrincipal
+            && let Some((owner, _)) = all.iter().find(|(_, x)| holds(x))
+        {
+            key = owner.clone();
+        }
+        let c = all.entry(key).or_default();
+        let known = holds(c);
         if !known && self.mode != Mode::ReuseConsumedCode {
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
@@ -307,6 +327,11 @@ impl RecoveryFlowSeed for Fake {
             .codes
             .iter()
             .map(|k| k.id().as_bytes().to_vec())
+            .collect();
+        c.code_digests = plan
+            .codes
+            .iter()
+            .map(|k| (k.id().as_bytes().to_vec(), digest(k.secret().expose())))
             .collect();
         c.other = 1;
         c.other_sessions = vec![digest(plan.other_session.expose())];
@@ -600,4 +625,29 @@ fn the_suite_entry_passes() {
     block_on(fandhe_auth_db_tests::suite::recovery_flow("fake", || {
         Fake::new(Mode::Correct)
     }));
+}
+
+fn rejection_table(mode: Mode) -> TableRun {
+    let r = run_table(mode, contract::recovery_flow::rejection_cases::<Fake>);
+    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+#[test]
+fn start_rejections_pass_on_correct_store() {
+    assert!(failed_ids(&rejection_table(Mode::Correct)).is_empty());
+}
+
+#[test]
+fn start_ignoring_secret_is_detected() {
+    let r = rejection_table(Mode::StartIgnoresSecret);
+    assert_eq!(failed_ids(&r), vec!["THRT-25/start-wrong-secret"]);
+    assert!(why(&r, "THRT-25/start-wrong-secret").contains("accepted"));
+}
+
+#[test]
+fn start_ignoring_principal_is_detected() {
+    let r = rejection_table(Mode::StartIgnoresPrincipal);
+    assert_eq!(failed_ids(&r), vec!["LIFE-24/start-other-principal"]);
+    assert!(why(&r, "LIFE-24/start-other-principal").contains("accepted"));
 }

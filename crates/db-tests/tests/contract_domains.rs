@@ -1207,6 +1207,13 @@ fn session_lineage_revocation_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn session_lifetime_table_has_three_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を拒否にも成功にも数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::session_lifetime_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
+}
+
+#[test]
 fn token_rotation_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::token::rotation_cases());
@@ -1342,6 +1349,19 @@ fn webauthn_state_table_has_two_cases_and_unknown_is_a_failure() {
     // 保存の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::webauthn_state::cases());
     assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+}
+
+#[test]
+fn rejection_tables_have_expected_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, _) = run(contract::recovery_code::rejection_cases());
+    assert_eq!((report.executed(), report.failed()), (2, 2));
+    let (report, _) = run(contract::auth_code::rejection_cases());
+    assert_eq!((report.executed(), report.failed()), (7, 7));
+    let (report, _) = run(contract::webauthn_state::rejection_cases());
+    assert_eq!((report.executed(), report.failed()), (3, 3));
+    let (report, _) = run(contract::recovery_flow::rejection_cases());
+    assert_eq!((report.executed(), report.failed()), (3, 3));
 }
 
 #[test]
