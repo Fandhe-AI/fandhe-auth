@@ -82,3 +82,18 @@ pub(crate) fn join_all<'a, T: Send + 'a>(
         }
     })
 }
+
+/// 1 回だけ Pending を返して、同時に流しているほかの処理へ制御を渡す（AUDB-22 の送信者、AUDB-15 のやり直し）。
+pub(crate) async fn yield_once() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            std::task::Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}

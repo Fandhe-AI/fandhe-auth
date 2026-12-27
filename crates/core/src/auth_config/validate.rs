@@ -24,6 +24,7 @@ use crate::status_observer::timing::{StatusTiming, StatusTimingError};
 ///
 /// `THRT-26` の回数・窓・待ち時間、`LIFE-63` の回数、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`・`SESS-25`）、招待・開始・challenge・TOTP・
 /// クライアント認証の上限などは検査せず、この型はそれらを保証しない（一覧は `docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
+/// 登録ごとの寿命の上限は、登録の読み込みの入口 [`load_registrations`](crate::client_registry::load_registrations) が検査する。
 /// `client_assertion_max_lifetime` は設定値が 1 時間未満であることを見るだけで、assertion の実行時の検査はしない（`OCL-25`）。
 /// この型があることは `HOST-17` を満たしたことを意味しない（`ACPT-7`）。
 ///
@@ -109,6 +110,7 @@ impl AuthConfig {
     ///
     /// `Ok` は、`THRT-26` の回数・窓・待ち時間、`LIFE-63` の回数、登録ごとの寿命の上限（`OPRV-39`・`OCL-7`・`SESS-25`）、招待・開始・challenge・
     /// TOTP・クライアント認証の上限などを保証しない（一覧は `docs/records/` の TASK-726 の `-checks` の記録の 12.3）。
+    /// 登録ごとの寿命の上限は [`load_registrations`](crate::client_registry::load_registrations) が検査する。
     /// `client_assertion_max_lifetime` は設定値が 1 時間未満であることを見るだけで、assertion の実行時の検査はせず、`OCL-25` の
     /// 「`exp − iat` が 1 時間の assertion の受理 0 件」の期待は `Ok` だけでは保証されない。
     ///

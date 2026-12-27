@@ -6,8 +6,9 @@ use super::LifetimeLimitReason as R;
 use super::stateless_exception_tests::{entry, verdict};
 use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax};
 use crate::client_registry::load::{
-    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
 };
+use crate::client_registry::unbound::load_registrations;
 
 const MAXES: [u64; 4] = [1, 60, 300, 86_400];
 
@@ -83,7 +84,7 @@ fn ocl10_loader_rejects_one_second_over_wherever_it_is() {
             .map(|(i, id)| entry(id, if i == pos { 301 } else { 300 }, false, true))
             .collect();
         let e = load(entries, u64::MAX, u64::MAX, 300).expect_err("reject all");
-        assert_eq!(e.index(), pos);
+        assert_eq!(e.index(), Some(pos));
         assert!(is_exception_rejection(&e), "pos={pos}");
     }
 }

@@ -303,21 +303,6 @@ fn sender_id_tagged(tag: u8, proc_no: usize, sender_no: usize) -> Option<OutboxS
     ])
 }
 
-/// 1 回だけ Pending を返して他の送信者へ制御を渡す（AUDB-22: 貸出の後・完了の前に他の送信者を進める）。
-pub(super) async fn yield_once() {
-    let mut yielded = false;
-    std::future::poll_fn(|cx| {
-        if yielded {
-            std::task::Poll::Ready(())
-        } else {
-            yielded = true;
-            cx.waker().wake_by_ref();
-            std::task::Poll::Pending
-        }
-    })
-    .await;
-}
-
 /// 送信者 1 本を、貸出が `None` になるか、誤り・上限超過・`Abandon` が出るまで駆動する。
 ///
 /// 貸出 → `on_sent`（送出の記録。ここで `Abandon` を返すと完了しない）→ 完了、の順。
@@ -344,7 +329,7 @@ pub async fn run_outbox_sender<S: RevocationStore>(
                     out.abandoned += 1;
                     return out;
                 }
-                yield_once().await;
+                crate::contract::yield_once().await;
                 match store.complete_outbox_notice(n.entry_id(), now()).await {
                     Ok(true) => {}
                     Ok(false) => out.complete_false += 1,

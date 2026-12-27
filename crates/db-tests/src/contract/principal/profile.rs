@@ -687,7 +687,7 @@ fn contact_retrying<'a, S: PrincipalStore>(
             if !matches!(got, Err(StoreError::Retryable)) {
                 break;
             }
-            crate::contract::revocation::yield_once().await;
+            crate::contract::yield_once().await;
         }
         got
     })
@@ -708,7 +708,7 @@ fn role_retrying<'a, S: PrincipalStore>(
             if !matches!(got, Err(StoreError::Retryable)) {
                 break;
             }
-            crate::contract::revocation::yield_once().await;
+            crate::contract::yield_once().await;
         }
         got
     })

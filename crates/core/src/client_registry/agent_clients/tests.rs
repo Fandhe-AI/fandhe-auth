@@ -11,8 +11,8 @@ use crate::client_registry::lifetime_limit::{
 };
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, RegistrationValue,
-    load_registrations as load_with_limit,
 };
+use crate::client_registry::unbound::load_registrations as load_with_limit;
 
 /// 試験用の共通の上限。登録の寿命より大きい値で、要件の値ではない。
 fn load(entries: Vec<RegistrationEntry>) -> Result<LoadedRegistrations, RegistrationLoadError> {
