@@ -364,6 +364,11 @@ fn held_reply(result: Result<Option<HeldPendingAuthz>, StoreError>) -> Reply {
             && got.redirect_uri().as_str() == want.redirect_uri().as_str()
             && got.pkce().as_bytes() == want.pkce().as_bytes()
             && got.scope().iter().eq(want.scope().iter())
+            // 固定の要求はこの 4 欄を持たない。
+            && got.nonce().is_none()
+            && got.state().is_none()
+            && got.max_age_s().is_none()
+            && got.prompt().is_none()
     });
     if same { Reply::Found } else { Reply::Mismatch }
 }
