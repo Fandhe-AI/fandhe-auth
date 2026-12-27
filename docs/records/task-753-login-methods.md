@@ -130,7 +130,7 @@
 | (1) 復旧に外部ログインで入る | `an_external_login_session_cannot_complete_a_recovery`（`Refused(Denied)`、台帳への追記 0 件） | `a_recovery_session_completes_the_same_recovery` |
 | (2) 外部 Identity だけで passkey の登録・復旧コードの発行を始める | `external_login_alone_starts_no_registration_or_code_issue`（追加の開始と完了・再発行） | 同じ試験の、起点を持つ別のセッション（窓の内の時刻） |
 | (3) 外部 IdP 側の復旧を自社の復旧にする | `a_new_external_login_does_not_take_over_a_recovery_session` | 同じ試験の、ログインを挟まない完了 |
-| (3) 同上（型） | `ExternalAssertion`・`ExternalIdentityKey`・`SessionOrigin`・`FirstPasskeyGrantId`・`AcceptedLogin`・`AcceptedUser` から復旧の入力の型へ変換する口が無い（`assert_no_recovery_input_from!`）、`recovery_inputs_take_no_external_value` | なし |
+| (3) 同上（型） | `ExternalAssertion`・`ExternalIdentityKey`・`SessionOrigin`・`FirstPasskeyGrantId`・`AcceptedLogin`・`AcceptedUser` から復旧の入力の型へ変換する口が無い（`assert_no_recovery_input_from!`）、`recovery_start_and_redemption_signatures_are_fixed`（`RecoveryStart::new`・`ReinvitationRedemption::new` の署名だけ） | なし |
 
 模擬（`Model`）は passkey と復旧コードの入れ替えを持たないので、(1)・(3) の「変わらない」の根拠は、拒否の結果・台帳の追記 0 件・セッションが変わらないことである。
 
@@ -162,6 +162,7 @@
 ### 残り
 
 - 復旧コードの検証と開始の入口の負の試験は、入口（#8067）が `main` に入った後（受け先の候補は 6/6 の #5536）。
+- 外部ログインのセッションを完了の入口へ結ぶ本番の呼び出し元はまだ無い（#5478）。本番の外部ログインの完了が `ActiveAuthentication::Absent` を渡すことは、どの試験も固定していないので、呼び出し元が入った後に確かめる。
 - 再招待の完了でセッションを受ける本番の入口は core に無く、再招待の側は型の試験だけである。
 - `assign_session_scope` は、スコープが未保存のセッションに復旧のスコープを付けることを禁じていない。3/6 の記録のとおり 6/6 の着手時に人へ伺う。この回は塞いでおらず、試験もしていない。
 - 型の試験は、外部の値の文字列をそのまま復旧コードとして提示することを止めない。拒否するのは保存先の照合である。HTTP の経路と画面は組込み先。

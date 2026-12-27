@@ -140,7 +140,7 @@ fn idlk_16_a_recovery_session_completes_the_same_recovery() {
             assert!(
                 world.ledger.entries().len() == passkeys.len(),
                 "{label}: appended {}",
-                world.ledger.calls()
+                world.ledger.entries().len()
             );
             assert!(
                 world.snapshot(&value, now_ms).session.is_none(),
@@ -263,9 +263,10 @@ assert_no_recovery_input_from!(
     &'static FirstPasskeyGrantId
 );
 
-// IDLK-16: 復旧の入力の構築が受ける型に、外部の値は無い。
+// IDLK-16: 復旧の開始と再招待の完了の、構築の署名だけを固定する。
+// 提示の値の型は `SecretString` を受けるので、外部の文字列を渡すことは型では止めない。
 #[test]
-fn idlk_16_recovery_inputs_take_no_external_value() {
+fn idlk_16_recovery_start_and_redemption_signatures_are_fixed() {
     let _: fn(PresentedRecoveryCode, SessionId, i64, i64) -> Option<RecoveryStart> =
         RecoveryStart::new;
     let _: fn(PresentedReinvitation, CredentialId) -> ReinvitationRedemption =
