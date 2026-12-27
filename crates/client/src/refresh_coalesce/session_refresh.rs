@@ -14,6 +14,10 @@ use fandhe_auth_secret::SecretString;
 use super::CoalesceError;
 use super::shared::{SessionLock, SharedRefresh, SharedRefreshCoalescer};
 
+mod relogin;
+
+pub use relogin::ReloginNeed;
+
 /// 更新で得た新しいトークンの組。`Debug` は固定の文字列で、値を出さない（SECR-11）。
 pub struct RenewedTokens {
     access_token: SecretString,
@@ -187,6 +191,7 @@ pub trait RefreshRequestPort {
 }
 
 /// 更新の入口の誤り。入口は Provider への送信を繰り返さない。
+/// 再ログインが要るかの種類は [`SessionRefreshError::relogin_need`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SessionRefreshError {
