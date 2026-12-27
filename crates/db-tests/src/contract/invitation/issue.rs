@@ -49,7 +49,7 @@ pub trait InvitationIssueReadBack: Send + Sync {
         issuer: &PrincipalId,
     ) -> impl Future<Output = Result<usize, StoreError>> + Send;
 
-    /// 指定した値の招待の行の件数。
+    /// 指定した値の招待の行の件数。消費済みの行も数える（消費で行を消す保存先では 0 件）。
     fn count_invitation_rows(
         &self,
         invitation: &PresentedInvitation,
@@ -580,19 +580,21 @@ where
         {
             return Err("duplicate: contact overwritten".to_owned());
         }
-        // 消費済みの招待と同じ値の再発行は、招待を未消費に戻さない。消費で行を消す保存先には、戻る行が無いので当てない。
+        // 消費済みの招待と同じ値の再発行は、招待を未消費に戻さない。
+        // 消費で行を消す保存先だけは、新しい招待としての成功も許す。
         let kept = counts(store, &admin.who, &value).await?;
-        if kept.1 != 0 {
-            let got = issue(
-                store,
-                &admin.id,
-                &admin.who,
-                NOW,
-                &value,
-                &contact()?,
-                EXPIRES,
-            )
-            .await?;
+        let got = issue(
+            store,
+            &admin.id,
+            &admin.who,
+            NOW,
+            &value,
+            &contact()?,
+            EXPIRES,
+        )
+        .await?;
+        let issued_anew = got == Ok(()) && kept.1 == 0;
+        if !issued_anew {
             if got != refused(Rejection::AlreadyRegistered) {
                 return Err("consumed duplicate: not already_registered".to_owned());
             }

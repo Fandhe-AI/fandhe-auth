@@ -88,6 +88,8 @@ enum Mode {
     RevivesConsumedOnDuplicate,
     /// 同じ値の再発行を拒否しつつ、招待の期限だけを新しいものに書き換える。
     ExtendsExpiryOnDuplicate,
+    /// `RevivesConsumedOnDuplicate` と同じ動きで、行の件数は未消費だけを数える。
+    RevivesConsumedUncounted,
     /// 次の発行で、同じ発行者の未消費の招待を消す。
     DropsPreviousUnconsumed,
     /// 正しい別の実装: 同じ連絡先の未消費の招待があれば発行を拒否する。
@@ -262,7 +264,7 @@ impl Fake {
                     t.invitations[at].expires_at_ms = issuance.expires_at_ms();
                     return Err(rejected(Rejection::AlreadyRegistered));
                 }
-                Mode::RevivesConsumedOnDuplicate => {
+                Mode::RevivesConsumedOnDuplicate | Mode::RevivesConsumedUncounted => {
                     t.invitations[at].consumed = false;
                     return Err(rejected(Rejection::AlreadyRegistered));
                 }
@@ -458,6 +460,7 @@ impl InvitationIssueReadBack for Fake {
             .invitations
             .iter()
             .filter(|i| i.secret.expose() == invitation.secret().expose())
+            .filter(|i| self.mode != Mode::RevivesConsumedUncounted || !i.consumed)
             .count()))
     }
 }
@@ -748,6 +751,14 @@ fn reviving_a_consumed_invitation_on_a_duplicate_is_detected() {
     assert_eq!(
         reasons(Mode::RevivesConsumedOnDuplicate),
         no_overwrite_reason("consumed duplicate: no longer consumed")
+    );
+}
+
+#[test]
+fn reviving_a_consumed_invitation_without_counting_it_is_detected() {
+    assert_eq!(
+        reasons(Mode::RevivesConsumedUncounted),
+        no_overwrite_reason("consumed duplicate: something changed")
     );
 }
 
