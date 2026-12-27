@@ -759,6 +759,43 @@ async fn session_times_cases_pass_on_reference_impl() {
     running.stop().expect("stops");
 }
 
+/// 無操作の期限の契約ケース（SESS-19。TASK-224 1/8）を流す。参照実装の合格で、組込み先の合格に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn session_idle_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("schema");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::session_idle_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (5, 0));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
 /// 一覧の契約ケース（SESS-37・SESS-36。TASK-231 1/8・3/8）を流す。参照実装の合格で、組込み先の合格に数えない（ACPT-7）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
@@ -790,7 +827,7 @@ async fn session_list_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (4, 0));
+    assert_eq!((report.executed(), report.failed()), (5, 0));
 
     pool.close().await;
     running.stop().expect("stops");
@@ -1210,6 +1247,7 @@ async fn rotation_keeps_extra_records_on_new_row() {
             store.session_value_hash(p),
             at_ms,
             1_000_000,
+            fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
             at_ms,
         )
         .expect("row")

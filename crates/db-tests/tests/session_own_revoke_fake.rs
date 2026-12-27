@@ -99,7 +99,7 @@ impl Fake {
         let handle = r
             .handle()
             .filter(|_| self.mode != Mode::DropsHandle)
-            .map(|h| SecretString::new(h.secret().expose().to_owned()));
+            .map(|h| SecretString::new(h.as_str().to_owned()));
         let duplicate = handle
             .as_ref()
             .is_some_and(|h| rows.iter().any(|x| same(x.handle.as_ref(), h.expose())));
@@ -141,7 +141,7 @@ impl Fake {
             .find(|x| {
                 (x.principal == principal || self.mode == Mode::IgnoresOwner)
                     && !x.revoked
-                    && same(x.handle.as_ref(), change.handle().secret().expose())
+                    && same(x.handle.as_ref(), change.handle().as_str())
             })
             .ok_or_else(refused)?;
         target.revoked = true;

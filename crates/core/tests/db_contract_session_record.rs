@@ -1,10 +1,12 @@
 //! 認証セッションの行の型の公開 API 試験（TASK-213 1/8。SESS-13・SECR-11）。
 
 use fandhe_auth_core::db_contract::{
-    PrincipalId, SessionHandle, SessionLineageId, SessionRecord, SessionRecordError,
-    SessionValueHash,
+    PrincipalId, PrincipalSessionSummary, SessionHandle, SessionLineageId, SessionRecord,
+    SessionRecordError, SessionValueHash,
 };
-use fandhe_auth_secret::SecretString;
+use std::time::Duration;
+
+const IDLE: Duration = Duration::from_secs(60 * 60);
 
 fn hash_bytes() -> [u8; 32] {
     let mut b = [0u8; 32];
@@ -21,6 +23,7 @@ fn record() -> SessionRecord {
         SessionValueHash::new(hash_bytes()),
         1_000,
         9_000,
+        IDLE,
         1_000,
     )
     .unwrap()
@@ -43,9 +46,51 @@ fn build_both(
             SessionValueHash::new(hash_bytes()),
             created,
             expires,
+            IDLE,
             now,
         )
     })
+}
+
+/// 2 つの構築子に同じ無操作の期限を渡した結果。
+fn build_both_idle(idle: Duration) -> [Result<SessionRecord, SessionRecordError>; 2] {
+    [
+        SessionRecord::at_login,
+        SessionRecord::at_login_without_active_auth,
+    ]
+    .map(|construct| {
+        construct(
+            SessionLineageId::new(vec![1]).unwrap(),
+            PrincipalId::new(vec![2]).unwrap(),
+            SessionValueHash::new(hash_bytes()),
+            1_000,
+            9_000,
+            idle,
+            1_000,
+        )
+    })
+}
+
+// SESS-19: 長さは 1 ms 以上 1 時間以下で、1 ms 未満は切り捨てる。
+#[test]
+fn idle_timeout_boundaries_apply_to_both_constructors() {
+    use SessionRecordError::{IdleTimeoutTooLong, IdleTimeoutTooShort};
+    let nano = Duration::from_nanos(1);
+    let milli = Duration::from_millis(1);
+    let cases = [
+        (Duration::ZERO, Err(IdleTimeoutTooShort)),
+        (milli - nano, Err(IdleTimeoutTooShort)),
+        (milli, Ok(1)),
+        (milli + nano, Ok(1)),
+        (IDLE, Ok(3_600_000)),
+        (IDLE + nano, Err(IdleTimeoutTooLong)),
+        (Duration::MAX, Err(IdleTimeoutTooLong)),
+    ];
+    for (idle, want) in cases {
+        for got in build_both_idle(idle) {
+            assert_eq!(got.map(|r| r.idle_timeout_ms()), want, "{idle:?}");
+        }
+    }
 }
 
 // SESS-18・HOST-17・D-2026-12-25-5・D-2026-12-26-1: 拒否と受理の境界。
@@ -94,6 +139,8 @@ fn record_error_shows_fixed_text() {
         SessionRecordError::CreatedInFuture,
         SessionRecordError::ExpiresNotAfterCreation,
         SessionRecordError::LifetimeTooLong,
+        SessionRecordError::IdleTimeoutTooLong,
+        SessionRecordError::IdleTimeoutTooShort,
     ] {
         let shown = format!("{error:?} {error}");
         assert!(!shown.chars().any(|c| c.is_ascii_digit()), "value shown");
@@ -127,12 +174,12 @@ fn empty_lineage_is_rejected() {
 #[test]
 fn handle_is_absent_by_default_and_round_trips() {
     assert!(record().handle().is_none());
-    assert!(SessionHandle::new(SecretString::new(String::new())).is_none());
-    let text = format!("h-{}", std::process::id());
-    let handle = SessionHandle::new(SecretString::new(text.clone())).expect("non-empty");
+    assert!(SessionHandle::new(String::new()).is_none());
+    let text = format!("h-{:0>19}A", std::process::id());
+    let handle = SessionHandle::new(text.clone()).expect("canonical");
     assert!(format!("{handle:?}{handle:#?}") == "SessionHandle(..)SessionHandle(..)");
     let r = record().with_handle(handle);
-    assert!(r.handle().is_some_and(|h| h.secret().expose() == text));
+    assert!(r.handle().is_some_and(|h| h.as_str() == text));
     assert!(!format!("{r:?}").contains(&text), "record debug");
 }
 
@@ -151,4 +198,39 @@ fn debug_hides_values() {
     ] {
         assert!(!all.contains(needle), "leaked {needle}");
     }
+}
+
+// SESS-29: 受けるのは 16 バイトの正準な base64url（22 文字）だけ。
+#[test]
+fn handle_accepts_only_the_generated_shape() {
+    let ok = "A".repeat(22);
+    assert!(SessionHandle::new(ok.clone()).is_some());
+    for (name, bad) in [
+        ("empty", String::new()),
+        ("21 chars", "A".repeat(21)),
+        ("23 chars", "A".repeat(23)),
+        ("very long", "A".repeat(4096)),
+        ("slash", format!("{}/A", "A".repeat(20))),
+        ("plus", format!("{}+A", "A".repeat(20))),
+        ("padding", format!("{}==", "A".repeat(20))),
+        ("space", format!("{} A", "A".repeat(20))),
+        ("non canonical tail", format!("{}B", "A".repeat(21))),
+        ("non ascii", format!("{}\u{e9}", "A".repeat(20))),
+    ] {
+        assert!(SessionHandle::new(bad).is_none(), "{name}");
+    }
+}
+
+// SESS-29: 一覧の行は識別子が既定で無く、付けても Debug に出ない。
+#[test]
+fn summary_handle_is_optional_and_hidden_in_debug() {
+    let text = format!("s-{:0>19}A", std::process::id());
+    let summary = PrincipalSessionSummary::new(1, Some(2), 3, 4, false);
+    assert!(summary.handle().is_none());
+    let summary = summary.with_handle(SessionHandle::new(text.clone()).expect("canonical"));
+    assert!(summary.handle().is_some_and(|h| h.as_str() == text));
+    let record = record().with_handle(SessionHandle::new(text.clone()).expect("canonical"));
+    let shown = format!("{summary:?}{summary:#?}{record:?}{record:#?}");
+    assert!(shown.contains("SessionHandle(..)"), "placeholder");
+    assert!(!shown.contains(&text), "handle leaked");
 }

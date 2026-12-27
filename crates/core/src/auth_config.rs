@@ -133,8 +133,8 @@ const _: () =
 pub(crate) const DEFAULT_SESSION_ABSOLUTE_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 // 次の 6 つは初期値で、要件の値として確かめたものではない。今は上限でもある（締める側だけを受ける）。
-/// 無操作の期限（`SESS-19`）。
-const DEFAULT_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// 無操作の期限（`SESS-19`）。行を作る関数（`SessionRecord::at_login`）も同じ定数で上限を確かめる。
+pub(crate) const DEFAULT_SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// 最後の操作の時刻の更新の間引き T_touch（`SESS-20`）。
 const DEFAULT_SESSION_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 /// 重要な操作の再認証の窓 W（`SESS-39`・`SESS-47`）。
@@ -162,7 +162,7 @@ const DEFAULT_AUTH_CODE_TTL: Duration = Duration::from_secs(60);
 /// 自社 RP の鍵の取得に失敗した間、鍵を使い続ける上限。上限でもある（`OCL-34`・`D-2026-12-09-2` の (3)(V-09)）。
 const DEFAULT_RP_JWKS_MAX_STALE: Duration = Duration::from_secs(60 * 60);
 /// 届けるコードの期限。上限でもある（`AMTH-9`・`LIFE-63`・`D-2026-12-19-5` の (3)(c)）。
-const DEFAULT_DELIVERED_CODE_TTL: Duration = Duration::from_secs(10 * 60);
+pub(crate) const DEFAULT_DELIVERED_CODE_TTL: Duration = Duration::from_secs(10 * 60);
 /// 端末認可の `expires_in`。上限でもある（`DGRT-21`・`D-2026-12-08-4` の (3)(d)）。
 const DEFAULT_DEVICE_CODE_EXPIRES_IN: Duration = Duration::from_secs(600);
 /// 端末認可の `interval`。下限でもある（同上）。
@@ -358,7 +358,9 @@ impl AuthConfig {
 
     /// 無操作の期限（`SESS-19`）を設定する。1 時間を超える値と T_touch 以下の値は検査で拒否される。
     ///
-    /// 無操作の期限の判定は未実装（`TASK-224`）で、設定してもまだ効かない。
+    /// - 値は行を作るときに行へ書き、判定は行の値で行う。変更は後に作るセッションだけに当たる（`SESS-24`）。
+    /// - 短くしても既にあるセッションにはすぐ効かない。急ぐときは失効を使う。
+    /// - 延長（`touch_session`）はまだ無操作の期限を見ない（`TASK-224` の後続の段）。
     #[must_use]
     pub fn with_session_idle_timeout(mut self, value: Duration) -> Self {
         self.session_idle_timeout = value;

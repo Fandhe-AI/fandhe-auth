@@ -1,0 +1,237 @@
+//! 復旧の開始 `start_recovery` の同時使用と他人のコードの確認（`LIFE-24` の (2)(3)・`AUDB-12`・`THRT-25`）。
+//! Docker が要るので `#[ignore]`。
+//!
+//! 参照実装での合格で、組込み先の合格にも `LIFE-24` の確定にも数えない（`ACPT-7`）。
+//! 失敗の表示は件数と本人の番号だけで、ID・秘密部の値を出さない（`SECR-23`）。
+
+mod common;
+
+use std::sync::Arc;
+
+use common::rand_secret;
+use fandhe_auth_adapter_pg::{
+    PgRecoveryCodeStore, PgRecoveryFlowStore, install_recovery_flow_schema,
+};
+use fandhe_auth_core::db_contract::{
+    ChangeKind, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryFlowStore,
+    RecoveryStart, Rejection, SessionId, StoreError,
+};
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
+use fandhe_auth_secret::SecretString;
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use tokio::sync::Barrier;
+
+const REJECTED: Result<(), StoreError> = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+const T0: i64 = 1_000;
+const EXPIRES: i64 = 100_000;
+
+const PARALLEL: u32 = 64;
+const PRINCIPALS: u8 = 10;
+const CODES: u8 = 8;
+/// 他の本人として使う件数と、その分を置く本人の数。
+const FOREIGN_ATTEMPTS: usize = 100;
+const FOREIGN_PRINCIPALS: u8 = 13;
+
+async fn setup() -> (RunningHarness, PgPool) {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    // 64 本が別々の接続から出るよう、接続数を並列数に合わせる。
+    let pool = PgPoolOptions::new()
+        .max_connections(PARALLEL)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_recovery_flow_schema(&pool).await.expect("schema");
+    (running, pool)
+}
+
+fn pid(p: u8) -> PrincipalId {
+    PrincipalId::new(vec![p; 16]).expect("principal")
+}
+
+/// 置いたコード 1 本。
+struct Seeded {
+    owner: u8,
+    index: u8,
+    secret: SecretString,
+}
+
+impl Seeded {
+    /// このコードを本人 `p` として提示する。
+    fn presented_by(&self, p: u8) -> PresentedRecoveryCode {
+        let mut id = vec![self.owner; 16];
+        id[15] = 100 + self.index;
+        PresentedRecoveryCode::new(
+            pid(p),
+            RecoveryCodeId::new(id).expect("id"),
+            SecretString::new(self.secret.expose().to_owned()),
+        )
+        .expect("code")
+    }
+}
+
+/// 本人 `1..=principals` の 8 本ずつを置く。
+async fn seed(pool: &PgPool, principals: u8) -> Vec<Seeded> {
+    let store = PgRecoveryCodeStore::new(pool.clone());
+    let mut all = Vec::new();
+    for owner in 1..=principals {
+        for index in 0..CODES {
+            let code = Seeded {
+                owner,
+                index,
+                secret: SecretString::new(rand_secret()),
+            };
+            store
+                .seed_recovery_code(&code.presented_by(owner))
+                .await
+                .expect("seed");
+            all.push(code);
+        }
+    }
+    all
+}
+
+async fn start(flow: &PgRecoveryFlowStore, code: PresentedRecoveryCode) -> Result<(), StoreError> {
+    let session = SessionId::new(rand_secret()).expect("sid");
+    let start = RecoveryStart::new(code, session, EXPIRES, T0).expect("start");
+    flow.start_recovery(
+        Recorded::new(start, ChangeKind::Revocation).with_kind(ChangeKind::Issuance),
+    )
+    .await
+}
+
+/// （使用済みのコードの数, 復旧セッションの数）を本人 `p` について返す。
+async fn used_and_sessions_of(pool: &PgPool, p: u8) -> (i64, i64) {
+    let mut out = [0i64; 2];
+    for (slot, sql) in out.iter_mut().zip([
+        "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND consumed",
+        "SELECT count(*) FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
+        WHERE p.principal_id = $1 AND s.scope = 'recovery_passkey_registration'",
+    ]) {
+        *slot = sqlx::query_scalar(sql)
+            .bind(pid(p).as_bytes())
+            .fetch_one(pool)
+            .await
+            .expect("count");
+    }
+    (out[0], out[1])
+}
+
+/// 状態の写し。値は出さず件数だけ。
+async fn snapshot(pool: &PgPool) -> Vec<i64> {
+    let mut v = Vec::new();
+    for sql in [
+        "SELECT count(*) FROM recovery_codes",
+        "SELECT count(*) FROM recovery_codes WHERE consumed",
+        "SELECT count(*) FROM recovery_codes WHERE revoked",
+        "SELECT count(*) FROM recovery_code_change_records",
+        "SELECT count(*) FROM auth_sessions",
+        "SELECT count(*) FROM session_principals",
+        "SELECT count(*) FROM session_change_records",
+    ] {
+        v.push(
+            sqlx::query_scalar(sql)
+                .fetch_one(pool)
+                .await
+                .expect("count"),
+        );
+    }
+    v
+}
+
+// LIFE-24・AUDB-12: 10 本人のそれぞれで同じコードの開始を 64 本同時に出しても、成功はちょうど 1 件。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn parallel_starts_with_one_code_succeed_once_for_each_principal() {
+    let (running, pool) = setup().await;
+    let codes = seed(&pool, PRINCIPALS).await;
+    // 接続の確立が競合より後ろにずれないよう、先に全部開く。
+    let mut held = Vec::new();
+    for _ in 0..PARALLEL {
+        held.push(pool.acquire().await.expect("warm up"));
+    }
+    drop(held);
+    let flow = Arc::new(PgRecoveryFlowStore::new(pool.clone()));
+
+    let mut not_once = 0;
+    for code in codes.iter().step_by(usize::from(CODES)) {
+        // 全タスクがそろってから開始を呼ぶ（順に起動した分が先に終わらないようにする）。
+        let gate = Arc::new(Barrier::new(usize::try_from(PARALLEL).expect("parallel")));
+        let tasks: Vec<_> = (0..PARALLEL)
+            .map(|_| {
+                let flow = flow.clone();
+                let gate = gate.clone();
+                let presented = code.presented_by(code.owner);
+                tokio::spawn(async move {
+                    gate.wait().await;
+                    start(&flow, presented).await
+                })
+            })
+            .collect();
+        let (mut ok, mut rejected) = (0, 0);
+        for task in tasks {
+            match task.await.expect("join") {
+                Ok(()) => ok += 1,
+                // 再試行可・成否不明は拒否に数えない（AUDB-28）。
+                got if got == REJECTED => rejected += 1,
+                Err(_) => {}
+            }
+        }
+        assert!(rejected == PARALLEL - 1, "principal {}", code.owner);
+        if ok != 1 {
+            not_once += 1;
+        }
+        assert!(
+            used_and_sessions_of(&pool, code.owner).await == (1, 1),
+            "principal {}",
+            code.owner
+        );
+    }
+    assert!(not_once == 0, "{not_once} trials were not accepted once");
+    running.stop().expect("stops");
+}
+
+// LIFE-24・THRT-25: 別の本人のコード 100 件は同じ拒否で何も変えず、持ち主は後で全て使える。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn codes_of_other_principals_change_nothing_and_stay_usable() {
+    let (running, pool) = setup().await;
+    let mut targets = seed(&pool, FOREIGN_PRINCIPALS).await;
+    targets.truncate(FOREIGN_ATTEMPTS);
+    assert!(targets.len() == FOREIGN_ATTEMPTS);
+    let flow = PgRecoveryFlowStore::new(pool.clone());
+    let before = snapshot(&pool).await;
+
+    let mut rejected = 0;
+    for code in &targets {
+        // 提示する側は、自分も未使用のコードを持つ次の本人。
+        let other = code.owner % FOREIGN_PRINCIPALS + 1;
+        if start(&flow, code.presented_by(other)).await == REJECTED {
+            rejected += 1;
+        }
+    }
+    assert!(rejected == FOREIGN_ATTEMPTS, "{rejected} rejected");
+    assert!(snapshot(&pool).await == before);
+
+    let mut ok = 0;
+    for code in &targets {
+        if start(&flow, code.presented_by(code.owner)).await.is_ok() {
+            ok += 1;
+        }
+    }
+    assert!(ok == FOREIGN_ATTEMPTS, "{ok} accepted");
+    let after = snapshot(&pool).await;
+    let added = i64::try_from(FOREIGN_ATTEMPTS).expect("count");
+    assert!(after[1] == before[1] + added && after[4] == before[4] + added);
+    running.stop().expect("stops");
+}

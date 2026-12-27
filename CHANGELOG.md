@@ -13,6 +13,8 @@
   移行: 呼び出し側は jti・値・期限から `NewRefresh` を作って渡し（空の値は `NewRefresh::new` が `None` で拒む）、`IssuedTokenSet::new` の結果に付けた `?`・`.unwrap()` などを外し、期限は `refresh().expires_at_ms()` で読む。実装側は上の義務を足し、交換で出した refresh が `rotate_refresh` で回転できることを確かめる。
 - **破壊的変更**: `fandhe-auth-db-tests` に、交換で始まる系列の表 `contract::token::exchange_lineage::code_lineage_cases`（5 件。名前は仮称。保存済みの refresh の値か `jti` と重なる交換が `Unknown` で何も残さないことのケースを含む）を追加して `suite::token` に入れ（境界に `AuthCodeInterruptedExchange` が増える）、`ExchangeInjection` に `AfterLineageStart`・`AfterLineageRevoke` を足した。失効の前後の表 `session_revoked_token_cases` は、交換で出した refresh を回転する形になった（`LIB-12`）。
   移行: 契約テストを流す型に `AuthCodeInterruptedExchange` を実装し、足した 2 つの注入点を扱う。列挙を網羅して照合している箇所には腕を足す。
+- **破壊的変更**: `fandhe-auth-minimal-host` の外向き通信の契約テスト（`run_outbound_contract`・`assert_outbound_contract`）で、CA の限定を正しい証明書・信頼しない CA の各 20 件にし、名前の不一致のケース `OutboundCase::NameMismatch` を足した（9 件。`TASK-401` 7/8・`HOST-7`・`RVPG-50`・`LIB-12`）。`OutboundViolation` に `SucceededWithWrongName`・`HandshakeCount` を追加した。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
+  移行: 名前の一致しない証明書を `OutboundError::Tls` で拒み、握手を終えない。拒否を記憶して接続を省かない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、期限の範囲の表 `contract::session::session_lifetime_cases`（3 件）を追加し、`suite::session` の表にも入れた（`TASK-223`・`SESS-18`・`HOST-17`・`LIB-12`）。期限が作成時刻以前の行と、作成から 24 時間を超える行を、保存先が `StoreError::Rejected` で拒否して何も残さないことを確かめる。ちょうど 24 時間は通す。試験の準備の口 `SessionPresentedSeed` は、行を作る関数を通らない書き込みの代わりにも使う。名前は仮称で人の確認待ち。
   移行: 保存先に 2 つの検査（表の制約など。保存の操作と `SessionPresentedSeed` の書き込みの両方に掛かるもの）を足し、違反を `Rejected` で返す。`Unknown` は不合格になる。試験の準備で置く行は、期間を 24 時間以内にする。既にある表に制約を足すときは、違反する行を先に調べる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `contract::identity_link::unlink::unlink_cases` に、同時の解除のケース `AUDB-74/unlink-concurrent-inactive-remains`・`AUDB-74/unlink-concurrent-with-passkey` を足した（15 件。`suite::identity_link` も流す。`TASK-753`・`IDLK-8`・`IDLK-20`・`LIB-12`）。
@@ -22,10 +24,21 @@
 - `fandhe-auth-core` に module `client_registry` を公開した。検査済みの設定を必須にした登録の読み込みの入口 `load_registrations` と、型 `RegistrationEntry`・`RegistrationValue`・`LoadedRegistrations`（件数だけ）・`RegistrationLoadError`・`RegistrationLoadErrorKind`・`RegistrationLifetimeLimits`・上限の 3 型（`TASK-726`・`SESS-25`・`OCL-7`。名前は仮称）。
   `Ok` が保証しない検査があり（入口の rustdoc）、後から検査や必須の項目を足すと、`Ok` だった登録が拒否になる破壊的変更になりうる。
 - `fandhe-auth-minimal-host` に、設定と登録の両方を検査する `MinimalHost::with_registrations`・`registration_count` と誤りの型 `HostBuildError` を追加した（`TASK-726`）。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::SessionRecord::at_login`・`at_login_without_active_auth` に無操作の期限の長さ `idle_timeout` の引数が増え、保存する列に `idle_timeout`、誤りに `IdleTimeoutTooLong`・`IdleTimeoutTooShort` が増えた。`SessionStore` の実装には、行にこの長さ（ミリ秒）を保存し、`authenticate_session` で「現在 < 最終操作の時刻 + 行の長さ」も求める義務が増える（`TASK-224`・`SESS-19`・`SESS-24`・`D-2026-12-25-3`・`D-2026-12-22-10`）。照会以外の操作（`touch_session` など）の条件はまだ変えていない。設定を短くしても既存のセッションには当たらないので、急ぐ場合は失効を使う。
+  移行: 呼び出し側は `AuthConfig::session_idle_timeout()` の値を渡す。実装側は列を追加して作成時の値を書き、照会の条件を足す。値の無い行を無期限として扱わない。呼び出し側が認証の後に `touch_session` を呼ばないと、操作中のセッションも作成から無操作の期限（最長 1 時間）で切れる。復旧セッションの行の長さは `RecoveryStart` が持たない。参照実装は「絶対期限 − 作成時刻」（最小 1）と上限（1 時間）の小さい方を書く。実装側も上限を超える長さを書かない。
+- **破壊的変更**: `fandhe-auth-db-tests` に表 `contract::session::session_idle_cases`（5 件）を追加し、`suite::session` の表にも入れた。ほかの表の準備は行に無操作の期限を持たせる（`TASK-224`・`LIB-12`）。
+  移行: 実装に上の列と照会の条件を足す。この表は、入れ替え（`rotate_session_with_notice`）で作る行が渡した長さを持つことと、値の入れ替え（`renew_session_value`）の後も長さと最後の操作の時刻が変わらないことも確かめるので、表を流すには 2 つの入れ替えとスコープの保存（`assign_session_scope`）の実装が要る。
+- **破壊的変更**: `fandhe-auth-core` の `AttemptGate` の実装側の義務に、本人が `None` のときも、提示されたハンドルなどの単位で、本人があるときと同じ上限を掛けることを足した（`TASK-256` 3/6・`HOST-26`・`THRT-25`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した。`AttemptKind::RecoveryCode` を使う復旧コードの検証は crate 内にあり、公開の口はまだ無い。
+  移行: 本人だけで数えている実装は、要求ごとに作る実装にハンドルなどを持たせ、本人が引けない要求も数える。本人だけで数えると、登録済みのハンドルだけが上限で拒否され、ハンドルの有無が分かる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::identity_link` に、試験専用の trait `IdentityLinkPasskeyRevocationSeed`（仮称）の境界と、失効した passkey を残る認証手段に数えない表 `contract::identity_link::unlink::unlink_revoked_passkey_cases`（1 件）を足した。`unlink_cases` には別の本人の認証手段を数えないケース `AUDB-74/unlink-other-principal-methods-not-counted` を足した（13 件。`TASK-753`・`IDLK-8`・`LIB-12`）。
   移行: `suite::identity_link` を流す型は `IdentityLinkPasskeyRevocationSeed` を実装する。解除の実装は、失効した passkey と別の本人の認証手段を残る手段に数えない。
 - **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。
   移行: 契約テストの入口に渡すときは、`OutboundHttp` を実装した自分の型で包む。Plugin に渡すときは `TestPluginOutboundClient` を使う。
+- **破壊的変更**: `fandhe-auth-core` の個別失効の識別子 `db_contract::SessionHandle` を秘密値の型から専用の型にし、`db_contract::PrincipalSessionSummary` に任意の欄 `handle`（`with_handle`・`handle`）を追加した（`TASK-231`・`SESS-29`・`SESS-37`・`D-2026-12-26-1` の (3)(n)・`LIB-9`）。名前は仮称で人の確認待ち。
+  `SessionHandle::new` は `impl Into<String>` を受け、本体が生成する形（16 バイトの正準な base64url、22 文字）以外を `None` で拒否する。`secret()` は削除し、`as_str()` を置いた。`Clone`・`PartialEq`・`Eq` を実装する。`PrincipalSessionSummary` は `Copy` でなくなる。
+  同梱の参照実装とメモリ実装は、識別子をハッシュだけで持つため、一覧ではまだ識別子を返さない。保存の形は、ハッシュにせずそのまま保存する形に決まった（緩める向き。2026-12-26 の利用者の答え。`D-2026-12-26-4` の (3)(d)）が、同梱の実装の変更は次の PR で行う。識別子は URL に載せず、POST の本文で送る。
+  移行: `SessionHandle::new(SecretString::new(v))` は `SessionHandle::new(v)` に、`handle.secret().expose()` は `handle.as_str()` に置き換える。本体の生成が作った値は以前から同じ 22 文字で、影響を受けない。22 文字の形でない値を保存している行は個別失効の対象にできない。識別子を平文で持つ保存先は、上げる前に該当する行の識別子を空にする（残すと、契約の案ではその本人の一覧の全体が `StoreError::Unknown` になる）。ハッシュだけを持つ保存先では該当する行を見つけられず、その行は他の全セッションの失効か期限切れで切れる。`PrincipalSessionSummary` を暗黙に複製していた箇所は `clone()` にする。行に保存した値をそのまま読み出せる保存先だけが、その値を `with_handle` で付ける。ハッシュだけを持つ保存先は `None` のままにする（保存の形は、ハッシュにせずそのまま保存する形に決まったが、この版の公開の契約ケースは、識別子を返さない保存先も通す）。
+  契約テスト: `fandhe-auth-db-tests` の `session::session_list_cases` に `SESS-37/listed-handle-is-the-stored-one` を足した（4 件から 5 件）。一覧が識別子を返す実装は、行に保存した値と違う値を返すと不合格になり、その識別子の個別失効（`revoke_own_session_with_notice`）にも対応していないと不合格になる。識別子を返さない実装は、一覧の行が合っていれば通る。
 - **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: この入口を流す実装は、応答しない宛先への送出が残っていても、ほかの宛先への送出と再送を待たせない。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に、招待の登録の再送の照合の表 `contract::invitation::replay::replay_cases`（4 件。名前は仮称で人の確認待ち）を追加し、`suite::invitation`（`_report` を含む）にも入れた（`TASK-718`・`LIFE-11`・`THRT-25`・`LIB-12`）。4 値が全て一致したときだけ記録済みの本人を返すこと、一部の一致と記録なしが同じ `None` であること、記録を `state` ごとに 1 度だけ書くことを確かめる。招待の期限を過ぎた再送でも本人を返すことを求める（契約に期限の条件が無いことからの Claude の読みで、記録の保存期間は未決。人の確認待ち）。
@@ -53,6 +66,10 @@
 - **破壊的変更**: `fandhe-auth-db-tests` に、墓標の台帳の表 `contract::tombstone_ledger::cases`（4 件）・`contract::ledger_application::cases`（3 件）と入口 `suite::tombstone_ledger`・`suite::ledger_application`（`_report` を含む）を追加した（`TASK-616` 7/8・`AUDB-68`・`ORST-3`・`ORST-4`・`ORST-13`・`LIB-12`）。追記と採番、人の actor の拒否、受けた ID の再適用、接続の 2 つの一覧を確かめる。2 プロセス・途中停止・台帳先行・同時の再適用・記録が付いた通常の操作は見ない。名前は仮称で人の確認待ち。契約テストの追加は印を付ける側に倒した。
   移行: この 2 つの入口を流す実装は `TombstoneLedger`・`LedgerApplicationStore` を満たす必要がある。流さなければ変更は不要。
 - `fandhe-auth-core` に、操作中のセッションの条件の型 `db_contract::ActingSessionCondition` を追加した（`TASK-236`・`SESS-38`・`AUDB-2`・`D-2026-12-26-1` の (3)(l)）。有効の条件の定義はこの型の doc に置き、`OwnSessionRevocation` の公開の署名は変えない。型だけでは、実装が書き込みの中で条件を確かめることまでは強制しない。名前は仮称で人の確認待ち。
+- **破壊的変更**: `fandhe-auth-core` に型 `db_contract::CredentialAddition` と必須の操作 `CredentialStore::register_additional_credential` を追加した（`TASK-236`・`SESS-38`・`AUDB-2`・`LIB-9`）。passkey の追加の入口は、操作中のセッションの有効性と本人が登録済みであることを条件にするこの操作だけで書く（未登録の本人は拒否し、登録状態は変えない。`IDLK-17`。登録済みの条件は、厳しくする向きの利用者の決定。#7990）。`register_credential` の署名と意味は変えない。名前は仮称で人の確認待ち。
+  移行: `CredentialStore` の実装は、有効なセッション（`ActingSessionCondition` の有効の条件）と登録済みの本人の確認、credential の保存を 1 つの原子的な操作で行い、登録状態は変えない。先に読んでから書く 2 往復にしない。不成立なら何も書かず、理由を区別せず `Rejected(AlreadyConsumed)` を返す（拒否の種別は仮置き）。
+- **破壊的変更**: `fandhe-auth-db-tests` に表 `contract::credential::additional::additional_cases`（5 件。成功側は登録済みの本人で行い、未登録の本人の拒否と、値を入れ替えた旧いセッション ID の拒否を含む。実装は `rotate_session_with_notice` も要る）を追加し、入口 `suite::credential`・`suite::credential_report` に結線した（`TASK-236`・`SESS-38`・`LIB-12`）。入口の境界に `SessionStore`・`SessionValueHashSource`・`EnrollmentStore`・`EnrollmentSeed` が増える。並行の失効は戻り値では見分けられないので、実装の試験が持つ。`grant_suite` には結線しない。
+  移行: 入口に渡す型へ上の 4 つを実装し、条件の確認と書き込みを 1 つの原子的な操作にして、不成立なら何も書かず一様に拒否する。
 - **破壊的変更**: `fandhe-auth-core` の `OutboundHttp` のうち、失効の通知の送出に使う口の実装に、内容の符号化（圧縮）をかけず、渡された本文のバイト列をそのまま送る義務を足した（`TASK-401` 4/8・`RVPG-16`・`D-2026-10-23-6`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否は人の確認待ち）。Plugin に渡す口は対象外。
   移行: 通知を送る HTTP クライアントで、要求の本文の自動の圧縮を切り、`Content-Encoding` を付けない。
 - **破壊的変更**: `fandhe-auth-core` の `CredentialRevocation` に `with_ledger_entry`・`ledger_entry`、`RecoveryCompletion` に `with_ledger_records`・`ledger_records` を追加し、`RevocationStore::revoke_credential_with_notice`・`RecoveryFlowStore::complete_recovery` の実装に、台帳の記録が付いた呼び出しの義務を足した（`TASK-616` 6/8・`AUDB-68`・`ORST-9`・`ORST-16`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した（印の要否と名前は人の確認待ち）。
@@ -204,6 +221,7 @@
   移行: 許可の保存を実装する側は、新しい表を流すなら試験専用の 4 つの口を実装する（既定の実装は無い）。流さなければ変更は不要。
 - `fandhe-auth-db-tests` に `contract::identity_link::boundary`（`boundary_cases`・`IdentityLinkInjection`・`IdentityLinkInterrupted`・`IdentityLinkReadBack`・`IdentityLinkRecordCounts`）を追加した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`）。
   既存の `cases` は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。
+- `fandhe-auth-client` の更新の入口に、型 `session_refresh::ReloginNeed`（`#[non_exhaustive]`）とメソッド `SessionRefreshError::relogin_need` を追加した（`TASK-325`・`OCL-56`・`AUDB-20`。名前と対応は人の確認待ち）。更新の誤りから、再ログインが要るかを種類で返す。利用者向けの文言・画面は持たない。
 
 ### Changed
 

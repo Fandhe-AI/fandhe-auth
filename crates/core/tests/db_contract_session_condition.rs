@@ -1,8 +1,8 @@
 //! 操作中のセッションの条件の型の読み取りと `Debug`（`SESS-38`・`SECR-23`・`AAUD-42`）。
 
 use fandhe_auth_core::db_contract::{
-    ActingSessionCondition, AuthenticatedSession, OwnSessionRevocation, PrincipalId, SecretString,
-    SessionHandle, SessionId,
+    ActingSessionCondition, AuthenticatedSession, OwnSessionRevocation, PrincipalId, SessionHandle,
+    SessionId,
 };
 
 const PRINCIPAL: [u8; 4] = [201, 202, 203, 204];
@@ -34,10 +34,10 @@ fn the_debug_form_is_fixed() {
 
 #[test]
 fn own_session_revocation_reads_are_unchanged() {
-    let handle = SessionHandle::new(SecretString::new("tst-handle".to_owned())).expect("handle");
+    let handle = SessionHandle::new("tstHandleAAAAAAAAAAAAA").expect("handle");
     let target = OwnSessionRevocation::new(principal(), handle, session("tst-current"), 42);
     assert!(target.principal() == &principal());
-    assert!(target.handle().secret().expose() == "tst-handle");
+    assert!(target.handle().as_str() == "tstHandleAAAAAAAAAAAAA");
     assert!(target.current().expose() == "tst-current");
     assert!(target.at_ms() == 42);
 }

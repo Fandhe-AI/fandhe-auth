@@ -32,6 +32,7 @@ fn login_unscoped(store: &MemoryStore, who: u8) -> (String, SessionId) {
         SessionValueHash::new(hash),
         NOW,
         FAR,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         NOW,
     )
     .expect("row");

@@ -8,7 +8,7 @@ use std::fmt;
 
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
-    Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
+    Recorded, Rejection, SessionAuthentication, SessionHandle, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
     SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
@@ -47,6 +47,14 @@ const LIFETIME_LIMIT_CHECK: &str = "auth_sessions_lifetime_limit_check";
 /// 表の上限の制約と同じ値（24 時間）。試験で制約の式と照らす。
 pub(crate) const LIFETIME_LIMIT_MS: i64 = 86_400_000;
 
+/// 無操作の期限の長さの上限（ミリ秒。`SESS-19`）。core の既定値が上限でもあるので、そこから取る。
+/// 表の `CHECK` は定数の SQL で書くため同じ値を持ち、食い違いは試験で止める。
+pub(crate) fn idle_timeout_limit_ms() -> i64 {
+    let limit = fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout();
+    // 表せなければ 0 にして、`CHECK` の違反で書き込みを失敗させる。
+    i64::try_from(limit.as_millis()).unwrap_or(0)
+}
+
 /// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
 /// `handle_sha256` は個別失効の識別子の鍵なし SHA-256 で、平文は持たない（SESS-29・SECR-23）。NULL の行は個別失効の対象外。
 /// 表の定義は初期化の SQL だけで、列の無い既存の表には足さない（試験専用。移行は組込み先）。
@@ -61,6 +69,7 @@ pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessio
     expires_at_ms bigint NOT NULL, \
     last_active_at_ms bigint NOT NULL, \
     revoked_at_ms bigint NULL, \
+    idle_timeout_ms bigint NOT NULL CHECK (idle_timeout_ms > 0 AND idle_timeout_ms <= 3600000), \
     scope text NULL CHECK (scope IN ('standard','recovery_passkey_registration')), \
     session_lineage_id bytea NULL CHECK (session_lineage_id IS NULL OR octet_length(session_lineage_id) > 0), \
     handle_sha256 bytea NULL CHECK (handle_sha256 IS NULL OR octet_length(handle_sha256) = 32), \
@@ -91,15 +100,15 @@ const LIST_PRINCIPAL: &str = "SELECT s.created_at_ms, s.auth_time_ms, s.last_act
     WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
 
 const SEED: &str = "INSERT INTO auth_sessions \
-    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms) \
-    VALUES ($1, $2, $3, $4, $2)";
+    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, idle_timeout_ms) \
+    VALUES ($1, $2, $3, $4, $2, LEAST(GREATEST($4::bigint::numeric - $2::bigint::numeric, 1), $5::bigint)::bigint)";
 
 /// 行・本人の結び付き・発行の記録を 1 文で書く。途中で失敗すれば全体が戻る（HOST-11・HOST-12）。先に読まない（AUDB-2）。
 /// `session_lineage_id` は論理名 `lineage_id`（SessionRecordColumn）の列。refresh の系譜の列と JOIN で混ざらない名前にした。
 const INSERT_SESSION: &str = "WITH s AS (\
     INSERT INTO auth_sessions (session_id_sha256, session_lineage_id, created_at_ms, auth_time_ms, \
-    expires_at_ms, last_active_at_ms, revoked_at_ms, handle_sha256) \
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $10) RETURNING row_id), \
+    expires_at_ms, last_active_at_ms, revoked_at_ms, handle_sha256, idle_timeout_ms) \
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $10, $11) RETURNING row_id), \
     p AS (INSERT INTO session_principals (session_row_id, principal_id) \
     SELECT row_id, $8 FROM s RETURNING session_row_id) \
     INSERT INTO session_change_records (session_row_id, kind, at_ms) \
@@ -142,9 +151,11 @@ const READ_AUTH: &str = "SELECT auth_time_ms, scope FROM auth_sessions \
 
 /// 提示された値の 1 文の引き当て（読み取り専用。延長しない。時刻は引数だけ。AUDB-16・AUDB-59）。
 /// `$1` は [`presented_session_id`] の `SessionId` の SHA-256。
+/// 無操作の期限は行の値で判定する（`SESS-19`・`SESS-24`）。和の桁あふれは DB の誤りになり、認証しない。
 const AUTHENTICATE: &str = "SELECT p.principal_id FROM auth_sessions s \
     JOIN session_principals p ON p.session_row_id = s.row_id \
-    WHERE s.session_id_sha256 = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
+    WHERE s.session_id_sha256 = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms \
+    AND $2 < s.last_active_at_ms + s.idle_timeout_ms";
 
 /// スコープは 1 度だけ書く（`scope IS NULL` の条件付き更新）。上書きしない（LIFE-29）。
 const ASSIGN_SCOPE: &str = "WITH upd AS (\
@@ -204,6 +215,13 @@ pub async fn install_session_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         .map(|_| ())
 }
 
+/// 個別失効の識別子の保存の形（鍵なし SHA-256）。
+pub(crate) fn handle_sha256(handle: &SessionHandle) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, handle.as_str().as_bytes())
+        .as_ref()
+        .to_vec()
+}
+
 /// セッション ID の SHA-256（鍵なし）。平文は DB へ送らない（SECR-23）。
 pub(crate) fn session_id_sha256(id: &SessionId) -> Vec<u8> {
     // SECR-16: expose はハッシュ化の直前だけ。
@@ -250,7 +268,8 @@ fn insert_query(row: &SessionRecord, names: Vec<String>) -> Query<'static, Postg
         .bind(row.revoked_at_ms())
         .bind(row.principal().as_bytes().to_vec())
         .bind(names)
-        .bind(row.handle().map(|h| recovery_code::sha256(h.secret())))
+        .bind(row.handle().map(handle_sha256))
+        .bind(row.idle_timeout_ms())
 }
 
 /// 入れ替えで新しい行に書く記録の種別名（渡された順）。`Revocation` は旧い行の失効と一緒に書くので含めない。
@@ -458,6 +477,7 @@ impl PgSessionStore {
             .bind(created_at_ms)
             .bind(auth_time_ms)
             .bind(expires_at_ms)
+            .bind(idle_timeout_limit_ms())
             .execute(&self.pool)
             .await
             .map(|_| ())
@@ -766,6 +786,7 @@ impl SessionStore for PgSessionStore {
                 .fetch_all(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
+            // 識別子はハッシュだけを持つため返せない（そのまま保存する形への変更は次の PR。#7952）。
             rows.iter()
                 .map(|r| {
                     let col = |_: sqlx::Error| StoreError::Unknown;
@@ -849,6 +870,13 @@ mod tests {
         assert_eq!(acting_from_rows(2), Err(StoreError::Unknown));
     }
 
+    // SESS-19: 表の CHECK の上限は core の上限と同じ値。
+    #[test]
+    fn the_schema_idle_limit_matches_the_core_limit() {
+        let want = format!("idle_timeout_ms <= {})", idle_timeout_limit_ms());
+        assert!(SCHEMA_SESSIONS.contains(&want), "{want}");
+    }
+
     #[test]
     fn authenticate_is_one_read_only_statement() {
         let q = AUTHENTICATE.to_ascii_lowercase();
@@ -858,6 +886,7 @@ mod tests {
         }
         assert!(q.contains("revoked_at_ms is null"));
         assert!(q.contains("$2 < s.expires_at_ms"));
+        assert!(q.contains("$2 < s.last_active_at_ms + s.idle_timeout_ms"));
         assert!(q.contains("join session_principals"));
         assert!(!q.contains("$3"));
     }
@@ -1003,6 +1032,7 @@ mod tests {
                 SessionValueHash::new([0; 32]),
                 CREATED,
                 expires,
+                fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
                 CREATED,
             )
         };

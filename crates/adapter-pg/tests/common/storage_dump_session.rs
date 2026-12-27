@@ -87,6 +87,7 @@ pub async fn run_sessions(pool: &PgPool) -> SessionRun {
             SessionValueHash::new(digest),
             CREATED,
             EXPIRES,
+            fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
             CREATED,
         )
         .expect("row");

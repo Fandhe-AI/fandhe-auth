@@ -1,16 +1,18 @@
 //! 領域「認証セッション」の一覧の契約テストの本体（TASK-231 1/8・3/8。SESS-37・SESS-36）。
 //!
 //! `list_principal_sessions` の戻り値で、本人の有効な行だけが出ることと、各項目の時刻・操作中の印を確かめる。
-//! 一覧の行は識別子を持たず並び順も契約に無いため、作成時刻で行を見分けて整列して比べる。
-//! 無操作の期限（SESS-19）・復旧セッションの除外は見ない（未決）。
-//! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・セッション ID・本人を出さない（SECR-23〜27）。
+//! 識別子は、返った行では保存した値と同じことを見る（`None` は許す。SESS-29）。返した識別子はその行だけを失効させることも見る
+//! （識別子を返す実装が個別失効に未対応なら不合格）。並び順は契約に無いため、作成時刻で行を見分けて整列して比べる。
+//! 無操作の期限（SESS-19）の除外（未実装。#8096）と復旧セッションの除外（未決）は見ない。
+//! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・識別子・セッション ID・本人を出さない（SECR-23〜27）。
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-36`・`SESS-37` の確定にも数えない（ACPT-7）。
 
 use super::authenticate::presented;
 use super::{SessionValueHashSource, assign_standard_scope};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, PrincipalId, PrincipalSessionsRevocation, Recorded, RevocationStore, SessionId,
+    ChangeKind, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId,
+    PrincipalSessionsRevocation, Recorded, RevocationStore, SessionHandle, SessionId,
     SessionLineageId, SessionRecord, SessionRevocation, SessionStore,
 };
 
@@ -21,6 +23,8 @@ const CREATED_B: i64 = 2_000;
 const CREATED_REVOKED: i64 = 3_000;
 const CREATED_EXPIRED: i64 = 4_000;
 const CREATED_OTHER: i64 = 5_000;
+/// 識別子を保存しない行。
+const CREATED_UNNAMED: i64 = 3_000;
 /// どの行も未失効・期限内である時刻。
 const BEFORE: i64 = 6_000;
 const REVOKED_AT: i64 = 7_000;
@@ -38,7 +42,8 @@ const TAG: u8 = 0xE9;
 
 /// 一覧の契約のケース表（SESS-37・SESS-36）。
 /// [0] 本人の有効な行だけが出る、[1] 操作中の印は本人の有効な行だけに付く、[2] 他のセッションの失効の後は 1 件だけ残る、
-/// [3] 各項目の作成時刻・最後の操作の時刻・操作中の印。
+/// [3] 各項目の作成時刻・最後の操作の時刻・操作中の印、
+/// [4] 返る識別子はその行に保存した値で、その行だけを失効させる（`SESS-29`）。
 pub fn session_list_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore + RevocationStore + SessionValueHashSource,
@@ -60,6 +65,10 @@ where
             id: "SESS-37/item-times-and-current-mark",
             run: item_values::<S>,
         },
+        Case {
+            id: "SESS-37/listed-handle-is-the-stored-one",
+            run: listed_handles::<S>,
+        },
     ]
 }
 
@@ -75,6 +84,19 @@ async fn login<S: SessionStore + SessionValueHashSource>(
     created_at_ms: i64,
     expires_at_ms: i64,
 ) -> Result<SessionId, String> {
+    let (_, id) = login_with(store, case, who, created_at_ms, expires_at_ms, None).await?;
+    Ok(id)
+}
+
+/// [`login`] に、行に保存する個別失効の識別子を付ける口を足したもの。提示値も返す（呼ぶたびに違う値になる）。
+async fn login_with<S: SessionStore + SessionValueHashSource>(
+    store: &S,
+    case: u8,
+    who: u8,
+    created_at_ms: i64,
+    expires_at_ms: i64,
+    handle: Option<&SessionHandle>,
+) -> Result<(PresentedSession, SessionId), String> {
     // 行ごとに違う値にするため、作成時刻の千の位を番号に使う。
     let n = u8::try_from(created_at_ms / 1_000).map_err(|_| "row number")?;
     let p = presented(TAG, usize::from(case), n).ok_or("presented")?;
@@ -84,16 +106,21 @@ async fn login<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&p),
         created_at_ms,
         expires_at_ms,
+        crate::contract::SEED_IDLE_TIMEOUT,
         created_at_ms,
     )
     .map_err(|_| "record".to_owned())?;
+    let record = match handle {
+        Some(h) => record.with_handle(h.clone()),
+        None => record,
+    };
     store
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
         .map_err(|_| "insert not ok".to_owned())?;
     assign_standard_scope(store, &p, created_at_ms).await?;
     match store.authenticate_session(&p, created_at_ms).await {
-        Ok(Some(a)) => Ok(a.session().clone()),
+        Ok(Some(a)) => Ok((p, a.session().clone())),
         _ => Err("authenticate not ok".to_owned()),
     }
 }
@@ -292,5 +319,100 @@ where
         expect_items(store, &p, Some(&a), LISTED, &current_a, stage).await?;
         let others = [(CREATED_OTHER, TOUCHED_OTHER, false)];
         expect_items(store, &q, None, LISTED, &others, "items of other").await
+    })
+}
+
+/// 本体が作る形（22 文字の正準な base64url）の試験用の識別子。
+fn handle(case: u8, n: u8) -> Result<SessionHandle, String> {
+    let text = format!("{:0>21}A", format!("list-{TAG}-{case}-{n}"));
+    SessionHandle::new(text).ok_or_else(|| "handle".to_owned())
+}
+
+/// 一覧の行が `want`（作成時刻の昇順。行に保存した識別子つき）と対応すること。
+///
+/// 識別子は `None` か保存した値だけを許す。返った識別子を（作成時刻, 値）で返す。
+async fn expect_handles<S: SessionStore>(
+    store: &S,
+    who: &PrincipalId,
+    current: Option<&SessionId>,
+    want: &[(i64, Option<&SessionHandle>)],
+    stage: &str,
+) -> Result<Vec<(i64, SessionHandle)>, String> {
+    let mut rows = store
+        .list_principal_sessions(who, current, BEFORE)
+        .await
+        .map_err(|_| format!("{stage}: list failed"))?;
+    rows.sort_by_key(|r| r.created_at_ms());
+    if !rows
+        .iter()
+        .map(|r| r.created_at_ms())
+        .eq(want.iter().map(|w| w.0))
+    {
+        return Err(format!(
+            "{stage}: unexpected rows: got {}, want {}",
+            rows.len(),
+            want.len()
+        ));
+    }
+    let mut returned = Vec::new();
+    for (row, (created, stored)) in rows.iter().zip(want) {
+        let Some(got) = row.handle() else { continue };
+        if *stored != Some(got) {
+            return Err(format!("{stage}: handle not stored on the row"));
+        }
+        returned.push((*created, got.clone()));
+    }
+    Ok(returned)
+}
+
+fn listed_handles<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore + RevocationStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        const CASE: u8 = 4;
+        let (ha, hb, hq) = (handle(CASE, 1)?, handle(CASE, 2)?, handle(CASE, 5)?);
+        let (va, _) = login_with(store, CASE, P, CREATED_A, EXPIRES, Some(&ha)).await?;
+        let (vb, _) = login_with(store, CASE, P, CREATED_B, EXPIRES, Some(&hb)).await?;
+        let (vc, current) = login_with(store, CASE, P, CREATED_UNNAMED, EXPIRES, None).await?;
+        let (vq, _) = login_with(store, CASE, Q, CREATED_OTHER, EXPIRES, Some(&hq)).await?;
+        let values = [
+            (CREATED_A, va),
+            (CREATED_B, vb),
+            (CREATED_UNNAMED, vc),
+            (CREATED_OTHER, vq),
+        ];
+        let (p, q) = (principal(CASE, P)?, principal(CASE, Q)?);
+
+        let want = [
+            (CREATED_A, Some(&ha)),
+            (CREATED_B, Some(&hb)),
+            (CREATED_UNNAMED, None),
+        ];
+        let returned = expect_handles(store, &p, Some(&current), &want, "own handles").await?;
+        let other = [(CREATED_OTHER, Some(&hq))];
+        expect_handles(store, &q, None, &other, "other handles").await?;
+
+        // 返った識別子は、その行のセッションだけを切る。
+        let mut ended = Vec::new();
+        for (created, listed) in returned {
+            let target =
+                OwnSessionRevocation::new(principal(CASE, P)?, listed, current.clone(), REVOKED_AT);
+            let got = store
+                .revoke_own_session_with_notice(Recorded::new(target, ChangeKind::Revocation))
+                .await;
+            if got != Ok(OwnSessionRevoked::Other) {
+                return Err("listed handle: not revoked".to_owned());
+            }
+            ended.push(created);
+            for (created, value) in &values {
+                match store.authenticate_session(value, AFTER_REVOKE).await {
+                    Ok(found) if found.is_some() != ended.contains(created) => {}
+                    Ok(_) => return Err("listed handle: unexpected validity".to_owned()),
+                    Err(_) => return Err("listed handle: indeterminate".to_owned()),
+                }
+            }
+        }
+        Ok(())
     })
 }

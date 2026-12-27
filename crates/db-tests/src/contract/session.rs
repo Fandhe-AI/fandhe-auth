@@ -7,6 +7,8 @@
 //! 失敗の理由は段の名前と件数だけで、接続 ID・本人・セッション ID を出さない（SECR-23〜27）。
 
 mod authenticate;
+pub(crate) use authenticate::presented;
+mod idle;
 mod insert;
 mod lifetime;
 mod list;
@@ -24,6 +26,7 @@ mod times;
 mod write_record;
 
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
+pub use idle::session_idle_cases;
 pub use insert::insertion_cases;
 pub use lifetime::session_lifetime_cases;
 pub use list::session_list_cases;
@@ -75,6 +78,8 @@ pub fn cases<S: SessionStore>() -> Vec<Case<S>> {
 ///
 /// セッションの確立の契約の操作ではない。未失効のセッションを 1 件置く。同じ ID が既にあれば上書きしない。
 /// 既定の実装は置かない（HOST-23）。
+///
+/// 置く行の無操作の期限の長さは上限（1 時間）以下にし、ケースが認証の通りを期待する時刻で切れないようにする（`SESS-19`）。
 pub trait SessionSeed: Send + Sync {
     /// 未失効のセッションを 1 件保存する（確立の手段 `origin` と本人つき）。
     fn seed_session(

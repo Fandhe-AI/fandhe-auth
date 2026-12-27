@@ -289,6 +289,7 @@ async fn issuer_session(pool: &PgPool) -> (AuthenticatedSession, SecretString) {
         SessionValueHash::new(hash),
         BEFORE,
         EXPIRY,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         BEFORE,
     )
     .expect("issuer row");

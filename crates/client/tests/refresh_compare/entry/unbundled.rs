@@ -27,13 +27,23 @@ pub(super) fn fixture(composition: Composition, initial: RefreshId) -> Fixture {
     }
 }
 
+/// 1 試行の件数と、要求ごとの結果。
+pub(super) struct Trial {
+    pub(super) tally: TrialTally,
+    /// 並列の要求の結果（`observed` は 0）。
+    pub(super) got: Vec<Got>,
+    /// 直後の更新の結果（`observed` は 1）。
+    pub(super) next: Got,
+    pub(super) fx: Fixture,
+}
+
 /// 全要求が送信の直前に並んでから送る。成功と拒否のほかが出たら判定不能にする（AUDB-6）。
-fn run_trial(
+pub(super) fn run_trial(
     trial: usize,
     composition: Composition,
     width: usize,
     provider: &FakeProvider,
-) -> Result<TrialTally, TrialError> {
+) -> Result<Trial, TrialError> {
     let fx = fixture(composition, provider.initial());
     let gate = Gate {
         width,
@@ -88,7 +98,7 @@ fn run_trial(
         Got::Access(_) => assert!(!relogin_required),
         _ => return Err(TrialError::Indeterminate { trial }),
     }
-    Ok(TrialTally {
+    let tally = TrialTally {
         requested: width,
         renewed,
         rejected,
@@ -96,6 +106,12 @@ fn run_trial(
         provider_arrivals: arrivals,
         max_in_flight,
         relogin_required,
+    };
+    Ok(Trial {
+        tally,
+        got,
+        next,
+        fx,
     })
 }
 
@@ -110,7 +126,11 @@ pub(super) fn run_all(
 ) -> CompareReport {
     let config = config(composition, width);
     let tallies = (0..config.trials())
-        .map(|trial| run_trial(trial, composition, width.get(), &provider()).expect("trial"))
+        .map(|trial| {
+            run_trial(trial, composition, width.get(), &provider())
+                .expect("trial")
+                .tally
+        })
         .collect();
     CompareReport { config, tallies }
 }

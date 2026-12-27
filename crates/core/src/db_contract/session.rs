@@ -12,6 +12,7 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
+use super::SessionHandle;
 use super::{
     PrincipalId, Recorded, SessionAuthentication, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRenewal, SessionScopeAssignment, StoreError,
@@ -147,14 +148,15 @@ impl SessionRevocation {
 /// 本人のセッションの一覧の 1 行（仮称。`AUDB-47`・`SESS-28`）。欄は private。
 ///
 /// セッション値・`SessionId`・ハッシュ・本人 ID は持たない（SESS-2・SESS-3・SECR-23）。
-/// 欄は仮置きで、個別の失効に使う識別子は未決（決める人は利用者）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 欄は仮置き。個別の失効に使う識別子は任意の欄（`SESS-29`・`SESS-37`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrincipalSessionSummary {
     created_at_ms: i64,
     auth_time_ms: Option<i64>,
     last_active_at_ms: i64,
     expires_at_ms: i64,
     is_current: bool,
+    handle: Option<SessionHandle>,
 }
 
 impl PrincipalSessionSummary {
@@ -172,7 +174,20 @@ impl PrincipalSessionSummary {
             last_active_at_ms,
             expires_at_ms,
             is_current,
+            handle: None,
         }
+    }
+
+    /// 行に保存した個別失効の識別子を付ける（`SESS-29`・`SESS-37`）。
+    #[must_use]
+    pub fn with_handle(mut self, handle: SessionHandle) -> Self {
+        self.handle = Some(handle);
+        self
+    }
+
+    /// 個別失効の識別子。`None` の行はこの一覧からは指せないので、個別失効の操作を出さない。
+    pub fn handle(&self) -> Option<&SessionHandle> {
+        self.handle.as_ref()
     }
 
     /// 作成時刻。
@@ -309,6 +324,8 @@ pub trait SessionStore: Send + Sync {
     /// - 識別子: ある行は `RevocationStore::revoke_own_session_with_notice` が引ける形で保存する（`SESS-29`）。
     /// - 時刻: 記録の時刻を含め `record` の欄だけを使い、DB の時計を読まない（`AUDB-16`）。成否不明は `Unknown`（`AUDB-28`）。
     ///   DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
+    /// - 無操作の期限: `record.idle_timeout_ms()` を渡された値のまま保存し、後から設定で書き換えない（`SESS-24`）。
+    ///   値の欠けた行を「無制限」と読まない。
     /// - 認証時刻なし: `record` の `auth_time` が `None` なら値なしのまま保存し、作成時刻などで埋めない（`IDLK-17`・`IDLK-24`）。
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` を含める（型では縛れない）。スコープは保存しない
@@ -405,8 +422,11 @@ pub trait SessionStore: Send + Sync {
     /// 提示されたセッションの値から（セッション ID, 本人）を 1 回の操作で引く（`AUDB-59`。検討中）。
     ///
     /// - 読み取り専用: 行も記録も変えない。延長（`touch_session`）はしない。
-    /// - 戻り値: 未失効で `now_ms < expires_at` の行に一致したときだけ `Some`。未知の値・失効済み・期限切れ
-    ///   （`now_ms == expires_at` を含む）は区別せず `None`（THRT-25・SESS-21・AUDB-21）。本人を引けない行も `None`（fail-closed。仮置き）。
+    /// - 戻り値: 未失効で `now_ms < expires_at` かつ `now_ms < last_active_at + idle_timeout`（行の値。`SESS-19`）の
+    ///   行に一致したときだけ `Some`。未知の値・失効済み・期限切れ（どちらの期限もちょうどを含む）は区別せず `None`
+    ///   （THRT-25・SESS-21・AUDB-21）。本人を引けない行も `None`（fail-closed。本人の扱いは仮置き）。
+    ///   和を表せないときは `None` か保存先の誤りで、`Some` にしない（PostgreSQL の参照実装は `bigint` の桁あふれを誤りで返す）。
+    ///   今の設定は参照しない（`SESS-24`）。
     /// - 時刻: 引数の `now_ms` だけで判定し、DB・プロセスの時計を読まない（AUDB-16）。
     /// - 1 回: セッションと本人は 1 つの操作（1 文）で引き、行を読んでから本人を読む 2 往復に割らない（AUDB-2・AUDB-59）。
     ///   型では縛れない実装の義務で、確かめは TASK-625 の後続の段が持つ。
@@ -438,8 +458,10 @@ pub trait SessionStore: Send + Sync {
     /// 呼び出し側の義務: 同じ `now_ms` で有効と判定した認証の後にだけ呼ぶ。間引き（`T_touch`。SESS-20）は
     /// 呼び出し側が読んだ `last_active_at` で行い、この操作の条件は変えない。
     ///
-    /// 未決（決める人は利用者。TASK-598 の計画で伺う）: 無操作の期限（SESS-19）を条件に入れるか、
-    /// 間引きの置き場（SESS-20 の置き場の追記との揃え方）。一様の拒否の種別（THRT-25 は種別を 1 つに揃えることだけを求める）は
+    /// 無操作の期限が切れた行は、この操作（#1134）・refresh の回転（#1135。更新もしない）・ほかの操作（#8096。一覧に出さない）で
+    /// 拒否すると決まっていて、まだ入れていない。失効には条件を足さない。
+    ///
+    /// 未決（決める人は利用者。TASK-598 の計画で伺う）: 間引きの置き場（SESS-20 の置き場の追記との揃え方）。一様の拒否の種別（THRT-25 は種別を 1 つに揃えることだけを求める）は
     /// 本書では `Expired` を仮置きするが、決まるまで実装側が従うべき必須要件にしない。
     fn touch_session(
         &self,
@@ -553,8 +575,14 @@ pub trait SessionStore: Send + Sync {
     /// - 失効の入力にしない: 一覧を読んでから失効を書く 2 往復の形を作らない（AUDB-2。失効は
     ///   `RevocationStore::revoke_principal_sessions_with_notice`）。
     /// - 成否不明は `Unknown`（空と読まない。AUDB-28）。誤りに DB の誤りコード・問い合わせ文を出さない（AUDB-5）。
+    /// - 識別子: 返すのはその行に保存した値だけ（[`PrincipalSessionSummary::with_handle`]）。返せない保存先と識別子の
+    ///   無い行は `None` とし、別の値（ハッシュ・`SessionId`・行の番号）で埋めない（`SESS-29`）。識別子を返す保存先は
+    ///   `RevocationStore::revoke_own_session_with_notice` にも対応する（案で、人の確認待ち）。
+    /// - 形に合わない保存値: [`SessionHandle::new`](super::SessionHandle::new) が拒む値は、黙って `None` の行にせず
+    ///   [`StoreError::Unknown`] を返す（案で、人の確認待ち）。1 件でもあると、その本人の一覧の全体が返らない。
     ///
-    /// 未決（決める人は利用者）: 欄・並び順・個別の失効の識別子、無操作の期限（SESS-19）を条件に入れるか。AUDB-47 は検討中。
+    /// 無操作の期限（SESS-19）が切れた行は一覧に出さないと決まっていて、まだ入れていない（#8096）。
+    /// 未決（決める人は利用者）: 欄・並び順。AUDB-47 は検討中。
     fn list_principal_sessions(
         &self,
         principal: &PrincipalId,

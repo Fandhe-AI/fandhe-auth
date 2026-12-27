@@ -89,6 +89,13 @@ impl Store {
 }
 
 impl CredentialStore for Store {
+    fn register_additional_credential(
+        &self,
+        a: &fandhe_auth_core::db_contract::CredentialAddition,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.creds.register_additional_credential(a)
+    }
+
     fn register_credential(
         &self,
         c: &NewCredential,

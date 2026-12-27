@@ -39,6 +39,8 @@ const TAG_AGREE: u8 = 0xD3;
 /// 行を作る関数を通らない書き込みの代わりにも使う（[`super::session_lifetime_cases`]）。保存先が持つ期限の検査が
 /// 掛かる書き込みにし、この口の中だけで検査を真似ない。
 /// 既定の実装は置かない（HOST-23）。
+///
+/// 置く行の無操作の期限の長さは上限（1 時間）以下にし、ケースが認証の通りを期待する時刻で切れないようにする（`SESS-19`）。
 pub trait SessionPresentedSeed: Send + Sync {
     /// 未失効のセッションを 1 件保存する。
     fn seed_presented_session(
@@ -72,7 +74,7 @@ pub fn revoked_authentication_cases<S: SessionStore + SessionPresentedSeed>() ->
 }
 
 /// 実行時に作る提示値（SECR-26・SECR-27）。ソースにコミットしない。試験専用の疑似乱数で、暗号用ではない。
-pub(super) fn presented(tag: u8, attempt: usize, sub: u8) -> Option<PresentedSession> {
+pub(crate) fn presented(tag: u8, attempt: usize, sub: u8) -> Option<PresentedSession> {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     let part = |salt: u64| {
@@ -273,7 +275,8 @@ fn concurrent<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'
 
 /// AUDB-59（AUDB-21）: 認証の `Some`・`None` と延長の `Ok`・`Rejected` が、同じ状態で食い違わないこと。
 /// 未失効（`Some` と `Ok`）、期限の境界 `now == expires`（`None` と `Rejected`。SESS-21・AUDB-16）、失効の後（同）、未知の値（`None`）。
-/// 延長は最終の活動時刻だけを変え、未失効・期限の判定を変えないので、認証の後に延長を呼んでも結果は変わらない。
+/// 延長は最終の活動時刻だけを変え、失効と絶対期限の判定を変えない。無操作の期限の中では、認証の後に延長を呼んでも結果は
+/// 変わらない。無操作の期限が切れた行と延長の関係は、このケースで見ない（#1134）。
 fn agrees_with_touch<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         for attempt in 0..ATTEMPTS {
