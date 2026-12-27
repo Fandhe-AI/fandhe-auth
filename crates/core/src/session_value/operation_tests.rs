@@ -137,17 +137,19 @@ fn sess_19_only_an_accepted_cookie_request_counts() {
     );
 }
 
-// SESS-19: 拒否された要求は、繰り返しても操作にならず時刻を動かさない。
+// SESS-19: 拒否された要求は、繰り返しても操作にならず時刻を動かさない。模擬の更新は行を変えないので、呼び出し列も見る。
 #[test]
 fn sess_19_a_rejected_request_does_not_revive_the_session() {
     let model = Model::default();
     let value = login(&model, DAY_MS);
     let before = model.last_active_of(&value);
+    model.take_calls();
     for now_ms in [AT + idle_ms(), AT + idle_ms() + 1_000] {
         let result = authenticate(&model, Some(&value), now_ms);
         assert!(result.as_ref().err() == Some(&SessionAuthError::Invalid));
         assert_eq!(SessionUse::CookieRequest(&result).operation(), None);
         assert_eq!(model.last_active_of(&value), before);
+        assert!(model.take_calls() == [Call::Authenticate], "no touch");
     }
 }
 
