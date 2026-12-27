@@ -143,6 +143,13 @@ fn orst16_completion_accepts_only_well_formed_ledger_records() {
         vec![record(1, LedgerChange::credential_removal(id(2)))],
         vec![record(1, LedgerChange::principal_deletion(principal()))],
         vec![without_actor],
+        vec![LedgerRecord::new(
+            LedgerSeq::new(1).expect("seq"),
+            LedgerChange::automatic_mark(),
+            Some(LedgerActor::AutomaticMark),
+            5,
+            None,
+        )],
     ];
     for records in refused {
         assert!(base().with_ledger_records(records).is_none());

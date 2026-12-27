@@ -248,7 +248,9 @@ async fn passkeys_of<C: CredentialStore>(
 /// 組み立ての拒否を契約の結果にする。列挙子が増えたらコンパイルが止まるよう wildcard を置かない。
 fn refused(error: LedgerEntryError) -> StoreError {
     match error {
-        LedgerEntryError::HumanActorRequired => StoreError::Rejected(Rejection::ActorNotAccepted),
+        LedgerEntryError::HumanActorRequired | LedgerEntryError::AutomaticMarkRequired => {
+            StoreError::Rejected(Rejection::ActorNotAccepted)
+        }
     }
 }
 
