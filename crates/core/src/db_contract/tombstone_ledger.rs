@@ -128,6 +128,27 @@ impl LedgerEntryKind {
             Self::Mark => matches!(actor, Some(LedgerActor::AutomaticMark)),
         }
     }
+
+    /// actor を拒むときの誤り。種類が増えたらコンパイルが止まるよう wildcard を置かない。
+    fn actor_refusal(self) -> LedgerEntryError {
+        match self {
+            Self::CredentialRemoval
+            | Self::RecoveryCredentialRemoval
+            | Self::PrincipalSuspension
+            | Self::PrincipalReactivation
+            | Self::PrincipalDeletion
+            | Self::SigningKeyRetirement
+            | Self::ApiKeyRevocation
+            | Self::PrincipalApiKeysRevocation
+            | Self::IdentityUnlink
+            | Self::TotpRemoval
+            | Self::ContactChange
+            | Self::ConsentWithdrawal
+            | Self::ConnectionDisable
+            | Self::ConnectionReenable => LedgerEntryError::HumanActorRequired,
+            Self::Mark => LedgerEntryError::AutomaticMarkRequired,
+        }
+    }
 }
 
 /// 追記する 1 件。[`NewLedgerEntry::new`] だけで作れ、actor を省けない。
@@ -183,10 +204,7 @@ impl NewLedgerEntry {
         writer: LedgerWriterId,
     ) -> Result<Self, LedgerEntryError> {
         if !change.kind().accepts_actor(Some(&actor)) {
-            return Err(match change.kind() {
-                LedgerEntryKind::Mark => LedgerEntryError::AutomaticMarkRequired,
-                _ => LedgerEntryError::HumanActorRequired,
-            });
+            return Err(change.kind().actor_refusal());
         }
         Ok(Self {
             change,
