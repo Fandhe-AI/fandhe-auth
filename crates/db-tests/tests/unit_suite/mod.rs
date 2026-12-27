@@ -630,7 +630,7 @@ impl fandhe_auth_db_tests::contract::session::SessionRecordFailure for Unit {
     }
 }
 
-// 依存ポートの全件不合格の対照。待つ上限は即時に解決する。
+// 依存ポートの不合格の対照（入口ごとに 1 件以上の不合格）。待つ上限は即時に解決する。
 static UNIT_CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MAX);
 
 impl fandhe_auth_core::ports::Clock for Unit {

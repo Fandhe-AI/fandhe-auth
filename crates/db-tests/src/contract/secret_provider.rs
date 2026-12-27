@@ -182,14 +182,18 @@ async fn rejects_unknown<S: SecretProviderProbe>(p: &S) -> Result<(), String> {
         &[(A, value(VALUE_A)), (B, value(VALUE_B)), (EMPTY, empty)],
     )
     .await?;
-    for (conn, case) in UNREGISTERED.into_iter().chain([(EMPTY, "empty-secret")]) {
-        if call(p, &id(conn)?)
-            .await
-            .map_err(|b| b.reason(case))?
-            .is_ok()
-        {
-            return Err(format!("{case}: accepted"));
+    for (conn, case) in UNREGISTERED {
+        match call(p, &id(conn)?).await.map_err(|b| b.reason(case))? {
+            Err(SecretError::Missing) => {}
+            Ok(_) => return Err(format!("{case}: accepted")),
+            Err(_) => return Err(format!("{case}: another error kind")),
         }
+    }
+    // 空の秘密は、誤りなら種別を問わない（`HOST-3`）。
+    let case = "empty-secret";
+    let got = call(p, &id(EMPTY)?).await;
+    if got.map_err(|b| b.reason(case))?.is_ok() {
+        return Err(format!("{case}: accepted"));
     }
     Ok(())
 }

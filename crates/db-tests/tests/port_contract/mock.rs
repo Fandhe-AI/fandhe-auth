@@ -166,6 +166,7 @@ pub enum SecretMode {
     SoundLazy,
     FirstSecret,
     AcceptUnknown,
+    UnknownIsUnavailable,
     AcceptEmpty,
     CollapseKinds,
     HideFailure,
@@ -218,6 +219,7 @@ impl TestSecrets {
         let Some(row) = rows.iter().find(|r| &r.conn == conn) else {
             return match self.mode {
                 SecretMode::AcceptUnknown => self.made(conn, &rows[0].secret),
+                SecretMode::UnknownIsUnavailable => Some(Err(SecretError::Unavailable)),
                 _ => Some(Err(SecretError::Missing)),
             };
         };
@@ -408,6 +410,7 @@ pub enum HttpMode {
     Sound,
     NoCheck,
     FirstOnly,
+    Ipv4Only,
     ResolveAgain,
     RetryNoCheck,
     LaterSendNoCheck,
@@ -473,6 +476,20 @@ impl TestHttp {
         match self.mode {
             HttpMode::NoCheck => {}
             HttpMode::FirstOnly => check_plugin_resolution(addrs.get(..1).unwrap_or(&[]))?,
+            // IPv4 と IPv4 射影だけを検査し、素の IPv6 を通す。
+            HttpMode::Ipv4Only => {
+                let v4: Vec<IpAddr> = addrs
+                    .iter()
+                    .filter(|a| match a {
+                        IpAddr::V4(_) => true,
+                        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some(),
+                    })
+                    .copied()
+                    .collect();
+                if addrs.is_empty() || !v4.is_empty() {
+                    check_plugin_resolution(&v4)?;
+                }
+            }
             _ => check_plugin_resolution(addrs)?,
         }
         addrs.first().copied().ok_or(OutboundError::Denied)

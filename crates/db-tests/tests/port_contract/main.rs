@@ -100,6 +100,7 @@ fn host24_secret_provider_contract_passes_and_detects() {
             &[own, kinds, silent, rotation, concurrent][..],
         ),
         (SecretMode::AcceptUnknown, &[unknown][..]),
+        (SecretMode::UnknownIsUnavailable, &[unknown][..]),
         (SecretMode::AcceptEmpty, &[unknown][..]),
         (SecretMode::CollapseKinds, &[kinds, silent][..]),
         (SecretMode::HideFailure, &[kinds, rotation][..]),
@@ -157,6 +158,7 @@ fn host7_host8_outbound_contract_passes_and_detects() {
     for (mode, expected) in [
         (HttpMode::NoCheck, &[resolved, rebinding, retry][..]),
         (HttpMode::FirstOnly, &[resolved, retry][..]),
+        (HttpMode::Ipv4Only, &[resolved][..]),
         (HttpMode::ResolveAgain, &[rebinding, retry][..]),
         (HttpMode::RetryNoCheck, &[retry][..]),
         (HttpMode::LaterSendNoCheck, &[rebinding][..]),

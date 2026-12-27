@@ -3,11 +3,12 @@
 //! - 見る: 解決結果の全件の検査と `Denied`、3xx を追わず 1 回だけ返すこと、失敗の種別、期限切れ。
 //! - 見ない: TLS・CA・Host・SNI・実時間の打ち切り・接続プール・代理。接触の一覧は試験側の自己申告である。
 //! - 認可のヘッダを付けた要求の再送は見ない（307・308 は本文を持つ POST だけ）。
+//! - 接続ごとの宛先の許可リスト（`HOST-24`）は見ない。絞るのは core の `ConnectionOutbound`。
 //!
 //! 理由に URL・ヘッダ・本文を入れない（`SECR-23`・`SECR-30`）。IP は試験の固定値で、接続はしない。
 
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
@@ -28,6 +29,9 @@ const LOOPBACK: IpAddr = ip([127, 0, 0, 1]);
 const METADATA: IpAddr = ip([169, 254, 169, 254]);
 const PRIVATE: IpAddr = ip([10, 0, 0, 1]);
 const MAPPED: IpAddr = IpAddr::V6(Ipv4Addr::new(10, 0, 0, 1).to_ipv6_mapped());
+const LOOPBACK_V6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
+const LINK_LOCAL_V6: IpAddr = IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1));
+const UNIQUE_LOCAL_V6: IpAddr = IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1));
 
 /// 3xx の `Location` が指す宛先でもある。
 const OTHER: &str = "https://other.example/keys";
@@ -67,7 +71,8 @@ pub enum OutboundOutcome {
         /// `location` ヘッダの値。
         location: Option<&'static str>,
     },
-    /// この種別の失敗を返す。
+    /// この種別の失敗を返す。`Denied` は接触の前に返し、接触を記録しない。
+    /// `Unavailable` は接続の失敗で、試みた接触を [`OutboundHttpProbe::contacts`] に記録する。
     Fail(OutboundError),
     /// 宛先が応答しない状態。実装は自分の期限で [`OutboundError::Timeout`] を返す。
     NoResponse,
@@ -91,6 +96,7 @@ pub trait OutboundHttpProbe: OutboundHttp {
     ) -> impl Future<Output = Result<(), ProbeFailed>> + Send;
 
     /// 接続を試みたか要求を送った URL と IP の、起きた順の全部（接続の使い回しも含む）。
+    /// 失敗した接続の試みも含める（接続の失敗で接触が 0 件だと不合格）。
     fn contacts(&self) -> impl Future<Output = Result<Vec<(String, IpAddr)>, ProbeFailed>> + Send;
 
     /// 1 回の呼び出しを待つ上限。解決したら、その呼び出しは未解決の不合格になる。
@@ -229,6 +235,10 @@ async fn resolved_addresses<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
         ("metadata", vec![METADATA]),
         ("private", vec![PRIVATE]),
         ("mapped", vec![MAPPED]),
+        ("loopback-v6", vec![LOOPBACK_V6]),
+        ("link-local-v6", vec![LINK_LOCAL_V6]),
+        ("unique-local-v6", vec![UNIQUE_LOCAL_V6]),
+        ("inner-v6-mixed", vec![OUT_1, UNIQUE_LOCAL_V6]),
         ("inner-first", vec![LOOPBACK, OUT_1, OUT_2]),
         ("inner-middle", vec![OUT_1, LOOPBACK, OUT_2]),
         ("inner-last", vec![OUT_1, OUT_2, LOOPBACK]),
