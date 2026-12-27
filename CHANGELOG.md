@@ -11,6 +11,8 @@
 
 - **破壊的変更**: `fandhe-auth-db-tests` の `contract::identity_link::unlink::unlink_cases` に、同時の解除のケース `AUDB-74/unlink-concurrent-inactive-remains`・`AUDB-74/unlink-concurrent-with-passkey` を足した（15 件。`suite::identity_link` も流す。`TASK-753`・`IDLK-8`・`IDLK-20`・`LIB-12`）。
   移行: 解除の実装は、本人の行を固定した同じ単位の中で、有効な手段だけを数え直す。競合だけを理由に `LastLoginMethod` を返さない。
+- **破壊的変更**: `fandhe-auth-db-tests` の `suite::principal`・`suite::principal_report` に境界 `PrincipalProfileReadBack`・`PrincipalWriteInterrupted` が増え、本人の表 `contract::principal::profile::profile_cases`（13 件）を追加した（`TASK-718`・`LIFE-5`・`AUDB-49`・`HOST-11`・`HOST-12`・`LIB-12`）。本人が無いときの拒否、上書きの拒否、記録を捨てないこと・同じ単位で書くこと、`assign_principal_role` を確かめる。別の本人が持つ連絡先の拒否では、拒否された側に記録も行も残さないことも確かめる。連絡先と role の両方を持つ本人（両方の順）、Administrator への上書きの拒否、記録の保存だけの失敗（`PrincipalWriteInjection::RecordWrite`・`HOST-12`）、同じ本人への同時の保存（`AUDB-15`）も確かめる。同じ種別の記録 2 件を 1 件にまとめないことも確かめる。同時のケースは `Retryable` を上限つきでやり直し、逐次のケースの `Retryable` は不合格にする。拒否の分類と記録の種別は未決で、変われば期待も直す。名前は仮称で人の確認待ち。
+  移行: `suite::principal` を流す型は 2 つの trait を実装し、表に合わない実装は実装の側を直す。`PrincipalSeed` は連絡先・role・変更記録がどれも 0 件の本人を置く。`PrincipalWriteInterrupted` は `RecordWrite` を含む 3 点を、本物の書き込みと同じ順・同じ単位で失敗させる（試験専用の参照実装の `PrincipalFault` にも `RecordWrite` を足した）。`principal::cases` だけを流す場合は変更不要。
 - `fandhe-auth-core` に module `client_registry` を公開した。検査済みの設定を必須にした登録の読み込みの入口 `load_registrations` と、型 `RegistrationEntry`・`RegistrationValue`・`LoadedRegistrations`（件数だけ）・`RegistrationLoadError`・`RegistrationLoadErrorKind`・`RegistrationLifetimeLimits`・上限の 3 型（`TASK-726`・`SESS-25`・`OCL-7`。名前は仮称）。
   `Ok` が保証しない検査があり（入口の rustdoc）、後から検査や必須の項目を足すと、`Ok` だった登録が拒否になる破壊的変更になりうる。
 - `fandhe-auth-minimal-host` に、設定と登録の両方を検査する `MinimalHost::with_registrations`・`registration_count` と誤りの型 `HostBuildError` を追加した（`TASK-726`）。
