@@ -20,6 +20,7 @@ use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, R
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use tokio::sync::Barrier;
 
 const REJECTED: Result<(), StoreError> = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
 const T0: i64 = 1_000;
@@ -164,11 +165,17 @@ async fn parallel_starts_with_one_code_succeed_once_for_each_principal() {
 
     let mut not_once = 0;
     for code in codes.iter().step_by(usize::from(CODES)) {
+        // 全タスクがそろってから開始を呼ぶ（順に起動した分が先に終わらないようにする）。
+        let gate = Arc::new(Barrier::new(usize::try_from(PARALLEL).expect("parallel")));
         let tasks: Vec<_> = (0..PARALLEL)
             .map(|_| {
                 let flow = flow.clone();
+                let gate = gate.clone();
                 let presented = code.presented_by(code.owner);
-                tokio::spawn(async move { start(&flow, presented).await })
+                tokio::spawn(async move {
+                    gate.wait().await;
+                    start(&flow, presented).await
+                })
             })
             .collect();
         let (mut ok, mut rejected) = (0, 0);
