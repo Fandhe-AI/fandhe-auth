@@ -195,3 +195,39 @@ origin/main を取り込んだ状態に、確認コードの印の残り時間�
 ### 後続への引き継ぎ
 
 - #1742・#1743（再発行）。
+
+## 5/6（#1742）再発行
+
+対象は `LIFE-28`（関連 `LIFE-24`・`LIFE-29`・`SESS-38`・`SESS-45`・`AUDB-49`・`IRUI-18`）。
+
+再発行の入口（`reissue_recovery_codes_with_session`）は 2/6 と `TASK-236` で入っている。この段は試験・説明・記録だけで、本番の振る舞い・公開 API・契約の trait は変えていない。
+
+### 作った試験
+
+- `recovery_code_redeem/tests/reissue_tests.rs`（〔モック〕。本番の入口で発行・再発行し、段 1・段 2 に通す）
+  - 再発行の前は旧い 8 本が段 1 を通る。後は旧い 8 本が全て `CodeRejected` で受理 0 件、新しい 8 本は全て復旧を開始できる。
+  - 別の本人の 8 本は変わらない。使用済みの 1 本は再発行の後も拒否のまま。
+  - 段 1 を通した後に再発行された旧いコードは、段 2 で拒否する。
+  - 鮮度の窓の外の再発行は `ReauthRequired` で旧い 8 本が使えるまま。窓の内では使えなくなる。
+  - 陰性対照: 旧い組を残す保存先では、同じ集計が受理を報告する。
+- `adapter-pg/tests/recovery_start_concurrent_pg.rs`（〔仮想〕）: 契約の口で再発行した後、旧い 8 本の開始は全て `AlreadyConsumed` で行の件数は変わらず、新しい 8 本と別の本人の 8 本は成功する。入口と生成部は crate 内だけの公開なので、この試験は通らない。
+- `recovery_screen.rs` の説明に、始める画面が `/passkeys` の「復旧コード」の節であること（`IRUI-18`）を足した。表と型は変えていない。
+
+### 流した試験（2026-12-27）
+
+- `cargo test -p fandhe-auth-core --locked --lib recovery_code`: 45 件 passed、failed 0、終了コード 0。
+- 走査の統合試験 `important_operation_gate_scan`・`attempt_gate_scan`・`recovery_screen_scan`・`recovery_means_scan`・`free_text_judgement_scan`・`external_strength_scan`: failed 0。走査の表は直していない。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test recovery_start_concurrent_pg -- --ignored`: 3 件 passed、failed 0、終了コード 0。
+- `make lint`・`make build`・`make test`（passed 7437・failed 0・ignored 360）・`make check`・`make secret-scan`（0 件）は終了コード 0。
+- 手元の変異（コミットしない）: 模擬の保存先の失効を外すと 3 件が失敗し、入口の鮮度の窓を 2 倍にすると再認証の試験 1 件が失敗した。戻した後の本番コードの差分は説明だけ。
+
+### 限界
+
+- 再発行の入口が passkeys の画面の「復旧コード」の節にあること（#1742 の受け入れ条件）は、本体では満たさない。画面の実行は組込み先の担当（`LIB-1`・`D-2026-12-05-3`）で、画面の作業は `TASK-164`（#4049）が追う。この条件の数え方は利用者の判断。
+- 〔モック〕と参照実装の〔仮想〕の合格で `LIFE-28`・`LIFE-24` を満たした・確定にしたとは読まず、組込み先の合格にも数えない（`ACPT-7`・`CG-2`）。
+- `security-auditor` の監査は未実施（この実装の実行環境ではサブエージェントを起動できない）。
+
+### この段で扱わないもの・引き継ぎ
+
+- 再認証なし・復旧セッションでの再発行を件数を重ねて拒否する試験は #1743（6/6）。
+- 停止中・削除済みの本人の拒否は #2331、再発行の通知の記録（`LIFE-21`）は `TASK-254`。

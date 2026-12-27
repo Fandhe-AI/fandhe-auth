@@ -15,9 +15,9 @@ use fandhe_auth_secret::SecretString;
 use super::finish_tests::{OpenedStart, STATE_EXP, block_on, principal, runtime_value};
 use super::{allow, run};
 use crate::db_contract::{
-    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PrincipalId, Recorded,
-    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, StoreError,
-    WebauthnStateId,
+    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
+    PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
+    Rejection, StoreError, WebauthnStateId,
 };
 use crate::invitation::binding::RegistrationStateUse;
 use crate::invitation::finish::{
@@ -26,8 +26,8 @@ use crate::invitation::finish::{
     verify_registration_finish,
 };
 use crate::invitation::{
-    InviteInvalid, InviteLookup, InviteLookupFailed, InviteRecord, InviteRecordView,
-    InviteRedeemError, InviteUseState, InviteValueFormat, redeem_invite_start,
+    InvitationVerifyError, InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat,
+    verify_invitation,
 };
 use crate::passkey_state::consume_tests::MemStore;
 use crate::passkey_state::{StateBinding, StateId, issue_state, store_id_from_text};
@@ -204,6 +204,23 @@ impl SharedStore {
         Ok(())
     }
 
+    /// 招待の読み取りだけ。
+    fn find(&self, presented: &SecretString) -> InviteRecord {
+        let rows = self.rows.lock().unwrap();
+        let found = rows
+            .invitations
+            .iter()
+            .find(|i| i.value.expose() == presented.expose());
+        found.map_or(InviteRecord::NotFound, |i| {
+            let state = if i.consumed {
+                InviteUseState::Consumed
+            } else {
+                InviteUseState::Unused
+            };
+            InviteRecord::Found(InviteRecordView::new(INVITE_EXP, state))
+        })
+    }
+
     /// state・招待・credential・結び付けの全一致だけを返す。
     fn match_attempt(&self, replay: &RegistrationReplay) -> Option<PrincipalId> {
         let rows = self.rows.lock().unwrap();
@@ -251,23 +268,12 @@ impl InvitationStore for SharedStore {
     ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
         ready(Ok(self.match_attempt(replay)))
     }
-}
 
-impl InviteLookup for SharedStore {
-    fn find(&self, presented: &SecretString) -> Result<InviteRecord, InviteLookupFailed> {
-        let rows = self.rows.lock().unwrap();
-        let found = rows
-            .invitations
-            .iter()
-            .find(|i| i.value.expose() == presented.expose());
-        Ok(found.map_or(InviteRecord::NotFound, |i| {
-            let state = if i.consumed {
-                InviteUseState::Consumed
-            } else {
-                InviteUseState::Unused
-            };
-            InviteRecord::Found(InviteRecordView::new(INVITE_EXP, state))
-        }))
+    fn find_invitation(
+        &self,
+        invitation: &PresentedInvitation,
+    ) -> impl Future<Output = Result<InviteRecord, StoreError>> + Send {
+        ready(Ok(self.find(invitation.secret())))
     }
 }
 
@@ -378,14 +384,14 @@ impl World {
     }
 
     /// 招待の値で `invite/start` の判定を行う。
-    fn invite_start(&self, start: &OpenedStart) -> Result<(), InviteRedeemError> {
+    fn invite_start(&self, start: &OpenedStart) -> Result<(), InvitationVerifyError> {
         let format = InviteValueFormat::new(8, 64).unwrap();
         let value = start.presented_invitation();
-        run(redeem_invite_start(
+        run(verify_invitation(
             &allow(),
-            Some(value.secret()),
-            &format,
             &self.store,
+            Some(value),
+            &format,
             NOW,
         ))
         .map(|_| ())
@@ -476,7 +482,7 @@ fn used_invitations_never_start_again() {
     assert!(
         results
             .iter()
-            .all(|r| *r == Err(InviteRedeemError::Invalid(InviteInvalid)))
+            .all(|r| *r == Err(InvitationVerifyError::Invalid))
     );
     assert_eq!(world.store.tally(), before);
 }

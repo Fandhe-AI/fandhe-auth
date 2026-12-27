@@ -161,3 +161,78 @@
 
 #7952 で `SessionHandle` が秘密値の型でなくなり（`D-2026-12-26-1` の (3)(n)）、`secret()` が消えた。`SessionHandle::new`（値を型に入れるだけ）・`SessionHandle::secret`（読み出し）の 2 行を表から消し、189 行から 187 行になった。`new` は公開の関数として残るが、引数が秘密値の型でなくなったので走査の候補に当たらない。行を表に戻すと `host26_public_verifiers_take_the_attempt_gate` が落ちることを確かめ、元に戻した（2026-12-27）。判定待ち 35 行と走査の処理・除外・種の型は変えていない。
 `attempt-gate-scan-task-815.md` の「種の型」の節の `SessionHandle` の理由のうち、「秘密値の型で包む」と「秘密値に含めるかは未決」は今は当たらない。認証に使わず、対象を指すだけで権限の証明にならない点は変わらず、種の型に足さない扱いは変えていない（Claude の読み）。
+
+## 追記（2026-12-27）: 区分 B（参照実装・メモリ実装が一覧で識別子を返す。#7952）
+
+1 章の表の B「未了」、3〜5 章の「参照実装・メモリ実装は返さない」「公開の契約ケースは `None` を許す」は、記録した時点の文で、書き換えない。`SESS-29`・`SESS-37` の充足・確定には数えない（ACPT-7）。
+
+### 中身
+
+| 対象 | 変更 |
+| --- | --- |
+| 参照実装（試験専用） | 列 `handle_sha256` を `session_handle`（`text`・`COLLATE "C"`・NULL 可）に替えた。CHECK は正準な末尾まで見る（`^[A-Za-z0-9_-]{21}[AQgw]$`）。保存・個別失効・操作中の判定・一覧を直した |
+| 一覧の形に合わない保存値 | `None` や別の値に倒さず `StoreError::Unknown`（契約の doc の案。`StoreError` の扱いは人の確認待ちのまま） |
+| メモリ実装 | `SessionHandle` をそのまま持ち、一覧で返す。ハッシュの補助 `sha256_handle` を消した |
+| 公開の契約ケース | `SESS-37/listed-handle-is-the-stored-one` は、識別子を付けて保存した行の `None` を不合格にする。一覧で得た 2 件を順に失効させ、その都度、指した行だけが切れることを見る（件数は 5 のまま） |
+| 版 | 上げていない。公開の型・関数の署名は変えていない。`CHANGELOG.md` に破壊的変更として書いた |
+
+保存の形は利用者の答え（2 章。`D-2026-12-26-4` の (3)(d)）。一意制約は、今の意味を保って平文の列に付け替えた Claude の案で、決定ではない。
+
+### 試験の対応
+
+| 見ること | 試験 |
+| --- | --- |
+| 返さない実装（全部・一部）が落ちる | `wrong_listed_handles_are_detected`（`OmitsHandles`・`OmitsOneHandle`）。正しい偽の実装が通ることは `correct_store_passes_all_cases`。5 章の表の `returning_the_stored_handle_passes_all_cases` は、正しい偽の実装が識別子を返すようにしたので消した |
+| 参照実装がそのまま保存し、重複を拒む | `the_handle_is_stored_as_is_and_unique`（Docker） |
+| CHECK が形に合わない値を拒み、CHECK を外して置いた値は一覧が `Unknown` | `a_stored_handle_of_another_shape_fails_the_list`（Docker。8 通りの形と、正準な末尾の 4 文字） |
+
+### 流した結果（base `8c97f7570` に作業ツリーの変更を足した状態）
+
+- `cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-adapter-pg`: 終了コード 0（合格 5686・失敗 0・ignored 301）。
+- 参照実装（Docker。`--ignored --test-threads=2`）の `session_contract_pg`・`session_own_revoke_pg`・`session_pg`・`revocation_notice_pg`・`revocation_notice_contract_pg`・`ledger_backed_ops_pg`: 終了コード 0（合格 35・失敗 0）。
+- 同じ 4 crate の `cargo clippy --all-targets --locked -- -D warnings`・`cargo fmt --check`: 終了コード 0。
+- わざと壊して落ちることを見た（戻した）: メモリ実装の一覧が `None`、契約ケースの `None` の拒否を外す、参照実装の一覧が `None`、形に合わない値を `None` に倒す、CHECK の末尾の限定を外す。
+
+### 限界
+
+- 表の定義は初期化の SQL だけで、`handle_sha256` の列を持つ既存の表は直さない（試験専用。移行は組込み先）。
+- 形に合わない値が 1 件でもあると、その本人の一覧の全体が返らない。
+- 公開の契約ケースは、保存の形（平文か可逆の暗号か）を見ない。復旧のセッションの行は作らない。組込み先の実装では流していない。
+
+## 追記（2026-12-27）: 一次監査（AI）の指摘と直し（区分 B の `f782d5e13` に対して）
+
+AI による一次監査で中 2・低 3。監査の合格は安全の確定に数えない（CG-2）。
+
+| 指摘 | 直し |
+| --- | --- |
+| 中 1: 識別子のケースが見る軸が足りない | 同じケース（件数は 5 のまま。trait の境界も同じ）で、操作中の行の識別子、値の入れ替えの後、回転で作った行、値の形（`-`・`_`・大小の英字・数字、末尾 `A`・`Q`・`g`・`w`。実行時に作る）を見る。軸は `list.rs` の module の doc。この表は入れ替えと回転の未対応を不合格にする |
+| 中 2: 制約の違反の `DETAIL` で DB のログに識別子が載りうる | `insert_session`・`list_principal_sessions` の doc と `CHANGELOG.md` の移行に、DB のログにも出さない要求を足した。`constraint_violations_do_not_log_the_handle`（Docker）は、試験の DB に `ALTER DATABASE … SET log_error_verbosity = 'terse'` を掛け、重複と形の違反の後のコンテナのログに値が無いことを見る。harness は変えていない |
+| 低 | `CHANGELOG.md` の「空にする」を「値なし（NULL）にする」に直した。`insert_session` の doc を、そのまま保存する、に合わせた。参照実装の入れ替えの後の識別子は、広げたケースを流して確かめた |
+
+出典: PostgreSQL の公式文書の `log_error_verbosity`（https://www.postgresql.org/docs/17/runtime-config-logging.html 。`TERSE` は `DETAIL`・`HINT`・`QUERY`・`CONTEXT` を出さない）。
+
+対照の偽の実装は `OmitsCurrentHandle`・`RenewDropsHandle`・`RenewReplacesHandle`・`RotatedRowOmitsHandle`・`NarrowAlphabet`・`NarrowTail` を足し、`wrong_listed_handles_are_detected` が段と理由まで見る。`ListsRevoked` は回転の旧い行が出るので、5 件目でも落ちる（期待の位置に 4 を足した）。
+わざと壊して確かめた形（戻した）: ログの試験の設定を `default` にすると値がログに出て落ちる。参照実装の入れ替えで識別子を消すと一覧の表が 1 件落ちる。
+
+限界: 同梱の compose の既定は変えていない（`terse` は試験の DB だけ）。公開の契約テストは DB のログを見ない。文のログや拡張が記録する引数は `log_error_verbosity` では止まらない。
+
+## 追記（2026-12-27）: 2 回目の一次監査（AI）の指摘と直し（`51b857b41` に対して）
+
+前回の指摘は解消で、新しく中 1・低 1。監査の合格は安全の確定に数えない（CG-2）。
+
+| 指摘 | 直し |
+| --- | --- |
+| 中 1: 識別子の無い行を失効の段の前に回転で消すため、(a) 個別失効が識別子の無い行を巻き込まないこと、(b) 識別子の無い行を操作中にして失効できること、の確かめが消えた | 回転に使わない識別子の無い行を足し、各失効の後の生存と、最後の一覧の `None` を見る。最初の 1 件の失効はこの行を操作中にして、`Other` と対象だけが切れることを見る。対照は `OwnRevokesUnnamedRows`・`OwnRevokeNeedsNamedActing`。件数と trait の境界は同じ |
+| 低 1: 直した後の試験の件数がこの記録に無い | 下に書いた |
+
+`git diff 8c97f7570 -- crates/db-tests` の削除行を見て、消えた確かめはこの 2 つだけと読んだ（Claude の読み）。
+
+この直しの後に流した結果（base `51b857b41` に作業ツリーの変更を足した状態）:
+
+- `cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-adapter-pg`: 終了コード 0（合格 5686・失敗 0・ignored 302）。
+- Docker（`--ignored --test-threads=2`）の `session_contract_pg`・`session_own_revoke_pg`・`session_pg`: 終了コード 0（合格 22・失敗 0）。
+- 同じ 4 crate の `cargo clippy --all-targets -- -D warnings`・`cargo fmt --check`・`make check`・`make secret-scan`（0 件）・`make secret-expose`: 終了コード 0。
+- 流していないもの: ほかの Docker の試験、`make lint`・`make test`（workspace 全体）・`make api-diff`・`cargo semver-checks`。
+- 監査の 3 回目（head `1b0253329`）は高 0・中 0・低 1。低は、失敗の理由の漏れの検査が 22 文字以上の並びだけを見るので、途中で切れた識別子は見逃しうること（値を実行ごとに作る形にしたため）。`listed_handles` とその補助関数の理由は固定の文言と件数だけ。AI による一次監査で、安全の確定ではない（`CG-2`）。
+
+PR #8110 の AI レビューの指摘と直しは [`t231-handle-store.md`](t231-handle-store.md)。

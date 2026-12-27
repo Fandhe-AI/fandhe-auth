@@ -34,6 +34,15 @@ docker compose -f dev/postgres/compose.yaml up -d --wait
   compose ファイルのあるディレクトリ）と実行ディレクトリで、compose の版により異なる。リポジトリルートから実行するとルートの
   `.env` も読まれうる。読み込み元を固定したいときは `--env-file` を明示する。`dev/postgres/.env` は置いてもコミットされないが、使わない
 
+- ログに値を出さない設定を起動の引数に入れている（`SESS-29`・`SECR-23`）。個別失効の識別子は表に平文で持つため、
+  PostgreSQL の既定のままでは制約違反の `DETAIL` に載る
+  - `log_error_verbosity=terse`: `DETAIL`・`HINT`・`QUERY`・`CONTEXT` をサーバーのログに出さない。調査で違反の詳細も出なくなる
+  - `log_parameter_max_length=0`: 文のログ（`log_statement` など）を有効にしても束縛値を出さない
+  - `log_parameter_max_length_on_error` は既定の 0（誤りの文に束縛値を出さない）のまま使う
+  - 出典は PostgreSQL の公式文書（https://www.postgresql.org/docs/17/runtime-config-logging.html）
+  - 止まらないもの: SQL の文に直接書いた値（束縛値にしていないもの）は、文のログや失敗した文の行に出る。
+    接続単位の `SET` で設定を戻した場合や、拡張が記録する値も対象外。本番の DB のログ設定は組込み先の担当
+
 確かめ:
 
 ```bash

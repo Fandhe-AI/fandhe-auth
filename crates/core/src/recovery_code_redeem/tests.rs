@@ -27,6 +27,8 @@ use crate::recovery_code_issue::generate_recovery_codes;
 use crate::session_value::completion_tests::block_on;
 use crate::uniform_failure::{RecoveryFailureReason, UniformFailure};
 
+mod reissue_tests;
+
 macro_rules! assert_not_impl {
     ($t:ty: $($bound:tt)+) => {
         const _: fn() = || {
@@ -57,6 +59,25 @@ struct RedeemModelRow {
     id: Vec<u8>,
     secret: SecretString,
     used: bool,
+    revoked: bool,
+}
+
+impl RedeemModelRow {
+    fn usable(&self) -> bool {
+        !self.used && !self.revoked
+    }
+}
+
+/// 再発行の呼び出しに対する保存先の動き。
+#[derive(Default, Clone, Copy)]
+enum ReissueMode {
+    /// 使わないはずの操作として数える。
+    #[default]
+    Unexpected,
+    /// 本人の未使用の行を失効させ、新しい行を足す。
+    Replace,
+    /// 陰性対照: 新しい行を足すだけで、旧い行を残す。
+    KeepOld,
 }
 
 #[derive(Default)]
@@ -82,6 +103,7 @@ struct RedeemModelStore {
     all_arrived: Condvar,
     /// 陰性対照: 持ち主を見ず、照会はこの本人を返す。
     owner_ignored_for: Option<PrincipalId>,
+    reissue: ReissueMode,
 }
 
 impl RedeemModelStore {
@@ -129,7 +151,7 @@ impl RecoveryCodeStore for RedeemModelStore {
         }
         Ok(s.rows
             .iter()
-            .find(|r| !r.used && r.id == id.as_bytes() && r.secret.expose() == secret.expose())
+            .find(|r| r.usable() && r.id == id.as_bytes() && r.secret.expose() == secret.expose())
             .map(|r| self.owner_ignored_for.as_ref().unwrap_or(&r.owner).clone()))
     }
 
@@ -142,9 +164,37 @@ impl RecoveryCodeStore for RedeemModelStore {
 
     async fn reissue_recovery_codes(
         &self,
-        _: Recorded<RecoveryCodeReissue>,
+        reissue: Recorded<RecoveryCodeReissue>,
     ) -> Result<(), StoreError> {
-        Err(self.other())
+        let revoke_old = match self.reissue {
+            ReissueMode::Unexpected => return Err(self.other()),
+            ReissueMode::Replace => true,
+            ReissueMode::KeepOld => false,
+        };
+        let (change, _) = reissue.into_parts();
+        let mut s = self.state.lock().unwrap();
+        let taken = change
+            .codes()
+            .iter()
+            .any(|c| s.rows.iter().any(|r| r.id == c.id().as_bytes()));
+        if taken {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        if revoke_old {
+            for r in s.rows.iter_mut() {
+                if r.owner == *change.principal() && !r.used {
+                    r.revoked = true;
+                }
+            }
+        }
+        s.rows.extend(change.codes().iter().map(|c| RedeemModelRow {
+            owner: change.principal().clone(),
+            id: c.id().as_bytes().to_vec(),
+            secret: SecretString::new(c.secret().expose().to_owned()),
+            used: false,
+            revoked: false,
+        }));
+        Ok(())
     }
 }
 
@@ -162,7 +212,7 @@ impl RecoveryFlowStore for RedeemModelStore {
             .rows
             .iter()
             .position(|r| {
-                !r.used
+                r.usable()
                     && (self.owner_ignored_for.is_some() || r.owner == *code.principal())
                     && r.id == code.id().as_bytes()
                     && r.secret.expose() == code.secret().expose()
@@ -207,6 +257,7 @@ fn issue(store: &RedeemModelStore, n: u8) -> Vec<SecretString> {
         id: c.id().as_bytes().to_vec(),
         secret: SecretString::new(c.secret().expose().to_owned()),
         used: false,
+        revoked: false,
     }));
     issued.into_plaintexts()
 }
@@ -626,6 +677,25 @@ fn debug_output_is_fixed() {
     let error = RecoveryCodeVerifyError::Refused(RecoveryFailureReason::CodeRejected);
     assert!(format!("{error:?}") == "RecoveryCodeVerifyError(..)");
     assert!(format!("{REJECTED:?}") == "RecoveryRedeemError(..)");
+}
+
+// IDLK-16・LIFE-20: 外部 Identity の接続 ID・issuer・subject の文字列は、復旧コードの入口を通らない。
+#[test]
+fn idlk_16_external_identity_values_do_not_pass_the_code_entrance() {
+    let store = RedeemModelStore::default();
+    let codes = issue(&store, 1);
+    for value in [
+        "conn-marker-4b1a",
+        "https://idp.example.test",
+        "subj-marker-8e3f",
+    ] {
+        let got = verify(&store, Some(1), &SecretString::new(value)).err();
+        assert!(got == refused(RecoveryFailureReason::CodeMalformed));
+    }
+    assert!(store.counts() == (0, 0, 0));
+    assert!(store.used() == 0 && store.sessions() == 0);
+    // 陽性対照: 同じ本人の正しいコードは段 1 を通る。
+    assert!(verify(&store, Some(1), &codes[0]).is_ok());
 }
 
 /// 同じコードを同時に使う本数と、本人の数（`LIFE-24` の (2)）。
