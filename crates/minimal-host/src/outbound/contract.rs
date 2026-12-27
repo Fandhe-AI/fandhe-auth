@@ -88,8 +88,8 @@ pub enum OutboundCase {
     /// （`HOST-7` の (2)・`RVPG-51`）。接続を閉じない受け口でも、同じ接続へ 2 件目の要求が届かないことを見る。
     /// 同じ host の移動先は元の受け口なので要求の件数だけを見て、接続の件数は見ない
     /// （事前の接続などで予備の接続を張る実装を落とさないため）。
-    /// 件数はクライアントを捨ててから数える。移動先や、接続を閉じる受け口へ張った接続を、捨てた後も
-    /// 閉じずに持つ実装は `Setup` になりうる。
+    /// 件数はクライアントを捨ててから数える。移動先や、接続を閉じる受け口へ張った接続のうち、要求を送っていない
+    /// ものを、捨てた後も閉じずに持つ実装は `Setup` になりうる。
     /// 生の口の形で、`Err(Redirected)` は不合格。Plugin 用の口の `RedirectToInternal` はどちらも合格とする。
     /// 続けて、生の口と [`ConnectionOutbound`] で包んだ口へ 20 件ずつ送り、件数を [`RedirectTally`] に残す。
     Redirect,
@@ -146,9 +146,16 @@ const REDIRECTS: [(u16, OutboundMethod); 18] = [
     (308, OutboundMethod::Post),
 ];
 
-/// 接続を閉じない受け口で流す行。
-const KEPT_REDIRECTS: [(u16, OutboundMethod); 2] =
-    [(302, OutboundMethod::Get), (308, OutboundMethod::Post)];
+/// 接続を閉じない受け口で流す行。試験の時間を抑えるため、[`REDIRECTS`] の全行ではなく、追う実装が多い行に絞る。
+const KEPT_REDIRECTS: [(u16, OutboundMethod); 7] = [
+    (302, OutboundMethod::Get),
+    (303, OutboundMethod::Get),
+    (301, OutboundMethod::Post),
+    (302, OutboundMethod::Post),
+    (303, OutboundMethod::Post),
+    (307, OutboundMethod::Post),
+    (308, OutboundMethod::Post),
+];
 
 /// 接続を閉じる受け口で全ての行に流す `Location` の形の数（[`location_form`] の先頭から）。
 const LOCATION_FORMS: usize = 3;

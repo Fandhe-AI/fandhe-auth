@@ -11,7 +11,7 @@ use std::thread::{self, Thread};
 use std::time::Instant;
 
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundRequest, OutboundResponse,
+    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
 };
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection};
@@ -98,11 +98,13 @@ fn finishing_the_handshake_before_refusing_is_detected() {
     );
 }
 
-/// 接続を保つ形。前の 3 つは同じ接続へ続けて送る変異、後の 3 つは要求を 1 件しか送らない正しい実装。
+/// 接続を保つ形。前の 4 つは同じ接続へ続けて送る変異、後の 3 つは要求を 1 件しか送らない正しい実装。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reuse {
     /// 3xx の後、同じ接続へ移動先の要求を書き、結果を捨てて元の 3xx を返す。
     Follows,
+    /// [`Self::Follows`] を、本文を持つ POST の 303 だけ行う。
+    FollowsPostOn303,
     /// 3xx の後、同じ接続へ同じ要求を書き直し、結果を捨てて元の 3xx を返す。
     Resends,
     /// [`Self::Resends`] を、そのクライアントの 20 件目の 3xx だけ行う。
@@ -151,8 +153,11 @@ impl OutboundHttp for Reusing {
         let (response, keep_alive) = exchange(&mut channel, &encoded.message, deadline)?;
         if (300..=399).contains(&response.status()) {
             let twentieth = self.redirects.fetch_add(1, Ordering::SeqCst) == 19;
+            let post_on_303 = req.method() == OutboundMethod::Post && response.status() == 303;
             let again = match self.reuse {
-                Reuse::Follows => {
+                Reuse::Follows | Reuse::FollowsPostOn303
+                    if self.reuse == Reuse::Follows || post_on_303 =>
+                {
                     // 試験の `Location` はどの形も path が `/next`。値は読まず、その path を同じ接続へ書く。
                     let authority = req.url().split('/').nth(2).unwrap_or_default();
                     let next =
@@ -207,7 +212,7 @@ fn redirect_violations_of(reuse: Reuse) -> Vec<OutboundViolation> {
 }
 
 /// 形ごとに 3xx のケースを並べて流し、違反が `expected` と一致することを見る。
-fn assert_redirect_violations(reuses: [Reuse; 3], expected: &[OutboundViolation]) {
+fn assert_redirect_violations<const N: usize>(reuses: [Reuse; N], expected: &[OutboundViolation]) {
     thread::scope(|scope| {
         for reuse in reuses {
             scope.spawn(move || {
@@ -221,7 +226,12 @@ fn assert_redirect_violations(reuses: [Reuse; 3], expected: &[OutboundViolation]
 #[test]
 fn a_second_request_on_the_same_connection_is_detected() {
     assert_redirect_violations(
-        [Reuse::Follows, Reuse::Resends, Reuse::ResendsAtTheTwentieth],
+        [
+            Reuse::Follows,
+            Reuse::FollowsPostOn303,
+            Reuse::Resends,
+            Reuse::ResendsAtTheTwentieth,
+        ],
         &[OutboundViolation::RequestCount],
     );
 }
