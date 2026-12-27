@@ -3,7 +3,7 @@
 use super::{Unit, crates_dir, judge, real, unit};
 
 /// 合成のファイルを 1 つ足したときの違反。
-fn added(path: &str, src: &str) -> Vec<String> {
+pub(super) fn added(path: &str, src: &str) -> Vec<String> {
     let extra = unit(path, src).expect("合成例");
     let mut all: Vec<&Unit> = real().iter().collect();
     all.push(&extra);
@@ -11,7 +11,7 @@ fn added(path: &str, src: &str) -> Vec<String> {
 }
 
 /// 実物の 1 ファイルを書き換えたときの違反。置換が当たらなければ落とす。
-fn mutated(path: &str, from: &str, to: &str) -> Vec<String> {
+pub(super) fn mutated(path: &str, from: &str, to: &str) -> Vec<String> {
     let src = std::fs::read_to_string(crates_dir().join(path)).expect("実物");
     assert!(src.contains(from), "置換が当たらない {from}");
     let changed = unit(path, &src.replacen(from, to, 1)).expect("変異");
@@ -22,7 +22,7 @@ fn mutated(path: &str, from: &str, to: &str) -> Vec<String> {
     judge(&all).bad
 }
 
-fn expect(src: &str, rule: &str) {
+pub(super) fn expect(src: &str, rule: &str) {
     let bad = added("zz-new/src/lib.rs", src);
     assert!(
         bad.iter().any(|b| b.starts_with(rule)),

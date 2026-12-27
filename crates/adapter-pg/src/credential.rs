@@ -3,10 +3,13 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    CredentialId, CredentialName, CredentialStore, NewCredential, PrincipalHandle, PrincipalId,
-    Rejection, StoreError, StoredCredential,
+    CredentialAddition, CredentialId, CredentialName, CredentialStore, NewCredential,
+    PrincipalHandle, PrincipalId, Rejection, StoreError, StoredCredential,
 };
 use sqlx::PgPool;
+
+use crate::recovery_code::{finish, lock_principal};
+use crate::session::{require_acting_session, session_id_sha256};
 
 pub(crate) const UNIQUE_CONSTRAINT: &str = "credentials_credential_id_key";
 
@@ -52,7 +55,7 @@ const RENAME: &str = "UPDATE credentials SET name = $3 \
     WHERE credential_id = $1 AND principal_id = $2 \
     AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = credentials.credential_id)";
 
-/// credential の保存と登録状態の更新を 1 文にする（`AUDB-79`・`IDLK-21`）。credential を保存する文はこれだけを使う。
+/// credential の保存と登録状態の更新を 1 文にする（`AUDB-79`・`IDLK-21`）。登録状態を進める保存はこの文だけを使う。
 /// 登録状態は未登録のときだけ登録済みへ進め、戻す文は無い。ID の重複なら文全体が失敗し、状態も変わらない。
 /// 影響行数は主文の 1 行。TODO(TASK-759): 許可の消費の操作も同じ文を使う（#5573）。
 pub(crate) const INSERT: &str = "WITH enrolled AS (\
@@ -60,6 +63,12 @@ pub(crate) const INSERT: &str = "WITH enrolled AS (\
     ON CONFLICT (principal_id) DO UPDATE SET enrolled = TRUE \
     WHERE NOT principal_enrollments.enrolled) \
     INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)";
+
+/// セッションのある追加の保存の文。登録状態が登録済みの本人にだけ 1 行を書き、登録状態は変えない（`IDLK-17`）。
+/// 条件と書き込みは 1 文で、登録済みでなければ 0 行（ID の重複より先に拒否になる）。登録状態は戻らないので行はロックしない。
+const INSERT_ADDITIONAL: &str = "INSERT INTO credentials (credential_id, principal_id) \
+    SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM principal_enrollments e \
+    WHERE e.principal_id = $2 AND e.enrolled)";
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 pub async fn install_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
@@ -111,6 +120,8 @@ fn update_outcome(rows: u64, rejection: Rejection) -> Result<(), StoreError> {
 /// `CredentialStore` の参照実装。
 ///
 /// 登録は自動 commit の 1 文で、読んでから書かず、`ON CONFLICT` で握りつぶさない（AUDB-2・AUDB-15）。
+/// セッションのある追加は、操作中の行をロックする 1 トランザクションで行う（`SESS-38`）。セッションの表が要る。
+/// 本人が登録済みでなければ、セッションの条件の不成立と同じ拒否にする（`IDLK-17`）。
 /// 重複は `Rejected(AlreadyRegistered)`（AUDB-30）、分類できない失敗は `Unknown`（AUDB-28）。
 /// カウンタの更新と名前の変更も自動 commit の条件付きの 1 文で、state には触れない（AUDB-45・AUDB-9）。
 /// DB の誤りコード・文・値は外へ出さない（AUDB-5・SECR-23）。
@@ -164,6 +175,25 @@ pub(crate) fn classify_sqlx(e: &sqlx::Error) -> StoreError {
         sqlx::Error::Database(db) => classify(db.code().as_deref(), db.constraint()),
         _ => StoreError::Unknown,
     }
+}
+
+/// セッションのある追加の文の列。ロックの順は復旧の完了と同じ「本人 → セッション → 登録状態」。
+async fn add_statements(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pid: &[u8],
+    session: Vec<u8>,
+    at_ms: i64,
+    cid: Vec<u8>,
+) -> Result<(), StoreError> {
+    lock_principal(tx, pid).await?;
+    require_acting_session(tx, &session, pid, at_ms).await?;
+    let r = sqlx::query(INSERT_ADDITIONAL)
+        .bind(cid)
+        .bind(pid)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    update_outcome(r.rows_affected(), Rejection::AlreadyConsumed)
 }
 
 impl CredentialStore for PgCredentialStore {
@@ -243,6 +273,23 @@ impl CredentialStore for PgCredentialStore {
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
             update_outcome(r.rows_affected(), Rejection::AlreadyConsumed)
+        }
+    }
+    fn register_additional_credential(
+        &self,
+        addition: &CredentialAddition,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        let acting = addition.acting();
+        let pid = addition.principal().as_bytes().to_vec();
+        let session = session_id_sha256(acting.session());
+        let at_ms = acting.at_ms();
+        let cid = addition.credential_id().as_bytes().to_vec();
+        async move {
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let result = add_statements(&mut tx, &pid, session, at_ms, cid).await;
+            // 失敗は rollback の完了を待ってから返す。
+            finish(tx, result).await
         }
     }
     fn register_credential(

@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
-    CredentialId, CredentialStore, NewCredential, PrincipalId, Rejection, StoreError,
+    ActingSessionCondition, AuthenticatedSession, CredentialAddition, CredentialId,
+    CredentialStore, NewCredential, PrincipalId, Rejection, SessionId, StoreError,
 };
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -66,6 +67,13 @@ impl CredentialStore for Mem {
     {
         std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
     }
+    async fn register_additional_credential(
+        &self,
+        _: &fandhe_auth_core::db_contract::CredentialAddition,
+    ) -> Result<(), fandhe_auth_core::db_contract::StoreError> {
+        Err(fandhe_auth_core::db_contract::StoreError::Unknown)
+    }
+
     fn register_credential(
         &self,
         c: &NewCredential,
@@ -105,6 +113,27 @@ fn debug_does_not_print_values() {
     for bad in ["171", "205", "222", "173", "0xab", "0xde", "["] {
         assert!(!s.contains(bad), "{s}");
     }
+}
+
+// SESS-38・SECR-23: 本人は条件からだけ取り、`Debug` は値を出さない。
+#[test]
+fn an_addition_takes_the_principal_from_the_condition() {
+    // 固定の文字列を置かず、実行ごとの値にする（SECR-26）。
+    let value = {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        format!("{:016x}", RandomState::new().build_hasher().finish())
+    };
+    let session = SessionId::new(value.clone()).expect("session id");
+    let current = AuthenticatedSession::new(session, pid(b"p"));
+    let id = CredentialId::new(vec![9; 4]).expect("credential id");
+    let addition = CredentialAddition::new(ActingSessionCondition::new(current, 42), id.clone());
+    assert!(addition.principal() == &pid(b"p"));
+    assert!(addition.credential_id() == &id);
+    assert!(addition.acting().session().expose() == value.as_str());
+    assert!(addition.acting().at_ms() == 42);
+    assert_eq!(format!("{addition:?}"), "CredentialAddition(..)");
+    assert_eq!(format!("{addition:#?}"), "CredentialAddition(..)");
 }
 
 #[test]

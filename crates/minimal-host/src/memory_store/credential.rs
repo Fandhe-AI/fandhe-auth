@@ -3,10 +3,11 @@
 //! ハンドルを書き込む契約の操作は無い（core の未決）。本番の呼び出しでは引き当ては常に `None` になる。
 
 use fandhe_auth_core::db_contract::{
-    CredentialEnrollment, CredentialId, CredentialName, CredentialStore, NewCredential,
-    PrincipalHandle, PrincipalId, Rejection, StoreError, StoredCredential,
+    CredentialAddition, CredentialEnrollment, CredentialId, CredentialName, CredentialStore,
+    NewCredential, PrincipalHandle, PrincipalId, Rejection, StoreError, StoredCredential,
 };
 
+use super::own_session::require_acting;
 use super::{MemoryStore, State, rejected};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -27,6 +28,14 @@ pub(super) fn add_credential(
     insert_credential(state, principal, id)?;
     mark_enrolled(state, principal);
     Ok(())
+}
+
+/// 追加の条件: 本人の登録状態が登録済みであること（`IDLK-17`）。未登録・記録なしは、セッションの条件の不成立と同じ拒否。
+fn require_enrolled(state: &State, principal: &PrincipalId) -> Result<(), StoreError> {
+    match enrollment_of(state, principal) {
+        Some(CredentialEnrollment::Enrolled) => Ok(()),
+        _ => Err(rejected(Rejection::AlreadyConsumed)),
+    }
 }
 
 /// 認証手段の行を足す。ID は失効済みの行も含めて全ての本人で一意（`AUDB-8`）。
@@ -79,6 +88,19 @@ pub(super) fn live_credential<'a>(
 impl CredentialStore for MemoryStore {
     async fn register_credential(&self, credential: &NewCredential) -> Result<(), StoreError> {
         self.atomically(|s| add_credential(s, credential.principal(), credential.credential_id()))
+    }
+
+    /// 操作中のセッションと登録済みの条件の確認と保存を 1 回のロックで行う（`SESS-38`・`IDLK-17`・`AUDB-2`）。
+    /// 登録状態は変えない。
+    async fn register_additional_credential(
+        &self,
+        addition: &CredentialAddition,
+    ) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            require_acting(s, addition.acting())?;
+            require_enrolled(s, addition.principal())?;
+            insert_credential(s, addition.principal(), addition.credential_id())
+        })
     }
 
     async fn list_credentials(
