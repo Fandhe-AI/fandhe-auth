@@ -4,14 +4,16 @@
 //! G1 検証の関数の候補（`self` の受け手・戻り値・公開の定数・再輸出の名前も見る）は、口を引数に取るか固定の表にあること。G2 口の答えを外へ出さない・持たない。
 //! G3 前段を通ったことを示す型（定義は欄が非公開の struct）と、口を取る関数（囲みで取る形を含む）の戻り値を固定し、口を持つ公開の型を置かない。G4 `InviteLookup` を公開しない（#7982）。
 //! G5 本番に口の実装と `admit` の既定の本体を置かず、G6 `AttemptDecision::Allow` を作らない（`port.rs`。5/8）。組込み先の実装の計数は外。
+//! G7 秘密を持つ公開の型は種の型か固定の表にあり、G8 秘密や検証に当たる外部 trait の実装のメソッドは置かない（`later.rs`。7/8）。
 //! 表の区分 `Pending` は利用者の判定待ちで、「0 件」はこれを除いた件数。`HOST-26` は検討中のまま（`ACPT-7`）。
 //!
-//! 限界（詳細は `docs/records/attempt-gate-scan-task-815.md`）: マクロが組み立てる名前・外部 crate の型と trait の実装の引数は見えない。
+//! 限界（詳細は `docs/records/attempt-gate-scan-task-815.md` と `attempt-gate-later-task-815.md`）: マクロが組み立てる名前・外部 crate の型の中身は見えない。
 //! `SecretString` を欄に持つ型は、種の型を除き G1 の候補に広げない（`SecretString` の別名は数える）。
 //! 種の型を受けも返しもせず動詞で始まらない関数は候補に入らない。trait のメソッドの `self` は実装する型と読まない。
 //! `Option` で包んだ口は見分けない。口を引数に取ることは、検証の前に 1 回呼ぶことを示さない。
 //! 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。規則 ID と表の形は案で人の確認待ち。
 
+mod later;
 mod lex;
 mod port;
 mod production;
@@ -378,6 +380,7 @@ fn judge(all: &[&Unit]) -> Report {
         allow_arms: 0,
     };
     r.allow_arms = port::check(&units, &mut r.bad);
+    later::check(&units, &carriers, &mut r.bad);
     let mut rows: Vec<(&str, &str, &str)> = TABLE.iter().map(|x| (x.0, x.1, x.2)).collect();
     let mut gated = GATED.to_vec();
     let mut lookup = 0;
@@ -584,10 +587,9 @@ fn crates_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-/// 試験専用の表に無いディレクトリは本番として走査する。
-fn production_crates() -> Vec<String> {
-    let test_only = script_list("TEST_ONLY_DIRS");
-    let mut out: Vec<String> = fs::read_dir(crates_dir())
+/// `crates` の下のディレクトリのうち、`test_only` に無いものは本番として走査する。
+fn crate_dirs(crates: &Path, test_only: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(crates)
         .expect("crates")
         .map(|e| e.expect("エントリ"))
         .filter(|e| e.path().is_dir())
@@ -598,33 +600,39 @@ fn production_crates() -> Vec<String> {
     out
 }
 
-fn collect(dir: &Path, rel: &str, out: &mut Vec<Unit>) {
-    for e in fs::read_dir(dir).unwrap_or_else(|_| panic!("{rel} を読めない")) {
-        let e = e.expect("エントリ");
-        let name = format!("{rel}/{}", e.file_name().to_string_lossy());
-        if e.path().is_dir() {
-            collect(&e.path(), &name, out);
-        } else if name.ends_with(".rs") {
-            let src = fs::read_to_string(e.path()).unwrap_or_else(|_| panic!("{name} を読めない"));
-            out.push(unit(&name, &src).unwrap_or_else(|e| panic!("検査不能 {e}")));
-        }
-    }
+fn production_crates() -> Vec<String> {
+    crate_dirs(&crates_dir(), &script_list("TEST_ONLY_DIRS"))
 }
 
-/// 本番の全 crate の `src`。読むのは 1 回だけ。
+fn collect(dir: &Path, rel: &str, out: &mut Vec<Unit>) -> Result<(), String> {
+    for e in fs::read_dir(dir).map_err(|_| format!("{rel} を読めない"))? {
+        let e = e.map_err(|_| format!("{rel} のエントリを読めない"))?;
+        let name = format!("{rel}/{}", e.file_name().to_string_lossy());
+        if e.path().is_dir() {
+            collect(&e.path(), &name, out)?;
+        } else if name.ends_with(".rs") {
+            let src = fs::read_to_string(e.path()).map_err(|_| format!("{name} を読めない"))?;
+            out.push(unit(&name, &src).map_err(|e| format!("検査不能 {e}"))?);
+        }
+    }
+    Ok(())
+}
+
+/// `crates` の下の本番の全 crate の `src`。`src` が無い・読めないときは `Err`。
+fn read_crates(crates: &Path, test_only: &[String]) -> Result<Vec<Unit>, String> {
+    let mut out = Vec::new();
+    for c in crate_dirs(crates, test_only) {
+        collect(&crates.join(&c).join("src"), &format!("{c}/src"), &mut out)?;
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// 実物の本番のソース。読むのは 1 回だけ。
 fn real() -> &'static [Unit] {
     static REAL: OnceLock<Vec<Unit>> = OnceLock::new();
     REAL.get_or_init(|| {
-        let mut out = Vec::new();
-        for c in production_crates() {
-            collect(
-                &crates_dir().join(&c).join("src"),
-                &format!("{c}/src"),
-                &mut out,
-            );
-        }
-        out.sort_by(|a, b| a.path.cmp(&b.path));
-        out
+        read_crates(&crates_dir(), &script_list("TEST_ONLY_DIRS")).unwrap_or_else(|e| panic!("{e}"))
     })
 }
 
