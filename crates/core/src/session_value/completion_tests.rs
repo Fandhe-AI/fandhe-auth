@@ -1064,8 +1064,7 @@ pub(crate) fn grant_standard(model: &Model, value: &SecretString, now_ms: i64) {
     let value = presented(value);
     let session =
         block_on(authenticate_presented_session(model, Some(&value), now_ms)).expect("live");
-    let assignment =
-        SessionScopeAssignment::new(session.session().clone(), SessionScope::Standard, now_ms);
+    let assignment = SessionScopeAssignment::standard(session.session().clone(), now_ms);
     block_on(model.assign_session_scope(Recorded::new(assignment, ChangeKind::Issuance)))
         .expect("assigned");
 }

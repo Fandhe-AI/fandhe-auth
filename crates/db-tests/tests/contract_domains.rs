@@ -51,6 +51,7 @@ use fandhe_auth_db_tests::contract::revocation::notice::{
     NoticeFixture, RevocationEffects, RevocationInterruptedRevoke, RevocationNoticeReadBack,
     RevocationNoticeSeed, RevokeInjection as RevokeAt,
 };
+use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::{
     SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
     SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed, SessionReauthRecordReadBack,
@@ -412,6 +413,12 @@ impl SessionStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl SessionRecoveryScopeSeed for Unit {
+    async fn seed_recovery_scope(&self, _session: &SessionId) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+}
+
 impl DeviceRequestStore for Unit {
     fn start_device_request(
         &self,

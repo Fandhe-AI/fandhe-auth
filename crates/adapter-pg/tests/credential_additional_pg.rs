@@ -15,8 +15,7 @@ use fandhe_auth_core::db_contract::{
     NewCredential, PresentedSession, PrincipalHandle, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
     SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
-    SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
-    StoredCredential,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, StoredCredential,
 };
 use fandhe_auth_db_tests::contract::credential::additional::additional_cases;
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
@@ -67,6 +66,7 @@ struct Store {
     creds: PgCredentialStore,
     sessions: PgSessionStore,
     enrollments: PgEnrollmentStore,
+    pool: PgPool,
 }
 
 impl Store {
@@ -75,6 +75,7 @@ impl Store {
             creds: PgCredentialStore::new(pool.clone()),
             sessions: PgSessionStore::new(pool.clone()),
             enrollments: PgEnrollmentStore::new(pool.clone()),
+            pool: pool.clone(),
         }
     }
 }
@@ -146,6 +147,12 @@ impl CredentialStore for Store {
         n: &CredentialName,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.creds.rename_credential(p, c, n)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for Store {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        common::recovery_scope::seed_recovery_scope(&self.pool, session).await
     }
 }
 
@@ -282,7 +289,7 @@ async fn login(pool: &PgPool, n: u8) -> Login {
         .expect("found")
         .session()
         .clone();
-    let scope = SessionScopeAssignment::new(current.clone(), SessionScope::Standard, CREATED);
+    let scope = SessionScopeAssignment::standard(current.clone(), CREATED);
     sessions
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
         .await

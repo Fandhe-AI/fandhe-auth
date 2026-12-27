@@ -40,6 +40,12 @@ impl session::SessionExpirySeed for Unscoped {
     }
 }
 
+impl session::SessionRecoveryScopeSeed for Unscoped {
+    async fn seed_recovery_scope(&self, id: &SessionId) -> Result<(), StoreError> {
+        self.0.seed_recovery_scope(id).await
+    }
+}
+
 impl SessionStore for Unscoped {
     async fn insert_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
         self.0.insert_session(record).await

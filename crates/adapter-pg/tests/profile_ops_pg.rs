@@ -441,9 +441,9 @@ async fn session_reauthentication_and_scope() {
             ChangeKind::Issuance,
         )
     };
-    let assign = |sid: &SessionId, scope: SessionScope, at: i64| {
+    let assign = |sid: &SessionId, at: i64| {
         Recorded::new(
-            SessionScopeAssignment::new(sid.clone(), scope, at),
+            SessionScopeAssignment::standard(sid.clone(), at),
             ChangeKind::Issuance,
         )
     };
@@ -460,12 +460,7 @@ async fn session_reauthentication_and_scope() {
         store.record_session_reauthentication(reauth(400)).await,
         Err(REJECT_EXPIRED)
     );
-    assert_eq!(
-        store
-            .assign_session_scope(assign(&id, SessionScope::Standard, 450))
-            .await,
-        Ok(())
-    );
+    assert_eq!(store.assign_session_scope(assign(&id, 450)).await, Ok(()));
     assert_eq!(
         watched(
             &pool,
@@ -501,28 +496,34 @@ async fn session_reauthentication_and_scope() {
     );
     assert_eq!(store.session_authentication(&id, 1_000).await, Ok(None));
 
-    // スコープは 1 度だけ。同じ値でも上書きしない。
-    let recovery = SessionId::new(rand_secret()).expect("id");
+    // スコープは 1 度だけ。同じ値でも上書きせず、復旧の行は広げない。
+    let fresh = SessionId::new(rand_secret()).expect("id");
     store
-        .seed_session(&recovery, 100, 90, 1_000)
+        .seed_session(&fresh, 100, 90, 1_000)
         .await
         .expect("seed");
     let r = watched(
         &pool,
         SESSION,
         &seen,
-        store.assign_session_scope(assign(
-            &recovery,
-            SessionScope::RecoveryPasskeyRegistration,
-            600,
-        )),
+        store.assign_session_scope(assign(&fresh, 600)),
     )
     .await;
     assert_eq!(r, Ok(()));
     assert_eq!(
-        store
-            .assign_session_scope(assign(&recovery, SessionScope::Standard, 650))
-            .await,
+        store.assign_session_scope(assign(&fresh, 620)).await,
+        Err(REJECT_REGISTERED)
+    );
+    let recovery = SessionId::new(rand_secret()).expect("id");
+    store
+        .seed_session(&recovery, 100, 90, 1_000)
+        .await
+        .expect("seed");
+    common::recovery_scope::seed_recovery_scope(&pool, &recovery)
+        .await
+        .expect("recovery scope");
+    assert_eq!(
+        store.assign_session_scope(assign(&recovery, 650)).await,
         Err(REJECT_REGISTERED)
     );
     // LIFE-29: 復旧のスコープの行は再認証しない。
@@ -544,15 +545,11 @@ async fn session_reauthentication_and_scope() {
     // 未知・期限切れは同じ拒否。
     let unknown = SessionId::new(rand_secret()).expect("id");
     assert_eq!(
-        store
-            .assign_session_scope(assign(&unknown, SessionScope::Standard, 10))
-            .await,
+        store.assign_session_scope(assign(&unknown, 10)).await,
         Err(REJECT_EXPIRED)
     );
     assert_eq!(
-        store
-            .assign_session_scope(assign(&id, SessionScope::Standard, 1_000))
-            .await,
+        store.assign_session_scope(assign(&id, 1_000)).await,
         Err(REJECT_EXPIRED)
     );
     assert!(seen.load(Ordering::SeqCst) > 0);
@@ -775,7 +772,7 @@ async fn whole_flow_writes_only_contract_tables() {
     // LIFE-29: 再認証は通常のスコープの行だけを書く。
     sessions
         .assign_session_scope(Recorded::new(
-            SessionScopeAssignment::new(s_id.clone(), SessionScope::Standard, 100),
+            SessionScopeAssignment::standard(s_id.clone(), 100),
             ChangeKind::Issuance,
         ))
         .await
@@ -917,13 +914,9 @@ async fn whole_flow_writes_only_contract_tables() {
     .expect("kept");
     assert_eq!(kept, (1, 2));
 
-    // 段 e: 復旧用のセッションのスコープと、登録の冪等の記録。
+    // 段 e: セッションのスコープと、登録の冪等の記録。
     let assign = Recorded::new(
-        SessionScopeAssignment::new(
-            s2_id.clone(),
-            SessionScope::RecoveryPasskeyRegistration,
-            600,
-        ),
+        SessionScopeAssignment::standard(s2_id.clone(), 600),
         ChangeKind::Issuance,
     );
     assert_eq!(sessions.assign_session_scope(assign).await, Ok(()));

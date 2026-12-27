@@ -6,13 +6,13 @@
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `SESS-12` の確定にも数えない（ACPT-7）。
 
 use super::SessionValueHashSource;
-use super::assign_standard_scope;
 use super::authenticate::presented;
+use super::{SessionRecoveryScopeSeed, assign_standard_scope, seed_recovery_scope};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, Recorded, Rejection, SessionId, SessionLineageId,
     SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError,
+    SessionStore, StoreError,
 };
 use std::fmt;
 use std::future::Future;
@@ -99,7 +99,7 @@ pub trait SessionStateReadBack: Send + Sync {
 /// [4] `auth_time` の無い行は入れ替えでその時刻になる（`IDLK-24`）。
 pub fn session_renewal_cases<S>() -> Vec<Case<S>>
 where
-    S: SessionStore + SessionValueHashSource + SessionStateReadBack,
+    S: SessionStore + SessionValueHashSource + SessionRecoveryScopeSeed + SessionStateReadBack,
 {
     vec![
         Case {
@@ -366,7 +366,7 @@ where
 
 fn dead<S>(store: &S) -> CaseFuture<'_>
 where
-    S: SessionStore + SessionValueHashSource + SessionStateReadBack,
+    S: SessionStore + SessionValueHashSource + SessionRecoveryScopeSeed + SessionStateReadBack,
 {
     Box::pin(async move {
         const CASE: u8 = 2;
@@ -383,12 +383,7 @@ where
         let unscoped = insert(store, CASE, 3, &who, CREATED_OTHER).await?;
         let recovery = insert(store, CASE, 4, &who, CREATED_OTHER).await?;
         let id = expect_live(store, &recovery, &who, CREATED_OTHER + 1, "setup").await?;
-        let scope = SessionScope::RecoveryPasskeyRegistration;
-        let assignment = SessionScopeAssignment::new(id, scope, CREATED_OTHER + 1);
-        store
-            .assign_session_scope(Recorded::new(assignment, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "setup scope not ok".to_owned())?;
+        seed_recovery_scope(store, &id, CREATED_OTHER + 1).await?;
         let unknown = value(CASE, 2)?;
         let before = states(store, &who).await?;
         if before.len() != 4 {

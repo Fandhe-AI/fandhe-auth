@@ -154,8 +154,7 @@ fn the_model_refuses_to_widen_a_recovery_scope() {
     let sent = presented(&sent);
     let session =
         block_on(authenticate_presented_session(&model, Some(&sent), DONE)).expect("live");
-    let assignment =
-        SessionScopeAssignment::new(session.session().clone(), SessionScope::Standard, DONE);
+    let assignment = SessionScopeAssignment::standard(session.session().clone(), DONE);
     let assigned =
         block_on(model.assign_session_scope(Recorded::new(assignment, ChangeKind::Issuance)));
     assert!(

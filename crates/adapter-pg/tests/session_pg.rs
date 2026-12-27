@@ -6,8 +6,8 @@ use std::hash::{BuildHasher, Hasher};
 
 use fandhe_auth_adapter_pg::{PgSessionStore, install_session_schema};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Recorded, Rejection, SessionId, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError,
+    ChangeKind, Recorded, Rejection, SessionId, SessionRevocation, SessionScopeAssignment,
+    SessionStore, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
@@ -158,7 +158,7 @@ async fn session_touch_and_revoke() {
         Err(StoreError::Unknown)
     );
     let no_issuance = Recorded::new(
-        SessionScopeAssignment::new(id.clone(), SessionScope::Standard, 600),
+        SessionScopeAssignment::standard(id.clone(), 600),
         ChangeKind::Revocation,
     );
     assert_eq!(

@@ -224,6 +224,10 @@ pub trait RecoveryFlowStore: Send + Sync {
     ///
     /// 同じコードを同時に出しても、成功と発行される復旧セッションはちょうど 1 件（AUDB-12）。
     /// 片方だけが起きる状態を残さない。
+    ///
+    /// 作るセッションは、`SessionStore` からは復旧のスコープが保存済みのセッションとして読める
+    /// （`session_authentication` が復旧のスコープを返し、`assign_session_scope` は `AlreadyRegistered` になる。
+    /// IDLK-16・AUDB-49）。保存の形は問わない。
     fn start_recovery(
         &self,
         start: Recorded<RecoveryStart>,

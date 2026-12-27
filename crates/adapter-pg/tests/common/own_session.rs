@@ -6,8 +6,7 @@ use fandhe_auth_adapter_pg::{PgRevocationStore, PgSessionStore};
 use fandhe_auth_core::db_contract::{
     ChangeKind, NewRefresh, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId,
     Recorded, RefreshJti, Rejection, RevocationStore, SessionHandle, SessionId, SessionLineageId,
-    SessionRecord, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    SessionRecord, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
@@ -95,7 +94,7 @@ pub async fn login_as(pool: &PgPool, owner: PrincipalId, lineage: u8) -> Login {
         .expect("found")
         .session()
         .clone();
-    let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, CREATED);
+    let scope = SessionScopeAssignment::standard(id.clone(), CREATED);
     sessions
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
         .await

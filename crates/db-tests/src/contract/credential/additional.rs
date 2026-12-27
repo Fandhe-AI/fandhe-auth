@@ -9,13 +9,16 @@
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-38` の確定にも数えない（ACPT-7）。
 
 use crate::contract::enrollment::EnrollmentSeed;
-use crate::contract::session::{SessionValueHashSource, assign_standard_scope, presented};
+use crate::contract::session::{
+    SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, presented,
+    seed_recovery_scope,
+};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialAddition,
     CredentialEnrollment, CredentialId, CredentialStore, EnrollmentStore, NewCredential,
     PresentedSession, PrincipalId, Recorded, Rejection, SessionId, SessionLineageId, SessionRecord,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+    SessionRevocation, SessionStore, StoreError,
 };
 
 // 時刻は試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
@@ -37,7 +40,12 @@ const Q: u8 = 2;
 /// [4] 未登録の本人の追加は、有効なセッションでも同じ拒否で何も変えない（IDLK-17・IDLK-21）。
 pub fn additional_cases<S>() -> Vec<Case<S>>
 where
-    S: CredentialStore + SessionStore + SessionValueHashSource + EnrollmentStore + EnrollmentSeed,
+    S: CredentialStore
+        + SessionStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + EnrollmentStore
+        + EnrollmentSeed,
 {
     vec![
         Case {
@@ -295,7 +303,12 @@ where
 
 fn invalid_session_refused<S>(store: &S) -> CaseFuture<'_>
 where
-    S: CredentialStore + SessionStore + SessionValueHashSource + EnrollmentStore + EnrollmentSeed,
+    S: CredentialStore
+        + SessionStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + EnrollmentStore
+        + EnrollmentSeed,
 {
     Box::pin(async move {
         let first = enrolled(store, 1, P).await?;
@@ -305,15 +318,7 @@ where
         let expired = login(store, 1, P, 3, SHORT_EXPIRES).await?;
         let other = login(store, 1, Q, 4, EXPIRES).await?;
         let (_, recovery) = insert(store, 1, P, 5, EXPIRES).await?;
-        let scope = SessionScopeAssignment::new(
-            recovery.session().clone(),
-            SessionScope::RecoveryPasskeyRegistration,
-            CREATED,
-        );
-        store
-            .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "scope not ok".to_owned())?;
+        seed_recovery_scope(store, recovery.session(), CREATED).await?;
         let (_, unassigned) = insert(store, 1, P, 6, EXPIRES).await?;
         let rotated = rotated_out(store, 1, P, 7).await?;
         let unknown = unknown_session()?;
