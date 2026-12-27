@@ -82,6 +82,8 @@ async fn session_touch_and_revoke() {
             "auth_time_ms",
             "created_at_ms",
             "expires_at_ms",
+            // 無操作の期限の長さ（SESS-19）。
+            "idle_timeout_ms",
             "last_active_at_ms",
             "revoked_at_ms",
             "row_id",

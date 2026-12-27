@@ -83,6 +83,7 @@ fn record(
             hash(tag, hash_n),
             CREATED,
             expires,
+            crate::contract::SEED_IDLE_TIMEOUT,
             CREATED,
         )
         // 組み立てに失敗したらケースは不合格。誤りの文言は値を持たない。
@@ -211,6 +212,7 @@ fn absent_auth_time<S: SessionStore>(store: &S) -> CaseFuture<'_> {
             hash(TAG_ABSENT, 1),
             CREATED,
             EXPIRES,
+            crate::contract::SEED_IDLE_TIMEOUT,
             CREATED,
         )
         .map_err(|_| "record".to_owned())?;

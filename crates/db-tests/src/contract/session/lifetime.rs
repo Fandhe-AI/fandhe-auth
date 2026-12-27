@@ -74,7 +74,8 @@ fn over_limit<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'
 
 /// 各期限の行が拒否され、何も残らないことを確かめる。
 ///
-/// 読み返しは期限の 1ms 前（書かれてしまった行が有効に見える時刻）で行い、続けて同じ提示値・本人で正しい行を置く。
+/// 読み返しは、期限の 1ms 前と作成時刻の早い方（書かれてしまった行が有効に見える時刻）で行い、続けて同じ提示値・本人で
+/// 正しい行を置く。作成時刻より後で読むと、無操作の期限（`SESS-19`）で先に拒否され、確認にならない。
 async fn rejected_rows<S: SessionStore + SessionPresentedSeed>(
     store: &S,
     tag: u8,
@@ -101,7 +102,7 @@ async fn rejected_rows<S: SessionStore + SessionPresentedSeed>(
         if !matches!(saved, Err(StoreError::Rejected(_))) {
             return Err(format!("stage {n}: row was not rejected"));
         }
-        let visible_at = bad - 1;
+        let visible_at = (bad - 1).min(CREATED);
         if !matches!(
             store.authenticate_session(&value, visible_at).await,
             Ok(None)
@@ -147,6 +148,7 @@ fn within_limit<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture
             SessionValueHash::new([TAG_WITHIN; 32]),
             CREATED,
             longest,
+            crate::contract::SEED_IDLE_TIMEOUT,
             CREATED,
         )
         .map_err(|e| format!("record: {e}"))?;
@@ -189,6 +191,7 @@ mod tests {
             SessionValueHash::new([0; 32]),
             CREATED,
             expires_at_ms,
+            crate::contract::SEED_IDLE_TIMEOUT,
             CREATED,
         )
         .map(|_| ())

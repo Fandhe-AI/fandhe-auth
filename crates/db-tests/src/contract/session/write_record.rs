@@ -24,8 +24,8 @@ const FAILURE_BASE: i64 = 2_400_000_000;
 /// 試行どうしの間隔。行の寿命より大きい。
 const ATTEMPT_STEP: i64 = 10_000_000;
 const STEP: i64 = 1_000;
-/// 行の寿命。24 時間の上限より短い（SESS-18）。
-const LIFETIME: i64 = 3_600_000;
+/// 行の寿命。24 時間の上限より短く（SESS-18）、無操作の期限より短い。期限切れのケースが無操作の期限と重ならないようにする。
+const LIFETIME: i64 = 1_800_000;
 
 /// 記録の書き込みだけを失敗させる試験専用の口（仮称・人の確認待ち）。既定の実装は置かない（HOST-23）。
 /// 本番の構成に入れない。
@@ -90,6 +90,7 @@ fn row<S: SessionValueHashSource>(
         store.session_value_hash(presented),
         at_ms,
         at_ms + LIFETIME,
+        crate::contract::SEED_IDLE_TIMEOUT,
         at_ms,
     )
     .map_err(|_| "record".to_owned())?;

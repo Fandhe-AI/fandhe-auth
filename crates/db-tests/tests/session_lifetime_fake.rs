@@ -15,6 +15,8 @@ use std::task::{Context, Poll, Waker};
 
 /// 正しい偽の実装が使う上限（24 時間）。
 const LIMIT_MS: i64 = 86_400_000;
+/// 準備の口が置く行の無操作の期限の長さの上限（1 時間。`SESS-19`）。
+const IDLE_MS: i64 = 3_600_000;
 
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
@@ -69,6 +71,7 @@ struct Row {
     created: i64,
     auth: Option<i64>,
     expires: i64,
+    idle: i64,
 }
 
 struct Fake {
@@ -99,13 +102,18 @@ impl SessionPresentedSeed for Fake {
         auth_time_ms: i64,
         expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(self.save(Row {
-            value: Some(presented.secret().clone()),
-            principal: principal.as_bytes().to_vec(),
-            created: created_at_ms,
-            auth: Some(auth_time_ms),
-            expires: expires_at_ms,
-        }))
+        ready(
+            self.save(Row {
+                value: Some(presented.secret().clone()),
+                principal: principal.as_bytes().to_vec(),
+                created: created_at_ms,
+                auth: Some(auth_time_ms),
+                expires: expires_at_ms,
+                idle: expires_at_ms
+                    .saturating_sub(created_at_ms)
+                    .clamp(1, IDLE_MS),
+            }),
+        )
     }
 }
 
@@ -121,6 +129,7 @@ impl SessionStore for Fake {
             created: r.created_at_ms(),
             auth: r.auth_time_ms(),
             expires: r.expires_at_ms(),
+            idle: r.idle_timeout_ms(),
         }))
     }
 
@@ -152,6 +161,7 @@ impl SessionStore for Fake {
                     .as_ref()
                     .is_some_and(|v| v.expose() == presented.secret().expose())
                     && now_ms < x.expires
+                    && now_ms < x.created.saturating_add(x.idle)
             })
             .and_then(|x| {
                 Some(AuthenticatedSession::new(

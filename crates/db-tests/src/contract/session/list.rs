@@ -14,7 +14,7 @@
 //!
 //! このため、この表は値の入れ替えと回転にも対応する保存先を前提にする（未対応は不合格）。
 //! 並び順は契約に無いため、作成時刻で行を見分けて整列して比べる。
-//! 無操作の期限（SESS-19）・復旧セッションの除外は見ない（未決）。
+//! 無操作の期限（SESS-19）の除外（未実装。#8096）と復旧セッションの除外（未決）は見ない。
 //! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・識別子・セッション ID・本人を出さない（SECR-23〜27）。
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-36`・`SESS-37` の確定にも数えない（ACPT-7）。
 
@@ -126,6 +126,7 @@ async fn login_with<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&p),
         created_at_ms,
         expires_at_ms,
+        crate::contract::SEED_IDLE_TIMEOUT,
         created_at_ms,
     )
     .map_err(|_| "record".to_owned())?;
@@ -444,6 +445,7 @@ async fn rotate<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&new),
         CREATED_NEW,
         EXPIRES,
+        crate::contract::SEED_IDLE_TIMEOUT,
         CREATED_NEW,
     )
     .map_err(|_| "record".to_owned())?

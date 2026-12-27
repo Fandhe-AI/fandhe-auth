@@ -149,8 +149,8 @@ const OWNED_CREDENTIALS: &str = "SELECT count(*) FROM credentials \
     WHERE principal_id = $1 AND credential_id = ANY($2::bytea[])";
 
 const INSERT_RECOVERY_SESSION: &str = "INSERT INTO auth_sessions \
-    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, scope) \
-    VALUES ($1, $2, $2, $3, $2, 'recovery_passkey_registration') RETURNING row_id";
+    (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, scope, idle_timeout_ms) \
+    VALUES ($1, $2, $2, $3, $2, 'recovery_passkey_registration', LEAST(GREATEST($3::bigint::numeric - $2::bigint::numeric, 1), $4::bigint)::bigint) RETURNING row_id";
 
 const INSERT_SESSION_PRINCIPAL: &str =
     "INSERT INTO session_principals (session_row_id, principal_id) VALUES ($1, $2)";
@@ -332,6 +332,7 @@ async fn start_statements(
         .bind(session_id_sha256(start.session()))
         .bind(start.at_ms())
         .bind(start.expires_at_ms())
+        .bind(crate::session::idle_timeout_limit_ms())
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;

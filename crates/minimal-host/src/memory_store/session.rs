@@ -39,6 +39,8 @@ pub(super) struct SessionRow {
     pub(super) auth_time_ms: Option<i64>,
     pub(super) last_active_at_ms: i64,
     pub(super) expires_at_ms: i64,
+    /// 無操作の期限の長さ。行の値で判定する（`SESS-19`・`SESS-24`）。
+    pub(super) idle_timeout_ms: i64,
     pub(super) revoked_at_ms: Option<i64>,
     /// 個別失効で行を指す識別子。ハッシュにせずそのまま持つ（`SESS-29`・`D-2026-12-26-4` の (3)(d)）。無い行は対象にならない。
     pub(super) handle: Option<SessionHandle>,
@@ -55,8 +57,16 @@ fn next_marker() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// 無操作の期限の長さの上限（ミリ秒。`SESS-19`）。core の既定値が上限でもあるので、そこから取る。表せなければ 0（認証しない）。
+fn idle_timeout_limit_ms() -> i64 {
+    let limit = fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout();
+    i64::try_from(limit.as_millis()).unwrap_or(0)
+}
+
 impl SessionRow {
     /// ログイン直後の行。
+    ///
+    /// 無操作の期限は「期限 − 作成時刻」（1 以上）と上限（[`idle_timeout_limit_ms`]）の小さい方。記録から作る行は `new_row` が上書きする。
     pub(super) fn new(principal: Option<PrincipalId>, at_ms: i64, expires_at_ms: i64) -> Self {
         Self {
             principal,
@@ -67,6 +77,10 @@ impl SessionRow {
             auth_time_ms: Some(at_ms),
             last_active_at_ms: at_ms,
             expires_at_ms,
+            idle_timeout_ms: expires_at_ms
+                .saturating_sub(at_ms)
+                .max(1)
+                .min(idle_timeout_limit_ms()),
             revoked_at_ms: None,
             handle: None,
             clients: Vec::new(),
@@ -77,6 +91,16 @@ impl SessionRow {
     /// 未失効かつ期限内（`now_ms == expires_at` は期限切れ。`AUDB-16`）。
     pub(super) fn valid(&self, now_ms: i64) -> bool {
         self.revoked_at_ms.is_none() && now_ms < self.expires_at_ms
+    }
+
+    /// 無操作の期限内か（ちょうどは期限切れ。`SESS-19`）。和を表せなければ拒否する。
+    ///
+    /// 今は認証だけが使う。延長（#1134）・refresh の回転（#1135）・ほかの操作と一覧（#8096）にも足すと決まっていて、
+    /// 失効には足さないので、[`Self::valid`] に混ぜない。
+    fn within_idle_timeout(&self, now_ms: i64) -> bool {
+        self.last_active_at_ms
+            .checked_add(self.idle_timeout_ms)
+            .is_some_and(|deadline| now_ms < deadline)
     }
 
     /// トークンの持ち主になれるか。通常のスコープを保存した行だけがなる。
@@ -99,6 +123,7 @@ pub(super) fn new_row(record: &SessionRecord) -> Result<(Digest, SessionRow), St
         lineage_id: Some(record.lineage().as_bytes().to_vec()),
         auth_time_ms: record.auth_time_ms(),
         last_active_at_ms: record.last_active_at_ms(),
+        idle_timeout_ms: record.idle_timeout_ms(),
         revoked_at_ms: record.revoked_at_ms(),
         handle: record.handle().cloned(),
         ..SessionRow::new(
@@ -223,7 +248,7 @@ impl SessionStore for MemoryStore {
                 .lock()?
                 .sessions
                 .get(&key)
-                .filter(|r| r.valid(now_ms))
+                .filter(|r| r.valid(now_ms) && r.within_idle_timeout(now_ms))
                 .and_then(|r| r.principal.clone());
             Ok(principal.map(|p| AuthenticatedSession::new(id, p)))
         })

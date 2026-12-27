@@ -197,6 +197,7 @@ fn session_row(lineage: u8) -> (String, SessionRecord, PresentedSession) {
         SessionValueHash::new(digest),
         NOW,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         NOW,
     )
     .expect("record");
