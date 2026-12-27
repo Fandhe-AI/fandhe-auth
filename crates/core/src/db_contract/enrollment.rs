@@ -87,6 +87,7 @@ impl CredentialEnrollment {
 ///   [`InvitationStore::redeem_reinvitation`](super::InvitationStore::redeem_reinvitation)・
 ///   [`RecoveryFlowStore::complete_recovery`](super::RecoveryFlowStore::complete_recovery)・
 ///   [`Self::consume_first_passkey_grant`]。どれも credential の保存と同じ単位で、未登録のときだけの条件付きで更新する。
+/// - [`CredentialStore::register_additional_credential`](super::CredentialStore::register_additional_credential) は登録済みの本人にだけ保存し、登録状態を変えない（`IDLK-17`）。
 /// - credential を取り除く操作（`revoke_credential_with_notice`・`complete_recovery` の旧い passkey の削除）は登録状態を変えない（`IDLK-25`）。
 /// - 登録状態は passkey の件数から導かない。成否不明は成功と読まず、読み直す（`AUDB-28`）。
 /// - 外部ログイン・JIT で作る本人の作成時の `NotEnrolled` の記録の口は未決（受諾・JIT の発行の口と同じ）。

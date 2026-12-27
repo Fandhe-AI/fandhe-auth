@@ -99,6 +99,13 @@ impl EnrollmentStore for LinkedOnIssue {
 }
 
 impl CredentialStore for LinkedOnIssue {
+    async fn register_additional_credential(
+        &self,
+        addition: &fandhe_auth_core::db_contract::CredentialAddition,
+    ) -> Result<(), StoreError> {
+        self.store.register_additional_credential(addition).await
+    }
+
     async fn register_credential(&self, credential: &NewCredential) -> Result<(), StoreError> {
         self.store.register_credential(credential).await
     }

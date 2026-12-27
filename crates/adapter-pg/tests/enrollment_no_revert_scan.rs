@@ -2,8 +2,8 @@
 //!
 //! 読み方: `src/` の本番部分（コメント行と `#[cfg(test)]` 以降を除く）で、登録状態の表に触れるファイルが
 //! `credential.rs`・`enrollment.rs` だけ（R1）、表への更新・削除・破棄・変更が 0 件（R2）、`enrolled` を書く箇所が
-//! 「登録済みにする」1 つだけ（R3）、未登録を書く文が準備専用の 1 つで上書きしない（R4）、credential を保存する文が 1 つで
-//! 未登録のときだけの条件付き更新を含む（R5）を確かめる。文字列の照合でマクロ生成は見えない。対象が 0 件・見出しが無い形は失敗にし、
+//! 「登録済みにする」1 つだけ（R3）、未登録を書く文が準備専用の 1 つで上書きしない（R4）、credential を保存する文が 2 つだけで、
+//! 片方は未登録のときだけの条件付き更新を含み、もう片方は登録済みの本人にだけ書く条件を同じ文に持つ（R5。`IDLK-17`）ことを確かめる。文字列の照合でマクロ生成は見えない。対象が 0 件・見出しが無い形は失敗にし、
 //! 外す口は置かない。正当な書き込み（`TASK-759` 等）を足すときは列挙を意図して更新し、規則は緩めない。語の一覧は提案で人の確認待ち。
 //! 〔仮想〕の確認で、`IDLK-21` を確定にせず（`ACPT-7`・`CG-2`）、人のセキュリティレビュー（`TASK-83`）の代わりにならない。
 
@@ -11,6 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const TABLE: &str = "principal_enrollments";
+
+/// 登録状態を進めない保存の文の形（`IDLK-17`）。条件と書き込みが 1 文で、条件が欠けた形は通さない。
+const ENROLLED_ONLY: &str = "insert into credentials (credential_id, principal_id) select $1, $2 where exists (select 1 from principal_enrollments e where e.principal_id = $2 and e.enrolled)";
 
 /// コメント行と `#[cfg(test)]` 以降を除き、行継続を畳み、空白を揃えて小文字にする。
 fn code(src: &str) -> String {
@@ -52,7 +55,8 @@ fn check(files: &[(String, String)]) -> Result<Vec<&'static str>, String> {
         return Err("対象が 0 件".into());
     }
     let mut bad = Vec::new();
-    let (mut sets, mut credential_inserts, mut seen_c, mut seen_e) = (0, 0, false, false);
+    let (mut sets, mut advancing, mut enrolled_only) = (0, 0, 0);
+    let (mut seen_c, mut seen_e) = (false, false);
     for (name, src) in files {
         let c = code(src);
         let base = name.rsplit('/').next().unwrap_or(name);
@@ -92,10 +96,13 @@ fn check(files: &[(String, String)]) -> Result<Vec<&'static str>, String> {
             }
         }
         for (i, _) in c.match_indices("insert into credentials") {
-            credential_inserts += 1;
             let before = &c[c[..i].rfind("const ").unwrap_or(0)..i];
-            if !before.contains(&format!("where not {TABLE}.enrolled")) || before.contains("false")
+            if before.contains(&format!("where not {TABLE}.enrolled")) && !before.contains("false")
             {
+                advancing += 1;
+            } else if c[i..].starts_with(&format!("{ENROLLED_ONLY}\";")) {
+                enrolled_only += 1;
+            } else {
                 bad.push("R5");
             }
         }
@@ -106,7 +113,7 @@ fn check(files: &[(String, String)]) -> Result<Vec<&'static str>, String> {
     if sets != 1 {
         bad.push("R3");
     }
-    if credential_inserts != 1 {
+    if advancing != 1 || enrolled_only != 1 {
         bad.push("R5");
     }
     bad.sort_unstable();
@@ -148,6 +155,9 @@ const CRED: &str = "pub(crate) const INSERT: &str = \"WITH enrolled AS (\\\n\
     ON CONFLICT (principal_id) DO UPDATE SET enrolled = TRUE \\\n\
     WHERE NOT principal_enrollments.enrolled) \\\n\
     INSERT INTO credentials (credential_id, principal_id) VALUES ($1, $2)\";\n\
+    const ADD: &str = \"INSERT INTO credentials (credential_id, principal_id) \\\n\
+    SELECT $1, $2 WHERE EXISTS (SELECT 1 FROM principal_enrollments e \\\n\
+    WHERE e.principal_id = $2 AND e.enrolled)\";\n\
     // DELETE FROM principal_enrollments\n\
     #[cfg(test)]\nmod t { const X: &str = \"UPDATE principal_enrollments SET enrolled = FALSE\"; }\n";
 
@@ -223,6 +233,26 @@ fn scan_accepts_the_good_shape_and_flags_synthetic_violations() {
         )),
         Ok(vec!["R5"])
     );
+    // 追加の保存の文: 登録済みの条件が無い・否定した・文ごと無い。
+    for (from, to) in [
+        (" AND e.enrolled)", ")"),
+        ("AND e.enrolled)", "AND NOT e.enrolled)"),
+        ("AND e.enrolled)", "AND e.enrolled OR TRUE)"),
+        (
+            "const ADD: &str = \"INSERT INTO credentials",
+            "const ADD: &str = \"SELECT",
+        ),
+    ] {
+        let changed = CRED.replace(from, to);
+        assert_ne!(changed, CRED);
+        assert_eq!(
+            check(&[
+                f("src/credential.rs", &changed),
+                f("src/enrollment.rs", ENR)
+            ]),
+            Ok(vec!["R5"])
+        );
+    }
 
     // 誤検出しない対照: コメントと `#[cfg(test)]` 以降の語、表に触れない別ファイル。
     assert_eq!(

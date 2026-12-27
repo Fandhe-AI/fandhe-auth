@@ -3,6 +3,7 @@
 //! 見るもの: 各入口の本体で関門の呼び出しが書き込みより前にあり結果を `?` で返すこと、書き込みの呼び出しが
 //! 入口と既存の定義の外に無いこと、関門と入口に feature・環境変数の分岐と `bool` の切り替えが無いこと。
 //! あわせて、セッションの再認証の時刻を進める関数の出現を固定する（`TASK-236` 7/8）。
+//! 復旧コードの消費に届く呼び出しの出現も固定する（`TASK-256` 3/6）。
 //! 発見的な走査で（別名・マクロ経由・別の module を挟む呼び出しは見えない）、人のレビュー（`TASK-83`）の代わりにならない。
 //! 正当な呼び出し箇所を足すときは期待の表を意図して更新する。許可を外す引数・環境変数は置かない。
 
@@ -29,7 +30,10 @@ const ENTRIES: [Entry; 6] = [
         file: "passkey_add.rs",
         function: "finish_passkey_add",
         gates: &["require_fresh("],
-        writes: &["consume_finish_state_id(", ".register_credential("],
+        writes: &[
+            "consume_finish_state_id(",
+            ".register_additional_credential(",
+        ],
     },
     Entry {
         file: "passkey_delete.rs",
@@ -59,7 +63,7 @@ const ENTRIES: [Entry; 6] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 23] = [
+const SITES: [(&str, &str, usize); 30] = [
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -72,7 +76,13 @@ const SITES: [(&str, &str, usize); 23] = [
     ("StateBinding::AddPasskey", "passkey_state/payload.rs", 2),
     ("FinishExpectation::AddPasskey", "passkey_add.rs", 1),
     ("register_credential", "db_contract/credential.rs", 1),
-    ("register_credential", "passkey_add.rs", 1),
+    // セッションのある追加は条件つきの 1 操作だけ。条件の無い `register_credential` は入口に現れない。
+    (
+        "register_additional_credential",
+        "db_contract/credential.rs",
+        1,
+    ),
+    ("register_additional_credential", "passkey_add.rs", 1),
     ("reissue_recovery_codes", "db_contract/recovery_code.rs", 1),
     ("reissue_recovery_codes", "recovery_code_reissue.rs", 1),
     // 発行の書き込みの入力は、関門の後の 1 か所でだけ作る。
@@ -102,6 +112,18 @@ const SITES: [(&str, &str, usize); 23] = [
     ("record_session_reauthentication", "session_value.rs", 1),
     ("renew_session_value", "db_contract/session.rs", 1),
     ("renew_session_value", "session_value.rs", 1),
+    // LIFE-62: 復旧コードの消費は開始の 1 操作だけ。消費だけの操作は宣言のほかに呼び出しを置かない。
+    ("start_recovery", "db_contract/recovery_flow.rs", 1),
+    ("start_recovery", "recovery_code_redeem.rs", 1),
+    ("consume_recovery_code", "db_contract/recovery_code.rs", 1),
+    (
+        "find_recovery_code_owner",
+        "db_contract/recovery_code.rs",
+        1,
+    ),
+    ("find_recovery_code_owner", "recovery_code_redeem.rs", 1),
+    // 確認コードの印。作る口を足すときに件数が変わる。
+    ("RecoveryConfirmationAccepted", "recovery_code_redeem.rs", 4),
 ];
 
 const GATED_FILES: [&str; 7] = [
@@ -316,6 +338,12 @@ fn the_scan_detects_broken_copies() {
             );
         }
     }
+    // 追加の入口が条件の無い書き込みへ戻ると落ちる。
+    let entry = &ENTRIES[1];
+    let reverted =
+        load(entry.file).replace(".register_additional_credential(", ".register_credential(");
+    assert!(check(&reverted, entry) == Err("write missing"));
+    assert!(count(&reverted, "register_credential") == 1);
     // 代入でない形（引数・戻り値）の構築を足した写しも数える。
     let src = load("contact_change.rs");
     let extra = format!("{src}\nfn f() {{ g(ContactChange {{}}) }}");

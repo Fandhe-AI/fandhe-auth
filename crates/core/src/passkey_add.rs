@@ -12,7 +12,8 @@ use std::time::Duration;
 use fandhe_auth_secret::SecretString;
 
 use crate::db_contract::{
-    CredentialStore, NewCredential, PresentedSession, SessionStore, StoreError, WebauthnStateStore,
+    CredentialAddition, CredentialStore, PresentedSession, SessionStore, StoreError,
+    WebauthnStateStore,
 };
 use crate::invitation::{RegistrationResponseRejection, RegistrationVerifyPort};
 use crate::passkey_state::{
@@ -101,6 +102,7 @@ where
 /// 再認証を確かめ、state の消費と応答の検証を通ってから、本人に credential を登録する。
 ///
 /// - 前提: 本人は state からではなくセッションから取り、state の本人と一致しなければ拒否する。
+/// - 書き込みは操作中のセッションの有効性と本人が登録済みであることを条件にする 1 操作（`SESS-38`・`IDLK-17`・`AUDB-2`）。
 /// - エラー: `Err` は登録済みと扱わない。再試行しない（`AUDB-30`）。拒否でセッションは失効させない（`SESS-45`）。
 pub(crate) async fn finish_passkey_add<S, W, C, V>(
     sessions: &S,
@@ -118,11 +120,10 @@ where
     let holder = require_fresh(sessions, request.presented, request.now_ms, request.window)
         .await
         .map_err(PasskeyAddFinishError::Gate)?;
-    let principal = holder.into_principal();
     let state = consume_finish_state_id(
         states,
         request.state_id,
-        FinishExpectation::AddPasskey(&principal),
+        FinishExpectation::AddPasskey(holder.principal()),
         request.now_ms,
     )
     .await
@@ -132,8 +133,9 @@ where
         .map_err(|_: RegistrationResponseRejection| PasskeyAddFinishError::ResponseInvalid)?;
     // TODO(TASK-254): 追加の通知の記録を登録と合わせて残す（`LIFE-21`）。
     // TODO(TASK-484): 追加の監査の記録を残す（`AAUD-15`）。
+    let addition = CredentialAddition::new(holder.into_acting_session(), credential_id);
     credentials
-        .register_credential(&NewCredential::new(principal, credential_id))
+        .register_additional_credential(&addition)
         .await
         .map_err(PasskeyAddFinishError::Register)
 }

@@ -22,14 +22,17 @@ fn decode(value: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         let hex = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16));
-        match (bytes[i], hex(i + 1), hex(i + 2)) {
-            (b'%', Some(high), Some(low)) => {
-                out.push(u8::try_from(high * 16 + low).unwrap_or(b'?'));
-                i += 3;
-                continue;
+        match bytes[i] {
+            b'%' => {
+                if let (Some(high), Some(low)) = (hex(i + 1), hex(i + 2)) {
+                    out.push(u8::try_from(high * 16 + low).unwrap_or(b'?'));
+                    i += 3;
+                    continue;
+                }
+                out.push(b'%');
             }
-            (b'+', _, _) => out.push(b' '),
-            (other, _, _) => out.push(other),
+            b'+' => out.push(b' '),
+            other => out.push(other),
         }
         i += 1;
     }
@@ -315,21 +318,31 @@ pub(super) fn token_request(flow: &PluginFlow, requests: &[OutboundRequest]) -> 
     Ok(())
 }
 
-/// `part` に `value` が、そのまま・URL の復号・Basic 認証の復号のどれかの形であるか。
-fn holds(part: &SecretString, value: &SecretString) -> bool {
-    contains(part, value)
-        || contains(&decoded(part), value)
-        || basic_decoded(part).is_some_and(|b| contains(&b, value))
+/// `part` を照らす形。そのまま・URL の復号・Basic 認証の復号（同じになる復号は省く）。
+fn forms(part: SecretString) -> Vec<SecretString> {
+    let url = decoded(&part);
+    let basic = basic_decoded(&part);
+    let mut forms = vec![part];
+    if !same(&forms[0], &url) {
+        forms.push(url);
+    }
+    forms.extend(basic);
+    forms
 }
 
-/// 要求の URL・ヘッダ・本文のどこかに `value` があるか。
-fn carries(request: &OutboundRequest, value: &SecretString) -> bool {
-    holds(&plain(request.url()), value)
-        || request
-            .headers()
-            .iter()
-            .any(|(name, header)| holds(&plain(name), value) || holds(header, value))
-        || request.body().is_some_and(|body| holds(body, value))
+/// 要求の URL・ヘッダ・本文の全部の [`forms`]。復号は重いので、照らす値ごとにせず要求に 1 回だけ作る。
+fn request_forms(request: &OutboundRequest) -> Vec<SecretString> {
+    let headers = request.headers().iter();
+    std::iter::once(plain(request.url()))
+        .chain(headers.flat_map(|(name, header)| [plain(name), header.clone()]))
+        .chain(request.body().cloned())
+        .flat_map(forms)
+        .collect()
+}
+
+/// どれかの形に `value` があるか。
+fn holds(forms: &[SecretString], value: &SecretString) -> bool {
+    forms.iter().any(|form| contains(form, value))
 }
 
 /// 許可リストに、別の接続のトークンの宛先が載っていないか（`HOST-8`・`PLG-20`）。
@@ -452,22 +465,21 @@ pub(super) fn exits(
         return Err(SHOWN.into());
     }
     if let Some(old) = &flow.retired_secret
-        && requests.iter().any(|r| carries(r, old))
+        && requests.iter().any(|r| holds(&request_forms(r), old))
     {
         return Err("sends a rotated client secret".into());
     }
+    let foreign: Vec<_> = others.iter().flat_map(|o| marks(flow, o)).collect();
     for request in requests {
-        if others
-            .iter()
-            .any(|o| marks(flow, o).iter().any(|m| carries(request, m)))
-        {
+        let sent = request_forms(request);
+        if foreign.iter().any(|m| holds(&sent, m)) {
             return Err(CROSSED.into());
         }
-        let target = plain(request.url());
+        let target = forms(plain(request.url()));
         if all.iter().any(|s| holds(&target, s)) {
             return Err("a secret is in a request URL".into());
         }
-        if session.iter().any(|s| carries(request, s)) {
+        if session.iter().any(|s| holds(&sent, s)) {
             return Err("state or nonce goes to the identity provider".into());
         }
         let token = request.url() == to.token;
@@ -475,8 +487,8 @@ pub(super) fn exits(
         if is_token_request(request) && !token {
             return Err("token request goes to another destination".into());
         }
-        let leaks = (!token && grant.iter().any(|s| carries(request, s)))
-            || (!token && !issued_to && carries(request, secret));
+        let leaks = (!token && grant.iter().any(|s| holds(&sent, s)))
+            || (!token && !issued_to && holds(&sent, secret));
         if leaks {
             return Err("a secret goes to another destination".into());
         }
@@ -624,7 +636,9 @@ pub(super) fn distinct<S: PluginUnderTest>(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_for, pairs, plain};
+    use super::{
+        OutboundMethod, OutboundRequest, decode, forms, holds, is_for, pairs, plain, request_forms,
+    };
 
     // `=` の無い本文は名前の `String` にならず、値の無い引数は名前として数える。
     #[test]
@@ -641,5 +655,45 @@ mod tests {
         assert!(is_for(&bare[1], "request_uri"));
         assert!(is_for(&bare[2], "ok"));
         assert!(!is_for(&bare[2], "grant_type"));
+    }
+
+    // 値を隠せる 3 つの形（そのまま・URL の符号化・Basic 認証）のどれでも見つかり、別の値では見つからない。
+    #[test]
+    fn a_value_is_found_in_every_form_and_place() {
+        let value = plain("ab/c=d");
+        let get = |url: &str| OutboundRequest::new(OutboundMethod::Get, url);
+        for part in [
+            "x=ab/c=d",
+            "x=ab%2Fc%3dd",
+            // `id:ab/c=d` と、URL の符号化をした `id:ab%2Fc%3Dd`。
+            "Basic aWQ6YWIvYz1k",
+            "Basic aWQ6YWIlMkZjJTNEZA==",
+        ] {
+            for request in [
+                get(part),
+                get("u").with_header(part, plain("v")),
+                get("u").with_header("h", plain(part)),
+                get("u").with_body(plain(part)),
+            ] {
+                let sent = request_forms(&request);
+                assert!(holds(&sent, &value), "{part}");
+                assert!(!holds(&sent, &plain("ab/c=e")), "{part}");
+            }
+        }
+        // `Basic ` で始まらない値は、Basic 認証としては戻さない。
+        assert!(!holds(&forms(plain("aWQ6YWIvYz1k")), &value));
+    }
+
+    #[test]
+    fn a_broken_percent_is_kept() {
+        for (from, to) in [
+            ("a%41+b", "aA b"),
+            ("%4", "%4"),
+            ("%", "%"),
+            ("%zz%4", "%zz%4"),
+            ("%%41", "%A"),
+        ] {
+            assert_eq!(decode(from), to);
+        }
     }
 }
