@@ -255,10 +255,14 @@ async fn rotation_requires_a_valid_owner_session() {
             .seed_session(&sid(&s), 1, 1, 10_000)
             .await
             .expect("session");
-        if scope == Some(SessionScope::RecoveryPasskeyRegistration) {
-            common::recovery_scope::seed_recovery_scope(&pool, &sid(&s))
-                .await
-                .expect("recovery scope");
+        match scope {
+            Some(SessionScope::RecoveryPasskeyRegistration) => {
+                common::recovery_scope::seed_recovery_scope(&pool, &sid(&s))
+                    .await
+                    .expect("recovery scope");
+            }
+            None => {}
+            Some(_) => panic!("unexpected scope in setup"),
         }
         rev.seed_session_lineage(&sid(&s), &refresh(jti, &e0, 1_000_000))
             .await

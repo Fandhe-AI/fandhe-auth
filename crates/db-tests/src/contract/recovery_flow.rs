@@ -6,6 +6,7 @@
 //! 6/6 は開始の失敗の注入（`start`）・同時実行（`race`）と、一式の対応表 `SUITE`。
 //! 開始の拒否（秘密部の不一致・別の本人・存在しないコード）は [`rejection_cases`]（TASK-718。`SUITE` には含めない）。
 //! スコープが未保存のセッションでの完了の拒否は [`unscoped_session_cases`]（TASK-753 6/6。`IDLK-16`。`SUITE` には含めない）。
+//! 開始が作った復旧セッションを通常のスコープへ広げられないことは [`started_session_scope_cases`]（`IDLK-16`。`SUITE` には含めない）。
 //! 5/6 は旧い passkey の全削除（失効の印）と失効の通知の記録が同じトランザクションで残る・戻ること。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
 
@@ -23,12 +24,14 @@ mod race;
 mod rejection;
 mod session_condition;
 mod start;
+mod started_scope;
 mod unscoped_session;
 
 pub use race::race_cases;
 pub use rejection::rejection_cases;
 pub use session_condition::session_condition_cases;
 pub use start::{RecoveryFlowInterruptedStart, StartInjection, start_cases};
+pub use started_scope::started_session_scope_cases;
 pub use unscoped_session::{RecoveryFlowUnscopedSessionSeed, unscoped_session_cases};
 
 /// 点ごとの試行の回数（試験の値で要件の値ではない。AUDB-23）。

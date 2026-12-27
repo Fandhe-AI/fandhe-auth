@@ -315,3 +315,5 @@ PostgreSQL 参照実装の準備は `seed_session` と `seed_session_principal` 
 | `IDLK-8` の充足・確定 | |
 | `IDLK-16` の充足・確定 | |
 | `IDLK-17` の充足・確定 | |
+
+2026-12-27 追記（#8115）: 99 行の S3 の数え方と 301 行の未決は、`task-753-recovery-scope.md` の記録で置き換わった。

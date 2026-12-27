@@ -2,6 +2,9 @@
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-54` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と読み返しだけを見る。試験の数値は要件の値ではない。失敗の理由に ID・秘密部の値を出さない（SECR-23〜27）。
 
+mod common;
+
+use common::recovery_acting::delegate_session_store;
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRecoveryCodeStore, PgRecoveryFlowStore, PgRevocationStore, PgSessionStore,
     RecoveryFault, RecoveryStartFault, install_recovery_flow_schema,
@@ -149,6 +152,8 @@ impl RecoveryFlowInterruptedComplete for Store {
     }
 }
 
+delegate_session_store!(Store, pool);
+
 const VALID: &str = "SELECT count(*) FROM credentials c WHERE c.principal_id = $1 AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = c.credential_id)";
 const ROWS: &str = "SELECT count(*) FROM credentials WHERE principal_id = $1";
 const UNUSED: &str =
@@ -261,6 +266,20 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
         }
     }
     assert_eq!((report.executed(), report.failed()), (3, 0));
+
+    // 開始が作った復旧セッションのスコープの表（`IDLK-16`）。`SUITE` には含まれないので別に流す。
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::started_session_scope_cases(),
+    )
+    .await;
+    for o in report.outcomes() {
+        if let Some(f) = o.failure() {
+            eprintln!("case {} failed: {f}", o.id());
+        }
+    }
+    assert_eq!((report.executed(), report.failed()), (1, 0));
 
     // スコープが未保存のセッションの表（TASK-753 6/6）。`SUITE` には含まれないので別に流す。
     let report = run_cases(

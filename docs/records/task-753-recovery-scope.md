@@ -9,6 +9,8 @@
 | 復旧のスコープを持つ `SessionScopeAssignment` を作れない（`IDLK-16`・`LIFE-29`） | 型（欄にスコープが無い）、`session_auth.rs` の `compile_fail` の例 2 件、`scope_assignment_cannot_carry_the_recovery_scope_idlk16` |
 | 本番の core はスコープを後から付けない | 走査 S3。数える語を `SessionScopeAssignment::` に広げた |
 | 通常の行と復旧の行を、後の保存が上書きしない | `AUDB-49/scope-once-not-widened`・`AUDB-49/reauth-concurrent` |
+| `start_recovery` が作った復旧セッションを、通常のスコープの保存で広げられない（`AUDB-49`・`LIFE-29`） | `IDLK-16/started-recovery-scope-not-widened`（表 `started_session_scope_cases`。`suite::recovery_flow` も流し、境界に `SessionStore` を足した） |
+| 保存の値の型に、復旧のスコープとスコープの欄を足し戻せない | 走査 S5（`idlk_16_scope_assignment_type_holds_no_recovery_scope` と自己試験） |
 | 試験の準備の口が何もしないとき、拒否のケースが合格にならない | 口の後に `session_authentication` で読み返す。変異 `SeedDoesNothing` |
 
 ## 2 ケースの前後
@@ -29,7 +31,17 @@
 | メモリ実装が既存のスコープを上書きする | `AUDB-49/scope-once-not-widened`・`AUDB-49/reauth-concurrent`、`life_29_scope_is_assigned_once_and_only_to_a_live_session` |
 | 偽の実装が拒否を返しながら上書きする・準備の口が何もしない | 上の 2 ケース（`session_reauth_fake.rs` に常設） |
 
-復旧を作る別の構築関数を型に足すだけの変更は、本体が呼ばない限り試験では見つからない（人のレビューで見る）。
+## 監査の指摘の後の追加
+
+準備の口はスコープの列を直接書くので、`start_recovery` が復旧の印を別の列に書き、`assign_session_scope` がスコープの列の空だけを見る保存先を、上の 2 ケースは落とさなかった。`start_recovery` が作った行を使うケースを 1 件足した。
+
+| 偽の実装（`recovery_flow_fake.rs` に常設） | 結果 |
+| --- | --- |
+| 上の形（`RecoveryMarkBesideScope`） | 追加のケースだけが不合格。復旧の手順の他の表は合格 |
+| 拒否を返しながら通常のスコープを書く（`RejectsButWidens`） | 追加のケースが読み返しで不合格 |
+| 正しい偽の実装 | 合格 |
+
+型の走査 S5 は `session_auth.rs` の型の定義と impl を字面で見る。別の型や別の操作で復旧を運ぶ変更は見えない（人のレビューで見る）。試験の準備の分岐 2 か所は、想定外のスコープで `panic!` するようにした。
 
 ## 流した確認
 
@@ -43,6 +55,9 @@
 | `main` の `18cbdaea7`（#8124・#8127 を含む）を取り込み、取り込んだ試験の呼び出し 1 件を `standard` に直して流し直し（取り込み後の `d5746364d`） | `cargo test --workspace --locked`（コードは同じで、`CHANGELOG.md` の衝突の解消前に実行）は 7474 passed・0 failed・365 ignored、`make lint`・`make db-contract`・`make secret-scan` は終了コード 0、PostgreSQL の `--ignored` は、`adapter-pg` の準備・構築を変えた対象と、`revocation_notice_pg`、共通の準備の部品か `assign_session_scope` を参照する対象で失敗 0（`adapter-pg` の全対象は時間の上限で流し切っていない） |
 | `cargo semver-checks --release-type minor`（同じ head `d5746364d`、base `18cbdaea7`。`core`・`db-tests`・`secret`・`client`・`plugin-oidc`） | `core` の `SessionScopeAssignment::new` の削除 1 件だけ |
 | `make api-diff` | 未検証（`cargo-public-api` が無く終了コード 2。署名の変化は未確認） |
+| 監査の指摘の直しの後（`b2cb81959` への未コミットの変更）。`core`・`db-tests`・`minimal-host` の `cargo test --locked` | 5473 passed・0 failed・6 ignored |
+| 同じ状態の `cargo fmt --all --check`・4 crate の clippy（`-D warnings`）・`make check`・`make secret-scan`・`make secret-expose` | 終了コード 0 |
+| 同じ状態の PostgreSQL の `--ignored`（`recovery_flow_contract_pg` ほか 10 対象） | 59 passed・0 failed |
 
 版は `0.0.10` から `0.0.11` に上げた（`task-717-version-bump.md`）。db-tests の境界の追加は差分検査が数えないので、`CHANGELOG.md` に手で書いた。
 

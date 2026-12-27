@@ -103,10 +103,14 @@ where
         let role = |r: u8| case * 0x10 + r;
         let (p, target) = login(store, case, role(0), n).await?;
         let (control, other) = login(store, case, role(1), n).await?;
-        if scope == Some(SessionScope::RecoveryPasskeyRegistration) {
-            seed_recovery_scope(store, &target, CREATED + 1)
-                .await
-                .map_err(|e| ctx(&e))?;
+        match scope {
+            Some(SessionScope::RecoveryPasskeyRegistration) => {
+                seed_recovery_scope(store, &target, CREATED + 1)
+                    .await
+                    .map_err(|e| ctx(&e))?;
+            }
+            None => {}
+            Some(_) => panic!("unexpected scope in setup"),
         }
         assign_standard_scope(store, &control, CREATED + 1)
             .await
