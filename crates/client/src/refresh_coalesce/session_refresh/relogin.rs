@@ -7,7 +7,8 @@ use super::SessionRefreshError;
 ///
 /// - `Refused`・`IfStillUnresolved` は、記録の世代が [`super::SessionRefresher::run`] に渡した
 ///   `observed` のままのときだけ根拠になる。進んでいれば読み直す。
-/// - 再ログインの前に、条件つきの失効と Provider の系列の失効が要る。
+/// - この 2 種類は、再ログインの前に、世代の一致を条件にした記録の失効と Provider の系列の失効が要る。
+/// - `NoRecord` は失効させる記録が無い。Provider の系列の失効は、記録を失効させた側が行う。
 /// - 再ログインになるとき、組込み先はその旨を利用者へ示す。種類は理由として表示に出さない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
