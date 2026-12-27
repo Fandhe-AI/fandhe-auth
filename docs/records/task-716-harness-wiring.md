@@ -195,6 +195,7 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 - 分類（Claude の案で、利用者の決定ではない）: 成功は「完了」、`Rejected` は「契約の答え」（遮断中はどちらも失敗）。`Unknown` は、遮断の前の成功・`block` の `Ok`・その操作の間の拒否の増加・直結の読み取りの成功がそろうときだけ「拒否側」。`Retryable`・呼び出しの上限（10 秒。開発の値）切れ・証拠の欠けは「比較不能」で、合格にも拒否にも数えず試験を失敗させる。
 - 遮断中の 4 操作（セッションの認証・保存、認可要求の保留の参照・保存）は拒否側 4。保留の参照は `pending_authz_display` で `Unavailable`。解除の後は同じ Host で、再試行なしで戻った。
 - 流した結果（作業ツリー上。Docker）: `tests/minimal_host_fault_pg.rs` を `--include-ignored` で 5 回続けて流し、毎回 6 件合格。手元で `block` の呼び出しを外すと「completed 4」で失敗した（コミットしていない）。`tests/minimal_host_pg.rs` は 2 件合格。`make it-db` の全体は流していない（CI でも流れない）。
+- ほかの確認（作業ツリー上）: `make build`・`make lint`・`make check`・`make secret-scan`・`make secret-expose`・`make crate-deps` は終了コード 0。`make test` は 7176 件合格・失敗 0・ignored 341。`cargo test -p fandhe-auth-it-harness --locked` は終了コード 0。セキュリティの確認は実装者の自己確認で、`security-auditor` は流していない。
 - 限界: 見た操作は 4 種だけで、応答の形（HTTP の `503` は組込み先。`AVLB-22`）と流れの通しは見ていない。遅延の注入は結んでいない。外の保存先の遮断は `ORST-2` の決定の後（追跡は #7880）。`docs/harness/fault-injection.md` の「Host への結線は TASK-716 待ち」の文は、ファイルの分割のときに直す。
 - 結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7`・`ORST-17` を確定にしない（`ACPT-7`・`CG-2`）。
 
