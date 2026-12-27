@@ -12,10 +12,7 @@
 
 #![cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "no caller yet (#5436, #7168); only tests call these"
-    )
+    expect(dead_code, reason = "no caller yet (#7168); only tests call these")
 )]
 
 use core::fmt;
