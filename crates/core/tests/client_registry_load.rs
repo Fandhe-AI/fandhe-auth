@@ -117,6 +117,24 @@ fn sess25_session_lifetime_boundary_rejects_the_whole_input() {
 }
 
 #[test]
+fn ocl10_unmarked_registration_over_l_is_rejected() {
+    let load_with_l = |lifetime: i64| {
+        load_registrations(
+            &config(),
+            RegistrationLifetimeLimits::new(
+                CommonLifetimeMax::new(u64::MAX),
+                FirstPartyRpLifetimeMax::new(300),
+                StatelessExceptionLifetimeMax::new(u64::MAX),
+            ),
+            vec![RegistrationEntry::new(items("a", lifetime, lifetime))],
+        )
+    };
+    assert!(load_with_l(300).is_ok());
+    let e = load_with_l(301).expect_err("over L");
+    assert_eq!(shape(&e), (Some(0), LIFETIME, Kind::ExceedsLifetimeLimit));
+}
+
+#[test]
 fn zero_lifetime_is_rejected_and_one_is_accepted() {
     assert!(load(u64::MAX, vec![items("a", 1, 1)]).is_ok());
     let got = rejected(vec![items("a", 0, 60)]);

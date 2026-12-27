@@ -35,7 +35,7 @@ fn ocl9_rejection_names_the_lifetime_item() {
 }
 
 #[test]
-fn ocl9_registration_without_the_mark_is_outside_l() {
+fn ocl9_first_party_check_leaves_unmarked_to_the_unmarked_check() {
     assert_eq!(verdict(false, 301, 300), Ok(()));
 }
 
@@ -110,10 +110,13 @@ fn ocl9_loader_always_applies_l_and_rejects_all() {
         e.failure(),
         LoadFailure::RejectedLifetime(r) if r.reason() == R::FirstPartyRpOverLimit
     ));
-    assert_eq!(
-        load(vec![entry("a", 300, true), entry("b", 301, false)], 300),
-        Ok(2)
-    );
+    let e = load(vec![entry("a", 300, true), entry("b", 301, false)], 300)
+        .expect_err("unmarked is also limited");
+    assert_eq!(e.index(), Some(1));
+    assert!(matches!(
+        e.failure(),
+        LoadFailure::RejectedLifetime(r) if r.reason() == R::UnmarkedOverLimit
+    ));
 }
 
 #[test]

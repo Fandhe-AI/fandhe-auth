@@ -222,6 +222,22 @@ impl boundary::IdentityLinkInterrupted for MemoryStore {
     }
 }
 
+/// 失効の状態を直接作る（契約の削除の操作は使わない）。
+impl unlink::IdentityLinkPasskeyRevocationSeed for MemoryStore {
+    async fn revoke_seeded_passkeys(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            for c in s
+                .credentials
+                .iter_mut()
+                .filter(|c| c.principal == *principal)
+            {
+                c.revoked_at_ms = Some(1_700_000_000_000);
+            }
+            Ok(())
+        })
+    }
+}
+
 /// 解除の判定材料の準備（契約の操作ではない）。
 impl unlink::IdentityLinkConditionSeed for MemoryStore {
     async fn seed_passkey(&self, principal: &PrincipalId) -> Result<(), StoreError> {
@@ -328,6 +344,7 @@ fn audb_74_identity_link() {
 #[test]
 fn audb_74_identity_unlink() {
     run_table(unlink::unlink_cases());
+    run_table(unlink::unlink_revoked_passkey_cases());
     run_table(boundary::unlink_boundary_cases());
 }
 

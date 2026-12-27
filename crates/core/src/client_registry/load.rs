@@ -17,6 +17,7 @@ use super::credentials::{CombinationRejected, check_credentials};
 use super::lifetime_limit::{
     LifetimeLimitRejected, RegistrationLifetimeLimits, check_first_party_rp_lifetime,
     check_lifetime_limit, check_session_bound_lifetime, check_stateless_exception_lifetime,
+    check_unmarked_lifetime,
 };
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
@@ -332,13 +333,15 @@ impl std::fmt::Debug for LoadedRegistrations {
 ///
 /// 資格情報の 3 項目の組み合わせは、次の 3 通りだけを受ける。
 ///
-/// - `"public"`: `token_endpoint_auth_method`・`verification_keys`・`client_secret_hash` を書かない
+/// - `"public"`: `token_endpoint_auth_method`・`client_secret_hash` を書かず、空でない `verification_keys` を書かない
 /// - `"confidential"` と `"private_key_jwt"`: 空でない `verification_keys` を書き、`client_secret_hash` は書かない
-/// - `"confidential"` と `"client_secret_basic"`: `client_secret_hash` を書き、`verification_keys` は書かない
+/// - `"confidential"` と `"client_secret_basic"`: `client_secret_hash` を書き、空でない `verification_keys` は書かない
 ///
 /// # `Ok` が保証しないこと
 ///
 /// - `client_id` の文字種・長さと、自社 RP 用の sector の件数の上限（`OCL-41`）
+/// - `default_scopes`・`grantable_scopes` の中身（使える文字の範囲・空）。不備は読み込みでは現れず、
+///   scope を付与する時点で拒否になる
 /// - sector と「自社 RP 向け」の印の一致、sector の変更の拒否、sector の受け口（`OCL-39`・`OCL-40`・`OCL-42`）
 /// - `introspect_audiences` の検査。public クライアントが持つ登録も、登録に無い宛先を含む登録も通る（`OCL-58`）
 /// - `backchannel_logout_uri` の宛先ごとの許すネットワーク。項目が無く、範囲の無い宛先が通る（`OCL-13`）
@@ -347,7 +350,6 @@ impl std::fmt::Debug for LoadedRegistrations {
 ///   （`OPRV-7`・`OPRV-8`）。書き忘れは起動時に見つからない
 /// - 検証鍵が鍵として読めること（`OCL-17`・`OCL-23`）
 /// - 自社 RP の認証方式が `private_key_jwt` であること（`OCL-29`）
-/// - 「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録の寿命が L 以内であること（`OCL-10`）
 /// - エージェント用の refresh の寿命と絶対期限（`AGCR-6`）
 /// - 渡した 3 つの上限の値が妥当であること。大きすぎる値では、宣言した上限と共通の上限の比較（`OCL-7`）・
 ///   `OCL-9`・`OCL-10` の検査が効かない
@@ -424,6 +426,8 @@ fn convert_and_check(
         check_lifetime_limit(&reg, limits.common)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
         check_first_party_rp_lifetime(&reg, limits.first_party)
+            .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
+        check_unmarked_lifetime(&reg, limits.first_party)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
         check_stateless_exception_lifetime(&reg, limits.stateless)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;

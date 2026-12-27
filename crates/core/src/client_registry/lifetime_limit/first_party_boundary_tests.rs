@@ -99,13 +99,14 @@ fn ocl9_one_over_is_rejected_by_l_even_when_common_max_allows_it() {
 }
 
 #[test]
-fn ocl9_one_over_l_without_the_mark_loads() {
+fn ocl10_one_over_l_without_the_mark_is_rejected() {
     for (lifetime, l) in ONE_OVER {
-        let loaded = load(vec![entry("a", lifetime as i64, false)], u64::MAX, l).expect("accept");
-        assert_eq!(
-            loaded.get("a").expect("a").token_lifetime_secs().get(),
-            lifetime
-        );
+        let e = load(vec![entry("a", lifetime as i64, false)], u64::MAX, l).expect_err("reject");
+        assert_eq!(e.index(), Some(0));
+        assert!(matches!(
+            e.failure(),
+            LoadFailure::RejectedLifetime(r) if r.reason() == R::UnmarkedOverLimit
+        ));
     }
 }
 

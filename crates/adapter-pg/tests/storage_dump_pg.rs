@@ -1,6 +1,7 @@
 //! TASK-504 (6/8): 使用・消費・失効・期限切れを含む一連の操作を流した認証 DB の全表をダンプし、
 //! 各種 1,000 件の発行値を登録簿に残す（SECR-1・SECR-34・AAUD-30・AUDB-16）。Docker が要るので `#[ignore]`（`make it-db`）。
 //! 7/8（#693）で、ダンプを値・base64・16 進で走査して一致 0 件を確かめる。変異 M25-1 は `storage_dump_m25_1_pg.rs`（#694）。
+//! 招待は発行の契約の操作（`issue_invitation`）で保存した値を流す（TASK-245 1/8。LIFE-7）。
 //! TASK-505 4/6（#740）で復旧コード（秘密部と全体の 2 形・1,000 本分）も流し、同じダンプの走査で一致 0 件を確かめる（SECR-2・SECR-4）。
 //! 参照実装・〔仮想〕での合格で、確定に数えない（ACPT-7・CG-2）。出力には件数と表の名前だけを出す（SECR-23）。
 
@@ -249,6 +250,18 @@ async fn full_dump_after_use_consume_revoke_expire() {
     assert!(
         bytes.windows(rv_hex.len()).any(|w| w == rv_hex.as_bytes()),
         "recovery positive control missing"
+    );
+
+    // 招待の陽性対照（TASK-245 1/8）: 発行の操作で保存した手つかずの 1 件の SHA-256 がダンプに入っている。
+    let inv_hex: String = sha256(run.invitation_probe.expose())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert!(
+        bytes
+            .windows(inv_hex.len())
+            .any(|w| w == inv_hex.as_bytes()),
+        "invitation positive control missing"
     );
 
     // (d) 陽性対照: 期待のハッシュ（bytea の 16 進の出力）がダンプに入っている。ダンプが空でも列が空でも通らない。
