@@ -6,17 +6,14 @@
 //! 形: 同期の trait で、`Send + Sync` を要求する（`HOST-21` の追記・`HOST-25`）。object safe に保ち、`dyn` で持つか
 //! ジェネリクスで持つかは決めない（`TASK-714`）。必須のメソッドだけを置き、既定の実装つきのメソッドは置かない（`HOST-23`）。
 //!
-//! `Clock` は `pub(crate)` にとどめる。`now()` が失敗を返せない形で、`D-2026-11-21-8` の D8 の「期限切れの種別」と
-//! 食い違うため、人の判断待ち（TODO(#5234): 公開の形と失敗の種別は人が決めるまで `expect(dead_code)` を外さない）。
-//! `Rng`・`RngError` は公開のまま。
+//! `Clock` は失敗を返さない形のまま公開する（`D-2026-12-24-7`）。期限切れ・遅延の注入の対象から外れる（決定済みの代償）。
 //!
 //! 状態: 名前（`Clock`・`Rng`・`RngError`・`ports`）と置き場は提案で、人の確認待ち（`D-2026-11-21-8` の D11・ACPT-7）。
 //! この module があることは `HOST-1`・`HOST-2` を満たしたことを意味しない。
 //!
 //! やらないことと受け先:
-//! - 固定時計・固定乱数の代替アダプターは `fixed`（`#[cfg(test)]`。試験ビルドだけ）。crate の外から使える形は未定で、
-//!   `Clock` の公開の形（#5234）と一緒に決める。1 インスタンスだけをずらす時計は `skewed`（同じく試験ビルドだけ）
-//! - 契約テスト（非減少・長さ分の充填・変異）は `contract_tests`（`#[cfg(test)]`）。使い方の文書: #5252
+//! - 固定時計・固定乱数の代替アダプターは `fixed`（`#[cfg(test)]`。試験ビルドだけ）。1 インスタンスだけをずらす時計は `skewed`（同じく試験ビルドだけ）
+//! - 組込み先が流す契約テストは `fandhe-auth-db-tests` の `clock`・`rng`。`contract_tests`（`#[cfg(test)]`）は本体側の試験。使い方の文書: #5252
 //!
 //! 乱数の供給元が使えないときは `Err` を返し、呼び出し側は処理を始めずに失敗を返す。
 //! ```
@@ -56,15 +53,21 @@ use std::fmt;
 /// 同じプロセス内で値が減らないこと（非減少）は実装する側が保証する。減る実装は `contract_tests` で不合格になる。
 ///
 /// 本体の期限の判定は渡された値だけで決まり、`now < expires_at` のときだけ有効とする（`AUDB-16`）。
-/// 時刻が戻っても消費済みを未消費に戻さない（消費の結果はストレージが持つ）。
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "kept crate-private until the Clock shape (failure kind, D-2026-11-21-8 D8) is decided by a human; contract tests live in ports/contract_tests.rs"
-    )
-)]
-pub(crate) trait Clock: Send + Sync {
+/// 時刻が戻っても消費済みを未消費に戻さない（消費の結果はストレージが持つ）。失敗を返す口は持たない。
+///
+/// ```
+/// use fandhe_auth_core::ports::Clock;
+///
+/// struct Epoch;
+/// impl Clock for Epoch {
+///     fn now(&self) -> i64 {
+///         0
+///     }
+/// }
+/// let c: &dyn Clock = &Epoch;
+/// assert_eq!(c.now(), 0);
+/// ```
+pub trait Clock: Send + Sync {
     /// 現在の UTC ミリ秒を返す。
     fn now(&self) -> i64;
 }

@@ -70,7 +70,7 @@ fn contains(part: &SecretString, value: &SecretString) -> bool {
 }
 
 /// 同じ値か（互いに含む）。
-pub(super) fn same(a: &SecretString, b: &SecretString) -> bool {
+pub(crate) fn same(a: &SecretString, b: &SecretString) -> bool {
     contains(a, b) && contains(b, a)
 }
 

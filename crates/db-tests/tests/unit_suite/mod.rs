@@ -56,6 +56,7 @@ use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
 use fandhe_auth_db_tests::contract::plugin::{
     CodeChallengeSource, IdpAnswer, IdpIdentifier, PluginFlow, PluginOutcome, PluginUnderTest,
 };
+use fandhe_auth_db_tests::contract::port::ProbeFailed;
 use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileReadBack;
 use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileRows;
 use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInjection;
@@ -503,20 +504,25 @@ fn all_reports() -> Vec<Report> {
     vec![
         block_on(suite::audit_report("unit", || Unit)),
         block_on(suite::auth_code_report("unit", || Unit)),
+        block_on(suite::clock_report("unit", || Unit)),
         block_on(suite::credential_report("unit", || Unit)),
         block_on(suite::device_request_report("unit", || Unit)),
         block_on(suite::enrollment_report("unit", || Unit)),
         block_on(suite::external_report("unit", || Unit)),
+        block_on(suite::host_authorizer_report("unit", || Unit)),
         block_on(suite::identity_link_report("unit", || Unit)),
         block_on(suite::invitation_report("unit", || Unit)),
         block_on(suite::issuance_report("unit", || Unit)),
         block_on(suite::ledger_application_report("unit", || Unit)),
+        block_on(suite::outbound_http_report("unit", || Unit)),
         block_on(suite::pairwise_id_report("unit", || Unit)),
         block_on(suite::pending_authz_report("unit", || Unit)),
         block_on(suite::principal_report("unit", || Unit)),
         block_on(suite::recovery_code_report("unit", || Unit)),
         block_on(suite::recovery_flow_report("unit", || Unit)),
         block_on(suite::revocation_report("unit", || Unit)),
+        block_on(suite::rng_report("unit", || Unit)),
+        block_on(suite::secret_provider_report("unit", || Unit)),
         block_on(suite::session_report("unit", || Unit)),
         block_on(suite::signing_key_report("unit", || Unit)),
         block_on(suite::token_report("unit", || Unit)),
@@ -621,5 +627,128 @@ impl fandhe_auth_db_tests::contract::session::SessionRecordFailure for Unit {
         _: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+// 依存ポートの全件不合格の対照。待つ上限は即時に解決する。
+static UNIT_CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MAX);
+
+impl fandhe_auth_core::ports::Clock for Unit {
+    fn now(&self) -> i64 {
+        UNIT_CLOCK.fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl fandhe_auth_core::ports::Rng for Unit {
+    fn fill(&self, _: &mut [u8]) -> Result<(), fandhe_auth_core::ports::RngError> {
+        Err(fandhe_auth_core::ports::RngError::Unavailable)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::rng::RngTimeoutProbe for Unit {
+    fn timed_out(&self) -> Box<dyn fandhe_auth_core::ports::Rng> {
+        Box::new(Unit)
+    }
+}
+
+impl fandhe_auth_core::secret_provider::SecretProvider for Unit {
+    fn connection_secrets(
+        &self,
+        _: &ConnectionId,
+    ) -> impl Future<
+        Output = Result<
+            fandhe_auth_core::secret_provider::ConnectionSecrets,
+            fandhe_auth_core::secret_provider::SecretError,
+        >,
+    > + Send {
+        std::future::ready(Err(
+            fandhe_auth_core::secret_provider::SecretError::Unavailable,
+        ))
+    }
+}
+
+impl fandhe_auth_db_tests::contract::secret_provider::SecretProviderProbe for Unit {
+    fn prepare(
+        &self,
+        _: Vec<(ConnectionId, SecretString)>,
+    ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
+        std::future::ready(Ok(()))
+    }
+    fn inject(
+        &self,
+        _: &ConnectionId,
+        _: fandhe_auth_db_tests::contract::secret_provider::SecretFault,
+    ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
+        std::future::ready(Ok(()))
+    }
+    fn rotate(
+        &self,
+        _: &ConnectionId,
+        _: SecretString,
+    ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
+        std::future::ready(Ok(()))
+    }
+    fn wait_limit(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+}
+
+impl fandhe_auth_core::host_authorizer::HostAuthorizer for Unit {
+    async fn authorize(
+        &self,
+        _: &fandhe_auth_core::host_authorizer::ActorId,
+        _: fandhe_auth_core::host_authorizer::AdminAction,
+        _: &fandhe_auth_core::host_authorizer::ResourceId,
+    ) -> Result<
+        fandhe_auth_core::host_authorizer::Decision,
+        fandhe_auth_core::host_authorizer::AuthorizeError,
+    > {
+        Err(fandhe_auth_core::host_authorizer::AuthorizeError::Failed)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::host_authorizer::HostAuthorizerProbe for Unit {
+    fn inject(
+        &self,
+        _: fandhe_auth_db_tests::contract::host_authorizer::AuthorizerOutcome,
+    ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
+        std::future::ready(Ok(()))
+    }
+    fn wait_limit(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
+}
+
+impl OutboundHttp for Unit {
+    async fn send(
+        &self,
+        _: OutboundRequest,
+    ) -> Result<OutboundResponse, fandhe_auth_core::outbound_http::OutboundError> {
+        Err(fandhe_auth_core::outbound_http::OutboundError::Unavailable)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::outbound_http::OutboundHttpProbe for Unit {
+    fn script_resolutions(
+        &self,
+        _: &str,
+        _: Vec<Vec<std::net::IpAddr>>,
+    ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
+        std::future::ready(Ok(()))
+    }
+    fn inject(
+        &self,
+        _: &str,
+        _: fandhe_auth_db_tests::contract::outbound_http::OutboundOutcome,
+    ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
+        std::future::ready(Ok(()))
+    }
+    fn contacts(
+        &self,
+    ) -> impl Future<Output = Result<Vec<(String, std::net::IpAddr)>, ProbeFailed>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+    fn wait_limit(&self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
     }
 }

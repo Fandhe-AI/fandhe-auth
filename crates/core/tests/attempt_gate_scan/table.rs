@@ -38,7 +38,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 189] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 191] = [
     ("core/src/invitation.rs", "", "decide_invite_start", Kind::Pending, DECIDE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "find_recovery_code_owner", Kind::Pending, STORE),
@@ -228,4 +228,6 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 189] = [
     ("db-tests/src/contract/session/renew_tabs/one_value.rs", "", "race_tabs_keep_one_value", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/session/rotate.rs", "SessionInterruptedRotate", "rotate_session_with_notice_interrupted", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/session/times.rs", "SessionValueHashSource", "session_value_hash", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/secret_provider.rs", "SecretProviderProbe", "prepare", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/secret_provider.rs", "SecretProviderProbe", "rotate", Kind::Contract, CONTRACT),
 ];

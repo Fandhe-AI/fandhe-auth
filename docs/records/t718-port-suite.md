@@ -1,0 +1,47 @@
+# TASK-718 4/10 依存ポートの契約テストの提供形（#5234）
+
+事実と残りだけを書く。結果は同じプロセスの〔仮想〕〔モック〕で、`HOST-24`・`LIB-11`〜`LIB-13`・`LIB-7` を満たした根拠にも確定にもしない（`ACPT-7`・`CG-2`）。名前はすべて仮称。
+
+## 置いたもの
+
+| 契約（入口 `suite::…`） | ケース | 試験側の口 |
+| --- | --- | --- |
+| `clock` | 逐次・並行の非減少 | なし（`Clock` だけ） |
+| `rng` | 長さ分の充填と反復、並行の重複、期限切れの種別 | `RngTimeoutProbe` |
+| `secret_provider` | 接続の範囲、`Missing`、4 種別、応答なし、回転、並行 | `SecretProviderProbe` |
+| `host_authorizer` | 判定、失敗と期限切れの種別、応答なし | `HostAuthorizerProbe` |
+| `outbound_http` | 解決結果の全件の検査と `Denied`、再解決と再試行、失敗の種別、応答なし、3xx | `OutboundHttpProbe` |
+
+- 模擬の部品: `mock::{FixedClock,FixedRng,FixedSecrets}`。
+- 陽性対照と壊した実装の検知: `crates/db-tests/tests/port_contract/`。全件不合格の対照は `tests/unit_suite/`。
+- 代替アダプター: `crates/minimal-host/tests/port_contract.rs`（`clock`・`rng`・`secret_provider`・`host_authorizer`）。
+- 第三者役: `crates/third-party-host/tests/port_contract.rs`（5 契約）。
+- `fandhe-auth-core` の `ports::Clock` を公開した。
+
+## 限界
+
+- 待つ上限（`wait_limit`）は試験側が決める。解決しない上限を渡すと試験が止まる。同期の `Clock`・`Rng` の戻らない呼び出しは中断できない。
+- 代替アダプターと第三者役は、応答なしを試験側の実装が `Timeout` に写すだけで、確かめたのは種別の対応だけである。実時間の打ち切りは確かめていない。
+- 対象の panic は不合格にする。標準の panic hook が stderr に出す文は消さない。
+- `outbound_http` は TLS・CA・Host・SNI・接続プール・代理・NAT64 を見ない。接触の一覧は試験側の自己申告。
+- `outbound_http` の 307・308 の POST は本文だけを付ける。認可のヘッダ名のリテラルが `make test-paths` の E4 に当たるためで、走査は変えていない。認可ヘッダつきの検査は core の契約テストに残る。
+- `minimal-host` の `FixedHttp`・`TestOutboundClient` は解決を差し替えられないため、`outbound_http` を流していない。
+- 乱数の検査は明らかな欠陥だけを見つけ、暗号論的な強さは示さない。
+- core の契約テストと検査が二重になる（提供形に分ける決定の代償）。
+
+## 残り
+
+| 残り | 追跡先 |
+| --- | --- |
+| `AuthEventSink` の組（`AuthEvent` を core の外で作れない。作る口を公開するかは人の決定） | 未定 |
+| 実ソケット・TLS の契約を組込み先が流す形 | 未定（候補は #5240・`TASK-401`・`TASK-727`） |
+| 変異の一覧と網羅 | #5235・#5238 |
+| 全ポートの並行・共通の枠 | #5303〜#5308（並行は #5307） |
+| 使い方の文書と、本番の依存に混ざらないことの確認の手順 | #5240 |
+| core の `outbound_http` の契約テストは、応答なしの未解決を合格にする | 未定 |
+
+## 人が決めること
+
+- 名前（入口・口・模擬の部品）と置き場。
+- `AuthEventSink` と実ソケットの契約の扱い。
+- `TASK-718` の完了の判定。

@@ -4,7 +4,7 @@
 //! [`TestOutboundClient`] は許可リストも解決した IP の検査（`HOST-8`）も持たない。`OutboundHttp` を
 //! 実装せず Plugin に渡せない形にし、固定したループバックの接続先にだけ送る。
 //! Plugin に渡す口は別の型 [`TestPluginOutboundClient`]（`plugin`）で、接続の許可リストと検査を通す。
-//! TLS を使う模擬の受け口は `db-tests` に置けないため、提供形への分け方は未決（#5234）。
+//! TLS・ソケットを使う契約テストはこの crate に残す。通信を伴わない部分は `fandhe-auth-db-tests` の `outbound_http`。
 //! 名前・置き場は仮称で、人が確定する（`ACPT-7`）。
 
 mod cert;

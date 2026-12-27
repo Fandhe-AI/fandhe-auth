@@ -17,7 +17,7 @@ use fandhe_auth_secret::SecretString;
 mod bench;
 mod flow;
 mod idp;
-mod inspect;
+pub(crate) mod inspect;
 
 pub mod common;
 pub mod oauth;

@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、依存ポートの契約テストを追加した（`TASK-718` 4/10・`HOST-24`・`LIB-12`）。入口 `suite::clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`（`_report` を含む）、ケース表 `contract::{clock,rng,secret_provider,host_authorizer,outbound_http}`、試験側の口 `RngTimeoutProbe`・`SecretProviderProbe`・`HostAuthorizerProbe`・`OutboundHttpProbe` と `contract::port::ProbeFailed`、模擬の部品 `mock::{FixedClock,FixedRng,FixedSecrets}`。`suite::TABLES` に 5 行が増える。`fandhe-auth-core` の `ports::Clock` を公開した（失敗を返さない形のまま）。`AuthEventSink` と、TLS・ソケットを使う `OutboundHttp` の契約は含まない。名前は仮称で人の確認待ち。
+  移行: 依存ポートの契約テストを流さなければ変更は不要（`TABLES` の全件を数える利用側は 5 行を足す）。流すには、自分の実装か包みの型に各 `…Probe` を実装し、`dev-dependencies` の試験から入口を呼ぶ。秘密の提供は、応答のない保管先を自分の期限で `SecretError::Timeout` にする（待ち続ける実装は不合格）。
 - **破壊的変更**: `fandhe-auth-db-tests` に、期限の範囲の表 `contract::session::session_lifetime_cases`（3 件）を追加し、`suite::session` の表にも入れた（`TASK-223`・`SESS-18`・`HOST-17`・`LIB-12`）。期限が作成時刻以前の行と、作成から 24 時間を超える行を、保存先が `StoreError::Rejected` で拒否して何も残さないことを確かめる。ちょうど 24 時間は通す。試験の準備の口 `SessionPresentedSeed` は、行を作る関数を通らない書き込みの代わりにも使う。名前は仮称で人の確認待ち。
   移行: 保存先に 2 つの検査（表の制約など。保存の操作と `SessionPresentedSeed` の書き込みの両方に掛かるもの）を足し、違反を `Rejected` で返す。`Unknown` は不合格になる。試験の準備で置く行は、期間を 24 時間以内にする。既にある表に制約を足すときは、違反する行を先に調べる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `contract::identity_link::unlink::unlink_cases` に、同時の解除のケース `AUDB-74/unlink-concurrent-inactive-remains`・`AUDB-74/unlink-concurrent-with-passkey` を足した（15 件。`suite::identity_link` も流す。`TASK-753`・`IDLK-8`・`IDLK-20`・`LIB-12`）。

@@ -3,6 +3,9 @@
 //! 組込み先は、`factory` を `dev-dependencies` の試験から入口に渡す（通常の依存に入ると本番に入りうる）。
 //! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
 //!
+//! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
+//! 全ポートを束ねた並行と `AuthEventSink`（事象を core の外で作れない）は無い。
+//!
 //! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
 //! [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）、
 //! [`EMPTY_TABLES`]（0 件で実測が無い）、複数プロセスにまたがる原子性（AUDB-15）、
@@ -41,6 +44,7 @@ use crate::contract::credential::lifecycle::{
 use crate::contract::enrollment::EnrollmentSeed;
 use crate::contract::enrollment::grant::GrantStore;
 use crate::contract::enrollment::grant::injection::FirstPasskeyGrantInterrupted;
+use crate::contract::host_authorizer::HostAuthorizerProbe;
 use crate::contract::identity_link::boundary::{IdentityLinkInterrupted, IdentityLinkReadBack};
 use crate::contract::identity_link::unlink::{
     IdentityLinkConditionSeed, IdentityLinkPasskeyRevocationSeed,
@@ -53,6 +57,7 @@ use crate::contract::invitation::{
     ReinvitationSeed,
 };
 use crate::contract::issuance::IssuanceStopSeed;
+use crate::contract::outbound_http::OutboundHttpProbe;
 use crate::contract::principal::profile::{PrincipalProfileReadBack, PrincipalWriteInterrupted};
 use crate::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use crate::contract::recovery_code::{
@@ -72,6 +77,8 @@ use crate::contract::revocation::notice::{
 use crate::contract::revocation::principal_injection::PrincipalInterruptedRevoke;
 use crate::contract::revocation::principal_notice::{PrincipalNoticeReadBack, PrincipalNoticeSeed};
 use crate::contract::revocation::principal_scope::{PrincipalScopeReadBack, PrincipalScopeSeed};
+use crate::contract::rng::RngTimeoutProbe;
+use crate::contract::secret_provider::SecretProviderProbe;
 use crate::contract::session::{
     SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed, SessionPausedTouch,
     SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
@@ -84,9 +91,10 @@ use crate::contract::token::session_validity::SessionOwnedRefreshSeed;
 use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, RefreshSeed};
 use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
-    audit, auth_code, credential, device_request, enrollment, external, identity_link, invitation,
-    issuance, ledger_application, pending_authz, principal, recovery_code, recovery_flow,
-    revocation, session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
+    audit, auth_code, clock, credential, device_request, enrollment, external, host_authorizer,
+    identity_link, invitation, issuance, ledger_application, outbound_http, pending_authz,
+    principal, recovery_code, recovery_flow, revocation, rng, secret_provider, session,
+    signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
 use fandhe_auth_core::db_contract::{
@@ -96,6 +104,7 @@ use fandhe_auth_core::db_contract::{
     RecoveryFlowStore, RevocationStore, SessionStore, SigningKeyStore, TokenStore, TombstoneLedger,
     WebauthnStateStore,
 };
+use fandhe_auth_core::ports::Clock;
 
 /// 表はあるがケースが 0 件で、入口が流さないもの（契約名、表の名前）。
 ///
@@ -283,6 +292,10 @@ contracts! {
         auth_code::rejection_cases,
     }
 
+    fn clock / clock_report where [Clock] {
+        clock::cases,
+    }
+
     fn credential / credential_report where [
         CredentialStore + WebauthnStateStore + RevocationStore + CredentialLifecycleSeed
             + CredentialLifecycleWriteWatch
@@ -309,6 +322,10 @@ contracts! {
 
     fn external / external_report where [ExternalStore] {
         external::cases,
+    }
+
+    fn host_authorizer / host_authorizer_report where [HostAuthorizerProbe] {
+        host_authorizer::cases,
     }
 
     fn identity_link / identity_link_report where [
@@ -343,6 +360,10 @@ contracts! {
         TombstoneLedger + LedgerApplicationStore
     ] {
         ledger_application::cases,
+    }
+
+    fn outbound_http / outbound_http_report where [OutboundHttpProbe] {
+        outbound_http::cases,
     }
 
     fn pending_authz / pending_authz_report where [PendingAuthzStore] {
@@ -392,6 +413,14 @@ contracts! {
         revocation::principal_notice::principal_notice_cases,
         revocation::principal_notice_only::principal_notice_only_cases,
         revocation::principal_scope::principal_scope_cases,
+    }
+
+    fn rng / rng_report where [RngTimeoutProbe] {
+        rng::cases,
+    }
+
+    fn secret_provider / secret_provider_report where [SecretProviderProbe] {
+        secret_provider::cases,
     }
 
     fn session / session_report where [

@@ -14,3 +14,4 @@
 - `fandhe-auth-minimal-host` の `TestOutboundClient`（`crates/minimal-host/src/outbound/client.rs`。CA だけの TLS の設定と `OutboundSettings` を持ち、秘密値の欄は無い。`Debug` は固定の文字列。`OutboundHttp` を実装しない。#8023・SECR-10・SECR-29。試験専用の入れ物）
 - `fandhe-auth-minimal-host` の `Port`（`crates/minimal-host/src/outbound/client_tests.rs`・`crates/minimal-host/tests/outbound_stalled_contract.rs`。`TestOutboundClient` を包んで `OutboundHttp` の形にするだけで、自分では秘密値の欄を持たない。`Debug`・`Display`・`Serialize` を実装しない。#8023・SECR-10・SECR-29。試験専用の入れ物）
 - `fandhe-auth-minimal-host` の `MinimalHost`（`src/host.rs`）は、`with_registrations` で作ると `LoadedRegistrations`（`client_secret_hash` を含む）を持つ。外に出すのは件数だけで、`Debug` は状態だけ（TASK-726・SECR-11）
+- `fandhe-auth-minimal-host` の `StubConnection`・`StubSecrets`（`src/ports.rs`。公開は `StubSecrets` だけ。差し替えた秘密を `SecretString` で持ち、`Debug` は秘密値の型の伏せた表示を通る）と `tests/port_contract.rs` の `Secrets`（`StubSecrets` を包むだけ）。TASK-718 4/10・SECR-10・SECR-29・SECR-32。試験専用の入れ物
