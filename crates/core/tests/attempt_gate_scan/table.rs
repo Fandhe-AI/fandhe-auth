@@ -15,7 +15,7 @@ pub enum Kind {
 }
 
 /// 判定待ちの行の数。
-pub const PENDING: usize = 36;
+pub const PENDING: usize = 37;
 
 const VERIFIED: &str =
     "検証の結果が、検証した値を読み出させるだけ（#7982・`D-2026-12-27-1` の (3)(f)）";
@@ -27,6 +27,7 @@ const REFRESHER: &str =
     "利用側が保存中の refresh を送る入口と口。3/8 の記録に読みが無いので判定待ち";
 const DISCARDED_REVOKE: &str =
     "保存を捨てた新しい refresh を失効へ渡す口。3/8 の記録に読みが無いので判定待ち";
+const LOGOUT: &str = "ログアウトで refresh を取り出す保存の口。当たるかは判定待ち（Claude の読み）";
 const HOLD: &str = "値を要求に入れるだけで、照合しない（Claude の読み）";
 const SHAPE: &str =
     "値の形（空・長さ・時刻の順）を見て型に入れるだけで、照合しない（Claude の読み）";
@@ -41,7 +42,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 189] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 190] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -62,6 +63,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 189] = [
     ("client/src/refresh_coalesce/session_refresh.rs", "SessionRefresher", "run", Kind::Pending, REFRESHER),
     ("client/src/refresh_coalesce/session_refresh.rs", "RefreshRequestPort", "request_refresh", Kind::Pending, REFRESHER),
     ("client/src/refresh_coalesce/session_refresh/revocation.rs", "RefreshRevocationPort", "revoke_refresh", Kind::Pending, DISCARDED_REVOKE),
+    ("client/src/refresh_coalesce/session_logout.rs", "SessionLogoutStore", "revoke_session", Kind::Pending, LOGOUT),
     ("core/src/db_contract/revocation.rs", "RevocationStore", "complete_outbox_notice", Kind::Pending, OUTBOX),
     ("core/src/db_contract/auth_code.rs", "AuthCodeStore", "issue_auth_code", Kind::Pending, WRITE),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "issue_invitation", Kind::Pending, WRITE),

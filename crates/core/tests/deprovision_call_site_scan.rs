@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const WORDS: [&str; 22] = [
+const WORDS: [&str; 23] = [
     "revoke_sessions_by_connection",
     "revoke_principal_with_notice",
     "revoke_principal_sessions_with_notice",
@@ -34,6 +34,7 @@ const WORDS: [&str; 22] = [
     "revoke_own_session",
     "revoke_own_session_with_notice",
     "delete_passkey_with_session",
+    "revoke_refresh",
 ];
 const EXCLUDED_CRATES: [&str; 1] = ["db-tests"];
 /// 走査が空振りしていないことの下限（実数より十分小さい値）。
@@ -41,7 +42,7 @@ const MIN_FILES: usize = 100;
 
 /// `(ファイル, 語, 件数)`。宣言・定義・実装と、入口の中の呼び出し。
 /// `api_key/memory_store.rs` は試験専用の module だが、ファイル名が試験の形でないので走査して固定する。
-const EXPECTED: [(&str, &str, usize); 53] = [
+const EXPECTED: [(&str, &str, usize); 57] = [
     (
         "adapter-pg/src/recovery_code.rs",
         "revoke_unused_recovery_codes",
@@ -87,6 +88,29 @@ const EXPECTED: [(&str, &str, usize); 53] = [
         1,
     ),
     ("adapter-pg/src/token.rs", "revoke_refresh_lineage", 1),
+    // RP の本人が明示に行うログアウトで、外部の状態の変化を見て自動で呼ぶ経路ではない（`IDLK-11`・`TASK-325`）。
+    (
+        "client/src/refresh_coalesce/session_logout.rs",
+        "revoke_refresh",
+        1,
+    ),
+    (
+        "client/src/refresh_coalesce/session_logout.rs",
+        "revoke_session",
+        2,
+    ),
+    // 口の宣言と、更新が保存を捨てた新しい値だけを自動で失効する呼び出し。外部の状態の変化を見る経路に
+    // 当たらないと読むのは Claude の読み（`IDLK-11`・`TASK-325`）。
+    (
+        "client/src/refresh_coalesce/session_refresh.rs",
+        "revoke_refresh",
+        1,
+    ),
+    (
+        "client/src/refresh_coalesce/session_refresh/revocation.rs",
+        "revoke_refresh",
+        1,
+    ),
     ("core/src/api_key/flow.rs", "revoke_after_authorization", 2),
     ("core/src/api_key/flow.rs", "revoke_api_key", 1),
     ("core/src/api_key/flow.rs", "revoke_api_key_with_session", 1),

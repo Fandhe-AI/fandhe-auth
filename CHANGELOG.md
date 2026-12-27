@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-client` に、ログアウトで手元の記録の失効の後に Provider の refresh の失効を求める口 `refresh_coalesce::session_logout::SessionLogout` と、保存の口 `SessionLogoutStore` を足した。失効の口は下の `RefreshRevocationPort` を使う（`TASK-325`。#8052）。記録の失効の失敗はログアウトの失敗、Provider の失敗は成立したログアウトの結果 `ProviderRevocation::Failed` で返す。既存の公開 API は変えていない。名前は仮称で人の確認待ち。
 - **破壊的変更**: `fandhe-auth-client` の `SessionRefresher` は、保存を捨てた新しい refresh を Provider で失効させる。失効の口 `RefreshRevocationPort`・`RefreshRevocationFailed` を足し、`run` は Provider の口の型にこの実装を求める。失効を確かめられないときは `SessionRefreshError::SupersededUnrevoked` を返す（`TASK-325`・`OCL-56`・`AUDB-19`・`AUDB-20`）。名前は仮称で人の確認待ち。
   移行: Provider の口の型に `RefreshRevocationPort` を実装する（全セッションを失効させる口はつながない）。`Superseded` だけを見ている分岐に `SupersededUnrevoked` を足す（`#[non_exhaustive]` なのでコンパイルでは気付けない）。保存の層で送り直している `store_renewed` は、その後の不成立を `Err` にする。貸出の期限に失効の口の時間を含める。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::recovery_flow` の境界に試験の準備の口 `contract::recovery_flow::RecoveryFlowUnscopedSessionSeed` を足し、表 `contract::recovery_flow::unscoped_session_cases`（1 件。`IDLK-16/complete-unscoped-session`）も流すようにした（`TASK-753`・`IDLK-16`・`LIB-12`）。スコープが未保存のセッション（外部ログインの完了直後の形）では、本人のものでも復旧を完了できないことを確かめる。名前は仮称で人の確認待ち。
