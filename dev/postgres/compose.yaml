@@ -13,7 +13,17 @@ services:
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     # AUDB-82・ADB-11 の 64 並列の試験と、試験ごとのプールを収めるための開発の設定。
     # 300 は PoC の起動の条件に由来し、要件の値ではない。人が決める。
-    command: ["postgres", "-c", "max_connections=300"]
+    # ログに値を出さない設定（SESS-29・SECR-23）。terse は違反の DETAIL（行の値・束縛値を含む）を出さない。
+    # log_parameter_max_length=0 は文のログを有効にし、かつ verbosity を上げた場合にも束縛値を出さないための重ね掛け。
+    # log_parameter_max_length_on_error は既定が 0（出さない）なので指定しない。
+    command:
+      - postgres
+      - -c
+      - max_connections=300
+      - -c
+      - log_error_verbosity=terse
+      - -c
+      - log_parameter_max_length=0
     ports:
       # ループバックにだけ公開する。ポートは開発の設定で、要件の値ではない。
       - "127.0.0.1:${FANDHE_AUTH_DEV_PG_PORT:-55432}:5432"

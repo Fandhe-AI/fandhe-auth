@@ -15,11 +15,11 @@ workspace = true
 # 仮称（人が確定する）。通常の依存は core と secret、db-tests は試験だけ（D-2026-12-24-9 の (3)(a)）。
 # どの crate からも依存されない。
 [dependencies]
-fandhe-auth-core = { path = "../core", version = "=0.0.9" }
-fandhe-auth-secret = { path = "../secret", version = "=0.0.9" }
+fandhe-auth-core = { path = "../core", version = "=0.0.10" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.10" }
 
 [dev-dependencies]
-fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.9" }
+fandhe-auth-db-tests = { path = "../db-tests", version = "=0.0.10" }
 # 試験専用: 外部ログイン Plugin の契約テストに渡す S256 の計算（`CodeChallengeSource`。SHA-256 は自作しない。DPOL-47）。
 # 既に Cargo.lock にある版（core と plugin-oidc の dev 依存と同じ）。本番の依存の木に入れない。
 # D-2026-12-14-1 の常設の承認の範囲と読む（Claude の読み）。

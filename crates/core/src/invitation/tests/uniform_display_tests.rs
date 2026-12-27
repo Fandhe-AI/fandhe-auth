@@ -6,11 +6,10 @@ use core::hash::{Hash, Hasher};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 
-use super::{allow, run};
+use super::run;
 use crate::attempt_gate::AttemptDecision;
 use crate::attempt_gate::fake::{FakeAttemptGate, Injected};
 use crate::db_contract::{PresentedInvitation, WebauthnStateId};
-use crate::invitation::InviteValueChecked as Checked;
 use crate::invitation::binding::{
     BindingMatch, BindingRejectReason, InvitationMatch, RegistrationBinding,
     RegistrationBindingError, RegistrationStateKind, RegistrationStateLookup,
@@ -19,7 +18,7 @@ use crate::invitation::binding::{
 };
 use crate::invitation::{
     InviteInvalid, InviteRecord, InviteRecordView, InviteRejectReason, InviteUseState,
-    InviteValueFormat, check_invite_value, check_value_reason, decide_invite_start, decide_reason,
+    InviteValueFormat, check_value_reason, decide_reason,
 };
 use crate::uniform_failure::{FailureMessageKey, UniformFailure};
 use fandhe_auth_secret::SecretString;
@@ -41,12 +40,8 @@ fn gate(d: AttemptDecision) -> FakeAttemptGate {
 fn value_reason(
     d: AttemptDecision,
     presented: Option<&SecretString>,
-) -> Result<Checked, InviteRejectReason> {
+) -> Result<(), InviteRejectReason> {
     run(check_value_reason(&gate(d), presented, &format()))
-}
-
-fn checked() -> Checked {
-    value_reason(AttemptDecision::Allow, Some(&valid())).unwrap()
 }
 
 // 本体が外へ出す表示の面。文言は試験用の仮の表を鍵で引いた結果。
@@ -122,12 +117,12 @@ fn start_reasons() -> Vec<InviteRejectReason> {
         value_reason(AttemptDecision::Deny, Some(&valid())).unwrap_err(),
         value_reason(AttemptDecision::Allow, None).unwrap_err(),
         value_reason(AttemptDecision::Allow, Some(&bad)).unwrap_err(),
-        decide_reason(checked(), &InviteRecord::NotFound, 1_000).unwrap_err(),
-        decide_reason(checked(), &found(InviteUseState::Consumed), 1_000).unwrap_err(),
-        decide_reason(checked(), &found(InviteUseState::Revoked), 1_000).unwrap_err(),
-        decide_reason(checked(), &found(InviteUseState::Unused), EXP).unwrap_err(),
+        decide_reason(&InviteRecord::NotFound, 1_000).unwrap_err(),
+        decide_reason(&found(InviteUseState::Consumed), 1_000).unwrap_err(),
+        decide_reason(&found(InviteUseState::Revoked), 1_000).unwrap_err(),
+        decide_reason(&found(InviteUseState::Unused), EXP).unwrap_err(),
     ];
-    out.push(decide_reason(checked(), &found(InviteUseState::Unused), EXP + 1).unwrap_err());
+    out.push(decide_reason(&found(InviteUseState::Unused), EXP + 1).unwrap_err());
     out
 }
 
@@ -221,34 +216,13 @@ fn uisf_31_start_and_binding_share_one_surface() {
     assert_eq!(distinct(a.chain(b).map(|f| surface_with(f, None))), 1);
 }
 
-// UISF-31・THRT-25: 公開の入口の拒否は理由によらず等しく、Debug が固定
+// UISF-31・THRT-25: 理由から作る公開の拒否は等しく、Debug が固定（公開の入口は verify_tests）。
 #[test]
-fn uisf_31_public_entry_rejection_is_single_and_fixed() {
-    let bad = SecretString::new("k".repeat(2));
-    let mut errs = vec![
-        run(check_invite_value(&allow(), None, &format()))
-            .err()
-            .unwrap(),
-        run(check_invite_value(&allow(), Some(&bad), &format()))
-            .err()
-            .unwrap(),
-        run(check_invite_value(
-            &gate(AttemptDecision::Deny),
-            Some(&valid()),
-            &format(),
-        ))
-        .err()
-        .unwrap(),
-    ];
-    for (rec, now) in [
-        (InviteRecord::NotFound, 1_000),
-        (found(InviteUseState::Consumed), 1_000),
-        (found(InviteUseState::Revoked), 1_000),
-        (found(InviteUseState::Unused), EXP),
-    ] {
-        let c = run(check_invite_value(&allow(), Some(&valid()), &format())).unwrap();
-        errs.push(decide_invite_start(c, &rec, now).err().unwrap());
-    }
+fn uisf_31_public_rejection_is_single_and_fixed() {
+    let mut errs: Vec<InviteInvalid> = start_reasons()
+        .into_iter()
+        .map(InviteInvalid::from)
+        .collect();
     for r in binding_reasons() {
         errs.push(InviteInvalid::from(r));
     }

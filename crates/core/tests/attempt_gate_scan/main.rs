@@ -2,7 +2,7 @@
 //!
 //! 範囲は `crates/*/src` のうち試験専用でない全 crate（`#[cfg(test)]` を除く）。外す口は置かない。
 //! G1 検証の関数の候補（`self` の受け手・戻り値・公開の定数・再輸出の名前も見る）は、口を引数に取るか固定の表にあること。G2 口の答えを外へ出さない・持たない。
-//! G3 前段を通ったことを示す型（定義は欄が非公開の struct）と、口を取る関数（囲みで取る形を含む）の戻り値を固定し、口を持つ公開の型を置かない。G4 `InviteLookup` を公開しない（#7982）。
+//! G3 前段を通ったことを示す型（定義は欄が非公開の struct）と、口を取る関数（囲みで取る形を含む）の戻り値を固定し、口を持つ公開の型を置かない。G4 照会の口 `InviteLookup` を公開の形で戻さない（照会は `InvitationStore` の判定待ちの行。#7982）。
 //! G5 本番に口の実装と `admit` の既定の本体を置かず、G6 `AttemptDecision::Allow` を作らない（`port.rs`。5/8）。組込み先の実装の計数は外。
 //! G7 秘密を持つ公開の型は種の型か固定の表にあり、G8 G1 で見えない trait の実装で秘密や検証に当たるものを置かない（`later.rs`。7/8）。
 //! 表の区分 `Pending` は利用者の判定待ちで、「0 件」はこれを除いた件数。`HOST-26` は検討中のまま（`ACPT-7`）。
@@ -13,6 +13,7 @@
 //! `Option` で包んだ口は見分けない。口を引数に取ることは、検証の前に 1 回呼ぶことを示さない。
 //! 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。規則 ID と表の形は案で人の確認待ち。
 
+mod exempt;
 mod later;
 mod lex;
 mod port;
@@ -67,7 +68,7 @@ const TEST_ONLY: [&str; 8] = [
     "trial-deps",
 ];
 /// 種の型: 外から提示された秘密の値の型。足さない型の理由は記録に書く。`SecretString` だけは、欄に持つ型へ広げない。
-const SEEDS: [&str; 19] = [
+const SEEDS: [&str; 18] = [
     "PresentedInvitation",
     "PresentedReinvitation",
     "PresentedRecoveryCode",
@@ -76,7 +77,6 @@ const SEEDS: [&str; 19] = [
     "UserCodeHmac",
     "UserCode",
     "DeliveredCode",
-    "InviteValueChecked",
     "PresentedSession",
     "PendingAuthzKey",
     "RegistrationBinding",
@@ -111,18 +111,16 @@ const LOOKUP: &str = "InviteLookup";
 /// 口を取る公開の関数と戻り値。増えたら、通ったことを示す型が増えていないかを人が見る。
 const GATED: [(&str, &str, &str); 1] = [(
     "core/src/invitation.rs",
-    "check_invite_value",
-    "Result < InviteValueChecked , InviteInvalid >",
+    "verify_invitation",
+    "Result < VerifiedInvitation , InvitationVerifyError >",
 )];
 /// 口の許可の後にだけ得られる型（判定待ち）と、返す・受け取る公開の関数。
-const MARKERS: [(&str, &[&str], &[&str]); 2] = [
-    (
-        "InviteValueChecked",
-        &["check_invite_value"],
-        &["decide_invite_start"],
-    ),
-    ("InviteStartAccepted", &["decide_invite_start"], &[]),
-];
+const MARKERS: [(&str, &[&str], &[&str]); 1] =
+    [("VerifiedInvitation", &["verify_invitation"], &[])];
+/// G3 の例外は 1 件だけ（file・型・メソッド）。検証の結果は検証した値を持ち、後の段はその値を使うので、
+/// 読み出し 1 つ（受け方と戻り値の型も固定）と固有の `impl` を認める（#7982・`D-2026-12-27-1` の (3)(f)）。
+const EXEMPT: (&str, &str, &str) = ("core/src/invitation.rs", "VerifiedInvitation", "invitation");
+const EXEMPT_SIG: [&str; 2] = ["& self", "& PresentedInvitation"];
 /// 型・定数の名前の語に現れたら、通ったことを示すものとみなす。
 const PASS_WORDS: [&str; 3] = ["passed", "admitted", "admission"];
 
@@ -383,7 +381,6 @@ fn judge(all: &[&Unit]) -> Report {
     later::check(&units, &carriers, &mut r.bad);
     let mut rows: Vec<(&str, &str, &str)> = TABLE.iter().map(|x| (x.0, x.1, x.2)).collect();
     let mut gated = GATED.to_vec();
-    let mut lookup = 0;
     for u in &units {
         let path = u.path.as_str();
         let mentions = |t: &[String]| t.iter().any(|x| named(&carriers, path, x));
@@ -410,7 +407,9 @@ fn judge(all: &[&Unit]) -> Report {
                 let takes = has(&f.input, &[marker])
                     || has(&f.outer, &[marker])
                     || (f.receiver && f.owner == marker);
-                if takes && !taken_by.contains(&f.name.as_str()) {
+                let exempt = (path, f.owner.as_str(), f.name.as_str()) == EXEMPT
+                    && [f.input.join(" "), f.output.join(" ")] == EXEMPT_SIG;
+                if takes && !exempt && !taken_by.contains(&f.name.as_str()) {
                     r.bad.push(format!("G3 {path} takes {marker} {}", f.name));
                 }
             }
@@ -495,11 +494,8 @@ fn judge(all: &[&Unit]) -> Report {
             if name == GATE && path != GATE_FILE {
                 r.bad.push(format!("G3 {path} second {GATE}"));
             }
-            if name == LOOKUP {
-                lookup += 1;
-                if *public {
-                    r.bad.push(format!("G4 {path} pub trait {LOOKUP}"));
-                }
+            if name == LOOKUP && *public {
+                r.bad.push(format!("G4 {path} pub trait {LOOKUP}"));
             }
         }
         for i in &u.parsed.impls {
@@ -508,8 +504,16 @@ fn judge(all: &[&Unit]) -> Report {
             if has(&header, &[ANSWER]) {
                 r.bad.push(format!("G2 {path} impl"));
             }
+            // 例外の固有の `impl`。中のメソッドは上の関数の規則で数える。
+            let exempt = path == EXEMPT.0
+                && i.trait_part.is_empty()
+                && i.bounds.is_empty()
+                && i.target == [EXEMPT.1];
             for (marker, ..) in MARKERS {
-                if has(&header, &[marker]) && i.trait_part.last().is_none_or(|x| x != "Debug") {
+                if has(&header, &[marker])
+                    && !exempt
+                    && i.trait_part.last().is_none_or(|x| x != "Debug")
+                {
                     r.bad.push(format!("G3 {path} impl {marker}"));
                 }
             }
@@ -575,9 +579,6 @@ fn judge(all: &[&Unit]) -> Report {
         .extend(rows.iter().map(|x| format!("G1 {} -{}::{}", x.0, x.1, x.2)));
     r.bad
         .extend(gated.iter().map(|x| format!("G3 {} -gated {}", x.0, x.1)));
-    if lookup == 0 {
-        r.bad.push(format!("G4 -trait {LOOKUP}"));
-    }
     r.bad.sort_unstable();
     r.bad.dedup();
     r
@@ -670,7 +671,7 @@ fn host26_scan_sentinels_exist() {
     for name in SEEDS {
         assert!(defined.contains(&name), "型が無い {name}");
     }
-    for name in [ANSWER, "InviteValueChecked", "InviteStartAccepted"] {
+    for name in [ANSWER, "VerifiedInvitation", "InvitationVerifyError"] {
         assert!(types.contains(&name), "公開の型が無い {name}");
     }
     let public = |file: &str, name: &str| {
@@ -683,9 +684,10 @@ fn host26_scan_sentinels_exist() {
     let admit = public(GATE_FILE, "admit").expect("admit");
     assert_eq!(admit.owner, GATE);
     assert!(has(&admit.output, &[ANSWER]));
-    let check = public("core/src/invitation.rs", "check_invite_value").expect("check");
+    let check = public("core/src/invitation.rs", "verify_invitation").expect("verify");
     assert!(takes_gate(&check.input, &check.params));
-    assert!(public("core/src/invitation.rs", "decide_invite_start").is_some());
+    let read = public(EXEMPT.0, EXEMPT.2).expect("例外のメソッド");
+    assert_eq!(read.owner, EXEMPT.1);
 }
 
 #[test]

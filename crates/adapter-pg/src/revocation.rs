@@ -142,10 +142,10 @@ const REVOKE_SESSION: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
 /// 個別失効の操作中の行（`$3`）と対象の行（`$2`）を、本人（`$1`）で絞ってロックする。順は `row_id` で、
 /// 互いを指す 2 つの操作がロックを逆順に取らない。
 const LOCK_OWN_SESSIONS: &str = "SELECT s.row_id, s.session_id_sha256 = $3::bytea, \
-    COALESCE(s.handle_sha256 = $2::bytea, false), s.revoked_at_ms IS NULL, $4 < s.expires_at_ms, \
+    COALESCE(s.session_handle = $2::text, false), s.revoked_at_ms IS NULL, $4 < s.expires_at_ms, \
     COALESCE(s.scope = 'standard', false) \
     FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
-    WHERE p.principal_id = $1 AND (s.handle_sha256 = $2::bytea OR s.session_id_sha256 = $3::bytea) \
+    WHERE p.principal_id = $1 AND (s.session_handle = $2::text OR s.session_id_sha256 = $3::bytea) \
     ORDER BY s.row_id FOR UPDATE OF s";
 const REVOKE_SESSION_ROW: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
     WHERE row_id = $1 AND revoked_at_ms IS NULL";
@@ -1032,7 +1032,7 @@ async fn revoke_own_session_statements(
     // (行, 操作中か, 対象か, 未失効か, 期限内か, 通常のスコープか)
     let rows: Vec<(i64, bool, bool, bool, bool, bool)> = sqlx::query_as(LOCK_OWN_SESSIONS)
         .bind(change.principal().as_bytes().to_vec())
-        .bind(session::handle_sha256(change.handle()))
+        .bind(change.handle().as_str().to_owned())
         .bind(session::session_id_sha256(change.current()))
         .bind(at_ms)
         .fetch_all(&mut **tx)

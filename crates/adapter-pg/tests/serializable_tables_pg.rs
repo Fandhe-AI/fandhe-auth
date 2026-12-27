@@ -315,6 +315,17 @@ fn rebuild_redemption(
 }
 
 impl InvitationStore for InvitationWrap {
+    fn find_invitation(
+        &self,
+        invitation: &fandhe_auth_core::db_contract::PresentedInvitation,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_core::invitation::InviteRecord,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        self.inner.find_invitation(invitation)
+    }
     async fn record_registration_attempt(
         &self,
         attempt: Recorded<fandhe_auth_core::db_contract::RegistrationAttempt>,
