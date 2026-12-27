@@ -22,11 +22,12 @@ use crate::contact_change::{
 };
 use crate::db_contract::{
     ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession, Contact,
-    CredentialId, CredentialName, CredentialRevocation, CredentialStore, LeasedOutboxNotice,
-    LedgerWriterId, NewCredential, OutboxEntryId, OutboxSenderId, PresentedRecoveryCode,
-    PrincipalHandle, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
-    RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore,
-    RevocationStore, SessionRevocation, SessionScope, SessionStore, StoreError, StoredCredential,
+    CredentialAddition, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
+    LeasedOutboxNotice, LedgerWriterId, NewCredential, OutboxEntryId, OutboxSenderId,
+    PresentedRecoveryCode, PrincipalHandle, PrincipalId, PrincipalRevocation,
+    PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeRevocation, RecoveryCodeStore, RevocationStore, SessionRevocation, SessionScope,
+    SessionStore, StoreError, StoredCredential,
 };
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{FakeHostAuthorizer, Injected as HostInjected};
@@ -207,10 +208,23 @@ impl World {
 impl CredentialStore for World {
     fn register_credential(
         &self,
-        credential: &NewCredential,
+        _: &NewCredential,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let id = credential.credential_id().as_bytes()[0];
+        self.unused()
+    }
+
+    fn register_additional_credential(
+        &self,
+        addition: &CredentialAddition,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let id = addition.credential_id().as_bytes()[0];
         self.account.lock().unwrap().passkeys.push(id);
+        let acting = addition.acting();
+        let copy = ActingSessionCondition::new(
+            AuthenticatedSession::new(acting.session().clone(), acting.principal().clone()),
+            acting.at_ms(),
+        );
+        self.conditions.lock().unwrap().push(copy);
         ready(Ok(()))
     }
 
@@ -662,6 +676,7 @@ fn sess_45_the_same_session_works_after_reauthentication() {
 fn sess_38_the_condition_points_at_the_issued_session() {
     let now_ms = DONE + 1;
     for operation in [
+        Operation::AddFinish,
         Operation::Reissue,
         Operation::ChangeContact,
         Operation::Invite,
