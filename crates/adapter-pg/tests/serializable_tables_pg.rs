@@ -407,6 +407,17 @@ const COUNT_SQL: [&str; 6] = [
 ];
 
 impl InvitationReadBack for InvitationWrap {
+    async fn read_redeemed_contact(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<Option<String>, StoreError> {
+        sqlx::query_scalar("SELECT contact FROM principal_contacts WHERE principal_id = $1")
+            .bind(principal.as_bytes().to_vec())
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(unknown)
+    }
+
     async fn count_redemption_effects(
         &self,
         principals: &[PrincipalId],

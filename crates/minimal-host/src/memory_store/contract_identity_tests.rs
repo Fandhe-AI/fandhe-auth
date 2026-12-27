@@ -48,6 +48,15 @@ impl principal::PrincipalSeed for MemoryStore {
 }
 
 impl principal::PrincipalContactProbe for MemoryStore {
+    async fn stored_contact(&self, principal: &PrincipalId) -> Result<Option<String>, StoreError> {
+        let state = self.lock()?;
+        Ok(state
+            .principals
+            .get(principal)
+            .and_then(|row| row.contact.as_ref())
+            .map(|c| c.as_str().to_owned()))
+    }
+
     async fn count_contact_holders(
         &self,
         contact: &Contact,
@@ -334,6 +343,26 @@ impl boundary::IdentityLinkReadBack for MemoryStore {
 #[test]
 fn audb_49_principal_contact() {
     run_table(principal::cases());
+}
+
+/// `LIFE-18`: 大文字小文字だけが違う連絡先は別の本人に保存できない。
+#[test]
+fn life_18_contact_case_variant_is_rejected() {
+    let store = MemoryStore::new();
+    let [first, second] = [pid(1), pid(2)];
+    let register = |principal: &PrincipalId, value: &str| {
+        block_on(principal::PrincipalSeed::seed_principal(&store, principal)).expect("seed");
+        let contact = Contact::new(value.to_owned()).expect("contact");
+        block_on(store.register_principal_contact(Recorded::new(
+            ContactRegistration::new(principal.clone(), contact, 1),
+            ChangeKind::Issuance,
+        )))
+    };
+    assert_eq!(register(&first, "variant@example.test"), Ok(()));
+    assert_eq!(
+        register(&second, "Variant@EXAMPLE.test"),
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
 }
 
 #[test]
