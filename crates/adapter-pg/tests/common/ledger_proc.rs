@@ -291,13 +291,16 @@ impl LedgerChild {
         stdin.flush().expect("flush go");
     }
 
-    pub fn acked(&self) -> usize {
-        self.state.lock().expect("state").appends.acked.len()
-    }
-
     /// 応答が `n` 件以上になるまで待つ。
     pub fn wait_acked(&self, n: usize) {
         self.wait_state("child acked", |s| s.appends.acked.len() >= n);
+    }
+
+    /// `mark` より大きい番号の応答が `n` 件以上になるまで待つ。
+    pub fn wait_acked_above(&self, mark: LedgerSeq, n: usize) {
+        self.wait_state("child acked above the mark", |s| {
+            s.appends.acked.iter().filter(|(_, q)| *q > mark).count() >= n
+        });
     }
 
     fn join_reader(&mut self) {

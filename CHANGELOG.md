@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の `contract::tombstone_ledger::race::judge_ledger_race` の合格の条件を厳しくした（`TASK-617` 3/8・`AUDB-68`・`ORST-3`・`LIB-12`）。同じプロセスの番号の逆転（`not_increasing`）と、途中の写しより後から現れた記録（`late_records`）を不合格にし、順を比べる対象が無い実行、最後の記録より前の写しが無い実行、停止させた実行で後始末より後の追記が無い実行も不合格にする。`ProcessAppends` に欄 `last_after_stop`、`LedgerRaceTally` に欄 `order_checked`・`not_increasing`・`early_snapshots`・`late_records`・`stopped`・`resumed` を足した。名前は仮称で人の確認待ち。
+  移行: 控えの事象は起きた順に `ProcessAppends::record` で足す。停止させた側には、後始末の後に読んだ最後の番号を `last_after_stop` に入れる。途中の写しは、最後の記録より前に 1 つ以上取る。
 - `fandhe-auth-db-tests` に、台帳への同時の追記の駆動・集計・判定 `contract::tombstone_ledger::race`（`planned_entry`・`run_appenders`・`read_records_after`・`tally_ledger_race`・`judge_ledger_race` と型 `AppendEvent`・`ProcessAppends`・`LedgerRaceTally`）を足した（`TASK-617`・`AUDB-68`）。互換を保つ追加で、ケースと既存の入口は変えていない。名前は仮称で人の確認待ち。
 - `fandhe-auth-core` の `db_contract` に、台帳の印の記録の種類 `LedgerEntryKind::Mark`、対象なし `LedgerTarget::NoTarget`、構築子 `LedgerChange::automatic_mark`、誤り `LedgerEntryError::AutomaticMarkRequired` を足した（`TASK-618` 1/8・`AUDB-70`）。印は空の記録で、actor は自動の印だけを受ける。既存の種類の actor の規則は変えていない。同梱の参照実装（PostgreSQL）と試験用の実装は印をまだ保存せず、`StoreError::Unknown` で拒む。名前は仮称で人の確認待ち。
 - `fandhe-auth-db-tests` に、台帳の保存先の候補を差し替えて同じ契約テストを流す組 `contract::ledger_pair::LedgerPair` と、候補 1 つに `tombstone_ledger`・`ledger_application` をまとめて流す入口 `suite::ledger_candidate`・`suite::ledger_candidate_report`（報告 `suite::LedgerCandidateReport`）を足した（`TASK-617`・`AUDB-68`）。互換を保つ追加で、ケースと既存の入口は変えていない。名前は仮称で人の確認待ち。

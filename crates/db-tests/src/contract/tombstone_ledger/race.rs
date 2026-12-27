@@ -1,8 +1,9 @@
-//! 台帳への同時の追記の駆動・集計・判定（TASK-617 2/8。AUDB-68・ORST-3。名前は仮称）。
+//! 台帳への同時の追記の駆動・集計・判定（TASK-617 2/8・3/8。AUDB-68・ORST-3。名前は仮称）。
 //!
 //! - 本物の別プロセスと途中停止は実装側の試験が起こし、事象と番号だけを返す。
 //! - 親子は同じ追記を [`planned_entry`] で組み立てる。ID をプロセス間で渡さない。
 //! - 欠番の有無は期待に置かない（`D-2026-10-30-3`）。不合格の理由は件数だけで、ID を出さない（SECR-23）。
+//! - 番号の順は、同じプロセスの「応答の後に始めた追記」と途中の写しだけで見る。応答の並びと時刻は使わない。
 //! - 前提は、流している間にほかの書き手が追記しないこと。
 //! - 規模は試験の値で要件の値ではない。合格は AUDB-68 の確定にならない（ACPT-7）。
 
@@ -67,16 +68,27 @@ pub struct ProcessAppends {
     pub failed: BTreeSet<u32>,
     /// 途中で停止させた（応答の無い追記があってよい）。
     pub killed: bool,
+    /// 停止させた側に入れる、後始末の後に読んだ台帳の最後の番号。
+    pub last_after_stop: Option<LedgerSeq>,
+    max_acked: Option<LedgerSeq>,
+    /// 追記ごとの、開始の時点で応答を受けていた番号の最大。
+    floors: BTreeMap<u32, LedgerSeq>,
 }
 
 impl ProcessAppends {
-    /// 事象を 1 件足す。
+    /// 事象を 1 件足す。順の判定に使うので、起きた順に呼ぶ。
     pub fn record(&mut self, event: AppendEvent) {
         match event {
             AppendEvent::Started(index) => {
                 self.started.insert(index);
+                if let Some(max) = self.max_acked {
+                    self.floors.insert(index, max);
+                }
             }
-            AppendEvent::Acked(index, seq) => self.acked.push((index, seq)),
+            AppendEvent::Acked(index, seq) => {
+                self.max_acked = self.max_acked.max(Some(seq));
+                self.acked.push((index, seq));
+            }
             AppendEvent::Failed(index) => {
                 self.failed.insert(index);
             }
@@ -174,6 +186,18 @@ pub struct LedgerRaceTally {
     pub failed: usize,
     /// 全部の組で、応答の番号の範囲が重なっている。
     pub overlapped: bool,
+    /// 開始の前に受けた応答の番号と、自分の番号を比べた追記の件数。
+    pub order_checked: usize,
+    /// 比べた追記のうち、番号が大きくなっていない件数。
+    pub not_increasing: usize,
+    /// 空でない途中の写しのうち、最後の読みの最後の記録より前に取ったものの数。
+    pub early_snapshots: usize,
+    /// 途中の写しの最大の番号以下なのに写しに無く、最後の読みにある記録（番号の数）。
+    pub late_records: usize,
+    /// 停止させたプロセスの数。
+    pub stopped: usize,
+    /// 停止の後始末より後に始めて応答を得た、停止させていない側の追記（停止させた側ごとの最小）。
+    pub resumed: usize,
 }
 
 /// 書き手の ID から、追記したインスタンスを引く。
@@ -212,6 +236,25 @@ pub fn tally_ledger_race(
         .collect();
     t.changed = changed.len();
 
+    let last = by_seq.keys().next_back().copied();
+    let mut late = BTreeSet::new();
+    for snapshot in snapshots {
+        let seqs: BTreeSet<LedgerSeq> = snapshot.iter().map(LedgerRecord::seq).collect();
+        let Some(&max) = seqs.iter().next_back() else {
+            continue;
+        };
+        if Some(max) < last {
+            t.early_snapshots += 1;
+        }
+        late.extend(
+            by_seq
+                .range(..=max)
+                .map(|(&s, _)| s)
+                .filter(|s| !seqs.contains(s)),
+        );
+    }
+    t.late_records = late.len();
+
     let mut seen_seqs = BTreeSet::new();
     let mut ranges = Vec::new();
     for (instance, p) in processes.iter().enumerate() {
@@ -245,7 +288,7 @@ pub fn tally_ledger_race(
                 .all(|b| matches!((a, b), (Some(a), Some(b)) if a.0 <= b.1 && b.0 <= a.1))
         });
 
-    let mut present = BTreeSet::new();
+    let mut present = BTreeMap::new();
     for record in final_records {
         let found = instance_of(record, processes.len()).and_then(|instance| {
             let index = u32::try_from(record.at_ms()).ok()?;
@@ -253,31 +296,73 @@ pub fn tally_ledger_race(
             let started = processes.get(instance)?.started.contains(&index);
             (started && same(record, record.seq(), &new)).then_some((instance, index))
         });
-        if !found.is_some_and(|key| present.insert(key)) {
-            t.unexpected += 1;
+        match found {
+            Some(key) if !present.contains_key(&key) => {
+                present.insert(key, record.seq());
+            }
+            _ => t.unexpected += 1,
         }
     }
 
     for (instance, p) in processes.iter().enumerate() {
-        let acked: BTreeSet<u32> = p.acked.iter().map(|&(index, _)| index).collect();
+        let acked: BTreeMap<u32, LedgerSeq> = p.acked.iter().copied().collect();
+        // 応答の無い追記も、記録が残っていればその番号で順を見る。
+        for (&index, &floor) in &p.floors {
+            let Some(&seq) = acked
+                .get(&index)
+                .or_else(|| present.get(&(instance, index)))
+            else {
+                continue;
+            };
+            t.order_checked += 1;
+            if seq <= floor {
+                t.not_increasing += 1;
+            }
+        }
         for index in &p.started {
-            if acked.contains(index) || p.failed.contains(index) {
+            if acked.contains_key(index) || p.failed.contains(index) {
                 continue;
             }
-            match (p.killed, present.contains(&(instance, *index))) {
+            match (p.killed, present.contains_key(&(instance, *index))) {
                 (false, _) => t.unanswered += 1,
                 (true, true) => t.unacked_present += 1,
                 (true, false) => t.unacked_absent += 1,
             }
         }
     }
+
+    t.stopped = processes.iter().filter(|p| p.killed).count();
+    t.resumed = processes
+        .iter()
+        .filter(|p| p.killed)
+        .map(|stopped| resumed_after(stopped.last_after_stop, processes))
+        .min()
+        .unwrap_or(0);
     t
 }
 
-/// 重複・書き換え・欠け・余りが 0 件で、2 プロセスが実際に重なって追記したかの判定。
+/// 開始の時点で `mark` より大きい番号の応答を受けていて、自分も応答を得た、停止させていない側の追記の件数。
+fn resumed_after(mark: Option<LedgerSeq>, processes: &[ProcessAppends]) -> usize {
+    let Some(mark) = mark else {
+        return 0;
+    };
+    processes
+        .iter()
+        .filter(|p| !p.killed)
+        .map(|p| {
+            p.acked
+                .iter()
+                .filter(|(index, _)| p.floors.get(index).is_some_and(|&floor| floor > mark))
+                .count()
+        })
+        .sum()
+}
+
+/// 重複・書き換え・欠け・余り・番号の逆転が 0 件で、2 プロセスが実際に重なって追記したかの判定。
 ///
 /// - 応答の無い追記は、停止させた側だけに許す。記録の件数と応答の件数の一致は求めない（AUDB-28）。
-/// - 参加の欠け・写しなし・番号の範囲が重ならない実行は不合格（AUDB-6）。
+/// - 停止させた実行は、後始末より後に始めた追記が 1 件以上成功していることを求める。
+/// - 参加の欠け・写しなし・重なりなし・順を比べる対象なしの実行は不合格（AUDB-6）。
 pub fn judge_ledger_race(t: &LedgerRaceTally) -> Result<(), String> {
     for (name, count) in [
         ("duplicate_seqs", t.duplicate_seqs),
@@ -286,6 +371,8 @@ pub fn judge_ledger_race(t: &LedgerRaceTally) -> Result<(), String> {
         ("unexpected", t.unexpected),
         ("unanswered", t.unanswered),
         ("failed", t.failed),
+        ("not_increasing", t.not_increasing),
+        ("late_records", t.late_records),
     ] {
         if count != 0 {
             return Err(format!("{name}={count} (want 0)"));
@@ -302,6 +389,15 @@ pub fn judge_ledger_race(t: &LedgerRaceTally) -> Result<(), String> {
     }
     if !t.overlapped {
         return Err("the processes did not overlap".to_owned());
+    }
+    if t.order_checked == 0 {
+        return Err("no append was compared for order".to_owned());
+    }
+    if t.early_snapshots == 0 {
+        return Err("every snapshot already had the last record".to_owned());
+    }
+    if t.stopped > 0 && t.resumed == 0 {
+        return Err("no append started and finished after the stop".to_owned());
     }
     Ok(())
 }
