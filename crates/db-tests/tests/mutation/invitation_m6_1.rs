@@ -28,7 +28,7 @@ struct Row {
     secret: SecretString,
     consumed: bool,
     /// 招待に結び付いた連絡先（試験の値で実在しない）。
-    contact: Option<String>,
+    contact: Option<Contact>,
     expires_at_ms: i64,
 }
 
@@ -43,7 +43,10 @@ struct State {
     attempts: Vec<Vec<u8>>,
     /// 一意性の判定に使う値。
     credential_ids: Vec<Vec<u8>>,
+    /// 一意の判定は比較用キー。
     used_contacts: Vec<String>,
+    /// 本人・本人に固定した値。
+    stored: Vec<(Vec<u8>, String)>,
     states: Vec<Vec<u8>>,
 }
 
@@ -77,7 +80,7 @@ impl Invitations {
         &self,
         inv: &PresentedInvitation,
         now_ms: i64,
-    ) -> Result<Option<String>, StoreError> {
+    ) -> Result<Option<Contact>, StoreError> {
         let mut s = self.state.lock().expect("lock");
         let row = s
             .invitations
@@ -145,7 +148,7 @@ impl Invitations {
                 || s.states.contains(&state_id)
                 || contact
                     .as_ref()
-                    .is_some_and(|c| s.used_contacts.contains(c));
+                    .is_some_and(|c| s.used_contacts.iter().any(|u| u == c.comparison_key()));
             if duplicated {
                 return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
             }
@@ -155,7 +158,8 @@ impl Invitations {
             s.credential_ids.push(cred);
             s.states.push(state_id);
             if let Some(c) = contact {
-                s.used_contacts.push(c);
+                s.used_contacts.push(c.comparison_key().to_owned());
+                s.stored.push((principal.clone(), c.as_str().to_owned()));
                 s.contacts.push(principal.clone());
             }
             s.roles.push(principal.clone());
@@ -185,7 +189,10 @@ impl Invitations {
         }
         // 文 4: 連絡先（あれば）。
         if let Some(c) = contact {
-            Self::unique(&mut self.state.lock().expect("lock").used_contacts, &c)?;
+            let key = c.comparison_key().to_owned();
+            Self::unique(&mut self.state.lock().expect("lock").used_contacts, &key)?;
+            let row = (principal.clone(), c.as_str().to_owned());
+            self.state.lock().expect("lock").stored.push(row);
             self.push_row(|s| &mut s.contacts, &principal).await;
         }
         if stop == Some(RedeemInjection::AfterContact) {
@@ -286,7 +293,7 @@ impl InvitationContactSeed for Invitations {
             secret: SecretString::new(invitation.secret().expose().to_owned()),
             consumed: false,
             expires_at_ms,
-            contact: Some(contact.as_str().to_owned()),
+            contact: Some(contact.clone()),
         });
         std::future::ready(Ok(()))
     }
@@ -304,6 +311,15 @@ impl InvitationInterruptedRedeem for Invitations {
 }
 
 impl InvitationReadBack for Invitations {
+    async fn read_redeemed_contact(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<Option<String>, StoreError> {
+        let s = self.state.lock().expect("lock");
+        let stored = s.stored.iter().find(|(p, _)| p == principal.as_bytes());
+        Ok(stored.map(|(_, v)| v.clone()))
+    }
+
     fn count_redemption_effects(
         &self,
         principals: &[PrincipalId],
@@ -365,18 +381,19 @@ fn m6_1_is_detected_by_injection_case() {
             failed: vec![
                 "ADB-6/injection",
                 "AUDB-53/injection-retry",
-                "AUDB-15/redeem-duplicate-rolls-back"
+                "AUDB-15/redeem-duplicate-rolls-back",
+                "AUDB-15/redeem-contact-case-variant"
             ]
         }
     );
     let r = run(m6_1);
-    assert_eq!((r.executed(), r.failed()), (6, 3));
+    assert_eq!((r.executed(), r.failed()), (7, 4));
 }
 
 #[test]
 fn tx_store_passes_and_is_undetected_as_mutant() {
     let r = run(tx);
-    assert_eq!((r.executed(), r.failed()), (6, 0));
+    assert_eq!((r.executed(), r.failed()), (7, 0));
     assert_eq!(
         detection(tx, M6_1.targets),
         Detection::Undetected { failed: vec![] }
@@ -392,7 +409,8 @@ fn concurrent_case_alone_does_not_detect_m6_1() {
             failed: vec![
                 "ADB-6/injection",
                 "AUDB-53/injection-retry",
-                "AUDB-15/redeem-duplicate-rolls-back"
+                "AUDB-15/redeem-duplicate-rolls-back",
+                "AUDB-15/redeem-contact-case-variant"
             ]
         }
     );
@@ -407,7 +425,8 @@ fn contact_concurrent_case_alone_does_not_detect_m6_1() {
             failed: vec![
                 "ADB-6/injection",
                 "AUDB-53/injection-retry",
-                "AUDB-15/redeem-duplicate-rolls-back"
+                "AUDB-15/redeem-duplicate-rolls-back",
+                "AUDB-15/redeem-contact-case-variant"
             ]
         }
     );
