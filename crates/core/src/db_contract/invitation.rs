@@ -8,6 +8,8 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::invitation::InviteRecord;
+
 use super::{
     ActingSessionCondition, Contact, CredentialId, NewCredential, PrincipalId, Recorded,
     StoreError, WebauthnStateId,
@@ -505,7 +507,7 @@ impl fmt::Debug for RegistrationReplay {
 /// ```
 ///
 /// 消費と冪等の記録の操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
-/// 発行だけは、何も書かず未対応の誤りを返す既定の実装を持つ（fail-closed）。
+/// 発行と照会だけは、何も書かず未対応の誤りを返す既定の実装を持つ（fail-closed）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::InvitationStore;
@@ -735,6 +737,29 @@ pub trait InvitationStore: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         async move {
             let _ = issuance;
+            Err(StoreError::unsupported())
+        }
+    }
+
+    /// 提示された招待を照会する。登録の開始の検証（[`verify_invitation`](crate::invitation::verify_invitation)）が使う。
+    ///
+    /// 契約:
+    /// - 読み取りだけで、1 文で行う。招待を消費せず、何も書かない。
+    /// - 消費（`redeem_invitation`）と同じ保存先・同じハッシュ（招待の値の鍵なし SHA-256。SECR-34）で引く。
+    /// - 該当が無い・連絡先の無い招待（IDLK-26。消費できない）は `Ok(InviteRecord::NotFound)`。
+    /// - 該当があれば、行の期限（UTC の Unix ミリ秒）と状態をそのまま返す。期限は判定せず、DB・プロセスの時計を
+    ///   読まない（AUDB-16。判定は本体）。使用済み・失効の行は、その状態か `NotFound` を返し、未使用と返さない。
+    /// - `Err` は照会の失敗だけに使い、招待の状態を表すのに使わない（列挙の差になる。THRT-25）。
+    ///   誤りに DB の誤りコード・問い合わせ文・秘密値を出さない（AUDB-5・SECR-23）。
+    /// - 前段の試行の制限を通らずに直接呼べる。型では防げないので、登録の開始の経路は `verify_invitation` を通す（HOST-26）。
+    ///
+    /// 既定の実装は未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
+    fn find_invitation(
+        &self,
+        invitation: &PresentedInvitation,
+    ) -> impl Future<Output = Result<InviteRecord, StoreError>> + Send {
+        async move {
+            let _ = invitation;
             Err(StoreError::unsupported())
         }
     }

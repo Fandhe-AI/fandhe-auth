@@ -77,6 +77,17 @@ impl SessionExpirySeed for CodeStore {
 struct InvStore(PgInvitationStore);
 
 impl InvitationStore for InvStore {
+    fn find_invitation(
+        &self,
+        invitation: &fandhe_auth_core::db_contract::PresentedInvitation,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_core::invitation::InviteRecord,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        self.0.find_invitation(invitation)
+    }
     fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,

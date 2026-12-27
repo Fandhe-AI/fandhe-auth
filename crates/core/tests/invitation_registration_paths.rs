@@ -1,18 +1,19 @@
-//! 登録の開始の経路が `invite/start` の判定（`check_invite_value` → `decide_invite_start`）の 1 本だけであることの確認
-//! （crate 内の入口 `redeem_invite_start` は `check_value_reason` と `decide_reason` を通り、印を自分で作らない）
-//! （#412・`TASK-246` の 2/6。`LIFE-4`・`D-2026-10-15-23`・`THRT-25`・`AUDB-16`）。
+//! 登録の開始の経路が `verify_invitation` の 1 本だけであることの確認
+//! （#412・#7982・`TASK-246`。`LIFE-4`・`D-2026-10-15-23`・`THRT-25`・`AUDB-16`）。
 //!
 //! 読み方: 本体は HTTP の経路を持たない（`LIB-1`）。ここでの「登録の経路」は、本体の公開 API で
-//! 登録の開始の印（`InviteStartAccepted`）と形の検査の印（`InviteValueChecked`）を得る道を指す。
-//! 招待なしで印を得る道が 0 件であることを、ソースの走査（発見的）と型の確認（`Clone`・`Copy`・`Default` が無い）で確かめる。
+//! 招待の検証の結果（`VerifiedInvitation`）を得る道を指す。
+//! 招待なしで結果を得る道が 0 件であることを、ソースの走査（発見的）と型の確認（`Clone`・`Copy`・`Default` が無い）で確かめる。
 //!
 //! 範囲外: 本人（`users` の行）を作る経路の走査と CI は `TASK-249`（`LIFE-5`）、HTTP の経路は組込み先、
 //! 実物の登録の完了の契約テストは `TASK-247`。
 //!
 //! 限界: 走査は文字列の照合で、マクロが生成する構造体リテラルは見えない。行頭が `//` の行だけを読み飛ばす。
-//! 欄 `_private` は非公開なので、印を構造体リテラルで作れるのは `invitation` module の中だけである。
+//! 欄 `presented` は非公開なので、結果を構造体リテラルで作れるのは `invitation` module の中だけである。
 //! 数え上げは `invitation.rs` を空白を落として読み（複数行・`Self { .. }` 形も数える）、他の module には作る箇所が無いことも確かめる。〔仮想〕の確認で、spec の「確定」ではない（`ACPT-7`）。
 //! 人のセキュリティレビュー（`TASK-83`）の代わりにならない。
+
+mod invitation_fixed_store;
 
 use std::collections::BTreeSet;
 use std::marker::PhantomData;
@@ -22,12 +23,13 @@ use core::pin::pin;
 use core::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
-use fandhe_auth_core::db_contract::PrincipalId;
+use fandhe_auth_core::db_contract::{PresentedInvitation, PrincipalId};
 use fandhe_auth_core::invitation::{
-    InviteInvalid, InviteRecord, InviteRecordView, InviteStartAccepted, InviteUseState,
-    InviteValueChecked, InviteValueFormat, check_invite_value, decide_invite_start,
+    InvitationVerifyError, InviteInvalid, InviteRecord, InviteRecordView, InviteUseState,
+    InviteValueFormat, VerifiedInvitation, verify_invitation,
 };
 use fandhe_auth_secret::SecretString;
+use invitation_fixed_store::Fixed;
 
 // パッケージの根からの相対で実行時に読む。読めなければ panic する。
 static SOURCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -61,14 +63,13 @@ fn compact(src: &str) -> String {
         .collect()
 }
 
-/// 型 `name` を構造体リテラルで作る箇所（定義を除く。複数行・`Self { _private` 形を含む）の数。
-/// `Self { _private` は `impl` の中の生成経路なので、型名の別名として同じ数に入れる。
+/// 型 `name` を構造体リテラルで作る箇所（定義と `impl` の頭を除く。複数行・`Self { presented` 形を含む）の数。
+/// `Self { presented` は `impl` の中の生成経路なので、型名の別名として同じ数に入れる。
 fn literal_sites(src: &str, name: &str) -> usize {
     let c = compact(src);
-    let lit = format!("{name}{{_private");
-    let named = c.matches(&lit).count();
-    let defs = c.matches(&format!("pubstruct{name}{{_private")).count();
-    named - defs + c.matches("Self{_private").count()
+    let lit = |head: &str| c.matches(&format!("{head}{name}{{")).count();
+    let not_values = lit("struct") + lit("impl") + lit("for") + lit("->");
+    lit("") - not_values + c.matches("Self{presented").count()
 }
 
 /// `fn` の署名（`{` まで。複数行を連結）から (可視性, 名前, 戻り値の部分) を集める。
@@ -129,19 +130,16 @@ fn set(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|s| (*s).to_string()).collect()
 }
 
-// LIFE-4: 印を構造体リテラルで作る箇所は各 1 つ（0 件で素通りしないよう == 1）。
-// `Self { _private }`（inherent impl の生成）は 0 件、欄の可視性は `pub(..)` も含めて非公開、
-// `_private:` の出現は定義 2 + リテラル 2 の合計 4 件だけ。
+// LIFE-4: 結果を構造体リテラルで作る箇所は 1 つ（0 件で素通りしないよう == 1）。欄は `pub(..)` も含めて非公開。
 #[test]
-fn marker_literals_have_exactly_one_site() {
+fn result_literal_has_exactly_one_site() {
     let prod = production(SOURCE.as_str());
-    assert_eq!(literal_sites(prod, "InviteStartAccepted"), 1);
-    assert_eq!(literal_sites(prod, "InviteValueChecked"), 1);
+    assert_eq!(literal_sites(prod, "VerifiedInvitation"), 1);
     let c = compact(prod);
-    assert_eq!(c.matches("Self{_private").count(), 0);
-    assert_eq!(c.matches("_private:").count(), 4);
-    assert!(!c.contains("pub_private"));
-    assert!(!c.contains(")_private"));
+    assert_eq!(c.matches("Self{presented").count(), 0);
+    assert_eq!(c.matches("Ok(VerifiedInvitation{presented})").count(), 1);
+    assert!(!c.contains("pubpresented"));
+    assert!(!c.contains(")presented:"));
 }
 
 // src/ 以下の `.rs` を再帰して集める（下位ディレクトリの module も走査の対象にする）。
@@ -160,7 +158,7 @@ fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 // ディレクトリの取り違えや走査の空振りで 0 件のまま通らないための床で、緩めない。
 const MIN_SCANNED_FILES: usize = 9;
 
-// LIFE-4: 他の module には印の構造体リテラルが無い（欄が非公開なので書けないが、走査でも確かめる）。
+// LIFE-4: 他の module には結果の構造体リテラルが無い（欄が非公開なので書けないが、走査でも確かめる）。
 #[test]
 fn other_modules_do_not_forge_markers() {
     let dir = std::path::Path::new("src");
@@ -176,12 +174,10 @@ fn other_modules_do_not_forge_markers() {
             continue;
         }
         let c = compact(&std::fs::read_to_string(&path).unwrap());
-        for name in ["InviteStartAccepted", "InviteValueChecked"] {
-            assert!(
-                !c.contains(&format!("{name}{{")),
-                "{path:?} が {name} を作る"
-            );
-        }
+        assert!(
+            !c.contains("VerifiedInvitation{"),
+            "{path:?} が VerifiedInvitation を作る"
+        );
         checked += 1;
     }
     assert!(
@@ -211,7 +207,7 @@ fn scan_consts(norm: &str) {
                 }
                 let decl = item[pos..].split('=').next().unwrap();
                 assert!(
-                    !decl.contains("InviteStartAccepted") && !decl.contains("InviteValueChecked"),
+                    !decl.contains("VerifiedInvitation"),
                     "印の型の const・static: {decl}"
                 );
             }
@@ -219,50 +215,34 @@ fn scan_consts(norm: &str) {
     }
 }
 
-// LIFE-4: 印を返す公開の入口は 1 本ずつ。crate 内で印を返すのは `decide_reason` と、それを通る
-// `redeem_invite_start` だけ（後者は `check_value_reason`・`decide_reason` を呼び、印を自分で作らない）。
+// LIFE-4: 結果を返す公開の入口は 1 本だけで、crate 内の限定公開・非公開の余分な経路は 0 件。
 #[test]
 fn entry_points_are_enumerated() {
     let sigs = fn_signatures(production(SOURCE.as_str()));
-    assert_eq!(
-        returning(&sigs, "pub", "InviteStartAccepted"),
-        set(&["decide_invite_start"])
-    );
-    assert_eq!(
-        returning(&sigs, "pub", "InviteValueChecked"),
-        set(&["check_invite_value"])
-    );
-    assert_eq!(
-        returning(&sigs, "pub(crate)", "InviteStartAccepted"),
-        set(&["decide_reason", "redeem_invite_start"])
-    );
-    assert_eq!(
-        returning(&sigs, "pub(crate)", "InviteValueChecked"),
-        set(&["check_value_reason"])
-    );
-    // pub(super)・pub(in ..) など crate 内の限定公開でも、印を返す余分な経路は 0 件。
-    assert!(returning(&sigs, "pub(restricted)", "InviteStartAccepted").is_empty());
-    assert!(returning(&sigs, "pub(restricted)", "InviteValueChecked").is_empty());
-    assert!(returning(&sigs, "private", "InviteStartAccepted").is_empty());
-    assert!(returning(&sigs, "private", "InviteValueChecked").is_empty());
+    let of = |vis: &str| returning(&sigs, vis, "VerifiedInvitation");
+    assert_eq!(of("pub"), set(&["verify_invitation"]));
+    for vis in ["pub(crate)", "pub(restricted)", "private"] {
+        assert!(of(vis).is_empty(), "{vis}");
+    }
 }
 
-// LIFE-4: 印に From・Default・Clone 等の trait 実装は無い（Debug だけ）。
+// LIFE-4: 結果の実装は読み出しの固有の `impl` と Debug だけ。
 #[test]
-fn markers_have_only_debug_impl() {
-    let prod = production(SOURCE.as_str());
-    for name in ["InviteStartAccepted", "InviteValueChecked"] {
-        let impls: Vec<&str> = code_lines(prod)
-            .into_iter()
-            .filter(|l| {
-                l.trim_start().starts_with("impl")
-                    && l.split_whitespace()
-                        .any(|w| w == name || w == format!("{name}{{"))
-            })
-            .collect();
-        assert_eq!(impls.len(), 1, "{name} の trait 実装の数");
-        assert!(impls[0].contains("fmt::Debug"));
-    }
+fn result_has_only_reader_and_debug_impl() {
+    let impls: Vec<&str> = code_lines(production(SOURCE.as_str()))
+        .into_iter()
+        .filter(|l| {
+            l.trim_start().starts_with("impl")
+                && l.split_whitespace().any(|w| w == "VerifiedInvitation")
+        })
+        .collect();
+    assert_eq!(
+        impls,
+        [
+            "impl VerifiedInvitation {",
+            "impl fmt::Debug for VerifiedInvitation {"
+        ]
+    );
 }
 
 // 走査器の陽性対照: 合成の入力で作る箇所・公開関数を数えられる。
@@ -270,22 +250,22 @@ fn markers_have_only_debug_impl() {
 fn scanner_positive_control() {
     let name = ["Fake", "Mark"].concat();
     let synthetic = [
-        format!("pub struct {name} {{\n    _private: (),\n}}\n"),
-        format!("// {name} {{ _private: () }}\n"),
-        format!("pub fn make() -> {name} {{\n    {name} {{ _private: () }}\n}}\n"),
+        format!("pub struct {name} {{\n    presented: (),\n}}\n"),
+        format!("// {name} {{ presented: () }}\n"),
+        format!("pub fn make() -> {name} {{\n    {name} {{ presented: () }}\n}}\n"),
         format!("pub(crate) fn inner(\n    a: u8,\n) -> Result<{name}, ()> {{\n    todo!()\n}}\n"),
         "#[cfg(test)]\nmod t {}\n".to_string(),
     ]
     .concat();
     let prod = production(&synthetic);
     assert_eq!(literal_sites(prod, &name), 1);
-    // 複数行の構造体式・`Self { _private }`・公開定数・`const fn` を検出できる。
-    let multi = format!("pub const BYPASS: {name} = {name} {{\n    _private: (),\n}};\n");
+    // 複数行の構造体式・`Self { presented }`・公開定数・`const fn` を検出できる。
+    let multi = format!("pub const BYPASS: {name} = {name} {{\n    presented: (),\n}};\n");
     assert_eq!(literal_sites(&multi, &name), 1);
     let inherent = format!(
-        "impl {name} {{\n    pub fn forge() -> Self {{\n        Self {{ _private: () }}\n    }}\n}}\n"
+        "impl {name} {{\n    pub fn forge() -> Self {{\n        Self {{ presented: () }}\n    }}\n}}\n"
     );
-    assert_eq!(compact(&inherent).matches("Self{_private").count(), 1);
+    assert_eq!(compact(&inherent).matches("Self{presented").count(), 1);
     assert_eq!(literal_sites(&inherent, &name), 1);
     let cf = fn_signatures("pub const fn mk() -> Fake {\n}\n");
     assert_eq!(cf.len(), 1);
@@ -310,7 +290,7 @@ fn restricted_entry_points_are_detected() {
 #[test]
 #[should_panic(expected = "印の型の const・static")]
 fn const_scan_sees_const_after_const_fn() {
-    let norm = "const fn f() -> u8 { 0 } pub const BYPASS: InviteStartAccepted = x";
+    let norm = "const fn f() -> u8 { 0 } pub const BYPASS: VerifiedInvitation = x";
     scan_consts(norm);
 }
 
@@ -346,12 +326,9 @@ fn markers_cannot_be_duplicated_or_defaulted() {
     assert!(has_trait!(InviteInvalid, Clone));
     assert!(has_trait!(InviteInvalid, Copy));
     assert!(!has_trait!(InviteInvalid, Default));
-    assert!(!has_trait!(InviteStartAccepted, Clone));
-    assert!(!has_trait!(InviteStartAccepted, Copy));
-    assert!(!has_trait!(InviteStartAccepted, Default));
-    assert!(!has_trait!(InviteValueChecked, Clone));
-    assert!(!has_trait!(InviteValueChecked, Copy));
-    assert!(!has_trait!(InviteValueChecked, Default));
+    assert!(!has_trait!(VerifiedInvitation, Clone));
+    assert!(!has_trait!(VerifiedInvitation, Copy));
+    assert!(!has_trait!(VerifiedInvitation, Default));
 }
 
 /// 前段の固定の答えを返す試験用の口（`HOST-26`）。
@@ -372,30 +349,28 @@ fn run<T>(f: impl Future<Output = T>) -> T {
 }
 
 // 総称の async fn は fn ポインタにできないので、同じ署名の関数から呼んで引数と戻り値の型を固定する。
-async fn pinned_check<G: AttemptGate + ?Sized>(
+async fn pinned_verify<G: AttemptGate + ?Sized>(
     gate: &G,
-    presented: Option<&SecretString>,
+    store: &Fixed,
+    presented: Option<PresentedInvitation>,
     format: &InviteValueFormat,
-) -> Result<InviteValueChecked, InviteInvalid> {
-    check_invite_value(gate, presented, format).await
+    now_ms: i64,
+) -> Result<VerifiedInvitation, InvitationVerifyError> {
+    verify_invitation(gate, store, presented, format, now_ms).await
 }
 
-// LIFE-4・HOST-26: 開始には形の検査の印が、形の検査には前段の口と招待の値が要ることを署名で固定する。
+// LIFE-4・HOST-26: 開始には前段の口・照会の先・招待の値が要ることを署名で固定する。
 #[test]
-fn signatures_are_pinned() {
-    let _: fn(
-        InviteValueChecked,
-        &InviteRecord,
-        i64,
-    ) -> Result<InviteStartAccepted, InviteInvalid> = decide_invite_start;
+fn signature_is_pinned() {
     let format = InviteValueFormat::new(16, 64).unwrap();
-    let v = value(0);
+    let store = Fixed(found(InviteUseState::Unused, 1));
+    let v = || PresentedInvitation::new(value(0));
     // 陽性対照: 同じ値と書式は、許可の口では通る。
     let allow = FixedGate(AttemptDecision::Allow);
-    assert!(run(pinned_check(&allow, Some(&v), &format)).is_ok());
+    assert!(run(pinned_verify(&allow, &store, v(), &format, 0)).is_ok());
     // 書式の通る値でも拒否になるので、拒否の理由は口である。
     let deny = FixedGate(AttemptDecision::Deny);
-    assert!(run(pinned_check(&deny, Some(&v), &format)).is_err());
+    assert!(run(pinned_verify(&deny, &store, v(), &format, 0)).is_err());
 }
 
 // ---- 〔モック〕: 本人・credential の作成の口の模擬（受け入れ条件 2） ----
@@ -408,8 +383,8 @@ struct FakeRegistry {
 }
 
 impl FakeRegistry {
-    /// 開始の印を値で受ける。印なしでは呼べない。
-    fn create(&mut self, _accepted: InviteStartAccepted) {
+    /// 検証の結果を値で受ける。結果なしでは呼べない。
+    fn create(&mut self, _verified: VerifiedInvitation) {
         self.users += 1;
         self.passkeys += 1;
     }
@@ -420,11 +395,12 @@ impl FakeRegistry {
         value: Option<&SecretString>,
         record: &InviteRecord,
         now: i64,
-    ) -> Result<(), InviteInvalid> {
+    ) -> Result<(), InvitationVerifyError> {
         let format = InviteValueFormat::new(16, 64).unwrap();
-        let checked = run(check_invite_value(gate, value, &format))?;
-        let accepted = decide_invite_start(checked, record, now)?;
-        self.create(accepted);
+        let presented = value.and_then(|v| PresentedInvitation::new(v.clone()));
+        let store = Fixed(*record);
+        let verified = run(verify_invitation(gate, &store, presented, &format, now))?;
+        self.create(verified);
         Ok(())
     }
 }

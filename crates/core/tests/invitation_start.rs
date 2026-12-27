@@ -1,5 +1,7 @@
-//! 招待の開始の判定の公開 API の試験（#411・`TASK-246` 1/6。`LIFE-4`・`THRT-25`・`AUDB-16`）。
+//! 招待の検証 `verify_invitation` の公開 API の試験（#411・#7982・`TASK-246`。`LIFE-4`・`THRT-25`・`AUDB-16`）。
 //! 値は実行時に生成し、秘密値らしい固定の値をコミットしない。
+
+mod invitation_fixed_store;
 
 use core::future::Future;
 use core::pin::pin;
@@ -7,12 +9,16 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
-use fandhe_auth_core::db_contract::PrincipalId;
+use fandhe_auth_core::db_contract::{
+    InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, StoreError,
+};
 use fandhe_auth_core::invitation::{
-    InviteInvalid, InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat,
-    check_invite_value, decide_invite_start,
+    InvitationVerifyError, InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat,
+    VerifiedInvitation, verify_invitation,
 };
 use fandhe_auth_secret::SecretString;
+use invitation_fixed_store::Fixed;
 
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -52,21 +58,34 @@ fn run<T>(f: impl Future<Output = T>) -> T {
 
 const ALLOW: FixedGate = FixedGate(AttemptDecision::Allow);
 
+fn verify(
+    gate: &impl AttemptGate,
+    value: Option<&SecretString>,
+    record: &InviteRecord,
+    now: i64,
+) -> Result<VerifiedInvitation, InvitationVerifyError> {
+    let presented = value.and_then(|v| PresentedInvitation::new(v.clone()));
+    let format = format();
+    let store = Fixed(*record);
+    run(verify_invitation(gate, &store, presented, &format, now))
+}
+
 fn start(
     value: Option<&SecretString>,
     record: &InviteRecord,
     now: i64,
-) -> Result<(), InviteInvalid> {
-    let checked = run(check_invite_value(&ALLOW, value, &format()))?;
-    decide_invite_start(checked, record, now).map(|_| ())
+) -> Result<(), InvitationVerifyError> {
+    verify(&ALLOW, value, record, now).map(|_| ())
 }
+
+const INVALID: InvitationVerifyError = InvitationVerifyError::Invalid;
 
 // LIFE-4: 招待なしでは成立 0 件。
 #[test]
 fn missing_never_starts() {
     for i in 0..100 {
         let r = found(InviteUseState::Unused, i64::MAX);
-        assert_eq!(start(None, &r, i as i64), Err(InviteInvalid));
+        assert_eq!(start(None, &r, i as i64), Err(INVALID));
     }
 }
 
@@ -75,14 +94,11 @@ fn missing_never_starts() {
 fn unknown_never_starts() {
     for i in 0..100 {
         let v = valid_value(i);
-        assert_eq!(
-            start(Some(&v), &InviteRecord::NotFound, 0),
-            Err(InviteInvalid)
-        );
+        assert_eq!(start(Some(&v), &InviteRecord::NotFound, 0), Err(INVALID));
     }
 }
 
-// LIFE-4: 不正な形は照会に進まず、成立 0 件。
+// LIFE-4: 不正な形は、有効な行があっても成立 0 件（照会 0 回は crate 内の verify_tests）。
 #[test]
 fn malformed_never_starts() {
     let mut bad: Vec<String> = vec![String::new(), "a".repeat(15), "a".repeat(65)];
@@ -96,9 +112,8 @@ fn malformed_never_starts() {
     assert!(bad.len() >= 100);
     for b in bad {
         let v = SecretString::new(b);
-        assert!(run(check_invite_value(&ALLOW, Some(&v), &format())).is_err());
         let r = found(InviteUseState::Unused, i64::MAX);
-        assert_eq!(start(Some(&v), &r, 0), Err(InviteInvalid));
+        assert_eq!(start(Some(&v), &r, 0), Err(INVALID));
     }
 }
 
@@ -151,21 +166,63 @@ fn rejection_is_single_and_fixed() {
     assert!(a == b && b == c);
     for e in [a, b, c] {
         for s in [format!("{e:?}"), format!("{e:#?}")] {
-            assert_eq!(s, "InviteInvalid");
+            assert_eq!(s, "InvitationVerifyError");
             assert!(!s.contains(v.expose()));
         }
     }
 }
 
-// HOST-26: 前段が拒否なら、有効な招待でも InviteInvalid。
+// HOST-26: 前段が拒否なら、有効な招待でも Invalid。
 #[test]
-fn denied_attempt_is_rejected_as_invite_invalid() {
+fn denied_attempt_is_rejected_as_invalid() {
     let gate = FixedGate(AttemptDecision::Deny);
+    let r = found(InviteUseState::Unused, i64::MAX);
     for i in 0..100 {
         let v = valid_value(i);
-        let r = run(check_invite_value(&gate, Some(&v), &format()));
-        assert_eq!(r.err(), Some(InviteInvalid));
+        assert_eq!(verify(&gate, Some(&v), &r, 0).err(), Some(INVALID));
     }
+}
+
+/// 照会の操作を上書きしない保存先（既定の実装のまま）。
+struct NoLookup;
+
+impl InvitationStore for NoLookup {
+    async fn redeem_invitation(
+        &self,
+        _: Recorded<InvitationRedemption>,
+        _: i64,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn redeem_reinvitation(
+        &self,
+        _: Recorded<ReinvitationRedemption>,
+        _: i64,
+    ) -> Result<PrincipalId, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn record_registration_attempt(
+        &self,
+        _: Recorded<RegistrationAttempt>,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn match_registration_attempt(
+        &self,
+        _: &RegistrationReplay,
+    ) -> Result<Option<PrincipalId>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+}
+
+// HOST-23: 照会の既定の実装は未対応の誤りで、有効な形の値でも成立しない（fail-closed）。
+#[test]
+fn default_lookup_fails_closed() {
+    let v = valid_value(2);
+    let presented = PresentedInvitation::new(v.clone());
+    let format = format();
+    let r = run(verify_invitation(&ALLOW, &NoLookup, presented, &format, 0));
+    assert_eq!(r.err(), Some(InvitationVerifyError::LookupFailed));
 }
 
 /// 最初の 1 回だけ（`once` が偽なら毎回）許可し、呼び出しを数える口。
@@ -184,21 +241,25 @@ impl AttemptGate for CountingGate {
     }
 }
 
-// HOST-26: 1 回の検証につき 1 回問い、1 回の許可は別の値の検査を通さない。
-// 得た印を別の値の判定に使えないことまでは示さない（#7982）。
+// HOST-26・#7982: 1 回の検証につき 1 回問い、1 回の許可で成立するのは 1 つの値だけ。
+// 結果は検証した値を持つので、別の値の判定には使えない。
 #[test]
-fn one_admission_checks_only_one_value() {
+fn one_admission_verifies_only_one_value() {
     for (once, accepted) in [(true, 1), (false, 100)] {
         let gate = CountingGate {
             once,
             calls: AtomicUsize::new(0),
         };
-        let ok = (0..100)
-            .filter(|&i| {
-                let v = valid_value(i);
-                run(check_invite_value(&gate, Some(&v), &format())).is_ok()
-            })
-            .count();
+        let r = found(InviteUseState::Unused, i64::MAX);
+        let mut ok = 0;
+        for i in 0..100 {
+            let v = valid_value(i);
+            if let Ok(verified) = verify(&gate, Some(&v), &r, 0) {
+                // SECR-23: 値を panic 出力に載せないよう、比較式だけを assert! に渡す。
+                assert!(verified.invitation().secret().expose() == v.expose());
+                ok += 1;
+            }
+        }
         assert_eq!(ok, accepted);
         assert_eq!(gate.calls.load(Ordering::SeqCst), 100);
     }

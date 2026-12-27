@@ -2,7 +2,7 @@
 //!
 //! 呼ぶ側は本体の検証の関数、実装する側は組込み先。検証の直前に 1 回呼び、[`AttemptDecision::Allow`] のときだけ検証へ進み、
 //! 許可を関数の外へ返さない。計数・上限・窓・待ち時間は組込み先が持ち、本体は値を決めない。
-//! 結線済みは招待の値の検査 [`check_invite_value`](crate::invitation::check_invite_value) だけ。
+//! 結線済みは招待の検証 [`verify_invitation`](crate::invitation::verify_invitation) だけ。
 //! 残りの検証の関数の一覧は `docs/records/task-815-attempt-gate.md` の 3/8 の節。
 //! `TODO(TASK-815)`: 対象に入るか未決の 2 つは、公開の口につなぐ前に利用者へ伺う。
 //! この口があること・値を渡していることは、前段の制限があることを示さない（`D-2026-12-03-20` の (4)(c)(i)）。

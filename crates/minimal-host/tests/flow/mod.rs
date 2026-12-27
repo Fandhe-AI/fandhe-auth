@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::support::{FAR, NOW, pending, pending_key, plain, principal, run, secret};
 use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use fandhe_auth_core::db_contract::{
-    AuthenticatedSession, ChangeKind, HeldPendingAuthz, NewPendingAuthz, PendingAuthzCapacity,
-    PendingAuthzKey, PendingAuthzStore, PresentedSession, PrincipalId, Recorded, SessionLineageId,
-    SessionRecord, SessionRevocation, SessionStore, SessionValueHash, StoreError,
+    AuthenticatedSession, ChangeKind, Contact, HeldPendingAuthz, NewPendingAuthz,
+    PendingAuthzCapacity, PendingAuthzKey, PendingAuthzStore, PresentedInvitation,
+    PresentedSession, PrincipalId, Recorded, SessionLineageId, SessionRecord, SessionRevocation,
+    SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_core::external_assertion::{AssertionIssuer, ExternalSubject};
 use fandhe_auth_core::external_login::{
@@ -20,10 +21,7 @@ use fandhe_auth_core::external_login::{
 use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AuthorizeError, Decision, ResourceId, authorize_admin_action,
 };
-use fandhe_auth_core::invitation::{
-    InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat, check_invite_value,
-    decide_invite_start,
-};
+use fandhe_auth_core::invitation::{InviteValueFormat, verify_invitation};
 use fandhe_auth_core::outbound_http::{ConnectionOutbound, OutboundAllowlist, OutboundError};
 use fandhe_auth_core::pending_authz_display::{PendingAuthzDisplay, pending_authz_display};
 use fandhe_auth_core::ports::{Rng, RngError};
@@ -207,7 +205,7 @@ pub fn flow(host: &MinimalHost, invite_expires_at_ms: i64) -> Result<Trace, Stop
 
 /// 各段は本体の公開 API の結果だけで進み、失敗した段で止まる。
 ///
-/// `invite_expires_at_ms` は招待の照会の結果の代わりに試験が渡す期限。
+/// `invite_expires_at_ms` は、この段で保存先に置く招待の期限。
 pub fn flow_with_gate(
     host: &MinimalHost,
     gate: &OnceGate,
@@ -227,13 +225,24 @@ pub fn flow_with_gate(
     ))
     .map_err(|denied| Stop::Authz(denied.to_string()))?;
 
-    // 招待の値の形と、照会の結果・時刻の判定。
-    let value = secret(&plain());
+    // 招待の検証。招待は試験の準備として保存先に置く。
+    let invite = plain();
+    let presented = || PresentedInvitation::new(secret(&invite));
+    let contact = Contact::new("invitee@example.invalid".to_owned()).expect("contact");
+    let seeded = presented().expect("invitation");
+    run(host
+        .store()
+        .seed_invitation_with_contact(&seeded, &contact, invite_expires_at_ms))
+    .expect("seed");
     let format = InviteValueFormat::new(1, 128).unwrap();
-    let checked = run(check_invite_value(gate, Some(&value), &format)).map_err(|_| Stop::Invite)?;
-    let view = InviteRecordView::new(invite_expires_at_ms, InviteUseState::Unused);
-    let _accepted = decide_invite_start(checked, &InviteRecord::Found(view), now_ms)
-        .map_err(|_| Stop::Invite)?;
+    let _verified = run(verify_invitation(
+        gate,
+        host.store(),
+        presented(),
+        &format,
+        now_ms,
+    ))
+    .map_err(|_| Stop::Invite)?;
 
     pending_step(host.store(), now_ms)?;
 
