@@ -16,6 +16,8 @@ pub mod issuance_same_tx;
 pub mod issuance_stop;
 #[cfg(unix)]
 pub mod issuance_stop_run;
+#[cfg(unix)]
+pub mod ledger_proc;
 pub mod minimal_host;
 #[cfg(unix)]
 pub mod minimal_host_proc;
