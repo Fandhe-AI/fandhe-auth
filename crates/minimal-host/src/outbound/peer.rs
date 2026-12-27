@@ -53,7 +53,8 @@ pub(super) enum Behavior {
         extra: Vec<u8>,
         signal: Arc<AtomicBool>,
     },
-    /// 接続を閉じず、要求を読むたびにこの応答を返す。
+    /// 接続を閉じず、要求を読むたびにこの応答を返す。`Connection: close` の要求には応答の後に書く側だけを
+    /// 閉じ、読みは続けて後の要求を数える。
     KeepAlive(Vec<u8>),
     /// 要求を読んで黙る。
     SilentAfterRequest,
@@ -467,18 +468,31 @@ fn serve(
     }
     counters.handshakes.fetch_add(1, Ordering::SeqCst);
     let mut secured = Stream::new(&mut connection, &mut socket);
-    receive(&mut secured, expected, counters, progress)?;
+    let mut close_requested = receive(&mut secured, expected, counters, progress)?;
     match behavior {
         Behavior::CutBeforeHandshake | Behavior::SilentBeforeHandshake => {}
         Behavior::SilentAfterRequest => counters.hold(),
-        Behavior::KeepAlive(response) => loop {
-            secured.write_all(response)?;
-            secured.flush()?;
-            if !next_request_arrives(&secured.sock.socket, counters, progress)? {
-                return Ok(());
+        Behavior::KeepAlive(response) => {
+            let mut half_closed = false;
+            loop {
+                if !half_closed {
+                    secured.write_all(response)?;
+                    secured.flush()?;
+                    if close_requested {
+                        secured.conn.send_close_notify();
+                        while secured.conn.wants_write() {
+                            secured.conn.write_tls(&mut secured.sock)?;
+                        }
+                        secured.sock.socket.shutdown(Shutdown::Write)?;
+                        half_closed = true;
+                    }
+                }
+                if !next_request_arrives(&secured.sock.socket, counters, progress)? {
+                    return Ok(());
+                }
+                close_requested = receive(&mut secured, expected, counters, progress)?;
             }
-            receive(&mut secured, expected, counters, progress)?;
-        },
+        }
         Behavior::LateAfterResponse {
             response,
             extra,
@@ -571,13 +585,13 @@ fn next_request_arrives(
     }
 }
 
-/// 要求を 1 つ読んで数える。要求の件数を最後に足し、応答を受けた側が古い件数を読まないようにする。
+/// 要求を 1 つ読んで数え、その要求が接続を閉じるよう求めたかを返す。要求の件数を最後に足し、応答を受けた側が古い件数を読まないようにする。
 fn receive(
     source: &mut impl Read,
     expected: Option<&[u8]>,
     counters: &Counters,
     progress: &Mutex<Progress>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let received = read_request(&mut Marking { source, progress }, expected)?;
     if received.content_encoded {
         counters.content_encoded.fetch_add(1, Ordering::SeqCst);
@@ -603,7 +617,7 @@ fn receive(
     }
     counters.requests.fetch_add(1, Ordering::SeqCst);
     Progress::of(progress).reading = false;
-    Ok(())
+    Ok(received.close_requested)
 }
 
 /// 読んだ要求の照合結果。ヘッダの値と本文は持たない。
@@ -615,6 +629,8 @@ struct Received {
     /// 本文（chunked は復号後）が期待と違うか、本文の終わりの後に余りがあるか、
     /// `chunked` 以外の `Transfer-Encoding` を含む。
     altered: bool,
+    /// `Connection` のヘッダに `close` がある。
+    close_requested: bool,
 }
 
 /// ヘッダと本文（`Content-Length` 分か chunked の終わりまで）を読み切る。中身は照合して捨てる。
@@ -653,6 +669,12 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
             if let Some(body) = body {
                 let other_coding = !(codings.is_empty() || codings == ["chunked"]);
                 return Ok(Received {
+                    close_requested: fields().any(|(name, value)| {
+                        name.trim().eq_ignore_ascii_case("connection")
+                            && value
+                                .split(',')
+                                .any(|option| option.trim().eq_ignore_ascii_case("close"))
+                    }),
                     number: request_number(&head),
                     content_encoded: body.encoded_trailer
                         || fields().any(|(name, _)| is_content_encoding(name)),

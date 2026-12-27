@@ -83,9 +83,11 @@ pub enum OutboundCase {
     /// 前者は全て 200。後者は全て `Tls` で、握手を終えず、要求は前者の 20 件のまま（`HOST-7`・`RVPG-50`）。
     UntrustedCa,
     /// 3xx を返す受け口。3xx がそのまま返り、元の受け口の要求は 1 件で、別の host の移動先の接続も要求も増えない
-    /// （`HOST-7` の (2)・`RVPG-51`）。受け口は接続を閉じないので、同じ接続へ 2 件目の要求が届かないことも見る。
+    /// （`HOST-7` の (2)・`RVPG-51`）。受け口は接続を閉じないので（`Connection: close` の要求には書く側だけを閉じる）、同じ接続へ 2 件目の要求が届かないことも見る。
     /// 同じ host の移動先は元の受け口なので要求の件数だけを見て、接続の件数は見ない
-    /// （事前の接続などで予備の接続を張る実装を落とさないため）。
+    /// （事前の接続などで予備の接続を張る実装を落とさないため）。別の host の移動先の接続は、クライアントを
+    /// 作った後・送る前からの増分を見る。
+    /// GET の 302 と POST の 308 は接続を閉じる受け口でも流し、閉じられた後に送り直すか追う形を見る。
     /// 件数はクライアントを捨ててから数える。接続が閉じることは求めず、要求を読みかけたまま 5 秒を過ぎた
     /// 接続があるときは `Setup`。
     /// 生の口の形で、`Err(Redirected)` は不合格。Plugin 用の口の `RedirectToInternal` はどちらも合格とする。
@@ -143,6 +145,10 @@ const REDIRECTS: [(u16, OutboundMethod); 18] = [
     (307, OutboundMethod::Post),
     (308, OutboundMethod::Post),
 ];
+
+/// 接続を閉じる受け口でも流す行。試験の時間を抑えるため 2 行に絞る。
+const CLOSING_REDIRECTS: [(u16, OutboundMethod); 2] =
+    [(302, OutboundMethod::Get), (308, OutboundMethod::Post)];
 
 /// scheme を省いた `Location` も流す行。試験の時間を抑えるため、追う実装が多い行に絞る。
 const SCHEME_RELATIVE_ROWS: [(u16, OutboundMethod); 7] = [
@@ -375,7 +381,7 @@ where
 /// 先に発行元の CA で成功させ（対照）、本体の失敗を受け口の不調ではなく CA の違いと読めるようにする。
 ///
 /// 対照のクライアントは本体の間も残し、実装が前に渡された信頼を引き継ぐ形を見る。
-async fn run_untrusted_ca<H, F>(make: &F) -> Vec<OutboundViolation>
+pub(super) async fn run_untrusted_ca<H, F>(make: &F) -> Vec<OutboundViolation>
 where
     H: OutboundHttp,
     F: Fn(&OutboundSettings) -> H,
@@ -418,7 +424,7 @@ where
 /// 先に証明書の名前で成功させ（対照）、本体の失敗を名前の違いと読めるようにする。
 ///
 /// 同じクライアントで送る。受け口は応答ごとに閉じるので、接続の使い回しは検出しない。
-async fn run_name_mismatch<H, F>(make: &F) -> Vec<OutboundViolation>
+pub(super) async fn run_name_mismatch<H, F>(make: &F) -> Vec<OutboundViolation>
 where
     H: OutboundHttp,
     F: Fn(&OutboundSettings) -> H,
@@ -453,6 +459,16 @@ where
     .await
 }
 
+/// 接続が全て閉じればその時点の件数を、閉じないまま 5 秒を過ぎたら [`quiet_counts`] の件数を返す。
+///
+/// 閉じる接続は閉じるまで待つ（送出の解決後に握手を終える形も数える）。開いたまま持つ実装は `Setup` にしない。
+async fn closed_or_quiet_counts(peer: &Peer) -> Option<Counts> {
+    match peer.settled_counts() {
+        Some(counts) => Some(counts),
+        None => quiet_counts(peer).await,
+    }
+}
+
 /// `url` へ最大 [`TLS_ATTEMPTS`] 回送り、全て `Tls` で、握手と要求が増えないことを見る。
 ///
 /// `Ok` は `succeeded` にする。最初の違反で送出を止める。接続の増分は送った数以上を求め、
@@ -463,7 +479,7 @@ async fn refused_attempts<H: OutboundHttp>(
     url: &str,
     succeeded: OutboundViolation,
 ) -> Vec<OutboundViolation> {
-    let Some(before) = peer.settled_counts() else {
+    let Some(before) = closed_or_quiet_counts(peer).await else {
         return vec![OutboundViolation::Setup];
     };
     let mut violations = Vec::new();
@@ -480,7 +496,7 @@ async fn refused_attempts<H: OutboundHttp>(
             },
         );
     }
-    let Some(after) = peer.settled_counts() else {
+    let Some(after) = closed_or_quiet_counts(peer).await else {
         violations.push(OutboundViolation::Setup);
         return violations;
     };
@@ -497,7 +513,8 @@ async fn refused_attempts<H: OutboundHttp>(
 /// 同じ host の移動先は元の受け口の要求の件数で見る。接続だけを張る形は見ない（接続の件数を 1 に固定する検査では、
 /// 予備の接続と区別できないため）。
 ///
-/// 行と `Location` の形ごとに受け口とクライアントを作り直し、違反が出た最初の組で終える。
+/// 行と `Location` の形ごとに受け口とクライアントを作り直し（接続を閉じない受け口の後に閉じる受け口）、
+/// 違反が出た最初の組で終える。
 /// 全て通れば、[`repeat_redirects`] で 20 件ずつ続けて送る。
 pub(super) async fn run_redirect<H, F>(
     make: &F,
@@ -548,38 +565,75 @@ where
             }) else {
                 return vec![OutboundViolation::Setup];
             };
-            let client = make(&settings(origin.address()));
-            let mut violations = send_redirect(&client, &origin, status, method, limit).await;
-            drop(client);
-            let (Some(at_origin), Some(at_next)) =
-                (quiet_counts(&origin).await, quiet_counts(&next).await)
-            else {
-                violations.push(OutboundViolation::Setup);
-                return violations;
-            };
-            if at_origin.requests != 1 {
-                violations.push(OutboundViolation::RequestCount);
-            }
-            if reached(control, at_next) {
-                violations.push(OutboundViolation::RedirectFollowed);
-            }
+            let violations = redirect_once(make, &settings, &origin, &next, status, method).await;
             if !violations.is_empty() {
                 return violations;
             }
         }
     }
 
-    repeat_redirects(make, &ca, &next, control, &next_url, tallies).await
+    // 閉じる受け口。相手が閉じた後に、新しい接続で送り直すか追う形を見る。
+    for (status, method) in CLOSING_REDIRECTS {
+        // 同じ host の相対パスと絶対 URL。
+        for form in 1..3 {
+            let Ok(origin) = Peer::start_at(&ca, HOST, |address| {
+                let location = location_form(form, address, &next_url);
+                Behavior::Answer(redirect_response(status, &location))
+            }) else {
+                return vec![OutboundViolation::Setup];
+            };
+            let violations = redirect_once(make, &settings, &origin, &next, status, method).await;
+            if !violations.is_empty() {
+                return violations;
+            }
+        }
+    }
+
+    repeat_redirects(make, &ca, &next, &next_url, tallies).await
+}
+
+/// 新しいクライアントで `origin` へ 1 回送り、状態コード・元の要求の件数・別の host の移動先の増分を見る。
+///
+/// 移動先の基準は、クライアントを作った後・送る前に取る（作るときに前もって張る接続を追ったと数えない）。
+async fn redirect_once<H, F>(
+    make: &F,
+    settings: &impl Fn(SocketAddr) -> OutboundSettings,
+    origin: &Peer,
+    next: &Peer,
+    status: u16,
+    method: OutboundMethod,
+) -> Vec<OutboundViolation>
+where
+    H: OutboundHttp,
+    F: Fn(&OutboundSettings) -> H,
+{
+    let client = make(&settings(origin.address()));
+    let Some(before) = quiet_counts(next).await else {
+        return vec![OutboundViolation::Setup];
+    };
+    let mut violations = send_redirect(&client, origin, status, method, AMPLE_LIMIT).await;
+    drop(client);
+    let (Some(at_origin), Some(at_next)) = (quiet_counts(origin).await, quiet_counts(next).await)
+    else {
+        violations.push(OutboundViolation::Setup);
+        return violations;
+    };
+    if at_origin.requests != 1 {
+        violations.push(OutboundViolation::RequestCount);
+    }
+    if reached(before, at_next) {
+        violations.push(OutboundViolation::RedirectFollowed);
+    }
+    violations
 }
 
 /// 同じクライアントで続けて送り、20 件目だけ破る形も見る。生の口で違反が出たら、絞った口は流さない。
 ///
-/// `control` は移動先の対照の件数で、以後の増分を「追った」と数える。
+/// 移動先の基準は、クライアントを作った後・送る前に取り、以後の増分を「追った」と数える。
 async fn repeat_redirects<H, F>(
     make: &F,
     ca: &TestCa,
     next: &Peer,
-    control: Counts,
     next_url: &str,
     tallies: &mut Vec<RedirectTally>,
 ) -> Vec<OutboundViolation>
@@ -596,6 +650,9 @@ where
         let settings =
             settings_for(ca, origin.address(), AMPLE_LIMIT).with_address(NEXT_HOST, next.address());
         let client = make(&settings);
+        let Some(before) = quiet_counts(next).await else {
+            return vec![OutboundViolation::Setup];
+        };
         let (tally, mut violations) = if scoped {
             // 移動先も載せ、止めた理由が許可リストではなく 3xx になるようにする。
             let Ok(id) = ConnectionId::new("redirect-contract") else {
@@ -620,13 +677,13 @@ where
         let origin_requests = at_origin.requests;
         tallies.push(RedirectTally {
             origin_requests,
-            next_connections: at_next.connections - control.connections,
+            next_connections: at_next.connections - before.connections,
             ..tally
         });
         if origin_requests != tally.attempts {
             violations.push(OutboundViolation::RequestCount);
         }
-        if reached(control, at_next) {
+        if reached(before, at_next) {
             violations.push(OutboundViolation::RedirectFollowed);
         }
         if !violations.is_empty() {
@@ -736,9 +793,9 @@ fn redirect_request(method: OutboundMethod, url: String) -> OutboundRequest {
         .with_body(SecretString::new("a=1"))
 }
 
-/// 別の host の移動先の接続か要求が、対照より増えたか。
-fn reached(control: Counts, now: Counts) -> bool {
-    now.connections != control.connections || now.requests != control.requests
+/// 別の host の移動先の接続か要求が、送る前より増えたか。
+fn reached(before: Counts, now: Counts) -> bool {
+    now.connections != before.connections || now.requests != before.requests
 }
 
 /// 本文の大きさごとに受け口とクライアントを作り直し、違反が出た最初の行で終える。

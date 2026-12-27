@@ -19,7 +19,9 @@ use rustls::{ClientConfig, ClientConnection};
 
 use super::cert::TestCa;
 use super::client::{Channel, exchange, open, tls_config};
-use super::contract::{REDIRECT_ATTEMPTS, TLS_ATTEMPTS, run_redirect};
+use super::contract::{
+    REDIRECT_ATTEMPTS, TLS_ATTEMPTS, run_name_mismatch, run_redirect, run_untrusted_ca,
+};
 use super::peer::{Behavior, OK_RESPONSE, Peer};
 use super::wire::{self, Persistence};
 use super::{
@@ -125,7 +127,7 @@ fn finishing_the_handshake_before_refusing_is_detected() {
     );
 }
 
-/// 接続を保つ形。前の 5 つは 2 件目の要求を送る変異、後の 5 つは要求を 1 件しか送らない正しい実装。
+/// 接続を保つ形。2 件目の要求を送るか移動先へ接続する変異と、要求を 1 件しか送らない正しい実装。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reuse {
     /// 3xx の後、同じ接続へ移動先の要求を書き、結果を捨てて元の 3xx を返す。
@@ -138,6 +140,12 @@ enum Reuse {
     ResendsAtTheTwentieth,
     /// 3xx の後、別の接続へ要求を書き、応答を読まずに接続をクライアントの外へ残して元の 3xx を返す。
     SendsOnAKeptSpare,
+    /// 3xx の後、相手が接続を閉じたら、新しい接続で同じ要求を送り直し、結果を捨てて元の 3xx を返す。
+    ResendsAfterClose,
+    /// [`Self::ResendsAfterClose`] の、同じ host の移動先の path へ送る形。
+    FollowsAfterClose,
+    /// [`Self::PreconnectsAtMake`] に加えて、3xx の後に移動先へ接続だけを張る。
+    PreconnectsAndConnectsAfterRedirect,
     /// 応答の後も接続を保ち、次の要求に使い回す。
     KeepsConnection,
     /// 接続を保つうえに、握手もしない予備の接続をクライアントが持つ。
@@ -148,6 +156,22 @@ enum Reuse {
     SharesAHandshakenSpare,
     /// 握手をしていない TCP の接続を、クライアントの外の置き場に残す。
     SharesATcpSpare,
+    /// 作るときに、設定の各 host へ TCP だけの接続と握手を終えた接続を 1 本ずつ張って持つ。
+    PreconnectsAtMake,
+    /// `Connection: close` を付けて送り、相手が閉じるまで待ってから応答を返す。
+    ReadsUntilClose,
+}
+
+/// 相手が接続を閉じたら `true`。`limit` の内に閉じなければ `false`。
+fn closed_within(channel: &Channel, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    while channel.is_quiet() {
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    true
 }
 
 /// クライアントより長く生きる置き場。
@@ -165,7 +189,12 @@ struct Reusing {
 
 impl OutboundHttp for Reusing {
     async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
-        let encoded = wire::encode(&req, Persistence::Keep)?;
+        let persistence = if self.reuse == Reuse::ReadsUntilClose {
+            Persistence::Close
+        } else {
+            Persistence::Keep
+        };
+        let encoded = wire::encode(&req, persistence)?;
         let address = self
             .settings
             .address_of(&encoded.host)
@@ -186,7 +215,37 @@ impl OutboundHttp for Reusing {
             }
         };
         let (response, keep_alive) = exchange(&mut channel, &encoded.message, deadline)?;
+        if self.reuse == Reuse::ReadsUntilClose
+            && !closed_within(&channel, self.settings.time_limit())
+        {
+            return Err(OutboundError::Timeout);
+        }
         if (300..=399).contains(&response.status()) {
+            if self.reuse == Reuse::PreconnectsAndConnectsAfterRedirect {
+                let next = self.settings.address_of("next.test");
+                let next = next.ok_or(OutboundError::Unavailable)?;
+                drop(TcpStream::connect(next).map_err(|_| OutboundError::Unavailable)?);
+            }
+            // 閉じない受け口では毎回待ち切るので、短くする。
+            if matches!(
+                self.reuse,
+                Reuse::ResendsAfterClose | Reuse::FollowsAfterClose
+            ) && closed_within(&channel, Duration::from_millis(150))
+            {
+                let url = if self.reuse == Reuse::ResendsAfterClose {
+                    req.url().to_owned()
+                } else {
+                    let authority = req.url().split('/').nth(2).unwrap_or_default();
+                    format!("https://{authority}/next")
+                };
+                let message =
+                    wire::encode(&OutboundRequest::new(req.method(), url), Persistence::Keep)?
+                        .message;
+                let name = ServerName::try_from(encoded.host.clone())
+                    .map_err(|_| OutboundError::Denied)?;
+                let mut again = open(Arc::clone(&self.tls), name, address, deadline)?;
+                let _ = exchange(&mut again, &message, deadline);
+            }
             let twentieth = self.redirects.fetch_add(1, Ordering::SeqCst) == 19;
             let post_on_303 = req.method() == OutboundMethod::Post && response.status() == 303;
             let again = match self.reuse {
@@ -251,19 +310,45 @@ impl OutboundHttp for Reusing {
     }
 }
 
+fn reusing(reuse: Reuse, settings: &OutboundSettings, outliving: &Outliving) -> Reusing {
+    let tls = tls_config(settings).expect("tls");
+    let mut spares = Vec::new();
+    let mut outlived: Vec<Box<dyn Any + Send>> = Vec::new();
+    if matches!(
+        reuse,
+        Reuse::PreconnectsAtMake | Reuse::PreconnectsAndConnectsAfterRedirect
+    ) {
+        for host in ["peer.test", "next.test", "other.test"] {
+            let Some(address) = settings.address_of(host) else {
+                continue;
+            };
+            spares.push(TcpStream::connect(address).expect("spare"));
+            // 信頼しない CA や名前の違う宛先では握手できないので、TCP の接続だけになる。
+            if let Ok(shaken) = handshaken(Arc::clone(&tls), host, address, settings.time_limit()) {
+                outlived.push(Box::new(shaken));
+            }
+        }
+    }
+    outliving
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(outlived);
+    Reusing {
+        reuse,
+        settings: settings.clone(),
+        tls,
+        idle: Mutex::default(),
+        spares: Mutex::new(spares),
+        outliving: Arc::clone(outliving),
+        redirects: AtomicUsize::new(0),
+    }
+}
+
 fn redirect_violations_of(reuse: Reuse) -> Vec<OutboundViolation> {
     let outliving = Arc::default();
     let mut tallies = Vec::new();
     block_on(run_redirect(
-        &|settings: &OutboundSettings| Reusing {
-            reuse,
-            settings: settings.clone(),
-            tls: tls_config(settings).expect("tls"),
-            idle: Mutex::default(),
-            spares: Mutex::default(),
-            outliving: Arc::clone(&outliving),
-            redirects: AtomicUsize::new(0),
-        },
+        &|settings: &OutboundSettings| reusing(reuse, settings, &outliving),
         &mut tallies,
     ))
 }
@@ -289,6 +374,8 @@ fn a_second_request_on_the_same_connection_is_detected() {
             Reuse::Resends,
             Reuse::ResendsAtTheTwentieth,
             Reuse::SendsOnAKeptSpare,
+            Reuse::ResendsAfterClose,
+            Reuse::FollowsAfterClose,
         ],
         &[OutboundViolation::RequestCount],
     );
@@ -304,9 +391,40 @@ fn keeping_connections_without_a_second_request_passes() {
             Reuse::OutlivesClient,
             Reuse::SharesAHandshakenSpare,
             Reuse::SharesATcpSpare,
+            Reuse::PreconnectsAtMake,
+            Reuse::ReadsUntilClose,
         ],
         &[],
     );
+}
+
+/// 作るときに前もって接続していても、3xx の後に移動先へ接続する形は見つける。
+#[test]
+fn connecting_after_the_redirect_is_detected_despite_a_preconnect() {
+    assert_redirect_violations(
+        [Reuse::PreconnectsAndConnectsAfterRedirect],
+        &[OutboundViolation::RedirectFollowed],
+    );
+}
+
+/// 予備の接続を開いたまま持つ正しい実装は、CA の限定と名前の照合のケースにも合格する。
+#[test]
+fn holding_a_spare_connection_passes_the_tls_cases() {
+    // 開いた接続があると件数を読むたびに 5 秒待つので、並べて流す。
+    thread::scope(|scope| {
+        for reuse in [Reuse::HoldsSpare, Reuse::PreconnectsAtMake] {
+            scope.spawn(move || {
+                let outliving = Arc::default();
+                let make = |settings: &OutboundSettings| reusing(reuse, settings, &outliving);
+                assert_eq!(block_on(run_untrusted_ca(&make)), vec![], "ca {reuse:?}");
+            });
+            scope.spawn(move || {
+                let outliving = Arc::default();
+                let make = |settings: &OutboundSettings| reusing(reuse, settings, &outliving);
+                assert_eq!(block_on(run_name_mismatch(&make)), vec![], "name {reuse:?}");
+            });
+        }
+    });
 }
 
 /// 使っていない接続は数え終わりにし、要求を読みかけた接続は数え終わりにしない。開いた接続があっても受け口は
