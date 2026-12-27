@@ -211,7 +211,7 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 | `HostHandle::with`・`HostComponent::stop` | `with` は読みの lock を閉包の間握り、`stop` は書きの lock を上限なしで待つ | lock の外で進行中を数える形 |
 | `HostHandle::with` の閉包 | 同期の閉包だけ | 非同期の流れをまたげる受付の値 |
 | `ports()`・`store()` | 状態を見ない | 停止の後に使われない形にするか、今のまま契約に書くか |
-| `accept` の呼び出し元（`session_call.rs`、`it-harness` の `host.rs`、`minimal-host` の `tests/`） | `&Self` を受ける | 戻り値の型が変わるときの追随 |
+| `accept` の呼び出し元（`session_call.rs`、`it-harness` の `host.rs`、`minimal-host` の `tests/`、`adapter-pg` の `tests/common/minimal_host_proc.rs`） | `&Self` を受ける | 戻り値の型が変わるときの追随 |
 | 子の行のやり取り | 1 行ずつ順に処理し、流れの途中で停止の行を読めない | 要求の番号と並行の処理 |
 | `PgHostStores::close` | プールを閉じる順は呼び出し側に任せる | 進行中が終わった後に閉じる順の契約 |
 
