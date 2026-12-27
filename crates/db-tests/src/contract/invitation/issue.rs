@@ -580,26 +580,28 @@ where
         {
             return Err("duplicate: contact overwritten".to_owned());
         }
-        // 消費済みの招待と同じ値の再発行は、招待を未消費に戻さない。
+        // 消費済みの招待と同じ値の再発行は、招待を未消費に戻さない。消費で行を消す保存先には、戻る行が無いので当てない。
         let kept = counts(store, &admin.who, &value).await?;
-        let got = issue(
-            store,
-            &admin.id,
-            &admin.who,
-            NOW,
-            &value,
-            &contact()?,
-            EXPIRES,
-        )
-        .await?;
-        if got != refused(Rejection::AlreadyRegistered) {
-            return Err("consumed duplicate: not already_registered".to_owned());
-        }
-        if counts(store, &admin.who, &value).await? != kept {
-            return Err("consumed duplicate: something changed".to_owned());
-        }
-        if redeem(store, 3, 3, &value, NOW).await? != refused(Rejection::AlreadyConsumed) {
-            return Err("consumed duplicate: no longer consumed".to_owned());
+        if kept.1 != 0 {
+            let got = issue(
+                store,
+                &admin.id,
+                &admin.who,
+                NOW,
+                &value,
+                &contact()?,
+                EXPIRES,
+            )
+            .await?;
+            if got != refused(Rejection::AlreadyRegistered) {
+                return Err("consumed duplicate: not already_registered".to_owned());
+            }
+            if counts(store, &admin.who, &value).await? != kept {
+                return Err("consumed duplicate: something changed".to_owned());
+            }
+            if redeem(store, 3, 3, &value, NOW).await? != refused(Rejection::AlreadyConsumed) {
+                return Err("consumed duplicate: no longer consumed".to_owned());
+            }
         }
         if redeem(store, 3, 4, &second, EXPIRES - 1).await? != Ok(()) {
             return Err("second invitation: not usable".to_owned());

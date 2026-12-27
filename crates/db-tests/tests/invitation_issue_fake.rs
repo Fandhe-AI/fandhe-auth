@@ -86,10 +86,14 @@ enum Mode {
     LowercasesContactOnDuplicate,
     /// 同じ値の再発行を拒否しつつ、消費済みの招待を未消費に戻す。
     RevivesConsumedOnDuplicate,
+    /// 同じ値の再発行を拒否しつつ、招待の期限だけを新しいものに書き換える。
+    ExtendsExpiryOnDuplicate,
     /// 次の発行で、同じ発行者の未消費の招待を消す。
     DropsPreviousUnconsumed,
     /// 正しい別の実装: 同じ連絡先の未消費の招待があれば発行を拒否する。
     RefusesUnconsumedContact,
+    /// 正しい別の実装: 消費で招待の行を消す。
+    DeletesConsumedRow,
 }
 
 struct Session {
@@ -254,6 +258,10 @@ impl Fake {
                     t.invitations[at].contact.make_ascii_lowercase();
                     return Err(rejected(Rejection::AlreadyRegistered));
                 }
+                Mode::ExtendsExpiryOnDuplicate => {
+                    t.invitations[at].expires_at_ms = issuance.expires_at_ms();
+                    return Err(rejected(Rejection::AlreadyRegistered));
+                }
                 Mode::RevivesConsumedOnDuplicate => {
                     t.invitations[at].consumed = false;
                     return Err(rejected(Rejection::AlreadyRegistered));
@@ -301,7 +309,11 @@ impl Fake {
         {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
-        t.invitations[at].consumed = true;
+        if self.mode == Mode::DeletesConsumedRow {
+            t.invitations.remove(at);
+        } else {
+            t.invitations[at].consumed = true;
+        }
         t.principals
             .push((r.principal().as_bytes().to_vec(), contact));
         Ok(())
@@ -715,6 +727,20 @@ fn rewriting_only_the_stored_form_on_a_duplicate_is_detected() {
         reasons(Mode::LowercasesContactOnDuplicate),
         no_overwrite_reason("duplicate: stored contact changed")
     );
+}
+
+#[test]
+fn extending_only_the_expiry_on_a_duplicate_is_detected() {
+    assert_eq!(
+        reasons(Mode::ExtendsExpiryOnDuplicate),
+        no_overwrite_reason("duplicate: expiry overwritten")
+    );
+}
+
+#[test]
+fn deleting_the_row_on_redemption_also_passes() {
+    assert_eq!(failed(Mode::DeletesConsumedRow), Vec::<&str>::new());
+    assert_eq!(failed_contact(Mode::DeletesConsumedRow), Vec::<&str>::new());
 }
 
 #[test]
