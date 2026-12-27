@@ -112,3 +112,4 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 - `outbox_lease_sigkill_pg` は今回は合格した（#8102 の現象は出なかった）。
 - 件数: `suite::session` は 18 表 67 件（一覧の表が 4 件から 5 件になった。上の 66 件はその前の数）。
 - 監査（AI による一次監査。`CG-2`）の 4 回目は、この変更の分が高 0・中 0・低 3、以前からの中が 3（上の 3 件で、悪化なし）。
+- PR のレビューの後（head `425dacef44267d1519020f815f8f856119b5cacb`）: 復旧セッションの試験の直書きの値を実行時に作る形にし、参照実装の 3 か所（準備・復旧・refresh の系列の行）で長さを決める引き算を `numeric` にした（`bigint` の桁あふれを、制約違反と別の誤りにしない）。`make check`・`make lint`・`make secret-scan` は終了コード 0、`core`・`client` は合格 4530・不合格 0、`minimal-host`・`db-tests`・`adapter-pg` は合格 1602・不合格 0、Docker は触った範囲の 11 ファイルで合格 40・不合格 0。差分検査は同じ base で `method_parameter_count_changed` だけ。
