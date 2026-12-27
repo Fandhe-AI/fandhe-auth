@@ -40,6 +40,8 @@
 | 手元の PostgreSQL の `--ignored` の試験（`adapter-pg` の、準備と構築を変えた 18 対象。版を上げる前） | 失敗 0 |
 | `cargo semver-checks`（版を上げる前。base `77d09fa1f`。`core`・`db-tests`・`secret`・`client`・`plugin-oidc`） | `core` の `SessionScopeAssignment::new` の削除 1 件だけ |
 | 版を上げた後、`main` の `382ea3425` に載せ替えて流し直し（`cargo semver-checks -p fandhe-auth-core`・`cargo test --workspace --locked`・`make lint`） | 差分は同じ 1 件だけ。試験は 7465 passed・0 failed・364 ignored、lint は終了コード 0 |
+| `main` の `18cbdaea7`（#8124・#8127 を含む）を取り込み、取り込んだ試験の呼び出し 1 件を `standard` に直して流し直し（取り込み後の `d5746364d`） | `cargo test --workspace --locked` は 7474 passed・0 failed・365 ignored、`make lint`・`make db-contract`・`make secret-scan` は終了コード 0、PostgreSQL の `session_pg`・`session_contract_pg` の `--ignored` は失敗 0 |
+| `cargo semver-checks --release-type minor`（同じ head `d5746364d`、base `18cbdaea7`。`core`・`db-tests`・`secret`・`client`・`plugin-oidc`） | `core` の `SessionScopeAssignment::new` の削除 1 件だけ |
 | `make api-diff` | 未検証（`cargo-public-api` が無く終了コード 2。署名の変化は未確認） |
 
 版は `0.0.10` から `0.0.11` に上げた（`task-717-version-bump.md`）。db-tests の境界の追加は差分検査が数えないので、`CHANGELOG.md` に手で書いた。
