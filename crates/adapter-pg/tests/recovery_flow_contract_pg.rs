@@ -267,7 +267,7 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
     }
     assert_eq!((report.executed(), report.failed()), (3, 0));
 
-    // 開始が作った復旧セッションのスコープの表（`IDLK-16`）。`SUITE` には含まれないので別に流す。
+    // 開始が作った復旧セッションのスコープの表（`IDLK-16`）。対応表 `SUITE` には含まれないので別に流す。
     let report = run_cases(
         "pg",
         || Store::new(&pool),
@@ -281,7 +281,7 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
     }
     assert_eq!((report.executed(), report.failed()), (1, 0));
 
-    // スコープが未保存のセッションの表（TASK-753 6/6）。`SUITE` には含まれないので別に流す。
+    // スコープが未保存のセッションの表（TASK-753 6/6）。対応表 `SUITE` には含まれないので別に流す。
     let report = run_cases(
         "pg",
         || Store::new(&pool),

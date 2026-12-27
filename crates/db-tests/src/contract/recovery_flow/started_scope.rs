@@ -1,7 +1,7 @@
 //! `start_recovery` が作った復旧セッションを、通常のスコープの保存で広げられないことのケース（`IDLK-16`・`LIFE-29`・`AUDB-49`）。
 //!
 //! 準備の口でなく契約の操作が作った行を使う。復旧の印をスコープと別の場所に持つ保存先を見つけるため。
-//! `SUITE` には含めない。合格は組込み先の合格にも行の確定にも数えない（ACPT-7）。ケースの名前は仮称で、人の確認待ち。
+//! 対応表 `SUITE` には含めず、入口の `suite::recovery_flow` で流す。合格は組込み先の合格にも行の確定にも数えない（ACPT-7）。ケースの名前は仮称で、人の確認待ち。
 
 use super::{
     NOW, RecoveryFlowFixture, RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryFlowStore, observe,

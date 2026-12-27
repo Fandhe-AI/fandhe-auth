@@ -58,6 +58,9 @@
 | 監査の指摘の直しの後（`b2cb81959` への未コミットの変更）。`core`・`db-tests`・`minimal-host` の `cargo test --locked` | 5473 passed・0 failed・6 ignored |
 | 同じ状態の `cargo fmt --all --check`・4 crate の clippy（`-D warnings`）・`make check`・`make secret-scan`・`make secret-expose` | 終了コード 0 |
 | 同じ状態の PostgreSQL の `--ignored`（`recovery_flow_contract_pg` ほか 10 対象） | 59 passed・0 failed |
+| `main` の `26dad48e877093fa722b31d3f009e72ea79d93c4`（#8118 を含む）を取り込んだ版（head `95a07fcab989b56c71be8857a00f40749d4262ac`）。`cargo test --workspace --locked`・`make lint`・`make check` の中身・`make secret-scan`・`make secret-expose` | 7533 passed・0 failed・365 ignored、ほかは終了コード 0 |
+| 同じ版の PostgreSQL の `--ignored`（8 対象・39 件） | 失敗 0。`invitation_contract_pg` は最初の 1 回で 7 件のうち 1 件が落ち（出力を残しておらず、どの試験かと原因は不明）、続く 6 回は全て通った |
+| 同じ版の `cargo semver-checks --release-type minor`（base `26dad48e877093fa722b31d3f009e72ea79d93c4`、head `95a07fcab989b56c71be8857a00f40749d4262ac`。`core`・`db-tests`・`secret`・`client`・`plugin-oidc`） | `core` の `SessionScopeAssignment::new` の削除 1 件だけで、意図した変更。この後の変更はコメントと記録だけ。いまの head の結果は PR #8130 の本文に置く（記録は自分の head を書けない） |
 
 版は `0.0.10` から `0.0.11` に上げた（`task-717-version-bump.md`）。db-tests の境界の追加は差分検査が数えないので、`CHANGELOG.md` に手で書いた。
 
@@ -69,5 +72,5 @@
 
 - 準備の口は db-tests の trait と試験の中の実装だけで、本番の crate には足していない。
 - 保存先が自分の DB でスコープを直接書き換えることは、型では防げない。
-- セキュリティ監査は AI の一次監査を 2 回流した。1 回目は以前からの中 1・この PR の低 4 で、直した。2 回目（取り込み後の `7283a934`）は高 0・中 0・低 2 で、文を直した。安全の確定ではない（`CG-2`）。人のセキュリティレビューは `TASK-83`。
+- セキュリティ監査は AI の一次監査を 3 回流した。1 回目は以前からの中 1・この PR の低 4 で、直した。2 回目（取り込み後の `7283a934`）は高 0・中 0・低 2 で、文を直した。3 回目（`main` の `26dad48e` の取り込みの分）は指摘 0 件。安全の確定ではない（`CG-2`）。人のセキュリティレビューは `TASK-83`。
 - `IDLK-16`・`LIFE-29`・`LIFE-62` のステータスは変えていない（`ACPT-7`）。合格は〔モック〕と手元の PostgreSQL の試験の範囲で、確定の根拠にしない。
