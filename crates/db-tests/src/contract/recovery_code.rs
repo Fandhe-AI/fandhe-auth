@@ -8,7 +8,8 @@ mod acting_session;
 mod rejection;
 
 pub use acting_session::{
-    RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack, reissue_condition_cases,
+    RecoveryCodeInterleavedReissue, RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack,
+    reissue_condition_cases,
 };
 pub use rejection::rejection_cases;
 

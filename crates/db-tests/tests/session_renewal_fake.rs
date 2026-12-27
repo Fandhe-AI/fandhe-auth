@@ -8,6 +8,7 @@ use fandhe_auth_core::db_contract::{
     SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::{
     SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource,
 };
@@ -204,6 +205,18 @@ impl Fake {
             Mode::ChangesScope => x.scope = Some(SessionScope::RecoveryPasskeyRegistration),
             _ => {}
         }
+        Ok(())
+    }
+}
+
+impl SessionRecoveryScopeSeed for Fake {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        let mut rows = self.rows.lock().unwrap();
+        let row = rows
+            .iter_mut()
+            .find(|x| id_of(x.hash) == session.expose() && x.revoked.is_none() && x.scope.is_none())
+            .ok_or(StoreError::Unknown)?;
+        row.scope = Some(SessionScope::RecoveryPasskeyRegistration);
         Ok(())
     }
 }

@@ -7,7 +7,7 @@ use fandhe_auth_core::db_contract::{
     SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::contract::session::SessionExpirySeed;
+use fandhe_auth_db_tests::contract::session::{SessionExpirySeed, SessionRecoveryScopeSeed};
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::Future;
 use std::sync::Mutex;
@@ -59,6 +59,10 @@ enum Mode {
     UnserializedScope,
     /// スコープの保存で、失効・未知・期限切れに別の拒否種別を返す（THRT-25）。
     ScopeDeadOtherRejection,
+    /// 拒否を返しながらスコープを上書きする。
+    RejectsButOverwrites,
+    /// 復旧のスコープの準備の口が何もしない。
+    SeedDoesNothing,
     /// 成否不明を返す。
     Unknown,
 }
@@ -216,12 +220,15 @@ impl SessionStore for Fake {
         if self.mode == Mode::UnserializedScope {
             yield_once().await;
         }
-        if taken && self.mode != Mode::ScopeOverwrite {
+        if taken && !matches!(self.mode, Mode::ScopeOverwrite | Mode::RejectsButOverwrites) {
             return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
         }
         let mut rows = self.rows.lock().unwrap();
         if let Some(row) = rows.iter_mut().find(|x| x.id.expose() == a.id().expose()) {
             row.scope = Some(a.scope());
+        }
+        if taken && self.mode == Mode::RejectsButOverwrites {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
         }
         Ok(())
     }
@@ -251,6 +258,21 @@ impl SessionExpirySeed for Fake {
             revoked: false,
             scope: None,
         });
+        Ok(())
+    }
+}
+
+impl SessionRecoveryScopeSeed for Fake {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        if self.mode == Mode::SeedDoesNothing {
+            return Ok(());
+        }
+        let mut rows = self.rows.lock().unwrap();
+        let row = rows
+            .iter_mut()
+            .find(|x| x.id.expose() == session.expose() && !x.revoked && x.scope.is_none())
+            .ok_or(StoreError::Unknown)?;
+        row.scope = Some(SessionScope::RecoveryPasskeyRegistration);
         Ok(())
     }
 }
@@ -302,6 +324,16 @@ fn accepting_revoked_sessions_is_detected() {
 #[test]
 fn overwriting_the_scope_is_detected() {
     assert_eq!(failed_at(&run(Mode::ScopeOverwrite)), vec![2, 3]);
+}
+
+#[test]
+fn overwriting_the_scope_while_rejecting_is_detected() {
+    assert_eq!(failed_at(&run(Mode::RejectsButOverwrites)), vec![2, 3]);
+}
+
+#[test]
+fn a_seed_that_does_nothing_is_detected() {
+    assert_eq!(failed_at(&run(Mode::SeedDoesNothing)), vec![2, 3]);
 }
 
 #[test]

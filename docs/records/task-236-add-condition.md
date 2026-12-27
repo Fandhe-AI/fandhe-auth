@@ -35,3 +35,4 @@
   1 件は `CredentialStore::register_additional_credential`（必須の操作の追加）で、`CHANGELOG.md` の「破壊的変更」「移行」に書いた変更と対応する。この後に変えたのはこの記録だけ。
   版を上げると CI の `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。この低下を受け入れるかは人が判断する（`docs/records/task-717-version-bump.md`）。
 - 契約テストの追加の表の限界: 逐次に流す表なので、確認と書き込みを 1 つの操作にしていない実装は落とせない。PostgreSQL の参照実装は `credential_additional_pg` の並行の試験で確かめた。この限界は #8065 で追う。
+- 2026-12-27 追記（#8065）: 上の限界は、確認の後に失効・値の入れ替えを挟むケースを足して狭めた（`task-236-write-condition.md` の 2 章）。上の行は記録した時点のもの。

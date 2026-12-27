@@ -12,6 +12,7 @@ use fandhe_auth_core::db_contract::{
     SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
+use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
@@ -369,6 +370,19 @@ impl Fake {
         stored.consumed = true;
         stored.issued_live = (self.mode != Mode::DropsIssued).then_some(true);
         Ok(stored.grant.clone())
+    }
+}
+
+impl SessionRecoveryScopeSeed for Fake {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        let mut state = self.state.lock().unwrap();
+        let row = state
+            .sessions
+            .iter_mut()
+            .find(|s| id_of(s.hash) == session.expose() && !s.revoked && s.scope.is_none())
+            .ok_or(StoreError::Unknown)?;
+        row.scope = Some(SessionScope::RecoveryPasskeyRegistration);
+        Ok(())
     }
 }
 

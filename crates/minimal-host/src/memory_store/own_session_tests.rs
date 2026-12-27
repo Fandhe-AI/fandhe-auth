@@ -91,7 +91,7 @@ fn login(store: &MemoryStore, lineage: u8, owner: u8) -> Login {
     )
     .unwrap();
     let id = l.id();
-    let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, AT);
+    let scope = SessionScopeAssignment::standard(id.clone(), AT);
     block_on(store.assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))).unwrap();
     let first = NewRefresh::new(
         RefreshJti::new(vec![lineage]).unwrap(),

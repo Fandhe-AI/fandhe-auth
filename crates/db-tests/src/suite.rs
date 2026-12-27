@@ -29,6 +29,7 @@
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` の表は
 //! 置いたままのセッションで交換が通ること（スコープを条件にする実装は通常のスコープ）を、`token` の表は
 //! 通常のスコープの行を置くこと（回転はスコープを条件にする）を前提にする。
+//! 復旧のスコープの行は [`crate::contract::session::SessionRecoveryScopeSeed`] で置く（IDLK-16）。
 //! 契約ごとに別の包みの型を渡してよい。前提が食い違っても期待は緩めない（AUDB-6）。
 //! [`crate::contract::grant_suite`]（AUDB-48。一部の表だけの照合）は、この入口の代わりではない。
 
@@ -38,6 +39,7 @@ use crate::contract::audit::{
 };
 use crate::contract::auth_code::injection::{AuthCodeInterruptedExchange, AuthCodeRecordReadBack};
 use crate::contract::auth_code::{AuthCodeIssuedReadBack, AuthCodePausedExchange};
+use crate::contract::credential::additional::CredentialInterleavedAddition;
 use crate::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
 };
@@ -59,7 +61,8 @@ use crate::contract::issuance::IssuanceStopSeed;
 use crate::contract::principal::profile::{PrincipalProfileReadBack, PrincipalWriteInterrupted};
 use crate::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use crate::contract::recovery_code::{
-    RecoveryCodeDelayedConsume, RecoveryCodeRecordReadBack, RecoveryCodeSeed,
+    RecoveryCodeDelayedConsume, RecoveryCodeInterleavedReissue, RecoveryCodeRecordReadBack,
+    RecoveryCodeSeed,
 };
 use crate::contract::recovery_flow::{
     RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart, RecoveryFlowReadBack,
@@ -76,10 +79,10 @@ use crate::contract::revocation::principal_injection::PrincipalInterruptedRevoke
 use crate::contract::revocation::principal_notice::{PrincipalNoticeReadBack, PrincipalNoticeSeed};
 use crate::contract::revocation::principal_scope::{PrincipalScopeReadBack, PrincipalScopeSeed};
 use crate::contract::session::{
-    SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed, SessionPausedTouch,
-    SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
-    SessionRevocationReadBack, SessionRotationFixture, SessionSeed, SessionStateReadBack,
-    SessionValueHashSource,
+    OwnRevocationInterleavedChange, SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed,
+    SessionPausedTouch, SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
+    SessionRecoveryScopeSeed, SessionRevocationReadBack, SessionRotationFixture, SessionSeed,
+    SessionStateReadBack, SessionValueHashSource,
 };
 use crate::contract::token::agent_reuse::injection::AgentReuseInterrupted;
 use crate::contract::token::agent_reuse::{AgentLineageSeed, AgentReuseReadBack};
@@ -292,7 +295,8 @@ contracts! {
     fn credential / credential_report where [
         CredentialStore + WebauthnStateStore + RevocationStore + CredentialLifecycleSeed
             + CredentialLifecycleWriteWatch + SessionStore + SessionValueHashSource
-            + EnrollmentStore + EnrollmentSeed
+            + EnrollmentStore + EnrollmentSeed + CredentialInterleavedAddition
+            + SessionRecoveryScopeSeed
     ] {
         credential::cases,
         credential::additional::additional_cases,
@@ -335,6 +339,7 @@ contracts! {
         InvitationStore + InvitationSeed + InvitationContactSeed + InvitationInterruptedRedeem
             + InvitationReadBack + ReinvitationSeed + InvitationIssueReadBack + InvitationInterruptedIssue
             + InvitationInterleavedRevocation + SessionStore + SessionValueHashSource
+            + SessionRecoveryScopeSeed
             + PrincipalStore + PrincipalSeed
     ] {
         invitation::cases,
@@ -371,6 +376,8 @@ contracts! {
     fn recovery_code / recovery_code_report where [
         RecoveryCodeStore + RecoveryCodeSeed + RecoveryCodeDelayedConsume
             + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack
+            + RecoveryCodeInterleavedReissue
+            + SessionRecoveryScopeSeed
     ] {
         recovery_code::cases,
         recovery_code::reissue_cases,
@@ -381,12 +388,14 @@ contracts! {
     fn recovery_flow / recovery_flow_report where [
         RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete
             + RecoveryFlowInterruptedStart + RecoveryFlowReadBack + RecoveryFlowUnscopedSessionSeed
+            + SessionStore
     ] {
         recovery_flow::cases,
         recovery_flow::rejection_cases,
         recovery_flow::race_cases,
         recovery_flow::session_condition_cases,
         recovery_flow::unscoped_session_cases,
+        recovery_flow::started_session_scope_cases,
         recovery_flow::start_cases,
     }
 
@@ -411,7 +420,8 @@ contracts! {
             + SessionPresentedSeed + SessionExpirySeed + SessionPausedTouch
             + SessionValueHashSource + SessionStateReadBack + RevocationStore
             + SessionNoticeTargetSeed + SessionRevocationReadBack + SessionReauthRecordReadBack
-            + SessionRecordFailure
+            + SessionRecordFailure + OwnRevocationInterleavedChange
+            + SessionRecoveryScopeSeed
     ] {
         session::connection_revocation_cases,
         session::lineage_revocation_cases,
@@ -443,6 +453,7 @@ contracts! {
             + AgentLineageSeed + AgentReuseReadBack + AgentReuseInterrupted + SessionStore
             + SessionValueHashSource + SessionExpirySeed + SessionOwnedRefreshSeed
             + AuthCodeStore + AuthCodeIssuedReadBack
+            + SessionRecoveryScopeSeed
     ] {
         token::rotation_cases,
         token::reuse_cases,
