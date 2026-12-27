@@ -58,6 +58,12 @@ const LONG_LIMIT: Duration = Duration::from_secs(6);
 const LATE_ANSWER: Duration = INITIAL_TIME_LIMIT.saturating_add(Duration::from_secs(1));
 /// 打ち切り時間を超えてから「解決しない」とするまでの余裕。
 const MARGIN: Duration = Duration::from_secs(2);
+/// クライアントを捨てた後、接続を閉じる受け口の接続が全て閉じるのを待つ上限。
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
+/// クライアントを捨てた後、接続を閉じない受け口で接続が閉じるのを待つ上限。過ぎたら開いたまま要求を数える。
+const KEPT_OPEN_GRACE: Duration = Duration::from_millis(500);
+/// 閉じるのを待つ間の確かめの間隔。
+const CLOSE_POLL: Duration = Duration::from_millis(10);
 /// 小刻みの応答の間隔。打ち切り時間より短く、16 回の合計は見張りの時間を超える。
 const DRIP_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -79,8 +85,11 @@ pub enum OutboundCase {
     /// 前者は全て 200。後者は全て `Tls` で、握手を終えず、要求は前者の 20 件のまま（`HOST-7`・`RVPG-50`）。
     UntrustedCa,
     /// 3xx を返す受け口。3xx がそのまま返り、元の受け口の要求は 1 件で、別の host の移動先の接続も要求も増えない
-    /// （`HOST-7` の (2)・`RVPG-51`）。同じ host の移動先は元の受け口なので要求の件数だけを見て、接続の件数は見ない
+    /// （`HOST-7` の (2)・`RVPG-51`）。接続を閉じない受け口でも、同じ接続へ 2 件目の要求が届かないことを見る。
+    /// 同じ host の移動先は元の受け口なので要求の件数だけを見て、接続の件数は見ない
     /// （事前の接続などで予備の接続を張る実装を落とさないため）。
+    /// 件数はクライアントを捨ててから数える。移動先や、接続を閉じる受け口へ張った接続を、捨てた後も
+    /// 閉じずに持つ実装は `Setup` になりうる。
     /// 生の口の形で、`Err(Redirected)` は不合格。Plugin 用の口の `RedirectToInternal` はどちらも合格とする。
     /// 続けて、生の口と [`ConnectionOutbound`] で包んだ口へ 20 件ずつ送り、件数を [`RedirectTally`] に残す。
     Redirect,
@@ -136,6 +145,15 @@ const REDIRECTS: [(u16, OutboundMethod); 18] = [
     (307, OutboundMethod::Post),
     (308, OutboundMethod::Post),
 ];
+
+/// 接続を閉じない受け口で流す行。
+const KEPT_REDIRECTS: [(u16, OutboundMethod); 2] =
+    [(302, OutboundMethod::Get), (308, OutboundMethod::Post)];
+
+/// 接続を閉じる受け口で全ての行に流す `Location` の形の数（[`location_form`] の先頭から）。
+const LOCATION_FORMS: usize = 3;
+/// 接続を閉じない受け口で流す形の数。scheme を省いた形を足す。
+const KEPT_LOCATION_FORMS: usize = 4;
 
 const CASES: [OutboundCase; 9] = [
     OutboundCase::Success,
@@ -476,11 +494,16 @@ async fn refused_attempts<H: OutboundHttp>(
 }
 
 /// 別の host の移動先へ直接届くことを先に確かめ（対照）、その後のその受け口の増分 0 件を「追わなかった」と読めるようにする。
-/// 同じ host の移動先は元の受け口の要求の件数で見る。接続だけを張る形は、予備の接続と区別できないので見ない。
+/// 同じ host の移動先は元の受け口の要求の件数で見る。接続だけを張る形は見ない（接続の件数を 1 に固定する検査では、
+/// 予備の接続と区別できないため）。
 ///
 /// 行と `Location` の形ごとに受け口とクライアントを作り直し、違反が出た最初の組で終える。
+/// 接続を閉じる受け口で全ての行を流した後、接続を閉じない受け口で [`KEPT_REDIRECTS`] を流す。
 /// 全て通れば、[`repeat_redirects`] で 20 件ずつ続けて送る。
-async fn run_redirect<H, F>(make: &F, tallies: &mut Vec<RedirectTally>) -> Vec<OutboundViolation>
+pub(super) async fn run_redirect<H, F>(
+    make: &F,
+    tallies: &mut Vec<RedirectTally>,
+) -> Vec<OutboundViolation>
 where
     H: OutboundHttp,
     F: Fn(&OutboundSettings) -> H,
@@ -504,7 +527,8 @@ where
     if let Some(violation) = judge(OutboundCase::Success, outcome, started.elapsed(), limit) {
         return vec![violation];
     }
-    let Some(control) = next.settled_counts() else {
+    drop(direct);
+    let Some(control) = settled_after_drop(&next).await else {
         return vec![OutboundViolation::Setup];
     };
     if control.requests != 1 {
@@ -512,37 +536,56 @@ where
     }
 
     for (status, method) in REDIRECTS {
-        // 別の host の絶対 URL、同じ host の相対パス、同じ host の絶対 URL の順に流す。
-        for form in 0..3 {
-            let location = |origin: SocketAddr| match form {
-                0 => next_url.clone(),
-                1 => "/next".to_owned(),
-                _ => format!("https://{HOST}:{}/next", origin.port()),
-            };
-            let Ok(origin) =
-                Peer::start_at(&ca, HOST, |address| redirecting(status, &location(address)))
-            else {
+        for form in 0..LOCATION_FORMS {
+            let Ok(origin) = Peer::start_at(&ca, HOST, |address| {
+                let location = location_form(form, address, &next_url);
+                Behavior::Answer(redirect_response(status, &location))
+            }) else {
                 return vec![OutboundViolation::Setup];
             };
             let client = make(&settings(origin.address()));
-            let request = redirect_request(method, contract_url(origin.address()));
-            let outcome = send_within(&client, request, limit + MARGIN).await;
-
-            let mut violations = Vec::new();
-            violations.extend(match outcome {
-                None => Some(OutboundViolation::NotResolved),
-                Some(Err(_)) => Some(OutboundViolation::Failed),
-                Some(Ok(response)) if response.status() != status => {
-                    Some(OutboundViolation::WrongStatus)
-                }
-                Some(Ok(_)) => None,
-            });
-            let (Some(at_origin), Some(at_next)) = (origin.settled_counts(), next.settled_counts())
-            else {
+            let mut violations = send_redirect(&client, &origin, status, method, limit).await;
+            drop(client);
+            let (Some(at_origin), Some(at_next)) = (
+                settled_after_drop(&origin).await,
+                settled_after_drop(&next).await,
+            ) else {
                 violations.push(OutboundViolation::Setup);
                 return violations;
             };
             if at_origin.requests != 1 {
+                violations.push(OutboundViolation::RequestCount);
+            }
+            if reached(control, at_next) {
+                violations.push(OutboundViolation::RedirectFollowed);
+            }
+            if !violations.is_empty() {
+                return violations;
+            }
+        }
+    }
+
+    // 接続を閉じない受け口。同じ接続へ続けて書いた 2 件目の要求を数える。
+    for (status, method) in KEPT_REDIRECTS {
+        for form in 0..KEPT_LOCATION_FORMS {
+            let Ok(origin) = Peer::start_at(&ca, HOST, |address| {
+                let location = location_form(form, address, &next_url);
+                Behavior::KeepAlive(redirect_response(status, &location))
+            }) else {
+                return vec![OutboundViolation::Setup];
+            };
+            let client = make(&settings(origin.address()));
+            let mut violations = send_redirect(&client, &origin, status, method, limit).await;
+            drop(client);
+            wait_closed(&origin, KEPT_OPEN_GRACE).await;
+            let (Some(_), Some(at_next)) = (
+                origin.settled_connections(),
+                settled_after_drop(&next).await,
+            ) else {
+                violations.push(OutboundViolation::Setup);
+                return violations;
+            };
+            if origin.requests() != 1 {
                 violations.push(OutboundViolation::RequestCount);
             }
             if reached(control, at_next) {
@@ -573,7 +616,9 @@ where
     F: Fn(&OutboundSettings) -> H,
 {
     for scoped in [false, true] {
-        let Ok(origin) = Peer::start(ca, HOST, redirecting(308, next_url)) else {
+        // 接続を閉じない受け口にして、使い回す接続へ続けて書く要求も数える。
+        let behavior = Behavior::KeepAlive(redirect_response(308, next_url));
+        let Ok(origin) = Peer::start(ca, HOST, behavior) else {
             return vec![OutboundViolation::Setup];
         };
         let settings =
@@ -593,17 +638,21 @@ where
         } else {
             redirect_attempts(&client, &origin, scoped).await
         };
-        let (Some(at_origin), Some(at_next)) = (origin.settled_counts(), next.settled_counts())
+        drop(client);
+        wait_closed(&origin, KEPT_OPEN_GRACE).await;
+        let (Some(_), Some(at_next)) =
+            (origin.settled_connections(), settled_after_drop(next).await)
         else {
             violations.push(OutboundViolation::Setup);
             return violations;
         };
+        let origin_requests = origin.requests();
         tallies.push(RedirectTally {
-            origin_requests: at_origin.requests,
+            origin_requests,
             next_connections: at_next.connections - control.connections,
             ..tally
         });
-        if at_origin.requests != tally.attempts {
+        if origin_requests != tally.attempts {
             violations.push(OutboundViolation::RequestCount);
         }
         if reached(control, at_next) {
@@ -653,12 +702,59 @@ async fn redirect_attempts<C: OutboundHttp>(
     (tally, violation.into_iter().collect())
 }
 
-/// `location` への 3xx を返して閉じる受け口の振る舞い。
-fn redirecting(status: u16, location: &str) -> Behavior {
-    let response = format!(
-        "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-    );
-    Behavior::Answer(response.into_bytes())
+/// `origin` の受け口から見た `Location` の 4 形。別の host の絶対 URL、同じ host の相対パス、
+/// 同じ host の絶対 URL、scheme を省いた別の host（`//host/…`）。
+fn location_form(form: usize, origin: SocketAddr, next_url: &str) -> String {
+    match form {
+        0 => next_url.to_owned(),
+        1 => "/next".to_owned(),
+        2 => format!("https://{HOST}:{}/next", origin.port()),
+        _ => next_url.trim_start_matches("https:").to_owned(),
+    }
+}
+
+/// `location` への 3xx の応答。`Connection: close` は付けない（閉じるかは受け口の振る舞いで決める）。
+fn redirect_response(status: u16, location: &str) -> Vec<u8> {
+    format!("HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n")
+        .into_bytes()
+}
+
+/// 3xx の受け口へ 1 回送り、同じ状態コードの `Ok` でなければ違反を返す。
+async fn send_redirect<H: OutboundHttp>(
+    client: &H,
+    origin: &Peer,
+    status: u16,
+    method: OutboundMethod,
+    limit: Duration,
+) -> Vec<OutboundViolation> {
+    let request = redirect_request(method, contract_url(origin.address()));
+    let violation = match send_within(client, request, limit + MARGIN).await {
+        None => Some(OutboundViolation::NotResolved),
+        Some(Err(_)) => Some(OutboundViolation::Failed),
+        Some(Ok(response)) if response.status() != status => Some(OutboundViolation::WrongStatus),
+        Some(Ok(_)) => None,
+    };
+    violation.into_iter().collect()
+}
+
+/// `peer` に届いた接続が全て扱い終わるのを `limit` まで待つ。
+///
+/// 呼ぶ側の実行器を塞がずに待ち、接続を後から閉じる実装の処理が進めるようにする。
+async fn wait_closed(peer: &Peer, limit: Duration) {
+    if peer.settled_connections().is_none() {
+        return;
+    }
+    let until = Instant::now() + limit;
+    while peer.closed_connections() < peer.connections() && Instant::now() < until {
+        // 解決しない future を見張りの期限まで待つ（結果は常に `None`）。
+        let _ = within(CLOSE_POLL, std::future::pending::<()>()).await;
+    }
+}
+
+/// クライアントを捨てた後、接続を閉じる受け口の件数を数える。閉じ切らなければ `None`。
+async fn settled_after_drop(peer: &Peer) -> Option<Counts> {
+    wait_closed(peer, CLOSE_LIMIT).await;
+    peer.settled_counts()
 }
 
 /// 3xx のケースの要求。POST は本文を持つ（値はダミー）。

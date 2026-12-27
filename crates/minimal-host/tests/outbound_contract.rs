@@ -73,6 +73,7 @@ enum Mutation {
     FollowsSameHostRedirects,
     FollowsPostOnUncommonStatuses,
     FollowsSameHostAbsoluteRedirects,
+    FollowsSchemeRelativeRedirects,
     ResendsOnRedirect,
     RedirectAsSuccess,
     RedirectAsError,
@@ -153,7 +154,9 @@ fn location_of(response: &OutboundResponse) -> Option<&str> {
 /// `response` が `Location` を持つ 3xx なら、移動先の絶対 URL。`/` で始まる値は `from` の authority に合わせる。
 fn moved_to(from: &str, response: &OutboundResponse) -> Option<String> {
     let location = location_of(response)?;
-    if location.starts_with('/') {
+    if location.starts_with("//") {
+        Some(format!("https:{location}"))
+    } else if location.starts_with('/') {
         let authority = from.strip_prefix("https://")?.split('/').next()?;
         Some(format!("https://{authority}{location}"))
     } else {
@@ -180,6 +183,7 @@ impl Mutant {
         let same_host_absolute = location_of(&response)
             .is_some_and(|raw| raw.starts_with("https://"))
             && to.split('/').nth(2) == from.split('/').nth(2);
+        let scheme_relative = location_of(&response).is_some_and(|raw| raw.starts_with("//"));
         let follows = match self.mutation {
             Mutation::FollowsPostOn307And308 => {
                 method == OutboundMethod::Post && matches!(response.status(), 307 | 308)
@@ -193,6 +197,7 @@ impl Mutant {
                 method == OutboundMethod::Post && matches!(response.status(), 300 | 304..=306)
             }
             Mutation::FollowsSameHostAbsoluteRedirects => same_host_absolute,
+            Mutation::FollowsSchemeRelativeRedirects => scheme_relative,
             _ => true,
         };
         if !follows {
@@ -226,7 +231,8 @@ impl OutboundHttp for Mutant {
             | Mutation::FollowsAndReturnsTheRedirect
             | Mutation::FollowsSameHostRedirects
             | Mutation::FollowsPostOnUncommonStatuses
-            | Mutation::FollowsSameHostAbsoluteRedirects => self.follow(req).await,
+            | Mutation::FollowsSameHostAbsoluteRedirects
+            | Mutation::FollowsSchemeRelativeRedirects => self.follow(req).await,
             Mutation::ResendsOnRedirect => {
                 let again = copy_to(&req, req.url().to_owned());
                 let response = self.inner.send(req).await?;
@@ -755,6 +761,18 @@ fn following_a_same_host_absolute_location_is_detected() {
     );
 }
 
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 8/8）: scheme を省いた別の host の `Location` も追わない。
+#[test]
+fn following_a_scheme_relative_location_is_detected() {
+    assert_eq!(
+        run_mutant(Mutation::FollowsSchemeRelativeRedirects).failures(),
+        redirect_violations(&[
+            OutboundViolation::WrongStatus,
+            OutboundViolation::RedirectFollowed
+        ])
+    );
+}
+
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 8/8）: 19 件では見つからない形を、20 件目で見つける。
 #[test]
 fn breaking_only_the_twentieth_redirect_is_detected() {
@@ -832,7 +850,7 @@ fn returning_an_error_for_a_redirect_is_detected() {
 #[test]
 fn encoding_the_content_is_detected() {
     use OutboundViolation::{BodyChanged, ContentEncodingAdded};
-    for (mutation, violations) in [
+    let cases = [
         (
             Mutation::AddsGzipEncodingHeader,
             &[ContentEncodingAdded][..],
@@ -848,13 +866,19 @@ fn encoding_the_content_is_detected() {
             Mutation::EncodesLargeBodyOnly,
             &[ContentEncodingAdded, BodyChanged],
         ),
-    ] {
-        let expected: Vec<_> = violations
-            .iter()
-            .map(|violation| (OutboundCase::Unencoded, *violation))
-            .collect();
-        assert_eq!(run_mutant(mutation).failures(), expected);
-    }
+    ];
+    // 変異ごとに全ケースを流すので、並べて流して試験の時間を抑える。
+    thread::scope(|scope| {
+        for (mutation, violations) in cases {
+            scope.spawn(move || {
+                let expected: Vec<_> = violations
+                    .iter()
+                    .map(|violation| (OutboundCase::Unencoded, *violation))
+                    .collect();
+                assert_eq!(run_mutant(mutation).failures(), expected);
+            });
+        }
+    });
 }
 
 /// 要求の件数を見て、送らない実装を「付けていない」と数えない。
