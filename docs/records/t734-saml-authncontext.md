@@ -49,7 +49,8 @@
 - 「不明」はログインを拒む理由にしない。強度が決まっても、再認証・step-up を満たしたことや、
   自社の `acr`・`amr` にはならない（`IDLK-17`・`PLG-39`・`PLG-17`）。
 - 行の期待と、実装の暫定は分ける。暫定（読む要素は `AuthnContextClassRef` だけ、値がちょうど 1 つ、完全一致、
-  空の表も「不明」）は決定ではなく、3 項目に足さない。詳細は `task-733-authn-strength.md` の 3/8 の節。
+  空の表も「不明」）は決定ではなく、3 項目に足さない。詳細は `task-733-authn-strength.md` の 3/8 の節
+  （空の表の扱いは、同じ文書の 1/8 の 2 章の規則 4）。
 - 2026-11-04 の追記にある件数と強度の名前は PoC の試験の値で、要件の値ではない。
 
 ### 4. 今ある試験との関係
@@ -67,8 +68,13 @@
 - (イ-3) の注: `SamlAuthnContext::new` は `NotCovered` の値を捨てて `Absent` にするため、判定の関数の中では
   (イ-2) と区別されない。署名の内外は呼び出し元の申告で、XML 署名の検証は無い（`TASK-742`、#5732）。
   この試験は、署名の包み替えなどへの耐性を示さない（`PLG-33`）。
-- ほかに SAML の場合を含む試験がある。`strength_negative_tests.rs`（信頼の設定が無い・別の接続の表）と
-  `strength_isolation_tests.rs`（強度が強くても再認証の関門を通らない）。2/6・3/6 で複製しないよう先に読む。
+- ほかに SAML の場合を含む試験がある。2/6・3/6 で複製しないよう先に読む。
+  - `strength_negative_tests.rs` の `plg_16_saml_strong_value_outside_signature_or_mixed_with_weak_does_not_raise`:
+    署名の外の強い値が「不明」になることを陽性対照つきで確かめる（(イ-3) と重なる）。
+  - 同じファイルの `plg_16_own_strength_names_are_not_accepted_as_external_values`:
+    表に無い値が「不明」になることを SAML でも確かめる（(イ-1) と重なる）。
+  - 同じファイルには、信頼の設定が無い・別の接続の表の場合もある。
+  - `strength_isolation_tests.rs`: 強度が強くても再認証の関門を通らない。
 
 ### 5. 後の段への申し送り（未決。決める人は利用者）
 
@@ -77,11 +83,15 @@
 
 | 今の状態 | 受け先 |
 | --- | --- |
-| `saml_cases`（`crates/db-tests/src/contract/plugin/saml.rs`）が 0 件 | 未定 |
+| `saml_cases`（`crates/db-tests/src/contract/plugin/saml.rs`）が 0 件 | `TASK-743`（#5430。具体の入力。同ファイルの冒頭コメント） |
 | `AuthEvidence` に認証強度の欄が無い | `TASK-743`（#5430） |
 | `SamlConnectionConfig` に対応表の欄が無い | `TASK-743`（#5430） |
 | SAML の登録は拒否のままで、模擬 Plugin は登録を通さずに流す（`D-2026-12-19-12`） | 解く扱いは利用者の決定待ち |
-| 署名の内外は呼び出し元の申告 | `TASK-742`（#5732） |
+| 署名の内外は呼び出し元の申告 | XML 署名の検証は `TASK-742`（#5732）、検証結果を型で結ぶ分は `TASK-743`（#5430。`task-733-authn-strength.md` の 3/8 の節） |
+
+`SamlConnectionConfig` とは別に、保存の契約の型 `ExternalRegistration`（`crates/core/src/external_login/registration.rs`）には
+SAML の認証コンテキストの対応表の欄 `authn_context_map` が既にある。この欄は、`decide_saml_strength` の対応表の型
+`SamlStrengthTable` とは結ばれていない（2/6 以降の材料）。
 
 次は Claude の案で、決定ではない。
 
