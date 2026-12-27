@@ -6,7 +6,7 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 ## 2/8（#1725）: 発行の操作
 
 - 入口 `issue_and_store_invitation`（crate 内）: 関門・認可・人の確認を通った後に、連絡先の有無、電話番号の可否、期限の順に確かめ、値を作って `InvitationStore::issue_invitation` を 1 回呼ぶ。平文は保存が成功したときだけ 1 回返す。
-- 重複の拒否は保存の契約の義務にした。比べる相手は登録済みの本人の連絡先だけで、未消費の招待どうしは拒否しない。
+- 重複の拒否は保存の契約の義務にした。比べる相手は登録済みの本人の連絡先。未消費の招待どうしの重複をどう扱うかは、この契約では決めない（未決。決める人は利用者）。
 - 設定 `AuthConfig::phone_only_invitation`（既定は拒否）。型でも `InvitationIssuance::new` は電話番号を受けない。
 
 ## 仮の値・未決（決める人は利用者）
@@ -27,5 +27,5 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 
 `attempt-gate-scan-task-815.md`（`TASK-815`）は 30 KB を超えているので、この追記はここに置く。そちらの件数は記録した時点のもので、書き換えない。
 
-- 値を型に入れるだけの行に `InvitationIssuance::with_phone_policy` を足し、表は 188 行になった。期限と発行の時刻の順と電話番号の可否を見るだけで、提示された値を照合しない（Claude の読み）。
+- 値を型に入れるだけの行に `InvitationIssuance::with_phone_policy` を足し、表は 189 行になった。期限と発行の時刻の順と電話番号の可否を見るだけで、提示された値を照合しない（Claude の読み）。
 - G7 は関連型の `type Output = ..` を別名として全体に当てるため、crate 内の型の `Output` に秘密値の型を書くと、秘密値を持たない公開の型（`db-tests` の `Case`）が落ちる。今回は平文を `Output` で返さない形にした。走査の扱いは変えていない。

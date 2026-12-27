@@ -115,7 +115,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
 | `external` | 1 | 6 | `MemoryStore`・第三者役 | |
 | `identity_link` | 6 | 30 | `identity_link_memory` のメモリ実装 | |
-| `invitation` | 5 | 29 | `MemoryStore` | |
+| `invitation` | 6 | 33 | `MemoryStore` | |
 | `issuance` | 2 | 9 | `MemoryStore` | |
 | `ledger_application` | 1 | 3 | `ledger_fake` の偽の実装 | |
 | `pairwise_id` | 3 | 5 | `pairwise_id_fake` の偽の実装 | |
@@ -144,6 +144,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - `TombstoneLedger`・`LedgerApplicationStore` の入口は `suite::tombstone_ledger`（1 表 4 件）・`suite::ledger_application`（1 表 3 件）にある。見ない範囲は `suite` の文書と #1546（`TASK-617`）。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」のうち、照合の試験は `t718-replay.md` のとおり足した。招待の照会の口の公開はしていない（`crates/core/src/invitation.rs` の `TODO(TASK-584)` の人の判断待ち）。追跡先は親 #5230。
 - 追記（#7982・`D-2026-12-27-1` の (3)(f)。上の文は記録した時点のもの）: 照会の操作 `InvitationStore::find_invitation` と表 `contract::invitation::lookup`（5 件）を足した。上の表の `invitation` は実数（5 表 29 件）に直した。`LIFE-4` のケース表の移設の残りは、上の追跡のまま。
+- 追記（#1725・`TASK-245` 2/8。上の文は記録した時点のもの）: 表 `contract::invitation::issue::issue_contact_cases`（4 件）を足した。上の表の `invitation` は実数（6 表 33 件）に直した。
 - `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
 - 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の台帳のほかに次がある（招待の再送の照合で見ないものは `t718-replay.md`）。
   - #8007 の分（`recovery_code`・`auth_code`・`webauthn_state` の拒否）はケースを足した。件数と見ていない範囲は [`task-718-rejection-cases.md`](./task-718-rejection-cases.md)。

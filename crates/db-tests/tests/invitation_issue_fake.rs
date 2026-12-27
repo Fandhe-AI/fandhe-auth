@@ -4,22 +4,25 @@
 //! 記録の失敗で招待の行を残す・
 //! 条件の確認の後に失効が確定しても書く実装。入れ替えで ID が変わらない実装は合格する。
 //! 無操作の期限（`SESS-19`）は持たない。流す表は期限の中だけを照会し、期限の検知は `session_idle_fake.rs` が見る。
-//! 連絡先の表（`issue_contact_cases`）は、登録済みを見ない・元の値で比べる・条件より先に重複を見る・拒否でも記録する実装を落とす。
+//! 連絡先の表（`issue_contact_cases`）は、登録済みを見ない・元の値で比べる・保存した元の値を比較用キーと比べる・
+//! 消費済みの招待の連絡先だけを見る・条件より先に重複を見る・拒否でも記録や招待の行を残す実装を落とす。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    AuthenticatedSession, ChangeKind, ChangeRecord, InvitationIssuance, InvitationRedemption,
-    InvitationStore, PresentedInvitation, PresentedSession, PrincipalId, PrincipalSessionSummary,
-    Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection,
-    SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment,
-    SessionStore, SessionValueHash, StoreError,
+    AuthenticatedSession, ChangeKind, ChangeRecord, ContactRegistration, InvitationIssuance,
+    InvitationRedemption, InvitationStore, PresentedInvitation, PresentedSession, PrincipalId,
+    PrincipalSessionSummary, PrincipalStore, Recorded, RegistrationAttempt, RegistrationReplay,
+    ReinvitationRedemption, Rejection, RoleAssignment, SessionAuthentication, SessionId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract::invitation::issue::{
     InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
     InvitationIssueReadBack, issue_cases, issue_contact_cases,
 };
 use fandhe_auth_db_tests::contract::invitation::{InvitationReadBack, RedemptionEffects};
+use fandhe_auth_db_tests::contract::principal::PrincipalSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_secret::SecretString;
@@ -67,6 +70,12 @@ enum Mode {
     IgnoresRegisteredContact,
     /// 比較用キーでなく元の値で比べる。
     ComparesRawContact,
+    /// 保存した元の値を、比較用キーへ変換せずに入力の比較用キーと比べる。
+    ComparesStoredRawToKey,
+    /// 本人の連絡先でなく、消費済みの招待の連絡先を見る。
+    ChecksConsumedInvitationContacts,
+    /// 重複で拒否しても招待の行を残す。
+    LeavesRowOnRefusedContact,
     /// 条件より先に連絡先の重複を見る。
     ChecksContactFirst,
     /// 重複で拒否しても記録を残す。
@@ -96,7 +105,7 @@ struct Tables {
     invitations: Vec<Invitation>,
     /// 発行の記録の対象。
     records: Vec<Vec<u8>>,
-    /// 消費で作った本人と連絡先。
+    /// 本人と連絡先（消費で作るか、準備で置く。連絡先が無ければ空）。
     principals: Vec<(Vec<u8>, String)>,
     ids: u64,
 }
@@ -179,14 +188,18 @@ impl Fake {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
         let address = issuance.contact();
-        let registered = self.mode != Mode::IgnoresRegisteredContact
-            && t.principals.iter().any(|(_, known)| {
-                if self.mode == Mode::ComparesRawContact {
-                    known == address.as_str()
-                } else {
-                    known.eq_ignore_ascii_case(address.comparison_key())
-                }
-            });
+        let same = |known: &str| match self.mode {
+            Mode::ComparesRawContact => known == address.as_str(),
+            Mode::ComparesStoredRawToKey => known == address.comparison_key(),
+            _ => known.eq_ignore_ascii_case(address.comparison_key()),
+        };
+        let registered = match self.mode {
+            Mode::IgnoresRegisteredContact => false,
+            Mode::ChecksConsumedInvitationContacts => {
+                t.invitations.iter().any(|i| i.consumed && same(&i.contact))
+            }
+            _ => t.principals.iter().any(|(_, known)| same(known)),
+        };
         if self.mode == Mode::ChecksContactFirst && registered {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
@@ -196,6 +209,14 @@ impl Fake {
         if registered {
             if self.mode == Mode::RecordsRefusedContact {
                 t.records.push(acting.principal().as_bytes().to_vec());
+            }
+            if self.mode == Mode::LeavesRowOnRefusedContact {
+                t.invitations.push(Invitation {
+                    secret: secret.clone(),
+                    contact: address.as_str().to_owned(),
+                    expires_at_ms: issuance.expires_at_ms(),
+                    consumed: false,
+                });
             }
             return Err(rejected(Rejection::AlreadyRegistered));
         }
@@ -412,6 +433,53 @@ impl InvitationReadBack for Fake {
             roles: n,
             attempts: n,
         }))
+    }
+}
+
+impl PrincipalSeed for Fake {
+    fn seed_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let done = self
+            .tables
+            .lock()
+            .map_err(|_| StoreError::Unknown)
+            .map(|mut t| {
+                t.principals
+                    .push((principal.as_bytes().to_vec(), String::new()));
+            });
+        ready(done)
+    }
+}
+
+impl PrincipalStore for Fake {
+    fn register_principal_contact(
+        &self,
+        registration: Recorded<ContactRegistration>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (change, _) = registration.into_parts();
+        let done = self
+            .tables
+            .lock()
+            .map_err(|_| StoreError::Unknown)
+            .and_then(|mut t| {
+                let row = t
+                    .principals
+                    .iter_mut()
+                    .find(|(id, _)| id.as_slice() == change.principal().as_bytes())
+                    .ok_or(rejected(Rejection::AlreadyConsumed))?;
+                row.1 = change.contact().as_str().to_owned();
+                Ok(())
+            });
+        ready(done)
+    }
+
+    fn assign_principal_role(
+        &self,
+        _: Recorded<RoleAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        unknown()
     }
 }
 
@@ -738,6 +806,7 @@ fn ignoring_the_registered_contact_is_detected() {
         failed_contact(Mode::IgnoresRegisteredContact),
         [
             "LIFE-18/issue-registered-contact",
+            "LIFE-18/issue-registered-without-invitation",
             "LIFE-18/issue-registered-phone",
         ]
     );
@@ -748,6 +817,34 @@ fn comparing_the_raw_contact_is_detected() {
     assert_eq!(
         failed_contact(Mode::ComparesRawContact),
         ["LIFE-18/issue-registered-contact"]
+    );
+}
+
+#[test]
+fn comparing_the_stored_raw_contact_with_the_key_is_detected() {
+    assert_eq!(
+        failed_contact(Mode::ComparesStoredRawToKey),
+        ["LIFE-18/issue-registered-contact"]
+    );
+}
+
+#[test]
+fn checking_only_consumed_invitation_contacts_is_detected() {
+    assert_eq!(
+        failed_contact(Mode::ChecksConsumedInvitationContacts),
+        ["LIFE-18/issue-registered-without-invitation"]
+    );
+}
+
+#[test]
+fn leaving_the_row_on_a_refused_contact_is_detected() {
+    assert_eq!(
+        failed_contact(Mode::LeavesRowOnRefusedContact),
+        [
+            "LIFE-18/issue-registered-contact",
+            "LIFE-18/issue-registered-without-invitation",
+            "LIFE-18/issue-registered-phone",
+        ]
     );
 }
 
@@ -765,6 +862,7 @@ fn recording_a_refused_contact_is_detected() {
         failed_contact(Mode::RecordsRefusedContact),
         [
             "LIFE-18/issue-registered-contact",
+            "LIFE-18/issue-registered-without-invitation",
             "LIFE-18/issue-registered-phone",
         ]
     );

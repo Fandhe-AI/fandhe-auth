@@ -1,4 +1,4 @@
-//! 招待の発行の操作の試験（`LIFE-6`・`LIFE-7`・`IDLK-26`・`SESS-38`・`SECR-34`・`D-2026-12-27-1`）。
+//! 招待の発行の操作の試験（`LIFE-6`・`LIFE-7`・`IDLK-26`・`SESS-38`・`SECR-34`・`D-2026-12-27-1`・`D-2026-12-27-2`）。
 //! 保存先・乱数・認可は〔モック〕で、充足や確定の根拠にしない（`ACPT-7`）。
 
 use core::future::Future;
@@ -274,7 +274,7 @@ fn an_issue_without_a_contact_is_refused() {
     assert!(store.calls() == 0 && rng.calls.load(Ordering::SeqCst) == 0);
 }
 
-// D-2026-12-27-1 の (3)(e): 電話番号は既定で拒否し、設定で明示に許したときだけ通る。
+// D-2026-12-27-2 の (3)(e): 電話番号は既定で拒否し、設定で明示に許したときだけ通る。
 #[test]
 fn a_phone_only_invitation_needs_the_explicit_setting() {
     let (store, rng) = (IssueStore::returning(Ok(())), CountingRng::default());

@@ -4,14 +4,15 @@
 //! 変異 M6-1（全文を別々の自動 commit にする）は試験の中の包み `M6Store` で PostgreSQL に流す（TASK-592 4/4）。
 
 use fandhe_auth_adapter_pg::{
-    InvitationFault, PgInvitationStore, PgSessionStore, install_invitation_schema,
-    install_session_schema,
+    InvitationFault, PgInvitationStore, PgPrincipalStore, PgSessionStore,
+    install_invitation_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AuthenticatedSession, ChangeKind, Contact, CredentialId, InvitationIssuance,
-    InvitationRedemption, InvitationStore, PresentedInvitation, PresentedSession, PrincipalId,
-    PrincipalSessionSummary, Recorded, RegistrationBinding, Rejection, SessionAuthentication,
-    SessionId, SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    AuthenticatedSession, ChangeKind, Contact, ContactRegistration, CredentialId,
+    InvitationIssuance, InvitationRedemption, InvitationStore, PresentedInvitation,
+    PresentedSession, PrincipalId, PrincipalSessionSummary, PrincipalStore, Recorded,
+    RegistrationBinding, Rejection, RoleAssignment, SessionAuthentication, SessionId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
     SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
     WebauthnStateId,
 };
@@ -23,6 +24,7 @@ use fandhe_auth_db_tests::contract::{
         issue::InvitationInterleavedRevocation, issue::InvitationInterruptedIssue,
         issue::InvitationIssueReadBack,
     },
+    principal::PrincipalSeed,
     session::SessionValueHashSource,
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -36,6 +38,7 @@ use std::hash::{BuildHasher, Hasher};
 /// 孤児規則のための包み。注入は参照実装の固有の口へ、ほかは契約の操作・固有の準備へ委譲する。
 struct Store {
     inner: PgInvitationStore,
+    principals: PgPrincipalStore,
     sessions: PgSessionStore,
     pool: PgPool,
 }
@@ -44,6 +47,7 @@ impl Store {
     fn new(pool: &PgPool) -> Self {
         Self {
             inner: PgInvitationStore::new(pool.clone()),
+            principals: PgPrincipalStore::new(pool.clone()),
             sessions: PgSessionStore::new(pool.clone()),
             pool: pool.clone(),
         }
@@ -127,6 +131,31 @@ impl InvitationSeed for Store {
         expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.seed_invitation(invitation, expires_at_ms)
+    }
+}
+
+impl PrincipalStore for Store {
+    fn register_principal_contact(
+        &self,
+        registration: Recorded<ContactRegistration>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.principals.register_principal_contact(registration)
+    }
+
+    fn assign_principal_role(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.principals.assign_principal_role(assignment)
+    }
+}
+
+impl PrincipalSeed for Store {
+    fn seed_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.principals.seed_principal(principal)
     }
 }
 
