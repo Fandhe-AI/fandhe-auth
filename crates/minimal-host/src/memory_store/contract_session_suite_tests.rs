@@ -19,6 +19,7 @@ use fandhe_auth_db_tests::suite;
 use super::MemoryStore;
 use super::contract_tests::{block_on, run_table_with};
 use super::session::SessionRow;
+use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 
 /// 再認証の表の前提を満たす包み。差し替えるのは、スコープを保存せずに行を置く `SessionExpirySeed` だけで、
 /// ほかの操作は全て [`MemoryStore`] へそのまま渡す。
@@ -181,6 +182,18 @@ impl RevocationStore for Unscoped {
         revocation: Recorded<AgentRegistrationRevocation>,
     ) -> Result<(), StoreError> {
         RevocationStore::revoke_agent_registration_with_notice(&self.0, revocation).await
+    }
+}
+
+impl session::OwnRevocationInterleavedChange for Unscoped {
+    async fn revoke_own_session_with_interleaved_change<'a>(
+        &'a self,
+        revocation: Recorded<OwnSessionRevocation>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<OwnSessionRevoked>, StoreError> {
+        self.0
+            .revoke_own_session_with_interleaved_change(revocation, change)
+            .await
     }
 }
 

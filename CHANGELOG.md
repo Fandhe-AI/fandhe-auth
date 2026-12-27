@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の 3 つの表に、操作中のセッションの条件の確認の後・書き込みの前に失効・値の入れ替えを挟むケースを足した（`TASK-236`・`SESS-38`・`AUDB-2`・`LIB-12`）。`contract::recovery_code::reissue_condition_cases` は 5 件、`contract::credential::additional::additional_cases` は 7 件、`contract::session::own_session_revocation_cases` は 9 件になる。公開の口 `RecoveryCodeInterleavedReissue`・`CredentialInterleavedAddition`・`OwnRevocationInterleavedChange` と型 `contract::acting_change::InterleavedOperation`・`InterleavedOutcome` を足し（名前は仮称で人の確認待ち）、`suite::recovery_code`・`suite::credential`・`suite::session`（`_report` を含む）の境界に入れた。
+  移行: 流す型に該当する口を実装する。渡された操作を、条件の確認の後・書き込みの前に最後まで進める（義務は `contract::acting_change` の doc）。ロックを確定まで持つ保存先は、操作を先に始め、書き込みが待ちに入ったことを確かめてから確定させる。passkey の追加の表を流す型は `SessionStore::renew_session_value` の実装も要る。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::recovery_flow` の境界に試験の準備の口 `contract::recovery_flow::RecoveryFlowUnscopedSessionSeed` を足し、表 `contract::recovery_flow::unscoped_session_cases`（1 件。`IDLK-16/complete-unscoped-session`）も流すようにした（`TASK-753`・`IDLK-16`・`LIB-12`）。スコープが未保存のセッション（外部ログインの完了直後の形）では、本人のものでも復旧を完了できないことを確かめる。名前は仮称で人の確認待ち。
   移行: `RecoveryFlowUnscopedSessionSeed` を実装する。完了は、スコープが未保存のセッションを、未知のセッションと同じ拒否で断り、何も変えない。
 - **破壊的変更**: `fandhe-auth-db-tests` の `session::session_list_cases` の `SESS-37/listed-handle-is-the-stored-one` は、識別子を付けて保存した行に一覧が `None` を返すと不合格にする（`TASK-231`・`SESS-29`・`SESS-37`・`LIB-12`・`D-2026-12-26-4` の (3)(d)）。同梱の参照実装（試験専用）とメモリ実装は、識別子をハッシュにせずそのまま保存し、一覧で返すようにした（緩める向き。DB を読まれると識別子も見える。失効には本人の有効なセッションが別に要る）。参照実装の列 `handle_sha256` は、形の制約と一意制約を付けた列 `session_handle` に替えた（表の定義は初期化の SQL だけで、既にある表は直さない）。公開の型と関数の署名は変えていない。

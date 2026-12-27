@@ -14,9 +14,10 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::{
     self,
+    acting_change::{InterleavedOperation, InterleavedOutcome},
     recovery_code::{
-        RecoveryCodeDelayedConsume, RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack,
-        RecoveryCodeSeed,
+        RecoveryCodeDelayedConsume, RecoveryCodeInterleavedReissue, RecoveryCodeRecordCounts,
+        RecoveryCodeRecordReadBack, RecoveryCodeSeed,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -140,6 +141,17 @@ impl RecoveryCodeSeed for Store {
 }
 
 delegate_session_store!(Store, pool);
+
+impl RecoveryCodeInterleavedReissue for Store {
+    async fn reissue_recovery_codes_with_interleaved_change<'a>(
+        &'a self,
+        reissue: Recorded<fandhe_auth_core::db_contract::RecoveryCodeReissue>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        let write = self.inner.reissue_recovery_codes(reissue);
+        common::acting_change::drive(&self.pool, change, write).await
+    }
+}
 
 const RECORD_COUNTS: &str = "SELECT count(*) FILTER (WHERE kind = 'issuance'), \
     count(*) FILTER (WHERE kind = 'revocation') \
@@ -281,13 +293,19 @@ WHERE consumed = FALSE AND revoked = FALSE AND substring(code_id from 1 for 1) =
     assert_eq!(unused, 80);
 
     // 書き込みの時の操作中のセッションの条件（SESS-38・AUDB-49）。
+    common::acting_change::install_gate(&pool).await;
     let report = run_cases(
         "adapter-pg",
         || Store::new(&pool, false),
         &contract::recovery_code::reissue_condition_cases(),
     )
     .await;
-    assert_eq!((report.executed(), report.failed()), (3, 0));
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (5, 0),
+        "{:?}",
+        report.outcomes()
+    );
 
     pool.close().await;
     running.stop().expect("stops");

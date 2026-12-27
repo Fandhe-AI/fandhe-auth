@@ -30,7 +30,7 @@ pub use idle::session_idle_cases;
 pub use insert::insertion_cases;
 pub use lifetime::session_lifetime_cases;
 pub use list::session_list_cases;
-pub use own_revoke::own_session_revocation_cases;
+pub use own_revoke::{OwnRevocationInterleavedChange, own_session_revocation_cases};
 pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};
 pub use reauth::reauthentication_cases;
 pub use renew::{SessionStateReadBack, SessionStateSnapshot, session_renewal_cases};

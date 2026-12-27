@@ -13,7 +13,10 @@ use fandhe_auth_core::db_contract::{
     StoreError,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
+use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
+use fandhe_auth_db_tests::contract::session::{
+    OwnRevocationInterleavedChange, SessionValueHashSource,
+};
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::future::{Future, ready};
@@ -175,6 +178,40 @@ impl Fake {
             return Err(refused());
         }
         self.revoke_target(&mut self.rows.lock().unwrap(), change)
+    }
+
+    /// 条件の読み取りと失効の間に `change` を挟む。分けた実装は見直さず、ほかは 1 回のロックで見直して失効させる。
+    async fn revoke_own_interleaved(
+        &self,
+        change: &OwnSessionRevocation,
+        interleaved: InterleavedOperation<'_>,
+    ) -> Result<InterleavedOutcome<OwnSessionRevoked>, StoreError> {
+        let held = self.current_holds(&self.rows.lock().unwrap(), change);
+        interleaved.await?;
+        let outcome = match self.mode {
+            Mode::SplitsCheckAndRevoke if !held => Err(refused()),
+            Mode::SplitsCheckAndRevoke => {
+                self.revoke_target(&mut self.rows.lock().unwrap(), change)
+            }
+            Mode::RetryableOnConflict | Mode::AppliesThenRetryable => {
+                let mut rows = self.rows.lock().unwrap();
+                if !held {
+                    Err(refused())
+                } else if self.current_holds(&rows, change) {
+                    self.revoke_target(&mut rows, change)
+                } else {
+                    if self.mode == Mode::AppliesThenRetryable {
+                        self.revoke_target(&mut rows, change)?;
+                    }
+                    Err(StoreError::Retryable)
+                }
+            }
+            _ => self.revoke_own(change),
+        };
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome,
+        })
     }
 
     /// 条件を読み、順を譲ってから、失効と同じロックの中で条件を見直す。崩れていれば競合として `Retryable`。
@@ -412,6 +449,17 @@ impl RevocationStore for Fake {
     }
 }
 
+impl OwnRevocationInterleavedChange for Fake {
+    async fn revoke_own_session_with_interleaved_change<'a>(
+        &'a self,
+        revocation: Recorded<OwnSessionRevocation>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<OwnSessionRevoked>, StoreError> {
+        let (target, _) = revocation.into_parts();
+        self.revoke_own_interleaved(&target, change).await
+    }
+}
+
 fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
@@ -426,7 +474,7 @@ fn run(mode: Mode) -> TableRun {
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
-    assert_eq!(r.executed(), 7, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 9, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -447,12 +495,12 @@ fn ignoring_the_owner_is_detected() {
 
 #[test]
 fn ignoring_the_current_session_is_detected() {
-    assert_eq!(failed_at(Mode::IgnoresCurrent), vec![4, 5, 6]);
+    assert_eq!(failed_at(Mode::IgnoresCurrent), vec![4, 5, 6, 7, 8]);
 }
 
 #[test]
 fn dropping_the_handle_is_detected() {
-    assert_eq!(failed_at(Mode::DropsHandle), vec![0, 1, 2, 4, 6]);
+    assert_eq!(failed_at(Mode::DropsHandle), vec![0, 1, 2, 4, 6, 7, 8]);
 }
 
 #[test]
@@ -462,13 +510,13 @@ fn accepting_a_duplicate_handle_is_detected() {
 
 #[test]
 fn an_unsupported_store_fails() {
-    assert_eq!(failed_at(Mode::Unsupported), vec![0, 2, 3, 4, 5, 6]);
+    assert_eq!(failed_at(Mode::Unsupported), vec![0, 2, 3, 4, 5, 6, 7, 8]);
 }
 
-// AUDB-2: 確認と失効を分けた実装は、順に呼ぶケースを通り、同時のケースだけで落ちる。
+// AUDB-2: 確認と失効を分けた実装は、順に呼ぶケースを通り、同時と割り込みのケースで落ちる。
 #[test]
 fn splitting_the_check_from_the_revocation_is_detected() {
-    assert_eq!(failed_at(Mode::SplitsCheckAndRevoke), vec![6]);
+    assert_eq!(failed_at(Mode::SplitsCheckAndRevoke), vec![6, 7, 8]);
 }
 
 // AUDB-30: 競合の負けた側が何も反映せず `Retryable` を返す実装は、不合格にしない。
@@ -480,5 +528,5 @@ fn a_retryable_loser_that_applies_nothing_passes() {
 // AUDB-2: `Retryable` を返しても反映していれば、最終状態の確認で落ちる。
 #[test]
 fn a_retryable_loser_that_applies_is_detected() {
-    assert_eq!(failed_at(Mode::AppliesThenRetryable), vec![6]);
+    assert_eq!(failed_at(Mode::AppliesThenRetryable), vec![6, 7, 8]);
 }

@@ -10,8 +10,9 @@ use fandhe_auth_core::db_contract::{
     StoreError,
 };
 use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::recovery_code::{
-    RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack,
+    RecoveryCodeInterleavedReissue, RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack,
 };
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
@@ -79,6 +80,8 @@ enum Mode {
     RecordsOnRefusal,
     /// 条件より先に識別部の衝突を判定する。
     CollisionFirst,
+    /// 条件を読んでから割り込みを挟み、見直さずに書く（割り込みの口でだけ違いが出る）。
+    SplitsCheckAndWrite,
 }
 
 struct Session {
@@ -214,6 +217,17 @@ impl RecoveryCodeStore for Fake {
         reissue: Recorded<RecoveryCodeReissue>,
     ) -> Result<(), StoreError> {
         yield_once().await;
+        self.reissue(reissue, None).await
+    }
+}
+
+impl Fake {
+    /// `held` があれば、条件を見直さずにその値を使う。
+    async fn reissue(
+        &self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        held: Option<bool>,
+    ) -> Result<(), StoreError> {
         if self.mode == Mode::ReissueUnknown {
             return Err(StoreError::Unknown);
         }
@@ -236,7 +250,7 @@ impl RecoveryCodeStore for Fake {
         if self.mode == Mode::CollisionFirst && clash(self) {
             return Err(StoreError::Rejected(reject));
         }
-        if !self.holds(r.acting_session()) {
+        if !held.unwrap_or_else(|| self.holds(r.acting_session())) {
             if self.mode == Mode::RevokesOnRefusal {
                 self.revoke(Some(&who));
             }
@@ -275,6 +289,25 @@ impl RecoveryCodeStore for Fake {
         }
         self.records.lock().unwrap().push(who);
         Ok(())
+    }
+}
+
+impl RecoveryCodeInterleavedReissue for Fake {
+    async fn reissue_recovery_codes_with_interleaved_change<'a>(
+        &'a self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        let (r, records) = reissue.into_parts();
+        let held = (self.mode == Mode::SplitsCheckAndWrite).then(|| self.holds(r.acting_session()));
+        change.await?;
+        let mut kinds = records.iter().map(|r| r.kind());
+        let first = kinds.next().ok_or(StoreError::Unknown)?;
+        let reissue = kinds.fold(Recorded::new(r, first), Recorded::with_kind);
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome: self.reissue(reissue, held).await,
+        })
     }
 }
 
@@ -486,7 +519,7 @@ fn condition_failed_at(mode: Mode) -> Vec<usize> {
         || Fake::new(mode),
         &contract::recovery_code::reissue_condition_cases(),
     ));
-    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -502,8 +535,11 @@ fn condition_cases_pass_on_the_correct_store() {
 
 #[test]
 fn ignoring_the_acting_session_is_detected() {
-    assert_eq!(condition_failed_at(Mode::IgnoresCondition), vec![0, 1, 2]);
-    assert_eq!(condition_failed_at(Mode::IgnoresRevoked), vec![0, 1]);
+    assert_eq!(
+        condition_failed_at(Mode::IgnoresCondition),
+        vec![0, 1, 2, 3, 4]
+    );
+    assert_eq!(condition_failed_at(Mode::IgnoresRevoked), vec![0, 1, 3]);
     assert_eq!(condition_failed_at(Mode::IgnoresExpiry), vec![0]);
     assert_eq!(condition_failed_at(Mode::IgnoresScope), vec![0]);
     assert_eq!(condition_failed_at(Mode::IgnoresOwner), vec![0]);
@@ -511,11 +547,23 @@ fn ignoring_the_acting_session_is_detected() {
 
 #[test]
 fn changes_on_refusal_are_detected() {
-    assert_eq!(condition_failed_at(Mode::RevokesOnRefusal), vec![0, 1, 2]);
-    assert_eq!(condition_failed_at(Mode::RecordsOnRefusal), vec![0, 1, 2]);
+    assert_eq!(
+        condition_failed_at(Mode::RevokesOnRefusal),
+        vec![0, 1, 2, 3, 4]
+    );
+    assert_eq!(
+        condition_failed_at(Mode::RecordsOnRefusal),
+        vec![0, 1, 2, 3, 4]
+    );
 }
 
 #[test]
 fn judging_the_collision_first_is_detected() {
     assert_eq!(condition_failed_at(Mode::CollisionFirst), vec![1]);
+}
+
+// AUDB-2: 確認と書き込みを分けた実装は、順に呼ぶケースを通り、挟むケースだけで落ちる。
+#[test]
+fn splitting_the_check_from_the_reissue_is_detected() {
+    assert_eq!(condition_failed_at(Mode::SplitsCheckAndWrite), vec![3, 4]);
 }

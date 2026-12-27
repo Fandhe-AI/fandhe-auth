@@ -1331,10 +1331,10 @@ fn credential_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn credential_additional_table_has_five_cases_and_unknown_is_a_failure() {
+fn credential_additional_table_has_seven_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を拒否にも成功にも数えない（AUDB-28）。
     let (report, calls) = run(contract::credential::additional::additional_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
+    assert_eq!((report.executed(), report.failed(), calls), (7, 7, 7));
 }
 
 #[test]
@@ -1457,9 +1457,9 @@ fn recovery_code_reissue_table_has_four_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn recovery_code_reissue_condition_table_has_three_cases_and_unknown_is_a_failure() {
+fn recovery_code_reissue_condition_table_has_five_cases_and_unknown_is_a_failure() {
     let (report, _) = run(contract::recovery_code::reissue_condition_cases());
-    assert_eq!((report.executed(), report.failed()), (3, 3));
+    assert_eq!((report.executed(), report.failed()), (5, 5));
 }
 
 #[test]
@@ -1554,10 +1554,10 @@ fn session_list_table_has_five_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn own_session_revocation_table_has_seven_cases_and_unknown_is_a_failure() {
+fn own_session_revocation_table_has_nine_cases_and_unknown_is_a_failure() {
     // 未対応・成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::own_session_revocation_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (7, 7, 7));
+    assert_eq!((report.executed(), report.failed(), calls), (9, 9, 9));
 }
 
 #[test]
