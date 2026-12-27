@@ -3,14 +3,15 @@
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
-    Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment,
-    SessionStore, SessionValueHash, StoreError,
+    AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
+    Recorded, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::{
-    SessionIssuanceReadBack, SessionRecordFailure, SessionValueHashSource,
+    SessionIssuanceReadBack, SessionRecordFailure, SessionRevocationEffects,
+    SessionRevocationReadBack, SessionValueHashSource,
 };
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::{Future, ready};
@@ -48,6 +49,14 @@ enum Mode {
     RejectedRecords,
     /// 記録の失敗を無視して成功を返す。
     IgnoreRecordFailure,
+    /// 行の保存で記録の種別を見ない。
+    IgnoresRecordKind,
+    /// 発行の種別が無い記録を失敗にしつつ、行を残す。
+    BadKindLeavesRow,
+    /// 発行の種別が無い記録を失敗にしつつ、記録を残す。
+    BadKindLeavesRecord,
+    /// 種別を重複の判定の後で見る。
+    KindAfterDuplicate,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -69,7 +78,7 @@ struct Row {
 #[derive(Default)]
 struct State {
     rows: Vec<Row>,
-    records: Vec<i64>,
+    records: Vec<(ChangeKind, i64)>,
 }
 
 struct Fake {
@@ -110,21 +119,20 @@ impl Fake {
         }
     }
 
-    fn record(&self, s: &mut State, op: Op, at: i64) {
+    fn record(&self, s: &mut State, op: Op, kind: ChangeKind, at: i64) {
         match self.mode {
             Mode::NoInsertRecord if op == Op::Insert => {}
             Mode::NoScopeRecord if op == Op::Scope => {}
-            Mode::TwoRecords => s.records.extend([at, at]),
-            Mode::WrongTime => s.records.push(at + 1),
-            _ => s.records.push(at),
+            Mode::TwoRecords => s.records.extend([(kind, at), (kind, at)]),
+            Mode::WrongTime => s.records.push((kind, at + 1)),
+            _ => s.records.push((kind, at)),
         }
     }
 
     /// 条件の確認・状態の変更・記録を 1 つの単位で行う。`fail` は記録の保存の失敗。
     fn write(
         &self,
-        op: Op,
-        at: i64,
+        (op, kind, at): (Op, ChangeKind, i64),
         fail: bool,
         check: impl FnOnce(&State) -> Result<(), StoreError>,
         apply: impl FnOnce(&mut State),
@@ -134,14 +142,14 @@ impl Fake {
             if fail {
                 return Err(StoreError::Unknown);
             }
-            self.record(&mut s, op, at);
+            self.record(&mut s, op, kind, at);
             check(&s)?;
             apply(&mut s);
             return Ok(());
         }
         if let Err(e) = check(&s) {
             if self.mode == Mode::RejectedRecords {
-                self.record(&mut s, op, at);
+                self.record(&mut s, op, kind, at);
             }
             return Err(e);
         }
@@ -159,12 +167,14 @@ impl Fake {
             };
         }
         apply(&mut s);
-        self.record(&mut s, op, at);
+        self.record(&mut s, op, kind, at);
         Ok(())
     }
 
     fn insert(&self, record: Recorded<SessionRecord>, fail: bool) -> Result<(), StoreError> {
-        let (r, _) = record.into_parts();
+        let (r, records) = record.into_parts();
+        let kind = records.first().ok_or(StoreError::Unknown)?.kind();
+        let bad_kind = records.iter().all(|c| c.kind() != ChangeKind::Issuance);
         let row = Row {
             hash: r.value_hash().expose(),
             lineage: r.lineage().as_bytes().to_vec(),
@@ -175,9 +185,23 @@ impl Fake {
             scope: None,
         };
         let (hash, lineage) = (row.hash, row.lineage.clone());
+        match self.mode {
+            Mode::IgnoresRecordKind | Mode::KindAfterDuplicate => {}
+            Mode::BadKindLeavesRow if bad_kind => {
+                self.state.lock().unwrap().rows.push(row);
+                return Err(StoreError::Unknown);
+            }
+            Mode::BadKindLeavesRecord if bad_kind => {
+                let mut s = self.state.lock().unwrap();
+                s.records.push((kind, r.created_at_ms()));
+                return Err(StoreError::Unknown);
+            }
+            _ if bad_kind => return Err(StoreError::Unknown),
+            _ => {}
+        }
+        let late_check = bad_kind && self.mode == Mode::KindAfterDuplicate;
         self.write(
-            Op::Insert,
-            r.created_at_ms(),
+            (Op::Insert, kind, r.created_at_ms()),
             fail,
             |s| {
                 if s.rows
@@ -185,6 +209,9 @@ impl Fake {
                     .any(|x| x.hash == hash || x.lineage == lineage)
                 {
                     return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+                }
+                if late_check {
+                    return Err(StoreError::Unknown);
                 }
                 Ok(())
             },
@@ -197,12 +224,12 @@ impl Fake {
         assignment: Recorded<SessionScopeAssignment>,
         fail: bool,
     ) -> Result<(), StoreError> {
-        let (change, _) = assignment.into_parts();
+        let (change, records) = assignment.into_parts();
+        let kind = records.first().ok_or(StoreError::Unknown)?.kind();
         let (id, at) = (change.id().expose().to_owned(), change.at_ms());
         let scope = change.scope();
         self.write(
-            Op::Scope,
-            at,
+            (Op::Scope, kind, at),
             fail,
             |s| match s.rows.iter().find(|r| id_of(r.hash) == id) {
                 Some(r) if !r.revoked && at < r.expires => match r.scope {
@@ -232,7 +259,27 @@ impl SessionIssuanceReadBack for Fake {
         at_ms: i64,
     ) -> impl Future<Output = Result<usize, StoreError>> + Send {
         let s = self.state.lock().unwrap();
-        ready(Ok(s.records.iter().filter(|r| **r == at_ms).count()))
+        ready(Ok(count_of(&s, ChangeKind::Issuance, at_ms)))
+    }
+}
+
+fn count_of(s: &State, kind: ChangeKind, at_ms: i64) -> usize {
+    s.records.iter().filter(|r| **r == (kind, at_ms)).count()
+}
+
+impl SessionRevocationReadBack for Fake {
+    fn revocation_effects(
+        &self,
+        sessions: &[SessionId],
+        at_ms: i64,
+    ) -> impl Future<Output = Result<SessionRevocationEffects, StoreError>> + Send {
+        let s = self.state.lock().unwrap();
+        // この表は失効時刻と通知を読まない。
+        ready(Ok(SessionRevocationEffects {
+            records: count_of(&s, ChangeKind::Revocation, at_ms),
+            notices: 0,
+            revoked_at: vec![None; sessions.len()],
+        }))
     }
 }
 
@@ -387,7 +434,7 @@ fn run(mode: Mode) -> TableRun {
 
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &TableRun) -> Vec<usize> {
-    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -398,14 +445,18 @@ fn failed_at(r: &TableRun) -> Vec<usize> {
 
 const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::Correct, &[]),
-    (Mode::NoInsertRecord, &[0, 2]),
+    (Mode::NoInsertRecord, &[0, 2, 3]),
     (Mode::NoScopeRecord, &[1, 2]),
-    (Mode::TwoRecords, &[0, 1, 2]),
-    (Mode::WrongTime, &[0, 1, 2]),
+    (Mode::TwoRecords, &[0, 1, 2, 3]),
+    (Mode::WrongTime, &[0, 1, 2, 3]),
     (Mode::StateFirst, &[2]),
     (Mode::RecordFirst, &[0, 1]),
     (Mode::RejectedRecords, &[0, 1]),
     (Mode::IgnoreRecordFailure, &[2]),
+    (Mode::IgnoresRecordKind, &[3]),
+    (Mode::BadKindLeavesRow, &[3]),
+    (Mode::BadKindLeavesRecord, &[3]),
+    (Mode::KindAfterDuplicate, &[3]),
 ];
 
 #[test]
