@@ -15,7 +15,7 @@ use rustls::ClientConnection;
 use rustls::pki_types::ServerName;
 
 use super::client::tls_config;
-use super::contract::TLS_ATTEMPTS;
+use super::contract::{REDIRECT_ATTEMPTS, TLS_ATTEMPTS};
 use super::{
     OutboundCase, OutboundSettings, OutboundViolation, TestOutboundClient, run_outbound_contract,
 };
@@ -76,7 +76,7 @@ impl OutboundHttp for FinishesTheHandshake {
 
 #[test]
 fn the_attempts_are_twenty() {
-    assert_eq!(TLS_ATTEMPTS, 20);
+    assert_eq!((TLS_ATTEMPTS, REDIRECT_ATTEMPTS), (20, 20));
 }
 
 /// `HOST-7` の (1)・`RVPG-50`（TASK-401 7/8）: 要求が 0 件でも、握手を終える形は見つける。

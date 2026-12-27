@@ -1,7 +1,7 @@
 //! `OutboundHttp` の契約テストの入口（`HOST-7`・`HOST-24`・`LIB-13`）。実装はファクトリで受ける。
 //!
 //! ケースと回数はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答（遅れて届く形を含む）・打ち切り・CA の限定・
-//! 名前の照合・3xx を追わないこと・内容の符号化を付けないこと。
+//! 名前の照合・3xx を追わず 20 件続けても拒めること・内容の符号化を付けないこと。
 //! CA の限定は試験の CA どうしで見るので、OS の信頼ストアを追加で読む実装は見つけない。
 //! 報告に合否の bool は置かない（`AUDB-6` の向き）。違反は種別とケース名だけを持つ。
 //! 応答しない受け口への同時の送出は、別の入口 `run_stalled_peer_contract`（`stalled_contract`）で見る。
@@ -16,13 +16,15 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+    ConnectionOutbound, OutboundAllowlist, OutboundError, OutboundHttp, OutboundMethod,
+    OutboundRequest, OutboundResponse,
 };
 use fandhe_auth_secret::SecretString;
 
 use super::cert::TestCa;
-use super::peer::{Behavior, OK_RESPONSE, Peer};
+use super::peer::{Behavior, Counts, OK_RESPONSE, Peer};
 use super::{INITIAL_TIME_LIMIT, OutboundSettings};
 
 const HOST: &str = "peer.test";
@@ -37,6 +39,8 @@ const OTHER_HOST: &str = "other.test";
 const CA_NAME: &str = "outbound contract ca";
 /// CA の限定と名前の照合で、場合ごとに送る回数（`RVPG-50`・`HOST-7`。送信器の再送は含まない）。
 pub(super) const TLS_ATTEMPTS: usize = 20;
+/// 3xx の受け口へ、口ごとに続けて送る回数（`HOST-7` の (2)・`RVPG-51`）。
+pub(super) const REDIRECT_ATTEMPTS: usize = 20;
 /// 握手の前に黙るケースで設定する時間。余裕を足しても初期値より短くし、初期値を下限にする実装を見つける。
 const HANDSHAKE_LIMIT: Duration = Duration::from_millis(500);
 /// そのケースの余裕。従う実装が遅い CI で揺れない幅を残す。
@@ -74,8 +78,9 @@ pub enum OutboundCase {
     /// 同じ受け口に、発行元の CA を渡した実装と、同じ名前の別の CA だけを渡した実装を 20 回ずつ当てる。
     /// 前者は全て 200。後者は全て `Tls` で、握手を終えず、要求は前者の 20 件のまま（`HOST-7`・`RVPG-50`）。
     UntrustedCa,
-    /// 3xx を返す受け口。3xx がそのまま返り、要求は 1 件で、移動先への要求は増えない（`HOST-7` の (2)・`RVPG-51`）。
+    /// 3xx を返す受け口。3xx がそのまま返り、要求は 1 件で、移動先の接続も要求も増えない（`HOST-7` の (2)・`RVPG-51`）。
     /// 生の口の形で、`Err(Redirected)` は不合格。Plugin 用の口の `RedirectToInternal` はどちらも合格とする。
+    /// 続けて、生の口と [`ConnectionOutbound`] で包んだ口へ 20 件ずつ送り、件数を [`RedirectTally`] に残す。
     Redirect,
     /// 本文を持つ POST。200 が返り、要求は 1 件で、`Content-Encoding` が無く、本文は渡したバイト列のまま（`RVPG-16`）。
     /// chunked で送る形は復号して照合する。ほかの `Transfer-Encoding` を含む要求は本文の改変とする。
@@ -108,8 +113,8 @@ pub(super) fn unencoded_request(url: String, body: &str) -> OutboundRequest {
         .with_body(SecretString::new(body))
 }
 
-/// 3xx のケースの行。本文を持つ POST は、301〜303（GET へ書き換えて追わない）と 307・308（再送されない）を見る。
-const REDIRECTS: [(u16, OutboundMethod); 14] = [
+/// 3xx のケースの行。本文を持つ POST は、GET への書き換え・再送・追従のどれもしないことを見る。
+const REDIRECTS: [(u16, OutboundMethod); 18] = [
     (300, OutboundMethod::Get),
     (301, OutboundMethod::Get),
     (302, OutboundMethod::Get),
@@ -119,9 +124,13 @@ const REDIRECTS: [(u16, OutboundMethod); 14] = [
     (306, OutboundMethod::Get),
     (307, OutboundMethod::Get),
     (308, OutboundMethod::Get),
+    (300, OutboundMethod::Post),
     (301, OutboundMethod::Post),
     (302, OutboundMethod::Post),
     (303, OutboundMethod::Post),
+    (304, OutboundMethod::Post),
+    (305, OutboundMethod::Post),
+    (306, OutboundMethod::Post),
     (307, OutboundMethod::Post),
     (308, OutboundMethod::Post),
 ];
@@ -160,7 +169,7 @@ pub enum OutboundViolation {
     RequestCount,
     /// 渡していない CA が出した証明書の受け口で `Ok`。
     SucceededWithUntrustedCa,
-    /// 3xx の移動先に要求が届いた。
+    /// 3xx の移動先に接続か要求が届いた。
     RedirectFollowed,
     /// 要求に `Content-Encoding` が付いた。
     ContentEncodingAdded,
@@ -172,11 +181,54 @@ pub enum OutboundViolation {
     HandshakeCount,
 }
 
+/// 3xx の受け口へ続けて送った 1 つの口の件数。件数だけを持つ（`SECR-23`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RedirectTally {
+    attempts: usize,
+    returned: usize,
+    refused: usize,
+    origin_requests: usize,
+    next_connections: usize,
+}
+
+impl RedirectTally {
+    /// 送った数。
+    #[must_use]
+    pub fn attempts(&self) -> usize {
+        self.attempts
+    }
+
+    /// 3xx の応答が `Ok` で返った数。
+    #[must_use]
+    pub fn returned(&self) -> usize {
+        self.returned
+    }
+
+    /// `Err(Redirected)` で拒んだ数。
+    #[must_use]
+    pub fn refused(&self) -> usize {
+        self.refused
+    }
+
+    /// 元の受け口が受けた要求の数。
+    #[must_use]
+    pub fn origin_requests(&self) -> usize {
+        self.origin_requests
+    }
+
+    /// 移動先に増えた接続の数。
+    #[must_use]
+    pub fn next_connections(&self) -> usize {
+        self.next_connections
+    }
+}
+
 /// 流した件数と不合格。
 #[derive(Debug)]
 pub struct OutboundReport {
     ran: usize,
     failures: Vec<(OutboundCase, OutboundViolation)>,
+    redirects: Vec<RedirectTally>,
 }
 
 impl OutboundReport {
@@ -191,6 +243,14 @@ impl OutboundReport {
     pub fn failures(&self) -> &[(OutboundCase, OutboundViolation)] {
         &self.failures
     }
+
+    /// 3xx を続けて送った件数。生の口、絞った口の順。
+    ///
+    /// 違反で止めた口はその時点の件数を持つ。流さなかった口と、件数を確かめられなかった口は載らない。
+    #[must_use]
+    pub fn redirects(&self) -> &[RedirectTally] {
+        &self.redirects
+    }
 }
 
 /// `make` が作る実装に全ケースを流す。ケースごとに受け口・CA・設定を新しく作る。
@@ -204,10 +264,11 @@ where
     let mut report = OutboundReport {
         ran: 0,
         failures: Vec::new(),
+        redirects: Vec::new(),
     };
     for case in CASES {
         report.ran += 1;
-        for violation in run_case(case, &make).await {
+        for violation in run_case(case, &make, &mut report.redirects).await {
             report.failures.push((case, violation));
         }
     }
@@ -232,7 +293,11 @@ where
     );
 }
 
-async fn run_case<H, F>(case: OutboundCase, make: &F) -> Vec<OutboundViolation>
+async fn run_case<H, F>(
+    case: OutboundCase,
+    make: &F,
+    redirects: &mut Vec<RedirectTally>,
+) -> Vec<OutboundViolation>
 where
     H: OutboundHttp,
     F: Fn(&OutboundSettings) -> H,
@@ -259,7 +324,7 @@ where
             None,
         ),
         OutboundCase::UntrustedCa => return run_untrusted_ca(make).await,
-        OutboundCase::Redirect => return run_redirect(make).await,
+        OutboundCase::Redirect => return run_redirect(make, redirects).await,
         OutboundCase::Unencoded => return run_unencoded(make).await,
         OutboundCase::NameMismatch => return run_name_mismatch(make).await,
     };
@@ -408,10 +473,11 @@ async fn refused_attempts<H: OutboundHttp>(
     violations
 }
 
-/// 移動先へ直接届くことを先に確かめ（対照）、移動先の要求 0 件増を「追わなかった」と読めるようにする。
+/// 移動先へ直接届くことを先に確かめ（対照）、その後の移動先の増分 0 件を「追わなかった」と読めるようにする。
 ///
 /// 行と `Location` の形ごとに受け口とクライアントを作り直し、違反が出た最初の組で終える。
-async fn run_redirect<H, F>(make: &F) -> Vec<OutboundViolation>
+/// 全て通れば、[`repeat_redirects`] で 20 件ずつ続けて送る。
+async fn run_redirect<H, F>(make: &F, tallies: &mut Vec<RedirectTally>) -> Vec<OutboundViolation>
 where
     H: OutboundHttp,
     F: Fn(&OutboundSettings) -> H,
@@ -435,27 +501,28 @@ where
     if let Some(violation) = judge(OutboundCase::Success, outcome, started.elapsed(), limit) {
         return vec![violation];
     }
-    if next.requests() != 1 {
+    let Some(control) = next.settled_counts() else {
+        return vec![OutboundViolation::Setup];
+    };
+    if control.requests != 1 {
         return vec![OutboundViolation::RequestCount];
     }
 
-    // 別の host への絶対 URL を先に流す。次が同じ host の相対パス。
-    let locations = [next_url.as_str(), "/next"];
     for (status, method) in REDIRECTS {
-        for location in locations {
-            let response = format!(
-                "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"
-            );
-            let Ok(origin) = Peer::start(&ca, HOST, Behavior::Answer(response.into_bytes())) else {
+        // 別の host の絶対 URL、同じ host の相対パス、同じ host の絶対 URL の順に流す。
+        for form in 0..3 {
+            let location = |origin: SocketAddr| match form {
+                0 => next_url.clone(),
+                1 => "/next".to_owned(),
+                _ => format!("https://{HOST}:{}/next", origin.port()),
+            };
+            let Ok(origin) =
+                Peer::start_at(&ca, HOST, |address| redirecting(status, &location(address)))
+            else {
                 return vec![OutboundViolation::Setup];
             };
             let client = make(&settings(origin.address()));
-            let mut request = OutboundRequest::new(method, contract_url(origin.address()));
-            if method == OutboundMethod::Post {
-                request = request
-                    .with_header("x-test", SecretString::new("v"))
-                    .with_body(SecretString::new("a=1"));
-            }
+            let request = redirect_request(method, contract_url(origin.address()));
             let outcome = send_within(&client, request, limit + MARGIN).await;
 
             let mut violations = Vec::new();
@@ -467,10 +534,15 @@ where
                 }
                 Some(Ok(_)) => None,
             });
-            if origin.requests() != 1 {
+            let (Some(at_origin), Some(at_next)) = (origin.settled_counts(), next.settled_counts())
+            else {
+                violations.push(OutboundViolation::Setup);
+                return violations;
+            };
+            if at_origin.requests != 1 {
                 violations.push(OutboundViolation::RequestCount);
             }
-            if next.requests() != 1 {
+            if reached(control, at_next) {
                 violations.push(OutboundViolation::RedirectFollowed);
             }
             if !violations.is_empty() {
@@ -478,7 +550,128 @@ where
             }
         }
     }
+
+    repeat_redirects(make, &ca, &next, control, &next_url, tallies).await
+}
+
+/// 同じクライアントで続けて送り、20 件目だけ破る形も見る。生の口で違反が出たら、絞った口は流さない。
+///
+/// `control` は移動先の対照の件数で、以後の増分を「追った」と数える。
+async fn repeat_redirects<H, F>(
+    make: &F,
+    ca: &TestCa,
+    next: &Peer,
+    control: Counts,
+    next_url: &str,
+    tallies: &mut Vec<RedirectTally>,
+) -> Vec<OutboundViolation>
+where
+    H: OutboundHttp,
+    F: Fn(&OutboundSettings) -> H,
+{
+    for scoped in [false, true] {
+        let Ok(origin) = Peer::start(ca, HOST, redirecting(308, next_url)) else {
+            return vec![OutboundViolation::Setup];
+        };
+        let settings =
+            settings_for(ca, origin.address(), AMPLE_LIMIT).with_address(NEXT_HOST, next.address());
+        let client = make(&settings);
+        let (tally, mut violations) = if scoped {
+            // 移動先も載せ、止めた理由が許可リストではなく 3xx になるようにする。
+            let Ok(id) = ConnectionId::new("redirect-contract") else {
+                return vec![OutboundViolation::Setup];
+            };
+            let urls = [contract_url(origin.address()), next_url.to_owned()];
+            let Ok(allowlist) = OutboundAllowlist::new(id, urls) else {
+                return vec![OutboundViolation::Setup];
+            };
+            let wrapped = ConnectionOutbound::new(&allowlist, &client);
+            redirect_attempts(&wrapped, &origin, scoped).await
+        } else {
+            redirect_attempts(&client, &origin, scoped).await
+        };
+        let (Some(at_origin), Some(at_next)) = (origin.settled_counts(), next.settled_counts())
+        else {
+            violations.push(OutboundViolation::Setup);
+            return violations;
+        };
+        tallies.push(RedirectTally {
+            origin_requests: at_origin.requests,
+            next_connections: at_next.connections - control.connections,
+            ..tally
+        });
+        if at_origin.requests != tally.attempts {
+            violations.push(OutboundViolation::RequestCount);
+        }
+        if reached(control, at_next) {
+            violations.push(OutboundViolation::RedirectFollowed);
+        }
+        if !violations.is_empty() {
+            return violations;
+        }
+    }
     Vec::new()
+}
+
+/// `origin` へ最大 [`REDIRECT_ATTEMPTS`] 回送り、最初の違反で止める。受け口の件数は呼び出し側が入れる。
+///
+/// `scoped` なら `Err(Redirected)`、そうでなければ 308 の `Ok` を求める。
+async fn redirect_attempts<C: OutboundHttp>(
+    client: &C,
+    origin: &Peer,
+    scoped: bool,
+) -> (RedirectTally, Vec<OutboundViolation>) {
+    let mut tally = RedirectTally {
+        attempts: 0,
+        returned: 0,
+        refused: 0,
+        origin_requests: 0,
+        next_connections: 0,
+    };
+    let mut violation = None;
+    while tally.attempts < REDIRECT_ATTEMPTS && violation.is_none() {
+        tally.attempts += 1;
+        let request = redirect_request(OutboundMethod::Post, contract_url(origin.address()));
+        violation = match send_within(client, request, AMPLE_LIMIT + MARGIN).await {
+            None => Some(OutboundViolation::NotResolved),
+            Some(Ok(response)) => {
+                if (300..=399).contains(&response.status()) {
+                    tally.returned += 1;
+                }
+                (scoped || response.status() != 308).then_some(OutboundViolation::WrongStatus)
+            }
+            Some(Err(OutboundError::Redirected)) if scoped => {
+                tally.refused += 1;
+                None
+            }
+            Some(Err(_)) => Some(OutboundViolation::Failed),
+        };
+    }
+    (tally, violation.into_iter().collect())
+}
+
+/// `location` への 3xx を返して閉じる受け口の振る舞い。
+fn redirecting(status: u16, location: &str) -> Behavior {
+    let response = format!(
+        "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    Behavior::Answer(response.into_bytes())
+}
+
+/// 3xx のケースの要求。POST は本文を持つ（値はダミー）。
+fn redirect_request(method: OutboundMethod, url: String) -> OutboundRequest {
+    let request = OutboundRequest::new(method, url);
+    if method != OutboundMethod::Post {
+        return request;
+    }
+    request
+        .with_header("x-test", SecretString::new("v"))
+        .with_body(SecretString::new("a=1"))
+}
+
+/// 移動先の接続か要求が、対照より増えたか。
+fn reached(control: Counts, now: Counts) -> bool {
+    now.connections != control.connections || now.requests != control.requests
 }
 
 /// 本文の大きさごとに受け口とクライアントを作り直し、違反が出た最初の行で終える。

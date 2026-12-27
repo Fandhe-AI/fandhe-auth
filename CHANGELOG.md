@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-minimal-host` の外向き通信の契約テストのケース `OutboundCase::Redirect` を強めた（`TASK-401` 8/8・`HOST-7`・`RVPG-51`・`LIB-12`）。POST の 300・304〜306 と、同じ host の絶対 URL の `Location` を足し、移動先は接続も 0 件を求める。続けて、生の口と `ConnectionOutbound` で包んだ口へ 20 件ずつ送り、件数の一覧 `RedirectTally` を `OutboundReport::redirects` で読めるようにした。名前と印の要否は人の確認待ち。
+  移行: 3xx は状態コードのまま `Ok` で 1 回返し、移動先へ接続せず、同じ要求を送り直さない。同じクライアントで何件目でも同じに扱う。
 - **破壊的変更**: `fandhe-auth-minimal-host` の外向き通信の契約テスト（`run_outbound_contract`・`assert_outbound_contract`）で、CA の限定を正しい証明書・信頼しない CA の各 20 件にし、名前の不一致のケース `OutboundCase::NameMismatch` を足した（9 件。`TASK-401` 7/8・`HOST-7`・`RVPG-50`・`LIB-12`）。`OutboundViolation` に `SucceededWithWrongName`・`HandshakeCount` を追加した。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: 名前の一致しない証明書を `OutboundError::Tls` で拒み、握手を終えない。拒否を記憶して接続を省かない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、期限の範囲の表 `contract::session::session_lifetime_cases`（3 件）を追加し、`suite::session` の表にも入れた（`TASK-223`・`SESS-18`・`HOST-17`・`LIB-12`）。期限が作成時刻以前の行と、作成から 24 時間を超える行を、保存先が `StoreError::Rejected` で拒否して何も残さないことを確かめる。ちょうど 24 時間は通す。試験の準備の口 `SessionPresentedSeed` は、行を作る関数を通らない書き込みの代わりにも使う。名前は仮称で人の確認待ち。

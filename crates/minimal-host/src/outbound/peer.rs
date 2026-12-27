@@ -120,6 +120,15 @@ impl Peer {
         dns_name: &str,
         behavior: Behavior,
     ) -> Result<Self, CertError> {
+        Self::start_with(ca, dns_name, |_| behavior, None)
+    }
+
+    /// [`Self::start`] と同じ。振る舞いは、待ち受けの番地が決まってから `behavior` で作る。
+    pub(super) fn start_at(
+        ca: &TestCa,
+        dns_name: &str,
+        behavior: impl FnOnce(SocketAddr) -> Behavior,
+    ) -> Result<Self, CertError> {
         Self::start_with(ca, dns_name, behavior, None)
     }
 
@@ -130,13 +139,13 @@ impl Peer {
         behavior: Behavior,
         expected: Vec<u8>,
     ) -> Result<Self, CertError> {
-        Self::start_with(ca, dns_name, behavior, Some(expected.into()))
+        Self::start_with(ca, dns_name, |_| behavior, Some(expected.into()))
     }
 
     fn start_with(
         ca: &TestCa,
         dns_name: &str,
-        behavior: Behavior,
+        behavior: impl FnOnce(SocketAddr) -> Behavior,
         expected: Option<Arc<[u8]>>,
     ) -> Result<Self, CertError> {
         let (cert, key) = ca.issue(dns_name)?;
@@ -149,6 +158,7 @@ impl Peer {
         let config = Arc::new(config);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| CertError)?;
         let address = listener.local_addr().map_err(|_| CertError)?;
+        let behavior = behavior(address);
         let counters = Arc::new(Counters::default());
         let shared = Arc::clone(&counters);
         let accept = thread::spawn(move || {
