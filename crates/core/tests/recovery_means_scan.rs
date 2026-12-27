@@ -62,6 +62,16 @@ const MIN_SCANNED_FILES: usize = 100;
 
 const RECOVERY_SCOPE: &str = "RecoveryPasskeyRegistration";
 
+/// 行全体か、行末コメント（`//`）の手前が `ends` を満たすか。
+///
+/// 文字列の中の `//` でも切るが、行全体の判定も残すので、項目の終わりが遅れる側には働かない。
+fn ends_line(line: &str, ends: impl Fn(&str) -> bool) -> bool {
+    ends(line)
+        || line
+            .match_indices("//")
+            .any(|(i, _)| ends(line[..i].trim_end()))
+}
+
 /// 行コメントと `#[cfg(test)]` の付いた項目を除いた本番部。
 ///
 /// 項目の終わりは rustfmt の字下げで見る。文字列の中の括弧を数えないためで、早く終わる側の誤りは検出が増える。
@@ -79,17 +89,18 @@ fn production(src: &str) -> String {
         while first.is_empty() || first.starts_with("#[") {
             first = lines.next().expect("cfg(test) の項目が無い").trim();
         }
-        if first.ends_with([';', ',', '}']) {
+        if ends_line(first, |s| s.ends_with([';', ',', '}'])) {
             continue;
         }
         let close = format!("{indent}}}");
         let mut opened = first.ends_with('{');
         loop {
             let l = lines.next().expect("cfg(test) の項目が閉じない").trim_end();
-            let closes = l
-                .strip_prefix(&close)
-                .is_some_and(|t| t.chars().all(|c| matches!(c, ';' | ',' | ')')));
-            if closes || (!opened && l.ends_with(';')) {
+            let closes = ends_line(l, |s| {
+                s.strip_prefix(&close)
+                    .is_some_and(|t| t.chars().all(|c| matches!(c, ';' | ',' | ')')))
+            });
+            if closes || (!opened && ends_line(l, |s| s.ends_with(';'))) {
                 break;
             }
             opened |= l.ends_with('{');
@@ -351,4 +362,20 @@ fn scanner_strips_only_test_items() {
     assert_eq!(production(src), "fn keep() {}\nfn last() {}\n");
     assert!(is_test_path("a/tests/b.rs") && is_test_path("x_tests.rs"));
     assert!(!is_test_path("a/fake.rs"));
+}
+
+// 行末コメントが付いても項目の終わりを見つけ、直後の本番行を走査に残す。
+#[test]
+fn scanner_keeps_lines_after_test_items_with_trailing_comments() {
+    for item in [
+        "#[cfg(test)]\nmod a; // 注",
+        "#[cfg(test)] mod a; // 注",
+        "#[cfg(test)]\nuse a::B; // https://example.invalid",
+        "#[cfg(test)]\nconst U: &str = \"https://example.invalid\";",
+        "#[cfg(test)]\nstatic A: u8 =\n    0; // 注",
+        "#[cfg(test)]\nmod t {\n    External\n} // 注",
+    ] {
+        let src = format!("{item}\nfn keep() {{}}\n");
+        assert_eq!(production(&src), "fn keep() {}\n", "{item}");
+    }
 }
