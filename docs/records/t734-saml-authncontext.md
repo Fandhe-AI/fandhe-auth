@@ -283,7 +283,8 @@ SAML の認証コンテキストの対応表の欄 `authn_context_map` が既に
 ### 5. 後の段への申し送り
 
 - 5/6（#5708）: 流す試験は `saml_trusted_map_tests.rs` の 2 件と `saml_unmapped_value_tests.rs` の 3 件
-  （`cargo test -p fandhe-auth-core --locked --lib plg_16_saml`）。SAML の組は「未実行（0 件）」と書き、合格と書かない。
+  （`cargo test -p fandhe-auth-core --locked --lib plg_16_saml`。この絞り込みは名前に `plg_16_saml` を含む 14 件を流し、
+  数えるのはそのうち上の 5 件）。SAML の組は「未実行（0 件）」と書き、合格と書かない。
 - 6/6（#5709）: 利用者の答えと反映の手順を記録する。反映は `04-behavior/` が先で、02 は書き換えず追記にする。
   spec repo への PR は利用者の指示を待つ。
 
