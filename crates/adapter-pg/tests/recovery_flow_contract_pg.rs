@@ -8,15 +8,15 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialStore, NewCredential, PrincipalId, Recorded, RecoveryCompletion,
-    RecoveryFlowStore, RecoveryStart, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    RecoveryFlowStore, RecoveryStart, SessionId, SessionScope, SessionScopeAssignment,
+    SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
     recovery_flow::{
         CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart,
-        RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryObservation, RecoverySeedPlan,
-        StartInjection,
+        RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryFlowUnscopedSessionSeed,
+        RecoveryObservation, RecoverySeedPlan, StartInjection,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -116,6 +116,25 @@ impl RecoveryFlowSeed for Store {
                 .await?;
             revoc
                 .seed_session_client(&plan.other_session, &plan.other_client)
+                .await
+        }
+    }
+}
+
+impl RecoveryFlowUnscopedSessionSeed for Store {
+    fn seed_unscoped_session(
+        &self,
+        principal: &PrincipalId,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        async move {
+            // 完了の照会と同じ鍵で置き、スコープは付けない（`auth_time` は入る）。
+            PgSessionStore::new(pool.clone())
+                .seed_session(session, 1, 1, EXPIRES)
+                .await?;
+            PgRevocationStore::new(pool)
+                .seed_session_principal(session, principal)
                 .await
         }
     }
@@ -244,6 +263,27 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
         }
     }
     assert_eq!((report.executed(), report.failed()), (3, 0));
+
+    // スコープが未保存のセッションの表（TASK-753 6/6）。`SUITE` には含まれないので別に流す。
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::unscoped_session_cases(),
+    )
+    .await;
+    for o in report.outcomes() {
+        if let Some(f) = o.failure() {
+            eprintln!("case {} failed: {f}", o.id());
+        }
+    }
+    assert_eq!((report.executed(), report.failed()), (1, 0));
+    // 置いた 1 行にスコープが付いていない（成功の完了で失効するので、失効は問わない）。
+    let unscoped: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE scope IS NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+    assert_eq!(unscoped, 1, "unscoped session row");
 
     // 全ケースの後に、旧い passkey を消したのに有効な passkey が無い本人が残っていない。
     let locked: i64 = sqlx::query_scalar(LOCKED_OUT)

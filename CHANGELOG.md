@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の `suite::recovery_flow` の境界に試験の準備の口 `contract::recovery_flow::RecoveryFlowUnscopedSessionSeed` を足し、表 `contract::recovery_flow::unscoped_session_cases`（1 件。`IDLK-16/complete-unscoped-session`）も流すようにした（`TASK-753`・`IDLK-16`・`LIB-12`）。スコープが未保存のセッション（外部ログインの完了直後の形）では、本人のものでも復旧を完了できないことを確かめる。名前は仮称で人の確認待ち。
+  移行: `RecoveryFlowUnscopedSessionSeed` を実装する。完了は、スコープが未保存のセッションを、未知のセッションと同じ拒否で断り、何も変えない。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::IssuedTokenSet` が、refresh の値と期限の代わりに `NewRefresh` を持つ形になった（`new` は 3 引数で、戻り値は `Option<Self>` から `Self` に変わった。`refresh` は `&NewRefresh` を返し、`refresh_expires_at_ms` は削除）。`AuthCodeStore::exchange_auth_code` の実装には、交換と同じ原子的な操作の中で refresh の系列（持ち主はコードのセッション）と最初の refresh を保存し、コードの再提示で系列の全部を失効させて系列の全 `jti` の失効の記録と失効の通知を書き、保存済みの値か `jti` と重なる交換は何も変えずに `StoreError::Unknown` を返す義務が増える（`TASK-594`・`AUDB-10`・`AUDB-18`・`D-2026-12-25-4`。重複と通知の扱いは仮置き・人の確認待ち）。
   移行: 呼び出し側は jti・値・期限から `NewRefresh` を作って渡し（空の値は `NewRefresh::new` が `None` で拒む）、`IssuedTokenSet::new` の結果に付けた `?`・`.unwrap()` などを外し、期限は `refresh().expires_at_ms()` で読む。実装側は上の義務を足し、交換で出した refresh が `rotate_refresh` で回転できることを確かめる。
 - **破壊的変更**: `fandhe-auth-db-tests` に、交換で始まる系列の表 `code_lineage_cases`（`contract/token/exchange_lineage.rs`。6 件。名前は仮称。保存済みの refresh の値か `jti` と重なる交換が `Unknown` で何も残さないことと、コードの再提示と回転の同時のケースを含む）を追加して `suite::token` に入れ（境界に `AuthCodeInterruptedExchange` が増える）、`ExchangeInjection` に `AfterLineageStart`・`AfterLineageRevoke` を足した（`fandhe-auth-minimal-host` が公開する同名の `ExchangeInjection` にも同じ 2 つが増えた）。失効の前後の表 `session_revoked_token_cases` は、交換で出した refresh を回転する形になった（`LIB-12`）。

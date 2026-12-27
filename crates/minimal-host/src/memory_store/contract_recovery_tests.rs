@@ -51,6 +51,23 @@ impl recovery_flow::RecoveryFlowSeed for MemoryStore {
     }
 }
 
+impl recovery_flow::RecoveryFlowUnscopedSessionSeed for MemoryStore {
+    async fn seed_unscoped_session(
+        &self,
+        principal: &PrincipalId,
+        session: &SessionId,
+    ) -> Result<(), StoreError> {
+        let row = SessionRow {
+            auth_time_ms: None,
+            ..SessionRow::new(Some(principal.clone()), 0, i64::MAX)
+        };
+        self.atomically(|s| {
+            s.sessions.insert(sha256_session(session), row);
+            Ok(())
+        })
+    }
+}
+
 impl recovery_flow::RecoveryFlowInterruptedComplete for MemoryStore {
     async fn complete_recovery_interrupted(
         &self,
@@ -426,6 +443,11 @@ fn audb_54_recovery_complete() {
 #[test]
 fn audb_54_recovery_session_condition() {
     run_table(recovery_flow::session_condition_cases());
+}
+
+#[test]
+fn idlk_16_recovery_unscoped_session() {
+    run_table(recovery_flow::unscoped_session_cases());
 }
 
 #[test]
