@@ -26,6 +26,8 @@ use crate::session_value::completion_tests::{
 
 /// 復旧セッションの値の乱数の seed。
 const RECOVERY_SEED: u64 = 40_000;
+/// 復旧の完了に渡す新しい復旧コードの秘密部を作る乱数の seed。秘密部は直書きせず実行時に作る。
+const CODE_SEED: u64 = 50_000;
 /// 外部ログインのセッションの乱数の seed と系譜 ID。
 const EXTERNAL: u8 = 2;
 /// 起点を持つ比較用のセッションの乱数の seed と系譜 ID。
@@ -81,7 +83,7 @@ fn recover(
     );
     let code = NewRecoveryCode::new(
         RecoveryCodeId::new(vec![ADDED]).expect("code id"),
-        SecretString::new("tst-code"),
+        foreign_value(CODE_SEED),
     )
     .expect("code");
     block_on(complete_recovery_ledger_first(
