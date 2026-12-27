@@ -365,6 +365,20 @@ const COUNT_ATTEMPTS: &str =
     "SELECT count(*) FROM registration_attempts WHERE principal_id = ANY($1)";
 
 impl InvitationReadBack for Store {
+    fn read_redeemed_contact(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send {
+        let id = principal.as_bytes().to_vec();
+        async move {
+            sqlx::query_scalar("SELECT contact FROM principal_contacts WHERE principal_id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)
+        }
+    }
+
     fn count_redemption_effects(
         &self,
         principals: &[PrincipalId],
@@ -485,7 +499,8 @@ impl M6Store {
             return injected;
         }
         sqlx::query(
-            "INSERT INTO principal_contacts (principal_id, contact, at_ms) VALUES ($1, $2, $3)",
+            "INSERT INTO principal_contacts (principal_id, contact, at_ms, contact_key) \
+            VALUES ($1, $2, $3, lower($2))",
         )
         .bind(principal)
         .bind(contact)
@@ -614,6 +629,13 @@ impl InvitationInterruptedRedeem for M6Store {
 }
 
 impl InvitationReadBack for M6Store {
+    fn read_redeemed_contact(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send {
+        self.store.read_redeemed_contact(principal)
+    }
+
     fn count_redemption_effects(
         &self,
         principals: &[PrincipalId],
@@ -672,14 +694,16 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (6, 0));
+    assert_eq!((report.executed(), report.failed()), (7, 0));
 
     // 注入 300 + 同時 100 + 再試行 700 + 連絡先つきの同時 100 + IDLK-26 の連絡先なし 100・連絡先つきの対照 100。
     // AUDB-15 の重複は試行 10 × 4 種で、招待 80（未消費で残るのは連絡先の重複の 10）・本人 70。
-    // 未消費で残るのは連絡先なしの 100 と上の 10 だけ。本人・credential・記録・role・冪等の記録・連絡先は 1 件ずつ。
+    // 大文字小文字の変種は試行 10 で、招待 40（未消費で残るのは変種の 20）・本人 20（元の値と電話番号）。
+    // 同時の受諾は試行 10 × 64 件で、招待 640（未消費で残るのは負けた 630）・本人 10。
+    // 未消費で残るのは連絡先なしの 100 と上の 10・20・630 だけ。本人・credential・記録・role・冪等の記録・連絡先は 1 件ずつ。
     assert_eq!(
         count(&pool, "SELECT count(*) FROM invitations").await,
-        1_480
+        2_160
     );
     assert_eq!(
         count(
@@ -687,7 +711,7 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
             "SELECT count(*) FROM invitations WHERE consumed = FALSE"
         )
         .await,
-        110
+        760
     );
     for sql in [
         "SELECT count(*) FROM principals",
@@ -696,11 +720,11 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
         "SELECT count(*) FROM principal_roles",
         "SELECT count(*) FROM registration_attempts",
     ] {
-        assert_eq!(count(&pool, sql).await, 1_370);
+        assert_eq!(count(&pool, sql).await, 1_400);
     }
     assert_eq!(
         count(&pool, "SELECT count(*) FROM principal_contacts").await,
-        1_370
+        1_400
     );
 
     pool.close().await;
@@ -909,8 +933,8 @@ async fn m6_1_is_caught_by_the_injection_case() {
     let failed: Vec<usize> = (0..report.executed())
         .filter(|i| report.outcomes()[*i].failure().is_some())
         .collect();
-    assert_eq!(report.executed(), 6);
-    assert_eq!(failed, vec![0, 2, 5]);
+    assert_eq!(report.executed(), 7);
+    assert_eq!(failed, vec![0, 2, 5, 6]);
 
     pool.close().await;
     running.stop().expect("stops");

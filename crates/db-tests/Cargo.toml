@@ -1,6 +1,6 @@
 [package]
 name = "fandhe-auth-db-tests"
-description = "fandhe-auth の DB 契約テスト"
+description = "fandhe-auth の契約テスト（保存先の契約と外部ログイン Plugin の契約）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-fandhe-auth-core = { path = "../core", version = "=0.0.5" }
+fandhe-auth-core = { path = "../core", version = "=0.0.6" }
 # PresentedRecoveryCode の秘密部の型（SecretString。SECR-30・SECR-31）。許可表の行は既にある。
-fandhe-auth-secret = { path = "../secret", version = "=0.0.5" }
+fandhe-auth-secret = { path = "../secret", version = "=0.0.6" }
+
+[dev-dependencies]
+# 試験専用: 外部ログイン Plugin の契約テストに渡す S256 の計算（`CodeChallengeSource`。SHA-256 は自作しない。DPOL-47）。
+# 既に Cargo.lock にある版（core と plugin-oidc の dev 依存と同じ）。本番の依存の木に入れない。
+# D-2026-12-14-1 の常設の承認の範囲と読む（Claude の読み）。
+ring = { version = "0.17.14", default-features = false }

@@ -14,17 +14,37 @@ use sqlx::PgPool;
 use crate::invitation::{CHANGE_RECORDS_SCHEMA, PRINCIPALS_SCHEMA};
 use crate::session::kind_name;
 
+/// `contact` 列の形の CHECK の式。`Contact::new` が受ける 2 つの形（メールアドレス・E.164 の電話番号）と同じ集合にする。
+macro_rules! contact_form {
+    () => {
+        "(length(contact) <= 254 AND contact ~ \
+        '^[a-zA-Z0-9.!#$%&''*+/=?^_`{|}~-]+@[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\
+        ([.][a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$') \
+        OR contact ~ '^[+][1-9][0-9]{0,14}$'"
+    };
+}
+pub(crate) use contact_form;
+
 pub(crate) const CONTACT_PK: &str = "principal_contacts_principal_id_key";
 pub(crate) const CONTACT_UNIQUE: &str = "principal_contacts_contact_key";
 pub(crate) const ROLE_PK: &str = "principal_roles_principal_id_key";
 
-/// 連絡先は正規化せず完全一致で保存する（正規形は TASK-253 で決まるまで未決）。時刻は UTC ミリ秒の整数（AUDB-16）。
-pub(crate) const CONTACTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_contacts (\
+/// 連絡先は元の値を保存し、一意は比較用キーの列で守る。列には `Contact::comparison_key` を書き、CHECK で元の値との食い違いを拒否する
+/// （受ける形と比べ方は利用者の答え。#1733・2026-12-27。spec の `D-2026-12-27-1` の (3)(e)）。元の値の CHECK は `Contact::new` が受ける形と長さに合わせる（食い違いは
+/// `principal_contract_pg` の境界の値で確かめる）。
+/// 時刻は UTC ミリ秒の整数（AUDB-16）。
+pub(crate) const CONTACTS_SCHEMA: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS principal_contacts (\
     principal_id bytea NOT NULL REFERENCES principals (principal_id), \
-    contact text COLLATE \"C\" NOT NULL CHECK (length(contact) > 0), \
+    contact text COLLATE \"C\" NOT NULL \
+    CONSTRAINT principal_contacts_contact_form CHECK (",
+    contact_form!(),
+    "), \
+    contact_key text COLLATE \"C\" NOT NULL CHECK (contact_key = lower(contact)), \
     at_ms bigint NOT NULL, \
     CONSTRAINT principal_contacts_principal_id_key PRIMARY KEY (principal_id), \
-    CONSTRAINT principal_contacts_contact_key UNIQUE (contact))";
+    CONSTRAINT principal_contacts_contact_key UNIQUE (contact_key))"
+);
 
 pub(crate) const ROLES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_roles (\
     principal_id bytea NOT NULL REFERENCES principals (principal_id), \
@@ -36,8 +56,8 @@ const SEED_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)"
 
 /// 状態の挿入と記録を 1 文で書く。本人が居なければ 0 行（本人を作らず、上書きもしない）。
 const REGISTER_CONTACT: &str = "WITH ins AS (\
-    INSERT INTO principal_contacts (principal_id, contact, at_ms) \
-    SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM principals WHERE principal_id = $1) \
+    INSERT INTO principal_contacts (principal_id, contact, at_ms, contact_key) \
+    SELECT $1, $2, $3, $5 WHERE EXISTS (SELECT 1 FROM principals WHERE principal_id = $1) \
     RETURNING principal_id) \
     INSERT INTO change_records (principal_id, kind) \
     SELECT ins.principal_id, k FROM ins CROSS JOIN unnest($4::text[]) AS k";
@@ -139,6 +159,8 @@ struct Write {
     sql: &'static str,
     principal: Vec<u8>,
     value: String,
+    /// 連絡先の一意の比較用キー（`$5`）。role の書き込みには無い。
+    contact_key: Option<String>,
     at_ms: i64,
     kinds: Vec<String>,
 }
@@ -161,6 +183,7 @@ fn contact_write(registration: Recorded<ContactRegistration>) -> Result<Write, S
         sql: REGISTER_CONTACT,
         principal: change.principal().as_bytes().to_vec(),
         value: change.contact().as_str().to_owned(),
+        contact_key: Some(change.contact().comparison_key().to_owned()),
         at_ms: change.at_ms(),
         kinds: kind_names(&records)?,
     })
@@ -174,6 +197,7 @@ fn role_write(assignment: Recorded<RoleAssignment>) -> Result<Write, StoreError>
         value: role_name(change.role())
             .ok_or(StoreError::Unknown)?
             .to_owned(),
+        contact_key: None,
         at_ms: change.at_ms(),
         kinds: kind_names(&records)?,
     })
@@ -183,11 +207,15 @@ fn role_write(assignment: Recorded<RoleAssignment>) -> Result<Write, StoreError>
 ///
 /// AUDB-49・LIFE-5: 本人が居なければ 0 行。一意の衝突は `classify_sqlx` が `AlreadyRegistered` にする。
 async fn execute<'e>(executor: impl sqlx::PgExecutor<'e>, write: Write) -> Result<u64, StoreError> {
-    sqlx::query(write.sql)
+    let mut query = sqlx::query(write.sql)
         .bind(write.principal)
         .bind(write.value)
         .bind(write.at_ms)
-        .bind(write.kinds)
+        .bind(write.kinds);
+    if let Some(contact_key) = write.contact_key {
+        query = query.bind(contact_key);
+    }
+    query
         .execute(executor)
         .await
         .map(|r| r.rows_affected())

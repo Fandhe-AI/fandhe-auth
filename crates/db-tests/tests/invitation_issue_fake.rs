@@ -347,6 +347,11 @@ impl InvitationIssueReadBack for Fake {
 }
 
 impl InvitationReadBack for Fake {
+    async fn read_redeemed_contact(&self, _: &PrincipalId) -> Result<Option<String>, StoreError> {
+        // 発行の表は読まない。成功と読まれる値は返さない。
+        Err(StoreError::Unknown)
+    }
+
     fn count_redemption_effects(
         &self,
         principals: &[PrincipalId],

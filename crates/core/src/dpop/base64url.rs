@@ -42,6 +42,22 @@ pub(crate) fn decode(input: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// [`decode`] が受け入れる入力かを、出力を作らずに確かめる（秘密値の形の検査用）。
+pub(crate) fn is_canonical(input: &[u8]) -> bool {
+    // 末尾の文字のうち、バイトにならない余りのビット。
+    let unused = match input.len() % 4 {
+        0 => 0,
+        2 => 0x0f,
+        3 => 0x03,
+        _ => return false,
+    };
+    input.iter().all(|&b| sextet(b).is_some())
+        && input
+            .last()
+            .and_then(|&b| sextet(b))
+            .is_none_or(|v| v & unused == 0)
+}
+
 fn sextet(b: u8) -> Option<u8> {
     match b {
         b'A'..=b'Z' => Some(b - b'A'),
@@ -58,7 +74,7 @@ mod shared_cases_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, encode};
+    use super::{decode, encode, is_canonical};
     use crate::dpop::test_support::enc;
 
     #[test]
@@ -89,6 +105,19 @@ mod tests {
     fn agcr_12_rejects_non_canonical_trailing_bits() {
         assert_eq!(decode(b"QR"), None);
         assert_eq!(decode(b"QUJ"), None);
+    }
+
+    #[test]
+    fn agcr_12_is_canonical_agrees_with_decode() {
+        let mut inputs: Vec<Vec<u8>> = vec![Vec::new(), b"Q".to_vec(), b"QUJDR".to_vec()];
+        for last in 0..=u8::MAX {
+            for head in [&b"Q"[..], b"QU", b"QUJ", b"Q Q", b"+Q"] {
+                inputs.push([head, &[last]].concat());
+            }
+        }
+        for input in inputs {
+            assert_eq!(is_canonical(&input), decode(&input).is_some(), "{input:?}");
+        }
     }
 
     #[test]
