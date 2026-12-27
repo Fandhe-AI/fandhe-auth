@@ -4,6 +4,7 @@
 //! 型・trait・ケースの名前は仮称で、人の確認待ち。失敗の理由は点の名前・試行・項目名・件数だけ（SECR-23〜27）。
 //! 4/6 は失敗の後の再試行（同じ復旧セッション）と、切れた後の残りのコードでの始め直し。
 //! 6/6 は開始の失敗の注入（`start`）・同時実行（`race`）と、一式の対応表 `SUITE`。
+//! 開始の拒否（秘密部の不一致・別の本人・存在しないコード）は [`rejection_cases`]（TASK-718。`SUITE` には含めない）。
 //! 5/6 は旧い passkey の全削除（失効の印）と失効の通知の記録が同じトランザクションで残る・戻ること。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
 
@@ -18,10 +19,12 @@ use std::fmt;
 use std::future::Future;
 
 mod race;
+mod rejection;
 mod session_condition;
 mod start;
 
 pub use race::race_cases;
+pub use rejection::rejection_cases;
 pub use session_condition::session_condition_cases;
 pub use start::{RecoveryFlowInterruptedStart, StartInjection, start_cases};
 

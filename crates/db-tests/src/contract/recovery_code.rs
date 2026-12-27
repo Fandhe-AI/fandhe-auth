@@ -1,13 +1,16 @@
 //! 領域「復旧コード」の契約テストの本体（TASK-590 3/4・4/4）。
 //!
 //! 同時消費と再提示のケース（ADB-4・AUDB-12）と、照合と消費の間に遅延（5 ms・50 ms）を入れたケースは戻り値だけで判定する。行数の確認は参照実装の試験が持つ。
+//! 別の本人の提示と秘密部の不一致の一様な拒否は [`rejection_cases`]（TASK-718。LIFE-24・THRT-25）。
 //! 失敗の理由は試行の番号と件数だけで、識別部・本人・秘密部を出さない（SECR-23〜27）。
 
 mod acting_session;
+mod rejection;
 
 pub use acting_session::{
     RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack, reissue_condition_cases,
 };
+pub use rejection::rejection_cases;
 
 use super::session::SessionValueHashSource;
 use super::{StoreFuture, join_all};
