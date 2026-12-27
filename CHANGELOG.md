@@ -9,8 +9,8 @@
 
 ### Added
 
-- **破壊的変更**: `fandhe-auth-core` の `db_contract::IssuedTokenSet` が、refresh の値と期限の代わりに `NewRefresh` を持つ形になった（`new` は 3 引数。`refresh` は `&NewRefresh` を返し、`refresh_expires_at_ms` は削除）。`AuthCodeStore::exchange_auth_code` の実装には、交換と同じ原子的な操作の中で refresh の系列（持ち主はコードのセッション）と最初の refresh を保存し、コードの再提示で系列の全部を失効させ、保存済みの値か `jti` と重なる交換は何も変えずに `StoreError::Unknown` を返す義務が増える（`TASK-594`・`AUDB-10`・`AUDB-18`・`D-2026-12-25-4`。重複と通知の扱いは仮置き・人の確認待ち）。
-  移行: 呼び出し側は jti・値・期限から `NewRefresh` を作って渡し、期限は `refresh().expires_at_ms()` で読む。実装側は上の義務を足し、交換で出した refresh が `rotate_refresh` で回転できることを確かめる。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::IssuedTokenSet` が、refresh の値と期限の代わりに `NewRefresh` を持つ形になった（`new` は 3 引数で、戻り値は `Option<Self>` から `Self` に変わった。`refresh` は `&NewRefresh` を返し、`refresh_expires_at_ms` は削除）。`AuthCodeStore::exchange_auth_code` の実装には、交換と同じ原子的な操作の中で refresh の系列（持ち主はコードのセッション）と最初の refresh を保存し、コードの再提示で系列の全部を失効させ、保存済みの値か `jti` と重なる交換は何も変えずに `StoreError::Unknown` を返す義務が増える（`TASK-594`・`AUDB-10`・`AUDB-18`・`D-2026-12-25-4`。重複と通知の扱いは仮置き・人の確認待ち）。
+  移行: 呼び出し側は jti・値・期限から `NewRefresh` を作って渡し（空の値は `NewRefresh::new` が `None` で拒む）、`IssuedTokenSet::new` の結果に付けた `?`・`.unwrap()` などを外し、期限は `refresh().expires_at_ms()` で読む。実装側は上の義務を足し、交換で出した refresh が `rotate_refresh` で回転できることを確かめる。
 - **破壊的変更**: `fandhe-auth-db-tests` に、交換で始まる系列の表 `contract::token::exchange_lineage::code_lineage_cases`（5 件。名前は仮称。保存済みの refresh の値か `jti` と重なる交換が `Unknown` で何も残さないことのケースを含む）を追加して `suite::token` に入れ（境界に `AuthCodeInterruptedExchange` が増える）、`ExchangeInjection` に `AfterLineageStart`・`AfterLineageRevoke` を足した。失効の前後の表 `session_revoked_token_cases` は、交換で出した refresh を回転する形になった（`LIB-12`）。
   移行: 契約テストを流す型に `AuthCodeInterruptedExchange` を実装し、足した 2 つの注入点を扱う。列挙を網羅して照合している箇所には腕を足す。
 - **破壊的変更**: `fandhe-auth-db-tests` に、期限の範囲の表 `contract::session::session_lifetime_cases`（3 件）を追加し、`suite::session` の表にも入れた（`TASK-223`・`SESS-18`・`HOST-17`・`LIB-12`）。期限が作成時刻以前の行と、作成から 24 時間を超える行を、保存先が `StoreError::Rejected` で拒否して何も残さないことを確かめる。ちょうど 24 時間は通す。試験の準備の口 `SessionPresentedSeed` は、行を作る関数を通らない書き込みの代わりにも使う。名前は仮称で人の確認待ち。

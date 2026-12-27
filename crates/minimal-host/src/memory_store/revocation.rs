@@ -196,6 +196,7 @@ pub(super) fn plan_of_whole_principal(state: &State, principal: &PrincipalId) ->
 
 impl MemoryStore {
     /// 認証セッション 1 件の失効。`notify` のときはそのセッションの系列も失効させて通知する。
+    /// `notify` でなくても、コードの交換で始めた系列は通知なしで失効する。
     ///
     /// 未知と失効済みは同じ拒否（`THRT-25`）。
     pub(super) fn end_session(
