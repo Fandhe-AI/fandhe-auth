@@ -12,6 +12,7 @@
 | `crates/<名前>` 以外のメンバーは走査の外 | ルートの `members` が全て `crates/<1 段の名前>` で、走査する本番の crate と試験専用の一覧の和と一致することを固定する |
 | 種の型に無い秘密の型を、動詞でない名前の関数で受けると通る | G7 |
 | 外部の trait の実装のメソッドは、公開の関数に数えない | G8 |
+| 本体の総称の trait の宣言は型引数のままで G1 の候補にならず、実装の側で秘密の型が入る | G8 |
 
 ## 規則
 
@@ -20,7 +21,9 @@
   - マクロの変数の型名（`$name`）は表の行にしない。`pending_authz.rs` の `opaque_secret!` の呼び出しが `PendingAuthzNonce`・`PendingAuthzState` の 2 つであることを固定し、ほかの場所は違反。
   - 表にだけ残る行も違反。
 - G8: 本番に宣言の無い trait の実装のメソッドが、秘密の型を引数・囲みの型引数・trait の型引数・`self` で受けるか、検証の動詞で始まれば違反。
-  除くのは `Debug::fmt` と `Drop::drop` の 2 つだけ。本体の trait は、宣言の側が G1 に掛かる。
+  除くのは `Debug::fmt` と `Drop::drop` の 2 つだけ。
+  本番に宣言のある trait の実装は、秘密の型を引数・囲みの型引数・trait の型引数で受け、宣言の側が G1 の候補でも口を取る形でもなければ違反
+  （非公開の trait は除く。同じ綴りの trait とメソッドの宣言は全てが満たすこと）。`self` の受け手と動詞の名前は、実装の側では見ない。
 
 ## 測った件数（`origin/main` の `c479fad46` の上）
 
@@ -54,7 +57,9 @@
 1. 人が `LIB-15` の判定を記録し、crate を `scripts/check-crypto-primitives.sh` の分類と `main.rs` の `PRODUCTION` に足す。置き場は `crates/<名前>` にする。
 2. 提示された値の型は `main.rs` の `SEEDS` に足す。提示を受ける型でなければ、G7 の表に理由を書く。
 3. 検証の関数は口（`AttemptGate`）を引数で受け、`GATED` に 1 行足す。
-4. 呼び出しの試験（拒否なら進まない・1 回呼ぶ・種類と本人が合う）を足す（2026-12-22 の利用者の決定）。
+4. 呼び出しの試験（拒否なら進まない・1 回呼ぶ・種類と本人が合う）を足す（2026-12-24 の利用者の決定。#6475 のコメント。
+    [task-815-attempt-gate.md](task-815-attempt-gate.md) の「利用者の決定」では spec への記録はまだで、決定 ID は無い）。
+    期待を型と試験の両方で確かめることは `D-2026-12-22-10` の (3)(g)。
 
 ## 限界
 
@@ -63,6 +68,7 @@
 - G7 は `SecretString` だけを起点にする（`fandhe-auth-secret` が公開する型は今はこれだけ）。秘密を `String`・`Vec<u8>` で持つ型は見ない。
 - マクロが組み立てる名前、`derive` が作る比較などの実装は見えない。
 - trait は名前で見るので、本体の trait と同じ名前の外部の trait は本体の側と読む。`Debug`・`Drop` と同じ名前の別の trait の `fmt`・`drop` も除く。
+- 本体の trait を秘密の型に実装して `self` で受ける形（宣言が秘密の型を名指さず、動詞でもない）は、G1 にも G8 にも出ない。
 - G8 は戻り値だけに秘密の型が現れる形（外部の trait で秘密の型を作る形）を見ない。
 - `members` に書かれていない path 依存の crate（cargo が自動でメンバーにする形）と、別の workspace に置いた crate は見ない。
 - `scripts/check-crypto-primitives.sh` の照合は `crates/<1 段の名前>` のメンバーだけを見る。ほかの形は上の試験が落とす。
@@ -74,8 +80,9 @@
 `origin/main` の `c479fad46` を基点にした作業ツリーで実行した。
 
 - 変更の前の走査に穴の合成例（種の型に無い秘密の型を動詞でない関数で受ける形、外部の trait の実装 3 例）を足すと、違反は 0 件だった。
-- `cargo test -p fandhe-auth-core --test attempt_gate_scan --locked`: 終了コード 0（32 passed・0 failed）。
+- レビューの指摘の後、本体の総称の trait に秘密の型を入れる合成例を足すと、直す前の違反は 0 件だった。直した後は G8 が出て、実物のソースの違反は 0 件。
+- `cargo test -p fandhe-auth-core --test attempt_gate_scan --locked`: 終了コード 0（33 passed・0 failed）。
 - `cargo test -p fandhe-auth-core --test free_text_judgement_scan --locked`: 7 passed・0 failed。
 - `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。
-- `make test`: 終了コード 0（7240 passed・0 failed・346 ignored）。
+- `make test`: 終了コード 0（7241 passed・0 failed・346 ignored）。
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。

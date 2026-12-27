@@ -2,6 +2,7 @@
 //!
 //! G7 `SecretString` を欄か型引数に持つ公開の型（非公開の型を挟む形を含む）は、種の型か固定の表にある。
 //! G8 外部の trait の実装のメソッドは、秘密の型を受けず、検証の動詞で始まらない（`Debug::fmt`・`Drop::drop` を除く）。
+//! 本体の trait の実装は、秘密の型を引数・型引数で受けるなら、宣言の側が G1 に掛かる形（か非公開の trait）である。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use super::lex::{Func, closing, has, is, is_name};
 use super::selftest::{added, expect, mutated};
 use super::{
     Named, PRODUCTION, SEEDS, Unit, add_aliases, crates_dir, is_verb, judge, module_dir, named,
-    read_crates, real, script_list, unit,
+    read_crates, real, script_list, takes_gate, unit,
 };
 
 /// マクロが作る型の定義があるファイルと、そのマクロ・呼び出しの名前。
@@ -139,7 +140,28 @@ fn trait_name(part: &[String]) -> &str {
         .map_or("", String::as_str)
 }
 
-/// 本番に宣言の無い trait の実装のメソッド。本体の trait は、宣言の側が G1 に掛かる。
+/// 本体の trait のメソッドの宣言が、全て G1 の側で見える（候補になる・口を取る）か非公開か。宣言が無ければ偽。
+/// 型引数のまま受ける宣言は、動詞でなければ G1 の候補にならない。
+fn judged_at_declaration(units: &[&Unit], carriers: &[Named], from: &str, method: &str) -> bool {
+    let mut found = units
+        .iter()
+        .flat_map(|u| u.parsed.funcs.iter().map(move |f| (u.path.as_str(), f)))
+        .filter(|(_, f)| f.implements.is_none() && f.owner == from && f.name == method)
+        .peekable();
+    found.peek().is_some()
+        && found.all(|(path, d)| {
+            let secret = |t: &[String]| t.iter().any(|x| named(carriers, path, x));
+            !d.public
+                || is_verb(method)
+                || takes_gate(&d.input, &d.params)
+                || takes_gate(&d.outer, &d.outer_params)
+                || secret(&d.input)
+                || secret(&d.outer)
+                || secret(&d.output)
+        })
+}
+
+/// trait の実装のメソッド。本番に宣言の無い trait は受け手と名前も見る。
 fn foreign_methods(units: &[&Unit], carriers: &[Named], bad: &mut Vec<String>) {
     let ours: Vec<&str> = units
         .iter()
@@ -157,14 +179,16 @@ fn foreign_methods(units: &[&Unit], carriers: &[Named], bad: &mut Vec<String>) {
                 continue;
             };
             let from = trait_name(part);
-            if ours.contains(&from) || HARMLESS.contains(&(from, name.as_str())) {
+            if HARMLESS.contains(&(from, name.as_str())) {
                 continue;
             }
-            let takes = secret(input)
-                || secret(&f.outer)
-                || (has(part, &["<"]) && secret(part))
-                || (f.receiver && named(carriers, path, owner));
-            if takes || is_verb(name) {
+            let takes = secret(input) || secret(&f.outer) || (has(part, &["<"]) && secret(part));
+            let violates = if ours.contains(&from) {
+                takes && !judged_at_declaration(units, carriers, from, name)
+            } else {
+                takes || (f.receiver && named(carriers, path, owner)) || is_verb(name)
+            };
+            if violates {
                 bad.push(format!("G8 {path} {from} for {owner}::{name}"));
             }
         }
@@ -359,6 +383,27 @@ fn host26_scan_detects_foreign_trait_methods() {
     ] {
         let bad = added("zz-new/src/lib.rs", src);
         assert!(bad.is_empty(), "{src} {bad:?}");
+    }
+}
+
+#[test]
+fn host26_scan_detects_secrets_through_own_generic_traits() {
+    const SINK: &str = "pub trait Sink<T> { fn send(&self, v: T); }";
+    for imp in [
+        "impl Sink<PresentedRefresh> for X { fn send(&self, v: PresentedRefresh) {} }",
+        "impl Sink<SecretString> for X { fn send(&self, v: SecretString) {} }",
+        "impl<U: Into<SecretString>> Sink<U> for X { fn send(&self, v: U) {} }",
+    ] {
+        expect(&format!("{SINK} {imp}"), "G8");
+    }
+    // 宣言の側が G1 の候補になる形と、非公開の trait は、実装の側で数えない。
+    for src in [
+        "pub trait Own { fn run(&self, v: PresentedRefresh); } impl Own for X { fn run(&self, v: PresentedRefresh) {} }",
+        "pub trait Own<T> { fn verify(&self, v: T); } impl Own<PresentedRefresh> for X { fn verify(&self, v: PresentedRefresh) {} }",
+        "trait Own<T> { fn send(&self, v: T); } impl Own<PresentedRefresh> for X { fn send(&self, v: PresentedRefresh) {} }",
+    ] {
+        let bad = added("zz-new/src/lib.rs", src);
+        assert!(bad.iter().all(|b| !b.starts_with("G8")), "{src} {bad:?}");
     }
 }
 
