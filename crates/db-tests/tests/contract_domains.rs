@@ -1568,6 +1568,13 @@ fn own_session_revocation_table_has_seven_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn own_session_revocation_effect_table_has_three_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::own_session_revocation_effect_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
+}
+
+#[test]
 fn session_rotation_table_has_seven_cases_and_unknown_is_a_failure() {
     // 準備と操作の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::session_rotation_cases());

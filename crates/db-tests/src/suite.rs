@@ -419,6 +419,7 @@ contracts! {
         session::reauthentication_cases,
         session::session_list_cases,
         session::own_session_revocation_cases,
+        session::own_session_revocation_effect_cases,
         session::session_renewal_cases,
         session::session_renewal_count_cases,
         session::session_renewal_notice_cases,
