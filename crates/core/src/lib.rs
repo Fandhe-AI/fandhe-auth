@@ -52,6 +52,7 @@
 //! 本人のログアウト・他の全セッションの失効・1 件の失効の判定の入口は `session_logout` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`SESS-27`〜`SESS-29`・TASK-230 1/8・4/8・TASK-231 5/8）。
 //! 認証セッションの値の生成と保存用ハッシュは `session_value` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-213 2/8）。
 //! 高エントロピーの値を鍵なしの SHA-256 で保存する形は `keyless_hash` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 2/8）。
+//! 復旧の手段を 3 つに限る分類は `recovery_means` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-16`・TASK-753 3/6）。
 //! 低エントロピーの値を HMAC-SHA-256 で保存する形は `low_entropy_hmac` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 3/8）。
 //! 墓標の台帳へ先に書く 1 つの入口は `ledger_append` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-68`・`ORST-12`・TASK-616 3/8・6/8）。
 
@@ -311,6 +312,14 @@ mod recovery_code_issue;
 )]
 mod recovery_code_reissue;
 pub mod recovery_input;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement (LIB-15) and publicity are decided by a human; no production caller yet"
+    )
+)]
+mod recovery_means;
 pub mod recovery_notice;
 pub mod recovery_screen;
 pub mod return_to;

@@ -110,9 +110,10 @@ impl MemoryStore {
                 .get(change.principal())
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             if row.contact.is_some()
-                || s.principals.values().any(|p| {
-                    p.contact.as_ref().map(|c| c.as_str()) == Some(change.contact().as_str())
-                })
+                || s.principals
+                    .values()
+                    .filter_map(|p| p.contact.as_ref())
+                    .any(|c| c.comparison_key() == change.contact().comparison_key())
             {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }

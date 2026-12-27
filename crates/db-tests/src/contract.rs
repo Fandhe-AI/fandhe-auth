@@ -2,9 +2,10 @@
 //!
 //! - 契約の操作を呼び、戻り値だけで合否を決める。ケースの id は `ADB-N`、または根拠の行を引く `AUDB-N/<名前>`。
 //! - 表を足したら [`crate::suite`] の入口にも結線する（`tests/suite_entries.rs` が照合する）。
-//! - 表への登録は各領域の TASK が行う（今あるのは auth_code（`auth_code::cases`・`auth_code::session_validity_cases`・`auth_code::binding_mismatch_cases`〔TASK-609 5/8〕・`auth_code::grant_reflection_cases`〔TASK-609 6/8〕・途中失敗の注入の `auth_code::injection::injection_cases`〔TASK-619 3/4〕）・credential（`credential::lifecycle::lifecycle_cases` の一連と `credential::counter_race::counter_race_cases` の競合を含む）・device_request（`device_request::user_code_cases` の一意性を含む）・invitation（重複の巻き戻しを含む `invitation::cases` と発行の `invitation::issue::issue_cases`〔TASK-245 1/8〕と再招待の `invitation::reinvitation_cases`）・recovery_code（`recovery_code::cases` と再発行・失効の `recovery_code::reissue_cases` と書き込みの条件の `recovery_code::reissue_condition_cases`）・audit の追記（`audit::append_cases`・`audit::sector_kinds_cases`）・audit の失敗の監査（`audit::failure_cases`）・audit の写しの照合（`audit::copy::copy_cases`。TASK-499 5/6）・revocation の outbox の貸出（`outbox_lease_cases`）・revocation の失効と通知の原子性（`revocation::notice::notice_cases`）・session の接続 ID の失効（`session::connection_revocation_cases`・`session::lineage_revocation_cases`・呼び直しの記録の `session::connection_revocation_record_cases`）と再認証・スコープ（`session::reauthentication_cases`）と失効後の値の認証（`session::revoked_authentication_cases`）と 4 つの時刻（`session::session_times_cases`。TASK-213 6/8）と入れ替え（`session::session_rotation_cases`。TASK-218。`grant_suite` には結線しない）と引き継ぐ再認証の値の入れ替え（`session::session_renewal_cases`。TASK-219 2/8。`grant_suite` には結線しない）と値の入れ替えが失効の通知を出さない表（`session::session_renewal_notice_cases`。TASK-219 4/8。`grant_suite` には結線しない）と値の入れ替えの完了の記録の表（`session::session_renewal_record_cases`。TASK-219 5/8。`grant_suite` には結線しない）と値の入れ替えの前後の行・通知・監査の件数の表（`session::session_renewal_count_cases`。TASK-219 7/8。`grant_suite` には結線しない）と本人の有効なセッションだけを一覧する表（`session::session_list_cases`。TASK-231 1/8。`grant_suite` には結線しない）と本人が識別子で指す個別失効の表（`session::own_session_revocation_cases`。TASK-231 5/8。`grant_suite` には結線しない）と入れ替えの後の refresh・発行済みトークン（`token::session_renewal::session_renewal_token_cases`。TASK-219 3/8。`grant_suite` には結線しない）とセッションの失効の前後で発行物を比べる表（`token::session_revoked_tokens::session_revoked_token_cases`。TASK-232 1/4・2/4・3/4。`grant_suite` には結線しない）・issuance の停止の競合（`issuance::stop_race_cases`）・signing_key・token の回転（`token::rotation_cases`）と失敗の注入・連鎖（`token::injection_cases`）と再利用の検知（`token::reuse_cases`）と再利用で登録も失効する単位（`token::agent_reuse::agent_reuse_cases`）と失効・期限切れのセッションの回転の拒否（`token::session_validity::session_validity_cases`〔TASK-609 7/8〕）と再利用の全段の失敗の注入（`token::agent_reuse::injection::agent_reuse_injection_cases`。TASK-622 4/6）・webauthn_state・pending_authz〔TASK-609 3/8〕・recovery_flow の完了の失敗の注入〔`recovery_flow::cases`。TASK-621 3/6〕と完了に使うセッションの条件〔`recovery_flow::session_condition_cases`。TASK-718〕・session の保存の記録〔`session::session_write_record_cases`。TASK-718。`grant_suite` には結線しない〕）。0 件の表は実測なしで、契約の充足の根拠にしない（AUDB-6）。
+//! - 表への登録は各領域の TASK が行う（今あるのは auth_code（`auth_code::cases`・`auth_code::session_validity_cases`・`auth_code::binding_mismatch_cases`〔TASK-609 5/8〕・`auth_code::grant_reflection_cases`〔TASK-609 6/8〕・途中失敗の注入の `auth_code::injection::injection_cases`〔TASK-619 3/4〕）・credential（`credential::lifecycle::lifecycle_cases` の一連と `credential::counter_race::counter_race_cases` の競合を含む）・device_request（`device_request::user_code_cases` の一意性を含む）・invitation（重複の巻き戻しを含む `invitation::cases` と発行の `invitation::issue::issue_cases`〔TASK-245 1/8〕と再招待の `invitation::reinvitation_cases`）・recovery_code（`recovery_code::cases` と再発行・失効の `recovery_code::reissue_cases` と書き込みの条件の `recovery_code::reissue_condition_cases`）・audit の追記（`audit::append_cases`・`audit::sector_kinds_cases`）・audit の失敗の監査（`audit::failure_cases`）・audit の写しの照合（`audit::copy::copy_cases`。TASK-499 5/6）・revocation の outbox の貸出（`outbox_lease_cases`）・revocation の失効と通知の原子性（`revocation::notice::notice_cases`）・session の接続 ID の失効（`session::connection_revocation_cases`・`session::lineage_revocation_cases`・呼び直しの記録の `session::connection_revocation_record_cases`）と再認証・スコープ（`session::reauthentication_cases`）と失効後の値の認証（`session::revoked_authentication_cases`）と作成時刻と絶対期限の範囲（`session::session_lifetime_cases`。TASK-223。`grant_suite` には結線しない）と 4 つの時刻（`session::session_times_cases`。TASK-213 6/8）と入れ替え（`session::session_rotation_cases`。TASK-218。`grant_suite` には結線しない）と引き継ぐ再認証の値の入れ替え（`session::session_renewal_cases`。TASK-219 2/8。`grant_suite` には結線しない）と値の入れ替えが失効の通知を出さない表（`session::session_renewal_notice_cases`。TASK-219 4/8。`grant_suite` には結線しない）と値の入れ替えの完了の記録の表（`session::session_renewal_record_cases`。TASK-219 5/8。`grant_suite` には結線しない）と値の入れ替えの前後の行・通知・監査の件数の表（`session::session_renewal_count_cases`。TASK-219 7/8。`grant_suite` には結線しない）と本人の有効なセッションだけを一覧する表（`session::session_list_cases`。TASK-231 1/8。`grant_suite` には結線しない）と本人が識別子で指す個別失効の表（`session::own_session_revocation_cases`。TASK-231 5/8。`grant_suite` には結線しない）と入れ替えの後の refresh・発行済みトークン（`token::session_renewal::session_renewal_token_cases`。TASK-219 3/8。`grant_suite` には結線しない）とセッションの失効の前後で発行物を比べる表（`token::session_revoked_tokens::session_revoked_token_cases`。TASK-232 1/4・2/4・3/4。`grant_suite` には結線しない）・issuance の停止の競合（`issuance::stop_race_cases`）・signing_key・token の回転（`token::rotation_cases`）と失敗の注入・連鎖（`token::injection_cases`）と再利用の検知（`token::reuse_cases`）と再利用で登録も失効する単位（`token::agent_reuse::agent_reuse_cases`）と失効・期限切れのセッションの回転の拒否（`token::session_validity::session_validity_cases`〔TASK-609 7/8〕）と再利用の全段の失敗の注入（`token::agent_reuse::injection::agent_reuse_injection_cases`。TASK-622 4/6）・webauthn_state・pending_authz〔TASK-609 3/8〕・recovery_flow の完了の失敗の注入〔`recovery_flow::cases`。TASK-621 3/6〕と完了に使うセッションの条件〔`recovery_flow::session_condition_cases`。TASK-718〕・session の保存の記録〔`session::session_write_record_cases`。TASK-718。`grant_suite` には結線しない〕）。0 件の表は実測なしで、契約の充足の根拠にしない（AUDB-6）。
 //! - 招待の登録の再送の照合の表は [`invitation::replay::replay_cases`]（TASK-718。LIFE-11・THRT-25。`grant_suite` には結線しない）。
 //! - 持ち主が通常のスコープでない系列の回転の拒否の表は [`token::session_scope::session_scope_cases`]（TASK-232 残り。LIFE-29。`grant_suite` には結線しない）。
+//! - 提示の不一致と同じ値・ID の再保存の拒否の表は [`recovery_code::rejection_cases`]・[`auth_code::rejection_cases`]・[`webauthn_state::rejection_cases`]（TASK-718。`grant_suite` には結線しない）。
 //! - 削除した credential がログインの引く口で引けないことの表は [`credential::deleted_login::deleted_login_cases`]（TASK-234 5/6。PKEY-26。`grant_suite` には結線しない）。
 //! - 一覧の表（`session::session_list_cases`）は、各項目の作成時刻・最後の操作の時刻・操作中の印も見る（TASK-231 3/8。SESS-37）。
 //! - 外部 Identity の連結の一意性の表は [`identity_link::cases`]（TASK-751 7/8。AUDB-74。`grant_suite` には結線しない）。一覧の要約の表は [`identity_link::summary::summary_cases`]（TASK-757 5/6。IDLK-18。同じく結線しない）。
@@ -39,6 +40,8 @@ pub mod ledger_application;
 pub mod pairwise_id;
 mod pause;
 pub mod pending_authz;
+/// 外部ログイン Plugin の契約テスト（DB の契約ではない。`PLG-36`・`PLG-44`）。
+pub mod plugin;
 pub mod principal;
 pub mod rate_limit;
 pub mod recovery_code;
@@ -59,6 +62,27 @@ use std::task::Poll;
 /// 契約の操作の future（戻り値だけで合否を決めるケースが共有する）。
 pub(crate) type StoreFuture<'a> = Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
 type Slot<'a, T> = (Pin<Box<dyn Future<Output = T> + Send + 'a>>, Option<T>);
+
+/// 同時の保存の競争者 1 本分で `Retryable` をやり直す回数の上限（試験の値で、要件の値ではない）。
+const SAVE_RETRIES: usize = 20;
+
+/// 保存を 1 回分出し、`Retryable` だけを上限つきでやり直す。間で順番を譲る。
+///
+/// ほかの結果（`Unknown` を含む）はそのまま返し、上限を超えたら `Retryable` を返す。呼び出し側はどちらも不合格にする
+/// （AUDB-28・AUDB-30）。
+pub(crate) async fn save_retrying<F, Fut>(mut save: F) -> Result<(), StoreError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<(), StoreError>>,
+{
+    for _ in 0..SAVE_RETRIES {
+        match save().await {
+            Err(StoreError::Retryable) => yield_once().await,
+            other => return other,
+        }
+    }
+    save().await
+}
 
 /// ランタイムを持たない join。表の順に poll し、全部終わったら結果を順に返す。
 pub(crate) fn join_all<'a, T: Send + 'a>(

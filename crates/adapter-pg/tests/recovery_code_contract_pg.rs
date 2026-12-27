@@ -222,6 +222,38 @@ async fn concurrent_consume_leaves_every_code_consumed() {
     running.stop().expect("stops");
 }
 
+/// 別の本人・秘密部の不一致の拒否（LIFE-24・THRT-25）を参照実装に流す。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn rejection_cases_pass_on_reference_impl() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool, false),
+        &contract::recovery_code::rejection_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (2, 0));
+
+    // 参照実装に固有の確認: 置いた 600 本は、持ち主の正しい提示だけで消費されている。
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM recovery_codes")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(total, 600);
+    let unconsumed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM recovery_codes WHERE consumed = FALSE")
+            .fetch_one(&pool)
+            .await
+            .expect("unconsumed count");
+    assert_eq!(unconsumed, 0);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
 /// 再発行・失効のケース（AUDB-49）を参照実装に流す。参照実装での合格は `AUDB-49` の確定に数えない（ACPT-7）。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]

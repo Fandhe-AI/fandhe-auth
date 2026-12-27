@@ -58,7 +58,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.inner.seed_principal(principal).await?;
         for (id, client) in sessions.iter().zip(&clients[..2]) {
-            self.sessions.seed_session(id, 1, 1, 100_000_000).await?;
+            self.sessions.seed_session(id, 1, 1, 80_000_000).await?;
             self.inner.seed_session_principal(id, principal).await?;
             self.inner.seed_session_client(id, client).await?;
         }

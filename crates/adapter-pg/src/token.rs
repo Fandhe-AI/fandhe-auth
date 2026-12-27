@@ -146,7 +146,7 @@ impl PgTokenStore {
     }
 
     /// 新しい系列を始め、未消費の refresh を 1 件置く。試験の準備専用で、契約の操作ではない。
-    /// 期限が `i64::MAX` で未失効・通常のスコープの合成のセッションを作り、系列の持ち主にする（回転できる系列を 1 本作る）。
+    /// 未失効・通常のスコープで refresh の期限より長く生きる合成のセッションを作り、系列の持ち主にする（回転できる系列を 1 本作る）。
     /// 最初の発行の記録は書かない（認可コードの交換の範囲。TASK-589）。
     pub async fn seed_refresh(&self, first: &NewRefresh) -> Result<(), StoreError> {
         let hash = refresh_sha256(first);
@@ -187,9 +187,11 @@ pub(crate) async fn seed_lineage_tx(
 }
 
 /// 合成のセッション。ID のハッシュは OS の乱数で作る（実際のセッション ID ではない）。
+/// 時刻は渡した refresh の期限の前後 12 時間（表の期限の制約の内で、セッションが refresh より長く生きる）。
 const SEED_SESSION: &str = "INSERT INTO auth_sessions \
     (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, scope) \
-    VALUES ($1, 0, 0, $2, 0, 'standard') RETURNING row_id";
+    VALUES ($1, $2, $2, $3, $2, 'standard') RETURNING row_id";
+const HALF_DAY_MS: i64 = 12 * 60 * 60 * 1_000;
 const SEED_OWNER: &str =
     "INSERT INTO refresh_lineage_owners (lineage_id, session_row_id) VALUES ($1, $2)";
 
@@ -203,7 +205,16 @@ async fn seed_statements(
     sid.extend(new_id()?);
     let session: i64 = sqlx::query_scalar(SEED_SESSION)
         .bind(sid)
-        .bind(i64::MAX)
+        .bind(
+            expires
+                .checked_sub(HALF_DAY_MS)
+                .ok_or(StoreError::Unknown)?,
+        )
+        .bind(
+            expires
+                .checked_add(HALF_DAY_MS)
+                .ok_or(StoreError::Unknown)?,
+        )
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;

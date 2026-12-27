@@ -237,7 +237,7 @@ pub struct ExpiryProbe {
     pub expires_at_ms: i64,
     /// 契約に渡す時刻。
     pub now_ms: i64,
-    /// 従属する行（結び付くセッション・新しい値）の期限に使う、`now_ms` より後の時刻。
+    /// 従属する値（発行するトークン・新しい値）の期限に使う、`now_ms` より後の時刻。
     pub later_ms: i64,
     /// 発行の時刻に使う、期限より前で 0 以上の時刻。
     pub earlier_ms: i64,
