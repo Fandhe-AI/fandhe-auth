@@ -11,14 +11,15 @@
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-29` の確定にも数えない（ACPT-7）。
 
 use super::authenticate::presented;
-use super::{SessionValueHashSource, assign_standard_scope};
+use super::{
+    SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
+};
 use crate::contract::join_all;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId, Recorded,
     Rejection, RevocationStore, SessionHandle, SessionId, SessionLineageId, SessionRecord,
-    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    SessionRenewal, SessionRevocation, SessionStore, StoreError,
 };
 
 // 時刻は試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
@@ -40,7 +41,7 @@ const Q: u8 = 2;
 /// [6] 互いを指す 2 件を同時に出すと、ちょうど 1 件だけが成立する（`AUDB-2`）。
 pub fn own_session_revocation_cases<S>() -> Vec<Case<S>>
 where
-    S: SessionStore + RevocationStore + SessionValueHashSource,
+    S: SessionStore + RevocationStore + SessionValueHashSource + SessionRecoveryScopeSeed,
 {
     vec![
         Case {
@@ -306,7 +307,7 @@ where
 
 fn current_must_hold<S>(store: &S) -> CaseFuture<'_>
 where
-    S: SessionStore + RevocationStore + SessionValueHashSource,
+    S: SessionStore + RevocationStore + SessionValueHashSource + SessionRecoveryScopeSeed,
 {
     Box::pin(async move {
         let good = login(store, 4, P, 1).await?;
@@ -321,15 +322,7 @@ where
         let expired = insert(store, 4, P, 5, SHORT_EXPIRES).await?;
         assign_standard_scope(store, &expired.value, CREATED).await?;
         let recovery = insert(store, 4, P, 6, EXPIRES).await?;
-        let scope = SessionScopeAssignment::new(
-            recovery.id.clone(),
-            SessionScope::RecoveryPasskeyRegistration,
-            CREATED,
-        );
-        store
-            .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "scope not ok".to_owned())?;
+        seed_recovery_scope(store, &recovery.id, CREATED).await?;
         let unassigned = insert(store, 4, P, 7, EXPIRES).await?;
 
         let unknown = expect_refused(revoke(store, 4, P, 9, &good.id).await?, "unknown")?;

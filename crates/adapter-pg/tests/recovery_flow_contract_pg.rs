@@ -8,8 +8,7 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialStore, NewCredential, PrincipalId, Recorded, RecoveryCompletion,
-    RecoveryFlowStore, RecoveryStart, SessionId, SessionScope, SessionScopeAssignment,
-    SessionStore, StoreError,
+    RecoveryFlowStore, RecoveryStart, SessionId, SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -105,8 +104,7 @@ impl RecoveryFlowSeed for Store {
                 .seed_session(&plan.other_session, 1, 1, EXPIRES)
                 .await?;
             // 通常のスコープの有効なセッションにする（完了に使えないことを契約のケースが見る）。
-            let scope =
-                SessionScopeAssignment::new(plan.other_session.clone(), SessionScope::Standard, 1);
+            let scope = SessionScopeAssignment::standard(plan.other_session.clone(), 1);
             PgSessionStore::new(pool.clone())
                 .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
                 .await?;

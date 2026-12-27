@@ -11,7 +11,7 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, PrincipalSessionsRevocation, Recorded, Rejection,
     RevocationStore, SessionLineageId, SessionReauthentication, SessionRecord, SessionRevocation,
-    SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::runner::run_cases;
@@ -280,8 +280,7 @@ async fn reauthentication_updates_only_auth_time() {
         .await
         .expect("authenticate")
         .expect("created row is found");
-    let scope =
-        SessionScopeAssignment::new(auth.session().clone(), SessionScope::Standard, CREATED);
+    let scope = SessionScopeAssignment::standard(auth.session().clone(), CREATED);
     assert_eq!(
         store
             .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))

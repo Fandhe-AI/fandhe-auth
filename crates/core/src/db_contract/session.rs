@@ -550,7 +550,8 @@ pub trait SessionStore: Send + Sync {
         now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send;
 
-    /// セッションのスコープを一度だけ保存する（AUDB-49・LIFE-29。HOST-11 の同じ単位の記録の対象）。
+    /// セッションの通常のスコープを一度だけ保存する（AUDB-49・LIFE-29。HOST-11 の同じ単位の記録の対象）。
+    /// 復旧のスコープは `RecoveryFlowStore::start_recovery` だけが作る（IDLK-16）。
     ///
     /// - 条件: スコープが未保存の、未失効かつ `at_ms < expires_at` の行にだけ書く 1 文の条件付き更新（AUDB-15）。
     ///   上書きしない。

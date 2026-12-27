@@ -4,13 +4,14 @@
 //! 失敗の理由は段の名前だけで、本人・セッション ID・秘密部を出さない（SECR-23〜27）。
 
 use super::{NOW, is_dead, new_code, owner_id, reissue_of, set_code_id, set_secret, whole_set};
-use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::session::{
+    SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
+};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, NewRecoveryCode, PresentedSession,
     PrincipalId, Recorded, RecoveryCodeStore, Rejection, SessionId, SessionLineageId,
-    SessionRecord, SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment,
-    SessionStore, StoreError,
+    SessionRecord, SessionRenewal, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -48,7 +49,11 @@ pub trait RecoveryCodeRecordReadBack: Send + Sync {
 /// [2] 値の入れ替えの前の操作中では取り違えない（どれも `AUDB-49`）。
 pub fn reissue_condition_cases<S>() -> Vec<Case<S>>
 where
-    S: RecoveryCodeStore + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack,
+    S: RecoveryCodeStore
+        + SessionStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + RecoveryCodeRecordReadBack,
 {
     vec![
         Case {
@@ -243,7 +248,11 @@ where
 
 fn acting_must_hold<S>(store: &S) -> CaseFuture<'_>
 where
-    S: RecoveryCodeStore + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack,
+    S: RecoveryCodeStore
+        + SessionStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + RecoveryCodeRecordReadBack,
 {
     Box::pin(async move {
         let t = TAG_COND;
@@ -259,15 +268,7 @@ where
         // 絶対期限が再発行の時刻と同じ行は、期限切れ。
         let expired = login(store, t, 1, 0, 3, NOW).await?;
         let recovery = insert(store, t, 1, 0, 4, EXPIRES).await?;
-        let scope = SessionScopeAssignment::new(
-            recovery.session().clone(),
-            SessionScope::RecoveryPasskeyRegistration,
-            CREATED,
-        );
-        store
-            .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "setup: scope not ok".to_owned())?;
+        seed_recovery_scope(store, recovery.session(), CREATED).await?;
         let unassigned = insert(store, t, 1, 0, 5, EXPIRES).await?;
         let other = login(store, t, 2, 0, 6, EXPIRES).await?;
         let other = AuthenticatedSession::new(other.session().clone(), principal.clone());

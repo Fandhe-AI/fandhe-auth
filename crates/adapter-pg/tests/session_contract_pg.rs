@@ -194,6 +194,12 @@ impl SessionValueHashSource for Store {
     }
 }
 
+impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for Store {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        common::recovery_scope::seed_recovery_scope(&self.pool, session).await
+    }
+}
+
 impl SessionStore for Store {
     fn insert_session(
         &self,

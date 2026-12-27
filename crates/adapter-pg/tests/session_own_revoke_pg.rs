@@ -12,8 +12,7 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     ChangeKind, NewRefresh, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId,
     Recorded, RefreshJti, Rejection, RevocationStore, SessionHandle, SessionId, SessionLineageId,
-    SessionRecord, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    SessionRecord, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -114,7 +113,7 @@ async fn login(pool: &PgPool, lineage: u8) -> Login {
         .expect("found")
         .session()
         .clone();
-    let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, CREATED);
+    let scope = SessionScopeAssignment::standard(id.clone(), CREATED);
     sessions
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
         .await

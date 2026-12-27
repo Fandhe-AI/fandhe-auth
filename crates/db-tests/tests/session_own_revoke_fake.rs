@@ -13,6 +13,7 @@ use fandhe_auth_core::db_contract::{
     StoreError,
 };
 use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
@@ -212,6 +213,18 @@ fn yield_once() -> impl Future<Output = ()> + Send {
     })
 }
 
+impl SessionRecoveryScopeSeed for Fake {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        let mut rows = self.rows.lock().unwrap();
+        let row = rows
+            .iter_mut()
+            .find(|x| id_of(&x.hash) == session.expose() && !x.revoked && x.scope.is_none())
+            .ok_or(StoreError::Unknown)?;
+        row.scope = Some(SessionScope::RecoveryPasskeyRegistration);
+        Ok(())
+    }
+}
+
 impl SessionValueHashSource for Fake {
     fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
         fake_hash(presented)
@@ -333,10 +346,15 @@ impl SessionStore for Fake {
     }
     fn session_authentication(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        unknown()
+        let rows = self.rows.lock().unwrap();
+        let found = rows
+            .iter()
+            .find(|x| id_of(&x.hash) == id.expose() && !x.revoked && now_ms < x.expires)
+            .map(|x| SessionAuthentication::new(None, x.scope));
+        ready(Ok(found))
     }
     fn list_principal_sessions(
         &self,

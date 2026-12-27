@@ -14,7 +14,7 @@ use super::{
 use crate::auth_config::AuthConfig;
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, Recorded, RefreshRotationOutcome, Rejection, SessionId,
-    SessionScope, SessionScopeAssignment, SessionStore, SidLineageKind, StoreError,
+    SessionScopeAssignment, SessionStore, SidLineageKind, StoreError,
 };
 use crate::ports::fixed::FixedRng;
 
@@ -185,8 +185,7 @@ fn renew(model: &Model, value: &SecretString) -> SecretString {
 fn prepare_reauthentication(model: &Model) -> (SecretString, AuthenticatedSession) {
     let value = login(model, DAY_MS);
     let session = authenticate(model, Some(&value), AT).expect("live");
-    let assignment =
-        SessionScopeAssignment::new(session.session().clone(), SessionScope::Standard, AT);
+    let assignment = SessionScopeAssignment::standard(session.session().clone(), AT);
     block_on(model.assign_session_scope(Recorded::new(assignment, ChangeKind::Issuance)))
         .expect("assigned");
     model.take_calls();

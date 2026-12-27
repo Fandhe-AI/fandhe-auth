@@ -205,7 +205,7 @@ fn external_recovery_scopes(files: &BTreeMap<String, String>) -> Vec<(&str, usiz
         .collect()
 }
 
-/// S3: (スコープを付ける口の出現するファイルと件数, 代入の値を作る件数)。
+/// S3: (スコープを付ける口の出現するファイルと件数, 代入の値の型の関連関数を呼ぶ件数)。
 fn scope_assignments(files: &BTreeMap<String, String>) -> (Vec<(&str, usize)>, usize) {
     let calls = files
         .iter()
@@ -214,7 +214,7 @@ fn scope_assignments(files: &BTreeMap<String, String>) -> (Vec<(&str, usize)>, u
         .collect();
     let built = files
         .values()
-        .map(|src| src.matches("SessionScopeAssignment::new").count())
+        .map(|src| src.matches("SessionScopeAssignment::").count())
         .sum();
     (calls, built)
 }
@@ -314,7 +314,7 @@ fn scanner_detects_injected_violations() {
     add(
         &mut files,
         "ledger_append.rs",
-        "fn g() { store.assign_session_scope(SessionScopeAssignment::new(s, x, 0)); }\n",
+        "fn g() { store.assign_session_scope(SessionScopeAssignment::standard(s, 0)); }\n",
     );
     let (calls, built) = scope_assignments(&files);
     assert_eq!((calls.len(), built), (2, 1));

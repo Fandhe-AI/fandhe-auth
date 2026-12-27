@@ -63,8 +63,11 @@ fn handle(store: &MemoryStore, r: &mut R) -> Option<W> {
         "session.scope" => {
             let kinds = codec::get_kinds(r)?;
             let id = codec::get_session_id(r)?;
-            let scope = codec::get_session_scope(r)?;
-            let change = SessionScopeAssignment::new(id, scope, r.num()?);
+            // 通常でないスコープは、読めない要求と同じ拒否にする（IDLK-16）。
+            if codec::get_session_scope(r)? != SessionScope::Standard {
+                return None;
+            }
+            let change = SessionScopeAssignment::standard(id, r.num()?);
             unit(block_on(
                 store.assign_session_scope(codec::recorded(change, &kinds)?),
             ))

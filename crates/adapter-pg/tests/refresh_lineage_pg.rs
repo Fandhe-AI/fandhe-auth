@@ -68,8 +68,8 @@ async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
     (running, pool)
 }
 
-async fn assign(sessions: &PgSessionStore, id: &SessionId, scope: SessionScope) {
-    let change = SessionScopeAssignment::new(id.clone(), scope, 1);
+async fn assign(sessions: &PgSessionStore, id: &SessionId) {
+    let change = SessionScopeAssignment::standard(id.clone(), 1);
     sessions
         .assign_session_scope(Recorded::new(change, ChangeKind::Issuance))
         .await
@@ -82,7 +82,7 @@ async fn seed_standard(sessions: &PgSessionStore, id: &SessionId, expires_at_ms:
         .seed_session(id, 1, 1, expires_at_ms)
         .await
         .expect("session");
-    assign(sessions, id, SessionScope::Standard).await;
+    assign(sessions, id).await;
 }
 
 /// 失効の観測: (未失効の系列数, jti の失効の記録数, 通知の結び付き数)。
@@ -255,8 +255,10 @@ async fn rotation_requires_a_valid_owner_session() {
             .seed_session(&sid(&s), 1, 1, 10_000)
             .await
             .expect("session");
-        if let Some(scope) = scope {
-            assign(&sessions, &sid(&s), scope).await;
+        if scope == Some(SessionScope::RecoveryPasskeyRegistration) {
+            common::recovery_scope::seed_recovery_scope(&pool, &sid(&s))
+                .await
+                .expect("recovery scope");
         }
         rev.seed_session_lineage(&sid(&s), &refresh(jti, &e0, 1_000_000))
             .await
