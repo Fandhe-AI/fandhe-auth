@@ -90,7 +90,7 @@ fn reissued_ids() -> Vec<u8> {
 struct Account {
     passkeys: Vec<u8>,
     recovery_codes: Vec<u8>,
-    contact: Option<Contact>,
+    contact: Option<String>,
     invitations: u32,
 }
 
@@ -394,7 +394,7 @@ impl ContactChangeEffect for Effect<'_> {
     type Output = ();
 
     fn apply(self, change: ContactChange) -> impl Future<Output = ()> + Send {
-        self.0.account.lock().unwrap().contact = Some(change.contact().clone());
+        self.0.account.lock().unwrap().contact = Some(change.contact().as_str().to_owned());
         let acting = change.acting_session();
         let copy = ActingSessionCondition::new(
             AuthenticatedSession::new(acting.session().clone(), acting.principal().clone()),
@@ -594,7 +594,7 @@ fn expected_after(operation: Operation, before: Snapshot) -> Snapshot {
         }
         Operation::Reissue => want.account.recovery_codes = reissued_ids(),
         Operation::ChangeContact => {
-            want.account.contact = Contact::new("tst@example.invalid".to_owned());
+            want.account.contact = Some("tst@example.invalid".to_owned());
         }
         Operation::Invite => want.account.invitations += 1,
     }
