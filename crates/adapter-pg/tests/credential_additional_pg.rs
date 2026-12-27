@@ -266,6 +266,7 @@ async fn login(pool: &PgPool, n: u8) -> Login {
         SessionValueHash::new(hash),
         CREATED,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         CREATED,
     )
     .expect("record");

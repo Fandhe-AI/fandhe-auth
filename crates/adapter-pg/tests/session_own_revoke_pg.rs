@@ -84,6 +84,7 @@ fn record(lineage: u8, value: &str, handle_text: &str) -> SessionRecord {
         SessionValueHash::new(hash),
         CREATED,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         CREATED,
     )
     .expect("row")

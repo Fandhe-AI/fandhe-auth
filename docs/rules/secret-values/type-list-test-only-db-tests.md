@@ -28,3 +28,4 @@
 - `crates/db-tests/tests/invitation_replay_fake.rs` の `Invitation`・`Attempt`・`Tables`・`Fake`（`Invitation` は招待の値を、`Attempt` は招待と結び付けの値を `SecretString` で持つ。`Tables` は両方を、`Fake` は `Tables` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-718・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/tests/invitation_lookup_fake.rs` の `Invitation`・`Tables`・`Fake`（`Invitation` は `SecretString` を持つ試験専用の模擬の行で、ほかはそれを持つ。非公開で `Debug` は実装しない。#7982・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/invitation/lookup.rs` の `Neighbors`（非公開。対象の前後に置く招待の値を `SecretString` で 2 件持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。#7982・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/tests/session_idle_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人・時刻を持ち、値は持たない。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-224 1/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）

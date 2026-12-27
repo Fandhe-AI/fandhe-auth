@@ -10,7 +10,7 @@ use std::time::Duration;
 use fandhe_auth_secret::SecretString;
 
 use super::{PrincipalId, SessionHandle};
-use crate::auth_config::DEFAULT_SESSION_ABSOLUTE_LIFETIME;
+use crate::auth_config::{DEFAULT_SESSION_ABSOLUTE_LIFETIME, DEFAULT_SESSION_IDLE_TIMEOUT};
 
 /// セッションの系譜 ID（不透明なバイト列。仮称）。
 ///
@@ -77,8 +77,8 @@ impl fmt::Debug for SessionValueHash {
 
 /// 認証セッションの行（仮称 `SessionRecord`。SESS-13）。
 ///
-/// 系譜 ID・本人 ID・値のハッシュ・4 つの時刻（作成・`auth_time`〔無い場合がある〕・最後の操作・絶対期限）・失効の時刻・識別子（任意）を持つ。
-/// 時刻は UTC ミリ秒で、呼び出し側が渡す（AUDB-16）。欄は private で、作る関数が時刻の 3 条件を確かめる（[`SessionRecordError`]）。
+/// 系譜 ID・本人 ID・値のハッシュ・4 つの時刻（作成・`auth_time`〔無い場合がある〕・最後の操作・絶対期限）・無操作の期限の長さ・失効の時刻・識別子（任意）を持つ。
+/// 時刻は UTC ミリ秒で、呼び出し側が渡す（AUDB-16）。欄は private で、作る関数が時刻の 3 条件と無操作の期限の長さを確かめる（[`SessionRecordError`]）。
 /// `Debug` は固定の文字列で、`Clone`・`PartialEq` は無い。
 pub struct SessionRecord {
     lineage: SessionLineageId,
@@ -88,6 +88,7 @@ pub struct SessionRecord {
     auth_time_ms: Option<i64>,
     last_active_at_ms: i64,
     expires_at_ms: i64,
+    idle_timeout_ms: i64,
     revoked_at_ms: Option<i64>,
     handle: Option<SessionHandle>,
 }
@@ -104,6 +105,10 @@ pub enum SessionRecordError {
     ExpiresNotAfterCreation,
     /// 作成から絶対期限までが 24 時間を超える（差を表せない場合を含む）。
     LifetimeTooLong,
+    /// 無操作の期限の長さが上限（1 時間）を超える（`SESS-19`）。
+    IdleTimeoutTooLong,
+    /// 無操作の期限の長さがミリ秒に切り捨てて 0。
+    IdleTimeoutTooShort,
 }
 
 impl fmt::Display for SessionRecordError {
@@ -112,6 +117,8 @@ impl fmt::Display for SessionRecordError {
             Self::CreatedInFuture => "session creation time is in the future",
             Self::ExpiresNotAfterCreation => "session expiry is not after its creation time",
             Self::LifetimeTooLong => "session lifetime exceeds the maximum",
+            Self::IdleTimeoutTooLong => "session idle timeout exceeds the maximum",
+            Self::IdleTimeoutTooShort => "session idle timeout is too short",
         })
     }
 }
@@ -141,6 +148,18 @@ fn check_times(
     Ok(())
 }
 
+/// 無操作の期限の長さをミリ秒にする（1 ms 未満は切り捨て）。上限は設定の検査と同じ定数で、丸め・既定値での穴埋めはしない。
+fn check_idle_timeout(idle_timeout: Duration) -> Result<i64, SessionRecordError> {
+    if idle_timeout > DEFAULT_SESSION_IDLE_TIMEOUT {
+        return Err(SessionRecordError::IdleTimeoutTooLong);
+    }
+    match i64::try_from(idle_timeout.as_millis()) {
+        Ok(0) => Err(SessionRecordError::IdleTimeoutTooShort),
+        Ok(ms) => Ok(ms),
+        Err(_) => Err(SessionRecordError::IdleTimeoutTooLong),
+    }
+}
+
 impl SessionRecord {
     /// ログイン直後の行。`auth_time`・最後の操作は作成時刻と同じで、失効はなし（SESS-13）。
     ///
@@ -150,18 +169,24 @@ impl SessionRecord {
     /// 許容幅は無いので、時計が進んだ別のインスタンスで取った作成時刻は拒否されうる。
     /// 両方に同じ誤った値を渡した行、保存先が自分で作る行、外から書き込まれた行は、この検査では止まらない。
     ///
+    /// `idle_timeout` はその時点の設定の無操作の期限（`SESS-19`・`SESS-24`）。行に残し、後の設定の変更は当てない。
+    /// T_touch との大小は設定の検査だけが見て、ここでは見ない。
+    ///
     /// # Errors
     ///
     /// 作成時刻が `now_ms` より後、期限が作成時刻以前、作成から期限までが 24 時間超（ちょうどは通す）。
+    /// `idle_timeout` が 1 時間超（ちょうどは通す）か、ミリ秒で 0。
     pub fn at_login(
         lineage: SessionLineageId,
         principal: PrincipalId,
         value_hash: SessionValueHash,
         created_at_ms: i64,
         expires_at_ms: i64,
+        idle_timeout: Duration,
         now_ms: i64,
     ) -> Result<Self, SessionRecordError> {
         check_times(created_at_ms, expires_at_ms, now_ms)?;
+        let idle_timeout_ms = check_idle_timeout(idle_timeout)?;
         Ok(Self {
             lineage,
             principal,
@@ -170,6 +195,7 @@ impl SessionRecord {
             auth_time_ms: Some(created_at_ms),
             last_active_at_ms: created_at_ms,
             expires_at_ms,
+            idle_timeout_ms,
             revoked_at_ms: None,
             handle: None,
         })
@@ -196,6 +222,7 @@ impl SessionRecord {
         value_hash: SessionValueHash,
         created_at_ms: i64,
         expires_at_ms: i64,
+        idle_timeout: Duration,
         now_ms: i64,
     ) -> Result<Self, SessionRecordError> {
         let record = Self::at_login(
@@ -204,6 +231,7 @@ impl SessionRecord {
             value_hash,
             created_at_ms,
             expires_at_ms,
+            idle_timeout,
             now_ms,
         )?;
         Ok(Self {
@@ -248,6 +276,12 @@ impl SessionRecord {
         self.expires_at_ms
     }
 
+    /// 無操作の期限の長さ（ミリ秒。1 以上）。作成時に決めた値。
+    /// 保存先はこの値のまま持ち、設定が変わっても書き換えない（`SESS-24`）。
+    pub fn idle_timeout_ms(&self) -> i64 {
+        self.idle_timeout_ms
+    }
+
     /// 失効の時刻。失効していなければ `None`。
     pub fn revoked_at_ms(&self) -> Option<i64> {
         self.revoked_at_ms
@@ -284,6 +318,7 @@ pub(crate) enum SessionRecordColumn {
     AuthTime,
     LastActiveAt,
     ExpiresAt,
+    IdleTimeout,
     RevokedAt,
     Handle,
 }
@@ -297,7 +332,7 @@ pub(crate) enum SessionRecordColumn {
 )]
 impl SessionRecordColumn {
     /// 全ての列（行の定義順）。
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::LineageId,
         Self::PrincipalId,
         Self::ValueHash,
@@ -305,6 +340,7 @@ impl SessionRecordColumn {
         Self::AuthTime,
         Self::LastActiveAt,
         Self::ExpiresAt,
+        Self::IdleTimeout,
         Self::RevokedAt,
         Self::Handle,
     ];
@@ -319,6 +355,7 @@ impl SessionRecordColumn {
             Self::AuthTime => "auth_time",
             Self::LastActiveAt => "last_active_at",
             Self::ExpiresAt => "expires_at",
+            Self::IdleTimeout => "idle_timeout",
             Self::RevokedAt => "revoked_at",
             Self::Handle => "handle",
         }
@@ -341,6 +378,7 @@ mod tests {
             "auth_time",
             "last_active_at",
             "expires_at",
+            "idle_timeout",
             "revoked_at",
             "handle",
         ];
@@ -353,6 +391,6 @@ mod tests {
         let mut names: Vec<&str> = SessionRecordColumn::ALL.iter().map(|c| c.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 10);
     }
 }

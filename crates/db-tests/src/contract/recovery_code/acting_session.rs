@@ -114,6 +114,7 @@ async fn insert<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&value),
         CREATED,
         expires_at_ms,
+        crate::contract::SEED_IDLE_TIMEOUT,
         CREATED,
     )
     .map_err(|_| "setup: record".to_owned())?;

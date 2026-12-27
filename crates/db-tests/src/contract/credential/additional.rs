@@ -137,6 +137,7 @@ async fn rotated_out<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&value),
         ROTATED,
         EXPIRES,
+        crate::contract::SEED_IDLE_TIMEOUT,
         ROTATED,
     )
     .map_err(|e| format!("session record: {e:?}"))?;
@@ -182,6 +183,7 @@ async fn insert<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&value),
         CREATED,
         expires_at_ms,
+        crate::contract::SEED_IDLE_TIMEOUT,
         CREATED,
     )
     .map_err(|e| format!("session record: {e:?}"))?;
