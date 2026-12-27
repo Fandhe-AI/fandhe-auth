@@ -514,11 +514,6 @@ where
         if issue(store, &admin.id, &admin.who, NOW, &value, &address, EXPIRES).await? != Ok(()) {
             return Err("issue: not ok".to_owned());
         }
-        // 同じ連絡先の別の招待。元の連絡先が残ったことを、後の消費の拒否で見る。
-        let twin = secret();
-        if issue(store, &admin.id, &admin.who, NOW, &twin, &address, EXPIRES).await? != Ok(()) {
-            return Err("twin issue: not ok".to_owned());
-        }
         let got = issue(
             store,
             &admin.id,
@@ -533,7 +528,7 @@ where
             return Err("duplicate: not already_registered".to_owned());
         }
         let after = counts(store, &admin.who, &value).await?;
-        if after != (before.0 + 2, 1) {
+        if after != (before.0 + 1, 1) {
             return Err(format!("duplicate: records={} rows={}", after.0, after.1));
         }
         if redeem(store, 3, 1, &value, EXPIRES).await? != refused(Rejection::Expired) {
@@ -542,7 +537,10 @@ where
         if redeem(store, 3, 2, &value, EXPIRES - 1).await? != Ok(()) {
             return Err("duplicate: original not usable".to_owned());
         }
-        if redeem(store, 3, 3, &twin, NOW).await? != refused(Rejection::AlreadyRegistered) {
+        // 元の連絡先で登録されたことを、同じ連絡先への発行の拒否で見る（`LIFE-18`）。
+        if issue_contact(store, &admin, &secret(), &address).await?
+            != refused(Rejection::AlreadyRegistered)
+        {
             return Err("duplicate: contact overwritten".to_owned());
         }
         Ok(())
