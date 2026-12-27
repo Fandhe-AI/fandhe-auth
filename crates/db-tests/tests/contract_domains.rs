@@ -1588,9 +1588,9 @@ fn session_renewal_record_table_has_two_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn session_write_record_table_has_three_cases_and_unknown_is_a_failure() {
+fn session_write_record_table_has_four_cases_and_unknown_is_a_failure() {
     let (report, calls) = run(contract::session::session_write_record_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
 }
 
 #[test]

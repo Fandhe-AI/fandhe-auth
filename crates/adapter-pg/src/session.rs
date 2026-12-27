@@ -350,6 +350,19 @@ pub(crate) fn kind_name(kind: ChangeKind) -> Option<&'static str> {
     })
 }
 
+/// 1 文で書く記録の種別名（渡された順）。未知の種別か `required` の欠けがあれば `None`（HOST-11・HOST-12）。
+///
+/// 追加の記録は落とさない（AUDB-2）。スコープの保存に `Issuance` を求めるのは契約に定めが無いので参照実装の仮置き。
+fn kind_names_with(kinds: &[ChangeKind], required: ChangeKind) -> Option<Vec<String>> {
+    if !kinds.contains(&required) {
+        return None;
+    }
+    kinds
+        .iter()
+        .map(|k| kind_name(*k).map(str::to_owned))
+        .collect()
+}
+
 /// 値の入れ替えで書く記録の種別名（渡された順）。
 ///
 /// `Reauthentication` がちょうど 1 件でないか、`Revocation` を含むか、未知の種別があれば `None`（HOST-11・HOST-12）。
@@ -553,17 +566,11 @@ impl SessionStore for PgSessionStore {
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         let pool = self.pool.clone();
         let (row, records) = record.into_parts();
-        let names: Option<Vec<String>> = records
-            .iter()
-            .map(|r| kind_name(r.kind()).map(str::to_owned))
-            .collect();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         async move {
-            // HOST-12・HOST-11: 未知の種別・記録 0 件は DB に触れず失敗にする。
-            let names = names.ok_or(StoreError::Unknown)?;
+            // HOST-12・HOST-11: 発行の記録が無い組・未知の種別は DB に触れず失敗にする。
+            let names = kind_names_with(&kinds, ChangeKind::Issuance).ok_or(StoreError::Unknown)?;
             let n = names.len();
-            if n == 0 {
-                return Err(StoreError::Unknown);
-            }
             insert_query(&row, names)
                 .execute(&pool)
                 .await
@@ -660,18 +667,12 @@ impl SessionStore for PgSessionStore {
         let (change, records) = revocation.into_parts();
         let hash = session_id_sha256(change.id());
         let at_ms = change.at_ms();
-        let names: Option<Vec<String>> = records
-            .iter()
-            .map(|r| kind_name(r.kind()).map(str::to_owned))
-            .collect();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         async move {
-            // HOST-12: 未知の種別は記録できないので、DB に触れず失敗にする。
-            let names = names.ok_or(StoreError::Unknown)?;
+            // HOST-12・HOST-11: 失効の記録が無い組・未知の種別は DB に触れず失敗にする。
+            let names =
+                kind_names_with(&kinds, ChangeKind::Revocation).ok_or(StoreError::Unknown)?;
             let n = names.len();
-            // HOST-11: 記録 0 件では状態だけが変わるので、DB に触れず失敗にする。
-            if n == 0 {
-                return Err(StoreError::Unknown);
-            }
             sqlx::query(REVOKE)
                 .bind(hash)
                 .bind(at_ms)
@@ -757,17 +758,11 @@ impl SessionStore for PgSessionStore {
         let hash = session_id_sha256(change.id());
         let at_ms = change.at_ms();
         let scope = scope_name(change.scope());
-        let names: Option<Vec<String>> = records
-            .iter()
-            .map(|r| kind_name(r.kind()).map(str::to_owned))
-            .collect();
+        let kinds: Vec<ChangeKind> = records.iter().map(|r| r.kind()).collect();
         async move {
             let scope = scope.ok_or(StoreError::Unknown)?;
-            let names = names.ok_or(StoreError::Unknown)?;
+            let names = kind_names_with(&kinds, ChangeKind::Issuance).ok_or(StoreError::Unknown)?;
             let n = names.len();
-            if n == 0 {
-                return Err(StoreError::Unknown);
-            }
             let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
             let r = assign_statements(&mut tx, &hash, scope, at_ms, names, n).await;
             match r {
@@ -981,6 +976,23 @@ mod tests {
         ] {
             assert_eq!(rotation_new_row_kind_names(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn single_statement_records_require_the_named_kind() {
+        use ChangeKind::{Issuance, Link, Revocation};
+        for (kinds, want) in [
+            (&[Issuance][..], &["issuance"][..]),
+            (&[Issuance, Link], &["issuance", "link"]),
+            (&[Link, Issuance], &["link", "issuance"]),
+        ] {
+            let names = kind_names_with(kinds, Issuance).expect("accepted");
+            assert_eq!(names, want, "{kinds:?}");
+        }
+        for bad in [&[][..], &[Revocation], &[Link]] {
+            assert_eq!(kind_names_with(bad, Issuance), None, "{bad:?}");
+        }
+        assert_eq!(kind_names_with(&[Issuance], Revocation), None);
     }
 
     #[test]
