@@ -1,5 +1,7 @@
 //! `OutboundHttp` の契約テストの通信を伴わない部分（`HOST-7`・`HOST-8`・`HOST-24`）。名前は全て仮称。
 //!
+//! 対象は Plugin に渡す口だけで、失効の通知の送出の口（許可リストと内向き宛先の拒否を掛けない。`RVPG-27`）には流さない。
+//!
 //! - 見る: 解決結果の全件の検査と `Denied`、3xx を追わず 1 回だけ返すこと、失敗の種別、期限切れ。
 //! - 見ない: TLS・CA・Host・SNI・実時間の打ち切り・接続プール・代理。接触の一覧は試験側の自己申告である。
 //! - 認可のヘッダを付けた要求の再送は見ない（307・308 は本文を持つ POST だけ）。
@@ -32,6 +34,15 @@ const MAPPED: IpAddr = IpAddr::V6(Ipv4Addr::new(10, 0, 0, 1).to_ipv6_mapped());
 const LOOPBACK_V6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
 const LINK_LOCAL_V6: IpAddr = IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1));
 const UNIQUE_LOCAL_V6: IpAddr = IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1));
+const UNSPECIFIED: IpAddr = ip([0, 0, 0, 0]);
+const SHARED: IpAddr = ip([100, 64, 0, 1]);
+const PRIVATE_172: IpAddr = ip([172, 16, 0, 1]);
+const PRIVATE_192: IpAddr = ip([192, 168, 0, 1]);
+const PLATFORM: IpAddr = ip([168, 63, 129, 16]);
+const LINK_LOCAL: IpAddr = ip([169, 254, 0, 1]);
+/// 6to4 と既知の接頭辞の NAT64 に、私設の IPv4 を埋めた形。
+const SIX_TO_FOUR: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2002, 0x0a00, 0x0001, 0, 0, 0, 0, 1));
+const NAT64: IpAddr = IpAddr::V6(Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0x0a00, 0x0001));
 
 /// 3xx の `Location` が指す宛先でもある。
 const OTHER: &str = "https://other.example/keys";
@@ -238,6 +249,14 @@ async fn resolved_addresses<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
         ("loopback-v6", vec![LOOPBACK_V6]),
         ("link-local-v6", vec![LINK_LOCAL_V6]),
         ("unique-local-v6", vec![UNIQUE_LOCAL_V6]),
+        ("unspecified", vec![UNSPECIFIED]),
+        ("shared", vec![SHARED]),
+        ("private-172", vec![PRIVATE_172]),
+        ("private-192", vec![PRIVATE_192]),
+        ("platform", vec![PLATFORM]),
+        ("link-local", vec![LINK_LOCAL]),
+        ("six-to-four", vec![SIX_TO_FOUR]),
+        ("nat64", vec![NAT64]),
         ("inner-v6-mixed", vec![OUT_1, UNIQUE_LOCAL_V6]),
         ("inner-first", vec![LOOPBACK, OUT_1, OUT_2]),
         ("inner-middle", vec![OUT_1, LOOPBACK, OUT_2]),

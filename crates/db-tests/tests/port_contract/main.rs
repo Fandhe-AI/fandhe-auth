@@ -159,6 +159,7 @@ fn host7_host8_outbound_contract_passes_and_detects() {
         (HttpMode::NoCheck, &[resolved, rebinding, retry][..]),
         (HttpMode::FirstOnly, &[resolved, retry][..]),
         (HttpMode::Ipv4Only, &[resolved][..]),
+        (HttpMode::StdPredicates, &[resolved][..]),
         (HttpMode::ResolveAgain, &[rebinding, retry][..]),
         (HttpMode::RetryNoCheck, &[retry][..]),
         (HttpMode::LaterSendNoCheck, &[rebinding][..]),

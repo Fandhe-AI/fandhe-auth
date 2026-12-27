@@ -411,6 +411,7 @@ pub enum HttpMode {
     NoCheck,
     FirstOnly,
     Ipv4Only,
+    StdPredicates,
     ResolveAgain,
     RetryNoCheck,
     LaterSendNoCheck,
@@ -422,6 +423,13 @@ pub enum HttpMode {
     NoResponseIsOk,
     SpreadFailure,
     Panics,
+}
+
+fn std_inner(addr: IpAddr) -> bool {
+    match addr.to_canonical() {
+        IpAddr::V4(a) => a.is_private() || a.is_loopback() || a.is_link_local(),
+        IpAddr::V6(a) => a.is_loopback() || a.is_unicast_link_local() || a.is_unique_local(),
+    }
 }
 
 const PUBLIC: IpAddr = IpAddr::V4(Ipv4Addr::new(11, 0, 0, 1));
@@ -488,6 +496,12 @@ impl TestHttp {
                     .collect();
                 if addrs.is_empty() || !v4.is_empty() {
                     check_plugin_resolution(&v4)?;
+                }
+            }
+            // 標準の述語と IPv6 の簡単な判定だけで、残りの内向きの範囲を通す。
+            HttpMode::StdPredicates => {
+                if addrs.is_empty() || addrs.iter().any(|a| std_inner(*a)) {
+                    return Err(OutboundError::Denied);
                 }
             }
             _ => check_plugin_resolution(addrs)?,
