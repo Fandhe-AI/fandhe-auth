@@ -13,6 +13,8 @@ use crate::recovery_code_reissue::{RecoveryCodeReissueError, reissue_recovery_co
 use crate::session_value::completion_tests::block_on;
 use crate::uniform_failure::RecoveryFailureReason;
 
+mod refusal_tests;
+
 fn store_with(reissue: ReissueMode) -> RedeemModelStore {
     RedeemModelStore {
         reissue,
