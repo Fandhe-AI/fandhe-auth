@@ -68,6 +68,16 @@
 
 `make test`・`make lint`・`make build`・`cargo semver-checks`・`make lib-api` は、この追記の変更の後には流していない。
 
+### main の取り込み後の流し直し（対象 `397c14c4ada7d9ab5ac32f8963ec59fd5b598275`）
+
+| 流したもの | 結果 |
+| --- | --- |
+| `make check` の 16 種・`make secret-scan`・`make secret-expose`・`make lint` | 終了コード 0（取り出しの呼び出しの総数 182） |
+| `cargo test --locked --no-fail-fast`（core・db-tests・minimal-host・adapter-pg・third-party-host） | 5549 件合格・不合格 0・`#[ignore]` 290 件 |
+| `recovery_code`・`recovery_flow`・`webauthn_state` の `*_contract_pg`（`--ignored --test-threads=1`） | 7 件合格・不合格 0 |
+| `auth_code_contract_pg`（`--ignored`。1 件ずつ） | 7 件合格・不合格 0。その前の 2 回は 4 件・6 件が試験用 DB の起動の失敗（`StartFailed`）で落ちた。契約の判定での不合格は無い |
+| `cargo semver-checks`（5 crate・`--release-type minor`・基準 `56c6dadf35fdbcb3fe4323cb10b0203ed2c24404`） | 指摘 0 件 |
+
 ## 見ていない範囲（見つけた分で、全部ではない）
 
 - 「変えていない条件」の表の未実施の行。
