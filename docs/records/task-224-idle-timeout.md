@@ -101,3 +101,5 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 - この 3 件を持ち越したままこの PR をマージしてよいと、利用者が 2026-12-27 07:02 UTC に答えた（2 つの伺いへの一括の答え「推奨で」。緩める向き。この PR に限る。仕様への記録は次の仕様の PR で行う）。
 - `outbox_lease_sigkill_pg` の失敗は、`main` だけの写しでも同じ箇所で起きるので、この変更によるものではない。知らせの欠け・余りは 0 件で、#8102 で追う。
 - 版: 上の「0.0.6 に上げた」は、並行の PR が先に 0.0.6〜0.0.8 へ上げたので使わない。`main` を取り込んで版を `main` と同じにした状態で差分検査を流してから、1 つ上げ直す（`AGENTS.md` の 2026-12-25 の追記・`task-717-version-bump.md`）。
+- 差分検査（`cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor`、0.52.0）: base `8c97f7570f0806276974d81968dee6e262f7abc5`（`main`。0.0.8）・head `c8aedbc03682bd9b422f0c9f17abe85459e15938`（版を上げる前。0.0.8）で、core は `SessionRecord::at_login`・`at_login_without_active_auth` の引数の数の変化（`method_parameter_count_changed`）だけ。secret・db-tests・client・plugin-oidc は 0 件。意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に書いた。その後に 0.0.9 へ上げた。上げた後の結果は PR 本文に書く（この記録は自分自身の head を書けない）。
+- 版を上げると CI の `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。この低下を受け入れるかは人が判断する。
