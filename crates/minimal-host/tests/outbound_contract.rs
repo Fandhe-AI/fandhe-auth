@@ -3,6 +3,7 @@
 //! 〔モック〕の試験で、確定に数えない（`ACPT-7`）。
 
 use std::future::Future;
+use std::net::{SocketAddr, TcpStream};
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -578,6 +579,8 @@ enum Count {
     ResendsAtTheTwentiethRedirect,
     /// 19 回 3xx を受けた後は、送らずに 3xx を返す。
     AnswersAfterNineteenRedirects,
+    /// 20 回目の 3xx だけ移動先へ TCP の接続を張って閉じ（要求は送らない）、元の 3xx を返す。
+    ConnectsAtTheTwentiethRedirect,
 }
 
 struct Counting {
@@ -585,6 +588,8 @@ struct Counting {
     lax: TestOutboundClient,
     count: Count,
     seen: AtomicUsize,
+    /// 移動先の模擬の受け口（ループバック）の番地。
+    next: Option<SocketAddr>,
 }
 
 impl OutboundHttp for Counting {
@@ -613,7 +618,8 @@ impl OutboundHttp for Counting {
             )),
             Count::FollowsAtTheTwentiethRedirect
             | Count::ResendsAtTheTwentiethRedirect
-            | Count::AnswersAfterNineteenRedirects => {
+            | Count::AnswersAfterNineteenRedirects
+            | Count::ConnectsAtTheTwentiethRedirect => {
                 let again = copy_to(&req, req.url().to_owned());
                 let response = self.inner.send(req).await?;
                 let Some(to) = location_of(&response) else {
@@ -626,6 +632,12 @@ impl OutboundHttp for Counting {
                     Count::FollowsAtTheTwentiethRedirect => {
                         let to = to.to_owned();
                         self.inner.send(copy_to(&again, to)).await?;
+                        Ok(response)
+                    }
+                    Count::ConnectsAtTheTwentiethRedirect => {
+                        let next = self.next.ok_or(OutboundError::Unavailable)?;
+                        TcpStream::connect_timeout(&next, INITIAL_TIME_LIMIT)
+                            .map_err(|_| OutboundError::Unavailable)?;
                         Ok(response)
                     }
                     _ => self.inner.send(again).await,
@@ -653,6 +665,7 @@ fn run_counting(count: Count) -> OutboundReport {
         lax: client(&trusting_earlier_cas(&seen, settings)),
         count,
         seen: AtomicUsize::new(0),
+        next: settings.address_of("next.test"),
     }))
 }
 
@@ -749,6 +762,11 @@ fn breaking_only_the_twentieth_redirect_is_detected() {
     for (count, violation, row) in [
         (
             Count::FollowsAtTheTwentiethRedirect,
+            RedirectFollowed,
+            [20, 20, 0, 20, 1],
+        ),
+        (
+            Count::ConnectsAtTheTwentiethRedirect,
             RedirectFollowed,
             [20, 20, 0, 20, 1],
         ),

@@ -36,10 +36,11 @@
 | POST の 300・304〜306 だけ追う | `WrongStatus`・`RedirectFollowed` |
 | `Location` が同じ host の絶対 URL のときだけ追う | `RequestCount` |
 | 20 回目の 3xx だけ追い、元の 3xx を返す | `RedirectFollowed` |
+| 20 回目の 3xx だけ移動先へ TCP の接続だけを張り（要求は送らない）、元の 3xx を返す | `RedirectFollowed` |
 | 20 回目の 3xx だけ同じ要求を送り直す | `RequestCount` |
 | 19 回 3xx を受けた後は、送らずに 3xx を返す | `RequestCount` |
 
-後ろの 3 つは、一覧の生の口の行も照合する（絞った口の行は無い）。
+後ろの 4 つは、一覧の生の口の行も照合する（絞った口の行は無い）。
 
 ## 前の期待から変えた点
 
@@ -68,6 +69,7 @@
 - `make lint`・`make build`・`make test`（workspace 全体。通過 7,392・失敗 0・ignored 354）・`make check`・`make secret-scan`・`make secret-expose`・`make test-paths`・`make crate-deps`・`make lib-deps`（いずれも終了コード 0）
 - `git diff --exit-code origin/main -- Cargo.lock crates/minimal-host/Cargo.toml scripts/secret-expose-list.txt`（差なし）
 - `make api-diff` は、手元に `cargo-public-api` が無く終了コード 2 で未実施
+- 接続だけを張る変異を足した後（2026-12-27）: `reached()` の接続の件数の比較を一時的に消すと、`breaking_only_the_twentieth_redirect_is_detected` だけが落ちる（27 件通過・1 件失敗）。戻した。`cargo test --locked -p fandhe-auth-minimal-host`・`make lint`・`make build`・`make test`（通過 7,401・失敗 0・ignored 354）・`make check`・`make secret-scan`・`make secret-expose`・`make test-paths`（いずれも終了コード 0）、足した変異の試験の 10 回の繰り返しは 10 回とも通過
 - `security-auditor` の監査はしていない。実装した Claude が差分を OWASP の観点で見ただけで、人のレビューの代わりにならない（`CG-2`）
 
 ## 人が決めること
