@@ -569,6 +569,8 @@ fn host26_scan_detects_gate_implementations() {
         "trait_impls! { S => impl AttemptGate for S {} }",
         // 空の `<>` を挟む形。
         "impl AttemptGate<> for S {}",
+        "impl AttemptGate::<> for S {}",
+        "impl a::AttemptGate::<> for S {}",
     ] {
         expect(src, "G5");
     }
@@ -591,6 +593,14 @@ fn host26_scan_detects_places_that_build_allow() {
         "use a::{b, attempt_gate::{self, *}};",
         "#[derive(Default)] enum AttemptDecision { Deny }",
         "#[derive(Debug, serde::Deserialize)] enum AttemptDecision { Deny }",
+        // `=>` が続いても腕でない形。マクロの呼び出しと、値を作るガード。
+        "macro_rules! pick { ($a:expr => $b:expr) => { $a }; } fn f() { pick!(AttemptDecision::Allow => ()); }",
+        "fn f() { match k { _ if let d = AttemptDecision::Allow => d, } }",
+        "fn f() { match k { _ if let d = || AttemptDecision::Allow => d(), } }",
+        "fn f() { pick! { AttemptDecision::Allow => () } }",
+        "fn f() { pick![x, AttemptDecision::Allow => ()]; }",
+        "fn f() { pick! { { AttemptDecision::Allow => () } } }",
+        "fn f() { pick!(match x { AttemptDecision::Allow => () }); }",
     ] {
         expect(src, "G6");
     }
@@ -602,6 +612,8 @@ fn host26_scan_ignores_test_gates_and_match_arms() {
         "#[cfg(test)] impl AttemptGate for S {}",
         "#[cfg(test)] mod t { impl AttemptGate for S {} fn f() { let d = AttemptDecision::Allow; } }",
         "fn f() { match x { AttemptDecision::Allow => {} AttemptDecision::Deny => {} } }",
+        "fn f() { match x { AttemptDecision::Deny => {} a::AttemptDecision::Allow => {} } }",
+        "fn f() { match !x { AttemptDecision::Deny => 0, AttemptDecision::Allow => 1, } }",
         "pub(crate) fn ask() -> AttemptDecision { AttemptDecision::Deny }",
         "enum Other { Allow } fn f() { Other::Allow; }",
         "use a::attempt_gate::{AttemptDecision, AttemptKind}; use b::*;",

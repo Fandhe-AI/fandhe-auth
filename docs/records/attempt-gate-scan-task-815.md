@@ -170,8 +170,9 @@
 | `AttemptGate` の既定の実装 | G5（trait は `attempt_gate.rs` に 1 つ、メソッドは本体の無い `admit` だけ）・`attempt_gate.rs` の `compile_fail` |
 | 口を通らずに検証へ進む公開の経路（下の「範囲の外」と「判定待ち」の分を除く） | 4/8 の G1〜G3 と G5・G6 の組み合わせ（新しい表は作らない） |
 
-- G5 は総称の実装・`&T` や `Box<T>` への委譲・feature や `cfg(any(test, ..))` で切る実装・マクロの定義や呼び出しの中（繰り返しを含む）の実装も、字句の `AttemptGate for` が現れれば同じに数える。
-- G6 は `AttemptDecision` を名指すファイルの `Allow` のうち、定義の列挙子と `AttemptDecision::Allow =>`（`match` の腕）のほかを違反にする（`Self::Allow`・`<AttemptDecision>::Allow`・再輸出も落ちる）。
+- G5 は総称の実装・`&T` や `Box<T>` への委譲・feature や `cfg(any(test, ..))` で切る実装・マクロの定義や呼び出しの中（繰り返しを含む）の実装も、字句の `AttemptGate for`（間に `<..>`・`::<..>` を挟む形を含む）が現れれば同じに数える。
+- G6 は `AttemptDecision` を名指すファイルの `Allow` のうち、定義の列挙子と `match` の腕のパターン `AttemptDecision::Allow =>` のほかを違反にする（`Self::Allow`・`<AttemptDecision>::Allow`・再輸出も落ちる）。
+  腕と数えるのは、パスの直前が `{`・`,`・`}` で、直接の囲みが `{`、どの囲みもマクロの呼び出し・定義でない形だけ。or パターンの後ろ（`X | AttemptDecision::Allow =>`）やマクロの中の `match` は、正しい形でも違反の側に倒す。
   列挙子は `Allow`・`Deny` の 2 つ、derive は `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq` に固定し、`AttemptDecision` と `attempt_gate` の glob の `use` は置かない（glob は名前の出所を字句で追えないため）。
 - 口を通らない経路の読み: 本番に口の実装と許可を作る箇所が無ければ、口を受け取らない公開の関数は、口を求める検証の関数に渡す口を作れない。通った後の 2 型を作る箇所が各 1 つであることは `tests/invitation_registration_paths.rs` が見る。
 - 孤児規則により、`core` の外の crate が `AttemptGate` を実装できるのは自分の型だけである。本番の crate の実装は、マクロが作るものを除き、走査する字句に現れる。
@@ -190,6 +191,7 @@
 
 ### 限界
 
+- `AttemptDecision` の字句が無いファイルで、型の名前を受け取って `Allow` を組み立てるマクロの定義は見えない。
 - マクロが組み立てる `impl`、口の名前を引数で受けるマクロ、trait の本体の中のマクロの呼び出しが足すメソッドは見えない。
 - 試験専用の crate の `src` は走査の外で、`publish = false` の固定に頼る。
 - `match` の `Deny` の腕が検証へ進む形と、許可の使い回しは見ない（#6481）。後から足す方式の crate の網羅は #6482、CI の確かめは #6483。
@@ -198,7 +200,7 @@
 
 ### 検証の結果（2026-12-26。`origin/main` の `54ad5407` に載せた作業ツリー）
 
-- コミットした自己試験は、合成の違反が G5 14 形・G6 14 形、実物の変異が 6 件。
+- コミットした自己試験は、合成の違反が G5 16 形・G6 21 形、実物の変異が 6 件。
 - 次の 17・4 は足す前の走査に流した当時の記録の数で、内訳はここに残しておらず、上の今の数とは一致しない。
 - 足す前の走査に合成の違反 17 形と実物の変異 4 つを流した。20 件は違反が 0 件だった。`fake` の `#[cfg(test)]` を外す変異だけは、G2（欄の `AttemptDecision`）で落ちた。
 - 対照: 型の否定の 1 行を試験用の口に差し替えると compile が落ちる（E0283）。`core/src/lib.rs` に許可を返す公開の実装を足すと G5・G6 で落ちる。どちらも元に戻した。
@@ -210,3 +212,4 @@
   その試験の単独の再実行と `cargo test --workspace --no-fail-fast --locked`（7122 passed・0 failed・338 ignored）は終了コード 0。原因は調べていない。
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
 - PR 前のレビューの指摘（G5 がマクロの中の実装の一部を見落とす）の直しの後: 足した形の最初の 1 つ（繰り返しの中の `impl`）が直す前の実装で検出できないことを確かめた。`attempt_gate_scan`（27 passed）・`cargo fmt --check`・`make lint`・`make check` は終了コード 0。`make test` は 590 秒の制限内に終わらず、完了を確かめていない（未検証）。
+- レビューの指摘（`impl AttemptGate::<> for S {}` を G5 が、値を作る式の `AttemptDecision::Allow =>` を G6 が見落とす）の直し: 足した形が直す前の実装で G5・G6 とも検出できないことを確かめた。直しの後は `attempt_gate_scan`（27 passed）・`make lint`・`make check`・`make test`（7157 passed・0 failed・339 ignored）が終了コード 0。`security-auditor` の監査は未実施のまま。

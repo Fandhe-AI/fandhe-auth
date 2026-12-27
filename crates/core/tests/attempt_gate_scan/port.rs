@@ -1,10 +1,10 @@
 //! 口の実装と許可を作る箇所の判定（`attempt_gate_scan` の部品。`TASK-815` 5/8。`HOST-26`）。規則 ID は案で人の確認待ち。
 //!
 //! G5 本番に `AttemptGate` の実装を置かず、trait のメソッドは本体の無い `admit` だけ。
-//! G6 本番で `AttemptDecision::Allow` を書くのは、定義の列挙子と `match` の腕だけ。
+//! G6 本番で `AttemptDecision::Allow` を書くのは、定義の列挙子と、それだけをパターンにする `match` の腕だけ。
 //! 組込み先の実装が実際に計数するかは、この走査の外。
 
-use super::lex::{closing, is};
+use super::lex::{closing, is, is_name};
 use super::{ANSWER, GATE, GATE_FILE, Unit};
 
 /// 許可を作れる derive（`Default`・`Deserialize` など）が混ざらないように、許す名前を固定する。
@@ -69,12 +69,15 @@ pub(super) fn check(units: &[&Unit], bad: &mut Vec<String>) -> usize {
     arms
 }
 
-/// 字句の `AttemptGate for 型`（`<..>` を挟む形を含む）の型を並べる。
+/// 字句の `AttemptGate for 型`（`<..>`・`::<..>` を挟む形を含む）の型を並べる。
 /// マクロの定義や呼び出しの中の `impl` は解析した実装に入らないことがあるので、字句を直接見る。
 fn gate_impls(t: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for i in (0..t.len()).filter(|&i| t[i] == GATE) {
         let mut at = i + 1;
+        if is(t, at, "::") && is(t, at + 1, "<") {
+            at += 1;
+        }
         if is(t, at, "<") {
             let mut depth = 0;
             while at < t.len() {
@@ -130,6 +133,36 @@ fn definition(t: &[String]) -> std::ops::Range<usize> {
         .unwrap_or_default()
 }
 
+/// `at` から始まるパスが腕のパターンの先頭にあるか。直前が `{`・`,`・`}` で、直接の囲みが `{`、
+/// どの囲みもマクロの呼び出し・定義でないこと。迷う形（or パターンやマクロの中の `match`）は違反の側に倒す。
+fn starts_arm(t: &[String], mut at: usize) -> bool {
+    while at >= 2 && t[at - 1] == "::" && is_name(&t[at - 2]) {
+        at -= 2;
+    }
+    if at == 0 || !matches!(t[at - 1].as_str(), "{" | "," | "}") {
+        return false;
+    }
+    let (mut depth, mut inner) = (0, true);
+    for j in (0..at).rev() {
+        match t[j].as_str() {
+            ")" | "]" | "}" => depth += 1,
+            "(" | "[" | "{" if depth > 0 => depth -= 1,
+            open @ ("(" | "[" | "{") => {
+                // `name!(..)` と `macro_rules! name { .. }`。
+                if (inner && open != "{")
+                    || (j >= 1 && t[j - 1] == "!")
+                    || (j >= 3 && t[j - 3] == "macro_rules")
+                {
+                    return false;
+                }
+                inner = false;
+            }
+            _ => {}
+        }
+    }
+    !inner
+}
+
 /// `AttemptDecision` を名指すファイルの `Allow` のうち、`match` の腕でないものを違反にする。
 /// `Self::Allow`・`<AttemptDecision>::Allow`・再輸出も落ちる。
 fn allows(u: &Unit, bad: &mut Vec<String>) -> usize {
@@ -145,7 +178,7 @@ fn allows(u: &Unit, bad: &mut Vec<String>) -> usize {
     let mut arms = 0;
     for i in (0..t.len()).filter(|i| t[*i] == "Allow" && !skip.contains(i)) {
         let named = i >= 2 && t[i - 2] == ANSWER && t[i - 1] == "::";
-        if named && is(t, i + 1, "=") && is(t, i + 2, ">") {
+        if named && is(t, i + 1, "=") && is(t, i + 2, ">") && starts_arm(t, i - 2) {
             arms += 1;
         } else {
             bad.push(format!("G6 {} builds Allow", u.path));
