@@ -2,6 +2,7 @@
 //!
 //! - 本体の公開 API だけを使う。`minimal-host` とは別に書き、std だけで持つ。
 //! - 対象は外部接続の登録・本人・WebAuthn の state の 3 契約。未実装の操作は `Unknown`（fail-closed）。
+//! - 外部ログイン Plugin の見立ては [`plugin`]。
 //! - 依存は path なので、公開した crate の取得の形は確かめていない（#7818）。`plugin-oidc` を使う形は確かめられない。
 //! - 移行（`Contact` の受ける形。`TASK-253`）: 連絡先はメールアドレスか電話番号（E.164）の 2 つの形だけになる（`Contact::new`）。
 //!   形は利用者の答え（#1733。spec の `D-2026-12-27-1` の (3)(e)）。保存済みの値が合わなければ、組込み先の人が扱う（自動で削除・統合しない。`LIFE-19`）。
@@ -10,6 +11,8 @@
 //! - 同じプロセスのロックで守るだけの〔仮想〕で、`LIB-11` を確定にしない（`ACPT-7`）。
 
 #![forbid(unsafe_code)]
+
+pub mod plugin;
 
 use std::collections::HashMap;
 use std::fmt;
