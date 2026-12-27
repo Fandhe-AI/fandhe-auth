@@ -152,6 +152,9 @@
 //!     fn match_registration_attempt(&self, _: &RegistrationReplay) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn find_invitation(&self, _: &PresentedInvitation) -> impl std::future::Future<Output = Result<fandhe_auth_core::invitation::InviteRecord, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //! }
 //! impl RecoveryCodeStore for Unit {
 //!     fn consume_recovery_code(&self, _: &PresentedRecoveryCode) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {

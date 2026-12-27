@@ -63,6 +63,17 @@ fn fault(at: RedeemInjection) -> InvitationFault {
 }
 
 impl InvitationStore for Store {
+    fn find_invitation(
+        &self,
+        invitation: &fandhe_auth_core::db_contract::PresentedInvitation,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_core::invitation::InviteRecord,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        self.inner.find_invitation(invitation)
+    }
     fn issue_invitation(
         &self,
         issuance: Recorded<InvitationIssuance>,
@@ -555,6 +566,17 @@ impl M6Store {
 }
 
 impl InvitationStore for M6Store {
+    fn find_invitation(
+        &self,
+        invitation: &fandhe_auth_core::db_contract::PresentedInvitation,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_core::invitation::InviteRecord,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        self.store.inner.find_invitation(invitation)
+    }
     fn record_registration_attempt(
         &self,
         attempt: fandhe_auth_core::db_contract::Recorded<
@@ -943,6 +965,25 @@ async fn m6_1_is_caught_by_the_injection_case() {
         .collect();
     assert_eq!(report.executed(), 7);
     assert_eq!(failed, vec![0, 2, 5, 6]);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 招待の照会の契約ケース（#7982。LIFE-4・IDLK-26・AUDB-16）を流す。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn lookup_cases_pass_on_reference_impl() {
+    let (running, pool) = start().await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::invitation::lookup::lookup_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (5, 0));
 
     pool.close().await;
     running.stop().expect("stops");

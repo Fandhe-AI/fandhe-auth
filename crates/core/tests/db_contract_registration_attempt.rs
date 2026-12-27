@@ -45,6 +45,17 @@ struct Mem {
 }
 
 impl InvitationStore for Mem {
+    fn find_invitation(
+        &self,
+        _: &fandhe_auth_core::db_contract::PresentedInvitation,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_core::invitation::InviteRecord,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     /// AUDB-53: 消費と同じ単位で冪等の記録も書く（このモデルは消費・本人・連絡先・role を持たない）。
     fn redeem_invitation(
         &self,

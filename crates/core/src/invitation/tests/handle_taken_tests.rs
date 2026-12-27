@@ -5,9 +5,13 @@
 use std::cell::Cell;
 
 use super::{allow, run};
+use crate::db_contract::{
+    InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, StoreError,
+};
 use crate::invitation::{
-    HandleState, HandleTaken, InviteRecord, InviteRecordView, InviteStartAccepted, InviteUseState,
-    InviteValueFormat, check_value_reason, decide_reason, decide_registration_handle,
+    HandleState, HandleTaken, InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat,
+    VerifiedInvitation, decide_registration_handle, verify_invitation,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -34,7 +38,43 @@ fn valid_value(i: usize) -> SecretString {
     )
 }
 
-/// 合成フロー。招待の判定が通ったときだけハンドルの状態を取得して判定する。
+/// 照会の結果を固定で返す保存先（試験用。書き込みの操作は呼ばれない）。
+struct Fixed(InviteRecord);
+
+#[cfg(test)]
+impl InvitationStore for Fixed {
+    async fn redeem_invitation(
+        &self,
+        _: Recorded<InvitationRedemption>,
+        _: i64,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn redeem_reinvitation(
+        &self,
+        _: Recorded<ReinvitationRedemption>,
+        _: i64,
+    ) -> Result<PrincipalId, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn record_registration_attempt(
+        &self,
+        _: Recorded<RegistrationAttempt>,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn match_registration_attempt(
+        &self,
+        _: &RegistrationReplay,
+    ) -> Result<Option<PrincipalId>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn find_invitation(&self, _: &PresentedInvitation) -> Result<InviteRecord, StoreError> {
+        Ok(self.0)
+    }
+}
+
+/// 合成フロー。招待の検証が通ったときだけハンドルの状態を取得して判定する。
 fn start(
     value: Option<&SecretString>,
     record: &InviteRecord,
@@ -42,11 +82,17 @@ fn start(
     handle: HandleState,
     calls: &Cell<usize>,
 ) -> Result<(), Outcome> {
-    let checked = run(check_value_reason(&allow(), value, &format()));
-    let checked = checked.map_err(|_| Outcome::InviteInvalid)?;
-    let accepted = decide_reason(checked, record, now).map_err(|_| Outcome::InviteInvalid)?;
+    let presented = value.and_then(|v| PresentedInvitation::new(v.clone()));
+    let verified = run(verify_invitation(
+        &allow(),
+        &Fixed(*record),
+        presented,
+        &format(),
+        now,
+    ))
+    .map_err(|_| Outcome::InviteInvalid)?;
     calls.set(calls.get() + 1);
-    decide_registration_handle(&accepted, handle).map_err(|HandleTaken| Outcome::HandleTaken)
+    decide_registration_handle(&verified, handle).map_err(|HandleTaken| Outcome::HandleTaken)
 }
 
 fn found(exp: i64, state: InviteUseState) -> InviteRecord {
@@ -99,10 +145,10 @@ fn with_valid_invite_taken_is_visible() {
     assert_eq!(calls.get(), 2 * N);
 }
 
-// LIFE-13: 印なしでは呼べない（署名の固定）。
+// LIFE-13: 検証の結果なしでは呼べない（署名の固定）。
 #[test]
 fn signature_requires_the_start_marker() {
-    let _: fn(&InviteStartAccepted, HandleState) -> Result<(), HandleTaken> =
+    let _: fn(&VerifiedInvitation, HandleState) -> Result<(), HandleTaken> =
         decide_registration_handle;
 }
 

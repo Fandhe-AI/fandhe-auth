@@ -9,3 +9,4 @@
 - `fandhe-auth-core` の `PresentedInvitation`・`InvitationRedemption`（`crates/core/src/db_contract/invitation.rs`。公開。招待の値を `SecretString` で持ち、`Debug` は固定の文字列。TASK-592・SECR-10・SECR-29・SECR-30。追記（TASK-620 2/4）: `InvitationRedemption` は `RegistrationBinding`（秘密値）も欄に持つ。`Debug` は固定の文字列のまま）
 - `fandhe-auth-core` の `PresentedReinvitation`・`ReinvitationRedemption`（`crates/core/src/db_contract/invitation.rs`。公開。再招待の値を `SecretString` で持ち、`Debug` は固定の文字列。TASK-610・SECR-10・SECR-29・SECR-30）
 - `fandhe-auth-core` の `RegistrationBinding`・`RegistrationAttempt`・`RegistrationReplay`（`crates/core/src/db_contract/invitation.rs`。公開。結び付けの値と招待を `SecretString` で持ち、`Debug` は固定の文字列。TASK-610 4/8・SECR-10・SECR-29・SECR-30）
+- `fandhe-auth-core` の `VerifiedInvitation`（`crates/core/src/invitation.rs`。公開。検証した `PresentedInvitation` を欄に持つ。`Debug` は固定の文字列で、`invitation/tests/verify_tests.rs` で値が出ないことを確かめる。#7982・SECR-10・SECR-29・SECR-30）

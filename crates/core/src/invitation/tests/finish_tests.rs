@@ -287,6 +287,14 @@ impl MockStore {
 
 #[cfg(test)]
 impl InvitationStore for MockStore {
+    fn find_invitation(
+        &self,
+        _: &crate::db_contract::PresentedInvitation,
+    ) -> impl std::future::Future<
+        Output = Result<crate::invitation::InviteRecord, crate::db_contract::StoreError>,
+    > + Send {
+        std::future::ready(Err(crate::db_contract::StoreError::Unknown))
+    }
     fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,

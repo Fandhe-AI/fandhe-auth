@@ -13,12 +13,13 @@ use crate::auth_config::AuthConfig;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
 use crate::db_contract::{
     Contact, InvitationIssuance, InvitationRedemption, InvitationStore, PhoneOnlyInvitation,
-    PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
-    Rejection, StoreError,
+    PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay,
+    ReinvitationRedemption, Rejection, StoreError,
 };
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected};
 use crate::host_authorizer::{Decision, ResourceId};
+use crate::invitation::InviteRecord;
 use crate::ports::{Clock, Rng, RngError};
 use crate::reauth_gate::fake_tests::{AUTH_AT, FRESH, FakeSessions, WINDOW, presented, refusals};
 use crate::session_value::completion_tests::block_on;
@@ -107,6 +108,9 @@ impl InvitationStore for IssueStore {
         &self,
         _: &RegistrationReplay,
     ) -> Result<Option<PrincipalId>, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn find_invitation(&self, _: &PresentedInvitation) -> Result<InviteRecord, StoreError> {
         Err(StoreError::Unknown)
     }
 }

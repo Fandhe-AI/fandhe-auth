@@ -99,10 +99,10 @@ fn host26_scan_reads_where_and_bounds_of_the_enclosing_item() {
         expect(src, "G2");
     }
     for src in [
-        "impl<T: Into<InviteValueChecked>> From<T> for Ticket {}",
-        "impl S<InviteStartAccepted> { pub fn into_ticket(self) -> Ticket {} }",
-        "pub trait T: Into<InviteValueChecked> {}",
-        "pub struct S<T = InviteValueChecked>(T);",
+        "impl<T: Into<VerifiedInvitation>> From<T> for Ticket {}",
+        "impl S<VerifiedInvitation> { pub fn into_ticket(self) -> Ticket {} }",
+        "pub trait T: Into<VerifiedInvitation> {}",
+        "pub struct S<T = VerifiedInvitation>(T);",
     ] {
         expect(src, "G3");
     }
@@ -267,17 +267,16 @@ fn host26_scan_detects_answers_leaving_the_port() {
 fn host26_scan_detects_new_proof_of_passing() {
     for src in [
         "pub async fn verify_y<G: AttemptGate + ?Sized>(g: &G) -> Result<Ticket, ()> {}",
-        "pub fn issue() -> InviteValueChecked {}",
-        "pub fn issue() -> InviteStartAccepted {}",
-        "pub fn take(v: &InviteStartAccepted) {}",
-        "pub struct Holder { v: InviteValueChecked }",
-        "impl Clone for InviteValueChecked {}",
-        "#[derive(Clone)] pub struct InviteStartAccepted { _p: () }",
-        "#[derive(Debug, serde::Deserialize)] pub struct InviteValueChecked { _p: () }",
-        "#[derive(Serialize)] pub struct InviteStartAccepted { _p: () }",
-        "#[derive(a::Debug)] pub struct InviteStartAccepted { _p: () }",
-        "#[cfg_attr(x, derive(Zeroable))] pub struct InviteStartAccepted { _p: () }",
-        "pub use a::InviteStartAccepted;",
+        "pub fn issue() -> VerifiedInvitation {}",
+        "pub fn take(v: &VerifiedInvitation) {}",
+        "pub struct Holder { v: VerifiedInvitation }",
+        "impl Clone for VerifiedInvitation {}",
+        "#[derive(Clone)] pub struct VerifiedInvitation { _p: () }",
+        "#[derive(Debug, serde::Deserialize)] pub struct VerifiedInvitation { _p: () }",
+        "#[derive(Serialize)] pub struct VerifiedInvitation { _p: () }",
+        "#[derive(a::Debug)] pub struct VerifiedInvitation { _p: () }",
+        "#[cfg_attr(x, derive(Zeroable))] pub struct VerifiedInvitation { _p: () }",
+        "pub use a::VerifiedInvitation;",
         "pub struct GatePassed;",
         "pub struct AdmittedAttempt;",
         "pub struct AttemptGateToken;",
@@ -290,8 +289,8 @@ fn host26_scan_detects_new_proof_of_passing() {
         "use a::Other as AttemptGate;",
         "type AttemptGate = Other;",
         "struct AttemptGate;",
-        "impl InviteValueChecked { pub fn into_ticket(self) -> Ticket {} }",
-        "impl InviteStartAccepted { pub fn duplicate(&self) -> Ticket {} }",
+        "impl VerifiedInvitation { pub fn into_ticket(self) -> Ticket {} }",
+        "impl VerifiedInvitation { pub fn duplicate(&self) -> Ticket {} }",
     ] {
         expect(src, "G3");
     }
@@ -302,22 +301,22 @@ fn host26_scan_detects_new_proof_of_passing() {
 #[test]
 fn host26_scan_detects_markers_that_anyone_can_build() {
     for src in [
-        "pub struct InviteValueChecked;",
-        "pub struct InviteValueChecked {}",
-        "pub struct InviteValueChecked();",
-        "pub struct InviteValueChecked { pub _p: () }",
-        "pub struct InviteStartAccepted(pub (u8, u8));",
-        "pub struct InviteStartAccepted(pub (crate::X, u8));",
-        "pub enum InviteStartAccepted { V(()) }",
-        "pub struct InviteValueChecked<F> where F: Fn(u8) { pub f: F }",
+        "pub struct VerifiedInvitation;",
+        "pub struct VerifiedInvitation {}",
+        "pub struct VerifiedInvitation();",
+        "pub struct VerifiedInvitation { pub _p: () }",
+        "pub struct VerifiedInvitation(pub (u8, u8));",
+        "pub struct VerifiedInvitation(pub (crate::X, u8));",
+        "pub enum VerifiedInvitation { V(()) }",
+        "pub struct VerifiedInvitation<F> where F: Fn(u8) { pub f: F }",
     ] {
         expect(src, "G3");
     }
     for src in [
-        "pub struct InviteValueChecked { pub(crate) _p: () }",
-        "pub struct InviteStartAccepted(());",
-        "#[derive(Debug)] pub struct InviteStartAccepted(());",
-        "pub struct InviteValueChecked<F> where F: Fn(u8) { pub(crate) f: F }",
+        "pub struct VerifiedInvitation { pub(crate) _p: () }",
+        "pub struct VerifiedInvitation(());",
+        "#[derive(Debug)] pub struct VerifiedInvitation(());",
+        "pub struct VerifiedInvitation<F> where F: Fn(u8) { pub(crate) f: F }",
     ] {
         let bad = added("zz-new/src/lib.rs", src);
         assert!(bad.is_empty(), "{src} {bad:?}");
@@ -508,28 +507,24 @@ fn host26_scan_fails_closed_on_unreadable_sources() {
 #[test]
 fn host26_scan_detects_mutations_of_the_real_gated_function() {
     let file = "core/src/invitation.rs";
-    let sig = "pub async fn check_invite_value<G: AttemptGate + ?Sized>(";
-    let bad = mutated(file, sig, "pub async fn check_invite_value<G: ?Sized>(");
+    let sig =
+        "pub async fn verify_invitation<G: AttemptGate + ?Sized, S: InvitationStore + ?Sized>(";
+    let open = "pub async fn verify_invitation<G: ?Sized, S: InvitationStore + ?Sized>(";
+    let bad = mutated(file, sig, open);
     assert!(bad.iter().any(|b| b.starts_with("G1")), "{bad:?}");
     assert!(
-        bad.iter().any(|b| b.contains("-gated check_invite_value")),
+        bad.iter().any(|b| b.contains("-gated verify_invitation")),
         "{bad:?}"
     );
-    let hidden = "pub async fn check_invite_value<'a, AttemptGate, G: AttemptGate + ?Sized>(";
+    let hidden = "pub async fn verify_invitation<AttemptGate, G: AttemptGate + ?Sized, S: InvitationStore + ?Sized>(";
     let bad = mutated(file, sig, hidden);
     assert!(bad.iter().any(|b| b.starts_with("G1")), "{bad:?}");
     let bad = mutated(
         file,
-        "format: &InviteValueFormat,\n) -> Result<InviteValueChecked, InviteInvalid> {",
-        "format: &InviteValueFormat,\n) -> AttemptDecision {",
+        "now_ms: i64,\n) -> Result<VerifiedInvitation, InvitationVerifyError> {",
+        "now_ms: i64,\n) -> AttemptDecision {",
     );
     assert!(bad.iter().any(|b| b.starts_with("G2")), "{bad:?}");
-    let bad = mutated(
-        file,
-        "pub(crate) trait InviteLookup",
-        "pub trait InviteLookup",
-    );
-    assert!(bad.iter().any(|b| b.starts_with("G4")), "{bad:?}");
 }
 
 #[test]

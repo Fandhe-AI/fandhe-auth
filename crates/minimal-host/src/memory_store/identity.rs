@@ -13,10 +13,11 @@ use fandhe_auth_core::db_contract::{
     IdentityLinkStore, IdentityUnlinkOutcome, InvitationIssuance, InvitationRedemption,
     InvitationStore, NewFirstPasskeyGrant, ObtainOutcome, ObtainedSid, ObtainedSub,
     PairwiseIdStore, PairwiseSector, PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey,
-    PendingFirstPasskeyGrant, PrincipalId, PrincipalStore, Recorded, RegistrationAttempt,
-    RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment, SessionId, SidClientId,
-    SidLineageKind, StoreError,
+    PendingFirstPasskeyGrant, PresentedInvitation, PrincipalId, PrincipalStore, Recorded,
+    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment,
+    SessionId, SidClientId, SidLineageKind, StoreError,
 };
+use fandhe_auth_core::invitation::InviteRecord;
 
 use super::credential::enrollment_of;
 use super::records::{ChangeEntry, Target, check_kinds};
@@ -369,6 +370,13 @@ impl PairwiseIdStore for MemoryStore {
 }
 
 impl InvitationStore for MemoryStore {
+    async fn find_invitation(
+        &self,
+        invitation: &PresentedInvitation,
+    ) -> Result<InviteRecord, StoreError> {
+        self.find(invitation)
+    }
+
     async fn issue_invitation(
         &self,
         issuance: Recorded<InvitationIssuance>,

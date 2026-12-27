@@ -12,6 +12,7 @@ use fandhe_auth_core::db_contract::{
     RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, SecretString,
     StoreError,
 };
+use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 use sqlx::PgPool;
 
 use crate::credential;
@@ -123,6 +124,10 @@ const CONSUME: &str = "UPDATE invitations SET consumed = TRUE \
 /// 0 行だったときの分類専用の読み取り。同じトランザクションで行い、何も書かない。
 const CLASSIFY_READ: &str =
     "SELECT consumed, expires_at_ms FROM invitations WHERE secret_sha256 = $1";
+
+/// 登録の開始の照会の読み取り 1 文。何も書かない。
+const FIND: &str = "SELECT consumed, expires_at_ms, contact IS NOT NULL \
+    FROM invitations WHERE secret_sha256 = $1";
 
 const INSERT_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)";
 const INSERT_RECORD: &str = "INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)";
@@ -317,6 +322,22 @@ fn sha256(secret: &SecretString) -> Vec<u8> {
         .to_vec()
 }
 
+/// 照会の行（使用済みか・期限・連絡先があるか）から契約の結果へ。連絡先の無い招待は無いと同じ（IDLK-26）。
+/// この表は失効の列を持たないので、`Revoked` は返さない。
+fn invite_record(row: Option<(bool, i64, bool)>) -> InviteRecord {
+    match row {
+        Some((consumed, expires_at_ms, true)) => {
+            let state = if consumed {
+                InviteUseState::Consumed
+            } else {
+                InviteUseState::Unused
+            };
+            InviteRecord::Found(InviteRecordView::new(expires_at_ms, state))
+        }
+        _ => InviteRecord::NotFound,
+    }
+}
+
 /// 再招待の 0 行の分類。未消費・未失効・本人が居て `now >= expires` のときだけ `Expired`。
 /// 無い・消費済み・失効済み・本人が居ない・先を越されたは区別しない（THRT-25）。
 fn reinvitation_rejection(row: Option<(bool, bool, i64, bool)>, now_ms: i64) -> Rejection {
@@ -417,6 +438,22 @@ fn classify_sqlx(e: &sqlx::Error) -> StoreError {
 }
 
 impl InvitationStore for PgInvitationStore {
+    fn find_invitation(
+        &self,
+        invitation: &PresentedInvitation,
+    ) -> impl std::future::Future<Output = Result<InviteRecord, StoreError>> + Send {
+        let pool = self.pool.clone();
+        let hash = secret_sha256(invitation);
+        async move {
+            // 照会の失敗は `NotFound` に倒さない（AVLB-22）。
+            sqlx::query_as(FIND)
+                .bind(hash)
+                .fetch_optional(&pool)
+                .await
+                .map(invite_record)
+                .map_err(|e| classify_sqlx(&e))
+        }
+    }
     fn issue_invitation(
         &self,
         issuance: Recorded<InvitationIssuance>,

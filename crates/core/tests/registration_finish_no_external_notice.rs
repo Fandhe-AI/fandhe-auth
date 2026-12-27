@@ -41,6 +41,7 @@ const PORT_SHAPES: [PortShape; 4] = [
             "record_registration_attempt",
             "match_registration_attempt",
             "issue_invitation",
+            "find_invitation",
         ],
     ),
     (
