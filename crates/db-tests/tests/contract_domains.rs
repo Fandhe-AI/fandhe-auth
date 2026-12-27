@@ -1200,6 +1200,13 @@ fn session_lineage_revocation_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn session_lifetime_table_has_three_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を拒否にも成功にも数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::session_lifetime_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
+}
+
+#[test]
 fn token_rotation_table_has_two_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::token::rotation_cases());

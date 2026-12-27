@@ -115,7 +115,7 @@ fn state_one<'s, S: WebauthnStateStore>(store: &'s S, p: ExpiryProbe, n: u32) ->
     })
 }
 
-/// 認可コード（結び付くセッションの期限は `later_ms`。ADB-8）。
+/// 認可コード（結び付くセッションはコードの期限の前後 1 時間、発行するトークンの期限は `later_ms`。ADB-8）。
 pub async fn run_auth_code_expiry<S: AuthCodeStore + SessionExpirySeed>(
     store: &S,
     repeats: usize,
@@ -138,6 +138,8 @@ fn issued_set(p: &ExpiryProbe, n: u32, role: u8) -> Option<IssuedTokenSet> {
     )
 }
 
+const HOUR_MS: i64 = 60 * 60 * 1_000;
+
 fn auth_code_one<'s, S: AuthCodeStore + SessionExpirySeed>(
     store: &'s S,
     p: ExpiryProbe,
@@ -157,7 +159,13 @@ fn auth_code_one<'s, S: AuthCodeStore + SessionExpirySeed>(
             return ExpiryVerdict::Other;
         };
         if store
-            .seed_session_with_expiry(&session, p.earlier_ms, p.earlier_ms, p.later_ms)
+            // セッションの期間は上限内に収め、コードの期限を前後 1 時間で挟む（SESS-18）。
+            .seed_session_with_expiry(
+                &session,
+                p.expires_at_ms.saturating_sub(HOUR_MS),
+                p.expires_at_ms.saturating_sub(HOUR_MS),
+                p.expires_at_ms.saturating_add(HOUR_MS),
+            )
             .await
             .is_err()
         {
