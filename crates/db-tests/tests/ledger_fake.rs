@@ -3,8 +3,9 @@
 //! 保存先の候補の差し替え（TASK-617 1/8）も確かめる。壊した形の一式と変異の枠への登録は TASK-617 の後の段。
 
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport,
-    LedgerRecord, LedgerSeq, LedgerTarget, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId, NewLedgerEntry,
+    StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
@@ -347,6 +348,24 @@ fn one_store_shared_by_all_cases_passes_repeatedly() {
             }));
         }
     }
+}
+
+// 印はまだ保存しない。TODO(#1557): 印の保存を足す。
+#[test]
+fn mark_is_refused_and_not_stored() {
+    let fake = Fake::new(Mode::Correct);
+    let entry = NewLedgerEntry::new(
+        LedgerChange::automatic_mark(),
+        LedgerActor::AutomaticMark,
+        1,
+        LedgerWriterId::new([1; 16]),
+    )
+    .expect("entry");
+    assert_eq!(
+        block_on(fake.append_ledger_entry(&entry)),
+        Err(StoreError::Unknown)
+    );
+    assert!(fake.state().records.is_empty());
 }
 
 #[test]

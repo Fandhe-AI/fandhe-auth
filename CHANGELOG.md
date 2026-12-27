@@ -10,6 +10,7 @@
 ### Added
 
 - `fandhe-auth-db-tests` に、台帳への同時の追記の駆動・集計・判定 `contract::tombstone_ledger::race`（`planned_entry`・`run_appenders`・`read_records_after`・`tally_ledger_race`・`judge_ledger_race` と型 `AppendEvent`・`ProcessAppends`・`LedgerRaceTally`）を足した（`TASK-617`・`AUDB-68`）。互換を保つ追加で、ケースと既存の入口は変えていない。名前は仮称で人の確認待ち。
+- `fandhe-auth-core` の `db_contract` に、台帳の印の記録の種類 `LedgerEntryKind::Mark`、対象なし `LedgerTarget::NoTarget`、構築子 `LedgerChange::automatic_mark`、誤り `LedgerEntryError::AutomaticMarkRequired` を足した（`TASK-618` 1/8・`AUDB-70`）。印は空の記録で、actor は自動の印だけを受ける。既存の種類の actor の規則は変えていない。同梱の参照実装（PostgreSQL）と試験用の実装は印をまだ保存せず、`StoreError::Unknown` で拒む。名前は仮称で人の確認待ち。
 - `fandhe-auth-db-tests` に、台帳の保存先の候補を差し替えて同じ契約テストを流す組 `contract::ledger_pair::LedgerPair` と、候補 1 つに `tombstone_ledger`・`ledger_application` をまとめて流す入口 `suite::ledger_candidate`・`suite::ledger_candidate_report`（報告 `suite::LedgerCandidateReport`）を足した（`TASK-617`・`AUDB-68`）。互換を保つ追加で、ケースと既存の入口は変えていない。名前は仮称で人の確認待ち。
 - **破壊的変更**: `fandhe-auth-db-tests` に、個別失効が書くものの件数の表 `contract::session::own_session_revocation_effect_cases`（3 件。名前は仮称で人の確認待ち）を追加し、`suite::session` の表にも入れた（`TASK-231`・`SESS-29`・`AUDB-62`・`LIB-12`）。成立は指した 1 件だけに失効の記録 1・そのセッション宛ての通知 1・系列の失効を残し、拒否と同時の負けた側は何も書かないことを求める。`fandhe-auth-core` の `renew_session_value`・`rotate_session_with_notice` の doc には、識別子を保つ義務を書き足した（`SESS-37`。署名は変わらない）。
   移行: `revoke_own_session_with_notice` は、失効・記録・系列の失効・通知を同じ単位で書き、拒否では何も書かない。入れ替えは行の識別子を変えず、回転は渡された記録の識別子をそのまま保存する。
