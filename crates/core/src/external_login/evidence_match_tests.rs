@@ -309,11 +309,17 @@ fn secr23_evidence_debug_hides_observed_values() {
         azp: Some("azp-marker"),
         alg: Some("alg-marker"),
     });
-    let Some(VerifiedEvidence::Oidc(inner)) = evidence.verified() else {
-        panic!("oidc evidence");
+    // 外側の伏せに頼らず、variant の中身の型の `Debug` も直接見る。
+    let inner = |evidence: &AuthEvidence| match evidence.verified() {
+        Some(VerifiedEvidence::Oidc(e)) => format!("{e:#?}"),
+        Some(VerifiedEvidence::OAuth(e)) => format!("{e:#?}"),
+        Some(VerifiedEvidence::Saml(e)) => format!("{e:#?}"),
+        None => panic!("evidence"),
     };
     let outputs = [
-        format!("{inner:#?}"),
+        inner(&evidence),
+        inner(&saml_evidence()),
+        inner(&oauth_evidence()),
         format!("{evidence:?}"),
         format!("{evidence:#?}"),
         format!("{:?}", evidence.verified()),

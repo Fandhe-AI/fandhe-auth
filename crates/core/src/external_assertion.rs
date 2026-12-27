@@ -15,7 +15,7 @@
 //! 検証前の値: `UntrustedExternalInput`（`untrusted` module。`PLG-12`）が持つ。
 //!
 //! やらないこと（受け先）:
-//! - 根拠の中身は [`verified_evidence`]、照合は `external_login::evidence_match`。「不明」の欄と公開の口: `TASK-743`
+//! - 根拠の中身は `verified_evidence`、照合は `external_login::evidence_match`。「不明」の欄と公開の口: `TASK-743`
 //! - subject の安定性の検査: 記述子の出所の宣言を登録で検査する（`plugin_registry`。`PLG-15`）
 //! - 正の試験は assembly_tests（#5400）、負の試験は `tests/external_assertion_negative.rs`（#5401）。fuzz は `crates/trial-deps/fuzz/fuzz_targets/` の 2 本（#5402）、秘密値の走査は secrecy_tests（#5403）。使い方の文書は `docs/records/task-732-usage.md`
 //!
