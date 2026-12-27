@@ -26,6 +26,10 @@ use super::peer::{Behavior, OK_RESPONSE, Peer};
 use super::{INITIAL_TIME_LIMIT, OutboundSettings};
 
 const HOST: &str = "peer.test";
+/// 同じクライアントで続けて成功させる対照の応答。受け口は応答ごとに閉じるので、そう知らせて、
+/// 接続を使い回す実装が閉じた接続に当たらないようにする。
+const CLOSING_OK_RESPONSE: &[u8] =
+    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok";
 /// 3xx の移動先の名前。設定は 1 host に 1 接続先なので [`HOST`] と分ける。
 const NEXT_HOST: &str = "next.test";
 /// 受け口の証明書に無い名前。
@@ -295,7 +299,11 @@ where
     let (Ok(issuer), Ok(other)) = (TestCa::generate(CA_NAME), TestCa::generate(CA_NAME)) else {
         return vec![OutboundViolation::Setup];
     };
-    let Ok(peer) = Peer::start(&issuer, HOST, Behavior::Answer(OK_RESPONSE.to_vec())) else {
+    let Ok(peer) = Peer::start(
+        &issuer,
+        HOST,
+        Behavior::Answer(CLOSING_OK_RESPONSE.to_vec()),
+    ) else {
         return vec![OutboundViolation::Setup];
     };
     let limit = AMPLE_LIMIT;
