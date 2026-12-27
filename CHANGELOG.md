@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の `contract::identity_link::unlink::unlink_cases` に、同時の解除のケース `AUDB-74/unlink-concurrent-inactive-remains`・`AUDB-74/unlink-concurrent-with-passkey` を足した（15 件。`suite::identity_link` も流す。`TASK-753`・`IDLK-8`・`IDLK-20`・`LIB-12`）。
+  移行: 解除の実装は、本人の行を固定した同じ単位の中で、有効な手段だけを数え直す。競合だけを理由に `LastLoginMethod` を返さない。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::identity_link` に、試験専用の trait `IdentityLinkPasskeyRevocationSeed`（仮称）の境界と、失効した passkey を残る認証手段に数えない表 `contract::identity_link::unlink::unlink_revoked_passkey_cases`（1 件）を足した。`unlink_cases` には別の本人の認証手段を数えないケース `AUDB-74/unlink-other-principal-methods-not-counted` を足した（13 件。`TASK-753`・`IDLK-8`・`LIB-12`）。
   移行: `suite::identity_link` を流す型は `IdentityLinkPasskeyRevocationSeed` を実装する。解除の実装は、失効した passkey と別の本人の認証手段を残る手段に数えない。
 - **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。

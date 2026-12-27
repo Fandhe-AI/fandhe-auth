@@ -1,6 +1,6 @@
 //! 変異（仮称 m74u-*）: 連結の解除を壊した実装（TASK-794 5/6。AUDB-74・IDLK-8・IDLK-10・THRT-25・AUDB-4）。
 //!
-//! 9 種を足す。読んでから書く 2 往復、残る認証手段の判定の欠け、無効な接続・未確認の接続・失効した passkey・
+//! 11 種を足す。読んでから書く 2 往復、同時の解除の再判定の欠け、残る認証手段の判定の欠け、無効な接続・未確認の接続・失効した passkey・
 //! 別の本人の手段を数える、鍵だけで消す、行の削除だけ先に確定する、無効な本人への連結。
 //! 重複を許す変異（鍵・（本人, 接続 ID）の一意・再連結の重なり）は `identity_link_m74`（TASK-751 7/8）が持つ。
 //! 模擬の保存は往復ごとに順を譲り、結果は毎回同じになる（AUDB-15）。
@@ -38,6 +38,8 @@ enum Mode {
     UnlinksByKeyOnly,
     SeparateUnlinkCommit,
     LinksInactivePrincipal,
+    RecheckCountsInactive,
+    RejectsOnConflict,
 }
 
 #[derive(Default)]
@@ -138,6 +140,46 @@ impl Links {
     }
 }
 
+impl Links {
+    /// 往復 1 は正しく判定し、往復 2 の再判定が壊れている 2 種の変異。往復 1 の拒否はそのまま返す。
+    async fn unlink_in_two_rounds(
+        &self,
+        u: &ExternalIdentityUnlink,
+        kinds: Vec<ChangeKind>,
+    ) -> Result<IdentityUnlinkOutcome, StoreError> {
+        let own_rows = |g: &State| g.rows.iter().filter(|(p, _)| p == u.principal()).count();
+        let (d, before) = {
+            let g = self.state.lock().unwrap();
+            (self.decide(&g, u), own_rows(&g))
+        };
+        yield_once().await;
+        let mut g = self.state.lock().unwrap();
+        if !matches!(d, Decision::Remove) {
+            return Self::finish(d, false, &mut g, kinds);
+        }
+        if !g
+            .rows
+            .iter()
+            .any(|(p, k)| p == u.principal() && k == u.key())
+        {
+            return Ok(IdentityUnlinkOutcome::NotLinked);
+        }
+        let rejected = if self.mode == Mode::RejectsOnConflict {
+            // 変異: 競合を検知したら、残る手段を数え直さずに拒否する。
+            own_rows(&g) != before
+        } else {
+            // 変異: 再判定が接続の有効を見ず、行と passkey の数だけを数える。
+            let passkeys = g.passkeys.iter().filter(|p| *p == u.principal()).count();
+            own_rows(&g) - 1 + passkeys == 0
+        };
+        if rejected {
+            return Self::finish(Decision::Last, false, &mut g, kinds);
+        }
+        let removed = self.remove(&mut g, u);
+        Self::finish(d, removed, &mut g, kinds)
+    }
+}
+
 impl IdentityLinkStore for Links {
     async fn unlink_external_identity(
         &self,
@@ -153,6 +195,12 @@ impl IdentityLinkStore for Links {
             let mut g = self.state.lock().unwrap();
             let removed = !matches!(d, Decision::Remove) || self.remove(&mut g, &u);
             return Self::finish(d, removed, &mut g, kinds);
+        }
+        if matches!(
+            self.mode,
+            Mode::RecheckCountsInactive | Mode::RejectsOnConflict
+        ) {
+            return self.unlink_in_two_rounds(&u, kinds).await;
         }
         let mut g = self.state.lock().unwrap();
         let d = self.decide(&g, &u);
@@ -311,7 +359,10 @@ fn control() -> Links {
 const SPLIT_UNLINK: Mutant = Mutant {
     id: "m74u-split-unlink",
     shape: Shape::SplitReadThenWrite,
-    targets: &["AUDB-74/unlink-concurrent-two-identities"],
+    targets: &[
+        "AUDB-74/unlink-concurrent-two-identities",
+        "AUDB-74/unlink-concurrent-inactive-remains",
+    ],
 };
 const SKIPS_LAST: Mutant = Mutant {
     id: "m74u-skips-last-method",
@@ -354,6 +405,17 @@ const LINKS_INACTIVE: Mutant = Mutant {
     targets: &["AUDB-74/link-inactive-principal-rejected"],
 };
 
+const RECHECK_COUNTS_INACTIVE: Mutant = Mutant {
+    id: "m74u-recheck-counts-inactive",
+    shape: Shape::RecheckCountsInactive,
+    targets: &["AUDB-74/unlink-concurrent-inactive-remains"],
+};
+const REJECTS_ON_CONFLICT: Mutant = Mutant {
+    id: "m74u-rejects-on-conflict",
+    shape: Shape::RejectsOnConflict,
+    targets: &["AUDB-74/unlink-concurrent-with-passkey"],
+};
+
 fn mode_of(m: &Mutant) -> Mode {
     match m.id {
         "m74u-split-unlink" => Mode::SplitUnlink,
@@ -365,6 +427,8 @@ fn mode_of(m: &Mutant) -> Mode {
         "m74u-unlink-by-key-only" => Mode::UnlinksByKeyOnly,
         "m74u-unlink-separate-commit" => Mode::SeparateUnlinkCommit,
         "m74u-links-inactive-principal" => Mode::LinksInactivePrincipal,
+        "m74u-recheck-counts-inactive" => Mode::RecheckCountsInactive,
+        "m74u-rejects-on-conflict" => Mode::RejectsOnConflict,
         other => unreachable!("未知の変異 ID: {other}"),
     }
 }
@@ -399,7 +463,7 @@ fn detect(m: &Mutant) -> Detection {
     ))
 }
 
-const ALL: [&Mutant; 9] = [
+const ALL: [&Mutant; 11] = [
     &SPLIT_UNLINK,
     &SKIPS_LAST,
     &COUNTS_INACTIVE,
@@ -409,12 +473,14 @@ const ALL: [&Mutant; 9] = [
     &COUNTS_REVOKED,
     &COUNTS_OTHERS,
     &COUNTS_UNCONFIRMED,
+    &RECHECK_COUNTS_INACTIVE,
+    &REJECTS_ON_CONFLICT,
 ];
 
 #[test]
 fn control_passes_unlink_table() {
     let r = block_on(run_cases("control", control, &unlink_cases()));
-    assert_eq!((r.executed(), r.failed()), (13, 0), "{:?}", r.outcomes());
+    assert_eq!((r.executed(), r.failed()), (15, 0), "{:?}", r.outcomes());
 }
 
 #[test]
@@ -467,6 +533,22 @@ fn split_unlink_is_detected() {
     assert_detected(&SPLIT_UNLINK);
 }
 
+/// 狙いのケースだけが捕まえること。
+fn assert_detected_only_by_target(m: &Mutant) {
+    let failed = m.targets.to_vec();
+    assert_eq!(detect(m), Detection::Detected { failed }, "{}", m.id);
+}
+
+#[test]
+fn recheck_counts_inactive_is_detected() {
+    assert_detected_only_by_target(&RECHECK_COUNTS_INACTIVE);
+}
+
+#[test]
+fn rejects_on_conflict_is_detected() {
+    assert_detected_only_by_target(&REJECTS_ON_CONFLICT);
+}
+
 #[test]
 fn skips_last_method_is_detected() {
     assert_detected(&SKIPS_LAST);
@@ -513,6 +595,6 @@ fn summary_records_identity_link_unlink_m74() {
     for m in ALL {
         summary.push(m, detect(m));
     }
-    assert_eq!(summary.executed(), 9);
+    assert_eq!(summary.executed(), 11);
     assert_eq!(summary.undetected(), 0);
 }
