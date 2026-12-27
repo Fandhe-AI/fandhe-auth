@@ -117,6 +117,14 @@
 
 その後に `main`（`e6a76995`）を取り込んで版を 0.0.6 へ上げた後の結果は、対象のコミットと合わせて PR 本文に書く。
 
+2026-12-27 の追記（版を 0.0.6 から 0.0.8 へ上げ直した。#8069 が 0.0.6、#8063 が 0.0.7 で先に `main` に入ったため）。差分検査は `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor`（0.52.0）:
+
+| base（`main`。0.0.7） | head | 結果 |
+| --- | --- | --- |
+| `eb7dbcde608ef23b28e48a89674b32214b26f955` | `24b5c2f8e1159602f26ad63cc55d8e200af7aa47`（版を上げる前。0.0.7） | core は `PrincipalSessionSummary` の `Copy` の削除（`derive_trait_impl_removed`）と `SessionHandle::secret` の削除（`inherent_method_missing`）の 2 件だけ。secret・db-tests・client・plugin-oidc は 0 件 |
+
+2 件とも意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に書いた。版を上げたコミットは `0839a9405f11f8858efbd2d351c3423c38f69729`（0.0.8）。上げた後の結果は PR 本文に書く（この記録は自分自身の head を書けない）。版を上げると CI の `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。この低下を受け入れるかは人が判断する（`docs/records/task-717-version-bump.md`）。
+
 監査（AI）は、`main`（`43f90f29`）の取り込みの後の版で、この変更の分が高 0・中 1・低 1（中は走査の表の 2 行で、直した。低はこの記録）。以前からの中 4 件は #8031 で追い、悪化は無かった。
 
 監査（AI）の最初の一次結果は、この変更の分が高 0・中 3・低 5。中 1 は人の承認待ち（9 章）。中 2 は最終の head で検査を取り直す。監査の合格は安全の確定に数えない（CG-2）。
