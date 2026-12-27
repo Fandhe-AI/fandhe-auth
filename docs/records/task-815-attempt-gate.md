@@ -235,3 +235,7 @@
 ## 7/8 後から足す検証の関数に掛かる走査（#6482）
 
 記録は [attempt-gate-later-task-815.md](attempt-gate-later-task-815.md)。
+
+## 8/8 CI の確かめ（#6483）
+
+[attempt-gate-later-task-815.md](attempt-gate-later-task-815.md) の「8/8」の節。
