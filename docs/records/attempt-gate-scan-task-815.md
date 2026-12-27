@@ -218,5 +218,3 @@
 - レビューの指摘（`impl AttemptGate::<> for S {}` を G5 が、値を作る式の `AttemptDecision::Allow =>` を G6 が見落とす）の直し: 足した形の最初の 1 つ（`impl AttemptGate::<> for S {}` とマクロの呼び出し `pick!(AttemptDecision::Allow => ())`）が直す前の実装で検出できないことを確かめた。直しの後は `attempt_gate_scan`（27 passed）・`make lint`・`make check`・`make test`（7157 passed・0 failed・339 ignored）が終了コード 0。`security-auditor` の監査は未実施のまま。
 
 追記（#7982・`D-2026-12-27-1` の (3)(f)）: G3 の固定は `verify_invitation`、例外は読み出し 1 件。G4 は公開の禁止だけ。`decide_invite_start` は削除、`find_invitation` は判定待ち。
-
-追記（#1548）: 「契約テストの部品」に `judge_ledger_race` の 1 行を足して 192 行になった。詳細は `task-617-ledger-contract.md`。
