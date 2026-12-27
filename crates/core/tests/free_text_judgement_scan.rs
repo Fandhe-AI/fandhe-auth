@@ -2000,6 +2000,7 @@ const CARRIER_CLASSES: [(&str, &str, &str); 78] = [
         "ID",
         "復旧コードの識別部の不透明なバイト列",
     ),
+    ("RecoveryRequestId", "ID", "復旧の要求の不透明な識別子"),
     (
         "RedirectUri",
         "PUBLIC",

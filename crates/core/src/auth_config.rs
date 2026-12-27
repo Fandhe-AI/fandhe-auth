@@ -162,7 +162,7 @@ const DEFAULT_AUTH_CODE_TTL: Duration = Duration::from_secs(60);
 /// 自社 RP の鍵の取得に失敗した間、鍵を使い続ける上限。上限でもある（`OCL-34`・`D-2026-12-09-2` の (3)(V-09)）。
 const DEFAULT_RP_JWKS_MAX_STALE: Duration = Duration::from_secs(60 * 60);
 /// 届けるコードの期限。上限でもある（`AMTH-9`・`LIFE-63`・`D-2026-12-19-5` の (3)(c)）。
-const DEFAULT_DELIVERED_CODE_TTL: Duration = Duration::from_secs(10 * 60);
+pub(crate) const DEFAULT_DELIVERED_CODE_TTL: Duration = Duration::from_secs(10 * 60);
 /// 端末認可の `expires_in`。上限でもある（`DGRT-21`・`D-2026-12-08-4` の (3)(d)）。
 const DEFAULT_DEVICE_CODE_EXPIRES_IN: Duration = Duration::from_secs(600);
 /// 端末認可の `interval`。下限でもある（同上）。
