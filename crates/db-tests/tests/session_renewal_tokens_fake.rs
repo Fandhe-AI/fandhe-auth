@@ -97,6 +97,8 @@ enum Mode {
     ReplayKeepsLineage,
     /// コードの再提示が最初の refresh だけを失効させる。
     ReplayRevokesFirstOnly,
+    /// コードの再提示が系列を失効させるが、最初の jti だけを記録する。
+    ReplayRecordsFirstOnly,
     /// コードの再提示が同じセッションの系列を全部失効させる。
     ReplayRevokesSessionLineages,
     /// 成立しない交換が系列を残す。
@@ -432,6 +434,10 @@ impl Fake {
                     .values_mut()
                     .filter(|t| t.jti == first)
                     .for_each(|t| t.consumed = true);
+                st.records.insert(first);
+            }
+            Mode::ReplayRecordsFirstOnly => {
+                st.lineages[n].revoked = true;
                 st.records.insert(first);
             }
             Mode::ReplayRevokesSessionLineages => {
@@ -853,6 +859,7 @@ const LINEAGE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::ExchangeStartsNoLineage, &[0, 1, 3]),
     (Mode::ReplayKeepsLineage, &[1, 3]),
     (Mode::ReplayRevokesFirstOnly, &[1, 3]),
+    (Mode::ReplayRecordsFirstOnly, &[1]),
     (Mode::ReplayRevokesSessionLineages, &[1]),
     (Mode::LineageOnMismatch, &[2]),
     (Mode::LineageLeftOnFailure, &[3]),
