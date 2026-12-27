@@ -1,7 +1,7 @@
 # TASK-231 個別失効の件数・並行・途中の失敗の試験（#8031）
 
 `task-231-session-list.md` の 5/8 の「残り」と `task-231-list-handle.md` 10 章の続き。行のステータスは変えない（`ACPT-7`）。下の決めは Claude の案で、決定ではない。
-不足を持ち越して先の PR をマージした扱いは spec の `D-2026-12-27-3` の (3)(a)(e)。
+不足を持ち越して先の PR をマージした経緯は #8031 のコメントにある。
 
 ## 1. 件数の公開の契約（`SESS-29`・`AUDB-62`・`LIB-12`）
 
@@ -45,6 +45,19 @@
 
 ## 4. 流した結果と残り
 
-- Docker の試験: 個別失効の 3 ファイルと `session_contract_pg`・`revocation_notice_pg`・`revocation_notice_contract_pg`・`session_two_instances_pg`・`recovery_flow_pg` が合格。競合とデッドロックの 2 ファイルは 5 回続けて合格。
-- わざと壊して不合格を確かめた: 注入の指定を通さない、`LOCK_OWN_SESSIONS` の `FOR UPDATE` を外す。
+base は `18cbdaea7`。
+
+| コマンド | 結果 |
+| --- | --- |
+| `make lint`・`make build`・`make test`・`make check`・`make secret-scan`・`make secret-expose`・`make db-contract` | 終了コード 0（`secret-scan` 0 件、`secret-expose` は一覧の差分なし） |
+| `cargo build -p fandhe-auth-adapter-pg --locked`（feature なし） | 終了コード 0 |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test <名前> -- --ignored --test-threads=2`（個別失効の 3 ファイルと `session_contract_pg`・`revocation_notice_pg`・`revocation_notice_contract_pg`・`session_two_instances_pg`・`recovery_flow_pg`） | 合格。競合とデッドロックの 2 ファイルは 5 回続けて合格（その後に陰性対照を直した競合のファイルは 1 回） |
+| `cargo semver-checks -p <db-tests・core> --baseline-rev origin/main --release-type minor` | 各 208 件合格。版は上げない |
+
+- `make api-diff` は未検証（`cargo-public-api` が入っていない）。上の `cargo semver-checks` は代わりで、署名の変化の一覧は見ていない。
+- わざと壊して不合格を確かめ、戻した:
+  - 注入の指定を通さない（途中の失敗の試験）
+  - `LOCK_OWN_SESSIONS` の `FOR UPDATE` を外す（競合の試験）
+  - 参照実装の系列の失効・記録の時刻・通知の宛先を 1 つずつ壊す（件数の契約）
+  - メモリ実装の通知を外す（件数の契約）
 - 残り: 複数プロセスからの個別失効の試験（`AUDB-15` の 2 プロセスの形）は未実施。組込み先の実装での合格はこの repo では見ない。

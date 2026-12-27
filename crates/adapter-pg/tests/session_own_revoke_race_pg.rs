@@ -218,25 +218,25 @@ async fn a_renewal_of_the_target_row_never_survives_the_revocation() {
 
 /// 陰性対照: 条件をロックなしで読み、条件を見直さずに失効させる。
 struct SplitOwnRevoke {
-    current: SecretString,
+    /// 操作中のセッション ID の SHA-256（本物の判定と同じ列を見る）。
+    current: Vec<u8>,
     target: SecretString,
 }
 
 impl SplitOwnRevoke {
     fn new(target: &Login, current: &Login) -> Self {
-        let copy = |s: &SecretString| SecretString::new(s.expose().to_owned());
         Self {
-            current: copy(&current.handle),
-            target: copy(&target.handle),
+            current: common::sha256(current.id.expose()),
+            target: SecretString::new(target.handle.expose().to_owned()),
         }
     }
 
     async fn check(&self, pool: &PgPool) -> bool {
         sqlx::query_scalar(concat!(
             "SELECT count(*) = 1 FROM auth_sessions ",
-            "WHERE session_handle = $1 AND revoked_at_ms IS NULL",
+            "WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL",
         ))
-        .bind(self.current.expose())
+        .bind(self.current.clone())
         .fetch_one(pool)
         .await
         .expect("check")
@@ -285,11 +285,13 @@ async fn a_split_check_and_revocation_fails_the_same_judgements() {
     let lock = lock_row(pool, &current).await;
     let renew = start_renew(x, &current, &rand_secret());
     wait_until_blocked(pool, x).await;
-    // 入れ替えが待っている間も読めるので、確認は通り、失効が成立する。
+    // 入れ替えが待っている間の確認は通る。確定の後は条件が崩れるが、見直さないので失効が成立する。
     let held = split.check(y.pool()).await;
-    let got = split.apply(y.pool(), held).await;
     lock.commit().await.expect("release");
     assert_eq!(renew.await.expect("join"), Ok(()));
+    assert!(held && !split.check(y.pool()).await);
+    let got = split.apply(y.pool(), held).await;
+    assert_eq!(got, Ok(OwnSessionRevoked::Other));
     assert!(!refused_and_kept(got, live(pool, &target).await));
 
     env.stop().await.expect("stops");
