@@ -41,7 +41,7 @@ pub(crate) struct RotationStop;
 
 const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
 const LINEAGE_UNIQUE_KEY: &str = "auth_sessions_session_lineage_id_key";
-const HANDLE_UNIQUE_KEY: &str = "auth_sessions_handle_sha256_key";
+const HANDLE_UNIQUE_KEY: &str = "auth_sessions_session_handle_key";
 const EXPIRY_AFTER_CREATION_CHECK: &str = "auth_sessions_expiry_after_creation_check";
 const LIFETIME_LIMIT_CHECK: &str = "auth_sessions_lifetime_limit_check";
 /// 表の上限の制約と同じ値（24 時間）。試験で制約の式と照らす。
@@ -55,8 +55,10 @@ pub(crate) fn idle_timeout_limit_ms() -> i64 {
     i64::try_from(limit.as_millis()).unwrap_or(0)
 }
 
-/// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
-/// `handle_sha256` は個別失効の識別子の鍵なし SHA-256 で、平文は持たない（SESS-29・SECR-23）。NULL の行は個別失効の対象外。
+/// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。セッション値と `SessionId` はハッシュだけを持ち、平文の列は無い（SESS-2・HOST-10）。
+/// `session_handle` は個別失効の識別子で、認証に使う値ではなく秘密値でもない。利用者の決定でハッシュにせずそのまま持つ
+/// （緩める向きで、DB を読むと識別子も見える。SESS-29・`D-2026-12-26-4` の (3)(d)）。形の制約は生成の形（正準な base64url の 22 文字）だけを通す。NULL の行は個別失効の対象外。
+/// 一意制約は参照実装の案で、決定ではない。
 /// 表の定義は初期化の SQL だけで、列の無い既存の表には足さない（試験専用。移行は組込み先）。
 /// `auth_time_ms` の NULL は能動的な認証なし（IDLK-24）。再認証の `GREATEST` は NULL を無視して渡した時刻を書く。
 /// 期限の 2 つの制約は、行を作る関数を通らない書き込みも止める（SESS-18・HOST-17）。復旧セッションの行にも掛かる。
@@ -72,9 +74,11 @@ pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessio
     idle_timeout_ms bigint NOT NULL CHECK (idle_timeout_ms > 0 AND idle_timeout_ms <= 3600000), \
     scope text NULL CHECK (scope IN ('standard','recovery_passkey_registration')), \
     session_lineage_id bytea NULL CHECK (session_lineage_id IS NULL OR octet_length(session_lineage_id) > 0), \
-    handle_sha256 bytea NULL CHECK (handle_sha256 IS NULL OR octet_length(handle_sha256) = 32), \
+    session_handle text COLLATE \"C\" NULL \
+    CONSTRAINT auth_sessions_session_handle_shape_check \
+    CHECK (session_handle ~ '^[A-Za-z0-9_-]{21}[AQgw]$'), \
     CONSTRAINT auth_sessions_session_id_key UNIQUE (session_id_sha256), \
-    CONSTRAINT auth_sessions_handle_sha256_key UNIQUE (handle_sha256), \
+    CONSTRAINT auth_sessions_session_handle_key UNIQUE (session_handle), \
     CONSTRAINT auth_sessions_session_lineage_id_key UNIQUE (session_lineage_id), \
     CONSTRAINT auth_sessions_expiry_after_creation_check CHECK (expires_at_ms > created_at_ms), \
     CONSTRAINT auth_sessions_lifetime_limit_check \
@@ -88,14 +92,14 @@ pub(crate) const SCHEMA_RECORDS: &str = "CREATE TABLE IF NOT EXISTS session_chan
 'reauthentication')), \
     at_ms bigint NOT NULL)";
 
-/// セッションの持ち主の本人（試験の準備で入れる。SESS-2 により平文の ID は持たず `row_id` で引く）。
+/// セッションの持ち主の本人（試験の準備で入れる。SESS-2 により平文の `SessionId` は持たず `row_id` で引く）。
 pub(crate) const SCHEMA_SESSION_PRINCIPALS: &str = "CREATE TABLE IF NOT EXISTS session_principals (\
     session_row_id bigint PRIMARY KEY REFERENCES auth_sessions (row_id), \
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0))";
 
 /// 本人の有効なセッション。`is_current` は DB の条件の中で照合する（`$3` が NULL なら常に false）。
 const LIST_PRINCIPAL: &str = "SELECT s.created_at_ms, s.auth_time_ms, s.last_active_at_ms, s.expires_at_ms, \
-    COALESCE(s.session_id_sha256 = $3::bytea, false) AS is_current \
+    COALESCE(s.session_id_sha256 = $3::bytea, false) AS is_current, s.session_handle \
     FROM auth_sessions s JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL AND $2 < s.expires_at_ms";
 
@@ -107,7 +111,7 @@ const SEED: &str = "INSERT INTO auth_sessions \
 /// `session_lineage_id` は論理名 `lineage_id`（SessionRecordColumn）の列。refresh の系譜の列と JOIN で混ざらない名前にした。
 const INSERT_SESSION: &str = "WITH s AS (\
     INSERT INTO auth_sessions (session_id_sha256, session_lineage_id, created_at_ms, auth_time_ms, \
-    expires_at_ms, last_active_at_ms, revoked_at_ms, handle_sha256, idle_timeout_ms) \
+    expires_at_ms, last_active_at_ms, revoked_at_ms, session_handle, idle_timeout_ms) \
     VALUES ($1, $2, $3, $4, $5, $6, $7, $10, $11) RETURNING row_id), \
     p AS (INSERT INTO session_principals (session_row_id, principal_id) \
     SELECT row_id, $8 FROM s RETURNING session_row_id) \
@@ -215,11 +219,19 @@ pub async fn install_session_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
         .map(|_| ())
 }
 
-/// 個別失効の識別子の保存の形（鍵なし SHA-256）。
-pub(crate) fn handle_sha256(handle: &SessionHandle) -> Vec<u8> {
-    ring::digest::digest(&ring::digest::SHA256, handle.as_str().as_bytes())
-        .as_ref()
-        .to_vec()
+/// 一覧の行に、保存した識別子を付ける。
+///
+/// 形に合わない保存値は、黙って `None` の行にも別の値にもせず `Unknown` にする（SESS-29。契約の案で、人の確認待ち）。
+fn with_stored_handle(
+    summary: PrincipalSessionSummary,
+    stored: Option<String>,
+) -> Result<PrincipalSessionSummary, StoreError> {
+    match stored {
+        None => Ok(summary),
+        Some(value) => SessionHandle::new(value)
+            .map(|handle| summary.with_handle(handle))
+            .ok_or(StoreError::Unknown),
+    }
 }
 
 /// セッション ID の SHA-256（鍵なし）。平文は DB へ送らない（SECR-23）。
@@ -268,7 +280,7 @@ fn insert_query(row: &SessionRecord, names: Vec<String>) -> Query<'static, Postg
         .bind(row.revoked_at_ms())
         .bind(row.principal().as_bytes().to_vec())
         .bind(names)
-        .bind(row.handle().map(handle_sha256))
+        .bind(row.handle().map(|h| h.as_str().to_owned()))
         .bind(row.idle_timeout_ms())
 }
 
@@ -786,17 +798,17 @@ impl SessionStore for PgSessionStore {
                 .fetch_all(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))?;
-            // 識別子はハッシュだけを持つため返せない（そのまま保存する形への変更は次の PR。#7952）。
             rows.iter()
                 .map(|r| {
                     let col = |_: sqlx::Error| StoreError::Unknown;
-                    Ok(PrincipalSessionSummary::new(
+                    let summary = PrincipalSessionSummary::new(
                         r.try_get("created_at_ms").map_err(col)?,
                         r.try_get("auth_time_ms").map_err(col)?,
                         r.try_get("last_active_at_ms").map_err(col)?,
                         r.try_get("expires_at_ms").map_err(col)?,
                         r.try_get("is_current").map_err(col)?,
-                    ))
+                    );
+                    with_stored_handle(summary, r.try_get("session_handle").map_err(col)?)
                 })
                 .collect()
         }

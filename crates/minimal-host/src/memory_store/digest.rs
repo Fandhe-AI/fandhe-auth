@@ -1,8 +1,9 @@
 //! 秘密値の保存の形（鍵なしの SHA-256。`SECR-34`）。秘密値の取り出しはここに集める（`SECR-16`）。
+//! 個別失効の識別子は秘密値ではないので、ここを通さずそのまま持つ（`D-2026-12-26-4` の (3)(d)）。
 
 use std::fmt;
 
-use fandhe_auth_core::db_contract::{SessionHandle, SessionId, SessionValueHash, StoreError};
+use fandhe_auth_core::db_contract::{SessionId, SessionValueHash, StoreError};
 use fandhe_auth_secret::SecretString;
 
 /// SHA-256 の出力。`Debug` は固定の文字列（`SECR-11`）。
@@ -20,17 +21,12 @@ pub(super) fn sha256(secret: &SecretString) -> Digest {
     of(secret.expose())
 }
 
-/// 個別失効の識別子のハッシュ。
-pub(super) fn sha256_handle(handle: &SessionHandle) -> Digest {
-    of(handle.as_str())
-}
-
 /// セッション ID のハッシュ。
 pub(super) fn sha256_session(id: &SessionId) -> Digest {
     of(id.expose())
 }
 
-/// `Digest` の小文字 16 進を識別子にする（仮置き。未定は `TASK-213`・`TASK-504`）。
+/// `Digest` の小文字 16 進を `SessionId` にする（仮置き。未定は `TASK-213`・`TASK-504`）。
 pub(super) fn session_id_of(digest: Digest) -> Option<SessionId> {
     SessionId::new(hex(&digest.0))
 }

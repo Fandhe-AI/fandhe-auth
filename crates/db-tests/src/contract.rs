@@ -7,7 +7,7 @@
 //! - 持ち主が通常のスコープでない系列の回転の拒否の表は [`token::session_scope::session_scope_cases`]（TASK-232 残り。LIFE-29。`grant_suite` には結線しない）。
 //! - 提示の不一致と同じ値・ID の再保存の拒否の表は [`recovery_code::rejection_cases`]・[`auth_code::rejection_cases`]・[`webauthn_state::rejection_cases`]（TASK-718。`grant_suite` には結線しない）。
 //! - 削除した credential がログインの引く口で引けないことの表は [`credential::deleted_login::deleted_login_cases`]（TASK-234 5/6。PKEY-26。`grant_suite` には結線しない）。
-//! - 一覧の表（`session::session_list_cases`）は、各項目の作成時刻・最後の操作の時刻・操作中の印も見る（TASK-231 3/8。SESS-37）。返る識別子が保存した値であることも見る（SESS-29）。
+//! - 一覧の表（`session::session_list_cases`）は、各項目の作成時刻・最後の操作の時刻・操作中の印も見る（TASK-231 3/8。SESS-37）。識別子を保存した行でその値が返り、その値で失効できることも見る（SESS-29）。
 //! - 外部 Identity の連結の一意性の表は [`identity_link::cases`]（TASK-751 7/8。AUDB-74。`grant_suite` には結線しない）。一覧の要約の表は [`identity_link::summary::summary_cases`]（TASK-757 5/6。IDLK-18。同じく結線しない）。
 //! - 連結のトランザクション境界の表は [`identity_link::boundary::boundary_cases`]（TASK-794 3/6。AUDB-74・IDLK-7。結線しない）。
 //! - 解除の表は [`identity_link::unlink::unlink_cases`]、解除の境界の表は [`identity_link::boundary::unlink_boundary_cases`]（TASK-794 5/6。AUDB-74・IDLK-8。結線しない）。同時の解除で有効な手段が残ることのケースは解除の表に含む（TASK-753 2/6）。失効した passkey を数えない表は [`identity_link::unlink::unlink_revoked_passkey_cases`]（TASK-753 1/6。同じく結線しない）。

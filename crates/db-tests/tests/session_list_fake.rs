@@ -6,8 +6,8 @@ use fandhe_auth_core::db_contract::{
     OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked, PresentedSession,
     PrincipalId, PrincipalRevocation, PrincipalSessionSummary, PrincipalSessionsRevocation,
     Recorded, Rejection, RevocationStore, SessionAuthentication, SessionHandle, SessionId,
-    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
-    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
@@ -15,7 +15,7 @@ use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::num::NonZeroU32;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 /// 偽の実装の future はすぐに終わるので、上限つきで回して無限待ちにしない。
@@ -64,29 +64,34 @@ enum Mode {
     TouchUnknown,
     /// current があるとき、最後の操作が最も新しい行に印を付ける。
     MarksNewestActive,
-    /// 識別子を行に保存した値で返す（陽性対照）。
-    ReturnsHandles,
+    /// 保存した識別子を返さず、どの行も `None` にする。
+    OmitsHandles,
+    /// 保存した識別子を、最初の 1 行だけ返さない。
+    OmitsOneHandle,
     /// 別の行の識別子を返す。
     SwapsHandles,
+    /// 操作中の行だけ識別子を返さない。
+    OmitsCurrentHandle,
+    /// 値の入れ替えで識別子を消す。
+    RenewDropsHandle,
+    /// 値の入れ替えで識別子を作り直す。
+    RenewReplacesHandle,
+    /// 回転で作った行だけ識別子を返さない。
+    RotatedRowOmitsHandle,
+    /// 英数字だけの識別子しか保存できない。
+    NarrowAlphabet,
+    /// 末尾が `A` の識別子しか返さない。
+    NarrowTail,
+    /// 個別失効が、識別子の無い本人の行も切る。
+    OwnRevokesUnnamedRows,
+    /// 操作中の行に識別子が無いと個別失効を拒む。
+    OwnRevokeNeedsNamedActing,
     /// 識別子を保存していない行に値を作って返す。
     InventsHandle,
     /// 返す識別子は正しいが、個別失効が別の行を切る。
     OwnRevokesWrongRow,
     /// 返す識別子は正しいが、個別失効に未対応。
     OwnRevokeUnsupported,
-}
-
-impl Mode {
-    fn returns_handles(self) -> bool {
-        matches!(
-            self,
-            Self::ReturnsHandles
-                | Self::SwapsHandles
-                | Self::InventsHandle
-                | Self::OwnRevokesWrongRow
-                | Self::OwnRevokeUnsupported
-        )
-    }
 }
 
 struct Row {
@@ -97,11 +102,41 @@ struct Row {
     expires: i64,
     revoked: bool,
     handle: Option<SessionHandle>,
+    rotated: bool,
+}
+
+fn row(r: &SessionRecord) -> Row {
+    Row {
+        hash: SessionValueHash::new(r.value_hash().expose()),
+        principal: r.principal().as_bytes().to_vec(),
+        created: r.created_at_ms(),
+        active: r.last_active_at_ms(),
+        expires: r.expires_at_ms(),
+        revoked: false,
+        handle: r.handle().cloned(),
+        rotated: false,
+    }
 }
 
 struct Fake {
     mode: Mode,
     rows: Mutex<Vec<Row>>,
+    /// 実行の中で保存を求められた識別子と、偽の側が作って返した識別子の値。失敗の理由の検査だけに使う。
+    given: Arc<Mutex<Vec<String>>>,
+}
+
+impl Fake {
+    fn remember(&self, r: &SessionRecord) {
+        if let Some(h) = r.handle() {
+            self.given.lock().unwrap().push(h.as_str().to_owned());
+        }
+    }
+
+    /// 偽の側で識別子を作り、理由の検査の照合の相手に加える。
+    fn made_up(&self, value: &str) -> Option<SessionHandle> {
+        self.given.lock().unwrap().push(value.to_owned());
+        SessionHandle::new(value)
+    }
 }
 
 /// 試験専用のハッシュの代わりで、暗号用ではない。
@@ -140,14 +175,57 @@ impl SessionStore for Fake {
         record: Recorded<SessionRecord>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, _) = record.into_parts();
-        self.rows.lock().unwrap().push(Row {
-            hash: SessionValueHash::new(r.value_hash().expose()),
-            principal: r.principal().as_bytes().to_vec(),
-            created: r.created_at_ms(),
-            active: r.last_active_at_ms(),
-            expires: r.expires_at_ms(),
-            revoked: false,
-            handle: r.handle().cloned(),
+        self.remember(&r);
+        let narrow = r
+            .handle()
+            .is_some_and(|h| !h.as_str().bytes().all(|b| b.is_ascii_alphanumeric()));
+        if self.mode == Mode::NarrowAlphabet && narrow {
+            return ready(Err(StoreError::Unknown));
+        }
+        self.rows.lock().unwrap().push(row(&r));
+        ready(Ok(()))
+    }
+
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (change, _) = renewal.into_parts();
+        let want = fake_hash(presented).expose();
+        let mut rows = self.rows.lock().unwrap();
+        let out = rows
+            .iter_mut()
+            .find(|x| x.hash.expose() == want && !x.revoked && change.at_ms() < x.expires)
+            .map(|x| {
+                x.hash = SessionValueHash::new(change.value_hash().expose());
+                match self.mode {
+                    Mode::RenewDropsHandle => x.handle = None,
+                    Mode::RenewReplacesHandle => {
+                        x.handle = self.made_up("madeupmadeupmadeupmadQ");
+                    }
+                    _ => {}
+                }
+            })
+            .ok_or(StoreError::Rejected(Rejection::Expired));
+        ready(out)
+    }
+
+    fn rotate_session_with_notice(
+        &self,
+        presented: &PresentedSession,
+        record: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (r, _) = record.into_parts();
+        self.remember(&r);
+        let old = fake_hash(presented).expose();
+        let mut rows = self.rows.lock().unwrap();
+        for x in rows.iter_mut().filter(|x| x.hash.expose() == old) {
+            x.revoked = true;
+        }
+        rows.push(Row {
+            rotated: true,
+            ..row(&r)
         });
         ready(Ok(()))
     }
@@ -218,7 +296,11 @@ impl SessionStore for Fake {
                 let row =
                     PrincipalSessionSummary::new(created, Some(x.created), active, x.expires, mark);
                 let handle = match mode {
-                    _ if !mode.returns_handles() => None,
+                    Mode::OmitsHandles => None,
+                    Mode::OmitsOneHandle if i == 0 => None,
+                    Mode::OmitsCurrentHandle if is(x) => None,
+                    Mode::RotatedRowOmitsHandle if x.rotated => None,
+                    Mode::NarrowTail => x.handle.clone().filter(|h| h.as_str().ends_with('A')),
                     // 識別子を持つ次の行の値を返す。
                     Mode::SwapsHandles if x.handle.is_some() => listed
                         .iter()
@@ -227,7 +309,7 @@ impl SessionStore for Fake {
                         .take(listed.len())
                         .find_map(|y| y.handle.clone()),
                     Mode::InventsHandle if x.handle.is_none() => {
-                        SessionHandle::new("madeupmadeupmadeupmadA")
+                        self.made_up("madeupmadeupmadeupmadA")
                     }
                     _ => x.handle.clone(),
                 };
@@ -330,6 +412,12 @@ impl RevocationStore for Fake {
         let current = change.current().expose();
         let own = |x: &Row| x.principal == change.principal().as_bytes() && !x.revoked;
         let mut rows = self.rows.lock().unwrap();
+        let unnamed_acting = rows
+            .iter()
+            .any(|x| id_of(&x.hash) == current && x.handle.is_none());
+        if self.mode == Mode::OwnRevokeNeedsNamedActing && unnamed_acting {
+            return ready(Err(StoreError::Rejected(Rejection::Expired)));
+        }
         let mut target = rows
             .iter()
             .position(|x| own(x) && x.handle.as_ref() == Some(change.handle()));
@@ -339,6 +427,11 @@ impl RevocationStore for Fake {
                 .iter()
                 .enumerate()
                 .position(|(i, x)| own(x) && Some(i) != pointed && id_of(&x.hash) != current);
+        }
+        if self.mode == Mode::OwnRevokesUnnamedRows && target.is_some() {
+            for x in rows.iter_mut().filter(|x| own(x) && x.handle.is_none()) {
+                x.revoked = true;
+            }
         }
         let out = match target {
             Some(i) => {
@@ -415,14 +508,35 @@ impl RevocationStore for Fake {
 }
 
 fn run(mode: Mode) -> TableRun {
-    block_on(run_cases(
+    run_recording(mode).0
+}
+
+/// [`run`] に、その実行で保存を求められた識別子の値を足したもの。
+fn run_recording(mode: Mode) -> (TableRun, Vec<String>) {
+    let given = Arc::new(Mutex::new(Vec::new()));
+    let report = block_on(run_cases(
         "fake",
         || Fake {
             mode,
             rows: Mutex::default(),
+            given: Arc::clone(&given),
         },
         &contract::session::session_list_cases(),
-    ))
+    ));
+    let given = given.lock().unwrap().clone();
+    (report, given)
+}
+
+/// 識別子の一部とみなす長さ。
+const FRAGMENT: usize = 6;
+
+/// `reason` が、どれかの識別子の連続する [`FRAGMENT`] 文字以上を含むか。
+fn carries_fragment(reason: &str, handles: &[String]) -> bool {
+    handles.iter().any(|h| {
+        h.as_bytes()
+            .windows(FRAGMENT)
+            .any(|w| reason.as_bytes().windows(FRAGMENT).any(|r| r == w))
+    })
 }
 
 /// 不合格になったケースの位置（表の順）。
@@ -444,7 +558,7 @@ fn correct_store_passes_all_cases() {
 
 #[test]
 fn listing_revoked_sessions_is_detected() {
-    assert_eq!(failed_at(Mode::ListsRevoked), vec![0, 1, 2]);
+    assert_eq!(failed_at(Mode::ListsRevoked), vec![0, 1, 2, 4]);
 }
 
 #[test]
@@ -532,22 +646,54 @@ fn marking_the_most_recently_active_row_is_detected() {
     assert_eq!(failed_at(Mode::MarksNewestActive), vec![1, 2, 3]);
 }
 
-#[test]
-fn returning_the_stored_handle_passes_all_cases() {
-    assert_eq!(failed_at(Mode::ReturnsHandles), Vec::<usize>::new());
-}
-
 /// 不合格の理由の段まで見て、別の理由で落ちたことを合格と読まない。
 #[test]
 fn wrong_listed_handles_are_detected() {
     for (mode, want) in [
-        (Mode::SwapsHandles, "handle not stored on the row"),
-        (Mode::InventsHandle, "handle not stored on the row"),
+        (Mode::OmitsHandles, "own handles: stored handle not listed"),
+        (
+            Mode::OmitsOneHandle,
+            "own handles: stored handle not listed",
+        ),
+        (
+            Mode::OmitsCurrentHandle,
+            "own handles: stored handle not listed",
+        ),
+        (
+            Mode::RenewDropsHandle,
+            "after renewal: stored handle not listed",
+        ),
+        (
+            Mode::RenewReplacesHandle,
+            "after renewal: handle not stored on the row",
+        ),
+        (
+            Mode::RotatedRowOmitsHandle,
+            "after rotation: stored handle not listed",
+        ),
+        (Mode::NarrowAlphabet, "seed: insert not ok"),
+        (Mode::NarrowTail, "own handles: stored handle not listed"),
+        (
+            Mode::SwapsHandles,
+            "own handles: handle not stored on the row",
+        ),
+        (
+            Mode::InventsHandle,
+            "own handles: handle not stored on the row",
+        ),
         (
             Mode::OwnRevokesWrongRow,
             "listed handle: unexpected validity",
         ),
         (Mode::OwnRevokeUnsupported, "listed handle: not revoked"),
+        (
+            Mode::OwnRevokesUnnamedRows,
+            "listed handle: unnamed row ended",
+        ),
+        (
+            Mode::OwnRevokeNeedsNamedActing,
+            "listed handle: not revoked by the unnamed row",
+        ),
     ] {
         assert_eq!(failed_at(mode), vec![4]);
         let r = run(mode);
@@ -567,14 +713,30 @@ fn failure_reasons_carry_no_values() {
         Mode::ListUnknown,
         Mode::ActiveIsNow,
         Mode::TouchNoop,
+        Mode::OmitsHandles,
+        Mode::OmitsCurrentHandle,
+        Mode::RenewDropsHandle,
+        Mode::RenewReplacesHandle,
+        Mode::RotatedRowOmitsHandle,
+        Mode::NarrowAlphabet,
+        Mode::NarrowTail,
         Mode::SwapsHandles,
         Mode::InventsHandle,
         Mode::OwnRevokesWrongRow,
         Mode::OwnRevokeUnsupported,
+        Mode::OwnRevokesUnnamedRows,
+        Mode::OwnRevokeNeedsNamedActing,
     ];
     let mut seen = 0;
     for mode in modes {
-        for o in run(mode).outcomes() {
+        let (report, given) = run_recording(mode);
+        // 値を 1 つも受け取らない実行は、照合が空になるので合格にしない。
+        assert!(!given.is_empty(), "no handle was given to the store");
+        // 偽の側が作った値も照合の相手に入っている。
+        if matches!(mode, Mode::InventsHandle | Mode::RenewReplacesHandle) {
+            assert!(given.iter().any(|v| v.starts_with("madeup")), "made-up");
+        }
+        for o in report.outcomes() {
             let Some(reason) = o.failure() else { continue };
             seen += 1;
             let longest = reason
@@ -583,16 +745,28 @@ fn failure_reasons_carry_no_values() {
                 .max()
                 .unwrap_or(0);
             assert!(longest < 16, "a failure reason carries a long hex run");
-            for handle in ["list-233", "madeup"] {
-                assert!(
-                    !reason.contains(handle),
-                    "a failure reason carries a handle"
-                );
-            }
+            assert!(
+                !carries_fragment(reason, &given),
+                "a failure reason carries a handle fragment"
+            );
             for time in ["601000", "301000", "1203000"] {
                 assert!(!reason.contains(time), "a failure reason carries a time");
             }
         }
     }
     assert!(seen > 0, "no failure reason was checked");
+}
+
+/// 上の検査の対照。実行で使った識別子の断片を混ぜた理由は落ち、短い断片と値の無い理由は通る。
+#[test]
+fn a_handle_fragment_in_a_reason_is_detected() {
+    let (_, given) = run_recording(Mode::Correct);
+    let handle = given.first().expect("a handle was given");
+    for at in [0, 5, handle.len() - FRAGMENT] {
+        let reason = format!("after renewal: got {}", &handle[at..at + FRAGMENT]);
+        assert!(carries_fragment(&reason, &given), "fragment at {at}");
+    }
+    let short = format!("after renewal: got {}", &handle[5..5 + FRAGMENT - 1]);
+    assert!(!carries_fragment(&short, &given));
+    assert!(!carries_fragment("after renewal: unexpected rows", &given));
 }
