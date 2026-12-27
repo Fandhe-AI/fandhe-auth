@@ -48,7 +48,7 @@
 | (a) 束ねない構成で全試行が再ログイン | `contract_scale_unbundled_relogs_in_every_trial`・`unbundled_requests_require_a_new_login_in_every_trial`・`unbundled_sessions_count_one_refused_relogin_per_trial` | 幅 2・8 の各 100 試行で再ログイン 100（模擬） | 実際の Provider・DB | |
 | (b) 束ねる構成で再ログイン 0・到達 1・全要求が新しい値 | `contract_scale_bundled_has_no_relogin`・`bundled_requests_all_renew_without_a_new_login`・`bundled_sessions_never_relogin` | 幅 2・8 の各 100 試行で 0・1・全件（模擬） | 失敗が混じる場合。更新の完了後に古い世代で来る要求 | |
 | (b) を 2 インスタンスで | `two_instances_shared_record_has_no_relogin_at_contract_scale`・`two_instances_renew_every_request_without_a_new_login` | 同じ共有の記録で 0・1・全件（模擬） | 別プロセス・実際の共有の記録 | |
-| 後続が先頭の結果を共有する | `parallel_threads_share_one_provider_request`・`followers_joining_at_each_stage_share_the_leaders_result` | 到達 1 件の結果を後続が受ける | 後者は契約規模の合否の根拠にしない（前段の 2/8） | |
+| 後続が先頭の結果を共有する | `parallel_threads_share_one_provider_request`・`followers_joining_at_each_stage_share_the_leaders_result` | 到達 1 件の結果を後続が受ける | どちらも `verdict` を通さず、契約規模の合否の根拠にしない（前段の 2/8） | |
 | 複数インスタンスの共有の記録での排他 | `entry/instances.rs`・`entry/store_contract.rs`（`t325-store-contract.md`） | 模擬の記録で試験が通った | 組込み先の実装（`t325-store-provision.md` は案） | |
 | 再ログインになる旨を示す | `entry/relogin.rs` | 件数と種類（`ReloginNeed`）まで | 文言・画面・文言の評価は組込み先で、本体では未実施（`D-2026-12-19-2` の (3)(c)(iii)・`D-2026-12-22-10` の (3)(c)） | |
 
