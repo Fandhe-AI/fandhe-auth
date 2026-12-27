@@ -24,4 +24,14 @@
 - 以前からの中 2 件は、この変更で悪化しておらず、直す issue が開いているので持ち越した: 追加で通知と監査の記録が残らない（#2498・#2451）、passkey の削除の同じ隙間（#7992）。3 回目の監査の時点で持ち越していた復旧コードの発行の同じ隙間は、#7991 で直った。
 - #7991（版 0.0.5）が `main` に入った後の取り込みで、操作中のセッションの条件の判定を、復旧コードの発行と同じ関数（メモリ実装の `require_acting`、PostgreSQL の参照実装の `require_acting_session`）にそろえ、この変更が持っていた同じ判定の写しを消した。PostgreSQL の行のロックは `FOR UPDATE` から `FOR SHARE` になる（失効と値の入れ替えの更新を待つ点は同じ）。
 - その取り込みの版で流し直した（2026-12-26）。6 crate の `cargo test` は終了コード 0（成功 5959、失敗 0、無視 287）。PostgreSQL の `credential_additional_pg`（2 件）・`enrollment_contract_pg`（1 件）・`credential_lifecycle_pg`（4 件）・`recovery_code_session_race_pg`（2 件）も終了コード 0。その後に版を 0.0.5 から 0.0.6 へ上げた。4 回目の監査（取り込みの版）は高 0・中 0・低 2 で、低（版とこの記録）は直した。
+- 2026-12-27 に版を 0.0.6 から 0.0.7 へ上げ直した。#8069 が先に 0.0.6 で `main` に入ったため。差分検査（`cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor`。0.52.0）の結果:
+
+  | base（`main`。0.0.6） | head | 結果 |
+  | --- | --- | --- |
+  | `d5380ea0687623835a5c204b034a7902f5212aad` | `1167f51860c5fe54d4cafee8fcdc23e560f6465d`（版を上げる前。0.0.6） | core は `trait_method_added` の 1 件だけ。secret・db-tests・client・plugin-oidc は 0 件 |
+  | `d5380ea0687623835a5c204b034a7902f5212aad` | `2920ad2c6127d2a6a023090039062778e2219721`（0.0.7） | 同じ |
+  | `2087b6951234010e837f1fad6b4f72c6fb21fd05` | `c684422382b16ef4e0ddebad643d2bde67eb0b77`（`main` を取り込み直した版。0.0.7） | 同じ |
+
+  1 件は `CredentialStore::register_additional_credential`（必須の操作の追加）で、`CHANGELOG.md` の「破壊的変更」「移行」に書いた変更と対応する。この後に変えたのはこの記録だけ。
+  版を上げると CI の `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。この低下を受け入れるかは人が判断する（`docs/records/task-717-version-bump.md`）。
 - 契約テストの追加の表の限界: 逐次に流す表なので、確認と書き込みを 1 つの操作にしていない実装は落とせない。PostgreSQL の参照実装は `credential_additional_pg` の並行の試験で確かめた。この限界は #8065 で追う。
