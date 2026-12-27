@@ -13,7 +13,7 @@
 - `crates/core/src/passkey_delete/tests/atomicity_tests.rs` の `Sessions`（実行時に作ったセッション値の平文 5 件を `SecretString` で持つ試験専用の入れ物。非公開で `Debug` は実装しない。TASK-234 2/6・SECR-10・SECR-29・SECR-32）
 - `crates/adapter-pg/tests/common/two_instances.rs` の `TwoInstances`・`Instance`（`TwoInstances` は `EndpointHandle`（`SecretString` のパスワードを含む接続情報）と接続情報を持つ `PgPool` を、`Instance` は `PgPool` を持つ。どちらも `Debug` は実装しない。提示値は欄に持たない。`TwoInstances` はコンテナ名と、文のログを有効にするかの真偽値（どちらも秘密値ではない）も持つ。文のログを有効にした起動では `log_parameter_max_length=0` を組で渡して束縛値をログに残さず、ログの行は件数にするだけにする（TASK-241 2/6・SECR-23・SECR-24）。`type-list-test-only.md` が 30 KB に近いため、adapter-pg のセッションの試験の行はここに置いた。TASK-241 1/6・SECR-10・SECR-11・SECR-29。試験専用の入れ物）
 - `crates/adapter-pg/tests/common/own_session.rs` の `Login`（`SessionId` と、実行時に作った識別子と提示値を `SecretString` で持つ試験専用の入れ物。個別失効の 3 つの試験ファイルが共用する。`Debug` は実装しない。TASK-231・SECR-10・SECR-29・SECR-32）
-- `crates/adapter-pg/tests/session_own_revoke_race_pg.rs` の `SplitOwnRevoke`（陰性対照。2 つの行の識別子を `SecretString` で持つ。非公開で `Debug` は実装しない。TASK-231・SECR-10・SECR-29・SECR-32）
+- `crates/adapter-pg/tests/session_own_revoke_race_pg.rs` の `SplitOwnRevoke`（陰性対照。操作中のセッション ID の SHA-256 と、対象の行の識別子（`SecretString`）を持つ。非公開で `Debug` は実装しない。TASK-231・SECR-10・SECR-29・SECR-32）
 - `crates/adapter-pg/tests/session_own_revoke_deadlock_pg.rs` の `Env`（接続情報を持つ `PgPool` を 3 つ持つ試験専用の入れ物。非公開で `Debug` は実装しない。TASK-231・SECR-10・SECR-11・SECR-29）
 - `crates/adapter-pg/tests/credential_additional_pg.rs` の `Login`（`SessionId` を持つ試験専用の入れ物。非公開で `Debug` は実装しない。TASK-236・SECR-10・SECR-29・SECR-32）
 - `crates/adapter-pg/tests/common/minimal_host.rs` の `PgHostStores`（接続情報を持つ `PgPool` と、同じプールの参照実装の store を欄に持つ試験専用の入れ物。`Debug` は実装しない。`MinimalHost` の `Debug` は保存先を出さない。`expose` は接続の設定へ渡す直前だけ。TASK-716・#7888・SECR-10・SECR-11・SECR-29）
