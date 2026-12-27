@@ -5,6 +5,7 @@ use fandhe_auth_core::db_contract::{
     ChangeKind, Contact, CredentialId, InvitationIssuance, InvitationRedemption,
     PresentedInvitation, PrincipalId, PrincipalRole, Recorded, Rejection, StoreError,
 };
+use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 
 use super::credential::add_credential;
 use super::digest::{Digest, sha256, sha256_session};
@@ -192,6 +193,25 @@ impl MemoryStore {
                 });
             }
             Ok(())
+        })
+    }
+
+    /// 招待の照会（読み取りだけ）。連絡先の無い招待は無いと同じ（`IDLK-26`）。失効の状態は持たない。
+    pub(super) fn find(
+        &self,
+        invitation: &PresentedInvitation,
+    ) -> Result<InviteRecord, StoreError> {
+        let key = sha256(invitation.secret());
+        Ok(match self.lock()?.invitations.get(&key) {
+            Some(row) if row.contact.is_some() => {
+                let state = if row.consumed {
+                    InviteUseState::Consumed
+                } else {
+                    InviteUseState::Unused
+                };
+                InviteRecord::Found(InviteRecordView::new(row.expires_at_ms, state))
+            }
+            _ => InviteRecord::NotFound,
         })
     }
 
