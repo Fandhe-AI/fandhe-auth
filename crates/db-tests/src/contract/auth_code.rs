@@ -261,22 +261,11 @@ async fn seed<S: AuthCodeStore + SessionExpirySeed>(
     attempt: usize,
 ) -> Result<Seeded, String> {
     let grant = grant_for(tag, attempt).ok_or("grant")?;
-    seed_grant(store, tag, attempt, 0, grant).await
+    seed_grant(store, tag, attempt, 0, grant, SESSION_EXPIRES_MS).await
 }
 
-/// 指定のグラントでセッションとコードを置く。`salt_base` が違えば同じ試行でも別のセッション値・コードになる。
+/// 指定のグラントとセッションの期限でコードを置く。`salt_base` が違えば同じ試行でも別のセッション値・コードになる。
 async fn seed_grant<S: AuthCodeStore + SessionExpirySeed>(
-    store: &S,
-    tag: u8,
-    attempt: usize,
-    salt_base: u64,
-    grant: AuthCodeGrant,
-) -> Result<Seeded, String> {
-    seed_grant_until(store, tag, attempt, salt_base, grant, SESSION_EXPIRES_MS).await
-}
-
-/// [`seed_grant`] のセッションの期限を指定する形。
-async fn seed_grant_until<S: AuthCodeStore + SessionExpirySeed>(
     store: &S,
     tag: u8,
     attempt: usize,
@@ -298,8 +287,12 @@ async fn seed_grant_until<S: AuthCodeStore + SessionExpirySeed>(
     {
         return Err(format!("attempt {attempt}: session seed failed"));
     }
-    let new =
-        new_auth_code(&value, grant.clone(), session.clone(), CODE_EXPIRES_MS).ok_or("code")?;
+    let new = NewAuthCode::new(
+        AuthCodeValue::new(SecretString::new(value.secret().expose().to_owned())).ok_or("code")?,
+        grant.clone(),
+        session.clone(),
+        CODE_EXPIRES_MS,
+    );
     if store.issue_auth_code(&new).await.is_err() {
         return Err(format!("attempt {attempt}: issue failed"));
     }
@@ -309,17 +302,6 @@ async fn seed_grant_until<S: AuthCodeStore + SessionExpirySeed>(
         grant,
         session,
     })
-}
-
-/// `value` と同じ値のコードの発行の引数を作る（再保存の試みでも使う）。
-fn new_auth_code(
-    value: &AuthCodeValue,
-    grant: AuthCodeGrant,
-    session: SessionId,
-    expires_at_ms: i64,
-) -> Option<NewAuthCode> {
-    let value = AuthCodeValue::new(SecretString::new(value.secret().expose().to_owned()))?;
-    Some(NewAuthCode::new(value, grant, session, expires_at_ms))
 }
 
 fn is_already_consumed(r: &Result<AuthCodeGrant, StoreError>) -> bool {
@@ -994,8 +976,9 @@ fn grant_reflection<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBac
         for attempt in 0..ATTEMPTS {
             let a = distinct_grant(TAG_GRANT_REFLECT, attempt, 0).ok_or("grant")?;
             let b = distinct_grant(TAG_GRANT_REFLECT, attempt, 1).ok_or("grant")?;
-            let a = seed_grant(store, TAG_GRANT_REFLECT, attempt, 0, a).await?;
-            let b = seed_grant(store, TAG_GRANT_REFLECT, attempt, 10, b).await?;
+            let a = seed_grant(store, TAG_GRANT_REFLECT, attempt, 0, a, SESSION_EXPIRES_MS).await?;
+            let b =
+                seed_grant(store, TAG_GRANT_REFLECT, attempt, 10, b, SESSION_EXPIRES_MS).await?;
             for (name, seeded, n) in [("B", &b, 1), ("A", &a, 0)] {
                 let set = issued_set(TAG_GRANT_REFLECT, attempt, n).ok_or("issued")?;
                 let got = store

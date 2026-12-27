@@ -6,13 +6,13 @@
 use super::{
     ATTEMPTS, AuthCodeIssuedReadBack, CODE_EXPIRES_MS, IssuedCounts, LATER_MS, NOW_MS, Seeded,
     TOKEN_EXPIRES_MS, control_exchange_ok, counts, grant_for, is_already_consumed, issued_set,
-    new_auth_code, nothing_issued, recorded_issued, revoked_counts, seed, seed_grant_until,
+    nothing_issued, recorded_issued, revoked_counts, seed, seed_grant,
 };
 use crate::contract::session::SessionExpirySeed;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    AuthCodeBinding, AuthCodeGrant, AuthCodeRedirectUri, AuthCodeStore, PkceS256Challenge,
-    Rejection, StoreError,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeRedirectUri, AuthCodeStore, AuthCodeValue, NewAuthCode,
+    PkceS256Challenge, Rejection, StoreError,
 };
 
 // 同じ保存先に流す他の表と、付与 ID・jti が重ならない印にする。
@@ -230,13 +230,9 @@ async fn expect_reissue_refused<S: AuthCodeStore>(
     let same = (target, CODE_EXPIRES_MS, "same");
     // 長い期限を後にして、後から書いた値が残る実装を見逃さない。
     for (from, expires, label) in [same, other] {
-        let new = new_auth_code(
-            &target.value,
-            from.grant.clone(),
-            from.session.clone(),
-            expires,
-        )
-        .ok_or("code")?;
+        // 値は取り出さず、秘密値の型ごと複製する（SECR-16）。
+        let value = AuthCodeValue::new(target.value.secret().clone()).ok_or("code")?;
+        let new = NewAuthCode::new(value, from.grant.clone(), from.session.clone(), expires);
         if store.issue_auth_code(&new).await
             != Err(StoreError::Rejected(Rejection::AlreadyRegistered))
         {
@@ -258,7 +254,7 @@ fn duplicate_unconsumed<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedRea
             let target = seed(store, TAG_DUP, attempt).await?;
             // 最後に試す保存の側のセッションだけを短くする（差し替わると後の時刻の交換が通らない）。
             let grant = grant_for(TAG_DUP_OTHER, attempt).ok_or("grant")?;
-            let other = seed_grant_until(
+            let other = seed_grant(
                 store,
                 TAG_DUP_OTHER,
                 attempt,
