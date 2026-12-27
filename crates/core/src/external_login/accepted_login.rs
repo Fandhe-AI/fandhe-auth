@@ -74,10 +74,15 @@ impl fmt::Debug for AcceptedLogin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db_contract::{
+        PresentedRecoveryCode, PresentedReinvitation, RecoveryCompletion, RecoveryStart,
+        ReinvitationRedemption,
+    };
     use crate::external_assertion::{
         AssertionIssuer, ConnectionId, EvidenceKind, ExternalSubject, VerificationScope,
     };
     use crate::host_authorizer::{Decision, HostAuthorized};
+    use crate::recovery_means::RecoveryMeans;
 
     // 実装があると候補が 2 つになり推論できずコンパイルが落ちる（complete_error の試験と同じ手法）。
     macro_rules! assert_not_impl {
@@ -116,6 +121,25 @@ mod tests {
     assert_not_impl!(AcceptedUser: fmt::Display);
     assert_not_impl!(AcceptedUser: serde::Serialize);
     assert_not_impl!(AcceptedUser: serde::de::DeserializeOwned);
+
+    macro_rules! assert_no_recovery_input_from {
+        ($($from:ty),+) => {$(
+            assert_not_impl!($from: TryInto<PresentedRecoveryCode>);
+            assert_not_impl!($from: TryInto<PresentedReinvitation>);
+            assert_not_impl!($from: TryInto<ReinvitationRedemption>);
+            assert_not_impl!($from: TryInto<RecoveryStart>);
+            assert_not_impl!($from: TryInto<RecoveryCompletion>);
+            assert_not_impl!($from: TryInto<RecoveryMeans>);
+        )+};
+    }
+
+    // IDLK-16: 外部ログインの結果から、復旧の入力へ変換できない。
+    assert_no_recovery_input_from!(
+        AcceptedLogin,
+        AcceptedUser,
+        &'static AcceptedLogin,
+        &'static AcceptedUser
+    );
 
     const KINDS: [EvidenceKind; 3] = [EvidenceKind::Oidc, EvidenceKind::OAuth, EvidenceKind::Saml];
 

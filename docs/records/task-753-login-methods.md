@@ -117,6 +117,57 @@
 - 判定の本番の結線は無い。画面の走査は組込み先。人のセキュリティレビューは `TASK-83`。
 - `IDLK-16` は検討中のまま。試験は〔モック〕と静的な走査の範囲で、確定の根拠にしない。
 
+## 4/6 外部 Identity による復旧の負の試験（#5534）
+
+試験は `crates/core/src/reauth_gate/stale_session_tests/external_recovery_tests.rs`（接頭辞 `idlk_16_` は表で略す）。
+外部ログインのセッションは、本番の完了の入口に `Absent` を渡した起点の無いセッションで表した。関門は `SessionOrigin` を読まない。
+本番のコード・公開 API・契約・契約テストの表は変えていない。
+
+### `IDLK-16` の操作と試験
+
+| 操作 | 負の試験（拒否） | 陽性対照 |
+| --- | --- | --- |
+| (1) 復旧に外部ログインで入る | `an_external_login_session_cannot_complete_a_recovery`（`Refused(Denied)`、台帳への追記 0 件） | `a_recovery_session_completes_the_same_recovery` |
+| (2) 外部 Identity だけで passkey の登録・復旧コードの発行を始める | `external_login_alone_starts_no_registration_or_code_issue`（追加の開始と完了・再発行） | 同じ試験の、起点を持つ別のセッション（窓の内の時刻） |
+| (3) 外部 IdP 側の復旧を自社の復旧にする | `a_new_external_login_does_not_take_over_a_recovery_session` | 同じ試験の、ログインを挟まない完了 |
+| (3) 同上（型） | `ExternalAssertion`・`ExternalIdentityKey`・`SessionOrigin`・`FirstPasskeyGrantId`・`AcceptedLogin`・`AcceptedUser` から復旧の入力の型へ変換する口が無い（`assert_no_recovery_input_from!`）、`recovery_inputs_take_no_external_value` | なし |
+
+模擬（`Model`）は passkey と復旧コードの入れ替えを持たないので、(1)・(3) の「変わらない」の根拠は、拒否の結果・台帳の追記 0 件・セッションが変わらないことである。
+
+### 既存の試験で受け持つ項目
+
+- 登録済みの本人の最初の登録のモード: `first_enrollment/tests.rs` の `enrolled_is_rejected_even_with_zero_passkeys`
+- 許可の消費の拒否: 契約テスト `AUDB-79/enrolled-rejects`
+- スコープの上書き: 契約テスト `AUDB-49/scope-once-not-widened`
+
+### 変異（一時的に入れて戻した）
+
+| 変異 | 結果 |
+| --- | --- |
+| `complete_recovery_ledger_first` のスコープの確認を外す | (1) と (3) の負の試験が不合格 |
+| `check_recent_auth` で、起点が無いとき照会の時刻を代わりに使う | (2) の負の試験が不合格 |
+| `ExternalIdentityKey` から `PresentedReinvitation` への `From` を足す | 型の試験がコンパイルできない |
+
+### 流した確認
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib -- external_recovery accepted_login stale_session_tests` | 32 passed・0 failed |
+| `cargo test -p fandhe-auth-core --locked --test recovery_means_scan --test ledger_write_paths_scan --test important_operation_gate_scan` | 失敗 0 |
+| `make build`・`make test`・`make lint`・`make check`・`make secret-scan` | 終了コード 0（`make test` は 7334 passed・0 failed・352 ignored） |
+| `make api-diff` | 未検証（`cargo-public-api` が無く終了コード 2） |
+
+`security-auditor` は流していない（実装者の自己確認）。
+
+### 残り
+
+- 復旧コードの検証と開始の入口の負の試験は、入口（#8067）が `main` に入った後（受け先の候補は 6/6 の #5536）。
+- 再招待の完了でセッションを受ける本番の入口は core に無く、再招待の側は型の試験だけである。
+- `assign_session_scope` は、スコープが未保存のセッションに復旧のスコープを付けることを禁じていない。3/6 の記録のとおり 6/6 の着手時に人へ伺う。この回は塞いでおらず、試験もしていない。
+- 型の試験は、外部の値の文字列をそのまま復旧コードとして提示することを止めない。拒否するのは保存先の照合である。HTTP の経路と画面は組込み先。
+- 外部の認証強度の扱いは 5/6（#5535）、人のセキュリティレビューは `TASK-83`。
+- `IDLK-16` は検討中のまま。試験は〔モック〕の範囲で、確定の根拠にしない。
+
 ## 人の判定
 
 | 項目 | 判定 |
