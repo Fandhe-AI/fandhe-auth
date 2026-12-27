@@ -78,6 +78,7 @@ fn record(value: &SecretString, lineage: u8) -> SessionRecord {
         value_hash(value),
         CREATED,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         CREATED,
     )
     .expect("row")

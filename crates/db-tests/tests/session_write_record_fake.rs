@@ -1,4 +1,5 @@
 //! 保存の記録のケース（`session_write_record_cases`）の検知力を、試験専用の偽の実装で確かめる（TASK-718。HOST-11・HOST-12）。
+//! 無操作の期限（`SESS-19`）は持たない。流す表は期限の中だけを照会し、期限の検知は `session_idle_fake.rs` が見る。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{

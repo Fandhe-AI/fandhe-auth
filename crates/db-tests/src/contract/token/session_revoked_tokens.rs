@@ -109,6 +109,7 @@ where
         store.session_value_hash(&presented),
         CREATED,
         SESSION_EXP,
+        crate::contract::SEED_IDLE_TIMEOUT,
         CREATED,
     )
     .map_err(|_| "record".to_owned())?;

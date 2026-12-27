@@ -14,8 +14,8 @@ const WITHIN_LIMIT: &str = "auth_sessions_lifetime_limit_check";
 async fn insert(pool: &PgPool, n: u8, created: i64, expires: i64) -> Result<(), (String, String)> {
     sqlx::query(
         "INSERT INTO auth_sessions \
-        (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms) \
-        VALUES ($1, $2, $2, $3, $2)",
+        (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, idle_timeout_ms) \
+        VALUES ($1, $2, $2, $3, $2, 1)",
     )
     .bind(vec![n; 32])
     .bind(created)
