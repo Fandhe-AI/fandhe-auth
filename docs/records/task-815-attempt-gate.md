@@ -236,6 +236,10 @@
 
 記録は [attempt-gate-later-task-815.md](attempt-gate-later-task-815.md)。
 
+## 8/8 CI の確かめ（#6483）
+
+[attempt-gate-later-task-815.md](attempt-gate-later-task-815.md) の「8/8」の節。
+
 ## 追記: 2 段を 1 つの関数にまとめた（#7982。上の文は記録した時点のもの）
 
 根拠は `D-2026-12-27-1` の (3)(f)。事実だけを書き、`HOST-26` を満たしたとは読まない（`ACPT-7`）。

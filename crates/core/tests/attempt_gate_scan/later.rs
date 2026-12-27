@@ -84,8 +84,8 @@ fn inner_holders(units: &[&Unit]) -> Vec<Named> {
     }
 }
 
-/// `opaque_secret!` の呼び出しが作る型の名前（本番の全ファイル）。
-fn macro_calls(units: &[&Unit]) -> Vec<String> {
+/// `opaque_secret!` の呼び出しが作る型の名前と呼び出しのあるファイル（本番の全ファイル。名前順）。
+fn macro_calls<'a>(units: &[&'a Unit]) -> Vec<(String, &'a str)> {
     let mut out = Vec::new();
     for u in units {
         let t = &u.tokens;
@@ -93,7 +93,7 @@ fn macro_calls(units: &[&Unit]) -> Vec<String> {
             let name = closing(t, i + 2)
                 .ok()
                 .and_then(|end| t[i + 3..end].iter().rev().find(|x| is_name(x)));
-            out.push(name.cloned().unwrap_or_default());
+            out.push((name.cloned().unwrap_or_default(), u.path.as_str()));
         }
     }
     out.sort_unstable();
@@ -130,8 +130,9 @@ fn holders(units: &[&Unit], bad: &mut Vec<String>) {
     }
     bad.extend(rows.iter().map(|x| format!("G7 {} -{}", x.0, x.1)));
     let calls = macro_calls(units);
-    if from_macro != 1 || calls != MACRO_TYPES {
-        bad.push(format!("G7 {MACRO_FILE} {MACRO} x{from_macro} {calls:?}"));
+    if from_macro != 1 || !calls.iter().map(|c| c.0.as_str()).eq(MACRO_TYPES) {
+        let at: Vec<String> = calls.iter().map(|(n, p)| format!("{p} {n}")).collect();
+        bad.push(format!("G7 {MACRO_FILE} {MACRO} x{from_macro} {at:?}"));
     }
 }
 
@@ -657,6 +658,13 @@ fn host26_scan_detects_later_additions_to_the_real_sources() {
         &format!("opaque_secret!(ZzExtra);\n{call}"),
     );
     assert!(bad.iter().any(|b| b.starts_with("G7")), "{bad:?}");
+    // 定義と別のファイルの呼び出しは、違反の文にそのファイルが出る。
+    let bad = mutated(file, at, &format!("opaque_secret!(ZzExtra);\n{at}"));
+    let want = "core/src/invitation.rs ZzExtra";
+    assert!(
+        bad.iter().any(|b| b.starts_with("G7") && b.contains(want)),
+        "{bad:?}"
+    );
     // 表にだけ残る行は、改名・削除として落ちる。
     has(
         mutated(

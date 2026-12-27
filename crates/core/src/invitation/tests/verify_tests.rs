@@ -441,6 +441,27 @@ fn each_attempt_asks_exactly_once() {
     }
 }
 
+/// 常に許可する口の試験で続けて渡す件数（上限の値ではない）。
+const REPEATED_ATTEMPTS: usize = 100;
+
+// HOST-26: 本体は数えず止めない。常に許可する口の構成には前段の制限が無く、本体の要求を満たす構成と
+// 読まない（`D-2026-12-03-20` の (4)(c)(i)）。
+#[test]
+fn always_allowing_gate_is_never_stopped_by_the_core() {
+    let gate = allow();
+    let l = seeded(0, InviteUseState::Unused, i64::MAX, false);
+    let try_value = |v: &SecretString| verify(&gate, Some(v), &format(), &l, NOW);
+    for i in 1..=REPEATED_ATTEMPTS {
+        assert_eq!(
+            try_value(&valid_value(i)).err(),
+            Some(InvitationVerifyError::Invalid)
+        );
+    }
+    assert_eq!(gate.calls(), REPEATED_ATTEMPTS);
+    assert_eq!(l.calls(), REPEATED_ATTEMPTS);
+    assert!(try_value(&valid_value(0)).is_ok());
+}
+
 /// 照会の時点の前段の呼び出し回数を記録する保存先。
 struct OrderLookup<'a> {
     gate: &'a FakeAttemptGate,
