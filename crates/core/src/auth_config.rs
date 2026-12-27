@@ -24,7 +24,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 32 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 33 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -62,6 +62,7 @@
 //!     device_poll_interval: std::time::Duration::ZERO,
 //!     api_key_default_lifetime: std::time::Duration::ZERO,
 //!     api_key_max_lifetime: std::time::Duration::ZERO,
+//!     phone_only_invitation: fandhe_auth_core::db_contract::PhoneOnlyInvitation::Reject,
 //! };
 //! ```
 //! 検査を通った [`ValidConfig`] は [`AuthConfig::validate`] でしか作れない（`HOST-17`）。
@@ -102,6 +103,7 @@ use std::time::Duration;
 
 use crate::api_key::{API_KEY_LIFETIME_LIMIT, DEFAULT_API_KEY_LIFETIME};
 use crate::clock_offset::TSkew;
+use crate::db_contract::PhoneOnlyInvitation;
 
 pub use validate::{ConfigError, ConfigErrorKind, ValidConfig};
 
@@ -208,6 +210,7 @@ pub struct AuthConfig {
     device_poll_interval: Duration,
     api_key_default_lifetime: Duration,
     api_key_max_lifetime: Duration,
+    phone_only_invitation: PhoneOnlyInvitation,
 }
 
 impl AuthConfig {
@@ -215,7 +218,8 @@ impl AuthConfig {
     /// T_skew の初期値、認証セッションの絶対期限は 24 時間、無操作の期限は 1 時間、T_touch は 1 分、再認証の窓と
     /// passkey の state は 5 分、保留の認可要求は 10 分、時計のずれの許容は T_skew の初期値。件数は保留の認可要求が
     /// 60,000、送信元ごとが 1,000、コードの失敗が 5 回。国の保持は 30 日、認可コードは 60 秒、RP の鍵の継続利用は
-    /// 1 時間、届けるコードは 10 分、端末認可の期限と間隔は 600 秒と 5 秒、API Key は 30 日と 366 日。他の 8 欄は未設定
+    /// 1 時間、届けるコードは 10 分、端末認可の期限と間隔は 600 秒と 5 秒、API Key は 30 日と 366 日。
+    /// 電話番号だけの招待は拒否。他の 8 欄は未設定
     /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`・`OCL-25`）。
     #[must_use]
     pub fn new() -> Self {
@@ -252,7 +256,18 @@ impl AuthConfig {
             device_poll_interval: DEFAULT_DEVICE_POLL_INTERVAL,
             api_key_default_lifetime: DEFAULT_API_KEY_LIFETIME,
             api_key_max_lifetime: API_KEY_LIFETIME_LIMIT,
+            phone_only_invitation: PhoneOnlyInvitation::Reject,
         }
+    }
+
+    /// 電話番号だけの招待を許すかを設定する。既定は拒否（`D-2026-12-27-2` の (3)(e)）。
+    ///
+    /// `Allow` は SMS の確認コードを有効にすることではない（`AMTH-28`〜`AMTH-32`）。
+    /// SMS を使わない構成で許すと、招待された本人は復旧できない。
+    #[must_use]
+    pub fn with_phone_only_invitation(mut self, value: PhoneOnlyInvitation) -> Self {
+        self.phone_only_invitation = value;
+        self
     }
 
     /// 再送の打ち切りの時間 R を設定する（`RVPG-30`）。長くすると識別子を持つ期間も延びる（`D-2026-12-08-7`）。
@@ -504,6 +519,12 @@ impl AuthConfig {
     pub fn with_api_key_max_lifetime(mut self, value: Duration) -> Self {
         self.api_key_max_lifetime = value;
         self
+    }
+
+    /// 電話番号だけの招待の扱い。
+    #[must_use]
+    pub fn phone_only_invitation(&self) -> PhoneOnlyInvitation {
+        self.phone_only_invitation
     }
 
     /// 再送の打ち切りの時間 R。
