@@ -474,6 +474,41 @@ fn verification_asks_the_gate_once() {
     assert!(gate.requests() == [(AttemptKind::RecoveryCode, Some(owner))]);
 }
 
+/// 使い回しの試験で続けて渡す件数（上限の値ではない）。
+const REPEATED_ATTEMPTS: usize = 100;
+
+// HOST-26: 本体は数えず止めない。常に許可する口の構成には前段の制限が無く、本体の要求を満たす構成と
+// 読まない（`D-2026-12-03-20` の (4)(c)(i)）。
+#[test]
+fn always_allowing_gate_is_never_stopped_by_the_core() {
+    let store = RedeemModelStore::default();
+    let codes = issue(&store, 1);
+    let owner = who(1);
+    let gate = allow();
+    let try_code = |code: &SecretString| {
+        block_on(verify_recovery_code(
+            &gate,
+            &store,
+            Some(&owner),
+            request(1),
+            code,
+        ))
+    };
+    // 保存していない正しい形のコード。`FixedRng` の列が本人の分と重ならないよう seed を離す。
+    let wrong = (1u64..).flat_map(|k| {
+        let (_, issued) = generate_recovery_codes(&FixedRng::new(k * 100))
+            .expect("generated")
+            .into_parts();
+        issued.into_plaintexts()
+    });
+    for code in wrong.take(REPEATED_ATTEMPTS) {
+        assert!(try_code(&code).err() == refused(RecoveryFailureReason::CodeRejected));
+    }
+    assert!(gate.calls() == REPEATED_ATTEMPTS);
+    assert!(store.counts().0 == REPEATED_ATTEMPTS);
+    assert!(try_code(&codes[0]).is_ok());
+}
+
 // THRT-25: 不正な形は照会せず、本人が無いときと誤ったコードは照会の回数が同じ。
 #[test]
 fn lookups_do_not_depend_on_registration() {
