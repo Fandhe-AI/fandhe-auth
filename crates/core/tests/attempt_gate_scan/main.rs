@@ -641,12 +641,12 @@ fn host26_public_verifiers_take_the_attempt_gate() {
     let all: Vec<&Unit> = real().iter().collect();
     let r = judge(&all);
     assert!(r.bad.is_empty(), "{:#?}", r.bad);
-    // 空振りの防止（実数 360・1325・15 の約 9 割）。
+    // 空振りの防止（実数 378・1403・15 の約 9 割）。
     assert!(
-        production_units(&all).len() >= 308,
+        production_units(&all).len() >= 340,
         "走査したファイルが少ない"
     );
-    assert!(r.public_funcs >= 1150, "公開の関数が少ない");
+    assert!(r.public_funcs >= 1262, "公開の関数が少ない");
     assert!(r.constructors >= 13, "構築子が少ない");
     // G6 の除く形が実物に当たっていること。
     assert!(r.allow_arms >= 1, "`match` の腕の Allow が無い");
