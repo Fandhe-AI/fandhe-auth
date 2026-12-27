@@ -2,6 +2,7 @@
 //!
 //! 組込み先は、`factory` を `dev-dependencies` の試験から入口に渡す（通常の依存に入ると本番に入りうる）。
 //! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
+//! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。
 //!
 //! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
 //! [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）、
@@ -245,6 +246,9 @@ macro_rules! contracts {
         ];
     };
 }
+
+mod ledger;
+pub use ledger::{LedgerCandidateReport, ledger_candidate, ledger_candidate_report};
 
 mod pairwise_id;
 pub use pairwise_id::{pairwise_id, pairwise_id_report};
