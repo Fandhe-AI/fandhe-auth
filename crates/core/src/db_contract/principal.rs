@@ -90,6 +90,11 @@ impl Contact {
         })
     }
 
+    /// 電話番号の形の値か。[`Self::new`] が受けた値は、`@` が無ければ電話番号。
+    pub(crate) fn is_phone(&self) -> bool {
+        !self.value.contains('@')
+    }
+
     /// 渡した値そのもの。保存と配送に使う。
     pub fn as_str(&self) -> &str {
         &self.value
