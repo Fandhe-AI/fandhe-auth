@@ -1123,7 +1123,7 @@ async fn session_write_record_cases_pass_on_reference_impl() {
         .filter_map(|o| o.failure().map(str::to_string))
         .collect();
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (3, 0), "{failures:?}");
+    assert_eq!((report.executed(), report.failed()), (4, 0), "{failures:?}");
 
     pool.close().await;
     running.stop().expect("stops");

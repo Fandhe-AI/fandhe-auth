@@ -332,6 +332,9 @@ pub trait SessionStore: Send + Sync {
     ///   値の欠けた行を「無制限」と読まない。
     /// - 認証時刻なし: `record` の `auth_time` が `None` なら値なしのまま保存し、作成時刻などで埋めない（`IDLK-17`・`IDLK-24`）。
     ///
+    /// 保存先の義務: 記録に `Issuance` が無い（0 件を含む）か未知の種別があれば、何も書かず [`StoreError::Unknown`]
+    /// を返す（`HOST-11`・`HOST-12`）。この検査は値の重複の判定より先に行う。
+    ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` を含める（型では縛れない）。スコープは保存しない
     /// （`assign_session_scope` で別に保存し、未保存は `session_authentication` が fail-closed で読む）。
     ///
