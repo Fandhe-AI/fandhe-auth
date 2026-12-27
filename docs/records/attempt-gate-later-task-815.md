@@ -45,6 +45,10 @@
 | `RegistrationValue`・`LoadedRegistrations` | 組込み先が読み込む登録の項目の値と、その束 |
 | `PrincipalScopeFixture` | 契約テストの準備の束 |
 
+このうち `SessionRefresher`・`RegistrationValue`・`LoadedRegistrations`・`FlowState`・`BeginOutcome`・`PrincipalScopeFixture` の 6 件は、
+4/8 の記録の「足さない公開の型と理由」に無く、今回定義を読んで足した読み。
+`PluginError` は、別の crate の `pub(crate)` の型と列挙子 `Nonce` の綴りが同じことだけで当たったので、名前を crate の中に絞って外した（表の行にしていない）。
+
 ## 検証の関数・方式の crate を足すときの手順
 
 1. 人が `LIB-15` の判定を記録し、crate を `scripts/check-crypto-primitives.sh` の分類と `main.rs` の `PRODUCTION` に足す。置き場は `crates/<名前>` にする。
@@ -55,6 +59,7 @@
 ## 限界
 
 - `&str`・`[u8; N]` などの生の値を、動詞でない名前の関数で受ける形は候補に入らない。
+- 表にある公開の型を包むだけの新しい公開の型（`pub struct X(StateToken)` の形）は、広がりが公開の型で止まるので G7 にも G1 にも出ない。
 - G7 は `SecretString` だけを起点にする（`fandhe-auth-secret` が公開する型は今はこれだけ）。秘密を `String`・`Vec<u8>` で持つ型は見ない。
 - マクロが組み立てる名前、`derive` が作る比較などの実装は見えない。
 - trait は名前で見るので、本体の trait と同じ名前の外部の trait は本体の側と読む。`Debug`・`Drop` と同じ名前の別の trait の `fmt`・`drop` も除く。
@@ -63,3 +68,14 @@
 - `scripts/check-crypto-primitives.sh` の照合は `crates/<1 段の名前>` のメンバーだけを見る。ほかの形は上の試験が落とす。
 - `single_use_contract.rs`（6/8）は `core` の試験の中だけの部品で、別の crate からは使えない。
 - 追跡先は #6475、CI の確かめは #6483。走査の合格は、前段の制限があることや `HOST-26` を満たしたことを示さない（`D-2026-12-03-20` の (4)(c)(i)）。人のレビュー（`TASK-83`）の代わりにもならない（`CG-2`）。
+
+## 検証の結果
+
+`origin/main` の `c479fad46` を基点にした作業ツリーで実行した。
+
+- 変更の前の走査に穴の合成例（種の型に無い秘密の型を動詞でない関数で受ける形、外部の trait の実装 3 例）を足すと、違反は 0 件だった。
+- `cargo test -p fandhe-auth-core --test attempt_gate_scan --locked`: 終了コード 0（32 passed・0 failed）。
+- `cargo test -p fandhe-auth-core --test free_text_judgement_scan --locked`: 7 passed・0 failed。
+- `make lint`・`make build`・`make check`・`make secret-scan`: 終了コード 0。
+- `make test`: 終了コード 0（7240 passed・0 failed・346 ignored）。
+- セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
