@@ -9,7 +9,7 @@
 //! - 一覧の表（`session::session_list_cases`）は、各項目の作成時刻・最後の操作の時刻・操作中の印も見る（TASK-231 3/8。SESS-37）。
 //! - 外部 Identity の連結の一意性の表は [`identity_link::cases`]（TASK-751 7/8。AUDB-74。`grant_suite` には結線しない）。一覧の要約の表は [`identity_link::summary::summary_cases`]（TASK-757 5/6。IDLK-18。同じく結線しない）。
 //! - 連結のトランザクション境界の表は [`identity_link::boundary::boundary_cases`]（TASK-794 3/6。AUDB-74・IDLK-7。結線しない）。
-//! - 解除の表は [`identity_link::unlink::unlink_cases`]、解除の境界の表は [`identity_link::boundary::unlink_boundary_cases`]（TASK-794 5/6。AUDB-74・IDLK-8。結線しない）。
+//! - 解除の表は [`identity_link::unlink::unlink_cases`]、解除の境界の表は [`identity_link::boundary::unlink_boundary_cases`]（TASK-794 5/6。AUDB-74・IDLK-8。結線しない）。失効した passkey を数えない表は [`identity_link::unlink::unlink_revoked_passkey_cases`]（TASK-753 1/6。同じく結線しない）。
 //! - 本人の登録状態の表は [`enrollment::cases`]（TASK-758 5/6。IDLK-21・IDLK-25。`grant_suite` には結線しない）。
 //! - 最初の passkey の登録の許可の表は [`enrollment::grant::grant_cases`]・途中失敗の注入の [`enrollment::grant::injection::grant_injection_cases`]（TASK-796 5/6。AUDB-79・ORST-23。結線しない）。
 //! - 一度だけの消費の同時呼び出しの枠は [`consume_once`]（AUDB-15。判定は `judge_exactly_one`、M7-1 の検知は adapter-pg の複数プロセスの試験と `tests/mutation/consume_once_m7_1.rs`）。
