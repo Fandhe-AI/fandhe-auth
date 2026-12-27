@@ -19,7 +19,6 @@ use std::num::NonZeroU32;
 use fandhe_auth_core::db_contract::{
     LeasedOutboxNotice, OutboxEntryId, OutboxSenderId, OwnSessionRevocation, SessionHandle,
 };
-use fandhe_auth_secret::SecretString;
 
 fn block_on<F: Future>(f: F) -> F::Output {
     let mut f = pin!(f);
@@ -133,8 +132,8 @@ fn four_operations_are_callable() {
 // SECR-13・SECR-30: 失効 1 件の Debug に識別子が出ない。
 #[test]
 fn own_session_revocation_debug_hides_the_handle() {
-    let text = format!("handle-{}", std::process::id());
-    let handle = SessionHandle::new(SecretString::new(text.clone())).expect("non-empty");
+    let text = format!("handle-{:0>14}A", std::process::id());
+    let handle = SessionHandle::new(text.clone()).expect("canonical");
     let current = format!("current-{}", std::process::id());
     let session = SessionId::new(current.clone()).expect("non-empty");
     let target = OwnSessionRevocation::new(pid(1), handle, session, 1);
@@ -148,7 +147,7 @@ fn own_session_revocation_debug_hides_the_handle() {
 #[test]
 fn own_session_revocation_is_unsupported_by_default() {
     let m = Mock::default();
-    let handle = SessionHandle::new(SecretString::new("h".to_owned())).expect("non-empty");
+    let handle = SessionHandle::new("A".repeat(22)).expect("canonical");
     let session = SessionId::new("s".to_owned()).expect("non-empty");
     let target = OwnSessionRevocation::new(pid(1), handle, session, 1);
     let got =

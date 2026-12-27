@@ -77,7 +77,7 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 fn sess37_handle_is_the_encoded_rng_output() {
     let bytes = pattern(7, SESSION_HANDLE_RANDOM_BYTES);
     let handle = SessionHandle::generate(&ScriptedRng::new(&bytes)).expect("rng ok");
-    let text = handle.secret().expose();
+    let text = handle.as_str();
     assert!(text == base64url::encode(&bytes), "encoded rng output");
     assert!(text.len() == 22, "22 chars without padding");
     assert!(
@@ -113,7 +113,7 @@ fn sess37_handles_differ_per_generation() {
         (0..1000)
             .map(|_| {
                 let h = SessionHandle::generate(rng).expect("rng ok");
-                h.secret().expose().to_owned()
+                h.as_str().to_owned()
             })
             .collect::<HashSet<_>>()
             .len()
@@ -140,7 +140,7 @@ fn sess29_handle_does_not_follow_the_session_value() {
     assert!(plain_a.expose() != plain_b.expose(), "value changed");
     assert!(hash_a.expose() != hash_b.expose(), "hash changed");
     assert!(
-        handle_a.secret().expose() == handle_b.secret().expose(),
+        handle_a.as_str() == handle_b.as_str(),
         "handle must not follow the value"
     );
 
@@ -148,7 +148,7 @@ fn sess29_handle_does_not_follow_the_session_value() {
     assert!(plain_a.expose() == plain_c.expose(), "value unchanged");
     assert!(hash_a.expose() == hash_c.expose(), "hash unchanged");
     assert!(
-        handle_a.secret().expose() != handle_c.secret().expose(),
+        handle_a.as_str() != handle_c.as_str(),
         "handle follows its own rng"
     );
 }
@@ -159,12 +159,12 @@ fn sess29_handle_shares_nothing_with_value_or_hash() {
     let mut issued = issue_session_value(&rng, &RingSha).expect("rng ok");
     let plain = issued.take_plaintext().expect("first take");
     let handle = SessionHandle::generate(&rng).expect("rng ok");
-    let handle_raw = base64url::decode(handle.secret().expose().as_bytes()).expect("decodes");
+    let handle_raw = base64url::decode(handle.as_str().as_bytes()).expect("decodes");
     let value_raw = base64url::decode(plain.expose().as_bytes()).expect("decodes");
     let hash = issued.hash().expose();
 
     let handle_forms = [
-        handle.secret().expose().as_bytes().to_vec(),
+        handle.as_str().as_bytes().to_vec(),
         hex(&handle_raw).into_bytes(),
         handle_raw,
     ];
