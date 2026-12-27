@@ -181,6 +181,7 @@ impl World {
     }
 
     fn snapshot(&self, value: &SecretString, now_ms: i64) -> Snapshot {
+        self.model.keep_active(now_ms);
         let live = authenticated_at(&self.model, value, now_ms) == Ok(person(WHO));
         Snapshot {
             account: self.account.lock().unwrap().clone(),
@@ -700,6 +701,8 @@ fn sess_38_the_condition_points_at_the_issued_session() {
     }
 }
 
+#[cfg(test)]
+mod external_recovery_tests;
 #[cfg(test)]
 mod login_expiry_tests;
 #[cfg(test)]

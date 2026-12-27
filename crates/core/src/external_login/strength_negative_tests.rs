@@ -281,6 +281,7 @@ fn plg_17_mapped_strong_external_login_gets_no_own_acr_or_amr() {
         SessionValueHash::new([0; 32]),
         1_000,
         2_000,
+        crate::auth_config::AuthConfig::new().session_idle_timeout(),
         1_000,
     )
     .expect("行");

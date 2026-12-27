@@ -30,9 +30,25 @@ fn record(clock: &dyn Clock, active: bool) -> SessionRecord {
     let now = clock.now();
     let expires = now + 3_600_000;
     let row = if active {
-        SessionRecord::at_login(lineage, principal, hash, now, expires, now)
+        SessionRecord::at_login(
+            lineage,
+            principal,
+            hash,
+            now,
+            expires,
+            crate::auth_config::AuthConfig::new().session_idle_timeout(),
+            now,
+        )
     } else {
-        SessionRecord::at_login_without_active_auth(lineage, principal, hash, now, expires, now)
+        SessionRecord::at_login_without_active_auth(
+            lineage,
+            principal,
+            hash,
+            now,
+            expires,
+            crate::auth_config::AuthConfig::new().session_idle_timeout(),
+            now,
+        )
     };
     row.expect("行")
 }

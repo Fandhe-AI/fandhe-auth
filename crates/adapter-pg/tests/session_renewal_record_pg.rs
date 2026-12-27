@@ -89,6 +89,7 @@ async fn login(store: &PgSessionStore) -> String {
         value_hash(&value),
         CREATED_MS,
         EXPIRES_MS,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         CREATED_MS,
     )
     .expect("row");

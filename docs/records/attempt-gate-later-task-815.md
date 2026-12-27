@@ -95,6 +95,8 @@
 - 外部の trait の定数が、`&str` などの生の値を受ける関数ポインタを持つ形は出ない。
 - `members` に書かれていない path 依存の crate（cargo が自動でメンバーにする形）と、別の workspace に置いた crate は見ない。
 - `scripts/check-crypto-primitives.sh` の照合は `crates/<1 段の名前>` のメンバーだけを見る。ほかの形は上の試験が落とす。
+- タプル・配列を指す `impl` の中で `Self` を使う形（関連定数の型・`self` でない引数）は、`Self` が指す型の末尾の 1 語に置き換わるので、秘密の型を見落とす。
+  8/8 で合成例 4 つ（`(PresentedRefresh, u8)`・`[PresentedRefresh; N]` の 2 形 × 定数の型と引数）を一時的に掛け、違反は 0 件だった。走査は広げていない。
 - `single_use_contract.rs`（6/8）は `core` の試験の中だけの部品で、別の crate からは使えない。
 - 追跡先は #6475、CI の確かめは #6483。走査の合格は、前段の制限があることや `HOST-26` を満たしたことを示さない（`D-2026-12-03-20` の (4)(c)(i)）。人のレビュー（`TASK-83`）の代わりにもならない（`CG-2`）。
 
@@ -114,4 +116,49 @@
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
 - 2026-12-27: AI による一次監査を 2 回した（上の「未実施」は、その前の時点の文）。1 回目の中 1 件（`use .. as ..` の別名で継ぐ形と、タプル・配列に `self` で受ける形の漏れ）と低 1 件を直し、2 回目は高 0・中 0・低 1（この行の追記）。足した判定を 1 つずつ外すと `attempt_gate_scan`（35 passed）が落ちることを確かめた。人のレビュー（`TASK-83`）の代わりにならない。
 - 2026-12-27: `main` の `d5380ea0` を取り込むと、#5233 で入った `PluginFlow`・`IdpAnswer` を G7 が検出して試験が落ちた。定義を読み、契約テストの部品として表に 2 行を足した（Claude の読み）。足した後は `attempt_gate_scan` が 35 passed。
+- 2026-12-27（8/8 で足した注。上の監査の 2 項の関係）: 「`security-auditor` の監査は未実施」はその項を書いた時点の文。その後に AI の一次監査を 2 回した。人のレビュー（`TASK-83`）はこれとは別で、AI の監査は代わりにならない。
 - 2026-12-27 追記（#5234。上の数は記録した時点のもの）: 依存ポートの契約テストの模擬の部品 `mock::FixedSecrets` を G7 が検出した。返すために持つ試験の値で、提示された値を受ける型でないという読み（Claude の読みで、人の確認待ち）で、固定の表に 1 行を足した（22 行。その後 `main` の #8068 を取り込んで 21 行）。
+
+## 8/8 CI で流れることと、読み方の確かめ（#6483）
+
+2026-12-27。`origin/main` の `eb7dbcde6` を基点にした作業ツリー。変更は試験・`attempt_gate.rs` の doc 1 文・記録で、本番のコード・公開 API・依存・CI の設定は変えていない。
+`HOST-26` のステータスは変えず、満たしたとは扱わない（`ACPT-7`・`CG-2`）。
+
+### CI で流れる仕組み
+
+- `.github/workflows/ci.yml` の `build-test` ジョブ（check 名 `make build + make test`）が `make test`（`cargo test --workspace --locked`）を流す。走査（`crates/core/tests/attempt_gate_scan/`。G1〜G8）と呼び出しの試験は通常の試験なので、この中に入る。`#[ignore]` は走査に 0 件。
+- 過去の実績（この段より前の PR #8100。run `52066926069`・`b15068fe1`。ログを読み直した）: `attempt_gate_scan` 35 passed・0 failed・0 ignored。`attempt_gate::*`（`single_use_contract` を含む）、`invitation::tests::redeem_tests` の `HOST-26` の 6 件、`recovery_code_redeem::tests` の 2 件、`invitation_start`（9 passed）・`invitation_registration_paths`（13 passed）、`host26_denied_attempt_stops_at_the_invite_step`・`host26_one_admission_is_not_reused_by_a_second_attempt`、`attempt_gate.rs` の doctest（`compile_fail` を含む）が `ok`。
+- この段の PR の CI の結果は PR 本文に書く。
+- CI で `make test` が流れることを見る Rust の試験は足していない。その試験も同じ `make test` で流れるので、外されると一緒に消える（Claude の案）。
+
+### この段で足したもの
+
+- 走査の空振り防止の下限を、実測（ファイル 378・公開の関数 1403・表に要らない `new` 15）の約 9 割に合わせ、ファイルと公開の関数を 340・1262 へ上げた（`new` の 13 は据え置き）。
+- `opaque_secret!` の違反の文に、呼び出しのあるファイルと型の名前の組を出す。判定は変えていない。別ファイルに呼び出しを足す変異は、直す前は落ちた。
+- 常に許可する口では本体が試行を止めないことの試験を 2 件足した（招待・復旧コード。各 `always_allowing_gate_is_never_stopped_by_the_core`。件数 100 は上限の値ではない）。本体に一時的な打ち切りを入れると 2 件とも落ちることを確かめて戻した。
+- `attempt_gate.rs` の doc に、前段の制限が無い構成を本体の要求を満たす構成と読まないことを足した。「常に許可を返す実装を含む」は Claude の読み。
+
+### 計数・既定値・上限を作っていないことの確かめ
+
+- `TASK-815` の 1/8〜7/8 のマージのコミットが `crates/*/src/` に足した行（試験専用のファイルを除く）を語の grep で調べた。計数の変数・上限や窓の定数・既定値・設定の欄は見つからなかった（当たりは `attempt_gate.rs` の試験の module の中だけ）。
+- `attempt_gate.rs` の試験以外は、列挙 2 つと trait だけ。`check_value_reason`・`verify_recovery_code` は口を 1 回呼び、数えない。
+- `AuthConfig` の `authz_requests_per_source`（`OPRV-24`・`THRT-30`）と `delivered_code_max_failures`（`AMTH-9`・`LIFE-63`）は別の行の設定で、`TASK-726`（#7801）が足した。`TASK-815` が作ったものではなく、変えていない。
+
+### 読み方の確かめ
+
+- `eb7dbcde6` の上で `HOST-26`・`AttemptGate`・「前段の制限」「前段の試行」を grep した（行数は `docs/` 106・`CHANGELOG.md` 7・`crates/` 211・`README.md` と `AGENTS.md` は 0）。`docs/` と `CHANGELOG.md` は当たりの行を読んだ（長い行は先頭だけのものがある）。`crates/` は `AttemptGate` だけに当たるコードの行を除き、残る語に当たる行を重ねを除いて読んだ。口があることを前段の制限がある・要求を満たすと読める文は見つからなかった（語の grep の範囲で、漏れが無いことの証明ではない）。
+- `crates/db-tests` の `HOST-26`・`AttemptGate` は 0 件（合格の項目として数えていない）。
+- `minimal-host` の試験用の口 2 つ（`tests/ports.rs`・`tests/flow/mod.rs`）は「前段の試行の制限そのものではない」と書いている。
+
+### 検証の結果
+
+- `cargo test -p fandhe-auth-core --test attempt_gate_scan --locked`: 終了コード 0（35 passed・0 failed・0 ignored）。`-- --ignored --list` は 0 件。
+- `cargo test -p fandhe-auth-core --locked`: 終了コード 0（4092 passed・0 failed・1 ignored）。
+- `cargo test -p fandhe-auth-minimal-host --locked`: 終了コード 0（351 passed・0 failed・5 ignored）。
+- `make lint`・`make check`・`make secret-scan`: 終了コード 0。
+- `make test`: 590 秒の制限内に終わらず（終了コード 124。打ち切りまでの 0 failed）、手元では未検証。
+- セキュリティの確認は実装の担当の自己確認だけで、この段の `security-auditor` の監査は未実施。
+
+### 残り
+
+- 判定待ちの関数 35・公開の型 2・値 1（`AttemptDecision::Allow`）は利用者の答え待ち（#6475・#7982）。

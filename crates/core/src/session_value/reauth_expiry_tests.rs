@@ -128,6 +128,7 @@ fn repeated_reauthentication_keeps_the_expiry() {
             assert_eq!(model.expiry_of(&value), original, "{entry:?} {at_ms}");
         }
         for now_ms in [original, original + 1_000] {
+            model.keep_active(now_ms);
             assert!(
                 authenticated_at(&model, &value, now_ms) == Err(SessionAuthError::Invalid),
                 "{entry:?} {now_ms}"
@@ -143,6 +144,7 @@ fn recording_at_the_expiry_is_refused_and_keeps_auth_time_and_expiry() {
     let model = Model::default();
     let value = create(&model);
     let request = presented(&value);
+    model.keep_active(original - 1);
     let session = block_on(authenticate_presented_session(
         &model,
         Some(&request),

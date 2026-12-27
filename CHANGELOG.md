@@ -23,6 +23,10 @@
 - `fandhe-auth-core` に module `client_registry` を公開した。検査済みの設定を必須にした登録の読み込みの入口 `load_registrations` と、型 `RegistrationEntry`・`RegistrationValue`・`LoadedRegistrations`（件数だけ）・`RegistrationLoadError`・`RegistrationLoadErrorKind`・`RegistrationLifetimeLimits`・上限の 3 型（`TASK-726`・`SESS-25`・`OCL-7`。名前は仮称）。
   `Ok` が保証しない検査があり（入口の rustdoc）、後から検査や必須の項目を足すと、`Ok` だった登録が拒否になる破壊的変更になりうる。
 - `fandhe-auth-minimal-host` に、設定と登録の両方を検査する `MinimalHost::with_registrations`・`registration_count` と誤りの型 `HostBuildError` を追加した（`TASK-726`）。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::SessionRecord::at_login`・`at_login_without_active_auth` に無操作の期限の長さ `idle_timeout` の引数が増え、保存する列に `idle_timeout`、誤りに `IdleTimeoutTooLong`・`IdleTimeoutTooShort` が増えた。`SessionStore` の実装には、行にこの長さ（ミリ秒）を保存し、`authenticate_session` で「現在 < 最終操作の時刻 + 行の長さ」も求める義務が増える（`TASK-224`・`SESS-19`・`SESS-24`・`D-2026-12-25-3`・`D-2026-12-22-10`）。照会以外の操作（`touch_session` など）の条件はまだ変えていない。設定を短くしても既存のセッションには当たらないので、急ぐ場合は失効を使う。
+  移行: 呼び出し側は `AuthConfig::session_idle_timeout()` の値を渡す。実装側は列を追加して作成時の値を書き、照会の条件を足す。値の無い行を無期限として扱わない。呼び出し側が認証の後に `touch_session` を呼ばないと、操作中のセッションも作成から無操作の期限（最長 1 時間）で切れる。復旧セッションの行の長さは `RecoveryStart` が持たない。参照実装は「絶対期限 − 作成時刻」（最小 1）と上限（1 時間）の小さい方を書く。実装側も上限を超える長さを書かない。
+- **破壊的変更**: `fandhe-auth-db-tests` に表 `contract::session::session_idle_cases`（5 件）を追加し、`suite::session` の表にも入れた。ほかの表の準備は行に無操作の期限を持たせる（`TASK-224`・`LIB-12`）。
+  移行: 実装に上の列と照会の条件を足す。この表は、入れ替え（`rotate_session_with_notice`）で作る行が渡した長さを持つことと、値の入れ替え（`renew_session_value`）の後も長さと最後の操作の時刻が変わらないことも確かめるので、表を流すには 2 つの入れ替えとスコープの保存（`assign_session_scope`）の実装が要る。
 - **破壊的変更**: `fandhe-auth-core` の `AttemptGate` の実装側の義務に、本人が `None` のときも、提示されたハンドルなどの単位で、本人があるときと同じ上限を掛けることを足した（`TASK-256` 3/6・`HOST-26`・`THRT-25`）。シグネチャの変更は無いが、義務が増えるため印を付ける側に倒した。`AttemptKind::RecoveryCode` を使う復旧コードの検証は crate 内にあり、公開の口はまだ無い。
   移行: 本人だけで数えている実装は、要求ごとに作る実装にハンドルなどを持たせ、本人が引けない要求も数える。本人だけで数えると、登録済みのハンドルだけが上限で拒否され、ハンドルの有無が分かる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::identity_link` に、試験専用の trait `IdentityLinkPasskeyRevocationSeed`（仮称）の境界と、失効した passkey を残る認証手段に数えない表 `contract::identity_link::unlink::unlink_revoked_passkey_cases`（1 件）を足した。`unlink_cases` には別の本人の認証手段を数えないケース `AUDB-74/unlink-other-principal-methods-not-counted` を足した（13 件。`TASK-753`・`IDLK-8`・`LIB-12`）。
@@ -216,6 +220,7 @@
   移行: 許可の保存を実装する側は、新しい表を流すなら試験専用の 4 つの口を実装する（既定の実装は無い）。流さなければ変更は不要。
 - `fandhe-auth-db-tests` に `contract::identity_link::boundary`（`boundary_cases`・`IdentityLinkInjection`・`IdentityLinkInterrupted`・`IdentityLinkReadBack`・`IdentityLinkRecordCounts`）を追加した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`）。
   既存の `cases` は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。
+- `fandhe-auth-client` の更新の入口に、型 `session_refresh::ReloginNeed`（`#[non_exhaustive]`）とメソッド `SessionRefreshError::relogin_need` を追加した（`TASK-325`・`OCL-56`・`AUDB-20`。名前と対応は人の確認待ち）。更新の誤りから、再ログインが要るかを種類で返す。利用者向けの文言・画面は持たない。
 
 ### Changed
 

@@ -22,6 +22,7 @@ use crate::shared::{MemGuard, MemLock, MockError};
 
 mod bundled;
 mod instances;
+mod relogin;
 mod sharing;
 mod store_contract;
 mod two_instances;

@@ -216,6 +216,7 @@ fn logging_in_again_after_the_change_leaves_the_old_row_as_it_was() {
             CREATED_AT + millis(before),
             "{before:?} {after:?}"
         );
+        model.keep_active(CHANGED_AT);
         assert!(
             authenticated_at(&model, &old, CHANGED_AT) == Err(SessionAuthError::Invalid),
             "old value {before:?} {after:?}"
@@ -250,7 +251,7 @@ fn idle_configured(idle: Duration) -> AuthConfig {
     configured(HALF_DAY).with_session_idle_timeout(idle)
 }
 
-// SESS-24: 無操作の期限の設定を変えても、絶対期限は動かない。無操作の期限の判定（TASK-224）は見ない。
+// SESS-24: 無操作の期限の設定を変えても、絶対期限は動かない。照会は無操作の期限に掛からない形（`probe`）で行う。
 #[test]
 fn changing_the_idle_timeout_leaves_absolute_expiries_as_they_were() {
     for (before, after) in IDLE_CHANGES {
