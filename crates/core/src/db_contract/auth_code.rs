@@ -415,10 +415,10 @@ pub trait AuthCodeStore: Send + Sync {
     ///   このときだけ消費済みにし、同じ単位で `issued` を「このコードの最初の交換の発行物」として保存し、`Ok(grant)` を返す。
     ///   同じ単位で、`issued.refresh()` を最初の refresh とする新しい系列を始める。持ち主はコードに結び付いたセッションで、
     ///   以後は [`TokenStore::rotate_refresh`](super::TokenStore::rotate_refresh) の対象になる。
+    ///   交換の前の別の読み取りでセッションを確かめない。呼び出し側に先に読む口も足さない（AUDB-2・AUDB-11・AUDB-15・DPOL-37）。
     /// - `issued.refresh()` の値か jti が保存済みのときは、消費も含めて何も残さず [`StoreError::Unknown`]（仮置き。人の確認待ち）。
     ///   [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) を交換の拒否として外へ出さない。
     ///   新しい refresh の期限は `now_ms` と比べない（期限切れの値は回転で拒否される）。
-    ///   交換の前の別の読み取りでセッションを確かめない。呼び出し側に先に読む口も足さない（AUDB-2・AUDB-11・AUDB-15・DPOL-37）。
     /// - 同時に出しても成功はちょうど 1 件（AUDB-10。契約テストは `crates/db-tests`）。
     /// - 消費済みのコードの再提示は、時刻とセッションの状態によらず [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) で拒否する。
     ///   同じ 1 操作の中で、最初の交換で始めた系列を（回転で増えた refresh も含めて）全部失効させ、系列の全 jti の失効の記録と

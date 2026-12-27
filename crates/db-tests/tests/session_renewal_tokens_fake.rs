@@ -34,7 +34,7 @@ use std::task::{Context, Poll, Waker};
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(Waker::noop());
-    for _ in 0..1_000 {
+    for _ in 0..100_000 {
         if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
             return v;
         }
@@ -103,6 +103,8 @@ enum Mode {
     SecondReplayFails,
     /// コードの再提示が同じセッションの系列を全部失効させる。
     ReplayRevokesSessionLineages,
+    /// コードの再提示が系列に印を付けず、その時点の refresh の行だけを（後で）失効させる。
+    ReplayRevokesRowSnapshot,
     /// 成立しない交換が系列を残す。
     LineageOnMismatch,
     /// 途中の失敗が系列だけを残す。
@@ -159,6 +161,8 @@ struct RefreshRow {
     lineage: usize,
     expires: i64,
     consumed: bool,
+    /// 系列でなく行に付けた失効。
+    revoked: bool,
 }
 
 struct Code {
@@ -181,6 +185,8 @@ struct State {
     tokens: HashMap<[u8; 32], RefreshRow>,
     records: HashSet<Vec<u8>>,
     codes: HashMap<[u8; 32], Code>,
+    /// 再提示が写し取った、これから失効させる行。
+    snapshot: Option<Vec<[u8; 32]>>,
 }
 
 impl State {
@@ -263,6 +269,19 @@ fn digest(plain: &str) -> [u8; 32] {
 /// 行の `SessionId`。参照実装と同じく値から導く。
 fn id_of(hash: [u8; 32]) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 1 回だけ Pending を返す。
+fn yield_once() -> impl Future<Output = ()> + Send {
+    let mut yielded = false;
+    std::future::poll_fn(move |cx| {
+        if std::mem::replace(&mut yielded, true) {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
 }
 
 fn expired() -> StoreError {
@@ -369,6 +388,7 @@ impl Fake {
                 lineage,
                 expires: change.next().expires_at_ms(),
                 consumed: false,
+                revoked: false,
             };
             (digest(change.next().secret().expose()), row)
         };
@@ -385,7 +405,8 @@ impl Fake {
             }
         }
         let owner_ok = (owner_live || seen_once) && scope_allows;
-        if st.lineages[lineage].revoked || !owner_ok || now >= expires {
+        let row_revoked = st.tokens.get(&key).is_some_and(|t| t.revoked);
+        if st.lineages[lineage].revoked || row_revoked || !owner_ok || now >= expires {
             return Err(expired());
         }
         st.consume(&key);
@@ -421,6 +442,7 @@ impl Fake {
                 lineage,
                 expires: first.expires_at_ms(),
                 consumed: false,
+                revoked: false,
             },
         );
         Some(lineage)
@@ -443,6 +465,10 @@ impl Fake {
                     .filter(|t| t.jti == first)
                     .for_each(|t| t.consumed = true);
                 st.records.insert(first);
+            }
+            Mode::ReplayRevokesRowSnapshot => {
+                let rows = st.tokens.iter().filter(|(_, t)| t.lineage == n);
+                st.snapshot = Some(rows.map(|(k, _)| *k).collect());
             }
             Mode::ReplayRecordsFirstOnly => {
                 st.lineages[n].revoked = true;
@@ -773,7 +799,8 @@ impl RefreshReuseReadBack for Fake {
         for jti in jtis {
             for t in st.tokens.values().filter(|t| t.jti == jti.as_bytes()) {
                 out.stored += 1;
-                if !t.consumed && !st.lineages[t.lineage].revoked && now_ms < t.expires {
+                let revoked = t.revoked || st.lineages[t.lineage].revoked;
+                if !t.consumed && !revoked && now_ms < t.expires {
                     out.active += 1;
                 }
             }
@@ -803,14 +830,28 @@ impl AuthCodeStore for Fake {
         ready(Ok(()))
     }
 
-    fn exchange_auth_code(
+    async fn exchange_auth_code(
         &self,
         code: &AuthCodeValue,
         presented: &AuthCodeBinding,
         now_ms: i64,
         issued: Recorded<&IssuedTokenSet>,
-    ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
-        ready(self.exchange(code, presented, now_ms, issued))
+    ) -> Result<AuthCodeGrant, StoreError> {
+        let out = self.exchange(code, presented, now_ms, issued);
+        let snapshot = self.state.lock().unwrap().snapshot.take();
+        if let Some(rows) = snapshot {
+            // 写しと失効の間を空け、同時の回転を先に通す。
+            yield_once().await;
+            let mut guard = self.state.lock().unwrap();
+            let st = &mut *guard;
+            for key in rows {
+                if let Some(t) = st.tokens.get_mut(&key) {
+                    t.revoked = true;
+                    st.records.insert(t.jti.clone());
+                }
+            }
+        }
+        out
     }
 }
 
@@ -836,9 +877,11 @@ impl AuthCodeIssuedReadBack for Fake {
         let st = self.state.lock().unwrap();
         let found = st.codes.get(&digest(code.secret().expose()));
         let issued = found.and_then(|c| c.issued_live);
-        let live_refresh = found
-            .and_then(|c| c.lineage)
-            .is_some_and(|n| !st.lineages[n].revoked);
+        let by_rows = self.mode == Mode::ReplayRevokesRowSnapshot;
+        let live_refresh = found.and_then(|c| c.lineage).is_some_and(|n| {
+            let left = || st.tokens.values().any(|t| t.lineage == n && !t.revoked);
+            !st.lineages[n].revoked && (!by_rows || left())
+        });
         ready(Ok(IssuedCounts {
             stored: usize::from(issued.is_some()),
             live_refresh: usize::from(live_refresh),
@@ -875,14 +918,15 @@ fn run_lineage(mode: Mode) -> TableRun {
     block_on(run_cases("fake", || Fake::new(mode), &code_lineage_cases()))
 }
 
-/// 交換で始まる系列の表（5 件。表の順）の期待。値は不合格になるケースの位置。
+/// 交換で始まる系列の表（6 件。表の順）の期待。値は不合格になるケースの位置。
 const LINEAGE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::Correct, &[]),
-    (Mode::DropsIssued, &[0, 1, 3, 4]),
-    (Mode::ExchangeStartsNoLineage, &[0, 1, 3, 4]),
-    (Mode::ReplayKeepsLineage, &[1, 3]),
-    (Mode::ReplayRevokesFirstOnly, &[1, 3]),
-    (Mode::ReplayRecordsFirstOnly, &[1]),
+    (Mode::DropsIssued, &[0, 1, 3, 4, 5]),
+    (Mode::ExchangeStartsNoLineage, &[0, 1, 3, 4, 5]),
+    (Mode::ReplayKeepsLineage, &[1, 3, 5]),
+    (Mode::ReplayRevokesFirstOnly, &[1, 3, 5]),
+    (Mode::ReplayRecordsFirstOnly, &[1, 5]),
+    (Mode::ReplayRevokesRowSnapshot, &[5]),
     (Mode::SecondReplayFails, &[1]),
     (Mode::ReplayRevokesSessionLineages, &[1]),
     (Mode::LineageOnMismatch, &[2]),
@@ -898,7 +942,7 @@ const LINEAGE_EXPECTED: &[(Mode, &[usize])] = &[
 fn each_broken_store_is_detected_by_the_code_lineage_cases() {
     for (mode, want) in LINEAGE_EXPECTED {
         let r = run_lineage(*mode);
-        assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
+        assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
         let failed: Vec<_> = r
             .outcomes()
             .iter()

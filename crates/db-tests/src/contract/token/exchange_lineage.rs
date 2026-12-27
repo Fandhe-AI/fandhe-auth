@@ -11,12 +11,15 @@ use crate::contract::auth_code::{
     AuthCodeIssuedReadBack, binding_for, recorded_issued, test_grant,
 };
 use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::{join_all, save_retrying};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
     ChangeKind, IssuedTokenSet, NewAuthCode, PresentedSession, Recorded, RefreshJti,
     RefreshRotationOutcome, Rejection, SessionId, SessionStore, StoreError, TokenStore,
 };
+use std::future::Future;
+use std::pin::Pin;
 
 /// このケース群の印。
 const TAG: u8 = 0xA1;
@@ -42,7 +45,8 @@ const ON_REPLAY: [ExchangeInjection; 3] = [
 ];
 
 /// 交換で始まる系列のケース表。[0] 回転と再利用、[1] コードの再提示、[2] 成立しない交換、[3] 途中の失敗、
-/// [4] 保存済みの refresh と重なる交換（仮置き。人の確認待ち）。0 件を合格と読まない（AUDB-6）。
+/// [4] 保存済みの refresh と重なる交換（仮置き。人の確認待ち）、[5] コードの再提示と回転の同時。
+/// 0 件を合格と読まない（AUDB-6）。
 pub fn code_lineage_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore
@@ -73,6 +77,10 @@ where
         Case {
             id: "AUDB-28/exchange-lineage/duplicate-refresh",
             run: duplicate_refresh::<S>,
+        },
+        Case {
+            id: "AUDB-18/exchange-lineage/replay-while-rotating",
+            run: replay_while_rotating::<S>,
         },
     ]
 }
@@ -327,6 +335,86 @@ where
                 refused(store, latest, &rf(10), &stage).await?;
                 expect_issued(store, &control, (1, 1, 1), &stage).await?;
                 rotated(store, &other, &rf(11), &stage).await?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 同時に出す片方。回転の側は成立したかを `Some` で返し、再提示の側は `None`。
+type Raced<'a> = Pin<Box<dyn Future<Output = Result<Option<bool>, String>> + Send + 'a>>;
+
+/// コードの再提示と回転を同時に出しても、有効な refresh が残らず、系列の全 jti の失効の記録がある。
+///
+/// どちらが先でもよく、回転は成立・拒否・`Retryable` のどれも通す（再利用の検知と成否不明は不合格）。
+/// 再提示の `Retryable` は上限つきでやり直す。poll する順は試行ごとに入れ替える。
+/// 同時性は 1 タスクの poll で出し、本物の並行は実装側の接続プールが担う。
+fn replay_while_rotating<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + TokenStore
+        + AuthCodeStore
+        + AuthCodeIssuedReadBack
+        + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            let stage = format!("attempt {n}");
+            let rf = |k: u8| Refresh::numbered(TAG, 0xC0 + k, n);
+            let (r0, r1, again, after) = (rf(0), rf(1), rf(2), rf(3));
+            let session = open(store, 0xC0, n).await?;
+            let code = issue(store, &session, 0xC0, n).await?;
+            exchanged(store, &code, &r0, &stage).await?;
+
+            let unused = set(&again)?;
+            let (code_ref, set_ref) = (&code, &unused);
+            let (from, to, stage_ref) = (&r0, &r1, stage.as_str());
+            let replay: Raced<'_> = Box::pin(async move {
+                let r = save_retrying(|| async move {
+                    store
+                        .exchange_auth_code(
+                            code_ref.new.value(),
+                            &code_ref.binding,
+                            NOW,
+                            recorded_issued(set_ref),
+                        )
+                        .await
+                        .map(|_| ())
+                })
+                .await;
+                if r == Err(StoreError::Rejected(Rejection::AlreadyConsumed)) {
+                    Ok(None)
+                } else {
+                    Err(format!("{stage_ref}: replay not already_consumed"))
+                }
+            });
+            let turn: Raced<'_> = Box::pin(async move {
+                match rotate(store, from, to, TOKEN_EXP, NOW)?.await {
+                    Ok(RefreshRotationOutcome::Rotated) => Ok(Some(true)),
+                    Err(StoreError::Rejected(_) | StoreError::Retryable) => Ok(Some(false)),
+                    _ => Err(format!("{stage_ref}: racing rotation outcome not usable")),
+                }
+            });
+            let order = if n % 2 == 0 {
+                vec![replay, turn]
+            } else {
+                vec![turn, replay]
+            };
+            let mut rotated = false;
+            for r in join_all(order).await {
+                rotated |= r?.unwrap_or(false);
+            }
+
+            expect_issued(store, &code, (1, 0, 0), &stage).await?;
+            expect_effects(store, &[&again], (0, 0, 0), &stage).await?;
+            if rotated {
+                expect_effects(store, &[&r0, &r1], (2, 0, 2), &stage).await?;
+                refused(store, &r1, &after, &stage).await?;
+            } else {
+                expect_effects(store, &[&r0], (1, 0, 1), &stage).await?;
+                expect_effects(store, &[&r1], (0, 0, 0), &stage).await?;
+                refused(store, &r0, &after, &stage).await?;
             }
         }
         Ok(())
