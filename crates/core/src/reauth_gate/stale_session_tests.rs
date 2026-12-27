@@ -701,6 +701,8 @@ fn sess_38_the_condition_points_at_the_issued_session() {
 }
 
 #[cfg(test)]
+mod external_recovery_tests;
+#[cfg(test)]
 mod login_expiry_tests;
 #[cfg(test)]
 mod login_freshness_tests;

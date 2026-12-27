@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-minimal-host` の外向き通信の契約テスト（`run_outbound_contract`・`assert_outbound_contract`）で、CA の限定を正しい証明書・信頼しない CA の各 20 件にし、名前の不一致のケース `OutboundCase::NameMismatch` を足した（9 件。`TASK-401` 7/8・`HOST-7`・`RVPG-50`・`LIB-12`）。`OutboundViolation` に `SucceededWithWrongName`・`HandshakeCount` を追加した。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
+  移行: 名前の一致しない証明書を `OutboundError::Tls` で拒み、握手を終えない。拒否を記憶して接続を省かない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、期限の範囲の表 `contract::session::session_lifetime_cases`（3 件）を追加し、`suite::session` の表にも入れた（`TASK-223`・`SESS-18`・`HOST-17`・`LIB-12`）。期限が作成時刻以前の行と、作成から 24 時間を超える行を、保存先が `StoreError::Rejected` で拒否して何も残さないことを確かめる。ちょうど 24 時間は通す。試験の準備の口 `SessionPresentedSeed` は、行を作る関数を通らない書き込みの代わりにも使う。名前は仮称で人の確認待ち。
   移行: 保存先に 2 つの検査（表の制約など。保存の操作と `SessionPresentedSeed` の書き込みの両方に掛かるもの）を足し、違反を `Rejected` で返す。`Unknown` は不合格になる。試験の準備で置く行は、期間を 24 時間以内にする。既にある表に制約を足すときは、違反する行を先に調べる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `contract::identity_link::unlink::unlink_cases` に、同時の解除のケース `AUDB-74/unlink-concurrent-inactive-remains`・`AUDB-74/unlink-concurrent-with-passkey` を足した（15 件。`suite::identity_link` も流す。`TASK-753`・`IDLK-8`・`IDLK-20`・`LIB-12`）。
@@ -24,6 +26,11 @@
   移行: `suite::identity_link` を流す型は `IdentityLinkPasskeyRevocationSeed` を実装する。解除の実装は、失効した passkey と別の本人の認証手段を残る手段に数えない。
 - **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。
   移行: 契約テストの入口に渡すときは、`OutboundHttp` を実装した自分の型で包む。Plugin に渡すときは `TestPluginOutboundClient` を使う。
+- **破壊的変更**: `fandhe-auth-core` の個別失効の識別子 `db_contract::SessionHandle` を秘密値の型から専用の型にし、`db_contract::PrincipalSessionSummary` に任意の欄 `handle`（`with_handle`・`handle`）を追加した（`TASK-231`・`SESS-29`・`SESS-37`・`D-2026-12-26-1` の (3)(n)・`LIB-9`）。名前は仮称で人の確認待ち。
+  `SessionHandle::new` は `impl Into<String>` を受け、本体が生成する形（16 バイトの正準な base64url、22 文字）以外を `None` で拒否する。`secret()` は削除し、`as_str()` を置いた。`Clone`・`PartialEq`・`Eq` を実装する。`PrincipalSessionSummary` は `Copy` でなくなる。
+  同梱の参照実装とメモリ実装は、識別子をハッシュだけで持つため、一覧ではまだ識別子を返さない。保存の形は、ハッシュにせずそのまま保存する形に決まった（緩める向き。2026-12-26 の利用者の答え。`D-2026-12-26-4` の (3)(d)）が、同梱の実装の変更は次の PR で行う。識別子は URL に載せず、POST の本文で送る。
+  移行: `SessionHandle::new(SecretString::new(v))` は `SessionHandle::new(v)` に、`handle.secret().expose()` は `handle.as_str()` に置き換える。本体の生成が作った値は以前から同じ 22 文字で、影響を受けない。22 文字の形でない値を保存している行は個別失効の対象にできない。識別子を平文で持つ保存先は、上げる前に該当する行の識別子を空にする（残すと、契約の案ではその本人の一覧の全体が `StoreError::Unknown` になる）。ハッシュだけを持つ保存先では該当する行を見つけられず、その行は他の全セッションの失効か期限切れで切れる。`PrincipalSessionSummary` を暗黙に複製していた箇所は `clone()` にする。行に保存した値をそのまま読み出せる保存先だけが、その値を `with_handle` で付ける。ハッシュだけを持つ保存先は `None` のままにする（保存の形は、ハッシュにせずそのまま保存する形に決まったが、この版の公開の契約ケースは、識別子を返さない保存先も通す）。
+  契約テスト: `fandhe-auth-db-tests` の `session::session_list_cases` に `SESS-37/listed-handle-is-the-stored-one` を足した（4 件から 5 件）。一覧が識別子を返す実装は、行に保存した値と違う値を返すと不合格になり、その識別子の個別失効（`revoke_own_session_with_notice`）にも対応していないと不合格になる。識別子を返さない実装は、一覧の行が合っていれば通る。
 - **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: この入口を流す実装は、応答しない宛先への送出が残っていても、ほかの宛先への送出と再送を待たせない。流さなければ変更は不要。
 - **破壊的変更**: `fandhe-auth-db-tests` に、招待の登録の再送の照合の表 `contract::invitation::replay::replay_cases`（4 件。名前は仮称で人の確認待ち）を追加し、`suite::invitation`（`_report` を含む）にも入れた（`TASK-718`・`LIFE-11`・`THRT-25`・`LIB-12`）。4 値が全て一致したときだけ記録済みの本人を返すこと、一部の一致と記録なしが同じ `None` であること、記録を `state` ごとに 1 度だけ書くことを確かめる。招待の期限を過ぎた再送でも本人を返すことを求める（契約に期限の条件が無いことからの Claude の読みで、記録の保存期間は未決。人の確認待ち）。

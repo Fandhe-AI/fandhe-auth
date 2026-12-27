@@ -131,13 +131,22 @@ fn push_row(body: &mut SafeHtml, row: &SessionListRow) {
         created_at_ms,
         last_active_at_ms,
         is_current,
-    } = *row;
+        handle,
+    } = row;
+    let (created_at_ms, last_active_at_ms, is_current) =
+        (*created_at_ms, *last_active_at_ms, *is_current);
     body.push(html_literal!("<li>created "));
     body.push_text(&created_at_ms.to_string());
     body.push(html_literal!(" last active "));
     body.push_text(&last_active_at_ms.to_string());
     if is_current {
         body.push(html_literal!(" <strong>current</strong>"));
+    }
+    // 識別子は URL に載せず、本文の欄にだけ出す（模型の形。URL には載せず POST の本文で送る。2026-12-26 の利用者の答え）。
+    if let Some(handle) = handle {
+        body.push(html_literal!("<input type=hidden name=handle value=\""));
+        body.push_text(handle.as_str());
+        body.push(html_literal!("\">"));
     }
     body.push(html_literal!("</li>"));
 }
@@ -221,6 +230,29 @@ fn list_page_sets_no_cookie() {
             .iter()
             .any(|(header, _)| header.eq_ignore_ascii_case("set-cookie"));
         assert!(!set, "{name}");
+    }
+}
+
+// SESS-29: 行の識別子は本文の欄にだけ出て、ヘッダ（`Location` を含む）には出ない。
+#[test]
+fn list_page_carries_the_handle_only_in_the_body() {
+    let (pages, _) = scenarios(Leak::None);
+    let shown = page(&pages, "current before");
+    let body = shown.body.expose();
+    assert!(
+        body.matches("name=handle value=").count() == 2,
+        "one per row"
+    );
+    for created in [10, 20] {
+        let handle = super::revoke_others_tests::handle_text(created);
+        assert!(body.contains(&handle), "row {created}: in body");
+        for (name, page) in &pages {
+            let in_headers = page
+                .headers
+                .iter()
+                .any(|(_, value)| value.expose().contains(&handle));
+            assert!(!in_headers, "{name}: in headers");
+        }
     }
 }
 

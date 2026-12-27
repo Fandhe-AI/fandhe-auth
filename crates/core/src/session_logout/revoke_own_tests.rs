@@ -15,6 +15,7 @@ use crate::db_contract::{
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RevocationStore, SessionHandle,
     SessionId, SessionRevocation, StoreError,
 };
+use crate::session_list_display::{SessionListDisplay, session_list_display};
 use crate::session_value::completion_tests::{
     Disturbance, EXPIRY, Model, authenticated_at, begin_recovery, block_on, foreign_value,
     grant_standard, person, presented,
@@ -295,7 +296,7 @@ fn calls_the_contract_once_and_refusals_are_uniform() {
         assert!(calls[0].at_ms == REVOKE_AT, "time as given");
         assert!(calls[0].kinds == [ChangeKind::Revocation], "record kind");
     }
-    let unknown = SessionHandle::new(SecretString::new("unknown".to_owned())).expect("non-empty");
+    let unknown = SessionHandle::new("A".repeat(22)).expect("canonical");
     for handle in [handle_of(&model, &s.target), unknown] {
         assert!(recorder.revoke(handle, REVOKE_AT) == Err(RevokeOwnSessionError::Refused));
     }
@@ -436,4 +437,117 @@ fn a_replaced_current_value_is_not_reported_as_another_session() {
     // 入れ替わった後の行（模擬の新しい ID）は失効していない。
     let replaced = SessionId::new("ab".repeat(32)).expect("non-empty");
     assert!(model.end_session(&replaced).is_ok(), "still live");
+}
+
+/// `value` の一覧の行を（操作中の行か, 識別子）で返す。
+fn listed(model: &Model, value: &SecretString) -> Vec<(bool, Option<SessionHandle>)> {
+    let viewer = session_of(model, value);
+    let display = block_on(session_list_display(model, &viewer, LOGGED_IN_AT));
+    let SessionListDisplay::Shown(view) = display else {
+        panic!("shown");
+    };
+    view.rows()
+        .iter()
+        .map(|r| (r.is_current(), r.handle().cloned()))
+        .collect()
+}
+
+/// `value` の一覧の、操作中か否かが `current` である唯一の行の識別子。
+fn listed_handle(model: &Model, value: &SecretString, current: bool) -> SessionHandle {
+    let mut hits = listed(model, value)
+        .into_iter()
+        .filter(|(is_current, _)| *is_current == current);
+    let (_, handle) = hits.next().expect("a row");
+    assert!(hits.next().is_none(), "exactly one row");
+    handle.expect("a login row has a handle")
+}
+
+// SESS-29・SESS-37: ログインの完了 → 一覧 → 行の識別子で、指した 1 件だけが失効する。
+#[test]
+fn a_handle_from_the_list_revokes_only_that_row() {
+    let model = Model::default();
+    let s = log_in(&model, 0);
+    let handle = listed_handle(&model, &s.current, false);
+    let recorder = Recorder::new(&model, session_of(&model, &s.current));
+    assert!(
+        recorder.revoke(handle, REVOKE_AT) == Ok(None),
+        "not current"
+    );
+    assert!(!valid_for(&model, &s.target, 1));
+    assert!(valid_for(&model, &s.current, 1) && valid_for(&model, &s.stranger, 2));
+    assert!(listed(&model, &s.current).len() == 1, "gone from the list");
+}
+
+// SESS-29・LGUI-22: 一覧の操作中の行を指したときだけ、Cookie の消去の指示が返る。
+#[test]
+fn the_current_row_of_the_list_clears_the_cookie() {
+    let model = Model::default();
+    let s = log_in(&model, 0);
+    let handle = listed_handle(&model, &s.current, true);
+    let recorder = Recorder::new(&model, session_of(&model, &s.current));
+    let got = recorder.revoke(handle, REVOKE_AT);
+    assert!(got == Ok(Some(ClearSessionCookie(()))));
+    assert!(!valid_for(&model, &s.current, 1) && valid_for(&model, &s.target, 1));
+}
+
+/// 本人 2 の一覧から取った識別子を本人 1 が指した結果と、本人 2 の行が残ったか。
+fn point_at_listed_stranger(
+    model: &Model,
+) -> (
+    Result<Option<ClearSessionCookie>, RevokeOwnSessionError>,
+    bool,
+) {
+    let s = log_in(model, 0);
+    grant_standard(model, &s.stranger, LOGGED_IN_AT);
+    let handle = listed_handle(model, &s.stranger, true);
+    let text = handle.as_str().to_owned();
+    let recorder = Recorder::new(model, session_of(model, &s.current));
+    let got = recorder.revoke(handle, REVOKE_AT);
+    assert!(!format!("{got:?}{got:#?}").contains(&text), "handle leaked");
+    let kept = valid_for(model, &s.current, 1)
+        && valid_for(model, &s.target, 1)
+        && valid_for(model, &s.stranger, 2);
+    (got, kept)
+}
+
+// SESS-29・THRT-25: 他の本人の一覧の識別子は拒否し、どの行も変わらない。陰性対照: 本人を見ない保存先を検知する。
+#[test]
+fn a_handle_from_another_principals_list_is_refused() {
+    let (got, kept) = point_at_listed_stranger(&Model::default());
+    assert!(got == Err(RevokeOwnSessionError::Refused) && kept);
+    let (got, kept) = point_at_listed_stranger(&Model::ignoring_owner());
+    assert!(matches!(got, Ok(None)) && !kept);
+}
+
+// SESS-37: 識別子を持たない行（復旧のセッション）は `None` のまま一覧に出て、値を作らない。
+#[test]
+fn a_recovery_row_is_listed_without_a_handle() {
+    let model = Model::default();
+    let s = log_in(&model, 0);
+    let recovery = foreign_value(RECOVERY_SEED);
+    begin_recovery(&model, &recovery, 1, LOGGED_IN_AT);
+    let rows = listed(&model, &s.current);
+    assert!(rows.len() == 3, "current, target, recovery");
+    let without = rows.iter().filter(|(_, h)| h.is_none()).count();
+    assert!(without == 1, "only the recovery row");
+}
+
+// SECR-23・SESS-29: 一覧の結果と失効の入力の `Debug` に識別子が出ない。
+#[test]
+fn listed_and_submitted_handles_are_hidden_in_debug() {
+    let model = Model::default();
+    let s = log_in(&model, 0);
+    let viewer = session_of(&model, &s.current);
+    let display = block_on(session_list_display(&model, &viewer, LOGGED_IN_AT));
+    let handle = listed_handle(&model, &s.current, false);
+    let text = handle.as_str().to_owned();
+    let input = OwnSessionRevocation::new(
+        viewer.principal().clone(),
+        handle,
+        viewer.session().clone(),
+        REVOKE_AT,
+    );
+    let shown = format!("{display:?}{display:#?}{input:?}{input:#?}");
+    assert!(shown.contains("SessionHandle(..)"), "placeholder");
+    assert!(!shown.contains(&text), "handle leaked");
 }

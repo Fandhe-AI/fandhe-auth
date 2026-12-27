@@ -98,6 +98,14 @@ impl Counters {
     }
 }
 
+/// 受け口の 3 つの件数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Counts {
+    pub(super) connections: usize,
+    pub(super) handshakes: usize,
+    pub(super) requests: usize,
+}
+
 /// 動いている受け口。
 pub(super) struct Peer {
     address: SocketAddr,
@@ -209,6 +217,26 @@ impl Peer {
             thread::sleep(IDLE);
         }
         Some(self.connections())
+    }
+
+    /// 届いた接続を数え切り、全て扱い終えてから読んだ件数。確かめられなければ `None`。
+    ///
+    /// 接続を閉じる受け口（[`Behavior::Answer`] など）でだけ使う。握手の件数は相手の `send` の解決より
+    /// 後に増えうる。呼ぶ側の実行器を最大で `MARK_LIMIT` の 2 回分塞ぐ。
+    pub(super) fn settled_counts(&self) -> Option<Counts> {
+        self.settled_connections()?;
+        let until = Instant::now() + MARK_LIMIT;
+        while self.closed_connections() < self.connections() {
+            if Instant::now() >= until {
+                return None;
+            }
+            thread::sleep(IDLE);
+        }
+        Some(Counts {
+            connections: self.connections(),
+            handshakes: self.counters.handshakes.load(Ordering::SeqCst),
+            requests: self.requests(),
+        })
     }
 
     #[cfg(test)]
