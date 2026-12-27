@@ -82,6 +82,10 @@ enum Mode {
     NarrowAlphabet,
     /// 末尾が `A` の識別子しか返さない。
     NarrowTail,
+    /// 個別失効が、識別子の無い本人の行も切る。
+    OwnRevokesUnnamedRows,
+    /// 操作中の行に識別子が無いと個別失効を拒む。
+    OwnRevokeNeedsNamedActing,
     /// 識別子を保存していない行に値を作って返す。
     InventsHandle,
     /// 返す識別子は正しいが、個別失効が別の行を切る。
@@ -390,6 +394,12 @@ impl RevocationStore for Fake {
         let current = change.current().expose();
         let own = |x: &Row| x.principal == change.principal().as_bytes() && !x.revoked;
         let mut rows = self.rows.lock().unwrap();
+        let unnamed_acting = rows
+            .iter()
+            .any(|x| id_of(&x.hash) == current && x.handle.is_none());
+        if self.mode == Mode::OwnRevokeNeedsNamedActing && unnamed_acting {
+            return ready(Err(StoreError::Rejected(Rejection::Expired)));
+        }
         let mut target = rows
             .iter()
             .position(|x| own(x) && x.handle.as_ref() == Some(change.handle()));
@@ -399,6 +409,11 @@ impl RevocationStore for Fake {
                 .iter()
                 .enumerate()
                 .position(|(i, x)| own(x) && Some(i) != pointed && id_of(&x.hash) != current);
+        }
+        if self.mode == Mode::OwnRevokesUnnamedRows && target.is_some() {
+            for x in rows.iter_mut().filter(|x| own(x) && x.handle.is_none()) {
+                x.revoked = true;
+            }
         }
         let out = match target {
             Some(i) => {
@@ -632,6 +647,14 @@ fn wrong_listed_handles_are_detected() {
             "listed handle: unexpected validity",
         ),
         (Mode::OwnRevokeUnsupported, "listed handle: not revoked"),
+        (
+            Mode::OwnRevokesUnnamedRows,
+            "listed handle: unnamed row ended",
+        ),
+        (
+            Mode::OwnRevokeNeedsNamedActing,
+            "listed handle: not revoked by the unnamed row",
+        ),
     ] {
         assert_eq!(failed_at(mode), vec![4]);
         let r = run(mode);
@@ -662,6 +685,8 @@ fn failure_reasons_carry_no_values() {
         Mode::InventsHandle,
         Mode::OwnRevokesWrongRow,
         Mode::OwnRevokeUnsupported,
+        Mode::OwnRevokesUnnamedRows,
+        Mode::OwnRevokeNeedsNamedActing,
     ];
     let mut seen = 0;
     for mode in modes {

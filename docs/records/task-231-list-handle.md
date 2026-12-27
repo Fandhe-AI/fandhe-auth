@@ -215,3 +215,21 @@ AI による一次監査で中 2・低 3。監査の合格は安全の確定に�
 わざと壊して確かめた形（戻した）: ログの試験の設定を `default` にすると値がログに出て落ちる。参照実装の入れ替えで識別子を消すと一覧の表が 1 件落ちる。
 
 限界: 同梱の compose の既定は変えていない（`terse` は試験の DB だけ）。公開の契約テストは DB のログを見ない。文のログや拡張が記録する引数は `log_error_verbosity` では止まらない。
+
+## 追記（2026-12-27）: 2 回目の一次監査（AI）の指摘と直し（`51b857b41` に対して）
+
+前回の指摘は解消で、新しく中 1・低 1。監査の合格は安全の確定に数えない（CG-2）。
+
+| 指摘 | 直し |
+| --- | --- |
+| 中 1: 識別子の無い行を失効の段の前に回転で消すため、(a) 個別失効が識別子の無い行を巻き込まないこと、(b) 識別子の無い行を操作中にして失効できること、の確かめが消えた | 回転に使わない識別子の無い行を足し、各失効の後の生存と、最後の一覧の `None` を見る。最初の 1 件の失効はこの行を操作中にして、`Other` と対象だけが切れることを見る。対照は `OwnRevokesUnnamedRows`・`OwnRevokeNeedsNamedActing`。件数と trait の境界は同じ |
+| 低 1: 直した後の試験の件数がこの記録に無い | 下に書いた |
+
+`git diff 8c97f7570 -- crates/db-tests` の削除行を見て、消えた確かめはこの 2 つだけと読んだ（Claude の読み）。
+
+この直しの後に流した結果（base `51b857b41` に作業ツリーの変更を足した状態）:
+
+- `cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-adapter-pg`: 終了コード 0（合格 5686・失敗 0・ignored 302）。
+- Docker（`--ignored --test-threads=2`）の `session_contract_pg`・`session_own_revoke_pg`・`session_pg`: 終了コード 0（合格 22・失敗 0）。
+- 同じ 4 crate の `cargo clippy --all-targets -- -D warnings`・`cargo fmt --check`・`make check`・`make secret-scan`（0 件）・`make secret-expose`: 終了コード 0。
+- 流していないもの: ほかの Docker の試験、`make lint`・`make test`（workspace 全体）・`make api-diff`・`cargo semver-checks`。

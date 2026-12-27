@@ -5,6 +5,8 @@
 //! 返した識別子はその行だけを失効させることも見る（個別失効に未対応なら不合格）。
 //! 識別子のケースが固定する軸は次のとおり。
 //! - 識別子のある行と無い行、本人と他の本人。
+//! - 識別子の無い行は、個別失効に巻き込まれず、最後まで `None` で一覧に残る。
+//! - 識別子の無い行のセッションを操作中として、ほかの行を失効できる。
 //! - 操作中の行も識別子を持ち、その行で返る。
 //! - 値の入れ替え（`renew_session_value`）の後も、その行の値が変わらず返り、失効できる（操作中の行と他の行）。
 //! - 回転（`rotate_session_with_notice`）で作った行も返り、失効できる。
@@ -37,6 +39,8 @@ const CREATED_OTHER: i64 = 5_000;
 /// 識別子の表だけで使う行。識別子の無い行は、後で回転の旧い行にする。
 const CREATED_UNNAMED: i64 = 3_000;
 const CREATED_EXTRA: i64 = 4_000;
+/// 識別子の表で、回転に使わず最後まで残す識別子の無い行。
+const CREATED_SPARE: i64 = 500;
 /// 回転で作る行の作成時刻（回転の時刻でもある）。
 const CREATED_NEW: i64 = 6_000;
 /// 値の入れ替えの時刻。
@@ -462,22 +466,27 @@ where
         let (hn, hq) = (handle('w')?, handle('A')?);
         let mut values: Values = Vec::new();
         let mut current = None;
+        let mut spare = None;
         for (who, created, h) in [
             (P, CREATED_A, Some(&ha)),
             (P, CREATED_B, Some(&hb)),
             (P, CREATED_UNNAMED, None),
             (P, CREATED_EXTRA, Some(&hx)),
             (Q, CREATED_OTHER, Some(&hq)),
+            (P, CREATED_SPARE, None),
         ] {
             let (value, id) = login_with(store, CASE, who, created, EXPIRES, h)
                 .await
                 .map_err(|e| format!("seed: {e}"))?;
-            if created == CREATED_B {
-                current = Some(id);
+            match created {
+                CREATED_B => current = Some(id),
+                CREATED_SPARE => spare = Some(id),
+                _ => {}
             }
             values.push((created, value));
         }
         let current = current.ok_or("current")?;
+        let spare = spare.ok_or("spare")?;
         let (p, q) = (principal(CASE, P)?, principal(CASE, Q)?);
         let value_of = |values: &Values, created: i64| {
             values
@@ -487,6 +496,7 @@ where
         };
 
         let want = [
+            (CREATED_SPARE, None),
             (CREATED_A, Some(&ha)),
             (CREATED_B, Some(&hb)),
             (CREATED_UNNAMED, None),
@@ -511,6 +521,7 @@ where
         values.retain(|v| v.0 != CREATED_UNNAMED);
         values.push((CREATED_NEW, rotated));
         let want = [
+            (CREATED_SPARE, None),
             (CREATED_A, Some(&ha)),
             (CREATED_B, Some(&hb)),
             (CREATED_EXTRA, Some(&hx)),
@@ -520,11 +531,17 @@ where
             expect_handles(store, &p, Some(&current), &want, "after rotation").await?;
 
         // 返った識別子は、その行のセッションだけを切る。操作中の行は最後に切る。
+        // 最初の 1 件は、識別子の無い行を操作中にする。
         returned.sort_by_key(|r| r.0 == CREATED_B);
         let mut ended = Vec::new();
         for (created, listed) in returned {
+            let (acting, refused) = if created == CREATED_A {
+                (&spare, "listed handle: not revoked by the unnamed row")
+            } else {
+                (&current, "listed handle: not revoked")
+            };
             let target =
-                OwnSessionRevocation::new(principal(CASE, P)?, listed, current.clone(), REVOKED_AT);
+                OwnSessionRevocation::new(principal(CASE, P)?, listed, acting.clone(), REVOKED_AT);
             let got = store
                 .revoke_own_session_with_notice(Recorded::new(target, ChangeKind::Revocation))
                 .await;
@@ -534,17 +551,22 @@ where
                 OwnSessionRevoked::Other
             };
             if got != Ok(outcome) {
-                return Err("listed handle: not revoked".to_owned());
+                return Err(refused.to_owned());
             }
             ended.push(created);
             for (created, value) in &values {
                 match store.authenticate_session(value, AFTER_REVOKE).await {
                     Ok(found) if found.is_some() != ended.contains(created) => {}
+                    Ok(None) if *created == CREATED_SPARE => {
+                        return Err("listed handle: unnamed row ended".to_owned());
+                    }
                     Ok(_) => return Err("listed handle: unexpected validity".to_owned()),
                     Err(_) => return Err("listed handle: indeterminate".to_owned()),
                 }
             }
         }
+        let left = [(CREATED_SPARE, None)];
+        expect_handles(store, &p, None, &left, "after revocation").await?;
         Ok(())
     })
 }
