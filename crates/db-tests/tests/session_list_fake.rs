@@ -15,7 +15,7 @@ use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::num::NonZeroU32;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 /// 偽の実装の future はすぐに終わるので、上限つきで回して無限待ちにしない。
@@ -121,6 +121,16 @@ fn row(r: &SessionRecord) -> Row {
 struct Fake {
     mode: Mode,
     rows: Mutex<Vec<Row>>,
+    /// 実行の中で保存を求められた識別子の値。失敗の理由の検査だけに使う。
+    given: Arc<Mutex<Vec<String>>>,
+}
+
+impl Fake {
+    fn remember(&self, r: &SessionRecord) {
+        if let Some(h) = r.handle() {
+            self.given.lock().unwrap().push(h.as_str().to_owned());
+        }
+    }
 }
 
 /// 試験専用のハッシュの代わりで、暗号用ではない。
@@ -159,6 +169,7 @@ impl SessionStore for Fake {
         record: Recorded<SessionRecord>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, _) = record.into_parts();
+        self.remember(&r);
         let narrow = r
             .handle()
             .is_some_and(|h| !h.as_str().bytes().all(|b| b.is_ascii_alphanumeric()));
@@ -200,6 +211,7 @@ impl SessionStore for Fake {
         record: Recorded<SessionRecord>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (r, _) = record.into_parts();
+        self.remember(&r);
         let old = fake_hash(presented).expose();
         let mut rows = self.rows.lock().unwrap();
         for x in rows.iter_mut().filter(|x| x.hash.expose() == old) {
@@ -490,14 +502,35 @@ impl RevocationStore for Fake {
 }
 
 fn run(mode: Mode) -> TableRun {
-    block_on(run_cases(
+    run_recording(mode).0
+}
+
+/// [`run`] に、その実行で保存を求められた識別子の値を足したもの。
+fn run_recording(mode: Mode) -> (TableRun, Vec<String>) {
+    let given = Arc::new(Mutex::new(Vec::new()));
+    let report = block_on(run_cases(
         "fake",
         || Fake {
             mode,
             rows: Mutex::default(),
+            given: Arc::clone(&given),
         },
         &contract::session::session_list_cases(),
-    ))
+    ));
+    let given = given.lock().unwrap().clone();
+    (report, given)
+}
+
+/// 識別子の一部とみなす長さ。
+const FRAGMENT: usize = 6;
+
+/// `reason` が、どれかの識別子の連続する [`FRAGMENT`] 文字以上を含むか。
+fn carries_fragment(reason: &str, handles: &[String]) -> bool {
+    handles.iter().any(|h| {
+        h.as_bytes()
+            .windows(FRAGMENT)
+            .any(|w| reason.as_bytes().windows(FRAGMENT).any(|r| r == w))
+    })
 }
 
 /// 不合格になったケースの位置（表の順）。
@@ -690,7 +723,10 @@ fn failure_reasons_carry_no_values() {
     ];
     let mut seen = 0;
     for mode in modes {
-        for o in run(mode).outcomes() {
+        let (report, given) = run_recording(mode);
+        // 値を 1 つも受け取らない実行は、照合が空になるので合格にしない。
+        assert!(!given.is_empty(), "no handle was given to the store");
+        for o in report.outcomes() {
             let Some(reason) = o.failure() else { continue };
             seen += 1;
             let longest = reason
@@ -699,17 +735,28 @@ fn failure_reasons_carry_no_values() {
                 .max()
                 .unwrap_or(0);
             assert!(longest < 16, "a failure reason carries a long hex run");
-            // 識別子は実行のたびに作る 22 文字なので、長い base64url の並びが無いことで確かめる。
-            let token = reason
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-                .map(str::len)
-                .max()
-                .unwrap_or(0);
-            assert!(token < 22, "a failure reason carries a handle");
+            assert!(
+                !carries_fragment(reason, &given),
+                "a failure reason carries a handle fragment"
+            );
             for time in ["601000", "301000", "1203000"] {
                 assert!(!reason.contains(time), "a failure reason carries a time");
             }
         }
     }
     assert!(seen > 0, "no failure reason was checked");
+}
+
+/// 上の検査の対照。実行で使った識別子の断片を混ぜた理由は落ち、短い断片と値の無い理由は通る。
+#[test]
+fn a_handle_fragment_in_a_reason_is_detected() {
+    let (_, given) = run_recording(Mode::Correct);
+    let handle = given.first().expect("a handle was given");
+    for at in [0, 5, handle.len() - FRAGMENT] {
+        let reason = format!("after renewal: got {}", &handle[at..at + FRAGMENT]);
+        assert!(carries_fragment(&reason, &given), "fragment at {at}");
+    }
+    let short = format!("after renewal: got {}", &handle[5..5 + FRAGMENT - 1]);
+    assert!(!carries_fragment(&short, &given));
+    assert!(!carries_fragment("after renewal: unexpected rows", &given));
 }

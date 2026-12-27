@@ -391,24 +391,45 @@ fn container_log(container: &str) -> String {
     log
 }
 
-// SESS-29: 一意制約と CHECK の違反の `DETAIL` には行の値が載る。`log_error_verbosity = terse` の
-// DB のログには識別子が出ないことを確かめる。設定は試験の DB だけに掛ける。
+// SESS-29: 同梱の開発用の構成（`dev/postgres` の compose）を変えずに、制約の違反と文のログを起こしても
+// DB のログに識別子が出ないことを確かめる。一意制約と CHECK の違反の `DETAIL` には、既定の設定なら行の値が載る。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn constraint_violations_do_not_log_the_handle() {
-    let (running, admin, container) = start_named_database().await;
-    sqlx::query("ALTER DATABASE postgres SET log_error_verbosity = 'terse'")
-        .execute(&admin)
-        .await
-        .expect("setting");
-    // 設定は新しい接続から効く。
-    let options = (*admin.connect_options()).clone();
-    admin.close().await;
-    let pool = PgPoolOptions::new()
-        .max_connections(2)
+    let (running, pool, container) = start_named_database().await;
+    for (name, want) in [
+        ("log_error_verbosity", "terse"),
+        ("log_parameter_max_length", "0"),
+        ("log_parameter_max_length_on_error", "0"),
+    ] {
+        let got: String = sqlx::query_scalar("SELECT current_setting($1)")
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .expect("setting");
+        assert_eq!(got, want, "{name}");
+    }
+
+    // 文のログを有効にした接続で、保存・一覧・個別失効を通す。ログの詳細さと束縛値の長さは構成のまま。
+    let options = (*pool.connect_options())
+        .clone()
+        .options([("log_statement", "all")]);
+    let logged = PgPoolOptions::new()
+        .max_connections(1)
         .connect_with(options)
         .await
         .expect("connect");
+    let current = login(&logged, 3).await;
+    let target = login(&logged, 4).await;
+    let listed = PgSessionStore::new(logged.clone())
+        .list_principal_sessions(&principal(), None, AT)
+        .await
+        .expect("list");
+    assert_eq!(listed.len(), 2);
+    let revocations = PgRevocationStore::new(logged.clone());
+    let revoked = revoke(&revocations, target.handle.expose(), &current.id).await;
+    assert_eq!(revoked, Ok(OwnSessionRevoked::Other));
+    logged.close().await;
 
     let first = login(&pool, 1).await;
     let duplicate = record(2, &rand_secret(), first.handle.expose());
@@ -439,6 +460,17 @@ async fn constraint_violations_do_not_log_the_handle() {
     // 違反そのものは記録されている（空の合格を防ぐ）。
     assert!(log.contains("auth_sessions_session_handle_key"));
     assert!(log.contains(SHAPE_CHECK));
+    assert!(
+        log.lines()
+            .any(|l| l.contains("LOG:  execute ") && l.contains("session_handle")),
+        "statement logging did not run"
+    );
+    for login in [&current, &target] {
+        assert!(
+            !log.contains(login.handle.expose()),
+            "a logged statement carries a handle"
+        );
+    }
     assert!(
         !log.contains(first.handle.expose()),
         "a stored handle is in the database log"

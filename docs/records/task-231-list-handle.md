@@ -234,3 +234,5 @@ AI による一次監査で中 2・低 3。監査の合格は安全の確定に�
 - 同じ 4 crate の `cargo clippy --all-targets -- -D warnings`・`cargo fmt --check`・`make check`・`make secret-scan`（0 件）・`make secret-expose`: 終了コード 0。
 - 流していないもの: ほかの Docker の試験、`make lint`・`make test`（workspace 全体）・`make api-diff`・`cargo semver-checks`。
 - 監査の 3 回目（head `1b0253329`）は高 0・中 0・低 1。低は、失敗の理由の漏れの検査が 22 文字以上の並びだけを見るので、途中で切れた識別子は見逃しうること（値を実行ごとに作る形にしたため）。`listed_handles` とその補助関数の理由は固定の文言と件数だけ。AI による一次監査で、安全の確定ではない（`CG-2`）。
+
+PR #8110 の AI レビューの指摘と直しは [`t231-handle-store.md`](t231-handle-store.md)。

@@ -47,9 +47,9 @@ const LIFETIME_LIMIT_CHECK: &str = "auth_sessions_lifetime_limit_check";
 /// 表の上限の制約と同じ値（24 時間）。試験で制約の式と照らす。
 pub(crate) const LIFETIME_LIMIT_MS: i64 = 86_400_000;
 
-/// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
-/// `session_handle` は個別失効の識別子をそのまま持つ（ハッシュにしない。緩める向きで、DB を読むと識別子も見える。
-/// SESS-29・`D-2026-12-26-4` の (3)(d)）。形の制約は生成の形（正準な base64url の 22 文字）だけを通す。NULL の行は個別失効の対象外。
+/// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。セッション値と `SessionId` はハッシュだけを持ち、平文の列は無い（SESS-2・HOST-10）。
+/// `session_handle` は個別失効の識別子で、認証に使う値ではなく秘密値でもない。利用者の決定でハッシュにせずそのまま持つ
+/// （緩める向きで、DB を読むと識別子も見える。SESS-29・`D-2026-12-26-4` の (3)(d)）。形の制約は生成の形（正準な base64url の 22 文字）だけを通す。NULL の行は個別失効の対象外。
 /// 一意制約は参照実装の案で、決定ではない。
 /// 表の定義は初期化の SQL だけで、列の無い既存の表には足さない（試験専用。移行は組込み先）。
 /// `auth_time_ms` の NULL は能動的な認証なし（IDLK-24）。再認証の `GREATEST` は NULL を無視して渡した時刻を書く。
@@ -83,7 +83,7 @@ pub(crate) const SCHEMA_RECORDS: &str = "CREATE TABLE IF NOT EXISTS session_chan
 'reauthentication')), \
     at_ms bigint NOT NULL)";
 
-/// セッションの持ち主の本人（試験の準備で入れる。SESS-2 により平文の ID は持たず `row_id` で引く）。
+/// セッションの持ち主の本人（試験の準備で入れる。SESS-2 により平文の `SessionId` は持たず `row_id` で引く）。
 pub(crate) const SCHEMA_SESSION_PRINCIPALS: &str = "CREATE TABLE IF NOT EXISTS session_principals (\
     session_row_id bigint PRIMARY KEY REFERENCES auth_sessions (row_id), \
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0))";
