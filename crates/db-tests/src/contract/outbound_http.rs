@@ -188,6 +188,7 @@ pub trait OutboundHttpProbe: OutboundHttp {
     /// 接続を試みたか要求を送った URL と IP の、起きた順の全部（接続の使い回しも含む）。
     /// 失敗した接続の試みも含める（接続の失敗で接触が 0 件だと不合格）。
     /// 1 回の接続の試み（要求の送信を含む）を 1 件と数え、接続と送信を別々に数えない。
+    /// 接続を試みる前に記録し、遅くとも `send` が返るまでに一覧へ載せる（期限切れで内側の処理を取り消しても残るように）。
     fn contacts(&self) -> impl Future<Output = Result<Vec<(String, IpAddr)>, ProbeFailed>> + Send;
 
     /// 1 回の呼び出しを待つ上限。解決したら、その呼び出しは未解決の不合格になる。
