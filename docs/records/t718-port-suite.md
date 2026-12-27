@@ -43,7 +43,7 @@
 ## 確かめたこと（2026-12-27。`main` を取り込んだ作業ツリー）
 
 - `make lint`・`make check`・`make secret-scan`（0 件）: 終了コード 0。`make build` は取り込みの前に終了コード 0。
-- `make test` は 1 回では 590 秒の制限内に終わらなかった（終了コード 124）。`main` の 1 回目の取り込みの後に、crate を 3 群に分けた `cargo test --locked --no-fail-fast` で全メンバーを流し、失敗 0。2 回目の取り込みの後は `fandhe-auth-minimal-host` と走査だけを流し直した。
+- `make test` は 1 回では 590 秒の制限内に終わらなかった（終了コード 124）。3 回目の `main`（#8068）の取り込みの後に、crate を 3 群に分けた `cargo test --locked --no-fail-fast` で全メンバーを流し、失敗 0。
 - `cargo semver-checks check-release --release-type minor`（基準は取り込んだ `main` の commit。core・db-tests・secret・client）: 破壊的変更の検出 0。
 - `cargo tree -e normal,build --target all`: core・secret・client・plugin-oidc に `fandhe-auth-db-tests` は 0 件。
 - 未検証: `make api-diff`・`make lib-api`（`cargo-public-api` が無い）。
