@@ -5,11 +5,13 @@
 //! （`tests/external_strength_scan.rs` が受け持つ）。合格は〔モック〕の範囲で、確定の根拠にしない（`ACPT-7`・`CG-2`）。
 //! 失敗の表示には場合の名前と時刻だけを出す（`SECR-23`・`IDLK-18`）。
 
+use fandhe_auth_secret::SecretString;
 use std::time::Duration;
 
 use super::ConnectionId;
 use super::FlowPurpose;
 use super::accepted_login::AcceptedLogin;
+use super::evidence_match::EvidenceMatched;
 use super::oidc_strength::{
     ClaimReading as R, ExternalStrength, MappedStrength, OidcStrengthTrust, SignedOidcClaims,
     decide_oidc_strength,
@@ -21,6 +23,9 @@ use super::saml_strength::{
 };
 use super::saml_strength_tests as saml;
 use crate::db_contract::{SessionAuthentication, SessionReauthentication};
+use crate::external_assertion::verified_evidence::{
+    OAuthEvidence, OidcEvidence, SamlEvidence, VerifiedEvidence,
+};
 use crate::external_assertion::{
     AssertionIssuer, AuthEvidence, EvidenceKind, ExternalAssertion, ExternalSubject,
     UntrustedExternalInput, VerificationScope,
@@ -74,6 +79,10 @@ assert_no_freshness_from!(
     &'static VerifiedAuthTime,
     AcceptedLogin,
     &'static AcceptedLogin,
+    VerifiedEvidence,
+    &'static VerifiedEvidence,
+    EvidenceMatched<'static, 'static>,
+    &'static EvidenceMatched<'static, 'static>,
 );
 
 // PLG-16: 検証前の値と文字列から、強度の材料と強度への変換が無い。
@@ -91,10 +100,19 @@ assert_no_strength_from!(
     &'static UntrustedExternalInput,
     String,
     &'static str,
+    VerifiedEvidence,
+    &'static VerifiedEvidence,
 );
 
-// PLG-16: Plugin が渡せる認証根拠は種別だけ。欄を足すとき（TASK-743）はここを見直す。
+// PLG-16: 認証根拠は種別と、照合に使う観測値だけで、強度の材料（`amr`・`acr`）を持たない。
 const _: fn(EvidenceKind) -> AuthEvidence = AuthEvidence::new;
+const _: fn(VerifiedEvidence) -> AuthEvidence = AuthEvidence::with_verified;
+type Text = Option<String>;
+type Nonce = Option<SecretString>;
+const _: fn(&VerificationScope, Text, Vec<String>, Text, Text, Nonce) -> OidcEvidence =
+    OidcEvidence::new;
+const _: fn(&VerificationScope, Text, Text) -> OAuthEvidence = OAuthEvidence::new;
+const _: fn(&VerificationScope, Text, Text, Text, Text, Text) -> SamlEvidence = SamlEvidence::new;
 // PLG-16: 強度の材料は `VerificationScope` を持つ検証の側だけが作る。
 const _: fn(&VerificationScope, R<Vec<String>>, R<String>) -> SignedOidcClaims =
     SignedOidcClaims::new;

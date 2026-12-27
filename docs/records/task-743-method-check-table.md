@@ -224,3 +224,50 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 | `make method-add` | 終了コード 2（検査不能。2/10 の節と同じ M0）。合格ではない |
 
 この段のセキュリティの確認は実装者の自己確認だけで、`security-auditor` の監査は未実施（実行する手段が無かった）。
+
+## 5/10（#5435）: 自己申告で省けない照合の型
+
+`external_assertion/verified_evidence.rs` に観測値の型 `VerifiedEvidence`、`external_login/evidence_match.rs` に照合済みの印 `EvidenceMatched` と OIDC の照合 `verify_oidc_evidence` を置いた。全て crate 内で、公開 API は増やしていない。名前と置き場は仮称で〔提案〕、人の確認待ち。`PLG-42`・`PLG-43` を満たしたことを意味しない（`ACPT-7`）。
+
+読み（Claude の読みで、決定ではない。人の確認待ち）:
+
+- 型を 2 つに分けた。`PLG-43` の「作る側は Plugin」は `VerifiedEvidence`、#5435 の「本体の照合の後でだけ作れる」は `EvidenceMatched` が受ける。
+- `nonce` は同じ ID トークンの観測値として根拠に含め（無ければ無いまま）、`verify_oidc_evidence` の中で `verify_id_token_nonce` に掛ける。`PLG-43` は `nonce` の照合結果を根拠に含め、別の流れの値を受けないことを求める。照合の印を別の引数で受ける形は、別の応答の `assertion` に印が付くので、PR の監査の指摘（中 1 件）でやめた。
+- 照合の順は、接続・方式・根拠の有無の後、`alg`・`iss`・`aud`・`azp` の前。単独の失敗の分類は変えていない。接続や方式の違い・根拠なしと `nonce` の失敗が重なるときは、前者の分類になる。
+- 根拠の `nonce` は秘密値の型で持つ。値を取り出して比べないので、`==` は同じ観測値の複製だけが真。公開の `ExternalAssertion`・`AuthEvidence` の `PartialEq`・`Eq`・`Clone` は残した。
+- 根拠の `iss` に加えて `assertion.issuer()` も接続の `issuer` と照らす。
+- `azp` は本体でも厳しい側にした（`azp` が違えば `aud` が 1 要素でも拒否。無いときは `aud` が 1 要素のときだけ通す。重複も数える）。
+- `AcceptedLogin::new` は `EvidenceMatched` を受け、認証根拠の種別だけを写す（観測値を運ばない）。照合の印なしで作る道は crate 内のほかの module に無い。
+
+残り:
+
+- OAuth 2.0 の照合、検査表の実行時の行・登録簿・記述子の方式との接続（#5436）。今は OAuth・SAML の根拠を OIDC の照合で拒否する。
+- 件数をそろえた負の試験（#5439）。
+- 完了の入口をつなぐこと（#7168）。今 `AcceptedLogin::new` を呼ぶのは試験だけ。OAuth・SAML は照合が無いので `AcceptedLogin` を作れない。
+- 型の公開と Plugin への `VerificationScope` の受け渡し（#7788）。
+- 同じプロセスの Plugin が偽の観測値を作ることは防げない（`PLG-22`）。
+- SAML の照合（`D-2026-12-19-12` の先）。OAuth の発行先が無いときの扱い（`D-2026-12-17-5` の (5)(b) は未決）。
+- 「不明」の欄は足していない。
+
+走査の表: `free_text_judgement_scan.rs` の `CARRIER_CLASSES` に 4 型（`ExternalSubject`・`OAuthEvidence`・`OidcEvidence`・`SamlEvidence`）を足した（80 → 84 行。分類は Claude の案）。`external_strength_scan.rs` の `EXTERNAL_WORDS` に `VerifiedEvidence`・`EvidenceMatched` を足した（走査を強める向き）。
+
+変異（それぞれ `cargo test -p fandhe-auth-core --locked --lib external_` が終了コード 101 になり、戻した）: `alg`・根拠の `iss`・`assertion.issuer()`・`aud`・`azp`（不一致・欠落）の比較を 1 つずつ外す、根拠の中身なしを通す、方式の確かめを外す、接続の接続 ID と流れの比較を外す、結果の接続 ID の比較を外す、`OidcEvidence` の `Debug` を導出に変える。`nonce` の照合を外す（`--lib evidence_match` が終了コード 101。戻した）。
+
+5/10 の実行結果（2026-12-27。基準は `origin/main` の `f7b56037`、spec の pin は `dfac15e`）:
+
+| コマンド | 結果 |
+|---|---|
+| `cargo test -p fandhe-auth-core --locked` | 終了コード 0 |
+| `make lint`・`make build`・`make check` | 終了コード 0 |
+| `make test` | 終了コード 0（passed 7540・failed 0・ignored 374。この後に `Debug` の試験 1 件へ確かめを 1 つ足し、流し直したのは lint・core の試験・check） |
+| `make secret-scan`・`make secret-expose` | 終了コード 0 |
+| `crates/trial-deps/fuzz` の `cargo check` | 終了コード 0 |
+| `make lib-api`・`API_BASELINE_REV=f7b56037 make api-diff` | 終了コード 2（`cargo-public-api` が無く未検証） |
+| `make non-exhaustive` | 終了コード 2（64 件。この段で足したファイルの指摘は 0） |
+| `make method-add` | 終了コード 2（検査不能。2/10 の節と同じ M0）。合格ではない |
+
+この段は実装を専門の subagent へ委譲する手段が無く、実装者が行った。セキュリティの確認は自己確認だけで、`security-auditor` の監査は未実施。
+
+`nonce` を根拠に含める直し（2026-12-27。上の表と監査の文は直す前の時点）: `cargo fmt --all --check`・`cargo clippy --locked --workspace --all-targets -- -D warnings`・`cargo test --locked -p fandhe-auth-core`・`make secret-expose`（201 件で変化なし）・`make secret-impl`・`make audit-ids` が終了コード 0。`attempt_gate_scan` の G7 の表に `AuthEvidence` を 1 行足した。直した後の監査は未実施。
+
+`AcceptedLogin::new` が印を受ける直し（2026-12-27）の後も、同じ fmt・clippy・core の試験・`make secret-expose`・`make audit-ids` が終了コード 0。
