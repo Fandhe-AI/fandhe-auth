@@ -42,11 +42,17 @@ pub(crate) struct RotationStop;
 const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
 const LINEAGE_UNIQUE_KEY: &str = "auth_sessions_session_lineage_id_key";
 const HANDLE_UNIQUE_KEY: &str = "auth_sessions_handle_sha256_key";
+const EXPIRY_AFTER_CREATION_CHECK: &str = "auth_sessions_expiry_after_creation_check";
+const LIFETIME_LIMIT_CHECK: &str = "auth_sessions_lifetime_limit_check";
+/// 表の上限の制約と同じ値（24 時間）。試験で制約の式と照らす。
+pub(crate) const LIFETIME_LIMIT_MS: i64 = 86_400_000;
 
 /// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
 /// `handle_sha256` は個別失効の識別子の鍵なし SHA-256 で、平文は持たない（SESS-29・SECR-23）。NULL の行は個別失効の対象外。
 /// 表の定義は初期化の SQL だけで、列の無い既存の表には足さない（試験専用。移行は組込み先）。
 /// `auth_time_ms` の NULL は能動的な認証なし（IDLK-24）。再認証の `GREATEST` は NULL を無視して渡した時刻を書く。
+/// 期限の 2 つの制約は、行を作る関数を通らない書き込みも止める（SESS-18・HOST-17）。復旧セッションの行にも掛かる。
+/// 差は `numeric` で取る（`bigint` の桁あふれで制約違反以外の誤りにしない）。上限の 86400000 は 24 時間。
 pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessions (\
     row_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, \
     session_id_sha256 bytea NOT NULL CHECK (octet_length(session_id_sha256) = 32), \
@@ -60,7 +66,10 @@ pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessio
     handle_sha256 bytea NULL CHECK (handle_sha256 IS NULL OR octet_length(handle_sha256) = 32), \
     CONSTRAINT auth_sessions_session_id_key UNIQUE (session_id_sha256), \
     CONSTRAINT auth_sessions_handle_sha256_key UNIQUE (handle_sha256), \
-    CONSTRAINT auth_sessions_session_lineage_id_key UNIQUE (session_lineage_id))";
+    CONSTRAINT auth_sessions_session_lineage_id_key UNIQUE (session_lineage_id), \
+    CONSTRAINT auth_sessions_expiry_after_creation_check CHECK (expires_at_ms > created_at_ms), \
+    CONSTRAINT auth_sessions_lifetime_limit_check \
+    CHECK (CAST(expires_at_ms AS numeric) - CAST(created_at_ms AS numeric) <= 86400000))";
 
 /// 失効の記録（HOST-11）。自由な文字列・JSON・秘密値の欄を持たない（HOST-10）。
 pub(crate) const SCHEMA_RECORDS: &str = "CREATE TABLE IF NOT EXISTS session_change_records (\
@@ -398,12 +407,25 @@ fn scope_rejection(row: Option<(bool, bool)>) -> Rejection {
     }
 }
 
+/// 期限の 2 つの制約の違反か。
+fn is_lifetime_violation(code: Option<&str>, constraint: Option<&str>) -> bool {
+    matches!(
+        (code, constraint),
+        (
+            Some("23514"),
+            Some(EXPIRY_AFTER_CREATION_CHECK | LIFETIME_LIMIT_CHECK)
+        )
+    )
+}
+
 /// SQLSTATE と制約名から契約の分類へ。既定は `Unknown`（AUDB-28）。
 fn classify(code: Option<&str>, constraint: Option<&str>) -> StoreError {
     match (code, constraint) {
         (Some("23505"), Some(UNIQUE_KEY | LINEAGE_UNIQUE_KEY | HANDLE_UNIQUE_KEY)) => {
             StoreError::Rejected(Rejection::AlreadyRegistered)
         }
+        // 専用の拒否の種別は無いので、期限の検査の違反は `Expired`（仮置き）。
+        _ if is_lifetime_violation(code, constraint) => StoreError::Rejected(Rejection::Expired),
         (Some("40001" | "40P01"), _) => StoreError::Retryable,
         _ => StoreError::Unknown,
     }
@@ -963,6 +985,46 @@ mod tests {
         assert_eq!(classify(Some("40P01"), None), StoreError::Retryable);
         assert_eq!(classify(Some("XX000"), None), StoreError::Unknown);
         assert_eq!(classify(None, None), StoreError::Unknown);
+    }
+
+    #[test]
+    fn only_the_lifetime_checks_are_rejections() {
+        for name in [EXPIRY_AFTER_CREATION_CHECK, LIFETIME_LIMIT_CHECK] {
+            assert_eq!(
+                classify(Some("23514"), Some(name)),
+                StoreError::Rejected(Rejection::Expired)
+            );
+        }
+        assert_eq!(classify(Some("23514"), Some("other")), StoreError::Unknown);
+        assert_eq!(classify(Some("23514"), None), StoreError::Unknown);
+    }
+
+    /// 表の制約の名前と式が、分類の定数と core の行を作る関数の上限に一致すること。
+    #[test]
+    fn lifetime_checks_match_the_record_constructor() {
+        const CREATED: i64 = 1_000;
+        const LIMIT_MS: i64 = LIFETIME_LIMIT_MS;
+        let make = |expires| {
+            SessionRecord::at_login(
+                fandhe_auth_core::db_contract::SessionLineageId::new(vec![1]).expect("lineage"),
+                PrincipalId::new(vec![1]).expect("principal"),
+                SessionValueHash::new([0; 32]),
+                CREATED,
+                expires,
+                CREATED,
+            )
+        };
+        assert!(make(CREATED + LIMIT_MS).is_ok());
+        assert!(make(CREATED + LIMIT_MS + 1).is_err());
+        let limit = format!(
+            "CONSTRAINT {LIFETIME_LIMIT_CHECK} \
+            CHECK (CAST(expires_at_ms AS numeric) - CAST(created_at_ms AS numeric) <= {LIMIT_MS}))"
+        );
+        assert!(SCHEMA_SESSIONS.contains(&limit));
+        let after = format!(
+            "CONSTRAINT {EXPIRY_AFTER_CREATION_CHECK} CHECK (expires_at_ms > created_at_ms)"
+        );
+        assert!(SCHEMA_SESSIONS.contains(&after));
     }
 
     #[test]

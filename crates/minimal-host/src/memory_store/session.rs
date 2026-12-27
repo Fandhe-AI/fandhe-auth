@@ -24,7 +24,8 @@ use super::digest::{
 use super::records::{Target, check_kinds};
 use super::revocation::record_change;
 use super::session_failure::SessionOperation as Op;
-use super::{MemoryStore, State, rejected};
+use super::session_value::SessionWriteInjection;
+use super::{MemoryStore, State, fail_at, rejected};
 
 /// 認証セッションの行。復旧セッションもスコープで区別して同じ表に置き、失効を同じく受ける。
 #[derive(Clone)]
@@ -109,8 +110,16 @@ pub(super) fn new_row(record: &SessionRecord) -> Result<(Digest, SessionRow), St
     Ok((key, row))
 }
 
-/// 行を足す。値のハッシュ・系譜 ID・識別子の重複は `AlreadyRegistered`。
+/// 作成から絶対期限までの上限（24 時間。`SESS-18`）。
+const SESSION_LIFETIME_LIMIT_MS: i64 = 24 * 60 * 60 * 1_000;
+
+/// 行を足す。期限が作成時刻以前か上限を超える行は `Expired`（仮置き。`HOST-17`）。
+/// 値のハッシュ・系譜 ID・識別子の重複は `AlreadyRegistered`。
 pub(super) fn add_row(state: &mut State, key: Digest, row: SessionRow) -> Result<(), StoreError> {
+    let length = row.expires_at_ms.checked_sub(row.created_at_ms);
+    if !length.is_some_and(|ms| ms > 0 && ms <= SESSION_LIFETIME_LIMIT_MS) {
+        return Err(rejected(Rejection::Expired));
+    }
     let taken = state.sessions.contains_key(&key)
         || (row.lineage_id.is_some()
             && state
@@ -126,22 +135,28 @@ pub(super) fn add_row(state: &mut State, key: Digest, row: SessionRow) -> Result
 }
 
 impl MemoryStore {
-    /// 行と記録を同じ単位で保存する。
-    fn put_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
+    /// 行と記録を同じ単位で保存する。`stop` は試験専用の停止点で、契約の操作は `None` を渡す。
+    pub(super) fn put_session(
+        &self,
+        record: Recorded<SessionRecord>,
+        stop: Option<SessionWriteInjection>,
+    ) -> Result<(), StoreError> {
         let (record, records) = record.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Issuance])?;
         let (key, row) = new_row(&record)?;
         self.atomically(|s| {
             add_row(s, key, row)?;
+            fail_at(stop, SessionWriteInjection::AfterState)?;
             record_change(s, &Target::Session(key), &kinds, record.created_at_ms());
             Ok(())
         })
     }
 
     /// 未保存の有効な行にだけスコープと記録を同じ単位で書く。上書きしない（`LIFE-29`）。
-    fn put_session_scope(
+    pub(super) fn put_session_scope(
         &self,
         assignment: Recorded<SessionScopeAssignment>,
+        stop: Option<SessionWriteInjection>,
     ) -> Result<(), StoreError> {
         let (assignment, records) = assignment.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Issuance])?;
@@ -156,6 +171,7 @@ impl MemoryStore {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
             row.scope = Some(assignment.scope());
+            fail_at(stop, SessionWriteInjection::AfterState)?;
             record_change(s, &Target::Session(key), &kinds, assignment.at_ms());
             Ok(())
         })
@@ -173,7 +189,7 @@ impl MemoryStore {
 
 impl SessionStore for MemoryStore {
     async fn insert_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
-        self.guarded(Op::InsertSession, || self.put_session(record))
+        self.guarded(Op::InsertSession, || self.put_session(record, None))
     }
 
     async fn rotate_session_with_notice(
@@ -276,7 +292,7 @@ impl SessionStore for MemoryStore {
         assignment: Recorded<SessionScopeAssignment>,
     ) -> Result<(), StoreError> {
         self.guarded(Op::AssignSessionScope, || {
-            self.put_session_scope(assignment)
+            self.put_session_scope(assignment, None)
         })
     }
 

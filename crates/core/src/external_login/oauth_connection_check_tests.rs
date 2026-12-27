@@ -138,6 +138,27 @@ fn plg42_empty_strings_are_unset() {
 }
 
 #[test]
+fn host17_blank_values_are_unset() {
+    let cases: [(CheckId, Break); 4] = [
+        (CheckId::ClientId, |c| c.client_id = Some(" ".to_owned())),
+        (CheckId::AuthorizationEndpoint, |c| {
+            c.authorization_endpoint = Some("\t".to_owned())
+        }),
+        (CheckId::TokenEndpoint, |c| {
+            c.token_endpoint = Some("\n".to_owned())
+        }),
+        (CheckId::UserinfoEndpoint, |c| {
+            c.userinfo_endpoint = Some("\u{3000}".to_owned())
+        }),
+    ];
+    for (item, break_it) in cases {
+        let mut c = config();
+        break_it(&mut c);
+        assert_eq!(run(&c), rejected(item, Kind::Unset), "{item:?}");
+    }
+}
+
+#[test]
 fn plg42_pkce_declaration_without_exact_s256_is_rejected() {
     for methods in [vec!["plain"], vec!["s256"], vec!["S256 "], vec![""]] {
         let mut c = config();

@@ -234,6 +234,18 @@ let registrations = load_registrations(&config, limits, entries)?;
 
 代償: (1) は、1 章の表 1 の検査が無いまま登録を読み込めること。(3) は、大きすぎる上限を渡すと一部の検査が効かなくなること。(7) は、登録の検査を呼び忘れても起動できること。表 1 の行の要求は有効なままで、この答えは行の要求とステータスを変えない（満たしたとは扱わない）。
 
+## 12. #8030 の実装（2026-12-26 追記）
+
+11 章の (8) を実装し、1 章の表 1 の `OCL-10` の行は解消した。7 章の文案の「どちらの印も無い登録の寿命が L 以内」の行は #7977 で載せない。9 章の (1) で `Ok` になる 2 つのうち残るのは `OCL-13` の (d)（#6327）。詳細は `task-296-client-reg.md`。
+
+## 13. 実装の結果（2026-12-26 追記・#7977）
+
+- 案 A の入口 `load_registrations` と 3 章の型を `fandhe_auth_core::client_registry` に公開した（名前は仮称）。`SESS-25` を見ない読み込みは `cfg(test)` の `unbound` だけ。`token_lifetime_secs` の 0 は `InvalidItem`。`crates/minimal-host` に `with_registrations` を結んだ。
+- 数え直し: 基準 `d8542c1a` の後、`client_registry` と `auth_config` を変えたのは記録の追加（#8056）、`auth_config.rs` の 1 行（#8026）、12 章の実装（#8085）。12 章のとおり表 1 の `OCL-10` の行は解消し、公開の入口は `check_unmarked_lifetime` を呼ぶ。表 1・表 2 の追跡先の issue は open。spec の行は数え直していない。
+- rustdoc は 7 章の文案から、寿命 0 の行を外し、空の `redirect_uris` を受けることを足した。
+- `screen_access` に同名の公開の列挙 `RegistrationEntry` がある（名前の確定のときの材料）。
+- 未検証: `make api-diff`・`make lib-api`（`cargo-public-api` が無い）、実際の組込み先の起動の停止。
+
 ## 人の判定
 
 未記入。

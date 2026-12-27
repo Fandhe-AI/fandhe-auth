@@ -80,7 +80,7 @@ fn a_second_registration_of_the_same_client_id_is_rejected_at_index_one() {
         let e = load_with_profile(vec![entry(a), entry(b)], p)
             .err()
             .unwrap();
-        assert_eq!(e.index(), 1, "{name}");
+        assert_eq!(e.index(), Some(1), "{name}");
         assert!(
             matches!(e.failure(), LoadFailure::RepeatedClientId),
             "{name}"
@@ -248,7 +248,7 @@ fn production_and_development_tables_match_the_literals() {
                 None => assert!(got.is_ok(), "{name}: {uri}"),
                 Some(r) => {
                     let e = got.err().unwrap();
-                    assert_eq!(e.index(), 1, "{name}: {uri}");
+                    assert_eq!(e.index(), Some(1), "{name}: {uri}");
                     assert!(
                         matches!(e.failure(),
                             LoadFailure::RejectedBackchannelLogoutUri(x)

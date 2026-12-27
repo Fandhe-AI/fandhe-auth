@@ -3,10 +3,10 @@
 use std::cell::RefCell;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, CredentialEnrollment, CredentialId, CredentialRevocation, CredentialStore,
-    ExternalIdentityLink, ExternalIdentityUnlink, NewCredential, PrincipalHandle, PrincipalId,
-    PrincipalRole, PrincipalStore, Recorded, Rejection, RevocationStore, RoleAssignment,
-    StoreError,
+    ChangeKind, Contact, ContactRegistration, CredentialEnrollment, CredentialId,
+    CredentialRevocation, CredentialStore, ExternalIdentityLink, ExternalIdentityUnlink,
+    NewCredential, PrincipalHandle, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
+    Rejection, RevocationStore, RoleAssignment, StoreError,
 };
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{self, WatchWindow};
@@ -15,11 +15,13 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::{
     self, IdentityLinkInjection, IdentityLinkRecordCounts,
 };
 use fandhe_auth_db_tests::contract::identity_link::{self, summary, unlink};
+use fandhe_auth_db_tests::contract::principal::profile;
 use fandhe_auth_db_tests::contract::{enrollment, principal};
 
 use super::contract_tests::{block_on, run_table};
 use super::credential::{CredentialRow, add_credential};
-use super::identity::LinkInjection;
+use super::identity::{LinkInjection, PrincipalInjection};
+use super::records::Target;
 use super::redemption::PrincipalRow;
 use super::{MemoryStore, State};
 
@@ -46,6 +48,15 @@ impl principal::PrincipalSeed for MemoryStore {
 }
 
 impl principal::PrincipalContactProbe for MemoryStore {
+    async fn stored_contact(&self, principal: &PrincipalId) -> Result<Option<String>, StoreError> {
+        let state = self.lock()?;
+        Ok(state
+            .principals
+            .get(principal)
+            .and_then(|row| row.contact.as_ref())
+            .map(|c| c.as_str().to_owned()))
+    }
+
     async fn count_contact_holders(
         &self,
         contact: &Contact,
@@ -55,8 +66,56 @@ impl principal::PrincipalContactProbe for MemoryStore {
         Ok(principals
             .iter()
             .filter_map(|p| state.principals.get(p))
-            .filter(|row| row.contact.as_ref() == Some(contact))
+            .filter(|row| row.contact.as_ref().map(Contact::as_str) == Some(contact.as_str()))
             .count())
+    }
+}
+
+impl profile::PrincipalProfileReadBack for MemoryStore {
+    async fn principal_profile(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<profile::PrincipalProfileRows, StoreError> {
+        let state = self.lock()?;
+        let row = state.principals.get(principal);
+        let target = Target::Principal(principal.clone());
+        Ok(profile::PrincipalProfileRows {
+            principals: usize::from(row.is_some()),
+            contacts: row.map_or(0, |r| usize::from(r.contact.is_some())),
+            roles: row.and_then(|r| r.role).into_iter().collect(),
+            records: state
+                .changes
+                .iter()
+                .filter(|c| c.target == target)
+                .map(|c| c.kind)
+                .collect(),
+        })
+    }
+}
+
+fn principal_point(at: profile::PrincipalWriteInjection) -> PrincipalInjection {
+    match at {
+        profile::PrincipalWriteInjection::AfterState => PrincipalInjection::AfterState,
+        profile::PrincipalWriteInjection::AfterRecord => PrincipalInjection::AfterRecord,
+        profile::PrincipalWriteInjection::RecordWrite => PrincipalInjection::RecordWrite,
+    }
+}
+
+impl profile::PrincipalWriteInterrupted for MemoryStore {
+    async fn register_principal_contact_interrupted(
+        &self,
+        registration: Recorded<ContactRegistration>,
+        at: profile::PrincipalWriteInjection,
+    ) -> Result<(), StoreError> {
+        self.put_contact(registration, Some(principal_point(at)))
+    }
+
+    async fn assign_principal_role_interrupted(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+        at: profile::PrincipalWriteInjection,
+    ) -> Result<(), StoreError> {
+        self.put_role(assignment, Some(principal_point(at)))
     }
 }
 
@@ -222,6 +281,22 @@ impl boundary::IdentityLinkInterrupted for MemoryStore {
     }
 }
 
+/// 失効の状態を直接作る（契約の削除の操作は使わない）。
+impl unlink::IdentityLinkPasskeyRevocationSeed for MemoryStore {
+    async fn revoke_seeded_passkeys(&self, principal: &PrincipalId) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            for c in s
+                .credentials
+                .iter_mut()
+                .filter(|c| c.principal == *principal)
+            {
+                c.revoked_at_ms = Some(1_700_000_000_000);
+            }
+            Ok(())
+        })
+    }
+}
+
 /// 解除の判定材料の準備（契約の操作ではない）。
 impl unlink::IdentityLinkConditionSeed for MemoryStore {
     async fn seed_passkey(&self, principal: &PrincipalId) -> Result<(), StoreError> {
@@ -268,6 +343,26 @@ impl boundary::IdentityLinkReadBack for MemoryStore {
 #[test]
 fn audb_49_principal_contact() {
     run_table(principal::cases());
+}
+
+/// `LIFE-18`: 大文字小文字だけが違う連絡先は別の本人に保存できない。
+#[test]
+fn life_18_contact_case_variant_is_rejected() {
+    let store = MemoryStore::new();
+    let [first, second] = [pid(1), pid(2)];
+    let register = |principal: &PrincipalId, value: &str| {
+        block_on(principal::PrincipalSeed::seed_principal(&store, principal)).expect("seed");
+        let contact = Contact::new(value.to_owned()).expect("contact");
+        block_on(store.register_principal_contact(Recorded::new(
+            ContactRegistration::new(principal.clone(), contact, 1),
+            ChangeKind::Issuance,
+        )))
+    };
+    assert_eq!(register(&first, "variant@example.test"), Ok(()));
+    assert_eq!(
+        register(&second, "Variant@EXAMPLE.test"),
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    );
 }
 
 #[test]
@@ -328,6 +423,7 @@ fn audb_74_identity_link() {
 #[test]
 fn audb_74_identity_unlink() {
     run_table(unlink::unlink_cases());
+    run_table(unlink::unlink_revoked_passkey_cases());
     run_table(boundary::unlink_boundary_cases());
 }
 

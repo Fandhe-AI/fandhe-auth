@@ -39,6 +39,7 @@
 - `MinimalHost` の `Debug` は設定の全ての値を出す。今の欄に秘密値は無い。秘密値の欄が足されたときは `Debug` を見直す。
 - `validate` の `Ok` が保証しないものは TASK-726 の `-checks` の記録の 12.3 にある。この組込み先が組み立つことは、そこに挙がる項目の設定や検査を意味しない。
 - 登録ごとの寿命の上限の検査（`load_registrations_checked`）は `AuthConfig::validate` から呼ばれず、この結線にも含まない（同 12.4）。
+  - 2026-12-26 追記（#7977）: 登録の読み込みの公開の入口 `client_registry::load_registrations` を実装した（`task-726-reg-loader.md` の 13 章）。最小の組込み先は `with_registrations` で両方を呼ぶ。上の節の「公開の型も足していない」は記録した時点のもの。
 - 結果は〔仮想〕〔モック〕で、`HOST-17`・`HOST-18`・`LIB-4` を満たしたことを意味しない（`ACPT-7`・`CG-2`）。人のセキュリティレビューは `TASK-83`。
 
 ## 確かめ

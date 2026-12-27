@@ -20,6 +20,13 @@ pub(crate) enum ScopeRejection {
     /// 明示されたが空（〔提案〕安全側の拒否。省略と同じに扱うかは未定）。
     EmptyRequest,
     /// 結果が空、または RFC 6749 3.3 の範囲外の文字を含む。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     InvalidResult,
 }
 
@@ -43,6 +50,13 @@ pub(crate) fn check_registered(
 }
 
 /// 発行する scope を決める。`None` は省略（既定）、`Some` は分けた明示のトークン（順序・重複は問わない）。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no production caller until an entry point that consumes registrations is published"
+    )
+)]
 pub(crate) fn grant_scope(
     reg: &ClientRegistration,
     requested: Option<&[String]>,

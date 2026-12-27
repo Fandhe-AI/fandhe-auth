@@ -1779,7 +1779,10 @@ fn word_hits(srcs: &[(String, String)]) -> Result<Vec<Hit>, String> {
             }
         }
         for l in &p.lits {
-            collect(&mut hits, file, p.line(l.pos), "lit", &l.decoded, "", l.pos);
+            // リテラルの `name` は置いた行（[`LLM_WORD_LIT_LINES`] の照合に使う）。
+            let line = p.line(l.pos);
+            let text = src.lines().nth(line - 1).unwrap_or_default().trim();
+            collect(&mut hits, file, line, "lit", &l.decoded, text, l.pos);
         }
     }
     Ok(hits.into_iter().collect())
@@ -1828,7 +1831,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 75] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 78] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -2112,6 +2115,21 @@ const CARRIER_CLASSES: [(&str, &str, &str); 75] = [
         "PUBLIC",
         "署名の内の認証コンテキストの値。表との完全一致の照合だけに使い、`Debug` は値を出さない",
     ),
+    (
+        "OidcConnectionConfig",
+        "PUBLIC",
+        "OIDC の接続の登録の値（issuer・client ID・宛先・方式の名前）。有無の確かめ・宛先の許可リストの照合・方式の名前の完全一致に使う。`issuer` は表記をそろえて自社の発行者と比べ、discovery の URL の組み立てにも使う。`Debug` は値を出さない",
+    ),
+    (
+        "OAuthConnectionConfig",
+        "PUBLIC",
+        "OAuth 2.0 の接続の登録の値（client ID・宛先・方式の名前）。有無と完全一致の照合だけに使い、`Debug` は値を出さない",
+    ),
+    (
+        "SamlConnectionConfig",
+        "PUBLIC",
+        "SAML の接続の登録の値（識別子・検証鍵・URL）。有無の確かめと署名方式の完全一致に使う。IdP のエンティティ ID は表記をそろえて自社の発行者と比べる。`Debug` は値を出さない",
+    ),
 ];
 // 生の文字列・バイト列の引数（`(関数, 引数名, 分類, 理由)`。関数単位で許可する。D-2026-12-12-14）。
 const RAW_ARG_NAMES: [(&str, &str, &str, &str); 26] = [
@@ -2371,7 +2389,13 @@ const LLM_WORD_ALLOW_IDENT: [(&str, &str, &str); 11] = [
         "外部ログインの完了の拒否の区分",
     ),
 ];
-const LLM_WORD_ALLOW_LIT: [(&str, &str, usize, &str); 10] = [
+const LLM_WORD_ALLOW_LIT: [(&str, &str, usize, &str); 11] = [
+    (
+        "db-tests/src/contract/plugin/inspect.rs",
+        "prompt",
+        1,
+        "OIDC の `prompt` の値の検査",
+    ),
     (
         "db-tests/src/contract/recovery_flow.rs",
         "completion",
@@ -2433,6 +2457,14 @@ const LLM_WORD_ALLOW_LIT: [(&str, &str, usize, &str); 10] = [
         "再認証の確認の記述",
     ),
 ];
+
+/// 件数の上限に加えて、置く行まで照合するリテラル `(ファイルの末尾, 語, 行（前後の空白を除く）)`。
+/// 同じファイルの別の用途に置き換えて、同じ件数で通ることを防ぐ。
+const LLM_WORD_LIT_LINES: [(&str, &str, &str); 1] = [(
+    "db-tests/src/contract/plugin/inspect.rs",
+    "prompt",
+    "if lists(&after, \"prompt\", \"login\") {",
+)];
 
 // ---- 規則と合否 ----
 
@@ -2656,6 +2688,17 @@ fn word_violations(hits: &[Hit]) -> Vec<String> {
                 ));
             }
         } else {
+            if LLM_WORD_LIT_LINES
+                .iter()
+                .any(|a| rel(&h.file) == a.0 && a.1 == h.word && a.2 != h.name)
+            {
+                v.push(format!(
+                    "R3 {}:{} LLM・AI の語 {} のリテラルが、許可した行に無い",
+                    rel(&h.file),
+                    h.line,
+                    h.word
+                ));
+            }
             *lit_counts
                 .entry((rel(&h.file), h.word.clone()))
                 .or_default() += 1;
@@ -2990,4 +3033,16 @@ fn real_source_mutations_are_detected() {
     let mut s = base;
     s.push(("src/injected.rs".into(), "pub fn call_llm() {}".into()));
     assert!(has(&word_violations(&word_hits(&s).unwrap()), "R3"));
+}
+
+#[test]
+fn a_literal_bound_to_a_line_is_rejected_elsewhere() {
+    let hits = |line: &str| {
+        let file = "../db-tests/src/contract/plugin/inspect.rs".to_string();
+        let src = format!("fn f() {{\n    {line}\n}}\n");
+        word_violations(&word_hits(&[(file, src)]).unwrap())
+    };
+    assert!(hits("if lists(&after, \"prompt\", \"login\") {}").len() == 1);
+    assert!(hits("if lists(&after, \"prompt\", \"login\") {\n    }").is_empty());
+    assert!(has(&hits("send(\"prompt\");"), "R3"));
 }

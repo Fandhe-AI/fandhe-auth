@@ -6,10 +6,9 @@ use super::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
     StatelessExceptionLifetimeMax, check_first_party_rp_lifetime,
 };
-use crate::client_registry::load::{
-    LoadFailure, RegistrationEntry, RegistrationValue as V, load_registrations,
-};
+use crate::client_registry::load::{LoadFailure, RegistrationEntry, RegistrationValue as V};
 use crate::client_registry::tests::base;
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{ClientType, LifetimeSecs};
 
 pub(super) fn verdict(first_party: bool, lifetime: u64, l: u64) -> Result<(), R> {
@@ -36,7 +35,7 @@ fn ocl9_rejection_names_the_lifetime_item() {
 }
 
 #[test]
-fn ocl9_registration_without_the_mark_is_outside_l() {
+fn ocl9_first_party_check_leaves_unmarked_to_the_unmarked_check() {
     assert_eq!(verdict(false, 301, 300), Ok(()));
 }
 
@@ -106,15 +105,18 @@ fn ocl9_loader_always_applies_l_and_rejects_all() {
         300,
     )
     .expect_err("must reject all");
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert!(matches!(
         e.failure(),
         LoadFailure::RejectedLifetime(r) if r.reason() == R::FirstPartyRpOverLimit
     ));
-    assert_eq!(
-        load(vec![entry("a", 300, true), entry("b", 301, false)], 300),
-        Ok(2)
-    );
+    let e = load(vec![entry("a", 300, true), entry("b", 301, false)], 300)
+        .expect_err("unmarked is also limited");
+    assert_eq!(e.index(), Some(1));
+    assert!(matches!(
+        e.failure(),
+        LoadFailure::RejectedLifetime(r) if r.reason() == R::UnmarkedOverLimit
+    ));
 }
 
 #[test]

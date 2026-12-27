@@ -1,0 +1,8 @@
+# 秘密値を持つ型の一覧（試験専用の入れ物・`fandhe-auth-adapter-pg`）
+
+`fandhe-auth-adapter-pg` の試験専用の入れ物の行（SECR-10・SECR-29）。`type-list-test-only.md` が 30 KB を超えないように分けた（`.claude/rules/context-budget.md`）。ほかの一覧に既にある `fandhe-auth-adapter-pg` の行は移していない。
+
+- `crates/adapter-pg/tests/common/storage_dump.rs` の `IssuedRun`（`recovery_probe`・`invitation_probe` を `SecretString` で持つ試験専用の入れ物。`Debug` は実装しない。TASK-245 1/8・SECR-10・SECR-29・SECR-32）
+- `crates/adapter-pg/tests/common/minimal_host_proc.rs` の `Op`（セッション値・保留の鍵を `SecretString` で持つ、子への操作。`Debug` は実装しない。行にするのは送る直前だけ。TASK-716・#7890・SECR-10・SECR-11・SECR-29）
+- `crates/adapter-pg/tests/minimal_host_restart_pg.rs` の `Value`（試験の 1 回分のセッション値か保留の鍵を `SecretString` で持つ。`Debug` は実装しない。TASK-716・#7890・SECR-10・SECR-29）
+- `crates/adapter-pg/tests/minimal_host_restart_pg.rs` の `Db`（接続情報〔`DatabaseEndpoint`〕と親の `PgPool` を持つ試験の入れ物。`Debug` は実装しない。TASK-716・#7890・SECR-10・SECR-29）

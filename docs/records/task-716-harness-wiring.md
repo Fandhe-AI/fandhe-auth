@@ -189,6 +189,42 @@ E2E の試験用ページの置き場は `docs/harness/e2e.md` の「試験用�
 - `origin/main` の `7f40a917` に載せ替えた後の結果: `make crate-deps`・`make lint`・`make build`・`make check`・`make secret-scan` は終了コード 0。`make test` は 6879 件合格・失敗 0・ignored 330。`make test-hooks` は流し直していない（載せ替えで `scripts/` と `Makefile` の差分は無い）。
 - 結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。stub の合格を実物の合格に数えない。
 
+結線の 4 つ目（#7889。2026-12-26）の結果と限界:
+
+- `adapter-pg` の `tests/minimal_host_fault_pg.rs` で、Host の構築時に `DbFaultProxy` の接続情報を渡した。依存の辺・`Cargo.toml`・公開 API は変えていない。
+- 分類（Claude の案で、利用者の決定ではない）: 成功は「完了」、`Rejected` は「契約の答え」（遮断中はどちらも失敗）。`Unknown` は、遮断の前の成功・`block` の `Ok`・その操作の間の拒否の増加・直結の読み取りの成功がそろうときだけ「拒否側」。`Retryable`・呼び出しの上限（10 秒。開発の値）切れ・証拠の欠けは「比較不能」で、合格にも拒否にも数えず試験を失敗させる。
+- 遮断中の 4 操作（セッションの認証・保存、認可要求の保留の参照・保存）は拒否側 4。保留の参照は `pending_authz_display` で `Unavailable`。解除の後は同じ Host で、再試行なしで戻った。
+- 流した結果（作業ツリー上。Docker）: `tests/minimal_host_fault_pg.rs` を `--include-ignored` で 5 回続けて流し、毎回 6 件合格。手元で `block` の呼び出しを外すと「completed 4」で失敗した（コミットしていない）。`tests/minimal_host_pg.rs` は 2 件合格。`make it-db` の全体は流していない（CI でも流れない）。
+- ほかの確認（作業ツリー上）: `make build`・`make lint`・`make check`・`make secret-scan`・`make secret-expose`・`make crate-deps` は終了コード 0。`make test` は 7176 件合格・失敗 0・ignored 341。`cargo test -p fandhe-auth-it-harness --locked` は終了コード 0。セキュリティの確認は実装者の自己確認で、`security-auditor` は流していない。
+- 限界: 見た操作は 4 種だけで、応答の形（HTTP の `503` は組込み先。`AVLB-22`）と流れの通しは見ていない。遅延の注入は結んでいない。外の保存先の遮断は `ORST-2` の決定の後（追跡は #7880）。`docs/harness/fault-injection.md` の「Host への結線は TASK-716 待ち」の文は、ファイルの分割のときに直す。
+- 結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7`・`ORST-17` を確定にしない（`ACPT-7`・`CG-2`）。
+
+> 2026-12-27 の追記（#7890。上の記述は記録した時点のもので、書き換えない）
+
+子プロセスの Host と停止・再起動（#7890。案の表の順 5）の結果と限界:
+
+- 子の入口・行の符号化・親の操作口を `adapter-pg` の `tests/common/minimal_host_proc.rs` に、試験を `tests/minimal_host_restart_pg.rs` に置いた。依存・許可表・本体の crate は変えていない（`D-2026-12-25-3` の (3)(h)）。行の形と操作名は Claude の案。
+- 途中で止める位置は、親が `pending_authz_requests` の表のロックを持ち、子の接続の待ちを `pg_locks` で確かめて決める。
+- 流した結果（作業ツリー上）: `tests/minimal_host_restart_pg.rs` を `--include-ignored`（Docker）で 11 件合格（うち子の入口 2 件は親なしでは何もしない）。`tests/minimal_host_pg.rs` は同じ形で 2 件合格。`make test` は 7177 件合格・失敗 0・ignored 345。`make build`・`make lint`・`make check`・`make secret-scan`・`make crate-deps` は終了コード 0。`make test`・`make build` の後に、再起動の試験のファイルだけを lint と字下げの指摘で直し、`make lint`・`make check` とそのファイルの試験を流し直した。`make it-db` の全体と `make test-hooks` は流していない。
+- CI の `it-db-ci` は枠の試験と権限の点検だけを流すので、DB を使う停止・再起動の 3 件は CI では確かめられない。
+- 限界: 本物の `SIGTERM` の受け取りは作っていない（`SIGTERM`・`SIGKILL` はどちらも子の既定の終了）。HTTP の受付、進行中の流れを待つ停止、複数の子の同時実行は試していない。確かめた操作はセッションの保存・認証・失効と認可要求の保留だけ。
+- 結果は〔仮想〕〔モック〕で、`LIB-4`〜`LIB-7`・`AVLB-33` を確定にしない（`ACPT-7`・`CG-2`）。組込み先の合格に数えない。
+
+進行中の流れを待つ停止（案の表の順 6）に要る型の変更の候補（形は決めていない。#7880 の材料）:
+
+| 所在 | 今の形 | 要る変更の候補 |
+| --- | --- | --- |
+| `MinimalHost::accept`・`stop` | `accept(&self)` が借用を返し、`stop(&mut self)` が排他の借用を取る | 停止の開始を共有の借用でできる形（状態を内部で同期する） |
+| `accept` の戻り値 | `&Self` だけで、進行中の件数が分からない | 進行中を数え、手放すと減る受付の値 |
+| `HostState` | `Built`・`Accepting`・`Stopped` | 新規を断り進行中だけ続ける状態 |
+| `HostError`・停止の戻り値 | 待ち切れなかったことを表せない | 停止中の拒否と、上限で打ち切った結果（上限の値は設定で受け、ここで決めない） |
+| `HostHandle::with`・`HostComponent::stop` | `with` は読みの lock を閉包の間握り、`stop` は書きの lock を上限なしで待つ | lock の外で進行中を数える形 |
+| `HostHandle::with` の閉包 | 同期の閉包だけ | 非同期の流れをまたげる受付の値 |
+| `ports()`・`store()` | 状態を見ない | 停止の後に使われない形にするか、今のまま契約に書くか |
+| `accept` の呼び出し元（`session_call.rs`、`it-harness` の `host.rs`、`minimal-host` の `tests/`、`adapter-pg` の `tests/common/minimal_host_proc.rs`） | `&Self` を受ける | 戻り値の型が変わるときの追随 |
+| 子の行のやり取り | 1 行ずつ順に処理し、流れの途中で停止の行を読めない | 要求の番号と並行の処理 |
+| `PgHostStores::close` | プールを閉じる順は呼び出し側に任せる | 進行中が終わった後に閉じる順の契約 |
+
 ### 限界・人の判定
 
 - 案はコードの読み取りによるもので、結線は試していない。`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。

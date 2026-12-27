@@ -10,9 +10,10 @@ use std::task::{Context, Poll, Waker};
 
 use super::super::{AccessTokenClaimParts, AccessTokenClaims};
 use super::tests::EXPECTED;
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
-    RegistrationValue as V, StatelessExceptionLifetimeMax, grant_scope, load_registrations,
+    RegistrationValue as V, StatelessExceptionLifetimeMax, grant_scope,
 };
 use crate::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId,

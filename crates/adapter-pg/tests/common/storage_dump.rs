@@ -14,12 +14,14 @@ use fandhe_auth_adapter_pg::{
     install_recovery_code_schema, install_session_schema, install_token_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeBinding, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind,
-    Contact, CredentialId, DeviceRequestId, DeviceRequestStore, InvitationRedemption,
-    InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh,
-    PresentedInvitation, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeStore, RefreshJti,
+    AccessTokenJti, ActingSessionCondition, AuthCodeBinding, AuthCodeGrantId, AuthCodeStore,
+    AuthCodeValue, AuthenticatedSession, ChangeKind, Contact, CredentialId, DeviceRequestId,
+    DeviceRequestStore, InvitationIssuance, InvitationRedemption, InvitationStore, IssuedTokenSet,
+    NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PresentedRefresh,
+    PresentedSession, PrincipalId, Recorded, RecoveryCodeStore, RefreshJti,
     RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, RegistrationBinding,
-    Rejection, SessionId, SessionRevocation, SessionStore, StoreError, TokenStore, UserCodeHmac,
+    Rejection, SessionId, SessionLineageId, SessionRecord, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, TokenStore, UserCodeHmac,
     WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
@@ -64,6 +66,8 @@ pub struct IssuedRun {
     pub recovery: RecoveryOutcomes,
     /// 復旧コードの手つかずの 1 本の秘密部。陽性対照の期待値の計算だけに使い、出さない。
     pub recovery_probe: SecretString,
+    /// 発行して手つかずの招待の 1 件の値。陽性対照の期待値の計算だけに使い、出さない。
+    pub invitation_probe: SecretString,
 }
 
 fn is_expired<T>(r: &Result<T, StoreError>) -> bool {
@@ -266,21 +270,67 @@ fn u32_len_prefixed(out: &mut Vec<u8>, part: &[u8]) {
     out.extend_from_slice(part);
 }
 
-async fn invitations(pool: &PgPool) -> (Issued, Outcomes) {
+/// 招待を発行する本人の通常のスコープのセッションを 1 件作る。戻り値の値は走査の登録簿に入れる。
+async fn issuer_session(pool: &PgPool) -> (AuthenticatedSession, SecretString) {
+    let store = PgSessionStore::new(pool.clone());
+    let value = rand_secret();
+    let presented = PresentedSession::new(SecretString::new(value.clone())).expect("presented");
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&super::sha256(&value));
+    let record = SessionRecord::at_login(
+        SessionLineageId::new(id16(0xD0, 0)).expect("lineage"),
+        PrincipalId::new(id16(0xD1, 0)).expect("principal"),
+        SessionValueHash::new(hash),
+        BEFORE,
+        EXPIRY,
+        BEFORE,
+    )
+    .expect("issuer row");
+    store
+        .insert_session(Recorded::new(record, ChangeKind::Issuance))
+        .await
+        .expect("issuer session");
+    let session = store
+        .authenticate_session(&presented, BEFORE)
+        .await
+        .expect("authenticate")
+        .expect("issuer");
+    let scope =
+        SessionScopeAssignment::new(session.session().clone(), SessionScope::Standard, BEFORE);
+    store
+        .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
+        .await
+        .expect("issuer scope");
+    (session, SecretString::new(value))
+}
+
+async fn invitations(pool: &PgPool) -> (Issued, Outcomes, SecretString) {
     let store = PgInvitationStore::new(pool.clone());
     let (mut issued, mut o) = (Issued::new(), Outcomes::default());
+    let mut probe = None;
+    let (issuer, session_value) = issuer_session(pool).await;
+    issued.push((RegistryKind::SessionValue, session_value));
     for i in 0..PER_KIND {
         let secret = rand_secret();
         let mk = || PresentedInvitation::new(SecretString::new(secret.clone())).expect("non-empty");
         let contact = Contact::new(format!("u{i}@mail.invalid")).expect("contact");
+        let issuance = InvitationIssuance::new(
+            ActingSessionCondition::new(issuer.clone(), BEFORE),
+            mk(),
+            contact,
+            EXPIRY,
+        )
+        .expect("issuance");
         store
-            .seed_invitation_with_contact(&mk(), &contact, EXPIRY)
+            .issue_invitation(Recorded::new(issuance, ChangeKind::Issuance))
             .await
-            .expect("seed");
+            .expect("issue");
         issued.push((
             RegistryKind::InvitationToken,
             SecretString::new(secret.clone()),
         ));
+        // 最後の 1 件は手つかずの群。消費の冪等の記録にハッシュが写らない。
+        probe = Some(SecretString::new(secret.clone()));
         let n = (i as u32).to_be_bytes();
         let redeem = |p: u8, now: i64| {
             let red = InvitationRedemption::new(
@@ -311,7 +361,7 @@ async fn invitations(pool: &PgPool) -> (Issued, Outcomes) {
             _ => {}
         }
     }
-    (issued, o)
+    (issued, o, probe.expect("issued"))
 }
 
 const USER_CODE_ALPHABET: &[u8] = b"BCDFGHJKLMNPQRSTVWXZ";
@@ -414,7 +464,14 @@ pub async fn run_with_stores<S: TokenStore + RefreshSeed, R: RecoveryCodeStore>(
     tokens: &S,
     recovery: &R,
 ) -> IssuedRun {
-    let (s, r, c, i, d, (rv_issued, recovery, recovery_probe)) = tokio::join!(
+    let (
+        s,
+        r,
+        c,
+        (i_issued, i_outcomes, invitation_probe),
+        d,
+        (rv_issued, recovery, recovery_probe),
+    ) = tokio::join!(
         sessions(pool),
         refreshes(tokens),
         auth_codes(pool),
@@ -429,7 +486,7 @@ pub async fn run_with_stores<S: TokenStore + RefreshSeed, R: RecoveryCodeStore>(
         ("session", s),
         ("refresh", r),
         ("auth_code", c),
-        ("invitation", i),
+        ("invitation", (i_issued, i_outcomes)),
         ("user_code", d),
     ] {
         for (kind, v) in issued {
@@ -445,6 +502,7 @@ pub async fn run_with_stores<S: TokenStore + RefreshSeed, R: RecoveryCodeStore>(
         outcomes,
         recovery,
         recovery_probe,
+        invitation_probe,
     }
 }
 

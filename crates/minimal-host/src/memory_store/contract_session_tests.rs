@@ -18,7 +18,7 @@ use super::digest::{session_id_of, sha256, sha256_session, value_hash_of};
 use super::outbox::NoticeTarget;
 use super::records::Target;
 use super::refresh::{LineageOwner, add_lineage};
-use super::session::SessionRow;
+use super::session::{SessionRow, add_row};
 use super::session_failure::{SessionOperation, SessionStoreFailure};
 use super::{MemoryStore, rejected};
 
@@ -92,7 +92,7 @@ impl session::SessionLineageSeed for MemoryStore {
     }
 }
 
-// 通常のスコープで置く（回転・交換の表の前提）。未保存を前提にする再認証の表は contract_session_value_tests.rs の包みで流す。
+// 通常のスコープで置く（回転・交換の表の前提）。未保存を前提にする再認証の表は contract_session_suite_tests.rs の包みで流す。
 impl session::SessionExpirySeed for MemoryStore {
     async fn seed_session_with_expiry(
         &self,
@@ -121,7 +121,9 @@ impl session::SessionPresentedSeed for MemoryStore {
             scope: Some(SessionScope::Standard),
             ..SessionRow::new(Some(principal.clone()), created_at_ms, expires_at_ms)
         };
-        self.put_row(&id, row)
+        // 保存の操作と同じ `add_row` を通し、期限の検査を掛ける。
+        let key = sha256_session(&id);
+        self.atomically(|s| add_row(s, key, row))
     }
 }
 
@@ -206,6 +208,11 @@ impl auth_code::AuthCodePausedExchange for MemoryStore {
 #[test]
 fn audb_21_insertion() {
     run_table(session::insertion_cases());
+}
+
+#[test]
+fn sess_18_session_lifetime() {
+    run_table(session::session_lifetime_cases());
 }
 
 #[test]

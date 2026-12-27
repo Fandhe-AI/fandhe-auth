@@ -57,6 +57,18 @@ enum Mode {
     SiblingSessionSurvives,
     /// 完了が復旧セッションを使用済みにしない（同上）。
     SessionNotMarkedUsed,
+    /// 完了がセッションのスコープを見ない。
+    IgnoreScope,
+    /// 完了がセッションの本人を見ない。
+    IgnorePrincipal,
+    /// スコープ違い・別の本人の拒否だけ別の種類で返す。
+    DistinctRejection,
+    /// スコープ違い・別の本人を拒否しつつ、記録を残す。
+    RejectionLeavesRecord,
+    /// 開始が復旧コードの秘密部を見ない。
+    StartIgnoresSecret,
+    /// 開始がコードの持ち主の本人を見ない。
+    StartIgnoresPrincipal,
 }
 
 /// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
@@ -75,12 +87,16 @@ struct Counts {
     consumed: usize,
     revoked: usize,
     other: usize,
+    /// 他セッション（通常のスコープ）の値の要約。
+    other_sessions: Vec<u64>,
     notices: usize,
     records: usize,
     /// 復旧セッションの（値の要約, 期限）。
     sessions: Vec<(u64, i64)>,
     /// 未使用のコードの識別部。
     unused_ids: Vec<Vec<u8>>,
+    /// コードの（識別部, 秘密部の要約）。
+    code_digests: Vec<(Vec<u8>, u64)>,
 }
 
 struct Fake {
@@ -104,6 +120,32 @@ impl Fake {
         let (c, _) = completion.into_parts();
         let key = c.credential().principal().as_bytes().to_vec();
         let mut all = self.state.lock().expect("lock");
+        let presented = digest(c.session().expose());
+        let normal = all
+            .get(&key)
+            .is_some_and(|x| x.other_sessions.contains(&presented));
+        let foreign = all
+            .iter()
+            .find(|(k, x)| **k != key && x.sessions.iter().any(|(d, _)| *d == presented))
+            .map(|(k, _)| k.clone());
+        let wrong = normal || foreign.is_some();
+        let passes = (self.mode == Mode::IgnoreScope && normal)
+            || (self.mode == Mode::IgnorePrincipal && foreign.is_some());
+        if wrong && !passes {
+            return Err(match self.mode {
+                Mode::DistinctRejection => StoreError::Rejected(Rejection::Expired),
+                Mode::RejectionLeavesRecord => {
+                    all.entry(key).or_default().records += 1;
+                    StoreError::Rejected(Rejection::AlreadyConsumed)
+                }
+                _ => StoreError::Rejected(Rejection::AlreadyConsumed),
+            });
+        }
+        if passes {
+            // 欠陥の模擬: 提示されたセッションを本人の復旧セッションとして扱う。
+            let own = all.entry(key.clone()).or_default();
+            own.sessions.push((presented, i64::MAX));
+        }
         let live = all.entry(key).or_default();
         let mut work = live.clone();
         let notices0 = live.notices;
@@ -194,11 +236,25 @@ impl Fake {
         at: Option<StartInjection>,
     ) -> Result<(), StoreError> {
         let (s, _) = start.into_parts();
-        let key = s.code().principal().as_bytes().to_vec();
+        let mut key = s.code().principal().as_bytes().to_vec();
         let mut all = self.state.lock().expect("lock");
-        let c = all.entry(key).or_default();
         let code_id = s.code().id().as_bytes().to_vec();
-        let known = c.unused_ids.contains(&code_id);
+        let secret = digest(s.code().secret().expose());
+        let ignores_secret = self.mode == Mode::StartIgnoresSecret;
+        let holds = |x: &Counts| {
+            x.unused_ids.contains(&code_id)
+                && (ignores_secret
+                    || x.code_digests
+                        .iter()
+                        .any(|(i, d)| *i == code_id && *d == secret))
+        };
+        if self.mode == Mode::StartIgnoresPrincipal
+            && let Some((owner, _)) = all.iter().find(|(_, x)| holds(x))
+        {
+            key = owner.clone();
+        }
+        let c = all.entry(key).or_default();
+        let known = holds(c);
         if !known && self.mode != Mode::ReuseConsumedCode {
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
@@ -272,7 +328,13 @@ impl RecoveryFlowSeed for Fake {
             .iter()
             .map(|k| k.id().as_bytes().to_vec())
             .collect();
+        c.code_digests = plan
+            .codes
+            .iter()
+            .map(|k| (k.id().as_bytes().to_vec(), digest(k.secret().expose())))
+            .collect();
         c.other = 1;
+        c.other_sessions = vec![digest(plan.other_session.expose())];
         std::future::ready(Ok(()))
     }
 }
@@ -489,6 +551,38 @@ fn double_start_with_the_same_code_is_detected() {
     assert!(why(&r, "AUDB-54/race-start-same-code").contains("success_count"));
 }
 
+fn session_table(mode: Mode) -> TableRun {
+    let r = run_table(
+        mode,
+        contract::recovery_flow::session_condition_cases::<Fake>,
+    );
+    assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+#[test]
+fn session_condition_defects_are_detected() {
+    let principal = "AUDB-54/complete-other-principal-session";
+    let scope = "AUDB-54/complete-non-recovery-session";
+    assert!(failed_ids(&session_table(Mode::Correct)).is_empty());
+
+    let r = session_table(Mode::IgnoreScope);
+    assert_eq!(failed_ids(&r), vec![scope]);
+    assert_eq!(why(&r, scope), "non recovery: accepted");
+
+    let r = session_table(Mode::IgnorePrincipal);
+    assert_eq!(failed_ids(&r), vec![principal]);
+    assert_eq!(why(&r, principal), "other principal: accepted");
+
+    let r = session_table(Mode::DistinctRejection);
+    assert_eq!(failed_ids(&r), vec![principal, scope]);
+    assert!(why(&r, scope).contains("rejection differs"));
+
+    let r = session_table(Mode::RejectionLeavesRecord);
+    assert_eq!(failed_ids(&r), vec![principal, scope]);
+    assert!(why(&r, principal).contains("state_changed"));
+}
+
 #[test]
 fn suite_runs_every_case_exactly_once_and_passes() {
     let mut ids = Vec::new();
@@ -497,6 +591,7 @@ fn suite_runs_every_case_exactly_once_and_passes() {
         run(Mode::Correct),
         start_table(Mode::Correct),
         race_table(Mode::Correct),
+        session_table(Mode::Correct),
     ] {
         failed += r.failed();
         ids.extend(r.outcomes().iter().map(|o| o.id()));
@@ -530,4 +625,29 @@ fn the_suite_entry_passes() {
     block_on(fandhe_auth_db_tests::suite::recovery_flow("fake", || {
         Fake::new(Mode::Correct)
     }));
+}
+
+fn rejection_table(mode: Mode) -> TableRun {
+    let r = run_table(mode, contract::recovery_flow::rejection_cases::<Fake>);
+    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+#[test]
+fn start_rejections_pass_on_correct_store() {
+    assert!(failed_ids(&rejection_table(Mode::Correct)).is_empty());
+}
+
+#[test]
+fn start_ignoring_secret_is_detected() {
+    let r = rejection_table(Mode::StartIgnoresSecret);
+    assert_eq!(failed_ids(&r), vec!["THRT-25/start-wrong-secret"]);
+    assert!(why(&r, "THRT-25/start-wrong-secret").contains("accepted"));
+}
+
+#[test]
+fn start_ignoring_principal_is_detected() {
+    let r = rejection_table(Mode::StartIgnoresPrincipal);
+    assert_eq!(failed_ids(&r), vec!["LIFE-24/start-other-principal"]);
+    assert!(why(&r, "LIFE-24/start-other-principal").contains("accepted"));
 }

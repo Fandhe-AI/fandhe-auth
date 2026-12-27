@@ -3,6 +3,7 @@
 
 use core::future::Future;
 use core::pin::pin;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use core::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
@@ -164,5 +165,41 @@ fn denied_attempt_is_rejected_as_invite_invalid() {
         let v = valid_value(i);
         let r = run(check_invite_value(&gate, Some(&v), &format()));
         assert_eq!(r.err(), Some(InviteInvalid));
+    }
+}
+
+/// 最初の 1 回だけ（`once` が偽なら毎回）許可し、呼び出しを数える口。
+struct CountingGate {
+    once: bool,
+    calls: AtomicUsize,
+}
+
+impl AttemptGate for CountingGate {
+    async fn admit(&self, _: AttemptKind, _: Option<&PrincipalId>) -> AttemptDecision {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 || !self.once {
+            AttemptDecision::Allow
+        } else {
+            AttemptDecision::Deny
+        }
+    }
+}
+
+// HOST-26: 1 回の検証につき 1 回問い、1 回の許可は別の値の検査を通さない。
+// 得た印を別の値の判定に使えないことまでは示さない（#7982）。
+#[test]
+fn one_admission_checks_only_one_value() {
+    for (once, accepted) in [(true, 1), (false, 100)] {
+        let gate = CountingGate {
+            once,
+            calls: AtomicUsize::new(0),
+        };
+        let ok = (0..100)
+            .filter(|&i| {
+                let v = valid_value(i);
+                run(check_invite_value(&gate, Some(&v), &format())).is_ok()
+            })
+            .count();
+        assert_eq!(ok, accepted);
+        assert_eq!(gate.calls.load(Ordering::SeqCst), 100);
     }
 }

@@ -1,6 +1,7 @@
 //! 全ての契約の準備用の trait を `Unit` に揃え、入口を全部流す（TASK-718 2/10）。
 
 use super::{Unit, block_on};
+use crate::s256::s256;
 use fandhe_auth_core::db_contract::AuditCopyKey;
 use fandhe_auth_core::db_contract::AuditCopyReconcileError;
 use fandhe_auth_core::db_contract::AuditCopyReconciler;
@@ -29,6 +30,13 @@ use fandhe_auth_core::db_contract::RecoveryStart;
 use fandhe_auth_core::db_contract::SessionId;
 use fandhe_auth_core::db_contract::StoreError;
 use fandhe_auth_core::external_assertion::ConnectionId;
+use fandhe_auth_core::external_login::{PluginError, PluginId};
+use fandhe_auth_core::outbound_http::{
+    ConnectionOutbound, OutboundHttp, OutboundRequest, OutboundResponse,
+};
+use fandhe_auth_core::plugin_registry::{
+    ExternalAuthMethod, PluginContractVersion, PluginDescriptor,
+};
 use fandhe_auth_db_tests::contract::audit::AuditTamperOutcome;
 use fandhe_auth_db_tests::contract::audit::AuditTamperProbe;
 use fandhe_auth_db_tests::contract::audit::copy::AuditCopyRewriteScope;
@@ -42,7 +50,16 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkInterru
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkReadBack;
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkRecordCounts;
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
+use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkPasskeyRevocationSeed;
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
+use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
+use fandhe_auth_db_tests::contract::plugin::{
+    CodeChallengeSource, IdpAnswer, IdpIdentifier, PluginFlow, PluginOutcome, PluginUnderTest,
+};
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileReadBack;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileRows;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInjection;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInterrupted;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordCounts;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordReadBack;
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
@@ -67,6 +84,7 @@ use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeS
 use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeState;
 use fandhe_auth_db_tests::contract::type_roundtrip::TypeRoundTrip;
 use fandhe_auth_db_tests::suite::{self, Report};
+use fandhe_auth_secret::SecretString;
 use std::collections::BTreeSet;
 use std::future::Future;
 
@@ -172,6 +190,15 @@ impl IdentityLinkReadBack for Unit {
     fn link_record_counts(
         &self,
     ) -> impl Future<Output = Result<IdentityLinkRecordCounts, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl IdentityLinkPasskeyRevocationSeed for Unit {
+    fn revoke_seeded_passkeys(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -391,6 +418,86 @@ impl TypeRoundTrip for Unit {
     }
 }
 
+/// 常に失敗する Plugin。
+struct FailingPlugin(ExternalAuthMethod);
+
+pub(crate) fn saml_plugin() -> impl PluginUnderTest {
+    FailingPlugin(ExternalAuthMethod::Saml)
+}
+
+impl CodeChallengeSource for FailingPlugin {
+    fn code_challenge(&self, code_verifier: &SecretString) -> SecretString {
+        SecretString::new(s256(code_verifier.expose()))
+    }
+}
+
+impl PluginUnderTest for FailingPlugin {
+    fn descriptor(&self) -> PluginDescriptor {
+        PluginDescriptor::new(
+            PluginId::new("unit").expect("id"),
+            self.0,
+            PluginContractVersion::CURRENT,
+            BTreeSet::new(),
+        )
+    }
+    fn destinations(&self, _: &PluginFlow) -> Vec<String> {
+        Vec::new()
+    }
+    fn token_destination(&self, _: &PluginFlow) -> String {
+        String::new()
+    }
+    fn issued_to_destination(&self, _: &PluginFlow) -> Option<String> {
+        None
+    }
+    fn reauthentication_parameter(&self) -> Option<ReauthenticationParameter> {
+        None
+    }
+    fn identifier(&self, n: u32) -> IdpIdentifier {
+        IdpIdentifier::Number(u64::from(n))
+    }
+    fn max_response_bytes(&self) -> usize {
+        1
+    }
+    fn begin(&self, _: &PluginFlow) -> Result<SecretString, PluginError> {
+        Err(PluginError::InvalidResponse)
+    }
+    async fn complete<H: OutboundHttp>(
+        &self,
+        _: &PluginFlow,
+        _: &ConnectionOutbound<'_, H>,
+    ) -> Result<PluginOutcome, PluginError> {
+        Err(PluginError::InvalidResponse)
+    }
+    fn encode(&self, _: &OutboundRequest, _: &IdpAnswer) -> OutboundResponse {
+        OutboundResponse::new(500, Vec::new(), SecretString::new(""))
+    }
+}
+
+impl PrincipalProfileReadBack for Unit {
+    fn principal_profile(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<PrincipalProfileRows, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl PrincipalWriteInterrupted for Unit {
+    fn register_principal_contact_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::ContactRegistration>,
+        _: PrincipalWriteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn assign_principal_role_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::RoleAssignment>,
+        _: PrincipalWriteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 /// 全部の入口の報告を `Unit` に対して取る。
 fn all_reports() -> Vec<Report> {
     vec![
@@ -422,10 +529,23 @@ fn all_reports() -> Vec<Report> {
 #[test]
 fn every_entry_runs_every_listed_table_and_unknown_is_a_failure() {
     let reports = all_reports();
+    let plugins: Vec<_> = [ExternalAuthMethod::Oidc, ExternalAuthMethod::OAuth]
+        .into_iter()
+        .map(|method| block_on(suite::plugin_report("unit", || FailingPlugin(method))))
+        .collect();
     let run: BTreeSet<(&str, &str)> = reports
         .iter()
         .flat_map(|r| r.tables().iter().map(|(t, _)| (r.contract(), *t)))
+        .chain(
+            plugins
+                .iter()
+                .flat_map(|r| r.tables().iter().map(|(t, _)| (r.contract(), *t))),
+        )
         .collect();
+    for report in &plugins {
+        assert!(report.executed() > 0);
+        assert_eq!(report.failed(), report.executed());
+    }
     assert_eq!(run, suite::TABLES.iter().copied().collect());
     for report in &reports {
         for (table, outcomes) in report.tables() {
@@ -485,6 +605,21 @@ impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
         _: &fandhe_auth_core::db_contract::LedgerReapplyBatch,
     ) -> impl Future<Output = Result<fandhe_auth_core::db_contract::LedgerReapplyReport, StoreError>>
     + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl fandhe_auth_db_tests::contract::session::SessionRecordFailure for Unit {
+    fn insert_session_failing_record(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::SessionRecord>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn assign_session_scope_failing_record(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
