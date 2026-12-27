@@ -472,9 +472,10 @@ impl fmt::Debug for RegistrationReplay {
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
-///     InvitationRedemption, InvitationStore, PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay,
-///     ReinvitationRedemption, StoreError,
+///     InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt,
+///     RegistrationReplay, ReinvitationRedemption, StoreError,
 /// };
+/// use fandhe_auth_core::invitation::InviteRecord;
 /// struct Unit;
 /// impl InvitationStore for Unit {
 ///     fn redeem_invitation(
@@ -503,11 +504,17 @@ impl fmt::Debug for RegistrationReplay {
 ///     ) -> impl std::future::Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
 ///         std::future::ready(Err(StoreError::Unknown))
 ///     }
+///     fn find_invitation(
+///         &self,
+///         _invitation: &PresentedInvitation,
+///     ) -> impl std::future::Future<Output = Result<InviteRecord, StoreError>> + Send {
+///         std::future::ready(Err(StoreError::Unknown))
+///     }
 /// }
 /// ```
 ///
-/// 消費と冪等の記録の操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
-/// 発行と照会だけは、何も書かず未対応の誤りを返す既定の実装を持つ（fail-closed）。
+/// 消費・照会・冪等の記録の操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
+/// 発行だけは、何も書かず未対応の誤りを返す既定の実装を持つ（fail-closed）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::InvitationStore;
@@ -753,14 +760,9 @@ pub trait InvitationStore: Send + Sync {
     ///   誤りに DB の誤りコード・問い合わせ文・秘密値を出さない（AUDB-5・SECR-23）。
     /// - 前段の試行の制限を通らずに直接呼べる。型では防げないので、登録の開始の経路は `verify_invitation` を通す（HOST-26）。
     ///
-    /// 既定の実装は未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
+    /// 必須のメソッドで、既定の実装は置かない（HOST-23）。
     fn find_invitation(
         &self,
         invitation: &PresentedInvitation,
-    ) -> impl Future<Output = Result<InviteRecord, StoreError>> + Send {
-        async move {
-            let _ = invitation;
-            Err(StoreError::unsupported())
-        }
-    }
+    ) -> impl Future<Output = Result<InviteRecord, StoreError>> + Send;
 }

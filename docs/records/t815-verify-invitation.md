@@ -14,9 +14,9 @@
 - 道具が出さない破壊的変更: 契約テストの表 `lookup_cases` の追加（`LIB-12`）。
 - 版を上げると CI の `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。この低下を受け入れるかは人が判断する。
 
-## 許可を 1 件増やした走査
+## 照会は必須のメソッド
 
-`crates/core/tests/db_contract_classify/contract_side.rs` の「既定の実装が未対応を返す形」の許可を、`invitation.rs` について 1 件から 2 件にした（`find_invitation` の分。緩める向き）。形は `issue_invitation` と同じ。利用者の答えの文には書かれていないので、PR 本文に書いて知らせる。
+レビューの指摘で、`InvitationStore::find_invitation` は既定の実装を持たない必須のメソッドに直し、走査（`crates/core/tests/db_contract_classify/contract_side.rs`）の「既定の実装が未対応を返す形」の許可を増やさない形にした（`invitation.rs` は 1 件のまま）。前例は `CredentialStore::register_additional_credential`。実装者はこのメソッドが無いとコンパイルできない。上の差分検査は、直す前の head の結果。
 
 ## 監査（AI による一次監査。安全の確定ではない。`CG-2`）
 

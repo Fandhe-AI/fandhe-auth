@@ -243,7 +243,7 @@
 - 公開の入口は `verify_invitation` の 1 本。口 → 形 → `InvitationStore::find_invitation` → 判定。口の拒否・値なし・形の不正では照会しない。書き込みは 0 回（`invitation/tests/verify_tests.rs`）。
 - 結果 `VerifiedInvitation` は検証した値を持つ。1 回の許可で得た結果を別の値に使う道は無くした。`check_invite_value`・`decide_invite_start`・途中の型・`InviteLookup`・`redeem_invite_start` は削除した。
 - 拒否は `InvitationVerifyError::Invalid` の 1 種類。保存先の失敗は種類を捨てて `LookupFailed`。上の「拒否の返し方」の代償（前段の拒否を戻り値で区別できない）は変わらない。
-- 照会の契約は `crates/core/src/db_contract/invitation.rs` の doc、表は `contract::invitation::lookup`（5 件）。失効の行は、置く操作が契約に無いので表では見ない。
+- 照会は必須のメソッド（既定の実装は無い）。契約は `crates/core/src/db_contract/invitation.rs` の doc、表は `contract::invitation::lookup`（5 件）。失効の行は、置く操作が契約に無いので表では見ない。
 - 残る限界: 組込み先の口が許可を使い回すこと、`find_invitation` を直接呼んで口を通らないことは、型で防げない。`find_invitation` は走査の表で判定待ち。
 - 走査の G3 の例外は 1 件だけ（`core/src/invitation.rs`・`VerifiedInvitation`・`invitation`）。理由は、後の段が検証した値を使うため。最後の結果の型は「前段を通らずに使える公開の口が 0 個」に数えない。
 - 走査の表は 187 行から 188 行（`decide_invite_start` を外し、`VerifiedInvitation::invitation` と `find_invitation` を足した）。判定待ちは 35 のまま。

@@ -9,10 +9,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
-use fandhe_auth_core::db_contract::{
-    InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId, Recorded,
-    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, StoreError,
-};
+use fandhe_auth_core::db_contract::{PresentedInvitation, PrincipalId};
 use fandhe_auth_core::invitation::{
     InvitationVerifyError, InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat,
     VerifiedInvitation, verify_invitation,
@@ -181,48 +178,6 @@ fn denied_attempt_is_rejected_as_invalid() {
         let v = valid_value(i);
         assert_eq!(verify(&gate, Some(&v), &r, 0).err(), Some(INVALID));
     }
-}
-
-/// 照会の操作を上書きしない保存先（既定の実装のまま）。
-struct NoLookup;
-
-impl InvitationStore for NoLookup {
-    async fn redeem_invitation(
-        &self,
-        _: Recorded<InvitationRedemption>,
-        _: i64,
-    ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
-    }
-    async fn redeem_reinvitation(
-        &self,
-        _: Recorded<ReinvitationRedemption>,
-        _: i64,
-    ) -> Result<PrincipalId, StoreError> {
-        Err(StoreError::Unknown)
-    }
-    async fn record_registration_attempt(
-        &self,
-        _: Recorded<RegistrationAttempt>,
-    ) -> Result<(), StoreError> {
-        Err(StoreError::Unknown)
-    }
-    async fn match_registration_attempt(
-        &self,
-        _: &RegistrationReplay,
-    ) -> Result<Option<PrincipalId>, StoreError> {
-        Err(StoreError::Unknown)
-    }
-}
-
-// HOST-23: 照会の既定の実装は未対応の誤りで、有効な形の値でも成立しない（fail-closed）。
-#[test]
-fn default_lookup_fails_closed() {
-    let v = valid_value(2);
-    let presented = PresentedInvitation::new(v.clone());
-    let format = format();
-    let r = run(verify_invitation(&ALLOW, &NoLookup, presented, &format, 0));
-    assert_eq!(r.err(), Some(InvitationVerifyError::LookupFailed));
 }
 
 /// 最初の 1 回だけ（`once` が偽なら毎回）許可し、呼び出しを数える口。
