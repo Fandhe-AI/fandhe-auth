@@ -35,7 +35,7 @@
 ## 測った件数（`origin/main` の `c479fad46` の上）
 
 - 走査したファイル 360・公開の関数 1325・表に要らない `new` 15・G1 の表 179 行（判定待ち 35）。G1 の表と判定待ちの件数は変えていない。
-- G7: 固定の表 19 行と、マクロの定義 1 件。
+- G7: 固定の表 19 行と、マクロの定義 1 件（`main` の `d5380ea0` を取り込んだ後は 21 行。下の表の `PluginFlow`・`IdpAnswer`）。
 - G8（メソッド）: 除外を外すと 41 件が当たり、`Debug::fmt` が 40 件、`Drop::drop` が 1 件（`c479fad46` の上で測った値）。除外を掛けると 0 件。
 - G8（関連定数・継がれる既定の項目）: 実物のソースで 0 件。
 
@@ -55,6 +55,7 @@
 | `SessionRefresher` | 束ねの結果に更新後の値を持つ入口。`run` は G1 の表の判定待ち |
 | `RegistrationValue`・`LoadedRegistrations` | 組込み先が読み込む登録の項目の値と、その束 |
 | `PrincipalScopeFixture` | 契約テストの準備の束 |
+| `PluginFlow`・`IdpAnswer` | 外部ログイン Plugin の契約テストが作って渡す流れの値と、模擬 IdP の応答（作るのは `db-tests` だけ。#5233 で入った型） |
 
 このうち `SessionRefresher`・`RegistrationValue`・`LoadedRegistrations`・`FlowState`・`BeginOutcome`・`PrincipalScopeFixture` の 6 件は、
 4/8 の記録の「足さない公開の型と理由」に無く、今回定義を読んで足した読み。
@@ -111,3 +112,4 @@
 - 足す前: `make test`: 終了コード 0（7241 passed・0 failed・346 ignored）。
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
 - 2026-12-27: AI による一次監査を 2 回した（上の「未実施」は、その前の時点の文）。1 回目の中 1 件（`use .. as ..` の別名で継ぐ形と、タプル・配列に `self` で受ける形の漏れ）と低 1 件を直し、2 回目は高 0・中 0・低 1（この行の追記）。足した判定を 1 つずつ外すと `attempt_gate_scan`（35 passed）が落ちることを確かめた。人のレビュー（`TASK-83`）の代わりにならない。
+- 2026-12-27: `main` の `d5380ea0` を取り込むと、#5233 で入った `PluginFlow`・`IdpAnswer` を G7 が検出して試験が落ちた。定義を読み、契約テストの部品として表に 2 行を足した（Claude の読み）。足した後は `attempt_gate_scan` が 35 passed。
