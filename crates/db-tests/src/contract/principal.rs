@@ -1,8 +1,8 @@
 //! 領域「本人」の契約テストの本体（TASK-610 4/8。AUDB-49・AUDB-15）。
 //!
-//! 連絡先の一意を、逐次と同時の 2 ケースで戻り値と読み返しから判定する。
+//! 連絡先の一意を、逐次・同時・大文字小文字の変種の 3 ケースで戻り値と読み返しから判定する。
 //! 失敗の理由は試行の番号と件数だけで、ID・連絡先を出さない（SECR-23〜27）。
-//! 正規形（大文字小文字など）は TASK-253 が決める（未決）。ここは完全一致だけを見る。
+//! 変種は大文字小文字の違いだけを見る。招待の発行を含む変種 100 件は TASK-253 の後続（#1734）で足す。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-49` の確定にも数えない（ACPT-7）。
 
 pub mod profile;
@@ -22,6 +22,7 @@ const ATTEMPTS: usize = 100;
 const NOW: i64 = 1_000;
 const CASE_SEQ: u8 = 0xC1;
 const CASE_CONC: u8 = 0xC2;
+const CASE_VARIANT: u8 = 0xC3;
 
 /// 試験の準備専用の本人の保存（仮称）。本人を作る契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait PrincipalSeed: Send + Sync {
@@ -34,7 +35,13 @@ pub trait PrincipalSeed: Send + Sync {
 
 /// 試験専用の読み返し（仮称・観測専用）。既定の実装は置かない（HOST-23）。
 pub trait PrincipalContactProbe: Send + Sync {
-    /// 指定した本人のうち、その連絡先を持つ本人の数。
+    /// 本人の連絡先として保存されている値を、そのまま返す（無ければ `None`）。小文字化などの変換をしない。
+    fn stored_contact(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send;
+
+    /// 指定した本人のうち、その連絡先（[`Contact::as_str`] の完全一致）を持つ本人の数。
     fn count_contact_holders(
         &self,
         contact: &Contact,
@@ -42,7 +49,7 @@ pub trait PrincipalContactProbe: Send + Sync {
     ) -> impl Future<Output = Result<usize, StoreError>> + Send;
 }
 
-/// 本人の契約のケース表。[0] 逐次の一意、[1] 同時の一意（どちらも AUDB-49）。
+/// 本人の契約のケース表。[0] 逐次の一意、[1] 同時の一意、[2] 大文字小文字の変種と元の値の保存（いずれも AUDB-49。[2] は LIFE-18 も）。
 pub fn cases<S: PrincipalStore + PrincipalSeed + PrincipalContactProbe>() -> Vec<Case<S>> {
     vec![
         Case {
@@ -52,6 +59,10 @@ pub fn cases<S: PrincipalStore + PrincipalSeed + PrincipalContactProbe>() -> Vec
         Case {
             id: "AUDB-49/contact-unique-concurrent",
             run: concurrent::<S>,
+        },
+        Case {
+            id: "AUDB-49/contact-unique-case-variant",
+            run: case_variant::<S>,
         },
     ]
 }
@@ -121,8 +132,8 @@ fn sequential<S: PrincipalStore + PrincipalSeed + PrincipalContactProbe>(
     })
 }
 
-/// AUDB-49・AUDB-15: 64 本が同じ連絡先を同時に保存する試行を 100 回行い、成功がちょうど 1 件、
-/// 残りは全て「登録済み」で、持ち主が 1 件であること。ほかの結果は「登録済み」に数えない（AUDB-6・AUDB-28）。
+/// AUDB-49・AUDB-15・LIFE-18: 64 本が同じ連絡先（大文字小文字の変種を混ぜる）を同時に保存する試行を 100 回行い、
+/// 成功がちょうど 1 件、残りは全て「登録済み」で、連絡先を持つ本人が 1 人（成功した本人で、出した値のまま）であること。ほかの結果は「登録済み」に数えない（AUDB-6・AUDB-28）。
 fn concurrent<S: PrincipalStore + PrincipalSeed + PrincipalContactProbe>(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -137,10 +148,19 @@ fn concurrent<S: PrincipalStore + PrincipalSeed + PrincipalContactProbe>(
                     return Err(format!("attempt {attempt}: seed failed"));
                 }
             }
+            // 本人ごとに、小文字・大文字・先頭だけ大文字の 3 つの形を順に割り当てる。
+            let lower = c.as_str().to_owned();
+            let forms = [
+                lower.clone(),
+                lower.to_ascii_uppercase(),
+                format!("C{}", lower.get(1..).ok_or("contact")?),
+            ];
+            let values: Vec<&String> = forms.iter().cycle().take(PARALLEL).collect();
             let mut futs: Vec<StoreFuture<'_>> = Vec::with_capacity(PARALLEL);
-            for p in &all {
+            for (p, value) in all.iter().zip(&values) {
+                let contact = Contact::new((*value).clone()).ok_or("contact")?;
                 futs.push(Box::pin(
-                    store.register_principal_contact(register(c.clone(), p.clone())),
+                    store.register_principal_contact(register(contact, p.clone())),
                 ));
             }
             let results = join_all(futs).await;
@@ -151,26 +171,85 @@ fn concurrent<S: PrincipalStore + PrincipalSeed + PrincipalContactProbe>(
                     "attempt {attempt}: success={ok} already_registered={dup} of {PARALLEL}"
                 ));
             }
+            let mut owners = Vec::new();
+            for (i, p) in all.iter().enumerate() {
+                let stored = store
+                    .stored_contact(p)
+                    .await
+                    .map_err(|_| format!("attempt {attempt}: read back failed"))?;
+                if let Some(stored) = stored {
+                    owners.push((i, stored));
+                }
+            }
+            if owners.len() != 1 {
+                return Err(format!("attempt {attempt}: holders={}", owners.len()));
+            }
+            // 成功した 1 件の本人が持ち主で、出した値のまま保存されていること。
+            let winner = results.iter().position(|r| r.is_ok()).ok_or("winner")?;
+            let submitted = values.get(winner).ok_or("winner")?;
+            if !owners
+                .iter()
+                .any(|(i, stored)| *i == winner && stored == *submitted)
+            {
+                return Err(format!("attempt {attempt}: winner is not the holder"));
+            }
+            let kept = Contact::new((*submitted).clone()).ok_or("contact")?;
             let holders = store
-                .count_contact_holders(&c, &all)
+                .count_contact_holders(&kept, &all)
                 .await
                 .map_err(|_| format!("attempt {attempt}: read back failed"))?;
             if holders != 1 {
                 return Err(format!("attempt {attempt}: holders={holders}"));
             }
-            // 成功した 1 件の本人が持ち主であること（別の本人が持ち主になっていないこと）。
-            let winner = results
-                .iter()
-                .position(|r| r.is_ok())
-                .and_then(|i| all.get(i))
-                .ok_or("winner")?;
-            let winner_holds = store
-                .count_contact_holders(&c, std::slice::from_ref(winner))
-                .await
-                .map_err(|_| format!("attempt {attempt}: read back failed"))?;
-            if winner_holds != 1 {
-                return Err(format!("attempt {attempt}: winner is not the holder"));
+        }
+        Ok(())
+    })
+}
+
+/// AUDB-49・LIFE-18: 本人 A の保存の後、本人 B が大文字小文字だけ違う連絡先を保存すると「登録済み」で、B には何も残らず、
+/// A の連絡先は登録した値のまま読み返せること。比較用キーを使わない実装と、キーを元の値の代わりに保存する実装を落とす。
+fn case_variant<S: PrincipalStore + PrincipalSeed + PrincipalContactProbe>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let a = pid(CASE_VARIANT, 0, 0).ok_or("ids")?;
+        let b = pid(CASE_VARIANT, 0, 1).ok_or("ids")?;
+        let original = "Case.Variant@Example.Test";
+        for p in [&a, &b] {
+            if store.seed_principal(p).await.is_err() {
+                return Err("seed failed".to_owned());
             }
+        }
+        let first = Contact::new(original.to_owned()).ok_or("contact")?;
+        if store
+            .register_principal_contact(register(first, a.clone()))
+            .await
+            .is_err()
+        {
+            return Err("first registration failed".to_owned());
+        }
+        for variant in [original.to_ascii_lowercase(), original.to_ascii_uppercase()] {
+            let variant = Contact::new(variant).ok_or("contact")?;
+            let second = store
+                .register_principal_contact(register(variant, b.clone()))
+                .await;
+            if !duplicate(&second) {
+                return Err("case variant not already_registered".to_owned());
+            }
+        }
+        let kept = store
+            .stored_contact(&a)
+            .await
+            .map_err(|_| "read back failed".to_owned())?;
+        if kept.as_deref() != Some(original) {
+            return Err("stored value differs from the registered value".to_owned());
+        }
+        let other = store
+            .stored_contact(&b)
+            .await
+            .map_err(|_| "read back failed".to_owned())?;
+        if other.is_some() {
+            return Err("rejected principal has a contact".to_owned());
         }
         Ok(())
     })

@@ -173,6 +173,16 @@ impl InvitationInterruptedRedeem for MemoryStore {
 }
 
 impl InvitationReadBack for MemoryStore {
+    async fn read_redeemed_contact(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<Option<String>, StoreError> {
+        fandhe_auth_db_tests::contract::principal::PrincipalContactProbe::stored_contact(
+            self, principal,
+        )
+        .await
+    }
+
     async fn count_redemption_effects(
         &self,
         principals: &[PrincipalId],

@@ -47,6 +47,28 @@ impl fmt::Debug for PresentedInvitation {
 /// 冪等の記録（AUDB-53・LIFE-11）は `state` と `binding` を必須で受け、残りの値（招待・本人・credential）は
 /// 同じ入力から導く。連絡先と role は入力に持たない（連絡先は招待の行から、role は member に固定。LIFE-10・LIFE-18）。
 /// `Clone`・`PartialEq` は実装せず、`Debug` は固定の文字列（秘密値を含むため。SECR-11）。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{
+///     CredentialId, InvitationRedemption, PresentedInvitation, PrincipalId, RegistrationBinding,
+///     WebauthnStateId,
+/// };
+/// fn f(i: PresentedInvitation, p: PrincipalId, c: CredentialId, s: WebauthnStateId, b: RegistrationBinding) {
+///     let _ = InvitationRedemption::new(i, p, c, s, b);
+/// }
+/// ```
+///
+/// 連絡先を引数で渡す口は無い（LIFE-18）。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{
+///     Contact, CredentialId, InvitationRedemption, PresentedInvitation, PrincipalId,
+///     RegistrationBinding, WebauthnStateId,
+/// };
+/// fn f(i: PresentedInvitation, p: PrincipalId, c: CredentialId, s: WebauthnStateId, b: RegistrationBinding, x: Contact) {
+///     let _ = InvitationRedemption::new(i, p, c, s, b, x);
+/// }
+/// ```
 pub struct InvitationRedemption {
     invitation: PresentedInvitation,
     principal: PrincipalId,
@@ -584,7 +606,9 @@ pub trait InvitationStore: Send + Sync {
     /// - 同じトランザクションで、連絡先（必須。連絡先の無い招待は拒否する。下記）・role（`Member` に固定）・冪等の記録（`state` で一意）も書く
     ///   （AUDB-53・LIFE-12）。成功なら全部が残り、失敗なら全部が無かったことになる。
     ///   連絡先は招待の行から実装が引き、呼び出し側は渡せない（LIFE-18）。role は呼び出し側が選べない（LIFE-10。
-    ///   管理者の付与は別の操作の担当）。招待に連絡先が無いときは消費せず、
+    ///   管理者の付与は別の操作の担当）。行の連絡先は [`Contact`](super::Contact) の規則に通して元の値を保存し、一意は比較用キーで判定する。
+    ///   行の値が規則から外れるときは、消費せず全体を巻き戻して [`StoreError::Unknown`] を返す（AUDB-28）。
+    ///   移行: 規則に合わない連絡先を持つ未消費の招待は完了できないので、規則に合う連絡先で発行し直す。招待に連絡先が無いときは消費せず、
     ///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を返して何も書かない（IDLK-26。無い・消費済みと区別しない一様な拒否〔THRT-25〕。
     ///   期限切れなら連絡先の有無によらず `Expired`）。拒否の種類を一様の `AlreadyConsumed` に寄せることは Claude の案で、決める人は利用者。
     /// - `state` が既に記録されている・連絡先が別の本人と重なるときは [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)

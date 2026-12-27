@@ -501,6 +501,12 @@ impl PrincipalSeed for Unit {
     }
 }
 impl PrincipalContactProbe for Unit {
+    fn stored_contact(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<Option<String>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn count_contact_holders(
         &self,
         _: &fandhe_auth_core::db_contract::Contact,
@@ -582,6 +588,12 @@ impl InvitationInterleavedRevocation for Unit {
 }
 
 impl InvitationReadBack for Unit {
+    fn read_redeemed_contact(
+        &self,
+        _: &PrincipalId,
+    ) -> impl std::future::Future<Output = Result<Option<String>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn count_redemption_effects(
         &self,
         _: &[PrincipalId],
@@ -1165,10 +1177,10 @@ fn every_domain_table_is_bound_to_its_trait_and_empty() {
 }
 
 #[test]
-fn principal_table_has_two_cases_and_unknown_is_a_failure() {
+fn principal_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::principal::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (2, 2, 2));
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]
@@ -1435,10 +1447,10 @@ fn audit_failure_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn invitation_table_has_six_cases_and_unknown_is_a_failure() {
+fn invitation_table_has_seven_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::cases());
-    assert_eq!((report.executed(), report.failed(), calls), (6, 6, 6));
+    assert_eq!((report.executed(), report.failed(), calls), (7, 7, 7));
 }
 
 #[test]

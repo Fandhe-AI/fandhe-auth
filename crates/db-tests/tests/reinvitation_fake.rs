@@ -267,6 +267,11 @@ impl ReinvitationSeed for Fake {
 }
 
 impl InvitationReadBack for Fake {
+    async fn read_redeemed_contact(&self, _: &PrincipalId) -> Result<Option<String>, StoreError> {
+        // 再招待の表は読まない。成功と読まれる値は返さない。
+        Err(StoreError::Unknown)
+    }
+
     async fn count_redemption_effects(
         &self,
         principals: &[PrincipalId],

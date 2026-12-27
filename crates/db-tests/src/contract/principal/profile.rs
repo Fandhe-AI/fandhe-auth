@@ -357,6 +357,15 @@ fn contact_not_overwritten<
         expect_holders(store, &first, &a, 1, "kept value").await?;
         expect_holders(store, &other, &a, 0, "rejected value").await?;
         // b が連絡先を持つ前に出す（持った後では、他人の連絡先の拒否を通らない）。
+        // 一意は比較用キーで判定するので、大文字小文字だけ違う値も拒否する（`LIFE-18`）。
+        let upper = Contact::new(first.as_str().to_ascii_uppercase()).ok_or("contact")?;
+        let got = store
+            .register_principal_contact(contact_change(&b, &upper, &kinds)?)
+            .await;
+        if !rejected(&got, Rejection::AlreadyRegistered) {
+            return Err("taken contact variant not already_registered".to_owned());
+        }
+        expect_rows(store, &b, (1, 0), &[], &[], "taken contact variant").await?;
         let got = store
             .register_principal_contact(contact_change(&b, &first, &kinds)?)
             .await;
