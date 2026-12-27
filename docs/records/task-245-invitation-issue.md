@@ -12,7 +12,7 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 
 ## 仮の値・未決（決める人は利用者）
 
-- 名前・置き場・型（`PhoneOnlyInvitation`・`with_phone_policy` ほか）。Claude の案。決定は「既定で拒否・設定で明示に許す」まで。
+- 決まったもの: 電話番号だけの招待を許す設定の名前・置き場・型（`AuthConfig::with_phone_only_invitation`・列挙 `PhoneOnlyInvitation`、発行の側は `InvitationIssuance::with_phone_policy`）。2026-12-27 17:20 UTC の利用者の一括の答え「推奨で」（個々の問いへの答えではなく、範囲は示した推奨の文まで。spec への記録は未了）。
 - 招待の値の乱数部 32 バイトと、受け取り側の `InviteValueFormat` の長さ。
 - 登録済みの連絡先の拒否に `AlreadyRegistered` を使い、値の重複と区別しないこと。
 - 関門の後の拒否（連絡先なし・電話番号・期限・重複）を監査に残すか。今の仕組みでは残らない。
