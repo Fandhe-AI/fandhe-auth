@@ -190,7 +190,7 @@ pub(crate) async fn seed_lineage_tx(
 /// 時刻は渡した refresh の期限の前後 12 時間（表の期限の制約の内で、セッションが refresh より長く生きる）。
 const SEED_SESSION: &str = "INSERT INTO auth_sessions \
     (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, scope, idle_timeout_ms) \
-    VALUES ($1, $2, $2, $3, $2, 'standard', LEAST(GREATEST($3 - $2, 1), $4)) RETURNING row_id";
+    VALUES ($1, $2, $2, $3, $2, 'standard', LEAST(GREATEST($3::bigint::numeric - $2::bigint::numeric, 1), $4::bigint)::bigint) RETURNING row_id";
 const HALF_DAY_MS: i64 = 12 * 60 * 60 * 1_000;
 const SEED_OWNER: &str =
     "INSERT INTO refresh_lineage_owners (lineage_id, session_row_id) VALUES ($1, $2)";

@@ -1,5 +1,8 @@
 //! 復旧の開始と完了の契約テスト（`AUDB-54`）。
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AgentRegistrationId, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant,
     AuthCodeGrantId, AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind,
@@ -489,9 +492,17 @@ fn sess_19_recovery_session_idle_is_capped_at_one_hour() {
     const HOUR_MS: i64 = 3_600_000;
     let store = MemoryStore::new();
     let owner = PrincipalId::new(vec![1]).unwrap();
+    // 値は実行のたびに作る（SECR-26・SECR-27）。
+    let fresh = || {
+        SecretString::new(format!(
+            "{:016x}",
+            RandomState::new().build_hasher().finish()
+        ))
+    };
+    let held = fresh();
     let code = || {
         let id = RecoveryCodeId::new(vec![1]).unwrap();
-        PresentedRecoveryCode::new(owner.clone(), id, SecretString::new("held")).unwrap()
+        PresentedRecoveryCode::new(owner.clone(), id, held.clone()).unwrap()
     };
     store
         .atomically(|s| {
@@ -499,7 +510,7 @@ fn sess_19_recovery_session_idle_is_capped_at_one_hour() {
             Ok(())
         })
         .unwrap();
-    let value = PresentedSession::new(SecretString::new("recovery-value")).unwrap();
+    let value = PresentedSession::new(fresh()).unwrap();
     let (id, _) = MemoryStore::presented_key(&value).unwrap();
     let start = RecoveryStart::new(code(), id, 1_000 + 2 * HOUR_MS, 1_000).unwrap();
     block_on(store.start_recovery(Recorded::new(start, ChangeKind::Issuance))).unwrap();

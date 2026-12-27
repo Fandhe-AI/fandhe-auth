@@ -124,7 +124,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `recovery_code` | 4 | 12 | `MemoryStore` | |
 | `recovery_flow` | 5 | 15 | `recovery_flow_fake` の偽の実装 | |
 | `revocation` | 7 | 27 | `MemoryStore` | |
-| `session` | 18 | 66 | `MemoryStore` を包んだ `Unscoped` | |
+| `session` | 18 | 67 | `MemoryStore` を包んだ `Unscoped` | |
 | `signing_key` | 1 | 3 | `MemoryStore` | |
 | `token` | 10 | 22 | `MemoryStore` | |
 | `tombstone_ledger` | 1 | 4 | `ledger_fake` の偽の実装 | |
