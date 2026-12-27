@@ -317,3 +317,50 @@ SAML の方式の組の合格も、満たさないまま残る（`PLG-36` の 20
 | 組み込みの案が手順 3・4・9 の対応で書かれている | 2 章・4 章 | 未記入 |
 | `PLG-36` に沿う | 3 章 | 未記入 |
 | 基準に入れるかは人が決めると明記している | 1 章・4 章 | 未記入 |
+
+## 5/6 試験の結果（#5708）
+
+基準は `origin/main` の `1779fc5ec`、`docs/spec` の pin は `dfac15e`。2026-12-27 に新規に実行した。
+本番コードも試験も変えていない。実行した範囲の結果で、確定の記録ではない（`ACPT-7`）。
+
+### 1. 流したコマンドと結果
+
+| コマンド | 終了 | 結果 |
+| --- | --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib plg_16_saml` | 0 | `test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 2913 filtered out` |
+| `cargo test -p fandhe-auth-db-tests --locked --test plugin_contract saml_` | 0 | passed 3・failed 0・ignored 0 |
+| `make lint` | 0 | - |
+| `make test` | 0 | passed 7563・failed 0・ignored 378（流していない） |
+
+### 2. 3 項目の結果
+
+| 項目 | 試験 | 結果 |
+| --- | --- | --- |
+| (ア) | `plg_16_saml_signed_value_maps_by_the_connections_own_table` | ok |
+| (イ-1) | `plg_16_saml_signed_value_not_in_the_table_is_unknown` | ok |
+| (イ-2) | `plg_16_saml_missing_value_is_unknown` | ok |
+| (イ-3) | `plg_16_saml_listed_value_outside_signature_is_unknown` | ok |
+| (ウ) | `plg_16_saml_signed_value_without_trust_setting_is_unknown` | ok |
+
+14 件のうち残りの 9 件は 3 項目に数えない。
+
+### 3. SAML の組
+
+SAML の方式の組（`saml_cases`）は未実行（0 件）。`db-tests` の 3 件は、登録を通さない共通ケースの実行と、
+組が空で入口（`saml_does_not_pass_the_entry`）が失敗することの確認で、SAML の組の結果ではない。
+`TASK-734` の受け入れの試験は、組に載るまで未了である（4/6 の 3 章。`TASK-743` の #5430 と #8018）。
+
+### 4. 限界と残り
+
+- core の単体の結果で、受け入れの合否として扱わない（4/6 の 4 章）。
+- 署名の内外は申告で XML 署名は未検証（#5732）。本番の呼び出し元が無く、端から端まで観測していない（#8018）。
+- `PLG-16`・`PLG-36`・`CG2-3` の (c) を満たした記録ではない。基準に入れるかは #5709 で利用者が決める。
+- 差分の OWASP の確認は、実装を担当した agent が自分で行った。独立した監査と人のレビューは受けていない（`CG-2`）。
+
+### 5. 受け入れ条件との対応
+
+| 条件（#5708） | 該当 | 人の判定 |
+| --- | --- | --- |
+| 試験が通る | 1 章・2 章 | 未記入 |
+| 結果の出力が記録されている | 1 章・2 章 | 未記入 |
+| 結果を「確定」として書いていない | 冒頭・3 章・4 章 | 未記入 |
