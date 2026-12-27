@@ -99,6 +99,8 @@ enum Mode {
     ReplayRevokesFirstOnly,
     /// コードの再提示が系列を失効させるが、最初の jti だけを記録する。
     ReplayRecordsFirstOnly,
+    /// 失効済みの系列への 2 回目の再提示を、成否不明で返す。
+    SecondReplayFails,
     /// コードの再提示が同じセッションの系列を全部失効させる。
     ReplayRevokesSessionLineages,
     /// 成立しない交換が系列を残す。
@@ -477,6 +479,11 @@ impl Fake {
         let st = &mut *guard;
         let stored = st.codes.get_mut(&key).ok_or_else(expired)?;
         if stored.consumed {
+            let ended = stored.lineage;
+            if self.mode == Mode::SecondReplayFails && ended.is_some_and(|n| st.lineages[n].revoked)
+            {
+                return Err(StoreError::Unknown);
+            }
             self.replay(st, &key);
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
@@ -876,6 +883,7 @@ const LINEAGE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::ReplayKeepsLineage, &[1, 3]),
     (Mode::ReplayRevokesFirstOnly, &[1, 3]),
     (Mode::ReplayRecordsFirstOnly, &[1]),
+    (Mode::SecondReplayFails, &[1]),
     (Mode::ReplayRevokesSessionLineages, &[1]),
     (Mode::LineageOnMismatch, &[2]),
     (Mode::LineageLeftOnFailure, &[3]),

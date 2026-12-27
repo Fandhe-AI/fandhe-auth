@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
-    NewAuthCode, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti, RevocationStore,
-    SessionId, SessionLineageId, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+    NewAuthCode, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection,
+    RevocationStore, SessionId, SessionLineageId, SessionReauthentication, SessionRecord,
+    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
@@ -310,15 +311,9 @@ fn renewal(new: &str, at_ms: i64) -> SessionRenewal {
     SessionRenewal::new(value_hash_of(digest), at_ms)
 }
 
-/// 認可コードを 1 件発行して交換し、読み返し用に同じ値を返す。
-fn exchange(store: &MemoryStore, session: &SessionId) -> AuthCodeValue {
-    let grant = test_grant(AuthCodeGrantId::new(vec![1; 32]).unwrap(), 1).unwrap();
-    let binding = binding_for(&grant);
-    let value = plain();
-    let code = AuthCodeValue::new(SecretString::new(&value)).unwrap();
-    let new = NewAuthCode::new(code, grant, session.clone(), EXPIRES);
-    block_on(store.issue_auth_code(&new)).unwrap();
-    let issued = IssuedTokenSet::new(
+/// 毎回違う refresh の発行物。
+fn token_set() -> IssuedTokenSet {
+    IssuedTokenSet::new(
         NewRefresh::new(
             RefreshJti::new(plain().into_bytes()).expect("refresh jti"),
             SecretString::new(plain()),
@@ -327,10 +322,54 @@ fn exchange(store: &MemoryStore, session: &SessionId) -> AuthCodeValue {
         .expect("refresh"),
         AccessTokenJti::new(vec![2; 32]).unwrap(),
         EXPIRES,
-    );
+    )
+}
+
+/// 認可コードを 1 件発行して交換し、読み返し用に同じ値を返す。
+fn exchange(store: &MemoryStore, session: &SessionId) -> AuthCodeValue {
+    let grant = test_grant(AuthCodeGrantId::new(vec![1; 32]).unwrap(), 1).unwrap();
+    let binding = binding_for(&grant);
+    let value = plain();
+    let code = AuthCodeValue::new(SecretString::new(&value)).unwrap();
+    let new = NewAuthCode::new(code, grant, session.clone(), EXPIRES);
+    block_on(store.issue_auth_code(&new)).unwrap();
+    let issued = token_set();
     block_on(store.exchange_auth_code(new.value(), &binding, AT, recorded_issued(&issued)))
         .unwrap();
     AuthCodeValue::new(SecretString::new(&value)).unwrap()
+}
+
+// AUDB-18: コードの再提示は系列の jti の記録と通知を 1 件ずつ書き、繰り返しても重ねない（参照実装だけの確認。通知の扱いは仮置き）。
+#[test]
+fn audb_18_code_replay_records_and_notifies_once() {
+    let store = MemoryStore::new();
+    let (_, id) = login(&store);
+    let code = exchange(&store, &id);
+    let grant = test_grant(AuthCodeGrantId::new(vec![1; 32]).unwrap(), 1).unwrap();
+    let binding = binding_for(&grant);
+    assert_eq!(store.lock().unwrap().notices.len(), 0);
+    for replay in 1..=2 {
+        let issued = token_set();
+        let r = block_on(store.exchange_auth_code(
+            &code,
+            &binding,
+            AT + replay,
+            recorded_issued(&issued),
+        ));
+        assert_eq!(r, Err(StoreError::Rejected(Rejection::AlreadyConsumed)));
+        let state = store.lock().unwrap();
+        let jti_records = state
+            .changes
+            .iter()
+            .filter(|c| matches!(c.target, Target::RefreshJti(_)))
+            .filter(|c| c.kind == ChangeKind::Revocation)
+            .count();
+        assert_eq!(
+            (jti_records, state.notices.len()),
+            (1, 1),
+            "replay {replay}"
+        );
+    }
 }
 
 // SESS-12: 入れ替えの後の失効は、入れ替え前に交換した発行物・系列・通知の宛先に届く。

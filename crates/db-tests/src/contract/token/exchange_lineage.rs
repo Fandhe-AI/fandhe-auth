@@ -281,6 +281,7 @@ where
 }
 
 /// コードの再提示は、回転で増えた分も含めて系列を全部失効させ、同じセッションの別の系列には触れない。
+/// 失効済みの系列への 2 回目の再提示も同じ拒否にする。失効の通知の件数はここでは読まない（扱いは仮置き）。
 fn code_replay<S>(store: &S) -> CaseFuture<'_>
 where
     S: SessionStore
@@ -316,6 +317,12 @@ where
                 let all: Vec<&Refresh> = lineage.iter().collect();
                 expect_effects(store, &all, (all.len(), 0, all.len()), &stage).await?;
                 expect_effects(store, &[&again], (0, 0, 0), &stage).await?;
+                let second = format!("{stage} second replay");
+                let once_more = rf(12);
+                replayed(store, &target, &once_more, &second).await?;
+                expect_issued(store, &target, (1, 0, 0), &second).await?;
+                expect_effects(store, &all, (all.len(), 0, all.len()), &second).await?;
+                expect_effects(store, &[&once_more], (0, 0, 0), &second).await?;
                 let latest = &lineage[usize::from(rotations)];
                 refused(store, latest, &rf(10), &stage).await?;
                 expect_issued(store, &control, (1, 1, 1), &stage).await?;
