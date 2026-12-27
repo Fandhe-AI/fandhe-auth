@@ -76,6 +76,13 @@ DB 版は `adapter-pg` の試験の側で組む（`crates/adapter-pg/tests/commo
 `adapter-pg` の `tests/minimal_host_pg.rs` が例で、DB を使う試験は `make it-db` で流す。参照実装に無い保存先は
 `docs/records/task-716-harness-wiring.md` に挙げる。
 
+停止と再起動の試験だけは、`minimal-host` を子プロセスで動かす（#7890。`crates/adapter-pg/tests/common/minimal_host_proc.rs`。例は `tests/minimal_host_restart_pg.rs`）。
+
+1. 呼び出す試験のバイナリに、子の入口を `#[test] #[ignore]` で置き、`run_db_child`（DB なしは `run_memory_child`）を呼ぶ。
+2. 親は `HostProc::start_db`（`start_memory`）で起動し、`call` で決まった操作を送る。応答が `None` は比較不能で、拒否に数えない。
+3. 停止は `Op::HostStop` と `finish`（stdin を閉じて終了を待つ）。途中で止めるときは `HostProc::handle` の `sigterm`・`sigkill`。
+4. 起動し直すときは、子の接続が `pg_stat_activity` から消えてから、同じ接続情報で `start_db` を呼ぶ。
+
 ## DB の接続情報の受け方
 
 - 設定は `DatabaseConfig`（引数の型）で試験ごとに差し替える。環境変数・ファイルは読まない（`DPOL-32`）。
