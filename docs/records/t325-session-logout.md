@@ -47,6 +47,6 @@
 - 言えるのは手元の記録が復活しないことまで。ログアウトが渡した値を進行中の更新が先に消費していると、新しい refresh は更新の側の失効に任される。消費済みの値で系列を失効しない Provider では、更新が `StoreFailed`・`SupersededUnrevoked` で終わる場合や途中で捨てられた場合に残りうる。自社の `POST /revoke` を通した確認はない（#3629・#3630）。
 - 更新の入口は、保存を捨てた新しい refresh を失効させる（#8051。残りは `t325-discarded-refresh.md`）。
 - `SessionLogoutStore` の契約ケースを組込み先に渡す形は未決（`t325-store-provision.md`、#1457）。
-- `HOST-26` の走査の表に足した `revoke_refresh`・`revoke_session` は「判定待ち」。当たるかは利用者が決める。表の理由はこの記録が持つ（`attempt-gate-scan-task-815.md` は文書の予算を超えているので足していない）。
-- 実際の Provider・DB では確かめていない。一式の実行と `OCL-56` に照らした記録は #1465。
+- `HOST-26` の走査の表に足した `revoke_session` は「判定待ち」。ログアウトは #8051 が足した `revoke_refresh` の行（判定待ち。理由の文は捨てた refresh の分）の口でも refresh を送る。当たるかは利用者が決める。表の理由はこの記録が持つ（`attempt-gate-scan-task-815.md` は文書の予算を超えているので足していない）。
+- 実際の Provider・DB では確かめていない。一式の結果と `OCL-56` の期待との対応は `t325-results.md`（ログアウトの口が入る前のもの）。追跡は `TASK-325`（#1457）。
 - 失効の呼び出し箇所の固定（`crates/core/tests/deprovision_call_site_scan.rs`。`IDLK-11`）に、語 `revoke_refresh` と client の 4 行を足した。ログアウトは本人が明示に行う経路。更新が保存を捨てた値の失効は自動の呼び出しだが、外部の状態の変化を見る経路には当たらないと読む（どちらも Claude の読み）。
