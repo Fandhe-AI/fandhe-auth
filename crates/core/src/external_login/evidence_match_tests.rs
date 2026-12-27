@@ -286,8 +286,10 @@ fn plg43_method_confusion_is_rejected() {
 #[test]
 fn plg1_other_connection_or_plugin_is_rejected() {
     let cases = [
-        // 接続と結果はそろえ、流れが固定した値とだけ違う。
+        // 接続と結果はそろっていて、どちらも流れが固定した接続と違う。
         (oidc_connection("other", PLUGIN), "other"),
+        // 接続の ID だけが違う。
+        (oidc_connection("other", PLUGIN), CONN),
         (oidc_connection(CONN, "plugin-b"), CONN),
         // 結果の接続 ID だけが違う。
         (oidc_connection(CONN, PLUGIN), "other"),

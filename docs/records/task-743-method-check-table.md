@@ -248,7 +248,7 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 
 走査の表: `free_text_judgement_scan.rs` の `CARRIER_CLASSES` に 4 型（`ExternalSubject`・`OAuthEvidence`・`OidcEvidence`・`SamlEvidence`）を足した（80 → 84 行。分類は Claude の案）。`external_strength_scan.rs` の `EXTERNAL_WORDS` に `VerifiedEvidence`・`EvidenceMatched` を足した（走査を強める向き）。
 
-変異（それぞれ `cargo test -p fandhe-auth-core --locked --lib external_` が終了コード 101 になり、戻した）: `alg`・根拠の `iss`・`assertion.issuer()`・`aud`・`azp`（不一致・欠落）の比較を 1 つずつ外す、根拠の中身なしを通す、方式の確かめを外す、結果の接続 ID の比較を外す、`OidcEvidence` の `Debug` を導出に変える。
+変異（それぞれ `cargo test -p fandhe-auth-core --locked --lib external_` が終了コード 101 になり、戻した）: `alg`・根拠の `iss`・`assertion.issuer()`・`aud`・`azp`（不一致・欠落）の比較を 1 つずつ外す、根拠の中身なしを通す、方式の確かめを外す、接続の接続 ID と流れの比較を外す、結果の接続 ID の比較を外す、`OidcEvidence` の `Debug` を導出に変える。
 
 5/10 の実行結果（2026-12-27。基準は `origin/main` の `f7b56037`、spec の pin は `dfac15e`）:
 
