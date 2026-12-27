@@ -18,6 +18,9 @@ use crate::external_assertion::{ExternalAssertion, ExternalIdentityKey};
 use crate::ledger_append::{
     EntranceRefusal, LedgerWrite, LedgerWriteError, complete_recovery_ledger_first,
 };
+use crate::recovery_code_redeem::{
+    RecoveryConfirmationAccepted, RecoveryRequestId, VerifiedRecoveryCode,
+};
 use crate::recovery_means::RecoveryMeans;
 use crate::session_value::ActiveAuthentication;
 use crate::session_value::completion_tests::{
@@ -252,6 +255,9 @@ macro_rules! assert_no_recovery_input_from {
         assert_not_impl!($from: TryInto<RecoveryStart>);
         assert_not_impl!($from: TryInto<RecoveryCompletion>);
         assert_not_impl!($from: TryInto<RecoveryMeans>);
+        assert_not_impl!($from: TryInto<VerifiedRecoveryCode>);
+        assert_not_impl!($from: TryInto<RecoveryConfirmationAccepted>);
+        assert_not_impl!($from: TryInto<RecoveryRequestId>);
     )+};
 }
 
