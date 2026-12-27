@@ -7,8 +7,9 @@ use fandhe_auth_adapter_pg::{
     RecoveryFault, RecoveryStartFault, install_recovery_flow_schema,
 };
 use fandhe_auth_core::db_contract::{
-    CredentialStore, NewCredential, PrincipalId, Recorded, RecoveryCompletion, RecoveryFlowStore,
-    RecoveryStart, StoreError,
+    ChangeKind, CredentialStore, NewCredential, PrincipalId, Recorded, RecoveryCompletion,
+    RecoveryFlowStore, RecoveryStart, SessionScope, SessionScopeAssignment, SessionStore,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -103,6 +104,12 @@ impl RecoveryFlowSeed for Store {
             PgSessionStore::new(pool.clone())
                 .seed_session(&plan.other_session, 1, 1, EXPIRES)
                 .await?;
+            // 通常のスコープの有効なセッションにする（完了に使えないことを契約のケースが見る）。
+            let scope =
+                SessionScopeAssignment::new(plan.other_session.clone(), SessionScope::Standard, 1);
+            PgSessionStore::new(pool.clone())
+                .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
+                .await?;
             let revoc = PgRevocationStore::new(pool);
             revoc
                 .seed_session_principal(&plan.other_session, &plan.principal)
@@ -195,10 +202,11 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
     install_recovery_flow_schema(&pool).await.expect("schema");
 
     let mut ids: Vec<&'static str> = Vec::new();
-    let tables: [(usize, Vec<_>); 3] = [
+    let tables: [(usize, Vec<_>); 4] = [
         (5, contract::recovery_flow::cases()),
         (2, contract::recovery_flow::start_cases()),
         (3, contract::recovery_flow::race_cases()),
+        (2, contract::recovery_flow::session_condition_cases()),
     ];
     for (want, table) in &tables {
         let report = run_cases("pg", || Store::new(&pool), table).await;

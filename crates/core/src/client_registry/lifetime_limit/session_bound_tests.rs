@@ -5,13 +5,12 @@ use std::time::Duration;
 use super::tests::entry;
 use super::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
-    StatelessExceptionLifetimeMax, check_session_bound_lifetime,
+    RegistrationLifetimeLimits, StatelessExceptionLifetimeMax, check_session_bound_lifetime,
 };
 use crate::auth_config::{AuthConfig, ValidConfig};
-use crate::client_registry::load::{LoadFailure, load_registrations_checked};
+use crate::client_registry::load::{LoadFailure, load_registrations};
 use crate::client_registry::tests::base;
 use crate::client_registry::{ClientType, LifetimeSecs};
-use crate::provider_profile::ProviderProfile;
 use crate::session_value::lifetime::SessionAbsoluteLifetime;
 
 const HOUR: u64 = 3_600;
@@ -54,18 +53,19 @@ fn sess25_lifetime_is_bounded_by_the_session_lifetime() {
 #[test]
 fn sess25_the_checked_loader_rejects_all_when_one_exceeds() {
     let load = |second: i64| {
-        load_registrations_checked(
-            vec![entry("a", 60, 60), entry("b", second, second)],
-            ProviderProfile::Production,
-            CommonLifetimeMax::new(u64::MAX),
-            FirstPartyRpLifetimeMax::new(u64::MAX),
-            StatelessExceptionLifetimeMax::new(u64::MAX),
+        load_registrations(
             &valid(HOUR),
+            RegistrationLifetimeLimits::new(
+                CommonLifetimeMax::new(u64::MAX),
+                FirstPartyRpLifetimeMax::new(u64::MAX),
+                StatelessExceptionLifetimeMax::new(u64::MAX),
+            ),
+            vec![entry("a", 60, 60), entry("b", second, second)],
         )
     };
     assert_eq!(load(3_600).expect("must load").len(), 2);
     let e = load(3_601).expect_err("must reject all");
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert!(matches!(
         e.failure(),
         LoadFailure::RejectedLifetime(r) if r.reason() == R::ExceedsSessionLifetime

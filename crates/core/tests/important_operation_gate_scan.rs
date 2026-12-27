@@ -62,7 +62,7 @@ const ENTRIES: [Entry; 6] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 23] = [
+const SITES: [(&str, &str, usize); 24] = [
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -97,6 +97,8 @@ const SITES: [(&str, &str, usize); 23] = [
     ("remove_credential_ledger_first", "passkey_delete.rs", 2),
     ("AdminOperation::Invite", "host_authorizer/audit.rs", 1),
     ("AdminOperation::Invite", "invitation_issue.rs", 1),
+    // 招待の発行の保存の契約は宣言だけで、本体からの呼び出しは 0 件。
+    ("issue_invitation", "db_contract/invitation.rs", 1),
     // HAPR-1・HAPR-3: 再認証の時刻を進める入口。呼び出しは UV を伴う検証の後にだけ足す。
     ("record_passkey_reauthentication", "session_value.rs", 1),
     ("reauthenticate_session", "session_value.rs", 1),

@@ -40,6 +40,7 @@ const PORT_SHAPES: [PortShape; 4] = [
             "redeem_reinvitation",
             "record_registration_attempt",
             "match_registration_attempt",
+            "issue_invitation",
         ],
     ),
     (

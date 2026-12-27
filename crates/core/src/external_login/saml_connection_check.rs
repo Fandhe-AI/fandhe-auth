@@ -3,7 +3,7 @@
 //! 役割: 検査表（`method_check`）の SAML の登録の段の固有の行を順に確かめ、欠け・許されない値を拒否する。
 //! `Recipient`・`Destination` は ACS の URL から導く実行時の検査で、欄を置かない（`PLG-42`）。
 //! 契約: 署名方式の候補は未決で 1 つも許さないため、今はどの設定も拒否される（`D-2026-12-19-12`）。
-//! 合格しても登録してよいことは表さない。SAML の登録の拒否は `PluginRegistry` と登録の口（#5434）が持つ。
+//! 合格しても登録してよいことは表さない。SAML の登録の拒否は `PluginRegistry` と `connection_validate` が持つ。
 //! 鍵・証明書・XML は解析しない。検査を省く引数・設定・feature を置かない（`PLG-43`・`DPOL-30`）。
 //!
 //! 状態: 名前は仮称で〔提案〕、人の確認待ち。この module があることは `PLG-42` を満たしたことを意味しない（`ACPT-7`）。
@@ -12,7 +12,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "no connection registration entry calls this yet (TASK-743, #5434); only tests call these"
+        reason = "no public registration entry exists yet (TASK-743); only tests call these"
     )
 )]
 

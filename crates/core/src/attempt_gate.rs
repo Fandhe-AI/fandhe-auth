@@ -151,6 +151,8 @@ use crate::db_contract::PrincipalId;
 
 #[cfg(test)]
 pub(crate) mod fake;
+#[cfg(test)]
+pub(crate) mod single_use_contract;
 
 /// 試行の種類。本体に検証の口があるものだけを持ち、足すときは末尾に置く。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

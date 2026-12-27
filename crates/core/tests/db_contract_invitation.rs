@@ -11,8 +11,9 @@ use std::sync::{Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, RegistrationBinding, Rejection, StoreError, WebauthnStateId,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, CredentialId,
+    InvitationIssuance, InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId,
+    Recorded, RegistrationBinding, Rejection, SessionId, StoreError, WebauthnStateId,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -247,6 +248,43 @@ fn debug_does_not_print_secret() {
     assert!(!s.contains(good().expose()), "{s}");
 }
 
+fn issuance(expires_at_ms: i64) -> Option<InvitationIssuance> {
+    let session = SessionId::new(gen_secret("session")).unwrap();
+    let principal = PrincipalId::new(b"admin".to_vec()).unwrap();
+    InvitationIssuance::new(
+        ActingSessionCondition::new(AuthenticatedSession::new(session, principal), 10),
+        PresentedInvitation::new(SecretString::new(good().expose())).unwrap(),
+        Contact::new(format!("{}@example.invalid", gen_secret("contact"))).unwrap(),
+        expires_at_ms,
+    )
+}
+
+#[test]
+fn issuance_requires_an_expiry_after_the_issue_time() {
+    assert!(issuance(9).is_none());
+    assert!(issuance(10).is_none());
+    assert!(issuance(11).is_some());
+}
+
+#[test]
+fn issuance_debug_does_not_print_values() {
+    let i = issuance(11).unwrap();
+    let s = format!("{i:?} {i:#?}");
+    assert!(!s.contains(good().expose()));
+    assert!(!s.contains(i.contact().as_str()));
+    assert!(!s.contains(i.acting_session().session().expose()));
+}
+
+/// 上書きしない保存先の発行は、何も書かず未対応の誤り（HOST-23）。
+#[test]
+fn default_issue_is_unsupported() {
+    let s = Mem::default();
+    let got =
+        block_on(s.issue_invitation(Recorded::new(issuance(11).unwrap(), ChangeKind::Issuance)));
+    assert!(got.is_err());
+    assert!(s.0.lock().unwrap().invitations.is_empty());
+}
+
 /// 発見的な走査（〔仮想〕）。本人を単独で作る口を契約に置かず、招待の消費は redeem_invitation と再招待の redeem_reinvitation だけ。
 #[test]
 fn no_standalone_principal_creation_in_contract() {
@@ -283,13 +321,14 @@ fn no_standalone_principal_creation_in_contract() {
             }
         }
     }
-    // TASK-610 2/8: 再招待の消費（本人を作らない別操作）と、その入力の取り出し口だけが加わる。本人を単独で作る口は上で拒否している。
+    // TASK-610 2/8・TASK-245 1/8: 再招待の消費と招待の発行（どちらも本人を作らない）と、入力の取り出し口だけが加わる。本人を単独で作る口は上で拒否している。
     assert_eq!(
         invit,
         vec![
             "reinvitation".to_string(),
             "redeem_invitation".to_string(),
             "redeem_reinvitation".to_string(),
+            "issue_invitation".to_string(),
         ]
     );
 }

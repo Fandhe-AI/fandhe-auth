@@ -29,7 +29,7 @@ pub enum SessionRotateInjection {
     AfterSave,
 }
 
-/// 値の入れ替えと再認証の記録の失敗の注入点（試験専用。仮称）。
+/// 行の保存・値の入れ替え・再認証の記録の失敗の注入点（試験専用。仮称）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionWriteInjection {
     /// 状態の変更の後、記録の前。

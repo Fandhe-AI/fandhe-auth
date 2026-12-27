@@ -6,10 +6,10 @@
 use super::super::standard_claims::is_standard_scope_claim_name;
 use super::super::{AccessTokenClaimParts, AccessTokenClaims};
 use super::{ScopeClaimMap, ScopeClaimMapConfig};
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
     RegistrationValue as V, ScopeRejection, StatelessExceptionLifetimeMax, grant_scope,
-    load_registrations,
 };
 
 const ROUNDS: usize = 100;

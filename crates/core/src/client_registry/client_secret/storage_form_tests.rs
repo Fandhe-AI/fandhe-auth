@@ -10,9 +10,10 @@ use crate::client_registry::lifetime_limit::{
 };
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
-    RegistrationValue as V, UnknownItem, load_registrations as load_with_limit,
+    RegistrationValue as V, UnknownItem,
 };
 use crate::client_registry::tests::base;
+use crate::client_registry::unbound::load_registrations as load_with_limit;
 use crate::client_registry::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientRegistration, ClientType, TokenEndpointAuthMethod,
 };
@@ -243,7 +244,7 @@ fn secr8_set_with_plain_secret_stores_nothing() {
             Some(bad),
         );
         let e = load(sets.into_iter().map(entry).collect()).err().unwrap();
-        assert_eq!(e.index(), 5);
+        assert_eq!(e.index(), Some(5));
         let LoadFailure::RejectedClientSecretForm(r) = e.failure() else {
             panic!("not a client secret form rejection");
         };

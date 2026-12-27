@@ -23,12 +23,12 @@
 //! - 提供元ごとの項目の対応: `D-2026-12-19-4` の (5)(d)。SAML の暫定を解く扱い: 同 (5)(c)
 //! - 完了のときに、結果と記述子の出所を突き合わせる照合: `TASK-743`
 //! - 必須の能力が 0 件の間の検査（`PLG-24`）: `TASK-745`
-//! - 接続の方式との一致と方式ごとの検査（`PLG-42`・`PLG-43`）: `TASK-743`
+//! - 接続の方式との一致と方式ごとの検査（`PLG-42`・`PLG-43`）: crate 内の `external_login/connection_validate.rs`。公開の口は `TASK-743`
 //! - 契約の版と本体の版の対応: `plugin-contract-versions.md` に記録し `tests/plugin_contract_version_table.rs` が検査する（`LIB-10`・#5217）
 //! - Plugin の実体の保持・`begin`・`complete` の型: `TASK-714` の選定待ち（`D-2026-11-21-8` の D7）
 //! - 登録を凍結する型（起動後に追加を型で止める形）が要るかの判断: #5421（`TASK-738`）で人が決める（未決）
-//! - 接続の重複の検査: `TASK-743`
-//! - 未登録の Plugin の接続での開始の拒否（`PLG-23`）は開始の入口 `begin_external_login` が `contains` で引く。有効化の側の拒否: `TASK-743`
+//! - 接続の重複の検査: crate 内の `external_login/connection_registry.rs`。公開の口は `TASK-743`
+//! - 未登録の Plugin の接続での開始の拒否（`PLG-23`）は開始の入口 `begin_external_login` が `contains` で引く。有効化の側の拒否は `connection_validate`（crate 内）
 //!
 //! 状態: 名前・置き場は提案で、人の確認待ち（`D-2026-11-21-9` の (4)(n)・ACPT-7）。
 //! この module があることは `PLG-23`・`PLG-24` を満たしたことを意味しない。
@@ -127,7 +127,6 @@
 //! ```
 //! 出所を渡さない `new` は方式から決まる出所を使う（互換のため。下の `new` の説明）。
 
-// TODO(TASK-743): 有効化の入口（`validate_connection` と結果を受ける口）で、接続の Plugin を `contains` で引き、未登録なら拒否する（PLG-23）。
 // TODO(TASK-745): 必須の能力の検査を足す（`PLG-24` の期待は緩めない）。
 use std::collections::BTreeSet;
 use std::fmt;
@@ -139,8 +138,7 @@ use crate::external_login::PluginId;
 /// 方式を足す変更は、検査表の行と契約テストの組を同じ変更で足す（`D-2026-11-21-9` の (4)(f)。検査は `make method-add`）。
 /// 検査表は crate 内の `external_login/method_check.rs`。
 ///
-/// 接続の方式との一致と方式ごとの検査は `TASK-743` が担う。そのとき置き場を移すかは `TASK-743` で決める。
-// TODO(TASK-743): 接続の方式との一致と方式ごとの検査。
+/// 接続の方式との一致と方式ごとの検査は crate 内の `external_login/connection_validate.rs`。この型の置き場を移すかは未定（`TASK-743` で決める）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ExternalAuthMethod {
