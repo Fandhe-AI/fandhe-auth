@@ -583,33 +583,33 @@ async fn mismatch_and_duplicate_issue_are_rejected() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (4, 0));
+    assert_eq!((report.executed(), report.failed()), (7, 0));
 
-    // 参照実装に固有の確認: 再保存で行は増えない。未消費は、提示しない別のコード 100 件だけ。
+    // 参照実装に固有の確認: 再保存・同時の保存で行は増えない。未消費は、提示しない別のコード 200 件だけ。
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_codes")
         .fetch_one(&pool)
         .await
         .expect("count");
-    assert_eq!(total, 900);
+    assert_eq!(total, 1300);
     let unconsumed: i64 =
         sqlx::query_scalar("SELECT count(*) FROM auth_codes WHERE consumed = FALSE")
             .fetch_one(&pool)
             .await
             .expect("unconsumed count");
-    assert_eq!(unconsumed, 100);
-    // 発行物は正しい交換の分だけで、再提示した 100 件の分が失効している。
+    assert_eq!(unconsumed, 200);
+    // 発行物は正しい交換の分だけで、再提示した 200 件の分が失効している。
     let issued: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
         .fetch_one(&pool)
         .await
         .expect("issued count");
-    assert_eq!(issued, 400);
+    assert_eq!(issued, 700);
     let live: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM auth_code_issued_tokens WHERE revoked_at_ms IS NULL",
     )
     .fetch_one(&pool)
     .await
     .expect("live count");
-    assert_eq!(live, 300);
+    assert_eq!(live, 500);
 
     pool.close().await;
     running.stop().expect("stops");
@@ -638,7 +638,7 @@ async fn auth_code_issuance_suite_passes_on_postgres() {
     }
 
     // ID ごとの期待件数。件数の合計だけで代えない（AUDB-6）。ADB-3 は 5 ケースで重複する。
-    let expected: [(&str, usize); 10] = [
+    let expected: [(&str, usize); 13] = [
         ("ADB-3", 5),
         ("ADB-3/AUDB-52/success-path", 1),
         ("ADB-3/AUDB-52/replay-path", 1),
@@ -649,12 +649,15 @@ async fn auth_code_issuance_suite_passes_on_postgres() {
         ("OPRV-32/pkce-mismatch", 1),
         ("AUDB-30/duplicate-code-unconsumed", 1),
         ("AUDB-30/duplicate-code-consumed", 1),
+        ("AUDB-10/replay-with-mismatch", 1),
+        ("OPRV-32/mismatch-expired", 1),
+        ("AUDB-30/duplicate-code-concurrent", 1),
     ];
     for (id, n) in expected {
         let got = outcomes.iter().filter(|o| o.id() == id).count();
         assert_eq!(got, n, "case id {id}");
     }
-    assert_eq!(outcomes.len(), 14);
+    assert_eq!(outcomes.len(), 17);
     // 不合格の理由は段・番号・件数だけで、値を含まない（SECR-23〜27）。
     let failed: Vec<&str> = outcomes
         .iter()

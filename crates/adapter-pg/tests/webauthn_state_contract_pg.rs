@@ -65,7 +65,7 @@ async fn concurrent_consume_leaves_every_row_consumed() {
     running.stop().expect("stops");
 }
 
-/// 同じ ID の再保存の拒否（AUDB-9・AUDB-30）を参照実装に流す。
+/// 同じ ID の再保存・同時の保存の拒否（AUDB-9・AUDB-30）を参照実装に流す。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn rejection_cases_pass_on_reference_impl() {
@@ -95,14 +95,14 @@ async fn rejection_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (2, 0));
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
-    // 参照実装に固有の確認: 再保存で行は増えず、全ての行が消費済みのまま。
+    // 参照実装に固有の確認: 再保存・同時の保存で行は増えず、全ての行が消費済みのまま。
     let total: i64 = sqlx::query_scalar("SELECT count(*) FROM webauthn_states")
         .fetch_one(&pool)
         .await
         .expect("count");
-    assert_eq!(total, 200);
+    assert_eq!(total, 300);
     let unconsumed: i64 =
         sqlx::query_scalar("SELECT count(*) FROM webauthn_states WHERE consumed = FALSE")
             .fetch_one(&pool)

@@ -1329,9 +1329,11 @@ fn rejection_tables_have_2_4_and_2_cases_and_unknown_is_a_failure() {
     let (report, _) = run(contract::recovery_code::rejection_cases());
     assert_eq!((report.executed(), report.failed()), (2, 2));
     let (report, _) = run(contract::auth_code::rejection_cases());
-    assert_eq!((report.executed(), report.failed()), (4, 4));
+    assert_eq!((report.executed(), report.failed()), (7, 7));
     let (report, _) = run(contract::webauthn_state::rejection_cases());
-    assert_eq!((report.executed(), report.failed()), (2, 2));
+    assert_eq!((report.executed(), report.failed()), (3, 3));
+    let (report, _) = run(contract::recovery_flow::rejection_cases());
+    assert_eq!((report.executed(), report.failed()), (3, 3));
 }
 
 #[test]

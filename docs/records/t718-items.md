@@ -109,25 +109,25 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | 契約 | 表 | 件数 | 入口が通った実装 | 判定 |
 | --- | --- | --- | --- | --- |
 | `audit` | 5 | 10 | 無し（未実施。表ごとの既存の試験はある） | |
-| `auth_code` | 5 | 10 | `MemoryStore` | |
+| `auth_code` | 6 | 17 | `MemoryStore` | |
 | `credential` | 4 | 4 | `credential_lifecycle_fake` の偽の実装 | |
 | `device_request` | 2 | 8 | `MemoryStore` | |
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
 | `external` | 1 | 6 | `MemoryStore`・第三者役 | |
-| `identity_link` | 5 | 26 | `identity_link_memory` のメモリ実装 | |
-| `invitation` | 3 | 13 | `MemoryStore` | |
+| `identity_link` | 6 | 28 | `identity_link_memory` のメモリ実装 | |
+| `invitation` | 4 | 23 | `MemoryStore` | |
 | `issuance` | 2 | 9 | `MemoryStore` | |
 | `pairwise_id` | 3 | 5 | `pairwise_id_fake` の偽の実装 | |
 | `pending_authz` | 1 | 5 | `MemoryStore` | |
 | `principal` | 1 | 2 | `principal_contact_fake` の偽の実装・第三者役 | |
-| `recovery_code` | 2 | 7 | `MemoryStore` | |
-| `recovery_flow` | 3 | 10 | `recovery_flow_fake` の偽の実装 | |
+| `recovery_code` | 4 | 12 | `MemoryStore` | |
+| `recovery_flow` | 5 | 15 | `recovery_flow_fake` の偽の実装 | |
 | `revocation` | 7 | 27 | `MemoryStore` | |
-| `session` | 15 | 55 | `MemoryStore` を包んだ `Unscoped` | |
+| `session` | 16 | 58 | `MemoryStore` を包んだ `Unscoped` | |
 | `signing_key` | 1 | 3 | `MemoryStore` | |
 | `token` | 10 | 22 | `MemoryStore` | |
 | `type_roundtrip` | 1 | 4 | `type_roundtrip_frame` の偽の実装 | |
-| `webauthn_state` | 1 | 2 | `MemoryStore`・第三者役 | |
+| `webauthn_state` | 2 | 5 | `MemoryStore`・第三者役 | |
 
 ### 見ない範囲と残り
 

@@ -21,6 +21,21 @@ fn block_on<F: Future>(fut: F) -> F::Output {
     }
 }
 
+/// 1 回だけ Pending を返し、同時に出したほかの操作を先に進める（割り込みの位置を決める）。
+async fn yield_once() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Correct,
@@ -34,6 +49,10 @@ enum Mode {
     ExtendsExpiry,
     /// 何も変えずに成功を返す。
     OkWithoutChange,
+    /// 保存が「読んでから書く」2 段で、間に他の保存が割り込める。
+    ReadsThenWrites,
+    /// 同じ ID の行があるときの保存がいつも `Retryable`。
+    AlwaysRetryable,
 }
 
 struct Row {
@@ -47,11 +66,8 @@ struct Fake {
     rows: Mutex<HashMap<Vec<u8>, Row>>,
 }
 
-impl WebauthnStateStore for Fake {
-    fn issue_webauthn_state(
-        &self,
-        state: &WebauthnState,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+impl Fake {
+    fn issue(&self, state: &WebauthnState, absent_when_read: bool) -> Result<(), StoreError> {
         let mut rows = self.rows.lock().unwrap();
         let new = Row {
             expires: state.expires_at_ms(),
@@ -60,7 +76,12 @@ impl WebauthnStateStore for Fake {
         };
         let refused = Err(StoreError::Rejected(Rejection::AlreadyRegistered));
         let key = state.id().as_bytes().to_vec();
-        let result = match (rows.get_mut(&key), self.mode) {
+        if absent_when_read {
+            // 読んだ時点の判断で書くので、後から来た保存が上書きする。
+            rows.insert(key, new);
+            return Ok(());
+        }
+        match (rows.get_mut(&key), self.mode) {
             (None, _) => {
                 rows.insert(key, new);
                 Ok(())
@@ -84,9 +105,24 @@ impl WebauthnStateStore for Fake {
                 refused
             }
             (Some(_), Mode::OkWithoutChange) => Ok(()),
-            (Some(_), Mode::Correct) => refused,
-        };
-        ready(result)
+            (Some(_), Mode::AlwaysRetryable) => Err(StoreError::Retryable),
+            (Some(_), Mode::Correct | Mode::ReadsThenWrites) => refused,
+        }
+    }
+}
+
+impl WebauthnStateStore for Fake {
+    async fn issue_webauthn_state(&self, state: &WebauthnState) -> Result<(), StoreError> {
+        let mut absent = false;
+        if self.mode == Mode::ReadsThenWrites {
+            absent = !self
+                .rows
+                .lock()
+                .unwrap()
+                .contains_key(state.id().as_bytes());
+            yield_once().await;
+        }
+        self.issue(state, absent)
     }
 
     fn consume_webauthn_state(
@@ -123,7 +159,7 @@ fn run(mode: Mode) -> TableRun {
 /// 不合格になったケースの位置（表の順）。理由に値の 16 進が出ないことも確かめる（SECR-23〜27）。
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
-    assert_eq!(r.executed(), 2, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -147,9 +183,16 @@ fn correct_store_passes_all_cases() {
 
 #[test]
 fn every_broken_store_is_detected() {
-    assert_eq!(failed_at(Mode::Overwrites), vec![0, 1]);
+    assert_eq!(failed_at(Mode::Overwrites), vec![0, 1, 2]);
     assert_eq!(failed_at(Mode::RefusesButRevives), vec![1]);
-    assert_eq!(failed_at(Mode::OverwritesUnconsumed), vec![0]);
-    assert_eq!(failed_at(Mode::ExtendsExpiry), vec![0]);
-    assert_eq!(failed_at(Mode::OkWithoutChange), vec![0, 1]);
+    assert_eq!(failed_at(Mode::OverwritesUnconsumed), vec![0, 2]);
+    assert_eq!(failed_at(Mode::ExtendsExpiry), vec![0, 2]);
+    assert_eq!(failed_at(Mode::OkWithoutChange), vec![0, 1, 2]);
+}
+
+/// 位置 2 は同時の保存のケース。
+#[test]
+fn broken_concurrent_save_is_detected() {
+    assert_eq!(failed_at(Mode::ReadsThenWrites), vec![2]);
+    assert_eq!(failed_at(Mode::AlwaysRetryable), vec![0, 1, 2]);
 }

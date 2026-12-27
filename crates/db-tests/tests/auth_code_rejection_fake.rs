@@ -6,6 +6,7 @@ use fandhe_auth_core::db_contract::{
     Recorded, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::auth_code::injection::{AuthCodeRecordReadBack, RecordCounts};
 use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
 use fandhe_auth_db_tests::contract::session::SessionExpirySeed;
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
@@ -30,6 +31,21 @@ fn digest(value: &str) -> u64 {
     let mut h = DefaultHasher::new();
     h.write(value.as_bytes());
     h.finish()
+}
+
+/// 1 回だけ Pending を返し、同時に出したほかの操作を先に進める（割り込みの位置を決める）。
+async fn yield_once() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -61,6 +77,22 @@ enum Mode {
     OkWithoutChange,
     /// 再保存を拒むが、期限だけ上書きする。
     ExtendsExpiry,
+    /// `redirect_uri` を URL の正規化（ホストの小文字化・`:443` と `/./` の除去）をしてから比べる。
+    NormalizesRedirect,
+    /// 提示の不一致で失効の記録を書く。
+    RecordsOnMismatch,
+    /// 消費済みの再提示で、先に提示を照合し、不一致なら失効させずに「消費済み」を返す。
+    MatchesBeforeRevoke,
+    /// 消費済みの行の失効をクライアントで絞り、別のクライアントの再提示では失効させずに「消費済み」を返す。
+    RevokesOnlyForOwnerClient,
+    /// 不一致の再提示だけ、失効させて失効の記録を落とす。
+    DropsRecordOnMismatchedReplay,
+    /// 期限切れのコードへの不一致の提示で、コードを消費する。
+    ConsumesExpiredOnMismatch,
+    /// 保存が「読んでから書く」2 段で、間に他の保存が割り込める。
+    ReadsThenWrites,
+    /// 保存がいつも `Retryable`。
+    AlwaysRetryable,
 }
 
 struct Code {
@@ -76,6 +108,14 @@ struct Fake {
     mode: Mode,
     codes: Mutex<HashMap<u64, Code>>,
     sessions: Mutex<HashMap<u64, i64>>,
+    /// コードごとの（発行の記録, 失効の記録）の件数。
+    records: Mutex<HashMap<u64, (usize, usize)>>,
+}
+
+fn normalize(uri: &str) -> String {
+    uri.replace("RP.example", "rp.example")
+        .replace(":443/", "/")
+        .replace("/./", "/")
 }
 
 impl Fake {
@@ -84,6 +124,7 @@ impl Fake {
             mode,
             codes: Mutex::default(),
             sessions: Mutex::default(),
+            records: Mutex::default(),
         }
     }
 
@@ -94,6 +135,9 @@ impl Fake {
             None => self.mode == Mode::AllowsOmittedRedirect,
             Some(u) if self.mode == Mode::PrefixRedirect => {
                 u.as_str().starts_with(saved) || saved.starts_with(u.as_str())
+            }
+            Some(u) if self.mode == Mode::NormalizesRedirect => {
+                normalize(u.as_str()) == normalize(saved)
             }
             Some(u) => u.as_str() == saved,
         }
@@ -156,21 +200,41 @@ impl Fake {
     ) -> Result<AuthCodeGrant, StoreError> {
         let consumed = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         let mut codes = self.codes.lock().unwrap();
-        let Some(row) = codes.get_mut(&digest(code.secret().expose())) else {
+        let key = digest(code.secret().expose());
+        let Some(row) = codes.get_mut(&key) else {
             return consumed;
         };
+        let matches = presented.client() == row.grant.client()
+            && self.redirect_matches(&row.grant, presented)
+            && self.pkce_matches(&row.grant, presented);
+        let mut records = self.records.lock().unwrap();
         if row.consumed {
+            if self.mode == Mode::MatchesBeforeRevoke && !matches {
+                return consumed;
+            }
+            if self.mode == Mode::RevokesOnlyForOwnerClient
+                && presented.client() != row.grant.client()
+            {
+                return consumed;
+            }
+            let drops = self.mode == Mode::DropsRecordOnMismatchedReplay && !matches;
+            if !drops && row.issued.iter().any(|live| *live) {
+                records.entry(key).or_default().1 += 1;
+            }
             row.issued.iter_mut().for_each(|live| *live = false);
             return consumed;
         }
         let session = self.sessions.lock().unwrap().get(&row.session).copied();
         if now_ms >= row.expires || session.is_none_or(|e| now_ms >= e) {
+            if self.mode == Mode::ConsumesExpiredOnMismatch && !matches {
+                row.consumed = true;
+            }
             return Err(StoreError::Rejected(Rejection::Expired));
         }
-        let matches = presented.client() == row.grant.client()
-            && self.redirect_matches(&row.grant, presented)
-            && self.pkce_matches(&row.grant, presented);
         if !matches {
+            if self.mode == Mode::RecordsOnMismatch {
+                records.entry(key).or_default().1 += 1;
+            }
             if self.mode != Mode::KeepsOnMismatch {
                 row.consumed = true;
             }
@@ -181,16 +245,35 @@ impl Fake {
         }
         row.consumed = true;
         row.issued.push(true);
+        records.entry(key).or_default().0 += 1;
         Ok(row.grant.clone())
     }
 }
 
 impl AuthCodeStore for Fake {
-    fn issue_auth_code(
-        &self,
-        code: &NewAuthCode,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(self.issue(code))
+    async fn issue_auth_code(&self, code: &NewAuthCode) -> Result<(), StoreError> {
+        match self.mode {
+            Mode::AlwaysRetryable
+                if self
+                    .codes
+                    .lock()
+                    .unwrap()
+                    .contains_key(&digest(code.value().secret().expose())) =>
+            {
+                Err(StoreError::Retryable)
+            }
+            Mode::ReadsThenWrites => {
+                let key = digest(code.value().secret().expose());
+                let absent = !self.codes.lock().unwrap().contains_key(&key);
+                yield_once().await;
+                if absent {
+                    // 読んだ時点の判断で書くので、後から来た保存が上書きする。
+                    self.codes.lock().unwrap().remove(&key);
+                }
+                self.issue(code)
+            }
+            _ => self.issue(code),
+        }
     }
 
     fn exchange_auth_code(
@@ -201,6 +284,23 @@ impl AuthCodeStore for Fake {
         _: Recorded<&IssuedTokenSet>,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
         ready(self.exchange(code, presented, now_ms))
+    }
+}
+
+impl AuthCodeRecordReadBack for Fake {
+    fn count_records(
+        &self,
+        code: &AuthCodeValue,
+    ) -> impl Future<Output = Result<RecordCounts, StoreError>> + Send {
+        let records = self.records.lock().unwrap();
+        let (issuance, revocation) = records
+            .get(&digest(code.secret().expose()))
+            .copied()
+            .unwrap_or_default();
+        ready(Ok(RecordCounts {
+            issuance,
+            revocation,
+        }))
     }
 }
 
@@ -250,7 +350,7 @@ fn run(mode: Mode) -> TableRun {
 /// 不合格になったケースの位置（表の順）。理由に値の 16 進が出ないことも確かめる（SECR-23〜27）。
 fn failed_at(mode: Mode) -> Vec<usize> {
     let r = run(mode);
-    assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 7, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -285,10 +385,23 @@ fn every_broken_binding_check_is_detected() {
 
 #[test]
 fn every_broken_reissue_check_is_detected() {
-    assert_eq!(failed_at(Mode::Overwrites), vec![2, 3]);
-    assert_eq!(failed_at(Mode::RefusesButOverwritesGrant), vec![2]);
+    assert_eq!(failed_at(Mode::Overwrites), vec![2, 3, 6]);
+    assert_eq!(failed_at(Mode::RefusesButOverwritesGrant), vec![2, 6]);
     assert_eq!(failed_at(Mode::RefusesButOverwritesSession), vec![2]);
     assert_eq!(failed_at(Mode::RefusesButRevives), vec![3]);
-    assert_eq!(failed_at(Mode::OkWithoutChange), vec![2, 3]);
+    assert_eq!(failed_at(Mode::OkWithoutChange), vec![2, 3, 6]);
     assert_eq!(failed_at(Mode::ExtendsExpiry), vec![2]);
+}
+
+/// 位置 0・1・4・5・6 は提示の照合・再提示・期限切れ・同時の保存のケース。
+#[test]
+fn every_broken_replay_record_and_race_is_detected() {
+    assert_eq!(failed_at(Mode::NormalizesRedirect), vec![0]);
+    assert_eq!(failed_at(Mode::RecordsOnMismatch), vec![0, 1]);
+    assert_eq!(failed_at(Mode::MatchesBeforeRevoke), vec![4]);
+    assert_eq!(failed_at(Mode::RevokesOnlyForOwnerClient), vec![4]);
+    assert_eq!(failed_at(Mode::DropsRecordOnMismatchedReplay), vec![4]);
+    assert_eq!(failed_at(Mode::ConsumesExpiredOnMismatch), vec![5]);
+    assert_eq!(failed_at(Mode::ReadsThenWrites), vec![6]);
+    assert_eq!(failed_at(Mode::AlwaysRetryable), vec![2, 3, 6]);
 }
