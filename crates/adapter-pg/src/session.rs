@@ -44,6 +44,8 @@ const LINEAGE_UNIQUE_KEY: &str = "auth_sessions_session_lineage_id_key";
 const HANDLE_UNIQUE_KEY: &str = "auth_sessions_handle_sha256_key";
 const EXPIRY_AFTER_CREATION_CHECK: &str = "auth_sessions_expiry_after_creation_check";
 const LIFETIME_LIMIT_CHECK: &str = "auth_sessions_lifetime_limit_check";
+/// 表の上限の制約と同じ値（24 時間）。試験で制約の式と照らす。
+pub(crate) const LIFETIME_LIMIT_MS: i64 = 86_400_000;
 
 /// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
 /// `handle_sha256` は個別失効の識別子の鍵なし SHA-256 で、平文は持たない（SESS-29・SECR-23）。NULL の行は個別失効の対象外。
@@ -398,8 +400,8 @@ fn scope_rejection(row: Option<(bool, bool)>) -> Rejection {
     }
 }
 
-/// 期限の 2 つの制約の違反か。復旧の開始の経路も同じ判定で拒否にする。
-pub(crate) fn is_lifetime_violation(code: Option<&str>, constraint: Option<&str>) -> bool {
+/// 期限の 2 つの制約の違反か。
+fn is_lifetime_violation(code: Option<&str>, constraint: Option<&str>) -> bool {
     matches!(
         (code, constraint),
         (
@@ -993,7 +995,7 @@ mod tests {
     #[test]
     fn lifetime_checks_match_the_record_constructor() {
         const CREATED: i64 = 1_000;
-        const LIMIT_MS: i64 = 86_400_000;
+        const LIMIT_MS: i64 = LIFETIME_LIMIT_MS;
         let make = |expires| {
             SessionRecord::at_login(
                 fandhe_auth_core::db_contract::SessionLineageId::new(vec![1]).expect("lineage"),

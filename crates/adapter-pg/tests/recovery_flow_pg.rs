@@ -483,7 +483,7 @@ async fn start_consumes_code_and_issues_one_recovery_session() {
     running.stop().expect("stops");
 }
 
-// SESS-18・AUDB-28: 表の期限の制約に反する開始は確定した拒否で、コードは消費されない。
+// SESS-18・AUDB-28・THRT-25: 上限を超える期限の開始は、コードの正否に依らず同じ確定した拒否で、コードは消費されない。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn start_longer_than_the_lifetime_limit_is_rejected_and_keeps_the_code() {
@@ -495,13 +495,16 @@ async fn start_longer_than_the_lifetime_limit_is_rejected_and_keeps_the_code() {
     let before = snapshot(&pool).await;
 
     let sid = SessionId::new(rand_secret()).expect("sid");
-    let long = RecoveryStart::new(presented(1, 1, &s[0]), sid.clone(), T0 + LIMIT_MS + 1, T0)
-        .expect("start");
-    assert_eq!(
-        flow.start_recovery(rec(long)).await,
-        Err(StoreError::Rejected(Rejection::Expired))
-    );
-    assert_eq!(snapshot(&pool).await, before);
+    let wrong = rand_secret();
+    for secret in [&s[0], &wrong] {
+        let long = RecoveryStart::new(presented(1, 1, secret), sid.clone(), T0 + LIMIT_MS + 1, T0)
+            .expect("start");
+        assert_eq!(
+            flow.start_recovery(rec(long)).await,
+            Err(StoreError::Rejected(Rejection::Expired))
+        );
+        assert_eq!(snapshot(&pool).await, before);
+    }
 
     // 同じコードは未消費のままで、ちょうど上限の開始は通る。
     let exact = RecoveryStart::new(presented(1, 1, &s[0]), sid, T0 + LIMIT_MS, T0).expect("start");
