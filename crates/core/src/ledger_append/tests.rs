@@ -903,24 +903,6 @@ impl LedgerApplicationStore for Marks {
     }
 }
 
-/// 印の適用を上書きしない保存先。
-struct WithoutMarks;
-
-impl LedgerApplicationStore for WithoutMarks {
-    fn applied_ledger_seq(
-        &self,
-    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
-    }
-
-    fn reapply_ledger_records(
-        &self,
-        _: &LedgerReapplyBatch,
-    ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
-    }
-}
-
 fn mark_at<A: LedgerApplicationStore>(
     ledger: &CountingLedger,
     application: &A,
@@ -934,7 +916,8 @@ fn mark_at<A: LedgerApplicationStore>(
     block_on(append_automatic_mark(write, application))
 }
 
-// 周期を回すのは組込み先なので、時刻を注入して周期ごとの呼び出しを模擬する。
+// 周期を回すのは組込み先。ここで確かめるのは 1 回の呼び出しが印 1 件と番号 1 つになることだけで、
+// 周期の間隔は試験側が渡す時刻であり、入口は設定値を読まない（値の確認は getter の分）。
 #[test]
 fn audb70_each_period_appends_one_mark_and_consumes_one_number() {
     let shortened = AuthConfig::new().with_ledger_mark_interval(Duration::from_secs(30));
@@ -982,13 +965,4 @@ fn audb70_db_failure_of_a_mark_is_returned_without_retry() {
     );
     assert_eq!(ledger.calls(), 1);
     assert_eq!(marks.applied.lock().unwrap().len(), 1);
-}
-
-#[test]
-fn audb70_store_without_mark_support_never_succeeds() {
-    let ledger = CountingLedger::default();
-    assert_eq!(
-        mark_at(&ledger, &WithoutMarks, 1),
-        Err(LedgerWriteError::Update(StoreError::Unknown))
-    );
 }

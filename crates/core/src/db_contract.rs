@@ -299,6 +299,9 @@
 //!     }
 //! }
 //! impl LedgerApplicationStore for Unit {
+//!     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //!     fn applied_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }

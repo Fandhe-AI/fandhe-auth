@@ -399,7 +399,8 @@ impl AuthConfig {
 
     /// 台帳の印を追記する周期（`AUDB-70`・`ORST-21`）を設定する。上限は 1 分。
     ///
-    /// 本体は周期を回さない。組込み先がこの周期ごとに印の追記を呼ぶ。
+    /// 本体は周期を回さない。周期ごとに印を追記するのは組込み先の担当だが、追記の公開の入口はまだ無く、
+    /// この値を設定しても印は追記されない。
     #[must_use]
     pub fn with_ledger_mark_interval(mut self, value: Duration) -> Self {
         self.ledger_mark_interval = value;
