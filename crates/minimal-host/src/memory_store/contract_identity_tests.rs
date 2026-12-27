@@ -3,10 +3,10 @@
 use std::cell::RefCell;
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, CredentialEnrollment, CredentialId, CredentialRevocation, CredentialStore,
-    ExternalIdentityLink, ExternalIdentityUnlink, NewCredential, PrincipalHandle, PrincipalId,
-    PrincipalRole, PrincipalStore, Recorded, Rejection, RevocationStore, RoleAssignment,
-    StoreError,
+    ChangeKind, Contact, ContactRegistration, CredentialEnrollment, CredentialId,
+    CredentialRevocation, CredentialStore, ExternalIdentityLink, ExternalIdentityUnlink,
+    NewCredential, PrincipalHandle, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
+    Rejection, RevocationStore, RoleAssignment, StoreError,
 };
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{self, WatchWindow};
@@ -15,11 +15,13 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::{
     self, IdentityLinkInjection, IdentityLinkRecordCounts,
 };
 use fandhe_auth_db_tests::contract::identity_link::{self, summary, unlink};
+use fandhe_auth_db_tests::contract::principal::profile;
 use fandhe_auth_db_tests::contract::{enrollment, principal};
 
 use super::contract_tests::{block_on, run_table};
 use super::credential::{CredentialRow, add_credential};
-use super::identity::LinkInjection;
+use super::identity::{LinkInjection, PrincipalInjection};
+use super::records::Target;
 use super::redemption::PrincipalRow;
 use super::{MemoryStore, State};
 
@@ -55,8 +57,56 @@ impl principal::PrincipalContactProbe for MemoryStore {
         Ok(principals
             .iter()
             .filter_map(|p| state.principals.get(p))
-            .filter(|row| row.contact.as_ref() == Some(contact))
+            .filter(|row| row.contact.as_ref().map(Contact::as_str) == Some(contact.as_str()))
             .count())
+    }
+}
+
+impl profile::PrincipalProfileReadBack for MemoryStore {
+    async fn principal_profile(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<profile::PrincipalProfileRows, StoreError> {
+        let state = self.lock()?;
+        let row = state.principals.get(principal);
+        let target = Target::Principal(principal.clone());
+        Ok(profile::PrincipalProfileRows {
+            principals: usize::from(row.is_some()),
+            contacts: row.map_or(0, |r| usize::from(r.contact.is_some())),
+            roles: row.and_then(|r| r.role).into_iter().collect(),
+            records: state
+                .changes
+                .iter()
+                .filter(|c| c.target == target)
+                .map(|c| c.kind)
+                .collect(),
+        })
+    }
+}
+
+fn principal_point(at: profile::PrincipalWriteInjection) -> PrincipalInjection {
+    match at {
+        profile::PrincipalWriteInjection::AfterState => PrincipalInjection::AfterState,
+        profile::PrincipalWriteInjection::AfterRecord => PrincipalInjection::AfterRecord,
+        profile::PrincipalWriteInjection::RecordWrite => PrincipalInjection::RecordWrite,
+    }
+}
+
+impl profile::PrincipalWriteInterrupted for MemoryStore {
+    async fn register_principal_contact_interrupted(
+        &self,
+        registration: Recorded<ContactRegistration>,
+        at: profile::PrincipalWriteInjection,
+    ) -> Result<(), StoreError> {
+        self.put_contact(registration, Some(principal_point(at)))
+    }
+
+    async fn assign_principal_role_interrupted(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+        at: profile::PrincipalWriteInjection,
+    ) -> Result<(), StoreError> {
+        self.put_role(assignment, Some(principal_point(at)))
     }
 }
 

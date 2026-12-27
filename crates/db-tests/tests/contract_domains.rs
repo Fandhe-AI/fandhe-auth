@@ -1172,6 +1172,13 @@ fn principal_table_has_two_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn principal_profile_table_has_thirteen_cases_and_unknown_is_a_failure() {
+    // 準備・操作の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::principal::profile::profile_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (13, 13, 13));
+}
+
+#[test]
 fn session_connection_revocation_table_has_four_cases_and_unknown_is_a_failure() {
     // seed の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::connection_revocation_cases());

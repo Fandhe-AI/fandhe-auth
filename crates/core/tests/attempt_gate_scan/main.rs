@@ -3,6 +3,7 @@
 //! 範囲は `crates/*/src` のうち試験専用でない全 crate（`#[cfg(test)]` を除く）。外す口は置かない。
 //! G1 検証の関数の候補（`self` の受け手・戻り値・公開の定数・再輸出の名前も見る）は、口を引数に取るか固定の表にあること。G2 口の答えを外へ出さない・持たない。
 //! G3 前段を通ったことを示す型（定義は欄が非公開の struct）と、口を取る関数（囲みで取る形を含む）の戻り値を固定し、口を持つ公開の型を置かない。G4 `InviteLookup` を公開しない（#7982）。
+//! G5 本番に口の実装と `admit` の既定の本体を置かず、G6 `AttemptDecision::Allow` を作らない（`port.rs`。5/8）。組込み先の実装の計数は外。
 //! 表の区分 `Pending` は利用者の判定待ちで、「0 件」はこれを除いた件数。`HOST-26` は検討中のまま（`ACPT-7`）。
 //!
 //! 限界（詳細は `docs/records/attempt-gate-scan-task-815.md`）: マクロが組み立てる名前・外部 crate の型と trait の実装の引数は見えない。
@@ -12,9 +13,11 @@
 //! 〔仮想〕の静的な走査で、人のレビュー（`TASK-83`）の代わりにならない。規則 ID と表の形は案で人の確認待ち。
 
 mod lex;
+mod port;
 mod production;
 mod selftest;
 mod table;
+mod types;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -128,6 +131,8 @@ struct Unit {
     /// 本番の宣言が指す mod。
     mods: Vec<String>,
     whole_file_is_test: bool,
+    /// 本番の字句の列。
+    tokens: Vec<String>,
 }
 
 /// crate の根か（`crate/src/..` の形のパス。拡張子は除く）。`src/bin` の直下は、どれも根になりうる。
@@ -169,6 +174,7 @@ fn unit(path: &str, src: &str) -> Result<Unit, String> {
             test_mods,
             mods: full(&p.mods),
             whole_file_is_test: p.whole_file_is_test,
+            tokens: p.tokens,
         })
     };
     read().map_err(|e| format!("{path}: {e}"))
@@ -356,6 +362,8 @@ struct Report {
     /// 表を要らない `new`（戻り値が型そのもの）の数。
     constructors: usize,
     public_funcs: usize,
+    /// `match` の腕の `AttemptDecision::Allow` の数。
+    allow_arms: usize,
 }
 
 fn judge(all: &[&Unit]) -> Report {
@@ -367,7 +375,9 @@ fn judge(all: &[&Unit]) -> Report {
         bad: Vec::new(),
         constructors: 0,
         public_funcs: 0,
+        allow_arms: 0,
     };
+    r.allow_arms = port::check(&units, &mut r.bad);
     let mut rows: Vec<(&str, &str, &str)> = TABLE.iter().map(|x| (x.0, x.1, x.2)).collect();
     let mut gated = GATED.to_vec();
     let mut lookup = 0;
@@ -630,6 +640,8 @@ fn host26_public_verifiers_take_the_attempt_gate() {
     );
     assert!(r.public_funcs >= 1150, "公開の関数が少ない");
     assert!(r.constructors >= 13, "構築子が少ない");
+    // G6 の除く形が実物に当たっていること。
+    assert!(r.allow_arms >= 1, "`match` の腕の Allow が無い");
 }
 
 #[test]

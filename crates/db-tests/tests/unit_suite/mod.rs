@@ -44,6 +44,10 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkRecordC
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkPasskeyRevocationSeed;
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileReadBack;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileRows;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInjection;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInterrupted;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordCounts;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordReadBack;
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
@@ -397,6 +401,31 @@ impl TypeRoundTrip for Unit {
         &self,
         _: &[String],
     ) -> impl Future<Output = Result<Vec<String>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl PrincipalProfileReadBack for Unit {
+    fn principal_profile(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<PrincipalProfileRows, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl PrincipalWriteInterrupted for Unit {
+    fn register_principal_contact_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::ContactRegistration>,
+        _: PrincipalWriteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn assign_principal_role_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::RoleAssignment>,
+        _: PrincipalWriteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
