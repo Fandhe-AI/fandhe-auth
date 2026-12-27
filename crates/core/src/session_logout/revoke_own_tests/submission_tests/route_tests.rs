@@ -197,8 +197,7 @@ fn thrt25_refusals_stay_uniform_on_any_configured_route() {
         let route = configured(raw);
         let model = Model::default();
         let s = log_in(&model, 0);
-        let unknown =
-            SessionHandle::new(SecretString::new("unknown".to_owned())).expect("non-empty");
+        let unknown = SessionHandle::new("A".repeat(22)).expect("canonical");
         for handle in [handle_of(&model, &s.stranger), unknown] {
             let recorder = Recorder::new(&model, session_of(&model, &s.current));
             let got = dispatch(

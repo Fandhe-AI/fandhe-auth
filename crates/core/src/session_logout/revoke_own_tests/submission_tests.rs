@@ -160,7 +160,7 @@ fn another_principals_handle_in_a_submission_is_refused_like_an_unknown_one() {
     let s = log_in(&model, 0);
     let (stranger, calls) = send_as_owner(&model, &s, handle_of(&model, &s.stranger));
     assert!(stranger == Outcome::Refused(RevokeOwnSessionError::Refused) && calls == 1);
-    let unknown = SessionHandle::new(SecretString::new("unknown".to_owned())).expect("non-empty");
+    let unknown = SessionHandle::new("A".repeat(22)).expect("canonical");
     let (got, _) = send_as_owner(&model, &s, unknown);
     assert!(got == stranger, "same refusal");
     assert!(

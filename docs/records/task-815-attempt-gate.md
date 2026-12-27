@@ -246,4 +246,4 @@
 - 照会の契約は `crates/core/src/db_contract/invitation.rs` の doc、表は `contract::invitation::lookup`（5 件）。失効の行は、置く操作が契約に無いので表では見ない。
 - 残る限界: 組込み先の口が許可を使い回すこと、`find_invitation` を直接呼んで口を通らないことは、型で防げない。`find_invitation` は走査の表で判定待ち。
 - 走査の G3 の例外は 1 件だけ（`core/src/invitation.rs`・`VerifiedInvitation`・`invitation`）。理由は、後の段が検証した値を使うため。最後の結果の型は「前段を通らずに使える公開の口が 0 個」に数えない。
-- 走査の表は 189 行から 190 行（`decide_invite_start` を外し、`VerifiedInvitation::invitation` と `find_invitation` を足した）。判定待ちは 35 のまま。
+- 走査の表は 187 行から 188 行（`decide_invite_start` を外し、`VerifiedInvitation::invitation` と `find_invitation` を足した）。判定待ちは 35 のまま。

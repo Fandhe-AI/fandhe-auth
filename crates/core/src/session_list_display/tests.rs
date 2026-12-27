@@ -11,8 +11,9 @@ use super::{
 };
 use crate::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
-    Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+    Rejection, SessionAuthentication, SessionHandle, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
+    StoreError,
 };
 
 pub(super) type Listed = Result<Vec<PrincipalSessionSummary>, StoreError>;
@@ -411,6 +412,7 @@ fn loosened_implementations_are_detected() {
                 created_at_ms: s.created_at_ms(),
                 last_active_at_ms: s.last_active_at_ms(),
                 is_current: s.is_current(),
+                handle: s.handle().cloned(),
             })
             .collect();
         SessionListDisplay::Shown(SessionListView { rows })
@@ -420,7 +422,7 @@ fn loosened_implementations_are_detected() {
     assert!(violations(ignores_current_count).contains(&"two current"));
 }
 
-// UISF-9: いま持つ行の欄を固定する（識別子・ブラウザと OS・国は未決の残り）。欄を足すとこの分解がコンパイルできなくなる。
+// UISF-9: いま持つ行の欄を固定する（ブラウザと OS・国は未決の残り）。欄を足すとこの分解がコンパイルできなくなる。
 #[test]
 fn row_carries_only_the_listed_items() {
     let view = shown(decide(Ok(vec![summary(5, NOW + 1, true)]), NOW));
@@ -431,9 +433,36 @@ fn row_carries_only_the_listed_items() {
         created_at_ms,
         last_active_at_ms,
         is_current,
-    } = *row;
+        handle,
+    } = row;
+    let (created_at_ms, last_active_at_ms, is_current) =
+        (*created_at_ms, *last_active_at_ms, *is_current);
+    assert!(
+        handle.is_none() && row.handle().is_none(),
+        "no made-up handle"
+    );
     assert!(created_at_ms == 5 && last_active_at_ms == 7 && is_current);
     assert!(row.created_at_ms() == 5 && row.last_active_at_ms() == 7 && row.is_current());
+}
+
+// SESS-29・SESS-37: 行は store が返した識別子をそのまま持ち、無い行は `None` のままで、`Debug` に出ない。
+#[test]
+fn row_keeps_the_listed_handle_without_showing_it() {
+    let text = format!("{}A", "h".repeat(21));
+    let handle = SessionHandle::new(text.clone()).expect("canonical");
+    let listed = vec![
+        summary(5, NOW + 1, true).with_handle(handle),
+        summary(6, NOW + 1, false),
+    ];
+    let display = decide(Ok(listed), NOW);
+    let shown_text = format!("{display:?}{display:#?}");
+    assert!(!shown_text.contains(&text), "handle leaked");
+    let view = shown(display);
+    let [with, without] = view.rows() else {
+        panic!("two rows");
+    };
+    assert!(with.handle().is_some_and(|h| h.as_str() == text), "kept");
+    assert!(without.handle().is_none(), "no made-up handle");
 }
 
 // SECR-23: 結果の `Debug` にセッション ID と本人 ID が出ない。

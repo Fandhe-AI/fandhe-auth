@@ -157,6 +157,8 @@
 - 読み出し（4 行）: `InvitationIssuance` の `acting_session`・`contact`・`expires_at_ms`・`invitation`。
 - 契約テストの部品（3 行）: `InvitationIssueReadBack::count_invitation_rows`・`InvitationInterruptedIssue::issue_invitation_interrupted`・`InvitationInterleavedRevocation::issue_invitation_with_interleaved_revocation`。
 
+追記（#7952）: `SessionHandle` の 2 行を消して 187 行になった。詳細は `task-231-list-handle.md`。
+
 ## 5/8 口の実装と許可を作る箇所（#6480）
 
 対象は `HOST-26`（Must・検討中）。走査は判定ではなく、ステータスは変えない（`ACPT-7`・`CG-2`）。

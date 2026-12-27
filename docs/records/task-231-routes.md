@@ -29,7 +29,7 @@
 |---|---|---|---|
 | 1 | `session_logout::revoke_current_session` | ページの種類なら 303（注 1） | 経路・Gate の登録・form・Cookie の消去の送出・遷移 |
 | 2 | `session_logout::revoke_other_sessions` | ページの種類なら 303（注 1） | 経路・Gate の登録・form・遷移 |
-| 3 | `session_list_display::session_list_display` | ページ 303（`SESS-4`・`SESS-44`） | 経路・描画・ヘッダ。行の識別子は #7952 で未了 |
+| 3 | `session_list_display::session_list_display` | ページ 303（`SESS-4`・`SESS-44`） | 経路・描画・ヘッダ。行の識別子は #7952 で未了（→ 2026-12-26: 型と一覧の行の欄は入った。保存先が一覧で返す部分は未了。[`task-231-list-handle.md`](task-231-list-handle.md)） |
 | 4 | `session_logout::revoke_own_session`（経路名の型は `OwnRevokeRoute`） | 拒否（`SESS-29`）。状態コードは未定 | 設定の値の読み込み・経路と Gate の登録・form |
 | 5 | `session_value::authenticate_presented_session`・`SessionAuthError::unauthenticated_status` | API 401（`SESS-44`） | 経路と応答は `TASK-217`（#2057） |
 

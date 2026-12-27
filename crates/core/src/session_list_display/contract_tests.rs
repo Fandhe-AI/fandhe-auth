@@ -41,6 +41,7 @@ fn shown_row(created: i64, is_current: bool) -> SessionListRow {
         created_at_ms: created,
         last_active_at_ms: created + 2,
         is_current,
+        handle: None,
     }
 }
 
@@ -326,6 +327,7 @@ impl Rules {
                 created_at_ms: session.created_at_ms(),
                 last_active_at_ms: session.last_active_at_ms(),
                 is_current: session.is_current(),
+                handle: session.handle().cloned(),
             });
         }
         match (self.current, current) {
