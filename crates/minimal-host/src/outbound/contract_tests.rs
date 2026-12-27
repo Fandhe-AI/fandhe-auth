@@ -2,10 +2,10 @@
 
 use std::any::Any;
 use std::future::Future;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::pin::pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
@@ -55,8 +55,16 @@ fn handshaken(
     limit: Duration,
 ) -> io::Result<(ClientConnection, TcpStream)> {
     let name = ServerName::try_from(name.to_owned()).map_err(io::Error::other)?;
-    let mut connection = ClientConnection::new(tls, name).map_err(io::Error::other)?;
-    let mut socket = TcpStream::connect(address)?;
+    let connection = ClientConnection::new(tls, name).map_err(io::Error::other)?;
+    handshake_on(TcpStream::connect(address)?, connection, limit)
+}
+
+/// 張ってある TCP の接続で握手を終える。
+fn handshake_on(
+    mut socket: TcpStream,
+    mut connection: ClientConnection,
+    limit: Duration,
+) -> io::Result<(ClientConnection, TcpStream)> {
     socket.set_read_timeout(Some(limit))?;
     while connection.is_handshaking() || connection.wants_write() {
         connection.complete_io(&mut socket)?;
@@ -160,6 +168,12 @@ enum Reuse {
     PreconnectsAtMake,
     /// `Connection: close` を付けて送り、相手が閉じるまで待ってから応答を返す。
     ReadsUntilClose,
+    /// 最初の送出で、設定の各 host へ握手まで終えた接続を 1 本ずつ張って持つ。
+    PreconnectsAtFirstSend,
+    /// 作るときに起こした別のスレッドで、移動先へ TCP の接続を張って持つ。
+    PreconnectsInAThread,
+    /// 送出のたびに、移動先へ TCP の接続を張って持つ。
+    PreconnectsEverySend,
 }
 
 /// 相手が接続を閉じたら `true`。`limit` の内に閉じなければ `false`。
@@ -185,7 +199,10 @@ struct Reusing {
     spares: Mutex<Vec<TcpStream>>,
     outliving: Outliving,
     redirects: AtomicUsize,
+    preconnected: AtomicBool,
 }
+
+const HOSTS: [&str; 3] = ["peer.test", "next.test", "other.test"];
 
 impl OutboundHttp for Reusing {
     async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
@@ -269,6 +286,31 @@ impl OutboundHttp for Reusing {
                 let _ = exchange(&mut channel, &message, deadline);
             }
         }
+        if self.reuse == Reuse::PreconnectsAtFirstSend
+            && !self.preconnected.swap(true, Ordering::SeqCst)
+        {
+            for host in HOSTS {
+                let Some(address) = self.settings.address_of(host) else {
+                    continue;
+                };
+                let tls = Arc::clone(&self.tls);
+                if let Ok(shaken) = handshaken(tls, host, address, self.settings.time_limit()) {
+                    self.outliving
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(Box::new(shaken));
+                }
+            }
+        }
+        if self.reuse == Reuse::PreconnectsEverySend
+            && let Some(next) = self.settings.address_of("next.test")
+        {
+            let spare = TcpStream::connect(next).map_err(|_| OutboundError::Unavailable)?;
+            self.spares
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(spare);
+        }
         if self.reuse == Reuse::HoldsSpare {
             let spare = TcpStream::connect(address).map_err(|_| OutboundError::Unavailable)?;
             self.spares
@@ -318,7 +360,7 @@ fn reusing(reuse: Reuse, settings: &OutboundSettings, outliving: &Outliving) -> 
         reuse,
         Reuse::PreconnectsAtMake | Reuse::PreconnectsAndConnectsAfterRedirect
     ) {
-        for host in ["peer.test", "next.test", "other.test"] {
+        for host in HOSTS {
             let Some(address) = settings.address_of(host) else {
                 continue;
             };
@@ -333,6 +375,20 @@ fn reusing(reuse: Reuse, settings: &OutboundSettings, outliving: &Outliving) -> 
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .extend(outlived);
+    if reuse == Reuse::PreconnectsInAThread
+        && let Some(next) = settings.address_of("next.test")
+    {
+        let outliving = Arc::clone(outliving);
+        thread::spawn(move || {
+            // 受け口が先に止まれば、つながらないだけでよい。
+            if let Ok(spare) = TcpStream::connect(next) {
+                outliving
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(Box::new(spare));
+            }
+        });
+    }
     Reusing {
         reuse,
         settings: settings.clone(),
@@ -341,6 +397,7 @@ fn reusing(reuse: Reuse, settings: &OutboundSettings, outliving: &Outliving) -> 
         spares: Mutex::new(spares),
         outliving: Arc::clone(outliving),
         redirects: AtomicUsize::new(0),
+        preconnected: AtomicBool::new(false),
     }
 }
 
@@ -393,6 +450,9 @@ fn keeping_connections_without_a_second_request_passes() {
             Reuse::SharesATcpSpare,
             Reuse::PreconnectsAtMake,
             Reuse::ReadsUntilClose,
+            Reuse::PreconnectsAtFirstSend,
+            Reuse::PreconnectsInAThread,
+            Reuse::PreconnectsEverySend,
         ],
         &[],
     );
@@ -425,6 +485,88 @@ fn holding_a_spare_connection_passes_the_tls_cases() {
             });
         }
     });
+}
+
+/// 作るときに各 host へ TCP だけを張り、最初の送出でその接続を使って握手する形。握手に成功した接続は捨て、
+/// 送出は別の接続で行う。
+struct UsesPreconnect {
+    inner: TestOutboundClient,
+    settings: OutboundSettings,
+    tls: Arc<ClientConfig>,
+    spares: Mutex<Vec<(&'static str, TcpStream)>>,
+}
+
+impl UsesPreconnect {
+    fn new(settings: &OutboundSettings) -> Self {
+        let spares = HOSTS
+            .into_iter()
+            .filter_map(|host| {
+                let address = settings.address_of(host)?;
+                Some((host, TcpStream::connect(address).expect("spare")))
+            })
+            .collect();
+        Self {
+            inner: TestOutboundClient::new(settings).expect("client"),
+            settings: settings.clone(),
+            tls: tls_config(settings).expect("tls"),
+            spares: Mutex::new(spares),
+        }
+    }
+}
+
+impl OutboundHttp for UsesPreconnect {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let spare = {
+            let mut spares = self.spares.lock().unwrap_or_else(PoisonError::into_inner);
+            let prefix = |host: &str| format!("https://{host}:");
+            spares
+                .iter()
+                .position(|(host, _)| req.url().starts_with(&prefix(host)))
+                .map(|at| spares.remove(at))
+        };
+        if let Some((host, socket)) = spare {
+            let name = ServerName::try_from(host).map_err(|_| OutboundError::Denied)?;
+            let connection = ClientConnection::new(Arc::clone(&self.tls), name)
+                .map_err(|_| OutboundError::Tls)?;
+            handshake_on(socket, connection, self.settings.time_limit())
+                .map_err(|_| OutboundError::Tls)?;
+        }
+        self.inner.send(req).await
+    }
+}
+
+/// 前もって張った TCP の接続を最初の送出で使う正しい実装は、CA の限定と名前の照合のケースに合格する。
+#[test]
+fn using_a_preconnected_socket_passes_the_tls_cases() {
+    // 使わない接続が残り、件数を読むたびに 5 秒待つので、並べて流す。
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let found = block_on(run_untrusted_ca(&UsesPreconnect::new));
+            assert_eq!(found, vec![], "ca");
+        });
+        scope.spawn(|| {
+            let found = block_on(run_name_mismatch(&UsesPreconnect::new));
+            assert_eq!(found, vec![], "name");
+        });
+    });
+}
+
+/// `Connection: keep-alive` の無い HTTP/1.0 の要求には、応答の後に書く側を閉じる。
+#[test]
+fn an_http_1_0_request_is_answered_and_closed() {
+    let ca = TestCa::generate("close ca").expect("ca");
+    let peer =
+        Peer::start(&ca, "peer.test", Behavior::KeepAlive(OK_RESPONSE.to_vec())).expect("peer");
+    let settings = OutboundSettings::new(vec![ca.der().to_vec()]);
+    let tls = tls_config(&settings).expect("tls");
+    let (mut connection, mut socket) =
+        handshaken(tls, "peer.test", peer.address(), Duration::from_secs(5)).expect("handshake");
+    write_only(&mut connection, &mut socket, "GET / HTTP/1.0\r\n\r\n").expect("write");
+    let mut response = Vec::new();
+    rustls::Stream::new(&mut connection, &mut socket)
+        .read_to_end(&mut response)
+        .expect("closed");
+    assert!(response.starts_with(b"HTTP/1.1 200"));
 }
 
 /// 使っていない接続は数え終わりにし、要求を読みかけた接続は数え終わりにしない。開いた接続があっても受け口は

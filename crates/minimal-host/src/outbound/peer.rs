@@ -53,7 +53,7 @@ pub(super) enum Behavior {
         extra: Vec<u8>,
         signal: Arc<AtomicBool>,
     },
-    /// 接続を閉じず、要求を読むたびにこの応答を返す。`Connection: close` の要求には応答の後に書く側だけを
+    /// 接続を閉じず、要求を読むたびにこの応答を返す。`Connection: close` の要求（`keep-alive` の無い HTTP/1.0 を含む）には応答の後に書く側だけを
     /// 閉じ、読みは続けて後の要求を数える。
     KeepAlive(Vec<u8>),
     /// 要求を読んで黙る。
@@ -67,6 +67,8 @@ struct Counters {
     connections: AtomicUsize,
     handshakes: AtomicUsize,
     requests: AtomicUsize,
+    /// 1 バイト以上を送ってきた接続の件数。
+    spoken: AtomicUsize,
     /// 要求を読み終えた時刻（時刻順）。
     arrivals: Mutex<Vec<Instant>>,
     /// 宛先の末尾が番号の要求の、番号と読み終えた時刻。
@@ -115,6 +117,8 @@ struct Progress {
     empty_since: Option<Instant>,
     /// 最後にバイトを受けた時刻（受けていなければ受け付けた時刻）。
     received_at: Instant,
+    /// 1 バイト以上を受けた。
+    spoke: bool,
 }
 
 impl Progress {
@@ -149,7 +153,12 @@ impl Read for Watched<'_> {
                 }
                 other => {
                     if other.as_ref().is_ok_and(|count| *count > 0) {
-                        Progress::of(self.progress).received_at = Instant::now();
+                        let mut progress = Progress::of(self.progress);
+                        progress.received_at = Instant::now();
+                        if !progress.spoke {
+                            progress.spoke = true;
+                            self.counters.spoken.fetch_add(1, Ordering::SeqCst);
+                        }
                     }
                     return other;
                 }
@@ -267,6 +276,7 @@ impl Peer {
                     done: false,
                     empty_since: None,
                     received_at: Instant::now(),
+                    spoke: false,
                 }));
                 shared
                     .progress
@@ -391,6 +401,11 @@ impl Peer {
 
     pub(super) fn closed_connections(&self) -> usize {
         self.counters.closed.load(Ordering::SeqCst)
+    }
+
+    /// 1 バイト以上を送ってきた接続の件数。
+    pub(super) fn spoken_connections(&self) -> usize {
+        self.counters.spoken.load(Ordering::SeqCst)
     }
 
     pub(super) fn requests(&self) -> usize {
@@ -629,7 +644,7 @@ struct Received {
     /// 本文（chunked は復号後）が期待と違うか、本文の終わりの後に余りがあるか、
     /// `chunked` 以外の `Transfer-Encoding` を含む。
     altered: bool,
-    /// `Connection` のヘッダに `close` がある。
+    /// `Connection` のヘッダに `close` があるか、`keep-alive` の無い HTTP/1.0 の要求。
     close_requested: bool,
 }
 
@@ -668,13 +683,21 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
             };
             if let Some(body) = body {
                 let other_coding = !(codings.is_empty() || codings == ["chunked"]);
-                return Ok(Received {
-                    close_requested: fields().any(|(name, value)| {
+                let connection_option = |wanted: &str| {
+                    fields().any(|(name, value)| {
                         name.trim().eq_ignore_ascii_case("connection")
                             && value
                                 .split(',')
-                                .any(|option| option.trim().eq_ignore_ascii_case("close"))
-                    }),
+                                .any(|option| option.trim().eq_ignore_ascii_case(wanted))
+                    })
+                };
+                let old_version = head
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.trim_end().ends_with("HTTP/1.0"));
+                return Ok(Received {
+                    close_requested: connection_option("close")
+                        || (old_version && !connection_option("keep-alive")),
                     number: request_number(&head),
                     content_encoded: body.encoded_trailer
                         || fields().any(|(name, _)| is_content_encoding(name)),
