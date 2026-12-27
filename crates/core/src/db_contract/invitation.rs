@@ -469,6 +469,7 @@ impl fmt::Debug for RegistrationReplay {
 ///
 /// 破壊的変更（TASK-610 2/8）: 必須メソッド `redeem_reinvitation` を足した。既存の実装者は足さないとコンパイルできない。
 /// 破壊的変更（TASK-610 4/8）: 必須メソッド `record_registration_attempt`・`match_registration_attempt` を足した。同様に足さないとコンパイルできない。
+/// 破壊的変更（TASK-815）: 必須メソッド `find_invitation` を足した。同様に足さないとコンパイルできない。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
