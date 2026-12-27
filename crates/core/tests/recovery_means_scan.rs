@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use fandhe_auth_core::recovery_screen::RecoveryPath;
 
-const RECOVERY_WORDS: [&str; 19] = [
+const RECOVERY_WORDS: [&str; 20] = [
     "RecoveryFlowStore",
     "RecoveryStart",
     "RecoveryCompletion",
@@ -33,6 +33,7 @@ const RECOVERY_WORDS: [&str; 19] = [
     "start_recovery_with_verified_codes",
     "VerifiedRecoveryCode",
     "RecoveryConfirmationAccepted",
+    "RecoveryRequestId",
 ];
 
 // このほかに `External` で始まる識別子と、`EXTERNAL_PARTS` を含む識別子も外部ログインの側とする。
@@ -359,6 +360,7 @@ fn scanner_detects_snake_case_and_issue_side_violations() {
         "start_recovery_with_verified_codes",
         "VerifiedRecoveryCode",
         "RecoveryConfirmationAccepted",
+        "RecoveryRequestId",
     ] {
         let module = "external_login/session_acr.rs";
         let files = inject(module, &format!("fn f() {{ {word}(); }}\n"));
