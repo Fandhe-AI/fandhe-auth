@@ -18,7 +18,9 @@ use fandhe_auth_core::db_contract::{
     SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError, TokenStore,
 };
 
-use super::digest::{Digest, session_id_of, sha256, sha256_session, sha256_value_hash};
+use super::digest::{
+    Digest, session_id_of, sha256, sha256_handle, sha256_session, sha256_value_hash,
+};
 use super::records::{Target, check_kinds};
 use super::revocation::record_change;
 use super::session_failure::SessionOperation as Op;
@@ -123,7 +125,7 @@ pub(super) fn new_row(record: &SessionRecord) -> Result<(Digest, SessionRow), St
         last_active_at_ms: record.last_active_at_ms(),
         idle_timeout_ms: record.idle_timeout_ms(),
         revoked_at_ms: record.revoked_at_ms(),
-        handle: record.handle().map(|h| sha256(h.secret())),
+        handle: record.handle().map(sha256_handle),
         ..SessionRow::new(
             Some(record.principal().clone()),
             record.created_at_ms(),
@@ -332,6 +334,7 @@ impl SessionStore for MemoryStore {
                 .sessions
                 .iter()
                 .filter(|(_, r)| r.principal.as_ref() == Some(principal) && r.valid(now_ms))
+                // 識別子はハッシュだけを持つため返せない（そのまま保存する形への変更は次の PR。#7952）。
                 .map(|(key, r)| {
                     PrincipalSessionSummary::new(
                         r.created_at_ms,

@@ -8,15 +8,15 @@
 //! - 本人での絞り込みと失効済みの除外は store の契約の義務で、行からは確かめ直せない。
 //!
 //! 期限切れだけは行の期限で重ねて落とす。無操作の期限（`SESS-19`）が切れた行を出さない条件は未実装（#8096）。
-//! `UISF-9` の残り（未決。store の契約に欄が無い）は次の 3 つで、この module は持たない。
-//! - 行ごとの不透明な識別子（`SESS-37`・`SESS-29`）・ブラウザと OS のおおよその名前・国
+//! 行は個別失効の識別子（`SESS-37`・`SESS-29`）を store が返したまま持つ。
+//! `UISF-9` の残り（未決。store の契約に欄が無い）はブラウザと OS のおおよその名前・国で、この module は持たない。
 //!
 //! 結果にセッション値を持たない（`UISF-21`・`SESS-36`）。描画・HTTP と、ページ・ヘッダの走査は組込み先（LIB-1）。
 //! `UISF-9` は検討中で、この module は満たした根拠にも確定にもならない（`ACPT-7`）。名前・置き場・公開は人の確認待ち。
 
 use crate::db_contract::{
-    AuthenticatedSession, PrincipalSessionSummary, SessionAuthentication, SessionScope,
-    SessionStore, StoreError,
+    AuthenticatedSession, PrincipalSessionSummary, SessionAuthentication, SessionHandle,
+    SessionScope, SessionStore, StoreError,
 };
 
 /// 一覧の判定の結果。
@@ -44,15 +44,21 @@ impl SessionListView {
 }
 
 /// 一覧の 1 行。セッション値・ハッシュ（`SESS-37`・`SECR-23`）と接続元アドレス（`UISF-9`）の欄を持たない。
-/// 本人 ID の欄も持たない。個別失効に使う不透明な識別子の欄は未決の残り（module の説明を参照）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 本人 ID の欄も持たない。識別子が `None` の行には個別失効の操作を出さない（`SESS-29`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionListRow {
     created_at_ms: i64,
     last_active_at_ms: i64,
     is_current: bool,
+    handle: Option<SessionHandle>,
 }
 
 impl SessionListRow {
+    /// 個別失効の識別子。
+    pub(crate) fn handle(&self) -> Option<&SessionHandle> {
+        self.handle.as_ref()
+    }
+
     /// 作成時刻（UTC ミリ秒）。
     pub(crate) fn created_at_ms(&self) -> i64 {
         self.created_at_ms
@@ -124,6 +130,7 @@ fn decide(
             created_at_ms: s.created_at_ms(),
             last_active_at_ms: s.last_active_at_ms(),
             is_current: s.is_current(),
+            handle: s.handle().cloned(),
         })
         .collect();
     // 操作中が 2 件以上は契約違反で、どれが正しいかを選ばない。

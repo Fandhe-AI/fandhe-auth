@@ -66,8 +66,13 @@ struct Login {
     handle: SecretString,
 }
 
+/// 本体が作る形の識別子の文字列。
+fn handle_text() -> String {
+    format!("{}A", &rand_secret()[..21])
+}
+
 fn handle(text: &str) -> SessionHandle {
-    SessionHandle::new(SecretString::new(text.to_owned())).expect("non-empty")
+    SessionHandle::new(text).expect("canonical")
 }
 
 fn record(lineage: u8, value: &str, handle_text: &str) -> SessionRecord {
@@ -90,7 +95,7 @@ fn record(lineage: u8, value: &str, handle_text: &str) -> SessionRecord {
 async fn login(pool: &PgPool, lineage: u8) -> Login {
     let sessions = PgSessionStore::new(pool.clone());
     let revocations = PgRevocationStore::new(pool.clone());
-    let (value, handle) = (rand_secret(), rand_secret());
+    let (value, handle) = (rand_secret(), handle_text());
     let row = Recorded::new(record(lineage, &value, &handle), ChangeKind::Issuance);
     sessions.insert_session(row).await.expect("insert");
     let presented = PresentedSession::new(SecretString::new(value)).expect("presented");
@@ -155,7 +160,7 @@ async fn one_revocation_writes_its_lineage_notices_and_records_and_refusals_writ
     let target = login(&pool, 2).await;
     assert_eq!(effects(&pool).await, (0, 0, 0, 0));
 
-    assert_eq!(revoke(&store, "unknown", &current.id).await, REFUSED);
+    assert_eq!(revoke(&store, &"A".repeat(22), &current.id).await, REFUSED);
     assert_eq!(effects(&pool).await, (0, 0, 0, 0));
 
     let got = revoke(&store, target.handle.expose(), &current.id).await;

@@ -247,7 +247,7 @@ pub fn put_session_record(w: W, s: &SessionRecord) -> W {
         .num(s.expires_at_ms())
         .num(s.idle_timeout_ms())
         .opt(s.revoked_at_ms(), W::num)
-        .opt(s.handle().map(|h| h.secret().expose()), W::text)
+        .opt(s.handle().map(SessionHandle::as_str), W::text)
 }
 
 /// 公開の構築子はログイン時の形だけなので、それ以外の値は組み直せない。
@@ -261,7 +261,7 @@ pub fn get_session_record(r: &mut R) -> Option<SessionRecord> {
     let idle: i64 = r.num()?;
     let idle = std::time::Duration::from_millis(u64::try_from(idle).ok()?);
     let revoked: Option<i64> = r.opt(R::num)?;
-    let handle = r.opt(R::secret)?;
+    let handle = r.opt(R::text)?;
     if active != created || revoked.is_some() {
         return None;
     }
@@ -284,16 +284,16 @@ pub fn put_summary(w: W, s: &PrincipalSessionSummary) -> W {
         .num(s.last_active_at_ms())
         .num(s.expires_at_ms())
         .num(s.is_current())
+        .opt(s.handle().map(SessionHandle::as_str), W::text)
 }
 
 pub fn get_summary(r: &mut R) -> Option<PrincipalSessionSummary> {
-    Some(PrincipalSessionSummary::new(
-        r.num()?,
-        r.opt(R::num)?,
-        r.num()?,
-        r.num()?,
-        r.num()?,
-    ))
+    let summary =
+        PrincipalSessionSummary::new(r.num()?, r.opt(R::num)?, r.num()?, r.num()?, r.num()?);
+    match r.opt(R::text)? {
+        Some(h) => Some(summary.with_handle(SessionHandle::new(h)?)),
+        None => Some(summary),
+    }
 }
 
 fn put_scope(w: W, scope: &AuthCodeScope) -> W {

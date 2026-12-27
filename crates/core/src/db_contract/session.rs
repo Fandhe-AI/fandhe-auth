@@ -12,6 +12,7 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
+use super::SessionHandle;
 use super::{
     PrincipalId, Recorded, SessionAuthentication, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRenewal, SessionScopeAssignment, StoreError,
@@ -147,14 +148,15 @@ impl SessionRevocation {
 /// 本人のセッションの一覧の 1 行（仮称。`AUDB-47`・`SESS-28`）。欄は private。
 ///
 /// セッション値・`SessionId`・ハッシュ・本人 ID は持たない（SESS-2・SESS-3・SECR-23）。
-/// 欄は仮置きで、個別の失効に使う識別子は未決（決める人は利用者）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 欄は仮置き。個別の失効に使う識別子は任意の欄（`SESS-29`・`SESS-37`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrincipalSessionSummary {
     created_at_ms: i64,
     auth_time_ms: Option<i64>,
     last_active_at_ms: i64,
     expires_at_ms: i64,
     is_current: bool,
+    handle: Option<SessionHandle>,
 }
 
 impl PrincipalSessionSummary {
@@ -172,7 +174,20 @@ impl PrincipalSessionSummary {
             last_active_at_ms,
             expires_at_ms,
             is_current,
+            handle: None,
         }
+    }
+
+    /// 行に保存した個別失効の識別子を付ける（`SESS-29`・`SESS-37`）。
+    #[must_use]
+    pub fn with_handle(mut self, handle: SessionHandle) -> Self {
+        self.handle = Some(handle);
+        self
+    }
+
+    /// 個別失効の識別子。`None` の行はこの一覧からは指せないので、個別失効の操作を出さない。
+    pub fn handle(&self) -> Option<&SessionHandle> {
+        self.handle.as_ref()
     }
 
     /// 作成時刻。
@@ -560,9 +575,14 @@ pub trait SessionStore: Send + Sync {
     /// - 失効の入力にしない: 一覧を読んでから失効を書く 2 往復の形を作らない（AUDB-2。失効は
     ///   `RevocationStore::revoke_principal_sessions_with_notice`）。
     /// - 成否不明は `Unknown`（空と読まない。AUDB-28）。誤りに DB の誤りコード・問い合わせ文を出さない（AUDB-5）。
+    /// - 識別子: 返すのはその行に保存した値だけ（[`PrincipalSessionSummary::with_handle`]）。返せない保存先と識別子の
+    ///   無い行は `None` とし、別の値（ハッシュ・`SessionId`・行の番号）で埋めない（`SESS-29`）。識別子を返す保存先は
+    ///   `RevocationStore::revoke_own_session_with_notice` にも対応する（案で、人の確認待ち）。
+    /// - 形に合わない保存値: [`SessionHandle::new`](super::SessionHandle::new) が拒む値は、黙って `None` の行にせず
+    ///   [`StoreError::Unknown`] を返す（案で、人の確認待ち）。1 件でもあると、その本人の一覧の全体が返らない。
     ///
     /// 無操作の期限（SESS-19）が切れた行は一覧に出さないと決まっていて、まだ入れていない（#8096）。
-    /// 未決（決める人は利用者）: 欄・並び順・個別の失効の識別子。AUDB-47 は検討中。
+    /// 未決（決める人は利用者）: 欄・並び順。AUDB-47 は検討中。
     fn list_principal_sessions(
         &self,
         principal: &PrincipalId,

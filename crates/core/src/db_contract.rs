@@ -351,7 +351,7 @@ mod revocation;
 mod session;
 mod session_auth;
 mod session_condition;
-mod session_handle;
+pub(crate) mod session_handle;
 mod session_origin;
 mod session_record;
 mod signing_key;
