@@ -88,6 +88,7 @@ async fn two_instances_start_on_one_database() {
             hash,
             CREATED,
             EXPIRES,
+            fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
             CREATED,
         )
         .expect("row");
@@ -140,6 +141,7 @@ async fn insert(
         hash,
         CREATED,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         CREATED,
     )
     .expect("row");

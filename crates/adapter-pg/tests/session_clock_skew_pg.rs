@@ -27,6 +27,9 @@ use Session::{Dead, Live};
 
 const BASE_MS: i64 = 1_700_000_000_000;
 const LIFETIME_MS: i64 = 86_400_000;
+// 無操作の期限（`SESS-19`）で先に切れないように、期限の少し前まで最後の操作を進める間隔と余白。
+const TOUCH_STEP_MS: i64 = 1_800_000;
+const LAST_TOUCH_BEFORE_MS: i64 = 60_000;
 const INSTANCES: usize = 3;
 // 5_000 は T_skew の初期値で、±5_001 はその外。
 const STAGES: [i64; 9] = [0, 2_500, 5_000, 5_001, 0, -2_500, -5_000, -5_001, 0];
@@ -86,6 +89,13 @@ impl Setup {
             .seed_session_principal(&id, &self.me)
             .await
             .expect("owner");
+        // 無操作の期限の中で延長を重ねる。結果が絶対期限だけで決まる形にする。
+        let last = expires_at_ms - LAST_TOUCH_BEFORE_MS;
+        let mut at = created;
+        while at < last {
+            at = (at + TOUCH_STEP_MS).min(last);
+            self.stores[0].touch_session(&id, at).await.expect("touch");
+        }
         value
     }
 
@@ -258,19 +268,22 @@ async fn disagreements(
     target: usize,
     distances: &[i64],
     values: &[SecretString],
-) -> (Vec<(i64, i64)>, usize) {
+) -> (Vec<(i64, i64)>, usize, usize) {
     let seen = setup.run_stages(target, &AGREE_STAGES, values).await;
     let mut split = Vec::new();
     let mut examined = 0;
+    // 全インスタンスが通した組の数。全部が拒否の「食い違い 0 件」を合格にしないために返す。
+    let mut all_live = 0;
     for (rows, skew) in seen.iter().zip(AGREE_STAGES) {
         for (row, &distance) in rows.iter().zip(distances) {
             examined += 1;
+            all_live += usize::from(row.iter().all(|r| *r == Live));
             if row.iter().any(|r| *r != row[0]) {
                 split.push((skew, distance));
             }
         }
     }
-    (split, examined)
+    (split, examined, all_live)
 }
 
 async fn seed_distances(setup: &Setup, distances: &[i64]) -> Vec<SecretString> {
@@ -288,9 +301,11 @@ async fn avlb31_no_session_disagreement_when_expiry_is_farther_than_t_skew() {
     let setup = setup().await;
     let values = seed_distances(&setup, &distances).await;
     for target in 0..INSTANCES {
-        let (split, examined) = disagreements(&setup, target, &distances, &values).await;
+        let (split, examined, all_live) = disagreements(&setup, target, &distances, &values).await;
         assert_eq!(examined, 42, "対象 {target}");
         assert_eq!(split, [], "対象 {target}");
+        // 期限より後の 3 距離は通り、前の 3 距離は拒否する。
+        assert_eq!(all_live, 21, "対象 {target}");
     }
 }
 
@@ -314,7 +329,7 @@ async fn avlb31_session_disagreements_remain_near_expiry() {
     let setup = setup().await;
     let values = seed_distances(&setup, &distances).await;
     for target in 0..INSTANCES {
-        let (split, examined) = disagreements(&setup, target, &distances, &values).await;
+        let (split, examined, _) = disagreements(&setup, target, &distances, &values).await;
         assert_eq!(examined, 49, "対象 {target}");
         assert_eq!(split, expected, "対象 {target}");
     }

@@ -40,6 +40,7 @@ fn new_row(
         SessionValueHash::new(digest),
         CREATED,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         CREATED,
     )
     .expect("row");
@@ -314,5 +315,34 @@ async fn reauthentication_updates_only_auth_time() {
     );
 
     pool.close().await;
+    running.stop().expect("stops");
+}
+
+// SESS-19: 表は上限（1 時間）を超える無操作の長さの行を受け付けない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn schema_rejects_an_idle_timeout_over_one_hour() {
+    let (running, pool) = start_database().await;
+    install_session_schema(&pool).await.expect("schema");
+    for (tag, idle_ms, accepted) in [(1u8, 3_600_000_i64, true), (2, 3_600_001, false)] {
+        let out = sqlx::query(
+            "INSERT INTO auth_sessions \
+            (session_id_sha256, created_at_ms, expires_at_ms, last_active_at_ms, idle_timeout_ms) \
+            VALUES ($1, 0, 1, 0, $2)",
+        )
+        .bind(vec![tag; 32])
+        .bind(idle_ms)
+        .execute(&pool)
+        .await;
+        match out {
+            Ok(_) => assert!(accepted, "{idle_ms} accepted"),
+            Err(e) => {
+                assert!(!accepted, "{idle_ms} rejected");
+                // 検査制約の違反であること（ほかの理由の失敗を合格にしない）。
+                let code = e.as_database_error().and_then(|d| d.code());
+                assert_eq!(code.as_deref(), Some("23514"));
+            }
+        }
+    }
     running.stop().expect("stops");
 }

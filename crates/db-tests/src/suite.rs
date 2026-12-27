@@ -14,6 +14,8 @@
 //! - `invitation`: 再送の照合の表は、照会の失敗を `None` に倒さず `Err` で返すこと
 //!   （LIFE-11。失敗を起こす口が無い）、記録の同時の呼び出しと途中の失敗での原子性、
 //!   応答時間の差（TASK-473）を見ない。
+//! - `session`: 無操作の期限（`SESS-19`）は認証の照会だけで確かめる。延長・一覧・再認証・コードの交換など、ほかの
+//!   操作が切れた行を拒むかと、期限の後の延長を見ない。
 //! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
 //!   不一致で消費した後の再度の不一致。
 //! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存は、1 プロセスの 1 タスクからだけ出す。
@@ -419,6 +421,7 @@ contracts! {
         session::session_renewal_record_cases,
         session::session_rotation_cases,
         session::session_times_cases,
+        session::session_idle_cases,
         session::session_write_record_cases,
     }
 

@@ -104,6 +104,8 @@ impl MinimalHost {
             now_ms
                 .checked_add(LIFETIME_MS)
                 .ok_or(SessionCallError::Store)?,
+            // 検査を通ったその時点の設定の値を行へ書く（`SESS-19`・`SESS-24`）。
+            host.config().config().session_idle_timeout(),
             // 行を作る直前に時計の口から取り直す（作成時刻を使い回さない）。
             ports.clock().now_ms(),
         )

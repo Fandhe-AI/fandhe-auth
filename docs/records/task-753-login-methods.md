@@ -169,9 +169,94 @@
 - 外部の認証強度の扱いは 5/6（#5535）、人のセキュリティレビューは `TASK-83`。
 - `IDLK-16` は検討中のまま。試験は〔モック〕の範囲で、確定の根拠にしない。
 
+## 5/6 外部の認証強度が再認証を満たさないことの試験（#5535）
+
+本番のコード・公開 API・契約・契約テストの表は変えていない。試験を 2 ファイル足した。
+
+- `crates/core/src/external_login/strength_isolation_tests.rs`: 型の試験と関門の試験
+- `crates/core/tests/external_strength_scan.rs`: 静的な走査（E1〜E4）と陰性対照
+
+### 走査が見るもの
+
+| 印 | 内容 |
+| --- | --- |
+| E1 | 強度の語を持つのは判定の 2 ファイルだけ |
+| E2 | 外部ログインと外部アサーションの module に、鮮度の起点を作る語と `ActiveAuthentication::Verified` が無い |
+| E3 | 対象の 14 ファイル（関門・セッション・操作の入口と、`db_contract/session.rs`・`session_record.rs`・`session_auth.rs`）に外部の側の語が無い。`external_login`・`external_assertion` は部分一致でも見る。step-up の判定と代用の `auth_time` の入口の語も含む |
+| E3 | 関門と起点の更新の語（`require_fresh`・`check_recent_auth`・`resolve_session`・`SessionHolder` など 9 語）を本番部に持つファイルは、全て対象の表にある。対象の各ファイルの本番部に目印の定義が残る |
+| E4 | `ActiveAuthentication::Verified` の出現と、`auth_time` を入れる構築（`at_login`・`SessionReauthentication::new`・`SessionRenewal::new`・`SessionAuthentication::new`）の（ファイル, 件数）を固定する。`at_login_without_active_auth` は起点を入れないので数えない |
+
+`PrincipalSessionSummary::new` も `auth_time` を受けるが、一覧の表示の値で関門は読まないので E4 で数えない。
+
+### `IDLK-17` の節ごとの受け持ち
+
+| `IDLK-17` の節 | 受け持ち |
+| --- | --- |
+| 強度は認証根拠による | `TASK-733` の判定と試験（`oidc_strength_tests`・`saml_strength_tests`・`strength_negative_tests`）。本番の呼び出しは無い |
+| 自己申告で上がらない | 同上と、型の試験（検証前の値・文字列からの `From`・`TryFrom` が無い、構築の署名） |
+| 不明・OAuth 型は再認証を満たさない | `idlk_17_no_external_strength_satisfies_the_reauthentication_gate` と走査 |
+| 信頼した強い値でも満たさない | 同上（根拠は `IDLK-24`・`D-2026-10-30-3`） |
+| 外部の step-up でも満たさない | `idlk_17_external_step_up_does_not_give_freshness`。結線は #7171 |
+| 拒否の後、passkey の再認証で成立する | 追加・削除・再発行は `no_origin_tests.rs` の `sess_38_a_session_without_origin_never_succeeds`・`sess_45_the_session_works_once_reauthentication_gives_it_an_origin` |
+| 連結・解除 | 残り（#5521） |
+| 未登録の本人の「最初の登録が要る」 | 残り（`TASK-759`） |
+
+関門の試験は、つながっていない強度の判定と関門を並べるもので、単独では結線の誤りを検出しない。結線の検出は走査が受け持つ。
+
+### 変異（一時的に入れて戻した）
+
+| 変異 | 結果 |
+| --- | --- |
+| `check_recent_auth` で、起点が無いとき照会の時刻を使う | 関門の試験 2 件が不合格 |
+| `EvidenceKind` から `ActiveAuthentication` への `From` を足す | 型の試験がコンパイルできない（E0283） |
+| `reauth_gate.rs` に `EvidenceKind` を受ける関数を足す | 走査の E3 が不合格 |
+
+`ExternalStrength` を受ける関数を関門に足す変異は、型の可視性でコンパイルできない。この形の検出は走査の陰性対照で確かめた。
+
+監査の後に足した検査は、次の変異を同時に一時的に入れて 3 件が不合格になることを確かめ、戻した。
+
+| 変異 | 結果 |
+| --- | --- |
+| 対象の表に無いファイル（module に含めない `.rs`）に `require_fresh` を書く | E3 の表の網羅の試験が不合格 |
+| 同じファイルに `SessionRecord::at_login` を書く | E4 の構築の試験が不合格 |
+| `reauth_gate.rs` に名前へ `external_login` を含む関数を足す | E3 の語の試験が不合格 |
+
+全ての外部の語と対象の全ファイルの組、9 語の関門の語、目印の削除、各構築の追加は、ソースの写しへの陰性対照で確かめる。
+
+### 流した確認
+
+監査の指摘を直した後に流した。
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib strength` | 27 passed・0 failed |
+| `cargo test -p fandhe-auth-core --locked --test external_strength_scan --test recovery_means_scan --test important_operation_gate_scan --test free_text_judgement_scan` | 失敗 0（12・8・4・8 passed） |
+| `cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings`・`cargo fmt --check` | 終了コード 0 |
+| `make check`・`make secret-scan` | 終了コード 0 |
+| `make lint`・`make check` の中身・`make secret-scan`・`make secret-expose`（`main` を取り込んだ `e1e54dfda84cfcda685b33700ab16db38099db5e`） | 終了コード 0 |
+| core・db-tests・minimal-host・client の試験（同じ head） | 終了コード 0（5856 passed・0 failed・6 ignored） |
+| `make build`・`make test`（workspace 全体）・`make api-diff` | 未検証（指摘を直した後は流していない。CI で確かめる） |
+
+### 監査
+
+AI による一次監査で中 3 件・低 4 件が出た（安全の確定ではない。`CG-2`）。中の 3 件（step-up と代用の `auth_time` の語、対象の表の網羅、起点の構築の固定）と
+低の 3 件（目印の確認、対照の拡張、`db_contract` の 2 ファイルの追加）を直した。残る低 1 件は、冒頭と「残り」に限界として書いてある。2 回目（head `bc3f315d4d1591aa1e8cbdbba191501e029b7cc9`）は高 0・中 0・低 2 で、目印の位置の説明とこの記録を直した。
+
+### 残り
+
+- 強度の判定を本番から呼ぶ結線は無い。受け先は #8018 で未決で、この段で受けたとは扱わない。
+- 受け入れ条件は判定の関数と隔離の試験の範囲で示したもので、外部ログインの完了を通した確認ではない。
+- 本番の外部ログインの完了が `ActiveAuthentication::Absent` を渡すことは、入口ができた後に確かめる（#7168・#5478）。
+- 走査は発見的で、別名・`use` した列挙子・`Self::new`・マクロ・表に無い語は見えない。core の中の `at_login` の呼び出しは E4 で見るが、core の外（組込み先）が直接呼ぶことは見えない。
+- 関門の語を呼ばずに新しいファイルに足した重要な操作の入口は、E3 の対象にならない（`session_authentication` を直接読む形を含む）。
+- `IDLK-17` の信頼の設定を満たす場合の扱いには〔未決〕の文が残り、試験は `IDLK-24`・`D-2026-10-30-3` の厳しい側を固定した。
+- 契約テストと全体の確認は 6/6（#5536）、人のセキュリティレビューは `TASK-83`。
+- `IDLK-17` は検討中のまま。試験は〔モック〕と静的な走査の範囲で、確定の根拠にしない（`ACPT-7`・`CG-2`）。
+
 ## 人の判定
 
 | 項目 | 判定 |
 | --- | --- |
 | `IDLK-8` の充足・確定 | |
 | `IDLK-16` の充足・確定 | |
+| `IDLK-17` の充足・確定 | |

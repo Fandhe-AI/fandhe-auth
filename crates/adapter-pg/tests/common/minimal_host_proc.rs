@@ -315,6 +315,7 @@ async fn insert_session(sessions: &impl SessionStore, value: SecretString, now_m
             SessionValueHash::new(digest),
             now_ms,
             now_ms.checked_add(LIFETIME_MS)?,
+            fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
             now_ms,
         )
         .ok()

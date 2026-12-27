@@ -907,6 +907,8 @@ mod start_tests;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]
+mod strength_isolation_tests;
+#[cfg(test)]
 mod strength_negative_tests;
 
 #[cfg(test)]

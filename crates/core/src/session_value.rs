@@ -14,6 +14,8 @@
 
 pub(crate) mod lifetime;
 
+use std::time::Duration;
+
 use core::fmt;
 
 use fandhe_auth_secret::SecretString;
@@ -138,6 +140,8 @@ pub(crate) struct CompletedLogin {
     /// 検査済みの S_max。期限の時刻は受けず、`completed_at_ms` から計算する（`SESS-18`）。
     /// 完了ごとにその時点の設定から作って渡す。設定の変更は後に作るセッションだけに当たる（`SESS-24`）。
     pub(crate) lifetime: SessionAbsoluteLifetime,
+    /// 無操作の期限。完了ごとにその時点の設定（`AuthConfig::session_idle_timeout`）から渡し、行へ書く（`SESS-19`・`SESS-24`）。
+    pub(crate) idle_timeout: Duration,
 }
 
 /// 保存する行と、保存に成功したときだけ渡す平文を作る。ストアは呼ばない。
@@ -167,6 +171,7 @@ fn prepare_session(
         issued.into_hash(),
         login.completed_at_ms,
         expires_at_ms,
+        login.idle_timeout,
         login.now_ms,
     )
     .map_err(SessionCreateError::InvalidTimes)?
@@ -260,7 +265,8 @@ impl SessionAuthError {
 ///
 /// - 前提: 呼び出し側は要求ごとに呼び、結果をキャッシュしない。値の形だけで有効と判断しない。
 /// - 戻り値: 行が引けたときだけ `Ok`。スコープは保証しないので、重要な操作は `session_authentication` で確かめる（`LIFE-29`）。
-/// - 期限: 有効なのは `now_ms < expires_at` の間だけで、ちょうどは期限切れ。判定は保存先の契約が持ち、この入口は時計を読まない（`SESS-18`・`AUDB-16`）。
+/// - 期限: 有効なのは `now_ms < expires_at` かつ `now_ms < last_active_at + 行の無操作の期限` の間だけで、ちょうどは期限切れ。
+///   判定は保存先の契約が持ち、この入口は時計を読まない（`SESS-18`・`SESS-19`・`AUDB-16`）。
 /// - 未決: ハッシュ化の置き場、値と `SessionId` の関係（TASK-213・TASK-504）、名前と置き場（`LIB-15`）。
 ///   置いただけで `SESS-2`・`SESS-9` を満たしたことにはならない（`ACPT-7`）。
 ///
@@ -398,6 +404,7 @@ async fn create_login_session<S: SessionStore>(
         now_ms: created_at_ms,
         active_authentication: ActiveAuthentication::Verified,
         lifetime,
+        idle_timeout: crate::auth_config::AuthConfig::new().session_idle_timeout(),
     };
     let (record, plaintext) = prepare_session(rng, sha, login)?;
     store_session(store, record).await?;
