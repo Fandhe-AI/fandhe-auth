@@ -22,6 +22,9 @@ const DRIP_BODY: usize = 16;
 const IDLE: Duration = Duration::from_millis(5);
 /// 相手が黙っても受け口のスレッドが残らないための上限（試験の固定値）。
 const READ_LIMIT: Duration = Duration::from_secs(10);
+/// 開いた接続を使っていないと数えるまでの、最後の受信からの時間。相手の OS は、受け口の確認応答が届くまで
+/// 後続の小さな送信を保留しうる（Nagle と遅延 ACK。Linux の下限は 40 ミリ秒）ので、それより長くする（試験の固定値）。
+const SETTLE: Duration = Duration::from_millis(100);
 /// 目印の接続が受け付けられるまで待つ上限（試験の固定値）。
 const MARK_LIMIT: Duration = Duration::from_secs(5);
 
@@ -50,7 +53,8 @@ pub(super) enum Behavior {
         extra: Vec<u8>,
         signal: Arc<AtomicBool>,
     },
-    /// 接続を閉じず、要求を読むたびにこの応答を返す。
+    /// 接続を閉じず、要求を読むたびにこの応答を返す。`Connection: close` の要求（`keep-alive` の無い HTTP/1.0 を含む）には応答の後に書く側だけを
+    /// 閉じ、読みは続けて後の要求を数える。
     KeepAlive(Vec<u8>),
     /// 要求を読んで黙る。
     SilentAfterRequest,
@@ -63,6 +67,8 @@ struct Counters {
     connections: AtomicUsize,
     handshakes: AtomicUsize,
     requests: AtomicUsize,
+    /// 1 バイト以上を送ってきた接続の件数。
+    spoken: AtomicUsize,
     /// 要求を読み終えた時刻（時刻順）。
     arrivals: Mutex<Vec<Instant>>,
     /// 宛先の末尾が番号の要求の、番号と読み終えた時刻。
@@ -76,6 +82,8 @@ struct Counters {
     marks: AtomicUsize,
     /// 扱い終えて閉じた接続の件数。
     closed: AtomicUsize,
+    /// 受け付けた接続ごとの進み具合。件数より先に足す。
+    progress: Mutex<Vec<Arc<Mutex<Progress>>>>,
     stop: AtomicBool,
 }
 
@@ -95,6 +103,93 @@ impl Counters {
 
     fn hold(&self) {
         while self.pause(IDLE) {}
+    }
+}
+
+/// 1 本の接続の進み具合。
+#[derive(Debug)]
+struct Progress {
+    /// 要求の先頭を読んで、まだ数えていない。
+    reading: bool,
+    /// 扱い終えた。
+    done: bool,
+    /// 受信が空だと分かった読みの、始めた時刻。
+    empty_since: Option<Instant>,
+    /// 最後にバイトを受けた時刻（受けていなければ受け付けた時刻）。
+    received_at: Instant,
+    /// 1 バイト以上を受けた。
+    spoke: bool,
+}
+
+impl Progress {
+    fn of(progress: &Mutex<Self>) -> std::sync::MutexGuard<'_, Self> {
+        progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// 受信を短い区切りで待ち、空だった時刻を残すソケット。停止の合図で読みを打ち切る。
+struct Watched<'a> {
+    socket: TcpStream,
+    progress: &'a Mutex<Progress>,
+    counters: &'a Counters,
+}
+
+impl Read for Watched<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let until = Instant::now() + READ_LIMIT;
+        loop {
+            let started = Instant::now();
+            match self.socket.read(buf) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    Progress::of(self.progress).empty_since = Some(started);
+                    if self.counters.stopped() || started >= until {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                }
+                other => {
+                    if other.as_ref().is_ok_and(|count| *count > 0) {
+                        let mut progress = Progress::of(self.progress);
+                        progress.received_at = Instant::now();
+                        if !progress.spoke {
+                            progress.spoke = true;
+                            self.counters.spoken.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                    return other;
+                }
+            }
+        }
+    }
+}
+
+impl Write for Watched<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.socket.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
+/// 読んだら「要求を読みかけている」と印を付ける読み口。
+struct Marking<'a, R> {
+    source: &'a mut R,
+    progress: &'a Mutex<Progress>,
+}
+
+impl<R: Read> Read for Marking<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.source.read(buf)?;
+        if count > 0 {
+            Progress::of(self.progress).reading = true;
+        }
+        Ok(count)
     }
 }
 
@@ -120,6 +215,15 @@ impl Peer {
         dns_name: &str,
         behavior: Behavior,
     ) -> Result<Self, CertError> {
+        Self::start_with(ca, dns_name, |_| behavior, None)
+    }
+
+    /// [`Self::start`] と同じ。振る舞いは、待ち受けの番地が決まってから `behavior` で作る。
+    pub(super) fn start_at(
+        ca: &TestCa,
+        dns_name: &str,
+        behavior: impl FnOnce(SocketAddr) -> Behavior,
+    ) -> Result<Self, CertError> {
         Self::start_with(ca, dns_name, behavior, None)
     }
 
@@ -130,13 +234,13 @@ impl Peer {
         behavior: Behavior,
         expected: Vec<u8>,
     ) -> Result<Self, CertError> {
-        Self::start_with(ca, dns_name, behavior, Some(expected.into()))
+        Self::start_with(ca, dns_name, |_| behavior, Some(expected.into()))
     }
 
     fn start_with(
         ca: &TestCa,
         dns_name: &str,
-        behavior: Behavior,
+        behavior: impl FnOnce(SocketAddr) -> Behavior,
         expected: Option<Arc<[u8]>>,
     ) -> Result<Self, CertError> {
         let (cert, key) = ca.issue(dns_name)?;
@@ -149,6 +253,7 @@ impl Peer {
         let config = Arc::new(config);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| CertError)?;
         let address = listener.local_addr().map_err(|_| CertError)?;
+        let behavior = behavior(address);
         let counters = Arc::new(Counters::default());
         let shared = Arc::clone(&counters);
         let accept = thread::spawn(move || {
@@ -166,13 +271,33 @@ impl Peer {
                         continue;
                     }
                 }
+                let progress = Arc::new(Mutex::new(Progress {
+                    reading: false,
+                    done: false,
+                    empty_since: None,
+                    received_at: Instant::now(),
+                    spoke: false,
+                }));
+                shared
+                    .progress
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(Arc::clone(&progress));
                 shared.connections.fetch_add(1, Ordering::SeqCst);
                 let (config, behavior, counters) =
                     (Arc::clone(&config), behavior.clone(), Arc::clone(&shared));
                 let expected = expected.clone();
                 handlers.push(thread::spawn(move || {
                     // 相手が先に閉じるのは試験の範囲なので、失敗は捨てる。
-                    let _ = serve(stream, config, &behavior, expected.as_deref(), &counters);
+                    let _ = serve(
+                        stream,
+                        config,
+                        &behavior,
+                        expected.as_deref(),
+                        &counters,
+                        &progress,
+                    );
+                    Progress::of(&progress).done = true;
                     counters.closed.fetch_add(1, Ordering::SeqCst);
                 }));
             }
@@ -232,11 +357,36 @@ impl Peer {
             }
             thread::sleep(IDLE);
         }
-        Some(Counts {
+        Some(self.counts())
+    }
+
+    /// 受け付けた全ての接続が、扱い終えたか、要求を読みかけておらず受信が空だと分かったか。
+    ///
+    /// 空だと分かるのは、`since` より後で、かつ最後の受信から [`SETTLE`] を過ぎてから始めた読みだけ。
+    /// 開いたまま使っていない接続は数え残しにしない。
+    pub(super) fn is_quiet(&self, since: Instant) -> bool {
+        self.counters
+            .progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .all(|progress| {
+                let progress = Progress::of(progress);
+                progress.done
+                    || (!progress.reading
+                        && progress
+                            .empty_since
+                            .is_some_and(|at| at >= since && at >= progress.received_at + SETTLE))
+            })
+    }
+
+    /// ここまでの件数。接続を数え切ってから読むには、先に [`Self::is_quiet`] を見る。
+    pub(super) fn counts(&self) -> Counts {
+        Counts {
             connections: self.connections(),
             handshakes: self.counters.handshakes.load(Ordering::SeqCst),
             requests: self.requests(),
-        })
+        }
     }
 
     #[cfg(test)]
@@ -251,6 +401,11 @@ impl Peer {
 
     pub(super) fn closed_connections(&self) -> usize {
         self.counters.closed.load(Ordering::SeqCst)
+    }
+
+    /// 1 バイト以上を送ってきた接続の件数。
+    pub(super) fn spoken_connections(&self) -> usize {
+        self.counters.spoken.load(Ordering::SeqCst)
     }
 
     pub(super) fn requests(&self) -> usize {
@@ -299,11 +454,12 @@ impl Drop for Peer {
 }
 
 fn serve(
-    mut socket: TcpStream,
+    socket: TcpStream,
     config: Arc<ServerConfig>,
     behavior: &Behavior,
     expected: Option<&[u8]>,
     counters: &Counters,
+    progress: &Mutex<Progress>,
 ) -> io::Result<()> {
     if matches!(behavior, Behavior::SilentBeforeHandshake) {
         counters.hold();
@@ -312,26 +468,46 @@ fn serve(
     if matches!(behavior, Behavior::CutBeforeHandshake) {
         return Ok(());
     }
-    socket.set_read_timeout(Some(READ_LIMIT))?;
+    // 応答の小さな書き込みを相手の遅延 ACK まで保留させない（試験の待ち時間を抑える）。
+    socket.set_nodelay(true)?;
+    socket.set_read_timeout(Some(IDLE))?;
     socket.set_write_timeout(Some(READ_LIMIT))?;
+    let mut socket = Watched {
+        socket,
+        progress,
+        counters,
+    };
     let mut connection = ServerConnection::new(config).map_err(io::Error::other)?;
     while connection.is_handshaking() {
         connection.complete_io(&mut socket)?;
     }
     counters.handshakes.fetch_add(1, Ordering::SeqCst);
     let mut secured = Stream::new(&mut connection, &mut socket);
-    receive(&mut secured, expected, counters)?;
+    let mut close_requested = receive(&mut secured, expected, counters, progress)?;
     match behavior {
         Behavior::CutBeforeHandshake | Behavior::SilentBeforeHandshake => {}
         Behavior::SilentAfterRequest => counters.hold(),
-        Behavior::KeepAlive(response) => loop {
-            secured.write_all(response)?;
-            secured.flush()?;
-            if !next_request_arrives(secured.sock, counters)? {
-                return Ok(());
+        Behavior::KeepAlive(response) => {
+            let mut half_closed = false;
+            loop {
+                if !half_closed {
+                    secured.write_all(response)?;
+                    secured.flush()?;
+                    if close_requested {
+                        secured.conn.send_close_notify();
+                        while secured.conn.wants_write() {
+                            secured.conn.write_tls(&mut secured.sock)?;
+                        }
+                        secured.sock.socket.shutdown(Shutdown::Write)?;
+                        half_closed = true;
+                    }
+                }
+                if !next_request_arrives(&secured.sock.socket, counters, progress)? {
+                    return Ok(());
+                }
+                close_requested = receive(&mut secured, expected, counters, progress)?;
             }
-            receive(&mut secured, expected, counters)?;
-        },
+        }
         Behavior::LateAfterResponse {
             response,
             extra,
@@ -345,7 +521,7 @@ fn serve(
                 }
             }
             if extra.is_empty() {
-                secured.sock.shutdown(Shutdown::Write)?;
+                secured.sock.socket.shutdown(Shutdown::Write)?;
             } else {
                 secured.write_all(extra)?;
                 secured.flush()?;
@@ -399,29 +575,39 @@ fn serve(
 /// 次の要求の先頭が届くまで待つ。相手が閉じたか、受け口が止まるなら `false`。
 ///
 /// `peek` で待つので、途中まで届いた要求を打ち切りで捨てない。
-fn next_request_arrives(socket: &TcpStream, counters: &Counters) -> io::Result<bool> {
-    socket.set_read_timeout(Some(IDLE))?;
-    let arrived = loop {
+fn next_request_arrives(
+    socket: &TcpStream,
+    counters: &Counters,
+    progress: &Mutex<Progress>,
+) -> io::Result<bool> {
+    loop {
         if counters.stopped() {
-            break false;
+            return Ok(false);
         }
+        let started = Instant::now();
         match socket.peek(&mut [0u8; 1]) {
-            Ok(count) => break count > 0,
+            Ok(count) => return Ok(count > 0),
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
+                ) =>
+            {
+                Progress::of(progress).empty_since = Some(started);
+            }
             Err(error) => return Err(error),
         }
-    };
-    socket.set_read_timeout(Some(READ_LIMIT))?;
-    Ok(arrived)
+    }
 }
 
-/// 要求を 1 つ読んで数える。要求の件数を最後に足し、応答を受けた側が古い件数を読まないようにする。
-fn receive(source: &mut impl Read, expected: Option<&[u8]>, counters: &Counters) -> io::Result<()> {
-    let received = read_request(source, expected)?;
+/// 要求を 1 つ読んで数え、その要求が接続を閉じるよう求めたかを返す。要求の件数を最後に足し、応答を受けた側が古い件数を読まないようにする。
+fn receive(
+    source: &mut impl Read,
+    expected: Option<&[u8]>,
+    counters: &Counters,
+    progress: &Mutex<Progress>,
+) -> io::Result<bool> {
+    let received = read_request(&mut Marking { source, progress }, expected)?;
     if received.content_encoded {
         counters.content_encoded.fetch_add(1, Ordering::SeqCst);
     }
@@ -445,7 +631,8 @@ fn receive(source: &mut impl Read, expected: Option<&[u8]>, counters: &Counters)
         }
     }
     counters.requests.fetch_add(1, Ordering::SeqCst);
-    Ok(())
+    Progress::of(progress).reading = false;
+    Ok(received.close_requested)
 }
 
 /// 読んだ要求の照合結果。ヘッダの値と本文は持たない。
@@ -457,6 +644,8 @@ struct Received {
     /// 本文（chunked は復号後）が期待と違うか、本文の終わりの後に余りがあるか、
     /// `chunked` 以外の `Transfer-Encoding` を含む。
     altered: bool,
+    /// `Connection` のヘッダに `close` があるか、`keep-alive` の無い HTTP/1.0 の要求。
+    close_requested: bool,
 }
 
 /// ヘッダと本文（`Content-Length` 分か chunked の終わりまで）を読み切る。中身は照合して捨てる。
@@ -494,7 +683,21 @@ fn read_request(source: &mut impl Read, expected: Option<&[u8]>) -> io::Result<R
             };
             if let Some(body) = body {
                 let other_coding = !(codings.is_empty() || codings == ["chunked"]);
+                let connection_option = |wanted: &str| {
+                    fields().any(|(name, value)| {
+                        name.trim().eq_ignore_ascii_case("connection")
+                            && value
+                                .split(',')
+                                .any(|option| option.trim().eq_ignore_ascii_case(wanted))
+                    })
+                };
+                let old_version = head
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.trim_end().ends_with("HTTP/1.0"));
                 return Ok(Received {
+                    close_requested: connection_option("close")
+                        || (old_version && !connection_option("keep-alive")),
                     number: request_number(&head),
                     content_encoded: body.encoded_trailer
                         || fields().any(|(name, _)| is_content_encoding(name)),
