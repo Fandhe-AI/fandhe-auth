@@ -1,19 +1,21 @@
 //! 個別失効の PostgreSQL 参照実装だけの確認（TASK-231 5/8。SESS-29・AUDB-2・AUDB-62）。Docker が要るので `#[ignore]`。
 //! 件数（系列・通知・記録）、識別子の重複と保存の形、並行する操作中のセッションの失効・値の入れ替えを見る。
 //! 戻り値の条件は db-tests の `own_session_revocation_cases`。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
-//! 失敗の表示に提示値・識別子・ハッシュを出さない（SECR-23）。
+//! 途中の失敗の注入（`fault-injection` feature。AUDB-62）もここで見る。この操作で通らない `AfterCredentialMark`・
+//! `AfterAgents` は対象外。失敗の表示に提示値・識別子・ハッシュを出さない（SECR-23）。
 
 mod common;
-use common::{rand_secret, sha256};
+use common::own_session::{
+    AT, REFUSED, effects, handle_text, live, login, principal, record, revocation, revoke,
+};
+use common::rand_secret;
 
 use fandhe_auth_adapter_pg::{
-    PgRevocationStore, PgSessionStore, install_revocation_schema, install_session_schema,
+    PgRevocationStore, PgSessionStore, RevocationFault, install_revocation_schema,
+    install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, NewRefresh, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId,
-    Recorded, RefreshJti, Rejection, RevocationStore, SessionHandle, SessionId, SessionLineageId,
-    SessionRecord, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    ChangeKind, OwnSessionRevoked, Recorded, Rejection, SessionStore, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -22,19 +24,11 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::process::Command;
 use std::time::Duration;
 
-const CREATED: i64 = 1_000;
-const AT: i64 = 2_000;
-const EXPIRES: i64 = 100_000;
-
-const REFUSED: Result<OwnSessionRevoked, StoreError> =
-    Err(StoreError::Rejected(Rejection::AlreadyConsumed));
-
-/// 失効した行・失効した系列・通知・失効の記録の件数。
-const EFFECTS: &str = "SELECT \
-    (SELECT count(*) FROM auth_sessions WHERE revoked_at_ms IS NOT NULL), \
-    (SELECT count(*) FROM refresh_lineages WHERE revoked_at_ms IS NOT NULL), \
-    (SELECT count(*) FROM outbox_notices), \
-    (SELECT count(*) FROM revocation_change_records)";
+/// [`effects`] の 4 件に、系列の記録と宛先の対応表 2 つを足した件数。
+const ALL_EFFECTS: &str = "SELECT \
+    (SELECT count(*) FROM refresh_change_records), \
+    (SELECT count(*) FROM revocation_notice_targets), \
+    (SELECT count(*) FROM refresh_lineage_notice_targets)";
 
 async fn start_database() -> (RunningHarness, PgPool) {
     let (running, pool, _) = start_named_database().await;
@@ -63,100 +57,6 @@ async fn start_named_database() -> (RunningHarness, PgPool, String) {
     install_session_schema(&pool).await.expect("schema");
     install_revocation_schema(&pool).await.expect("schema");
     (running, pool, container)
-}
-
-fn principal() -> PrincipalId {
-    PrincipalId::new(vec![1]).expect("principal")
-}
-
-struct Login {
-    id: SessionId,
-    handle: SecretString,
-}
-
-/// 本体が作る形の識別子の文字列。
-fn handle_text() -> String {
-    format!("{}A", &rand_secret()[..21])
-}
-
-fn handle(text: &str) -> SessionHandle {
-    SessionHandle::new(text).expect("canonical")
-}
-
-fn record(lineage: u8, value: &str, handle_text: &str) -> SessionRecord {
-    let mut hash = [0u8; 32];
-    hash.copy_from_slice(&sha256(value));
-    SessionRecord::at_login(
-        SessionLineageId::new(vec![lineage]).expect("lineage"),
-        principal(),
-        SessionValueHash::new(hash),
-        CREATED,
-        EXPIRES,
-        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
-        CREATED,
-    )
-    .expect("row")
-    .with_handle(handle(handle_text))
-}
-
-/// 通常のスコープの行を置き、通知の宛先と系列を 1 つずつ結び付ける。
-async fn login(pool: &PgPool, lineage: u8) -> Login {
-    let sessions = PgSessionStore::new(pool.clone());
-    let revocations = PgRevocationStore::new(pool.clone());
-    let (value, handle) = (rand_secret(), handle_text());
-    let row = Recorded::new(record(lineage, &value, &handle), ChangeKind::Issuance);
-    sessions.insert_session(row).await.expect("insert");
-    let presented = PresentedSession::new(SecretString::new(value)).expect("presented");
-    let id = sessions
-        .authenticate_session(&presented, CREATED)
-        .await
-        .expect("authenticate")
-        .expect("found")
-        .session()
-        .clone();
-    let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, CREATED);
-    sessions
-        .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-        .await
-        .expect("scope");
-    revocations
-        .seed_session_client(&id, b"client-a")
-        .await
-        .expect("client");
-    let jti = RefreshJti::new(rand_secret().into_bytes()).expect("jti");
-    let first = NewRefresh::new(jti, SecretString::new(rand_secret()), EXPIRES).expect("refresh");
-    revocations
-        .seed_session_lineage(&id, &first)
-        .await
-        .expect("lineage");
-    let handle = SecretString::new(handle);
-    Login { id, handle }
-}
-
-async fn revoke(
-    store: &PgRevocationStore,
-    target: &str,
-    current: &SessionId,
-) -> Result<OwnSessionRevoked, StoreError> {
-    let r = OwnSessionRevocation::new(principal(), handle(target), current.clone(), AT);
-    store
-        .revoke_own_session_with_notice(Recorded::new(r, ChangeKind::Revocation))
-        .await
-}
-
-async fn effects(pool: &PgPool) -> (i64, i64, i64, i64) {
-    sqlx::query_as(EFFECTS)
-        .fetch_one(pool)
-        .await
-        .expect("effects")
-}
-
-async fn live(pool: &PgPool, login: &Login) -> bool {
-    PgSessionStore::new(pool.clone())
-        .session_authentication(&login.id, AT)
-        .await
-        .expect("read")
-        .is_some()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -507,6 +407,76 @@ async fn two_sessions_pointing_at_each_other_end_only_one() {
             live(&pool, &a).await != live(&pool, &b).await,
             "trial {trial}"
         );
+    }
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+async fn all_effects(pool: &PgPool) -> ((i64, i64, i64, i64), (i64, i64, i64)) {
+    let rest = sqlx::query_as(ALL_EFFECTS)
+        .fetch_one(pool)
+        .await
+        .expect("effects");
+    (effects(pool).await, rest)
+}
+
+// AUDB-62: どの位置の失敗でも、失効・系列・通知・記録のどれも残らない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn an_interrupted_own_revocation_changes_nothing() {
+    use RevocationFault as F;
+    let faults = [
+        F::AfterSessions,
+        F::AfterLineages,
+        F::AfterRevoke,
+        F::AfterRecord,
+        F::AfterNotice,
+        F::BeforeCommit,
+    ];
+    let (running, pool) = start_database().await;
+    let store = PgRevocationStore::new(pool.clone());
+    let mut lineage = 0u8;
+    for at in faults {
+        for target_is_current in [false, true] {
+            let current = login(&pool, lineage).await;
+            let other = login(&pool, lineage + 1).await;
+            lineage += 2;
+            let (target, want) = if target_is_current {
+                (&current, OwnSessionRevoked::Current)
+            } else {
+                (&other, OwnSessionRevoked::Other)
+            };
+            let before = all_effects(&pool).await;
+
+            let got = store
+                .revoke_own_session_with_notice_interrupted(
+                    revocation(target.handle.expose(), &current.id),
+                    at,
+                )
+                .await;
+            assert_eq!(got, Err(StoreError::Unknown), "{at:?} {target_is_current}");
+            assert_eq!(all_effects(&pool).await, before, "{at:?}");
+            assert!(live(&pool, &current).await && live(&pool, &other).await);
+
+            // 対照: 注入なしの同じ呼び出しは成立し、件数が増える。
+            let got = revoke(&store, target.handle.expose(), &current.id).await;
+            assert_eq!(got, Ok(want), "{at:?}");
+            let ((rows, lineages, notices, records), (jtis, sessions, lines)) =
+                all_effects(&pool).await;
+            let ((b_rows, b_lineages, b_notices, b_records), (b_jtis, b_sessions, b_lines)) =
+                before;
+            let delta = [
+                rows - b_rows,
+                lineages - b_lineages,
+                notices - b_notices,
+                records - b_records,
+                jtis - b_jtis,
+                sessions - b_sessions,
+                lines - b_lines,
+            ];
+            assert_eq!(delta, [1, 1, 2, 1, 1, 1, 1], "{at:?}");
+        }
     }
 
     pool.close().await;
