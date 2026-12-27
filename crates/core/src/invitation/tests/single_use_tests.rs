@@ -41,6 +41,7 @@ struct ReachLookup<'a> {
     number: usize,
 }
 
+#[cfg(test)]
 impl InvitationStore for ReachLookup<'_> {
     async fn redeem_invitation(
         &self,
@@ -75,9 +76,9 @@ impl InvitationStore for ReachLookup<'_> {
     }
 }
 
-struct Verify(Input);
+struct InvitationSubject(Input);
 
-impl Subject for Verify {
+impl Subject for InvitationSubject {
     fn kind(&self) -> AttemptKind {
         AttemptKind::Invitation
     }
@@ -120,7 +121,7 @@ fn malformed_input_is_rejected() {
 // HOST-26: 検証 1 回につき 1 回問い、前の許可を次の検証・別の値・別の要求・別の種類に使わない。
 #[test]
 fn host_26_verify_does_not_reuse_permission() {
-    let report = check(|| Verify(Input::Valid), &ALL_SCENES);
+    let report = check(|| InvitationSubject(Input::Valid), &ALL_SCENES);
     assert!(report.violations.is_empty(), "{:?}", report.violations);
     assert!(report.judged >= MIN_JUDGED_ALL);
 }
@@ -129,7 +130,7 @@ fn host_26_verify_does_not_reuse_permission() {
 #[test]
 fn host_26_bad_input_still_asks_first() {
     for input in [Input::Missing, Input::Malformed] {
-        let report = check(|| Verify(input), &REFUSING_SCENES);
+        let report = check(|| InvitationSubject(input), &REFUSING_SCENES);
         assert!(report.violations.is_empty(), "{:?}", report.violations);
         assert!(report.judged >= 7);
     }

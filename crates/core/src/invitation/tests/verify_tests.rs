@@ -87,6 +87,7 @@ impl FakeLookup {
     }
 }
 
+#[cfg(test)]
 impl InvitationStore for FakeLookup {
     async fn redeem_invitation(
         &self,
@@ -446,6 +447,7 @@ struct OrderLookup<'a> {
     seen: Mutex<Option<usize>>,
 }
 
+#[cfg(test)]
 impl InvitationStore for OrderLookup<'_> {
     async fn redeem_invitation(
         &self,

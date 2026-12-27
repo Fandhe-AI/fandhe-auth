@@ -41,6 +41,7 @@ fn valid_value(i: usize) -> SecretString {
 /// 照会の結果を固定で返す保存先（試験用。書き込みの操作は呼ばれない）。
 struct Fixed(InviteRecord);
 
+#[cfg(test)]
 impl InvitationStore for Fixed {
     async fn redeem_invitation(
         &self,
