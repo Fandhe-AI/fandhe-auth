@@ -231,6 +231,25 @@ fn audb68_human_actor_is_appended_once() {
     }
 }
 
+#[test]
+fn audb70_mark_with_a_human_actor_reaches_neither_ledger_nor_update() {
+    let ledger = CountingLedger::default();
+    let updates = Cell::new(0);
+    let judge = ready(Ok::<_, ()>(vec![LedgerChange::automatic_mark()]));
+    let result = block_on(write_ledger_first(
+        write(&ledger),
+        Some(operator()),
+        judge,
+        |_| {
+            updates.set(updates.get() + 1);
+            ready(Ok(()))
+        },
+    ));
+    let refused = StoreError::Rejected(Rejection::ActorNotAccepted);
+    assert_eq!(result, Err(LedgerWriteError::Ledger(refused)));
+    assert_eq!((ledger.calls(), updates.get()), (0, 0));
+}
+
 /// 陽性対照: 再試行のループは働き、尽きたら DB を更新しない。
 #[test]
 fn audb30_retryable_ledger_failure_is_retried_without_db_update() {
