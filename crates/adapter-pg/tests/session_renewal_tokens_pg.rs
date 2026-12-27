@@ -356,5 +356,5 @@ async fn session_scope_cases_pass_on_reference_impl() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn code_lineage_cases_pass_on_reference_impl() {
-    run_on_reference_impl(code_lineage_cases(), 4).await;
+    run_on_reference_impl(code_lineage_cases(), 5).await;
 }

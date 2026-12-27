@@ -41,8 +41,8 @@ const ON_REPLAY: [ExchangeInjection; 3] = [
     ExchangeInjection::AfterRevocationRecord,
 ];
 
-/// 交換で始まる系列のケース表。[0] 回転と再利用、[1] コードの再提示、[2] 成立しない交換、[3] 途中の失敗。
-/// 0 件を合格と読まない（AUDB-6）。
+/// 交換で始まる系列のケース表。[0] 回転と再利用、[1] コードの再提示、[2] 成立しない交換、[3] 途中の失敗、
+/// [4] 保存済みの refresh と重なる交換（仮置き。人の確認待ち）。0 件を合格と読まない（AUDB-6）。
 pub fn code_lineage_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore
@@ -69,6 +69,10 @@ where
         Case {
             id: "AUDB-52/exchange-lineage/interrupted",
             run: interrupted::<S>,
+        },
+        Case {
+            id: "AUDB-28/exchange-lineage/duplicate-refresh",
+            run: duplicate_refresh::<S>,
         },
     ]
 }
@@ -119,7 +123,12 @@ async fn issue<S: AuthCodeStore>(
 
 /// `first` を最初の refresh にする発行物。
 fn set(first: &Refresh) -> Result<IssuedTokenSet, String> {
-    let mut jti = vec![TAG];
+    set_marked(first, TAG)
+}
+
+/// [`set`] と同じで、アクセストークンの `jti` を `mark` で分ける。
+fn set_marked(first: &Refresh, mark: u8) -> Result<IssuedTokenSet, String> {
+    let mut jti = vec![mark];
     jti.extend_from_slice(&first.jti);
     Ok(IssuedTokenSet::new(
         first.issue(TOKEN_EXP)?,
@@ -434,6 +443,58 @@ where
                 expect_issued(store, &code, (1, 0, 0), &stage).await?;
                 expect_effects(store, &[&first], (1, 0, 1), &stage).await?;
             }
+        }
+        Ok(())
+    })
+}
+
+/// 保存済みの refresh と値か `jti` が重なる交換は `Unknown` で、何も残さず、コードは後で交換できる。
+fn duplicate_refresh<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + SessionValueHashSource
+        + TokenStore
+        + AuthCodeStore
+        + AuthCodeIssuedReadBack
+        + RefreshReuseReadBack,
+{
+    Box::pin(async move {
+        for n in 0..ATTEMPTS {
+            let rf = |k: u8| Refresh::numbered(TAG, 0xB0 + k, n);
+            let session = open(store, 0xB0, n).await?;
+            let stored = issue(store, &session, 0xB0, n).await?;
+            let mut original = rf(2);
+            exchanged(store, &stored, &original, &format!("setup attempt {n}")).await?;
+            let code = issue(store, &session, 0xB1, n).await?;
+
+            // 同じ jti と別の値。
+            let mut same_jti = rf(3);
+            same_jti.jti.clone_from(&original.jti);
+            let same_jti = set_marked(&same_jti, 0xB3)?;
+            // 同じ値と別の jti。jti だけを差し替えて発行物を作り、戻す。
+            let jti = std::mem::replace(&mut original.jti, rf(4).jti);
+            let same_value = set_marked(&original, 0xB4);
+            let other_jti = std::mem::replace(&mut original.jti, jti);
+            let same_value = same_value?;
+
+            for (name, set) in [("same jti", &same_jti), ("same value", &same_value)] {
+                let stage = format!("{name} attempt {n}");
+                let r = store
+                    .exchange_auth_code(code.new.value(), &code.binding, NOW, recorded_issued(set))
+                    .await;
+                if r != Err(StoreError::Unknown) {
+                    return Err(format!("{stage}: duplicate was not unknown"));
+                }
+                expect_issued(store, &code, (0, 0, 0), &stage).await?;
+                expect_effects(store, &[&original], (1, 1, 0), &stage).await?;
+            }
+            let stage = format!("after duplicate attempt {n}");
+            let mut unused = rf(5);
+            unused.jti = other_jti;
+            expect_effects(store, &[&unused], (0, 0, 0), &stage).await?;
+            exchanged(store, &code, &rf(6), &stage).await?;
+            expect_issued(store, &code, (1, 1, 1), &stage).await?;
+            rotated(store, &original, &rf(7), &stage).await?;
         }
         Ok(())
     })

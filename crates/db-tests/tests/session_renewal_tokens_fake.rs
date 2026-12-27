@@ -109,6 +109,12 @@ enum Mode {
     ConsumeLeftOnFailure,
     /// 再提示の途中の失敗が系列の失効だけを残す。
     RevocationLeftOnFailure,
+    /// 重複する refresh の交換が、コードを消費する。
+    ConsumesOnDuplicate,
+    /// 重複する refresh の交換を、拒否として返す。
+    RejectsDuplicate,
+    /// 重複する refresh の交換が、保存済みの値を上書きして成立する。
+    OverwritesDuplicate,
 }
 
 struct Session {
@@ -494,6 +500,16 @@ impl Fake {
             }
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
+        let taken = st.tokens.contains_key(&digest(first.secret().expose()))
+            || st.tokens.values().any(|t| t.jti == first.jti().as_bytes());
+        if taken && self.mode != Mode::OverwritesDuplicate {
+            let stored = st.codes.get_mut(&key).ok_or(StoreError::Unknown)?;
+            stored.consumed = self.mode == Mode::ConsumesOnDuplicate;
+            return Err(match self.mode {
+                Mode::RejectsDuplicate => StoreError::Rejected(Rejection::AlreadyRegistered),
+                _ => StoreError::Unknown,
+            });
+        }
         if self.mode != Mode::DropsIssued {
             let lineage = match self.mode {
                 Mode::ExchangeStartsNoLineage => None,
@@ -852,11 +868,11 @@ fn run_lineage(mode: Mode) -> TableRun {
     block_on(run_cases("fake", || Fake::new(mode), &code_lineage_cases()))
 }
 
-/// 交換で始まる系列の表（4 件。表の順）の期待。値は不合格になるケースの位置。
+/// 交換で始まる系列の表（5 件。表の順）の期待。値は不合格になるケースの位置。
 const LINEAGE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::Correct, &[]),
-    (Mode::DropsIssued, &[0, 1, 3]),
-    (Mode::ExchangeStartsNoLineage, &[0, 1, 3]),
+    (Mode::DropsIssued, &[0, 1, 3, 4]),
+    (Mode::ExchangeStartsNoLineage, &[0, 1, 3, 4]),
     (Mode::ReplayKeepsLineage, &[1, 3]),
     (Mode::ReplayRevokesFirstOnly, &[1, 3]),
     (Mode::ReplayRecordsFirstOnly, &[1]),
@@ -865,13 +881,16 @@ const LINEAGE_EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::LineageLeftOnFailure, &[3]),
     (Mode::ConsumeLeftOnFailure, &[3]),
     (Mode::RevocationLeftOnFailure, &[3]),
+    (Mode::ConsumesOnDuplicate, &[4]),
+    (Mode::RejectsDuplicate, &[4]),
+    (Mode::OverwritesDuplicate, &[4]),
 ];
 
 #[test]
 fn each_broken_store_is_detected_by_the_code_lineage_cases() {
     for (mode, want) in LINEAGE_EXPECTED {
         let r = run_lineage(*mode);
-        assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
+        assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
         let failed: Vec<_> = r
             .outcomes()
             .iter()

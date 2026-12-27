@@ -26,3 +26,4 @@
 - `crates/db-tests/src/contract/invitation/replay.rs` の `ReplayRegistration`（非公開。招待の値と結び付けの値を `SecretString` で持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-718・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/invitation_replay_fake.rs` の `Invitation`・`Attempt`・`Tables`・`Fake`（`Invitation` は招待の値を、`Attempt` は招待と結び付けの値を `SecretString` で持つ。`Tables` は両方を、`Fake` は `Tables` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-718・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/src/contract/token/exchange_lineage.rs` の `Code`（非公開。`SecretString` を包むコードの値とセッション ID を持つ `NewAuthCode` を持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-594・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/recovery_flow.rs` の `RecoverySeedPlan`（公開。`PresentedRecoveryCode` と `SessionId` を持つ試験の準備専用の入れ物。`Debug` は実装しない。TASK-621 3/6・SECR-10・SECR-29・SECR-32）
