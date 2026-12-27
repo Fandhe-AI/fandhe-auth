@@ -43,6 +43,8 @@ struct State {
     max_in_flight: usize,
     fail_next: bool,
     revoke_on_reuse: bool,
+    /// 失効の要求で、消費済みの値でも系列を失効する。
+    revoke_consumed: bool,
     revocations: usize,
 }
 
@@ -59,6 +61,13 @@ impl FakeProvider {
         Self::build(false)
     }
 
+    /// 陰性対照: 失効の要求に消費済みの値を渡しても、系列を失効しない。
+    pub fn without_consumed_revocation() -> Self {
+        let provider = Self::new();
+        provider.0.lock().expect("provider lock").revoke_consumed = false;
+        provider
+    }
+
     fn build(revoke_on_reuse: bool) -> Self {
         FakeProvider(Mutex::new(State {
             current: RefreshId(1),
@@ -70,6 +79,7 @@ impl FakeProvider {
             max_in_flight: 0,
             fail_next: false,
             revoke_on_reuse,
+            revoke_consumed: true,
             revocations: 0,
         }))
     }
@@ -113,9 +123,14 @@ impl FakeProvider {
     pub fn revoke(&self, presented: RefreshId) {
         let mut s = self.0.lock().expect("provider lock");
         s.revocations += 1;
-        if presented == s.current || s.consumed.contains(&presented) {
+        if presented == s.current || (s.revoke_consumed && s.consumed.contains(&presented)) {
             s.revoked = true;
         }
+    }
+
+    /// 系列が失効されていないか（有効な refresh が残っているか）。
+    pub fn is_live(&self) -> bool {
+        !self.0.lock().expect("provider lock").revoked
     }
 
     pub fn revocations(&self) -> usize {
