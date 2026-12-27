@@ -7,6 +7,7 @@
 //! 構築時に設定とポート（[`HostPorts`]）を全て受ける。保存先は型引数で、[`MinimalHost::new`] は空の [`MemoryStore`]、
 //! [`MinimalHost::with_store`] は渡された値を持つ。この crate は保存先の契約を要求しない。設定は構築の中で
 //! [`AuthConfig::validate`] に通し、拒否されたら値を作らないので起動もできない（`HOST-17`）。保持するのは検査を通った [`ValidConfig`]。
+//! 登録も読み込む形は [`MinimalHost::with_registrations`] で、件数だけを持ち、流れの判定には渡さない。
 //! 流れは [`MinimalHost::accept`] の戻り値から始め、受け付け中だけ通す。`ports`・`store` は準備と読み返しの口で、状態を見ない。
 //! 模擬 Plugin は起動前にだけ明示的に登録する（`PLG-23`）。
 //!
@@ -17,6 +18,10 @@
 use std::fmt;
 
 use fandhe_auth_core::auth_config::{AuthConfig, ConfigError, ValidConfig};
+use fandhe_auth_core::client_registry::{
+    LoadedRegistrations, RegistrationEntry, RegistrationLifetimeLimits, RegistrationLoadError,
+    load_registrations,
+};
 use fandhe_auth_core::external_login::PluginId;
 use fandhe_auth_core::plugin_registry::{PluginRegisterError, PluginRegistry};
 
@@ -63,6 +68,34 @@ impl fmt::Display for HostError {
 
 impl std::error::Error for HostError {}
 
+/// 登録も読み込む形の組み立ての拒否。どちらの検査の拒否かを分けて持つ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HostBuildError {
+    /// 設定の検査の拒否。
+    Config(ConfigError),
+    /// 登録の読み込みの拒否。
+    Registrations(RegistrationLoadError),
+}
+
+impl fmt::Display for HostBuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Config(_) => "host rejected config",
+            Self::Registrations(_) => "host rejected registrations",
+        })
+    }
+}
+
+impl std::error::Error for HostBuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Config(e) => Some(e),
+            Self::Registrations(e) => Some(e),
+        }
+    }
+}
+
 /// 最小の組込み先（試験専用）。認証・承認の判定を持たない。`S` は保存先の型。
 pub struct MinimalHost<S = MemoryStore> {
     state: HostState,
@@ -71,6 +104,7 @@ pub struct MinimalHost<S = MemoryStore> {
     store: S,
     registry: PluginRegistry,
     mock_plugins: Vec<MockPlugin>,
+    registrations: Option<LoadedRegistrations>,
 }
 
 /// 保存先の中身も `Debug` も呼ばず、状態だけを出す（`SECR-11`）。
@@ -84,6 +118,7 @@ impl<S> fmt::Debug for MinimalHost<S> {
 
 impl MinimalHost {
     /// 空の [`MemoryStore`] を持つ組込み先を作る。検査は [`MinimalHost::with_store`] と同じ。
+    /// 登録を読み込まない組込み先の形で、登録の検査は掛からない。
     ///
     /// # Errors
     /// [`AuthConfig::validate`] の拒否をそのまま返す（項目名と種類だけで、設定の値を持たない）。
@@ -94,6 +129,7 @@ impl MinimalHost {
 
 impl<S> MinimalHost<S> {
     /// 設定を検査し、通ったときだけ、渡された保存先を持つ構築済み（`Built`）の組込み先を作る。
+    /// 登録は読み込まず、登録の検査は掛からない。
     ///
     /// # Errors
     /// [`AuthConfig::validate`] の拒否をそのまま返す。
@@ -110,13 +146,38 @@ impl<S> MinimalHost<S> {
             store,
             registry: PluginRegistry::new(),
             mock_plugins: Vec::new(),
+            registrations: None,
         })
+    }
+
+    /// 設定と登録の両方を検査し、両方が通ったときだけ、渡された保存先を持つ組込み先を作る。
+    ///
+    /// # Errors
+    /// どちらかの拒否。値を作らないので起動もできない。
+    pub fn with_registrations(
+        config: &AuthConfig,
+        ports: HostPorts,
+        store: S,
+        limits: RegistrationLifetimeLimits,
+        entries: Vec<RegistrationEntry>,
+    ) -> Result<Self, HostBuildError> {
+        let mut host = Self::with_store(config, ports, store).map_err(HostBuildError::Config)?;
+        let loaded = load_registrations(&host.config, limits, entries)
+            .map_err(HostBuildError::Registrations)?;
+        host.registrations = Some(loaded);
+        Ok(host)
     }
 
     /// 構築時に検査を通った設定。
     #[must_use]
     pub fn config(&self) -> &ValidConfig {
         &self.config
+    }
+
+    /// 読み込んだ登録の件数。登録を読み込まない形では `None`。
+    #[must_use]
+    pub fn registration_count(&self) -> Option<usize> {
+        self.registrations.as_ref().map(LoadedRegistrations::len)
     }
 
     /// 構築時に受けたポート。

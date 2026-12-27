@@ -39,6 +39,13 @@ impl RegistrationRejected {
         self.item
     }
     /// 拒否の理由。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     pub(crate) fn reason(&self) -> RejectionReason {
         self.reason
     }
