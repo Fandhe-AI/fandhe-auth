@@ -43,6 +43,9 @@ struct State {
     max_in_flight: usize,
     fail_next: bool,
     revoke_on_reuse: bool,
+    /// 失効の要求で、消費済みの値でも系列を失効する。
+    revoke_consumed: bool,
+    revocations: usize,
 }
 
 /// 最初の提示だけ回転に成功し、消費済みの値の再提示で系列を失効する（AUDB-19）。
@@ -58,6 +61,13 @@ impl FakeProvider {
         Self::build(false)
     }
 
+    /// 陰性対照: 失効の要求に消費済みの値を渡しても、系列を失効しない。
+    pub fn without_consumed_revocation() -> Self {
+        let provider = Self::new();
+        provider.0.lock().expect("provider lock").revoke_consumed = false;
+        provider
+    }
+
     fn build(revoke_on_reuse: bool) -> Self {
         FakeProvider(Mutex::new(State {
             current: RefreshId(1),
@@ -69,6 +79,8 @@ impl FakeProvider {
             max_in_flight: 0,
             fail_next: false,
             revoke_on_reuse,
+            revoke_consumed: true,
+            revocations: 0,
         }))
     }
 
@@ -104,6 +116,25 @@ impl FakeProvider {
             s.revoked = true;
         }
         Exchange::Rejected
+    }
+
+    /// refresh の失効（RFC 7009）。今の値か消費済みの値なら系列を失効し、ほかは何も変えない。
+    /// どちらも成功の扱いで、`arrivals` には数えない。
+    pub fn revoke(&self, presented: RefreshId) {
+        let mut s = self.0.lock().expect("provider lock");
+        s.revocations += 1;
+        if presented == s.current || (s.revoke_consumed && s.consumed.contains(&presented)) {
+            s.revoked = true;
+        }
+    }
+
+    /// 系列が失効されていないか（有効な refresh が残っているか）。
+    pub fn is_live(&self) -> bool {
+        !self.0.lock().expect("provider lock").revoked
+    }
+
+    pub fn revocations(&self) -> usize {
+        self.0.lock().expect("provider lock").revocations
     }
 
     /// 次の提示を一時的な失敗にする（判定不能の経路の確認用）。

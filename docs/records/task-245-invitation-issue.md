@@ -28,5 +28,5 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 
 `attempt-gate-scan-task-815.md`（`TASK-815`）は 30 KB を超えているので、この追記はここに置く。そちらの件数は記録した時点のもので、書き換えない。
 
-- 値を型に入れるだけの行に `InvitationIssuance::with_phone_policy` を足し、表は 189 行になった。期限と発行の時刻の順と電話番号の可否を見るだけで、提示された値を照合しない（Claude の読み）。
+- 値を型に入れるだけの行に `InvitationIssuance::with_phone_policy` を足し、表は 191 行になった（`main` の `e8b6da8a` を取り込んだ版）。期限と発行の時刻の順と電話番号の可否を見るだけで、提示された値を照合しない（Claude の読み）。
 - G7 は関連型の `type Output = ..` を別名として全体に当てるため、crate 内の型の `Output` に秘密値の型を書くと、秘密値を持たない公開の型（`db-tests` の `Case`）が落ちる。今回は平文を `Output` で返さない形にした。走査の扱いは変えていない。
