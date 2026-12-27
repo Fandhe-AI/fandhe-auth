@@ -55,6 +55,7 @@
 ## 陰性対照
 
 判定が落ちることなどを確かめている対照の試験（今回も通った）。コードに変異を入れる確認は今回入れ直していない。結果は前段の各節を見る。
+下の一覧は主な対照の抜粋で、ほかの対照は `main.rs`・`exclusion.rs`・`entry.rs`・`entry/instances.rs`・`entry/store_contract.rs`・`entry/store_contract/controls.rs` にもある（いずれも `refresh_compare`）。
 
 - `contract.rs`: `control_bundled_path_fails_unbundled_verdict`・`control_unbundled_path_fails_bundled_verdict`・`control_leader_only_fails_on_not_all_renewed`・
   `control_not_storing_fails_bundled_verdict`・`control_serial_path_fails_on_provider_arrivals`・`verdict_refuses_below_contract_scale`・`verdict_refuses_trial_count_mismatch`
