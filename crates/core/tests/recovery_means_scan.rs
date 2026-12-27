@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use fandhe_auth_core::recovery_screen::RecoveryPath;
 
-const RECOVERY_WORDS: [&str; 15] = [
+const RECOVERY_WORDS: [&str; 20] = [
     "RecoveryFlowStore",
     "RecoveryStart",
     "RecoveryCompletion",
@@ -29,6 +29,11 @@ const RECOVERY_WORDS: [&str; 15] = [
     "reissue_recovery_codes",
     "generate_recovery_codes",
     "NewRecoveryCode",
+    "verify_recovery_code",
+    "start_recovery_with_verified_codes",
+    "VerifiedRecoveryCode",
+    "RecoveryConfirmationAccepted",
+    "RecoveryRequestId",
 ];
 
 // このほかに `External` で始まる識別子と、`EXTERNAL_PARTS` を含む識別子も外部ログインの側とする。
@@ -49,13 +54,14 @@ const EXTERNAL_PARTS: [&str; 7] = [
 const REEXPORT: &str = "db_contract.rs";
 
 /// 走査から落ちていないことを確かめるファイル。
-const MUST_INCLUDE: [&str; 6] = [
+const MUST_INCLUDE: [&str; 7] = [
     "db_contract/recovery_flow.rs",
     "db_contract/recovery_code.rs",
     "db_contract/invitation.rs",
     "ledger_append.rs",
     "recovery_code_reissue.rs",
     "recovery_code_issue.rs",
+    "recovery_code_redeem.rs",
 ];
 
 const MIN_SCANNED_FILES: usize = 100;
@@ -343,9 +349,22 @@ fn scanner_detects_snake_case_and_issue_side_violations() {
         ("db_contract/recovery_flow.rs", "StoredIdentityLink"),
         ("db_contract/recovery_flow.rs", "IdentityLinkOutcome"),
         ("recovery_code_issue.rs", "ExternalIdentityKey"),
+        ("recovery_code_redeem.rs", "ExternalIdentityKey"),
     ] {
         let files = inject(rel, &format!("fn f() {{ {word}(); }}\n"));
         assert_eq!(mixed(&files), [(rel.to_owned(), word.to_owned())]);
+    }
+
+    for word in [
+        "verify_recovery_code",
+        "start_recovery_with_verified_codes",
+        "VerifiedRecoveryCode",
+        "RecoveryConfirmationAccepted",
+        "RecoveryRequestId",
+    ] {
+        let module = "external_login/session_acr.rs";
+        let files = inject(module, &format!("fn f() {{ {word}(); }}\n"));
+        assert_eq!(external_modules_with_recovery_words(&files), [module]);
     }
 
     let assertion = "external_assertion.rs";

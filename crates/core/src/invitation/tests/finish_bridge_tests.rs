@@ -262,6 +262,14 @@ impl WebauthnStateStore for Bridge {
 
 #[cfg(test)]
 impl InvitationStore for Bridge {
+    fn find_invitation(
+        &self,
+        _: &crate::db_contract::PresentedInvitation,
+    ) -> impl std::future::Future<
+        Output = Result<crate::invitation::InviteRecord, crate::db_contract::StoreError>,
+    > + Send {
+        std::future::ready(Err(crate::db_contract::StoreError::Unknown))
+    }
     fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,

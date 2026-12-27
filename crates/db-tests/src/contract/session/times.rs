@@ -89,6 +89,7 @@ async fn login<S: SessionStore + SessionValueHashSource>(
         store.session_value_hash(&p),
         created_at_ms,
         EXPIRES,
+        crate::contract::SEED_IDLE_TIMEOUT,
         created_at_ms,
     )
     .map_err(|_| "record".to_owned())?;
@@ -246,6 +247,7 @@ fn reauth_sets_absent<S: SessionStore + SessionValueHashSource>(store: &S) -> Ca
             store.session_value_hash(&p),
             CREATED,
             EXPIRES,
+            crate::contract::SEED_IDLE_TIMEOUT,
             CREATED,
         )
         .map_err(|_| "record".to_owned())?;

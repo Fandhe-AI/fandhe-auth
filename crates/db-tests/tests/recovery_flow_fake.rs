@@ -3,12 +3,14 @@
 //! 陰性対照は、各段を別々の確定にする・戻さない・注入が効かない・使ったコードが戻る・コードを使い切る・期限を見ない実装が不合格になること。
 
 use fandhe_auth_core::db_contract::{
-    Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, StoreError,
+    Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, SessionId,
+    StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::recovery_flow::{
     CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart,
-    RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryObservation, RecoverySeedPlan, StartInjection,
+    RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryFlowUnscopedSessionSeed, RecoveryObservation,
+    RecoverySeedPlan, StartInjection,
 };
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
@@ -69,6 +71,8 @@ enum Mode {
     StartIgnoresSecret,
     /// 開始がコードの持ち主の本人を見ない。
     StartIgnoresPrincipal,
+    /// 完了が、スコープの無いセッションを復旧のスコープとみなす。
+    MissingScopeAsRecovery,
 }
 
 /// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
@@ -89,6 +93,8 @@ struct Counts {
     other: usize,
     /// 他セッション（通常のスコープ）の値の要約。
     other_sessions: Vec<u64>,
+    /// スコープが未保存のセッションの値の要約。
+    unscoped: Vec<u64>,
     notices: usize,
     records: usize,
     /// 復旧セッションの（値の要約, 期限）。
@@ -124,12 +130,16 @@ impl Fake {
         let normal = all
             .get(&key)
             .is_some_and(|x| x.other_sessions.contains(&presented));
+        let missing = all
+            .get(&key)
+            .is_some_and(|x| x.unscoped.contains(&presented));
         let foreign = all
             .iter()
             .find(|(k, x)| **k != key && x.sessions.iter().any(|(d, _)| *d == presented))
             .map(|(k, _)| k.clone());
-        let wrong = normal || foreign.is_some();
-        let passes = (self.mode == Mode::IgnoreScope && normal)
+        let wrong = normal || missing || foreign.is_some();
+        let passes = (self.mode == Mode::IgnoreScope && (normal || missing))
+            || (self.mode == Mode::MissingScopeAsRecovery && missing)
             || (self.mode == Mode::IgnorePrincipal && foreign.is_some());
         if wrong && !passes {
             return Err(match self.mode {
@@ -335,6 +345,20 @@ impl RecoveryFlowSeed for Fake {
             .collect();
         c.other = 1;
         c.other_sessions = vec![digest(plan.other_session.expose())];
+        std::future::ready(Ok(()))
+    }
+}
+
+impl RecoveryFlowUnscopedSessionSeed for Fake {
+    fn seed_unscoped_session(
+        &self,
+        principal: &fandhe_auth_core::db_contract::PrincipalId,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut all = self.state.lock().expect("lock");
+        let c = all.entry(principal.as_bytes().to_vec()).or_default();
+        c.other += 1;
+        c.unscoped.push(digest(session.expose()));
         std::future::ready(Ok(()))
     }
 }
@@ -581,6 +605,32 @@ fn session_condition_defects_are_detected() {
     let r = session_table(Mode::RejectionLeavesRecord);
     assert_eq!(failed_ids(&r), vec![principal, scope]);
     assert!(why(&r, principal).contains("state_changed"));
+}
+
+fn unscoped_table(mode: Mode) -> TableRun {
+    let r = run_table(
+        mode,
+        contract::recovery_flow::unscoped_session_cases::<Fake>,
+    );
+    assert_eq!(r.executed(), 1, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+// IDLK-16: 未保存のスコープを復旧とみなす欠陥は、既存の 2 ケースをすり抜け、この表だけが検出する。
+#[test]
+fn unscoped_session_defects_are_detected() {
+    let id = "IDLK-16/complete-unscoped-session";
+    assert!(failed_ids(&unscoped_table(Mode::Correct)).is_empty());
+
+    assert!(failed_ids(&session_table(Mode::MissingScopeAsRecovery)).is_empty());
+    let r = unscoped_table(Mode::MissingScopeAsRecovery);
+    assert_eq!(why(&r, id), "unscoped: accepted");
+
+    let r = unscoped_table(Mode::DistinctRejection);
+    assert!(why(&r, id).contains("rejection differs"));
+
+    let r = unscoped_table(Mode::RejectionLeavesRecord);
+    assert!(why(&r, id).contains("state_changed"));
 }
 
 #[test]

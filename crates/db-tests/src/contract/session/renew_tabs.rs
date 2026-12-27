@@ -300,6 +300,7 @@ where
         store.session_value_hash(&old_value),
         CREATED,
         EXPIRES,
+        crate::contract::SEED_IDLE_TIMEOUT,
         CREATED,
     )
     .map_err(|_| fail("record"))?;

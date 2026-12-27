@@ -169,9 +169,145 @@
 - 外部の認証強度の扱いは 5/6（#5535）、人のセキュリティレビューは `TASK-83`。
 - `IDLK-16` は検討中のまま。試験は〔モック〕の範囲で、確定の根拠にしない。
 
+## 5/6 外部の認証強度が再認証を満たさないことの試験（#5535）
+
+本番のコード・公開 API・契約・契約テストの表は変えていない。試験を 2 ファイル足した。
+
+- `crates/core/src/external_login/strength_isolation_tests.rs`: 型の試験と関門の試験
+- `crates/core/tests/external_strength_scan.rs`: 静的な走査（E1〜E4）と陰性対照
+
+### 走査が見るもの
+
+| 印 | 内容 |
+| --- | --- |
+| E1 | 強度の語を持つのは判定の 2 ファイルだけ |
+| E2 | 外部ログインと外部アサーションの module に、鮮度の起点を作る語と `ActiveAuthentication::Verified` が無い |
+| E3 | 対象の 14 ファイル（関門・セッション・操作の入口と、`db_contract/session.rs`・`session_record.rs`・`session_auth.rs`）に外部の側の語が無い。`external_login`・`external_assertion` は部分一致でも見る。step-up の判定と代用の `auth_time` の入口の語も含む |
+| E3 | 関門と起点の更新の語（`require_fresh`・`check_recent_auth`・`resolve_session`・`SessionHolder` など 9 語）を本番部に持つファイルは、全て対象の表にある。対象の各ファイルの本番部に目印の定義が残る |
+| E4 | `ActiveAuthentication::Verified` の出現と、`auth_time` を入れる構築（`at_login`・`SessionReauthentication::new`・`SessionRenewal::new`・`SessionAuthentication::new`）の（ファイル, 件数）を固定する。`at_login_without_active_auth` は起点を入れないので数えない |
+
+`PrincipalSessionSummary::new` も `auth_time` を受けるが、一覧の表示の値で関門は読まないので E4 で数えない。
+
+### `IDLK-17` の節ごとの受け持ち
+
+| `IDLK-17` の節 | 受け持ち |
+| --- | --- |
+| 強度は認証根拠による | `TASK-733` の判定と試験（`oidc_strength_tests`・`saml_strength_tests`・`strength_negative_tests`）。本番の呼び出しは無い |
+| 自己申告で上がらない | 同上と、型の試験（検証前の値・文字列からの `From`・`TryFrom` が無い、構築の署名） |
+| 不明・OAuth 型は再認証を満たさない | `idlk_17_no_external_strength_satisfies_the_reauthentication_gate` と走査 |
+| 信頼した強い値でも満たさない | 同上（根拠は `IDLK-24`・`D-2026-10-30-3`） |
+| 外部の step-up でも満たさない | `idlk_17_external_step_up_does_not_give_freshness`。結線は #7171 |
+| 拒否の後、passkey の再認証で成立する | 追加・削除・再発行は `no_origin_tests.rs` の `sess_38_a_session_without_origin_never_succeeds`・`sess_45_the_session_works_once_reauthentication_gives_it_an_origin` |
+| 連結・解除 | 残り（#5521） |
+| 未登録の本人の「最初の登録が要る」 | 残り（`TASK-759`） |
+
+関門の試験は、つながっていない強度の判定と関門を並べるもので、単独では結線の誤りを検出しない。結線の検出は走査が受け持つ。
+
+### 変異（一時的に入れて戻した）
+
+| 変異 | 結果 |
+| --- | --- |
+| `check_recent_auth` で、起点が無いとき照会の時刻を使う | 関門の試験 2 件が不合格 |
+| `EvidenceKind` から `ActiveAuthentication` への `From` を足す | 型の試験がコンパイルできない（E0283） |
+| `reauth_gate.rs` に `EvidenceKind` を受ける関数を足す | 走査の E3 が不合格 |
+
+`ExternalStrength` を受ける関数を関門に足す変異は、型の可視性でコンパイルできない。この形の検出は走査の陰性対照で確かめた。
+
+監査の後に足した検査は、次の変異を同時に一時的に入れて 3 件が不合格になることを確かめ、戻した。
+
+| 変異 | 結果 |
+| --- | --- |
+| 対象の表に無いファイル（module に含めない `.rs`）に `require_fresh` を書く | E3 の表の網羅の試験が不合格 |
+| 同じファイルに `SessionRecord::at_login` を書く | E4 の構築の試験が不合格 |
+| `reauth_gate.rs` に名前へ `external_login` を含む関数を足す | E3 の語の試験が不合格 |
+
+全ての外部の語と対象の全ファイルの組、9 語の関門の語、目印の削除、各構築の追加は、ソースの写しへの陰性対照で確かめる。
+
+### 流した確認
+
+監査の指摘を直した後に流した。
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib strength` | 27 passed・0 failed |
+| `cargo test -p fandhe-auth-core --locked --test external_strength_scan --test recovery_means_scan --test important_operation_gate_scan --test free_text_judgement_scan` | 失敗 0（12・8・4・8 passed） |
+| `cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings`・`cargo fmt --check` | 終了コード 0 |
+| `make check`・`make secret-scan` | 終了コード 0 |
+| `make lint`・`make check` の中身・`make secret-scan`・`make secret-expose`（`main` を取り込んだ `e1e54dfda84cfcda685b33700ab16db38099db5e`） | 終了コード 0 |
+| core・db-tests・minimal-host・client の試験（同じ head） | 終了コード 0（5856 passed・0 failed・6 ignored） |
+| `make build`・`make test`（workspace 全体）・`make api-diff` | 未検証（指摘を直した後は流していない。CI で確かめる） |
+
+### 監査
+
+AI による一次監査で中 3 件・低 4 件が出た（安全の確定ではない。`CG-2`）。中の 3 件（step-up と代用の `auth_time` の語、対象の表の網羅、起点の構築の固定）と
+低の 3 件（目印の確認、対照の拡張、`db_contract` の 2 ファイルの追加）を直した。残る低 1 件は、冒頭と「残り」に限界として書いてある。2 回目（head `bc3f315d4d1591aa1e8cbdbba191501e029b7cc9`）は高 0・中 0・低 2 で、目印の位置の説明とこの記録を直した。
+
+### 残り
+
+- 強度の判定を本番から呼ぶ結線は無い。受け先は #8018 で未決で、この段で受けたとは扱わない。
+- 受け入れ条件は判定の関数と隔離の試験の範囲で示したもので、外部ログインの完了を通した確認ではない。
+- 本番の外部ログインの完了が `ActiveAuthentication::Absent` を渡すことは、入口ができた後に確かめる（#7168・#5478）。
+- 走査は発見的で、別名・`use` した列挙子・`Self::new`・マクロ・表に無い語は見えない。core の中の `at_login` の呼び出しは E4 で見るが、core の外（組込み先）が直接呼ぶことは見えない。
+- 関門の語を呼ばずに新しいファイルに足した重要な操作の入口は、E3 の対象にならない（`session_authentication` を直接読む形を含む）。
+- `IDLK-17` の信頼の設定を満たす場合の扱いには〔未決〕の文が残り、試験は `IDLK-24`・`D-2026-10-30-3` の厳しい側を固定した。
+- 契約テストと全体の確認は 6/6（#5536）、人のセキュリティレビューは `TASK-83`。
+- `IDLK-17` は検討中のまま。試験は〔モック〕と静的な走査の範囲で、確定の根拠にしない（`ACPT-7`・`CG-2`）。
+
+## 6/6 規則の契約テストと全体の確認（#5536）
+
+### 期待と、契約ケース・試験・走査の対応
+
+| 行 | 期待 | 契約ケース | core の試験・走査 |
+| --- | --- | --- | --- |
+| `IDLK-8` | 最後のログイン手段を解除できない | `identity_link::unlink::unlink_cases`・`unlink_revoked_passkey_cases`（1/6・2/6。今回の追加なし） | 変異は `identity_link_unlink_m74.rs` |
+| `IDLK-16` | 復旧のスコープでないセッションで完了できない | `AUDB-54/complete-non-recovery-session`・`AUDB-54/complete-other-principal-session` | `external_recovery_tests`、走査 S1〜S4 |
+| `IDLK-16` | スコープが未保存のセッション（外部ログインの完了直後の形）で完了できない（今回追加） | `IDLK-16/complete-unscoped-session` | 同上 |
+| `IDLK-16` | 復旧コードの入口に外部の値が通らない（今回追加） | なし | `idlk_16_external_identity_values_do_not_pass_the_code_entrance`、型の試験に 3 型を追加、走査の語に 5 語と `recovery_code_redeem.rs` |
+| `IDLK-16` | 登録済みで passkey が 0 件の本人は許可で登録できない（`IDLK-25`） | `AUDB-79/enrolled-rejects`・`IDLK-25/zero-credentials-stays-enrolled` | 3/6・4/6 の節 |
+| `IDLK-17` | 外部の強度は再認証を満たさない | `SESS-13/reauth-sets-absent-auth-time`・`SESS-2/insert-absent-auth-time-stays-absent`・`SESS-10/rotate-absent-auth-time-stays-absent`・`IDLK-17/not-enrolled-is-refused` | 5/6 の節（走査 E1〜E4） |
+
+新しい表は `SUITE` に含めず、`suite::recovery_flow` で流す。準備の口は `RecoveryFlowUnscopedSessionSeed`（仮称）。
+PostgreSQL 参照実装の準備は `seed_session` と `seed_session_principal` で置くので、行に `auth_time` が入る（完了の条件は見ない）。
+入口はセッションも外部の型も受けないので、「外部ログインで入れない」は型の変換が無いこと・外部の文字列が通らないこと・語が混ざらないことで示す。
+コードと同じ形の文字列を拒むのは保存先の照合で、既存の試験が受け持つ。
+
+### 変異（一時的に入れて戻した）
+
+| 変異 | 結果 |
+| --- | --- |
+| 偽の実装が未保存のスコープを復旧とみなす（`MissingScopeAsRecovery`。試験に常設） | 既存の 2 ケースはすり抜け、新しいケースだけが不合格 |
+| メモリ実装の完了がスコープ無しを通す | `IDLK-16/complete-unscoped-session` が不合格 |
+| PostgreSQL 参照実装の完了がスコープ無しを通す | 同じケースが不合格 |
+| `ExternalIdentityKey` から `RecoveryRequestId` への `From` を足す | 型の試験がコンパイルできない（E0283） |
+| `recovery_code_redeem.rs` に外部の型を受ける関数を足す | 走査 S1 の 3 件が不合格 |
+
+### 流した確認
+
+基点は `6935a9c39` で、この段の変更を載せた作業ツリーで流した。
+
+| コマンド | 結果 |
+| --- | --- |
+| `make build`・`make test`・`make lint`・`make check`・`make db-contract`・`make secret-scan`・`make secret-expose` | 終了コード 0（`make test` は 7431 passed・0 failed・357 ignored） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test recovery_flow_contract_pg -- --ignored`（Docker） | 1 passed・0 failed |
+| `make it-db` の全体 | 未検証（上の 1 対象だけを流した） |
+| `make api-diff` | 未検証（`cargo-public-api` が無い。CI で確かめる） |
+
+### 監査
+
+この段では `security-auditor` の監査を流していない（実装の担当が起動できなかった）。実装の担当の自己確認（OWASP Top 10）は監査の代わりにしない。
+
+### 残り
+
+- `assign_session_scope` は、スコープが未保存のセッション（外部ログイン直後を含む）に復旧のスコープを付けることを禁じていない。
+  3/6・4/6 が「6/6 の着手時に伺う」とした項で、未決（決める人は利用者）。契約・本番コードは変えていない。本番の呼び出し 0 件は走査 S3 が固定する。
+- `IDLK-8` の passkey の削除の側は `TASK-614`、解除の台帳の記録は `TASK-752`・`TASK-560`、連結・解除の再認証は #5521。
+- 停止中の本人の復旧の拒否と確認コードの流れは #2331・#6340。外部の強度の結線は #8018・#7171。
+- 合格は〔モック〕と参照実装の範囲で、3 行の充足・確定の根拠にしない（`ACPT-7`・`CG-2`）。人のセキュリティレビューは `TASK-83`。
+
 ## 人の判定
 
 | 項目 | 判定 |
 | --- | --- |
 | `IDLK-8` の充足・確定 | |
 | `IDLK-16` の充足・確定 | |
+| `IDLK-17` の充足・確定 | |

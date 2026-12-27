@@ -3,6 +3,7 @@
 //! ID の有無と本人のセッションを別々に見る（2 形）・置き換わった ID を受ける・2 件目の記録を捨てる・重複の確認と書き込みを分ける・
 //! 記録の失敗で招待の行を残す・
 //! 条件の確認の後に失効が確定しても書く実装。入れ替えで ID が変わらない実装は合格する。
+//! 無操作の期限（`SESS-19`）は持たない。流す表は期限の中だけを照会し、期限の検知は `session_idle_fake.rs` が見る。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -217,6 +218,17 @@ impl Fake {
 }
 
 impl InvitationStore for Fake {
+    fn find_invitation(
+        &self,
+        _: &fandhe_auth_core::db_contract::PresentedInvitation,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_core::invitation::InviteRecord,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn issue_invitation(
         &self,
         issuance: Recorded<InvitationIssuance>,

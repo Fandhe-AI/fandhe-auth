@@ -19,6 +19,7 @@ use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, R
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use std::process::Command;
 use std::time::Duration;
 
 const CREATED: i64 = 1_000;
@@ -36,8 +37,15 @@ const EFFECTS: &str = "SELECT \
     (SELECT count(*) FROM revocation_change_records)";
 
 async fn start_database() -> (RunningHarness, PgPool) {
+    let (running, pool, _) = start_named_database().await;
+    (running, pool)
+}
+
+/// [`start_database`] に、ログを読むコンテナの名前を足したもの。
+async fn start_named_database() -> (RunningHarness, PgPool, String) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
+    let container = format!("{}-postgres-1", db.project());
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
     let ep = handle.get().expect("endpoint");
     let opts = PgConnectOptions::new()
@@ -54,7 +62,7 @@ async fn start_database() -> (RunningHarness, PgPool) {
         .expect("connect");
     install_session_schema(&pool).await.expect("schema");
     install_revocation_schema(&pool).await.expect("schema");
-    (running, pool)
+    (running, pool, container)
 }
 
 fn principal() -> PrincipalId {
@@ -84,6 +92,7 @@ fn record(lineage: u8, value: &str, handle_text: &str) -> SessionRecord {
         SessionValueHash::new(hash),
         CREATED,
         EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
         CREATED,
     )
     .expect("row")
@@ -185,19 +194,16 @@ async fn one_revocation_writes_its_lineage_notices_and_records_and_refusals_writ
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn the_handle_is_stored_as_a_unique_sha256() {
+async fn the_handle_is_stored_as_is_and_unique() {
     let (running, pool) = start_database().await;
     let sessions = PgSessionStore::new(pool.clone());
     let first = login(&pool, 1).await;
-    let stored: i64 = sqlx::query_scalar(concat!(
-        "SELECT count(*) FROM auth_sessions a WHERE handle_sha256 = $1 ",
-        "AND position($2 IN a::text) = 0",
-    ))
-    .bind(sha256(first.handle.expose()))
-    .bind(first.handle.expose())
-    .fetch_one(&pool)
-    .await
-    .expect("stored");
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE session_handle = $1")
+            .bind(first.handle.expose())
+            .fetch_one(&pool)
+            .await
+            .expect("stored");
     assert_eq!(stored, 1);
 
     let duplicate = record(2, &rand_secret(), first.handle.expose());
@@ -224,7 +230,7 @@ async fn revoke_while_current_changes(pool: &PgPool, lineage: u8, change: &'stat
 
     let mut tx = pool.begin().await.expect("begin");
     let changed = sqlx::query(change)
-        .bind(sha256(current.handle.expose()))
+        .bind(current.handle.expose())
         .execute(&mut *tx)
         .await
         .expect("change");
@@ -265,7 +271,7 @@ async fn a_concurrent_change_of_the_current_row_refuses_the_revocation() {
     revoke_while_current_changes(
         &pool,
         1,
-        "UPDATE auth_sessions SET revoked_at_ms = 1500 WHERE handle_sha256 = $1",
+        "UPDATE auth_sessions SET revoked_at_ms = 1500 WHERE session_handle = $1",
     )
     .await;
     // 値の入れ替え（行の鍵が変わる）。
@@ -274,10 +280,206 @@ async fn a_concurrent_change_of_the_current_row_refuses_the_revocation() {
         3,
         concat!(
             "UPDATE auth_sessions SET session_id_sha256 = sha256(session_id_sha256) ",
-            "WHERE handle_sha256 = $1",
+            "WHERE session_handle = $1",
         ),
     )
     .await;
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+const SHAPE_CHECK: &str = "auth_sessions_session_handle_shape_check";
+
+/// 指した行の識別子を書き換える。成否は返り値で見る。
+async fn overwrite_handle(pool: &PgPool, old: &str, new: &str) -> Result<u64, sqlx::Error> {
+    sqlx::query("UPDATE auth_sessions SET session_handle = $2 WHERE session_handle = $1")
+        .bind(old)
+        .bind(new)
+        .execute(pool)
+        .await
+        .map(|r| r.rows_affected())
+}
+
+// SESS-29: 表の制約は生成の形だけを通す。制約を通らない書き込みで形に合わない値が入ったときは、
+// 一覧は `None` や別の値に倒さず `Unknown` で失敗し、誤りに値を出さない（SECR-23）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_stored_handle_of_another_shape_fails_the_list() {
+    let (running, pool) = start_database().await;
+    let sessions = PgSessionStore::new(pool.clone());
+    let target = login(&pool, 1).await;
+    login(&pool, 2).await;
+    let base = "A".repeat(21);
+    let malformed = [
+        String::new(),
+        base.clone(),
+        format!("{base}AA"),
+        format!("{base}B"),
+        format!("{base}="),
+        format!("+{}A", "A".repeat(20)),
+        format!("{base}A\n"),
+        "あ".repeat(22),
+    ];
+
+    // 制約があるうちは、どの形も書けない。正準な末尾の 4 文字は書ける。
+    for (i, bad) in malformed.iter().enumerate() {
+        let refused = overwrite_handle(&pool, target.handle.expose(), bad).await;
+        let constraint = match &refused {
+            Err(sqlx::Error::Database(e)) => e.constraint(),
+            _ => None,
+        };
+        assert!(constraint == Some(SHAPE_CHECK), "accepted shape #{i}");
+    }
+    let mut current = target.handle.expose().to_owned();
+    for last in ["A", "Q", "g", "w"] {
+        let next = format!("{}{last}", "-_".repeat(10) + "z");
+        let n = overwrite_handle(&pool, &current, &next).await;
+        assert!(matches!(n, Ok(1)), "canonical tail is refused");
+        current = next;
+    }
+
+    sqlx::query(
+        "ALTER TABLE auth_sessions DROP CONSTRAINT auth_sessions_session_handle_shape_check",
+    )
+    .execute(&pool)
+    .await
+    .expect("drop check");
+    for (i, bad) in malformed.iter().enumerate() {
+        let n = overwrite_handle(&pool, &current, bad).await;
+        assert!(matches!(n, Ok(1)), "seed #{i}");
+        let got = sessions
+            .list_principal_sessions(&principal(), None, AT)
+            .await;
+        // 不合格の表示に行の中身を出さない。
+        assert!(
+            matches!(got, Err(StoreError::Unknown)),
+            "shape #{i} is listed"
+        );
+        if let (Err(e), false) = (&got, bad.is_empty()) {
+            let shown = format!("{e:?} {e}");
+            assert!(
+                !shown.contains(bad.as_str()),
+                "shape #{i} leaks into the error"
+            );
+        }
+        current.clone_from(bad);
+    }
+
+    // 対照: 形に合う値へ戻すと、2 件とも識別子つきで返る。
+    let fixed = handle_text();
+    let n = overwrite_handle(&pool, &current, &fixed).await;
+    assert!(matches!(n, Ok(1)), "restore");
+    let rows = sessions
+        .list_principal_sessions(&principal(), None, AT)
+        .await
+        .expect("list");
+    assert_eq!(rows.iter().filter(|r| r.handle().is_some()).count(), 2);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// コンテナのログの全体。中身は表示しない（SECR-23）。
+fn container_log(container: &str) -> String {
+    let out = Command::new("docker")
+        .args(["logs", container])
+        .output()
+        .expect("docker logs");
+    assert!(out.status.success(), "docker logs failed");
+    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
+    log.push_str(&String::from_utf8_lossy(&out.stderr));
+    log
+}
+
+// SESS-29: 同梱の開発用の構成（`dev/postgres` の compose）を変えずに、制約の違反と文のログを起こしても
+// DB のログに識別子が出ないことを確かめる。一意制約と CHECK の違反の `DETAIL` には、既定の設定なら行の値が載る。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn constraint_violations_do_not_log_the_handle() {
+    let (running, pool, container) = start_named_database().await;
+    for (name, want) in [
+        ("log_error_verbosity", "terse"),
+        ("log_parameter_max_length", "0"),
+        ("log_parameter_max_length_on_error", "0"),
+    ] {
+        let got: String = sqlx::query_scalar("SELECT current_setting($1)")
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .expect("setting");
+        assert_eq!(got, want, "{name}");
+    }
+
+    // 文のログを有効にした接続で、保存・一覧・個別失効を通す。ログの詳細さと束縛値の長さは構成のまま。
+    let options = (*pool.connect_options())
+        .clone()
+        .options([("log_statement", "all")]);
+    let logged = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("connect");
+    let current = login(&logged, 3).await;
+    let target = login(&logged, 4).await;
+    let listed = PgSessionStore::new(logged.clone())
+        .list_principal_sessions(&principal(), None, AT)
+        .await
+        .expect("list");
+    assert_eq!(listed.len(), 2);
+    let revocations = PgRevocationStore::new(logged.clone());
+    let revoked = revoke(&revocations, target.handle.expose(), &current.id).await;
+    assert_eq!(revoked, Ok(OwnSessionRevoked::Other));
+    logged.close().await;
+
+    let first = login(&pool, 1).await;
+    let duplicate = record(2, &rand_secret(), first.handle.expose());
+    let got = PgSessionStore::new(pool.clone())
+        .insert_session(Recorded::new(duplicate, ChangeKind::Issuance))
+        .await;
+    assert_eq!(got, Err(StoreError::Rejected(Rejection::AlreadyRegistered)));
+    let bad = format!("{}B", &handle_text()[..21]);
+    let refused = overwrite_handle(&pool, first.handle.expose(), &bad).await;
+    assert!(refused.is_err(), "malformed value is accepted");
+    // 目印の誤りがログに出るまで待つ（ログは非同期）。
+    let marker = "handle-log-marker";
+    let failed = sqlx::query("SELECT CAST($1::text AS integer)")
+        .bind(marker)
+        .execute(&pool)
+        .await;
+    assert!(failed.is_err(), "marker statement");
+
+    let mut log = container_log(&container);
+    for _ in 0..150 {
+        if log.contains(marker) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        log = container_log(&container);
+    }
+    assert!(log.contains(marker), "marker is not logged");
+    // 違反そのものは記録されている（空の合格を防ぐ）。
+    assert!(log.contains("auth_sessions_session_handle_key"));
+    assert!(log.contains(SHAPE_CHECK));
+    assert!(
+        log.lines()
+            .any(|l| l.contains("LOG:  execute ") && l.contains("session_handle")),
+        "statement logging did not run"
+    );
+    for login in [&current, &target] {
+        assert!(
+            !log.contains(login.handle.expose()),
+            "a logged statement carries a handle"
+        );
+    }
+    assert!(
+        !log.contains(first.handle.expose()),
+        "a stored handle is in the database log"
+    );
+    assert!(
+        !log.contains(&bad),
+        "a refused handle is in the database log"
+    );
 
     pool.close().await;
     running.stop().expect("stops");

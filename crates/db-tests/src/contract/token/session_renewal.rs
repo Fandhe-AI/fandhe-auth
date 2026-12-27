@@ -107,6 +107,7 @@ pub(super) async fn insert_session_row<S: SessionStore + SessionValueHashSource>
         store.session_value_hash(presented),
         created_at_ms,
         expires_at_ms,
+        crate::contract::SEED_IDLE_TIMEOUT,
         CREATED,
     )
     .map_err(|_| "record".to_owned())?;

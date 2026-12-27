@@ -582,3 +582,29 @@ async fn completed_recovery_value_no_longer_authenticates() {
     }
     running.stop().expect("stops");
 }
+
+// SESS-19: 1 時間を超える期限の復旧セッションも、無操作の上限（1 時間）ちょうどで照会を通らない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn recovery_session_idle_is_capped_at_one_hour() {
+    const HOUR_MS: i64 = 3_600_000;
+    let (running, pool) = setup().await;
+    let s = secrets();
+    seed_principal(&pool, 1, &s).await;
+    let sessions = PgSessionStore::new(pool.clone());
+    let value = PresentedSession::new(SecretString::new(rand_secret())).expect("value");
+    let sid = sessions.session_id_for_presented(&value);
+    let st = RecoveryStart::new(presented(1, 1, &s[0]), sid, T0 + 2 * HOUR_MS, T0).expect("start");
+    PgRecoveryFlowStore::new(pool.clone())
+        .start_recovery(rec(st))
+        .await
+        .expect("start ok");
+    for (at, live) in [(T0 + HOUR_MS - 1, true), (T0 + HOUR_MS, false)] {
+        let found = sessions
+            .authenticate_session(&value, at)
+            .await
+            .expect("authenticate");
+        assert_eq!(found.is_some(), live, "offset {}", at - T0);
+    }
+    running.stop().expect("stops");
+}

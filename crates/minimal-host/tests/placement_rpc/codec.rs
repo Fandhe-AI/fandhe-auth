@@ -245,6 +245,7 @@ pub fn put_session_record(w: W, s: &SessionRecord) -> W {
         .opt(s.auth_time_ms(), W::num)
         .num(s.last_active_at_ms())
         .num(s.expires_at_ms())
+        .num(s.idle_timeout_ms())
         .opt(s.revoked_at_ms(), W::num)
         .opt(s.handle().map(SessionHandle::as_str), W::text)
 }
@@ -257,6 +258,8 @@ pub fn get_session_record(r: &mut R) -> Option<SessionRecord> {
     let created: i64 = r.num()?;
     let auth: Option<i64> = r.opt(R::num)?;
     let [active, expires]: [i64; 2] = [r.num()?, r.num()?];
+    let idle: i64 = r.num()?;
+    let idle = std::time::Duration::from_millis(u64::try_from(idle).ok()?);
     let revoked: Option<i64> = r.opt(R::num)?;
     let handle = r.opt(R::text)?;
     if active != created || revoked.is_some() {
@@ -268,7 +271,7 @@ pub fn get_session_record(r: &mut R) -> Option<SessionRecord> {
         Some(_) => return None,
     };
     // 電文に現在の時刻は無い。未来の作成時刻の検査は送り手で済み、復号では期限の検査だけが効く。
-    let record = construct(lineage, principal, hash, created, expires, created).ok()?;
+    let record = construct(lineage, principal, hash, created, expires, idle, created).ok()?;
     match handle {
         Some(h) => Some(record.with_handle(SessionHandle::new(h)?)),
         None => Some(record),

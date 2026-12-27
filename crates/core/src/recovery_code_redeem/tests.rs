@@ -1,10 +1,12 @@
 //! 復旧コードの検証と消費の試験。保存先は〔モック〕で、充足や確定の根拠にしない（`ACPT-7`）。
 //! 失敗の表示に値を出さない（`SECR-23`）。
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, RwLock};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
@@ -24,6 +26,8 @@ use crate::ports::fixed::FixedRng;
 use crate::recovery_code_issue::generate_recovery_codes;
 use crate::session_value::completion_tests::block_on;
 use crate::uniform_failure::{RecoveryFailureReason, UniformFailure};
+
+mod reissue_tests;
 
 macro_rules! assert_not_impl {
     ($t:ty: $($bound:tt)+) => {
@@ -55,6 +59,25 @@ struct RedeemModelRow {
     id: Vec<u8>,
     secret: SecretString,
     used: bool,
+    revoked: bool,
+}
+
+impl RedeemModelRow {
+    fn usable(&self) -> bool {
+        !self.used && !self.revoked
+    }
+}
+
+/// 再発行の呼び出しに対する保存先の動き。
+#[derive(Default, Clone, Copy)]
+enum ReissueMode {
+    /// 使わないはずの操作として数える。
+    #[default]
+    Unexpected,
+    /// 本人の未使用の行を失効させ、新しい行を足す。
+    Replace,
+    /// 陰性対照: 新しい行を足すだけで、旧い行を残す。
+    KeepOld,
 }
 
 #[derive(Default)]
@@ -66,6 +89,8 @@ struct RedeemModelState {
     starts: usize,
     /// 消費だけの操作などの、使わないはずの操作の回数。
     others: usize,
+    /// `split_start` の待ちに着いた呼び出しの数。
+    arrived: usize,
 }
 
 #[derive(Default)]
@@ -73,6 +98,12 @@ struct RedeemModelStore {
     state: Mutex<RedeemModelState>,
     lookup_fails: Option<StoreError>,
     start_fails: Option<StoreError>,
+    /// 陰性対照: 開始の未使用の確認と書き込みを分け、この数の呼び出しがそろうまで書かない。
+    split_start: Option<usize>,
+    all_arrived: Condvar,
+    /// 陰性対照: 持ち主を見ず、照会はこの本人を返す。
+    owner_ignored_for: Option<PrincipalId>,
+    reissue: ReissueMode,
 }
 
 impl RedeemModelStore {
@@ -120,8 +151,8 @@ impl RecoveryCodeStore for RedeemModelStore {
         }
         Ok(s.rows
             .iter()
-            .find(|r| !r.used && r.id == id.as_bytes() && r.secret.expose() == secret.expose())
-            .map(|r| r.owner.clone()))
+            .find(|r| r.usable() && r.id == id.as_bytes() && r.secret.expose() == secret.expose())
+            .map(|r| self.owner_ignored_for.as_ref().unwrap_or(&r.owner).clone()))
     }
 
     async fn revoke_unused_recovery_codes(
@@ -133,9 +164,37 @@ impl RecoveryCodeStore for RedeemModelStore {
 
     async fn reissue_recovery_codes(
         &self,
-        _: Recorded<RecoveryCodeReissue>,
+        reissue: Recorded<RecoveryCodeReissue>,
     ) -> Result<(), StoreError> {
-        Err(self.other())
+        let revoke_old = match self.reissue {
+            ReissueMode::Unexpected => return Err(self.other()),
+            ReissueMode::Replace => true,
+            ReissueMode::KeepOld => false,
+        };
+        let (change, _) = reissue.into_parts();
+        let mut s = self.state.lock().unwrap();
+        let taken = change
+            .codes()
+            .iter()
+            .any(|c| s.rows.iter().any(|r| r.id == c.id().as_bytes()));
+        if taken {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        if revoke_old {
+            for r in s.rows.iter_mut() {
+                if r.owner == *change.principal() && !r.used {
+                    r.revoked = true;
+                }
+            }
+        }
+        s.rows.extend(change.codes().iter().map(|c| RedeemModelRow {
+            owner: change.principal().clone(),
+            id: c.id().as_bytes().to_vec(),
+            secret: SecretString::new(c.secret().expose().to_owned()),
+            used: false,
+            revoked: false,
+        }));
+        Ok(())
     }
 }
 
@@ -149,17 +208,27 @@ impl RecoveryFlowStore for RedeemModelStore {
         if let Some(e) = self.start_fails {
             return Err(e);
         }
-        let row = s
+        let index = s
             .rows
-            .iter_mut()
-            .find(|r| {
-                !r.used
-                    && r.owner == *code.principal()
+            .iter()
+            .position(|r| {
+                r.usable()
+                    && (self.owner_ignored_for.is_some() || r.owner == *code.principal())
                     && r.id == code.id().as_bytes()
                     && r.secret.expose() == code.secret().expose()
             })
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
-        row.used = true;
+        if let Some(parties) = self.split_start {
+            s.arrived += 1;
+            self.all_arrived.notify_all();
+            // そろわなくてもハングさせず、上限の時間で先へ進む。
+            s = self
+                .all_arrived
+                .wait_timeout_while(s, Duration::from_secs(10), |s| s.arrived < parties)
+                .unwrap()
+                .0;
+        }
+        s.rows[index].used = true;
         s.sessions.push((
             code.principal().clone(),
             records.iter().map(|r| r.kind()).collect(),
@@ -178,7 +247,8 @@ fn who(n: u8) -> PrincipalId {
 
 /// 本人 `n` の 8 本を保存し、平文を返す。
 fn issue(store: &RedeemModelStore, n: u8) -> Vec<SecretString> {
-    let (stored, issued) = generate_recovery_codes(&FixedRng::new(u64::from(n)))
+    // 1 本人は乱数を 16 回使う。本人の間で同じコードにならないよう seed を離す。
+    let (stored, issued) = generate_recovery_codes(&FixedRng::new(u64::from(n) * 32))
         .expect("generated")
         .into_parts();
     let mut s = store.state.lock().unwrap();
@@ -187,6 +257,7 @@ fn issue(store: &RedeemModelStore, n: u8) -> Vec<SecretString> {
         id: c.id().as_bytes().to_vec(),
         secret: SecretString::new(c.secret().expose().to_owned()),
         used: false,
+        revoked: false,
     }));
     issued.into_plaintexts()
 }
@@ -228,11 +299,21 @@ fn redeem_at(
     confirmed: u8,
     expires_at_ms: i64,
 ) -> Result<(), RecoveryRedeemError> {
+    redeem_in(store, code, confirmed, "recovery-session", expires_at_ms)
+}
+
+fn redeem_in(
+    store: &RedeemModelStore,
+    code: VerifiedRecoveryCode,
+    confirmed: u8,
+    session: &str,
+    expires_at_ms: i64,
+) -> Result<(), RecoveryRedeemError> {
     block_on(start_recovery_with_verified_codes(
         store,
         code,
         confirmation(confirmed, 1),
-        SessionId::new("recovery-session").expect("session"),
+        SessionId::new(session).expect("session"),
         expires_at_ms,
         NOW,
     ))
@@ -524,7 +605,7 @@ fn lookups_do_not_depend_on_registration() {
     let unknown = verify(&store, None, &codes[0]).err();
     assert!(unknown == refused(RecoveryFailureReason::UnknownHandle));
     assert!(store.counts().0 == 1);
-    // 本人 2 の 8 本は保存していないので、誤ったコードになる。
+    // この 8 本は保存していないので、誤ったコードになる。
     let (_, others) = generate_recovery_codes(&FixedRng::new(2))
         .expect("generated")
         .into_parts();
@@ -596,4 +677,203 @@ fn debug_output_is_fixed() {
     let error = RecoveryCodeVerifyError::Refused(RecoveryFailureReason::CodeRejected);
     assert!(format!("{error:?}") == "RecoveryCodeVerifyError(..)");
     assert!(format!("{REJECTED:?}") == "RecoveryRedeemError(..)");
+}
+
+// IDLK-16・LIFE-20: 外部 Identity の接続 ID・issuer・subject の文字列は、復旧コードの入口を通らない。
+#[test]
+fn idlk_16_external_identity_values_do_not_pass_the_code_entrance() {
+    let store = RedeemModelStore::default();
+    let codes = issue(&store, 1);
+    for value in [
+        "conn-marker-4b1a",
+        "https://idp.example.test",
+        "subj-marker-8e3f",
+    ] {
+        let got = verify(&store, Some(1), &SecretString::new(value)).err();
+        assert!(got == refused(RecoveryFailureReason::CodeMalformed));
+    }
+    assert!(store.counts() == (0, 0, 0));
+    assert!(store.used() == 0 && store.sessions() == 0);
+    // 陽性対照: 同じ本人の正しいコードは段 1 を通る。
+    assert!(verify(&store, Some(1), &codes[0]).is_ok());
+}
+
+/// 同じコードを同時に使う本数と、本人の数（`LIFE-24` の (2)）。
+const PARALLEL: usize = 64;
+const PRINCIPALS: u8 = 10;
+/// 他の本人として使う件数（`LIFE-24` の (3)）と、その分を置く本人の数（8 本ずつ）。
+const FOREIGN_ATTEMPTS: usize = 100;
+const FOREIGN_PRINCIPALS: u8 = 13;
+
+/// 1 本を同時に使った段 2 の結果の件数。
+#[derive(Default)]
+struct RaceTally {
+    accepted: usize,
+    refused: usize,
+    /// 拒否でも成功でもない結果（再試行可・成否不明を含む。`AUDB-28`）。
+    failed: usize,
+}
+
+/// 本人 `n` のコード 1 本で段 1 を [`PARALLEL`] 回通してから、段 2 を同時に 1 回ずつ呼ぶ。
+fn race_one_code(store: &RedeemModelStore, n: u8, code: &SecretString) -> RaceTally {
+    let marks: Vec<_> = (0..PARALLEL)
+        .map(|_| verify(store, Some(n), code).expect("verified"))
+        .collect();
+    let gate = RwLock::new(());
+    let results: Vec<_> = std::thread::scope(|scope| {
+        // 閉じた門はこの中で持つ。spawn が失敗しても門が開き、待ちが残らない。
+        let closed = gate.write().unwrap();
+        let handles: Vec<_> = marks
+            .into_iter()
+            .enumerate()
+            .map(|(i, mark)| {
+                let gate = &gate;
+                scope.spawn(move || {
+                    drop(gate.read());
+                    let session = format!("recovery-session-{n}-{i}");
+                    redeem_in(store, mark, n, &session, EXPIRY)
+                })
+            })
+            .collect();
+        drop(closed);
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("join"))
+            .collect()
+    });
+    let mut tally = RaceTally::default();
+    for result in results {
+        match result {
+            Ok(()) => tally.accepted += 1,
+            Err(RecoveryRedeemError::Refused(RecoveryFailureReason::CodeRejected)) => {
+                tally.refused += 1;
+            }
+            Err(_) => tally.failed += 1,
+        }
+    }
+    tally
+}
+
+/// 受理がちょうど 1 件でなかった試行の数。
+fn not_accepted_once(tallies: &[RaceTally]) -> usize {
+    tallies.iter().filter(|t| t.accepted != 1).count()
+}
+
+/// 本人 `1..=principals` の 8 本ずつを置き、（持ち主, 平文）を返す。識別部は全て異なる。
+fn issue_many(store: &RedeemModelStore, principals: u8) -> Vec<(u8, SecretString)> {
+    let codes: Vec<_> = (1..=principals)
+        .flat_map(|n| issue(store, n).into_iter().map(move |code| (n, code)))
+        .collect();
+    let s = store.state.lock().unwrap();
+    let ids: HashSet<&[u8]> = s.rows.iter().map(|r| r.id.as_slice()).collect();
+    assert!(ids.len() == codes.len());
+    codes
+}
+
+/// （使用済みの行の数, 復旧セッションの数）を本人 `n` について返す。
+fn used_and_sessions_of(store: &RedeemModelStore, n: u8) -> (usize, usize) {
+    let s = store.state.lock().unwrap();
+    let owner = who(n);
+    let used = s.rows.iter().filter(|r| r.used && r.owner == owner).count();
+    let sessions = s.sessions.iter().filter(|(p, _)| *p == owner).count();
+    (used, sessions)
+}
+
+// LIFE-24・AUDB-12: 10 本人のそれぞれで同じコードを 64 並列で使っても、受理はちょうど 1 件。
+#[test]
+fn parallel_use_of_one_code_is_accepted_once_for_each_principal() {
+    let store = RedeemModelStore::default();
+    let codes = issue_many(&store, PRINCIPALS);
+    let targets: Vec<_> = codes.iter().step_by(8).collect();
+    assert!(targets.len() == usize::from(PRINCIPALS));
+
+    let mut tallies = Vec::new();
+    for (n, code) in &targets {
+        let starts = store.counts().1;
+        let tally = race_one_code(&store, *n, code);
+        // 64 本の全てが段 2 の開始まで届く。
+        assert!(store.counts().1 == starts + PARALLEL, "principal {n}");
+        assert!(tally.refused == PARALLEL - 1, "principal {n}");
+        assert!(tally.failed == 0, "principal {n}");
+        assert!(used_and_sessions_of(&store, *n) == (1, 1), "principal {n}");
+        tallies.push(tally);
+    }
+    assert!(not_accepted_once(&tallies) == 0);
+    for (n, code) in &targets {
+        let again = verify(&store, Some(*n), code).err();
+        assert!(again == refused(RecoveryFailureReason::CodeRejected));
+    }
+    assert!(store.used() == targets.len() && store.sessions() == targets.len());
+    assert!(store.counts().2 == 0);
+}
+
+// AUDB-6: 未使用の確認と書き込みが分かれた保存先では、上の集計が違反を報告する。
+#[test]
+fn the_parallel_tally_reports_a_split_check_and_write() {
+    let store = RedeemModelStore {
+        split_start: Some(PARALLEL),
+        ..RedeemModelStore::default()
+    };
+    let codes = issue(&store, 1);
+    let tally = race_one_code(&store, 1, &codes[0]);
+    assert!(tally.accepted >= 2);
+    assert!(not_accepted_once(&[tally]) == 1);
+}
+
+/// 各コードを `presenter(持ち主)` の本人として使い、（段 1 の拒否の件数, 受理の件数）を返す。
+fn use_as(
+    store: &RedeemModelStore,
+    targets: &[(u8, SecretString)],
+    presenter: impl Fn(u8) -> u8,
+) -> (usize, usize) {
+    let (mut rejected, mut accepted) = (0, 0);
+    for (i, (owner, code)) in targets.iter().enumerate() {
+        let n = presenter(*owner);
+        match verify(store, Some(n), code) {
+            Ok(mark) => {
+                let session = format!("recovery-session-{i}");
+                if redeem_in(store, mark, n, &session, EXPIRY).is_ok() {
+                    accepted += 1;
+                }
+            }
+            Err(e) => {
+                if Some(e) == refused(RecoveryFailureReason::CodeRejected) {
+                    rejected += 1;
+                }
+            }
+        }
+    }
+    (rejected, accepted)
+}
+
+// LIFE-24・THRT-25: 別の本人のコード 100 件は 1 件も受理せず消費もしない。持ち主は後で全て使える。
+#[test]
+fn codes_of_other_principals_are_never_accepted_and_stay_usable() {
+    let store = RedeemModelStore::default();
+    let mut targets = issue_many(&store, FOREIGN_PRINCIPALS);
+    targets.truncate(FOREIGN_ATTEMPTS);
+    assert!(targets.len() == FOREIGN_ATTEMPTS);
+
+    // 提示する側は、自分も未使用のコードを持つ次の本人。
+    let got = use_as(&store, &targets, |owner| owner % FOREIGN_PRINCIPALS + 1);
+    assert!(got == (FOREIGN_ATTEMPTS, 0));
+    assert!(store.counts().1 == 0 && store.used() == 0 && store.sessions() == 0);
+
+    let got = use_as(&store, &targets, |owner| owner);
+    assert!(got == (0, FOREIGN_ATTEMPTS));
+    assert!(store.used() == FOREIGN_ATTEMPTS && store.sessions() == FOREIGN_ATTEMPTS);
+    assert!(store.counts().2 == 0);
+}
+
+// AUDB-6: 持ち主を見ない保存先では、上の集計が受理を報告する。
+#[test]
+fn the_foreign_tally_reports_a_store_that_ignores_the_owner() {
+    let store = RedeemModelStore {
+        owner_ignored_for: Some(who(FOREIGN_PRINCIPALS + 1)),
+        ..RedeemModelStore::default()
+    };
+    let mut targets = issue_many(&store, FOREIGN_PRINCIPALS);
+    targets.truncate(FOREIGN_ATTEMPTS);
+    let got = use_as(&store, &targets, |_| FOREIGN_PRINCIPALS + 1);
+    assert!(got == (0, FOREIGN_ATTEMPTS));
 }

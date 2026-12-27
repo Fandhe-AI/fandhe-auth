@@ -115,7 +115,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
 | `external` | 1 | 6 | `MemoryStore`・第三者役 | |
 | `identity_link` | 6 | 30 | `identity_link_memory` のメモリ実装 | |
-| `invitation` | 4 | 24 | `MemoryStore` | |
+| `invitation` | 5 | 29 | `MemoryStore` | |
 | `issuance` | 2 | 9 | `MemoryStore` | |
 | `ledger_application` | 1 | 3 | `ledger_fake` の偽の実装 | |
 | `pairwise_id` | 3 | 5 | `pairwise_id_fake` の偽の実装 | |
@@ -124,7 +124,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `recovery_code` | 4 | 12 | `MemoryStore` | |
 | `recovery_flow` | 5 | 15 | `recovery_flow_fake` の偽の実装 | |
 | `revocation` | 7 | 27 | `MemoryStore` | |
-| `session` | 16 | 58 | `MemoryStore` を包んだ `Unscoped` | |
+| `session` | 18 | 67 | `MemoryStore` を包んだ `Unscoped` | |
 | `signing_key` | 1 | 3 | `MemoryStore` | |
 | `token` | 10 | 22 | `MemoryStore` | |
 | `tombstone_ledger` | 1 | 4 | `ledger_fake` の偽の実装 | |
@@ -143,6 +143,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - `principal` の拒否・上書き・記録・role は表 `contract::principal::profile::profile_cases`（13 件）で見る。`contract::principal::cases` は `TASK-253` 1/4（#1733）で 3 件になった（#8002。条件の組・見ない範囲・検証の記録は `t718-principal.md`）。拒否の分類と記録の種別は未決で、変われば期待も直す。
 - `TombstoneLedger`・`LedgerApplicationStore` の入口は `suite::tombstone_ledger`（1 表 4 件）・`suite::ledger_application`（1 表 3 件）にある。見ない範囲は `suite` の文書と #1546（`TASK-617`）。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」のうち、照合の試験は `t718-replay.md` のとおり足した。招待の照会の口の公開はしていない（`crates/core/src/invitation.rs` の `TODO(TASK-584)` の人の判断待ち）。追跡先は親 #5230。
+- 追記（#7982・`D-2026-12-27-1` の (3)(f)。上の文は記録した時点のもの）: 照会の操作 `InvitationStore::find_invitation` と表 `contract::invitation::lookup`（5 件）を足した。上の表の `invitation` は実数（5 表 29 件）に直した。`LIFE-4` のケース表の移設の残りは、上の追跡のまま。
 - `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
 - 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の台帳のほかに次がある（招待の再送の照合で見ないものは `t718-replay.md`）。
   - #8007 の分（`recovery_code`・`auth_code`・`webauthn_state` の拒否）はケースを足した。件数と見ていない範囲は [`task-718-rejection-cases.md`](./task-718-rejection-cases.md)。

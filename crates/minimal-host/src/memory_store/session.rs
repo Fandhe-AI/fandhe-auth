@@ -1,7 +1,8 @@
 //! セッション・トークン・失効・発行の領域の契約の口。失効の本体は revocation.rs。
 //!
 //! - 参照は毎回 1 回のロックで状態を読み、結果を持ち越さない（`SESS-9`）。
-//! - 識別子は提示値の SHA-256 の 16 進で、値との関係は仮置き（未定。`TASK-213`・`TASK-504`）。
+//! - `SessionId` は提示値の SHA-256 の 16 進で、値との関係は仮置き（未定。`TASK-213`・`TASK-504`）。
+//! - 個別失効の識別子（`SessionHandle`）は秘密値ではなく、そのまま持つ（`D-2026-12-26-4` の (3)(d)）。
 //! - 値の回転・入れ替え・再認証の記録の本体は session_value.rs。trait の各操作は失敗の切り替え（session_failure.rs）を通る。
 //! - トークンの持ち主になれるのは、スコープに通常を保存したセッションだけ（`SESS-40`・`LIFE-29`）。
 
@@ -13,14 +14,13 @@ use fandhe_auth_core::db_contract::{
     NewIssuance, OutboxEntryId, OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked,
     PresentedSession, PrincipalId, PrincipalRevocation, PrincipalSessionSummary,
     PrincipalSessionsRevocation, Recorded, RefreshLineageRevocation, RefreshRotation,
-    RefreshRotationOutcome, Rejection, RevocationStore, SessionAuthentication, SessionId,
-    SessionOrigin, SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError, TokenStore,
+    RefreshRotationOutcome, Rejection, RevocationStore, SessionAuthentication, SessionHandle,
+    SessionId, SessionOrigin, SessionOriginRevocation, SessionReauthentication, SessionRecord,
+    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
+    StoreError, TokenStore,
 };
 
-use super::digest::{
-    Digest, session_id_of, sha256, sha256_handle, sha256_session, sha256_value_hash,
-};
+use super::digest::{Digest, session_id_of, sha256, sha256_session, sha256_value_hash};
 use super::records::{Target, check_kinds};
 use super::revocation::record_change;
 use super::session_failure::SessionOperation as Op;
@@ -39,9 +39,11 @@ pub(super) struct SessionRow {
     pub(super) auth_time_ms: Option<i64>,
     pub(super) last_active_at_ms: i64,
     pub(super) expires_at_ms: i64,
+    /// 無操作の期限の長さ。行の値で判定する（`SESS-19`・`SESS-24`）。
+    pub(super) idle_timeout_ms: i64,
     pub(super) revoked_at_ms: Option<i64>,
-    /// 個別失効で行を指す識別子のハッシュ（`SESS-29`・`SECR-34`）。無い行は対象にならない。
-    pub(super) handle: Option<Digest>,
+    /// 個別失効で行を指す識別子。ハッシュにせずそのまま持つ（`SESS-29`・`D-2026-12-26-4` の (3)(d)）。無い行は対象にならない。
+    pub(super) handle: Option<SessionHandle>,
     /// トークンを交換したクライアント（失効の通知の宛先）。
     pub(super) clients: Vec<Vec<u8>>,
     /// 行ごとの連番（試験の読み返しの印）。値やハッシュから作らない。
@@ -55,8 +57,16 @@ fn next_marker() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// 無操作の期限の長さの上限（ミリ秒。`SESS-19`）。core の既定値が上限でもあるので、そこから取る。表せなければ 0（認証しない）。
+fn idle_timeout_limit_ms() -> i64 {
+    let limit = fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout();
+    i64::try_from(limit.as_millis()).unwrap_or(0)
+}
+
 impl SessionRow {
     /// ログイン直後の行。
+    ///
+    /// 無操作の期限は「期限 − 作成時刻」（1 以上）と上限（[`idle_timeout_limit_ms`]）の小さい方。記録から作る行は `new_row` が上書きする。
     pub(super) fn new(principal: Option<PrincipalId>, at_ms: i64, expires_at_ms: i64) -> Self {
         Self {
             principal,
@@ -67,6 +77,10 @@ impl SessionRow {
             auth_time_ms: Some(at_ms),
             last_active_at_ms: at_ms,
             expires_at_ms,
+            idle_timeout_ms: expires_at_ms
+                .saturating_sub(at_ms)
+                .max(1)
+                .min(idle_timeout_limit_ms()),
             revoked_at_ms: None,
             handle: None,
             clients: Vec::new(),
@@ -77,6 +91,16 @@ impl SessionRow {
     /// 未失効かつ期限内（`now_ms == expires_at` は期限切れ。`AUDB-16`）。
     pub(super) fn valid(&self, now_ms: i64) -> bool {
         self.revoked_at_ms.is_none() && now_ms < self.expires_at_ms
+    }
+
+    /// 無操作の期限内か（ちょうどは期限切れ。`SESS-19`）。和を表せなければ拒否する。
+    ///
+    /// 今は認証だけが使う。延長（#1134）・refresh の回転（#1135）・ほかの操作と一覧（#8096）にも足すと決まっていて、
+    /// 失効には足さないので、[`Self::valid`] に混ぜない。
+    fn within_idle_timeout(&self, now_ms: i64) -> bool {
+        self.last_active_at_ms
+            .checked_add(self.idle_timeout_ms)
+            .is_some_and(|deadline| now_ms < deadline)
     }
 
     /// トークンの持ち主になれるか。通常のスコープを保存した行だけがなる。
@@ -99,8 +123,9 @@ pub(super) fn new_row(record: &SessionRecord) -> Result<(Digest, SessionRow), St
         lineage_id: Some(record.lineage().as_bytes().to_vec()),
         auth_time_ms: record.auth_time_ms(),
         last_active_at_ms: record.last_active_at_ms(),
+        idle_timeout_ms: record.idle_timeout_ms(),
         revoked_at_ms: record.revoked_at_ms(),
-        handle: record.handle().map(sha256_handle),
+        handle: record.handle().cloned(),
         ..SessionRow::new(
             Some(record.principal().clone()),
             record.created_at_ms(),
@@ -223,7 +248,7 @@ impl SessionStore for MemoryStore {
                 .lock()?
                 .sessions
                 .get(&key)
-                .filter(|r| r.valid(now_ms))
+                .filter(|r| r.valid(now_ms) && r.within_idle_timeout(now_ms))
                 .and_then(|r| r.principal.clone());
             Ok(principal.map(|p| AuthenticatedSession::new(id, p)))
         })
@@ -309,15 +334,18 @@ impl SessionStore for MemoryStore {
                 .sessions
                 .iter()
                 .filter(|(_, r)| r.principal.as_ref() == Some(principal) && r.valid(now_ms))
-                // 識別子はハッシュだけを持つため返せない（そのまま保存する形への変更は次の PR。#7952）。
                 .map(|(key, r)| {
-                    PrincipalSessionSummary::new(
+                    let summary = PrincipalSessionSummary::new(
                         r.created_at_ms,
                         r.auth_time_ms,
                         r.last_active_at_ms,
                         r.expires_at_ms,
                         current == Some(*key),
-                    )
+                    );
+                    match &r.handle {
+                        Some(handle) => summary.with_handle(handle.clone()),
+                        None => summary,
+                    }
                 })
                 .collect())
         })

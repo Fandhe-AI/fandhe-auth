@@ -4,6 +4,9 @@ use fandhe_auth_core::db_contract::{
     PrincipalId, PrincipalSessionSummary, SessionHandle, SessionLineageId, SessionRecord,
     SessionRecordError, SessionValueHash,
 };
+use std::time::Duration;
+
+const IDLE: Duration = Duration::from_secs(60 * 60);
 
 fn hash_bytes() -> [u8; 32] {
     let mut b = [0u8; 32];
@@ -20,6 +23,7 @@ fn record() -> SessionRecord {
         SessionValueHash::new(hash_bytes()),
         1_000,
         9_000,
+        IDLE,
         1_000,
     )
     .unwrap()
@@ -42,9 +46,51 @@ fn build_both(
             SessionValueHash::new(hash_bytes()),
             created,
             expires,
+            IDLE,
             now,
         )
     })
+}
+
+/// 2 つの構築子に同じ無操作の期限を渡した結果。
+fn build_both_idle(idle: Duration) -> [Result<SessionRecord, SessionRecordError>; 2] {
+    [
+        SessionRecord::at_login,
+        SessionRecord::at_login_without_active_auth,
+    ]
+    .map(|construct| {
+        construct(
+            SessionLineageId::new(vec![1]).unwrap(),
+            PrincipalId::new(vec![2]).unwrap(),
+            SessionValueHash::new(hash_bytes()),
+            1_000,
+            9_000,
+            idle,
+            1_000,
+        )
+    })
+}
+
+// SESS-19: 長さは 1 ms 以上 1 時間以下で、1 ms 未満は切り捨てる。
+#[test]
+fn idle_timeout_boundaries_apply_to_both_constructors() {
+    use SessionRecordError::{IdleTimeoutTooLong, IdleTimeoutTooShort};
+    let nano = Duration::from_nanos(1);
+    let milli = Duration::from_millis(1);
+    let cases = [
+        (Duration::ZERO, Err(IdleTimeoutTooShort)),
+        (milli - nano, Err(IdleTimeoutTooShort)),
+        (milli, Ok(1)),
+        (milli + nano, Ok(1)),
+        (IDLE, Ok(3_600_000)),
+        (IDLE + nano, Err(IdleTimeoutTooLong)),
+        (Duration::MAX, Err(IdleTimeoutTooLong)),
+    ];
+    for (idle, want) in cases {
+        for got in build_both_idle(idle) {
+            assert_eq!(got.map(|r| r.idle_timeout_ms()), want, "{idle:?}");
+        }
+    }
 }
 
 // SESS-18・HOST-17・D-2026-12-25-5・D-2026-12-26-1: 拒否と受理の境界。
@@ -93,6 +139,8 @@ fn record_error_shows_fixed_text() {
         SessionRecordError::CreatedInFuture,
         SessionRecordError::ExpiresNotAfterCreation,
         SessionRecordError::LifetimeTooLong,
+        SessionRecordError::IdleTimeoutTooLong,
+        SessionRecordError::IdleTimeoutTooShort,
     ] {
         let shown = format!("{error:?} {error}");
         assert!(!shown.chars().any(|c| c.is_ascii_digit()), "value shown");

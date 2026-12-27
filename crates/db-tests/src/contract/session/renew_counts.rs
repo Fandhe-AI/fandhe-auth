@@ -31,8 +31,8 @@ use fandhe_auth_core::db_contract::{
 const REPEAT_CREATED: i64 = 600_000_000;
 const LATER_CREATED: i64 = 700_000_000;
 const STEP: i64 = 1_000;
-/// 絶対期限までの長さ。
-const LIFETIME: i64 = 3_600_000;
+/// 絶対期限までの長さ。無操作の期限（`SEED_IDLE_TIMEOUT`）より短くし、期限の拒否が絶対期限だけで決まるようにする（SESS-19）。
+const LIFETIME: i64 = 3_300_000;
 /// 作成から再認証までの長さ。
 const LATER_AFTER: i64 = 1_800_000;
 /// 再認証の後に `auth_time` を読み直すまでの長さ。
@@ -247,6 +247,7 @@ where
         store.session_value_hash(&presented),
         created_at_ms,
         created_at_ms + LIFETIME,
+        crate::contract::SEED_IDLE_TIMEOUT,
         created_at_ms,
     )
     .map_err(|_| "record".to_owned())?;

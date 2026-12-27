@@ -30,7 +30,7 @@ use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
 
-struct RingSha;
+pub(super) struct RingSha;
 
 impl Sha256Port for RingSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
@@ -62,6 +62,7 @@ pub(super) fn probe(model: &Model, value: &SecretString, expiry: i64) -> (Vec<i6
     let mut accepted = Vec::new();
     let mut unexpected = 0;
     for offset in OFFSETS {
+        model.keep_active(expiry + offset);
         match authenticated_at(model, value, expiry + offset) {
             Ok(principal) if principal == person(1) => accepted.push(offset),
             Err(SessionAuthError::Invalid) => {}
@@ -103,6 +104,8 @@ struct Row {
     lineage: Vec<u8>,
     principal: PrincipalId,
     expires_at_ms: i64,
+    last_active_at_ms: i64,
+    idle_timeout_ms: i64,
     revoked: bool,
     auth_time_ms: Option<i64>,
     scope: Option<SessionScope>,
@@ -112,6 +115,13 @@ struct Row {
 impl Row {
     fn live(&self, now_ms: i64) -> bool {
         !self.revoked && now_ms < self.expires_at_ms
+    }
+
+    /// 無操作の期限内か。認証だけが使う（`SESS-19`）。
+    fn within_idle_timeout(&self, now_ms: i64) -> bool {
+        self.last_active_at_ms
+            .checked_add(self.idle_timeout_ms)
+            .is_some_and(|deadline| now_ms < deadline)
     }
 }
 
@@ -123,6 +133,8 @@ pub(super) enum Call {
     Rotate([ChangeKind; 2]),
     /// 引き継ぐ再認証の値の入れ替え。
     Renew([ChangeKind; 1]),
+    /// 最後の操作の時刻の更新の呼び出し。
+    Touch,
 }
 
 const ROTATE: Call = Call::Rotate([ChangeKind::Issuance, ChangeKind::Revocation]);
@@ -184,6 +196,8 @@ pub(crate) struct Model {
     expiry_flaw: Option<ExpiryFlaw>,
     /// 再認証の時刻を期限の起点にし直す（期限が延びないことの陰性対照）。
     restarts_expiry_on_reauth_ms: Option<i64>,
+    /// 再認証の記録と値の入れ替えで最後の操作の時刻を進める（操作の定義の陰性対照）。
+    touches_on_reauthentication: bool,
 }
 
 impl Model {
@@ -419,6 +433,21 @@ impl Model {
         }
     }
 
+    pub(super) fn touching_on_reauthentication() -> Self {
+        Self {
+            touches_on_reauthentication: true,
+            ..Self::default()
+        }
+    }
+
+    /// `value` の行の最後の操作の時刻（試験の読み出し）。
+    pub(super) fn last_active_of(&self, value: &SecretString) -> i64 {
+        let id = Self::presented_row(&presented(value));
+        let rows = self.rows.lock().unwrap();
+        let row = rows.iter().find(|r| r.id.expose() == id.expose());
+        row.expect("row").last_active_at_ms
+    }
+
     /// 照会が行を通すか。どの陰性対照でも失効済みの行は通さない。
     fn answers(&self, r: &Row, now_ms: i64) -> bool {
         match self.expiry_flaw {
@@ -472,6 +501,23 @@ impl Model {
         row.expect("row").expires_at_ms
     }
 
+    /// 行が持つ無操作の期限の長さ。
+    fn idle_timeout_of(&self, value: &SecretString) -> i64 {
+        let id = Self::presented_row(&presented(value));
+        let rows = self.rows.lock().unwrap();
+        let row = rows.iter().find(|r| r.id.expose() == id.expose());
+        row.expect("row").idle_timeout_ms
+    }
+
+    /// 全ての行の最後の操作の時刻を `now_ms` まで進める。
+    ///
+    /// 絶対期限などを離れた時刻で確かめる試験が、無操作の期限で先に拒否されないようにする（`SESS-19`）。
+    pub(crate) fn keep_active(&self, now_ms: i64) {
+        for r in self.rows.lock().unwrap().iter_mut() {
+            r.last_active_at_ms = r.last_active_at_ms.max(now_ms);
+        }
+    }
+
     /// 全ての行の期限を `delta_ms` ずらす（設定の変更を既存の行に当てる保存先の陰性対照）。
     pub(super) fn shift_expiries(&self, delta_ms: i64) {
         for r in self.rows.lock().unwrap().iter_mut() {
@@ -500,6 +546,8 @@ impl Model {
             lineage,
             principal: person(principal),
             expires_at_ms,
+            last_active_at_ms: 0,
+            idle_timeout_ms: expires_at_ms.max(1),
             revoked,
             auth_time_ms: Some(100),
             scope: None,
@@ -529,6 +577,8 @@ impl Model {
             lineage,
             principal: PrincipalId::new(row.principal().as_bytes().to_vec()).unwrap(),
             expires_at_ms: row.expires_at_ms(),
+            last_active_at_ms: row.last_active_at_ms(),
+            idle_timeout_ms: row.idle_timeout_ms(),
             revoked: false,
             auth_time_ms: row.auth_time_ms(),
             scope: None,
@@ -597,6 +647,8 @@ impl SessionStore for Model {
                 lineage,
                 principal: person(250),
                 expires_at_ms: EXPIRY,
+                last_active_at_ms: 0,
+                idle_timeout_ms: EXPIRY,
                 revoked: false,
                 auth_time_ms: row.auth_time_ms(),
                 scope: None,
@@ -629,6 +681,9 @@ impl SessionStore for Model {
             (None, Some(i)) => {
                 let previous = std::mem::replace(&mut rows[i].id, new);
                 rows[i].auth_time_ms = rows[i].auth_time_ms.max(Some(renewal.at_ms()));
+                if self.touches_on_reauthentication {
+                    rows[i].last_active_at_ms = renewal.at_ms();
+                }
                 if let Some(ms) = self.restarts_expiry_on_reauth_ms {
                     rows[i].expires_at_ms = renewal.at_ms() + ms;
                 }
@@ -638,6 +693,8 @@ impl SessionStore for Model {
                         lineage: vec![203, rows.len() as u8],
                         principal: rows[i].principal.clone(),
                         expires_at_ms: rows[i].expires_at_ms,
+                        last_active_at_ms: rows[i].last_active_at_ms,
+                        idle_timeout_ms: rows[i].idle_timeout_ms,
                         revoked: true,
                         auth_time_ms: Some(renewal.at_ms()),
                         scope: None,
@@ -651,6 +708,8 @@ impl SessionStore for Model {
                         lineage: vec![204, rows.len() as u8],
                         principal: rows[i].principal.clone(),
                         expires_at_ms: rows[i].expires_at_ms,
+                        last_active_at_ms: rows[i].last_active_at_ms,
+                        idle_timeout_ms: rows[i].idle_timeout_ms,
                         revoked: false,
                         auth_time_ms: rows[i].auth_time_ms,
                         scope: rows[i].scope,
@@ -676,7 +735,11 @@ impl SessionStore for Model {
             .lock()
             .unwrap()
             .iter()
-            .find(|r| r.id.expose() == id.expose() && self.answers(r, now_ms))
+            .find(|r| {
+                r.id.expose() == id.expose()
+                    && self.answers(r, now_ms)
+                    && r.within_idle_timeout(now_ms)
+            })
             .map(|r| AuthenticatedSession::new(r.id.clone(), r.principal.clone()));
         ready(Ok(found))
     }
@@ -686,6 +749,7 @@ impl SessionStore for Model {
         _: &SessionId,
         _: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.record(Call::Touch);
         ready(Err(StoreError::Unknown))
     }
 
@@ -718,6 +782,9 @@ impl SessionStore for Model {
         }) {
             Some(r) => {
                 r.auth_time_ms = r.auth_time_ms.max(Some(a.at_ms()));
+                if self.touches_on_reauthentication {
+                    r.last_active_at_ms = a.at_ms();
+                }
                 if let Some(ms) = self.restarts_expiry_on_reauth_ms {
                     r.expires_at_ms = a.at_ms() + ms;
                 }
@@ -832,6 +899,8 @@ impl RecoveryFlowStore for Model {
             lineage,
             principal: PrincipalId::new(start.code().principal().as_bytes().to_vec()).unwrap(),
             expires_at_ms: start.expires_at_ms(),
+            last_active_at_ms: start.at_ms(),
+            idle_timeout_ms: start.expires_at_ms().saturating_sub(start.at_ms()).max(1),
             revoked: false,
             auth_time_ms: Some(start.at_ms()),
             scope: Some(SessionScope::RecoveryPasskeyRegistration),
@@ -946,6 +1015,7 @@ pub(crate) fn run_with(
         now_ms: request.at_ms,
         active_authentication,
         lifetime: request.lifetime,
+        idle_timeout: AuthConfig::new().session_idle_timeout(),
     };
     block_on(complete_login_session(
         model,
@@ -1007,6 +1077,7 @@ pub(crate) fn renew_by_reauthentication(
     seed: u64,
     at_ms: i64,
 ) -> SecretString {
+    model.keep_active(at_ms);
     block_on(reauthenticate_session(
         model,
         &FixedRng::new(seed),
@@ -1024,6 +1095,7 @@ pub(crate) fn attempt_reauthentication(
     value: &SecretString,
     at_ms: i64,
 ) -> Result<(), SessionReauthError> {
+    model.keep_active(at_ms);
     let value = presented(value);
     let session =
         block_on(authenticate_presented_session(model, Some(&value), at_ms)).expect("live");
@@ -1313,6 +1385,7 @@ fn a_store_without_rotation_fails_closed() {
         now_ms: 100,
         active_authentication: ActiveAuthentication::Verified,
         lifetime: lifetime_until_expiry(100),
+        idle_timeout: AuthConfig::new().session_idle_timeout(),
     };
     let r = block_on(complete_login_session(
         &store,
@@ -1367,6 +1440,7 @@ fn a_handle_rng_failure_never_calls_the_store() {
         now_ms: 100,
         active_authentication: ActiveAuthentication::Verified,
         lifetime: lifetime_until_expiry(100),
+        idle_timeout: AuthConfig::new().session_idle_timeout(),
     };
     let rng = FailsOnSecondDraw(Mutex::new(0));
     let got = block_on(complete_login_session(&model, &rng, &RingSha, None, login));
@@ -1396,6 +1470,7 @@ fn idlk24_the_completion_stores_auth_time_only_for_an_active_authentication() {
                 now_ms: 200,
                 active_authentication: active,
                 lifetime: lifetime_until_expiry(200),
+                idle_timeout: AuthConfig::new().session_idle_timeout(),
             };
             let value = block_on(complete_login_session(
                 &model,
@@ -1428,6 +1503,7 @@ fn a_completion_created_in_the_future_never_calls_the_store() {
         now_ms: 100,
         active_authentication: ActiveAuthentication::Verified,
         lifetime: lifetime_until_expiry(101),
+        idle_timeout: AuthConfig::new().session_idle_timeout(),
     };
     let got = block_on(complete_login_session(
         &model,
@@ -1441,4 +1517,28 @@ fn a_completion_created_in_the_future_never_calls_the_store() {
     }));
     assert!(model.take_calls().is_empty(), "no store call");
     assert!(authenticated(&model, &old) == Ok(person(1)), "unchanged");
+}
+
+// SESS-19・SESS-24: 完了の時点の設定の無操作の期限が行に入り、認証はその行の長さで切れる。
+#[test]
+fn sess_19_the_configured_idle_timeout_is_written_into_the_row() {
+    const AT: i64 = 100;
+    let idle = Duration::from_secs(30 * 60);
+    let config = AuthConfig::new().with_session_idle_timeout(idle);
+    let model = Model::default();
+    let login = CompletedLogin {
+        lineage: SessionLineageId::new(vec![1]).expect("lineage"),
+        principal: person(1),
+        completed_at_ms: AT,
+        now_ms: AT,
+        active_authentication: ActiveAuthentication::Verified,
+        lifetime: lifetime_of_ms(12 * 60 * 60 * 1_000),
+        idle_timeout: config.session_idle_timeout(),
+    };
+    let rng = FixedRng::new(1);
+    let value =
+        block_on(complete_login_session(&model, &rng, &RingSha, None, login)).expect("completed");
+    assert_eq!(model.idle_timeout_of(&value), 1_800_000);
+    assert!(authenticated_at(&model, &value, AT + 1_800_000 - 1) == Ok(person(1)));
+    assert!(authenticated_at(&model, &value, AT + 1_800_000) == Err(SessionAuthError::Invalid));
 }
