@@ -82,6 +82,13 @@ DB の遮断を Host に効かせるときは、転送器 `DbFaultProxy` を挟�
 2. `deferred` の中では `proxy.proxied_endpoint()` の接続情報で組み立てる。検証用には転送器を通らない直結のプールを別に作る。
 3. `block`・`release_block` と重なる操作は流さない（`ORST-17`）。時間切れ・転送の失敗は比較不能とし、本体の拒否に数えない。
 
+停止と再起動の試験だけは、`minimal-host` を子プロセスで動かす（#7890。`crates/adapter-pg/tests/common/minimal_host_proc.rs`。例は `tests/minimal_host_restart_pg.rs`）。
+
+1. 呼び出す試験のバイナリに、子の入口を `#[test] #[ignore]` で置き、`run_db_child`（DB なしは `run_memory_child`）を呼ぶ。
+2. 親は `HostProc::start_db`（`start_memory`）で起動し、`call` で決まった操作を送る。応答が `None` は比較不能で、拒否に数えない。
+3. 停止は `Op::HostStop` と `finish`（stdin を閉じて終了を待つ）。途中で止めるときは `HostProc::handle` の `sigterm`・`sigkill`。
+4. 起動し直すときは、子の接続が `pg_stat_activity` から消えてから、同じ接続情報で `start_db` を呼ぶ。
+
 ## DB の接続情報の受け方
 
 - 設定は `DatabaseConfig`（引数の型）で試験ごとに差し替える。環境変数・ファイルは読まない（`DPOL-32`）。

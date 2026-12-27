@@ -231,6 +231,20 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
     want.sort_unstable();
     assert_eq!(ids, want);
 
+    // 開始の拒否の表（TASK-718）。`SUITE` の対応表には含まれないので別に流す。
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::rejection_cases(),
+    )
+    .await;
+    for o in report.outcomes() {
+        if let Some(f) = o.failure() {
+            eprintln!("case {} failed: {f}", o.id());
+        }
+    }
+    assert_eq!((report.executed(), report.failed()), (3, 0));
+
     // 全ケースの後に、旧い passkey を消したのに有効な passkey が無い本人が残っていない。
     let locked: i64 = sqlx::query_scalar(LOCKED_OUT)
         .fetch_one(&pool)

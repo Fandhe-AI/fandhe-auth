@@ -557,6 +557,7 @@ mod tests {
     mod finish_verify_tests;
     mod handle_taken_tests;
     mod redeem_tests;
+    mod single_use_tests;
     mod uniform_display_tests;
 
     fn format() -> InviteValueFormat {

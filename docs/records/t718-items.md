@@ -109,27 +109,27 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | 契約 | 表 | 件数 | 入口が通った実装 | 判定 |
 | --- | --- | --- | --- | --- |
 | `audit` | 5 | 10 | 無し（未実施。表ごとの既存の試験はある） | |
-| `auth_code` | 5 | 10 | `MemoryStore` | |
+| `auth_code` | 6 | 17 | `MemoryStore` | |
 | `credential` | 4 | 4 | `credential_lifecycle_fake` の偽の実装 | |
 | `device_request` | 2 | 8 | `MemoryStore` | |
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
 | `external` | 1 | 6 | `MemoryStore`・第三者役 | |
-| `identity_link` | 5 | 26 | `identity_link_memory` のメモリ実装 | |
+| `identity_link` | 6 | 30 | `identity_link_memory` のメモリ実装 | |
 | `invitation` | 4 | 23 | `MemoryStore` | |
 | `issuance` | 2 | 9 | `MemoryStore` | |
 | `ledger_application` | 1 | 3 | `ledger_fake` の偽の実装 | |
 | `pairwise_id` | 3 | 5 | `pairwise_id_fake` の偽の実装 | |
 | `pending_authz` | 1 | 5 | `MemoryStore` | |
 | `principal` | 2 | 15 | `principal_profile_fake` の偽の実装・`MemoryStore`・第三者役 | |
-| `recovery_code` | 3 | 10 | `MemoryStore` | |
-| `recovery_flow` | 4 | 12 | `recovery_flow_fake` の偽の実装 | |
+| `recovery_code` | 4 | 12 | `MemoryStore` | |
+| `recovery_flow` | 5 | 15 | `recovery_flow_fake` の偽の実装 | |
 | `revocation` | 7 | 27 | `MemoryStore` | |
 | `session` | 16 | 58 | `MemoryStore` を包んだ `Unscoped` | |
 | `signing_key` | 1 | 3 | `MemoryStore` | |
 | `token` | 10 | 22 | `MemoryStore` | |
 | `tombstone_ledger` | 1 | 4 | `ledger_fake` の偽の実装 | |
 | `type_roundtrip` | 1 | 4 | `type_roundtrip_frame` の偽の実装 | |
-| `webauthn_state` | 1 | 2 | `MemoryStore`・第三者役 | |
+| `webauthn_state` | 2 | 5 | `MemoryStore`・第三者役 | |
 
 ### 見ない範囲と残り
 
@@ -145,7 +145,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」のうち、照合の試験は `t718-replay.md` のとおり足した。招待の照会の口の公開はしていない（`crates/core/src/invitation.rs` の `TODO(TASK-584)` の人の判断待ち）。追跡先は親 #5230。
 - `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
 - 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の台帳のほかに次がある（招待の再送の照合で見ないものは `t718-replay.md`）。
-  - #8007: `recovery_code` の別の本人・秘密部の不一致の一様な拒否と行を変えないこと（`LIFE-24`・`THRT-25`）。`auth_code` の `redirect_uri`・PKCE の不一致と省略の拒否（`OPRV-32`・`OPRV-34`）と同じハッシュの再保存の拒否。`webauthn_state` の同じ ID の再保存の拒否（`AUDB-9`・`AUDB-30`）。
+  - #8007 の分（`recovery_code`・`auth_code`・`webauthn_state` の拒否）はケースを足した。件数と見ていない範囲は [`task-718-rejection-cases.md`](./task-718-rejection-cases.md)。
   - #8008: `recovery_flow` の別の本人・復旧でないスコープのセッションでの完了の拒否。初回の招待の表（`invitation::cases`）の本人 ID・credential ID・連絡先・`state` の重複での全体の巻き戻し（`AUDB-15`）。`insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（`HOST-11`・`HOST-12`）。
     - 追記（上は記録した時点の文）: 3 点のケースを足した（`recovery_flow::session_condition_cases` 2 件、`invitation::cases` の `AUDB-15/redeem-duplicate-rolls-back`、`session::session_write_record_cases` 3 件。名前は仮称で人の確認待ち）。模擬の違反する実装で不合格になること、`MemoryStore` と PostgreSQL 参照実装（`--ignored` の該当する試験）で通ることを流した（〔仮想〕〔モック〕。行の充足・確定ではない。`ACPT-7`）。記録の書き込みの失敗は `SessionRecordFailure` を実装者が正しくつなぐことが前提で、型では防げない。
     - 流したもの: `make test`・`make lint`・`make check`、`cargo test -p fandhe-auth-adapter-pg --test <recovery_flow_contract_pg|invitation_contract_pg|session_contract_pg|session_insert_pg|serializable_tables_pg> -- --ignored`（いずれも終了コード 0 の回を確認）。

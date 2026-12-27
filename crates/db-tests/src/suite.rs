@@ -14,10 +14,10 @@
 //! - `invitation`: 再送の照合の表は、照会の失敗を `None` に倒さず `Err` で返すこと
 //!   （LIFE-11。失敗を起こす口が無い）、記録の同時の呼び出しと途中の失敗での原子性、
 //!   応答時間の差（TASK-473）を見ない。
-//! - `recovery_code`: 別の本人の提示と秘密部の不一致を一様に拒み、行を変えないこと（LIFE-24・THRT-25）。
-//! - `auth_code`: `redirect_uri`・PKCE の不一致と省略の拒否（OPRV-32・OPRV-34）、同じハッシュのコードの
-//!   再保存の拒否。
-//! - `webauthn_state`: 消費済みを含む同じ ID の再保存の拒否（AUDB-9・AUDB-30）。
+//! - `auth_code`: 期限の後・セッション無効の後の再提示の失効（契約の doc で未決）、セッション無効のコードへの不一致の提示、
+//!   不一致で消費した後の再度の不一致。
+//! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存は、1 プロセスの 1 タスクからだけ出す。
+//!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
 //!   記録が付いた通常の操作の義務（TASK-617）。
 //!
@@ -271,6 +271,7 @@ contracts! {
         auth_code::binding_mismatch_cases,
         auth_code::grant_reflection_cases,
         auth_code::injection::injection_cases,
+        auth_code::rejection_cases,
     }
 
     fn credential / credential_report where [
@@ -354,6 +355,7 @@ contracts! {
         recovery_code::cases,
         recovery_code::reissue_cases,
         recovery_code::reissue_condition_cases,
+        recovery_code::rejection_cases,
     }
 
     fn recovery_flow / recovery_flow_report where [
@@ -361,6 +363,7 @@ contracts! {
             + RecoveryFlowInterruptedStart + RecoveryFlowReadBack
     ] {
         recovery_flow::cases,
+        recovery_flow::rejection_cases,
         recovery_flow::race_cases,
         recovery_flow::session_condition_cases,
         recovery_flow::start_cases,
@@ -394,6 +397,7 @@ contracts! {
         session::connection_revocation_record_cases,
         session::revoked_authentication_cases,
         session::insertion_cases,
+        session::session_lifetime_cases,
         session::revocation_race_cases,
         session::reauthentication_cases,
         session::session_list_cases,
@@ -439,6 +443,7 @@ contracts! {
 
     fn webauthn_state / webauthn_state_report where [WebauthnStateStore] {
         webauthn_state::cases,
+        webauthn_state::rejection_cases,
     }
 }
 
