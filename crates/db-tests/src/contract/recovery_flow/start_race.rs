@@ -303,17 +303,24 @@ where
             Box::pin(async move { store.reissue_recovery_codes(reissue).await });
         let start = p.old_start(0, 0x60).ok_or("start")?;
         let mut outcome = interleave(store, start, change, label).await?;
+        let mut before_retry = None;
         if outcome == Err(StoreError::Retryable) {
-            if !untouched(&p.observe(store, label).await?) {
+            let now = p.observe(store, label).await?;
+            if !untouched(&now) {
                 return Err(format!("{label}: state_changed by retryable"));
             }
+            before_retry = Some(now);
             outcome = retried(store, &p, 0, 0x61).await;
         }
         if !rejected(&outcome) {
             return Err(format!("{label}: old code not rejected"));
         }
-        if !untouched(&p.observe(store, label).await?) {
+        let after = p.observe(store, label).await?;
+        if !untouched(&after) {
             return Err(format!("{label}: unexpected state"));
+        }
+        if before_retry.is_some_and(|b| b != after) {
+            return Err(format!("{label}: state_changed by rejected retry"));
         }
         p.new_code_starts(store, label).await
     })
@@ -371,21 +378,26 @@ where
             Box::pin(async move { store.start_recovery(other).await });
         let start = p.old_start(0, 0x61).ok_or("start")?;
         let mut outcome = interleave(store, start, change, label).await?;
+        let mut before_retry = None;
         if outcome == Err(StoreError::Retryable) {
-            let bad = started_state(&before, &p.observe(store, label).await?);
-            if !bad.is_empty() {
+            let now = p.observe(store, label).await?;
+            if !started_state(&before, &now).is_empty() {
                 return Err(format!("{label}: state_changed by retryable"));
             }
+            before_retry = Some(now);
             outcome = retried(store, &p, 0, 0x62).await;
         }
         if !rejected(&outcome) {
             return Err(format!("{label}: same code not rejected"));
         }
-        let bad = started_state(&before, &p.observe(store, label).await?);
-        if bad.is_empty() {
-            Ok(())
-        } else {
-            Err(format!("{label}: unexpected state: {}", bad.join(",")))
+        let after = p.observe(store, label).await?;
+        let bad = started_state(&before, &after);
+        if !bad.is_empty() {
+            return Err(format!("{label}: unexpected state: {}", bad.join(",")));
         }
+        if before_retry.is_some_and(|b| b != after) {
+            return Err(format!("{label}: state_changed by rejected retry"));
+        }
+        Ok(())
     })
 }

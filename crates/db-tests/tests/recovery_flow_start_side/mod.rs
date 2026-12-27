@@ -81,6 +81,17 @@ impl Fake {
                 self.apply_unchecked(&s);
                 Ok(())
             }
+            Mode::RecordOnRejectedRetry => {
+                let (s, _) = start.into_parts();
+                let principal = s.code().principal().as_bytes().to_vec();
+                // この偽の実装は記録の種別を見ないので、組み直してよい。
+                let r = self.start(Recorded::new(s, ChangeKind::Revocation), None);
+                if r.is_err() {
+                    let mut all = self.state.lock().expect("lock");
+                    all.entry(principal).or_default().records += 1;
+                }
+                r
+            }
             _ => self.start(start, None),
         }
     }
@@ -100,7 +111,7 @@ impl RecoveryFlowInterleavedStart for Fake {
                 change.await?;
                 checked.map(|()| self.apply_unchecked(&s))
             }
-            Mode::RetryableBeforeWrite => {
+            Mode::RetryableBeforeWrite | Mode::RecordOnRejectedRetry => {
                 change.await?;
                 Err(StoreError::Retryable)
             }

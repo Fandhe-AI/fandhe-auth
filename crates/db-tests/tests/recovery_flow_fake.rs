@@ -92,6 +92,8 @@ enum Mode {
     RetryableBeforeWrite,
     /// 挟まれた開始が書いてから `Retryable` を返す。
     WriteThenRetryable,
+    /// 挟まれた開始は何も書かず `Retryable` を返すが、拒否する開始が変更の記録を書く。
+    RecordOnRejectedRetry,
     /// 再発行が旧い組を失効させない。
     KeepOldCodesOnReissue,
     /// 割り込みの口が、書き込みの後に操作を流す。
@@ -909,6 +911,14 @@ fn write_before_retryable_is_detected() {
     let r = start_race_table(Mode::WriteThenRetryable);
     assert_eq!(failed_ids(&r), vec![WITH_REISSUE, WITH_START]);
     assert!(why(&r, WITH_REISSUE).contains("state_changed by retryable"));
+}
+
+#[test]
+fn record_written_by_a_rejected_retry_is_detected() {
+    let r = start_race_table(Mode::RecordOnRejectedRetry);
+    for id in [WITH_REISSUE, WITH_START] {
+        assert!(why(&r, id).contains("state_changed by rejected retry"));
+    }
 }
 
 #[test]
