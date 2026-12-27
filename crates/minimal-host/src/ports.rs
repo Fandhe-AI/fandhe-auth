@@ -47,6 +47,8 @@ impl Clock for FixedClock {
 }
 
 /// 再現できる乱数の代替。予測できる値なので本番に使わない。
+///
+/// **`Rng` の契約の表に合格する本番の実装ではない。** 同じ `seed` の別インスタンスは同じ列を返し、列は 256 バイトで繰り返す。
 #[derive(Debug)]
 pub struct FixedRng {
     next: AtomicU64,
@@ -119,6 +121,8 @@ impl OutboundHttp for FixedHttp {
 /// 登録した接続にだけ試験用の値を返す秘密の提供の代替。
 ///
 /// 値は、差し替えていなければ接続 ID からその場で作る。ロックが毒されたときは `Unavailable`。
+/// 空の秘密は持たず、引くと `Missing` にする（`HOST-3`）。空かどうかを秘密値の型から取り出さずに
+/// 判定するため、秘密は型に包む前の文字列で受ける（試験の値だけを渡す）。
 #[derive(Debug)]
 pub struct StubSecrets {
     connections: Mutex<Vec<StubConnection>>,
@@ -128,15 +132,34 @@ pub struct StubSecrets {
 #[derive(Debug)]
 struct StubConnection {
     id: ConnectionId,
-    secret: Option<SecretString>,
+    secret: StubSecret,
     failure: Option<SecretError>,
+}
+
+#[derive(Debug)]
+enum StubSecret {
+    /// 差し替えていない。引くときに接続 ID から作る。
+    Generated,
+    Given(SecretString),
+    /// 登録済みだが秘密が無い（空を渡された）。
+    Absent,
+}
+
+impl StubSecret {
+    fn of(plain: String) -> Self {
+        if plain.is_empty() {
+            Self::Absent
+        } else {
+            Self::Given(SecretString::new(plain))
+        }
+    }
 }
 
 impl StubConnection {
     fn new(id: ConnectionId) -> Self {
         Self {
             id,
-            secret: None,
+            secret: StubSecret::Generated,
             failure: None,
         }
     }
@@ -163,9 +186,9 @@ impl StubSecrets {
     }
 
     /// 登録を、渡した接続と秘密だけに置き換える。
-    pub fn replace_connections(&self, rows: Vec<(ConnectionId, SecretString)>) {
+    pub fn replace_connections(&self, rows: Vec<(ConnectionId, String)>) {
         let rows = rows.into_iter().map(|(id, secret)| StubConnection {
-            secret: Some(secret),
+            secret: StubSecret::of(secret),
             ..StubConnection::new(id)
         });
         *self
@@ -176,8 +199,8 @@ impl StubSecrets {
 
     /// 登録済みの接続の秘密を差し替える。未登録なら `false`。
     #[must_use]
-    pub fn set_secret(&self, conn: &ConnectionId, secret: SecretString) -> bool {
-        self.update(conn, |row| row.secret = Some(secret))
+    pub fn set_secret(&self, conn: &ConnectionId, secret: String) -> bool {
+        self.update(conn, |row| row.secret = StubSecret::of(secret))
     }
 
     /// 登録済みの接続に失敗を注入する。未登録なら `false`。
@@ -211,10 +234,11 @@ impl StubSecrets {
         if let Some(e) = row.failure {
             return Err(e);
         }
-        let value = row
-            .secret
-            .clone()
-            .unwrap_or_else(|| SecretString::new(format!("stub-{}", conn.as_str())));
+        let value = match &row.secret {
+            StubSecret::Generated => SecretString::new(format!("stub-{}", conn.as_str())),
+            StubSecret::Given(secret) => secret.clone(),
+            StubSecret::Absent => return Err(SecretError::Missing),
+        };
         Ok(ConnectionSecrets::new(conn.clone(), value))
     }
 }

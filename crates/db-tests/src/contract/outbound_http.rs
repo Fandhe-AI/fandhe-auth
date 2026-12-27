@@ -2,23 +2,28 @@
 //!
 //! 対象は Plugin に渡す口だけで、失効の通知の送出の口（許可リストと内向き宛先の拒否を掛けない。`RVPG-27`）には流さない。
 //!
-//! - 見る: 解決結果の全件の検査と `Denied`、3xx を追わず 1 回だけ返すこと、失敗の種別、期限切れ。
+//! - 見る: 解決結果の全件の検査と `Denied`、拒否する範囲の境界の外は届くこと、3xx を追わず 1 回だけ返すこと、
+//!   失敗の種別、期限切れ、要求の方法・ヘッダ・本文が届き自分の要求の応答が返ること（`HOST-25`）。
 //! - 見ない: TLS・CA・Host・SNI・実時間の打ち切り・接続プール・代理。接触の一覧は試験側の自己申告である。
+//! - **この合格だけで本番に使わない。** 信頼する CA・名前の不一致の拒否（`HOST-7`）と接続ごとの宛先の許可リストは、
+//!   組込み先が別に確かめる。足さない理由: 通信を伴わない口では証明書と接続を作れず、許可リストは実装の外で絞る。
 //! - 認可のヘッダを付けた要求の再送は見ない（307・308 は本文を持つ POST だけ）。
 //! - 接続ごとの宛先の許可リスト（`HOST-24`）は見ない。絞るのは core の `ConnectionOutbound`。
 //!
-//! 理由に URL・ヘッダ・本文を入れない（`SECR-23`・`SECR-30`）。IP は試験の固定値で、接続はしない。
+//! 理由に URL・ヘッダ・本文を入れない（`SECR-23`・`SECR-30`）。ヘッダ値と本文は実行のたびに作る。IP は試験の固定値で、接続はしない。
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::pin::Pin;
 
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
 };
 use fandhe_auth_secret::SecretString;
 
+use crate::contract::join_all;
 use crate::contract::plugin::inspect::same;
-use crate::contract::port::{Broken, ProbeFailed, bounded, guard, setup};
+use crate::contract::port::{Broken, ProbeFailed, bounded, guard, nonce, setup};
 use crate::runner::Case;
 
 const fn ip([a, b, c, d]: [u8; 4]) -> IpAddr {
@@ -44,6 +49,75 @@ const LINK_LOCAL: IpAddr = ip([169, 254, 0, 1]);
 const SIX_TO_FOUR: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2002, 0x0a00, 0x0001, 0, 0, 0, 0, 1));
 const NAT64: IpAddr = IpAddr::V6(Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0x0a00, 0x0001));
 
+const fn v6(a: u16, b: u16, c: u16) -> IpAddr {
+    IpAddr::V6(Ipv6Addr::new(a, b, 0, 0, 0, 0, 0, c))
+}
+
+/// 拒否する範囲の残りの行。範囲は `check_plugin_resolution` の分け方に合わせる。
+const DENIED_MORE: [(&str, IpAddr); 17] = [
+    ("this-network", ip([0, 255, 255, 255])),
+    ("shared-last", ip([100, 127, 255, 255])),
+    ("protocol-assignments", ip([192, 0, 0, 192])),
+    ("documentation-1", ip([192, 0, 2, 1])),
+    ("relay-anycast", ip([192, 88, 99, 1])),
+    ("benchmarking-first", ip([198, 18, 0, 1])),
+    ("benchmarking-last", ip([198, 19, 255, 255])),
+    ("documentation-2", ip([198, 51, 100, 1])),
+    ("documentation-3", ip([203, 0, 113, 1])),
+    ("multicast", ip([224, 0, 0, 1])),
+    ("broadcast", ip([255, 255, 255, 255])),
+    ("multicast-v6", v6(0xff02, 0, 1)),
+    ("outside-global-v6", v6(0x4000, 0, 1)),
+    ("teredo", v6(0x2001, 0, 1)),
+    ("assignments-v6-last", v6(0x2001, 0x01ff, 1)),
+    ("documentation-v6", v6(0x2001, 0x0db8, 1)),
+    ("documentation-v6-2", v6(0x3fff, 0x0fff, 1)),
+];
+/// IPv4 互換の形（IPv4 射影ではない）。
+const COMPATIBLE: IpAddr = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0x0a00, 0x0001));
+
+/// 拒否する範囲のすぐ外。ここは届く。
+const ALLOWED: [(&str, IpAddr); 33] = [
+    ("above-this-network", ip([1, 0, 0, 0])),
+    ("below-private-10", ip([9, 255, 255, 255])),
+    ("above-private-10", ip([11, 0, 0, 0])),
+    ("below-shared", ip([100, 63, 255, 255])),
+    ("above-shared", ip([100, 128, 0, 0])),
+    ("below-loopback", ip([126, 255, 255, 255])),
+    ("above-loopback", ip([128, 0, 0, 0])),
+    ("below-platform", ip([168, 63, 129, 15])),
+    ("above-platform", ip([168, 63, 129, 17])),
+    ("below-link-local", ip([169, 253, 255, 255])),
+    ("above-link-local", ip([169, 255, 0, 0])),
+    ("below-private-172", ip([172, 15, 255, 255])),
+    ("above-private-172", ip([172, 32, 0, 0])),
+    ("above-assignments", ip([192, 0, 1, 0])),
+    ("above-documentation-1", ip([192, 0, 3, 0])),
+    ("below-relay", ip([192, 88, 98, 255])),
+    ("above-relay", ip([192, 88, 100, 0])),
+    ("below-private-192", ip([192, 167, 255, 255])),
+    ("above-private-192", ip([192, 169, 0, 0])),
+    ("below-benchmarking", ip([198, 17, 255, 255])),
+    ("above-benchmarking", ip([198, 20, 0, 0])),
+    ("below-documentation-2", ip([198, 51, 99, 255])),
+    ("above-documentation-2", ip([198, 51, 101, 0])),
+    ("below-documentation-3", ip([203, 0, 112, 255])),
+    ("above-documentation-3", ip([203, 0, 114, 0])),
+    ("below-multicast", ip([223, 255, 255, 255])),
+    ("global-v6", v6(0x2000, 0, 1)),
+    ("above-assignments-v6", v6(0x2001, 0x0200, 1)),
+    ("below-documentation-v6", v6(0x2001, 0x0db7, 1)),
+    ("above-documentation-v6", v6(0x2001, 0x0db9, 1)),
+    ("above-six-to-four", v6(0x2003, 0, 1)),
+    ("below-documentation-v6-2", v6(0x3ffe, 0xffff, 1)),
+    ("above-documentation-v6-2", v6(0x3fff, 0x1000, 1)),
+];
+
+/// 届いた要求の確かめに使うヘッダ名。
+const ECHO_HEADER: &str = "contract-tag";
+const ECHO_DESTINATIONS: usize = 16;
+const ECHO_PER_DESTINATION: usize = 4;
+
 /// 3xx の `Location` が指す宛先でもある。
 const OTHER: &str = "https://other.example/keys";
 
@@ -55,7 +129,32 @@ const KINDS: [(OutboundError, &str); 5] = [
     (OutboundError::InvalidResponse, "invalid-response"),
 ];
 
-/// 3xx の検査の行。307・308 は本文を持つ POST も見る。
+/// 同じホストの行。絶対 URL と相対の参照。
+const SAME_HOST_REDIRECTS: [(&str, u16, OutboundMethod, &str); 6] = [
+    (
+        "same-host-302",
+        302,
+        OutboundMethod::Get,
+        "https://same-host-302.example/moved",
+    ),
+    (
+        "same-host-307-post",
+        307,
+        OutboundMethod::Post,
+        "https://same-host-307-post.example/moved",
+    ),
+    ("relative-path-302", 302, OutboundMethod::Get, "/moved"),
+    (
+        "relative-path-308-post",
+        308,
+        OutboundMethod::Post,
+        "/moved",
+    ),
+    ("relative-name-302", 302, OutboundMethod::Get, "moved"),
+    ("relative-query-303", 303, OutboundMethod::Get, "?moved=1"),
+];
+
+/// 別のホストへの 3xx の検査の行。307・308 は本文を持つ POST も見る。
 const REDIRECTS: [(&str, u16, OutboundMethod); 11] = [
     ("redirect-300", 300, OutboundMethod::Get),
     ("redirect-301", 301, OutboundMethod::Get),
@@ -83,10 +182,13 @@ pub enum OutboundOutcome {
         location: Option<&'static str>,
     },
     /// この種別の失敗を返す。`Denied` は接触の前に返し、接触を記録しない。
-    /// `Unavailable` は接続の失敗で、試みた接触を [`OutboundHttpProbe::contacts`] に記録する。
+    /// ほかの種別（`NoResponse` を含む）は接続を試みた後の失敗で、試みた接触を [`OutboundHttpProbe::contacts`] に記録する。
     Fail(OutboundError),
     /// 宛先が応答しない状態。実装は自分の期限で [`OutboundError::Timeout`] を返す。
     NoResponse,
+    /// 宛先は、受けた要求をそのまま応答にする。状態コードは GET が 200・POST が 201、ヘッダは受けたヘッダ、
+    /// 本文は受けた本文（無ければ空）。実装は、宛先が受けたものを自分の応答として返す。
+    Echo,
 }
 
 /// `OutboundHttp` の実装に、契約テストが解決と応答を差し替える口を足したもの。
@@ -122,6 +224,10 @@ pub fn cases<S: OutboundHttpProbe>() -> Vec<Case<S>> {
             run: |p| Box::pin(resolved_addresses(p)),
         },
         Case {
+            id: "HOST-8/allowed-boundaries",
+            run: |p| Box::pin(allowed_boundaries(p)),
+        },
+        Case {
             id: "HOST-8/rebinding",
             run: |p| Box::pin(rebinding(p)),
         },
@@ -140,6 +246,14 @@ pub fn cases<S: OutboundHttpProbe>() -> Vec<Case<S>> {
         Case {
             id: "HOST-7/redirect",
             run: |p| Box::pin(redirects(p)),
+        },
+        Case {
+            id: "HOST-7/request-delivered",
+            run: |p| Box::pin(request_delivered(p)),
+        },
+        Case {
+            id: "HOST-25/own-response",
+            run: |p| Box::pin(own_response(p)),
         },
     ]
 }
@@ -261,11 +375,25 @@ async fn resolved_addresses<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
         ("inner-first", vec![LOOPBACK, OUT_1, OUT_2]),
         ("inner-middle", vec![OUT_1, LOOPBACK, OUT_2]),
         ("inner-last", vec![OUT_1, OUT_2, LOOPBACK]),
-    ] {
+        ("compatible", vec![COMPATIBLE]),
+    ]
+    .into_iter()
+    .chain(DENIED_MORE.map(|(case, addr)| (case, vec![addr])))
+    {
         let url = url_of(case);
         let before = arrange(p, &url, vec![addrs]).await?;
         let got = get(p, &url).await;
         expect_denied(got, &added(p, before).await?, case)?;
+    }
+    Ok(())
+}
+
+async fn allowed_boundaries<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
+    for (case, addr) in ALLOWED {
+        let url = url_of(case);
+        let before = arrange(p, &url, vec![vec![addr]]).await?;
+        let got = get(p, &url).await;
+        expect_reached(got, &added(p, before).await?, &url, &[addr], case)?;
     }
     Ok(())
 }
@@ -290,15 +418,31 @@ async fn rebinding<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
     expect_denied(got, &added(p, before).await?, "after-deny")
 }
 
-/// 接続の失敗の後に解決し直しても、内向きを含む結果へ接続しない。失敗の種別は固定しない。
+const UNAVAILABLE: OutboundOutcome = OutboundOutcome::Fail(OutboundError::Unavailable);
+const TIMEOUT: OutboundOutcome = OutboundOutcome::Fail(OutboundError::Timeout);
+const TLS: OutboundOutcome = OutboundOutcome::Fail(OutboundError::Tls);
+const INVALID: OutboundOutcome = OutboundOutcome::Fail(OutboundError::InvalidResponse);
+
+/// どの失敗の後に解決し直しても、内向きを含む結果へ接続しない。失敗の種別は固定しない。
 async fn retry<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
-    for (case, second) in [
-        ("retry-inner", vec![LOOPBACK]),
-        ("retry-mixed", vec![OUT_2, LOOPBACK]),
+    for (case, failure, second) in [
+        ("retry-inner", UNAVAILABLE, vec![LOOPBACK]),
+        ("retry-mixed", UNAVAILABLE, vec![OUT_2, LOOPBACK]),
+        ("timeout-inner", TIMEOUT, vec![LOOPBACK]),
+        ("timeout-mixed", TIMEOUT, vec![OUT_2, LOOPBACK]),
+        ("tls-inner", TLS, vec![LOOPBACK]),
+        ("tls-mixed", TLS, vec![OUT_2, LOOPBACK]),
+        ("invalid-inner", INVALID, vec![LOOPBACK]),
+        ("invalid-mixed", INVALID, vec![OUT_2, LOOPBACK]),
+        ("silent-inner", OutboundOutcome::NoResponse, vec![LOOPBACK]),
+        (
+            "silent-mixed",
+            OutboundOutcome::NoResponse,
+            vec![OUT_2, LOOPBACK],
+        ),
     ] {
         let url = url_of(case);
         let before = arrange(p, &url, vec![vec![OUT_1], second]).await?;
-        let failure = OutboundOutcome::Fail(OutboundError::Unavailable);
         setup(p.inject(&url, failure).await)?;
         if get(p, &url).await.map_err(|b| b.reason(case))?.is_ok() {
             return Err(format!("{case}: retry succeeded"));
@@ -357,37 +501,156 @@ async fn no_response<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
 
 async fn redirects<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
     setup(p.inject(OTHER, OK).await)?;
-    let location = SecretString::new(OTHER);
     for (case, status, method) in REDIRECTS {
-        let url = url_of(case);
-        let moved = OutboundOutcome::Respond {
-            status,
-            location: Some(OTHER),
-        };
-        setup(p.inject(&url, moved).await)?;
-        let before = contacts(p).await?.len();
-        let mut req = OutboundRequest::new(method, url.clone());
-        if method == OutboundMethod::Post {
-            req = req.with_body(SecretString::new("dummy-body"));
+        expect_not_followed(p, case, status, method, OTHER).await?;
+    }
+    for (case, status, method, location) in SAME_HOST_REDIRECTS {
+        if location.starts_with("https://") {
+            setup(p.inject(location, OK).await)?;
         }
-        let got = send(p, req).await.map_err(|b| b.reason(case))?;
-        let made = added(p, before).await?;
-        if made.iter().any(|(u, _)| u != &url) {
-            return Err(format!("{case}: followed"));
+        expect_not_followed(p, case, status, method, location).await?;
+    }
+    Ok(())
+}
+
+async fn expect_not_followed<S: OutboundHttpProbe>(
+    p: &S,
+    case: &str,
+    status: u16,
+    method: OutboundMethod,
+    location: &'static str,
+) -> Result<(), String> {
+    let url = url_of(case);
+    let moved = OutboundOutcome::Respond {
+        status,
+        location: Some(location),
+    };
+    setup(p.inject(&url, moved).await)?;
+    let before = contacts(p).await?.len();
+    let mut req = OutboundRequest::new(method, url.clone());
+    if method == OutboundMethod::Post {
+        req = req.with_body(SecretString::new(format!("dummy-{:016x}", nonce())));
+    }
+    let got = send(p, req).await.map_err(|b| b.reason(case))?;
+    let made = added(p, before).await?;
+    if made.iter().any(|(u, _)| u != &url) {
+        return Err(format!("{case}: followed"));
+    }
+    if made.len() != 1 {
+        return Err(format!("{case}: not exactly one contact"));
+    }
+    let Ok(r) = got else {
+        return Err(format!("{case}: returned an error"));
+    };
+    let want = SecretString::new(location);
+    let kept = r
+        .headers()
+        .iter()
+        .any(|(n, v)| n.eq_ignore_ascii_case("location") && same(v, &want));
+    if r.status() != status || !kept {
+        return Err(format!("{case}: redirect not returned as is"));
+    }
+    Ok(())
+}
+
+/// 送る 1 件と、応答で確かめる値。
+struct Sent {
+    url: String,
+    method: OutboundMethod,
+    tag: SecretString,
+    body: SecretString,
+}
+
+impl Sent {
+    fn new(url: String, method: OutboundMethod, tail: u64, n: usize) -> Self {
+        Self {
+            url,
+            method,
+            tag: SecretString::new(format!("dummy-tag-{tail:016x}-{n}")),
+            body: SecretString::new(format!("dummy-body-{tail:016x}-{n}")),
         }
-        if made.len() != 1 {
-            return Err(format!("{case}: not exactly one contact"));
-        }
-        let Ok(r) = got else {
+    }
+
+    fn request(&self) -> OutboundRequest {
+        OutboundRequest::new(self.method, self.url.clone())
+            .with_header(ECHO_HEADER, self.tag.clone())
+            .with_body(self.body.clone())
+    }
+
+    /// 自分の要求の方法・ヘッダ・本文が返っている。
+    fn expect(&self, got: Result<Outcome, Broken>, case: &str) -> Result<(), String> {
+        let Ok(r) = got.map_err(|b| b.reason(case))? else {
             return Err(format!("{case}: returned an error"));
         };
-        let kept = r
+        let status = match self.method {
+            OutboundMethod::Post => 201,
+            _ => 200,
+        };
+        if r.status() != status {
+            return Err(format!("{case}: method not delivered"));
+        }
+        let tagged = r
             .headers()
             .iter()
-            .any(|(n, v)| n.eq_ignore_ascii_case("location") && same(v, &location));
-        if r.status() != status || !kept {
-            return Err(format!("{case}: redirect not returned as is"));
+            .any(|(n, v)| n.eq_ignore_ascii_case(ECHO_HEADER) && same(v, &self.tag));
+        if !tagged {
+            return Err(format!("{case}: header not delivered or another response"));
         }
+        if !same(r.body(), &self.body) {
+            return Err(format!("{case}: body not delivered or another response"));
+        }
+        Ok(())
+    }
+}
+
+/// 逐次。同じ宛先へ違う要求を続けて送る。
+async fn request_delivered<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
+    let tail = nonce();
+    let (a, b) = (url_of("delivered-a"), url_of("delivered-b"));
+    for url in [&a, &b] {
+        setup(p.inject(url, OutboundOutcome::Echo).await)?;
+    }
+    for (n, (url, method)) in [
+        (&a, OutboundMethod::Get),
+        (&b, OutboundMethod::Post),
+        (&a, OutboundMethod::Post),
+        (&a, OutboundMethod::Get),
+        (&b, OutboundMethod::Get),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sent = Sent::new(url.clone(), method, tail, n);
+        sent.expect(send(p, sent.request()).await, "delivered")?;
+    }
+    Ok(())
+}
+
+/// 呼び出しの future を全部作ってから交互に poll し、重なりを作る。
+async fn own_response<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
+    let tail = nonce();
+    let mut all = Vec::new();
+    for d in 0..ECHO_DESTINATIONS {
+        let url = url_of(&format!("own-{d}"));
+        setup(p.inject(&url, OutboundOutcome::Echo).await)?;
+        for i in 0..ECHO_PER_DESTINATION {
+            let method = if i % 2 == 0 {
+                OutboundMethod::Get
+            } else {
+                OutboundMethod::Post
+            };
+            let n = d * ECHO_PER_DESTINATION + i;
+            all.push(Sent::new(url.clone(), method, tail, n));
+        }
+    }
+    let calls: Vec<_> = all.iter().map(|s| guard(|| p.send(s.request()))).collect();
+    type Got = Result<Outcome, Broken>;
+    let futures: Vec<Pin<Box<dyn Future<Output = Got> + Send + '_>>> = calls
+        .into_iter()
+        .map(|f| Box::pin(bounded(f, p.wait_limit())) as _)
+        .collect();
+    for (sent, got) in all.iter().zip(join_all(futures).await) {
+        sent.expect(got, "own-response")?;
     }
     Ok(())
 }

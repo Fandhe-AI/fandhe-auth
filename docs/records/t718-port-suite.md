@@ -6,32 +6,51 @@
 
 | 契約（入口 `suite::…`） | ケース | 試験側の口 |
 | --- | --- | --- |
-| `clock` | 逐次・並行の非減少 | なし（`Clock` だけ） |
-| `rng` | 長さ分の充填と反復、並行の重複、期限切れの種別 | `RngTimeoutProbe` |
-| `secret_provider` | 接続の範囲、`Missing`、4 種別、応答なし、回転、並行 | `SecretProviderProbe` |
-| `host_authorizer` | 判定、失敗と期限切れの種別、応答なし | `HostAuthorizerProbe` |
-| `outbound_http` | 解決結果の全件の検査と `Denied`、再解決と再試行、失敗の種別、応答なし、3xx | `OutboundHttpProbe` |
+| `clock`（2 ケース） | 逐次・並行の非減少 | なし（`Clock` だけ） |
+| `rng`（6 ケース） | 短い長さと長い長さ（65・257・1024）の充填と反復、並行の重複、インスタンス間の違い、`Timeout`・`Unavailable` | `RngProbe` |
+| `secret_provider`（8 ケース） | 接続の範囲、`Missing`、空への入れ替え、外した接続、4 種別、応答なし、回転、並行 | `SecretProviderProbe` |
+| `host_authorizer`（5 ケース） | 判定、失敗と期限切れの種別、応答なし、組ごとの判定（逐次・並行） | `HostAuthorizerProbe` |
+| `outbound_http`（9 ケース） | 解決結果の全件の検査と `Denied`、範囲の外は届く、再解決と再試行、失敗の種別、応答なし、3xx、要求の到達、応答の取り違え | `OutboundHttpProbe` |
 
 - 模擬の部品: `mock::{FixedClock,FixedRng,FixedSecrets}`。
 - 陽性対照と壊した実装の検知: `crates/db-tests/tests/port_contract/`。入口ごとに不合格が 1 件以上になる対照は `tests/unit_suite/`。
-- 代替アダプター: `crates/minimal-host/tests/port_contract.rs`（`clock`・`rng`・`secret_provider`・`host_authorizer`）。
+- 代替アダプター: `crates/minimal-host/tests/port_contract.rs`（`clock`・`rng`・`secret_provider`・`host_authorizer`）。`rng` は合格の対象から分け、`HOST-2/fills-long-buffer` と `HOST-25/distinct-instances` だけが落ちることを固定する（`FixedRng` は固定の種の模擬で、列が 256 バイトで繰り返す）。
+- 代替アダプターと第三者役の認可は、引数で引き分けるのが試験の包み（組の表）である。`FixedAuthorizer` 自体は引数を見ないので、表を流した対象は実質は包みである。
 - 第三者役: `crates/third-party-host/tests/port_contract.rs`（5 契約）。
 - `fandhe-auth-core` の `ports::Clock` を公開した。
 
+## この合格だけで本番に使わない
+
+組込み先が別に確かめる（理由は Claude の読み）。
+
+- 時計の単位（UTC ミリ秒）と進み。固定値の時計も合格する。基準の時刻を読むか実時間を待つ試験でないと見えない。
+- `OutboundHttp` の TLS・CA・名前の不一致（`HOST-7`）。契約の口は通信を伴わず、証明書と接続を作れない。
+- 接続ごとの宛先の許可リスト（`HOST-8`・`HOST-24`）。絞るのは core の `ConnectionOutbound` で、実装の口の外にある。
+
 ## 限界
 
-- 待つ上限（`wait_limit`）は試験側が決める。解決しない上限を渡すと試験が止まる。同期の `Clock`・`Rng` の戻らない呼び出しは中断できない。
+- 待つ上限（`wait_limit`）は試験側が決める。解決しない上限を渡すと試験が止まる。
+- poll の中や呼び出しの中で同期に止まる実装は中断できない（同期の `Clock`・`Rng` の戻らない呼び出しも同じ）。
+- 並行は 1 スレッドの交互の poll（`clock`・`rng` はスレッド）で、実装の内部の並行度は作れない。A の応答待ちの間に B が引けるかは見ない（全体を 1 つの lock で直列にする実装も合格する）。
 - 代替アダプターと第三者役は、応答なしを試験側の実装が `Timeout` に写すだけで、確かめたのは種別の対応だけである。実時間の打ち切りは確かめていない。
 - 対象の panic は不合格にする。標準の panic hook が stderr に出す文は消さない。
-- `outbound_http` は TLS・CA・Host・SNI・接続プール・代理を見ない。NAT64 は既知の接頭辞の 1 件だけで、網固有の接頭辞は見ない。接触の一覧は試験側の自己申告。
+- ケースは最初の不合格で止まるので、1 ケースに複数の行がある場合、後の行の結果は出ない。
+- 乱数の検査は明らかな欠陥だけを見つけ、暗号論的な強さは示さない。別のインスタンスは試験側の `another` の自己申告で、時刻を種にする実装は見つからないことがある。失敗の注入も試験側の口の自己申告で、実装の供給元の失敗を作ったかは確かめない。
+- 秘密の提供の空への入れ替えは、`rotate` が `ProbeFailed` を返した場合に限り前の秘密を許す（Claude の案）。注入と拒否の区別は試験側の申告による。
+- 認可は注入していない組の結果を問わない。
+- `outbound_http` は Host・SNI・接続プール・代理を見ない。接触の一覧と、宛先が受けた要求（`Echo`）は試験側の自己申告である。
+- `outbound_http` の NAT64 は既知の接頭辞の 1 件だけで、網固有の接頭辞は見ない。拒否の行は範囲の代表と一部の端だけで、範囲の全部の端は見ない（境界の外の行は `ALLOWED` にある分だけ）。
+- 範囲の外は届くことを求めるので、`check_plugin_resolution` より広く拒むアダプターは不合格になる（Claude の案。人の確認待ち）。
+- 再試行の後の失敗の種別は固定しない。解決し直さない実装も合格する。
+- 応答の取り違えは、要求のヘッダ 1 つと本文と GET・POST だけを見る。応答の状態コード以外の宛先ごとの違いは作らない。
 - `outbound_http` の対象は Plugin に渡す口だけで、失効の通知の送出の口（`RVPG-27`）には流さない。
-- `outbound_http` の拒否の行は範囲ごとの代表の 1 アドレスで、境界は見ない。`check_plugin_resolution` の拒否する範囲のうち、192.0.0.0/24・198.18.0.0/15・224.0.0.0 以上・192.88.99.0/24・文書用の範囲（IPv4 と IPv6）・`2001::/23`（Teredo を含む）・IPv4 互換・`2000::/3` の外のほかの範囲（マルチキャストなど）には行が無い。
-- 標準の述語だけの検査を検知する対照（`HttpMode::StdPredicates`）は、ケースが最初の不合格で止まるので、行ごとの検知は確かめない。0.0.0.0・100.64.0.0/10・168.63.129.16・6to4・NAT64 の行は、行を足す前にこの対照が全ケースに合格したことで欠けを確かめた。172.16.0.0/12・192.168.0.0/16・メタデータ以外のリンクローカルの行は標準の述語も拒否し、変異では確かめていない（網羅は #5235・#5238）。
-- `outbound_http` は接続ごとの宛先の許可リストを見ない。絞るのは core の `ConnectionOutbound`。
-- `outbound_http` の 307・308 の POST は本文だけを付ける。認可のヘッダ名のリテラルが `make test-paths` の E4 に当たるためで、走査は変えていない。認可ヘッダつきの検査は core の契約テストに残る。
+- 307・308 の POST は本文だけを付ける。認可のヘッダ名のリテラルが `make test-paths` の E4 に当たるためで、走査は変えていない。認可ヘッダつきの検査は core の契約テストに残る。
 - `minimal-host` の `FixedHttp`・`TestOutboundClient` は解決を差し替えられないため、`outbound_http` を流していない。
-- 乱数の検査は明らかな欠陥だけを見つけ、暗号論的な強さは示さない。
 - core の契約テストと検査が二重になる（提供形に分ける決定の代償）。
+
+## 秘密値の取り出し
+
+この追加で `src/` の `expose` の呼び出し箇所は増やしていない。比較の関数 `contract::plugin::inspect::same`（内部で取り出す）を使う箇所は、`secret_provider.rs` の `expect_own`・`rotated_to_empty` と、`outbound_http.rs` の `expect_not_followed`（`location`）・`Sent::expect`（ヘッダ・本文）。`mock.rs` の `FixedSecrets` と `minimal-host` の `StubSecrets` は使わず、秘密を型に包む前の文字列で受けて空を判定する。取り出しの一覧で用途を限って承認された箇所（`memory_store/digest.rs` など）を、ほかの用途に使い回さない。`minimal-host` の試験の包みは、試験の側（走査の対象外）で取り出して渡す。
 
 ## 残り
 
@@ -54,6 +73,13 @@
 - 既存の失敗: `make html-scan`・`make non-exhaustive` は落ちる（新しいファイルは指摘に含まれない）。どちらも `make check` の外。
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。人のレビュー（`TASK-83`）の代わりにならない。
 - レビューの指摘（素の IPv6 の内向きアドレス・未登録の接続 ID の種別）の修正の後に、`make lint`・`make check`・`make secret-scan` と、`db-tests`・`minimal-host`・`third-party-host` の試験、core の `attempt_gate_scan` を流し直して終了コード 0。
+
+## 監査の指摘の修正の後に確かめたこと（2026-12-27。上の節は修正の前の記録）
+
+- `cargo test --locked`: `minimal-host`・`db-tests`・`third-party-host` は 1,332 件成功・失敗 0・無視 5。`plugin-oidc`（247 件）と `core`（4,109 件・無視 1）は失敗 0（この 2 つは最後の `minimal-host` の直しの前に流した。直しはこの 2 つの依存の外）。
+- `cargo clippy --all-targets -- -D warnings`・`cargo fmt --check`・`make lint`・`make check`・`make secret-expose`・`make secret-scan`: 終了コード 0。
+- 未検証: `make lib-api`（`cargo-public-api` が無い。終了コード 2）。`cargo semver-checks` は流し直していない。
+- `security-auditor` の再監査と人のレビューは、この修正の後には行っていない。
 
 ## 人が決めること
 

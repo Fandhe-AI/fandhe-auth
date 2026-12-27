@@ -3,8 +3,10 @@
 //! 準備用の trait は db-tests のものなので、試験の側の型に実装する（孤児規則）。値は実行時に契約が渡す。
 //! 外向き通信の実装は模擬で、TLS・ソケットは通らない。
 
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::hash::BuildHasher;
 use std::net::{IpAddr, Ipv4Addr};
 use std::pin::pin;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -16,14 +18,15 @@ use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
 };
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundRequest, OutboundResponse, check_plugin_resolution,
+    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+    check_plugin_resolution,
 };
 use fandhe_auth_core::ports::{Clock, Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 use fandhe_auth_db_tests::contract::host_authorizer::{AuthorizerOutcome, HostAuthorizerProbe};
 use fandhe_auth_db_tests::contract::outbound_http::{OutboundHttpProbe, OutboundOutcome};
 use fandhe_auth_db_tests::contract::port::ProbeFailed;
-use fandhe_auth_db_tests::contract::rng::RngTimeoutProbe;
+use fandhe_auth_db_tests::contract::rng::RngProbe;
 use fandhe_auth_db_tests::contract::secret_provider::{SecretFault, SecretProviderProbe};
 use fandhe_auth_db_tests::suite;
 use fandhe_auth_secret::SecretString;
@@ -51,12 +54,27 @@ impl Clock for HostClock {
     }
 }
 
-/// 通し番号を広げる模擬の乱数。予測できるので本番に使わない。
-struct HostRng(AtomicU64);
+/// 通し番号を広げる模擬の乱数。始点は作るたびに変わる。予測できるので本番に使わない。
+struct HostRng {
+    next: AtomicU64,
+    failure: Mutex<Option<RngError>>,
+}
+
+impl HostRng {
+    fn new() -> Self {
+        Self {
+            next: AtomicU64::new(RandomState::new().hash_one(0_u8)),
+            failure: Mutex::new(None),
+        }
+    }
+}
 
 impl Rng for HostRng {
     fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
-        let call = self.0.fetch_add(1, Ordering::SeqCst);
+        if let Some(e) = *locked(&self.failure) {
+            return Err(e);
+        }
+        let call = self.next.fetch_add(1, Ordering::SeqCst);
         for (i, b) in buf.iter_mut().enumerate() {
             let at = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let x = (call ^ at).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -66,17 +84,14 @@ impl Rng for HostRng {
     }
 }
 
-struct Expired;
-
-impl Rng for Expired {
-    fn fill(&self, _: &mut [u8]) -> Result<(), RngError> {
-        Err(RngError::Timeout)
+impl RngProbe for HostRng {
+    fn inject(&self, fault: RngError) -> Result<(), ProbeFailed> {
+        *locked(&self.failure) = Some(fault);
+        Ok(())
     }
-}
 
-impl RngTimeoutProbe for HostRng {
-    fn timed_out(&self) -> Box<dyn Rng> {
-        Box::new(Expired)
+    fn another(&self) -> Self {
+        Self::new()
     }
 }
 
@@ -122,16 +137,21 @@ impl SecretProviderProbe for HostSecrets {
     }
 }
 
-struct HostAdmin(Mutex<AuthorizerOutcome>);
+type AuthKey = (ActorId, AdminAction, ResourceId);
+
+#[derive(Default)]
+struct HostAdmin(Mutex<HashMap<AuthKey, AuthorizerOutcome>>);
 
 impl HostAuthorizer for HostAdmin {
     async fn authorize(
         &self,
-        _: &ActorId,
-        _: AdminAction,
-        _: &ResourceId,
+        actor: &ActorId,
+        action: AdminAction,
+        resource: &ResourceId,
     ) -> Result<Decision, AuthorizeError> {
-        match *locked(&self.0) {
+        let key = (actor.clone(), action, resource.clone());
+        let found = locked(&self.0).get(&key).copied();
+        match found.unwrap_or(AuthorizerOutcome::Decide(Decision::Deny)) {
             AuthorizerOutcome::Decide(decision) => Ok(decision),
             AuthorizerOutcome::Fail(e) => Err(e),
             AuthorizerOutcome::NoResponse => Err(AuthorizeError::Timeout),
@@ -140,8 +160,14 @@ impl HostAuthorizer for HostAdmin {
 }
 
 impl HostAuthorizerProbe for HostAdmin {
-    async fn inject(&self, outcome: AuthorizerOutcome) -> Result<(), ProbeFailed> {
-        *locked(&self.0) = outcome;
+    async fn inject(
+        &self,
+        actor: &ActorId,
+        action: AdminAction,
+        resource: &ResourceId,
+        outcome: AuthorizerOutcome,
+    ) -> Result<(), ProbeFailed> {
+        locked(&self.0).insert((actor.clone(), action, resource.clone()), outcome);
         Ok(())
     }
 
@@ -197,6 +223,18 @@ impl OutboundHttp for HostHttp {
             }
             OutboundOutcome::Fail(e) => Err(e),
             OutboundOutcome::NoResponse => Err(OutboundError::Timeout),
+            OutboundOutcome::Echo => {
+                let status = match req.method() {
+                    OutboundMethod::Post => 201,
+                    _ => 200,
+                };
+                let body = req.body().cloned();
+                Ok(OutboundResponse::new(
+                    status,
+                    req.headers().to_vec(),
+                    body.unwrap_or_else(|| SecretString::new("")),
+                ))
+            }
         }
     }
 }
@@ -228,10 +266,8 @@ impl OutboundHttpProbe for HostHttp {
 #[test]
 fn lib11_host24_port_implementations_run_the_suites() {
     block_on(suite::clock("third-party", || HostClock(AtomicI64::new(0))));
-    block_on(suite::rng("third-party", || HostRng(AtomicU64::new(1))));
+    block_on(suite::rng("third-party", HostRng::new));
     block_on(suite::secret_provider("third-party", HostSecrets::default));
-    block_on(suite::host_authorizer("third-party", || {
-        HostAdmin(Mutex::new(AuthorizerOutcome::Decide(Decision::Deny)))
-    }));
+    block_on(suite::host_authorizer("third-party", HostAdmin::default));
     block_on(suite::outbound_http("third-party", HostHttp::default));
 }

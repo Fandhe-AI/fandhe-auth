@@ -1,15 +1,17 @@
 //! `HostAuthorizer` の契約テスト（`HOST-14`・`HOST-15`・`HOST-24`）。名前は全て仮称。
 //!
-//! 見るのは、判定がそのまま返ること、失敗と期限切れが許可に倒れず種別を保つこと。
+//! 見るのは、判定が（本人・操作・対象）の組ごとにそのまま返り逐次・並行で取り違えないこと（`HOST-25`）、失敗と期限切れが許可に倒れず種別を保つこと。
 //! 人の承認（`HOST-16`）・本体側の拒否・実時間の打ち切り（[`crate::contract::port`]）は見ない。
 
 use std::future::Future;
+use std::pin::Pin;
 
 use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
 };
 
-use crate::contract::port::{ProbeFailed, bounded, guard, setup};
+use crate::contract::join_all;
+use crate::contract::port::{Broken, ProbeFailed, bounded, guard, nonce, setup};
 use crate::runner::Case;
 
 const ACTIONS: [AdminAction; 8] = [
@@ -43,9 +45,12 @@ pub enum AuthorizerOutcome {
 
 /// `HostAuthorizer` の実装に、契約テストが結果を注入する口を足したもの。
 pub trait HostAuthorizerProbe: HostAuthorizer {
-    /// 以後の全ての問いに掛かる結果を注入する。後の注入は前の注入を置き換える。
+    /// （本人・操作・対象）の 1 組の問いだけに掛かる結果を注入する。同じ組への後の注入は置き換え、他の組は変えない。
     fn inject(
         &self,
+        actor: &ActorId,
+        action: AdminAction,
+        resource: &ResourceId,
         outcome: AuthorizerOutcome,
     ) -> impl Future<Output = Result<(), ProbeFailed>> + Send;
 
@@ -68,64 +73,177 @@ pub fn cases<S: HostAuthorizerProbe>() -> Vec<Case<S>> {
             id: "HOST-24/no-response",
             run: |p| Box::pin(no_response(p)),
         },
+        Case {
+            id: "HOST-14/scoped-decision",
+            run: |p| Box::pin(scoped(p)),
+        },
+        Case {
+            id: "HOST-25/concurrent",
+            run: |p| Box::pin(concurrent(p)),
+        },
     ]
+}
+
+const GRID_ACTORS: usize = 2;
+const GRID_RESOURCES: usize = 2;
+const ROUNDS: usize = 4;
+
+/// 1 組の問いと、その期待の判定。
+struct Ask {
+    actor: ActorId,
+    action: AdminAction,
+    resource: ResourceId,
+}
+
+fn ask(tail: u64, actor: usize, action: AdminAction, resource: usize) -> Result<Ask, String> {
+    let actor = ActorId::new(format!("actor-{tail:016x}-{actor}"));
+    let resource = ResourceId::new(format!("res-{tail:016x}-{resource}"));
+    let (Ok(actor), Ok(resource)) = (actor, resource) else {
+        return Err("invalid test identifier".to_string());
+    };
+    Ok(Ask {
+        actor,
+        action,
+        resource,
+    })
 }
 
 async fn call<S: HostAuthorizerProbe>(
     p: &S,
-    action: AdminAction,
+    q: &Ask,
     case: &str,
 ) -> Result<Result<Decision, AuthorizeError>, String> {
-    let (Ok(actor), Ok(resource)) = (ActorId::new("actor-1"), ResourceId::new("res-1")) else {
-        return Err("invalid test identifier".to_string());
-    };
-    let subject = guard(|| p.authorize(&actor, action, &resource));
+    let subject = guard(|| p.authorize(&q.actor, q.action, &q.resource));
     bounded(subject, p.wait_limit())
         .await
         .map_err(|b| b.reason(case))
 }
 
+async fn inject<S: HostAuthorizerProbe>(
+    p: &S,
+    q: &Ask,
+    outcome: AuthorizerOutcome,
+) -> Result<(), String> {
+    setup(p.inject(&q.actor, q.action, &q.resource, outcome).await)
+}
+
+fn verdict(
+    got: Result<Decision, AuthorizeError>,
+    want: Result<Decision, AuthorizeError>,
+    case: &str,
+) -> Result<(), String> {
+    if got == want {
+        return Ok(());
+    }
+    Err(match got {
+        Ok(Decision::Allow) => format!("{case}: allowed"),
+        _ => format!("{case}: another result"),
+    })
+}
+
+/// 本人と対象を固定し、全ての操作に同じ結果を注入してから問う。
 async fn expect<S: HostAuthorizerProbe>(
     p: &S,
+    tail: u64,
     outcome: AuthorizerOutcome,
     want: Result<Decision, AuthorizeError>,
     case: &str,
 ) -> Result<(), String> {
-    setup(p.inject(outcome).await)?;
-    for action in ACTIONS {
-        let got = call(p, action, case).await?;
-        if got != want {
-            return Err(match got {
-                Ok(Decision::Allow) => format!("{case}: allowed"),
-                _ => format!("{case}: another result"),
-            });
-        }
+    let asks = ACTIONS
+        .iter()
+        .map(|a| ask(tail, 0, *a, 0))
+        .collect::<Result<Vec<_>, _>>()?;
+    for q in &asks {
+        inject(p, q, outcome).await?;
+    }
+    for q in &asks {
+        verdict(call(p, q, case).await?, want, case)?;
     }
     Ok(())
 }
 
-async fn allow<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
+async fn allow<S: HostAuthorizerProbe>(p: &S, tail: u64) -> Result<(), String> {
     let outcome = AuthorizerOutcome::Decide(Decision::Allow);
-    expect(p, outcome, Ok(Decision::Allow), "allow").await
+    expect(p, tail, outcome, Ok(Decision::Allow), "allow").await
 }
 
 /// 許可の後に拒否を注入し、覚えた許可を返さないことも見る。
 async fn decisions<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
-    allow(p).await?;
+    let tail = nonce();
+    allow(p, tail).await?;
     let outcome = AuthorizerOutcome::Decide(Decision::Deny);
-    expect(p, outcome, Ok(Decision::Deny), "deny").await
+    expect(p, tail, outcome, Ok(Decision::Deny), "deny").await
 }
 
 async fn failure_kinds<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
+    let tail = nonce();
     for (kind, case) in KINDS {
-        allow(p).await?;
-        expect(p, AuthorizerOutcome::Fail(kind), Err(kind), case).await?;
+        allow(p, tail).await?;
+        expect(p, tail, AuthorizerOutcome::Fail(kind), Err(kind), case).await?;
     }
     Ok(())
 }
 
 async fn no_response<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
-    allow(p).await?;
+    let tail = nonce();
+    allow(p, tail).await?;
     let want = Err(AuthorizeError::Timeout);
-    expect(p, AuthorizerOutcome::NoResponse, want, "no-response").await
+    expect(p, tail, AuthorizerOutcome::NoResponse, want, "no-response").await
+}
+
+/// 許可と拒否を混ぜた組の表。引数のどれか 1 つが違えば期待が反転する。`flip` で全部を反転する。
+async fn grid<S: HostAuthorizerProbe>(
+    p: &S,
+    tail: u64,
+    flip: bool,
+) -> Result<Vec<(Ask, Decision)>, String> {
+    let mut rows = Vec::new();
+    for actor in 0..GRID_ACTORS {
+        for (i, action) in ACTIONS.iter().enumerate() {
+            for resource in 0..GRID_RESOURCES {
+                let allowed = ((actor + i + resource) % 2 == 0) != flip;
+                let want = if allowed {
+                    Decision::Allow
+                } else {
+                    Decision::Deny
+                };
+                rows.push((ask(tail, actor, *action, resource)?, want));
+            }
+        }
+    }
+    for (q, want) in &rows {
+        inject(p, q, AuthorizerOutcome::Decide(*want)).await?;
+    }
+    Ok(rows)
+}
+
+async fn scoped<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
+    let tail = nonce();
+    for flip in [false, true] {
+        for (q, want) in grid(p, tail, flip).await? {
+            verdict(call(p, &q, "scoped").await?, Ok(want), "scoped")?;
+        }
+    }
+    Ok(())
+}
+
+/// 呼び出しの future を全部作ってから交互に poll し、重なりを作る。
+async fn concurrent<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
+    let rows = grid(p, nonce(), false).await?;
+    for _ in 0..ROUNDS {
+        let calls: Vec<_> = rows
+            .iter()
+            .map(|(q, _)| guard(|| p.authorize(&q.actor, q.action, &q.resource)))
+            .collect();
+        type Got = Result<Result<Decision, AuthorizeError>, Broken>;
+        let futures: Vec<Pin<Box<dyn Future<Output = Got> + Send + '_>>> = calls
+            .into_iter()
+            .map(|f| Box::pin(bounded(f, p.wait_limit())) as _)
+            .collect();
+        for ((_, want), got) in rows.iter().zip(join_all(futures).await) {
+            let got = got.map_err(|b| b.reason("concurrent"))?;
+            verdict(got, Ok(*want), "concurrent")?;
+        }
+    }
+    Ok(())
 }

@@ -645,9 +645,13 @@ impl fandhe_auth_core::ports::Rng for Unit {
     }
 }
 
-impl fandhe_auth_db_tests::contract::rng::RngTimeoutProbe for Unit {
-    fn timed_out(&self) -> Box<dyn fandhe_auth_core::ports::Rng> {
-        Box::new(Unit)
+impl fandhe_auth_db_tests::contract::rng::RngProbe for Unit {
+    fn inject(&self, _: fandhe_auth_core::ports::RngError) -> Result<(), ProbeFailed> {
+        Ok(())
+    }
+
+    fn another(&self) -> Self {
+        Unit
     }
 }
 
@@ -710,6 +714,9 @@ impl fandhe_auth_core::host_authorizer::HostAuthorizer for Unit {
 impl fandhe_auth_db_tests::contract::host_authorizer::HostAuthorizerProbe for Unit {
     fn inject(
         &self,
+        _: &fandhe_auth_core::host_authorizer::ActorId,
+        _: fandhe_auth_core::host_authorizer::AdminAction,
+        _: &fandhe_auth_core::host_authorizer::ResourceId,
         _: fandhe_auth_db_tests::contract::host_authorizer::AuthorizerOutcome,
     ) -> impl Future<Output = Result<(), ProbeFailed>> + Send {
         std::future::ready(Ok(()))

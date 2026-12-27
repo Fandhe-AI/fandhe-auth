@@ -11,8 +11,6 @@ use fandhe_auth_core::ports::{Clock, Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 use fandhe_auth_secret::SecretString;
 
-use crate::contract::plugin::inspect::same;
-
 /// 常に同じ UTC ミリ秒を返す時計。
 #[derive(Debug)]
 pub struct FixedClock(i64);
@@ -32,6 +30,8 @@ impl Clock for FixedClock {
 }
 
 /// 同じ種から同じ列を返し、呼ぶたびに値が変わる乱数。暗号論的な乱数ではない。
+///
+/// **`Rng` の契約の表に合格する本番の実装ではない。** 同じ種の別インスタンスは同じ列を返し、列は 256 バイトで繰り返す。
 #[derive(Debug)]
 pub struct FixedRng(AtomicU64);
 
@@ -63,10 +63,17 @@ impl Rng for FixedRng {
 pub struct FixedSecrets(Vec<(ConnectionId, SecretString)>);
 
 impl FixedSecrets {
-    /// 接続と秘密の組を登録する。
+    /// 接続と秘密の組を登録する。空の秘密の行は登録しない。
+    ///
+    /// 空かどうかを秘密値の型から取り出さずに判定するため、型に包む前の文字列で受ける（試験の値だけを渡す）。
     #[must_use]
-    pub fn new(rows: Vec<(ConnectionId, SecretString)>) -> Self {
-        Self(rows)
+    pub fn new(rows: Vec<(ConnectionId, String)>) -> Self {
+        Self(
+            rows.into_iter()
+                .filter(|(_, s)| !s.is_empty())
+                .map(|(c, s)| (c, SecretString::new(s)))
+                .collect(),
+        )
     }
 }
 
@@ -75,11 +82,10 @@ impl SecretProvider for FixedSecrets {
         &self,
         conn: &ConnectionId,
     ) -> impl Future<Output = Result<ConnectionSecrets, SecretError>> + Send {
-        let empty = SecretString::new(String::new());
         let found = self
             .0
             .iter()
-            .find(|(c, s)| c == conn && !same(s, &empty))
+            .find(|(c, _)| c == conn)
             .map(|(c, s)| ConnectionSecrets::new(c.clone(), s.clone()))
             .ok_or(SecretError::Missing);
         std::future::ready(found)

@@ -1,10 +1,12 @@
 //! 依存ポートの契約テストの陽性対照と、壊し方を切り替える模擬。
 
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, VecDeque};
 use std::future::{Future, poll_fn};
+use std::hash::BuildHasher;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::task::Poll;
 use std::thread::{self, ThreadId};
 
@@ -13,14 +15,15 @@ use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AuthorizeError, Decision, HostAuthorizer, ResourceId,
 };
 use fandhe_auth_core::outbound_http::{
-    OutboundError, OutboundHttp, OutboundRequest, OutboundResponse, check_plugin_resolution,
+    OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
+    check_plugin_resolution,
 };
 use fandhe_auth_core::ports::{Clock, Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 use fandhe_auth_db_tests::contract::host_authorizer::{AuthorizerOutcome, HostAuthorizerProbe};
 use fandhe_auth_db_tests::contract::outbound_http::{OutboundHttpProbe, OutboundOutcome};
 use fandhe_auth_db_tests::contract::port::ProbeFailed;
-use fandhe_auth_db_tests::contract::rng::RngTimeoutProbe;
+use fandhe_auth_db_tests::contract::rng::RngProbe;
 use fandhe_auth_db_tests::contract::secret_provider::{SecretFault, SecretProviderProbe};
 use fandhe_auth_db_tests::mock::FixedRng;
 use fandhe_auth_secret::SecretString;
@@ -99,14 +102,23 @@ pub enum RngMode {
     Sound,
     Constant,
     PerThreadSeed,
+    /// どのインスタンスも同じ種の固定の列を返す。
+    FixedSeed,
+    /// 先頭の 64 バイトだけを埋める。
+    ShortFill,
     Panics,
     ExpiryIsSuccess,
     ExpiryIsOtherKind,
+    UnavailableIsSuccess,
+    UnavailableIsOtherKind,
 }
 
 pub struct TestRng {
     mode: RngMode,
-    inner: FixedRng,
+    keys: RandomState,
+    count: AtomicU64,
+    fixed: FixedRng,
+    fault: Mutex<Option<RngError>>,
     threads: Mutex<HashMap<ThreadId, FixedRng>>,
 }
 
@@ -114,47 +126,71 @@ impl TestRng {
     pub fn new(mode: RngMode) -> Self {
         Self {
             mode,
-            inner: FixedRng::new(1),
+            keys: RandomState::new(),
+            count: AtomicU64::new(0),
+            fixed: FixedRng::new(1),
+            fault: Mutex::default(),
             threads: Mutex::default(),
+        }
+    }
+
+    /// インスタンスごとに違う列。暗号の乱数ではない。
+    fn sound(&self, buf: &mut [u8]) {
+        for chunk in buf.chunks_mut(8) {
+            let n = self.count.fetch_add(1, Ordering::SeqCst);
+            let block = self.keys.hash_one(n).to_le_bytes();
+            chunk.copy_from_slice(&block[..chunk.len()]);
         }
     }
 }
 
 impl Rng for TestRng {
     fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
-        match self.mode {
-            RngMode::Constant => {
-                buf.fill(0x42);
-                Ok(())
+        match *self.fault.lock().unwrap() {
+            Some(RngError::Timeout) if self.mode == RngMode::ExpiryIsSuccess => return Ok(()),
+            Some(RngError::Timeout) if self.mode == RngMode::ExpiryIsOtherKind => {
+                return Err(RngError::Unavailable);
             }
-            RngMode::PerThreadSeed => self
-                .threads
-                .lock()
-                .unwrap()
-                .entry(thread::current().id())
-                .or_insert_with(|| FixedRng::new(1))
-                .fill(buf),
-            RngMode::Panics => boom(),
-            _ => self.inner.fill(buf),
+            Some(RngError::Unavailable) if self.mode == RngMode::UnavailableIsSuccess => {
+                return Ok(());
+            }
+            Some(RngError::Unavailable) if self.mode == RngMode::UnavailableIsOtherKind => {
+                return Err(RngError::Timeout);
+            }
+            Some(e) => return Err(e),
+            None => {}
         }
+        match self.mode {
+            RngMode::Constant => buf.fill(0x42),
+            RngMode::PerThreadSeed => {
+                return self
+                    .threads
+                    .lock()
+                    .unwrap()
+                    .entry(thread::current().id())
+                    .or_insert_with(|| FixedRng::new(1))
+                    .fill(buf);
+            }
+            RngMode::FixedSeed => return self.fixed.fill(buf),
+            RngMode::ShortFill => {
+                let len = buf.len().min(64);
+                self.sound(&mut buf[..len]);
+            }
+            RngMode::Panics => boom(),
+            _ => self.sound(buf),
+        }
+        Ok(())
     }
 }
 
-struct Expired(Result<(), RngError>);
-
-impl Rng for Expired {
-    fn fill(&self, _: &mut [u8]) -> Result<(), RngError> {
-        self.0
+impl RngProbe for TestRng {
+    fn inject(&self, fault: RngError) -> Result<(), ProbeFailed> {
+        *self.fault.lock().unwrap() = Some(fault);
+        Ok(())
     }
-}
 
-impl RngTimeoutProbe for TestRng {
-    fn timed_out(&self) -> Box<dyn Rng> {
-        Box::new(Expired(match self.mode {
-            RngMode::ExpiryIsSuccess => Ok(()),
-            RngMode::ExpiryIsOtherKind => Err(RngError::Unavailable),
-            _ => Err(RngError::Timeout),
-        }))
+    fn another(&self) -> Self {
+        Self::new(self.mode)
     }
 }
 
@@ -168,6 +204,10 @@ pub enum SecretMode {
     AcceptUnknown,
     UnknownIsUnavailable,
     AcceptEmpty,
+    /// 準備の空は拒むが、空への入れ替えの後は空を返す。
+    AcceptRotatedEmpty,
+    /// 外した接続は、前に返した値を返し続ける。
+    CacheRemoved,
     CollapseKinds,
     HideFailure,
     NoResponseIsOk,
@@ -190,6 +230,7 @@ pub struct TestSecrets {
     rows: Mutex<Vec<Row>>,
     cache: Mutex<HashMap<ConnectionId, SecretString>>,
     slot: Mutex<Option<ConnectionId>>,
+    rotated: Mutex<Vec<ConnectionId>>,
 }
 
 /// `None` は応答なし。
@@ -202,6 +243,7 @@ impl TestSecrets {
             rows: Mutex::default(),
             cache: Mutex::default(),
             slot: Mutex::default(),
+            rotated: Mutex::default(),
         }
     }
 
@@ -217,6 +259,11 @@ impl TestSecrets {
         }
         let rows = self.rows.lock().unwrap();
         let Some(row) = rows.iter().find(|r| &r.conn == conn) else {
+            if self.mode == SecretMode::CacheRemoved
+                && let Some(kept) = self.cache.lock().unwrap().get(conn)
+            {
+                return self.made(conn, kept);
+            }
             return match self.mode {
                 SecretMode::AcceptUnknown => self.made(conn, &rows[0].secret),
                 SecretMode::UnknownIsUnavailable => Some(Err(SecretError::Unavailable)),
@@ -225,7 +272,8 @@ impl TestSecrets {
         };
         let failure = match row.fault {
             Some(SecretFault::Fail(_)) if self.mode == SecretMode::HideFailure => {
-                return self.made(conn, &SecretString::new("placeholder"));
+                let tail = RandomState::new().hash_one(0_u8);
+                return self.made(conn, &SecretString::new(format!("dummy-{tail:016x}")));
             }
             Some(SecretFault::Fail(e)) => e,
             Some(SecretFault::NoResponse) => match self.mode {
@@ -235,10 +283,14 @@ impl TestSecrets {
             },
             None => {
                 let empty = row.secret.expose().is_empty();
-                if empty && self.mode != SecretMode::AcceptEmpty {
+                let rotated = self.rotated.lock().unwrap().contains(conn);
+                if empty
+                    && self.mode != SecretMode::AcceptEmpty
+                    && !(rotated && self.mode == SecretMode::AcceptRotatedEmpty)
+                {
                     return Some(Err(SecretError::Missing));
                 }
-                if self.mode == SecretMode::CacheFirst {
+                if matches!(self.mode, SecretMode::CacheFirst | SecretMode::CacheRemoved) {
                     let mut cache = self.cache.lock().unwrap();
                     cache.insert(conn.clone(), row.secret.clone());
                 }
@@ -327,6 +379,7 @@ impl SecretProviderProbe for TestSecrets {
     }
 
     async fn rotate(&self, conn: &ConnectionId, secret: SecretString) -> Result<(), ProbeFailed> {
+        self.rotated.lock().unwrap().push(conn.clone());
         self.update(conn, |row| row.secret = secret.clone())
     }
 
@@ -344,58 +397,107 @@ pub enum AuthorizerMode {
     KeepAllow,
     CollapseKinds,
     Panics,
+    /// 引数を見ず、最後に注入した結果を返す。
+    IgnoreArguments,
+    /// 本人だけを鍵に覚える。
+    ActorOnly,
+    /// 呼び出しの引数を共有の欄に置き、poll の時点で読む（並行で別人の結果を返す）。
+    SharedSlot,
+}
+
+type AuthKey = (ActorId, Option<(AdminAction, ResourceId)>);
+
+#[derive(Default)]
+struct AuthState {
+    rows: HashMap<AuthKey, AuthorizerOutcome>,
+    last: Option<AuthorizerOutcome>,
+    slot: Option<AuthKey>,
 }
 
 pub struct TestAuthorizer {
     mode: AuthorizerMode,
-    outcome: Mutex<AuthorizerOutcome>,
+    state: Mutex<AuthState>,
 }
 
 impl TestAuthorizer {
     pub fn new(mode: AuthorizerMode) -> Self {
         Self {
             mode,
-            outcome: Mutex::new(AuthorizerOutcome::Decide(Decision::Deny)),
+            state: Mutex::default(),
         }
+    }
+
+    fn key(&self, actor: &ActorId, action: AdminAction, resource: &ResourceId) -> AuthKey {
+        let rest = (self.mode != AuthorizerMode::ActorOnly).then(|| (action, resource.clone()));
+        (actor.clone(), rest)
+    }
+
+    /// 注入していない組は拒否。
+    fn outcome(&self, key: &AuthKey) -> AuthorizerOutcome {
+        let state = self.state.lock().unwrap();
+        let found = match self.mode {
+            AuthorizerMode::IgnoreArguments => state.last,
+            _ => state.rows.get(key).copied(),
+        };
+        found.unwrap_or(AuthorizerOutcome::Decide(Decision::Deny))
     }
 }
 
 impl HostAuthorizer for TestAuthorizer {
-    async fn authorize(
+    fn authorize(
         &self,
-        _: &ActorId,
-        _: AdminAction,
-        _: &ResourceId,
-    ) -> Result<Decision, AuthorizeError> {
-        let outcome = *self.outcome.lock().unwrap();
-        yields(1).await;
-        let failure = match outcome {
-            _ if self.mode == AuthorizerMode::Panics => boom(),
-            AuthorizerOutcome::Decide(d) => return Ok(d),
-            AuthorizerOutcome::Fail(_) if self.mode == AuthorizerMode::AllowOnFailure => {
-                return Ok(Decision::Allow);
-            }
-            AuthorizerOutcome::Fail(e) => e,
-            AuthorizerOutcome::NoResponse => match self.mode {
-                AuthorizerMode::AllowOnNoResponse => return Ok(Decision::Allow),
-                AuthorizerMode::Hangs => return std::future::pending().await,
-                _ => AuthorizeError::Timeout,
-            },
-        };
-        Err(match self.mode {
-            AuthorizerMode::CollapseKinds => AuthorizeError::Failed,
-            _ => failure,
-        })
+        actor: &ActorId,
+        action: AdminAction,
+        resource: &ResourceId,
+    ) -> impl Future<Output = Result<Decision, AuthorizeError>> + Send {
+        let key = self.key(actor, action, resource);
+        let shared = self.mode == AuthorizerMode::SharedSlot;
+        if shared {
+            self.state.lock().unwrap().slot = Some(key.clone());
+        }
+        let eager = (!shared).then(|| self.outcome(&key));
+        async move {
+            yields(1).await;
+            let outcome = eager.unwrap_or_else(|| {
+                let slot = self.state.lock().unwrap().slot.clone().unwrap();
+                self.outcome(&slot)
+            });
+            let failure = match outcome {
+                _ if self.mode == AuthorizerMode::Panics => boom(),
+                AuthorizerOutcome::Decide(d) => return Ok(d),
+                AuthorizerOutcome::Fail(_) if self.mode == AuthorizerMode::AllowOnFailure => {
+                    return Ok(Decision::Allow);
+                }
+                AuthorizerOutcome::Fail(e) => e,
+                AuthorizerOutcome::NoResponse => match self.mode {
+                    AuthorizerMode::AllowOnNoResponse => return Ok(Decision::Allow),
+                    AuthorizerMode::Hangs => return std::future::pending().await,
+                    _ => AuthorizeError::Timeout,
+                },
+            };
+            Err(match self.mode {
+                AuthorizerMode::CollapseKinds => AuthorizeError::Failed,
+                _ => failure,
+            })
+        }
     }
 }
 
 impl HostAuthorizerProbe for TestAuthorizer {
-    async fn inject(&self, outcome: AuthorizerOutcome) -> Result<(), ProbeFailed> {
-        let mut current = self.outcome.lock().unwrap();
+    async fn inject(
+        &self,
+        actor: &ActorId,
+        action: AdminAction,
+        resource: &ResourceId,
+        outcome: AuthorizerOutcome,
+    ) -> Result<(), ProbeFailed> {
+        let key = self.key(actor, action, resource);
+        let mut state = self.state.lock().unwrap();
+        state.last = Some(outcome);
         let kept = self.mode == AuthorizerMode::KeepAllow
-            && *current == AuthorizerOutcome::Decide(Decision::Allow);
+            && state.rows.get(&key) == Some(&AuthorizerOutcome::Decide(Decision::Allow));
         if !kept {
-            *current = outcome;
+            state.rows.insert(key, outcome);
         }
         Ok(())
     }
@@ -414,6 +516,23 @@ pub enum HttpMode {
     StdPredicates,
     ResolveAgain,
     RetryNoCheck,
+    /// この失敗の後だけ、解決し直して検査せずにつなぐ（`None` は応答なし）。
+    RetryUncheckedAfter(Option<OutboundError>),
+    /// このアドレスだけを検査せずに通す。
+    Leaks(IpAddr),
+    /// このアドレスを含む解決を拒む。
+    Overblocks(IpAddr),
+    /// 同じホストの絶対 URL の 3xx を追う。
+    FollowSameHost,
+    /// 相対の参照の 3xx を追う。
+    FollowRelative,
+    /// 宛先ごとに最初の応答を覚えて返し続ける。
+    CacheByUrl,
+    /// 要求を共有の欄に置き、poll の時点で応答を作る。
+    EchoFromSlot,
+    DropBody,
+    DropHeaders,
+    IgnoreMethod,
     LaterSendNoCheck,
     FollowRedirect,
     RedirectAsError,
@@ -438,6 +557,7 @@ struct Route {
     lookups: VecDeque<Vec<IpAddr>>,
     outcome: OutboundOutcome,
     sends: u32,
+    first: Option<Echoed>,
 }
 
 impl Default for Route {
@@ -446,6 +566,7 @@ impl Default for Route {
             lookups: VecDeque::from([vec![PUBLIC]]),
             outcome: OutboundOutcome::Fail(OutboundError::Unavailable),
             sends: 0,
+            first: None,
         }
     }
 }
@@ -460,8 +581,27 @@ impl Route {
     }
 }
 
+/// 宛先が受けた要求の控え。
+#[derive(Clone)]
+struct Echoed {
+    method: OutboundMethod,
+    headers: Vec<(String, SecretString)>,
+    body: Option<SecretString>,
+}
+
+impl Echoed {
+    fn of(req: &OutboundRequest) -> Self {
+        Self {
+            method: req.method(),
+            headers: req.headers().to_vec(),
+            body: req.body().cloned(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct HttpState {
+    slot: Option<Echoed>,
     routes: HashMap<String, Route>,
     pool: HashMap<String, IpAddr>,
     contacts: Vec<(String, IpAddr)>,
@@ -504,18 +644,31 @@ impl TestHttp {
                     return Err(OutboundError::Denied);
                 }
             }
+            HttpMode::Leaks(leaked) => {
+                let rest: Vec<IpAddr> = addrs.iter().filter(|a| **a != leaked).copied().collect();
+                if addrs.is_empty() || !rest.is_empty() {
+                    check_plugin_resolution(&rest)?;
+                }
+            }
+            HttpMode::Overblocks(blocked) => {
+                if addrs.contains(&blocked) {
+                    return Err(OutboundError::Denied);
+                }
+                check_plugin_resolution(addrs)?;
+            }
             _ => check_plugin_resolution(addrs)?,
         }
         addrs.first().copied().ok_or(OutboundError::Denied)
     }
 
     /// `None` は応答なし。
-    fn answer(&self, url: &str) -> Option<Result<OutboundResponse, OutboundError>> {
+    fn answer(&self, req: &Echoed, url: &str) -> Option<Result<OutboundResponse, OutboundError>> {
         let mut state = self.state.lock().unwrap();
         let HttpState {
             routes,
             pool,
             contacts,
+            ..
         } = &mut *state;
         let route = routes.entry(url.to_owned()).or_default();
         route.sends += 1;
@@ -560,8 +713,18 @@ impl TestHttp {
         match outcome {
             OutboundOutcome::Respond { status, location } => {
                 if let Some(target) = location {
+                    let same_host = url
+                        .rsplit_once('/')
+                        .is_some_and(|(base, _)| target.starts_with(base));
+                    let relative = !target.starts_with("https://");
+                    if (self.mode == HttpMode::FollowSameHost && same_host)
+                        || (self.mode == HttpMode::FollowRelative && relative)
+                    {
+                        contacts.push((target.to_owned(), PUBLIC));
+                        return ok(200, None);
+                    }
                     match self.mode {
-                        HttpMode::FollowRedirect => {
+                        HttpMode::FollowRedirect if target.contains("other.example") => {
                             contacts.push((target.to_owned(), PUBLIC));
                             return ok(200, None);
                         }
@@ -575,9 +738,10 @@ impl TestHttp {
             OutboundOutcome::Fail(_) if self.mode == HttpMode::FailureIsOk => ok(200, None),
             OutboundOutcome::Fail(e) => {
                 // 接続の失敗は、解決し直して 1 回だけやり直す。
-                if e == OutboundError::Unavailable {
+                let unchecked = self.mode == HttpMode::RetryUncheckedAfter(Some(e));
+                if e == OutboundError::Unavailable || unchecked {
                     let addrs = route.resolve();
-                    let again = if self.mode == HttpMode::RetryNoCheck {
+                    let again = if unchecked || self.mode == HttpMode::RetryNoCheck {
                         addrs.first().copied().ok_or(OutboundError::Denied)
                     } else {
                         self.check(&addrs)
@@ -591,6 +755,29 @@ impl TestHttp {
                     HttpMode::CollapseKinds => OutboundError::Unavailable,
                     _ => e,
                 }))
+            }
+            OutboundOutcome::Echo => {
+                let got = match self.mode {
+                    HttpMode::CacheByUrl => route.first.get_or_insert_with(|| req.clone()).clone(),
+                    _ => req.clone(),
+                };
+                let status = match got.method {
+                    OutboundMethod::Post if self.mode != HttpMode::IgnoreMethod => 201,
+                    _ => 200,
+                };
+                let headers = match self.mode {
+                    HttpMode::DropHeaders => Vec::new(),
+                    _ => got.headers,
+                };
+                let body = got.body.filter(|_| self.mode != HttpMode::DropBody);
+                let body = body.unwrap_or_else(|| SecretString::new(""));
+                Some(Ok(OutboundResponse::new(status, headers, body)))
+            }
+            OutboundOutcome::NoResponse if self.mode == HttpMode::RetryUncheckedAfter(None) => {
+                if let Some(addr) = route.resolve().first() {
+                    contacts.push((url.to_owned(), *addr));
+                }
+                Some(Err(OutboundError::Timeout))
             }
             OutboundOutcome::NoResponse => match self.mode {
                 HttpMode::Hangs => None,
@@ -606,8 +793,17 @@ impl OutboundHttp for TestHttp {
         if self.mode == HttpMode::Panics {
             boom();
         }
-        let answer = self.answer(req.url());
+        let shared = self.mode == HttpMode::EchoFromSlot;
+        let echoed = Echoed::of(&req);
+        if shared {
+            self.state.lock().unwrap().slot = Some(echoed.clone());
+        }
+        let early = (!shared).then(|| self.answer(&echoed, req.url()));
         yields(1).await;
+        let answer = early.unwrap_or_else(|| {
+            let slot = self.state.lock().unwrap().slot.clone().unwrap();
+            self.answer(&slot, req.url())
+        });
         match answer {
             Some(result) => result,
             None => std::future::pending().await,

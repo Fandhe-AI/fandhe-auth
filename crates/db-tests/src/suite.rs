@@ -79,7 +79,7 @@ use crate::contract::revocation::notice::{
 use crate::contract::revocation::principal_injection::PrincipalInterruptedRevoke;
 use crate::contract::revocation::principal_notice::{PrincipalNoticeReadBack, PrincipalNoticeSeed};
 use crate::contract::revocation::principal_scope::{PrincipalScopeReadBack, PrincipalScopeSeed};
-use crate::contract::rng::RngTimeoutProbe;
+use crate::contract::rng::RngProbe;
 use crate::contract::secret_provider::SecretProviderProbe;
 use crate::contract::session::{
     SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed, SessionPausedTouch,
@@ -419,7 +419,7 @@ contracts! {
         revocation::principal_scope::principal_scope_cases,
     }
 
-    fn rng / rng_report where [RngTimeoutProbe] {
+    fn rng / rng_report where [RngProbe] {
         rng::cases,
     }
 

@@ -6,11 +6,20 @@
 //!   同期の口（`Clock`・`Rng`）の戻らない呼び出しは中断できない。
 //! - 待つ上限の値は試験側が決め、本体は数値を持たない。期限の層を持たない代替の実装を試験側の包みで
 //!   `Timeout` に写す場合に確かめられるのは種別の対応だけで、実時間の打ち切りは確かめない。
+//! - **この合格だけで本番に使わない。** 時計の単位と進み、`OutboundHttp` の TLS・CA・接続ごとの許可リストは
+//!   この契約テストで確かめられない。組込み先が別に確かめる（理由は各契約の doc）。
 
+use std::collections::hash_map::RandomState;
 use std::future::{Future, poll_fn};
+use std::hash::BuildHasher;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::task::Poll;
+
+/// 実行のたびに違う試験の値の尾。暗号の乱数ではない。
+pub(crate) fn nonce() -> u64 {
+    RandomState::new().hash_one(0_u8)
+}
 
 /// 試験側の準備の口（状態の用意・注入）が失敗した。
 ///
