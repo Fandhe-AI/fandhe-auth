@@ -30,7 +30,7 @@ use crate::dpop::thumbprint::Sha256Port;
 use crate::ports::fixed::FixedRng;
 use crate::ports::{Rng, RngError};
 
-struct RingSha;
+pub(super) struct RingSha;
 
 impl Sha256Port for RingSha {
     fn digest(&self, input: &[u8]) -> [u8; 32] {
@@ -133,6 +133,8 @@ pub(super) enum Call {
     Rotate([ChangeKind; 2]),
     /// 引き継ぐ再認証の値の入れ替え。
     Renew([ChangeKind; 1]),
+    /// 最後の操作の時刻の更新の呼び出し。
+    Touch,
 }
 
 const ROTATE: Call = Call::Rotate([ChangeKind::Issuance, ChangeKind::Revocation]);
@@ -194,6 +196,8 @@ pub(crate) struct Model {
     expiry_flaw: Option<ExpiryFlaw>,
     /// 再認証の時刻を期限の起点にし直す（期限が延びないことの陰性対照）。
     restarts_expiry_on_reauth_ms: Option<i64>,
+    /// 再認証の記録と値の入れ替えで最後の操作の時刻を進める（操作の定義の陰性対照）。
+    touches_on_reauthentication: bool,
 }
 
 impl Model {
@@ -429,6 +433,21 @@ impl Model {
         }
     }
 
+    pub(super) fn touching_on_reauthentication() -> Self {
+        Self {
+            touches_on_reauthentication: true,
+            ..Self::default()
+        }
+    }
+
+    /// `value` の行の最後の操作の時刻（試験の読み出し）。
+    pub(super) fn last_active_of(&self, value: &SecretString) -> i64 {
+        let id = Self::presented_row(&presented(value));
+        let rows = self.rows.lock().unwrap();
+        let row = rows.iter().find(|r| r.id.expose() == id.expose());
+        row.expect("row").last_active_at_ms
+    }
+
     /// 照会が行を通すか。どの陰性対照でも失効済みの行は通さない。
     fn answers(&self, r: &Row, now_ms: i64) -> bool {
         match self.expiry_flaw {
@@ -662,6 +681,9 @@ impl SessionStore for Model {
             (None, Some(i)) => {
                 let previous = std::mem::replace(&mut rows[i].id, new);
                 rows[i].auth_time_ms = rows[i].auth_time_ms.max(Some(renewal.at_ms()));
+                if self.touches_on_reauthentication {
+                    rows[i].last_active_at_ms = renewal.at_ms();
+                }
                 if let Some(ms) = self.restarts_expiry_on_reauth_ms {
                     rows[i].expires_at_ms = renewal.at_ms() + ms;
                 }
@@ -727,6 +749,7 @@ impl SessionStore for Model {
         _: &SessionId,
         _: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.record(Call::Touch);
         ready(Err(StoreError::Unknown))
     }
 
@@ -759,6 +782,9 @@ impl SessionStore for Model {
         }) {
             Some(r) => {
                 r.auth_time_ms = r.auth_time_ms.max(Some(a.at_ms()));
+                if self.touches_on_reauthentication {
+                    r.last_active_at_ms = a.at_ms();
+                }
                 if let Some(ms) = self.restarts_expiry_on_reauth_ms {
                     r.expires_at_ms = a.at_ms() + ms;
                 }

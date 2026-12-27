@@ -9,10 +9,12 @@
 //! 再認証の時刻の記録の入口は `record_passkey_reauthentication`（TASK-213 5/8。`SESS-13`）。
 //! 引き継ぐ再認証で値を替える入口は `reauthenticate_session`（TASK-219 1/8。`SESS-12`）。
 //! 絶対期限の長さの検査と期限の計算は `lifetime`（TASK-223。`SESS-18`）。
+//! 無操作の期限で数える操作の定義は `operation`（TASK-224。`SESS-19`）。
 //! 復旧で入ったセッションは引き継ぐ形の対象外で、保存先の書き込みが通常のスコープだけを受ける（`SESS-12` の (6)・`LIFE-29`）。
 //! 名前・置き場は仮称で人の確認待ち（`LIB-15`）。型を置いただけで `SESS-2`・`SECR-34` を満たしたことにはならない（`ACPT-7`）。
 
 pub(crate) mod lifetime;
+pub(crate) mod operation;
 
 use std::time::Duration;
 
@@ -431,6 +433,9 @@ mod reauth_tests;
 
 #[cfg(test)]
 mod lifetime_tests;
+
+#[cfg(test)]
+mod operation_tests;
 
 #[cfg(test)]
 mod expiry_boundary_tests;
