@@ -14,7 +14,7 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::{
     boundary_cases, unlink_boundary_cases,
 };
 use fandhe_auth_db_tests::contract::identity_link::unlink::{
-    IdentityLinkConditionSeed, unlink_cases,
+    IdentityLinkConditionSeed, unlink_cases, unlink_revoked_passkey_cases,
 };
 use fandhe_auth_db_tests::contract::identity_link::{cases, summary::summary_cases};
 use fandhe_auth_db_tests::runner::run_cases;
@@ -140,9 +140,17 @@ fn boundary_table_detects_leftover_link() {
 #[test]
 fn memory_store_passes_the_unlink_table() {
     let table = unlink_cases();
-    assert_eq!(table.len(), 12);
+    assert_eq!(table.len(), 13);
     let r = run(run_cases("memory", MemoryIdentityLinkStore::new, &table));
-    assert_eq!((r.executed(), r.failed()), (12, 0), "{:?}", r.outcomes());
+    assert_eq!((r.executed(), r.failed()), (13, 0), "{:?}", r.outcomes());
+}
+
+#[test]
+fn memory_store_passes_the_unlink_revoked_passkey_table() {
+    let table = unlink_revoked_passkey_cases();
+    assert_eq!(table.len(), 1);
+    let r = run(run_cases("memory", MemoryIdentityLinkStore::new, &table));
+    assert_eq!((r.executed(), r.failed()), (1, 0), "{:?}", r.outcomes());
 }
 
 #[test]

@@ -67,6 +67,12 @@ pub enum Shape {
     SkipsLastMethodCheck,
     /// 解除の残る認証手段の数え方に、無効化した接続の連結も含める（IDLK-8・IDLK-10）。
     CountsInactiveConnection,
+    /// 解除の残る認証手段の数え方に、失効した passkey も含める（IDLK-8）。
+    CountsRevokedPasskey,
+    /// 解除の残る認証手段を本人で絞らずに数える（IDLK-8）。
+    CountsOtherPrincipals,
+    /// 解除の残る認証手段の数え方に、有効と確認していない接続の連結も含める（IDLK-8）。
+    CountsUnconfirmedConnection,
     /// 解除が本人を見ず、鍵だけで行を消す（THRT-25・AUDB-74）。
     UnlinksByKeyOnly,
     /// 連結が本人の有効を見ない（AUDB-74）。
