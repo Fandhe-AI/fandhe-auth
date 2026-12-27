@@ -55,7 +55,8 @@ pub(crate) const fn recovery_means_of(proof: PresentedProof) -> Option<RecoveryM
 mod tests {
     use super::*;
 
-    // IDLK-16・LIFE-20: 手段は重複の無い 3 件で、`ALL` が全ての列挙子を持つ。
+    // IDLK-16・LIFE-20: `ALL` は今の 3 列挙子を重複なく持つ。列挙子の追加は `position` の match で
+    // コンパイルが止まるが、`ALL` への入れ忘れは検出しない（列挙子名は走査 S4 が固定する）。
     #[test]
     fn idlk_16_recovery_means_are_exactly_three() {
         let position = |means| match means {
@@ -66,7 +67,8 @@ mod tests {
         assert_eq!(RecoveryMeans::ALL.map(position), [0, 1, 2]);
     }
 
-    // IDLK-16: 全種類の対応を期待の表で固定する。外部 Identity・確認コード・許可は手段ではない。
+    // IDLK-16: 表に挙げた 6 種類の対応を固定する。外部 Identity・確認コード・許可は手段ではない。
+    // 後から足した種類が表に無いことは検出しない（扱いの決定は `recovery_means_of` の match が強いる）。
     #[test]
     fn idlk_16_only_three_proofs_are_recovery_means() {
         let table = [
