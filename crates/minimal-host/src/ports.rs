@@ -20,6 +20,8 @@ use fandhe_auth_core::ports::{Clock, Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
 use fandhe_auth_secret::SecretString;
 
+use crate::memory_store::is_empty_secret;
+
 /// 固定の時刻（Unix エポックからの UTC ミリ秒）。
 #[derive(Debug, Clone, Copy)]
 pub struct FixedClock {
@@ -118,7 +120,8 @@ impl OutboundHttp for FixedHttp {
 
 /// 登録した接続にだけ試験用の値を返す秘密の提供の代替。
 ///
-/// 値は、差し替えていなければ接続 ID からその場で作る。ロックが毒されたときは `Unavailable`。
+/// 値は、差し替えていなければ接続 ID からその場で作る。差し替えた秘密が空の接続は、取得で `Missing`
+/// （空の秘密を成功にしない。`HOST-3`）。ロックが毒されたときは `Unavailable`。
 #[derive(Debug)]
 pub struct StubSecrets {
     connections: Mutex<Vec<StubConnection>>,
@@ -215,6 +218,9 @@ impl StubSecrets {
             .secret
             .clone()
             .unwrap_or_else(|| SecretString::new(format!("stub-{}", conn.as_str())));
+        if is_empty_secret(&value) {
+            return Err(SecretError::Missing);
+        }
         Ok(ConnectionSecrets::new(conn.clone(), value))
     }
 }

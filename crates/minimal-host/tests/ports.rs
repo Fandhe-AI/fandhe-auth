@@ -166,6 +166,21 @@ async fn sink_is_accepted_by_record_attempt<R: RefusedOutcome + Send>(
 }
 
 #[test]
+fn host3_stub_secrets_refuses_empty_secret() {
+    let conn = ConnectionId::new("registered").unwrap();
+    let empty = || SecretString::new(String::new());
+    let secrets = StubSecrets::new(vec![conn.clone()]);
+
+    assert!(secrets.set_secret(&conn, empty()));
+    let got = run(secrets.connection_secrets(&conn));
+    assert!(matches!(got, Err(SecretError::Missing)));
+
+    secrets.replace_connections(vec![(conn.clone(), empty())]);
+    let got = run(secrets.connection_secrets(&conn));
+    assert!(matches!(got, Err(SecretError::Missing)));
+}
+
+#[test]
 fn lib5_substitutes_satisfy_core_ports() {
     fn rng<T: Rng>() {}
     fn http<T: OutboundHttp>() {}

@@ -80,6 +80,11 @@ use fandhe_auth_core::external_login::ConnectionId;
 
 use digest::Digest;
 
+/// 秘密値が空か。取り出しの箇所を増やさず、ハッシュの比較で見る（`SECR-16`）。
+pub(crate) fn is_empty_secret(secret: &fandhe_auth_secret::SecretString) -> bool {
+    digest::sha256(secret) == digest::sha256(&fandhe_auth_secret::SecretString::new(""))
+}
+
 /// ロックで守る状態。書き込みは写しに対して行うので `Clone`。
 #[derive(Clone, Default)]
 struct State {

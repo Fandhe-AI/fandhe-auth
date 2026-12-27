@@ -174,12 +174,12 @@ impl fmt::Debug for ConnectionSecrets {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SecretError {
-    /// 欠落。存在しない接続 ID と無効化された接続 ID もここに写す（この 2 つは種別では見分けない）。
+    /// 欠落。存在しない接続 ID。〔提案〕無効化された接続 ID もここに写す（写し方は人の確認待ち）。
     Missing,
     /// 接続障害。保管先に接続できない・途中で切れた。
     Unavailable,
     /// 組込み先が持つ期限の内に得られなかった。期限の値は組込み先の設定で、本体は数値を持たない。
-    /// 保管庫の応答なしもここに含め、別の種別にしない（`HOST-5` の 2026-11-21 追記・`D-2026-12-24-7`）。
+    /// 保管庫の応答なしもここに含め、別の種別にしない（`HOST-5` の 2026-11-21 追記・`D-2026-12-24-7` の (3)(b)）。
     Timeout,
     /// 保管先が権限なしとして拒んだ。
     PermissionDenied,

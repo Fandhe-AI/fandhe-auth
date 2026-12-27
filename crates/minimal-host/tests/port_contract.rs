@@ -62,12 +62,7 @@ fn registered(found: bool) -> Result<(), ProbeFailed> {
 }
 
 impl SecretProviderProbe for Secrets {
-    async fn prepare(
-        &self,
-        mut rows: Vec<(ConnectionId, SecretString)>,
-    ) -> Result<(), ProbeFailed> {
-        // 空の秘密は登録できない扱いで省く。
-        rows.retain(|(_, secret)| !secret.expose().is_empty());
+    async fn prepare(&self, rows: Vec<(ConnectionId, SecretString)>) -> Result<(), ProbeFailed> {
         self.0.replace_connections(rows);
         Ok(())
     }
