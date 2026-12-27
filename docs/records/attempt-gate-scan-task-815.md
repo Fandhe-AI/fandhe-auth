@@ -157,6 +157,8 @@
 - 読み出し（4 行）: `InvitationIssuance` の `acting_session`・`contact`・`expires_at_ms`・`invitation`。
 - 契約テストの部品（3 行）: `InvitationIssueReadBack::count_invitation_rows`・`InvitationInterruptedIssue::issue_invitation_interrupted`・`InvitationInterleavedRevocation::issue_invitation_with_interleaved_revocation`。
 
+追記（#7952）: `SessionHandle` の 2 行を消して 187 行になった。詳細は `task-231-list-handle.md`。
+
 ## 5/8 口の実装と許可を作る箇所（#6480）
 
 対象は `HOST-26`（Must・検討中）。走査は判定ではなく、ステータスは変えない（`ACPT-7`・`CG-2`）。
@@ -215,4 +217,4 @@
 - PR 前のレビューの指摘（G5 がマクロの中の実装の一部を見落とす）の直しの後: 足した形の最初の 1 つ（繰り返しの中の `impl`）が直す前の実装で検出できないことを確かめた。`attempt_gate_scan`（27 passed）・`cargo fmt --check`・`make lint`・`make check` は終了コード 0。`make test` は 590 秒の制限内に終わらず、完了を確かめていない（未検証）。
 - レビューの指摘（`impl AttemptGate::<> for S {}` を G5 が、値を作る式の `AttemptDecision::Allow =>` を G6 が見落とす）の直し: 足した形の最初の 1 つ（`impl AttemptGate::<> for S {}` とマクロの呼び出し `pick!(AttemptDecision::Allow => ())`）が直す前の実装で検出できないことを確かめた。直しの後は `attempt_gate_scan`（27 passed）・`make lint`・`make check`・`make test`（7157 passed・0 failed・339 ignored）が終了コード 0。`security-auditor` の監査は未実施のまま。
 
-2026-12-27 追記（`TASK-718` 4/10・#5234。上の数は記録した時点のもので、書き換えない）: 依存ポートの契約テストの準備の口 `SecretProviderProbe::prepare`・`rotate` を「契約テストの部品」の行に足した（表は 189 行から 191 行）。試験の秘密を置くだけで、提示された値の検証をしない（Claude の読みで、人の確認待ち）。走査の規則・判定待ちの行・下限は変えていない。
+2026-12-27 追記（`TASK-718` 4/10・#5234。上の数は記録した時点のもので、書き換えない）: 依存ポートの契約テストの準備の口 `SecretProviderProbe::prepare`・`rotate` を「契約テストの部品」の行に足した（表は 189 行から 191 行。その後 `main` の #8068 を取り込んで 189 行）。試験の秘密を置くだけで、提示された値の検証をしない（Claude の読みで、人の確認待ち）。走査の規則・判定待ちの行・下限は変えていない。

@@ -28,7 +28,7 @@ const OWN: &str = "自分の側の秘密と通信の入れ物";
 
 /// G7 の固定の表: (ファイル, 型名, 理由)。理由は `docs/records/attempt-gate-later-task-815.md` と揃える。
 #[rustfmt::skip]
-const HOLDERS: [(&str, &str, &str); 22] = [
+const HOLDERS: [(&str, &str, &str); 21] = [
     ("client/src/refresh_coalesce/session_refresh.rs", "RenewedTokens", STORED),
     ("client/src/refresh_coalesce/session_refresh.rs", "StoredRefresh", STORED),
     ("client/src/refresh_coalesce/session_refresh.rs", "SessionRefresher", "束ねの結果に更新後の値を持つ入口（`run` は G1 の表の判定待ち）"),
@@ -36,7 +36,6 @@ const HOLDERS: [(&str, &str, &str); 22] = [
     ("core/src/client_registry/load.rs", "LoadedRegistrations", "読み込んだ登録の束（外へは件数だけ）"),
     ("core/src/db_contract/recovery_code.rs", "NewRecoveryCode", STORED),
     ("core/src/db_contract/session.rs", "SessionId", "内部の識別子（値との関係は未決。`TASK-213`）"),
-    ("core/src/db_contract/session_handle.rs", "SessionHandle", "認証に使わない識別子"),
     ("core/src/db_contract/session_record.rs", "SessionValueHash", SAVED),
     ("core/src/db_contract/token.rs", "IssuedTokenSet", STORED),
     ("core/src/db_contract/token.rs", "NewRefresh", STORED),
