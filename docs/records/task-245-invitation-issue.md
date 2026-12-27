@@ -10,9 +10,12 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
   1/8 の `LIFE-7/issue-no-overwrite` は同じ連絡先の 2 件目の受理を求めていたので、消費の後に作った本人の連絡先の保存した値が元のままであることと、同じ連絡先への発行が拒否されることで見る形に替えた。このケースは、別の連絡先の 2 件目の招待が残って消費できることと、消費済みの招待と同じ値の再発行が招待を未消費に戻さないことも見る（消費で行を消す保存先だけは、新しい招待としての成功も許す）。`IRUI-22`（検討中）の「連絡先が既に使われている場合」に未消費の招待を含むかは、行の文だけでは決まらない。
 - 設定 `AuthConfig::phone_only_invitation`（既定は拒否）。型でも `InvitationIssuance::new` は電話番号を受けない。
 
+## 決まったこと
+
+- 電話番号だけの招待を許す設定の名前・置き場・型: `AuthConfig::phone_only_invitation`（設定する関数は `with_phone_only_invitation`）・列挙 `PhoneOnlyInvitation`・既定は拒否。発行の側は `InvitationIssuance::with_phone_policy`。2026-12-27 17:20 UTC の利用者の一括の答え「推奨で」（個々の問いへの答えではなく、範囲は示した推奨の文まで。spec への記録は未了）。
+
 ## 仮の値・未決（決める人は利用者）
 
-- 決まったもの: 電話番号だけの招待を許す設定の名前・置き場・型（`AuthConfig::with_phone_only_invitation`・列挙 `PhoneOnlyInvitation`、発行の側は `InvitationIssuance::with_phone_policy`）。2026-12-27 17:20 UTC の利用者の一括の答え「推奨で」（個々の問いへの答えではなく、範囲は示した推奨の文まで。spec への記録は未了）。
 - 招待の値の乱数部 32 バイトと、受け取り側の `InviteValueFormat` の長さ。
 - 登録済みの連絡先の拒否に `AlreadyRegistered` を使い、値の重複と区別しないこと。
 - 関門の後の拒否（連絡先なし・電話番号・期限・重複）を監査に残すか。今の仕組みでは残らない。
