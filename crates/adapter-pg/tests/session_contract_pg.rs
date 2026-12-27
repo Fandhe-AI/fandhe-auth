@@ -206,6 +206,12 @@ impl SessionValueHashSource for Store {
     }
 }
 
+impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for Store {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        common::recovery_scope::seed_recovery_scope(&self.pool, session).await
+    }
+}
+
 impl SessionStore for Store {
     fn insert_session(
         &self,
@@ -883,6 +889,43 @@ async fn own_session_revocation_cases_pass_on_reference_impl() {
         "{:?}",
         report.outcomes()
     );
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 個別失効が書くものの件数の契約ケース（SESS-29。TASK-231）を流す。参照実装の合格で、組込み先の合格・確定に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn own_session_revocation_effect_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("schema");
+    install_revocation_schema(&pool).await.expect("schema");
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::own_session_revocation_effect_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
     pool.close().await;
     running.stop().expect("stops");

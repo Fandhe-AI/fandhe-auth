@@ -1,7 +1,7 @@
 //! 復旧の操作に外部ログインが混ざらないことの走査（`IDLK-16`・`LIFE-20`。TASK-753 3/6）。
 //!
 //! 見るもの: S1 復旧の側の語を持つファイルに外部ログインの側の語が無い。S2 外部ログインの module の復旧のスコープの出現。
-//! S3 セッションのスコープを後から付ける呼び出しが無い。S4 手段の列挙と画面の導線の対応。
+//! S3 セッションのスコープを後から付ける呼び出しが無い。S5 保存の値の型が復旧のスコープとスコープの欄を持たない。S4 手段の列挙と画面の導線の対応。
 //! 対象は core の `src` の本番部（行コメント・`#[cfg(test)]` の項目・試験のファイルを除く）。
 //!
 //! 限界: 発見的な走査で、別名・マクロ経由・語の表に無い型は見えない。波括弧は字面で数える。
@@ -205,7 +205,7 @@ fn external_recovery_scopes(files: &BTreeMap<String, String>) -> Vec<(&str, usiz
         .collect()
 }
 
-/// S3: (スコープを付ける口の出現するファイルと件数, 代入の値を作る件数)。
+/// S3: (スコープを付ける口の出現するファイルと件数, 代入の値の型の関連関数を呼ぶ件数)。
 fn scope_assignments(files: &BTreeMap<String, String>) -> (Vec<(&str, usize)>, usize) {
     let calls = files
         .iter()
@@ -214,9 +214,57 @@ fn scope_assignments(files: &BTreeMap<String, String>) -> (Vec<(&str, usize)>, u
         .collect();
     let built = files
         .values()
-        .map(|src| src.matches("SessionScopeAssignment::new").count())
+        .map(|src| src.matches("SessionScopeAssignment::").count())
         .sum();
     (calls, built)
+}
+
+/// 後から付けるスコープの保存の値の型と、それを定義するファイル。
+const ASSIGNMENT_TYPE: &str = "SessionScopeAssignment";
+const ASSIGNMENT_FILE: &str = "db_contract/session_auth.rs";
+
+/// `ASSIGNMENT_TYPE` の定義と impl（行頭から行頭の `}` まで）を、(定義, impl) で返す。
+fn assignment_blocks(src: &str) -> (Vec<String>, Vec<String>) {
+    let (mut defs, mut impls) = (Vec::new(), Vec::new());
+    let mut lines = src.lines();
+    while let Some(head) = lines.next() {
+        let into = if head.starts_with("impl") && count(head, ASSIGNMENT_TYPE) > 0 {
+            &mut impls
+        } else if (head.starts_with("pub struct ") || head.starts_with("pub enum "))
+            && count(head, ASSIGNMENT_TYPE) > 0
+        {
+            &mut defs
+        } else {
+            continue;
+        };
+        let mut block = format!("{head}\n");
+        if !head.ends_with(['}', ';']) {
+            for l in lines.by_ref() {
+                block.push_str(l);
+                block.push('\n');
+                if l == "}" {
+                    break;
+                }
+            }
+        }
+        into.push(block);
+    }
+    (defs, impls)
+}
+
+/// S5: (定義のスコープの欄の件数, 定義と impl の復旧のスコープの件数, impl の `scope:` の件数)。
+fn assignment_recovery_means(src: &str) -> (usize, usize, usize) {
+    let (defs, impls) = assignment_blocks(src);
+    assert_eq!(defs.len(), 1, "{ASSIGNMENT_TYPE} の定義");
+    assert!(!impls.is_empty(), "{ASSIGNMENT_TYPE} の impl が無い");
+    let fields = count(&defs[0], "scope") + count(&defs[0], "SessionScope");
+    let recovery = defs
+        .iter()
+        .chain(&impls)
+        .map(|b| count(b, RECOVERY_SCOPE))
+        .sum();
+    let passed = impls.iter().map(|b| b.matches("scope:").count()).sum();
+    (fields, recovery, passed)
 }
 
 /// `enum RecoveryMeans` の列挙子名。
@@ -269,6 +317,35 @@ fn idlk_16_no_production_code_assigns_a_session_scope() {
 }
 
 #[test]
+fn idlk_16_scope_assignment_type_holds_no_recovery_scope() {
+    let files = sources();
+    assert_eq!(
+        assignment_recovery_means(&files[ASSIGNMENT_FILE]),
+        (0, 0, 0)
+    );
+}
+
+// 陰性対照: 復旧を運ぶ欄・構築関数を足し戻した写しを検出する。
+#[test]
+fn scanner_detects_a_restored_recovery_scope_assignment() {
+    let original = sources()[ASSIGNMENT_FILE].clone();
+    let head = format!("pub struct {ASSIGNMENT_TYPE} {{\n");
+    assert_eq!(original.matches(&head).count(), 1);
+    let field = original.replace(&head, &format!("{head}    scope: SessionScope,\n"));
+    assert_eq!(assignment_recovery_means(&field), (2, 0, 0));
+
+    let constructor = format!(
+        "{original}impl {ASSIGNMENT_TYPE} {{\n    pub fn recovery() -> SessionScope {{\n        SessionScope::{RECOVERY_SCOPE}\n    }}\n}}\n"
+    );
+    assert_eq!(assignment_recovery_means(&constructor), (0, 1, 0));
+
+    let argument = format!(
+        "{original}impl {ASSIGNMENT_TYPE} {{\n    pub fn new(id: SessionId, scope: SessionScope) -> Self {{\n        todo!()\n    }}\n}}\n"
+    );
+    assert_eq!(assignment_recovery_means(&argument), (0, 0, 1));
+}
+
+#[test]
 fn idlk_16_recovery_means_match_the_three_screen_paths() {
     let pairs = [
         (RecoveryPath::Passkey, "RemainingPasskey"),
@@ -314,7 +391,7 @@ fn scanner_detects_injected_violations() {
     add(
         &mut files,
         "ledger_append.rs",
-        "fn g() { store.assign_session_scope(SessionScopeAssignment::new(s, x, 0)); }\n",
+        "fn g() { store.assign_session_scope(SessionScopeAssignment::standard(s, 0)); }\n",
     );
     let (calls, built) = scope_assignments(&files);
     assert_eq!((calls.len(), built), (2, 1));

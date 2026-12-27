@@ -7,11 +7,12 @@
 use super::session_renewal::insert_session_row;
 use super::session_validity::{SessionOwnedRefreshSeed, baseline, count};
 use super::{ATTEMPTS, Refresh, RefreshReuseReadBack, T, rotate, runtime_secret};
-use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::session::{
+    SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
+};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, PresentedSession, Recorded, RefreshRotationOutcome, SessionId, SessionScope,
-    SessionScopeAssignment, SessionStore, TokenStore,
+    PresentedSession, RefreshRotationOutcome, SessionId, SessionScope, SessionStore, TokenStore,
 };
 
 /// このケース群の印。
@@ -26,6 +27,7 @@ pub fn session_scope_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore
         + SessionValueHashSource
+        + SessionRecoveryScopeSeed
         + TokenStore
         + SessionOwnedRefreshSeed
         + RefreshReuseReadBack,
@@ -46,6 +48,7 @@ fn recovery_scope<S>(store: &S) -> CaseFuture<'_>
 where
     S: SessionStore
         + SessionValueHashSource
+        + SessionRecoveryScopeSeed
         + TokenStore
         + SessionOwnedRefreshSeed
         + RefreshReuseReadBack,
@@ -61,6 +64,7 @@ fn unsaved_scope<S>(store: &S) -> CaseFuture<'_>
 where
     S: SessionStore
         + SessionValueHashSource
+        + SessionRecoveryScopeSeed
         + TokenStore
         + SessionOwnedRefreshSeed
         + RefreshReuseReadBack,
@@ -88,6 +92,7 @@ async fn rejected_under<S>(store: &S, case: u8, scope: Option<SessionScope>) -> 
 where
     S: SessionStore
         + SessionValueHashSource
+        + SessionRecoveryScopeSeed
         + TokenStore
         + SessionOwnedRefreshSeed
         + RefreshReuseReadBack,
@@ -98,12 +103,14 @@ where
         let role = |r: u8| case * 0x10 + r;
         let (p, target) = login(store, case, role(0), n).await?;
         let (control, other) = login(store, case, role(1), n).await?;
-        if let Some(scope) = scope {
-            let a = SessionScopeAssignment::new(target.clone(), scope, CREATED + 1);
-            store
-                .assign_session_scope(Recorded::new(a, ChangeKind::Issuance))
-                .await
-                .map_err(|_| ctx("setup scope not ok"))?;
+        match scope {
+            Some(SessionScope::RecoveryPasskeyRegistration) => {
+                seed_recovery_scope(store, &target, CREATED + 1)
+                    .await
+                    .map_err(|e| ctx(&e))?;
+            }
+            None => {}
+            Some(_) => panic!("unexpected scope in setup"),
         }
         assign_standard_scope(store, &control, CREATED + 1)
             .await

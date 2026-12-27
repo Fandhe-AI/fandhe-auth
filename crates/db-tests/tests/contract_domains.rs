@@ -51,6 +51,7 @@ use fandhe_auth_db_tests::contract::revocation::notice::{
     NoticeFixture, RevocationEffects, RevocationInterruptedRevoke, RevocationNoticeReadBack,
     RevocationNoticeSeed, RevokeInjection as RevokeAt,
 };
+use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::{
     SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
     SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed, SessionReauthRecordReadBack,
@@ -412,6 +413,12 @@ impl SessionStore for Unit {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
+impl SessionRecoveryScopeSeed for Unit {
+    async fn seed_recovery_scope(&self, _session: &SessionId) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+}
+
 impl DeviceRequestStore for Unit {
     fn start_device_request(
         &self,
@@ -1498,6 +1505,13 @@ fn invitation_issue_table_has_ten_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn invitation_issue_contact_table_has_four_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::invitation::issue::issue_contact_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+}
+
+#[test]
 fn reinvitation_table_has_three_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::reinvitation_cases());
@@ -1558,6 +1572,13 @@ fn own_session_revocation_table_has_nine_cases_and_unknown_is_a_failure() {
     // 未対応・成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::own_session_revocation_cases());
     assert_eq!((report.executed(), report.failed(), calls), (9, 9, 9));
+}
+
+#[test]
+fn own_session_revocation_effect_table_has_three_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::session::own_session_revocation_effect_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (3, 3, 3));
 }
 
 #[test]

@@ -20,7 +20,7 @@ use fandhe_auth_core::db_contract::{
     NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PresentedRefresh,
     PresentedSession, PrincipalId, Recorded, RecoveryCodeStore, RefreshJti,
     RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, RegistrationBinding,
-    Rejection, SessionId, SessionLineageId, SessionRecord, SessionRevocation, SessionScope,
+    Rejection, SessionId, SessionLineageId, SessionRecord, SessionRevocation,
     SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, TokenStore, UserCodeHmac,
     WebauthnStateId,
 };
@@ -296,8 +296,7 @@ async fn issuer_session(pool: &PgPool) -> (AuthenticatedSession, SecretString) {
         .await
         .expect("authenticate")
         .expect("issuer");
-    let scope =
-        SessionScopeAssignment::new(session.session().clone(), SessionScope::Standard, BEFORE);
+    let scope = SessionScopeAssignment::standard(session.session().clone(), BEFORE);
     store
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
         .await

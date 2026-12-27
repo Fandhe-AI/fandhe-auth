@@ -1,0 +1,74 @@
+//! 台帳の保存先と業務の DB の組（TASK-617 1/8。AUDB-68。名前は仮称）。
+//!
+//! 台帳の保存先の候補を差し替えて、同じ契約テストを流すための委譲だけの型。再試行・誤りの変換・記録の加工はしない。
+//! 呼び出し側の義務:
+//! - 1 つの候補の台帳と業務の DB は常に同じ組で使う。適用済みの番号は台帳ごとの値なので、業務の DB を候補の間で共有しない。
+//! - ケースの間にほかの書き手を入れない。
+
+use fandhe_auth_core::db_contract::{
+    LedgerApplicationStore, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
+    NewLedgerEntry, StoreError, TombstoneLedger,
+};
+use std::future::Future;
+use std::num::NonZeroU32;
+
+/// 台帳の保存先 `L` と業務の DB `A` の組。
+pub struct LedgerPair<L, A> {
+    ledger: L,
+    application: A,
+}
+
+impl<L, A> LedgerPair<L, A> {
+    /// 台帳の保存先と業務の DB を組にする。
+    pub fn new(ledger: L, application: A) -> Self {
+        Self {
+            ledger,
+            application,
+        }
+    }
+}
+
+/// 中身は出さない（ID・接続情報。SECR-11・SECR-23）。
+impl<L, A> std::fmt::Debug for LedgerPair<L, A> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LedgerPair")
+    }
+}
+
+impl<L: TombstoneLedger, A: Send + Sync> TombstoneLedger for LedgerPair<L, A> {
+    fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
+        self.ledger.append_ledger_entry(entry)
+    }
+
+    fn last_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        self.ledger.last_ledger_seq()
+    }
+
+    fn read_ledger_records_after(
+        &self,
+        after: Option<LedgerSeq>,
+        limit: NonZeroU32,
+    ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+        self.ledger.read_ledger_records_after(after, limit)
+    }
+}
+
+impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for LedgerPair<L, A> {
+    fn applied_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        self.application.applied_ledger_seq()
+    }
+
+    fn reapply_ledger_records(
+        &self,
+        batch: &LedgerReapplyBatch,
+    ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
+        self.application.reapply_ledger_records(batch)
+    }
+}

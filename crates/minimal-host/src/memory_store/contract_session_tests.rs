@@ -106,6 +106,21 @@ impl session::SessionExpirySeed for MemoryStore {
     }
 }
 
+impl session::SessionRecoveryScopeSeed for MemoryStore {
+    async fn seed_recovery_scope(&self, id: &SessionId) -> Result<(), StoreError> {
+        let key = sha256_session(id);
+        self.atomically(|s| {
+            let row = s
+                .sessions
+                .get_mut(&key)
+                .filter(|r| r.revoked_at_ms.is_none() && r.scope.is_none())
+                .ok_or(StoreError::Unknown)?;
+            row.scope = Some(SessionScope::RecoveryPasskeyRegistration);
+            Ok(())
+        })
+    }
+}
+
 impl session::SessionPresentedSeed for MemoryStore {
     async fn seed_presented_session(
         &self,
@@ -223,6 +238,11 @@ fn sess_37_session_list() {
 #[test]
 fn sess_29_own_session_revocation() {
     run_table(session::own_session_revocation_cases());
+}
+
+#[test]
+fn sess_29_own_session_revocation_effects() {
+    run_table(session::own_session_revocation_effect_cases());
 }
 
 #[test]

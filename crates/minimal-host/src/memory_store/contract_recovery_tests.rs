@@ -448,6 +448,11 @@ fn idlk_16_recovery_unscoped_session() {
 }
 
 #[test]
+fn idlk_16_recovery_started_session_scope() {
+    run_table(recovery_flow::started_session_scope_cases());
+}
+
+#[test]
 fn audb_54_recovery_race() {
     run_table(recovery_flow::race_cases());
 }

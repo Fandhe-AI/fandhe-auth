@@ -1,8 +1,9 @@
 //! 本人が識別子で指す個別失効の契約テストの本体（TASK-231 5/8。SESS-29・LIFE-29）。
 //!
 //! 保存した行を識別子で失効できること、識別子の重複の拒否、一様の拒否、操作中のセッションの条件と、互いを指す 2 件の
-//! 同時の失効で 1 件だけが成立することを、戻り値と `authenticate_session` の結果で確かめる。通知・記録の件数は見ない（`revocation::notice` の表の範囲外で、実装の試験が持つ）。
-//! 挟むケースの負けた側の `Retryable` は、対象宛ての通知と失効の時刻の記録も増えないことを読み返しで確かめる。
+//! 同時の失効で 1 件だけが成立することを、戻り値と `authenticate_session` の結果で確かめる。
+//! 通知・記録・系列の件数は `own_session_revocation_effect_cases` が持つ。挟むケースで負けた側は、
+//! 対象宛ての通知と失効の時刻の記録が増えないことも読み返す。
 //! 同時の失効の負けた側は、拒否（`Rejected`）か、何も反映しない `Retryable` を許す（暫定）。`Unknown` と、成立が 0 件
 //! （両方 `Retryable` を含む）は不合格にする（AUDB-28・AUDB-6）。
 //! 同時の失効は同じタスクの中で順に進める形で、複数接続・複数プロセスの並行（`AUDB-15`）の代わりではない。実 DB では
@@ -17,8 +18,8 @@
 
 use super::authenticate::presented;
 use super::{
-    SessionNoticeTargetSeed, SessionRevocationEffects, SessionRevocationReadBack,
-    SessionValueHashSource, assign_standard_scope,
+    SessionNoticeTargetSeed, SessionRecoveryScopeSeed, SessionRevocationEffects,
+    SessionRevocationReadBack, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
 };
 use crate::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use crate::contract::join_all;
@@ -26,8 +27,7 @@ use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId, Recorded,
     Rejection, RevocationStore, SessionHandle, SessionId, SessionLineageId, SessionRecord,
-    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    SessionRenewal, SessionRevocation, SessionStore, StoreError,
 };
 use std::future::Future;
 
@@ -66,6 +66,7 @@ where
     S: SessionStore
         + RevocationStore
         + SessionValueHashSource
+        + SessionRecoveryScopeSeed
         + OwnRevocationInterleavedChange
         + SessionRevocationReadBack
         + SessionNoticeTargetSeed,
@@ -342,7 +343,7 @@ where
 
 fn current_must_hold<S>(store: &S) -> CaseFuture<'_>
 where
-    S: SessionStore + RevocationStore + SessionValueHashSource,
+    S: SessionStore + RevocationStore + SessionValueHashSource + SessionRecoveryScopeSeed,
 {
     Box::pin(async move {
         let good = login(store, 4, P, 1).await?;
@@ -357,15 +358,7 @@ where
         let expired = insert(store, 4, P, 5, SHORT_EXPIRES).await?;
         assign_standard_scope(store, &expired.value, CREATED).await?;
         let recovery = insert(store, 4, P, 6, EXPIRES).await?;
-        let scope = SessionScopeAssignment::new(
-            recovery.id.clone(),
-            SessionScope::RecoveryPasskeyRegistration,
-            CREATED,
-        );
-        store
-            .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "scope not ok".to_owned())?;
+        seed_recovery_scope(store, &recovery.id, CREATED).await?;
         let unassigned = insert(store, 4, P, 7, EXPIRES).await?;
 
         let unknown = expect_refused(revoke(store, 4, P, 9, &good.id).await?, "unknown")?;

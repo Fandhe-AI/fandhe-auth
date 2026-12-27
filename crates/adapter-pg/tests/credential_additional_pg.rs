@@ -15,8 +15,8 @@ use fandhe_auth_core::db_contract::{
     NewCredential, PresentedSession, PrincipalHandle, PrincipalId, PrincipalSessionSummary,
     Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
     SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError, StoredCredential,
+    SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
+    StoredCredential,
 };
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::credential::additional::{
@@ -165,6 +165,12 @@ impl CredentialInterleavedAddition for Store {
     }
 }
 
+impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for Store {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        common::recovery_scope::seed_recovery_scope(&self.pool, session).await
+    }
+}
+
 impl SessionStore for Store {
     fn renew_session_value(
         &self,
@@ -307,7 +313,7 @@ async fn login(pool: &PgPool, n: u8) -> Login {
         .expect("found")
         .session()
         .clone();
-    let scope = SessionScopeAssignment::new(current.clone(), SessionScope::Standard, CREATED);
+    let scope = SessionScopeAssignment::standard(current.clone(), CREATED);
     sessions
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
         .await

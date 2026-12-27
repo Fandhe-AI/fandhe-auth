@@ -14,6 +14,7 @@ use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, Interl
 use fandhe_auth_db_tests::contract::recovery_code::{
     RecoveryCodeInterleavedReissue, RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack,
 };
+use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
@@ -374,6 +375,18 @@ impl RecoveryCodeRecordReadBack for Fake {
     }
 }
 
+impl SessionRecoveryScopeSeed for Fake {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let row = sessions
+            .iter_mut()
+            .find(|s| s.id.expose() == session.expose() && !s.revoked && s.scope.is_none())
+            .ok_or(StoreError::Unknown)?;
+        row.scope = Some(SessionScope::RecoveryPasskeyRegistration);
+        Ok(())
+    }
+}
+
 impl SessionValueHashSource for Fake {
     fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
         fake_hash(presented)
@@ -480,10 +493,15 @@ impl SessionStore for Fake {
 
     fn session_authentication(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        unused()
+        let sessions = self.sessions.lock().unwrap();
+        let found = sessions
+            .iter()
+            .find(|s| s.id.expose() == id.expose() && !s.revoked && now_ms < s.expires)
+            .map(|s| SessionAuthentication::new(None, s.scope));
+        ready(Ok(found))
     }
 
     async fn assign_session_scope(

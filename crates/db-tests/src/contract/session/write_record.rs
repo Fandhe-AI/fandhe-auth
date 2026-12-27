@@ -11,8 +11,7 @@ use super::{SessionIssuanceReadBack, SessionRevocationReadBack, SessionValueHash
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, Recorded, SessionId, SessionLineageId,
-    SessionRecord, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
 };
 use std::future::Future;
 
@@ -120,7 +119,7 @@ fn row_of_kind<S: SessionValueHashSource>(
 
 fn assignment(id: &SessionId, at_ms: i64) -> Recorded<SessionScopeAssignment> {
     Recorded::new(
-        SessionScopeAssignment::new(id.clone(), SessionScope::Standard, at_ms),
+        SessionScopeAssignment::standard(id.clone(), at_ms),
         ChangeKind::Issuance,
     )
 }

@@ -443,8 +443,7 @@ async fn assign_standard_scope(instance: &Instance, value: &PresentedSession) {
         .await
         .expect("authenticate")
         .expect("session is live");
-    let scope =
-        SessionScopeAssignment::new(auth.session().clone(), SessionScope::Standard, CREATED);
+    let scope = SessionScopeAssignment::standard(auth.session().clone(), CREATED);
     let assigned = instance
         .sessions
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))

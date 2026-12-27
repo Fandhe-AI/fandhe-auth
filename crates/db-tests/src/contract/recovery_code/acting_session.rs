@@ -13,13 +13,14 @@ use crate::contract::acting_change::{
     InterleavedOperation, InterleavedOutcome, expect_not_accepted,
 };
 use crate::contract::save_retrying;
-use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::session::{
+    SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
+};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, NewRecoveryCode, PresentedSession,
     PrincipalId, Recorded, RecoveryCodeReissue, RecoveryCodeStore, Rejection, SessionId,
-    SessionLineageId, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError,
+    SessionLineageId, SessionRecord, SessionRenewal, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -74,6 +75,7 @@ where
     S: RecoveryCodeStore
         + SessionStore
         + SessionValueHashSource
+        + SessionRecoveryScopeSeed
         + RecoveryCodeRecordReadBack
         + RecoveryCodeInterleavedReissue,
 {
@@ -309,7 +311,11 @@ where
 
 fn acting_must_hold<S>(store: &S) -> CaseFuture<'_>
 where
-    S: RecoveryCodeStore + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack,
+    S: RecoveryCodeStore
+        + SessionStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + RecoveryCodeRecordReadBack,
 {
     Box::pin(async move {
         let t = TAG_COND;
@@ -325,15 +331,7 @@ where
         // 絶対期限が再発行の時刻と同じ行は、期限切れ。
         let expired = login(store, t, 1, 0, 3, NOW).await?;
         let recovery = insert(store, t, 1, 0, 4, EXPIRES).await?;
-        let scope = SessionScopeAssignment::new(
-            recovery.session().clone(),
-            SessionScope::RecoveryPasskeyRegistration,
-            CREATED,
-        );
-        store
-            .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "setup: scope not ok".to_owned())?;
+        seed_recovery_scope(store, recovery.session(), CREATED).await?;
         let unassigned = insert(store, t, 1, 0, 5, EXPIRES).await?;
         let other = login(store, t, 2, 0, 6, EXPIRES).await?;
         let other = AuthenticatedSession::new(other.session().clone(), principal.clone());
