@@ -95,17 +95,21 @@ pub(crate) const CHANGE_RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS chang
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation', 'link', 'unlink', \
     'principal_creation', 'first_passkey_grant_issuance', 'first_passkey_grant_consumption')))";
 
-/// 条件・招待の挿入・記録を 1 文で書く。先に読まない（AUDB-2）。`FOR SHARE` で並行する失効・値の入れ替えと直列化し、
-/// 待った後の最新の行で条件を見直す。条件が不成立なら 0 行で、値の重複は見ない。
+/// 条件・連絡先の重複・招待の挿入・記録を 1 文で書く。先に読まない（AUDB-2）。`FOR SHARE` で並行する失効・値の入れ替えと直列化し、
+/// 待った後の最新の行で条件を見直す。返すのは（条件の成否, 連絡先の重複, 書いた記録の件数）の 1 行。
+/// 重複の読みは文の開始の時点で、並行して確定した登録は消費の一意の制約が拒否する（LIFE-18）。
 const ISSUE: &str = "WITH acting AS (\
     SELECT s.row_id FROM auth_sessions s \
     JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 AND s.revoked_at_ms IS NULL \
     AND $3 < s.expires_at_ms AND s.scope = 'standard' FOR SHARE OF s), \
+    taken AS (SELECT 1 FROM principal_contacts WHERE contact_key = $8), \
     ins AS (INSERT INTO invitations (secret_sha256, expires_at_ms, contact) \
-    SELECT $4, $5, $6 FROM acting RETURNING 1) \
-    INSERT INTO change_records (principal_id, kind) \
-    SELECT $2, k FROM ins CROSS JOIN unnest($7::text[]) AS k";
+    SELECT $4, $5, $6 FROM acting WHERE NOT EXISTS (SELECT 1 FROM taken) RETURNING 1), \
+    rec AS (INSERT INTO change_records (principal_id, kind) \
+    SELECT $2, k FROM ins CROSS JOIN unnest($7::text[]) AS k RETURNING 1) \
+    SELECT EXISTS (SELECT 1 FROM acting), EXISTS (SELECT 1 FROM taken), \
+    (SELECT count(*) FROM rec)";
 
 const SEED: &str = "INSERT INTO invitations (secret_sha256, expires_at_ms) VALUES ($1, $2)";
 const SEED_WITH_CONTACT: &str =
@@ -357,6 +361,22 @@ fn rows_from_conditional_write(rows: u64, kinds_len: usize) -> Result<(), StoreE
     }
 }
 
+/// 発行の文の結果から契約の結果へ。判定の順は条件、連絡先の重複、記録の件数。
+fn issue_outcome(
+    (acting, taken, records): (bool, bool, i64),
+    kinds_len: usize,
+) -> Result<(), StoreError> {
+    if !acting {
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    } else if taken {
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    } else if kinds_len > 0 && u64::try_from(records) == Ok(kinds_len as u64) {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
+}
+
 /// 記録の種別名。未知の種別は `None`（`non_exhaustive`。飛ばさず操作ごと失敗させる。HOST-12）。
 fn kind_name(kind: ChangeKind) -> Option<&'static str> {
     Some(match kind {
@@ -446,6 +466,7 @@ impl InvitationStore for PgInvitationStore {
         let at_ms = acting.at_ms();
         let invitation = secret_sha256(change.invitation());
         let contact = change.contact().as_str().to_owned();
+        let contact_key = change.contact().comparison_key().to_owned();
         let expires_at_ms = change.expires_at_ms();
         let kinds: Option<Vec<String>> = records
             .iter()
@@ -457,7 +478,7 @@ impl InvitationStore for PgInvitationStore {
                 .filter(|k| k.iter().any(|name| name == "issuance"))
                 .ok_or(StoreError::Unknown)?;
             let n = kinds.len();
-            sqlx::query(ISSUE)
+            sqlx::query_as::<_, (bool, bool, i64)>(ISSUE)
                 .bind(session)
                 .bind(principal)
                 .bind(at_ms)
@@ -465,10 +486,11 @@ impl InvitationStore for PgInvitationStore {
                 .bind(expires_at_ms)
                 .bind(contact)
                 .bind(kinds)
-                .execute(&pool)
+                .bind(contact_key)
+                .fetch_one(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))
-                .and_then(|r| rows_from_conditional_write(r.rows_affected(), n))
+                .and_then(|row| issue_outcome(row, n))
         }
     }
     fn record_registration_attempt(
@@ -804,7 +826,8 @@ mod tests {
             "$3 < s.expires_at_ms",
             "s.scope = 'standard'",
             "FOR SHARE OF s",
-            "FROM acting",
+            "FROM acting WHERE NOT EXISTS (SELECT 1 FROM taken)",
+            "FROM principal_contacts WHERE contact_key = $8",
             "INSERT INTO change_records",
             "(secret_sha256, expires_at_ms, contact)",
         ] {
@@ -812,6 +835,20 @@ mod tests {
         }
         assert!(!ISSUE.contains("ON CONFLICT"));
         assert!(!ISSUE.contains(';'));
+    }
+
+    #[test]
+    fn issue_outcome_judges_the_condition_before_the_contact() {
+        let consumed = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        let registered = Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        assert_eq!(issue_outcome((false, true, 0), 1), consumed);
+        assert_eq!(issue_outcome((false, false, 0), 1), consumed);
+        assert_eq!(issue_outcome((true, true, 0), 1), registered);
+        assert_eq!(issue_outcome((true, false, 2), 2), Ok(()));
+        for row in [(true, false, 0), (true, false, 1), (true, false, -1)] {
+            assert_eq!(issue_outcome(row, 2), Err(StoreError::Unknown), "{row:?}");
+        }
+        assert_eq!(issue_outcome((true, false, 0), 0), Err(StoreError::Unknown));
     }
 
     #[test]

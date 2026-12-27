@@ -269,3 +269,22 @@ fn with_setters_change_only_their_field() {
     assert_eq!(c.delivered_code_alphabet(), "abc");
     assert_eq!(c.delivered_code_length(), 6);
 }
+
+/// 電話番号だけの招待は、`new`・`default` のどちらでも拒否で、明示の設定だけが許す（`D-2026-12-27-2` の (3)(e)）。
+#[test]
+fn phone_only_invitation_is_rejected_unless_set() {
+    use fandhe_auth_core::db_contract::PhoneOnlyInvitation;
+    assert_eq!(
+        AuthConfig::new().phone_only_invitation(),
+        PhoneOnlyInvitation::Reject
+    );
+    assert_eq!(
+        AuthConfig::default().phone_only_invitation(),
+        PhoneOnlyInvitation::Reject
+    );
+    let allowed = AuthConfig::new().with_phone_only_invitation(PhoneOnlyInvitation::Allow);
+    assert_eq!(allowed.phone_only_invitation(), PhoneOnlyInvitation::Allow);
+    // 当該の欄だけを変える。
+    let back = allowed.with_phone_only_invitation(PhoneOnlyInvitation::Reject);
+    assert_eq!(back, AuthConfig::new());
+}

@@ -331,9 +331,11 @@ contracts! {
         InvitationStore + InvitationSeed + InvitationContactSeed + InvitationInterruptedRedeem
             + InvitationReadBack + ReinvitationSeed + InvitationIssueReadBack + InvitationInterruptedIssue
             + InvitationInterleavedRevocation + SessionStore + SessionValueHashSource
+            + PrincipalStore + PrincipalSeed
     ] {
         invitation::cases,
         invitation::issue::issue_cases,
+        invitation::issue::issue_contact_cases,
         invitation::reinvitation_cases,
         invitation::replay::replay_cases,
         invitation::lookup::lookup_cases,
