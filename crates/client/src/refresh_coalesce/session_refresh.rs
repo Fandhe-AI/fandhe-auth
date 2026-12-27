@@ -110,7 +110,8 @@ pub enum StoreRenewed {
 /// - 読み取り・保存・印の解放は、有限の時間で結果（成功か失敗）を返す。保存は 1 回の更新で 2 回呼ばれうるので、
 ///   貸出の期限（[`SessionLock`]）はその 2 回分を含める。
 /// - ログアウトさせる側は、Provider の側の系列も失効させる。この記録を消すだけでは、進行中の更新が
-///   Provider から得た組は Provider の側で無効にならない。
+///   Provider から得た組は Provider の側で無効にならない。2 つをまとめた口は
+///   [`SessionLogout`](super::session_logout::SessionLogout)。
 pub trait SessionTokenStore<K: ?Sized>: SessionLock<K> {
     /// 保存中の refresh を読み、送信前の印を置く。排他を取った後、送信の前にだけ呼ばれる。
     ///

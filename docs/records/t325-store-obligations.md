@@ -54,3 +54,8 @@ Provider の口は別の口で、ここに含めない。
 | 印の番号は、同じ key で使い直さない（`SendMark`） | NumbersRestartPerGeneration、BeginTakesNumberEarly、写し（番号） | |
 | 一度も無かった記録は `Missing`（`StoredRefresh::Missing`） | BeginInsertsAbsentKey | |
 | 保存は排他を持つ間に呼ばれ、保持中の書き込み（印・保存・失効の効き）は他の口に見える（Claude の読み） | 保持中の drop まで見せない模擬（held の 4 件） | 行の lock で別の口が待つ形 |
+
+## ログアウトの保存の口（`SessionLogoutStore`。`session_logout.rs`。#8052）
+
+型の doc の義務を見る試験は `entry/logout.rs`（模擬だけ）。失効後の記録が有効に戻らないことと、失敗で Provider へ出ないことを見る。
+失効と取り出しの原子性を破る形の対照、別のプロセス、`Err` の後の遅れた確定は見ない。
