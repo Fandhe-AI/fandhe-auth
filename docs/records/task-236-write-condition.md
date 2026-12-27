@@ -57,12 +57,12 @@
 
 - 復旧コード・passkey の追加・招待の挟むケースは、何も反映しない `Retryable` を許す。何も変わっていないことを確かめてから、同じ条件の普通の操作を上限つき（`save_retrying`）で呼び直し、その結果で判定する。上の「`Retryable` を許さず」はこの形に改めた。偽の実装に、書かずに返す形（通る）と、書いて返す形・返し続ける形（落ちる）を足した。招待の偽の実装は、書かない形と書く形の 2 つ。
 - 値の入れ替えで成功するケース（復旧コードと passkey）は、書き込みが反映されたことを読み返す。書かずに成功を返す偽の実装が落ちる。
-- 個別失効の挟むケースは、`Retryable` のときに、対象宛ての通知と失効の時刻の記録が増えていないことを読み返す。表の境界に `SessionRevocationReadBack` と `SessionNoticeTargetSeed` を足した（`suite::session` の境界には既にある）。
+- 個別失効の挟むケースは、`Retryable`・拒否のときに、対象宛ての通知と失効の時刻の記録が増えていないことを読み返す。表の境界に `SessionRevocationReadBack` と `SessionNoticeTargetSeed` を足した（`suite::session` の境界には既にある）。
 - passkey の追加と個別失効に、書き込みを先に始める逆順の試験を足した（`drive_write_first`。`acting_change` の doc と CHANGELOG の移行にも書いた）。
 - `drive` は、待つ接続を `pg_blocking_pids` の相手で特定し（2 本以上は不合格）、確定の後の待ちに 30 秒の上限を置く。
 - 競合の試験の復旧コードの秘密部は `SecretString` で持つ。偽の実装のセッション ID は `SessionId` で持つ。`expect_not_accepted` は保存先の誤りを別の文にする。
 
-検証（2026-12-27。対象はこの PR の直しの後の版で、commit は流した時点で未定。参照実装・試験専用の実装の確認で、組込み先の合格にも確定にも数えない。`ACPT-7`）:
+検証（2026-12-27。対象はこの PR の直しの後の版で、同じ内容を `d31a365a` としてコミットした。参照実装・試験専用の実装の確認で、組込み先の合格にも確定にも数えない。`ACPT-7`）:
 
 - `--ignored` の `recovery_code_session_race_pg`（4 件）・`credential_additional_pg`（3 件）・`session_own_revoke_pg`（7 件）・`session_contract_pg`（16 件）・`recovery_code_contract_pg`（4 件）・`invitation_contract_pg`（7 件）は全て通った。足した逆順の試験 2 件は 5 回繰り返して全て通った。
 - 手元の変異（コミットしていない）: passkey の追加と個別失効の確認と書き込みを 2 つのトランザクションに分けると、足した逆順の試験が落ちる。このとき passkey の追加の表は全て通り、個別失効の表は挟むケースを通る（同時のケースだけが落ちる）。`LOCK_ACTING` の `FOR SHARE OF s` を外す変異と `LOCK_OWN_SESSIONS` の `FOR UPDATE OF s` を外す変異は、直しの後の版でも落ちる。

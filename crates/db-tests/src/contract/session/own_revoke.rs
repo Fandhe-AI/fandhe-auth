@@ -516,7 +516,7 @@ async fn effects<S: SessionRevocationReadBack>(
         .map_err(|_| "read back failed".to_owned())
 }
 
-/// 何も反映しないはずの `Retryable` が、記録・通知を増やしていないこと。
+/// 失効させなかった結果（拒否と `Retryable`）が、記録・通知を増やしていないこと。
 async fn expect_nothing_written<S: SessionRevocationReadBack>(
     store: &S,
     target: &SessionId,
@@ -524,8 +524,8 @@ async fn expect_nothing_written<S: SessionRevocationReadBack>(
     before: &SessionRevocationEffects,
     stage: &str,
 ) -> Result<(), String> {
-    if *got == Err(StoreError::Retryable) && effects(store, target).await? != *before {
-        return Err(format!("{stage}: retryable wrote records or notices"));
+    if got.is_err() && effects(store, target).await? != *before {
+        return Err(format!("{stage}: refusal wrote records or notices"));
     }
     Ok(())
 }
@@ -558,7 +558,7 @@ where
         // 挟む操作は失効の時刻の記録も、対象宛ての通知も書かない。
         let before = effects(store, &target.id).await?;
         let got = revoke_interleaved(store, 7, 2, &current.id, change).await?;
-        expect_nothing_written(store, &target.id, &got, &before, "interleaved retryable").await?;
+        expect_nothing_written(store, &target.id, &got, &before, "interleaved refusal").await?;
         let stage = "interleaved revocation";
         expect_live(store, &target, true, stage).await?;
         expect_lost(got, &unknown, stage)?;
@@ -601,7 +601,7 @@ where
         // 挟む操作は失効の時刻の記録も、対象宛ての通知も書かない。
         let before = effects(store, &target.id).await?;
         let got = revoke_interleaved(store, 8, 2, &current.id, change).await?;
-        expect_nothing_written(store, &target.id, &got, &before, "interleaved retryable").await?;
+        expect_nothing_written(store, &target.id, &got, &before, "interleaved refusal").await?;
         expect_live(store, &current, false, "renewed value").await?;
         if got == Ok(OwnSessionRevoked::Other) {
             let revocation = SessionRevocation::new(current.id.clone(), CREATED + 1);

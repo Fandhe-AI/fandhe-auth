@@ -58,6 +58,8 @@ enum Mode {
     RecordsThenRetryable,
     /// 競合で負けた側が、失効させず通知だけを書いて `Retryable` を返す。
     NotifiesThenRetryable,
+    /// 競合で負けた側が、失効させず通知だけを書いて拒否を返す。
+    NotifiesThenRefuses,
 }
 
 struct Row {
@@ -192,10 +194,12 @@ impl Fake {
         if self.mode == Mode::RecordsThenRetryable {
             self.records.lock().unwrap().push(change.at_ms());
         }
-        if self.mode == Mode::NotifiesThenRetryable
-            && let Some(x) = rows
-                .iter()
-                .find(|x| same(x.handle.as_ref(), change.handle().as_str()))
+        if matches!(
+            self.mode,
+            Mode::NotifiesThenRetryable | Mode::NotifiesThenRefuses
+        ) && let Some(x) = rows
+            .iter()
+            .find(|x| same(x.handle.as_ref(), change.handle().as_str()))
         {
             self.notices.lock().unwrap().push(x.id.clone());
         }
@@ -230,7 +234,8 @@ impl Fake {
             Mode::RetryableOnConflict
             | Mode::AppliesThenRetryable
             | Mode::RecordsThenRetryable
-            | Mode::NotifiesThenRetryable => {
+            | Mode::NotifiesThenRetryable
+            | Mode::NotifiesThenRefuses => {
                 let mut rows = self.rows.lock().unwrap();
                 if !held {
                     Err(refused())
@@ -241,7 +246,11 @@ impl Fake {
                         self.revoke_target(&mut rows, change)?;
                     }
                     self.leak(&rows, change);
-                    Err(StoreError::Retryable)
+                    if self.mode == Mode::NotifiesThenRefuses {
+                        Err(refused())
+                    } else {
+                        Err(StoreError::Retryable)
+                    }
                 }
             }
             _ => self.revoke_own(change),
@@ -580,11 +589,12 @@ fn accepting_a_duplicate_handle_is_detected() {
     assert_eq!(failed_at(Mode::AcceptsDuplicateHandle), vec![1, 2]);
 }
 
-// 失効させずに記録・通知だけを残す `Retryable` は、挟むケースの読み返しで落ちる。
+// 失効させずに記録・通知だけを残す `Retryable`・拒否は、挟むケースの読み返しで落ちる。
 #[test]
-fn a_retryable_that_leaves_records_or_notices_is_detected() {
+fn a_refusal_that_leaves_records_or_notices_is_detected() {
     assert_eq!(failed_at(Mode::RecordsThenRetryable), vec![7, 8]);
     assert_eq!(failed_at(Mode::NotifiesThenRetryable), vec![7, 8]);
+    assert_eq!(failed_at(Mode::NotifiesThenRefuses), vec![7, 8]);
 }
 
 #[test]
