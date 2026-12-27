@@ -176,6 +176,18 @@
 - `crates/core/src/external_login/strength_isolation_tests.rs`: 型の試験と関門の試験
 - `crates/core/tests/external_strength_scan.rs`: 静的な走査（E1〜E4）と陰性対照
 
+### 走査が見るもの
+
+| 印 | 内容 |
+| --- | --- |
+| E1 | 強度の語を持つのは判定の 2 ファイルだけ |
+| E2 | 外部ログインと外部アサーションの module に、鮮度の起点を作る語と `ActiveAuthentication::Verified` が無い |
+| E3 | 対象の 14 ファイル（関門・セッション・操作の入口と、`db_contract/session.rs`・`session_record.rs`・`session_auth.rs`）に外部の側の語が無い。`external_login`・`external_assertion` は部分一致でも見る。step-up の判定と代用の `auth_time` の入口の語も含む |
+| E3 | 関門と起点の更新の語（`require_fresh`・`check_recent_auth`・`resolve_session`・`SessionHolder` など 9 語）を本番部に持つファイルは、全て対象の表にある。対象の各ファイルの本番部に目印の定義が残る |
+| E4 | `ActiveAuthentication::Verified` の出現と、`auth_time` を入れる構築（`at_login`・`SessionReauthentication::new`・`SessionRenewal::new`・`SessionAuthentication::new`）の（ファイル, 件数）を固定する。`at_login_without_active_auth` は起点を入れないので数えない |
+
+`PrincipalSessionSummary::new` も `auth_time` を受けるが、一覧の表示の値で関門は読まないので E4 で数えない。
+
 ### `IDLK-17` の節ごとの受け持ち
 
 | `IDLK-17` の節 | 受け持ち |
@@ -201,24 +213,40 @@
 
 `ExternalStrength` を受ける関数を関門に足す変異は、型の可視性でコンパイルできない。この形の検出は走査の陰性対照で確かめた。
 
+監査の後に足した検査は、次の変異を同時に一時的に入れて 3 件が不合格になることを確かめ、戻した。
+
+| 変異 | 結果 |
+| --- | --- |
+| 対象の表に無いファイル（module に含めない `.rs`）に `require_fresh` を書く | E3 の表の網羅の試験が不合格 |
+| 同じファイルに `SessionRecord::at_login` を書く | E4 の構築の試験が不合格 |
+| `reauth_gate.rs` に名前へ `external_login` を含む関数を足す | E3 の語の試験が不合格 |
+
+全ての外部の語と対象の全ファイルの組、9 語の関門の語、目印の削除、各構築の追加は、ソースの写しへの陰性対照で確かめる。
+
 ### 流した確認
+
+監査の指摘を直した後に流した。
 
 | コマンド | 結果 |
 | --- | --- |
 | `cargo test -p fandhe-auth-core --locked --lib strength` | 27 passed・0 failed |
-| `cargo test -p fandhe-auth-core --locked --test external_strength_scan --test recovery_means_scan --test important_operation_gate_scan --test free_text_judgement_scan` | 失敗 0（26 passed） |
-| `cargo test -p fandhe-auth-core --locked --lib stale_session_tests` | 27 passed・0 failed |
-| `make build`・`make test`・`make lint`・`make check`・`make secret-scan` | 終了コード 0（`make test` は 7395 passed・0 failed・354 ignored） |
-| `make api-diff` | 未検証（`cargo-public-api` が無く終了コード 2） |
+| `cargo test -p fandhe-auth-core --locked --test external_strength_scan --test recovery_means_scan --test important_operation_gate_scan --test free_text_judgement_scan` | 失敗 0（12・8・4・8 passed） |
+| `cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings`・`cargo fmt --check` | 終了コード 0 |
+| `make check`・`make secret-scan` | 終了コード 0 |
+| `make build`・`make test`・`make lint`・`make api-diff` | 未検証（指摘を直した後は流していない） |
 
-`security-auditor` は流していない（実装者の自己確認）。
+### 監査
+
+AI による一次監査で中 3 件・低 4 件が出た（安全の確定ではない。`CG-2`）。中の 3 件（step-up と代用の `auth_time` の語、対象の表の網羅、起点の構築の固定）と
+低の 3 件（目印の確認、対照の拡張、`db_contract` の 2 ファイルの追加）を直した。残る低 1 件は、冒頭と「残り」に限界として書いてある。直した後の再監査はしていない。
 
 ### 残り
 
 - 強度の判定を本番から呼ぶ結線は無い。受け先は #8018 で未決で、この段で受けたとは扱わない。
 - 受け入れ条件は判定の関数と隔離の試験の範囲で示したもので、外部ログインの完了を通した確認ではない。
 - 本番の外部ログインの完了が `ActiveAuthentication::Absent` を渡すことは、入口ができた後に確かめる（#7168・#5478）。
-- 走査は発見的で、別名・`use` した列挙子・マクロ・表に無い語は見えない。core の外（組込み先）が `SessionRecord::at_login` を直接呼ぶことも見えない。
+- 走査は発見的で、別名・`use` した列挙子・`Self::new`・マクロ・表に無い語は見えない。core の中の `at_login` の呼び出しは E4 で見るが、core の外（組込み先）が直接呼ぶことは見えない。
+- 関門の語を呼ばずに新しいファイルに足した重要な操作の入口は、E3 の対象にならない（`session_authentication` を直接読む形を含む）。
 - `IDLK-17` の信頼の設定を満たす場合の扱いには〔未決〕の文が残り、試験は `IDLK-24`・`D-2026-10-30-3` の厳しい側を固定した。
 - 契約テストと全体の確認は 6/6（#5536）、人のセキュリティレビューは `TASK-83`。
 - `IDLK-17` は検討中のまま。試験は〔モック〕と静的な走査の範囲で、確定の根拠にしない（`ACPT-7`・`CG-2`）。

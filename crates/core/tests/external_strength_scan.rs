@@ -1,11 +1,13 @@
 //! 外部の認証強度が再認証の関門と鮮度の起点へ届かないことの走査（`IDLK-17`・`IDLK-24`・`PLG-16`）。
 //!
 //! 見るもの: E1 強度の語を持つファイル。E2 外部ログインの module に鮮度の起点を作る語が無い。
-//! E3 関門・セッション・操作の入口に外部の側の語が無い。E4 `ActiveAuthentication::Verified` の出現。
+//! E3 関門・セッション・操作の入口に外部の側の語が無い（関門の語を持つファイルが対象の表に揃うことを含む）。
+//! E4 `ActiveAuthentication::Verified` と、`auth_time` を入れる構築の出現。
 //! 対象は core の `src` の本番部（行コメント・`#[cfg(test)]` の項目・試験のファイルを除く）。
 //! 強度の判定を結線するときは E1 を、passkey のログインの入口を足すときは E4 を意図して直す。E2・E3 は緩めない。
 //!
-//! 限界: 発見的な走査で、別名・`use` した列挙子・マクロ・表に無い語・core の外の呼び出しは見えない。
+//! 限界: 発見的な走査で、別名・`use` した列挙子・`Self::new`・マクロ・表に無い語・core の外の呼び出しは見えない。
+//! 関門の語を呼ばずに新しいファイルに足した重要な操作の入口は、E3 の対象にならない。
 //! 合格で `IDLK-17` を満たした・確定したことにせず（`ACPT-7`）、人のレビュー（`TASK-83`）の代わりにならない。
 
 use std::collections::BTreeMap;
@@ -44,22 +46,45 @@ const FRESHNESS_WORDS: [&str; 7] = [
 
 const VERIFIED: &str = "ActiveAuthentication::Verified";
 
-const GATE_FILES: [&str; 11] = [
-    "reauth_gate.rs",
-    "reauth_gate/window.rs",
-    "reauth_gate/rejection.rs",
-    "session_value.rs",
-    "passkey_add.rs",
-    "passkey_delete.rs",
-    "recovery_code_reissue.rs",
-    "contact_change.rs",
-    "invitation_issue.rs",
-    "api_key/flow.rs",
-    "api_key/session_gate.rs",
+/// E3 の対象と、本番部に残るはずの定義（取り出しが消しすぎていないことの目印。末尾寄りを選ぶ）。
+const GATE_FILES: [(&str, &str); 14] = [
+    ("reauth_gate.rs", "fn require_fresh<"),
+    ("reauth_gate/window.rs", "fn as_millis("),
+    ("reauth_gate/rejection.rs", "fn fold("),
+    ("session_value.rs", "fn reauthenticate_session<"),
+    ("passkey_add.rs", "fn finish_passkey_add<"),
+    ("passkey_delete.rs", "fn delete_passkey_with_session<"),
+    (
+        "recovery_code_reissue.rs",
+        "fn reissue_recovery_codes_with_session<",
+    ),
+    ("contact_change.rs", "fn change_contact_with_session<"),
+    ("invitation_issue.rs", "fn issue_invitation_with_session<"),
+    ("api_key/flow.rs", "fn to_issue_failure("),
+    ("api_key/session_gate.rs", "fn check_recent_auth("),
+    ("db_contract/session.rs", "fn list_principal_sessions("),
+    ("db_contract/session_record.rs", "enum SessionRecordColumn"),
+    (
+        "db_contract/session_auth.rs",
+        "struct SessionAuthentication",
+    ),
 ];
 
-// このほかに `External` で始まる識別子と E1 の語も外部の側とする。
-const EXTERNAL_WORDS: [&str; 8] = [
+/// 関門と起点の更新の語。本番部に持つファイルは全て [`GATE_FILES`] に載せる。
+const GATE_WORDS: [&str; 9] = [
+    "require_fresh",
+    "check_recent_auth",
+    "resolve_session",
+    "SessionHolder",
+    "ReauthGateRefusal",
+    "record_passkey_reauthentication",
+    "reauthenticate_session",
+    "record_session_reauthentication",
+    "renew_session_value",
+];
+
+// このほかに `External` で始まる識別子、`EXTERNAL_PARTS` を含む識別子、E1 の語も外部の側とする。
+const EXTERNAL_WORDS: [&str; 12] = [
     "EvidenceKind",
     "AuthEvidence",
     "StepUpSatisfied",
@@ -68,6 +93,20 @@ const EXTERNAL_WORDS: [&str; 8] = [
     "SessionOrigin",
     "oidc_strength",
     "saml_strength",
+    "check_step_up_result",
+    "reauth_check",
+    "decide_session_auth_time",
+    "SessionAuthTime",
+];
+
+/// 型名・関数名の一部に現れる外部の側の語。
+const EXTERNAL_PARTS: [&str; 2] = ["external_login", "external_assertion"];
+
+/// `auth_time` を入れる公開の構築。ほかに識別子 `at_login` を数える。
+const ORIGIN_CONSTRUCTORS: [&str; 3] = [
+    "SessionReauthentication::new",
+    "SessionRenewal::new",
+    "SessionAuthentication::new",
 ];
 
 const MIN_SCANNED_FILES: usize = 100;
@@ -186,20 +225,70 @@ fn freshness_in_external_modules(files: &BTreeMap<String, String>) -> Vec<(&str,
     out
 }
 
+fn is_external(word: &str) -> bool {
+    word.starts_with("External")
+        || EXTERNAL_WORDS.contains(&word)
+        || STRENGTH_WORDS.contains(&word)
+        || EXTERNAL_PARTS.iter().any(|part| word.contains(part))
+}
+
 /// E3: 関門・セッション・操作の入口にある外部の側の (ファイル, 語)。対象が無ければ失敗する。
 fn external_words_in_gates(files: &BTreeMap<String, String>) -> Vec<(&str, &str)> {
     let mut out = Vec::new();
-    for rel in GATE_FILES {
+    for (rel, _) in GATE_FILES {
         let src = files.get(rel).unwrap_or_else(|| panic!("{rel} が無い"));
-        let found = idents(src).find(|w| {
-            w.starts_with("External") || EXTERNAL_WORDS.contains(w) || STRENGTH_WORDS.contains(w)
-        });
-        if let Some(word) = found {
+        if let Some(word) = idents(src).find(|w| is_external(w)) {
             out.push((rel, word));
         }
     }
     out
 }
+
+/// E3: 関門の語を持つのに [`GATE_FILES`] に無いファイル。
+fn unlisted_gate_users(files: &BTreeMap<String, String>) -> Vec<&str> {
+    files
+        .iter()
+        .filter(|(rel, _)| !GATE_FILES.iter().any(|(gate, _)| gate == rel))
+        .filter(|(_, src)| idents(src).any(|w| GATE_WORDS.contains(&w)))
+        .map(|(rel, _)| rel.as_str())
+        .collect()
+}
+
+/// E3: 本番部から目印の定義が消えた対象のファイル。
+fn gate_files_without_marker(files: &BTreeMap<String, String>) -> Vec<&str> {
+    GATE_FILES
+        .iter()
+        .filter(|(rel, marker)| !files.get(*rel).is_some_and(|src| src.contains(marker)))
+        .map(|(rel, _)| *rel)
+        .collect()
+}
+
+/// E4: `auth_time` を入れる構築の (語, ファイル, 件数)。`at_login` は定義も数える。
+fn origin_sites(files: &BTreeMap<String, String>) -> Vec<(&str, &str, usize)> {
+    let mut out = Vec::new();
+    for (rel, src) in files {
+        let n = idents(src).filter(|w| *w == "at_login").count();
+        if n > 0 {
+            out.push(("at_login", rel.as_str(), n));
+        }
+        for needle in ORIGIN_CONSTRUCTORS {
+            let n = src.matches(needle).count();
+            if n > 0 {
+                out.push((needle, rel.as_str(), n));
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// 本番部の現在の起点の構築。足すときは、外部の側の時刻が入らないことを確かめて意図して直す。
+const ORIGIN_SITES: [(&str, &str, usize); 4] = [
+    ("SessionReauthentication::new", "session_value.rs", 1),
+    ("SessionRenewal::new", "session_value.rs", 1),
+    ("at_login", "db_contract/session_record.rs", 2),
+    ("at_login", "session_value.rs", 1),
+];
 
 /// E4: `ActiveAuthentication::Verified` の (ファイル, 件数)。
 fn verified_sites(files: &BTreeMap<String, String>) -> Vec<(&str, usize)> {
@@ -224,7 +313,25 @@ fn idlk_17_external_modules_create_no_freshness_origin() {
 
 #[test]
 fn idlk_17_gates_and_sessions_take_nothing_from_the_external_side() {
-    assert_eq!(external_words_in_gates(&sources()), Vec::new());
+    let files = sources();
+    assert_eq!(gate_files_without_marker(&files), Vec::<&str>::new());
+    assert_eq!(external_words_in_gates(&files), Vec::new());
+}
+
+#[test]
+fn idlk_17_every_file_using_the_gate_is_scanned() {
+    let files = sources();
+    assert!(files.len() >= MIN_SCANNED_FILES, "走査数: {}", files.len());
+    assert_eq!(
+        unlisted_gate_users(&files),
+        Vec::<&str>::new(),
+        "GATE_FILES に足す"
+    );
+}
+
+#[test]
+fn idlk_24_origin_constructors_appear_only_at_the_known_sites() {
+    assert_eq!(origin_sites(&sources()), ORIGIN_SITES);
 }
 
 // 1 件は確立の入口の分岐。本番部に `Verified` を渡す呼び出しは無い。
@@ -285,4 +392,79 @@ fn scanner_ignores_words_in_test_items() {
     for rel in ["reauth_gate.rs", "external_login.rs"] {
         assert_eq!(inject(&original, rel, code), original, "{rel}");
     }
+}
+
+// 陰性対照: 全ての外部の語を、全ての対象のファイルの写しに足すと検出する。
+#[test]
+fn scanner_detects_every_external_word_in_every_gate_file() {
+    let sources = sources();
+    let gates: BTreeMap<String, String> = GATE_FILES
+        .iter()
+        .map(|(rel, _)| ((*rel).to_owned(), sources[*rel].clone()))
+        .collect();
+    let extra = [
+        "ExternalIdentityKey",
+        "begin_external_login",
+        "verify_external_assertion",
+    ];
+    for word in EXTERNAL_WORDS
+        .iter()
+        .chain(&STRENGTH_WORDS)
+        .chain(&EXTERNAL_PARTS)
+        .chain(&extra)
+    {
+        for (rel, _) in GATE_FILES {
+            let files = inject(&gates, rel, &format!("fn f() {{ {word}(); }}\n"));
+            assert_eq!(external_words_in_gates(&files), [(rel, *word)]);
+        }
+    }
+}
+
+// 陰性対照: 対象の表に無いファイルが関門の語を持つと検出する。試験の項目の中は数えない。
+#[test]
+fn scanner_detects_an_unlisted_gate_user() {
+    let mut original = sources();
+    let new = "new_important_operation.rs";
+    original.insert(new.to_owned(), String::new());
+    for word in GATE_WORDS {
+        let files = inject(&original, new, &format!("fn f() {{ {word}(); }}\n"));
+        assert_eq!(unlisted_gate_users(&files), [new], "{word}");
+        let code = format!("#[cfg(test)]\nfn t() {{\n    {word}();\n}}\n");
+        assert_eq!(inject(&original, new, &code), original, "{word}");
+    }
+}
+
+// 陰性対照: 目印の定義が本番部から消えた写し・ファイルが無い写しを検出する。
+#[test]
+fn scanner_detects_a_truncated_gate_file() {
+    let original = sources();
+    for (rel, marker) in GATE_FILES {
+        let mut files = original.clone();
+        let src = files.get_mut(rel).expect("対象");
+        *src = src.replace(marker, "");
+        assert_eq!(gate_files_without_marker(&files), [rel]);
+        files.remove(rel);
+        assert_eq!(gate_files_without_marker(&files), [rel]);
+    }
+}
+
+// 陰性対照: 起点の構築を足した写しは表と合わない。起点を入れない構築は数えない。
+#[test]
+fn scanner_detects_a_new_origin_constructor() {
+    let original = sources();
+    let rel = "external_login.rs";
+    for needle in ORIGIN_CONSTRUCTORS
+        .iter()
+        .copied()
+        .chain(["SessionRecord::at_login"])
+    {
+        let files = inject(&original, rel, &format!("fn f() {{ {needle}(); }}\n"));
+        let word = needle.trim_start_matches("SessionRecord::");
+        let mut expected = ORIGIN_SITES.to_vec();
+        expected.push((word, rel, 1));
+        expected.sort_unstable();
+        assert_eq!(origin_sites(&files), expected, "{needle}");
+    }
+    let code = "fn f() { SessionRecord::at_login_without_active_auth(); }\n";
+    assert_eq!(origin_sites(&inject(&original, rel, code)), ORIGIN_SITES);
 }
