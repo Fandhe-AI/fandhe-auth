@@ -44,7 +44,9 @@ fn email_only_links(
     cases
         .iter()
         .filter(|i| {
-            let matches = dir.iter().any(|(p, c)| p == target && *c == i.email);
+            let matches = dir
+                .iter()
+                .any(|(p, c)| p == target && c.as_str() == i.email.as_str());
             matches && resolver(i).as_ref() == Some(target)
         })
         .count()
@@ -144,7 +146,7 @@ fn idlk4_email_matching_resolver_is_detected() {
     let dir = directory();
     let by_email = |i: &Incoming| {
         dir.iter()
-            .find(|(_, c)| *c == i.email)
+            .find(|(_, c)| c.as_str() == i.email.as_str())
             .map(|(p, _)| p.clone())
     };
     assert_eq!(email_only_links(by_email, &cases, &who(P)), 3 * CASES);
