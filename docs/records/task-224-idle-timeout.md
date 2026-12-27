@@ -103,3 +103,12 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 - 版: 上の「0.0.6 に上げた」は、並行の PR が先に 0.0.6〜0.0.8 へ上げたので使わない。`main` を取り込んで版を `main` と同じにした状態で差分検査を流してから、1 つ上げ直す（`AGENTS.md` の 2026-12-25 の追記・`task-717-version-bump.md`）。
 - 差分検査（`cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor`、0.52.0）: base `8c97f7570f0806276974d81968dee6e262f7abc5`（`main`。0.0.8）・head `c8aedbc03682bd9b422f0c9f17abe85459e15938`（版を上げる前。0.0.8）で、core は `SessionRecord::at_login`・`at_login_without_active_auth` の引数の数の変化（`method_parameter_count_changed`）だけ。secret・db-tests・client・plugin-oidc は 0 件。意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に書いた。その後に 0.0.9 へ上げた。上げた後の結果は PR 本文に書く（この記録は自分自身の head を書けない）。
 - 版を上げると CI の `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。この低下を受け入れるかは人が判断する。
+
+### 最終の確かめと監査の 4 回目（2026-12-27。上の文は記録した時点のもの）
+
+- 対象は `64b718fd8a2a41368ea84fe4d040c6463951fbaa`（`main` の `8c97f7570` を取り込み、版を 0.0.9 に上げた形）。その後に変えたのはこの記録だけ。
+- `make check` の中身の 16 種・`make lint`・`make secret-scan`・`make secret-expose`（呼び出しの総数 201）は終了コード 0。7 crate の試験は合格 6293・不合格 0・ignored 305。
+- `adapter-pg` の Docker の全件（116 ファイルを 2 回に分けて流した）は合格 296・不合格 1。不合格は `refresh_deadlock_repro_pg`（直す前の形で deadlock が起きることの再現）で、deadlock が 0 件だった。単独で 4 回流し直すと 4 回とも合格（134・114・85・168 件）。直す前の形は試験の中の非公開の保存先にだけあり、この変更はそのロックの取り方を変えていない。
+- `outbox_lease_sigkill_pg` は今回は合格した（#8102 の現象は出なかった）。
+- 件数: `suite::session` は 18 表 67 件（一覧の表が 4 件から 5 件になった。上の 66 件はその前の数）。
+- 監査（AI による一次監査。`CG-2`）の 4 回目は、この変更の分が高 0・中 0・低 3、以前からの中が 3（上の 3 件で、悪化なし）。
