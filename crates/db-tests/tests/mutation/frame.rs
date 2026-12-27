@@ -73,6 +73,10 @@ pub enum Shape {
     CountsOtherPrincipals,
     /// 解除の残る認証手段の数え方に、有効と確認していない接続の連結も含める（IDLK-8）。
     CountsUnconfirmedConnection,
+    /// 解除の排他区間の再判定が、接続の有効を見ずに残る行を数える（IDLK-8・IDLK-20）。
+    RecheckCountsInactive,
+    /// 解除が競合を検知すると、残る手段を数え直さずに拒否する（IDLK-8・IDLK-20）。
+    RejectsOnConflict,
     /// 解除が本人を見ず、鍵だけで行を消す（THRT-25・AUDB-74）。
     UnlinksByKeyOnly,
     /// 連結が本人の有効を見ない（AUDB-74）。
