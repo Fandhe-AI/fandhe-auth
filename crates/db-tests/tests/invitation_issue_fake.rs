@@ -80,6 +80,16 @@ enum Mode {
     ChecksContactFirst,
     /// 重複で拒否しても記録を残す。
     RecordsRefusedContact,
+    /// 同じ値の再発行を拒否しつつ、招待の連絡先を新しいものに書き換え、元の連絡先も使用済みに残す。
+    RewritesContactOnDuplicate,
+    /// 同じ値の再発行を拒否しつつ、招待の連絡先の元の値だけを小文字に書き換える。
+    LowercasesContactOnDuplicate,
+    /// 同じ値の再発行を拒否しつつ、消費済みの招待を未消費に戻す。
+    RevivesConsumedOnDuplicate,
+    /// 次の発行で、同じ発行者の未消費の招待を消す。
+    DropsPreviousUnconsumed,
+    /// 正しい別の実装: 同じ連絡先の未消費の招待があれば発行を拒否する。
+    RefusesUnconsumedContact,
 }
 
 struct Session {
@@ -97,6 +107,7 @@ struct Invitation {
     contact: String,
     expires_at_ms: i64,
     consumed: bool,
+    issuer: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -216,21 +227,50 @@ impl Fake {
                     contact: address.as_str().to_owned(),
                     expires_at_ms: issuance.expires_at_ms(),
                     consumed: false,
+                    issuer: acting.principal().as_bytes().to_vec(),
                 });
             }
             return Err(rejected(Rejection::AlreadyRegistered));
         }
+        if self.mode == Mode::RefusesUnconsumedContact
+            && t.invitations
+                .iter()
+                .any(|i| !i.consumed && same(&i.contact))
+        {
+            return Err(rejected(Rejection::AlreadyRegistered));
+        }
         if let Some(at) = found {
-            if self.mode != Mode::Overwrites {
-                return Err(rejected(Rejection::AlreadyRegistered));
+            match self.mode {
+                Mode::Overwrites => {
+                    t.invitations.remove(at);
+                }
+                Mode::RewritesContactOnDuplicate => {
+                    let new = address.as_str().to_owned();
+                    let old = std::mem::replace(&mut t.invitations[at].contact, new);
+                    t.principals.push((Vec::new(), old));
+                    return Err(rejected(Rejection::AlreadyRegistered));
+                }
+                Mode::LowercasesContactOnDuplicate => {
+                    t.invitations[at].contact.make_ascii_lowercase();
+                    return Err(rejected(Rejection::AlreadyRegistered));
+                }
+                Mode::RevivesConsumedOnDuplicate => {
+                    t.invitations[at].consumed = false;
+                    return Err(rejected(Rejection::AlreadyRegistered));
+                }
+                _ => return Err(rejected(Rejection::AlreadyRegistered)),
             }
-            t.invitations.remove(at);
+        }
+        if self.mode == Mode::DropsPreviousUnconsumed {
+            t.invitations
+                .retain(|i| i.consumed || i.issuer != acting.principal().as_bytes());
         }
         t.invitations.push(Invitation {
             secret: secret.clone(),
             contact: issuance.contact().as_str().to_owned(),
             expires_at_ms: issuance.expires_at_ms(),
             consumed: false,
+            issuer: acting.principal().as_bytes().to_vec(),
         });
         let written = match self.mode {
             Mode::DropsRecord => 0,
@@ -351,6 +391,7 @@ impl InvitationInterruptedIssue for Fake {
                 contact: change.contact().as_str().to_owned(),
                 expires_at_ms: change.expires_at_ms(),
                 consumed: false,
+                issuer: change.acting_session().principal().as_bytes().to_vec(),
             });
         }
         unknown()
@@ -410,9 +451,15 @@ impl InvitationIssueReadBack for Fake {
 }
 
 impl InvitationReadBack for Fake {
-    async fn read_redeemed_contact(&self, _: &PrincipalId) -> Result<Option<String>, StoreError> {
-        // 発行の表は読まない。成功と読まれる値は返さない。
-        Err(StoreError::Unknown)
+    async fn read_redeemed_contact(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<Option<String>, StoreError> {
+        let t = self.tables.lock().map_err(|_| StoreError::Unknown)?;
+        Ok(t.principals
+            .iter()
+            .find(|(id, c)| id.as_slice() == principal.as_bytes() && !c.is_empty())
+            .map(|(_, c)| c.clone()))
     }
 
     fn count_redemption_effects(
@@ -630,6 +677,69 @@ fn failed(mode: Mode) -> Vec<&'static str> {
         .filter(|o| o.failure().is_some())
         .map(|o| o.id())
         .collect()
+}
+
+/// 不合格になったケースの ID と理由。
+fn reasons(mode: Mode) -> Vec<(&'static str, String)> {
+    let table = issue_cases::<Fake>();
+    let run = block_on(run_cases(
+        "fake",
+        || Fake {
+            mode,
+            tables: Mutex::default(),
+        },
+        &table,
+    ));
+    assert_eq!(run.executed(), 10);
+    run.outcomes()
+        .iter()
+        .filter_map(|o| o.failure().map(|f| (o.id(), f.to_owned())))
+        .collect()
+}
+
+fn no_overwrite_reason(reason: &str) -> Vec<(&'static str, String)> {
+    vec![("LIFE-7/issue-no-overwrite", reason.to_owned())]
+}
+
+#[test]
+fn rewriting_the_contact_on_a_duplicate_is_detected() {
+    assert_eq!(
+        reasons(Mode::RewritesContactOnDuplicate),
+        no_overwrite_reason("duplicate: stored contact changed")
+    );
+}
+
+#[test]
+fn rewriting_only_the_stored_form_on_a_duplicate_is_detected() {
+    assert_eq!(
+        reasons(Mode::LowercasesContactOnDuplicate),
+        no_overwrite_reason("duplicate: stored contact changed")
+    );
+}
+
+#[test]
+fn reviving_a_consumed_invitation_on_a_duplicate_is_detected() {
+    assert_eq!(
+        reasons(Mode::RevivesConsumedOnDuplicate),
+        no_overwrite_reason("consumed duplicate: no longer consumed")
+    );
+}
+
+#[test]
+fn dropping_the_previous_invitation_is_detected() {
+    assert_eq!(
+        reasons(Mode::DropsPreviousUnconsumed),
+        no_overwrite_reason("second issue: records=2 rows=0")
+    );
+}
+
+#[test]
+fn refusing_an_unconsumed_duplicate_contact_also_passes() {
+    assert_eq!(failed(Mode::RefusesUnconsumedContact), Vec::<&str>::new());
+    assert_eq!(
+        failed_contact(Mode::RefusesUnconsumedContact),
+        Vec::<&str>::new()
+    );
 }
 
 #[test]

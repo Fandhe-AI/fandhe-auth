@@ -503,16 +503,45 @@ where
     })
 }
 
+/// 同じ値の再発行は拒否され、元の招待（期限・連絡先・消費の状態）も、同じ発行者の別の招待も変えない。
 fn no_overwrite<S>(store: &S) -> CaseFuture<'_>
 where
-    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + InvitationReadBack
+        + SessionStore
+        + SessionValueHashSource,
 {
     Box::pin(async move {
         let admin = login(store, principal(3, 1)?).await?;
-        let (value, address) = (secret(), contact()?);
+        // 元の値だけの書き換えも分かるよう、大文字小文字が混ざった形にする。
+        let (value, address) = (secret(), mixed_case_contact()?);
         let before = counts(store, &admin.who, &value).await?;
         if issue(store, &admin.id, &admin.who, NOW, &value, &address, EXPIRES).await? != Ok(()) {
             return Err("issue: not ok".to_owned());
+        }
+        // 別の連絡先の 2 件目。1 件目が残ることを見る。
+        let second = secret();
+        if issue(
+            store,
+            &admin.id,
+            &admin.who,
+            NOW,
+            &second,
+            &contact()?,
+            EXPIRES,
+        )
+        .await?
+            != Ok(())
+        {
+            return Err("second issue: not ok".to_owned());
+        }
+        let after = counts(store, &admin.who, &value).await?;
+        if after != (before.0 + 2, 1) {
+            return Err(format!(
+                "second issue: records={} rows={}",
+                after.0, after.1
+            ));
         }
         let got = issue(
             store,
@@ -528,7 +557,7 @@ where
             return Err("duplicate: not already_registered".to_owned());
         }
         let after = counts(store, &admin.who, &value).await?;
-        if after != (before.0 + 1, 1) {
+        if after != (before.0 + 2, 1) {
             return Err(format!("duplicate: records={} rows={}", after.0, after.1));
         }
         if redeem(store, 3, 1, &value, EXPIRES).await? != refused(Rejection::Expired) {
@@ -537,11 +566,43 @@ where
         if redeem(store, 3, 2, &value, EXPIRES - 1).await? != Ok(()) {
             return Err("duplicate: original not usable".to_owned());
         }
-        // 元の連絡先で登録されたことを、同じ連絡先への発行の拒否で見る（`LIFE-18`）。
+        let created = PrincipalId::new(vec![TAG, 3, 2, 1]).ok_or("principal")?;
+        let stored = store
+            .read_redeemed_contact(&created)
+            .await
+            .map_err(|_| "read back failed".to_owned())?;
+        if stored.as_deref() != Some(address.as_str()) {
+            return Err("duplicate: stored contact changed".to_owned());
+        }
+        // 元の連絡先で登録されたことを、同じ連絡先への発行の拒否でも見る（`LIFE-18`）。
         if issue_contact(store, &admin, &secret(), &address).await?
             != refused(Rejection::AlreadyRegistered)
         {
             return Err("duplicate: contact overwritten".to_owned());
+        }
+        // 消費済みの招待と同じ値の再発行は、招待を未消費に戻さない。
+        let kept = counts(store, &admin.who, &value).await?;
+        let got = issue(
+            store,
+            &admin.id,
+            &admin.who,
+            NOW,
+            &value,
+            &contact()?,
+            EXPIRES,
+        )
+        .await?;
+        if got != refused(Rejection::AlreadyRegistered) {
+            return Err("consumed duplicate: not already_registered".to_owned());
+        }
+        if counts(store, &admin.who, &value).await? != kept {
+            return Err("consumed duplicate: something changed".to_owned());
+        }
+        if redeem(store, 3, 3, &value, NOW).await? != refused(Rejection::AlreadyConsumed) {
+            return Err("consumed duplicate: no longer consumed".to_owned());
+        }
+        if redeem(store, 3, 4, &second, EXPIRES - 1).await? != Ok(()) {
+            return Err("second invitation: not usable".to_owned());
         }
         Ok(())
     })
