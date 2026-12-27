@@ -1,5 +1,5 @@
-//! 復旧の開始 `start_recovery` の同時使用と他人のコードの確認（`LIFE-24` の (2)(3)・`AUDB-12`・`THRT-25`）。
-//! Docker が要るので `#[ignore]`。
+//! 復旧の開始 `start_recovery` の同時使用と他人のコードの確認（`LIFE-24` の (2)(3)・`AUDB-12`・`THRT-25`）と、
+//! 再発行の後の旧い組の拒否（`LIFE-28`）。Docker が要るので `#[ignore]`。
 //!
 //! 参照実装での合格で、組込み先の合格にも `LIFE-24` の確定にも数えない（`ACPT-7`）。
 //! 失敗の表示は件数と本人の番号だけで、ID・秘密部の値を出さない（`SECR-23`）。
@@ -9,11 +9,13 @@ mod common;
 use std::sync::Arc;
 
 use common::rand_secret;
+use common::recovery_acting::standard_session;
 use fandhe_auth_adapter_pg::{
-    PgRecoveryCodeStore, PgRecoveryFlowStore, install_recovery_flow_schema,
+    PgRecoveryCodeStore, PgRecoveryFlowStore, install_recovery_flow_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryFlowStore,
+    ActingSessionCondition, ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId,
+    Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeStore, RecoveryFlowStore,
     RecoveryStart, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
@@ -233,5 +235,72 @@ async fn codes_of_other_principals_change_nothing_and_stay_usable() {
     let after = snapshot(&pool).await;
     let added = i64::try_from(FOREIGN_ATTEMPTS).expect("count");
     assert!(after[1] == before[1] + added && after[4] == before[4] + added);
+    running.stop().expect("stops");
+}
+
+// LIFE-28・AUDB-49: 再発行の後は旧い 8 本の開始が全て拒否され、新しい 8 本と別の本人の 8 本は開始できる。
+// 本体の発行の入口は crate 内だけの公開なので、契約の口から再発行する。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn after_a_reissue_only_the_new_codes_start_a_recovery() {
+    let (running, pool) = setup().await;
+    install_session_schema(&pool).await.expect("session schema");
+    let old = seed(&pool, 2).await;
+    let current = standard_session(&pool, &pid(1)).await;
+
+    let new: Vec<Seeded> = (CODES..CODES * 2)
+        .map(|index| Seeded {
+            owner: 1,
+            index,
+            secret: SecretString::new(rand_secret()),
+        })
+        .collect();
+    let codes = new
+        .iter()
+        .map(|c| {
+            let presented = c.presented_by(1);
+            let secret = SecretString::new(c.secret.expose().to_owned());
+            NewRecoveryCode::new(presented.id().clone(), secret).expect("new code")
+        })
+        .collect();
+    let acting = ActingSessionCondition::new(current, T0);
+    let reissue = RecoveryCodeReissue::new(acting, codes).expect("reissue");
+    PgRecoveryCodeStore::new(pool.clone())
+        .reissue_recovery_codes(
+            Recorded::new(reissue, ChangeKind::Revocation).with_kind(ChangeKind::Issuance),
+        )
+        .await
+        .expect("reissued");
+
+    let flow = PgRecoveryFlowStore::new(pool.clone());
+    let before = snapshot(&pool).await;
+    let (old_of_1, other): (Vec<Seeded>, Vec<Seeded>) = old.into_iter().partition(|c| c.owner == 1);
+    let mut rejected = 0;
+    for code in &old_of_1 {
+        if start(&flow, code.presented_by(1)).await == REJECTED {
+            rejected += 1;
+        }
+    }
+    assert!(rejected == usize::from(CODES), "{rejected} rejected");
+    assert!(snapshot(&pool).await == before);
+
+    for (p, set) in [(1, &new), (2, &other)] {
+        let mut ok = 0;
+        for code in set {
+            if start(&flow, code.presented_by(p)).await.is_ok() {
+                ok += 1;
+            }
+        }
+        assert!(ok == usize::from(CODES), "principal {p}: {ok} accepted");
+    }
+    let revoked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND revoked",
+    )
+    .bind(pid(1).as_bytes())
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert!(revoked == i64::from(CODES), "{revoked} revoked");
+    assert!(used_and_sessions_of(&pool, 1).await == (8, 8));
     running.stop().expect("stops");
 }
