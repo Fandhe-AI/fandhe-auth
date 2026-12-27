@@ -24,6 +24,7 @@
 //! - 契約テストを一式で流す対応表と照合は [`grant_suite`]（TASK-609 8/8。仮の対応づけで、充足の根拠にしない）。
 //! - `sub`・`sid` の保存の表は [`pairwise_id::cases`]・[`pairwise_id::use_order::use_order_cases`]・[`pairwise_id::tamper::tamper_cases`]、複数プロセスの枠は [`pairwise_id::race`]（TASK-707 5/8。AUDB-72。結線しない）。
 //! - 墓標の台帳の表は [`tombstone_ledger::cases`]（追記・採番・拒否）と [`ledger_application::cases`]（再適用）（TASK-616 7/8。AUDB-68。結線しない）。
+//! - 台帳の保存先を候補ごとに差し替える組は [`ledger_pair`]（TASK-617 1/8。AUDB-68）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
 
 pub mod audit;
@@ -39,6 +40,7 @@ pub mod identity_link;
 pub mod invitation;
 pub mod issuance;
 pub mod ledger_application;
+pub mod ledger_pair;
 pub mod pairwise_id;
 mod pause;
 pub mod pending_authz;

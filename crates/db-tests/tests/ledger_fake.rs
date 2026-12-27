@@ -1,13 +1,14 @@
 //! 墓標の台帳の契約ケース（TASK-616 7/8。AUDB-68）を、試験専用の偽の実装で確かめる。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもなく、`tests/` の中だけに置く。
-//! 壊した形の一式と変異の枠への登録は TASK-617。
+//! 保存先の候補の差し替え（TASK-617 1/8）も確かめる。壊した形の一式と変異の枠への登録は TASK-617 の後の段。
 
 use fandhe_auth_core::db_contract::{
     LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport,
     LedgerRecord, LedgerSeq, LedgerTarget, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
-use fandhe_auth_db_tests::suite::{self, Report};
+use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
+use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -398,4 +399,126 @@ fn broken_reapplications_fail_the_aimed_case() {
         let report = application_report(mode);
         assert!(failed_ids(&report).contains(&id), "{mode:?} {id}");
     }
+}
+
+/// [`Fake`] と別の型の台帳の候補。番号を鍵にして持ち、101 から 2 つ飛びで採る（欠番は許す）。
+#[derive(Default)]
+struct KeyedLedger(Mutex<BTreeMap<i64, LedgerRecord>>);
+
+impl TombstoneLedger for KeyedLedger {
+    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        YieldOnce(false).await;
+        let change = change_of(entry)?;
+        // 採番と追記は 1 回のロックで行う。
+        let mut records = self.0.lock().expect("lock");
+        let seq = records.keys().next_back().map_or(101, |last| last + 2);
+        let number = LedgerSeq::new(seq).ok_or(StoreError::Unknown)?;
+        let actor = Some(entry.actor().clone());
+        let record = LedgerRecord::new(number, change, actor, entry.at_ms(), Some(entry.writer()));
+        records.insert(seq, record);
+        Ok(number)
+    }
+
+    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        YieldOnce(false).await;
+        let records = self.0.lock().expect("lock");
+        Ok(records.values().next_back().map(LedgerRecord::seq))
+    }
+
+    async fn read_ledger_records_after(
+        &self,
+        after: Option<LedgerSeq>,
+        limit: NonZeroU32,
+    ) -> Result<Vec<LedgerRecord>, StoreError> {
+        YieldOnce(false).await;
+        let limit = usize::try_from(limit.get()).map_err(|_| StoreError::Unknown)?;
+        let records = self.0.lock().expect("lock");
+        Ok(records
+            .values()
+            .filter(|r| Some(r.seq()) > after)
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+}
+
+fn fake_pair(ledger: Mode, application: Mode) -> LedgerPair<Fake, Fake> {
+    LedgerPair::new(Fake::new(ledger), Fake::new(application))
+}
+
+fn keyed_pair() -> LedgerPair<KeyedLedger, Fake> {
+    LedgerPair::new(KeyedLedger::default(), Fake::new(Mode::Correct))
+}
+
+fn case_ids(report: &Report) -> Vec<&'static str> {
+    report
+        .tables()
+        .iter()
+        .flat_map(|(_, run)| run.outcomes())
+        .map(|o| o.id())
+        .collect()
+}
+
+/// 正しい候補の形（不合格 0・台帳 4 件・再適用 3 件）。戻り値はケースの id の並び。
+fn assert_correct(report: &LedgerCandidateReport) -> (Vec<&'static str>, Vec<&'static str>) {
+    report.assert_clean();
+    assert_eq!(report.ledger().executed(), 4);
+    assert_eq!(report.application().executed(), 3);
+    assert_eq!((report.executed(), report.failed()), (7, 0));
+    (case_ids(report.ledger()), case_ids(report.application()))
+}
+
+#[test]
+fn different_candidates_run_the_same_cases() {
+    let fake = block_on(suite::ledger_candidate_report("fake", || {
+        fake_pair(Mode::Correct, Mode::Correct)
+    }));
+    let keyed = block_on(suite::ledger_candidate_report("keyed", keyed_pair));
+    assert_eq!(fake.candidate(), "fake");
+    assert_eq!(keyed.candidate(), "keyed");
+    assert_eq!(assert_correct(&fake), assert_correct(&keyed));
+}
+
+#[test]
+fn a_broken_candidate_fails_only_its_own_report() {
+    let baseline = assert_correct(&block_on(suite::ledger_candidate_report(
+        "keyed", keyed_pair,
+    )));
+
+    let broken_ledger = block_on(suite::ledger_candidate_report("broken-ledger", || {
+        fake_pair(Mode::SplitSeq, Mode::Correct)
+    }));
+    assert_eq!(broken_ledger.candidate(), "broken-ledger");
+    assert!(failed_ids(broken_ledger.ledger()).contains(&"AUDB-68/concurrent-append"));
+    assert_eq!(broken_ledger.application().failed(), 0);
+
+    let broken_application = block_on(suite::ledger_candidate_report("broken-application", || {
+        fake_pair(Mode::Correct, Mode::AppliesAutomatic)
+    }));
+    assert_eq!(broken_application.ledger().failed(), 0);
+    assert_eq!(
+        failed_ids(broken_application.application()),
+        ["ORST-13/automatic-actor-not-applied"]
+    );
+
+    let after = assert_correct(&block_on(suite::ledger_candidate_report(
+        "keyed", keyed_pair,
+    )));
+    assert_eq!(after, baseline);
+}
+
+#[test]
+#[should_panic(expected = "contract tombstone_ledger failed for broken-ledger")]
+fn the_candidate_entry_panics_on_a_broken_ledger() {
+    block_on(suite::ledger_candidate("broken-ledger", || {
+        fake_pair(Mode::SplitSeq, Mode::Correct)
+    }));
+}
+
+#[test]
+#[should_panic(expected = "contract ledger_application failed for broken-application")]
+fn the_candidate_entry_panics_on_a_broken_application() {
+    block_on(suite::ledger_candidate("broken-application", || {
+        fake_pair(Mode::Correct, Mode::AppliesAutomatic)
+    }));
 }

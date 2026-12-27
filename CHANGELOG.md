@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-db-tests` に、台帳の保存先の候補を差し替えて同じ契約テストを流す組 `contract::ledger_pair::LedgerPair` と、候補 1 つに `tombstone_ledger`・`ledger_application` をまとめて流す入口 `suite::ledger_candidate`・`suite::ledger_candidate_report`（報告 `suite::LedgerCandidateReport`）を足した（`TASK-617`・`AUDB-68`）。互換を保つ追加で、ケースと既存の入口は変えていない。名前は仮称で人の確認待ち。
 - `fandhe-auth-client` に、ログアウトで手元の記録の失効の後に Provider の refresh の失効を求める口 `refresh_coalesce::session_logout::SessionLogout` と、保存の口 `SessionLogoutStore` を足した。失効の口は下の `RefreshRevocationPort` を使う（`TASK-325`。#8052）。記録の失効の失敗はログアウトの失敗、Provider の失敗は成立したログアウトの結果 `ProviderRevocation::Failed` で返す。既存の公開 API は変えていない。名前は仮称で人の確認待ち。
 - **破壊的変更**: `fandhe-auth-client` の `SessionRefresher` は、保存を捨てた新しい refresh を Provider で失効させる。失効の口 `RefreshRevocationPort`・`RefreshRevocationFailed` を足し、`run` は Provider の口の型にこの実装を求める。失効を確かめられないときは `SessionRefreshError::SupersededUnrevoked` を返す（`TASK-325`・`OCL-56`・`AUDB-19`・`AUDB-20`）。名前は仮称で人の確認待ち。
   移行: Provider の口の型に `RefreshRevocationPort` を実装する（全セッションを失効させる口はつながない）。`Superseded` だけを見ている分岐に `SupersededUnrevoked` を足す（`#[non_exhaustive]` なのでコンパイルでは気付けない）。保存の層で送り直している `store_renewed` は、その後の不成立を `Err` にする。貸出の期限に失効の口の時間を含める。
