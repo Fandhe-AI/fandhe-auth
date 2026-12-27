@@ -81,3 +81,12 @@
 - 交換で始まる系列に、セッションの失効で `jti` の記録と通知が付くことは契約テストが見ていない。記録と通知を約束するのは `RevocationStore` の通知つきの失効で、
   `session_revoked_token_cases` が使う `SessionStore::revoke_session` は約束しない。足すには表の境界に `RevocationStore` と通知の読み返しを増やす必要があるので、足していない。
 - `crates/db-tests/src/contract/session.rs` の `TODO(TASK-594)` は接続の失効の試験側の口の件で、この PR では触っていない。
+
+版（2026-12-27。`AGENTS.md` の 2026-12-25 の追記・`task-717-version-bump.md`）: 意図した破壊的変更で、版を 0.0.10 から 0.0.11 へ上げた。差分検査は `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor`。
+
+- 版を上げる前（base と同じ 0.0.10）: base `cd46e555c79a8621e90989f4382d4e473cfda188`・head `0f039895879b5450bfb0dd6e5ff021b0a214036f`。
+  - `fandhe-auth-core`: `IssuedTokenSet::refresh_expires_at_ms` の削除（`inherent_method_missing`）と、`IssuedTokenSet::new` の引数の数の変更（`method_parameter_count_changed`）だけ。
+  - `fandhe-auth-db-tests`: `ExchangeInjection` の列挙子 2 つの追加（`enum_variant_added`）と、それによる後ろの列挙子の番号のずれ（`enum_no_repr_variant_discriminant_changed`）だけ。
+  - `fandhe-auth-secret`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc`: 0 件。
+- どれも意図した項目で、`CHANGELOG.md` の「破壊的変更」「移行」に書いた。道具が出さない破壊的変更は、`IssuedTokenSet::new` の戻り値の型、契約の義務の追加、契約テストの表の追加（`LIB-12`）。
+- 版を上げた後の結果は、対象のコミットつきで PR の本文に書く（この記録に自分のコミットは書けない）。版を上げた PR では `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。
