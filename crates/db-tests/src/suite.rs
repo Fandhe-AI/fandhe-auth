@@ -336,6 +336,7 @@ contracts! {
         invitation::issue::issue_cases,
         invitation::reinvitation_cases,
         invitation::replay::replay_cases,
+        invitation::lookup::lookup_cases,
     }
 
     fn issuance / issuance_report where [IssuanceStore + RevocationStore + IssuanceStopSeed] {

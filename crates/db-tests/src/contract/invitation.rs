@@ -5,8 +5,9 @@
 //! 連絡先・role・冪等の記録を含む全文の後と commit の直前の失敗の注入と再試行は `AUDB-53/injection-retry`（TASK-620 3/4）が見る。複数プロセスは TASK-593。
 //! 連絡先つきの招待の同時消費（64 本 × 100 回）は `AUDB-53/concurrent`（TASK-620 4/4）が見る。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-14` の確定にも数えない（ACPT-7）。
-//! 登録の再送の照合は [`replay::replay_cases`]。
+//! 登録の再送の照合は [`replay::replay_cases`]、照会は [`lookup::lookup_cases`]。
 
+pub mod lookup;
 pub mod replay;
 
 pub mod issue;
