@@ -27,7 +27,7 @@ use fandhe_auth_minimal_host::{MemoryStore, MinimalHost};
 use fandhe_auth_secret::SecretString;
 use tokio::runtime::Runtime;
 
-use super::minimal_host::{PgHostStores, connect_as, host_on, pg_host};
+use super::minimal_host::{PgHostStores, connect_as, host_on, pg_host, runtime};
 use super::outbox_proc::{hex, unhex};
 use super::sha256;
 
@@ -180,14 +180,6 @@ pub fn run_memory_child(child_name: &str) {
         return;
     };
     serve(&runtime(), &mut host, |s: &MemoryStore| (s, s));
-}
-
-fn runtime() -> Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("runtime")
 }
 
 /// stdin の 1 行を受け取り直後に包んで返す。閉じていれば `None`。
@@ -477,9 +469,11 @@ impl HostProc {
         reply
     }
 
-    /// まだ応答が届いていないか（子が生きている間の確認）。
+    /// まだ応答が届いていないか（子が生きている間の確認）。応答か切断を受け取ったら、以後は比較不能にする。
     pub fn no_reply_yet(&mut self) -> bool {
-        matches!(self.replies.try_recv(), Err(TryRecvError::Empty))
+        let empty = matches!(self.replies.try_recv(), Err(TryRecvError::Empty));
+        self.broken |= !empty;
+        empty
     }
 
     /// 要求を送って応答を待つ。

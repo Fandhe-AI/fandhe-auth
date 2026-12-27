@@ -204,11 +204,7 @@ struct Db {
 
 impl Db {
     fn start() -> Self {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("runtime");
+        let rt = common::minimal_host::runtime();
         let db = Database::new(DatabaseConfig::new());
         let handle = db.endpoint_handle();
         let running =
