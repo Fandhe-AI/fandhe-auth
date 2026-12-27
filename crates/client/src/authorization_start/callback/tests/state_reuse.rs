@@ -294,9 +294,9 @@ fn ocl49_a_request_before_its_start_keeps_the_cookie() {
 }
 
 /// 全員が `peek` を通ってから消費へ進ませる保存。
-struct Gated {
-    inner: MemoryPendingStore,
-    gate: Barrier,
+pub(super) struct Gated {
+    pub(super) inner: MemoryPendingStore,
+    pub(super) gate: Barrier,
 }
 
 impl PendingAuthorizationStore for Gated {

@@ -413,6 +413,11 @@ fn audb_54_recovery_complete() {
 }
 
 #[test]
+fn audb_54_recovery_session_condition() {
+    run_table(recovery_flow::session_condition_cases());
+}
+
+#[test]
 fn audb_54_recovery_race() {
     run_table(recovery_flow::race_cases());
 }

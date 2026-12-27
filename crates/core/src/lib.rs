@@ -19,7 +19,7 @@
 //!   決定ではなく spec に記録なし（DPOL-38 は〔提案〕として許す〔検討中〕）。module 名は仮称。
 //! - [`rp_config`]: RP の設定の環境区分の型と、開発の区分の検査・本番の区分の受理の条件（一部。残りは TASK-197 の後続。crate 内。`PKEY-17`）。プロファイルの設定値（`PKEY-17`）と、拒否したときに起動しない実行（`PKEY-17`〜`PKEY-19`）は組込み先。
 //!   不明な値の扱い（設定の文字列の読み込みを組込み先に任せる）は 2026-12-01 の利用者の決定で、spec に記録なし。
-//! - `client_registry`: 登録済みクライアントの登録の項目の型・項目名の一覧・静的な設定からの読み込み、表示名の検査（`OCL-63`）。crate 内にとどめる。
+//! - 静的な設定からの登録の読み込みは [`client_registry`] に置く（`OCL-7`・`OCL-63`・`SESS-25`）。公開するのは入口と引数・戻り値の型だけ。
 //! - `provider_profile`: 開発プロファイルの選択と localhost の判定（`OPRV-73`・`DPOL-32`）。crate 内にとどめる。
 //! - `csrf_gate`: CSRF の Gate の判定（`CSRF-1`）の入出力の型・判定（パス除外の完全一致を含む）・判定表。置き場が core であることは `D-2026-12-19-4` の (3)(a) で決まった。module 名は仮称で、名前の確定は人が行う（TASK-523）。2026-12-21 の追記: 公開に変えた（`TASK-524` 3/8。#627 のコメントの決定で、spec に記録なし）。
 //! - `unicode_text`: 表示名の検査に使う Unicode 18.0.0 の判定（拒否する符号位置・前後の空白・NFC）。crate 内にとどめる。
@@ -102,14 +102,7 @@ pub mod attempt_gate;
 mod audit_writer;
 pub mod auth_config;
 pub mod auth_event_sink;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "crate-private until a human decides the publicity (the validators #420-#422 have landed)"
-    )
-)]
-mod client_registry;
+pub mod client_registry;
 #[cfg_attr(
     not(test),
     expect(

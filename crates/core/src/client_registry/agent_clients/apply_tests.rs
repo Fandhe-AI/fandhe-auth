@@ -8,9 +8,10 @@ use super::{AGENT_BEARER, AGENT_DPOP, agent_bearer_entry, agent_dpop_entry, publ
 use crate::client_registry::lifetime_limit::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
 };
-use crate::client_registry::load::{LoadedRegistrations, RegistrationEntry, load_registrations};
+use crate::client_registry::load::{LoadedRegistrations, RegistrationEntry};
 use crate::client_registry::scope_grant::{ScopeRejection, check_registered, grant_scope};
 use crate::client_registry::token_lifetime::issued_window;
+use crate::client_registry::unbound::load_registrations;
 
 /// (client_id, 既定の scope, 追加できる scope, 寿命, DPoP の要否)。
 type Row = (

@@ -1,4 +1,5 @@
-//! 値の回転・入れ替え・再認証の契約テスト（`SESS-10`〜`SESS-13`・`AUDB-49`・`AAUD-36`）と、表が見ない付け替えの試験。
+//! 値の回転・入れ替えの契約テスト（`SESS-10`〜`SESS-13`・`AUDB-49`・`AAUD-36`）と、表が見ない付け替え・再認証の途中停止の試験。
+//! 再認証の表（`reauthentication_cases`）は `contract_session_suite_tests.rs` で流す。
 //!
 //! 同時の再認証の表（`race_tabs_*`。`SESS-16`）も流す。メモリの保存先の各操作は途中で待たないので、2 つのタブは順に実行される。
 //! 見られるのは同じ旧い値の 2 回目の拒否・有効な値と行の数・`auth_time` までで、読みと書きが割り込む原子性は見ない。
@@ -8,12 +9,10 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use fandhe_auth_core::db_contract::{
-    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, AuthenticatedSession,
-    ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession, PrincipalId,
-    PrincipalSessionSummary, Recorded, RefreshJti, RevocationStore, SessionAuthentication,
-    SessionId, SessionLineageId, SessionOriginRevocation, SessionReauthentication, SessionRecord,
-    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
+    NewAuthCode, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti, RevocationStore,
+    SessionId, SessionLineageId, SessionReauthentication, SessionRecord, SessionRenewal,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
@@ -24,11 +23,10 @@ use fandhe_auth_secret::SecretString;
 
 use super::MemoryStore;
 use super::contract_session_tests::is_operation;
-use super::contract_tests::{block_on, run_table, run_table_with};
+use super::contract_tests::{block_on, run_table};
 use super::digest::{session_id_of, sha256, sha256_session, value_hash_of};
 use super::records::Target;
 use super::refresh::LineageOwner;
-use super::session::SessionRow;
 use super::session_value::{SessionRotateInjection, SessionWriteInjection};
 
 impl session::SessionNoticeTargetSeed for MemoryStore {
@@ -63,6 +61,22 @@ impl session::SessionIssuanceReadBack for MemoryStore {
 impl session::SessionReauthRecordReadBack for MemoryStore {
     async fn reauthentication_records(&self, at_ms: i64) -> Result<usize, StoreError> {
         self.count_operations(ChangeKind::Reauthentication, at_ms)
+    }
+}
+
+impl session::SessionRecordFailure for MemoryStore {
+    async fn insert_session_failing_record(
+        &self,
+        record: Recorded<SessionRecord>,
+    ) -> Result<(), StoreError> {
+        self.put_session(record, Some(SessionWriteInjection::AfterState))
+    }
+
+    async fn assign_session_scope_failing_record(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> Result<(), StoreError> {
+        self.put_session_scope(assignment, Some(SessionWriteInjection::AfterState))
     }
 }
 
@@ -108,87 +122,9 @@ impl session::SessionStateReadBack for MemoryStore {
     }
 }
 
-/// スコープを保存せずに行を置く包み（再認証の表の前提）。契約の操作は [`MemoryStore`] へそのまま渡す。
-/// ただし `insert_session`・`rotate_session_with_notice`・`renew_session_value` は渡さない（既定の未対応の誤りになる）。
-struct Unscoped(MemoryStore);
-
-impl session::SessionExpirySeed for Unscoped {
-    async fn seed_session_with_expiry(
-        &self,
-        id: &SessionId,
-        created_at_ms: i64,
-        auth_time_ms: i64,
-        expires_at_ms: i64,
-    ) -> Result<(), StoreError> {
-        let row = SessionRow {
-            auth_time_ms: Some(auth_time_ms),
-            ..SessionRow::new(None, created_at_ms, expires_at_ms)
-        };
-        self.0.put_row(id, row)
-    }
-}
-
-impl SessionStore for Unscoped {
-    async fn authenticate_session(
-        &self,
-        presented: &PresentedSession,
-        now_ms: i64,
-    ) -> Result<Option<AuthenticatedSession>, StoreError> {
-        self.0.authenticate_session(presented, now_ms).await
-    }
-
-    async fn touch_session(&self, id: &SessionId, now_ms: i64) -> Result<(), StoreError> {
-        self.0.touch_session(id, now_ms).await
-    }
-
-    async fn revoke_session(
-        &self,
-        revocation: Recorded<SessionRevocation>,
-    ) -> Result<(), StoreError> {
-        self.0.revoke_session(revocation).await
-    }
-
-    async fn revoke_sessions_by_connection(
-        &self,
-        revocation: Recorded<SessionOriginRevocation>,
-    ) -> Result<(), StoreError> {
-        self.0.revoke_sessions_by_connection(revocation).await
-    }
-
-    async fn record_session_reauthentication(
-        &self,
-        reauthentication: Recorded<SessionReauthentication>,
-    ) -> Result<(), StoreError> {
-        self.0
-            .record_session_reauthentication(reauthentication)
-            .await
-    }
-
-    async fn session_authentication(
-        &self,
-        id: &SessionId,
-        now_ms: i64,
-    ) -> Result<Option<SessionAuthentication>, StoreError> {
-        self.0.session_authentication(id, now_ms).await
-    }
-
-    async fn assign_session_scope(
-        &self,
-        assignment: Recorded<SessionScopeAssignment>,
-    ) -> Result<(), StoreError> {
-        self.0.assign_session_scope(assignment).await
-    }
-
-    async fn list_principal_sessions(
-        &self,
-        principal: &PrincipalId,
-        current: Option<&SessionId>,
-        now_ms: i64,
-    ) -> Result<Vec<PrincipalSessionSummary>, StoreError> {
-        self.0
-            .list_principal_sessions(principal, current, now_ms)
-            .await
-    }
+#[test]
+fn host_11_session_write_records() {
+    run_table(session::session_write_record_cases());
 }
 
 #[test]
@@ -234,14 +170,6 @@ fn life_29_rotate_needs_standard_scope() {
 #[test]
 fn sess_13_session_times() {
     run_table(session::session_times_cases());
-}
-
-#[test]
-fn audb_49_reauthentication() {
-    run_table_with(
-        || Unscoped(MemoryStore::new()),
-        session::reauthentication_cases(),
-    );
 }
 
 /// 期限まで `Pending` を返す待ち。スレッドを止めないので、もう一方のタブも進む（ランタイムを持たない）。

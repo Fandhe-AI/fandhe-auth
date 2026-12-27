@@ -6,8 +6,8 @@
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    ContactRegistration, PrincipalId, PrincipalRole, PrincipalStore, Recorded, Rejection,
-    RoleAssignment, StoreError,
+    ChangeRecord, ContactRegistration, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
+    Rejection, RoleAssignment, StoreError,
 };
 use sqlx::PgPool;
 
@@ -134,70 +134,146 @@ impl fmt::Debug for PgPrincipalStore {
     }
 }
 
+/// 1 文で書く 1 回分の引数。
+struct Write {
+    sql: &'static str,
+    principal: Vec<u8>,
+    value: String,
+    at_ms: i64,
+    kinds: Vec<String>,
+}
+
+/// 記録の種別名。未知の種別・記録 0 件は DB に触れず失敗にする（HOST-11・HOST-12）。
+fn kind_names(records: &[ChangeRecord]) -> Result<Vec<String>, StoreError> {
+    let names: Option<Vec<String>> = records
+        .iter()
+        .map(|r| kind_name(r.kind()).map(str::to_owned))
+        .collect();
+    match names {
+        Some(names) if !names.is_empty() => Ok(names),
+        _ => Err(StoreError::Unknown),
+    }
+}
+
+fn contact_write(registration: Recorded<ContactRegistration>) -> Result<Write, StoreError> {
+    let (change, records) = registration.into_parts();
+    Ok(Write {
+        sql: REGISTER_CONTACT,
+        principal: change.principal().as_bytes().to_vec(),
+        value: change.contact().as_str().to_owned(),
+        at_ms: change.at_ms(),
+        kinds: kind_names(&records)?,
+    })
+}
+
+fn role_write(assignment: Recorded<RoleAssignment>) -> Result<Write, StoreError> {
+    let (change, records) = assignment.into_parts();
+    Ok(Write {
+        sql: ASSIGN_ROLE,
+        principal: change.principal().as_bytes().to_vec(),
+        value: role_name(change.role())
+            .ok_or(StoreError::Unknown)?
+            .to_owned(),
+        at_ms: change.at_ms(),
+        kinds: kind_names(&records)?,
+    })
+}
+
+/// 書いた行数を返す。
+///
+/// AUDB-49・LIFE-5: 本人が居なければ 0 行。一意の衝突は `classify_sqlx` が `AlreadyRegistered` にする。
+async fn execute<'e>(executor: impl sqlx::PgExecutor<'e>, write: Write) -> Result<u64, StoreError> {
+    sqlx::query(write.sql)
+        .bind(write.principal)
+        .bind(write.value)
+        .bind(write.at_ms)
+        .bind(write.kinds)
+        .execute(executor)
+        .await
+        .map(|r| r.rows_affected())
+        .map_err(|e| classify_sqlx(&e))
+}
+
+async fn commit(pool: PgPool, write: Result<Write, StoreError>) -> Result<(), StoreError> {
+    let write = write?;
+    let n = write.kinds.len();
+    from_rows(execute(&pool, write).await?, n)
+}
+
 impl PrincipalStore for PgPrincipalStore {
     fn register_principal_contact(
         &self,
         registration: Recorded<ContactRegistration>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = registration.into_parts();
-        let principal = change.principal().as_bytes().to_vec();
-        let contact = change.contact().as_str().to_owned();
-        let at_ms = change.at_ms();
-        let kinds: Option<Vec<String>> = records
-            .iter()
-            .map(|r| kind_name(r.kind()).map(str::to_owned))
-            .collect();
-        async move {
-            // HOST-12・HOST-11: 未知の種別・記録 0 件は DB に触れず失敗にする。
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
-            let n = kinds.len();
-            if n == 0 {
-                return Err(StoreError::Unknown);
-            }
-            sqlx::query(REGISTER_CONTACT)
-                .bind(principal)
-                .bind(contact)
-                .bind(at_ms)
-                .bind(kinds)
-                .execute(&pool)
-                .await
-                .map_err(|e| classify_sqlx(&e))
-                // AUDB-49・LIFE-5: 本人が居ない 0 行は契約どおり `AlreadyConsumed`。連絡先の一意の衝突は
-                // 一意違反として `classify_sqlx` が `AlreadyRegistered` にする。
-                .and_then(|r| from_rows(r.rows_affected(), n))
-        }
+        commit(self.pool.clone(), contact_write(registration))
     }
 
     fn assign_principal_role(
         &self,
         assignment: Recorded<RoleAssignment>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = assignment.into_parts();
-        let principal = change.principal().as_bytes().to_vec();
-        let role = role_name(change.role());
-        let at_ms = change.at_ms();
-        let kinds: Option<Vec<String>> = records
-            .iter()
-            .map(|r| kind_name(r.kind()).map(str::to_owned))
-            .collect();
-        async move {
-            let role = role.ok_or(StoreError::Unknown)?;
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
-            let n = kinds.len();
-            if n == 0 {
-                return Err(StoreError::Unknown);
-            }
-            sqlx::query(ASSIGN_ROLE)
-                .bind(principal)
-                .bind(role)
-                .bind(at_ms)
-                .bind(kinds)
-                .execute(&pool)
-                .await
-                .map_err(|e| classify_sqlx(&e))
-                .and_then(|r| from_rows(r.rows_affected(), n))
+        commit(self.pool.clone(), role_write(assignment))
+    }
+}
+
+/// 試験専用の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れる。
+/// 検証は外さず、止めた書き込みは確定しない（DPOL-30〜32）。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrincipalFault {
+    /// 状態の挿入の後（記録の挿入が失敗する）。
+    AfterState,
+    /// 記録の挿入の後、commit の直前。
+    AfterRecord,
+    /// 記録の保存だけが失敗する。状態と記録が 1 文なので、仕掛けは `AfterState` と同じ。
+    RecordWrite,
+}
+
+#[cfg(feature = "fault-injection")]
+impl PgPrincipalStore {
+    /// 試験専用: 連絡先の保存を `at` の位置で失敗させる。
+    pub fn register_principal_contact_interrupted(
+        &self,
+        registration: Recorded<ContactRegistration>,
+        at: PrincipalFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        interrupt(self.pool.clone(), contact_write(registration), at)
+    }
+
+    /// 試験専用: role の保存を `at` の位置で失敗させる。
+    pub fn assign_principal_role_interrupted(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+        at: PrincipalFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        interrupt(self.pool.clone(), role_write(assignment), at)
+    }
+}
+
+/// 同じ文を流して失敗させる。注入が効かなければ `Ok` か拒否が返り、呼び出し側の試験が検知する。
+#[cfg(feature = "fault-injection")]
+async fn interrupt(
+    pool: PgPool,
+    write: Result<Write, StoreError>,
+    at: PrincipalFault,
+) -> Result<(), StoreError> {
+    let mut write = write?;
+    match at {
+        PrincipalFault::AfterState | PrincipalFault::RecordWrite => {
+            // CHECK に反する種別を 1 件足し、状態の挿入の後の記録の挿入で文ごと失敗させる（HOST-12）。
+            // 誤りの扱いは契約の操作と同じ `commit` を通す。0 行（本人が居ない）は拒否になり、注入が効いていないと分かる。
+            write.kinds.push("injected_fault".to_owned());
+            commit(pool, Ok(write)).await
+        }
+        PrincipalFault::AfterRecord => {
+            let n = write.kinds.len();
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let done = match execute(&mut *tx, write).await {
+                Ok(rows) => from_rows(rows, n),
+                Err(e) => Err(e),
+            };
+            tx.rollback().await.map_err(|e| classify_sqlx(&e))?;
+            done.and(Err(StoreError::Unknown))
         }
     }
 }

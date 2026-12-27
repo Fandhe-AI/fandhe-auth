@@ -42,7 +42,12 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkInterru
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkReadBack;
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkRecordCounts;
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
+use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkPasskeyRevocationSeed;
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileReadBack;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileRows;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInjection;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInterrupted;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordCounts;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordReadBack;
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
@@ -172,6 +177,15 @@ impl IdentityLinkReadBack for Unit {
     fn link_record_counts(
         &self,
     ) -> impl Future<Output = Result<IdentityLinkRecordCounts, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl IdentityLinkPasskeyRevocationSeed for Unit {
+    fn revoke_seeded_passkeys(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
@@ -391,6 +405,31 @@ impl TypeRoundTrip for Unit {
     }
 }
 
+impl PrincipalProfileReadBack for Unit {
+    fn principal_profile(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<PrincipalProfileRows, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl PrincipalWriteInterrupted for Unit {
+    fn register_principal_contact_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::ContactRegistration>,
+        _: PrincipalWriteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn assign_principal_role_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::RoleAssignment>,
+        _: PrincipalWriteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 /// 全部の入口の報告を `Unit` に対して取る。
 fn all_reports() -> Vec<Report> {
     vec![
@@ -485,6 +524,21 @@ impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
         _: &fandhe_auth_core::db_contract::LedgerReapplyBatch,
     ) -> impl Future<Output = Result<fandhe_auth_core::db_contract::LedgerReapplyReport, StoreError>>
     + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl fandhe_auth_db_tests::contract::session::SessionRecordFailure for Unit {
+    fn insert_session_failing_record(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::SessionRecord>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn assign_session_scope_failing_record(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::SessionScopeAssignment>,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
