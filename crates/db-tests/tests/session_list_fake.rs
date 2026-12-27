@@ -121,7 +121,7 @@ fn row(r: &SessionRecord) -> Row {
 struct Fake {
     mode: Mode,
     rows: Mutex<Vec<Row>>,
-    /// 実行の中で保存を求められた識別子の値。失敗の理由の検査だけに使う。
+    /// 実行の中で保存を求められた識別子と、偽の側が作って返した識別子の値。失敗の理由の検査だけに使う。
     given: Arc<Mutex<Vec<String>>>,
 }
 
@@ -130,6 +130,12 @@ impl Fake {
         if let Some(h) = r.handle() {
             self.given.lock().unwrap().push(h.as_str().to_owned());
         }
+    }
+
+    /// 偽の側で識別子を作り、理由の検査の照合の相手に加える。
+    fn made_up(&self, value: &str) -> Option<SessionHandle> {
+        self.given.lock().unwrap().push(value.to_owned());
+        SessionHandle::new(value)
     }
 }
 
@@ -196,7 +202,7 @@ impl SessionStore for Fake {
                 match self.mode {
                     Mode::RenewDropsHandle => x.handle = None,
                     Mode::RenewReplacesHandle => {
-                        x.handle = SessionHandle::new("madeupmadeupmadeupmadQ");
+                        x.handle = self.made_up("madeupmadeupmadeupmadQ");
                     }
                     _ => {}
                 }
@@ -303,7 +309,7 @@ impl SessionStore for Fake {
                         .take(listed.len())
                         .find_map(|y| y.handle.clone()),
                     Mode::InventsHandle if x.handle.is_none() => {
-                        SessionHandle::new("madeupmadeupmadeupmadA")
+                        self.made_up("madeupmadeupmadeupmadA")
                     }
                     _ => x.handle.clone(),
                 };
@@ -726,6 +732,10 @@ fn failure_reasons_carry_no_values() {
         let (report, given) = run_recording(mode);
         // 値を 1 つも受け取らない実行は、照合が空になるので合格にしない。
         assert!(!given.is_empty(), "no handle was given to the store");
+        // 偽の側が作った値も照合の相手に入っている。
+        if matches!(mode, Mode::InventsHandle | Mode::RenewReplacesHandle) {
+            assert!(given.iter().any(|v| v.starts_with("madeup")), "made-up");
+        }
         for o in report.outcomes() {
             let Some(reason) = o.failure() else { continue };
             seen += 1;
