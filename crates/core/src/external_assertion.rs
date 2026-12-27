@@ -173,7 +173,7 @@ pub enum EvidenceKind {
 }
 
 /// 認証根拠。種別は必須。方式ごとの根拠は照合前の観測値で、無いものは本体の照合で欠落になる（`PLG-43`）。
-/// `Debug` は種別だけを出す。
+/// `Debug` は種別だけを出す。`==` は、`nonce` の観測値を値で比べず、別に作った 2 つを等しくしない。
 ///
 /// TODO(TASK-743): 確かめられないものを「不明」と表す欄を足す。
 #[derive(Clone, PartialEq, Eq)]
@@ -253,6 +253,7 @@ impl VerificationScope {
 ///
 /// `Debug` は認証根拠の種別だけを出す。subject は `IDLK-18` により出さない。issuer・接続 ID を
 /// 出してよいかは規約に無いため、伏せる側に倒した（決まったら見直す）。
+/// `==` の `nonce` の扱いは [`AuthEvidence`] と同じ。
 ///
 /// TODO(TASK-756): 属性（メールなど。識別にも連結にも使わない）を足す。
 #[derive(Clone, PartialEq, Eq)]

@@ -5,6 +5,7 @@
 //! （`tests/external_strength_scan.rs` が受け持つ）。合格は〔モック〕の範囲で、確定の根拠にしない（`ACPT-7`・`CG-2`）。
 //! 失敗の表示には場合の名前と時刻だけを出す（`SECR-23`・`IDLK-18`）。
 
+use fandhe_auth_secret::SecretString;
 use std::time::Duration;
 
 use super::ConnectionId;
@@ -107,7 +108,9 @@ assert_no_strength_from!(
 const _: fn(EvidenceKind) -> AuthEvidence = AuthEvidence::new;
 const _: fn(VerifiedEvidence) -> AuthEvidence = AuthEvidence::with_verified;
 type Text = Option<String>;
-const _: fn(&VerificationScope, Text, Vec<String>, Text, Text) -> OidcEvidence = OidcEvidence::new;
+type Nonce = Option<SecretString>;
+const _: fn(&VerificationScope, Text, Vec<String>, Text, Text, Nonce) -> OidcEvidence =
+    OidcEvidence::new;
 const _: fn(&VerificationScope, Text, Text) -> OAuthEvidence = OAuthEvidence::new;
 const _: fn(&VerificationScope, Text, Text, Text, Text, Text) -> SamlEvidence = SamlEvidence::new;
 // PLG-16: 強度の材料は `VerificationScope` を持つ検証の側だけが作る。

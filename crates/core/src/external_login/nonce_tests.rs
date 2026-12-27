@@ -34,7 +34,7 @@ pub(super) struct MapNoncePort {
     seen: Mutex<Vec<SecretString>>,
     fail_protect: AtomicBool,
     protect_calls: AtomicUsize,
-    fail_matches: AtomicBool,
+    pub(super) fail_matches: AtomicBool,
     pub(super) match_calls: AtomicUsize,
 }
 

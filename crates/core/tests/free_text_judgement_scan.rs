@@ -1998,8 +1998,8 @@ const CARRIER_CLASSES: [(&str, &str, &str); 84] = [
     ),
     (
         "OidcEvidence",
-        "PUBLIC",
-        "ID トークンの iss・aud・azp・alg の観測値。接続の値との完全一致だけに使う",
+        "STRUCT",
+        "ID トークンの iss・aud・azp・alg・nonce の観測値。本体の照合だけに使う",
     ),
     ("PluginId", "ID", "Plugin の識別子"),
     ("PrincipalId", "ID", "本人の不透明な識別子"),

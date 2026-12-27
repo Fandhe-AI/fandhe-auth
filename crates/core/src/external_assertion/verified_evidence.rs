@@ -3,7 +3,8 @@
 //! 契約:
 //! - 作る側は Plugin（各 `new` は [`VerificationScope`] を要る）、照合する側は本体（`external_login::evidence_match`）。
 //! - 応答に無い値は無いまま持ち、埋めない。期限（`exp`・`iat` など）は Plugin が検証し、持たせない。
-//! - `Debug` は値を出さない（`PLG-38`・`SECR-23`）。`nonce` は持たせない（照合は `external_login` の `nonce` の印）。
+//! - `Debug` は値を出さない（`PLG-38`・`SECR-23`）。
+//! - `nonce` は同じ ID トークンから観測した値を根拠に含め、本体が照らす（`PLG-43`・`PLG-7`）。
 //! - 同一プロセスの Plugin が偽の観測値を作ることは防げない（`PLG-22`）。
 //!
 //! 状態: 名前・置き場は仮称で〔提案〕。照合済みの印と型を分けるのは spec の文を両立させる読みで、人の確認待ち。
@@ -19,6 +20,9 @@
 )]
 
 use core::fmt;
+use std::sync::Arc;
+
+use fandhe_auth_secret::SecretString;
 
 use super::{EvidenceKind, VerificationScope};
 
@@ -41,14 +45,34 @@ impl VerifiedEvidence {
     }
 }
 
+/// ID トークンから観測した `nonce`（照合前の秘密値）。
+/// `==` は同じ観測値の複製だけが真で、値は比べない（別に作った 2 つは同じ値でも等しくない）。
+#[derive(Clone)]
+struct ObservedNonce(Arc<SecretString>);
+
+impl PartialEq for ObservedNonce {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ObservedNonce {}
+
+impl fmt::Debug for ObservedNonce {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ObservedNonce(<redacted>)")
+    }
+}
+
 /// OIDC の ID トークンから観測した値。
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct OidcEvidence {
     iss: Option<String>,
-    /// 空は欠落。
+    /// 一覧が空なら欠落。要素の空文字は照合で不一致になる。
     aud: Vec<String>,
     azp: Option<String>,
     alg: Option<String>,
+    nonce: Option<ObservedNonce>,
 }
 
 impl OidcEvidence {
@@ -58,8 +82,21 @@ impl OidcEvidence {
         aud: Vec<String>,
         azp: Option<String>,
         alg: Option<String>,
+        nonce: Option<SecretString>,
     ) -> Self {
-        Self { iss, aud, azp, alg }
+        let nonce = nonce.map(|value| ObservedNonce(Arc::new(value)));
+        Self {
+            iss,
+            aud,
+            azp,
+            alg,
+            nonce,
+        }
+    }
+
+    /// 観測した `nonce`。本体の照合だけが使う。
+    pub(crate) fn nonce(&self) -> Option<&SecretString> {
+        self.nonce.as_ref().map(|observed| observed.0.as_ref())
     }
 
     pub(crate) fn iss(&self) -> Option<&str> {
