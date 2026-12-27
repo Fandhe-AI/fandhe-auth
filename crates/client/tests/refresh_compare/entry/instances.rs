@@ -201,9 +201,9 @@ fn control_reporting_a_consumed_refresh_as_not_consumed_replays_it() {
     assert!(!provider.is_valid(RefreshId::from_secret(&secret(DISCARDED))));
 }
 
-/// 今の残り: 保存しなかった新しい refresh は、Provider の側では有効なまま残る。
+/// 保存しなかった新しい refresh は、失効の口へ渡り、Provider の側でも無効になる。
 #[test]
-fn a_discarded_refresh_stays_valid_at_the_provider() {
+fn a_discarded_refresh_is_revoked_at_the_provider() {
     let provider = FakeProvider::new();
     let fx = Fixture::new(provider.initial());
     let entry = fx.entry(Answer::Interfere(&provider, &fx.store.lock, revoke_record));
@@ -212,5 +212,6 @@ fn a_discarded_refresh_stays_valid_at_the_provider() {
         Got::Failed(SessionRefreshError::Superseded)
     );
     assert_revoked_and_intact(&fx);
-    assert!(provider.is_valid(RefreshId::from_secret(&secret(DISCARDED))));
+    assert_eq!(fx.revoked(), vec![DISCARDED]);
+    assert!(!provider.is_valid(RefreshId::from_secret(&secret(DISCARDED))));
 }
