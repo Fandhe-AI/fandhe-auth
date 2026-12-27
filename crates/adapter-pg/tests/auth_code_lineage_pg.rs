@@ -51,31 +51,16 @@ async fn start() -> (RunningHarness, PgPool) {
 
 /// 発行済みのコードと、そのセッション。
 struct Seeded {
-    value: String,
-    session: String,
+    value: AuthCodeValue,
+    session: SessionId,
     grant: AuthCodeGrant,
     binding: AuthCodeBinding,
 }
 
-impl Seeded {
-    fn code(&self) -> AuthCodeValue {
-        AuthCodeValue::new(SecretString::new(self.value.clone())).expect("value")
-    }
-
-    fn session_id(&self) -> SessionId {
-        SessionId::new(self.session.clone()).expect("session")
-    }
-}
-
 async fn seed(pool: &PgPool) -> Seeded {
-    let session = rand_secret();
+    let session = SessionId::new(rand_secret()).expect("session");
     PgSessionStore::new(pool.clone())
-        .seed_session(
-            &SessionId::new(session.clone()).expect("session"),
-            100,
-            90,
-            10_000,
-        )
+        .seed_session(&session, 100, 90, 10_000)
         .await
         .expect("seed session");
     // 回転は通常のスコープのセッションだけで成立する（LIFE-29）。
@@ -84,11 +69,13 @@ async fn seed(pool: &PgPool) -> Seeded {
         .await
         .expect("scope");
     let grant = test_grant(AuthCodeGrantId::new(vec![1; 16]).expect("grant id"), 1).expect("grant");
-    let value = rand_secret();
+    // `AuthCodeValue` は写せないので、発行に渡す分と交換に使う分を同じ値から作る。
+    let raw = rand_secret();
+    let value = AuthCodeValue::new(SecretString::new(raw.clone())).expect("value");
     let new = NewAuthCode::new(
-        AuthCodeValue::new(SecretString::new(value.clone())).expect("value"),
+        AuthCodeValue::new(SecretString::new(raw)).expect("value"),
         grant.clone(),
-        SessionId::new(session.clone()).expect("session"),
+        session.clone(),
         CODE_EXP,
     );
     PgAuthCodeStore::new(pool.clone())
@@ -128,7 +115,7 @@ async fn exchange(
     now: i64,
 ) -> Result<AuthCodeGrant, StoreError> {
     PgAuthCodeStore::new(pool.clone())
-        .exchange_auth_code(&code.code(), &code.binding, now, recorded_issued(set))
+        .exchange_auth_code(&code.value, &code.binding, now, recorded_issued(set))
         .await
 }
 
@@ -188,7 +175,7 @@ async fn interrupted_exchange_leaves_no_lineage_rows() {
         let set = set_of(refresh(&rand_secret()));
         store
             .exchange_auth_code_interrupted(
-                &code.code(),
+                &code.value,
                 &code.binding,
                 NOW,
                 recorded_issued(&set),
@@ -343,7 +330,7 @@ async fn exchange_racing_a_session_revocation_leaves_no_active_refresh() {
         let code = seed(&pool).await;
         let first = rand_secret();
         let set = set_of(refresh(&first));
-        let revocation = SessionRevocation::new(code.session_id(), NOW);
+        let revocation = SessionRevocation::new(code.session.clone(), NOW);
         let (exchanged, revoked) = tokio::join!(
             exchange(&pool, &code, &set, NOW),
             revocations
