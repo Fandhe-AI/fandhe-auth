@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-minimal-host` の外向き通信の契約テスト（`run_outbound_contract`・`assert_outbound_contract`）で、CA の限定を正しい証明書・信頼しない CA の各 20 件にし、名前の不一致のケース `OutboundCase::NameMismatch` を足した（9 件。`TASK-401` 7/8・`HOST-7`・`RVPG-50`・`LIB-12`）。`OutboundViolation` に `SucceededWithWrongName`・`HandshakeCount` を追加した。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
+  移行: 名前の一致しない証明書を `OutboundError::Tls` で拒み、握手を終えない。拒否を記憶して接続を省かない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、期限の範囲の表 `contract::session::session_lifetime_cases`（3 件）を追加し、`suite::session` の表にも入れた（`TASK-223`・`SESS-18`・`HOST-17`・`LIB-12`）。期限が作成時刻以前の行と、作成から 24 時間を超える行を、保存先が `StoreError::Rejected` で拒否して何も残さないことを確かめる。ちょうど 24 時間は通す。試験の準備の口 `SessionPresentedSeed` は、行を作る関数を通らない書き込みの代わりにも使う。名前は仮称で人の確認待ち。
   移行: 保存先に 2 つの検査（表の制約など。保存の操作と `SessionPresentedSeed` の書き込みの両方に掛かるもの）を足し、違反を `Rejected` で返す。`Unknown` は不合格になる。試験の準備で置く行は、期間を 24 時間以内にする。既にある表に制約を足すときは、違反する行を先に調べる。
 - **破壊的変更**: `fandhe-auth-db-tests` の `contract::identity_link::unlink::unlink_cases` に、同時の解除のケース `AUDB-74/unlink-concurrent-inactive-remains`・`AUDB-74/unlink-concurrent-with-passkey` を足した（15 件。`suite::identity_link` も流す。`TASK-753`・`IDLK-8`・`IDLK-20`・`LIB-12`）。

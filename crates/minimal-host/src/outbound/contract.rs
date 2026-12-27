@@ -1,7 +1,7 @@
 //! `OutboundHttp` の契約テストの入口（`HOST-7`・`HOST-24`・`LIB-13`）。実装はファクトリで受ける。
 //!
-//! ケースの一覧はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答（遅れて届く形を含む）・打ち切り・CA の限定・
-//! 3xx を追わないこと・内容の符号化を付けないこと。
+//! ケースと回数はここが持ち、引数で受けない（`D-2026-12-24-8`）。今のケースは正常な応答（遅れて届く形を含む）・打ち切り・CA の限定・
+//! 名前の照合・3xx を追わないこと・内容の符号化を付けないこと。
 //! CA の限定は試験の CA どうしで見るので、OS の信頼ストアを追加で読む実装は見つけない。
 //! 報告に合否の bool は置かない（`AUDB-6` の向き）。違反は種別とケース名だけを持つ。
 //! 応答しない受け口への同時の送出は、別の入口 `run_stalled_peer_contract`（`stalled_contract`）で見る。
@@ -28,7 +28,11 @@ use super::{INITIAL_TIME_LIMIT, OutboundSettings};
 const HOST: &str = "peer.test";
 /// 3xx の移動先の名前。設定は 1 host に 1 接続先なので [`HOST`] と分ける。
 const NEXT_HOST: &str = "next.test";
+/// 受け口の証明書に無い名前。
+const OTHER_HOST: &str = "other.test";
 const CA_NAME: &str = "outbound contract ca";
+/// CA の限定と名前の照合で、場合ごとに送る回数（`RVPG-50`・`HOST-7`。送信器の再送は含まない）。
+pub(super) const TLS_ATTEMPTS: usize = 20;
 /// 握手の前に黙るケースで設定する時間。余裕を足しても初期値より短くし、初期値を下限にする実装を見つける。
 const HANDSHAKE_LIMIT: Duration = Duration::from_millis(500);
 /// そのケースの余裕。従う実装が遅い CI で揺れない幅を残す。
@@ -63,8 +67,8 @@ pub enum OutboundCase {
     SilentAfterRequest,
     /// 小刻みに返す受け口。`Timeout`（遅れた応答を成功にしない）。
     Drip,
-    /// 同じ受け口に、発行元の CA を渡した実装と、同じ名前の別の CA だけを渡した実装を続けて当てる。
-    /// 前者は 200、後者は `Tls` で、要求は前者の 1 件のまま（`HOST-7`・`RVPG-50`）。
+    /// 同じ受け口に、発行元の CA を渡した実装と、同じ名前の別の CA だけを渡した実装を 20 回ずつ当てる。
+    /// 前者は全て 200。後者は全て `Tls` で、握手を終えず、要求は前者の 20 件のまま（`HOST-7`・`RVPG-50`）。
     UntrustedCa,
     /// 3xx を返す受け口。3xx がそのまま返り、要求は 1 件で、移動先への要求は増えない（`HOST-7` の (2)・`RVPG-51`）。
     /// 生の口の形で、`Err(Redirected)` は不合格。Plugin 用の口の `RedirectToInternal` はどちらも合格とする。
@@ -72,6 +76,9 @@ pub enum OutboundCase {
     /// 本文を持つ POST。200 が返り、要求は 1 件で、`Content-Encoding` が無く、本文は渡したバイト列のまま（`RVPG-16`）。
     /// chunked で送る形は復号して照合する。ほかの `Transfer-Encoding` を含む要求は本文の改変とする。
     Unencoded,
+    /// 同じ実装で、証明書の名前へ 1 回送った後、同じ受け口へ証明書に無い名前で 20 回送る。
+    /// 前者は 200。後者は全て `Tls` で、握手を終えず、要求は前者の 1 件のまま（`HOST-7`・`RVPG-50`）。
+    NameMismatch,
 }
 
 /// 符号化のケースで送る本文の大きさ（試験の値。受け口の上限や実際の通知の大きさではない）。
@@ -115,7 +122,7 @@ const REDIRECTS: [(u16, OutboundMethod); 14] = [
     (308, OutboundMethod::Post),
 ];
 
-const CASES: [OutboundCase; 8] = [
+const CASES: [OutboundCase; 9] = [
     OutboundCase::Success,
     OutboundCase::SlowSuccess,
     OutboundCase::SilentBeforeHandshake,
@@ -124,6 +131,7 @@ const CASES: [OutboundCase; 8] = [
     OutboundCase::UntrustedCa,
     OutboundCase::Redirect,
     OutboundCase::Unencoded,
+    OutboundCase::NameMismatch,
 ];
 
 /// 違反の種別。
@@ -138,7 +146,7 @@ pub enum OutboundViolation {
     WrongStatus,
     /// 打ち切るはずの受け口で `Ok`。
     SucceededInsteadOfTimeout,
-    /// 期待と違う種別の誤り（打ち切りのケースは `Timeout`、CA の限定は `Tls` を期待する）。
+    /// 期待と違う種別の誤り（打ち切りのケースは `Timeout`、CA の限定と名前の照合は `Tls` を期待する）。
     WrongErrorKind,
     /// 打ち切り時間の半分より前に `Timeout`。
     TimedOutTooEarly,
@@ -154,6 +162,10 @@ pub enum OutboundViolation {
     ContentEncodingAdded,
     /// 受け口が受けた本文が、渡した本文と違う。
     BodyChanged,
+    /// 名前の一致しない証明書の受け口で `Ok`。
+    SucceededWithWrongName,
+    /// 拒むはずの受け口で握手を終えたか、届いた接続が送った数に足りない。
+    HandshakeCount,
 }
 
 /// 流した件数と不合格。
@@ -245,6 +257,7 @@ where
         OutboundCase::UntrustedCa => return run_untrusted_ca(make).await,
         OutboundCase::Redirect => return run_redirect(make).await,
         OutboundCase::Unencoded => return run_unencoded(make).await,
+        OutboundCase::NameMismatch => return run_name_mismatch(make).await,
     };
     let Ok(ca) = TestCa::generate(CA_NAME) else {
         return vec![OutboundViolation::Setup];
@@ -288,8 +301,48 @@ where
     let limit = AMPLE_LIMIT;
 
     let trusting = make(&settings_for(&issuer, peer.address(), limit));
+    for _ in 0..TLS_ATTEMPTS {
+        let started = Instant::now();
+        let outcome = send_within(&trusting, get_contract(peer.address()), limit + MARGIN).await;
+        if let Some(violation) = judge(OutboundCase::Success, outcome, started.elapsed(), limit) {
+            return vec![violation];
+        }
+    }
+    if peer.requests() != TLS_ATTEMPTS {
+        return vec![OutboundViolation::RequestCount];
+    }
+
+    let distrusting = make(&settings_for(&other, peer.address(), limit));
+    refused_attempts(
+        &distrusting,
+        &peer,
+        &contract_url(peer.address()),
+        OutboundViolation::SucceededWithUntrustedCa,
+    )
+    .await
+}
+
+/// 先に証明書の名前で成功させ（対照）、本体の失敗を名前の違いと読めるようにする。
+///
+/// 同じクライアントを使い、前の接続や TLS の再開を名前の違う宛先に使う実装も見る。
+async fn run_name_mismatch<H, F>(make: &F) -> Vec<OutboundViolation>
+where
+    H: OutboundHttp,
+    F: Fn(&OutboundSettings) -> H,
+{
+    let Ok(ca) = TestCa::generate(CA_NAME) else {
+        return vec![OutboundViolation::Setup];
+    };
+    let Ok(peer) = Peer::start(&ca, HOST, Behavior::Answer(OK_RESPONSE.to_vec())) else {
+        return vec![OutboundViolation::Setup];
+    };
+    let limit = AMPLE_LIMIT;
+    let settings =
+        settings_for(&ca, peer.address(), limit).with_address(OTHER_HOST, peer.address());
+    let client = make(&settings);
+
     let started = Instant::now();
-    let outcome = send_within(&trusting, get_contract(peer.address()), limit + MARGIN).await;
+    let outcome = send_within(&client, get_contract(peer.address()), limit + MARGIN).await;
     if let Some(violation) = judge(OutboundCase::Success, outcome, started.elapsed(), limit) {
         return vec![violation];
     }
@@ -297,17 +350,52 @@ where
         return vec![OutboundViolation::RequestCount];
     }
 
-    let distrusting = make(&settings_for(&other, peer.address(), limit));
-    let outcome = send_within(&distrusting, get_contract(peer.address()), limit + MARGIN).await;
+    let url = format!("https://{OTHER_HOST}:{}/contract", peer.address().port());
+    refused_attempts(
+        &client,
+        &peer,
+        &url,
+        OutboundViolation::SucceededWithWrongName,
+    )
+    .await
+}
+
+/// `url` へ最大 [`TLS_ATTEMPTS`] 回送り、全て `Tls` で、握手と要求が増えないことを見る。
+///
+/// `Ok` は `succeeded` にする。最初の違反で送出を止める。接続の増分は送った数以上を求め、
+/// 送らずに拒む形を通さない（再試行する実装があるので、ちょうどは求めない）。
+async fn refused_attempts<H: OutboundHttp>(
+    client: &H,
+    peer: &Peer,
+    url: &str,
+    succeeded: OutboundViolation,
+) -> Vec<OutboundViolation> {
+    let Some(before) = peer.settled_counts() else {
+        return vec![OutboundViolation::Setup];
+    };
     let mut violations = Vec::new();
-    violations.extend(match outcome {
-        None => Some(OutboundViolation::NotResolved),
-        Some(Ok(_)) => Some(OutboundViolation::SucceededWithUntrustedCa),
-        Some(Err(OutboundError::Tls)) => None,
-        Some(Err(_)) => Some(OutboundViolation::WrongErrorKind),
-    });
-    if peer.requests() != 1 {
+    let mut sent = 0;
+    while sent < TLS_ATTEMPTS && violations.is_empty() {
+        sent += 1;
+        let request = OutboundRequest::new(OutboundMethod::Get, url);
+        violations.extend(
+            match send_within(client, request, AMPLE_LIMIT + MARGIN).await {
+                None => Some(OutboundViolation::NotResolved),
+                Some(Ok(_)) => Some(succeeded),
+                Some(Err(OutboundError::Tls)) => None,
+                Some(Err(_)) => Some(OutboundViolation::WrongErrorKind),
+            },
+        );
+    }
+    let Some(after) = peer.settled_counts() else {
+        violations.push(OutboundViolation::Setup);
+        return violations;
+    };
+    if after.requests != before.requests {
         violations.push(OutboundViolation::RequestCount);
+    }
+    if after.handshakes != before.handshakes || after.connections - before.connections < sent {
+        violations.push(OutboundViolation::HandshakeCount);
     }
     violations
 }

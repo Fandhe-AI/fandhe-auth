@@ -4,6 +4,7 @@
 
 use std::future::Future;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
@@ -79,6 +80,7 @@ enum Mutation {
     EncodesLargeBodyOnly,
     NormalizesBody,
     SkipsRequestsWithBody,
+    IgnoresTheName,
 }
 
 /// 同じ方法・ヘッダ・本文で `url` へ送る要求。
@@ -123,6 +125,14 @@ fn encoded(req: OutboundRequest, mutation: Mutation) -> OutboundRequest {
         changed = changed.with_body(SecretString::new(format!("encoded:{length}")));
     }
     changed
+}
+
+/// 証明書に無い名前の宛先を、同じ port の証明書の名前へ書き換える。名前を照合しない形を模す。
+fn as_certificate_name(req: OutboundRequest) -> OutboundRequest {
+    match req.url().strip_prefix("https://other.test:") {
+        Some(rest) => copy_to(&req, format!("https://peer.test:{rest}")),
+        None => req,
+    }
 }
 
 /// `response` が `Location` を持つ 3xx なら、移動先の絶対 URL。`/` で始まる値は `from` の authority に合わせる。
@@ -272,6 +282,7 @@ impl OutboundHttp for Mutant {
             | Mutation::EncodesBody
             | Mutation::EncodesLargeBodyOnly
             | Mutation::NormalizesBody => self.inner.send(encoded(req, self.mutation)).await,
+            Mutation::IgnoresTheName => self.inner.send(as_certificate_name(req)).await,
         }
     }
 }
@@ -281,18 +292,20 @@ fn trusting_earlier_cas(
     seen: &Mutex<Vec<Vec<u8>>>,
     settings: &OutboundSettings,
 ) -> OutboundSettings {
-    // 契約テストの受け口の名前。移動先は 3xx のケースの設定だけにある。
+    // 契約テストの受け口の名前。ほかの 2 つは、3xx と名前の照合のケースの設定だけにある。
     const HOST: &str = "peer.test";
-    const NEXT_HOST: &str = "next.test";
+    const OPTIONAL_HOSTS: [&str; 2] = ["next.test", "other.test"];
     let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
     seen.extend_from_slice(settings.trusted_cas());
     let trusting = OutboundSettings::new(seen.clone())
         .with_address(HOST, settings.address_of(HOST).expect("address"))
         .with_time_limit(settings.time_limit());
-    match settings.address_of(NEXT_HOST) {
-        Some(address) => trusting.with_address(NEXT_HOST, address),
-        None => trusting,
-    }
+    OPTIONAL_HOSTS
+        .iter()
+        .fold(trusting, |trusting, host| match settings.address_of(host) {
+            Some(address) => trusting.with_address(host, address),
+            None => trusting,
+        })
 }
 
 fn run_mutant(mutation: Mutation) -> OutboundReport {
@@ -336,7 +349,7 @@ fn test_client_passes_every_case() {
     let report = block_on(run_outbound_contract(|settings| {
         EmbeddingAdapter(client(settings))
     }));
-    assert_eq!((report.ran(), report.failures()), (8, &[][..]));
+    assert_eq!((report.ran(), report.failures()), (9, &[][..]));
 }
 
 #[test]
@@ -414,7 +427,7 @@ fn never_resolving_is_detected() {
         .filter(|(_, v)| *v == OutboundViolation::NotResolved)
         .map(|(case, _)| *case)
         .collect();
-    assert_eq!(unresolved.len(), 8);
+    assert_eq!(unresolved.len(), 9);
 }
 
 #[test]
@@ -425,6 +438,7 @@ fn always_timing_out_is_detected() {
     assert!(failures.contains(&(OutboundCase::UntrustedCa, OutboundViolation::Failed)));
     assert!(failures.contains(&(OutboundCase::Redirect, OutboundViolation::Failed)));
     assert!(failures.contains(&(OutboundCase::Unencoded, OutboundViolation::Failed)));
+    assert!(failures.contains(&(OutboundCase::NameMismatch, OutboundViolation::Failed)));
     for case in TIMEOUT_CASES {
         assert!(failures.contains(&(case, OutboundViolation::TimedOutTooEarly)));
     }
@@ -451,7 +465,8 @@ fn rewriting_the_status_is_detected() {
                 OutboundCase::SlowSuccess,
                 OutboundCase::UntrustedCa,
                 OutboundCase::Redirect,
-                OutboundCase::Unencoded
+                OutboundCase::Unencoded,
+                OutboundCase::NameMismatch
             ],
             OutboundViolation::WrongStatus
         )
@@ -469,6 +484,7 @@ fn trusting_a_ca_outside_the_settings_is_detected() {
                 OutboundViolation::SucceededWithUntrustedCa
             ),
             (OutboundCase::UntrustedCa, OutboundViolation::RequestCount),
+            (OutboundCase::UntrustedCa, OutboundViolation::HandshakeCount),
         ]
     );
 }
@@ -478,10 +494,16 @@ fn trusting_a_ca_outside_the_settings_is_detected() {
 fn returning_success_on_an_untrusted_ca_is_detected() {
     assert_eq!(
         run_mutant(Mutation::TlsFailureAsSuccess).failures(),
-        expected(
-            &[OutboundCase::UntrustedCa],
-            OutboundViolation::SucceededWithUntrustedCa
-        )
+        [
+            (
+                OutboundCase::UntrustedCa,
+                OutboundViolation::SucceededWithUntrustedCa
+            ),
+            (
+                OutboundCase::NameMismatch,
+                OutboundViolation::SucceededWithWrongName
+            ),
+        ]
     );
 }
 
@@ -491,8 +513,116 @@ fn returning_another_kind_on_an_untrusted_ca_is_detected() {
     assert_eq!(
         run_mutant(Mutation::TlsFailureAsOtherKind).failures(),
         expected(
-            &[OutboundCase::UntrustedCa],
+            &[OutboundCase::UntrustedCa, OutboundCase::NameMismatch],
             OutboundViolation::WrongErrorKind
+        )
+    );
+}
+
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 7/8）: 名前の一致しない証明書を受け入れない。
+#[test]
+fn ignoring_the_certificate_name_is_detected() {
+    use OutboundViolation::{HandshakeCount, RequestCount, SucceededWithWrongName};
+    assert_eq!(
+        run_mutant(Mutation::IgnoresTheName).failures(),
+        [SucceededWithWrongName, RequestCount, HandshakeCount]
+            .map(|violation| (OutboundCase::NameMismatch, violation))
+    );
+}
+
+/// 何回目かで振る舞いを変える変異。回数はクライアントごとに数える。
+#[derive(Clone, Copy)]
+enum Count {
+    /// 20 回目の `Tls` だけ、それまでの CA も信頼し名前も書き換えて送り直す。
+    TrustsAtTheTwentiethRefusal,
+    /// 19 回成功した後は、送らずに 200 を返す。
+    AnswersAfterNineteenSuccesses,
+    /// 一度 `Tls` になった後は、接続せずに `Tls` を返す。
+    RemembersTheRefusal,
+}
+
+struct Counting {
+    inner: TestOutboundClient,
+    lax: TestOutboundClient,
+    count: Count,
+    seen: AtomicUsize,
+}
+
+impl OutboundHttp for Counting {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        let seen = || self.seen.load(Ordering::SeqCst);
+        match self.count {
+            Count::TrustsAtTheTwentiethRefusal => {
+                let again = copy_to(&req, req.url().to_owned());
+                match self.inner.send(req).await {
+                    Err(OutboundError::Tls) if self.seen.fetch_add(1, Ordering::SeqCst) == 19 => {
+                        self.lax.send(as_certificate_name(again)).await
+                    }
+                    other => other,
+                }
+            }
+            Count::AnswersAfterNineteenSuccesses if seen() == 19 => Ok(OutboundResponse::new(
+                200,
+                Vec::new(),
+                SecretString::new(""),
+            )),
+            Count::RemembersTheRefusal if seen() > 0 => Err(OutboundError::Tls),
+            Count::AnswersAfterNineteenSuccesses | Count::RemembersTheRefusal => {
+                let outcome = self.inner.send(req).await;
+                let counted = match self.count {
+                    Count::RemembersTheRefusal => matches!(outcome, Err(OutboundError::Tls)),
+                    _ => outcome.is_ok(),
+                };
+                if counted {
+                    self.seen.fetch_add(1, Ordering::SeqCst);
+                }
+                outcome
+            }
+        }
+    }
+}
+
+fn run_counting(count: Count) -> OutboundReport {
+    let seen = Mutex::default();
+    block_on(run_outbound_contract(move |settings| Counting {
+        inner: client(settings),
+        lax: client(&trusting_earlier_cas(&seen, settings)),
+        count,
+        seen: AtomicUsize::new(0),
+    }))
+}
+
+/// `RVPG-50`（TASK-401 7/8）: 19 件では見つからない形を、20 件目で見つける。
+#[test]
+fn loosening_only_the_twentieth_attempt_is_detected() {
+    use OutboundViolation::{
+        HandshakeCount, RequestCount, SucceededWithUntrustedCa, SucceededWithWrongName,
+    };
+    assert_eq!(
+        run_counting(Count::TrustsAtTheTwentiethRefusal).failures(),
+        [
+            (OutboundCase::UntrustedCa, SucceededWithUntrustedCa),
+            (OutboundCase::UntrustedCa, RequestCount),
+            (OutboundCase::UntrustedCa, HandshakeCount),
+            (OutboundCase::NameMismatch, SucceededWithWrongName),
+            (OutboundCase::NameMismatch, RequestCount),
+            (OutboundCase::NameMismatch, HandshakeCount),
+        ]
+    );
+    assert_eq!(
+        run_counting(Count::AnswersAfterNineteenSuccesses).failures(),
+        [(OutboundCase::UntrustedCa, OutboundViolation::RequestCount)]
+    );
+}
+
+/// `RVPG-50`（TASK-401 7/8）: 拒否を覚えて接続を省く形は、握手を確かめたことにしない。
+#[test]
+fn refusing_without_connecting_is_detected() {
+    assert_eq!(
+        run_counting(Count::RemembersTheRefusal).failures(),
+        expected(
+            &[OutboundCase::UntrustedCa, OutboundCase::NameMismatch],
+            OutboundViolation::HandshakeCount
         )
     );
 }
