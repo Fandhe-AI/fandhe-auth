@@ -71,14 +71,10 @@ impl<S, R> SessionLogout<S, R> {
 
     /// `key` の記録を失効させ、その後に Provider の refresh の失効を 1 回求める。
     ///
-    /// - 前提: key が呼び出し元の本人のものかは組込み先が確かめる。future は要求の寿命から切り離して
-    ///   最後まで走らせる（途中で捨てると、Provider の失効が出ないことがある）。
-    /// - 戻り値: `Ok` はログアウト成立。Provider の結果は [`ProviderRevocation`] で、`Failed`・
-    ///   `NotSent` は Provider の側の失効を意味しない。`Failed` の後は、refresh を残さない保存先では
-    ///   呼び直しても `NotSent` になる。
+    /// - 前提: key が本人のものかは組込み先が確かめる。future は最後まで走らせる（捨てると Provider の失効が出ないことがある）。
+    /// - 戻り値: `Ok` はログアウト成立。`Failed`・`NotSent` は Provider の側の失効を意味しない（[`ProviderRevocation`]）。
     /// - 誤り: 記録の失効の失敗。口の誤りの内容は返さない。
-    /// - 使わない場面: `Rejected`・`Unresolved` の後の世代を条件にした失効の代わりにしない
-    ///   （この口は無条件に失効させる）。
+    /// - 世代を条件にした失効（`Rejected`・`Unresolved` の後）の代わりにしない。無条件に失効させる。
     pub async fn logout<K>(&self, key: &K) -> Result<ProviderRevocation, SessionLogoutError>
     where
         K: ?Sized,
