@@ -13,7 +13,8 @@
 - `crates/db-tests/src/contract/session/list.rs` の `Ids`（非公開。`SecretString` を包む `SessionId` を 5 件持つ試験専用の入れ物。`Debug` は実装しない。TASK-231 1/8・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/token/session_revoked_tokens.rs` の `Issued`（非公開。`SecretString` を包む `SessionId`・`NewAuthCode` と、refresh の値を `SecretString` で持つ `Refresh` を持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-232 1/4・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/session/own_revoke.rs` の `Login`（非公開。`PresentedSession` と `SessionId`（どちらも `SecretString` を包む）を持つ試験専用の入れ物。`Debug` は実装しない。TASK-231 5/8・SECR-10・SECR-29・SECR-32）
-- `crates/db-tests/tests/session_own_revoke_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と、識別子を `SecretString` で持つ。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-231 5/8・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/session/own_revoke_effects.rs` の `Login`・`Seen`（非公開。`Login` は `SessionId`（`SecretString` を包む）と識別子を作った番号を持つ。`Seen` は件数と失効時刻・系列の印だけ。`Debug` は実装しない。TASK-231・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/tests/session_own_revoke_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と、識別子を `SecretString` で、`SecretString` を包む `SessionId` を持つ。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-231 5/8・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/credential_session_side/mod.rs` の `SessionRow`（試験バイナリ内の `pub`。値の代わりの印〔試験用のハッシュ〕と本人を持ち、値は持たない。`SecretString` を包む `SessionId` を `id` に持つ。`credential_lifecycle_fake.rs` の模擬の保存先が持つ。`Debug` は実装しない。TASK-236・SECR-10・SECR-29・SECR-30・SECR-32。試験専用の入れ物）
 - `crates/db-tests/src/contract/plugin/flow.rs` の `PluginFlow`（公開。`ConnectionSecrets` と `state`・`nonce`・`code_challenge`・`code_verifier`・認可コード・アクセストークン・入れ替える前の client secret の試験の値を `SecretString` で持つ。欄は非公開で、`Debug` は固定の文字列。TASK-718 3/10・SECR-10・SECR-29・SECR-30。試験の値の入れ物）
 - `crates/db-tests/src/contract/plugin/idp.rs` の `IdpAnswer`（公開。`nonce` とアクセストークンを `SecretString` で持ち、`Debug` は固定の文字列）と、`crates/db-tests/src/contract/plugin/bench.rs` の `Input`・`Reply`・`Idp`・`Ran`・`Accepted`（非公開か crate の内側だけ。`Input` は入力を作る関数を持つ。ほかは `IdpAnswer`・`PluginFlow`・認可要求の URL・受けた `OutboundRequest` を持つ。`Debug` は実装しない。TASK-718 3/10・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
@@ -29,3 +30,4 @@
 - `crates/db-tests/tests/invitation_lookup_fake.rs` の `Invitation`・`Tables`・`Fake`（`Invitation` は `SecretString` を持つ試験専用の模擬の行で、ほかはそれを持つ。非公開で `Debug` は実装しない。#7982・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/invitation/lookup.rs` の `Neighbors`（非公開。対象の前後に置く招待の値を `SecretString` で 2 件持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。#7982・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/session_idle_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人・時刻を持ち、値は持たない。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-224 1/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/db-tests/tests/recovery_code_reissue_fake.rs` の `Row`・`Session`・`Fake`（`SecretString`・`SessionId` を持つ試験専用の模擬の行と保存先。非公開で `Debug` は実装しない。TASK-236・TASK-610 6/8・SECR-10・SECR-29・SECR-32）

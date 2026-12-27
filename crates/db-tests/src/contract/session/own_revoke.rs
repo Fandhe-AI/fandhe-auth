@@ -1,25 +1,35 @@
 //! 本人が識別子で指す個別失効の契約テストの本体（TASK-231 5/8。SESS-29・LIFE-29）。
 //!
 //! 保存した行を識別子で失効できること、識別子の重複の拒否、一様の拒否、操作中のセッションの条件と、互いを指す 2 件の
-//! 同時の失効で 1 件だけが成立することを、戻り値と `authenticate_session` の結果で確かめる。通知・記録の件数は見ない（`revocation::notice` の表の範囲外で、実装の試験が持つ）。
+//! 同時の失効で 1 件だけが成立することを、戻り値と `authenticate_session` の結果で確かめる。
+//! 通知・記録・系列の件数は `own_session_revocation_effect_cases` が持つ。挟むケースで負けた側は、
+//! 対象宛ての通知と失効の時刻の記録が増えないことも読み返す。
 //! 同時の失効の負けた側は、拒否（`Rejected`）か、何も反映しない `Retryable` を許す（暫定）。`Unknown` と、成立が 0 件
 //! （両方 `Retryable` を含む）は不合格にする（AUDB-28・AUDB-6）。
 //! 同時の失効は同じタスクの中で順に進める形で、複数接続・複数プロセスの並行（`AUDB-15`）の代わりではない。実 DB では
-//! 確認と失効を分けた実装を必ず検知するとは言えない。値の入れ替えとの競合は実装の試験が持つ。
+//! 確認と失効を分けた実装を必ず検知するとは言えない。
+//! 確認の後に操作中のセッションの失効・値の入れ替えを挟むケースは、口（[`OwnRevocationInterleavedChange`]）で
+//! 確認と失効を分けた実装を落とす（`AUDB-2`）。残る限界: 口を正しい位置に挟まない実装（契約の操作を呼ばずに拒否を
+//! 返す形を含む）は検知しない。`SessionId` が入れ替えで変わらない実装の分割は、値の入れ替えのケースでは検知しない
+//! （失効のケースが見る）。複数接続・複数プロセスの並行（`AUDB-15`）の代わりではなく、実装の試験が持つ。
 //! 個別失効（`RevocationStore::revoke_own_session_with_notice`）が未対応の実装は不合格になる（任意の操作のほかの表と同じ扱い）。
 //! 失敗の理由は段の名前だけで、提示値・識別子・セッション ID・本人を出さない（SECR-23〜27）。
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-29` の確定にも数えない（ACPT-7）。
 
 use super::authenticate::presented;
-use super::{SessionValueHashSource, assign_standard_scope};
+use super::{
+    SessionNoticeTargetSeed, SessionRecoveryScopeSeed, SessionRevocationEffects,
+    SessionRevocationReadBack, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
+};
+use crate::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use crate::contract::join_all;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, OwnSessionRevocation, OwnSessionRevoked, PresentedSession, PrincipalId, Recorded,
     Rejection, RevocationStore, SessionHandle, SessionId, SessionLineageId, SessionRecord,
-    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    SessionRenewal, SessionRevocation, SessionStore, StoreError,
 };
+use std::future::Future;
 
 // 時刻は試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
 const CREATED: i64 = 1_000;
@@ -33,14 +43,33 @@ const TAG: u8 = 0xEA;
 const P: u8 = 1;
 const Q: u8 = 2;
 
+/// 個別失効の途中に別の契約の操作を挟む口（試験専用。仮称・人の確認待ち）。実装の義務は
+/// [`crate::contract::acting_change`]。既定の実装は置かない（HOST-23）。
+pub trait OwnRevocationInterleavedChange: Send + Sync {
+    /// `revoke_own_session_with_notice` を呼び、条件の確認の後・書き込みの前に `change` を進める。
+    fn revoke_own_session_with_interleaved_change<'a>(
+        &'a self,
+        revocation: Recorded<OwnSessionRevocation>,
+        change: InterleavedOperation<'a>,
+    ) -> impl Future<Output = Result<InterleavedOutcome<OwnSessionRevoked>, StoreError>> + Send;
+}
+
 /// 個別失効の契約のケース表（SESS-29）。
 /// [0] 指した 1 件だけが失効し、操作中を指したかを返す、[1] 識別子の重複の保存を拒否する、
 /// [2] 値の回転で作る行も識別子を保存し重複を拒否する、[3] 他の本人・未知・失効済みは同じ拒否、
 /// [4] 操作中のセッションが条件を満たさなければ同じ拒否、[5] 値の入れ替えの前の操作中では取り違えない、
-/// [6] 互いを指す 2 件を同時に出すと、ちょうど 1 件だけが成立する（`AUDB-2`）。
+/// [6] 互いを指す 2 件を同時に出すと、ちょうど 1 件だけが成立する、
+/// [7] 確認の後の操作中の失効を挟んでも失効させない、
+/// [8] 確認の後の操作中の値の入れ替えを挟んでも取り違えない（`AUDB-2`）。
 pub fn own_session_revocation_cases<S>() -> Vec<Case<S>>
 where
-    S: SessionStore + RevocationStore + SessionValueHashSource,
+    S: SessionStore
+        + RevocationStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + OwnRevocationInterleavedChange
+        + SessionRevocationReadBack
+        + SessionNoticeTargetSeed,
 {
     vec![
         Case {
@@ -70,6 +99,14 @@ where
         Case {
             id: "SESS-29/mutual-revocation-ends-only-one",
             run: mutual_revocation::<S>,
+        },
+        Case {
+            id: "SESS-29/interleaved-current-revocation",
+            run: interleaved_current_revocation::<S>,
+        },
+        Case {
+            id: "SESS-29/interleaved-current-renewal",
+            run: interleaved_current_renewal::<S>,
         },
     ]
 }
@@ -306,7 +343,7 @@ where
 
 fn current_must_hold<S>(store: &S) -> CaseFuture<'_>
 where
-    S: SessionStore + RevocationStore + SessionValueHashSource,
+    S: SessionStore + RevocationStore + SessionValueHashSource + SessionRecoveryScopeSeed,
 {
     Box::pin(async move {
         let good = login(store, 4, P, 1).await?;
@@ -321,15 +358,7 @@ where
         let expired = insert(store, 4, P, 5, SHORT_EXPIRES).await?;
         assign_standard_scope(store, &expired.value, CREATED).await?;
         let recovery = insert(store, 4, P, 6, EXPIRES).await?;
-        let scope = SessionScopeAssignment::new(
-            recovery.id.clone(),
-            SessionScope::RecoveryPasskeyRegistration,
-            CREATED,
-        );
-        store
-            .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "scope not ok".to_owned())?;
+        seed_recovery_scope(store, &recovery.id, CREATED).await?;
         let unassigned = insert(store, 4, P, 7, EXPIRES).await?;
 
         let unknown = expect_refused(revoke(store, 4, P, 9, &good.id).await?, "unknown")?;
@@ -421,5 +450,171 @@ where
             expect_live(store, &b, !a_won, &stage).await?;
         }
         Ok(())
+    })
+}
+
+/// `current` を操作中として識別子 `handle_n` の失効に `change` を挟む。注入が効かなければ不合格。
+async fn revoke_interleaved<S: OwnRevocationInterleavedChange>(
+    store: &S,
+    case: u8,
+    handle_n: u8,
+    current: &SessionId,
+    change: InterleavedOperation<'_>,
+) -> Result<Result<OwnSessionRevoked, StoreError>, String> {
+    let target = OwnSessionRevocation::new(
+        principal(case, P)?,
+        handle(case, handle_n)?,
+        current.clone(),
+        AT,
+    );
+    let got = store
+        .revoke_own_session_with_interleaved_change(
+            Recorded::new(target, ChangeKind::Revocation),
+            change,
+        )
+        .await
+        .map_err(|_| "setup: interleave failed".to_owned())?;
+    if !got.change_committed_first {
+        return Err("injection not effective".to_owned());
+    }
+    Ok(got.outcome)
+}
+
+/// 競合で負けた側の結果: 未知の対象と同じ拒否か、何も反映しない `Retryable`。
+fn expect_lost(
+    got: Result<OwnSessionRevoked, StoreError>,
+    unknown: &StoreError,
+    stage: &str,
+) -> Result<(), String> {
+    match got {
+        Err(StoreError::Retryable) => Ok(()),
+        other => {
+            if expect_refused(other, stage)? == *unknown {
+                Ok(())
+            } else {
+                Err(format!("{stage}: differs from unknown"))
+            }
+        }
+    }
+}
+
+/// `target` 宛ての通知と、失効の時刻の記録の件数。
+async fn effects<S: SessionRevocationReadBack>(
+    store: &S,
+    target: &SessionId,
+) -> Result<SessionRevocationEffects, String> {
+    store
+        .revocation_effects(std::slice::from_ref(target), AT)
+        .await
+        .map_err(|_| "read back failed".to_owned())
+}
+
+/// 失効させなかった結果（拒否と `Retryable`）が、記録・通知を増やしていないこと。
+async fn expect_nothing_written<S: SessionRevocationReadBack>(
+    store: &S,
+    target: &SessionId,
+    got: &Result<OwnSessionRevoked, StoreError>,
+    before: &SessionRevocationEffects,
+    stage: &str,
+) -> Result<(), String> {
+    if got.is_err() && effects(store, target).await? != *before {
+        return Err(format!("{stage}: refusal wrote records or notices"));
+    }
+    Ok(())
+}
+
+/// 確認と失効を分けた実装は、確認の後に確定した操作中の失効を見落とす（`AUDB-2`）。
+fn interleaved_current_revocation<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + RevocationStore
+        + SessionValueHashSource
+        + OwnRevocationInterleavedChange
+        + SessionRevocationReadBack
+        + SessionNoticeTargetSeed,
+{
+    Box::pin(async move {
+        let current = login(store, 7, P, 1).await?;
+        let target = login(store, 7, P, 2).await?;
+        let control = login(store, 7, P, 3).await?;
+        store
+            .seed_notice_target(&target.id)
+            .await
+            .map_err(|_| "setup: notice target not ok".to_owned())?;
+        let unknown = expect_refused(revoke(store, 7, P, 9, &control.id).await?, "unknown")?;
+        let revocation = SessionRevocation::new(current.id.clone(), CREATED);
+        let change: InterleavedOperation<'_> = Box::pin(async move {
+            store
+                .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+                .await
+        });
+        // 挟む操作は失効の時刻の記録も、対象宛ての通知も書かない。
+        let before = effects(store, &target.id).await?;
+        let got = revoke_interleaved(store, 7, 2, &current.id, change).await?;
+        expect_nothing_written(store, &target.id, &got, &before, "interleaved refusal").await?;
+        let stage = "interleaved revocation";
+        expect_live(store, &target, true, stage).await?;
+        expect_lost(got, &unknown, stage)?;
+        expect_live(store, &current, false, "revoked current").await?;
+        if revoke(store, 7, P, 2, &control.id).await? != Ok(OwnSessionRevoked::Other) {
+            return Err("control: not revoked".to_owned());
+        }
+        expect_live(store, &target, false, "control").await
+    })
+}
+
+/// 確認の後に操作中の値の入れ替えが確定しても、行を指さなくなった `SessionId` では失効させない。
+/// 入れ替えをまたいで同じ行を指し続ける実装だけは成功を許す。
+fn interleaved_current_renewal<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore
+        + RevocationStore
+        + SessionValueHashSource
+        + OwnRevocationInterleavedChange
+        + SessionRevocationReadBack
+        + SessionNoticeTargetSeed,
+{
+    Box::pin(async move {
+        let current = login(store, 8, P, 1).await?;
+        let target = login(store, 8, P, 2).await?;
+        let control = login(store, 8, P, 3).await?;
+        store
+            .seed_notice_target(&target.id)
+            .await
+            .map_err(|_| "setup: notice target not ok".to_owned())?;
+        let unknown = expect_refused(revoke(store, 8, P, 9, &control.id).await?, "unknown")?;
+        let next = value(8, 4)?;
+        let renewal = SessionRenewal::new(store.session_value_hash(&next), CREATED + 1);
+        let old = &current.value;
+        let change: InterleavedOperation<'_> = Box::pin(async move {
+            store
+                .renew_session_value(old, Recorded::new(renewal, ChangeKind::Reauthentication))
+                .await
+        });
+        // 挟む操作は失効の時刻の記録も、対象宛ての通知も書かない。
+        let before = effects(store, &target.id).await?;
+        let got = revoke_interleaved(store, 8, 2, &current.id, change).await?;
+        expect_nothing_written(store, &target.id, &got, &before, "interleaved refusal").await?;
+        expect_live(store, &current, false, "renewed value").await?;
+        if got == Ok(OwnSessionRevoked::Other) {
+            let revocation = SessionRevocation::new(current.id.clone(), CREATED + 1);
+            store
+                .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+                .await
+                .map_err(|_| "stable id: revoke not ok".to_owned())?;
+            expect_live(store, &target, false, "stable id target").await?;
+            return match store.authenticate_session(&next, AT).await {
+                Ok(None) => Ok(()),
+                _ => Err("interleaved replaced id: revoked".to_owned()),
+            };
+        }
+        let stage = "interleaved renewal";
+        expect_live(store, &target, true, stage).await?;
+        expect_lost(got, &unknown, stage)?;
+        let id = id_of(store, &next).await?;
+        if revoke(store, 8, P, 2, &id).await? != Ok(OwnSessionRevoked::Other) {
+            return Err("control: not revoked".to_owned());
+        }
+        expect_live(store, &target, false, "control").await
     })
 }

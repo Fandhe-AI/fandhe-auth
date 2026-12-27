@@ -7,7 +7,7 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, ChangeKind, NewRefresh, PrincipalId, Recorded, RefreshJti,
     RefreshRotation, RefreshRotationOutcome, SessionId, SessionOriginRevocation, SessionRevocation,
-    SessionScope, SessionScopeAssignment, SessionStore, StoreError, TokenStore,
+    SessionScopeAssignment, SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -60,7 +60,7 @@ impl SessionExpirySeed for Store {
         async move {
             sessions.seed_session(&id, c, a, e).await?;
             // 回転は通常のスコープを条件にする（LIFE-29）。
-            let scope = SessionScopeAssignment::new(id, SessionScope::Standard, c);
+            let scope = SessionScopeAssignment::standard(id, c);
             sessions
                 .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
                 .await

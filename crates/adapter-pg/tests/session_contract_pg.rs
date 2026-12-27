@@ -18,13 +18,14 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::{
     self,
+    acting_change::{InterleavedOperation, InterleavedOutcome},
     session::{
-        SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
-        SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed,
-        SessionReauthRecordReadBack, SessionRecordFailure, SessionRevocationEffects,
-        SessionRevocationReadBack, SessionRotateInjection, SessionStateReadBack,
-        SessionStateSnapshot, SessionValueHashSource, TabDelay, TabOutcome, TabRaceConfig,
-        TouchPause,
+        OwnRevocationInterleavedChange, SessionExpirySeed, SessionInterruptedRotate,
+        SessionIssuanceReadBack, SessionLineageSeed, SessionNoticeTargetSeed, SessionPausedTouch,
+        SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
+        SessionRevocationEffects, SessionRevocationReadBack, SessionRotateInjection,
+        SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource, TabDelay, TabOutcome,
+        TabRaceConfig, TouchPause,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -97,6 +98,17 @@ impl Store {
             "trap not reached"
         );
         out
+    }
+}
+
+impl OwnRevocationInterleavedChange for Store {
+    async fn revoke_own_session_with_interleaved_change<'a>(
+        &'a self,
+        revocation: Recorded<OwnSessionRevocation>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<OwnSessionRevoked>, StoreError> {
+        let write = self.revocation.revoke_own_session_with_notice(revocation);
+        common::acting_change::drive(&self.pool, change, write).await
     }
 }
 
@@ -191,6 +203,12 @@ impl SessionValueHashSource for Store {
         let mut out = [0u8; 32];
         out.copy_from_slice(digest.as_ref());
         SessionValueHash::new(out)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for Store {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        common::recovery_scope::seed_recovery_scope(&self.pool, session).await
     }
 }
 
@@ -850,6 +868,49 @@ async fn own_session_revocation_cases_pass_on_reference_impl() {
         .password(ep.password.expose())
         .ssl_mode(PgSslMode::Require);
     let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("schema");
+    install_revocation_schema(&pool).await.expect("schema");
+    common::acting_change::install_gate(&pool).await;
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::session::own_session_revocation_cases(),
+    )
+    .await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (9, 0),
+        "{:?}",
+        report.outcomes()
+    );
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 個別失効が書くものの件数の契約ケース（SESS-29。TASK-231）を流す。参照実装の合格で、組込み先の合格・確定に数えない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn own_session_revocation_effect_cases_pass_on_reference_impl() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
         .max_connections(4)
         .connect_with(opts)
         .await
@@ -860,11 +921,11 @@ async fn own_session_revocation_cases_pass_on_reference_impl() {
     let report = run_cases(
         "adapter-pg",
         || Store::new(&pool),
-        &contract::session::own_session_revocation_cases(),
+        &contract::session::own_session_revocation_effect_cases(),
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (7, 0));
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
     pool.close().await;
     running.stop().expect("stops");

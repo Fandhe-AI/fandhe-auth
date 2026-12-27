@@ -2,6 +2,7 @@
 
 #![allow(dead_code)] // 統合試験ごとに使う補助が違う。
 
+pub mod acting_change;
 #[cfg(unix)]
 pub mod backup_values;
 pub mod deadlock_absorb;
@@ -23,8 +24,10 @@ pub mod ops_registry;
 pub mod ops_run;
 #[cfg(unix)]
 pub mod outbox_proc;
+pub mod own_session;
 pub mod pairwise_mutant;
 pub mod recovery_acting;
+pub mod recovery_scope;
 pub mod refresh;
 pub mod serializable;
 pub mod statement_log;

@@ -37,6 +37,7 @@ use fandhe_auth_core::outbound_http::{
 use fandhe_auth_core::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor,
 };
+use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::audit::AuditTamperOutcome;
 use fandhe_auth_db_tests::contract::audit::AuditTamperProbe;
 use fandhe_auth_db_tests::contract::audit::copy::AuditCopyRewriteScope;
@@ -45,6 +46,7 @@ use fandhe_auth_db_tests::contract::auth_code::injection::AuthCodeInterruptedExc
 use fandhe_auth_db_tests::contract::auth_code::injection::AuthCodeRecordReadBack;
 use fandhe_auth_db_tests::contract::auth_code::injection::ExchangeInjection;
 use fandhe_auth_db_tests::contract::auth_code::injection::RecordCounts;
+use fandhe_auth_db_tests::contract::credential::additional::CredentialInterleavedAddition;
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkInjection;
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkInterrupted;
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkReadBack;
@@ -60,6 +62,7 @@ use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileReadBack
 use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileRows;
 use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInjection;
 use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInterrupted;
+use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeInterleavedReissue;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordCounts;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordReadBack;
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
@@ -83,6 +86,7 @@ use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeF
 use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeReadBack;
 use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeSeed;
 use fandhe_auth_db_tests::contract::revocation::principal_scope::PrincipalScopeState;
+use fandhe_auth_db_tests::contract::session::OwnRevocationInterleavedChange;
 use fandhe_auth_db_tests::contract::type_roundtrip::TypeRoundTrip;
 use fandhe_auth_db_tests::suite::{self, Report};
 use fandhe_auth_secret::SecretString;
@@ -578,6 +582,38 @@ impl RecoveryCodeRecordReadBack for Unit {
         _: &PrincipalId,
     ) -> impl std::future::Future<Output = Result<RecoveryCodeRecordCounts, StoreError>> + Send
     {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl RecoveryCodeInterleavedReissue for Unit {
+    fn reissue_recovery_codes_with_interleaved_change<'a>(
+        &'a self,
+        _: Recorded<fandhe_auth_core::db_contract::RecoveryCodeReissue>,
+        _: InterleavedOperation<'a>,
+    ) -> impl Future<Output = Result<InterleavedOutcome<()>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl CredentialInterleavedAddition for Unit {
+    fn register_additional_credential_with_interleaved_change<'a>(
+        &'a self,
+        _: &'a fandhe_auth_core::db_contract::CredentialAddition,
+        _: InterleavedOperation<'a>,
+    ) -> impl Future<Output = Result<InterleavedOutcome<()>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl OwnRevocationInterleavedChange for Unit {
+    fn revoke_own_session_with_interleaved_change<'a>(
+        &'a self,
+        _: Recorded<fandhe_auth_core::db_contract::OwnSessionRevocation>,
+        _: InterleavedOperation<'a>,
+    ) -> impl Future<
+        Output = Result<
+            InterleavedOutcome<fandhe_auth_core::db_contract::OwnSessionRevoked>,
+            StoreError,
+        >,
+    > + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }

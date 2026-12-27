@@ -23,6 +23,7 @@ use fandhe_auth_db_tests::contract::invitation::issue::{
 };
 use fandhe_auth_db_tests::contract::invitation::{InvitationReadBack, RedemptionEffects};
 use fandhe_auth_db_tests::contract::principal::PrincipalSeed;
+use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_secret::SecretString;
@@ -66,6 +67,10 @@ enum Mode {
     LeavesRowOnRecordFailure,
     /// 条件を確認した後に失効が確定しても、そのまま書く。
     SplitsSessionCheck,
+    /// 挟んだ発行は何も書かず `Retryable`（正しい実装の別の形）。
+    RetryableAfterChange,
+    /// 挟んだ発行が、書いてから `Retryable` を返す。
+    RetryableAfterWrite,
     /// 登録済みの本人の連絡先を見ない。
     IgnoresRegisteredContact,
     /// 比較用キーでなく元の値で比べる。
@@ -428,9 +433,16 @@ impl InvitationInterleavedRevocation for Fake {
         };
         let outcome = if self.mode == Mode::SplitsSessionCheck {
             self.issue(&change, &records, None, &revoke)
+        } else if self.mode == Mode::RetryableAfterWrite {
+            self.issue(&change, &records, None, &revoke)
+                .and(Err(StoreError::Retryable))
         } else {
             revoke(&mut self.tables.lock().unwrap());
-            self.issue(&change, &records, None, &|_| {})
+            if self.mode == Mode::RetryableAfterChange {
+                Err(StoreError::Retryable)
+            } else {
+                self.issue(&change, &records, None, &|_| {})
+            }
         };
         ready(Ok(InterleavedWrite {
             revocation_committed_first: true,
@@ -495,6 +507,19 @@ impl InvitationReadBack for Fake {
             roles: n,
             attempts: n,
         }))
+    }
+}
+
+impl SessionRecoveryScopeSeed for Fake {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        let mut t = self.tables.lock().unwrap();
+        let row = t
+            .sessions
+            .iter_mut()
+            .find(|s| s.id.expose() == session.expose() && !s.revoked && s.scope.is_none())
+            .ok_or(StoreError::Unknown)?;
+        row.scope = Some(SessionScope::RecoveryPasskeyRegistration);
+        Ok(())
     }
 }
 
@@ -660,10 +685,16 @@ impl SessionStore for Fake {
     }
     fn session_authentication(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        unknown()
+        let t = self.tables.lock().unwrap();
+        let found = t
+            .sessions
+            .iter()
+            .find(|s| s.id.expose() == id.expose() && !s.revoked && now_ms < s.expires_at_ms)
+            .map(|s| SessionAuthentication::new(None, s.scope));
+        ready(Ok(found))
     }
     fn list_principal_sessions(
         &self,
@@ -919,6 +950,20 @@ fn leaving_the_row_on_record_failure_is_detected() {
 fn writing_after_an_interleaved_revocation_is_detected() {
     assert_eq!(
         failed(Mode::SplitsSessionCheck),
+        ["SESS-38/issue-interleaved-revocation"]
+    );
+}
+
+// 挟んだ発行の `Retryable` は、何も反映しなければ、呼び直した普通の発行の結果で判定する。
+#[test]
+fn a_retryable_interleaved_issue_that_writes_nothing_passes() {
+    assert_eq!(failed(Mode::RetryableAfterChange), Vec::<&str>::new());
+}
+
+#[test]
+fn a_retryable_that_writes_is_detected() {
+    assert_eq!(
+        failed(Mode::RetryableAfterWrite),
         ["SESS-38/issue-interleaved-revocation"]
     );
 }

@@ -3,8 +3,10 @@
 //! 陰性対照は、各段を別々の確定にする・戻さない・注入が効かない・使ったコードが戻る・コードを使い切る・期限を見ない実装が不合格になること。
 
 use fandhe_auth_core::db_contract::{
-    Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, SessionId,
-    StoreError,
+    AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
+    RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, SessionAuthentication,
+    SessionId, SessionOriginRevocation, SessionReauthentication, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::recovery_flow::{
@@ -73,6 +75,10 @@ enum Mode {
     StartIgnoresPrincipal,
     /// 完了が、スコープの無いセッションを復旧のスコープとみなす。
     MissingScopeAsRecovery,
+    /// 開始が復旧の印をスコープと別の列に書き、スコープの保存はスコープの列の空だけを見る。
+    RecoveryMarkBesideScope,
+    /// スコープの保存を拒否と返しながら、復旧のセッションに通常のスコープを書く。
+    RejectsButWidens,
 }
 
 /// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
@@ -99,6 +105,8 @@ struct Counts {
     records: usize,
     /// 復旧セッションの（値の要約, 期限）。
     sessions: Vec<(u64, i64)>,
+    /// 通常のスコープを後から書いた復旧セッションの値の要約。
+    widened: Vec<u64>,
     /// 未使用のコードの識別部。
     unused_ids: Vec<Vec<u8>>,
     /// コードの（識別部, 秘密部の要約）。
@@ -323,6 +331,101 @@ impl RecoveryFlowStore for Fake {
     }
 }
 
+/// このケースが使う読み出しとスコープの保存だけを持つ。ほかの操作は `Unknown`。
+impl SessionStore for Fake {
+    fn authenticate_session(
+        &self,
+        _: &PresentedSession,
+        _: i64,
+    ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn touch_session(
+        &self,
+        _: &SessionId,
+        _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_session(
+        &self,
+        _: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_sessions_by_connection(
+        &self,
+        _: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn record_session_reauthentication(
+        &self,
+        _: Recorded<SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+        let presented = digest(id.expose());
+        let all = self.state.lock().expect("lock");
+        let scope = all.values().find_map(|c| {
+            if c.widened.contains(&presented) || c.other_sessions.contains(&presented) {
+                Some(Some(SessionScope::Standard))
+            } else if c
+                .sessions
+                .iter()
+                .any(|(d, exp)| *d == presented && now_ms < *exp)
+            {
+                Some(Some(SessionScope::RecoveryPasskeyRegistration))
+            } else {
+                c.unscoped.contains(&presented).then_some(None)
+            }
+        });
+        std::future::ready(Ok(scope.map(|s| SessionAuthentication::new(None, s))))
+    }
+    fn assign_session_scope(
+        &self,
+        assignment: Recorded<SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (a, _) = assignment.into_parts();
+        let presented = digest(a.id().expose());
+        let mut all = self.state.lock().expect("lock");
+        let owner = all.values_mut().find(|c| {
+            c.sessions.iter().any(|(d, _)| *d == presented) || c.other_sessions.contains(&presented)
+        });
+        let out = match owner {
+            None => Err(StoreError::Rejected(Rejection::Expired)),
+            Some(c) => {
+                let column_empty =
+                    !c.widened.contains(&presented) && !c.other_sessions.contains(&presented);
+                if column_empty && self.mode == Mode::RecoveryMarkBesideScope {
+                    c.widened.push(presented);
+                    c.records += 1;
+                    Ok(())
+                } else {
+                    if self.mode == Mode::RejectsButWidens {
+                        c.widened.push(presented);
+                    }
+                    Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+                }
+            }
+        };
+        std::future::ready(out)
+    }
+    fn list_principal_sessions(
+        &self,
+        _: &PrincipalId,
+        _: Option<&SessionId>,
+        _: i64,
+    ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
 impl RecoveryFlowSeed for Fake {
     fn seed_recovery_flow(
         &self,
@@ -352,7 +455,7 @@ impl RecoveryFlowSeed for Fake {
 impl RecoveryFlowUnscopedSessionSeed for Fake {
     fn seed_unscoped_session(
         &self,
-        principal: &fandhe_auth_core::db_contract::PrincipalId,
+        principal: &PrincipalId,
         session: &SessionId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut all = self.state.lock().expect("lock");
@@ -386,7 +489,7 @@ impl RecoveryFlowInterruptedStart for Fake {
 impl RecoveryFlowReadBack for Fake {
     fn observe_recovery(
         &self,
-        principal: &fandhe_auth_core::db_contract::PrincipalId,
+        principal: &PrincipalId,
     ) -> impl Future<Output = Result<RecoveryObservation, StoreError>> + Send {
         let all = self.state.lock().expect("lock");
         let c = all.get(principal.as_bytes()).cloned().unwrap_or_default();
@@ -631,6 +734,39 @@ fn unscoped_session_defects_are_detected() {
 
     let r = unscoped_table(Mode::RejectionLeavesRecord);
     assert!(why(&r, id).contains("state_changed"));
+}
+
+fn started_scope_table(mode: Mode) -> TableRun {
+    let r = run_table(
+        mode,
+        contract::recovery_flow::started_session_scope_cases::<Fake>,
+    );
+    assert_eq!(r.executed(), 1, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+// IDLK-16: 復旧の印を別の列に持つ欠陥は、他の表をすり抜け、この表だけが検出する。
+#[test]
+fn widening_a_started_recovery_session_is_detected() {
+    let id = "IDLK-16/started-recovery-scope-not-widened";
+    assert!(failed_ids(&started_scope_table(Mode::Correct)).is_empty());
+
+    let mode = Mode::RecoveryMarkBesideScope;
+    for r in [
+        run(mode),
+        start_table(mode),
+        race_table(mode),
+        session_table(mode),
+        unscoped_table(mode),
+        rejection_table(mode),
+    ] {
+        assert!(failed_ids(&r).is_empty());
+    }
+    let r = started_scope_table(mode);
+    assert_eq!(why(&r, id), "started scope: assign not already_registered");
+
+    let r = started_scope_table(Mode::RejectsButWidens);
+    assert_eq!(why(&r, id), "started scope: recovery scope not read back");
 }
 
 #[test]

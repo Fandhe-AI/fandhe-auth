@@ -200,11 +200,17 @@ fn reauth(m: &Model, id: SessionId, at: i64) -> Result<(), StoreError> {
     )))
 }
 
-fn assign(m: &Model, id: SessionId, scope: SessionScope, at: i64) -> Result<(), StoreError> {
+fn assign(m: &Model, id: SessionId, at: i64) -> Result<(), StoreError> {
     block_on(m.assign_session_scope(Recorded::new(
-        SessionScopeAssignment::new(id, scope, at),
+        SessionScopeAssignment::standard(id, at),
         ChangeKind::Issuance,
     )))
+}
+
+/// 復旧の開始が作る行の形（後からは付けられないので、模擬の行に直接書く）。
+fn seed_recovery_scope(m: &Model, id: &str) {
+    m.rows.lock().unwrap().get_mut(id).unwrap().scope =
+        Some(SessionScope::RecoveryPasskeyRegistration);
 }
 
 fn read(m: &Model, id: &SessionId, now: i64) -> Option<SessionAuthentication> {
@@ -258,52 +264,48 @@ fn read_is_none_for_unknown_revoked_expired_thrt25() {
 fn scope_is_unset_until_assigned_then_saved_life29() {
     let m = setup();
     assert_eq!(read(&m, &sid(1), 500).unwrap().scope(), None);
-    assert_eq!(
-        assign(&m, sid(1), SessionScope::RecoveryPasskeyRegistration, 500),
-        Ok(())
-    );
+    assert_eq!(assign(&m, sid(1), 500), Ok(()));
     assert_eq!(
         read(&m, &sid(1), 501).unwrap().scope(),
-        Some(SessionScope::RecoveryPasskeyRegistration)
+        Some(SessionScope::Standard)
     );
 }
 
 #[test]
 fn scope_is_write_once_and_never_widened_life29() {
     let m = setup();
-    assert_eq!(
-        assign(&m, sid(1), SessionScope::RecoveryPasskeyRegistration, 500),
-        Ok(())
-    );
     let want = Err(StoreError::Rejected(Rejection::AlreadyRegistered));
-    assert_eq!(assign(&m, sid(1), SessionScope::Standard, 501), want);
-    assert_eq!(
-        assign(&m, sid(1), SessionScope::RecoveryPasskeyRegistration, 502),
-        want
-    );
+    seed_recovery_scope(&m, "s1");
+    assert_eq!(assign(&m, sid(1), 501), want);
     assert_eq!(
         read(&m, &sid(1), 503).unwrap().scope(),
         Some(SessionScope::RecoveryPasskeyRegistration)
     );
+    assert_eq!(assign(&m, sid(3), 501), want);
+    assert_eq!(*m.records.lock().unwrap(), 0);
+}
+
+// IDLK-16・LIFE-29: 公開の作り方は ID と時刻だけを取り、値は常に通常のスコープ。
+#[test]
+fn scope_assignment_cannot_carry_the_recovery_scope_idlk16() {
+    let make: fn(SessionId, i64) -> SessionScopeAssignment = SessionScopeAssignment::standard;
+    assert_eq!(make(sid(1), 1).scope(), SessionScope::Standard);
 }
 
 #[test]
 fn scope_assign_rejects_unknown_revoked_expired_alike() {
     let m = setup();
     let want = Err(StoreError::Rejected(Rejection::Expired));
-    assert_eq!(assign(&m, sid(9), SessionScope::Standard, 500), want);
-    assert_eq!(assign(&m, sid(2), SessionScope::Standard, 500), want);
-    assert_eq!(assign(&m, sid(1), SessionScope::Standard, 1_000), want);
+    assert_eq!(assign(&m, sid(9), 500), want);
+    assert_eq!(assign(&m, sid(2), 500), want);
+    assert_eq!(assign(&m, sid(1), 1_000), want);
     assert_eq!(*m.records.lock().unwrap(), 0);
 }
 
 #[test]
 fn reauth_rejects_the_recovery_scope_life29() {
     let m = setup();
-    assert_eq!(
-        assign(&m, sid(1), SessionScope::RecoveryPasskeyRegistration, 500),
-        Ok(())
-    );
+    seed_recovery_scope(&m, "s1");
     assert_eq!(
         reauth(&m, sid(1), 600),
         Err(StoreError::Rejected(Rejection::Expired))
@@ -320,10 +322,10 @@ fn reauth_rejects_the_recovery_scope_life29() {
 fn records_only_on_success_host11() {
     let m = setup();
     assert_eq!(reauth(&m, sid(3), 500), Ok(()));
-    assert_eq!(assign(&m, sid(1), SessionScope::Standard, 500), Ok(()));
+    assert_eq!(assign(&m, sid(1), 500), Ok(()));
     assert_eq!(*m.records.lock().unwrap(), 2);
     let _ = reauth(&m, sid(9), 500);
-    let _ = assign(&m, sid(1), SessionScope::Standard, 501);
+    let _ = assign(&m, sid(1), 501);
     assert_eq!(*m.records.lock().unwrap(), 2);
 }
 
@@ -331,10 +333,7 @@ fn records_only_on_success_host11() {
 fn debug_does_not_expose_session_id_secr11() {
     let id = SessionId::new("secret-session-value").unwrap();
     let a = format!("{:?}", SessionReauthentication::new(id.clone(), 1));
-    let b = format!(
-        "{:?}",
-        SessionScopeAssignment::new(id, SessionScope::Standard, 1)
-    );
+    let b = format!("{:?}", SessionScopeAssignment::standard(id, 1));
     assert!(!a.contains("secret-session-value"));
     assert!(!b.contains("secret-session-value"));
 }

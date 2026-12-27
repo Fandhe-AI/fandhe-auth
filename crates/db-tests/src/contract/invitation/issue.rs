@@ -16,7 +16,9 @@
 
 use super::{InvitationReadBack, RedemptionEffects};
 use crate::contract::principal::PrincipalSeed;
-use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::session::{
+    SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
+};
 use crate::contract::{StoreFuture, join_all, save_retrying};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -24,8 +26,7 @@ use fandhe_auth_core::db_contract::{
     CredentialId, InvitationIssuance, InvitationRedemption, InvitationStore, PhoneOnlyInvitation,
     PresentedInvitation, PresentedSession, PrincipalId, PrincipalStore, Recorded,
     RegistrationBinding, Rejection, SessionId, SessionLineageId, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
-    WebauthnStateId,
+    SessionRevocation, SessionStore, StoreError, WebauthnStateId,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -97,7 +98,8 @@ pub fn issue_cases<
         + InvitationInterleavedRevocation
         + InvitationReadBack
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -391,7 +393,11 @@ where
 
 fn condition_refused<S>(store: &S) -> CaseFuture<'_>
 where
-    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed,
 {
     Box::pin(async move {
         // 失効・期限切れ・復旧・スコープ無しの各本人は、別の有効なセッションも持つ（本人と ID を別々に見る実装を落とす）。
@@ -407,15 +413,7 @@ where
         login(store, expired.who.clone()).await?;
         let recovery = insert(store, principal(1, 3)?, SESSION_EXPIRES).await?;
         login(store, recovery.who.clone()).await?;
-        let scope = SessionScopeAssignment::new(
-            recovery.id.clone(),
-            SessionScope::RecoveryPasskeyRegistration,
-            CREATED,
-        );
-        store
-            .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "setup: scope not ok".to_owned())?;
+        seed_recovery_scope(store, &recovery.id, CREATED).await?;
         let unscoped = insert(store, principal(1, 4)?, SESSION_EXPIRES).await?;
         login(store, unscoped.who.clone()).await?;
         let valid = login(store, principal(1, 5)?).await?;
@@ -833,7 +831,8 @@ where
         let admin = login(store, principal(9, 1)?).await?;
         let value = secret();
         let before = counts(store, &admin.who, &value).await?;
-        let cut = issuance(&admin.id, &admin.who, NOW, &value, &contact()?, EXPIRES)?;
+        let address = contact()?;
+        let cut = issuance(&admin.id, &admin.who, NOW, &value, &address, EXPIRES)?;
         let got = store
             .issue_invitation_with_interleaved_revocation(Recorded::new(cut, ChangeKind::Issuance))
             .await
@@ -848,7 +847,23 @@ where
                 after.0, after.1
             ));
         }
-        if got.outcome != refused(Rejection::AlreadyConsumed) {
+        let mut outcome = got.outcome;
+        if outcome == Err(StoreError::Retryable) {
+            // 何も反映しない直列化の失敗。同じ条件の普通の発行を上限つきで呼び直す。
+            outcome = save_retrying(|| {
+                let (admin, value, address) = (&admin, &value, &address);
+                async move {
+                    issue(store, &admin.id, &admin.who, NOW, value, address, EXPIRES)
+                        .await
+                        .unwrap_or(Err(StoreError::Unknown))
+                }
+            })
+            .await;
+            if counts(store, &admin.who, &value).await? != (before.0, 0) {
+                return Err("interleaved retry: written".to_owned());
+            }
+        }
+        if outcome != refused(Rejection::AlreadyConsumed) {
             return Err("interleaved: not refused".to_owned());
         }
         // 失効が本当に確定したことの確認。

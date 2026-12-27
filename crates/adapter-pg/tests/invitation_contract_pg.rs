@@ -3,6 +3,8 @@
 //! 契約ケースは戻り値と読み返しだけを見る。表の全体の数え直しはここだけが持つ。
 //! 変異 M6-1（全文を別々の自動 commit にする）は試験の中の包み `M6Store` で PostgreSQL に流す（TASK-592 4/4）。
 
+mod common;
+
 use fandhe_auth_adapter_pg::{
     InvitationFault, PgInvitationStore, PgPrincipalStore, PgSessionStore,
     install_invitation_schema, install_session_schema,
@@ -201,6 +203,12 @@ impl SessionValueHashSource for Store {
         let mut out = [0u8; 32];
         out.copy_from_slice(&sha256(presented.secret()));
         SessionValueHash::new(out)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for Store {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        common::recovery_scope::seed_recovery_scope(&self.pool, session).await
     }
 }
 
