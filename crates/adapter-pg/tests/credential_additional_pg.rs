@@ -1,0 +1,406 @@
+//! セッションのある credential の追加（TASK-236。SESS-38・AUDB-2）を PostgreSQL 参照実装で確かめる。Docker が要るので `#[ignore]`。
+//! 契約の表と、並行する失効・値の入れ替え（戻り値の表では見分けられない）を見る。
+//! 合格は組込み先の合格にも確定にも数えない（ACPT-7）。失敗の表示に提示値・ハッシュを出さない（SECR-23）。
+
+mod common;
+use common::{rand_secret, sha256};
+
+use fandhe_auth_adapter_pg::{
+    PgCredentialStore, PgEnrollmentStore, PgSessionStore, install_revocation_schema,
+    install_schema, install_session_schema,
+};
+use fandhe_auth_core::db_contract::{
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialAddition,
+    CredentialEnrollment, CredentialId, CredentialName, CredentialStore, EnrollmentStore,
+    NewCredential, PresentedSession, PrincipalHandle, PrincipalId, PrincipalSessionSummary,
+    Recorded, Rejection, SessionAuthentication, SessionId, SessionLineageId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRevocation,
+    SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
+    StoredCredential,
+};
+use fandhe_auth_db_tests::contract::credential::additional::additional_cases;
+use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
+use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
+use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
+use fandhe_auth_secret::SecretString;
+use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use std::future::Future;
+use std::time::Duration;
+
+const CREATED: i64 = 1_000;
+const AT: i64 = 2_000;
+const EXPIRES: i64 = 100_000;
+
+const REFUSED: Result<(), StoreError> = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+
+/// 本人の credential の行数。
+const CREDENTIAL_ROWS: &str = "SELECT count(*) FROM credentials WHERE principal_id = $1";
+
+async fn start_database() -> (RunningHarness, PgPool) {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_session_schema(&pool).await.expect("schema");
+    install_schema(&pool).await.expect("schema");
+    // 値の入れ替えは失効の通知と記録の表を使う。
+    install_revocation_schema(&pool).await.expect("schema");
+    (running, pool)
+}
+
+/// 契約の操作は参照実装へ委譲し、準備だけを足す包み。
+struct Store {
+    creds: PgCredentialStore,
+    sessions: PgSessionStore,
+    enrollments: PgEnrollmentStore,
+}
+
+impl Store {
+    fn new(pool: &PgPool) -> Self {
+        Self {
+            creds: PgCredentialStore::new(pool.clone()),
+            sessions: PgSessionStore::new(pool.clone()),
+            enrollments: PgEnrollmentStore::new(pool.clone()),
+        }
+    }
+}
+
+impl SessionValueHashSource for Store {
+    fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
+        // SECR-16: expose はハッシュ化の直前だけ。
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&sha256(presented.secret().expose()));
+        SessionValueHash::new(out)
+    }
+}
+
+impl EnrollmentStore for Store {
+    fn credential_enrollment(
+        &self,
+        p: &PrincipalId,
+    ) -> impl Future<Output = Result<Option<CredentialEnrollment>, StoreError>> + Send {
+        self.enrollments.credential_enrollment(p)
+    }
+}
+
+impl EnrollmentSeed for Store {
+    fn seed_not_enrolled(
+        &self,
+        p: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.enrollments.seed_not_enrolled(p)
+    }
+}
+
+impl CredentialStore for Store {
+    fn register_credential(
+        &self,
+        c: &NewCredential,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.creds.register_credential(c)
+    }
+    fn register_additional_credential(
+        &self,
+        a: &CredentialAddition,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.creds.register_additional_credential(a)
+    }
+    fn list_credentials(
+        &self,
+        p: &PrincipalId,
+    ) -> impl Future<Output = Result<Vec<StoredCredential>, StoreError>> + Send {
+        self.creds.list_credentials(p)
+    }
+    fn update_sign_count(
+        &self,
+        p: &PrincipalId,
+        c: &CredentialId,
+        n: u32,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.creds.update_sign_count(p, c, n)
+    }
+    fn find_principal_by_handle(
+        &self,
+        h: &PrincipalHandle,
+    ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
+        self.creds.find_principal_by_handle(h)
+    }
+    fn rename_credential(
+        &self,
+        p: &PrincipalId,
+        c: &CredentialId,
+        n: &CredentialName,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.creds.rename_credential(p, c, n)
+    }
+}
+
+impl SessionStore for Store {
+    fn insert_session(
+        &self,
+        r: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.insert_session(r)
+    }
+    fn authenticate_session(
+        &self,
+        p: &PresentedSession,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<AuthenticatedSession>, StoreError>> + Send {
+        self.sessions.authenticate_session(p, now_ms)
+    }
+    fn touch_session(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.touch_session(id, now_ms)
+    }
+    fn revoke_session(
+        &self,
+        r: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.revoke_session(r)
+    }
+    fn rotate_session_with_notice(
+        &self,
+        p: &PresentedSession,
+        r: Recorded<SessionRecord>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.rotate_session_with_notice(p, r)
+    }
+    fn revoke_sessions_by_connection(
+        &self,
+        r: Recorded<SessionOriginRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.revoke_sessions_by_connection(r)
+    }
+    fn record_session_reauthentication(
+        &self,
+        r: Recorded<SessionReauthentication>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.record_session_reauthentication(r)
+    }
+    fn session_authentication(
+        &self,
+        id: &SessionId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
+        self.sessions.session_authentication(id, now_ms)
+    }
+    fn assign_session_scope(
+        &self,
+        a: Recorded<SessionScopeAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.sessions.assign_session_scope(a)
+    }
+    fn list_principal_sessions(
+        &self,
+        p: &PrincipalId,
+        current: Option<&SessionId>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<PrincipalSessionSummary>, StoreError>> + Send {
+        self.sessions.list_principal_sessions(p, current, now_ms)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn additional_table_runs_on_pg() {
+    let (running, pool) = start_database().await;
+    let table = additional_cases();
+    assert_eq!(table.len(), 5);
+    let report = run_cases("adapter-pg", || Store::new(&pool), &table).await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (5, 0),
+        "{:?}",
+        report.outcomes()
+    );
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+struct Login {
+    principal: PrincipalId,
+    current: SessionId,
+}
+
+/// 最初の登録で作る credential の印（追加で使う印と重ねない）。
+const FIRST: u8 = 0xF0;
+
+/// 登録済みの本人（credential が 1 件）に、通常のスコープのセッションを 1 件作る。
+async fn login(pool: &PgPool, n: u8) -> Login {
+    let principal = PrincipalId::new(vec![n]).expect("principal");
+    PgEnrollmentStore::new(pool.clone())
+        .seed_not_enrolled(&principal)
+        .await
+        .expect("seed");
+    let first = CredentialId::new(vec![FIRST, n]).expect("credential id");
+    PgCredentialStore::new(pool.clone())
+        .register_credential(&NewCredential::new(principal.clone(), first))
+        .await
+        .expect("first registration");
+    let sessions = PgSessionStore::new(pool.clone());
+    let value = rand_secret();
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&sha256(&value));
+    let record = SessionRecord::at_login(
+        SessionLineageId::new(vec![n]).expect("lineage"),
+        principal.clone(),
+        SessionValueHash::new(hash),
+        CREATED,
+        EXPIRES,
+        fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout(),
+        CREATED,
+    )
+    .expect("record");
+    sessions
+        .insert_session(Recorded::new(record, ChangeKind::Issuance))
+        .await
+        .expect("insert");
+    let presented = PresentedSession::new(SecretString::new(value));
+    let current = sessions
+        .authenticate_session(&presented.expect("presented"), CREATED)
+        .await
+        .expect("authenticate")
+        .expect("found")
+        .session()
+        .clone();
+    let scope = SessionScopeAssignment::new(current.clone(), SessionScope::Standard, CREATED);
+    sessions
+        .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
+        .await
+        .expect("scope");
+    Login { principal, current }
+}
+
+async fn add(
+    pool: PgPool,
+    principal: PrincipalId,
+    current: SessionId,
+    n: u8,
+) -> Result<(), StoreError> {
+    let acting = ActingSessionCondition::new(AuthenticatedSession::new(current, principal), AT);
+    let id = CredentialId::new(vec![n; 8]).expect("credential id");
+    let addition = CredentialAddition::new(acting, id);
+    PgCredentialStore::new(pool)
+        .register_additional_credential(&addition)
+        .await
+}
+
+async fn rows(pool: &PgPool, principal: &PrincipalId) -> i64 {
+    sqlx::query_scalar(CREDENTIAL_ROWS)
+        .bind(principal.as_bytes())
+        .fetch_one(pool)
+        .await
+        .expect("rows")
+}
+
+async fn enrollment(pool: &PgPool, principal: &PrincipalId) -> Option<CredentialEnrollment> {
+    PgEnrollmentStore::new(pool.clone())
+        .credential_enrollment(principal)
+        .await
+        .expect("enrollment")
+}
+
+/// 別のトランザクションが操作中の行を変えている間に追加を始め、ロック待ちに入ってから commit する。
+/// 事前に読むだけの実装は commit 前の値を読んで追加する。
+async fn add_while_current_changes(pool: &PgPool, n: u8, change: &'static str) {
+    let login = login(pool, n).await;
+    let mut tx = pool.begin().await.expect("begin");
+    let changed = sqlx::query(change)
+        // 行の鍵は参照実装の `SessionId` の SHA-256。
+        .bind(sha256(login.current.expose()))
+        .execute(&mut *tx)
+        .await
+        .expect("change");
+    assert_eq!(changed.rows_affected(), 1);
+
+    let pending = tokio::spawn(add(
+        pool.clone(),
+        login.principal.clone(),
+        login.current.clone(),
+        n,
+    ));
+    let mut waiting = 0i64;
+    for _ in 0..500 {
+        waiting = sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM pg_stat_activity ",
+            "WHERE wait_event_type = 'Lock' AND datname = current_database()",
+        ))
+        .fetch_one(pool)
+        .await
+        .expect("activity");
+        if waiting > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(waiting, 1, "the addition waits for the current row");
+    tx.commit().await.expect("commit");
+
+    assert_eq!(pending.await.expect("join"), REFUSED);
+    assert_eq!(rows(pool, &login.principal).await, 1);
+    let state = enrollment(pool, &login.principal).await;
+    assert_eq!(state, Some(CredentialEnrollment::Enrolled));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_concurrent_change_of_the_current_session_refuses_the_addition() {
+    let (running, pool) = start_database().await;
+    add_while_current_changes(
+        &pool,
+        1,
+        "UPDATE auth_sessions SET revoked_at_ms = 1500 WHERE session_id_sha256 = $1",
+    )
+    .await;
+    // 値の入れ替え（行の鍵が変わる）。
+    add_while_current_changes(
+        &pool,
+        2,
+        concat!(
+            "UPDATE auth_sessions SET session_id_sha256 = sha256(session_id_sha256) ",
+            "WHERE session_id_sha256 = $1",
+        ),
+    )
+    .await;
+
+    // 追加が先に成立した場合は、後の失効も成立する。
+    let later = login(&pool, 3).await;
+    let got = add(
+        pool.clone(),
+        later.principal.clone(),
+        later.current.clone(),
+        3,
+    )
+    .await;
+    assert_eq!(got, Ok(()));
+    let revocation = SessionRevocation::new(later.current.clone(), AT);
+    PgSessionStore::new(pool.clone())
+        .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+        .await
+        .expect("revoke");
+    assert_eq!(rows(&pool, &later.principal).await, 2);
+    let state = enrollment(&pool, &later.principal).await;
+    assert_eq!(state, Some(CredentialEnrollment::Enrolled));
+
+    pool.close().await;
+    running.stop().expect("stops");
+}

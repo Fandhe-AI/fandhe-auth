@@ -287,9 +287,11 @@ contracts! {
 
     fn credential / credential_report where [
         CredentialStore + WebauthnStateStore + RevocationStore + CredentialLifecycleSeed
-            + CredentialLifecycleWriteWatch
+            + CredentialLifecycleWriteWatch + SessionStore + SessionValueHashSource
+            + EnrollmentStore + EnrollmentSeed
     ] {
         credential::cases,
+        credential::additional::additional_cases,
         credential::counter_race::counter_race_cases,
         credential::deleted_login::deleted_login_cases,
         credential::lifecycle::lifecycle_cases,
