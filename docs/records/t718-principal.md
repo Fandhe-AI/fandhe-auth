@@ -50,3 +50,5 @@
 | `cargo fmt --all -- --check`・`cargo clippy`（db-tests・minimal-host・third-party-host、`--all-targets -- -D warnings`） | 0 |
 | `cargo test --locked --no-fail-fast`（同じ 3 crate） | 0（1179 passed・0 failed・5 ignored） |
 | `make db-contract`・`editorconfig-checker` | 0 |
+
+`main`（`e19e1cb2`）を取り込んだ `c811a351` で流し直した。core・db-tests・minimal-host・adapter-pg・third-party-host の `cargo test --locked --no-fail-fast` は 5503 passed・0 failed・286 ignored。`make check`・`make lint`・`make secret-expose`・`make secret-scan` は終了コード 0。Docker の試験は `principal_contract_pg`・`profile_ops_pg`・`invitation_contract_pg`・`enrollment_pg` の 17 件が合格。`cargo semver-checks`（`--release-type minor`）は 5 crate とも 0 件。
