@@ -48,10 +48,10 @@ pub use outbound::{
     INITIAL_TIME_LIMIT, OUTBOUND_PROXY_VARIABLES, OutboundCase, OutboundClientError,
     OutboundReport, OutboundSettings, OutboundViolation, PLUGIN_OUTBOUND_CONTRACT_URL,
     PluginOutboundCase, PluginOutboundReport, PluginOutboundSettings, PluginOutboundViolation,
-    StalledPeerReport, StalledPeerViolation, TestOutboundClient, TestPluginOutboundClient,
-    TestUnscopedOutboundClient, assert_outbound_contract, assert_plugin_outbound_contract,
-    assert_stalled_peer_contract, run_outbound_contract, run_plugin_outbound_contract,
-    run_stalled_peer_contract,
+    RedirectTally, StalledPeerReport, StalledPeerViolation, TestOutboundClient,
+    TestPluginOutboundClient, TestUnscopedOutboundClient, assert_outbound_contract,
+    assert_plugin_outbound_contract, assert_stalled_peer_contract, run_outbound_contract,
+    run_plugin_outbound_contract, run_stalled_peer_contract,
 };
 pub use ports::{
     FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink, StubSecrets,

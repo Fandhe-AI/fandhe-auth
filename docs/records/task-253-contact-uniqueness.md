@@ -65,3 +65,7 @@
 - 2 つの形と招待の変種のケースを足し、main（#8077 を含む）を取り込んだ後の確かめ: 5 crate の `cargo test --locked --no-fail-fast`、`cargo check --workspace --all-targets --locked`、5 crate の clippy（`-D warnings`）、`cargo fmt --check`、`make check`・`make db-contract`・`make secret-expose`、editorconfig-checker は終了コード 0。`adapter-pg` の Docker の試験は `principal_contract_pg`・`invitation_pg`・`invitation_contract_pg`・`expiry_boundary_pg`・`storage_dump_pg`・`serializable_consume_once_pg`・`consume_once_multiprocess_pg` が通った。`serializable_tables_pg`・`registration_finish_pg`・`profile_ops_pg`・`enrollment_pg` は、この後に契約ケースの乱数の取り方・字下げ・`invitation_contract_pg` の件数を直す前の流しで通った。ほかの Docker の試験と `make lint`・`make build`・`make test` は流していない。
 - 追加の変異（常設。`invitation_concurrent`）: 「一意は元の値だけ／無しで、キーの重複は読んでから書く」と「拒否のときに持ち主の値を書き換える」は、`AUDB-15/redeem-contact-case-variant` だけで落ちる。このケースは、別々の招待 64 件の同時の受諾（大小の変種）と、持ち主の値の読み返し直しも見る。
 - 同時の受諾の確かめを足した後の最終の形: 5 crate の `cargo test --locked --no-fail-fast`、`cargo check --workspace --all-targets --locked`、clippy（`-D warnings`）、`cargo fmt --check`、`make check`・`make db-contract`・`make secret-expose`、editorconfig-checker は終了コード 0。`adapter-pg` の Docker の試験は `principal_contract_pg`・`invitation_pg`・`invitation_contract_pg`・`serializable_tables_pg`・`registration_finish_pg`・`profile_ops_pg`・`enrollment_pg` が通った。`make lint`・`make build`・`make test` は、`main` を取り込んだ形で流した結果を PR の本文に書く。
+
+## 追記: 発行の拒否（`TASK-245` 2/8・#1725）
+
+上の文は記録した時点のもので、書き換えない。`InvitationStore::issue_invitation` の契約に、比較用キーが登録済みの本人の連絡先と一致する発行の拒否を足した（`LIFE-18`）。詳細は `docs/records` の TASK-245 の記録。

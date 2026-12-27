@@ -94,6 +94,7 @@ pub trait InvitationSeed: Send + Sync {
 /// 試験の準備専用の連絡先つきの招待の保存（仮称）。招待の発行の契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait InvitationContactSeed: Send + Sync {
     /// 連絡先が結び付いた未消費の招待を 1 件保存する。
+    /// 同じ連絡先か、大文字小文字だけ違う連絡先の未消費の招待を複数置ける必要がある（消費の競合を見るため。発行の操作の扱いとは別）。
     fn seed_invitation_with_contact(
         &self,
         invitation: &PresentedInvitation,

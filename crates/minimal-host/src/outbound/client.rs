@@ -301,6 +301,10 @@ pub(super) fn open(
         .ok_or(OutboundError::Timeout)?;
     let stream =
         TcpStream::connect_timeout(&address, left).map_err(|error| classify(&error, deadline))?;
+    // 握手と要求の小さな書き込みを、相手の遅延 ACK まで保留させない（試験の待ち時間を抑える）。
+    stream
+        .set_nodelay(true)
+        .map_err(|error| classify(&error, deadline))?;
     Ok(Channel {
         tls: ClientConnection::new(tls, name).map_err(|_| OutboundError::Tls)?,
         socket: Deadlined { stream, deadline },

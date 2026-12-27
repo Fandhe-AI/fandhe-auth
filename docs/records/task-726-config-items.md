@@ -60,6 +60,8 @@
 | A11 | `logout_token_lifetime`（`exp − iat`） | `RVPG-9`・`D-2026-12-19-4` の (3)(d) | 120 秒（初期値） | 範囲は C11 の下限〜120 秒。秒未満の端数を拒否 | C11 | `LogoutTokenLifetime::from_config` | provider の別 crate | `TASK-379` |
 | A12 | `logout_receiver_clock_skew`（受け手の許容幅） | `RVPG-9`・`CLM-20` | T_skew の初期値 | 下限 T_skew の初期値。上は C11 | C11 | 同上 | provider の別 crate | `TASK-379` |
 
+追記（`TASK-245` 2/8。上の表は `550aff38` の版で、書き換えない）: 欄 `phone_only_invitation`（`D-2026-12-27-1` の (3)(e)・`D-2026-12-27-2` の (3)(e)）を足した。型は列挙 `PhoneOnlyInvitation`、既定は拒否。大小の境界と関係式は無く、どちらの値も `validate` を通るので、境界の表と「緩めた値の拒否」の表からはこの欄だけを外した。名前・置き場・型は、2026-12-27 17:20 UTC の利用者の一括の答え「推奨で」でこの形に決まった（spec への記録は未了）。
+
 A5〜A8 の既存の検査が境界のどこまでを見るかは、各段で負の試験を足して確かめる（#5300）。
 
 ## 5. 表 C: 項目をまたぐ関係式
