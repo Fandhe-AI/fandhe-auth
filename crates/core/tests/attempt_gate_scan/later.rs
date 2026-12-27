@@ -638,7 +638,7 @@ fn host26_scan_leaves_declared_candidates_to_the_table() {
 #[test]
 fn host26_scan_detects_later_additions_to_the_real_sources() {
     let file = "core/src/invitation.rs";
-    let at = "pub(crate) trait InviteLookup";
+    let at = "impl VerifiedInvitation {";
     let has = |bad: Vec<String>, want: &str| {
         assert!(bad.iter().any(|b| b == want), "{want} {bad:?}");
     };

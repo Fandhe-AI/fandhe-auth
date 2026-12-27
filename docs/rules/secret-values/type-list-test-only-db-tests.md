@@ -26,6 +26,8 @@
 - `crates/db-tests/tests/recovery_code_rejection_fake.rs` の `Row`・`Fake`（`Row` は秘密部を `SecretString` で持ち、`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-718・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/src/contract/invitation/replay.rs` の `ReplayRegistration`（非公開。招待の値と結び付けの値を `SecretString` で持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-718・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/invitation_replay_fake.rs` の `Invitation`・`Attempt`・`Tables`・`Fake`（`Invitation` は招待の値を、`Attempt` は招待と結び付けの値を `SecretString` で持つ。`Tables` は両方を、`Fake` は `Tables` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-718・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
+- `crates/db-tests/tests/invitation_lookup_fake.rs` の `Invitation`・`Tables`・`Fake`（`Invitation` は `SecretString` を持つ試験専用の模擬の行で、ほかはそれを持つ。非公開で `Debug` は実装しない。#7982・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/invitation/lookup.rs` の `Neighbors`（非公開。対象の前後に置く招待の値を `SecretString` で 2 件持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。#7982・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/mock.rs` の `FixedSecrets`（公開。接続ごとの秘密を `SecretString` で持つ模擬の部品。欄は非公開で、`Debug` は実装しない。TASK-718 4/10・SECR-10・SECR-29・SECR-32）と、`crates/db-tests/tests/port_contract/mock.rs` の `Row`・`TestSecrets`（`Row` は秘密を `SecretString` で持ち、`TestSecrets` は `Row` と控えを持つ試験の模擬。`Debug` は実装しない。同）
 - `crates/db-tests/tests/session_idle_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人・時刻を持ち、値は持たない。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-224 1/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/src/contract/outbound_http.rs` の `Sent`（非公開。実行ごとに作るヘッダ値と本文を `SecretString` で持つ。`Debug` は実装しない。TASK-718 4/10・SECR-10・SECR-29・SECR-32。契約テストの入れ物）と、`crates/db-tests/tests/port_contract/mock.rs` の `Echoed`（宛先が受けたヘッダの値と本文を `SecretString` で持つ試験の控え。`Debug` は実装しない。同）

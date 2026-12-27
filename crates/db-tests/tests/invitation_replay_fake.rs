@@ -118,6 +118,17 @@ fn rejected(r: Rejection) -> StoreError {
 }
 
 impl InvitationStore for Fake {
+    fn find_invitation(
+        &self,
+        _: &fandhe_auth_core::db_contract::PresentedInvitation,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_core::invitation::InviteRecord,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     async fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,

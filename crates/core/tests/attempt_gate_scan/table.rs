@@ -17,7 +17,8 @@ pub enum Kind {
 /// 判定待ちの行の数。
 pub const PENDING: usize = 35;
 
-const DECIDE: &str = "口を取らない第 2 段。1 つにまとめるのは #7982（`D-2026-12-26-1` の (3)(c)）";
+const VERIFIED: &str =
+    "検証の結果が、検証した値を読み出させるだけ（#7982・`D-2026-12-27-1` の (3)(f)）";
 const STORE: &str = "公開の保存の操作。検証の関数に数えるかは判定待ち（3/8 の記録の伺い 4）";
 const PKCE: &str = "交換の束縛の照合（`THRT-22` の提出の部品と読めるかは判定待ち。Claude の読み）";
 const EXTERNAL: &str =
@@ -38,8 +39,9 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 189] = [
-    ("core/src/invitation.rs", "", "decide_invite_start", Kind::Pending, DECIDE),
+pub const TABLE: [(&str, &str, &str, Kind, &str); 190] = [
+    ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
+    ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "find_recovery_code_owner", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_flow.rs", "RecoveryFlowStore", "start_recovery", Kind::Pending, STORE),

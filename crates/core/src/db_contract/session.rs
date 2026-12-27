@@ -315,13 +315,17 @@ impl PrincipalSessionSummary {
 pub trait SessionStore: Send + Sync {
     /// ログイン直後のセッション行を作って保存する（`SESS-2`・`SESS-13`・`HOST-11`）。
     ///
-    /// - 受け取るもの: 値のハッシュだけを持つ [`SessionRecord`]。平文の値は型の上で入らない（`SESS-2`）。
+    /// - 受け取るもの: [`SessionRecord`]。セッション値はハッシュだけで、平文は型の上で入らない（`SESS-2`）。
+    ///   個別失効の識別子は秘密値ではなく、そのまま持つ（下の「識別子」）。
     /// - 原子性: 行・本人の結び付き・[`Recorded`] の記録を 1 つの原子的な操作で書く。どれかが書けなければ全体を失敗にし、
     ///   「行だけ」「記録だけ」「本人なしの行」を残さない（`HOST-11`・`HOST-12`・`AUDB-2`）。型では縛れない実装の義務。
     /// - 本人: 同じ単位で結び付ける。作った行は `list_principal_sessions` と本人単位の失効の対象になる（`AUDB-47`）。
     /// - 重複: 値のハッシュ・系譜 ID・識別子（`SessionRecord::handle`）のどれかが既にある行と重なれば、保存も上書きもせず
     ///   [`StoreError::Rejected`]（[`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)）を返す。どれが重なったかは区別しない。再試行しない（`AUDB-30`）。
-    /// - 識別子: ある行は `RevocationStore::revoke_own_session_with_notice` が引ける形で保存する（`SESS-29`）。
+    /// - 識別子: ある行は値をそのまま保存し（ハッシュにしない。`D-2026-12-26-4` の (3)(d)）、一覧で返して
+    ///   `RevocationStore::revoke_own_session_with_notice` で引けるようにする（`SESS-29`）。
+    /// - ログ: 保存先（DB）のログにも識別子を出さない（`SESS-29`）。一意制約などの違反の詳細に行の値が載る DB がある
+    ///   （PostgreSQL の例: `log_error_verbosity = terse`。文のログを有効にするなら `log_parameter_max_length = 0`）。
     /// - 時刻: 記録の時刻を含め `record` の欄だけを使い、DB の時計を読まない（`AUDB-16`）。成否不明は `Unknown`（`AUDB-28`）。
     ///   DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
     /// - 無操作の期限: `record.idle_timeout_ms()` を渡された値のまま保存し、後から設定で書き換えない（`SESS-24`）。
@@ -575,9 +579,11 @@ pub trait SessionStore: Send + Sync {
     /// - 失効の入力にしない: 一覧を読んでから失効を書く 2 往復の形を作らない（AUDB-2。失効は
     ///   `RevocationStore::revoke_principal_sessions_with_notice`）。
     /// - 成否不明は `Unknown`（空と読まない。AUDB-28）。誤りに DB の誤りコード・問い合わせ文を出さない（AUDB-5）。
-    /// - 識別子: 返すのはその行に保存した値だけ（[`PrincipalSessionSummary::with_handle`]）。返せない保存先と識別子の
-    ///   無い行は `None` とし、別の値（ハッシュ・`SessionId`・行の番号）で埋めない（`SESS-29`）。識別子を返す保存先は
-    ///   `RevocationStore::revoke_own_session_with_notice` にも対応する（案で、人の確認待ち）。
+    /// - 識別子: 識別子を付けて保存した行（[`SessionRecord::handle`]）は、その値を返す
+    ///   （[`PrincipalSessionSummary::with_handle`]。`None` にしない。`SESS-29`・`SESS-37`）。識別子の無い行は `None` とし、
+    ///   別の値（ハッシュ・`SessionId`・行の番号）で埋めない。そのため識別子はハッシュにせずそのまま保存し
+    ///   （`D-2026-12-26-4` の (3)(d)）、`RevocationStore::revoke_own_session_with_notice` にも対応する（案で、人の確認待ち）。
+    /// - ログ: 保存先（DB）のログにも識別子を出さない（[`SessionStore::insert_session`] の同じ項）。
     /// - 形に合わない保存値: [`SessionHandle::new`](super::SessionHandle::new) が拒む値は、黙って `None` の行にせず
     ///   [`StoreError::Unknown`] を返す（案で、人の確認待ち）。1 件でもあると、その本人の一覧の全体が返らない。
     ///

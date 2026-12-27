@@ -4,22 +4,20 @@ mod common;
 mod host_config;
 
 use std::future::Future;
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::attempt_gate::{AttemptDecision, AttemptGate, AttemptKind};
 use fandhe_auth_core::auth_event_sink::{AuthEvent, AuthEventSink, RefusedOutcome, record_attempt};
-use fandhe_auth_core::db_contract::PrincipalId;
+use fandhe_auth_core::db_contract::{Contact, PresentedInvitation, PrincipalId};
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_core::host_authorizer::{
     ActorId, AdminAction, AdminActionDenied, AuthorizeError, Decision, HostAuthorizer, ResourceId,
     authorize_admin_action,
 };
-use fandhe_auth_core::invitation::{
-    InviteRecord, InviteRecordView, InviteUseState, InviteValueFormat, check_invite_value,
-    decide_invite_start,
-};
+use fandhe_auth_core::invitation::{InviteValueFormat, verify_invitation};
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest,
 };
@@ -72,17 +70,33 @@ impl AttemptGate for AllowOnce {
     }
 }
 
+/// 招待の値は実行時に作る（`SECR-23`）。`RandomState` の種を使い、依存を足さない。
+fn runtime_bytes(buf: &mut [u8; 16]) {
+    for chunk in buf.chunks_mut(8) {
+        let word = RandomState::new().build_hasher().finish();
+        chunk.copy_from_slice(&word.to_le_bytes()[..chunk.len()]);
+    }
+}
+
 fn invite_starts(host: &MinimalHost) -> bool {
     let format = InviteValueFormat::new(1, 64).unwrap();
-    let presented = SecretString::new(format!("v{}", 6 * 7));
-    let checked = run(check_invite_value(
-        &AllowOnce::default(),
-        Some(&presented),
-        &format,
-    ))
+    let mut bytes = [0u8; 16];
+    runtime_bytes(&mut bytes);
+    let value: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let presented = || PresentedInvitation::new(SecretString::new(value.clone()));
+    let contact = Contact::new("a@example.invalid".to_string()).unwrap();
+    run(host
+        .store()
+        .seed_invitation_with_contact(&presented().unwrap(), &contact, EXPIRES_AT_MS))
     .unwrap();
-    let record = InviteRecord::Found(InviteRecordView::new(EXPIRES_AT_MS, InviteUseState::Unused));
-    decide_invite_start(checked, &record, host.ports().clock().now_ms()).is_ok()
+    run(verify_invitation(
+        &AllowOnce::default(),
+        host.store(),
+        presented(),
+        &format,
+        host.ports().clock().now_ms(),
+    ))
+    .is_ok()
 }
 
 fn random(host: &MinimalHost) -> [u8; 16] {

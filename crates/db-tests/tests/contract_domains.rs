@@ -459,6 +459,17 @@ impl DeviceRequestStore for Unit {
     }
 }
 impl InvitationStore for Unit {
+    fn find_invitation(
+        &self,
+        _: &fandhe_auth_core::db_contract::PresentedInvitation,
+    ) -> impl std::future::Future<
+        Output = Result<
+            fandhe_auth_core::invitation::InviteRecord,
+            fandhe_auth_core::db_contract::StoreError,
+        >,
+    > + Send {
+        std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
+    }
     fn record_registration_attempt(
         &self,
         _: fandhe_auth_core::db_contract::Recorded<
@@ -1498,6 +1509,13 @@ fn invitation_replay_table_has_four_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::invitation::replay::replay_cases());
     assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+}
+
+#[test]
+fn invitation_lookup_table_has_five_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
+    let (report, calls) = run(contract::invitation::lookup::lookup_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
 }
 
 #[test]
