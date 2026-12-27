@@ -4,7 +4,7 @@
 //! 判定材料（passkey・接続の有効・本人の無効）は試験専用の [`IdentityLinkConditionSeed`] で準備する。
 //! 本数・回数は PoC のパラメータで要件の値ではない。ケース id・名前は仮称で人の確認待ち。
 //! 〔モック〕の合格を `AUDB-74`・`IDLK-8` の充足の根拠にしない（ACPT-7）。不合格の理由に鍵・本人の値を入れない（SECR-23〜27）。
-//! 未充足: 復元の後の再適用（`TASK-752`・`TASK-560`）、passkey の削除との同時（`TASK-614`）。
+//! 未充足: 復元の後の再適用（`TASK-752`・`TASK-560`）、passkey の削除との同時（`TASK-752`。削除の契約の拒否は `TASK-614`）。
 
 use super::boundary::{IdentityLinkReadBack, IdentityLinkRecordCounts};
 use super::{Kind, PARALLEL, expect_listed, find, join_all, key, kind, link, list, who};
@@ -537,7 +537,7 @@ fn concurrent_same<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLi
     })
 }
 
-/// IDLK-8・IDLK-20 (1): 有効な連結 2 件と無効化した接続の連結 1 件を持つ本人の、有効な 2 件の解除を同時に出す。
+/// IDLK-8・AUDB-74 (3): 有効な連結 2 件と無効化した接続の連結 1 件を持つ本人の、有効な 2 件の解除を同時に出す。
 /// 成立は 1 件だけで、拒否された側の有効な連結が残る。
 fn concurrent_inactive_remains<
     S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
@@ -588,7 +588,7 @@ fn concurrent_inactive_remains<
     })
 }
 
-/// IDLK-8・IDLK-20 (1): passkey を持つ本人の有効な連結 2 件の解除を同時に出すと、両方が成立する（直列の順と同じ結果）。
+/// IDLK-8・AUDB-74 (3): passkey を持つ本人の有効な連結 2 件の解除を同時に出すと、両方が成立する（直列の順と同じ結果）。
 fn concurrent_with_passkey<
     S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
 >(
