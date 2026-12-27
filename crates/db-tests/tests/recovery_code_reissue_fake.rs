@@ -82,9 +82,12 @@ enum Mode {
     CollisionFirst,
     /// 条件を読んでから割り込みを挟み、見直さずに書く（割り込みの口でだけ違いが出る）。
     SplitsCheckAndWrite,
+    /// 値の入れ替えをまたいで `SessionId` を変えない（陽性対照）。
+    StableIdAcrossRenewal,
 }
 
 struct Session {
+    id: String,
     hash: SessionValueHash,
     principal: Vec<u8>,
     expires: i64,
@@ -104,7 +107,7 @@ fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
     SessionValueHash::new(out)
 }
 
-/// 行の `SessionId`（偽の実装の中の対応づけ。値の入れ替えで変わる）。
+/// 値に対応する `SessionId`（偽の実装の中の対応づけ）。
 fn id_of(hash: &SessionValueHash) -> String {
     hash.expose().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -147,7 +150,7 @@ impl Fake {
         }
         let mode = self.mode;
         self.sessions.lock().unwrap().iter().any(|s| {
-            id_of(&s.hash) == acting.session().expose()
+            s.id == acting.session().expose()
                 && (mode == Mode::IgnoresOwner || s.principal == acting.principal().as_bytes())
                 && (mode == Mode::IgnoresRevoked || !s.revoked)
                 && (mode == Mode::IgnoresExpiry || acting.at_ms() < s.expires)
@@ -342,6 +345,7 @@ impl SessionStore for Fake {
     async fn insert_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
         let (r, _) = record.into_parts();
         self.sessions.lock().unwrap().push(Session {
+            id: id_of(&SessionValueHash::new(r.value_hash().expose())),
             hash: SessionValueHash::new(r.value_hash().expose()),
             principal: r.principal().as_bytes().to_vec(),
             expires: r.expires_at_ms(),
@@ -364,6 +368,9 @@ impl SessionStore for Fake {
             .find(|s| s.hash.expose() == old && !s.revoked)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.hash = SessionValueHash::new(change.value_hash().expose());
+        if self.mode != Mode::StableIdAcrossRenewal {
+            row.id = id_of(&row.hash);
+        }
         Ok(())
     }
 
@@ -379,7 +386,7 @@ impl SessionStore for Fake {
             .find(|s| s.hash.expose() == hash && !s.revoked && now_ms < s.expires)
             .and_then(|s| {
                 Some(AuthenticatedSession::new(
-                    SessionId::new(id_of(&s.hash))?,
+                    SessionId::new(s.id.clone())?,
                     PrincipalId::new(s.principal.clone())?,
                 ))
             }))
@@ -401,7 +408,7 @@ impl SessionStore for Fake {
         let mut sessions = self.sessions.lock().unwrap();
         let row = sessions
             .iter_mut()
-            .find(|s| id_of(&s.hash) == change.id().expose() && !s.revoked)
+            .find(|s| s.id == change.id().expose() && !s.revoked)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.revoked = true;
         Ok(())
@@ -437,7 +444,7 @@ impl SessionStore for Fake {
         let mut sessions = self.sessions.lock().unwrap();
         let row = sessions
             .iter_mut()
-            .find(|s| id_of(&s.hash) == change.id().expose() && s.scope.is_none())
+            .find(|s| s.id == change.id().expose() && s.scope.is_none())
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.scope = Some(change.scope());
         Ok(())
@@ -531,6 +538,15 @@ fn condition_failed_at(mode: Mode) -> Vec<usize> {
 #[test]
 fn condition_cases_pass_on_the_correct_store() {
     assert_eq!(condition_failed_at(Mode::Correct), Vec::<usize>::new());
+}
+
+// 値の入れ替えで `SessionId` が変わらない実装は、不合格にしない。
+#[test]
+fn condition_cases_pass_with_a_stable_session_id() {
+    assert_eq!(
+        condition_failed_at(Mode::StableIdAcrossRenewal),
+        Vec::<usize>::new()
+    );
 }
 
 #[test]

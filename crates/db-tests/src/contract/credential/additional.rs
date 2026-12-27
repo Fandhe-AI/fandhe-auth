@@ -11,7 +11,9 @@
 //! 失敗の理由は段の名前だけで、提示値・セッション ID・本人・credential ID を出さない（SECR-23〜27）。
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-38` の確定にも数えない（ACPT-7）。
 
-use crate::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
+use crate::contract::acting_change::{
+    InterleavedOperation, InterleavedOutcome, expect_not_accepted,
+};
 use crate::contract::enrollment::EnrollmentSeed;
 use crate::contract::session::{SessionValueHashSource, assign_standard_scope, presented};
 use crate::runner::{Case, CaseFuture};
@@ -490,18 +492,6 @@ async fn add_interleaved<S: CredentialInterleavedAddition>(
     Ok(got.outcome)
 }
 
-/// 値が認証できないことを確かめる。
-async fn expect_not_accepted<S: SessionStore>(
-    store: &S,
-    value: &PresentedSession,
-    stage: &str,
-) -> Result<(), String> {
-    match store.authenticate_session(value, AT).await {
-        Ok(None) => Ok(()),
-        _ => Err(format!("{stage}: still accepted")),
-    }
-}
-
 /// 確認と書き込みを分けた実装は、確認の後に確定した失効を見落として追加する（`AUDB-2`）。
 fn interleaved_revocation<S>(store: &S) -> CaseFuture<'_>
 where
@@ -529,7 +519,7 @@ where
         expect_listed(store, 5, P, &[&first], stage).await?;
         expect_enrollment(store, 5, P, CredentialEnrollment::Enrolled, stage).await?;
         expect_refused(got, stage)?;
-        expect_not_accepted(store, &value, "revoked session").await?;
+        expect_not_accepted(store, &value, AT, "revoked session").await?;
         if add(store, 5, P, control.session(), &id).await?.is_err() {
             return Err("control: not added".to_owned());
         }
@@ -563,14 +553,14 @@ where
                 .await
         });
         let got = add_interleaved(store, current, &id, change).await?;
-        expect_not_accepted(store, &value, "renewed value").await?;
+        expect_not_accepted(store, &value, AT, "renewed value").await?;
         if got.is_ok() {
             let revocation = SessionRevocation::new(old_id, ROTATED);
             store
                 .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
                 .await
                 .map_err(|_| "stable id: revoke not ok".to_owned())?;
-            return expect_not_accepted(store, &next, "interleaved replaced id: added").await;
+            return expect_not_accepted(store, &next, AT, "interleaved replaced id: added").await;
         }
         let stage = "interleaved renewal";
         expect_listed(store, 6, P, &[&first], stage).await?;

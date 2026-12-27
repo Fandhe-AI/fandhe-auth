@@ -1,6 +1,6 @@
 //! 個別失効のケース（`own_session_revocation_cases`）を、試験専用の偽の実装で確かめる（TASK-231 5/8。SESS-29・LIFE-29）。
 //! 陰性対照は、本人を見ない・操作中のセッションを見ない・識別子を捨てる・重複を受ける・未対応・確認と失効を分けた実装・`Retryable` を返して反映する実装。
-//! 競合の負けた側に何も書かず `Retryable` を返す原子的な実装は、陽性対照として全ケースを通る。
+//! 競合の負けた側に何も書かず `Retryable` を返す原子的な実装と、値の入れ替えで `SessionId` が変わらない実装は、陽性対照として全ケースを通る。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -51,9 +51,12 @@ enum Mode {
     RetryableOnConflict,
     /// 競合で条件が崩れた側も失効させてから `Retryable` を返す。
     AppliesThenRetryable,
+    /// 値の入れ替えをまたいで `SessionId` を変えない（陽性対照）。
+    StableIdAcrossRenewal,
 }
 
 struct Row {
+    id: String,
     hash: SessionValueHash,
     principal: Vec<u8>,
     expires: i64,
@@ -79,7 +82,7 @@ fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
     SessionValueHash::new(out)
 }
 
-/// 行の `SessionId`（偽の実装の中の対応づけ）。
+/// 値に対応する `SessionId`（偽の実装の中の対応づけ）。
 fn id_of(hash: &SessionValueHash) -> String {
     hash.expose().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -110,6 +113,7 @@ impl Fake {
             return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
         }
         rows.push(Row {
+            id: id_of(&SessionValueHash::new(r.value_hash().expose())),
             hash: SessionValueHash::new(r.value_hash().expose()),
             principal: r.principal().as_bytes().to_vec(),
             expires: r.expires_at_ms(),
@@ -123,7 +127,7 @@ impl Fake {
     /// 操作中のセッションの条件（本人・未失効・期限内・通常のスコープ）。
     fn current_holds(&self, rows: &[Row], change: &OwnSessionRevocation) -> bool {
         rows.iter().any(|x| {
-            id_of(&x.hash) == change.current().expose()
+            x.id == change.current().expose()
                 && x.principal == change.principal().as_bytes()
                 && !x.revoked
                 && change.at_ms() < x.expires
@@ -148,7 +152,7 @@ impl Fake {
             })
             .ok_or_else(refused)?;
         target.revoked = true;
-        Ok(if id_of(&target.hash) == current {
+        Ok(if target.id == current {
             OwnSessionRevoked::Current
         } else {
             OwnSessionRevoked::Other
@@ -295,6 +299,9 @@ impl SessionStore for Fake {
         {
             Some(x) => {
                 x.hash = SessionValueHash::new(change.value_hash().expose());
+                if self.mode != Mode::StableIdAcrossRenewal {
+                    x.id = id_of(&x.hash);
+                }
                 Ok(())
             }
             None => Err(StoreError::Rejected(Rejection::Expired)),
@@ -316,7 +323,7 @@ impl SessionStore for Fake {
             .find(|x| x.hash.expose() == want && !x.revoked && now_ms < x.expires)
             .and_then(|x| {
                 Some(AuthenticatedSession::new(
-                    SessionId::new(id_of(&x.hash))?,
+                    SessionId::new(x.id.clone())?,
                     PrincipalId::new(x.principal.clone())?,
                 ))
             });
@@ -329,7 +336,7 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (a, _) = assignment.into_parts();
         for x in self.rows.lock().unwrap().iter_mut() {
-            if id_of(&x.hash) == a.id().expose() {
+            if x.id == a.id().expose() {
                 x.scope = Some(a.scope());
             }
         }
@@ -342,7 +349,7 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (change, _) = revocation.into_parts();
         for x in self.rows.lock().unwrap().iter_mut() {
-            if id_of(&x.hash) == change.id().expose() {
+            if x.id == change.id().expose() {
                 x.revoked = true;
             }
         }
@@ -523,6 +530,12 @@ fn splitting_the_check_from_the_revocation_is_detected() {
 #[test]
 fn a_retryable_loser_that_applies_nothing_passes() {
     assert_eq!(failed_at(Mode::RetryableOnConflict), Vec::<usize>::new());
+}
+
+// 値の入れ替えで `SessionId` が変わらない実装は、不合格にしない。
+#[test]
+fn a_stable_session_id_passes() {
+    assert_eq!(failed_at(Mode::StableIdAcrossRenewal), Vec::<usize>::new());
 }
 
 // AUDB-2: `Retryable` を返しても反映していれば、最終状態の確認で落ちる。

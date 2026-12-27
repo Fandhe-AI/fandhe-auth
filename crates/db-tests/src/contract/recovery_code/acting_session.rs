@@ -9,7 +9,9 @@
 //! 失敗の理由は段の名前だけで、本人・セッション ID・秘密部を出さない（SECR-23〜27）。
 
 use super::{NOW, is_dead, new_code, owner_id, reissue_of, set_code_id, set_secret, whole_set};
-use crate::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
+use crate::contract::acting_change::{
+    InterleavedOperation, InterleavedOutcome, expect_not_accepted,
+};
 use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -409,18 +411,6 @@ async fn reissue_interleaved<S: RecoveryCodeInterleavedReissue>(
     Ok(got.outcome)
 }
 
-/// 値が認証できないことを確かめる。
-async fn expect_not_accepted<S: SessionStore>(
-    store: &S,
-    value: &PresentedSession,
-    stage: &str,
-) -> Result<(), String> {
-    match store.authenticate_session(value, NOW).await {
-        Ok(None) => Ok(()),
-        _ => Err(format!("{stage}: still accepted")),
-    }
-}
-
 /// 確認と書き込みを分けた実装は、確認の後に確定した失効を見落として書く（`AUDB-2`）。
 fn interleaved_revocation<S>(store: &S) -> CaseFuture<'_>
 where
@@ -446,7 +436,7 @@ where
         if got != Err(REFUSED) {
             return Err("interleaved revocation: not refused".to_owned());
         }
-        expect_not_accepted(store, &session_value(t, 1, 0, 1)?, "revoked session").await?;
+        expect_not_accepted(store, &session_value(t, 1, 0, 1)?, NOW, "revoked session").await?;
         expect_issued(store, t, control, 1, before).await
     })
 }
@@ -479,7 +469,7 @@ where
                 .await
         });
         let got = reissue_interleaved(store, t, good, change).await?;
-        expect_not_accepted(store, &old, "renewed value").await?;
+        expect_not_accepted(store, &old, NOW, "renewed value").await?;
         match got {
             Ok(()) => {
                 let revocation = SessionRevocation::new(old_id, CREATED + 1);
@@ -487,7 +477,7 @@ where
                     .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
                     .await
                     .map_err(|_| "stable id: revoke not ok".to_owned())?;
-                expect_not_accepted(store, &next, "interleaved replaced id: issued").await
+                expect_not_accepted(store, &next, NOW, "interleaved replaced id: issued").await
             }
             Err(REFUSED) => {
                 expect_unchanged(store, t, 1, before, "interleaved renewal").await?;

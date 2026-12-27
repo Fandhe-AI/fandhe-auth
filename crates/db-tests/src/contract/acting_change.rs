@@ -10,7 +10,7 @@
 //! - ロックを確定まで持たない保存先は、手放した後・書き込みの前に挟む。
 //! - 割り込ませられなかったら `change_committed_first` を `false` にする。割り込ませる操作の失敗は外側の `Err`。
 
-use fandhe_auth_core::db_contract::StoreError;
+use fandhe_auth_core::db_contract::{PresentedSession, SessionStore, StoreError};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -27,4 +27,17 @@ pub struct InterleavedOutcome<T> {
     pub change_committed_first: bool,
     /// 書き込みの操作の結果。
     pub outcome: Result<T, StoreError>,
+}
+
+/// 値が `now_ms` の時刻に認証できないことを確かめる。期限内の時刻を渡す（期限切れでは確かめたことにならない）。
+pub(crate) async fn expect_not_accepted<S: SessionStore>(
+    store: &S,
+    value: &PresentedSession,
+    now_ms: i64,
+    stage: &str,
+) -> Result<(), String> {
+    match store.authenticate_session(value, now_ms).await {
+        Ok(None) => Ok(()),
+        _ => Err(format!("{stage}: still accepted")),
+    }
 }
