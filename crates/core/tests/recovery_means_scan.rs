@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use fandhe_auth_core::recovery_screen::RecoveryPath;
 
-const RECOVERY_WORDS: [&str; 13] = [
+const RECOVERY_WORDS: [&str; 15] = [
     "RecoveryFlowStore",
     "RecoveryStart",
     "RecoveryCompletion",
@@ -27,29 +27,35 @@ const RECOVERY_WORDS: [&str; 13] = [
     "redeem_reinvitation",
     "complete_recovery_ledger_first",
     "reissue_recovery_codes",
+    "generate_recovery_codes",
+    "NewRecoveryCode",
 ];
 
-// このほかに `External` で始まる識別子と、`FirstPasskeyGrant` を含む識別子も外部ログインの側とする。
-const EXTERNAL_WORDS: [&str; 7] = [
-    "SessionOrigin",
-    "ConnectionId",
-    "IdentityLinkStore",
-    "AcceptedLogin",
+// このほかに `External` で始まる識別子と、`EXTERNAL_PARTS` を含む識別子も外部ログインの側とする。
+const EXTERNAL_WORDS: [&str; 3] = ["SessionOrigin", "ConnectionId", "AcceptedLogin"];
+
+/// メソッド名（snake_case）や型名の一部に現れる外部ログインの側の語。
+const EXTERNAL_PARTS: [&str; 7] = [
+    "FirstPasskeyGrant",
+    "first_passkey_grant",
+    "IdentityLink",
+    "identity_link",
+    "external_identit",
     "external_login",
     "external_assertion",
-    "first_passkey_grant",
 ];
 
 /// 再輸出の置き場。関数の定義が無いことを条件に、S1 の例外にする。
 const REEXPORT: &str = "db_contract.rs";
 
 /// 走査から落ちていないことを確かめるファイル。
-const MUST_INCLUDE: [&str; 5] = [
+const MUST_INCLUDE: [&str; 6] = [
     "db_contract/recovery_flow.rs",
     "db_contract/recovery_code.rs",
     "db_contract/invitation.rs",
     "ledger_append.rs",
     "recovery_code_reissue.rs",
+    "recovery_code_issue.rs",
 ];
 
 const MIN_SCANNED_FILES: usize = 100;
@@ -102,7 +108,14 @@ fn count(src: &str, word: &str) -> usize {
 }
 
 fn is_external(id: &str) -> bool {
-    EXTERNAL_WORDS.contains(&id) || id.starts_with("External") || id.contains("FirstPasskeyGrant")
+    EXTERNAL_WORDS.contains(&id)
+        || id.starts_with("External")
+        || EXTERNAL_PARTS.iter().any(|part| id.contains(part))
+}
+
+/// 外部ログインと外部アサーションの module。
+fn is_external_module(rel: &str) -> bool {
+    rel.starts_with("external_login") || rel.starts_with("external_assertion")
 }
 
 fn is_test_path(rel: &str) -> bool {
@@ -159,9 +172,7 @@ fn mixed(files: &BTreeMap<String, String>) -> Vec<(String, String)> {
 fn external_modules_with_recovery_words(files: &BTreeMap<String, String>) -> Vec<&str> {
     files
         .iter()
-        .filter(|(rel, _)| {
-            rel.starts_with("external_login") || rel.starts_with("external_assertion")
-        })
+        .filter(|(rel, _)| is_external_module(rel))
         .filter(|(_, src)| idents(src).any(|w| RECOVERY_WORDS.contains(&w)))
         .map(|(rel, _)| rel.as_str())
         .collect()
@@ -171,7 +182,7 @@ fn external_modules_with_recovery_words(files: &BTreeMap<String, String>) -> Vec
 fn external_recovery_scopes(files: &BTreeMap<String, String>) -> Vec<(&str, usize)> {
     files
         .iter()
-        .filter(|(rel, _)| *rel == "external_login.rs" || rel.starts_with("external_login/"))
+        .filter(|(rel, _)| is_external_module(rel))
         .map(|(rel, src)| (rel.as_str(), count(src, RECOVERY_SCOPE)))
         .filter(|(_, n)| *n > 0)
         .collect()
@@ -293,6 +304,45 @@ fn scanner_detects_injected_violations() {
 
     let four = "enum RecoveryMeans {\n    A,\n    B,\n    C,\n    ExternalIdentity,\n}\n";
     assert_eq!(means_variants(four).len(), 4);
+}
+
+// 陰性対照: snake_case の呼び出し、復旧コードの生成側、外部アサーションの側も検出する。
+#[test]
+fn scanner_detects_snake_case_and_issue_side_violations() {
+    let original = sources();
+    let inject = |rel: &str, code: &str| {
+        let mut files = original.clone();
+        files.get_mut(rel).expect("対象").push_str(code);
+        files
+    };
+    for (rel, word) in [
+        ("db_contract/recovery_flow.rs", "issue_first_passkey_grant"),
+        (
+            "db_contract/recovery_flow.rs",
+            "consume_first_passkey_grant",
+        ),
+        (
+            "db_contract/recovery_flow.rs",
+            "find_pending_first_passkey_grant",
+        ),
+        ("db_contract/recovery_flow.rs", "begin_external_login"),
+        ("db_contract/recovery_flow.rs", "start_external_login"),
+        ("db_contract/recovery_flow.rs", "link_external_identity"),
+        ("db_contract/recovery_flow.rs", "list_external_identities"),
+        ("db_contract/recovery_flow.rs", "StoredIdentityLink"),
+        ("db_contract/recovery_flow.rs", "IdentityLinkOutcome"),
+        ("recovery_code_issue.rs", "ExternalIdentityKey"),
+    ] {
+        let files = inject(rel, &format!("fn f() {{ {word}(); }}\n"));
+        assert_eq!(mixed(&files), [(rel.to_owned(), word.to_owned())]);
+    }
+
+    let assertion = "external_assertion.rs";
+    let files = inject(
+        assertion,
+        "const X: SessionScope = SessionScope::RecoveryPasskeyRegistration;\n",
+    );
+    assert_eq!(external_recovery_scopes(&files)[0], (assertion, 1));
 }
 
 #[test]

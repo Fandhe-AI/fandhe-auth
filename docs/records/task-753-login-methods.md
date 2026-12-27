@@ -94,6 +94,7 @@
 
 - 足したものは crate 内の `crates/core/src/recovery_means.rs` と `crates/core/tests/recovery_means_scan.rs`。公開 API・契約・契約テストの表は変えていない。
 - 既存の入口に `SessionOrigin` を条件にした拒否は足していない。外部ログインのセッションでも、passkey の再認証の後の追加（`IDLK-17`）と未登録の本人の最初の登録（`IDLK-22`）は正当な道のためである。
+- S1 の語は、復旧の側が識別子の完全一致（復旧コードの生成側の `generate_recovery_codes`・`NewRecoveryCode` を含む）、外部ログインの側が完全一致と接頭辞・部分一致（`first_passkey_grant`・`external_login`・`identity_link` など snake_case の呼び出しを含む）。S2 は S1 の逆向きの検査と同じく外部ログインと外部アサーションの module を見る。表に無い語は見えない。
 - 走査の対象は core の `src` の本番部だけで、例外は再輸出の置き場 `db_contract.rs`（関数の定義が無いことを同じ試験で見る）。
 - S3 は件数の固定（`assign_session_scope` は契約の宣言の 1 件だけ、`SessionScopeAssignment::new` は 0 件）。試験の項目の切り落としは rustfmt の字下げで見る。
 
@@ -102,9 +103,9 @@
 | コマンド | 結果 |
 | --- | --- |
 | `cargo test -p fandhe-auth-core --locked --lib recovery_means` | 2 passed・0 failed |
-| `cargo test -p fandhe-auth-core --locked --test recovery_means_scan` | 6 passed・0 failed |
-| `cargo test -p fandhe-auth-core --locked` | 終了コード 0（4043 passed・0 failed・1 ignored） |
-| `make build`・`make test`・`make lint`・`make check`・`make secret-scan`・`make core-calls`・`make core-deps`・`make db-contract` | 終了コード 0（`make test` は 7230 passed・0 failed・341 ignored） |
+| `cargo test -p fandhe-auth-core --locked --test recovery_means_scan` | 7 passed・0 failed |
+| `cargo test -p fandhe-auth-core --locked` | 終了コード 0（4044 passed・0 failed・1 ignored） |
+| `make build`・`make test`・`make lint`・`make check`・`make secret-scan`・`make core-calls`・`make core-deps`・`make db-contract` | 終了コード 0（`make test` は 7231 passed・0 failed・341 ignored） |
 | `make api-diff` | 未検証（`cargo-public-api` が無く終了コード 2） |
 
 `security-auditor` は流していない（実装者の自己確認）。
