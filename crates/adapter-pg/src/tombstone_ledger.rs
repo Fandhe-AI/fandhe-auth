@@ -126,7 +126,7 @@ fn kind_text(kind: LedgerEntryKind) -> Result<&'static str, StoreError> {
         K::ContactChange => "contact_change",
         K::ConnectionDisable => "connection_disable",
         K::ConnectionReenable => "connection_reenable",
-        // 構築子の無い種類（TODO(#1583)）と、後から足される種類は保存しない。
+        // 構築子の無い種類（TODO(#1583)）、印（TODO(#1557)）、後から足される種類は保存しない。
         _ => return Err(StoreError::Unknown),
     })
 }
@@ -316,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn every_buildable_change_round_trips_with_human_actors() {
+    fn every_buildable_state_change_round_trips_with_human_actors() {
         type C = LedgerChange;
         let c = CredentialId::new(vec![4; 16]).expect("credential");
         let k = SigningKeyId::new("k1".to_owned()).expect("key");
