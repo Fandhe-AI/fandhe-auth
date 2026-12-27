@@ -231,3 +231,42 @@ origin/main を取り込んだ状態に、確認コードの印の残り時間�
 
 - 再認証なし・復旧セッションでの再発行を件数を重ねて拒否する試験は #1743（6/6）。
 - 停止中・削除済みの本人の拒否は #2331、再発行の通知の記録（`LIFE-21`）は `TASK-254`。
+
+## 6/6（#1743）再発行の負の試験
+
+対象は `LIFE-28`（関連 `LIFE-29`・`SESS-38`・`SESS-39`・`SESS-45`・`AUDB-49`）。試験と記録だけで、本番のコード・公開 API・契約の trait は変えていない。
+
+「再認証なし」は、鮮度の窓を過ぎたセッションと鮮度の起点の無いセッションと読む。窓の内の再発行は成功する（`SESS-40`）。
+
+### 作った試験
+
+- `recovery_code_redeem/tests/reissue_tests/refusal_tests.rs`（〔モック〕。本番の入口を各 100 回）
+  - 本番の開始で作った復旧セッションは、窓の内（2 時刻）・ちょうど窓・期限の 1 ms 前で成功 0 件、`SessionInvalid` 100 件。
+  - 窓を過ぎた通常のセッション（3 時刻）と、起点の無いセッション（3 時刻）は成功 0 件、`ReauthRequired` 100 件。
+  - どれも旧い 8 本は段 1 を通り、新しい組は保存されず、セッションは有効なままで認証の時刻とスコープが変わらない。
+  - 陽性対照: 窓の内の通常のセッションは 100 件成功。陰性対照: 復旧のスコープを通常と読む保存先では、復旧セッションの 100 件の成功を同じ集計が報告する。
+- `adapter-pg/tests/recovery_start_concurrent_pg.rs`（〔仮想〕）: `start_recovery` で作った復旧セッションを条件に、契約の口で 100 回。全て `AlreadyConsumed` で、行の件数は変わらず失効 0 件。陽性対照の通常のセッションでは残りの 7 本が失効する。
+
+既にある窓の端・起点なしの件数の試験は `reauth_gate/stale_session_tests*` にある（下の `reauth_gate` の実行に含む）。
+
+### 流した試験（2026-12-27）
+
+- `cargo test -p fandhe-auth-core --locked --lib recovery_code`: 50 件 passed。`--lib reauth_gate`: 42 件 passed。どちらも failed 0、終了コード 0。
+- 走査の統合試験 6 本（5/6 と同じ）: 74 件 passed、failed 0。`fandhe-auth-db-tests` の `recovery_code_reissue_fake`: 12 件 passed、failed 0。
+- `cargo test -p fandhe-auth-adapter-pg --locked --test recovery_start_concurrent_pg --test recovery_code_contract_pg --test recovery_code_session_race_pg -- --ignored`: 4・4・2 件 passed、failed 0、終了コード 0。
+- `make lint`・`make build`・`make test`（passed 7451・failed 0・ignored 364）・`make check`・`make secret-scan`（0 件）は終了コード 0。
+- 手元の変異（コミットしない。戻した後の本番コードの差分は 0）。各々で対応する試験が失敗した。
+  - 関門が復旧のスコープを通す。窓ちょうどを通す。起点の無いセッションを通す。
+  - 参照実装の操作中のセッションの条件から `standard` を外す（PG の試験が拒否 0 件で失敗）。
+
+### 限界
+
+- 〔モック〕と参照実装の〔仮想〕の合格で `LIFE-28`・`LIFE-29` を満たした・確定にしたとは読まず、組込み先の合格にも数えない（`ACPT-7`・`CG-2`）。
+- 契約の口は鮮度を見ないので、参照実装の側では「再認証なし」の拒否を試していない。
+- HTTP の応答（`403`）と画面は組込み先の担当。
+- `security-auditor` の監査は未実施（この実装の実行環境ではサブエージェントを起動できない）。
+
+### この段で扱わないもの・引き継ぎ
+
+- 復旧セッションのほかの操作の制限は #1746、連絡先の変更は #1747。停止中・削除済みの本人は #2331、再発行の通知の記録は `TASK-254`。
+- 親 #1737 の成果物の判定は人が行う。
