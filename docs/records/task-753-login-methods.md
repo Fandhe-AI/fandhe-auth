@@ -253,6 +253,57 @@ AI による一次監査で中 3 件・低 4 件が出た（安全の確定で�
 - 契約テストと全体の確認は 6/6（#5536）、人のセキュリティレビューは `TASK-83`。
 - `IDLK-17` は検討中のまま。試験は〔モック〕と静的な走査の範囲で、確定の根拠にしない（`ACPT-7`・`CG-2`）。
 
+## 6/6 規則の契約テストと全体の確認（#5536）
+
+### 期待と、契約ケース・試験・走査の対応
+
+| 行 | 期待 | 契約ケース | core の試験・走査 |
+| --- | --- | --- | --- |
+| `IDLK-8` | 最後のログイン手段を解除できない | `identity_link::unlink::unlink_cases`・`unlink_revoked_passkey_cases`（1/6・2/6。今回の追加なし） | 変異は `identity_link_unlink_m74.rs` |
+| `IDLK-16` | 復旧のスコープでないセッションで完了できない | `AUDB-54/complete-non-recovery-session`・`AUDB-54/complete-other-principal-session` | `external_recovery_tests`、走査 S1〜S4 |
+| `IDLK-16` | スコープが未保存のセッション（外部ログインの完了直後の形）で完了できない（今回追加） | `IDLK-16/complete-unscoped-session` | 同上 |
+| `IDLK-16` | 復旧コードの入口に外部の値が通らない（今回追加） | なし | `idlk_16_external_identity_values_do_not_pass_the_code_entrance`、型の試験に 3 型を追加、走査の語に 5 語と `recovery_code_redeem.rs` |
+| `IDLK-16` | 登録済みで passkey が 0 件の本人は許可で登録できない（`IDLK-25`） | `AUDB-79/enrolled-rejects`・`IDLK-25/zero-credentials-stays-enrolled` | 3/6・4/6 の節 |
+| `IDLK-17` | 外部の強度は再認証を満たさない | `SESS-13/reauth-sets-absent-auth-time`・`SESS-2/insert-absent-auth-time-stays-absent`・`SESS-10/rotate-absent-auth-time-stays-absent`・`IDLK-17/not-enrolled-is-refused` | 5/6 の節（走査 E1〜E4） |
+
+新しい表は `SUITE` に含めず、`suite::recovery_flow` で流す。準備の口は `RecoveryFlowUnscopedSessionSeed`（仮称）。
+PostgreSQL 参照実装の準備は `seed_session` と `seed_session_principal` で置くので、行に `auth_time` が入る（完了の条件は見ない）。
+入口はセッションも外部の型も受けないので、「外部ログインで入れない」は型の変換が無いこと・外部の文字列が通らないこと・語が混ざらないことで示す。
+コードと同じ形の文字列を拒むのは保存先の照合で、既存の試験が受け持つ。
+
+### 変異（一時的に入れて戻した）
+
+| 変異 | 結果 |
+| --- | --- |
+| 偽の実装が未保存のスコープを復旧とみなす（`MissingScopeAsRecovery`。試験に常設） | 既存の 2 ケースはすり抜け、新しいケースだけが不合格 |
+| メモリ実装の完了がスコープ無しを通す | `IDLK-16/complete-unscoped-session` が不合格 |
+| PostgreSQL 参照実装の完了がスコープ無しを通す | 同じケースが不合格 |
+| `ExternalIdentityKey` から `RecoveryRequestId` への `From` を足す | 型の試験がコンパイルできない（E0283） |
+| `recovery_code_redeem.rs` に外部の型を受ける関数を足す | 走査 S1 の 3 件が不合格 |
+
+### 流した確認
+
+基点は `6935a9c39` で、この段の変更を載せた作業ツリーで流した。
+
+| コマンド | 結果 |
+| --- | --- |
+| `make build`・`make test`・`make lint`・`make check`・`make db-contract`・`make secret-scan`・`make secret-expose` | 終了コード 0（`make test` は 7431 passed・0 failed・357 ignored） |
+| `cargo test -p fandhe-auth-adapter-pg --locked --test recovery_flow_contract_pg -- --ignored`（Docker） | 1 passed・0 failed |
+| `make it-db` の全体 | 未検証（上の 1 対象だけを流した） |
+| `make api-diff` | 未検証（`cargo-public-api` が無い。CI で確かめる） |
+
+### 監査
+
+この段では `security-auditor` の監査を流していない（実装の担当が起動できなかった）。実装の担当の自己確認（OWASP Top 10）は監査の代わりにしない。
+
+### 残り
+
+- `assign_session_scope` は、スコープが未保存のセッション（外部ログイン直後を含む）に復旧のスコープを付けることを禁じていない。
+  3/6・4/6 が「6/6 の着手時に伺う」とした項で、未決（決める人は利用者）。契約・本番コードは変えていない。本番の呼び出し 0 件は走査 S3 が固定する。
+- `IDLK-8` の passkey の削除の側は `TASK-614`、解除の台帳の記録は `TASK-752`・`TASK-560`、連結・解除の再認証は #5521。
+- 停止中の本人の復旧の拒否と確認コードの流れは #2331・#6340。外部の強度の結線は #8018・#7171。
+- 合格は〔モック〕と参照実装の範囲で、3 行の充足・確定の根拠にしない（`ACPT-7`・`CG-2`）。人のセキュリティレビューは `TASK-83`。
+
 ## 人の判定
 
 | 項目 | 判定 |

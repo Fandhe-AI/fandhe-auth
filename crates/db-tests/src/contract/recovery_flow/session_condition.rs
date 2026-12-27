@@ -32,7 +32,7 @@ pub fn session_condition_cases<S: RecoveryFlowStore + RecoveryFlowSeed + Recover
 }
 
 /// `session` での完了が、未知のセッションと同じ拒否になること。何も変えないことは呼び出し側が見る。
-async fn rejected_like_unknown<S: RecoveryFlowStore>(
+pub(super) async fn rejected_like_unknown<S: RecoveryFlowStore>(
     store: &S,
     fx: &RecoveryFlowFixture,
     session: &SessionId,

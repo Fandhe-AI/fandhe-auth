@@ -82,6 +82,9 @@ mod tests {
         AssertionIssuer, ConnectionId, EvidenceKind, ExternalSubject, VerificationScope,
     };
     use crate::host_authorizer::{Decision, HostAuthorized};
+    use crate::recovery_code_redeem::{
+        RecoveryConfirmationAccepted, RecoveryRequestId, VerifiedRecoveryCode,
+    };
     use crate::recovery_means::RecoveryMeans;
 
     // 実装があると候補が 2 つになり推論できずコンパイルが落ちる（complete_error の試験と同じ手法）。
@@ -130,6 +133,9 @@ mod tests {
             assert_not_impl!($from: TryInto<RecoveryStart>);
             assert_not_impl!($from: TryInto<RecoveryCompletion>);
             assert_not_impl!($from: TryInto<RecoveryMeans>);
+            assert_not_impl!($from: TryInto<VerifiedRecoveryCode>);
+            assert_not_impl!($from: TryInto<RecoveryConfirmationAccepted>);
+            assert_not_impl!($from: TryInto<RecoveryRequestId>);
         )+};
     }
 
