@@ -6,7 +6,7 @@ use super::first_party_issued_tests::{issue, now_ms};
 use super::stateless_exception_tests::entry;
 use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax};
 use crate::client_registry::ClientRegistration;
-use crate::client_registry::load::load_registrations;
+use crate::client_registry::unbound::load_registrations;
 
 const PER_CLIENT: usize = 1_000;
 

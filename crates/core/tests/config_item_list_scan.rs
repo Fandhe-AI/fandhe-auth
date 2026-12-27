@@ -658,6 +658,25 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
         &["max_age_secs"],
         Class::NotConfig("要求ごとの値"),
     ),
+    ("core", "CommonLifetimeMax", &["0"], Class::Listed(&["P4"])),
+    (
+        "core",
+        "FirstPartyRpLifetimeMax",
+        &["0"],
+        Class::Listed(&["P4"]),
+    ),
+    (
+        "core",
+        "StatelessExceptionLifetimeMax",
+        &["0"],
+        Class::Listed(&["P4"]),
+    ),
+    (
+        "core",
+        "RegistrationLoadError",
+        &["index"],
+        Class::NotConfig("拒否した登録の位置"),
+    ),
 ];
 
 #[derive(Debug, PartialEq, Eq)]

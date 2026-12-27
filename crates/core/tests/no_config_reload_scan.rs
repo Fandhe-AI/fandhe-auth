@@ -605,7 +605,12 @@ fn check(
             .find(|(n, _)| *n == name)
             .map(|(_, t)| t.as_str())
     };
-    const REG_TYPES: [&str; 2] = ["ClientRegistration", "LoadedRegistrations"];
+    const REG_TYPES: [&str; 4] = [
+        "ClientRegistration",
+        "LoadedRegistrations",
+        "RegistrationEntry",
+        "RegistrationLifetimeLimits",
+    ];
     let reg = get(REGISTRY).ok_or("client_registry.rs が無い")?;
     v.extend(mut_self_in_impls(
         prod_part(reg),
@@ -841,6 +846,14 @@ fn rl5_detects_other_impl_header_forms() {
         (
             "core/src/client_registry/more.rs",
             "impl ClientRegistration {\n    fn s(&mut self) {}\n}\n",
+        ),
+        (
+            REGISTRY_LOAD,
+            "impl LoadedRegistrations {}\nimpl RegistrationEntry {\n    fn s(&mut self) {}\n}\n",
+        ),
+        (
+            "core/src/client_registry/more.rs",
+            "impl RegistrationLifetimeLimits {\n    fn s(&mut self) {}\n}\n",
         ),
         (
             REGISTRY,

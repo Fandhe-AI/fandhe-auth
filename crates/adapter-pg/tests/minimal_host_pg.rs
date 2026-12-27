@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::minimal_host::{PgHostStores, connect, pg_host};
+use common::minimal_host::{connect, pg_component, runtime};
 use common::{rand_secret, sha256};
 use fandhe_auth_core::db_contract::{
     AuthCodeClientId, AuthCodeRedirectUri, AuthCodeScope, ChangeKind, NewPendingAuthz,
@@ -14,37 +14,19 @@ use fandhe_auth_core::db_contract::{
     SessionRevocation, SessionStore, SessionValueHash,
 };
 use fandhe_auth_it_harness::{
-    Database, DatabaseConfig, EndpointHandle, Harness, HarnessConfig, HarnessErrorKind,
-    HostComponent, VersionInfo,
+    Database, DatabaseConfig, Harness, HarnessConfig, HarnessErrorKind, VersionInfo,
 };
 use fandhe_auth_secret::SecretString;
-use tokio::runtime::{Handle, Runtime};
 
 const NOW: i64 = 1_000;
 const EXPIRES: i64 = 100_000;
 const REV: &str = "0123456789abcdef0123456789abcdef01234567";
 
-fn runtime() -> Runtime {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("runtime")
-}
-
-/// DB の接続情報を起動時に読んで組み立てる Host の構成要素。
-fn pg_component(endpoint: EndpointHandle, rt: Handle) -> HostComponent<PgHostStores> {
-    HostComponent::deferred(move || {
-        let ep = endpoint.get()?;
-        pg_host(rt.block_on(connect(&ep))?)
-    })
-}
-
 #[test]
 fn start_fails_when_the_database_is_not_running() {
     let rt = runtime();
     let endpoint = Database::new(DatabaseConfig::new()).endpoint_handle();
-    let component = pg_component(endpoint, rt.handle().clone());
+    let component = pg_component(move || endpoint.get(), rt.handle().clone());
     let handle = component.handle();
     let err = Harness::start(HarnessConfig::new().with(Box::new(component)))
         .err()
@@ -60,7 +42,8 @@ fn host_on_postgres_keeps_state_in_the_database() {
     let rt = runtime();
     let db = Database::new(DatabaseConfig::new());
     let endpoint = db.endpoint_handle();
-    let component = pg_component(endpoint.clone(), rt.handle().clone());
+    let host_endpoint = endpoint.clone();
+    let component = pg_component(move || host_endpoint.get(), rt.handle().clone());
     let handle = component.handle();
     let running = Harness::start(
         HarnessConfig::new()
