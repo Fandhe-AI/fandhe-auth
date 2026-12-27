@@ -10,8 +10,9 @@ use fandhe_auth_core::db_contract::{
     StoreError,
 };
 use fandhe_auth_db_tests::contract;
+use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::recovery_code::{
-    RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack,
+    RecoveryCodeInterleavedReissue, RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack,
 };
 use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
@@ -20,6 +21,7 @@ use fandhe_auth_secret::SecretString;
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
 fn block_on<F: Future>(fut: F) -> F::Output {
@@ -80,9 +82,24 @@ enum Mode {
     RecordsOnRefusal,
     /// 条件より先に識別部の衝突を判定する。
     CollisionFirst,
+    /// 条件を読んでから割り込みを挟み、見直さずに書く（割り込みの口でだけ違いが出る）。
+    SplitsCheckAndWrite,
+    /// 値の入れ替えをまたいで `SessionId` を変えない（陽性対照）。
+    StableIdAcrossRenewal,
+    /// 挟んだ発行は何も書かず `Retryable`（陽性対照）。
+    RetryableAfterChange,
+    /// [`Mode::RetryableAfterChange`] で `SessionId` を変えない（陽性対照）。
+    StableIdRetryableAfterChange,
+    /// 挟んだ発行が、書いてから `Retryable` を返す。
+    RetryableAfterWrite,
+    /// 挟んだ発行の後は、拒否するべき発行も `Retryable` を返し続ける。
+    StaysRetryable,
+    /// `SessionId` を変えず、値の入れ替えの後の発行は書かずに成功を返す。
+    DropsWriteAfterRenewal,
 }
 
 struct Session {
+    id: SessionId,
     hash: SessionValueHash,
     principal: Vec<u8>,
     expires: i64,
@@ -102,9 +119,15 @@ fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
     SessionValueHash::new(out)
 }
 
-/// 行の `SessionId`（偽の実装の中の対応づけ。値の入れ替えで変わる）。
-fn id_of(hash: &SessionValueHash) -> String {
-    hash.expose().iter().map(|b| format!("{b:02x}")).collect()
+/// 値に対応する `SessionId`（偽の実装の中の対応づけ）。
+fn id_of(hash: &SessionValueHash) -> SessionId {
+    SessionId::new(
+        hash.expose()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+    )
+    .expect("id")
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -127,6 +150,10 @@ struct Fake {
     sessions: Mutex<Vec<Session>>,
     /// 記録を書いた回数（本人ごと。1 回につき発行と失効が 1 件ずつ）。
     records: Mutex<Vec<Vec<u8>>>,
+    /// 値の入れ替えがあった。
+    renewed: AtomicBool,
+    /// [`Mode::StaysRetryable`] で、挟んだ発行があった。
+    conflicted: AtomicBool,
 }
 
 impl Fake {
@@ -136,6 +163,8 @@ impl Fake {
             rows: Mutex::default(),
             sessions: Mutex::default(),
             records: Mutex::default(),
+            renewed: AtomicBool::new(false),
+            conflicted: AtomicBool::new(false),
         }
     }
 
@@ -145,7 +174,7 @@ impl Fake {
         }
         let mode = self.mode;
         self.sessions.lock().unwrap().iter().any(|s| {
-            id_of(&s.hash) == acting.session().expose()
+            s.id.expose() == acting.session().expose()
                 && (mode == Mode::IgnoresOwner || s.principal == acting.principal().as_bytes())
                 && (mode == Mode::IgnoresRevoked || !s.revoked)
                 && (mode == Mode::IgnoresExpiry || acting.at_ms() < s.expires)
@@ -215,6 +244,17 @@ impl RecoveryCodeStore for Fake {
         reissue: Recorded<RecoveryCodeReissue>,
     ) -> Result<(), StoreError> {
         yield_once().await;
+        self.reissue(reissue, None).await
+    }
+}
+
+impl Fake {
+    /// `held` があれば、条件を見直さずにその値を使う。
+    async fn reissue(
+        &self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        held: Option<bool>,
+    ) -> Result<(), StoreError> {
         if self.mode == Mode::ReissueUnknown {
             return Err(StoreError::Unknown);
         }
@@ -237,17 +277,23 @@ impl RecoveryCodeStore for Fake {
         if self.mode == Mode::CollisionFirst && clash(self) {
             return Err(StoreError::Rejected(reject));
         }
-        if !self.holds(r.acting_session()) {
+        if !held.unwrap_or_else(|| self.holds(r.acting_session())) {
             if self.mode == Mode::RevokesOnRefusal {
                 self.revoke(Some(&who));
             }
             if self.mode == Mode::RecordsOnRefusal {
                 self.records.lock().unwrap().push(who);
             }
+            if self.conflicted.load(Ordering::Relaxed) {
+                return Err(StoreError::Retryable);
+            }
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
         if clash(self) {
             return Err(StoreError::Rejected(reject));
+        }
+        if self.mode == Mode::DropsWriteAfterRenewal && self.renewed.load(Ordering::Relaxed) {
+            return Ok(());
         }
         match self.mode {
             Mode::NoRevoke => {}
@@ -279,6 +325,39 @@ impl RecoveryCodeStore for Fake {
     }
 }
 
+impl RecoveryCodeInterleavedReissue for Fake {
+    async fn reissue_recovery_codes_with_interleaved_change<'a>(
+        &'a self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        let (r, records) = reissue.into_parts();
+        let held = (self.mode == Mode::SplitsCheckAndWrite).then(|| self.holds(r.acting_session()));
+        change.await?;
+        let mut kinds = records.iter().map(|r| r.kind());
+        let first = kinds.next().ok_or(StoreError::Unknown)?;
+        let reissue = kinds.fold(Recorded::new(r, first), Recorded::with_kind);
+        let outcome = match self.mode {
+            Mode::RetryableAfterChange | Mode::StableIdRetryableAfterChange => {
+                Err(StoreError::Retryable)
+            }
+            Mode::StaysRetryable => {
+                self.conflicted.store(true, Ordering::Relaxed);
+                Err(StoreError::Retryable)
+            }
+            Mode::RetryableAfterWrite => {
+                self.reissue(reissue, Some(true)).await?;
+                Err(StoreError::Retryable)
+            }
+            _ => self.reissue(reissue, held).await,
+        };
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome,
+        })
+    }
+}
+
 impl RecoveryCodeRecordReadBack for Fake {
     async fn recovery_code_record_counts(
         &self,
@@ -301,7 +380,7 @@ impl SessionRecoveryScopeSeed for Fake {
         let mut sessions = self.sessions.lock().unwrap();
         let row = sessions
             .iter_mut()
-            .find(|s| id_of(&s.hash) == session.expose() && !s.revoked && s.scope.is_none())
+            .find(|s| s.id.expose() == session.expose() && !s.revoked && s.scope.is_none())
             .ok_or(StoreError::Unknown)?;
         row.scope = Some(SessionScope::RecoveryPasskeyRegistration);
         Ok(())
@@ -322,6 +401,7 @@ impl SessionStore for Fake {
     async fn insert_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
         let (r, _) = record.into_parts();
         self.sessions.lock().unwrap().push(Session {
+            id: id_of(&SessionValueHash::new(r.value_hash().expose())),
             hash: SessionValueHash::new(r.value_hash().expose()),
             principal: r.principal().as_bytes().to_vec(),
             expires: r.expires_at_ms(),
@@ -344,6 +424,16 @@ impl SessionStore for Fake {
             .find(|s| s.hash.expose() == old && !s.revoked)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.hash = SessionValueHash::new(change.value_hash().expose());
+        self.renewed.store(true, Ordering::Relaxed);
+        let stable = matches!(
+            self.mode,
+            Mode::StableIdAcrossRenewal
+                | Mode::StableIdRetryableAfterChange
+                | Mode::DropsWriteAfterRenewal
+        );
+        if !stable {
+            row.id = id_of(&row.hash);
+        }
         Ok(())
     }
 
@@ -359,7 +449,7 @@ impl SessionStore for Fake {
             .find(|s| s.hash.expose() == hash && !s.revoked && now_ms < s.expires)
             .and_then(|s| {
                 Some(AuthenticatedSession::new(
-                    SessionId::new(id_of(&s.hash))?,
+                    s.id.clone(),
                     PrincipalId::new(s.principal.clone())?,
                 ))
             }))
@@ -381,7 +471,7 @@ impl SessionStore for Fake {
         let mut sessions = self.sessions.lock().unwrap();
         let row = sessions
             .iter_mut()
-            .find(|s| id_of(&s.hash) == change.id().expose() && !s.revoked)
+            .find(|s| s.id.expose() == change.id().expose() && !s.revoked)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.revoked = true;
         Ok(())
@@ -409,7 +499,7 @@ impl SessionStore for Fake {
         let sessions = self.sessions.lock().unwrap();
         let found = sessions
             .iter()
-            .find(|s| id_of(&s.hash) == id.expose() && !s.revoked && now_ms < s.expires)
+            .find(|s| s.id.expose() == id.expose() && !s.revoked && now_ms < s.expires)
             .map(|s| SessionAuthentication::new(None, s.scope));
         ready(Ok(found))
     }
@@ -422,7 +512,7 @@ impl SessionStore for Fake {
         let mut sessions = self.sessions.lock().unwrap();
         let row = sessions
             .iter_mut()
-            .find(|s| id_of(&s.hash) == change.id().expose() && s.scope.is_none())
+            .find(|s| s.id.expose() == change.id().expose() && s.scope.is_none())
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.scope = Some(change.scope());
         Ok(())
@@ -504,7 +594,7 @@ fn condition_failed_at(mode: Mode) -> Vec<usize> {
         || Fake::new(mode),
         &contract::recovery_code::reissue_condition_cases(),
     ));
-    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -518,10 +608,22 @@ fn condition_cases_pass_on_the_correct_store() {
     assert_eq!(condition_failed_at(Mode::Correct), Vec::<usize>::new());
 }
 
+// 値の入れ替えで `SessionId` が変わらない実装は、不合格にしない。
+#[test]
+fn condition_cases_pass_with_a_stable_session_id() {
+    assert_eq!(
+        condition_failed_at(Mode::StableIdAcrossRenewal),
+        Vec::<usize>::new()
+    );
+}
+
 #[test]
 fn ignoring_the_acting_session_is_detected() {
-    assert_eq!(condition_failed_at(Mode::IgnoresCondition), vec![0, 1, 2]);
-    assert_eq!(condition_failed_at(Mode::IgnoresRevoked), vec![0, 1]);
+    assert_eq!(
+        condition_failed_at(Mode::IgnoresCondition),
+        vec![0, 1, 2, 3, 4]
+    );
+    assert_eq!(condition_failed_at(Mode::IgnoresRevoked), vec![0, 1, 3]);
     assert_eq!(condition_failed_at(Mode::IgnoresExpiry), vec![0]);
     assert_eq!(condition_failed_at(Mode::IgnoresScope), vec![0]);
     assert_eq!(condition_failed_at(Mode::IgnoresOwner), vec![0]);
@@ -529,11 +631,48 @@ fn ignoring_the_acting_session_is_detected() {
 
 #[test]
 fn changes_on_refusal_are_detected() {
-    assert_eq!(condition_failed_at(Mode::RevokesOnRefusal), vec![0, 1, 2]);
-    assert_eq!(condition_failed_at(Mode::RecordsOnRefusal), vec![0, 1, 2]);
+    assert_eq!(
+        condition_failed_at(Mode::RevokesOnRefusal),
+        vec![0, 1, 2, 3, 4]
+    );
+    assert_eq!(
+        condition_failed_at(Mode::RecordsOnRefusal),
+        vec![0, 1, 2, 3, 4]
+    );
 }
 
 #[test]
 fn judging_the_collision_first_is_detected() {
     assert_eq!(condition_failed_at(Mode::CollisionFirst), vec![1]);
+}
+
+// 挟んだ発行の `Retryable` は、何も反映しなければ、呼び直した普通の発行の結果で判定する。
+#[test]
+fn a_retryable_interleaved_reissue_that_writes_nothing_passes() {
+    for mode in [
+        Mode::RetryableAfterChange,
+        Mode::StableIdRetryableAfterChange,
+    ] {
+        assert_eq!(condition_failed_at(mode), Vec::<usize>::new());
+    }
+}
+
+#[test]
+fn a_retryable_that_writes_or_never_settles_is_detected() {
+    assert_eq!(condition_failed_at(Mode::RetryableAfterWrite), vec![3, 4]);
+    assert_eq!(condition_failed_at(Mode::StaysRetryable), vec![3, 4]);
+}
+
+#[test]
+fn a_success_without_a_write_is_detected() {
+    assert_eq!(
+        condition_failed_at(Mode::DropsWriteAfterRenewal),
+        vec![2, 4]
+    );
+}
+
+// AUDB-2: 確認と書き込みを分けた実装は、順に呼ぶケースを通り、挟むケースだけで落ちる。
+#[test]
+fn splitting_the_check_from_the_reissue_is_detected() {
+    assert_eq!(condition_failed_at(Mode::SplitsCheckAndWrite), vec![3, 4]);
 }

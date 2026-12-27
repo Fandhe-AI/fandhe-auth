@@ -18,13 +18,14 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::{
     self,
+    acting_change::{InterleavedOperation, InterleavedOutcome},
     session::{
-        SessionExpirySeed, SessionInterruptedRotate, SessionIssuanceReadBack, SessionLineageSeed,
-        SessionNoticeTargetSeed, SessionPausedTouch, SessionPresentedSeed,
-        SessionReauthRecordReadBack, SessionRecordFailure, SessionRevocationEffects,
-        SessionRevocationReadBack, SessionRotateInjection, SessionStateReadBack,
-        SessionStateSnapshot, SessionValueHashSource, TabDelay, TabOutcome, TabRaceConfig,
-        TouchPause,
+        OwnRevocationInterleavedChange, SessionExpirySeed, SessionInterruptedRotate,
+        SessionIssuanceReadBack, SessionLineageSeed, SessionNoticeTargetSeed, SessionPausedTouch,
+        SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
+        SessionRevocationEffects, SessionRevocationReadBack, SessionRotateInjection,
+        SessionStateReadBack, SessionStateSnapshot, SessionValueHashSource, TabDelay, TabOutcome,
+        TabRaceConfig, TouchPause,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -97,6 +98,17 @@ impl Store {
             "trap not reached"
         );
         out
+    }
+}
+
+impl OwnRevocationInterleavedChange for Store {
+    async fn revoke_own_session_with_interleaved_change<'a>(
+        &'a self,
+        revocation: Recorded<OwnSessionRevocation>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<OwnSessionRevoked>, StoreError> {
+        let write = self.revocation.revoke_own_session_with_notice(revocation);
+        common::acting_change::drive(&self.pool, change, write).await
     }
 }
 
@@ -856,12 +868,13 @@ async fn own_session_revocation_cases_pass_on_reference_impl() {
         .password(ep.password.expose())
         .ssl_mode(PgSslMode::Require);
     let pool = PgPoolOptions::new()
-        .max_connections(4)
+        .max_connections(8)
         .connect_with(opts)
         .await
         .expect("connect");
     install_session_schema(&pool).await.expect("schema");
     install_revocation_schema(&pool).await.expect("schema");
+    common::acting_change::install_gate(&pool).await;
 
     let report = run_cases(
         "adapter-pg",
@@ -870,7 +883,12 @@ async fn own_session_revocation_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (7, 0));
+    assert_eq!(
+        (report.executed(), report.failed()),
+        (9, 0),
+        "{:?}",
+        report.outcomes()
+    );
 
     pool.close().await;
     running.stop().expect("stops");

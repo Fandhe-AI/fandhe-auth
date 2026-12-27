@@ -11,7 +11,10 @@ use fandhe_auth_core::db_contract::{
 mod credential_session_side;
 
 use credential_session_side::SessionRow;
-use fandhe_auth_db_tests::contract::credential::additional::additional_cases;
+use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
+use fandhe_auth_db_tests::contract::credential::additional::{
+    CredentialInterleavedAddition, additional_cases,
+};
 use fandhe_auth_db_tests::contract::credential::deleted_login::deleted_login_cases;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch, WatchWindow, lifecycle_cases,
@@ -74,6 +77,20 @@ enum Fault {
     AddChecksDuplicateFirst,
     /// 追加が ID の一意性を本人ごとにしか見ない。
     AddUniquePerPrincipal,
+    /// 追加が条件を読んでから割り込みを挟み、見直さずに書く。
+    AddSplitsCheckAndWrite,
+    /// 値の入れ替えで `SessionId` が変わらない（正しい実装の別の形）。
+    StableIdAcrossRenewal,
+    /// 挟んだ追加は何も書かず `Retryable`（正しい実装の別の形）。
+    RetryableAfterChange,
+    /// [`Fault::RetryableAfterChange`] で `SessionId` を変えない（正しい実装の別の形）。
+    StableIdRetryableAfterChange,
+    /// 挟んだ追加が、書いてから `Retryable` を返す。
+    RetryableAfterWrite,
+    /// 挟んだ追加の後は、拒否するべき追加も `Retryable` を返し続ける。
+    StaysRetryable,
+    /// `SessionId` を変えず、値の入れ替えの後の追加は書かずに成功を返す。
+    DropsWriteAfterRenewal,
 }
 
 struct Row {
@@ -93,6 +110,10 @@ struct Inner {
     enrollments: HashMap<Vec<u8>, CredentialEnrollment>,
     outside: u64,
     watching: bool,
+    /// 値の入れ替えがあった。
+    renewed: bool,
+    /// [`Fault::StaysRetryable`] で、挟んだ追加があった。
+    conflicted: bool,
 }
 
 impl Inner {
@@ -130,6 +151,100 @@ fn rejected(r: Rejection) -> StoreError {
     StoreError::Rejected(r)
 }
 
+impl Fake {
+    /// 操作中のセッションの条件（本人・未失効・期限内・通常のスコープ。`fault` で外せる）。
+    fn session_holds(&self, g: &Inner, a: &CredentialAddition) -> bool {
+        let fault = self.fault;
+        let principal = a.principal().as_bytes();
+        let acting = a.acting();
+        fault == Fault::AddIgnoresSession
+            || g.sessions.iter().any(|s| {
+                s.id.expose() == acting.session().expose()
+                    && (fault == Fault::AddIgnoresOwner || s.principal == principal)
+                    && (fault == Fault::AddIgnoresRevoked || !s.revoked)
+                    && (fault == Fault::AddIgnoresExpiry || acting.at_ms() < s.expires)
+                    && (fault == Fault::AddIgnoresScope || s.scope == Some(SessionScope::Standard))
+            })
+    }
+
+    /// `held` があれば、条件を見直さずにその値を使う。
+    fn add_additional(&self, a: &CredentialAddition, held: Option<bool>) -> Result<(), StoreError> {
+        let mut g = self.lock();
+        let fault = self.fault;
+        let id = a.credential_id().as_bytes().to_vec();
+        let principal = a.principal().as_bytes().to_vec();
+        let acting = a.acting();
+        let duplicate = g.rows.iter().any(|r| {
+            r.id == id && (fault != Fault::AddUniquePerPrincipal || r.principal == principal)
+        });
+        let enrolled = fault == Fault::AddIgnoresEnrollment
+            || g.enrollments.get(&principal) == Some(&CredentialEnrollment::Enrolled);
+        let session_holds = held.unwrap_or_else(|| self.session_holds(&g, a));
+        let holds = session_holds && enrolled;
+        if fault == Fault::AddChecksDuplicateFirst && duplicate {
+            Err(rejected(Rejection::AlreadyRegistered))
+        } else if !holds {
+            if fault == Fault::AddWritesThenRefuses && !duplicate {
+                g.add_row(principal, id);
+            } else if fault == Fault::AddEnrollsSessionOwnerThenRefuses {
+                let owner = g
+                    .sessions
+                    .iter()
+                    .find(|s| s.id.expose() == acting.session().expose())
+                    .map(|s| s.principal.clone());
+                if let Some(owner) = owner {
+                    g.enrollments.insert(owner, CredentialEnrollment::Enrolled);
+                }
+            } else if fault == Fault::AddEnrollsThenRefuses {
+                g.enrollments
+                    .insert(principal, CredentialEnrollment::Enrolled);
+            }
+            if g.conflicted {
+                Err(StoreError::Retryable)
+            } else {
+                Err(rejected(Rejection::AlreadyConsumed))
+            }
+        } else if duplicate {
+            Err(rejected(Rejection::AlreadyRegistered))
+        } else if fault == Fault::DropsWriteAfterRenewal && g.renewed {
+            Ok(())
+        } else {
+            g.add_row(principal, id);
+            Ok(())
+        }
+    }
+}
+
+impl CredentialInterleavedAddition for Fake {
+    async fn register_additional_credential_with_interleaved_change<'a>(
+        &'a self,
+        addition: &'a CredentialAddition,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        let held = (self.fault == Fault::AddSplitsCheckAndWrite)
+            .then(|| self.session_holds(&self.lock(), addition));
+        change.await?;
+        let outcome = match self.fault {
+            Fault::RetryableAfterChange | Fault::StableIdRetryableAfterChange => {
+                Err(StoreError::Retryable)
+            }
+            Fault::StaysRetryable => {
+                self.lock().conflicted = true;
+                Err(StoreError::Retryable)
+            }
+            Fault::RetryableAfterWrite => {
+                self.add_additional(addition, Some(true))?;
+                Err(StoreError::Retryable)
+            }
+            _ => self.add_additional(addition, held),
+        };
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome,
+        })
+    }
+}
+
 impl CredentialStore for Fake {
     fn register_credential(
         &self,
@@ -150,51 +265,7 @@ impl CredentialStore for Fake {
         &self,
         a: &CredentialAddition,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let mut g = self.lock();
-        let fault = self.fault;
-        let id = a.credential_id().as_bytes().to_vec();
-        let principal = a.principal().as_bytes().to_vec();
-        let acting = a.acting();
-        let duplicate = g.rows.iter().any(|r| {
-            r.id == id && (fault != Fault::AddUniquePerPrincipal || r.principal == principal)
-        });
-        let enrolled = fault == Fault::AddIgnoresEnrollment
-            || g.enrollments.get(&principal) == Some(&CredentialEnrollment::Enrolled);
-        let session_holds = fault == Fault::AddIgnoresSession
-            || g.sessions.iter().any(|s| {
-                s.id.expose() == acting.session().expose()
-                    && (fault == Fault::AddIgnoresOwner || s.principal == principal)
-                    && (fault == Fault::AddIgnoresRevoked || !s.revoked)
-                    && (fault == Fault::AddIgnoresExpiry || acting.at_ms() < s.expires)
-                    && (fault == Fault::AddIgnoresScope || s.scope == Some(SessionScope::Standard))
-            });
-        let holds = session_holds && enrolled;
-        let r = if fault == Fault::AddChecksDuplicateFirst && duplicate {
-            Err(rejected(Rejection::AlreadyRegistered))
-        } else if !holds {
-            if fault == Fault::AddWritesThenRefuses && !duplicate {
-                g.add_row(principal, id);
-            } else if fault == Fault::AddEnrollsSessionOwnerThenRefuses {
-                let owner = g
-                    .sessions
-                    .iter()
-                    .find(|s| s.id.expose() == acting.session().expose())
-                    .map(|s| s.principal.clone());
-                if let Some(owner) = owner {
-                    g.enrollments.insert(owner, CredentialEnrollment::Enrolled);
-                }
-            } else if fault == Fault::AddEnrollsThenRefuses {
-                g.enrollments
-                    .insert(principal, CredentialEnrollment::Enrolled);
-            }
-            Err(rejected(Rejection::AlreadyConsumed))
-        } else if duplicate {
-            Err(rejected(Rejection::AlreadyRegistered))
-        } else {
-            g.add_row(principal, id);
-            Ok(())
-        };
-        ready(r)
+        ready(self.add_additional(a, None))
     }
     fn list_credentials(
         &self,
@@ -496,7 +567,7 @@ fn write_in_a_read_only_window_is_caught() {
 /// 追加の表を 1 件ずつ流し、不合格になったケースの ID を返す。
 fn failed_additions(fault: Fault) -> Vec<&'static str> {
     let cases = additional_cases::<Fake>();
-    assert_eq!(cases.len(), 5);
+    assert_eq!(cases.len(), 7);
     let mut failed = Vec::new();
     for case in cases {
         let id = case.id;
@@ -513,24 +584,60 @@ const INVALID: &str = "SESS-38/invalid-session-is-refused";
 const HIDES: &str = "SESS-38/refusal-does-not-depend-on-the-id";
 const UNIQUE: &str = "AUDB-8/id-of-other-principal-is-refused";
 const NOT_ENROLLED: &str = "IDLK-17/not-enrolled-is-refused";
+const CUT_REVOKE: &str = "SESS-38/addition-interleaved-revocation";
+const CUT_RENEW: &str = "SESS-38/addition-interleaved-renewal";
 
 #[test]
 fn a_conditional_addition_passes() {
     assert_eq!(failed_additions(Fault::None), Vec::<&str>::new());
 }
 
+// 値の入れ替えで `SessionId` が変わらない実装は、不合格にしない。
+#[test]
+fn an_addition_with_a_stable_session_id_passes() {
+    assert_eq!(
+        failed_additions(Fault::StableIdAcrossRenewal),
+        Vec::<&str>::new()
+    );
+}
+
+// 挟んだ追加の `Retryable` は、何も反映しなければ、呼び直した普通の追加の結果で判定する。
+#[test]
+fn a_retryable_interleaved_addition_that_writes_nothing_passes() {
+    for fault in [
+        Fault::RetryableAfterChange,
+        Fault::StableIdRetryableAfterChange,
+    ] {
+        assert_eq!(failed_additions(fault), Vec::<&str>::new());
+    }
+}
+
+#[test]
+fn a_retryable_that_writes_or_a_success_without_a_write_is_caught() {
+    for (fault, want) in [
+        (Fault::RetryableAfterWrite, vec![CUT_REVOKE, CUT_RENEW]),
+        (Fault::StaysRetryable, vec![CUT_REVOKE, CUT_RENEW]),
+        (Fault::DropsWriteAfterRenewal, vec![CUT_RENEW]),
+    ] {
+        assert_eq!(failed_additions(fault), want);
+    }
+}
+
 // SESS-38・AUDB-2: 条件を外した実装・拒否で書く実装を、期待したケースだけで落とす。
 #[test]
 fn an_addition_without_the_condition_is_caught() {
     for (fault, want) in [
-        (Fault::AddIgnoresSession, vec![INVALID, HIDES]),
-        (Fault::AddIgnoresRevoked, vec![INVALID]),
+        (
+            Fault::AddIgnoresSession,
+            vec![INVALID, HIDES, CUT_REVOKE, CUT_RENEW],
+        ),
+        (Fault::AddIgnoresRevoked, vec![INVALID, CUT_REVOKE]),
         (Fault::AddIgnoresExpiry, vec![INVALID]),
         (Fault::AddIgnoresScope, vec![INVALID]),
         (Fault::AddIgnoresOwner, vec![INVALID]),
         (
             Fault::AddWritesThenRefuses,
-            vec![INVALID, HIDES, NOT_ENROLLED],
+            vec![INVALID, HIDES, NOT_ENROLLED, CUT_REVOKE, CUT_RENEW],
         ),
         // 登録状態を進める誤りは、未登録の本人（名乗る側・セッションの持ち主）で見える。
         (Fault::AddEnrollsThenRefuses, vec![INVALID, NOT_ENROLLED]),
@@ -541,6 +648,8 @@ fn an_addition_without_the_condition_is_caught() {
         (Fault::AddIgnoresEnrollment, vec![NOT_ENROLLED]),
         (Fault::AddChecksDuplicateFirst, vec![HIDES, NOT_ENROLLED]),
         (Fault::AddUniquePerPrincipal, vec![UNIQUE]),
+        // AUDB-2: 分けた実装は、挟むケースだけで落ちる。
+        (Fault::AddSplitsCheckAndWrite, vec![CUT_REVOKE, CUT_RENEW]),
     ] {
         assert_eq!(failed_additions(fault), want);
     }

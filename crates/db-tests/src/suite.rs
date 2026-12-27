@@ -39,6 +39,7 @@ use crate::contract::audit::{
 };
 use crate::contract::auth_code::injection::{AuthCodeInterruptedExchange, AuthCodeRecordReadBack};
 use crate::contract::auth_code::{AuthCodeIssuedReadBack, AuthCodePausedExchange};
+use crate::contract::credential::additional::CredentialInterleavedAddition;
 use crate::contract::credential::lifecycle::{
     CredentialLifecycleSeed, CredentialLifecycleWriteWatch,
 };
@@ -60,7 +61,8 @@ use crate::contract::issuance::IssuanceStopSeed;
 use crate::contract::principal::profile::{PrincipalProfileReadBack, PrincipalWriteInterrupted};
 use crate::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use crate::contract::recovery_code::{
-    RecoveryCodeDelayedConsume, RecoveryCodeRecordReadBack, RecoveryCodeSeed,
+    RecoveryCodeDelayedConsume, RecoveryCodeInterleavedReissue, RecoveryCodeRecordReadBack,
+    RecoveryCodeSeed,
 };
 use crate::contract::recovery_flow::{
     RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart, RecoveryFlowReadBack,
@@ -77,8 +79,8 @@ use crate::contract::revocation::principal_injection::PrincipalInterruptedRevoke
 use crate::contract::revocation::principal_notice::{PrincipalNoticeReadBack, PrincipalNoticeSeed};
 use crate::contract::revocation::principal_scope::{PrincipalScopeReadBack, PrincipalScopeSeed};
 use crate::contract::session::{
-    SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed, SessionPausedTouch,
-    SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
+    OwnRevocationInterleavedChange, SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed,
+    SessionPausedTouch, SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
     SessionRecoveryScopeSeed, SessionRevocationReadBack, SessionRotationFixture, SessionSeed,
     SessionStateReadBack, SessionValueHashSource,
 };
@@ -293,7 +295,7 @@ contracts! {
     fn credential / credential_report where [
         CredentialStore + WebauthnStateStore + RevocationStore + CredentialLifecycleSeed
             + CredentialLifecycleWriteWatch + SessionStore + SessionValueHashSource
-            + EnrollmentStore + EnrollmentSeed
+            + EnrollmentStore + EnrollmentSeed + CredentialInterleavedAddition
             + SessionRecoveryScopeSeed
     ] {
         credential::cases,
@@ -374,6 +376,7 @@ contracts! {
     fn recovery_code / recovery_code_report where [
         RecoveryCodeStore + RecoveryCodeSeed + RecoveryCodeDelayedConsume
             + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack
+            + RecoveryCodeInterleavedReissue
             + SessionRecoveryScopeSeed
     ] {
         recovery_code::cases,
@@ -417,7 +420,7 @@ contracts! {
             + SessionPresentedSeed + SessionExpirySeed + SessionPausedTouch
             + SessionValueHashSource + SessionStateReadBack + RevocationStore
             + SessionNoticeTargetSeed + SessionRevocationReadBack + SessionReauthRecordReadBack
-            + SessionRecordFailure
+            + SessionRecordFailure + OwnRevocationInterleavedChange
             + SessionRecoveryScopeSeed
     ] {
         session::connection_revocation_cases,

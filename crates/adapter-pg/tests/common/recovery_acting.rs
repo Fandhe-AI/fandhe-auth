@@ -18,6 +18,14 @@ pub fn value_hash(presented: &PresentedSession) -> SessionValueHash {
 
 /// 本人の通常のスコープのセッションを 1 件保存する。期限は作成（時刻 0）から上限の 24 時間後で、試験の時刻より先。表は呼び出し側が作る。
 pub async fn standard_session(pool: &PgPool, principal: &PrincipalId) -> AuthenticatedSession {
+    standard_session_with_value(pool, principal).await.1
+}
+
+/// [`standard_session`] に、提示値も返す。
+pub async fn standard_session_with_value(
+    pool: &PgPool,
+    principal: &PrincipalId,
+) -> (PresentedSession, AuthenticatedSession) {
     let store = PgSessionStore::new(pool.clone());
     let value = PresentedSession::new(SecretString::new(rand_secret())).expect("value");
     let record = SessionRecord::at_login(
@@ -44,7 +52,7 @@ pub async fn standard_session(pool: &PgPool, principal: &PrincipalId) -> Authent
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
         .await
         .expect("scope");
-    found
+    (value, found)
 }
 
 /// `$ty` の `SessionStore` と `SessionValueHashSource` を、`$pool` の欄の参照実装へ委譲する。
