@@ -247,11 +247,3 @@ fn wrong_rejection_is_detected() {
 fn unknown_seed_is_a_failure() {
     assert_eq!(run(Mode::SeedUnknown).failed(), 3);
 }
-
-/// 本人の全ての表を入口で流す（TASK-718 2/10）。
-#[test]
-fn the_suite_entry_passes() {
-    block_on(fandhe_auth_db_tests::suite::principal("fake", || {
-        Fake::new(Mode::Correct)
-    }));
-}

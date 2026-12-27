@@ -1,9 +1,10 @@
 //! DGRT-1・DGRT-2: 成功応答の 5 項目、DGRT-22: `no-store` の試験（〔モック〕。TASK-411 4/8・5/8）。
 
 use super::*;
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
-    RegistrationValue as V, StatelessExceptionLifetimeMax, load_registrations,
+    RegistrationValue as V, StatelessExceptionLifetimeMax,
 };
 use crate::device_authorization::verification_uri::DeviceIssuer;
 use crate::device_authorization::{

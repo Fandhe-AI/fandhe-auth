@@ -282,3 +282,8 @@ entry_passes!(
     token,
     webauthn_state,
 );
+
+#[test]
+fn principal_entry_passes() {
+    block_on(suite::principal("memory", MemoryStore::new));
+}

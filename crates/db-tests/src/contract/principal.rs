@@ -5,6 +5,8 @@
 //! 変種は大文字小文字の違いだけを見る。招待の発行を含む変種 100 件は TASK-253 の後続（#1734）で足す。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-49` の確定にも数えない（ACPT-7）。
 
+pub mod profile;
+
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -24,7 +26,7 @@ const CASE_VARIANT: u8 = 0xC3;
 
 /// 試験の準備専用の本人の保存（仮称）。本人を作る契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait PrincipalSeed: Send + Sync {
-    /// 連絡先を持たない本人を 1 件置く。
+    /// 連絡先・role・変更記録がどれも 0 件の本人を 1 件置く。
     fn seed_principal(
         &self,
         principal: &PrincipalId,

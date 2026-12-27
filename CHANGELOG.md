@@ -9,6 +9,13 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の `contract::identity_link::unlink::unlink_cases` に、同時の解除のケース `AUDB-74/unlink-concurrent-inactive-remains`・`AUDB-74/unlink-concurrent-with-passkey` を足した（15 件。`suite::identity_link` も流す。`TASK-753`・`IDLK-8`・`IDLK-20`・`LIB-12`）。
+  移行: 解除の実装は、本人の行を固定した同じ単位の中で、有効な手段だけを数え直す。競合だけを理由に `LastLoginMethod` を返さない。
+- **破壊的変更**: `fandhe-auth-db-tests` の `suite::principal`・`suite::principal_report` に境界 `PrincipalProfileReadBack`・`PrincipalWriteInterrupted` が増え、本人の表 `contract::principal::profile::profile_cases`（13 件）を追加した（`TASK-718`・`LIFE-5`・`AUDB-49`・`HOST-11`・`HOST-12`・`LIB-12`）。本人が無いときの拒否、上書きの拒否、記録を捨てないこと・同じ単位で書くこと、`assign_principal_role` を確かめる。別の本人が持つ連絡先の拒否では、拒否された側に記録も行も残さないことも確かめる。連絡先と role の両方を持つ本人（両方の順）、Administrator への上書きの拒否、記録の保存だけの失敗（`PrincipalWriteInjection::RecordWrite`・`HOST-12`）、同じ本人への同時の保存（`AUDB-15`）も確かめる。同じ種別の記録 2 件を 1 件にまとめないことも確かめる。同時のケースは `Retryable` を上限つきでやり直し、逐次のケースの `Retryable` は不合格にする。拒否の分類と記録の種別は未決で、変われば期待も直す。名前は仮称で人の確認待ち。
+  移行: `suite::principal` を流す型は 2 つの trait を実装し、表に合わない実装は実装の側を直す。`PrincipalSeed` は連絡先・role・変更記録がどれも 0 件の本人を置く。`PrincipalWriteInterrupted` は `RecordWrite` を含む 3 点を、本物の書き込みと同じ順・同じ単位で失敗させる（試験専用の参照実装の `PrincipalFault` にも `RecordWrite` を足した）。`principal::cases` だけを流す場合は変更不要。
+- `fandhe-auth-core` に module `client_registry` を公開した。検査済みの設定を必須にした登録の読み込みの入口 `load_registrations` と、型 `RegistrationEntry`・`RegistrationValue`・`LoadedRegistrations`（件数だけ）・`RegistrationLoadError`・`RegistrationLoadErrorKind`・`RegistrationLifetimeLimits`・上限の 3 型（`TASK-726`・`SESS-25`・`OCL-7`。名前は仮称）。
+  `Ok` が保証しない検査があり（入口の rustdoc）、後から検査や必須の項目を足すと、`Ok` だった登録が拒否になる破壊的変更になりうる。
+- `fandhe-auth-minimal-host` に、設定と登録の両方を検査する `MinimalHost::with_registrations`・`registration_count` と誤りの型 `HostBuildError` を追加した（`TASK-726`）。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::identity_link` に、試験専用の trait `IdentityLinkPasskeyRevocationSeed`（仮称）の境界と、失効した passkey を残る認証手段に数えない表 `contract::identity_link::unlink::unlink_revoked_passkey_cases`（1 件）を足した。`unlink_cases` には別の本人の認証手段を数えないケース `AUDB-74/unlink-other-principal-methods-not-counted` を足した（13 件。`TASK-753`・`IDLK-8`・`LIB-12`）。
   移行: `suite::identity_link` を流す型は `IdentityLinkPasskeyRevocationSeed` を実装する。解除の実装は、失効した passkey と別の本人の認証手段を残る手段に数えない。
 - **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。
@@ -190,7 +197,7 @@
 
 ### Changed
 
-- `fandhe-auth-core` の登録の読み込み（crate 内。公開 API は変わらない）で、「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録にも寿命の上限 L を掛けるようにした（`TASK-726`・`OCL-10`）。L を超える登録が 1 件でもあると、これまで受理していた設定でも読み込み全体が拒否に変わる。L ちょうどは受理する。
+- `fandhe-auth-core` の登録の読み込み（この変更の時点では crate 内。公開の入口は Added の `load_registrations` で、同じ検査が掛かる）で、「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録にも寿命の上限 L を掛けるようにした（`TASK-726`・`OCL-10`）。L を超える登録が 1 件でもあると、これまで受理していた設定でも読み込み全体が拒否に変わる。L ちょうどは受理する。
   移行: 該当する登録の寿命を L 以内にする。例外の対象の登録は「ステートレス検証のみ」の印を付け、例外の上限以内にする（印は検査を避ける目的で付けるものではない）。
 - **破壊的変更**: `fandhe-auth-core` の `SessionRecord::at_login`・`at_login_without_active_auth` が、末尾に現在の時刻 `now_ms` を受け取り、`Result<SessionRecord, SessionRecordError>` を返すようになった（`TASK-223`・`SESS-18`・`HOST-17`）。作成時刻が現在より後の行、絶対期限が作成時刻以前の行、作成時刻から 24 時間を超える行は作れない（ちょうど 24 時間は通す）。型 `db_contract::SessionRecordError` を追加した。名前は仮称で人の確認待ち。
   移行: 呼び出しの末尾に、行を作る直前に時計の口から取った現在の時刻を足し、`Result` を処理する。24 時間を超える期限、作成時刻以前の期限、未来の作成時刻を渡している箇所は直す。
@@ -242,7 +249,7 @@
   公開の型 `AuditConfirmation`・`AuditConfirmationId`・`AuditConfirmationMethod` と、`NewAuditEntry::with_confirmation`・`confirmation()` を足した。型と口の追加は互換を保つが、
   契約テスト `AUDB-50/fields`・`AUDB-50/missing` の期待が確認の欄まで厳しくなる（`LIB-12`）。
   移行: 監査の保存の実装は確認の 3 項目を保存して読み返せるようにする（3 項目はそろうか全て無し）。`fandhe-auth-db-tests` の `ReadBackAuditEntry` にも `with_confirmation`・`confirmation()` を足した。
-- **破壊的変更**: `fandhe-auth-core` の `db_contract::Contact` が受ける値と、連絡先の一意の判定を変えた（`TASK-253` 1/4・`LIFE-18`）。`Contact::new` は ASCII の 1 つの宛先の 2 つの形だけを受け、ほかは `None`（非 ASCII・カンマや山括弧を含む値など）。2 つの形は、メールアドレス（WHATWG HTML の valid email address で、全体 254 文字まで）と、電話番号（E.164 の国際形式。`+` の後に数字だけで、先頭は 1〜9、15 桁まで。桁数の下限は決めていない）。`PartialEq`・`Eq` の実装を外した。`as_str()` は渡した値のままで、一意の比較用キー `comparison_key()`（大文字を小文字にそろえた値）を足した。受ける形と正規化の方針は仮の案で人の確認待ち。`fandhe-auth-db-tests` は `PrincipalContactProbe` に `stored_contact` を足し、`InvitationReadBack` に `read_redeemed_contact` を足した。`contract::principal::cases` にケース `AUDB-49/contact-unique-case-variant` を、`contract::invitation::cases` にケース `AUDB-15/redeem-contact-case-variant` を足し、`AUDB-49/contact-unique-concurrent` は大文字小文字の変種を混ぜて保存した値を読み返す形にした（`LIB-12`）。電話番号を登録できることは SMS のコードを有効にすることではなく（`AMTH-28`〜`32` は変わらない）、SMS を有効にしない構成で電話番号だけを登録した本人は確認コードを受け取れない。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::Contact` が受ける値と、連絡先の一意の判定を変えた（`TASK-253` 1/4・`LIFE-18`）。`Contact::new` は ASCII の 1 つの宛先の 2 つの形だけを受け、ほかは `None`（非 ASCII・カンマや山括弧を含む値など）。2 つの形は、メールアドレス（WHATWG HTML の valid email address で、全体 254 文字まで）と、電話番号（E.164 の国際形式。`+` の後に数字だけで、先頭は 1〜9、15 桁まで。桁数の下限は決めていない）。`PartialEq`・`Eq` の実装を外した。`as_str()` は渡した値のままで、一意の比較用キー `comparison_key()`（大文字を小文字にそろえた値）を足した。受ける形と比べ方は利用者の答え（#1733・2026-12-27。spec の `D-2026-12-27-1` の (3)(e)で、行を確定にしない）。`fandhe-auth-db-tests` は `PrincipalContactProbe` に `stored_contact` を足し、`InvitationReadBack` に `read_redeemed_contact` を足した。`contract::principal::cases` にケース `AUDB-49/contact-unique-case-variant` を、`contract::invitation::cases` にケース `AUDB-15/redeem-contact-case-variant` を足し、`AUDB-49/contact-unique-concurrent` は大文字小文字の変種を混ぜて保存した値を読み返す形にした（`LIB-12`）。`profile_cases` の `AUDB-49/contact-not-overwritten` は、別の本人が大文字小文字だけ違う値を出したときの拒否も見る。電話番号を登録できることは SMS のコードを有効にすることではなく（`AMTH-28`〜`32` は変わらない）、SMS を有効にしない構成で電話番号だけを登録した本人は確認コードを受け取れない。
   移行: 連絡先の一意は `comparison_key()` で判定し、保存・配送には `as_str()` を使う。`==` は `as_str()` か `comparison_key()` の比較に書き換える。契約テストを流す実装は `stored_contact` と `read_redeemed_contact`（どちらも保存した値をそのまま返す）を足す。保存済みの連絡先のうち比較用キーが重なる行と新しい形に合わない行は、自動で統合や削除をせず、組込み先の人が扱う（`LIFE-19`）。新しい形に合わない連絡先を持つ未消費の招待は完了できない（`Unknown`）ので、合う連絡先で発行し直す。試験専用の PostgreSQL 参照実装は比較用キーの列と、連絡先の 2 つの表の形の CHECK を足したが、既存の表には足さない。`Contact::new` は国ごとの番号計画を見ない（国内の先頭の 0 を残した `+81090…` と `+8190…` は別の値になる）。正規の E.164 にしてから渡すのは呼び出し側の義務。
 - **破壊的変更**: `fandhe-auth-core` の `InvitationStore::redeem_invitation` は、連絡先の無い招待を消費せず `Rejection::AlreadyConsumed` で拒否する（`IDLK-26`・`TASK-253`）。
   シグネチャは同じだが契約が厳しくなり、契約テストにケース `IDLK-26/registration-without-contact` を足した。

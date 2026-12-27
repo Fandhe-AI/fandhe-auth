@@ -6,10 +6,9 @@ use super::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitReason as R,
     StatelessExceptionLifetimeMax, check_stateless_exception_lifetime,
 };
-use crate::client_registry::load::{
-    LoadFailure, RegistrationEntry, RegistrationValue as V, load_registrations,
-};
+use crate::client_registry::load::{LoadFailure, RegistrationEntry, RegistrationValue as V};
 use crate::client_registry::tests::base;
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{ClientType, LifetimeSecs};
 
 pub(super) fn verdict(mark: bool, lifetime: u64, max: u64) -> Result<(), R> {
@@ -107,7 +106,7 @@ fn ocl10_loader_always_applies_the_exception_and_rejects_all() {
         StatelessExceptionLifetimeMax::new(120),
     )
     .expect_err("must reject all");
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert!(matches!(
         e.failure(),
         LoadFailure::RejectedLifetime(r) if r.reason() == R::StatelessExceptionOverLimit

@@ -2,7 +2,7 @@
 //!
 //! 〔モック〕のメモリの参照モデル。AUDB-49 の充足の根拠にならない（ACPT-7）。
 //! 連絡先の一意の契約ケースは db-tests の `contract::principal`、実 DB の確認は #841。
-//! 連絡先の正規形は仮の案で人の確認待ち（TASK-253）。
+//! 連絡先の形と比べ方は利用者の答え（TASK-253。#1733。spec の `D-2026-12-27-1` の (3)(e)）。
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -161,6 +161,7 @@ fn contact_accepts_only_a_single_address_within_the_limits() {
     for good in [
         "a@x.test".to_owned(),
         "a@localhost".to_owned(),
+        "a@ab.cd".to_owned(),
         ".a..b.@x.test".to_owned(),
         "!#$%&'*+-/=?^_`{|}~.@x.test".to_owned(),
         "a@x-y.test".to_owned(),
