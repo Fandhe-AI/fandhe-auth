@@ -245,7 +245,7 @@ const EXIT_TARGETS: [ExitTarget; 6] = [
     ),
 ];
 // `(crates/ からのファイル, 名前, 件数)`。定義・宣言・実装と、完了からの 1 回の呼び出し。
-const CALL_SITES: [(&str, &str, usize); 6] = [
+const CALL_SITES: [(&str, &str, usize); 7] = [
     ("adapter-pg/src/invitation.rs", "redeem_invitation", 1),
     ("core/src/db_contract/invitation.rs", "redeem_invitation", 1),
     ("core/src/invitation/finish.rs", "complete_registration", 1),
@@ -253,6 +253,12 @@ const CALL_SITES: [(&str, &str, usize); 6] = [
     (
         "core/src/invitation/finish.rs",
         "verify_registration_finish",
+        1,
+    ),
+    // 発行の試験の模擬の保存先の定義で、完了の呼び出しではない。
+    (
+        "core/src/invitation_issue/store_tests.rs",
+        "redeem_invitation",
         1,
     ),
     (
