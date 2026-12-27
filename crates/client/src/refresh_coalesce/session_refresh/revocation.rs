@@ -1,4 +1,4 @@
-//! 保存を捨てた refresh を Provider で失効させる口（TASK-325。OCL-56・AUDB-19・AUDB-20）。
+//! refresh を Provider で失効させる口。更新が保存を捨てた値とログアウトで使う（TASK-325。OCL-56・AUDB-19・AUDB-20）。
 //! この crate は通信しないので、実装は組込み先が持つ。名前は仮称。
 
 use std::fmt;
