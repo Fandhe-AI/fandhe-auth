@@ -221,3 +221,7 @@
 ## 4/8 公開の関数と型の走査（#6479）
 
 記録は [attempt-gate-scan-task-815.md](attempt-gate-scan-task-815.md)。
+
+## 5/8 口の実装と許可を作る箇所（#6480）
+
+記録は [attempt-gate-scan-task-815.md](attempt-gate-scan-task-815.md) の「5/8」の節。

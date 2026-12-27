@@ -219,6 +219,8 @@ pub struct Func {
     /// 第 1 引数が `self`（`&`・`mut`・生存期間つきを含む）。`input` には型が現れない。
     pub receiver: bool,
     pub is_async: bool,
+    /// 本体（`{ .. }`）を持つ。マクロに渡す名前だけの形は偽。
+    pub has_body: bool,
 }
 
 /// 型の定義。`fields` は欄・列挙子の字句（非公開の欄も含む）。
@@ -554,6 +556,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                             outer_params: Vec::new(),
                             receiver: false,
                             is_async: false,
+                            has_body: false,
                         });
                     }
                     continue;
@@ -591,6 +594,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     outer_params,
                     receiver: takes_self(&t[open + 1..close]),
                     is_async: head > 0 && t[head - 1] == "async",
+                    has_body: t[end] == "{",
                 });
             }
             _ => {}
