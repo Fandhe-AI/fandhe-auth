@@ -321,7 +321,10 @@ pub trait SessionStore: Send + Sync {
     /// - 本人: 同じ単位で結び付ける。作った行は `list_principal_sessions` と本人単位の失効の対象になる（`AUDB-47`）。
     /// - 重複: 値のハッシュ・系譜 ID・識別子（`SessionRecord::handle`）のどれかが既にある行と重なれば、保存も上書きもせず
     ///   [`StoreError::Rejected`]（[`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)）を返す。どれが重なったかは区別しない。再試行しない（`AUDB-30`）。
-    /// - 識別子: ある行は `RevocationStore::revoke_own_session_with_notice` が引ける形で保存する（`SESS-29`）。
+    /// - 識別子: ある行は値をそのまま保存し（ハッシュにしない。`D-2026-12-26-4` の (3)(d)）、一覧で返して
+    ///   `RevocationStore::revoke_own_session_with_notice` で引けるようにする（`SESS-29`）。
+    /// - ログ: 保存先（DB）のログにも識別子を出さない（`SESS-29`）。一意制約などの違反の詳細に行の値が載る DB がある
+    ///   （PostgreSQL の例: `log_error_verbosity = terse`。文のログを有効にするなら `log_parameter_max_length = 0`）。
     /// - 時刻: 記録の時刻を含め `record` の欄だけを使い、DB の時計を読まない（`AUDB-16`）。成否不明は `Unknown`（`AUDB-28`）。
     ///   DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
     /// - 認証時刻なし: `record` の `auth_time` が `None` なら値なしのまま保存し、作成時刻などで埋めない（`IDLK-17`・`IDLK-24`）。
@@ -572,6 +575,7 @@ pub trait SessionStore: Send + Sync {
     ///   （[`PrincipalSessionSummary::with_handle`]。`None` にしない。`SESS-29`・`SESS-37`）。識別子の無い行は `None` とし、
     ///   別の値（ハッシュ・`SessionId`・行の番号）で埋めない。そのため識別子はハッシュにせずそのまま保存し
     ///   （`D-2026-12-26-4` の (3)(d)）、`RevocationStore::revoke_own_session_with_notice` にも対応する（案で、人の確認待ち）。
+    /// - ログ: 保存先（DB）のログにも識別子を出さない（[`SessionStore::insert_session`] の同じ項）。
     /// - 形に合わない保存値: [`SessionHandle::new`](super::SessionHandle::new) が拒む値は、黙って `None` の行にせず
     ///   [`StoreError::Unknown`] を返す（案で、人の確認待ち）。1 件でもあると、その本人の一覧の全体が返らない。
     ///

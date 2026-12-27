@@ -19,6 +19,7 @@ use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, R
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use std::process::Command;
 use std::time::Duration;
 
 const CREATED: i64 = 1_000;
@@ -36,8 +37,15 @@ const EFFECTS: &str = "SELECT \
     (SELECT count(*) FROM revocation_change_records)";
 
 async fn start_database() -> (RunningHarness, PgPool) {
+    let (running, pool, _) = start_named_database().await;
+    (running, pool)
+}
+
+/// [`start_database`] に、ログを読むコンテナの名前を足したもの。
+async fn start_named_database() -> (RunningHarness, PgPool, String) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
+    let container = format!("{}-postgres-1", db.project());
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
     let ep = handle.get().expect("endpoint");
     let opts = PgConnectOptions::new()
@@ -54,7 +62,7 @@ async fn start_database() -> (RunningHarness, PgPool) {
         .expect("connect");
     install_session_schema(&pool).await.expect("schema");
     install_revocation_schema(&pool).await.expect("schema");
-    (running, pool)
+    (running, pool, container)
 }
 
 fn principal() -> PrincipalId {
@@ -366,6 +374,79 @@ async fn a_stored_handle_of_another_shape_fails_the_list() {
         .await
         .expect("list");
     assert_eq!(rows.iter().filter(|r| r.handle().is_some()).count(), 2);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// コンテナのログの全体。中身は表示しない（SECR-23）。
+fn container_log(container: &str) -> String {
+    let out = Command::new("docker")
+        .args(["logs", container])
+        .output()
+        .expect("docker logs");
+    assert!(out.status.success(), "docker logs failed");
+    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
+    log.push_str(&String::from_utf8_lossy(&out.stderr));
+    log
+}
+
+// SESS-29: 一意制約と CHECK の違反の `DETAIL` には行の値が載る。`log_error_verbosity = terse` の
+// DB のログには識別子が出ないことを確かめる。設定は試験の DB だけに掛ける。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn constraint_violations_do_not_log_the_handle() {
+    let (running, admin, container) = start_named_database().await;
+    sqlx::query("ALTER DATABASE postgres SET log_error_verbosity = 'terse'")
+        .execute(&admin)
+        .await
+        .expect("setting");
+    // 設定は新しい接続から効く。
+    let options = (*admin.connect_options()).clone();
+    admin.close().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .expect("connect");
+
+    let first = login(&pool, 1).await;
+    let duplicate = record(2, &rand_secret(), first.handle.expose());
+    let got = PgSessionStore::new(pool.clone())
+        .insert_session(Recorded::new(duplicate, ChangeKind::Issuance))
+        .await;
+    assert_eq!(got, Err(StoreError::Rejected(Rejection::AlreadyRegistered)));
+    let bad = format!("{}B", &handle_text()[..21]);
+    let refused = overwrite_handle(&pool, first.handle.expose(), &bad).await;
+    assert!(refused.is_err(), "malformed value is accepted");
+    // 目印の誤りがログに出るまで待つ（ログは非同期）。
+    let marker = "handle-log-marker";
+    let failed = sqlx::query("SELECT CAST($1::text AS integer)")
+        .bind(marker)
+        .execute(&pool)
+        .await;
+    assert!(failed.is_err(), "marker statement");
+
+    let mut log = container_log(&container);
+    for _ in 0..150 {
+        if log.contains(marker) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        log = container_log(&container);
+    }
+    assert!(log.contains(marker), "marker is not logged");
+    // 違反そのものは記録されている（空の合格を防ぐ）。
+    assert!(log.contains("auth_sessions_session_handle_key"));
+    assert!(log.contains(SHAPE_CHECK));
+    assert!(
+        !log.contains(first.handle.expose()),
+        "a stored handle is in the database log"
+    );
+    assert!(
+        !log.contains(&bad),
+        "a refused handle is in the database log"
+    );
 
     pool.close().await;
     running.stop().expect("stops");

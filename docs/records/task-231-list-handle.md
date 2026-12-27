@@ -198,3 +198,20 @@
 - 表の定義は初期化の SQL だけで、`handle_sha256` の列を持つ既存の表は直さない（試験専用。移行は組込み先）。
 - 形に合わない値が 1 件でもあると、その本人の一覧の全体が返らない。
 - 公開の契約ケースは、保存の形（平文か可逆の暗号か）を見ない。復旧のセッションの行は作らない。組込み先の実装では流していない。
+
+## 追記（2026-12-27）: 一次監査（AI）の指摘と直し（区分 B の `f782d5e13` に対して）
+
+AI による一次監査で中 2・低 3。監査の合格は安全の確定に数えない（CG-2）。
+
+| 指摘 | 直し |
+| --- | --- |
+| 中 1: 識別子のケースが見る軸が足りない | 同じケース（件数は 5 のまま。trait の境界も同じ）で、操作中の行の識別子、値の入れ替えの後、回転で作った行、値の形（`-`・`_`・大小の英字・数字、末尾 `A`・`Q`・`g`・`w`。実行時に作る）を見る。軸は `list.rs` の module の doc。この表は入れ替えと回転の未対応を不合格にする |
+| 中 2: 制約の違反の `DETAIL` で DB のログに識別子が載りうる | `insert_session`・`list_principal_sessions` の doc と `CHANGELOG.md` の移行に、DB のログにも出さない要求を足した。`constraint_violations_do_not_log_the_handle`（Docker）は、試験の DB に `ALTER DATABASE … SET log_error_verbosity = 'terse'` を掛け、重複と形の違反の後のコンテナのログに値が無いことを見る。harness は変えていない |
+| 低 | `CHANGELOG.md` の「空にする」を「値なし（NULL）にする」に直した。`insert_session` の doc を、そのまま保存する、に合わせた。参照実装の入れ替えの後の識別子は、広げたケースを流して確かめた |
+
+出典: PostgreSQL の公式文書の `log_error_verbosity`（https://www.postgresql.org/docs/17/runtime-config-logging.html 。`TERSE` は `DETAIL`・`HINT`・`QUERY`・`CONTEXT` を出さない）。
+
+対照の偽の実装は `OmitsCurrentHandle`・`RenewDropsHandle`・`RenewReplacesHandle`・`RotatedRowOmitsHandle`・`NarrowAlphabet`・`NarrowTail` を足し、`wrong_listed_handles_are_detected` が段と理由まで見る。`ListsRevoked` は回転の旧い行が出るので、5 件目でも落ちる（期待の位置に 4 を足した）。
+わざと壊して確かめた形（戻した）: ログの試験の設定を `default` にすると値がログに出て落ちる。参照実装の入れ替えで識別子を消すと一覧の表が 1 件落ちる。
+
+限界: 同梱の compose の既定は変えていない（`terse` は試験の DB だけ）。公開の契約テストは DB のログを見ない。文のログや拡張が記録する引数は `log_error_verbosity` では止まらない。
