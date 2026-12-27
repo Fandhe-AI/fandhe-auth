@@ -46,7 +46,7 @@ const FRESHNESS_WORDS: [&str; 7] = [
 
 const VERIFIED: &str = "ActiveAuthentication::Verified";
 
-/// E3 の対象と、本番部に残るはずの定義（取り出しが消しすぎていないことの目印。末尾寄りを選ぶ）。
+/// E3 の対象と、本番部に残るはずの定義（取り出しが消しすぎていないことの目印。目印より後ろだけが消えた場合は見えない）。
 const GATE_FILES: [(&str, &str); 14] = [
     ("reauth_gate.rs", "fn require_fresh<"),
     ("reauth_gate/window.rs", "fn as_millis("),

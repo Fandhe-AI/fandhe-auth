@@ -233,12 +233,14 @@
 | `cargo test -p fandhe-auth-core --locked --test external_strength_scan --test recovery_means_scan --test important_operation_gate_scan --test free_text_judgement_scan` | 失敗 0（12・8・4・8 passed） |
 | `cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings`・`cargo fmt --check` | 終了コード 0 |
 | `make check`・`make secret-scan` | 終了コード 0 |
-| `make build`・`make test`・`make lint`・`make api-diff` | 未検証（指摘を直した後は流していない） |
+| `make lint`・`make check` の中身・`make secret-scan`・`make secret-expose`（`main` を取り込んだ `e1e54dfda84cfcda685b33700ab16db38099db5e`） | 終了コード 0 |
+| core・db-tests・minimal-host・client の試験（同じ head） | 終了コード 0（5856 passed・0 failed・6 ignored） |
+| `make build`・`make test`（workspace 全体）・`make api-diff` | 未検証（指摘を直した後は流していない。CI で確かめる） |
 
 ### 監査
 
 AI による一次監査で中 3 件・低 4 件が出た（安全の確定ではない。`CG-2`）。中の 3 件（step-up と代用の `auth_time` の語、対象の表の網羅、起点の構築の固定）と
-低の 3 件（目印の確認、対照の拡張、`db_contract` の 2 ファイルの追加）を直した。残る低 1 件は、冒頭と「残り」に限界として書いてある。直した後の再監査はしていない。
+低の 3 件（目印の確認、対照の拡張、`db_contract` の 2 ファイルの追加）を直した。残る低 1 件は、冒頭と「残り」に限界として書いてある。2 回目（head `bc3f315d4d1591aa1e8cbdbba191501e029b7cc9`）は高 0・中 0・低 2 で、目印の位置の説明とこの記録を直した。
 
 ### 残り
 
