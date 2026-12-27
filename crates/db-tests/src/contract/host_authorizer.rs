@@ -45,6 +45,8 @@ pub enum AuthorizerOutcome {
 
 /// 認可の方針が、本人のほかに見分ける軸。本人は常に見分ける。試験側の自己申告である。
 ///
+/// 申告しない軸の取り違えは見つからない（別の対象の判定を返す欠陥など）。迷ったら `true` にする。
+///
 /// non_exhaustive を付けない理由: 組込み先の試験が欄を指定して値を作り、軸の追加はコンパイルで気付かせる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecisionScope {
@@ -55,6 +57,10 @@ pub struct DecisionScope {
 }
 
 /// `HostAuthorizer` の実装に、契約テストが結果を注入する口を足したもの。
+///
+/// 流せるのは、判定の元を差し替えて、8 つの操作のどれも許可と拒否の両方にできる実装だけである。
+/// 方針を固定で持つ実装（常に拒む操作がある、役割ごとの操作の表が固定など）は、その元を差し替えられる形にして流す。
+/// 固定の方針そのものの正しさは、この契約では見ない。
 pub trait HostAuthorizerProbe: HostAuthorizer {
     /// この実装の方針が見分ける軸。
     fn scope(&self) -> DecisionScope;

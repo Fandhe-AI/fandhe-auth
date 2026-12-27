@@ -110,6 +110,8 @@ pub enum RngMode {
     SeededMock,
     /// 先頭の 64 バイトだけを埋める。
     ShortFill,
+    /// 1 回の中で、先頭の 16 バイトを繰り返す。
+    RepeatsWithinCall,
     Panics,
     ExpiryIsSuccess,
     ExpiryIsOtherKind,
@@ -185,6 +187,13 @@ impl Rng for TestRng {
             RngMode::ShortFill => {
                 let len = buf.len().min(64);
                 self.sound(&mut buf[..len]);
+            }
+            RngMode::RepeatsWithinCall => {
+                let mut head = [0; 16];
+                self.sound(&mut head);
+                for chunk in buf.chunks_mut(16) {
+                    chunk.copy_from_slice(&head[..chunk.len()]);
+                }
             }
             RngMode::Panics => boom(),
             _ => self.sound(buf),

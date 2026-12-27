@@ -85,6 +85,7 @@ fn host2_rng_contract_passes_and_detects() {
         (RngMode::PerThreadSeed, &[concurrent, distinct][..]),
         (RngMode::FixedSeed, &[distinct][..]),
         (RngMode::ShortFill, &[long][..]),
+        (RngMode::RepeatsWithinCall, &[fill, long][..]),
         (RngMode::Panics, &all[..]),
         (RngMode::ExpiryIsSuccess, &[timeout][..]),
         (RngMode::ExpiryIsOtherKind, &[timeout][..]),
