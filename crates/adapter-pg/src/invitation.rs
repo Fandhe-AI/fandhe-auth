@@ -70,13 +70,19 @@ const MATCH_ATTEMPT: &str = "SELECT principal_id FROM registration_attempts \
 
 /// 招待。招待の値は鍵なしのハッシュだけで持ち、平文・可逆な形の列は持たない（SECR-4）。
 /// `contact` は秘密値ではなく個人情報で、消費まで平文のまま持つ（LIFE-18。`principal_contacts` と同じ扱い）。
+/// `contact` の形の CHECK は `principal_contacts` と同じ式。
 /// 試験専用の参照実装の形で、組込み先の保存の形を決めない。時刻は UTC ミリ秒の整数だけ（AUDB-16）。
-pub(crate) const INVITATIONS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS invitations (\
+pub(crate) const INVITATIONS_SCHEMA: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS invitations (\
     secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
     expires_at_ms bigint NOT NULL, \
     consumed boolean NOT NULL DEFAULT FALSE, \
-    contact text COLLATE \"C\" NULL CHECK (contact IS NULL OR length(contact) > 0), \
-    CONSTRAINT invitations_secret_sha256_key PRIMARY KEY (secret_sha256))";
+    contact text COLLATE \"C\" NULL \
+    CONSTRAINT invitations_contact_form CHECK (contact IS NULL OR ",
+    principal::contact_form!(),
+    "), \
+    CONSTRAINT invitations_secret_sha256_key PRIMARY KEY (secret_sha256))"
+);
 
 pub(crate) const PRINCIPALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principals (\
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
@@ -116,8 +122,8 @@ const CLASSIFY_READ: &str =
 
 const INSERT_PRINCIPAL: &str = "INSERT INTO principals (principal_id) VALUES ($1)";
 const INSERT_RECORD: &str = "INSERT INTO change_records (principal_id, kind) VALUES ($1, $2)";
-const INSERT_CONTACT: &str =
-    "INSERT INTO principal_contacts (principal_id, contact, at_ms) VALUES ($1, $2, $3)";
+const INSERT_CONTACT: &str = "INSERT INTO principal_contacts (principal_id, contact, at_ms, contact_key) \
+    VALUES ($1, $2, $3, $4)";
 const INSERT_ROLE: &str =
     "INSERT INTO principal_roles (principal_id, role, at_ms) VALUES ($1, $2, $3)";
 /// 冪等の記録の単独の挿入。`RECORD_ATTEMPT` は使わない（`change_records` を二重に書かないため）。
@@ -618,7 +624,8 @@ async fn redeem_statements(
         .map_err(|e| classify_sqlx(&e))?;
     // 連絡先は招待の行から引く（LIFE-18）。値は誤りにも `Debug` にも出さない（SECR-23）。
     let contact = match consumed.as_slice() {
-        [(contact,)] => contact.as_str(),
+        // 行の値も `Contact` の規則を通す。外れる行は `Unknown` で全体を巻き戻す（AUDB-28）。
+        [(contact,)] => Contact::new(contact.clone()).ok_or(StoreError::Unknown)?,
         [] => {
             let row: Option<(bool, i64)> = sqlx::query_as(CLASSIFY_READ)
                 .bind(a.hash)
@@ -658,8 +665,9 @@ async fn redeem_statements(
     // 文 4: 連絡先。重なれば一意違反で全体を巻き戻す（AUDB-53）。連絡先の無い招待は文 1 で拒否済み（IDLK-26）。
     let n = sqlx::query(INSERT_CONTACT)
         .bind(a.principal)
-        .bind(contact)
+        .bind(contact.as_str())
         .bind(a.now_ms)
+        .bind(contact.comparison_key())
         .execute(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?

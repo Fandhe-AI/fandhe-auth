@@ -9,6 +9,7 @@
 mod authenticate;
 mod idle;
 mod insert;
+mod lifetime;
 mod list;
 mod own_revoke;
 mod race;
@@ -26,6 +27,7 @@ mod write_record;
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
 pub use idle::session_idle_cases;
 pub use insert::insertion_cases;
+pub use lifetime::session_lifetime_cases;
 pub use list::session_list_cases;
 pub use own_revoke::own_session_revocation_cases;
 pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};

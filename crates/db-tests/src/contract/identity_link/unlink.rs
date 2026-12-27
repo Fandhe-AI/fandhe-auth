@@ -4,7 +4,7 @@
 //! 判定材料（passkey・接続の有効・本人の無効）は試験専用の [`IdentityLinkConditionSeed`] で準備する。
 //! 本数・回数は PoC のパラメータで要件の値ではない。ケース id・名前は仮称で人の確認待ち。
 //! 〔モック〕の合格を `AUDB-74`・`IDLK-8` の充足の根拠にしない（ACPT-7）。不合格の理由に鍵・本人の値を入れない（SECR-23〜27）。
-//! 未充足: 復元の後の再適用（`TASK-752`・`TASK-560`）、passkey の削除との同時（`TASK-753`）。
+//! 未充足: 復元の後の再適用（`TASK-752`・`TASK-560`）、passkey の削除との同時（`TASK-752`。削除の契約の拒否は `TASK-614`）。
 
 use super::boundary::{IdentityLinkReadBack, IdentityLinkRecordCounts};
 use super::{Kind, PARALLEL, expect_listed, find, join_all, key, kind, link, list, who};
@@ -204,6 +204,14 @@ pub fn unlink_cases<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityL
         Case {
             id: "AUDB-74/unlink-concurrent-same",
             run: concurrent_same::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-concurrent-inactive-remains",
+            run: concurrent_inactive_remains::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-concurrent-with-passkey",
+            run: concurrent_with_passkey::<S>,
         },
         Case {
             id: "AUDB-74/unlink-and-link-serial",
@@ -524,6 +532,98 @@ fn concurrent_same<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLi
             if after.unlink != before.unlink + 1 || after.link != before.link {
                 return Err(format!("{ctx}: record count"));
             }
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-8・AUDB-74 (3): 有効な連結 2 件と無効化した接続の連結 1 件を持つ本人の、有効な 2 件の解除を同時に出す。
+/// 成立は 1 件だけで、拒否された側の有効な連結が残る。
+fn concurrent_inactive_remains<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..CONCURRENT {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul15-{n}"))?;
+            let ks = [
+                key(&format!("ul15a-{n}"), "ul-iss", "ul-sub")?,
+                key(&format!("ul15b-{n}"), "ul-iss", "ul-sub")?,
+                key(&format!("ul15c-{n}"), "ul-iss", "ul-sub")?,
+            ];
+            for k in &ks {
+                linked(store, &p, k, &ctx).await?;
+                seeded(store.mark_connection_active(k.connection_id()).await, &ctx)?;
+            }
+            seeded(
+                store.mark_connection_inactive(ks[2].connection_id()).await,
+                &ctx,
+            )?;
+            let before = counts(store, &ctx).await?;
+            let futs = vec![unlink(store, &p, &ks[0]), unlink(store, &p, &ks[1])];
+            let rs = join_all(futs).await;
+            if ucount(&rs, UKind::Unlinked) != 1 || ucount(&rs, UKind::Last) != 1 {
+                return Err(format!("{ctx}: outcomes"));
+            }
+            for (k, r) in ks.iter().zip(&rs) {
+                if ukind(r) == UKind::Last {
+                    if find(store, k, &ctx).await?.as_ref() != Some(&p) {
+                        return Err(format!("{ctx}: rejected link is not found"));
+                    }
+                    expect_listed(store, &p, k, 1, &ctx).await?;
+                }
+            }
+            expect_listed(store, &p, &ks[2], 1, &ctx).await?;
+            if list(store, &p, &ctx).await?.len() != 2 {
+                return Err(format!("{ctx}: remaining links"));
+            }
+            let after = counts(store, &ctx).await?;
+            if after.unlink != before.unlink + 1 || after.link != before.link {
+                return Err(format!("{ctx}: record count"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-8・AUDB-74 (3): passkey を持つ本人の有効な連結 2 件の解除を同時に出すと、両方が成立する（直列の順と同じ結果）。
+fn concurrent_with_passkey<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..CONCURRENT {
+            let ctx = format!("attempt {n}");
+            let p = who(&format!("ul16-{n}"))?;
+            let ks = [
+                key(&format!("ul16a-{n}"), "ul-iss", "ul-sub")?,
+                key(&format!("ul16b-{n}"), "ul-iss", "ul-sub")?,
+            ];
+            seeded(store.seed_passkey(&p).await, &ctx)?;
+            for k in &ks {
+                linked(store, &p, k, &ctx).await?;
+                seeded(store.mark_connection_active(k.connection_id()).await, &ctx)?;
+            }
+            let before = counts(store, &ctx).await?;
+            let futs = vec![unlink(store, &p, &ks[0]), unlink(store, &p, &ks[1])];
+            let rs = join_all(futs).await;
+            if ucount(&rs, UKind::Unlinked) != 2 {
+                return Err(format!("{ctx}: outcomes"));
+            }
+            if !list(store, &p, &ctx).await?.is_empty() {
+                return Err(format!("{ctx}: link left after unlink"));
+            }
+            let after = counts(store, &ctx).await?;
+            if after.unlink != before.unlink + 2 || after.link != before.link {
+                return Err(format!("{ctx}: record count"));
+            }
+            // passkey が手段として残るので、有効と確認していない接続の連結は解除できる。
+            let k = key(&format!("ul16c-{n}"), "ul-iss", "ul-sub")?;
+            linked(store, &p, &k, &ctx).await?;
+            expect_unlink(store, &p, &k, UKind::Unlinked, &ctx).await?;
         }
         Ok(())
     })

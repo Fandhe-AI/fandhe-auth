@@ -51,6 +51,7 @@ enum Mode {
     FailureDropsHeldValues,
     ReadsThenWrites,
     MergesSameKind,
+    ComparesRawContact,
     RetryableThenCorrect,
     RetryableAfterRecording,
     AlwaysRetryable,
@@ -148,7 +149,17 @@ impl Fake {
         let taken = match &write {
             Write::Contact(c) => rows
                 .iter()
-                .any(|(k, r)| *k != key && r.contact.as_ref() == Some(c)),
+                // 一意は比較用キー（小文字）で判定する。
+                .any(|(k, r)| {
+                    *k != key
+                        && r.contact.as_ref().is_some_and(|x| {
+                            if self.mode == Mode::ComparesRawContact {
+                                x == c
+                            } else {
+                                x.eq_ignore_ascii_case(c)
+                            }
+                        })
+                }),
             Write::Role(_) => false,
         };
         // `seen` があれば、書く前に読んだ古い行で判定して行ごと書き戻す。
@@ -336,6 +347,13 @@ impl PrincipalSeed for Fake {
 }
 
 impl PrincipalContactProbe for Fake {
+    async fn stored_contact(&self, principal: &PrincipalId) -> Result<Option<String>, StoreError> {
+        let rows = self.rows.lock().map_err(|_| StoreError::Unknown)?;
+        Ok(rows
+            .get(principal.as_bytes())
+            .and_then(|r| r.contact.clone()))
+    }
+
     async fn count_contact_holders(
         &self,
         contact: &Contact,
@@ -420,7 +438,8 @@ fn every_mutant_fails_the_named_cases() {
 }
 
 /// 変異と、ちょうど落ちるケース（`ALL` の添字）。
-const EXACT: [(Mode, &[usize]); 9] = [
+const EXACT: [(Mode, &[usize]); 10] = [
+    (Mode::ComparesRawContact, &[2]),
     (Mode::RecordsOnTakenContact, &[2]),
     (Mode::RoleSaveDropsContact, &[7, 8, 12]),
     (Mode::ContactSaveDropsRole, &[6, 9]),

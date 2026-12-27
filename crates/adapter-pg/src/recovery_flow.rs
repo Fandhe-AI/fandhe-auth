@@ -19,7 +19,7 @@ use crate::recovery_code::{
     revoke_for_reissue, sha256, store_reissued,
 };
 use crate::revocation::{Tx, install_revocation_schema, kinds_of, revoke_principal_in};
-use crate::session::session_id_sha256;
+use crate::session::{LIFETIME_LIMIT_MS, session_id_sha256};
 
 /// 試験専用の完了の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れ、
 /// 既定の build の公開面にも本番の操作経路にも入らない。検証を外さず、止めた誤りは必ず rollback して
@@ -168,7 +168,7 @@ pub async fn install_recovery_flow_schema(pool: &PgPool) -> Result<(), sqlx::Err
 /// `RecoveryFlowStore` の参照実装。
 ///
 /// コード・復旧セッションの不一致、期限切れ、スコープ違い、使用済み、別の本人は区別せず同じ拒否で、どの行も記録も変えない
-/// （THRT-25・LIFE-24）。DB の誤りコード・文・値・秘密部・セッション値は外へ出さない（AUDB-5・SECR-23）。
+/// （THRT-25・LIFE-24）。開始の期限が上限を超えるときは、コードを見る前に `Expired` で拒否する（結果はコードの正否で変わらない）。DB の誤りコード・文・値・秘密部・セッション値は外へ出さない（AUDB-5・SECR-23）。
 pub struct PgRecoveryFlowStore {
     pool: PgPool,
 }
@@ -304,6 +304,18 @@ async fn stage_register_credential(
         .map_err(|e| credential::classify_sqlx(&e))
 }
 
+/// 開始の期限が表の制約の上限を超えれば拒否する（SESS-18）。提示されたコードに依らず、渡された時刻だけで決める
+/// （THRT-25。コードの消費の後の制約違反に頼ると、拒否の種別でコードの正否が分かる）。
+/// 期限が時刻以前の組は `RecoveryStart::new` が作らせない。差は `i128` で取る。
+fn check_start_lifetime(start: &RecoveryStart) -> Result<(), StoreError> {
+    let length = i128::from(start.expires_at_ms()) - i128::from(start.at_ms());
+    if length > i128::from(LIFETIME_LIMIT_MS) {
+        Err(StoreError::Rejected(Rejection::Expired))
+    } else {
+        Ok(())
+    }
+}
+
 /// 段 A・B: コードの条件付き消費と復旧セッションの発行。
 async fn start_statements(
     tx: &mut Tx,
@@ -311,6 +323,7 @@ async fn start_statements(
     kinds: &[&'static str],
     stop: StartStop,
 ) -> Result<(), StoreError> {
+    check_start_lifetime(start)?;
     let principal = start.code().principal().as_bytes();
     lock_principal(tx, principal).await?;
     consume_recovery_code_in(&mut **tx, start.code()).await?;
