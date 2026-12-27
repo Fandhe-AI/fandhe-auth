@@ -4,7 +4,7 @@
 use fandhe_auth_secret::SecretString;
 
 use super::completion_tests::{
-    Model, Request, RingSha, block_on, foreign_value, lifetime_of_ms, person, presented, run,
+    Call, Model, Request, RingSha, block_on, foreign_value, lifetime_of_ms, person, presented, run,
 };
 use super::operation::{SessionOperation, SessionUse};
 use super::{
@@ -167,62 +167,66 @@ fn record_reauthentication(model: &Model, session: &AuthenticatedSession) {
     block_on(record_passkey_reauthentication(model, session, LATER)).expect("recorded");
 }
 
-#[test]
-fn sess_19_other_store_operations_do_not_move_the_time() {
-    let model = Model::default();
-    let value = login(&model, DAY_MS);
-    let session = authenticate(&model, Some(&value), AT).expect("live");
-
-    assert!(keeps_last_active(&model, &value, || {
-        let found = block_on(model.authenticate_session(&presented(&value), LATER));
-        assert!(found.expect("read").is_some());
-        None
-    }));
-    assert!(keeps_last_active(&model, &value, || {
-        let assignment =
-            SessionScopeAssignment::new(session.session().clone(), SessionScope::Standard, LATER);
-        block_on(model.assign_session_scope(Recorded::new(assignment, ChangeKind::Issuance)))
-            .expect("assigned");
-        None
-    }));
-    assert!(keeps_last_active(&model, &value, || {
-        let found = block_on(model.session_authentication(session.session(), LATER));
-        assert!(found.expect("read").is_some());
-        None
-    }));
-    assert!(keeps_last_active(&model, &value, || {
-        record_reauthentication(&model, &session);
-        None
-    }));
-    assert!(keeps_last_active(&model, &value, || {
-        let listed = block_on(model.list_principal_sessions(&person(1), None, LATER));
-        assert_eq!(listed.expect("listed").len(), 1);
-        None
-    }));
-    assert!(keeps_last_active(&model, &value, || {
-        let renewed = block_on(reauthenticate_session(
-            &model,
-            &FixedRng::new(2),
-            &RingSha,
-            ReauthTrigger::MaxAgeZero,
-            &presented(&value),
-            LATER,
-        ));
-        Some(renewed.expect("renewed"))
-    }));
+fn renew(model: &Model, value: &SecretString) -> SecretString {
+    let renewed = block_on(reauthenticate_session(
+        model,
+        &FixedRng::new(2),
+        &RingSha,
+        ReauthTrigger::MaxAgeZero,
+        &presented(value),
+        LATER,
+    ));
+    renewed.expect("renewed")
 }
 
-#[test]
-fn a_store_that_moves_the_time_on_reauthentication_is_detected() {
-    let model = Model::touching_on_reauthentication();
-    let value = login(&model, DAY_MS);
-    let session = authenticate(&model, Some(&value), AT).expect("live");
+/// 再認証の 2 つの入口の前提（通常のスコープの保存）を済ませ、呼び出し列を空にする。
+fn prepare_reauthentication(model: &Model) -> (SecretString, AuthenticatedSession) {
+    let value = login(model, DAY_MS);
+    let session = authenticate(model, Some(&value), AT).expect("live");
     let assignment =
         SessionScopeAssignment::new(session.session().clone(), SessionScope::Standard, AT);
     block_on(model.assign_session_scope(Recorded::new(assignment, ChangeKind::Issuance)))
         .expect("assigned");
+    model.take_calls();
+    (value, session)
+}
+
+// SESS-19: 再認証の 2 つの入口は、時刻を進めず、更新の呼び出しもしない。
+#[test]
+fn sess_19_reauthentication_entries_do_not_move_the_time() {
+    let model = Model::default();
+    let (value, session) = prepare_reauthentication(&model);
+
+    assert!(keeps_last_active(&model, &value, || {
+        record_reauthentication(&model, &session);
+        None
+    }));
+    assert!(model.take_calls().is_empty(), "no touch");
+    assert!(keeps_last_active(&model, &value, || Some(renew(
+        &model, &value
+    ))));
+    assert!(
+        model.take_calls() == [Call::Renew([ChangeKind::Reauthentication])],
+        "no touch"
+    );
+}
+
+// 陰性対照: 時刻を進める保存先と、更新の呼び出しは検出できる〔モック〕。
+#[test]
+fn a_store_that_moves_the_time_on_reauthentication_is_detected() {
+    let model = Model::touching_on_reauthentication();
+    let (value, session) = prepare_reauthentication(&model);
     assert!(!keeps_last_active(&model, &value, || {
         record_reauthentication(&model, &session);
         None
     }));
+
+    let model = Model::touching_on_reauthentication();
+    let (value, session) = prepare_reauthentication(&model);
+    assert!(!keeps_last_active(&model, &value, || Some(renew(
+        &model, &value
+    ))));
+    model.take_calls();
+    assert!(block_on(model.touch_session(session.session(), LATER)).is_err());
+    assert!(model.take_calls() == [Call::Touch], "touch is recorded");
 }

@@ -133,6 +133,8 @@ pub(super) enum Call {
     Rotate([ChangeKind; 2]),
     /// 引き継ぐ再認証の値の入れ替え。
     Renew([ChangeKind; 1]),
+    /// 最後の操作の時刻の更新の呼び出し。
+    Touch,
 }
 
 const ROTATE: Call = Call::Rotate([ChangeKind::Issuance, ChangeKind::Revocation]);
@@ -194,7 +196,7 @@ pub(crate) struct Model {
     expiry_flaw: Option<ExpiryFlaw>,
     /// 再認証の時刻を期限の起点にし直す（期限が延びないことの陰性対照）。
     restarts_expiry_on_reauth_ms: Option<i64>,
-    /// 再認証の記録で最後の操作の時刻を進める（操作の定義の陰性対照）。
+    /// 再認証の記録と値の入れ替えで最後の操作の時刻を進める（操作の定義の陰性対照）。
     touches_on_reauthentication: bool,
 }
 
@@ -679,6 +681,9 @@ impl SessionStore for Model {
             (None, Some(i)) => {
                 let previous = std::mem::replace(&mut rows[i].id, new);
                 rows[i].auth_time_ms = rows[i].auth_time_ms.max(Some(renewal.at_ms()));
+                if self.touches_on_reauthentication {
+                    rows[i].last_active_at_ms = renewal.at_ms();
+                }
                 if let Some(ms) = self.restarts_expiry_on_reauth_ms {
                     rows[i].expires_at_ms = renewal.at_ms() + ms;
                 }
@@ -744,6 +749,7 @@ impl SessionStore for Model {
         _: &SessionId,
         _: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.record(Call::Touch);
         ready(Err(StoreError::Unknown))
     }
 
