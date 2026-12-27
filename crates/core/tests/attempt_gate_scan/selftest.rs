@@ -3,7 +3,7 @@
 use super::{Unit, crates_dir, judge, real, unit};
 
 /// 合成のファイルを 1 つ足したときの違反。
-fn added(path: &str, src: &str) -> Vec<String> {
+pub(super) fn added(path: &str, src: &str) -> Vec<String> {
     let extra = unit(path, src).expect("合成例");
     let mut all: Vec<&Unit> = real().iter().collect();
     all.push(&extra);

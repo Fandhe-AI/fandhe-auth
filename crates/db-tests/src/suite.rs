@@ -18,6 +18,8 @@
 //!   不一致で消費した後の再度の不一致。
 //! - `auth_code`・`webauthn_state`: 同じ値・同じ ID の同時の保存は、1 プロセスの 1 タスクからだけ出す。
 //!   追跡: TASK-718（`docs/records/task-718-rejection-cases.md`）。
+//! - `plugin`: 模擬の外部 IdP だけを相手にする。開始と完了の本体の照合、SAML の方式の組は見ない
+//!   （一覧は `docs/records/t718-plugin-suite.md`）。
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
 //!   記録が付いた通常の操作の義務（TASK-617）。
 //!
@@ -100,6 +102,7 @@ use fandhe_auth_core::db_contract::{
 /// これらの範囲は確かめていない。0 件を充足の根拠にしない（AUDB-6）。
 pub const EMPTY_TABLES: &[(&str, &str)] = &[
     ("audit", "audit::cases"),
+    ("plugin", "plugin::saml::saml_cases"),
     ("rate_limit", "rate_limit::cases"),
     ("revocation", "revocation::cases"),
     ("session", "session::cases"),
@@ -244,11 +247,17 @@ macro_rules! contracts {
 mod pairwise_id;
 pub use pairwise_id::{pairwise_id, pairwise_id_report};
 
+mod plugin;
+pub use plugin::{PluginReport, plugin, plugin_report};
+
 contracts! {
     listed [
         ("pairwise_id", "pairwise_id::cases"),
         ("pairwise_id", "pairwise_id::tamper::tamper_cases"),
         ("pairwise_id", "pairwise_id::use_order::use_order_cases"),
+        ("plugin", "plugin::common::common_cases"),
+        ("plugin", "plugin::oauth::oauth_cases"),
+        ("plugin", "plugin::oidc::oidc_cases"),
     ]
 
     fn audit / audit_report where [
@@ -276,9 +285,11 @@ contracts! {
 
     fn credential / credential_report where [
         CredentialStore + WebauthnStateStore + RevocationStore + CredentialLifecycleSeed
-            + CredentialLifecycleWriteWatch
+            + CredentialLifecycleWriteWatch + SessionStore + SessionValueHashSource
+            + EnrollmentStore + EnrollmentSeed
     ] {
         credential::cases,
+        credential::additional::additional_cases,
         credential::counter_race::counter_race_cases,
         credential::deleted_login::deleted_login_cases,
         credential::lifecycle::lifecycle_cases,

@@ -317,6 +317,13 @@ impl World {
 
 #[cfg(test)]
 impl CredentialStore for World {
+    async fn register_additional_credential(
+        &self,
+        _: &crate::db_contract::CredentialAddition,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Unknown)
+    }
+
     async fn register_credential(&self, _: &NewCredential) -> Result<(), StoreError> {
         Err(StoreError::Unknown)
     }

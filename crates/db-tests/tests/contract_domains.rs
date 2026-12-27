@@ -71,6 +71,7 @@ use std::cell::Cell;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
+mod s256;
 mod unit_suite;
 
 struct Unit;
@@ -131,6 +132,13 @@ impl CredentialStore for Unit {
     {
         std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
     }
+    async fn register_additional_credential(
+        &self,
+        _: &fandhe_auth_core::db_contract::CredentialAddition,
+    ) -> Result<(), fandhe_auth_core::db_contract::StoreError> {
+        Err(fandhe_auth_core::db_contract::StoreError::Unknown)
+    }
+
     fn register_credential(
         &self,
         _credential: &NewCredential,
@@ -1131,12 +1139,16 @@ fn block_on<F: Future>(fut: F) -> F::Output {
 }
 
 fn run(table: Vec<Case<Unit>>) -> (TableRun, usize) {
+    run_with(table, || Unit)
+}
+
+fn run_with<S>(table: Vec<Case<S>>, make: impl Fn() -> S) -> (TableRun, usize) {
     let calls = Cell::new(0usize);
     let report = block_on(run_cases(
         "unit",
         || {
             calls.set(calls.get() + 1);
-            Unit
+            make()
         },
         &table,
     ));
@@ -1148,6 +1160,13 @@ fn run(table: Vec<Case<Unit>>) -> (TableRun, usize) {
 fn every_domain_table_is_bound_to_its_trait_and_empty() {
     let all = [
         (("audit", "audit::cases"), run(contract::audit::cases())),
+        (
+            ("plugin", "plugin::saml::saml_cases"),
+            run_with(
+                contract::plugin::saml::saml_cases(),
+                unit_suite::saml_plugin,
+            ),
+        ),
         (
             ("rate_limit", "rate_limit::cases"),
             run(contract::rate_limit::cases()),
@@ -1298,6 +1317,13 @@ fn credential_table_has_one_case_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
     let (report, calls) = run(contract::credential::cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn credential_additional_table_has_five_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を拒否にも成功にも数えない（AUDB-28）。
+    let (report, calls) = run(contract::credential::additional::additional_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
 }
 
 #[test]

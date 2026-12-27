@@ -257,7 +257,7 @@ impl LoginFailureReason {
     not(test),
     expect(
         dead_code,
-        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5810, #6236); no code constructs the variants yet"
+        reason = "kept crate-private until the wiring exists (TASK-773 follow-up, #5810, #6236); only the crate-private redeem functions construct the variants, and they have no production caller yet"
     )
 )]
 // `#[non_exhaustive]` は crate の中では効かない。公開に戻すときのために残す（#6236）。
@@ -268,7 +268,9 @@ pub(crate) enum RecoveryFailureReason {
     UnknownHandle,
     /// コードの形式の不正（`UISF-32`）。
     CodeMalformed,
-    /// ストレージの契約の拒否。誤り・使用済み・別の本人・失効済みを区別しない（`THRT-25`・`LIFE-24`）。
+    /// コードを受け付けない。誤り・使用済み・別の本人・失効済みを区別しない（`THRT-25`・`LIFE-24`）。
+    /// ストレージの契約の拒否のほか、照会した持ち主の不一致、確認コードの印の本人か復旧の要求の不一致、
+    /// その印の期限切れと残り時間の上限超過（`LIFE-63`。印の 3 つは開始の操作を呼ばない）にも使う。
     CodeRejected,
 }
 

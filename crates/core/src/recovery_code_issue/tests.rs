@@ -4,10 +4,13 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use fandhe_auth_secret::SecretString;
+
 use super::{
-    GeneratedRecoveryCodes, IssuedRecoveryCodes, RECOVERY_CODE_COUNT, SECRET_BYTES,
-    generate_recovery_codes,
+    CODE_CHARS, GeneratedRecoveryCodes, ID_CHARS, IssuedRecoveryCodes, RECOVERY_CODE_COUNT,
+    SECRET_BYTES, generate_recovery_codes, parse_recovery_code,
 };
+use crate::db_contract::{NewRecoveryCode, RecoveryCodeId};
 use crate::dpop::base64url;
 use crate::ports::fixed::{FixedRng, ScriptedRng};
 use crate::ports::{Rng, RngError};
@@ -121,4 +124,104 @@ fn debug_output_is_fixed() {
         .expect("generated")
         .into_parts();
     assert!(format!("{issued:?}") == "IssuedRecoveryCodes(..)");
+}
+
+fn one_code() -> (NewRecoveryCode, String) {
+    let (mut stored, issued) = generate_recovery_codes(&FixedRng::new(1))
+        .expect("generated")
+        .into_parts();
+    let text = issued.into_plaintexts()[0].expose().to_owned();
+    (stored.remove(0), text)
+}
+
+fn parse(text: &str) -> Option<(RecoveryCodeId, SecretString)> {
+    parse_recovery_code(&SecretString::new(text.to_owned()))
+}
+
+// LIFE-24: 生成した 8 本は、解析すると保存に回した識別部・秘密部に戻る。
+#[test]
+fn generated_codes_round_trip_through_the_parser() {
+    let (stored, issued) = generate_recovery_codes(&FixedRng::new(2))
+        .expect("generated")
+        .into_parts();
+    let plaintexts = issued.into_plaintexts();
+    assert!(plaintexts.len() == 8);
+    for (code, plaintext) in stored.iter().zip(&plaintexts) {
+        let (id, secret) = parse_recovery_code(plaintext).expect("parsed");
+        assert!(&id == code.id());
+        assert!(secret.expose() == code.secret().expose());
+    }
+}
+
+// SECR-23: 形が違う入力は受けない。多バイト文字でも panic しない。
+#[test]
+fn malformed_codes_are_rejected() {
+    let (_, good) = one_code();
+    assert!(parse(&good).is_some());
+    let (id, secret) = good.split_once('.').expect("separator");
+    let bad = [
+        String::new(),
+        good[..good.len() - 1].to_owned(),
+        format!("{good}A"),
+        format!("{id}A{secret}"),
+        format!("{id}{secret}."),
+        format!("{}.{}{secret}", &id[..10], &id[10..]),
+        format!("{}..{}", id, &secret[1..]),
+        format!("{id}.{}=", &secret[..21]),
+        format!("{id}.{}+", &secret[..21]),
+        format!("{id}.{}/", &secret[..21]),
+        format!("{id}.{} ", &secret[..21]),
+        format!(" {id}.{}", &secret[..21]),
+        format!("{id}.{}\n", &secret[..21]),
+        // 末尾の余りのビットが 0 でない（正準でない）形。
+        format!("{}B.{secret}", &id[..10]),
+        format!("{id}.{}B", &secret[..21]),
+        // 34 バイトの多バイト文字。区切りの位置が文字の途中になる例を含む。
+        format!("{}é{}", &good[..10], &good[12..]),
+        format!("{}é{}", &good[..11], &good[13..]),
+        "é".repeat(17),
+    ];
+    for (i, text) in bad.iter().enumerate() {
+        assert!(parse(text).is_none(), "case {i}");
+    }
+}
+
+// SECR-23: 正しい 34 文字のコードの前後に空白・改行を足した入力は、除かずに拒否する。
+#[test]
+fn surrounding_whitespace_is_not_trimmed() {
+    let (_, good) = one_code();
+    assert!(good.len() == CODE_CHARS && parse(&good).is_some());
+    for (i, space) in [" ", "\t", "\n", "\r\n"].iter().enumerate() {
+        for text in [
+            format!("{space}{good}"),
+            format!("{good}{space}"),
+            format!("{space}{good}{space}"),
+        ] {
+            assert!(parse(&text).is_none(), "case {i}");
+        }
+    }
+}
+
+// SECR-2: 大小を畳まない。
+#[test]
+fn case_is_not_folded() {
+    let (stored, good) = one_code();
+    // 識別部と秘密部の末尾は正準な形に制約があるので変えない。
+    let swapped: String = good
+        .char_indices()
+        .map(|(i, c)| {
+            if i == ID_CHARS - 1 || i == CODE_CHARS - 1 {
+                c
+            } else if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    let swapped_secret = &swapped[ID_CHARS + 1..];
+    assert!(swapped_secret != stored.secret().expose());
+    let (_, secret) = parse(&swapped).expect("parsed");
+    assert!(secret.expose() == swapped_secret);
+    assert!(secret.expose() != stored.secret().expose());
 }

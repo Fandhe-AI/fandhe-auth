@@ -168,6 +168,8 @@
 | トークンエンドポイントの提出（認可コード・refresh・デバイスコード） | `THRT-22` | #3579・#3233。refresh の入口を作る issue は未確認 |
 | 再招待の値の受け取り | `THRT-19`（再招待に当たるかは未確認。`rate-limit.md` に再招待の語は無い） | #2307・#2308 |
 
+追記（2026-12-26。上の表は記録した時点のもの）: #1740 で、復旧コードの検証（`recovery_code_redeem` の段 1。crate 内で本番の呼び出し元はまだ無い）に口を結線した。消費の段では口を呼ばない。確認コードの検証は #6340 に残る。
+
 (f) 検証の関数を持たないと読んだ行:
 
 - 計数・単位・値・記録・送信元の上限: `THRT-9`・`THRT-26`・`THRT-30`・`AUDB-27`・`CSRF-18`・`CSRF-43`・`CSRF-52`・`AAUD-39`・`OPRV-24`・`LIB-1`
@@ -230,6 +232,10 @@
 
 記録は [attempt-gate-reuse-task-815.md](attempt-gate-reuse-task-815.md)。
 
+## 7/8 後から足す検証の関数に掛かる走査（#6482）
+
+記録は [attempt-gate-later-task-815.md](attempt-gate-later-task-815.md)。
+
 ## 追記: 2 段を 1 つの関数にまとめた（#7982。上の文は記録した時点のもの）
 
 根拠は `D-2026-12-27-1` の (3)(f)。事実だけを書き、`HOST-26` を満たしたとは読まない（`ACPT-7`）。
@@ -240,3 +246,4 @@
 - 照会の契約は `crates/core/src/db_contract/invitation.rs` の doc、表は `contract::invitation::lookup`（5 件）。失効の行は、置く操作が契約に無いので表では見ない。
 - 残る限界: 組込み先の口が許可を使い回すこと、`find_invitation` を直接呼んで口を通らないことは、型で防げない。`find_invitation` は走査の表で判定待ち。
 - 走査の G3 の例外は 1 件だけ（`core/src/invitation.rs`・`VerifiedInvitation`・`invitation`）。理由は、後の段が検証した値を使うため。最後の結果の型は「前段を通らずに使える公開の口が 0 個」に数えない。
+- 走査の表は 189 行から 190 行（`decide_invite_start` を外し、`VerifiedInvitation::invitation` と `find_invitation` を足した）。判定待ちは 35 のまま。

@@ -2,6 +2,7 @@
 //!
 //! 1 本は `<識別部>.<秘密部>`（どちらもパディングなしの base64url）。識別部と秘密部は別々の乱数から作る。
 //! 秘密部は 128 ビットの固定で、長さと本数を変える口を置かない。保存とハッシュ化は持たない。
+//! 提示された文字列の解析も同じ形の定数で行う。
 //! 形・名前・置き場は仮称で人の確認待ち（`LIB-15`・`ACPT-7`）。
 
 use core::fmt;
@@ -95,4 +96,28 @@ fn generate_one(rng: &dyn Rng) -> Result<(NewRecoveryCode, SecretString), RngErr
         .and_then(|id| NewRecoveryCode::new(id, SecretString::new(secret)))
         .ok_or(RngError::Unavailable)?;
     Ok((code, SecretString::new(full)))
+}
+
+/// 提示された文字列を（識別部, 秘密部）に分ける。生成する形と完全に一致するものだけを受ける。
+///
+/// 大小の変換・空白の除去・似た文字の置き換えはしない。失敗は `None` で、入力を運ばない（`SECR-23`）。
+/// 識別部は復号したバイト列、秘密部は保存に回すときと同じ base64url の文字列。
+pub(crate) fn parse_recovery_code(
+    presented: &SecretString,
+) -> Option<(RecoveryCodeId, SecretString)> {
+    let code = presented.expose();
+    if code.len() != CODE_CHARS || !code.get(ID_CHARS..=ID_CHARS)?.starts_with(SEPARATOR) {
+        return None;
+    }
+    let id = base64url::decode(code.get(..ID_CHARS)?.as_bytes())?;
+    let secret = code.get(ID_CHARS + 1..)?;
+    // 秘密部は復号せずに文字と末尾の正準さだけを見る（消去されない写しを作らない）。
+    // 長さは上の全体の長さと区切りの位置で 22 文字に決まり、正準なら 16 バイトになる。
+    if id.len() != ID_BYTES || !base64url::is_canonical(secret.as_bytes()) {
+        return None;
+    }
+    Some((
+        RecoveryCodeId::new(id)?,
+        SecretString::new(secret.to_owned()),
+    ))
 }

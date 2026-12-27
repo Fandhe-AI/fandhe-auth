@@ -59,7 +59,7 @@ cd "${ROOT_DIR}"
 # adapter-pg -> minimal-host は dev の辺だけ（DB 版の組込み先を試験で組む。TASK-716・#7888。利用者の決定 D-2026-12-25-3 の (3)(h)）。
 # adapter-pg を本番用に公開するときは、先にこの辺を外す（D-2026-12-25-5 の (3)(b)）。
 # backend は差し替え点の枠だけで workspace 内の依存なし（TASK-9。辺を足すのは中身の TASK で、足すときに確かめる）。
-# third-party-host も試験専用（TASK-718 (2/10)・#5232）。通常の依存は core・secret を認め（宣言は core だけ）、db-tests は試験（dev）だけ（D-2026-12-24-9 の (3)(a)）。
+# third-party-host も試験専用（TASK-718 (2/10)・#5232）。通常の依存は core・secret（secret は TASK-718 3/10 で宣言）、db-tests は試験（dev）だけ（D-2026-12-24-9 の (3)(a)）。
 allowed_deps() {
   case "$1" in
     fandhe-auth-secret) echo "" ;;

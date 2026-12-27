@@ -39,7 +39,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 180] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 190] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -187,6 +187,16 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 180] = [
     ("db-tests/src/contract/invitation.rs", "ReinvitationSeed", "seed_reinvitation", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/pairwise_id/race.rs", "", "judge_single_insert", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/pairwise_id/race.rs", "", "judge_processes", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin.rs", "PluginUnderTest", "begin", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin.rs", "PluginUnderTest", "complete", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin/flow.rs", "PluginFlow", "code", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin/flow.rs", "PluginFlow", "code_challenge", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin/flow.rs", "PluginFlow", "code_verifier", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin/flow.rs", "PluginFlow", "nonce", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin/flow.rs", "PluginFlow", "state", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin.rs", "CodeChallengeSource", "code_challenge", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin/idp.rs", "IdpAnswer", "access_token", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/plugin/idp.rs", "IdpAnswer", "nonce", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_code.rs", "RecoveryCodeSeed", "seed_recovery_code", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_code.rs", "RecoveryCodeDelayedConsume", "consume_recovery_code_after_delay", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_flow.rs", "RecoveryFlowSeed", "seed_recovery_flow", Kind::Contract, CONTRACT),
