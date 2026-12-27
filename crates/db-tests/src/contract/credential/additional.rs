@@ -15,6 +15,7 @@ use crate::contract::acting_change::{
     InterleavedOperation, InterleavedOutcome, expect_not_accepted,
 };
 use crate::contract::enrollment::EnrollmentSeed;
+use crate::contract::save_retrying;
 use crate::contract::session::{SessionValueHashSource, assign_standard_scope, presented};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -492,6 +493,21 @@ async fn add_interleaved<S: CredentialInterleavedAddition>(
     Ok(got.outcome)
 }
 
+/// 挟んだ追加が `Retryable` を返した後の、同じ条件の普通の追加。上限まで `Retryable` なら、そのまま返す。
+async fn add_retrying<S: CredentialStore>(
+    store: &S,
+    case: u8,
+    current: &SessionId,
+    id: &CredentialId,
+) -> Result<(), StoreError> {
+    save_retrying(|| async move {
+        add(store, case, P, current, id)
+            .await
+            .unwrap_or(Err(StoreError::Unknown))
+    })
+    .await
+}
+
 /// 確認と書き込みを分けた実装は、確認の後に確定した失効を見落として追加する（`AUDB-2`）。
 fn interleaved_revocation<S>(store: &S) -> CaseFuture<'_>
 where
@@ -514,10 +530,16 @@ where
                 .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
                 .await
         });
-        let got = add_interleaved(store, current, &id, change).await?;
+        let session = current.session().clone();
+        let mut got = add_interleaved(store, current, &id, change).await?;
         let stage = "interleaved revocation";
         expect_listed(store, 5, P, &[&first], stage).await?;
         expect_enrollment(store, 5, P, CredentialEnrollment::Enrolled, stage).await?;
+        if got == Err(StoreError::Retryable) {
+            got = add_retrying(store, 5, &session, &id).await;
+            expect_listed(store, 5, P, &[&first], stage).await?;
+            expect_enrollment(store, 5, P, CredentialEnrollment::Enrolled, stage).await?;
+        }
         expect_refused(got, stage)?;
         expect_not_accepted(store, &value, AT, "revoked session").await?;
         if add(store, 5, P, control.session(), &id).await?.is_err() {
@@ -552,9 +574,16 @@ where
                 .renew_session_value(old, Recorded::new(renewal, ChangeKind::Reauthentication))
                 .await
         });
-        let got = add_interleaved(store, current, &id, change).await?;
+        let mut got = add_interleaved(store, current, &id, change).await?;
         expect_not_accepted(store, &value, AT, "renewed value").await?;
+        if got == Err(StoreError::Retryable) {
+            let stage = "interleaved renewal retryable";
+            expect_listed(store, 6, P, &[&first], stage).await?;
+            expect_enrollment(store, 6, P, CredentialEnrollment::Enrolled, stage).await?;
+            got = add_retrying(store, 6, &old_id, &id).await;
+        }
         if got.is_ok() {
+            expect_listed(store, 6, P, &[&first, &id], "interleaved stable id").await?;
             let revocation = SessionRevocation::new(old_id, ROTATED);
             store
                 .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))

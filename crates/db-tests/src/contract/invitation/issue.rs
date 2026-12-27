@@ -15,7 +15,7 @@
 
 use super::{InvitationReadBack, RedemptionEffects};
 use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
-use crate::contract::{StoreFuture, join_all};
+use crate::contract::{StoreFuture, join_all, save_retrying};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, CredentialId,
@@ -734,7 +734,8 @@ where
         let admin = login(store, principal(9, 1)?).await?;
         let value = secret();
         let before = counts(store, &admin.who, &value).await?;
-        let cut = issuance(&admin.id, &admin.who, NOW, &value, &contact()?, EXPIRES)?;
+        let address = contact()?;
+        let cut = issuance(&admin.id, &admin.who, NOW, &value, &address, EXPIRES)?;
         let got = store
             .issue_invitation_with_interleaved_revocation(Recorded::new(cut, ChangeKind::Issuance))
             .await
@@ -749,7 +750,23 @@ where
                 after.0, after.1
             ));
         }
-        if got.outcome != refused(Rejection::AlreadyConsumed) {
+        let mut outcome = got.outcome;
+        if outcome == Err(StoreError::Retryable) {
+            // 何も反映しない直列化の失敗。同じ条件の普通の発行を上限つきで呼び直す。
+            outcome = save_retrying(|| {
+                let (admin, value, address) = (&admin, &value, &address);
+                async move {
+                    issue(store, &admin.id, &admin.who, NOW, value, address, EXPIRES)
+                        .await
+                        .unwrap_or(Err(StoreError::Unknown))
+                }
+            })
+            .await;
+            if counts(store, &admin.who, &value).await? != (before.0, 0) {
+                return Err("interleaved retry: written".to_owned());
+            }
+        }
+        if outcome != refused(Rejection::AlreadyConsumed) {
             return Err("interleaved: not refused".to_owned());
         }
         // 失効が本当に確定したことの確認。

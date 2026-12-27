@@ -217,9 +217,9 @@ struct Prepared {
 async fn prepare(pool: &PgPool, n: u8, other: Other) -> Prepared {
     let p = principal(n);
     let (value, current) = standard_session_with_value(pool, &p).await;
-    let secret = rand_secret();
+    let secret = SecretString::new(rand_secret());
     let id = RecoveryCodeId::new(vec![START_CODE, n]).expect("id");
-    let code = NewRecoveryCode::new(id.clone(), SecretString::new(secret.clone())).expect("code");
+    let code = NewRecoveryCode::new(id.clone(), secret.clone()).expect("code");
     let acting = ActingSessionCondition::new(current.clone(), AT);
     let change = RecoveryCodeReissue::new(acting, vec![code]).expect("reissue");
     let first = Recorded::new(change, ChangeKind::Revocation).with_kind(ChangeKind::Issuance);
@@ -230,8 +230,7 @@ async fn prepare(pool: &PgPool, n: u8, other: Other) -> Prepared {
 
     let recovery = if other == Other::CompleteRecovery {
         let sid = SessionId::new(rand_secret()).expect("sid");
-        let presented =
-            PresentedRecoveryCode::new(p.clone(), id, SecretString::new(secret)).expect("code");
+        let presented = PresentedRecoveryCode::new(p.clone(), id, secret).expect("code");
         let start = RecoveryStart::new(presented, sid.clone(), 100_000, AT).expect("start");
         PgRecoveryFlowStore::new(pool.clone())
             .start_recovery(

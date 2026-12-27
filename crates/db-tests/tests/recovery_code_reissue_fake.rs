@@ -20,6 +20,7 @@ use fandhe_auth_secret::SecretString;
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hasher};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 
 fn block_on<F: Future>(fut: F) -> F::Output {
@@ -84,10 +85,20 @@ enum Mode {
     SplitsCheckAndWrite,
     /// 値の入れ替えをまたいで `SessionId` を変えない（陽性対照）。
     StableIdAcrossRenewal,
+    /// 挟んだ発行は何も書かず `Retryable`（陽性対照）。
+    RetryableAfterChange,
+    /// [`Mode::RetryableAfterChange`] で `SessionId` を変えない（陽性対照）。
+    StableIdRetryableAfterChange,
+    /// 挟んだ発行が、書いてから `Retryable` を返す。
+    RetryableAfterWrite,
+    /// 挟んだ発行の後は、拒否するべき発行も `Retryable` を返し続ける。
+    StaysRetryable,
+    /// `SessionId` を変えず、値の入れ替えの後の発行は書かずに成功を返す。
+    DropsWriteAfterRenewal,
 }
 
 struct Session {
-    id: String,
+    id: SessionId,
     hash: SessionValueHash,
     principal: Vec<u8>,
     expires: i64,
@@ -108,8 +119,14 @@ fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
 }
 
 /// 値に対応する `SessionId`（偽の実装の中の対応づけ）。
-fn id_of(hash: &SessionValueHash) -> String {
-    hash.expose().iter().map(|b| format!("{b:02x}")).collect()
+fn id_of(hash: &SessionValueHash) -> SessionId {
+    SessionId::new(
+        hash.expose()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+    )
+    .expect("id")
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -132,6 +149,10 @@ struct Fake {
     sessions: Mutex<Vec<Session>>,
     /// 記録を書いた回数（本人ごと。1 回につき発行と失効が 1 件ずつ）。
     records: Mutex<Vec<Vec<u8>>>,
+    /// 値の入れ替えがあった。
+    renewed: AtomicBool,
+    /// [`Mode::StaysRetryable`] で、挟んだ発行があった。
+    conflicted: AtomicBool,
 }
 
 impl Fake {
@@ -141,6 +162,8 @@ impl Fake {
             rows: Mutex::default(),
             sessions: Mutex::default(),
             records: Mutex::default(),
+            renewed: AtomicBool::new(false),
+            conflicted: AtomicBool::new(false),
         }
     }
 
@@ -150,7 +173,7 @@ impl Fake {
         }
         let mode = self.mode;
         self.sessions.lock().unwrap().iter().any(|s| {
-            s.id == acting.session().expose()
+            s.id.expose() == acting.session().expose()
                 && (mode == Mode::IgnoresOwner || s.principal == acting.principal().as_bytes())
                 && (mode == Mode::IgnoresRevoked || !s.revoked)
                 && (mode == Mode::IgnoresExpiry || acting.at_ms() < s.expires)
@@ -260,10 +283,16 @@ impl Fake {
             if self.mode == Mode::RecordsOnRefusal {
                 self.records.lock().unwrap().push(who);
             }
+            if self.conflicted.load(Ordering::Relaxed) {
+                return Err(StoreError::Retryable);
+            }
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
         if clash(self) {
             return Err(StoreError::Rejected(reject));
+        }
+        if self.mode == Mode::DropsWriteAfterRenewal && self.renewed.load(Ordering::Relaxed) {
+            return Ok(());
         }
         match self.mode {
             Mode::NoRevoke => {}
@@ -307,9 +336,23 @@ impl RecoveryCodeInterleavedReissue for Fake {
         let mut kinds = records.iter().map(|r| r.kind());
         let first = kinds.next().ok_or(StoreError::Unknown)?;
         let reissue = kinds.fold(Recorded::new(r, first), Recorded::with_kind);
+        let outcome = match self.mode {
+            Mode::RetryableAfterChange | Mode::StableIdRetryableAfterChange => {
+                Err(StoreError::Retryable)
+            }
+            Mode::StaysRetryable => {
+                self.conflicted.store(true, Ordering::Relaxed);
+                Err(StoreError::Retryable)
+            }
+            Mode::RetryableAfterWrite => {
+                self.reissue(reissue, Some(true)).await?;
+                Err(StoreError::Retryable)
+            }
+            _ => self.reissue(reissue, held).await,
+        };
         Ok(InterleavedOutcome {
             change_committed_first: true,
-            outcome: self.reissue(reissue, held).await,
+            outcome,
         })
     }
 }
@@ -368,7 +411,14 @@ impl SessionStore for Fake {
             .find(|s| s.hash.expose() == old && !s.revoked)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.hash = SessionValueHash::new(change.value_hash().expose());
-        if self.mode != Mode::StableIdAcrossRenewal {
+        self.renewed.store(true, Ordering::Relaxed);
+        let stable = matches!(
+            self.mode,
+            Mode::StableIdAcrossRenewal
+                | Mode::StableIdRetryableAfterChange
+                | Mode::DropsWriteAfterRenewal
+        );
+        if !stable {
             row.id = id_of(&row.hash);
         }
         Ok(())
@@ -386,7 +436,7 @@ impl SessionStore for Fake {
             .find(|s| s.hash.expose() == hash && !s.revoked && now_ms < s.expires)
             .and_then(|s| {
                 Some(AuthenticatedSession::new(
-                    SessionId::new(s.id.clone())?,
+                    s.id.clone(),
                     PrincipalId::new(s.principal.clone())?,
                 ))
             }))
@@ -408,7 +458,7 @@ impl SessionStore for Fake {
         let mut sessions = self.sessions.lock().unwrap();
         let row = sessions
             .iter_mut()
-            .find(|s| s.id == change.id().expose() && !s.revoked)
+            .find(|s| s.id.expose() == change.id().expose() && !s.revoked)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.revoked = true;
         Ok(())
@@ -444,7 +494,7 @@ impl SessionStore for Fake {
         let mut sessions = self.sessions.lock().unwrap();
         let row = sessions
             .iter_mut()
-            .find(|s| s.id == change.id().expose() && s.scope.is_none())
+            .find(|s| s.id.expose() == change.id().expose() && s.scope.is_none())
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         row.scope = Some(change.scope());
         Ok(())
@@ -576,6 +626,31 @@ fn changes_on_refusal_are_detected() {
 #[test]
 fn judging_the_collision_first_is_detected() {
     assert_eq!(condition_failed_at(Mode::CollisionFirst), vec![1]);
+}
+
+// 挟んだ発行の `Retryable` は、何も反映しなければ、呼び直した普通の発行の結果で判定する。
+#[test]
+fn a_retryable_interleaved_reissue_that_writes_nothing_passes() {
+    for mode in [
+        Mode::RetryableAfterChange,
+        Mode::StableIdRetryableAfterChange,
+    ] {
+        assert_eq!(condition_failed_at(mode), Vec::<usize>::new());
+    }
+}
+
+#[test]
+fn a_retryable_that_writes_or_never_settles_is_detected() {
+    assert_eq!(condition_failed_at(Mode::RetryableAfterWrite), vec![3, 4]);
+    assert_eq!(condition_failed_at(Mode::StaysRetryable), vec![3, 4]);
+}
+
+#[test]
+fn a_success_without_a_write_is_detected() {
+    assert_eq!(
+        condition_failed_at(Mode::DropsWriteAfterRenewal),
+        vec![2, 4]
+    );
 }
 
 // AUDB-2: 確認と書き込みを分けた実装は、順に呼ぶケースを通り、挟むケースだけで落ちる。

@@ -9,6 +9,13 @@
 //! - 確認と書き込みを 1 回のロックで行う保存先は、書き込みの前に並べてよい。
 //! - ロックを確定まで持たない保存先は、手放した後・書き込みの前に挟む。
 //! - 割り込ませられなかったら `change_committed_first` を `false` にする。割り込ませる操作の失敗は外側の `Err`。
+//!
+//! 割り込ませる操作を先に始める形は、確認のロックを書き込みの前に手放す分割（確認のトランザクションと書き込みの
+//! トランザクション）を見分けない。この形を使う保存先は、書き込みを先に始める逆順の試験で、ロックが書き込みの確定まで
+//! 続くことも確かめる（実装の試験が持つ）。
+//!
+//! 挟んだ書き込みは、何も反映しない `Retryable`（直列化の失敗）を返してもよい。表は何も変わっていないことを確かめた
+//! うえで、同じ条件の普通の操作を上限つきで呼び直し、結果で判定する。
 
 use fandhe_auth_core::db_contract::{PresentedSession, SessionStore, StoreError};
 use std::future::Future;
@@ -38,6 +45,7 @@ pub(crate) async fn expect_not_accepted<S: SessionStore>(
 ) -> Result<(), String> {
     match store.authenticate_session(value, now_ms).await {
         Ok(None) => Ok(()),
-        _ => Err(format!("{stage}: still accepted")),
+        Ok(Some(_)) => Err(format!("{stage}: still accepted")),
+        Err(_) => Err(format!("{stage}: store error while checking")),
     }
 }

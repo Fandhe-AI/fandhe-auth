@@ -263,6 +263,7 @@ async fn additional_table_runs_on_pg() {
 struct Login {
     principal: PrincipalId,
     current: SessionId,
+    value: PresentedSession,
 }
 
 /// 最初の登録で作る credential の印（追加で使う印と重ねない）。
@@ -298,9 +299,9 @@ async fn login(pool: &PgPool, n: u8) -> Login {
         .insert_session(Recorded::new(record, ChangeKind::Issuance))
         .await
         .expect("insert");
-    let presented = PresentedSession::new(SecretString::new(value));
+    let value = PresentedSession::new(SecretString::new(value)).expect("presented");
     let current = sessions
-        .authenticate_session(&presented.expect("presented"), CREATED)
+        .authenticate_session(&value, CREATED)
         .await
         .expect("authenticate")
         .expect("found")
@@ -311,7 +312,11 @@ async fn login(pool: &PgPool, n: u8) -> Login {
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
         .await
         .expect("scope");
-    Login { principal, current }
+    Login {
+        principal,
+        current,
+        value,
+    }
 }
 
 async fn add(
@@ -425,6 +430,69 @@ async fn a_concurrent_change_of_the_current_session_refuses_the_addition() {
     let state = enrollment(&pool, &later.principal).await;
     assert_eq!(state, Some(CredentialEnrollment::Enrolled));
 
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 追加だけが書く表を押さえる文。
+const GATE_LOCK: &str = "LOCK TABLE credentials IN EXCLUSIVE MODE";
+
+/// 重ねる参照実装の実際の操作。
+#[derive(Clone, Copy, Debug)]
+enum Other {
+    Revoke,
+    Renew,
+}
+
+/// 追加が操作中の行を確かめた後の実際の操作は、追加の確定を待ってから成立する（確認のロックを手放さない）。
+async fn addition_first(pool: &PgPool, n: u8, other: Other) {
+    let Login {
+        principal,
+        current,
+        value,
+    } = login(pool, n).await;
+    let sessions = PgSessionStore::new(pool.clone());
+    let next = PresentedSession::new(SecretString::new(rand_secret())).expect("value");
+    let next_hash = Store::new(pool).session_value_hash(&next);
+    let id = CredentialId::new(vec![n; 8]).expect("credential id");
+    let acting = ActingSessionCondition::new(
+        AuthenticatedSession::new(current.clone(), principal.clone()),
+        AT,
+    );
+    let addition = CredentialAddition::new(acting, id);
+    let creds = PgCredentialStore::new(pool.clone());
+    let operation: InterleavedOperation<'_> = match other {
+        Other::Revoke => Box::pin(sessions.revoke_session(Recorded::new(
+            SessionRevocation::new(current, AT),
+            ChangeKind::Revocation,
+        ))),
+        Other::Renew => Box::pin(sessions.renew_session_value(
+            &value,
+            Recorded::new(
+                SessionRenewal::new(next_hash, AT),
+                ChangeKind::Reauthentication,
+            ),
+        )),
+    };
+    let write = creds.register_additional_credential(&addition);
+    let (added, operated) =
+        common::acting_change::drive_write_first(pool, GATE_LOCK, write, operation).await;
+    assert_eq!(added, Ok(()), "{other:?}");
+    assert_eq!(operated, Ok(()), "{other:?}");
+    assert_eq!(rows(pool, &principal).await, 2, "{other:?}");
+    let accepted = sessions
+        .authenticate_session(&value, AT)
+        .await
+        .expect("authenticate");
+    assert!(accepted.is_none(), "{other:?}: still accepted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_real_operation_after_the_addition_waits_for_it() {
+    let (running, pool) = start_database().await;
+    addition_first(&pool, 61, Other::Revoke).await;
+    addition_first(&pool, 62, Other::Renew).await;
     pool.close().await;
     running.stop().expect("stops");
 }

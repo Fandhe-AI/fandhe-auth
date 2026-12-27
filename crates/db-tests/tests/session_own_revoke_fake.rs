@@ -15,7 +15,8 @@ use fandhe_auth_core::db_contract::{
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::session::{
-    OwnRevocationInterleavedChange, SessionValueHashSource,
+    OwnRevocationInterleavedChange, SessionNoticeTargetSeed, SessionRevocationEffects,
+    SessionRevocationReadBack, SessionValueHashSource,
 };
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
@@ -53,10 +54,14 @@ enum Mode {
     AppliesThenRetryable,
     /// 値の入れ替えをまたいで `SessionId` を変えない（陽性対照）。
     StableIdAcrossRenewal,
+    /// 競合で負けた側が、失効させず記録だけを書いて `Retryable` を返す。
+    RecordsThenRetryable,
+    /// 競合で負けた側が、失効させず通知だけを書いて `Retryable` を返す。
+    NotifiesThenRetryable,
 }
 
 struct Row {
-    id: String,
+    id: SessionId,
     hash: SessionValueHash,
     principal: Vec<u8>,
     expires: i64,
@@ -68,6 +73,10 @@ struct Row {
 struct Fake {
     mode: Mode,
     rows: Mutex<Vec<Row>>,
+    /// 個別失効の記録の時刻。
+    records: Mutex<Vec<i64>>,
+    /// 通知の宛先のセッション。
+    notices: Mutex<Vec<SessionId>>,
 }
 
 /// 試験専用のハッシュの代わりで、暗号用ではない。
@@ -83,8 +92,14 @@ fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
 }
 
 /// 値に対応する `SessionId`（偽の実装の中の対応づけ）。
-fn id_of(hash: &SessionValueHash) -> String {
-    hash.expose().iter().map(|b| format!("{b:02x}")).collect()
+fn id_of(hash: &SessionValueHash) -> SessionId {
+    SessionId::new(
+        hash.expose()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+    )
+    .expect("id")
 }
 
 fn unknown<T: Send>() -> impl Future<Output = Result<T, StoreError>> + Send {
@@ -127,7 +142,7 @@ impl Fake {
     /// 操作中のセッションの条件（本人・未失効・期限内・通常のスコープ）。
     fn current_holds(&self, rows: &[Row], change: &OwnSessionRevocation) -> bool {
         rows.iter().any(|x| {
-            x.id == change.current().expose()
+            x.id.expose() == change.current().expose()
                 && x.principal == change.principal().as_bytes()
                 && !x.revoked
                 && change.at_ms() < x.expires
@@ -152,7 +167,8 @@ impl Fake {
             })
             .ok_or_else(refused)?;
         target.revoked = true;
-        Ok(if target.id == current {
+        self.records.lock().unwrap().push(change.at_ms());
+        Ok(if target.id.expose() == current {
             OwnSessionRevoked::Current
         } else {
             OwnSessionRevoked::Other
@@ -169,6 +185,20 @@ impl Fake {
             return Err(refused());
         }
         self.revoke_target(&mut rows, change)
+    }
+
+    /// 失効させずに、記録か通知だけを書く（`Mode` による）。
+    fn leak(&self, rows: &[Row], change: &OwnSessionRevocation) {
+        if self.mode == Mode::RecordsThenRetryable {
+            self.records.lock().unwrap().push(change.at_ms());
+        }
+        if self.mode == Mode::NotifiesThenRetryable
+            && let Some(x) = rows
+                .iter()
+                .find(|x| same(x.handle.as_ref(), change.handle().as_str()))
+        {
+            self.notices.lock().unwrap().push(x.id.clone());
+        }
     }
 
     /// 条件を読み、順を譲ってから、条件を見直さずに失効させる。
@@ -197,7 +227,10 @@ impl Fake {
             Mode::SplitsCheckAndRevoke => {
                 self.revoke_target(&mut self.rows.lock().unwrap(), change)
             }
-            Mode::RetryableOnConflict | Mode::AppliesThenRetryable => {
+            Mode::RetryableOnConflict
+            | Mode::AppliesThenRetryable
+            | Mode::RecordsThenRetryable
+            | Mode::NotifiesThenRetryable => {
                 let mut rows = self.rows.lock().unwrap();
                 if !held {
                     Err(refused())
@@ -207,6 +240,7 @@ impl Fake {
                     if self.mode == Mode::AppliesThenRetryable {
                         self.revoke_target(&mut rows, change)?;
                     }
+                    self.leak(&rows, change);
                     Err(StoreError::Retryable)
                 }
             }
@@ -323,7 +357,7 @@ impl SessionStore for Fake {
             .find(|x| x.hash.expose() == want && !x.revoked && now_ms < x.expires)
             .and_then(|x| {
                 Some(AuthenticatedSession::new(
-                    SessionId::new(x.id.clone())?,
+                    x.id.clone(),
                     PrincipalId::new(x.principal.clone())?,
                 ))
             });
@@ -336,7 +370,7 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (a, _) = assignment.into_parts();
         for x in self.rows.lock().unwrap().iter_mut() {
-            if x.id == a.id().expose() {
+            if x.id.expose() == a.id().expose() {
                 x.scope = Some(a.scope());
             }
         }
@@ -349,7 +383,7 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let (change, _) = revocation.into_parts();
         for x in self.rows.lock().unwrap().iter_mut() {
-            if x.id == change.id().expose() {
+            if x.id.expose() == change.id().expose() {
                 x.revoked = true;
             }
         }
@@ -401,9 +435,10 @@ impl RevocationStore for Fake {
         async move {
             match self.mode {
                 Mode::SplitsCheckAndRevoke => self.revoke_own_split(&change).await,
-                Mode::RetryableOnConflict | Mode::AppliesThenRetryable => {
-                    self.revoke_own_conflicting(&change).await
-                }
+                Mode::RetryableOnConflict
+                | Mode::AppliesThenRetryable
+                | Mode::RecordsThenRetryable
+                | Mode::NotifiesThenRetryable => self.revoke_own_conflicting(&change).await,
                 _ => self.revoke_own(&change),
             }
         }
@@ -456,6 +491,34 @@ impl RevocationStore for Fake {
     }
 }
 
+impl SessionRevocationReadBack for Fake {
+    fn revocation_effects(
+        &self,
+        sessions: &[SessionId],
+        at_ms: i64,
+    ) -> impl Future<Output = Result<SessionRevocationEffects, StoreError>> + Send {
+        let records = self.records.lock().unwrap();
+        let notices = self.notices.lock().unwrap();
+        ready(Ok(SessionRevocationEffects {
+            records: records.iter().filter(|r| **r == at_ms).count(),
+            notices: notices
+                .iter()
+                .filter(|n| sessions.iter().any(|s| s.expose() == n.expose()))
+                .count(),
+            revoked_at: Vec::new(),
+        }))
+    }
+}
+
+impl SessionNoticeTargetSeed for Fake {
+    fn seed_notice_target(
+        &self,
+        _: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Ok(()))
+    }
+}
+
 impl OwnRevocationInterleavedChange for Fake {
     async fn revoke_own_session_with_interleaved_change<'a>(
         &'a self,
@@ -473,6 +536,8 @@ fn run(mode: Mode) -> TableRun {
         || Fake {
             mode,
             rows: Mutex::default(),
+            records: Mutex::default(),
+            notices: Mutex::default(),
         },
         &contract::session::own_session_revocation_cases(),
     ))
@@ -513,6 +578,13 @@ fn dropping_the_handle_is_detected() {
 #[test]
 fn accepting_a_duplicate_handle_is_detected() {
     assert_eq!(failed_at(Mode::AcceptsDuplicateHandle), vec![1, 2]);
+}
+
+// 失効させずに記録・通知だけを残す `Retryable` は、挟むケースの読み返しで落ちる。
+#[test]
+fn a_retryable_that_leaves_records_or_notices_is_detected() {
+    assert_eq!(failed_at(Mode::RecordsThenRetryable), vec![7, 8]);
+    assert_eq!(failed_at(Mode::NotifiesThenRetryable), vec![7, 8]);
 }
 
 #[test]

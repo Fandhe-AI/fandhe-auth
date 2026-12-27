@@ -146,8 +146,14 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let old = fake_hash(presented);
         let (change, _) = renewal.into_parts();
-        let stable = self.fault == Fault::StableIdAcrossRenewal;
+        let stable = matches!(
+            self.fault,
+            Fault::StableIdAcrossRenewal
+                | Fault::StableIdRetryableAfterChange
+                | Fault::DropsWriteAfterRenewal
+        );
         let mut g = self.lock();
+        g.renewed = true;
         let next_id = SessionId::new(format!("s{}-r", g.sessions.len())).expect("id");
         let row = g.sessions.iter_mut().find(|s| s.hash == old && !s.revoked);
         let r = row.map(|s| {

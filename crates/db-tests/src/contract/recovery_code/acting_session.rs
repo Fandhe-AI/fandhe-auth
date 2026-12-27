@@ -12,6 +12,7 @@ use super::{NOW, is_dead, new_code, owner_id, reissue_of, set_code_id, set_secre
 use crate::contract::acting_change::{
     InterleavedOperation, InterleavedOutcome, expect_not_accepted,
 };
+use crate::contract::save_retrying;
 use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -251,16 +252,47 @@ async fn expect_issued<S: RecoveryCodeStore + RecoveryCodeRecordReadBack>(
     if reissue_as(store, current, codes(tag, set)?).await? != Ok(()) {
         return Err("control: reissue not ok".to_owned());
     }
+    expect_reflected(store, tag, set, before, "control").await
+}
+
+/// 組 `set` の発行が反映されたこと: 旧い組（組 0）が使えず、組 `set` が使え、記録が増える。
+async fn expect_reflected<S: RecoveryCodeStore + RecoveryCodeRecordReadBack>(
+    store: &S,
+    tag: u8,
+    set: u8,
+    before: RecoveryCodeRecordCounts,
+    stage: &str,
+) -> Result<(), String> {
     if !whole_set(store, tag, 1, 0, 0, CODES, false).await?
         || !whole_set(store, tag, 1, 0, set, CODES, true).await?
     {
-        return Err("control: old or new set state wrong".to_owned());
+        return Err(format!("{stage}: old or new set state wrong"));
     }
     let after = counts(store, tag).await?;
     if after.issuance <= before.issuance || after.revocation <= before.revocation {
-        return Err("control: no records".to_owned());
+        return Err(format!("{stage}: no records"));
     }
     Ok(())
+}
+
+/// 挟んだ発行が `Retryable` を返した後の、同じ条件の普通の発行（組 1）。上限まで `Retryable` なら、そのまま返す。
+async fn reissue_retrying<S: RecoveryCodeStore>(
+    store: &S,
+    tag: u8,
+    current: &AuthenticatedSession,
+) -> Result<(), StoreError> {
+    save_retrying(|| {
+        let current = current.clone();
+        async move {
+            let Ok(codes) = codes(tag, 1) else {
+                return Err(StoreError::Unknown);
+            };
+            reissue_as(store, current, codes)
+                .await
+                .unwrap_or(Err(StoreError::Unknown))
+        }
+    })
+    .await
 }
 
 /// 有効なセッションで組 0 を発行して返す。
@@ -373,6 +405,7 @@ where
         let old_id = before_renewal.session().clone();
         match reissue_as(store, before_renewal, codes(t, 1)?).await? {
             Ok(()) => {
+                expect_reflected(store, t, 1, before, "stable id").await?;
                 let revocation = SessionRevocation::new(old_id, CREATED + 1);
                 store
                     .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
@@ -431,8 +464,12 @@ where
                 .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
                 .await
         });
-        let got = reissue_interleaved(store, t, good, change).await?;
+        let mut got = reissue_interleaved(store, t, good.clone(), change).await?;
         expect_unchanged(store, t, 1, before, "interleaved revocation").await?;
+        if got == Err(StoreError::Retryable) {
+            got = reissue_retrying(store, t, &good).await;
+            expect_unchanged(store, t, 1, before, "interleaved revocation retry").await?;
+        }
         if got != Err(REFUSED) {
             return Err("interleaved revocation: not refused".to_owned());
         }
@@ -468,10 +505,15 @@ where
                 )
                 .await
         });
-        let got = reissue_interleaved(store, t, good, change).await?;
+        let mut got = reissue_interleaved(store, t, good.clone(), change).await?;
         expect_not_accepted(store, &old, NOW, "renewed value").await?;
+        if got == Err(StoreError::Retryable) {
+            expect_unchanged(store, t, 1, before, "interleaved renewal retryable").await?;
+            got = reissue_retrying(store, t, &good).await;
+        }
         match got {
             Ok(()) => {
+                expect_reflected(store, t, 1, before, "interleaved stable id").await?;
                 let revocation = SessionRevocation::new(old_id, CREATED + 1);
                 store
                     .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))

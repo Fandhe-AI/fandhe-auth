@@ -81,6 +81,16 @@ enum Fault {
     AddSplitsCheckAndWrite,
     /// 値の入れ替えで `SessionId` が変わらない（正しい実装の別の形）。
     StableIdAcrossRenewal,
+    /// 挟んだ追加は何も書かず `Retryable`（正しい実装の別の形）。
+    RetryableAfterChange,
+    /// [`Fault::RetryableAfterChange`] で `SessionId` を変えない（正しい実装の別の形）。
+    StableIdRetryableAfterChange,
+    /// 挟んだ追加が、書いてから `Retryable` を返す。
+    RetryableAfterWrite,
+    /// 挟んだ追加の後は、拒否するべき追加も `Retryable` を返し続ける。
+    StaysRetryable,
+    /// `SessionId` を変えず、値の入れ替えの後の追加は書かずに成功を返す。
+    DropsWriteAfterRenewal,
 }
 
 struct Row {
@@ -100,6 +110,10 @@ struct Inner {
     enrollments: HashMap<Vec<u8>, CredentialEnrollment>,
     outside: u64,
     watching: bool,
+    /// 値の入れ替えがあった。
+    renewed: bool,
+    /// [`Fault::StaysRetryable`] で、挟んだ追加があった。
+    conflicted: bool,
 }
 
 impl Inner {
@@ -185,9 +199,15 @@ impl Fake {
                 g.enrollments
                     .insert(principal, CredentialEnrollment::Enrolled);
             }
-            Err(rejected(Rejection::AlreadyConsumed))
+            if g.conflicted {
+                Err(StoreError::Retryable)
+            } else {
+                Err(rejected(Rejection::AlreadyConsumed))
+            }
         } else if duplicate {
             Err(rejected(Rejection::AlreadyRegistered))
+        } else if fault == Fault::DropsWriteAfterRenewal && g.renewed {
+            Ok(())
         } else {
             g.add_row(principal, id);
             Ok(())
@@ -204,9 +224,23 @@ impl CredentialInterleavedAddition for Fake {
         let held = (self.fault == Fault::AddSplitsCheckAndWrite)
             .then(|| self.session_holds(&self.lock(), addition));
         change.await?;
+        let outcome = match self.fault {
+            Fault::RetryableAfterChange | Fault::StableIdRetryableAfterChange => {
+                Err(StoreError::Retryable)
+            }
+            Fault::StaysRetryable => {
+                self.lock().conflicted = true;
+                Err(StoreError::Retryable)
+            }
+            Fault::RetryableAfterWrite => {
+                self.add_additional(addition, Some(true))?;
+                Err(StoreError::Retryable)
+            }
+            _ => self.add_additional(addition, held),
+        };
         Ok(InterleavedOutcome {
             change_committed_first: true,
-            outcome: self.add_additional(addition, held),
+            outcome,
         })
     }
 }
@@ -565,6 +599,28 @@ fn an_addition_with_a_stable_session_id_passes() {
         failed_additions(Fault::StableIdAcrossRenewal),
         Vec::<&str>::new()
     );
+}
+
+// 挟んだ追加の `Retryable` は、何も反映しなければ、呼び直した普通の追加の結果で判定する。
+#[test]
+fn a_retryable_interleaved_addition_that_writes_nothing_passes() {
+    for fault in [
+        Fault::RetryableAfterChange,
+        Fault::StableIdRetryableAfterChange,
+    ] {
+        assert_eq!(failed_additions(fault), Vec::<&str>::new());
+    }
+}
+
+#[test]
+fn a_retryable_that_writes_or_a_success_without_a_write_is_caught() {
+    for (fault, want) in [
+        (Fault::RetryableAfterWrite, vec![CUT_REVOKE, CUT_RENEW]),
+        (Fault::StaysRetryable, vec![CUT_REVOKE, CUT_RENEW]),
+        (Fault::DropsWriteAfterRenewal, vec![CUT_RENEW]),
+    ] {
+        assert_eq!(failed_additions(fault), want);
+    }
 }
 
 // SESS-38・AUDB-2: 条件を外した実装・拒否で書く実装を、期待したケースだけで落とす。
