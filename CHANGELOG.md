@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の `suite::recovery_flow` の境界に試験の準備の口 `contract::recovery_flow::RecoveryFlowUnscopedSessionSeed` を足し、表 `contract::recovery_flow::unscoped_session_cases`（1 件。`IDLK-16/complete-unscoped-session`）も流すようにした（`TASK-753`・`IDLK-16`・`LIB-12`）。スコープが未保存のセッション（外部ログインの完了直後の形）では、本人のものでも復旧を完了できないことを確かめる。名前は仮称で人の確認待ち。
+  移行: `RecoveryFlowUnscopedSessionSeed` を実装する。完了は、スコープが未保存のセッションを、未知のセッションと同じ拒否で断り、何も変えない。
 - **破壊的変更**: `fandhe-auth-minimal-host` の外向き通信の契約テスト（`run_outbound_contract`・`assert_outbound_contract`）で、CA の限定を正しい証明書・信頼しない CA の各 20 件にし、名前の不一致のケース `OutboundCase::NameMismatch` を足した（9 件。`TASK-401` 7/8・`HOST-7`・`RVPG-50`・`LIB-12`）。`OutboundViolation` に `SucceededWithWrongName`・`HandshakeCount` を追加した。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: 名前の一致しない証明書を `OutboundError::Tls` で拒み、握手を終えない。拒否を記憶して接続を省かない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、期限の範囲の表 `contract::session::session_lifetime_cases`（3 件）を追加し、`suite::session` の表にも入れた（`TASK-223`・`SESS-18`・`HOST-17`・`LIB-12`）。期限が作成時刻以前の行と、作成から 24 時間を超える行を、保存先が `StoreError::Rejected` で拒否して何も残さないことを確かめる。ちょうど 24 時間は通す。試験の準備の口 `SessionPresentedSeed` は、行を作る関数を通らない書き込みの代わりにも使う。名前は仮称で人の確認待ち。

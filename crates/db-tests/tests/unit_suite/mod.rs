@@ -67,6 +67,7 @@ use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedComple
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedStart;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowReadBack;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowSeed;
+use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowUnscopedSessionSeed;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryObservation;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoverySeedPlan;
 use fandhe_auth_db_tests::contract::recovery_flow::StartInjection;
@@ -269,6 +270,16 @@ impl RecoveryFlowSeed for Unit {
     fn seed_recovery_flow(
         &self,
         _: RecoverySeedPlan,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl RecoveryFlowUnscopedSessionSeed for Unit {
+    fn seed_unscoped_session(
+        &self,
+        _: &PrincipalId,
+        _: &SessionId,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }

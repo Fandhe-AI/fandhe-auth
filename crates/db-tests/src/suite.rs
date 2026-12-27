@@ -62,7 +62,7 @@ use crate::contract::recovery_code::{
 };
 use crate::contract::recovery_flow::{
     RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart, RecoveryFlowReadBack,
-    RecoveryFlowSeed,
+    RecoveryFlowSeed, RecoveryFlowUnscopedSessionSeed,
 };
 use crate::contract::revocation::OutboxNoticeSeed;
 use crate::contract::revocation::credential_delete::{
@@ -373,12 +373,13 @@ contracts! {
 
     fn recovery_flow / recovery_flow_report where [
         RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete
-            + RecoveryFlowInterruptedStart + RecoveryFlowReadBack
+            + RecoveryFlowInterruptedStart + RecoveryFlowReadBack + RecoveryFlowUnscopedSessionSeed
     ] {
         recovery_flow::cases,
         recovery_flow::rejection_cases,
         recovery_flow::race_cases,
         recovery_flow::session_condition_cases,
+        recovery_flow::unscoped_session_cases,
         recovery_flow::start_cases,
     }
 

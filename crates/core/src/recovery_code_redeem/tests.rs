@@ -597,3 +597,22 @@ fn debug_output_is_fixed() {
     assert!(format!("{error:?}") == "RecoveryCodeVerifyError(..)");
     assert!(format!("{REJECTED:?}") == "RecoveryRedeemError(..)");
 }
+
+// IDLK-16・LIFE-20: 外部 Identity の接続 ID・issuer・subject の文字列は、復旧コードの入口を通らない。
+#[test]
+fn idlk_16_external_identity_values_do_not_pass_the_code_entrance() {
+    let store = RedeemModelStore::default();
+    let codes = issue(&store, 1);
+    for value in [
+        "conn-marker-4b1a",
+        "https://idp.example.test",
+        "subj-marker-8e3f",
+    ] {
+        let got = verify(&store, Some(1), &SecretString::new(value)).err();
+        assert!(got == refused(RecoveryFailureReason::CodeMalformed));
+    }
+    assert!(store.counts() == (0, 0, 0));
+    assert!(store.used() == 0 && store.sessions() == 0);
+    // 陽性対照: 同じ本人の正しいコードは段 1 を通る。
+    assert!(verify(&store, Some(1), &codes[0]).is_ok());
+}
