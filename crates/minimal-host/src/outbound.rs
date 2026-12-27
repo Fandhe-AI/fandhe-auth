@@ -34,7 +34,7 @@ use rustls::crypto::CryptoProvider;
 
 pub use client::{OutboundClientError, TestOutboundClient};
 pub use contract::{
-    OutboundCase, OutboundReport, OutboundViolation, assert_outbound_contract,
+    OutboundCase, OutboundReport, OutboundViolation, RedirectTally, assert_outbound_contract,
     run_outbound_contract,
 };
 pub use plugin::{PluginOutboundSettings, TestPluginOutboundClient, TestUnscopedOutboundClient};

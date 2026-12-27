@@ -236,6 +236,19 @@ impl MemLock {
         slot.mark = None;
     }
 
+    /// 失効と refresh の取り出しを同じ lock の中で行う。失効済みなら `None`。
+    pub fn revoke_and_take(&self, key: u32) -> Option<RefreshId> {
+        let mut s = self.0.st();
+        let slot = self.0.slot(&mut s, key);
+        if slot.removed {
+            return None;
+        }
+        slot.removed = true;
+        slot.generation += 1;
+        slot.mark = None;
+        Some(slot.refresh)
+    }
+
     /// 世代が `observed` と一致するときだけ、同じ lock の中で失効させる（呼び出し側の義務の役）。
     pub fn revoke_if(&self, key: u32, observed: u64) -> bool {
         let mut s = self.0.st();
