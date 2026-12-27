@@ -7,9 +7,10 @@ use crate::approval_summary::{
     ApprovalSummary, DeclaredEnvironment, RecordedScopes, RegisteredClient, StartSource, StartedAt,
     SummaryItem, SummaryValue,
 };
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
-    RegistrationValue as V, StatelessExceptionLifetimeMax, load_registrations,
+    RegistrationValue as V, StatelessExceptionLifetimeMax,
 };
 use crate::device_authorization::{
     AuthorizationHeader, check_start_client, check_start_request, check_start_scope,

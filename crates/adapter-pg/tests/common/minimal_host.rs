@@ -19,13 +19,14 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_schema, install_session_schema, install_signing_key_schema,
     install_token_schema, install_tombstone_ledger_schema, install_webauthn_state_schema,
 };
-use fandhe_auth_it_harness::DatabaseEndpoint;
+use fandhe_auth_it_harness::{DatabaseEndpoint, HostComponent};
 use fandhe_auth_minimal_host::{
     AuthConfig, Decision, FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink,
     MinimalHost, StubSecrets,
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use tokio::runtime::{Handle, Runtime};
 
 /// 1 つのプールを共有する参照実装の store の束。`Debug` は実装しない。
 pub struct PgHostStores {
@@ -162,4 +163,24 @@ pub fn host_on<S>(store: S) -> Option<MinimalHost<S>> {
         FixedAuthorizer::new(Ok(Decision::Deny)),
     );
     MinimalHost::with_store(&config, ports, store).ok()
+}
+
+/// 試験の runtime。`build` と呼び出しで `block_on` するので、`#[tokio::test]` の代わりに使う。
+pub fn runtime() -> Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime")
+}
+
+/// 起動時に `endpoint` の接続情報を読んで組み立てる Host の構成要素。`None` は起動の失敗になる。
+pub fn pg_component(
+    endpoint: impl FnOnce() -> Option<DatabaseEndpoint> + 'static,
+    rt: Handle,
+) -> HostComponent<PgHostStores> {
+    HostComponent::deferred(move || {
+        let ep = endpoint()?;
+        pg_host(rt.block_on(connect(&ep))?)
+    })
 }

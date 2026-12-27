@@ -103,6 +103,7 @@ R の行（R1〜R9）をこの段で検査しないことと持ち主は、利�
 - 登録の結線: crate 内の入口（`load_registrations_checked`）まで。本番の呼び出し元は無く、公開は残る（`TODO(TASK-726)`）。
   2026-12-25 の追記: 受け先は #7914（`ValidConfig` を渡さないと登録を読み込めない形の案を作る。公開する名前と形は、案ができたら伺う）。2026-12-25 の一括の答え。#7894。#7914 は案まで。実装の issue は #7914 で作る。
   2026-12-26 の追記（#7914）: 案は `task-726-reg-loader.md`、伺いは #7976、実装は #7977。公開の口はまだ無い。
+  2026-12-26 追記（#7977）: 登録の読み込みの公開の入口 `client_registry::load_registrations` を実装した（`task-726-reg-loader.md` の 13 章）。`load_registrations_checked` はこの入口に置き換えた。
 - C7 は `AuthConfig::validate` から呼ばれない。`OPRV-39`・`OCL-7`（C7）と `SESS-25`（C16）の起動時の拒否は、公開 API からは未充足のまま。
 - D2: 各行の TASK が持つ。
 - RL7: `AuthConfig`・`ValidConfig` の `&mut self` を `core/src/` の本番ファイルの `impl` 全体で数える（対応済み）。

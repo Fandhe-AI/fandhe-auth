@@ -9,6 +9,11 @@
 
 ### Added
 
+- `fandhe-auth-core` に module `client_registry` を公開した。検査済みの設定を必須にした登録の読み込みの入口 `load_registrations` と、型 `RegistrationEntry`・`RegistrationValue`・`LoadedRegistrations`（件数だけ）・`RegistrationLoadError`・`RegistrationLoadErrorKind`・`RegistrationLifetimeLimits`・上限の 3 型（`TASK-726`・`SESS-25`・`OCL-7`。名前は仮称）。
+  `Ok` が保証しない検査があり（入口の rustdoc）、後から検査や必須の項目を足すと、`Ok` だった登録が拒否になる破壊的変更になりうる。
+- `fandhe-auth-minimal-host` に、設定と登録の両方を検査する `MinimalHost::with_registrations`・`registration_count` と誤りの型 `HostBuildError` を追加した（`TASK-726`）。
+- **破壊的変更**: `fandhe-auth-db-tests` の `suite::identity_link` に、試験専用の trait `IdentityLinkPasskeyRevocationSeed`（仮称）の境界と、失効した passkey を残る認証手段に数えない表 `contract::identity_link::unlink::unlink_revoked_passkey_cases`（1 件）を足した。`unlink_cases` には別の本人の認証手段を数えないケース `AUDB-74/unlink-other-principal-methods-not-counted` を足した（13 件。`TASK-753`・`IDLK-8`・`LIB-12`）。
+  移行: `suite::identity_link` を流す型は `IdentityLinkPasskeyRevocationSeed` を実装する。解除の実装は、失効した passkey と別の本人の認証手段を残る手段に数えない。
 - **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。
   移行: 契約テストの入口に渡すときは、`OutboundHttp` を実装した自分の型で包む。Plugin に渡すときは `TestPluginOutboundClient` を使う。
 - **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
@@ -188,7 +193,7 @@
 
 ### Changed
 
-- `fandhe-auth-core` の登録の読み込み（crate 内。公開 API は変わらない）で、「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録にも寿命の上限 L を掛けるようにした（`TASK-726`・`OCL-10`）。L を超える登録が 1 件でもあると、これまで受理していた設定でも読み込み全体が拒否に変わる。L ちょうどは受理する。
+- `fandhe-auth-core` の登録の読み込み（この変更の時点では crate 内。公開の入口は Added の `load_registrations` で、同じ検査が掛かる）で、「自社 RP 向け」の印も「ステートレス検証のみ」の印も無い登録にも寿命の上限 L を掛けるようにした（`TASK-726`・`OCL-10`）。L を超える登録が 1 件でもあると、これまで受理していた設定でも読み込み全体が拒否に変わる。L ちょうどは受理する。
   移行: 該当する登録の寿命を L 以内にする。例外の対象の登録は「ステートレス検証のみ」の印を付け、例外の上限以内にする（印は検査を避ける目的で付けるものではない）。
 - **破壊的変更**: `fandhe-auth-core` の `SessionRecord::at_login`・`at_login_without_active_auth` が、末尾に現在の時刻 `now_ms` を受け取り、`Result<SessionRecord, SessionRecordError>` を返すようになった（`TASK-223`・`SESS-18`・`HOST-17`）。作成時刻が現在より後の行、絶対期限が作成時刻以前の行、作成時刻から 24 時間を超える行は作れない（ちょうど 24 時間は通す）。型 `db_contract::SessionRecordError` を追加した。名前は仮称で人の確認待ち。
   移行: 呼び出しの末尾に、行を作る直前に時計の口から取った現在の時刻を足し、`Result` を処理する。24 時間を超える期限、作成時刻以前の期限、未来の作成時刻を渡している箇所は直す。

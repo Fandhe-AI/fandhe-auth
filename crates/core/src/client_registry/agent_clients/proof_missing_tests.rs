@@ -9,7 +9,8 @@ use crate::client_registry::dpop_requirement::{PresentedDpopProof, require_dpop_
 use crate::client_registry::lifetime_limit::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
 };
-use crate::client_registry::load::{LoadedRegistrations, RegistrationEntry, load_registrations};
+use crate::client_registry::load::{LoadedRegistrations, RegistrationEntry};
+use crate::client_registry::unbound::load_registrations;
 
 /// (client_id, DPoP 必須か)。
 const TABLE: [(&str, bool); 5] = [

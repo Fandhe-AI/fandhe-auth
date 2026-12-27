@@ -51,6 +51,17 @@ pub trait IdentityLinkConditionSeed: Send + Sync {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
+/// 試験専用の失効の準備（仮称）。契約の操作ではない。既定の実装は置かない（HOST-23）。
+///
+/// 契約の削除の操作を使わず状態を直接作る。削除の側の「最後の 1 本」の拒否（`AUDB-66`）に準備が左右されないため。
+pub trait IdentityLinkPasskeyRevocationSeed: Send + Sync {
+    /// その本人の passkey を全て失効済みにする。ほかの本人の passkey は変えない。
+    fn revoke_seeded_passkeys(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
 type UnlinkResult = Result<IdentityUnlinkOutcome, StoreError>;
 type UnlinkFuture<'a> = Pin<Box<dyn Future<Output = UnlinkResult> + Send + 'a>>;
 
@@ -173,6 +184,10 @@ pub fn unlink_cases<S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityL
         Case {
             id: "AUDB-74/unlink-unconfirmed-connection-not-counted",
             run: unconfirmed_connection_not_counted::<S>,
+        },
+        Case {
+            id: "AUDB-74/unlink-other-principal-methods-not-counted",
+            run: other_principal_methods_not_counted::<S>,
         },
         Case {
             id: "AUDB-74/unlink-other-principal-not-linked",
@@ -321,6 +336,77 @@ fn unconfirmed_connection_not_counted<
             expect_unlink(store, &p, &kb, UKind::Last, &ctx).await?;
             expect_untouched(store, &p, &kb, before, &ctx).await?;
             expect_listed(store, &p, &ka, 1, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-8: 別の本人の passkey と有効な連結は認証手段に数えず、どちらの本人の行も記録も変えない。
+fn other_principal_methods_not_counted<
+    S: IdentityLinkStore + IdentityLinkConditionSeed + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let (a, b) = (who(&format!("ul13a-{n}"))?, who(&format!("ul13b-{n}"))?);
+            let ka = key(&format!("ul13c-{n}"), "ul-iss", "ul-sub")?;
+            let kb = key(&format!("ul13d-{n}"), "ul-iss", "ul-sub")?;
+            linked(store, &a, &ka, &ctx).await?;
+            linked(store, &b, &kb, &ctx).await?;
+            for k in [&ka, &kb] {
+                seeded(store.mark_connection_active(k.connection_id()).await, &ctx)?;
+            }
+            seeded(store.seed_passkey(&b).await, &ctx)?;
+            let before = counts(store, &ctx).await?;
+            expect_unlink(store, &a, &ka, UKind::Last, &ctx).await?;
+            expect_untouched(store, &a, &ka, before, &ctx).await?;
+            expect_untouched(store, &b, &kb, before, &ctx).await?;
+        }
+        Ok(())
+    })
+}
+
+/// IDLK-8: 失効した passkey は認証手段に数えない表（`AUDB-74`）。失効の準備が要るので解除の表と分ける。
+pub fn unlink_revoked_passkey_cases<
+    S: IdentityLinkStore
+        + IdentityLinkConditionSeed
+        + IdentityLinkPasskeyRevocationSeed
+        + IdentityLinkReadBack,
+>() -> Vec<Case<S>> {
+    vec![Case {
+        id: "AUDB-74/unlink-revoked-passkey-not-counted",
+        run: revoked_passkey_not_counted::<S>,
+    }]
+}
+
+/// IDLK-8: passkey が失効した本人の解除は拒否し、失効していない別の本人の解除は成立する。
+fn revoked_passkey_not_counted<
+    S: IdentityLinkStore
+        + IdentityLinkConditionSeed
+        + IdentityLinkPasskeyRevocationSeed
+        + IdentityLinkReadBack,
+>(
+    store: &S,
+) -> CaseFuture<'_> {
+    Box::pin(async move {
+        for n in 0..SERIAL {
+            let ctx = format!("attempt {n}");
+            let (a, b) = (who(&format!("ul14a-{n}"))?, who(&format!("ul14b-{n}"))?);
+            let ka = key(&format!("ul14c-{n}"), "ul-iss", "ul-sub")?;
+            let kb = key(&format!("ul14d-{n}"), "ul-iss", "ul-sub")?;
+            for (p, k) in [(&a, &ka), (&b, &kb)] {
+                seeded(store.seed_passkey(p).await, &ctx)?;
+                linked(store, p, k, &ctx).await?;
+                seeded(store.mark_connection_active(k.connection_id()).await, &ctx)?;
+            }
+            seeded(store.revoke_seeded_passkeys(&a).await, &ctx)?;
+            // 陽性対照: 失効させていない本人の解除は、別の本人の失効の後も成立する。
+            expect_unlink(store, &b, &kb, UKind::Unlinked, &ctx).await?;
+            let before = counts(store, &ctx).await?;
+            expect_unlink(store, &a, &ka, UKind::Last, &ctx).await?;
+            expect_untouched(store, &a, &ka, before, &ctx).await?;
         }
         Ok(())
     })

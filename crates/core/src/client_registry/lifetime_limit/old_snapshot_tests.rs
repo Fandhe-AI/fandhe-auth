@@ -9,9 +9,10 @@ use super::{
     StatelessExceptionLifetimeMax,
 };
 use crate::client_registry::load::{
-    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationValue as V, load_registrations,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationValue as V,
 };
 use crate::client_registry::token_lifetime::issued_window;
+use crate::client_registry::unbound::load_registrations;
 
 const NOW_MS: i64 = 1_700_000_000_000;
 
@@ -112,7 +113,7 @@ fn ocl8_rejected_lifetime_configs_leave_the_old_snapshot_unchanged() {
     for (entries, index, reason) in cases {
         // 一部だけを適用した結果が返らず、Err だけが返る。
         let e = load_at(entries, 300).expect_err("must reject all");
-        assert_eq!(e.index(), index);
+        assert_eq!(e.index(), Some(index));
         assert!(matches!(
             e.failure(),
             LoadFailure::RejectedLifetime(r) if r.reason() == reason
@@ -133,7 +134,7 @@ fn ocl8_rejection_of_a_config_reusing_old_client_ids_applies_nothing() {
         300,
     )
     .expect_err("must reject all");
-    assert_eq!(e.index(), 2);
+    assert_eq!(e.index(), Some(2));
     assert_eq!(a.get("a").expect("kept").token_lifetime_secs().get(), 60);
     assert_eq!(changed(&a), 0);
 }
@@ -144,7 +145,7 @@ fn ocl8_other_load_failures_leave_the_old_snapshot_unchanged() {
     let e = load_at(vec![entry("p", 60, 60), entry("p", 60, 60)], 300).expect_err("must reject");
     assert_eq!(
         (e.index(), e.failure()),
-        (1, &LoadFailure::RepeatedClientId)
+        (Some(1), &LoadFailure::RepeatedClientId)
     );
     assert_eq!(changed(&a), 0);
 

@@ -76,6 +76,12 @@ DB 版は `adapter-pg` の試験の側で組む（`crates/adapter-pg/tests/commo
 `adapter-pg` の `tests/minimal_host_pg.rs` が例で、DB を使う試験は `make it-db` で流す。参照実装に無い保存先は
 `docs/records/task-716-harness-wiring.md` に挙げる。
 
+DB の遮断を Host に効かせるときは、転送器 `DbFaultProxy` を挟む（#7889。例は `adapter-pg` の `tests/minimal_host_fault_pg.rs`）。
+
+1. `DbFaultProxy::start_for(db.endpoint_handle())` を Harness の起動の前に作る。
+2. `deferred` の中では `proxy.proxied_endpoint()` の接続情報で組み立てる。検証用には転送器を通らない直結のプールを別に作る。
+3. `block`・`release_block` と重なる操作は流さない（`ORST-17`）。時間切れ・転送の失敗は比較不能とし、本体の拒否に数えない。
+
 停止と再起動の試験だけは、`minimal-host` を子プロセスで動かす（#7890。`crates/adapter-pg/tests/common/minimal_host_proc.rs`。例は `tests/minimal_host_restart_pg.rs`）。
 
 1. 呼び出す試験のバイナリに、子の入口を `#[test] #[ignore]` で置き、`run_db_child`（DB なしは `run_memory_child`）を呼ぶ。
