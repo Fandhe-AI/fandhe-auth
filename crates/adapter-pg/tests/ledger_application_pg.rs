@@ -845,3 +845,96 @@ async fn ids_the_ledger_accepts_are_all_reapplied() {
     }
     assert!(snapshots.windows(2).all(|w| w[0] == w[1]), "state changed");
 }
+
+fn mark(seq: i64) -> LedgerRecord {
+    LedgerRecord::new(
+        LedgerSeq::new(seq).expect("seq"),
+        LedgerChange::automatic_mark(),
+        Some(LedgerActor::AutomaticMark),
+        seq * 10,
+        Some(LedgerWriterId::new([7; 16])),
+    )
+}
+
+const STATE_ROWS: &str = "SELECT (SELECT count(*) FROM credential_revocations) \
+    + (SELECT count(*) FROM principal_ledger_states) \
+    + (SELECT count(*) FROM connection_ledger_states) \
+    + (SELECT count(*) FROM signing_key_ledger_states)";
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_marks_advance_the_number_up_to_the_ledger() {
+    let env = env().await;
+    let (_, ledger_db) = database(&env, "CREATE DATABASE ledger_side", "ledger_side").await;
+    sql_ok("ledger", install_tombstone_ledger_schema(&ledger_db).await);
+    prepare(&env.admin).await;
+    let ledger = PgTombstoneLedger::new(ledger_db);
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let entry = NewLedgerEntry::new(
+        LedgerChange::automatic_mark(),
+        LedgerActor::AutomaticMark,
+        1,
+        LedgerWriterId::new([7; 16]),
+    )
+    .expect("entry");
+    for n in 1..=3 {
+        let seq = ledger.append_ledger_entry(&entry).await.expect("append");
+        store
+            .apply_ledger_mark(&mark(seq.get()))
+            .await
+            .expect("mark");
+        assert_eq!(applied(&store).await, n);
+    }
+    assert_eq!(ledger.last_ledger_seq().await, Ok(LedgerSeq::new(3)));
+    // 同じ記録の 2 回目は何も変えない。
+    store.apply_ledger_mark(&mark(3)).await.expect("again");
+    assert_eq!(applied(&store).await, 3);
+    assert_eq!(number(&env.admin, APPLIED_COUNT).await, 3);
+    assert_eq!(number(&env.admin, STATE_ROWS).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_a_mark_never_crosses_an_unapplied_record() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    store.apply_ledger_mark(&mark(1)).await.expect("mark");
+    // 2 番（失効）は未適用のまま、3 番の印を適用する。
+    store.apply_ledger_mark(&mark(3)).await.expect("mark");
+    assert_eq!(applied(&store).await, 1);
+    let revocation = record(
+        2,
+        LedgerChange::credential_removal(CredentialId::new(vec![1]).expect("credential")),
+    );
+    apply_all(&store, &batch(1, vec![revocation])).await;
+    assert_eq!(applied(&store).await, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_only_an_automatic_mark_is_accepted() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let with_actor =
+        |change, actor| LedgerRecord::new(LedgerSeq::new(1).expect("seq"), change, actor, 1, None);
+    let person = Some(LedgerActor::Principal(principal()));
+    for refused in [
+        record(1, LedgerChange::principal_deletion(principal())),
+        with_actor(
+            LedgerChange::principal_deletion(principal()),
+            Some(LedgerActor::AutomaticMark),
+        ),
+        with_actor(LedgerChange::automatic_mark(), person),
+        with_actor(LedgerChange::automatic_mark(), None),
+    ] {
+        assert_eq!(
+            store.apply_ledger_mark(&refused).await,
+            Err(StoreError::Unknown)
+        );
+    }
+    assert_eq!(applied(&store).await, 0);
+    assert_eq!(number(&env.admin, APPLIED_COUNT).await, 0);
+    assert_eq!(number(&env.admin, STATE_ROWS).await, 0);
+}

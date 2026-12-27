@@ -57,6 +57,8 @@
   `auth_config/time_rules.rs` の単体試験は比較の補助関数だけを見ており、C9 の行そのものは見ない。
   C9 の行を消しても落ちる試験は無い（8 章）。
 
+追記（`TASK-618` 2/8）: 欄 `ledger_mark_interval`（A13）の境界は 1 ms・1 分。
+
 ## 3. 一覧の行の分類
 
 試験は `crates/core/tests/config_item_list_scan.rs`。一覧の 91 行（表 A 12・表 B 63・表 C 16）を次の 1 つに割り当てる。

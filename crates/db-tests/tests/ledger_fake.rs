@@ -112,6 +112,7 @@ fn unusual(target: &LedgerTarget) -> bool {
         LedgerTarget::Credential(id) => id.as_bytes(),
         LedgerTarget::SigningKey(id) => id.as_str().as_bytes(),
         LedgerTarget::Connection(id) => id.as_str().as_bytes(),
+        LedgerTarget::NoTarget => return false,
         _ => return true,
     };
     bytes.len() > 200 || bytes.contains(&0)
@@ -135,6 +136,7 @@ fn change_of(entry: &NewLedgerEntry) -> Result<LedgerChange, StoreError> {
         (K::SigningKeyRetirement, T::SigningKey(id)) => LedgerChange::signing_key_retirement(id),
         (K::ConnectionDisable, T::Connection(id)) => LedgerChange::connection_disable(id),
         (K::ConnectionReenable, T::Connection(id)) => LedgerChange::connection_reenable(id),
+        (K::Mark, T::NoTarget) => LedgerChange::automatic_mark(),
         _ => return Err(StoreError::Unknown),
     })
 }
@@ -215,6 +217,19 @@ impl LedgerApplicationStore for Fake {
     async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
         YieldOnce(false).await;
         Ok(LedgerSeq::new(self.state().applied))
+    }
+
+    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
+        YieldOnce(false).await;
+        if mark.kind() != LedgerEntryKind::Mark || !mark.kind().accepts_actor(mark.actor()) {
+            return Err(StoreError::Unknown);
+        }
+        let mut state = self.state();
+        state.done.insert(mark.seq().get());
+        while state.done.contains(&(state.applied + 1)) {
+            state.applied += 1;
+        }
+        Ok(())
     }
 
     async fn reapply_ledger_records(
@@ -350,9 +365,8 @@ fn one_store_shared_by_all_cases_passes_repeatedly() {
     }
 }
 
-// 印はまだ保存しない。TODO(#1557): 印の保存を足す。
 #[test]
-fn mark_is_refused_and_not_stored() {
+fn audb70_mark_is_stored_and_read_back() {
     let fake = Fake::new(Mode::Correct);
     let entry = NewLedgerEntry::new(
         LedgerChange::automatic_mark(),
@@ -361,11 +375,32 @@ fn mark_is_refused_and_not_stored() {
         LedgerWriterId::new([1; 16]),
     )
     .expect("entry");
-    assert_eq!(
-        block_on(fake.append_ledger_entry(&entry)),
-        Err(StoreError::Unknown)
+    let seq = block_on(fake.append_ledger_entry(&entry)).expect("append");
+    let limit = NonZeroU32::new(2).expect("limit");
+    let read = block_on(fake.read_ledger_records_after(None, limit)).expect("read");
+    let want = LedgerRecord::new(
+        seq,
+        LedgerChange::automatic_mark(),
+        Some(LedgerActor::AutomaticMark),
+        1,
+        Some(LedgerWriterId::new([1; 16])),
     );
-    assert!(fake.state().records.is_empty());
+    assert_eq!(read, vec![want]);
+}
+
+// 委譲を忘れた組は、契約の既定の実装（未対応）になって落ちる。
+#[test]
+fn audb70_pair_passes_the_mark_to_the_application_store() {
+    let pair = LedgerPair::new(Fake::new(Mode::Correct), Fake::new(Mode::Correct));
+    let mark = LedgerRecord::new(
+        LedgerSeq::new(1).expect("seq"),
+        LedgerChange::automatic_mark(),
+        Some(LedgerActor::AutomaticMark),
+        1,
+        Some(LedgerWriterId::new([1; 16])),
+    );
+    assert_eq!(block_on(pair.apply_ledger_mark(&mark)), Ok(()));
+    assert_eq!(block_on(pair.applied_ledger_seq()), Ok(LedgerSeq::new(1)));
 }
 
 #[test]

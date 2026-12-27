@@ -510,7 +510,7 @@ pub trait TombstoneLedger: Send + Sync {
 /// assert_store::<Unit>();
 /// ```
 ///
-/// 操作は必須で、本体の無い実装は通らない（HOST-23）。
+/// [`Self::apply_ledger_mark`] を除く操作は必須で、本体の無い実装は通らない（HOST-23）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::LedgerApplicationStore;
@@ -574,6 +574,23 @@ pub trait LedgerApplicationStore: Send + Sync {
         &self,
         batch: &LedgerReapplyBatch,
     ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send;
+
+    /// 台帳に追記した印 1 件を、DB に適用済みとして記録する（`AUDB-70`。名前は仮称）。
+    ///
+    /// - 受けるのは種類が印で [`LedgerEntryKind::accepts_actor`] を満たす記録だけ。ほかは何も書かず `Err`。
+    /// - 本人・資格情報・鍵・接続の状態は変えない。
+    /// - 番号の記録と適用済みの番号の更新は 1 つのトランザクション。番号は続けて済んでいる所まで進め、
+    ///   未適用の記録も欠番も越えず、減らさない。同じ記録を 2 回渡しても結果は同じ。
+    /// - 既定の実装は未対応で、何も書かず `Err`。成功と読ませない（`HOST-23`）。
+    fn apply_ledger_mark(
+        &self,
+        mark: &LedgerRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let _ = mark;
+            Err(StoreError::unsupported())
+        }
+    }
 }
 
 #[cfg(test)]

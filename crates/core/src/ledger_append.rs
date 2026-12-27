@@ -6,13 +6,15 @@
 //!
 //! 残り: 本人の状態の遷移は保存の操作が無く、専用の入口も無い。TODO(#1870)
 
+use std::convert::Infallible;
 use std::future::Future;
 
 use crate::db_contract::{
     AuthenticatedSession, ChangeKind, CredentialId, CredentialRevocation, CredentialStore,
-    LedgerActor, LedgerChange, LedgerEntryError, LedgerRecord, LedgerWriterId, NewCredential,
-    NewLedgerEntry, NewRecoveryCode, Recorded, RecoveryCompletion, RecoveryFlowStore, Rejection,
-    RevocationStore, SessionScope, SessionStore, StoreError, StoredCredential, TombstoneLedger,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryError, LedgerRecord, LedgerSeq,
+    LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, Recorded, RecoveryCompletion,
+    RecoveryFlowStore, Rejection, RevocationStore, SessionScope, SessionStore, StoreError,
+    StoredCredential, TombstoneLedger,
 };
 
 /// 失敗した段。ID・値を持たない（`SECR-23`）。
@@ -96,6 +98,32 @@ where
         ));
     }
     update(records).await.map_err(LedgerWriteError::Update)
+}
+
+/// 自動の印を 1 件追記して通し番号を 1 つ使い、DB に適用済みと記録する入口（`AUDB-70`・`ORST-21`）。
+///
+/// - 前提（呼び出し元の義務）: `AuthConfig::ledger_mark_interval` ごとに 1 回呼ぶ（検査を通した設定）。
+///   `Err` を握りつぶさず、`Unknown` をそのまま繰り返さない（`AUDB-28`）。
+/// - 変更と actor は固定で、呼び出し元は指定できない。
+/// - [`LedgerWriteError::Ledger`] は台帳に書けず DB を呼んでいない。[`LedgerWriteError::Update`] は台帳だけが
+///   先行した失敗で、このサービスが見た失敗として扱う（`ORST-13`）。
+/// - 追記の結果が分からないときの読み直しは無い。TODO(#2128)
+pub(crate) async fn append_automatic_mark<L, A>(
+    write: LedgerWrite<'_, L>,
+    application: &A,
+) -> Result<LedgerSeq, LedgerWriteError<Infallible>>
+where
+    L: TombstoneLedger,
+    A: LedgerApplicationStore,
+{
+    let judge = async { Ok(vec![LedgerChange::automatic_mark()]) };
+    let actor = Some(LedgerActor::AutomaticMark);
+    write_ledger_first(write, actor, judge, |mut records| async move {
+        let record = records.pop().ok_or(StoreError::Unknown)?;
+        application.apply_ledger_mark(&record).await?;
+        Ok(record.seq())
+    })
+    .await
 }
 
 /// passkey の削除の入口。本人と actor は `holder` からだけ取る。

@@ -412,6 +412,18 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         seq_from(seq)
     }
 
+    /// 印は状態の表に触れず、番号だけを記録する。誤りは全体を巻き戻し、中で再試行しない。
+    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
+        if mark.kind() != LedgerEntryKind::Mark || !mark.kind().accepts_actor(mark.actor()) {
+            return Err(StoreError::Unknown);
+        }
+        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        begin_ledger_backed(&mut tx).await?;
+        mark_applied(&mut tx, mark).await?;
+        advance_applied(&mut tx).await?;
+        tx.commit().await.map_err(|e| classify_sqlx(&e))
+    }
+
     /// 1 つのトランザクションで適用する。誤りは全体を巻き戻し、中で再試行しない。
     async fn reapply_ledger_records(
         &self,

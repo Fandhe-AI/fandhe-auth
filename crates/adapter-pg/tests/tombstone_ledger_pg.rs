@@ -359,3 +359,49 @@ async fn role_pool(opts: &PgConnectOptions, set_role: &'static str) -> PgPool {
         .await
         .expect("connect as role")
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_marks_consume_numbers_and_read_back_without_a_target() {
+    let (running, _opts, admin) = connect().await;
+    let store = PgTombstoneLedger::new(admin.clone());
+    let mark = NewLedgerEntry::new(
+        LedgerChange::automatic_mark(),
+        LedgerActor::AutomaticMark,
+        5,
+        LedgerWriterId::new([1; 16]),
+    )
+    .expect("entry");
+    for n in 1..=2 {
+        let seq = store.append_ledger_entry(&mark).await.expect("append");
+        assert_eq!(seq.get(), n);
+    }
+    let read = store
+        .read_ledger_records_after(None, limit(10))
+        .await
+        .expect("read");
+    assert_eq!(read.len(), 2);
+    for record in &read {
+        assert_eq!(record.kind(), LedgerEntryKind::Mark);
+        assert_eq!(record.target(), mark.target());
+        assert_eq!(record.actor(), Some(&LedgerActor::AutomaticMark));
+    }
+
+    // 対象の無い形は `none` だけで、食い違う行は制約で拒む。
+    for sql in [
+        "INSERT INTO public.tombstone_ledger_records (seq, kind, target_kind, target_id, at_ms) \
+        VALUES (9, 'mark', 'none', '\\x01', 0)",
+        "INSERT INTO public.tombstone_ledger_records (seq, kind, target_kind, target_id, at_ms) \
+        VALUES (9, 'principal_deletion', 'principal', NULL, 0)",
+    ] {
+        let (code, constraint) = denial(&admin, sql).await;
+        assert_eq!(code, "23514");
+        assert_eq!(
+            constraint.as_deref(),
+            Some("tombstone_ledger_records_target_check")
+        );
+    }
+    assert_eq!(count(&admin).await, 2);
+    admin.close().await;
+    running.stop().expect("stops");
+}
