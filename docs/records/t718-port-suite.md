@@ -9,12 +9,12 @@
 | `clock`（2 ケース） | 逐次・並行の非減少 | なし（`Clock` だけ） |
 | `rng`（6 ケース） | 短い長さと長い長さ（65・257・1024）の充填と反復、並行の重複、インスタンス間の違い、`Timeout`・`Unavailable` | `RngProbe` |
 | `secret_provider`（8 ケース） | 接続の範囲、`Missing`、空への入れ替え、外した接続、4 種別、応答なし、回転、並行 | `SecretProviderProbe` |
-| `host_authorizer`（5 ケース） | 判定、失敗と期限切れの種別、応答なし、組ごとの判定（逐次・並行） | `HostAuthorizerProbe` |
-| `outbound_http`（9 ケース） | 解決結果の全件の検査と `Denied`、範囲の外は届く、再解決と再試行、失敗の種別、応答なし、3xx、要求の到達、応答の取り違え | `OutboundHttpProbe` |
+| `host_authorizer`（5 ケース） | 判定、失敗と期限切れの種別、応答なし、本人と申告した軸の組ごとの判定（逐次・並行） | `HostAuthorizerProbe`（軸の申告は `scope` と `DecisionScope`） |
+| `outbound_http`（8 ケース） | 解決結果の全件の検査と `Denied`、公開の IPv4 は届く、再解決と再試行、失敗の種別、応答なし、3xx、要求の到達、応答の取り違え | `OutboundHttpProbe` |
 
 - 模擬の部品: `mock::{FixedClock,FixedRng,FixedSecrets}`。
 - 陽性対照と壊した実装の検知: `crates/db-tests/tests/port_contract/`。入口ごとに不合格が 1 件以上になる対照は `tests/unit_suite/`。
-- 代替アダプター: `crates/minimal-host/tests/port_contract.rs`（`clock`・`rng`・`secret_provider`・`host_authorizer`）。`rng` は合格の対象から分け、`HOST-2/fills-long-buffer` と `HOST-25/distinct-instances` だけが落ちることを固定する（`FixedRng` は固定の種の模擬で、列が 256 バイトで繰り返す）。
+- 代替アダプター: `crates/minimal-host/tests/port_contract.rs`（`clock`・`rng`・`secret_provider`・`host_authorizer`。4 契約とも全件合格の形）。`rng` は別のインスタンスに別の種を渡す（代替は種を呼び出し側が渡す作り）。`FixedRng`（`minimal-host`・`mock`）は std の `DefaultHasher` で種・呼び出し・ブロックの番号を混ぜる（自前の混ぜ合わせの定数は `make crypto-scan` の C1 に当たるため置かない。Rust の版をまたぐ値の一致は保証しない）。暗号論的な乱数ではない。種を固定した実装が `HOST-25/distinct-instances` で落ちる対照は db-tests の側にある。
 - 代替アダプターと第三者役の認可は、引数で引き分けるのが試験の包み（組の表）である。`FixedAuthorizer` 自体は引数を見ないので、表を流した対象は実質は包みである。
 - 第三者役: `crates/third-party-host/tests/port_contract.rs`（5 契約）。
 - `fandhe-auth-core` の `ports::Clock` を公開した。
@@ -35,14 +35,14 @@
 - 代替アダプターと第三者役は、応答なしを試験側の実装が `Timeout` に写すだけで、確かめたのは種別の対応だけである。実時間の打ち切りは確かめていない。
 - 対象の panic は不合格にする。標準の panic hook が stderr に出す文は消さない。
 - ケースは最初の不合格で止まるので、1 ケースに複数の行がある場合、後の行の結果は出ない。
-- 乱数の検査は明らかな欠陥だけを見つけ、暗号論的な強さは示さない。別のインスタンスは試験側の `another` の自己申告で、時刻を種にする実装は見つからないことがある。失敗の注入も試験側の口の自己申告で、実装の供給元の失敗を作ったかは確かめない。
+- 乱数の検査は明らかな欠陥だけを見つけ、暗号論的な強さは示さない。別のインスタンスは試験側の `another` の作り方（種の渡し方を含む）の自己申告で、時刻を種にする実装は見つからないことがある。失敗の注入も試験側の口の自己申告で、実装の供給元の失敗を作ったかは確かめない。
 - 秘密の提供の空への入れ替えは、`rotate` が `ProbeFailed` を返した場合に限り前の秘密を許す（Claude の案）。注入と拒否の区別は試験側の申告による。
-- 認可は注入していない組の結果を問わない。
+- 認可は注入していない組の結果を問わない。見分ける軸（`DecisionScope`）は試験側の自己申告で、実際は見分ける軸を申告しなければ、その軸の取り違えは見つからない。本人は申告によらず見る。本人の属性（役割など）でまとめて決める方針は、試験の本人ごとに違う判定を注入できる形でないと流せない。
 - `outbound_http` は Host・SNI・接続プール・代理を見ない。接触の一覧と、宛先が受けた要求（`Echo`）は試験側の自己申告である。
-- `outbound_http` の NAT64 は既知の接頭辞の 1 件だけで、網固有の接頭辞は見ない。拒否の行は範囲の代表と一部の端だけで、範囲の全部の端は見ない（境界の外の行は `ALLOWED` にある分だけ）。
-- 範囲の外は届くことを求めるので、`check_plugin_resolution` より広く拒むアダプターは不合格になる（Claude の案。人の確認待ち）。
+- `outbound_http` の NAT64 は既知の接頭辞の 1 件だけで、網固有の接頭辞は見ない。拒否の行は範囲の代表と一部の端だけで、範囲の全部の端は見ない。
+- 拒否が広すぎることは見ない（IPv6 を使わない実装や広く拒む実装は安全側として合格する）。届くことを求めるのは公開の IPv4 の行（`11.0.0.2`・`11.0.0.3` と台本の無い URL）だけである。
 - 再試行の後の失敗の種別は固定しない。解決し直さない実装も合格する。
-- 応答の取り違えは、要求のヘッダ 1 つと本文と GET・POST だけを見る。応答の状態コード以外の宛先ごとの違いは作らない。
+- 応答の取り違えは、要求のヘッダ 1 つと POST の本文と GET・POST だけを見る（GET の本文は付けず、見ない）。応答の状態コード以外の宛先ごとの違いは作らない。
 - `outbound_http` の対象は Plugin に渡す口だけで、失効の通知の送出の口（`RVPG-27`）には流さない。
 - 307・308 の POST は本文だけを付ける。認可のヘッダ名のリテラルが `make test-paths` の E4 に当たるためで、走査は変えていない。認可ヘッダつきの検査は core の契約テストに残る。
 - `minimal-host` の `FixedHttp`・`TestOutboundClient` は解決を差し替えられないため、`outbound_http` を流していない。
@@ -81,8 +81,18 @@
 - 未検証: `make lib-api`（`cargo-public-api` が無い。終了コード 2）。`cargo semver-checks` は流し直していない。
 - `security-auditor` の再監査と人のレビューは、この修正の後には行っていない。
 
+## 2 回目の監査の指摘の修正の後に確かめたこと（2026-12-27。上の節は修正の前の記録）
+
+- `cargo test --locked -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-third-party-host`: 成功 1,334・失敗 0・無視 5。
+- `make lint`・`make check`・`make secret-expose`・`make secret-scan`: 終了コード 0。
+- `core`・`plugin-oidc` の試験と `cargo semver-checks` は流し直していない。`make lib-api` は道具が無く未検証のまま。
+
+## AI の監査（2026-12-27）
+
+`security-auditor` の指摘は、1 回目が中 11・低 4、2 回目が中 4・低 6。どちらも AI による一次監査で、安全の確定ではない（`CG-2`）。指摘の修正をこの記録と同じ変更に入れた。2 回目の修正の後の再監査と人のレビュー（`TASK-83`）は行っていない。
+
 ## 人が決めること
 
-- 名前（入口・口・模擬の部品）と置き場。
+- 名前（入口・口・`DecisionScope`・模擬の部品。全て仮称）と置き場。
 - `AuthEventSink` と実ソケットの契約の扱い。
 - `TASK-718` の完了の判定。

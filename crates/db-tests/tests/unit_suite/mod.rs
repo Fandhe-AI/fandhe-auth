@@ -712,6 +712,13 @@ impl fandhe_auth_core::host_authorizer::HostAuthorizer for Unit {
 }
 
 impl fandhe_auth_db_tests::contract::host_authorizer::HostAuthorizerProbe for Unit {
+    fn scope(&self) -> fandhe_auth_db_tests::contract::host_authorizer::DecisionScope {
+        fandhe_auth_db_tests::contract::host_authorizer::DecisionScope {
+            action: true,
+            resource: true,
+        }
+    }
+
     fn inject(
         &self,
         _: &fandhe_auth_core::host_authorizer::ActorId,

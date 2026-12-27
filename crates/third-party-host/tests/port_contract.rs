@@ -23,7 +23,9 @@ use fandhe_auth_core::outbound_http::{
 };
 use fandhe_auth_core::ports::{Clock, Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
-use fandhe_auth_db_tests::contract::host_authorizer::{AuthorizerOutcome, HostAuthorizerProbe};
+use fandhe_auth_db_tests::contract::host_authorizer::{
+    AuthorizerOutcome, DecisionScope, HostAuthorizerProbe,
+};
 use fandhe_auth_db_tests::contract::outbound_http::{OutboundHttpProbe, OutboundOutcome};
 use fandhe_auth_db_tests::contract::port::ProbeFailed;
 use fandhe_auth_db_tests::contract::rng::RngProbe;
@@ -160,6 +162,13 @@ impl HostAuthorizer for HostAdmin {
 }
 
 impl HostAuthorizerProbe for HostAdmin {
+    fn scope(&self) -> DecisionScope {
+        DecisionScope {
+            action: true,
+            resource: true,
+        }
+    }
+
     async fn inject(
         &self,
         actor: &ActorId,

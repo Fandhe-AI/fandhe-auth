@@ -43,9 +43,24 @@ pub enum AuthorizerOutcome {
     NoResponse,
 }
 
+/// 認可の方針が、本人のほかに見分ける軸。本人は常に見分ける。試験側の自己申告である。
+///
+/// non_exhaustive を付けない理由: 組込み先の試験が欄を指定して値を作り、軸の追加はコンパイルで気付かせる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecisionScope {
+    /// 操作で判定が変わる。
+    pub action: bool,
+    /// 対象で判定が変わる。
+    pub resource: bool,
+}
+
 /// `HostAuthorizer` の実装に、契約テストが結果を注入する口を足したもの。
 pub trait HostAuthorizerProbe: HostAuthorizer {
-    /// （本人・操作・対象）の 1 組の問いだけに掛かる結果を注入する。同じ組への後の注入は置き換え、他の組は変えない。
+    /// この実装の方針が見分ける軸。
+    fn scope(&self) -> DecisionScope;
+
+    /// （本人・操作・対象）の問いに掛かる結果を注入する。同じ組への後の注入は置き換える。
+    /// [`Self::scope`] で見分けると申告した軸と本人が違う組は変えない。申告しない軸だけが違う組には、同じ結果が掛かってよい。
     fn inject(
         &self,
         actor: &ActorId,
@@ -191,17 +206,20 @@ async fn no_response<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
     expect(p, tail, AuthorizerOutcome::NoResponse, want, "no-response").await
 }
 
-/// 許可と拒否を混ぜた組の表。引数のどれか 1 つが違えば期待が反転する。`flip` で全部を反転する。
+/// 許可と拒否を混ぜた組の表。期待は本人と申告した軸だけで反転し、申告しない軸だけが違う組は同じ。`flip` で全部を反転する。
 async fn grid<S: HostAuthorizerProbe>(
     p: &S,
     tail: u64,
     flip: bool,
 ) -> Result<Vec<(Ask, Decision)>, String> {
+    let scope = guard(|| p.scope()).map_err(|b| b.reason("scoped"))?;
     let mut rows = Vec::new();
     for actor in 0..GRID_ACTORS {
         for (i, action) in ACTIONS.iter().enumerate() {
             for resource in 0..GRID_RESOURCES {
-                let allowed = ((actor + i + resource) % 2 == 0) != flip;
+                let by_action = if scope.action { i } else { 0 };
+                let by_resource = if scope.resource { resource } else { 0 };
+                let allowed = ((actor + by_action + by_resource) % 2 == 0) != flip;
                 let want = if allowed {
                     Decision::Allow
                 } else {

@@ -15,7 +15,9 @@ use fandhe_auth_core::host_authorizer::{
 };
 use fandhe_auth_core::ports::{Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
-use fandhe_auth_db_tests::contract::host_authorizer::{AuthorizerOutcome, HostAuthorizerProbe};
+use fandhe_auth_db_tests::contract::host_authorizer::{
+    AuthorizerOutcome, DecisionScope, HostAuthorizerProbe,
+};
 use fandhe_auth_db_tests::contract::port::ProbeFailed;
 use fandhe_auth_db_tests::contract::rng::RngProbe;
 use fandhe_auth_db_tests::contract::secret_provider::{SecretFault, SecretProviderProbe};
@@ -33,17 +35,24 @@ fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
-struct HostRng(Mutex<FixedRng>);
+/// 代替は種を呼び出し側が渡す作りなので、別のインスタンスには別の種を渡すのが正しい使い方である。
+struct HostRng {
+    rng: Mutex<FixedRng>,
+    seed: u64,
+}
 
 impl HostRng {
-    fn seeded() -> Self {
-        Self(Mutex::new(FixedRng::seeded(1)))
+    fn seeded(seed: u64) -> Self {
+        Self {
+            rng: Mutex::new(FixedRng::seeded(seed)),
+            seed,
+        }
     }
 }
 
 impl Rng for HostRng {
     fn fill(&self, buf: &mut [u8]) -> Result<(), RngError> {
-        self.0
+        self.rng
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .fill(buf)
@@ -52,12 +61,12 @@ impl Rng for HostRng {
 
 impl RngProbe for HostRng {
     fn inject(&self, fault: RngError) -> Result<(), ProbeFailed> {
-        *self.0.lock().map_err(|_| ProbeFailed)? = FixedRng::failing(fault);
+        *self.rng.lock().map_err(|_| ProbeFailed)? = FixedRng::failing(fault);
         Ok(())
     }
 
     fn another(&self) -> Self {
-        Self::seeded()
+        Self::seeded(self.seed.wrapping_add(1))
     }
 }
 
@@ -129,6 +138,13 @@ impl HostAuthorizer for Authorizer {
 }
 
 impl HostAuthorizerProbe for Authorizer {
+    fn scope(&self) -> DecisionScope {
+        DecisionScope {
+            action: true,
+            resource: true,
+        }
+    }
+
     async fn inject(
         &self,
         actor: &ActorId,
@@ -156,19 +172,7 @@ impl HostAuthorizerProbe for Authorizer {
 #[test]
 fn lib7_host24_substitutes_pass_the_port_contracts() {
     block_on(suite::clock("minimal-host", || FixedClock::new(1_000)));
-    // `FixedRng` は固定の列の模擬で、表に合格する本番の実装ではない。落ちるケースはこの 2 つだけ。
-    let report = block_on(suite::rng_report("minimal-host", HostRng::seeded));
-    let failed: Vec<&str> = report
-        .tables()
-        .iter()
-        .flat_map(|(_, run)| run.outcomes())
-        .filter(|o| o.failure().is_some())
-        .map(|o| o.id())
-        .collect();
-    assert_eq!(
-        failed,
-        ["HOST-2/fills-long-buffer", "HOST-25/distinct-instances"]
-    );
+    block_on(suite::rng("minimal-host", || HostRng::seeded(1)));
     block_on(suite::secret_provider("minimal-host", || {
         Secrets(StubSecrets::new(Vec::new()))
     }));

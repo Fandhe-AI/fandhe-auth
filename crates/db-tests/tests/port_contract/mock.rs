@@ -20,7 +20,9 @@ use fandhe_auth_core::outbound_http::{
 };
 use fandhe_auth_core::ports::{Clock, Rng, RngError};
 use fandhe_auth_core::secret_provider::{ConnectionSecrets, SecretError, SecretProvider};
-use fandhe_auth_db_tests::contract::host_authorizer::{AuthorizerOutcome, HostAuthorizerProbe};
+use fandhe_auth_db_tests::contract::host_authorizer::{
+    AuthorizerOutcome, DecisionScope, HostAuthorizerProbe,
+};
 use fandhe_auth_db_tests::contract::outbound_http::{OutboundHttpProbe, OutboundOutcome};
 use fandhe_auth_db_tests::contract::port::ProbeFailed;
 use fandhe_auth_db_tests::contract::rng::RngProbe;
@@ -104,6 +106,8 @@ pub enum RngMode {
     PerThreadSeed,
     /// どのインスタンスも同じ種の固定の列を返す。
     FixedSeed,
+    /// `mock::FixedRng` に、インスタンスごとに違う種を渡す。
+    SeededMock,
     /// 先頭の 64 バイトだけを埋める。
     ShortFill,
     Panics,
@@ -117,6 +121,7 @@ pub struct TestRng {
     mode: RngMode,
     keys: RandomState,
     count: AtomicU64,
+    seed: u64,
     fixed: FixedRng,
     fault: Mutex<Option<RngError>>,
     threads: Mutex<HashMap<ThreadId, FixedRng>>,
@@ -124,11 +129,16 @@ pub struct TestRng {
 
 impl TestRng {
     pub fn new(mode: RngMode) -> Self {
+        Self::seeded(mode, 1)
+    }
+
+    fn seeded(mode: RngMode, seed: u64) -> Self {
         Self {
             mode,
             keys: RandomState::new(),
             count: AtomicU64::new(0),
-            fixed: FixedRng::new(1),
+            seed,
+            fixed: FixedRng::new(seed),
             fault: Mutex::default(),
             threads: Mutex::default(),
         }
@@ -171,7 +181,7 @@ impl Rng for TestRng {
                     .or_insert_with(|| FixedRng::new(1))
                     .fill(buf);
             }
-            RngMode::FixedSeed => return self.fixed.fill(buf),
+            RngMode::FixedSeed | RngMode::SeededMock => return self.fixed.fill(buf),
             RngMode::ShortFill => {
                 let len = buf.len().min(64);
                 self.sound(&mut buf[..len]);
@@ -190,7 +200,10 @@ impl RngProbe for TestRng {
     }
 
     fn another(&self) -> Self {
-        Self::new(self.mode)
+        match self.mode {
+            RngMode::SeededMock => Self::seeded(self.mode, self.seed.wrapping_add(1)),
+            _ => Self::new(self.mode),
+        }
     }
 }
 
@@ -401,11 +414,17 @@ pub enum AuthorizerMode {
     IgnoreArguments,
     /// 本人だけを鍵に覚える。
     ActorOnly,
+    /// 本人を鍵にしない。
+    ActorIgnored,
+    /// 操作を鍵にしない。
+    ActionIgnored,
+    /// 対象を鍵にしない。
+    ResourceIgnored,
     /// 呼び出しの引数を共有の欄に置き、poll の時点で読む（並行で別人の結果を返す）。
     SharedSlot,
 }
 
-type AuthKey = (ActorId, Option<(AdminAction, ResourceId)>);
+type AuthKey = (Option<ActorId>, Option<AdminAction>, Option<ResourceId>);
 
 #[derive(Default)]
 struct AuthState {
@@ -416,20 +435,34 @@ struct AuthState {
 
 pub struct TestAuthorizer {
     mode: AuthorizerMode,
+    declared: DecisionScope,
     state: Mutex<AuthState>,
 }
 
 impl TestAuthorizer {
     pub fn new(mode: AuthorizerMode) -> Self {
+        let all = DecisionScope {
+            action: true,
+            resource: true,
+        };
+        Self::declaring(mode, all)
+    }
+
+    pub fn declaring(mode: AuthorizerMode, declared: DecisionScope) -> Self {
         Self {
             mode,
+            declared,
             state: Mutex::default(),
         }
     }
 
     fn key(&self, actor: &ActorId, action: AdminAction, resource: &ResourceId) -> AuthKey {
-        let rest = (self.mode != AuthorizerMode::ActorOnly).then(|| (action, resource.clone()));
-        (actor.clone(), rest)
+        let only_actor = self.mode == AuthorizerMode::ActorOnly;
+        let actor = (self.mode != AuthorizerMode::ActorIgnored).then(|| actor.clone());
+        let action = (!only_actor && self.mode != AuthorizerMode::ActionIgnored).then_some(action);
+        let resource =
+            (!only_actor && self.mode != AuthorizerMode::ResourceIgnored).then(|| resource.clone());
+        (actor, action, resource)
     }
 
     /// 注入していない組は拒否。
@@ -484,6 +517,10 @@ impl HostAuthorizer for TestAuthorizer {
 }
 
 impl HostAuthorizerProbe for TestAuthorizer {
+    fn scope(&self) -> DecisionScope {
+        self.declared
+    }
+
     async fn inject(
         &self,
         actor: &ActorId,
@@ -520,8 +557,10 @@ pub enum HttpMode {
     RetryUncheckedAfter(Option<OutboundError>),
     /// このアドレスだけを検査せずに通す。
     Leaks(IpAddr),
-    /// このアドレスを含む解決を拒む。
-    Overblocks(IpAddr),
+    /// IPv6 を 1 つでも含む解決を拒む（広く拒む安全側の実装）。
+    RefusesV6,
+    /// どの解決も拒む。
+    DeniesAll,
     /// 同じホストの絶対 URL の 3xx を追う。
     FollowSameHost,
     /// 相対の参照の 3xx を追う。
@@ -650,12 +689,13 @@ impl TestHttp {
                     check_plugin_resolution(&rest)?;
                 }
             }
-            HttpMode::Overblocks(blocked) => {
-                if addrs.contains(&blocked) {
+            HttpMode::RefusesV6 => {
+                if addrs.iter().any(IpAddr::is_ipv6) {
                     return Err(OutboundError::Denied);
                 }
                 check_plugin_resolution(addrs)?;
             }
+            HttpMode::DeniesAll => return Err(OutboundError::Denied),
             _ => check_plugin_resolution(addrs)?,
         }
         addrs.first().copied().ok_or(OutboundError::Denied)

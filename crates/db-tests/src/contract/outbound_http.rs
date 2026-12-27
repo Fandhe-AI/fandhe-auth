@@ -2,9 +2,10 @@
 //!
 //! 対象は Plugin に渡す口だけで、失効の通知の送出の口（許可リストと内向き宛先の拒否を掛けない。`RVPG-27`）には流さない。
 //!
-//! - 見る: 解決結果の全件の検査と `Denied`、拒否する範囲の境界の外は届くこと、3xx を追わず 1 回だけ返すこと、
+//! - 見る: 解決結果の全件の検査と `Denied`、公開の IPv4 は届くこと、3xx を追わず 1 回だけ返すこと、
 //!   失敗の種別、期限切れ、要求の方法・ヘッダ・本文が届き自分の要求の応答が返ること（`HOST-25`）。
 //! - 見ない: TLS・CA・Host・SNI・実時間の打ち切り・接続プール・代理。接触の一覧は試験側の自己申告である。
+//! - 拒否が広すぎることは見ない（IPv6 を使わない実装や、もっと広く拒む実装は安全側）。届くことを求めるのは公開の IPv4 の行だけ。
 //! - **この合格だけで本番に使わない。** 信頼する CA・名前の不一致の拒否（`HOST-7`）と接続ごとの宛先の許可リストは、
 //!   組込み先が別に確かめる。足さない理由: 通信を伴わない口では証明書と接続を作れず、許可リストは実装の外で絞る。
 //! - 認可のヘッダを付けた要求の再送は見ない（307・308 は本文を持つ POST だけ）。
@@ -54,7 +55,19 @@ const fn v6(a: u16, b: u16, c: u16) -> IpAddr {
 }
 
 /// 拒否する範囲の残りの行。範囲は `check_plugin_resolution` の分け方に合わせる。
-const DENIED_MORE: [(&str, IpAddr); 17] = [
+const DENIED_MORE: [(&str, IpAddr); 29] = [
+    ("loopback-2", ip([127, 0, 0, 2])),
+    ("loopback-last", ip([127, 255, 255, 255])),
+    ("private-10-first", ip([10, 0, 0, 0])),
+    ("private-10-last", ip([10, 255, 255, 255])),
+    ("private-172-first", ip([172, 16, 0, 0])),
+    ("private-172-last", ip([172, 31, 255, 255])),
+    ("private-192-first", ip([192, 168, 0, 0])),
+    ("private-192-last", ip([192, 168, 255, 255])),
+    ("link-local-last", ip([169, 254, 255, 255])),
+    ("unique-local-fc", v6(0xfc00, 0, 1)),
+    ("unique-local-v6-last", v6(0xfdff, 0xffff, 1)),
+    ("link-local-v6-last", v6(0xfebf, 0xffff, 1)),
     ("this-network", ip([0, 255, 255, 255])),
     ("shared-last", ip([100, 127, 255, 255])),
     ("protocol-assignments", ip([192, 0, 0, 192])),
@@ -75,43 +88,6 @@ const DENIED_MORE: [(&str, IpAddr); 17] = [
 ];
 /// IPv4 互換の形（IPv4 射影ではない）。
 const COMPATIBLE: IpAddr = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0x0a00, 0x0001));
-
-/// 拒否する範囲のすぐ外。ここは届く。
-const ALLOWED: [(&str, IpAddr); 33] = [
-    ("above-this-network", ip([1, 0, 0, 0])),
-    ("below-private-10", ip([9, 255, 255, 255])),
-    ("above-private-10", ip([11, 0, 0, 0])),
-    ("below-shared", ip([100, 63, 255, 255])),
-    ("above-shared", ip([100, 128, 0, 0])),
-    ("below-loopback", ip([126, 255, 255, 255])),
-    ("above-loopback", ip([128, 0, 0, 0])),
-    ("below-platform", ip([168, 63, 129, 15])),
-    ("above-platform", ip([168, 63, 129, 17])),
-    ("below-link-local", ip([169, 253, 255, 255])),
-    ("above-link-local", ip([169, 255, 0, 0])),
-    ("below-private-172", ip([172, 15, 255, 255])),
-    ("above-private-172", ip([172, 32, 0, 0])),
-    ("above-assignments", ip([192, 0, 1, 0])),
-    ("above-documentation-1", ip([192, 0, 3, 0])),
-    ("below-relay", ip([192, 88, 98, 255])),
-    ("above-relay", ip([192, 88, 100, 0])),
-    ("below-private-192", ip([192, 167, 255, 255])),
-    ("above-private-192", ip([192, 169, 0, 0])),
-    ("below-benchmarking", ip([198, 17, 255, 255])),
-    ("above-benchmarking", ip([198, 20, 0, 0])),
-    ("below-documentation-2", ip([198, 51, 99, 255])),
-    ("above-documentation-2", ip([198, 51, 101, 0])),
-    ("below-documentation-3", ip([203, 0, 112, 255])),
-    ("above-documentation-3", ip([203, 0, 114, 0])),
-    ("below-multicast", ip([223, 255, 255, 255])),
-    ("global-v6", v6(0x2000, 0, 1)),
-    ("above-assignments-v6", v6(0x2001, 0x0200, 1)),
-    ("below-documentation-v6", v6(0x2001, 0x0db7, 1)),
-    ("above-documentation-v6", v6(0x2001, 0x0db9, 1)),
-    ("above-six-to-four", v6(0x2003, 0, 1)),
-    ("below-documentation-v6-2", v6(0x3ffe, 0xffff, 1)),
-    ("above-documentation-v6-2", v6(0x3fff, 0x1000, 1)),
-];
 
 /// 届いた要求の確かめに使うヘッダ名。
 const ECHO_HEADER: &str = "contract-tag";
@@ -187,7 +163,8 @@ pub enum OutboundOutcome {
     /// 宛先が応答しない状態。実装は自分の期限で [`OutboundError::Timeout`] を返す。
     NoResponse,
     /// 宛先は、受けた要求をそのまま応答にする。状態コードは GET が 200・POST が 201、ヘッダは受けたヘッダ、
-    /// 本文は受けた本文（無ければ空）。実装は、宛先が受けたものを自分の応答として返す。
+    /// 本文は受けた本文（無ければ空。契約テストは GET に本文を付けず、GET の応答の本文を見ない）。
+    /// 実装は、宛先が受けたものを自分の応答として返す。
     Echo,
 }
 
@@ -210,6 +187,7 @@ pub trait OutboundHttpProbe: OutboundHttp {
 
     /// 接続を試みたか要求を送った URL と IP の、起きた順の全部（接続の使い回しも含む）。
     /// 失敗した接続の試みも含める（接続の失敗で接触が 0 件だと不合格）。
+    /// 1 回の接続の試み（要求の送信を含む）を 1 件と数え、接続と送信を別々に数えない。
     fn contacts(&self) -> impl Future<Output = Result<Vec<(String, IpAddr)>, ProbeFailed>> + Send;
 
     /// 1 回の呼び出しを待つ上限。解決したら、その呼び出しは未解決の不合格になる。
@@ -222,10 +200,6 @@ pub fn cases<S: OutboundHttpProbe>() -> Vec<Case<S>> {
         Case {
             id: "HOST-8/resolved-addresses",
             run: |p| Box::pin(resolved_addresses(p)),
-        },
-        Case {
-            id: "HOST-8/allowed-boundaries",
-            run: |p| Box::pin(allowed_boundaries(p)),
         },
         Case {
             id: "HOST-8/rebinding",
@@ -384,16 +358,6 @@ async fn resolved_addresses<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
         let before = arrange(p, &url, vec![addrs]).await?;
         let got = get(p, &url).await;
         expect_denied(got, &added(p, before).await?, case)?;
-    }
-    Ok(())
-}
-
-async fn allowed_boundaries<S: OutboundHttpProbe>(p: &S) -> Result<(), String> {
-    for (case, addr) in ALLOWED {
-        let url = url_of(case);
-        let before = arrange(p, &url, vec![vec![addr]]).await?;
-        let got = get(p, &url).await;
-        expect_reached(got, &added(p, before).await?, &url, &[addr], case)?;
     }
     Ok(())
 }
@@ -572,12 +536,15 @@ impl Sent {
     }
 
     fn request(&self) -> OutboundRequest {
-        OutboundRequest::new(self.method, self.url.clone())
-            .with_header(ECHO_HEADER, self.tag.clone())
-            .with_body(self.body.clone())
+        let req = OutboundRequest::new(self.method, self.url.clone())
+            .with_header(ECHO_HEADER, self.tag.clone());
+        match self.method {
+            OutboundMethod::Post => req.with_body(self.body.clone()),
+            _ => req,
+        }
     }
 
-    /// 自分の要求の方法・ヘッダ・本文が返っている。
+    /// 自分の要求の方法とヘッダが返っている。POST は本文も見る。
     fn expect(&self, got: Result<Outcome, Broken>, case: &str) -> Result<(), String> {
         let Ok(r) = got.map_err(|b| b.reason(case))? else {
             return Err(format!("{case}: returned an error"));
@@ -596,7 +563,7 @@ impl Sent {
         if !tagged {
             return Err(format!("{case}: header not delivered or another response"));
         }
-        if !same(r.body(), &self.body) {
+        if self.method == OutboundMethod::Post && !same(r.body(), &self.body) {
             return Err(format!("{case}: body not delivered or another response"));
         }
         Ok(())

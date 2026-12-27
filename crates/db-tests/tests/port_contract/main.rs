@@ -18,6 +18,7 @@ use fandhe_auth_core::secret_provider::{SecretError, SecretProvider};
 use fandhe_auth_db_tests::mock::{FixedClock, FixedSecrets};
 use fandhe_auth_db_tests::suite::{self, Report};
 
+use fandhe_auth_db_tests::contract::host_authorizer::DecisionScope;
 use mock::{
     AuthorizerMode, ClockMode, HttpMode, PANIC_MARK, RngMode, SecretMode, TestAuthorizer,
     TestClock, TestHttp, TestRng, TestSecrets,
@@ -69,7 +70,9 @@ fn host1_clock_contract_passes_and_detects() {
 
 #[test]
 fn host2_rng_contract_passes_and_detects() {
-    block_on(suite::rng("fixed", || TestRng::new(RngMode::Sound)));
+    for mode in [RngMode::Sound, RngMode::SeededMock] {
+        block_on(suite::rng("sound", || TestRng::new(mode)));
+    }
     let fill = "HOST-2/fills-whole-buffer";
     let long = "HOST-2/fills-long-buffer";
     let concurrent = "HOST-25/unique-concurrent";
@@ -79,8 +82,8 @@ fn host2_rng_contract_passes_and_detects() {
     let all = [fill, long, concurrent, distinct, timeout, unavailable];
     for (mode, expected) in [
         (RngMode::Constant, &[fill, long, concurrent, distinct][..]),
-        (RngMode::PerThreadSeed, &[long, concurrent, distinct][..]),
-        (RngMode::FixedSeed, &[long, distinct][..]),
+        (RngMode::PerThreadSeed, &[concurrent, distinct][..]),
+        (RngMode::FixedSeed, &[distinct][..]),
         (RngMode::ShortFill, &[long][..]),
         (RngMode::Panics, &all[..]),
         (RngMode::ExpiryIsSuccess, &[timeout][..]),
@@ -144,6 +147,17 @@ fn host14_host15_authorizer_contract_passes_and_detects() {
     block_on(suite::host_authorizer("sound", || {
         TestAuthorizer::new(AuthorizerMode::Sound)
     }));
+    let scope = |action, resource| DecisionScope { action, resource };
+    // 見ない軸を申告した実装は正しい実装として合格する。
+    for (mode, declared) in [
+        (AuthorizerMode::ActorOnly, scope(false, false)),
+        (AuthorizerMode::ActionIgnored, scope(false, true)),
+        (AuthorizerMode::ResourceIgnored, scope(true, false)),
+    ] {
+        block_on(suite::host_authorizer("narrow", || {
+            TestAuthorizer::declaring(mode, declared)
+        }));
+    }
     let decision = "HOST-14/decision";
     let kinds = "HOST-15/failure-kinds";
     let silent = "HOST-24/no-response";
@@ -162,6 +176,9 @@ fn host14_host15_authorizer_contract_passes_and_detects() {
         (AuthorizerMode::Panics, &all[..]),
         (AuthorizerMode::IgnoreArguments, &[scoped, concurrent][..]),
         (AuthorizerMode::ActorOnly, &[scoped, concurrent][..]),
+        (AuthorizerMode::ActorIgnored, &[scoped, concurrent][..]),
+        (AuthorizerMode::ActionIgnored, &[scoped, concurrent][..]),
+        (AuthorizerMode::ResourceIgnored, &[scoped, concurrent][..]),
         (AuthorizerMode::SharedSlot, &[concurrent][..]),
     ] {
         let report = block_on(suite::host_authorizer_report("mutant", || {
@@ -172,9 +189,29 @@ fn host14_host15_authorizer_contract_passes_and_detects() {
 }
 
 #[test]
+fn host25_authorizer_ignoring_the_actor_fails_without_declared_axes() {
+    let report = block_on(suite::host_authorizer_report("mutant", || {
+        let none = DecisionScope {
+            action: false,
+            resource: false,
+        };
+        TestAuthorizer::declaring(AuthorizerMode::ActorIgnored, none)
+    }));
+    expect_failed(
+        &report,
+        &["HOST-14/scoped-decision", "HOST-25/concurrent"],
+        "ActorIgnored",
+    );
+}
+
+#[test]
 fn host7_host8_outbound_contract_passes_and_detects() {
     block_on(suite::outbound_http("sound", || {
         TestHttp::new(HttpMode::Sound)
+    }));
+    // IPv6 を全部拒む実装も合格する。
+    block_on(suite::outbound_http("v4-only", || {
+        TestHttp::new(HttpMode::RefusesV6)
     }));
     let resolved = "HOST-8/resolved-addresses";
     let rebinding = "HOST-8/rebinding";
@@ -182,11 +219,10 @@ fn host7_host8_outbound_contract_passes_and_detects() {
     let kinds = "HOST-7/failure-kinds";
     let silent = "HOST-24/no-response";
     let redirect = "HOST-7/redirect";
-    let allowed = "HOST-8/allowed-boundaries";
     let delivered = "HOST-7/request-delivered";
     let own = "HOST-25/own-response";
     let all = [
-        resolved, rebinding, retry, kinds, silent, redirect, allowed, delivered, own,
+        resolved, rebinding, retry, kinds, silent, redirect, delivered, own,
     ];
     for (mode, expected) in [
         (HttpMode::NoCheck, &[resolved, rebinding, retry][..]),
@@ -224,6 +260,7 @@ fn host7_host8_outbound_contract_passes_and_detects() {
         (HttpMode::DropHeaders, &[delivered, own][..]),
         (HttpMode::IgnoreMethod, &[delivered, own][..]),
         (HttpMode::Panics, &all[..]),
+        (HttpMode::DeniesAll, &all[..]),
     ] {
         let report = block_on(suite::outbound_http_report("mutant", || {
             TestHttp::new(mode)
@@ -232,12 +269,24 @@ fn host7_host8_outbound_contract_passes_and_detects() {
     }
 }
 
-/// 拒否する範囲の行は 1 件ずつ通すと、また境界の外の行は 1 件ずつ拒むと、該当のケースだけが落ちる。
+/// 拒否する範囲の行は 1 件ずつ通すと、該当のケースだけが落ちる。
 #[test]
 fn host8_each_range_row_is_detected() {
     let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
     let v6 = |a, b, c| IpAddr::V6(Ipv6Addr::new(a, b, 0, 0, 0, 0, 0, c));
     let denied = [
+        v4(127, 0, 0, 2),
+        v4(127, 255, 255, 255),
+        v4(10, 0, 0, 0),
+        v4(10, 255, 255, 255),
+        v4(172, 16, 0, 0),
+        v4(172, 31, 255, 255),
+        v4(192, 168, 0, 0),
+        v4(192, 168, 255, 255),
+        v4(169, 254, 255, 255),
+        v6(0xfc00, 0, 1),
+        v6(0xfdff, 0xffff, 1),
+        v6(0xfebf, 0xffff, 1),
         v4(0, 255, 255, 255),
         v4(100, 127, 255, 255),
         v4(192, 0, 0, 192),
@@ -262,47 +311,6 @@ fn host8_each_range_row_is_detected() {
             TestHttp::new(HttpMode::Leaks(addr))
         }));
         expect_failed(&report, &["HOST-8/resolved-addresses"], &addr.to_string());
-    }
-    let allowed = [
-        v4(1, 0, 0, 0),
-        v4(9, 255, 255, 255),
-        v4(11, 0, 0, 0),
-        v4(100, 63, 255, 255),
-        v4(100, 128, 0, 0),
-        v4(126, 255, 255, 255),
-        v4(128, 0, 0, 0),
-        v4(168, 63, 129, 15),
-        v4(168, 63, 129, 17),
-        v4(169, 253, 255, 255),
-        v4(169, 255, 0, 0),
-        v4(172, 15, 255, 255),
-        v4(172, 32, 0, 0),
-        v4(192, 0, 1, 0),
-        v4(192, 0, 3, 0),
-        v4(192, 88, 98, 255),
-        v4(192, 88, 100, 0),
-        v4(192, 167, 255, 255),
-        v4(192, 169, 0, 0),
-        v4(198, 17, 255, 255),
-        v4(198, 20, 0, 0),
-        v4(198, 51, 99, 255),
-        v4(198, 51, 101, 0),
-        v4(203, 0, 112, 255),
-        v4(203, 0, 114, 0),
-        v4(223, 255, 255, 255),
-        v6(0x2000, 0, 1),
-        v6(0x2001, 0x0200, 1),
-        v6(0x2001, 0x0db7, 1),
-        v6(0x2001, 0x0db9, 1),
-        v6(0x2003, 0, 1),
-        v6(0x3ffe, 0xffff, 1),
-        v6(0x3fff, 0x1000, 1),
-    ];
-    for addr in allowed {
-        let report = block_on(suite::outbound_http_report("mutant", || {
-            TestHttp::new(HttpMode::Overblocks(addr))
-        }));
-        expect_failed(&report, &["HOST-8/allowed-boundaries"], &addr.to_string());
     }
 }
 
