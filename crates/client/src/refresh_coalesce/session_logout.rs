@@ -18,6 +18,7 @@ use super::session_refresh::SessionTokenStore;
 /// - 排他も世代の一致も条件にしない。印があっても成立し、保存中の refresh を返す。
 /// - 記録が無ければ `Ok(None)`。失効済みで refresh が残っていれば返してよい。世代は戻さない。
 /// - `Err` は確定したかが分からない失敗。呼び出し側は同じ key でもう一度ログアウトを呼ぶ。
+///   確定していて呼び直しが `Ok(None)` だと、Provider へ一度も出ず refresh が有効なまま残りうる。
 pub trait SessionLogoutStore<K: ?Sized>: SessionTokenStore<K> {
     /// 記録を失効させ、失効の直前に保存していた refresh を返す。
     fn revoke_session(
@@ -34,6 +35,7 @@ pub enum ProviderRevocation {
     /// Provider が失効の要求を受け入れた。
     Accepted,
     /// 渡す refresh が無く、Provider へ出していない。Provider の側で失効済みという意味ではない。
+    /// `RecordNotRevoked` の後の呼び直しでこれなら、refresh が有効なまま残りうる。
     NotSent,
     /// Provider の失効に失敗した。記録は失効のまま。refresh は有効なまま残りうる。
     Failed(RefreshRevocationFailed),
@@ -73,7 +75,7 @@ impl<S, R> SessionLogout<S, R> {
     ///
     /// - 前提: key が本人のものかは組込み先が確かめる。future は最後まで走らせる（捨てると Provider の失効が出ないことがある）。
     /// - 戻り値: `Ok` はログアウト成立。`Failed`・`NotSent` は Provider の側の失効を意味しない（[`ProviderRevocation`]）。
-    /// - 誤り: 記録の失効の失敗。口の誤りの内容は返さない。
+    /// - 誤り: 記録の失効の失敗。口の誤りの内容は返さない。失効が確定していることもある（[`ProviderRevocation::NotSent`]）。
     /// - 世代を条件にした失効（`Rejected`・`Unresolved` の後）の代わりにしない。無条件に失効させる。
     pub async fn logout<K>(&self, key: &K) -> Result<ProviderRevocation, SessionLogoutError>
     where

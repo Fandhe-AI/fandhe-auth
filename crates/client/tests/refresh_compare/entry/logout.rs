@@ -19,6 +19,9 @@ impl SessionLogoutStore<u32> for Store {
     ) -> impl Future<Output = Result<Option<SecretString>, MockError>> {
         std::future::ready(if self.faults.revoke.load(Ordering::SeqCst) {
             Err(MockError)
+        } else if self.faults.revoke_after_commit.load(Ordering::SeqCst) {
+            self.lock.revoke_and_take(*key);
+            Err(MockError)
         } else if self.faults.missing.load(Ordering::SeqCst) {
             Ok(None)
         } else {
@@ -124,6 +127,30 @@ fn a_record_that_cannot_be_revoked_fails_the_logout_without_reaching_the_provide
     fx.assert_untouched();
     fx.store.faults.revoke.store(false, Ordering::SeqCst);
     assert_eq!(logout_now(&logout), Ok(ProviderRevocation::Accepted));
+}
+
+/// 今の残り: 失効が確定して応答だけ失われると、呼び直しでも Provider へ出ない。
+#[test]
+fn a_retry_after_a_committed_but_failed_revocation_sends_nothing() {
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    let (logout, sent) = logout_of(&fx, &provider, None);
+    fx.store
+        .faults
+        .revoke_after_commit
+        .store(true, Ordering::SeqCst);
+    assert_eq!(
+        logout_now(&logout),
+        Err(SessionLogoutError::RecordNotRevoked)
+    );
+    assert!(!fx.store.lock.is_present(KEY));
+    assert_eq!(fx.store.lock.generation_of(KEY), 1);
+    fx.store
+        .faults
+        .revoke_after_commit
+        .store(false, Ordering::SeqCst);
+    assert_eq!(logout_now(&logout), Ok(ProviderRevocation::NotSent));
+    assert!(sent_values(&sent).is_empty() && provider.is_live());
 }
 
 #[test]

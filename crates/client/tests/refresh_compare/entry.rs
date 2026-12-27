@@ -39,6 +39,8 @@ struct Faults {
     /// 印を置いた後に、送信の開始が失敗を返す。
     load_after_mark: AtomicBool,
     missing: AtomicBool,
+    /// ログアウトの失効が確定した後に、失敗を返す。
+    revoke_after_commit: AtomicBool,
     store: AtomicBool,
     /// 保存が確定した後、応答を返す前に 1 回譲る。
     yield_after_store: AtomicBool,
