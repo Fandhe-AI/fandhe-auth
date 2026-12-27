@@ -1,5 +1,7 @@
-//! 個別失効のケース（`own_session_revocation_cases`）を、試験専用の偽の実装で確かめる（TASK-231 5/8。SESS-29・LIFE-29）。
-//! 陰性対照は、本人を見ない・操作中のセッションを見ない・識別子を捨てる・重複を受ける・未対応・確認と失効を分けた実装・`Retryable` を返して反映する実装。
+//! 個別失効のケース（`own_session_revocation_cases` と件数の `own_session_revocation_effect_cases`）を、
+//! 試験専用の偽の実装で確かめる（TASK-231。SESS-29・LIFE-29）。
+//! 陰性対照は、本人を見ない・操作中のセッションを見ない・識別子を捨てる・重複を受ける・未対応・確認と失効を分けた実装・
+//! `Retryable` を返して反映する実装と、件数の欠け・余分（通知・記録・系列・拒否での書き込み・負けた側の書き込み）。
 //! 競合の負けた側に何も書かず `Retryable` を返す原子的な実装は、陽性対照として全ケースを通る。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
@@ -13,8 +15,10 @@ use fandhe_auth_core::db_contract::{
     StoreError,
 };
 use fandhe_auth_db_tests::contract;
-use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
-use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
+use fandhe_auth_db_tests::contract::session::{
+    SessionLineageSeed, SessionNoticeTargetSeed, SessionRecoveryScopeSeed,
+    SessionRevocationEffects, SessionRevocationReadBack, SessionValueHashSource,
+};
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::future::{Future, ready};
@@ -49,6 +53,22 @@ enum Mode {
     RetryableOnConflict,
     /// 競合で条件が崩れた側も失効させてから `Retryable` を返す。
     AppliesThenRetryable,
+    /// 通知を書かない。
+    NoNotice,
+    /// 失効の記録を書かない。
+    NoRecord,
+    /// 系列を失効させない。
+    KeepsLineage,
+    /// 本人の全行の系列を失効させる。
+    RevokesAllLineages,
+    /// 通知を 2 件書く。
+    DoubleNotice,
+    /// 拒否でも記録を書く。
+    RecordsRefusal,
+    /// 拒否でも通知を積む。
+    NoticesRefusal,
+    /// 対象が失効済みで負けた呼び出しも、記録と通知を書く。
+    LoserWrites,
 }
 
 struct Row {
@@ -58,11 +78,19 @@ struct Row {
     revoked: bool,
     scope: Option<SessionScope>,
     handle: Option<SecretString>,
+    revoked_at: Option<i64>,
+    /// 通知の宛先の件数と、書いた通知の件数。
+    targets: usize,
+    notices: usize,
+    /// 系列の失効の印（系列が無ければ `None`）。
+    lineage: Option<bool>,
 }
 
 struct Fake {
     mode: Mode,
     rows: Mutex<Vec<Row>>,
+    /// 失効の記録の時刻。
+    records: Mutex<Vec<i64>>,
 }
 
 /// 試験専用のハッシュの代わりで、暗号用ではない。
@@ -114,6 +142,10 @@ impl Fake {
             revoked: false,
             scope: None,
             handle,
+            revoked_at: None,
+            targets: 0,
+            notices: 0,
+            lineage: None,
         });
         Ok(())
     }
@@ -129,6 +161,42 @@ impl Fake {
         })
     }
 
+    /// 失効した行の記録・通知・系列の失効を書く。
+    fn write_effects(&self, rows: &mut [Row], index: usize, at_ms: i64) {
+        if self.mode != Mode::NoRecord {
+            self.records.lock().unwrap().push(at_ms);
+        }
+        let principal = rows[index].principal.clone();
+        for (i, x) in rows.iter_mut().enumerate() {
+            let all = self.mode == Mode::RevokesAllLineages && x.principal == principal;
+            if (i == index && self.mode != Mode::KeepsLineage) || all {
+                x.lineage = x.lineage.map(|_| true);
+            }
+        }
+        rows[index].notices += match self.mode {
+            Mode::NoNotice => 0,
+            Mode::DoubleNotice => 2 * rows[index].targets,
+            _ => rows[index].targets,
+        };
+    }
+
+    /// 拒否した呼び出しで書いてしまう陰性対照。
+    fn write_on_refusal(&self, rows: &mut [Row], change: &OwnSessionRevocation) {
+        let at_ms = change.at_ms();
+        let target = rows
+            .iter_mut()
+            .find(|x| same(x.handle.as_ref(), change.handle().as_str()));
+        match (self.mode, target) {
+            (Mode::RecordsRefusal, _) => self.records.lock().unwrap().push(at_ms),
+            (Mode::NoticesRefusal, Some(x)) => x.notices += x.targets,
+            (Mode::LoserWrites, Some(x)) if x.revoked => {
+                x.notices += x.targets;
+                self.records.lock().unwrap().push(at_ms);
+            }
+            _ => {}
+        }
+    }
+
     /// 対象を失効させる。操作中の条件は見ない。
     fn revoke_target(
         &self,
@@ -137,16 +205,18 @@ impl Fake {
     ) -> Result<OwnSessionRevoked, StoreError> {
         let principal = change.principal().as_bytes();
         let current = change.current().expose();
-        let target = rows
-            .iter_mut()
-            .find(|x| {
+        let index = rows
+            .iter()
+            .position(|x| {
                 (x.principal == principal || self.mode == Mode::IgnoresOwner)
                     && !x.revoked
                     && same(x.handle.as_ref(), change.handle().as_str())
             })
             .ok_or_else(refused)?;
-        target.revoked = true;
-        Ok(if id_of(&target.hash) == current {
+        rows[index].revoked = true;
+        rows[index].revoked_at = Some(change.at_ms());
+        self.write_effects(rows, index, change.at_ms());
+        Ok(if id_of(&rows[index].hash) == current {
             OwnSessionRevoked::Current
         } else {
             OwnSessionRevoked::Other
@@ -159,10 +229,15 @@ impl Fake {
             return Err(StoreError::Unknown);
         }
         let mut rows = self.rows.lock().unwrap();
-        if !self.current_holds(&rows, change) && self.mode != Mode::IgnoresCurrent {
-            return Err(refused());
+        let out = if !self.current_holds(&rows, change) && self.mode != Mode::IgnoresCurrent {
+            Err(refused())
+        } else {
+            self.revoke_target(&mut rows, change)
+        };
+        if out.is_err() {
+            self.write_on_refusal(&mut rows, change);
         }
-        self.revoke_target(&mut rows, change)
+        out
     }
 
     /// 条件を読み、順を譲ってから、条件を見直さずに失効させる。
@@ -320,6 +395,7 @@ impl SessionStore for Fake {
         for x in self.rows.lock().unwrap().iter_mut() {
             if id_of(&x.hash) == change.id().expose() {
                 x.revoked = true;
+                x.revoked_at = Some(change.at_ms());
             }
         }
         ready(Ok(()))
@@ -430,15 +506,96 @@ impl RevocationStore for Fake {
     }
 }
 
+impl Fake {
+    fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            rows: Mutex::default(),
+            records: Mutex::default(),
+        }
+    }
+
+    /// `id` の行を変える。無ければ `Unknown`。
+    fn with_row<T>(&self, id: &SessionId, f: impl FnOnce(&mut Row) -> T) -> Result<T, StoreError> {
+        let mut rows = self.rows.lock().unwrap();
+        let row = rows.iter_mut().find(|x| id_of(&x.hash) == id.expose());
+        row.map(f).ok_or(StoreError::Unknown)
+    }
+}
+
+impl SessionNoticeTargetSeed for Fake {
+    fn seed_notice_target(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.with_row(session, |x| x.targets += 1))
+    }
+}
+
+impl SessionLineageSeed for Fake {
+    fn seed_lineage_credential(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.with_row(session, |x| x.lineage = Some(false)))
+    }
+
+    fn lineage_credential_revoked(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        ready(
+            self.with_row(session, |x| x.lineage)
+                .and_then(|l| l.ok_or(StoreError::Unknown)),
+        )
+    }
+}
+
+impl SessionRevocationReadBack for Fake {
+    fn revocation_effects(
+        &self,
+        sessions: &[SessionId],
+        at_ms: i64,
+    ) -> impl Future<Output = Result<SessionRevocationEffects, StoreError>> + Send {
+        let mut notices = 0;
+        let mut revoked_at = Vec::new();
+        for id in sessions {
+            let row = self.with_row(id, |x| (x.notices, x.revoked_at));
+            let (n, at) = row.expect("seeded row");
+            notices += n;
+            revoked_at.push(at);
+        }
+        let records = self.records.lock().unwrap();
+        ready(Ok(SessionRevocationEffects {
+            records: records.iter().filter(|&&t| t == at_ms).count(),
+            notices,
+            revoked_at,
+        }))
+    }
+}
+
 fn run(mode: Mode) -> TableRun {
     block_on(run_cases(
         "fake",
-        || Fake {
-            mode,
-            rows: Mutex::default(),
-        },
+        || Fake::new(mode),
         &contract::session::own_session_revocation_cases(),
     ))
+}
+
+/// 件数の表で不合格になったケースの位置（表の順）。
+fn effects_failed_at(mode: Mode) -> Vec<usize> {
+    let r = block_on(run_cases(
+        "fake",
+        || Fake::new(mode),
+        &contract::session::own_session_revocation_effect_cases(),
+    ));
+    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    r.outcomes()
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.failure().is_some())
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// 不合格になったケースの位置（表の順）。
@@ -499,4 +656,29 @@ fn a_retryable_loser_that_applies_nothing_passes() {
 #[test]
 fn a_retryable_loser_that_applies_is_detected() {
     assert_eq!(failed_at(Mode::AppliesThenRetryable), vec![6]);
+}
+
+#[test]
+fn correct_and_retryable_stores_write_exactly_one_revocation() {
+    assert_eq!(effects_failed_at(Mode::Correct), Vec::<usize>::new());
+    assert_eq!(
+        effects_failed_at(Mode::RetryableOnConflict),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn missing_or_extra_effects_are_detected() {
+    for (mode, want) in [
+        (Mode::NoNotice, vec![0, 2]),
+        (Mode::NoRecord, vec![0, 2]),
+        (Mode::KeepsLineage, vec![0, 2]),
+        (Mode::RevokesAllLineages, vec![0, 2]),
+        (Mode::DoubleNotice, vec![0, 2]),
+        (Mode::RecordsRefusal, vec![1, 2]),
+        (Mode::NoticesRefusal, vec![1, 2]),
+        (Mode::LoserWrites, vec![1, 2]),
+    ] {
+        assert_eq!(effects_failed_at(mode), want, "mode {}", mode as u8);
+    }
 }
