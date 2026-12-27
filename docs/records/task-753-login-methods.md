@@ -169,9 +169,64 @@
 - 外部の認証強度の扱いは 5/6（#5535）、人のセキュリティレビューは `TASK-83`。
 - `IDLK-16` は検討中のまま。試験は〔モック〕の範囲で、確定の根拠にしない。
 
+## 5/6 外部の認証強度が再認証を満たさないことの試験（#5535）
+
+本番のコード・公開 API・契約・契約テストの表は変えていない。試験を 2 ファイル足した。
+
+- `crates/core/src/external_login/strength_isolation_tests.rs`: 型の試験と関門の試験
+- `crates/core/tests/external_strength_scan.rs`: 静的な走査（E1〜E4）と陰性対照
+
+### `IDLK-17` の節ごとの受け持ち
+
+| `IDLK-17` の節 | 受け持ち |
+| --- | --- |
+| 強度は認証根拠による | `TASK-733` の判定と試験（`oidc_strength_tests`・`saml_strength_tests`・`strength_negative_tests`）。本番の呼び出しは無い |
+| 自己申告で上がらない | 同上と、型の試験（検証前の値・文字列からの `From`・`TryFrom` が無い、構築の署名） |
+| 不明・OAuth 型は再認証を満たさない | `idlk_17_no_external_strength_satisfies_the_reauthentication_gate` と走査 |
+| 信頼した強い値でも満たさない | 同上（根拠は `IDLK-24`・`D-2026-10-30-3`） |
+| 外部の step-up でも満たさない | `idlk_17_external_step_up_does_not_give_freshness`。結線は #7171 |
+| 拒否の後、passkey の再認証で成立する | 追加・削除・再発行は `no_origin_tests.rs` の `sess_38_a_session_without_origin_never_succeeds`・`sess_45_the_session_works_once_reauthentication_gives_it_an_origin` |
+| 連結・解除 | 残り（#5521） |
+| 未登録の本人の「最初の登録が要る」 | 残り（`TASK-759`） |
+
+関門の試験は、つながっていない強度の判定と関門を並べるもので、単独では結線の誤りを検出しない。結線の検出は走査が受け持つ。
+
+### 変異（一時的に入れて戻した）
+
+| 変異 | 結果 |
+| --- | --- |
+| `check_recent_auth` で、起点が無いとき照会の時刻を使う | 関門の試験 2 件が不合格 |
+| `EvidenceKind` から `ActiveAuthentication` への `From` を足す | 型の試験がコンパイルできない（E0283） |
+| `reauth_gate.rs` に `EvidenceKind` を受ける関数を足す | 走査の E3 が不合格 |
+
+`ExternalStrength` を受ける関数を関門に足す変異は、型の可視性でコンパイルできない。この形の検出は走査の陰性対照で確かめた。
+
+### 流した確認
+
+| コマンド | 結果 |
+| --- | --- |
+| `cargo test -p fandhe-auth-core --locked --lib strength` | 27 passed・0 failed |
+| `cargo test -p fandhe-auth-core --locked --test external_strength_scan --test recovery_means_scan --test important_operation_gate_scan --test free_text_judgement_scan` | 失敗 0（26 passed） |
+| `cargo test -p fandhe-auth-core --locked --lib stale_session_tests` | 27 passed・0 failed |
+| `make build`・`make test`・`make lint`・`make check`・`make secret-scan` | 終了コード 0（`make test` は 7395 passed・0 failed・354 ignored） |
+| `make api-diff` | 未検証（`cargo-public-api` が無く終了コード 2） |
+
+`security-auditor` は流していない（実装者の自己確認）。
+
+### 残り
+
+- 強度の判定を本番から呼ぶ結線は無い。受け先は #8018 で未決で、この段で受けたとは扱わない。
+- 受け入れ条件は判定の関数と隔離の試験の範囲で示したもので、外部ログインの完了を通した確認ではない。
+- 本番の外部ログインの完了が `ActiveAuthentication::Absent` を渡すことは、入口ができた後に確かめる（#7168・#5478）。
+- 走査は発見的で、別名・`use` した列挙子・マクロ・表に無い語は見えない。core の外（組込み先）が `SessionRecord::at_login` を直接呼ぶことも見えない。
+- `IDLK-17` の信頼の設定を満たす場合の扱いには〔未決〕の文が残り、試験は `IDLK-24`・`D-2026-10-30-3` の厳しい側を固定した。
+- 契約テストと全体の確認は 6/6（#5536）、人のセキュリティレビューは `TASK-83`。
+- `IDLK-17` は検討中のまま。試験は〔モック〕と静的な走査の範囲で、確定の根拠にしない（`ACPT-7`・`CG-2`）。
+
 ## 人の判定
 
 | 項目 | 判定 |
 | --- | --- |
 | `IDLK-8` の充足・確定 | |
 | `IDLK-16` の充足・確定 | |
+| `IDLK-17` の充足・確定 | |
