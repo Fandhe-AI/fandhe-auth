@@ -36,7 +36,7 @@ pub(crate) struct AcceptedLogin {
 }
 
 impl AcceptedLogin {
-    /// 検証済みの結果と引き当ての成功の値から作る。認証根拠は `assertion` から写す。
+    /// 検証済みの結果と引き当ての成功の値から作る。認証根拠は種別だけを写し、観測値は運ばない。
     ///
     /// `linked` の型は誤りを受けないが、呼び出し元が `.ok()` などで `None` に変えれば畳める。
     /// 引き当ての誤り・成否不明を本人なしに畳まないことと、完了の入口の検査を通すことは、
@@ -48,7 +48,7 @@ impl AcceptedLogin {
         };
         Self {
             user,
-            evidence: assertion.evidence().clone(),
+            evidence: AuthEvidence::new(assertion.evidence().kind()),
         }
     }
 
@@ -78,6 +78,7 @@ mod tests {
         PresentedRecoveryCode, PresentedReinvitation, RecoveryCompletion, RecoveryStart,
         ReinvitationRedemption,
     };
+    use crate::external_assertion::verified_evidence::{OidcEvidence, VerifiedEvidence};
     use crate::external_assertion::{
         AssertionIssuer, ConnectionId, EvidenceKind, ExternalSubject, VerificationScope,
     };
@@ -194,6 +195,28 @@ mod tests {
             assert!(matches!(result.user(), AcceptedUser::NoLinkedUser));
             assert_eq!(result.evidence().kind(), kind);
         }
+    }
+
+    #[test]
+    fn plg_43_observed_evidence_is_not_carried_into_the_result() {
+        let scope = VerificationScope::new();
+        let observed = VerifiedEvidence::Oidc(OidcEvidence::new(
+            &scope,
+            Some("iss-observed".to_owned()),
+            vec!["aud-observed".to_owned()],
+            None,
+            Some("ES256".to_owned()),
+        ));
+        let input = ExternalAssertion::new(
+            &scope,
+            ConnectionId::new("c").unwrap(),
+            AssertionIssuer::new("i").unwrap(),
+            ExternalSubject::new("s").unwrap(),
+            AuthEvidence::with_verified(observed),
+        );
+        let result = AcceptedLogin::new(&input, None);
+        assert!(result.evidence().verified().is_none());
+        assert_eq!(result.evidence().kind(), EvidenceKind::Oidc);
     }
 
     #[test]

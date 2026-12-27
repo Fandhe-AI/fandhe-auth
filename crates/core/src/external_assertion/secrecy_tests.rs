@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 use fandhe_auth_secret::SecretString;
 
+use super::verified_evidence::{OidcEvidence, VerifiedEvidence};
 use super::{
     AssertionIssuer, AuthEvidence, ConnectionId, EmptyValueError, EvidenceKind, ExternalAssertion,
     ExternalIdentityKey, ExternalSubject, UntrustedExternalInput, UntrustedInputKind,
@@ -126,6 +127,22 @@ fn plg_11_assertion_outputs_are_clean() {
     for kind in EVIDENCE_KINDS {
         check("assertion", |reg| dumps(&assertion(reg, kind)).to_vec());
     }
+}
+
+#[test]
+fn plg_43_verified_evidence_outputs_are_clean() {
+    check("verified_evidence", |reg| {
+        let evidence = AuthEvidence::with_verified(VerifiedEvidence::Oidc(OidcEvidence::new(
+            &VerificationScope::new(),
+            Some(value(reg, ISSUER)),
+            vec![value(reg, CONNECTION)],
+            Some(value(reg, SUBJECT)),
+            Some(value(reg, SIGNATURE)),
+        )));
+        let mut outputs = dumps(&evidence.verified()).to_vec();
+        outputs.extend(dumps(&evidence));
+        outputs
+    });
 }
 
 #[test]

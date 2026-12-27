@@ -282,18 +282,18 @@ fn plg7_nonce_is_only_for_oidc() {
     assert!(!nonce_for_method(ExternalAuthMethod::Saml));
 }
 
-const BINDING: &str = "binding-for-id-token-check";
+pub(super) const BINDING: &str = "binding-for-id-token-check";
 
 /// 結び付けの照合まで通る口の組。同じ口で開始と照合を流す。
-struct Rig {
-    bind: MapPort,
-    nonce: MapNoncePort,
+pub(super) struct Rig {
+    pub(super) bind: MapPort,
+    pub(super) nonce: MapNoncePort,
     cipher: MapCipher,
     seq: Seq,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             bind: MapPort::new(),
             nonce: MapNoncePort::new(),
@@ -302,7 +302,7 @@ impl Rig {
         }
     }
 
-    fn start(&self, flow: &str, plugins: &PluginRegistry) -> BeginOutcome {
+    pub(super) fn start(&self, flow: &str, plugins: &PluginRegistry) -> BeginOutcome {
         let req = BeginRequest::new(
             ConnectionId::new("corp-idp").unwrap(),
             FlowPurpose::Login,

@@ -15,7 +15,7 @@
 //! 検証前の値: `UntrustedExternalInput`（`untrusted` module。`PLG-12`）が持つ。
 //!
 //! やらないこと（受け先）:
-//! - 方式ごとの検証済みの根拠の中身・照合・「不明」の欄: `TASK-743`
+//! - 根拠の中身は [`verified_evidence`]、照合は `external_login::evidence_match`。「不明」の欄と公開の口: `TASK-743`
 //! - subject の安定性の検査: 記述子の出所の宣言を登録で検査する（`plugin_registry`。`PLG-15`）
 //! - 正の試験は assembly_tests（#5400）、負の試験は `tests/external_assertion_negative.rs`（#5401）。fuzz は `crates/trial-deps/fuzz/fuzz_targets/` の 2 本（#5402）、秘密値の走査は secrecy_tests（#5403）。使い方の文書は `docs/records/task-732-usage.md`
 //!
@@ -89,12 +89,15 @@
 
 use core::fmt;
 
+use self::verified_evidence::VerifiedEvidence;
+
 #[cfg(test)]
 mod assembly_tests;
 mod identity_key;
 #[cfg(test)]
 mod secrecy_tests;
 mod untrusted;
+pub(crate) mod verified_evidence;
 pub use identity_key::ExternalIdentityKey;
 pub use untrusted::{UntrustedExternalInput, UntrustedInputKind};
 
@@ -169,19 +172,52 @@ pub enum EvidenceKind {
     Saml,
 }
 
-/// 認証根拠。種別は必須で、方式ごとの根拠の中身は後から足す。
+/// 認証根拠。種別は必須。方式ごとの根拠は照合前の観測値で、無いものは本体の照合で欠落になる（`PLG-43`）。
+/// `Debug` は種別だけを出す。
 ///
-/// TODO(TASK-743): 方式ごとの検証済みの根拠と、確かめられないものを「不明」と表す欄を足す。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// TODO(TASK-743): 確かめられないものを「不明」と表す欄を足す。
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthEvidence {
     kind: EvidenceKind,
+    verified: Option<VerifiedEvidence>,
+}
+
+impl fmt::Debug for AuthEvidence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthEvidence")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AuthEvidence {
     /// 種別から作る。
     #[must_use]
     pub fn new(kind: EvidenceKind) -> Self {
-        Self { kind }
+        Self {
+            kind,
+            verified: None,
+        }
+    }
+
+    /// 根拠を付けて作る。種別は根拠から導き、食い違いを作れなくする。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no Plugin entry yet (#7788); only tests call this"
+        )
+    )]
+    pub(crate) fn with_verified(verified: VerifiedEvidence) -> Self {
+        Self {
+            kind: verified.kind(),
+            verified: Some(verified),
+        }
+    }
+
+    /// 付いている根拠。種別だけの申告は `None`。
+    pub(crate) fn verified(&self) -> Option<&VerifiedEvidence> {
+        self.verified.as_ref()
     }
 
     /// 種別を返す。
@@ -317,8 +353,8 @@ mod tests {
             AuthEvidence::new(EvidenceKind::Oidc),
         );
         let _: (ConnectionId, AssertionIssuer, ExternalSubject) = (connection_id, issuer, subject);
-        let AuthEvidence { kind } = evidence;
-        let _: EvidenceKind = kind;
+        let AuthEvidence { kind, verified } = evidence;
+        let _: (EvidenceKind, Option<VerifiedEvidence>) = (kind, verified);
     }
 
     #[test]
