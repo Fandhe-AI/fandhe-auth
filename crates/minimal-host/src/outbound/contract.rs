@@ -285,7 +285,7 @@ where
 
 /// 先に発行元の CA で成功させ（対照）、本体の失敗を受け口の不調ではなく CA の違いと読めるようにする。
 ///
-/// 対照のクライアントは本体の間も残し、実装が前に渡された信頼や接続を引き継ぐ形を見る。
+/// 対照のクライアントは本体の間も残し、実装が前に渡された信頼を引き継ぐ形を見る。
 async fn run_untrusted_ca<H, F>(make: &F) -> Vec<OutboundViolation>
 where
     H: OutboundHttp,
@@ -324,7 +324,7 @@ where
 
 /// 先に証明書の名前で成功させ（対照）、本体の失敗を名前の違いと読めるようにする。
 ///
-/// 同じクライアントを使い、前の接続や TLS の再開を名前の違う宛先に使う実装も見る。
+/// 同じクライアントで送る。受け口は応答ごとに閉じるので、接続の使い回しは検出しない。
 async fn run_name_mismatch<H, F>(make: &F) -> Vec<OutboundViolation>
 where
     H: OutboundHttp,
