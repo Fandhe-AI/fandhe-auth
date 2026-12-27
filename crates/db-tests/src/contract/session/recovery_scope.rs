@@ -7,7 +7,7 @@ use std::future::Future;
 
 /// 試験の準備専用（仮称）。契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait SessionRecoveryScopeSeed: Send + Sync {
-    /// スコープが未保存の有効な行 1 件を復旧のスコープにする。該当の行が無ければ `Err`。変更の記録は書かない。
+    /// スコープが未保存で未失効の行 1 件を復旧のスコープにする。該当の行が無ければ `Err`。変更の記録は書かない。
     fn seed_recovery_scope(
         &self,
         session: &SessionId,

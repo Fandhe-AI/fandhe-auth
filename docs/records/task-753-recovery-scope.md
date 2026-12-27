@@ -1,0 +1,56 @@
+# TASK-753 残り: 復旧のスコープを後から付けられなくする記録（#8115）
+
+禁止することは利用者の決定（spec の `D-2026-12-27-3` の (3)(f)）。型で塞ぐ形と、`standard`・`SessionRecoveryScopeSeed` という名前は Claude の案で、人の確認待ち。`task-753-login-methods.md` の 3/6〜6/6 の「残り」の記述は記録した時点のもの。
+
+## 期待と、型・ケース・試験・走査の対応
+
+| 期待 | 受け持ち |
+| --- | --- |
+| 復旧のスコープを持つ `SessionScopeAssignment` を作れない（`IDLK-16`・`LIFE-29`） | 型（欄にスコープが無い）、`session_auth.rs` の `compile_fail` の例 2 件、`scope_assignment_cannot_carry_the_recovery_scope_idlk16` |
+| 本番の core はスコープを後から付けない | 走査 S3。数える語を `SessionScopeAssignment::` に広げた |
+| 通常の行と復旧の行を、後の保存が上書きしない | `AUDB-49/scope-once-not-widened`・`AUDB-49/reauth-concurrent` |
+| 試験の準備の口が何もしないとき、拒否のケースが合格にならない | 口の後に `session_authentication` で読み返す。変異 `SeedDoesNothing` |
+
+## 2 ケースの前後
+
+| ケース | 前 | 後 |
+| --- | --- | --- |
+| `AUDB-49/scope-once-not-widened` | 未保存の行に復旧を保存し、通常・復旧の再保存を拒否 | 復旧の行は準備の口で置き、通常の保存を拒否して値が残る。通常の行は 2 回目の保存を拒否 |
+| `AUDB-49/reauth-concurrent` | 未保存の行へ 2 つの値を同時に保存し、勝った値が残る | 未保存の行へ同時に保存して成功 1 件。復旧の行へ同時に保存して全て拒否し値が残る |
+
+失った確かめ: 異なる値の同時の保存で、勝った値が残ること（異なる値の保存を型で作れないので表せない）。
+
+## 変異（一時的に入れて戻した）
+
+| 変異 | 不合格になった試験 |
+| --- | --- |
+| `scope()` が復旧を返す | `scope_assignment_cannot_carry_the_recovery_scope_idlk16`・`scope_is_unset_until_assigned_then_saved_life29` |
+| core の本番部に `standard` の呼び出しを足す | 走査の `idlk_16_no_production_code_assigns_a_session_scope`・`scanner_detects_injected_violations` |
+| メモリ実装が既存のスコープを上書きする | `AUDB-49/scope-once-not-widened`・`AUDB-49/reauth-concurrent`、`life_29_scope_is_assigned_once_and_only_to_a_live_session` |
+| 偽の実装が拒否を返しながら上書きする・準備の口が何もしない | 上の 2 ケース（`session_reauth_fake.rs` に常設） |
+
+復旧を作る別の構築関数を型に足すだけの変更は、本体が呼ばない限り試験では見つからない（人のレビューで見る）。
+
+## 流した確認
+
+| コマンド | 結果 |
+| --- | --- |
+| `make build`・`make test`・`make lint` | 終了コード 0（`make test` は 7460 passed・0 failed・363 ignored） |
+| `make check` の各走査（時間の上限で分けて実行）・`make db-contract`・`make sql-embed`・`make secret-scan`・`make secret-expose` | 終了コード 0 |
+| 手元の PostgreSQL の `--ignored` の試験（`adapter-pg` の、準備と構築を変えた 18 対象。版を上げる前） | 失敗 0 |
+| `cargo semver-checks`（版を上げる前。base `77d09fa1f`。`core`・`db-tests`・`secret`・`client`・`plugin-oidc`） | `core` の `SessionScopeAssignment::new` の削除 1 件だけ |
+| 版を上げた後、`main` の `382ea3425` に載せ替えて流し直し（`cargo semver-checks -p fandhe-auth-core`・`cargo test --workspace --locked`・`make lint`） | 差分は同じ 1 件だけ。試験は 7465 passed・0 failed・364 ignored、lint は終了コード 0 |
+| `make api-diff` | 未検証（`cargo-public-api` が無く終了コード 2。署名の変化は未確認） |
+
+版は `0.0.10` から `0.0.11` に上げた（`task-717-version-bump.md`）。db-tests の境界の追加は差分検査が数えないので、`CHANGELOG.md` に手で書いた。
+
+## 走査の表の追加
+
+`free_text_judgement_scan.rs`（`HAPR-9`）の型の分類表 `EXTERNAL` に `SessionRecoveryScopeSeed`（文字列を運ばない trait）を 1 行足した。共通の準備の関数の名前が判定の語（`recover`）を含み、総称の境界が解けないと検査不能になるため。ほかの行と規則は変えていない。
+
+## 残る限界
+
+- 準備の口は db-tests の trait と試験の中の実装だけで、本番の crate には足していない。
+- 保存先が自分の DB でスコープを直接書き換えることは、型では防げない。
+- `security-auditor` は流していない（実装者の自己確認）。人のセキュリティレビューは `TASK-83`。
+- `IDLK-16`・`LIFE-29`・`LIFE-62` のステータスは変えていない（`ACPT-7`）。合格は〔モック〕と手元の PostgreSQL の試験の範囲で、確定の根拠にしない。
