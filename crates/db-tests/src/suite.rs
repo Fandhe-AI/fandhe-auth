@@ -406,6 +406,7 @@ contracts! {
         session::connection_revocation_record_cases,
         session::revoked_authentication_cases,
         session::insertion_cases,
+        session::session_lifetime_cases,
         session::revocation_race_cases,
         session::reauthentication_cases,
         session::session_list_cases,

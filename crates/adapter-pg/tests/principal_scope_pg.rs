@@ -165,9 +165,13 @@ impl PrincipalScopeSeed for Store {
                     ))
                     .await?;
                 for (slot, id) in fx.sessions(who).iter().enumerate() {
-                    self.sessions.seed_session(id, 1, 1, SESSION_EXP_MS).await?;
+                    let created = fx.at_ms() - SESSION_BEFORE_MS;
+                    self.sessions
+                        .seed_session(id, created, created, fx.at_ms() + SESSION_AFTER_MS)
+                        .await?;
                     // 回転は通常のスコープを条件にする（LIFE-29）。
-                    let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, 1);
+                    let scope =
+                        SessionScopeAssignment::new(id.clone(), SessionScope::Standard, created);
                     self.sessions
                         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
                         .await?;
@@ -212,8 +216,10 @@ impl PrincipalScopeSeed for Store {
     }
 }
 
-/// 準備のセッションの期限。回転は持ち主のセッションが有効なときだけ通る（AUDB-48）ので、回転の時刻（BASE_MS 付近）より後にする。
-const SESSION_EXP_MS: i64 = 4_000_000_000_000;
+/// 準備のセッションの作成と期限（`fx.at_ms()` の前後）。回転は持ち主のセッションが有効なときだけ通る（AUDB-48）。
+/// 期間は表の上限（24 時間。SESS-18）の内にする。
+const SESSION_BEFORE_MS: i64 = 60 * 60 * 1_000;
+const SESSION_AFTER_MS: i64 = 12 * 60 * 60 * 1_000;
 const MARK_SESSION_ONLY: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 WHERE session_id_sha256 = $1 AND revoked_at_ms IS NULL";
 const SESSION_REVOKED: &str =
     "SELECT revoked_at_ms IS NOT NULL FROM auth_sessions WHERE session_id_sha256 = $1";
