@@ -350,7 +350,7 @@ pub(crate) fn kind_name(kind: ChangeKind) -> Option<&'static str> {
     })
 }
 
-/// 1 文で書く記録の種別名（渡された順）。未知の種別か `required` の欠けがあれば `None`（HOST-11・HOST-12）。
+/// `required` の種別を含む記録の種別名（渡された順）。未知の種別か `required` の欠けがあれば `None`（HOST-11・HOST-12）。
 ///
 /// 追加の記録は落とさない（AUDB-2）。スコープの保存に `Issuance` を求めるのは契約に定めが無いので参照実装の仮置き。
 fn kind_names_with(kinds: &[ChangeKind], required: ChangeKind) -> Option<Vec<String>> {
@@ -979,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn single_statement_records_require_the_named_kind() {
+    fn kind_names_with_requires_the_named_kind() {
         use ChangeKind::{Issuance, Link, Revocation};
         for (kinds, want) in [
             (&[Issuance][..], &["issuance"][..]),
