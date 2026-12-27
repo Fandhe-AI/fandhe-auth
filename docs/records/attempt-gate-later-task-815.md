@@ -125,7 +125,7 @@
 ### CI で流れる仕組み
 
 - `.github/workflows/ci.yml` の `build-test` ジョブ（check 名 `make build + make test`）が `make test`（`cargo test --workspace --locked`）を流す。走査（`crates/core/tests/attempt_gate_scan/`。G1〜G8）と呼び出しの試験は通常の試験なので、この中に入る。`#[ignore]` は走査に 0 件。
-- 過去の実績（この段より前の PR #8100。run `52066926069`・`b15068fe1`。ログを読み直した）: `attempt_gate_scan` 35 passed・0 failed・0 ignored。`attempt_gate::*`（`single_use_contract` を含む）、`invitation::tests::redeem_tests` の `HOST-26` の 4 件、`recovery_code_redeem::tests` の 2 件、`invitation_start`（13 passed）・`invitation_registration_paths`（9 passed）、`host26_denied_attempt_stops_at_the_invite_step`・`host26_one_admission_is_not_reused_by_a_second_attempt`、`attempt_gate.rs` の doctest（`compile_fail` を含む）が `ok`。
+- 過去の実績（この段より前の PR #8100。run `52066926069`・`b15068fe1`。ログを読み直した）: `attempt_gate_scan` 35 passed・0 failed・0 ignored。`attempt_gate::*`（`single_use_contract` を含む）、`invitation::tests::redeem_tests` の `HOST-26` の 6 件、`recovery_code_redeem::tests` の 2 件、`invitation_start`（9 passed）・`invitation_registration_paths`（13 passed）、`host26_denied_attempt_stops_at_the_invite_step`・`host26_one_admission_is_not_reused_by_a_second_attempt`、`attempt_gate.rs` の doctest（`compile_fail` を含む）が `ok`。
 - この段の PR の CI の結果は PR 本文に書く。
 - CI で `make test` が流れることを見る Rust の試験は足していない。その試験も同じ `make test` で流れるので、外されると一緒に消える（Claude の案）。
 
