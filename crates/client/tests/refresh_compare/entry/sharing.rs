@@ -86,6 +86,13 @@ impl RefreshRequestPort for GatedPort<'_> {
     }
 }
 
+/// この型を使う流れは保存を捨てないので、失効が呼ばれたら落とす。
+impl RefreshRevocationPort for GatedPort<'_> {
+    async fn revoke_refresh(&self, _: &SecretString) -> Result<(), RefreshRevocationFailed> {
+        panic!("no refresh is discarded in this flow");
+    }
+}
+
 #[test]
 fn parallel_threads_share_one_provider_request() {
     for width in [2usize, 8] {

@@ -43,6 +43,7 @@ struct State {
     max_in_flight: usize,
     fail_next: bool,
     revoke_on_reuse: bool,
+    revocations: usize,
 }
 
 /// 最初の提示だけ回転に成功し、消費済みの値の再提示で系列を失効する（AUDB-19）。
@@ -69,6 +70,7 @@ impl FakeProvider {
             max_in_flight: 0,
             fail_next: false,
             revoke_on_reuse,
+            revocations: 0,
         }))
     }
 
@@ -104,6 +106,20 @@ impl FakeProvider {
             s.revoked = true;
         }
         Exchange::Rejected
+    }
+
+    /// refresh の失効（RFC 7009）。今の値か消費済みの値なら系列を失効し、ほかは何も変えない。
+    /// どちらも成功の扱いで、`arrivals` には数えない。
+    pub fn revoke(&self, presented: RefreshId) {
+        let mut s = self.0.lock().expect("provider lock");
+        s.revocations += 1;
+        if presented == s.current || s.consumed.contains(&presented) {
+            s.revoked = true;
+        }
+    }
+
+    pub fn revocations(&self) -> usize {
+        self.0.lock().expect("provider lock").revocations
     }
 
     /// 次の提示を一時的な失敗にする（判定不能の経路の確認用）。

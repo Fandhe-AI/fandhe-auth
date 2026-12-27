@@ -6,7 +6,8 @@ use std::hash::{BuildHasher, Hasher};
 
 use fandhe_auth_adapter_pg::{PgSessionStore, install_session_schema};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Recorded, Rejection, SessionId, SessionRevocation, SessionStore, StoreError,
+    ChangeKind, Recorded, Rejection, SessionId, SessionRevocation, SessionScope,
+    SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
@@ -37,6 +38,16 @@ async fn row(pool: &PgPool, id: &str) -> (i64, i64, i64, i64, Option<i64>) {
     .fetch_one(pool)
     .await
     .expect("row")
+}
+
+async fn scope_of(pool: &PgPool, id: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT scope FROM auth_sessions WHERE session_id_sha256 = sha256(convert_to($1, 'UTF8'))",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .expect("scope")
 }
 
 async fn records(pool: &PgPool) -> i64 {
@@ -138,6 +149,24 @@ async fn session_touch_and_revoke() {
         store.revoke_session(revocation(&unknown, 10)).await,
         REVOKED
     );
+    assert_eq!(records(&pool).await, 0);
+
+    // 求める種別の無い記録は、何も変えず失敗にする（HOST-11・HOST-12）。
+    let no_revocation = Recorded::new(SessionRevocation::new(id.clone(), 600), ChangeKind::Unlink);
+    assert_eq!(
+        store.revoke_session(no_revocation).await,
+        Err(StoreError::Unknown)
+    );
+    let no_issuance = Recorded::new(
+        SessionScopeAssignment::new(id.clone(), SessionScope::Standard, 600),
+        ChangeKind::Revocation,
+    );
+    assert_eq!(
+        store.assign_session_scope(no_issuance).await,
+        Err(StoreError::Unknown)
+    );
+    assert_eq!(row(&pool, &s).await.4, None);
+    assert_eq!(scope_of(&pool, &s).await, None);
     assert_eq!(records(&pool).await, 0);
 
     // (f) 失効は revoked_at と記録（種別ごとに 1 件）を書き、2 回目は拒否で最初の時刻を保つ。
