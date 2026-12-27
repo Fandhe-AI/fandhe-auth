@@ -895,6 +895,8 @@ mod saml_strength_tests;
 #[cfg(test)]
 mod saml_trusted_map_tests;
 #[cfg(test)]
+mod saml_unmapped_value_tests;
+#[cfg(test)]
 mod secrecy_mutation_tests;
 #[cfg(test)]
 pub(crate) mod secrecy_scan;
