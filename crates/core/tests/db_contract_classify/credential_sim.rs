@@ -87,6 +87,13 @@ impl CredentialStore for SimCredentialDb {
     {
         std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
     }
+    async fn register_additional_credential(
+        &self,
+        _: &fandhe_auth_core::db_contract::CredentialAddition,
+    ) -> Result<(), fandhe_auth_core::db_contract::StoreError> {
+        Err(fandhe_auth_core::db_contract::StoreError::Unknown)
+    }
+
     fn register_credential(
         &self,
         c: &NewCredential,

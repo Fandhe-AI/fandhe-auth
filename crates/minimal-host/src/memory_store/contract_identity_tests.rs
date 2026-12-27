@@ -10,7 +10,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_core::external_assertion::ConnectionId;
 use fandhe_auth_db_tests::contract::credential::lifecycle::{self, WatchWindow};
-use fandhe_auth_db_tests::contract::credential::{self, counter_race, deleted_login};
+use fandhe_auth_db_tests::contract::credential::{self, additional, counter_race, deleted_login};
 use fandhe_auth_db_tests::contract::identity_link::boundary::{
     self, IdentityLinkInjection, IdentityLinkRecordCounts,
 };
@@ -368,6 +368,11 @@ fn life_18_contact_case_variant_is_rejected() {
 #[test]
 fn audb_8_credential_registration() {
     run_table(credential::cases());
+}
+
+#[test]
+fn sess_38_credential_addition_requires_the_acting_session() {
+    run_table(additional::additional_cases());
 }
 
 #[test]

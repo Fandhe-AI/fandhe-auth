@@ -16,7 +16,7 @@ use fandhe_auth_core::outbound_http::{
 use fandhe_auth_secret::SecretString;
 
 use super::cert::TestCa;
-use super::peer::{Behavior, OK_RESPONSE, Peer};
+use super::peer::{Behavior, Counts, OK_RESPONSE, Peer};
 use super::wire::{self, MAX_BODY, MAX_HEAD, MAX_HEADERS, MAX_REQUEST, Persistence};
 use super::{OutboundClientError, OutboundSettings, TestOutboundClient};
 
@@ -215,23 +215,54 @@ fn refused_requests_open_no_connection() {
     assert_eq!(peer.connections(), 0);
 }
 
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 7/8）: 正しい証明書は 20 件とも届き、信頼しない CA と
+/// 名前の不一致は 20 件とも `Tls` で、握手を終えず要求も届かない。
 #[test]
-fn untrusted_ca_and_name_mismatch_fail_without_a_request() {
-    let (_ca, peer, _) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
-    let other = TestCa::generate("client test ca").expect("ca");
-    let distrusting = OutboundSettings::new(vec![other.der().to_vec()])
-        .with_address(HOST, peer.address())
-        .with_time_limit(Duration::from_secs(5));
-    let request = OutboundRequest::new(OutboundMethod::Get, url(&peer));
-    assert_eq!(send(&distrusting, request).err(), Some(OutboundError::Tls));
-    assert_eq!((peer.handshakes(), peer.requests()), (0, 0));
+fn each_tls_case_is_tried_twenty_times() {
+    #[derive(Clone, Copy)]
+    enum Case {
+        Correct,
+        UntrustedCa,
+        NameMismatch,
+    }
 
-    let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
-    let settings = settings.with_address("other.test", peer.address());
-    let other_url = format!("https://other.test:{}/", peer.address().port());
-    let request = OutboundRequest::new(OutboundMethod::Get, other_url);
-    assert_eq!(send(&settings, request).err(), Some(OutboundError::Tls));
-    assert_eq!(peer.requests(), 0);
+    let tried = |case: Case| {
+        let (_ca, peer, settings) = setup(Behavior::Answer(OK_RESPONSE.to_vec()));
+        let (settings, url) = match case {
+            Case::Correct => (settings, url(&peer)),
+            Case::UntrustedCa => {
+                let other = TestCa::generate("client test ca").expect("ca");
+                let settings = OutboundSettings::new(vec![other.der().to_vec()])
+                    .with_address(HOST, peer.address())
+                    .with_time_limit(Duration::from_secs(5));
+                (settings, url(&peer))
+            }
+            Case::NameMismatch => (
+                settings.with_address("other.test", peer.address()),
+                format!("https://other.test:{}/", peer.address().port()),
+            ),
+        };
+        let client = TestOutboundClient::new(&settings).expect("client");
+        let (mut succeeded, mut refused) = (0, 0);
+        for _ in 0..20 {
+            let request = OutboundRequest::new(OutboundMethod::Get, url.clone());
+            match block_on(client.send(request)).map(|r| r.status()) {
+                Ok(200) => succeeded += 1,
+                Err(OutboundError::Tls) => refused += 1,
+                _ => {}
+            }
+        }
+        (succeeded, refused, peer.settled_counts().expect("counts"))
+    };
+    let counts = |connections, handshakes, requests| Counts {
+        connections,
+        handshakes,
+        requests,
+    };
+
+    assert_eq!(tried(Case::Correct), (20, 0, counts(20, 20, 20)));
+    assert_eq!(tried(Case::UntrustedCa), (0, 20, counts(20, 0, 0)));
+    assert_eq!(tried(Case::NameMismatch), (0, 20, counts(20, 0, 0)));
 }
 
 /// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 渡した CA は全て使い、渡していない CA は信頼しない。

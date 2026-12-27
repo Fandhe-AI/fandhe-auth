@@ -30,7 +30,10 @@ const ENTRIES: [Entry; 6] = [
         file: "passkey_add.rs",
         function: "finish_passkey_add",
         gates: &["require_fresh("],
-        writes: &["consume_finish_state_id(", ".register_credential("],
+        writes: &[
+            "consume_finish_state_id(",
+            ".register_additional_credential(",
+        ],
     },
     Entry {
         file: "passkey_delete.rs",
@@ -60,7 +63,7 @@ const ENTRIES: [Entry; 6] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 29] = [
+const SITES: [(&str, &str, usize); 30] = [
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -73,7 +76,13 @@ const SITES: [(&str, &str, usize); 29] = [
     ("StateBinding::AddPasskey", "passkey_state/payload.rs", 2),
     ("FinishExpectation::AddPasskey", "passkey_add.rs", 1),
     ("register_credential", "db_contract/credential.rs", 1),
-    ("register_credential", "passkey_add.rs", 1),
+    // セッションのある追加は条件つきの 1 操作だけ。条件の無い `register_credential` は入口に現れない。
+    (
+        "register_additional_credential",
+        "db_contract/credential.rs",
+        1,
+    ),
+    ("register_additional_credential", "passkey_add.rs", 1),
     ("reissue_recovery_codes", "db_contract/recovery_code.rs", 1),
     ("reissue_recovery_codes", "recovery_code_reissue.rs", 1),
     // 発行の書き込みの入力は、関門の後の 1 か所でだけ作る。
@@ -329,6 +338,12 @@ fn the_scan_detects_broken_copies() {
             );
         }
     }
+    // 追加の入口が条件の無い書き込みへ戻ると落ちる。
+    let entry = &ENTRIES[1];
+    let reverted =
+        load(entry.file).replace(".register_additional_credential(", ".register_credential(");
+    assert!(check(&reverted, entry) == Err("write missing"));
+    assert!(count(&reverted, "register_credential") == 1);
     // 代入でない形（引数・戻り値）の構築を足した写しも数える。
     let src = load("contact_change.rs");
     let extra = format!("{src}\nfn f() {{ g(ContactChange {{}}) }}");

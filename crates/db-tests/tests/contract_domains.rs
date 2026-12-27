@@ -132,6 +132,13 @@ impl CredentialStore for Unit {
     {
         std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
     }
+    async fn register_additional_credential(
+        &self,
+        _: &fandhe_auth_core::db_contract::CredentialAddition,
+    ) -> Result<(), fandhe_auth_core::db_contract::StoreError> {
+        Err(fandhe_auth_core::db_contract::StoreError::Unknown)
+    }
+
     fn register_credential(
         &self,
         _credential: &NewCredential,
@@ -1313,6 +1320,13 @@ fn credential_table_has_one_case_and_unknown_is_a_failure() {
 }
 
 #[test]
+fn credential_additional_table_has_five_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を拒否にも成功にも数えない（AUDB-28）。
+    let (report, calls) = run(contract::credential::additional::additional_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
+}
+
+#[test]
 fn credential_lifecycle_table_has_one_case_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::credential::lifecycle::lifecycle_cases());
@@ -1508,10 +1522,10 @@ fn session_times_table_has_three_cases_and_unknown_is_a_failure() {
 }
 
 #[test]
-fn session_list_table_has_four_cases_and_unknown_is_a_failure() {
+fn session_list_table_has_five_cases_and_unknown_is_a_failure() {
     // 準備の成否不明（Unknown）を成功に数えない（AUDB-28）。
     let (report, calls) = run(contract::session::session_list_cases());
-    assert_eq!((report.executed(), report.failed(), calls), (4, 4, 4));
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
 }
 
 #[test]
