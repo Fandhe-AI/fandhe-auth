@@ -3,7 +3,9 @@
 //! 外部ログインのセッションは、本番の完了の入口に `Absent` を渡した起点の無いセッションで表す。
 //! 関門は `SessionOrigin` を読まず、認証の時刻と保存済みのスコープで判定する。模擬は親の〔モック〕で、
 //! passkey と復旧コードの入れ替えは模擬しない。合格を充足や確定の根拠にしない（`ACPT-7`）。
-//! 型の試験は、外部の型から復旧の入力を作る口が無いことだけを見る。失敗の表示は時刻と件数だけ（`SECR-23`）。
+//! 型の試験は、外部の型から復旧の入力への `From`・`TryFrom` の変換が無いことと、構築の署名を見る。
+//! 固有の構築関数の追加は検出しない。失敗の表示に出す試験の値は、操作の名前・passkey の件数・時刻・
+//! スコープの有無・台帳の追記の件数で、秘密値は出さない（`SECR-23`）。
 
 use fandhe_auth_secret::SecretString;
 
@@ -251,7 +253,8 @@ macro_rules! assert_no_recovery_input_from {
     )+};
 }
 
-// IDLK-16・LIFE-20: 外部ログインの側の型から、復旧の入力へ変換できない。
+// IDLK-16・LIFE-20: 外部ログインの側の型から、復旧の入力へ `From`・`TryFrom` で変換できない。
+// 復旧の入力の型を足すときは `external_login/accepted_login.rs` の一覧にも足す。
 assert_no_recovery_input_from!(
     ExternalAssertion,
     ExternalIdentityKey,

@@ -133,7 +133,8 @@ mod tests {
         )+};
     }
 
-    // IDLK-16: 外部ログインの結果から、復旧の入力へ変換できない。
+    // IDLK-16: 外部ログインの結果から、復旧の入力へ `From`・`TryFrom` で変換できない。
+    // 復旧の入力の型を足すときは `reauth_gate/stale_session_tests/external_recovery_tests.rs` の一覧にも足す。
     assert_no_recovery_input_from!(
         AcceptedLogin,
         AcceptedUser,
