@@ -3,6 +3,10 @@
 //! - 本体の公開 API だけを使う。`minimal-host` とは別に書き、std だけで持つ。
 //! - 対象は外部接続の登録・本人・WebAuthn の state の 3 契約。未実装の操作は `Unknown`（fail-closed）。
 //! - 依存は path なので、公開した crate の取得の形は確かめていない（#7818）。`plugin-oidc` を使う形は確かめられない。
+//! - 移行（`Contact` の受ける形。`TASK-253`）: 連絡先はメールアドレスか電話番号（E.164）の 2 つの形だけになる（`Contact::new`）。
+//!   形は仮の案で人の確認待ち。保存済みの値が合わなければ、組込み先の人が扱う（自動で削除・統合しない。`LIFE-19`）。
+//!   電話番号を登録できることは SMS のコードを有効にすることではない（`AMTH-28`〜`32` は変わらない）。SMS を有効にしない構成で
+//!   電話番号だけを登録した本人は、確認コードを受け取れない。
 //! - 同じプロセスのロックで守るだけの〔仮想〕で、`LIB-11` を確定にしない（`ACPT-7`）。
 
 #![forbid(unsafe_code)]
@@ -57,6 +61,16 @@ impl HostStore {
         Ok(())
     }
 
+    /// 本人の連絡先の保存された値（無ければ `None`）。
+    ///
+    /// # Errors
+    /// ロックが毒されていれば `Unknown`。
+    pub fn stored_contact(&self, principal: &PrincipalId) -> Result<Option<String>, StoreError> {
+        let tables = self.tables()?;
+        let stored = tables.principals.get(principal).and_then(Option::as_ref);
+        Ok(stored.map(|c| c.as_str().to_owned()))
+    }
+
     /// `principals` のうち `contact` を持つ本人の数。
     ///
     /// # Errors
@@ -69,7 +83,10 @@ impl HostStore {
         let tables = self.tables()?;
         Ok(principals
             .iter()
-            .filter(|p| tables.principals.get(p).and_then(Option::as_ref) == Some(contact))
+            .filter(|p| {
+                let stored = tables.principals.get(p).and_then(Option::as_ref);
+                stored.map(Contact::as_str) == Some(contact.as_str())
+            })
             .count())
     }
 }

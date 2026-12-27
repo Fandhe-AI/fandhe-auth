@@ -27,8 +27,8 @@ use std::sync::Mutex;
 struct Row {
     secret: SecretString,
     consumed: bool,
-    /// 連絡先が結び付いているか（値は持たない）。
-    has_contact: bool,
+    /// 招待に結び付いた連絡先（試験の値で実在しない）。
+    contact: Option<Contact>,
     expires_at_ms: i64,
 }
 
@@ -41,6 +41,13 @@ struct State {
     contacts: Vec<Vec<u8>>,
     roles: Vec<Vec<u8>>,
     attempts: Vec<Vec<u8>>,
+    /// 一意性の判定に使う値。
+    credential_ids: Vec<Vec<u8>>,
+    /// 一意の判定は比較用キー。
+    used_contacts: Vec<String>,
+    /// 本人・本人に固定した値。
+    stored: Vec<(Vec<u8>, String)>,
+    states: Vec<Vec<u8>>,
 }
 
 /// 対照と変異の差は `autocommit` だけ。lock は await の向こうへ持ち越さない。
@@ -62,14 +69,18 @@ impl Invitations {
         if now_ms >= row.expires_at_ms {
             return Err(StoreError::Rejected(Rejection::Expired));
         }
-        if !row.has_contact {
+        if row.contact.is_none() {
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
         Ok(())
     }
 
-    /// 条件付きの消費。未消費でなければ `AlreadyConsumed`。連絡先の有無を返す。
-    fn consume(&self, inv: &PresentedInvitation, now_ms: i64) -> Result<bool, StoreError> {
+    /// 条件付きの消費。未消費でなければ `AlreadyConsumed`。結び付いた連絡先を返す。
+    fn consume(
+        &self,
+        inv: &PresentedInvitation,
+        now_ms: i64,
+    ) -> Result<Option<Contact>, StoreError> {
         let mut s = self.state.lock().expect("lock");
         let row = s
             .invitations
@@ -79,13 +90,27 @@ impl Invitations {
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
         Self::gate(row, now_ms)?;
         row.consumed = true;
-        Ok(row.has_contact)
+        Ok(row.contact.clone())
+    }
+
+    /// 一意の値を足す。既にあれば `AlreadyRegistered`。
+    fn unique<T: PartialEq + Clone>(rows: &mut Vec<T>, v: &T) -> Result<(), StoreError> {
+        if rows.contains(v) {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        rows.push(v.clone());
+        Ok(())
     }
 
     /// 自動 commit の 1 文として、`pick` が選ぶ表へ 1 行足す。
     async fn push_row(&self, pick: fn(&mut State) -> &mut Vec<Vec<u8>>, p: &[u8]) {
         yield_once().await;
         pick(&mut self.state.lock().expect("lock")).push(p.to_vec());
+    }
+
+    fn has_principal(&self, p: &[u8]) -> bool {
+        let s = self.state.lock().expect("lock");
+        s.principals.iter().any(|x| x == p)
     }
 
     async fn redeem(
@@ -96,6 +121,12 @@ impl Invitations {
     ) -> Result<(), StoreError> {
         let (change, records) = redemption.into_parts();
         let principal = change.principal().as_bytes().to_vec();
+        let cred = change
+            .first_credential()
+            .credential_id()
+            .as_bytes()
+            .to_vec();
+        let state_id = change.state().as_bytes().to_vec();
         let injected = Err(StoreError::Unknown);
         if !self.autocommit {
             // 1 往復で全部を適用する。注入では何も残さない。
@@ -111,10 +142,24 @@ impl Invitations {
             if stop.is_some() {
                 return injected;
             }
+            let contact = s.invitations[row].contact.clone();
+            let duplicated = s.principals.contains(&principal)
+                || s.credential_ids.contains(&cred)
+                || s.states.contains(&state_id)
+                || contact
+                    .as_ref()
+                    .is_some_and(|c| s.used_contacts.iter().any(|u| u == c.comparison_key()));
+            if duplicated {
+                return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+            }
             s.invitations[row].consumed = true;
             s.principals.push(principal.clone());
             s.credentials.push(principal.clone());
-            if s.invitations[row].has_contact {
+            s.credential_ids.push(cred);
+            s.states.push(state_id);
+            if let Some(c) = contact {
+                s.used_contacts.push(c.comparison_key().to_owned());
+                s.stored.push((principal.clone(), c.as_str().to_owned()));
                 s.contacts.push(principal.clone());
             }
             s.roles.push(principal.clone());
@@ -124,22 +169,30 @@ impl Invitations {
         }
         // 文 1: 消費。
         yield_once().await;
-        let has_contact = self.consume(change.invitation(), now_ms)?;
+        let contact = self.consume(change.invitation(), now_ms)?;
         if stop == Some(RedeemInjection::AfterConsume) {
             return injected;
         }
-        // 文 2: 本人。
+        // 文 2: 本人（一意の違反はその文で拒否し、前の文は残る）。
+        if self.has_principal(&principal) {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
         self.push_row(|s| &mut s.principals, &principal).await;
         if stop == Some(RedeemInjection::AfterPrincipal) {
             return injected;
         }
         // 文 3: credential。
+        Self::unique(&mut self.state.lock().expect("lock").credential_ids, &cred)?;
         self.push_row(|s| &mut s.credentials, &principal).await;
         if stop == Some(RedeemInjection::AfterCredential) {
             return injected;
         }
         // 文 4: 連絡先（あれば）。
-        if has_contact {
+        if let Some(c) = contact {
+            let key = c.comparison_key().to_owned();
+            Self::unique(&mut self.state.lock().expect("lock").used_contacts, &key)?;
+            let row = (principal.clone(), c.as_str().to_owned());
+            self.state.lock().expect("lock").stored.push(row);
             self.push_row(|s| &mut s.contacts, &principal).await;
         }
         if stop == Some(RedeemInjection::AfterContact) {
@@ -151,6 +204,7 @@ impl Invitations {
             return injected;
         }
         // 文 6: 冪等の記録。
+        Self::unique(&mut self.state.lock().expect("lock").states, &state_id)?;
         self.push_row(|s| &mut s.attempts, &principal).await;
         if stop == Some(RedeemInjection::AfterAttempt) {
             return injected;
@@ -222,7 +276,7 @@ impl InvitationSeed for Invitations {
             secret: SecretString::new(invitation.secret().expose().to_owned()),
             consumed: false,
             expires_at_ms,
-            has_contact: false,
+            contact: None,
         });
         std::future::ready(Ok(()))
     }
@@ -232,14 +286,14 @@ impl InvitationContactSeed for Invitations {
     fn seed_invitation_with_contact(
         &self,
         invitation: &PresentedInvitation,
-        _contact: &Contact,
+        contact: &Contact,
         expires_at_ms: i64,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.state.lock().expect("lock").invitations.push(Row {
             secret: SecretString::new(invitation.secret().expose().to_owned()),
             consumed: false,
             expires_at_ms,
-            has_contact: true,
+            contact: Some(contact.clone()),
         });
         std::future::ready(Ok(()))
     }
@@ -257,6 +311,15 @@ impl InvitationInterruptedRedeem for Invitations {
 }
 
 impl InvitationReadBack for Invitations {
+    async fn read_redeemed_contact(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<Option<String>, StoreError> {
+        let s = self.state.lock().expect("lock");
+        let stored = s.stored.iter().find(|(p, _)| p == principal.as_bytes());
+        Ok(stored.map(|(_, v)| v.clone()))
+    }
+
     fn count_redemption_effects(
         &self,
         principals: &[PrincipalId],
@@ -315,17 +378,22 @@ fn m6_1_is_detected_by_injection_case() {
     assert_eq!(
         detection(m6_1, M6_1.targets),
         Detection::Detected {
-            failed: vec!["ADB-6/injection", "AUDB-53/injection-retry"]
+            failed: vec![
+                "ADB-6/injection",
+                "AUDB-53/injection-retry",
+                "AUDB-15/redeem-duplicate-rolls-back",
+                "AUDB-15/redeem-contact-case-variant"
+            ]
         }
     );
     let r = run(m6_1);
-    assert_eq!((r.executed(), r.failed()), (5, 2));
+    assert_eq!((r.executed(), r.failed()), (7, 4));
 }
 
 #[test]
 fn tx_store_passes_and_is_undetected_as_mutant() {
     let r = run(tx);
-    assert_eq!((r.executed(), r.failed()), (5, 0));
+    assert_eq!((r.executed(), r.failed()), (7, 0));
     assert_eq!(
         detection(tx, M6_1.targets),
         Detection::Undetected { failed: vec![] }
@@ -338,7 +406,12 @@ fn concurrent_case_alone_does_not_detect_m6_1() {
     assert_eq!(
         detection(m6_1, &["ADB-6/concurrent"]),
         Detection::Undetected {
-            failed: vec!["ADB-6/injection", "AUDB-53/injection-retry"]
+            failed: vec![
+                "ADB-6/injection",
+                "AUDB-53/injection-retry",
+                "AUDB-15/redeem-duplicate-rolls-back",
+                "AUDB-15/redeem-contact-case-variant"
+            ]
         }
     );
 }
@@ -349,7 +422,12 @@ fn contact_concurrent_case_alone_does_not_detect_m6_1() {
     assert_eq!(
         detection(m6_1, &["AUDB-53/concurrent"]),
         Detection::Undetected {
-            failed: vec!["ADB-6/injection", "AUDB-53/injection-retry"]
+            failed: vec![
+                "ADB-6/injection",
+                "AUDB-53/injection-retry",
+                "AUDB-15/redeem-duplicate-rolls-back",
+                "AUDB-15/redeem-contact-case-variant"
+            ]
         }
     );
 }

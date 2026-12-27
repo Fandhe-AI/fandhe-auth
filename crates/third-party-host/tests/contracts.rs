@@ -51,6 +51,10 @@ impl PrincipalSeed for UnderTest {
 }
 
 impl PrincipalContactProbe for UnderTest {
+    async fn stored_contact(&self, principal: &PrincipalId) -> Result<Option<String>, StoreError> {
+        self.0.stored_contact(principal)
+    }
+
     async fn count_contact_holders(
         &self,
         contact: &Contact,

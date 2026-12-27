@@ -50,12 +50,19 @@ enum Mode {
     WrongRejection,
     /// 準備が成否不明。
     SeedUnknown,
+    /// 一意を比較用キーでなく元の値で判定する。
+    RawValueUniqueness,
+    /// 元の値の代わりに小文字化した値を保存する。
+    StoresLowercased,
+    /// 保存先の一意は元の値だけで、比較用キーの重複は割り込みの前に読んで判定する。
+    RawConstraintKeyCheckThenAct,
 }
 
 #[derive(Default)]
 struct State {
     principals: Vec<Vec<u8>>,
-    contacts: Vec<(Vec<u8>, Contact)>,
+    /// 本人・保存した値・比較用キー。
+    contacts: Vec<(Vec<u8>, String, String)>,
 }
 
 struct Fake {
@@ -92,6 +99,19 @@ impl PrincipalSeed for Fake {
 }
 
 impl PrincipalContactProbe for Fake {
+    fn stored_contact(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send {
+        let s = self.state.lock().unwrap();
+        let stored = s
+            .contacts
+            .iter()
+            .find(|(p, _, _)| p.as_slice() == principal.as_bytes())
+            .map(|(_, v, _)| v.clone());
+        std::future::ready(Ok(stored))
+    }
+
     fn count_contact_holders(
         &self,
         contact: &Contact,
@@ -101,8 +121,8 @@ impl PrincipalContactProbe for Fake {
         let n = s
             .contacts
             .iter()
-            .filter(|(p, c)| {
-                c == contact && principals.iter().any(|q| q.as_bytes() == p.as_slice())
+            .filter(|(p, v, _)| {
+                v == contact.as_str() && principals.iter().any(|q| q.as_bytes() == p.as_slice())
             })
             .count();
         std::future::ready(Ok(n))
@@ -116,16 +136,35 @@ impl PrincipalStore for Fake {
     ) -> Result<(), StoreError> {
         let (r, _records) = registration.into_parts();
         let key = r.principal().as_bytes().to_vec();
-        let taken = |s: &State| {
-            s.contacts
-                .iter()
-                .any(|(p, c)| *p == key || c.comparison_key() == r.contact().comparison_key())
+        let raw = self.mode == Mode::RawValueUniqueness;
+        let stored = if self.mode == Mode::StoresLowercased {
+            r.contact().as_str().to_ascii_lowercase()
+        } else {
+            r.contact().as_str().to_owned()
         };
+        let unique = if raw {
+            r.contact().as_str()
+        } else {
+            r.contact().comparison_key()
+        }
+        .to_owned();
+        let taken = |s: &State| s.contacts.iter().any(|(p, _, u)| *p == key || *u == unique);
         let reject = if self.mode == Mode::WrongRejection {
             Rejection::AlreadyConsumed
         } else {
             Rejection::AlreadyRegistered
         };
+        if self.mode == Mode::RawConstraintKeyCheckThenAct {
+            let seen_taken = taken(&self.state.lock().unwrap());
+            yield_once().await;
+            let mut s = self.state.lock().unwrap();
+            let raw_taken = s.contacts.iter().any(|(p, v, _)| *p == key || *v == stored);
+            if seen_taken || raw_taken {
+                return Err(StoreError::Rejected(reject));
+            }
+            s.contacts.push((key, stored, unique));
+            return Ok(());
+        }
         if self.mode == Mode::CheckThenAct {
             let seen_taken = taken(&self.state.lock().unwrap());
             yield_once().await;
@@ -136,14 +175,14 @@ impl PrincipalStore for Fake {
                 .lock()
                 .unwrap()
                 .contacts
-                .push((key, r.contact().clone()));
+                .push((key, stored, unique));
             return Ok(());
         }
         let mut s = self.state.lock().unwrap();
         if self.mode != Mode::NoUniqueness && taken(&s) {
             return Err(StoreError::Rejected(reject));
         }
-        s.contacts.push((key, r.contact().clone()));
+        s.contacts.push((key, stored, unique));
         Ok(())
     }
 
@@ -164,9 +203,29 @@ fn run(mode: Mode) -> TableRun {
 }
 
 #[test]
-fn correct_store_passes_both_cases() {
+fn correct_store_passes_all_cases() {
     let r = run(Mode::Correct);
-    assert_eq!((r.executed(), r.failed()), (2, 0));
+    assert_eq!((r.executed(), r.failed()), (3, 0));
+}
+
+/// 落ちるのは変種を出す同時と変種の 2 件。
+#[test]
+fn raw_value_uniqueness_is_detected_by_the_variant_cases() {
+    let r = run(Mode::RawValueUniqueness);
+    assert_eq!((r.executed(), r.failed()), (3, 2));
+}
+
+/// 逐次に出すケースは通り、割り込みが決まっている同時のケースだけが落ちる。
+#[test]
+fn raw_constraint_with_key_check_then_act_is_detected_by_the_concurrent_case() {
+    let r = run(Mode::RawConstraintKeyCheckThenAct);
+    assert_eq!((r.executed(), r.failed()), (3, 1));
+}
+
+#[test]
+fn storing_the_lowercased_value_is_detected_by_the_case_variant_case() {
+    let r = run(Mode::StoresLowercased);
+    assert_eq!((r.executed(), r.failed()), (3, 1));
 }
 
 #[test]
@@ -186,7 +245,7 @@ fn wrong_rejection_is_detected() {
 
 #[test]
 fn unknown_seed_is_a_failure() {
-    assert_eq!(run(Mode::SeedUnknown).failed(), 2);
+    assert_eq!(run(Mode::SeedUnknown).failed(), 3);
 }
 
 /// 本人の全ての表を入口で流す（TASK-718 2/10）。

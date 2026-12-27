@@ -14,20 +14,37 @@ use sqlx::PgPool;
 use crate::invitation::{CHANGE_RECORDS_SCHEMA, PRINCIPALS_SCHEMA};
 use crate::session::kind_name;
 
+/// `contact` 列の形の CHECK の式。`Contact::new` が受ける 2 つの形（メールアドレス・E.164 の電話番号）と同じ集合にする。
+macro_rules! contact_form {
+    () => {
+        "(length(contact) <= 254 AND contact ~ \
+        '^[a-zA-Z0-9.!#$%&''*+/=?^_`{|}~-]+@[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\
+        ([.][a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$') \
+        OR contact ~ '^[+][1-9][0-9]{0,14}$'"
+    };
+}
+pub(crate) use contact_form;
+
 pub(crate) const CONTACT_PK: &str = "principal_contacts_principal_id_key";
 pub(crate) const CONTACT_UNIQUE: &str = "principal_contacts_contact_key";
 pub(crate) const ROLE_PK: &str = "principal_roles_principal_id_key";
 
 /// 連絡先は元の値を保存し、一意は比較用キーの列で守る。列には `Contact::comparison_key` を書き、CHECK で元の値との食い違いを拒否する
-/// （仮の案・人の確認待ち。TASK-253）。
+/// （仮の案・人の確認待ち。TASK-253）。元の値の CHECK は `Contact::new` が受ける形と長さに合わせる（食い違いは
+/// `principal_contract_pg` の境界の値で確かめる）。
 /// 時刻は UTC ミリ秒の整数（AUDB-16）。
-pub(crate) const CONTACTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_contacts (\
+pub(crate) const CONTACTS_SCHEMA: &str = concat!(
+    "CREATE TABLE IF NOT EXISTS principal_contacts (\
     principal_id bytea NOT NULL REFERENCES principals (principal_id), \
-    contact text COLLATE \"C\" NOT NULL CHECK (length(contact) > 0), \
+    contact text COLLATE \"C\" NOT NULL \
+    CONSTRAINT principal_contacts_contact_form CHECK (",
+    contact_form!(),
+    "), \
     contact_key text COLLATE \"C\" NOT NULL CHECK (contact_key = lower(contact)), \
     at_ms bigint NOT NULL, \
     CONSTRAINT principal_contacts_principal_id_key PRIMARY KEY (principal_id), \
-    CONSTRAINT principal_contacts_contact_key UNIQUE (contact_key))";
+    CONSTRAINT principal_contacts_contact_key UNIQUE (contact_key))"
+);
 
 pub(crate) const ROLES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal_roles (\
     principal_id bytea NOT NULL REFERENCES principals (principal_id), \

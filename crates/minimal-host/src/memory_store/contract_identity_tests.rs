@@ -46,6 +46,15 @@ impl principal::PrincipalSeed for MemoryStore {
 }
 
 impl principal::PrincipalContactProbe for MemoryStore {
+    async fn stored_contact(&self, principal: &PrincipalId) -> Result<Option<String>, StoreError> {
+        let state = self.lock()?;
+        Ok(state
+            .principals
+            .get(principal)
+            .and_then(|row| row.contact.as_ref())
+            .map(|c| c.as_str().to_owned()))
+    }
+
     async fn count_contact_holders(
         &self,
         contact: &Contact,
@@ -55,7 +64,7 @@ impl principal::PrincipalContactProbe for MemoryStore {
         Ok(principals
             .iter()
             .filter_map(|p| state.principals.get(p))
-            .filter(|row| row.contact.as_ref() == Some(contact))
+            .filter(|row| row.contact.as_ref().map(Contact::as_str) == Some(contact.as_str()))
             .count())
     }
 }

@@ -36,23 +36,51 @@ impl fmt::Debug for PrincipalId {
     }
 }
 
-/// 連絡先（メールアドレスを想定。仮称）。
+/// 連絡先（メールアドレスか電話番号。仮称）。種類は `@` の有無で決まり、2 つの形は重ならない。
 ///
 /// 配送に使う元の値（[`as_str`](Self::as_str)）と、一意性の比較用キー（[`comparison_key`](Self::comparison_key)）を分けて持つ。
-/// 元の値は書き換えない。受ける文字は ASCII の図形文字だけで、比較用キーは大文字を小文字にそろえる
-/// （LIFE-18 の変種を同じキーにするか落とす）。この正規化の方針は仮の案で人の確認待ち（TASK-253。決める人は利用者）。
-/// 一意は比較用キーで判定する。`==` は元の値の完全一致で、一意の判定に使わない。
+/// 元の値は書き換えない。受けるのは ASCII の 1 つの宛先の形だけで（[`new`](Self::new)）、比較用キーは大文字を小文字にそろえる
+/// （LIFE-18 の変種を同じキーにするか落とす）。受ける形と正規化の方針は仮の案で人の確認待ち（TASK-253。決める人は利用者）。
+/// 一意は比較用キーで判定する。`==` は実装しない（元の値の一致を一意の判定と取り違えないため）。
 /// 個人情報なので `Debug` は値を出さず、`Display` は実装しない（SECR-23）。
-#[derive(Clone, PartialEq, Eq)]
+///
+/// 電話番号を登録できることは SMS のコードを有効にすることではない（AMTH-28〜32 は変わらない）。SMS を有効にしない構成で
+/// 電話番号だけを登録した本人は、確認コードを受け取れない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::Contact;
+/// fn f(a: Contact, b: Contact) -> bool { a == b }
+/// ```
+#[derive(Clone)]
 pub struct Contact {
     value: String,
     comparison_key: String,
 }
 
 impl Contact {
-    /// 空、または ASCII の図形文字（`!`〜`~`）でない文字を含む値は `None`。
+    /// 次のメールアドレスか電話番号の形に合わない値は `None`。値は切り詰めも書き換えもしない（形は仮の案で人の確認待ち）。
+    ///
+    /// メールアドレス（`@` を含む値）:
+    ///
+    /// - [WHATWG HTML の valid email address](https://html.spec.whatwg.org/multipage/input.html#valid-email-address):
+    ///   `@` はちょうど 1 個。前は atext（英数字と `` !#$%&'*+-/=?^_`{|}~ ``）と `.` の 1 文字以上。
+    ///   後ろは `.` でつないだラベルで、各ラベルは英数字とハイフンの 1〜63 文字、先頭と末尾は英数字。
+    /// - 全体で 254 文字まで（RFC 3696 の Errata 1690）。
+    ///
+    /// 電話番号（`@` を含まない値。E.164 の国際形式）: `+` の後に ASCII の数字だけで、先頭の数字は 1〜9、数字は 15 桁まで。
+    /// 桁数の下限は決めていない（1 桁以上を受ける）。比較用キーは元の値と同じ。
+    ///
+    /// 国ごとの番号計画は見ない（国内の先頭の 0 を残した値と除いた値は、別の連絡先になる）。
+    /// 正規の E.164 にしてから渡すのは呼び出し側の義務。
+    ///
+    /// 空白・制御文字・非 ASCII・カンマ・セミコロン・山括弧・引用符・丸括弧を含む値は、どちらの形にも合わない。
     pub fn new(value: String) -> Option<Self> {
-        if value.is_empty() || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        let valid = if value.contains('@') {
+            is_single_address(&value)
+        } else {
+            is_phone_number(&value)
+        };
+        if !valid {
             return None;
         }
         let comparison_key = value.to_ascii_lowercase();
@@ -71,6 +99,35 @@ impl Contact {
     pub fn comparison_key(&self) -> &str {
         &self.comparison_key
     }
+}
+
+/// [`Contact::new`] の電話番号の形の検査。
+fn is_phone_number(value: &str) -> bool {
+    const MAX_DIGITS: usize = 15;
+    value.strip_prefix('+').is_some_and(|digits| {
+        digits.len() <= MAX_DIGITS
+            && digits.bytes().next().is_some_and(|b| b != b'0')
+            && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// [`Contact::new`] のメールアドレスの形の検査。
+fn is_single_address(value: &str) -> bool {
+    const MAX_ADDRESS: usize = 254;
+    const MAX_LABEL: usize = 63;
+    let atext_or_dot = |b: u8| b.is_ascii_alphanumeric() || b".!#$%&'*+-/=?^_`{|}~".contains(&b);
+    let label = |l: &str| {
+        let b = l.as_bytes();
+        b.len() <= MAX_LABEL
+            && b.first().is_some_and(u8::is_ascii_alphanumeric)
+            && b.last().is_some_and(u8::is_ascii_alphanumeric)
+            && b.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'-')
+    };
+    // 2 個目の `@` はラベルの文字に無いので、後ろ側の検査で落ちる。
+    value.len() <= MAX_ADDRESS
+        && value.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty() && local.bytes().all(atext_or_dot) && domain.split('.').all(label)
+        })
 }
 
 impl fmt::Debug for Contact {

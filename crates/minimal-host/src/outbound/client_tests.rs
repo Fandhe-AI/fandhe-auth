@@ -1,6 +1,7 @@
 //! 試験専用クライアントに固有の試験（送らずに拒む形・構築の拒否・応答の形・検証の失敗）。〔モック〕。
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
@@ -38,6 +39,15 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
             return value;
         }
         thread::park();
+    }
+}
+
+/// `ConnectionOutbound` の扱いを見るためだけに、試験の中で `OutboundHttp` の形にする。
+struct Port(TestOutboundClient);
+
+impl OutboundHttp for Port {
+    async fn send(&self, req: OutboundRequest) -> Result<OutboundResponse, OutboundError> {
+        self.0.send(req).await
     }
 }
 
@@ -326,7 +336,7 @@ fn scoped_client_rejects_a_redirect_without_resending() {
             [from.as_str(), location.as_str()],
         )
         .expect("allowlist");
-        let client = TestOutboundClient::new(&settings).expect("client");
+        let client = Port(TestOutboundClient::new(&settings).expect("client"));
         let scoped = ConnectionOutbound::new(&allowlist, &client);
 
         let mut request = OutboundRequest::new(method, from);
@@ -345,6 +355,31 @@ fn scoped_client_rejects_a_redirect_without_resending() {
         let direct = OutboundRequest::new(OutboundMethod::Get, location);
         assert_eq!(block_on(scoped.send(direct)).map(|r| r.status()), Ok(200));
         assert_eq!(next.requests(), 1);
+    }
+}
+
+/// 接続先の固定がループバックでなければ、接続せずに `Denied`。
+#[test]
+fn a_non_loopback_address_is_denied() {
+    let ca = TestCa::generate("client test ca").expect("ca");
+    for address in [
+        "192.0.2.1:443",
+        "10.0.0.1:443",
+        "0.0.0.0:443",
+        "169.254.169.254:443",
+        "[2001:db8::1]:443",
+        "[::]:443",
+    ] {
+        let address: SocketAddr = address.parse().expect("address");
+        let settings = OutboundSettings::new(vec![ca.der().to_vec()])
+            .with_address(HOST, address)
+            .with_time_limit(Duration::from_millis(200));
+        let request = OutboundRequest::new(OutboundMethod::Get, format!("https://{HOST}/"));
+        assert_eq!(
+            send(&settings, request).err(),
+            Some(OutboundError::Denied),
+            "{address}"
+        );
     }
 }
 

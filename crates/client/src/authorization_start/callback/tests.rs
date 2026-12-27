@@ -13,7 +13,9 @@ use super::super::provider_metadata::{
 };
 use super::super::request_values::{RandomFailed, RandomSource, at_hash, base64url};
 use super::super::tests::FixedClock;
-use super::super::{AuthorizationSettings, AuthorizationStarter, StartedAuthorization};
+use super::super::{
+    AuthorizationRedirect, AuthorizationSettings, AuthorizationStarter, StartedAuthorization,
+};
 use super::*;
 
 mod browser_binding;
@@ -22,6 +24,7 @@ mod mismatched_callbacks;
 mod normal_callbacks;
 mod rejection_labels;
 mod state_reuse;
+mod two_tabs;
 use crate::thin_verifier::{
     AllowedAlg, ClaimSet, DecodedJws, ExpectedAudience, IatFutureTolerance, JwkEntry, PolicyKind,
     SignatureRejected, ThinJwsVerifyPort, VerifierPolicy, check_claims, check_header, select_key,
@@ -126,9 +129,13 @@ fn start<const N: usize>() -> [StartedAuthorization; N] {
     std::array::from_fn(|_| starter.start(&random, &FakeSha, &CLOCK).unwrap())
 }
 
-/// 認可要求の URL の引数（対象の値は符号化されない文字だけ）。
 fn param(started: &StartedAuthorization, name: &str) -> String {
-    let (_, query) = started.redirect.expose().split_once('?').unwrap();
+    redirect_param(&started.redirect, name)
+}
+
+/// 認可要求の URL の引数（対象の値は符号化されない文字だけ）。
+fn redirect_param(redirect: &AuthorizationRedirect, name: &str) -> String {
+    let (_, query) = redirect.expose().split_once('?').unwrap();
     query
         .split('&')
         .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))

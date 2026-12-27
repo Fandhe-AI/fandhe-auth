@@ -9,6 +9,14 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-minimal-host` の `TestOutboundClient` は `OutboundHttp` を実装せず、固有メソッド `send` を持つ形になった。固定の接続先がループバックでなければ `Denied` を返す（`TASK-401`・`HOST-7`・`HOST-8`。印の要否は人の確認待ち）。
+  移行: 契約テストの入口に渡すときは、`OutboundHttp` を実装した自分の型で包む。Plugin に渡すときは `TestPluginOutboundClient` を使う。
+- **破壊的変更**: `fandhe-auth-minimal-host` の応答しない受け口の契約テスト（`run_stalled_peer_contract`・`assert_stalled_peer_contract`）に、生存確認の到着の間隔と、打ち切り後の再送の遅れの確かめを足した（`TASK-401` 6/8・`HOST-7`・`LIB-12`）。`StalledPeerViolation` に `HeartbeatFailed`・`HeartbeatIntervalExceeded`・`ResendDelayed`、`StalledPeerReport` に `heartbeats`・`longest_heartbeat_interval`・`resent_attempts`・`longest_resend_delay` を追加した。値は試験の値（提案）。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
+  移行: この入口を流す実装は、応答しない宛先への送出が残っていても、ほかの宛先への送出と再送を待たせない。流さなければ変更は不要。
+- **破壊的変更**: `fandhe-auth-db-tests` に、完了に使う復旧セッションの条件の表 `contract::recovery_flow::session_condition_cases`（2 件）と、`contract::invitation::cases` の重複の巻き戻しのケース `AUDB-15/redeem-duplicate-rolls-back` を追加した。`suite::recovery_flow` は新しい表を流し、`recovery_flow::SUITE` は 12 件になった（`TASK-718`・`LIB-12`・`AUDB-15`・`AUDB-54`）。
+  移行: `RecoveryFlowSeed` は `other_session` を有効な通常のスコープのセッションとして置く。復旧の完了は本人と復旧のスコープを条件にする。招待の受諾は本人 ID・credential ID・連絡先・`state` の重複を `AlreadyRegistered` で拒み、全体を巻き戻す。
+- **破壊的変更**: `fandhe-auth-db-tests` に表 `contract::session::session_write_record_cases`（3 件）と trait `SessionRecordFailure`（仮称）を追加し、`suite::session` の表と境界（`SessionRecordFailure`）に入れた（`TASK-718`・`LIB-12`・`HOST-11`・`HOST-12`）。
+  移行: 契約テストを流す型に、記録の保存だけが失敗する `insert_session`・`assign_session_scope` の試験専用の口 `SessionRecordFailure` を実装する（表を単独で流す場合は `SessionIssuanceReadBack` も要る）。`insert_session`・`assign_session_scope` は渡された記録を状態と同じ単位で書く。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::RecoveryCodeReissue::new` が、本人と時刻の代わりに `ActingSessionCondition` と復旧コードを受ける形になった。`RecoveryCodeStore::reissue_recovery_codes` の実装には、操作中のセッションの条件を発行と同じ原子的な操作の中で確かめる義務が増える（`TASK-236`・`SESS-38`・`AUDB-49`・`D-2026-12-26-1` の (3)(l)）。
   移行: 呼び出し側は `ActingSessionCondition` を渡す。実装側は、同じトランザクションの中で条件を確かめ（値の入れ替え・失効と直列化する）、満たさなければ識別部の衝突より先に `StoreError::Rejected(Rejection::AlreadyConsumed)` を返して何も変えない。
 - **破壊的変更**: `fandhe-auth-db-tests` の `contract::recovery_code::reissue_cases` と `suite` の復旧コードの入口に、`SessionStore` などの境界が増えた。表 `reissue_condition_cases`（3 件）と trait `RecoveryCodeRecordReadBack` を追加した（`TASK-236`・`LIB-12`）。
@@ -226,8 +234,8 @@
   公開の型 `AuditConfirmation`・`AuditConfirmationId`・`AuditConfirmationMethod` と、`NewAuditEntry::with_confirmation`・`confirmation()` を足した。型と口の追加は互換を保つが、
   契約テスト `AUDB-50/fields`・`AUDB-50/missing` の期待が確認の欄まで厳しくなる（`LIB-12`）。
   移行: 監査の保存の実装は確認の 3 項目を保存して読み返せるようにする（3 項目はそろうか全て無し）。`fandhe-auth-db-tests` の `ReadBackAuditEntry` にも `with_confirmation`・`confirmation()` を足した。
-- **破壊的変更**: `fandhe-auth-core` の `db_contract::Contact` が受ける値と、連絡先の一意の判定を変えた（`TASK-253` 1/4・`LIFE-18`）。`Contact::new` は ASCII の図形文字だけを受ける（非 ASCII は `None`）。`as_str()` は渡した値のままで、一意の比較用キー `comparison_key()`（大文字を小文字にそろえた値）を足した。この正規化の方針は仮の案で人の確認待ち。非 ASCII の連絡先は登録できない。
-  移行: 連絡先の一意は `comparison_key()` で判定し、保存・配送には `as_str()` を使う。保存済みの連絡先のうち比較用キーが重なる行と非 ASCII の行は、自動で統合や削除をせず、組込み先の人が扱う（`LIFE-19`）。試験専用の PostgreSQL 参照実装は比較用キーの列を足したが、既存の表には足さない。
+- **破壊的変更**: `fandhe-auth-core` の `db_contract::Contact` が受ける値と、連絡先の一意の判定を変えた（`TASK-253` 1/4・`LIFE-18`）。`Contact::new` は ASCII の 1 つの宛先の 2 つの形だけを受け、ほかは `None`（非 ASCII・カンマや山括弧を含む値など）。2 つの形は、メールアドレス（WHATWG HTML の valid email address で、全体 254 文字まで）と、電話番号（E.164 の国際形式。`+` の後に数字だけで、先頭は 1〜9、15 桁まで。桁数の下限は決めていない）。`PartialEq`・`Eq` の実装を外した。`as_str()` は渡した値のままで、一意の比較用キー `comparison_key()`（大文字を小文字にそろえた値）を足した。受ける形と正規化の方針は仮の案で人の確認待ち。`fandhe-auth-db-tests` は `PrincipalContactProbe` に `stored_contact` を足し、`InvitationReadBack` に `read_redeemed_contact` を足した。`contract::principal::cases` にケース `AUDB-49/contact-unique-case-variant` を、`contract::invitation::cases` にケース `AUDB-15/redeem-contact-case-variant` を足し、`AUDB-49/contact-unique-concurrent` は大文字小文字の変種を混ぜて保存した値を読み返す形にした（`LIB-12`）。電話番号を登録できることは SMS のコードを有効にすることではなく（`AMTH-28`〜`32` は変わらない）、SMS を有効にしない構成で電話番号だけを登録した本人は確認コードを受け取れない。
+  移行: 連絡先の一意は `comparison_key()` で判定し、保存・配送には `as_str()` を使う。`==` は `as_str()` か `comparison_key()` の比較に書き換える。契約テストを流す実装は `stored_contact` と `read_redeemed_contact`（どちらも保存した値をそのまま返す）を足す。保存済みの連絡先のうち比較用キーが重なる行と新しい形に合わない行は、自動で統合や削除をせず、組込み先の人が扱う（`LIFE-19`）。新しい形に合わない連絡先を持つ未消費の招待は完了できない（`Unknown`）ので、合う連絡先で発行し直す。試験専用の PostgreSQL 参照実装は比較用キーの列と、連絡先の 2 つの表の形の CHECK を足したが、既存の表には足さない。`Contact::new` は国ごとの番号計画を見ない（国内の先頭の 0 を残した `+81090…` と `+8190…` は別の値になる）。正規の E.164 にしてから渡すのは呼び出し側の義務。
 - **破壊的変更**: `fandhe-auth-core` の `InvitationStore::redeem_invitation` は、連絡先の無い招待を消費せず `Rejection::AlreadyConsumed` で拒否する（`IDLK-26`・`TASK-253`）。
   シグネチャは同じだが契約が厳しくなり、契約テストにケース `IDLK-26/registration-without-contact` を足した。
   移行: 連絡先の無い未消費の招待は完了できなくなるので、連絡先つきで発行し直す。試験の準備は連絡先つきの口（`InvitationContactSeed`）へ移す。

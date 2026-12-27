@@ -3,7 +3,9 @@
 //! 受け入れ条件「連絡先が一意である」（#840）の分で、範囲外ではない。流す `contract::principal`・`PgPrincipalStore`・
 //! `install_principal_schema` は main に既にあり、この変更はテストの追加だけである。
 
-use fandhe_auth_adapter_pg::{PgPrincipalStore, install_principal_schema};
+use fandhe_auth_adapter_pg::{
+    PgPrincipalStore, install_invitation_schema, install_principal_schema,
+};
 use fandhe_auth_core::db_contract::{
     ChangeKind, Contact, ContactRegistration, PrincipalId, PrincipalStore, Recorded, Rejection,
     RoleAssignment, StoreError,
@@ -46,6 +48,20 @@ impl PrincipalSeed for Store {
 }
 
 impl PrincipalContactProbe for Store {
+    fn stored_contact(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send {
+        let id = principal.as_bytes().to_vec();
+        async move {
+            sqlx::query_scalar("SELECT contact FROM principal_contacts WHERE principal_id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)
+        }
+    }
+
     fn count_contact_holders(
         &self,
         contact: &Contact,
@@ -99,11 +115,11 @@ async fn contact_unique_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (2, 0));
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
     // 参照実装に固有の確認: どの連絡先も 1 行だけ。
     let dup: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM (SELECT contact FROM principal_contacts GROUP BY contact HAVING count(*) > 1) d",
+        "SELECT count(*) FROM (SELECT contact_key FROM principal_contacts GROUP BY contact_key HAVING count(*) > 1) d",
     )
     .fetch_one(&pool)
     .await
@@ -128,6 +144,120 @@ async fn contact_unique_cases_pass_on_reference_impl() {
         register(&ids[1], "Variant@EXAMPLE.test").await,
         Err(StoreError::Rejected(Rejection::AlreadyRegistered))
     );
+
+    // 列の CHECK は、`Contact::new` が受ける値だけを受ける。境界の値を両方の表に通して受理を比べる。
+    install_invitation_schema(&pool)
+        .await
+        .expect("invitation schema");
+    let probe = PrincipalId::new(vec![0xD3; 4]).expect("id");
+    store.seed_principal(&probe).await.expect("seed");
+    let label = "d".repeat(63);
+    let longest = format!("{}@{label}.{label}.{label}", "a".repeat(62));
+    assert_eq!(longest.len(), 254);
+    let mut values: Vec<String> = [
+        "",
+        "a",
+        "a@",
+        "@x.test",
+        "a@x.test",
+        "a@localhost",
+        ".a..b.@x.test",
+        "!#$%&'*+-/=?^_`{|}~.@x.test",
+        "a@b@x.test",
+        "a@x.test,b@y.test",
+        "a@x.test,",
+        "<a@x.test>",
+        "\"a\"@x.test",
+        "a;@x.test",
+        "a(c)@x.test",
+        "a\\b@x.test",
+        "a[b]@x.test",
+        "a:b@x.test",
+        "a@[192.0.2.1]",
+        "a@x.test.",
+        "a@.x.test",
+        "a@x..test",
+        "a@-x.test",
+        "a@x-.test",
+        "a@x_y.test",
+        "a@x-y.test",
+        "a b@x.test",
+        "a@x.test\n",
+        "\u{e9}@x.test",
+        "a@\u{e9}.test",
+        "+",
+        "+1",
+        "+0123",
+        "00811234",
+        "81901234",
+        "+12025550100",
+        "+123456789012345",
+        "+1234567890123456",
+        "+81 90",
+        "+81-90",
+        "+(81)90",
+        "++81",
+        "+81a",
+        "+81\n",
+        "+\u{ff11}",
+        "+81@x.test",
+    ]
+    .map(str::to_owned)
+    .into();
+    values.extend([
+        format!("a@{label}.test"),
+        format!("a@{label}d.test"),
+        longest.clone(),
+        format!("a{longest}"),
+    ]);
+    // 拒否は CHECK の違反（23514）で、その制約の名前であること。ほかの誤りを拒否に数えない。
+    let accepted = |result: Result<_, sqlx::Error>, constraint: &str, value: &str| match result {
+        Ok(_) => true,
+        Err(error) => {
+            let db = error.as_database_error().expect("database error");
+            assert_eq!(db.code().as_deref(), Some("23514"), "{value:?}");
+            assert_eq!(db.constraint(), Some(constraint), "{value:?}");
+            false
+        }
+    };
+    for value in &values {
+        let expected = Contact::new(value.clone()).is_some();
+        let inserted = sqlx::query(
+            "INSERT INTO principal_contacts (principal_id, contact, at_ms, contact_key) \
+        VALUES ($1, $2, 1, lower($2 COLLATE \"C\"))",
+        )
+        .bind(probe.as_bytes())
+        .bind(value)
+        .execute(&pool)
+        .await;
+        assert_eq!(
+            accepted(inserted, "principal_contacts_contact_form", value),
+            expected,
+            "{value:?}"
+        );
+        sqlx::query("DELETE FROM principal_contacts WHERE principal_id = $1")
+            .bind(probe.as_bytes())
+            .execute(&pool)
+            .await
+            .expect("delete");
+        let inserted = sqlx::query(
+            "INSERT INTO invitations (secret_sha256, expires_at_ms, contact) VALUES ($1, 1, $2)",
+        )
+        .bind(vec![0xD4u8; 32])
+        .bind(value)
+        .execute(&pool)
+        .await;
+        assert_eq!(
+            accepted(inserted, "invitations_contact_form", value),
+            expected,
+            "{value:?}"
+        );
+        sqlx::query("DELETE FROM invitations WHERE secret_sha256 = $1")
+            .bind(vec![0xD4u8; 32])
+            .execute(&pool)
+            .await
+            .expect("delete");
+    }
 
     pool.close().await;
     running.stop().expect("stops");

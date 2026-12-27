@@ -148,10 +148,79 @@ fn contact_case_variants_share_a_key_and_keep_the_value() {
         let contact = new(variant);
         assert_eq!(contact.as_str(), variant);
         assert_eq!(contact.comparison_key(), lower.comparison_key());
-        assert!(contact != lower, "{variant}");
+        assert_ne!(contact.as_str(), lower.as_str(), "{variant}");
     }
-    // SMS の宛先の形も通る（`@` は必須にしない）。
-    assert_eq!(new("+810000000000").as_str(), "+810000000000");
+}
+
+/// 受ける形はメールアドレス（WHATWG の valid email address と全体 254 文字まで）か電話番号（E.164）。1 つの値に宛先は 1 つ。
+#[test]
+fn contact_accepts_only_a_single_address_within_the_limits() {
+    let label = "d".repeat(63);
+    let longest = format!("{}@{label}.{label}.{label}", "a".repeat(62));
+    assert_eq!(longest.len(), 254);
+    for good in [
+        "a@x.test".to_owned(),
+        "a@localhost".to_owned(),
+        ".a..b.@x.test".to_owned(),
+        "!#$%&'*+-/=?^_`{|}~.@x.test".to_owned(),
+        "a@x-y.test".to_owned(),
+        format!("a@{label}.test"),
+        longest.clone(),
+        "+1".to_owned(),
+        "+12025550100".to_owned(),
+        "+123456789012345".to_owned(),
+        // `@` があればメールの形で見る。
+        "+81@x.test".to_owned(),
+    ] {
+        let contact = Contact::new(good.clone()).expect("contact");
+        assert_eq!(contact.as_str(), good);
+        assert_eq!(contact.comparison_key(), good.to_ascii_lowercase());
+    }
+    for bad in [
+        format!("a{longest}"),
+        format!("a@{label}d.test"),
+        // `@` は 1 個。
+        "a".to_owned(),
+        "a@b@x.test".to_owned(),
+        // 電話番号の形から外れる値。
+        "+".to_owned(),
+        "+0123".to_owned(),
+        "00811234".to_owned(),
+        "81901234".to_owned(),
+        "+1234567890123456".to_owned(),
+        "+81 90".to_owned(),
+        "+81-90".to_owned(),
+        "+(81)90".to_owned(),
+        "++81".to_owned(),
+        "+81a".to_owned(),
+        "+81\n".to_owned(),
+        "+\u{ff11}".to_owned(),
+        "a@".to_owned(),
+        "@x.test".to_owned(),
+        // 複数の宛先・飾り。
+        "a@x.test,b@y.test".to_owned(),
+        "a@x.test,".to_owned(),
+        "a,b@x.test".to_owned(),
+        "<a@x.test>".to_owned(),
+        "\"a\"@x.test".to_owned(),
+        "a@x.test;".to_owned(),
+        "a;b@x.test".to_owned(),
+        "a(c)@x.test".to_owned(),
+        "a@x.test(c)".to_owned(),
+        "a\\b@x.test".to_owned(),
+        "a:b@x.test".to_owned(),
+        "a@[192.0.2.1]".to_owned(),
+        // ドメインのラベル。
+        "a@x.test.".to_owned(),
+        "a@.x.test".to_owned(),
+        "a@x..test".to_owned(),
+        "a@-x.test".to_owned(),
+        "a@x.-test".to_owned(),
+        "a@x-.test".to_owned(),
+        "a@x_y.test".to_owned(),
+    ] {
+        assert!(Contact::new(bad.clone()).is_none(), "{bad:?}");
+    }
 }
 
 /// LIFE-18 の変種を作る段で落とす。`Debug` に連絡先が出ない（SECR-23）。

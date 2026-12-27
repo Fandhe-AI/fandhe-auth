@@ -398,7 +398,11 @@ async fn invitation_redeem_on_postgres() {
             .expect("contact row");
     assert_eq!(stored, format!("F{r:016X}@MAIL.INVALID"));
 
-    // 直接書いた非 ASCII の行は、消費を `Unknown` で全体を巻き戻す（AUDB-28）。
+    // 直接書いた非 ASCII の行は、消費を `Unknown` で全体を巻き戻す（AUDB-28）。列の CHECK を外して作る。
+    sqlx::query("ALTER TABLE invitations DROP CONSTRAINT invitations_contact_form")
+        .execute(&pool)
+        .await
+        .expect("drop constraint");
     sqlx::query("UPDATE invitations SET contact = $1 WHERE expires_at_ms = 8000")
         .bind(format!("\u{e9}{r:016x}@mail.invalid"))
         .execute(&pool)
