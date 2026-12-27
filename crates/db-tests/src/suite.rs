@@ -43,7 +43,9 @@ use crate::contract::enrollment::EnrollmentSeed;
 use crate::contract::enrollment::grant::GrantStore;
 use crate::contract::enrollment::grant::injection::FirstPasskeyGrantInterrupted;
 use crate::contract::identity_link::boundary::{IdentityLinkInterrupted, IdentityLinkReadBack};
-use crate::contract::identity_link::unlink::IdentityLinkConditionSeed;
+use crate::contract::identity_link::unlink::{
+    IdentityLinkConditionSeed, IdentityLinkPasskeyRevocationSeed,
+};
 use crate::contract::invitation::issue::{
     InvitationInterleavedRevocation, InvitationInterruptedIssue, InvitationIssueReadBack,
 };
@@ -304,13 +306,14 @@ contracts! {
 
     fn identity_link / identity_link_report where [
         IdentityLinkStore + IdentityLinkInterrupted + IdentityLinkReadBack
-            + IdentityLinkConditionSeed
+            + IdentityLinkConditionSeed + IdentityLinkPasskeyRevocationSeed
     ] {
         identity_link::cases,
         identity_link::boundary::boundary_cases,
         identity_link::boundary::unlink_boundary_cases,
         identity_link::summary::summary_cases,
         identity_link::unlink::unlink_cases,
+        identity_link::unlink::unlink_revoked_passkey_cases,
     }
 
     fn invitation / invitation_report where [
