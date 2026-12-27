@@ -181,3 +181,35 @@ pub trait RecoveryFlowStore: Send + Sync {
 ### 実行したコマンド
 
 `cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`（19 件成功）、`cargo test -p fandhe-auth-adapter-pg --locked --features fault-injection --test recovery_flow_contract_pg -- --ignored`（1 件成功。5・2・3 件・不合格 0）。`make lint`・`make test`・`make check` はコミット前に実行した。
+
+## TASK-257 追記: 開始の契約テストを並行・割り込み・再発行との競合まで広げる（#8122）
+
+並行数と本人数（64 並列 × 10 本人）への引き上げは #8122 の記載による。spec への記録は確かめていない。ケース・口の名前は仮称で、人の確認待ち。
+
+| ケース | 見ること | 行 |
+| --- | --- | --- |
+| `AUDB-54/race-start-same-code` | 同じコードの開始 64 本で、本人ごとに受理 1 件（10 本人） | `LIFE-24`・`AUDB-12` |
+| `LIFE-28/start-vs-reissue` | 開始 63 本と再発行の同時。再発行の完了後の旧いコードの受理 0 件 | `LIFE-28` |
+| `LIFE-28/start-interleaved-reissue` | 確認の後に再発行を挟むと、旧いコードの開始は拒否 | `LIFE-28`・`AUDB-2` |
+| `LIFE-24/start-interleaved-start` | 確認の後に同じコードの開始を挟むと、成立は挟んだ 1 件 | `LIFE-24`・`AUDB-2` |
+
+- #8122 の「遅延」は、固定時間の待ちでなく割り込みの口と読んだ（相手が確定し終わるまで窓を開け、時間に依らない）。この読みは Claude の案で、人の確認待ち。
+- 挟まれた開始の `Retryable` は、余分な書き込みが無いことを確かめてから普通の開始を呼び直して判定する。
+
+### 変異の確認（PostgreSQL 参照実装。コミットしていない。戻した後の `src` の差分は 0）
+
+| 変異 | 不合格になった試験 |
+| --- | --- |
+| 本人のロックを外し、確認と無条件の更新を分ける | 64 並列、`start_race_cases` の 3 件、`recovery_start_concurrent_pg` の 3 件（逆順の試験を含む） |
+| 確認と書き込みを 2 つのトランザクションに分ける | 64 並列、`start-vs-reissue`、`start-interleaved-start`、同じ 3 件 |
+
+2 つ目の変異では `start-interleaved-reissue` が合格した。操作を先に始める口の形は、この分割を見分けない場合がある。
+`recovery_start_concurrent_pg` の不合格のうち他人のコードの試験は、変異が秘密部と本人の条件も外すことによる。
+
+### 残る限界
+
+- `start-vs-reissue` で成立した 1 件が再発行の前か後かは分からない。後の成立は割り込みのケースが落とす。
+- 口を正しい位置に挟まない実装は検知しきれない。複数プロセスの並行（`AUDB-15`）は実装の試験が持つ。
+- 競合で負けた側が残す余分な記録は、同時のケースでは見ない。
+- 偽・メモリ・参照実装の合格は、組込み先の合格にも行の確定にも数えない（`ACPT-7`）。
+- `security-auditor` の監査は未実施（実行環境でサブエージェントを起動できない）。

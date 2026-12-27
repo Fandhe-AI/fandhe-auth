@@ -1,5 +1,6 @@
 //! AUDB-54 の完了の失敗の注入・再試行・始め直しのケースを、試験専用の偽の実装で確かめる（TASK-621 3/6・4/6）。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもない。合格は組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
+//! 開始の割り込みの口と再発行は `recovery_flow_start_side`。
 //! 陰性対照は、各段を別々の確定にする・戻さない・注入が効かない・使ったコードが戻る・コードを使い切る・期限を見ない実装が不合格になること。
 
 use fandhe_auth_core::db_contract::{
@@ -19,6 +20,8 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
+
+mod recovery_flow_start_side;
 
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
@@ -79,6 +82,24 @@ enum Mode {
     RecoveryMarkBesideScope,
     /// スコープの保存を拒否と返しながら、復旧のセッションに通常のスコープを書く。
     RejectsButWidens,
+    /// 開始が確認の後に順番を譲り、条件付きで書く（正しい実装）。
+    CheckThenConditional,
+    /// 開始が確認の後に順番を譲り、確認し直さずに書く。
+    CheckThenUnconditional,
+    /// 割り込みの口でだけ、確認と書き込みが分かれる。
+    SplitOnlyInPort,
+    /// 挟まれた開始が何も書かず `Retryable` を返す（正しい実装）。
+    RetryableBeforeWrite,
+    /// 挟まれた開始が書いてから `Retryable` を返す。
+    WriteThenRetryable,
+    /// 再発行が旧い組を失効させない。
+    KeepOldCodesOnReissue,
+    /// 割り込みの口が、書き込みの後に操作を流す。
+    IneffectiveInterleave,
+    /// 割り込みの口が契約の操作を呼ばず常に拒否する。
+    RejectWithoutStart,
+    /// 開始が変更の記録を書かない。
+    NoStartRecord,
 }
 
 /// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
@@ -289,7 +310,9 @@ impl Fake {
         let stop = |p: StartInjection| at == Some(p) && self.mode != Mode::IgnoreStartInjection;
         let entry = (digest(s.session().expose()), s.expires_at_ms());
         let consumed = work.clone();
-        work.records += 1;
+        if self.mode != Mode::NoStartRecord {
+            work.records += 1;
+        }
         work.sessions.push(entry);
         let mut fail = |kept: Counts| {
             match self.mode {
@@ -319,8 +342,8 @@ impl RecoveryFlowStore for Fake {
         &self,
         start: Recorded<RecoveryStart>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        let r = self.start(start, None);
-        std::future::ready(r)
+        // poll されるまで何も書かない（同時の表で実行の順が効くようにする）。
+        self.start_call(start)
     }
 
     fn complete_recovery(
@@ -836,4 +859,79 @@ fn start_ignoring_principal_is_detected() {
     let r = rejection_table(Mode::StartIgnoresPrincipal);
     assert_eq!(failed_ids(&r), vec!["LIFE-24/start-other-principal"]);
     assert!(why(&r, "LIFE-24/start-other-principal").contains("accepted"));
+}
+
+fn start_race_table(mode: Mode) -> TableRun {
+    let r = run_table(mode, contract::recovery_flow::start_race_cases::<Fake>);
+    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+const VS_REISSUE: &str = "LIFE-28/start-vs-reissue";
+const WITH_REISSUE: &str = "LIFE-28/start-interleaved-reissue";
+const WITH_START: &str = "LIFE-24/start-interleaved-start";
+const SAME_CODE: &str = "AUDB-54/race-start-same-code";
+
+#[test]
+fn correct_start_stores_pass_the_race_tables() {
+    for mode in [
+        Mode::Correct,
+        Mode::CheckThenConditional,
+        Mode::RetryableBeforeWrite,
+    ] {
+        assert_eq!(failed_ids(&start_race_table(mode)), Vec::<&str>::new());
+        assert_eq!(failed_ids(&race_table(mode)), Vec::<&str>::new());
+        assert_eq!(failed_ids(&start_table(mode)), Vec::<&str>::new());
+    }
+}
+
+#[test]
+fn unconditional_update_after_the_check_is_detected() {
+    let r = race_table(Mode::CheckThenUnconditional);
+    assert!(why(&r, SAME_CODE).contains("success_count"));
+    let r = start_race_table(Mode::CheckThenUnconditional);
+    assert_eq!(failed_ids(&r), vec![VS_REISSUE, WITH_REISSUE, WITH_START]);
+}
+
+/// 割り込みの 2 件だけが落とす実装（64 並列と既存の表は通る）。
+#[test]
+fn split_only_between_check_and_write_is_detected_by_interleaving() {
+    assert!(failed_ids(&race_table(Mode::SplitOnlyInPort)).is_empty());
+    assert!(failed_ids(&start_table(Mode::SplitOnlyInPort)).is_empty());
+    let r = start_race_table(Mode::SplitOnlyInPort);
+    assert_eq!(failed_ids(&r), vec![WITH_REISSUE, WITH_START]);
+    assert!(why(&r, WITH_REISSUE).contains("old code not rejected"));
+    assert!(why(&r, WITH_START).contains("same code not rejected"));
+}
+
+#[test]
+fn write_before_retryable_is_detected() {
+    let r = start_race_table(Mode::WriteThenRetryable);
+    assert_eq!(failed_ids(&r), vec![WITH_REISSUE, WITH_START]);
+    assert!(why(&r, WITH_REISSUE).contains("state_changed by retryable"));
+}
+
+#[test]
+fn reissue_keeping_old_codes_is_detected() {
+    let r = start_race_table(Mode::KeepOldCodesOnReissue);
+    assert_eq!(failed_ids(&r), vec![VS_REISSUE, WITH_REISSUE]);
+}
+
+#[test]
+fn ineffective_interleave_and_blanket_rejection_are_detected() {
+    let r = start_race_table(Mode::IneffectiveInterleave);
+    assert_eq!(failed_ids(&r), vec![WITH_REISSUE, WITH_START]);
+    assert!(why(&r, WITH_REISSUE).contains("injection not effective"));
+
+    let r = start_race_table(Mode::RejectWithoutStart);
+    assert!(failed_ids(&r).contains(&WITH_START));
+    assert!(why(&r, WITH_START).contains("not accepted"));
+}
+
+#[test]
+fn start_without_a_change_record_is_detected() {
+    let r = start_table(Mode::NoStartRecord);
+    assert!(why(&r, "AUDB-54/start-control").contains("records"));
+    let r = race_table(Mode::NoStartRecord);
+    assert!(why(&r, SAME_CODE).contains("records"));
 }

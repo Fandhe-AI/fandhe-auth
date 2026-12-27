@@ -13,6 +13,7 @@ use fandhe_auth_core::db_contract::{
     RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome, ReinvitationRedemption,
     Rejection, SessionId, SessionScope, SessionStore, StoreError, TokenStore,
 };
+use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::recovery_flow;
 use fandhe_auth_secret::SecretString;
 
@@ -103,6 +104,21 @@ impl recovery_flow::RecoveryFlowInterruptedStart for MemoryStore {
             recovery_flow::StartInjection::BeforeCommit => RecoveryStartInjection::BeforeCommit,
         };
         self.begin_recovery(start, Some(at))
+    }
+}
+
+/// 確認と書き込みは 1 回のロックなので、挟む操作を先に終えてから契約の操作を呼ぶ。
+impl recovery_flow::RecoveryFlowInterleavedStart for MemoryStore {
+    async fn start_recovery_with_interleaved_change<'a>(
+        &'a self,
+        start: Recorded<RecoveryStart>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        change.await?;
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome: self.start_recovery(start).await,
+        })
     }
 }
 
@@ -455,6 +471,13 @@ fn idlk_16_recovery_started_session_scope() {
 #[test]
 fn audb_54_recovery_race() {
     run_table(recovery_flow::race_cases());
+}
+
+#[test]
+fn life_28_recovery_start_race() {
+    let table = recovery_flow::start_race_cases();
+    assert_eq!(table.len(), 3);
+    run_table(table);
 }
 
 // AUDB-68・ORST-16: 適用済みの番号を持たないので、台帳の記録を伴う完了は何も変えず Unknown を返す。

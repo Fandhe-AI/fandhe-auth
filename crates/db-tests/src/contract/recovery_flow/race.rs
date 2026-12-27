@@ -1,7 +1,8 @@
 //! 復旧の開始・完了の同時実行（TASK-621 6/6。AUDB-54）。
 //!
 //! 同じ復旧セッション、および同じ本人の別の復旧セッションから完了を同時に出しても成功はちょうど 1 件。
-//! 同じコードでの同時の開始も成功はちょうど 1 件。競争者の数は試験の値で要件の値ではない（AUDB-23）。
+//! 同じコードでの同時の開始も、本人ごとに成功はちょうど 1 件（LIFE-24・AUDB-12）。
+//! 競争者と本人の数は試験の値で要件の値ではない（AUDB-23）。
 //! 実際の割り込みは複数接続の実装でだけ起きる。ランタイムを持たない join は future を同時に poll するだけ。
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
 
@@ -19,8 +20,11 @@ use std::pin::Pin;
 const CASE_RACE_SAME: u8 = 0xC8;
 const CASE_RACE_TWO: u8 = 0xC9;
 const CASE_RACE_START: u8 = 0xCA;
-/// 同時の競争者の数（接続プールの待ちで飢えない範囲。試験の値）。
+/// 同時の完了の競争者の数（接続プールの待ちで飢えない範囲。試験の値）。
 const RACERS: u8 = 8;
+/// 同じコードで同時に出す開始の本数と、繰り返す本人の数（試験の値）。
+const START_RACERS: u8 = 64;
+const START_PRINCIPALS: usize = 10;
 const RACE_AT: i64 = NOW + 10;
 
 type Run<'a> = Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send + 'a>>;
@@ -139,24 +143,41 @@ fn race_start_same_code<S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowRe
     store: &S,
 ) -> CaseFuture<'_> {
     Box::pin(async move {
-        let fx = RecoveryFlowFixture::new(CASE_RACE_START, 0, 0);
-        let principal = fx.principal().ok_or("principal")?;
-        store
-            .seed_recovery_flow(fx.plan().ok_or("plan")?)
-            .await
-            .map_err(|_| "race-start: seed failed".to_owned())?;
-        let before = observe(store, &principal, "race-start").await?;
-        let mut futs: Vec<Run<'_>> = Vec::new();
-        for k in 0..RACERS {
-            let s = SessionId::new(runtime_hex(CASE_RACE_START, 0, 0xD0 + k)).ok_or("session")?;
-            let st = fx.start_with(0, &s, EXPIRES, NOW).ok_or("start")?;
-            futs.push(Box::pin(store.start_recovery(st)));
+        // 記録の件数は表全体の数なので、本人は 1 人ずつ順に回す。
+        for p in 0..START_PRINCIPALS {
+            let label = format!("race-start principal {p}");
+            let fx = RecoveryFlowFixture::new(CASE_RACE_START, 0, p);
+            let principal = fx.principal().ok_or("principal")?;
+            store
+                .seed_recovery_flow(fx.plan().ok_or("plan")?)
+                .await
+                .map_err(|_| format!("{label}: seed failed"))?;
+            let before = observe(store, &principal, &label).await?;
+            let mut futs: Vec<Run<'_>> = Vec::new();
+            for k in 0..START_RACERS {
+                let s = SessionId::new(runtime_hex(CASE_RACE_START, p, k)).ok_or("session")?;
+                let st = fx.start_with(0, &s, EXPIRES, NOW).ok_or("start")?;
+                futs.push(Box::pin(store.start_recovery(st)));
+            }
+            let results = join_all(futs).await;
+            let after = observe(store, &principal, &label).await?;
+            let mut bad = only_one_won(&results);
+            bad.extend(started_state(&before, &after));
+            finish(&label, bad)?;
+
+            let s =
+                SessionId::new(runtime_hex(CASE_RACE_START, p, START_RACERS)).ok_or("session")?;
+            let again = store
+                .start_recovery(fx.start_with(0, &s, EXPIRES, NOW).ok_or("start")?)
+                .await;
+            if !matches!(again, Err(StoreError::Rejected(_))) {
+                return Err(format!("{label}: used code not rejected"));
+            }
+            if observe(store, &principal, &label).await? != after {
+                return Err(format!("{label}: state_changed after reuse"));
+            }
         }
-        let results = join_all(futs).await;
-        let after = observe(store, &principal, "race-start").await?;
-        let mut bad = only_one_won(&results);
-        bad.extend(started_state(&before, &after));
-        finish("race-start", bad)
+        Ok(())
     })
 }
 

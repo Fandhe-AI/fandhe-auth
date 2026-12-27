@@ -9,6 +9,7 @@ mod common;
 
 use std::sync::Arc;
 
+use common::acting_change::drive_write_first;
 use common::rand_secret;
 use common::recovery_acting::standard_session;
 use fandhe_auth_adapter_pg::{
@@ -19,6 +20,7 @@ use fandhe_auth_core::db_contract::{
     PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
     RecoveryCodeStore, RecoveryFlowStore, RecoveryStart, Rejection, SessionId, StoreError,
 };
+use fandhe_auth_db_tests::contract::acting_change::InterleavedOperation;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
@@ -35,6 +37,8 @@ const CODES: u8 = 8;
 /// 他の本人として使う件数と、その分を置く本人の数。
 const FOREIGN_ATTEMPTS: usize = 100;
 const FOREIGN_PRINCIPALS: u8 = 13;
+/// 開始が最後に書き、再発行は触れない表を押さえて、開始を確定の前で止める。
+const START_GATE: &str = "LOCK TABLE session_change_records IN EXCLUSIVE MODE";
 /// 復旧セッションで再発行を試す回数。
 const REISSUE_ATTEMPTS: usize = 100;
 
@@ -368,5 +372,35 @@ async fn a_recovery_session_cannot_reissue_the_codes() {
         .expect("reissued");
     let revoked = revoked_of(&pool, 1).await;
     assert!(revoked == i64::from(CODES) - 1, "{revoked} revoked");
+    running.stop().expect("stops");
+}
+
+// AUDB-2・LIFE-28: 開始の書き込みが確定する前に出した再発行と同じコードの開始は、確定を待つ。
+// 先に操作を始める形は、確認と書き込みを 2 つのトランザクションに分けた実装を見分けないため。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn an_uncommitted_start_holds_back_a_reissue_and_a_same_code_start() {
+    let (running, pool) = setup().await;
+    install_session_schema(&pool).await.expect("session schema");
+    let old = seed(&pool, 2).await;
+    let flow = PgRecoveryFlowStore::new(pool.clone());
+
+    // 再発行: 開始が確定した後に、残りの 7 本を失効させて新しい組を置く。
+    let current = standard_session(&pool, &pid(1)).await;
+    let new = replacement_of_1();
+    let write = start(&flow, old[0].presented_by(1));
+    let operation: InterleavedOperation<'_> = Box::pin(reissue(&pool, current, &new));
+    let (started, reissued) = drive_write_first(&pool, START_GATE, write, operation).await;
+    assert!(started == Ok(()) && reissued == Ok(()));
+    assert!(used_and_sessions_of(&pool, 1).await == (1, 1));
+    assert!(revoked_of(&pool, 1).await == i64::from(CODES) - 1);
+
+    // 同じコードの開始: 後の開始は拒否され、成立は 1 件だけ。
+    let code = &old[usize::from(CODES)];
+    let write = start(&flow, code.presented_by(2));
+    let operation: InterleavedOperation<'_> = Box::pin(start(&flow, code.presented_by(2)));
+    let (first, second) = drive_write_first(&pool, START_GATE, write, operation).await;
+    assert!(first == Ok(()) && second == REJECTED);
+    assert!(used_and_sessions_of(&pool, 2).await == (1, 1));
     running.stop().expect("stops");
 }
