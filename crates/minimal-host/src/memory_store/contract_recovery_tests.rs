@@ -408,6 +408,11 @@ fn audb_54_recovery_start() {
 }
 
 #[test]
+fn recovery_start_rejection() {
+    run_table(recovery_flow::rejection_cases());
+}
+
+#[test]
 fn audb_54_recovery_complete() {
     run_table(recovery_flow::cases());
 }

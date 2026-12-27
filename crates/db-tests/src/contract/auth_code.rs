@@ -4,12 +4,16 @@
 //! セッションの失効後の交換と、書き込みの直前で止める競合は [`session_validity_cases`]（TASK-589 6/8。AUDB-11）。
 //! 別クライアントの提示の拒否は [`binding_mismatch_cases`]（TASK-609 5/8。AUDB-48・OPRV-32）。
 //! 交換の戻り値が発行時に結び付けた値と欄ごとに一致することは [`grant_reflection_cases`]（TASK-609 6/8。AUDB-48）。
+//! `redirect_uri`・PKCE の不一致と省略の拒否、同じ値の再保存の拒否は [`rejection_cases`]（TASK-718。OPRV-32・OPRV-34・AUDB-30）。
 //! 新しい口と表は仮称で人の確認待ち。変異 M3-1〜M3-3 は `tests/mutation/auth_code_m3.rs`。
 //! 未決（契約の doc のとおり）: 期限の後・セッション無効の後の再提示での失効と、拒否の種類。合否に入れない。
 //! 同時交換で負けた側が勝った側の発行物を失効させるかは人の確認待ちで、同時交換の合否に使わない。
 //! 失敗の理由は段の名前・試行の番号・件数だけで、値・jti・セッション値を出さない（SECR-23〜27）。
 
 pub mod injection;
+mod rejection;
+
+pub use rejection::rejection_cases;
 
 use super::pause::PauseGate;
 use super::session::SessionExpirySeed;
@@ -257,16 +261,17 @@ async fn seed<S: AuthCodeStore + SessionExpirySeed>(
     attempt: usize,
 ) -> Result<Seeded, String> {
     let grant = grant_for(tag, attempt).ok_or("grant")?;
-    seed_grant(store, tag, attempt, 0, grant).await
+    seed_grant(store, tag, attempt, 0, grant, SESSION_EXPIRES_MS).await
 }
 
-/// 指定のグラントでセッションとコードを置く。`salt_base` が違えば同じ試行でも別のセッション値・コードになる。
+/// 指定のグラントとセッションの期限でコードを置く。`salt_base` が違えば同じ試行でも別のセッション値・コードになる。
 async fn seed_grant<S: AuthCodeStore + SessionExpirySeed>(
     store: &S,
     tag: u8,
     attempt: usize,
     salt_base: u64,
     grant: AuthCodeGrant,
+    session_expires_ms: i64,
 ) -> Result<Seeded, String> {
     let session = SessionId::new(runtime_secret(tag, attempt, salt_base + 1)).ok_or("session")?;
     let value = AuthCodeValue::new(SecretString::new(runtime_secret(
@@ -276,7 +281,7 @@ async fn seed_grant<S: AuthCodeStore + SessionExpirySeed>(
     )))
     .ok_or("code")?;
     if store
-        .seed_session_with_expiry(&session, NOW_MS - 1_000, NOW_MS - 1_000, SESSION_EXPIRES_MS)
+        .seed_session_with_expiry(&session, NOW_MS - 1_000, NOW_MS - 1_000, session_expires_ms)
         .await
         .is_err()
     {
@@ -971,8 +976,9 @@ fn grant_reflection<S: AuthCodeStore + SessionExpirySeed + AuthCodeIssuedReadBac
         for attempt in 0..ATTEMPTS {
             let a = distinct_grant(TAG_GRANT_REFLECT, attempt, 0).ok_or("grant")?;
             let b = distinct_grant(TAG_GRANT_REFLECT, attempt, 1).ok_or("grant")?;
-            let a = seed_grant(store, TAG_GRANT_REFLECT, attempt, 0, a).await?;
-            let b = seed_grant(store, TAG_GRANT_REFLECT, attempt, 10, b).await?;
+            let a = seed_grant(store, TAG_GRANT_REFLECT, attempt, 0, a, SESSION_EXPIRES_MS).await?;
+            let b =
+                seed_grant(store, TAG_GRANT_REFLECT, attempt, 10, b, SESSION_EXPIRES_MS).await?;
             for (name, seeded, n) in [("B", &b, 1), ("A", &a, 0)] {
                 let set = issued_set(TAG_GRANT_REFLECT, attempt, n).ok_or("issued")?;
                 let got = store
