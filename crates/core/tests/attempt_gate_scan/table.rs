@@ -25,8 +25,9 @@ const EXTERNAL: &str =
     "外部 IdP へのコードの交換。ログインの上限の行に当たるかは判定待ち（Claude の読み）";
 const REFRESHER: &str =
     "利用側が保存中の refresh を送る入口と口。3/8 の記録に読みが無いので判定待ち";
-const LOGOUT: &str =
-    "ログアウトで refresh を失効へ送る口と取り出す保存の口。当たるかは判定待ち（Claude の読み）";
+const DISCARDED_REVOKE: &str =
+    "保存を捨てた新しい refresh を失効へ渡す口。3/8 の記録に読みが無いので判定待ち";
+const LOGOUT: &str = "ログアウトで refresh を取り出す保存の口。当たるかは判定待ち（Claude の読み）";
 const HOLD: &str = "値を要求に入れるだけで、照合しない（Claude の読み）";
 const SHAPE: &str =
     "値の形（空・長さ・時刻の順）を見て型に入れるだけで、照合しない（Claude の読み）";
@@ -61,7 +62,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 190] = [
     ("plugin-oidc/src/token_exchange.rs", "", "exchange_code", Kind::Pending, EXTERNAL),
     ("client/src/refresh_coalesce/session_refresh.rs", "SessionRefresher", "run", Kind::Pending, REFRESHER),
     ("client/src/refresh_coalesce/session_refresh.rs", "RefreshRequestPort", "request_refresh", Kind::Pending, REFRESHER),
-    ("client/src/refresh_coalesce/refresh_revocation.rs", "RefreshRevocationPort", "revoke_refresh", Kind::Pending, LOGOUT),
+    ("client/src/refresh_coalesce/session_refresh/revocation.rs", "RefreshRevocationPort", "revoke_refresh", Kind::Pending, DISCARDED_REVOKE),
     ("client/src/refresh_coalesce/session_logout.rs", "SessionLogoutStore", "revoke_session", Kind::Pending, LOGOUT),
     ("core/src/db_contract/revocation.rs", "RevocationStore", "complete_outbox_notice", Kind::Pending, OUTBOX),
     ("core/src/db_contract/auth_code.rs", "AuthCodeStore", "issue_auth_code", Kind::Pending, WRITE),

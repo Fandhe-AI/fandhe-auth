@@ -3,9 +3,6 @@
 
 use std::sync::Mutex;
 
-use fandhe_auth_client::refresh_coalesce::refresh_revocation::{
-    RefreshRevocationFailed, RefreshRevocationPort,
-};
 use fandhe_auth_client::refresh_coalesce::session_logout::{
     ProviderRevocation, SessionLogout, SessionLogoutError, SessionLogoutStore,
 };
@@ -50,7 +47,8 @@ impl RefreshRevocationPort for Revoker<'_> {
             match self.fail {
                 Some(failed) => Err(failed),
                 None => {
-                    self.provider.revoke(presented).await;
+                    yield_once().await;
+                    self.provider.revoke(presented);
                     Ok(())
                 }
             }
@@ -72,6 +70,16 @@ impl RefreshRequestPort for SlowPort<'_> {
             yield_once().await;
             result
         }
+    }
+}
+
+impl RefreshRevocationPort for SlowPort<'_> {
+    fn revoke_refresh(
+        &self,
+        refresh: &SecretString,
+    ) -> impl Future<Output = Result<(), RefreshRevocationFailed>> {
+        self.0.revoke(RefreshId::from_secret(refresh));
+        std::future::ready(Ok(()))
     }
 }
 
@@ -155,23 +163,19 @@ fn a_retry_after_a_committed_but_failed_revocation_sends_nothing() {
 
 #[test]
 fn a_provider_failure_is_returned_and_the_record_stays_revoked() {
-    for failed in [
-        RefreshRevocationFailed::Refused,
-        RefreshRevocationFailed::Unavailable,
-    ] {
-        let provider = FakeProvider::new();
-        let fx = Fixture::new(provider.initial());
-        let (logout, sent) = logout_of(&fx, &provider, Some(failed));
-        assert_eq!(logout_now(&logout), Ok(ProviderRevocation::Failed(failed)));
-        assert_eq!(sent_values(&sent).len(), 1);
-        assert!(!fx.store.lock.is_present(KEY));
-        let entry = fx.entry(Answer::Provider(&provider));
-        assert_eq!(
-            block_on(req(&entry, KEY, 1)),
-            Got::Failed(SessionRefreshError::NoStoredRefresh)
-        );
-        assert_eq!(provider.arrivals(), 0);
-    }
+    let failed = RefreshRevocationFailed::NotConfirmed;
+    let provider = FakeProvider::new();
+    let fx = Fixture::new(provider.initial());
+    let (logout, sent) = logout_of(&fx, &provider, Some(failed));
+    assert_eq!(logout_now(&logout), Ok(ProviderRevocation::Failed(failed)));
+    assert_eq!(sent_values(&sent).len(), 1);
+    assert!(!fx.store.lock.is_present(KEY));
+    let entry = fx.entry(Answer::Provider(&provider));
+    assert_eq!(
+        block_on(req(&entry, KEY, 1)),
+        Got::Failed(SessionRefreshError::NoStoredRefresh)
+    );
+    assert_eq!(provider.arrivals(), 0);
 }
 
 #[test]
@@ -342,17 +346,23 @@ fn control_an_unconditional_store_revives_the_record_in_some_order() {
     assert!(runs.iter().any(|run| run.present));
 }
 
-/// 今の残り: 系列を失効しない Provider では、捨てた新しい refresh が有効なまま残る。
+/// 今の残り: 系列を失効しない Provider では、更新が失効を出さない `StoreFailed` の順で
+/// 新しい refresh が有効なまま残る。保存を捨てた順（`Superseded`）は更新の側が失効させる。
 #[test]
-fn without_family_revocation_a_discarded_refresh_stays_valid() {
-    let runs = every_order(Scenario {
-        keeps_family: true,
-        ..Scenario::default()
-    });
-    assert!(
-        runs.iter()
-            .any(|run| run.live && run.update == Got::Failed(SessionRefreshError::Superseded))
-    );
+fn without_family_revocation_only_an_unconfirmed_store_leaves_a_live_refresh() {
+    for store_retry in [false, true] {
+        let runs = every_order(Scenario {
+            keeps_family: true,
+            store_retry,
+            ..Scenario::default()
+        });
+        assert_eq!(runs.iter().any(|run| run.live), store_retry);
+        assert!(
+            runs.iter()
+                .filter(|run| run.live)
+                .all(|run| run.update == Got::Failed(SessionRefreshError::StoreFailed))
+        );
+    }
 }
 
 #[test]
@@ -401,9 +411,9 @@ fn results_show_no_values() {
     assert_eq!(
         format!(
             "{:?}",
-            ProviderRevocation::Failed(RefreshRevocationFailed::Refused)
+            ProviderRevocation::Failed(RefreshRevocationFailed::NotConfirmed)
         ),
-        "Failed(Refused)"
+        "Failed(NotConfirmed)"
     );
 }
 

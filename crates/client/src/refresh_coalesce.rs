@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 
-pub mod refresh_revocation;
 pub mod session_logout;
 pub mod session_refresh;
 pub mod shared;

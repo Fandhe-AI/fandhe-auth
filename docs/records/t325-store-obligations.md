@@ -50,6 +50,7 @@ Provider の口は別の口で、ここに含めない。
 | 保存の確認・書き込み・世代の加算・印の消去が 1 つの原子的な操作 | SplitStore、StoreRechecksOnlyPresence、StoreBumpsAfterRefresh、StoreWritesRefreshAfterGeneration、StoreClearsMark の 3 形 | 上と同じ |
 | 不成立なら何も書かず、消された記録を作り直さず `Superseded` | RefusedStoreWrites、RefusedStoreRevivesRevoked、RefusalAsError、StoreInsertsAbsentKey、RefusedStoreInsertsAbsentKey | |
 | 条件を確かめられない失敗は `Err` | | `Err` を起こす場面 |
+| 保存の層が内部で送り直した後の不成立は `Err`（#8051。`t325-discarded-refresh.md`） | | 見ない |
 | `Err` の後の同じ引数の保存は、確定していれば何も書かない（書くのは 1 回だけ） | StoreIgnoringGeneration（繰り返し）、SplitStore（同時の 2 件） | `Err` の後の遅れた確定 |
 | 印の番号は、同じ key で使い直さない（`SendMark`） | NumbersRestartPerGeneration、BeginTakesNumberEarly、写し（番号） | |
 | 一度も無かった記録は `Missing`（`StoredRefresh::Missing`） | BeginInsertsAbsentKey | |

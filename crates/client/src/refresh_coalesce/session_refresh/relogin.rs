@@ -38,7 +38,8 @@ impl SessionRefreshError {
             SessionRefreshError::Coalesce(_)
             | SessionRefreshError::LoadFailed
             | SessionRefreshError::NotConsumed
-            | SessionRefreshError::Superseded => ReloginNeed::NotIndicated,
+            | SessionRefreshError::Superseded
+            | SessionRefreshError::SupersededUnrevoked => ReloginNeed::NotIndicated,
         }
     }
 }
@@ -63,6 +64,7 @@ mod tests {
             (E::Unresolved, IfStillUnresolved),
             (E::StoreFailed, IfStillUnresolved),
             (E::Superseded, NotIndicated),
+            (E::SupersededUnrevoked, NotIndicated),
         ] {
             assert_eq!(error.relogin_need(), expected, "{error:?}");
         }

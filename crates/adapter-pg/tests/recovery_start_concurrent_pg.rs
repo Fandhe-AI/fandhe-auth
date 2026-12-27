@@ -1,5 +1,6 @@
 //! 復旧の開始 `start_recovery` の同時使用と他人のコードの確認（`LIFE-24` の (2)(3)・`AUDB-12`・`THRT-25`）と、
-//! 再発行の後の旧い組の拒否（`LIFE-28`）。Docker が要るので `#[ignore]`。
+//! 再発行の後の旧い組の拒否と、復旧セッションを条件にした再発行の拒否（`LIFE-28`・`LIFE-29`）。
+//! Docker が要るので `#[ignore]`。
 //!
 //! 参照実装での合格で、組込み先の合格にも `LIFE-24` の確定にも数えない（`ACPT-7`）。
 //! 失敗の表示は件数と本人の番号だけで、ID・秘密部の値を出さない（`SECR-23`）。
@@ -14,9 +15,9 @@ use fandhe_auth_adapter_pg::{
     PgRecoveryCodeStore, PgRecoveryFlowStore, install_recovery_flow_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ActingSessionCondition, ChangeKind, NewRecoveryCode, PresentedRecoveryCode, PrincipalId,
-    Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeStore, RecoveryFlowStore,
-    RecoveryStart, Rejection, SessionId, StoreError,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, NewRecoveryCode,
+    PresentedRecoveryCode, PrincipalId, Recorded, RecoveryCodeId, RecoveryCodeReissue,
+    RecoveryCodeStore, RecoveryFlowStore, RecoveryStart, Rejection, SessionId, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
@@ -34,6 +35,8 @@ const CODES: u8 = 8;
 /// 他の本人として使う件数と、その分を置く本人の数。
 const FOREIGN_ATTEMPTS: usize = 100;
 const FOREIGN_PRINCIPALS: u8 = 13;
+/// 復旧セッションで再発行を試す回数。
+const REISSUE_ATTEMPTS: usize = 100;
 
 async fn setup() -> (RunningHarness, PgPool) {
     let db = Database::new(DatabaseConfig::new());
@@ -105,11 +108,62 @@ async fn seed(pool: &PgPool, principals: u8) -> Vec<Seeded> {
 
 async fn start(flow: &PgRecoveryFlowStore, code: PresentedRecoveryCode) -> Result<(), StoreError> {
     let session = SessionId::new(rand_secret()).expect("sid");
+    start_as(flow, code, session).await
+}
+
+/// 復旧セッションの ID を指定して開始する。
+async fn start_as(
+    flow: &PgRecoveryFlowStore,
+    code: PresentedRecoveryCode,
+    session: SessionId,
+) -> Result<(), StoreError> {
     let start = RecoveryStart::new(code, session, EXPIRES, T0).expect("start");
     flow.start_recovery(
         Recorded::new(start, ChangeKind::Revocation).with_kind(ChangeKind::Issuance),
     )
     .await
+}
+
+/// 本人 1 の置き換え先の 8 本。秘密部は呼ぶたびに作る。
+fn replacement_of_1() -> Vec<Seeded> {
+    (CODES..CODES * 2)
+        .map(|index| Seeded {
+            owner: 1,
+            index,
+            secret: SecretString::new(rand_secret()),
+        })
+        .collect()
+}
+
+/// `current` を操作中のセッションとして、契約の口から `new` への再発行を試す。
+async fn reissue(
+    pool: &PgPool,
+    current: AuthenticatedSession,
+    new: &[Seeded],
+) -> Result<(), StoreError> {
+    let codes = new
+        .iter()
+        .map(|c| {
+            let presented = c.presented_by(c.owner);
+            let secret = SecretString::new(c.secret.expose().to_owned());
+            NewRecoveryCode::new(presented.id().clone(), secret).expect("new code")
+        })
+        .collect();
+    let acting = ActingSessionCondition::new(current, T0);
+    let reissue = RecoveryCodeReissue::new(acting, codes).expect("reissue");
+    PgRecoveryCodeStore::new(pool.clone())
+        .reissue_recovery_codes(
+            Recorded::new(reissue, ChangeKind::Revocation).with_kind(ChangeKind::Issuance),
+        )
+        .await
+}
+
+async fn revoked_of(pool: &PgPool, p: u8) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND revoked")
+        .bind(pid(p).as_bytes())
+        .fetch_one(pool)
+        .await
+        .expect("count")
 }
 
 /// （使用済みのコードの数, 復旧セッションの数）を本人 `p` について返す。
@@ -248,29 +302,8 @@ async fn after_a_reissue_only_the_new_codes_start_a_recovery() {
     let old = seed(&pool, 2).await;
     let current = standard_session(&pool, &pid(1)).await;
 
-    let new: Vec<Seeded> = (CODES..CODES * 2)
-        .map(|index| Seeded {
-            owner: 1,
-            index,
-            secret: SecretString::new(rand_secret()),
-        })
-        .collect();
-    let codes = new
-        .iter()
-        .map(|c| {
-            let presented = c.presented_by(1);
-            let secret = SecretString::new(c.secret.expose().to_owned());
-            NewRecoveryCode::new(presented.id().clone(), secret).expect("new code")
-        })
-        .collect();
-    let acting = ActingSessionCondition::new(current, T0);
-    let reissue = RecoveryCodeReissue::new(acting, codes).expect("reissue");
-    PgRecoveryCodeStore::new(pool.clone())
-        .reissue_recovery_codes(
-            Recorded::new(reissue, ChangeKind::Revocation).with_kind(ChangeKind::Issuance),
-        )
-        .await
-        .expect("reissued");
+    let new = replacement_of_1();
+    reissue(&pool, current, &new).await.expect("reissued");
 
     let flow = PgRecoveryFlowStore::new(pool.clone());
     let before = snapshot(&pool).await;
@@ -293,14 +326,47 @@ async fn after_a_reissue_only_the_new_codes_start_a_recovery() {
         }
         assert!(ok == usize::from(CODES), "principal {p}: {ok} accepted");
     }
-    let revoked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM recovery_codes WHERE principal_id = $1 AND revoked",
-    )
-    .bind(pid(1).as_bytes())
-    .fetch_one(&pool)
-    .await
-    .expect("count");
+    let revoked = revoked_of(&pool, 1).await;
     assert!(revoked == i64::from(CODES), "{revoked} revoked");
     assert!(used_and_sessions_of(&pool, 1).await == (8, 8));
+    running.stop().expect("stops");
+}
+
+// LIFE-28・LIFE-29・AUDB-49: 開始で作った復旧セッションを条件にした再発行は 100 件とも拒否し、何も変えない。
+// 契約の口は鮮度を見ないので、窓を過ぎたセッションの拒否はここでは試せない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_recovery_session_cannot_reissue_the_codes() {
+    let (running, pool) = setup().await;
+    install_session_schema(&pool).await.expect("session schema");
+    let old = seed(&pool, 1).await;
+    let flow = PgRecoveryFlowStore::new(pool.clone());
+    let sid = rand_secret();
+    let session = SessionId::new(sid.clone()).expect("sid");
+    start_as(&flow, old[0].presented_by(1), session)
+        .await
+        .expect("started");
+    assert!(used_and_sessions_of(&pool, 1).await == (1, 1));
+    let before = snapshot(&pool).await;
+
+    let mut rejected = 0;
+    for _ in 0..REISSUE_ATTEMPTS {
+        let session = SessionId::new(sid.clone()).expect("sid");
+        let current = AuthenticatedSession::new(session, pid(1));
+        if reissue(&pool, current, &replacement_of_1()).await == REJECTED {
+            rejected += 1;
+        }
+    }
+    assert!(rejected == REISSUE_ATTEMPTS, "{rejected} rejected");
+    assert!(snapshot(&pool).await == before);
+    assert!(revoked_of(&pool, 1).await == 0);
+
+    // 陽性対照: 通常のセッションなら同じ形の再発行が成功し、残りの未使用の 7 本が失効する。
+    let current = standard_session(&pool, &pid(1)).await;
+    reissue(&pool, current, &replacement_of_1())
+        .await
+        .expect("reissued");
+    let revoked = revoked_of(&pool, 1).await;
+    assert!(revoked == i64::from(CODES) - 1, "{revoked} revoked");
     running.stop().expect("stops");
 }

@@ -7,8 +7,7 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::refresh_revocation::{RefreshRevocationFailed, RefreshRevocationPort};
-use super::session_refresh::SessionTokenStore;
+use super::session_refresh::{RefreshRevocationFailed, RefreshRevocationPort, SessionTokenStore};
 
 /// ログアウトで記録を失効させる保存の口。
 ///
@@ -32,7 +31,10 @@ pub trait SessionLogoutStore<K: ?Sized>: SessionTokenStore<K> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ProviderRevocation {
-    /// Provider が失効の要求を受け入れた。
+    /// 渡した refresh の失効を Provider が成功と答えた。系列の全体が失効したとは限らない。
+    /// 渡すのは記録の失効の時点の値で、進行中の更新が先に消費していることがある。消費済みの値で系列を
+    /// 失効しない Provider では、更新が `StoreFailed`・`SupersededUnrevoked` で終わる場合や途中で
+    /// 捨てられた場合に、新しい refresh が有効なまま残りうる。
     Accepted,
     /// 渡す refresh が無く、Provider へ出していない。Provider の側で失効済みという意味ではない。
     /// `RecordNotRevoked` の後の呼び直しでこれなら、refresh が有効なまま残りうる。
@@ -74,7 +76,7 @@ impl<S, R> SessionLogout<S, R> {
     /// `key` の記録を失効させ、その後に Provider の refresh の失効を 1 回求める。
     ///
     /// - 前提: key が本人のものかは組込み先が確かめる。future は最後まで走らせる（捨てると Provider の失効が出ないことがある）。
-    /// - 戻り値: `Ok` はログアウト成立。`Failed`・`NotSent` は Provider の側の失効を意味しない（[`ProviderRevocation`]）。
+    /// - 戻り値: `Ok` はログアウト成立。どの結果も系列の失効は保証しない（[`ProviderRevocation`]）。
     /// - 誤り: 記録の失効の失敗。口の誤りの内容は返さない。失効が確定していることもある（[`ProviderRevocation::NotSent`]）。
     /// - 世代を条件にした失効（`Rejected`・`Unresolved` の後）の代わりにしない。無条件に失効させる。
     pub async fn logout<K>(&self, key: &K) -> Result<ProviderRevocation, SessionLogoutError>

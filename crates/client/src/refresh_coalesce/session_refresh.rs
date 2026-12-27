@@ -1,7 +1,7 @@
 //! セッションの key で呼ぶ更新の入口（OCL-56・AUDB-20・AUDB-19）。
 //!
 //! 「排他を取る → 送信前の印を置いて保存中の refresh を読む → Provider へ 1 回出す → 保存する →
-//! 排他を解放する」の順を固定し、
+//! （保存が不成立なら新しい refresh を失効する） → 排他を解放する」の順を固定し、
 //! 直列化は [`SharedRefreshCoalescer`] を使う。排他の無い版と、束ね・排他を外す設定は置かない。
 //! 保存と Provider への送信の実装は持たず（この crate は通信しない）、組込み先が口を実装する。
 
@@ -15,8 +15,10 @@ use super::CoalesceError;
 use super::shared::{SessionLock, SharedRefresh, SharedRefreshCoalescer};
 
 mod relogin;
+mod revocation;
 
 pub use relogin::ReloginNeed;
+pub use revocation::{RefreshRevocationFailed, RefreshRevocationPort};
 
 /// 更新で得た新しいトークンの組。`Debug` は固定の文字列で、値を出さない（SECR-11）。
 pub struct RenewedTokens {
@@ -108,10 +110,10 @@ pub enum StoreRenewed {
 ///   （保存の成立・失効・再ログイン）と [`SessionTokenStore::release_mark`] だけで、世代を進める
 ///   書き換えは同じ原子的な操作で印を消す。時間の経過や排他の解放では解かない。
 /// - 読み取り・保存・印の解放は、有限の時間で結果（成功か失敗）を返す。保存は 1 回の更新で 2 回呼ばれうるので、
-///   貸出の期限（[`SessionLock`]）はその 2 回分を含める。
+///   貸出の期限（[`SessionLock`]）はその 2 回分と失効の口の時間を含める。
 /// - ログアウトさせる側は、Provider の側の系列も失効させる。この記録を消すだけでは、進行中の更新が
-///   Provider から得た組は Provider の側で無効にならない。2 つをまとめた口は
-///   [`SessionLogout`](super::session_logout::SessionLogout)。
+///   Provider から得た組は Provider の側で無効にならない。記録の失効と保存中の refresh の失効の要求を
+///   まとめた口は [`SessionLogout`](super::session_logout::SessionLogout)（系列の失効は保証しない）。
 pub trait SessionTokenStore<K: ?Sized>: SessionLock<K> {
     /// 保存中の refresh を読み、送信前の印を置く。排他を取った後、送信の前にだけ呼ばれる。
     ///
@@ -148,7 +150,8 @@ pub trait SessionTokenStore<K: ?Sized>: SessionLock<K> {
     /// - 記録の有無・失効と世代の確認・保存・世代の加算・印の消去を、1 つの原子的な操作で行う。
     /// - 条件が成り立たなければ何も書かず、消された記録を作り直さずに
     ///   [`StoreRenewed::Superseded`] を返す。
-    /// - 条件を確かめられない失敗は `Err` にする。
+    /// - 条件を確かめられない失敗は `Err` にする。保存の層が内部で送り直した後の不成立も `Err` にする
+    ///   （`Superseded` を返すと、保存済みかもしれない refresh が失効される）。
     /// - `Err` の後に、排他を持ったまま同じ引数でもう 1 回呼ばれうる。1 回目が確定していれば
     ///   条件が成り立たず、何も書かない（遅れて確定する場合も、書くのはどちらか 1 回だけ）。
     fn store_renewed(
@@ -231,12 +234,16 @@ pub enum SessionRefreshError {
     StoreFailed,
     /// Provider への更新の間に記録が失効・消去されたか書き換えられ、保存しなかった。
     ///
-    /// Provider 側の回転は済んでおり、得た新しい組は捨てる（アクセストークンも返さない）。捨てた
-    /// アクセストークンは期限まで、捨てた refresh は系列が失効されていなければ、Provider 側で有効な
-    /// まま残りうる。ログアウトさせる側が Provider の系列も失効させることが前提
-    /// （[`SessionTokenStore`]）。呼び出し側は記録を読み直す。読み直すときは失効の有無も確かめ、
-    /// 失効・ログアウト済みなら残っている値を使わない。
+    /// 得た新しい組は返さず、捨てた refresh の失効は [`RefreshRevocationPort`] が成功を答えた。捨てた
+    /// アクセストークンは期限まで有効なまま残りうる。呼び出し側は記録を読み直す。読み直すときは
+    /// 失効の有無も確かめ、失効・ログアウト済みなら残っている値を使わない。
     Superseded,
+    /// [`SessionRefreshError::Superseded`] と同じく保存しなかったが、捨てた refresh の失効を確かめ
+    /// られず、Provider で有効なまま残りうる。
+    ///
+    /// 呼び出し側は値を受け取らないので再試行できない。数えて知らせ、必要なら Provider の系列を
+    /// 失効させる。記録の扱いは `Superseded` と同じ。
+    SupersededUnrevoked,
 }
 
 impl fmt::Display for SessionRefreshError {
@@ -256,6 +263,9 @@ impl fmt::Display for SessionRefreshError {
             SessionRefreshError::StoreFailed => "storing renewed tokens failed; outcome is unknown",
             SessionRefreshError::Superseded => {
                 "session record changed during refresh; renewed tokens were discarded"
+            }
+            SessionRefreshError::SupersededUnrevoked => {
+                "session record changed during refresh; revoking the discarded refresh token is unconfirmed"
             }
         })
     }
@@ -291,7 +301,7 @@ impl<K, S, P> SessionRefresher<K, S, P>
 where
     K: Eq + Hash + Clone,
     S: SessionTokenStore<K>,
-    P: RefreshRequestPort,
+    P: RefreshRequestPort + RefreshRevocationPort,
 {
     /// 排他を取らずに、`key` の記録の今の世代を読む。
     ///
@@ -309,7 +319,7 @@ where
     /// `key` のセッションの refresh を更新し、新しいアクセストークンを返す。
     ///
     /// - 前提: `observed` は要否の判断時の世代。返る future は、要求の寿命から切り離した処理で
-    ///   最後まで走らせる。途中で捨てると印が残り、再ログインになる。
+    ///   最後まで走らせる。途中で捨てると印が残り再ログインになり、失効も行われないことがある。
     /// - 戻り値: [`SharedRefresh::RenewedElsewhere`] なら自分の世代の refresh は Provider へ出して
     ///   いないので記録を読み直す。排他の取得時か読み取り時に世代が違う場合と、束ねた先頭の世代が
     ///   違う場合がこれになり、他の更新のほか失効・書き換えの場合を含む
@@ -326,7 +336,7 @@ where
     ///   `NotConsumed` の解放・失効と再ログインだけ。`Rejected`・`Unavailable`・保存の失敗・送信の
     ///   開始より後の future の破棄では残り、後の要求は Provider へ出さず `Unresolved` になる
     ///   （実際は回転していなくても再ログインになる）。
-    /// - `Superseded`: 保存の条件が成り立たなかった。アクセストークンは返さない。
+    /// - `Superseded`・`SupersededUnrevoked`: 保存が不成立。新しい refresh の失効を 1 回だけ求める。
     pub async fn run(
         &self,
         key: K,
@@ -367,7 +377,7 @@ async fn renew<K, S, P>(
 ) -> Result<Option<SecretString>, SessionRefreshError>
 where
     S: SessionTokenStore<K>,
-    P: RefreshRequestPort,
+    P: RefreshRequestPort + RefreshRevocationPort,
 {
     let loaded = store
         .begin_refresh(key, observed)
@@ -402,6 +412,10 @@ where
     };
     match outcome {
         StoreRenewed::Stored => Ok(Some(tokens.access_token)),
-        StoreRenewed::Superseded => Err(SessionRefreshError::Superseded),
+        // 書いていないと確定したときだけ失効する。`StoreFailed` は保存が確定しうるので失効しない。
+        StoreRenewed::Superseded => match port.revoke_refresh(tokens.refresh_token()).await {
+            Ok(()) => Err(SessionRefreshError::Superseded),
+            Err(_) => Err(SessionRefreshError::SupersededUnrevoked),
+        },
     }
 }
