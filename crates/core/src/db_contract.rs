@@ -50,6 +50,9 @@
 //!     fn register_credential(&self, _: &NewCredential) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn register_additional_credential(&self, _: &CredentialAddition) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //!     fn list_credentials(&self, _: &PrincipalId) -> impl std::future::Future<Output = Result<Vec<StoredCredential>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
@@ -375,7 +378,8 @@ pub use auth_code::{
     AuthCodeScope, AuthCodeStore, AuthCodeValue, NewAuthCode, PkceS256Challenge,
 };
 pub use credential::{
-    CredentialId, CredentialName, CredentialStore, NewCredential, PrincipalHandle, StoredCredential,
+    CredentialAddition, CredentialId, CredentialName, CredentialStore, NewCredential,
+    PrincipalHandle, StoredCredential,
 };
 pub use device_request::{
     DeviceRequestId, DeviceRequestState, DeviceRequestStep, DeviceRequestStore, NewDeviceRequest,

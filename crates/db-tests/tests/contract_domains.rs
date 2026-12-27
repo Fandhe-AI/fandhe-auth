@@ -132,6 +132,13 @@ impl CredentialStore for Unit {
     {
         std::future::ready(Err(fandhe_auth_core::db_contract::StoreError::Unknown))
     }
+    async fn register_additional_credential(
+        &self,
+        _: &fandhe_auth_core::db_contract::CredentialAddition,
+    ) -> Result<(), fandhe_auth_core::db_contract::StoreError> {
+        Err(fandhe_auth_core::db_contract::StoreError::Unknown)
+    }
+
     fn register_credential(
         &self,
         _credential: &NewCredential,
@@ -1310,6 +1317,13 @@ fn credential_table_has_one_case_and_unknown_is_a_failure() {
     // 成否不明（Unknown）を「登録済み」に数えない（AUDB-28・AUDB-30）。
     let (report, calls) = run(contract::credential::cases());
     assert_eq!((report.executed(), report.failed(), calls), (1, 1, 1));
+}
+
+#[test]
+fn credential_additional_table_has_five_cases_and_unknown_is_a_failure() {
+    // 準備の成否不明（Unknown）を拒否にも成功にも数えない（AUDB-28）。
+    let (report, calls) = run(contract::credential::additional::additional_cases());
+    assert_eq!((report.executed(), report.failed(), calls), (5, 5, 5));
 }
 
 #[test]

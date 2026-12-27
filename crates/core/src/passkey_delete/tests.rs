@@ -162,6 +162,13 @@ impl<'a> Credentials<'a> {
 
 #[cfg(test)]
 impl CredentialStore for Credentials<'_> {
+    fn register_additional_credential(
+        &self,
+        _: &crate::db_contract::CredentialAddition,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.other()
+    }
+
     fn register_credential(
         &self,
         _: &NewCredential,
