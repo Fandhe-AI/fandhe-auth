@@ -491,7 +491,7 @@ mod tests {
     use fandhe_auth_core::db_contract::{CredentialId, LedgerChange, PrincipalId, SigningKeyId};
 
     #[test]
-    fn every_state_change_has_a_destination() {
+    fn every_buildable_state_change_has_a_destination() {
         type C = LedgerChange;
         let p = PrincipalId::new(vec![1]).expect("principal");
         let c = CredentialId::new(vec![2]).expect("credential");
