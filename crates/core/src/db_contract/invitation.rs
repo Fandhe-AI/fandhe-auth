@@ -8,7 +8,10 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
-use super::{CredentialId, NewCredential, PrincipalId, Recorded, StoreError, WebauthnStateId};
+use super::{
+    ActingSessionCondition, Contact, CredentialId, NewCredential, PrincipalId, Recorded,
+    StoreError, WebauthnStateId,
+};
 
 /// 提示された招待の値（仮称）。平文を [`SecretString`] で受ける。
 ///
@@ -99,6 +102,111 @@ impl InvitationRedemption {
 impl fmt::Debug for InvitationRedemption {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("InvitationRedemption(<redacted>)")
+    }
+}
+
+/// 招待の発行 1 回分の入力（仮称）。欄は private。`Debug` は固定の文字列（SECR-11）。
+///
+/// 本人と時刻は `acting` からだけ取る。連絡先は必須（IDLK-26）。`Clone`・`PartialEq` は実装しない。
+/// 期限の上限はこの型では見ず、呼び出し側が守る（[`Self::new`]）。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{
+///     ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, InvitationIssuance,
+///     PresentedInvitation, PrincipalId, Recorded, SecretString,
+/// };
+/// use std::hash::{BuildHasher, Hasher};
+/// // 模擬値は実行ごとに変わる値から作る（SECR-23。リテラルを書かない）。
+/// let mock = format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish());
+/// let acting = ActingSessionCondition::new(
+///     AuthenticatedSession::new(
+///         fandhe_auth_core::db_contract::SessionId::new(mock.clone()).unwrap(),
+///         PrincipalId::new(vec![1]).unwrap(),
+///     ),
+///     10,
+/// );
+/// let issuance = InvitationIssuance::new(
+///     acting,
+///     PresentedInvitation::new(SecretString::new(format!("i{mock}"))).unwrap(),
+///     Contact::new("a@example.invalid".to_owned()).unwrap(),
+///     20,
+/// )
+/// .unwrap();
+/// let _ = Recorded::new(issuance, ChangeKind::Issuance);
+/// ```
+///
+/// 連絡先の無い発行は作れない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{ActingSessionCondition, InvitationIssuance, PresentedInvitation};
+/// fn f(a: ActingSessionCondition, i: PresentedInvitation) {
+///     let _ = InvitationIssuance::new(a, i, 20);
+/// }
+/// ```
+///
+/// 構造体リテラルでは作れない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{
+///     ActingSessionCondition, Contact, InvitationIssuance, PresentedInvitation,
+/// };
+/// fn f(acting: ActingSessionCondition, invitation: PresentedInvitation, contact: Contact) {
+///     let _ = InvitationIssuance { acting, invitation, contact, expires_at_ms: 20 };
+/// }
+/// ```
+pub struct InvitationIssuance {
+    acting: ActingSessionCondition,
+    invitation: PresentedInvitation,
+    contact: Contact,
+    expires_at_ms: i64,
+}
+
+impl InvitationIssuance {
+    /// 操作中のセッションの条件・招待の値・連絡先・期限（UTC の Unix ミリ秒）から作る。
+    ///
+    /// 期限が発行の時刻（`acting.at_ms()`）以前なら `None`（作った時点で期限切れの招待を作らない。AUDB-16）。
+    /// 期限の上限（LIFE-8・LIFE-17）はこの型では見ず、呼び出し側が守る（追跡は TASK-245 の 3/8、#1726）。
+    pub fn new(
+        acting: ActingSessionCondition,
+        invitation: PresentedInvitation,
+        contact: Contact,
+        expires_at_ms: i64,
+    ) -> Option<Self> {
+        if expires_at_ms <= acting.at_ms() {
+            return None;
+        }
+        Some(Self {
+            acting,
+            invitation,
+            contact,
+            expires_at_ms,
+        })
+    }
+
+    /// 書き込みの条件にする操作中のセッション。
+    pub fn acting_session(&self) -> &ActingSessionCondition {
+        &self.acting
+    }
+
+    /// 発行する招待の値。
+    pub fn invitation(&self) -> &PresentedInvitation {
+        &self.invitation
+    }
+
+    /// 招待に結び付ける連絡先。
+    pub fn contact(&self) -> &Contact {
+        &self.contact
+    }
+
+    /// 期限（UTC の Unix ミリ秒）。
+    pub fn expires_at_ms(&self) -> i64 {
+        self.expires_at_ms
+    }
+}
+
+impl fmt::Debug for InvitationIssuance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InvitationIssuance(<redacted>)")
     }
 }
 
@@ -374,7 +482,8 @@ impl fmt::Debug for RegistrationReplay {
 /// }
 /// ```
 ///
-/// 操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
+/// 消費と冪等の記録の操作は必須で、本体の無い実装は通らない（既定の実装で緩めない。HOST-23）。
+/// 発行だけは、何も書かず未対応の誤りを返す既定の実装を持つ（fail-closed）。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::InvitationStore;
@@ -455,8 +564,16 @@ impl fmt::Debug for RegistrationReplay {
 /// }
 /// ```
 ///
-/// 招待の発行の操作は連絡先を必須で受ける（IDLK-26）。発行の操作はまだ無い。
-// TODO(TASK-245): 発行の操作を足すとき、連絡先の無い発行を拒否する契約ケースを足す。
+/// 記録で包まない素の発行の入力は渡せない。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{InvitationIssuance, InvitationStore};
+/// async fn f(s: &impl InvitationStore, i: InvitationIssuance) {
+///     let _ = s.issue_invitation(i).await;
+/// }
+/// ```
+///
+/// 招待の発行の操作は連絡先を必須で受ける（IDLK-26。[`InvitationIssuance`] に連絡先の無い形は無い）。
 pub trait InvitationStore: Send + Sync {
     /// 招待を消費し、本人を作り、最初の credential を登録する（AUDB-14）。
     ///
@@ -569,4 +686,32 @@ pub trait InvitationStore: Send + Sync {
         &self,
         replay: &RegistrationReplay,
     ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send;
+
+    /// 招待を 1 件発行して保存する（LIFE-7・SESS-38）。
+    ///
+    /// 契約:
+    /// - 操作中のセッションの条件（定義は [`ActingSessionCondition`]）の確認・招待の挿入・`Recorded` の全記録を
+    ///   1 つの原子的な操作で行う。読んでから書く 2 往復にしない（AUDB-2・HOST-11・HOST-12）。
+    /// - 保存するのは招待の値の鍵なし SHA-256 だけ。平文・可逆な形を列・記録・誤り・ログに出さない
+    ///   （SECR-1・SECR-34・SECR-23）。連絡先と期限は入力のとおり招待の行に持つ。
+    /// - 条件の不成立は理由を区別せず [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を返し、
+    ///   行も記録も変えない（THRT-25）。この種類を使うのは Claude の案で、決める人は利用者。
+    /// - 判定の順は条件が先、値の重複が後。重複は [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
+    ///   で、上書きしない。
+    /// - 時刻は `acting.at_ms()` だけを使う（AUDB-16）。成否不明は `Unknown` で、成功と読まず、そのまま繰り返さない（AUDB-28）。
+    /// - 記録の種別は `Issuance` で、記録の対象は発行した本人（Claude の案）。
+    /// - 保存先の義務: 記録に `Issuance` が無い（0 件を含む）か未知の種別があれば、何も書かず [`StoreError::Unknown`]
+    ///   を返す（HOST-11・HOST-12）。この検査は操作中のセッションの条件と値の重複より先に行う。
+    /// - 既存の本人の連絡先との重複はこの操作では見ない（消費の操作が拒否する）。
+    /// - 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
+    // TODO(TASK-253): 既存の本人の連絡先と一致する招待の発行を拒否する。
+    fn issue_invitation(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let _ = issuance;
+            Err(StoreError::unsupported())
+        }
+    }
 }

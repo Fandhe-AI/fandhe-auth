@@ -11,8 +11,9 @@
 //! 入口が合格しても、次は確かめていない。挙げたのは見つけた分で、全部ではない。
 //!
 //! - `principal`: 保存した時刻（AUDB-16）。
-//! - `invitation`: `record_registration_attempt`・`match_registration_attempt`（LIFE-11・THRT-25）は、
-//!   どのケースも呼ばない。
+//! - `invitation`: 再送の照合の表は、照会の失敗を `None` に倒さず `Err` で返すこと
+//!   （LIFE-11。失敗を起こす口が無い）、記録の同時の呼び出しと途中の失敗での原子性、
+//!   応答時間の差（TASK-473）を見ない。
 //! - `recovery_code`: 別の本人の提示と秘密部の不一致を一様に拒み、行を変えないこと（LIFE-24・THRT-25）。
 //! - `auth_code`: `redirect_uri`・PKCE の不一致と省略の拒否（OPRV-32・OPRV-34）、同じハッシュのコードの
 //!   再保存の拒否。
@@ -39,7 +40,12 @@ use crate::contract::enrollment::EnrollmentSeed;
 use crate::contract::enrollment::grant::GrantStore;
 use crate::contract::enrollment::grant::injection::FirstPasskeyGrantInterrupted;
 use crate::contract::identity_link::boundary::{IdentityLinkInterrupted, IdentityLinkReadBack};
-use crate::contract::identity_link::unlink::IdentityLinkConditionSeed;
+use crate::contract::identity_link::unlink::{
+    IdentityLinkConditionSeed, IdentityLinkPasskeyRevocationSeed,
+};
+use crate::contract::invitation::issue::{
+    InvitationInterleavedRevocation, InvitationInterruptedIssue, InvitationIssueReadBack,
+};
 use crate::contract::invitation::{
     InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
     ReinvitationSeed,
@@ -297,21 +303,25 @@ contracts! {
 
     fn identity_link / identity_link_report where [
         IdentityLinkStore + IdentityLinkInterrupted + IdentityLinkReadBack
-            + IdentityLinkConditionSeed
+            + IdentityLinkConditionSeed + IdentityLinkPasskeyRevocationSeed
     ] {
         identity_link::cases,
         identity_link::boundary::boundary_cases,
         identity_link::boundary::unlink_boundary_cases,
         identity_link::summary::summary_cases,
         identity_link::unlink::unlink_cases,
+        identity_link::unlink::unlink_revoked_passkey_cases,
     }
 
     fn invitation / invitation_report where [
         InvitationStore + InvitationSeed + InvitationContactSeed + InvitationInterruptedRedeem
-            + InvitationReadBack + ReinvitationSeed
+            + InvitationReadBack + ReinvitationSeed + InvitationIssueReadBack + InvitationInterruptedIssue
+            + InvitationInterleavedRevocation + SessionStore + SessionValueHashSource
     ] {
         invitation::cases,
+        invitation::issue::issue_cases,
         invitation::reinvitation_cases,
+        invitation::replay::replay_cases,
     }
 
     fn issuance / issuance_report where [IssuanceStore + RevocationStore + IssuanceStopSeed] {

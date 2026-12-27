@@ -10,12 +10,12 @@ use std::collections::HashMap;
 use fandhe_auth_core::db_contract::{
     ChangeKind, ContactRegistration, CredentialEnrollment, EnrollmentStore, ExternalIdentityKey,
     ExternalIdentityLink, ExternalIdentityUnlink, FirstPasskeyGrantRedemption, IdentityLinkOutcome,
-    IdentityLinkStore, IdentityUnlinkOutcome, InvitationRedemption, InvitationStore,
-    NewFirstPasskeyGrant, ObtainOutcome, ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSector,
-    PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey, PendingFirstPasskeyGrant,
-    PrincipalId, PrincipalStore, Recorded, RegistrationAttempt, RegistrationReplay,
-    ReinvitationRedemption, Rejection, RoleAssignment, SessionId, SidClientId, SidLineageKind,
-    StoreError,
+    IdentityLinkStore, IdentityUnlinkOutcome, InvitationIssuance, InvitationRedemption,
+    InvitationStore, NewFirstPasskeyGrant, ObtainOutcome, ObtainedSid, ObtainedSub,
+    PairwiseIdStore, PairwiseSector, PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey,
+    PendingFirstPasskeyGrant, PrincipalId, PrincipalStore, Recorded, RegistrationAttempt,
+    RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment, SessionId, SidClientId,
+    SidLineageKind, StoreError,
 };
 
 use super::credential::enrollment_of;
@@ -368,6 +368,13 @@ impl PairwiseIdStore for MemoryStore {
 }
 
 impl InvitationStore for MemoryStore {
+    async fn issue_invitation(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> Result<(), StoreError> {
+        self.issue(issuance, false)
+    }
+
     async fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,

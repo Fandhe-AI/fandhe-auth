@@ -42,6 +42,7 @@ use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkInterru
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkReadBack;
 use fandhe_auth_db_tests::contract::identity_link::boundary::IdentityLinkRecordCounts;
 use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkConditionSeed;
+use fandhe_auth_db_tests::contract::identity_link::unlink::IdentityLinkPasskeyRevocationSeed;
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
 use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileReadBack;
 use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileRows;
@@ -176,6 +177,15 @@ impl IdentityLinkReadBack for Unit {
     fn link_record_counts(
         &self,
     ) -> impl Future<Output = Result<IdentityLinkRecordCounts, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl IdentityLinkPasskeyRevocationSeed for Unit {
+    fn revoke_seeded_passkeys(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }
