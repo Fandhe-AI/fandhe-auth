@@ -56,6 +56,10 @@ use fandhe_auth_db_tests::contract::plugin::ReauthenticationParameter;
 use fandhe_auth_db_tests::contract::plugin::{
     CodeChallengeSource, IdpAnswer, IdpIdentifier, PluginFlow, PluginOutcome, PluginUnderTest,
 };
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileReadBack;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalProfileRows;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInjection;
+use fandhe_auth_db_tests::contract::principal::profile::PrincipalWriteInterrupted;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordCounts;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordReadBack;
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
@@ -466,6 +470,31 @@ impl PluginUnderTest for FailingPlugin {
     }
     fn encode(&self, _: &OutboundRequest, _: &IdpAnswer) -> OutboundResponse {
         OutboundResponse::new(500, Vec::new(), SecretString::new(""))
+    }
+}
+
+impl PrincipalProfileReadBack for Unit {
+    fn principal_profile(
+        &self,
+        _: &PrincipalId,
+    ) -> impl Future<Output = Result<PrincipalProfileRows, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl PrincipalWriteInterrupted for Unit {
+    fn register_principal_contact_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::ContactRegistration>,
+        _: PrincipalWriteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn assign_principal_role_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::RoleAssignment>,
+        _: PrincipalWriteInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
     }
 }
 

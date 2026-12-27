@@ -9,8 +9,9 @@ use super::{
     StatelessExceptionLifetimeMax,
 };
 use crate::client_registry::load::{
-    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
 };
+use crate::client_registry::unbound::load_registrations;
 
 /// (lifetime, L) の表で、lifetime == L。
 const AT_L: [(u64, u64); 4] = [(1, 1), (60, 60), (300, 300), (86_400, 86_400)];
@@ -32,7 +33,7 @@ fn load(
 }
 
 fn assert_over_l(e: &RegistrationLoadError, index: usize) {
-    assert_eq!(e.index(), index);
+    assert_eq!(e.index(), Some(index));
     match e.failure() {
         LoadFailure::RejectedLifetime(r) => {
             assert_eq!(r.reason(), R::FirstPartyRpOverLimit);
@@ -101,7 +102,7 @@ fn ocl9_one_over_is_rejected_by_l_even_when_common_max_allows_it() {
 fn ocl10_one_over_l_without_the_mark_is_rejected() {
     for (lifetime, l) in ONE_OVER {
         let e = load(vec![entry("a", lifetime as i64, false)], u64::MAX, l).expect_err("reject");
-        assert_eq!(e.index(), 0);
+        assert_eq!(e.index(), Some(0));
         assert!(matches!(
             e.failure(),
             LoadFailure::RejectedLifetime(r) if r.reason() == R::UnmarkedOverLimit

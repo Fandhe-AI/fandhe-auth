@@ -7,9 +7,10 @@ use super::{
     StatelessExceptionLifetimeMax, check_unmarked_lifetime,
 };
 use crate::client_registry::load::{
-    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
 };
 use crate::client_registry::tests::base;
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{ClientType, LifetimeSecs};
 
 const LS: [u64; 4] = [1, 60, 300, 86_400];
@@ -38,7 +39,7 @@ fn load(
 }
 
 fn assert_rejected(e: &RegistrationLoadError, index: usize, reason: R) {
-    assert_eq!(e.index(), index);
+    assert_eq!(e.index(), Some(index));
     match e.failure() {
         LoadFailure::RejectedLifetime(r) => {
             assert_eq!(r.reason(), reason);

@@ -16,6 +16,8 @@ pub mod issuance_stop;
 #[cfg(unix)]
 pub mod issuance_stop_run;
 pub mod minimal_host;
+#[cfg(unix)]
+pub mod minimal_host_proc;
 pub mod ops_registry;
 #[cfg(unix)]
 pub mod ops_run;

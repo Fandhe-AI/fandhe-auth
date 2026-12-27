@@ -314,6 +314,74 @@ fn idlk8_concurrent_unlinks_never_leave_zero_methods() {
     }
 }
 
+/// 全件を同時に解除する試験の連結の件数と回数（`IDLK-8` の試行の形に合わせた試験の値）。
+const ALL_LINKS: usize = 64;
+const ALL_ROUNDS: usize = 100;
+
+/// `ks` の解除をそれぞれ別のスレッドから同時に出す。結果は `ks` の順。
+fn unlink_all(s: &MemoryIdentityLinkStore, ks: &[ExternalIdentityKey]) -> Vec<UnlinkResult> {
+    run_all(
+        ks.iter()
+            .map(|k| {
+                Box::new(move || unlink(s, 1, k)) as Box<dyn FnOnce() -> UnlinkResult + Send + '_>
+            })
+            .collect(),
+    )
+}
+
+/// 有効と確認した接続の連結を `n` 件持つ保存先を作る。
+fn with_active_links(n: usize) -> (MemoryIdentityLinkStore, Vec<ExternalIdentityKey>) {
+    let s = MemoryIdentityLinkStore::new();
+    let ks: Vec<ExternalIdentityKey> = (0..n).map(|i| key(&format!("c{i}"), "i", "s")).collect();
+    for k in &ks {
+        link(&s, 1, k).unwrap();
+        s.enable_connection_for_test(k.connection_id());
+    }
+    (s, ks)
+}
+
+#[test]
+fn idlk8_concurrent_unlink_of_every_link_keeps_one() {
+    for _ in 0..ALL_ROUNDS {
+        let (s, ks) = with_active_links(ALL_LINKS);
+        let rs = unlink_all(&s, &ks);
+        assert_eq!(count_of(&rs, &UNLINKED), ALL_LINKS - 1);
+        assert_eq!(count_of(&rs, &LAST), 1);
+        let left: Vec<_> = ks.iter().zip(&rs).filter(|(_, r)| **r == LAST).collect();
+        assert_eq!(list(&s, 1), vec![left[0].0.clone()]);
+        assert_eq!(unlink_records(&s), ALL_LINKS - 1);
+    }
+}
+
+#[test]
+fn idlk8_concurrent_unlinks_keep_one_active_link_beside_disabled_one() {
+    for _ in 0..ROUNDS {
+        let (s, ks) = with_active_links(3);
+        s.disable_connection_for_test(ks[2].connection_id());
+        let rs = unlink_all(&s, &ks[..2]);
+        assert_eq!(count_of(&rs, &UNLINKED), 1);
+        assert_eq!(count_of(&rs, &LAST), 1);
+        let left = list(&s, 1);
+        assert_eq!(left.len(), 2);
+        for (k, r) in ks.iter().zip(&rs) {
+            assert_eq!(left.contains(k), *r == LAST);
+        }
+        assert_eq!(unlink_records(&s), 1);
+    }
+}
+
+#[test]
+fn idlk8_concurrent_unlinks_with_passkey_both_succeed() {
+    for _ in 0..ROUNDS {
+        let (s, ks) = with_active_links(2);
+        s.add_passkey_for_test(&who(1));
+        let rs = unlink_all(&s, &ks);
+        assert_eq!(count_of(&rs, &UNLINKED), 2);
+        assert!(list(&s, 1).is_empty());
+        assert_eq!(unlink_records(&s), 2);
+    }
+}
+
 #[test]
 fn idlk20_concurrent_unlink_and_passkey_removal_keep_one_method() {
     for _ in 0..ROUNDS {

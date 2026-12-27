@@ -8,9 +8,10 @@ use super::{
     StatelessExceptionLifetimeMax,
 };
 use crate::client_registry::load::{
-    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
 };
 use crate::client_registry::token_lifetime::issued_window;
+use crate::client_registry::unbound::load_registrations;
 use crate::provider_profile::ProviderProfile;
 
 fn load_at(
@@ -72,7 +73,7 @@ fn ocl7_one_second_off_either_side_of_the_exact_config_is_rejected() {
         300,
     )
     .expect_err("must reject all");
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert!(matches!(
         e.failure(),
         LoadFailure::RejectedLifetime(r) if r.reason() == R::ExceedsDeclaredMax
@@ -86,7 +87,7 @@ fn ocl7_one_second_off_either_side_of_the_exact_config_is_rejected() {
         300,
     )
     .expect_err("must reject all");
-    assert_eq!(e.index(), 2);
+    assert_eq!(e.index(), Some(2));
     assert!(matches!(
         e.failure(),
         LoadFailure::RejectedLifetime(r) if r.reason() == R::ExceedsCommonMax

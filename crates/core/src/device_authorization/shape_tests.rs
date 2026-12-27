@@ -10,9 +10,10 @@ use std::num::NonZeroU64;
 use super::success::{START_SUCCESS_MEMBERS, StartSuccess};
 use super::verification_uri::DeviceIssuer;
 use super::*;
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
-    RegistrationValue as V, StatelessExceptionLifetimeMax, load_registrations,
+    RegistrationValue as V, StatelessExceptionLifetimeMax,
 };
 use record::record_start_scope;
 

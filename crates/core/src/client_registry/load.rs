@@ -1,11 +1,10 @@
-//! 静的な設定からの登録の読み込み（TASK-296 の 2/8。`OCL-1`・`OCL-3`）。名前・形はすべて仮称（人が決める。提案）。
+//! 静的な設定からの登録の読み込み（`OCL-1`・`OCL-3`）。名前・形はすべて仮称（人が決める）。
 //!
 //! 組込み先が設定を読み、項目名と値の組へ詰めて渡す。この module はファイル・環境変数・書式を扱わない（`HOST-22`）。
-//! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8` の向き）。必須の項目の欠け（#420）・表示名の検査（`OCL-63`）・
-//! 種別と認証方式の組み合わせの検査（`OCL-5`）・client secret の保存値の形の検査（`SECR-8`。argon2id の PHC 文字列だけ）・`backchannel_logout_uri` の https 検査と開発プロファイルの localhost の例外（`OCL-13`）・
-//! 寿命・宣言した上限・共通の上限の検査（`OCL-7`。DB に触れる前に拒否する）は読み込みの中で必ず行う。一部でも拒否すれば全体を拒否する。
-//! 型の誤りは位置と一覧の項目名だけを持ち、入力の値を載せない。一覧に無い項目の名前は入力そのものなので、
-//! `UnknownItem` は名前を保持も出力もせず、常にその登録の中の位置だけを返す。
+//! 結果は不変で、登録を変える口を持たない（`OCL-2`・`OCL-8`）。公開の入口は検査済みの設定を必須にした
+//! [`load_registrations`] の 1 つで、一部でも拒否すれば全体を拒否する。
+//! 誤りは位置・項目名・種類だけを持ち、入力の値を載せない。一覧に無い項目の名前は入力そのものなので、
+//! `UnknownItem` は名前を保持も出力もせず、登録の中の位置だけを返す。
 
 use std::collections::BTreeSet;
 
@@ -16,9 +15,9 @@ use super::client_name::{RegistrationRejected, check_client_name};
 use super::client_secret::{ClientSecretFormRejected, check_client_secret_storage};
 use super::credentials::{CombinationRejected, check_credentials};
 use super::lifetime_limit::{
-    CommonLifetimeMax, FirstPartyRpLifetimeMax, LifetimeLimitRejected,
-    StatelessExceptionLifetimeMax, check_first_party_rp_lifetime, check_lifetime_limit,
-    check_session_bound_lifetime, check_stateless_exception_lifetime, check_unmarked_lifetime,
+    LifetimeLimitRejected, RegistrationLifetimeLimits, check_first_party_rp_lifetime,
+    check_lifetime_limit, check_session_bound_lifetime, check_stateless_exception_lifetime,
+    check_unmarked_lifetime,
 };
 use super::{
     CLIENT_REGISTRATION_ITEM_NAMES, ClientId, ClientName, ClientRegistration, ClientType,
@@ -30,12 +29,18 @@ use crate::session_value::lifetime::SessionAbsoluteLifetime;
 use crate::signing_alg::SigningAlg;
 
 /// 項目の値。型は項目ごとに決まり、合わなければ拒否する。
-pub(crate) enum RegistrationValue {
+#[non_exhaustive]
+pub enum RegistrationValue {
+    /// 文字列。
     Text(String),
+    /// 整数（秒数の項目）。
     Integer(i64),
+    /// 真偽値。
     Flag(bool),
+    /// 文字列の一覧。
     TextList(Vec<String>),
-    /// `id_token_alg` だけが受ける。文字列からの変換は TODO(#3700)。
+    /// `id_token_alg` だけが受ける。
+    // TODO(#3700): 文字列からの変換。
     Alg(SigningAlg),
     /// `client_secret_hash` だけが受ける（`SECR-30`・`HOST-20`）。
     Secret(SecretString),
@@ -49,12 +54,16 @@ impl std::fmt::Debug for RegistrationValue {
 }
 
 /// 1 クライアント分の入力。項目名と値の組を渡された順に持つ（二重指定を見つけるため、マップにしない）。
-pub(crate) struct RegistrationEntry {
+///
+/// 受ける項目名と、項目ごとの値の種類・綴りは [`load_registrations`] の説明に書く。
+pub struct RegistrationEntry {
     items: Vec<(String, RegistrationValue)>,
 }
 
 impl RegistrationEntry {
-    pub(crate) fn new(items: Vec<(String, RegistrationValue)>) -> Self {
+    /// 項目名と値の組から作る。検査は読み込みで行う。
+    #[must_use]
+    pub fn new(items: Vec<(String, RegistrationValue)>) -> Self {
         Self { items }
     }
 }
@@ -103,21 +112,88 @@ pub(crate) enum LoadFailure {
     RejectedClientSecretForm(ClientSecretFormRejected),
     /// `backchannel_logout_uri` の検査を通らない（`OCL-13`）。項目名と理由だけを持つ。
     RejectedBackchannelLogoutUri(BackchannelLogoutRejected),
-    /// 寿命の上限の検査を通らない（`OCL-7`・`OCL-9`・`OCL-10`・`SESS-25`）。項目名と理由だけを持つ。
+    /// 寿命の検査を通らない（`OCL-7`・`OCL-9`・`OCL-10`・`SESS-25`）。項目名と理由だけを持つ。
     RejectedLifetime(LifetimeLimitRejected),
+    /// 登録ではなく設定の側の失敗。項目名だけを持つ。
+    InvalidConfig(&'static str),
 }
 
-/// 読み込みの失敗。何件目の登録か（0 始まり）と理由だけを持つ。
+/// 読み込みの失敗の種類。理由の詳細は [`RegistrationLoadError`] の表示の文が持つ。
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistrationLoadErrorKind {
+    /// 必須の項目が無い。
+    MissingItem,
+    /// 値の種類・範囲・綴りが合わない。
+    InvalidItem,
+    /// 同じ項目が 2 回ある。
+    RepeatedItem,
+    /// 一覧に無い項目がある。
+    UnknownItem,
+    /// 同じ `client_id` の登録が 2 件ある。
+    RepeatedClientId,
+    /// 項目の値が検査を通らない。
+    RejectedValue,
+    /// 種別・認証方式・資格情報の組み合わせが合わない。
+    RejectedCombination,
+    /// 寿命が上限（認証セッションの絶対期限を含む）を超える。
+    ExceedsLifetimeLimit,
+    /// 設定の側の失敗。
+    InvalidConfig,
+}
+
+/// 読み込みの失敗。位置・項目名・種類だけを持ち、入力の値を載せない。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RegistrationLoadError {
-    index: usize,
+pub struct RegistrationLoadError {
+    index: Option<usize>,
     failure: LoadFailure,
 }
 
 impl RegistrationLoadError {
-    pub(crate) fn index(&self) -> usize {
+    /// 拒否した登録の位置（0 始まり）。設定の側の失敗は `None`。
+    #[must_use]
+    pub fn index(&self) -> Option<usize> {
         self.index
     }
+
+    /// 拒否した項目名。一覧に無い項目は名前を持たず `None`。
+    #[must_use]
+    pub fn item(&self) -> Option<&'static str> {
+        match &self.failure {
+            LoadFailure::MissingItem(n)
+            | LoadFailure::InvalidItem(n)
+            | LoadFailure::RepeatedItem(n)
+            | LoadFailure::InvalidConfig(n) => Some(n),
+            LoadFailure::UnknownItem(_) => None,
+            LoadFailure::RepeatedClientId => Some("client_id"),
+            LoadFailure::RejectedItem(r) => Some(r.item()),
+            LoadFailure::RejectedCombination(r) => Some(r.item()),
+            LoadFailure::RejectedClientSecretForm(r) => Some(r.item()),
+            LoadFailure::RejectedBackchannelLogoutUri(r) => Some(r.item()),
+            LoadFailure::RejectedLifetime(r) => Some(r.item()),
+        }
+    }
+
+    /// 失敗の種類。
+    #[must_use]
+    pub fn kind(&self) -> RegistrationLoadErrorKind {
+        use RegistrationLoadErrorKind as Kind;
+        match &self.failure {
+            LoadFailure::MissingItem(_) => Kind::MissingItem,
+            LoadFailure::InvalidItem(_) => Kind::InvalidItem,
+            LoadFailure::RepeatedItem(_) => Kind::RepeatedItem,
+            LoadFailure::UnknownItem(_) => Kind::UnknownItem,
+            LoadFailure::RepeatedClientId => Kind::RepeatedClientId,
+            LoadFailure::RejectedItem(_)
+            | LoadFailure::RejectedClientSecretForm(_)
+            | LoadFailure::RejectedBackchannelLogoutUri(_) => Kind::RejectedValue,
+            LoadFailure::RejectedCombination(_) => Kind::RejectedCombination,
+            LoadFailure::RejectedLifetime(_) => Kind::ExceedsLifetimeLimit,
+            LoadFailure::InvalidConfig(_) => Kind::InvalidConfig,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn failure(&self) -> &LoadFailure {
         &self.failure
     }
@@ -125,39 +201,64 @@ impl RegistrationLoadError {
 
 impl std::fmt::Display for RegistrationLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let i = self.index;
+        // 位置が無いのは設定の側の失敗だけで、登録を名指さない文にする。
+        if let Some(i) = self.index {
+            write!(f, "registration {i}: ")?;
+        }
         match &self.failure {
-            LoadFailure::MissingItem(n) => write!(f, "registration {i}: missing item {n}"),
-            LoadFailure::InvalidItem(n) => write!(f, "registration {i}: invalid item {n}"),
-            LoadFailure::RepeatedItem(n) => write!(f, "registration {i}: repeated item {n}"),
+            LoadFailure::MissingItem(n) => write!(f, "missing item {n}"),
+            LoadFailure::InvalidItem(n) => write!(f, "invalid item {n}"),
+            LoadFailure::RepeatedItem(n) => write!(f, "repeated item {n}"),
             LoadFailure::UnknownItem(u) => write!(
                 f,
-                "registration {i}: unknown item at position {} (name withheld)",
+                "unknown item at position {} (name withheld)",
                 u.position()
             ),
-            LoadFailure::RepeatedClientId => {
-                write!(f, "registration {i}: duplicate client_id")
-            }
-            LoadFailure::RejectedItem(r) => write!(f, "registration {i}: rejected item {r}"),
-            LoadFailure::RejectedCombination(r) => {
-                write!(f, "registration {i}: rejected combination {r}")
-            }
-            LoadFailure::RejectedClientSecretForm(r) => {
-                write!(f, "registration {i}: rejected item {r}")
-            }
-            LoadFailure::RejectedBackchannelLogoutUri(r) => {
-                write!(f, "registration {i}: rejected item {r}")
-            }
-            LoadFailure::RejectedLifetime(r) => write!(f, "registration {i}: rejected item {r}"),
+            LoadFailure::RepeatedClientId => f.write_str("duplicate client_id"),
+            LoadFailure::RejectedItem(r) => write!(f, "rejected item {r}"),
+            LoadFailure::RejectedCombination(r) => write!(f, "rejected combination {r}"),
+            LoadFailure::RejectedClientSecretForm(r) => write!(f, "rejected item {r}"),
+            LoadFailure::RejectedBackchannelLogoutUri(r) => write!(f, "rejected item {r}"),
+            LoadFailure::RejectedLifetime(r) => write!(f, "rejected item {r}"),
+            LoadFailure::InvalidConfig(n) => write!(f, "invalid config item {n}"),
         }
     }
 }
 
 impl std::error::Error for RegistrationLoadError {}
 
-/// 読み込んだ登録の不変の写し。必須の項目・表示名・組み合わせは検査済み。
-/// 変更・再読み込みの口と内部可変性は持たない。
-pub(crate) struct LoadedRegistrations {
+/// 読み込んだ登録の不変の写し。[`load_registrations`] の戻り値だけで得る。
+///
+/// 外に出すのは件数だけで、変更・再読み込みの口と内部可変性は持たない。
+///
+/// ```compile_fail
+/// let _ = fandhe_auth_core::client_registry::LoadedRegistrations { items: Vec::new() };
+/// ```
+/// ```compile_fail
+/// let _ = fandhe_auth_core::client_registry::LoadedRegistrations::default();
+/// ```
+/// ```compile_fail
+/// let _ = fandhe_auth_core::client_registry::LoadedRegistrations::new();
+/// ```
+/// ```compile_fail
+/// fn f(r: &fandhe_auth_core::client_registry::LoadedRegistrations) {
+///     let _ = r.get("a");
+/// }
+/// ```
+/// ```compile_fail
+/// fn f(r: &fandhe_auth_core::client_registry::LoadedRegistrations) {
+///     let _ = r.iter();
+/// }
+/// ```
+/// ```compile_fail
+/// use fandhe_auth_core::client_registry::ClientRegistration;
+/// ```
+/// ```
+/// fn f(r: &fandhe_auth_core::client_registry::LoadedRegistrations) {
+///     let _ = (r.len(), r.is_empty());
+/// }
+/// ```
+pub struct LoadedRegistrations {
     items: Vec<ClientRegistration>,
 }
 
@@ -172,10 +273,14 @@ impl LoadedRegistrations {
     pub(crate) fn iter(&self) -> impl Iterator<Item = &ClientRegistration> {
         self.items.iter()
     }
-    pub(crate) fn len(&self) -> usize {
+    /// 読み込んだ登録の件数。
+    #[must_use]
+    pub fn len(&self) -> usize {
         self.items.len()
     }
-    pub(crate) fn is_empty(&self) -> bool {
+    /// 登録が 0 件か。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 }
@@ -186,20 +291,131 @@ impl std::fmt::Debug for LoadedRegistrations {
     }
 }
 
-/// 入力を登録へ変換する。1 件でも拒否すれば全体を `Err` にし、一部だけの結果は返さない。
-/// 空の入力は空の写しを返す（仮の扱い）。
-/// 共通の上限・上限 L（自社 RP 向けの登録と、どちらの印も無い登録。`OCL-9`・`OCL-10`）・「ステートレス検証のみ」の例外の上限（`OCL-10`）は必須で、寿命の検査の中で必ず使う。
-/// `SESS-25` は見ない。公開の口に結ぶのは [`load_registrations_checked`]。
-pub(crate) fn load_registrations(
+/// 検査済みの設定を受けて、登録を読み込む。`SESS-25` を含む全ての検査を通ったときだけ `Ok`。
+///
+/// 起動時に [`AuthConfig::validate`](crate::auth_config::AuthConfig::validate) とこの関数の両方を呼び、
+/// どちらかが拒否したら受付を始めないこと。呼び忘れは型で防げない。この関数に渡した設定と実行に使う設定が
+/// 同じことも、型では縛れない。開発の区分は選べず、本番の区分で検査する。
+///
+/// # 項目名と値
+///
+/// 項目ごとに受ける [`RegistrationValue`] の種類は 1 つで、違う種類は拒否する。
+///
+/// 必須の項目:
+///
+/// | 項目名 | 種類 | 値 |
+/// | --- | --- | --- |
+/// | `client_id` | `Text` | 識別子。登録どうしで重複させない |
+/// | `client_name` | `Text` | 表示名。1〜64 文字の NFC。前後の空白と、制御文字などの拒否する符号位置は不可 |
+/// | `client_type` | `Text` | `"public"` か `"confidential"` |
+/// | `redirect_uris` | `TextList` | redirect URI の一覧 |
+/// | `default_scopes` | `TextList` | 既定の scope |
+/// | `grantable_scopes` | `TextList` | 付与できる scope |
+/// | `token_lifetime_secs` | `Integer` | 寿命の秒数。1 以上 |
+/// | `declared_max_lifetime_secs` | `Integer` | 宣言する寿命の上限の秒数。`token_lifetime_secs` 以上 |
+/// | `dpop_required` | `Flag` | DPoP を必須にするか |
+/// | `first_party_rp` | `Flag` | 自社 RP 向けか |
+/// | `stateless_verification_only` | `Flag` | ステートレス検証のみか |
+///
+/// 任意の項目:
+///
+/// | 項目名 | 種類 | 値 |
+/// | --- | --- | --- |
+/// | `backchannel_logout_uri` | `Text` | バックチャネルログアウトの宛先の https の URI |
+/// | `id_token_alg` | `Alg` | [`SigningAlg`]。`Text` は拒否する |
+/// | `token_endpoint_auth_method` | `Text` | `"private_key_jwt"` か `"client_secret_basic"` |
+/// | `verification_keys` | `TextList` | 公開鍵の JWK の文字列の一覧 |
+/// | `client_secret_hash` | `Secret` | client secret の argon2id の PHC 文字列（`$argon2id$v=19$m=…,t=…,p=…$salt$hash`）。平文は不可 |
+/// | `sector_identifier` | `Text` | sector の識別子 |
+/// | `introspect_audiences` | `TextList` | introspection の宛先の一覧 |
+///
+/// これ以外の項目（`jwks_uri` など）を書いた登録は拒否する。
+///
+/// 資格情報の 3 項目の組み合わせは、次の 3 通りだけを受ける。
+///
+/// - `"public"`: `token_endpoint_auth_method`・`client_secret_hash` を書かず、空でない `verification_keys` を書かない
+/// - `"confidential"` と `"private_key_jwt"`: 空でない `verification_keys` を書き、`client_secret_hash` は書かない
+/// - `"confidential"` と `"client_secret_basic"`: `client_secret_hash` を書き、空でない `verification_keys` は書かない
+///
+/// # `Ok` が保証しないこと
+///
+/// - `client_id` の文字種・長さと、自社 RP 用の sector の件数の上限（`OCL-41`）
+/// - `default_scopes`・`grantable_scopes` の中身（使える文字の範囲・空）。不備は読み込みでは現れず、
+///   scope を付与する時点で拒否になる
+/// - sector と「自社 RP 向け」の印の一致、sector の変更の拒否、sector の受け口（`OCL-39`・`OCL-40`・`OCL-42`）
+/// - `introspect_audiences` の検査。public クライアントが持つ登録も、登録に無い宛先を含む登録も通る（`OCL-58`）
+/// - `backchannel_logout_uri` の宛先ごとの許すネットワーク。項目が無く、範囲の無い宛先が通る（`OCL-13`）
+/// - 載せる署名方式の現行の署名鍵がそろっていること（`OCL-15`）
+/// - `redirect_uris` の中身。https でない値・ワイルドカード・任意の文字列も、空の一覧も通る
+///   （`OPRV-7`・`OPRV-8`）。書き忘れは起動時に見つからない
+/// - 検証鍵が鍵として読めること（`OCL-17`・`OCL-23`）
+/// - 自社 RP の認証方式が `private_key_jwt` であること（`OCL-29`）
+/// - エージェント用の refresh の寿命と絶対期限（`AGCR-6`）
+/// - 渡した 3 つの上限の値が妥当であること。大きすぎる値では、宣言した上限と共通の上限の比較（`OCL-7`）・
+///   `OCL-9`・`OCL-10` の検査が効かない
+///
+/// 後から項目・検査・引数を足すと、`Ok` だった登録が拒否になるなど、破壊的変更になりうる。
+///
+/// # Errors
+///
+/// 1 件でも拒否したら全体を拒否し、一部だけの結果は返さない。空の入力は空の結果を返す。
+///
+/// 引数の型は検査済みの設定だけを受ける。
+///
+/// ```
+/// use fandhe_auth_core::auth_config::ValidConfig;
+/// use fandhe_auth_core::client_registry::{RegistrationLifetimeLimits, load_registrations};
+/// fn f(config: &ValidConfig, limits: RegistrationLifetimeLimits) {
+///     let _ = load_registrations(config, limits, Vec::new());
+/// }
+/// ```
+/// ```compile_fail
+/// use fandhe_auth_core::auth_config::AuthConfig;
+/// use fandhe_auth_core::client_registry::{RegistrationLifetimeLimits, load_registrations};
+/// fn f(config: &AuthConfig, limits: RegistrationLifetimeLimits) {
+///     let _ = load_registrations(config, limits, Vec::new());
+/// }
+/// ```
+/// ```compile_fail
+/// use fandhe_auth_core::provider_profile::ProviderProfile;
+/// ```
+pub fn load_registrations(
+    config: &ValidConfig,
+    limits: RegistrationLifetimeLimits,
+    entries: Vec<RegistrationEntry>,
+) -> Result<LoadedRegistrations, RegistrationLoadError> {
+    // `ValidConfig` は範囲内だが、失敗しても panic せず拒否できる形にする。
+    let session = SessionAbsoluteLifetime::from_config(config.config())
+        .map_err(|_| invalid_config("session_absolute_lifetime"))?;
+    let loaded = convert_and_check(entries, ProviderProfile::Production, limits)?;
+    for (index, reg) in loaded.iter().enumerate() {
+        check_session_bound_lifetime(reg, session).map_err(|r| RegistrationLoadError {
+            index: Some(index),
+            failure: LoadFailure::RejectedLifetime(r),
+        })?;
+    }
+    Ok(loaded)
+}
+
+fn invalid_config(item: &'static str) -> RegistrationLoadError {
+    RegistrationLoadError {
+        index: None,
+        failure: LoadFailure::InvalidConfig(item),
+    }
+}
+
+/// 変換と登録ごとの検査。`SESS-25` は見ないので、本番の呼び出し元は [`load_registrations`] だけにする。
+fn convert_and_check(
     entries: Vec<RegistrationEntry>,
     profile: ProviderProfile,
-    common_max: CommonLifetimeMax,
-    first_party_max: FirstPartyRpLifetimeMax,
-    stateless_max: StatelessExceptionLifetimeMax,
+    limits: RegistrationLifetimeLimits,
 ) -> Result<LoadedRegistrations, RegistrationLoadError> {
     let mut items: Vec<ClientRegistration> = Vec::with_capacity(entries.len());
     for (index, entry) in entries.into_iter().enumerate() {
-        let wrap = |failure| RegistrationLoadError { index, failure };
+        let wrap = |failure| RegistrationLoadError {
+            index: Some(index),
+            failure,
+        };
         let reg = convert(entry).map_err(wrap)?;
         check_client_name(&reg).map_err(|r| wrap(LoadFailure::RejectedItem(r)))?;
         check_credentials(&reg).map_err(|r| wrap(LoadFailure::RejectedCombination(r)))?;
@@ -207,13 +423,13 @@ pub(crate) fn load_registrations(
             .map_err(|r| wrap(LoadFailure::RejectedClientSecretForm(r)))?;
         check_backchannel_logout_uri(&reg, profile)
             .map_err(|r| wrap(LoadFailure::RejectedBackchannelLogoutUri(r)))?;
-        check_lifetime_limit(&reg, common_max)
+        check_lifetime_limit(&reg, limits.common)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
-        check_first_party_rp_lifetime(&reg, first_party_max)
+        check_first_party_rp_lifetime(&reg, limits.first_party)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
-        check_unmarked_lifetime(&reg, first_party_max)
+        check_unmarked_lifetime(&reg, limits.first_party)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
-        check_stateless_exception_lifetime(&reg, stateless_max)
+        check_stateless_exception_lifetime(&reg, limits.stateless)
             .map_err(|r| wrap(LoadFailure::RejectedLifetime(r)))?;
         if items.iter().any(|c| c.client_id() == reg.client_id()) {
             return Err(wrap(LoadFailure::RepeatedClientId));
@@ -221,42 +437,6 @@ pub(crate) fn load_registrations(
         items.push(reg);
     }
     Ok(LoadedRegistrations { items })
-}
-
-/// [`load_registrations`] に、検査済みの設定の絶対期限との関係（`SESS-25`）を全件に足した入口。
-///
-/// - 戻り値: 1 件でも寿命が絶対期限を超えれば全体を `Err` にする。
-/// - 全ての登録に当てる（厳しい側の読み）。
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no production caller until the registry loader is published (TODO(TASK-726): #7977)"
-    )
-)]
-pub(crate) fn load_registrations_checked(
-    entries: Vec<RegistrationEntry>,
-    profile: ProviderProfile,
-    common_max: CommonLifetimeMax,
-    first_party_max: FirstPartyRpLifetimeMax,
-    stateless_max: StatelessExceptionLifetimeMax,
-    config: &ValidConfig,
-) -> Result<LoadedRegistrations, RegistrationLoadError> {
-    let loaded = load_registrations(entries, profile, common_max, first_party_max, stateless_max)?;
-    // `ValidConfig` は範囲内だが、失敗しても panic せず全件を拒否できる形にする。
-    let session = SessionAbsoluteLifetime::from_config(config.config()).map_err(|_| {
-        RegistrationLoadError {
-            index: 0,
-            failure: LoadFailure::InvalidItem("session_absolute_lifetime"),
-        }
-    })?;
-    for (index, reg) in loaded.iter().enumerate() {
-        check_session_bound_lifetime(reg, session).map_err(|r| RegistrationLoadError {
-            index,
-            failure: LoadFailure::RejectedLifetime(r),
-        })?;
-    }
-    Ok(loaded)
 }
 
 /// 項目名の一覧の順に値を置く入れ物。
@@ -339,6 +519,11 @@ fn secs(v: RegistrationValue) -> Option<LifetimeSecs> {
     }
 }
 
+/// 発行の寿命。0 は拒否する。宣言した上限（[`secs`]）の 0 は、寿命が 1 以上なので上限の検査で拒否される。
+fn token_secs(v: RegistrationValue) -> Option<LifetimeSecs> {
+    secs(v).filter(|s| s.get() != 0)
+}
+
 fn client_type(v: RegistrationValue) -> Option<ClientType> {
     match text(v)?.as_str() {
         "public" => Some(ClientType::Public),
@@ -383,7 +568,7 @@ fn convert(entry: RegistrationEntry) -> Result<ClientRegistration, LoadFailure> 
             .collect(),
         default_scopes: set(s.req("default_scopes", list)?),
         grantable_scopes: set(s.req("grantable_scopes", list)?),
-        token_lifetime_secs: s.req("token_lifetime_secs", secs)?,
+        token_lifetime_secs: s.req("token_lifetime_secs", token_secs)?,
         declared_max_lifetime_secs: s.req("declared_max_lifetime_secs", secs)?,
         dpop_required: s.req("dpop_required", flag)?,
         backchannel_logout_uri: s.opt("backchannel_logout_uri", text)?,
@@ -401,4 +586,45 @@ fn convert(entry: RegistrationEntry) -> Result<ClientRegistration, LoadFailure> 
         stateless_verification_only: s.req("stateless_verification_only", flag)?,
         introspect_audiences: set(s.opt("introspect_audiences", list)?.unwrap_or_default()),
     })
+}
+
+/// 試験用の、`SESS-25` を見ない読み込み。本番のビルドに入れず、feature でも開けない。
+#[cfg(test)]
+pub(crate) mod unbound {
+    use super::super::lifetime_limit::{
+        CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
+    };
+    use super::{
+        LoadedRegistrations, ProviderProfile, RegistrationEntry, RegistrationLifetimeLimits,
+        RegistrationLoadError, convert_and_check,
+    };
+
+    pub(crate) fn load_registrations(
+        entries: Vec<RegistrationEntry>,
+        profile: ProviderProfile,
+        common_max: CommonLifetimeMax,
+        first_party_max: FirstPartyRpLifetimeMax,
+        stateless_max: StatelessExceptionLifetimeMax,
+    ) -> Result<LoadedRegistrations, RegistrationLoadError> {
+        let limits = RegistrationLifetimeLimits::new(common_max, first_party_max, stateless_max);
+        convert_and_check(entries, profile, limits)
+    }
+}
+
+#[cfg(test)]
+mod invalid_config_tests {
+    use super::{RegistrationLoadErrorKind, invalid_config};
+
+    // `ValidConfig` は検査済みなので公開の入口からは起こせない。写しと文だけを確かめる。
+    #[test]
+    fn config_side_failure_names_no_registration() {
+        let e = invalid_config("session_absolute_lifetime");
+        assert_eq!(e.index(), None);
+        assert_eq!(e.item(), Some("session_absolute_lifetime"));
+        assert_eq!(e.kind(), RegistrationLoadErrorKind::InvalidConfig);
+        assert_eq!(
+            e.to_string(),
+            "invalid config item session_absolute_lifetime"
+        );
+    }
 }

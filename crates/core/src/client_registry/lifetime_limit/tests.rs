@@ -7,9 +7,10 @@ use super::{
 };
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
-    RegistrationValue as V, load_registrations as load_with_limit,
+    RegistrationValue as V,
 };
 use crate::client_registry::tests::base;
+use crate::client_registry::unbound::load_registrations as load_with_limit;
 use crate::client_registry::{ClientType, LifetimeSecs};
 use crate::provider_profile::ProviderProfile;
 
@@ -98,7 +99,7 @@ pub(super) fn entry(id: &str, lifetime: i64, max: i64) -> RegistrationEntry {
 #[test]
 fn ocl7_loader_rejects_lifetime_over_declared_max() {
     let e = load_registrations(vec![entry("a", 61, 60)]).expect_err("must reject");
-    assert_eq!(e.index(), 0);
+    assert_eq!(e.index(), Some(0));
     assert!(matches!(
         e.failure(),
         LoadFailure::RejectedLifetime(r) if r.reason() == R::ExceedsDeclaredMax
@@ -113,7 +114,7 @@ fn ocl7_one_bad_entry_rejects_everything_with_its_position() {
         entry("c", 1, 60),
     ])
     .expect_err("must reject all");
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
 }
 
 #[test]
@@ -192,7 +193,7 @@ fn ocl7_loader_rejects_declared_max_over_common_max() {
         StatelessExceptionLifetimeMax::new(u64::MAX),
     )
     .expect_err("must reject all");
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert!(matches!(
         e.failure(),
         LoadFailure::RejectedLifetime(r) if r.reason() == R::ExceedsCommonMax

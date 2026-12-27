@@ -115,17 +115,19 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
 | `external` | 1 | 6 | `MemoryStore`・第三者役 | |
 | `identity_link` | 5 | 26 | `identity_link_memory` のメモリ実装 | |
-| `invitation` | 3 | 13 | `MemoryStore` | |
+| `invitation` | 4 | 23 | `MemoryStore` | |
 | `issuance` | 2 | 9 | `MemoryStore` | |
+| `ledger_application` | 1 | 3 | `ledger_fake` の偽の実装 | |
 | `pairwise_id` | 3 | 5 | `pairwise_id_fake` の偽の実装 | |
 | `pending_authz` | 1 | 5 | `MemoryStore` | |
-| `principal` | 1 | 2 | `principal_contact_fake` の偽の実装・第三者役 | |
-| `recovery_code` | 2 | 7 | `MemoryStore` | |
-| `recovery_flow` | 3 | 10 | `recovery_flow_fake` の偽の実装 | |
+| `principal` | 2 | 15 | `principal_profile_fake` の偽の実装・`MemoryStore`・第三者役 | |
+| `recovery_code` | 3 | 10 | `MemoryStore` | |
+| `recovery_flow` | 4 | 12 | `recovery_flow_fake` の偽の実装 | |
 | `revocation` | 7 | 27 | `MemoryStore` | |
-| `session` | 15 | 55 | `MemoryStore` を包んだ `Unscoped` | |
+| `session` | 16 | 58 | `MemoryStore` を包んだ `Unscoped` | |
 | `signing_key` | 1 | 3 | `MemoryStore` | |
 | `token` | 10 | 22 | `MemoryStore` | |
+| `tombstone_ledger` | 1 | 4 | `ledger_fake` の偽の実装 | |
 | `type_roundtrip` | 1 | 4 | `type_roundtrip_frame` の偽の実装 | |
 | `webauthn_state` | 1 | 2 | `MemoryStore`・第三者役 | |
 
@@ -138,12 +140,11 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - `session`・`token`: `crates/minimal-host/src/memory_store/` の `contract_session_suite_tests.rs` の `session` と `contract_suite_tests.rs` の `token` が入口を流し、不合格 0・0 件の表なし（#8009。〔モック〕。確定に数えない）。
 - 受け入れ条件「メモリ実装で通る」のうち `audit` の入口は、流す恒久の試験が無い。
   - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。追跡先は親 #5230（`TASK-718`）。
-- ケース表 `contract::principal::cases` は、連絡先の一意性の 2 件だけである。本人が無いときに行を作らず拒否すること（`LIFE-5`）、本人が既に持つ連絡先を上書きせず拒否すること（`AUDB-49`）、渡された記録を捨てないこと・同じ単位で書くこと（`HOST-11`・`HOST-12`）、`assign_principal_role` は見ていない。表に足すのは既存の実装に影響するので、この issue では足さない。追跡先は #8002。本人が無いときと上書きの拒否は、第三者役の分を `crates/third-party-host/tests/contracts.rs` で個別に確かめる。
-- 第三者役（`crates/third-party-host/src/lib.rs`）の `records` は書くだけで読まず、`assign_principal_role` は常に `Unknown` を返す。
-- `TombstoneLedger`・`LedgerApplicationStore` は、入口も表も無い。追跡先は #1546（`TASK-617`）。
+- `principal` の拒否・上書き・記録・role は表 `contract::principal::profile::profile_cases`（13 件）で見る（#8002。条件の組・見ない範囲・検証の記録は `t718-principal.md`）。拒否の分類と記録の種別は未決で、変われば期待も直す。
+- `TombstoneLedger`・`LedgerApplicationStore` の入口は `suite::tombstone_ledger`（1 表 4 件）・`suite::ledger_application`（1 表 3 件）にある。見ない範囲は `suite` の文書と #1546（`TASK-617`）。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」のうち、照合の試験は `t718-replay.md` のとおり足した。招待の照会の口の公開はしていない（`crates/core/src/invitation.rs` の `TODO(TASK-584)` の人の判断待ち）。追跡先は親 #5230。
 - `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
-- 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の `principal`・台帳のほかに次がある（招待の再送の照合で見ないものは `t718-replay.md`）。
+- 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の台帳のほかに次がある（招待の再送の照合で見ないものは `t718-replay.md`）。
   - #8007: `recovery_code` の別の本人・秘密部の不一致の一様な拒否と行を変えないこと（`LIFE-24`・`THRT-25`）。`auth_code` の `redirect_uri`・PKCE の不一致と省略の拒否（`OPRV-32`・`OPRV-34`）と同じハッシュの再保存の拒否。`webauthn_state` の同じ ID の再保存の拒否（`AUDB-9`・`AUDB-30`）。
   - #8008: `recovery_flow` の別の本人・復旧でないスコープのセッションでの完了の拒否。初回の招待の表（`invitation::cases`）の本人 ID・credential ID・連絡先・`state` の重複での全体の巻き戻し（`AUDB-15`）。`insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（`HOST-11`・`HOST-12`）。
     - 追記（上は記録した時点の文）: 3 点のケースを足した（`recovery_flow::session_condition_cases` 2 件、`invitation::cases` の `AUDB-15/redeem-duplicate-rolls-back`、`session::session_write_record_cases` 3 件。名前は仮称で人の確認待ち）。模擬の違反する実装で不合格になること、`MemoryStore` と PostgreSQL 参照実装（`--ignored` の該当する試験）で通ることを流した（〔仮想〕〔モック〕。行の充足・確定ではない。`ACPT-7`）。記録の書き込みの失敗は `SessionRecordFailure` を実装者が正しくつなぐことが前提で、型では防げない。

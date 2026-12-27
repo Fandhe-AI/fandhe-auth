@@ -24,10 +24,12 @@ pub(super) const DECLARED_ITEM: &str = "declared_max_lifetime_secs";
 
 /// 共通の上限（秒）。値は組込み先が定め、本体は既定値を持たない（必須の引数。`HOST-17`）。
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CommonLifetimeMax(u64);
+pub struct CommonLifetimeMax(u64);
 
 impl CommonLifetimeMax {
-    pub(crate) fn new(secs: u64) -> Self {
+    /// 秒数から作る。値は検査せず、大きすぎると対応する検査が効かない。
+    #[must_use]
+    pub fn new(secs: u64) -> Self {
         Self(secs)
     }
 }
@@ -41,10 +43,12 @@ impl fmt::Debug for CommonLifetimeMax {
 /// 寿命の上限 L（秒）。自社 RP 向けの登録と、どちらの印も無い登録に掛かる（`OCL-9`・`OCL-10`）。
 /// 値は組込み先が定め、本体は既定値を持たない（必須の引数。`HOST-17`・`D-2026-10-21-2`）。名前は仮称。
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FirstPartyRpLifetimeMax(u64);
+pub struct FirstPartyRpLifetimeMax(u64);
 
 impl FirstPartyRpLifetimeMax {
-    pub(crate) fn new(secs: u64) -> Self {
+    /// 秒数から作る。値は検査せず、大きすぎると対応する検査が効かない。
+    #[must_use]
+    pub fn new(secs: u64) -> Self {
         Self(secs)
     }
 }
@@ -58,10 +62,12 @@ impl fmt::Debug for FirstPartyRpLifetimeMax {
 /// 「ステートレス検証のみ」の印を持つ登録の寿命の例外の上限（秒）。値は組込み先が定め、本体は既定値を持たない
 /// （必須の引数。`OCL-10`・`HOST-17`）。名前は仮称。
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StatelessExceptionLifetimeMax(u64);
+pub struct StatelessExceptionLifetimeMax(u64);
 
 impl StatelessExceptionLifetimeMax {
-    pub(crate) fn new(secs: u64) -> Self {
+    /// 秒数から作る。値は検査せず、大きすぎると対応する検査が効かない。
+    #[must_use]
+    pub fn new(secs: u64) -> Self {
         Self(secs)
     }
 }
@@ -69,6 +75,37 @@ impl StatelessExceptionLifetimeMax {
 impl fmt::Debug for StatelessExceptionLifetimeMax {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("StatelessExceptionLifetimeMax")
+    }
+}
+
+/// 読み込みに渡す 3 つの上限の束。どれも必須で、本体は既定値も上端も持たない（`HOST-17`）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RegistrationLifetimeLimits {
+    pub(super) common: CommonLifetimeMax,
+    pub(super) first_party: FirstPartyRpLifetimeMax,
+    pub(super) stateless: StatelessExceptionLifetimeMax,
+}
+
+impl RegistrationLifetimeLimits {
+    /// 共通の上限・上限 L（自社 RP 向けの登録と、どちらの印も無い登録に掛かる）・
+    /// 「ステートレス検証のみ」の例外の上限から作る。
+    #[must_use]
+    pub fn new(
+        common: CommonLifetimeMax,
+        first_party: FirstPartyRpLifetimeMax,
+        stateless: StatelessExceptionLifetimeMax,
+    ) -> Self {
+        Self {
+            common,
+            first_party,
+            stateless,
+        }
+    }
+}
+
+impl fmt::Debug for RegistrationLifetimeLimits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RegistrationLifetimeLimits")
     }
 }
 
@@ -102,6 +139,13 @@ impl LifetimeLimitRejected {
         self.item
     }
     /// 拒否の理由。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     pub(crate) fn reason(&self) -> LifetimeLimitReason {
         self.reason
     }

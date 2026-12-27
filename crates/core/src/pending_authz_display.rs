@@ -158,9 +158,10 @@ pub fn pending_authz_display(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client_registry::unbound::load_registrations;
     use crate::client_registry::{
         CommonLifetimeMax, FirstPartyRpLifetimeMax, RegistrationEntry, RegistrationValue,
-        StatelessExceptionLifetimeMax, load_registrations,
+        StatelessExceptionLifetimeMax,
     };
     use crate::provider_profile::ProviderProfile;
 
