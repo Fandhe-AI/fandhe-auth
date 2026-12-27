@@ -201,6 +201,8 @@ pub struct Block {
     params: Vec<String>,
     /// trait の実装なら、その trait の字句。
     implements: Option<Vec<String>>,
+    /// `impl` の指す型の字句（trait の宣言は空）。
+    self_ty: Vec<String>,
 }
 
 pub struct Func {
@@ -225,6 +227,8 @@ pub struct Func {
     pub has_body: bool,
     /// 囲みが trait の実装なら、その trait の字句（`Self` は指す型に置き換える）。
     pub implements: Option<Vec<String>>,
+    /// 囲みの `impl` の指す型の字句の全体。タプル・配列は `owner` に型の名前が出ないので、こちらを見る。
+    pub self_ty: Vec<String>,
 }
 
 /// 型の定義。`fields` は欄・列挙子の字句（非公開の欄も含む）。
@@ -267,6 +271,22 @@ impl Decl {
     }
 }
 
+/// `trait`・`impl` の関連定数（自由な `const` は入れない）。
+pub struct Const {
+    pub name: String,
+    pub owner: String,
+    /// 字句の `pub` か、`pub trait` の宣言の中。
+    pub public: bool,
+    /// 型（`Self` は指す型に置き換える）。
+    pub ty: Vec<String>,
+    /// 囲みの型引数と `where`。
+    pub outer: Vec<String>,
+    /// 値（`= ..`）を持つ。
+    pub has_body: bool,
+    /// 囲みが trait の実装なら、その trait の字句。
+    pub implements: Option<Vec<String>>,
+}
+
 #[derive(Default)]
 pub struct Parsed {
     pub funcs: Vec<Func>,
@@ -274,6 +294,7 @@ pub struct Parsed {
     pub traits: Vec<(String, bool, Vec<String>)>,
     pub impls: Vec<Impl>,
     pub decls: Vec<Decl>,
+    pub consts: Vec<Const>,
     /// `derive` を付けた型の名前と、並べた trait の字句。
     pub derives: Vec<(String, Vec<String>)>,
 }
@@ -385,6 +406,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
             (b.owner.clone(), b.bounds.clone(), b.params.clone())
         });
         let implements = inner.as_ref().and_then(|b| b.implements.clone());
+        let self_ty = inner.as_ref().map_or_else(Vec::new, |b| b.self_ty.clone());
         match t[i].as_str() {
             "trait" if !is_matcher(t, i + 1) => {
                 let open = until(t, i + 1, &["{", ";"])?;
@@ -401,6 +423,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                         params: type_params(&header),
                         bounds: header,
                         implements: None,
+                        self_ty: Vec::new(),
                     });
                 }
             }
@@ -439,6 +462,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                         target: target.clone(),
                     });
                 }
+                let self_ty = target.clone();
                 bounds.extend(target.into_iter().skip_while(|x| x != "<"));
                 let implements = for_at.map(|p| {
                     let mut part = header[..p].to_vec();
@@ -453,6 +477,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     bounds,
                     params: type_params(&t[i + 1..from]),
                     implements,
+                    self_ty,
                 });
             }
             // `union` は文脈依存の語なので、項目の始まりで後ろに名前がある形だけ。
@@ -527,10 +552,22 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                 let end = until(t, at + 2, &["=", ";"])?;
                 let mut body = t[at + 2..end].to_vec();
                 replace_self(&mut body, &owner);
+                let public = is_public(t, i) || inner.as_ref().is_some_and(|b| b.public_trait);
+                if t[i] == "const" && inner.is_some() {
+                    out.consts.push(Const {
+                        name: t[at].clone(),
+                        owner,
+                        public,
+                        ty: body.clone(),
+                        outer,
+                        has_body: t[end] == "=",
+                        implements,
+                    });
+                }
                 out.decls.push(Decl {
                     kind: if t[i] == "const" { "const" } else { "static" },
                     name: t[at].clone(),
-                    public: is_public(t, i) || inner.as_ref().is_some_and(|b| b.public_trait),
+                    public,
                     private: is_private(t, i),
                     body,
                 });
@@ -570,6 +607,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                             is_async: false,
                             has_body: false,
                             implements,
+                            self_ty,
                         });
                     }
                     continue;
@@ -609,6 +647,7 @@ pub fn parse(t: &[String]) -> Result<Parsed, String> {
                     is_async: head > 0 && t[head - 1] == "async",
                     has_body: t[end] == "{",
                     implements,
+                    self_ty,
                 });
             }
             _ => {}

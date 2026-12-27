@@ -2,7 +2,8 @@
 //!
 //! G7 `SecretString` を欄か型引数に持つ公開の型（非公開の型を挟む形を含む）は、種の型か固定の表にある。
 //! G8 外部の trait の実装のメソッドは、秘密の型を受けず、検証の動詞で始まらない（`Debug::fmt`・`Drop::drop` を除く）。
-//! 本体の trait の実装は、秘密の型を引数・型引数で受けるなら、宣言の側が G1 に掛かる形（か非公開の trait）である。
+//! 本体の trait の実装のメソッドと関連定数は、秘密の型が入るなら、宣言の側が G1 に掛かる形（か非公開の trait）である。
+//! 外部の trait の関連定数に秘密の型が入る形と、秘密の型引数の本体の trait の実装が継ぎうる既定の項目も同じに見る。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,8 @@ const HOLDERS: [(&str, &str, &str); 19] = [
 pub(super) fn check(units: &[&Unit], carriers: &[Named], bad: &mut Vec<String>) {
     holders(units, bad);
     foreign_methods(units, carriers, bad);
+    foreign_consts(units, carriers, bad);
+    inherited_defaults(units, carriers, bad);
 }
 
 /// `SecretString` とその別名、それを持つ非公開の型。公開の型に届いたら、そこから先へは広げない。
@@ -161,13 +164,110 @@ fn judged_at_declaration(units: &[&Unit], carriers: &[Named], from: &str, method
         })
 }
 
-/// trait の実装のメソッド。本番に宣言の無い trait は受け手と名前も見る。
-fn foreign_methods(units: &[&Unit], carriers: &[Named], bad: &mut Vec<String>) {
-    let ours: Vec<&str> = units
+/// 本体の trait の関連定数の宣言が、全て G1 の側で見える（型に秘密の型がある）か非公開か。宣言が無ければ偽。
+fn const_judged_at_declaration(
+    units: &[&Unit],
+    carriers: &[Named],
+    from: &str,
+    name: &str,
+) -> bool {
+    let mut found = units
+        .iter()
+        .flat_map(|u| u.parsed.consts.iter().map(move |c| (u.path.as_str(), c)))
+        .filter(|(_, c)| c.implements.is_none() && c.owner == from && c.name == name)
+        .peekable();
+    found.peek().is_some()
+        && found.all(|(path, c)| !c.public || c.ty.iter().any(|x| named(carriers, path, x)))
+}
+
+fn own_traits<'a>(units: &[&'a Unit]) -> Vec<&'a str> {
+    units
         .iter()
         .flat_map(|u| &u.parsed.traits)
         .map(|t| t.0.as_str())
-        .collect();
+        .collect()
+}
+
+/// trait の実装の関連定数。型か、囲みの型引数・指す型の型引数に秘密の型があるものを見る。
+/// trait の型引数だけが秘密で、型に現れない定数は数えない。
+fn foreign_consts(units: &[&Unit], carriers: &[Named], bad: &mut Vec<String>) {
+    let ours = own_traits(units);
+    for u in units {
+        let path = u.path.as_str();
+        let secret = |t: &[String]| t.iter().any(|x| named(carriers, path, x));
+        for c in &u.parsed.consts {
+            let Some(part) = &c.implements else {
+                continue;
+            };
+            let from = trait_name(part);
+            let judged =
+                ours.contains(&from) && const_judged_at_declaration(units, carriers, from, &c.name);
+            if (secret(&c.ty) || secret(&c.outer)) && !judged {
+                bad.push(format!("G8 {path} {from} for {}::{}", c.owner, c.name));
+            }
+        }
+    }
+}
+
+/// `name` と、`use .. as ..` を遡って届く元の名前。どのファイルの別名も辿る（厳しい側）。
+fn original_names<'a>(units: &[&'a Unit], name: &'a str) -> Vec<&'a str> {
+    let mut out = vec![name];
+    let mut i = 0;
+    while let Some(&x) = out.get(i) {
+        for d in units.iter().flat_map(|u| &u.parsed.decls) {
+            for (from, to) in d.renames() {
+                if to == x && !out.contains(&from) {
+                    out.push(from);
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 秘密の型引数で本体の trait を実装すると、書かなくても既定の項目が継がれる。宣言の側で見えない項目を数える。
+fn inherited_defaults(units: &[&Unit], carriers: &[Named], bad: &mut Vec<String>) {
+    let ours = own_traits(units);
+    for u in units {
+        let path = u.path.as_str();
+        let secret = |t: &[String]| t.iter().any(|x| named(carriers, path, x));
+        for i in &u.parsed.impls {
+            let part = &i.trait_part;
+            let takes = has(part, &["<"])
+                && (secret(part)
+                    || secret(&i.bounds)
+                    || (has(part, &["Self"]) && secret(&i.target)));
+            if !takes {
+                continue;
+            }
+            let originals = original_names(units, trait_name(part));
+            for from in originals.into_iter().filter(|x| ours.contains(x)) {
+                for d in units.iter().map(|x| &x.parsed) {
+                    let funcs = d
+                        .funcs
+                        .iter()
+                        .filter(|f| f.implements.is_none() && f.owner == from && f.has_body)
+                        .filter(|f| !judged_at_declaration(units, carriers, from, &f.name))
+                        .map(|f| &f.name);
+                    let consts = d
+                        .consts
+                        .iter()
+                        .filter(|c| c.implements.is_none() && c.owner == from && c.has_body)
+                        .filter(|c| !const_judged_at_declaration(units, carriers, from, &c.name))
+                        .map(|c| &c.name);
+                    for name in funcs.chain(consts) {
+                        bad.push(format!("G8 {path} {from} default {name}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// trait の実装のメソッド。本番に宣言の無い trait は受け手と名前も見る。
+fn foreign_methods(units: &[&Unit], carriers: &[Named], bad: &mut Vec<String>) {
+    let ours = own_traits(units);
     for u in units {
         let path = u.path.as_str();
         let secret = |t: &[String]| t.iter().any(|x| named(carriers, path, x));
@@ -186,7 +286,7 @@ fn foreign_methods(units: &[&Unit], carriers: &[Named], bad: &mut Vec<String>) {
             let violates = if ours.contains(&from) {
                 takes && !judged_at_declaration(units, carriers, from, name)
             } else {
-                takes || (f.receiver && named(carriers, path, owner)) || is_verb(name)
+                takes || (f.receiver && secret(&f.self_ty)) || is_verb(name)
             };
             if violates {
                 bad.push(format!("G8 {path} {from} for {owner}::{name}"));
@@ -373,6 +473,9 @@ fn host26_scan_detects_foreign_trait_methods() {
         "impl a::Validator for X { fn validate(&self, v: &str) -> bool {} }",
         // 秘密の型を受け手の `self` だけで受ける形。
         "impl Display for PresentedRefresh { fn fmt(&self, f: &mut F) -> R {} }",
+        // 指す型がタプル・配列。
+        "impl ext::Service<L> for (PresentedRefresh, u8) { fn call(self) {} }",
+        "impl ext::Service<L> for [PresentedRefresh; 4] { fn call(self) {} }",
         "macro_rules! m { () => { impl Service for X { fn call(v: PresentedRefresh) {} } }; }",
     ] {
         expect(src, "G8");
@@ -414,6 +517,118 @@ fn host26_scan_detects_secrets_through_own_generic_traits() {
     ] {
         let bad = added("zz-new/src/lib.rs", src);
         assert!(bad.iter().all(|b| !b.starts_with("G8")), "{src} {bad:?}");
+    }
+}
+
+#[test]
+fn host26_scan_detects_secrets_through_trait_consts() {
+    const V: &str = "pub trait V<T> { const C: fn(T) -> bool; }";
+    let g8 = |src: &str, want: &[&str]| {
+        let bad = added("zz-new/src/lib.rs", src);
+        let got: Vec<&String> = bad.iter().filter(|b| b.starts_with("G8")).collect();
+        let want: Vec<String> = want
+            .iter()
+            .map(|w| format!("G8 zz-new/src/lib.rs {w}"))
+            .collect();
+        assert_eq!(got, want.iter().collect::<Vec<_>>(), "{src}");
+    };
+    for imp in [
+        "impl V<PresentedRefresh> for X { const C: fn(PresentedRefresh) -> bool = f; }",
+        "impl V<SecretString> for X { const C: fn(SecretString) -> bool = f; }",
+        "type ZzR = PresentedRefresh; impl V<ZzR> for X { const C: fn(ZzR) -> bool = f; }",
+        "impl V<PresentedRefresh> for X { const C: fn(&PresentedRefresh) -> bool = f; }",
+        "impl V<PresentedRefresh> for X { const C: Option<fn(PresentedRefresh) -> bool> = None; }",
+        "impl<U: Into<SecretString>> V<U> for X { const C: fn(U) -> bool = f; }",
+        "impl<U> V<U> for X where U: Into<SecretString> { const C: fn(U) -> bool = f; }",
+        "impl<Q: B> V<PresentedRefresh> for Q { const C: fn(PresentedRefresh) -> bool = f; }",
+        "macro_rules! m { () => { impl V<PresentedRefresh> for X { const C: fn(PresentedRefresh) -> bool = f; } }; }",
+    ] {
+        let owner = if imp.contains("for Q ") { "Q" } else { "X" };
+        g8(&format!("{V} {imp}"), &[&format!("V for {owner}::C")]);
+    }
+    g8(
+        "impl ext::V for X { const C: fn(PresentedRefresh) -> bool = f; }",
+        &["V for X::C"],
+    );
+    // 本体の trait と同じ名前の型の固有の定数は、外部の trait の宣言として読まない。
+    g8(
+        "struct W; impl W { const C: u8 = 1; } impl ext::W for X { const C: fn(PresentedRefresh) -> bool = f; }",
+        &["W for X::C"],
+    );
+    // 宣言に本体の無い項目は継がれないので、実装の側の 1 件だけ。
+    g8(
+        "pub trait W<T> { fn send(&self, v: T); } impl W<PresentedRefresh> for X { fn send(&self, v: PresentedRefresh) {} }",
+        &["W for X::send"],
+    );
+    // 宣言の型に秘密の型が無ければ、型引数の境界に秘密の型があっても G1 に掛からない。
+    g8(
+        "pub trait W<T: Into<SecretString>> { const C: fn(T) -> bool; } impl W<PresentedRefresh> for X { const C: fn(PresentedRefresh) -> bool = f; }",
+        &["W for X::C"],
+    );
+    for src in [
+        "pub trait W { const C: u8; } impl W for X { const C: u8 = 1; }",
+        "impl ext::W for X { const C: u8 = 1; }",
+        // 生の値を受ける関数ポインタは出ない（記録の限界）。
+        "impl ext::W for X { const C: fn(&str) -> bool = f; }",
+        // trait の型引数だけが秘密で、定数の型には現れない。
+        "pub trait W<T> { const N: u8; } impl W<PresentedRefresh> for X { const N: u8 = 1; }",
+        // 宣言の型が秘密の型を名指す（G1 の側で見る）。非公開の trait。
+        "pub trait W { const C: fn(PresentedRefresh) -> bool; } impl W for X { const C: fn(PresentedRefresh) -> bool = f; }",
+        "trait W<T> { const C: fn(T) -> bool; } impl W<PresentedRefresh> for X { const C: fn(PresentedRefresh) -> bool = f; }",
+    ] {
+        g8(src, &[]);
+    }
+    // 実装に書かず、既定の項目を継ぐ形。
+    let inherited =
+        "pub trait W<T> { const C: Option<fn(T) -> bool> = None; fn send(&self, v: T) {} }";
+    for imp in [
+        "impl W<PresentedRefresh> for X {}",
+        "impl<U: Into<SecretString>> W<U> for X {}",
+        "impl W<Self> for PresentedRefresh {}",
+    ] {
+        g8(
+            &format!("{inherited} {imp}"),
+            &["W default C", "W default send"],
+        );
+    }
+    g8(&format!("{inherited} impl W<u8> for X {{}}"), &[]);
+    // `use .. as ..` の別名（波括弧・2 段）で取り込んで実装する形。
+    for imp in [
+        "use self::W as ZzW2; impl ZzW2<PresentedRefresh> for X {}",
+        "use a::{W as ZzW2}; impl ZzW2<PresentedRefresh> for X {}",
+        "use self::W as ZzW2; use self::ZzW2 as ZzW3; impl ZzW3<PresentedRefresh> for X {}",
+    ] {
+        g8(
+            &format!("{inherited} {imp}"),
+            &["W default C", "W default send"],
+        );
+    }
+    g8(
+        "pub trait W<T> { fn verify(&self, v: T) {} } impl W<PresentedRefresh> for X {}",
+        &[],
+    );
+}
+
+/// 宣言が戻り値の秘密の型で G1 の候補になる項目は、実装の側で数えない（表の行で通る。記録の限界）。
+#[test]
+fn host26_scan_leaves_declared_candidates_to_the_table() {
+    for (decl, imp) in [
+        (
+            "fn issue(&self, v: T) -> SecretString;",
+            "fn issue(&self, v: PresentedRefresh) -> SecretString {}",
+        ),
+        (
+            "const issue: fn(T) -> SecretString;",
+            "const issue: fn(PresentedRefresh) -> SecretString = f;",
+        ),
+    ] {
+        let src =
+            format!("pub trait Own<T> {{ {decl} }} impl Own<PresentedRefresh> for X {{ {imp} }}");
+        let bad = added("zz-new/src/lib.rs", &src);
+        assert!(
+            bad.iter().all(|b| b.starts_with("G1")) && bad.len() == 1,
+            "{bad:?}"
+        );
     }
 }
 

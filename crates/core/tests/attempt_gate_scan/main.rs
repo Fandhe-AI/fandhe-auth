@@ -641,7 +641,7 @@ fn host26_public_verifiers_take_the_attempt_gate() {
     let all: Vec<&Unit> = real().iter().collect();
     let r = judge(&all);
     assert!(r.bad.is_empty(), "{:#?}", r.bad);
-    // 空振りの防止（実数 342・1280・15 の約 9 割）。
+    // 空振りの防止（実数 360・1325・15 の約 9 割）。
     assert!(
         production_units(&all).len() >= 308,
         "走査したファイルが少ない"
