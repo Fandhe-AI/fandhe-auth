@@ -262,7 +262,7 @@ AI による一次監査で中 3 件・低 4 件が出た（安全の確定で�
 | `IDLK-8` | 最後のログイン手段を解除できない | `identity_link::unlink::unlink_cases`・`unlink_revoked_passkey_cases`（1/6・2/6。今回の追加なし） | 変異は `identity_link_unlink_m74.rs` |
 | `IDLK-16` | 復旧のスコープでないセッションで完了できない | `AUDB-54/complete-non-recovery-session`・`AUDB-54/complete-other-principal-session` | `external_recovery_tests`、走査 S1〜S4 |
 | `IDLK-16` | スコープが未保存のセッション（外部ログインの完了直後の形）で完了できない（今回追加） | `IDLK-16/complete-unscoped-session` | 同上 |
-| `IDLK-16` | 復旧コードの入口に外部の値が通らない（今回追加） | なし | `idlk_16_external_identity_values_do_not_pass_the_code_entrance`、型の試験に 3 型を追加、走査の語に 4 語と `recovery_code_redeem.rs` |
+| `IDLK-16` | 復旧コードの入口に外部の値が通らない（今回追加） | なし | `idlk_16_external_identity_values_do_not_pass_the_code_entrance`、型の試験に 3 型を追加、走査の語に 5 語と `recovery_code_redeem.rs` |
 | `IDLK-16` | 登録済みで passkey が 0 件の本人は許可で登録できない（`IDLK-25`） | `AUDB-79/enrolled-rejects`・`IDLK-25/zero-credentials-stays-enrolled` | 3/6・4/6 の節 |
 | `IDLK-17` | 外部の強度は再認証を満たさない | `SESS-13/reauth-sets-absent-auth-time`・`SESS-2/insert-absent-auth-time-stays-absent`・`SESS-10/rotate-absent-auth-time-stays-absent`・`IDLK-17/not-enrolled-is-refused` | 5/6 の節（走査 E1〜E4） |
 
