@@ -78,7 +78,9 @@ pub enum OutboundCase {
     /// 同じ受け口に、発行元の CA を渡した実装と、同じ名前の別の CA だけを渡した実装を 20 回ずつ当てる。
     /// 前者は全て 200。後者は全て `Tls` で、握手を終えず、要求は前者の 20 件のまま（`HOST-7`・`RVPG-50`）。
     UntrustedCa,
-    /// 3xx を返す受け口。3xx がそのまま返り、要求は 1 件で、移動先の接続も要求も増えない（`HOST-7` の (2)・`RVPG-51`）。
+    /// 3xx を返す受け口。3xx がそのまま返り、元の受け口の要求は 1 件で、別の host の移動先の接続も要求も増えない
+    /// （`HOST-7` の (2)・`RVPG-51`）。同じ host の移動先は元の受け口なので要求の件数だけを見て、接続の件数は見ない
+    /// （事前の接続などで予備の接続を張る実装を落とさないため）。
     /// 生の口の形で、`Err(Redirected)` は不合格。Plugin 用の口の `RedirectToInternal` はどちらも合格とする。
     /// 続けて、生の口と [`ConnectionOutbound`] で包んだ口へ 20 件ずつ送り、件数を [`RedirectTally`] に残す。
     Redirect,
@@ -169,7 +171,7 @@ pub enum OutboundViolation {
     RequestCount,
     /// 渡していない CA が出した証明書の受け口で `Ok`。
     SucceededWithUntrustedCa,
-    /// 3xx の移動先に接続か要求が届いた。
+    /// 3xx の別の host の移動先に接続か要求が届いた。
     RedirectFollowed,
     /// 要求に `Content-Encoding` が付いた。
     ContentEncodingAdded,
@@ -473,7 +475,8 @@ async fn refused_attempts<H: OutboundHttp>(
     violations
 }
 
-/// 移動先へ直接届くことを先に確かめ（対照）、その後の移動先の増分 0 件を「追わなかった」と読めるようにする。
+/// 別の host の移動先へ直接届くことを先に確かめ（対照）、その後のその受け口の増分 0 件を「追わなかった」と読めるようにする。
+/// 同じ host の移動先は元の受け口の要求の件数で見る。接続だけを張る形は、予備の接続と区別できないので見ない。
 ///
 /// 行と `Location` の形ごとに受け口とクライアントを作り直し、違反が出た最初の組で終える。
 /// 全て通れば、[`repeat_redirects`] で 20 件ずつ続けて送る。
@@ -669,7 +672,7 @@ fn redirect_request(method: OutboundMethod, url: String) -> OutboundRequest {
         .with_body(SecretString::new("a=1"))
 }
 
-/// 移動先の接続か要求が、対照より増えたか。
+/// 別の host の移動先の接続か要求が、対照より増えたか。
 fn reached(control: Counts, now: Counts) -> bool {
     now.connections != control.connections || now.requests != control.requests
 }
