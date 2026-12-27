@@ -568,9 +568,10 @@ pub trait SessionStore: Send + Sync {
     /// - 失効の入力にしない: 一覧を読んでから失効を書く 2 往復の形を作らない（AUDB-2。失効は
     ///   `RevocationStore::revoke_principal_sessions_with_notice`）。
     /// - 成否不明は `Unknown`（空と読まない。AUDB-28）。誤りに DB の誤りコード・問い合わせ文を出さない（AUDB-5）。
-    /// - 識別子: 返すのはその行に保存した値だけ（[`PrincipalSessionSummary::with_handle`]）。返せない保存先と識別子の
-    ///   無い行は `None` とし、別の値（ハッシュ・`SessionId`・行の番号）で埋めない（`SESS-29`）。識別子を返す保存先は
-    ///   `RevocationStore::revoke_own_session_with_notice` にも対応する（案で、人の確認待ち）。
+    /// - 識別子: 識別子を付けて保存した行（[`SessionRecord::handle`]）は、その値を返す
+    ///   （[`PrincipalSessionSummary::with_handle`]。`None` にしない。`SESS-29`・`SESS-37`）。識別子の無い行は `None` とし、
+    ///   別の値（ハッシュ・`SessionId`・行の番号）で埋めない。そのため識別子はハッシュにせずそのまま保存し
+    ///   （`D-2026-12-26-4` の (3)(d)）、`RevocationStore::revoke_own_session_with_notice` にも対応する（案で、人の確認待ち）。
     /// - 形に合わない保存値: [`SessionHandle::new`](super::SessionHandle::new) が拒む値は、黙って `None` の行にせず
     ///   [`StoreError::Unknown`] を返す（案で、人の確認待ち）。1 件でもあると、その本人の一覧の全体が返らない。
     ///

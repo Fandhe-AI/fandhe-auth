@@ -161,3 +161,40 @@
 
 #7952 で `SessionHandle` が秘密値の型でなくなり（`D-2026-12-26-1` の (3)(n)）、`secret()` が消えた。`SessionHandle::new`（値を型に入れるだけ）・`SessionHandle::secret`（読み出し）の 2 行を表から消し、189 行から 187 行になった。`new` は公開の関数として残るが、引数が秘密値の型でなくなったので走査の候補に当たらない。行を表に戻すと `host26_public_verifiers_take_the_attempt_gate` が落ちることを確かめ、元に戻した（2026-12-27）。判定待ち 35 行と走査の処理・除外・種の型は変えていない。
 `attempt-gate-scan-task-815.md` の「種の型」の節の `SessionHandle` の理由のうち、「秘密値の型で包む」と「秘密値に含めるかは未決」は今は当たらない。認証に使わず、対象を指すだけで権限の証明にならない点は変わらず、種の型に足さない扱いは変えていない（Claude の読み）。
+
+## 追記（2026-12-27）: 区分 B（参照実装・メモリ実装が一覧で識別子を返す。#7952）
+
+1 章の表の B「未了」、3〜5 章の「参照実装・メモリ実装は返さない」「公開の契約ケースは `None` を許す」は、記録した時点の文で、書き換えない。`SESS-29`・`SESS-37` の充足・確定には数えない（ACPT-7）。
+
+### 中身
+
+| 対象 | 変更 |
+| --- | --- |
+| 参照実装（試験専用） | 列 `handle_sha256` を `session_handle`（`text`・`COLLATE "C"`・NULL 可）に替えた。CHECK は正準な末尾まで見る（`^[A-Za-z0-9_-]{21}[AQgw]$`）。保存・個別失効・操作中の判定・一覧を直した |
+| 一覧の形に合わない保存値 | `None` や別の値に倒さず `StoreError::Unknown`（契約の doc の案。`StoreError` の扱いは人の確認待ちのまま） |
+| メモリ実装 | `SessionHandle` をそのまま持ち、一覧で返す。ハッシュの補助 `sha256_handle` を消した |
+| 公開の契約ケース | `SESS-37/listed-handle-is-the-stored-one` は、識別子を付けて保存した行の `None` を不合格にする。一覧で得た 2 件を順に失効させ、その都度、指した行だけが切れることを見る（件数は 5 のまま） |
+| 版 | 上げていない。公開の型・関数の署名は変えていない。`CHANGELOG.md` に破壊的変更として書いた |
+
+保存の形は利用者の答え（2 章。`D-2026-12-26-4` の (3)(d)）。一意制約は、今の意味を保って平文の列に付け替えた Claude の案で、決定ではない。
+
+### 試験の対応
+
+| 見ること | 試験 |
+| --- | --- |
+| 返さない実装（全部・一部）が落ちる | `wrong_listed_handles_are_detected`（`OmitsHandles`・`OmitsOneHandle`）。正しい偽の実装が通ることは `correct_store_passes_all_cases`。5 章の表の `returning_the_stored_handle_passes_all_cases` は、正しい偽の実装が識別子を返すようにしたので消した |
+| 参照実装がそのまま保存し、重複を拒む | `the_handle_is_stored_as_is_and_unique`（Docker） |
+| CHECK が形に合わない値を拒み、CHECK を外して置いた値は一覧が `Unknown` | `a_stored_handle_of_another_shape_fails_the_list`（Docker。8 通りの形と、正準な末尾の 4 文字） |
+
+### 流した結果（base `8c97f7570` に作業ツリーの変更を足した状態）
+
+- `cargo test --locked -p fandhe-auth-core -p fandhe-auth-db-tests -p fandhe-auth-minimal-host -p fandhe-auth-adapter-pg`: 終了コード 0（合格 5686・失敗 0・ignored 301）。
+- 参照実装（Docker。`--ignored --test-threads=2`）の `session_contract_pg`・`session_own_revoke_pg`・`session_pg`・`revocation_notice_pg`・`revocation_notice_contract_pg`・`ledger_backed_ops_pg`: 終了コード 0（合格 35・失敗 0）。
+- 同じ 4 crate の `cargo clippy --all-targets --locked -- -D warnings`・`cargo fmt --check`: 終了コード 0。
+- わざと壊して落ちることを見た（戻した）: メモリ実装の一覧が `None`、契約ケースの `None` の拒否を外す、参照実装の一覧が `None`、形に合わない値を `None` に倒す、CHECK の末尾の限定を外す。
+
+### 限界
+
+- 表の定義は初期化の SQL だけで、`handle_sha256` の列を持つ既存の表は直さない（試験専用。移行は組込み先）。
+- 形に合わない値が 1 件でもあると、その本人の一覧の全体が返らない。
+- 公開の契約ケースは、保存の形（平文か可逆の暗号か）を見ない。復旧のセッションの行は作らない。組込み先の実装では流していない。

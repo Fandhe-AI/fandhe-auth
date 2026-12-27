@@ -1,8 +1,9 @@
 //! 領域「認証セッション」の一覧の契約テストの本体（TASK-231 1/8・3/8。SESS-37・SESS-36）。
 //!
 //! `list_principal_sessions` の戻り値で、本人の有効な行だけが出ることと、各項目の時刻・操作中の印を確かめる。
-//! 識別子は、返った行では保存した値と同じことを見る（`None` は許す。SESS-29）。返した識別子はその行だけを失効させることも見る
-//! （識別子を返す実装が個別失効に未対応なら不合格）。並び順は契約に無いため、作成時刻で行を見分けて整列して比べる。
+//! 識別子は、付けて保存した行では同じ値が返り（`None` は不合格）、付けていない行では `None` であることを見る（SESS-29）。
+//! 返した識別子はその行だけを失効させることも見る（個別失効に未対応なら不合格）。
+//! 並び順は契約に無いため、作成時刻で行を見分けて整列して比べる。
 //! 無操作の期限（SESS-19）・復旧セッションの除外は見ない（未決）。
 //! 失敗の理由は段の名前と件数だけで、提示値・ハッシュ・識別子・セッション ID・本人を出さない（SECR-23〜27）。
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-36`・`SESS-37` の確定にも数えない（ACPT-7）。
@@ -43,7 +44,7 @@ const TAG: u8 = 0xE9;
 /// 一覧の契約のケース表（SESS-37・SESS-36）。
 /// [0] 本人の有効な行だけが出る、[1] 操作中の印は本人の有効な行だけに付く、[2] 他のセッションの失効の後は 1 件だけ残る、
 /// [3] 各項目の作成時刻・最後の操作の時刻・操作中の印、
-/// [4] 返る識別子はその行に保存した値で、その行だけを失効させる（`SESS-29`）。
+/// [4] 識別子を保存した行はその値が返り、返った識別子はその行だけを失効させる（`SESS-29`）。
 pub fn session_list_cases<S>() -> Vec<Case<S>>
 where
     S: SessionStore + RevocationStore + SessionValueHashSource,
@@ -329,7 +330,7 @@ fn handle(case: u8, n: u8) -> Result<SessionHandle, String> {
 
 /// 一覧の行が `want`（作成時刻の昇順。行に保存した識別子つき）と対応すること。
 ///
-/// 識別子は `None` か保存した値だけを許す。返った識別子を（作成時刻, 値）で返す。
+/// 識別子を保存した行はその値、保存していない行は `None` だけを許す。返った識別子を（作成時刻, 値）で返す。
 async fn expect_handles<S: SessionStore>(
     store: &S,
     who: &PrincipalId,
@@ -355,11 +356,12 @@ async fn expect_handles<S: SessionStore>(
     }
     let mut returned = Vec::new();
     for (row, (created, stored)) in rows.iter().zip(want) {
-        let Some(got) = row.handle() else { continue };
-        if *stored != Some(got) {
-            return Err(format!("{stage}: handle not stored on the row"));
+        match (row.handle(), *stored) {
+            (None, None) => {}
+            (Some(got), Some(want)) if got == want => returned.push((*created, got.clone())),
+            (None, Some(_)) => return Err(format!("{stage}: stored handle not listed")),
+            _ => return Err(format!("{stage}: handle not stored on the row")),
         }
-        returned.push((*created, got.clone()));
     }
     Ok(returned)
 }

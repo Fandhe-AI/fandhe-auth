@@ -64,8 +64,10 @@ enum Mode {
     TouchUnknown,
     /// current があるとき、最後の操作が最も新しい行に印を付ける。
     MarksNewestActive,
-    /// 識別子を行に保存した値で返す（陽性対照）。
-    ReturnsHandles,
+    /// 保存した識別子を返さず、どの行も `None` にする。
+    OmitsHandles,
+    /// 保存した識別子を、最初の 1 行だけ返さない。
+    OmitsOneHandle,
     /// 別の行の識別子を返す。
     SwapsHandles,
     /// 識別子を保存していない行に値を作って返す。
@@ -74,19 +76,6 @@ enum Mode {
     OwnRevokesWrongRow,
     /// 返す識別子は正しいが、個別失効に未対応。
     OwnRevokeUnsupported,
-}
-
-impl Mode {
-    fn returns_handles(self) -> bool {
-        matches!(
-            self,
-            Self::ReturnsHandles
-                | Self::SwapsHandles
-                | Self::InventsHandle
-                | Self::OwnRevokesWrongRow
-                | Self::OwnRevokeUnsupported
-        )
-    }
 }
 
 struct Row {
@@ -218,7 +207,8 @@ impl SessionStore for Fake {
                 let row =
                     PrincipalSessionSummary::new(created, Some(x.created), active, x.expires, mark);
                 let handle = match mode {
-                    _ if !mode.returns_handles() => None,
+                    Mode::OmitsHandles => None,
+                    Mode::OmitsOneHandle if i == 0 => None,
                     // 識別子を持つ次の行の値を返す。
                     Mode::SwapsHandles if x.handle.is_some() => listed
                         .iter()
@@ -532,15 +522,12 @@ fn marking_the_most_recently_active_row_is_detected() {
     assert_eq!(failed_at(Mode::MarksNewestActive), vec![1, 2, 3]);
 }
 
-#[test]
-fn returning_the_stored_handle_passes_all_cases() {
-    assert_eq!(failed_at(Mode::ReturnsHandles), Vec::<usize>::new());
-}
-
 /// 不合格の理由の段まで見て、別の理由で落ちたことを合格と読まない。
 #[test]
 fn wrong_listed_handles_are_detected() {
     for (mode, want) in [
+        (Mode::OmitsHandles, "stored handle not listed"),
+        (Mode::OmitsOneHandle, "stored handle not listed"),
         (Mode::SwapsHandles, "handle not stored on the row"),
         (Mode::InventsHandle, "handle not stored on the row"),
         (
@@ -567,6 +554,7 @@ fn failure_reasons_carry_no_values() {
         Mode::ListUnknown,
         Mode::ActiveIsNow,
         Mode::TouchNoop,
+        Mode::OmitsHandles,
         Mode::SwapsHandles,
         Mode::InventsHandle,
         Mode::OwnRevokesWrongRow,

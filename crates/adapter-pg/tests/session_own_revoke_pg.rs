@@ -185,19 +185,16 @@ async fn one_revocation_writes_its_lineage_notices_and_records_and_refusals_writ
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn the_handle_is_stored_as_a_unique_sha256() {
+async fn the_handle_is_stored_as_is_and_unique() {
     let (running, pool) = start_database().await;
     let sessions = PgSessionStore::new(pool.clone());
     let first = login(&pool, 1).await;
-    let stored: i64 = sqlx::query_scalar(concat!(
-        "SELECT count(*) FROM auth_sessions a WHERE handle_sha256 = $1 ",
-        "AND position($2 IN a::text) = 0",
-    ))
-    .bind(sha256(first.handle.expose()))
-    .bind(first.handle.expose())
-    .fetch_one(&pool)
-    .await
-    .expect("stored");
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE session_handle = $1")
+            .bind(first.handle.expose())
+            .fetch_one(&pool)
+            .await
+            .expect("stored");
     assert_eq!(stored, 1);
 
     let duplicate = record(2, &rand_secret(), first.handle.expose());
@@ -224,7 +221,7 @@ async fn revoke_while_current_changes(pool: &PgPool, lineage: u8, change: &'stat
 
     let mut tx = pool.begin().await.expect("begin");
     let changed = sqlx::query(change)
-        .bind(sha256(current.handle.expose()))
+        .bind(current.handle.expose())
         .execute(&mut *tx)
         .await
         .expect("change");
@@ -265,7 +262,7 @@ async fn a_concurrent_change_of_the_current_row_refuses_the_revocation() {
     revoke_while_current_changes(
         &pool,
         1,
-        "UPDATE auth_sessions SET revoked_at_ms = 1500 WHERE handle_sha256 = $1",
+        "UPDATE auth_sessions SET revoked_at_ms = 1500 WHERE session_handle = $1",
     )
     .await;
     // 値の入れ替え（行の鍵が変わる）。
@@ -274,10 +271,101 @@ async fn a_concurrent_change_of_the_current_row_refuses_the_revocation() {
         3,
         concat!(
             "UPDATE auth_sessions SET session_id_sha256 = sha256(session_id_sha256) ",
-            "WHERE handle_sha256 = $1",
+            "WHERE session_handle = $1",
         ),
     )
     .await;
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+const SHAPE_CHECK: &str = "auth_sessions_session_handle_shape_check";
+
+/// 指した行の識別子を書き換える。成否は返り値で見る。
+async fn overwrite_handle(pool: &PgPool, old: &str, new: &str) -> Result<u64, sqlx::Error> {
+    sqlx::query("UPDATE auth_sessions SET session_handle = $2 WHERE session_handle = $1")
+        .bind(old)
+        .bind(new)
+        .execute(pool)
+        .await
+        .map(|r| r.rows_affected())
+}
+
+// SESS-29: 表の制約は生成の形だけを通す。制約を通らない書き込みで形に合わない値が入ったときは、
+// 一覧は `None` や別の値に倒さず `Unknown` で失敗し、誤りに値を出さない（SECR-23）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_stored_handle_of_another_shape_fails_the_list() {
+    let (running, pool) = start_database().await;
+    let sessions = PgSessionStore::new(pool.clone());
+    let target = login(&pool, 1).await;
+    login(&pool, 2).await;
+    let base = "A".repeat(21);
+    let malformed = [
+        String::new(),
+        base.clone(),
+        format!("{base}AA"),
+        format!("{base}B"),
+        format!("{base}="),
+        format!("+{}A", "A".repeat(20)),
+        format!("{base}A\n"),
+        "あ".repeat(22),
+    ];
+
+    // 制約があるうちは、どの形も書けない。正準な末尾の 4 文字は書ける。
+    for (i, bad) in malformed.iter().enumerate() {
+        let refused = overwrite_handle(&pool, target.handle.expose(), bad).await;
+        let constraint = match &refused {
+            Err(sqlx::Error::Database(e)) => e.constraint(),
+            _ => None,
+        };
+        assert!(constraint == Some(SHAPE_CHECK), "accepted shape #{i}");
+    }
+    let mut current = target.handle.expose().to_owned();
+    for last in ["A", "Q", "g", "w"] {
+        let next = format!("{}{last}", "-_".repeat(10) + "z");
+        let n = overwrite_handle(&pool, &current, &next).await;
+        assert!(matches!(n, Ok(1)), "canonical tail is refused");
+        current = next;
+    }
+
+    sqlx::query(
+        "ALTER TABLE auth_sessions DROP CONSTRAINT auth_sessions_session_handle_shape_check",
+    )
+    .execute(&pool)
+    .await
+    .expect("drop check");
+    for (i, bad) in malformed.iter().enumerate() {
+        let n = overwrite_handle(&pool, &current, bad).await;
+        assert!(matches!(n, Ok(1)), "seed #{i}");
+        let got = sessions
+            .list_principal_sessions(&principal(), None, AT)
+            .await;
+        // 不合格の表示に行の中身を出さない。
+        assert!(
+            matches!(got, Err(StoreError::Unknown)),
+            "shape #{i} is listed"
+        );
+        if let (Err(e), false) = (&got, bad.is_empty()) {
+            let shown = format!("{e:?} {e}");
+            assert!(
+                !shown.contains(bad.as_str()),
+                "shape #{i} leaks into the error"
+            );
+        }
+        current.clone_from(bad);
+    }
+
+    // 対照: 形に合う値へ戻すと、2 件とも識別子つきで返る。
+    let fixed = handle_text();
+    let n = overwrite_handle(&pool, &current, &fixed).await;
+    assert!(matches!(n, Ok(1)), "restore");
+    let rows = sessions
+        .list_principal_sessions(&principal(), None, AT)
+        .await
+        .expect("list");
+    assert_eq!(rows.iter().filter(|r| r.handle().is_some()).count(), 2);
 
     pool.close().await;
     running.stop().expect("stops");
