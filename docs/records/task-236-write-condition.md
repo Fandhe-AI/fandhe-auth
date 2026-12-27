@@ -20,3 +20,60 @@
 - 名前と置き場（`LIB-15`）、拒否に `AlreadyConsumed` を使うこと、条件を衝突より先に判定すること（Claude の案）は、人の確認待ち。
 - `AUDB-49`・`LIFE-28`・`LIFE-29`・`SESS-38` のステータスは変えていない。
 - `security-auditor` の監査は未実施（この段の実行環境に専門のサブエージェントが無い）。安全の確定ではない（`CG-2`）。
+
+## 2. 確認と書き込みを分けた実装を落とすケース（#8065。2026-12-27）
+
+事後の確認（1 章の実装への追記）:
+
+- #8044 のマージ（`9d0e02dfd`。2026-12-26）の後の監査は高 0・中 0・低 3。出典は #8065 の本文。AI による一次監査で、安全の確定ではない（`CG-2`）。
+- `main` の `f1be3a7c` を取り込んだ head `080bdb81` で流し直した PostgreSQL の試験（`--ignored`）は `recovery_code_pg`・`recovery_sha256_pg`・`recovery_code_session_race_pg`・`recovery_code_contract_pg`・`profile_ops_pg`・`storage_dump_pg`・`storage_dump_m4_2_pg`・`serializable_consume_once_pg` で、終了コード 0。ほかの `--ignored` は流していない。出典は #8044 の本文。
+
+この変更（名前と形は Claude の案で、人の確認待ち）:
+
+- 口 `RecoveryCodeInterleavedReissue`・`CredentialInterleavedAddition`・`OwnRevocationInterleavedChange` と型 `InterleavedOperation`・`InterleavedOutcome` を足し、復旧コードの発行の表を 3 件から 5 件、passkey の追加の表を 5 件から 7 件、個別失効の表を 7 件から 9 件にした（確認の後の失効と値の入れ替え）。
+- 値の入れ替えのケースは、`SessionId` が変わらず同じ行を指し続ける実装だけは成功を許す（`SessionId` と値の関係は未決。`TASK-213`）。passkey の表にも `renew_session_value` を使う形が入った。
+- 復旧コードと passkey の挟むケースは `Retryable` を許さず、`AlreadyConsumed` だけを合格にする。個別失効は、未知の対象と同じ拒否か、何も反映しない `Retryable` を許す。
+- PostgreSQL の参照実装は、試験の DB にだけ入れるトリガーと advisory lock で、実際の操作を commit の前で止める（`tests/common/acting_change.rs`。`src/` は変えていない）。
+- `recovery_code_session_race_pg` に、全失効・復旧の完了・値の入れ替えを相手にする試験（相手が先・発行が先）を足した。
+
+検証（2026-12-27。参照実装・試験専用の実装の確認で、組込み先の合格にも確定にも数えない。`ACPT-7`）:
+
+- 分けた偽の実装（復旧コード・passkey・個別失効）は、足したケースで不合格になる。復旧コードと passkey は足す前のケースを全て通り、個別失効は足す前の同時のケースでも落ちる。
+- `--ignored` の `recovery_code_session_race_pg`（3 回追加で流した）・`recovery_code_contract_pg`・`credential_additional_pg`・`session_contract_pg`・`recovery_code_pg`・`recovery_sha256_pg`・`recovery_start_concurrent_pg`・`profile_ops_pg`・`serializable_consume_once_pg`・`storage_dump_pg` は終了コード 0。
+- 手元の変異（コミットしていない）: `LOCK_ACTING` の `FOR SHARE OF s` を外すと、復旧コードと passkey の挟むケースと、全失効・値の入れ替えを相手にする競合の試験が落ちる。復旧の完了は本人の advisory lock で直列になるので落ちない。`LOCK_OWN_SESSIONS` の `FOR UPDATE OF s` を外すと、個別失効の挟むケースと同時のケースが落ちる。
+- `security-auditor` の監査は未実施（この段の実行環境に専門のサブエージェントが無い）。安全の確定ではない（`CG-2`）。
+
+残る限界と未決（決める人は利用者）:
+
+- 口を正しい位置に挟まない実装（契約の操作を呼ばずに拒否を返す形を含む）は検知しない。`SessionId` が入れ替えで変わらない実装の分割は、失効のケースだけが見る。複数接続・複数プロセスの並行（`AUDB-15`）は実装の試験が持つ。
+- PostgreSQL の競合の試験を CI に載せるか。招待の `InterleavedWrite` を共通の型へ寄せるか。
+- `SESS-38`・`AUDB-2`・`AUDB-49`・`AUDB-54`・`SESS-29` のステータスは変えていない。
+
+### 監査と AI レビューの指摘の直し（#8129。2026-12-27）
+
+監査の結果は高 0・中 2・低 6（呼び出し元の報告。AI による一次監査で、安全の確定ではない。`CG-2`）。AI レビューは P1（試験の復旧コードの秘密部を `String` で持って `.await` を跨ぐ）と P2（`drive` の待ちの上限と相手の特定）。
+
+直したこと（上の記述は直しの前の版のもので、書き換えない）:
+
+- 復旧コード・passkey の追加・招待の挟むケースは、何も反映しない `Retryable` を許す。何も変わっていないことを確かめてから、同じ条件の普通の操作を上限つき（`save_retrying`）で呼び直し、その結果で判定する。上の「`Retryable` を許さず」はこの形に改めた。偽の実装に、書かずに返す形（通る）と、書いて返す形・返し続ける形（落ちる）を足した。招待の偽の実装は、書かない形と書く形の 2 つ。
+- 値の入れ替えで成功するケース（復旧コードと passkey）は、書き込みが反映されたことを読み返す。書かずに成功を返す偽の実装が落ちる。
+- 個別失効の挟むケースは、`Retryable`・拒否のときに、対象宛ての通知と失効の時刻の記録が増えていないことを読み返す。表の境界に `SessionRevocationReadBack` と `SessionNoticeTargetSeed` を足した（`suite::session` の境界には既にある）。
+- passkey の追加と個別失効に、書き込みを先に始める逆順の試験を足した（`drive_write_first`。`acting_change` の doc と CHANGELOG の移行にも書いた）。
+- `drive` は、待つ接続を `pg_blocking_pids` の相手で特定し（2 本以上は不合格）、確定の後の待ちに 30 秒の上限を置く。
+- 競合の試験の復旧コードの秘密部は `SecretString` で持つ。偽の実装のセッション ID は `SessionId` で持つ。`expect_not_accepted` は保存先の誤りを別の文にする。
+
+検証（2026-12-27。対象はこの PR の直しの後の版で、同じ内容を `d31a365a` としてコミットした。参照実装・試験専用の実装の確認で、組込み先の合格にも確定にも数えない。`ACPT-7`）:
+
+- `--ignored` の `recovery_code_session_race_pg`（4 件）・`credential_additional_pg`（3 件）・`session_own_revoke_pg`（7 件）・`session_contract_pg`（16 件）・`recovery_code_contract_pg`（4 件）・`invitation_contract_pg`（7 件）は全て通った。足した逆順の試験 2 件は 5 回繰り返して全て通った。
+- 手元の変異（コミットしていない）: passkey の追加と個別失効の確認と書き込みを 2 つのトランザクションに分けると、足した逆順の試験が落ちる。このとき passkey の追加の表は全て通り、個別失効の表は挟むケースを通る（同時のケースだけが落ちる）。`LOCK_ACTING` の `FOR SHARE OF s` を外す変異と `LOCK_OWN_SESSIONS` の `FOR UPDATE OF s` を外す変異は、直しの後の版でも落ちる。
+
+- 監査の 2 回目（`d31a365a`）は高 0・中 0・低 4 で、直した（`efc90948`）。3 回目（低の直しと、#8118・#8130 を重ねた内容）は高 0・中 0・低 2 で、記録と PR の本文の追記だけ。
+- #8118・#8130 を重ねた内容で流し直した結果: `cargo test --workspace --locked` は 7545 passed・0 failed・369 ignored。PostgreSQL の `--ignored` は `recovery_code_session_race_pg`（4 件）・`credential_additional_pg`（3 件）・`session_own_revoke_pg`（7 件）・`session_contract_pg`（16 件）・`recovery_code_contract_pg`（4 件）・`invitation_contract_pg`（7 件）・`recovery_flow_contract_pg`（1 件）が全て通った。`make check` の中身・`make lint`・`make secret-scan`・`make secret-expose` は終了コード 0。
+- 監査の 4 回目（#8133 の件数の表と合わせた内容）は高 0・中 0・低 2 で、記録の追記と、値の入れ替えで `SessionId` が変わらない偽の実装を件数の表にも流す確かめを足した。
+- #8133 と合わせた最終の内容で流し直した結果: `cargo test --workspace --locked` は 7551 passed・0 failed・378 ignored。PostgreSQL の `--ignored` は 9 対象・51 件（`session_own_revoke_pg` 8・`session_own_revoke_race_pg` 4・`session_own_revoke_deadlock_pg` 3・`credential_additional_pg` 3・`recovery_code_session_race_pg` 4・`session_contract_pg` 17・`recovery_code_contract_pg` 4・`invitation_contract_pg` 7・`recovery_flow_contract_pg` 1）で失敗 0。確認と書き込みを分ける変異は、合わせた後の版では流し直していない（逆順の試験の門と確かめは変えていない）。
+
+残る限界:
+
+- PostgreSQL の参照実装は挟むケースで `Retryable` を返さないので、呼び直しの道は偽の実装だけが通る。
+- 個別失効の読み返しは、対象宛ての通知と失効の時刻の記録だけ。同時のケース（`mutual-revocation-ends-only-one`）の負けた側の `Retryable` は、勝った側の記録と数で分けられないので読み返していない。
+- `drive` は書き込みの接続の番号を保存先から受け取れないので、割り込みの接続を直接の相手にして待つ 1 本を書き込みとみなす。試験の DB をほかが使わないことが前提。

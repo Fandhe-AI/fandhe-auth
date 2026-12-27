@@ -2,14 +2,16 @@
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-54` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と読み返しだけを見る。試験の数値は要件の値ではない。失敗の理由に ID・秘密部の値を出さない（SECR-23〜27）。
 
+mod common;
+
+use common::recovery_acting::delegate_session_store;
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRecoveryCodeStore, PgRecoveryFlowStore, PgRevocationStore, PgSessionStore,
     RecoveryFault, RecoveryStartFault, install_recovery_flow_schema,
 };
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialStore, NewCredential, PrincipalId, Recorded, RecoveryCompletion,
-    RecoveryFlowStore, RecoveryStart, SessionId, SessionScope, SessionScopeAssignment,
-    SessionStore, StoreError,
+    RecoveryFlowStore, RecoveryStart, SessionId, SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
@@ -105,8 +107,7 @@ impl RecoveryFlowSeed for Store {
                 .seed_session(&plan.other_session, 1, 1, EXPIRES)
                 .await?;
             // 通常のスコープの有効なセッションにする（完了に使えないことを契約のケースが見る）。
-            let scope =
-                SessionScopeAssignment::new(plan.other_session.clone(), SessionScope::Standard, 1);
+            let scope = SessionScopeAssignment::standard(plan.other_session.clone(), 1);
             PgSessionStore::new(pool.clone())
                 .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
                 .await?;
@@ -150,6 +151,8 @@ impl RecoveryFlowInterruptedComplete for Store {
             .complete_recovery_interrupted(completion, fault(at))
     }
 }
+
+delegate_session_store!(Store, pool);
 
 const VALID: &str = "SELECT count(*) FROM credentials c WHERE c.principal_id = $1 AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = c.credential_id)";
 const ROWS: &str = "SELECT count(*) FROM credentials WHERE principal_id = $1";
@@ -264,7 +267,21 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
     }
     assert_eq!((report.executed(), report.failed()), (3, 0));
 
-    // スコープが未保存のセッションの表（TASK-753 6/6）。`SUITE` には含まれないので別に流す。
+    // 開始が作った復旧セッションのスコープの表（`IDLK-16`）。対応表 `SUITE` には含まれないので別に流す。
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::started_session_scope_cases(),
+    )
+    .await;
+    for o in report.outcomes() {
+        if let Some(f) = o.failure() {
+            eprintln!("case {} failed: {f}", o.id());
+        }
+    }
+    assert_eq!((report.executed(), report.failed()), (1, 0));
+
+    // スコープが未保存のセッションの表（TASK-753 6/6）。対応表 `SUITE` には含まれないので別に流す。
     let report = run_cases(
         "pg",
         || Store::new(&pool),

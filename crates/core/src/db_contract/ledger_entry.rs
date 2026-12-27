@@ -78,6 +78,8 @@ pub enum LedgerTarget {
     SigningKey(SigningKeyId),
     /// 接続。
     Connection(ConnectionId),
+    /// 対象なし（印の記録だけ）。
+    NoTarget,
 }
 
 /// 記録する変更（種類と対象の組）。取り違えた組を作れないよう、種類ごとの構築子からだけ作る。
@@ -176,6 +178,11 @@ impl LedgerChange {
         )
     }
 
+    /// 印（`AUDB-70`）。本人・資格情報・鍵・接続の ID を持たない空の記録。
+    pub fn automatic_mark() -> Self {
+        Self::of(LedgerEntryKind::Mark, LedgerTarget::NoTarget)
+    }
+
     /// 記録の種類。
     pub fn kind(&self) -> LedgerEntryKind {
         self.kind
@@ -193,12 +200,15 @@ impl LedgerChange {
 pub enum LedgerEntryError {
     /// 状態を変える記録に、人（運用担当を含む）の actor が無い。
     HumanActorRequired,
+    /// 印の記録の actor が自動の印でない。
+    AutomaticMarkRequired,
 }
 
 impl fmt::Display for LedgerEntryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::HumanActorRequired => f.write_str("a human actor is required"),
+            Self::AutomaticMarkRequired => f.write_str("the automatic mark actor is required"),
         }
     }
 }
@@ -269,6 +279,7 @@ mod tests {
                 K::ConnectionReenable,
                 T::Connection(n),
             ),
+            (C::automatic_mark(), K::Mark, T::NoTarget),
         ];
         for (change, kind, target) in cases {
             assert_eq!((change.kind(), change.target()), (kind, &target));
@@ -297,6 +308,10 @@ mod tests {
         assert_eq!(
             LedgerEntryError::HumanActorRequired.to_string(),
             "a human actor is required"
+        );
+        assert_eq!(
+            LedgerEntryError::AutomaticMarkRequired.to_string(),
+            "the automatic mark actor is required"
         );
     }
 }

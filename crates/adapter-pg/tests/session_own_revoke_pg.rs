@@ -5,8 +5,10 @@
 //! `AfterAgents` は対象外。失敗の表示に提示値・識別子・ハッシュを出さない（SECR-23）。
 
 mod common;
+use common::acting_change::drive_write_first;
 use common::own_session::{
-    AT, REFUSED, effects, handle_text, live, login, principal, record, revocation, revoke,
+    AT, REFUSED, effects, handle_text, live, login, presented, principal, record, revocation,
+    revoke, value_hash,
 };
 use common::rand_secret;
 
@@ -15,8 +17,10 @@ use fandhe_auth_adapter_pg::{
     install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, OwnSessionRevoked, Recorded, Rejection, SessionStore, StoreError,
+    ChangeKind, OwnSessionRevoked, Recorded, Rejection, SessionRenewal, SessionRevocation,
+    SessionStore, StoreError,
 };
+use fandhe_auth_db_tests::contract::acting_change::InterleavedOperation;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
@@ -185,6 +189,48 @@ async fn a_concurrent_change_of_the_current_row_refuses_the_revocation() {
     )
     .await;
 
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 個別失効だけが書く記録の表を押さえる文。
+const GATE_LOCK: &str = "LOCK TABLE revocation_change_records IN EXCLUSIVE MODE";
+
+/// 失効が操作中の行を確かめた後の実際の失効・値の入れ替えは、失効の確定を待ってから成立する（確認のロックを手放さない）。
+async fn revocation_first(pool: &PgPool, lineage: u8, renew: bool) {
+    let current = login(pool, lineage).await;
+    let target = login(pool, lineage + 1).await;
+    let sessions = PgSessionStore::new(pool.clone());
+    let old = presented(current.value.expose());
+    let operation: InterleavedOperation<'_> = if renew {
+        let renewal = SessionRenewal::new(value_hash(&rand_secret()), AT);
+        Box::pin(
+            sessions
+                .renew_session_value(&old, Recorded::new(renewal, ChangeKind::Reauthentication)),
+        )
+    } else {
+        let revocation = SessionRevocation::new(current.id.clone(), AT);
+        Box::pin(sessions.revoke_session(Recorded::new(revocation, ChangeKind::Revocation)))
+    };
+    let store = PgRevocationStore::new(pool.clone());
+    let write = revoke(&store, target.handle.expose(), &current.id);
+    let (revoked, operated) = drive_write_first(pool, GATE_LOCK, write, operation).await;
+    assert_eq!(revoked, Ok(OwnSessionRevoked::Other), "renew={renew}");
+    assert_eq!(operated, Ok(()), "renew={renew}");
+    assert!(!live(pool, &target).await, "renew={renew}: target");
+    let accepted = sessions
+        .authenticate_session(&old, AT)
+        .await
+        .expect("authenticate");
+    assert!(accepted.is_none(), "renew={renew}: still accepted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_real_operation_after_the_revocation_waits_for_it() {
+    let (running, pool) = start_database().await;
+    revocation_first(&pool, 11, false).await;
+    revocation_first(&pool, 13, true).await;
     pool.close().await;
     running.stop().expect("stops");
 }

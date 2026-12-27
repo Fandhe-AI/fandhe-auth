@@ -16,6 +16,7 @@ mod own_revoke;
 mod own_revoke_effects;
 mod race;
 mod reauth;
+mod recovery_scope;
 mod renew;
 mod renew_counts;
 mod renew_notice;
@@ -31,10 +32,12 @@ pub use idle::session_idle_cases;
 pub use insert::insertion_cases;
 pub use lifetime::session_lifetime_cases;
 pub use list::session_list_cases;
-pub use own_revoke::own_session_revocation_cases;
+pub use own_revoke::{OwnRevocationInterleavedChange, own_session_revocation_cases};
 pub use own_revoke_effects::own_session_revocation_effect_cases;
 pub use race::{SessionExpirySeed, SessionPausedTouch, TouchPause, revocation_race_cases};
 pub use reauth::reauthentication_cases;
+pub use recovery_scope::SessionRecoveryScopeSeed;
+pub(crate) use recovery_scope::seed_recovery_scope;
 pub use renew::{SessionStateReadBack, SessionStateSnapshot, session_renewal_cases};
 pub use renew_counts::session_renewal_count_cases;
 pub use renew_notice::session_renewal_notice_cases;
@@ -418,13 +421,11 @@ pub(crate) async fn assign_standard_scope<S: fandhe_auth_core::db_contract::Sess
     presented: &fandhe_auth_core::db_contract::PresentedSession,
     at_ms: i64,
 ) -> Result<(), String> {
-    use fandhe_auth_core::db_contract::{
-        ChangeKind, Recorded, SessionScope, SessionScopeAssignment,
-    };
+    use fandhe_auth_core::db_contract::{ChangeKind, Recorded, SessionScopeAssignment};
     let Ok(Some(a)) = store.authenticate_session(presented, at_ms).await else {
         return Err("setup: value not accepted".to_owned());
     };
-    let scope = SessionScopeAssignment::new(a.session().clone(), SessionScope::Standard, at_ms);
+    let scope = SessionScopeAssignment::standard(a.session().clone(), at_ms);
     store
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
         .await

@@ -15,5 +15,5 @@
 - `crates/adapter-pg/tests/common/own_session.rs` の `Login`（`SessionId` と、実行時に作った識別子と提示値を `SecretString` で持つ試験専用の入れ物。個別失効の 3 つの試験ファイルが共用する。`Debug` は実装しない。TASK-231・SECR-10・SECR-29・SECR-32）
 - `crates/adapter-pg/tests/session_own_revoke_race_pg.rs` の `SplitOwnRevoke`（陰性対照。操作中のセッション ID の SHA-256 と、対象の行の識別子（`SecretString`）を持つ。非公開で `Debug` は実装しない。TASK-231・SECR-10・SECR-29・SECR-32）
 - `crates/adapter-pg/tests/session_own_revoke_deadlock_pg.rs` の `Env`（接続情報を持つ `PgPool` を 3 つ持つ試験専用の入れ物。非公開で `Debug` は実装しない。TASK-231・SECR-10・SECR-11・SECR-29）
-- `crates/adapter-pg/tests/credential_additional_pg.rs` の `Login`（`SessionId` を持つ試験専用の入れ物。非公開で `Debug` は実装しない。TASK-236・SECR-10・SECR-29・SECR-32）
+- `crates/adapter-pg/tests/credential_additional_pg.rs` の `Login`（`SessionId` と、実行時に作ったセッション値を `PresentedSession` で持つ試験専用の入れ物。非公開で `Debug` は実装しない。TASK-236・SECR-10・SECR-29・SECR-32）
 - `crates/adapter-pg/tests/common/minimal_host.rs` の `PgHostStores`（接続情報を持つ `PgPool` と、同じプールの参照実装の store を欄に持つ試験専用の入れ物。`Debug` は実装しない。`MinimalHost` の `Debug` は保存先を出さない。`expose` は接続の設定へ渡す直前だけ。TASK-716・#7888・SECR-10・SECR-11・SECR-29）

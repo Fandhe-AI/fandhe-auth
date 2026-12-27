@@ -7,8 +7,8 @@ use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AgentRegistrationId, AuthenticatedSession, ChangeKind, NewRecoveryCode,
     NewRefresh, PresentedRecoveryCode, PresentedRefresh, PrincipalId, Recorded, RecoveryCodeId,
     RecoveryCodeReissue, RecoveryCodeStore, RecoveryFlowStore, RecoveryStart, RefreshJti,
-    RefreshRotation, RefreshRotationOutcome, Rejection, SessionId, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError, TokenStore,
+    RefreshRotation, RefreshRotationOutcome, Rejection, SessionId, SessionScopeAssignment,
+    SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::token;
 use fandhe_auth_db_tests::contract::token::agent_reuse::{self, injection};
@@ -274,7 +274,7 @@ fn life_29_unscoped_session_owned_lineage_does_not_rotate_until_assigned() {
         block_on(store.rotate_refresh(change))
     };
     assert_eq!(rotate(), Err(StoreError::Rejected(Rejection::Expired)));
-    let scope = SessionScopeAssignment::new(session, SessionScope::Standard, 0);
+    let scope = SessionScopeAssignment::standard(session, 0);
     block_on(store.assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))).unwrap();
     assert_eq!(rotate(), Ok(RefreshRotationOutcome::Rotated));
 }

@@ -14,7 +14,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::outbox_proc::{
     NOTICES, SENDERS, Store, WAIT_LIMIT, connect_options, held_by, open_count, pause,
-    probe_leftover, run_outbox_sender_child, sender_ids, spawn_sender_process, wait_for, wall_ms,
+    probe_leftover, run_outbox_sender_child, sender_ids, spawn_gated_sender_process,
+    spawn_sender_process, wait_for, wall_ms,
 };
 use fandhe_auth_adapter_pg::{PgRevocationStore, install_revocation_schema};
 use fandhe_auth_core::db_contract::OutboxJti;
@@ -41,6 +42,8 @@ const KILL_AFTER_SENT: usize = 2_000;
 const RECOVERY_LEASES_MS: [u32; 3] = [2_000, 5_000, 10_000];
 const RECOVERY_ROUNDS: usize = 2;
 const RECOVERY_NOTICES: usize = 4_000;
+/// 再送が期限より前かの判定の許容。子と親は同じ計算機の壁時計を使う前提で、ms への切り捨ての分だけ持つ。
+const CLOCK_TOLERANCE_MS: i64 = 5;
 
 /// 子の入口。親が引数付きで起動し直したときだけ動く（本体は `common::outbox_proc`）。
 #[test]
@@ -161,7 +164,7 @@ async fn held_with_expiry(pool: &PgPool, proc_no: u8) -> Vec<(OutboxJti, i64)> {
 /// SIGKILL から、止めた側の貸出の行が生き残り側の送出に現れるまでの時間を測る（AUDB-23）。
 /// 始点は `FaultTimeline` の事象の時刻、終点は親が `sent` の行を受け取った時刻。
 /// 長めに出る測り方で、kill の時機は調整しない。期限以下かは記録だけで合否に入れない（ACPT-7）。
-/// 測定が無効（標本 0・kill 前の取り直し・SIGKILL でない終了など）のときだけ panic する。
+/// 測定が無効（標本 0・kill 前の取り直し・SIGKILL でない終了など）か、期限より前の再送（AUDB-22 の違反）のときに panic する。
 async fn run_recovery_measurement(
     pool: &PgPool,
     store: &Store,
@@ -172,9 +175,10 @@ async fn run_recovery_measurement(
         .execute(pool)
         .await
         .expect("reset");
-    let mut survivor = spawn_sender_process(ep, CHILD_NAME, 2, 0, lease_ms);
-    let mut victim = spawn_sender_process(ep, CHILD_NAME, 3, 1, lease_ms);
-    // 両方が起きてから投入する（先に投入すると、先に起きた側が全件を取りうる）。
+    let mut survivor = spawn_gated_sender_process(ep, CHILD_NAME, 2, 0, lease_ms);
+    let mut victim = spawn_gated_sender_process(ep, CHILD_NAME, 3, 1, lease_ms);
+    // 子は合図まで貸出を取らない。投入にかかる時間で止める側の貸出が切れないように、投入を終えてから
+    // 止める側を始め、止まってから生き残り側を始める（起動と接続はここで済ませる）。
     let start = Instant::now();
     while !(survivor.state.lock().expect("state").ready
         && victim.state.lock().expect("state").ready)
@@ -185,6 +189,8 @@ async fn run_recovery_measurement(
     let seeded = seed_outbox_notices(store, 0xB7, RECOVERY_NOTICES)
         .await
         .expect("seed");
+    victim.go();
+    let start = Instant::now();
     loop {
         if victim.state.lock().expect("state").parked == SENDERS {
             break;
@@ -192,8 +198,10 @@ async fn run_recovery_measurement(
         assert!(start.elapsed() < WAIT_LIMIT, "timeout: pre-kill state");
         pause(20).await;
     }
+    survivor.go();
     let held = held_with_expiry(pool, 3).await;
     assert!(!held.is_empty(), "no leased open notice before kill");
+    assert_eq!(held.len(), SENDERS, "leased open notices before kill");
 
     let origin = Instant::now();
     let wall_at_origin = wall_ms();
@@ -259,7 +267,13 @@ async fn run_recovery_measurement(
         let after_kill = to_ms(at.saturating_duration_since(kill_at));
         max_after_kill = max_after_kill.max(after_kill);
         let since_kill = i64::try_from(after_kill).unwrap_or(i64::MAX);
-        max_after_expiry = max_after_expiry.max(kill_wall.saturating_add(since_kill) - expires);
+        let after_expiry = kill_wall.saturating_add(since_kill) - expires;
+        // 親の受け取りは送出より後なので、正しい実装では期限より前にならない（AUDB-22）。
+        assert!(
+            after_expiry >= -CLOCK_TOLERANCE_MS,
+            "held notice re-sent before lease expiry: after_expiry_ms={after_expiry}"
+        );
+        max_after_expiry = max_after_expiry.max(after_expiry);
         min_age = min_age.min(kill_wall - (expires - i64::from(lease_ms)));
     }
     let tally = tally_outbox_sends_after_kill(

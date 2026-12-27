@@ -14,8 +14,8 @@ use fandhe_auth_core::db_contract::{
     AgentRegistrationRevocation, ChangeKind, CredentialRevocation, CredentialStore,
     LeasedOutboxNotice, NewCredential, OutboxEntryId, OutboxSenderId, PresentedRefresh,
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, RefreshRotation,
-    RefreshRotationOutcome, RevocationStore, SessionId, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError, TokenStore,
+    RefreshRotationOutcome, RevocationStore, SessionId, SessionRevocation, SessionScopeAssignment,
+    SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::revocation::credential_delete::{
     CredentialDeleteReadBack, CredentialDeleteSessionTimes, CredentialDeleteSessionTimesReadBack,
@@ -170,8 +170,7 @@ impl PrincipalScopeSeed for Store {
                         .seed_session(id, created, created, fx.at_ms() + SESSION_AFTER_MS)
                         .await?;
                     // 回転は通常のスコープを条件にする（LIFE-29）。
-                    let scope =
-                        SessionScopeAssignment::new(id.clone(), SessionScope::Standard, created);
+                    let scope = SessionScopeAssignment::standard(id.clone(), created);
                     self.sessions
                         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
                         .await?;

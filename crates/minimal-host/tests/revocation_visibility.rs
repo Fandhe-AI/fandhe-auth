@@ -17,7 +17,7 @@ fn login(store: &MemoryStore, who: u8) -> (String, SessionId) {
 }
 
 fn standard(id: &SessionId) -> Recorded<SessionScopeAssignment> {
-    let change = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, NOW);
+    let change = SessionScopeAssignment::standard(id.clone(), NOW);
     Recorded::new(change, ChangeKind::Issuance)
 }
 
@@ -219,8 +219,8 @@ fn life_29_unscoped_session_cannot_exchange_a_code_until_assigned() {
 #[test]
 fn life_29_scope_is_assigned_once_and_only_to_a_live_session() {
     let store = MemoryStore::new();
-    let assign = |id: &SessionId, scope, at_ms| {
-        let change = SessionScopeAssignment::new(id.clone(), scope, at_ms);
+    let assign = |id: &SessionId, at_ms| {
+        let change = SessionScopeAssignment::standard(id.clone(), at_ms);
         run(store.assign_session_scope(Recorded::new(change, ChangeKind::Issuance)))
     };
     let scope_of = |id: &SessionId| {
@@ -228,26 +228,31 @@ fn life_29_scope_is_assigned_once_and_only_to_a_live_session() {
             .unwrap()
             .and_then(|a| a.scope())
     };
-    let recovery = SessionScope::RecoveryPasskeyRegistration;
     let (_, id) = login_unscoped(&store, 1);
-    assign(&id, recovery, NOW).unwrap();
-    for scope in [SessionScope::Standard, recovery] {
-        assert_eq!(
-            assign(&id, scope, NOW),
-            rejected(Rejection::AlreadyRegistered)
-        );
-    }
-    assert_eq!(scope_of(&id), Some(recovery));
+    assign(&id, NOW).unwrap();
+    assert_eq!(assign(&id, NOW), rejected(Rejection::AlreadyRegistered));
+    assert_eq!(scope_of(&id), Some(SessionScope::Standard));
+
+    // 復旧のセッションは復旧の開始だけが作り、通常のスコープへ広げられない。
+    let code = plain();
+    run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &code)]))).unwrap();
+    run(store.start_recovery(recovery_start(1, &code, "recovery"))).expect("start");
+    let recovery = SessionId::new("recovery".to_string()).unwrap();
+    assert_eq!(
+        assign(&recovery, NOW),
+        rejected(Rejection::AlreadyRegistered)
+    );
+    assert_eq!(
+        scope_of(&recovery),
+        Some(SessionScope::RecoveryPasskeyRegistration)
+    );
 
     let (_, revoked) = login_unscoped(&store, 1);
     run(store.revoke_session(revocation(&revoked))).unwrap();
     let (_, expired) = login_unscoped(&store, 1);
     let unknown = SessionId::new(plain()).unwrap();
     for (id, at_ms) in [(&unknown, NOW), (&revoked, NOW), (&expired, FAR)] {
-        assert_eq!(
-            assign(id, SessionScope::Standard, at_ms),
-            rejected(Rejection::Expired)
-        );
+        assert_eq!(assign(id, at_ms), rejected(Rejection::Expired));
     }
     assert_eq!(scope_of(&expired), None);
 }

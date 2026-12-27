@@ -1,14 +1,15 @@
 //! `credential_lifecycle_fake.rs` の偽の実装の、認証セッションと登録状態の側（TASK-236。SESS-38・AUDB-2）。
 //! 試験専用で、メモリ実装でも DB の実装でもない。使わない操作は成否不明の誤りを返す。
 
-use super::Fake;
+use super::{Fake, Fault};
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, CredentialEnrollment, EnrollmentStore, PresentedSession, PrincipalId,
     PrincipalSessionSummary, Recorded, SessionAuthentication, SessionId, SessionOriginRevocation,
-    SessionReauthentication, SessionRecord, SessionRevocation, SessionScope,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
     SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract::enrollment::EnrollmentSeed;
+use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use std::collections::hash_map::Entry;
 use std::future::{Future, ready};
@@ -42,6 +43,19 @@ fn unknown<T: Send>() -> impl Future<Output = Result<T, StoreError>> + Send {
 impl SessionValueHashSource for Fake {
     fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
         SessionValueHash::new(fake_hash(presented))
+    }
+}
+
+impl SessionRecoveryScopeSeed for Fake {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        let mut g = self.lock();
+        let row = g
+            .sessions
+            .iter_mut()
+            .find(|s| s.id.expose() == session.expose() && !s.revoked && s.scope.is_none())
+            .ok_or(StoreError::Unknown)?;
+        row.scope = Some(SessionScope::RecoveryPasskeyRegistration);
+        Ok(())
     }
 }
 
@@ -138,6 +152,33 @@ impl SessionStore for Fake {
         ready(Ok(()))
     }
 
+    /// 値の入れ替え。`SessionId` は値につながるので変わる（陽性対照は変えない形）。
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let old = fake_hash(presented);
+        let (change, _) = renewal.into_parts();
+        let stable = matches!(
+            self.fault,
+            Fault::StableIdAcrossRenewal
+                | Fault::StableIdRetryableAfterChange
+                | Fault::DropsWriteAfterRenewal
+        );
+        let mut g = self.lock();
+        g.renewed = true;
+        let next_id = SessionId::new(format!("s{}-r", g.sessions.len())).expect("id");
+        let row = g.sessions.iter_mut().find(|s| s.hash == old && !s.revoked);
+        let r = row.map(|s| {
+            s.hash = change.value_hash().expose();
+            if !stable {
+                s.id = next_id;
+            }
+        });
+        ready(r.ok_or(StoreError::Unknown))
+    }
+
     fn touch_session(
         &self,
         _: &SessionId,
@@ -162,10 +203,16 @@ impl SessionStore for Fake {
 
     fn session_authentication(
         &self,
-        _: &SessionId,
-        _: i64,
+        id: &SessionId,
+        now_ms: i64,
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
-        unknown()
+        let found = self
+            .lock()
+            .sessions
+            .iter()
+            .find(|s| s.id.expose() == id.expose() && !s.revoked && now_ms < s.expires)
+            .map(|s| SessionAuthentication::new(None, s.scope));
+        ready(Ok(found))
     }
 
     fn list_principal_sessions(

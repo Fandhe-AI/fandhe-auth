@@ -102,7 +102,7 @@ fn fixture(scoped: bool) -> Fixture {
         .session()
         .clone();
     if scoped {
-        let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, CREATED);
+        let scope = SessionScopeAssignment::standard(id.clone(), CREATED);
         run(store.assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))).unwrap();
     }
     Fixture {
@@ -159,7 +159,7 @@ fn call(f: &Fixture, op: Op) -> Result<(), StoreError> {
         }
         Op::SessionAuthentication => run(store.session_authentication(id, LATER)).map(drop),
         Op::AssignSessionScope => {
-            let change = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, LATER);
+            let change = SessionScopeAssignment::standard(id.clone(), LATER);
             run(store.assign_session_scope(Recorded::new(change, ChangeKind::Issuance)))
         }
         Op::ListPrincipalSessions => {
