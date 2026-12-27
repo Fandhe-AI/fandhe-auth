@@ -4,23 +4,39 @@
 //! 鮮度は呼び出し側の `bool` で受けず、ここで共通の関門から決める。
 //! 認可を先に確定させ、権限の無い本人には再認証を促さない。
 //! HTTP は受けず、CSRF の検査も持たない。呼び出し側は `csrf_gate` の `decide` が `Allow` を返した要求だけを通す（`CSRF-1`）。
-//! 招待の保存は持たず、状態を変える側が持つ（保存の契約は `InvitationStore::issue_invitation`）。名前・置き場は仮称で人の確認待ち（`LIB-15`・`ACPT-7`）。
+//! 保存は `InvitationStore::issue_invitation` に任せ、値の生成と 1 回だけの平文の受け渡しをここで持つ
+//! （`LIFE-7`・`SECR-34`）。名前・置き場は仮称で人の確認待ち（`LIB-15`・`ACPT-7`）。
 
+use core::fmt;
 use core::future::Future;
 use std::time::Duration;
 
+use fandhe_auth_secret::SecretString;
+
 use crate::auth_event_sink::{AuthEventSink, SinkError};
-use crate::db_contract::{ActingSessionCondition, PresentedSession, SessionStore};
+use crate::db_contract::{
+    ActingSessionCondition, ChangeKind, Contact, InvitationIssuance, InvitationStore,
+    PhoneOnlyInvitation, PresentedInvitation, PresentedSession, Recorded, SessionStore, StoreError,
+};
+use crate::dpop::base64url;
 use crate::host_authorizer::admin_operation::{
     AdminOperation, AdminOperationEffect, AdminOperationRefusal, AdminOperationRefused,
 };
 use crate::host_authorizer::audit::{AdminAuditDeps, run_admin_operation_recorded};
 use crate::host_authorizer::human_approval::{HumanApprovalInput, HumanApprovalRefusal};
 use crate::host_authorizer::{ActorId, HostAuthorized, HostAuthorizer, ResourceId, principal_ref};
+use crate::ports::{Rng, RngError};
 use crate::reauth_gate::{ReauthGateRefusal, check_recent_auth, resolve_session};
 
 #[cfg(test)]
+mod store_tests;
+#[cfg(test)]
 mod tests;
+
+/// 招待の値の乱数部のバイト数。仮の値で決める人は利用者（spec が定めるのは 128 ビット以上。`SECR-34`）。
+// TODO(TASK-245): 受け取り側の `InviteValueFormat` の長さと揃えて決める（人）。
+const INVITATION_VALUE_BYTES: usize = 32;
+const _: () = assert!(INVITATION_VALUE_BYTES * 8 >= 128);
 
 /// 発行の要求。操作者は受けず、提示されたセッションからだけ取る。
 pub(crate) struct InvitationIssueRequest<'a> {
@@ -40,7 +56,6 @@ pub(crate) struct InvitationIssueRequest<'a> {
 /// 実装の義務: `acting` の条件（定義は [`ActingSessionCondition`]）を招待の書き込みと同じ 1 つの操作の中で確かめ、
 /// 不成立なら何も変えず、理由を区別しない失敗を `Output` で返す。条件を読まずに書く実装は契約違反。
 /// 印の扱いは [`AdminOperationEffect`] と同じ（`HOST-16`）。
-// TODO(TASK-245): `InvitationStore::issue_invitation` につなぐ（値の生成と表示）。
 pub(crate) trait InvitationIssueEffect: Send {
     /// 発行の結果。
     type Output;
@@ -167,4 +182,155 @@ where
             recorded,
         }
     })
+}
+
+/// 発行する招待の内容。連絡先を持つので `Debug` は実装しない（`SECR-23`）。
+pub(crate) struct NewInvitation {
+    /// 無い・形が不正な要求は `None` で、発行を拒否する（`IDLK-26`）。
+    pub(crate) contact: Option<Contact>,
+    /// 期限（UTC ミリ秒）。上限は呼び出し側が守る。
+    // TODO(TASK-245): 期限の設定と上限は #1726（`LIFE-17`）。
+    pub(crate) expires_at_ms: i64,
+    /// 設定（`AuthConfig::phone_only_invitation`）の値を渡す。
+    pub(crate) phone_only: PhoneOnlyInvitation,
+}
+
+/// 発行した招待の平文。所有権を消費して 1 回だけ取り出す（`LIFE-6`）。
+/// `Clone`・`PartialEq`・`Display` を持たず、`Debug` は固定の文字列（`SECR-11`・`SECR-23`）。
+pub(crate) struct IssuedInvitation(SecretString);
+
+impl IssuedInvitation {
+    /// 招待の値を move で渡す。
+    pub(crate) fn into_plaintext(self) -> SecretString {
+        self.0
+    }
+}
+
+impl fmt::Debug for IssuedInvitation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IssuedInvitation(..)")
+    }
+}
+
+/// 関門を通った後の失敗。値・連絡先を運ばない（`SECR-23`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InvitationWriteError {
+    /// 連絡先が無い（`IDLK-26`）。
+    ContactMissing,
+    /// 電話番号の連絡先を、設定が許していない。
+    PhoneNotAllowed,
+    /// 期限が発行の時刻以前。
+    InvalidExpiry,
+    /// 乱数の失敗。保存先は呼ばない（`HOST-2`）。
+    Random(RngError),
+    /// 保存の拒否・失敗。再試行せず、`Unknown` も成功と読まない（`AUDB-28`）。
+    Store(StoreError),
+}
+
+/// 発行の失敗。外向きの応答にそのまま出さない（`THRT-25`）。
+#[derive(Debug)]
+pub(crate) enum InvitationStoreIssueError {
+    /// 関門・認可・人の確認の拒否。
+    Refused(InvitationIssueError),
+    /// 通った後の入力の拒否と、書き込みの失敗。
+    Write(InvitationWriteError),
+}
+
+/// 値を作って保存の契約へ渡す。操作中のセッションの条件は保存の操作が確かめる。
+/// 平文は保存が成功したときだけ `issued` に入れる。
+struct StoreIssue<'a, I> {
+    store: &'a I,
+    rng: &'a dyn Rng,
+    invitation: NewInvitation,
+    issued: &'a mut Option<IssuedInvitation>,
+}
+
+impl<I: InvitationStore> StoreIssue<'_, I> {
+    async fn write(self, acting: ActingSessionCondition) -> Result<(), InvitationWriteError> {
+        let NewInvitation {
+            contact,
+            expires_at_ms,
+            phone_only,
+        } = self.invitation;
+        let contact = contact.ok_or(InvitationWriteError::ContactMissing)?;
+        if contact.is_phone() && phone_only != PhoneOnlyInvitation::Allow {
+            return Err(InvitationWriteError::PhoneNotAllowed);
+        }
+        if expires_at_ms <= acting.at_ms() {
+            return Err(InvitationWriteError::InvalidExpiry);
+        }
+        // 失敗したらバッファは使わず捨てる（`HOST-2`）。作業用のバッファは消去しない（`SECR-22` は最善努力）。
+        let mut random = [0u8; INVITATION_VALUE_BYTES];
+        self.rng
+            .fill(&mut random)
+            .map_err(InvitationWriteError::Random)?;
+        let plaintext = SecretString::new(base64url::encode(&random));
+        // 非空の値なので `None` にならない。到達しない分岐は失敗に畳む（fail-closed）。
+        let presented = PresentedInvitation::new(plaintext.clone())
+            .ok_or(InvitationWriteError::Random(RngError::Unavailable))?;
+        // 連絡先と期限は上で確かめたので `None` にならない。
+        let issuance = InvitationIssuance::with_phone_policy(
+            acting,
+            presented,
+            contact,
+            expires_at_ms,
+            phone_only,
+        )
+        .ok_or(InvitationWriteError::InvalidExpiry)?;
+        self.store
+            .issue_invitation(Recorded::new(issuance, ChangeKind::Issuance))
+            .await
+            .map_err(InvitationWriteError::Store)?;
+        *self.issued = Some(IssuedInvitation(plaintext));
+        Ok(())
+    }
+}
+
+impl<I: InvitationStore> InvitationIssueEffect for StoreIssue<'_, I> {
+    type Output = Result<(), InvitationWriteError>;
+
+    fn apply(
+        self,
+        _: &HostAuthorized<'_>,
+        acting: ActingSessionCondition,
+    ) -> impl Future<Output = Self::Output> + Send {
+        self.write(acting)
+    }
+}
+
+/// 関門を通ったときだけ招待の値を作って保存し、平文を返す（`LIFE-6`・`LIFE-7`・`SESS-38`）。
+///
+/// - 前提: CSRF の検査は呼び出し側。
+/// - 戻り値: 保存が成功したときだけ平文。後から取り出す口は無い。
+/// - エラー: 失敗では平文を返さず、再試行しない。関門の後の拒否は乱数も保存先も呼ばない
+///   （乱数の失敗と保存の失敗を除く）。
+pub(crate) async fn issue_and_store_invitation<S, H, K, I>(
+    sessions: &S,
+    deps: &AdminAuditDeps<'_, H, K>,
+    request: InvitationIssueRequest<'_>,
+    invitation: NewInvitation,
+    store: &I,
+    rng: &dyn Rng,
+) -> Result<IssuedInvitation, InvitationStoreIssueError>
+where
+    S: SessionStore,
+    H: HostAuthorizer,
+    K: AuthEventSink,
+    I: InvitationStore,
+{
+    let mut issued = None;
+    let effect = StoreIssue {
+        store,
+        rng,
+        invitation,
+        issued: &mut issued,
+    };
+    issue_invitation_with_session(sessions, deps, request, effect)
+        .await
+        .map_err(InvitationStoreIssueError::Refused)?
+        .map_err(InvitationStoreIssueError::Write)?;
+    // 成功は必ず値を入れる。到達しない分岐は成功と読まない（fail-closed）。
+    issued.ok_or(InvitationStoreIssueError::Write(
+        InvitationWriteError::Store(StoreError::Unknown),
+    ))
 }

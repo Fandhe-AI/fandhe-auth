@@ -216,3 +216,8 @@
 - セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。
 - PR 前のレビューの指摘（G5 がマクロの中の実装の一部を見落とす）の直しの後: 足した形の最初の 1 つ（繰り返しの中の `impl`）が直す前の実装で検出できないことを確かめた。`attempt_gate_scan`（27 passed）・`cargo fmt --check`・`make lint`・`make check` は終了コード 0。`make test` は 590 秒の制限内に終わらず、完了を確かめていない（未検証）。
 - レビューの指摘（`impl AttemptGate::<> for S {}` を G5 が、値を作る式の `AttemptDecision::Allow =>` を G6 が見落とす）の直し: 足した形の最初の 1 つ（`impl AttemptGate::<> for S {}` とマクロの呼び出し `pick!(AttemptDecision::Allow => ())`）が直す前の実装で検出できないことを確かめた。直しの後は `attempt_gate_scan`（27 passed）・`make lint`・`make check`・`make test`（7157 passed・0 failed・339 ignored）が終了コード 0。`security-auditor` の監査は未実施のまま。
+
+## 追記: 発行の型の 1 行（`TASK-245` 2/8・#1725）
+
+上の件数は記録した時点のもので、書き換えない。値を型に入れるだけの行に `InvitationIssuance::with_phone_policy` を足し、表は 188 行になった。期限と発行の時刻の順と電話番号の可否を見るだけで、提示された値を照合しない（Claude の読み）。
+G7 は関連型の `type Output = ..` を別名として全体に当てるため、crate 内の型の `Output` に秘密値の型を書くと、秘密値を持たない公開の型（`db-tests` の `Case`）が落ちる。今回は平文を `Output` で返さない形にした。走査の扱いは変えていない。

@@ -584,6 +584,8 @@ fn config_fields() -> Vec<(&'static str, &'static str)> {
         .expect("struct AuthConfig");
     body.lines()
         .filter_map(|l| l.trim().trim_end_matches(',').split_once(": "))
+        // どの値も検査を通る列挙の欄は、境界を持たない（`both_phone_policies_pass_validation`）。
+        .filter(|field| *field != ("phone_only_invitation", "PhoneOnlyInvitation"))
         .collect()
 }
 
@@ -874,5 +876,19 @@ fn every_field_has_a_rejected_setting() {
     }
     for (item, config) in &too_long {
         assert_rejected(config, item, ConfigErrorKind::TooLong);
+    }
+}
+
+/// 電話番号だけの招待の扱いは、どちらの値も検査を通る。
+#[test]
+fn both_phone_policies_pass_validation() {
+    use fandhe_auth_core::db_contract::PhoneOnlyInvitation;
+    for policy in [PhoneOnlyInvitation::Reject, PhoneOnlyInvitation::Allow] {
+        assert!(
+            complete()
+                .with_phone_only_invitation(policy)
+                .validate()
+                .is_ok()
+        );
     }
 }

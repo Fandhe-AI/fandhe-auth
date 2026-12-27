@@ -152,6 +152,8 @@ impl AuthConfig {
             device_poll_interval: _,
             api_key_default_lifetime: _,
             api_key_max_lifetime: _,
+            // 列挙のどちらの値も受ける。
+            phone_only_invitation: _,
         } = self;
 
         require("max_partition", *max_partition)?;

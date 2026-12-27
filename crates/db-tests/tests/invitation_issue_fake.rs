@@ -4,6 +4,7 @@
 //! 記録の失敗で招待の行を残す・
 //! 条件の確認の後に失効が確定しても書く実装。入れ替えで ID が変わらない実装は合格する。
 //! 無操作の期限（`SESS-19`）は持たない。流す表は期限の中だけを照会し、期限の検知は `session_idle_fake.rs` が見る。
+//! 連絡先の表（`issue_contact_cases`）は、登録済みを見ない・元の値で比べる・条件より先に重複を見る・拒否でも記録する実装を落とす。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
@@ -16,7 +17,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::invitation::issue::{
     InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
-    InvitationIssueReadBack, issue_cases,
+    InvitationIssueReadBack, issue_cases, issue_contact_cases,
 };
 use fandhe_auth_db_tests::contract::invitation::{InvitationReadBack, RedemptionEffects};
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
@@ -62,6 +63,14 @@ enum Mode {
     LeavesRowOnRecordFailure,
     /// 条件を確認した後に失効が確定しても、そのまま書く。
     SplitsSessionCheck,
+    /// 登録済みの本人の連絡先を見ない。
+    IgnoresRegisteredContact,
+    /// 比較用キーでなく元の値で比べる。
+    ComparesRawContact,
+    /// 条件より先に連絡先の重複を見る。
+    ChecksContactFirst,
+    /// 重複で拒否しても記録を残す。
+    RecordsRefusedContact,
 }
 
 struct Session {
@@ -169,8 +178,26 @@ impl Fake {
         if self.mode == Mode::ChecksDuplicateFirst && found.is_some() {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
+        let address = issuance.contact();
+        let registered = self.mode != Mode::IgnoresRegisteredContact
+            && t.principals.iter().any(|(_, known)| {
+                if self.mode == Mode::ComparesRawContact {
+                    known == address.as_str()
+                } else {
+                    known.eq_ignore_ascii_case(address.comparison_key())
+                }
+            });
+        if self.mode == Mode::ChecksContactFirst && registered {
+            return Err(rejected(Rejection::AlreadyRegistered));
+        }
         if !holds && self.mode != Mode::IgnoresCondition {
             return Err(rejected(Rejection::AlreadyConsumed));
+        }
+        if registered {
+            if self.mode == Mode::RecordsRefusedContact {
+                t.records.push(acting.principal().as_bytes().to_vec());
+            }
+            return Err(rejected(Rejection::AlreadyRegistered));
         }
         if let Some(at) = found {
             if self.mode != Mode::Overwrites {
@@ -207,7 +234,10 @@ impl Fake {
             return Err(rejected(Rejection::Expired));
         }
         let contact = t.invitations[at].contact.clone();
-        if t.principals.iter().any(|p| p.1 == contact) {
+        if t.principals
+            .iter()
+            .any(|p| p.1.eq_ignore_ascii_case(&contact))
+        {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
         t.invitations[at].consumed = true;
@@ -664,5 +694,67 @@ fn writing_after_an_interleaved_revocation_is_detected() {
     assert_eq!(
         failed(Mode::SplitsSessionCheck),
         ["SESS-38/issue-interleaved-revocation"]
+    );
+}
+
+/// 連絡先の表で不合格になったケースの ID。
+fn failed_contact(mode: Mode) -> Vec<&'static str> {
+    let table = issue_contact_cases::<Fake>();
+    let run = block_on(run_cases(
+        "fake",
+        || Fake {
+            mode,
+            tables: Mutex::default(),
+        },
+        &table,
+    ));
+    assert_eq!(run.executed(), 4);
+    run.outcomes()
+        .iter()
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
+        .collect()
+}
+
+#[test]
+fn correct_fake_passes_the_contact_cases() {
+    assert_eq!(failed_contact(Mode::Correct), Vec::<&str>::new());
+}
+
+#[test]
+fn ignoring_the_registered_contact_is_detected() {
+    assert_eq!(
+        failed_contact(Mode::IgnoresRegisteredContact),
+        [
+            "LIFE-18/issue-registered-contact",
+            "LIFE-18/issue-registered-phone",
+        ]
+    );
+}
+
+#[test]
+fn comparing_the_raw_contact_is_detected() {
+    assert_eq!(
+        failed_contact(Mode::ComparesRawContact),
+        ["LIFE-18/issue-registered-contact"]
+    );
+}
+
+#[test]
+fn checking_the_contact_before_the_condition_is_detected() {
+    assert_eq!(
+        failed_contact(Mode::ChecksContactFirst),
+        ["LIFE-18/issue-condition-before-contact"]
+    );
+}
+
+#[test]
+fn recording_a_refused_contact_is_detected() {
+    assert_eq!(
+        failed_contact(Mode::RecordsRefusedContact),
+        [
+            "LIFE-18/issue-registered-contact",
+            "LIFE-18/issue-registered-phone",
+        ]
     );
 }

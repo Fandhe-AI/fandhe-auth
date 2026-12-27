@@ -1831,7 +1831,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 79] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 80] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1917,6 +1917,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 79] = [
     ),
     ("ConnectionClientId", "ID", "接続先のクライアント ID"),
     ("ConnectionId", "ID", "接続の識別子"),
+    (
+        "Contact",
+        "ID",
+        "本人の連絡先。形を検査し、比較用キーの一致と電話番号の形だけを見る",
+    ),
     ("CredentialId", "ID", "認証手段の不透明な識別子"),
     (
         "CsrfGatePolicy",

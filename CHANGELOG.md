@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: 招待の発行を、登録済みの本人の連絡先と電話番号だけの招待について拒否する（`TASK-245` 2/8・`LIFE-18`・`D-2026-12-27-1` の (3)(e)・`LIB-9`）。`fandhe-auth-core` に `db_contract::PhoneOnlyInvitation`、`InvitationIssuance::with_phone_policy`、設定 `AuthConfig::with_phone_only_invitation`・`phone_only_invitation`（既定は拒否）を追加した。`InvitationIssuance::new` は電話番号の連絡先を `None` にする。`fandhe-auth-db-tests` に表 `contract::invitation::issue::issue_contact_cases`（4 件）を追加し、`suite::invitation` にも入れた。名前は仮称で人の確認待ち。
+  移行: 電話番号の招待を発行するには、設定で許し、その値を `with_phone_policy` に渡す。`InvitationStore::issue_invitation` の実装は、比較用キー（`Contact::comparison_key`）が登録済みの本人の連絡先と一致する発行を、同じ 1 操作の中で `Rejected(AlreadyRegistered)` にし、行も記録も書かない。
 - **破壊的変更**: `fandhe-auth-minimal-host` の外向き通信の契約テスト（`run_outbound_contract`・`assert_outbound_contract`）で、CA の限定を正しい証明書・信頼しない CA の各 20 件にし、名前の不一致のケース `OutboundCase::NameMismatch` を足した（9 件。`TASK-401` 7/8・`HOST-7`・`RVPG-50`・`LIB-12`）。`OutboundViolation` に `SucceededWithWrongName`・`HandshakeCount` を追加した。契約テストが厳しくなるので印を付ける側に倒した（印の要否と名前は人の確認待ち）。
   移行: 名前の一致しない証明書を `OutboundError::Tls` で拒み、握手を終えない。拒否を記憶して接続を省かない。
 - **破壊的変更**: `fandhe-auth-db-tests` に、期限の範囲の表 `contract::session::session_lifetime_cases`（3 件）を追加し、`suite::session` の表にも入れた（`TASK-223`・`SESS-18`・`HOST-17`・`LIB-12`）。期限が作成時刻以前の行と、作成から 24 時間を超える行を、保存先が `StoreError::Rejected` で拒否して何も残さないことを確かめる。ちょうど 24 時間は通す。試験の準備の口 `SessionPresentedSeed` は、行を作る関数を通らない書き込みの代わりにも使う。名前は仮称で人の確認待ち。

@@ -1,6 +1,7 @@
 //! 招待の発行の契約ケース（TASK-245 1/8。LIFE-7・SESS-38・IDLK-26）。
 //!
-//! 発行は操作中のセッションの条件を書き込みの中で確かめる。連絡先の無い発行は型で作れないのでケースを持たない。
+//! 発行は操作中のセッションの条件と登録済みの連絡先との重複（`LIFE-18`）を書き込みの中で確かめる。
+//! 連絡先の無い発行は型で作れないのでケースを持たない。
 //! 保存の形（ハッシュだけ）は読み返しの口では見えないので、DB ごとのダンプの走査が見る。
 //! 同じ値の同時発行、記録の書き込みの失敗の注入、発行の途中の失効の割り込みは見る（AUDB-2・HOST-11・SESS-38）。
 //! 見ないもの: 口の実装が失効を正しい位置に挟まない実装（口が契約の操作を呼ばずに拒否を返す形を含む）は検知しない。
@@ -19,9 +20,9 @@ use crate::contract::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, CredentialId,
-    InvitationIssuance, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PresentedSession, PrincipalId, Recorded, RegistrationBinding, Rejection, SessionId,
-    SessionLineageId, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
+    InvitationIssuance, InvitationRedemption, InvitationStore, PhoneOnlyInvitation,
+    PresentedInvitation, PresentedSession, PrincipalId, Recorded, RegistrationBinding, Rejection,
+    SessionId, SessionLineageId, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
     SessionScopeAssignment, SessionStore, StoreError, WebauthnStateId,
 };
 use fandhe_auth_secret::SecretString;
@@ -136,6 +137,30 @@ pub fn issue_cases<
         Case {
             id: "SESS-38/issue-interleaved-revocation",
             run: interleaved_revocation::<S>,
+        },
+    ]
+}
+
+/// 発行の連絡先のケース表（`LIFE-18`）。本人の登録は「発行 → 消費」で作る。
+pub fn issue_contact_cases<
+    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+>() -> Vec<Case<S>> {
+    vec![
+        Case {
+            id: "LIFE-18/issue-registered-contact",
+            run: registered_contact::<S>,
+        },
+        Case {
+            id: "LIFE-18/issue-condition-before-contact",
+            run: condition_before_contact::<S>,
+        },
+        Case {
+            id: "LIFE-18/issue-unconsumed-contact",
+            run: unconsumed_contact::<S>,
+        },
+        Case {
+            id: "LIFE-18/issue-registered-phone",
+            run: registered_phone::<S>,
         },
     ]
 }
@@ -768,5 +793,162 @@ where
             return Err("session not revoked".to_owned());
         }
         Ok(())
+    })
+}
+
+/// `who` の招待を発行して消費し、連絡先が `address` の本人を登録する。
+async fn register<S: InvitationStore>(
+    store: &S,
+    case: u8,
+    admin: &IssuerSession,
+    address: &Contact,
+) -> Result<(), String> {
+    let value = secret();
+    let acting = ActingSessionCondition::new(
+        AuthenticatedSession::new(admin.id.clone(), admin.who.clone()),
+        NOW,
+    );
+    let one = InvitationIssuance::with_phone_policy(
+        acting,
+        presented(&value)?,
+        address.clone(),
+        EXPIRES,
+        PhoneOnlyInvitation::Allow,
+    )
+    .ok_or("issuance")?;
+    if store
+        .issue_invitation(Recorded::new(one, ChangeKind::Issuance))
+        .await
+        != Ok(())
+    {
+        return Err("setup: issue not ok".to_owned());
+    }
+    if redeem(store, case, 1, &value, NOW).await? != Ok(()) {
+        return Err("setup: redeem not ok".to_owned());
+    }
+    Ok(())
+}
+
+/// `address` への発行が重複として拒否され、行も記録も増えないこと。
+async fn refused_as_registered<S: InvitationStore + InvitationIssueReadBack>(
+    store: &S,
+    admin: &IssuerSession,
+    address: &Contact,
+    stage: &str,
+) -> Result<(), String> {
+    let value = secret();
+    let before = counts(store, &admin.who, &value).await?;
+    let acting = ActingSessionCondition::new(
+        AuthenticatedSession::new(admin.id.clone(), admin.who.clone()),
+        NOW,
+    );
+    let one = InvitationIssuance::with_phone_policy(
+        acting,
+        presented(&value)?,
+        address.clone(),
+        EXPIRES,
+        PhoneOnlyInvitation::Allow,
+    )
+    .ok_or("issuance")?;
+    let got = store
+        .issue_invitation(Recorded::new(one, ChangeKind::Issuance))
+        .await;
+    if got != refused(Rejection::AlreadyRegistered) {
+        return Err(format!("{stage}: not already_registered"));
+    }
+    if counts(store, &admin.who, &value).await? != (before.0, 0) {
+        return Err(format!("{stage}: something changed"));
+    }
+    Ok(())
+}
+
+fn registered_contact<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(10, 1)?).await?;
+        let address = contact()?;
+        register(store, 10, &admin, &address).await?;
+        refused_as_registered(store, &admin, &address, "same").await?;
+        // 大文字小文字だけ違う値も比較用キーで一致する。
+        let upper = Contact::new(address.as_str().to_ascii_uppercase()).ok_or("contact")?;
+        refused_as_registered(store, &admin, &upper, "other case").await?;
+        // 陽性対照: 別の連絡先は通る。
+        let other = contact()?;
+        if issue(
+            store,
+            &admin.id,
+            &admin.who,
+            NOW,
+            &secret(),
+            &other,
+            EXPIRES,
+        )
+        .await?
+            != Ok(())
+        {
+            return Err("control: not ok".to_owned());
+        }
+        Ok(())
+    })
+}
+
+fn condition_before_contact<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(11, 1)?).await?;
+        let address = contact()?;
+        register(store, 11, &admin, &address).await?;
+        let revocation = SessionRevocation::new(admin.id.clone(), NOW);
+        store
+            .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+            .await
+            .map_err(|_| "setup: revoke not ok".to_owned())?;
+        let value = secret();
+        let before = counts(store, &admin.who, &value).await?;
+        let got = issue(store, &admin.id, &admin.who, NOW, &value, &address, EXPIRES).await?;
+        if got != refused(Rejection::AlreadyConsumed) {
+            return Err("revoked and registered: condition not judged first".to_owned());
+        }
+        if counts(store, &admin.who, &value).await? != (before.0, 0) {
+            return Err("revoked and registered: something changed".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 未消費の招待と同じ連絡先の 2 件目は拒否しない。
+fn unconsumed_contact<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(12, 1)?).await?;
+        let address = contact()?;
+        for stage in ["first", "second"] {
+            let value = secret();
+            let got = issue(store, &admin.id, &admin.who, NOW, &value, &address, EXPIRES).await?;
+            if got != Ok(()) {
+                return Err(format!("{stage}: not ok"));
+            }
+        }
+        Ok(())
+    })
+}
+
+fn registered_phone<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = login(store, principal(13, 1)?).await?;
+        let digits = u64::from_str_radix(&random_hex()[..12], 16).map_err(|_| "digits")?;
+        // 実行ごとに変わる 11 桁（国番号 1 と 10 桁）。
+        let phone = Contact::new(format!("+1{:010}", digits % 10_000_000_000)).ok_or("contact")?;
+        register(store, 13, &admin, &phone).await?;
+        refused_as_registered(store, &admin, &phone, "phone").await
     })
 }

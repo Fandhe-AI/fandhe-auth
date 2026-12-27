@@ -534,7 +534,8 @@ fn boundary_table_covers_every_field() {
     assert!(LOWER_ONLY.iter().all(|f| fields.contains(f)));
     let mut expected = BTreeSet::new();
     for field in fields {
-        if field == "delivered_code_alphabet" {
+        // 文字の集合と電話番号の扱いは、大小の境界を持たない。
+        if field == "delivered_code_alphabet" || field == "phone_only_invitation" {
             continue;
         }
         expected.insert((field, "lower"));

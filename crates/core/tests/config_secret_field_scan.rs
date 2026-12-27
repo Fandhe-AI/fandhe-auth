@@ -29,6 +29,9 @@ const ALLOWED_TYPES: [&str; 4] = ["Duration", "Option<Duration>", "u8", "u32"];
 /// 秘密値でない文字列の欄（`validate` が数字の並び以外を拒否する）。
 const ALPHABET: (&str, &str) = ("delivered_code_alphabet", "String");
 
+/// 電話番号だけの招待の扱い。値を持たない列挙で、秘密を入れられない。
+const PHONE_POLICY: (&str, &str) = ("phone_only_invitation", "PhoneOnlyInvitation");
+
 /// `token`・`key` は既存の寿命の欄の名前に当たるので入れない。
 const SECRET_WORDS: [&str; 10] = [
     "secret",
@@ -127,7 +130,8 @@ fn body_line(owner: &str, line: &str) -> Vec<&'static str> {
     let mut rules = Vec::new();
     match owner {
         "AuthConfig" => {
-            if !ALLOWED_TYPES.contains(&ty) && (name, ty) != ALPHABET {
+            if !ALLOWED_TYPES.contains(&ty) && (name, ty) != ALPHABET && (name, ty) != PHONE_POLICY
+            {
                 rules.push("S1");
             }
             if is_secret_name(name) {

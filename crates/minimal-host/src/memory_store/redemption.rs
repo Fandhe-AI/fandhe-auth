@@ -151,7 +151,8 @@ impl MemoryStore {
     /// 操作中のセッション（同じ本人・未失効・期限内・通常のスコープ）の確認と、招待の行・記録の追加を
     /// 1 回のロックで行う（`SESS-38`・`AUDB-2`）。招待はハッシュだけを鍵にする（`SECR-1`）。
     ///
-    /// 条件の不成立は理由を区別せず、値の重複より先に拒否する（`THRT-25`）。
+    /// 条件の不成立は理由を区別せず、重複（登録済みの本人の連絡先の比較用キー・招待の値）より先に拒否する
+    /// （`THRT-25`・`LIFE-18`）。
     /// `Issuance` を含まない記録は、状態に触れる前に失敗にする（`HOST-11`・`HOST-12`）。
     /// `interrupted` は試験専用の失敗の注入で、招待の行を足した後、記録の前に失敗する。
     pub(super) fn issue(
@@ -172,7 +173,12 @@ impl MemoryStore {
                         && r.serves_tokens(acting.at_ms())
                 })
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
-            if s.invitations.contains_key(&key) {
+            let taken = s
+                .principals
+                .values()
+                .filter_map(|p| p.contact.as_ref())
+                .any(|c| c.comparison_key() == change.contact().comparison_key());
+            if taken || s.invitations.contains_key(&key) {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
             let row = InvitationRow {

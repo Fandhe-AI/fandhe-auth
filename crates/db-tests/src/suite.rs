@@ -334,6 +334,7 @@ contracts! {
     ] {
         invitation::cases,
         invitation::issue::issue_cases,
+        invitation::issue::issue_contact_cases,
         invitation::reinvitation_cases,
         invitation::replay::replay_cases,
     }

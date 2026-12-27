@@ -746,6 +746,14 @@ async fn issue_cases_pass_on_reference_impl() {
     // 0 件を合格と読まない（AUDB-6）。
     assert_eq!((report.executed(), report.failed()), (10, 0));
 
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::invitation::issue::issue_contact_cases(),
+    )
+    .await;
+    assert_eq!((report.executed(), report.failed()), (4, 0));
+
     let text_columns: Vec<String> = sqlx::query_scalar(concat!(
         "SELECT column_name::text FROM information_schema.columns ",
         "WHERE table_schema = 'public' AND table_name = 'invitations' ",

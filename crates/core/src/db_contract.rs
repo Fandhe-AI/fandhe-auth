@@ -398,9 +398,9 @@ pub use identity_link::{
     IdentityUnlinkOutcome, LinkedIdentitySummary, StoredIdentityLink,
 };
 pub use invitation::{
-    InvitationIssuance, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PresentedReinvitation, RegistrationAttempt, RegistrationBinding, RegistrationReplay,
-    ReinvitationRedemption,
+    InvitationIssuance, InvitationRedemption, InvitationStore, PhoneOnlyInvitation,
+    PresentedInvitation, PresentedReinvitation, RegistrationAttempt, RegistrationBinding,
+    RegistrationReplay, ReinvitationRedemption,
 };
 pub use issuance::{
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,
