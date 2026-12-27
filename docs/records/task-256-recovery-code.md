@@ -251,10 +251,10 @@ origin/main を取り込んだ状態に、確認コードの印の残り時間�
 
 ### 流した試験（2026-12-27）
 
-- `cargo test -p fandhe-auth-core --locked --lib recovery_code`: 50 件 passed。`--lib reauth_gate`: 42 件 passed。どちらも failed 0、終了コード 0。
+- `cargo test -p fandhe-auth-core --locked --lib recovery_code`: 51 件 passed。`--lib reauth_gate`: 42 件 passed。どちらも failed 0、終了コード 0。
 - 走査の統合試験 6 本（5/6 と同じ）: 74 件 passed、failed 0。`fandhe-auth-db-tests` の `recovery_code_reissue_fake`: 12 件 passed、failed 0。
 - `cargo test -p fandhe-auth-adapter-pg --locked --test recovery_start_concurrent_pg --test recovery_code_contract_pg --test recovery_code_session_race_pg -- --ignored`: 4・4・2 件 passed、failed 0、終了コード 0。
-- `make lint`・`make build`・`make test`（passed 7451・failed 0・ignored 364）・`make check`・`make secret-scan`（0 件）は終了コード 0。
+- `make lint`・`make build`・`make test`（passed 7455・failed 0・ignored 364）・`make check`・`make secret-scan`（0 件）は終了コード 0。
 - 手元の変異（コミットしない。戻した後の本番コードの差分は 0）。各々で対応する試験が失敗した。
   - 関門が復旧のスコープを通す。窓ちょうどを通す。起点の無いセッションを通す。
   - 参照実装の操作中のセッションの条件から `standard` を外す（PG の試験が拒否 0 件で失敗）。
