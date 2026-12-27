@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` に、個別失効が書くものの件数の表 `contract::session::own_session_revocation_effect_cases`（3 件。名前は仮称で人の確認待ち）を追加し、`suite::session` の表にも入れた（`TASK-231`・`SESS-29`・`AUDB-62`・`LIB-12`）。成立は指した 1 件だけに失効の記録 1・そのセッション宛ての通知 1・系列の失効を残し、拒否と同時の負けた側は何も書かないことを求める。`fandhe-auth-core` の `renew_session_value`・`rotate_session_with_notice` の doc には、識別子を保つ義務を書き足した（`SESS-37`。署名は変わらない）。
+  移行: `revoke_own_session_with_notice` は、失効・記録・系列の失効・通知を同じ単位で書き、拒否では何も書かない。入れ替えは行の識別子を変えず、回転は渡された記録の識別子をそのまま保存する。
 - **破壊的変更**: `fandhe-auth-client` の `SessionRefresher` は、保存を捨てた新しい refresh を Provider で失効させる。失効の口 `RefreshRevocationPort`・`RefreshRevocationFailed` を足し、`run` は Provider の口の型にこの実装を求める。失効を確かめられないときは `SessionRefreshError::SupersededUnrevoked` を返す（`TASK-325`・`OCL-56`・`AUDB-19`・`AUDB-20`）。名前は仮称で人の確認待ち。
   移行: Provider の口の型に `RefreshRevocationPort` を実装する（全セッションを失効させる口はつながない）。`Superseded` だけを見ている分岐に `SupersededUnrevoked` を足す（`#[non_exhaustive]` なのでコンパイルでは気付けない）。保存の層で送り直している `store_renewed` は、その後の不成立を `Err` にする。貸出の期限に失効の口の時間を含める。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::recovery_flow` の境界に試験の準備の口 `contract::recovery_flow::RecoveryFlowUnscopedSessionSeed` を足し、表 `contract::recovery_flow::unscoped_session_cases`（1 件。`IDLK-16/complete-unscoped-session`）も流すようにした（`TASK-753`・`IDLK-16`・`LIB-12`）。スコープが未保存のセッション（外部ログインの完了直後の形）では、本人のものでも復旧を完了できないことを確かめる。名前は仮称で人の確認待ち。

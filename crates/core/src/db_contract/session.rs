@@ -369,6 +369,7 @@ pub trait SessionStore: Send + Sync {
     ///   一致の有無は戻り値で区別しない（`THRT-25`）。
     /// - 新しい行: [`SessionStore::insert_session`] と同じ条件。値のハッシュ・系譜 ID・識別子（`SessionRecord::handle`）のどれかの重複は
     ///   [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) で、旧い行も変えない。
+    ///   識別子は渡された記録の値をそのまま保存する（一覧と個別失効がこの値を使う。`SESS-29`・`SESS-37`）。
     /// - 誤り: 成否不明は `Unknown` で、成功と読まず再試行しない（`AUDB-28`・`AUDB-30`）。DB の誤りコード・問い合わせ文を出さない（`AUDB-5`）。
     ///
     /// 呼び出し側の義務: 記録の種別に `ChangeKind::Issuance` と `ChangeKind::Revocation` を含める（型では縛れない）。
@@ -398,6 +399,7 @@ pub trait SessionStore: Send + Sync {
     ///   条件の形は人の確認待ち（`ACPT-7`）。
     /// - 変えるもの: 値のハッシュと `auth_time`（`max(auth_time, at_ms)`。無い行は `at_ms`）だけ。
     /// - 変えないもの: 行・系譜 ID・識別子・本人・作成時刻・絶対期限・`last_active_at`・スコープ。行を足さず、失効も通知もしない。
+    ///   入れ替えの後も、同じ行を同じ識別子で一覧し、個別に失効できる（`SESS-29`・`SESS-37`）。
     /// - 持ち主: 入れ替えの後も refresh の系列と発行済みトークンはこのセッションに属し、入れ替えを理由に失効させない（`SESS-12`）。
     ///   契約テストは `fandhe-auth-db-tests` の `session_renewal_token_cases`・`session_renewal_notice_cases`。
     /// - 原子性: 状態と [`Recorded`] の記録を 1 つの原子的な操作で書く（`AUDB-2`・`HOST-11`・`HOST-12`）。型では縛れない実装の義務。

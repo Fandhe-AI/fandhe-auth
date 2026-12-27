@@ -13,6 +13,7 @@
 - `crates/db-tests/src/contract/session/list.rs` の `Ids`（非公開。`SecretString` を包む `SessionId` を 5 件持つ試験専用の入れ物。`Debug` は実装しない。TASK-231 1/8・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/token/session_revoked_tokens.rs` の `Issued`（非公開。`SecretString` を包む `SessionId`・`NewAuthCode` と、refresh の値を `SecretString` で持つ `Refresh` を持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。TASK-232 1/4・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/src/contract/session/own_revoke.rs` の `Login`（非公開。`PresentedSession` と `SessionId`（どちらも `SecretString` を包む）を持つ試験専用の入れ物。`Debug` は実装しない。TASK-231 5/8・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/session/own_revoke_effects.rs` の `Login`・`Seen`（非公開。`Login` は `SessionId`（`SecretString` を包む）と識別子を作った番号を持つ。`Seen` は件数と失効時刻・系列の印だけ。`Debug` は実装しない。TASK-231・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/session_own_revoke_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と、識別子を `SecretString` で持つ。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-231 5/8・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/credential_session_side/mod.rs` の `SessionRow`（試験バイナリ内の `pub`。値の代わりの印〔試験用のハッシュ〕と本人を持ち、値は持たない。`SecretString` を包む `SessionId` を `id` に持つ。`credential_lifecycle_fake.rs` の模擬の保存先が持つ。`Debug` は実装しない。TASK-236・SECR-10・SECR-29・SECR-30・SECR-32。試験専用の入れ物）
 - `crates/db-tests/src/contract/plugin/flow.rs` の `PluginFlow`（公開。`ConnectionSecrets` と `state`・`nonce`・`code_challenge`・`code_verifier`・認可コード・アクセストークン・入れ替える前の client secret の試験の値を `SecretString` で持つ。欄は非公開で、`Debug` は固定の文字列。TASK-718 3/10・SECR-10・SECR-29・SECR-30。試験の値の入れ物）
