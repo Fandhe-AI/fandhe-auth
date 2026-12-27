@@ -14,6 +14,7 @@
 
 - 模擬の部品: `mock::{FixedClock,FixedRng,FixedSecrets}`。
 - 陽性対照と壊した実装の検知: `crates/db-tests/tests/port_contract/`。入口ごとに不合格が 1 件以上になる対照は `tests/unit_suite/`。
+- `HOST-7/failure-kinds` と `HOST-24/no-response` は、`Denied` 以外の失敗で、解決先への接触の記録が 1 件以上あり他の相手が無いことも見る（回数は問わない。接触を記録しない対照 `ForgetsContact` は `HOST-8/retry` でも落ちる）。
 - 代替アダプター: `crates/minimal-host/tests/port_contract.rs`（`clock`・`rng`・`secret_provider`・`host_authorizer`。4 契約とも全件合格の形）。`rng` は別のインスタンスに別の種を渡す（代替は種を呼び出し側が渡す作り）。`FixedRng`（`minimal-host`・`mock`）は std の `DefaultHasher` で種・呼び出し・ブロックの番号を混ぜる（自前の混ぜ合わせの定数は `make crypto-scan` の C1 に当たるため置かない。Rust の版をまたぐ値の一致は保証しない）。暗号論的な乱数ではない。種を固定した実装が `HOST-25/distinct-instances` で落ちる対照は db-tests の側にある。
 - 代替アダプターと第三者役の認可は、引数で引き分けるのが試験の包み（組の表）である。`FixedAuthorizer` 自体は引数を見ないので、表を流した対象は実質は包みである。
 - 第三者役: `crates/third-party-host/tests/port_contract.rs`（5 契約）。

@@ -241,6 +241,19 @@ fn host7_host8_outbound_contract_passes_and_detects() {
         (HttpMode::NoResponseIsOk, &[retry, silent][..]),
         (HttpMode::SpreadFailure, &[kinds][..]),
         (
+            HttpMode::ForgetsContact(Some(OutboundError::Tls)),
+            &[retry, kinds][..],
+        ),
+        (
+            HttpMode::ForgetsContact(Some(OutboundError::Timeout)),
+            &[retry, kinds][..],
+        ),
+        (
+            HttpMode::ForgetsContact(Some(OutboundError::InvalidResponse)),
+            &[retry, kinds][..],
+        ),
+        (HttpMode::ForgetsContact(None), &[retry, silent][..]),
+        (
             HttpMode::RetryUncheckedAfter(Some(OutboundError::Timeout)),
             &[retry][..],
         ),

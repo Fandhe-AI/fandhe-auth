@@ -430,6 +430,7 @@ async fn other_unaffected<S: OutboundHttpProbe>(p: &S, case: &str) -> Result<(),
     }
 }
 
+/// `Denied` は接触しない。ほかの失敗は接続を試みた後のものなので、解決先への接触を記録している（回数は問わない）。
 async fn expect_failure<S: OutboundHttpProbe>(
     p: &S,
     outcome: OutboundOutcome,
@@ -438,14 +439,22 @@ async fn expect_failure<S: OutboundHttpProbe>(
 ) -> Result<(), String> {
     setup(p.inject(OTHER, OK).await)?;
     let url = url_of(case);
+    let before = arrange(p, &url, vec![vec![OUT_1]]).await?;
     setup(p.inject(&url, outcome).await)?;
-    let before = contacts(p).await?.len();
     match get(p, &url).await.map_err(|b| b.reason(case))? {
         Ok(_) => return Err(format!("{case}: reported success")),
         Err(e) if e != want => return Err(format!("{case}: another error kind")),
         Err(_) => {}
     }
-    if want == OutboundError::Denied && !added(p, before).await?.is_empty() {
+    let made = added(p, before).await?;
+    if want != OutboundError::Denied && made.is_empty() {
+        return Err(format!("{case}: no contact"));
+    }
+    let allowed: &[IpAddr] = match want {
+        OutboundError::Denied => &[],
+        _ => &[OUT_1],
+    };
+    if !only(&made, &url, allowed) {
         return Err(format!("{case}: forbidden contact"));
     }
     other_unaffected(p, case).await

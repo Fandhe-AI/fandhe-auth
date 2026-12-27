@@ -589,6 +589,8 @@ pub enum HttpMode {
     Hangs,
     NoResponseIsOk,
     SpreadFailure,
+    /// この失敗では接触を記録しない（`None` は応答なし）。
+    ForgetsContact(Option<OutboundError>),
     Panics,
 }
 
@@ -747,7 +749,14 @@ impl TestHttp {
                 }
             }
         };
-        contacts.push((url.to_owned(), addr));
+        let forgotten = match (self.mode, outcome) {
+            (HttpMode::ForgetsContact(Some(kind)), OutboundOutcome::Fail(e)) => kind == e,
+            (HttpMode::ForgetsContact(None), OutboundOutcome::NoResponse) => true,
+            _ => false,
+        };
+        if !forgotten {
+            contacts.push((url.to_owned(), addr));
+        }
         let ok = |status, location: Option<&str>| {
             let headers = location
                 .map(|l| ("location".to_owned(), SecretString::new(l)))
