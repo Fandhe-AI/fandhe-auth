@@ -15,7 +15,7 @@ pub enum Kind {
 }
 
 /// 判定待ちの行の数。
-pub const PENDING: usize = 34;
+pub const PENDING: usize = 35;
 
 const DECIDE: &str = "口を取らない第 2 段。1 つにまとめるのは #7982（`D-2026-12-26-1` の (3)(c)）";
 const STORE: &str = "公開の保存の操作。検証の関数に数えるかは判定待ち（3/8 の記録の伺い 4）";
@@ -38,7 +38,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 170] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 179] = [
     ("core/src/invitation.rs", "", "decide_invite_start", Kind::Pending, DECIDE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "find_recovery_code_owner", Kind::Pending, STORE),
@@ -59,6 +59,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 170] = [
     ("client/src/refresh_coalesce/session_refresh.rs", "RefreshRequestPort", "request_refresh", Kind::Pending, REFRESHER),
     ("core/src/db_contract/revocation.rs", "RevocationStore", "complete_outbox_notice", Kind::Pending, OUTBOX),
     ("core/src/db_contract/auth_code.rs", "AuthCodeStore", "issue_auth_code", Kind::Pending, WRITE),
+    ("core/src/db_contract/invitation.rs", "InvitationStore", "issue_invitation", Kind::Pending, WRITE),
     ("core/src/db_contract/device_request.rs", "DeviceRequestStore", "insert_unique_user_code", Kind::Pending, WRITE),
     ("core/src/db_contract/pending_authz.rs", "PendingAuthzStore", "hold_pending_authz", Kind::Pending, WRITE),
     ("core/src/auth_config/validate.rs", "AuthConfig", "validate", Kind::Pending, RULE),
@@ -76,6 +77,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 170] = [
     ("core/src/outbound_http.rs", "OutboundRequest", "with_header", Kind::Constructor, HOLD),
     ("core/src/outbound_http.rs", "OutboundRequest", "with_body", Kind::Constructor, HOLD),
     ("core/src/db_contract/auth_code.rs", "AuthCodeValue", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/invitation.rs", "InvitationIssuance", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "PresentedInvitation", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "PresentedReinvitation", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "RegistrationBinding", "new", Kind::Constructor, SHAPE),
@@ -98,6 +100,10 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 170] = [
     ("core/src/db_contract/auth_code.rs", "NewAuthCode", "session", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/auth_code.rs", "NewAuthCode", "value", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/device_request.rs", "UserCodeHmac", "expose", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationIssuance", "acting_session", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationIssuance", "contact", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationIssuance", "expires_at_ms", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationIssuance", "invitation", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationRedemption", "binding", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationRedemption", "first_credential", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationRedemption", "invitation", Kind::Accessor, ACCESSOR),
@@ -170,6 +176,9 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 170] = [
     ("db-tests/src/contract/enrollment/grant/injection.rs", "FirstPasskeyGrantInterrupted", "consume_first_passkey_grant_interrupted", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/expiry_boundary.rs", "TimePlacement", "check_against", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/expiry_boundary.rs", "", "judge_boundary", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/invitation/issue.rs", "InvitationIssueReadBack", "count_invitation_rows", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/invitation/issue.rs", "InvitationInterruptedIssue", "issue_invitation_interrupted", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/invitation/issue.rs", "InvitationInterleavedRevocation", "issue_invitation_with_interleaved_revocation", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/invitation.rs", "InvitationSeed", "seed_invitation", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/invitation.rs", "InvitationContactSeed", "seed_invitation_with_contact", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/invitation.rs", "InvitationInterruptedRedeem", "redeem_invitation_interrupted", Kind::Contract, CONTRACT),

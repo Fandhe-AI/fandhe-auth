@@ -147,6 +147,10 @@ const LIFETIME_TESTS: &[(&str, &str)] = &[
         "ocl9_loader_always_applies_l_and_rejects_all",
     ),
     (
+        "core/src/client_registry/lifetime_limit/unmarked_tests.rs",
+        "ocl10_loader_applies_l_by_the_two_marks",
+    ),
+    (
         "core/src/client_registry/lifetime_limit/stateless_exception_tests.rs",
         "ocl10_loader_always_applies_the_exception_and_rejects_all",
     ),
@@ -653,6 +657,25 @@ const STRUCTS: &[(&str, &str, &[&str], Class)] = &[
         "OidcReauthParams",
         &["max_age_secs"],
         Class::NotConfig("要求ごとの値"),
+    ),
+    ("core", "CommonLifetimeMax", &["0"], Class::Listed(&["P4"])),
+    (
+        "core",
+        "FirstPartyRpLifetimeMax",
+        &["0"],
+        Class::Listed(&["P4"]),
+    ),
+    (
+        "core",
+        "StatelessExceptionLifetimeMax",
+        &["0"],
+        Class::Listed(&["P4"]),
+    ),
+    (
+        "core",
+        "RegistrationLoadError",
+        &["index"],
+        Class::NotConfig("拒否した登録の位置"),
     ),
 ];
 

@@ -10,8 +10,9 @@ use crate::client_registry::lifetime_limit::{
 };
 use crate::client_registry::load::{
     LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
-    RegistrationValue as V, load_registrations,
+    RegistrationValue as V,
 };
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{CLIENT_REGISTRATION_ITEM_NAMES, ClientType, TokenEndpointAuthMethod};
 
 /// 読み込みを呼ぶ唯一の箇所。
@@ -221,7 +222,7 @@ fn ocl12_agent_over_declared_max_rejects_whole_set() {
     let mut v = others();
     v.push(entry(over));
     let e = load(v, 100).expect_err("whole set must be rejected");
-    assert_eq!(e.index(), 3);
+    assert_eq!(e.index(), Some(3));
     match e.failure() {
         LoadFailure::RejectedLifetime(r) => {
             assert_eq!(r.item(), "token_lifetime_secs");
@@ -237,7 +238,7 @@ fn ocl12_agent_over_common_max_rejected_like_others() {
     v.push(agent_dpop_entry());
     v.push(web_public());
     let e = load(v, 73).expect_err("must be rejected");
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     match e.failure() {
         LoadFailure::RejectedLifetime(r) => {
             assert_eq!(r.item(), "declared_max_lifetime_secs");
@@ -273,7 +274,7 @@ fn ocl12_agent_unknown_item_rejected_by_position() {
     let mut items = agent_shaped_items();
     items.push(("agent_only_item", V::Flag(true)));
     let e = load(vec![entry(items)], 100).err().unwrap();
-    assert_eq!(e.index(), 0);
+    assert_eq!(e.index(), Some(0));
     match e.failure() {
         LoadFailure::UnknownItem(u) => assert_eq!(u.position(), 11),
         _ => panic!("expected an unknown item rejection"),
@@ -288,7 +289,7 @@ fn ocl12_client_id_shared_with_agent_is_repeated() {
         t("agent-dpop"),
     ));
     let e = load(vec![agent_dpop_entry(), dup], 100).err().unwrap();
-    assert_eq!(e.index(), 1);
+    assert_eq!(e.index(), Some(1));
     assert_eq!(e.failure(), &LoadFailure::RepeatedClientId);
 }
 

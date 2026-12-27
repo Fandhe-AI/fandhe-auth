@@ -19,13 +19,14 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_schema, install_session_schema, install_signing_key_schema,
     install_token_schema, install_tombstone_ledger_schema, install_webauthn_state_schema,
 };
-use fandhe_auth_it_harness::DatabaseEndpoint;
+use fandhe_auth_it_harness::{DatabaseEndpoint, HostComponent};
 use fandhe_auth_minimal_host::{
     AuthConfig, Decision, FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink,
     MinimalHost, StubSecrets,
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use tokio::runtime::{Handle, Runtime};
 
 /// 1 つのプールを共有する参照実装の store の束。`Debug` は実装しない。
 pub struct PgHostStores {
@@ -86,13 +87,25 @@ impl PgHostStores {
 
 /// 接続して参照実装の表を作り、束を返す。同じ DB に繰り返し呼べる。
 pub async fn connect(ep: &DatabaseEndpoint) -> Option<PgHostStores> {
-    let options = PgConnectOptions::new()
+    open(connect_options(ep)).await
+}
+
+/// [`connect`] と同じで、接続に `application_name` を付ける（親の試験が子の接続を数える）。
+pub async fn connect_as(ep: &DatabaseEndpoint, app_name: &str) -> Option<PgHostStores> {
+    open(connect_options(ep).application_name(app_name)).await
+}
+
+fn connect_options(ep: &DatabaseEndpoint) -> PgConnectOptions {
+    PgConnectOptions::new()
         .host(&ep.host)
         .port(ep.port)
         .username(&ep.user)
         .database(&ep.dbname)
         .password(ep.password.expose())
-        .ssl_mode(PgSslMode::Require);
+        .ssl_mode(PgSslMode::Require)
+}
+
+async fn open(options: PgConnectOptions) -> Option<PgHostStores> {
     let pool = PgPoolOptions::new()
         .max_connections(4)
         .acquire_timeout(Duration::from_secs(30))
@@ -124,8 +137,13 @@ async fn install_schemas(pool: &PgPool) -> Result<(), sqlx::Error> {
     install_webauthn_state_schema(pool).await
 }
 
-/// DB 版の組込み先を作る。設定の値は試験の仮の値で、認可は拒否に固定する。
+/// DB 版の組込み先を作る。[`host_on`] と同じ設定。
 pub fn pg_host(stores: PgHostStores) -> Option<MinimalHost<PgHostStores>> {
+    host_on(stores)
+}
+
+/// 渡した保存先で組込み先を作る（未起動）。設定の値は試験の仮の値で、認可は拒否に固定する。
+pub fn host_on<S>(store: S) -> Option<MinimalHost<S>> {
     const MINUTE: Duration = Duration::from_secs(60);
     let config = AuthConfig::new()
         .with_max_partition(MINUTE)
@@ -144,5 +162,25 @@ pub fn pg_host(stores: PgHostStores) -> Option<MinimalHost<PgHostStores>> {
         MemorySink::new(Ok(())),
         FixedAuthorizer::new(Ok(Decision::Deny)),
     );
-    MinimalHost::with_store(&config, ports, stores).ok()
+    MinimalHost::with_store(&config, ports, store).ok()
+}
+
+/// 試験の runtime。`build` と呼び出しで `block_on` するので、`#[tokio::test]` の代わりに使う。
+pub fn runtime() -> Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime")
+}
+
+/// 起動時に `endpoint` の接続情報を読んで組み立てる Host の構成要素。`None` は起動の失敗になる。
+pub fn pg_component(
+    endpoint: impl FnOnce() -> Option<DatabaseEndpoint> + 'static,
+    rt: Handle,
+) -> HostComponent<PgHostStores> {
+    HostComponent::deferred(move || {
+        let ep = endpoint()?;
+        pg_host(rt.block_on(connect(&ep))?)
+    })
 }

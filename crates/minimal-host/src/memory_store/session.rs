@@ -22,7 +22,8 @@ use super::digest::{Digest, session_id_of, sha256, sha256_session, sha256_value_
 use super::records::{Target, check_kinds};
 use super::revocation::record_change;
 use super::session_failure::SessionOperation as Op;
-use super::{MemoryStore, State, rejected};
+use super::session_value::SessionWriteInjection;
+use super::{MemoryStore, State, fail_at, rejected};
 
 /// 認証セッションの行。復旧セッションもスコープで区別して同じ表に置き、失効を同じく受ける。
 #[derive(Clone)]
@@ -132,22 +133,28 @@ pub(super) fn add_row(state: &mut State, key: Digest, row: SessionRow) -> Result
 }
 
 impl MemoryStore {
-    /// 行と記録を同じ単位で保存する。
-    fn put_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
+    /// 行と記録を同じ単位で保存する。`stop` は試験専用の停止点で、契約の操作は `None` を渡す。
+    pub(super) fn put_session(
+        &self,
+        record: Recorded<SessionRecord>,
+        stop: Option<SessionWriteInjection>,
+    ) -> Result<(), StoreError> {
         let (record, records) = record.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Issuance])?;
         let (key, row) = new_row(&record)?;
         self.atomically(|s| {
             add_row(s, key, row)?;
+            fail_at(stop, SessionWriteInjection::AfterState)?;
             record_change(s, &Target::Session(key), &kinds, record.created_at_ms());
             Ok(())
         })
     }
 
     /// 未保存の有効な行にだけスコープと記録を同じ単位で書く。上書きしない（`LIFE-29`）。
-    fn put_session_scope(
+    pub(super) fn put_session_scope(
         &self,
         assignment: Recorded<SessionScopeAssignment>,
+        stop: Option<SessionWriteInjection>,
     ) -> Result<(), StoreError> {
         let (assignment, records) = assignment.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Issuance])?;
@@ -162,6 +169,7 @@ impl MemoryStore {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
             row.scope = Some(assignment.scope());
+            fail_at(stop, SessionWriteInjection::AfterState)?;
             record_change(s, &Target::Session(key), &kinds, assignment.at_ms());
             Ok(())
         })
@@ -179,7 +187,7 @@ impl MemoryStore {
 
 impl SessionStore for MemoryStore {
     async fn insert_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
-        self.guarded(Op::InsertSession, || self.put_session(record))
+        self.guarded(Op::InsertSession, || self.put_session(record, None))
     }
 
     async fn rotate_session_with_notice(
@@ -282,7 +290,7 @@ impl SessionStore for MemoryStore {
         assignment: Recorded<SessionScopeAssignment>,
     ) -> Result<(), StoreError> {
         self.guarded(Op::AssignSessionScope, || {
-            self.put_session_scope(assignment)
+            self.put_session_scope(assignment, None)
         })
     }
 
