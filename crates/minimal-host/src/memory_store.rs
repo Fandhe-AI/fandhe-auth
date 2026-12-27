@@ -28,6 +28,8 @@ mod contract_recovery_tests;
 #[cfg(test)]
 mod contract_revocation_tests;
 #[cfg(test)]
+mod contract_session_suite_tests;
+#[cfg(test)]
 mod contract_session_tests;
 #[cfg(test)]
 mod contract_session_value_tests;

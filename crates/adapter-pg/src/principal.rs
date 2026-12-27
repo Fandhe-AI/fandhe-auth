@@ -225,6 +225,8 @@ pub enum PrincipalFault {
     AfterState,
     /// 記録の挿入の後、commit の直前。
     AfterRecord,
+    /// 記録の保存だけが失敗する。状態と記録が 1 文なので、仕掛けは `AfterState` と同じ。
+    RecordWrite,
 }
 
 #[cfg(feature = "fault-injection")]
@@ -257,14 +259,11 @@ async fn interrupt(
 ) -> Result<(), StoreError> {
     let mut write = write?;
     match at {
-        PrincipalFault::AfterState => {
+        PrincipalFault::AfterState | PrincipalFault::RecordWrite => {
             // CHECK に反する種別を 1 件足し、状態の挿入の後の記録の挿入で文ごと失敗させる（HOST-12）。
+            // 誤りの扱いは契約の操作と同じ `commit` を通す。0 行（本人が居ない）は拒否になり、注入が効いていないと分かる。
             write.kinds.push("injected_fault".to_owned());
-            let n = write.kinds.len();
-            // 0 行（本人が居ない）は実操作と同じ拒否にして、注入が効いていないことを見せる。
-            execute(&pool, write)
-                .await
-                .and_then(|rows| from_rows(rows, n))
+            commit(pool, Ok(write)).await
         }
         PrincipalFault::AfterRecord => {
             let n = write.kinds.len();

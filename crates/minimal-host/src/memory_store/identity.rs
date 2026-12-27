@@ -56,6 +56,8 @@ pub(super) enum PrincipalInjection {
     AfterState,
     /// 記録の後。
     AfterRecord,
+    /// 記録の保存だけが失敗する。追記に誤りの経路が無いので、追記の直前で止める。
+    RecordWrite,
 }
 
 pub(super) fn record_principal(
@@ -108,9 +110,9 @@ impl MemoryStore {
                 .get(change.principal())
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             if row.contact.is_some()
-                || s.principals
-                    .values()
-                    .any(|p| p.contact.as_ref() == Some(change.contact()))
+                || s.principals.values().any(|p| {
+                    p.contact.as_ref().map(|c| c.as_str()) == Some(change.contact().as_str())
+                })
             {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
@@ -120,6 +122,7 @@ impl MemoryStore {
                 .ok_or(StoreError::Unknown)?;
             row.contact = Some(change.contact().clone());
             fail_at(stop, PrincipalInjection::AfterState)?;
+            fail_at(stop, PrincipalInjection::RecordWrite)?;
             record_principal(s, change.principal(), &kinds, change.at_ms());
             fail_at(stop, PrincipalInjection::AfterRecord)
         })
@@ -143,6 +146,7 @@ impl MemoryStore {
             }
             row.role = Some(change.role());
             fail_at(stop, PrincipalInjection::AfterState)?;
+            fail_at(stop, PrincipalInjection::RecordWrite)?;
             record_principal(s, change.principal(), &kinds, change.at_ms());
             fail_at(stop, PrincipalInjection::AfterRecord)
         })

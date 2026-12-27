@@ -20,6 +20,7 @@ mod renew_tabs;
 mod revocation_records;
 mod rotate;
 mod times;
+mod write_record;
 
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
 pub use insert::insertion_cases;
@@ -44,6 +45,7 @@ pub use rotate::{
     SessionRotateInjection, SessionRotationFixture, session_rotation_cases,
 };
 pub use times::{SessionValueHashSource, session_times_cases};
+pub use write_record::{SessionRecordFailure, session_write_record_cases};
 
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};

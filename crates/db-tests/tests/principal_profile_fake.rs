@@ -42,6 +42,31 @@ enum Mode {
     SeparateCommits,
     InjectionIgnored,
     RoleUnimplemented,
+    RecordsOnTakenContact,
+    RoleSaveDropsContact,
+    ContactSaveDropsRole,
+    SecondRecordReplaces,
+    DowngradesAdministrator,
+    SwallowsRecordError,
+    FailureDropsHeldValues,
+    ReadsThenWrites,
+    MergesSameKind,
+    RetryableThenCorrect,
+    RetryableAfterRecording,
+    AlwaysRetryable,
+}
+
+/// 1 回だけ待ちを返し、同時に出した呼び出しの読みを書きより先にそろえる（割り込みの順は固定）。
+fn yield_once() -> impl Future<Output = ()> + Send {
+    let mut yielded = false;
+    std::future::poll_fn(move |cx| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
 }
 
 #[derive(Default, Clone)]
@@ -58,9 +83,13 @@ enum Write {
     Role(PrincipalRole),
 }
 
+type Rows = HashMap<Vec<u8>, Row>;
+
 struct Fake {
     mode: Mode,
-    rows: Mutex<HashMap<Vec<u8>, Row>>,
+    rows: Mutex<Rows>,
+    /// 本人ごとの呼び出しの回数（`Retryable` を返す模擬だけが使う）。
+    calls: Mutex<HashMap<Vec<u8>, usize>>,
 }
 
 impl Fake {
@@ -68,6 +97,7 @@ impl Fake {
         Self {
             mode,
             rows: Mutex::default(),
+            calls: Mutex::default(),
         }
     }
 
@@ -76,6 +106,15 @@ impl Fake {
             Mode::DropsRecords => Vec::new(),
             Mode::KeepsFirstRecordOnly => given.into_iter().take(1).collect(),
             Mode::FixedKind => vec![ChangeKind::Issuance; given.len()],
+            Mode::MergesSameKind => {
+                let mut merged: Vec<ChangeKind> = Vec::new();
+                for kind in given {
+                    if !merged.contains(&kind) {
+                        merged.push(kind);
+                    }
+                }
+                merged
+            }
             _ => given,
         }
     }
@@ -86,20 +125,56 @@ impl Fake {
         write: Write,
         kinds: Vec<ChangeKind>,
         stop: Option<PrincipalWriteInjection>,
+        seen: Option<Rows>,
     ) -> Result<(), StoreError> {
         let mut rows = self.rows.lock().map_err(|_| StoreError::Unknown)?;
         let key = principal.as_bytes().to_vec();
+        let call = {
+            let mut calls = self.calls.lock().map_err(|_| StoreError::Unknown)?;
+            let n = calls.entry(key.clone()).or_default();
+            *n += 1;
+            *n
+        };
+        match self.mode {
+            Mode::AlwaysRetryable => return Err(StoreError::Retryable),
+            Mode::RetryableThenCorrect if call <= 3 => return Err(StoreError::Retryable),
+            // 「やり直せ」と返しながら、記録だけは残す。
+            Mode::RetryableAfterRecording if call == 1 => {
+                rows.entry(key).or_default().records.extend(kinds);
+                return Err(StoreError::Retryable);
+            }
+            _ => {}
+        }
         let taken = match &write {
             Write::Contact(c) => rows
                 .iter()
                 .any(|(k, r)| *k != key && r.contact.as_ref() == Some(c)),
             Write::Role(_) => false,
         };
-        let mut row = rows.get(&key).cloned().unwrap_or_default();
+        // `seen` があれば、書く前に読んだ古い行で判定して行ごと書き戻す。
+        let mut row = seen
+            .as_ref()
+            .unwrap_or(&rows)
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
         let apply = |row: &mut Row, mode: Mode| match &write {
-            Write::Contact(c) => row.contact = Some(c.clone()),
-            Write::Role(_) if mode == Mode::FixedRole => row.role = Some(PrincipalRole::Member),
-            Write::Role(r) => row.role = Some(*r),
+            Write::Contact(c) => {
+                row.contact = Some(c.clone());
+                if mode == Mode::ContactSaveDropsRole {
+                    row.role = None;
+                }
+            }
+            Write::Role(r) => {
+                row.role = Some(if mode == Mode::FixedRole {
+                    PrincipalRole::Member
+                } else {
+                    *r
+                });
+                if mode == Mode::RoleSaveDropsContact {
+                    row.contact = None;
+                }
+            }
         };
         if self.mode == Mode::AlwaysConsumed {
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
@@ -119,7 +194,16 @@ impl Fake {
             Write::Contact(_) => row.contact.is_some(),
             Write::Role(_) => row.role.is_some(),
         };
-        if held || taken {
+        // 他人の連絡先の拒否のときだけ、拒否とは別の単位で記録を残す。
+        if self.mode == Mode::RecordsOnTakenContact && taken && !held {
+            row.records.extend(kinds);
+            rows.insert(key, row);
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        let downgrade = self.mode == Mode::DowngradesAdministrator
+            && matches!(write, Write::Role(PrincipalRole::Member))
+            && row.role == Some(PrincipalRole::Administrator);
+        if (held && !downgrade) || taken {
             match self.mode {
                 Mode::OverwritesAndSucceeds => {}
                 Mode::OverwritesAndRejects => {
@@ -137,6 +221,20 @@ impl Fake {
         }
         apply(&mut row, self.mode);
         match stop {
+            Some(PrincipalWriteInjection::RecordWrite)
+                if self.mode == Mode::SwallowsRecordError =>
+            {
+                rows.insert(key, row);
+                Ok(())
+            }
+            Some(_) if self.mode == Mode::FailureDropsHeldValues => {
+                let emptied = Row {
+                    exists: true,
+                    ..Row::default()
+                };
+                rows.insert(key, emptied);
+                Err(StoreError::Unknown)
+            }
             Some(at) if self.mode == Mode::SeparateCommits => {
                 if at == PrincipalWriteInjection::AfterRecord {
                     row.records.extend(kinds);
@@ -146,6 +244,9 @@ impl Fake {
             }
             Some(_) if self.mode != Mode::InjectionIgnored => Err(StoreError::Unknown),
             _ => {
+                if self.mode == Mode::SecondRecordReplaces {
+                    row.records.clear();
+                }
                 row.records.extend(self.kinds(kinds));
                 rows.insert(key, row);
                 Ok(())
@@ -157,24 +258,36 @@ impl Fake {
         &self,
         registration: Recorded<ContactRegistration>,
         stop: Option<PrincipalWriteInjection>,
+        seen: Option<Rows>,
     ) -> Result<(), StoreError> {
         let (c, records) = registration.into_parts();
         let kinds = records.iter().map(|r| r.kind()).collect();
         let value = Write::Contact(c.contact().as_str().to_owned());
-        self.write(c.principal(), value, kinds, stop)
+        self.write(c.principal(), value, kinds, stop, seen)
     }
 
     fn role(
         &self,
         assignment: Recorded<RoleAssignment>,
         stop: Option<PrincipalWriteInjection>,
+        seen: Option<Rows>,
     ) -> Result<(), StoreError> {
         if self.mode == Mode::RoleUnimplemented {
             return Err(StoreError::Unknown);
         }
         let (c, records) = assignment.into_parts();
         let kinds = records.iter().map(|r| r.kind()).collect();
-        self.write(c.principal(), Write::Role(c.role()), kinds, stop)
+        self.write(c.principal(), Write::Role(c.role()), kinds, stop, seen)
+    }
+
+    /// 読んでから書く違反だけ、ここで行を読んで譲る。
+    async fn read_first(&self) -> Result<Option<Rows>, StoreError> {
+        if self.mode != Mode::ReadsThenWrites {
+            return Ok(None);
+        }
+        let seen = self.rows.lock().map_err(|_| StoreError::Unknown)?.clone();
+        yield_once().await;
+        Ok(Some(seen))
     }
 }
 
@@ -183,13 +296,15 @@ impl PrincipalStore for Fake {
         &self,
         registration: Recorded<ContactRegistration>,
     ) -> Result<(), StoreError> {
-        self.contact(registration, None)
+        let seen = self.read_first().await?;
+        self.contact(registration, None, seen)
     }
     async fn assign_principal_role(
         &self,
         assignment: Recorded<RoleAssignment>,
     ) -> Result<(), StoreError> {
-        self.role(assignment, None)
+        let seen = self.read_first().await?;
+        self.role(assignment, None, seen)
     }
 }
 
@@ -199,14 +314,14 @@ impl PrincipalWriteInterrupted for Fake {
         registration: Recorded<ContactRegistration>,
         at: PrincipalWriteInjection,
     ) -> Result<(), StoreError> {
-        self.contact(registration, Some(at))
+        self.contact(registration, Some(at), None)
     }
     async fn assign_principal_role_interrupted(
         &self,
         assignment: Recorded<RoleAssignment>,
         at: PrincipalWriteInjection,
     ) -> Result<(), StoreError> {
-        self.role(assignment, Some(at))
+        self.role(assignment, Some(at), None)
     }
 }
 
@@ -251,7 +366,7 @@ impl PrincipalProfileReadBack for Fake {
     }
 }
 
-const ALL: [&str; 8] = [
+const ALL: [&str; 13] = [
     "LIFE-5/contact-missing-principal",
     "LIFE-5/role-missing-principal",
     "AUDB-49/contact-not-overwritten",
@@ -260,6 +375,11 @@ const ALL: [&str; 8] = [
     "HOST-11/role-records-kept",
     "HOST-11/contact-injection-no-partial",
     "HOST-11/role-injection-no-partial",
+    "AUDB-49/contact-then-role-kept",
+    "AUDB-49/role-then-contact-kept",
+    "AUDB-15/contact-same-principal-concurrent",
+    "AUDB-15/role-same-principal-concurrent",
+    "AUDB-15/contact-and-role-concurrent",
 ];
 
 fn failed_ids(mode: Mode) -> BTreeSet<&'static str> {
@@ -299,10 +419,69 @@ fn every_mutant_fails_the_named_cases() {
     }
 }
 
+/// 変異と、ちょうど落ちるケース（`ALL` の添字）。
+const EXACT: [(Mode, &[usize]); 9] = [
+    (Mode::RecordsOnTakenContact, &[2]),
+    (Mode::RoleSaveDropsContact, &[7, 8, 12]),
+    (Mode::ContactSaveDropsRole, &[6, 9]),
+    (Mode::SecondRecordReplaces, &[6, 7, 8, 9, 12]),
+    (Mode::DowngradesAdministrator, &[3, 11]),
+    (Mode::SwallowsRecordError, &[6, 7]),
+    (Mode::FailureDropsHeldValues, &[6, 7]),
+    (Mode::ReadsThenWrites, &[10, 11, 12]),
+    (Mode::MergesSameKind, &[4, 5]),
+];
+
+#[test]
+fn these_mutants_fail_exactly_the_named_cases() {
+    for (mode, expected) in EXACT {
+        let named: BTreeSet<&str> = expected.iter().map(|i| ALL[*i]).collect();
+        assert_eq!(failed_ids(mode), named, "{mode:?}");
+    }
+}
+
+/// 同時のケースだけを流し、ケースごとの不合格の理由を返す（逐次のケースは `Retryable` をやり直さない）。
+fn concurrent_failures(mode: Mode) -> Vec<Option<String>> {
+    let table: Vec<_> = profile_cases()
+        .into_iter()
+        .filter(|c| c.id.starts_with("AUDB-15/"))
+        .collect();
+    assert_eq!(table.len(), 3);
+    let run = block_on(run_cases("fake", || Fake::new(mode), &table));
+    run.outcomes()
+        .iter()
+        .map(|o| o.failure().map(|f| f.to_string()))
+        .collect()
+}
+
+#[test]
+fn a_store_that_asks_for_a_retry_passes_the_concurrent_cases() {
+    assert_eq!(
+        concurrent_failures(Mode::RetryableThenCorrect),
+        [None, None, None]
+    );
+}
+
+#[test]
+fn records_left_behind_a_retry_fail_by_their_count() {
+    let failures = concurrent_failures(Mode::RetryableAfterRecording);
+    for (failure, records) in failures.iter().zip(["records=2", "records=2", "records=3"]) {
+        let failure = failure.as_deref().unwrap_or_default();
+        assert!(failure.ends_with(records), "{failure}");
+    }
+}
+
+#[test]
+fn retries_past_the_limit_fail_the_concurrent_cases() {
+    let failures = concurrent_failures(Mode::AlwaysRetryable);
+    assert!(failures.iter().all(Option::is_some));
+}
+
 #[test]
 fn every_case_is_the_target_of_some_mutant() {
     let covered: BTreeSet<usize> = MUTANTS
         .iter()
+        .chain(EXACT.iter())
         .flat_map(|(_, c)| c.iter().copied())
         .collect();
     assert_eq!(covered, (0..ALL.len()).collect());

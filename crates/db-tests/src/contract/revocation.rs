@@ -304,7 +304,7 @@ fn sender_id_tagged(tag: u8, proc_no: usize, sender_no: usize) -> Option<OutboxS
 }
 
 /// 1 回だけ Pending を返して他の送信者へ制御を渡す（AUDB-22: 貸出の後・完了の前に他の送信者を進める）。
-async fn yield_once() {
+pub(super) async fn yield_once() {
     let mut yielded = false;
     std::future::poll_fn(|cx| {
         if yielded {

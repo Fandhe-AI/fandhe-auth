@@ -25,7 +25,7 @@ const CASE_CONC: u8 = 0xC2;
 
 /// 試験の準備専用の本人の保存（仮称）。本人を作る契約の操作ではない。既定の実装は置かない（HOST-23）。
 pub trait PrincipalSeed: Send + Sync {
-    /// 連絡先を持たない本人を 1 件置く。
+    /// 連絡先・role・変更記録がどれも 0 件の本人を 1 件置く。
     fn seed_principal(
         &self,
         principal: &PrincipalId,

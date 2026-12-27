@@ -83,6 +83,7 @@ fn stop_at(at: PrincipalWriteInjection) -> PrincipalStop {
     match at {
         PrincipalWriteInjection::AfterState => PrincipalStop::AfterState,
         PrincipalWriteInjection::AfterRecord => PrincipalStop::AfterRecord,
+        PrincipalWriteInjection::RecordWrite => PrincipalStop::RecordWrite,
     }
 }
 

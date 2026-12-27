@@ -57,7 +57,7 @@ impl principal::PrincipalContactProbe for MemoryStore {
         Ok(principals
             .iter()
             .filter_map(|p| state.principals.get(p))
-            .filter(|row| row.contact.as_ref() == Some(contact))
+            .filter(|row| row.contact.as_ref().map(Contact::as_str) == Some(contact.as_str()))
             .count())
     }
 }
@@ -88,6 +88,7 @@ fn principal_point(at: profile::PrincipalWriteInjection) -> PrincipalInjection {
     match at {
         profile::PrincipalWriteInjection::AfterState => PrincipalInjection::AfterState,
         profile::PrincipalWriteInjection::AfterRecord => PrincipalInjection::AfterRecord,
+        profile::PrincipalWriteInjection::RecordWrite => PrincipalInjection::RecordWrite,
     }
 }
 

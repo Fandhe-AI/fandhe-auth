@@ -53,6 +53,8 @@ pub enum PrincipalStop {
     AfterState,
     /// 記録の後。
     AfterRecord,
+    /// 記録の保存だけが失敗する。追記に誤りの経路が無いので、追記の直前で止める。
+    RecordWrite,
 }
 
 /// 1 つのロックで守る保存先。
@@ -148,7 +150,7 @@ impl HostStore {
             || tables
                 .principals
                 .values()
-                .any(|p| p.contact.as_ref() == Some(contact))
+                .any(|p| p.contact.as_ref().map(Contact::as_str) == Some(contact.as_str()))
         {
             return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
         }
@@ -188,7 +190,10 @@ fn commit(
     records: Vec<ChangeRecord>,
     stop: Option<PrincipalStop>,
 ) -> Result<(), StoreError> {
-    if stop == Some(PrincipalStop::AfterState) {
+    if matches!(
+        stop,
+        Some(PrincipalStop::AfterState | PrincipalStop::RecordWrite)
+    ) {
         return Err(StoreError::Unknown);
     }
     staged

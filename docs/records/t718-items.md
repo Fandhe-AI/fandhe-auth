@@ -115,17 +115,19 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
 | `external` | 1 | 6 | `MemoryStore`・第三者役 | |
 | `identity_link` | 5 | 26 | `identity_link_memory` のメモリ実装 | |
-| `invitation` | 2 | 8 | `MemoryStore` | |
+| `invitation` | 2 | 9 | `MemoryStore` | |
 | `issuance` | 2 | 9 | `MemoryStore` | |
+| `ledger_application` | 1 | 3 | `ledger_fake` の偽の実装 | |
 | `pairwise_id` | 3 | 5 | `pairwise_id_fake` の偽の実装 | |
 | `pending_authz` | 1 | 5 | `MemoryStore` | |
-| `principal` | 2 | 10 | `principal_profile_fake` の偽の実装・`MemoryStore`・第三者役 | |
-| `recovery_code` | 2 | 7 | `MemoryStore` | |
-| `recovery_flow` | 3 | 10 | `recovery_flow_fake` の偽の実装 | |
+| `principal` | 2 | 15 | `principal_profile_fake` の偽の実装・`MemoryStore`・第三者役 | |
+| `recovery_code` | 3 | 10 | `MemoryStore` | |
+| `recovery_flow` | 4 | 12 | `recovery_flow_fake` の偽の実装 | |
 | `revocation` | 7 | 27 | `MemoryStore` | |
-| `session` | 15 | 55 | 無し（未実施。表ごとの既存の試験はある） | |
+| `session` | 16 | 58 | `MemoryStore` を包んだ `Unscoped` | |
 | `signing_key` | 1 | 3 | `MemoryStore` | |
-| `token` | 9 | 20 | 無し（未実施。表ごとの既存の試験はある） | |
+| `token` | 10 | 22 | `MemoryStore` | |
+| `tombstone_ledger` | 1 | 4 | `ledger_fake` の偽の実装 | |
 | `type_roundtrip` | 1 | 4 | `type_roundtrip_frame` の偽の実装 | |
 | `webauthn_state` | 1 | 2 | `MemoryStore`・第三者役 | |
 
@@ -134,20 +136,20 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 - 表でない枠（`consume_once`・`expiry_boundary`・`token::concurrent`・`pairwise_id::race`・outbox の送信者の枠）は入口に入らない。
 - 複数プロセスにまたがる原子性（`AUDB-15`）は見ない（`TASK-793` と分担）。流す実装が本番の実装と同じことは型で防げない。
 - 組込み先の依存のどれかが通常の依存で `db-tests` を取ると本番に入りうる（確かめる手順の文書は #5240）。
-- `SessionExpirySeed` の置くセッションの前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は置いたままで交換・回転が通ることを前提にする（契約ごとに別の包みの型を渡してよい）。`session` の全部の表を 1 つの実装で流しての確認はしていない。
-- 受け入れ条件「メモリ実装で通る」は、`audit`・`session`・`token` の入口を流す恒久の試験が無く、満たした記録が無い（`3ad28889` を取り込んだ後の状態）。
-  - `token`: 入口に要る trait は `MemoryStore` にそろった。一時の試験で `suite::token_report` を流すと 9 表 20 件が不合格 0 だった（試験は残していない。〔仮想〕）。
-  - `session`: 入口に要る trait は `MemoryStore` にそろっている（#7899。入口を参照するだけの一時の型の確認が通った。`SessionRotationFixture` は条件を満たす型に自動で実装され、`contract_session_value_tests.rs` の `sess_10_rotation` が入れ替えの表を流している）。入口全体は流していないので、通るかは未確認。
-  - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。
-  - `session`・`token` の入口をメモリの保存先に流す試験は #8009。`audit` の入口と残りの追跡先は親 #5230（`TASK-718`）。
-- `principal` の拒否・上書き・記録・role は表 `contract::principal::profile::profile_cases`（8 件）で見る（#8002）。同じ本人への別の連絡先・role の同時の保存（`AUDB-15`）と保存した時刻（`AUDB-16`）は見ない（追跡先は親 #5230）。拒否の分類と記録の種別は未決で、変われば期待も直す。
+- `SessionExpirySeed` の置くセッションの前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code`・`token` の表は置いたままで交換・回転が通ることを前提にする（契約ごとに別の包みの型を渡してよい）。`session` の入口は、スコープ未保存で置く包み `Unscoped` で全部の表を流している。
+- `session`・`token`: `crates/minimal-host/src/memory_store/` の `contract_session_suite_tests.rs` の `session` と `contract_suite_tests.rs` の `token` が入口を流し、不合格 0・0 件の表なし（#8009。〔モック〕。確定に数えない）。
+- 受け入れ条件「メモリ実装で通る」のうち `audit` の入口は、流す恒久の試験が無い。
+  - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。追跡先は親 #5230（`TASK-718`）。
+- `principal` の拒否・上書き・記録・role は表 `contract::principal::profile::profile_cases`（13 件）で見る（#8002。条件の組・見ない範囲・検証の記録は `t718-principal.md`）。拒否の分類と記録の種別は未決で、変われば期待も直す。
 - `record_registration_attempt`・`match_registration_attempt`（`LIFE-11`・`THRT-25`）は、`invitation` のどのケースも呼ばない。追跡先は #8003。
-- `TombstoneLedger`・`LedgerApplicationStore` は、入口も表も無い。追跡先は #1546（`TASK-617`）。
+- `TombstoneLedger`・`LedgerApplicationStore` の入口は `suite::tombstone_ledger`（1 表 4 件）・`suite::ledger_application`（1 表 3 件）にある。見ない範囲は `suite` の文書と #1546（`TASK-617`）。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」はしていない。招待の照会の口の公開は `crates/core/src/invitation.rs` の `TODO(TASK-584)` の判断を待つ。追跡先は #8003。
 - `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
 - 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の招待の再送の照合・台帳のほかに次がある。
   - #8007: `recovery_code` の別の本人・秘密部の不一致の一様な拒否と行を変えないこと（`LIFE-24`・`THRT-25`）。`auth_code` の `redirect_uri`・PKCE の不一致と省略の拒否（`OPRV-32`・`OPRV-34`）と同じハッシュの再保存の拒否。`webauthn_state` の同じ ID の再保存の拒否（`AUDB-9`・`AUDB-30`）。
   - #8008: `recovery_flow` の別の本人・復旧でないスコープのセッションでの完了の拒否。初回の招待の表（`invitation::cases`）の本人 ID・credential ID・連絡先・`state` の重複での全体の巻き戻し（`AUDB-15`）。`insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（`HOST-11`・`HOST-12`）。
+    - 追記（上は記録した時点の文）: 3 点のケースを足した（`recovery_flow::session_condition_cases` 2 件、`invitation::cases` の `AUDB-15/redeem-duplicate-rolls-back`、`session::session_write_record_cases` 3 件。名前は仮称で人の確認待ち）。模擬の違反する実装で不合格になること、`MemoryStore` と PostgreSQL 参照実装（`--ignored` の該当する試験）で通ることを流した（〔仮想〕〔モック〕。行の充足・確定ではない。`ACPT-7`）。記録の書き込みの失敗は `SessionRecordFailure` を実装者が正しくつなぐことが前提で、型では防げない。
+    - 流したもの: `make test`・`make lint`・`make check`、`cargo test -p fandhe-auth-adapter-pg --test <recovery_flow_contract_pg|invitation_contract_pg|session_contract_pg|session_insert_pg|serializable_tables_pg> -- --ignored`（いずれも終了コード 0 の回を確認）。
 - 公開 API の破壊的変更（`runner::Report` の改名と `TableRun`・`CaseOutcome` の欄の非公開）のため、この PR で workspace の版を 0.0.2 から 0.0.3 に上げた（`docs/records/task-717-version-bump.md`。確認は上の「利用者の確認」）。版を上げた crate の `api-diff` は走る検査が 0 件で、互換を示さない。
 
 ### 検証の記録（2/10）
@@ -221,6 +223,8 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `make check` の内容を 4 並列で実行（16 検査）・`make secret-scan`・`make lib-api` | 終了コード 0 |
 | `make api-diff`（`API_BASELINE_REV=c2b56a01`） | script の終了コード 3（走る検査は 4 crate とも 0 件。署名の変化は `run_cases`・`run_all` の 2 件で、人の確認が要る） |
 | `cargo semver-checks --release-type minor --baseline-rev c2b56a01` | `db-tests` は 100（不合格 3 件。前の節と同じ項目）。`core`・`client`・`plugin-oidc`・`secret` は 0 |
+
+#8009 で `session`・`token` の入口の試験を足した後（base は `b99fbb072`）。`session` は 15 表 55 件、`token` は 10 表 22 件で、どちらも不合格 0（実測。〔モック〕）。
 
 ## 3/10 Plugin の契約テストの提供形（#5233）
 

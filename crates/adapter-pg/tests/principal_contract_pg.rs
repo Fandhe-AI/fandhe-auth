@@ -153,6 +153,7 @@ fn fault(at: PrincipalWriteInjection) -> PrincipalFault {
     match at {
         PrincipalWriteInjection::AfterState => PrincipalFault::AfterState,
         PrincipalWriteInjection::AfterRecord => PrincipalFault::AfterRecord,
+        PrincipalWriteInjection::RecordWrite => PrincipalFault::RecordWrite,
     }
 }
 
@@ -204,7 +205,7 @@ async fn principal_cases_pass_on_reference_impl() {
     .await;
     report.assert_clean();
     // 2 表の件数。足りなければ表の脱落。
-    assert_eq!(report.executed(), 10);
+    assert_eq!(report.executed(), 15);
 
     // 参照実装に固有の確認: どの連絡先も 1 行だけ。
     let dup: i64 = sqlx::query_scalar(
