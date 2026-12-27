@@ -72,7 +72,7 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
         self.application.reapply_ledger_records(batch)
     }
 
-    // 委譲を忘れると、契約の既定の実装（未対応）になる。
+    // 必須の操作（既定の実装は無い）。適用側の実装へ渡す。
     fn apply_ledger_mark(
         &self,
         mark: &LedgerRecord,

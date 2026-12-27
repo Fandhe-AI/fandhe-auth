@@ -388,7 +388,7 @@ fn audb70_mark_is_stored_and_read_back() {
     assert_eq!(read, vec![want]);
 }
 
-// 委譲を忘れた組は、契約の既定の実装（未対応）になって落ちる。
+// 組が印の適用を適用側へ渡し、適用済みの番号が適用側で進むことを確かめる。
 #[test]
 fn audb70_pair_passes_the_mark_to_the_application_store() {
     let pair = LedgerPair::new(Fake::new(Mode::Correct), Fake::new(Mode::Correct));

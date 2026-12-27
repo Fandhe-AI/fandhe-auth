@@ -41,6 +41,13 @@
 - 周期の上限を初期値と同じ 1 分にしたこと（締める側だけを受ける。spec にあるのは初期値だけ）。
 - 操作を必須（既定の実装なし）で足したこと。trait を実装する側には破壊的変更になる。契約側の走査 C2 の許可は増やしていない。
 
+### 差分検査の記録（版の上げ）
+
+- 版を `0.0.11` から `0.0.12` に上げた（手順は `task-717-version-bump.md`。`D-2026-12-25-4` の (3)(j)）。
+- 上げる前に `cargo semver-checks -p <crate> --baseline-rev cc211c2d0d01b08a5b3c6e5c79e4f30fbd77f081 --release-type minor`（0.52.0）を、head `6c2b163df2a6fc4badef268dd78c5bb97fb53f78` で流した（作業ツリーの差分は試験側のコメント 2 行だけ）。
+- `fandhe-auth-core` は `trait_method_added`（`LedgerApplicationStore::apply_ledger_mark`）の 1 件で、`CHANGELOG.md` の「破壊的変更」「移行」に対応する。`secret`・`db-tests`・`client`・`plugin-oidc` は 0 件。
+- 版を上げた後の `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。`cargo-public-api` による署名差分の補完は未実施。
+
 ### 残り
 
 - 印の再適用（#1558）。それまで PostgreSQL の参照実装では、印を含む並びの再適用は全体が失敗する。
