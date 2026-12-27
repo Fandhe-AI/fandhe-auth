@@ -1,14 +1,15 @@
 //! 契約テストのうち、クレート内の部品で組む確かめ（回数の固定と、握手を終えてから拒む変異）。〔モック〕。
 
+use std::any::Any;
 use std::future::Future;
-use std::io;
+use std::io::{self, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fandhe_auth_core::outbound_http::{
     OutboundError, OutboundHttp, OutboundMethod, OutboundRequest, OutboundResponse,
@@ -16,8 +17,10 @@ use fandhe_auth_core::outbound_http::{
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection};
 
+use super::cert::TestCa;
 use super::client::{Channel, exchange, open, tls_config};
 use super::contract::{REDIRECT_ATTEMPTS, TLS_ATTEMPTS, run_redirect};
+use super::peer::{Behavior, OK_RESPONSE, Peer};
 use super::wire::{self, Persistence};
 use super::{
     OutboundCase, OutboundSettings, OutboundViolation, TestOutboundClient, run_outbound_contract,
@@ -42,6 +45,36 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
+/// 握手を終えた接続を張る。要求は送らない。
+fn handshaken(
+    tls: Arc<ClientConfig>,
+    name: &str,
+    address: SocketAddr,
+    limit: Duration,
+) -> io::Result<(ClientConnection, TcpStream)> {
+    let name = ServerName::try_from(name.to_owned()).map_err(io::Error::other)?;
+    let mut connection = ClientConnection::new(tls, name).map_err(io::Error::other)?;
+    let mut socket = TcpStream::connect(address)?;
+    socket.set_read_timeout(Some(limit))?;
+    while connection.is_handshaking() || connection.wants_write() {
+        connection.complete_io(&mut socket)?;
+    }
+    Ok((connection, socket))
+}
+
+/// 握手を終えた接続へ `bytes` を書く。応答は読まない。
+fn write_only(
+    connection: &mut ClientConnection,
+    socket: &mut TcpStream,
+    bytes: &str,
+) -> io::Result<()> {
+    connection.writer().write_all(bytes.as_bytes())?;
+    while connection.wants_write() {
+        connection.write_tls(socket)?;
+    }
+    Ok(())
+}
+
 /// 証明書に無い名前の要求では、証明書の名前で握手を終えてから、要求を送らずに `Tls` を返す。
 struct FinishesTheHandshake {
     inner: TestOutboundClient,
@@ -55,13 +88,7 @@ impl FinishesTheHandshake {
             .address_of("other.test")
             .ok_or(io::ErrorKind::NotFound)?;
         let tls = tls_config(&self.settings).map_err(io::Error::other)?;
-        let name = ServerName::try_from("peer.test").map_err(io::Error::other)?;
-        let mut connection = ClientConnection::new(tls, name).map_err(io::Error::other)?;
-        let mut socket = TcpStream::connect(address)?;
-        socket.set_read_timeout(Some(self.settings.time_limit()))?;
-        while connection.is_handshaking() || connection.wants_write() {
-            connection.complete_io(&mut socket)?;
-        }
+        handshaken(tls, "peer.test", address, self.settings.time_limit())?;
         Ok(())
     }
 }
@@ -98,7 +125,7 @@ fn finishing_the_handshake_before_refusing_is_detected() {
     );
 }
 
-/// 接続を保つ形。前の 4 つは同じ接続へ続けて送る変異、後の 3 つは要求を 1 件しか送らない正しい実装。
+/// 接続を保つ形。前の 5 つは 2 件目の要求を送る変異、後の 5 つは要求を 1 件しか送らない正しい実装。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reuse {
     /// 3xx の後、同じ接続へ移動先の要求を書き、結果を捨てて元の 3xx を返す。
@@ -109,13 +136,22 @@ enum Reuse {
     Resends,
     /// [`Self::Resends`] を、そのクライアントの 20 件目の 3xx だけ行う。
     ResendsAtTheTwentieth,
+    /// 3xx の後、別の接続へ要求を書き、応答を読まずに接続をクライアントの外へ残して元の 3xx を返す。
+    SendsOnAKeptSpare,
     /// 応答の後も接続を保ち、次の要求に使い回す。
     KeepsConnection,
     /// 接続を保つうえに、握手もしない予備の接続をクライアントが持つ。
     HoldsSpare,
     /// 接続を、クライアントを捨てた後も閉じない置き場に残す。
     OutlivesClient,
+    /// 握手だけを終えて要求を送らない接続を、クライアントの外の置き場に残す。
+    SharesAHandshakenSpare,
+    /// 握手をしていない TCP の接続を、クライアントの外の置き場に残す。
+    SharesATcpSpare,
 }
+
+/// クライアントより長く生きる置き場。
+type Outliving = Arc<Mutex<Vec<Box<dyn Any + Send>>>>;
 
 struct Reusing {
     reuse: Reuse,
@@ -123,8 +159,7 @@ struct Reusing {
     tls: Arc<ClientConfig>,
     idle: Mutex<Option<(SocketAddr, Channel)>>,
     spares: Mutex<Vec<TcpStream>>,
-    /// クライアントより長く生きる置き場。
-    outliving: Arc<Mutex<Vec<Channel>>>,
+    outliving: Outliving,
     redirects: AtomicUsize,
 }
 
@@ -182,11 +217,33 @@ impl OutboundHttp for Reusing {
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(spare);
         }
+        let limit = self.settings.time_limit();
+        let spare: Option<Box<dyn Any + Send>> = match self.reuse {
+            Reuse::SendsOnAKeptSpare if (300..=399).contains(&response.status()) => {
+                let (mut connection, mut socket) =
+                    handshaken(Arc::clone(&self.tls), &encoded.host, address, limit)
+                        .map_err(|_| OutboundError::Unavailable)?;
+                let next = format!("GET /next HTTP/1.1\r\nHost: {}\r\n\r\n", encoded.host);
+                write_only(&mut connection, &mut socket, &next)
+                    .map_err(|_| OutboundError::Unavailable)?;
+                Some(Box::new((connection, socket)))
+            }
+            Reuse::SharesAHandshakenSpare => Some(Box::new(
+                handshaken(Arc::clone(&self.tls), &encoded.host, address, limit)
+                    .map_err(|_| OutboundError::Unavailable)?,
+            )),
+            Reuse::SharesATcpSpare => Some(Box::new(
+                TcpStream::connect(address).map_err(|_| OutboundError::Unavailable)?,
+            )),
+            _ => None,
+        };
+        let mut outliving = self
+            .outliving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        outliving.extend(spare);
         if self.reuse == Reuse::OutlivesClient {
-            self.outliving
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(channel);
+            outliving.push(Box::new(channel));
         } else if keep_alive {
             *self.idle.lock().unwrap_or_else(PoisonError::into_inner) = Some((address, channel));
         }
@@ -231,6 +288,7 @@ fn a_second_request_on_the_same_connection_is_detected() {
             Reuse::FollowsPostOn303,
             Reuse::Resends,
             Reuse::ResendsAtTheTwentieth,
+            Reuse::SendsOnAKeptSpare,
         ],
         &[OutboundViolation::RequestCount],
     );
@@ -244,7 +302,50 @@ fn keeping_connections_without_a_second_request_passes() {
             Reuse::KeepsConnection,
             Reuse::HoldsSpare,
             Reuse::OutlivesClient,
+            Reuse::SharesAHandshakenSpare,
+            Reuse::SharesATcpSpare,
         ],
         &[],
     );
+}
+
+/// 使っていない接続は数え終わりにし、要求を読みかけた接続は数え終わりにしない。開いた接続があっても受け口は
+/// すぐ止まる。
+#[test]
+fn only_a_partly_read_request_keeps_the_peer_busy() {
+    let ca = TestCa::generate("quiet ca").expect("ca");
+    let peer =
+        Peer::start(&ca, "peer.test", Behavior::KeepAlive(OK_RESPONSE.to_vec())).expect("peer");
+    let settings = OutboundSettings::new(vec![ca.der().to_vec()]);
+    let tls = tls_config(&settings).expect("tls");
+    let limit = Duration::from_secs(5);
+    let quiet_within = |limit: Duration| {
+        assert!(peer.settled_connections().is_some());
+        let since = Instant::now();
+        while !peer.is_quiet(since) && since.elapsed() < limit {
+            thread::sleep(Duration::from_millis(5));
+        }
+        peer.is_quiet(since)
+    };
+
+    let tcp = TcpStream::connect(peer.address()).expect("tcp");
+    let idle = handshaken(Arc::clone(&tls), "peer.test", peer.address(), limit).expect("idle");
+    assert!(quiet_within(limit));
+    assert_eq!((peer.connections(), peer.requests()), (2, 0));
+
+    let (mut connection, mut socket) =
+        handshaken(tls, "peer.test", peer.address(), limit).expect("partial");
+    write_only(
+        &mut connection,
+        &mut socket,
+        "POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\n",
+    )
+    .expect("write");
+    assert!(!quiet_within(Duration::from_millis(300)));
+    assert_eq!(peer.requests(), 0);
+
+    let started = Instant::now();
+    drop(peer);
+    assert!(started.elapsed() < limit);
+    drop((tcp, idle, connection, socket));
 }

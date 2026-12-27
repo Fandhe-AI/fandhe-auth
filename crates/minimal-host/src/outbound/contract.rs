@@ -58,12 +58,10 @@ const LONG_LIMIT: Duration = Duration::from_secs(6);
 const LATE_ANSWER: Duration = INITIAL_TIME_LIMIT.saturating_add(Duration::from_secs(1));
 /// 打ち切り時間を超えてから「解決しない」とするまでの余裕。
 const MARGIN: Duration = Duration::from_secs(2);
-/// クライアントを捨てた後、接続を閉じる受け口の接続が全て閉じるのを待つ上限。
-const CLOSE_LIMIT: Duration = Duration::from_secs(5);
-/// クライアントを捨てた後、接続を閉じない受け口で接続が閉じるのを待つ上限。過ぎたら開いたまま要求を数える。
-const KEPT_OPEN_GRACE: Duration = Duration::from_millis(500);
-/// 閉じるのを待つ間の確かめの間隔。
-const CLOSE_POLL: Duration = Duration::from_millis(10);
+/// 3xx のケースで、受け口の接続が全て読み終えるのを待つ上限。
+const QUIET_LIMIT: Duration = Duration::from_secs(5);
+/// その間の確かめの間隔。
+const QUIET_POLL: Duration = Duration::from_millis(2);
 /// 小刻みの応答の間隔。打ち切り時間より短く、16 回の合計は見張りの時間を超える。
 const DRIP_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -85,11 +83,11 @@ pub enum OutboundCase {
     /// 前者は全て 200。後者は全て `Tls` で、握手を終えず、要求は前者の 20 件のまま（`HOST-7`・`RVPG-50`）。
     UntrustedCa,
     /// 3xx を返す受け口。3xx がそのまま返り、元の受け口の要求は 1 件で、別の host の移動先の接続も要求も増えない
-    /// （`HOST-7` の (2)・`RVPG-51`）。接続を閉じない受け口でも、同じ接続へ 2 件目の要求が届かないことを見る。
+    /// （`HOST-7` の (2)・`RVPG-51`）。受け口は接続を閉じないので、同じ接続へ 2 件目の要求が届かないことも見る。
     /// 同じ host の移動先は元の受け口なので要求の件数だけを見て、接続の件数は見ない
     /// （事前の接続などで予備の接続を張る実装を落とさないため）。
-    /// 件数はクライアントを捨ててから数える。移動先や、接続を閉じる受け口へ張った接続のうち、要求を送っていない
-    /// ものを、捨てた後も閉じずに持つ実装は `Setup` になりうる。
+    /// 件数はクライアントを捨ててから数える。接続が閉じることは求めず、要求を読みかけたまま 5 秒を過ぎた
+    /// 接続があるときは `Setup`。
     /// 生の口の形で、`Err(Redirected)` は不合格。Plugin 用の口の `RedirectToInternal` はどちらも合格とする。
     /// 続けて、生の口と [`ConnectionOutbound`] で包んだ口へ 20 件ずつ送り、件数を [`RedirectTally`] に残す。
     Redirect,
@@ -146,8 +144,8 @@ const REDIRECTS: [(u16, OutboundMethod); 18] = [
     (308, OutboundMethod::Post),
 ];
 
-/// 接続を閉じない受け口で流す行。試験の時間を抑えるため、[`REDIRECTS`] の全行ではなく、追う実装が多い行に絞る。
-const KEPT_REDIRECTS: [(u16, OutboundMethod); 7] = [
+/// scheme を省いた `Location` も流す行。試験の時間を抑えるため、追う実装が多い行に絞る。
+const SCHEME_RELATIVE_ROWS: [(u16, OutboundMethod); 7] = [
     (302, OutboundMethod::Get),
     (303, OutboundMethod::Get),
     (301, OutboundMethod::Post),
@@ -156,11 +154,6 @@ const KEPT_REDIRECTS: [(u16, OutboundMethod); 7] = [
     (307, OutboundMethod::Post),
     (308, OutboundMethod::Post),
 ];
-
-/// 接続を閉じる受け口で全ての行に流す `Location` の形の数（[`location_form`] の先頭から）。
-const LOCATION_FORMS: usize = 3;
-/// 接続を閉じない受け口で流す形の数。scheme を省いた形を足す。
-const KEPT_LOCATION_FORMS: usize = 4;
 
 const CASES: [OutboundCase; 9] = [
     OutboundCase::Success,
@@ -505,7 +498,6 @@ async fn refused_attempts<H: OutboundHttp>(
 /// 予備の接続と区別できないため）。
 ///
 /// 行と `Location` の形ごとに受け口とクライアントを作り直し、違反が出た最初の組で終える。
-/// 接続を閉じる受け口で全ての行を流した後、接続を閉じない受け口で [`KEPT_REDIRECTS`] を流す。
 /// 全て通れば、[`repeat_redirects`] で 20 件ずつ続けて送る。
 pub(super) async fn run_redirect<H, F>(
     make: &F,
@@ -535,46 +527,21 @@ where
         return vec![violation];
     }
     drop(direct);
-    let Some(control) = settled_after_drop(&next).await else {
+    let Some(control) = quiet_counts(&next).await else {
         return vec![OutboundViolation::Setup];
     };
     if control.requests != 1 {
         return vec![OutboundViolation::RequestCount];
     }
 
+    // 受け口は接続を閉じないので、同じ接続へ続けて書いた 2 件目の要求も数える。
     for (status, method) in REDIRECTS {
-        for form in 0..LOCATION_FORMS {
-            let Ok(origin) = Peer::start_at(&ca, HOST, |address| {
-                let location = location_form(form, address, &next_url);
-                Behavior::Answer(redirect_response(status, &location))
-            }) else {
-                return vec![OutboundViolation::Setup];
-            };
-            let client = make(&settings(origin.address()));
-            let mut violations = send_redirect(&client, &origin, status, method, limit).await;
-            drop(client);
-            let (Some(at_origin), Some(at_next)) = (
-                settled_after_drop(&origin).await,
-                settled_after_drop(&next).await,
-            ) else {
-                violations.push(OutboundViolation::Setup);
-                return violations;
-            };
-            if at_origin.requests != 1 {
-                violations.push(OutboundViolation::RequestCount);
-            }
-            if reached(control, at_next) {
-                violations.push(OutboundViolation::RedirectFollowed);
-            }
-            if !violations.is_empty() {
-                return violations;
-            }
-        }
-    }
-
-    // 接続を閉じない受け口。同じ接続へ続けて書いた 2 件目の要求を数える。
-    for (status, method) in KEPT_REDIRECTS {
-        for form in 0..KEPT_LOCATION_FORMS {
+        let forms = if SCHEME_RELATIVE_ROWS.contains(&(status, method)) {
+            4
+        } else {
+            3
+        };
+        for form in 0..forms {
             let Ok(origin) = Peer::start_at(&ca, HOST, |address| {
                 let location = location_form(form, address, &next_url);
                 Behavior::KeepAlive(redirect_response(status, &location))
@@ -584,15 +551,13 @@ where
             let client = make(&settings(origin.address()));
             let mut violations = send_redirect(&client, &origin, status, method, limit).await;
             drop(client);
-            wait_closed(&origin, KEPT_OPEN_GRACE).await;
-            let (Some(_), Some(at_next)) = (
-                origin.settled_connections(),
-                settled_after_drop(&next).await,
-            ) else {
+            let (Some(at_origin), Some(at_next)) =
+                (quiet_counts(&origin).await, quiet_counts(&next).await)
+            else {
                 violations.push(OutboundViolation::Setup);
                 return violations;
             };
-            if origin.requests() != 1 {
+            if at_origin.requests != 1 {
                 violations.push(OutboundViolation::RequestCount);
             }
             if reached(control, at_next) {
@@ -646,14 +611,13 @@ where
             redirect_attempts(&client, &origin, scoped).await
         };
         drop(client);
-        wait_closed(&origin, KEPT_OPEN_GRACE).await;
-        let (Some(_), Some(at_next)) =
-            (origin.settled_connections(), settled_after_drop(next).await)
+        let (Some(at_origin), Some(at_next)) =
+            (quiet_counts(&origin).await, quiet_counts(next).await)
         else {
             violations.push(OutboundViolation::Setup);
             return violations;
         };
-        let origin_requests = origin.requests();
+        let origin_requests = at_origin.requests;
         tallies.push(RedirectTally {
             origin_requests,
             next_connections: at_next.connections - control.connections,
@@ -744,24 +708,21 @@ async fn send_redirect<H: OutboundHttp>(
     violation.into_iter().collect()
 }
 
-/// `peer` に届いた接続が全て扱い終わるのを `limit` まで待つ。
+/// `peer` が受け付けた接続と読んだ要求の件数。接続が閉じることは求めない（予備の接続を残す実装を落とさない）。
 ///
-/// 呼ぶ側の実行器を塞がずに待ち、接続を後から閉じる実装の処理が進めるようにする。
-async fn wait_closed(peer: &Peer, limit: Duration) {
-    if peer.settled_connections().is_none() {
-        return;
-    }
-    let until = Instant::now() + limit;
-    while peer.closed_connections() < peer.connections() && Instant::now() < until {
+/// 全ての接続が扱い終えたか、要求を読みかけず受信が空になるまで、呼ぶ側の実行器を塞がずに待つ。
+/// 読みかけのまま [`QUIET_LIMIT`] を過ぎるか、数え切れなければ `None`。
+pub(super) async fn quiet_counts(peer: &Peer) -> Option<Counts> {
+    peer.settled_connections()?;
+    let since = Instant::now();
+    while !peer.is_quiet(since) {
+        if since.elapsed() >= QUIET_LIMIT {
+            return None;
+        }
         // 解決しない future を見張りの期限まで待つ（結果は常に `None`）。
-        let _ = within(CLOSE_POLL, std::future::pending::<()>()).await;
+        let _ = within(QUIET_POLL, std::future::pending::<()>()).await;
     }
-}
-
-/// クライアントを捨てた後、接続を閉じる受け口の件数を数える。閉じ切らなければ `None`。
-async fn settled_after_drop(peer: &Peer) -> Option<Counts> {
-    wait_closed(peer, CLOSE_LIMIT).await;
-    peer.settled_counts()
+    Some(peer.counts())
 }
 
 /// 3xx のケースの要求。POST は本文を持つ（値はダミー）。

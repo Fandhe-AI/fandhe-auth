@@ -722,14 +722,25 @@ fn redirect_violations(violations: &[OutboundViolation]) -> Vec<(OutboundCase, O
         .collect()
 }
 
+/// 待ちが大半の契約テストを何本も流す試験は、並べて流して時間を抑える。
+fn each_at_once<T: Send>(cases: impl IntoIterator<Item = T>, check: impl Fn(T) + Sync) {
+    let check = &check;
+    thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(move || check(case));
+        }
+    });
+}
+
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: `Location` を追わない。
 #[test]
 fn following_redirects_is_detected() {
-    for mutation in [
+    let mutations = [
         Mutation::FollowsRedirects,
         Mutation::FollowsPostOn307And308,
         Mutation::FollowsPostOn301To303,
-    ] {
+    ];
+    each_at_once(mutations, |mutation| {
         assert_eq!(
             run_mutant(mutation).failures(),
             redirect_violations(&[
@@ -737,7 +748,7 @@ fn following_redirects_is_detected() {
                 OutboundViolation::RedirectFollowed
             ])
         );
-    }
+    });
 }
 
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 8/8）: POST の 300・304〜306 も追わない。
@@ -777,7 +788,7 @@ fn following_a_scheme_relative_location_is_detected() {
 #[test]
 fn breaking_only_the_twentieth_redirect_is_detected() {
     use OutboundViolation::{RedirectFollowed, RequestCount};
-    for (count, violation, row) in [
+    let cases = [
         (
             Count::FollowsAtTheTwentiethRedirect,
             RedirectFollowed,
@@ -798,11 +809,12 @@ fn breaking_only_the_twentieth_redirect_is_detected() {
             RequestCount,
             [20, 20, 0, 19, 0],
         ),
-    ] {
+    ];
+    each_at_once(cases, |(count, violation, row)| {
         let report = run_counting(count);
         assert_eq!(report.failures(), redirect_violations(&[violation]));
         assert_eq!(rows(&report), [row]);
-    }
+    });
 }
 
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 返す応答が 3xx のままでも、移動先へ送らない。
@@ -817,15 +829,16 @@ fn following_behind_the_returned_redirect_is_detected() {
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 同じ host への移動も追わず、同じ要求を送り直さない。
 #[test]
 fn a_second_request_to_the_same_host_is_detected() {
-    for mutation in [
+    let mutations = [
         Mutation::FollowsSameHostRedirects,
         Mutation::ResendsOnRedirect,
-    ] {
+    ];
+    each_at_once(mutations, |mutation| {
         assert_eq!(
             run_mutant(mutation).failures(),
             redirect_violations(&[OutboundViolation::RequestCount])
         );
-    }
+    });
 }
 
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 3xx を成功にしない。
@@ -867,17 +880,12 @@ fn encoding_the_content_is_detected() {
             &[ContentEncodingAdded, BodyChanged],
         ),
     ];
-    // 変異ごとに全ケースを流すので、並べて流して試験の時間を抑える。
-    thread::scope(|scope| {
-        for (mutation, violations) in cases {
-            scope.spawn(move || {
-                let expected: Vec<_> = violations
-                    .iter()
-                    .map(|violation| (OutboundCase::Unencoded, *violation))
-                    .collect();
-                assert_eq!(run_mutant(mutation).failures(), expected);
-            });
-        }
+    each_at_once(cases, |(mutation, violations)| {
+        let expected: Vec<_> = violations
+            .iter()
+            .map(|violation| (OutboundCase::Unencoded, *violation))
+            .collect();
+        assert_eq!(run_mutant(mutation).failures(), expected);
     });
 }
 
