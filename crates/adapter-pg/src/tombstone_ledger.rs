@@ -363,6 +363,14 @@ mod tests {
         }
     }
 
+    // 印はまだ保存しない。TODO(#1557): 印の保存を足す。
+    #[test]
+    fn mark_is_not_stored_yet() {
+        let mark = LedgerChange::automatic_mark();
+        assert_eq!(kind_text(mark.kind()), Err(StoreError::Unknown));
+        assert_eq!(target_columns(mark.target()), Err(StoreError::Unknown));
+    }
+
     #[test]
     fn missing_and_automatic_actors_are_not_turned_into_people() {
         for (kind, want) in [

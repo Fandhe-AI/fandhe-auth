@@ -491,7 +491,7 @@ mod tests {
     use fandhe_auth_core::db_contract::{CredentialId, LedgerChange, PrincipalId, SigningKeyId};
 
     #[test]
-    fn every_buildable_change_has_a_destination() {
+    fn every_state_change_has_a_destination() {
         type C = LedgerChange;
         let p = PrincipalId::new(vec![1]).expect("principal");
         let c = CredentialId::new(vec![2]).expect("credential");
@@ -516,6 +516,12 @@ mod tests {
                 change.kind()
             );
         }
+        // 印は状態を変えず、適用先がまだ無い。TODO(#1558): 印の再適用の扱いを足す。
+        let mark = C::automatic_mark();
+        assert!(matches!(
+            effect(mark.kind(), mark.target()),
+            Err(StoreError::Unknown)
+        ));
         // 種類と対象の食い違いと、適用先の無い種類。
         let target = changes[2].target();
         for kind in [
