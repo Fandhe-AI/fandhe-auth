@@ -14,6 +14,10 @@ use fandhe_auth_secret::SecretString;
 use super::CoalesceError;
 use super::shared::{SessionLock, SharedRefresh, SharedRefreshCoalescer};
 
+mod relogin;
+
+pub use relogin::ReloginNeed;
+
 /// 更新で得た新しいトークンの組。`Debug` は固定の文字列で、値を出さない（SECR-11）。
 pub struct RenewedTokens {
     access_token: SecretString,
@@ -187,6 +191,7 @@ pub trait RefreshRequestPort {
 }
 
 /// 更新の入口の誤り。入口は Provider への送信を繰り返さない。
+/// 再ログインが要るかの種類は [`SessionRefreshError::relogin_need`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SessionRefreshError {
@@ -200,7 +205,8 @@ pub enum SessionRefreshError {
     /// Provider が、提示した refresh 自体を無効と答えた（`invalid_grant`）。
     /// [`SessionRefresher::run`] に渡した世代の refresh についてだけ返る。呼び出し側は、記録の世代が
     /// [`SessionRefresher::run`] に渡した `observed` と一致するときだけ、1 つの原子的な操作で記録を
-    /// 失効させ（別の更新が書いた記録を消さない）、再ログインへ進む。同じ世代で呼び直さない。
+    /// 失効させ（別の更新が書いた記録を消さない）、Provider の系列も失効させてから（[`ReloginNeed`]）
+    /// 再ログインへ進む。同じ世代で呼び直さない。
     /// 印は残るので、失効させるまで同じ世代は [`SessionRefreshError::Unresolved`] になる。
     Rejected,
     /// 送った refresh は消費されていない（[`RefreshRequestFailed::NotConsumed`]）。記録を失効させない。

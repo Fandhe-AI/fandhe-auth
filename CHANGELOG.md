@@ -213,6 +213,7 @@
   移行: 許可の保存を実装する側は、新しい表を流すなら試験専用の 4 つの口を実装する（既定の実装は無い）。流さなければ変更は不要。
 - `fandhe-auth-db-tests` に `contract::identity_link::boundary`（`boundary_cases`・`IdentityLinkInjection`・`IdentityLinkInterrupted`・`IdentityLinkReadBack`・`IdentityLinkRecordCounts`）を追加した（`TASK-794` 3/6・`AUDB-74`・`IDLK-7`）。
   既存の `cases` は変えず、`grant_suite` に結線しない。名前は仮称で人の確認待ち。
+- `fandhe-auth-client` の更新の入口に、型 `session_refresh::ReloginNeed`（`#[non_exhaustive]`）とメソッド `SessionRefreshError::relogin_need` を追加した（`TASK-325`・`OCL-56`・`AUDB-20`。名前と対応は人の確認待ち）。更新の誤りから、再ログインが要るかを種類で返す。利用者向けの文言・画面は持たない。
 
 ### Changed
 
