@@ -4,8 +4,7 @@
 //! 発行物 1 件ごとに読み直した発行元のセッションが失効後は 20 件とも無効なこと（ストレージ契約の読みまで）、
 //! 失効後の refresh の回転が 20 件とも一様の拒否で行を変えないこと（ストレージ契約の回転まで）。
 //! introspection の `active` の判定、HTTP の応答、期限切れ（SESS-21）は見ない。
-//! refresh は準備の口で置く。交換で発行した系列はまだ回転できないため。
-// TODO(#7906): 交換で発行した refresh が回転できるようになったら、交換で得た値を使う。
+//! 回転する refresh は認可コードの交換で得た値。回転の拒否の表だけは準備の口で置く。
 //! 失敗の理由は段の名前と件数だけ（SECR-23〜27）。合格は `SESS-30` の確定にも組込み先の合格にも数えない（ACPT-7）。
 
 use super::session_validity::{SessionOwnedRefreshSeed, baseline, count};
@@ -129,6 +128,7 @@ async fn issue_access<S: AuthCodeStore>(
     session: &SessionId,
     client: u8,
     n: u32,
+    first: &Refresh,
 ) -> Result<NewAuthCode, String> {
     let fail = |what: &str| format!("issue {n}: {what}");
     let mut grant_id = bytes(client, n);
@@ -142,12 +142,10 @@ async fn issue_access<S: AuthCodeStore>(
         .await
         .map_err(|_| fail("setup issue not ok"))?;
     let set = IssuedTokenSet::new(
-        runtime_secret(TAG, client + 0x10, n),
+        first.issue(REFRESH_EXP)?,
         AccessTokenJti::new(bytes(client, n)).ok_or("jti")?,
         TOKEN_EXP,
-        TOKEN_EXP,
-    )
-    .ok_or("issued")?;
+    );
     let binding = binding_for(&grant);
     match store
         .exchange_auth_code(new.value(), &binding, T, recorded_issued(&set))
@@ -166,18 +164,14 @@ async fn issue<S>(
     refresh_role: u8,
 ) -> Result<Issued, String>
 where
-    S: SessionStore + SessionValueHashSource + SessionOwnedRefreshSeed + AuthCodeStore,
+    S: SessionStore + SessionValueHashSource + AuthCodeStore,
 {
     let session = open_session(store, role).await?;
     let mut codes = Vec::new();
     let mut refresh = Vec::new();
     for n in 0..ISSUED {
-        codes.push(issue_access(store, &session, client, n).await?);
         let first = Refresh::numbered(TAG, refresh_role, n);
-        store
-            .seed_session_refresh(&session, &first.issue(REFRESH_EXP)?)
-            .await
-            .map_err(|_| format!("issue {n}: setup seed refresh failed"))?;
+        codes.push(issue_access(store, &session, client, n, &first).await?);
         refresh.push(first);
     }
     Ok(Issued {
@@ -382,8 +376,12 @@ where
         let b = open_session(store, 8).await?;
         let (mut codes_a, mut codes_b) = (Vec::new(), Vec::new());
         for n in 0..ISSUED {
-            codes_a.push(issue_access(store, &a, 6, n).await?);
-            codes_b.push(issue_access(store, &b, 7, n).await?);
+            let (ra, rb) = (
+                Refresh::numbered(TAG, 0x80, n),
+                Refresh::numbered(TAG, 0x81, n),
+            );
+            codes_a.push(issue_access(store, &a, 6, n, &ra).await?);
+            codes_b.push(issue_access(store, &b, 7, n, &rb).await?);
         }
 
         // 陽性対照: 失効の前は全件が有効（AUDB-6）。

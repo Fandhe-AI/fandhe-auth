@@ -169,15 +169,33 @@ pub(crate) async fn seed_lineage_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     first: &NewRefresh,
 ) -> Result<i64, StoreError> {
+    insert_lineage(
+        tx,
+        &refresh_sha256(first),
+        first.jti().as_bytes(),
+        first.expires_at_ms(),
+    )
+    .await
+}
+
+/// 系列 1 行と未消費の refresh 1 行を置き、系列 ID を返す。持ち主は呼び出し側が同じトランザクションで結ぶ。
+///
+/// 値か jti の重複は `AlreadyRegistered`。拒否に見せない呼び出し側は写し直す。
+pub(crate) async fn insert_lineage(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    hash: &[u8],
+    jti: &[u8],
+    expires_at_ms: i64,
+) -> Result<i64, StoreError> {
     let lineage: i64 = sqlx::query_scalar(INSERT_LINEAGE)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
     let n = sqlx::query(INSERT_TOKEN)
-        .bind(refresh_sha256(first))
-        .bind(first.jti().as_bytes().to_vec())
+        .bind(hash)
+        .bind(jti)
         .bind(lineage)
-        .bind(first.expires_at_ms())
+        .bind(expires_at_ms)
         .execute(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?
@@ -218,20 +236,7 @@ async fn seed_statements(
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
-    let lineage: i64 = sqlx::query_scalar(INSERT_LINEAGE)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e| classify_sqlx(&e))?;
-    let n = sqlx::query(INSERT_TOKEN)
-        .bind(hash)
-        .bind(jti)
-        .bind(lineage)
-        .bind(expires)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| classify_sqlx(&e))?
-        .rows_affected();
-    expect_one(n)?;
+    let lineage = insert_lineage(tx, hash, jti, expires).await?;
     let n = sqlx::query(SEED_OWNER)
         .bind(lineage)
         .bind(session)
@@ -681,7 +686,7 @@ async fn revoke_on_reuse(
 }
 
 /// 系列の失効・jti の失効の記録・通知を同じトランザクションで書く。今回失効させたら `true`、既に失効済みなら何も書かず `false`。
-async fn revoke_lineage_tx(
+pub(crate) async fn revoke_lineage_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     lineage: i64,
     at_ms: i64,

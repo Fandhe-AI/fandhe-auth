@@ -181,7 +181,16 @@ pub fn issue_code(store: &MemoryStore, plain: &str) {
 
 pub fn token_set() -> IssuedTokenSet {
     let jti = AccessTokenJti::new(plain().into_bytes()).unwrap();
-    IssuedTokenSet::new(secret(&plain()), jti, FAR, FAR).unwrap()
+    IssuedTokenSet::new(
+        NewRefresh::new(
+            RefreshJti::new(plain().into_bytes()).expect("refresh jti"),
+            secret(&plain()),
+            FAR,
+        )
+        .expect("refresh"),
+        jti,
+        FAR,
+    )
 }
 
 pub fn exchange(

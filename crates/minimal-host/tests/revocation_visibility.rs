@@ -363,8 +363,8 @@ fn leased(store: &MemoryStore) -> usize {
 
 #[test]
 fn audb_62_notice_reaches_each_exchanged_client_once() {
-    // 交換したクライアントの列と、通知の件数。
-    let cases: [(&[u8], usize); 3] = [(&[], 0), (&[1, 1], 1), (&[1, 2, 1], 2)];
+    // 交換したクライアントの列と、通知の件数（重複を除くクライアントと、交換で始まった系列の数の和）。
+    let cases: [(&[u8], usize); 3] = [(&[], 0), (&[1, 1], 1 + 2), (&[1, 2, 1], 2 + 3)];
     for (clients, notices) in cases {
         let store = MemoryStore::new();
         let (_, id) = login(&store, 1);

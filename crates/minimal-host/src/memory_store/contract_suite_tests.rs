@@ -60,9 +60,11 @@ impl AuthCodeInterruptedExchange for MemoryStore {
         use injection::ExchangeInjection as P;
         let at = match at {
             P::AfterConsume => E::AfterConsume,
+            P::AfterLineageStart => E::AfterLineageStart,
             P::AfterIssue => E::AfterIssue,
             P::AfterIssueRecord => E::AfterIssueRecord,
             P::AfterRevoke => E::AfterRevoke,
+            P::AfterLineageRevoke => E::AfterLineageRevoke,
             P::AfterRevocationRecord => E::AfterRevocationRecord,
         };
         MemoryStore::exchange_auth_code_interrupted(self, code, presented, now_ms, issued, at).await

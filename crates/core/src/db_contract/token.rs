@@ -43,50 +43,32 @@ impl fmt::Debug for AccessTokenJti {
 
 /// 認可コードの交換で発行する組（仮称。欄は private）。
 ///
-/// refresh は平文の [`SecretString`] で受け、保存は鍵なしの SHA-256 だけにする（実装の義務。SECR-1・SECR-2・SECR-34。
-/// core に暗号の依存を足さない。DPOL-47）。時刻は UTC の Unix ミリ秒。`Debug` は固定の文字列で、`Clone`・`PartialEq` は実装しない（SECR-11・SECR-17）。
-///
-/// 形は TASK-594（refresh の回転と系列の失効。AUDB-17〜AUDB-19）で直しうる（申し送り。決定ではない）。
+/// refresh は回転と同じ [`NewRefresh`]（jti・値・期限）で受け、保存先は jti を作らない（`D-2026-12-25-4`）。
+/// 時刻は UTC の Unix ミリ秒。`Debug` は固定の文字列で、`Clone`・`PartialEq` は実装しない（SECR-11・SECR-17）。
 pub struct IssuedTokenSet {
-    refresh: SecretString,
+    refresh: NewRefresh,
     access_jti: AccessTokenJti,
-    refresh_expires_at_ms: i64,
     access_expires_at_ms: i64,
 }
 
 impl IssuedTokenSet {
-    /// refresh が空なら `None`。
-    pub fn new(
-        refresh: SecretString,
-        access_jti: AccessTokenJti,
-        refresh_expires_at_ms: i64,
-        access_expires_at_ms: i64,
-    ) -> Option<Self> {
-        if refresh.expose().is_empty() {
-            None
-        } else {
-            Some(Self {
-                refresh,
-                access_jti,
-                refresh_expires_at_ms,
-                access_expires_at_ms,
-            })
+    /// 最初の refresh とアクセストークンの `jti`・期限から作る。空の値は [`NewRefresh::new`] が拒む。
+    pub fn new(refresh: NewRefresh, access_jti: AccessTokenJti, access_expires_at_ms: i64) -> Self {
+        Self {
+            refresh,
+            access_jti,
+            access_expires_at_ms,
         }
     }
 
-    /// refresh。`expose` はハッシュ化の直前だけで呼ぶ（SECR-16）。
-    pub fn refresh(&self) -> &SecretString {
+    /// 系列の最初の refresh。
+    pub fn refresh(&self) -> &NewRefresh {
         &self.refresh
     }
 
     /// アクセストークンの `jti`。
     pub fn access_jti(&self) -> &AccessTokenJti {
         &self.access_jti
-    }
-
-    /// refresh の期限（UTC ミリ秒）。
-    pub fn refresh_expires_at_ms(&self) -> i64 {
-        self.refresh_expires_at_ms
     }
 
     /// アクセストークンの期限（UTC ミリ秒）。

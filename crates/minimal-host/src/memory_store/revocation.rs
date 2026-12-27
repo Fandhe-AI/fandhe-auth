@@ -110,14 +110,15 @@ pub(super) fn apply(
         row.revoked_at_ms.get_or_insert(at_ms);
     }
     fail_at(stop, RevocationInjection::AfterAgents)?;
-    let ended = mark_lineages(state, &plan.owners);
+    let mut ended = mark_lineages(state, &plan.owners);
     // 通知なしの失効（`owners` が空）でも、そのセッションの発行物は残さない。
     let mut sessions: HashSet<Digest> = plan.sessions.iter().copied().collect();
     sessions.extend(plan.owners.iter().filter_map(|o| match o {
         LineageOwner::Session(key) => Some(*key),
         LineageOwner::Agent(_) => None,
     }));
-    revoke_issued_of_sessions(state, &sessions, at_ms);
+    ended.extend(revoke_issued_of_sessions(state, &sessions, at_ms));
+    ended.sort_unstable();
     fail_at(stop, RevocationInjection::AfterLineages)?;
     record_jtis(state, &ended, at_ms);
     fail_at(stop, RevocationInjection::AfterLineageRecords)?;

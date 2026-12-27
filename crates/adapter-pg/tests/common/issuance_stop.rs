@@ -114,12 +114,15 @@ fn exchange_inputs(seed: &str) -> (AuthCodeValue, AuthCodeGrant, IssuedTokenSet)
     )
     .expect("grant");
     let set = IssuedTokenSet::new(
-        SecretString::new(derive(seed, "refresh")),
+        NewRefresh::new(
+            RefreshJti::new(derive_bytes(seed, "refreshjti", 16)).expect("refresh jti"),
+            SecretString::new(derive(seed, "refresh")),
+            EXPIRES_MS,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(derive_bytes(seed, "access", 24)).expect("jti"),
         EXPIRES_MS,
-        EXPIRES_MS,
-    )
-    .expect("token set");
+    );
     (value, grant, set)
 }
 

@@ -16,6 +16,7 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
+use fandhe_auth_db_tests::contract::token::exchange_lineage::code_lineage_cases;
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
 use fandhe_auth_db_tests::contract::token::session_scope::session_scope_cases;
@@ -160,6 +161,12 @@ fn sess_12_renewal_tokens() {
 #[test]
 fn sess_30_revoked_session_tokens() {
     run_table(session_revoked_token_cases());
+}
+
+// TASK-594: 交換で始まる系列は回転でき、再利用と再提示で全部失効する。
+#[test]
+fn audb_18_lineage_started_by_the_exchange() {
+    run_table(code_lineage_cases());
 }
 
 #[test]
@@ -312,12 +319,15 @@ fn exchange(store: &MemoryStore, session: &SessionId) -> AuthCodeValue {
     let new = NewAuthCode::new(code, grant, session.clone(), EXPIRES);
     block_on(store.issue_auth_code(&new)).unwrap();
     let issued = IssuedTokenSet::new(
-        SecretString::new(plain()),
+        NewRefresh::new(
+            RefreshJti::new(plain().into_bytes()).expect("refresh jti"),
+            SecretString::new(plain()),
+            EXPIRES,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(vec![2; 32]).unwrap(),
         EXPIRES,
-        EXPIRES,
-    )
-    .unwrap();
+    );
     block_on(store.exchange_auth_code(new.value(), &binding, AT, recorded_issued(&issued)))
         .unwrap();
     AuthCodeValue::new(SecretString::new(&value)).unwrap()
@@ -362,8 +372,8 @@ fn sess_12_revocation_after_renewal_reaches_issued_tokens_lineage_and_notice() {
             .filter(|c| matches!(c.target, Target::Session(_)))
             .all(|c| c.target == Target::Session(key))
     );
-    // セッション × クライアントと系列の 2 件。
-    assert_eq!(state.notices.len(), 2);
+    // セッション × クライアントが 1 件と、交換で始まった系列・置いた系列が 1 件ずつ。
+    assert_eq!(state.notices.len(), 3);
 }
 
 // AUDB-2: 途中の失敗は行・auth_time・記録を変えず、続く通常の操作は成功する。
