@@ -119,8 +119,8 @@ SAML の認証コンテキストの対応表の欄 `authn_context_map` が既に
 
 | 項目 | 試験 | 確かめること | 今ある試験との重なりと違い |
 | --- | --- | --- | --- |
-| (ア) | `plg_16_saml_signed_value_maps_by_the_connections_own_table` | 2 件ずつの対応表を持つ 2 つの接続で、値と接続の両方から結果が決まる（共通の値は右側を逆にする） | `plg_16_saml_covered_value_in_table_maps` と `strength_negative_tests.rs` の別の接続の場合は、1 つの表の値と、1 件だけの表を別々に見る |
-| (ウ) | `plg_16_saml_signed_value_without_trust_setting_is_unknown` | 同じ読み取り結果が、信頼の設定が無い（明示と既定）と「不明」、信頼する設定では対応表の値 | `plg_16_saml_without_trusted_table_is_unknown` には陽性対照が無い。信頼の設定が無い場合そのものは重なる |
+| (ア) | `plg_16_saml_signed_value_maps_by_the_connections_own_table` | 2 件ずつの対応表を持つ 2 つの接続で、値と接続の両方から結果が決まる（共通の値は右側を逆にする） | `plg_16_saml_covered_value_in_table_maps` は 1 つの表の 2 値を見る。`strength_negative_tests.rs` の `plg_16_value_strong_in_another_connection_does_not_raise` は 1 つの値を、別の接続の 1 件だけの表でも見る |
+| (ウ) | `plg_16_saml_signed_value_without_trust_setting_is_unknown` | 同じ読み取り結果が、信頼の設定が無い（明示と既定）と「不明」、信頼する設定では対応表の値 | `plg_16_saml_without_trusted_table_is_unknown`（陽性対照なし）と重なる。上の `plg_16_value_strong_in_another_connection_does_not_raise` も、強い値について信頼の設定が無い場合と対応表の値になる場合の両方を持つ。違いは、既定の値・弱い値を加え、値ごとに同じ読み取り結果を使うこと |
 
 空の対応表の場合は (ウ) ではなく暫定の規則なので、足していない。
 
