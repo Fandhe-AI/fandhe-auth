@@ -247,3 +247,4 @@
 - 残る限界: 組込み先の口が許可を使い回すこと、`find_invitation` を直接呼んで口を通らないことは、型で防げない。`find_invitation` は走査の表で判定待ち。
 - 走査の G3 の例外は 1 件だけ（`core/src/invitation.rs`・`VerifiedInvitation`・`invitation`）。理由は、後の段が検証した値を使うため。最後の結果の型は「前段を通らずに使える公開の口が 0 個」に数えない。
 - 走査の表は 187 行から 188 行（`decide_invite_start` を外し、`VerifiedInvitation::invitation` と `find_invitation` を足した）。判定待ちは 35 のまま。
+- 版の上げと差分検査・監査は [t815-verify-invitation.md](t815-verify-invitation.md)。
