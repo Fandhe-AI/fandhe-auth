@@ -5,10 +5,10 @@ use fandhe_auth_core::db_contract::{
     AuthCodeGrantId, AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind,
     CredentialId, InvitationStore, IssuedTokenSet, LedgerActor, LedgerChange, LedgerRecord,
     LedgerSeq, NewAuthCode, NewCredential, NewRecoveryCode, NewRefresh, PkceS256Challenge,
-    PresentedRecoveryCode, PresentedRefresh, PresentedReinvitation, PrincipalId, Recorded,
-    RecoveryCodeId, RecoveryCodeStore, RecoveryCompletion, RecoveryFlowStore, RecoveryStart,
-    RefreshJti, RefreshRotation, RefreshRotationOutcome, ReinvitationRedemption, Rejection,
-    SessionId, SessionScope, StoreError, TokenStore,
+    PresentedRecoveryCode, PresentedRefresh, PresentedReinvitation, PresentedSession, PrincipalId,
+    Recorded, RecoveryCodeId, RecoveryCodeStore, RecoveryCompletion, RecoveryFlowStore,
+    RecoveryStart, RefreshJti, RefreshRotation, RefreshRotationOutcome, ReinvitationRedemption,
+    Rejection, SessionId, SessionScope, SessionStore, StoreError, TokenStore,
 };
 use fandhe_auth_db_tests::contract::recovery_flow;
 use fandhe_auth_secret::SecretString;
@@ -413,6 +413,11 @@ fn audb_54_recovery_complete() {
 }
 
 #[test]
+fn audb_54_recovery_session_condition() {
+    run_table(recovery_flow::session_condition_cases());
+}
+
+#[test]
 fn audb_54_recovery_race() {
     run_table(recovery_flow::race_cases());
 }
@@ -471,4 +476,33 @@ fn audb68_recovery_completion_with_ledger_records_changes_nothing() {
     // 陽性対照: 同じ状態で記録を付けなければ成功する。
     let recorded = Recorded::new(completion(), ChangeKind::Revocation);
     assert_eq!(block_on(store.complete_recovery(recorded)), Ok(()));
+}
+
+// SESS-19: 1 時間を超える期限の復旧セッションも、無操作の上限（1 時間）ちょうどで照会を通らない。
+#[test]
+fn sess_19_recovery_session_idle_is_capped_at_one_hour() {
+    const HOUR_MS: i64 = 3_600_000;
+    let store = MemoryStore::new();
+    let owner = PrincipalId::new(vec![1]).unwrap();
+    let code = || {
+        let id = RecoveryCodeId::new(vec![1]).unwrap();
+        PresentedRecoveryCode::new(owner.clone(), id, SecretString::new("held")).unwrap()
+    };
+    store
+        .atomically(|s| {
+            seed_code(s, &code());
+            Ok(())
+        })
+        .unwrap();
+    let value = PresentedSession::new(SecretString::new("recovery-value")).unwrap();
+    let (id, _) = MemoryStore::presented_key(&value).unwrap();
+    let start = RecoveryStart::new(code(), id, 1_000 + 2 * HOUR_MS, 1_000).unwrap();
+    block_on(store.start_recovery(Recorded::new(start, ChangeKind::Issuance))).unwrap();
+    let accepted = |at| {
+        block_on(store.authenticate_session(&value, at))
+            .unwrap()
+            .is_some()
+    };
+    assert!(accepted(1_000 + HOUR_MS - 1));
+    assert!(!accepted(1_000 + HOUR_MS));
 }

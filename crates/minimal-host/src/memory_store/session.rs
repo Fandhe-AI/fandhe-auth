@@ -22,7 +22,8 @@ use super::digest::{Digest, session_id_of, sha256, sha256_session, sha256_value_
 use super::records::{Target, check_kinds};
 use super::revocation::record_change;
 use super::session_failure::SessionOperation as Op;
-use super::{MemoryStore, State, rejected};
+use super::session_value::SessionWriteInjection;
+use super::{MemoryStore, State, fail_at, rejected};
 
 /// 認証セッションの行。復旧セッションもスコープで区別して同じ表に置き、失効を同じく受ける。
 #[derive(Clone)]
@@ -54,10 +55,16 @@ fn next_marker() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// 無操作の期限の長さの上限（ミリ秒。`SESS-19`）。core の既定値が上限でもあるので、そこから取る。表せなければ 0（認証しない）。
+fn idle_timeout_limit_ms() -> i64 {
+    let limit = fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout();
+    i64::try_from(limit.as_millis()).unwrap_or(0)
+}
+
 impl SessionRow {
     /// ログイン直後の行。
     ///
-    /// 無操作の期限は「期限 − 作成時刻」（1 以上）で、絶対期限より先に切れない。記録から作る行は `new_row` が上書きする。
+    /// 無操作の期限は「期限 − 作成時刻」（1 以上）と上限（[`idle_timeout_limit_ms`]）の小さい方。記録から作る行は `new_row` が上書きする。
     pub(super) fn new(principal: Option<PrincipalId>, at_ms: i64, expires_at_ms: i64) -> Self {
         Self {
             principal,
@@ -68,7 +75,10 @@ impl SessionRow {
             auth_time_ms: Some(at_ms),
             last_active_at_ms: at_ms,
             expires_at_ms,
-            idle_timeout_ms: expires_at_ms.saturating_sub(at_ms).max(1),
+            idle_timeout_ms: expires_at_ms
+                .saturating_sub(at_ms)
+                .max(1)
+                .min(idle_timeout_limit_ms()),
             revoked_at_ms: None,
             handle: None,
             clients: Vec::new(),
@@ -83,7 +93,8 @@ impl SessionRow {
 
     /// 無操作の期限内か（ちょうどは期限切れ。`SESS-19`）。和を表せなければ拒否する。
     ///
-    /// 認証だけが使う。延長・一覧・トークンの条件に足すかは未決で、[`Self::valid`] に混ぜない。
+    /// 今は認証だけが使う。延長（#1134）・refresh の回転（#1135）・ほかの操作と一覧（#8096）にも足すと決まっていて、
+    /// 失効には足さないので、[`Self::valid`] に混ぜない。
     fn within_idle_timeout(&self, now_ms: i64) -> bool {
         self.last_active_at_ms
             .checked_add(self.idle_timeout_ms)
@@ -139,22 +150,28 @@ pub(super) fn add_row(state: &mut State, key: Digest, row: SessionRow) -> Result
 }
 
 impl MemoryStore {
-    /// 行と記録を同じ単位で保存する。
-    fn put_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
+    /// 行と記録を同じ単位で保存する。`stop` は試験専用の停止点で、契約の操作は `None` を渡す。
+    pub(super) fn put_session(
+        &self,
+        record: Recorded<SessionRecord>,
+        stop: Option<SessionWriteInjection>,
+    ) -> Result<(), StoreError> {
         let (record, records) = record.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Issuance])?;
         let (key, row) = new_row(&record)?;
         self.atomically(|s| {
             add_row(s, key, row)?;
+            fail_at(stop, SessionWriteInjection::AfterState)?;
             record_change(s, &Target::Session(key), &kinds, record.created_at_ms());
             Ok(())
         })
     }
 
     /// 未保存の有効な行にだけスコープと記録を同じ単位で書く。上書きしない（`LIFE-29`）。
-    fn put_session_scope(
+    pub(super) fn put_session_scope(
         &self,
         assignment: Recorded<SessionScopeAssignment>,
+        stop: Option<SessionWriteInjection>,
     ) -> Result<(), StoreError> {
         let (assignment, records) = assignment.into_parts();
         let kinds = check_kinds(&records, &[ChangeKind::Issuance])?;
@@ -169,6 +186,7 @@ impl MemoryStore {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
             row.scope = Some(assignment.scope());
+            fail_at(stop, SessionWriteInjection::AfterState)?;
             record_change(s, &Target::Session(key), &kinds, assignment.at_ms());
             Ok(())
         })
@@ -186,7 +204,7 @@ impl MemoryStore {
 
 impl SessionStore for MemoryStore {
     async fn insert_session(&self, record: Recorded<SessionRecord>) -> Result<(), StoreError> {
-        self.guarded(Op::InsertSession, || self.put_session(record))
+        self.guarded(Op::InsertSession, || self.put_session(record, None))
     }
 
     async fn rotate_session_with_notice(
@@ -289,7 +307,7 @@ impl SessionStore for MemoryStore {
         assignment: Recorded<SessionScopeAssignment>,
     ) -> Result<(), StoreError> {
         self.guarded(Op::AssignSessionScope, || {
-            self.put_session_scope(assignment)
+            self.put_session_scope(assignment, None)
         })
     }
 

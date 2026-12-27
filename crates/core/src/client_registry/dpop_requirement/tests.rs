@@ -7,7 +7,7 @@ use crate::client_registry::agent_clients::{agent_bearer_entry, agent_dpop_entry
 use crate::client_registry::lifetime_limit::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax,
 };
-use crate::client_registry::load::load_registrations;
+use crate::client_registry::unbound::load_registrations;
 
 fn run(
     dpop_entry_first: bool,

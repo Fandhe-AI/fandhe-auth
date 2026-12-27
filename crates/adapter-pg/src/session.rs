@@ -43,6 +43,14 @@ const UNIQUE_KEY: &str = "auth_sessions_session_id_key";
 const LINEAGE_UNIQUE_KEY: &str = "auth_sessions_session_lineage_id_key";
 const HANDLE_UNIQUE_KEY: &str = "auth_sessions_handle_sha256_key";
 
+/// 無操作の期限の長さの上限（ミリ秒。`SESS-19`）。core の既定値が上限でもあるので、そこから取る。
+/// 表の `CHECK` は定数の SQL で書くため同じ値を持ち、食い違いは試験で止める。
+pub(crate) fn idle_timeout_limit_ms() -> i64 {
+    let limit = fandhe_auth_core::auth_config::AuthConfig::new().session_idle_timeout();
+    // 表せなければ 0 にして、`CHECK` の違反で書き込みを失敗させる。
+    i64::try_from(limit.as_millis()).unwrap_or(0)
+}
+
 /// 時刻は UTC ミリ秒の整数だけ（AUDB-16）。平文の ID の列は持たない（SESS-2・HOST-10）。
 /// `handle_sha256` は個別失効の識別子の鍵なし SHA-256 で、平文は持たない（SESS-29・SECR-23）。NULL の行は個別失効の対象外。
 /// 表の定義は初期化の SQL だけで、列の無い既存の表には足さない（試験専用。移行は組込み先）。
@@ -55,7 +63,7 @@ pub(crate) const SCHEMA_SESSIONS: &str = "CREATE TABLE IF NOT EXISTS auth_sessio
     expires_at_ms bigint NOT NULL, \
     last_active_at_ms bigint NOT NULL, \
     revoked_at_ms bigint NULL, \
-    idle_timeout_ms bigint NOT NULL CHECK (idle_timeout_ms > 0), \
+    idle_timeout_ms bigint NOT NULL CHECK (idle_timeout_ms > 0 AND idle_timeout_ms <= 3600000), \
     scope text NULL CHECK (scope IN ('standard','recovery_passkey_registration')), \
     session_lineage_id bytea NULL CHECK (session_lineage_id IS NULL OR octet_length(session_lineage_id) > 0), \
     handle_sha256 bytea NULL CHECK (handle_sha256 IS NULL OR octet_length(handle_sha256) = 32), \
@@ -84,7 +92,7 @@ const LIST_PRINCIPAL: &str = "SELECT s.created_at_ms, s.auth_time_ms, s.last_act
 
 const SEED: &str = "INSERT INTO auth_sessions \
     (session_id_sha256, created_at_ms, auth_time_ms, expires_at_ms, last_active_at_ms, idle_timeout_ms) \
-    VALUES ($1, $2, $3, $4, $2, GREATEST($4 - $2, 1))";
+    VALUES ($1, $2, $3, $4, $2, LEAST(GREATEST($4 - $2, 1), $5))";
 
 /// 行・本人の結び付き・発行の記録を 1 文で書く。途中で失敗すれば全体が戻る（HOST-11・HOST-12）。先に読まない（AUDB-2）。
 /// `session_lineage_id` は論理名 `lineage_id`（SessionRecordColumn）の列。refresh の系譜の列と JOIN で混ざらない名前にした。
@@ -440,6 +448,7 @@ impl PgSessionStore {
             .bind(created_at_ms)
             .bind(auth_time_ms)
             .bind(expires_at_ms)
+            .bind(idle_timeout_limit_ms())
             .execute(&self.pool)
             .await
             .map(|_| ())
@@ -829,6 +838,13 @@ mod tests {
             Err(StoreError::Rejected(Rejection::AlreadyConsumed))
         );
         assert_eq!(acting_from_rows(2), Err(StoreError::Unknown));
+    }
+
+    // SESS-19: 表の CHECK の上限は core の上限と同じ値。
+    #[test]
+    fn the_schema_idle_limit_matches_the_core_limit() {
+        let want = format!("idle_timeout_ms <= {})", idle_timeout_limit_ms());
+        assert!(SCHEMA_SESSIONS.contains(&want), "{want}");
     }
 
     #[test]

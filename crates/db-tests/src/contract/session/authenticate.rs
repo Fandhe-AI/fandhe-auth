@@ -37,6 +37,8 @@ const TAG_AGREE: u8 = 0xD3;
 ///
 /// 提示値に対応するセッションを、本人つき・未失効で 1 件置く。提示値から `SessionId` を導く方法は実装に任せる。
 /// 既定の実装は置かない（HOST-23）。
+///
+/// 置く行の無操作の期限の長さは上限（1 時間）以下にし、ケースが認証の通りを期待する時刻で切れないようにする（`SESS-19`）。
 pub trait SessionPresentedSeed: Send + Sync {
     /// 未失効のセッションを 1 件保存する。
     fn seed_presented_session(
@@ -271,7 +273,8 @@ fn concurrent<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'
 
 /// AUDB-59（AUDB-21）: 認証の `Some`・`None` と延長の `Ok`・`Rejected` が、同じ状態で食い違わないこと。
 /// 未失効（`Some` と `Ok`）、期限の境界 `now == expires`（`None` と `Rejected`。SESS-21・AUDB-16）、失効の後（同）、未知の値（`None`）。
-/// 延長は最終の活動時刻だけを変え、未失効・期限の判定を変えないので、認証の後に延長を呼んでも結果は変わらない。
+/// 延長は最終の活動時刻だけを変え、失効と絶対期限の判定を変えない。無操作の期限の中では、認証の後に延長を呼んでも結果は
+/// 変わらない。無操作の期限が切れた行と延長の関係は、このケースで見ない（#1134）。
 fn agrees_with_touch<S: SessionStore + SessionPresentedSeed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
         for attempt in 0..ATTEMPTS {

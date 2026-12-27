@@ -21,6 +21,7 @@ mod renew_tabs;
 mod revocation_records;
 mod rotate;
 mod times;
+mod write_record;
 
 pub use authenticate::{SessionPresentedSeed, revoked_authentication_cases};
 pub use idle::session_idle_cases;
@@ -46,6 +47,7 @@ pub use rotate::{
     SessionRotateInjection, SessionRotationFixture, session_rotation_cases,
 };
 pub use times::{SessionValueHashSource, session_times_cases};
+pub use write_record::{SessionRecordFailure, session_write_record_cases};
 
 use super::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
@@ -73,6 +75,8 @@ pub fn cases<S: SessionStore>() -> Vec<Case<S>> {
 ///
 /// セッションの確立の契約の操作ではない。未失効のセッションを 1 件置く。同じ ID が既にあれば上書きしない。
 /// 既定の実装は置かない（HOST-23）。
+///
+/// 置く行の無操作の期限の長さは上限（1 時間）以下にし、ケースが認証の通りを期待する時刻で切れないようにする（`SESS-19`）。
 pub trait SessionSeed: Send + Sync {
     /// 未失効のセッションを 1 件保存する（確立の手段 `origin` と本人つき）。
     fn seed_session(

@@ -4,7 +4,8 @@
 
 use super::tests::entry;
 use super::{CommonLifetimeMax, FirstPartyRpLifetimeMax, StatelessExceptionLifetimeMax};
-use crate::client_registry::load::{RegistrationEntry, RegistrationLoadError, load_registrations};
+use crate::client_registry::load::{RegistrationEntry, RegistrationLoadError};
+use crate::client_registry::unbound::load_registrations;
 
 const MAX: u64 = 300;
 

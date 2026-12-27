@@ -4,8 +4,8 @@
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
     Rejection, SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
-    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    SessionRecord, SessionRenewal, SessionRevocation, SessionScopeAssignment, SessionStore,
+    SessionValueHash, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
@@ -42,6 +42,12 @@ enum Mode {
     IgnoresAbsolute,
     /// 入れ替えで作る行だけ、渡された長さを捨てて固定の 1 時間を書く。
     RotateDropsIdle,
+    /// 値の入れ替えで、行の長さを固定の 1 時間に付け直す。
+    RenewResetsIdle,
+    /// 値の入れ替えで、長さを「絶対期限 − 作成時刻」に付け直す。
+    RenewRecomputesIdle,
+    /// 値の入れ替えで、最後の操作の時刻を進める。
+    RenewMovesActive,
 }
 
 struct Row {
@@ -137,6 +143,31 @@ impl SessionStore for Fake {
         ready(Ok(()))
     }
 
+    /// ハッシュだけを替える（スコープ・失効・記録は持たない）。
+    fn renew_session_value(
+        &self,
+        presented: &PresentedSession,
+        renewal: Recorded<SessionRenewal>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let (change, _) = renewal.into_parts();
+        let old = fake_hash(presented).expose();
+        let mut rows = self.rows.lock().unwrap();
+        let out = match rows.iter_mut().find(|x| x.hash.expose() == old) {
+            Some(x) => {
+                x.hash = SessionValueHash::new(change.value_hash().expose());
+                match self.mode {
+                    Mode::RenewResetsIdle => x.idle = 3_600_000,
+                    Mode::RenewRecomputesIdle => x.idle = x.expires - x.created,
+                    Mode::RenewMovesActive => x.active = change.at_ms(),
+                    _ => {}
+                }
+                Ok(())
+            }
+            None => Err(StoreError::Rejected(Rejection::Expired)),
+        };
+        ready(out)
+    }
+
     fn authenticate_session(
         &self,
         presented: &PresentedSession,
@@ -202,11 +233,12 @@ impl SessionStore for Fake {
     ) -> impl Future<Output = Result<Option<SessionAuthentication>, StoreError>> + Send {
         ready(Err(StoreError::Unknown))
     }
+    /// スコープは持たず、準備の保存だけを通す。
     fn assign_session_scope(
         &self,
         _: Recorded<SessionScopeAssignment>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        ready(Err(StoreError::Unknown))
+        ready(Ok(()))
     }
     fn list_principal_sessions(
         &self,
@@ -231,7 +263,7 @@ fn run(mode: Mode) -> TableRun {
 
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &TableRun) -> Vec<usize> {
-    assert_eq!(r.executed(), 4, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
     r.outcomes()
         .iter()
         .enumerate()
@@ -247,17 +279,17 @@ fn correct_store_passes_all_cases() {
 
 #[test]
 fn ignoring_the_idle_timeout_is_detected() {
-    assert_eq!(failed_at(&run(Mode::IgnoresIdle)), vec![0, 1, 3]);
+    assert_eq!(failed_at(&run(Mode::IgnoresIdle)), vec![0, 1, 3, 4]);
 }
 
 #[test]
 fn accepting_the_idle_boundary_is_detected() {
-    assert_eq!(failed_at(&run(Mode::IncludesBoundary)), vec![0, 1, 3]);
+    assert_eq!(failed_at(&run(Mode::IncludesBoundary)), vec![0, 1, 3, 4]);
 }
 
 #[test]
 fn a_fixed_one_hour_timeout_is_detected() {
-    assert_eq!(failed_at(&run(Mode::FixedHour)), vec![0, 3]);
+    assert_eq!(failed_at(&run(Mode::FixedHour)), vec![0, 3, 4]);
 }
 
 #[test]
@@ -273,4 +305,15 @@ fn ignoring_the_absolute_expiry_is_detected() {
 #[test]
 fn dropping_the_idle_timeout_on_rotate_is_detected() {
     assert_eq!(failed_at(&run(Mode::RotateDropsIdle)), vec![3]);
+}
+
+#[test]
+fn reassigning_the_idle_timeout_on_value_renewal_is_detected() {
+    assert_eq!(failed_at(&run(Mode::RenewResetsIdle)), vec![4]);
+    assert_eq!(failed_at(&run(Mode::RenewRecomputesIdle)), vec![4]);
+}
+
+#[test]
+fn moving_the_last_activity_on_value_renewal_is_detected() {
+    assert_eq!(failed_at(&run(Mode::RenewMovesActive)), vec![4]);
 }

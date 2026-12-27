@@ -1,16 +1,16 @@
 //! 領域「認証セッション」の無操作の期限の契約テストの本体（TASK-224 1/8。SESS-19・SESS-24）。
 //!
 //! 行が持つ長さで切れること、延長で起点が移ること、絶対期限を越えないこと、入れ替えで作る行も
-//! 渡した長さを持つことを、契約の戻り値だけで判定する。
+//! 渡した長さを持つこと、値の入れ替えで行の長さと起点が変わらないことを、契約の戻り値だけで判定する。
 //! 延長は期限の中でだけ呼ぶ（期限の後の延長の拒否は後続の段）。
 //! 失敗の理由は段の名前だけで、提示値・ハッシュ・セッション ID・本人を出さない（SECR-23〜27）。
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `SESS-19` の確定にも数えない（ACPT-7）。
 
-use super::SessionValueHashSource;
+use super::{SessionValueHashSource, assign_standard_scope};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, Recorded, SessionId, SessionLineageId,
-    SessionRecord, SessionStore,
+    SessionRecord, SessionRenewal, SessionStore,
 };
 use fandhe_auth_secret::SecretString;
 use std::time::Duration;
@@ -19,10 +19,11 @@ use std::time::Duration;
 const MINUTE_MS: i64 = 60_000;
 const CREATED: i64 = 1_000;
 const DAY_EXPIRES: i64 = CREATED + 24 * 60 * MINUTE_MS;
-const TAG_ROW_VALUE: u8 = 0xD1;
-const TAG_TOUCH: u8 = 0xD2;
-const TAG_ABSOLUTE: u8 = 0xD3;
-const TAG_ROTATE: u8 = 0xD4;
+const TAG_ROW_VALUE: u8 = 0x71;
+const TAG_TOUCH: u8 = 0x72;
+const TAG_ABSOLUTE: u8 = 0x73;
+const TAG_ROTATE: u8 = 0x74;
+const TAG_RENEW: u8 = 0x75;
 
 /// 無操作の期限の契約のケース表（名前・id は仮称で人の確認待ち）。
 pub fn session_idle_cases<S: SessionStore + SessionValueHashSource>() -> Vec<Case<S>> {
@@ -42,6 +43,10 @@ pub fn session_idle_cases<S: SessionStore + SessionValueHashSource>() -> Vec<Cas
         Case {
             id: "SESS-19/rotate-new-row-keeps-idle",
             run: rotated_row_keeps_idle::<S>,
+        },
+        Case {
+            id: "SESS-19/renew-value-keeps-idle",
+            run: renewed_value_keeps_idle::<S>,
         },
     ]
 }
@@ -170,5 +175,22 @@ fn rotated_row_keeps_idle<S: SessionStore + SessionValueHashSource>(store: &S) -
             .await
             .map_err(|_| "rotate not ok".to_owned())?;
         expect_boundary(store, "after rotate", &new, rotated_at + 30 * MINUTE_MS).await
+    })
+}
+
+/// 値の入れ替え（`renew_session_value`）の後も、行の長さと最後の操作の時刻は変わらない。
+/// 長さは固定値とも「絶対期限 − 作成時刻」とも違う 30 分にして、付け直しを区別する。
+fn renewed_value_keeps_idle<S: SessionStore + SessionValueHashSource>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let renewed_at = CREATED + 10 * MINUTE_MS + 7;
+        let old = login(store, TAG_RENEW, 0, DAY_EXPIRES, 30).await?;
+        assign_standard_scope(store, &old, CREATED).await?;
+        let new = presented(TAG_RENEW, 1).ok_or("presented")?;
+        let renewal = SessionRenewal::new(store.session_value_hash(&new), renewed_at);
+        store
+            .renew_session_value(&old, Recorded::new(renewal, ChangeKind::Reauthentication))
+            .await
+            .map_err(|_| "renew not ok".to_owned())?;
+        expect_boundary(store, "after renew", &new, CREATED + 30 * MINUTE_MS).await
     })
 }

@@ -4,7 +4,7 @@
 //! 鮮度は呼び出し側の `bool` で受けず、ここで共通の関門から決める。
 //! 認可を先に確定させ、権限の無い本人には再認証を促さない。
 //! HTTP は受けず、CSRF の検査も持たない。呼び出し側は `csrf_gate` の `decide` が `Allow` を返した要求だけを通す（`CSRF-1`）。
-//! 招待の保存は持たず、状態を変える側が持つ（`TASK-245`）。名前・置き場は仮称で人の確認待ち（`LIB-15`・`ACPT-7`）。
+//! 招待の保存は持たず、状態を変える側が持つ（保存の契約は `InvitationStore::issue_invitation`）。名前・置き場は仮称で人の確認待ち（`LIB-15`・`ACPT-7`）。
 
 use core::future::Future;
 use std::time::Duration;
@@ -40,7 +40,7 @@ pub(crate) struct InvitationIssueRequest<'a> {
 /// 実装の義務: `acting` の条件（定義は [`ActingSessionCondition`]）を招待の書き込みと同じ 1 つの操作の中で確かめ、
 /// 不成立なら何も変えず、理由を区別しない失敗を `Output` で返す。条件を読まずに書く実装は契約違反。
 /// 印の扱いは [`AdminOperationEffect`] と同じ（`HOST-16`）。
-// TODO(TASK-245): 招待の保存の契約と実装。
+// TODO(TASK-245): `InvitationStore::issue_invitation` につなぐ（値の生成と表示）。
 pub(crate) trait InvitationIssueEffect: Send {
     /// 発行の結果。
     type Output;
