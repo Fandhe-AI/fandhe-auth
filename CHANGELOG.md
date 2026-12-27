@@ -9,6 +9,8 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-client` の `SessionRefresher` は、保存を捨てた新しい refresh を Provider で失効させる。失効の口 `RefreshRevocationPort`・`RefreshRevocationFailed` を足し、`run` は Provider の口の型にこの実装を求める。失効を確かめられないときは `SessionRefreshError::SupersededUnrevoked` を返す（`TASK-325`・`OCL-56`・`AUDB-19`・`AUDB-20`）。名前は仮称で人の確認待ち。
+  移行: Provider の口の型に `RefreshRevocationPort` を実装する（全セッションを失効させる口はつながない）。`Superseded` だけを見ている分岐に `SupersededUnrevoked` を足す（`#[non_exhaustive]` なのでコンパイルでは気付けない）。保存の層で送り直している `store_renewed` は、その後の不成立を `Err` にする。貸出の期限に失効の口の時間を含める。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::recovery_flow` の境界に試験の準備の口 `contract::recovery_flow::RecoveryFlowUnscopedSessionSeed` を足し、表 `contract::recovery_flow::unscoped_session_cases`（1 件。`IDLK-16/complete-unscoped-session`）も流すようにした（`TASK-753`・`IDLK-16`・`LIB-12`）。スコープが未保存のセッション（外部ログインの完了直後の形）では、本人のものでも復旧を完了できないことを確かめる。名前は仮称で人の確認待ち。
   移行: `RecoveryFlowUnscopedSessionSeed` を実装する。完了は、スコープが未保存のセッションを、未知のセッションと同じ拒否で断り、何も変えない。
 - **破壊的変更**: `fandhe-auth-db-tests` の `session::session_list_cases` の `SESS-37/listed-handle-is-the-stored-one` は、識別子を付けて保存した行に一覧が `None` を返すと不合格にする（`TASK-231`・`SESS-29`・`SESS-37`・`LIB-12`・`D-2026-12-26-4` の (3)(d)）。同梱の参照実装（試験専用）とメモリ実装は、識別子をハッシュにせずそのまま保存し、一覧で返すようにした（緩める向き。DB を読まれると識別子も見える。失効には本人の有効なセッションが別に要る）。参照実装の列 `handle_sha256` は、形の制約と一意制約を付けた列 `session_handle` に替えた（表の定義は初期化の SQL だけで、既にある表は直さない）。公開の型と関数の署名は変えていない。
