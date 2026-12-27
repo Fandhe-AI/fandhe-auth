@@ -8,6 +8,7 @@ core|approval_summary|type-judgment|a,b|LIB-1,HAPR-3
 core|attempt_gate|type-judgment|b|LIB-1,HOST-26（要確認。依存の契約 (g) を持つ区分が通信・イベント監査の行しか無い）
 core|auth_config|operation|h|LIB-1
 core|auth_event_sink|event-audit|g|LIB-1（要確認）
+core|client_registry|operation|h|LIB-1,OCL-3（要確認。静的な設定の読み込みの区分の読み）
 core|csrf_gate|type-judgment|a,b|LIB-1,CSRF-1
 core|db_contract|state|d|LIB-1,AUDB-6
 core|external_assertion|type-judgment|a,b|LIB-1

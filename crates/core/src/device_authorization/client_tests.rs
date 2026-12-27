@@ -1,9 +1,10 @@
 //! DGRT-31: 未知のクライアントとクライアント認証の拒否の試験（〔モック〕。TASK-411 2/8）。
 
 use super::*;
+use crate::client_registry::unbound::load_registrations;
 use crate::client_registry::{
     CommonLifetimeMax, FirstPartyRpLifetimeMax, LoadedRegistrations, RegistrationEntry,
-    RegistrationValue as V, StatelessExceptionLifetimeMax, load_registrations,
+    RegistrationValue as V, StatelessExceptionLifetimeMax,
 };
 
 const FORM: Option<&str> = Some("application/x-www-form-urlencoded");

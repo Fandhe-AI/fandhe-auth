@@ -37,6 +37,13 @@ impl CombinationRejected {
         self.item
     }
     /// 拒否の種類。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no production caller until an entry point that consumes registrations is published"
+        )
+    )]
     pub(crate) fn reason(&self) -> CombinationReason {
         self.reason
     }

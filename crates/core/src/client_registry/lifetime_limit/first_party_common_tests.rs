@@ -11,8 +11,9 @@ use super::{
     StatelessExceptionLifetimeMax,
 };
 use crate::client_registry::load::{
-    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError, load_registrations,
+    LoadFailure, LoadedRegistrations, RegistrationEntry, RegistrationLoadError,
 };
+use crate::client_registry::unbound::load_registrations;
 
 /// (共通の上限, 共通の上限 + 1)。
 const PAIRS: [(u64, u64); 4] = [(1, 2), (60, 61), (300, 301), (86_400, 86_401)];
@@ -32,7 +33,7 @@ fn load(
 }
 
 fn assert_rejected(e: &RegistrationLoadError, index: usize, reason: R, item: &str) {
-    assert_eq!(e.index(), index);
+    assert_eq!(e.index(), Some(index));
     match e.failure() {
         LoadFailure::RejectedLifetime(r) => {
             assert_eq!(r.reason(), reason);
