@@ -9,7 +9,9 @@ use super::SessionRefreshError;
 ///   `observed` のままのときだけ根拠になる。進んでいれば読み直す。
 /// - この 2 種類は、再ログインの前に、世代の一致を条件にした記録の失効と Provider の系列の失効が要る。
 /// - `NoRecord` は失効させる記録が無い。Provider の系列の失効は、記録を失効させた側が行う。
-/// - 再ログインになるとき、組込み先はその旨を利用者へ示す。種類は理由として表示に出さない。
+/// - 束ねられず再ログインになるときは、組込み先がその旨を利用者へ示す（`OCL-56`・`AUDB-20`・
+///   `D-2026-12-19-2`）。
+/// - 種類は理由として表示に出さない（根拠の ID は無い。Claude の案で、人の確認待ち）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReloginNeed {

@@ -205,7 +205,8 @@ pub enum SessionRefreshError {
     /// Provider が、提示した refresh 自体を無効と答えた（`invalid_grant`）。
     /// [`SessionRefresher::run`] に渡した世代の refresh についてだけ返る。呼び出し側は、記録の世代が
     /// [`SessionRefresher::run`] に渡した `observed` と一致するときだけ、1 つの原子的な操作で記録を
-    /// 失効させ（別の更新が書いた記録を消さない）、再ログインへ進む。同じ世代で呼び直さない。
+    /// 失効させ（別の更新が書いた記録を消さない）、Provider の系列も失効させてから（[`ReloginNeed`]）
+    /// 再ログインへ進む。同じ世代で呼び直さない。
     /// 印は残るので、失効させるまで同じ世代は [`SessionRefreshError::Unresolved`] になる。
     Rejected,
     /// 送った refresh は消費されていない（[`RefreshRequestFailed::NotConsumed`]）。記録を失効させない。
