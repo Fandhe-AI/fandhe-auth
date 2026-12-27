@@ -11,10 +11,10 @@ use super::{
 };
 use crate::auth_config::AuthConfig;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
-use crate::db_contract::InvitationIssuance;
 use crate::db_contract::{
-    Contact, InvitationRedemption, InvitationStore, PhoneOnlyInvitation, PrincipalId, Recorded,
-    RegistrationAttempt, RegistrationReplay, ReinvitationRedemption, Rejection, StoreError,
+    Contact, InvitationIssuance, InvitationRedemption, InvitationStore, PhoneOnlyInvitation,
+    PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
+    Rejection, StoreError,
 };
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected};
