@@ -86,6 +86,8 @@ enum Mode {
     CheckThenConditional,
     /// 開始が確認の後に順番を譲り、確認し直さずに書く。
     CheckThenUnconditional,
+    /// 開始が確認の後に順番を譲り、未使用（消費していない）だけを条件に書く（失効は見ない）。
+    CheckThenConsumedOnly,
     /// 割り込みの口でだけ、確認と書き込みが分かれる。
     SplitOnlyInPort,
     /// 挟まれた開始が何も書かず `Retryable` を返す（正しい実装）。
@@ -134,6 +136,8 @@ struct Counts {
     unused_ids: Vec<Vec<u8>>,
     /// コードの（識別部, 秘密部の要約）。
     code_digests: Vec<(Vec<u8>, u64)>,
+    /// 再発行で失効し、消費していないコードの（識別部, 秘密部の要約）。
+    revoked_digests: Vec<(Vec<u8>, u64)>,
 }
 
 struct Fake {
@@ -893,6 +897,17 @@ fn unconditional_update_after_the_check_is_detected() {
     assert!(why(&r, SAME_CODE).contains("success_count"));
     let r = start_race_table(Mode::CheckThenUnconditional);
     assert_eq!(failed_ids(&r), vec![VS_REISSUE, WITH_REISSUE, WITH_START]);
+}
+
+/// 失効を見ない書き込みは、同時のケースの失効の件数だけが落とす（ほかの照合は通る）。
+#[test]
+fn write_ignoring_revocation_is_detected_by_the_revoked_count() {
+    let mode = Mode::CheckThenConsumedOnly;
+    assert!(failed_ids(&race_table(mode)).is_empty());
+    assert!(failed_ids(&start_table(mode)).is_empty());
+    let r = start_race_table(mode);
+    assert_eq!(failed_ids(&r), vec![VS_REISSUE]);
+    assert!(why(&r, VS_REISSUE).ends_with("unexpected state: revoked_codes"));
 }
 
 /// 割り込みの 2 件だけが落とす実装（64 並列と既存の表は通る）。

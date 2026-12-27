@@ -228,6 +228,14 @@ where
             if after.unused_codes != NEW_CODES {
                 bad.push("unused_codes");
             }
+            // 再発行は消費済みの行を変えないので、成立した分だけが使用済みで、残りの旧いコードが失効。
+            // 再発行の後に失効済みの行を使う実装は、失効の件数が合わない（LIFE-28・AUDB-2）。
+            if after.consumed_codes != before.consumed_codes + won {
+                bad.push("consumed_codes");
+            }
+            if after.revoked_codes + won != before.revoked_codes + OLD_CODES {
+                bad.push("revoked_codes");
+            }
             if !bad.is_empty() {
                 bad.dedup();
                 return Err(format!("{label}: unexpected state: {}", bad.join(",")));

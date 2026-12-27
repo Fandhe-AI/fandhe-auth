@@ -60,6 +60,28 @@ impl Fake {
             .push((digest(start.session().expose()), start.expires_at_ms()));
     }
 
+    /// 欠陥の模擬: 失効を見ず、消費していないことだけを条件に書く。失効の印は残す。
+    fn apply_if_unconsumed(&self, start: Recorded<RecoveryStart>) -> Result<(), StoreError> {
+        let (s, _) = start.into_parts();
+        let id = s.code().id().as_bytes();
+        {
+            let mut all = self.state.lock().expect("lock");
+            let c: &mut Counts = all
+                .entry(s.code().principal().as_bytes().to_vec())
+                .or_default();
+            if let Some(at) = c.revoked_digests.iter().position(|(i, _)| i == id) {
+                c.revoked_digests.remove(at);
+                c.consumed += 1;
+                c.records += 1;
+                c.sessions
+                    .push((digest(s.session().expose()), s.expires_at_ms()));
+                return Ok(());
+            }
+        }
+        // この偽の実装は記録の種別を見ないので、組み直してよい。
+        self.start(Recorded::new(s, ChangeKind::Revocation), None)
+    }
+
     /// 契約の開始の本体。確認と更新を分けるモードは、間で順番を譲る。
     pub(super) async fn start_call(
         &self,
@@ -80,6 +102,12 @@ impl Fake {
                 yield_once().await;
                 self.apply_unchecked(&s);
                 Ok(())
+            }
+            Mode::CheckThenConsumedOnly => {
+                let (s, _) = start.into_parts();
+                self.check_code(&s)?;
+                yield_once().await;
+                self.apply_if_unconsumed(Recorded::new(s, ChangeKind::Revocation))
             }
             Mode::RecordOnRejectedRetry => {
                 let (s, _) = start.into_parts();
@@ -179,7 +207,7 @@ impl RecoveryCodeStore for Fake {
             c.revoked += c.unused;
             c.unused = 0;
             c.unused_ids.clear();
-            c.code_digests.clear();
+            c.revoked_digests.append(&mut c.code_digests);
         }
         for code in change.codes() {
             let id = code.id().as_bytes().to_vec();
