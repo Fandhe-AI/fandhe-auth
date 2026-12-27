@@ -23,6 +23,7 @@ use crate::shared::{MemGuard, MemLock, MockError};
 
 mod bundled;
 mod instances;
+mod logout;
 mod relogin;
 mod revocation;
 mod sharing;
@@ -40,6 +41,8 @@ struct Faults {
     /// 印を置いた後に、送信の開始が失敗を返す。
     load_after_mark: AtomicBool,
     missing: AtomicBool,
+    /// ログアウトの失効が確定した後に、失敗を返す。
+    revoke_after_commit: AtomicBool,
     store: AtomicBool,
     /// 保存が確定した後、応答を返す前に 1 回譲る。
     yield_after_store: AtomicBool,
@@ -63,6 +66,8 @@ struct Faults {
     ignore_mark: AtomicBool,
     /// 印の解放が失敗する（解けない）。
     release: AtomicBool,
+    /// ログアウトの記録の失効が、何も変えずに失敗する。
+    revoke: AtomicBool,
     /// 最後に解放した印の番号。
     released: AtomicUsize,
     /// 貸出の期限切れ（排他が重なる）を許す。

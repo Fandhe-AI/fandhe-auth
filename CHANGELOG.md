@@ -9,6 +9,7 @@
 
 ### Added
 
+- `fandhe-auth-client` に、ログアウトで手元の記録の失効の後に Provider の refresh の失効を求める口 `refresh_coalesce::session_logout::SessionLogout` と、保存の口 `SessionLogoutStore` を足した。失効の口は下の `RefreshRevocationPort` を使う（`TASK-325`。#8052）。記録の失効の失敗はログアウトの失敗、Provider の失敗は成立したログアウトの結果 `ProviderRevocation::Failed` で返す。既存の公開 API は変えていない。名前は仮称で人の確認待ち。
 - **破壊的変更**: `fandhe-auth-db-tests` の 3 つの表に、操作中のセッションの条件の確認の後・書き込みの前に失効・値の入れ替えを挟むケースを足した（`TASK-236`・`SESS-38`・`AUDB-2`・`LIB-12`）。`contract::recovery_code::reissue_condition_cases` は 5 件、`contract::credential::additional::additional_cases` は 7 件、`contract::session::own_session_revocation_cases` は 9 件になる。公開の口 `RecoveryCodeInterleavedReissue`・`CredentialInterleavedAddition`・`OwnRevocationInterleavedChange` と型 `contract::acting_change::InterleavedOperation`・`InterleavedOutcome` を足し（名前は仮称で人の確認待ち）、`suite::recovery_code`・`suite::credential`・`suite::session`（`_report` を含む）の境界に入れた。
   移行: 流す型に該当する口を実装する。渡された操作を、条件の確認の後・書き込みの前に最後まで進める（義務は `contract::acting_change` の doc）。ロックを確定まで持つ保存先は、操作を先に始め、書き込みが待ちに入ったことを確かめてから確定させる。passkey の追加の表を流す型は `SessionStore::renew_session_value` の実装も要る。
 - **破壊的変更**: `fandhe-auth-client` の `SessionRefresher` は、保存を捨てた新しい refresh を Provider で失効させる。失効の口 `RefreshRevocationPort`・`RefreshRevocationFailed` を足し、`run` は Provider の口の型にこの実装を求める。失効を確かめられないときは `SessionRefreshError::SupersededUnrevoked` を返す（`TASK-325`・`OCL-56`・`AUDB-19`・`AUDB-20`）。名前は仮称で人の確認待ち。
