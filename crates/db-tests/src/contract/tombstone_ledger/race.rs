@@ -362,7 +362,7 @@ fn resumed_after(mark: Option<LedgerSeq>, processes: &[ProcessAppends]) -> usize
 ///
 /// - 応答の無い追記は、停止させた側だけに許す。記録の件数と応答の件数の一致は求めない（AUDB-28）。
 /// - 停止させた実行は、後始末より後に始めた追記が 1 件以上成功していることを求める。
-/// - 参加の欠け・写しなし・重なりなし・順を比べる対象なしの実行は不合格（AUDB-6）。
+/// - 参加の欠け・写しなし・最後の記録より前の写しなし・重なりなし・順を比べる対象なしの実行は不合格（AUDB-6）。
 pub fn judge_ledger_race(t: &LedgerRaceTally) -> Result<(), String> {
     for (name, count) in [
         ("duplicate_seqs", t.duplicate_seqs),
