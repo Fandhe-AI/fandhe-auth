@@ -40,6 +40,16 @@
 | 使い方の文書と、本番の依存に混ざらないことの確認の手順 | #5240 |
 | core の `outbound_http` の契約テストは、応答なしの未解決を合格にする | 未定 |
 
+## 確かめたこと（2026-12-27。`main` を取り込んだ作業ツリー）
+
+- `make lint`・`make check`・`make secret-scan`（0 件）: 終了コード 0。`make build` は取り込みの前に終了コード 0。
+- `make test` は 1 回では 590 秒の制限内に終わらなかった（終了コード 124）。`main` の 1 回目の取り込みの後に、crate を 3 群に分けた `cargo test --locked --no-fail-fast` で全メンバーを流し、失敗 0。2 回目の取り込みの後は `fandhe-auth-minimal-host` と走査だけを流し直した。
+- `cargo semver-checks check-release --release-type minor`（基準は取り込んだ `main` の commit。core・db-tests・secret・client）: 破壊的変更の検出 0。
+- `cargo tree -e normal,build --target all`: core・secret・client・plugin-oidc に `fandhe-auth-db-tests` は 0 件。
+- 未検証: `make api-diff`・`make lib-api`（`cargo-public-api` が無い）。
+- 既存の失敗: `make html-scan`・`make non-exhaustive` は落ちる（新しいファイルは指摘に含まれない）。どちらも `make check` の外。
+- セキュリティの確認は実装の担当の自己確認だけで、`security-auditor` の監査は未実施。人のレビュー（`TASK-83`）の代わりにならない。
+
 ## 人が決めること
 
 - 名前（入口・口・模擬の部品）と置き場。
