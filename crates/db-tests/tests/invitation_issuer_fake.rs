@@ -1,7 +1,7 @@
 //! 発行した本人のケース（`issuer_cases`）と取り消し・一覧のケース（`revoke_cases`）を、試験専用の偽の実装で確かめる（#8169）。
 //!
 //! 陰性対照は、発行者を見ない・停止だけ見る・降格だけ見る・確認と書き込みを分ける（消費と発行）・消費の時点だけ見る・
-//! 失格中の発行を通す・発行者なしを通す・取り消しを消費で見ない・
+//! 失格中の発行を通す・発行者なしを通す・取り消しを消費で見ない・取り消しで操作者の資格を見ない（全部・状態だけ・役割だけ）・取り消しの確認と書き込みを分ける・
 //! 消費済みを取り消す・自分の招待しか取り消せない・取り消しの記録を落とす・取り消しがセッションの条件を見ない・一覧に取り消し済みを出す実装。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（`ACPT-7`）。
 
@@ -27,7 +27,7 @@ use fandhe_auth_db_tests::contract::invitation::revoke::{
     InvitationInterruptedInvitationRevocation, revoke_cases,
 };
 use fandhe_auth_db_tests::contract::invitation::{InvitationReadBack, RedemptionEffects};
-use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
+use fandhe_auth_db_tests::contract::session::{SessionRecoveryScopeSeed, SessionValueHashSource};
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_secret::SecretString;
 use std::future::{Future, ready};
@@ -59,10 +59,18 @@ enum Mode {
     SplitsIssuerCheck,
     /// 発行で発行者を先に読み、後で招待を書く。
     SplitsIssueCheck,
-    /// 正しい別の形。発行が確定するまで変化を待たせる。
-    CorrectChangeWaitsForIssue,
-    /// 正しい別の形。変化と重なった発行は何も書かずに負ける。
-    CorrectIssueYields,
+    /// 正しい別の形。発行・取り消しが確定するまで変化を待たせる。
+    CorrectChangeWaits,
+    /// 正しい別の形。変化と重なった発行・取り消しは何も書かずに負ける。
+    CorrectWriteYields,
+    /// 取り消しで操作した本人の状態も役割も見ない。
+    RevokeIgnoresOperator,
+    /// 取り消しで操作した本人の停止・削除だけを見る。
+    RevokeIgnoresOperatorRole,
+    /// 取り消しで操作した本人の役割だけを見る。
+    RevokeIgnoresOperatorState,
+    /// 取り消しの確認と書き込みを分ける。
+    SplitsRevokeCheck,
     /// 消費の時点の状態と役割だけを見て、失格の時点で招待を使えなくしない。
     ChecksOnlyAtRedeem,
     /// 発行で発行者の状態と役割を見ない。
@@ -254,13 +262,34 @@ impl Fake {
         if records != [ChangeKind::Revocation] {
             return Err(StoreError::Unknown);
         }
-        let acting = revocation.acting_session();
         let mut t = self.tables.lock().unwrap();
-        if self.mode != Mode::RevokesWithoutCondition
-            && !session_holds(&t, acting.session(), acting.principal(), acting.at_ms())
-        {
+        if !self.revoke_allowed(&t, revocation) {
             return Err(rejected(Rejection::AlreadyConsumed));
         }
+        self.write_revoke(&mut t, revocation)
+    }
+
+    fn revoke_allowed(&self, t: &Tables, revocation: &InvitationRevocation) -> bool {
+        let acting = revocation.acting_session();
+        let session = self.mode == Mode::RevokesWithoutCondition
+            || session_holds(t, acting.session(), acting.principal(), acting.at_ms());
+        let operator = self.mode == Mode::RevokeIgnoresOperator
+            || t.issuers.iter().any(|i| {
+                i.id == acting.principal().as_bytes()
+                    && (self.mode == Mode::RevokeIgnoresOperatorState || i.active)
+                    && (self.mode == Mode::RevokeIgnoresOperatorRole
+                        || i.role == Some(PrincipalRole::Administrator))
+            });
+        session && operator
+    }
+
+    /// 条件を見ずに招待を取り消して記録を書く。
+    fn write_revoke(
+        &self,
+        t: &mut Tables,
+        revocation: &InvitationRevocation,
+    ) -> Result<(), StoreError> {
+        let acting = revocation.acting_session();
         let consumed_too = self.mode == Mode::RevokesConsumed;
         let row = t
             .invitations
@@ -490,12 +519,12 @@ impl Fake {
                 };
                 Ok(write(true, outcome))
             }
-            Mode::CorrectChangeWaitsForIssue => {
+            Mode::CorrectChangeWaits => {
                 let outcome = self.issue(issuance, records);
                 self.apply_change(issuer, change)?;
                 Ok(write(false, outcome))
             }
-            Mode::CorrectIssueYields => {
+            Mode::CorrectWriteYields => {
                 self.apply_change(issuer, change)?;
                 Ok(write(true, Err(StoreError::Retryable)))
             }
@@ -546,7 +575,72 @@ impl InvitationInterruptedInvitationRevocation for Fake {
     }
 }
 
+impl Fake {
+    /// `change` を割り込ませる取り消し。
+    fn interleaved_revoke(
+        &self,
+        revocation: &InvitationRevocation,
+        change: impl FnOnce() -> Result<(), StoreError>,
+    ) -> Result<InterleavedWrite, StoreError> {
+        let records = [ChangeKind::Revocation];
+        let write = |committed_first, outcome| InterleavedWrite {
+            revocation_committed_first: committed_first,
+            outcome,
+        };
+        match self.mode {
+            Mode::SplitsRevokeCheck => {
+                let allowed = self.revoke_allowed(&self.tables.lock().unwrap(), revocation);
+                change()?;
+                let outcome = if allowed {
+                    self.write_revoke(&mut self.tables.lock().unwrap(), revocation)
+                } else {
+                    Err(rejected(Rejection::AlreadyConsumed))
+                };
+                Ok(write(true, outcome))
+            }
+            Mode::CorrectChangeWaits => {
+                let outcome = self.revoke(revocation, &records);
+                change()?;
+                Ok(write(false, outcome))
+            }
+            Mode::CorrectWriteYields => {
+                change()?;
+                Ok(write(true, Err(StoreError::Retryable)))
+            }
+            _ => {
+                change()?;
+                Ok(write(true, self.revoke(revocation, &records)))
+            }
+        }
+    }
+}
+
 impl InvitationInterleavedInvitationRevocation for Fake {
+    fn revoke_invitation_with_interleaved_session_revocation(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        let revocation = revocation.into_parts().0;
+        ready(self.interleaved_revoke(&revocation, || {
+            let session = revocation.acting_session().session();
+            let mut t = self.tables.lock().unwrap();
+            for s in &mut t.sessions {
+                if s.id.expose() == session.expose() {
+                    s.revoked = true;
+                }
+            }
+            Ok(())
+        }))
+    }
+    fn revoke_invitation_with_interleaved_operator_change(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+        operator: &PrincipalId,
+        change: IssuerChange,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        let revocation = revocation.into_parts().0;
+        ready(self.interleaved_revoke(&revocation, || self.apply_change(operator, change)))
+    }
     fn redeem_invitation_with_interleaved_invitation_revocation(
         &self,
         redemption: Recorded<InvitationRedemption>,
@@ -633,6 +727,21 @@ impl InvitationReadBack for Fake {
 impl SessionValueHashSource for Fake {
     fn session_value_hash(&self, presented: &PresentedSession) -> SessionValueHash {
         fake_hash(presented)
+    }
+}
+
+impl SessionRecoveryScopeSeed for Fake {
+    fn seed_recovery_scope(
+        &self,
+        session: &SessionId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let mut t = self.tables.lock().unwrap();
+        for s in &mut t.sessions {
+            if s.id.expose() == session.expose() {
+                s.scope = Some(SessionScope::RecoveryPasskeyRegistration);
+            }
+        }
+        ready(Ok(()))
     }
 }
 
@@ -813,8 +922,8 @@ fn reading_the_issuer_before_writing_the_invitation_is_detected() {
 }
 
 #[test]
-fn other_correct_orderings_of_an_interleaved_issue_pass() {
-    for mode in [Mode::CorrectChangeWaitsForIssue, Mode::CorrectIssueYields] {
+fn other_correct_orderings_of_interleaved_writes_pass() {
+    for mode in [Mode::CorrectChangeWaits, Mode::CorrectWriteYields] {
         assert!(failed(mode).is_empty(), "{:?}", failed(mode));
     }
 }
@@ -860,7 +969,7 @@ fn revoking_a_consumed_invitation_is_detected() {
 fn revoking_only_own_invitations_is_detected() {
     assert_eq!(
         failed(Mode::RevokesOnlyOwn),
-        ["HOST-11/revoke-by-another-admin"]
+        ["HOST-11/revoke-by-another-admin", REVOKE_OPERATOR_CUT]
     );
 }
 
@@ -882,7 +991,30 @@ fn dropping_the_revocation_record_is_detected() {
 fn revoking_without_the_condition_is_detected() {
     assert_eq!(
         failed(Mode::RevokesWithoutCondition),
-        ["SESS-38/revoke-condition"]
+        [REVOKE_CONDITION, REVOKE_SESSION_CUT]
+    );
+}
+
+const REVOKE_CONDITION: &str = "SESS-38/revoke-condition";
+const REVOKE_SESSION_CUT: &str = "SESS-38/revoke-interleaved-session-revocation";
+const REVOKE_OPERATOR_CUT: &str = "HOST-11/revoke-interleaved-operator-change";
+
+#[test]
+fn revoking_without_looking_at_the_operator_is_detected() {
+    for mode in [
+        Mode::RevokeIgnoresOperator,
+        Mode::RevokeIgnoresOperatorRole,
+        Mode::RevokeIgnoresOperatorState,
+    ] {
+        assert_eq!(failed(mode), [REVOKE_CONDITION, REVOKE_OPERATOR_CUT]);
+    }
+}
+
+#[test]
+fn splitting_the_revocation_check_is_detected() {
+    assert_eq!(
+        failed(Mode::SplitsRevokeCheck),
+        [REVOKE_SESSION_CUT, REVOKE_OPERATOR_CUT]
     );
 }
 

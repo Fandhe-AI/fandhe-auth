@@ -386,6 +386,35 @@ impl InvitationInterruptedInvitationRevocation for MemoryStore {
 
 /// 1 回のロックで確かめて書くので、割り込む側は先に始めた側の確定より前に並べる。
 impl InvitationInterleavedInvitationRevocation for MemoryStore {
+    async fn revoke_invitation_with_interleaved_session_revocation(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+    ) -> Result<InterleavedWrite, StoreError> {
+        let change = revocation.into_parts().0;
+        let acting = change.acting_session();
+        let session = SessionRevocation::new(acting.session().clone(), acting.at_ms());
+        self.revoke_session(Recorded::new(session, ChangeKind::Revocation))
+            .await?;
+        let revocation = Recorded::new(change, ChangeKind::Revocation);
+        Ok(InterleavedWrite {
+            revocation_committed_first: true,
+            outcome: self.revoke_invitation(revocation).await,
+        })
+    }
+
+    async fn revoke_invitation_with_interleaved_operator_change(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+        operator: &PrincipalId,
+        change: IssuerChange,
+    ) -> Result<InterleavedWrite, StoreError> {
+        self.change_issuer(operator, change).await?;
+        Ok(InterleavedWrite {
+            revocation_committed_first: true,
+            outcome: self.revoke_invitation(revocation).await,
+        })
+    }
+
     async fn redeem_invitation_with_interleaved_invitation_revocation(
         &self,
         redemption: Recorded<InvitationRedemption>,

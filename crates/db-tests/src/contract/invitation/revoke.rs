@@ -5,18 +5,21 @@
 
 use super::InvitationReadBack;
 use super::issue::{
-    ATTEMPTS, CREATED, EXPIRES, InvitationIssueReadBack, IssuerSession, NOW, SESSION_EXPIRES,
-    contact, counts, effects_of, handle, issuance, nothing_created, prepare_admin, principal,
-    random_hex, redeem, redeemed_principal, redemption, refused, secret,
+    ATTEMPTS, CREATED, EXPIRES, InterleavedWrite, InvitationIssueReadBack, IssuerSession, NOW,
+    SESSION_EXPIRES, contact, counts, effects_of, handle, insert, issuance, nothing_created,
+    prepare_admin, principal, random_hex, redeem, redeemed_principal, redemption, refused, secret,
 };
-use super::issuer::{InvitationIssuerChange, found_unused, issue_as};
-use crate::contract::session::SessionValueHashSource;
-use crate::contract::{StoreFuture, join_all};
+use super::issuer::{InvitationIssuerChange, IssuerChange, found_unused, issue_as};
+use crate::contract::session::{
+    SessionRecoveryScopeSeed, SessionValueHashSource, seed_recovery_scope,
+};
+use crate::contract::{StoreFuture, join_all, save_retrying};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, InvitationHandle,
     InvitationRedemption, InvitationRevocation, InvitationStore, OpenInvitation, PrincipalId,
-    PrincipalRole, Recorded, Rejection, SessionId, SessionRevocation, SessionStore, StoreError,
+    PrincipalRole, Recorded, Rejection, SecretString, SessionId, SessionRevocation, SessionStore,
+    StoreError,
 };
 use std::future::Future;
 
@@ -54,6 +57,24 @@ pub trait InvitationInterleavedInvitationRevocation: Send + Sync {
         redemption: Recorded<InvitationRedemption>,
         now_ms: i64,
     ) -> impl Future<Output = Result<InterleavedRevocationRace, StoreError>> + Send;
+
+    /// 取り消しの確認の後・確定の前に、操作中のセッションの失効を確定させる。
+    ///
+    /// 確認で行をロックする保存先では、失効が待ちに入ったことを確かめてから取り消しを確定し、
+    /// `revocation_committed_first` を `false` にする。戻る時点で取り消しと失効はどちらも終わっている。
+    /// 準備の失敗は外側の `Err`。
+    fn revoke_invitation_with_interleaved_session_revocation(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send;
+
+    /// 取り消しの確認の後・確定の前に、操作した本人の失格（`change`）を確定させる。待たせる保存先の扱いは上と同じ。
+    fn revoke_invitation_with_interleaved_operator_change(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+        operator: &PrincipalId,
+        change: IssuerChange,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send;
 }
 
 /// 試験専用の、記録の書き込みで失敗させる取り消し（仮称）。既定の実装は置かない（`HOST-23`）。
@@ -74,7 +95,8 @@ pub fn revoke_cases<
         + InvitationIssueReadBack
         + InvitationReadBack
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -92,6 +114,14 @@ pub fn revoke_cases<
         Case {
             id: "SESS-38/revoke-condition",
             run: condition::<S>,
+        },
+        Case {
+            id: "SESS-38/revoke-interleaved-session-revocation",
+            run: interleaved_session_revocation::<S>,
+        },
+        Case {
+            id: "HOST-11/revoke-interleaved-operator-change",
+            run: interleaved_operator_change::<S>,
         },
         Case {
             id: "HOST-11/revoke-record-failure",
@@ -267,7 +297,8 @@ where
         + InvitationIssuerChange
         + InvitationIssueReadBack
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed,
 {
     Box::pin(async move {
         let admin = prepare_admin(store, principal(52, 1)?).await?;
@@ -282,7 +313,13 @@ where
             .await
             .map_err(|_| "setup: revoke session".to_owned())?;
         let unknown = SessionId::new(random_hex()).ok_or("session")?;
+        let scoped = prepare_admin(store, principal(52, 4)?).await?.who;
+        let recovery = insert(store, scoped.clone(), SESSION_EXPIRES).await?;
+        seed_recovery_scope(store, &recovery.id, CREATED).await?;
+        let unscoped = insert(store, scoped, SESSION_EXPIRES).await?;
         let cases = [
+            ("recovery scope", &recovery.id, &recovery.who, NOW),
+            ("no scope", &unscoped.id, &unscoped.who, NOW),
             ("revoked session", &gone.id, &gone.who, NOW),
             ("expired", &admin.id, &admin.who, SESSION_EXPIRES),
             ("other principal", &admin.id, &other, NOW),
@@ -304,9 +341,157 @@ where
                 return Err(format!("{stage}: invitation changed"));
             }
         }
+        // 認可の後に失格した操作者。セッションは残っている。
+        use IssuerChange::{Delete, Demote, RemoveRole, Suspend};
+        for (n, change) in (10u8..).zip([Suspend, Delete, Demote, RemoveRole]) {
+            let stage = format!("operator {change:?}");
+            let lost = prepare_admin(store, principal(52, n)?).await?;
+            store
+                .change_issuer(&lost.who, change)
+                .await
+                .map_err(|_| format!("{stage}: setup"))?;
+            let before = counts(store, &lost.who, &value).await?;
+            if store.revoke_invitation(recorded(&lost, &identifier)).await
+                != refused(Rejection::AlreadyConsumed)
+            {
+                return Err(format!("{stage}: not refused uniformly"));
+            }
+            if counts(store, &lost.who, &value).await? != before
+                || open_rows(store, NOW, &identifier).await?.len() != 1
+            {
+                return Err(format!("{stage}: something changed"));
+            }
+        }
         // 陽性対照: 有効なセッションなら通る。
         if store.revoke_invitation(recorded(&admin, &identifier)).await != Ok(()) {
             return Err("control: not ok".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 取り消しの途中の失効・失格の結果を確かめる。
+///
+/// 変化が先に確定したときは何も書かない。取り消しが先に並んだとき（待たせる保存先）は、取り消しと記録が 1 件だけ残る。
+async fn check_interrupted_revocation<S>(
+    store: &S,
+    operator: &IssuerSession,
+    identifier: &InvitationHandle,
+    value: &SecretString,
+    records_before: usize,
+    got: InterleavedWrite,
+    stage: &str,
+) -> Result<(), String>
+where
+    S: InvitationStore + InvitationIssueReadBack,
+{
+    let records = counts(store, &operator.who, value).await?.0;
+    let open = open_rows(store, NOW, identifier).await?.len();
+    if !got.revocation_committed_first && got.outcome == Ok(()) {
+        return if (records, open) == (records_before + 1, 0) {
+            Ok(())
+        } else {
+            Err(format!("{stage}: not revoked exactly once"))
+        };
+    }
+    if (records, open) != (records_before, 1) {
+        return Err(format!("{stage}: written after the change"));
+    }
+    let mut outcome = got.outcome;
+    if outcome == Err(StoreError::Retryable) {
+        // 何も反映しない直列化の失敗。普通の取り消しを上限つきで呼び直す。
+        outcome = save_retrying(|| store.revoke_invitation(recorded(operator, identifier))).await;
+    }
+    if outcome != refused(Rejection::AlreadyConsumed) {
+        return Err(format!("{stage}: not refused"));
+    }
+    Ok(())
+}
+
+/// 変化が効いていることを、別の招待の取り消しが拒否されることで確かめる。
+async fn change_is_in_effect<S: InvitationStore>(
+    store: &S,
+    operator: &IssuerSession,
+    other: &InvitationHandle,
+    stage: &str,
+) -> Result<(), String> {
+    if store.revoke_invitation(recorded(operator, other)).await
+        != refused(Rejection::AlreadyConsumed)
+    {
+        return Err(format!("{stage}: setup: the change is not in effect"));
+    }
+    Ok(())
+}
+
+fn interleaved_session_revocation<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssuerChange
+        + InvitationInterleavedInvitationRevocation
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let stage = "interleaved session revocation";
+        let issuer = prepare_admin(store, principal(59, 1)?).await?;
+        let operator = prepare_admin(store, principal(59, 2)?).await?;
+        let (value, identifier) = issue_as(store, &issuer, PrincipalRole::Member).await?;
+        let (_, other) = issue_as(store, &issuer, PrincipalRole::Member).await?;
+        let before = counts(store, &operator.who, &value).await?.0;
+        let got = store
+            .revoke_invitation_with_interleaved_session_revocation(recorded(&operator, &identifier))
+            .await
+            .map_err(|_| format!("{stage}: setup: interleave failed"))?;
+        check_interrupted_revocation(store, &operator, &identifier, &value, before, got, stage)
+            .await?;
+        change_is_in_effect(store, &operator, &other, stage).await
+    })
+}
+
+fn interleaved_operator_change<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssuerChange
+        + InvitationInterleavedInvitationRevocation
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        use IssuerChange::{Delete, Demote, RemoveRole, Suspend};
+        // 発行者と操作者は別の本人（同じだと、失格で招待そのものが取り消される）。
+        let issuer = prepare_admin(store, principal(61, 1)?).await?;
+        for (n, change) in (2u8..).zip([Suspend, Delete, Demote, RemoveRole]) {
+            let stage = format!("interleaved operator {change:?}");
+            let operator = prepare_admin(store, principal(61, n)?).await?;
+            // 陽性対照。操作者の状態の行を置く保存先では、割り込みがその行の書き換えになる。
+            let (_, control) = issue_as(store, &issuer, PrincipalRole::Member).await?;
+            if store.revoke_invitation(recorded(&operator, &control)).await != Ok(()) {
+                return Err(format!("{stage}: control: not ok"));
+            }
+            let (value, identifier) = issue_as(store, &issuer, PrincipalRole::Member).await?;
+            let (_, other) = issue_as(store, &issuer, PrincipalRole::Member).await?;
+            let before = counts(store, &operator.who, &value).await?.0;
+            let got = store
+                .revoke_invitation_with_interleaved_operator_change(
+                    recorded(&operator, &identifier),
+                    &operator.who,
+                    change,
+                )
+                .await
+                .map_err(|_| format!("{stage}: setup: interleave failed"))?;
+            check_interrupted_revocation(
+                store,
+                &operator,
+                &identifier,
+                &value,
+                before,
+                got,
+                &stage,
+            )
+            .await?;
+            change_is_in_effect(store, &operator, &other, &stage).await?;
         }
         Ok(())
     })

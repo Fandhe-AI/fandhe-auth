@@ -280,6 +280,9 @@ impl MemoryStore {
                         && r.serves_tokens(acting.at_ms())
                 })
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            if !issuer_holds(s, Some(acting.principal())) {
+                return Err(rejected(Rejection::AlreadyConsumed));
+            }
             let row = s
                 .invitations
                 .values_mut()

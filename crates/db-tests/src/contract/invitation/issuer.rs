@@ -289,12 +289,14 @@ where
         + SessionValueHashSource,
 {
     Box::pin(async move {
-        use IssuerChange::{Delete, Demote, Suspend};
-        let changes = [Suspend, Delete, Demote];
-        for (n, change) in (1u8..).zip(changes) {
+        use IssuerChange::{Delete, Demote, RemoveRole, Suspend};
+        let pairs = [PrincipalRole::Member, PrincipalRole::Administrator]
+            .into_iter()
+            .flat_map(|role| [Suspend, Delete, Demote, RemoveRole].map(|change| (role, change)));
+        for (n, (role, change)) in (1u8..).zip(pairs) {
             let stage = format!("interleaved {change:?}");
             let admin = prepare_admin(store, principal(42, n)?).await?;
-            let (value, _) = issue_as(store, &admin, PrincipalRole::Administrator).await?;
+            let (value, _) = issue_as(store, &admin, role).await?;
             let cut = Recorded::new(redemption(42, n, &value)?, ChangeKind::PrincipalCreation);
             let got = store
                 .redeem_invitation_with_interleaved_issuer_change(cut, NOW, &admin.who, change)
@@ -339,13 +341,14 @@ where
         + SessionValueHashSource,
 {
     Box::pin(async move {
-        use IssuerChange::{Delete, Demote, Promote, Resume, Suspend};
+        use IssuerChange::{Delete, Demote, Promote, RemoveRole, Resume, Suspend};
         let mut n = 0u8;
         for role in [PrincipalRole::Member, PrincipalRole::Administrator] {
             for (change, restore) in [
                 (Suspend, Some(Resume)),
                 (Delete, None),
                 (Demote, Some(Promote)),
+                (RemoveRole, Some(Promote)),
             ] {
                 n += 1;
                 let stage = format!("interleaved issue {change:?}");

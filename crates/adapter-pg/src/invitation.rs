@@ -132,12 +132,17 @@ const ISSUE: &str = "WITH acting AS (\
     SELECT EXISTS (SELECT 1 FROM acting), EXISTS (SELECT 1 FROM taken), \
     (SELECT count(*) FROM rec)";
 
-/// 取り消し。条件・更新・記録を 1 文で書く。消費と同じ行を取り合うので、片方だけが成功する（AUDB-15）。
+/// 取り消し。条件（操作した本人の役割と状態を含む）・更新・記録を 1 文で書く。
+/// 消費と同じ行を取り合うので、片方だけが成功する（AUDB-15）。`FOR SHARE` で失効・降格・停止と直列化する。
 const REVOKE: &str = "WITH acting AS (\
     SELECT s.row_id FROM auth_sessions s \
     JOIN session_principals p ON p.session_row_id = s.row_id \
+    JOIN principal_roles r ON r.principal_id = p.principal_id \
+    JOIN public.principal_ledger_states t ON sha256(t.principal_id) = sha256(p.principal_id) \
+    AND t.principal_id = p.principal_id \
     WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 AND s.revoked_at_ms IS NULL \
-    AND $3 < s.expires_at_ms AND s.scope = 'standard' FOR SHARE OF s), \
+    AND $3 < s.expires_at_ms AND s.scope = 'standard' AND r.role = 'administrator' \
+    AND (t.state IS NULL OR t.state = 'active') FOR SHARE OF s, r, t), \
     upd AS (UPDATE invitations SET revoked = TRUE FROM acting \
     WHERE handle = $4 AND NOT consumed AND NOT invitations.revoked RETURNING 1) \
     INSERT INTO change_records (principal_id, kind) SELECT $2, 'revocation' FROM upd";
@@ -173,6 +178,7 @@ const READ_ISSUER: &str = "SELECT issuer_principal_id FROM invitations \
 
 /// 停止・削除・降格・役割の行の削除で、発行者の未消費の招待を同じトランザクションで取り消し済みにする。
 /// 元へ戻しても取り消しは戻さない。
+/// BEFORE INSERT は、番号の古い停止のように状態の行を更新しない適用も拾う。状態の行 → 招待の順は消費と揃える。
 pub(crate) const ISSUER_LOSS_SCHEMA: &str = "\
     CREATE OR REPLACE FUNCTION revoke_invitations_of_stopped_issuer() RETURNS trigger \
     LANGUAGE plpgsql AS $$ BEGIN \
@@ -186,6 +192,18 @@ pub(crate) const ISSUER_LOSS_SCHEMA: &str = "\
     WHERE issuer_principal_id = OLD.principal_id AND NOT consumed AND NOT revoked; \
     RETURN NULL; END $$; \
     REVOKE EXECUTE ON FUNCTION revoke_invitations_of_demoted_issuer() FROM PUBLIC; \
+    CREATE OR REPLACE FUNCTION revoke_invitations_before_stop_record() RETURNS trigger \
+    LANGUAGE plpgsql AS $$ BEGIN \
+    PERFORM 1 FROM public.principal_ledger_states \
+    WHERE sha256(principal_id) = sha256(NEW.principal_id) AND principal_id = NEW.principal_id FOR UPDATE; \
+    UPDATE invitations SET revoked = TRUE \
+    WHERE issuer_principal_id = NEW.principal_id AND NOT consumed AND NOT revoked; \
+    RETURN NEW; END $$; \
+    REVOKE EXECUTE ON FUNCTION revoke_invitations_before_stop_record() FROM PUBLIC; \
+    CREATE OR REPLACE TRIGGER invitations_issuer_stop_recorded \
+    BEFORE INSERT ON public.principal_ledger_states FOR EACH ROW \
+    WHEN (NEW.state IN ('suspended', 'deleted')) \
+    EXECUTE FUNCTION revoke_invitations_before_stop_record(); \
     CREATE OR REPLACE TRIGGER invitations_issuer_stopped \
     AFTER INSERT OR UPDATE ON public.principal_ledger_states FOR EACH ROW \
     WHEN (NEW.state IN ('suspended', 'deleted')) \
@@ -695,16 +713,31 @@ impl InvitationStore for PgInvitationStore {
             if !exact {
                 return Err(StoreError::Unknown);
             }
-            let rows = sqlx::query(REVOKE)
-                .bind(session)
-                .bind(principal)
-                .bind(at_ms)
-                .bind(handle)
-                .execute(&pool)
-                .await
-                .map_err(|e| classify_sqlx(&e))?
-                .rows_affected();
-            rows_from_conditional_write(rows, 1)
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let result = async {
+                // 状態の行が無いとロックできないので、先に置く。拒否では rollback で残さない。
+                sqlx::query(ENSURE_ISSUER_STATE)
+                    .bind(&principal)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| classify_sqlx(&e))?;
+                let rows = sqlx::query(REVOKE)
+                    .bind(session)
+                    .bind(&principal)
+                    .bind(at_ms)
+                    .bind(handle)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| classify_sqlx(&e))?
+                    .rows_affected();
+                rows_from_conditional_write(rows, 1)
+            }
+            .await;
+            if let Err(e) = result {
+                let _ = tx.rollback().await;
+                return Err(e);
+            }
+            tx.commit().await.map_err(|e| classify_sqlx(&e))
         }
     }
     fn list_open_invitations(

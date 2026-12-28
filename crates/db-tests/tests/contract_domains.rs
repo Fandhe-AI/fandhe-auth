@@ -673,6 +673,20 @@ impl InvitationInterruptedInvitationRevocation for Unit {
     }
 }
 impl InvitationInterleavedInvitationRevocation for Unit {
+    fn revoke_invitation_with_interleaved_session_revocation(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRevocation>,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn revoke_invitation_with_interleaved_operator_change(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRevocation>,
+        _: &PrincipalId,
+        _: fandhe_auth_db_tests::contract::invitation::issuer::IssuerChange,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn redeem_invitation_with_interleaved_invitation_revocation(
         &self,
         _: Recorded<fandhe_auth_core::db_contract::InvitationRedemption>,

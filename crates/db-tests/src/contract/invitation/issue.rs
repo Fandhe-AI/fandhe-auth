@@ -515,7 +515,7 @@ pub(super) struct IssuerSession {
     pub(super) who: PrincipalId,
 }
 
-async fn insert<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
+pub(super) async fn insert<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
     store: &S,
     who: PrincipalId,
     expires_at_ms: i64,
