@@ -150,3 +150,20 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 - 空振りの確認（コミットしない一時の変更）: 開始の判定を 1 ms 早く締めると開始の試験が、模擬の完了の判定を 1 ms 早く締めると 1 ms 前の完了の試験が落ちた。どちらも他の 3 本は通った。
 - 結果: `cargo test -p fandhe-auth-core --lib --locked invitation` は成功 120・失敗 0・除外 1。`make lint`・`make build` は終了コード 0。`make test` は終了コード 0（成功 7,763・失敗 0・除外 405）。1 回目の `make test` は時間の上限（590 秒）で打ち切り、2 回目で完走した。`make check`・`make secret-scan` は終了コード 0。
 - 残り: 平文の走査は #1731。HTTP・実際の DB・ブラウザは対象外。`LIFE-17` は検討中のまま。模擬の合格を充足・確定に数えない（`ACPT-7`）。#8169 が閉じるまで発行の入口を公開・本番へ結線しない条件は変わらない。
+
+## 8/8（#1731）: 平文保存の走査の実行と結果
+
+`LIFE-7` の操作 (3)（全表のダンプを招待の値で走査し、平文 0 件）と `SECR-1` について、既にある走査の試験（`crates/adapter-pg/tests/storage_dump_pg.rs`。招待の分は 1/8）を流した。本番のコード・試験・契約の trait・公開 API は変えていない。spec は計画の段階で spec repo の `bfe7f4d` の `LIFE-7` の行と `05-tasks.md` の `TASK-245` を読んだ（実装の段階では読み直していない）。行のステータスは変えない（`ACPT-7`）。
+
+- 実行: 2026-12-28、対象のコミット `9f84c02ee`（差分なし）。`cargo test -p fandhe-auth-adapter-pg --locked --test storage_dump_pg -- --include-ignored --nocapture`。終了コード 0、`2 passed; 0 failed; 0 ignored`。
+- 要約（この実行の値。全種類の合計）: `exit: 0`。対照 `passed=true raw=1/1 variants=3/3 negatives=2/2`。`stages=1 needles=120283 bytes=1781649`（ダンプの全バイト）、面は `db-dump` 1 件。形の一致は Raw 0・Base64 0・Base64Url 0・Hex 0。`detail=0 wrapped=0 jwt=0 unscannable=0`。
+- 流した範囲（招待）: 1,000 件を 200 件ずつの 5 群。消費 2 群（うち 1 群は消費の後に再提示して拒否）、期限切れの拒否 1 群、手つかず 2 群。
+- 空振りでないことの根拠: 上の実行で、ダンプの表の集合がカタログと一致し、手つかずの招待 1 件の SHA-256 がダンプにあるという assert が通った。コミットしない一時の変更で、手つかずの招待 1 件の平文を使い捨ての表に入れて流すと、要約は `exit: 1`・Raw 1（他の形は 0）になり、形ごとの一致 0 件の assert で試験が落ちた（終了コード 101）。変更は戻した。
+- 検証: `make check`・`make secret-scan` は終了コード 0（`secret-scan` は 0 件）。`make test` は終了コード 0（成功 7,763・失敗 0・除外 405）。`make it-db` 全体は流していない。
+- 限界:
+  - 要約は全種類の合計で、招待だけの件数は印字されない。招待の一致 0 件は、合計が 0 件であることから言える。
+  - 値は試験側の乱数で、core の入口 `issue_and_store_invitation` が作った値ではない。
+  - 発行は既定の役割（一般）だけで、再招待（`reinvitations`）は流していない。
+  - 登録の結び付けの値（`registration_attempts.binding_sha256`）は分類が未決で、登録簿に入れていない。
+  - 組込み先のストレージの走査の代わりにならない。
+- この合格は〔仮想〕の参照実装での確かめで、`LIFE-7`・`SECR-1`・`SECR-34` を満たした・確定にしたことにはならない。親 #1723 の成果物が spec とそろうかの判定は人が行う（`ACPT-7`・`CG-2`）。#8169 が閉じるまで発行の入口を公開・本番へ結線しない条件は変わらない。
