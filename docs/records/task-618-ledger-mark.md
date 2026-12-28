@@ -111,11 +111,13 @@ DB の側に番号を 2 つ持つ（`AUDB-70`）。適用済みの番号は DB �
 ### 差分検査の記録（版の上げ）
 
 - 版を `0.0.12` から `0.0.13` に上げた。#8159（open）も `0.0.13` を使うので、先にマージされた側に合わせて上げ直しが要る。
-- 上げる前に `cargo semver-checks -p <crate> --baseline-rev cf0cc6d3b3bc01d1481547166dd50e9a2aed5274 --release-type minor`（0.52.0）を、この段の差分を載せた作業ツリー（head はコミット前で、base と同じ sha）で流した。`core` は `trait_method_added`（上の 2 操作）の 1 件、`secret`・`db-tests`・`client`・`plugin-oidc`・`adapter-pg` は 0 件。
+- `cargo semver-checks -p <crate> --baseline-rev cf0cc6d3b3bc01d1481547166dd50e9a2aed5274 --release-type minor`（0.52.0）を流した。版を上げる前は `core`・`db-tests`・`adapter-pg`（head はコミット前の作業ツリー）、版を上げた後は `secret`・`client`・`plugin-oidc`・`core`（中身は `b39307443cdf77e8f4e0a584a322cc984a2efb61` のコードと同じ）。
+- `core` は `trait_method_added`（上の 2 操作）の 1 件（上げる前後とも）。ほかの crate は 0 件。
 - `make api-diff` は道具（`cargo-public-api`）が無く未実施。版を上げた後の合格は互換を示さない。
 
 ### 残り
 
+- #1560 の呼び出し元は、`advance_confirmed_ledger_seq(last)` の戻り値が `Some(last)` でなければ（大きい値でも）今回は確かめられていないと扱う。
 - 比較と停止（#1560）、復元の検知の試験（#1561）、検知できない窓（#1562）。印の周期の内のバックアップや、番号の表を含まない一部の表だけの復元は、この番号でも見つからない。
 - 欠番があると適用済みの番号が止まり、確かめた番号も進まない（止まる側。#8145）。
 - 並行・逆順の一式（#1563）、印を追記する入口の公開（#8146）。
