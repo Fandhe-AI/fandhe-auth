@@ -37,7 +37,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the Plugin trait calls it (#7788); only tests call this"
+        reason = "crate-private until the Plugin trait calls it (#7788); called by `linked_login`, which only tests call"
     )
 )]
 

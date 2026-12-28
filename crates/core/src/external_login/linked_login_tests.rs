@@ -197,7 +197,8 @@ fn plg40_rejected_completion_never_looks_up() {
 }
 
 // PLG-40: 引き当て・結果の組み立て・根拠の照合の本番の呼び出し箇所を固定する。
-// 限界: 字句の走査で、別名の取り込み・マクロ・関数の値渡し・改行をまたぐ呼び出しは見ない。
+// 限界: 見るのは `crates/core/src` だけで、ほかの crate の呼び出しは見ない。字句の走査で、別名の取り込み・マクロ・
+// 関数の値渡し・改行をまたぐ呼び出しも見ない。
 #[test]
 fn plg40_lookup_has_one_production_call_site() {
     const CHECKS: [(&[&str], &str); 3] = [
