@@ -24,7 +24,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 35 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 36 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -65,6 +65,7 @@
 //!     phone_only_invitation: fandhe_auth_core::db_contract::PhoneOnlyInvitation::Reject,
 //!     ledger_mark_interval: std::time::Duration::ZERO,
 //!     invitation_ttl: std::time::Duration::ZERO,
+//!     outbound_timeout: std::time::Duration::ZERO,
 //! };
 //! ```
 //! 検査を通った [`ValidConfig`] は [`AuthConfig::validate`] でしか作れない（`HOST-17`）。
@@ -177,6 +178,11 @@ pub(crate) const DEFAULT_INVITATION_TTL: Duration = Duration::from_secs(24 * 60 
 /// 同じ有効期間の上限（7 日。ちょうどは受ける）。既定値より長い側も受ける（`D-2026-12-28-1` の (3)(l)）。
 pub(crate) const MAX_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// 外向き通信 1 回の打ち切り時間の既定値（10 秒。`D-2026-12-28-2`）。
+const DEFAULT_OUTBOUND_TIMEOUT: Duration = Duration::from_secs(10);
+/// 同じ時間の上限（30 秒。ちょうどは受ける。同上）。
+pub(crate) const MAX_OUTBOUND_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// 台帳の印の周期の既定値で、今は上限でもある（1 分。`AUDB-70`・`D-2026-10-17-25` の (2)）。
 ///
 /// 初期値で、本番の開始から 3 か月の後に見直す。
@@ -225,6 +231,7 @@ pub struct AuthConfig {
     phone_only_invitation: PhoneOnlyInvitation,
     ledger_mark_interval: Duration,
     invitation_ttl: Duration,
+    outbound_timeout: Duration,
 }
 
 impl AuthConfig {
@@ -233,7 +240,7 @@ impl AuthConfig {
     /// passkey の state は 5 分、保留の認可要求は 10 分、時計のずれの許容は T_skew の初期値。件数は保留の認可要求が
     /// 60,000、送信元ごとが 1,000、コードの失敗が 5 回。国の保持は 30 日、認可コードは 60 秒、RP の鍵の継続利用は
     /// 1 時間、届けるコードは 10 分、端末認可の期限と間隔は 600 秒と 5 秒、API Key は 30 日と 366 日、台帳の印の周期は 1 分。
-    /// 新しい本人への招待の有効期間は 24 時間。電話番号だけの招待は拒否。他の 8 欄は未設定
+    /// 新しい本人への招待の有効期間は 24 時間。外向き通信の打ち切りは 10 秒。電話番号だけの招待は拒否。他の 8 欄は未設定
     /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`・`OCL-25`）。
     #[must_use]
     pub fn new() -> Self {
@@ -273,6 +280,7 @@ impl AuthConfig {
             phone_only_invitation: PhoneOnlyInvitation::Reject,
             ledger_mark_interval: DEFAULT_LEDGER_MARK_INTERVAL,
             invitation_ttl: DEFAULT_INVITATION_TTL,
+            outbound_timeout: DEFAULT_OUTBOUND_TIMEOUT,
         }
     }
 
@@ -301,6 +309,26 @@ impl AuthConfig {
     #[must_use]
     pub fn invitation_ttl(&self) -> Duration {
         self.invitation_ttl
+    }
+
+    /// 外向き通信 1 回の打ち切り時間（`HOST-7`）を設定する。既定は 10 秒、上限は 30 秒。名前は仮称で人の確認待ち。
+    ///
+    /// - 本体はタイマーを持たない（`LIB-2`）。組込み先が [`OutboundHttp`](crate::outbound_http::OutboundHttp) の実装へ渡さないと効かない。
+    /// - 失効の通知の送出と公開鍵（JWKS）の取得には当てない。そちらは固定の
+    ///   [`NOTICE_AND_JWKS_TIMEOUT`](crate::outbound_http::NOTICE_AND_JWKS_TIMEOUT)。
+    /// - この関数では拒否しない。30 秒を超える値と、ミリ秒で 0 になる値は [`AuthConfig::validate`] が拒否する。
+    /// - `outbox_lease` がこの値以下の設定も拒否する（項目名は `outbox_lease`）。
+    #[must_use]
+    pub fn with_outbound_timeout(mut self, value: Duration) -> Self {
+        self.outbound_timeout = value;
+        self
+    }
+
+    /// 外向き通信 1 回の打ち切り時間（[`AuthConfig::with_outbound_timeout`]）。
+    /// 失効の通知の送出と公開鍵（JWKS）の取得には使わない。
+    #[must_use]
+    pub fn outbound_timeout(&self) -> Duration {
+        self.outbound_timeout
     }
 
     /// 再送の打ち切りの時間 R を設定する（`RVPG-30`）。長くすると識別子を持つ期間も延びる（`D-2026-12-08-7`）。
@@ -354,6 +382,7 @@ impl AuthConfig {
 
     /// outbox の貸出の期限の長さ（`AUDB-22`・`AUDB-23`）を設定する。値は組込み先が設定で渡し、既定値は無い
     /// （可用性の目標と失効の伝播の条件から決める。`HOST-17`・`HOST-19`）。
+    /// [`AuthConfig::outbound_timeout`] より長くないと検査で拒否される。
     #[must_use]
     pub fn with_outbox_lease(mut self, value: Duration) -> Self {
         self.outbox_lease = Some(value);

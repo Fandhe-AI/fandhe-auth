@@ -98,7 +98,7 @@ fn capped(field: &'static str, set: TimeSetter, base: &AuthConfig, max: Duration
 /// 時間の欄のうち、単独の範囲だけを持つもの。
 fn capped_rows() -> Vec<Row> {
     let base = complete();
-    let cases: [(&str, TimeSetter, u64); 11] = [
+    let cases: [(&str, TimeSetter, u64); 12] = [
         (
             "ledger_mark_interval",
             AuthConfig::with_ledger_mark_interval,
@@ -138,6 +138,7 @@ fn capped_rows() -> Vec<Row> {
             AuthConfig::with_invitation_ttl,
             7 * 86_400,
         ),
+        ("outbound_timeout", AuthConfig::with_outbound_timeout, 30),
     ];
     cases
         .into_iter()
@@ -307,13 +308,13 @@ fn delegated_rows() -> Vec<Row> {
             [secs(900) - NS, secs(900), secs(900) + NS],
             ("external_login_flow_ttl", TooLong),
         ),
-        row(
+        exclusive(row(
             "outbox_lease",
-            "lower",
+            "lower (> outbound timeout)",
             lease,
-            [MS + NS, MS, MS - NS],
+            [secs(10) + MS, secs(10), secs(10) - MS],
             ("outbox_lease", TooShort),
-        ),
+        )),
         row(
             "outbox_lease",
             "upper (u32 ms)",

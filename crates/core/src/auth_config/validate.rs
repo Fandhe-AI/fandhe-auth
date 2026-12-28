@@ -156,6 +156,7 @@ impl AuthConfig {
             // 列挙のどちらの値も受ける。
             phone_only_invitation: _,
             invitation_ttl: _,
+            outbound_timeout: _,
         } = self;
 
         require("max_partition", *max_partition)?;

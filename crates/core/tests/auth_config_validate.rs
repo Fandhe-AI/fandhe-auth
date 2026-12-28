@@ -177,6 +177,40 @@ fn invitation_ttl_accepts_up_to_seven_days() {
     assert_rejected(&zero, "invitation_ttl", ConfigErrorKind::TooShort);
 }
 
+/// HOST-7・`D-2026-12-28-2`: 打ち切り時間は 30 秒まで（ちょうどは受ける）。0 は拒否。
+#[test]
+fn outbound_timeout_accepts_up_to_thirty_seconds() {
+    assert_accepted(&complete().with_outbound_timeout(secs(1)));
+    assert_accepted(&complete().with_outbound_timeout(secs(30)));
+    for long in [secs(30) + NS, Duration::MAX] {
+        let config = complete().with_outbound_timeout(long);
+        assert_rejected(&config, "outbound_timeout", ConfigErrorKind::TooLong);
+    }
+    for short in [Duration::ZERO, MS - NS] {
+        let config = complete().with_outbound_timeout(short);
+        assert_rejected(&config, "outbound_timeout", ConfigErrorKind::TooShort);
+    }
+}
+
+/// `D-2026-12-28-2`: 打ち切り時間は `outbox_lease` より短い。同じ長さ以上は拒否し、貸出の項目名で報告する。
+#[test]
+fn outbound_timeout_must_be_shorter_than_the_outbox_lease() {
+    let with = |timeout, lease| {
+        complete()
+            .with_outbound_timeout(timeout)
+            .with_outbox_lease(lease)
+    };
+    let t = secs(20);
+    assert_accepted(&with(t, t + MS));
+    // 貸出の端数は 1 ms 未満を切り捨てて比べる（厳しい側）。
+    for lease in [t, t + MS - NS, t - MS, secs(1)] {
+        assert_rejected(&with(t, lease), "outbox_lease", ConfigErrorKind::TooShort);
+    }
+    // 既定の 10 秒にも当たる。
+    let default = complete().with_outbox_lease(secs(10));
+    assert_rejected(&default, "outbox_lease", ConfigErrorKind::TooShort);
+}
+
 /// HOST-20・SECR-23: 誤りは項目名と種類だけで、設定の値を出さない。
 #[test]
 fn error_does_not_carry_the_value() {
@@ -611,7 +645,7 @@ fn config_fields() -> Vec<(&'static str, &'static str)> {
 }
 
 /// HOST-19・HOST-17: 初期値から 1 欄だけを最小の単位で緩めた設定は、項目名つきで拒否する。
-/// 例外は `api_key_default_lifetime` と `invitation_ttl`。既定が境界でないので、最小の単位の増加は受理し、上限を超える値で拒否を見る。
+/// 例外は `api_key_default_lifetime`・`invitation_ttl`・`outbound_timeout`。既定が境界でないので、最小の単位の増加は受理し、上限を超える値で拒否を見る。
 /// `notice_retry_cutoff`・`change_feed_retention` は長い側に境界が無いので表に入れない（下側は `retention_relation_is_checked`）。
 #[test]
 fn initial_values_cannot_be_loosened() {
@@ -691,6 +725,12 @@ fn initial_values_cannot_be_loosened() {
         (
             "invitation_ttl",
             c().with_invitation_ttl(DAY * 7 + NS),
+            TooLong,
+        ),
+        // 打ち切り時間も既定が上限でないので、上限（30 秒）を超える値にする。
+        (
+            "outbound_timeout",
+            c().with_outbound_timeout(secs(30) + NS),
             TooLong,
         ),
         // 秒の整数だけを受ける欄は 1 秒ずらす。
@@ -885,6 +925,7 @@ fn every_field_has_a_rejected_setting() {
         ),
         ("api_key_max_lifetime", c().with_api_key_max_lifetime(zero)),
         ("invitation_ttl", c().with_invitation_ttl(zero)),
+        ("outbound_timeout", c().with_outbound_timeout(zero)),
     ];
     let mut listed: Vec<&str> = rejected.iter().map(|(name, _)| *name).collect();
     fields.sort_unstable();

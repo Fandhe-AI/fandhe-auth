@@ -34,6 +34,8 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     let touch = config.session_touch_interval();
     let state = config.passkey_state_ttl();
     let pending = config.pending_authz_ttl();
+    let lease = require("outbox_lease", config.outbox_lease())?;
+    let outbound = config.outbound_timeout();
     let assertion = require(
         "client_assertion_max_lifetime",
         config.client_assertion_max_lifetime(),
@@ -54,6 +56,8 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
         config.invitation_ttl(),
         super::MAX_INVITATION_TTL,
     )?;
+    // 外向き通信の打ち切りも既定値（10 秒）より長い上限を持つ（30 秒。`D-2026-12-28-2`）。
+    within("outbound_timeout", outbound, super::MAX_OUTBOUND_TIMEOUT)?;
     // 上限は各行の初期値で、緩める側は受けない（`SESS-19`・`SESS-20`・`SESS-39`・`PKEY-12`・`OPRV-24`）。
     within(
         "session_idle_timeout",
@@ -102,6 +106,8 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     at_least("change_feed_retention", feed, partition)?;
     at_least("pending_authz_ttl", pending, state)?;
     longer_than("session_idle_timeout", idle, touch)?;
+    // 貸出の期限は、外向き通信の打ち切りより長い（`D-2026-12-28-2`）。
+    longer_than("outbox_lease", lease, outbound)?;
     at_least("rp_iat_future_tolerance", tolerance, config.clock_skew())?;
     // 今の範囲では破れないが、行が求める式なので残す（`IDLK-22`）。
     at_least("first_passkey_grant_ttl", grant, state)

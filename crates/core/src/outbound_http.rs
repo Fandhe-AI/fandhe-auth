@@ -14,7 +14,9 @@
 //!
 //! この段で持たないもの（受け先）:
 //! - `dyn` での持ち方（`D-2026-11-21-8` の D7）: `TASK-714`
-//! - 応答の大きさの上限・打ち切り時間の値（`HOST-17` の設定。未決）
+//! - 応答の大きさの上限の値（未決）
+//! - タイマー: 打ち切りは実装が行う。時間は [`NOTICE_AND_JWKS_TIMEOUT`] か
+//!   [`AuthConfig::outbound_timeout`](crate::auth_config::AuthConfig::outbound_timeout)（`LIB-2`）
 //!
 //! 要求・応答には client secret・認証コード・トークン等が載りうるため、ヘッダの値と本文は秘密値の型で持つ
 //! （`SECR-10`・`SECR-30`）。`Debug` は値を出さず、`Display`・`Serialize` は実装しない（`SECR-11`・`SECR-12`・`SECR-17`）。
@@ -33,12 +35,19 @@ mod scope_contract_tests;
 
 use std::fmt;
 use std::future::Future;
+use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
 pub use allowlist::{OutboundAllowlist, OutboundAllowlistError};
 pub use connection::ConnectionOutbound;
 pub use resolution::check_plugin_resolution;
+
+/// 失効の通知の送出と公開鍵（JWKS）の取得の打ち切り時間（2 秒。固定。`D-2026-12-28-4`）。名前は仮称で人の確認待ち。
+///
+/// この 2 つには [`AuthConfig::outbound_timeout`](crate::auth_config::AuthConfig::outbound_timeout) を当てない。
+/// 設定をこの値より短くしても、この値のままにしている（仮置き。未決で人の確認待ち）。
+pub const NOTICE_AND_JWKS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 要求の方法。`#[non_exhaustive]`（後から足せる）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,7 +276,11 @@ impl std::error::Error for OutboundError {}
 /// 1. 信頼する CA は設定で渡されたものだけにし、OS のストアを使わない。検証を緩める口を持たない。
 /// 2. リダイレクトを追わない。`Location` の宛先へ送らず、3xx は受けた状態のまま `Ok` で 1 回だけ返す（〔提案〕）。
 ///    絞った口 [`ConnectionOutbound`] は、この 3xx を [`OutboundError::Redirected`] にする。
-/// 3. 呼び出しごとの打ち切り時間を持ち、超えたら [`OutboundError::Timeout`] を返す（値は設定。`HOST-17`）。
+/// 3. 呼び出しごとの打ち切り時間を持ち、超えたら [`OutboundError::Timeout`] を返す（`HOST-17`）。時間は用途で分け、
+///    本体は渡さないので、組込み先が実装に持たせないと効かない:
+///    - 失効の通知の送出と公開鍵（JWKS）の取得: [`NOTICE_AND_JWKS_TIMEOUT`]。
+///    - ほかの外向き通信: [`AuthConfig::outbound_timeout`](crate::auth_config::AuthConfig::outbound_timeout)。
+///    - 打ち切り時間は実装が持つので、JWKS の取得に渡す口と、コード交換などに渡す口は別に作る。
 /// 4. Plugin に渡す口は接続ごとの許可リストで絞る（`HOST-7` の (4)・`HOST-8`。型は [`OutboundAllowlist`]、絞った口は [`ConnectionOutbound`]）。
 /// 5. Plugin に渡す口は、許可リストとは独立に、ループバック・リンクローカル・私設のアドレス・
 ///    クラウドのメタデータの宛先へ送らない（`HOST-8` の原文はここまで。(4) は書き手の追加の提案）。
