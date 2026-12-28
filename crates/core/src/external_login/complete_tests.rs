@@ -70,14 +70,14 @@ const _: () = {
 
 /// 呼ばれた段の記録。
 #[derive(Default)]
-struct Log(Mutex<Vec<&'static str>>);
+pub(super) struct Log(Mutex<Vec<&'static str>>);
 
 impl Log {
-    fn push(&self, step: &'static str) {
+    pub(super) fn push(&self, step: &'static str) {
         self.0.lock().unwrap().push(step);
     }
 
-    fn take(&self) -> Vec<&'static str> {
+    pub(super) fn take(&self) -> Vec<&'static str> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 }
@@ -108,8 +108,8 @@ enum Broken {
     Nonce,
 }
 
-struct Env {
-    log: Log,
+pub(super) struct Env {
+    pub(super) log: Log,
     bind: MapPort,
     nonces: MapNoncePort,
     cipher: MapCipher,
@@ -132,7 +132,7 @@ struct Env {
 }
 
 impl Env {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let (connections, plugins) = oidc_setup();
         let secret = SecretString::new((6 * 7).to_string());
         Self {
@@ -192,7 +192,7 @@ impl Env {
     }
 
     /// 開始して保存する。開始の口はログイン以外を拒否するので、目的は保存の前に差し替える〔仮想〕。
-    fn start_for(&self, flow: &str, purpose: FlowPurpose) -> BeginOutcome {
+    pub(super) fn start_for(&self, flow: &str, purpose: FlowPurpose) -> BeginOutcome {
         let mut out = self.begin(flow);
         out.flow_state.purpose = purpose;
         self.save(&out);
@@ -203,14 +203,15 @@ impl Env {
         *self.broken.lock().unwrap() == Some(port)
     }
 
-    fn start(&self) -> BeginOutcome {
+    pub(super) fn start(&self) -> BeginOutcome {
         self.start_for("flow-1", FlowPurpose::Login)
     }
 
-    fn call<'a>(
+    /// 入口へ渡す要求と口の束ね。
+    pub(super) fn parts<'a>(
         &'a self,
         call: &'a Call<'a>,
-    ) -> impl Future<Output = Result<AcceptedLogin, CompleteError>> + Send + 'a {
+    ) -> (CompleteRequest<'a>, CompletePorts<'a, Self, Self, Self>) {
         let request = CompleteRequest {
             state: call.state,
             binding: call.binding.as_ref(),
@@ -230,6 +231,14 @@ impl Env {
             connections: &self.connections,
             plugins: &self.plugins,
         };
+        (request, ports)
+    }
+
+    fn call<'a>(
+        &'a self,
+        call: &'a Call<'a>,
+    ) -> impl Future<Output = Result<AcceptedLogin, CompleteError>> + Send + 'a {
+        let (request, ports) = self.parts(call);
         complete_external_login(request, ports, async move |matched| {
             // 続きが非同期で待っても、入口の future は `Send` のまま（戻り値の型が確かめる）。
             YieldOnce(false).await;
@@ -295,7 +304,7 @@ impl CodeVerifierCipherPort for Env {
     }
 }
 
-struct Call<'a> {
+pub(super) struct Call<'a> {
     state: &'a SecretString,
     binding: Option<BrowserBinding>,
     connection: ConnectionId,
@@ -304,7 +313,7 @@ struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
-    fn good(state: &'a SecretString) -> Self {
+    pub(super) fn good(state: &'a SecretString) -> Self {
         Self {
             state,
             binding: Some(BrowserBinding::new(SecretString::new(BINDING.to_string()))),
@@ -457,12 +466,12 @@ fn plg40_positive_control_runs_every_step_in_order() {
 }
 
 /// 1 段だけを失敗させる設定と、期待する内部の理由・呼ばれる段の数。
-struct Case {
-    name: &'static str,
-    purpose: FlowPurpose,
-    setup: fn(&Env),
-    call: fn(&mut Call<'_>),
-    want: R,
+pub(super) struct Case {
+    pub(super) name: &'static str,
+    pub(super) purpose: FlowPurpose,
+    pub(super) setup: fn(&Env),
+    pub(super) call: fn(&mut Call<'_>),
+    pub(super) want: R,
     steps: usize,
 }
 
@@ -478,7 +487,7 @@ fn case(name: &'static str, want: R, steps: usize) -> Case {
 }
 
 /// 消費の後で拒否する全ての場合。
-fn rejections() -> Vec<Case> {
+pub(super) fn rejections() -> Vec<Case> {
     let disabled = |env: &Env| {
         env.status.set(Answer::Status(ConnectionStatus::Disabled));
     };

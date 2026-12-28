@@ -161,3 +161,53 @@ Plugin が返す `ExternalAssertion`（`crates/core/src/external_assertion.rs`�
 | 成功の結果の型が許可を含まない | `plg_18_result_has_only_user_and_evidence` | 未記入 |
 | 判定が分離している | `assert_not_impl!`・`plg_18_constructor_takes_no_permission` | 未記入 |
 | 試験が通る | PR の検証の欄 | 未記入 |
+
+## 3/6 連結のない外部 Identity で本人なしを返す（#5478）
+
+3 章の規則 2・4・5・6 の実装の記録。名前・置き場はすべて仮称で〔提案〕、判定は人が行う（`ACPT-7`・`CG-2`）。
+この節があることは `PLG-19`・`PLG-40` を満たしたことを意味しない。
+
+### 置いたもの
+
+- `complete_linked_login`（`crates/core/src/external_login/linked_login.rs`。crate 内）。完了の入口を流し、照合の印の
+  内側で `identity_key` を導いて `IdentityLinkStore::find_linked_principal` で引き当てる。
+- 受ける保存の口は `IdentityLinkStore` だけで、呼ぶのは引き当てだけ。本人・連結・セッション・許可は作らない。
+- 引き当ての失敗は種別によらず `DependencyUnavailable` で拒否し、本人なしに畳まず再試行しない。`state` は消費済みのまま。
+- 書き込みが無いので、`finish` の中の作成を 1 つの原子的な操作にする件は、作成を足す後の段へ残る。
+
+### 安全側の選択（人が変えられる）
+
+- 停止・無効な本人の扱い: core に本人の状態の型が無く、この段では判定できない。`Linked` は連結があることだけを表し、
+  ログインの成立ではない。本人なしに畳まず、セッションは確立しない（`TODO(TASK-267)`）。`IDLK-11` は満たしていない。
+- 本人なしの側に外部 Identity を持たせない（2/6 の形のまま）。
+
+### 試験と検出力の確認
+
+| 試験（`linked_login_tests`） | 固定すること |
+| --- | --- |
+| `plg19_unlinked_identity_yields_no_linked_user_and_writes_nothing`・`plg19_repeated_logins_stay_unlinked` | 本人なし、書き込み 0 回 |
+| `idlk2_linked_identity_yields_the_principal` | 連結ありの本人、鍵の 3 要素 |
+| `plg19_lookup_failure_is_not_no_linked_user` | 失敗を本人なしに畳まない |
+| `plg40_rejected_completion_never_looks_up` | 入口の拒否では引き当てない |
+| `plg40_lookup_has_one_production_call_site` | 本番の呼び出し箇所（字句の走査） |
+
+検出力は 2026-12-28 に手元で確かめ、変更は戻した。次の 3 つの変更で、それぞれ対応する試験 1 件が落ちた。
+引き当ての誤りを `.ok().flatten()` に変える（失敗の試験）、引き当てた値を捨てて `None` を渡す（連結ありの試験）、
+別のファイルに `.find_linked_principal(` の呼び出しを足す（走査の試験）。
+
+セキュリティの確認は実装の担当の自己点検だけで、`security-auditor` は通していない。
+
+### 残り
+
+- 停止・無効な本人の拒否（`TASK-266`・`TASK-267`）と、本人・連結・セッション・許可の作成（`TASK-752`・`TASK-756`・`TASK-759`）。
+- セッションの確立をつなぐ段で、`ActiveAuthentication::Absent` を渡すことを確かめる。
+- 契約テスト・変異の検知は 4/6（#5479）、負の試験の網羅は 5/6（#5480）。
+- 5 章のうち、停止・無効な本人の扱いと、本人なしに外部 Identity を持たせるかは未定のまま。
+
+### 受け入れ条件との対応
+
+| 条件（#5478） | 該当 | 人の判定 |
+| --- | --- | --- |
+| 連結が無いとき本人が作られないことの試験が通る | `plg19_*` の 2 件（書き込み 0 回） | 未記入 |
+| 結果が本人なしを示す | `plg19_unlinked_identity_yields_no_linked_user_and_writes_nothing` | 未記入 |
+| `PLG-19` に沿う | 上の表の試験 | 未記入 |
