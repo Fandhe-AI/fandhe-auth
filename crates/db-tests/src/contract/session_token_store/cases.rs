@@ -28,6 +28,10 @@ const NOT_KEPT: &str = "a store made while held was not complete after the drop"
 const NO_MARK: &str = "no mark remained after concurrent begins";
 /// 同時の保存が 2 回以上成立したか、誤りが無いのに成立していないときの理由。
 const NOT_ONCE: &str = "concurrent stores were not accepted once";
+/// 何も書かれていないのに、同時の保存の片方が不成立を返したときの理由。
+const REFUSED_UNWRITTEN: &str = "a concurrent store was refused although nothing was written";
+/// `Err` の保存が何も書かずに印を解いたときの理由。
+const FAILED_CLEARED: &str = "failed concurrent stores cleared the mark";
 /// 同時の保存の後の記録が、書き込みうる側の組でないときの理由。
 const NOT_WINNING: &str = "concurrent stores did not keep only the winning tokens";
 /// 2 つ目の取得が、保持中に誤りで終わったときの理由。
@@ -149,13 +153,22 @@ fn the_exclusion_is_shared_between_instances<E: SessionTokenStoreEnvironment>(
 
 type Call<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
+/// 2 つの口に分けて同時に呼ぶ（口ごとの lock では直列にならない形を落とす）。重なるかは保存先と
+/// 進める関数によるので、実際の保存先では重ならない回がありうる。
 /// `Err` の開始は印を残すことも残さないこともあるので、印の有無は順の開始で確かめる。
 fn only_one_begin_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
+    let other = records.open()?;
     let observed = store.generation(First)?;
-    let calls = (0..8)
-        .map(|_| -> Call<'_, _> { Box::pin(store.store.begin_refresh(store.key(First), observed)) })
+    let before = store.snapshot(First)?;
+    let calls = [&store, &other]
+        .into_iter()
+        .cycle()
+        .take(8)
+        .map(|port| -> Call<'_, _> {
+            Box::pin(port.store.begin_refresh(port.key(First), observed))
+        })
         .collect();
     let got = cx.drive.run(join_all(calls), 8).ok_or(SLOW)?;
     let current = got
@@ -173,13 +186,18 @@ fn only_one_begin_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outco
         "concurrent begins did not yield exactly one mark",
     )?;
     if current == 0 {
-        match store.begin(First, observed)? {
-            StoredRefresh::Unresolved => return Ok(()),
-            StoredRefresh::Current { .. } => {}
-            _ => return Err(NO_MARK.into()),
-        }
+        let next = store.begin(First, observed)?;
+        let marked = matches!(
+            next,
+            StoredRefresh::Unresolved | StoredRefresh::Current { .. }
+        );
+        ensure(marked, NO_MARK)?;
     }
-    store.unresolved(First, observed, NO_MARK)
+    store.unresolved(First, observed, NO_MARK)?;
+    ensure(
+        store.snapshot(First)? == before,
+        "concurrent begins changed the record",
+    )
 }
 
 fn begin_judges_in_order<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
@@ -317,6 +335,7 @@ fn mark_numbers_are_not_reused<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) 
 fn only_one_store_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
+    let other = records.open()?;
     let base = store.generation(First)?;
     let next = base.saturating_add(1);
     let last = base.saturating_add(2);
@@ -337,14 +356,15 @@ fn only_one_store_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outco
     // 古い世代の遅れた保存は、進行中の送信の印を消さない。
     refused("a late store was accepted")?;
     store.unresolved(First, next, "a late store cleared the mark")?;
-    // 違う組を同時に渡し、書き込んだ側の組が残ることを見る。`Err` の保存は、確定していることも
+    // 違う組を 2 つの口から同時に渡し、書き込んだ側の組が残ることを見る。`Err` の保存は、確定していることも
     // 何も書いていないこともある。
     let numbers = [11, 21];
     let tokens = numbers.map(|number| records.values.renewed(number));
     let calls = tokens
         .iter()
-        .map(|tokens| -> Call<'_, _> {
-            Box::pin(store.store.store_renewed(store.key(First), next, tokens))
+        .zip([&store, &other])
+        .map(|(tokens, port)| -> Call<'_, _> {
+            Box::pin(port.store.store_renewed(port.key(First), next, tokens))
         })
         .collect();
     let got = cx.drive.run(join_all(calls), 2).ok_or(SLOW)?;
@@ -354,23 +374,30 @@ fn only_one_store_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outco
         .filter(|(_, r)| matches!(r, Ok(StoreRenewed::Stored)))
         .collect();
     ensure(accepted.len() <= 1, NOT_ONCE)?;
-    let record = store.snapshot(First)?;
-    let kept = |number| record == Seen::valid(last, number);
-    if let Some(&(winner, _)) = accepted.first() {
-        ensure(kept(winner), NOT_WINNING)?;
-    } else {
+    let mut record = store.snapshot(First)?;
+    if accepted.is_empty() {
         ensure(got.iter().any(|r| r.is_err()), NOT_ONCE)?;
         if record == Seen::valid(next, 10) {
             // どちらも書いていないなら、条件は成り立っていたので、不成立を返せない。
-            ensure(got.iter().all(|r| r.is_err()), NOT_ONCE)?;
-            return store.unresolved(First, next, "failed concurrent stores cleared the mark");
+            ensure(got.iter().all(|r| r.is_err()), REFUSED_UNWRITTEN)?;
+            // `Err` の保存は遅れて確定しうる。開始が不成立なら読み直して照らす。
+            match store.begin(First, next)? {
+                StoredRefresh::Unresolved => return Ok(()),
+                StoredRefresh::Superseded => record = store.snapshot(First)?,
+                _ => return Err(FAILED_CLEARED.into()),
+            }
         }
-        let written = numbers.into_iter().zip(&got);
-        ensure(
-            written.filter(|(_, r)| r.is_err()).any(|(n, _)| kept(n)),
-            NOT_WINNING,
-        )?;
     }
+    let mut written = numbers.into_iter().zip(&got);
+    let kept = written.any(|(number, r)| {
+        // 成立した側があればその側、無ければ `Err` の側の組だけが残れる。
+        let may_write = match accepted.first() {
+            Some(&(winner, _)) => number == winner,
+            None => r.is_err(),
+        };
+        may_write && record == Seen::valid(last, number)
+    });
+    ensure(kept, NOT_WINNING)?;
     store.mark(First, last, "concurrent stores left a mark in place")?;
     Ok(())
 }

@@ -11,7 +11,8 @@
 //!
 //! `Err` の呼び出しは、効き（印・書き込み）が残ることも残らないこともあるとして照らす（型の doc。
 //! この照らし方は Claude の読み）。同時の開始と保存は、成立を返すのが多くて 1 件で、`Err` があれば
-//! 0 件も通し、後の記録で確かめる。
+//! 0 件も通し、後の記録で確かめる。同時の呼び出しは 2 つの口に分けるが、重なるかは保存先と進める
+//! 関数によるので、実際の保存先では重ならない回がありうる（その回は、口ごとの lock だけの実装も通る）。
 
 use std::fmt;
 use std::io::Write;
@@ -286,7 +287,8 @@ pub fn session_token_store<E: SessionTokenStoreEnvironment>(
 }
 
 /// 割り込みの総当たり 3 件を流して報告を返す。poll の回数で進むので、模擬専用。
-/// `Err` で返った呼び出しは、実行した場合と実行しない場合の両方と照らす。
+/// `Err` で返った呼び出しは、実行した場合と実行しない場合の両方と照らす。後の呼び出しで確定する
+/// 形は通さない。
 pub fn session_token_store_interleaved_report<E: SessionTokenStoreEnvironment>(
     implementation: &'static str,
     environment: &E,
@@ -295,7 +297,8 @@ pub fn session_token_store_interleaved_report<E: SessionTokenStoreEnvironment>(
 }
 
 /// 割り込みの総当たり 3 件を流し、問題があれば試験を失敗させる（模擬専用）。
-/// `Err` で返った呼び出しは、実行した場合と実行しない場合の両方と照らす。
+/// `Err` で返った呼び出しは、実行した場合と実行しない場合の両方と照らす。後の呼び出しで確定する
+/// 形は通さない。
 ///
 /// # Panics
 ///

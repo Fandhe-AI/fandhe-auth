@@ -95,8 +95,9 @@ impl std::fmt::Debug for StoredRecord {
 /// 守る条件（型では保証できない）:
 /// - [`open`](Self::open) の 2 つの口は、接続の束・プロセス内の写し・lock の表を共有しない。`clone` を
 ///   返さない。共有するのは保存先だけ。
-/// - 口の [`SessionLock::acquire`](fandhe_auth_client::refresh_coalesce::shared::SessionLock::acquire) に待ちの時間切れがあるなら、応答の上限の 4 倍より長くする
-///   （短いと、排他のケースが「待ちが誤りで終わった」で落ちる）。待たずにすぐ `Err` を返す取得は対象外。
+/// - 口の [`SessionLock::acquire`](fandhe_auth_client::refresh_coalesce::shared::SessionLock::acquire)・開始・保存・`generation` と、環境の失効・読み戻しに待ちの時間切れが
+///   あるなら、応答の上限の 4 倍より長くする（短いと、排他のケースや保持中に別の口から呼ぶケースが、
+///   待ちが誤りで終わって落ちる）。待たずにすぐ `Err` を返す取得は対象外。
 /// - ケースは、開始と、印が合う解放がアクセストークンを変えないこと、失効した記録の値を変えられるのが
 ///   失効の操作（[`revoke`](Self::revoke)）と再ログイン（[`login_again`](Self::login_again)）だけで
 ///   あることも見る。

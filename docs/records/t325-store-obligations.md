@@ -29,7 +29,7 @@ Provider の口は別の口で、ここに含めない。
 | 失効した記録は世代によらず `Missing`・`Superseded`（印を付けて残す作りでも） | BeginIgnoringRevocation、SupersededBeforeMissing、StoreIgnoringRevocation、StoreRevivesRevoked、片枝（開始・保存の失効の戻り値）、写し（有無） | |
 | 失効で消すときも世代を進め、前の世代に戻さない | RevokeKeepsGeneration、LoginKeepsGeneration、片枝（失効・再ログインの世代） | 失効の重ねがけ（文から決まらない） |
 | 世代の読み取りは排他の取得と同じ最新の記録を読む | GenerationHiddenUntilUnlock、GenerationIgnoringKey、写し（世代） | 時間で追いつく複製 |
-| 読み取りと保存は、排他を条件の代わりにせず、それぞれ 1 つの原子的な操作 | 割れ方の表の包み、プロセス内の lock の 16 形 | poll の境目以外、割り込みが 2 か所要る形 |
+| 読み取りと保存は、排他を条件の代わりにせず、それぞれ 1 つの原子的な操作 | 割れ方の表の包み、プロセス内の lock の 16 形。公開の 26 件でも落ちるのは SplitBegin、BeginMarksAfterCheck（begin is unique）、SplitStore、SplitStoreHidesTheSecondWrite、StoreRechecksOnlyPresence、StoreBumpsAfterRefresh（store is unique）、StoreWritesRefreshAfterGeneration。ほかの 9 形は模擬専用の総当たりだけ（下の追記） | 実際の保存先で同時の呼び出しが重ならない回、poll の境目以外、割り込みが 2 か所要る形 |
 | 印は全インスタンスが見る共有の記録に持つ | RecordPerInstance、写し（印）、保持中の書き込みを見せない模擬（held mark） | 別のプロセス、行の lock で別の口が待つ形（確かめられないと数える） |
 | 印が解けるのは世代を進める書き換えと解放だけ | ReleaseOnAcquire、SupersededBeginClearsMark、RefusedStoreClearsMark | 試した経路（取得・解放・不成立の開始と保存・巻き戻し・時間）以外で解く形（読み取りの口、ログ書き込みなど） |
 | 世代を進める書き換えは同じ原子的な操作で印を消す | StoreKeepsMark、LoginKeepsMark、StoreClearsMarkAfterWriting | 失効・再ログインの側の途中の状態 |
@@ -73,3 +73,13 @@ Provider の口は別の口で、ここに含めない。
 同時の開始の勝者がちょうど 1 件という条件を改めた。`begin_refresh` の doc は「`Err` のときは印が残っていてもよい」とするので、印を置いた側が `Err` を返す実装を不合格にしていた。`Current` は多くて 1 件とし、0 件は `Err` があるときだけ通す。その後の順の開始が印を置けた場合も含め、次の順の開始が `Unresolved` であることを見る。同時の保存も、`store_renewed` の doc が確定の分からない失敗を `Err` にするので、`Stored` が 0 件でも、`Err` の側の組が書かれたか、全部が `Err` で何も書かず印が残る形を通す。`Stored` が 2 件、`Err` の無い 0 件、不成立を返した側があるのに何も書かれていない形は不合格。割り込みの総当たり（開始・保存・解放）は、`Err` の呼び出しを「実行して返り値を捨てる」か「実行しない」のどちらかと一致すればよい。順の呼び出し（`shared mark` を含む）の `Err` は、今までどおり不合格。どれも型の doc の文に合わせた Claude の読み。
 
 通す形の模擬は LosingBeginReturnsError、WinningBeginReturnsError、ContendedBeginsAllFail（不合格の側から移した）、WinningStoreReturnsError、ContendedStoresAllFail。足した陰性の模擬は LosingBeginClearsMarkAndFails、BeginStopsMarkingAfterContention、ContendedStoresWriteAndFail。対照表は 100 種類（模擬〔モック〕。CG-2）。
+
+## 追記（2026-12-28。#8181 の独立の監査の指摘）
+
+同時の開始と保存を 2 つの口に分けた。口ごとの lock だけで直列にする形（上の表の 6 形）が公開の 26 件でも落ちる。重なるかは保存先と進める関数によるので、実際の保存先では重ならない回がありうる。同時の開始の前後で記録が変わらないこと（FailingBeginWritesRefresh、FailingBeginWritesAccessToken）、`Err` の保存が印だけを解く形（ContendedStoresClearMarkAndFail）、何も書かれていないのに不成立を返す形（RefusesAlthoughNothingWasWritten）を見る。`Err` の保存が遅れて確定する形（FailedStoresCommitLate）は公開の 26 件を通す（総当たりは通さないので流さない）。対照表は 104 種類。
+
+公開の 26 件を通り、模擬専用の 3 件でだけ落ちる対照は次のとおり。どれも 2 者が同じ refresh を送りうる形で、違う操作（保存と開始、解放と開始など）が決まった所で割り込むことが要る。公開のケースが同時に出すのは同じ操作どうし（開始どうし・保存どうし）だけなので、見ていない。
+
+- 開始: BeginChecksRecordBeforeWaiting、BeginReadsRefreshAfterWaiting、BeginTakesNumberEarly、共有の lock の外で先に記録を読む形（`Gated::reading_before_the_lock`）
+- 保存が印を別の操作で消す: StoreClearsMarkBeforeWriting、StoreClearsMarkAfterWriting、StoreClearsMarkAgainLater
+- 解放: SplitRelease、SplitReleaseAfterWaiting、SplitReleaseRechecksGeneration

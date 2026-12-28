@@ -252,6 +252,16 @@ pub(super) enum Fault {
     WinningStoreReturnsError,
     /// 同時の保存の全部が、条件を見ずに書いて `Err` を返す。
     ContendedStoresWriteAndFail,
+    /// 同時の開始で負けた側が、refresh を表にある別の値にして `Err` を返す。
+    FailingBeginWritesRefresh,
+    /// 同時の開始で負けた側が、アクセストークンを別の値にして `Err` を返す。
+    FailingBeginWritesAccessToken,
+    /// 同時の保存の全部が `Err` になり、1 件が次の開始の前に確定する（契約の内の別の形）。
+    FailedStoresCommitLate,
+    /// 同時の保存の全部が、何も書かずに印を解いて `Err` を返す。
+    ContendedStoresClearMarkAndFail,
+    /// 同時の保存の片方が `Err`、もう片方が、何も書かれていないのに不成立を返す。
+    RefusesAlthoughNothingWasWritten,
     /// 保持中の排他の取得が、自分の時間切れで `Err` になる。
     WaitTimesOutWithError,
 }
@@ -281,12 +291,22 @@ pub(super) struct Subject {
     inserted: AtomicBool,
     /// 排他の解放で戻すアクセストークン。
     uncommitted: Uncommitted,
+    /// 同時の呼び出しの重なりを数える欄。口の間で共有する。
+    overlap: Arc<Overlap>,
+}
+
+#[derive(Default)]
+struct Overlap {
     /// 進行中の開始の数。
     beginning: AtomicUsize,
     /// 進行中の保存の数。
     storing: AtomicUsize,
     /// 開始が印を置かなくなった。
     stopped_marking: AtomicBool,
+    /// 次の開始で確定する、`Err` を返した保存の（key・世代・refresh）。
+    late: Mutex<Option<(u32, u64, RefreshId)>>,
+    /// 同時の保存で、もう 1 件が先に返った。
+    refused: AtomicBool,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -320,9 +340,7 @@ impl Subject {
             logged_in: AtomicBool::new(false),
             inserted: AtomicBool::new(false),
             uncommitted: Uncommitted::default(),
-            beginning: AtomicUsize::new(0),
-            storing: AtomicUsize::new(0),
-            stopped_marking: AtomicBool::new(false),
+            overlap: Arc::default(),
         }
     }
 
@@ -459,6 +477,7 @@ impl Probe for Subject {
     fn second_instance(&self) -> Self {
         let [first, second] = self.initial;
         let mut other = Subject::new(self.fault, first, second);
+        other.overlap = Arc::clone(&self.overlap);
         if !self.is(Fault::RecordPerInstance) {
             other.lock = self.lock.clone();
             other.placed = Arc::clone(&self.placed);
@@ -579,6 +598,9 @@ impl SessionTokenStore<u32> for Subject {
         } else {
             observed
         };
+        if let Some((key, observed, next)) = locked(&self.overlap.late).take() {
+            self.lock.store_if(key, observed, next);
+        }
         let split = self.is(Fault::SplitBegin);
         let was_marked = split && self.lock.is_marked(key);
         let read_early = (self.is(Fault::BeginChecksRecordBeforeWaiting)
@@ -587,20 +609,20 @@ impl SessionTokenStore<u32> for Subject {
         let unmarked = self.matches(key, observed) && !self.lock.is_marked(key);
         let number = self.lock.mark_count(key) + 1;
         let early = self.lock.read(key);
-        let earlier = self.beginning.fetch_add(1, Ordering::SeqCst);
+        let earlier = self.overlap.beginning.fetch_add(1, Ordering::SeqCst);
         // 正しい向きでも原子的な操作の前に 1 回譲り、交錯のケースが割り込めるようにする。
         yield_once().await;
-        let pending = self.beginning.fetch_sub(1, Ordering::SeqCst);
+        let pending = self.overlap.beginning.fetch_sub(1, Ordering::SeqCst);
         let contended = earlier > 0 || pending > 1;
         if self.is(Fault::ContendedBeginsAllFail) && contended {
             return Err(MockError);
         }
         if self.is(Fault::BeginStopsMarkingAfterContention) {
             if contended {
-                self.stopped_marking.store(true, Ordering::SeqCst);
+                self.overlap.stopped_marking.store(true, Ordering::SeqCst);
                 return Err(MockError);
             }
-            if self.stopped_marking.load(Ordering::SeqCst)
+            if self.overlap.stopped_marking.load(Ordering::SeqCst)
                 && self.matches(key, observed)
                 && !self.lock.is_marked(key)
             {
@@ -697,6 +719,17 @@ impl SessionTokenStore<u32> for Subject {
                     && self.lock.mark_count(key) + 1 != number
                 {
                     return Err(MockError);
+                }
+                if matches!(other, StoredRefresh::Unresolved) && contended {
+                    if self.is(Fault::FailingBeginWritesRefresh) {
+                        self.lock.set_refresh(key, self.lock.read(key).other());
+                        return Err(MockError);
+                    }
+                    if self.is(Fault::FailingBeginWritesAccessToken) {
+                        self.lock
+                            .set_access(key, self.lock.read(key).other().access());
+                        return Err(MockError);
+                    }
                 }
                 if self.is(Fault::LosingBeginClearsMarkAndFails)
                     && matches!(other, StoredRefresh::Unresolved)
@@ -844,15 +877,33 @@ impl SessionTokenStore<u32> for Subject {
                 Fault::ContendedStoresAllFail
                     | Fault::WinningStoreReturnsError
                     | Fault::ContendedStoresWriteAndFail
+                    | Fault::FailedStoresCommitLate
+                    | Fault::ContendedStoresClearMarkAndFail
+                    | Fault::RefusesAlthoughNothingWasWritten
             )
         ) && {
-            let earlier = self.storing.fetch_add(1, Ordering::SeqCst);
+            let earlier = self.overlap.storing.fetch_add(1, Ordering::SeqCst);
             yield_once().await;
-            let pending = self.storing.fetch_sub(1, Ordering::SeqCst);
+            let pending = self.overlap.storing.fetch_sub(1, Ordering::SeqCst);
             earlier > 0 || pending > 1
         };
         if contended && self.is(Fault::ContendedStoresAllFail) {
             return Err(MockError);
+        }
+        if contended && self.is(Fault::FailedStoresCommitLate) {
+            *locked(&self.overlap.late) = Some((key, observed, next));
+            return Err(MockError);
+        }
+        if contended && self.is(Fault::ContendedStoresClearMarkAndFail) {
+            clear_mark(&self.lock, &self.placed, key);
+            return Err(MockError);
+        }
+        if contended && self.is(Fault::RefusesAlthoughNothingWasWritten) {
+            return if self.overlap.refused.swap(true, Ordering::SeqCst) {
+                Ok(StoreRenewed::Superseded)
+            } else {
+                Err(MockError)
+            };
         }
         if contended && self.is(Fault::ContendedStoresWriteAndFail) {
             self.lock.store(key, next);

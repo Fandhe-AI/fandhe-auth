@@ -51,7 +51,7 @@ const START_PER_KEY: Failed = ("begin per key", "begin returned the refresh of a
 /// 理由の文言は検査の行ごとに違うので、行を足したら、その行で落ちる `Fault` を足す。
 #[test]
 fn control_the_contract_cases_catch_broken_stores() {
-    let table: [(Fault, &[(&str, &str)]); 100] = [
+    let table: [(Fault, &[(&str, &str)]); 104] = [
         (
             Fault::NoExclusion,
             &[
@@ -760,6 +760,10 @@ fn control_the_contract_cases_catch_broken_stores() {
             Fault::RecordPerInstance,
             &[
                 (
+                    "begin is unique",
+                    "concurrent begins did not yield exactly one mark",
+                ),
+                (
                     "shared exclusion",
                     "two instances held the exclusion at once",
                 ),
@@ -1053,6 +1057,7 @@ fn control_the_contract_cases_catch_broken_stores() {
         (
             Fault::BeginErasesAccessToken,
             &[
+                ("begin is unique", "concurrent begins changed the record"),
                 ("begin value", "a begin changed the record"),
                 (
                     "held store",
@@ -1163,6 +1168,40 @@ fn control_the_contract_cases_catch_broken_stores() {
                 (
                     "store is unique",
                     "concurrent stores did not keep only the winning tokens",
+                ),
+                INTERLEAVED_STORE,
+            ],
+        ),
+        (
+            Fault::FailingBeginWritesRefresh,
+            &[
+                ("begin is unique", "concurrent begins changed the record"),
+                PAUSED_START_2,
+            ],
+        ),
+        (
+            Fault::FailingBeginWritesAccessToken,
+            &[
+                ("begin is unique", "concurrent begins changed the record"),
+                PAUSED_START_2,
+            ],
+        ),
+        (
+            Fault::ContendedStoresClearMarkAndFail,
+            &[
+                (
+                    "store is unique",
+                    "failed concurrent stores cleared the mark",
+                ),
+                INTERLEAVED_STORE,
+            ],
+        ),
+        (
+            Fault::RefusesAlthoughNothingWasWritten,
+            &[
+                (
+                    "store is unique",
+                    "a concurrent store was refused although nothing was written",
                 ),
                 INTERLEAVED_STORE,
             ],

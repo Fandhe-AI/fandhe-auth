@@ -110,6 +110,14 @@ fn correct_forms_meet_the_contract() {
     }
 }
 
+/// `Err` の保存が遅れて確定する形は、公開の 26 件を通る。割り込みの総当たりは、後の呼び出しで
+/// 確定する形を 1 点の実行と一致させないので流さない。
+#[test]
+fn failed_stores_may_commit_late() {
+    let mock = ContractMockEnv::new(subject(Some(Fault::FailedStoresCommitLate)));
+    main_report(&mock, &[]).assert_clean();
+}
+
 /// 総当たりが流した数を固定する（組が減る変更に気づく）。
 #[test]
 fn the_exhaustive_runs_are_not_empty() {
@@ -242,16 +250,19 @@ fn control_a_process_local_lock_does_not_hide_a_split() {
     const START: &[&str] = &["interleaved begin"];
     const STORE: &[&str] = &["interleaved store"];
     const RELEASE: &[&str] = &["interleaved release"];
+    // 2 つの口からの同時の呼び出し（公開のケース）でも割れる形。
+    const START_SEEN: &[&str] = &["begin is unique", "interleaved begin"];
+    const STORE_SEEN: &[&str] = &["store is unique", "interleaved store"];
     let splits: [(Fault, &[&str]); 16] = [
-        (Fault::SplitBegin, START),
+        (Fault::SplitBegin, START_SEEN),
         (Fault::BeginChecksRecordBeforeWaiting, START),
         (Fault::BeginTakesNumberEarly, START),
-        (Fault::BeginMarksAfterCheck, START),
+        (Fault::BeginMarksAfterCheck, START_SEEN),
         (Fault::BeginReadsRefreshAfterWaiting, START),
-        (Fault::SplitStore, STORE),
-        (Fault::SplitStoreHidesTheSecondWrite, STORE),
-        (Fault::StoreRechecksOnlyPresence, STORE),
-        (Fault::StoreBumpsAfterRefresh, STORE),
+        (Fault::SplitStore, STORE_SEEN),
+        (Fault::SplitStoreHidesTheSecondWrite, STORE_SEEN),
+        (Fault::StoreRechecksOnlyPresence, STORE_SEEN),
+        (Fault::StoreBumpsAfterRefresh, STORE_SEEN),
         (
             Fault::StoreWritesRefreshAfterGeneration,
             &[
