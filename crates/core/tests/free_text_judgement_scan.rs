@@ -948,7 +948,7 @@ fn fn_sigs(p: &Prod, impls: &[ImplBlock]) -> Vec<Sig> {
 // ---- 型をたどる ----
 
 // 値を持たない構造・標準の型と trait（引数のあるものは中身を別にたどる）。
-const STRUCTURAL: [&str; 62] = [
+const STRUCTURAL: [&str; 63] = [
     "Option",
     "Result",
     "Vec",
@@ -970,6 +970,7 @@ const STRUCTURAL: [&str; 62] = [
     "Fn",
     "FnMut",
     "FnOnce",
+    "AsyncFnOnce",
     "Send",
     "Sync",
     "Sized",
@@ -1014,7 +1015,7 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 59] = [
+const EXTERNAL: [(&str, bool, &str); 60] = [
     (
         "SessionRecoveryScopeSeed",
         false,
@@ -1084,6 +1085,11 @@ const EXTERNAL: [(&str, bool, &str); 59] = [
         "CodeExchangePort",
         false,
         "port の trait。データを運ばず、実装は組込み先・別 crate が持つ",
+    ),
+    (
+        "PluginVerifyPort",
+        false,
+        "crate の中だけの port の trait。データを運ばず、公開した後は Plugin の側が実装を持つ",
     ),
     (
         "PendingAuthorizationStore",

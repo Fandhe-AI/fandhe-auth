@@ -13,7 +13,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "no production caller until the completion entry point lands (#7168); only tests construct the mark"
+        reason = "called by the completion entry (`complete`), which has no production caller until #7788"
     )
 )]
 
@@ -66,8 +66,8 @@ pub(crate) trait ConnectionStatusLookup: Send + Sync {
 }
 
 /// 接続が有効だと確かめた印。作る道は [`verify_connection_active`] の成功だけで、複製できない。
-/// 根拠の照合（`evidence_match`）はこの印を要求する。
-// TODO(#7168): Plugin の検証の呼び出し・本人や連結の作成へ進む処理にもこの印を要求させる。
+/// 秘密の取得（`connection_secrets`）・検証の印（`VerificationScope`）・根拠の照合（`evidence_match`）はこの印を要求する。
+// TODO(TASK-752): 本人や連結の作成へ進む処理ができたら、この印か照合の印を要求させる。
 pub(crate) struct ConnectionActiveVerified<'a> {
     flow_state: &'a FlowState,
 }
