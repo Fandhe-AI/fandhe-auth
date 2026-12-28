@@ -73,6 +73,17 @@
 読み取りが未確定の書き込みを待つ保存先（ロックで直列化する SERIALIZABLE など）は、表 `reissue_held_revocation_cases` だけが対象外。
 この表が操作の前に開始の確定を読むため、確定の直前で止めると進まない。申告を `false` にもできない。
 
+## 差分検査の記録（版の上げ）
+
+- 版を `0.0.12` から `0.0.13` に上げた（手順は `task-717-version-bump.md`。`D-2026-12-25-4` の (3)(j)）。
+- 上げる前に `cargo semver-checks -p <crate> --baseline-rev 4959a9e65e91e46de5c13f78bbf8ab2870d83f9d --release-type minor`（0.52.0）を、
+  head `ff73fc6af2c45a00b636b405deaf5384aa318112` で流した。
+- `fandhe-auth-db-tests` は `struct_pub_field_missing` と `constructible_struct_adds_field` の 2 件。どちらも
+  `HeldStartOutcome` の `operation_committed_first` を `order` に置き換えた意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に対応する。
+  `core`・`secret`・`client`・`plugin-oidc` は 0 件。
+- 版を上げた後の結果は PR の本文に置く。上げた後の `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。
+  `cargo-public-api` による署名差分の補完は未実施。
+
 ## 人の確認待ち
 
 - 復旧セッションの失効を、セッションごとの記録と失効の通知に載せるか。今は再発行の `Revocation` の記録だけにしている
