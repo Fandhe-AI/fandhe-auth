@@ -107,6 +107,10 @@ where
 /// - 変更と actor は固定で、呼び出し元は指定できない。
 /// - [`LedgerWriteError::Ledger`] は台帳に書けず DB を呼んでいない。[`LedgerWriteError::Update`] は台帳だけが
 ///   先行した失敗で、このサービスが見た失敗として扱う（`ORST-13`）。
+/// - `Ok` は適用済みの番号が返した番号に達したことを示さない。達したかは
+///   [`LedgerApplicationStore::applied_ledger_seq`] で見る。
+/// - [`LedgerWriteError::Update`] の後に呼び直すと別の印が増え、元の番号は未適用のまま。呼び直しでは
+///   解消しない（失敗した番号を返す形は TODO(#2128)）。
 /// - 追記の結果が分からないときの読み直しは無い。TODO(#2128)
 pub(crate) async fn append_automatic_mark<L, A>(
     write: LedgerWrite<'_, L>,

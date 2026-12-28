@@ -41,7 +41,9 @@ pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.tombs
     writer bytea CHECK (octet_length(writer) = 16), \
     CONSTRAINT tombstone_ledger_records_seq_key UNIQUE (seq), \
     CONSTRAINT tombstone_ledger_records_target_check \
-    CHECK ((target_kind = 'none') = (target_id IS NULL)))";
+    CHECK ((target_kind = 'none') = (target_id IS NULL)), \
+    CONSTRAINT tombstone_ledger_records_mark_check \
+    CHECK ((kind = 'mark') = (target_kind = 'none')))";
 
 /// 採番と追記の 1 文を持つ専用の関数。定義した主体の権限で動くので、呼ぶ側は表を直接書けなくてよい。
 /// 採番の行のロックは commit まで続くため、commit の順と番号の順がそろう。

@@ -8,6 +8,7 @@
 - 「候補」は台帳の保存先（`TombstoneLedger` の実装）を指す。
 - `contract::ledger_pair::LedgerPair<L, A>`: 台帳の保存先 `L` と業務の DB `A` の組。委譲だけを行う。
 - `suite::ledger_candidate`・`suite::ledger_candidate_report`: 候補 1 つに `tombstone_ledger`（4 件）、`ledger_application`（3 件）の順に流す。
+  - 追記（`TASK-618` 2/8）: `ledger_application` は 8 件になった。
 - 候補は型が違うので、候補ごとに 1 回呼ぶ。業務の DB は候補の間で共有しない。
 
 ## 流した候補

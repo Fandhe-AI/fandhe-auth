@@ -938,3 +938,45 @@ async fn audb70_only_an_automatic_mark_is_accepted() {
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 0);
     assert_eq!(number(&env.admin, STATE_ROWS).await, 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_reapply_takes_marks_between_revocations() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let revocation = |seq: i64, id: u8| {
+        record(
+            seq,
+            LedgerChange::credential_removal(CredentialId::new(vec![id]).expect("credential")),
+        )
+    };
+    let records = vec![revocation(1, 1), mark(2), revocation(3, 2), mark(4)];
+    let report = reapply(&store, &batch(0, records)).await;
+    assert_eq!(report.halted_at_skipped(), None);
+    assert_eq!(report.applied_seq(), LedgerSeq::new(4));
+    assert!(report.skipped_without_actor().is_empty());
+    assert_eq!(applied(&store).await, 4);
+    assert_eq!(number(&env.admin, APPLIED_COUNT).await, 4);
+    // 状態の行は失効の 2 件だけ。
+    assert_eq!(number(&env.admin, STATE_ROWS).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_reapply_never_counts_an_invalid_mark() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let seq = |n| LedgerSeq::new(n).expect("seq");
+    for actor in [None, Some(LedgerActor::Principal(principal()))] {
+        let invalid = LedgerRecord::new(seq(1), LedgerChange::automatic_mark(), actor, 1, None);
+        let report = reapply(&store, &batch(0, vec![invalid, mark(2)])).await;
+        assert_eq!(report.halted_at_skipped(), Some(seq(1)));
+        assert_eq!(report.skipped_without_actor(), [seq(1)]);
+        assert_eq!(applied(&store).await, 0);
+    }
+    // 続く正しい印だけが記録され、番号は越えない。
+    assert_eq!(number(&env.admin, APPLIED_COUNT).await, 1);
+    assert_eq!(number(&env.admin, STATE_ROWS).await, 0);
+}

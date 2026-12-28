@@ -156,6 +156,8 @@ enum Effect<'a> {
     ReconfirmContact(&'a [u8]),
     RetireKey(&'a str),
     Connection(&'a ConnectionId, bool),
+    /// 印。状態は変えず、番号だけを適用済みにする（AUDB-70）。
+    Mark,
 }
 
 /// 種類と対象の組から適用先を選ぶ。知らない組は誤りで、適用済みに数えない。
@@ -174,6 +176,7 @@ fn effect<'a>(kind: LedgerEntryKind, target: &'a LedgerTarget) -> Result<Effect<
         (K::SigningKeyRetirement, T::SigningKey(id)) => Effect::RetireKey(id.as_str()),
         (K::ConnectionDisable, T::Connection(id)) => Effect::Connection(id, true),
         (K::ConnectionReenable, T::Connection(id)) => Effect::Connection(id, false),
+        (K::Mark, T::NoTarget) => Effect::Mark,
         _ => return Err(StoreError::Unknown),
     })
 }
@@ -229,8 +232,8 @@ fn fits_text(value: &str) -> bool {
 /// ハッシュが衝突していれば誤り。衝突した行への書き込みを黙って捨てない。
 async fn reject_collision(conn: &mut PgConnection, effect: &Effect<'_>) -> Result<(), StoreError> {
     let (sql, id) = match *effect {
-        // 排他制約は元の値を比べるので、衝突は無い。
-        Effect::RevokeCredential(_) => return Ok(()),
+        // 排他制約は元の値を比べるので衝突は無く、印は何も書かない。
+        Effect::RevokeCredential(_) | Effect::Mark => return Ok(()),
         Effect::Suspend(id)
         | Effect::Reactivate(id)
         | Effect::Delete(id)
@@ -293,6 +296,7 @@ async fn apply(
                 .bind(disabled)
                 .bind(seq),
         ],
+        Effect::Mark => Vec::new(),
     };
     for query in queries {
         query
@@ -528,12 +532,21 @@ mod tests {
                 change.kind()
             );
         }
-        // 印は状態を変えず、適用先がまだ無い。TODO(#1558): 印の再適用の扱いを足す。
         let mark = C::automatic_mark();
         assert!(matches!(
             effect(mark.kind(), mark.target()),
-            Err(StoreError::Unknown)
+            Ok(Effect::Mark)
         ));
+        // 印と対象なしは互いの組だけ。
+        for (kind, target) in [
+            (mark.kind(), changes[2].target()),
+            (changes[2].kind(), mark.target()),
+        ] {
+            assert!(
+                matches!(effect(kind, target), Err(StoreError::Unknown)),
+                "{kind:?}"
+            );
+        }
         // 種類と対象の食い違いと、適用先の無い種類。
         let target = changes[2].target();
         for kind in [

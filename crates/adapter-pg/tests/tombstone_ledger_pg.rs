@@ -401,6 +401,20 @@ async fn audb70_marks_consume_numbers_and_read_back_without_a_target() {
             Some("tombstone_ledger_records_target_check")
         );
     }
+    // 印と `none` は互いの組だけ。
+    for sql in [
+        "INSERT INTO public.tombstone_ledger_records (seq, kind, target_kind, target_id, at_ms) \
+        VALUES (9, 'mark', 'principal', '\\x01', 0)",
+        "INSERT INTO public.tombstone_ledger_records (seq, kind, target_kind, target_id, at_ms) \
+        VALUES (9, 'principal_deletion', 'none', NULL, 0)",
+    ] {
+        let (code, constraint) = denial(&admin, sql).await;
+        assert_eq!(code, "23514");
+        assert_eq!(
+            constraint.as_deref(),
+            Some("tombstone_ledger_records_mark_check")
+        );
+    }
     assert_eq!(count(&admin).await, 2);
     admin.close().await;
     running.stop().expect("stops");
