@@ -16,13 +16,13 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, ActingSessionCondition, AuthCodeBinding, AuthCodeGrantId, AuthCodeStore,
     AuthCodeValue, AuthenticatedSession, ChangeKind, Contact, CredentialId, DeviceRequestId,
-    DeviceRequestStore, InvitationIssuance, InvitationRedemption, InvitationStore, IssuedTokenSet,
-    NewAuthCode, NewDeviceRequest, NewRefresh, PresentedInvitation, PresentedRefresh,
-    PresentedSession, PrincipalId, Recorded, RecoveryCodeStore, RefreshJti,
-    RefreshLineageRevocation, RefreshRotation, RefreshRotationOutcome, RegistrationBinding,
-    Rejection, SessionId, SessionLineageId, SessionRecord, SessionRevocation,
-    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, TokenStore, UserCodeHmac,
-    WebauthnStateId,
+    DeviceRequestStore, InvitationHandle, InvitationIssuance, InvitationRedemption,
+    InvitationStore, IssuedTokenSet, NewAuthCode, NewDeviceRequest, NewRefresh,
+    PresentedInvitation, PresentedRefresh, PresentedSession, PrincipalId, Recorded,
+    RecoveryCodeStore, RefreshJti, RefreshLineageRevocation, RefreshRotation,
+    RefreshRotationOutcome, RegistrationBinding, Rejection, SessionId, SessionLineageId,
+    SessionRecord, SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash,
+    StoreError, TokenStore, UserCodeHmac, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::token::RefreshSeed;
@@ -310,6 +310,11 @@ async fn invitations(pool: &PgPool) -> (Issued, Outcomes, SecretString) {
     let mut probe = None;
     let (issuer, session_value) = issuer_session(pool).await;
     issued.push((RegistryKind::SessionValue, session_value));
+    // 発行した本人が有効な管理者でないと消費できない。
+    store
+        .seed_issuer(issuer.principal())
+        .await
+        .expect("issuer role");
     for i in 0..PER_KIND {
         let secret = rand_secret();
         let mk = || PresentedInvitation::new(SecretString::new(secret.clone())).expect("non-empty");
@@ -320,7 +325,8 @@ async fn invitations(pool: &PgPool) -> (Issued, Outcomes, SecretString) {
             contact,
             EXPIRY,
         )
-        .expect("issuance");
+        .expect("issuance")
+        .with_handle(InvitationHandle::new(format!("{}A", &rand_secret()[..21])).expect("handle"));
         store
             .issue_invitation(Recorded::new(issuance, ChangeKind::Issuance))
             .await

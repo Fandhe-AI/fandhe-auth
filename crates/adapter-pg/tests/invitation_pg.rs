@@ -48,9 +48,13 @@ async fn count(pool: &PgPool, sql: &'static str) -> i64 {
         .expect("count")
 }
 
+/// 準備専用の招待の発行者（`seed_invitation`）の行は数えない。
+const COUNT_PRINCIPALS: &str = "SELECT count(*) FROM principals WHERE principal_id <> convert_to('seed-invitation-issuer', 'UTF8')";
+const COUNT_ROLES: &str = "SELECT count(*) FROM principal_roles WHERE principal_id <> convert_to('seed-invitation-issuer', 'UTF8')";
+
 async fn counts(pool: &PgPool) -> [i64; 3] {
     [
-        count(pool, "SELECT count(*) FROM principals").await,
+        count(pool, COUNT_PRINCIPALS).await,
         count(pool, "SELECT count(*) FROM credentials").await,
         count(pool, "SELECT count(*) FROM change_records").await,
     ]
@@ -64,7 +68,7 @@ async fn all_rows(pool: &PgPool) -> [i64; 7] {
         c,
         r,
         count(pool, "SELECT count(*) FROM principal_contacts").await,
-        count(pool, "SELECT count(*) FROM principal_roles").await,
+        count(pool, COUNT_ROLES).await,
         count(pool, "SELECT count(*) FROM registration_attempts").await,
         count(
             pool,
@@ -241,10 +245,7 @@ async fn invitation_redeem_on_postgres() {
         count(&pool, "SELECT count(*) FROM principal_contacts").await,
         4
     );
-    assert_eq!(
-        count(&pool, "SELECT count(*) FROM principal_roles").await,
-        4
-    );
+    assert_eq!(count(&pool, COUNT_ROLES).await, 4);
     assert_eq!(
         count(&pool, "SELECT count(*) FROM registration_attempts").await,
         4
@@ -300,10 +301,7 @@ async fn invitation_redeem_on_postgres() {
         count(&pool, "SELECT count(*) FROM principal_contacts").await,
         4
     );
-    assert_eq!(
-        count(&pool, "SELECT count(*) FROM principal_roles").await,
-        4
-    );
+    assert_eq!(count(&pool, COUNT_ROLES).await, 4);
     assert_eq!(
         count(&pool, "SELECT count(*) FROM registration_attempts").await,
         4
@@ -328,10 +326,7 @@ async fn invitation_redeem_on_postgres() {
         Err(StoreError::Rejected(Rejection::AlreadyRegistered))
     );
     assert_eq!(counts(&pool).await, before);
-    assert_eq!(
-        count(&pool, "SELECT count(*) FROM principal_roles").await,
-        4
-    );
+    assert_eq!(count(&pool, COUNT_ROLES).await, 4);
     assert_eq!(
         count(&pool, "SELECT count(*) FROM registration_attempts").await,
         4

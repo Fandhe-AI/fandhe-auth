@@ -179,7 +179,8 @@ fn life_6_a_recently_authenticated_administrator_always_issues() {
         let want = Tally {
             succeeded: TRIALS,
             stored: n,
-            drawn: n,
+            // 1 件につき招待の値と識別子の 2 回。
+            drawn: 2 * n,
             asked: n,
             ..Tally::default()
         };

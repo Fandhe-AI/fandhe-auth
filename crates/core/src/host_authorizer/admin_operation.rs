@@ -1,4 +1,4 @@
-//! 管理者の 6 操作（招待・管理者の招待・再招待・停止・再開・削除）の関門（TASK-789 3/6。HAPR-20・HOST-14・HOST-16）。
+//! 管理者の 7 操作（招待・管理者の招待・招待の取り消し・再招待・停止・再開・削除）の関門（TASK-789 3/6。HAPR-20・HOST-14・HOST-16）。
 //!
 //! 順序は「組込み先の認可 → 印の照合 → 人の承認の条件の判定 → 状態を変える側」に固定し、どこで拒否されても
 //! 状態を変える側を呼ばない（fail-closed）。結果は副作用の戻り値だけで、持ち運べる「承認済み」の値は返さない。
@@ -17,7 +17,7 @@ use super::{
     authorize_admin_action,
 };
 
-/// 関門を通す 6 つの操作。API Key の 2 操作は含めない（`api_key` が持つ）。
+/// 関門を通す、状態を変える 7 つの操作。API Key の 2 操作は含めない（`api_key` が持つ）。
 ///
 /// `#[non_exhaustive]` を付けず、`Default` と文字列からの変換は置かない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +28,22 @@ pub(crate) enum AdminOperation {
     Resume,
     Delete,
     InviteAdministrator,
+    RevokeInvitation,
+}
+
+/// 人の確認を求めない読み取り専用の操作。状態を変える操作は足さない（型で [`AdminOperation`] と分ける）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdminRead {
+    ListInvitations,
+}
+
+impl AdminRead {
+    /// 組込み先に問う操作。
+    pub(crate) const fn action(self) -> AdminAction {
+        match self {
+            Self::ListInvitations => AdminAction::ListInvitations,
+        }
+    }
 }
 
 impl AdminOperation {
@@ -40,6 +56,7 @@ impl AdminOperation {
             Self::Resume => AdminAction::Resume,
             Self::Delete => AdminAction::Delete,
             Self::InviteAdministrator => AdminAction::InviteAdministrator,
+            Self::RevokeInvitation => AdminAction::RevokeInvitation,
         }
     }
 }
@@ -118,6 +135,25 @@ where
     after_authorization(&mark, op, actor, resource, approval, effect).await
 }
 
+/// 組込み先に認可を 1 回問い、許可の印が問うた操作・本人・対象と一致することまで確かめる。
+///
+/// 状態を変えない読み取りだけが使う。人の確認は求めない。
+pub(super) async fn authorize_admin_read<H: HostAuthorizer>(
+    host: &H,
+    read: AdminRead,
+    actor: &ActorId,
+    resource: &ResourceId,
+) -> Result<(), AdminOperationRefused> {
+    let mark = match authorize_admin_action(host, actor, read.action(), resource).await {
+        Ok(mark) => mark,
+        Err(denied) => return Err(refuse(AdminOperationRefusal::Host(denied.reason()))),
+    };
+    if mark.action() != read.action() || mark.actor() != actor || mark.resource() != resource {
+        return Err(refuse(AdminOperationRefusal::MarkMismatch));
+    }
+    Ok(())
+}
+
 /// 印の照合と人の承認の条件の判定を経て `effect` を呼ぶ。印が問うた操作・本人・対象と違えば拒否する（HOST-14）。
 async fn after_authorization<E: AdminOperationEffect>(
     mark: &HostAuthorized<'_>,
@@ -152,13 +188,14 @@ mod tests {
     use super::*;
     use crate::host_authorizer::Decision;
 
-    const OPS: [AdminOperation; 6] = [
+    const OPS: [AdminOperation; 7] = [
         AdminOperation::Invite,
         AdminOperation::Reinvite,
         AdminOperation::Suspend,
         AdminOperation::Resume,
         AdminOperation::Delete,
         AdminOperation::InviteAdministrator,
+        AdminOperation::RevokeInvitation,
     ];
     const ALLOW: Injected = Injected::Respond(Decision::Allow);
     const N: usize = 100;
@@ -208,7 +245,7 @@ mod tests {
 
     const FULL: fn() -> HumanApprovalInput = || input(true, true, true);
 
-    /// 6 操作 × 100 件を流し、どれも拒否で、状態を変える側が 0 回であることを確かめる。拒否の件数を返す。
+    /// 7 操作 × 100 件を流し、どれも拒否で、状態を変える側が 0 回であることを確かめる。拒否の件数を返す。
     fn deny_all(
         host_outcome: Injected,
         approval: impl Fn(AdminOperation) -> HumanApprovalInput,
@@ -426,6 +463,7 @@ mod tests {
             AdminAction::Resume,
             AdminAction::Delete,
             AdminAction::InviteAdministrator,
+            AdminAction::RevokeInvitation,
         ];
         for (op, w) in OPS.into_iter().zip(want) {
             assert_eq!(op.action(), w);
@@ -436,7 +474,8 @@ mod tests {
                 | AdminOperation::Suspend
                 | AdminOperation::Resume
                 | AdminOperation::Delete
-                | AdminOperation::InviteAdministrator => {}
+                | AdminOperation::InviteAdministrator
+                | AdminOperation::RevokeInvitation => {}
             }
         }
     }
@@ -821,12 +860,12 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total, 1152);
+        assert_eq!(total, 1344);
         assert_eq!(leaked, 0, "許可に倒れた件数");
         assert_eq!(leaked_without_allow, 0);
         assert_eq!(missed, 0);
-        assert_eq!(admitted, 23);
-        assert_eq!(pending, 192);
-        assert_eq!(refused, 937);
+        assert_eq!(admitted, 27);
+        assert_eq!(pending, 224);
+        assert_eq!(refused, 1093);
     }
 }

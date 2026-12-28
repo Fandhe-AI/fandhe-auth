@@ -18,6 +18,7 @@
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `LIFE-7`・`SESS-38` の確定にも数えない（ACPT-7）。
 //! 失敗の理由は段の名前だけで、ID・招待の値・連絡先を出さない（SECR-23〜27）。
 
+use super::issuer::InvitationIssuerSeed;
 use super::{
     InvitationInterruptedRedeem, InvitationReadBack, NONE, ONE, POINTS_ALL, RedemptionEffects,
 };
@@ -30,10 +31,10 @@ use crate::contract::{StoreFuture, join_all, save_retrying};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, ContactRegistration,
-    CredentialId, InvitationIssuance, InvitationRedemption, InvitationStore, PhoneOnlyInvitation,
-    PresentedInvitation, PresentedSession, PrincipalId, PrincipalRole, PrincipalStore, Recorded,
-    RegistrationBinding, Rejection, SessionId, SessionLineageId, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionStore, StoreError, WebauthnStateId,
+    CredentialId, InvitationHandle, InvitationIssuance, InvitationRedemption, InvitationStore,
+    PhoneOnlyInvitation, PresentedInvitation, PresentedSession, PrincipalId, PrincipalRole,
+    PrincipalStore, Recorded, RegistrationBinding, Rejection, SessionId, SessionLineageId,
+    SessionRecord, SessionRenewal, SessionRevocation, SessionStore, StoreError, WebauthnStateId,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -41,13 +42,13 @@ use std::future::Future;
 /// このケース表の ID の先頭の印。
 const TAG: u8 = 0xBE;
 /// セッションの作成時刻・発行の時刻・セッションの絶対期限・招待の期限。
-const CREATED: i64 = 1_000;
-const NOW: i64 = 2_000;
-const SESSION_EXPIRES: i64 = 10_000;
-const EXPIRES: i64 = 1_000_000;
+pub(super) const CREATED: i64 = 1_000;
+pub(super) const NOW: i64 = 2_000;
+pub(super) const SESSION_EXPIRES: i64 = 10_000;
+pub(super) const EXPIRES: i64 = 1_000_000;
 /// 同じ値を同時に出す本数と、繰り返す試行の回数。
 const PARALLEL: usize = 64;
-const ATTEMPTS: usize = 20;
+pub(super) const ATTEMPTS: usize = 20;
 
 /// 発行のケースを流す役割。失敗の理由の先頭に名前を付ける。
 /// `bit` は本人・credential の番号に立てて、役割の間で識別子を分ける。
@@ -176,6 +177,7 @@ pub fn issue_cases<
         + InvitationReadBack
         + SessionStore
         + SessionValueHashSource
+        + InvitationIssuerSeed
         + SessionRecoveryScopeSeed,
 >() -> Vec<Case<S>> {
     vec![
@@ -238,7 +240,8 @@ pub fn issue_contact_cases<
         + PrincipalStore
         + PrincipalSeed
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -269,7 +272,8 @@ pub fn issue_role_cases<
         + InvitationIssueReadBack
         + PrincipalProfileReadBack
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 >() -> Vec<Case<S>> {
     vec![
         Case {
@@ -384,7 +388,11 @@ async fn redeemed_as<S: InvitationStore + PrincipalProfileReadBack>(
 
 fn default_role_is_member<S>(store: &S) -> CaseFuture<'_>
 where
-    S: InvitationStore + PrincipalProfileReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + PrincipalProfileReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     Box::pin(async move {
         let admin = login(store, principal(20, 1)?).await?;
@@ -395,7 +403,11 @@ where
 
 fn administrator_role<S>(store: &S) -> CaseFuture<'_>
 where
-    S: InvitationStore + PrincipalProfileReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + PrincipalProfileReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     Box::pin(async move {
         let admin = login(store, principal(21, 1)?).await?;
@@ -407,7 +419,11 @@ where
 /// 発行と逆の順に消費する。両方の並びで行い、直前の発行の role を使う実装を落とす。
 fn roles_do_not_mix<S>(store: &S) -> CaseFuture<'_>
 where
-    S: InvitationStore + PrincipalProfileReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + PrincipalProfileReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     Box::pin(async move {
         use PrincipalRole::{Administrator, Member};
@@ -429,7 +445,8 @@ where
         + InvitationIssueReadBack
         + PrincipalProfileReadBack
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     Box::pin(async move {
         use ChangeKind::{AdministratorInvitationIssuance as Admin, Issuance};
@@ -463,7 +480,7 @@ where
 }
 
 /// 実行ごとに変わる値（SECR-23・SECR-26）。リテラルを書かない。
-fn random_hex() -> String {
+pub(super) fn random_hex() -> String {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     let part = |salt: u64| {
@@ -474,31 +491,31 @@ fn random_hex() -> String {
     format!("{:016x}{:016x}", part(1), part(2))
 }
 
-fn secret() -> SecretString {
+pub(super) fn secret() -> SecretString {
     SecretString::new(random_hex())
 }
 
-fn presented(value: &SecretString) -> Result<PresentedInvitation, String> {
+pub(super) fn presented(value: &SecretString) -> Result<PresentedInvitation, String> {
     PresentedInvitation::new(value.clone()).ok_or_else(|| "invitation".to_owned())
 }
 
 /// 予約済みの無効なドメインの、実行ごとに変わる連絡先。
-fn contact() -> Result<Contact, String> {
+pub(super) fn contact() -> Result<Contact, String> {
     Contact::new(format!("u{}@example.invalid", random_hex())).ok_or_else(|| "contact".to_owned())
 }
 
-fn principal(case: u8, who: u8) -> Result<PrincipalId, String> {
+pub(super) fn principal(case: u8, who: u8) -> Result<PrincipalId, String> {
     PrincipalId::new(vec![TAG, case, who]).ok_or_else(|| "principal".to_owned())
 }
 
 /// ログインした本人の行。
-struct IssuerSession {
-    value: PresentedSession,
-    id: SessionId,
-    who: PrincipalId,
+pub(super) struct IssuerSession {
+    pub(super) value: PresentedSession,
+    pub(super) id: SessionId,
+    pub(super) who: PrincipalId,
 }
 
-async fn insert<S: SessionStore + SessionValueHashSource>(
+async fn insert<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
     store: &S,
     who: PrincipalId,
     expires_at_ms: i64,
@@ -526,25 +543,42 @@ async fn insert<S: SessionStore + SessionValueHashSource>(
     Ok(IssuerSession { value, id, who })
 }
 
-/// 通常のスコープの行を作る。
-async fn login<S: SessionStore + SessionValueHashSource>(
+/// 招待を指す識別子。16 進の文字は base64url の字種で、末尾の `A` は余りのビットが 0 の正準な形。
+pub(super) fn handle() -> Result<InvitationHandle, String> {
+    InvitationHandle::new(format!("{}A", &random_hex()[..21])).ok_or_else(|| "handle".to_owned())
+}
+
+/// 通常のスコープの行を作る。本人は有効な管理者にする（発行した招待を消費できる）。
+async fn login<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
     store: &S,
     who: PrincipalId,
 ) -> Result<IssuerSession, String> {
     login_until(store, who, SESSION_EXPIRES).await
 }
 
-async fn login_until<S: SessionStore + SessionValueHashSource>(
+async fn login_until<S: SessionStore + SessionValueHashSource + InvitationIssuerSeed>(
     store: &S,
     who: PrincipalId,
     expires_at_ms: i64,
 ) -> Result<IssuerSession, String> {
+    store
+        .seed_issuer(&who)
+        .await
+        .map_err(|_| "setup: issuer not ok".to_owned())?;
     let login = insert(store, who, expires_at_ms).await?;
     assign_standard_scope(store, &login.value, CREATED).await?;
     Ok(login)
 }
 
-fn issuance(
+/// ほかの表が使う、ログイン済みの発行者を用意する口。
+pub(super) async fn prepare_admin<S>(store: &S, who: PrincipalId) -> Result<IssuerSession, String>
+where
+    S: SessionStore + SessionValueHashSource + InvitationIssuerSeed,
+{
+    login(store, who).await
+}
+
+pub(super) fn issuance(
     session: &SessionId,
     who: &PrincipalId,
     at_ms: i64,
@@ -556,8 +590,11 @@ fn issuance(
         AuthenticatedSession::new(session.clone(), who.clone()),
         at_ms,
     );
-    InvitationIssuance::new(acting, presented(value)?, contact.clone(), expires_at_ms)
-        .ok_or_else(|| "issuance".to_owned())
+    Ok(
+        InvitationIssuance::new(acting, presented(value)?, contact.clone(), expires_at_ms)
+            .ok_or("issuance")?
+            .with_handle(handle()?),
+    )
 }
 
 /// 発行を 1 回呼ぶ。外側の `Err` は準備の失敗。
@@ -576,7 +613,7 @@ async fn issue<S: InvitationStore>(
     Ok(store.issue_invitation(role.recorded(issuance)).await)
 }
 
-async fn counts<S: InvitationIssueReadBack>(
+pub(super) async fn counts<S: InvitationIssueReadBack>(
     store: &S,
     who: &PrincipalId,
     value: &SecretString,
@@ -593,11 +630,11 @@ async fn counts<S: InvitationIssueReadBack>(
 }
 
 /// 消費で作る本人。
-fn redeemed_principal(case: u8, n: u8) -> Result<PrincipalId, String> {
+pub(super) fn redeemed_principal(case: u8, n: u8) -> Result<PrincipalId, String> {
     PrincipalId::new(vec![TAG, case, n, 1]).ok_or_else(|| "principal".to_owned())
 }
 
-async fn effects_of<S: InvitationReadBack>(
+pub(super) async fn effects_of<S: InvitationReadBack>(
     store: &S,
     principals: &[PrincipalId],
 ) -> Result<RedemptionEffects, String> {
@@ -616,7 +653,7 @@ fn summary(e: RedemptionEffects) -> String {
 }
 
 /// 成立しなかった消費の本人に、何も残っていないこと。
-async fn nothing_created<S: InvitationReadBack>(
+pub(super) async fn nothing_created<S: InvitationReadBack>(
     store: &S,
     case: u8,
     n: u8,
@@ -630,7 +667,11 @@ async fn nothing_created<S: InvitationReadBack>(
 }
 
 /// 消費の入力。結び付けの値は呼ぶたびに変わる。
-fn redemption(case: u8, n: u8, value: &SecretString) -> Result<InvitationRedemption, String> {
+pub(super) fn redemption(
+    case: u8,
+    n: u8,
+    value: &SecretString,
+) -> Result<InvitationRedemption, String> {
     let id = |kind: u8| vec![TAG, case, n, kind];
     Ok(InvitationRedemption::new(
         presented(value)?,
@@ -642,7 +683,7 @@ fn redemption(case: u8, n: u8, value: &SecretString) -> Result<InvitationRedempt
 }
 
 /// 発行した招待を消費する。`n` は作る本人を分ける番号。
-async fn redeem<S: InvitationStore>(
+pub(super) async fn redeem<S: InvitationStore>(
     store: &S,
     case: u8,
     n: u8,
@@ -658,7 +699,7 @@ async fn redeem<S: InvitationStore>(
         .await)
 }
 
-fn refused(kind: Rejection) -> Result<(), StoreError> {
+pub(super) fn refused(kind: Rejection) -> Result<(), StoreError> {
     Err(StoreError::Rejected(kind))
 }
 
@@ -670,7 +711,8 @@ for_roles!(
         InvitationIssueReadBack,
         InvitationReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
@@ -680,7 +722,8 @@ where
         + InvitationIssueReadBack
         + InvitationReadBack
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(0, 1)?).await?;
     let (value, address) = (secret(), contact()?);
@@ -785,6 +828,7 @@ for_roles!(
         InvitationIssueReadBack,
         SessionStore,
         SessionValueHashSource,
+        InvitationIssuerSeed,
         SessionRecoveryScopeSeed
     ]
 );
@@ -795,6 +839,7 @@ where
         + InvitationIssueReadBack
         + SessionStore
         + SessionValueHashSource
+        + InvitationIssuerSeed
         + SessionRecoveryScopeSeed,
 {
     // 失効・期限切れ・復旧・スコープ無しの各本人は、別の有効なセッションも持つ（本人と ID を別々に見る実装を落とす）。
@@ -862,13 +907,18 @@ for_roles!(
         InvitationStore,
         InvitationIssueReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
 async fn condition_before_duplicate_as<S>(store: &S, role: Role) -> Result<(), String>
 where
-    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(2, 1)?).await?;
     let value = secret();
@@ -918,7 +968,8 @@ for_roles!(
         InvitationIssueReadBack,
         InvitationReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
@@ -928,7 +979,8 @@ where
         + InvitationIssueReadBack
         + InvitationReadBack
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(3, 1)?).await?;
     // 元の値だけの書き換えも分かるよう、大文字小文字が混ざった形にする。
@@ -1046,13 +1098,18 @@ for_roles!(
         InvitationStore,
         InvitationIssueReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
 async fn after_renewal_as<S>(store: &S, role: Role) -> Result<(), String>
 where
-    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(4, 1)?).await?;
     let next = PresentedSession::new(secret()).ok_or("presented")?;
@@ -1126,13 +1183,18 @@ for_roles!(
         InvitationStore,
         InvitationIssueReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
 async fn bad_kinds_leave_nothing_as<S>(store: &S, role: Role) -> Result<(), String>
 where
-    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(5, 1)?).await?;
     let unknown = SessionId::new(random_hex()).ok_or("session")?;
@@ -1195,13 +1257,18 @@ for_roles!(
         InvitationStore,
         InvitationIssueReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
 async fn two_records_as<S>(store: &S, role: Role) -> Result<(), String>
 where
-    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(6, 1)?).await?;
     let value = secret();
@@ -1227,7 +1294,8 @@ for_roles!(
         InvitationIssueReadBack,
         InvitationInterruptedIssue,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
@@ -1237,7 +1305,8 @@ where
         + InvitationIssueReadBack
         + InvitationInterruptedIssue
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(7, 1)?).await?;
     let (value, address) = (secret(), contact()?);
@@ -1274,7 +1343,8 @@ for_roles!(
         InvitationInterruptedRedeem,
         InvitationReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
@@ -1284,7 +1354,8 @@ where
         + InvitationInterruptedRedeem
         + InvitationReadBack
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(15, 1)?).await?;
     for (at, sub) in POINTS_ALL {
@@ -1330,13 +1401,18 @@ for_roles!(
         InvitationStore,
         InvitationIssueReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
 async fn concurrent_same_value_as<S>(store: &S, role: Role) -> Result<(), String>
 where
-    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(8, 1)?).await?;
     for attempt in 0..ATTEMPTS {
@@ -1378,7 +1454,8 @@ for_roles!(
         InvitationIssueReadBack,
         InvitationInterleavedRevocation,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
@@ -1388,7 +1465,8 @@ where
         + InvitationIssueReadBack
         + InvitationInterleavedRevocation
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(9, 1)?).await?;
     let value = secret();
@@ -1471,6 +1549,7 @@ async fn issue_contact<S: InvitationStore>(
             PhoneOnlyInvitation::Allow,
         )
         .ok_or_else(|| "issuance".to_owned())
+        .and_then(|one| Ok::<_, String>(one.with_handle(handle()?)))
     };
     build()?;
     Ok(save_retrying(|| {
@@ -1547,13 +1626,18 @@ for_roles!(
         InvitationStore,
         InvitationIssueReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
 async fn registered_contact_as<S>(store: &S, role: Role) -> Result<(), String>
 where
-    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(10, 1)?).await?;
     let address = mixed_case_contact()?;
@@ -1577,13 +1661,18 @@ for_roles!(
         InvitationStore,
         InvitationIssueReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
 async fn condition_before_contact_as<S>(store: &S, role: Role) -> Result<(), String>
 where
-    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(11, 1)?).await?;
     let address = contact()?;
@@ -1616,7 +1705,8 @@ for_roles!(
         PrincipalStore,
         PrincipalSeed,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
@@ -1628,7 +1718,8 @@ where
         + PrincipalStore
         + PrincipalSeed
         + SessionStore
-        + SessionValueHashSource,
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(12, 1)?).await?;
     let holder = role.principal(12, 2)?;
@@ -1684,13 +1775,18 @@ for_roles!(
         InvitationStore,
         InvitationIssueReadBack,
         SessionStore,
-        SessionValueHashSource
+        SessionValueHashSource,
+        InvitationIssuerSeed
     ]
 );
 
 async fn registered_phone_as<S>(store: &S, role: Role) -> Result<(), String>
 where
-    S: InvitationStore + InvitationIssueReadBack + SessionStore + SessionValueHashSource,
+    S: InvitationStore
+        + InvitationIssueReadBack
+        + SessionStore
+        + SessionValueHashSource
+        + InvitationIssuerSeed,
 {
     let admin = login(store, role.principal(13, 1)?).await?;
     let digits = u64::from_str_radix(&random_hex()[..12], 16).map_err(|_| "digits")?;

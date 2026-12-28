@@ -23,6 +23,7 @@ use fandhe_auth_db_tests::contract::invitation::issue::{
     InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
     InvitationIssueReadBack, issue_cases, issue_contact_cases, issue_role_cases,
 };
+use fandhe_auth_db_tests::contract::invitation::issuer::InvitationIssuerSeed;
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationInterruptedRedeem, InvitationReadBack, RedeemInjection, RedemptionEffects,
 };
@@ -456,6 +457,13 @@ impl Fake {
         t.principals
             .push((r.principal().as_bytes().to_vec(), contact));
         Ok(())
+    }
+}
+
+/// この偽の実装は消費で発行者を見ないので、用意するものは無い（発行者の検査は `invitation_issuer_fake.rs`）。
+impl InvitationIssuerSeed for Fake {
+    fn seed_issuer(&self, _: &PrincipalId) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Ok(()))
     }
 }
 

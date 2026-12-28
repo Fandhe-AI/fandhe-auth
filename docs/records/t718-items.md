@@ -115,7 +115,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
 | `external` | 1 | 6 | `MemoryStore`・第三者役 | |
 | `identity_link` | 6 | 30 | `identity_link_memory` のメモリ実装 | |
-| `invitation` | 7 | 38 | `MemoryStore` | |
+| `invitation` | 9 | 48 | `MemoryStore` | |
 | `issuance` | 2 | 9 | `MemoryStore` | |
 | `ledger_application` | 1 | 3 | `ledger_fake` の偽の実装 | |
 | `ledger_backed` | 1 | 8 | `ledger_fake` の偽の実装・PostgreSQL 参照実装 | |

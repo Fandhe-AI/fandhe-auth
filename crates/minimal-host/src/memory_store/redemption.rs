@@ -2,15 +2,19 @@
 //! （`AUDB-14`・`AUDB-53`・`IDLK-21`・`IDLK-26`・`LIFE-10`）。
 
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, CredentialId, InvitationIssuance, InvitationRedemption,
-    PresentedInvitation, PrincipalId, PrincipalRole, Recorded, Rejection, StoreError,
+    ChangeKind, Contact, CredentialId, InvitationHandle, InvitationIssuance, InvitationRedemption,
+    InvitationRevocation, OpenInvitation, PresentedInvitation, PrincipalId, PrincipalRole,
+    Recorded, Rejection, StoreError,
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 
 use super::credential::add_credential;
 use super::digest::{Digest, sha256, sha256_session};
 use super::records::{ChangeEntry, Target, check_kinds};
-use super::{MemoryStore, fail_at, rejected};
+use super::{MemoryStore, State, fail_at, rejected};
+
+/// 準備専用の招待に結び付ける発行者。
+const SEED_ISSUER: &[u8] = b"seed-invitation-issuer";
 
 #[derive(Clone)]
 pub(super) struct InvitationRow {
@@ -18,6 +22,19 @@ pub(super) struct InvitationRow {
     consumed: bool,
     contact: Option<Contact>,
     role: PrincipalRole,
+    /// 発行した本人。無い招待は消費できない。
+    issuer: Option<PrincipalId>,
+    handle: Option<InvitationHandle>,
+    revoked: bool,
+}
+
+/// 発行した本人が、停止・削除されていない管理者のままか（`LIFE-10`）。
+fn issuer_holds(state: &State, issuer: Option<&PrincipalId>) -> bool {
+    issuer.is_some_and(|issuer| {
+        !state.inactive_principals.contains(issuer)
+            && state.principals.get(issuer).and_then(|p| p.role)
+                == Some(PrincipalRole::Administrator)
+    })
 }
 
 /// 本人の行。認証手段と登録状態は別の表（[`super::credential`]）に持つ。
@@ -89,8 +106,9 @@ impl MemoryStore {
         self.atomically(|s| {
             let row = s
                 .invitations
-                .get_mut(&key)
-                .filter(|r| !r.consumed)
+                .get(&key)
+                .filter(|r| !r.consumed && !r.revoked)
+                .cloned()
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             if now_ms >= row.expires_at_ms {
                 return Err(rejected(Rejection::Expired));
@@ -98,11 +116,16 @@ impl MemoryStore {
             // 連絡先の無い招待は消費しない（IDLK-26）。
             let contact = row
                 .contact
-                .clone()
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            // 発行者の確認は、書き込みと同じロックの中で行う。
+            if !issuer_holds(s, row.issuer.as_ref()) {
+                return Err(rejected(Rejection::AlreadyConsumed));
+            }
             // role は招待の行の値を使う（`LIFE-10`）。
             let role = row.role;
-            row.consumed = true;
+            if let Some(one) = s.invitations.get_mut(&key) {
+                one.consumed = true;
+            }
             fail_at(stop, RedeemInjection::AfterConsume)?;
 
             if s.principals.contains_key(principal) {
@@ -183,6 +206,8 @@ impl MemoryStore {
         if kinds.contains(&other) {
             return Err(StoreError::Unknown);
         }
+        // 識別子の無い発行は、状態に触れる前に失敗にする。
+        let handle = change.handle().cloned().ok_or(StoreError::Unknown)?;
         let key = sha256(change.invitation().secret());
         let acting = change.acting_session();
         let current = sha256_session(acting.session());
@@ -199,7 +224,11 @@ impl MemoryStore {
                 .values()
                 .filter_map(|p| p.contact.as_ref())
                 .any(|c| c.comparison_key() == change.contact().comparison_key());
-            if taken || s.invitations.contains_key(&key) {
+            let handle_taken = s
+                .invitations
+                .values()
+                .any(|r| r.handle.as_ref() == Some(&handle));
+            if taken || handle_taken || s.invitations.contains_key(&key) {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
             let row = InvitationRow {
@@ -207,6 +236,9 @@ impl MemoryStore {
                 consumed: false,
                 contact: Some(change.contact().clone()),
                 role,
+                issuer: Some(acting.principal().clone()),
+                handle: Some(handle),
+                revoked: false,
             };
             s.invitations.insert(key, row);
             if interrupted {
@@ -223,16 +255,73 @@ impl MemoryStore {
         })
     }
 
-    /// 招待の照会（読み取りだけ）。連絡先の無い招待は無いと同じ（`IDLK-26`）。失効の状態は持たない。
+    /// 未使用の招待の取り消し。条件の確認・更新・記録を 1 回のロックで行う（`HOST-11`・`HOST-12`）。
+    /// 条件の不成立・対象なし・消費済み・取り消し済みは区別しない。
+    pub(super) fn revoke_open_invitation(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+    ) -> Result<(), StoreError> {
+        let (change, records) = revocation.into_parts();
+        if !matches!(records.as_slice(), [one] if one.kind() == ChangeKind::Revocation) {
+            return Err(StoreError::Unknown);
+        }
+        let acting = change.acting_session();
+        let current = sha256_session(acting.session());
+        self.atomically(|s| {
+            s.sessions
+                .get(&current)
+                .filter(|r| {
+                    r.principal.as_ref() == Some(acting.principal())
+                        && r.serves_tokens(acting.at_ms())
+                })
+                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            let row = s
+                .invitations
+                .values_mut()
+                .find(|r| r.handle.as_ref() == Some(change.handle()) && !r.consumed && !r.revoked)
+                .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            row.revoked = true;
+            s.changes.push(ChangeEntry {
+                target: Target::Principal(acting.principal().clone()),
+                kind: ChangeKind::Revocation,
+                at_ms: acting.at_ms(),
+            });
+            Ok(())
+        })
+    }
+
+    /// 未消費・未取り消し・期限内の招待の一覧。発行者が失格した行も出す。
+    pub(super) fn open_invitations(&self, now_ms: i64) -> Result<Vec<OpenInvitation>, StoreError> {
+        Ok(self
+            .lock()?
+            .invitations
+            .values()
+            .filter(|r| !r.consumed && !r.revoked && now_ms < r.expires_at_ms)
+            .filter_map(|r| {
+                Some(OpenInvitation::new(
+                    r.handle.clone()?,
+                    r.contact.clone()?,
+                    r.role,
+                    r.expires_at_ms,
+                ))
+            })
+            .collect())
+    }
+
+    /// 招待の照会（読み取りだけ）。連絡先の無い招待は無いと同じ（`IDLK-26`）。
+    /// 取り消し済み・発行者が失格した招待は、未使用と返さない。
     pub(super) fn find(
         &self,
         invitation: &PresentedInvitation,
     ) -> Result<InviteRecord, StoreError> {
         let key = sha256(invitation.secret());
-        Ok(match self.lock()?.invitations.get(&key) {
+        let state = self.lock()?;
+        Ok(match state.invitations.get(&key) {
             Some(row) if row.contact.is_some() => {
                 let state = if row.consumed {
                     InviteUseState::Consumed
+                } else if row.revoked || !issuer_holds(&state, row.issuer.as_ref()) {
+                    InviteUseState::Revoked
                 } else {
                     InviteUseState::Unused
                 };
@@ -249,18 +338,57 @@ impl MemoryStore {
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         let key = sha256(invitation.secret());
+        let issuer = PrincipalId::new(SEED_ISSUER.to_vec()).ok_or(StoreError::Unknown)?;
         self.atomically(|s| {
             if s.invitations.contains_key(&key) {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
+            s.principals.entry(issuer.clone()).or_default().role =
+                Some(PrincipalRole::Administrator);
             let row = InvitationRow {
                 expires_at_ms,
                 consumed: false,
                 contact: contact.cloned(),
                 // 準備専用の招待は一般。
                 role: PrincipalRole::Member,
+                issuer: Some(issuer),
+                handle: None,
+                revoked: false,
             };
             s.invitations.insert(key, row);
+            Ok(())
+        })
+    }
+
+    /// 試験の準備専用: 発行した本人を、停止・削除されていない管理者にする（契約の操作ではない）。
+    ///
+    /// # Errors
+    /// ロックが毒されていれば `Unknown`。
+    pub async fn seed_invitation_issuer(&self, issuer: &PrincipalId) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            s.principals.entry(issuer.clone()).or_default().role =
+                Some(PrincipalRole::Administrator);
+            s.inactive_principals.remove(issuer);
+            Ok(())
+        })
+    }
+
+    /// 試験の準備専用: 発行者の無い招待を置く（契約の操作ではない）。
+    ///
+    /// # Errors
+    /// 同じ招待があれば `AlreadyRegistered`。
+    pub async fn seed_invitation_without_issuer(
+        &self,
+        invitation: &PresentedInvitation,
+        contact: &Contact,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.put_invitation(invitation, Some(contact), expires_at_ms)?;
+        let key = sha256(invitation.secret());
+        self.atomically(|s| {
+            if let Some(row) = s.invitations.get_mut(&key) {
+                row.issuer = None;
+            }
             Ok(())
         })
     }

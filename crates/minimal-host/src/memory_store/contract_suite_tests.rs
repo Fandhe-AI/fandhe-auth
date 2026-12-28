@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use fandhe_auth_core::db_contract::{
     AuthCodeBinding, AuthCodeGrant, AuthCodeValue, Contact, CredentialId, InvitationIssuance,
-    InvitationRedemption, IssuedTokenSet, PresentedInvitation, PresentedRecoveryCode,
-    PresentedReinvitation, PrincipalId, Recorded, RecoveryCodeStore, Rejection, StoreError,
+    InvitationRedemption, InvitationRevocation, InvitationStore, IssuedTokenSet,
+    PresentedInvitation, PresentedRecoveryCode, PresentedReinvitation, PrincipalId, PrincipalRole,
+    Recorded, RecoveryCodeStore, Rejection, StoreError,
 };
 use fandhe_auth_core::db_contract::{ChangeKind, SessionRevocation, SessionStore};
 use fandhe_auth_core::db_contract::{
@@ -25,6 +26,13 @@ use fandhe_auth_db_tests::contract::credential::additional::CredentialInterleave
 use fandhe_auth_db_tests::contract::invitation::issue::{
     InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
     InvitationIssueReadBack,
+};
+use fandhe_auth_db_tests::contract::invitation::issuer::{
+    InvitationInterleavedIssuerChange, InvitationIssuerChange, InvitationIssuerSeed,
+    InvitationWithoutIssuerSeed, IssuerChange,
+};
+use fandhe_auth_db_tests::contract::invitation::revoke::{
+    InterleavedRevocationRace, InvitationInterleavedInvitationRevocation,
 };
 use fandhe_auth_db_tests::contract::invitation::{
     self, InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
@@ -296,6 +304,96 @@ impl OwnRevocationInterleavedChange for MemoryStore {
         Ok(InterleavedOutcome {
             change_committed_first: true,
             outcome: RevocationStore::revoke_own_session_with_notice(self, revocation).await,
+        })
+    }
+}
+
+impl InvitationIssuerSeed for MemoryStore {
+    async fn seed_issuer(&self, issuer: &PrincipalId) -> Result<(), StoreError> {
+        self.seed_invitation_issuer(issuer).await
+    }
+}
+
+impl InvitationIssuerChange for MemoryStore {
+    async fn change_issuer(
+        &self,
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> Result<(), StoreError> {
+        let mut s = self.lock()?;
+        match change {
+            IssuerChange::Suspend | IssuerChange::Delete => {
+                s.inactive_principals.insert(issuer.clone());
+            }
+            IssuerChange::Resume => {
+                s.inactive_principals.remove(issuer);
+            }
+            IssuerChange::Demote => {
+                s.principals.entry(issuer.clone()).or_default().role = Some(PrincipalRole::Member);
+            }
+            IssuerChange::RemoveRole => {
+                s.principals.entry(issuer.clone()).or_default().role = None;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl InvitationInterleavedIssuerChange for MemoryStore {
+    /// 1 回のロックで確かめて書くので、変化は消費の前に並べる。
+    async fn redeem_invitation_with_interleaved_issuer_change(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> Result<InterleavedWrite, StoreError> {
+        self.change_issuer(issuer, change).await?;
+        Ok(InterleavedWrite {
+            revocation_committed_first: true,
+            outcome: self.redeem_invitation(redemption, now_ms).await,
+        })
+    }
+}
+
+impl InvitationWithoutIssuerSeed for MemoryStore {
+    async fn seed_invitation_without_issuer(
+        &self,
+        invitation: &PresentedInvitation,
+        contact: &Contact,
+        expires_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        MemoryStore::seed_invitation_without_issuer(self, invitation, contact, expires_at_ms).await
+    }
+}
+
+/// 1 回のロックで確かめて書くので、割り込む側は先に始めた側の確定より前に並べる。
+impl InvitationInterleavedInvitationRevocation for MemoryStore {
+    async fn redeem_invitation_with_interleaved_invitation_revocation(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        revocation: Recorded<InvitationRevocation>,
+        now_ms: i64,
+    ) -> Result<InterleavedRevocationRace, StoreError> {
+        let revocation = self.revoke_invitation(revocation).await;
+        Ok(InterleavedRevocationRace {
+            injected_committed_first: true,
+            redemption: self.redeem_invitation(redemption, now_ms).await,
+            revocation,
+        })
+    }
+
+    async fn revoke_invitation_with_interleaved_redemption(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+    ) -> Result<InterleavedRevocationRace, StoreError> {
+        let redemption = self.redeem_invitation(redemption, now_ms).await;
+        Ok(InterleavedRevocationRace {
+            injected_committed_first: true,
+            redemption,
+            revocation: self.revoke_invitation(revocation).await,
         })
     }
 }

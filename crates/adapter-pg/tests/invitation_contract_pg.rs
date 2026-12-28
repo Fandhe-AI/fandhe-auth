@@ -11,20 +11,29 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, Contact, ContactRegistration, CredentialId,
-    InvitationIssuance, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PresentedSession, PrincipalId, PrincipalRole, PrincipalSessionSummary, PrincipalStore,
-    Recorded, RegistrationBinding, Rejection, RoleAssignment, SessionAuthentication, SessionId,
-    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
-    WebauthnStateId,
+    InvitationIssuance, InvitationRedemption, InvitationRevocation, InvitationStore,
+    OpenInvitation, PresentedInvitation, PresentedSession, PrincipalId, PrincipalRole,
+    PrincipalSessionSummary, PrincipalStore, Recorded, RegistrationBinding, Rejection,
+    RoleAssignment, SessionAuthentication, SessionId, SessionOriginRevocation,
+    SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, WebauthnStateId,
 };
 use fandhe_auth_db_tests::contract::{
     self,
     invitation::{
         InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
-        RedeemInjection, RedemptionEffects, ReinvitationSeed, issue::InterleavedWrite,
-        issue::InvitationInterleavedRevocation, issue::InvitationInterruptedIssue,
+        RedeemInjection, RedemptionEffects, ReinvitationSeed,
+        issue::InterleavedWrite,
+        issue::InvitationInterleavedRevocation,
+        issue::InvitationInterruptedIssue,
         issue::InvitationIssueReadBack,
+        issuer::{
+            InvitationInterleavedIssuerChange, InvitationIssuerChange, InvitationIssuerSeed,
+            InvitationWithoutIssuerSeed, IssuerChange, issuer_cases,
+        },
+        revoke::{
+            InterleavedRevocationRace, InvitationInterleavedInvitationRevocation, revoke_cases,
+        },
     },
     principal::PrincipalSeed,
     principal::profile::{PrincipalProfileReadBack, PrincipalProfileRows},
@@ -44,6 +53,8 @@ struct Store {
     principals: PgPrincipalStore,
     sessions: PgSessionStore,
     pool: PgPool,
+    /// 陰性対照: 消費を、発行者を確かめない `M6Store` の文で流す。
+    consume_as_m6: bool,
 }
 
 impl Store {
@@ -53,6 +64,7 @@ impl Store {
             principals: PgPrincipalStore::new(pool.clone()),
             sessions: PgSessionStore::new(pool.clone()),
             pool: pool.clone(),
+            consume_as_m6: false,
         }
     }
 }
@@ -145,6 +157,18 @@ impl InvitationStore for Store {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner.issue_invitation(issuance)
     }
+    fn revoke_invitation(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.revoke_invitation(revocation)
+    }
+    fn list_open_invitations(
+        &self,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<OpenInvitation>, StoreError>> + Send {
+        self.inner.list_open_invitations(now_ms)
+    }
     fn record_registration_attempt(
         &self,
         attempt: fandhe_auth_core::db_contract::Recorded<
@@ -176,12 +200,18 @@ impl InvitationStore for Store {
     > + Send {
         self.inner.redeem_reinvitation(redemption, now_ms)
     }
-    fn redeem_invitation(
+    async fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,
         now_ms: i64,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.inner.redeem_invitation(redemption, now_ms)
+    ) -> Result<(), StoreError> {
+        if self.consume_as_m6 {
+            M6Store::new(&self.pool)
+                .redeem(redemption, now_ms, None)
+                .await
+        } else {
+            self.inner.redeem_invitation(redemption, now_ms).await
+        }
     }
 }
 
@@ -460,6 +490,213 @@ impl InvitationIssueReadBack for Store {
                     .map_err(|_| StoreError::Unknown)?;
             usize::try_from(n).map_err(|_| StoreError::Unknown)
         }
+    }
+}
+
+impl InvitationIssuerSeed for Store {
+    fn seed_issuer(
+        &self,
+        issuer: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner.seed_issuer(issuer)
+    }
+}
+
+/// 発行者の状態の変化を、流すトランザクションで書く。停止・削除は台帳の適用と同じ表、降格は役割の表。
+async fn write_issuer_change(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    issuer: &[u8],
+    change: IssuerChange,
+) -> Result<(), sqlx::Error> {
+    let sql = match change {
+        IssuerChange::Suspend => {
+            "INSERT INTO principal_ledger_states (principal_id, state, state_seq) \
+            VALUES ($1, 'suspended', 1) ON CONFLICT ((sha256(principal_id))) \
+            DO UPDATE SET state = 'suspended', state_seq = 1"
+        }
+        IssuerChange::Delete => {
+            "INSERT INTO principal_ledger_states (principal_id, state, state_seq) \
+            VALUES ($1, 'deleted', 1) ON CONFLICT ((sha256(principal_id))) \
+            DO UPDATE SET state = 'deleted', state_seq = 1"
+        }
+        IssuerChange::Resume => {
+            "UPDATE principal_ledger_states SET state = 'active', state_seq = 2 \
+            WHERE principal_id = $1"
+        }
+        IssuerChange::Demote => {
+            "UPDATE principal_roles SET role = 'member' WHERE principal_id = $1"
+        }
+        IssuerChange::RemoveRole => "DELETE FROM principal_roles WHERE principal_id = $1",
+    };
+    sqlx::query(sql).bind(issuer).execute(&mut **tx).await?;
+    Ok(())
+}
+
+impl InvitationIssuerChange for Store {
+    async fn change_issuer(
+        &self,
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> Result<(), StoreError> {
+        let failed = |_: sqlx::Error| StoreError::Unknown;
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        write_issuer_change(&mut tx, issuer.as_bytes(), change)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)
+    }
+}
+
+/// `holder` の取引を何かが待つか、`done` が真になるまで待つ。戻り値は待ちが起きたか。
+async fn blocked_by(
+    pool: &PgPool,
+    holder: i32,
+    done: impl Fn() -> bool,
+) -> Result<bool, StoreError> {
+    for _ in 0..500 {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+        )
+        .bind(holder)
+        .fetch_one(pool)
+        .await
+        .map_err(|_| StoreError::Unknown)?;
+        if n > 0 {
+            return Ok(true);
+        }
+        if done() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    Ok(false)
+}
+
+/// 変化のトランザクションを開いたまま消費を始め、消費がそのロックを待つことを確かめてから確定する。
+impl InvitationInterleavedIssuerChange for Store {
+    async fn redeem_invitation_with_interleaved_issuer_change(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> Result<InterleavedWrite, StoreError> {
+        let failed = |_: sqlx::Error| StoreError::Unknown;
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+        write_issuer_change(&mut tx, issuer.as_bytes(), change)
+            .await
+            .map_err(failed)?;
+        let inner = PgInvitationStore::new(self.pool.clone());
+        let redeeming =
+            tokio::spawn(async move { inner.redeem_invitation(redemption, now_ms).await });
+        let waiting = blocked_by(&self.pool, holder, || redeeming.is_finished()).await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(InterleavedWrite {
+            revocation_committed_first: waiting,
+            outcome: redeeming.await.map_err(|_| StoreError::Unknown)?,
+        })
+    }
+}
+
+impl InvitationWithoutIssuerSeed for Store {
+    fn seed_invitation_without_issuer(
+        &self,
+        invitation: &PresentedInvitation,
+        contact: &Contact,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.inner
+            .seed_invitation_without_issuer(invitation, contact, expires_at_ms)
+    }
+}
+
+/// 招待の行を `FOR UPDATE` で押さえた取引を開き、先に勝たせる側、負ける側の順にロックの列へ並べてから放す。
+/// 待ちの列は到着の順に解けるので、先に並んだ側が確定し、後の側は確定した行を読み直す。
+impl Store {
+    async fn race_on_invitation_row(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        revocation: Recorded<InvitationRevocation>,
+        now_ms: i64,
+        revoke_first: bool,
+    ) -> Result<InterleavedRevocationRace, StoreError> {
+        let failed = |_: sqlx::Error| StoreError::Unknown;
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+        sqlx::query("SELECT 1 FROM invitations WHERE NOT consumed FOR UPDATE")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let waiters = async |want: i64| -> Result<bool, StoreError> {
+            for _ in 0..500 {
+                // 直接の待ちと、待っている側の後ろの待ちの両方を数える。
+                let n: i64 = sqlx::query_scalar(concat!(
+                    "SELECT count(*) FROM pg_stat_activity a WHERE $1 = ANY(pg_blocking_pids(a.pid)) ",
+                    "OR EXISTS (SELECT 1 FROM unnest(pg_blocking_pids(a.pid)) b ",
+                    "WHERE $1 = ANY(pg_blocking_pids(b)))"
+                ))
+                .bind(holder)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(failed)?;
+                if n >= want {
+                    return Ok(true);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            Ok(false)
+        };
+        let redeem = {
+            let inner = PgInvitationStore::new(self.pool.clone());
+            move || tokio::spawn(async move { inner.redeem_invitation(redemption, now_ms).await })
+        };
+        let revoke = {
+            let inner = PgInvitationStore::new(self.pool.clone());
+            move || tokio::spawn(async move { inner.revoke_invitation(revocation).await })
+        };
+        let (redeeming, revoking, both) = if revoke_first {
+            let revoking = revoke();
+            let one = waiters(1).await?;
+            let redeeming = redeem();
+            (redeeming, revoking, one && waiters(2).await?)
+        } else {
+            let redeeming = redeem();
+            let one = waiters(1).await?;
+            let revoking = revoke();
+            (redeeming, revoking, one && waiters(2).await?)
+        };
+        tx.commit().await.map_err(failed)?;
+        Ok(InterleavedRevocationRace {
+            injected_committed_first: both,
+            redemption: redeeming.await.map_err(|_| StoreError::Unknown)?,
+            revocation: revoking.await.map_err(|_| StoreError::Unknown)?,
+        })
+    }
+}
+
+impl InvitationInterleavedInvitationRevocation for Store {
+    fn redeem_invitation_with_interleaved_invitation_revocation(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        revocation: Recorded<InvitationRevocation>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<InterleavedRevocationRace, StoreError>> + Send {
+        self.race_on_invitation_row(redemption, revocation, now_ms, true)
+    }
+    fn revoke_invitation_with_interleaved_redemption(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<InterleavedRevocationRace, StoreError>> + Send {
+        self.race_on_invitation_row(redemption, revocation, now_ms, false)
     }
 }
 
@@ -769,6 +1006,18 @@ fn sha256(secret: &SecretString) -> Vec<u8> {
         .to_vec()
 }
 
+/// 準備専用の招待の発行者（`seed_invitation`）の行を除いて数える。
+macro_rules! count_principals {
+    () => {
+        "SELECT count(*) FROM principals WHERE principal_id <> convert_to('seed-invitation-issuer', 'UTF8')"
+    };
+}
+macro_rules! count_principal_roles {
+    () => {
+        "SELECT count(*) FROM principal_roles WHERE principal_id <> convert_to('seed-invitation-issuer', 'UTF8')"
+    };
+}
+
 async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
@@ -832,10 +1081,10 @@ async fn injection_and_concurrent_cases_pass_on_postgres() {
         760
     );
     for sql in [
-        "SELECT count(*) FROM principals",
+        count_principals!(),
         "SELECT count(*) FROM credentials",
         "SELECT count(*) FROM change_records",
-        "SELECT count(*) FROM principal_roles",
+        count_principal_roles!(),
         "SELECT count(*) FROM registration_attempts",
     ] {
         assert_eq!(count(&pool, sql).await, 1_400);
@@ -889,7 +1138,56 @@ async fn issue_cases_pass_on_reference_impl() {
     .fetch_all(&pool)
     .await
     .expect("columns");
-    assert_eq!(text_columns, ["contact", "role"]);
+    assert_eq!(text_columns, ["contact", "handle", "role"]);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 発行した本人の失格と、取り消し・一覧の契約ケース（`LIFE-10`・`HOST-11`・`HOST-14`。#8169）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn issuer_and_revoke_cases_pass_on_reference_impl() {
+    let (running, pool) = start().await;
+
+    let report = run_cases("adapter-pg", || Store::new(&pool), &issuer_cases()).await;
+    // 0 件を合格と読まない（AUDB-6）。
+    assert_eq!(report.executed(), 3);
+    let failed: Vec<_> = report
+        .outcomes()
+        .iter()
+        .filter_map(|o| Some((o.id(), o.failure()?)))
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+
+    // 陰性対照: 発行者を確かめない消費は、失格と発行者なしのケースで落ちる。
+    let without_check = || {
+        let mut store = Store::new(&pool);
+        store.consume_as_m6 = true;
+        store
+    };
+    let report = run_cases("adapter-pg-mutant", without_check, &issuer_cases()).await;
+    let failed: Vec<_> = report
+        .outcomes()
+        .iter()
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
+        .collect();
+    for id in [
+        "LIFE-10/redeem-issuer-disqualified",
+        "LIFE-10/redeem-without-issuer",
+    ] {
+        assert!(failed.contains(&id), "{failed:?}");
+    }
+
+    let report = run_cases("adapter-pg", || Store::new(&pool), &revoke_cases()).await;
+    assert_eq!(report.executed(), 7);
+    let failed: Vec<_> = report
+        .outcomes()
+        .iter()
+        .filter_map(|o| Some((o.id(), o.failure()?)))
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
 
     pool.close().await;
     running.stop().expect("stops");
@@ -938,11 +1236,11 @@ async fn redeeming_a_broken_role_changes_nothing() {
         Err(StoreError::Unknown)
     );
     for sql in [
-        "SELECT count(*) FROM principals",
+        count_principals!(),
         "SELECT count(*) FROM credentials",
         "SELECT count(*) FROM change_records",
         "SELECT count(*) FROM principal_contacts",
-        "SELECT count(*) FROM principal_roles",
+        count_principal_roles!(),
         "SELECT count(*) FROM registration_attempts",
     ] {
         assert_eq!(count(&pool, sql).await, 0, "{sql}");
@@ -978,7 +1276,7 @@ async fn reinvitation_cases_pass_on_reference_impl() {
     assert_eq!((report.executed(), report.failed()), (3, 0));
 
     // 本人は招待の消費だけが作る。流れ 10・拒否 10 × 2・同時 100 の計 130 人（P2 を含む）。
-    assert_eq!(count(&pool, "SELECT count(*) FROM principals").await, 130);
+    assert_eq!(count(&pool, count_principals!()).await, 130);
     assert_eq!(
         count(
             &pool,
@@ -1008,7 +1306,7 @@ async fn replay_cases_pass_on_reference_impl() {
     assert_eq!((report.executed(), report.failed()), (4, 0));
 
     // 1 回につき本人は一致 1・混ぜ合わせ 2・期限 1・記録 2。冪等の記録と変更記録は単独の記録の分が 1 増える。
-    assert_eq!(count(&pool, "SELECT count(*) FROM principals").await, 60);
+    assert_eq!(count(&pool, count_principals!()).await, 60);
     for sql in [
         "SELECT count(*) FROM registration_attempts",
         "SELECT count(*) FROM change_records",
@@ -1083,11 +1381,11 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
                 .expect("seed");
 
             let before = [
-                count(&pool, "SELECT count(*) FROM principals").await,
+                count(&pool, count_principals!()).await,
                 count(&pool, "SELECT count(*) FROM credentials").await,
                 count(&pool, "SELECT count(*) FROM change_records").await,
                 count(&pool, "SELECT count(*) FROM principal_contacts").await,
-                count(&pool, "SELECT count(*) FROM principal_roles").await,
+                count(&pool, count_principal_roles!()).await,
                 count(&pool, "SELECT count(*) FROM registration_attempts").await,
                 count(
                     &pool,
@@ -1100,11 +1398,11 @@ async fn injection_leaves_no_partial_rows_on_postgres() {
                 .await;
             assert_eq!(r, Err(StoreError::Unknown));
             let after = [
-                count(&pool, "SELECT count(*) FROM principals").await,
+                count(&pool, count_principals!()).await,
                 count(&pool, "SELECT count(*) FROM credentials").await,
                 count(&pool, "SELECT count(*) FROM change_records").await,
                 count(&pool, "SELECT count(*) FROM principal_contacts").await,
-                count(&pool, "SELECT count(*) FROM principal_roles").await,
+                count(&pool, count_principal_roles!()).await,
                 count(&pool, "SELECT count(*) FROM registration_attempts").await,
                 count(
                     &pool,

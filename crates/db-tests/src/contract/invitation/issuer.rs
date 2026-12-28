@@ -1,0 +1,285 @@
+//! 発行した本人が停止・削除・降格した後の招待の消費の契約ケース（`LIFE-10`・`HOST-14`。#8169）。
+//!
+//! 期待は「拒否では本人・招待・記録を変えず、ほかの拒否と区別しない」。降格と停止は契約の操作に無いので、
+//! 変化は試験専用の口で起こす。参照実装・偽の実装の合格は、組込み先の合格にも行の確定にも数えない（`ACPT-7`）。
+//! 失敗の理由は段の名前だけで、ID・招待の値・連絡先を出さない（`SECR-23`）。
+
+use super::InvitationReadBack;
+use super::issue::{
+    EXPIRES, InterleavedWrite, InvitationIssueReadBack, IssuerSession, NOW, contact, counts,
+    handle, issuance, nothing_created, prepare_admin, presented, principal, redeem, redemption,
+    refused, secret,
+};
+use crate::contract::save_retrying;
+use crate::contract::session::SessionValueHashSource;
+use crate::runner::{Case, CaseFuture};
+use fandhe_auth_core::db_contract::{
+    ChangeKind, Contact, InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId,
+    PrincipalRole, Recorded, Rejection, SecretString, SessionStore, StoreError,
+};
+use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
+use std::future::Future;
+
+/// 発行した本人の状態・役割の変化（仮称）。実装する側が網羅の誤りで気付けるよう `non_exhaustive` にしない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssuerChange {
+    /// 停止する。
+    Suspend,
+    /// 停止を解く。
+    Resume,
+    /// 削除する。
+    Delete,
+    /// 管理者から一般へ降格する。
+    Demote,
+    /// 役割の行を無くす。
+    RemoveRole,
+}
+
+/// 試験の準備専用の、発行した本人の用意（仮称）。既定の実装は置かない（`HOST-23`）。
+pub trait InvitationIssuerSeed: Send + Sync {
+    /// 本人を、停止・削除されていない管理者にする。呼び直してよい。
+    fn seed_issuer(
+        &self,
+        issuer: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+/// 試験専用の、発行した本人の変化（仮称）。既定の実装は置かない（`HOST-23`）。
+pub trait InvitationIssuerChange: InvitationIssuerSeed {
+    /// 消費の確認が読むのと同じ状態を変える。
+    fn change_issuer(
+        &self,
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+/// 試験専用の、消費の途中に発行した本人の変化を割り込ませる口（仮称）。既定の実装は置かない（`HOST-23`）。
+pub trait InvitationInterleavedIssuerChange: Send + Sync {
+    /// 消費を呼び、確認の後・確定の前に `change` を確定させる。
+    ///
+    /// 確認で状態の行をロックする保存先では、変化を先に始め、消費が待ちに入ったことを確かめてから確定する
+    /// （[`super::issue::InvitationInterleavedRevocation`] と同じ）。変化が消費の後に並んだときは
+    /// `revocation_committed_first` を `false` にする。準備の失敗は外側の `Err`。
+    fn redeem_invitation_with_interleaved_issuer_change(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        now_ms: i64,
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send;
+}
+
+/// 試験の準備専用の、発行した本人の無い招待の保存（仮称）。列ができる前の行に当たる。既定の実装は置かない（`HOST-23`）。
+pub trait InvitationWithoutIssuerSeed: Send + Sync {
+    /// 連絡先つきの未消費の招待を、発行者なしで 1 件保存する。
+    fn seed_invitation_without_issuer(
+        &self,
+        invitation: &PresentedInvitation,
+        contact: &Contact,
+        expires_at_ms: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
+/// 発行した本人のケース表。
+pub fn issuer_cases<
+    S: InvitationStore
+        + InvitationIssuerChange
+        + InvitationInterleavedIssuerChange
+        + InvitationWithoutIssuerSeed
+        + InvitationIssueReadBack
+        + InvitationReadBack
+        + SessionStore
+        + SessionValueHashSource,
+>() -> Vec<Case<S>> {
+    vec![
+        Case {
+            id: "LIFE-10/redeem-issuer-disqualified",
+            run: disqualified::<S>,
+        },
+        Case {
+            id: "LIFE-10/redeem-without-issuer",
+            run: without_issuer::<S>,
+        },
+        Case {
+            id: "LIFE-10/redeem-interleaved-issuer-change",
+            run: interleaved::<S>,
+        },
+    ]
+}
+
+/// `role` の招待を 1 件発行して、値を返す。
+pub(super) async fn issue_as<S: InvitationStore>(
+    store: &S,
+    admin: &IssuerSession,
+    role: PrincipalRole,
+) -> Result<
+    (
+        SecretString,
+        fandhe_auth_core::db_contract::InvitationHandle,
+    ),
+    String,
+> {
+    let value = secret();
+    let identifier = handle()?;
+    let one = issuance(&admin.id, &admin.who, NOW, &value, &contact()?, EXPIRES)?
+        .with_handle(identifier.clone())
+        .with_role(role);
+    let kind = match role {
+        PrincipalRole::Administrator => ChangeKind::AdministratorInvitationIssuance,
+        _ => ChangeKind::Issuance,
+    };
+    store
+        .issue_invitation(Recorded::new(one, kind))
+        .await
+        .map_err(|_| "setup: issue not ok".to_owned())?;
+    Ok((value, identifier))
+}
+
+/// 照会が未使用と返すか。
+pub(super) async fn found_unused<S: InvitationStore>(
+    store: &S,
+    value: &SecretString,
+) -> Result<bool, String> {
+    match store.find_invitation(&presented(value)?).await {
+        Ok(InviteRecord::NotFound) => Ok(false),
+        Ok(InviteRecord::Found(view)) => {
+            let other = [InviteUseState::Revoked, InviteUseState::Consumed]
+                .into_iter()
+                .any(|state| view == InviteRecordView::new(EXPIRES, state));
+            Ok(!other)
+        }
+        Err(_) => Err("find failed".to_owned()),
+        // 知らない形は未使用と数える（ケースを通さない側）。
+        Ok(_) => Ok(true),
+    }
+}
+
+fn disqualified<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssuerChange
+        + InvitationIssueReadBack
+        + InvitationReadBack
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        use IssuerChange::{Delete, Demote, RemoveRole, Suspend};
+        let other = prepare_admin(store, principal(40, 1)?).await?;
+        let mut n = 0u8;
+        for role in [PrincipalRole::Member, PrincipalRole::Administrator] {
+            for change in [Suspend, Delete, Demote, RemoveRole] {
+                n += 1;
+                let stage = format!("{change:?}");
+                let admin = prepare_admin(store, principal(40, 10 + n)?).await?;
+                let (value, _) = issue_as(store, &admin, role).await?;
+                let (other_value, _) = issue_as(store, &other, role).await?;
+                if !found_unused(store, &value).await? {
+                    return Err(format!("{stage}: control: not unused"));
+                }
+                let before = counts(store, &admin.who, &value).await?;
+                store
+                    .change_issuer(&admin.who, change)
+                    .await
+                    .map_err(|_| format!("{stage}: setup: change failed"))?;
+                for _ in 0..2 {
+                    if redeem(store, 40, n, &value, NOW).await?
+                        != refused(Rejection::AlreadyConsumed)
+                    {
+                        return Err(format!("{stage}: not refused uniformly"));
+                    }
+                }
+                nothing_created(store, 40, n, &stage).await?;
+                if counts(store, &admin.who, &value).await? != before {
+                    return Err(format!("{stage}: invitation or records changed"));
+                }
+                if found_unused(store, &value).await? {
+                    return Err(format!("{stage}: still unused"));
+                }
+                // 失格していない別の発行者の招待は使える。
+                if redeem(store, 40, 100 + n, &other_value, NOW).await? != Ok(()) {
+                    return Err(format!("{stage}: other issuer refused"));
+                }
+                // 拒否が招待を消費していないことは、再開の後に使えることで見る。
+                if change == Suspend {
+                    store
+                        .change_issuer(&admin.who, IssuerChange::Resume)
+                        .await
+                        .map_err(|_| format!("{stage}: setup: resume failed"))?;
+                    if redeem(store, 40, n, &value, NOW).await? != Ok(()) {
+                        return Err(format!("{stage}: consumed by the refusal"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+fn without_issuer<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore + InvitationWithoutIssuerSeed + InvitationReadBack,
+{
+    Box::pin(async move {
+        let value = secret();
+        store
+            .seed_invitation_without_issuer(&presented(&value)?, &contact()?, EXPIRES)
+            .await
+            .map_err(|_| "setup: seed failed".to_owned())?;
+        if found_unused(store, &value).await? {
+            return Err("without issuer: unused".to_owned());
+        }
+        if redeem(store, 41, 1, &value, NOW).await? != refused(Rejection::AlreadyConsumed) {
+            return Err("without issuer: not refused".to_owned());
+        }
+        nothing_created(store, 41, 1, "without issuer").await
+    })
+}
+
+fn interleaved<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssuerChange
+        + InvitationInterleavedIssuerChange
+        + InvitationReadBack
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        use IssuerChange::{Delete, Demote, Suspend};
+        let changes = [Suspend, Delete, Demote];
+        for (n, change) in (1u8..).zip(changes) {
+            let stage = format!("interleaved {change:?}");
+            let admin = prepare_admin(store, principal(42, n)?).await?;
+            let (value, _) = issue_as(store, &admin, PrincipalRole::Administrator).await?;
+            let cut = Recorded::new(redemption(42, n, &value)?, ChangeKind::PrincipalCreation);
+            let got = store
+                .redeem_invitation_with_interleaved_issuer_change(cut, NOW, &admin.who, change)
+                .await
+                .map_err(|_| format!("{stage}: setup: interleave failed"))?;
+            if !got.revocation_committed_first {
+                return Err(format!("{stage}: injection not effective"));
+            }
+            nothing_created(store, 42, n, &stage).await?;
+            let mut outcome = got.outcome;
+            if outcome == Err(StoreError::Retryable) {
+                // 何も反映しない直列化の失敗。普通の消費を上限つきで呼び直す。
+                outcome = save_retrying(|| {
+                    let value = &value;
+                    async move {
+                        redeem(store, 42, n, value, NOW)
+                            .await
+                            .unwrap_or(Err(StoreError::Unknown))
+                    }
+                })
+                .await;
+                nothing_created(store, 42, n, &stage).await?;
+            }
+            if outcome != refused(Rejection::AlreadyConsumed) {
+                return Err(format!("{stage}: not refused"));
+            }
+        }
+        Ok(())
+    })
+}

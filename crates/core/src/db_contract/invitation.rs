@@ -12,8 +12,8 @@ use crate::auth_config::MAX_INVITATION_TTL;
 use crate::invitation::InviteRecord;
 
 use super::{
-    ActingSessionCondition, Contact, CredentialId, NewCredential, PrincipalId, PrincipalRole,
-    Recorded, StoreError, WebauthnStateId,
+    ActingSessionCondition, Contact, CredentialId, InvitationHandle, NewCredential, PrincipalId,
+    PrincipalRole, Recorded, StoreError, WebauthnStateId,
 };
 
 /// 提示された招待の値（仮称）。平文を [`SecretString`] で受ける。
@@ -161,6 +161,7 @@ pub enum PhoneOnlyInvitation {
 /// 本人と時刻は `acting` からだけ取る。連絡先は必須（IDLK-26）。電話番号の連絡先は
 /// [`PhoneOnlyInvitation::Allow`] を明示した [`Self::with_phone_policy`] でだけ受ける。`Clone`・`PartialEq` は実装しない。
 /// 役割は指定が無ければ `Member`（[`Self::with_role`]）。期限は発行の時刻から 7 日以内。
+/// 識別子（[`Self::with_handle`]）の無い入力は、保存先が受け付けない。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
@@ -232,6 +233,7 @@ pub struct InvitationIssuance {
     contact: Contact,
     expires_at_ms: i64,
     role: PrincipalRole,
+    handle: Option<InvitationHandle>,
 }
 
 impl InvitationIssuance {
@@ -282,6 +284,7 @@ impl InvitationIssuance {
             contact,
             expires_at_ms,
             role: PrincipalRole::Member,
+            handle: None,
         })
     }
 
@@ -293,6 +296,18 @@ impl InvitationIssuance {
     pub fn with_role(mut self, role: PrincipalRole) -> Self {
         self.role = role;
         self
+    }
+
+    /// 一覧と取り消しで招待を指す識別子を付ける。
+    #[must_use]
+    pub fn with_handle(mut self, handle: InvitationHandle) -> Self {
+        self.handle = Some(handle);
+        self
+    }
+
+    /// 招待を指す識別子。`None` の入力は保存しない（[`InvitationStore::issue_invitation`]）。
+    pub fn handle(&self) -> Option<&InvitationHandle> {
+        self.handle.as_ref()
     }
 
     /// 招待で作る本人の役割。
@@ -324,6 +339,91 @@ impl InvitationIssuance {
 impl fmt::Debug for InvitationIssuance {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("InvitationIssuance(<redacted>)")
+    }
+}
+
+/// 未使用の招待の取り消しの入力（仮称）。欄は private。`Debug` は固定の文字列。
+///
+/// 本人と時刻は `acting` からだけ取る。
+pub struct InvitationRevocation {
+    acting: ActingSessionCondition,
+    handle: InvitationHandle,
+}
+
+impl InvitationRevocation {
+    /// 操作中のセッションの条件と、取り消す招待の識別子から作る。
+    pub fn new(acting: ActingSessionCondition, handle: InvitationHandle) -> Self {
+        Self { acting, handle }
+    }
+
+    /// 書き込みの条件にする操作中のセッション。
+    pub fn acting_session(&self) -> &ActingSessionCondition {
+        &self.acting
+    }
+
+    /// 取り消す招待の識別子。
+    pub fn handle(&self) -> &InvitationHandle {
+        &self.handle
+    }
+}
+
+impl fmt::Debug for InvitationRevocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InvitationRevocation(<redacted>)")
+    }
+}
+
+/// 未使用の招待の一覧の 1 行（仮称）。欄は private。`Debug` は固定の文字列（連絡先を持つため）。
+///
+/// 発行した本人の ID・招待の値・そのハッシュは持たない。
+#[derive(Clone)]
+pub struct OpenInvitation {
+    handle: InvitationHandle,
+    contact: Contact,
+    role: PrincipalRole,
+    expires_at_ms: i64,
+}
+
+impl OpenInvitation {
+    /// 保存した行の値から作る。
+    pub fn new(
+        handle: InvitationHandle,
+        contact: Contact,
+        role: PrincipalRole,
+        expires_at_ms: i64,
+    ) -> Self {
+        Self {
+            handle,
+            contact,
+            role,
+            expires_at_ms,
+        }
+    }
+
+    /// 取り消しで指す識別子。
+    pub fn handle(&self) -> &InvitationHandle {
+        &self.handle
+    }
+
+    /// 招待に結び付く連絡先。
+    pub fn contact(&self) -> &Contact {
+        &self.contact
+    }
+
+    /// 招待で作る本人の役割。
+    pub fn role(&self) -> PrincipalRole {
+        self.role
+    }
+
+    /// 期限（UTC の Unix ミリ秒）。
+    pub fn expires_at_ms(&self) -> i64 {
+        self.expires_at_ms
+    }
+}
+
+impl fmt::Debug for OpenInvitation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OpenInvitation(<redacted>)")
     }
 }
 
@@ -722,6 +822,15 @@ pub trait InvitationStore: Send + Sync {
     ///   存在し未消費だが `now_ms >= expires_at`（ちょうども）の期限切れだけは
     ///   [`Rejection::Expired`](super::Rejection::Expired)（AUDB-16）。分類はこの 2 つで一意に決まる。
     ///   期限は渡した `now_ms`（UTC の Unix ミリ秒）だけで判定し、DB・プロセスの時計を読まない。
+    /// - 発行した本人の確認: 招待の行の発行者（[`Self::issue_invitation`] が保存する）の状態と役割を、同じ原子的な操作の中で読む。
+    ///   停止・削除されておらず、役割が `Administrator` のときだけ成功にする。一般の招待でも同じ。役割の行が無いとき・
+    ///   発行者の無い行（この列ができる前の行を含む）は拒否する。状態が読めないとき・未知の値は成功にせず [`StoreError::Unknown`]。
+    ///   これらの拒否と取り消し済み（[`Self::revoke_invitation`]）は [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) で、
+    ///   拒否では本人・招待・記録を変えない（THRT-25）。取り消し済みは期限切れでも `AlreadyConsumed`。
+    /// - 並行の義務: 発行者の停止・削除・降格がこの操作の確定より前に確定したら、成功を残さない。
+    ///   停止・削除・降格の操作は、この確認が読む状態を同じ単位で書く。
+    /// - 発行した本人がいない招待: 再招待は別の行と別の操作（[`Self::redeem_reinvitation`]）で、この確認を当てない。
+    ///   bootstrap の招待は今の契約に無く、作るときは発行者の無い行をこの操作に通さず、別の契約で扱う。
     /// - 本人 ID または credential ID が既にあれば [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
     ///   を返す（AUDB-8・AUDB-30）。上書き・付け替えはしない。
     /// - 原子性: 成功なら全部が残り、拒否（`Rejected`）で確定したときは既存の状態を一切変えず、部分的に残る行は 0 件。
@@ -833,6 +942,10 @@ pub trait InvitationStore: Send + Sync {
     ///   種類は Claude の案で、決める人は利用者。
     /// - 時刻は `acting.at_ms()` だけを使う（AUDB-16）。成否不明は `Unknown` で、成功と読まず、そのまま繰り返さない（AUDB-28）。
     /// - 招待の行に役割（[`InvitationIssuance::role`]）を保存する（`LIFE-10`）。
+    /// - 同じ 1 操作で、発行した本人（`acting_session().principal()`）を招待の行に保存する。呼び出し側が別の本人を
+    ///   指定する口は無い。この ID は戻り値・一覧・誤り・ログに出さない。
+    /// - 識別子（[`InvitationIssuance::handle`]）を招待の行に保存し、一意にする。識別子の無い入力は何も書かず
+    ///   [`StoreError::Unknown`]（取り消せない招待を作らない）。識別子の重複は `AlreadyRegistered`。
     /// - 記録の種別は役割が一般なら `Issuance`、管理者なら `AdministratorInvitationIssuance` で、記録の対象は
     ///   発行した本人（Claude の案）。
     /// - 保存先の義務: 記録に役割に対応する種別が無い（0 件を含む）か、もう一方の種別か未知の種別があれば、何も書かず
@@ -856,6 +969,8 @@ pub trait InvitationStore: Send + Sync {
     /// - 該当が無い・連絡先の無い招待（IDLK-26。消費できない）は `Ok(InviteRecord::NotFound)`。
     /// - 該当があれば、行の期限（UTC の Unix ミリ秒）と状態をそのまま返す。期限は判定せず、DB・プロセスの時計を
     ///   読まない（AUDB-16。判定は本体）。使用済み・失効の行は、その状態か `NotFound` を返し、未使用と返さない。
+    /// - 取り消し済みの行・発行者の無い行・発行者が [`Self::redeem_invitation`] の条件を満たさない行も未使用と返さない
+    ///   （`Revoked` か `NotFound`）。最終の判定は消費が持つ。
     /// - `Err` は照会の失敗だけに使い、招待の状態を表すのに使わない（列挙の差になる。THRT-25）。
     ///   誤りに DB の誤りコード・問い合わせ文・秘密値を出さない（AUDB-5・SECR-23）。
     /// - 前段の試行の制限を通らずに直接呼べる。型では防げないので、登録の開始の経路は `verify_invitation` を通す（HOST-26）。
@@ -865,4 +980,50 @@ pub trait InvitationStore: Send + Sync {
         &self,
         invitation: &PresentedInvitation,
     ) -> impl Future<Output = Result<InviteRecord, StoreError>> + Send;
+
+    /// 未使用の招待を 1 件取り消す。
+    ///
+    /// 前提: 呼び出し側が、管理者の操作として組込み先の認可に問うている（`HOST-14`）。
+    ///
+    /// 契約:
+    /// - 操作中のセッションの条件（定義は [`ActingSessionCondition`]）の確認・未消費かつ未取り消しの行の条件付き更新・
+    ///   `Recorded` の全記録を 1 つの原子的な操作で行う。読んでから書く 2 往復にしない（AUDB-2・HOST-11・HOST-12）。
+    /// - 条件の不成立・未知の識別子・消費済み・取り消し済みは区別せず
+    ///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を返し、何も変えない（THRT-25）。
+    /// - 同じ招待の消費（[`Self::redeem_invitation`]）と同時に起きても、成立するのは片方だけ。
+    /// - 期限切れの未消費の行は取り消してよい。時刻は `acting.at_ms()` だけを使う（AUDB-16）。
+    /// - 記録の種別は `Revocation` で、記録の対象は操作した本人（Claude の案）。`Revocation` が無いか、ほかの種別があれば、
+    ///   何も書かず [`StoreError::Unknown`]。この検査は先に行う。
+    /// - `Unknown` は成功と読まない（AUDB-28）。
+    /// - 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
+    fn revoke_invitation(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let _ = revocation;
+            Err(StoreError::unsupported())
+        }
+    }
+
+    /// 未使用の招待の一覧を返す。
+    ///
+    /// 前提: 呼び出し側が、管理者の操作として組込み先の認可に問うている（`HOST-14`）。
+    ///
+    /// 契約:
+    /// - 読み取りだけで、何も書かない。未消費かつ未取り消しで `now_ms < expires_at` の行を返す。並びは決めない。
+    /// - 発行者が消費の条件を満たさない行も含める（発行者の再開で使える状態に戻りうるので、取り消せるようにする）。
+    /// - 識別子・連絡先の無い行（この列ができる前の行）は含めない。
+    /// - 照会の失敗は空の一覧に倒さず `Err`。行の値が規則から外れるときは [`StoreError::Unknown`]。
+    /// - 件数の上限は置かない（未決。決める人は利用者）。
+    /// - 既定の実装は未対応の誤り（`StoreError::unsupported()`）を返す（`HOST-23`）。
+    fn list_open_invitations(
+        &self,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<Vec<OpenInvitation>, StoreError>> + Send {
+        async move {
+            let _ = now_ms;
+            Err(StoreError::unsupported())
+        }
+    }
 }
