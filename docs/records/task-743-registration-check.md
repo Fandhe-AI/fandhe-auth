@@ -92,6 +92,15 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 
 この段のセキュリティの確認は実装者の自己確認だけで、`security-auditor` の監査は未実施（実行する手段が無かった）。
 
+## 接続の残りの URL の長さと scheme（#7788）
+
+`issuer`・`jwks_uri`・`token_endpoint`・`userinfo_endpoint` に、8192 バイトを超える値と小文字の `https://` で始まらない値の拒否を当てる（`PLG-42`。利用者の答え〔2026-12-28 の伺い 67-2。#7788 に記録〕）。
+
+- 部品は `connection_check` の `https_url`。`client_id` と同じ `url_value` を通すので制御文字も拒む（4 つとも、今までも宛先の照合が拒んでいた）。クエリ・パスの条件は足さない。
+- OIDC の `token_endpoint` は固有の行が無いので、宛先の行（`DestinationAllowlist`）で拒む。`userinfo_endpoint` は OAuth 2.0 だけの欄で必須のまま。SAML に 4 つの欄は無い。
+- `issuer`・`jwks_uri`・OAuth の 2 欄の `http://` などは、宛先の行ではなく欄の行が先に拒む（種類は `NotAllowed` のまま）。
+- 検査は crate 内だけで、公開の登録の口は無い。`CHANGELOG.md` は、接続の必須項目の「crate 内の変更」の項に一文足した。
+
 ## 4/10（#5434）: 接続の登録の検査の入口と登録の口
 
 `external_login/` に `connection_validate.rs`（`validate_connection` と検査済みの型 `ValidConnection`）と `connection_registry.rs`（`ValidConnection` だけを受ける登録の口）を置いた。全て crate 内で、公開 API は変えていない。名前と置き場は仮称で〔提案〕、人の確認待ち。`PLG-41`〜`PLG-43` を満たしたことを意味しない（`ACPT-7`）。

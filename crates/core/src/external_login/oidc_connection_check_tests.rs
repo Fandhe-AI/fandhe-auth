@@ -219,12 +219,21 @@ fn host8_malformed_issuer_and_jwks_uri_are_rejected() {
         "https://idp.example/a/../tenant",
         "idp.example/tenant",
     ] {
+        // 小文字の `https://` で始まらない値は、欄の行が許可リストより先に拒む。
+        let prefixed = url.starts_with("https://");
+        let want = |field| {
+            if prefixed {
+                expected
+            } else {
+                rejected(field, Kind::NotAllowed)
+            }
+        };
         let mut c = config();
         c.issuer = Some(url.to_owned());
-        assert_eq!(run(&c), expected, "issuer {url}");
+        assert_eq!(run(&c), want(CheckId::Issuer), "issuer {url}");
         let mut c = config();
         c.jwks_uri = Some(url.to_owned());
-        assert_eq!(run(&c), expected, "jwks_uri {url}");
+        assert_eq!(run(&c), want(CheckId::JwksUri), "jwks_uri {url}");
     }
 }
 
@@ -344,4 +353,55 @@ fn plg42_values_that_cannot_appear_in_the_authorization_url_are_rejected() {
     let mut c = config();
     c.authorization_endpoint = Some(url(8193));
     assert_eq!(run(&c), rejected_as(CheckId::AuthorizationEndpoint));
+}
+
+/// `len` バイトの `https://` の URL。
+fn url_of_len(len: usize) -> String {
+    let base = "https://long.example/";
+    format!("{base}{}", "a".repeat(len - base.len()))
+}
+
+/// scheme が小文字の `https://` でない値。
+const BAD_SCHEMES: [&str; 3] = [
+    "HTTPS://idp.example/x",
+    "Https://idp.example/x",
+    "http://idp.example/x",
+];
+
+/// 値を欄に入れ、その値の宛先を許可リストにも足して確かめる（許可リストが理由の拒否にしない）。
+fn run_with_url(set: SetUrl, url: &str) -> Result<(), ConnectionConfigError> {
+    let mut c = config();
+    set(&mut c, url.to_owned());
+    let discovery = format!("{url}/.well-known/openid-configuration");
+    let mut urls = vec![DISCOVERY, JWKS, TOKEN];
+    // 許可リストは `http` の宛先を登録できない。
+    if !url.starts_with("http://") {
+        urls.extend([url, &discovery]);
+    }
+    validate_oidc_connection(&id("conn-a"), &c, &allow(&urls))
+}
+
+// `token_endpoint` は固有の行が無く、宛先の行で拒む。
+#[test]
+fn plg42_connection_urls_are_limited_in_length_and_scheme() {
+    let fields: [(CheckId, SetUrl); 3] = [
+        (CheckId::Issuer, |c, u| c.issuer = Some(u)),
+        (CheckId::JwksUri, |c, u| c.jwks_uri = Some(u)),
+        (CheckId::DestinationAllowlist, |c, u| {
+            c.token_endpoint = Some(u)
+        }),
+    ];
+    for (item, set) in fields {
+        assert_eq!(
+            run_with_url(set, "https://other.example/x"),
+            Ok(()),
+            "{item:?}"
+        );
+        assert_eq!(run_with_url(set, &url_of_len(8192)), Ok(()), "{item:?}");
+        let expected = rejected(item, Kind::NotAllowed);
+        assert_eq!(run_with_url(set, &url_of_len(8193)), expected, "{item:?}");
+        for url in BAD_SCHEMES {
+            assert_eq!(run_with_url(set, url), expected, "{item:?} {url}");
+        }
+    }
 }
