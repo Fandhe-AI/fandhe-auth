@@ -238,8 +238,20 @@ pub(super) enum Fault {
     /// 排他の保持中に限り、失効した記録への不成立の保存がアクセストークンの欄を書く。
     HeldRevokedRefusedStoreWritesAccessToken,
 
-    /// 同時の開始の全部が `Err` になる。
+    /// 同時の開始の全部が `Err` になり、印を置かない（契約の内の別の形）。
     ContendedBeginsAllFail,
+    /// 同時の開始で印を置いた側が `Err` を返す（契約の内の別の形）。
+    WinningBeginReturnsError,
+    /// 同時の開始で最後に進んだ負けた側が、勝った側の印を解いて `Err` を返す。
+    LosingBeginClearsMarkAndFails,
+    /// 同時の開始が全部 `Err` になった後、開始が印を置かなくなる。
+    BeginStopsMarkingAfterContention,
+    /// 同時の保存の全部が、何も書かずに `Err` になる（契約の内の別の形）。
+    ContendedStoresAllFail,
+    /// 同時の保存で書き込んだ側が `Err` を返す（契約の内の別の形）。
+    WinningStoreReturnsError,
+    /// 同時の保存の全部が、条件を見ずに書いて `Err` を返す。
+    ContendedStoresWriteAndFail,
     /// 保持中の排他の取得が、自分の時間切れで `Err` になる。
     WaitTimesOutWithError,
 }
@@ -271,6 +283,10 @@ pub(super) struct Subject {
     uncommitted: Uncommitted,
     /// 進行中の開始の数。
     beginning: AtomicUsize,
+    /// 進行中の保存の数。
+    storing: AtomicUsize,
+    /// 開始が印を置かなくなった。
+    stopped_marking: AtomicBool,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -305,6 +321,8 @@ impl Subject {
             inserted: AtomicBool::new(false),
             uncommitted: Uncommitted::default(),
             beginning: AtomicUsize::new(0),
+            storing: AtomicUsize::new(0),
+            stopped_marking: AtomicBool::new(false),
         }
     }
 
@@ -573,8 +591,24 @@ impl SessionTokenStore<u32> for Subject {
         // 正しい向きでも原子的な操作の前に 1 回譲り、交錯のケースが割り込めるようにする。
         yield_once().await;
         let pending = self.beginning.fetch_sub(1, Ordering::SeqCst);
-        if self.is(Fault::ContendedBeginsAllFail) && (earlier > 0 || pending > 1) {
+        let contended = earlier > 0 || pending > 1;
+        if self.is(Fault::ContendedBeginsAllFail) && contended {
             return Err(MockError);
+        }
+        if self.is(Fault::BeginStopsMarkingAfterContention) {
+            if contended {
+                self.stopped_marking.store(true, Ordering::SeqCst);
+                return Err(MockError);
+            }
+            if self.stopped_marking.load(Ordering::SeqCst)
+                && self.matches(key, observed)
+                && !self.lock.is_marked(key)
+            {
+                return Ok(StoredRefresh::Current {
+                    refresh: self.lock.read(key).to_secret(),
+                    mark: SendMark::new(number),
+                });
+            }
         }
         if self.is(Fault::BeginInsertsAbsentKey) && key == ABSENT_KEY {
             self.inserted.store(true, Ordering::SeqCst);
@@ -664,6 +698,14 @@ impl SessionTokenStore<u32> for Subject {
                 {
                     return Err(MockError);
                 }
+                if self.is(Fault::LosingBeginClearsMarkAndFails)
+                    && matches!(other, StoredRefresh::Unresolved)
+                    && earlier > 0
+                    && pending == 1
+                {
+                    clear_mark(&self.lock, &self.placed, key);
+                    return Err(MockError);
+                }
                 return Ok(other);
             }
         };
@@ -692,6 +734,9 @@ impl SessionTokenStore<u32> for Subject {
             Some(Fault::BeginReadsRefreshBeforeChecking) => early.to_secret(),
             _ => refresh,
         };
+        if self.is(Fault::WinningBeginReturnsError) && contended {
+            return Err(MockError);
+        }
         Ok(StoredRefresh::Current {
             refresh,
             mark: self.issued(observed, mark),
@@ -792,6 +837,27 @@ impl SessionTokenStore<u32> for Subject {
         let mut next = RefreshId::from_secret(tokens.refresh_token());
         let mut expected = observed;
         let (present, marked) = (self.lock.is_present(key), self.lock.is_marked(key));
+        // 同時の保存の形だけが譲る（ほかの形の poll の回数を変えない）。
+        let contended = matches!(
+            self.fault,
+            Some(
+                Fault::ContendedStoresAllFail
+                    | Fault::WinningStoreReturnsError
+                    | Fault::ContendedStoresWriteAndFail
+            )
+        ) && {
+            let earlier = self.storing.fetch_add(1, Ordering::SeqCst);
+            yield_once().await;
+            let pending = self.storing.fetch_sub(1, Ordering::SeqCst);
+            earlier > 0 || pending > 1
+        };
+        if contended && self.is(Fault::ContendedStoresAllFail) {
+            return Err(MockError);
+        }
+        if contended && self.is(Fault::ContendedStoresWriteAndFail) {
+            self.lock.store(key, next);
+            return Err(MockError);
+        }
         let matched = self.matches(key, observed);
         if self.is_absent(key) {
             if self.is(Fault::StoreInsertsAbsentKey) {
@@ -914,6 +980,9 @@ impl SessionTokenStore<u32> for Subject {
                 if self.is(Fault::StoreClearsEveryMark) {
                     clear_mark(&self.lock, &self.placed, other);
                 }
+            }
+            if contended && self.is(Fault::WinningStoreReturnsError) {
+                return Err(MockError);
             }
             return Ok(StoreRenewed::Stored);
         }

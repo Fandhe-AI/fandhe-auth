@@ -9,8 +9,9 @@
 //! 2 つの key の世代が違う保存先では、key を無視する解放の検出が弱くなる。順の実行は呼び出しが多く
 //! （6,435 通りと 9,455 通りの手順を、組ごとに新しい記録で流す）、実際の保存先では時間が掛かる。
 //!
-//! 同時の開始の勝者がちょうど 1 件という条件は Claude の読みで、開始の `Err` が印を残した場合は
-//! 勝者が 0 件になりうる（その場合は不合格になる）。
+//! `Err` の呼び出しは、効き（印・書き込み）が残ることも残らないこともあるとして照らす（型の doc。
+//! この照らし方は Claude の読み）。同時の開始と保存は、成立を返すのが多くて 1 件で、`Err` があれば
+//! 0 件も通し、後の記録で確かめる。
 
 use std::fmt;
 use std::io::Write;
@@ -285,7 +286,7 @@ pub fn session_token_store<E: SessionTokenStoreEnvironment>(
 }
 
 /// 割り込みの総当たり 3 件を流して報告を返す。poll の回数で進むので、模擬専用。
-/// 同時の開始で負けた側が `Err` を返す形は落とす。
+/// `Err` で返った呼び出しは、実行した場合と実行しない場合の両方と照らす。
 pub fn session_token_store_interleaved_report<E: SessionTokenStoreEnvironment>(
     implementation: &'static str,
     environment: &E,
@@ -294,7 +295,7 @@ pub fn session_token_store_interleaved_report<E: SessionTokenStoreEnvironment>(
 }
 
 /// 割り込みの総当たり 3 件を流し、問題があれば試験を失敗させる（模擬専用）。
-/// 同時の開始で負けた側が `Err` を返す形は落とす。
+/// `Err` で返った呼び出しは、実行した場合と実行しない場合の両方と照らす。
 ///
 /// # Panics
 ///

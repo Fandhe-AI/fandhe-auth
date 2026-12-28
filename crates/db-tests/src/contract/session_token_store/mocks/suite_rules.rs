@@ -88,9 +88,9 @@ fn harmless_splits_meet_the_contract() {
 }
 
 /// 失効の操作で消す欄の違い（両方残すのは素の模擬）、世代を進める重ねがけの消去、合わない解放の
-/// `Err` は落ちない。
+/// `Err`、同時の開始と保存の `Err`（印や書き込みが残るものを含む）は落ちない。
 #[test]
-fn correct_forms_of_revocation_and_release_meet_the_contract() {
+fn correct_forms_meet_the_contract() {
     let faults = [
         Fault::RevokeErasesRefresh,
         Fault::RevokeErasesAccessToken,
@@ -98,19 +98,16 @@ fn correct_forms_of_revocation_and_release_meet_the_contract() {
         Fault::RepeatedRevocationErasesAndAdvances,
         Fault::RepeatedRevocationErasesAccessTokenOnly,
         Fault::StaleReleaseReturnsError,
+        Fault::LosingBeginReturnsError,
+        Fault::WinningBeginReturnsError,
+        Fault::ContendedBeginsAllFail,
+        Fault::WinningStoreReturnsError,
+        Fault::ContendedStoresAllFail,
     ];
     let got = in_parallel(&faults, |&fault| failed_cases(subject(Some(fault))));
     for (fault, failed) in faults.iter().zip(got) {
         assert_eq!(failed, [], "{fault:?}");
     }
-}
-
-/// 同時の開始で負けた側の `Err` は落ちない。実際の保存先向けの件だけを見る（割り込みの総当たりは、
-/// 失敗した開始を 1 点の実行と一致させないので、この形を通さない）。
-#[test]
-fn a_losing_begin_may_fail() {
-    let mock = ContractMockEnv::new(subject(Some(Fault::LosingBeginReturnsError)));
-    main_report(&mock, &[]).assert_clean();
 }
 
 /// 総当たりが流した数を固定する（組が減る変更に気づく）。

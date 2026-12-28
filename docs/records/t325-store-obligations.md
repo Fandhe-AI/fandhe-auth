@@ -41,7 +41,7 @@ Provider の口は別の口で、ここに含めない。
 | 判定の順は `Missing`・`Superseded`・`Unresolved`、ほかだけ `Current` | SupersededBeforeMissing、UnresolvedBeforeSuperseded、BeginNeverMarks | |
 | 世代が違う記録の refresh は返さない | BeginIgnoringGeneration | |
 | `Current` は記録の今の refresh | AlteredRefresh、StaleRefresh、写し（refresh） | |
-| 開始が `Err` のときは印が残ってもよい | 許す条件で、破る形は無い | `Err` を起こす場面 |
+| 開始が `Err` のときは印が残ってもよい | 許す条件。`Err` を理由に緩めた所を抜ける形は LosingBeginClearsMarkAndFails、BeginStopsMarkingAfterContention | 同時でない呼び出しの `Err`（環境の失敗として不合格） |
 | 解放は、世代が等しく印が `mark` のときだけ、1 つの原子的な操作で解く | ReleaseIgnoringGeneration、ReleaseIgnoringNumber、ReleaseIgnoringKey、ReleaseDoesNothing、SplitRelease の 3 形 | poll の境目以外の割れ、割り込みが 2 か所要る形、保持中の解放の確定 |
 | 違えば何も変えない（遅れた・二重の解放が後の印を消さない） | ReleaseIgnoringNumberAfterLogin、ReleaseRewritesRecord、写し（番号） | |
 | 解放は `refresh` と世代を変えない | ReleaseRewritesRecord、片枝（解放の世代・refresh）、ReleaseWritesAccessToken（アクセストークンも変えないことを見る。Claude の読み） | |
@@ -67,3 +67,9 @@ Provider の口は別の口で、ここに含めない。
 上の表が引くケースは、`crates/db-tests/src/contract/session_token_store/` へ移した。ケース名は変えていない。
 
 失効した記録の値の欄を変えられるのは失効の操作と再ログインだけで、開始・解放・不成立の保存は直前の読み戻しと同じであることを見る（RevokedBeginWritesOtherRefresh・RevokedReleaseWritesOtherRefresh・StaleReleaseRestoresErasedRefresh・StaleReleaseRestoresErasedTokens・LaterCallsEraseRevokedTokens・RevokedRefusedStoreErasesTokens）。失効の重ねがけで refresh を消すなら世代が進むことも見る（RepeatedRevocationErasesWithoutAdvancing）。重ねがけでアクセストークンだけを消す形は、世代を進めなくても通す（RepeatedRevocationErasesAccessTokenOnly。`SessionLock` の文が世代を求めるのは refresh の書き換え）。保持中に限って失効した記録に書く形は held revoke で見る（HeldRevokedRefusedStoreWritesAccessToken）。保持中の保存は、排他の解放の後の記録全体と、保持中の別の口の読み戻しで見る（StoreDropsAccessTokenWhileHeld・AccessTokenRolledBackOnRelease）。同時の保存は違う組を渡し、成立した側の組だけが残ることを見る（LosingStoreWritesAccessToken）。失効の直後に表にある別の値へ置き換える形は、型の doc の文から誤りと言えないので見ない。開始と、印が合う解放はアクセストークンを変えないことを見る（BeginErasesAccessToken・ReleaseWritesAccessToken。Claude の読み。`client` の doc には書いていない。doc を変えるかは人が決める）。
+
+## 追記（2026-12-28。#8181 の AI レビューの指摘）
+
+同時の開始の勝者がちょうど 1 件という条件を改めた。`begin_refresh` の doc は「`Err` のときは印が残っていてもよい」とするので、印を置いた側が `Err` を返す実装を不合格にしていた。`Current` は多くて 1 件とし、0 件は `Err` があるときだけ通す。その後の順の開始が印を置けた場合も含め、次の順の開始が `Unresolved` であることを見る。同時の保存も、`store_renewed` の doc が確定の分からない失敗を `Err` にするので、`Stored` が 0 件でも、`Err` の側の組が書かれたか、全部が `Err` で何も書かず印が残る形を通す。`Stored` が 2 件、`Err` の無い 0 件、不成立を返した側があるのに何も書かれていない形は不合格。割り込みの総当たり（開始・保存・解放）は、`Err` の呼び出しを「実行して返り値を捨てる」か「実行しない」のどちらかと一致すればよい。順の呼び出し（`shared mark` を含む）の `Err` は、今までどおり不合格。どれも型の doc の文に合わせた Claude の読み。
+
+通す形の模擬は LosingBeginReturnsError、WinningBeginReturnsError、ContendedBeginsAllFail（不合格の側から移した）、WinningStoreReturnsError、ContendedStoresAllFail。足した陰性の模擬は LosingBeginClearsMarkAndFails、BeginStopsMarkingAfterContention、ContendedStoresWriteAndFail。対照表は 100 種類（模擬〔モック〕。CG-2）。

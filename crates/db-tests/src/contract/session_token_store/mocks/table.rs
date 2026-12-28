@@ -51,7 +51,7 @@ const START_PER_KEY: Failed = ("begin per key", "begin returned the refresh of a
 /// 理由の文言は検査の行ごとに違うので、行を足したら、その行で落ちる `Fault` を足す。
 #[test]
 fn control_the_contract_cases_catch_broken_stores() {
-    let table: [(Fault, &[(&str, &str)]); 98] = [
+    let table: [(Fault, &[(&str, &str)]); 100] = [
         (
             Fault::NoExclusion,
             &[
@@ -1065,10 +1065,6 @@ fn control_the_contract_cases_catch_broken_stores() {
             ],
         ),
         (
-            Fault::ContendedBeginsAllFail,
-            &[START_IS_UNIQUE, PAUSED_START_2],
-        ),
-        (
             Fault::WaitTimesOutWithError,
             &[
                 (
@@ -1143,6 +1139,33 @@ fn control_the_contract_cases_catch_broken_stores() {
         (
             Fault::HeldRevokedRefusedStoreWritesAccessToken,
             &[HELD_REFUSED],
+        ),
+        (
+            Fault::LosingBeginClearsMarkAndFails,
+            &[(
+                "begin is unique",
+                "no mark remained after concurrent begins",
+            )],
+        ),
+        (
+            Fault::BeginStopsMarkingAfterContention,
+            &[
+                (
+                    "begin is unique",
+                    "no mark remained after concurrent begins",
+                ),
+                ("interleaved begin", "a mark number was reused"),
+            ],
+        ),
+        (
+            Fault::ContendedStoresWriteAndFail,
+            &[
+                (
+                    "store is unique",
+                    "concurrent stores did not keep only the winning tokens",
+                ),
+                INTERLEAVED_STORE,
+            ],
         ),
     ];
     let got = in_parallel(&table, |&(fault, _)| {

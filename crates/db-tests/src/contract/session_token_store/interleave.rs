@@ -1,6 +1,7 @@
 //! 割り込みの総当たり（TASK-325。OCL-56・AUDB-20）。
 //! 操作 X を決まった回数 poll して止め、列 Y を最後まで実行してから X を終える。X が 1 つの原子的な
 //! 操作なら、同じ呼び出しを「X を Y のどこか 1 点で止めずに実行する」順で呼んだ結果のどれかと一致する。
+//! `Err` で返った呼び出しは、比べる側で「実行して返り値を捨てる」か「実行しない」のどちらでもよい。
 //! 比べる相手も同じ口なので、実装の内部は見ない。
 //!
 //! 列は 5 つの操作を 1〜3 個つないだ全部で、絞らない。解放は、直近に返った印を渡す（返った印が
@@ -383,6 +384,72 @@ fn observe<E: SessionTokenStoreEnvironment>(
     Ok((history, !record.present || after == Res::Unresolved))
 }
 
+/// `Err` で返った呼び出しを、1 点の実行でどう置くか。`Err` は効きが残ることも残らないこともある。
+#[derive(Clone, Copy)]
+enum Erred {
+    /// 実行するが、返った印を呼び出し側は持たない。
+    Applied,
+    /// 実行しない。
+    Skipped,
+}
+
+impl RunObservations {
+    /// `erred` があれば、その置き方で呼んで、結果を `Err` にする。
+    fn apply_as<E: SessionTokenStoreEnvironment>(
+        &mut self,
+        ports: Ports<'_, E>,
+        port: usize,
+        call: Call,
+        slot: usize,
+        erred: Option<Erred>,
+    ) -> Result<Res, &'static str> {
+        let Some(erred) = erred else {
+            return self.apply(ports, port, call, slot);
+        };
+        if matches!(erred, Erred::Applied) {
+            let (held, released) = (self.slots[slot], self.released.len());
+            self.apply(ports, port, call, slot)?;
+            self.slots[slot] = held;
+            self.released.truncate(released);
+        }
+        Ok(Res::Failed)
+    }
+}
+
+/// `history` が `Err` を含むときは、各 `Err` の置き方の全部を試し、どれかと一致するかを返す。
+fn matches_one_step<E: SessionTokenStoreEnvironment>(
+    root: &Cx<'_, E>,
+    start: Start,
+    x: Call,
+    y: &[Call],
+    point: usize,
+    port: usize,
+    history: &History,
+) -> Result<bool, &'static str> {
+    let results = history.x.iter().chain(&history.y);
+    let erred: Vec<usize> = results
+        .enumerate()
+        .filter_map(|(at, result)| (*result == Res::Failed).then_some(at))
+        .collect();
+    for choice in 0..1_u32 << erred.len() {
+        // 0 が X、1 からが Y の手順。
+        let placed: Vec<_> = (0..=y.len())
+            .map(|at| {
+                let bit = erred.iter().position(|&e| e == at)?;
+                Some(if choice & (1 << bit) == 0 {
+                    Erred::Applied
+                } else {
+                    Erred::Skipped
+                })
+            })
+            .collect();
+        if in_one_step(&root.fresh()?, start, x, y, point, port, &placed)? == *history {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// X を元の口で `point` 番目の手順の直前（`point` が列の長さなら後）に、止めずに実行する。
 /// 列は `port` の口で呼ぶ。
 fn in_one_step<E: SessionTokenStoreEnvironment>(
@@ -392,6 +459,7 @@ fn in_one_step<E: SessionTokenStoreEnvironment>(
     y: &[Call],
     point: usize,
     port: usize,
+    erred: &[Option<Erred>],
 ) -> Result<History, &'static str> {
     let store = records.open()?;
     let other = records.open()?;
@@ -401,10 +469,10 @@ fn in_one_step<E: SessionTokenStoreEnvironment>(
     let mut results = Vec::with_capacity(y.len());
     for step in 0..=y.len() {
         if step == point {
-            x_result = Some(seen.apply(ports, 0, x, X_SLOT)?);
+            x_result = Some(seen.apply_as(ports, 0, x, X_SLOT, erred[0])?);
         }
         if let Some(&call) = y.get(step) {
-            results.push(seen.apply(ports, port, call, 2 + step)?);
+            results.push(seen.apply_as(ports, port, call, 2 + step, erred[1 + step])?);
         }
     }
     let (history, _) = observe(ports, &mut seen, x_result, results)?;
@@ -473,7 +541,7 @@ fn one_interleaving<E: SessionTokenStoreEnvironment>(
         return Err("a repeated release cleared the current mark");
     }
     for point in 0..=waited.map_or(calls.len(), |step| step + 1) {
-        if in_one_step(&root.fresh()?, start, x, &calls, point, port)? == history {
+        if matches_one_step(root, start, x, &calls, point, port, &history)? {
             return Ok(waited.map_or(Ran::Checked, |_| Ran::Waited));
         }
     }
