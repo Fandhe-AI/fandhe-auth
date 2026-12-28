@@ -7,6 +7,7 @@
 //!
 //! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
+mod ahead;
 mod mark;
 mod settle;
 
@@ -59,6 +60,10 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
         Case {
             id: "AUDB-70/reapply-marks-changes-nothing",
             run: mark::reapply_changes_nothing::<S>,
+        },
+        Case {
+            id: "AUDB-68/ledger-ahead-resolves",
+            run: ahead::ledger_ahead_resolves::<S>,
         },
         Case {
             id: "AUDB-70/gaps-settled-after-confirmation",

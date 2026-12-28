@@ -9,9 +9,11 @@
 
 ### Added
 
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、追記の後に DB の更新をしないと台帳が先行し、再適用で解消することのケース `AUDB-68/ledger-ahead-resolves` を足して 10 件にした（`TASK-617` 5/8・`AUDB-68`・`ORST-10`・`LIB-12`。名前は仮称で人の確認待ち）。
+  移行: 適用済みの番号は追記だけで進めない。再適用は、台帳の最後の記録まで適用済みの番号を進め、どの種類も黙って残さない。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerApplicationStore` に、台帳で確定した欠番を済みと記録する `settle_ledger_gaps` と、actor の規則を満たさない記録を「適用しない」と記録する `decline_ledger_entry` を必須の操作として足した（既定の実装は無い。`TASK-618` 追記・`AUDB-70`・#8145）。証拠の型 `LedgerGaps`・`DeclinedLedgerEntry` と誤りの型 `LedgerEvidenceError` を足した。本体はこの 2 操作を呼ばない。「適用しない」を使ってよい条件は未決。PostgreSQL の参照実装（試験専用）の `ledger_applied_records` に区分の列を足した。表の定義は初期化の SQL だけで、既存の表は変えない。名前は仮称で人の確認待ち。
   移行: この trait を実装する型は 2 操作を足す。どちらも番号の区分の記録と番号の前進を 1 つのトランザクションにし、未適用の記録を越えず、状態を変えない。別の区分で記録済みの番号は何も書かず `Err`。欠番か「適用しない」で済みにした番号に適用すべき記録が来たら、再適用・印・通常の操作は `Err` にする。
-- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、欠番と「適用しない」記録のケースを 5 件足して 14 件にした（`TASK-618` 追記・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、欠番と「適用しない」記録のケースを 5 件足して 15 件にした（`TASK-618` 追記・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 後ろに記録の無い番号や未適用の記録を越える実装、欠番・「適用しない」の番号に来た適用すべき記録を黙って飛ばす実装、別の区分か別の書き手の ID で記録済みの番号を受ける（または一部を書いてから拒む）実装は不合格になる。
 - **破壊的変更**: 招待の発行で役割（一般・管理者）を指定できるようにし、新しい本人への招待の有効期間を設定にした（`TASK-245` 3/8・`LIFE-6`・`LIFE-10`・`LIFE-17`・`D-2026-12-28-1` の (3)(k)(l)・#1726。固定先の submodule にこの決定は無い）。`AuthConfig` に欄 `invitation_ttl`（既定 24 時間・上限 7 日・0 は拒否。`with_invitation_ttl`）、`InvitationIssuance` に `with_role`・`role`（指定が無ければ一般）、`ChangeKind::AdministratorInvitationIssuance`、`AdminAction::InviteAdministrator` を足した。`InvitationIssuance::new`・`with_phone_policy` は、発行の時刻から 7 日を超える期限を `None` にする。
   移行: `InvitationStore` の実装は、招待の行に role を保存し（`fandhe-auth-adapter-pg` は `invitations` に列 `role` を足し、`change_records` の種別の CHECK 制約に `administrator_invitation_issuance` を足した。既存の表は変えないので、この 2 つの表を作り直す。列の既定は一般）、完了では行の role を使う。発行は role に対応する記録の種別（一般は `Issuance`、管理者は `AdministratorInvitationIssuance`）を含み、もう一方を含まないことを確かめて、違えば何も書かず `Unknown` にする。`HostAuthorizer` の実装は、管理者の招待を許すなら `InviteAdministrator` を明示して許可する。`action` を見ずに許可する実装・`_ => Allow` の実装は、更新しただけで管理者の招待も許可するので直す。期限は 7 日以内にする。

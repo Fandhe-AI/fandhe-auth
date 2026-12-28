@@ -135,6 +135,10 @@ enum Mode {
     MarkOpDisablesOnFirstApply,
     /// 印だけの並びで、適用済みの番号を並びの最後の番号に置き換える。
     ReapplyOldMarksGoBack,
+    /// 適用済みの番号として台帳の最後の番号を返す（台帳の先行が見えない）。
+    AppliedIsLast,
+    /// 再適用が連絡先の変更を済みにせず、飛ばしたとも返さない（先行が解消しない）。
+    ReapplySilentlyOmitsKind,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -308,7 +312,11 @@ impl TombstoneLedger for Fake {
 impl LedgerApplicationStore for Fake {
     async fn applied_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
         YieldOnce(false).await;
-        Ok(LedgerSeq::new(self.state().applied))
+        let state = self.state();
+        if self.0 == Mode::AppliedIsLast {
+            return Ok(state.records.last().map(LedgerRecord::seq));
+        }
+        Ok(LedgerSeq::new(state.applied))
     }
 
     async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
@@ -448,6 +456,11 @@ impl LedgerApplicationStore for Fake {
         let mut halted = false;
         for record in batch.records() {
             let seq = record.seq().get();
+            if self.0 == Mode::ReapplySilentlyOmitsKind
+                && record.kind() == LedgerEntryKind::ContactChange
+            {
+                continue;
+            }
             let unchecked_kind = self.0 == Mode::ChecksConnectionActorOnly
                 && !matches!(record.target(), LedgerTarget::Connection(_));
             let accepted = self.0 == Mode::AppliesAutomatic
@@ -746,6 +759,11 @@ fn broken_reapplications_fail_the_aimed_case() {
             Mode::ReapplyOldMarksGoBack,
             "AUDB-70/reapply-marks-changes-nothing",
         ),
+        (Mode::AppliedIsLast, "AUDB-68/ledger-ahead-resolves"),
+        (
+            Mode::ReapplySilentlyOmitsKind,
+            "AUDB-68/ledger-ahead-resolves",
+        ),
     ] {
         let report = application_report(mode);
         assert!(failed_ids(&report).contains(&id), "{mode:?} {id}");
@@ -810,12 +828,12 @@ fn case_ids(report: &Report) -> Vec<&'static str> {
         .collect()
 }
 
-/// 正しい候補の形（不合格 0・台帳 5 件・再適用 14 件）。戻り値はケースの id の並び。
+/// 正しい候補の形（不合格 0・台帳 5 件・再適用 15 件）。戻り値はケースの id の並び。
 fn assert_correct(report: &LedgerCandidateReport) -> (Vec<&'static str>, Vec<&'static str>) {
     report.assert_clean();
     assert_eq!(report.ledger().executed(), 5);
-    assert_eq!(report.application().executed(), 14);
-    assert_eq!((report.executed(), report.failed()), (19, 0));
+    assert_eq!(report.application().executed(), 15);
+    assert_eq!((report.executed(), report.failed()), (20, 0));
     (case_ids(report.ledger()), case_ids(report.application()))
 }
 
