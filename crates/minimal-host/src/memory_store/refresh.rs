@@ -90,20 +90,13 @@ fn end_reused(
     at_ms: i64,
     stop: Option<RotateInjection>,
 ) -> Result<(), StoreError> {
-    let row = state
+    let owner = state
         .lineages
-        .get_mut(&lineage)
-        .ok_or(StoreError::Unknown)?;
-    let owner = row.owner.clone();
-    let mut changed = !row.revoked;
-    if changed {
-        row.revoked = true;
-        fail_at(stop, RotateInjection::AfterLineageRevoke)?;
-        record_jtis(state, &[lineage], at_ms);
-        fail_at(stop, RotateInjection::AfterRevocationRecords)?;
-        push_notice(state, NoticeTarget::Lineage(lineage))?;
-        fail_at(stop, RotateInjection::AfterLineageNotice)?;
-    }
+        .get(&lineage)
+        .ok_or(StoreError::Unknown)?
+        .owner
+        .clone();
+    let mut changed = end_lineage(state, lineage, at_ms, stop)?;
     if let LineageOwner::Agent(id) = &owner
         && let Some(agent) = state.agents.get_mut(id)
         && agent.revoked_at_ms.is_none()
@@ -130,6 +123,29 @@ fn end_reused(
     Ok(())
 }
 
+/// 系列を失効させ、全 jti の失効の記録と通知を書く。失効済みなら何も書かず `false`。
+pub(super) fn end_lineage(
+    state: &mut State,
+    lineage: u64,
+    at_ms: i64,
+    stop: Option<RotateInjection>,
+) -> Result<bool, StoreError> {
+    let row = state
+        .lineages
+        .get_mut(&lineage)
+        .ok_or(StoreError::Unknown)?;
+    if row.revoked {
+        return Ok(false);
+    }
+    row.revoked = true;
+    fail_at(stop, RotateInjection::AfterLineageRevoke)?;
+    record_jtis(state, &[lineage], at_ms);
+    fail_at(stop, RotateInjection::AfterRevocationRecords)?;
+    push_notice(state, NoticeTarget::Lineage(lineage))?;
+    fail_at(stop, RotateInjection::AfterLineageNotice)?;
+    Ok(true)
+}
+
 /// 同じ値か同じ jti の行があるか。
 fn taken(state: &State, key: &Digest, jti: &RefreshJti) -> bool {
     state.refreshes.contains_key(key) || state.refreshes.values().any(|r| r.jti == *jti)
@@ -141,6 +157,15 @@ pub(super) fn add_lineage(
     owner: LineageOwner,
     first: &NewRefresh,
 ) -> Result<(), StoreError> {
+    start_lineage(state, owner, first).map(drop)
+}
+
+/// [`add_lineage`] と同じで、始めた系列の番号を返す。
+pub(super) fn start_lineage(
+    state: &mut State,
+    owner: LineageOwner,
+    first: &NewRefresh,
+) -> Result<u64, StoreError> {
     let key = sha256(first.secret());
     if taken(state, &key, first.jti()) {
         return Err(rejected(Rejection::AlreadyRegistered));
@@ -159,7 +184,7 @@ pub(super) fn add_lineage(
         consumed: false,
     };
     state.refreshes.insert(key, token);
-    Ok(())
+    Ok(lineage)
 }
 
 impl MemoryStore {

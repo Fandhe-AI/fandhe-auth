@@ -147,6 +147,7 @@ impl Fake {
                 return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
             }
             hit(Inj::AfterConsume)?;
+            hit(Inj::AfterLineageStart)?;
             w.stored = 1;
             hit(Inj::AfterIssue)?;
             w.issuance = 1;
@@ -155,6 +156,7 @@ impl Fake {
         }
         w.revoked = true;
         hit(Inj::AfterRevoke)?;
+        hit(Inj::AfterLineageRevoke)?;
         w.revocation = 1;
         hit(Inj::AfterRevocationRecord)?;
         Err(StoreError::Rejected(Rejection::AlreadyConsumed))
@@ -162,7 +164,10 @@ impl Fake {
 
     /// 注入で失敗したとき、DB に残る状態。正しい偽は元のまま。
     fn leftover(&self, before: St, at: Option<Inj>) -> St {
-        let replay = matches!(at, Some(Inj::AfterRevoke | Inj::AfterRevocationRecord));
+        let replay = matches!(
+            at,
+            Some(Inj::AfterRevoke | Inj::AfterLineageRevoke | Inj::AfterRevocationRecord)
+        );
         let mut s = before;
         match self.mode {
             Mode::IssueWithoutRecord if !replay => s.stored = 1,

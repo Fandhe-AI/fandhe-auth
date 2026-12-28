@@ -7,7 +7,6 @@
 //! - 秘密値は SHA-256 で持つ（`SECR-34`）。応答で返す `state`・`nonce`・WebAuthn の本体と、ユーザーコードの HMAC は core の型のまま持つ。
 //! - 未実装の必須の操作は `Err(StoreError::Unknown)` を返す（fail-closed）。
 //! - 一度だけの消費・原子性の操作のうち未実装のもの:
-//!   - #7905（決定）・#7906（実装）: コード交換からの refresh の系列の開始。
 //!   - #7772: 監査の追記。
 //! - `Debug` は中身を出さない（`SECR-23`）。
 //! - `seed_*`・`count_*`・`*_interrupted`・`fail_session_operation` は試験の準備・読み返し・失敗の注入の口で、契約の操作ではない。

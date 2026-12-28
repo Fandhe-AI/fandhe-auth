@@ -9,8 +9,8 @@ use fandhe_auth_adapter_pg::{
 };
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
-    ChangeKind, IssuedTokenSet, NewAuthCode, Recorded, Rejection, SessionId, SessionRevocation,
-    SessionStore, StoreError,
+    ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh, Recorded, RefreshJti, Rejection,
+    SessionId, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -183,12 +183,15 @@ async fn auth_code_is_issued_hashed_and_never_overwritten() {
 
 fn issued_with(refresh: &str, jti: u8) -> IssuedTokenSet {
     IssuedTokenSet::new(
-        SecretString::new(refresh.to_owned()),
+        NewRefresh::new(
+            RefreshJti::new(sha256(refresh)).expect("refresh jti"),
+            SecretString::new(refresh.to_owned()),
+            10_000,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(vec![jti; 16]).expect("jti"),
-        10_000,
         11_000,
     )
-    .expect("issued")
 }
 
 fn issued() -> IssuedTokenSet {
