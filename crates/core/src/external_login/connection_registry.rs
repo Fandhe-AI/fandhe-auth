@@ -41,14 +41,15 @@ impl ConnectionRegistry {
         &mut self,
         connection: ValidConnection,
     ) -> Result<(), ConnectionRegisterError> {
-        if self.find(connection.connection_id()).is_some() {
+        if self.connection(connection.connection_id()).is_some() {
             return Err(ConnectionRegisterError::DuplicateConnectionId);
         }
         self.connections.push(connection);
         Ok(())
     }
 
-    fn find(&self, id: &ConnectionId) -> Option<&ValidConnection> {
+    /// 登録した接続を ID の完全一致で引く。照合の期待値はここから取る（`PLG-1`・`PLG-42`）。
+    pub(super) fn connection(&self, id: &ConnectionId) -> Option<&ValidConnection> {
         self.connections.iter().find(|c| c.connection_id() == id)
     }
 
@@ -61,7 +62,7 @@ impl ConnectionRegistry {
 
 impl ConnectionLookup for ConnectionRegistry {
     fn lookup(&self, id: &ConnectionId) -> Option<RegisteredConnection> {
-        self.find(id)
+        self.connection(id)
             .map(|c| RegisteredConnection::new(c.connection_id().clone(), c.plugin_id().clone()))
     }
 }

@@ -67,7 +67,8 @@ pub(crate) enum CompleteRejectReason {
     StateExpired,
     /// 別のブラウザ。結び付けの値の不一致（`PLG-2` の (1)。`binding`）。
     BindingMismatch,
-    /// 別の処理の `state`（`PLG-2` の (2)）。期待する処理 ID の口が未定で、まだ作る処理が無い（TODO(#7169)）。
+    /// 別の処理の `state`（`PLG-2` の (2)）。期待する処理 ID の口が未定で、その照合はまだ無い（TODO(#7169)）。
+    /// `evidence_match` は、別の流れの接続の状態の印を渡されたときにこの分類を使う。
     FlowMismatch,
     /// 別の接続のコールバック（`PLG-1`・`PLG-2` の (3)。`completion_target`）。
     ConnectionMismatch,
