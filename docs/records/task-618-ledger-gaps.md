@@ -62,3 +62,9 @@
 ## 残り
 
 - 起動時と定期の比較からの呼び出し（#1559・#1560）、再適用の側の警報の規則（#2132）、並行・逆順の一式（#1563）、「適用しない」記録（#8184）、再適用の飛び（#8190）。
+
+## 版の上げ（0.0.15 から 0.0.16）
+
+- 上げる前に `cargo semver-checks -p <crate> --baseline-rev 1e1a4f63a84d4bb99d8f6d4d78328823b17de694 --release-type minor` を流した。対象のコードは `03d4100b474637722e8e9384e385f3f86c66c6ce`。
+- `fandhe-auth-core` は `trait_method_added` の 1 件だけ（`LedgerApplicationStore::settle_ledger_gaps`。意図した変更で、`CHANGELOG.md` の「破壊的変更」「移行」に対応）。`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件。
+- この項を足したコミットは、版の数字とこの記録だけを変える。版を上げた後の `api-diff` は走る検査が 0 件で、その合格は互換を示さない。
