@@ -4,7 +4,7 @@
 //! 保存の模擬は値もハッシュも持たず、値から作った整数の印だけで引く（SECR-23〜27）。
 //! 模擬での検知は `AUDB-2` の確定にも組込み先の合格にも数えない（ACPT-7）。
 
-use super::frame::{Detection, Mutant, Shape, run_mutant};
+use super::frame::{Detection, Mutant, Shape, assess};
 use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
@@ -17,10 +17,10 @@ use fandhe_auth_db_tests::contract::session::{
     SessionRevocationEffects, SessionRevocationReadBack, SessionRotateInjection,
     SessionValueHashSource, session_rotation_cases,
 };
-use fandhe_auth_db_tests::runner::run_cases;
+use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::future::{Future, ready};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone)]
 struct Row {
@@ -610,9 +610,15 @@ fn control() -> Rotations {
     Rotations::new(Mode::Control)
 }
 
+/// 対照の報告。どの変異にも同じ表を当てるので、1 回だけ流して分け合う。
+fn control_run() -> &'static TableRun {
+    static RUN: OnceLock<TableRun> = OnceLock::new();
+    RUN.get_or_init(|| block_on(run_cases("control", control, &session_rotation_cases())))
+}
+
 #[test]
 fn control_passes_rotation_table() {
-    let r = block_on(run_cases("control", control, &session_rotation_cases()));
+    let r = control_run();
     let failures: Vec<_> = r
         .outcomes()
         .iter()
@@ -629,12 +635,13 @@ fn control_passes_rotation_table() {
 fn rotation_mutants_are_detected() {
     for spec in &SPECS {
         assert!(spec.mode != Mode::Control);
-        let d = block_on(run_mutant(
-            ("control", control, &session_rotation_cases()),
-            (&spec.mutant, spec.make, &session_rotation_cases()),
+        let mutated = block_on(run_cases(
+            spec.mutant.id,
+            spec.make,
+            &session_rotation_cases(),
         ));
         assert_eq!(
-            d,
+            assess(control_run(), &mutated, spec.mutant.targets),
             Detection::Detected {
                 failed: spec.failed.to_vec()
             },
@@ -646,9 +653,8 @@ fn rotation_mutants_are_detected() {
 
 #[test]
 fn control_as_mutant_is_undetected() {
-    let d = block_on(run_mutant(
-        ("control", control, &session_rotation_cases()),
-        (&SPECS[0].mutant, control, &session_rotation_cases()),
-    ));
+    // 変異の側には、新しく流した対照を置く（2 回とも通ることも見る）。
+    let again = block_on(run_cases("control", control, &session_rotation_cases()));
+    let d = assess(control_run(), &again, SPECS[0].mutant.targets);
     assert_eq!(d, Detection::Undetected { failed: vec![] });
 }

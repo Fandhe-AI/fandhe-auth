@@ -1268,7 +1268,7 @@ cc_make if_end "${cc_ids_ok} z" m_append '  z:
       - name: n
         if: always()'
 cc_expect "an if in the last step of the last job in the file is cannot-inspect" 2 if_end "not in the accepted list"
-# `if:` の許可リスト: 許可済みの組（build-test の cache の保存の 2 step）は通り、他は 2。
+# `if:` の許可リスト: 許可済みの組（build-test の cache の保存の 2 step と保存前の掃除の 1 step）は通り、他は 2。
 cc_bt() { # <ID> <ケース名> <期待> <断片> <steps の本文（6 空白のインデントの行）>
   CC_JOBS="${cc_jobs_default}
   build-test:
@@ -1277,7 +1277,7 @@ cc_bt() { # <ID> <ケース名> <期待> <断片> <steps の本文（6 空白の
 $5" cc_make "$1" "${cc_ids_ok} build-test"
   cc_expect "$2" "$3" "$1" "$4"
 }
-# if を許す step は、name・式に加えて中身（run・uses・with の値まで）も正規形と完全一致で照合する（今の ci.yml の 2 種類だけ）。
+# if を許す step は、name・式に加えて中身（run・uses・with の値まで）も正規形と完全一致で照合する（今の ci.yml の 3 種類だけ）。
 cc_swap() { OLD="$1" NEW="$2" awk '{ i = index($0, ENVIRON["OLD"]); if (i) $0 = substr($0, 1, i - 1) ENVIRON["NEW"] substr($0, i + length(ENVIRON["OLD"])) } 1'; }
 cc_save="      - name: Save cargo cache
         if: ${cc_if}
@@ -1348,6 +1348,20 @@ cc_bt sg_14 "the remove step with two run keys is cannot-inspect" 2 "duplicate s
         if: ${cc_if}
         run: make test
         run: rm -rf target/tmp"
+# build-test の保存前の workspace の掃除（利用者の決定。2026-12-28）。build-test だけで、run は 1 字も変えられない。
+cc_clean="      - name: Clean workspace build outputs before cache save
+        if: ${cc_if}
+        run: cargo clean --workspace --locked --target-dir target"
+cc_bt if_ok5 "the accepted workspace clean step in build-test passes" 0 "all covered" "${cc_clean}
+${cc_save}
+${cc_rm}"
+cc_bt sg_15 "the workspace clean step without --workspace is cannot-inspect" 2 "${cc_sg}" "$(printf '%s\n' "${cc_clean}" | cc_swap "--workspace " "")"
+CC_JOBS="${cc_jobs_default}
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+${cc_clean}" cc_make sg_16 "${cc_ids_ok} lint"
+cc_expect "the workspace clean step outside build-test is cannot-inspect" 2 sg_16 "${cc_sg}"
 # 素の run・uses・id の値の後の継続行（YAML は値に畳む）は 2。継続行は `;` か英字で始める（`&`・`!` は別の検査で 2 になるため）。
 cc_cont="continuation line after a plain step value"
 cc_bt ct_1 "the remove step with a continuation line after its run is cannot-inspect" 2 "${cc_cont}" "      - name: Remove target/tmp before cache save

@@ -539,6 +539,7 @@ GitHub Actions のキャッシュ（`actions/cache`・`actions/setup-node` の `
 - キー: `cargo-<ジョブ名>-<版>-<OS>-<rustc -vV のハッシュ>-<ルートの Cargo.lock のハッシュ>`。版はジョブごとに持つ（`build-test` は `v2`、ほかは `v1`）。restore-keys は同じジョブ・同じ toolchain の版までで、
   toolchain の版が変われば cold にする。版セグメントを上げる条件は `ci.yml` の `build-test` 直前のコメントに書く
 - パス: cargo の registry（index・cache）・cargo の取得元 DB・`target/`。`target/tmp`（試験の一時ファイル・記録）は保存から外す
+  - 2026-12-28 の追記（上の文は記録した時点のもの）: 利用者の決定（2026-12-28 の一括の答え「推奨で」）で、`build-test` は保存の前に `cargo clean --workspace --locked --target-dir target` でこの repo の crate の生成物を消し、依存だけを保存する。版は `v3`。`lint`・`it-db-ci` は変えない
 - 入れる前の計測（手元の cold ビルド）: `Compiling` は build で 33 件・test の build で 32 件、`target/` は約 780 MB、registry の index と cache は約 370 MB。
   1 件約 1.2 GB 以下 × 3 ジョブ × 1 OS で 10 GB に収まる見積もり。手元は速く CI の runner の秒数とは別で、導入後の hit の効果は未検証（main への merge 後に測る。効果が無ければ撤去を人が判定する）
 - 入れていないもの: toolchain（毎回の導入は約 10 秒）・Docker のイメージ・依存の検査の advisory DB（TASK-680・TASK-681 の結線のときに考える）。（→ 2026-12-22: 定期の監査はキャッシュの復元も保存もしない）
