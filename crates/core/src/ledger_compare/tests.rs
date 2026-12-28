@@ -905,6 +905,16 @@ fn audb70_confirmed_number_returned_by_confirming_is_checked() {
     w.state.lock().unwrap().in_advance = Some((9, 12));
     w.fail_after(1, Some((Op::Applied, StoreError::Unknown)));
     assert_eq!(reason(LedgerComparator::new().run(&w)), Some(LedgerBehind));
+    // 適用済みを読めれば、返った確かめた番号より小さいので DB が後ろ。
+    let w = World::new(Some(10), Some(9));
+    w.state.lock().unwrap().in_advance = Some((9, 12));
+    let LedgerVerdict::Stopped(stop) = LedgerComparator::new().run(&w) else {
+        panic!("matched below the confirmed number");
+    };
+    assert_eq!(
+        (stop.reason, stop.applied, stop.confirmed),
+        (DbBehind, Some(seq(9)), Some(seq(12)))
+    );
 }
 
 /// 確かめた番号を読めない比較でも、前に見た確かめた番号より小さい台帳は固定する。
