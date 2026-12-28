@@ -13,7 +13,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the exchange is wired (TASK-714, TASK-724, TASK-793); only tests call these yet"
+        reason = "the entry in `complete` only reuses the decryption; the exchange port is not wired (#7788)"
     )
 )]
 
@@ -45,6 +45,21 @@ pub(crate) trait CodeExchangePort {
     ) -> impl Future<Output = Result<CodeExchangeAccepted, PluginError>> + Send;
 }
 
+/// 結び付けの照合を通った流れの `code_verifier` を復号する。交換の直前にだけ呼び、交換の後は持たない（`PLG-6`）。
+///
+/// 復号の失敗・形の不正は `DependencyUnavailable`。
+pub(crate) fn open_code_verifier(
+    verified: &BrowserBindingVerified<'_>,
+    cipher: &dyn CodeVerifierCipherPort,
+) -> Result<CodeVerifier, CompleteError> {
+    let state = verified.flow_state();
+    let unavailable = || CompleteError::new(CompleteRejectReason::DependencyUnavailable);
+    let opened = cipher
+        .open(state.flow_id(), state.sealed_code_verifier())
+        .map_err(|_| unavailable())?;
+    CodeVerifier::from_opened(opened).ok_or_else(unavailable)
+}
+
 /// 交換のときだけ復号して交換の口へ渡す（`PLG-6`）。
 ///
 /// 復号の失敗・形の不正は `DependencyUnavailable`、口の `Err` は種別によらず `PluginRejected` に畳む（`PLG-32`・`PLG-38`）。
@@ -53,12 +68,7 @@ pub(crate) async fn exchange_authorization_code(
     cipher: &dyn CodeVerifierCipherPort,
     exchanger: &impl CodeExchangePort,
 ) -> Result<CodeExchangeAccepted, CompleteError> {
-    let state = verified.flow_state();
-    let unavailable = || CompleteError::new(CompleteRejectReason::DependencyUnavailable);
-    let opened = cipher
-        .open(state.flow_id(), state.sealed_code_verifier())
-        .map_err(|_| unavailable())?;
-    let verifier = CodeVerifier::from_opened(opened).ok_or_else(unavailable)?;
+    let verifier = open_code_verifier(verified, cipher)?;
     exchanger
         .exchange(&verifier)
         .await
