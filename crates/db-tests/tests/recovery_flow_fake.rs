@@ -125,6 +125,46 @@ enum Mode {
     RejectWithoutStart,
     /// 開始が変更の記録を書かない。
     NoStartRecord,
+    /// 再発行が復旧セッションを失効させない。
+    KeepRecoveryOnReissue,
+    /// 再発行が本人の復旧セッションを 1 つだけ失効させる。
+    RevokeOneRecoveryOnReissue,
+    /// 復旧セッションの失効を別の確定にする（途中で失敗すると残る）。
+    SplitRecoveryRevokeOnReissue,
+    /// 拒否する再発行が復旧セッションを失効させる。
+    RevokeRecoveryOnRejectedReissue,
+    /// 再発行が本人の通常のセッションまで失効させる。
+    RevokeStandardOnReissue,
+    /// 再発行が全ての本人の復旧セッションを失効させる。
+    RevokeAllPrincipalsOnReissue,
+    /// 再発行が復旧セッションを一覧と認証から隠すだけで、完了は受け付ける。
+    HideRecoveryOnReissue,
+    /// 確認の後に別の操作を通し、確認し直さずに復旧セッションを作る（確定の直前の口でだけ分かれる）。
+    LateStartSurvives,
+    /// 止める口が開始を流さず、操作が先に確定した拒否を返す。
+    HeldStartNotRun,
+    /// 確定の直前で止める口だけが開始を流さない。
+    HeldStartNotRunAtCommit,
+    /// 止める口が順に流しただけなのに、操作が待ったと返す。
+    SequentialClaimsWaited,
+    /// 止められると申告して、順に流した結果を返す。
+    ClaimsHoldRunsSequential,
+    /// 操作が先に確定し、衝突する開始が拒否で負ける（正しい実装）。
+    HeldLoserRejected,
+    /// 操作が先に確定し、衝突する開始が何も書かず `Retryable` で負ける（正しい実装）。
+    HeldLoserRetryable,
+    /// コードの失効が復旧セッションを失効させない。
+    KeepRecoveryOnRevoke,
+    /// コードの失効が復旧セッションを 1 つだけ失効させる。
+    RevokeOneRecoveryOnRevoke,
+    /// 未使用のコードが 0 件のときは復旧セッションを残す。
+    KeepRecoveryWithoutCodesOnRevoke,
+    /// 復旧セッションの失効を別の確定にする。
+    SplitRecoveryRevokeOnRevoke,
+    /// コードの失効が通常のセッションまで失効させる。
+    RevokeStandardOnRevoke,
+    /// コードの失効が全ての本人の復旧セッションを失効させる。
+    RevokeAllPrincipalsOnRevoke,
 }
 
 /// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
@@ -155,6 +195,8 @@ struct Counts {
     widened: Vec<u64>,
     /// 未使用のコードの識別部。
     unused_ids: Vec<Vec<u8>>,
+    /// 一覧と認証から隠した復旧セッションの値の要約（欠陥の模擬）。
+    hidden: Vec<u64>,
     /// コードの（識別部, 秘密部の要約）。
     code_digests: Vec<(Vec<u8>, u64)>,
     /// 再発行で失効し、消費していないコードの（識別部, 秘密部の要約）。
@@ -441,7 +483,7 @@ impl SessionStore for Fake {
             } else if c
                 .sessions
                 .iter()
-                .any(|(d, exp)| *d == presented && now_ms < *exp)
+                .any(|(d, exp)| *d == presented && now_ms < *exp && !c.hidden.contains(d))
             {
                 Some(Some(SessionScope::RecoveryPasskeyRegistration))
             } else {
@@ -496,21 +538,18 @@ impl RecoveryFlowSeed for Fake {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut all = self.state.lock().expect("lock");
         let c = all.entry(plan.principal.as_bytes().to_vec()).or_default();
-        c.valid = plan.credentials.len();
-        c.rows = plan.credentials.len();
-        c.unused = plan.codes.len();
-        c.unused_ids = plan
-            .codes
-            .iter()
-            .map(|k| k.id().as_bytes().to_vec())
-            .collect();
-        c.code_digests = plan
-            .codes
-            .iter()
-            .map(|k| (k.id().as_bytes().to_vec(), digest(k.secret().expose())))
-            .collect();
-        c.other = 1;
-        c.other_sessions = vec![digest(plan.other_session.expose())];
+        c.valid += plan.credentials.len();
+        c.rows += plan.credentials.len();
+        c.unused += plan.codes.len();
+        c.unused_ids
+            .extend(plan.codes.iter().map(|k| k.id().as_bytes().to_vec()));
+        c.code_digests.extend(
+            plan.codes
+                .iter()
+                .map(|k| (k.id().as_bytes().to_vec(), digest(k.secret().expose()))),
+        );
+        c.other += 1;
+        c.other_sessions.push(digest(plan.other_session.expose()));
         std::future::ready(Ok(()))
     }
 }
@@ -563,7 +602,11 @@ impl RecoveryFlowReadBack for Fake {
             consumed_codes: c.consumed,
             revoked_codes: c.revoked,
             active_other_sessions: c.other,
-            active_recovery_sessions: c.sessions.len(),
+            active_recovery_sessions: c
+                .sessions
+                .iter()
+                .filter(|(d, _)| !c.hidden.contains(d))
+                .count(),
             notices: c.notices,
             records: c.records,
         }))
@@ -685,6 +728,152 @@ fn why(r: &TableRun, id: &str) -> String {
         .find(|o| o.id() == id)
         .and_then(|o| o.failure().map(str::to_string))
         .unwrap_or_default()
+}
+
+fn revocation_table(mode: Mode) -> TableRun {
+    let r = run_table(
+        mode,
+        contract::recovery_flow::reissue_revocation_cases::<Fake>,
+    );
+    assert_eq!(r.executed(), 9, "0 件や欠けを合格と読まない（AUDB-6）");
+    r
+}
+
+const BY_REVOKE: &str = "LIFE-28/revoke-revokes-recovery-sessions";
+const NO_CODES: &str = "LIFE-28/revoke-without-unused-codes";
+const REVOKE_INTERRUPTED: &str = "LIFE-28/revoke-interrupted-keeps-recovery-sessions";
+const REVOKE_DURING_START: &str = "LIFE-28/revoke-during-start";
+const REVOKES: &str = "LIFE-28/reissue-revokes-recovery-sessions";
+const REJECTED_KEEPS: &str = "LIFE-28/reissue-rejected-keeps-recovery-sessions";
+const INTERRUPTED_KEEPS: &str = "LIFE-28/reissue-interrupted-keeps-recovery-sessions";
+const DURING_START: &str = "LIFE-28/reissue-during-start";
+const COMPLETE_DURING: &str = "AUDB-54/complete-during-other-start";
+
+#[test]
+fn correct_stores_pass_the_revocation_table() {
+    for mode in [
+        Mode::Correct,
+        Mode::LockSerialized,
+        Mode::DeleteUnusedOldCodesOnReissue,
+        Mode::HeldLoserRejected,
+        Mode::HeldLoserRetryable,
+    ] {
+        assert_eq!(failed_ids(&revocation_table(mode)), Vec::<&str>::new());
+    }
+}
+
+/// 復旧セッションの失効の誤りを、ケースの ID と理由で見分ける（`LIFE-28`・`AUDB-6`）。
+#[test]
+fn wrong_recovery_revocations_on_reissue_are_detected() {
+    for (mode, id, reason) in [
+        (
+            Mode::KeepRecoveryOnReissue,
+            REVOKES,
+            "active_recovery_sessions",
+        ),
+        (
+            Mode::RevokeOneRecoveryOnReissue,
+            REVOKES,
+            "active_recovery_sessions",
+        ),
+        (
+            Mode::RevokeStandardOnReissue,
+            REVOKES,
+            "standard_session_revoked",
+        ),
+        (
+            Mode::RevokeAllPrincipalsOnReissue,
+            REVOKES,
+            "other principal",
+        ),
+        (Mode::HideRecoveryOnReissue, REVOKES, "still completes"),
+        (
+            Mode::SplitRecoveryRevokeOnReissue,
+            INTERRUPTED_KEEPS,
+            "state_changed",
+        ),
+        (
+            Mode::RevokeRecoveryOnRejectedReissue,
+            REJECTED_KEEPS,
+            "state_changed",
+        ),
+        (Mode::LateStartSurvives, DURING_START, "still readable"),
+        (Mode::LateStartSurvives, COMPLETE_DURING, "still readable"),
+        (
+            Mode::LateStartSurvives,
+            REVOKE_DURING_START,
+            "still readable",
+        ),
+        (
+            Mode::KeepRecoveryOnRevoke,
+            BY_REVOKE,
+            "active_recovery_sessions",
+        ),
+        (
+            Mode::KeepRecoveryOnRevoke,
+            REVOKE_DURING_START,
+            "still readable",
+        ),
+        (
+            Mode::RevokeOneRecoveryOnRevoke,
+            BY_REVOKE,
+            "active_recovery_sessions",
+        ),
+        (
+            Mode::KeepRecoveryWithoutCodesOnRevoke,
+            NO_CODES,
+            "recovery sessions remain",
+        ),
+        (
+            Mode::SplitRecoveryRevokeOnRevoke,
+            REVOKE_INTERRUPTED,
+            "state_changed",
+        ),
+        (
+            Mode::RevokeStandardOnRevoke,
+            BY_REVOKE,
+            "standard_session_revoked",
+        ),
+        (
+            Mode::RevokeAllPrincipalsOnRevoke,
+            BY_REVOKE,
+            "other principal",
+        ),
+    ] {
+        let r = revocation_table(mode);
+        assert!(why(&r, id).contains(reason), "{id}: {}", why(&r, id));
+    }
+}
+
+/// 開始を止めていない口を見分ける（`AUDB-2`・`AUDB-6`）。
+#[test]
+fn ports_that_do_not_hold_the_start_are_detected() {
+    for (mode, reason) in [
+        (
+            Mode::HeldStartNotRun,
+            "control before_consume: the port did not run the start",
+        ),
+        (
+            Mode::HeldStartNotRunAtCommit,
+            "control before_commit: the port did not run the start",
+        ),
+        (
+            Mode::SequentialClaimsWaited,
+            "began after the start committed",
+        ),
+        (Mode::ClaimsHoldRunsSequential, "ran sequentially"),
+    ] {
+        let r = revocation_table(mode);
+        for id in [DURING_START, COMPLETE_DURING] {
+            assert!(why(&r, id).contains(reason), "{id}: {}", why(&r, id));
+        }
+        if mode != Mode::HeldStartNotRunAtCommit {
+            let r = start_race_table(mode);
+            for id in [HELD_REISSUE, HELD_START] {
+                assert!(!why(&r, id).is_empty(), "{id}");
+            }
+        }
+    }
 }
 
 fn start_table(mode: Mode) -> TableRun {
@@ -953,7 +1142,7 @@ fn write_ignoring_revocation_is_detected_by_the_revoked_count() {
     assert!(failed_ids(&start_table(mode)).is_empty());
     let r = start_race_table(mode);
     assert_eq!(failed_ids(&r), vec![VS_REISSUE]);
-    assert!(why(&r, VS_REISSUE).ends_with("unexpected state: revoked_codes"));
+    assert!(why(&r, VS_REISSUE).contains("revoked_codes"));
 }
 
 /// 割り込みの 4 件だけが落とす実装（64 並列と既存の表は通る）。
@@ -1036,7 +1225,7 @@ fn losers_that_record_or_reject_differently_are_detected() {
 fn write_before_retryable_under_contention_is_detected() {
     let mode = Mode::WriteThenRetryableUnderContention;
     assert!(why(&race_table(mode), SAME_CODE).contains("success_count"));
-    assert!(why(&start_race_table(mode), VS_REISSUE).contains("active_recovery_sessions"));
+    assert!(why(&start_race_table(mode), VS_REISSUE).contains("consumed_codes"));
 }
 
 /// 未使用の旧い行を消す保存先は合格する（`LIFE-28` の期待は受理 0 件）。

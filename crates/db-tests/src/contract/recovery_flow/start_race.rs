@@ -8,6 +8,7 @@
 //! 表・口・ケースの名前は仮称で、人の確認待ち。失敗の理由は段の名前と試行の番号だけ
 //! （SECR-23〜27）。合格は組込み先の合格にも行の確定にも数えない（ACPT-7）。
 
+use super::held;
 use super::start::started_state;
 use super::{
     EXPIRES, NEW_CODES, NOW, OLD_CODES, RecoveryFlowFixture, RecoveryFlowReadBack,
@@ -39,6 +40,12 @@ const RACE_AT: i64 = NOW + 10;
 /// 開始の条件の確認の後・書き込みの前に、別の契約の操作を挟む口（試験専用。仮称）。実装の義務は
 /// [`crate::contract::acting_change`]。既定の実装は置かない（HOST-23）。
 pub trait RecoveryFlowInterleavedStart: Send + Sync {
+    /// [`Self::start_recovery_held_before_consume`] が開始を途中で止められるかの申告。
+    ///
+    /// `false` を返せるのは、開始が 1 つの不可分の操作で、間に別の操作が割り込む瞬間が無い保存先だけ。
+    /// 申告が `false` なら口は [`HeldOrder::Sequential`] を返し、`true` ならそれ以外を返す。
+    fn holds_before_consume(&self) -> bool;
+
     /// `start_recovery` を呼び、コードの確認の後・書き込みの前に `change` を進める。
     fn start_recovery_with_interleaved_change<'a>(
         &'a self,
@@ -50,7 +57,10 @@ pub trait RecoveryFlowInterleavedStart: Send + Sync {
     /// `operation` を終わるか待ちに入るまで進めてから、開始を放す（仮称）。
     ///
     /// - 止めた開始は `start_recovery` と同じ文の並びを通す。止める仕掛けは `operation` の側に効かせない。
-    /// - 確認と消費が 1 つの原子的な操作で間に止められない保存先は、その操作の直前で止めてよい。
+    /// - [`Self::holds_before_consume`] が `false` の保存先は、`operation` を終えてから開始を流し、
+    ///   [`HeldOrder::Sequential`] を返す。
+    /// - 止めるときは、`operation` を始める時点で開始は未確定で、その読み取りに開始の書き込みが見えず、
+    ///   開始の確定を待たない。
     /// - 開始と `operation` の結果は、`Retryable` を含めてそのまま返す。`Retryable` を返す側は何も書かない。
     /// - 止められない・進められないときは外側の `Err`。
     fn start_recovery_held_before_consume<'a>(
@@ -60,7 +70,20 @@ pub trait RecoveryFlowInterleavedStart: Send + Sync {
     ) -> impl Future<Output = Result<HeldStartOutcome, StoreError>> + Send;
 }
 
-/// 消費の直前で止めた開始の結果。
+/// 止めた開始と、挟んだ操作の確定の順。
+///
+/// 網羅の誤りで気付けるよう `non_exhaustive` にしない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldOrder {
+    /// 開始を止めたまま、操作が先に確定した。
+    OperationCommittedFirst,
+    /// 操作が開始の確定を待ち、後に終わった。
+    OperationWaited,
+    /// 止められないので順に流した（消費の直前の口は操作が先、確定の直前の口は開始が先）。
+    Sequential,
+}
+
+/// 途中で止めた開始の結果。
 ///
 /// non_exhaustive を付けない理由: 口の実装（crate の外）が組み立てる。
 #[derive(Debug)]
@@ -69,8 +92,8 @@ pub struct HeldStartOutcome {
     pub start: Result<(), StoreError>,
     /// 挟んだ操作の結果。
     pub operation: Result<(), StoreError>,
-    /// 挟んだ操作が、開始を放す前に確定した。`false` は操作が開始の確定を待ったこと。
-    pub operation_committed_first: bool,
+    /// 確定の順。
+    pub order: HeldOrder,
 }
 
 /// 開始と再発行・別の開始との競合のケース表。[0] 開始 63 本と再発行 1 本の同時、
@@ -108,14 +131,14 @@ pub fn start_race_cases<
 }
 
 /// 準備した本人と、再発行で置く新しい組。
-struct Prepared {
-    fx: RecoveryFlowFixture,
-    acting: SessionId,
+pub(super) struct Prepared {
+    pub(super) fx: RecoveryFlowFixture,
+    pub(super) acting: SessionId,
     new_secrets: Vec<SecretString>,
 }
 
 impl Prepared {
-    async fn seed<S: RecoveryFlowSeed>(
+    pub(super) async fn seed<S: RecoveryFlowSeed>(
         store: &S,
         case: u8,
         sub: u8,
@@ -140,11 +163,11 @@ impl Prepared {
         })
     }
 
-    fn new_id(&self, n: usize) -> Option<RecoveryCodeId> {
+    pub(super) fn new_id(&self, n: usize) -> Option<RecoveryCodeId> {
         RecoveryCodeId::new(self.fx.id(0x20, n as u8))
     }
 
-    fn reissue(&self) -> Option<Recorded<RecoveryCodeReissue>> {
+    pub(super) fn reissue(&self) -> Option<Recorded<RecoveryCodeReissue>> {
         let codes = self
             .new_secrets
             .iter()
@@ -156,24 +179,38 @@ impl Prepared {
         Some(record(RecoveryCodeReissue::new(acting, codes)?))
     }
 
-    /// 旧いコード `code` で、番号 `session` の復旧セッションを始める入力。
-    fn old_start(&self, code: usize, session: u8) -> Option<Recorded<RecoveryStart>> {
+    /// 旧いコード `code` で、番号 `session` の復旧セッションを始める入力。セッション値は呼ぶたびに変わる。
+    pub(super) fn old_start(&self, code: usize, session: u8) -> Option<Recorded<RecoveryStart>> {
         let session = self.fx.recovery_session_n(session)?;
-        self.fx.start_with(code, &session, EXPIRES, NOW)
+        self.old_start_in(code, &session)
+    }
+
+    /// 旧いコード `code` で、渡した値の復旧セッションを始める入力。
+    pub(super) fn old_start_in(
+        &self,
+        code: usize,
+        session: &SessionId,
+    ) -> Option<Recorded<RecoveryStart>> {
+        self.fx.start_with(code, session, EXPIRES, NOW)
     }
 
     /// 新しい組の 0 番で始める入力。
-    fn new_start(&self, session: u8) -> Option<Recorded<RecoveryStart>> {
+    pub(super) fn new_start(&self, session: u8) -> Option<Recorded<RecoveryStart>> {
+        self.new_start_in(&self.fx.recovery_session_n(session)?)
+    }
+
+    /// 新しい組の 0 番で、渡した値の復旧セッションを始める入力。
+    pub(super) fn new_start_in(&self, session: &SessionId) -> Option<Recorded<RecoveryStart>> {
         let code = PresentedRecoveryCode::new(
             self.fx.principal()?,
             self.new_id(0)?,
             self.new_secrets.first()?.clone(),
         )?;
-        let session = self.fx.recovery_session_n(session)?;
-        Some(record(RecoveryStart::new(code, session, EXPIRES, RACE_AT)?))
+        let start = RecoveryStart::new(code, session.clone(), EXPIRES, RACE_AT)?;
+        Some(record(start))
     }
 
-    async fn observe<S: RecoveryFlowReadBack>(
+    pub(super) async fn observe<S: RecoveryFlowReadBack>(
         &self,
         store: &S,
         label: &str,
@@ -217,12 +254,16 @@ where
             let alone = uncontended(store, CASE_VS_REISSUE, 1, attempt, &label).await?;
             let before = p.observe(store, &label).await?;
 
+            let sessions = (0..STARTS)
+                .map(|k| p.fx.recovery_session_n(k as u8))
+                .collect::<Option<Vec<_>>>()
+                .ok_or("session")?;
             type Run<'a> = Pin<Box<dyn Future<Output = Raced> + Send + 'a>>;
             let mut futs: Vec<Run<'_>> = Vec::new();
-            for k in 0..STARTS {
+            for session in &sessions {
                 let p = &p;
                 futs.push(Box::pin(async move {
-                    Raced::Start(retried(store, p, 0, k as u8).await)
+                    Raced::Start(retried_in(store, p, 0, session).await)
                 }));
             }
             let prepared = &p;
@@ -268,8 +309,17 @@ where
                 bad.push("success_count");
             }
             let after = p.observe(store, &label).await?;
-            if after.active_recovery_sessions != before.active_recovery_sessions + won {
+            if after.active_recovery_sessions != before.active_recovery_sessions {
                 bad.push("active_recovery_sessions");
+            }
+            for session in &sessions {
+                let completion =
+                    p.fx.completion_at(session, RACE_AT + 1)
+                        .ok_or("complete input")?;
+                if store.complete_recovery(completion).await.is_ok() {
+                    bad.push("recovery_session_survived_reissue");
+                    break;
+                }
             }
             if after.unused_codes != NEW_CODES {
                 bad.push("unused_codes");
@@ -298,7 +348,10 @@ where
 }
 
 /// `Retryable` だけを上限つきで呼び直す再発行。
-async fn reissued<S: RecoveryCodeStore>(store: &S, p: &Prepared) -> Result<(), StoreError> {
+pub(super) async fn reissued<S: RecoveryCodeStore>(
+    store: &S,
+    p: &Prepared,
+) -> Result<(), StoreError> {
     save_retrying(|| {
         let reissue = p.reissue();
         async move {
@@ -430,6 +483,22 @@ async fn retried<S: RecoveryFlowStore>(
 ) -> Result<(), StoreError> {
     save_retrying(|| async move {
         match p.old_start(code, session) {
+            Some(st) => store.start_recovery(st).await,
+            None => Err(StoreError::Unknown),
+        }
+    })
+    .await
+}
+
+/// [`retried`] と同じで、渡した値の復旧セッションを始める。
+async fn retried_in<S: RecoveryFlowStore>(
+    store: &S,
+    p: &Prepared,
+    code: usize,
+    session: &SessionId,
+) -> Result<(), StoreError> {
+    save_retrying(|| async move {
+        match p.old_start_in(code, session) {
             Some(st) => store.start_recovery(st).await,
             None => Err(StoreError::Unknown),
         }
@@ -588,15 +657,16 @@ async fn held<'a, S>(
     label: &str,
 ) -> Result<(Result<(), StoreError>, Result<(), StoreError>, bool), String>
 where
-    S: RecoveryFlowStore + RecoveryFlowInterleavedStart,
+    S: RecoveryFlowStore + RecoveryFlowReadBack + RecoveryFlowInterleavedStart,
 {
     let start = p.old_start(0, 0x60).ok_or("start")?;
-    let got = store
-        .start_recovery_held_before_consume(start, operation)
+    let principal = p.fx.principal().ok_or("principal")?;
+    let got = held::held_early(store, principal, start, operation)
         .await
-        .map_err(|_| format!("{label}: held start failed"))?;
+        .map_err(|e| format!("{label}: {e}"))?;
     let (mut started, mut operated) = (got.start, got.operation);
-    let mut first = got.operation_committed_first;
+    // この口で順に流すときは、操作が先。
+    let mut first = got.order != HeldOrder::OperationWaited;
     // 競合に負けて `Retryable` になった側は、勝った側の後に呼び直すので、順はそれで決まる。
     if operated == Err(StoreError::Retryable) {
         operated = redo.await;
@@ -619,6 +689,7 @@ where
 {
     Box::pin(async move {
         let label = "held reissue";
+        held::control_early(store, CASE_HELD_REISSUE, 0x10).await?;
         let p = Prepared::seed(store, CASE_HELD_REISSUE, 0, 0, label).await?;
         let reference = unknown_code_rejection(store, &p.fx, label).await?;
         let alone = uncontended(store, CASE_HELD_REISSUE, 1, 0, label).await?;
@@ -646,7 +717,7 @@ where
         let after = p.observe(store, label).await?;
         let mut bad = Vec::new();
         used_rows_kept(&before, &after, won, &mut bad);
-        if after.active_recovery_sessions != before.active_recovery_sessions + won {
+        if after.active_recovery_sessions != before.active_recovery_sessions {
             bad.push("active_recovery_sessions");
         }
         if after.unused_codes != NEW_CODES {
@@ -678,6 +749,7 @@ where
 {
     Box::pin(async move {
         let label = "held same code";
+        held::control_early(store, CASE_HELD_START, 0x10).await?;
         let p = Prepared::seed(store, CASE_HELD_START, 0, 0, label).await?;
         let reference = unknown_code_rejection(store, &p.fx, label).await?;
         let alone = uncontended(store, CASE_HELD_START, 1, 0, label).await?;

@@ -44,14 +44,7 @@ const LOCK_PRINCIPAL: &str =
 const FIND_OWNER: &str = "SELECT principal_id FROM recovery_codes \
     WHERE code_id = $1 AND secret_sha256 = $2 AND consumed = FALSE AND revoked = FALSE";
 
-/// 失効と記録を 1 文で書く。対象が 0 件なら記録も書かない。
-const REVOKE: &str = "WITH rev AS (\
-    UPDATE recovery_codes SET revoked = TRUE \
-    WHERE principal_id = $1 AND consumed = FALSE AND revoked = FALSE RETURNING 1) \
-    INSERT INTO recovery_code_change_records (principal_id, kind, at_ms) \
-    SELECT $1, k, $2 FROM unnest($3::text[]) AS k WHERE EXISTS (SELECT 1 FROM rev)";
-
-/// 再発行の失効の文（記録は最後にまとめて書く）。
+/// 再発行と失効の、未使用のコードを失効させる文（記録は最後にまとめて書く）。
 const REVOKE_FOR_REISSUE: &str = "UPDATE recovery_codes SET revoked = TRUE \
     WHERE principal_id = $1 AND consumed = FALSE AND revoked = FALSE";
 
@@ -61,6 +54,66 @@ const INSERT_MANY: &str = "INSERT INTO recovery_codes (code_id, principal_id, se
 const INSERT_RECORDS: &str = "INSERT INTO recovery_code_change_records (principal_id, kind, at_ms) \
     SELECT $1, k, $2 FROM unnest($3::text[]) AS k";
 
+/// 再発行と失効が書く行（操作中のセッションと本人の復旧セッション。失効は `$2` が NULL）を、`row_id` の順で先にロックする。
+/// 全失効などと行の取り方が逆になる機会を減らす。無くなりはせず、そのときは `Retryable` になる。
+const LOCK_REISSUE_SESSIONS: &str = "SELECT s.row_id FROM auth_sessions s \
+    JOIN session_principals p ON p.session_row_id = s.row_id \
+    WHERE p.principal_id = $1 AND s.revoked_at_ms IS NULL \
+    AND (s.session_id_sha256 = $2 OR s.scope = 'recovery_passkey_registration') \
+    ORDER BY s.row_id FOR UPDATE OF s";
+
+/// 本人の復旧セッションを全て失効させる（期限切れも含める）。通常のスコープの行と別の本人の行は条件に入らない。
+const REVOKE_RECOVERY_SESSIONS: &str = "UPDATE auth_sessions s SET revoked_at_ms = $2 \
+    FROM session_principals p \
+    WHERE p.session_row_id = s.row_id AND p.principal_id = $1 \
+    AND s.scope = 'recovery_passkey_registration' AND s.revoked_at_ms IS NULL";
+
+/// 試験専用の再発行と失効の失敗の注入点（仮称）。`fault-injection` feature（既定で無効）の build だけに現れる。
+/// 止めた誤りは rollback して `Unknown` で返す。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReissueFault {
+    /// 旧いコードの失効の後。
+    AfterRevokeCodes,
+    /// 復旧セッションの失効の後。
+    AfterRevokeRecoverySessions,
+    /// 全部を書いた後、commit の直前。
+    BeforeCommit,
+}
+
+/// 注入の指定。既定の build では常に何も止めない（値を持たない型）。
+#[cfg(feature = "fault-injection")]
+type ReissueStop = Option<ReissueFault>;
+#[cfg(not(feature = "fault-injection"))]
+#[derive(Default, Clone, Copy)]
+struct ReissueStop;
+
+#[derive(Clone, Copy)]
+enum ReissuePoint {
+    AfterRevokeCodes,
+    AfterRevokeRecoverySessions,
+    BeforeCommit,
+}
+
+#[cfg(feature = "fault-injection")]
+fn inject_reissue(stop: ReissueStop, at: ReissuePoint) -> Result<(), StoreError> {
+    let here = match at {
+        ReissuePoint::AfterRevokeCodes => ReissueFault::AfterRevokeCodes,
+        ReissuePoint::AfterRevokeRecoverySessions => ReissueFault::AfterRevokeRecoverySessions,
+        ReissuePoint::BeforeCommit => ReissueFault::BeforeCommit,
+    };
+    if stop == Some(here) {
+        Err(StoreError::Unknown)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "fault-injection"))]
+fn inject_reissue(_: ReissueStop, _: ReissuePoint) -> Result<(), StoreError> {
+    Ok(())
+}
+
 /// 条件付きの 1 文の更新。読んでから書かない（AUDB-2・AUDB-15）。
 const CONSUME: &str = "UPDATE recovery_codes SET consumed = TRUE \
     WHERE code_id = $1 AND principal_id = $2 AND secret_sha256 = $3 \
@@ -68,7 +121,7 @@ const CONSUME: &str = "UPDATE recovery_codes SET consumed = TRUE \
 
 /// 表を作る。試験の準備専用で migration ではない（本番の migration は組込み先）。
 ///
-/// 再発行は操作中のセッションを読むので、[`install_session_schema`](crate::install_session_schema) の表も要る。
+/// 再発行と失効はセッションの行も読み書きするので、[`install_session_schema`](crate::install_session_schema) の表も要る。
 pub async fn install_recovery_code_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(SCHEMA).execute(pool).await?;
     sqlx::query(RECORDS_SCHEMA).execute(pool).await.map(|_| ())
@@ -94,15 +147,6 @@ fn record_names<'a>(
         .map(|r| kind_name(r.kind()).map(str::to_owned))
         .collect();
     names.filter(|n| !n.is_empty())
-}
-
-/// 失効の結果行数（書いた記録の件数）から契約の結果へ。0 件は `Ok`（仮置き）。
-fn revoked_from_rows(rows: u64, names: usize) -> Result<(), StoreError> {
-    if rows == 0 || rows == names as u64 {
-        Ok(())
-    } else {
-        Err(StoreError::Unknown)
-    }
 }
 
 /// 複数行の挿入の行数から契約の結果へ。件数が合わなければ成功に倒さない（AUDB-28）。
@@ -183,6 +227,75 @@ impl PgRecoveryCodeStore {
     }
 }
 
+impl PgRecoveryCodeStore {
+    fn revoke_with(
+        pool: PgPool,
+        revocation: Recorded<RecoveryCodeRevocation>,
+        stop: ReissueStop,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let (change, records) = revocation.into_parts();
+        let principal = change.principal().as_bytes().to_vec();
+        let at_ms = change.at_ms();
+        let names = record_names(records.iter());
+        async move {
+            // HOST-11・HOST-12: 記録を書けない形は DB に触れず失敗にする。
+            let names = names.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let r = revoke_statements(&mut tx, &principal, at_ms, names, stop).await;
+            finish(tx, r).await
+        }
+    }
+
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させる失効。契約の操作と同じ関数を通る。
+    #[cfg(feature = "fault-injection")]
+    pub fn revoke_unused_recovery_codes_interrupted(
+        &self,
+        revocation: Recorded<RecoveryCodeRevocation>,
+        at: ReissueFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        Self::revoke_with(self.pool.clone(), revocation, Some(at))
+    }
+
+    fn reissue_with(
+        pool: PgPool,
+        reissue: Recorded<RecoveryCodeReissue>,
+        stop: ReissueStop,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        let (change, records) = reissue.into_parts();
+        let principal = change.principal().as_bytes().to_vec();
+        let at_ms = change.at_ms();
+        let session = session_id_sha256(change.acting_session().session());
+        let ids: Vec<Vec<u8>> = change
+            .codes()
+            .iter()
+            .map(|c| c.id().as_bytes().to_vec())
+            .collect();
+        let hashes: Vec<Vec<u8>> = change.codes().iter().map(|c| sha256(c.secret())).collect();
+        let names = record_names(records.iter());
+        async move {
+            let names = names.ok_or(StoreError::Unknown)?;
+            // AUDB-28: 挿入するコードが 0 件なら、旧コードの失効より前に DB へ触れず拒否する
+            reject_empty_reissue(ids.len())?;
+            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+            let r = reissue_statements(
+                &mut tx, &session, &principal, at_ms, ids, hashes, names, stop,
+            )
+            .await;
+            finish(tx, r).await
+        }
+    }
+
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させる再発行。契約の操作と同じ文の並びを通る。
+    #[cfg(feature = "fault-injection")]
+    pub fn reissue_recovery_codes_interrupted(
+        &self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        at: ReissueFault,
+    ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+        Self::reissue_with(self.pool.clone(), reissue, Some(at))
+    }
+}
+
 impl fmt::Debug for PgRecoveryCodeStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PgRecoveryCodeStore(..)")
@@ -232,23 +345,62 @@ pub(crate) async fn lock_principal(
         .map_err(|e| classify_sqlx(&e))
 }
 
+/// 順は再発行と同じ。本人の直列化、復旧セッションの行、コード、復旧セッション、記録。
+/// 失効させる対象が何も無ければ記録も書かない。
 async fn revoke_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     principal: &[u8],
     at_ms: i64,
     names: Vec<String>,
-    n: usize,
+    stop: ReissueStop,
 ) -> Result<(), StoreError> {
     lock_principal(tx, principal).await?;
-    let rows = sqlx::query(REVOKE)
+    lock_written_sessions(tx, principal, None).await?;
+    let codes = revoke_for_reissue(tx, principal).await?;
+    inject_reissue(stop, ReissuePoint::AfterRevokeCodes)?;
+    let sessions = revoke_recovery_sessions(tx, principal, at_ms).await?;
+    inject_reissue(stop, ReissuePoint::AfterRevokeRecoverySessions)?;
+    if codes > 0 || sessions > 0 {
+        let n = names.len();
+        let rows = sqlx::query(INSERT_RECORDS)
+            .bind(principal)
+            .bind(at_ms)
+            .bind(names)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?
+            .rows_affected();
+        expect_rows(rows, n)?;
+    }
+    inject_reissue(stop, ReissuePoint::BeforeCommit)
+}
+
+async fn lock_written_sessions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal: &[u8],
+    acting: Option<&[u8]>,
+) -> Result<(), StoreError> {
+    sqlx::query(LOCK_REISSUE_SESSIONS)
         .bind(principal)
-        .bind(at_ms)
-        .bind(names)
+        .bind(acting)
         .execute(&mut **tx)
         .await
-        .map_err(|e| classify_sqlx(&e))?
-        .rows_affected();
-    revoked_from_rows(rows, n)
+        .map(|_| ())
+        .map_err(|e| classify_sqlx(&e))
+}
+
+async fn revoke_recovery_sessions(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal: &[u8],
+    at_ms: i64,
+) -> Result<u64, StoreError> {
+    sqlx::query(REVOKE_RECOVERY_SESSIONS)
+        .bind(principal)
+        .bind(at_ms)
+        .execute(&mut **tx)
+        .await
+        .map(|r| r.rows_affected())
+        .map_err(|e| classify_sqlx(&e))
 }
 
 fn reject_empty_reissue(codes: usize) -> Result<(), StoreError> {
@@ -258,8 +410,10 @@ fn reject_empty_reissue(codes: usize) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// 順は、本人の直列化、操作中の行（共有ロック）、旧いコードの失効、保存と記録。
-pub(crate) async fn reissue_statements(
+/// 順は、本人の直列化、書くセッションの行（`row_id` の順のロック）、操作中の行の条件、旧いコードの失効、復旧セッションの失効、保存と記録。
+/// 開始・完了も本人の直列化を最初に取るので、互いの復旧セッションの行を逆順に待たない。
+#[allow(clippy::too_many_arguments)]
+async fn reissue_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     session_hash: &[u8],
     principal: &[u8],
@@ -267,24 +421,30 @@ pub(crate) async fn reissue_statements(
     ids: Vec<Vec<u8>>,
     hashes: Vec<Vec<u8>>,
     names: Vec<String>,
+    stop: ReissueStop,
 ) -> Result<(), StoreError> {
     lock_principal(tx, principal).await?;
+    lock_written_sessions(tx, principal, Some(session_hash)).await?;
     require_acting_session(tx, session_hash, principal, at_ms).await?;
     revoke_for_reissue(tx, principal).await?;
-    store_reissued(tx, principal, at_ms, ids, hashes, names).await
+    inject_reissue(stop, ReissuePoint::AfterRevokeCodes)?;
+    revoke_recovery_sessions(tx, principal, at_ms).await?;
+    inject_reissue(stop, ReissuePoint::AfterRevokeRecoverySessions)?;
+    store_reissued(tx, principal, at_ms, ids, hashes, names).await?;
+    inject_reissue(stop, ReissuePoint::BeforeCommit)
 }
 
 /// 再発行の前段 C: 残りの未使用のコードを失効させる（AUDB-54 の注入点の分割のため単独で呼べる）。
 pub(crate) async fn revoke_for_reissue(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     principal: &[u8],
-) -> Result<(), StoreError> {
+) -> Result<u64, StoreError> {
     sqlx::query(REVOKE_FOR_REISSUE)
         .bind(principal)
         .execute(&mut **tx)
         .await
-        .map_err(|e| classify_sqlx(&e))?;
-    Ok(())
+        .map(|r| r.rows_affected())
+        .map_err(|e| classify_sqlx(&e))
 }
 
 /// 再発行の後段 F: 新しいコードの保存と記録。
@@ -344,47 +504,16 @@ impl RecoveryCodeStore for PgRecoveryCodeStore {
         &self,
         revocation: Recorded<RecoveryCodeRevocation>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = revocation.into_parts();
-        let principal = change.principal().as_bytes().to_vec();
-        let at_ms = change.at_ms();
-        let names = record_names(records.iter());
-        async move {
-            // HOST-11・HOST-12: 記録を書けない形は DB に触れず失敗にする。
-            let names = names.ok_or(StoreError::Unknown)?;
-            let n = names.len();
-            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-            let r = revoke_statements(&mut tx, &principal, at_ms, names, n).await;
-            finish(tx, r).await
-        }
+        Self::revoke_with(self.pool.clone(), revocation, ReissueStop::default())
     }
 
     fn reissue_recovery_codes(
         &self,
         reissue: Recorded<RecoveryCodeReissue>,
     ) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = reissue.into_parts();
-        let principal = change.principal().as_bytes().to_vec();
-        let at_ms = change.at_ms();
-        let session = session_id_sha256(change.acting_session().session());
-        let ids: Vec<Vec<u8>> = change
-            .codes()
-            .iter()
-            .map(|c| c.id().as_bytes().to_vec())
-            .collect();
-        let hashes: Vec<Vec<u8>> = change.codes().iter().map(|c| sha256(c.secret())).collect();
-        let names = record_names(records.iter());
-        async move {
-            let names = names.ok_or(StoreError::Unknown)?;
-            // AUDB-28: 挿入するコードが 0 件なら、旧コードの失効より前に DB へ触れず拒否する
-            reject_empty_reissue(ids.len())?;
-            let mut tx = pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-            let r =
-                reissue_statements(&mut tx, &session, &principal, at_ms, ids, hashes, names).await;
-            finish(tx, r).await
-        }
+        Self::reissue_with(self.pool.clone(), reissue, ReissueStop::default())
     }
+
     fn consume_recovery_code(
         &self,
         code: &PresentedRecoveryCode,
@@ -462,10 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn revoke_and_row_helpers() {
-        assert_eq!(revoked_from_rows(0, 2), Ok(()));
-        assert_eq!(revoked_from_rows(2, 2), Ok(()));
-        assert_eq!(revoked_from_rows(1, 2), Err(StoreError::Unknown));
+    fn row_helpers() {
         assert_eq!(expect_rows(3, 3), Ok(()));
         assert_eq!(expect_rows(2, 3), Err(StoreError::Unknown));
     }

@@ -7,10 +7,12 @@ mod consume_gate;
 
 use common::acting_change::install_code_gate;
 use common::recovery_acting::delegate_session_store;
-use consume_gate::{drive_before_consume, install_consume_gate};
+use consume_gate::{
+    drive_before_commit, drive_before_consume, install_commit_gate, install_consume_gate,
+};
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRecoveryCodeStore, PgRecoveryFlowStore, PgRevocationStore, PgSessionStore,
-    RecoveryFault, RecoveryStartFault, install_recovery_flow_schema,
+    RecoveryFault, RecoveryStartFault, ReissueFault, install_recovery_flow_schema,
 };
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialStore, NewCredential, PresentedRecoveryCode, PrincipalId, Recorded,
@@ -22,10 +24,10 @@ use fandhe_auth_db_tests::contract::{
     self,
     acting_change::{InterleavedOperation, InterleavedOutcome},
     recovery_flow::{
-        CompleteInjection, HeldStartOutcome, RecoveryFlowInterleavedStart,
+        CompleteInjection, HeldOrder, HeldStartOutcome, RecoveryFlowInterleavedStart,
         RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart, RecoveryFlowReadBack,
-        RecoveryFlowSeed, RecoveryFlowUnscopedSessionSeed, RecoveryObservation, RecoverySeedPlan,
-        StartInjection,
+        RecoveryFlowReissueControl, RecoveryFlowSeed, RecoveryFlowUnscopedSessionSeed,
+        RecoveryObservation, RecoverySeedPlan, ReissueInjectionPoint, StartInjection,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -196,7 +198,29 @@ impl RecoveryCodeStore for Store {
     }
 }
 
+fn reissue_fault(at: ReissueInjectionPoint) -> ReissueFault {
+    match at {
+        ReissueInjectionPoint::AfterRevokeCodes => ReissueFault::AfterRevokeCodes,
+        ReissueInjectionPoint::AfterRevokeRecoverySessions => {
+            ReissueFault::AfterRevokeRecoverySessions
+        }
+        ReissueInjectionPoint::BeforeCommit => ReissueFault::BeforeCommit,
+    }
+}
+
+fn order(finished_first: bool) -> HeldOrder {
+    if finished_first {
+        HeldOrder::OperationCommittedFirst
+    } else {
+        HeldOrder::OperationWaited
+    }
+}
+
 impl RecoveryFlowInterleavedStart for Store {
+    fn holds_before_consume(&self) -> bool {
+        true
+    }
+
     async fn start_recovery_with_interleaved_change<'a>(
         &'a self,
         start: Recorded<RecoveryStart>,
@@ -212,12 +236,53 @@ impl RecoveryFlowInterleavedStart for Store {
         operation: InterleavedOperation<'a>,
     ) -> Result<HeldStartOutcome, StoreError> {
         let write = self.inner.start_recovery(start);
-        let (start, operation, operation_committed_first) =
+        let (start, operation, finished_first) =
             drive_before_consume(&self.pool, write, operation).await;
         Ok(HeldStartOutcome {
             start,
             operation,
-            operation_committed_first,
+            order: order(finished_first),
+        })
+    }
+}
+
+impl RecoveryFlowReissueControl for Store {
+    fn holds_before_commit(&self) -> bool {
+        true
+    }
+
+    async fn reissue_recovery_codes_interrupted(
+        &self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        at: ReissueInjectionPoint,
+    ) -> Result<(), StoreError> {
+        PgRecoveryCodeStore::new(self.pool.clone())
+            .reissue_recovery_codes_interrupted(reissue, reissue_fault(at))
+            .await
+    }
+
+    async fn revoke_unused_recovery_codes_interrupted(
+        &self,
+        revocation: Recorded<RecoveryCodeRevocation>,
+        at: ReissueInjectionPoint,
+    ) -> Result<(), StoreError> {
+        PgRecoveryCodeStore::new(self.pool.clone())
+            .revoke_unused_recovery_codes_interrupted(revocation, reissue_fault(at))
+            .await
+    }
+
+    async fn start_recovery_held_before_commit<'a>(
+        &'a self,
+        start: Recorded<RecoveryStart>,
+        operation: InterleavedOperation<'a>,
+    ) -> Result<HeldStartOutcome, StoreError> {
+        let write = self.inner.start_recovery(start);
+        let (start, operation, finished_first) =
+            drive_before_commit(&self.pool, write, operation).await;
+        Ok(HeldStartOutcome {
+            start,
+            operation,
+            order: order(finished_first),
         })
     }
 }
@@ -294,6 +359,7 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
 
     install_code_gate(&pool).await;
     install_consume_gate(&pool).await;
+    install_commit_gate(&pool).await;
 
     let mut ids: Vec<&'static str> = Vec::new();
     let tables: [(usize, Vec<_>); 4] = [
@@ -387,6 +453,20 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
         }
     }
     assert_eq!((report.executed(), report.failed()), (5, 0));
+
+    // 再発行と完了が復旧セッションを失効させる表。
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::reissue_revocation_cases(),
+    )
+    .await;
+    for o in report.outcomes() {
+        if let Some(f) = o.failure() {
+            eprintln!("case {} failed: {f}", o.id());
+        }
+    }
+    assert_eq!((report.executed(), report.failed()), (9, 0));
 
     // 全ケースの後に、旧い passkey を消したのに有効な passkey が無い本人が残っていない。
     let locked: i64 = sqlx::query_scalar(LOCKED_OUT)

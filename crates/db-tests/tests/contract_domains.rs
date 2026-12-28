@@ -1406,6 +1406,8 @@ fn rejection_tables_have_expected_cases_and_unknown_is_a_failure() {
     assert_eq!((report.executed(), report.failed()), (3, 3));
     let (report, _) = run(contract::recovery_flow::start_race_cases());
     assert_eq!((report.executed(), report.failed()), (5, 5));
+    let (report, _) = run(contract::recovery_flow::reissue_revocation_cases());
+    assert_eq!((report.executed(), report.failed()), (9, 9));
 }
 
 #[test]

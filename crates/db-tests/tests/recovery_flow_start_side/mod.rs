@@ -8,7 +8,8 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::recovery_flow::{
-    HeldStartOutcome, RecoveryFlowInterleavedStart,
+    HeldOrder, HeldStartOutcome, RecoveryFlowInterleavedStart, RecoveryFlowReissueControl,
+    ReissueInjectionPoint,
 };
 use std::future::Future;
 use std::sync::atomic::Ordering;
@@ -40,6 +41,44 @@ fn is_contended_principal(principal: &[u8]) -> bool {
 }
 
 impl Fake {
+    /// 本人の状態の要約。挟んだ操作が開始と衝突したかの判定に使う。
+    fn footprint(&self, principal: &[u8]) -> (usize, usize, usize, usize) {
+        let all = self.state.lock().expect("lock");
+        all.get(principal).map_or((0, 0, 0, 0), |c| {
+            (c.records, c.unused, c.consumed, c.sessions.len())
+        })
+    }
+
+    /// 開始を書いた後に操作を流し、その間は開始の復旧セッションを未確定として隠す（行のロックの模擬）。
+    async fn hold_uncommitted(
+        &self,
+        start: Recorded<RecoveryStart>,
+        operation: InterleavedOperation<'_>,
+    ) -> (Result<(), StoreError>, Result<(), StoreError>) {
+        let (s, _) = start.into_parts();
+        let principal = s.code().principal().as_bytes().to_vec();
+        let session = digest(s.session().expose());
+        let started = self.start(Recorded::new(s, ChangeKind::Revocation), None);
+        if let Some(c) = self.state.lock().expect("lock").get_mut(&principal) {
+            c.hidden.push(session);
+        }
+        let operated = operation.await;
+        if let Some(c) = self.state.lock().expect("lock").get_mut(&principal) {
+            c.hidden.retain(|d| *d != session);
+        }
+        (started, operated)
+    }
+
+    /// 操作の後に開始を流す。
+    async fn operation_then_start(
+        &self,
+        start: Recorded<RecoveryStart>,
+        operation: InterleavedOperation<'_>,
+    ) -> (Result<(), StoreError>, Result<(), StoreError>) {
+        let operated = operation.await;
+        (self.start(start, None), operated)
+    }
+
     /// 確認だけを行う（ロックは戻るときに手放す）。
     fn check_code(&self, start: &RecoveryStart) -> Result<(), StoreError> {
         let all = self.state.lock().expect("lock");
@@ -254,12 +293,16 @@ impl RecoveryFlowInterleavedStart for Fake {
         })
     }
 
+    fn holds_before_consume(&self) -> bool {
+        true
+    }
+
     async fn start_recovery_held_before_consume<'a>(
         &'a self,
         start: Recorded<RecoveryStart>,
         operation: InterleavedOperation<'a>,
     ) -> Result<HeldStartOutcome, StoreError> {
-        let mut first = true;
+        let mut order = HeldOrder::OperationCommittedFirst;
         let (started, operated) = match self.mode {
             // 確認の後にロックを手放し、後の書き込みで確かめ直さない・一部だけ確かめる形。
             Mode::CheckThenUnconditional
@@ -291,13 +334,40 @@ impl RecoveryFlowInterleavedStart for Fake {
             }
             // ロックを確定まで持つ形。操作は開始の後になる。
             Mode::LockSerialized => {
-                first = false;
-                let started = self.start(start, None);
-                (started, operation.await)
+                order = HeldOrder::OperationWaited;
+                self.hold_uncommitted(start, operation).await
             }
             Mode::RetryableBeforeWrite | Mode::RecordOnRejectedRetry => {
+                let (s, _) = start.into_parts();
+                let principal = s.code().principal().as_bytes().to_vec();
+                let before = self.footprint(&principal);
                 let operated = operation.await;
-                (Err(StoreError::Retryable), operated)
+                // 挟んだ操作が本人の状態を変えたときだけ、何も書かずに負ける。
+                if self.footprint(&principal) == before {
+                    let again = Recorded::new(s, ChangeKind::Revocation);
+                    (self.start(again, None), operated)
+                } else {
+                    (Err(StoreError::Retryable), operated)
+                }
+            }
+            Mode::HeldStartNotRun => {
+                let operated = operation.await;
+                (
+                    Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+                    operated,
+                )
+            }
+            Mode::SequentialClaimsWaited => {
+                order = HeldOrder::OperationWaited;
+                self.operation_then_start(start, operation).await
+            }
+            Mode::ClaimsHoldRunsSequential => {
+                order = HeldOrder::Sequential;
+                self.operation_then_start(start, operation).await
+            }
+            Mode::HeldLoserRetryable => {
+                let (started, operated) = self.operation_then_start(start, operation).await;
+                (started.map_err(|_| StoreError::Retryable), operated)
             }
             Mode::WriteThenRetryable => {
                 let (s, _) = start.into_parts();
@@ -324,7 +394,104 @@ impl RecoveryFlowInterleavedStart for Fake {
         Ok(HeldStartOutcome {
             start: started,
             operation: operated,
-            operation_committed_first: first,
+            order,
+        })
+    }
+}
+
+impl RecoveryFlowReissueControl for Fake {
+    fn holds_before_commit(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::LockSerialized
+                | Mode::LateStartSurvives
+                | Mode::HeldStartNotRun
+                | Mode::HeldStartNotRunAtCommit
+                | Mode::SequentialClaimsWaited
+                | Mode::ClaimsHoldRunsSequential
+                | Mode::HeldLoserRejected
+                | Mode::HeldLoserRetryable
+        )
+    }
+
+    async fn reissue_recovery_codes_interrupted(
+        &self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        at: ReissueInjectionPoint,
+    ) -> Result<(), StoreError> {
+        let (change, _) = reissue.into_parts();
+        if self.mode == Mode::SplitRecoveryRevokeOnReissue
+            && at == ReissueInjectionPoint::AfterRevokeRecoverySessions
+        {
+            let mut all = self.state.lock().expect("lock");
+            if let Some(c) = all.get_mut(change.principal().as_bytes()) {
+                c.sessions.clear();
+            }
+        }
+        Err(StoreError::Unknown)
+    }
+
+    async fn revoke_unused_recovery_codes_interrupted(
+        &self,
+        revocation: Recorded<RecoveryCodeRevocation>,
+        at: ReissueInjectionPoint,
+    ) -> Result<(), StoreError> {
+        let (change, _) = revocation.into_parts();
+        if self.mode == Mode::SplitRecoveryRevokeOnRevoke
+            && at == ReissueInjectionPoint::AfterRevokeRecoverySessions
+        {
+            let mut all = self.state.lock().expect("lock");
+            if let Some(c) = all.get_mut(change.principal().as_bytes()) {
+                c.sessions.clear();
+            }
+        }
+        Err(StoreError::Unknown)
+    }
+
+    async fn start_recovery_held_before_commit<'a>(
+        &'a self,
+        start: Recorded<RecoveryStart>,
+        operation: InterleavedOperation<'a>,
+    ) -> Result<HeldStartOutcome, StoreError> {
+        let mut order = HeldOrder::OperationCommittedFirst;
+        let (started, operated) = match self.mode {
+            Mode::LateStartSurvives => {
+                let (s, _) = start.into_parts();
+                let checked = self.check_code(&s);
+                let operated = operation.await;
+                (checked.map(|()| self.apply_unchecked(&s)), operated)
+            }
+            Mode::LockSerialized => {
+                order = HeldOrder::OperationWaited;
+                self.hold_uncommitted(start, operation).await
+            }
+            Mode::HeldStartNotRun | Mode::HeldStartNotRunAtCommit => {
+                let operated = operation.await;
+                (
+                    Err(StoreError::Rejected(Rejection::AlreadyConsumed)),
+                    operated,
+                )
+            }
+            Mode::HeldLoserRejected => self.operation_then_start(start, operation).await,
+            Mode::HeldLoserRetryable => {
+                let (started, operated) = self.operation_then_start(start, operation).await;
+                (started.map_err(|_| StoreError::Retryable), operated)
+            }
+            Mode::SequentialClaimsWaited => {
+                order = HeldOrder::OperationWaited;
+                let started = self.start(start, None);
+                (started, operation.await)
+            }
+            _ => {
+                order = HeldOrder::Sequential;
+                let started = self.start(start, None);
+                (started, operation.await)
+            }
+        };
+        Ok(HeldStartOutcome {
+            start: started,
+            operation: operated,
+            order,
         })
     }
 }
@@ -344,11 +511,43 @@ impl RecoveryCodeStore for Fake {
     ) -> impl Future<Output = Result<Option<PrincipalId>, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
-    fn revoke_unused_recovery_codes(
+    async fn revoke_unused_recovery_codes(
         &self,
-        _: Recorded<RecoveryCodeRevocation>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(Err(StoreError::Unknown))
+        revocation: Recorded<RecoveryCodeRevocation>,
+    ) -> Result<(), StoreError> {
+        let (change, _) = revocation.into_parts();
+        let key = change.principal().as_bytes();
+        let mut all = self.state.lock().expect("lock");
+        if self.mode == Mode::RevokeAllPrincipalsOnRevoke {
+            all.values_mut().for_each(|c| c.sessions.clear());
+        }
+        let c = all.entry(key.to_vec()).or_default();
+        let had_codes = c.unused > 0;
+        let had_sessions = !c.sessions.is_empty();
+        c.revoked += c.unused;
+        c.unused = 0;
+        let unused = std::mem::take(&mut c.unused_ids);
+        let (revoked, used): (Vec<_>, Vec<_>) = std::mem::take(&mut c.code_digests)
+            .into_iter()
+            .partition(|(id, _)| unused.contains(id));
+        c.revoked_digests.extend(revoked);
+        c.code_digests = used;
+        match self.mode {
+            Mode::KeepRecoveryOnRevoke => {}
+            Mode::KeepRecoveryWithoutCodesOnRevoke if !had_codes => {}
+            Mode::RevokeOneRecoveryOnRevoke => {
+                c.sessions.pop();
+            }
+            _ => c.sessions.clear(),
+        }
+        if self.mode == Mode::RevokeStandardOnRevoke {
+            c.other_sessions.clear();
+            c.other = 0;
+        }
+        if had_codes || had_sessions {
+            c.records += 1;
+        }
+        Ok(())
     }
     async fn reissue_recovery_codes(
         &self,
@@ -363,10 +562,50 @@ impl RecoveryCodeStore for Fake {
         }
         let acting = digest(change.acting_session().session().expose());
         let mut all = self.state.lock().expect("lock");
+        let key = change.principal().as_bytes();
+        if !all
+            .get(key)
+            .is_some_and(|c| c.other_sessions.contains(&acting))
+        {
+            if self.mode == Mode::RevokeRecoveryOnRejectedReissue
+                && let Some(c) = all.get_mut(key)
+            {
+                c.sessions.clear();
+            }
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        let taken = change.codes().iter().any(|code| {
+            let id = code.id().as_bytes();
+            all.values().any(|c| {
+                c.code_digests
+                    .iter()
+                    .chain(&c.revoked_digests)
+                    .any(|(i, _)| i == id)
+            })
+        });
+        if taken {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        if self.mode == Mode::RevokeAllPrincipalsOnReissue {
+            all.values_mut().for_each(|c| c.sessions.clear());
+        }
         let c = all
-            .get_mut(change.principal().as_bytes())
-            .filter(|c| c.other_sessions.contains(&acting))
+            .get_mut(key)
             .ok_or(StoreError::Rejected(Rejection::AlreadyConsumed))?;
+        match self.mode {
+            Mode::KeepRecoveryOnReissue => {}
+            Mode::RevokeOneRecoveryOnReissue => {
+                c.sessions.pop();
+            }
+            Mode::HideRecoveryOnReissue => {
+                c.hidden = c.sessions.iter().map(|(d, _)| *d).collect();
+            }
+            _ => c.sessions.clear(),
+        }
+        if self.mode == Mode::RevokeStandardOnReissue {
+            c.other_sessions.clear();
+            c.other = 0;
+        }
         if self.mode == Mode::DeleteOldCodesOnReissue {
             (c.unused, c.consumed, c.revoked) = (0, 0, 0);
             c.unused_ids.clear();

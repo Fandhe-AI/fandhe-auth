@@ -8,6 +8,7 @@
 //! スコープが未保存のセッションでの完了の拒否は [`unscoped_session_cases`]（TASK-753 6/6。`IDLK-16`。対応表 `SUITE` には含めず、入口の `suite::recovery_flow` で流す）。
 //! 開始が作った復旧セッションを通常のスコープへ広げられないことは [`started_session_scope_cases`]（`IDLK-16`。対応表 `SUITE` には含めず、入口の `suite::recovery_flow` で流す）。
 //! 開始と再発行・別の開始との競合は [`start_race_cases`]（`LIFE-24`・`LIFE-28`・`AUDB-2`。対応表 `SUITE` には含めず、入口の `suite::recovery_flow` で流す）。
+//! 再発行と完了が復旧セッションを失効させることは [`reissue_revocation_cases`]（`LIFE-28`・`AUDB-2`。対応表 `SUITE` には含めず、入口の `suite::recovery_flow` で流す）。
 //! 5/6 は旧い passkey の全削除（失効の印）と失効の通知の記録が同じトランザクションで残る・戻ること。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
 
@@ -21,7 +22,9 @@ use fandhe_auth_secret::SecretString;
 use std::fmt;
 use std::future::Future;
 
+mod held;
 mod race;
+mod reissue_revokes;
 mod rejection;
 mod session_condition;
 mod start;
@@ -30,10 +33,13 @@ mod started_scope;
 mod unscoped_session;
 
 pub use race::race_cases;
+pub use reissue_revokes::{
+    RecoveryFlowReissueControl, ReissueInjectionPoint, reissue_revocation_cases,
+};
 pub use rejection::rejection_cases;
 pub use session_condition::session_condition_cases;
 pub use start::{RecoveryFlowInterruptedStart, StartInjection, start_cases};
-pub use start_race::{HeldStartOutcome, RecoveryFlowInterleavedStart, start_race_cases};
+pub use start_race::{HeldOrder, HeldStartOutcome, RecoveryFlowInterleavedStart, start_race_cases};
 pub use started_scope::started_session_scope_cases;
 pub use unscoped_session::{RecoveryFlowUnscopedSessionSeed, unscoped_session_cases};
 
@@ -110,6 +116,7 @@ pub struct RecoverySeedPlan {
 
 /// 試験の準備専用（仮称）。契約の操作ではない。既定の実装は置かない（HOST-23）。
 /// `other_session` は有効な通常のスコープのセッションとして保存する。
+/// 同じ本人に 2 回目を呼んだときは、前の内容を置き換えずに足す（2 本目の通常のセッションを置くのに使う）。
 pub trait RecoveryFlowSeed: Send + Sync {
     /// `plan` の内容を保存する。
     fn seed_recovery_flow(

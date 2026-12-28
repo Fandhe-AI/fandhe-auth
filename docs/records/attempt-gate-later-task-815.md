@@ -171,3 +171,7 @@
 ## 2026-12-27 の追記（#8122）
 
 契約テストの口 `RecoveryFlowInterleavedStart` の `start_recovery_with_interleaved_change` と `start_recovery_held_before_consume` を、試験の部品（`Kind::Contract`）として表に各 1 行足した。表は `main` の取り込みの後で 194 行で、判定待ちの件数は変えない。
+
+## 2026-12-28 の追記（#8132）
+
+契約テストの口 `RecoveryFlowReissueControl` の `start_recovery_held_before_commit` を、試験の部品（`Kind::Contract`）として表に 1 行足した。表は 195 行で、判定待ちの件数は変えない。
