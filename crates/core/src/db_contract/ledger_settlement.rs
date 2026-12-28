@@ -115,8 +115,8 @@ impl DeclinedLedgerEntry {
     ///
     /// - 前提（呼び出し元の義務）: `operator` は認証済みの運用担当の人。型では確かめられない。
     /// - 戻り値: 記録が無いか、適用すべき記録（[`super::LedgerEntryKind::accepts_actor`] が真）なら `Ok(None)`。
-    /// - エラー: 読み取りの失敗は [`LedgerEvidenceError::Read`]。`seq` より前の記録や 2 件以上が返れば
-    ///   [`LedgerEvidenceError::InconsistentRead`]。
+    /// - エラー: 読み取りの失敗は [`LedgerEvidenceError::Read`]。`seq` より前の記録か、`limit`（1 件）を超える
+    ///   2 件以上が返れば [`LedgerEvidenceError::InconsistentRead`]。
     pub async fn from_ledger(
         ledger: &impl TombstoneLedger,
         seq: LedgerSeq,
