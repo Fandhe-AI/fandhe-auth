@@ -26,6 +26,37 @@ const OWN: &[&str] = &["https://auth.example"];
 const REDIRECT: &str = "https://rp.example/callback";
 const NAMESPACE: &str = "https://api.example";
 
+/// `value` を 1 か所だけ変えた値（大文字小文字・削除・`inserts` の挿入と置換）。元の値は含まない。
+pub(super) fn near(value: &str, inserts: &[&str]) -> BTreeSet<String> {
+    let chars: Vec<char> = value.chars().collect();
+    let spliced = |at: usize, drop: usize, add: &str| -> String {
+        let head: String = chars[..at].iter().collect();
+        let tail: String = chars[at + drop..].iter().collect();
+        format!("{head}{add}{tail}")
+    };
+    let mut out = BTreeSet::new();
+    for at in 0..=chars.len() {
+        for &add in inserts {
+            out.insert(spliced(at, 0, add));
+            if at < chars.len() {
+                out.insert(spliced(at, 1, add));
+            }
+        }
+        if at < chars.len() {
+            let c = chars[at];
+            let flipped = if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            };
+            out.insert(spliced(at, 1, &flipped.to_string()));
+            out.insert(spliced(at, 1, ""));
+        }
+    }
+    out.remove(value);
+    out
+}
+
 fn cid(value: &str) -> ConnectionId {
     ConnectionId::new(value).unwrap()
 }
@@ -490,35 +521,8 @@ mod negative_tests {
         sequences(&parts, max).iter().map(|s| s.concat()).collect()
     }
 
-    /// `value` を 1 か所だけ変えた値（大文字小文字・削除・挿入・置換・前後の空白）。元の値は含まない。
     fn near(value: &str) -> BTreeSet<String> {
-        let chars: Vec<char> = value.chars().collect();
-        let spliced = |at: usize, drop: usize, add: &str| -> String {
-            let head: String = chars[..at].iter().collect();
-            let tail: String = chars[at + drop..].iter().collect();
-            format!("{head}{add}{tail}")
-        };
-        let mut out = BTreeSet::new();
-        for at in 0..=chars.len() {
-            for add in ["a", "x", "0", "2", "-", "_", ".", " "] {
-                out.insert(spliced(at, 0, add));
-                if at < chars.len() {
-                    out.insert(spliced(at, 1, add));
-                }
-            }
-            if at < chars.len() {
-                let c = chars[at];
-                let flipped = if c.is_ascii_lowercase() {
-                    c.to_ascii_uppercase()
-                } else {
-                    c.to_ascii_lowercase()
-                };
-                out.insert(spliced(at, 1, &flipped.to_string()));
-                out.insert(spliced(at, 1, ""));
-            }
-        }
-        out.remove(value);
-        out
+        super::near(value, &["a", "x", "0", "2", "-", "_", ".", " "])
     }
 
     // PLG-42 の操作 (2): S256 を宣言しない接続。

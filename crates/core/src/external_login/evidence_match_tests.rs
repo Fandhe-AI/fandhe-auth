@@ -1122,37 +1122,11 @@ mod negative_tests {
 
     const CASES: usize = 100;
 
-    /// `value` を 1 か所だけ変えた値（大文字小文字・削除・挿入・置換・前後の空白）。元の値は含まない。
     fn near(value: &str) -> BTreeSet<String> {
-        let chars: Vec<char> = value.chars().collect();
-        let spliced = |at: usize, drop: usize, add: &str| -> String {
-            let head: String = chars[..at].iter().collect();
-            let tail: String = chars[at + drop..].iter().collect();
-            format!("{head}{add}{tail}")
-        };
-        let mut out = BTreeSet::new();
-        for at in 0..=chars.len() {
-            for add in [
-                "a", "b", "x", "A", "0", "1", "2", "-", "_", ".", "/", ":", " ", "\t",
-            ] {
-                out.insert(spliced(at, 0, add));
-                if at < chars.len() {
-                    out.insert(spliced(at, 1, add));
-                }
-            }
-            if at < chars.len() {
-                let c = chars[at];
-                let flipped = if c.is_ascii_lowercase() {
-                    c.to_ascii_uppercase()
-                } else {
-                    c.to_ascii_lowercase()
-                };
-                out.insert(spliced(at, 1, &flipped.to_string()));
-                out.insert(spliced(at, 1, ""));
-            }
-        }
-        out.remove(value);
-        out
+        let inserts = [
+            "a", "b", "x", "A", "0", "1", "2", "-", "_", ".", "/", ":", " ", "\t",
+        ];
+        super::super::connection_validate_tests::near(value, &inserts)
     }
 
     /// 観測値を持つ OIDC の根拠。
