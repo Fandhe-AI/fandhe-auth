@@ -25,6 +25,14 @@ const GATE: &str = "CREATE OR REPLACE FUNCTION acting_change_gate() RETURNS trig
     END IF; RETURN NULL; END $$; \
     CREATE TRIGGER acting_change_gate AFTER UPDATE ON auth_sessions \
     FOR EACH ROW EXECUTE FUNCTION acting_change_gate()";
+/// 復旧コードの消費・失効の UPDATE の後で同じ鍵の共有ロックを取る門（開始と再発行を止める）。
+const CODE_GATE: &str = "CREATE OR REPLACE FUNCTION acting_change_code_gate() RETURNS trigger \
+    LANGUAGE plpgsql AS $$ BEGIN \
+    IF OLD.consumed IS DISTINCT FROM NEW.consumed OR OLD.revoked IS DISTINCT FROM NEW.revoked THEN \
+        PERFORM pg_advisory_xact_lock_shared(8065); \
+    END IF; RETURN NULL; END $$; \
+    CREATE TRIGGER acting_change_code_gate AFTER UPDATE ON recovery_codes \
+    FOR EACH ROW EXECUTE FUNCTION acting_change_code_gate()";
 const CLOSE_GATE: &str = "SELECT pg_advisory_xact_lock(8065)";
 const BLOCKED_BY: &str = "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
     AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))";
@@ -38,6 +46,14 @@ pub async fn install_gate(pool: &PgPool) {
         .execute(pool)
         .await
         .expect("install gate");
+}
+
+/// `recovery_codes` の門を入れる。表を作った後に 1 回だけ呼ぶ。
+pub async fn install_code_gate(pool: &PgPool) {
+    sqlx::raw_sql(CODE_GATE)
+        .execute(pool)
+        .await
+        .expect("install code gate");
 }
 
 /// `holder` の接続を直接の相手にして待つ接続。無ければ `None`。2 本以上は対象を特定できないので `Err`。
@@ -64,7 +80,7 @@ async fn only_waiter(
 
 /// `change` を行の更新の後・commit の前で止め、`write` の接続が `change` の接続を待ち始めたことを確かめてから確定させる。
 ///
-/// - 前提: [`install_gate`] 済みで、接続を同時に 4 本使える。
+/// - 前提: [`install_gate`]（コードの操作は [`install_code_gate`]）済みで、接続を同時に 4 本使える。
 /// - 戻り値: `write` が待たなければ `change_committed_first` は `false`。`change` の失敗と、確定の後に
 ///   [`JOIN_LIMIT`] を超えて終わらないことは、外側の `Err`。
 pub async fn drive<T>(

@@ -31,3 +31,4 @@
 - `crates/db-tests/src/contract/invitation/lookup.rs` の `Neighbors`（非公開。対象の前後に置く招待の値を `SecretString` で 2 件持つ試験専用の入れ物。`Debug` は実装しない。値は実行時に作る。#7982・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/session_idle_fake.rs` の `Row`・`Fake`（`Row` は値の代わりの印〔試験用のハッシュ〕と本人・時刻を持ち、値は持たない。`Fake` は `Row` を持つ模擬の保存先。非公開で `Debug` は実装しない。TASK-224 1/8・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/db-tests/tests/recovery_code_reissue_fake.rs` の `Row`・`Session`・`Fake`（`SecretString`・`SessionId` を持つ試験専用の模擬の行と保存先。非公開で `Debug` は実装しない。TASK-236・TASK-610 6/8・SECR-10・SECR-29・SECR-32）
+- `crates/db-tests/src/contract/recovery_flow/start_race.rs` の `Prepared`（非公開。再発行で置く新しいコードの秘密部を `SecretString` で、操作中のセッションを `SessionId` で持ち、旧いコードの秘密部を持つ `RecoveryFlowFixture` を含む。`Debug` は実装しない。値は実行時に作る。TASK-257・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
