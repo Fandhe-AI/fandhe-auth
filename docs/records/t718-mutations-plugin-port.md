@@ -25,13 +25,14 @@
 | OAuth | `TokenAudience` | 別のクライアント向けのトークンを受ける | `PLG-14/token` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
 | OAuth | `DeclaresResponseType`・`DeclaresScope`・`DeclaresMethod` | 予約された引数を宣言する | `PLG-39/reauthentication` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
 | OAuth | `PlainEndpoint` | 認可の宛先が違う | `PLG-6/exchange` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| OIDC・OAuth | `Url`（`Param::Method`） | S256 の指定を落とす・変える | `PLG-6/pkce`・`PLG-6/exchange` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
 | SAML | `Destination` を検査しない | 宛先の違う応答を受ける | ケースが 0 件 | 無し | 計画 | #5237（`TASK-745`・#5757） |
 | SAML | 署名した要素と別の要素を読む | 署名の対象外から識別子を読む | ケースが 0 件 | 無し | 計画 | #5237（`TASK-745`・#5757） |
-| 共通 | `state` を消費しない | 同じ `state` を 2 回使える | 開始と完了の入口が crate の外に無い | `C/external_login/flow_store_contract_tests.rs` 側で `NoConsumedMark` | 当てられない（公開の契約テストから。#7168・#7788） | #5237 |
+| 共通 | `state` を消費しない | 同じ `state` を 2 回使える | 開始と完了の入口が crate の外に無い | `C/external_login/flow_store_contract_tests.rs` 側で `NoConsumedMark` | 当てられない（公開の契約テストから。追跡 #7788。#7168 は閉じている） | #5237 |
 
 ## 依存ポートの契約
 
-置き場は `T/port_contract/main.rs`（模擬は `mock.rs`）。`main.rs` の（切り替え, 不合格のケース）の組を写した。
+置き場は `T/port_contract/main.rs`（模擬は `mock.rs`）。`main.rs` の（切り替え, 不合格のケース）の組の代表を写した。全部の組（`Panics`・`DeniesAll` など）は `main.rs` が正。
 
 | 契約 | 変異の ID | 壊し方 | 不合格になるべきケース id | 状態 | 受ける段 |
 | --- | --- | --- | --- | --- | --- |
@@ -75,6 +76,8 @@
 | api_key の流れ | `IgnoreAuthz`・`DropRecord` | `C/api_key/flow_contract_tests.rs` | 実装あり | #5236 |
 | 進行中の状態の保存先 | `SplitConsume`・`OverwritingPut` | `C/external_login/flow_store_contract_tests.rs` | 実装あり | #5236 |
 | session の一覧の判定 | `loosened_implementations_are_detected` の変異 | `C/session_list_display/contract_tests.rs` | 実装あり | #5236 |
+| 承認の確認の判定 | 条件を 1 つ飛ばす `skipping` | `C/approval_confirmation/tests/contract_tests.rs` | 実装あり | #5238 |
+| 1 回限りの検証の口 | `SkipGate`・`ReachBeforeAsk`・`IgnoreDeny` | `C/attempt_gate/single_use_contract.rs` | 実装あり | #5238 |
 | 接続に絞った外向きの口 | `HostOnly`・`PathPrefix`・`AllowHttp` | `C/outbound_http/scope_contract_tests.rs` | 実装あり | #5238 |
 
 ## 欠け
@@ -85,7 +88,8 @@
 | `rate_limit` | ケースが 0 件で、変異を当てる契約テストが無い（当てられない）。置き場が組込み先へ動く予定で、今の行は有効なまま。`M24-1` は番号で引ける試験が無い |
 | `EMPTY_TABLES` の残り（audit・revocation・session・token の `cases`） | その表にケースは無いが、同じ契約の別の表に変異がある |
 | spec の変異 ID で、番号で引ける試験が無いもの | `M18-1`・`M19-1`・`M20-1`・`M20-2`・`M20-3`・`M21-1`・`M21-3`・`M24-1`・`M25-2`・`M26-1`（`task-632-sql-embed.md`）。計画として扱い、受ける段と TASK の割り当ては人の確認待ち |
-| `revocation` の一部の表 | `revocation::notice`・`principal_injection`・`principal_notice`・`principal_notice_only` は、`T/principal_scope_fake.rs` と `T/revocation_notice_fake.rs` の切り替えが当たる。代表の行に無い表ごとの全数は #5236 で確かめる |
+| 表の単位の欠け | `token::agent_reuse_cases`・`token::agent_reuse_injection_cases` と、変更の記録を同じ単位で書くことを見る 2 ケースは、変異が見当たらない（[`t718-mutations-fakes.md`](./t718-mutations-fakes.md) の「計画の行」） |
+| 上の一覧の範囲 | core の表は見つけた分で、全数ではない |
 
 ## 検証の記録
 
@@ -95,6 +99,7 @@
 | --- | --- |
 | 照合 1: `TABLES`・`EMPTY_TABLES` の契約名が一覧に出る | 契約名 30 件、欠け 0 件（`plugin` は 4 組の行、`rate_limit` は「欠け」の表） |
 | 照合 2: 「実装あり」の行の ID とケース id が置き場か `crates/db-tests/src/` にある | 不一致 0 件（手元の使い捨ての script。文字列の一致だけで、壊し方の説明と期待の対応は見ない） |
+| 照合 3: ストレージの表ごとに、切り替えを持つ試験があるか | 表の関数名の参照で突き合わせ、見当たらない分は「計画の行」に書いた |
 | `make check` | 終了コード 0 |
 | `make secret-scan` | 0 件（終了コード 0） |
 | `git diff --check` | 終了コード 0 |

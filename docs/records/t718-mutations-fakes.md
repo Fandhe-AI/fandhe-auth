@@ -4,7 +4,7 @@
 
 ## 偽の実装の切り替え（`T/`）
 
-1 行は 1 ファイルの代表の変異 1 件。「数」は切り替えの列挙子の数（正しい形を除く）で、「-」は列挙でなく欄や型で切り替えるもの。
+1 行は代表の変異。「数」は切り替えの列挙子のうち、名前が対照（`Correct`・`Good`・`Control`・`None`・`Normal`）のものを除いた機械的な数で、合格する形の列挙子も含む。「-」は列挙でなく欄や型で切り替えるもの。
 ファイルの全部の列挙子と期待は、置き場のファイルが正。
 
 | 契約（表） | 変異の ID（代表） | 壊し方 | 不合格になるべきケース id | 置き場 | 数 | 状態 | 受ける段 |
@@ -24,6 +24,7 @@
 | device_request | `AlwaysOk` | 状態を見ず常に遷移する | `ADB-5` | `T/device_request_concurrent.rs` | 8 | 実装あり | #5236 |
 | device_request | `NoCheck` | user code の重複を見ない | `DGRT-23` | `T/device_request_user_code.rs` | 4 | 実装あり | #5236 |
 | external | `SplitReadThenWrite` | put を 2 操作にする | `AUDB-83/concurrent-put` | `T/external_fake.rs` | 15 | 実装あり | #5236 |
+| identity_link | `LeakyStore` | 注入した失敗でも行と記録を確定してから誤りを返す | `AUDB-74/link-injection-no-partial` | `T/identity_link_memory/contract.rs` | - | 実装あり | #5236 |
 | invitation | `CheckThenAct` | 確認と消費を分ける | `ADB-6/concurrent`・`AUDB-53/concurrent` | `T/invitation_concurrent.rs` | 27 | 実装あり | #5236 |
 | invitation | `IgnoresOwner` | 発行で操作する人の一致を見ない | `SESS-38/issue-condition` | `T/invitation_issue_fake.rs` | 48 | 実装あり | #5236 |
 | invitation | `JudgesExpiry` | 照会で期限を判定する | `AUDB-16/find-does-not-judge-expiry` | `T/invitation_lookup_fake.rs` | 34 | 実装あり | #5236 |
@@ -47,6 +48,7 @@
 | revocation | `complete_marks_done` | 完了の操作が何もしない | `ADB-14`・`ADB-14/abandoned-lease` | `T/outbox_lease_concurrent.rs` | - | 実装あり | #5236 |
 | revocation | `atomic` | 注入した失敗で一部の書き込みが残る | `ADB-13/injection` | `T/revocation_notice_fake.rs` | - | 実装あり | #5236 |
 | session | `Noop` | 接続の失効が何もしない | `AUDB-78/connection` | `T/session_memory/by_connection.rs` | 2 | 実装あり | #5236 |
+| session | `RecordsNoChange`・`NotifiesRevoked`・`OverwritesTime` | 呼び直しで余分な記録や時刻の上書きをする | `AUDB-78/repeat-records`・`AUDB-78/concurrent-records`（`OverwritesTime` は前者だけ） | `T/session_memory/repeat_records.rs`・`T/session_memory/store.rs` | 3 | 実装あり | #5236 |
 | session | `IgnoresIdle` | 無操作の期限を見ない | `SESS-19/idle-boundary-uses-row-value` | `T/session_idle_fake.rs` | 9 | 実装あり | #5236 |
 | session | `NoDuplicateCheck` | 値の重複を見ず挿入する | `SESS-2/insert-duplicate-hash-rejected` | `T/session_insert_fake.rs` | 6 | 実装あり | #5236 |
 | session | `NoCheck` | 有効期間の検査を省く | `SESS-18/expiry-not-after-creation-rejected`・`SESS-18/lifetime-over-limit-rejected` | `T/session_lifetime_fake.rs` | 8 | 実装あり | #5236 |
@@ -70,6 +72,43 @@
 | webauthn_state | `Consumable` | 消費済みがまた消費できる | `ADB-2` | `T/webauthn_state_concurrent.rs` | 5 | 実装あり | #5236 |
 | webauthn_state | `Overwrites` | 重複の発行で上書きする | `AUDB-9/duplicate-unconsumed`・`AUDB-9/duplicate-consumed`・`AUDB-9/duplicate-concurrent` | `T/webauthn_state_rejection_fake.rs` | 7 | 実装あり | #5236 |
 | expiry_boundary（入口の外） | `inclusive` | 期限ちょうどを有効にする | ケース表でなく枠の判定 | `T/expiry_boundary_fake.rs` | - | 実装あり | #5236 |
+
+## 表と置き場の対応
+
+`TABLES` のストレージの表のうち、表の関数名を参照して切り替えを持つ試験のファイルを機械的に並べた。
+表の中の全部のケースに変異があるという意味ではない（全数の確かめは #5236）。
+
+| 置き場 | 表 |
+| --- | --- |
+| `M/` だけ | `enrollment`（`cases`・`grant_cases`・`grant_injection_cases`）、`identity_link`（`cases`・`unlink_cases`・`unlink_revoked_passkey_cases`・`summary_cases`）、`credential::counter_race_cases`、`session::session_rotation_cases` |
+| `M/` と `T/` | `audit::failure_cases`、`auth_code::session_validity_cases`、`credential::cases`、`device_request::cases`、`external`、`identity_link::unlink_boundary_cases`、`invitation::cases`、`issuance::cases`、`recovery_code::cases`、`revocation`（`outbox_lease_cases`・`notice_cases`）、`session`（`connection_revocation_cases`・`lineage_revocation_cases`・`revocation_race_cases`）、`signing_key`、`token`（`rotation_cases`・`reuse_cases`・`injection_cases`）、`type_roundtrip`、`webauthn_state::cases` |
+| `T/audit_*` | `audit`（`append_cases`・`sector_kinds_cases`・`append_only_cases`・`copy_cases`） |
+| `T/auth_code_*` | `auth_code`（`cases`・`binding_mismatch_cases`・`grant_reflection_cases`・`injection_cases`・`rejection_cases`） |
+| `T/credential_lifecycle_fake.rs` | `credential`（`additional_cases`・`deleted_login_cases`・`lifecycle_cases`） |
+| `T/device_request_user_code.rs` | `device_request::user_code_cases` |
+| `T/invitation_*`・`T/reinvitation_fake.rs` | `invitation`（`issue_cases`・`issue_contact_cases`・`issue_role_cases`・`reinvitation_cases`・`replay_cases`・`lookup_cases`） |
+| `T/identity_link_memory/contract.rs` | `identity_link::boundary_cases` |
+| `T/issuance_stop_race_fake.rs` | `issuance::stop_race_cases` |
+| `T/ledger_fake.rs` | `ledger_application`・`ledger_backed`・`tombstone_ledger` |
+| `T/pairwise_id_fake.rs`・`M/pairwise_id_audb72.rs` | `pairwise_id`（`cases`・`tamper_cases`・`use_order_cases`） |
+| `T/pending_authz_fake.rs` | `pending_authz` |
+| `T/principal_*` | `principal`（`cases`・`profile_cases`）、`revocation`（`credential_delete_cases`・`principal_injection_cases`・`principal_notice_cases`・`principal_notice_only_cases`・`principal_scope_cases`） |
+| `T/recovery_code_*` | `recovery_code`（`reissue_cases`・`reissue_condition_cases`・`rejection_cases`） |
+| `T/recovery_flow_fake.rs` | `recovery_flow` の 10 表 |
+| `T/session_*` | `session`（`connection_revocation_record_cases`・`revoked_authentication_cases`・`insertion_cases`・`session_lifetime_cases`・`reauthentication_cases`・`session_list_cases`・`own_session_revocation_cases`・`own_session_revocation_effect_cases`・`session_renewal_cases`・`session_renewal_count_cases`・`session_renewal_notice_cases`・`session_renewal_record_cases`・`session_times_cases`・`session_idle_cases`・`session_write_record_cases`） |
+| `T/refresh_session_validity.rs`・`T/session_renewal_tokens_fake.rs` | `token`（`session_validity_cases`・`session_renewal_token_cases`・`session_revoked_token_cases`・`session_scope_cases`・`code_lineage_cases`） |
+| `T/token_fake.rs` | `token::lineage_revocation_cases` |
+| `T/webauthn_state_rejection_fake.rs` | `webauthn_state::rejection_cases` |
+| 変異が見当たらない（計画） | `token::agent_reuse_cases`・`token::agent_reuse_injection_cases`（次の表） |
+
+## 計画の行（変異が見当たらないもの）
+
+| 契約（表） | 壊し方の案（Claude の案） | 不合格になるべきケース id | 状態 | 受ける段 |
+| --- | --- | --- | --- | --- |
+| token（`agent_reuse_cases`） | 再利用の検知で登録を失効させない | `AUDB-55/reuse-registration` | 計画 | #5236 |
+| token（`agent_reuse_injection_cases`） | 再利用の処理を別々に commit する | `AUDB-55/reuse-injection` | 計画 | #5236 |
+| identity_link（`boundary_cases`） | 連結の変更の記録を別の単位で書く | `AUDB-74/link-record-same-unit` | 計画 | #5236 |
+| identity_link（`unlink_boundary_cases`） | 解除の変更の記録を別の単位で書く | `AUDB-74/unlink-record-same-unit` | 計画 | #5236 |
 
 ## PostgreSQL 参照実装の側（`A/`）
 
