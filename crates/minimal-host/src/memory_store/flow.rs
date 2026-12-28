@@ -138,7 +138,7 @@ impl RecoveryCodeStore for MemoryStore {
         &self,
         revocation: Recorded<RecoveryCodeRevocation>,
     ) -> Result<(), StoreError> {
-        self.retire_recovery_codes(revocation)
+        self.retire_recovery_codes(revocation, None)
     }
 
     async fn reissue_recovery_codes(
