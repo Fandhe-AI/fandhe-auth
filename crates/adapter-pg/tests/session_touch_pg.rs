@@ -2,7 +2,7 @@
 //! 参照実装だけの確認で、組込み先の合格にも `AUDB-21` の確定にも数えない（`ACPT-7`）。
 
 mod common;
-use common::rand_secret;
+use common::{rand_secret, sha256};
 
 use std::time::Duration;
 
@@ -22,16 +22,17 @@ const DUE: i64 = CREATED + 120_000;
 /// ロック待ちに入るのを確かめる回数の上限（10 ms 間隔）。
 const WAIT_POLLS: usize = 1_000;
 
+// セッション値の平文は DB へ送らず、`$1` には SHA-256 だけを束ねる（SECR-23）。
 const HOLD_REVOKE: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
-    WHERE session_id_sha256 = sha256(convert_to($1, 'UTF8'))";
+    WHERE session_id_sha256 = $1";
 const HOLD_TOUCH: &str = "UPDATE auth_sessions SET last_active_at_ms = $2 \
-    WHERE session_id_sha256 = sha256(convert_to($1, 'UTF8'))";
+    WHERE session_id_sha256 = $1";
 const HOLD_REAUTH: &str = "UPDATE auth_sessions SET auth_time_ms = $2 \
-    WHERE session_id_sha256 = sha256(convert_to($1, 'UTF8'))";
+    WHERE session_id_sha256 = $1";
 const WAITERS: &str = "SELECT count(*) FROM pg_stat_activity \
     WHERE wait_event_type = 'Lock' AND query LIKE 'WITH thin AS MATERIALIZED%'";
 const ROW_STATE: &str = "SELECT last_active_at_ms, ctid::text, xmax::text FROM auth_sessions \
-    WHERE session_id_sha256 = sha256(convert_to($1, 'UTF8'))";
+    WHERE session_id_sha256 = $1";
 // 文は固定の文字列だけ。順序は巻き戻らないので、書き込みの回数を数えられる。
 const COUNT_SETUP: [&str; 3] = [
     "CREATE SEQUENCE session_writes",
@@ -58,7 +59,7 @@ async fn seeded(store: &PgSessionStore) -> (String, SessionId) {
 
 async fn row_state(pool: &PgPool, value: &str) -> (i64, String, String) {
     sqlx::query_as(ROW_STATE)
-        .bind(value)
+        .bind(sha256(value))
         .fetch_one(pool)
         .await
         .expect("row")
@@ -82,7 +83,7 @@ async fn touch_behind(
 ) -> Result<SessionTouchOutcome, StoreError> {
     let mut tx = pool.begin().await.expect("begin");
     sqlx::query(hold)
-        .bind(value)
+        .bind(sha256(value))
         .bind(held_at_ms)
         .execute(&mut *tx)
         .await
