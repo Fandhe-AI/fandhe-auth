@@ -9,7 +9,7 @@
 
 ### Added
 
-- crate 内の変更: `fandhe-auth-core` の外部ログインの接続の設定に、必須項目を足した。`authorization_endpoint`・`redirect_uri`（OIDC と OAuth 2.0）と `identity_namespace`（OAuth 2.0。名前は仮称で人の確認待ち）。2 つの URL はクエリ・フラグメント・userinfo の無い `https` だけを受ける。OAuth 2.0 の根拠は、`assertion.issuer()` が `identity_namespace` と一致し、同じ流れのコード交換の印があるときだけ通る。名前空間が自社の発行者と同じ接続は登録を拒否する。接続の設定・登録の口・照合はまだ crate 内だけで、公開 API は変わらず、利用側の移行は無い。
+- crate 内の変更: `fandhe-auth-core` の外部ログインの接続の設定に、必須項目を足した。`authorization_endpoint`・`redirect_uri`（OIDC と OAuth 2.0）と `identity_namespace`（OAuth 2.0。名前は仮称で人の確認待ち）。2 つの URL はクエリ・フラグメント・userinfo の無い `https` だけを受ける。`identity_namespace` は 1〜128 文字の英小文字・数字・`.` `_` `-` `:` `/` で、先頭と末尾が英小文字か数字の値だけを受ける（2026-12-28 の利用者の答え。#7788 に記録）。OAuth 2.0 の根拠は、`assertion.issuer()` が `identity_namespace` と一致し、同じ流れのコード交換の印があるときだけ通る。名前空間が自社の発行者と同じ接続は登録を拒否する。接続の設定・登録の口・照合はまだ crate 内だけで、公開 API は変わらず、利用側の移行は無い。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、追記の後に DB の更新をしないと台帳が先行し、再適用で解消することのケース `AUDB-68/ledger-ahead-resolves` を足して 10 件にした（`TASK-617` 5/8・`AUDB-68`・`ORST-10`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 適用済みの番号は追記だけで進めない。再適用は、台帳の最後の記録まで適用済みの番号を進め、どの種類も黙って残さない。
 - **破壊的変更**: 招待の発行で役割（一般・管理者）を指定できるようにし、新しい本人への招待の有効期間を設定にした（`TASK-245` 3/8・`LIFE-6`・`LIFE-10`・`LIFE-17`・`D-2026-12-28-1` の (3)(k)(l)・#1726。固定先の submodule にこの決定は無い）。`AuthConfig` に欄 `invitation_ttl`（既定 24 時間・上限 7 日・0 は拒否。`with_invitation_ttl`）、`InvitationIssuance` に `with_role`・`role`（指定が無ければ一般）、`ChangeKind::AdministratorInvitationIssuance`、`AdminAction::InviteAdministrator` を足した。`InvitationIssuance::new`・`with_phone_policy` は、発行の時刻から 7 日を超える期限を `None` にする。

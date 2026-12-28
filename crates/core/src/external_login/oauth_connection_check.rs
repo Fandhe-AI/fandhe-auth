@@ -42,7 +42,8 @@ pub(crate) struct OAuthConnectionConfig {
     /// 戻り先。
     pub(crate) redirect_uri: Option<String>,
     /// 利用者の識別子がどのサービスのものかを示す名前。根拠の照合が `assertion.issuer()` と完全一致で照らす。
-    /// 外部 Identity の鍵の一部なので、後から変えると同じ人が別人になる。
+    /// 外部 Identity の鍵の一部で、登録後の変更を見つける仕組みは無い。変えると同じ人が別の外部 Identity になる。
+    /// 秘密値・個人情報を入れない。形は [`namespace_form_ok`]。
     pub(crate) identity_namespace: Option<String>,
 }
 
@@ -94,7 +95,13 @@ fn validate_item(
         CheckId::ClientId => url_value(&config.client_id).map(drop),
         CheckId::AuthorizationEndpoint => https_endpoint(&config.authorization_endpoint),
         CheckId::RedirectUri => https_endpoint(&config.redirect_uri),
-        CheckId::IdentityNamespace => present(&config.identity_namespace).map(drop),
+        CheckId::IdentityNamespace => {
+            if namespace_form_ok(present(&config.identity_namespace)?) {
+                Ok(())
+            } else {
+                Err(NotAllowed)
+            }
+        }
         CheckId::TokenEndpoint => present(&config.token_endpoint).map(drop),
         CheckId::UserinfoEndpoint => present(&config.userinfo_endpoint).map(drop),
         CheckId::PkceS256Support => pkce_s256(&config.code_challenge_methods),
@@ -110,6 +117,23 @@ fn validate_item(
         CheckId::DestinationAllowlist => destinations(connection_id, config, allowlist),
         _ => Err(NotImplemented),
     }
+}
+
+/// 名前空間の長さの上限（バイト。使える文字は ASCII だけなので文字数と同じ）。
+const MAX_NAMESPACE_LEN: usize = 128;
+
+/// 識別子の名前空間の形（2026-12-28 の利用者の答え。#7788 に記録）。
+///
+/// 1〜128 文字の英小文字・数字・`.` `_` `-` `:` `/` で、先頭と末尾は英小文字か数字。値は直さずに拒む。
+fn namespace_form_ok(value: &str) -> bool {
+    let alnum = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let bytes = value.as_bytes();
+    bytes.len() <= MAX_NAMESPACE_LEN
+        && bytes
+            .iter()
+            .all(|c| alnum(c) || matches!(c, b'.' | b'_' | b'-' | b':' | b'/'))
+        && bytes.first().is_some_and(alnum)
+        && bytes.last().is_some_and(alnum)
 }
 
 /// 認可・トークン・userinfo の 3 つがこの接続の許可リスト内か。

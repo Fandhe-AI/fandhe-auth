@@ -222,8 +222,8 @@ pub(super) const fn row_owner(id: CheckId) -> RowOwner {
         | I::SecretRedaction
         | I::DisabledConnectionRejection
         | I::UniformOutwardRejection
-        // `pkce_exchange`（OAuth 2.0 は `verify_evidence` が同じ流れの交換の印を求める）、`oidc_strength`、
-        // `reauth_check`。完了の流れへの結線は #7168。
+        // `pkce_exchange`（復号は完了の入口が流す。交換は #7788）、`oidc_strength`（#8018）、`reauth_check`（#7171）。
+        // OAuth 2.0 は `verify_evidence` が同じ流れの交換の印を求める。
         | I::PkceS256
         | I::UnsignedStrengthRejection
         | I::StepUpSatisfaction => RowOwner::OtherStage,

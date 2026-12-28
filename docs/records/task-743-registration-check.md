@@ -153,7 +153,7 @@ Claude の案・読み（決定ではない。人の確認待ち）:
 |---|---|
 | URL の形 | `url_syntax::https_endpoint_ok`。小文字の `https://` だけ。IPv6 リテラル・末尾が `.` のホスト・port `0`・壊れた `%`・使えない文字も拒否する |
 | 許可リスト | OIDC の認可の宛先は形だけを見て、外向き通信の許可リストには入れない（ブラウザの行き先）。戻り先も同じ。OAuth 2.0 の認可の宛先は今までどおり許可リストも見る |
-| 名前空間の値 | 空白だけを拒む不透明な値。直さず、`assertion.issuer()` とバイト単位で照らす |
+| 名前空間の値 | 形は2026-12-28 の利用者の答え。#7788 に記録（この表の「人の確認待ち」に当たらない）。1〜128 文字の英小文字・数字・`.` `_` `-` `:` `/` で、先頭と末尾は英小文字か数字。直さずに拒み（無い・空・空白だけは未設定）、`assertion.issuer()` とバイト単位で照らす。登録後の変更を見つける仕組みは無い。秘密値・個人情報を入れない |
 | 自社の発行者との衝突 | OAuth 2.0 の名前空間も `SelfIssuerCollision` で比べる（`PLG-29` の比較の形） |
 | 接続どうしの同じ名前 | 拒否しない。`PLG-29`・`PLG-42` の拒否の条件に無く、外部 Identity の鍵は接続 ID を含む（`IDLK-1`） |
 | OAuth 2.0 の流れの照合 | 根拠に流れごとの値が無いので、同じ流れのコード交換の印を求める。印は本体の交換の関数だけが作る。OIDC は `nonce` が照らすので求めず、渡すなら同じ流れに限る |
@@ -173,18 +173,26 @@ Claude の案・読み（決定ではない。人の確認待ち）:
 
 陰性対照（検査を 1 つずつ外し、`cargo test -p fandhe-auth-core --locked --lib -- external_ url_syntax` が失敗することを確かめ、戻した）: 名前空間の照合、OAuth 2.0 の名前空間・戻り先・認可の宛先の行、OIDC の戻り先・認可の宛先の行、URL の形のクエリ・scheme・authority の拒否、OAuth 2.0 の自社の発行者との比較。
 
-実行結果（2026-12-28。基準は `origin/main` の `8520950f`）:
+実行結果（2026-12-28。基準は `origin/main` の `dd6fccd56f87baf3943f8d39dbf3788785ab75d3` を取り込んだ版）。
+
+`a3233b56` の内容で流したもの:
 
 | コマンド | 結果 |
 |---|---|
-| `cargo fmt --check`・`cargo clippy --locked -p fandhe-auth-core --all-targets -- -D warnings` | 終了コード 0 |
-| `cargo test --locked --no-fail-fast`（core・plugin-oidc・db-tests・minimal-host・third-party-host） | 終了コード 0（passed 5869・failed 0・ignored 6） |
+| `cargo fmt --check`・`cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings` | 終了コード 0 |
+| `cargo test --locked --no-fail-fast -p fandhe-auth-core -p fandhe-auth-minimal-host` | 終了コード 0（passed 4611・failed 0・ignored 6） |
 | `make check` の中身（4 並列で 16 検査） | 終了コード 0 |
 | `make secret-scan`・`make secret-expose` | 終了コード 0 |
 
-公開 API の差分の検査と監査は、この記録の時点で未実施。
+`a3233b56` では流していないもの:
 
-監査の後の修正の確認（2026-12-28）:
+- plugin-oidc・db-tests・third-party-host の試験。5 crate 全体の試験は CI の結果で見る。
+- 変異。監査の前の分は基準が `8520950f` の版、監査の後の 6 件は main を取り込む前の版で流した。内容は、別の流れの交換の印の拒否、OAuth 2.0 の印なしの拒否、空白だけの subject の拒否、`client_id` の制御文字の拒否、値の長さの上限、OAuth 2.0 の `PkceS256` の行（コンパイル時の下限で落ちる）。
+- 公開 API の差分の検査。
 
-- 変異（`cargo test --locked -p fandhe-auth-core --lib -- external_ url_syntax` が終了コード 101 になり、戻した）: 別の流れの交換の印の拒否、OAuth 2.0 の印なしの拒否、空白だけの subject の拒否、`client_id` の制御文字の拒否、値の長さの上限、OAuth 2.0 の `PkceS256` の行（コンパイル時の下限で落ちる）。
-- `cargo fmt --check`・`cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings`・`cargo test --locked --no-fail-fast -p fandhe-auth-core`（passed 4209・failed 0・ignored 1）は終了コード 0。上の表の 5 crate の試験と `make check` の中身は、この修正の前の実行。
+名前空間の値の形を足した後の確認（2026-12-28。`a3233b56` の上の未コミットの変更。この時点では形の答えはまだ無かった）:
+
+- `cargo fmt --check`・`cargo clippy -p fandhe-auth-core --all-targets --locked -- -D warnings` は終了コード 0。
+- `cargo test --locked --no-fail-fast -p fandhe-auth-core -p fandhe-auth-minimal-host` は終了コード 0（passed 4614・failed 0・ignored 6）。1 回目は 2 件落ちた。接続先の名前の走査（`no_idp_branch_scan`）は試験の値を中立の名前に直した。時間に依存する `not_cutting_off_is_detected` は、単独でも 2 回目の全体でも通った（1 回目は負荷の高い状態）。
+- 陰性対照: 上限・文字の種類・先頭・末尾の検査を 1 つずつ外すと形の拒否の試験が落ちることを確かめ、戻した。
+- `make check` の中身（4 並列で 16 検査）・`make secret-scan`・`make secret-expose` は終了コード 0。5 crate 全体の試験と公開 API の差分の検査は、この変更の後も流していない。

@@ -2149,12 +2149,12 @@ const CARRIER_CLASSES: [(&str, &str, &str); 85] = [
     (
         "OidcConnectionConfig",
         "PUBLIC",
-        "OIDC の接続の登録の値（issuer・client ID・宛先・方式の名前）。有無の確かめ・宛先の許可リストの照合・方式の名前の完全一致に使う。`issuer` は表記をそろえて自社の発行者と比べ、discovery の URL の組み立てにも使う。`Debug` は値を出さない",
+        "OIDC の接続の登録の値（issuer・client ID・宛先・方式の名前）。有無の確かめ・URL の形・宛先の許可リストの照合・方式の名前の完全一致に使う。`issuer` は表記をそろえて自社の発行者と比べ、discovery の URL の組み立てにも使う。`Debug` は値を出さない",
     ),
     (
         "OAuthConnectionConfig",
         "PUBLIC",
-        "OAuth 2.0 の接続の登録の値（client ID・宛先・方式の名前・識別子の名前空間）。有無・URL の形・完全一致の照合に使う。名前空間は表記をそろえて自社の発行者と比べる。`Debug` は値を出さない",
+        "OAuth 2.0 の接続の登録の値（client ID・宛先・方式の名前・識別子の名前空間）。有無・URL の形・名前空間の形・完全一致の照合に使う。名前空間は表記をそろえて自社の発行者と比べる。`Debug` は値を出さない",
     ),
     (
         "SamlConnectionConfig",

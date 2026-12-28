@@ -327,3 +327,80 @@ fn plg42_values_that_cannot_appear_in_the_authorization_url_are_rejected() {
     c.authorization_endpoint = Some(url(8193));
     assert_eq!(run(&c), rejected_as(CheckId::AuthorizationEndpoint));
 }
+
+// 名前空間の形は 2026-12-28 の利用者の答え。#7788 に記録。
+#[test]
+fn identity_namespace_of_the_accepted_shape_passes() {
+    let longest = "a".repeat(128);
+    for value in [
+        "a",
+        "7",
+        longest.as_str(),
+        "provider",
+        "https://idp.example",
+        "urn:example:idp",
+        "a.b_c-d:e/f",
+    ] {
+        let mut c = config();
+        c.identity_namespace = Some(value.to_owned());
+        assert_eq!(run(&c), Ok(()), "{value:?}");
+    }
+}
+
+#[test]
+fn identity_namespace_of_another_shape_is_rejected_without_being_repaired() {
+    let too_long = "a".repeat(129);
+    let expected = rejected(CheckId::IdentityNamespace, Kind::NotAllowed);
+    let mut values = vec![
+        too_long,
+        "Provider".to_owned(),
+        "provideR".to_owned(),
+        "https://IDP.example".to_owned(),
+    ];
+    for value in [
+        " idp",
+        "idp ",
+        "idp x",
+        "idp\n",
+        "idp\nx",
+        "idp\tx",
+        "idp\u{0}x",
+        "idp\u{7f}x",
+        "idp\u{85}x",
+        "idp\u{200b}x",
+        "idp\u{200b}",
+        "\u{200b}",
+        "idéa",
+        "ｉdp",
+        "idp/",
+        "idp.",
+        "idp:",
+        "idp_",
+        "idp-",
+        "-idp",
+        ".idp",
+        "/idp",
+        "idp?x",
+        "idp#x",
+        "idp@x",
+        "idp%x",
+    ] {
+        values.push(value.to_owned());
+    }
+    for value in values {
+        let mut c = config();
+        c.identity_namespace = Some(value.clone());
+        assert_eq!(run(&c), expected, "{value:?}");
+    }
+}
+
+// 無い・空・空白だけは、今までどおり未設定。
+#[test]
+fn identity_namespace_missing_or_blank_is_unset() {
+    let expected = rejected(CheckId::IdentityNamespace, Kind::Unset);
+    for value in [None, Some(""), Some("   "), Some("\n\t"), Some("\u{3000}")] {
+        let mut c = config();
+        c.identity_namespace = value.map(str::to_owned);
+        assert_eq!(run(&c), expected, "{value:?}");
+    }
+}
