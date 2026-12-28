@@ -108,7 +108,7 @@ pub(super) async fn append<S: TombstoneLedger>(
 }
 
 /// 最後の番号を読む。
-async fn last<S: TombstoneLedger>(store: &S) -> Result<Option<LedgerSeq>, String> {
+pub(super) async fn last<S: TombstoneLedger>(store: &S) -> Result<Option<LedgerSeq>, String> {
     store
         .last_ledger_seq()
         .await
