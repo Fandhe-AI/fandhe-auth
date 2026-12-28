@@ -41,6 +41,10 @@ struct State {
     applied: Option<i64>,
     confirmed: Option<i64>,
     fail: Option<(Op, StoreError)>,
+    /// `fail` の操作のうち、成功させる先頭の回数。
+    pass: u32,
+    /// 次の確かめる操作の直後に、他の呼び出し元がそろえる番号。1 回だけ。
+    after_advance: Option<i64>,
     /// 確かめる操作のたびに、追記と適用が 1 件ずつ進む。残りの回数。
     busy: u32,
     /// 次の台帳の読みが値を返した直後の（台帳, 適用済み）。1 回だけ。
@@ -73,7 +77,12 @@ impl World {
     }
 
     fn fail(&self, fail: Option<(Op, StoreError)>) {
-        self.state.lock().unwrap().fail = fail;
+        self.fail_after(0, fail);
+    }
+
+    fn fail_after(&self, pass: u32, fail: Option<(Op, StoreError)>) {
+        let mut s = self.state.lock().unwrap();
+        (s.pass, s.fail) = (pass, fail);
     }
 
     fn busy(&self, times: u32) {
@@ -96,7 +105,11 @@ impl World {
         let mut s = self.state.lock().unwrap();
         s.calls.push(op);
         match s.fail {
-            Some((failing, e)) if failing == op => Err(e),
+            Some((failing, e)) if failing == op && s.pass == 0 => Err(e),
+            Some((failing, _)) if failing == op => {
+                s.pass -= 1;
+                Ok(f(&mut s))
+            }
             _ => Ok(f(&mut s)),
         }
     }
@@ -179,14 +192,18 @@ impl LedgerApplicationStore for World {
                 s.ledger = s.ledger.map(|n| n + 1);
                 s.applied = s.ledger;
             }
-            if s.applied == Some(last.get()) {
-                s.confirmed = s.applied;
+            let result = if s.applied == Some(last.get()) {
+                s.confirmed = s.confirmed.max(s.applied);
                 LedgerSeqMatch::Matched
             } else {
                 LedgerSeqMatch::Unmatched {
                     confirmed: s.confirmed.map(seq),
                 }
+            };
+            if let Some(n) = s.after_advance.take() {
+                (s.ledger, s.applied, s.confirmed) = (Some(n), Some(n), Some(n));
             }
+            result
         }))
     }
 }
@@ -445,7 +462,14 @@ fn audb70_first_entry_between_reads_is_not_latched() {
     assert_eq!(c.run(&w), LedgerVerdict::Matched(seq(1)));
     assert_eq!(
         w.calls(),
-        [Op::Last, Op::Applied, Op::Confirmed, Op::Last, Op::Advance]
+        [
+            Op::Last,
+            Op::Applied,
+            Op::Confirmed,
+            Op::Last,
+            Op::Advance,
+            Op::Confirmed
+        ]
     );
     assert!(c.run(&w).permits_issuance());
 
@@ -492,6 +516,128 @@ fn audb70_failures_stop_and_the_next_read_continues() {
     }
 }
 
+/// DB と台帳の失敗を起こす位置（操作と、その前に成功させる回数）。
+const DB_FAILURES: [(Op, u32); 3] = [(Op::Advance, 0), (Op::Applied, 0), (Op::Last, 1)];
+
+/// DB の失敗中に初めて現れた差も、見た時刻から猶予を測る。失敗が続く間は固定しない。
+#[test]
+fn audb70_gap_first_seen_during_a_failure_keeps_its_start() {
+    for (op, pass) in DB_FAILURES {
+        for (elapsed, expected) in [(GRACE_MS - 1, InFlight), (GRACE_MS, LedgerAhead)] {
+            let w = World::new(Some(10), Some(10));
+            let mut c = LedgerComparator::new();
+            assert!(c.run(&w).permits_issuance());
+            w.set(Some(11), Some(10));
+            w.at(1_000);
+            w.fail_after(pass, Some((op, StoreError::Unknown)));
+            assert_eq!(reason(c.run(&w)), Some(Unreadable), "{op:?}");
+            w.fail(None);
+            w.at(1_000 + elapsed);
+            assert_eq!(reason(c.run(&w)), Some(expected), "{op:?} {elapsed}");
+        }
+    }
+
+    // 失敗が猶予を超えて続いても固定せず、戻った時点で適用済みなら一致する。
+    let w = World::new(Some(10), Some(10));
+    let mut c = LedgerComparator::new();
+    assert!(c.run(&w).permits_issuance());
+    w.set(Some(11), Some(10));
+    w.fail(Some((Op::Advance, StoreError::Retryable)));
+    for now in [0, GRACE_MS, GRACE_MS * 3] {
+        w.at(now);
+        assert_eq!(reason(c.run(&w)), Some(Unreadable), "{now}");
+    }
+    w.fail(None);
+    w.set(Some(11), Some(11));
+    assert_eq!(c.run(&w), LedgerVerdict::Matched(seq(11)));
+
+    // 起動時から DB を読めず、戻った時点で未適用。
+    let w = World::new(Some(10), Some(9));
+    let mut c = LedgerComparator::new();
+    w.fail(Some((Op::Advance, StoreError::Unknown)));
+    assert_eq!(reason(c.run(&w)), Some(Unreadable));
+    w.fail(None);
+    w.at(GRACE_MS);
+    assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
+
+    // 台帳を空と読んだ後の読み直しで現れた差も、確かめた番号を読めなくても起点を残す。
+    let w = World::new(None, Some(3));
+    w.state.lock().unwrap().after_last = Some((4, 3));
+    let mut c = LedgerComparator::new();
+    w.fail(Some((Op::Confirmed, StoreError::Unknown)));
+    assert_eq!(reason(c.run(&w)), Some(Unreadable));
+    w.fail(None);
+    w.at(GRACE_MS);
+    assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
+}
+
+/// 猶予を超えた後の次の比較で一致していれば、固定せずに戻す（いつ一致したかは見ない）。
+#[test]
+fn audb70_match_found_after_the_grace_is_not_latched() {
+    let w = World::new(Some(10), Some(9));
+    let mut c = LedgerComparator::new();
+    assert_eq!(reason(c.run(&w)), Some(InFlight));
+    w.set(Some(10), Some(10));
+    w.at(GRACE_MS * 2);
+    assert_eq!(c.run(&w), LedgerVerdict::Matched(seq(10)));
+}
+
+/// 適用済みの番号が台帳と同じかそれより小さくても、確かめた番号が大きければ台帳の側の異常。
+#[test]
+fn audb70_ledger_below_the_confirmed_number_latches() {
+    for applied in [10, 9] {
+        let w = World::new(Some(10), Some(applied));
+        w.state.lock().unwrap().confirmed = Some(12);
+        let mut c = LedgerComparator::new();
+        assert_eq!(reason(c.run(&w)), Some(LedgerBehind), "{applied}");
+        w.state.lock().unwrap().confirmed = Some(9);
+        w.set(Some(10), Some(10));
+        assert_eq!(reason(c.run(&w)), Some(LedgerBehind), "{applied}");
+    }
+
+    // 読みの間に他の呼び出し元が進めた番号は差にしない。
+    let w = World::new(Some(10), Some(10));
+    w.state.lock().unwrap().after_advance = Some(11);
+    assert_eq!(
+        LedgerComparator::new().run(&w),
+        LedgerVerdict::Matched(seq(10))
+    );
+
+    // 一致の後に確かめた番号を読めなければ許可しない。
+    let w = World::new(Some(10), Some(10));
+    let mut c = LedgerComparator::new();
+    w.fail(Some((Op::Confirmed, StoreError::Unknown)));
+    assert_eq!(reason(c.run(&w)), Some(Unreadable));
+    w.fail(None);
+    assert!(c.run(&w).permits_issuance());
+}
+
+/// 台帳が小さいと分かった比較は、後の DB の読みが失敗しても固定する。
+#[test]
+fn audb70_ledger_behind_is_kept_when_a_db_read_fails() {
+    let w = World::new(Some(11), Some(12));
+    let mut c = LedgerComparator::new();
+    c.seen_applied = Some(seq(12));
+    w.fail(Some((Op::Applied, StoreError::Unknown)));
+    assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
+    w.fail(None);
+    w.set(Some(12), Some(12));
+    assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
+
+    // 空の台帳と、適用済みの番号がある DB。
+    let w = World::new(None, Some(3));
+    let mut c = LedgerComparator::new();
+    w.fail(Some((Op::Confirmed, StoreError::Unknown)));
+    assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
+
+    // 適用済みが小さく、確かめた番号が台帳より大きいと分かった後の失敗。
+    let w = World::new(Some(10), Some(9));
+    w.state.lock().unwrap().confirmed = Some(12);
+    let mut c = LedgerComparator::new();
+    w.fail(Some((Op::Applied, StoreError::Unknown)));
+    assert_eq!(reason(c.run(&w)), Some(LedgerBehind));
+}
+
 #[test]
 fn audb70_progress_between_reads_is_read_again() {
     let w = World::new(Some(10), Some(10));
@@ -500,7 +646,14 @@ fn audb70_progress_between_reads_is_read_again() {
     assert_eq!(v, LedgerVerdict::Matched(seq(11)));
     assert_eq!(
         w.calls(),
-        [Op::Last, Op::Advance, Op::Applied, Op::Last, Op::Advance]
+        [
+            Op::Last,
+            Op::Advance,
+            Op::Applied,
+            Op::Last,
+            Op::Advance,
+            Op::Confirmed
+        ]
     );
 }
 

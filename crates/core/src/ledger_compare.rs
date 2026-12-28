@@ -8,6 +8,10 @@
 //! - 見つけた差の固定はプロセスの中だけ。解く口は無い。DB の外へ残すのは TASK-564・TASK-565。
 //! - 番号の一致は中身の一致を示さない。印の周期の内や一部の表だけの復元は見つからない。
 //! - 結果は呼んだ時点のもので、古さを持たない。古い許可を使い続けない規則は呼び出し元が持つ。
+//! - 猶予は [`Clock`]（UTC ミリ秒の壁時計）で測る。起点からの経過より小さい時計の巻き戻しは見えず、
+//!   その分だけ猶予が延びる。単調な時計の口は `ports` に無い。
+//! - 台帳が先だと見た番号は、DB の失敗で停止した比較でも起点を残す。起点があるだけでは固定せず、
+//!   DB を読めた比較で未適用のまま猶予を超えていれば固定する。
 
 use crate::db_contract::{LedgerApplicationStore, LedgerSeq, LedgerSeqMatch, TombstoneLedger};
 use crate::ports::Clock;
@@ -75,7 +79,8 @@ impl LedgerStopReason {
     }
 }
 
-/// 猶予を測っている差。`target` は差を最初に見た時の台帳の番号。
+/// 猶予を測っている差。`target` は差を最初に見た時の台帳の番号（DB の失敗で適用済みを
+/// 読めなかった場合を含む）。
 #[derive(Debug)]
 struct Unsettled {
     target: LedgerSeq,
@@ -140,28 +145,49 @@ impl LedgerComparator {
     ) -> Result<LedgerSeq, LedgerStop> {
         let mut last = match self.read_ledger(ledger).await? {
             Some(last) => last,
-            None => self.reread_empty_ledger(ledger, application).await?,
+            None => {
+                self.reread_empty_ledger(ledger, application, now_ms)
+                    .await?
+            }
         };
         // 前に見た適用済みの番号より小さい台帳は、確かめる操作（DB に書く）の前に止める。
         if Some(last) < self.seen_applied {
-            // DB も戻っていれば、ここが `DbBehind` を返す。
-            self.read_applied(application).await?;
-            return Err(self.stop(LedgerStopReason::LedgerBehind));
+            // DB も戻っていれば `DbBehind`。DB を読めなくても、台帳の側の差は残す。
+            return Err(match self.read_applied(application).await {
+                Err(stop) if stop.reason == LedgerStopReason::DbBehind => stop,
+                _ => self.stop(LedgerStopReason::LedgerBehind),
+            });
         }
         for _ in 0..MAX_ATTEMPTS {
             // 渡すのは台帳から読んだ番号だけ。DB の番号を渡すと常に一致する。
-            match application.advance_confirmed_ledger_seq(last).await {
-                Err(_) => return Err(self.stop(LedgerStopReason::Unreadable)),
+            let confirmed = match application.advance_confirmed_ledger_seq(last).await {
+                Err(_) => return Err(self.unreadable(last, now_ms)),
                 Ok(LedgerSeqMatch::Matched) => {
                     self.unsettled.clear();
                     self.seen_applied = Some(last);
+                    self.check_confirmed(ledger, application).await?;
                     return Ok(last);
                 }
-                Ok(LedgerSeqMatch::Unmatched { .. }) => {}
-            }
+                Ok(LedgerSeqMatch::Unmatched { confirmed }) => confirmed,
+            };
             // 適用は追記の後なので、DB を先に読めば正常時に台帳が小さくは見えない。
-            let applied = self.read_applied(application).await?;
-            let reread = self.read_ledger(ledger).await?;
+            let applied = match self.read_applied(application).await {
+                Err(stop) if stop.reason == LedgerStopReason::DbBehind => return Err(stop),
+                applied => applied,
+            };
+            let reread = match self.read_ledger(ledger).await {
+                Ok(reread) => reread,
+                Err(stop) => {
+                    self.note_gap(last, now_ms);
+                    return Err(stop);
+                }
+            };
+            if reread < confirmed {
+                return Err(self.stop(LedgerStopReason::LedgerBehind));
+            }
+            let Ok(applied) = applied else {
+                return Err(self.unreadable(reread.unwrap_or(last), now_ms));
+            };
             match reread {
                 Some(seq) if Some(seq) == applied => last = seq,
                 Some(seq) if Some(seq) > applied => {
@@ -171,6 +197,24 @@ impl LedgerComparator {
             }
         }
         Err(self.stop(LedgerStopReason::Unsteady))
+    }
+
+    /// 一致した後、台帳が確かめた番号より小さくないかを見る。
+    ///
+    /// - 確かめる操作の戻り値は、適用済みより大きい確かめた番号を示さないので、読んで比べる。
+    /// - 他の呼び出し元が進めた分を差にしないように、大きければ台帳を読み直してから比べる。
+    async fn check_confirmed<L: TombstoneLedger, A: LedgerApplicationStore>(
+        &mut self,
+        ledger: &L,
+        application: &A,
+    ) -> Result<(), LedgerStop> {
+        let Ok(confirmed) = application.confirmed_ledger_seq().await else {
+            return Err(self.stop(LedgerStopReason::Unreadable));
+        };
+        if confirmed > self.seen_ledger && self.read_ledger(ledger).await? < confirmed {
+            return Err(self.stop(LedgerStopReason::LedgerBehind));
+        }
+        Ok(())
     }
 
     /// 台帳の最後の番号を読む。前に見た番号より小さい（空を含む）と停止。
@@ -213,24 +257,46 @@ impl LedgerComparator {
     ///
     /// - 戻り値: 読み直しが DB の番号以上ならその番号（通常の比較へ進む）。
     /// - エラー: DB にも番号が無ければ `EmptyLedger`、読み直しが空か DB より小さければ `LedgerBehind`。
+    ///   確かめた番号を読めなくても、適用済みの番号との差は判定してから `Unreadable`。
     async fn reread_empty_ledger<L: TombstoneLedger, A: LedgerApplicationStore>(
         &mut self,
         ledger: &L,
         application: &A,
+        now_ms: i64,
     ) -> Result<LedgerSeq, LedgerStop> {
         let applied = self.read_applied(application).await?;
-        let Ok(confirmed) = application.confirmed_ledger_seq().await else {
-            return Err(self.stop(LedgerStopReason::Unreadable));
-        };
-        let db = applied.max(confirmed);
+        let confirmed = application.confirmed_ledger_seq().await;
+        let db = applied.max(confirmed.ok().flatten());
         if db.is_none() {
-            return Err(self.stop(LedgerStopReason::EmptyLedger));
+            return Err(self.stop(match confirmed {
+                Ok(_) => LedgerStopReason::EmptyLedger,
+                Err(_) => LedgerStopReason::Unreadable,
+            }));
         }
         // 追記は適用より先なので、DB の後に読む台帳は正常時には DB の番号以上になる。
         match self.read_ledger(ledger).await? {
-            Some(seq) if Some(seq) >= db => Ok(seq),
+            Some(seq) if Some(seq) >= db => match confirmed {
+                Ok(_) => Ok(seq),
+                Err(_) => Err(self.unreadable(seq, now_ms)),
+            },
             _ => Err(self.stop(LedgerStopReason::LedgerBehind)),
         }
+    }
+
+    /// 台帳の番号 `last` が前に見た適用済みの番号より大きければ、差の起点を残す。
+    fn note_gap(&mut self, last: LedgerSeq, now_ms: i64) {
+        if Some(last) > self.seen_applied && self.unsettled.back().is_none_or(|u| u.target < last) {
+            self.unsettled.push_back(Unsettled {
+                target: last,
+                since_ms: now_ms,
+            });
+        }
+    }
+
+    /// DB の失敗で `last` を比べられないときの停止。固定はしない。
+    fn unreadable(&mut self, last: LedgerSeq, now_ms: i64) -> LedgerStop {
+        self.note_gap(last, now_ms);
+        self.stop(LedgerStopReason::Unreadable)
     }
 
     /// 台帳が先の差を、猶予の内か超えたかに分ける。
@@ -242,12 +308,7 @@ impl LedgerComparator {
         applied: Option<LedgerSeq>,
         now_ms: i64,
     ) -> LedgerStop {
-        if self.unsettled.back().is_none_or(|u| u.target < last) {
-            self.unsettled.push_back(Unsettled {
-                target: last,
-                since_ms: now_ms,
-            });
-        }
+        self.note_gap(last, now_ms);
         while self
             .unsettled
             .front()
