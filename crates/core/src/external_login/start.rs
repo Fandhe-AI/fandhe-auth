@@ -4,7 +4,7 @@
 //!
 //! 1. 接続の固定（`begin_external_login`）
 //! 2. 固定した接続の登録値を引く（接続の有無・Plugin の識別子・方式。`evidence_match`）。渡された口の申告する記述子も
-//!    固定した値と照らす
+//!    登録した記述子と全部の欄で照らす
 //! 3. 接続が有効かを読む（`connection_status`）
 //! 4. 接続の秘密の確かめ（`connection_secrets`）
 //! 5. Plugin が認可要求の URL を作る（[`PluginBeginPort`]）
@@ -95,7 +95,7 @@ impl<'a> BeginInput<'a> {
 /// - 戻り値: 認可要求の URL。本体が照合し、合わなければ開始を拒否する。失敗は [`PluginError`] で返す。
 /// - `state`・`nonce` と URL はログ・誤りに出さない（`SECR-11`・`D-2026-12-24-7` の (3)(d)）。
 pub(crate) trait PluginBeginPort: Sync {
-    /// この口の Plugin の記述子。本体は固定した `plugin_id` と接続の方式に照らし、違えば開始を拒否する。
+    /// この口の Plugin の記述子。本体は固定した `plugin_id` の登録した記述子と全部の欄で照らし、違えば開始を拒否する。
     /// 通信せず、同じ値を返す。
     fn descriptor(&self) -> &PluginDescriptor;
 
@@ -191,7 +191,7 @@ fn usable_connection<'c>(
     let mismatch = |_| rejected(BeginRejectReason::RegistrationMismatch);
     let connection =
         registered_connection(outcome.flow_state(), connections, plugins).map_err(mismatch)?;
-    declared_port(declared, outcome.flow_state(), connection).map_err(mismatch)?;
+    declared_port(declared, outcome.flow_state(), plugins).map_err(mismatch)?;
     read_connection_active(outcome.flow_state().connection_id(), status).map_err(|e| {
         rejected(match e {
             ConnectionInactive::Unknown => BeginRejectReason::ConnectionUnknown,

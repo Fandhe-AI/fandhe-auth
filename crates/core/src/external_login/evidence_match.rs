@@ -140,20 +140,26 @@ pub(super) fn registered_connection<'c>(
     Ok(connection)
 }
 
-/// 渡された口が申告する記述子が、流れの固定した `plugin_id` と接続の方式に合うかを見る（`PLG-1`）。
+/// 渡された口が申告する記述子が、流れの固定した `plugin_id` の登録した記述子と全部の欄で一致するかを見る（`PLG-1`）。
 /// 開始と完了の入口が、口のほかの呼び出しより前に呼ぶ。申告は Plugin の自己申告で、口の実体は確かめられない。
+/// 登録した記述子の方式と接続の方式の一致は [`registered_connection`] が先に確かめる。
 pub(super) fn declared_port(
     declared: &PluginDescriptor,
     state: &FlowState,
-    connection: &ValidConnection,
+    plugins: &PluginRegistry,
 ) -> Result<(), CompleteError> {
-    if declared.plugin_id() != state.plugin_id() {
-        return Err(CompleteError::new(Reason::ConnectionMismatch));
+    let reject = |reason| Err(CompleteError::new(reason));
+    let Some(registered) = plugins.descriptor(state.plugin_id()) else {
+        return reject(Reason::DescriptorMethodMismatch);
+    };
+    if declared == registered {
+        return Ok(());
     }
-    if declared.method() != connection.method_config().method() {
-        return Err(CompleteError::new(Reason::DescriptorMethodMismatch));
+    // 分類は内部の記録用。同じ `plugin_id` で方式が違うものだけを方式の不一致にする。
+    if declared.plugin_id() == registered.plugin_id() && declared.method() != registered.method() {
+        return reject(Reason::DescriptorMethodMismatch);
     }
-    Ok(())
+    reject(Reason::ConnectionMismatch)
 }
 
 /// 同じ方式の接続の設定と根拠の対。SAML の対は作らない。

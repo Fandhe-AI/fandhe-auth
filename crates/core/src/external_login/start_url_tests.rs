@@ -120,9 +120,9 @@ impl UrlPlugin {
     }
 
     /// 申告する記述子を差し替える。
-    fn declaring(id: &str, method: ExternalAuthMethod) -> Self {
+    fn declaring(declared: PluginDescriptor) -> Self {
         let mut out = Self::honest();
-        out.declared = fixtures::descriptor(id, method);
+        out.declared = declared;
         out
     }
 
@@ -242,7 +242,9 @@ fn plg6_start_returns_the_checked_url_and_stores_once() {
             .method_config()
             .method();
         let plugin = match method {
-            ExternalAuthMethod::OAuth => UrlPlugin::declaring("p-oauth", method),
+            ExternalAuthMethod::OAuth => {
+                UrlPlugin::declaring(fixtures::descriptor("p-oauth", method))
+            }
             _ => UrlPlugin::honest(),
         };
         let started = env.start(A, &plugin).unwrap();
@@ -294,7 +296,8 @@ fn plg6_wrong_urls_are_refused_before_the_store() {
 #[test]
 fn plg6_oauth_url_with_a_nonce_is_refused() {
     let env = oauth_env();
-    let mut plugin = UrlPlugin::declaring("p-oauth", ExternalAuthMethod::OAuth);
+    let mut plugin =
+        UrlPlugin::declaring(fixtures::descriptor("p-oauth", ExternalAuthMethod::OAuth));
     plugin.change = |_, p| p.push(("nonce", "x".to_owned()));
     assert_eq!(
         env.refused(A, &plugin).reason(),
@@ -416,20 +419,23 @@ fn plg23_unusable_connection_never_reaches_the_secret_or_the_plugin() {
     }
 }
 
-// PLG-1: 口の申告の `plugin_id` か方式が固定した値と違えば、秘密を引かず、URL を作らせず、保存しない。
+// PLG-1: 口の申告が登録した記述子とどれか 1 欄でも違えば、秘密を引かず、URL を作らせず、保存しない。
 #[test]
 fn plg1_port_declaring_another_plugin_is_refused_before_the_secret() {
+    let [version, source] = fixtures::drifted("plugin-a");
     let cases = [
-        ("plugin-b", ExternalAuthMethod::Oidc),
-        ("plugin-a", ExternalAuthMethod::OAuth),
+        fixtures::descriptor("plugin-b", ExternalAuthMethod::Oidc),
+        fixtures::descriptor("plugin-a", ExternalAuthMethod::OAuth),
+        version,
+        source,
     ];
-    for (id, method) in cases {
+    for (index, declared) in cases.into_iter().enumerate() {
         let env = StartEnv::new();
-        let plugin = UrlPlugin::declaring(id, method);
+        let plugin = UrlPlugin::declaring(declared);
         let err = env.refused(A, &plugin);
-        assert_eq!(err.reason(), R::RegistrationMismatch, "{id}");
-        assert_eq!(env.secrets.requests().len(), 0, "{id}");
-        assert_eq!(plugin.calls(), 0, "{id}");
+        assert_eq!(err.reason(), R::RegistrationMismatch, "{index}");
+        assert_eq!(env.secrets.requests().len(), 0, "{index}");
+        assert_eq!(plugin.calls(), 0, "{index}");
     }
 }
 

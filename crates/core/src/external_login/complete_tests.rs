@@ -29,7 +29,7 @@ use super::connection_status::{
     ConnectionStatusUnavailable, verify_connection_active,
 };
 use super::connection_status_tests::{Answer, SwitchLookup, conn};
-use super::connection_validate_tests::descriptor;
+use super::connection_validate_tests::{descriptor, drifted};
 use super::evidence_match_tests::{
     CONN, PLUGIN, matching_assertion, matching_oauth_assertion, oauth_setup, oidc_setup,
 };
@@ -841,21 +841,26 @@ fn plg43_registry_mismatch_stops_before_the_secret() {
     }
 }
 
-// PLG-1: 口の申告の `plugin_id` か方式が固定した値と違えば、秘密を引かず、復号も検証もしない。
+// PLG-1: 口の申告が登録した記述子とどれか 1 欄でも違えば、秘密を引かず、復号も検証もしない。
 #[test]
 fn plg1_port_declaring_another_plugin_stops_before_the_secret() {
+    let [version, source] = drifted(PLUGIN);
     let cases = [
-        ("plugin-b", ExternalAuthMethod::Oidc, R::ConnectionMismatch),
         (
-            PLUGIN,
-            ExternalAuthMethod::OAuth,
+            descriptor("plugin-b", ExternalAuthMethod::Oidc),
+            R::ConnectionMismatch,
+        ),
+        (
+            descriptor(PLUGIN, ExternalAuthMethod::OAuth),
             R::DescriptorMethodMismatch,
         ),
+        (version, R::ConnectionMismatch),
+        (source, R::ConnectionMismatch),
     ];
-    for (id, method, want) in cases {
+    for (declared, want) in cases {
         let mut env = Env::new();
         let out = env.start();
-        env.declared = descriptor(id, method);
+        env.declared = declared;
         let state = presented(&out);
         rejected(&env, &case("declared port", want, 3), &state);
         assert!(env.secrets.requests().is_empty());

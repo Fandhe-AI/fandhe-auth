@@ -74,6 +74,23 @@ pub(super) fn descriptor(id: &str, method: ExternalAuthMethod) -> PluginDescript
     )
 }
 
+/// `plugin-a` などの OIDC の登録に対して、契約の版だけ・subject の出所だけが違う申告。
+pub(super) fn drifted(id: &str) -> [PluginDescriptor; 2] {
+    let other = |version, source| {
+        PluginDescriptor::new_with_subject_source(
+            pid(id),
+            ExternalAuthMethod::Oidc,
+            version,
+            BTreeSet::new(),
+            source,
+        )
+    };
+    [
+        other(PluginContractVersion::new(1, 1), SubjectSource::OidcSub),
+        other(PluginContractVersion::CURRENT, SubjectSource::OauthStableId),
+    ]
+}
+
 /// OIDC と OAuth 2.0 の Plugin を 1 つずつ持つ登録簿。
 pub(super) fn plugins() -> PluginRegistry {
     let mut r = PluginRegistry::new();

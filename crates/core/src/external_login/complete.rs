@@ -6,7 +6,7 @@
 //! 2. ブラウザとの結び付け（`binding`）
 //! 3. 接続・目的（`completion_target`）。目的はログインだけを通す
 //! 4. 接続の状態（`connection_status`）
-//! 5. 登録簿と記述子（接続の有無・Plugin の識別子・方式。`evidence_match`）。渡された口の申告する記述子も固定した値と照らす
+//! 5. 登録簿と記述子（接続の有無・Plugin の識別子・方式。`evidence_match`）。渡された口の申告する記述子も登録した記述子と全部の欄で照らす
 //! 6. 接続の秘密の取得（`connection_secrets`）
 //! 7. `code_verifier` の復号（`pkce_exchange`。`PLG-6`）
 //! 8. Plugin の検証（[`PluginVerifyPort`]）
@@ -72,7 +72,7 @@ use crate::secret_provider::{ConnectionSecrets, SecretProvider};
 /// - 戻り値: 検証を終えた結果。`scope` が無いと作れない（`PLG-11`）。失敗は [`PluginError`] で返す。
 /// - 秘密と `verifier` は保持・ログ出力しない（`HOST-6`・`PLG-6`・`SECR-23`）。
 pub(crate) trait PluginVerifyPort: Sync {
-    /// この口の Plugin の記述子。本体は固定した `plugin_id` と接続の方式に照らし、違えば [`Self::verify`] を呼ばない。
+    /// この口の Plugin の記述子。本体は固定した `plugin_id` の登録した記述子と全部の欄で照らし、違えば [`Self::verify`] を呼ばない。
     /// 通信せず、同じ値を返す。
     fn descriptor(&self) -> &PluginDescriptor;
 
@@ -137,9 +137,9 @@ where
     }
     let active = verify_connection_active(&target, ports.status)?;
     // 登録簿と記述子が合わない流れには、秘密を引かず Plugin も呼ばない。
-    let connection = registered_connection(bound.flow_state(), ports.connections, ports.plugins)?;
-    // 渡された口の申告が固定した値と違えば、秘密の取得・復号・検証の前に拒否する（`PLG-1`）。
-    declared_port(ports.plugin.descriptor(), bound.flow_state(), connection)?;
+    registered_connection(bound.flow_state(), ports.connections, ports.plugins)?;
+    // 渡された口の申告が登録した記述子と違えば、秘密の取得・復号・検証の前に拒否する（`PLG-1`）。
+    declared_port(ports.plugin.descriptor(), bound.flow_state(), ports.plugins)?;
     let assertion =
         verify_with_plugin(&bound, &active, ports.secrets, ports.cipher, ports.plugin).await?;
     let matched = verify_evidence(
