@@ -164,7 +164,7 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 
 ### 流した確かめ
 
-- `make build`・`make lint`・`make test`・`make check`・`make secret-scan`: 結果は PR 本文に書く。
+- `make build`・`make lint`・`make test`・`make check`・`make secret-scan`: 終了コード 0（`make test` は合格 7777・不合格 0）。
 - Docker を使う `adapter-pg` の `session_touch_pg`・`session_contract_pg`・`session_pg`・`session_insert_pg`・`session_principal_pg`・`session_clock_skew_pg`: 全件合格。
 - 検知力（確かめた後に元へ戻した）: 参照実装から無操作の期限・行のロック・間引きを外すと試験が落ちる。メモリの代替から無操作の期限・間引きを外すと試験が落ちる。偽の実装の変異 9 種は `tests/session_touch_fake.rs` が持つ。
 - 版を 0.0.16 に上げた。上げる前の `cargo semver-checks`（`core`・`db-tests`）で落ちたのは、`touch_session` と `touch_session_paused` の引数の数の 2 件だけ。base は `9f84c02ee`。
