@@ -82,6 +82,12 @@ DB の遮断を Host に効かせるときは、転送器 `DbFaultProxy` を挟�
 2. `deferred` の中では `proxy.proxied_endpoint()` の接続情報で組み立てる。検証用には転送器を通らない直結のプールを別に作る。
 3. `block`・`release_block` と重なる操作は流さない（`ORST-17`）。時間切れ・転送の失敗は比較不能とし、本体の拒否に数えない。
 
+時計のずれを Host に効かせるときは `HostClock` を通す（#7887。例は `it-harness` の `tests/host_clock.rs`）。
+
+1. `ClockSkewInjector` を作り、`HostClock::new(injector.clock())` の `port()` を `HostPorts::new` に渡す。
+2. 判定は `HostClock::judge` を通して呼ぶ。`Err` は時刻を読めなかった比較不能で、合格にも拒否にも数えない。その Host は使い続けない。
+3. `ClockSkewInjector::finish` で記録を確定する。
+
 停止と再起動の試験だけは、`minimal-host` を子プロセスで動かす（#7890。`crates/adapter-pg/tests/common/minimal_host_proc.rs`。例は `tests/minimal_host_restart_pg.rs`）。
 
 1. 呼び出す試験のバイナリに、子の入口を `#[test] #[ignore]` で置き、`run_db_child`（DB なしは `run_memory_child`）を呼ぶ。

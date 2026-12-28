@@ -95,7 +95,7 @@ impl MinimalHost {
         let presented =
             PresentedSession::new(SecretString::new(value)).ok_or(SessionCallError::Store)?;
 
-        let now_ms = ports.clock().now_ms();
+        let now_ms = ports.clock().now();
         let record = SessionRecord::at_login(
             SessionLineageId::new(lineage.to_vec()).ok_or(SessionCallError::Store)?,
             PrincipalId::new(vec![1]).ok_or(SessionCallError::Store)?,
@@ -107,7 +107,7 @@ impl MinimalHost {
             // 検査を通ったその時点の設定の値を行へ書く（`SESS-19`・`SESS-24`）。
             host.config().config().session_idle_timeout(),
             // 行を作る直前に時計の口から取り直す（作成時刻を使い回さない）。
-            ports.clock().now_ms(),
+            ports.clock().now(),
         )
         .map_err(|_| SessionCallError::Store)?;
         poll_once(
@@ -119,12 +119,12 @@ impl MinimalHost {
         Ok(SessionCall(presented))
     }
 
-    /// `call` のセッションを保存先に問い合わせる。時刻は固定の時計の値。
+    /// `call` のセッションを保存先に問い合わせる。時刻は渡された時計の値。
     pub fn authenticate_session_call(&self, call: &SessionCall) -> SessionCallOutcome {
         let Ok(host) = self.accept() else {
             return SessionCallOutcome::Unavailable;
         };
-        let now_ms = host.ports().clock().now_ms();
+        let now_ms = host.ports().clock().now();
         match poll_once(host.store().authenticate_session(&call.0, now_ms)) {
             Some(Ok(Some(_))) => SessionCallOutcome::Authenticated,
             Some(Ok(None)) => SessionCallOutcome::NotAuthenticated,
