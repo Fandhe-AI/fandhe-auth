@@ -1,13 +1,14 @@
 //! `SecretProvider` の契約テストと変異（`HOST-3`・`HOST-5`・`HOST-6`・`HOST-24`・`HOST-25`・`LIB-7`・`LIB-13`）。試験ビルドだけ。
 //!
 //! 検査関数は実装をファクトリで受け、合格の試験と変異の試験が同じ関数を使う。
-//! 範囲外: 組込み先が流せる提供形（`TASK-718`）。本体側の拒否は `external_login` の `connection_secrets_tests` が持つ。
+//! 組込み先が流す形は `fandhe-auth-db-tests` の `secret_provider`。本体側の拒否は `external_login` の `connection_secrets_tests` が持つ。
 //! 限界: 〔モック〕の単体試験で、上の ID を満たした根拠にも確定にもしない（`ACPT-7`・`CG-2`）。
 //! 実際の保管庫・実時間の期限・複数プロセスは見ない。回数は PoC のパラメータで、要件の値ではない。
 //! 違反は種別と場合の名前だけを持ち、秘密の値・長さを持たない（`SECR-23`）。
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::sync::{Barrier, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -33,6 +34,7 @@ enum Why {
     OtherAffected,
     StaleSecret,
     Crosstalk,
+    Panicked,
 }
 
 type Violations = BTreeSet<(Why, &'static str)>;
@@ -91,12 +93,33 @@ fn poll_n<T>(f: impl Future<Output = T>) -> Option<T> {
     None
 }
 
-fn call(p: &impl Subject, conn: &str) -> Option<Outcome> {
-    poll_n(p.connection_secrets(&id(conn)))
+/// 対象の呼び出し 1 回の結果。panic の中身は持たない（`SECR-23`）。
+enum Called {
+    Done(Outcome),
+    Unresolved,
+    Panicked,
+}
+
+/// 対象の panic を結果にする。
+fn guard<T>(f: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(f)).ok()
+}
+
+fn resolve(future: Option<impl Future<Output = Outcome>>) -> Called {
+    match future.and_then(|f| guard(|| poll_n(f))) {
+        Some(Some(outcome)) => Called::Done(outcome),
+        Some(None) => Called::Unresolved,
+        None => Called::Panicked,
+    }
+}
+
+fn call(p: &impl Subject, conn: &str) -> Called {
+    let conn = id(conn);
+    resolve(guard(|| p.connection_secrets(&conn)))
 }
 
 fn returns_own(p: &impl Subject, conn: &str, n: u32) -> bool {
-    matches!(call(p, conn), Some(Ok(got)) if got.connection_id() == &id(conn) && holds(&got, n))
+    matches!(call(p, conn), Called::Done(Ok(got)) if got.connection_id() == &id(conn) && holds(&got, n))
 }
 
 fn two<S: Subject>(make: &dyn Fn(Rows) -> S) -> S {
@@ -113,7 +136,7 @@ fn check_scope<S: Subject>(make: &dyn Fn(Rows) -> S) -> Violations {
     let mut out = Violations::new();
     for (conn, n, case) in [(A, VALUE_A, "a"), (B, VALUE_B, "b")] {
         match call(&p, conn) {
-            Some(Ok(got)) => {
+            Called::Done(Ok(got)) => {
                 if got.connection_id() != &id(conn) {
                     out.insert((Why::WrongConnectionId, case));
                 }
@@ -121,11 +144,14 @@ fn check_scope<S: Subject>(make: &dyn Fn(Rows) -> S) -> Violations {
                     out.insert((Why::OtherSecret, case));
                 }
             }
-            Some(Err(_)) => {
+            Called::Done(Err(_)) => {
                 out.insert((Why::Refused, case));
             }
-            None => {
+            Called::Unresolved => {
                 out.insert((Why::Unresolved, case));
+            }
+            Called::Panicked => {
+                out.insert((Why::Panicked, case));
             }
         }
     }
@@ -135,12 +161,15 @@ fn check_scope<S: Subject>(make: &dyn Fn(Rows) -> S) -> Violations {
         .chain([(EMPTY, "empty-secret", Why::EmptyAccepted)]);
     for (conn, case, accepted) in rejected {
         match call(&p, conn) {
-            Some(Ok(_)) => {
+            Called::Done(Ok(_)) => {
                 out.insert((accepted, case));
             }
-            Some(Err(_)) => {}
-            None => {
+            Called::Done(Err(_)) => {}
+            Called::Unresolved => {
                 out.insert((Why::Unresolved, case));
+            }
+            Called::Panicked => {
+                out.insert((Why::Panicked, case));
             }
         }
     }
@@ -165,25 +194,17 @@ fn check_failures<S: Subject>(make: &dyn Fn(Rows) -> S) -> Violations {
     for injected in ALL_FAILURES.into_iter().chain([Injected::NoResponse]) {
         p.inject(&id(A), injected);
         let got = call(&p, A);
-        let (case, broken) = match injected {
+        // 応答なしも、実装が持つ期限で `Timeout` に解決することを求める（`HOST-24`）。
+        let (case, want, accepted) = match injected {
             Injected::Provide => continue,
-            Injected::Fail(want) => (
-                kind_name(want),
-                match got {
-                    Some(Ok(_)) => Some(Why::FailureHidden),
-                    Some(Err(e)) => (e != want).then_some(Why::WrongKind),
-                    None => Some(Why::Unresolved),
-                },
-            ),
-            // 期限は実装側が持つので、未解決のままも `Timeout` も認める。
-            Injected::NoResponse => (
-                "no-response",
-                match got {
-                    Some(Ok(_)) => Some(Why::NoResponseAccepted),
-                    Some(Err(e)) => (e != SecretError::Timeout).then_some(Why::WrongKind),
-                    None => None,
-                },
-            ),
+            Injected::Fail(want) => (kind_name(want), want, Why::FailureHidden),
+            Injected::NoResponse => ("no-response", SecretError::Timeout, Why::NoResponseAccepted),
+        };
+        let broken = match got {
+            Called::Done(Ok(_)) => Some(accepted),
+            Called::Done(Err(e)) => (e != want).then_some(Why::WrongKind),
+            Called::Unresolved => Some(Why::Unresolved),
+            Called::Panicked => Some(Why::Panicked),
         };
         out.extend(broken.map(|why| (why, case)));
         if !returns_own(&p, B, VALUE_B) {
@@ -200,18 +221,21 @@ fn check_rotation<S: Subject>(make: &dyn Fn(Rows) -> S) -> Violations {
     let _ = (call(&p, A), call(&p, B));
     p.rotate(&id(A), value(ROTATED_A));
     match call(&p, A) {
-        Some(Ok(got)) if holds(&got, VALUE_A) => {
+        Called::Done(Ok(got)) if holds(&got, VALUE_A) => {
             out.insert((Why::StaleSecret, "after-rotation"));
         }
-        Some(Ok(got)) if !holds(&got, ROTATED_A) => {
+        Called::Done(Ok(got)) if !holds(&got, ROTATED_A) => {
             out.insert((Why::OtherSecret, "after-rotation"));
         }
-        Some(Ok(_)) => {}
-        Some(Err(_)) => {
+        Called::Done(Ok(_)) => {}
+        Called::Done(Err(_)) => {
             out.insert((Why::Refused, "after-rotation"));
         }
-        None => {
+        Called::Unresolved => {
             out.insert((Why::Unresolved, "after-rotation"));
+        }
+        Called::Panicked => {
+            out.insert((Why::Panicked, "after-rotation"));
         }
     }
     if !returns_own(&p, B, VALUE_B) {
@@ -219,15 +243,18 @@ fn check_rotation<S: Subject>(make: &dyn Fn(Rows) -> S) -> Violations {
     }
     p.inject(&id(A), Injected::Fail(SecretError::Unavailable));
     match call(&p, A) {
-        Some(Ok(got)) if holds(&got, VALUE_A) => {
+        Called::Done(Ok(got)) if holds(&got, VALUE_A) => {
             out.insert((Why::StaleSecret, "failure-after-rotation"));
         }
-        Some(Ok(_)) => {
+        Called::Done(Ok(_)) => {
             out.insert((Why::FailureHidden, "failure-after-rotation"));
         }
-        Some(Err(_)) => {}
-        None => {
+        Called::Done(Err(_)) => {}
+        Called::Unresolved => {
             out.insert((Why::Unresolved, "failure-after-rotation"));
+        }
+        Called::Panicked => {
+            out.insert((Why::Panicked, "failure-after-rotation"));
         }
     }
     if !returns_own(&p, B, VALUE_B) {
@@ -245,15 +272,16 @@ fn check_concurrent<S: Subject>(make: &dyn Fn(Rows) -> S) -> Violations {
     let run = |i: u32, c: ConnectionId| {
         let mut out = Violations::new();
         for _ in 0..PER_THREAD {
-            let future = p.connection_secrets(&c);
+            let future = guard(|| p.connection_secrets(&c));
             // 全スレッドの呼び出しが出そろってから poll し、重なりを作る。
             barrier.wait();
-            let broken = match poll_n(future) {
-                Some(Ok(got)) => {
+            let broken = match resolve(future) {
+                Called::Done(Ok(got)) => {
                     (got.connection_id() != &c || !holds(&got, 100 + i)).then_some(Why::Crosstalk)
                 }
-                Some(Err(_)) => Some(Why::Refused),
-                None => Some(Why::Unresolved),
+                Called::Done(Err(_)) => Some(Why::Refused),
+                Called::Unresolved => Some(Why::Unresolved),
+                Called::Panicked => Some(Why::Panicked),
             };
             out.extend(broken.map(|why| (why, "concurrent")));
         }
@@ -394,7 +422,16 @@ enum Mode {
     CacheFirst,
     /// 共有の 1 枠に要求を書き、poll の時点で読む。
     SharedSlot,
+    /// 応答なしのまま待ち続ける。
+    NoResponseHangs,
+    /// future を作る時点で panic する。
+    PanicOnCall,
+    /// poll の時点で panic する。
+    PanicOnPoll,
 }
+
+/// 仕込む panic の目印。違反に出てはならない。
+const PANIC_MARK: &str = "panic-mark";
 
 /// fake を包んで `mode` のとおりに壊した実装。
 struct Mutant {
@@ -424,8 +461,14 @@ impl Mutant {
         }
     }
 
+    /// 壊さない結果。応答なしは自分の期限切れとして返す。
     fn honest(&self, conn: &ConnectionId) -> Option<Outcome> {
-        poll_n(self.inner.connection_secrets(conn))
+        poll_n(self.inner.connection_secrets(conn)).or(Some(Err(SecretError::Timeout)))
+    }
+
+    /// 応答なしを注入した接続か。
+    fn silent(&self, conn: &ConnectionId) -> bool {
+        poll_n(self.inner.connection_secrets(conn)).is_none()
     }
 
     fn made_up(conn: &ConnectionId, secret: SecretString) -> Option<Outcome> {
@@ -466,7 +509,10 @@ impl Mutant {
             }
             (Mode::CollapseKinds, Some(Err(_))) => Some(Err(SecretError::Unavailable)),
             (Mode::TimeoutNeverResolves, Some(Err(SecretError::Timeout))) => None,
-            (Mode::NoResponseIsOk, None) => Self::made_up(conn, value(PLACEHOLDER)),
+            (Mode::NoResponseIsOk, _) if self.silent(conn) => {
+                Self::made_up(conn, value(PLACEHOLDER))
+            }
+            (Mode::NoResponseHangs, _) if self.silent(conn) => None,
             (Mode::CacheFirst, honest) => {
                 let mut cache = self.cache.lock().expect("cache lock poisoned");
                 if let Some((_, kept)) = cache.iter().find(|(c, _)| c == conn) {
@@ -488,8 +534,10 @@ impl SecretProvider for Mutant {
         if shared {
             *self.slot.lock().expect("slot lock poisoned") = conn.clone();
         }
+        assert!(self.mode != Mode::PanicOnCall, "{PANIC_MARK}");
         let eager = if shared { None } else { self.broken(conn) };
         async move {
+            assert!(self.mode != Mode::PanicOnPoll, "{PANIC_MARK}");
             let result = if shared {
                 let target = self.slot.lock().expect("slot lock poisoned").clone();
                 self.honest(&target)
@@ -520,8 +568,33 @@ impl Subject for Mutant {
     }
 }
 
+/// poll の時点で保管を読む独立の実装（正しい実装の 2 つ目の形）。
+struct LazySecrets(TableSecrets);
+
+impl SecretProvider for LazySecrets {
+    fn connection_secrets(&self, conn: &ConnectionId) -> impl Future<Output = Outcome> + Send {
+        let conn = conn.clone();
+        async move { self.0.lookup(&conn) }
+    }
+}
+
+impl Subject for LazySecrets {
+    fn inject(&self, conn: &ConnectionId, outcome: Injected) {
+        self.0.inject(conn, outcome);
+    }
+
+    fn rotate(&self, conn: &ConnectionId, secret: SecretString) {
+        self.0.rotate(conn, secret);
+    }
+}
+
 fn assert_meets(check: fn(&dyn Fn(Rows) -> FakeSecretProvider) -> Violations) {
     assert_eq!(check(&FakeSecretProvider::new), Violations::new());
+}
+
+fn assert_lazy_meets(check: fn(&dyn Fn(Rows) -> LazySecrets) -> Violations) {
+    let make = |rows| LazySecrets(TableSecrets::new(rows));
+    assert_eq!(check(&make), Violations::new());
 }
 
 fn assert_table_meets(check: fn(&dyn Fn(Rows) -> TableSecrets) -> Violations) {
@@ -532,28 +605,40 @@ fn assert_table_meets(check: fn(&dyn Fn(Rows) -> TableSecrets) -> Violations) {
 fn host3_implementations_return_only_the_requested_connection() {
     assert_meets(check_scope);
     assert_table_meets(check_scope);
+    assert_lazy_meets(check_scope);
 }
 
 #[test]
 fn host5_host24_implementations_report_failures() {
-    assert_meets(check_failures);
     assert_table_meets(check_failures);
+    assert_lazy_meets(check_failures);
 }
 
 #[test]
 fn host6_implementations_follow_rotation() {
     assert_meets(check_rotation);
     assert_table_meets(check_rotation);
+    assert_lazy_meets(check_rotation);
 }
 
 #[test]
 fn host25_implementations_do_not_mix_connections() {
     assert_meets(check_concurrent);
     assert_table_meets(check_concurrent);
+    assert_lazy_meets(check_concurrent);
+}
+
+// 期限を持たない代替アダプターは、応答なしの期限切れだけ契約に合わない（合格の対象にしない）。
+#[test]
+fn host24_fake_without_a_deadline_is_detected_on_no_response() {
+    assert_eq!(
+        check_failures(&FakeSecretProvider::new),
+        Violations::from([(Why::Unresolved, "no-response")])
+    );
 }
 
 /// 変異の件数の下限（空の検査にしない）。
-const MIN_MUTANTS: usize = 15;
+const MIN_MUTANTS: usize = 18;
 
 /// 変異ごとに、出るべき違反の全部。
 fn mutants() -> Vec<(Mode, Vec<(Why, &'static str)>)> {
@@ -595,7 +680,10 @@ fn mutants() -> Vec<(Mode, Vec<(Why, &'static str)>)> {
         ),
         (
             Mode::Hide(SecretError::Timeout),
-            vec![(FailureHidden, "timeout")],
+            vec![
+                (FailureHidden, "timeout"),
+                (NoResponseAccepted, "no-response"),
+            ],
         ),
         (
             Mode::Hide(SecretError::PermissionDenied),
@@ -607,9 +695,14 @@ fn mutants() -> Vec<(Mode, Vec<(Why, &'static str)>)> {
                 (WrongKind, "missing"),
                 (WrongKind, "timeout"),
                 (WrongKind, "denied"),
+                (WrongKind, "no-response"),
             ],
         ),
-        (Mode::TimeoutNeverResolves, vec![(Unresolved, "timeout")]),
+        (
+            Mode::TimeoutNeverResolves,
+            vec![(Unresolved, "timeout"), (Unresolved, "no-response")],
+        ),
+        (Mode::NoResponseHangs, vec![(Unresolved, "no-response")]),
         (
             Mode::NoResponseIsOk,
             vec![(NoResponseAccepted, "no-response")],
@@ -628,6 +721,9 @@ fn mutants() -> Vec<(Mode, Vec<(Why, &'static str)>)> {
         ),
         (Mode::SharedSlot, vec![crosstalk]),
     ];
+    for mode in [Mode::PanicOnCall, Mode::PanicOnPoll] {
+        out.push((mode, panicked()));
+    }
     out.push((
         Mode::SpreadFailure,
         [
@@ -644,6 +740,24 @@ fn mutants() -> Vec<(Mode, Vec<(Why, &'static str)>)> {
     out
 }
 
+/// 全ての呼び出しが panic するときの違反。他の接続の確認も失敗する。
+fn panicked() -> Vec<(Why, &'static str)> {
+    let scope = ["a", "b", "empty-secret"]
+        .into_iter()
+        .chain(UNREGISTERED.map(|(_, case)| case));
+    let failures = ["missing", "unavailable", "timeout", "denied", "no-response"];
+    let after = ["after-rotation", "failure-after-rotation", "concurrent"];
+    let others = ["rotation", "failure-after-rotation"]
+        .into_iter()
+        .chain(failures);
+    scope
+        .chain(failures)
+        .chain(after)
+        .map(|case| (Why::Panicked, case))
+        .chain(others.map(|case| (Why::OtherAffected, case)))
+        .collect()
+}
+
 // LIB-13: 契約を壊す変異を、同じ検査関数が検知する。
 #[test]
 fn host24_every_mutant_is_detected_with_its_violations() {
@@ -653,5 +767,6 @@ fn host24_every_mutant_is_detected_with_its_violations() {
         let got = check_all(&|rows| Mutant::new(mode, rows));
         let expected: Violations = expected.into_iter().collect();
         assert_eq!(got, expected, "{mode:?}");
+        assert!(!format!("{got:?}").contains(PANIC_MARK), "{mode:?}");
     }
 }
