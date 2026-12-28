@@ -5,6 +5,7 @@
 //! 安全: 接続は `sslmode=require` 固定で接続文字列を作らない。失敗は `None` にし、sqlx の誤りと接続先を運ばない
 //! （`SECR-6`・`SECR-11`・`SECR-23`）。結果は〔仮想〕〔モック〕で、確定に数えない（`ACPT-7`）。
 
+use std::future::Future;
 use std::time::Duration;
 
 use fandhe_auth_adapter_pg::{
@@ -19,10 +20,11 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_schema, install_session_schema, install_signing_key_schema,
     install_token_schema, install_tombstone_ledger_schema, install_webauthn_state_schema,
 };
+use fandhe_auth_core::db_contract::{AuthCodeStore, PendingAuthzStore, SessionStore, TokenStore};
 use fandhe_auth_it_harness::{DatabaseEndpoint, HostComponent};
 use fandhe_auth_minimal_host::{
-    AuthConfig, Decision, FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostPorts, MemorySink,
-    MinimalHost, StubSecrets,
+    AuthConfig, Decision, FixedAuthorizer, FixedClock, FixedHttp, FixedRng, HostError, HostPorts,
+    MemorySink, MemoryStore, MinimalHost, StubSecrets,
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
@@ -80,9 +82,88 @@ impl PgHostStores {
     }
 
     /// プールを閉じる。DB の停止の前に呼ぶ。
+    ///
+    /// - 前提: 停止（`stop_and_wait`）が `Ok` を返した後に呼ぶ。先に閉じると、進行中の操作の次の接続の取得が失敗する。
+    /// - 停止を打ち切ったときは呼ばない。
+    /// - 停止を呼ばない試験の後片付けでは、自分の流れのほかに進行中が無いことを確かめて呼ぶ。
     pub async fn close(&self) {
         self.pool.close().await;
     }
+}
+
+/// 子プロセスの組込み先が使う保存先。
+pub trait ChildStores: Send + Sync + 'static {
+    type Session: SessionStore;
+    type Pending: PendingAuthzStore;
+    type Code: AuthCodeStore;
+    type Token: TokenStore;
+
+    fn sessions(&self) -> &Self::Session;
+    fn pending(&self) -> &Self::Pending;
+    fn codes(&self) -> &Self::Code;
+    fn tokens(&self) -> &Self::Token;
+    /// 接続を閉じる。前提は [`PgHostStores::close`] と同じ。
+    fn close_stores(&self) -> impl Future<Output = ()>;
+}
+
+impl ChildStores for PgHostStores {
+    type Session = PgSessionStore;
+    type Pending = PgPendingAuthzStore;
+    type Code = PgAuthCodeStore;
+    type Token = PgTokenStore;
+
+    fn sessions(&self) -> &PgSessionStore {
+        &self.session
+    }
+    fn pending(&self) -> &PgPendingAuthzStore {
+        &self.pending_authz
+    }
+    fn codes(&self) -> &PgAuthCodeStore {
+        &self.auth_code
+    }
+    fn tokens(&self) -> &PgTokenStore {
+        &self.token
+    }
+    fn close_stores(&self) -> impl Future<Output = ()> {
+        self.close()
+    }
+}
+
+impl ChildStores for MemoryStore {
+    type Session = Self;
+    type Pending = Self;
+    type Code = Self;
+    type Token = Self;
+
+    fn sessions(&self) -> &Self {
+        self
+    }
+    fn pending(&self) -> &Self {
+        self
+    }
+    fn codes(&self) -> &Self {
+        self
+    }
+    fn tokens(&self) -> &Self {
+        self
+    }
+    fn close_stores(&self) -> impl Future<Output = ()> {
+        std::future::ready(())
+    }
+}
+
+/// 進行中を `limit` まで待ってから保存先を閉じる。
+///
+/// - 前提: runtime の外のスレッドで、流れの外から呼ぶ。
+/// - エラー: 停止の失敗。待ち切れないときは閉じない。
+pub fn drain_then_close<S: ChildStores>(
+    host: &MinimalHost<S>,
+    rt: &Runtime,
+    limit: Duration,
+) -> Result<(), HostError> {
+    host.stop_and_wait(limit)?;
+    rt.block_on(host.store().close_stores());
+    Ok(())
 }
 
 /// 接続して参照実装の表を作り、束を返す。同じ DB に繰り返し呼べる。

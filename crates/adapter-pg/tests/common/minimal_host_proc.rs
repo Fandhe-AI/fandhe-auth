@@ -1,17 +1,20 @@
-//! 子プロセスで動かす最小の組込み先と、親の側の操作口（試験専用。TASK-716・#7890。`D-2026-12-25-3` の (3)(h)）。
+//! 子プロセスで動かす最小の組込み先と、親の側の操作口（試験専用。TASK-716。`D-2026-12-25-3` の (3)(h)）。
 //!
-//! 役割: stdin・stdout の行で、決まった操作（[`Op`]）と固定の応答の語（[`Reply`]）だけをやり取りする。
+//! 役割: stdin・stdout の行（形は `minimal_host_wire`）で操作を受け、番号つきで並行に処理する。
 //! - 子の入口は呼び出す試験のバイナリが `#[test] #[ignore]` で持ち、argv に自分の名前があるときだけ動く。
-//!   シェルを通さず、環境は空にする。読めない行は `bad` で拒否する。
-//! - 秘密値（接続情報・セッション値・保留の鍵）はパイプだけで渡し、argv・環境変数・応答に載せない（`SECR-6`・`SECR-23`）。
-//! - 親は応答の時間切れ・子の終了・読めない応答を比較不能（`None`）にし、成功にも拒否にも数えない（`AUDB-28`）。
+//!   シェルを通さず、環境は空にする。
+//! - 受付は行の順に行い、流れは応答を書いてから手放す。停止の `ok` の前に、受け付けた全操作の応答が出る。
+//! - 秘密値（接続情報・セッション値・保留の鍵・seed）はパイプだけで渡し、argv・環境変数・応答に載せない（`SECR-6`・`SECR-23`）。
+//! - 親は応答の時間切れ・子の終了・対応づかない応答を比較不能（`None`）にし、成功にも拒否にも数えない（`AUDB-28`）。
 //! - 環境変数・feature で形を切り替えない（`DPOL-30`〜`DPOL-32`）。signal の handler は持たない。
 //!
-//! 結果は〔仮想〕〔モック〕で、確定に数えない（`ACPT-7`）。名前・操作名は仮称。
+//! 結果は〔仮想〕〔モック〕で、確定に数えない（`ACPT-7`）。名前は仮称。
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -23,11 +26,13 @@ use fandhe_auth_core::db_contract::{
 };
 use fandhe_auth_it_harness::DatabaseEndpoint;
 use fandhe_auth_it_harness::fault::{InstanceExit, InstanceFaultHandle};
-use fandhe_auth_minimal_host::{MemoryStore, MinimalHost};
+use fandhe_auth_minimal_host::{HostError, HostState, MemoryStore, MinimalHost};
 use fandhe_auth_secret::SecretString;
 use tokio::runtime::Runtime;
 
-use super::minimal_host::{PgHostStores, connect_as, host_on, pg_host, runtime};
+use super::issuance_stop::{Route, run_op_on};
+use super::minimal_host::{ChildStores, connect_as, drain_then_close, host_on, pg_host, runtime};
+use super::minimal_host_wire::{Op, RES, Reply, parse_reply, parse_request};
 use super::outbox_proc::{hex, unhex};
 use super::sha256;
 
@@ -35,151 +40,41 @@ use super::sha256;
 pub const CHILD_APP: &str = "fandhe-mh-child";
 /// 応答・終了を待つ上限（試験の値）。
 pub const WAIT: Duration = Duration::from_secs(60);
-/// 要求の行の印。
-pub const REQ: &str = "mh-req ";
-/// 応答の行の印。
-const RES: &str = "mh-res ";
+/// stdin が閉じたときの停止の上限（試験の値。親の [`WAIT`] より短い）。
+const EOF_STOP_LIMIT: Duration = Duration::from_secs(10);
 /// 保存する行の寿命と保留の全体の上限（試験の値）。
 const LIFETIME_MS: i64 = 100_000;
 const CAPACITY: u32 = 1_000;
 
-/// 子が受ける操作。秘密値を持つので `Debug` は実装しない。
-pub enum Op {
-    SessionInsert { value: SecretString, now_ms: i64 },
-    SessionAuthenticate { value: SecretString, now_ms: i64 },
-    SessionRevoke { value: SecretString, now_ms: i64 },
-    PendingHold { key: SecretString, now_ms: i64 },
-    PendingFind { key: SecretString, now_ms: i64 },
-    PendingResume { key: SecretString, now_ms: i64 },
-    HostStop,
-}
-
-impl Op {
-    /// 要求の行を読む。印の無い行・未知の操作名・欄の過不足・hex でない値・数でない時刻は `None`。
-    pub fn parse(line: &str) -> Option<Self> {
-        let body = line.strip_suffix('\n').unwrap_or(line).strip_prefix(REQ)?;
-        let fields: Vec<&str> = body.split(' ').collect();
-        match fields[..] {
-            ["host.stop"] => Some(Self::HostStop),
-            [name, value, now] => {
-                if !value.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return None;
-                }
-                let value = SecretString::new(String::from_utf8(unhex(value)?).ok()?);
-                let now_ms: i64 = now.parse().ok()?;
-                match name {
-                    "session.insert" => Some(Self::SessionInsert { value, now_ms }),
-                    "session.authenticate" => Some(Self::SessionAuthenticate { value, now_ms }),
-                    "session.revoke" => Some(Self::SessionRevoke { value, now_ms }),
-                    "pending.hold" => Some(Self::PendingHold { key: value, now_ms }),
-                    "pending.find" => Some(Self::PendingFind { key: value, now_ms }),
-                    "pending.resume" => Some(Self::PendingResume { key: value, now_ms }),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// 要求の行（改行つき）。秘密値の hex を含むので包んで返す。
-    fn line(&self) -> SecretString {
-        let (name, value, now_ms) = match self {
-            Self::SessionInsert { value, now_ms } => ("session.insert", value, now_ms),
-            Self::SessionAuthenticate { value, now_ms } => ("session.authenticate", value, now_ms),
-            Self::SessionRevoke { value, now_ms } => ("session.revoke", value, now_ms),
-            Self::PendingHold { key, now_ms } => ("pending.hold", key, now_ms),
-            Self::PendingFind { key, now_ms } => ("pending.find", key, now_ms),
-            Self::PendingResume { key, now_ms } => ("pending.resume", key, now_ms),
-            Self::HostStop => return SecretString::new(format!("{REQ}host.stop\n")),
-        };
-        let value = SecretString::new(hex(value.expose().as_bytes()));
-        SecretString::new(format!("{REQ}{name} {} {now_ms}\n", value.expose()))
-    }
-}
-
-/// 応答の語。値・ID・ハッシュ・誤りの文言は返さない。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reply {
-    Ready,
-    Ok,
-    Found,
-    None,
-    /// 取り出した保留が固定の要求と一致しない。
-    Mismatch,
-    /// 保存先が拒否した。
-    Rejected,
-    /// 保存先の失敗（成否不明を含む）。
-    Failed,
-    /// 受け付け中でない。
-    Refused,
-    /// 読めない行。
-    Bad,
-}
-
-impl Reply {
-    const ALL: [(Self, &'static str); 9] = [
-        (Self::Ready, "ready"),
-        (Self::Ok, "ok"),
-        (Self::Found, "found"),
-        (Self::None, "none"),
-        (Self::Mismatch, "mismatch"),
-        (Self::Rejected, "rejected"),
-        (Self::Failed, "failed"),
-        (Self::Refused, "refused"),
-        (Self::Bad, "bad"),
-    ];
-
-    fn word(self) -> &'static str {
-        Self::ALL
-            .iter()
-            .find(|(r, _)| *r == self)
-            .map_or("bad", |(_, w)| w)
-    }
-
-    fn parse(word: &str) -> Option<Self> {
-        Self::ALL.iter().find(|(_, w)| *w == word).map(|(r, _)| *r)
-    }
-
-    fn of_error(e: StoreError) -> Self {
-        match e {
-            StoreError::Rejected(_) => Self::Rejected,
-            _ => Self::Failed,
-        }
-    }
-}
-
 // ---------------------------------------------------------------- 子プロセス側
 
 /// DB 版の子。stdin の 1 行目の接続情報（`host port user dbname password`。文字列は hex）で組み立てる。
-/// 読めない・接続できないときは `ready` を出さずに終わる。stdin が閉じたらプールを閉じて終わる。
+/// 読めない・接続できないときは `ready` を出さずに終わる。
 pub fn run_db_child(child_name: &str) {
     if !std::env::args().any(|a| a == child_name) {
         return;
     }
     let Some(ep) = read_endpoint() else { return };
-    let rt = runtime();
+    let rt = Arc::new(runtime());
     let Some(stores) = rt.block_on(connect_as(&ep, CHILD_APP)) else {
         return;
     };
     drop(ep);
-    let Some(mut host) = pg_host(stores) else {
+    let Some(host) = pg_host(stores) else {
         return;
     };
-    serve(&rt, &mut host, |s: &PgHostStores| {
-        (&s.session, &s.pending_authz)
-    });
-    rt.block_on(host.store().close());
+    serve(&rt, host);
 }
 
-/// メモリ版の子（Docker なしで行の受け渡しと停止を確かめる）。
+/// メモリ版の子（Docker なしで行の受け渡し・並行処理・停止を確かめる）。
 pub fn run_memory_child(child_name: &str) {
     if !std::env::args().any(|a| a == child_name) {
         return;
     }
-    let Some(mut host) = host_on(MemoryStore::new()) else {
+    let Some(host) = host_on(MemoryStore::new()) else {
         return;
     };
-    serve(&runtime(), &mut host, |s: &MemoryStore| (s, s));
+    serve(&Arc::new(runtime()), host);
 }
 
 /// stdin の 1 行を受け取り直後に包んで返す。閉じていれば `None`。
@@ -208,44 +103,114 @@ fn read_endpoint() -> Option<DatabaseEndpoint> {
     })
 }
 
-/// `host` を起動し、1 行ずつ順に処理する。操作は毎回 `accept` を通す。
-fn serve<S, A: SessionStore, B: PendingAuthzStore>(
-    rt: &Runtime,
-    host: &mut MinimalHost<S>,
-    stores: fn(&S) -> (&A, &B),
-) {
+/// `flow.park` を止める門。解放の回数で数えるので、待ち始める前の解放も取りこぼさない。
+#[derive(Default)]
+struct Latch {
+    released: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl Latch {
+    fn generation(&self) -> u64 {
+        *self.released.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn release(&self) {
+        *self.released.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.changed.notify_all();
+    }
+
+    fn wait_after(&self, seen: u64) {
+        let guard = self.released.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(self.changed.wait_while(guard, |n| *n == seen));
+    }
+}
+
+/// `host` を起動し、行を順に受け付けて流れを別のスレッドで処理する。
+/// 停止を待ち切れなかった子は、プールを閉じずに非 0 で終わる（panic）。
+fn serve<S: ChildStores>(rt: &Arc<Runtime>, mut host: MinimalHost<S>) {
     if host.start().is_err() {
         return;
     }
-    emit(Reply::Ready);
+    let host = Arc::new(host);
+    let latch = Arc::new(Latch::default());
+    let mut stops = Vec::new();
+    let mut last = 0;
+    emit(None, Reply::Ready);
     while let Some(line) = read_line() {
-        let reply = match Op::parse(line.expose()) {
-            None => Reply::Bad,
-            Some(Op::HostStop) => match host.stop() {
-                Ok(()) => Reply::Ok,
-                Err(_) => Reply::Failed,
-            },
-            Some(op) => match host.accept() {
-                Err(_) => Reply::Refused,
-                Ok(h) => {
-                    let (sessions, pending) = stores(h.store());
-                    rt.block_on(apply(sessions, pending, op))
+        let Some((number, op)) = parse_request(line.expose()).filter(|(n, _)| *n > last) else {
+            emit(None, Reply::Bad);
+            continue;
+        };
+        last = number;
+        match op {
+            None => emit(Some(number), Reply::Bad),
+            Some(Op::FlowRelease) => {
+                latch.release();
+                emit(Some(number), Reply::Ok);
+            }
+            Some(Op::HostStop { limit_ms }) => {
+                // 次の行を読む前に受付を閉じる。
+                if host.begin_stop().is_err() {
+                    emit(Some(number), Reply::Failed);
+                    continue;
+                }
+                let (host, rt) = (Arc::clone(&host), Arc::clone(rt));
+                let limit = Duration::from_millis(limit_ms.into());
+                stops.push(std::thread::spawn(move || {
+                    let reply = match drain_then_close(&host, &rt, limit) {
+                        Ok(()) => Reply::Ok,
+                        Err(HostError::DrainTimedOut) => Reply::TimedOut,
+                        Err(_) => Reply::Failed,
+                    };
+                    emit(Some(number), reply);
+                }));
+            }
+            Some(op) => match host.accept_shared() {
+                Err(_) => emit(Some(number), Reply::Refused),
+                Ok(flow) => {
+                    let (rt, latch) = (Arc::clone(rt), Arc::clone(&latch));
+                    let seen = latch.generation();
+                    // join しない: 待ち切れない流れがあっても子は終わる。
+                    std::thread::spawn(move || {
+                        if matches!(op, Op::FlowPark { .. }) {
+                            latch.wait_after(seen);
+                        }
+                        let reply = rt.block_on(apply(flow.store(), op));
+                        emit(Some(number), reply);
+                        drop(flow);
+                    });
                 }
             },
-        };
-        emit(reply);
+        }
+    }
+    for stop in stops {
+        assert!(stop.join().is_ok(), "stop thread failed");
+    }
+    match host.state() {
+        HostState::Stopped => {}
+        HostState::Accepting => assert!(
+            drain_then_close(&host, rt, EOF_STOP_LIMIT).is_ok(),
+            "drain timed out"
+        ),
+        _ => panic!("drain timed out"),
     }
 }
 
-fn emit(reply: Reply) {
+/// 1 行を 1 回の書き込みで出して flush する。
+fn emit(number: Option<u32>, reply: Reply) {
+    let number = number.map_or_else(|| "-".to_owned(), |n| n.to_string());
     let mut out = std::io::stdout().lock();
-    let _ = out.write_all(format!("{RES}{}\n", reply.word()).as_bytes());
+    let _ = out.write_all(format!("{RES}{number} {}\n", reply.word()).as_bytes());
     let _ = out.flush();
 }
 
-async fn apply(sessions: &impl SessionStore, pending: &impl PendingAuthzStore, op: Op) -> Reply {
+async fn apply<S: ChildStores>(stores: &S, op: Op) -> Reply {
+    let (sessions, pending) = (stores.sessions(), stores.pending());
     match op {
-        Op::SessionInsert { value, now_ms } => insert_session(sessions, value, now_ms).await,
+        Op::SessionInsert { value, now_ms } | Op::FlowPark { value, now_ms } => {
+            insert_session(sessions, value, now_ms).await
+        }
         Op::SessionAuthenticate { value, now_ms } => {
             let Some(presented) = PresentedSession::new(value) else {
                 return Reply::Bad;
@@ -301,8 +266,18 @@ async fn apply(sessions: &impl SessionStore, pending: &impl PendingAuthzStore, o
             };
             held_reply(pending.resume_pending_authz(&key, now_ms).await)
         }
-        // 停止は `serve` が扱う。
-        Op::HostStop => Reply::Bad,
+        Op::IssueExchange { seed } => issue(stores, Route::Exchange, &seed).await,
+        Op::IssueRotate { seed } => issue(stores, Route::Rotate, &seed).await,
+        // 停止と解放は `serve` が扱う。
+        Op::HostStop { .. } | Op::FlowRelease => Reply::Bad,
+    }
+}
+
+async fn issue<S: ChildStores>(stores: &S, route: Route, seed: &SecretString) -> Reply {
+    match run_op_on(stores.codes(), stores.tokens(), route, seed.expose()).await {
+        Ok(true) => Reply::Ok,
+        Ok(false) => Reply::Rejected,
+        Err(e) => Reply::of_error(e),
     }
 }
 
@@ -376,6 +351,13 @@ pub struct HostProc {
     reader: Option<JoinHandle<()>>,
     /// 一度でも比較不能になったら、後の応答を対応づけない。
     broken: bool,
+    last: u32,
+    /// 送ってまだ応答の無い番号。
+    open: HashSet<u32>,
+    stash: HashMap<u32, Reply>,
+    unnumbered: VecDeque<Reply>,
+    /// 番号つきの応答が届いた順。
+    order: Vec<u32>,
 }
 
 impl HostProc {
@@ -416,6 +398,11 @@ impl HostProc {
             replies,
             reader: Some(reader),
             broken: false,
+            last: 0,
+            open: HashSet::new(),
+            stash: HashMap::new(),
+            unnumbered: VecDeque::new(),
+            order: Vec::new(),
         }
     }
 
@@ -432,13 +419,13 @@ impl HostProc {
             password.expose(),
         ));
         let sent = child.send_line(config.expose());
-        (sent && child.recv() == Some(Reply::Ready)).then_some(child)
+        (sent && child.recv_unnumbered() == Some(Reply::Ready)).then_some(child)
     }
 
     /// メモリ版の子を起動し、`ready` まで待つ。
     pub fn start_memory(child_name: &str) -> Option<Self> {
         let mut child = Self::spawn(child_name);
-        (child.recv() == Some(Reply::Ready)).then_some(child)
+        (child.recv_unnumbered() == Some(Reply::Ready)).then_some(child)
     }
 
     /// 1 行を送る（改行は呼び出し側が付ける）。送れなければ `false`。
@@ -452,12 +439,16 @@ impl HostProc {
         sent
     }
 
-    pub fn send(&mut self, op: &Op) -> bool {
-        self.send_line(op.line().expose())
+    /// 次の番号を振って送る。送れなければ `None`。
+    pub fn send(&mut self, op: &Op) -> Option<u32> {
+        let number = self.last + 1;
+        self.last = number;
+        self.open.insert(number);
+        self.send_line(op.line(number).expose()).then_some(number)
     }
 
-    /// 次の応答。時間切れ・子の終了・読めない応答は比較不能（`None`）。
-    pub fn recv(&mut self) -> Option<Reply> {
+    /// 次の 1 行をそのまま読む。番号を対応づけないので、生の行を送る試験が使う。
+    pub fn recv_raw(&mut self) -> Option<(Option<u32>, Reply)> {
         if self.broken {
             return None;
         }
@@ -465,21 +456,82 @@ impl HostProc {
             .replies
             .recv_timeout(WAIT)
             .ok()
-            .and_then(|word| Reply::parse(&word));
+            .and_then(|body| parse_reply(&body));
         self.broken = reply.is_none();
         reply
     }
 
-    /// まだ応答が届いていないか（子が生きている間の確認）。応答か切断を受け取ったら、以後は比較不能にする。
-    pub fn no_reply_yet(&mut self) -> bool {
-        let empty = matches!(self.replies.try_recv(), Err(TryRecvError::Empty));
-        self.broken |= !empty;
-        empty
+    /// 届いた応答を控える。送っていない番号と 2 つ目の応答は比較不能。
+    fn keep(&mut self, number: Option<u32>, reply: Reply) {
+        match number {
+            None => self.unnumbered.push_back(reply),
+            Some(n) if self.open.remove(&n) => {
+                self.order.push(n);
+                self.stash.insert(n, reply);
+            }
+            Some(_) => self.broken = true,
+        }
+    }
+
+    /// `number` の応答。時間切れ・子の終了・読めない応答は比較不能（`None`）。
+    pub fn recv_for(&mut self, number: u32) -> Option<Reply> {
+        loop {
+            if self.broken {
+                return None;
+            }
+            if let Some(reply) = self.stash.remove(&number) {
+                return Some(reply);
+            }
+            if !self.open.contains(&number) {
+                self.broken = true;
+                return None;
+            }
+            let (n, reply) = self.recv_raw()?;
+            self.keep(n, reply);
+        }
+    }
+
+    /// 次の番号の無い応答。
+    pub fn recv_unnumbered(&mut self) -> Option<Reply> {
+        loop {
+            if self.broken {
+                return None;
+            }
+            if let Some(reply) = self.unnumbered.pop_front() {
+                return Some(reply);
+            }
+            let (n, reply) = self.recv_raw()?;
+            self.keep(n, reply);
+        }
+    }
+
+    /// `number` の応答がまだ届いていないか（子が生きている間の確認）。
+    pub fn no_reply_yet(&mut self, number: u32) -> bool {
+        loop {
+            match self.replies.try_recv() {
+                Ok(body) => match parse_reply(&body) {
+                    Some((n, reply)) => self.keep(n, reply),
+                    None => self.broken = true,
+                },
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.broken = true;
+                    break;
+                }
+            }
+        }
+        !self.broken && self.open.contains(&number)
+    }
+
+    /// 番号つきの応答が届いた順。
+    pub fn arrival_order(&self) -> &[u32] {
+        &self.order
     }
 
     /// 要求を送って応答を待つ。
     pub fn call(&mut self, op: &Op) -> Option<Reply> {
-        if self.send(op) { self.recv() } else { None }
+        let number = self.send(op)?;
+        self.recv_for(number)
     }
 
     /// stdin を閉じて終了を待つ。上限までに終わらなければ `None`。

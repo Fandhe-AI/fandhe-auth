@@ -1,7 +1,7 @@
 # TASK-716 最小の組込み先の、進行中の流れを待つ停止の記録（#8208）
 
 型の名前・形・置き場は仮称で、Claude の案（人の確認待ち）。結果は〔仮想〕〔モック〕で、`AVLB-33`・`LIB-4`〜`LIB-7` を確定にしない（`ACPT-7`・`CG-2`）。
-前提の案は [task-716-harness-wiring.md](task-716-harness-wiring.md) の「型の変更の候補」。子プロセスと接続のプールの順（#8209）は扱わない。
+前提の案は [task-716-harness-wiring.md](task-716-harness-wiring.md) の「型の変更の候補」。子プロセスと接続のプールの順は、下の「子プロセスと DB 版（#8209）」。
 
 ## 形
 
@@ -49,3 +49,47 @@
 次は人の確認待ち: `AcceptedFlow`・`Draining`・`Stopping`・`DrainTimedOut`・各口の名前と形、時間切れで `Draining` のままにすること、上限の指定が無い `HostComponent` が待たずに失敗にすること。
 
 人の判定: 未記入。
+
+## 子プロセスと DB 版（#8209）
+
+`adapter-pg` の試験だけの変更。行の形・操作名・型の名前は仮称で、Claude の案（人の確認待ち）。
+
+### 形
+
+| 対象 | 振る舞い |
+| --- | --- |
+| 行 | `mh-req <番号> <操作名> [値...]` と `mh-res <番号> <語>`。番号は増える。番号が読めない・増えない行は `mh-res - bad` |
+| 子 | 行の順に `accept_shared` し、流れは別のスレッドで処理して、応答を書いてから手放す |
+| `host.stop <ミリ秒>` | 次の行を読む前に受付を閉じ、別のスレッドで待つ。`ok` はプールを閉じた後。待ち切れなければ閉じずに `timed-out` |
+| stdin の終わり | 受付中なら 10 秒を上限に待って閉じる。打ち切り済み・時間切れは閉じずに非 0 で終わる |
+| `flow.park`・`flow.release` | 流れを途中に置く試験の子だけの操作。`crates/*/src/` に口は無い |
+| プールを閉じる順 | `PgHostStores::close` の doc と `drain_then_close`。停止の `Ok` の後に閉じる |
+
+待ち切れなかった操作は、反映されたか不明として扱い、合格に数えない（`AUDB-28`）。
+
+### 試験と変異
+
+試験は `tests/minimal_host_drain_pg.rs`（子の入口を除き、メモリ版 4 件・DB 版 4 件）と `tests/minimal_host_restart_pg.rs`。
+DB 版は `make it-db` が CI で流れないので、手元で流す。くり返し 5 回と停止の上限は試験の値。
+変異を 1 つずつ入れ、`minimal_host_drain_pg` を `--include-ignored` で流して戻した（コミットしていない）。
+
+| 変異 | 失敗した試験 |
+| --- | --- |
+| 停止を待たない（上限 0） | 4 件（待つ停止のメモリ版、交換・回転の再起動、閉じる順） |
+| 待つ前にプールを閉じる | 2 件（閉じる順、打ち切り） |
+| 停止中も受け付ける（`drain.rs` の受付を変える） | 4 件（待つ停止のメモリ版、交換・回転の再起動、閉じる順） |
+| 打ち切りを `ok` で返す | 2 件（打ち切りのメモリ版・DB 版） |
+| 応答を書く前に受付の値を手放す（間に `yield_now`） | 時々（メモリ版を 100 回流して 11 回） |
+
+表の最後の順序は確実には落ちないので、コードのレビューでも保つ。
+
+2026-12-28 の手元の結果（base `44f109e1f` に本変更を足した作業ツリー。`cargo test -p fandhe-auth-adapter-pg --locked --test <名前> -- --include-ignored`）:
+`minimal_host_drain_pg` 10 件（続けて 5 回も失敗なし）・`minimal_host_restart_pg` 12 件・`minimal_host_pg` 2 件・`minimal_host_fault_pg` 6 件・
+`issuance_resend_pg` 5 件・`issuance_sigkill_pg` 3 件・`issuance_sigterm_pg` 3 件・`outbox_stop_restart_pg` 2 件が全て通過（件数は子の入口を含む）。
+Docker なしの `minimal_host_drain_pg`・`minimal_host_restart_pg` は 20 回続けて失敗なし。
+
+### 限界・人の確認
+
+- 本物の `SIGTERM` の受け取り・HTTP の受付・outbox の送出の途中を待つ停止・複数の子の同時の停止は扱わない。
+- 打ち切りの後の再送は成否を決めつけず、発行が 1 件で二重が 0 件であることだけを見る。
+- 人の確認待ち: 行の形・操作名・`timed-out` の語、`flow.park`・`flow.release`、`ChildStores`・`drain_then_close` の名前、打ち切った子を非 0 で終わらせること、くり返しの回数と上限の値。
