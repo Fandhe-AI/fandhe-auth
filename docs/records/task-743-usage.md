@@ -24,7 +24,7 @@
 | 関連 | #7168 | #8178 | 完了の入口（`external_login/complete.rs`） |
 | 関連 | #7788 の一部 | #8185 | 接続の必須項目と OAuth 2.0 の照合 |
 
-`external_login/` と `external_assertion/` は `crates/core/src/` の下。各段の実行結果と読みは、TASK-743 の `-method-check-table` の記録と `-registration-check` の記録にある。
+`external_login/` と `external_assertion/` は `crates/core/src/` の下。各段の実行結果と読みは、TASK-743 の `-method-check-table` の記録と `-registration-check` の記録にある。9/10 の試験の内訳は、#8195 が入ると `docs/records/t743-negative-tests.md` に移る。
 
 ## 3. 今使えるもの
 
@@ -56,6 +56,7 @@ Plugin の作者と組込み先が使える公開のもの:
 注意:
 
 - `report.core_version()` をそのまま渡すと版の照合にならない。
+- `assert_clean_for` が比べるのは、契約の版・本体の版・Plugin の ID・方式の 4 項目だけ。Plugin の crate の版・subject の出所・能力は見ないので、別の版の Plugin の報告でも 4 項目が合えば通る。
 - 本体の登録の口は合否を見ない。失敗したら登録しないのは呼び出し側。
 - 見るケースが無い行は失敗にならない（一覧は `-method-check-table` の記録の 7/10）。合格は行を満たしたことではない。
 - 方式の組が 0 件の SAML は必ず失敗し、`PluginRegistry::register` も拒否する。
@@ -70,12 +71,13 @@ Plugin の作者と組込み先が使える公開のもの:
 
 - `own_issuers` は自社の発行者と、その許可リストの値を合わせた並び。空か、空白の要素を含むと方式によらず拒否する（`PLG-29`）。
 - 同じ接続 ID の 2 回目の登録は拒否し、集合を変えない。上書き・削除の口は無い。登録簿はメモリ上だけ。
+- `identity_namespace` は登録の後に変えない。外部の利用者を見分ける鍵の一部なので、変えると同じ人が別人として扱われる。変更を見つける仕組みはまだ無い（#7788）。
 
 方式ごとの項目の正は `method_check.rs` の表。違いの要点は次のとおり。
 
 | 方式 | 固有の登録の項目の特徴 |
 |---|---|
-| OIDC | `issuer`・`jwks_uri` が要る。ID トークンの署名方式は `RS256`・`ES256` から 1 つ（`D-2026-12-19-6`）。認可の宛先と戻り先が要る |
+| OIDC | `issuer`・`jwks_uri` が要る。ID トークンの署名方式は `RS256`・`ES256` から 1 つ（`D-2026-12-19-6`）。認可の宛先と戻り先が要る。`token_endpoint` も要る（固有の行は無く、宛先の許可リストの行で確かめる） |
 | OAuth 2.0 | 署名方式は求めない。`identity_namespace`・取得元・token と userinfo の宛先・認可の宛先・戻り先が要る |
 | SAML | 署名方式の候補が空で、登録は常に拒否（`D-2026-12-19-12`） |
 
@@ -87,7 +89,7 @@ Plugin の作者と組込み先が使える公開のもの:
 |---|---|
 | `bound` | ブラウザとの結び付けを確かめた印 |
 | `active` | 接続が有効だと確かめた印。`bound` と同じ流れに限る |
-| `exchanged` | コード交換の印。渡すなら同じ流れに限る。OAuth 2.0 は必須 |
+| `exchanged` | コード交換の印。渡すなら同じ流れに限る。OAuth 2.0 は必須。**印は Plugin の結果と結び付いていない**（9 章の限界） |
 | `nonce_port`・`connections`・`plugins`・`assertion` | `nonce` の照合の口、開始と同じ登録簿、記述子、Plugin の結果 |
 
 通ると印 `EvidenceMatched` が返る。**完了の入口は交換の印を渡さないので、入口を通した OAuth 2.0 は今は `EvidenceMissing` で拒否する**（#7788）。
@@ -152,17 +154,19 @@ Plugin の作者と組込み先が使える公開のもの:
 |---|---|---|
 | `external_assertion/untrusted.rs`・`minimal-host/src/mock_plugin.rs`（2） | Plugin の口と検証済みの印の受け渡し | #7788 |
 | `external_login/oidc_strength.rs`・`saml_strength.rs`（2） | 強度の判定に渡す欄 | #8018（値と結線） |
-| `external_assertion.rs`（1） | 確かめられないものを「不明」と表す欄 | 未起票（案） |
-| `external_login.rs`・`external_login/registration.rs`（2） | `RegisteredConnection::new`・`ExternalRegistration::new` の置き換え | 未起票（案） |
-| `plugin-oidc` の `id_token.rs`（4）・`jwks.rs`（3）・`token_exchange.rs`（1） | 設定の型を検査済みの接続から作る形（候補の絞り込み・本文の長さの上限を含む） | 未起票（案） |
-| `plugin-oidc` の `lib.rs`（1） | 署名方式の候補（G10）の `plugin-oidc` の側 | 未起票（案） |
-| `plugin-oidc` の `signature.rs`（1） | JWKS の鍵の件数の上限 | 未起票（案） |
+| `external_assertion.rs`（1） | 確かめられないものを「不明」と表す欄 | #8203 |
+| `external_login.rs`・`external_login/registration.rs`（2） | `RegisteredConnection::new`・`ExternalRegistration::new` の置き換え | #8201 |
+| `plugin-oidc` の `id_token.rs`（4）・`jwks.rs`（3）・`token_exchange.rs`（1） | 設定の型を検査済みの接続から作る形（候補の絞り込み・本文の長さの上限を含む） | #8202 |
+| `plugin-oidc` の `lib.rs`（1） | 署名方式の候補（G10）の `plugin-oidc` の側 | #8202 |
+| `plugin-oidc` の `signature.rs`（1） | JWKS の鍵の件数の上限 | #8202 |
 
 印の無い残り:
 
 | 内容 | 追跡先 |
 |---|---|
-| Plugin の型の公開、交換の印の結線、認可の宛先と戻り先の利用 | #7788 |
+| Plugin の型の公開、交換の印の結線、登録した認可の宛先と戻り先の利用（開始の URL の照合は #8199、コード交換での利用はその後） | #7788 |
+| 交換の印と Plugin の結果を同じ 1 回の呼び出しから得ること | #7788 |
+| 登録の後の `identity_namespace` の変更の検出 | #7788 |
 | 開始から完了までの通し | #7844 |
 | 開始と完了の入口を公開する形 | #7917 |
 | 分類を監査に残す | #5524 |
@@ -171,10 +175,11 @@ Plugin の作者と組込み先が使える公開のもの:
 | 接続の無効化の経路 | #5537 |
 | 組込み先への求め方 | #5240 |
 | 人のセキュリティレビュー（未実施） | `TASK-83` |
-| 接続の登録・有効化の公開 API、保存先から読み直した接続の再検査と登録後の変更の検出、`PLG-41` の操作 (2) | 未起票（案） |
-| `PLG-43` (3) の OAuth の根拠を OIDC の強度の経路へ渡す例の、経路の件数分は未実施（照合の拒否と、単発の `plg_13_method_swap_does_not_raise` だけ。`-registration-check` の記録の 9/10） | 未起票（案） |
+| 接続の登録・有効化の公開 API、保存先から読み直した接続の再検査 | #8201 |
+| `PLG-41` の操作 (2) | #8203 |
+| `PLG-43` (3) の OAuth の根拠を OIDC の強度の経路へ渡す例の、経路の件数分は未実施（照合の拒否と、単発の `plg_13_method_swap_does_not_raise` だけ。`-registration-check` の記録の 9/10） | #8203 |
 
-限界: 同じプロセスの Plugin が偽の観測値を作ることは防げない（`PLG-22`）。開始と別の登録簿を完了に渡すことは、呼び出し元の責務。
+限界: 同じプロセスの Plugin が偽の観測値を作ることは防げない（`PLG-22`）。開始と別の登録簿を完了に渡すことは、呼び出し元の責務。交換の印が示すのは「同じ流れでコードの交換が受け付けられたこと」だけで、同じ接続の別の流れの Plugin の結果を渡しても、OAuth 2.0 では照合を通りうる。入口を公開する前と、OAuth 2.0 の完了を開ける前に塞ぐ（#7788）。
 
 ## 10. 結果（新規に実行）
 
@@ -195,4 +200,4 @@ base に、`method_check.rs` の module の doc の 1 行の変更を加えた�
 
 模擬の組込み先の結果〔仮想〕〔モック〕: 合格した模擬 Plugin は登録に進み、失敗を握りつぶす版と、4 項目のどれかが合わない報告は登録に進まなかった。判定の欄: （空欄。人が記録する）
 
-本段は実装を専門の subagent へ委譲する手段が無く、実装者が行った。セキュリティの確認は自己確認だけで、`security-auditor` の監査は未実施。
+本段は実装を専門の subagent へ委譲する手段が無く、実装者が行った。その後、`security-auditor` の監査（AI による一次監査。安全の確定ではない。`CG-2`）を `b4aab312` に対して行い、この文書の分は高 0・中 0・低 4 で、低は直した。以前からの中 2 件（どちらも #7788。9 章の限界と `identity_namespace` の行）は残り、この文書は悪化させていない。人のセキュリティレビューは未実施（`TASK-83`）。
