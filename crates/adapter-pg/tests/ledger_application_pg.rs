@@ -938,3 +938,26 @@ async fn audb70_only_an_automatic_mark_is_accepted() {
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 0);
     assert_eq!(number(&env.admin, STATE_ROWS).await, 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb68_marks_do_not_stop_the_reapplication_of_later_records() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let revocation = record(
+        2,
+        LedgerChange::credential_removal(CredentialId::new(vec![1]).expect("credential")),
+    );
+    let deletion = record(4, LedgerChange::principal_deletion(principal()));
+    let mixed = batch(0, vec![mark(1), revocation, mark(3), deletion]);
+    // 同じ並びの 2 回目も同じ結果になる。
+    for _ in 0..2 {
+        let report = store.reapply_ledger_records(&mixed).await.expect("reapply");
+        assert!(report.skipped_without_actor().is_empty());
+        assert_eq!(applied(&store).await, 4);
+        assert_eq!(number(&env.admin, APPLIED_COUNT).await, 4);
+        // 状態の行は失効と削除の分だけ。
+        assert_eq!(number(&env.admin, STATE_ROWS).await, 2);
+    }
+}
