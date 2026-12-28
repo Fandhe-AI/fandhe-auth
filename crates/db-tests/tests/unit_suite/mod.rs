@@ -66,6 +66,7 @@ use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeInterleavedReissu
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordCounts;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordReadBack;
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
+use fandhe_auth_db_tests::contract::recovery_flow::HeldStartOutcome;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterleavedStart;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedComplete;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedStart;
@@ -316,6 +317,14 @@ impl RecoveryFlowInterleavedStart for Unit {
         _: Recorded<RecoveryStart>,
         _: InterleavedOperation<'a>,
     ) -> impl Future<Output = Result<InterleavedOutcome<()>, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn start_recovery_held_before_consume<'a>(
+        &'a self,
+        _: Recorded<RecoveryStart>,
+        _: InterleavedOperation<'a>,
+    ) -> impl Future<Output = Result<HeldStartOutcome, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
 }

@@ -19,6 +19,7 @@ use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::task::{Context, Poll, Waker};
 
 mod recovery_flow_start_side;
@@ -98,6 +99,26 @@ enum Mode {
     RecordOnRejectedRetry,
     /// 再発行が旧い組を失効させない。
     KeepOldCodesOnReissue,
+    /// 再発行で失効したコードの開始だけ、別の種類の拒否を返す。
+    DistinctRevokedRejection,
+    /// 同時の開始と最初の再発行が何も書かず `Retryable` を返す（正しい実装）。
+    RetryableUnderContention,
+    /// 同時の開始が、書いてから `Retryable` を返す。
+    WriteThenRetryableUnderContention,
+    /// 拒否する開始が変更の記録だけを残す。
+    RecordOnRejectedStart,
+    /// 準備で入れたコードの開始の拒否だけ、別の種類を返す。
+    DistinctLoserRejection,
+    /// 再発行が使用済みの行も含めて旧い行を全部消す。
+    DeleteOldCodesOnReissue,
+    /// 開始を本人のロックで直列にする（正しい実装）。挟んだ操作は開始の後になる。
+    LockSerialized,
+    /// 消費の直前の口でだけ確認と消費が分かれ、消費は使用済みでないことだけを条件にする。
+    SplitConsumedOnlyInPort,
+    /// 再発行が未使用の行を消し、確認と消費が分かれ、消費が 0 行でも復旧セッションを作る。
+    DeleteUnusedSplitWithoutRow,
+    /// 再発行が未使用の旧い行だけを消し、使用済みの行を残す（正しい実装）。
+    DeleteUnusedOldCodesOnReissue,
     /// 割り込みの口が、書き込みの後に操作を流す。
     IneffectiveInterleave,
     /// 割り込みの口が契約の操作を呼ばず常に拒否する。
@@ -143,6 +164,8 @@ struct Counts {
 struct Fake {
     mode: Mode,
     state: Mutex<HashMap<Vec<u8>, Counts>>,
+    retryable_starts: AtomicUsize,
+    reissue_refused: AtomicBool,
 }
 
 impl Fake {
@@ -150,6 +173,8 @@ impl Fake {
         Self {
             mode,
             state: Mutex::new(HashMap::new()),
+            retryable_starts: AtomicUsize::new(recovery_flow_start_side::RETRYABLE_STARTS),
+            reissue_refused: AtomicBool::new(false),
         }
     }
 
@@ -300,7 +325,16 @@ impl Fake {
         }
         let c = all.entry(key).or_default();
         let known = holds(c);
-        if !known && self.mode != Mode::ReuseConsumedCode {
+        if self.mode == Mode::DistinctRevokedRejection
+            && c.revoked_digests
+                .iter()
+                .any(|(i, d)| *i == code_id && *d == secret)
+        {
+            return Err(StoreError::Rejected(Rejection::Expired));
+        }
+        // 使い回すのは準備で入れたコード（3 バイト目が 3）だけで、未投入のコードは拒否する。
+        let reuses = self.mode == Mode::ReuseConsumedCode && code_id[2] == 3;
+        if !known && !reuses {
             return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
         }
         let mut work = c.clone();
@@ -869,10 +903,12 @@ fn start_ignoring_principal_is_detected() {
 
 fn start_race_table(mode: Mode) -> TableRun {
     let r = run_table(mode, contract::recovery_flow::start_race_cases::<Fake>);
-    assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 5, "0 件や欠けを合格と読まない（AUDB-6）");
     r
 }
 
+const HELD_REISSUE: &str = "LIFE-28/start-held-reissue";
+const HELD_START: &str = "LIFE-24/start-held-start";
 const VS_REISSUE: &str = "LIFE-28/start-vs-reissue";
 const WITH_REISSUE: &str = "LIFE-28/start-interleaved-reissue";
 const WITH_START: &str = "LIFE-24/start-interleaved-start";
@@ -884,6 +920,7 @@ fn correct_start_stores_pass_the_race_tables() {
         Mode::Correct,
         Mode::CheckThenConditional,
         Mode::RetryableBeforeWrite,
+        Mode::LockSerialized,
     ] {
         assert_eq!(failed_ids(&start_race_table(mode)), Vec::<&str>::new());
         assert_eq!(failed_ids(&race_table(mode)), Vec::<&str>::new());
@@ -896,7 +933,16 @@ fn unconditional_update_after_the_check_is_detected() {
     let r = race_table(Mode::CheckThenUnconditional);
     assert!(why(&r, SAME_CODE).contains("success_count"));
     let r = start_race_table(Mode::CheckThenUnconditional);
-    assert_eq!(failed_ids(&r), vec![VS_REISSUE, WITH_REISSUE, WITH_START]);
+    assert_eq!(
+        failed_ids(&r),
+        vec![
+            VS_REISSUE,
+            WITH_REISSUE,
+            WITH_START,
+            HELD_REISSUE,
+            HELD_START
+        ]
+    );
 }
 
 /// 失効を見ない書き込みは、同時のケースの失効の件数だけが落とす（ほかの照合は通る）。
@@ -910,13 +956,18 @@ fn write_ignoring_revocation_is_detected_by_the_revoked_count() {
     assert!(why(&r, VS_REISSUE).ends_with("unexpected state: revoked_codes"));
 }
 
-/// 割り込みの 2 件だけが落とす実装（64 並列と既存の表は通る）。
+/// 割り込みの 4 件だけが落とす実装（64 並列と既存の表は通る）。
 #[test]
 fn split_only_between_check_and_write_is_detected_by_interleaving() {
     assert!(failed_ids(&race_table(Mode::SplitOnlyInPort)).is_empty());
     assert!(failed_ids(&start_table(Mode::SplitOnlyInPort)).is_empty());
     let r = start_race_table(Mode::SplitOnlyInPort);
-    assert_eq!(failed_ids(&r), vec![WITH_REISSUE, WITH_START]);
+    assert_eq!(
+        failed_ids(&r),
+        vec![WITH_REISSUE, WITH_START, HELD_REISSUE, HELD_START]
+    );
+    assert!(why(&r, HELD_REISSUE).contains("check and consume are split"));
+    assert!(why(&r, HELD_START).contains("check and consume are split"));
     assert!(why(&r, WITH_REISSUE).contains("old code not rejected"));
     assert!(why(&r, WITH_START).contains("same code not rejected"));
 }
@@ -924,7 +975,10 @@ fn split_only_between_check_and_write_is_detected_by_interleaving() {
 #[test]
 fn write_before_retryable_is_detected() {
     let r = start_race_table(Mode::WriteThenRetryable);
-    assert_eq!(failed_ids(&r), vec![WITH_REISSUE, WITH_START]);
+    assert_eq!(
+        failed_ids(&r),
+        vec![WITH_REISSUE, WITH_START, HELD_REISSUE, HELD_START]
+    );
     assert!(why(&r, WITH_REISSUE).contains("state_changed by retryable"));
 }
 
@@ -939,7 +993,82 @@ fn record_written_by_a_rejected_retry_is_detected() {
 #[test]
 fn reissue_keeping_old_codes_is_detected() {
     let r = start_race_table(Mode::KeepOldCodesOnReissue);
-    assert_eq!(failed_ids(&r), vec![VS_REISSUE, WITH_REISSUE]);
+    assert_eq!(failed_ids(&r), vec![VS_REISSUE, WITH_REISSUE, HELD_REISSUE]);
+}
+
+/// 失効したコードだけ拒否の種類が違う実装（`LIFE-28`・`THRT-25`）。ほかの表は通る。
+#[test]
+fn distinct_rejection_for_revoked_codes_is_detected() {
+    let mode = Mode::DistinctRevokedRejection;
+    assert!(failed_ids(&race_table(mode)).is_empty());
+    assert!(failed_ids(&start_table(mode)).is_empty());
+    let r = start_race_table(mode);
+    assert_eq!(failed_ids(&r), vec![VS_REISSUE, WITH_REISSUE, HELD_REISSUE]);
+    for id in [VS_REISSUE, WITH_REISSUE, HELD_REISSUE] {
+        assert!(why(&r, id).contains("differs"));
+    }
+}
+
+/// 競合で `Retryable` を返す実装は、呼び直して合格する。
+#[test]
+fn retryable_under_contention_passes_the_race_tables() {
+    let mode = Mode::RetryableUnderContention;
+    assert_eq!(failed_ids(&start_race_table(mode)), Vec::<&str>::new());
+    assert!(!failed_ids(&race_table(mode)).contains(&SAME_CODE));
+}
+
+/// 競合で負けた開始が記録を残すか、別の拒否を返す実装（`THRT-25`・`LIFE-24`）。
+#[test]
+fn losers_that_record_or_reject_differently_are_detected() {
+    for (mode, reason) in [
+        (Mode::RecordOnRejectedStart, "record"),
+        (Mode::DistinctLoserRejection, "differs"),
+    ] {
+        assert!(why(&race_table(mode), SAME_CODE).contains(reason));
+        let r = start_race_table(mode);
+        for id in [VS_REISSUE, WITH_REISSUE, WITH_START] {
+            assert!(why(&r, id).contains(reason));
+        }
+    }
+}
+
+#[test]
+fn write_before_retryable_under_contention_is_detected() {
+    let mode = Mode::WriteThenRetryableUnderContention;
+    assert!(why(&race_table(mode), SAME_CODE).contains("success_count"));
+    assert!(why(&start_race_table(mode), VS_REISSUE).contains("active_recovery_sessions"));
+}
+
+/// 未使用の旧い行を消す保存先は合格する（`LIFE-28` の期待は受理 0 件）。
+#[test]
+fn deleting_unused_old_rows_on_reissue_passes() {
+    let r = start_race_table(Mode::DeleteUnusedOldCodesOnReissue);
+    assert_eq!(failed_ids(&r), Vec::<&str>::new());
+}
+
+/// 再発行は消費済みの行を変えない契約なので、使用済みの行まで消す保存先は不合格。
+#[test]
+fn deleting_used_rows_on_reissue_is_detected() {
+    let r = start_race_table(Mode::DeleteOldCodesOnReissue);
+    assert!(why(&r, VS_REISSUE).contains("consumed_codes"));
+    assert!(why(&r, HELD_REISSUE).contains("consumed_codes"));
+}
+
+/// 確認と消費を分け、後の消費が失効を見ない形は、消費の直前で止める表だけが落とす。
+#[test]
+fn split_consume_ignoring_revocation_is_detected_only_by_the_held_start() {
+    let mode = Mode::SplitConsumedOnlyInPort;
+    assert!(failed_ids(&race_table(mode)).is_empty());
+    assert!(failed_ids(&start_table(mode)).is_empty());
+    let r = start_race_table(mode);
+    assert_eq!(failed_ids(&r), vec![HELD_REISSUE]);
+    assert!(why(&r, HELD_REISSUE).contains("check and consume are split"));
+
+    // 消費が 0 行でもセッションを作る形は、同じコードの別の開始でも落ちる。
+    let r = start_race_table(Mode::DeleteUnusedSplitWithoutRow);
+    assert_eq!(failed_ids(&r), vec![HELD_REISSUE, HELD_START]);
+    assert!(why(&r, HELD_REISSUE).contains("check and consume are split"));
+    assert!(why(&r, HELD_START).contains("check and consume are split"));
 }
 
 #[test]

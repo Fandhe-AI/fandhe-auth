@@ -3,9 +3,11 @@
 //! 契約ケースは戻り値と読み返しだけを見る。試験の数値は要件の値ではない。失敗の理由に ID・秘密部の値を出さない（SECR-23〜27）。
 
 mod common;
+mod consume_gate;
 
 use common::acting_change::install_code_gate;
 use common::recovery_acting::delegate_session_store;
+use consume_gate::{drive_before_consume, install_consume_gate};
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRecoveryCodeStore, PgRecoveryFlowStore, PgRevocationStore, PgSessionStore,
     RecoveryFault, RecoveryStartFault, install_recovery_flow_schema,
@@ -20,9 +22,10 @@ use fandhe_auth_db_tests::contract::{
     self,
     acting_change::{InterleavedOperation, InterleavedOutcome},
     recovery_flow::{
-        CompleteInjection, RecoveryFlowInterleavedStart, RecoveryFlowInterruptedComplete,
-        RecoveryFlowInterruptedStart, RecoveryFlowReadBack, RecoveryFlowSeed,
-        RecoveryFlowUnscopedSessionSeed, RecoveryObservation, RecoverySeedPlan, StartInjection,
+        CompleteInjection, HeldStartOutcome, RecoveryFlowInterleavedStart,
+        RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart, RecoveryFlowReadBack,
+        RecoveryFlowSeed, RecoveryFlowUnscopedSessionSeed, RecoveryObservation, RecoverySeedPlan,
+        StartInjection,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -202,6 +205,21 @@ impl RecoveryFlowInterleavedStart for Store {
         let write = self.inner.start_recovery(start);
         common::acting_change::drive(&self.pool, change, write).await
     }
+
+    async fn start_recovery_held_before_consume<'a>(
+        &'a self,
+        start: Recorded<RecoveryStart>,
+        operation: InterleavedOperation<'a>,
+    ) -> Result<HeldStartOutcome, StoreError> {
+        let write = self.inner.start_recovery(start);
+        let (start, operation, operation_committed_first) =
+            drive_before_consume(&self.pool, write, operation).await;
+        Ok(HeldStartOutcome {
+            start,
+            operation,
+            operation_committed_first,
+        })
+    }
 }
 
 const VALID: &str = "SELECT count(*) FROM credentials c WHERE c.principal_id = $1 AND NOT EXISTS (SELECT 1 FROM credential_revocations r WHERE r.credential_id = c.credential_id)";
@@ -275,6 +293,7 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
     install_recovery_flow_schema(&pool).await.expect("schema");
 
     install_code_gate(&pool).await;
+    install_consume_gate(&pool).await;
 
     let mut ids: Vec<&'static str> = Vec::new();
     let tables: [(usize, Vec<_>); 4] = [
@@ -367,7 +386,7 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
             eprintln!("case {} failed: {f}", o.id());
         }
     }
-    assert_eq!((report.executed(), report.failed()), (3, 0));
+    assert_eq!((report.executed(), report.failed()), (5, 0));
 
     // 全ケースの後に、旧い passkey を消したのに有効な passkey が無い本人が残っていない。
     let locked: i64 = sqlx::query_scalar(LOCKED_OUT)

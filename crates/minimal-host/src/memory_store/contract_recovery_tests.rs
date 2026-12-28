@@ -120,6 +120,20 @@ impl recovery_flow::RecoveryFlowInterleavedStart for MemoryStore {
             outcome: self.start_recovery(start).await,
         })
     }
+
+    /// 確認と消費を分けて止められないので、原子的な操作の直前で止める（操作が先に確定する）。
+    async fn start_recovery_held_before_consume<'a>(
+        &'a self,
+        start: Recorded<RecoveryStart>,
+        operation: InterleavedOperation<'a>,
+    ) -> Result<recovery_flow::HeldStartOutcome, StoreError> {
+        let operated = operation.await;
+        Ok(recovery_flow::HeldStartOutcome {
+            start: self.start_recovery(start).await,
+            operation: operated,
+            operation_committed_first: true,
+        })
+    }
 }
 
 impl recovery_flow::RecoveryFlowReadBack for MemoryStore {
@@ -476,7 +490,7 @@ fn audb_54_recovery_race() {
 #[test]
 fn life_28_recovery_start_race() {
     let table = recovery_flow::start_race_cases();
-    assert_eq!(table.len(), 3);
+    assert_eq!(table.len(), 5);
     run_table(table);
 }
 

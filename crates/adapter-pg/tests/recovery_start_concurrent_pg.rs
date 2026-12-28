@@ -6,12 +6,14 @@
 //! 失敗の表示は件数と本人の番号だけで、ID・秘密部の値を出さない（`SECR-23`）。
 
 mod common;
+mod consume_gate;
 
 use std::sync::Arc;
 
 use common::acting_change::drive_write_first;
 use common::rand_secret;
 use common::recovery_acting::standard_session;
+use consume_gate::{drive_before_consume, install_consume_gate};
 use fandhe_auth_adapter_pg::{
     PgRecoveryCodeStore, PgRecoveryFlowStore, install_recovery_flow_schema, install_session_schema,
 };
@@ -401,6 +403,49 @@ async fn an_uncommitted_start_holds_back_a_reissue_and_a_same_code_start() {
     let operation: InterleavedOperation<'_> = Box::pin(start(&flow, code.presented_by(2)));
     let (first, second) = drive_write_first(&pool, START_GATE, write, operation).await;
     assert!(first == Ok(()) && second == REJECTED);
+    assert!(used_and_sessions_of(&pool, 2).await == (1, 1));
+    running.stop().expect("stops");
+}
+
+// AUDB-2・LIFE-28: 確認を終えて消費の前にある開始より先に、再発行・同じコードの開始が確定したら、開始は拒否される。
+// 上の門は消費の後にあり、確認と消費を分けた実装の窓を通らない。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn a_start_that_has_not_consumed_yet_is_not_overtaken() {
+    let (running, pool) = setup().await;
+    install_session_schema(&pool).await.expect("session schema");
+    let old = seed(&pool, 2).await;
+    let flow = PgRecoveryFlowStore::new(pool.clone());
+    install_consume_gate(&pool).await;
+
+    let current = standard_session(&pool, &pid(1)).await;
+    let new = replacement_of_1();
+    let write = start(&flow, old[0].presented_by(1));
+    let operation: InterleavedOperation<'_> = Box::pin(reissue(&pool, current, &new));
+    let (started, reissued, overtaken) = drive_before_consume(&pool, write, operation).await;
+    assert!(reissued == Ok(()));
+    let used = used_and_sessions_of(&pool, 1).await;
+    if overtaken {
+        assert!(
+            started == REJECTED && used == (0, 0),
+            "consumed after a committed reissue: check and consume are split"
+        );
+    } else {
+        assert!(started == Ok(()) && used == (1, 1));
+    }
+
+    let code = &old[usize::from(CODES)];
+    let write = start(&flow, code.presented_by(2));
+    let operation: InterleavedOperation<'_> = Box::pin(start(&flow, code.presented_by(2)));
+    let (first, second, overtaken) = drive_before_consume(&pool, write, operation).await;
+    if overtaken {
+        assert!(
+            first == REJECTED && second == Ok(()),
+            "same code accepted twice: check and consume are split"
+        );
+    } else {
+        assert!(first == Ok(()) && second == REJECTED);
+    }
     assert!(used_and_sessions_of(&pool, 2).await == (1, 1));
     running.stop().expect("stops");
 }

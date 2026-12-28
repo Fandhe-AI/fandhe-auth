@@ -33,7 +33,7 @@ pub use race::race_cases;
 pub use rejection::rejection_cases;
 pub use session_condition::session_condition_cases;
 pub use start::{RecoveryFlowInterruptedStart, StartInjection, start_cases};
-pub use start_race::{RecoveryFlowInterleavedStart, start_race_cases};
+pub use start_race::{HeldStartOutcome, RecoveryFlowInterleavedStart, start_race_cases};
 pub use started_scope::started_session_scope_cases;
 pub use unscoped_session::{RecoveryFlowUnscopedSessionSeed, unscoped_session_cases};
 
@@ -142,7 +142,7 @@ pub struct RecoveryObservation {
     pub unused_codes: usize,
     /// 使用済みのコード。
     pub consumed_codes: usize,
-    /// 失効したコード。
+    /// 失効したコード。使用済みの行に失効の印があれば、それも数える。
     pub revoked_codes: usize,
     /// 失効していない復旧セッションでない本人のセッション。
     pub active_other_sessions: usize,
@@ -378,6 +378,35 @@ impl RecoveryFlowFixture {
             at_ms,
         )?))
     }
+}
+
+/// 存在しないコードの開始の拒否。ほかの使えないコードと、競合で負けた開始の拒否の基準にする（THRT-25）。
+async fn unknown_code_rejection<S: RecoveryFlowStore>(
+    store: &S,
+    fx: &RecoveryFlowFixture,
+    label: &str,
+) -> Result<Result<(), StoreError>, String> {
+    let code = PresentedRecoveryCode::new(
+        fx.principal().ok_or("principal")?,
+        RecoveryCodeId::new(fx.id(7, 0)).ok_or("code")?,
+        fx.secrets.first().ok_or("secret")?.clone(),
+    )
+    .ok_or("code")?;
+    let session = fx.recovery_session_n(0x50).ok_or("session")?;
+    let start = RecoveryStart::new(code, session, EXPIRES, NOW).ok_or("start")?;
+    let got = store.start_recovery(record(start)).await;
+    if !matches!(got, Err(StoreError::Rejected(_))) {
+        return Err(format!("{label}: unknown code not rejected"));
+    }
+    Ok(got)
+}
+
+/// 前後で増えた（変更の記録, 失効の通知）の件数。
+fn added(before: &RecoveryObservation, after: &RecoveryObservation) -> (usize, usize) {
+    (
+        after.records.saturating_sub(before.records),
+        after.notices.saturating_sub(before.notices),
+    )
 }
 
 fn record<C>(c: C) -> Recorded<C> {

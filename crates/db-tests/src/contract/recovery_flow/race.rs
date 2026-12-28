@@ -1,17 +1,18 @@
 //! 復旧の開始・完了の同時実行（TASK-621 6/6。AUDB-54）。
 //!
 //! 同じ復旧セッション、および同じ本人の別の復旧セッションから完了を同時に出しても成功はちょうど 1 件。
-//! 同じコードでの同時の開始も、本人ごとに成功はちょうど 1 件（LIFE-24・AUDB-12）。
+//! 同じコードでの同時の開始も、本人ごとに成功はちょうど 1 件（LIFE-24・AUDB-12）。負けた開始は存在しないコードと
+//! 同じ拒否で、記録と通知の増分は、競合の無い開始 1 件の増分に等しい（THRT-25。件数は固定しない）。
 //! 競争者と本人の数は試験の値で要件の値ではない（AUDB-23）。
 //! 実際の割り込みは複数接続の実装でだけ起きる。ランタイムを持たない join は future を同時に poll するだけ。
 //! 参照実装・偽の実装の合格は、組込み先の合格にも `AUDB-54` の確定にも数えない（ACPT-7）。
 
 use super::start::started_state;
 use super::{
-    EXPIRES, NEW_CODES, NOW, RecoveryFlowFixture, RecoveryFlowReadBack, RecoveryFlowSeed, observe,
-    pair_state, prepare, runtime_hex,
+    EXPIRES, NEW_CODES, NOW, RecoveryFlowFixture, RecoveryFlowReadBack, RecoveryFlowSeed, added,
+    observe, pair_state, prepare, runtime_hex, unknown_code_rejection,
 };
-use crate::contract::join_all;
+use crate::contract::{join_all, save_retrying};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{RecoveryFlowStore, SessionId, StoreError};
 use std::future::Future;
@@ -139,6 +140,27 @@ fn completed_state(
     bad
 }
 
+/// 同じ状態の別の本人で、競合の無い開始 1 件の（記録, 通知）の増分を測る。
+async fn start_alone<S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowReadBack>(
+    store: &S,
+    p: usize,
+    label: &str,
+) -> Result<(usize, usize), String> {
+    let fx = RecoveryFlowFixture::new(CASE_RACE_START, 1, p);
+    let principal = fx.principal().ok_or("principal")?;
+    store
+        .seed_recovery_flow(fx.plan().ok_or("plan")?)
+        .await
+        .map_err(|_| format!("{label}: seed failed"))?;
+    let before = observe(store, &principal, label).await?;
+    let session = fx.recovery_session().ok_or("session")?;
+    store
+        .start_recovery(fx.start(&session).ok_or("start")?)
+        .await
+        .map_err(|_| format!("{label}: uncontended start failed"))?;
+    Ok(added(&before, &observe(store, &principal, label).await?))
+}
+
 fn race_start_same_code<S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowReadBack>(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -152,17 +174,40 @@ fn race_start_same_code<S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowRe
                 .seed_recovery_flow(fx.plan().ok_or("plan")?)
                 .await
                 .map_err(|_| format!("{label}: seed failed"))?;
+            let alone = start_alone(store, p, &label).await?;
+            let reference = unknown_code_rejection(store, &fx, &label).await?;
             let before = observe(store, &principal, &label).await?;
             let mut futs: Vec<Run<'_>> = Vec::new();
             for k in 0..START_RACERS {
                 let s = SessionId::new(runtime_hex(CASE_RACE_START, p, k)).ok_or("session")?;
-                let st = fx.start_with(0, &s, EXPIRES, NOW).ok_or("start")?;
-                futs.push(Box::pin(store.start_recovery(st)));
+                let fx = &fx;
+                // `Retryable` は上限つきで呼び直し、結果で判定する（AUDB-30）。
+                futs.push(Box::pin(async move {
+                    save_retrying(|| {
+                        let start = fx.start_with(0, &s, EXPIRES, NOW);
+                        async move {
+                            match start {
+                                Some(st) => store.start_recovery(st).await,
+                                None => Err(StoreError::Unknown),
+                            }
+                        }
+                    })
+                    .await
+                }));
             }
             let results = join_all(futs).await;
             let after = observe(store, &principal, &label).await?;
             let mut bad = only_one_won(&results);
             bad.extend(started_state(&before, &after));
+            if results
+                .iter()
+                .any(|r| matches!(r, Err(StoreError::Rejected(_))) && *r != reference)
+            {
+                bad.push("rejection_differs_from_unknown_code");
+            }
+            if added(&before, &after) != alone {
+                bad.push("record_increment");
+            }
             finish(&label, bad)?;
 
             let s =
@@ -170,8 +215,8 @@ fn race_start_same_code<S: RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowRe
             let again = store
                 .start_recovery(fx.start_with(0, &s, EXPIRES, NOW).ok_or("start")?)
                 .await;
-            if !matches!(again, Err(StoreError::Rejected(_))) {
-                return Err(format!("{label}: used code not rejected"));
+            if again != reference {
+                return Err(format!("{label}: used code not rejected as unknown code"));
             }
             if observe(store, &principal, &label).await? != after {
                 return Err(format!("{label}: state_changed after reuse"));
