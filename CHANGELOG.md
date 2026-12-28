@@ -10,7 +10,7 @@
 ### Added
 
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、再適用を 2 回続けて出すケース `AUDB-68/reapply-twice-changes-nothing` と、同時に出すケース `AUDB-68/concurrent-reapply-once` を足して 15 件にした（`TASK-617` 6/8・`AUDB-68`・`ORST-5`・`LIB-12`。名前は仮称で人の確認待ち）。
-  移行: 適用したかの判定と、効果・番号の書き込みを 1 つのトランザクションで行う。適用済みの番号は大きくなるときだけ進め、適用済みの記録を渡されても状態を書き直さない。
+  移行: 適用したかの判定と、効果・番号の書き込みを 1 つのトランザクションで行う。適用済みの番号は大きくなるときだけ進め、適用済みの記録を渡されても、二重に適用せず、より大きい番号で決まった状態を戻さない。
 - crate 内の変更: `fandhe-auth-core` の外部ログインの接続の設定に、必須項目を足した。`authorization_endpoint`・`redirect_uri`（OIDC と OAuth 2.0）と `identity_namespace`（OAuth 2.0。名前は仮称で人の確認待ち）。2 つの URL はクエリ・フラグメント・userinfo の無い `https` だけを受ける。`identity_namespace` は 1〜128 文字の英小文字・数字・`.` `_` `-` `:` `/` で、先頭と末尾が英小文字か数字の値だけを受ける（2026-12-28 の利用者の答え。#7788 に記録）。OAuth 2.0 の根拠は、`assertion.issuer()` が `identity_namespace` と一致し、同じ流れのコード交換の印があるときだけ通る。名前空間が自社の発行者と同じ接続は登録を拒否する。接続の設定・登録の口・照合はまだ crate 内だけで、公開 API は変わらず、利用側の移行は無い。
 - **破壊的変更**: `fandhe-auth-db-tests` の外部ログイン Plugin の契約テストは、流す組を方式の割り当て表から決め、割り当てた組・ケースが結果に無ければ `PluginReport::assert_clean` が失敗する。`PluginReport::missing` と、登録する記述子と本体の版に照らす `PluginReport::assert_clean_for` を足した（`TASK-743` 8/10・`PLG-36`・`PLG-44`。名前は仮称で人の確認待ち）。
   移行: 登録の前の確認は `assert_clean_for(登録する記述子, 登録先と決めた本体の版)` に替える。本体の版に `report.core_version()` を渡さない。
