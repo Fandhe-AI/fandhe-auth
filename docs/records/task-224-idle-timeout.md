@@ -167,7 +167,7 @@ PostgreSQL の参照実装は「最終操作の時刻 + 行の長さ」が `bigi
 - `make build`・`make lint`・`make test`・`make check`・`make secret-scan`: 終了コード 0（`make test` は合格 7777・不合格 0）。
 - Docker を使う `adapter-pg` の `session_touch_pg`・`session_contract_pg`・`session_pg`・`session_insert_pg`・`session_principal_pg`・`session_clock_skew_pg`: 全件合格。
 - 検知力（確かめた後に元へ戻した）: 参照実装から無操作の期限・行のロック・間引きを外すと試験が落ちる。メモリの代替から無操作の期限・間引きを外すと試験が落ちる。偽の実装の変異 9 種は `tests/session_touch_fake.rs` が持つ。
-- 版を 0.0.16 に上げた。上げる前の `cargo semver-checks`（`core`・`db-tests`）で落ちたのは、`touch_session` と `touch_session_paused` の引数の数の 2 件だけ。base は `9f84c02ee`。
+- 版を 0.0.16 に上げた。版の検査は、版だけを 0.0.15 に戻した未コミットの作業ツリーで `cargo semver-checks -p <crate> --baseline-rev <base> --release-type minor`（0.52.0）を流した。base は `1e1a4f63a84d4bb99d8f6d4d78328823b17de694`（`origin/main`）、head は `37d7bf1f82b9f98454ebce3e532e57407aa0d95d`。落ちたのは `core` の `touch_session` と `db-tests` の `touch_session_paused` の引数の数の 2 件だけで、`secret`・`client`・`plugin-oidc` は指摘なし。
 
 ### 確かめていないこと・未決
 
