@@ -4,6 +4,9 @@
 //! 台帳へ追記する呼び出しと、台帳の記録を伴う DB の操作は、本番ではこの module だけに置く
 //! （`tests/ledger_write_paths_scan.rs` が走査する）。
 //!
+//! adapter-pg の試験がこの file をそのまま取り込むので、`crate::` の参照は `db_contract` だけにする。
+//! 試験の module は隣の `ledger_append_tests` に置く。
+//!
 //! 残り: 本人の状態の遷移は保存の操作が無く、専用の入口も無い。TODO(#1870)
 
 use std::convert::Infallible;
@@ -254,7 +257,7 @@ where
 }
 
 /// 有効なセッションの保存済みのスコープが `want` のときだけ真。失効と未保存は偽（`AUDB-49`・`LIFE-29`）。
-async fn in_scope<S: SessionStore>(
+pub(crate) async fn in_scope<S: SessionStore>(
     sessions: &S,
     holder: &AuthenticatedSession,
     now_ms: i64,
@@ -267,7 +270,7 @@ async fn in_scope<S: SessionStore>(
     Ok(auth.and_then(|a| a.scope()) == Some(want))
 }
 
-async fn passkeys_of<C: CredentialStore>(
+pub(crate) async fn passkeys_of<C: CredentialStore>(
     credentials: &C,
     holder: &AuthenticatedSession,
 ) -> Result<Vec<StoredCredential>, EntranceRefusal> {
@@ -277,14 +280,8 @@ async fn passkeys_of<C: CredentialStore>(
         .map_err(EntranceRefusal::Read)
 }
 
-/// 組み立ての拒否を契約の結果にする。列挙子が増えたらコンパイルが止まるよう wildcard を置かない。
-fn refused(error: LedgerEntryError) -> StoreError {
-    match error {
-        LedgerEntryError::HumanActorRequired | LedgerEntryError::AutomaticMarkRequired => {
-            StoreError::Rejected(Rejection::ActorNotAccepted)
-        }
-    }
+/// 組み立ての拒否を契約の結果にする。種類によらず actor の拒否。
+/// 別の crate から取り込むと網羅の `match` が書けないので、列挙子の追加で build を止める `match` は型の定義の側に置く。
+pub(crate) fn refused(_: LedgerEntryError) -> StoreError {
+    StoreError::Rejected(Rejection::ActorNotAccepted)
 }
-
-#[cfg(test)]
-pub(crate) mod tests;
