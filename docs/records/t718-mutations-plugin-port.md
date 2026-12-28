@@ -4,7 +4,7 @@
 
 ## Plugin の契約
 
-置き場は `T/plugin_contract/`。切り替えは `check.rs` の `Check`（列挙子 132。場面の限定は `When`）で、どのケースで落ちるかは `table.rs` と `main.rs` が正。ここは代表の行だけを書く。
+置き場は `T/plugin_contract/`。切り替えは `check.rs` の `Check`（列挙子 132。場面の限定は `When`）で、`NoVerify` だけは `mock.rs` の `Mode`。どのケースで落ちるかは `table.rs` と `main.rs` が正。ここは代表の行だけを書く。
 
 | 組 | 変異の ID（代表） | 壊し方 | 不合格になるべきケース id | 置き場 | 状態 | 受ける段 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -14,7 +14,7 @@
 | 共通 | `WrongEvidence` | 認証の根拠の種類を取り違える | `PLG-13/evidence` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
 | 共通 | `IdentityByEmail` | subject でなくメールで本人を決める | `PLG-15/identity` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
 | 共通 | `ChangingDescriptor`・`UnsupportedVersion` | 記述子が変わる、版が合わない | `PLG-24/descriptor` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
-| 共通 | `NoVerify` | 何も検証しない | `HOST-8/allowlist`・`PLG-30/malformed`・`LIB-7/transport` ほか（`main.rs` の集合） | `T/plugin_contract/main.rs` | 実装あり | #5237 |
+| 共通 | `NoVerify` | 何も検証しない | `HOST-8/allowlist`・`PLG-30/malformed`・`LIB-7/transport` ほか（`main.rs` の集合） | `T/plugin_contract/mock.rs`（`Mode`。期待は `main.rs`） | 実装あり | #5237 |
 | OIDC | `Unsigned` | 署名の無い ID トークン（`alg: none`）を受ける | `PLG-8/signature` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
 | OIDC | `NoncePresence`・`NonceFlow`・`NonceValue` | nonce を照合しない | `PLG-7/nonce` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
 | OIDC | `PlainEndpoint` | 認可の宛先が違う | `PLG-6/pkce` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
@@ -100,6 +100,7 @@
 | 照合 1: `TABLES`・`EMPTY_TABLES` の契約名が一覧に出る | 契約名 30 件、欠け 0 件（`plugin` は 4 組の行、`rate_limit` は「欠け」の表） |
 | 照合 2: 「実装あり」の行の ID とケース id が置き場か `crates/db-tests/src/` にある | 不一致 0 件（手元の使い捨ての script。文字列の一致だけで、壊し方の説明と期待の対応は見ない） |
 | 照合 3: ストレージの表ごとに、切り替えを持つ試験があるか | 表の関数名の参照で突き合わせ、見当たらない分は「計画の行」に書いた |
+| 追記分（`A/` の行、`ListsRevoked` のケース id、3 形の追記、`NoVerify`） | 2026-12-28 に置き場の file を読んで確かめた。照合 2 は追記の前の行が対象。追記分の Docker の試験は実行していない |
 | `make check` | 終了コード 0 |
 | `make secret-scan` | 0 件（終了コード 0） |
 | `git diff --check` | 終了コード 0 |

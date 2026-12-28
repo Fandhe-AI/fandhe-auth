@@ -6,6 +6,7 @@
 
 1 行は代表の変異。「数」は切り替えの列挙子のうち、名前が対照（`Correct`・`Good`・`Control`・`None`・`Normal`）のものを除いた機械的な数で、合格する形の列挙子も含む。「-」は列挙でなく欄や型で切り替えるもの。
 ファイルの全部の列挙子と期待は、置き場のファイルが正。
+「不合格になるべきケース id」の欄も代表で、期待の一部だけの行がありうる。
 
 | 契約（表） | 変異の ID（代表） | 壊し方 | 不合格になるべきケース id | 置き場 | 数 | 状態 | 受ける段 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -48,11 +49,11 @@
 | revocation | `complete_marks_done` | 完了の操作が何もしない | `ADB-14`・`ADB-14/abandoned-lease` | `T/outbox_lease_concurrent.rs` | - | 実装あり | #5236 |
 | revocation | `atomic` | 注入した失敗で一部の書き込みが残る | `ADB-13/injection` | `T/revocation_notice_fake.rs` | - | 実装あり | #5236 |
 | session | `Noop` | 接続の失効が何もしない | `AUDB-78/connection` | `T/session_memory/by_connection.rs` | 2 | 実装あり | #5236 |
-| session | `RecordsNoChange`・`NotifiesRevoked`・`OverwritesTime` | 呼び直しで余分な記録や時刻の上書きをする | `AUDB-78/repeat-records`・`AUDB-78/concurrent-records`（`OverwritesTime` は前者だけ） | `T/session_memory/repeat_records.rs`・`T/session_memory/store.rs` | 3 | 実装あり | #5236 |
+| session | `RecordsNoChange`・`NotifiesRevoked`・`OverwritesTime` | 呼び直しで余分な記録や時刻の上書きをする | `AUDB-78/repeat-records`・`AUDB-78/concurrent-records`（`OverwritesTime` は前者だけ） | `T/session_memory/repeat_records.rs`・`T/session_memory/store.rs` | 4 | 実装あり | #5236 |
 | session | `IgnoresIdle` | 無操作の期限を見ない | `SESS-19/idle-boundary-uses-row-value` | `T/session_idle_fake.rs` | 9 | 実装あり | #5236 |
 | session | `NoDuplicateCheck` | 値の重複を見ず挿入する | `SESS-2/insert-duplicate-hash-rejected` | `T/session_insert_fake.rs` | 6 | 実装あり | #5236 |
 | session | `NoCheck` | 有効期間の検査を省く | `SESS-18/expiry-not-after-creation-rejected`・`SESS-18/lifetime-over-limit-rejected` | `T/session_lifetime_fake.rs` | 8 | 実装あり | #5236 |
-| session | `ListsRevoked` | 一覧が失効済みを含む | `SESS-37/only-own-valid-sessions` | `T/session_list_fake.rs` | 36 | 実装あり | #5236 |
+| session | `ListsRevoked` | 一覧が失効済みを含む | `SESS-37/only-own-valid-sessions`・`SESS-37/current-mark-only-on-own-valid-session`・`SESS-36/revoking-others-leaves-one`・`SESS-37/listed-handle-is-the-stored-one` | `T/session_list_fake.rs` | 36 | 実装あり | #5236 |
 | session | `IgnoresOwner` | 指定の失効が本人を見ない | `SESS-29/refusals-are-uniform` | `T/session_own_revoke_fake.rs` | 20 | 実装あり | #5236 |
 | session | `AcceptsRevoked` | 失効済みでの再認証を通す | `AUDB-49/reauth-dead-rejected` | `T/session_reauth_fake.rs` | 12 | 実装あり | #5236 |
 | session | `Noop` | 値の更新が何もしない | `SESS-12/renew-changes-only-value-and-auth-time` | `T/session_renewal_fake.rs` | 19 | 実装あり | #5236 |
@@ -114,6 +115,11 @@
 
 Docker が要る試験を含む（`--ignored`）。参照実装での結果は組込み先の合格に数えない。
 
+載せる範囲（Claude の読み）: `crates/adapter-pg/tests/` を変異 ID・「変異」「陰性対照」「壊」などの語と型の名前で検索し、実装の形を壊して判定に落とすものを載せる。
+数え方や観測が働くことだけを見る対照（記録を伴わない行を足して数えに出るかを見る形など。`issuance_*`・`outbox_stop_restart_pg`・`session_two_instances_pg`・`session_renewal_record_pg`、直す前の形でデッドロックを数える `refresh_deadlock_free_pg`・`refresh_deadlock_repro_pg`）と、壊れたデータを拒むことの確かめ（`tombstone_ledger_pg`・`pairwise_id_table_scan` など）は載せない。
+語と名前による検索で、全数の保証ではない。
+「試験の中の判定」はケース id を持たない行で、ID は試験の file が根拠に引くもの。
+
 | 契約 | 変異の ID | 壊し方 | 不合格になるべきもの | 置き場 | 状態 | 受ける段 |
 | --- | --- | --- | --- | --- | --- | --- |
 | pairwise_id | `Split`・`DropUnique`・`OwnCandidate`・`Overwrite` | `audb72-` の 4 件と同じ 4 形を DB で行う | `AUDB-72/concurrent-first`・`AUDB-72/keeps-first-value`・`AUDB-72/saved-before-use` | `A/pairwise_id_mutation_pg.rs`・`A/common/pairwise_mutant.rs` | 実装あり | #5236 |
@@ -121,3 +127,16 @@ Docker が要る試験を含む（`--ignored`）。参照実装での結果は�
 | recovery_code（保存の形） | `M4-2` | 復旧コードの秘密部を平文で保存する | 全表のダンプの走査 | `A/storage_dump_m4_2_pg.rs` | 実装あり | #5236 |
 | 再試行（入口の外） | `M16-1` | 巻き戻った試行で読んだ値を成功として返す | 試験の中の判定 | `A/serialization_rollback_pg.rs` | 実装あり | #5236 |
 | audit | `M22-1`・`M22-2`（相当） | 更新・削除の権限が広い、アプリと管理が同じ主体 | 追記だけのケース（`AUDB-50/append-only`） | `A/audit_contract_pg.rs` | 実装あり | #5236 |
+| recovery_code（消費） | `M4-1` | 消費の未消費の条件を外す | `ADB-4`（`recovery_code::cases` の番号 1・2。遅延の 2 ケース） | `A/recovery_code_contract_pg.rs` | 実装あり | #5236 |
+| invitation | `M6-1` | 消費の全文を別々に自動 commit する | `ADB-6/injection`・`AUDB-53/injection-retry`・`AUDB-15/redeem-duplicate-rolls-back`・`AUDB-15/redeem-contact-case-variant` | `A/invitation_contract_pg.rs` | 実装あり | #5236 |
+| consume_once（state） | `M7-1` | プロセスの中のロックだけで守り、読んだ後に無条件で書く | 試験の中の判定（2 プロセスで成功がちょうど 1 件。`AUDB-15`） | `A/consume_once_multiprocess_pg.rs` | 実装あり | #5236 |
+| expiry_boundary（state） | `M8-1` | 期限の比較に DB の現在時刻を使う | 試験の中の判定（期限の境界。`AUDB-16`） | `A/expiry_boundary_pg.rs` | 実装あり | #5236 |
+| token の同時提示 | `M11-1` | 回転の消費を読んでから無条件に書く 2 操作にする | 試験の中の判定（回転がちょうど 1 件。`AUDB-19`） | `A/refresh_concurrent_m11_1_pg.rs` | 実装あり | #5236 |
+| issuance | `M15-1` | 再試行の前の照会と要求 ID の一意の制約を外す | 試験の中の判定（切断の後の件数と再送の一致。`AUDB-28`） | `A/issuance_disconnect_pg.rs` | 実装あり | #5236 |
+| type_roundtrip | `M21-2` | ミリ秒の時刻を秒に丸める | `ADB-21/millis` | `A/type_roundtrip_pg.rs` | 実装あり | #5236 |
+| 進行中の状態の保存先 | `SplitConsume`（番号なし） | 消費を読んでから無条件に書く 2 操作にする | 試験の中の判定（`AUDB-73/split-consume-detected`） | `A/flow_state_contract_pg.rs` | 実装あり | #5236 |
+| token の同時提示（再試行） | `CountingPreFixStore`（番号なし） | 40P01 を再試行せず呼び出し側へ返す | 試験の中の判定（`AUDB-82`） | `A/refresh_deadlock_surfaced_pg.rs`・`A/common/deadlock_absorb.rs` | 実装あり | #5236 |
+| session（指定の失効） | `SplitOwnRevoke`（番号なし） | 確認と失効を分け、条件を見直さない | 試験の中の判定（`SESS-29`） | `A/session_own_revoke_race_pg.rs` | 実装あり | #5236 |
+| 登録の完了の入口（招待の消費） | `ForgetsConsumption`（番号なし。陰性対照） | 招待を未消費に戻してから確定する（連絡先の一意も外した DB） | 試験の中の判定（競合の成功の数。`LIFE-10`・`LIFE-11`） | `A/registration_finish_pg.rs` | 実装あり | #5236 |
+| 登録の完了の入口（再送の照合） | `ReturnsFirstPrincipal`（番号なし。陰性対照） | 鍵を照らさず最初の記録の本人を返す | 試験の中の判定（同じ本人の件数） | `A/registration_finish_pg.rs` | 実装あり | #5236 |
+| pairwise_id（2 プロセス） | `Split`・`DropUnique` | 上の行の `A/common/pairwise_mutant.rs` の 2 形を 2 プロセスから当てる | 試験の中の判定（`AUDB-72` の (b)） | `A/pairwise_id_multiprocess_pg.rs` | 実装あり | #5236 |

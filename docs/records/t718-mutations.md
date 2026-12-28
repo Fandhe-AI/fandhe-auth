@@ -1,7 +1,7 @@
 # TASK-718 5/10 契約を壊す変異の一覧（#5235）
 
 契約ごとに、契約テストが不合格にすべき変異（わざと壊した実装）を並べる。#5236〜#5239 の入力にする。
-根拠は `LIB-13`・`AUDB-4`。事実・案・ID だけを書く。判定の欄は人が記入し、AI は埋めない（`ACPT-7`）。
+根拠は `LIB-13`・`AUDB-4`。事実・案・ID だけを書く。判定は人が行い、AI は判定を書かない（`ACPT-7`）。この一覧に判定の欄は置かない。
 
 - 数えた base は `1e1a4f63a`（2026-12-28）。この後に足された表と変異は入っていない。
 - ここに載るのはコードの置き場と狙いで、検知の結果ではない（結果は後続の段が書く）。実装は〔モック〕〔仮想〕で、`LIB-13` を満たした記録ではない。
@@ -14,7 +14,6 @@
 - 状態: 「実装あり」（コードがある）・「計画」（コードが無い）・「当てられない」（理由を書く）。
 - 受ける段: #5236（ストレージ）・#5237（Plugin）・#5238（依存ポート）。割り当ては Claude の案。
 - 置き場の略: `M/` は `crates/db-tests/tests/mutation/`、`T/` は `crates/db-tests/tests/`、`A/` は `crates/adapter-pg/tests/`、`C/` は `crates/core/src/`。
-- 置き場の種類: (a) `M/` の枠、(b) `T/` の偽の実装の切り替え、(c) `A/` の変異、(d) core の `#[cfg(test)]`。
 - 列挙子が多い偽の実装は、代表の 1 行と列挙子の数（正しい形を除く）とファイルを書く。
 - 同じケース id が 1 つの表に複数あるもの（`ADB-2`・`ADB-3` など）は、id だけを書く。
 
@@ -23,15 +22,15 @@
 | 内容 | 置き場 |
 | --- | --- |
 | 3 形の対応・ストレージの `M/` の変異 | このファイル |
-| ストレージの偽の実装（b）と `A/` の変異 | [`t718-mutations-fakes.md`](./t718-mutations-fakes.md) |
+| ストレージの偽の実装（`T/`）と `A/` の変異 | [`t718-mutations-fakes.md`](./t718-mutations-fakes.md) |
 | Plugin・依存ポート・core の中だけの契約・欠け・検証 | [`t718-mutations-plugin-port.md`](./t718-mutations-plugin-port.md) |
 
 ## 受け入れ条件の 3 形
 
 | 形 | 既にある変異 |
 | --- | --- |
-| 2 操作に分けた消費 | `M2-1`（webauthn_state）、`M11-1`（refresh の同時提示）、`audb79-split-consume-read-then-write`（enrollment）、`counter-race/split-consume`（credential）、進行中の状態の保存先の `SplitConsume`（`C/external_login/flow_store_contract_tests.rs`）。消費でない操作の 2 操作化は `M1-1`・`m83-split-put`・`m74-split-link`・`audb72-split` |
-| 時刻の巻き戻し | `Rewinding`・`PerThread`（`T/port_contract/`）。`M8-1`・`audb79-store-clock` は保存側の時計を使う別の形で、この形には数えない |
+| 2 操作に分けた消費 | `M2-1`（webauthn_state）、`M11-1`（refresh の同時提示）、`audb79-split-consume-read-then-write`（enrollment）、`counter-race/split-consume`（credential）、進行中の状態の保存先の `SplitConsume`（`C/external_login/flow_store_contract_tests.rs`）。PostgreSQL 側は `M7-1`（`A/consume_once_multiprocess_pg.rs`）、`M11-1`（`A/refresh_concurrent_m11_1_pg.rs`）、`SplitConsume`（`A/flow_state_contract_pg.rs`）。消費でない操作の 2 操作化は `M1-1`・`m83-split-put`・`m74-split-link`・`audb72-split` |
+| 時刻の巻き戻し | `Rewinding`・`PerThread`（`T/port_contract/`）、`RewindingClock`（`C/ports/contract_tests.rs`）、時刻が戻ると記録を忘れる `ForgetOnRewind`（`C/dpop/port_contract_tests.rs`）。`M8-1`・`audb79-store-clock` は保存側の時計を使う別の形で、この形には数えない |
 | 秘密値を出す型への差し替え | 型の差し替えは core の `Swapped`（`C/external_login/secrecy_mutation_tests.rs`。`aaud_31_string_swap_is_detected` ほか）。近い形は Plugin の `Leak`、平文を保存する `M25-1`・`M4-2`、`api_key` の `PlaintextColumn` |
 
 3 つ目の注（Claude の読み）: 公開の契約テストは trait の戻り値の型が core で固定されていて、実装の側で型を差し替えられない。このため型の差し替えは core の試験で見て、公開の契約テストの側は「出口に秘密値を出す」変異で見る。この割り当てで足りるかの判定は人が行う。
