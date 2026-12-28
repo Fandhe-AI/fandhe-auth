@@ -42,6 +42,7 @@
 //! Plugin の誤りの型（仮称 `PluginError`。`PLG-38`）は `plugin_error` module に置く（TASK-741 3/6）。
 //! 外部ログインの結果の型（仮称 `AcceptedLogin`。`PLG-18`）は `accepted_login` module に置く（TASK-735 2/6）。
 //! 本体の根拠の照合と照合済みの印（仮称 `EvidenceMatched`。`PLG-43`。照合は OIDC と OAuth 2.0。OAuth 2.0 は同じ流れのコード交換の印も求める。完了の入口は印を渡さないので、入口から照合の印が出るのは OIDC だけ）は crate 内の `evidence_match` module に置く。
+//! 開始の順序（仮称 `start_external_login`。固定から Plugin の URL の照合・保存まで。crate 内）は `start` module に置く。
 //! 完了の入口（仮称 `complete_external_login`。消費から根拠の照合まで。crate 内）は `complete` module に置く。
 //! 方式ごとの検査表（仮称 `MethodCheckTable`。`PLG-41`）は crate 内の `method_check` module に置く（型と項目の一覧だけを持つ）。
 //! OIDC・OAuth 2.0・SAML の固有の登録の項目の検査は crate 内の `oidc_connection_check`・`oauth_connection_check`・
@@ -517,7 +518,7 @@ pub struct BeginOutcome {
         not(test),
         expect(
             dead_code,
-            reason = "crate-private until the authorization request is wired (TASK-714, TASK-793); only tests read this yet"
+            reason = "read by the crate-private start step (publication: TASK-793, TASK-726) and by tests"
         )
     )]
     nonce: Option<IssuedNonce>,
@@ -525,7 +526,7 @@ pub struct BeginOutcome {
         not(test),
         expect(
             dead_code,
-            reason = "crate-private until the authorization request is wired (TASK-714, TASK-793); only tests read this yet"
+            reason = "read by the crate-private start step (publication: TASK-793, TASK-726) and by tests"
         )
     )]
     code_challenge: CodeChallenge,
@@ -537,7 +538,7 @@ impl BeginOutcome {
         not(test),
         expect(
             dead_code,
-            reason = "crate-private until the authorization request is wired (TASK-714, TASK-793); only tests read this yet"
+            reason = "read by the crate-private start step (publication: TASK-793, TASK-726) and by tests"
         )
     )]
     pub(crate) fn code_challenge(&self) -> &CodeChallenge {
@@ -549,7 +550,7 @@ impl BeginOutcome {
         not(test),
         expect(
             dead_code,
-            reason = "crate-private until the authorization request is wired (TASK-714, TASK-793); only tests read this yet"
+            reason = "read by the crate-private start step (publication: TASK-793, TASK-726) and by tests"
         )
     )]
     pub(crate) fn nonce(&self) -> Option<&IssuedNonce> {
@@ -611,6 +612,16 @@ pub(crate) enum BeginRejectReason {
     StateStoreUnavailable,
     /// 接続の秘密を使えなかった（`HOST-5`。`connection_secrets`）。種別は残さない。
     SecretUnavailable,
+    /// 固定した接続の登録値が、Plugin の識別子・記述子の方式と合わない（`PLG-42`・`PLG-43`）。
+    RegistrationMismatch,
+    /// 接続が無効。
+    ConnectionDisabled,
+    /// 接続の状態を読めなかった。種別は残さない。
+    ConnectionStatusUnavailable,
+    /// Plugin が認可要求の URL を作れなかった。種別は残さない。
+    PluginRejected,
+    /// Plugin の URL が照合に合わない（`D-2026-12-27-1` の (3)(g)(c)）。理由の値は残さない。
+    AuthorizationUrlRejected,
 }
 
 /// 開始の拒否。`Display`・`Debug` とも理由によらず同じで、要求された ID を出さない（`PLG-32` の考え方・`THRT-25`）。
@@ -921,6 +932,8 @@ mod session_amr_tests;
 mod session_auth_time_tests;
 #[cfg(test)]
 mod start_tests;
+#[cfg(test)]
+mod start_url_tests;
 #[cfg(test)]
 mod state_tests;
 #[cfg(test)]

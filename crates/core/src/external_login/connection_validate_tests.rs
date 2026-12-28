@@ -65,7 +65,7 @@ fn pid(value: &str) -> PluginId {
     PluginId::new(value).unwrap()
 }
 
-fn descriptor(id: &str, method: ExternalAuthMethod) -> PluginDescriptor {
+pub(super) fn descriptor(id: &str, method: ExternalAuthMethod) -> PluginDescriptor {
     PluginDescriptor::new(
         pid(id),
         method,
@@ -144,7 +144,7 @@ pub(super) fn oidc(conn: &str) -> ConnectionConfig {
     oidc_with(conn, oidc_parts())
 }
 
-fn oauth(conn: &str) -> ConnectionConfig {
+pub(super) fn oauth(conn: &str) -> ConnectionConfig {
     oauth_with(conn, oauth_parts())
 }
 

@@ -30,6 +30,7 @@ use super::flow_store_tests::{EXP, KeyMap, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::secrecy_scan::error_surface;
 use super::start::{StartPorts, start_external_login};
+use super::start_url_tests::{UrlPlugin, active_status, registry};
 use super::state_tests::Seq;
 use super::{
     BeginError, BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, CompleteError,
@@ -198,9 +199,10 @@ impl Rig {
         secrets: &impl SecretProvider,
     ) -> Result<BeginOutcome, BeginError> {
         let req = BeginRequest::new(conn(connection), FlowPurpose::Login, bind("b-1"));
+        let (status, plugin) = (active_status(), UrlPlugin::honest());
         run(start_external_login(
             &req,
-            &Both,
+            &registry(&[A, B]),
             &super::plugin_check_tests::registry_of(&["plugin-a"]),
             FlowId::new("flow-1").unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),
@@ -212,11 +214,14 @@ impl Rig {
                     verifier_cipher: &super::pkce_tests::MapCipher::new(),
                     nonce: &super::nonce_tests::MapNoncePort::new(),
                 },
+                status: &status,
                 secrets,
+                plugin: &plugin,
                 keys: &self.keys,
                 store: &self.store,
             },
         ))
+        .map(|started| started.outcome().clone())
     }
 
     /// 呼び出し側の秘密の口を使わずに保存する（完了の側だけを失敗させる準備）。

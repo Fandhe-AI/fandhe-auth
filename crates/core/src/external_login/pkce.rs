@@ -11,7 +11,7 @@
 //! 復号は交換のときだけ（`pkce_exchange`）で、復号した値は生成の形と完全に一致するときだけ [`CodeVerifier`] にする。
 //!
 //! やらないこと: 保存の契約・口の公開（`TASK-793`）／S256 非対応の IdP の拒否・
-//! 接続の方式との照合（`TASK-743`）／照合の結線（Plugin の `begin` の型は `TASK-714`）。計算を本体と Plugin のどちらが
+//! 接続の方式との照合（`TASK-743`）／Plugin の開始の型の公開（`TASK-714`。crate 内の結線は `start`）。計算を本体と Plugin のどちらが
 //! 持つかは未決（記録票 7 章の 1）で、この関数は本体の部品の〔提案〕にとどまり、Plugin 側の計算（`TASK-739`）を置き換えない。
 //! この module があることは `PLG-6` を満たしたことを意味しない（`ACPT-7`・`CG-2`）。
 
@@ -19,7 +19,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the begin and exchange steps wire it (#5458, #5459, TASK-793); only tests call these yet"
+        reason = "crate-private: the start step is unpublished (TASK-793, TASK-726) and the exchange is not wired (#5459)"
     )
 )]
 

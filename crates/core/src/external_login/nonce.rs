@@ -15,7 +15,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "crate-private until the id_token check and the begin entry point are wired (TASK-714, TASK-793); only tests call these yet"
+        reason = "crate-private: the start step is unpublished (TASK-793, TASK-726) and the id_token check is not wired (TASK-714)"
     )
 )]
 
