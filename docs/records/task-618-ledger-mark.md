@@ -115,6 +115,7 @@ DB の側に番号を 2 つ持つ（`AUDB-70`）。適用済みの番号は DB �
 - `core` は `trait_method_added`（上の 2 操作）の 1 件（上げる前後とも）。ほかの crate は 0 件。
 - レビューの指摘で `advance_confirmed_ledger_seq` の戻り値を `LedgerSeqMatch` に変えた後、同じ baseline で `core` を流し直した。`trait_method_added`（上の 2 操作）の 1 件だけ（中身はこの変更のコミット前の作業ツリー）。ほかの crate は流し直していない。
 - 2026-12-28 に、コミット済みのコードと現在の base で流し直した（上の 2 項の baseline と作業ツリーの結果に代わる、今の比較）。base `8520950faa396b95881d6b56e5bcf51660035fcc`、head `2b3ae03a7ec8c01c8809503ce39d72cd091ef21e`（作業ツリーの差分なし。これより後のコミットはこの記録だけを変える）。同じ指定（0.52.0）で `core`・`db-tests`・`adapter-pg`・`secret`・`client`・`plugin-oidc` を流した。`core` は `trait_method_added` の 1 件（`LedgerApplicationStore::confirmed_ledger_seq` と `advance_confirmed_ledger_seq`）だけで、`CHANGELOG.md` の「破壊的変更」「移行」に対応する。ほかの 5 crate は 0 件。`LedgerSeqMatch` と契約テストのケースの追加は検査の項目に出ない。
+- 2026-12-28 に main（#8159・#8168・#8170 ほか）を取り込み、版が base と同じ `0.0.13` のまま流し直した。base `dd6fccd56f87baf3943f8d39dbf3788785ab75d3`、head `324fb49be7d2c08948e0003eb565328068df1c16`。同じ指定（0.52.0）で `core`・`db-tests`・`secret`・`client`・`plugin-oidc` を流し、`core` の `trait_method_added` の 1 件（上の 2 操作）だけ、ほかの 4 crate は 0 件。その後に版を `0.0.14` に上げた（`0.0.13` は #8159 が使った）。版を上げた後の結果は PR の本文に置く。
 - `make api-diff` は道具（`cargo-public-api`）が無く未実施。版を上げた後の合格は互換を示さない。
 
 ### 残り
