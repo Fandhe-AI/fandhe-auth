@@ -1,7 +1,7 @@
 //! 台帳の欠番を済みと数えるための証拠の型（`AUDB-70`。名前は仮称で人の確認待ち）。
 //!
-//! 台帳を読んで作る型だけを受け渡し、番号や記録の写しからは作れない。
-//! 台帳の実装が [`TombstoneLedger::read_ledger_records_after`] の契約に反する並びを返すことは、型では防げない。
+//! 台帳を読んで作る型だけを受け渡し、番号を直接渡しては作れない。渡された台帳の実装が本物かは確かめられない。
+//! その実装が [`TombstoneLedger::read_ledger_records_after`] の契約に反する並びを返すことも、型では防げない。
 
 use super::{LedgerSeq, StoreError, TombstoneLedger};
 use std::num::NonZeroU32;

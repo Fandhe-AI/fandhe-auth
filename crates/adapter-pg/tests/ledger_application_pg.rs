@@ -33,7 +33,7 @@ const SNAPSHOT: &str = "SELECT coalesce(string_agg(x, ';' ORDER BY x), '') FROM 
         FROM connection_ledger_states \
     UNION ALL SELECT 'r:' || encode(kid, 'hex') || ':' || retired_at || ':' || seq \
         FROM signing_key_ledger_states \
-    UNION ALL SELECT 'a:' || seq FROM ledger_applied_records) s";
+    UNION ALL SELECT 'a:' || seq || ':' || disposition FROM ledger_applied_records) s";
 const PRINCIPAL_STATE: &str = "SELECT coalesce(state, '-') FROM principal_ledger_states \
     WHERE principal_id = '\\x01'::bytea";
 const KEYS_SEQ: &str = "SELECT api_keys_revoked_seq FROM principal_ledger_states \

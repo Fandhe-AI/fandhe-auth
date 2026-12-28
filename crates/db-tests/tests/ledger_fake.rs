@@ -107,6 +107,10 @@ enum Mode {
     LateOperationWritesThenRefuses,
     /// 通常の操作が、欠番の番号の記録を拒むが、残りの記録の番号の行を残す。
     LateOperationLeavesRow,
+    /// 再適用が区分を先に読んでから譲り、後で書く。重なった番号の効果は書かない。
+    ReapplyReadsBeforeWriting,
+    /// 欠番の操作が区分を先に読んでから譲り、後で書く。重なった番号は何もしない。
+    SettleReadsBeforeWriting,
     /// 印の番号まで一気に進める。
     MarkAdvancesToMax,
     /// 印の操作が種類と actor を見ない。
@@ -242,6 +246,21 @@ impl State {
                 .entry(record.seq().get())
                 .or_insert((Disposition::Applied, record.writer()));
         }
+    }
+
+    /// 欠番でない区分で記録済みの番号があるか。
+    fn other_than_gap(&self, seqs: &[i64]) -> bool {
+        seqs.iter()
+            .any(|seq| self.done.get(seq).is_some_and(|d| d.0 != Disposition::Gap))
+    }
+
+    /// 欠番と記録した番号の適用すべき記録が並びにあるか。
+    fn late(&self, batch: &LedgerReapplyBatch) -> bool {
+        batch.records().iter().any(|r| {
+            let stored = self.done.get(&r.seq().get());
+            r.kind().accepts_actor(r.actor())
+                && stored.is_some_and(|(d, _)| *d != Disposition::Applied)
+        })
     }
 
     /// 欠番と記録した番号の記録が混じるか。通常の操作は書く前に拒む。
@@ -531,10 +550,17 @@ impl LedgerApplicationStore for Fake {
         if self.0 == Mode::SettlesPastProof {
             seqs.push(gaps.through().map_or(0, LedgerSeq::get) + 1);
         }
+        if self.0 == Mode::SettleReadsBeforeWriting {
+            if self.state().other_than_gap(&seqs) {
+                return Err(StoreError::Unknown);
+            }
+            YieldOnce(false).await;
+        }
         let mut state = self.state();
-        let other = seqs
-            .iter()
-            .any(|seq| state.done.get(seq).is_some_and(|d| d.0 != Disposition::Gap));
+        if self.0 == Mode::SettleReadsBeforeWriting {
+            seqs.retain(|seq| !state.done.contains_key(seq));
+        }
+        let other = state.other_than_gap(&seqs);
         if other && self.0 != Mode::SettleOverwritesApplied {
             if self.0 == Mode::SettleWritesBeforeRefusing {
                 for &seq in &seqs {
@@ -575,13 +601,18 @@ impl LedgerApplicationStore for Fake {
         {
             return Err(StoreError::Unknown);
         }
+        if self.0 == Mode::ReapplyReadsBeforeWriting {
+            if self.state().late(batch) {
+                return Err(StoreError::Unknown);
+            }
+            YieldOnce(false).await;
+        }
         let mut state = self.state();
-        let late = batch.records().iter().any(|r| {
-            let stored = state.done.get(&r.seq().get());
-            r.kind().accepts_actor(r.actor())
-                && stored.is_some_and(|(d, _)| *d != Disposition::Applied)
-        });
-        if late && self.0 != Mode::LateRecordPasses {
+        let checks = !matches!(
+            self.0,
+            Mode::LateRecordPasses | Mode::ReapplyReadsBeforeWriting
+        );
+        if checks && state.late(batch) {
             return Err(StoreError::Unknown);
         }
         if batch.after().map_or(0, LedgerSeq::get) > state.applied {
@@ -625,6 +656,12 @@ impl LedgerApplicationStore for Fake {
             state.done.entry(seq).or_insert(entry);
             if !halted {
                 state.applied = state.applied.max(seq);
+            }
+            if self.0 == Mode::ReapplyReadsBeforeWriting && !fresh {
+                if let LedgerTarget::Connection(id) = record.target() {
+                    listed.insert((id.as_str().to_owned(), 0), false);
+                }
+                continue;
             }
             if self.0 == Mode::ReapplyDropsEffect {
                 continue;
@@ -955,6 +992,17 @@ fn broken_appends_fail_the_aimed_case() {
 }
 
 #[test]
+fn reading_the_disposition_before_writing_fails_only_the_race_case() {
+    for mode in [
+        Mode::ReapplyReadsBeforeWriting,
+        Mode::SettleReadsBeforeWriting,
+    ] {
+        let failed = failed_ids(&application_report(mode));
+        assert_eq!(failed, ["AUDB-70/settle-races-reapply"], "{mode:?}");
+    }
+}
+
+#[test]
 fn broken_reapplications_fail_the_aimed_case() {
     for (mode, id) in [
         (Mode::ReapplyFailsOnUnusual, "AUDB-68/accepted-ids-reapply"),
@@ -1121,12 +1169,12 @@ fn case_ids(report: &Report) -> Vec<&'static str> {
         .collect()
 }
 
-/// 正しい候補の形（不合格 0・台帳 5 件・再適用 17 件）。戻り値はケースの id の並び。
+/// 正しい候補の形（不合格 0・台帳 5 件・再適用 18 件）。戻り値はケースの id の並び。
 fn assert_correct(report: &LedgerCandidateReport) -> (Vec<&'static str>, Vec<&'static str>) {
     report.assert_clean();
     assert_eq!(report.ledger().executed(), 5);
-    assert_eq!(report.application().executed(), 17);
-    assert_eq!((report.executed(), report.failed()), (22, 0));
+    assert_eq!(report.application().executed(), 18);
+    assert_eq!((report.executed(), report.failed()), (23, 0));
     (case_ids(report.ledger()), case_ids(report.application()))
 }
 
