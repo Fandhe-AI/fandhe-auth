@@ -310,14 +310,15 @@ const _: () = assert!(STATE_ENTROPY_BYTES * 8 >= 128);
 /// 外部 IdP へ渡す `state`。[`SecretString`] で持つ（`PLG-5`・`HOST-4`）。名前は〔提案〕で、人の確認待ち。
 ///
 /// 作れるのは crate 内の生成関数だけ。`Debug` は固定の文字列で、`Display`・`PartialEq`・`Default`・`Deref`・`AsRef` は実装しない
-/// （`SECR-11`・`SECR-12`）。取り出しは [`StateToken::expose`] だけで、IdP へのリダイレクトに載せる直前に使う（`SECR-16`）。
+/// （`SECR-11`・`SECR-12`）。外へ取り出すのは IdP へのリダイレクトに載せる直前だけで、[`StateToken::expose`] を使う（`SECR-16`）。
+/// crate 内の URL の照合では `secret_text` を通して比べる。
 #[derive(Clone)]
 pub struct StateToken {
     value: SecretString,
 }
 
 impl StateToken {
-    /// 値を取り出す唯一の口。リダイレクトに載せる直前だけで使う。
+    /// 外へ値を取り出す口。リダイレクトに載せる直前だけで使う。
     pub fn expose(&self) -> &str {
         self.value.expose()
     }
@@ -789,6 +790,7 @@ pub(crate) fn begin_external_login(
     })
 }
 
+mod authorization_url;
 mod binding;
 mod client_secret_method;
 pub use client_secret_method::ClientSecretMethod;
@@ -844,6 +846,8 @@ mod start;
 pub use reauth::ReauthRequirement;
 mod registration;
 pub use registration::ExternalRegistration;
+#[cfg(test)]
+mod authorization_url_tests;
 #[cfg(test)]
 mod begin_tests;
 #[cfg(test)]
