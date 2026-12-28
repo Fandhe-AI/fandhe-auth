@@ -91,6 +91,7 @@ fn read_kind(name: &str) -> Result<ChangeKind, StoreError> {
         "principal_creation" => ChangeKind::PrincipalCreation,
         "first_passkey_grant_issuance" => ChangeKind::FirstPasskeyGrantIssuance,
         "first_passkey_grant_consumption" => ChangeKind::FirstPasskeyGrantConsumption,
+        "administrator_invitation_issuance" => ChangeKind::AdministratorInvitationIssuance,
         _ => return Err(StoreError::Unknown),
     })
 }

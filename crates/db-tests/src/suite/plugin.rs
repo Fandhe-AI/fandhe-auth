@@ -11,6 +11,8 @@ use crate::contract::plugin::oidc::oidc_cases;
 use crate::contract::plugin::saml::saml_cases;
 use crate::runner::run_cases;
 
+mod assignment;
+
 /// 流した本体の版。core と db-tests は `=` の完全固定で同じ版になる前提で、試験が版と照合する。
 /// `env!` で取らないのは、本番メンバーでは `make html-scan` の H3 に数えられるため。
 const CORE_VERSION: &str = "0.0.13";

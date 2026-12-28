@@ -1123,7 +1123,7 @@ fn hapr_3_confirmation_has_no_automatic_approver_or_free_text() {
         "人の承認の入力",
         check_confirmation_inputs(&read(HUMAN_APPROVAL)),
     );
-    // HAPR-20: 管理者の 5 操作の関門も同じ規則。
+    // HAPR-20: 管理者の 6 操作の関門も同じ規則。
     assert_none(
         "管理操作の関門の入力",
         check_confirmation_inputs(&read(ADMIN_OPERATION)),

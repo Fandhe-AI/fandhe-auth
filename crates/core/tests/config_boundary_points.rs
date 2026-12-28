@@ -98,7 +98,7 @@ fn capped(field: &'static str, set: TimeSetter, base: &AuthConfig, max: Duration
 /// 時間の欄のうち、単独の範囲だけを持つもの。
 fn capped_rows() -> Vec<Row> {
     let base = complete();
-    let cases: [(&str, TimeSetter, u64); 10] = [
+    let cases: [(&str, TimeSetter, u64); 11] = [
         (
             "ledger_mark_interval",
             AuthConfig::with_ledger_mark_interval,
@@ -132,6 +132,11 @@ fn capped_rows() -> Vec<Row> {
             "session_touch_interval",
             AuthConfig::with_session_touch_interval,
             60,
+        ),
+        (
+            "invitation_ttl",
+            AuthConfig::with_invitation_ttl,
+            7 * 86_400,
         ),
     ];
     cases
