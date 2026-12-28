@@ -66,7 +66,8 @@ use crate::contract::recovery_code::{
 };
 use crate::contract::recovery_flow::{
     RecoveryFlowInterleavedStart, RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart,
-    RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryFlowUnscopedSessionSeed,
+    RecoveryFlowReadBack, RecoveryFlowReissueControl, RecoveryFlowSeed,
+    RecoveryFlowUnscopedSessionSeed,
 };
 use crate::contract::revocation::OutboxNoticeSeed;
 use crate::contract::revocation::credential_delete::{
@@ -340,11 +341,12 @@ contracts! {
             + InvitationReadBack + ReinvitationSeed + InvitationIssueReadBack + InvitationInterruptedIssue
             + InvitationInterleavedRevocation + SessionStore + SessionValueHashSource
             + SessionRecoveryScopeSeed
-            + PrincipalStore + PrincipalSeed
+            + PrincipalStore + PrincipalSeed + PrincipalProfileReadBack
     ] {
         invitation::cases,
         invitation::issue::issue_cases,
         invitation::issue::issue_contact_cases,
+        invitation::issue::issue_role_cases,
         invitation::reinvitation_cases,
         invitation::replay::replay_cases,
         invitation::lookup::lookup_cases,
@@ -389,6 +391,7 @@ contracts! {
         RecoveryFlowStore + RecoveryFlowSeed + RecoveryFlowInterruptedComplete
             + RecoveryFlowInterruptedStart + RecoveryFlowReadBack + RecoveryFlowUnscopedSessionSeed
             + SessionStore + RecoveryCodeStore + RecoveryFlowInterleavedStart
+            + RecoveryFlowReissueControl
     ] {
         recovery_flow::cases,
         recovery_flow::rejection_cases,
@@ -398,6 +401,8 @@ contracts! {
         recovery_flow::started_session_scope_cases,
         recovery_flow::start_cases,
         recovery_flow::start_race_cases,
+        recovery_flow::reissue_revocation_cases,
+        recovery_flow::reissue_held_revocation_cases,
     }
 
     fn revocation / revocation_report where [

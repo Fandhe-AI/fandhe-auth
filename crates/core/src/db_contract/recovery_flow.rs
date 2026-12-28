@@ -225,6 +225,9 @@ pub trait RecoveryFlowStore: Send + Sync {
     /// 同じコードを同時に出しても、成功と発行される復旧セッションはちょうど 1 件（AUDB-12）。
     /// 片方だけが起きる状態を残さない。コードの確認と消費は同じ原子的な操作で行う（AUDB-2）。
     /// 再発行で失効したコードも、ほかの使えないコードと同じ拒否にする（LIFE-28・THRT-25）。
+    /// 再発行と同時に走っても、再発行の成功の後に旧いコードから始まった復旧セッションを有効なまま残さない
+    /// （[`RecoveryCodeStore::reissue_recovery_codes`](super::RecoveryCodeStore::reissue_recovery_codes)）。
+    /// コードの失効だけの操作（[`RecoveryCodeStore::revoke_unused_recovery_codes`](super::RecoveryCodeStore::revoke_unused_recovery_codes)）も同じ。
     ///
     /// 作るセッションは、`SessionStore` からは復旧のスコープが保存済みのセッションとして読める
     /// （`session_authentication` が復旧のスコープを返し、`assign_session_scope` は `AlreadyRegistered` になる。
@@ -240,6 +243,8 @@ pub trait RecoveryFlowStore: Send + Sync {
     /// 新しいコードの保存・セッション等の失効と通知の記録を 1 つの原子的な操作で行う。
     /// 復旧セッションは、本人の一致・復旧のスコープ・未使用・期限内のときだけ使え、同じセッションまたは同じ本人の
     /// 別のセッションから同時に出しても成功はちょうど 1 件。失敗したら使用済みの印も戻り、同じ復旧セッションでやり直せる。
+    /// 復旧コードの再発行・失効で失効した復旧セッションは、ほかの使えないセッションと同じ拒否にする。
+    /// 完了の成功の後は、同じ本人の旧いコードをどれも受理せず、完了と同時に走った開始の復旧セッションも有効なまま残さない。
     /// 登録状態の保存（`IDLK-21`・`AUDB-79`）: credential の保存と同じ原子的な単位で、登録状態を未登録のときだけ登録済みへ進める条件付き更新を行う。確定した拒否・ロールバックでは登録状態を変えない。`Unknown` は credential と登録状態が一体で反映済みかもしれない（`AUDB-28`）。
     /// 登録状態の保存（`IDLK-21`・`IDLK-25`）: credential を取り除いても登録状態は変えない（登録済みのまま。件数から導かない）。
     ///

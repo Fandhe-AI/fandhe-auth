@@ -11,7 +11,7 @@ use super::{
 };
 use crate::auth_event_sink::SinkError;
 use crate::auth_event_sink::fake::{FakeAuthEventSink, Injected as SinkInjected};
-use crate::db_contract::ActingSessionCondition;
+use crate::db_contract::{ActingSessionCondition, PrincipalRole};
 use crate::host_authorizer::audit::AdminAuditDeps;
 use crate::host_authorizer::fake::{ALL_FAILURES, FakeHostAuthorizer, Injected};
 use crate::host_authorizer::{AdminAction, Decision, HostAuthorized, ResourceId, principal_ref};
@@ -43,7 +43,9 @@ impl InvitationIssueEffect for IssueCounting<'_> {
         self,
         _: &HostAuthorized<'_>,
         acting: ActingSessionCondition,
+        role: PrincipalRole,
     ) -> impl Future<Output = u8> + Send {
+        assert!(role == PrincipalRole::Member);
         self.0.fetch_add(1, Ordering::SeqCst);
         self.1.lock().unwrap().push(acting);
         async { 7 }
@@ -75,6 +77,7 @@ fn run(
     let request = InvitationIssueRequest {
         presented: &presented,
         resource: &resource,
+        role: PrincipalRole::Member,
         human_confirmed,
         now_ms,
         window,

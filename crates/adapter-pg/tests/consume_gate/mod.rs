@@ -18,6 +18,13 @@ const CONSUME_GATE: &str = "CREATE FUNCTION consume_gate() RETURNS trigger LANGU
     CREATE TRIGGER consume_gate BEFORE UPDATE OF consumed ON recovery_codes \
     FOR EACH STATEMENT EXECUTE FUNCTION consume_gate()";
 const CLOSE_CONSUME_GATE: &str = "SELECT pg_advisory_xact_lock(8122)";
+/// 開始の最後の書き込み（セッションの記録）の後、確定の前で止める門。止めるのは最初の 1 本だけ。
+const COMMIT_GATE: &str = "CREATE FUNCTION commit_gate() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+    IF pg_try_advisory_xact_lock(8133) THEN PERFORM pg_advisory_xact_lock_shared(8132); END IF; \
+    RETURN NULL; END $$; \
+    CREATE TRIGGER commit_gate AFTER INSERT ON session_change_records \
+    FOR EACH STATEMENT EXECUTE FUNCTION commit_gate()";
+const CLOSE_COMMIT_GATE: &str = "SELECT pg_advisory_xact_lock(8132)";
 /// 待ちを見に行く間隔と回数（試験の値）。
 const POLL: Duration = Duration::from_millis(20);
 const POLLS: usize = 500;
@@ -30,10 +37,38 @@ pub async fn install_consume_gate(pool: &PgPool) {
         .expect("install consume gate");
 }
 
+/// 確定の直前の門を入れる。表を作った後に 1 回だけ呼ぶ。
+#[allow(dead_code)]
+pub async fn install_commit_gate(pool: &PgPool) {
+    sqlx::raw_sql(COMMIT_GATE)
+        .execute(pool)
+        .await
+        .expect("install commit gate");
+}
+
+/// 開始 `write` を確定の直前で止める。ほかは [`drive_before_consume`] と同じ。
+#[allow(dead_code)]
+pub async fn drive_before_commit(
+    pool: &PgPool,
+    write: impl Future<Output = Result<(), StoreError>>,
+    operation: InterleavedOperation<'_>,
+) -> (Result<(), StoreError>, Result<(), StoreError>, bool) {
+    drive(pool, CLOSE_COMMIT_GATE, write, operation).await
+}
+
 /// 開始 `write` を消費の前で止め、`operation` を終わるか開始を待つまで進めてから、門を開ける。
 /// 戻り値は (開始の結果, `operation` の結果, `operation` が開始より先に終わったか)。接続を同時に 4 本使える前提。
 pub async fn drive_before_consume(
     pool: &PgPool,
+    write: impl Future<Output = Result<(), StoreError>>,
+    operation: InterleavedOperation<'_>,
+) -> (Result<(), StoreError>, Result<(), StoreError>, bool) {
+    drive(pool, CLOSE_CONSUME_GATE, write, operation).await
+}
+
+async fn drive(
+    pool: &PgPool,
+    close: &'static str,
     write: impl Future<Output = Result<(), StoreError>>,
     mut operation: InterleavedOperation<'_>,
 ) -> (Result<(), StoreError>, Result<(), StoreError>, bool) {
@@ -42,10 +77,7 @@ pub async fn drive_before_consume(
         .fetch_one(&mut *gate)
         .await
         .expect("pid");
-    sqlx::query(CLOSE_CONSUME_GATE)
-        .execute(&mut *gate)
-        .await
-        .expect("gate");
+    sqlx::query(close).execute(&mut *gate).await.expect("gate");
 
     tokio::pin!(write);
     let mut writer = None;
@@ -59,7 +91,7 @@ pub async fn drive_before_consume(
             break;
         }
     }
-    let writer = writer.expect("the start stops before the consume");
+    let writer = writer.expect("the start stops at the gate");
 
     let mut first = None;
     let mut waiting = false;

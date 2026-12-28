@@ -1,4 +1,4 @@
-//! 管理者の 5 操作（招待・再招待・停止・再開・削除）の関門（TASK-789 3/6。HAPR-20・HOST-14・HOST-16）。
+//! 管理者の 6 操作（招待・管理者の招待・再招待・停止・再開・削除）の関門（TASK-789 3/6。HAPR-20・HOST-14・HOST-16）。
 //!
 //! 順序は「組込み先の認可 → 印の照合 → 人の承認の条件の判定 → 状態を変える側」に固定し、どこで拒否されても
 //! 状態を変える側を呼ばない（fail-closed）。結果は副作用の戻り値だけで、持ち運べる「承認済み」の値は返さない。
@@ -17,7 +17,7 @@ use super::{
     authorize_admin_action,
 };
 
-/// 関門を通す 5 つの操作。API Key の 2 操作は含めない（`api_key` が持つ）。
+/// 関門を通す 6 つの操作。API Key の 2 操作は含めない（`api_key` が持つ）。
 ///
 /// `#[non_exhaustive]` を付けず、`Default` と文字列からの変換は置かない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,7 @@ pub(crate) enum AdminOperation {
     Suspend,
     Resume,
     Delete,
+    InviteAdministrator,
 }
 
 impl AdminOperation {
@@ -38,6 +39,7 @@ impl AdminOperation {
             Self::Suspend => AdminAction::Suspend,
             Self::Resume => AdminAction::Resume,
             Self::Delete => AdminAction::Delete,
+            Self::InviteAdministrator => AdminAction::InviteAdministrator,
         }
     }
 }
@@ -150,12 +152,13 @@ mod tests {
     use super::*;
     use crate::host_authorizer::Decision;
 
-    const OPS: [AdminOperation; 5] = [
+    const OPS: [AdminOperation; 6] = [
         AdminOperation::Invite,
         AdminOperation::Reinvite,
         AdminOperation::Suspend,
         AdminOperation::Resume,
         AdminOperation::Delete,
+        AdminOperation::InviteAdministrator,
     ];
     const ALLOW: Injected = Injected::Respond(Decision::Allow);
     const N: usize = 100;
@@ -205,7 +208,7 @@ mod tests {
 
     const FULL: fn() -> HumanApprovalInput = || input(true, true, true);
 
-    /// 5 操作 × 100 件を流し、どれも拒否で、状態を変える側が 0 回であることを確かめる。拒否の件数を返す。
+    /// 6 操作 × 100 件を流し、どれも拒否で、状態を変える側が 0 回であることを確かめる。拒否の件数を返す。
     fn deny_all(
         host_outcome: Injected,
         approval: impl Fn(AdminOperation) -> HumanApprovalInput,
@@ -422,6 +425,7 @@ mod tests {
             AdminAction::Suspend,
             AdminAction::Resume,
             AdminAction::Delete,
+            AdminAction::InviteAdministrator,
         ];
         for (op, w) in OPS.into_iter().zip(want) {
             assert_eq!(op.action(), w);
@@ -431,7 +435,8 @@ mod tests {
                 | AdminOperation::Reinvite
                 | AdminOperation::Suspend
                 | AdminOperation::Resume
-                | AdminOperation::Delete => {}
+                | AdminOperation::Delete
+                | AdminOperation::InviteAdministrator => {}
             }
         }
     }
@@ -816,12 +821,12 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total, 960);
+        assert_eq!(total, 1152);
         assert_eq!(leaked, 0, "許可に倒れた件数");
         assert_eq!(leaked_without_allow, 0);
         assert_eq!(missed, 0);
-        assert_eq!(admitted, 19);
-        assert_eq!(pending, 160);
-        assert_eq!(refused, 781);
+        assert_eq!(admitted, 23);
+        assert_eq!(pending, 192);
+        assert_eq!(refused, 937);
     }
 }

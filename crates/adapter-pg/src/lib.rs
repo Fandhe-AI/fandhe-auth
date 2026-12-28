@@ -71,6 +71,8 @@ pub use pending_authz::{PgPendingAuthzStore, install_pending_authz_schema};
 #[cfg(feature = "fault-injection")]
 pub use principal::PrincipalFault;
 pub use principal::{PgPrincipalStore, install_principal_schema};
+#[cfg(feature = "fault-injection")]
+pub use recovery_code::ReissueFault;
 pub use recovery_code::{
     PgRecoveryCodeStore, consume_recovery_code_in, install_recovery_code_schema,
 };
