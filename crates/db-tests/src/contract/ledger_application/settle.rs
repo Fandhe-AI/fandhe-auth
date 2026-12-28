@@ -84,10 +84,10 @@ pub(crate) async fn settle<L: TombstoneLedger, S: LedgerApplicationStore>(
 async fn expect_refused<S: LedgerApplicationStore>(
     store: &S,
     after: Option<LedgerSeq>,
-    record: LedgerRecord,
+    records: Vec<LedgerRecord>,
     ctx: &str,
 ) -> Result<(), String> {
-    let batch = LedgerReapplyBatch::new(after, vec![record])
+    let batch = LedgerReapplyBatch::new(after, records)
         .ok_or_else(|| format!("{ctx}: the record is not after the read position"))?;
     for _ in 0..RETRIES {
         match store.reapply_ledger_records(&batch).await {
@@ -158,16 +158,17 @@ pub(super) fn gaps_after_confirmation<S: TombstoneLedger + LedgerApplicationStor
         settle(&view, store, base).await?;
         expect_number(store, Some(last.seq()), "settled again").await?;
 
-        // 適用済みの番号と未記録の番号を、まとめて欠番にする。
-        let after = Some(last.seq());
-        let [done, fresh, tail] = appended(store, after, marks()).await?;
+        // 適用済みの番号を、前後の未記録の番号とまとめて欠番にする。後ろで食い違っても手前を残さない。
+        let previous = lag_confirmed(store).await?;
+        let after = applied(store).await?;
+        let [fresh, done, rest, tail] = appended(store, after, marks()).await?;
         try_mark(store, &done)
             .await
             .map_err(|_| "the mark before the conflict was refused".to_owned())?;
         let reached = applied(store).await?;
         let view = Hidden {
             inner: store,
-            hidden: vec![done.seq(), fresh.seq()],
+            hidden: vec![fresh.seq(), done.seq(), rest.seq()],
         };
         let limit = NonZeroU32::new(PAGE).ok_or("page size")?;
         let gaps = LedgerGaps::from_ledger(&view, after, limit)
@@ -178,7 +179,10 @@ pub(super) fn gaps_after_confirmation<S: TombstoneLedger + LedgerApplicationStor
             "a gap over an applied record",
         )?;
         expect_number(store, reached, "refused gaps").await?;
-        for record in [&done, &fresh] {
+        if confirmed(store).await? != Some(previous) {
+            return Err("refused gaps moved the confirmed seq".to_owned());
+        }
+        for record in [&fresh, &done, &rest] {
             try_mark(store, record)
                 .await
                 .map_err(|_| "a number of the refused gaps was written".to_owned())?;
@@ -226,27 +230,38 @@ pub(super) fn gaps_never_cross<S: TombstoneLedger + LedgerApplicationStore>(
     })
 }
 
-/// AUDB-70: 欠番で済みにした番号に適用すべき記録が来たら、再適用も印も拒む。
+/// AUDB-70: 欠番で済みにした番号に適用すべき記録が来たら、再適用も印も拒み、同じ並びの前後の記録も
+/// 書かない。番号と確かめた番号も変えない。
 ///
 /// 書き手の ID が無い記録でも拒む。
 pub(super) fn gap_refuses_late_record<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
 ) -> CaseFuture<'_> {
     Box::pin(async move {
-        let base = drain(store).await?;
-        let [hidden, last] = appended(store, base, marks()).await?;
+        drain(store).await?;
+        let previous = lag_confirmed(store).await?;
+        let id = connection(tag("gap-late", applied(store).await?))?;
+        let enable = LedgerChange::connection_reenable(id.clone());
+        let seed_after = applied(store).await?;
+        let seed = appended(store, seed_after, [enable]).await?;
+        let report = reapply(store, seed_after, &seed, "seed").await?;
+        expect_applied(store, &report, &seed, "seed").await?;
+
+        let after = applied(store).await?;
+        let changes = [
+            LedgerChange::connection_disable(id.clone()),
+            LedgerChange::automatic_mark(),
+            LedgerChange::automatic_mark(),
+        ];
+        let [disable, hidden, tail] = appended(store, after, changes).await?;
         let view = Hidden {
             inner: store,
             hidden: vec![hidden.seq()],
         };
-        settle(&view, store, base).await?;
-        try_mark(store, &last)
-            .await
-            .map_err(|_| "the mark after the gap was refused".to_owned())?;
-        let reached = Some(last.seq());
-        expect_number(store, reached, "after the gap").await?;
+        settle(&view, store, after).await?;
+        let stopped = before(disable.seq());
+        expect_number(store, stopped, "after the gap").await?;
 
-        let id = connection(tag("gap-late", base))?;
         for writer in [hidden.writer(), None] {
             let record = altered(
                 &hidden,
@@ -254,13 +269,35 @@ pub(super) fn gap_refuses_late_record<S: TombstoneLedger + LedgerApplicationStor
                 Some(principal_actor()?),
                 writer,
             );
-            expect_refused(store, base, record, "late record").await?;
-            expect_number(store, reached, "late record").await?;
+            let around = vec![disable.clone(), record.clone(), tail.clone()];
+            expect_refused(store, after, around, "late record between others").await?;
+            expect_refused(store, after, vec![record], "late record").await?;
+            expect_number(store, stopped, "late record").await?;
         }
+        let around = vec![disable.clone(), hidden.clone(), tail.clone()];
+        expect_refused(store, after, around, "late mark between others").await?;
         if try_mark(store, &hidden).await.is_ok() {
             return Err("a late mark for a gap was accepted".to_owned());
         }
-        expect_number(store, reached, "late mark").await
+        // 再適用し直すと番号が続きまで進むので、手前の行が残っていればここで番号も動く。
+        let state = reapply(store, seed_after, &seed, "late state").await?;
+        if !state.connections_to_reenable().contains(&id) {
+            return Err("a refused batch changed the state".to_owned());
+        }
+        expect_number(store, stopped, "late state").await?;
+        if confirmed(store).await? != Some(previous) {
+            return Err("a refused record moved the confirmed seq".to_owned());
+        }
+        let only = std::slice::from_ref(&disable);
+        let report = reapply(store, after, only, "after refusing").await?;
+        if !report.connections_to_disable().contains(&id) {
+            return Err("the record before the gap was left as applied".to_owned());
+        }
+        expect_number(store, before(tail.seq()), "after refusing").await?;
+        try_mark(store, &tail)
+            .await
+            .map_err(|_| "the last mark was refused".to_owned())?;
+        expect_number(store, Some(tail.seq()), "after the last mark").await
     })
 }
 
@@ -312,15 +349,19 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
             let report = reapply(store, base, &seed, "seed").await?;
             expect_applied(store, &report, &seed, "seed").await?;
 
+            let previous = lag_confirmed(store).await?;
+
             let after = applied(store).await?;
             let changes = [
                 LedgerChange::connection_disable(id.clone()),
                 LedgerChange::automatic_mark(),
+                LedgerChange::automatic_mark(),
             ];
-            let [disable, mark] = appended(store, after, changes).await?;
-            let gaps = gaps_hiding(store, after, disable.seq()).await?;
-            let batch = LedgerReapplyBatch::new(after, vec![disable.clone()])
-                .ok_or("race: the record is not after the read position")?;
+            let [disable, target, mark] = appended(store, after, changes).await?;
+            let gaps = gaps_hiding(store, after, &[target.seq()]).await?;
+            let records = [disable.clone(), target.clone(), mark.clone()];
+            let batch = LedgerReapplyBatch::new(after, records.to_vec())
+                .ok_or("race: the records are not after the read position")?;
             let attempt = |settling| -> Attempt<'_, Option<LedgerReapplyReport>> {
                 let (gaps, batch) = (&gaps, &batch);
                 if settling {
@@ -337,9 +378,9 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
                     if !report.connections_to_disable().contains(&id) {
                         return Err("race: reapplying succeeded without its effect".to_owned());
                     }
-                    let only = std::slice::from_ref(&disable);
-                    expect_applied(store, &report, only, "race").await?;
-                    let again = reapply(store, after, only, "race again").await?;
+                    expect_applied(store, &report, &records, "race").await?;
+                    expect_number(store, Some(mark.seq()), "race: reapplied").await?;
+                    let again = reapply(store, after, &records, "race again").await?;
                     if !again.connections_to_disable().contains(&id) {
                         return Err("race: the applied number was left as a gap".to_owned());
                     }
@@ -351,15 +392,27 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
                             .await
                             .map_err(|_| "race: nothing succeeded".to_owned())?;
                     }
-                    let reached = before(mark.seq());
+                    let reached = before(disable.seq());
                     expect_number(store, reached, "race: settled").await?;
-                    expect_refused(store, after, disable.clone(), "race: after settling").await?;
+                    expect_refused(store, after, records.to_vec(), "race: after settling").await?;
                     let state = reapply(store, base, &seed, "race state").await?;
                     if !state.connections_to_reenable().contains(&id) {
-                        return Err("race: a refused record changed the state".to_owned());
+                        return Err("race: a refused batch changed the state".to_owned());
                     }
                     expect_number(store, reached, "race: after refusing").await?;
+                    // 次の順の回に欠番の番号を残さないよう、手前の記録を適用して番号を越えさせる。
+                    let only = std::slice::from_ref(&disable);
+                    let report = reapply(store, after, only, "race: the record before").await?;
+                    if !report.connections_to_disable().contains(&id) {
+                        return Err(
+                            "race: the record before the gap was left as applied".to_owned()
+                        );
+                    }
+                    expect_number(store, before(mark.seq()), "race: the record before").await?;
                 }
+            }
+            if confirmed(store).await? != Some(previous) {
+                return Err("race: the confirmed seq moved".to_owned());
             }
         }
         drain(store).await?;
@@ -374,10 +427,12 @@ pub(super) fn races_mark<S: TombstoneLedger + LedgerApplicationStore>(store: &S)
     Box::pin(async move {
         for settle_first in [true, false] {
             drain(store).await?;
-            let confirmed_before = Some(confirm_tail(store).await?);
+            let previous = lag_confirmed(store).await?;
             let after = applied(store).await?;
-            let [target, tail] = appended(store, after, marks()).await?;
-            let gaps = gaps_hiding(store, after, target.seq()).await?;
+            // 欠番の 3 件のうち真ん中だけが印と重なる。前後の番号の行が残れば後の適用が拒まれる。
+            let [front, target, back, tail] = appended(store, after, marks()).await?;
+            let hidden = [front.seq(), target.seq(), back.seq()];
+            let gaps = gaps_hiding(store, after, &hidden).await?;
             let attempt = |settling| -> Attempt<'_, ()> {
                 let (gaps, target) = (&gaps, &target);
                 if settling {
@@ -387,20 +442,14 @@ pub(super) fn races_mark<S: TombstoneLedger + LedgerApplicationStore>(store: &S)
                 }
             };
             let (settled, marked) = race(attempt, settle_first).await?;
+            let records = [front.clone(), target.clone(), back.clone()];
             match (settled, marked) {
                 (Ok(()), Ok(())) => return Err("race: both succeeded".to_owned()),
                 (_, Ok(())) => {
-                    // 手前に記録の無い番号が残る台帳では、印は番号を越えない。
-                    let next = LedgerSeq::new(after.map_or(0, LedgerSeq::get) + 1);
-                    let reached = if next == Some(target.seq()) {
-                        Some(target.seq())
-                    } else {
-                        after
-                    };
-                    expect_number(store, reached, "race: marked").await?;
-                    let only = std::slice::from_ref(&target);
-                    let report = reapply(store, after, only, "race: after the mark").await?;
-                    expect_applied(store, &report, only, "race: after the mark").await?;
+                    // 手前の番号は未適用なので、番号は進まない。
+                    expect_number(store, after, "race: marked").await?;
+                    let report = reapply(store, after, &records, "race: after the mark").await?;
+                    expect_applied(store, &report, &records, "race: after the mark").await?;
                 }
                 (settled, Err(_)) => {
                     if settled.is_err() {
@@ -416,7 +465,7 @@ pub(super) fn races_mark<S: TombstoneLedger + LedgerApplicationStore>(store: &S)
                     expect_number(store, reached, "race: after refusing").await?;
                 }
             }
-            if confirmed(store).await? != confirmed_before {
+            if confirmed(store).await? != Some(previous) {
                 return Err("race: the confirmed seq moved".to_owned());
             }
         }
@@ -425,15 +474,27 @@ pub(super) fn races_mark<S: TombstoneLedger + LedgerApplicationStore>(store: &S)
     })
 }
 
+/// 末尾まで確かめた後に印を 1 件適用し、確かめた番号を適用済みの番号より小さくする。拒まれた操作が
+/// 確かめた番号を動かせば見える状態にする。戻り値は確かめた番号。
+async fn lag_confirmed<S: TombstoneLedger + LedgerApplicationStore>(
+    store: &S,
+) -> Result<LedgerSeq, String> {
+    let previous = confirm_tail(store).await?;
+    let after = applied(store).await?;
+    appended(store, after, marks::<1>()).await?;
+    drain(store).await?;
+    Ok(previous)
+}
+
 /// `hidden` を読み取りから隠して、`after` より後の欠番を確定する。
 pub(crate) async fn gaps_hiding<S: TombstoneLedger>(
     store: &S,
     after: Option<LedgerSeq>,
-    hidden: LedgerSeq,
+    hidden: &[LedgerSeq],
 ) -> Result<LedgerGaps, String> {
     let view = Hidden {
         inner: store,
-        hidden: vec![hidden],
+        hidden: hidden.to_vec(),
     };
     let limit = NonZeroU32::new(PAGE).ok_or("page size")?;
     LedgerGaps::from_ledger(&view, after, limit)
