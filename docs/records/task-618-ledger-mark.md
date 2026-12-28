@@ -50,6 +50,7 @@
 - 版を `0.0.11` から `0.0.12` に上げた（手順は `task-717-version-bump.md`。`D-2026-12-25-4` の (3)(j)）。
 - 上げる前に `cargo semver-checks -p <crate> --baseline-rev cc211c2d0d01b08a5b3c6e5c79e4f30fbd77f081 --release-type minor`（0.52.0）を、head `6c2b163df2a6fc4badef268dd78c5bb97fb53f78` で流した（作業ツリーの差分は試験側のコメント 2 行だけ）。
 - `fandhe-auth-core` は `trait_method_added`（`LedgerApplicationStore::apply_ledger_mark`）の 1 件で、`CHANGELOG.md` の「破壊的変更」「移行」に対応する。`secret`・`db-tests`・`client`・`plugin-oidc` は 0 件。
+- 2026-12-28 に main を取り込んだ後も、同じ指定で流し直した。base `62501f25ad53b282a7482a563036321aae5f6475`、head `d93b0fb548704c761e3655f01be3fb970165d215`。結果は同じ（`fandhe-auth-core` の `trait_method_added` 1 件だけ。ほかの 4 crate は 0 件）。後の版の結果は PR #8144 の本文に置く。
 - 版を上げた後の `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。`cargo-public-api` による署名差分の補完は未実施。
 
 ### 残り
