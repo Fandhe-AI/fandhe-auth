@@ -21,28 +21,54 @@
 use std::time::Duration;
 
 use super::FlowPurpose;
-use crate::external_assertion::{EvidenceKind, VerificationScope};
+use super::evidence_match::EvidenceMatched;
+use crate::external_assertion::EvidenceKind;
+use crate::external_assertion::verified_evidence::{EvidenceAuthTime, VerifiedEvidence};
 
-// TODO(TASK-743): 方式ごとの検証済みの根拠にこの時刻を載せ、「不明」を表す欄を足す。
 // TODO(TASK-752): 開始で受け付けた時刻を FlowState から渡す。
 // TODO(#7171): 完了の処理から呼び、Err は CompleteError の 1 種類に畳む。
 
-/// 署名で守られた値から取った認証の時刻（UTC のミリ秒）。`VerificationScope` を持つ検証の側だけが作れる。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 署名で守られた値から取った認証の時刻（UTC のミリ秒）。本番では照合の印からだけ作れる。
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct VerifiedAuthTime {
     at_ms: i64,
 }
 
 impl VerifiedAuthTime {
-    pub(crate) fn new(_scope: &VerificationScope, at_ms: i64) -> Self {
+    /// 本体の照合が通った結果の根拠から取る。根拠の時刻が不明なら `None`。
+    ///
+    /// 署名の検証は根拠を作る Plugin の責務で、ここでは確かめ直さない（`PLG-22`）。
+    pub(crate) fn from_matched(matched: &EvidenceMatched<'_, '_>) -> Option<Self> {
+        let verified = matched.assertion().evidence().verified();
+        match verified.map(VerifiedEvidence::auth_time)? {
+            EvidenceAuthTime::AtUnixMs(at_ms) => Some(Self { at_ms }),
+            EvidenceAuthTime::Unknown => None,
+        }
+    }
+
+    /// 検査の境界の試験だけが任意の時刻を作る。本番ビルドには無い。
+    #[cfg(test)]
+    pub(crate) fn for_test(at_ms: i64) -> Self {
         Self { at_ms }
     }
 }
 
+impl core::fmt::Debug for VerifiedAuthTime {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("VerifiedAuthTime(<redacted>)")
+    }
+}
+
 /// step-up を満たした結果。確かめた新しい時刻を運ぶ。作れるのは検査の関数だけ。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StepUpSatisfied {
     auth_time_ms: i64,
+}
+
+impl core::fmt::Debug for StepUpSatisfied {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("StepUpSatisfied(<redacted>)")
+    }
 }
 
 impl StepUpSatisfied {
