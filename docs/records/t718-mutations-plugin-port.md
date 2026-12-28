@@ -64,21 +64,23 @@
 
 ## core の `#[cfg(test)]` だけにある契約
 
-公開の入口が無く、crate の外から流せない。受ける段の割り当ては Claude の案。
+公開の入口が無く、crate の外から流せない。受ける段の割り当ては Claude の案。これらの試験はケース id でなく違反の名前を期待するので、4 列目には置き場の試験が代表の変異に期待する違反を書く。変異と期待の全部は置き場のファイルが正。
 
-| 契約 | 変異（代表） | 置き場 | 状態 | 受ける段 |
-| --- | --- | --- | --- | --- |
-| auth_event_sink | `DropOk`・`Swallow` | `C/auth_event_sink/contract_tests.rs` | 実装あり | #5238 |
-| dpop | `AlwaysRecorded`・`ReadThenWrite`・`ForgetOnRewind` | `C/dpop/port_contract_tests.rs` | 実装あり | #5238 |
-| status_observer | 検査 `check` を当てる変異 | `C/status_observer/contract_tests.rs` | 実装あり | #5238 |
-| host_authorizer の管理者の操作 | 認可を省く `Break` | `C/host_authorizer/admin_operation_contract_tests.rs` | 実装あり | #5238 |
-| api_key の保存先 | `PlaintextColumn` | `C/api_key/store_contract_tests.rs` | 実装あり | #5236 |
-| api_key の流れ | `IgnoreAuthz`・`DropRecord` | `C/api_key/flow_contract_tests.rs` | 実装あり | #5236 |
-| 進行中の状態の保存先 | `SplitConsume`・`OverwritingPut` | `C/external_login/flow_store_contract_tests.rs` | 実装あり | #5236 |
-| session の一覧の判定 | `loosened_implementations_are_detected` の変異 | `C/session_list_display/contract_tests.rs` | 実装あり | #5236 |
-| 承認の確認の判定 | 条件を 1 つ飛ばす `skipping` | `C/approval_confirmation/tests/contract_tests.rs` | 実装あり | #5238 |
-| 1 回限りの検証の口 | `SkipGate`・`ReachBeforeAsk`・`IgnoreDeny` | `C/attempt_gate/single_use_contract.rs` | 実装あり | #5238 |
-| 接続に絞った外向きの口 | `HostOnly`・`PathPrefix`・`AllowHttp` | `C/outbound_http/scope_contract_tests.rs` | 実装あり | #5238 |
+| 契約 | 変異（代表） | 壊し方 | 不合格になるべきもの（期待する違反） | 置き場 | 状態 | 受ける段 |
+| --- | --- | --- | --- | --- | --- | --- |
+| auth_event_sink | `DropOk`・`Swallow` | 記録を捨てて `Ok` を返す、指定の失敗を `Ok` にする | `DropOk` は `OkWithoutRecord`・`SwallowedFailure`・`ResolvedOnNoResponse`、`Swallow` は `SwallowedFailure` | `C/auth_event_sink/contract_tests.rs` | 実装あり | #5238 |
+| dpop | `AlwaysRecorded`・`ReadThenWrite`・`ForgetOnRewind` | 常に記録できたと返す、読んでから書く 2 操作にする、時刻が戻ると記録を忘れる | 順に `ReplayAccepted`・`MultipleWinners`・`ResurrectedByClockRewind` | `C/dpop/port_contract_tests.rs` | 実装あり | #5238 |
+| status_observer | `mutants()` の `observe calls the port every time`・`concurrent probe allowed`・`halt hidden`・`send failure swallowed`（全 15 件） | 観測のたびにポートを呼ぶ、並行の probe を許す、停止を隠す、送出の失敗を飲み込む | 順に `ObserveCalledPort`、`ConcurrentProbe`、`HaltMismatch`・`HaltDroppedOnSendFailure`、`EventLost` | `C/status_observer/contract_tests.rs` | 実装あり | #5238 |
+| host_authorizer の管理者の操作（認可を省く） | `A1`・`A2`（`A1`〜`A21` の一部） | 組込み先を呼ばず条件だけで通す、渡された組込み先を問わず固定の許可で回す | `HostNotCalled`・`AppliedOnHostFailure`・`AppliedOnNoResponse` ほか | `C/host_authorizer/admin_operation_contract_tests.rs` | 実装あり | #5238 |
+| host_authorizer の管理者の操作（問い方を壊す） | `Break` の `Open`・`OpenOnPending`・`Retry`・`Remember` | 失敗や拒否を許可に倒す、応答なしを許可に倒す、許可が出るまで問い直す、最初の許可を覚えて以後は問わない | 順に `AppliedOnHostFailure`、`AppliedOnNoResponse`、`HostCalledMoreThanOnce`、`HostNotCalled` ほか | `C/host_authorizer/admin_operation_contract_tests.rs` | 実装あり | #5238 |
+| api_key の保存先 | `PlaintextColumn` | 平文を別の列に持つ | `PlaintextAtRest` | `C/api_key/store_contract_tests.rs` | 実装あり | #5236 |
+| api_key の流れ | `IgnoreAuthz`・`DropRecord` | 認可の結果を無視する、失敗の事象を記録しない | 順に `RefusedButSucceeded`・`EventCountMismatch` | `C/api_key/flow_contract_tests.rs` | 実装あり | #5236 |
+| 進行中の状態の保存先 | `SplitConsume`・`OverwritingPut` | 消費を読んでから書く 2 操作にする、同じ鍵の保存を上書きする | 順に `MultipleWinners`（同時の検査だけで出る）・`Overwritten` | `C/external_login/flow_store_contract_tests.rs` | 実装あり | #5236 |
+| session の一覧の判定 | `loosened_implementations_are_detected` の `no scope check`・`inclusive expiry`・`failure as empty`（全 16 件） | スコープを確かめない、期限ちょうどを有効にする、失敗を空の一覧にする | `Result`（`no scope check` は `ScopeCalls` も） | `C/session_list_display/contract_tests.rs` | 実装あり | #5236 |
+| 承認の確認の判定 | `skipping` | 確認の条件を 1 つ省く | `MetWithMissing` | `C/approval_confirmation/tests/contract_tests.rs` | 実装あり | #5238 |
+| 1 回限りの検証の口 | `SkipGate`・`ReachBeforeAsk`・`IgnoreDeny` | 関門に問わない、問う前に先へ進む、拒否を無視する | `SkipGate` は `AskCount`・`Reach` ほか、`ReachBeforeAsk` は `Order`・`Reach`、`IgnoreDeny` は `Outcome`・`Reach` | `C/attempt_gate/single_use_contract.rs` | 実装あり | #5238 |
+| 接続に絞った外向きの口 | `HostOnly`・`PathPrefix`・`AllowHttp` | host だけで照合する、URL の前方一致で照合する、`http` を認める | `NotDenied`・`Leaked` | `C/outbound_http/scope_contract_tests.rs` | 実装あり | #5238 |
+| 外部ログインの秘密値の走査（型の差し替え） | `Swapped`（`aaud_31_string_swap_is_detected`・`aaud_31_bytes_swap_is_detected`・`aaud_31_encoded_swap_is_detected`） | 秘密値の型の欄を生の文字列・バイト列・符号化した文字列に差し替える | 走査の検出（順に `Form::Raw`、`Form::Decimal`、`Form::B64Pad` ほかの符号化の形） | `C/external_login/secrecy_mutation_tests.rs` | 実装あり | #5237 |
 
 ## 欠け
 
@@ -101,6 +103,7 @@
 | 照合 2: 「実装あり」の行の ID とケース id が置き場か `crates/db-tests/src/` にある | 不一致 0 件（手元の使い捨ての script。文字列の一致だけで、壊し方の説明と期待の対応は見ない） |
 | 照合 3: ストレージの表ごとに、切り替えを持つ試験があるか | 表の関数名の参照で突き合わせ、見当たらない分は「計画の行」に書いた |
 | 追記分（`A/` の行、`ListsRevoked` のケース id、3 形の追記、`NoVerify`） | 2026-12-28 に置き場の file を読んで確かめた。照合 2 は追記の前の行が対象。追記分の Docker の試験は実行していない |
+| 追記分（core の表の「壊し方」「期待する違反」の列、host_authorizer の 2 行への分割、`Swapped` の行） | 2026-12-28 に置き場の file を読んで確かめた。これらの試験は実行していない |
 | `make check` | 終了コード 0 |
 | `make secret-scan` | 0 件（終了コード 0） |
 | `git diff --check` | 終了コード 0 |
