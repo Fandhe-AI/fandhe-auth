@@ -130,7 +130,7 @@ Plugin の作者と組込み先が使える公開のもの:
 |---|---|---|---|
 | `PLG-41` | 段の欠け・重複・方式の混在が無いこと、行の受け持ち（`plg41_every_method_has_all_stages_without_duplicates`・`plg41_every_runtime_row_has_the_expected_owner`） | `method_check_tests.rs`・`evidence_match_tests.rs` | 操作 (2)（不変条件を 3 方式の模擬 Plugin で流す件数） |
 | `PLG-42` | 欠けた項目・S256 なし・自社の発行者・許可リスト外が登録されないこと（`plg42_2_*`・`plg42_3_saml_with_a_missing_item_is_never_registered`） | `connection_validate_tests.rs` と方式の検査の試験 | 項目の揃った SAML の接続が登録を通る期待 |
-| `PLG-43` | 根拠の欠け・1 項目の不一致・別の流れの `nonce`・方式の取り違え・記述子の不一致・申告だけ（`plg43_1_*`〜`plg43_5_*`） | `evidence_match_tests.rs` | SAML の照合、分類が監査に残ること、完了の入口を通した同じ件数の試験 |
+| `PLG-43` | 根拠の欠け・1 項目の不一致・別の流れの `nonce`・方式の取り違え・記述子の不一致・申告だけ（`plg43_1_*`〜`plg43_5_*`） | `evidence_match_tests.rs` | SAML の照合、分類が監査に残ること、完了の入口を通した同じ件数の試験、(3) の OAuth の根拠を OIDC の強度の経路へ渡す例の経路の件数分 |
 | `PLG-44` | 方式ごとに共通の組と方式の組が割り当たること、壊した Plugin と合わない報告が登録に進まないこと（`plg44_every_method_gets_the_common_suite_and_its_own`・`a_broken_plugin_does_not_reach_the_registry`・`a_report_that_does_not_match_does_not_reach_the_registry`） | `assignment.rs`・`third-party-host/tests/plugin_contract.rs` | 期待 (3) の本物の組込み先での確かめ、SAML の組（0 件）、操作ごとの件数の照合 |
 
 照合と登録の試験は `crates/core/src/external_login/` にある。件数を指定の量にそろえた負の試験の内訳は `-registration-check` の記録の 9/10。
@@ -172,6 +172,7 @@ Plugin の作者と組込み先が使える公開のもの:
 | 組込み先への求め方 | #5240 |
 | 人のセキュリティレビュー（未実施） | `TASK-83` |
 | 接続の登録・有効化の公開 API、保存先から読み直した接続の再検査と登録後の変更の検出、`PLG-41` の操作 (2) | 未起票（案） |
+| `PLG-43` (3) の OAuth の根拠を OIDC の強度の経路へ渡す例の、経路の件数分は未実施（照合の拒否と、単発の `plg_13_method_swap_does_not_raise` だけ。`-registration-check` の記録の 9/10） | 未起票（案） |
 
 限界: 同じプロセスの Plugin が偽の観測値を作ることは防げない（`PLG-22`）。開始と別の登録簿を完了に渡すことは、呼び出し元の責務。
 
