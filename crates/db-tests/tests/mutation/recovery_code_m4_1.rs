@@ -3,7 +3,7 @@
 //! 照合と消費の間に遅延がある経路でだけ、同じコードが何度も成功する。契約の操作は対照と同じ 1 往復の原子的な更新にする。
 //! 模擬の保存は往復ごとに順を譲り、`join_all` が決まった順で回す（AUDB-15）。不合格の理由に ID・秘密部を入れない（SECR-23〜27）。
 
-use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
+use super::frame::{Detection, Mutant, MutationSummary, Shape, assess};
 use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
     PresentedRecoveryCode, RecoveryCodeStore, Rejection, StoreError,
@@ -15,7 +15,7 @@ use fandhe_auth_db_tests::contract::{
 use fandhe_auth_db_tests::runner::{TableRun, run_cases};
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// 秘密部は `SecretString` で持ち、照合の比較の直前だけ `expose` する（SECR-10・SECR-16）。
@@ -204,44 +204,44 @@ fn failed_positions(r: &TableRun) -> Vec<usize> {
         .collect()
 }
 
-#[test]
-fn m4_1_is_detected_only_by_the_delayed_cases() {
-    // 対照の報告（遅延で約 5.5 秒）を 1 回だけ流し、変異は別に流す。
-    let d = block_on(run_mutant(
-        (
+/// 対照の報告。遅延のケースは約 5.5 秒かかるので、比べる元は 1 回だけ流して 2 つの試験で分け合う。
+fn control_run() -> &'static TableRun {
+    static RUN: OnceLock<TableRun> = OnceLock::new();
+    RUN.get_or_init(|| {
+        block_on(run_cases(
             "conditional",
             conditional,
             &contract::recovery_code::cases(),
-        ),
-        (&M4_1, m4_1, &contract::recovery_code::cases()),
-    ));
+        ))
+    })
+}
+
+#[test]
+fn m4_1_is_detected_only_by_the_delayed_cases() {
+    let r = block_on(run_cases("m4-1", m4_1, &contract::recovery_code::cases()));
     assert_eq!(
-        d,
+        assess(control_run(), &r, M4_1.targets),
         Detection::Detected {
             failed: vec!["ADB-4", "ADB-4"]
         }
     );
-    let r = block_on(run_cases("m4-1", m4_1, &contract::recovery_code::cases()));
     assert_eq!((r.executed(), failed_positions(&r)), (3, vec![1, 2]));
 }
 
 #[test]
 fn conditional_store_passes_and_is_undetected_as_mutant() {
-    let r = block_on(run_cases(
+    let r = control_run();
+    assert_eq!((r.executed(), r.failed()), (3, 0));
+    // 変異の側には、新しく流した対照を置く（2 回とも通ることも見る）。
+    let again = block_on(run_cases(
         "conditional",
         conditional,
         &contract::recovery_code::cases(),
     ));
-    assert_eq!((r.executed(), r.failed()), (3, 0));
-    let d = block_on(run_mutant(
-        (
-            "conditional",
-            conditional,
-            &contract::recovery_code::cases(),
-        ),
-        (&M4_1, conditional, &contract::recovery_code::cases()),
-    ));
-    assert_eq!(d, Detection::Undetected { failed: vec![] });
+    assert_eq!(
+        assess(r, &again, M4_1.targets),
+        Detection::Undetected { failed: vec![] }
+    );
 }
 
 #[test]
