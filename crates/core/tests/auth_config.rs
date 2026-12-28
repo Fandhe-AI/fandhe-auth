@@ -156,6 +156,17 @@ fn new_has_default_values_of_the_later_items() {
     assert_eq!(c.api_key_max_lifetime(), Duration::from_secs(366 * 86_400));
 }
 
+/// 招待の有効期間は既定 24 時間で、`with_invitation_ttl` は当該の欄だけを変える（`LIFE-17`）。
+#[test]
+fn invitation_ttl_defaults_to_24_hours() {
+    let base = AuthConfig::new();
+    let day = Duration::from_secs(86_400);
+    assert_eq!(base.invitation_ttl(), day);
+    let changed = base.clone().with_invitation_ttl(day * 2);
+    assert_eq!(changed.invitation_ttl(), day * 2);
+    assert_eq!(changed.with_invitation_ttl(day), base);
+}
+
 /// 保持期間・コード・assertion・JWKS・device flow・API Key の欄の `with_*` は当該の欄だけを変える。
 #[test]
 fn later_setters_change_only_their_field() {

@@ -319,7 +319,15 @@ pub trait RecoveryCodeStore: Send + Sync {
     /// - 対象は引数の本人の未使用のコード全部で、1 つの原子的な操作。消費済みの行は消費済みのまま、別の本人の行は変えない。
     /// - 状態の変更と記録を同じ単位で書き、記録を書けないときは操作ごと失敗にして状態を残さない（HOST-11・HOST-12）。
     ///   呼び出し側は種別に [`ChangeKind::Revocation`](super::ChangeKind::Revocation) を含める（型では縛れない）。
-    /// - 対象が 0 件のときは `Ok(())` で、行も記録も変えない（未決。決める人は利用者）。
+    /// - 同じ原子的な操作で、本人の有効な復旧セッション（復旧のスコープが保存済みのもの）を全て失効させる。成功の後、それらは
+    ///   [`SessionStore::session_authentication`](super::SessionStore::session_authentication) で読めず、
+    ///   [`RecoveryFlowStore::complete_recovery`](super::RecoveryFlowStore::complete_recovery) で受理されない。
+    ///   同時に走った `start_recovery` が作る復旧セッションも、成功の後に有効なまま残さない
+    ///   （開始を拒否か `Retryable` にするか、この操作がそれも失効させる）。失効の表し方（印・削除）は問わない。
+    /// - 別の操作に分けない。失敗（巻き戻し）では、復旧セッションもコードも変えない。本人の通常のセッションと、別の本人の行は変えない。
+    ///   復旧セッションの失効は `Revocation` の記録で扱い、セッションごとの記録と通知は求めない（未決。決める人は利用者）。
+    /// - 未使用のコードが 0 件でも、有効な復旧セッションがあれば失効させて記録を書く。どちらも 0 件のときだけ `Ok(())` で、
+    ///   行も記録も変えない（未決。決める人は利用者）。期限の切れた復旧セッションだけが残るときの記録は問わない。
     /// - 失効した行は consume でも [`find_recovery_code_owner`](Self::find_recovery_code_owner) でも受理されない。
     /// - 時刻は引数だけで受ける（AUDB-16）。トランザクション・接続・DB の誤りコード・問い合わせ文を出さない（AUDB-3・AUDB-5・DPOL-37）。
     fn revoke_unused_recovery_codes(
@@ -340,7 +348,16 @@ pub trait RecoveryCodeStore: Send + Sync {
     ///   [`StoreError::Rejected`]（[`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)）にし、どの行も記録も変えない
     ///   （旧いコードは失効しない）。再試行しない（AUDB-30）。成否不明は `Unknown`（AUDB-28）。
     /// - 別の本人の行・消費済みの行は変えない（使用済みを生き返らせない）。
-    /// - 呼び出し側は種別に `Revocation` と `Issuance` を含める。記録を書けないときは操作ごと失敗にする（HOST-11・HOST-12）。
+    /// - 同じ原子的な操作で、本人の有効な復旧セッション（復旧のスコープが保存済みのもの）を全て失効させる（`LIFE-28` より厳しい向き）。
+    ///   成功の後、それらは [`SessionStore::session_authentication`](super::SessionStore::session_authentication) で読めず、
+    ///   [`RecoveryFlowStore::complete_recovery`](super::RecoveryFlowStore::complete_recovery) で受理されない。
+    ///   同時に走った `start_recovery` が旧いコードから作る復旧セッションも、再発行の成功の後に有効なまま残さない
+    ///   （開始を拒否か `Retryable` にするか、再発行がそれも失効させる）。失効の表し方（印・削除）は問わない。
+    /// - 別の操作に分けない。拒否と失敗（巻き戻し）では、復旧セッションも旧いコードも変えない。
+    ///   本人の通常のセッション（操作中のものを含む）と、別の本人の復旧セッションは変えない。
+    ///   再発行で通常のセッションを失効させないことは未決の点（`D-2026-12-28-1` の (5)(g)）への Claude の案で、決める人は利用者。
+    /// - 呼び出し側は種別に `Revocation` と `Issuance` を含める。復旧セッションの失効はこの `Revocation` の記録で扱い、
+    ///   セッションごとの記録と通知は求めない（未決。決める人は利用者）。記録を書けないときは操作ごと失敗にする（HOST-11・HOST-12）。
     /// - 再認証の鮮度（SESS-38・SESS-39）は見直さない。呼び出し側の関門の担当で、この操作だけで LIFE-28 を満たしたと読まない。
     ///   セッションの有効性とスコープ（復旧スコープの拒否。LIFE-29）は上の条件に含む。
     /// - 時刻は引数だけで受ける（AUDB-16）。誤りに秘密部を出さない（SECR-23・SECR-24）。

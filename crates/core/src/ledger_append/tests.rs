@@ -28,6 +28,9 @@ use std::time::Duration;
 #[cfg(test)]
 mod ledger_first_tests;
 
+#[cfg(test)]
+mod ledger_ahead_tests;
+
 const MAX_ATTEMPTS: u32 = 3;
 
 fn block_on<F: Future>(f: F) -> F::Output {

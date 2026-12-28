@@ -6,23 +6,30 @@
 //! 無操作の期限（`SESS-19`）は持たない。流す表は期限の中だけを照会し、期限の検知は `session_idle_fake.rs` が見る。
 //! 連絡先の表（`issue_contact_cases`）は、登録済みを見ない・元の値で比べる・保存した元の値を比較用キーと比べる・
 //! 消費済みの招待の連絡先だけを見る・条件より先に重複を見る・拒否でも記録や招待の行を残す実装を落とす。
+//! 管理者の招待にだけ欠けを持つ実装（条件・期限・消費・登録済みの連絡先・割り込みの失効・消費の重複・作成の記録・途中の失敗の残り）は、
+//! 理由の先頭が `administrator: ` で落ちる。役割で表を分ける正しい実装は合格する。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, ChangeRecord, ContactRegistration, InvitationIssuance,
     InvitationRedemption, InvitationStore, PresentedInvitation, PresentedSession, PrincipalId,
-    PrincipalSessionSummary, PrincipalStore, Recorded, RegistrationAttempt, RegistrationReplay,
-    ReinvitationRedemption, Rejection, RoleAssignment, SessionAuthentication, SessionId,
-    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    PrincipalRole, PrincipalSessionSummary, PrincipalStore, Recorded, RegistrationAttempt,
+    RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment, SessionAuthentication,
+    SessionId, SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
     SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
     StoreError,
 };
 use fandhe_auth_db_tests::contract::invitation::issue::{
     InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
-    InvitationIssueReadBack, issue_cases, issue_contact_cases,
+    InvitationIssueReadBack, issue_cases, issue_contact_cases, issue_role_cases,
 };
-use fandhe_auth_db_tests::contract::invitation::{InvitationReadBack, RedemptionEffects};
+use fandhe_auth_db_tests::contract::invitation::{
+    InvitationInterruptedRedeem, InvitationReadBack, RedeemInjection, RedemptionEffects,
+};
 use fandhe_auth_db_tests::contract::principal::PrincipalSeed;
+use fandhe_auth_db_tests::contract::principal::profile::{
+    PrincipalProfileReadBack, PrincipalProfileRows,
+};
 use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
 use fandhe_auth_db_tests::runner::run_cases;
@@ -101,6 +108,34 @@ enum Mode {
     RefusesUnconsumedContact,
     /// 正しい別の実装: 消費で招待の行を消す。
     DeletesConsumedRow,
+    /// 消費で常に一般を作る。
+    AlwaysMember,
+    /// 消費で常に管理者を作る。
+    AlwaysAdministrator,
+    /// 消費で直前の発行の role を使う。
+    UsesLastIssuedRole,
+    /// 役割と記録の種別の対応を見ない。
+    IgnoresRoleKind,
+    /// 管理者の発行を一般の種別として残す。
+    RecordsAdministratorAsMember,
+    /// 管理者の招待だけ、操作中のセッションの条件を見ない。
+    AdminIgnoresCondition,
+    /// 管理者の招待だけ、期限を限りなく先にして保存する。
+    AdminKeepsExpiryForever,
+    /// 管理者の招待だけ、消費済みにしない。
+    AdminNeverConsumed,
+    /// 管理者の招待だけ、発行で登録済みの連絡先を見ない。
+    AdminIgnoresRegisteredContact,
+    /// 管理者の招待だけ、条件の確認の後に失効が確定してもそのまま書く。
+    AdminSplitsSessionCheck,
+    /// 管理者の招待だけ、消費で連絡先の重複を見ない。
+    AdminIgnoresContactAtRedemption,
+    /// 管理者の招待だけ、消費で本人の作成の記録を残さない。
+    AdminSkipsCreationRecord,
+    /// 管理者の招待だけ、消費の途中の失敗で本人が残る。
+    AdminLeavesPrincipalOnFailure,
+    /// 正しい別の実装: 役割で招待の表を分ける（条件は同じで、値の重複は両方の表で見る）。
+    SplitsTablesByRole,
 }
 
 struct Session {
@@ -119,14 +154,20 @@ struct Invitation {
     expires_at_ms: i64,
     consumed: bool,
     issuer: Vec<u8>,
+    role: PrincipalRole,
 }
 
 #[derive(Default)]
 struct Tables {
     sessions: Vec<Session>,
     invitations: Vec<Invitation>,
-    /// 発行の記録の対象。
-    records: Vec<Vec<u8>>,
+    /// 表を分ける実装の、管理者の招待。
+    administrator_invitations: Vec<Invitation>,
+    /// 発行の記録の対象と種別。
+    records: Vec<(Vec<u8>, ChangeKind)>,
+    /// 消費で作った本人の role。
+    roles: Vec<(Vec<u8>, PrincipalRole)>,
+    last_role: Option<PrincipalRole>,
     /// 本人と連絡先（消費で作るか、準備で置く。連絡先が無ければ空）。
     principals: Vec<(Vec<u8>, String)>,
     ids: u64,
@@ -158,6 +199,11 @@ fn fake_hash(presented: &PresentedSession) -> SessionValueHash {
 }
 
 impl Fake {
+    /// `role` の招待にだけ持たせる欠けが働くか。
+    fn admin_only(&self, mode: Mode, role: PrincipalRole) -> bool {
+        self.mode == mode && role == PrincipalRole::Administrator
+    }
+
     fn issue(
         &self,
         issuance: &InvitationIssuance,
@@ -165,8 +211,20 @@ impl Fake {
         read_before: Option<bool>,
         between: &dyn Fn(&mut Tables),
     ) -> Result<(), StoreError> {
-        let has_issuance = records.iter().any(|r| r.kind() == ChangeKind::Issuance);
-        if !has_issuance && self.mode != Mode::IgnoresRecordKind {
+        let (required, other) = match issuance.role() {
+            PrincipalRole::Administrator => (
+                ChangeKind::AdministratorInvitationIssuance,
+                ChangeKind::Issuance,
+            ),
+            _ => (
+                ChangeKind::Issuance,
+                ChangeKind::AdministratorInvitationIssuance,
+            ),
+        };
+        let has_required = records.iter().any(|r| r.kind() == required);
+        let has_other = records.iter().any(|r| r.kind() == other);
+        let kinds_ok = self.mode == Mode::IgnoresRoleKind || (has_required && !has_other);
+        if !kinds_ok && self.mode != Mode::IgnoresRecordKind {
             return Err(StoreError::Unknown);
         }
         let acting = issuance.acting_session();
@@ -217,6 +275,7 @@ impl Fake {
         };
         let registered = match self.mode {
             Mode::IgnoresRegisteredContact => false,
+            _ if self.admin_only(Mode::AdminIgnoresRegisteredContact, issuance.role()) => false,
             Mode::ChecksConsumedInvitationContacts => {
                 t.invitations.iter().any(|i| i.consumed && same(&i.contact))
             }
@@ -225,12 +284,15 @@ impl Fake {
         if self.mode == Mode::ChecksContactFirst && registered {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
-        if !holds && self.mode != Mode::IgnoresCondition {
+        let ignored = self.mode == Mode::IgnoresCondition
+            || self.admin_only(Mode::AdminIgnoresCondition, issuance.role());
+        if !holds && !ignored {
             return Err(rejected(Rejection::AlreadyConsumed));
         }
         if registered {
             if self.mode == Mode::RecordsRefusedContact {
-                t.records.push(acting.principal().as_bytes().to_vec());
+                t.records
+                    .push((acting.principal().as_bytes().to_vec(), required));
             }
             if self.mode == Mode::LeavesRowOnRefusedContact {
                 t.invitations.push(Invitation {
@@ -239,8 +301,17 @@ impl Fake {
                     expires_at_ms: issuance.expires_at_ms(),
                     consumed: false,
                     issuer: acting.principal().as_bytes().to_vec(),
+                    role: issuance.role(),
                 });
             }
+            return Err(rejected(Rejection::AlreadyRegistered));
+        }
+        let separate = self.mode == Mode::SplitsTablesByRole;
+        if separate
+            && t.administrator_invitations
+                .iter()
+                .any(|i| i.secret.expose() == secret.expose())
+        {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
         if self.mode == Mode::RefusesUnconsumedContact
@@ -280,20 +351,41 @@ impl Fake {
             t.invitations
                 .retain(|i| i.consumed || i.issuer != acting.principal().as_bytes());
         }
-        t.invitations.push(Invitation {
+        let forever = self.admin_only(Mode::AdminKeepsExpiryForever, issuance.role());
+        let row = Invitation {
             secret: secret.clone(),
             contact: issuance.contact().as_str().to_owned(),
-            expires_at_ms: issuance.expires_at_ms(),
+            expires_at_ms: if forever {
+                i64::MAX
+            } else {
+                issuance.expires_at_ms()
+            },
             consumed: false,
             issuer: acting.principal().as_bytes().to_vec(),
-        });
+            role: issuance.role(),
+        };
+        if separate && issuance.role() == PrincipalRole::Administrator {
+            t.administrator_invitations.push(row);
+        } else {
+            t.invitations.push(row);
+        }
+        t.last_role = Some(issuance.role());
         let written = match self.mode {
             Mode::DropsRecord => 0,
             Mode::DropsSecondRecord => 1,
             _ => records.len(),
         };
-        for _ in 0..written {
-            t.records.push(acting.principal().as_bytes().to_vec());
+        for record in records.iter().take(written) {
+            let kind = match record.kind() {
+                ChangeKind::AdministratorInvitationIssuance
+                    if self.mode == Mode::RecordsAdministratorAsMember =>
+                {
+                    ChangeKind::Issuance
+                }
+                kind => kind,
+            };
+            t.records
+                .push((acting.principal().as_bytes().to_vec(), kind));
         }
         Ok(())
     }
@@ -301,25 +393,65 @@ impl Fake {
     fn redeem(&self, r: &InvitationRedemption, now_ms: i64) -> Result<(), StoreError> {
         let mut t = self.tables.lock().unwrap();
         let secret = r.invitation().secret();
-        let at = t
-            .invitations
+        let separate = t
+            .administrator_invitations
+            .iter()
+            .any(|i| i.secret.expose() == secret.expose());
+        let mut rows = std::mem::take(if separate {
+            &mut t.administrator_invitations
+        } else {
+            &mut t.invitations
+        });
+        let done = self.redeem_from(&mut t, &mut rows, r, now_ms);
+        *if separate {
+            &mut t.administrator_invitations
+        } else {
+            &mut t.invitations
+        } = rows;
+        done
+    }
+
+    fn redeem_from(
+        &self,
+        t: &mut Tables,
+        rows: &mut Vec<Invitation>,
+        r: &InvitationRedemption,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        let secret = r.invitation().secret();
+        let at = rows
             .iter()
             .position(|i| !i.consumed && i.secret.expose() == secret.expose())
             .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
-        if now_ms >= t.invitations[at].expires_at_ms {
+        if now_ms >= rows[at].expires_at_ms {
             return Err(rejected(Rejection::Expired));
         }
-        let contact = t.invitations[at].contact.clone();
-        if t.principals
-            .iter()
-            .any(|p| p.1.eq_ignore_ascii_case(&contact))
+        let contact = rows[at].contact.clone();
+        let unchecked = self.admin_only(Mode::AdminIgnoresContactAtRedemption, rows[at].role);
+        if !unchecked
+            && t.principals
+                .iter()
+                .any(|p| p.1.eq_ignore_ascii_case(&contact))
         {
             return Err(rejected(Rejection::AlreadyRegistered));
         }
+        let role = match self.mode {
+            Mode::AlwaysMember => PrincipalRole::Member,
+            Mode::AlwaysAdministrator => PrincipalRole::Administrator,
+            Mode::UsesLastIssuedRole => t.last_role.unwrap_or(rows[at].role),
+            _ => rows[at].role,
+        };
+        t.roles.push((r.principal().as_bytes().to_vec(), role));
+        if !self.admin_only(Mode::AdminSkipsCreationRecord, rows[at].role) {
+            t.records.push((
+                r.principal().as_bytes().to_vec(),
+                ChangeKind::PrincipalCreation,
+            ));
+        }
         if self.mode == Mode::DeletesConsumedRow {
-            t.invitations.remove(at);
-        } else {
-            t.invitations[at].consumed = true;
+            rows.remove(at);
+        } else if !self.admin_only(Mode::AdminNeverConsumed, rows[at].role) {
+            rows[at].consumed = true;
         }
         t.principals
             .push((r.principal().as_bytes().to_vec(), contact));
@@ -411,7 +543,35 @@ impl InvitationInterruptedIssue for Fake {
                 expires_at_ms: change.expires_at_ms(),
                 consumed: false,
                 issuer: change.acting_session().principal().as_bytes().to_vec(),
+                role: change.role(),
             });
+        }
+        unknown()
+    }
+}
+
+/// 正しい実装は何も書かずに失敗する。
+impl InvitationInterruptedRedeem for Fake {
+    fn redeem_invitation_interrupted(
+        &self,
+        redemption: Recorded<InvitationRedemption>,
+        _: i64,
+        _: RedeemInjection,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let change = redemption.into_parts().0;
+        let secret = change.invitation().secret();
+        let mut t = self.tables.lock().unwrap();
+        let leaks = t
+            .invitations
+            .iter()
+            .chain(&t.administrator_invitations)
+            .any(|i| {
+                i.secret.expose() == secret.expose()
+                    && self.admin_only(Mode::AdminLeavesPrincipalOnFailure, i.role)
+            });
+        if leaks {
+            t.principals
+                .push((change.principal().as_bytes().to_vec(), String::new()));
         }
         unknown()
     }
@@ -431,7 +591,9 @@ impl InvitationInterleavedRevocation for Fake {
                 }
             }
         };
-        let outcome = if self.mode == Mode::SplitsSessionCheck {
+        let split = self.mode == Mode::SplitsSessionCheck
+            || self.admin_only(Mode::AdminSplitsSessionCheck, change.role());
+        let outcome = if split {
             self.issue(&change, &records, None, &revoke)
         } else if self.mode == Mode::RetryableAfterWrite {
             self.issue(&change, &records, None, &revoke)
@@ -460,7 +622,7 @@ impl InvitationIssueReadBack for Fake {
         ready(Ok(t
             .records
             .iter()
-            .filter(|p| p.as_slice() == issuer.as_bytes())
+            .filter(|(p, _)| p.as_slice() == issuer.as_bytes())
             .count()))
     }
     fn count_invitation_rows(
@@ -471,6 +633,7 @@ impl InvitationIssueReadBack for Fake {
         ready(Ok(t
             .invitations
             .iter()
+            .chain(&t.administrator_invitations)
             .filter(|i| i.secret.expose() == invitation.secret().expose())
             .filter(|i| self.mode != Mode::RevivesConsumedUncounted || !i.consumed)
             .count()))
@@ -502,11 +665,40 @@ impl InvitationReadBack for Fake {
         ready(Ok(RedemptionEffects {
             principals: n,
             credentials: n,
-            records: n,
+            records: t
+                .records
+                .iter()
+                .filter(|(p, kind)| {
+                    *kind == ChangeKind::PrincipalCreation
+                        && principals.iter().any(|x| x.as_bytes() == p.as_slice())
+                })
+                .count(),
             contacts: n,
             roles: n,
             attempts: n,
         }))
+    }
+}
+
+impl PrincipalProfileReadBack for Fake {
+    async fn principal_profile(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<PrincipalProfileRows, StoreError> {
+        let t = self.tables.lock().map_err(|_| StoreError::Unknown)?;
+        let id = principal.as_bytes();
+        let owned = || t.principals.iter().filter(|p| p.0 == id);
+        Ok(PrincipalProfileRows {
+            principals: owned().count(),
+            contacts: owned().filter(|p| !p.1.is_empty()).count(),
+            roles: t.roles.iter().filter(|r| r.0 == id).map(|r| r.1).collect(),
+            records: t
+                .records
+                .iter()
+                .filter(|r| r.0 == id)
+                .map(|r| r.1)
+                .collect(),
+        })
     }
 }
 
@@ -717,7 +909,7 @@ fn failed(mode: Mode) -> Vec<&'static str> {
         },
         &table,
     ));
-    assert_eq!(run.executed(), 10);
+    assert_eq!(run.executed(), 11);
     run.outcomes()
         .iter()
         .filter(|o| o.failure().is_some())
@@ -736,7 +928,7 @@ fn reasons(mode: Mode) -> Vec<(&'static str, String)> {
         },
         &table,
     ));
-    assert_eq!(run.executed(), 10);
+    assert_eq!(run.executed(), 11);
     run.outcomes()
         .iter()
         .filter_map(|o| o.failure().map(|f| (o.id(), f.to_owned())))
@@ -751,7 +943,7 @@ fn no_overwrite_reason(reason: &str) -> Vec<(&'static str, String)> {
 fn rewriting_the_contact_on_a_duplicate_is_detected() {
     assert_eq!(
         reasons(Mode::RewritesContactOnDuplicate),
-        no_overwrite_reason("duplicate: stored contact changed")
+        no_overwrite_reason("member: duplicate: stored contact changed")
     );
 }
 
@@ -759,7 +951,7 @@ fn rewriting_the_contact_on_a_duplicate_is_detected() {
 fn rewriting_only_the_stored_form_on_a_duplicate_is_detected() {
     assert_eq!(
         reasons(Mode::LowercasesContactOnDuplicate),
-        no_overwrite_reason("duplicate: stored contact changed")
+        no_overwrite_reason("member: duplicate: stored contact changed")
     );
 }
 
@@ -767,7 +959,7 @@ fn rewriting_only_the_stored_form_on_a_duplicate_is_detected() {
 fn extending_only_the_expiry_on_a_duplicate_is_detected() {
     assert_eq!(
         reasons(Mode::ExtendsExpiryOnDuplicate),
-        no_overwrite_reason("duplicate: expiry overwritten")
+        no_overwrite_reason("member: duplicate: expiry overwritten")
     );
 }
 
@@ -781,7 +973,7 @@ fn deleting_the_row_on_redemption_also_passes() {
 fn reviving_a_consumed_invitation_on_a_duplicate_is_detected() {
     assert_eq!(
         reasons(Mode::RevivesConsumedOnDuplicate),
-        no_overwrite_reason("consumed duplicate: no longer consumed")
+        no_overwrite_reason("member: consumed duplicate: no longer consumed")
     );
 }
 
@@ -789,7 +981,7 @@ fn reviving_a_consumed_invitation_on_a_duplicate_is_detected() {
 fn reviving_a_consumed_invitation_without_counting_it_is_detected() {
     assert_eq!(
         reasons(Mode::RevivesConsumedUncounted),
-        no_overwrite_reason("consumed duplicate: something changed")
+        no_overwrite_reason("member: consumed duplicate: something changed")
     );
 }
 
@@ -797,7 +989,7 @@ fn reviving_a_consumed_invitation_without_counting_it_is_detected() {
 fn dropping_the_previous_invitation_is_detected() {
     assert_eq!(
         reasons(Mode::DropsPreviousUnconsumed),
-        no_overwrite_reason("second issue: records=2 rows=0")
+        no_overwrite_reason("member: second issue: records=2 rows=0")
     );
 }
 
@@ -1057,5 +1249,257 @@ fn recording_a_refused_contact_is_detected() {
             "LIFE-18/issue-registered-without-invitation",
             "LIFE-18/issue-registered-phone",
         ]
+    );
+}
+
+/// role の表で不合格になったケースの ID。
+fn failed_role(mode: Mode) -> Vec<&'static str> {
+    let table = issue_role_cases::<Fake>();
+    let run = block_on(run_cases(
+        "fake",
+        || Fake {
+            mode,
+            tables: Mutex::default(),
+        },
+        &table,
+    ));
+    assert_eq!(run.executed(), 4);
+    run.outcomes()
+        .iter()
+        .filter(|o| o.failure().is_some())
+        .map(|o| o.id())
+        .collect()
+}
+
+#[test]
+fn correct_fake_passes_the_role_cases() {
+    assert_eq!(failed_role(Mode::Correct), Vec::<&str>::new());
+}
+
+#[test]
+fn creating_always_a_member_is_detected() {
+    assert_eq!(
+        failed_role(Mode::AlwaysMember),
+        [
+            "LIFE-10/issue-administrator-role",
+            "LIFE-10/roles-do-not-mix",
+        ]
+    );
+}
+
+#[test]
+fn creating_always_an_administrator_is_detected() {
+    assert_eq!(
+        failed_role(Mode::AlwaysAdministrator),
+        [
+            "LIFE-10/issue-default-role-is-member",
+            "LIFE-10/roles-do-not-mix",
+        ]
+    );
+}
+
+#[test]
+fn using_the_last_issued_role_is_detected() {
+    assert_eq!(
+        failed_role(Mode::UsesLastIssuedRole),
+        ["LIFE-10/roles-do-not-mix"]
+    );
+}
+
+#[test]
+fn ignoring_the_role_and_kind_match_is_detected() {
+    assert_eq!(
+        failed_role(Mode::IgnoresRoleKind),
+        ["HOST-12/issue-role-kind-mismatch"]
+    );
+}
+
+#[test]
+fn recording_an_administrator_issue_as_a_member_issue_is_detected() {
+    assert_eq!(
+        failed_role(Mode::RecordsAdministratorAsMember),
+        [
+            "LIFE-10/issue-administrator-role",
+            "LIFE-10/roles-do-not-mix",
+            "HOST-12/issue-role-kind-mismatch",
+        ]
+    );
+}
+
+/// 連絡先の表で不合格になったケースの ID と理由。
+fn contact_reasons(mode: Mode) -> Vec<(&'static str, String)> {
+    let table = issue_contact_cases::<Fake>();
+    let run = block_on(run_cases(
+        "fake",
+        || Fake {
+            mode,
+            tables: Mutex::default(),
+        },
+        &table,
+    ));
+    assert_eq!(run.executed(), 4);
+    run.outcomes()
+        .iter()
+        .filter_map(|o| o.failure().map(|f| (o.id(), f.to_owned())))
+        .collect()
+}
+
+fn expected(all: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+    all.iter()
+        .map(|(id, reason)| (*id, (*reason).to_owned()))
+        .collect()
+}
+
+#[test]
+fn ignoring_the_condition_only_for_administrators_is_detected() {
+    let got = reasons(Mode::AdminIgnoresCondition);
+    assert_eq!(
+        got.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [
+            "SESS-38/issue-condition",
+            "SESS-38/issue-condition-before-duplicate",
+            "SESS-38/issue-after-session-renewal",
+            "SESS-38/issue-interleaved-revocation",
+        ]
+    );
+    assert!(got.iter().all(|(_, r)| r.starts_with("administrator: ")));
+}
+
+#[test]
+fn keeping_an_administrator_invitation_forever_is_detected() {
+    assert_eq!(
+        reasons(Mode::AdminKeepsExpiryForever),
+        expected(&[
+            (
+                "LIFE-7/issue-then-redeem",
+                "administrator: at expiry: not expired"
+            ),
+            (
+                "LIFE-7/issue-no-overwrite",
+                "administrator: duplicate: expiry overwritten"
+            ),
+        ])
+    );
+}
+
+#[test]
+fn never_consuming_an_administrator_invitation_is_detected() {
+    assert_eq!(
+        reasons(Mode::AdminNeverConsumed),
+        expected(&[
+            (
+                "LIFE-7/issue-then-redeem",
+                "administrator: replay: not refused"
+            ),
+            (
+                "LIFE-7/issue-no-overwrite",
+                "administrator: consumed duplicate: no longer consumed"
+            ),
+        ])
+    );
+}
+
+#[test]
+fn ignoring_the_registered_contact_only_for_administrators_is_detected() {
+    assert_eq!(
+        contact_reasons(Mode::AdminIgnoresRegisteredContact),
+        expected(&[
+            (
+                "LIFE-18/issue-registered-contact",
+                "administrator: same: not already_registered"
+            ),
+            (
+                "LIFE-18/issue-registered-without-invitation",
+                "administrator: without invitation: not already_registered"
+            ),
+            (
+                "LIFE-18/issue-registered-phone",
+                "administrator: phone: not already_registered"
+            ),
+        ])
+    );
+}
+
+#[test]
+fn writing_an_administrator_invitation_after_a_revocation_is_detected() {
+    assert_eq!(
+        reasons(Mode::AdminSplitsSessionCheck),
+        expected(&[(
+            "SESS-38/issue-interleaved-revocation",
+            "administrator: written after revocation: records=1 rows=1"
+        )])
+    );
+}
+
+#[test]
+fn skipping_the_contact_at_an_administrator_redemption_is_detected() {
+    assert_eq!(
+        contact_reasons(Mode::AdminIgnoresContactAtRedemption),
+        expected(&[(
+            "LIFE-18/issue-registered-without-invitation",
+            "administrator: late holder: redeem not refused"
+        )])
+    );
+}
+
+#[test]
+fn separate_tables_by_role_pass_all() {
+    assert_eq!(failed(Mode::SplitsTablesByRole), Vec::<&str>::new());
+    assert_eq!(failed_contact(Mode::SplitsTablesByRole), Vec::<&str>::new());
+    assert_eq!(failed_role(Mode::SplitsTablesByRole), Vec::<&str>::new());
+}
+
+#[test]
+fn skipping_the_creation_record_only_for_administrators_is_detected() {
+    assert_eq!(
+        reasons(Mode::AdminSkipsCreationRecord),
+        expected(&[
+            (
+                "LIFE-7/issue-then-redeem",
+                "administrator: redeem: principals=1 credentials=1 records=0 contacts=1 roles=1 \
+                attempts=1"
+            ),
+            (
+                "AUDB-2/redeem-injection",
+                "administrator: AfterConsume: retry: principals=1 credentials=1 records=0 \
+                contacts=1 roles=1 attempts=1"
+            ),
+        ])
+    );
+    let table = issue_role_cases::<Fake>();
+    let run = block_on(run_cases(
+        "fake",
+        || Fake {
+            mode: Mode::AdminSkipsCreationRecord,
+            tables: Mutex::default(),
+        },
+        &table,
+    ));
+    let got: Vec<_> = run
+        .outcomes()
+        .iter()
+        .filter_map(|o| o.failure().map(|f| (o.id(), f.to_owned())))
+        .collect();
+    assert_eq!(
+        got,
+        expected(&[
+            (
+                "LIFE-10/issue-administrator-role",
+                "redeem: creation record"
+            ),
+            ("LIFE-10/roles-do-not-mix", "redeem: creation record"),
+        ])
+    );
+}
+
+#[test]
+fn leaving_an_administrator_principal_on_failure_is_detected() {
+    assert_eq!(
+        reasons(Mode::AdminLeavesPrincipalOnFailure),
+        expected(&[(
+            "AUDB-2/redeem-injection",
+            "administrator: AfterConsume: partial: principals=1 credentials=1 records=0 \
+                contacts=1 roles=1 attempts=1"
+        )])
     );
 }

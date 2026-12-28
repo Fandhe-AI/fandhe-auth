@@ -155,6 +155,7 @@ impl AuthConfig {
             api_key_max_lifetime: _,
             // 列挙のどちらの値も受ける。
             phone_only_invitation: _,
+            invitation_ttl: _,
         } = self;
 
         require("max_partition", *max_partition)?;

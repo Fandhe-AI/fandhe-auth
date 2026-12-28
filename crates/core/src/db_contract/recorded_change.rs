@@ -29,6 +29,8 @@ pub enum ChangeKind {
     /// 引き継ぐ再認証の完了（監査の種類 `reauth_ok` に当たる。`SESS-12`）。失効でも発行でもない。
     /// 名前は仮称で人の確認待ち。
     Reauthentication,
+    /// 管理者の招待の発行。一般の招待は [`ChangeKind::Issuance`]。名前は仮称で人の確認待ち。
+    AdministratorInvitationIssuance,
 }
 
 /// 1 件の記録。`Recorded` からだけ得られる。

@@ -98,7 +98,7 @@ DB の側に番号を 2 つ持つ（`AUDB-70`）。適用済みの番号は DB �
 - `LedgerApplicationStore::confirmed_ledger_seq`: 読み取り。未確認は `None`。
 - `LedgerApplicationStore::advance_confirmed_ledger_seq(last)`: `last` は呼び出し元が台帳から読んだ最後の番号。適用済みの番号を続けて済んでいる所まで進め、`last` と等しいときだけ確かめた番号を進める。戻り値は `LedgerSeqMatch`（今回一致した `Matched` か、`Unmatched` と操作の後の確かめた番号）。
 - PostgreSQL の参照実装は `ledger_application_state.confirmed_seq`（0 は未確認）と、確かめた番号が適用済みの番号を越えない制約。
-- 契約テストは `ledger_application::cases` に `AUDB-70/confirm-when-equal`・`confirm-refuses-difference`・`apply-keeps-confirmed` を足して 12 件。偽の実装の壊した形を 9 つ足した。
+- 契約テストは `ledger_application::cases` に `AUDB-70/confirm-when-equal`・`confirm-refuses-difference`・`apply-keeps-confirmed` を足した。`TASK-617` 5/8（#8170）の 1 件と合わせて 13 件。偽の実装の壊した形を 9 つ足した。
 
 見ない範囲: 台帳の読み取りから判定までの流れ・発行の停止・処理中の猶予（#1560）。この段は発行や認可の経路につながらない。並行・逆順の一式（#1563。PostgreSQL の試験は印の適用との並行の基本の形だけ）。実際の DB の復元は流していない。
 

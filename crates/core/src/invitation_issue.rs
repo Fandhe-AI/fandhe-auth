@@ -16,7 +16,8 @@ use fandhe_auth_secret::SecretString;
 use crate::auth_event_sink::{AuthEventSink, SinkError};
 use crate::db_contract::{
     ActingSessionCondition, ChangeKind, Contact, InvitationIssuance, InvitationStore,
-    PhoneOnlyInvitation, PresentedInvitation, PresentedSession, Recorded, SessionStore, StoreError,
+    PhoneOnlyInvitation, PresentedInvitation, PresentedSession, PrincipalRole, Recorded,
+    SessionStore, StoreError,
 };
 use crate::dpop::base64url;
 use crate::host_authorizer::admin_operation::{
@@ -27,7 +28,9 @@ use crate::host_authorizer::human_approval::{HumanApprovalInput, HumanApprovalRe
 use crate::host_authorizer::{ActorId, HostAuthorized, HostAuthorizer, ResourceId, principal_ref};
 use crate::ports::{Rng, RngError};
 use crate::reauth_gate::{ReauthGateRefusal, check_recent_auth, resolve_session};
+use lifetime::InvitationLifetime;
 
+pub(crate) mod lifetime;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]
@@ -43,6 +46,9 @@ pub(crate) struct InvitationIssueRequest<'a> {
     pub(crate) presented: &'a PresentedSession,
     /// 認可に問う対象。意味は未決で、そのまま渡す。
     pub(crate) resource: &'a ResourceId,
+    /// 招待で作る本人の役割。認可に問う操作・保存・記録の種別は、この 1 つの値から決める。
+    /// 指定の無い発行は `Member` を渡す。
+    pub(crate) role: PrincipalRole,
     /// 人が確認を明示した。
     pub(crate) human_confirmed: bool,
     /// 判定に使う時刻（UTC ミリ秒。`AUDB-16`）。
@@ -55,6 +61,7 @@ pub(crate) struct InvitationIssueRequest<'a> {
 ///
 /// 実装の義務: `acting` の条件（定義は [`ActingSessionCondition`]）を招待の書き込みと同じ 1 つの操作の中で確かめ、
 /// 不成立なら何も変えず、理由を区別しない失敗を `Output` で返す。条件を読まずに書く実装は契約違反。
+/// `role` は認可に問うた操作と同じ値で、実装はこの値を招待に保存する。
 /// 印の扱いは [`AdminOperationEffect`] と同じ（`HOST-16`）。
 pub(crate) trait InvitationIssueEffect: Send {
     /// 発行の結果。
@@ -65,6 +72,7 @@ pub(crate) trait InvitationIssueEffect: Send {
         self,
         mark: &HostAuthorized<'_>,
         acting: ActingSessionCondition,
+        role: PrincipalRole,
     ) -> impl Future<Output = Self::Output> + Send;
 }
 
@@ -72,13 +80,14 @@ pub(crate) trait InvitationIssueEffect: Send {
 struct ActingIssue<E> {
     effect: E,
     acting: ActingSessionCondition,
+    role: PrincipalRole,
 }
 
 impl<E: InvitationIssueEffect> AdminOperationEffect for ActingIssue<E> {
     type Output = E::Output;
 
     fn apply(self, mark: &HostAuthorized<'_>) -> impl Future<Output = Self::Output> + Send {
-        self.effect.apply(mark, self.acting)
+        self.effect.apply(mark, self.acting, self.role)
     }
 }
 
@@ -152,45 +161,43 @@ where
     let effect = ActingIssue {
         effect,
         acting: holder.into_acting_session(),
+        role: request.role,
     };
-    run_admin_operation_recorded(
-        deps,
-        AdminOperation::Invite,
-        &actor,
-        request.resource,
-        approval,
-        effect,
-    )
-    .await
-    .map_err(|outcome| {
-        let (refused, recorded) = outcome.into_parts();
-        let reauth = match refused.reason() {
-            AdminOperationRefusal::Approval(HumanApprovalRefusal::ReauthRequired) => {
-                Some(ReauthGateRefusal::ReauthRequired)
+    // wildcard を使わない。役割が足されたら、問う操作を決めるまでコンパイルが止まる。
+    let operation = match request.role {
+        PrincipalRole::Member => AdminOperation::Invite,
+        PrincipalRole::Administrator => AdminOperation::InviteAdministrator,
+    };
+    run_admin_operation_recorded(deps, operation, &actor, request.resource, approval, effect)
+        .await
+        .map_err(|outcome| {
+            let (refused, recorded) = outcome.into_parts();
+            let reauth = match refused.reason() {
+                AdminOperationRefusal::Approval(HumanApprovalRefusal::ReauthRequired) => {
+                    Some(ReauthGateRefusal::ReauthRequired)
+                }
+                AdminOperationRefusal::Approval(
+                    HumanApprovalRefusal::NotHumanSession
+                    | HumanApprovalRefusal::NotConfirmed
+                    | HumanApprovalRefusal::MethodMissing,
+                )
+                | AdminOperationRefusal::Host(_)
+                | AdminOperationRefusal::MarkMismatch => None,
+            };
+            InvitationIssueError::Refused {
+                reauth,
+                refused,
+                recorded,
             }
-            AdminOperationRefusal::Approval(
-                HumanApprovalRefusal::NotHumanSession
-                | HumanApprovalRefusal::NotConfirmed
-                | HumanApprovalRefusal::MethodMissing,
-            )
-            | AdminOperationRefusal::Host(_)
-            | AdminOperationRefusal::MarkMismatch => None,
-        };
-        InvitationIssueError::Refused {
-            reauth,
-            refused,
-            recorded,
-        }
-    })
+        })
 }
 
 /// 発行する招待の内容。連絡先を持つので `Debug` は実装しない（`SECR-23`）。
 pub(crate) struct NewInvitation {
     /// 無い・形が不正な要求は `None` で、発行を拒否する（`IDLK-26`）。
     pub(crate) contact: Option<Contact>,
-    /// 期限（UTC ミリ秒）。上限は呼び出し側が守る。
-    // TODO(TASK-245): 期限の設定と上限は #1726（`LIFE-17`）。
-    pub(crate) expires_at_ms: i64,
+    /// 有効期間。期限は入口が「発行の時刻 + この長さ」で作る。
+    pub(crate) lifetime: InvitationLifetime,
     /// 設定（`AuthConfig::phone_only_invitation`）の値を渡す。
     pub(crate) phone_only: PhoneOnlyInvitation,
 }
@@ -219,7 +226,7 @@ pub(crate) enum InvitationWriteError {
     ContactMissing,
     /// 電話番号の連絡先を、設定が許していない。
     PhoneNotAllowed,
-    /// 期限が発行の時刻以前。
+    /// 期限が時刻の桁あふれで表せない。
     InvalidExpiry,
     /// 乱数の失敗。保存先は呼ばない（`HOST-2`）。
     Random(RngError),
@@ -246,19 +253,23 @@ struct StoreIssue<'a, I> {
 }
 
 impl<I: InvitationStore> StoreIssue<'_, I> {
-    async fn write(self, acting: ActingSessionCondition) -> Result<(), InvitationWriteError> {
+    async fn write(
+        self,
+        acting: ActingSessionCondition,
+        role: PrincipalRole,
+    ) -> Result<(), InvitationWriteError> {
         let NewInvitation {
             contact,
-            expires_at_ms,
+            lifetime,
             phone_only,
         } = self.invitation;
         let contact = contact.ok_or(InvitationWriteError::ContactMissing)?;
         if contact.is_phone() && phone_only != PhoneOnlyInvitation::Allow {
             return Err(InvitationWriteError::PhoneNotAllowed);
         }
-        if expires_at_ms <= acting.at_ms() {
-            return Err(InvitationWriteError::InvalidExpiry);
-        }
+        let expires_at_ms = lifetime
+            .expires_at_ms(acting.at_ms())
+            .ok_or(InvitationWriteError::InvalidExpiry)?;
         // 失敗したらバッファは使わず捨てる（`HOST-2`）。作業用のバッファは消去しない（`SECR-22` は最善努力）。
         let mut random = [0u8; INVITATION_VALUE_BYTES];
         self.rng
@@ -276,9 +287,14 @@ impl<I: InvitationStore> StoreIssue<'_, I> {
             expires_at_ms,
             phone_only,
         )
-        .ok_or(InvitationWriteError::InvalidExpiry)?;
+        .ok_or(InvitationWriteError::InvalidExpiry)?
+        .with_role(role);
+        let kind = match role {
+            PrincipalRole::Member => ChangeKind::Issuance,
+            PrincipalRole::Administrator => ChangeKind::AdministratorInvitationIssuance,
+        };
         self.store
-            .issue_invitation(Recorded::new(issuance, ChangeKind::Issuance))
+            .issue_invitation(Recorded::new(issuance, kind))
             .await
             .map_err(InvitationWriteError::Store)?;
         *self.issued = Some(IssuedInvitation(plaintext));
@@ -293,8 +309,9 @@ impl<I: InvitationStore> InvitationIssueEffect for StoreIssue<'_, I> {
         self,
         _: &HostAuthorized<'_>,
         acting: ActingSessionCondition,
+        role: PrincipalRole,
     ) -> impl Future<Output = Self::Output> + Send {
-        self.write(acting)
+        self.write(acting, role)
     }
 }
 

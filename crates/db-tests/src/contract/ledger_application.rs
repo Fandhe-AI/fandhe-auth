@@ -7,6 +7,7 @@
 //!
 //! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
+mod ahead;
 pub(super) mod confirm;
 pub(super) mod mark;
 
@@ -71,6 +72,10 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
         Case {
             id: "AUDB-70/apply-keeps-confirmed",
             run: confirm::apply_keeps_confirmed::<S>,
+        },
+        Case {
+            id: "AUDB-68/ledger-ahead-resolves",
+            run: ahead::ledger_ahead_resolves::<S>,
         },
         // 番号が止まった状態で終わるので、表の最後に置く。
         Case {

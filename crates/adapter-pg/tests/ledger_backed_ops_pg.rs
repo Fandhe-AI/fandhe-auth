@@ -35,6 +35,20 @@ const T0: i64 = 1_000;
 const EXPIRES: i64 = 100_000;
 
 async fn setup() -> (RunningHarness, PgPool) {
+    let (running, pool, _) = setup_with_options().await;
+    (running, pool)
+}
+
+async fn connect(opts: PgConnectOptions) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(10)
+        .connect_with(opts)
+        .await
+        .expect("connect")
+}
+
+/// 業務の DB の接続の設定も返す（台帳のデータベースと読み取り専用の接続を作るため）。
+async fn setup_with_options() -> (RunningHarness, PgPool, PgConnectOptions) {
     let db = Database::new(DatabaseConfig::new());
     let handle = db.endpoint_handle();
     let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
@@ -46,17 +60,13 @@ async fn setup() -> (RunningHarness, PgPool) {
         .database(&ep.dbname)
         .password(ep.password.expose())
         .ssl_mode(PgSslMode::Require);
-    let pool = PgPoolOptions::new()
-        .max_connections(10)
-        .connect_with(opts)
-        .await
-        .expect("connect");
+    let pool = connect(opts.clone()).await;
     install_recovery_flow_schema(&pool).await.expect("schema");
     install_signing_key_schema(&pool).await.expect("keys");
     install_ledger_application_schema(&pool)
         .await
         .expect("ledger application");
-    (running, pool)
+    (running, pool, opts)
 }
 
 fn pid(p: u8) -> PrincipalId {
@@ -744,5 +754,180 @@ async fn ledger_backed_contract_table_runs() {
     .await;
     report.assert_clean();
     assert_eq!(report.executed(), DATABASES.len());
+    drop(running);
+}
+
+/// 同じインスタンスの別のデータベースに台帳を置く。
+async fn ledger_database(pool: &PgPool, opts: &PgConnectOptions) -> PgTombstoneLedger {
+    sqlx::query("CREATE DATABASE ledger_ahead")
+        .execute(pool)
+        .await
+        .expect("database");
+    let ledger = connect(opts.clone().database("ledger_ahead")).await;
+    install_tombstone_ledger_schema(&ledger)
+        .await
+        .expect("ledger schema");
+    PgTombstoneLedger::new(ledger)
+}
+
+/// 書き込みとロックが失敗する業務の DB への接続。
+async fn read_only(opts: &PgConnectOptions) -> PgPool {
+    let opts = opts
+        .clone()
+        .options([("default_transaction_read_only", "on")]);
+    let pool = connect(opts).await;
+    let setting: String = sqlx::query_scalar("SHOW default_transaction_read_only")
+        .fetch_one(&pool)
+        .await
+        .expect("setting");
+    assert_eq!(setting, "on");
+    pool
+}
+
+/// 本人 `p` を actor にして台帳へ追記する。番号は台帳が振る。
+async fn append(ledger: &PgTombstoneLedger, p: u8, change: LedgerChange) {
+    let actor = LedgerActor::Principal(pid(p));
+    let entry =
+        NewLedgerEntry::new(change, actor, T0, LedgerWriterId::new([7; 16])).expect("entry");
+    ledger.append_ledger_entry(&entry).await.expect("append");
+}
+
+/// 台帳の、適用済みの番号より後の記録。
+async fn unapplied(ledger: &PgTombstoneLedger, pool: &PgPool) -> Vec<LedgerRecord> {
+    let after = applied(pool).await.and_then(LedgerSeq::new);
+    let limit = std::num::NonZeroU32::new(100).expect("limit");
+    ledger
+        .read_ledger_records_after(after, limit)
+        .await
+        .expect("read")
+}
+
+/// 台帳の最後の番号と、業務の DB の適用済みの番号。
+async fn numbers(ledger: &PgTombstoneLedger, pool: &PgPool) -> (Option<i64>, Option<i64>) {
+    let last = ledger.last_ledger_seq().await.expect("last");
+    (last.map(LedgerSeq::get), applied(pool).await)
+}
+
+/// 台帳から読んだ記録を、そのまま再適用する。
+async fn resolve(ledger: &PgTombstoneLedger, pool: &PgPool) {
+    let after = applied(pool).await.and_then(LedgerSeq::new);
+    let batch = LedgerReapplyBatch::new(after, unapplied(ledger, pool).await).expect("batch");
+    let report = PgLedgerApplicationStore::new(pool.clone())
+        .reapply_ledger_records(&batch)
+        .await
+        .expect("reapply");
+    assert!(report.halted_at_skipped().is_none());
+}
+
+/// 失効の印がある passkey が、ちょうど `want` か。
+async fn expect_revoked(pool: &PgPool, want: &[CredentialId]) {
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM credential_revocations")
+        .fetch_one(pool)
+        .await
+        .expect("count");
+    assert_eq!(usize::try_from(total).ok(), Some(want.len()));
+    for id in want {
+        let marked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM credential_revocations WHERE credential_id = $1",
+        )
+        .bind(id.as_bytes())
+        .fetch_one(pool)
+        .await
+        .expect("count");
+        assert_eq!(marked, 1);
+    }
+}
+
+/// AUDB-68 (c)・ORST-10: 追記の後で削除が止まると台帳が先行し、台帳の記録の再適用で解消する。
+/// 再適用の前の復元かどうかの判定の固定（ORST-13）は、この試験では省く。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn removal_stopped_after_append_leaves_the_ledger_ahead_until_reapplied() {
+    let (running, pool, opts) = setup_with_options().await;
+    let ledger = ledger_database(&pool, &opts).await;
+    seed(&pool, 1).await;
+    seed(&pool, 2).await;
+    let store = PgRevocationStore::new(pool.clone());
+
+    // 陽性対照: 失敗させない削除では、直後に 2 つの番号が等しい。
+    append(&ledger, 2, LedgerChange::credential_removal(cid(2, 10))).await;
+    let record = unapplied(&ledger, &pool).await.remove(0);
+    store
+        .revoke_credential_with_notice(removal(2, cid(2, 10), record))
+        .await
+        .expect("removal");
+    let (last, done) = numbers(&ledger, &pool).await;
+    assert_eq!(last, done);
+
+    append(&ledger, 1, LedgerChange::credential_removal(cid(1, 10))).await;
+    let record = unapplied(&ledger, &pool).await.remove(0);
+    let before = snapshot(&pool).await;
+
+    // DB の更新の直前の失敗（書き込めない接続）。
+    let blocked = PgRevocationStore::new(read_only(&opts).await)
+        .revoke_credential_with_notice(removal(1, cid(1, 10), record.clone()))
+        .await;
+    assert_eq!(blocked, Err(StoreError::Unknown));
+    assert_eq!(snapshot(&pool).await, before);
+    let (last, done) = numbers(&ledger, &pool).await;
+    assert!(last > done);
+
+    // commit の直前の失敗。
+    let interrupted = store
+        .revoke_credential_with_notice_interrupted(
+            removal(1, cid(1, 10), record),
+            RevocationFault::BeforeCommit,
+        )
+        .await;
+    assert_eq!(interrupted, Err(StoreError::Unknown));
+    assert_eq!(snapshot(&pool).await, before);
+    let (last, done) = numbers(&ledger, &pool).await;
+    assert!(last > done);
+
+    resolve(&ledger, &pool).await;
+    let (last, done) = numbers(&ledger, &pool).await;
+    assert_eq!(last, done);
+    expect_revoked(&pool, &[cid(2, 10), cid(1, 10)]).await;
+    drop(running);
+}
+
+/// 同じことを復旧の完了（旧い passkey 2 件 = 記録 2 件）で見る。新しい passkey の登録は再適用が反映しない
+/// ので期待に置かない。TODO(#1582)
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn recovery_stopped_after_append_leaves_the_ledger_ahead_until_reapplied() {
+    let (running, pool, opts) = setup_with_options().await;
+    let ledger = ledger_database(&pool, &opts).await;
+    seed(&pool, 1).await;
+    seed(&pool, 2).await;
+    let sid = start(&pool, 1).await;
+    for c in [10, 11] {
+        let change = LedgerChange::recovery_credential_removal(cid(1, c));
+        append(&ledger, 1, change).await;
+    }
+    let records = unapplied(&ledger, &pool).await;
+    assert_eq!(records.len(), 2);
+    let before = snapshot(&pool).await;
+
+    let blocked = PgRecoveryFlowStore::new(read_only(&opts).await)
+        .complete_recovery(completion(&sid, 1, records.clone()))
+        .await;
+    assert_eq!(blocked, Err(StoreError::Unknown));
+    assert_eq!(snapshot(&pool).await, before);
+    let (last, done) = numbers(&ledger, &pool).await;
+    assert!(last > done);
+
+    let interrupted = PgRecoveryFlowStore::new(pool.clone())
+        .complete_recovery_interrupted(completion(&sid, 1, records), RecoveryFault::BeforeCommit)
+        .await;
+    assert_eq!(interrupted, Err(StoreError::Unknown));
+    assert_eq!(snapshot(&pool).await, before);
+    let (last, done) = numbers(&ledger, &pool).await;
+    assert!(last > done);
+
+    resolve(&ledger, &pool).await;
+    let (last, done) = numbers(&ledger, &pool).await;
+    assert_eq!(last, done);
+    expect_revoked(&pool, &[cid(1, 10), cid(1, 11)]).await;
     drop(running);
 }
