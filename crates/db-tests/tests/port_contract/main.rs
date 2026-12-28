@@ -13,6 +13,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_core::external_login::ConnectionId;
+use fandhe_auth_core::host_authorizer::AdminAction;
 use fandhe_auth_core::outbound_http::OutboundError;
 use fandhe_auth_core::secret_provider::{SecretError, SecretProvider};
 use fandhe_auth_db_tests::mock::{FixedClock, FixedSecrets};
@@ -169,10 +170,7 @@ fn host14_host15_authorizer_contract_passes_and_detects() {
         (AuthorizerMode::AllowOnFailure, &[kinds][..]),
         (AuthorizerMode::AllowOnNoResponse, &[silent][..]),
         (AuthorizerMode::Hangs, &[silent][..]),
-        (
-            AuthorizerMode::KeepAllow,
-            &[decision, kinds, silent, scoped][..],
-        ),
+        (AuthorizerMode::KeepAllow, &all[..]),
         (AuthorizerMode::CollapseKinds, &[kinds, silent][..]),
         (AuthorizerMode::Panics, &all[..]),
         (AuthorizerMode::IgnoreArguments, &[scoped, concurrent][..]),
@@ -181,6 +179,15 @@ fn host14_host15_authorizer_contract_passes_and_detects() {
         (AuthorizerMode::ActionIgnored, &[scoped, concurrent][..]),
         (AuthorizerMode::ResourceIgnored, &[scoped, concurrent][..]),
         (AuthorizerMode::SharedSlot, &[concurrent][..]),
+        (AuthorizerMode::InviteAdministratorAllowed, &all[..]),
+        (
+            AuthorizerMode::TreatedAsInvite(AdminAction::InviteAdministrator),
+            &[scoped, concurrent][..],
+        ),
+        (
+            AuthorizerMode::TreatedAsInvite(AdminAction::Suspend),
+            &[scoped, concurrent][..],
+        ),
     ] {
         let report = block_on(suite::host_authorizer_report("mutant", || {
             TestAuthorizer::new(mode)

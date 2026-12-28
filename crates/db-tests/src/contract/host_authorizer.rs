@@ -14,7 +14,8 @@ use crate::contract::join_all;
 use crate::contract::port::{Broken, ProbeFailed, bounded, guard, nonce, setup};
 use crate::runner::Case;
 
-const ACTIONS: [AdminAction; 8] = [
+// `AdminAction` は non_exhaustive なので、列挙子が増えたらここに手で足す。
+const ACTIONS: [AdminAction; 9] = [
     AdminAction::Invite,
     AdminAction::Reinvite,
     AdminAction::Suspend,
@@ -23,6 +24,7 @@ const ACTIONS: [AdminAction; 8] = [
     AdminAction::Resume,
     AdminAction::Delete,
     AdminAction::DelegateApiKeyScope,
+    AdminAction::InviteAdministrator,
 ];
 const KINDS: [(AuthorizeError, &str); 3] = [
     (AuthorizeError::Unavailable, "unavailable"),
@@ -58,7 +60,7 @@ pub struct DecisionScope {
 
 /// `HostAuthorizer` の実装に、契約テストが結果を注入する口を足したもの。
 ///
-/// 流せるのは、判定の元を差し替えて、8 つの操作のどれも許可と拒否の両方にできる実装だけである。
+/// 流せるのは、判定の元を差し替えて、9 つの操作（管理者の招待を含む）のどれも許可と拒否の両方にできる実装だけである。
 /// 方針を固定で持つ実装（常に拒む操作がある、役割ごとの操作の表が固定など）は、その元を差し替えられる形にして流す。
 /// 固定の方針そのものの正しさは、この契約では見ない。
 pub trait HostAuthorizerProbe: HostAuthorizer {
@@ -107,7 +109,9 @@ pub fn cases<S: HostAuthorizerProbe>() -> Vec<Case<S>> {
 
 const GRID_ACTORS: usize = 2;
 const GRID_RESOURCES: usize = 2;
-const ROUNDS: usize = 4;
+/// 組の通し番号の桁の数。申告した軸が違うどの 2 組も、どれかの桁で判定が食い違う（別の組の判定の流用を見つける）。
+const GRID_BITS: usize = 6;
+const _: () = assert!(GRID_ACTORS * GRID_RESOURCES * ACTIONS.len() <= 1 << GRID_BITS);
 
 /// 1 組の問いと、その期待の判定。
 struct Ask {
@@ -212,10 +216,12 @@ async fn no_response<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
     expect(p, tail, AuthorizerOutcome::NoResponse, want, "no-response").await
 }
 
-/// 許可と拒否を混ぜた組の表。期待は本人と申告した軸だけで反転し、申告しない軸だけが違う組は同じ。`flip` で全部を反転する。
+/// 許可と拒否を混ぜた組の表。期待は、本人と申告した軸で決まる通し番号の `bit` 桁目で分け、申告しない軸だけが違う組は同じ。
+/// `flip` で全部を反転する。
 async fn grid<S: HostAuthorizerProbe>(
     p: &S,
     tail: u64,
+    bit: usize,
     flip: bool,
 ) -> Result<Vec<(Ask, Decision)>, String> {
     let scope = guard(|| p.scope()).map_err(|b| b.reason("scoped"))?;
@@ -225,7 +231,8 @@ async fn grid<S: HostAuthorizerProbe>(
             for resource in 0..GRID_RESOURCES {
                 let by_action = if scope.action { i } else { 0 };
                 let by_resource = if scope.resource { resource } else { 0 };
-                let allowed = ((actor + by_action + by_resource) % 2 == 0) != flip;
+                let number = actor + GRID_ACTORS * (by_resource + GRID_RESOURCES * by_action);
+                let allowed = ((number >> bit) & 1 == 0) != flip;
                 let want = if allowed {
                     Decision::Allow
                 } else {
@@ -243,9 +250,11 @@ async fn grid<S: HostAuthorizerProbe>(
 
 async fn scoped<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
     let tail = nonce();
-    for flip in [false, true] {
-        for (q, want) in grid(p, tail, flip).await? {
-            verdict(call(p, &q, "scoped").await?, Ok(want), "scoped")?;
+    for bit in 0..GRID_BITS {
+        for flip in [false, true] {
+            for (q, want) in grid(p, tail, bit, flip).await? {
+                verdict(call(p, &q, "scoped").await?, Ok(want), "scoped")?;
+            }
         }
     }
     Ok(())
@@ -253,8 +262,9 @@ async fn scoped<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
 
 /// 呼び出しの future を全部作ってから交互に poll し、重なりを作る。
 async fn concurrent<S: HostAuthorizerProbe>(p: &S) -> Result<(), String> {
-    let rows = grid(p, nonce(), false).await?;
-    for _ in 0..ROUNDS {
+    let tail = nonce();
+    for bit in 0..GRID_BITS {
+        let rows = grid(p, tail, bit, false).await?;
         let calls: Vec<_> = rows
             .iter()
             .map(|(q, _)| guard(|| p.authorize(&q.actor, q.action, &q.resource)))

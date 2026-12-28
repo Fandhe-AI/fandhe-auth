@@ -429,6 +429,10 @@ pub enum AuthorizerMode {
     ActionIgnored,
     /// 対象を鍵にしない。
     ResourceIgnored,
+    /// 管理者の招待を常に許可する。
+    InviteAdministratorAllowed,
+    /// この操作に、一般の招待の判定を流用する。
+    TreatedAsInvite(AdminAction),
     /// 呼び出しの引数を共有の欄に置き、poll の時点で読む（並行で別人の結果を返す）。
     SharedSlot,
 }
@@ -467,6 +471,10 @@ impl TestAuthorizer {
 
     fn key(&self, actor: &ActorId, action: AdminAction, resource: &ResourceId) -> AuthKey {
         let only_actor = self.mode == AuthorizerMode::ActorOnly;
+        let action = match self.mode {
+            AuthorizerMode::TreatedAsInvite(a) if a == action => AdminAction::Invite,
+            _ => action,
+        };
         let actor = (self.mode != AuthorizerMode::ActorIgnored).then(|| actor.clone());
         let action = (!only_actor && self.mode != AuthorizerMode::ActionIgnored).then_some(action);
         let resource =
@@ -494,6 +502,8 @@ impl HostAuthorizer for TestAuthorizer {
     ) -> impl Future<Output = Result<Decision, AuthorizeError>> + Send {
         let key = self.key(actor, action, resource);
         let shared = self.mode == AuthorizerMode::SharedSlot;
+        let allowed = self.mode == AuthorizerMode::InviteAdministratorAllowed
+            && action == AdminAction::InviteAdministrator;
         if shared {
             self.state.lock().unwrap().slot = Some(key.clone());
         }
@@ -506,6 +516,7 @@ impl HostAuthorizer for TestAuthorizer {
             });
             let failure = match outcome {
                 _ if self.mode == AuthorizerMode::Panics => boom(),
+                _ if allowed => return Ok(Decision::Allow),
                 AuthorizerOutcome::Decide(d) => return Ok(d),
                 AuthorizerOutcome::Fail(_) if self.mode == AuthorizerMode::AllowOnFailure => {
                     return Ok(Decision::Allow);
