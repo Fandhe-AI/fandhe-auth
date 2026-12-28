@@ -2,6 +2,7 @@
 //! 値は合成で、要件の値ではない。合格は〔モック〕の範囲で、確定の根拠にしない（`ACPT-7`・`CG-2`）。
 
 use core::sync::atomic::Ordering;
+use std::time::Duration;
 
 use fandhe_auth_secret::SecretString;
 
@@ -23,11 +24,12 @@ use super::nonce_tests::{BINDING, Rig, oauth_registry};
 use super::oauth_connection_check::OAuthConnectionConfig;
 use super::oidc_connection_check::OidcConnectionConfig;
 use super::plugin_check_tests::registry_of;
+use super::reauth_check::{StepUpNotSatisfied, VerifiedAuthTime, check_step_up_result};
 use super::{
     BeginOutcome, BrowserBinding, ClientSecretMethod, ConnectionId, FlowPurpose, PluginId,
 };
 use crate::external_assertion::verified_evidence::{
-    OAuthEvidence, OidcEvidence, SamlEvidence, VerifiedEvidence,
+    EvidenceAuthTime, OAuthEvidence, OidcEvidence, SamlEvidence, VerifiedEvidence,
 };
 use crate::external_assertion::{
     AssertionIssuer, AuthEvidence, EvidenceKind, ExternalAssertion, ExternalSubject,
@@ -146,6 +148,10 @@ const MATCHING: Observed = Observed {
 };
 
 fn oidc_evidence(o: &Observed, nonce: Option<&str>) -> AuthEvidence {
+    oidc_evidence_at(o, nonce, None)
+}
+
+fn oidc_evidence_at(o: &Observed, nonce: Option<&str>, auth_time: Option<i64>) -> AuthEvidence {
     let owned = |v: Option<&str>| v.map(str::to_owned);
     AuthEvidence::with_verified(VerifiedEvidence::Oidc(OidcEvidence::new(
         &VerificationScope::new(),
@@ -154,6 +160,7 @@ fn oidc_evidence(o: &Observed, nonce: Option<&str>) -> AuthEvidence {
         owned(o.azp),
         owned(o.alg),
         nonce.map(|n| SecretString::new(n.to_owned())),
+        auth_time,
     )))
 }
 
@@ -867,4 +874,106 @@ fn plg43_kind_follows_the_variant() {
     assert_eq!(oidc_evidence(&MATCHING, None).kind(), EvidenceKind::Oidc);
     assert_eq!(oauth_evidence().kind(), EvidenceKind::OAuth);
     assert_eq!(saml_evidence().kind(), EvidenceKind::Saml);
+}
+
+/// 本番の照合を通した印から、認証の時刻を取り出す。
+fn matched_auth_time(secs: Option<i64>) -> Option<VerifiedAuthTime> {
+    let rig = Rig::new();
+    let out = start(&rig, "flow-1");
+    let evidence = oidc_evidence_at(&MATCHING, Some(&nonce_of(&out)), secs);
+    lend_mark(
+        &rig,
+        &out,
+        &oidc_registered(),
+        "subject",
+        evidence,
+        VerifiedAuthTime::from_matched,
+    )
+}
+
+// PLG-39: 時刻は秒からミリ秒にして運ぶ。
+#[test]
+fn plg_39_matched_evidence_carries_the_auth_time_in_millis() {
+    for (secs, ms) in [(0, 0), (2, 2_000), (1_700_000_000, 1_700_000_000_000)] {
+        assert_eq!(
+            matched_auth_time(Some(secs)),
+            Some(VerifiedAuthTime::for_test(ms))
+        );
+    }
+    let max = i64::MAX / 1000;
+    assert_eq!(
+        matched_auth_time(Some(max)),
+        Some(VerifiedAuthTime::for_test(max * 1000))
+    );
+}
+
+// PLG-39: 欠落・負・ミリ秒で表せない値は不明。丸めない。
+#[test]
+fn plg_39_missing_or_out_of_range_auth_time_is_unknown() {
+    let over = i64::MAX / 1000 + 1;
+    for (n, secs) in [None, Some(-1), Some(i64::MIN), Some(over), Some(i64::MAX)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(matched_auth_time(secs), None, "case {n}");
+    }
+}
+
+// PLG-39: OAuth 2.0 と SAML の根拠、根拠の無い申告は時刻を持たない。
+#[test]
+fn plg_39_oauth_and_saml_evidence_have_no_auth_time() {
+    for (n, evidence) in [oauth_evidence(), saml_evidence()].iter().enumerate() {
+        let verified = evidence.verified().expect("verified evidence");
+        assert!(
+            verified.auth_time() == EvidenceAuthTime::Unknown,
+            "case {n}"
+        );
+    }
+    assert!(AuthEvidence::new(EvidenceKind::Oidc).verified().is_none());
+}
+
+// PLG-39: 照合した根拠の時刻だけが再認証の検査を通し、不明は通らない。
+#[test]
+fn plg_39_matched_auth_time_feeds_the_step_up_check() {
+    let check = |at| {
+        check_step_up_result(
+            FlowPurpose::StepUp,
+            EvidenceKind::Oidc,
+            at,
+            10_000,
+            10_000,
+            Some(Duration::from_secs(60)),
+        )
+    };
+    assert!(check(matched_auth_time(Some(10))).is_ok());
+    assert_eq!(
+        check(matched_auth_time(None)).unwrap_err(),
+        StepUpNotSatisfied::AuthTimeMissing
+    );
+}
+
+// SECR-23: 時刻の値を `Debug` に出さない。
+#[test]
+fn secr_23_auth_time_debug_has_no_value() {
+    let secs = 1_234_567_891;
+    let evidence = oidc_evidence_at(&MATCHING, None, Some(secs));
+    let at = evidence.verified().unwrap().auth_time();
+    let verified = matched_auth_time(Some(secs));
+    let satisfied = check_step_up_result(
+        FlowPurpose::StepUp,
+        EvidenceKind::Oidc,
+        verified,
+        0,
+        secs * 1000,
+        Some(Duration::from_secs(60)),
+    );
+    assert!(satisfied.is_ok());
+    for text in [
+        format!("{evidence:?}"),
+        format!("{at:?}"),
+        format!("{verified:?}"),
+        format!("{satisfied:?}"),
+    ] {
+        assert!(!text.contains("1234567891"));
+    }
 }

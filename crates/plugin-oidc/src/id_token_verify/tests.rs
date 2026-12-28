@@ -229,6 +229,10 @@ fn plg_9_and_10_each_claim_check_is_in_the_chain() {
             payload(ISS, aud, EXP_S, iat, &format!(r#","nbf":{}"#, NOW_S + 61)),
             PluginError::Claim,
         ),
+        (
+            payload(ISS, aud, EXP_S, iat, r#","auth_time":"1""#),
+            PluginError::Claim,
+        ),
     ];
     for (n, (body, want)) in cases.iter().enumerate() {
         let token = pair.sign(HEADER, body);
