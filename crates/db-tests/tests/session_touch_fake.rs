@@ -62,6 +62,15 @@ enum Mode {
     SplitsRejection,
     /// 間引いたと答えて記録を変える。
     ThinnedStillWrites,
+    /// 拒否と答えて記録を変える（拒否の理由ごと）。
+    RejectedStillWrites(Side),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Side {
+    Absolute,
+    Idle,
+    Revoked,
 }
 
 struct Row {
@@ -141,6 +150,16 @@ impl Fake {
             return Ok(SessionTouchOutcome::Thinned);
         }
         if !row.live(self.mode, now) {
+            let side = if row.revoked {
+                Side::Revoked
+            } else if now >= row.expires {
+                Side::Absolute
+            } else {
+                Side::Idle
+            };
+            if self.mode == Mode::RejectedStillWrites(side) {
+                row.active = now;
+            }
             return Err(expired());
         }
         if row.thins(self.mode, now, interval) {
@@ -378,4 +397,16 @@ fn splitting_the_rejection_is_detected() {
 #[test]
 fn writing_while_reporting_thinned_is_detected() {
     assert_eq!(failed_at(Mode::ThinnedStillWrites), vec![2, 3, 4]);
+}
+
+#[test]
+fn writing_while_rejecting_is_detected_where_the_list_shows_the_row() {
+    // 失効済みの行は本人の一覧に出ないので、契約の口では時刻を読めず、落ちない。
+    for (side, want) in [
+        (Side::Absolute, vec![2, 5]),
+        (Side::Idle, vec![0, 1]),
+        (Side::Revoked, vec![]),
+    ] {
+        assert_eq!(failed_at(Mode::RejectedStillWrites(side)), want, "{side:?}");
+    }
 }

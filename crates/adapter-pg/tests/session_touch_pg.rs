@@ -26,6 +26,8 @@ const HOLD_REVOKE: &str = "UPDATE auth_sessions SET revoked_at_ms = $2 \
     WHERE session_id_sha256 = sha256(convert_to($1, 'UTF8'))";
 const HOLD_TOUCH: &str = "UPDATE auth_sessions SET last_active_at_ms = $2 \
     WHERE session_id_sha256 = sha256(convert_to($1, 'UTF8'))";
+const HOLD_REAUTH: &str = "UPDATE auth_sessions SET auth_time_ms = $2 \
+    WHERE session_id_sha256 = sha256(convert_to($1, 'UTF8'))";
 const WAITERS: &str = "SELECT count(*) FROM pg_stat_activity \
     WHERE wait_event_type = 'Lock' AND query LIKE 'WITH thin AS MATERIALIZED%'";
 const ROW_STATE: &str = "SELECT last_active_at_ms, ctid::text, xmax::text FROM auth_sessions \
@@ -135,6 +137,12 @@ async fn touch_waits_for_concurrent_writes_and_writes_once() {
     let got = touch_behind(&pool, &value, &id, HOLD_REVOKE, DUE, true).await;
     assert_eq!(got, Err(StoreError::Rejected(Rejection::Expired)));
     assert_eq!(row_state(&pool, &value).await.0, CREATED);
+
+    // 最後の操作の時刻を変えない更新の commit を待った後は書く。
+    let (value, id) = seeded(&store).await;
+    let got = touch_behind(&pool, &value, &id, HOLD_REAUTH, DUE - 1, true).await;
+    assert_eq!(got, Ok(SessionTouchOutcome::Recorded));
+    assert_eq!(row_state(&pool, &value).await.0, DUE);
 
     // 別の延長の commit を待った後は間引き、rollback の後は書く。
     for (commit, want, record) in [

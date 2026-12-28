@@ -248,6 +248,9 @@ fn expired_inside_thin_window<S: SessionStore + SessionValueHashSource>(
         let absolute = place(store, TAG_WINDOW, 1, expires, IDLE).await?;
         let got = store.touch_session(&absolute.id, expires, interval).await;
         expect_expired(got, "absolute expired")?;
+        // 拒否した延長は行を変えない。一覧は期限の内の時刻で読む。
+        let stage = "after absolute rejection";
+        expect_record(store, &absolute, CREATED + 1, CREATED, stage).await?;
 
         let revoked = place(store, TAG_WINDOW, 2, DAY_EXPIRES, IDLE).await?;
         revoke(store, &revoked.id).await?;
@@ -342,6 +345,8 @@ fn uniform_rejection<S: SessionStore + SessionValueHashSource>(store: &S) -> Cas
         let absolute = place(store, TAG_UNIFORM, 1, CREATED + MINUTE_MS, IDLE).await?;
         let got = store.touch_session(&absolute.id, at, interval).await;
         expect_expired(got, "absolute expired")?;
+        let stage = "after absolute rejection";
+        expect_record(store, &absolute, CREATED + 1, CREATED, stage).await?;
 
         let idle = place(store, TAG_UNIFORM, 2, DAY_EXPIRES, SHORT_IDLE).await?;
         let got = store.touch_session(&idle.id, at, interval).await;
