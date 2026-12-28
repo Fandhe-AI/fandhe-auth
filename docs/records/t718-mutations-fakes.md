@@ -82,9 +82,9 @@
 | 置き場 | 表 |
 | --- | --- |
 | `M/` だけ | `enrollment`（`cases`・`grant_cases`・`grant_injection_cases`）、`identity_link`（`cases`・`unlink_cases`・`unlink_revoked_passkey_cases`・`summary_cases`）、`credential::counter_race_cases`、`session::session_rotation_cases` |
-| `M/` と `T/` | `audit::failure_cases`、`auth_code::session_validity_cases`、`credential::cases`、`device_request::cases`、`external`、`identity_link::unlink_boundary_cases`、`invitation::cases`、`issuance::cases`、`recovery_code::cases`、`revocation`（`outbox_lease_cases`・`notice_cases`）、`session`（`connection_revocation_cases`・`lineage_revocation_cases`・`revocation_race_cases`）、`signing_key`、`token`（`rotation_cases`・`reuse_cases`・`injection_cases`）、`type_roundtrip`、`webauthn_state::cases` |
+| `M/` と `T/` | `audit::failure_cases`、`auth_code`（`cases`・`session_validity_cases`）、`credential::cases`、`device_request::cases`、`external`、`identity_link::unlink_boundary_cases`、`invitation::cases`、`issuance::cases`、`recovery_code::cases`、`revocation`（`outbox_lease_cases`・`notice_cases`）、`session`（`connection_revocation_cases`・`lineage_revocation_cases`・`revocation_race_cases`）、`signing_key`、`token`（`rotation_cases`・`reuse_cases`・`injection_cases`）、`type_roundtrip`、`webauthn_state::cases` |
 | `T/audit_*` | `audit`（`append_cases`・`sector_kinds_cases`・`append_only_cases`・`copy_cases`） |
-| `T/auth_code_*` | `auth_code`（`cases`・`binding_mismatch_cases`・`grant_reflection_cases`・`injection_cases`・`rejection_cases`） |
+| `T/auth_code_*` | `auth_code`（`binding_mismatch_cases`・`grant_reflection_cases`・`injection_cases`・`rejection_cases`） |
 | `T/credential_lifecycle_fake.rs` | `credential`（`additional_cases`・`deleted_login_cases`・`lifecycle_cases`） |
 | `T/device_request_user_code.rs` | `device_request::user_code_cases` |
 | `T/invitation_*`・`T/reinvitation_fake.rs` | `invitation`（`issue_cases`・`issue_contact_cases`・`issue_role_cases`・`reinvitation_cases`・`replay_cases`・`lookup_cases`） |
@@ -116,7 +116,7 @@
 Docker が要る試験を含む（`--ignored`）。参照実装での結果は組込み先の合格に数えない。
 
 載せる範囲（Claude の読み）: `crates/adapter-pg/tests/` を変異 ID・「変異」「陰性対照」「壊」などの語と型の名前で検索し、実装の形を壊して判定に落とすものを載せる。
-数え方や観測が働くことだけを見る対照（記録を伴わない行を足して数えに出るかを見る形など。`issuance_*`・`outbox_stop_restart_pg`・`session_two_instances_pg`・`session_renewal_record_pg`、直す前の形でデッドロックを数える `refresh_deadlock_free_pg`・`refresh_deadlock_repro_pg`）と、壊れたデータを拒むことの確かめ（`tombstone_ledger_pg`・`pairwise_id_table_scan` など）は載せない。
+数え方や観測が働くことだけを見る対照（記録を伴わない行を足して数えに出るかを見る形など。`issuance_*` の中の数え方の対照〔`M15-1` は下に載せる〕・`outbox_stop_restart_pg`・`session_two_instances_pg`・`session_renewal_record_pg`、直す前の形でデッドロックを数える `refresh_deadlock_free_pg`・`refresh_deadlock_repro_pg`）と、壊れたデータを拒むことの確かめ（`tombstone_ledger_pg`・`pairwise_id_table_scan` など）は載せない。
 語と名前による検索で、全数の保証ではない。
 「試験の中の判定」はケース id を持たない行で、ID は試験の file が根拠に引くもの。
 
