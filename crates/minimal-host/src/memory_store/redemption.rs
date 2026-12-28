@@ -264,6 +264,7 @@ impl MemoryStore {
     pub(super) fn revoke_open_invitation(
         &self,
         revocation: Recorded<InvitationRevocation>,
+        interrupted: bool,
     ) -> Result<(), StoreError> {
         let (change, records) = revocation.into_parts();
         if !matches!(records.as_slice(), [one] if one.kind() == ChangeKind::Revocation) {
@@ -285,6 +286,10 @@ impl MemoryStore {
                 .find(|r| r.handle.as_ref() == Some(change.handle()) && !r.consumed && !r.revoked)
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             row.revoked = true;
+            // 試験専用の失敗の注入。取り消した後、記録の前に失敗する。
+            if interrupted {
+                return Err(StoreError::Unknown);
+            }
             s.changes.push(ChangeEntry {
                 target: Target::Principal(acting.principal().clone()),
                 kind: ChangeKind::Revocation,

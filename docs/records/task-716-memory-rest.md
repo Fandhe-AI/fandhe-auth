@@ -183,3 +183,5 @@ OWASP Top 10 の観点の確認は実装者が行った。`security-auditor` の
 ## 人の判定
 
 未記入。
+
+2026-12-27 追記（#7906）: 表の「コード交換からの refresh の系列の開始」は、`MemoryStore` と `adapter-pg` の両方で実装した（`IssuedTokenSet` が `NewRefresh` を持つ。`D-2026-12-25-4`）。上の文は書き換えない。

@@ -14,8 +14,9 @@ use crate::contract::save_retrying;
 use crate::contract::session::SessionValueHashSource;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ChangeKind, Contact, InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId,
-    PrincipalRole, Recorded, Rejection, SecretString, SessionStore, StoreError,
+    ChangeKind, Contact, InvitationIssuance, InvitationRedemption, InvitationStore,
+    PresentedInvitation, PrincipalId, PrincipalRole, Recorded, Rejection, SecretString,
+    SessionStore, StoreError,
 };
 use fandhe_auth_core::invitation::{InviteRecord, InviteRecordView, InviteUseState};
 use std::future::Future;
@@ -57,7 +58,7 @@ pub trait InvitationIssuerChange: InvitationIssuerSeed {
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
-/// 試験専用の、消費の途中に発行した本人の変化を割り込ませる口（仮称）。既定の実装は置かない（`HOST-23`）。
+/// 試験専用の、発行と消費の途中に発行した本人の変化を割り込ませる口（仮称）。既定の実装は置かない（`HOST-23`）。
 pub trait InvitationInterleavedIssuerChange: Send + Sync {
     /// 消費を呼び、確認の後・確定の前に `change` を確定させる。
     ///
@@ -68,6 +69,18 @@ pub trait InvitationInterleavedIssuerChange: Send + Sync {
         &self,
         redemption: Recorded<InvitationRedemption>,
         now_ms: i64,
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send;
+
+    /// 発行を呼び、確認の後・書き込みの確定の前に `change` を確定させる。割り込ませ方は消費と同じ。
+    ///
+    /// 戻る時点で `change` は確定していること（変化の側を負かす保存先では、呼び直して確定させる）。
+    /// 変化を待たせる・負かす保存先で、変化が発行より後に並んだときは `revocation_committed_first` を
+    /// `false` にする。ケースはその場合も、書いた招待が使えないことを見る。準備の失敗は外側の `Err`。
+    fn issue_invitation_with_interleaved_issuer_change(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
         issuer: &PrincipalId,
         change: IssuerChange,
     ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send;
@@ -107,6 +120,10 @@ pub fn issuer_cases<
         Case {
             id: "LIFE-10/redeem-interleaved-issuer-change",
             run: interleaved::<S>,
+        },
+        Case {
+            id: "LIFE-10/issue-interleaved-issuer-change",
+            run: interleaved_issue::<S>,
         },
     ]
 }
@@ -303,6 +320,93 @@ where
             }
             if outcome != refused(Rejection::AlreadyConsumed) {
                 return Err(format!("{stage}: not refused"));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 発行の途中の停止・削除・降格。どちらの順に並んでも、書いた招待は失格の間も元へ戻した後も使えない。
+/// 変化が先に確定したときは、何も書かない。実際の DB では割り込みの口が作る重なりだけを見る。
+fn interleaved_issue<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssuerChange
+        + InvitationInterleavedIssuerChange
+        + InvitationIssueReadBack
+        + InvitationReadBack
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        use IssuerChange::{Delete, Demote, Promote, Resume, Suspend};
+        let mut n = 0u8;
+        for role in [PrincipalRole::Member, PrincipalRole::Administrator] {
+            for (change, restore) in [
+                (Suspend, Some(Resume)),
+                (Delete, None),
+                (Demote, Some(Promote)),
+            ] {
+                n += 1;
+                let stage = format!("interleaved issue {change:?}");
+                let admin = prepare_admin(store, principal(43, n)?).await?;
+                // 陽性対照。発行者の状態の行を置く保存先では、割り込みがその行の書き換えになる。
+                issue_as(store, &admin, role).await?;
+                let value = secret();
+                let one = issuance(&admin.id, &admin.who, NOW, &value, &contact()?, EXPIRES)?
+                    .with_handle(handle()?)
+                    .with_role(role);
+                let kind = match role {
+                    PrincipalRole::Administrator => ChangeKind::AdministratorInvitationIssuance,
+                    _ => ChangeKind::Issuance,
+                };
+                let before = counts(store, &admin.who, &value).await?;
+                let got = store
+                    .issue_invitation_with_interleaved_issuer_change(
+                        Recorded::new(one, kind),
+                        &admin.who,
+                        change,
+                    )
+                    .await
+                    .map_err(|_| format!("{stage}: setup: interleave failed"))?;
+                if got.revocation_committed_first {
+                    if got.outcome.is_ok() {
+                        return Err(format!("{stage}: issued after the change"));
+                    }
+                    if counts(store, &admin.who, &value).await? != before {
+                        return Err(format!("{stage}: written after the change"));
+                    }
+                }
+                if issue_as(store, &admin, role).await.is_ok() {
+                    return Err(format!("{stage}: setup: the change is not in effect"));
+                }
+                if found_unused(store, &value).await? {
+                    return Err(format!("{stage}: unused"));
+                }
+                if redeem(store, 43, n, &value, NOW).await? != refused(Rejection::AlreadyConsumed) {
+                    return Err(format!("{stage}: redeemed while disqualified"));
+                }
+                nothing_created(store, 43, n, &stage).await?;
+                let Some(restore) = restore else {
+                    continue;
+                };
+                store
+                    .change_issuer(&admin.who, restore)
+                    .await
+                    .map_err(|_| format!("{stage}: setup: restore failed"))?;
+                if found_unused(store, &value).await? {
+                    return Err(format!("{stage}: unused again after restore"));
+                }
+                let who = 100 + n;
+                if redeem(store, 43, who, &value, NOW).await? != refused(Rejection::AlreadyConsumed)
+                {
+                    return Err(format!("{stage}: redeemed after restore"));
+                }
+                nothing_created(store, 43, who, &stage).await?;
+                let (fresh, _) = issue_as(store, &admin, role).await?;
+                if redeem(store, 43, 200 + n, &fresh, NOW).await? != Ok(()) {
+                    return Err(format!("{stage}: new invitation refused after restore"));
+                }
             }
         }
         Ok(())

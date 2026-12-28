@@ -32,7 +32,8 @@ use fandhe_auth_db_tests::contract::{
             InvitationWithoutIssuerSeed, IssuerChange, issuer_cases,
         },
         revoke::{
-            InterleavedRevocationRace, InvitationInterleavedInvitationRevocation, revoke_cases,
+            InterleavedRevocationRace, InvitationInterleavedInvitationRevocation,
+            InvitationInterruptedInvitationRevocation, revoke_cases,
         },
     },
     principal::PrincipalSeed,
@@ -401,6 +402,34 @@ impl InvitationInterruptedIssue for Store {
     }
 }
 
+impl InvitationInterruptedInvitationRevocation for Store {
+    async fn revoke_invitation_interrupted(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+    ) -> Result<(), StoreError> {
+        // 準備と片付けの失敗は `Ok` にして、注入が効かないとして不合格にする。
+        let installed = sqlx::raw_sql(concat!(
+            "CREATE OR REPLACE FUNCTION fail_change_record() RETURNS trigger LANGUAGE plpgsql ",
+            "AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$; ",
+            "CREATE TRIGGER fail_change_record BEFORE INSERT ON change_records ",
+            "FOR EACH ROW EXECUTE FUNCTION fail_change_record()"
+        ))
+        .execute(&self.pool)
+        .await;
+        if installed.is_err() {
+            return Ok(());
+        }
+        let got = self.inner.revoke_invitation(revocation).await;
+        let removed = sqlx::raw_sql("DROP TRIGGER fail_change_record ON change_records")
+            .execute(&self.pool)
+            .await;
+        if removed.is_err() {
+            return Ok(());
+        }
+        got
+    }
+}
+
 /// 失効のトランザクションを開いたまま発行を始め、発行がそのロックを待つことを確かめてから確定する。
 /// 失効は本人の全セッションに掛ける（操作中のセッションを含む。ケースの本人は 1 件だけ持つ）。
 impl InvitationInterleavedRevocation for Store {
@@ -603,6 +632,31 @@ impl InvitationInterleavedIssuerChange for Store {
         Ok(InterleavedWrite {
             revocation_committed_first: waiting,
             outcome: redeeming.await.map_err(|_| StoreError::Unknown)?,
+        })
+    }
+
+    async fn issue_invitation_with_interleaved_issuer_change(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> Result<InterleavedWrite, StoreError> {
+        let failed = |_: sqlx::Error| StoreError::Unknown;
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+        write_issuer_change(&mut tx, issuer.as_bytes(), change)
+            .await
+            .map_err(failed)?;
+        let inner = PgInvitationStore::new(self.pool.clone());
+        let issuing = tokio::spawn(async move { inner.issue_invitation(issuance).await });
+        let waiting = blocked_by(&self.pool, holder, || issuing.is_finished()).await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(InterleavedWrite {
+            revocation_committed_first: waiting,
+            outcome: issuing.await.map_err(|_| StoreError::Unknown)?,
         })
     }
 }
@@ -1157,7 +1211,7 @@ async fn issuer_and_revoke_cases_pass_on_reference_impl() {
 
     let report = run_cases("adapter-pg", || Store::new(&pool), &issuer_cases()).await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!(report.executed(), 3);
+    assert_eq!(report.executed(), 4);
     let failed: Vec<_> = report
         .outcomes()
         .iter()
@@ -1186,7 +1240,7 @@ async fn issuer_and_revoke_cases_pass_on_reference_impl() {
     }
 
     let report = run_cases("adapter-pg", || Store::new(&pool), &revoke_cases()).await;
-    assert_eq!(report.executed(), 8);
+    assert_eq!(report.executed(), 9);
     let failed: Vec<_> = report
         .outcomes()
         .iter()

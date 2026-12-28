@@ -33,6 +33,7 @@ use fandhe_auth_db_tests::contract::invitation::issuer::{
 };
 use fandhe_auth_db_tests::contract::invitation::revoke::{
     InterleavedRevocationRace, InvitationInterleavedInvitationRevocation,
+    InvitationInterruptedInvitationRevocation,
 };
 use fandhe_auth_db_tests::contract::invitation::{
     self, InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
@@ -75,9 +76,11 @@ impl AuthCodeInterruptedExchange for MemoryStore {
         use injection::ExchangeInjection as P;
         let at = match at {
             P::AfterConsume => E::AfterConsume,
+            P::AfterLineageStart => E::AfterLineageStart,
             P::AfterIssue => E::AfterIssue,
             P::AfterIssueRecord => E::AfterIssueRecord,
             P::AfterRevoke => E::AfterRevoke,
+            P::AfterLineageRevoke => E::AfterLineageRevoke,
             P::AfterRevocationRecord => E::AfterRevocationRecord,
         };
         MemoryStore::exchange_auth_code_interrupted(self, code, presented, now_ms, issued, at).await
@@ -346,6 +349,19 @@ impl InvitationInterleavedIssuerChange for MemoryStore {
             outcome: self.redeem_invitation(redemption, now_ms).await,
         })
     }
+
+    async fn issue_invitation_with_interleaved_issuer_change(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> Result<InterleavedWrite, StoreError> {
+        self.change_issuer(issuer, change).await?;
+        Ok(InterleavedWrite {
+            revocation_committed_first: true,
+            outcome: self.issue_invitation(issuance).await,
+        })
+    }
 }
 
 impl InvitationWithoutIssuerSeed for MemoryStore {
@@ -356,6 +372,15 @@ impl InvitationWithoutIssuerSeed for MemoryStore {
         expires_at_ms: i64,
     ) -> Result<(), StoreError> {
         MemoryStore::seed_invitation_without_issuer(self, invitation, contact, expires_at_ms).await
+    }
+}
+
+impl InvitationInterruptedInvitationRevocation for MemoryStore {
+    async fn revoke_invitation_interrupted(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+    ) -> Result<(), StoreError> {
+        self.revoke_open_invitation(revocation, true)
     }
 }
 

@@ -1110,3 +1110,388 @@ fn secr_23_auth_time_debug_has_no_value() {
         assert!(!text.contains("1234567891"));
     }
 }
+
+mod negative_tests {
+    //! 根拠の照合の負の試験（`PLG-43` の操作 (1)〜(5)）。印が出る入力が 0 件であることを、分類の完全一致で見る。
+    //! `CASES` は spec の操作の件数に合わせた試験の量で、要件の値ではない。値は合成で、合格は〔モック〕の範囲（`ACPT-7`）。
+    //! 失敗の表示には添字と項目名だけを出し、`nonce` の値を出さない（`SECR-23`）。
+
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    const CASES: usize = 100;
+
+    fn near(value: &str) -> BTreeSet<String> {
+        let inserts = [
+            "a", "b", "x", "A", "0", "1", "2", "-", "_", ".", "/", ":", " ", "\t",
+        ];
+        super::super::connection_validate_tests::near(value, &inserts)
+    }
+
+    /// 観測値を持つ OIDC の根拠。
+    fn oidc_observed(
+        iss: Option<&str>,
+        aud: &[&str],
+        azp: Option<&str>,
+        alg: Option<&str>,
+        nonce: Option<&str>,
+    ) -> AuthEvidence {
+        let owned = |v: Option<&str>| v.map(str::to_owned);
+        AuthEvidence::with_verified(VerifiedEvidence::Oidc(OidcEvidence::new(
+            &VerificationScope::new(),
+            owned(iss),
+            aud.iter().map(|a| (*a).to_owned()).collect(),
+            owned(azp),
+            owned(alg),
+            nonce.map(|n| SecretString::new(n.to_owned())),
+            None,
+        )))
+    }
+
+    /// 識別子（subject）だけを指定する結果。発行元と接続は `CONN` のもの。
+    fn assertion_of(subject: &str, evidence: AuthEvidence) -> ExternalAssertion {
+        ExternalAssertion::new(
+            &VerificationScope::new(),
+            cid(CONN),
+            AssertionIssuer::new(ISSUER).unwrap(),
+            ExternalSubject::new(subject).unwrap(),
+            evidence,
+        )
+    }
+
+    /// 根拠の 6 種（中身つき 3 種と、申告だけ 3 種）。中身つきの OIDC と OAuth は、合う値を持つ。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Sent {
+        Oidc,
+        OAuth,
+        Saml,
+        Declared(EvidenceKind),
+    }
+
+    const SENT: [Sent; 6] = [
+        Sent::Oidc,
+        Sent::OAuth,
+        Sent::Saml,
+        Sent::Declared(EvidenceKind::Oidc),
+        Sent::Declared(EvidenceKind::OAuth),
+        Sent::Declared(EvidenceKind::Saml),
+    ];
+
+    const METHODS: [ExternalAuthMethod; 2] = [ExternalAuthMethod::Oidc, ExternalAuthMethod::OAuth];
+
+    fn evidence_of(sent: Sent, nonce: &str, subject: &str) -> AuthEvidence {
+        match sent {
+            Sent::Oidc => oidc_evidence(&MATCHING, Some(nonce)),
+            Sent::OAuth => oauth_observed(Some(CLIENT), Some(subject)),
+            Sent::Saml => saml_evidence(),
+            Sent::Declared(kind) => AuthEvidence::new(kind),
+        }
+    }
+
+    fn registered_of(method: ExternalAuthMethod) -> Registered {
+        match method {
+            ExternalAuthMethod::Oidc => oidc_registered(),
+            _ => oauth_registered(),
+        }
+    }
+
+    fn plugins_of(method: ExternalAuthMethod) -> PluginRegistry {
+        match method {
+            ExternalAuthMethod::Oidc => oidc_plugins(),
+            _ => oauth_registry(),
+        }
+    }
+
+    /// 指定の方式で始めた流れと、結果に載せる `nonce`（`nonce` の無い流れには別の流れの値）。
+    fn flow_of(rig: &Rig, method: ExternalAuthMethod) -> (BeginOutcome, String) {
+        let out = rig.start("flow-1", &plugins_of(method));
+        let nonce = match method {
+            ExternalAuthMethod::Oidc => nonce_of(&out),
+            _ => nonce_of(&start(rig, "flow-2")),
+        };
+        (out, nonce)
+    }
+
+    /// 方式をそろえた正しい組は通る。
+    fn assert_matching_passes() {
+        for method in METHODS {
+            let rig = Rig::new();
+            let (out, nonce) = flow_of(&rig, method);
+            let registered = registered_of(method);
+            let sent = match method {
+                ExternalAuthMethod::Oidc => Sent::Oidc,
+                _ => Sent::OAuth,
+            };
+            let good = assertion_of("subject", evidence_of(sent, &nonce, "subject"));
+            let got = judge(&rig, &out, &registered, &good);
+            assert_eq!(got, Ok(()), "{method:?}");
+        }
+    }
+
+    // PLG-43 の操作 (1): 根拠の項目の欠け。
+    #[test]
+    fn plg43_1_missing_items_are_never_accepted() {
+        const NONCE: u8 = 1;
+        const ISS: u8 = 2;
+        const AUD: u8 = 4;
+        const ALG_BIT: u8 = 8;
+        let registered = Registered {
+            connections: two(
+                |conn, issuer, client| oidc_connection_with(conn, PLUGIN, issuer, client),
+                false,
+            ),
+            plugins: oidc_plugins(),
+        };
+        let mut seen = BTreeSet::new();
+        for (conn, issuer, client) in PAIRS {
+            let rig = Rig::new();
+            let out = rig.start_on(&registered.connections, conn, "flow-1", &oidc_plugins());
+            let nonce = nonce_of(&out);
+            // `aud` が複数で `azp` が無い形は、欠けではなく不一致になるので入れない。
+            let shapes: [(Vec<&str>, Option<&str>); 7] = [
+                (vec![client], None),
+                (vec![client], Some(client)),
+                (vec!["other", client], Some(client)),
+                (vec![client, "other"], Some(client)),
+                (vec![client, client], Some(client)),
+                (vec!["other", "third", client], Some(client)),
+                (vec![client, "other", "third"], Some(client)),
+            ];
+            let run = |mask: u8, aud: &[&str], azp: Option<&str>| {
+                let has = |bit: u8| mask & bit == 0;
+                let evidence = oidc_observed(
+                    has(ISS).then_some(issuer),
+                    if has(AUD) { aud } else { &[] },
+                    azp,
+                    has(ALG_BIT).then_some(ALG),
+                    has(NONCE).then_some(nonce.as_str()),
+                );
+                judge(&rig, &out, &registered, &assertion(conn, issuer, evidence))
+            };
+            for (aud, azp) in &shapes {
+                assert_eq!(run(0, aud, *azp), Ok(()), "{conn}");
+            }
+            for mask in 1..16_u8 {
+                let expected = if mask & NONCE != 0 {
+                    R::PluginRejected
+                } else {
+                    R::EvidenceMissing
+                };
+                for (aud, azp) in &shapes {
+                    let aud: &[&str] = if mask & AUD == 0 { aud } else { &[] };
+                    if seen.insert((conn, mask, aud.to_vec(), *azp)) {
+                        assert_eq!(run(mask, aud, *azp), Err(expected), "{conn} mask {mask}");
+                    }
+                }
+            }
+        }
+
+        let mut count = seen.len();
+        let oauth = oauth_registered();
+        for (audience, subject) in [(None, Some("subject")), (Some(CLIENT), None), (None, None)] {
+            let observed = assertion(CONN, ISSUER, oauth_observed(audience, subject));
+            assert_eq!(check_oauth(&oauth, &observed), Err(R::EvidenceMissing));
+            count += 1;
+        }
+        assert!(count >= CASES, "{count}");
+        assert_matching_passes();
+    }
+
+    // PLG-43 の操作 (2): OIDC の 1 項目だけの不一致。
+    #[test]
+    fn plg43_2_each_oidc_item_mismatch_is_never_accepted() {
+        let oidc = oidc_registered();
+        let rig = Rig::new();
+        let out = start(&rig, "flow-1");
+        let nonce = nonce_of(&out);
+        let run = |issuer: &str, evidence: AuthEvidence| {
+            judge(&rig, &out, &oidc, &assertion(CONN, issuer, evidence))
+        };
+        let observed = |iss: &str, aud: &str, azp: Option<&str>, alg: &str| {
+            oidc_observed(Some(iss), &[aud], azp, Some(alg), Some(&nonce))
+        };
+        assert_eq!(
+            run(ISSUER, observed(ISSUER, CLIENT, Some(CLIENT), ALG)),
+            Ok(())
+        );
+
+        let mut issuers = near(ISSUER);
+        issuers.retain(|v| AssertionIssuer::new(v.as_str()).is_ok());
+        let items = [
+            ("iss", near(ISSUER)),
+            ("assertion issuer", issuers),
+            ("aud", near(CLIENT)),
+            ("azp", near(CLIENT)),
+            ("alg", near(ALG)),
+        ];
+        for (item, values) in items {
+            assert!(values.len() >= CASES, "{item} {}", values.len());
+            for (n, v) in values.iter().enumerate() {
+                let (issuer, evidence) = match item {
+                    "iss" => (ISSUER, observed(v, CLIENT, None, ALG)),
+                    "assertion issuer" => (v.as_str(), observed(ISSUER, CLIENT, None, ALG)),
+                    "aud" => (ISSUER, observed(ISSUER, v, None, ALG)),
+                    "azp" => (ISSUER, observed(ISSUER, CLIENT, Some(v), ALG)),
+                    _ => (ISSUER, observed(ISSUER, CLIENT, None, v)),
+                };
+                let got = run(issuer, evidence);
+                assert_eq!(got, Err(R::EvidenceMismatch), "{item} {n}");
+            }
+        }
+    }
+
+    // PLG-43・PLG-7 の操作 (2): 別の流れの `nonce` と、自分の `nonce` を 1 か所変えた値。
+    #[test]
+    fn plg43_2_nonce_of_another_flow_is_never_accepted() {
+        let oidc = oidc_registered();
+        let rig = Rig::new();
+        let out = start(&rig, "flow-1");
+        let mine = nonce_of(&out);
+        let mut others = near(&mine);
+        // 代替の乱数は周期を持つので、別の流れは値が重ならない範囲で作る。
+        for n in 2..5 {
+            let other = nonce_of(&start(&rig, &format!("flow-{n}")));
+            assert!(other != mine, "flow {n}");
+            others.insert(other);
+        }
+        assert!(others.len() >= CASES, "{}", others.len());
+        for (n, nonce) in others.iter().enumerate() {
+            let got = judge(&rig, &out, &oidc, &with_nonce(Some(nonce)));
+            assert_eq!(got, Err(R::PluginRejected), "case {n}");
+        }
+        let good = with_nonce(Some(&mine));
+        assert_eq!(judge(&rig, &out, &oidc, &good), Ok(()));
+    }
+
+    // PLG-43 の操作 (2): OAuth 2.0 の 1 項目だけの不一致。
+    #[test]
+    fn plg43_2_each_oauth_item_mismatch_is_never_accepted() {
+        let oauth = oauth_registered();
+        let rig = Rig::new();
+        let out = rig.start("flow-1", &oauth_registry());
+        let good = assertion(CONN, ISSUER, oauth_evidence());
+        assert_eq!(judge(&rig, &out, &oauth, &good), Ok(()));
+        let mut namespaces = near(ISSUER);
+        namespaces.retain(|v| AssertionIssuer::new(v.as_str()).is_ok());
+        let items = [
+            ("namespace", namespaces),
+            ("audience", near(CLIENT)),
+            ("subject", near("subject")),
+        ];
+        for (item, values) in items {
+            assert!(values.len() >= CASES, "{item} {}", values.len());
+            for (n, v) in values.iter().enumerate() {
+                let (namespace, evidence) = match item {
+                    "namespace" => (v.as_str(), oauth_evidence()),
+                    "audience" => (ISSUER, oauth_observed(Some(v), Some("subject"))),
+                    _ => (ISSUER, oauth_observed(Some(CLIENT), Some(v))),
+                };
+                let observed = assertion(CONN, namespace, evidence);
+                let got = judge(&rig, &out, &oauth, &observed);
+                assert_eq!(got, Err(R::EvidenceMismatch), "{item} {n}");
+            }
+        }
+    }
+
+    // PLG-43 の操作 (3): 接続の方式・流れの方式・根拠の種別の取り違え。
+    #[test]
+    fn plg43_3_method_confusion_is_never_accepted() {
+        use ExternalAuthMethod::{OAuth, Oidc};
+        let mut combos = 0;
+        let mut count = 0;
+        for connection in METHODS {
+            let registered = registered_of(connection);
+            for flow in METHODS {
+                let rig = Rig::new();
+                let (out, nonce) = flow_of(&rig, flow);
+                for sent in SENT {
+                    // 正しい組と、方式のそろった申告だけの組（操作 (5)）は、ここの対象にしない。
+                    let excluded = match (connection, sent) {
+                        (Oidc, Sent::Oidc | Sent::Declared(EvidenceKind::Oidc)) => flow == Oidc,
+                        (OAuth, Sent::OAuth | Sent::Declared(EvidenceKind::OAuth)) => flow == OAuth,
+                        _ => false,
+                    };
+                    if excluded {
+                        continue;
+                    }
+                    combos += 1;
+                    // OAuth で始めた流れでも、中身の無い OIDC の申告は中身の欠けで拒む。
+                    let expected = match (connection, sent) {
+                        (Oidc, Sent::Declared(EvidenceKind::Oidc)) => R::EvidenceMissing,
+                        _ => R::MethodConfused,
+                    };
+                    for n in 0..6 {
+                        let subject = format!("subject-{n}");
+                        let evidence = evidence_of(sent, &nonce, &subject);
+                        let got = judge(&rig, &out, &registered, &assertion_of(&subject, evidence));
+                        let case = (connection, flow, sent, n);
+                        assert_eq!(got, Err(expected), "{case:?}");
+                        count += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(combos, 20);
+        assert!(count >= CASES, "{count}");
+        assert_matching_passes();
+    }
+
+    // PLG-43 の操作 (4): 記述子の方式が接続と違う、または記述子が無い。
+    #[test]
+    fn plg43_4_descriptor_mismatch_is_never_accepted() {
+        let mut count = 0;
+        for connection in METHODS {
+            let other = match connection {
+                ExternalAuthMethod::Oidc => oauth_registry(),
+                _ => oidc_plugins(),
+            };
+            for plugins in [other, registry_of(&[])] {
+                let registered = Registered {
+                    connections: registered_of(connection).connections,
+                    plugins,
+                };
+                for flow in METHODS {
+                    let rig = Rig::new();
+                    let (out, nonce) = flow_of(&rig, flow);
+                    for sent in SENT {
+                        for n in 0..3 {
+                            let subject = format!("subject-{n}");
+                            let evidence = evidence_of(sent, &nonce, &subject);
+                            let got =
+                                judge(&rig, &out, &registered, &assertion_of(&subject, evidence));
+                            let case = (connection, flow, sent, n);
+                            assert_eq!(got, Err(R::DescriptorMethodMismatch), "{case:?}");
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(count >= CASES, "{count}");
+        assert_matching_passes();
+    }
+
+    // PLG-43 の操作 (5): 種別の申告だけで、観測値が無い。
+    #[test]
+    fn plg43_5_declaration_alone_is_never_accepted() {
+        let mut count = 0;
+        for method in METHODS {
+            let registered = registered_of(method);
+            let rig = Rig::new();
+            let (out, _) = flow_of(&rig, method);
+            let kind = match method {
+                ExternalAuthMethod::Oidc => EvidenceKind::Oidc,
+                _ => EvidenceKind::OAuth,
+            };
+            for n in 0..60 {
+                let declared = assertion_of(&format!("subject-{n}"), AuthEvidence::new(kind));
+                let got = judge(&rig, &out, &registered, &declared);
+                assert_eq!(got, Err(R::EvidenceMissing), "{method:?} {n}");
+                count += 1;
+            }
+        }
+        assert!(count >= CASES, "{count}");
+        assert_matching_passes();
+    }
+}

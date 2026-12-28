@@ -68,6 +68,8 @@ pub(super) struct OpenedStart {
     kind: RegistrationStateKind,
     pub(super) use_state: RegistrationStateUse,
     pub(super) fail: bool,
+    /// 照会が返す state の期限。保存した state の期限とそろえる。
+    pub(super) state_exp: i64,
     calls: Mutex<usize>,
 }
 
@@ -81,6 +83,7 @@ impl OpenedStart {
             kind: RegistrationStateKind::InviteRegistration,
             use_state: RegistrationStateUse::Unused,
             fail: false,
+            state_exp: STATE_EXP,
             calls: Mutex::new(0),
         }
     }
@@ -138,7 +141,7 @@ impl RegistrationStateLookup for OpenedStart {
             } else {
                 InvitationMatch::Mismatched
             },
-            STATE_EXP,
+            self.state_exp,
         )))
     }
 }

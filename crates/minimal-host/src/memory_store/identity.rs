@@ -396,7 +396,7 @@ impl InvitationStore for MemoryStore {
         &self,
         revocation: Recorded<InvitationRevocation>,
     ) -> Result<(), StoreError> {
-        self.revoke_open_invitation(revocation)
+        self.revoke_open_invitation(revocation, false)
     }
 
     async fn list_open_invitations(&self, now_ms: i64) -> Result<Vec<OpenInvitation>, StoreError> {

@@ -61,3 +61,32 @@ impl fmt::Debug for InvitationHandle {
         f.write_str("InvitationHandle(..)")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 生成の形（16 バイトの正準な base64url）だけを受ける。
+    #[test]
+    fn only_the_generated_form_is_accepted() {
+        let valid = "A".repeat(ENCODED_LEN);
+        assert!(InvitationHandle::new(valid.clone()).is_some());
+        let head = "A".repeat(ENCODED_LEN - 1);
+        let refused = [
+            String::new(),
+            head.clone(),
+            "A".repeat(ENCODED_LEN + 1),
+            // 余りのビットが 0 でない最後の文字。
+            format!("{head}B"),
+            format!("{head}="),
+            format!("{head}+"),
+            format!("{head}/"),
+            format!("{head} "),
+            // 22 バイトだが字の外を含む。
+            format!("{}é", "A".repeat(ENCODED_LEN - 2)),
+        ];
+        for value in refused {
+            assert!(InvitationHandle::new(value.clone()).is_none(), "{value:?}");
+        }
+    }
+}

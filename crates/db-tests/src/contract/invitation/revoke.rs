@@ -56,11 +56,21 @@ pub trait InvitationInterleavedInvitationRevocation: Send + Sync {
     ) -> impl Future<Output = Result<InterleavedRevocationRace, StoreError>> + Send;
 }
 
+/// 試験専用の、記録の書き込みで失敗させる取り消し（仮称）。既定の実装は置かない（`HOST-23`）。
+pub trait InvitationInterruptedInvitationRevocation: Send + Sync {
+    /// 契約の操作と同じ原子的な単位で招待を取り消し、記録の書き込みで失敗させる。成功を返さない。
+    fn revoke_invitation_interrupted(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+}
+
 /// 取り消しと一覧のケース表。
 pub fn revoke_cases<
     S: InvitationStore
         + InvitationIssuerChange
         + InvitationInterleavedInvitationRevocation
+        + InvitationInterruptedInvitationRevocation
         + InvitationIssueReadBack
         + InvitationReadBack
         + SessionStore
@@ -82,6 +92,10 @@ pub fn revoke_cases<
         Case {
             id: "SESS-38/revoke-condition",
             run: condition::<S>,
+        },
+        Case {
+            id: "HOST-11/revoke-record-failure",
+            run: record_failure::<S>,
         },
         Case {
             id: "HOST-12/revoke-bad-kinds",
@@ -293,6 +307,41 @@ where
         // 陽性対照: 有効なセッションなら通る。
         if store.revoke_invitation(recorded(&admin, &identifier)).await != Ok(()) {
             return Err("control: not ok".to_owned());
+        }
+        Ok(())
+    })
+}
+
+/// 記録を書けない取り消しは、取り消しも残さない。
+fn record_failure<S>(store: &S) -> CaseFuture<'_>
+where
+    S: InvitationStore
+        + InvitationIssuerChange
+        + InvitationInterruptedInvitationRevocation
+        + InvitationIssueReadBack
+        + InvitationReadBack
+        + SessionStore
+        + SessionValueHashSource,
+{
+    Box::pin(async move {
+        let admin = prepare_admin(store, principal(58, 1)?).await?;
+        let (value, identifier) = issue_as(store, &admin, PrincipalRole::Member).await?;
+        let before = counts(store, &admin.who, &value).await?;
+        if store
+            .revoke_invitation_interrupted(recorded(&admin, &identifier))
+            .await
+            .is_ok()
+        {
+            return Err("injection not effective".to_owned());
+        }
+        if counts(store, &admin.who, &value).await? != before {
+            return Err("something written".to_owned());
+        }
+        if open_rows(store, NOW, &identifier).await?.len() != 1 {
+            return Err("revoked without a record".to_owned());
+        }
+        if redeem(store, 58, 1, &value, NOW).await? != Ok(()) {
+            return Err("invitation changed".to_owned());
         }
         Ok(())
     })

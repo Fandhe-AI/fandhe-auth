@@ -1,6 +1,7 @@
 //! 発行した本人のケース（`issuer_cases`）と取り消し・一覧のケース（`revoke_cases`）を、試験専用の偽の実装で確かめる（#8169）。
 //!
-//! 陰性対照は、発行者を見ない・停止だけ見る・降格だけ見る・確認と書き込みを分ける・発行者なしを通す・取り消しを消費で見ない・
+//! 陰性対照は、発行者を見ない・停止だけ見る・降格だけ見る・確認と書き込みを分ける（消費と発行）・消費の時点だけ見る・
+//! 失格中の発行を通す・発行者なしを通す・取り消しを消費で見ない・
 //! 消費済みを取り消す・自分の招待しか取り消せない・取り消しの記録を落とす・取り消しがセッションの条件を見ない・一覧に取り消し済みを出す実装。
 //! 偽の実装はメモリ実装でも DB の実装でもない。合格は組込み先の合格にも確定にも数えない（`ACPT-7`）。
 
@@ -22,7 +23,8 @@ use fandhe_auth_db_tests::contract::invitation::issuer::{
     InvitationWithoutIssuerSeed, IssuerChange, issuer_cases,
 };
 use fandhe_auth_db_tests::contract::invitation::revoke::{
-    InterleavedRevocationRace, InvitationInterleavedInvitationRevocation, revoke_cases,
+    InterleavedRevocationRace, InvitationInterleavedInvitationRevocation,
+    InvitationInterruptedInvitationRevocation, revoke_cases,
 };
 use fandhe_auth_db_tests::contract::invitation::{InvitationReadBack, RedemptionEffects};
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
@@ -55,6 +57,12 @@ enum Mode {
     IgnoresState,
     /// 確認した後に発行者が変わっても、そのまま書く。
     SplitsIssuerCheck,
+    /// 発行で発行者を先に読み、後で招待を書く。
+    SplitsIssueCheck,
+    /// 正しい別の形。発行が確定するまで変化を待たせる。
+    CorrectChangeWaitsForIssue,
+    /// 正しい別の形。変化と重なった発行は何も書かずに負ける。
+    CorrectIssueYields,
     /// 消費の時点の状態と役割だけを見て、失格の時点で招待を使えなくしない。
     ChecksOnlyAtRedeem,
     /// 発行で発行者の状態と役割を見ない。
@@ -65,6 +73,8 @@ enum Mode {
     /// 発行した本人の招待しか取り消せない。
     RevokesOnlyOwn,
     DropsRevocationRecord,
+    /// 取り消しと記録を別々に書く。記録に失敗しても取り消しが残る。
+    WritesRevocationRecordSeparately,
     RevokesWithoutCondition,
     ListsRevoked,
 }
@@ -141,6 +151,40 @@ fn session_holds(t: &Tables, id: &SessionId, who: &PrincipalId, at_ms: i64) -> b
     })
 }
 
+/// 条件を見ずに招待と記録を書く。
+fn write_issue(
+    t: &mut Tables,
+    issuance: &InvitationIssuance,
+    records: &[ChangeKind],
+) -> Result<(), StoreError> {
+    let acting = issuance.acting_session();
+    let Some(handle) = issuance.handle() else {
+        return Err(StoreError::Unknown);
+    };
+    let secret = issuance.invitation().secret();
+    if t.invitations
+        .iter()
+        .any(|i| i.secret.expose() == secret.expose() || i.handle.as_ref() == Some(handle))
+    {
+        return Err(rejected(Rejection::AlreadyRegistered));
+    }
+    t.invitations.push(Invitation {
+        secret: secret.clone(),
+        contact: issuance.contact().as_str().to_owned(),
+        expires_at_ms: issuance.expires_at_ms(),
+        consumed: false,
+        revoked: false,
+        issuer: Some(acting.principal().as_bytes().to_vec()),
+        handle: Some(handle.clone()),
+        role: issuance.role(),
+    });
+    for kind in records {
+        t.records
+            .push((acting.principal().as_bytes().to_vec(), *kind));
+    }
+    Ok(())
+}
+
 impl Fake {
     fn issuer_holds(&self, t: &Tables, issuer: Option<&[u8]>) -> bool {
         if self.mode == Mode::IgnoresIssuer {
@@ -171,31 +215,7 @@ impl Fake {
         {
             return Err(rejected(Rejection::AlreadyConsumed));
         }
-        let Some(handle) = issuance.handle() else {
-            return Err(StoreError::Unknown);
-        };
-        let secret = issuance.invitation().secret();
-        if t.invitations
-            .iter()
-            .any(|i| i.secret.expose() == secret.expose() || i.handle.as_ref() == Some(handle))
-        {
-            return Err(rejected(Rejection::AlreadyRegistered));
-        }
-        t.invitations.push(Invitation {
-            secret: secret.clone(),
-            contact: issuance.contact().as_str().to_owned(),
-            expires_at_ms: issuance.expires_at_ms(),
-            consumed: false,
-            revoked: false,
-            issuer: Some(acting.principal().as_bytes().to_vec()),
-            handle: Some(handle.clone()),
-            role: issuance.role(),
-        });
-        for kind in records {
-            t.records
-                .push((acting.principal().as_bytes().to_vec(), *kind));
-        }
-        Ok(())
+        write_issue(&mut t, issuance, records)
     }
 
     fn redeem(&self, r: &InvitationRedemption, now_ms: i64) -> Result<(), StoreError> {
@@ -431,6 +451,60 @@ impl InvitationInterleavedIssuerChange for Fake {
             outcome,
         }))
     }
+
+    fn issue_invitation_with_interleaved_issuer_change(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        let (issuance, records) = issuance.into_parts();
+        ready(self.interleaved_issue(&issuance, &kinds(&records), issuer, change))
+    }
+}
+
+impl Fake {
+    fn interleaved_issue(
+        &self,
+        issuance: &InvitationIssuance,
+        records: &[ChangeKind],
+        issuer: &PrincipalId,
+        change: IssuerChange,
+    ) -> Result<InterleavedWrite, StoreError> {
+        let write = |committed_first, outcome| InterleavedWrite {
+            revocation_committed_first: committed_first,
+            outcome,
+        };
+        match self.mode {
+            Mode::SplitsIssueCheck => {
+                let who = issuance.acting_session().principal();
+                let holds = {
+                    let t = self.tables.lock().unwrap();
+                    self.issuer_holds(&t, Some(who.as_bytes()))
+                };
+                self.apply_change(issuer, change)?;
+                let outcome = if holds {
+                    write_issue(&mut self.tables.lock().unwrap(), issuance, records)
+                } else {
+                    Err(rejected(Rejection::AlreadyConsumed))
+                };
+                Ok(write(true, outcome))
+            }
+            Mode::CorrectChangeWaitsForIssue => {
+                let outcome = self.issue(issuance, records);
+                self.apply_change(issuer, change)?;
+                Ok(write(false, outcome))
+            }
+            Mode::CorrectIssueYields => {
+                self.apply_change(issuer, change)?;
+                Ok(write(true, Err(StoreError::Retryable)))
+            }
+            _ => {
+                self.apply_change(issuer, change)?;
+                Ok(write(true, self.issue(issuance, records)))
+            }
+        }
+    }
 }
 
 impl InvitationWithoutIssuerSeed for Fake {
@@ -451,6 +525,24 @@ impl InvitationWithoutIssuerSeed for Fake {
             role: PrincipalRole::Member,
         });
         ready(Ok(()))
+    }
+}
+
+impl InvitationInterruptedInvitationRevocation for Fake {
+    fn revoke_invitation_interrupted(
+        &self,
+        revocation: Recorded<InvitationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        if self.mode == Mode::WritesRevocationRecordSeparately {
+            let (change, _) = revocation.into_parts();
+            let mut t = self.tables.lock().unwrap();
+            for i in &mut t.invitations {
+                if i.handle.as_ref() == Some(change.handle()) {
+                    i.revoked = true;
+                }
+            }
+        }
+        unknown()
     }
 }
 
@@ -673,6 +765,7 @@ fn failed(mode: Mode) -> Vec<&'static str> {
 const DISQUALIFIED: &str = "LIFE-10/redeem-issuer-disqualified";
 const WITHOUT: &str = "LIFE-10/redeem-without-issuer";
 const INTERLEAVED: &str = "LIFE-10/redeem-interleaved-issuer-change";
+const ISSUE_INTERLEAVED: &str = "LIFE-10/issue-interleaved-issuer-change";
 
 #[test]
 fn correct_fake_passes_all() {
@@ -686,7 +779,7 @@ fn correct_fake_passes_all() {
 #[test]
 fn ignoring_the_issuer_is_detected() {
     let ids = failed(Mode::IgnoresIssuer);
-    for id in [DISQUALIFIED, WITHOUT, INTERLEAVED] {
+    for id in [DISQUALIFIED, WITHOUT, INTERLEAVED, ISSUE_INTERLEAVED] {
         assert!(ids.contains(&id), "{ids:?}");
     }
 }
@@ -715,13 +808,28 @@ fn splitting_the_issuer_check_is_detected() {
 }
 
 #[test]
+fn reading_the_issuer_before_writing_the_invitation_is_detected() {
+    assert_eq!(failed(Mode::SplitsIssueCheck), [ISSUE_INTERLEAVED]);
+}
+
+#[test]
+fn other_correct_orderings_of_an_interleaved_issue_pass() {
+    for mode in [Mode::CorrectChangeWaitsForIssue, Mode::CorrectIssueYields] {
+        assert!(failed(mode).is_empty(), "{:?}", failed(mode));
+    }
+}
+
+#[test]
 fn checking_only_at_redemption_is_detected() {
     assert_eq!(failed(Mode::ChecksOnlyAtRedeem), [DISQUALIFIED]);
 }
 
 #[test]
 fn issuing_while_disqualified_is_detected() {
-    assert_eq!(failed(Mode::IssuesWhileDisqualified), [DISQUALIFIED]);
+    assert_eq!(
+        failed(Mode::IssuesWhileDisqualified),
+        [DISQUALIFIED, ISSUE_INTERLEAVED]
+    );
 }
 
 #[test]
@@ -753,6 +861,14 @@ fn revoking_only_own_invitations_is_detected() {
     assert_eq!(
         failed(Mode::RevokesOnlyOwn),
         ["HOST-11/revoke-by-another-admin"]
+    );
+}
+
+#[test]
+fn writing_the_revocation_record_separately_is_detected() {
+    assert_eq!(
+        failed(Mode::WritesRevocationRecordSeparately),
+        ["HOST-11/revoke-record-failure"]
     );
 }
 

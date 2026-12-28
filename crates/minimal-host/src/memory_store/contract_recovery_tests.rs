@@ -279,12 +279,15 @@ fn issued_code(store: &MemoryStore, session: &SessionId, n: u8) -> AuthCodeValue
     let code = NewAuthCode::new(value, grant, session.clone(), i64::MAX);
     block_on(store.issue_auth_code(&code)).unwrap();
     let issued = IssuedTokenSet::new(
-        SecretString::new(format!("issued-{n}")),
+        NewRefresh::new(
+            RefreshJti::new(vec![0xAA, n]).expect("refresh jti"),
+            SecretString::new(format!("issued-{n}")),
+            i64::MAX,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(vec![n; 32]).unwrap(),
         i64::MAX,
-        i64::MAX,
-    )
-    .unwrap();
+    );
     let records = Recorded::new(&issued, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
     block_on(store.exchange_auth_code(code.value(), &binding, 0, records)).unwrap();
     AuthCodeValue::new(SecretString::new(format!("code-{n}"))).unwrap()

@@ -130,12 +130,15 @@ pub async fn run_auth_code_expiry<S: AuthCodeStore + SessionExpirySeed>(
 }
 
 fn issued_set(p: &ExpiryProbe, n: u32, role: u8) -> Option<IssuedTokenSet> {
-    IssuedTokenSet::new(
-        SecretString::new(runtime_value(TAG_AUTH_CODE, n, role)),
+    Some(IssuedTokenSet::new(
+        NewRefresh::new(
+            RefreshJti::new([&[0xAAu8][..], &id_bytes(24, TAG_AUTH_CODE, n, role)].concat())?,
+            SecretString::new(runtime_value(TAG_AUTH_CODE, n, role)),
+            p.later_ms,
+        )?,
         AccessTokenJti::new(id_bytes(24, TAG_AUTH_CODE, n, role))?,
         p.later_ms,
-        p.later_ms,
-    )
+    ))
 }
 
 const HOUR_MS: i64 = 60 * 60 * 1_000;

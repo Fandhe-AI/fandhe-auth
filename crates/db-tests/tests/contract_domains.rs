@@ -42,6 +42,7 @@ use fandhe_auth_db_tests::contract::invitation::issuer::{
 };
 use fandhe_auth_db_tests::contract::invitation::revoke::{
     InterleavedRevocationRace, InvitationInterleavedInvitationRevocation,
+    InvitationInterruptedInvitationRevocation,
 };
 use fandhe_auth_db_tests::contract::invitation::{
     InvitationContactSeed, InvitationInterruptedRedeem, InvitationReadBack, InvitationSeed,
@@ -644,6 +645,14 @@ impl InvitationInterleavedIssuerChange for Unit {
     ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
+    fn issue_invitation_with_interleaved_issuer_change(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationIssuance>,
+        _: &PrincipalId,
+        _: IssuerChange,
+    ) -> impl Future<Output = Result<InterleavedWrite, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
 }
 impl InvitationWithoutIssuerSeed for Unit {
     fn seed_invitation_without_issuer(
@@ -651,6 +660,14 @@ impl InvitationWithoutIssuerSeed for Unit {
         _: &fandhe_auth_core::db_contract::PresentedInvitation,
         _: &fandhe_auth_core::db_contract::Contact,
         _: i64,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+impl InvitationInterruptedInvitationRevocation for Unit {
+    fn revoke_invitation_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::InvitationRevocation>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
