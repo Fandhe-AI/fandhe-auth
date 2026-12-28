@@ -56,6 +56,7 @@
 //! 復旧の手段を 3 つに限る分類は `recovery_means` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`IDLK-16`・TASK-753 3/6）。
 //! 低エントロピーの値を HMAC-SHA-256 で保存する形は `low_entropy_hmac` に置く（名前・置き場は仮称で人の確認待ち。crate 内。TASK-504 3/8）。
 //! 墓標の台帳へ先に書く 1 つの入口は `ledger_append` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-68`・`ORST-12`・TASK-616 3/8・6/8）。
+//! 台帳と DB の番号の比較と停止の判定は `ledger_compare` に置く（名前・置き場は仮称で人の確認待ち。crate 内。`AUDB-70`・`ORST-21`・TASK-618 5/8）。
 
 #![forbid(unsafe_code)]
 
@@ -214,6 +215,14 @@ mod keyless_hash;
     )
 )]
 mod ledger_append;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "crate-private until placement and publicity are decided by a human; callers land in TASK-549 and TASK-565"
+    )
+)]
+mod ledger_compare;
 #[cfg_attr(
     not(test),
     expect(

@@ -651,7 +651,8 @@ pub trait LedgerApplicationStore: Send + Sync {
     /// - `Unmatched` は差の向きを示さず、`last` を読んだ後に適用が進んだだけでも返る。呼び出し元は確かめた
     ///   と扱わず、台帳の最後の番号と適用済みの番号を読み直して照合する。`confirmed` は一致の判定に使わない。
     /// - エラー: `Err` は確かめたと扱わない。成否不明の後は読み直す（`AUDB-28`）。
-    /// - 差を見つけた後の判定と固定の順序は呼び出し元の義務（`ORST-13`・`ORST-21`）。TODO(#1560)
+    /// - 差を見つけた後の判定と固定の順序は呼び出し元の義務（`ORST-13`・`ORST-21`）。crate 内の判定は
+    ///   `ledger_compare`。固定を DB の外へ残すのは未実装（TASK-564・TASK-565）。
     fn advance_confirmed_ledger_seq(
         &self,
         last: LedgerSeq,
