@@ -195,7 +195,7 @@ mod tests {
         }
     }
 
-    // OAuth・SAML の印はまだ作れないので、種別の写しは組み立ての側で見る。
+    // OAuth 2.0 と SAML の印は作れないので、全種別の写しは組み立ての側で見る。
     #[test]
     fn plg_18_linked_principal_and_evidence_are_kept() {
         for kind in KINDS {

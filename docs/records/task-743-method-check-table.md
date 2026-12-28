@@ -91,139 +91,9 @@ spec は submodule の pin（`282746f`）に加えて、pin より後の `D-2026
 | `make non-exhaustive` | 失敗（既存の NE1 違反 63 件）。足した `ClientSecretMethod` は理由の行で違反に数えられていない |
 | `cargo semver-checks`（`core`・`plugin-oidc`。基準は当時の merge-base を `git archive` で展開） | どちらも終了コード 0 |
 
-## 2/10（#5432）: OIDC の登録の固有の項目の検査
+## 2/10〜4/10（#5432〜#5434）: 接続の登録の検査
 
-`crates/core/src/external_login/oidc_connection_check.rs` に、表の OIDC の登録の段の固有の 7 行の検査を置いた。表の行を順に回し、検査の無い行は拒否する。名前と置き場は仮称で〔提案〕、人の確認待ち。呼び出し元はまだ無く、`PLG-41`〜`PLG-43` を満たしたことを意味しない（`ACPT-7`）。
-
-OIDC の行の扱い（範囲の分け方は Claude の読みで、決定ではない）:
-
-| 段 | 項目 | 扱い |
-|---|---|---|
-| 登録（固有） | `Issuer`・`ClientId`・`AllowedSigningAlgorithms`・`JwksUri`・`PkceS256Support`・`ClientSecretMethod`・`DestinationAllowlist` | この段で検査を実装 |
-| 登録（共通） | `ConnectionId`・`PluginId`・`DescriptorMethodConsistency`・`SelfIssuerCollision`・`ConfigCheck` | 未実装（#5434） |
-| 実行時 | `PkceS256`・`Nonce` | 部品はある（`pkce.rs`・`nonce.rs`） |
-| 実行時 | `UnsignedStrengthRejection`・`StepUpSatisfaction` | 判定の部品はある（`oidc_strength.rs`・`reauth_check.rs`）。完了の流れへの結線は未実装 |
-| 実行時 | `Iss`・`Aud`・`Alg`・`Azp` | 本体の照合は未実装（#5435・#5436） |
-| 契約テスト | OIDC の組の行 | 未実装（割り当ては #5437、実行への反映は #5438） |
-
-読み（Claude の読みで、決定ではない）:
-
-- `PLG-42` が OIDC で許可リスト内と名指すのは `jwks_uri` だけ。discovery の URL と `token_endpoint` の欄も必須にして照合する（`HOST-8` に合わせた厳しい側の読み）。認可のエンドポイントは対象外、userinfo は欄を置かない。
-- URL の形の拒否は許可リストの照合が兼ね、別の URL の検査は書かない。
-- PKCE は宣言に `S256` の完全一致があれば受ける（`plain` の併記は可）。
-- 検査の結果の `Ok` は固有の項目の合格だけを表す。検査済みの型と登録の口は #5434。
-
-試験と変異: 試験は `oidc_connection_check_tests.rs`。`PLG-42` が求める件数の負の試験はここでは満たさない（#5439）。次の 3 つの変異はそれぞれ試験が終了コード 101 になり、戻した。
-
-- 表の OIDC の `JwksUri` の登録の行を外す。
-- 署名方式の候補に `HS256` を足す。
-- 許可リストの接続 ID の照合を外す。
-
-2/10 の実行結果（2026-12-26。基準は `origin/main` の `b13a9dfa`）:
-
-| コマンド | 結果 |
-|---|---|
-| `make lint`・`make build`・`make check` | 終了コード 0 |
-| `make test` | 終了コード 0（passed 6882・failed 0・ignored 330） |
-| `cargo test -p fandhe-auth-core --locked` | 終了コード 0（passed 3906・failed 0） |
-| `make secret-scan` | 終了コード 0（0 件） |
-| `scripts/check-method-addition.sh` | 終了コード 2（検査不能。M0: `ExternalAuthMethod` の定義が 2 件と数える）。違反は 0。合格ではない。`origin/main` の展開でも同じ出力 |
-
-この段のセキュリティの確認は実装者の自己確認だけで、`security-auditor` の監査は流していない（実行する手段が無かった）。
-
-上の `scripts/check-method-addition.sh` の行の訂正: M0 で止まると表と組の検査（M1・M2）は実行されないので、「違反は 0」は表の側の確認にならない。表の側はこの script では未検証。
-
-## 3/10（#5433）: OAuth 2.0 と SAML の登録の固有の項目の検査
-
-`external_login/` に `oauth_connection_check.rs`（表の OAuth 2.0 の固有の 8 行）と `saml_connection_check.rs`（SAML の固有の 5 行）を置き、3 方式で共有する部品を `connection_check.rs` へ移した（OIDC の振る舞いと試験の期待は変えていない）。名前と置き場は仮称で〔提案〕、人の確認待ち。呼び出し元はまだ無く、`PLG-41`〜`PLG-43` を満たしたことを意味しない（`ACPT-7`）。
-
-| 段 | 項目 | 扱い |
-|---|---|---|
-| 登録（固有・OAuth 2.0） | `ClientId`・`AuthorizationEndpoint`・`TokenEndpoint`・`UserinfoEndpoint`・`PkceS256Support`・`SubjectSource`・`ClientSecretMethod`・`DestinationAllowlist` | この段で検査を実装 |
-| 登録（固有・SAML） | `IdpEntityId`・`IdpVerificationKey`・`AllowedSigningAlgorithms`・`SpAudience`・`AcsUrl` | この段で検査を実装。署名方式の候補は空で、どの値も拒否する |
-| 登録（共通） | 共通の 5 項目 | 未実装（#5434） |
-| 実行時・契約テスト | 両方式の行 | この段では足していない（#5435〜#5438） |
-
-残りと引き継ぎ:
-
-- `PLG-42` の期待のうち、項目の揃った SAML の接続が登録を通る部分は満たしていない（`D-2026-12-19-12`）。
-- 署名方式の候補に値が入ると SAML の固有の検査は通るようになる。登録の口（#5434）の側に SAML を明示して拒む腕が要る。
-
-読み（Claude の読みで、決定ではない。人の確認待ち）:
-
-- OAuth 2.0 は認可のエンドポイントも許可リストと照合する（`PLG-42` が 3 つを名指す）。`HOST-8` の許可リストの一覧に認可のエンドポイントは無い。代償は、Plugin の外向き通信の宛先に認可の URL が加わることと、クエリを持つ認可の URL の提供元を登録できないこと。
-- SAML の検証鍵は 1 つの不透明な文字列で受ける。形式・複数の鍵・鍵の交代は決めていない。
-- ACS の URL は未設定だけを拒み、scheme などの形は見ていない。SAML の扱いを決めるときに足すかを決める。
-- 2 節の「SAML の `state` の運び方」: 全方式で必須の行は変えない。`04-behavior/` に運び方の定めは見当たらない。PoC の SAML の模擬 Plugin は `RelayState` に `state` を載せ、`InResponseTo` と別に扱っている〔モック〕。これに沿えば照合は成り立つと読めるが、確定の根拠にしない。実装は SAML の開始を認める決定の後。
-
-変異（それぞれ `cargo test -p fandhe-auth-core --locked --lib` が終了コード 101 になり、戻した）:
-
-- 表の OAuth 2.0 の `UserinfoEndpoint` の登録の行を外す。
-- 表の SAML の `AcsUrl` の登録の行を外す。
-- OAuth 2.0 の照合から認可のエンドポイントを外す。
-- SAML の署名方式の候補に `RS256` を足す。
-- OAuth 2.0 の出所の検査を常に合格にする。
-
-`scripts/check-method-addition.sh` が終了コード 2 になる件（2/10 の節）は、`method_check_tests.rs` の文字列 `"pub enum ExternalAuthMethod {"` を定義と数えることが原因とみる（Plan の段の確認。この段では直していない）。
-
-3/10 の実行結果（2026-12-26。基準は `origin/main` の `133e0037`）:
-
-| コマンド | 結果 |
-|---|---|
-| `cargo test -p fandhe-auth-core --locked` | 終了コード 0（passed 3942・failed 0） |
-| `make lint`・`make build`・`make check` | 終了コード 0 |
-| `make test` | 終了コード 0（passed 6939・failed 0・ignored 330） |
-| `make secret-scan` | 終了コード 0（0 件） |
-| `API_BASELINE_REV=133e0037 make api-diff`（`cargo-public-api` を PATH に足した） | 終了コード 0（比較 4 crate、公開 API のシグネチャの変化 0） |
-| `make method-add` | 終了コード 2（検査不能。2/10 の節と同じ M0）。合格ではない |
-
-この後に `oauth_connection_check.rs` の局所変数の名前を `*_endpoint` に揃えた（秘密情報の検査の代入形の誤検知を避ける）。流し直したのは `make lint`・`cargo test -p fandhe-auth-core --locked`（passed 3942・failed 0）・`make check` で、いずれも終了コード 0。
-
-この段のセキュリティの確認は実装者の自己確認だけで、`security-auditor` の監査は未実施（実行する手段が無かった）。
-
-## 4/10（#5434）: 接続の登録の検査の入口と登録の口
-
-`external_login/` に `connection_validate.rs`（`validate_connection` と検査済みの型 `ValidConnection`）と `connection_registry.rs`（`ValidConnection` だけを受ける登録の口）を置いた。全て crate 内で、公開 API は変えていない。名前と置き場は仮称で〔提案〕、人の確認待ち。`PLG-41`〜`PLG-43` を満たしたことを意味しない（`ACPT-7`）。
-
-| 共通の登録の行 | 検査 |
-|---|---|
-| `ConnectionId` | 空は `ConnectionId::new` が拒む。空白だけの値は検査が未設定として拒む（値は切り詰めない） |
-| `PluginId` | `PluginRegistry` で記述子が引ける（`PLG-23`） |
-| `DescriptorMethodConsistency` | 記述子の方式と設定の方式が一致する |
-| `SelfIssuerCollision` | 外部の `issuer`・IdP のエンティティ ID が自社の発行者の並びと一致しない（`PLG-29`） |
-| `ConfigCheck` | 方式の固有の検査を流す。SAML は通っても `MethodNotRegistrable` で拒む |
-
-読み（Claude の読みで、決定ではない。人の確認待ち）:
-
-- `ConfigCheck` の意味は spec に定義が見当たらず、「その方式の設定の検査を全部通ること」と読んだ。
-- 自社の発行者と許可リストの値は、引数の並びで受ける。並びが空か空白の要素を含めば方式によらず拒む。OAuth 2.0 は `issuer` を持たないので一致の比較をしない。
-- 比較でそろえるのは、前後の空白、scheme と authority の大文字小文字、port の先頭ゼロと空の port、https の `:443`、末尾の `/`。percent-encoding と host の末尾の `.` はそろえない（限界）。`://` の無い値は前後の空白を除いて比べる。
-- 接続 ID の重複は登録の口が拒む。検査の側では見ない（保存先から読み直した接続を再検査できなくなるため）。
-- 値の有無の確かめは、空白だけの値も未設定として拒む（値は切り詰めない）。
-- SAML は署名方式の候補が空のため、`SpAudience`・`AcsUrl` の欠けは署名方式の行が先に拒む。SAML の Plugin は `PluginRegistry` に登録できないので、入口では `PluginId` の行で拒まれる。
-
-走査の表: `crates/core/tests/free_text_judgement_scan.rs` の `CARRIER_CLASSES` に 3 方式の設定の型を `PUBLIC` で足した（74 → 77 行）。`register` の引数が文字列を運ぶ型を持つため。値は有無の確かめ・完全一致・宛先の許可リストの照合に使う。加えて OIDC の `issuer` と SAML の IdP のエンティティ ID は表記をそろえて自社の発行者と比べ、OIDC の `issuer` は discovery の URL の組み立てにも使う。分類は Claude の案で、人の確認待ち。
-
-残り:
-
-- `PLG-42` の期待のうち、SAML の登録が通る部分は満たしていない（`D-2026-12-19-12`）。
-- 公開の登録・有効化の API と `disable_connection` との対、公開の `RegisteredConnection::new`・`ExternalRegistration::new` の置き換え、保存先から読み直した接続の再検査の結線、同じ接続 ID の内容の更新（`Q-2026-11-02-13`）は未実装。
-- `VerifiedEvidence` と照合（#5435・#5436）、組の割り当て（#5437・#5438）、件数をそろえた負の試験（#5439）。
-
-変異（それぞれ `cargo test -p fandhe-auth-core --locked --lib external_login` が終了コード 101 になり、戻した）: 表の `SelfIssuerCollision` の行を外す、`PluginId` の検査を常に合格にする、方式の一致の比較を外す、`refuse_saml` を素通しにする、登録の口の重複の検査を外す、SAML の署名方式の候補に `RS256` を足す。
-
-4/10 の実行結果（2026-12-26。基準は `origin/main` の `8e8bfbfa`。流したのは `b0234c05c` にレビュー指摘の修正〔コメント・試験・走査の表の理由の文〕を加えた内容。`api-diff` だけは行に書いた別の時点の値）:
-
-| コマンド | 結果 |
-|---|---|
-| `cargo test -p fandhe-auth-core --locked` | 終了コード 0（passed 3967・failed 0） |
-| `make lint`・`make build`・`make check` | 終了コード 0 |
-| `make test` | 終了コード 0（passed 6983・failed 0・ignored 333） |
-| `make secret-scan` | 終了コード 0（0 件） |
-| `API_BASELINE_REV=8e8bfbfa make api-diff`（`cargo-public-api` を PATH に足した） | 終了コード 0（比較 4 crate、公開 API のシグネチャの変化 0）。レビュー指摘の修正の前の値で、修正の後は流し直していない（`cargo-public-api` が見当たらなかった） |
-| `make method-add` | 終了コード 2（検査不能。2/10 の節と同じ M0）。合格ではない |
-
-この段のセキュリティの確認は実装者の自己確認だけで、`security-auditor` の監査は未実施（実行する手段が無かった）。
+TASK-743 の `-registration-check` の記録（同じディレクトリ）に移した（原文のまま）。
 
 ## 5/10（#5435）: 自己申告で省けない照合の型
 
@@ -271,3 +141,74 @@ OIDC の行の扱い（範囲の分け方は Claude の読みで、決定では�
 `nonce` を根拠に含める直し（2026-12-27。上の表と監査の文は直す前の時点）: `cargo fmt --all --check`・`cargo clippy --locked --workspace --all-targets -- -D warnings`・`cargo test --locked -p fandhe-auth-core`・`make secret-expose`（201 件で変化なし）・`make secret-impl`・`make audit-ids` が終了コード 0。`attempt_gate_scan` の G7 の表に `AuthEvidence` を 1 行足した。直した後の監査は未実施。
 
 `AcceptedLogin::new` が印を受ける直し（2026-12-27）の後も、同じ fmt・clippy・core の試験・`make secret-expose`・`make audit-ids` が終了コード 0。
+
+## 6/10（#5436）: 照合を検査表と登録の検査に接続
+
+照合の入口を `verify_evidence` の 1 つにし、`verify_oidc_evidence` は置き換えた。接続は流れが固定した接続 ID で `ConnectionRegistry` から引き、記述子の方式との一致を確かめ、方式の検査表の本体の実行時の行に沿って照らす。OAuth 2.0 の項目の照合を足した。ただし OAuth 2.0 の根拠は、項目が全て合っても印を出さず拒否する（下の「監査の後の修正」）。全て crate 内で、公開 API は増やしていない。名前は仮称で〔提案〕、人の確認待ち。`PLG-41`〜`PLG-43` を満たしたことを意味しない（`ACPT-7`・`CG-2`）。
+
+実行時の行の受け持ち:
+
+| 行 | 受け持ち |
+|---|---|
+| `EvidenceMatch` | 方式と根拠の対を作る段 |
+| `Nonce`・`Iss`・`Aud`・`Alg`・`Azp` | OIDC の照合 |
+| `AccessTokenAudience`・`UserinfoSubject` | OAuth 2.0 の照合 |
+| `StartSelectionBinding` / `FlowResultBinding` | 開始の入口 / `completion_target` |
+| `State`・`SingleUse`・`FlowExpiry` | `flow_store` |
+| `StableSubject`・`SecretRedaction` | 型（`ExternalSubject`・各型の `Debug`） |
+| `DisabledConnectionRejection` / `UniformOutwardRejection` | `connection_status` / `complete_error` |
+| `PkceS256` / `UnsignedStrengthRejection` / `StepUpSatisfaction` | `pkce_exchange` / `oidc_strength` / `reauth_check`（完了の流れへの結線は #7168） |
+| その他 | 拒否 |
+
+「別の段」の行がここを通っても、その段が済んだことにはならない。表から照合の行が消えると、コンパイル時の下限の確かめで落ちる。
+
+読み（Claude の読み・案で、決定ではない。人の確認待ち）:
+
+- 記述子が無い場合も、方式の不一致と同じく拒否する。
+- `nonce` を持つ流れ（OIDC で始めた流れ）は、OAuth 2.0 の照合を拒否する。
+- OAuth 2.0 の発行先は接続の `client_id`、`userinfo` の識別子は `assertion.subject()` と照らす。
+- 発行先を観測できない根拠は拒否する（`D-2026-12-17-5` の (5)(b) は未決。厳しい側）。`PLG-14` の「弱い根拠として扱う」経路は作らない。
+- OAuth 2.0 は `assertion.issuer()` を照らす値が接続に無いので、常に拒否する（`EvidenceMismatch`。厳しい側）。接続への識別子の名前空間の追加は `D-2026-12-27-1` で決まり、当てる方式・名前・形は未決（同 (5)(c)）。
+- OIDC の照合の順は、表の行の順の `nonce`・`iss`・`aud`・`alg`・`azp` に変わった。単独の失敗の分類は変えていない。
+- 流れの接続が登録簿に無いときの分類は、`ConnectionMismatch` から `ConnectionUnknown` に変わった。
+
+監査の後の修正: 独立の監査（AI による一次監査。人のレビューではない）で中 3・低 3 が出た。中 3 件と低 2 件を直し、残る低 1 件（開始と別の登録簿を渡せる点）は下の「残り」に置いた。再監査は高 0・中 0・低 4 で、低の文と試験を直した。
+
+- 中: OAuth 2.0 が、外部 Identity の鍵の一部の `issuer` を照らさずに印を出していた。名前空間の項目ができるまで拒否する。項目の照合のコードと試験は残した。修正前の `main` も OAuth 2.0 の根拠は通していない。
+- 中: 登録済みの接続が 2 件ある取り違えの試験が無かった。OIDC は 2 件を両方の順で登録して正常系と相手の `iss`・`aud` の拒否を、OAuth 2.0 は `client_id` の違う 2 件で項目の照合を見る。
+- 中（以前からの分）: `verify_evidence` が接続の状態の印を求めていなかった。`ConnectionActiveVerified` を引数に足し、同じ流れでなければ `FlowMismatch` で拒否する。`nonce` の照合に `BrowserBindingVerified` が要るので両方を受ける（この分類を使うのは Claude の読み）。
+- 低: 行の受け持ちの期待値を、表の根拠 ID から導かず項目名で直接並べた。
+- 低: この節を今の形に合わせた。
+
+残り:
+
+- OAuth 2.0 の外部ログインは、名前空間の項目ができて `assertion.issuer()` を照らすまで通らない。
+- `PLG-14` は、発行先を観測できない根拠の拒否と項目の照合まで。「弱い根拠」の経路は無い。
+- 接続の状態の印を、Plugin の検証の呼び出しと本人・連結の作成に求めることは未対応（#7168）。`PLG-40` を満たしたとは扱わない。
+- 開始と同じ登録簿を渡すことは完了の入口の責務（#7168）。この関数では防げない。
+- Plugin の trait・型の公開・`VerificationScope` の受け渡し（#7788）。
+- 契約テストの組の割り当てと実行（#5437・#5438）、件数をそろえた負の試験（#5439）。
+- 公開の `RegisteredConnection::new` があるので、開始の側の固定は登録済みの保証にならない。置き換えは未対応。
+- SAML の照合（`D-2026-12-19-12`）。同じプロセスの Plugin が偽の観測値を作ることは防げない（`PLG-22`）。
+
+走査の表: `free_text_judgement_scan.rs` の `OAuthEvidence` の行の理由文を、本体が読む形に直した。
+
+監査の後の変異（同じコマンドが終了コード 101 になり、戻して `cmp` で一致を確かめた）: 期待値を根拠の `iss` に合う接続から取る（無ければ流れの接続）、OAuth 2.0 の `issuer` の拒否を外す、別の流れの印の拒否を外す、発行先の比較・`userinfo` の識別子の比較・`nonce` を持つ流れの OAuth 2.0 での拒否を外す。
+
+修正前の変異（`cargo test -p fandhe-auth-core --locked --lib external_` が終了コード 101 になり、戻した）: OIDC の表の `Iss` の実行時の行を外す（コンパイル時の下限）、`Azp` を「別の段」へ移す、照合の無い行を合格にする、記述子の方式の確認を外す、発行先の比較を外す、`userinfo` の識別子の比較を外す、接続を `assertion.connection_id()` で引く、`nonce` を持つ流れの OAuth 2.0 での拒否を外す。
+
+6/10 の実行結果（監査の前。2026-12-28。基準は `origin/main` の `07eec5d30`）:
+
+| コマンド | 結果 |
+|---|---|
+| `cargo test -p fandhe-auth-core --locked`・`make lint`・`make build`・`make check` | 終了コード 0 |
+| `make test` | 終了コード 0（passed 7614・failed 0・ignored 389） |
+| `make secret-scan` | 終了コード 0（0 件。記録を分けた直後はファイル名の当たり 2 件で、書き方を直した） |
+| `make secret-expose` | 終了コード 0（201 件で変化なし） |
+| `API_BASELINE_REV=<基準> make api-diff` | 終了コード 2（`cargo-public-api` が無く未検証） |
+| `make method-add` | 終了コード 2（検査不能。M0）。合格ではない |
+| `make non-exhaustive` | 終了コード 2。この段で変えたファイルの指摘は 0 |
+
+この段は実装を専門の subagent へ委譲する手段が無く、実装者が行った。セキュリティの確認は自己確認だけで、`security-auditor` の監査は未実施。合格は〔モック〕の範囲で、確定の根拠にしない。
+
+監査の後の修正の実行結果（2026-12-28）: `cargo fmt --check`・`cargo clippy --locked -p fandhe-auth-core --all-targets -- -D warnings`・`cargo test --locked --no-fail-fast -p fandhe-auth-core`（passed 4189・failed 0）・`make secret-scan` は終了コード 0。`make test` などは流し直していない。修正後の監査は未実施。

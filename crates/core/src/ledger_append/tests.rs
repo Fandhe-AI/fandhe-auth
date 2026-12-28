@@ -24,6 +24,9 @@ use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+#[cfg(test)]
+mod ledger_first_tests;
+
 const MAX_ATTEMPTS: u32 = 3;
 
 fn block_on<F: Future>(f: F) -> F::Output {

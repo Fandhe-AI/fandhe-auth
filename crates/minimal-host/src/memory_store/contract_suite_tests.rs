@@ -121,10 +121,12 @@ impl RecoveryCodeDelayedConsume for MemoryStore {
         if owner.as_ref() != Some(code.principal()) {
             return Err(rejected(Rejection::AlreadyConsumed));
         }
-        // 待つ間は `Pending` を返し、同時の消費が照合の後に重なるようにする。
+        // 待つ間は `Pending` を返し、同時の消費が照合の後に重なるようにする。混雑で期限を過ぎていても
+        // 1 回は返す（返さないと、ほかの消費が照合する前に使い切り、遅延なしの拒否になる）。
         let deadline = Instant::now() + delay;
+        let mut yielded = false;
         poll_fn(|cx| {
-            if Instant::now() >= deadline {
+            if std::mem::replace(&mut yielded, true) && Instant::now() >= deadline {
                 Poll::Ready(())
             } else {
                 cx.waker().wake_by_ref();

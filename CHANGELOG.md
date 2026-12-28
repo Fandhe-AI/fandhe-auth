@@ -13,6 +13,8 @@
   移行: `InvitationStore` の実装は、招待の行に role を保存し（`fandhe-auth-adapter-pg` は `invitations` に列 `role` を足し、`change_records` の種別の CHECK 制約に `administrator_invitation_issuance` を足した。既存の表は変えないので、この 2 つの表を作り直す。列の既定は一般）、完了では行の role を使う。発行は role に対応する記録の種別（一般は `Issuance`、管理者は `AdministratorInvitationIssuance`）を含み、もう一方を含まないことを確かめて、違えば何も書かず `Unknown` にする。`HostAuthorizer` の実装は、管理者の招待を許すなら `InviteAdministrator` を明示して許可する。期限は 7 日以内にする。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::invitation` は、試験の対象に `PrincipalProfileReadBack` も求め、表 `invitation::issue::issue_role_cases`（4 件）を流す（`TASK-245` 3/8）。
   移行: 本人の読み返しを実装する。招待の role と記録の種別が上の項を満たさない実装は不合格になる。
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::tombstone_ledger::cases` に `AUDB-70/mark-seq-increases` を足して 5 件に、`contract::ledger_application::cases` に `AUDB-70/reapply-marks-changes-nothing` を足して 9 件にした（`TASK-618` 3/8・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
+  移行: 印の追記で番号を増やさない実装、印を actor なしで保存する実装、印の適用や再適用で接続の状態を変える・適用済みの番号を戻す実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、台帳の印を追記する周期の欄 `ledger_mark_interval`（既定 1 分。1 分を超える値と 0 は拒否。`with_ledger_mark_interval`）を足した（`TASK-618` 2/8・`AUDB-70`）。本体は周期を回さない。
   移行: 既定のままなら変更は不要。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerApplicationStore` に、印を適用済みとして記録する必須の操作 `apply_ledger_mark` を足した（既定の実装は無い。`TASK-618` 2/8）。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は印を保存する。台帳の表の `target_id` を NULL 可にして制約を足した。表の定義は初期化の SQL だけで、既存の表は変えない。
