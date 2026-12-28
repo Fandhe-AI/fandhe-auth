@@ -9,8 +9,8 @@ use super::frame::{Detection, Mutant, MutationSummary, Shape, run_mutant};
 use super::{block_on, yield_once};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeGrant, AuthCodeGrantId, AuthCodeStore, AuthCodeValue,
-    ChangeKind, IssuedTokenSet, NewAuthCode, Recorded, Rejection, SessionId,
-    SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
+    ChangeKind, IssuedTokenSet, NewAuthCode, NewRefresh, Recorded, RefreshJti, Rejection,
+    SessionId, SessionOriginRevocation, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     auth_code::{
@@ -540,12 +540,15 @@ const NOW: i64 = 1_700_000_000_000;
 
 fn issued(n: u8) -> IssuedTokenSet {
     IssuedTokenSet::new(
-        SecretString::new(runtime_secret(0xE1, u64::from(n))),
+        NewRefresh::new(
+            RefreshJti::new(vec![n ^ 0xAA; 16]).expect("refresh jti"),
+            SecretString::new(runtime_secret(0xE1, u64::from(n))),
+            NOW + 86_400_000,
+        )
+        .expect("refresh"),
         AccessTokenJti::new(vec![n; 24]).unwrap(),
         NOW + 86_400_000,
-        NOW + 86_400_000,
     )
-    .unwrap()
 }
 
 /// 競合の無い直列の発行 → 交換 → 再提示で得た (最初の交換, 再提示, 再提示後の件数)。

@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
-    NewAuthCode, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti, RevocationStore,
-    SessionId, SessionLineageId, SessionReauthentication, SessionRecord, SessionRenewal,
-    SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
+    NewAuthCode, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection,
+    RevocationStore, SessionId, SessionLineageId, SessionReauthentication, SessionRecord,
+    SessionRenewal, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
+use fandhe_auth_db_tests::contract::token::exchange_lineage::code_lineage_cases;
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
 use fandhe_auth_db_tests::contract::token::session_scope::session_scope_cases;
@@ -160,6 +161,12 @@ fn sess_12_renewal_tokens() {
 #[test]
 fn sess_30_revoked_session_tokens() {
     run_table(session_revoked_token_cases());
+}
+
+// TASK-594: 交換で始まる系列は回転でき、再利用と再提示で全部失効する。
+#[test]
+fn audb_18_lineage_started_by_the_exchange() {
+    run_table(code_lineage_cases());
 }
 
 #[test]
@@ -309,6 +316,20 @@ fn renewal(new: &str, at_ms: i64) -> SessionRenewal {
     SessionRenewal::new(value_hash_of(digest), at_ms)
 }
 
+/// 毎回違う refresh の発行物。
+fn token_set() -> IssuedTokenSet {
+    IssuedTokenSet::new(
+        NewRefresh::new(
+            RefreshJti::new(plain().into_bytes()).expect("refresh jti"),
+            SecretString::new(plain()),
+            EXPIRES,
+        )
+        .expect("refresh"),
+        AccessTokenJti::new(vec![2; 32]).unwrap(),
+        EXPIRES,
+    )
+}
+
 /// 認可コードを 1 件発行して交換し、読み返し用に同じ値を返す。
 fn exchange(store: &MemoryStore, session: &SessionId) -> AuthCodeValue {
     let grant = test_grant(AuthCodeGrantId::new(vec![1; 32]).unwrap(), 1).unwrap();
@@ -317,16 +338,43 @@ fn exchange(store: &MemoryStore, session: &SessionId) -> AuthCodeValue {
     let code = AuthCodeValue::new(SecretString::new(&value)).unwrap();
     let new = NewAuthCode::new(code, grant, session.clone(), EXPIRES);
     block_on(store.issue_auth_code(&new)).unwrap();
-    let issued = IssuedTokenSet::new(
-        SecretString::new(plain()),
-        AccessTokenJti::new(vec![2; 32]).unwrap(),
-        EXPIRES,
-        EXPIRES,
-    )
-    .unwrap();
+    let issued = token_set();
     block_on(store.exchange_auth_code(new.value(), &binding, AT, recorded_issued(&issued)))
         .unwrap();
     AuthCodeValue::new(SecretString::new(&value)).unwrap()
+}
+
+// AUDB-18: コードの再提示は系列の jti の記録と通知を 1 件ずつ書き、繰り返しても重ねない（参照実装だけの確認。通知の扱いは仮置き）。
+#[test]
+fn audb_18_code_replay_records_and_notifies_once() {
+    let store = MemoryStore::new();
+    let (_, id) = login(&store);
+    let code = exchange(&store, &id);
+    let grant = test_grant(AuthCodeGrantId::new(vec![1; 32]).unwrap(), 1).unwrap();
+    let binding = binding_for(&grant);
+    assert_eq!(store.lock().unwrap().notices.len(), 0);
+    for replay in 1..=2 {
+        let issued = token_set();
+        let r = block_on(store.exchange_auth_code(
+            &code,
+            &binding,
+            AT + replay,
+            recorded_issued(&issued),
+        ));
+        assert_eq!(r, Err(StoreError::Rejected(Rejection::AlreadyConsumed)));
+        let state = store.lock().unwrap();
+        let jti_records = state
+            .changes
+            .iter()
+            .filter(|c| matches!(c.target, Target::RefreshJti(_)))
+            .filter(|c| c.kind == ChangeKind::Revocation)
+            .count();
+        assert_eq!(
+            (jti_records, state.notices.len()),
+            (1, 1),
+            "replay {replay}"
+        );
+    }
 }
 
 // SESS-12: 入れ替えの後の失効は、入れ替え前に交換した発行物・系列・通知の宛先に届く。
@@ -368,8 +416,8 @@ fn sess_12_revocation_after_renewal_reaches_issued_tokens_lineage_and_notice() {
             .filter(|c| matches!(c.target, Target::Session(_)))
             .all(|c| c.target == Target::Session(key))
     );
-    // セッション × クライアントと系列の 2 件。
-    assert_eq!(state.notices.len(), 2);
+    // セッション × クライアントが 1 件と、交換で始まった系列・置いた系列が 1 件ずつ。
+    assert_eq!(state.notices.len(), 3);
 }
 
 // AUDB-2: 途中の失敗は行・auth_time・記録を変えず、続く通常の操作は成功する。

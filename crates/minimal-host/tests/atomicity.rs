@@ -155,7 +155,12 @@ fn audb_53_rejected_redemption_changes_nothing() {
 #[test]
 fn audb_52_interrupted_exchange_leaves_the_code_unused() {
     use ExchangeInjection as P;
-    for at in [P::AfterConsume, P::AfterIssue, P::AfterIssueRecord] {
+    for at in [
+        P::AfterConsume,
+        P::AfterLineageStart,
+        P::AfterIssue,
+        P::AfterIssueRecord,
+    ] {
         let store = MemoryStore::new();
         let code = plain();
         issue_code(&store, &code);
@@ -186,7 +191,11 @@ fn audb_10_replay_revokes_the_first_issue_once() {
     let code = plain();
     issue_code(&store, &code);
     exchange(&store, &code, 1, NOW).unwrap();
-    for at in [P::AfterRevoke, P::AfterRevocationRecord] {
+    for at in [
+        P::AfterRevoke,
+        P::AfterLineageRevoke,
+        P::AfterRevocationRecord,
+    ] {
         let set = token_set();
         let kinds = Recorded::new(&set, ChangeKind::Issuance).with_kind(ChangeKind::Revocation);
         let replay = run(store.exchange_auth_code_interrupted(

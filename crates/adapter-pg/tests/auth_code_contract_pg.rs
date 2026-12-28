@@ -205,9 +205,12 @@ impl AuthCodePausedExchange for Store {
     }
 }
 
-/// refresh と jti は同じ行・同じ失効の列なので、2 つの件数は同じ値になる（仮置きの表の形）。
-const COUNT: &str = "SELECT count(*), count(*) FILTER (WHERE revoked_at_ms IS NULL) \
-    FROM auth_code_issued_tokens WHERE code_sha256 = $1";
+/// refresh の有効は系列の失効の印から、jti の有効は発行物の行の印から読む。
+const COUNT: &str = "SELECT count(*), \
+    count(*) FILTER (WHERE l.revoked_at_ms IS NULL), \
+    count(*) FILTER (WHERE i.revoked_at_ms IS NULL) \
+    FROM auth_code_issued_tokens i \
+    JOIN refresh_lineages l ON l.lineage_id = i.lineage_id WHERE i.code_sha256 = $1";
 
 impl AuthCodeIssuedReadBack for Store {
     fn count_issued(
@@ -217,19 +220,16 @@ impl AuthCodeIssuedReadBack for Store {
         // 平文は DB へ送らない（SECR-23）。
         let hash = sha256(code.secret().expose());
         async move {
-            let (stored, live): (i64, i64) = sqlx::query_as(COUNT)
+            let (stored, refresh, jti): (i64, i64, i64) = sqlx::query_as(COUNT)
                 .bind(hash)
                 .fetch_one(&self.pool)
                 .await
                 .map_err(|_| StoreError::Unknown)?;
-            let (stored, live) = (
-                usize::try_from(stored).map_err(|_| StoreError::Unknown)?,
-                usize::try_from(live).map_err(|_| StoreError::Unknown)?,
-            );
+            let count = |n| usize::try_from(n).map_err(|_| StoreError::Unknown);
             Ok(IssuedCounts {
-                stored,
-                live_refresh: live,
-                live_access_jti: live,
+                stored: count(stored)?,
+                live_refresh: count(refresh)?,
+                live_access_jti: count(jti)?,
             })
         }
     }
@@ -238,9 +238,11 @@ impl AuthCodeIssuedReadBack for Store {
 fn fault(at: ExchangeInjection) -> AuthCodeFault {
     match at {
         ExchangeInjection::AfterConsume => AuthCodeFault::AfterConsume,
+        ExchangeInjection::AfterLineageStart => AuthCodeFault::AfterLineageStart,
         ExchangeInjection::AfterIssue => AuthCodeFault::AfterIssue,
         ExchangeInjection::AfterIssueRecord => AuthCodeFault::AfterIssueRecord,
         ExchangeInjection::AfterRevoke => AuthCodeFault::AfterRevoke,
+        ExchangeInjection::AfterLineageRevoke => AuthCodeFault::AfterLineageRevoke,
         ExchangeInjection::AfterRevocationRecord => AuthCodeFault::AfterRevocationRecord,
     }
 }
@@ -534,7 +536,7 @@ async fn injected_failures_leave_no_issued_only_or_record_only_state() {
     assert_eq!((report.executed(), report.failed()), (2, 0));
 
     // 孤児が無い: 発行物・記録は成功した交換の分だけで、どの行も消費済みのコードに結び付く。
-    // 成功の経路は 3 点×100 回、再提示の経路は 2 点×100 回で、どの試行も最後は通常の交換が 1 回成功する。
+    // 成功の経路は 4 点×100 回、再提示の経路は 3 点×100 回で、どの試行も最後は通常の交換が 1 回成功する。
     let (issued, records): (i64, i64) = (
         sqlx::query_scalar("SELECT count(*) FROM auth_code_issued_tokens")
             .fetch_one(&pool)
@@ -545,14 +547,14 @@ async fn injected_failures_leave_no_issued_only_or_record_only_state() {
             .await
             .expect("issuance count"),
     );
-    assert_eq!((issued, records), (500, 500));
+    assert_eq!((issued, records), (700, 700));
     let revocations: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM auth_code_change_records WHERE kind = 'revocation'",
     )
     .fetch_one(&pool)
     .await
     .expect("revocation count");
-    assert_eq!(revocations, 200);
+    assert_eq!(revocations, 300);
     let orphans: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM auth_code_issued_tokens i LEFT JOIN auth_code_change_records r ON r.code_sha256 = i.code_sha256 AND r.kind = 'issuance' WHERE r.code_sha256 IS NULL",
     )
