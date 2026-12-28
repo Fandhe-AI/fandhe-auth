@@ -30,7 +30,10 @@
 //! - `plugin`: 模擬の外部 IdP だけを相手にする。開始と完了の本体の照合、SAML の方式の組は見ない
 //!   （一覧は `docs/records/t718-plugin-suite.md`）。
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、同時の再適用、
-//!   記録が付いた通常の操作の義務（TASK-617）。
+//!   記録が付いた通常の操作の義務（TASK-617。台帳の 2 つの番号は `ledger_backed` が見る）。
+//! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行・途中の失敗・成否不明・セッションの失効・
+//!   記録を添えた失効済みの passkey の削除と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない
+//!   （途中の失敗・セッションの失効・失効済みの削除の追跡: #8176）。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` の表は
 //! 置いたままのセッションで交換が通ること（スコープを条件にする実装は通常のスコープ）を、`token` の表は
@@ -102,9 +105,9 @@ use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, Ref
 use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
     audit, auth_code, clock, credential, device_request, enrollment, external, host_authorizer,
-    identity_link, invitation, issuance, ledger_application, outbound_http, pending_authz,
-    principal, recovery_code, recovery_flow, revocation, rng, secret_provider, session,
-    signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
+    identity_link, invitation, issuance, ledger_application, ledger_backed, outbound_http,
+    pending_authz, principal, recovery_code, recovery_flow, revocation, rng, secret_provider,
+    session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
 use fandhe_auth_core::db_contract::{
@@ -381,6 +384,13 @@ contracts! {
         TombstoneLedger + LedgerApplicationStore
     ] {
         ledger_application::cases,
+    }
+
+    fn ledger_backed / ledger_backed_report where [
+        TombstoneLedger + LedgerApplicationStore + RevocationStore + RecoveryFlowStore
+            + RecoveryFlowSeed
+    ] {
+        ledger_backed::cases,
     }
 
     fn outbound_http / outbound_http_report where [OutboundHttpProbe] {

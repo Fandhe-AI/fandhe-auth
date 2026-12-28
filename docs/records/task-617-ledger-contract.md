@@ -11,6 +11,7 @@
   - 追記（`TASK-618` 2/8）: `ledger_application` は 8 件になった。
   - 追記（`TASK-618` 3/8）: `tombstone_ledger` は 5 件、`ledger_application` は 9 件。
   - 追記（`TASK-617` 5/8）: `ledger_application` は 10 件になった。
+  - 追記（`TASK-618` 4/8）: `ledger_application` は 13 件になった（確かめた番号の 3 件を足した）。
 - 候補は型が違うので、候補ごとに 1 回呼ぶ。業務の DB は候補の間で共有しない。
 
 ## 流した候補

@@ -2,22 +2,35 @@
 //!
 //! - 割り当ての正本は `PLG-36` の行の「割り当ての一覧」で、ここは写し。行の ID とケース名だけを持つ。
 //! - 引数は方式だけで、組や行を省く引数・設定・feature を置かない（`PLG-43`）。
+//! - 入口（`plugin.rs`）は、流す組と抜けの確認の両方をこの表から決める。
 //! - 表があること、行にケースがあることは、行を満たしたことを意味しない（`ACPT-7`）。
-
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired into the suite runner in #5438; only tests read it"
-    )
-)]
 
 use fandhe_auth_core::plugin_registry::ExternalAuthMethod;
 
+/// 組の種類。ケース表との対応は `plugin.rs` の網羅の `match`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SuiteKind {
+    Common,
+    Oidc,
+    OAuth,
+    Saml,
+}
+
+impl SuiteKind {
+    /// 表の名前（`suite::TABLES`・`suite::EMPTY_TABLES` と同じ）。
+    pub(super) const fn table(self) -> &'static str {
+        match self {
+            Self::Common => "plugin::common::common_cases",
+            Self::Oidc => "plugin::oidc::oidc_cases",
+            Self::OAuth => "plugin::oauth::oauth_cases",
+            Self::Saml => "plugin::saml::saml_cases",
+        }
+    }
+}
+
 /// 契約テストの 1 つの組。
 pub(super) struct PluginSuite {
-    /// 表の名前（`suite::TABLES`・`suite::EMPTY_TABLES` と同じ）。
-    table: &'static str,
+    kind: SuiteKind,
     /// 割り当ての一覧の行。
     rows: &'static [AssignedRow],
     /// この組の行に無いケース。
@@ -32,12 +45,29 @@ struct AssignedRow {
     cases: &'static [&'static str],
 }
 
+impl PluginSuite {
+    /// 組の種類。
+    pub(super) const fn kind(&self) -> SuiteKind {
+        self.kind
+    }
+
+    /// 割り当てたケースの（出所、ケース名）。出所は行の ID で、行に無いケースは表の名前。
+    pub(super) fn assigned_cases(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let table = self.kind.table();
+        let rows = self
+            .rows
+            .iter()
+            .flat_map(|r| r.cases.iter().map(|&case| (r.id, case)));
+        rows.chain(self.extra_cases.iter().map(move |&case| (table, case)))
+    }
+}
+
 const fn row(id: &'static str, cases: &'static [&'static str]) -> AssignedRow {
     AssignedRow { id, cases }
 }
 
 const COMMON: PluginSuite = PluginSuite {
-    table: "plugin::common::common_cases",
+    kind: SuiteKind::Common,
     rows: &[
         row("PLG-1", &["PLG-20/connection"]),
         row("PLG-2", &[]),
@@ -63,7 +93,7 @@ const COMMON: PluginSuite = PluginSuite {
 };
 
 const OIDC: PluginSuite = PluginSuite {
-    table: "plugin::oidc::oidc_cases",
+    kind: SuiteKind::Oidc,
     rows: &[
         // `nonce`。認可要求に載ることだけを見る。
         row("PLG-5", &["PLG-6/pkce"]),
@@ -80,7 +110,7 @@ const OIDC: PluginSuite = PluginSuite {
 };
 
 const OAUTH: PluginSuite = PluginSuite {
-    table: "plugin::oauth::oauth_cases",
+    kind: SuiteKind::OAuth,
     rows: &[
         row("PLG-6", &["PLG-6/exchange"]),
         // ケースは共通の表にある。
@@ -95,7 +125,7 @@ const OAUTH: PluginSuite = PluginSuite {
 
 // 0 件の組。否定の試験の 4 種類が必須の最小で、減らすには利用者の決定が要る（`D-2026-12-19-8` の (3)(b)）。
 const SAML: PluginSuite = PluginSuite {
-    table: "plugin::saml::saml_cases",
+    kind: SuiteKind::Saml,
     rows: &[
         row("PLG-16", &[]),
         row("PLG-33", &[]),
@@ -232,8 +262,12 @@ mod tests {
         ];
         for (method, own) in METHODS.into_iter().zip(expected) {
             let [common, specific] = suites(method);
-            assert_eq!(common.table, "plugin::common::common_cases", "{method:?}");
-            assert_eq!(specific.table, own, "{method:?}");
+            assert_eq!(
+                common.kind.table(),
+                "plugin::common::common_cases",
+                "{method:?}"
+            );
+            assert_eq!(specific.kind.table(), own, "{method:?}");
         }
     }
 
@@ -340,11 +374,11 @@ mod tests {
     fn plg36_table_names_are_known_to_the_entry_lists() {
         for method in METHODS {
             for suite in suites(method) {
-                let name = ("plugin", suite.table);
+                let name = ("plugin", suite.kind.table());
                 assert!(
                     TABLES.contains(&name) || EMPTY_TABLES.contains(&name),
                     "{}",
-                    suite.table
+                    suite.kind.table()
                 );
             }
         }

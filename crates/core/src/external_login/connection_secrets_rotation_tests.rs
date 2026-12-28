@@ -215,6 +215,9 @@ fn host6_secret_modules_hold_no_state_between_calls() {
 
     assert_eq!(stateful_words(&provider), Vec::<&str>::new());
     assert_eq!(stateful_words(&fetch), Vec::<&str>::new());
+    let complete = code_lines(include_str!("complete.rs"));
+    assert!(complete.contains("async fn complete_external_login"));
+    assert_eq!(stateful_words(&complete), Vec::<&str>::new());
     let planted = format!("{fetch}\nstatic KEPT: OnceLock<u8> = OnceLock::new();");
     assert_eq!(stateful_words(&planted), ["static ", "OnceLock"]);
 }
@@ -244,12 +247,17 @@ fn naming_files(root: &Path, dir: &Path, found: &mut BTreeSet<String>) {
 // HOST-6: 型名を書く本番のファイル（`crates/core/src`）を固定する。増やすときは、保持しないことを確かめてから直す。
 // 限界: 型名を書かず型推論で受けるだけの呼び出し元は見ない。
 #[test]
-fn host6_only_two_production_files_name_the_secret_container() {
+fn host6_only_listed_production_files_name_the_secret_container() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = BTreeSet::new();
     naming_files(&root, &root, &mut found);
     assert_eq!(
         found.into_iter().collect::<Vec<_>>(),
-        ["external_login/connection_secrets.rs", "secret_provider.rs"]
+        [
+            // 完了の入口。検証の口へ参照で渡すだけで、保持しない（上の走査の対象）。
+            "external_login/complete.rs",
+            "external_login/connection_secrets.rs",
+            "secret_provider.rs"
+        ]
     );
 }
