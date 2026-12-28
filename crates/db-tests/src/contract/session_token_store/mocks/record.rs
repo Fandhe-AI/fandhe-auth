@@ -17,6 +17,9 @@ use fandhe_auth_secret::SecretString;
 pub(super) struct RefreshId(pub(super) u64);
 
 impl RefreshId {
+    /// 失効で refresh を消した記録の欄。合成値は 0 にならない。
+    pub(super) const ERASED: RefreshId = RefreshId(0);
+
     pub(super) fn to_secret(self) -> SecretString {
         SecretString::new(self.0.to_string())
     }

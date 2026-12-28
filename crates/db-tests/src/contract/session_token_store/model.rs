@@ -13,7 +13,7 @@ use super::interleave::{Call, Res};
 #[derive(Clone, Copy)]
 pub(super) struct Record {
     pub(super) generation: u64,
-    /// 表に無い値は `None`。
+    /// refresh が無ければ `None`（表に無い値は読み戻しで不合格になり、ここに来ない）。
     pub(super) refresh: Option<u64>,
     pub(super) present: bool,
 }

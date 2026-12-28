@@ -29,7 +29,7 @@ require_cmd cargo
 
 cd "${ROOT_DIR}"
 
-# db-tests -> client は通常の辺（緩める向き。保存の口の契約ケースを組込み先が流すため。TASK-325・#8151。利用者の決定は #8151 の本文の記録で、spec への記録は未了）。
+# db-tests -> client は通常の辺（緩める向き。保存の口の契約ケースを組込み先が流すため。TASK-325・#8151。利用者の決定。`D-2026-12-28-1` の (3)(i) に記録済み）。
 # client -> db-tests・core は今までどおり拒否する（LIB-16）。
 # allowed_deps <crate>: 依存してよい workspace の crate を空白区切りで返す。表に無ければ失敗する。
 # 根拠: secret は小さな葉（DPOL-41）、core は secret のみ（DPOL-1・LIB-2）、db-tests は契約の操作を呼ぶ

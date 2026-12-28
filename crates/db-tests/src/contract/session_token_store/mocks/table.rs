@@ -35,12 +35,14 @@ const PAUSED_START_2: Failed = (
     "interleaved begin",
     "the calls match no single point for the paused call",
 );
+/// 読み戻した refresh が表に無い値のとき（どの行でも同じ理由）。
+const UNKNOWN_REFRESH: &str = "read back a refresh that the case never wrote";
 const START_PER_KEY: Failed = ("begin per key", "begin returned the refresh of another key");
 
 /// 理由の文言は検査の行ごとに違うので、行を足したら、その行で落ちる `Fault` を足す。
 #[test]
 fn control_the_contract_cases_catch_broken_stores() {
-    let table: [(Fault, &[(&str, &str)]); 74] = [
+    let table: [(Fault, &[(&str, &str)]); 75] = [
         (
             Fault::NoExclusion,
             &[
@@ -840,6 +842,16 @@ fn control_the_contract_cases_catch_broken_stores() {
                 PAUSED_START,
                 SEQUENTIAL_CALLS,
                 ACROSS,
+            ],
+        ),
+        (
+            Fault::RefusedStoreWritesAccessTokenOverErased,
+            &[
+                ("refused store", UNKNOWN_REFRESH),
+                ("interleaved begin", UNKNOWN_REFRESH),
+                ("sequential calls", UNKNOWN_REFRESH),
+                ("calls across instances", UNKNOWN_REFRESH),
+                ("interleaved release", UNKNOWN_REFRESH),
             ],
         ),
     ];

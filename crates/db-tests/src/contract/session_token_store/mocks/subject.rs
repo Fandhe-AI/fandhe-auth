@@ -169,6 +169,11 @@ pub(super) enum Fault {
     LoginKeepsGeneration,
     LoginKeepsMark,
     LoginKeepsRefresh,
+
+    /// 失効で refresh を消す（契約の内の別の形。全ケースに通る）。
+    RevokeErasesRefresh,
+    /// 失効で refresh を消し、その記録への保存を拒否しながら、refresh の欄にアクセストークンを書く。
+    RefusedStoreWritesAccessTokenOverErased,
 }
 
 type Marks = Arc<Mutex<HashMap<u32, (u64, SendMark)>>>;
@@ -289,6 +294,10 @@ impl Probe for Subject {
         match self.fault {
             Some(Fault::RevokeLeavesRecordValid) => self.rewrite(key),
             Some(Fault::RevokeKeepsGeneration) => self.lock.remove_without_bump(key),
+            Some(Fault::RevokeErasesRefresh | Fault::RefusedStoreWritesAccessTokenOverErased) => {
+                self.lock.revoke(key);
+                self.lock.set_refresh(key, RefreshId::ERASED);
+            }
             _ => self.lock.revoke(key),
         }
     }
@@ -713,6 +722,10 @@ impl SessionTokenStore<u32> for Subject {
             Some(Fault::RefusedStoreWrites) => self.lock.store(key, next),
             Some(Fault::LosingStoreRestoresMark) if matched && marked => {
                 let _ = self.lock.begin_at(key, self.lock.generation_of(key));
+            }
+            Some(Fault::RefusedStoreWritesAccessTokenOverErased) if !present => {
+                let access = RefreshId::from_secret(tokens.access_token());
+                self.lock.set_refresh(key, access);
             }
             Some(Fault::RefusalAsError) => return Err(MockError),
             _ => {}

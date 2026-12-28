@@ -62,7 +62,8 @@ pub struct StoredRecord {
 }
 
 impl StoredRecord {
-    /// 世代・保存中の refresh（失効で消す作りなら `None`）・有効な記録かから作る。
+    /// 世代・保存中の refresh（失効で消す作りなら `None`）・有効な記録かから作る。ケースが書いて
+    /// いない値の refresh は、失効した記録でも不合格になる。
     pub fn new(generation: u64, refresh: Option<SecretString>, present: bool) -> Self {
         StoredRecord {
             generation,

@@ -152,14 +152,15 @@ fn control_one_branch_errors_break_the_model() {
         (passed, changed.load(Ordering::SeqCst))
     });
     let count = |want: (bool, bool)| got.iter().filter(|&&g| g == want).count();
-    // 84 組の内訳: 正しい向きと同じ 25、模型と合わない 43、変えたのに合う 16。
+    // 94 組の内訳: 正しい向きと同じ 25、模型と合わない 53、変えたのに合う 16。表に無い値の refresh
+    // （`UnknownRefresh`）の 10 組は、失効した記録でも全部合わない。
     assert_eq!(
         (
             count((true, false)),
             count((false, true)),
             count((true, true))
         ),
-        (25, 43, 16)
+        (25, 53, 16)
     );
     let unnoticed: Vec<_> = mutants
         .iter()
@@ -168,7 +169,7 @@ fn control_one_branch_errors_break_the_model() {
         .map(|(&mutant, _)| mutant)
         .collect();
     let expected = [
-        // 失効した記録の refresh は比べない（消す作りもある）。印は、開始が `Missing` を返し、戻る道の
+        // 失効した記録の refresh は、ケースが書いた値どうしでは比べない（消す作りもある）。印は、開始が `Missing` を返し、戻る道の
         // 再ログインが消すので、観測できない。
         (Begin, true, OtherRefresh),
         (Begin, true, FlipMark),
@@ -371,8 +372,7 @@ fn a_declaration_does_not_hide_a_failure() {
 /// 失効で refresh を消す作り（読み戻しが `None`）も通る。
 #[test]
 fn a_store_that_drops_the_refresh_on_revocation_meets_the_contract() {
-    let mut mock = ContractMockEnv::new(subject(None));
-    mock.drops_revoked_refresh = true;
+    let mock = ContractMockEnv::new(subject(Some(Fault::RevokeErasesRefresh)));
     let outcomes = all_outcomes(&mock);
     assert_eq!(outcomes.len(), 29);
     assert!(

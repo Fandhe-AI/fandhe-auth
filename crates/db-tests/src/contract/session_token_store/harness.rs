@@ -1,5 +1,6 @@
 //! ケースが口と環境を呼ぶ部品。全ての呼び出しに上限の時間を掛ける。
-//! refresh は番号と合成値の表で照らし、表に無い値は「不明」（`None`）にしてどの期待とも一致させない。
+//! refresh は番号と合成値の表で照らす。読み戻しは「なし・番号・不明（表に無い値）」を分け、不明は
+//! どの期待とも比べずに不合格にする（「なし」と取り違えない）。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -35,6 +36,7 @@ pub(super) const SLOW: &str = "a call did not complete within the response limit
 pub(super) const ENVIRONMENT: &str = "the test environment failed";
 const BACKWARDS: &str = "a generation went backwards";
 pub(super) const NOT_ACQUIRED: &str = "setup: acquire did not complete";
+const UNKNOWN_REFRESH: &str = "read back a refresh that the case never wrote";
 /// 排他を持っている間の別の操作（2 つ目の取得・別の口の操作）を待つ時間の、応答の上限に対する倍率。
 pub(super) const HELD_TIMES: u32 = 4;
 
@@ -173,6 +175,7 @@ impl Values {
         synthetic(self.base, number)
     }
 
+    /// 値の番号。表に無い値（不明）は `None`。
     pub(super) fn number(&self, value: &SecretString) -> Option<u64> {
         NUMBERS
             .into_iter()
@@ -388,14 +391,14 @@ impl<E: SessionTokenStoreEnvironment> Port<'_, E> {
         }
     }
 
-    /// 世代・保存中の refresh の番号・記録の有無。
+    /// 世代・保存中の refresh の番号（無ければ `None`）・記録の有無。表に無い値を読み戻したら誤り。
     pub(super) fn snapshot(&self, slot: KeySlot) -> Result<(u64, Option<u64>, bool), &'static str> {
         let cx = self.records.cx;
         let record = cx.call(cx.env.read_back(&self.store, self.key(slot)))?;
-        let number = record
-            .refresh
-            .as_ref()
-            .and_then(|r| self.values().number(r));
+        let number = match &record.refresh {
+            None => None,
+            Some(value) => Some(self.values().number(value).ok_or(UNKNOWN_REFRESH)?),
+        };
         Ok((record.generation, number, record.present))
     }
 }

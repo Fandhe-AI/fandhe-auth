@@ -28,7 +28,10 @@ pub(super) enum Wrong {
     KeepGeneration,
     ExtraGeneration,
     KeepRefresh,
+    /// 合成値の表にある、別の refresh。
     OtherRefresh,
+    /// 表に無い値（ケースが書いていない refresh）。
+    UnknownRefresh,
     KeepMark,
     FlipMark,
     KeepPresence,
@@ -45,11 +48,12 @@ pub(super) const TARGETS: [Target; 5] = [
     Target::Login,
 ];
 
-pub(super) const WRONGS: [Wrong; 9] = [
+pub(super) const WRONGS: [Wrong; 10] = [
     Wrong::KeepGeneration,
     Wrong::ExtraGeneration,
     Wrong::KeepRefresh,
     Wrong::OtherRefresh,
+    Wrong::UnknownRefresh,
     Wrong::KeepMark,
     Wrong::FlipMark,
     Wrong::KeepPresence,
@@ -99,7 +103,11 @@ impl SkewedBranchStore {
             Wrong::KeepGeneration => after.generation = before.generation,
             Wrong::ExtraGeneration => after.generation += 1,
             Wrong::KeepRefresh => after.refresh = before.refresh,
-            Wrong::OtherRefresh => after.refresh = RefreshId(777),
+            // 同じ記録の組の番号 11（順の実行は `First` に書かない）。
+            Wrong::OtherRefresh => {
+                after.refresh = RefreshId(correct.refresh.0 / 10_000 * 10_000 + 11)
+            }
+            Wrong::UnknownRefresh => after.refresh = RefreshId(777),
             Wrong::KeepMark => after.mark = before.mark,
             Wrong::FlipMark => after.mark = after.mark.xor(Some(99)),
             Wrong::KeepPresence => after.present = before.present,
