@@ -302,6 +302,12 @@
 //!     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
+//!     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn decline_ledger_entry(&self, _: &DeclinedLedgerEntry) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //!     fn applied_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
@@ -346,6 +352,7 @@ mod identity_link;
 mod invitation;
 mod issuance;
 mod ledger_entry;
+mod ledger_settlement;
 mod pairwise_id;
 mod pending_authz;
 mod principal;
@@ -415,6 +422,7 @@ pub use issuance::{
 pub use ledger_entry::{
     LedgerActor, LedgerChange, LedgerEntryError, LedgerOperatorId, LedgerTarget, LedgerWriterId,
 };
+pub use ledger_settlement::{DeclinedLedgerEntry, LedgerEvidenceError, LedgerGaps};
 pub use pairwise_id::{
     ObtainOutcome, ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSector, PairwiseSectorKind,
     PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey, SidClientId, SidLineage,

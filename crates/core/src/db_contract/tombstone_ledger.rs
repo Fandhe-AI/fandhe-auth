@@ -6,7 +6,8 @@
 //! （AUDB-3・AUDB-5・DPOL-37）。
 
 use super::{
-    LedgerActor, LedgerChange, LedgerEntryError, LedgerTarget, LedgerWriterId, StoreError,
+    DeclinedLedgerEntry, LedgerActor, LedgerChange, LedgerEntryError, LedgerGaps, LedgerTarget,
+    LedgerWriterId, StoreError,
 };
 use crate::external_login::ConnectionId;
 use std::future::Future;
@@ -484,6 +485,7 @@ pub trait TombstoneLedger: Send + Sync {
     ///
     /// - `after` の直後の記録から、番号の小さい順に、ある記録を抜かさずに返す。`limit` で切れるのは後ろだけ。
     /// - 返した最大の番号以下に、後から記録が増えない。
+    /// - [`LedgerGaps::from_ledger`] は上の 2 つに依存して欠番を確定する。
     /// - 失敗を空の並びに倒さず `Err` を返す。
     fn read_ledger_records_after(
         &self,
@@ -499,6 +501,12 @@ pub trait TombstoneLedger: Send + Sync {
 /// use std::future::{ready, Future};
 /// struct Unit;
 /// impl LedgerApplicationStore for Unit {
+///     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl Future<Output = Result<(), StoreError>> + Send {
+///         ready(Err(StoreError::Unknown))
+///     }
+///     fn decline_ledger_entry(&self, _: &DeclinedLedgerEntry) -> impl Future<Output = Result<(), StoreError>> + Send {
+///         ready(Err(StoreError::Unknown))
+///     }
 ///     fn applied_ledger_seq(&self) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
@@ -534,6 +542,8 @@ pub trait TombstoneLedger: Send + Sync {
 /// 残り: 本人の状態の遷移には操作がまだ無い。TODO(#1870)
 pub trait LedgerApplicationStore: Send + Sync {
     /// そこまでの全部が適用済みの最後の番号（単なる最大ではない）。減らない。失敗を `None` に倒さない。
+    /// 確定した欠番（[`Self::settle_ledger_gaps`]）と「適用しない」と記録した番号（[`Self::decline_ledger_entry`]）も
+    /// 済みに数える。
     ///
     /// 未決（決める人は利用者）: [`LedgerEntryKind::accepts_actor`] を満たさない記録を越えて進めるか。AUDB-70 の案（Claude の案）は、
     /// 警報の後に「適用しない」と記録して済みと数え、越えて進める。
@@ -563,6 +573,8 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   （`AUDB-70`）。並びを失敗にしない。満たさない印は上の飛ばす規則に従う。
     /// - 飛ばした記録で止まらなければ、並びの先に記録済みの番号が続く所まで進める。並びの先では、
     ///   記録の無い番号（未適用・飛ばした記録・欠番）は、どれも越えない。
+    ///   欠番・「適用しない」と記録した番号に適用すべき記録が並びにあれば、全体を `Err` にする
+    ///   （[`Self::settle_ledger_gaps`]）。「適用しない」と記録した記録も `skipped_without_actor` に返す。
     /// - 接続の記録を含む並びの結果と、呼び出し元の扱いの義務は [`LedgerReapplyReport`]。
     /// - 台帳が受ける ID は、必ず適用できるようにする（長さ・NUL を理由に並びを止めない）。
     /// - 呼び出し元の義務（`ORST-5`・`ORST-7`・`AUDB-68` の当てはめで、新しい決定ではない）: 適用した状態（停止・削除・
@@ -598,6 +610,33 @@ pub trait LedgerApplicationStore: Send + Sync {
     fn apply_ledger_mark(
         &self,
         mark: &LedgerRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// 台帳で確定した欠番を、済みとして記録する（`AUDB-70`。名前は仮称）。
+    ///
+    /// - 番号の区分（欠番）の記録と適用済みの番号の更新は 1 つのトランザクション。番号の行をロックしてから読み直して
+    ///   進め、未適用の記録は越えず、減らさない。同じ入力の 2 回目は結果が同じ。
+    /// - 本人・資格情報・鍵・接続の状態は変えない。
+    /// - 渡された番号が別の区分で記録済みなら、何も書かず `Err`（台帳と DB の食い違い）。
+    /// - 欠番・「適用しない」で済みにした番号に後から適用すべき記録が来たら、再適用・印・通常の操作は `Err` にし、
+    ///   適用済みとして黙って飛ばさない。
+    /// - 呼び出し元の義務: 復元か書き込みの失敗かの判定の結果か、運用担当の記録を固定する前に呼ばない（`ORST-13`）。
+    fn settle_ledger_gaps(
+        &self,
+        gaps: &LedgerGaps,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+
+    /// actor の規則を満たさない記録を、適用せず「適用しない」と記録して済みに数える（`AUDB-70`。名前は仮称）。
+    ///
+    /// - [`Self::settle_ledger_gaps`] の義務（1 つのトランザクション・状態を変えない・後から来た適用すべき記録の
+    ///   拒否・呼ぶ前の固定）を同じく守る。
+    /// - [`LedgerEntryKind::accepts_actor`] を保存側でも呼び直し、真なら何も書かず `Err`。
+    /// - 番号が別の区分か、別の書き手の ID で記録済みなら、何も書かず `Err`。
+    /// - 手前に未適用が残る間は番号が進まず、再適用はこの番号で止まりうる。その後の印か、同じ操作の 2 回目で進む。
+    /// - この操作の成功は発行の再開の根拠にならない。使ってよい条件は未決（決める人は利用者）。TODO(#7896)
+    fn decline_ledger_entry(
+        &self,
+        entry: &DeclinedLedgerEntry,
     ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 

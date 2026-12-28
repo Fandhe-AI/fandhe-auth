@@ -19,8 +19,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
-    LedgerSeq, LedgerTarget, StoreError,
+    DeclinedLedgerEntry, LedgerApplicationStore, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use sqlx::{PgConnection, PgPool};
@@ -32,10 +32,16 @@ pub(crate) const STATE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledger_
     INSERT INTO public.ledger_application_state (state_id, applied_seq) VALUES (1, 0) \
     ON CONFLICT (state_id) DO NOTHING";
 
-/// 適用した番号の 1 件ずつの記録。
+/// 適用した番号の 1 件ずつの記録。区分は適用・欠番・「適用しない」。
 pub(crate) const APPLIED_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledger_applied_records (\
     seq bigint PRIMARY KEY CHECK (seq >= 1), \
-    writer bytea CHECK (octet_length(writer) = 16))";
+    writer bytea CHECK (octet_length(writer) = 16), \
+    disposition text NOT NULL DEFAULT 'applied' CHECK (disposition IN ('applied', 'gap', 'declined')), \
+    declined_by bytea CHECK (octet_length(declined_by) > 0), \
+    declined_at_ms bigint, \
+    CHECK (disposition <> 'gap' OR writer IS NULL), \
+    CHECK ((disposition = 'declined') = (declined_by IS NOT NULL)), \
+    CHECK ((declined_by IS NULL) = (declined_at_ms IS NULL)))";
 
 /// 本人ごとの状態。復元で本人の行が無くても残すので、外部キーは張らない。
 pub(crate) const PRINCIPAL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.principal_ledger_states (\
@@ -73,7 +79,20 @@ const ADVANCE: &str = "UPDATE public.ledger_application_state SET applied_seq = 
     WHERE state_id = 1 AND applied_seq < $1";
 const MARK_APPLIED: &str = "INSERT INTO public.ledger_applied_records (seq, writer) VALUES ($1, $2) \
     ON CONFLICT (seq) DO NOTHING RETURNING seq";
-const APPLIED_WRITER: &str = "SELECT writer FROM public.ledger_applied_records WHERE seq = $1";
+const APPLIED_WRITER: &str =
+    "SELECT writer, disposition = 'applied' FROM public.ledger_applied_records WHERE seq = $1";
+/// 昇順に入れて、並行する適用とのロックの順をそろえる。
+const INSERT_GAPS: &str = "INSERT INTO public.ledger_applied_records (seq, disposition) \
+    SELECT s, 'gap' FROM unnest($1::bigint[]) AS s ORDER BY s ON CONFLICT (seq) DO NOTHING";
+/// 挿入とは別の文にする。READ COMMITTED で、並行して確定した別の区分の行が見える。
+const COUNT_GAPS: &str = "SELECT count(*) FROM public.ledger_applied_records \
+    WHERE seq = ANY($1) AND disposition = 'gap'";
+const INSERT_DECLINED: &str = "INSERT INTO public.ledger_applied_records \
+    (seq, writer, disposition, declined_by, declined_at_ms) VALUES ($1, $2, 'declined', $3, $4) \
+    ON CONFLICT (seq) DO NOTHING";
+/// 最初の書き手の担当と時刻を残すので、担当は照合しない。
+const IS_DECLINED: &str = "SELECT EXISTS (SELECT 1 FROM public.ledger_applied_records \
+    WHERE seq = $1 AND disposition = 'declined' AND writer IS NOT DISTINCT FROM $2)";
 const APPLIED_AFTER: &str =
     "SELECT seq FROM public.ledger_applied_records WHERE seq > $1 ORDER BY seq LIMIT $2";
 /// 1 回に読む適用済みの番号の上限。欠番の後ろが増えても、番号の行のロック中に読む量を抑える。
@@ -317,9 +336,9 @@ pub(crate) async fn begin_ledger_backed(conn: &mut PgConnection) -> Result<(), S
         .map_err(|e| classify_sqlx(&e))
 }
 
-/// 番号を適用済みとして記録する。`false` は同じ書き手で記録済み（再適用か通常の操作が先）。
+/// 番号を適用済みとして記録する。`false` は同じ書き手で適用済み（再適用か通常の操作が先）。
 ///
-/// 記録済みの書き手の ID が違えば `Unknown`（台帳と DB の食い違いを成功にしない）。書き手が同じ別の記録は
+/// 記録済みの書き手の ID が違うか、欠番・「適用しない」の番号なら `Unknown`（台帳と DB の食い違いを成功にしない）。書き手が同じ別の記録は
 /// 見分けない（適用済みの表は番号と書き手だけを持つ）。
 pub(crate) async fn mark_applied(
     conn: &mut PgConnection,
@@ -335,12 +354,12 @@ pub(crate) async fn mark_applied(
     if first.is_some() {
         return Ok(true);
     }
-    let stored: Option<Vec<u8>> = sqlx::query_scalar(APPLIED_WRITER)
+    let (stored, applied): (Option<Vec<u8>>, bool) = sqlx::query_as(APPLIED_WRITER)
         .bind(record.seq().get())
         .fetch_one(conn)
         .await
         .map_err(|e| classify_sqlx(&e))?;
-    if stored == writer {
+    if applied && stored == writer {
         Ok(false)
     } else {
         Err(StoreError::Unknown)
@@ -424,6 +443,59 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
         begin_ledger_backed(&mut tx).await?;
         mark_applied(&mut tx, mark).await?;
+        advance_applied(&mut tx).await?;
+        tx.commit().await.map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 欠番は区分の行だけを書く。1 つでも別の区分なら全体を巻き戻す。
+    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+        let seqs: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
+        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        begin_ledger_backed(&mut tx).await?;
+        sqlx::query(INSERT_GAPS)
+            .bind(&seqs)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        let settled: i64 = sqlx::query_scalar(COUNT_GAPS)
+            .bind(&seqs)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        if usize::try_from(settled).ok() != Some(seqs.len()) {
+            return Err(StoreError::Unknown);
+        }
+        advance_applied(&mut tx).await?;
+        tx.commit().await.map_err(|e| classify_sqlx(&e))
+    }
+
+    /// 「適用しない」は状態の表に触れず、番号と担当・時刻だけを記録する。
+    async fn decline_ledger_entry(&self, entry: &DeclinedLedgerEntry) -> Result<(), StoreError> {
+        let record = entry.record();
+        if record.kind().accepts_actor(record.actor()) {
+            return Err(StoreError::Unknown);
+        }
+        let seq = record.seq().get();
+        let writer = record.writer().map(|w| w.to_bytes().to_vec());
+        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        begin_ledger_backed(&mut tx).await?;
+        sqlx::query(INSERT_DECLINED)
+            .bind(seq)
+            .bind(writer.clone())
+            .bind(entry.operator().as_bytes())
+            .bind(entry.at_ms())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        let declined: bool = sqlx::query_scalar(IS_DECLINED)
+            .bind(seq)
+            .bind(writer)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        if !declined {
+            return Err(StoreError::Unknown);
+        }
         advance_applied(&mut tx).await?;
         tx.commit().await.map_err(|e| classify_sqlx(&e))
     }

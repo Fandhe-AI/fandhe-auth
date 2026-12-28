@@ -493,3 +493,22 @@ async fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
     assert_eq!(live_sessions(&pool).await, 0);
     drop(running);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_a_removal_recorded_at_a_settled_gap_is_refused() {
+    let (running, pool) = setup().await;
+    seed(&pool, 1).await;
+    // 欠番の行は書き手なしで、書き手なしの記録と区分でだけ見分ける。
+    sqlx::query("INSERT INTO ledger_applied_records (seq, disposition) VALUES (1, 'gap')")
+        .execute(&pool)
+        .await
+        .expect("gap row");
+    let before = snapshot(&pool).await;
+    let result = PgRevocationStore::new(pool.clone())
+        .revoke_credential_with_notice(removal(1, cid(1, 10), removal_record(1, 1, 10)))
+        .await;
+    assert_eq!(result, Err(StoreError::Unknown));
+    assert_eq!(snapshot(&pool).await, before);
+    drop(running);
+}

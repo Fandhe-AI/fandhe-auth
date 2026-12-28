@@ -8,6 +8,7 @@
 //! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
 mod mark;
+mod settle;
 
 use super::tombstone_ledger::{all_changes, append, entry, principal_actor, read_rest, same, tag};
 use crate::runner::{Case, CaseFuture};
@@ -58,6 +59,26 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
         Case {
             id: "AUDB-70/reapply-marks-changes-nothing",
             run: mark::reapply_changes_nothing::<S>,
+        },
+        Case {
+            id: "AUDB-70/gaps-settled-after-confirmation",
+            run: settle::gaps_after_confirmation::<S>,
+        },
+        Case {
+            id: "AUDB-70/gaps-never-cross-unapplied",
+            run: settle::gaps_never_cross::<S>,
+        },
+        Case {
+            id: "AUDB-70/gap-refuses-late-record",
+            run: settle::gap_refuses_late_record::<S>,
+        },
+        Case {
+            id: "AUDB-70/declined-only-after-confirmation",
+            run: settle::declined_only_after_confirmation::<S>,
+        },
+        Case {
+            id: "AUDB-70/declined-refuses-applicable-record",
+            run: settle::declined_refuses_applicable::<S>,
         },
         // 番号が止まった状態で終わるので、表の最後に置く。
         Case {

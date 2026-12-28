@@ -13,7 +13,10 @@ use crate::db_contract::{
     SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
     SessionRecord, SessionRevocation, SessionScopeAssignment, SigningKeyId,
 };
-use crate::db_contract::{LedgerApplicationStore, LedgerReapplyBatch, LedgerReapplyReport};
+use crate::db_contract::{
+    DeclinedLedgerEntry, LedgerApplicationStore, LedgerGaps, LedgerReapplyBatch,
+    LedgerReapplyReport,
+};
 use crate::external_login::ConnectionId;
 use fandhe_auth_secret::SecretString;
 use std::cell::Cell;
@@ -903,6 +906,20 @@ impl LedgerApplicationStore for Marks {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.applied.lock().unwrap().push(mark.clone());
         ready(self.failure.map_or(Ok(()), Err))
+    }
+
+    fn settle_ledger_gaps(
+        &self,
+        _: &LedgerGaps,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
+    }
+
+    fn decline_ledger_entry(
+        &self,
+        _: &DeclinedLedgerEntry,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(Err(StoreError::Unknown))
     }
 }
 

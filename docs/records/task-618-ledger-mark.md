@@ -90,3 +90,40 @@
 - 最後に確かめた番号と比較（#1559・#1560）、復元の検知の試験と検知できない窓（#1561・#1562）。
 - 欠番を済みと数える操作（#8145）、印を追記する入口の公開（#8146）。
 - 印に限らない再適用の 2 回連続・同時（#1552）。
+
+## 追記: 欠番と適用しない記録（#8145）
+
+`AUDB-70` の `D-2026-12-12-17` の追記の (4)（Claude の案と記録されている）に沿う。`AUDB-70` の確定でも充足の判定でもない（`ACPT-7`）。
+上の「残り」の「欠番を済みと数える操作（#8145）」は、この追記で操作を足した（呼び出しの結線は残り）。
+
+### 形
+
+- 証拠の型: `LedgerGaps::from_ledger`（1 回読み、最後の記録より後の番号は含めない）と `DeclinedLedgerEntry::from_ledger`（番号を読み直し、適用すべき記録なら `None`）。台帳の読み取りの契約違反は型では防げない。
+- 契約の操作: `LedgerApplicationStore::settle_ledger_gaps`・`decline_ledger_entry`（必須。義務は doc）。
+- 参照実装: 区分の列 `disposition`（`applied`・`gap`・`declined`）と担当・時刻の列。適用は区分が `applied` の行だけを「適用済み」と読む。`CREATE TABLE IF NOT EXISTS` なので、前の形の表が残る DB には当たらない。
+- core は 2 操作を呼ばない。`ledger_write_paths_scan` で呼び出し 0 件を見る。
+
+### 人の確認待ち
+
+- 型・操作・ケース・偽の実装の名前。
+- 「適用しない」に運用担当の ID を必須にしたこと。認証済みの人であることは型で示せず、呼び出し元の義務。
+- 欠番の側にも「判定の結果か運用担当の記録を固定する前に呼ばない」（`ORST-13`）を置いたこと。
+- 欠番・「適用しない」の番号に適用すべき記録が来たら `Err` にする義務。解き方は定めていない。
+- 証拠の誤りを `StoreError` でなく `LedgerEvidenceError` にしたこと（契約側で `StoreError` の値を作らない走査に合わせた）。
+- 「適用しない」を使ってよい条件と、止まった状態を誰がどう解くか（#7896。未決）。
+
+### 残り
+
+- 起動時と定期の比較からの呼び出し（#1559・#1560）、再適用の側の警報の規則（#2132）、並行・逆順の一式（#1563）。
+- 独立のセキュリティ監査は、この段では流していない（実装した Agent の自己点検だけ）。
+
+
+### 検証
+
+2026-12-28 に手元で流した結果。
+
+- `make lint`・`make test`（7628 件合格・不合格 0・`#[ignore]` 394 件）・`make check`・`make secret-scan` は終了コード 0。
+- `--ignored` の `ledger_application_pg`（20 件）・`ledger_backed_ops_pg`（11 件）・`ledger_contract_pg`（1 件）・`ledger_multiprocess_pg`（3 件）は `--test-threads=2` で通った。版を上げる前に流した。
+- `make api-diff`・`make lib-api` は道具（`cargo-public-api`）が無く未実施。
+- `cargo semver-checks --release-type minor`（base `cf0cc6d3b3bc01d1481547166dd50e9a2aed5274`、head はコミット前の作業ツリー。版を上げる前後で同じ）は、`fandhe-auth-core` の `trait_method_added` の 2 操作だけ。`db-tests`・`secret`・`client`・`plugin-oidc` は 0 件（版を上げた後に流した。版を上げる前は `core`・`db-tests` だけを流した）。
+- 版は `0.0.12` から `0.0.13` へ上げた。上げ先は人の確認を経ていない。open の #8159 も `0.0.13` へ上げるので、先にマージされた側に合わせて上げ直す。

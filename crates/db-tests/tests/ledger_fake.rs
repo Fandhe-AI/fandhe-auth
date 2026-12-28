@@ -3,9 +3,9 @@
 //! 保存先の候補の差し替え（TASK-617 1/8）も確かめる。壊した形の一式と変異の枠への登録は TASK-617 の後の段。
 
 use fandhe_auth_core::db_contract::{
-    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId, NewLedgerEntry,
-    StoreError, TombstoneLedger,
+    DeclinedLedgerEntry, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind,
+    LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget,
+    LedgerWriterId, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
@@ -83,6 +83,20 @@ enum Mode {
     ChecksConnectionActorOnly,
     /// 飛ばした接続の無効化を適用して一覧に入れる（番号は止める）。
     AppliesSkippedDisable,
+    /// 欠番の操作が、証拠の範囲の次の番号まで済みにする。
+    SettlesPastProof,
+    /// 欠番の操作が、証拠の最後まで一気に進める。
+    SettleJumpsToLast,
+    /// 欠番の操作が何もせず `Ok` を返す。
+    SettleNoop,
+    /// 後から来た記録を、区分を見ずに適用済みとして飛ばす。
+    LateRecordPasses,
+    /// 「適用しない」の操作が効果を適用する。
+    DeclineAppliesEffect,
+    /// 「適用しない」の操作が何もせず `Ok` を返す。
+    DeclineNoop,
+    /// 「適用しない」の操作が未適用を越える。
+    DeclineCrossesUnapplied,
     /// 印の番号まで一気に進める。
     MarkAdvancesToMax,
     /// 印の操作が種類と actor を見ない。
@@ -115,13 +129,20 @@ enum Mode {
     ReapplyOldMarksGoBack,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Disposition {
+    Applied,
+    Gap,
+    Declined,
+}
+
 #[derive(Default)]
 struct State {
     records: Vec<LedgerRecord>,
     counter: i64,
     applied: i64,
-    /// 適用した番号と書き手の ID。
-    done: BTreeMap<i64, Option<LedgerWriterId>>,
+    /// 済みの番号の区分と書き手の ID。
+    done: BTreeMap<i64, (Disposition, Option<LedgerWriterId>)>,
     connections: BTreeMap<String, (bool, i64)>,
 }
 
@@ -296,8 +317,13 @@ impl LedgerApplicationStore for Fake {
         let seq = mark.seq().get();
         let mut state = self.state();
         let fresh = !state.done.contains_key(&seq);
-        let stored = *state.done.entry(seq).or_insert(mark.writer());
-        if stored != mark.writer() && self.0 != Mode::MarkIgnoresWriter {
+        let entry = (Disposition::Applied, mark.writer());
+        let (stored_as, stored) = *state.done.entry(seq).or_insert(entry);
+        if stored_as == Disposition::Applied {
+            if stored != mark.writer() && self.0 != Mode::MarkIgnoresWriter {
+                return Err(StoreError::Unknown);
+            }
+        } else if self.0 != Mode::LateRecordPasses {
             return Err(StoreError::Unknown);
         }
         if self.0 == Mode::MarkAdvancesToMax {
@@ -307,6 +333,62 @@ impl LedgerApplicationStore for Fake {
             || (self.0 == Mode::MarkOpDisablesOnFirstApply && fresh)
         {
             state.disable_all();
+        }
+        state.follow();
+        Ok(())
+    }
+
+    async fn settle_ledger_gaps(&self, gaps: &LedgerGaps) -> Result<(), StoreError> {
+        YieldOnce(false).await;
+        if self.0 == Mode::SettleNoop {
+            return Ok(());
+        }
+        let mut seqs: Vec<i64> = gaps.numbers().iter().map(|s| s.get()).collect();
+        if self.0 == Mode::SettlesPastProof {
+            seqs.push(gaps.through().map_or(0, LedgerSeq::get) + 1);
+        }
+        let mut state = self.state();
+        let other = seqs
+            .iter()
+            .any(|seq| state.done.get(seq).is_some_and(|d| d.0 != Disposition::Gap));
+        if other {
+            return Err(StoreError::Unknown);
+        }
+        for &seq in &seqs {
+            state.done.insert(seq, (Disposition::Gap, None));
+        }
+        if self.0 == Mode::SettleJumpsToLast {
+            let last = seqs.last().copied().unwrap_or(0);
+            state.applied = state.applied.max(last);
+        }
+        state.follow();
+        Ok(())
+    }
+
+    async fn decline_ledger_entry(&self, entry: &DeclinedLedgerEntry) -> Result<(), StoreError> {
+        YieldOnce(false).await;
+        if self.0 == Mode::DeclineNoop {
+            return Ok(());
+        }
+        let record = entry.record();
+        if record.kind().accepts_actor(record.actor()) {
+            return Err(StoreError::Unknown);
+        }
+        let seq = record.seq().get();
+        let mut state = self.state();
+        let new = (Disposition::Declined, record.writer());
+        if *state.done.entry(seq).or_insert(new) != new {
+            return Err(StoreError::Unknown);
+        }
+        if self.0 == Mode::DeclineAppliesEffect
+            && let LedgerTarget::Connection(id) = record.target()
+        {
+            let disabled = record.kind() == LedgerEntryKind::ConnectionDisable;
+            let key = id.as_str().to_owned();
+            state.connections.insert(key, (disabled, seq));
+        }
+        if self.0 == Mode::DeclineCrossesUnapplied {
+            state.applied = state.applied.max(seq);
         }
         state.follow();
         Ok(())
@@ -331,6 +413,14 @@ impl LedgerApplicationStore for Fake {
             return Err(StoreError::Unknown);
         }
         let mut state = self.state();
+        let late = batch.records().iter().any(|r| {
+            let stored = state.done.get(&r.seq().get());
+            r.kind().accepts_actor(r.actor())
+                && stored.is_some_and(|(d, _)| *d != Disposition::Applied)
+        });
+        if late && self.0 != Mode::LateRecordPasses {
+            return Err(StoreError::Unknown);
+        }
         if batch.after().map_or(0, LedgerSeq::get) > state.applied {
             return Err(StoreError::Unknown);
         }
@@ -363,7 +453,8 @@ impl LedgerApplicationStore for Fake {
                 continue;
             }
             let fresh = !state.done.contains_key(&seq);
-            state.done.entry(seq).or_insert(record.writer());
+            let entry = (Disposition::Applied, record.writer());
+            state.done.entry(seq).or_insert(entry);
             if !halted {
                 state.applied = state.applied.max(seq);
             }
@@ -565,6 +656,32 @@ fn broken_reapplications_fail_the_aimed_case() {
             Mode::AppliesSkippedDisable,
             "ORST-13/automatic-actor-not-applied",
         ),
+        (
+            Mode::SettlesPastProof,
+            "AUDB-70/gaps-settled-after-confirmation",
+        ),
+        (Mode::SettleNoop, "AUDB-70/gaps-settled-after-confirmation"),
+        (
+            Mode::SettleJumpsToLast,
+            "AUDB-70/gaps-never-cross-unapplied",
+        ),
+        (Mode::LateRecordPasses, "AUDB-70/gap-refuses-late-record"),
+        (
+            Mode::LateRecordPasses,
+            "AUDB-70/declined-refuses-applicable-record",
+        ),
+        (
+            Mode::DeclineAppliesEffect,
+            "AUDB-70/declined-only-after-confirmation",
+        ),
+        (
+            Mode::DeclineNoop,
+            "AUDB-70/declined-only-after-confirmation",
+        ),
+        (
+            Mode::DeclineCrossesUnapplied,
+            "AUDB-70/declined-only-after-confirmation",
+        ),
         (Mode::MarkAdvancesToMax, "AUDB-70/mark-waits-for-unapplied"),
         (Mode::MarkIgnoresKind, "AUDB-70/mark-refuses-others"),
         (Mode::MarkNoop, "AUDB-70/mark-advances"),
@@ -658,12 +775,12 @@ fn case_ids(report: &Report) -> Vec<&'static str> {
         .collect()
 }
 
-/// 正しい候補の形（不合格 0・台帳 5 件・再適用 9 件）。戻り値はケースの id の並び。
+/// 正しい候補の形（不合格 0・台帳 5 件・再適用 14 件）。戻り値はケースの id の並び。
 fn assert_correct(report: &LedgerCandidateReport) -> (Vec<&'static str>, Vec<&'static str>) {
     report.assert_clean();
     assert_eq!(report.ledger().executed(), 5);
-    assert_eq!(report.application().executed(), 9);
-    assert_eq!((report.executed(), report.failed()), (14, 0));
+    assert_eq!(report.application().executed(), 14);
+    assert_eq!((report.executed(), report.failed()), (19, 0));
     (case_ids(report.ledger()), case_ids(report.application()))
 }
 
@@ -695,6 +812,7 @@ fn a_broken_candidate_fails_only_the_broken_side() {
         failed_ids(broken_application.application()),
         [
             "AUDB-70/reapply-takes-marks",
+            "AUDB-70/declined-only-after-confirmation",
             "ORST-13/automatic-actor-not-applied"
         ]
     );
