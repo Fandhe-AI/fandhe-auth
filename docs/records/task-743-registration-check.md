@@ -253,11 +253,11 @@ main `4732388b` を取り込んだ後の確認（2026-12-28。上の実行結果
 
 ## 9/10（#5439）: 検査表と照合の負の試験
 
-足したのは試験と本節だけで、本番コード・公開 API・依存は変えていない。件数の 100 は spec の操作の件数に合わせた試験の量で、要件の値ではない。合格は〔モック〕の範囲で、`PLG-41`〜`PLG-43` を満たした・確定したとは書かない（`ACPT-7`・`CG-2`）。
+追加は試験と本節だけ（本番コード・公開 API・依存は不変）。件数の 100 は spec の操作の件数に合わせた試験の量で、要件の値ではない。合格は〔モック〕の範囲で、`PLG-41`〜`PLG-43` を満たした・確定したとは書かない（`ACPT-7`・`CG-2`）。
 
-置き場は、既存の 2 つの試験ファイル（照合と登録の入口）の末尾の `mod negative_tests`。試験ファイルを別に置くと、`external_login/` の下の階層を拒む走査（`start_tests.rs`）か、試験名のファイルの `#[cfg(test)]` の宣言を確かめる走査（`jws_issue` の `typ` の走査）が失敗したため。
+置き場は照合と登録の入口の試験ファイル末尾の `mod negative_tests`。別ファイルにすると、`external_login/` の下の階層を拒む走査（`start_tests.rs`）か、試験名のファイルの `#[cfg(test)]` の宣言を確かめる走査（`jws_issue` の `typ` の走査）が失敗したため。
 
-操作ごとの件数（重複を除いて流した入力）と、期待する拒否の分類（完全一致で確かめる）:
+操作ごとの件数と、期待する拒否の分類（完全一致）。「通り」の行は同じ組を ID だけ変えて繰り返す:
 
 | 操作 | 件数 | 期待 |
 |---|---|---|
@@ -265,15 +265,15 @@ main `4732388b` を取り込んだ後の確認（2026-12-28。上の実行結果
 | `PLG-43` (2) OIDC の 1 項目の不一致 | `iss` 769・`assertion.issuer()` 769・`aud` 248・`azp` 248・`alg` 159 | `EvidenceMismatch` |
 | `PLG-43` (2) 別の流れの `nonce` | 931 | `PluginRejected` |
 | `PLG-43` (2) OAuth 2.0 の 1 項目の不一致 | 名前空間 769・発行先 248・識別子 222 | `EvidenceMismatch` |
-| `PLG-43` (3) 方式の取り違え | 114（19 通り） | `MethodConfused` |
-| `PLG-43` (4) 記述子と接続の不一致・記述子なし | 144 | `DescriptorMethodMismatch` |
-| `PLG-43` (5) 申告だけ | 120 | `EvidenceMissing` |
+| `PLG-43` (3) 方式の取り違え | 120（20 通り） | `MethodConfused`（1 通りは `EvidenceMissing`） |
+| `PLG-43` (4) 記述子と接続の不一致・記述子なし | 144（48 通り） | `DescriptorMethodMismatch` |
+| `PLG-43` (5) 申告だけ | 120（2 通り） | `EvidenceMissing` |
 | `PLG-42` (2) S256 なし | 222 | `PkceS256Support` |
 | `PLG-42` (2) 署名方式の未指定・候補外 | 157・184 | `AllowedSigningAlgorithms` |
 | `PLG-42` (2) 自社の発行者と一致 | OIDC 128・OAuth 2.0 128 | `SelfIssuerCollision` |
 | `PLG-42` (2) 許可リスト外 | 120 | `DestinationAllowlist` |
 | `PLG-42` (3) SAML の 1 項目の欠け | 160（1 項目あたり 32） | 行だけの口でその項目の `Unset`。入口は `PluginId` |
-| `PLG-42` (4) 記述子と設定の方式の違い | 120（4 組） | `DescriptorMethodConsistency` |
+| `PLG-42` (4) 記述子と設定の方式の違い | 120（4 通り） | `DescriptorMethodConsistency` |
 
 陽性対照と限界:
 

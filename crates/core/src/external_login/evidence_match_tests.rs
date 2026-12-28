@@ -1432,10 +1432,9 @@ mod negative_tests {
                 let rig = Rig::new();
                 let (out, nonce) = flow_of(&rig, flow);
                 for sent in SENT {
-                    // 正しい組と、拒否の分類が「中身の欠け」になる組は、ここの対象にしない。
+                    // 正しい組と、方式のそろった申告だけの組（操作 (5)）は、ここの対象にしない。
                     let excluded = match (connection, sent) {
-                        (Oidc, Sent::Oidc) => flow == Oidc,
-                        (Oidc, Sent::Declared(EvidenceKind::Oidc)) => true,
+                        (Oidc, Sent::Oidc | Sent::Declared(EvidenceKind::Oidc)) => flow == Oidc,
                         (OAuth, Sent::OAuth | Sent::Declared(EvidenceKind::OAuth)) => flow == OAuth,
                         _ => false,
                     };
@@ -1443,18 +1442,23 @@ mod negative_tests {
                         continue;
                     }
                     combos += 1;
+                    // OAuth で始めた流れでも、中身の無い OIDC の申告は中身の欠けで拒む。
+                    let expected = match (connection, sent) {
+                        (Oidc, Sent::Declared(EvidenceKind::Oidc)) => R::EvidenceMissing,
+                        _ => R::MethodConfused,
+                    };
                     for n in 0..6 {
                         let subject = format!("subject-{n}");
                         let evidence = evidence_of(sent, &nonce, &subject);
                         let got = judge(&rig, &out, &registered, &assertion_of(&subject, evidence));
                         let case = (connection, flow, sent, n);
-                        assert_eq!(got, Err(R::MethodConfused), "{case:?}");
+                        assert_eq!(got, Err(expected), "{case:?}");
                         count += 1;
                     }
                 }
             }
         }
-        assert_eq!(combos, 19);
+        assert_eq!(combos, 20);
         assert!(count >= CASES, "{count}");
         assert_matching_passes();
     }
