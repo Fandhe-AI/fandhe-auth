@@ -254,6 +254,10 @@ fn audb68_credential_revocation_accepts_only_its_own_ledger_record() {
             LedgerChange::credential_removal(id(2)),
             Some(LedgerActor::AutomaticMark),
         ),
+        record(
+            LedgerChange::automatic_mark(),
+            Some(LedgerActor::AutomaticMark),
+        ),
     ];
     for r in refused {
         assert!(base().with_ledger_entry(r).is_none());

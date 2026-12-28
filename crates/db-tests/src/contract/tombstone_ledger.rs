@@ -1,4 +1,4 @@
-//! 領域「墓標の台帳の追記・採番・拒否」の契約テストの本体（TASK-616 7/8。AUDB-68・ORST-3・ORST-13）。
+//! 領域「墓標の台帳の追記・採番・拒否」の契約テストの本体（TASK-616 7/8。AUDB-68・AUDB-70・ORST-3・ORST-13）。
 //!
 //! - 台帳は消せないので空を仮定せず、最初に読んだ番号を基準にする。前提はケースの間にほかの書き手が追記しないこと。
 //! - 欠番を許す（`D-2026-10-30-3`）ので、番号の絶対値を期待に置かない。
@@ -6,6 +6,8 @@
 //! - 不合格の理由は件数・番号・固定の文言だけで、ID を出さない（SECR-23）。
 //!
 //! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
+
+pub mod race;
 
 use super::join_all;
 use crate::runner::{Case, CaseFuture};
@@ -48,6 +50,10 @@ pub fn cases<S: TombstoneLedger>() -> Vec<Case<S>> {
         Case {
             id: "AUDB-68/automatic-actor-refused",
             run: automatic_actor_refused::<S>,
+        },
+        Case {
+            id: "AUDB-70/mark-seq-increases",
+            run: mark_seq_increases::<S>,
         },
     ]
 }
@@ -370,6 +376,37 @@ fn automatic_actor_refused<S: TombstoneLedger>(store: &S) -> CaseFuture<'_> {
             if count != n + 1 {
                 return Err(format!("control: records = {count} (want {})", n + 1));
             }
+        }
+        Ok(())
+    })
+}
+
+/// AUDB-70: 印の追記のたびに番号が増え、状態の変更と混ざっても actor ごと読み返せる。
+///
+/// 欠番を許すので、番号は直前より大きいことだけを見る。
+fn mark_seq_increases<S: TombstoneLedger>(store: &S) -> CaseFuture<'_> {
+    Box::pin(async move {
+        let base = last(store).await?;
+        let id = PrincipalId::new(format!("{}-p", tag("mark-seq", base)).into_bytes())
+            .ok_or("principal id")?;
+        let mark = (LedgerChange::automatic_mark(), LedgerActor::AutomaticMark);
+        let suspend = (LedgerChange::principal_suspension(id), principal_actor()?);
+        let steps = [mark.clone(), mark.clone(), suspend, mark.clone(), mark];
+        let mut appended = Vec::new();
+        let mut previous = base;
+        for ((change, actor), at_ms) in steps.into_iter().zip(1_i64..) {
+            let new = entry(change, actor, at_ms)?;
+            let seq = append(store, &new).await?;
+            if Some(seq) <= previous {
+                return Err(format!("seq {} does not increase", seq.get()));
+            }
+            previous = Some(seq);
+            appended.push((seq, new));
+        }
+        let records = read_rest(store, base).await?;
+        expect_exactly(&records, &appended, "marks")?;
+        if last(store).await? != previous {
+            return Err("last seq differs from the latest append".to_owned());
         }
         Ok(())
     })

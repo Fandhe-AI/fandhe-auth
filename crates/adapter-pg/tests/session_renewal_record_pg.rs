@@ -8,8 +8,7 @@ use common::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::{PgSessionStore, install_session_schema};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, Recorded, SessionLineageId, SessionRecord,
-    SessionRenewal, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
-    StoreError,
+    SessionRenewal, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use fandhe_auth_secret::SecretString;
@@ -103,8 +102,7 @@ async fn login(store: &PgSessionStore) -> String {
         .await
         .expect("authenticate")
         .expect("created row is found");
-    let scope =
-        SessionScopeAssignment::new(auth.session().clone(), SessionScope::Standard, CREATED_MS);
+    let scope = SessionScopeAssignment::standard(auth.session().clone(), CREATED_MS);
     store
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
         .await

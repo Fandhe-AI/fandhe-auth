@@ -98,7 +98,12 @@ fn capped(field: &'static str, set: TimeSetter, base: &AuthConfig, max: Duration
 /// 時間の欄のうち、単独の範囲だけを持つもの。
 fn capped_rows() -> Vec<Row> {
     let base = complete();
-    let cases: [(&str, TimeSetter, u64); 9] = [
+    let cases: [(&str, TimeSetter, u64); 11] = [
+        (
+            "ledger_mark_interval",
+            AuthConfig::with_ledger_mark_interval,
+            60,
+        ),
         (
             "session_absolute_lifetime",
             AuthConfig::with_session_absolute_lifetime,
@@ -127,6 +132,11 @@ fn capped_rows() -> Vec<Row> {
             "session_touch_interval",
             AuthConfig::with_session_touch_interval,
             60,
+        ),
+        (
+            "invitation_ttl",
+            AuthConfig::with_invitation_ttl,
+            7 * 86_400,
         ),
     ];
     cases
@@ -534,7 +544,8 @@ fn boundary_table_covers_every_field() {
     assert!(LOWER_ONLY.iter().all(|f| fields.contains(f)));
     let mut expected = BTreeSet::new();
     for field in fields {
-        if field == "delivered_code_alphabet" {
+        // 文字の集合と電話番号の扱いは、大小の境界を持たない。
+        if field == "delivered_code_alphabet" || field == "phone_only_invitation" {
             continue;
         }
         expected.insert((field, "lower"));

@@ -8,11 +8,12 @@ use std::future::Future;
 
 use fandhe_auth_secret::SecretString;
 
+use crate::auth_config::MAX_INVITATION_TTL;
 use crate::invitation::InviteRecord;
 
 use super::{
-    ActingSessionCondition, Contact, CredentialId, NewCredential, PrincipalId, Recorded,
-    StoreError, WebauthnStateId,
+    ActingSessionCondition, Contact, CredentialId, NewCredential, PrincipalId, PrincipalRole,
+    Recorded, StoreError, WebauthnStateId,
 };
 
 /// 提示された招待の値（仮称）。平文を [`SecretString`] で受ける。
@@ -47,7 +48,7 @@ impl fmt::Debug for PresentedInvitation {
 ///
 /// 作る本人と credential の持ち主は同じ `principal` から導くので、食い違う値は作れない。
 /// 冪等の記録（AUDB-53・LIFE-11）は `state` と `binding` を必須で受け、残りの値（招待・本人・credential）は
-/// 同じ入力から導く。連絡先と role は入力に持たない（連絡先は招待の行から、role は member に固定。LIFE-10・LIFE-18）。
+/// 同じ入力から導く。連絡先と role は入力に持たない（どちらも招待の行の値を使う。LIFE-10・LIFE-18）。
 /// `Clone`・`PartialEq` は実装せず、`Debug` は固定の文字列（秘密値を含むため。SECR-11）。
 ///
 /// ```
@@ -68,6 +69,18 @@ impl fmt::Debug for PresentedInvitation {
 ///     RegistrationBinding, WebauthnStateId,
 /// };
 /// fn f(i: PresentedInvitation, p: PrincipalId, c: CredentialId, s: WebauthnStateId, b: RegistrationBinding, x: Contact) {
+///     let _ = InvitationRedemption::new(i, p, c, s, b, x);
+/// }
+/// ```
+///
+/// 役割を引数で渡す口も無い。
+///
+/// ```compile_fail
+/// use fandhe_auth_core::db_contract::{
+///     CredentialId, InvitationRedemption, PresentedInvitation, PrincipalId, PrincipalRole,
+///     RegistrationBinding, WebauthnStateId,
+/// };
+/// fn f(i: PresentedInvitation, p: PrincipalId, c: CredentialId, s: WebauthnStateId, b: RegistrationBinding, x: PrincipalRole) {
 ///     let _ = InvitationRedemption::new(i, p, c, s, b, x);
 /// }
 /// ```
@@ -129,10 +142,25 @@ impl fmt::Debug for InvitationRedemption {
     }
 }
 
+/// 電話番号だけの招待の扱い（`D-2026-12-27-1` の (3)(e)・`D-2026-12-27-2` の (3)(e)）。
+///
+/// 値を省いたときに「許す」になる道は置かない（`Default` も変換も持たない）。
+/// `Allow` は SMS の確認コードを有効にすることではない（`AMTH-28`〜`AMTH-32`）。
+/// SMS を使わない構成で許すと、招待された本人は復旧できない。
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhoneOnlyInvitation {
+    /// 電話番号の連絡先への発行を拒否する（既定）。
+    Reject,
+    /// 電話番号の連絡先への発行を許す。
+    Allow,
+}
+
 /// 招待の発行 1 回分の入力（仮称）。欄は private。`Debug` は固定の文字列（SECR-11）。
 ///
-/// 本人と時刻は `acting` からだけ取る。連絡先は必須（IDLK-26）。`Clone`・`PartialEq` は実装しない。
-/// 期限の上限はこの型では見ず、呼び出し側が守る（[`Self::new`]）。
+/// 本人と時刻は `acting` からだけ取る。連絡先は必須（IDLK-26）。電話番号の連絡先は
+/// [`PhoneOnlyInvitation::Allow`] を明示した [`Self::with_phone_policy`] でだけ受ける。`Clone`・`PartialEq` は実装しない。
+/// 役割は指定が無ければ `Member`（[`Self::with_role`]）。期限は発行の時刻から 7 日以内。
 ///
 /// ```
 /// use fandhe_auth_core::db_contract::{
@@ -159,6 +187,26 @@ impl fmt::Debug for InvitationRedemption {
 /// let _ = Recorded::new(issuance, ChangeKind::Issuance);
 /// ```
 ///
+/// 電話番号の連絡先は、明示に許したときだけ作れる。
+///
+/// ```
+/// use fandhe_auth_core::db_contract::{
+///     ActingSessionCondition, AuthenticatedSession, Contact, InvitationIssuance,
+///     PhoneOnlyInvitation, PresentedInvitation, PrincipalId, SecretString, SessionId,
+/// };
+/// use std::hash::{BuildHasher, Hasher};
+/// let mock = format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish());
+/// let acting = || ActingSessionCondition::new(
+///     AuthenticatedSession::new(SessionId::new(mock.clone()).unwrap(), PrincipalId::new(vec![1]).unwrap()),
+///     10,
+/// );
+/// let value = || PresentedInvitation::new(SecretString::new(format!("i{mock}"))).unwrap();
+/// let phone = Contact::new("+12025550100".to_owned()).unwrap();
+/// assert!(InvitationIssuance::new(acting(), value(), phone.clone(), 20).is_none());
+/// let allow = PhoneOnlyInvitation::Allow;
+/// assert!(InvitationIssuance::with_phone_policy(acting(), value(), phone, 20, allow).is_some());
+/// ```
+///
 /// 連絡先の無い発行は作れない。
 ///
 /// ```compile_fail
@@ -183,20 +231,49 @@ pub struct InvitationIssuance {
     invitation: PresentedInvitation,
     contact: Contact,
     expires_at_ms: i64,
+    role: PrincipalRole,
 }
 
 impl InvitationIssuance {
     /// 操作中のセッションの条件・招待の値・連絡先・期限（UTC の Unix ミリ秒）から作る。
     ///
     /// 期限が発行の時刻（`acting.at_ms()`）以前なら `None`（作った時点で期限切れの招待を作らない。AUDB-16）。
-    /// 期限の上限（LIFE-8・LIFE-17）はこの型では見ず、呼び出し側が守る（追跡は TASK-245 の 3/8、#1726）。
+    /// 電話番号の連絡先も `None`（[`PhoneOnlyInvitation::Reject`] と同じ）。
+    /// 期限が発行の時刻から 7 日を超えるとき、差が桁あふれするときも `None`（LIFE-8・LIFE-17）。
+    /// 設定（`AuthConfig::invitation_ttl`）の値との一致は、この型では見ない。
     pub fn new(
         acting: ActingSessionCondition,
         invitation: PresentedInvitation,
         contact: Contact,
         expires_at_ms: i64,
     ) -> Option<Self> {
+        Self::with_phone_policy(
+            acting,
+            invitation,
+            contact,
+            expires_at_ms,
+            PhoneOnlyInvitation::Reject,
+        )
+    }
+
+    /// 電話番号の連絡先の扱いを指定して作る。ほかの条件は [`Self::new`] と同じ。
+    ///
+    /// `phone_only` には設定（`AuthConfig::phone_only_invitation`）の値を渡す。
+    pub fn with_phone_policy(
+        acting: ActingSessionCondition,
+        invitation: PresentedInvitation,
+        contact: Contact,
+        expires_at_ms: i64,
+        phone_only: PhoneOnlyInvitation,
+    ) -> Option<Self> {
         if expires_at_ms <= acting.at_ms() {
+            return None;
+        }
+        let lifetime_ms = expires_at_ms.checked_sub(acting.at_ms())?;
+        if u128::try_from(lifetime_ms).ok()? > MAX_INVITATION_TTL.as_millis() {
+            return None;
+        }
+        if contact.is_phone() && phone_only != PhoneOnlyInvitation::Allow {
             return None;
         }
         Some(Self {
@@ -204,7 +281,23 @@ impl InvitationIssuance {
             invitation,
             contact,
             expires_at_ms,
+            role: PrincipalRole::Member,
         })
+    }
+
+    /// 招待で作る本人の役割を指定する。
+    ///
+    /// - 前提: 呼び出し側が、その役割の招待を組込み先の認可に問うている（`HOST-14`）。
+    /// - 保存の操作には、役割に対応する記録の種別を添える（[`InvitationStore::issue_invitation`]）。
+    #[must_use]
+    pub fn with_role(mut self, role: PrincipalRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// 招待で作る本人の役割。
+    pub fn role(&self) -> PrincipalRole {
+        self.role
     }
 
     /// 書き込みの条件にする操作中のセッション。
@@ -613,10 +706,10 @@ pub trait InvitationStore: Send + Sync {
     /// - 招待の条件付きの消費・本人の作成・最初の credential の登録・`Recorded` の全ての記録の書き込みを、
     ///   1 つのトランザクションで行う。成功なら全部が残り、失敗なら全部が無かったことになる（AUDB-2・HOST-11・HOST-12）。
     ///   読んでから書く 2 往復に分けない。消費は未消費・未失効のときだけの条件付き更新で守る（AUDB-15）。
-    /// - 同じトランザクションで、連絡先（必須。連絡先の無い招待は拒否する。下記）・role（`Member` に固定）・冪等の記録（`state` で一意）も書く
+    /// - 同じトランザクションで、連絡先（必須。連絡先の無い招待は拒否する。下記）・role（招待の行の値）・冪等の記録（`state` で一意）も書く
     ///   （AUDB-53・LIFE-12）。成功なら全部が残り、失敗なら全部が無かったことになる。
-    ///   連絡先は招待の行から実装が引き、呼び出し側は渡せない（LIFE-18）。role は呼び出し側が選べない（LIFE-10。
-    ///   管理者の付与は別の操作の担当）。行の連絡先は [`Contact`](super::Contact) の規則に通して元の値を保存し、一意は比較用キーで判定する。
+    ///   連絡先は招待の行から実装が引き、呼び出し側は渡せない（LIFE-18）。role は発行のときに招待の行へ保存した値を使い、
+    ///   完了の呼び出し側は渡せない（LIFE-10。知らない値は [`StoreError::Unknown`] で全体を巻き戻す）。行の連絡先は [`Contact`](super::Contact) の規則に通して元の値を保存し、一意は比較用キーで判定する。
     ///   行の値が規則から外れるときは、消費せず全体を巻き戻して [`StoreError::Unknown`] を返す（AUDB-28）。
     ///   移行: 規則に合わない連絡先を持つ未消費の招待は完了できないので、規則に合う連絡先で発行し直す。招待に連絡先が無いときは消費せず、
     ///   [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を返して何も書かない（IDLK-26。無い・消費済みと区別しない一様な拒否〔THRT-25〕。
@@ -730,15 +823,21 @@ pub trait InvitationStore: Send + Sync {
     ///   （SECR-1・SECR-34・SECR-23）。連絡先と期限は入力のとおり招待の行に持つ。
     /// - 条件の不成立は理由を区別せず [`Rejection::AlreadyConsumed`](super::Rejection::AlreadyConsumed) を返し、
     ///   行も記録も変えない（THRT-25）。この種類を使うのは Claude の案で、決める人は利用者。
-    /// - 判定の順は条件が先、値の重複が後。重複は [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered)
-    ///   で、上書きしない。
+    /// - 入力の連絡先の比較用キー（[`Contact::comparison_key`](super::Contact::comparison_key)）が登録済みの本人の
+    ///   連絡先と一致すれば、同じ 1 操作の中で拒否し、行も記録も書かない（`LIFE-18`）。比べる相手は登録済みの本人の連絡先である。
+    ///   未消費の招待どうしの重複をどう扱うかは、この契約では決めない（未決。決める人は利用者）。
+    ///   発行と同時に登録が確定した場合は招待が残りうるが、消費の操作の一意の検査が拒否する。
+    /// - 判定の順は条件が先、重複（連絡先・値）が後。重複はどちらも
+    ///   [`Rejection::AlreadyRegistered`](super::Rejection::AlreadyRegistered) で区別せず、上書きしない。
+    ///   この拒否は連絡先の有無の手掛かりになるので、利用者への応答にそのまま出さない（`THRT-25`）。
+    ///   種類は Claude の案で、決める人は利用者。
     /// - 時刻は `acting.at_ms()` だけを使う（AUDB-16）。成否不明は `Unknown` で、成功と読まず、そのまま繰り返さない（AUDB-28）。
-    /// - 記録の種別は `Issuance` で、記録の対象は発行した本人（Claude の案）。
-    /// - 保存先の義務: 記録に `Issuance` が無い（0 件を含む）か未知の種別があれば、何も書かず [`StoreError::Unknown`]
-    ///   を返す（HOST-11・HOST-12）。この検査は操作中のセッションの条件と値の重複より先に行う。
-    /// - 既存の本人の連絡先との重複はこの操作では見ない（消費の操作が拒否する）。
+    /// - 招待の行に役割（[`InvitationIssuance::role`]）を保存する（`LIFE-10`）。
+    /// - 記録の種別は役割が一般なら `Issuance`、管理者なら `AdministratorInvitationIssuance` で、記録の対象は
+    ///   発行した本人（Claude の案）。
+    /// - 保存先の義務: 記録に役割に対応する種別が無い（0 件を含む）か、もう一方の種別か未知の種別があれば、何も書かず
+    ///   [`StoreError::Unknown`] を返す（HOST-11・HOST-12）。この検査は操作中のセッションの条件と重複より先に行う。
     /// - 既定の実装は何も書かず未対応の誤り（`StoreError::unsupported()`）を返す（fail-closed。`HOST-23`）。
-    // TODO(TASK-253): 既存の本人の連絡先と一致する招待の発行を拒否する。
     fn issue_invitation(
         &self,
         issuance: Recorded<InvitationIssuance>,

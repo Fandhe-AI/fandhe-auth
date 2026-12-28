@@ -4,7 +4,7 @@ use super::{rand_secret, sha256};
 use fandhe_auth_adapter_pg::PgSessionStore;
 use fandhe_auth_core::db_contract::{
     AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, Recorded, SessionLineageId,
-    SessionRecord, SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash,
+    SessionRecord, SessionScopeAssignment, SessionStore, SessionValueHash,
 };
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
@@ -18,6 +18,14 @@ pub fn value_hash(presented: &PresentedSession) -> SessionValueHash {
 
 /// 本人の通常のスコープのセッションを 1 件保存する。期限は作成（時刻 0）から上限の 24 時間後で、試験の時刻より先。表は呼び出し側が作る。
 pub async fn standard_session(pool: &PgPool, principal: &PrincipalId) -> AuthenticatedSession {
+    standard_session_with_value(pool, principal).await.1
+}
+
+/// [`standard_session`] に、提示値も返す。
+pub async fn standard_session_with_value(
+    pool: &PgPool,
+    principal: &PrincipalId,
+) -> (PresentedSession, AuthenticatedSession) {
     let store = PgSessionStore::new(pool.clone());
     let value = PresentedSession::new(SecretString::new(rand_secret())).expect("value");
     let record = SessionRecord::at_login(
@@ -39,12 +47,12 @@ pub async fn standard_session(pool: &PgPool, principal: &PrincipalId) -> Authent
         .await
         .expect("authenticate")
         .expect("some");
-    let scope = SessionScopeAssignment::new(found.session().clone(), SessionScope::Standard, 0);
+    let scope = SessionScopeAssignment::standard(found.session().clone(), 0);
     store
         .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
         .await
         .expect("scope");
-    found
+    (value, found)
 }
 
 /// `$ty` の `SessionStore` と `SessionValueHashSource` を、`$pool` の欄の参照実装へ委譲する。
@@ -60,6 +68,14 @@ macro_rules! delegate_session_store {
             }
         }
 
+        impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for $ty {
+            async fn seed_recovery_scope(
+                &self,
+                session: &fandhe_auth_core::db_contract::SessionId,
+            ) -> Result<(), StoreError> {
+                common::recovery_scope::seed_recovery_scope(&self.$($pool)+, session).await
+            }
+        }
         impl fandhe_auth_core::db_contract::SessionStore for $ty {
             async fn insert_session(
                 &self,

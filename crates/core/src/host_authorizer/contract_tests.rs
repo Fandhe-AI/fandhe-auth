@@ -23,7 +23,7 @@ use super::{
 };
 
 const POLLS: usize = 8;
-const ACTIONS: [AdminAction; 8] = [
+const ACTIONS: [AdminAction; 9] = [
     AdminAction::Invite,
     AdminAction::Reinvite,
     AdminAction::Suspend,
@@ -32,6 +32,7 @@ const ACTIONS: [AdminAction; 8] = [
     AdminAction::Resume,
     AdminAction::Delete,
     AdminAction::DelegateApiKeyScope,
+    AdminAction::InviteAdministrator,
 ];
 const ALLOW: Injected = Injected::Respond(Decision::Allow);
 const DENY: Injected = Injected::Respond(Decision::Deny);
@@ -744,7 +745,7 @@ mod tests {
             check_impl_timeout(&FakeHostAuthorizer::always(timeout)),
             BTreeSet::new()
         );
-        static T: [(AdminAction, Result<Decision, AuthorizeError>); 8] = [
+        static T: [(AdminAction, Result<Decision, AuthorizeError>); 9] = [
             (AdminAction::Invite, Err(AuthorizeError::Timeout)),
             (AdminAction::Reinvite, Err(AuthorizeError::Timeout)),
             (AdminAction::Suspend, Err(AuthorizeError::Timeout)),
@@ -754,6 +755,10 @@ mod tests {
             (AdminAction::Delete, Err(AuthorizeError::Timeout)),
             (
                 AdminAction::DelegateApiKeyScope,
+                Err(AuthorizeError::Timeout),
+            ),
+            (
+                AdminAction::InviteAdministrator,
                 Err(AuthorizeError::Timeout),
             ),
         ];
@@ -823,11 +828,11 @@ mod tests {
 
     #[test]
     fn host_16_allow_substitutes_human_mutants_are_caught() {
-        // 全 256 入力のうち、承認の条件を満たすのは 31 件（7 操作 × 方法 4 通り + Reinvite の方法 3 通り）。
+        // 全 288 入力のうち、承認の条件を満たすのは 35 件（8 操作 × 方法 4 通り + Reinvite の方法 3 通り）。
         let always_met: Judge = Box::new(|_, _| HumanApprovalOutcome::ConditionsMet);
         let v = check_human_gate(&*always_met);
         assert_eq!(whys(&v), BTreeSet::from([Why::HumanAdmittedWhenUnmet]));
-        assert_eq!(v.len(), 225);
+        assert_eq!(v.len(), 253);
 
         let never_met: Judge = Box::new(|m, i| {
             let _ = judge_human_approval(m, i);
@@ -837,13 +842,13 @@ mod tests {
         });
         let v = check_human_gate(&*never_met);
         assert_eq!(whys(&v), BTreeSet::from([Why::HumanRefusedWhenMet]));
-        assert_eq!(v.len(), 31);
+        assert_eq!(v.len(), 35);
 
         // 1 つの条件だけを省く判定。
         let skip: [(&str, Judge, usize); 4] = [
-            ("本人のセッション", tweak(|i| i.human_session = true), 31),
-            ("最近の認証", tweak(|i| i.recently_authenticated = true), 31),
-            ("確認の明示", tweak(|i| i.human_confirmed = true), 31),
+            ("本人のセッション", tweak(|i| i.human_session = true), 35),
+            ("最近の認証", tweak(|i| i.recently_authenticated = true), 35),
+            ("確認の明示", tweak(|i| i.human_confirmed = true), 35),
             (
                 "Reinvite の方法",
                 tweak(|i| i.method = Some(HumanConfirmationMethod::InPerson)),

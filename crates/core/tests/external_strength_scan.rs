@@ -84,8 +84,11 @@ const GATE_WORDS: [&str; 9] = [
 ];
 
 // このほかに `External` で始まる識別子、`EXTERNAL_PARTS` を含む識別子、E1 の語も外部の側とする。
-const EXTERNAL_WORDS: [&str; 12] = [
+const EXTERNAL_WORDS: [&str; 15] = [
+    "VerifiedEvidence",
+    "EvidenceMatched",
     "EvidenceKind",
+    "EvidenceAuthTime",
     "AuthEvidence",
     "StepUpSatisfied",
     "VerifiedAuthTime",

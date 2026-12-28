@@ -24,7 +24,7 @@
 
 ## 1/10 答えと判定
 
-答えの欄は、2026-12-24 の利用者の決定を Claude が転記した（spec の `D-2026-12-24-8` の (3) に記録）。ただし「利用者の決定（2026-12-24。spec への記録はこれから）」と付けた分は、その記録の後の答えである。問いと説明の文は Claude が書いたもので、利用者の発言の逐語ではない。判定の欄は人が記入し、AI は埋めない。
+答えの欄は、2026-12-24 の利用者の決定を Claude が転記した（spec の `D-2026-12-24-8` の (3) に記録）。ただし「利用者の決定（2026-12-24。spec への記録はこれから）」と付けた分は、その記録の後の答えである。問いと説明の文は Claude が書いたもので、利用者の発言の逐語ではない。判定の欄は人が記入し、AI は埋めない。（→ 2026-12-28: これからの分は `D-2026-12-24-9` の (3)(a)〜(d) に記録）
 
 | 項目 | 答え（利用者の決定） | 判定 |
 | --- | --- | --- |
@@ -115,7 +115,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 | `enrollment` | 3 | 18 | `enrollment_memory` のメモリ実装 | |
 | `external` | 1 | 6 | `MemoryStore`・第三者役 | |
 | `identity_link` | 6 | 30 | `identity_link_memory` のメモリ実装 | |
-| `invitation` | 5 | 29 | `MemoryStore` | |
+| `invitation` | 7 | 38 | `MemoryStore` | |
 | `issuance` | 2 | 9 | `MemoryStore` | |
 | `ledger_application` | 1 | 3 | `ledger_fake` の偽の実装 | |
 | `pairwise_id` | 3 | 5 | `pairwise_id_fake` の偽の実装 | |
@@ -142,13 +142,17 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
   - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。追跡先は親 #5230（`TASK-718`）。
 - `principal` の拒否・上書き・記録・role は表 `contract::principal::profile::profile_cases`（13 件）で見る。`contract::principal::cases` は `TASK-253` 1/4（#1733）で 3 件になった（#8002。条件の組・見ない範囲・検証の記録は `t718-principal.md`）。拒否の分類と記録の種別は未決で、変われば期待も直す。
 - `TombstoneLedger`・`LedgerApplicationStore` の入口は `suite::tombstone_ledger`（1 表 4 件）・`suite::ledger_application`（1 表 3 件）にある。見ない範囲は `suite` の文書と #1546（`TASK-617`）。
+  - 追記（`TASK-618` 2/8）: 後者は 8 件。
+  - 3/8: 5・9 件。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」のうち、照合の試験は `t718-replay.md` のとおり足した。招待の照会の口の公開はしていない（`crates/core/src/invitation.rs` の `TODO(TASK-584)` の人の判断待ち）。追跡先は親 #5230。
 - 追記（#7982・`D-2026-12-27-1` の (3)(f)。上の文は記録した時点のもの）: 照会の操作 `InvitationStore::find_invitation` と表 `contract::invitation::lookup`（5 件）を足した。上の表の `invitation` は実数（5 表 29 件）に直した。`LIFE-4` のケース表の移設の残りは、上の追跡のまま。
+- 追記（#1725・`TASK-245` 2/8。上の文は記録した時点のもの）: 表 `contract::invitation::issue::issue_contact_cases`（4 件）を足した。上の表の `invitation` は実数（6 表 33 件）に直した。
 - `MemoryStore` の残りの未実装の操作（監査の追記など）、core の非公開の保存の口（外部ログインの進行中の状態・`api_key`）の公開と表の移設、`LIFE-4` のケース表の移設（`TASK-584` の判断待ち）は残る。追跡先は親 #5230。
 - 入口が合格しても確かめられていないもの（見つけた分で、全部ではない。`suite` の文書にも書いた）。上の台帳のほかに次がある（招待の再送の照合で見ないものは `t718-replay.md`）。
   - #8007 の分（`recovery_code`・`auth_code`・`webauthn_state` の拒否）はケースを足した。件数と見ていない範囲は [`task-718-rejection-cases.md`](./task-718-rejection-cases.md)。
   - #8008: `recovery_flow` の別の本人・復旧でないスコープのセッションでの完了の拒否。初回の招待の表（`invitation::cases`）の本人 ID・credential ID・連絡先・`state` の重複での全体の巻き戻し（`AUDB-15`）。`insert_session`・`assign_session_scope` の記録を同じ単位で書くこと（`HOST-11`・`HOST-12`）。
     - 追記（上は記録した時点の文）: 3 点のケースを足した（`recovery_flow::session_condition_cases` 2 件、`invitation::cases` の `AUDB-15/redeem-duplicate-rolls-back`、`session::session_write_record_cases` 3 件。名前は仮称で人の確認待ち）。模擬の違反する実装で不合格になること、`MemoryStore` と PostgreSQL 参照実装（`--ignored` の該当する試験）で通ることを流した（〔仮想〕〔モック〕。行の充足・確定ではない。`ACPT-7`）。記録の書き込みの失敗は `SessionRecordFailure` を実装者が正しくつなぐことが前提で、型では防げない。
+    - 追記（#8083。上は記録した時点の文）: `HOST-12/insert-bad-kinds` を足して 4 件にした（〔仮想〕〔モック〕）。参照実装の `insert_session` は修正前に不合格、修正後に合格。`revoke_session` と `RevocationStore` の失効 6 操作（本人の個別失効を含む）は、`Revocation` の無い記録を参照実装で拒むが、契約ケースは無い（残り。親 #5230）。`revoke_sessions_by_connection` の参照実装は常に `Unknown`（未実装。#5592）。未決: `assign_session_scope`（`Issuance` は参照実装の仮置き）・`record_session_reauthentication`・復旧の開始と完了の記録の種別。`make build`・`lint`・`test`・`check` と PG の関係する試験（`--ignored`）は終了コード 0、`cargo-public-api` は未導入で `make api-diff` は未実施。
     - 流したもの: `make test`・`make lint`・`make check`、`cargo test -p fandhe-auth-adapter-pg --test <recovery_flow_contract_pg|invitation_contract_pg|session_contract_pg|session_insert_pg|serializable_tables_pg> -- --ignored`（いずれも終了コード 0 の回を確認）。
 - 公開 API の破壊的変更（`runner::Report` の改名と `TableRun`・`CaseOutcome` の欄の非公開）のため、この PR で workspace の版を 0.0.2 から 0.0.3 に上げた（`docs/records/task-717-version-bump.md`。確認は上の「利用者の確認」）。版を上げた crate の `api-diff` は走る検査が 0 件で、互換を示さない。
 
@@ -232,7 +236,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 
 ## 4/10 依存ポートの契約テストの提供形（#5234）
 
-記録は `t718-port-suite.md`。
+`t718-port-suite`
 
 ## 5/10 契約を壊す変異の一覧（#5235）
 

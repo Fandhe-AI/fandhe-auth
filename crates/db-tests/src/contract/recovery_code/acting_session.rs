@@ -1,16 +1,26 @@
 //! 再発行の書き込みの条件（操作中のセッション）のケース（`SESS-38`・`LIFE-29`・`AUDB-49`・`AUDB-2`。名前は仮称）。
 //!
 //! 条件の定義は `ActingSessionCondition` の doc。準備は本物の契約の操作で行う。
+//! 確認の後に失効・値の入れ替えを挟むケースは、口（[`RecoveryCodeInterleavedReissue`]）で確認と書き込みを分けた実装を
+//! 落とす（`AUDB-2`）。残る限界: 口を正しい位置に挟まない実装（契約の操作を呼ばずに拒否を返す形を含む）は検知しない。
+//! `SessionId` が入れ替えで変わらない実装の分割は、値の入れ替えのケースでは検知しない（失効のケースが見る）。
+//! 複数接続・複数プロセスの並行（`AUDB-15`）の代わりではなく、実装の試験が持つ。
+//! 合格は組込み先の合格にも、行の確定にも数えない（`ACPT-7`）。
 //! 失敗の理由は段の名前だけで、本人・セッション ID・秘密部を出さない（SECR-23〜27）。
 
 use super::{NOW, is_dead, new_code, owner_id, reissue_of, set_code_id, set_secret, whole_set};
-use crate::contract::session::{SessionValueHashSource, assign_standard_scope};
+use crate::contract::acting_change::{
+    InterleavedOperation, InterleavedOutcome, expect_not_accepted,
+};
+use crate::contract::save_retrying;
+use crate::contract::session::{
+    SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, seed_recovery_scope,
+};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, NewRecoveryCode, PresentedSession,
-    PrincipalId, Recorded, RecoveryCodeStore, Rejection, SessionId, SessionLineageId,
-    SessionRecord, SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment,
-    SessionStore, StoreError,
+    PrincipalId, Recorded, RecoveryCodeReissue, RecoveryCodeStore, Rejection, SessionId,
+    SessionLineageId, SessionRecord, SessionRenewal, SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -24,6 +34,8 @@ const CODES: u8 = 3;
 const TAG_COND: u8 = 0xAC;
 const TAG_COND_COLLISION: u8 = 0xAD;
 const TAG_COND_REPLACED: u8 = 0xAE;
+const TAG_COND_CUT_REVOKE: u8 = 0xAF;
+const TAG_COND_CUT_RENEW: u8 = 0xB0;
 const REFUSED: StoreError = StoreError::Rejected(Rejection::AlreadyConsumed);
 
 /// 本人の復旧コードの記録の件数（仮称）。
@@ -44,11 +56,28 @@ pub trait RecoveryCodeRecordReadBack: Send + Sync {
     ) -> impl Future<Output = Result<RecoveryCodeRecordCounts, StoreError>> + Send;
 }
 
+/// 再発行の途中に別の契約の操作を挟む口（試験専用。仮称・人の確認待ち）。実装の義務は
+/// [`crate::contract::acting_change`]。既定の実装は置かない（HOST-23）。
+pub trait RecoveryCodeInterleavedReissue: Send + Sync {
+    /// `reissue_recovery_codes` を呼び、条件の確認の後・書き込みの前に `change` を進める。
+    fn reissue_recovery_codes_with_interleaved_change<'a>(
+        &'a self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        change: InterleavedOperation<'a>,
+    ) -> impl Future<Output = Result<InterleavedOutcome<()>, StoreError>> + Send;
+}
+
 /// 再発行の条件のケース表。[0] 条件を満たさなければ何も変えない、[1] 条件を識別部の衝突より先に判定する、
-/// [2] 値の入れ替えの前の操作中では取り違えない（どれも `AUDB-49`）。
+/// [2] 値の入れ替えの前の操作中では取り違えない、[3] 確認の後の失効を挟んでも書かない、
+/// [4] 確認の後の値の入れ替えを挟んでも取り違えない（どれも `AUDB-49`）。
 pub fn reissue_condition_cases<S>() -> Vec<Case<S>>
 where
-    S: RecoveryCodeStore + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack,
+    S: RecoveryCodeStore
+        + SessionStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + RecoveryCodeRecordReadBack
+        + RecoveryCodeInterleavedReissue,
 {
     vec![
         Case {
@@ -62,6 +91,14 @@ where
         Case {
             id: "AUDB-49/reissue-replaced-session-value",
             run: replaced_session_value::<S>,
+        },
+        Case {
+            id: "AUDB-49/reissue-interleaved-revocation",
+            run: interleaved_revocation::<S>,
+        },
+        Case {
+            id: "AUDB-49/reissue-interleaved-renewal",
+            run: interleaved_renewal::<S>,
         },
     ]
 }
@@ -217,16 +254,47 @@ async fn expect_issued<S: RecoveryCodeStore + RecoveryCodeRecordReadBack>(
     if reissue_as(store, current, codes(tag, set)?).await? != Ok(()) {
         return Err("control: reissue not ok".to_owned());
     }
+    expect_reflected(store, tag, set, before, "control").await
+}
+
+/// 組 `set` の発行が反映されたこと: 旧い組（組 0）が使えず、組 `set` が使え、記録が増える。
+async fn expect_reflected<S: RecoveryCodeStore + RecoveryCodeRecordReadBack>(
+    store: &S,
+    tag: u8,
+    set: u8,
+    before: RecoveryCodeRecordCounts,
+    stage: &str,
+) -> Result<(), String> {
     if !whole_set(store, tag, 1, 0, 0, CODES, false).await?
         || !whole_set(store, tag, 1, 0, set, CODES, true).await?
     {
-        return Err("control: old or new set state wrong".to_owned());
+        return Err(format!("{stage}: old or new set state wrong"));
     }
     let after = counts(store, tag).await?;
     if after.issuance <= before.issuance || after.revocation <= before.revocation {
-        return Err("control: no records".to_owned());
+        return Err(format!("{stage}: no records"));
     }
     Ok(())
+}
+
+/// 挟んだ発行が `Retryable` を返した後の、同じ条件の普通の発行（組 1）。上限まで `Retryable` なら、そのまま返す。
+async fn reissue_retrying<S: RecoveryCodeStore>(
+    store: &S,
+    tag: u8,
+    current: &AuthenticatedSession,
+) -> Result<(), StoreError> {
+    save_retrying(|| {
+        let current = current.clone();
+        async move {
+            let Ok(codes) = codes(tag, 1) else {
+                return Err(StoreError::Unknown);
+            };
+            reissue_as(store, current, codes)
+                .await
+                .unwrap_or(Err(StoreError::Unknown))
+        }
+    })
+    .await
 }
 
 /// 有効なセッションで組 0 を発行して返す。
@@ -243,7 +311,11 @@ where
 
 fn acting_must_hold<S>(store: &S) -> CaseFuture<'_>
 where
-    S: RecoveryCodeStore + SessionStore + SessionValueHashSource + RecoveryCodeRecordReadBack,
+    S: RecoveryCodeStore
+        + SessionStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + RecoveryCodeRecordReadBack,
 {
     Box::pin(async move {
         let t = TAG_COND;
@@ -259,15 +331,7 @@ where
         // 絶対期限が再発行の時刻と同じ行は、期限切れ。
         let expired = login(store, t, 1, 0, 3, NOW).await?;
         let recovery = insert(store, t, 1, 0, 4, EXPIRES).await?;
-        let scope = SessionScopeAssignment::new(
-            recovery.session().clone(),
-            SessionScope::RecoveryPasskeyRegistration,
-            CREATED,
-        );
-        store
-            .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "setup: scope not ok".to_owned())?;
+        seed_recovery_scope(store, recovery.session(), CREATED).await?;
         let unassigned = insert(store, t, 1, 0, 5, EXPIRES).await?;
         let other = login(store, t, 2, 0, 6, EXPIRES).await?;
         let other = AuthenticatedSession::new(other.session().clone(), principal.clone());
@@ -339,6 +403,7 @@ where
         let old_id = before_renewal.session().clone();
         match reissue_as(store, before_renewal, codes(t, 1)?).await? {
             Ok(()) => {
+                expect_reflected(store, t, 1, before, "stable id").await?;
                 let revocation = SessionRevocation::new(old_id, CREATED + 1);
                 store
                     .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
@@ -354,6 +419,112 @@ where
                 expect_issued(store, t, after, 1, before).await
             }
             Err(_) => Err("replaced id: unexpected result".to_owned()),
+        }
+    })
+}
+
+/// 本人 1 の組 1 の発行に `change` を挟む。注入が効かなければ不合格。
+async fn reissue_interleaved<S: RecoveryCodeInterleavedReissue>(
+    store: &S,
+    tag: u8,
+    current: AuthenticatedSession,
+    change: InterleavedOperation<'_>,
+) -> Result<Result<(), StoreError>, String> {
+    let acting = ActingSessionCondition::new(current, NOW);
+    let reissue = reissue_of(acting, codes(tag, 1)?)?;
+    let got = store
+        .reissue_recovery_codes_with_interleaved_change(reissue, change)
+        .await
+        .map_err(|_| "setup: interleave failed".to_owned())?;
+    if !got.change_committed_first {
+        return Err("injection not effective".to_owned());
+    }
+    Ok(got.outcome)
+}
+
+/// 確認と書き込みを分けた実装は、確認の後に確定した失効を見落として書く（`AUDB-2`）。
+fn interleaved_revocation<S>(store: &S) -> CaseFuture<'_>
+where
+    S: RecoveryCodeStore
+        + SessionStore
+        + SessionValueHashSource
+        + RecoveryCodeRecordReadBack
+        + RecoveryCodeInterleavedReissue,
+{
+    Box::pin(async move {
+        let t = TAG_COND_CUT_REVOKE;
+        let good = issue_first(store, t).await?;
+        let control = login(store, t, 1, 0, 2, EXPIRES).await?;
+        let before = counts(store, t).await?;
+        let revocation = SessionRevocation::new(good.session().clone(), CREATED);
+        let change: InterleavedOperation<'_> = Box::pin(async move {
+            store
+                .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+                .await
+        });
+        let mut got = reissue_interleaved(store, t, good.clone(), change).await?;
+        expect_unchanged(store, t, 1, before, "interleaved revocation").await?;
+        if got == Err(StoreError::Retryable) {
+            got = reissue_retrying(store, t, &good).await;
+            expect_unchanged(store, t, 1, before, "interleaved revocation retry").await?;
+        }
+        if got != Err(REFUSED) {
+            return Err("interleaved revocation: not refused".to_owned());
+        }
+        expect_not_accepted(store, &session_value(t, 1, 0, 1)?, NOW, "revoked session").await?;
+        expect_issued(store, t, control, 1, before).await
+    })
+}
+
+/// 確認の後に値の入れ替えが確定しても、行を指さなくなった `SessionId` では書かない。
+/// 入れ替えをまたいで同じ行を指し続ける実装だけは成功を許す。
+fn interleaved_renewal<S>(store: &S) -> CaseFuture<'_>
+where
+    S: RecoveryCodeStore
+        + SessionStore
+        + SessionValueHashSource
+        + RecoveryCodeRecordReadBack
+        + RecoveryCodeInterleavedReissue,
+{
+    Box::pin(async move {
+        let t = TAG_COND_CUT_RENEW;
+        let good = issue_first(store, t).await?;
+        let old_id = good.session().clone();
+        let old = session_value(t, 1, 0, 1)?;
+        let next = session_value(t, 1, 0, 2)?;
+        let renewal = SessionRenewal::new(store.session_value_hash(&next), CREATED + 1);
+        let before = counts(store, t).await?;
+        let presented = session_value(t, 1, 0, 1)?;
+        let change: InterleavedOperation<'_> = Box::pin(async move {
+            store
+                .renew_session_value(
+                    &presented,
+                    Recorded::new(renewal, ChangeKind::Reauthentication),
+                )
+                .await
+        });
+        let mut got = reissue_interleaved(store, t, good.clone(), change).await?;
+        expect_not_accepted(store, &old, NOW, "renewed value").await?;
+        if got == Err(StoreError::Retryable) {
+            expect_unchanged(store, t, 1, before, "interleaved renewal retryable").await?;
+            got = reissue_retrying(store, t, &good).await;
+        }
+        match got {
+            Ok(()) => {
+                expect_reflected(store, t, 1, before, "interleaved stable id").await?;
+                let revocation = SessionRevocation::new(old_id, CREATED + 1);
+                store
+                    .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+                    .await
+                    .map_err(|_| "stable id: revoke not ok".to_owned())?;
+                expect_not_accepted(store, &next, NOW, "interleaved replaced id: issued").await
+            }
+            Err(REFUSED) => {
+                expect_unchanged(store, t, 1, before, "interleaved renewal").await?;
+                let after = authenticate(store, &next).await?;
+                expect_issued(store, t, after, 1, before).await
+            }
+            Err(_) => Err("interleaved renewal: unexpected result".to_owned()),
         }
     })
 }

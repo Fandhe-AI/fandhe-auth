@@ -229,14 +229,19 @@ fn parse(body: &str, skip_bad_lines: bool) -> Option<Fields> {
 }
 
 fn encoded(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| match b {
-            b'-' | b'.' | b'_' | b'~' => char::from(b).to_string(),
-            b if b.is_ascii_alphanumeric() => char::from(b).to_string(),
-            b => format!("%{b:02X}"),
-        })
-        .collect()
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    // 模擬が何度も呼ぶので、1 バイトごとに文字列を作らない。
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 15)]));
+        }
+    }
+    out
 }
 
 fn edit(pairs: &mut Vec<(&'static str, String)>, name: &str, how: Edit, other: &str) {

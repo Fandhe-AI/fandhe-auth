@@ -1,7 +1,8 @@
 //! 設定の型が秘密値を直接持たないことの走査（`HOST-20`・`SECR-30`。TASK-726 の 8/10）。
 //!
 //! 対象は `src/auth_config.rs` と `src/auth_config/*.rs`（試験のファイルも除かない）。次が 0 件で合格する。
-//! - S1: `AuthConfig` の欄の型が `Duration`・`Option<Duration>`・`u8`・`u32` でも `delivered_code_alphabet: String` でもない
+//! - S1: `AuthConfig` の欄の型が `Duration`・`Option<Duration>`・`u8`・`u32` でも `delivered_code_alphabet: String` でも
+//!   `phone_only_invitation: PhoneOnlyInvitation` でもない
 //! - S2: `AuthConfig` の欄の名前が秘密を示す語を含む（型によらない。大文字小文字を区別せず、語の `_` が無い綴りも数える）
 //! - S3: 下の 4 つの型のほかに型の定義がある
 //! - S4: `ValidConfig`・`ConfigError` の欄か、`ConfigErrorKind` の列挙子の形が想定と違う
@@ -28,6 +29,9 @@ const ALLOWED_TYPES: [&str; 4] = ["Duration", "Option<Duration>", "u8", "u32"];
 
 /// 秘密値でない文字列の欄（`validate` が数字の並び以外を拒否する）。
 const ALPHABET: (&str, &str) = ("delivered_code_alphabet", "String");
+
+/// 電話番号だけの招待の扱い。値を持たない列挙で、秘密を入れられない。
+const PHONE_POLICY: (&str, &str) = ("phone_only_invitation", "PhoneOnlyInvitation");
 
 /// `token`・`key` は既存の寿命の欄の名前に当たるので入れない。
 const SECRET_WORDS: [&str; 10] = [
@@ -127,7 +131,8 @@ fn body_line(owner: &str, line: &str) -> Vec<&'static str> {
     let mut rules = Vec::new();
     match owner {
         "AuthConfig" => {
-            if !ALLOWED_TYPES.contains(&ty) && (name, ty) != ALPHABET {
+            if !ALLOWED_TYPES.contains(&ty) && (name, ty) != ALPHABET && (name, ty) != PHONE_POLICY
+            {
                 rules.push("S1");
             }
             if is_secret_name(name) {
@@ -237,12 +242,13 @@ fn config_types_hold_no_secret_field() {
     let found = violations(&files);
     assert!(found.is_empty(), "{found:#?}");
     // 例外の欄が改名されたら、例外の定義を見直す。
-    let exception = format!("{}: {},", ALPHABET.0, ALPHABET.1);
-    assert!(
-        sources[0].1.lines().any(|l| l.trim() == exception),
-        "no {}",
-        ALPHABET.0
-    );
+    for (name, ty) in [ALPHABET, PHONE_POLICY] {
+        let exception = format!("{name}: {ty},");
+        assert!(
+            sources[0].1.lines().any(|l| l.trim() == exception),
+            "no {name}"
+        );
+    }
 }
 
 /// 4 つの型がそろった違反の無いソース。

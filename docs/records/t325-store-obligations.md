@@ -50,7 +50,14 @@ Provider の口は別の口で、ここに含めない。
 | 保存の確認・書き込み・世代の加算・印の消去が 1 つの原子的な操作 | SplitStore、StoreRechecksOnlyPresence、StoreBumpsAfterRefresh、StoreWritesRefreshAfterGeneration、StoreClearsMark の 3 形 | 上と同じ |
 | 不成立なら何も書かず、消された記録を作り直さず `Superseded` | RefusedStoreWrites、RefusedStoreRevivesRevoked、RefusalAsError、StoreInsertsAbsentKey、RefusedStoreInsertsAbsentKey | |
 | 条件を確かめられない失敗は `Err` | | `Err` を起こす場面 |
+| 保存の層が内部で送り直した後の不成立は `Err`（#8051。`t325-discarded-refresh.md`） | | 見ない |
 | `Err` の後の同じ引数の保存は、確定していれば何も書かない（書くのは 1 回だけ） | StoreIgnoringGeneration（繰り返し）、SplitStore（同時の 2 件） | `Err` の後の遅れた確定 |
 | 印の番号は、同じ key で使い直さない（`SendMark`） | NumbersRestartPerGeneration、BeginTakesNumberEarly、写し（番号） | |
 | 一度も無かった記録は `Missing`（`StoredRefresh::Missing`） | BeginInsertsAbsentKey | |
 | 保存は排他を持つ間に呼ばれ、保持中の書き込み（印・保存・失効の効き）は他の口に見える（Claude の読み） | 保持中の drop まで見せない模擬（held の 4 件） | 行の lock で別の口が待つ形 |
+
+## ログアウトの保存の口（`SessionLogoutStore`。`session_logout.rs`。#8052）
+
+型の doc の義務を見る試験は `entry/logout.rs`（模擬だけ）。失効後の記録が有効に戻らないことと、失敗で Provider へ出ないことを見る。
+確定の後の `Err` と呼び直しは、refresh を返さない模擬で Provider へ出ないことを固定する（残り。`t325-session-logout.md`）。
+失効と取り出しの原子性を破る形の対照、別のプロセス、`Err` の後の遅れた確定は見ない。

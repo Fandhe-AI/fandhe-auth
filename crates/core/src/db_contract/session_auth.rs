@@ -88,18 +88,34 @@ impl fmt::Debug for SessionRenewal {
     }
 }
 
-/// セッションのスコープの保存 1 件（仮称）。欄は private。`Debug` はセッション ID の値を出さない（SECR-11）。
+/// セッションの通常のスコープの保存 1 件（仮称）。欄は private。`Debug` はセッション ID の値を出さない（SECR-11）。
+///
+/// 復旧のスコープは作れない（IDLK-16・LIFE-29）。復旧のセッションを作るのは
+/// [`RecoveryFlowStore::start_recovery`](super::RecoveryFlowStore::start_recovery) だけ。
+///
+/// ```compile_fail,E0599
+/// use fandhe_auth_core::db_contract::{SessionId, SessionScope, SessionScopeAssignment};
+/// fn f(id: SessionId) {
+///     let _ = SessionScopeAssignment::new(id, SessionScope::RecoveryPasskeyRegistration, 0);
+/// }
+/// ```
+///
+/// ```compile_fail,E0451
+/// use fandhe_auth_core::db_contract::{SessionId, SessionScopeAssignment};
+/// fn f(id: SessionId) {
+///     let _ = SessionScopeAssignment { id, at_ms: 0 };
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct SessionScopeAssignment {
     id: SessionId,
-    scope: SessionScope,
     at_ms: i64,
 }
 
 impl SessionScopeAssignment {
-    /// 対象・スコープ・保存の時刻（UTC ミリ秒）から作る。
-    pub fn new(id: SessionId, scope: SessionScope, at_ms: i64) -> Self {
-        Self { id, scope, at_ms }
+    /// 対象と保存の時刻（UTC ミリ秒）から、通常のスコープの保存を作る。名前は仮称。
+    pub fn standard(id: SessionId, at_ms: i64) -> Self {
+        Self { id, at_ms }
     }
 
     /// 対象のセッション。
@@ -107,9 +123,9 @@ impl SessionScopeAssignment {
         &self.id
     }
 
-    /// 保存するスコープ。
+    /// 保存するスコープ。常に [`SessionScope::Standard`]。
     pub fn scope(&self) -> SessionScope {
-        self.scope
+        SessionScope::Standard
     }
 
     /// 保存の時刻（UTC ミリ秒）。

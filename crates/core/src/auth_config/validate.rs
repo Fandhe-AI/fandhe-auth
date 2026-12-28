@@ -135,6 +135,7 @@ impl AuthConfig {
             session_absolute_lifetime: _,
             session_idle_timeout: _,
             session_touch_interval: _,
+            ledger_mark_interval: _,
             reauth_window: _,
             passkey_state_ttl: _,
             pending_authz_ttl: _,
@@ -152,6 +153,9 @@ impl AuthConfig {
             device_poll_interval: _,
             api_key_default_lifetime: _,
             api_key_max_lifetime: _,
+            // 列挙のどちらの値も受ける。
+            phone_only_invitation: _,
+            invitation_ttl: _,
         } = self;
 
         require("max_partition", *max_partition)?;

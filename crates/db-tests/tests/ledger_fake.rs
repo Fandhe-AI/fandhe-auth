@@ -1,14 +1,16 @@
 //! 墓標の台帳の契約ケース（TASK-616 7/8。AUDB-68）を、試験専用の偽の実装で確かめる。
 //! 偽の実装はメモリ実装（TASK-716）でも DB の実装でもなく、`tests/` の中だけに置く。
-//! 壊した形の一式と変異の枠への登録は TASK-617。
+//! 保存先の候補の差し替え（TASK-617 1/8）も確かめる。壊した形の一式と変異の枠への登録は TASK-617 の後の段。
 
 use fandhe_auth_core::db_contract::{
-    LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport,
-    LedgerRecord, LedgerSeq, LedgerTarget, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerActor, LedgerApplicationStore, LedgerChange, LedgerEntryKind, LedgerReapplyBatch,
+    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId, NewLedgerEntry,
+    StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
-use fandhe_auth_db_tests::suite::{self, Report};
-use std::collections::{BTreeMap, BTreeSet};
+use fandhe_auth_db_tests::contract::ledger_pair::LedgerPair;
+use fandhe_auth_db_tests::suite::{self, LedgerCandidateReport, Report};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::pin::Pin;
@@ -81,6 +83,36 @@ enum Mode {
     ChecksConnectionActorOnly,
     /// 飛ばした接続の無効化を適用して一覧に入れる（番号は止める）。
     AppliesSkippedDisable,
+    /// 印の番号まで一気に進める。
+    MarkAdvancesToMax,
+    /// 印の操作が種類と actor を見ない。
+    MarkIgnoresKind,
+    /// 印の操作が何もせず `Ok` を返す。
+    MarkNoop,
+    /// 印の操作が記録済みの番号の書き手の違いを見ない。
+    MarkIgnoresWriter,
+    /// 再適用が印を拒んで並び全体を失敗にする。
+    ReapplyRefusesMark,
+    /// 再適用が並びの先の記録済みの番号へ進まない。
+    ReapplyStopsAtBatch,
+    /// 再適用が記録済みの最大の番号へ飛ぶ。
+    ReapplyJumpsToMax,
+    /// 再適用が未適用の記録を済みと記録するだけで、効果を落とす。
+    ReapplyDropsEffect,
+    /// 印の actor が自動の記録でも受ける（人でない actor を受ける）。
+    MarkAcceptsAnyAutomatic,
+    /// 印の追記が番号を使わず、今の最後の番号を返す。
+    MarkReusesSeq,
+    /// 印だけ actor を落として保存する。
+    MarkStoredWithoutActor,
+    /// 印の再適用が全接続を無効にする。
+    ReapplyMarkDisablesConnections,
+    /// 印の操作が全接続を無効にする。
+    MarkOpDisablesConnections,
+    /// 印の操作が、未適用の番号の初回の適用でだけ全接続を無効にする。
+    MarkOpDisablesOnFirstApply,
+    /// 印だけの並びで、適用済みの番号を並びの最後の番号に置き換える。
+    ReapplyOldMarksGoBack,
 }
 
 #[derive(Default)]
@@ -88,8 +120,33 @@ struct State {
     records: Vec<LedgerRecord>,
     counter: i64,
     applied: i64,
-    done: BTreeSet<i64>,
+    /// 適用した番号と書き手の ID。
+    done: BTreeMap<i64, Option<LedgerWriterId>>,
     connections: BTreeMap<String, (bool, i64)>,
+}
+
+impl State {
+    /// 記録済みの番号が続く所まで進める（欠番は越えない）。
+    fn follow(&mut self) {
+        while self.done.contains_key(&(self.applied + 1)) {
+            self.applied += 1;
+        }
+    }
+
+    fn disable_all(&mut self) {
+        for connection in self.connections.values_mut() {
+            connection.0 = true;
+        }
+    }
+}
+
+/// [`Mode::MarkAcceptsAnyAutomatic`] が受けてしまう印。
+fn automatic_mark_record(record: &LedgerRecord) -> bool {
+    record.kind() == LedgerEntryKind::Mark
+        && matches!(
+            record.actor(),
+            Some(LedgerActor::AutomaticMark | LedgerActor::AutomaticRecord)
+        )
 }
 
 struct Fake(Mode, Arc<Mutex<State>>);
@@ -110,6 +167,7 @@ fn unusual(target: &LedgerTarget) -> bool {
         LedgerTarget::Credential(id) => id.as_bytes(),
         LedgerTarget::SigningKey(id) => id.as_str().as_bytes(),
         LedgerTarget::Connection(id) => id.as_str().as_bytes(),
+        LedgerTarget::NoTarget => return false,
         _ => return true,
     };
     bytes.len() > 200 || bytes.contains(&0)
@@ -133,6 +191,7 @@ fn change_of(entry: &NewLedgerEntry) -> Result<LedgerChange, StoreError> {
         (K::SigningKeyRetirement, T::SigningKey(id)) => LedgerChange::signing_key_retirement(id),
         (K::ConnectionDisable, T::Connection(id)) => LedgerChange::connection_disable(id),
         (K::ConnectionReenable, T::Connection(id)) => LedgerChange::connection_reenable(id),
+        (K::Mark, T::NoTarget) => LedgerChange::automatic_mark(),
         _ => return Err(StoreError::Unknown),
     })
 }
@@ -144,6 +203,12 @@ impl TombstoneLedger for Fake {
             return Err(StoreError::Unknown);
         }
         let change = change_of(entry)?;
+        if self.0 == Mode::MarkReusesSeq
+            && entry.kind() == LedgerEntryKind::Mark
+            && let Some(last) = self.state().records.last().map(LedgerRecord::seq)
+        {
+            return Ok(last);
+        }
         let seq = if self.0 == Mode::SplitSeq {
             let seq = self.state().records.last().map_or(0, |r| r.seq().get()) + 1;
             YieldOnce(false).await;
@@ -160,7 +225,9 @@ impl TombstoneLedger for Fake {
             }
         }
         let number = LedgerSeq::new(seq).ok_or(StoreError::Unknown)?;
-        let actor = (self.0 != Mode::DropsActor).then(|| entry.actor().clone());
+        let dropped = self.0 == Mode::DropsActor
+            || (self.0 == Mode::MarkStoredWithoutActor && entry.kind() == LedgerEntryKind::Mark);
+        let actor = (!dropped).then(|| entry.actor().clone());
         let record = LedgerRecord::new(number, change, actor, entry.at_ms(), Some(entry.writer()));
         let mut state = self.state();
         if self.0 == Mode::LostAppend && seq % 5 == 0 {
@@ -215,6 +282,36 @@ impl LedgerApplicationStore for Fake {
         Ok(LedgerSeq::new(self.state().applied))
     }
 
+    async fn apply_ledger_mark(&self, mark: &LedgerRecord) -> Result<(), StoreError> {
+        YieldOnce(false).await;
+        if self.0 == Mode::MarkNoop {
+            return Ok(());
+        }
+        let refused =
+            mark.kind() != LedgerEntryKind::Mark || !mark.kind().accepts_actor(mark.actor());
+        let any_automatic = self.0 == Mode::MarkAcceptsAnyAutomatic && automatic_mark_record(mark);
+        if refused && !any_automatic && self.0 != Mode::MarkIgnoresKind {
+            return Err(StoreError::Unknown);
+        }
+        let seq = mark.seq().get();
+        let mut state = self.state();
+        let fresh = !state.done.contains_key(&seq);
+        let stored = *state.done.entry(seq).or_insert(mark.writer());
+        if stored != mark.writer() && self.0 != Mode::MarkIgnoresWriter {
+            return Err(StoreError::Unknown);
+        }
+        if self.0 == Mode::MarkAdvancesToMax {
+            state.applied = state.applied.max(seq);
+        }
+        if self.0 == Mode::MarkOpDisablesConnections
+            || (self.0 == Mode::MarkOpDisablesOnFirstApply && fresh)
+        {
+            state.disable_all();
+        }
+        state.follow();
+        Ok(())
+    }
+
     async fn reapply_ledger_records(
         &self,
         batch: &LedgerReapplyBatch,
@@ -222,6 +319,14 @@ impl LedgerApplicationStore for Fake {
         YieldOnce(false).await;
         if self.0 == Mode::ReapplyFailsOnUnusual
             && batch.records().iter().any(|r| unusual(r.target()))
+        {
+            return Err(StoreError::Unknown);
+        }
+        if self.0 == Mode::ReapplyRefusesMark
+            && batch
+                .records()
+                .iter()
+                .any(|r| r.kind() == LedgerEntryKind::Mark)
         {
             return Err(StoreError::Unknown);
         }
@@ -238,6 +343,7 @@ impl LedgerApplicationStore for Fake {
                 && !matches!(record.target(), LedgerTarget::Connection(_));
             let accepted = self.0 == Mode::AppliesAutomatic
                 || unchecked_kind
+                || (self.0 == Mode::MarkAcceptsAnyAutomatic && automatic_mark_record(record))
                 || record.kind().accepts_actor(record.actor());
             if !accepted {
                 skipped.push(record.seq());
@@ -256,9 +362,18 @@ impl LedgerApplicationStore for Fake {
                 }
                 continue;
             }
-            let fresh = state.done.insert(seq);
+            let fresh = !state.done.contains_key(&seq);
+            state.done.entry(seq).or_insert(record.writer());
             if !halted {
                 state.applied = state.applied.max(seq);
+            }
+            if self.0 == Mode::ReapplyDropsEffect {
+                continue;
+            }
+            if self.0 == Mode::ReapplyMarkDisablesConnections
+                && record.kind() == LedgerEntryKind::Mark
+            {
+                state.disable_all();
             }
             let LedgerTarget::Connection(id) = record.target() else {
                 continue;
@@ -280,6 +395,22 @@ impl LedgerApplicationStore for Fake {
             } else if fresh || self.0 != Mode::OmitsApplied {
                 listed.insert((key, 0), false);
             }
+        }
+        if !halted && self.0 != Mode::ReapplyStopsAtBatch {
+            state.follow();
+        }
+        if !halted && self.0 == Mode::ReapplyJumpsToMax {
+            let max = state.done.keys().next_back().copied().unwrap_or(0);
+            state.applied = state.applied.max(max);
+        }
+        if self.0 == Mode::ReapplyOldMarksGoBack
+            && batch
+                .records()
+                .iter()
+                .all(|r| r.kind() == LedgerEntryKind::Mark)
+            && let Some(last) = batch.records().last()
+        {
+            state.applied = last.seq().get();
         }
         let mut off = Vec::new();
         let mut on = Vec::new();
@@ -349,6 +480,44 @@ fn one_store_shared_by_all_cases_passes_repeatedly() {
 }
 
 #[test]
+fn audb70_mark_is_stored_and_read_back() {
+    let fake = Fake::new(Mode::Correct);
+    let entry = NewLedgerEntry::new(
+        LedgerChange::automatic_mark(),
+        LedgerActor::AutomaticMark,
+        1,
+        LedgerWriterId::new([1; 16]),
+    )
+    .expect("entry");
+    let seq = block_on(fake.append_ledger_entry(&entry)).expect("append");
+    let limit = NonZeroU32::new(2).expect("limit");
+    let read = block_on(fake.read_ledger_records_after(None, limit)).expect("read");
+    let want = LedgerRecord::new(
+        seq,
+        LedgerChange::automatic_mark(),
+        Some(LedgerActor::AutomaticMark),
+        1,
+        Some(LedgerWriterId::new([1; 16])),
+    );
+    assert_eq!(read, vec![want]);
+}
+
+// 組が印の適用を適用側へ渡し、適用済みの番号が適用側で進むことを確かめる。
+#[test]
+fn audb70_pair_passes_the_mark_to_the_application_store() {
+    let pair = LedgerPair::new(Fake::new(Mode::Correct), Fake::new(Mode::Correct));
+    let mark = LedgerRecord::new(
+        LedgerSeq::new(1).expect("seq"),
+        LedgerChange::automatic_mark(),
+        Some(LedgerActor::AutomaticMark),
+        1,
+        Some(LedgerWriterId::new([1; 16])),
+    );
+    assert_eq!(block_on(pair.apply_ledger_mark(&mark)), Ok(()));
+    assert_eq!(block_on(pair.applied_ledger_seq()), Ok(LedgerSeq::new(1)));
+}
+
+#[test]
 fn broken_appends_fail_the_aimed_case() {
     for (mode, id) in [
         (Mode::SplitSeq, "AUDB-68/concurrent-append"),
@@ -359,6 +528,8 @@ fn broken_appends_fail_the_aimed_case() {
         (Mode::LostAppend, "AUDB-68/append-read-back"),
         // 拒否そのものは core の型が行うので、陽性対照の追記を捨てる形だけを確かめる。
         (Mode::LostAppend, "AUDB-68/automatic-actor-refused"),
+        (Mode::MarkReusesSeq, "AUDB-70/mark-seq-increases"),
+        (Mode::MarkStoredWithoutActor, "AUDB-70/mark-seq-increases"),
     ] {
         let report = ledger_report(mode);
         assert!(failed_ids(&report).contains(&id), "{mode:?} {id}");
@@ -394,8 +565,153 @@ fn broken_reapplications_fail_the_aimed_case() {
             Mode::AppliesSkippedDisable,
             "ORST-13/automatic-actor-not-applied",
         ),
+        (Mode::MarkAdvancesToMax, "AUDB-70/mark-waits-for-unapplied"),
+        (Mode::MarkIgnoresKind, "AUDB-70/mark-refuses-others"),
+        (Mode::MarkNoop, "AUDB-70/mark-advances"),
+        (Mode::MarkIgnoresWriter, "AUDB-70/mark-repeat-keeps-number"),
+        (Mode::ReapplyRefusesMark, "AUDB-70/reapply-takes-marks"),
+        (Mode::ReapplyJumpsToMax, "AUDB-70/mark-waits-for-unapplied"),
+        (Mode::ReapplyDropsEffect, "AUDB-70/mark-waits-for-unapplied"),
+        (Mode::MarkAcceptsAnyAutomatic, "AUDB-70/mark-refuses-others"),
+        (Mode::MarkAcceptsAnyAutomatic, "AUDB-70/reapply-takes-marks"),
+        (
+            Mode::ReapplyStopsAtBatch,
+            "AUDB-70/mark-waits-for-unapplied",
+        ),
+        (
+            Mode::ReapplyMarkDisablesConnections,
+            "AUDB-70/reapply-marks-changes-nothing",
+        ),
+        (
+            Mode::MarkOpDisablesConnections,
+            "AUDB-70/reapply-marks-changes-nothing",
+        ),
+        (
+            Mode::MarkOpDisablesOnFirstApply,
+            "AUDB-70/reapply-marks-changes-nothing",
+        ),
+        (
+            Mode::ReapplyOldMarksGoBack,
+            "AUDB-70/reapply-marks-changes-nothing",
+        ),
     ] {
         let report = application_report(mode);
         assert!(failed_ids(&report).contains(&id), "{mode:?} {id}");
     }
+}
+
+/// [`Fake`] と別の型の台帳の候補。番号を鍵にして持ち、101 から 2 つ飛びで採る（欠番は許す）。
+#[derive(Default)]
+struct KeyedLedger(Mutex<BTreeMap<i64, LedgerRecord>>);
+
+impl TombstoneLedger for KeyedLedger {
+    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        YieldOnce(false).await;
+        let change = change_of(entry)?;
+        // 採番と追記は 1 回のロックで行う。
+        let mut records = self.0.lock().expect("lock");
+        let seq = records.keys().next_back().map_or(101, |last| last + 2);
+        let number = LedgerSeq::new(seq).ok_or(StoreError::Unknown)?;
+        let actor = Some(entry.actor().clone());
+        let record = LedgerRecord::new(number, change, actor, entry.at_ms(), Some(entry.writer()));
+        records.insert(seq, record);
+        Ok(number)
+    }
+
+    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        YieldOnce(false).await;
+        let records = self.0.lock().expect("lock");
+        Ok(records.values().next_back().map(LedgerRecord::seq))
+    }
+
+    async fn read_ledger_records_after(
+        &self,
+        after: Option<LedgerSeq>,
+        limit: NonZeroU32,
+    ) -> Result<Vec<LedgerRecord>, StoreError> {
+        YieldOnce(false).await;
+        let limit = usize::try_from(limit.get()).map_err(|_| StoreError::Unknown)?;
+        let records = self.0.lock().expect("lock");
+        Ok(records
+            .values()
+            .filter(|r| Some(r.seq()) > after)
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+}
+
+fn fake_pair(ledger: Mode, application: Mode) -> LedgerPair<Fake, Fake> {
+    LedgerPair::new(Fake::new(ledger), Fake::new(application))
+}
+
+fn keyed_pair() -> LedgerPair<KeyedLedger, Fake> {
+    LedgerPair::new(KeyedLedger::default(), Fake::new(Mode::Correct))
+}
+
+fn case_ids(report: &Report) -> Vec<&'static str> {
+    report
+        .tables()
+        .iter()
+        .flat_map(|(_, run)| run.outcomes())
+        .map(|o| o.id())
+        .collect()
+}
+
+/// 正しい候補の形（不合格 0・台帳 5 件・再適用 9 件）。戻り値はケースの id の並び。
+fn assert_correct(report: &LedgerCandidateReport) -> (Vec<&'static str>, Vec<&'static str>) {
+    report.assert_clean();
+    assert_eq!(report.ledger().executed(), 5);
+    assert_eq!(report.application().executed(), 9);
+    assert_eq!((report.executed(), report.failed()), (14, 0));
+    (case_ids(report.ledger()), case_ids(report.application()))
+}
+
+#[test]
+fn different_candidates_run_the_same_cases() {
+    let fake = block_on(suite::ledger_candidate_report("fake", || {
+        fake_pair(Mode::Correct, Mode::Correct)
+    }));
+    let keyed = block_on(suite::ledger_candidate_report("keyed", keyed_pair));
+    assert_eq!(fake.candidate(), "fake");
+    assert_eq!(keyed.candidate(), "keyed");
+    assert_eq!(assert_correct(&fake), assert_correct(&keyed));
+}
+
+#[test]
+fn a_broken_candidate_fails_only_the_broken_side() {
+    let broken_ledger = block_on(suite::ledger_candidate_report("broken-ledger", || {
+        fake_pair(Mode::SplitSeq, Mode::Correct)
+    }));
+    assert_eq!(broken_ledger.candidate(), "broken-ledger");
+    assert!(failed_ids(broken_ledger.ledger()).contains(&"AUDB-68/concurrent-append"));
+    assert_eq!(broken_ledger.application().failed(), 0);
+
+    let broken_application = block_on(suite::ledger_candidate_report("broken-application", || {
+        fake_pair(Mode::Correct, Mode::AppliesAutomatic)
+    }));
+    assert_eq!(broken_application.ledger().failed(), 0);
+    assert_eq!(
+        failed_ids(broken_application.application()),
+        [
+            "AUDB-70/reapply-takes-marks",
+            "ORST-13/automatic-actor-not-applied"
+        ]
+    );
+}
+
+#[test]
+#[should_panic(expected = "contract tombstone_ledger failed for broken-ledger")]
+fn the_candidate_entry_panics_on_a_broken_ledger() {
+    block_on(suite::ledger_candidate("broken-ledger", || {
+        fake_pair(Mode::SplitSeq, Mode::Correct)
+    }));
+}
+
+#[test]
+#[should_panic(expected = "contract ledger_application failed for broken-application")]
+fn the_candidate_entry_panics_on_a_broken_application() {
+    block_on(suite::ledger_candidate("broken-application", || {
+        fake_pair(Mode::Correct, Mode::AppliesAutomatic)
+    }));
 }

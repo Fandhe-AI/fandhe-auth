@@ -13,9 +13,15 @@ use fandhe_auth_core::db_contract::{
     PresentedReinvitation, PrincipalId, Recorded, RecoveryCodeStore, Rejection, StoreError,
 };
 use fandhe_auth_core::db_contract::{ChangeKind, SessionRevocation, SessionStore};
+use fandhe_auth_core::db_contract::{
+    CredentialAddition, CredentialStore, OwnSessionRevocation, OwnSessionRevoked,
+    RecoveryCodeReissue, RevocationStore,
+};
+use fandhe_auth_db_tests::contract::acting_change::{InterleavedOperation, InterleavedOutcome};
 use fandhe_auth_db_tests::contract::auth_code::injection::{
     self, AuthCodeInterruptedExchange, AuthCodeRecordReadBack,
 };
+use fandhe_auth_db_tests::contract::credential::additional::CredentialInterleavedAddition;
 use fandhe_auth_db_tests::contract::invitation::issue::{
     InterleavedWrite, InvitationInterleavedRevocation, InvitationInterruptedIssue,
     InvitationIssueReadBack,
@@ -26,9 +32,10 @@ use fandhe_auth_db_tests::contract::invitation::{
 };
 use fandhe_auth_db_tests::contract::issuance::IssuanceStopSeed;
 use fandhe_auth_db_tests::contract::recovery_code::{
-    RecoveryCodeDelayedConsume, RecoveryCodeRecordCounts, RecoveryCodeRecordReadBack,
-    RecoveryCodeSeed,
+    RecoveryCodeDelayedConsume, RecoveryCodeInterleavedReissue, RecoveryCodeRecordCounts,
+    RecoveryCodeRecordReadBack, RecoveryCodeSeed,
 };
+use fandhe_auth_db_tests::contract::session::OwnRevocationInterleavedChange;
 use fandhe_auth_db_tests::suite;
 
 use super::auth_code::ExchangeInjection;
@@ -114,10 +121,12 @@ impl RecoveryCodeDelayedConsume for MemoryStore {
         if owner.as_ref() != Some(code.principal()) {
             return Err(rejected(Rejection::AlreadyConsumed));
         }
-        // 待つ間は `Pending` を返し、同時の消費が照合の後に重なるようにする。
+        // 待つ間は `Pending` を返し、同時の消費が照合の後に重なるようにする。混雑で期限を過ぎていても
+        // 1 回は返す（返さないと、ほかの消費が照合する前に使い切り、遅延なしの拒否になる）。
         let deadline = Instant::now() + delay;
+        let mut yielded = false;
         poll_fn(|cx| {
-            if Instant::now() >= deadline {
+            if std::mem::replace(&mut yielded, true) && Instant::now() >= deadline {
                 Poll::Ready(())
             } else {
                 cx.waker().wake_by_ref();
@@ -244,6 +253,49 @@ impl InvitationInterleavedRevocation for MemoryStore {
         Ok(InterleavedWrite {
             revocation_committed_first: true,
             outcome: self.issue(recorded, false),
+        })
+    }
+}
+
+// 1 回のロックで確かめて書くので、割り込ませる操作は書き込みの前に終える。
+impl RecoveryCodeInterleavedReissue for MemoryStore {
+    async fn reissue_recovery_codes_with_interleaved_change<'a>(
+        &'a self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        change.await?;
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome: self.reissue_recovery_codes(reissue).await,
+        })
+    }
+}
+
+impl CredentialInterleavedAddition for MemoryStore {
+    async fn register_additional_credential_with_interleaved_change<'a>(
+        &'a self,
+        addition: &'a CredentialAddition,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        change.await?;
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome: self.register_additional_credential(addition).await,
+        })
+    }
+}
+
+impl OwnRevocationInterleavedChange for MemoryStore {
+    async fn revoke_own_session_with_interleaved_change<'a>(
+        &'a self,
+        revocation: Recorded<OwnSessionRevocation>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<OwnSessionRevoked>, StoreError> {
+        change.await?;
+        Ok(InterleavedOutcome {
+            change_committed_first: true,
+            outcome: RevocationStore::revoke_own_session_with_notice(self, revocation).await,
         })
     }
 }

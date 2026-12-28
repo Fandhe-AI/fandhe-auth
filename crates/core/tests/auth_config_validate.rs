@@ -166,6 +166,17 @@ fn values_outside_existing_checks_are_rejected() {
     }
 }
 
+/// LIFE-17: 招待の有効期間は既定（24 時間）より長い側も 7 日まで受け、0 と 7 日超は拒否する。
+#[test]
+fn invitation_ttl_accepts_up_to_seven_days() {
+    assert_accepted(&complete().with_invitation_ttl(DAY + NS));
+    assert_accepted(&complete().with_invitation_ttl(DAY * 7));
+    let over = complete().with_invitation_ttl(DAY * 7 + NS);
+    assert_rejected(&over, "invitation_ttl", ConfigErrorKind::TooLong);
+    let zero = complete().with_invitation_ttl(Duration::ZERO);
+    assert_rejected(&zero, "invitation_ttl", ConfigErrorKind::TooShort);
+}
+
 /// HOST-20・SECR-23: 誤りは項目名と種類だけで、設定の値を出さない。
 #[test]
 fn error_does_not_carry_the_value() {
@@ -201,7 +212,12 @@ fn upper_bounded_items_accept_the_bound_and_reject_beyond() {
     let base = complete()
         .with_passkey_state_ttl(secs(1))
         .with_session_touch_interval(secs(1));
-    let cases: [(&str, TimeSetter, u64); 10] = [
+    let cases: [(&str, TimeSetter, u64); 12] = [
+        (
+            "ledger_mark_interval",
+            AuthConfig::with_ledger_mark_interval,
+            60,
+        ),
         (
             "session_idle_timeout",
             AuthConfig::with_session_idle_timeout,
@@ -231,6 +247,11 @@ fn upper_bounded_items_accept_the_bound_and_reject_beyond() {
             "delivered_code_ttl",
             AuthConfig::with_delivered_code_ttl,
             600,
+        ),
+        (
+            "invitation_ttl",
+            AuthConfig::with_invitation_ttl,
+            7 * 86_400,
         ),
     ];
     for (item, set, max) in cases {
@@ -584,11 +605,13 @@ fn config_fields() -> Vec<(&'static str, &'static str)> {
         .expect("struct AuthConfig");
     body.lines()
         .filter_map(|l| l.trim().trim_end_matches(',').split_once(": "))
+        // どの値も検査を通る列挙の欄は、境界を持たない（`both_phone_policies_pass_validation`）。
+        .filter(|field| *field != ("phone_only_invitation", "PhoneOnlyInvitation"))
         .collect()
 }
 
 /// HOST-19・HOST-17: 初期値から 1 欄だけを最小の単位で緩めた設定は、項目名つきで拒否する。
-/// 例外は `api_key_default_lifetime`。既定が境界でないので、最小の単位の増加は受理し、上限を超える値で拒否を見る。
+/// 例外は `api_key_default_lifetime` と `invitation_ttl`。既定が境界でないので、最小の単位の増加は受理し、上限を超える値で拒否を見る。
 /// `notice_retry_cutoff`・`change_feed_retention` は長い側に境界が無いので表に入れない（下側は `retention_relation_is_checked`）。
 #[test]
 fn initial_values_cannot_be_loosened() {
@@ -612,6 +635,11 @@ fn initial_values_cannot_be_loosened() {
         (
             "session_touch_interval",
             c().with_session_touch_interval(d.session_touch_interval() + NS),
+            TooLong,
+        ),
+        (
+            "ledger_mark_interval",
+            c().with_ledger_mark_interval(d.ledger_mark_interval() + NS),
             TooLong,
         ),
         (
@@ -657,6 +685,12 @@ fn initial_values_cannot_be_loosened() {
         (
             "api_key_max_lifetime",
             c().with_api_key_max_lifetime(d.api_key_max_lifetime() + NS),
+            TooLong,
+        ),
+        // 招待の有効期間は既定が上限でないので、上限（7 日）を超える値にする（下の試験が既定超の受理を見る）。
+        (
+            "invitation_ttl",
+            c().with_invitation_ttl(DAY * 7 + NS),
             TooLong,
         ),
         // 秒の整数だけを受ける欄は 1 秒ずらす。
@@ -811,6 +845,7 @@ fn every_field_has_a_rejected_setting() {
             "session_touch_interval",
             c().with_session_touch_interval(zero),
         ),
+        ("ledger_mark_interval", c().with_ledger_mark_interval(zero)),
         ("reauth_window", c().with_reauth_window(zero)),
         ("passkey_state_ttl", c().with_passkey_state_ttl(zero)),
         ("pending_authz_ttl", c().with_pending_authz_ttl(zero)),
@@ -849,6 +884,7 @@ fn every_field_has_a_rejected_setting() {
             c().with_api_key_default_lifetime(zero),
         ),
         ("api_key_max_lifetime", c().with_api_key_max_lifetime(zero)),
+        ("invitation_ttl", c().with_invitation_ttl(zero)),
     ];
     let mut listed: Vec<&str> = rejected.iter().map(|(name, _)| *name).collect();
     fields.sort_unstable();
@@ -874,5 +910,19 @@ fn every_field_has_a_rejected_setting() {
     }
     for (item, config) in &too_long {
         assert_rejected(config, item, ConfigErrorKind::TooLong);
+    }
+}
+
+/// 電話番号だけの招待の扱いは、どちらの値も検査を通る。
+#[test]
+fn both_phone_policies_pass_validation() {
+    use fandhe_auth_core::db_contract::PhoneOnlyInvitation;
+    for policy in [PhoneOnlyInvitation::Reject, PhoneOnlyInvitation::Allow] {
+        assert!(
+            complete()
+                .with_phone_only_invitation(policy)
+                .validate()
+                .is_ok()
+        );
     }
 }

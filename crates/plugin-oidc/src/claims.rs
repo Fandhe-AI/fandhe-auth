@@ -274,12 +274,19 @@ pub(crate) fn verify_id_token_expiry(
 /// `Clone`・`Default`・`Display` は実装せず、`Debug` は値を出さない。
 pub(crate) struct IssuedAtVerified {
     expiry: ExpiryVerified,
+    auth_time_unix_secs: Option<i64>,
 }
 
 impl IssuedAtVerified {
     /// `exp` の検証の結果。
     pub(crate) fn expiry_verified(&self) -> &ExpiryVerified {
         &self.expiry
+    }
+
+    /// 署名を検証したペイロードの `auth_time`（1970 年からの秒）。無ければ `None`（不明）。
+    /// 0 以上で、ミリ秒にしてもあふれない値だけ。鮮度は判定していない（`PLG-39`。判定は #7171）。
+    pub(crate) fn auth_time_unix_secs(&self) -> Option<i64> {
+        self.auth_time_unix_secs
     }
 }
 
@@ -295,6 +302,8 @@ impl fmt::Debug for IssuedAtVerified {
 /// - 時刻は引数だけで決め、OS の時刻を読まない（`id_token_verify` が渡す）。名前・引数の形は〔提案〕。
 /// - `iat` の欠落・非整数は拒否する。`nbf` は無ければ通すが、あるのに整数でない値（`null` を含む）は拒否する。
 /// - 過去側の下限は置かない。比較は `i128` で行い桁あふれしない。
+/// - `auth_time` は無ければ不明として通す。あるのに JSON の整数でない値（`null`・小数を含む）・負・ミリ秒で表せない値は、
+///   `nbf` と同じく ID トークンごと拒否する（壊れた claim を黙って捨てない側。〔提案〕）。時刻の新しさと未来は見ない。
 /// - エラー: 欠落・型違い・未来は [`PluginError::Claim`]。非 object・重複キーは [`PluginError::InvalidResponse`]。
 ///   値は運ばない（`SECR-23`）。通っても受理ではない（本体の照合は `TASK-743`。`ACPT-7`）。
 pub(crate) fn verify_id_token_issued_at(
@@ -304,7 +313,7 @@ pub(crate) fn verify_id_token_issued_at(
 ) -> Result<IssuedAtVerified, PluginError> {
     let rejected = PluginError::Claim;
     let limit = i128::from(now_unix_ms) + i128::from(tolerance.as_millis());
-    {
+    let auth_time_unix_secs = {
         let payload = verified
             .authorized_party_verified()
             .audience_verified()
@@ -326,12 +335,25 @@ pub(crate) fn verify_id_token_issued_at(
                 return Err(rejected);
             }
         }
-    }
-    Ok(IssuedAtVerified { expiry: verified })
+        match members.iter().find(|m| m.key == "auth_time") {
+            Some(m) => Some(
+                json::decode_integer(m.raw)
+                    .filter(|secs| *secs >= 0 && secs.checked_mul(1000).is_some())
+                    .ok_or(rejected)?,
+            ),
+            None => None,
+        }
+    };
+    Ok(IssuedAtVerified {
+        expiry: verified,
+        auth_time_unix_secs,
+    })
 }
 
 #[cfg(test)]
 mod aud_tests;
+#[cfg(test)]
+mod auth_time_tests;
 #[cfg(test)]
 mod azp_tests;
 #[cfg(test)]

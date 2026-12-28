@@ -2,25 +2,37 @@
 //! 参照実装での合格で、組込み先の実装の合格・`AUDB-54` の確定の範囲の拡大に数えない（ACPT-7）。
 //! 契約ケースは戻り値と読み返しだけを見る。試験の数値は要件の値ではない。失敗の理由に ID・秘密部の値を出さない（SECR-23〜27）。
 
+mod common;
+mod consume_gate;
+
+use common::acting_change::install_code_gate;
+use common::recovery_acting::delegate_session_store;
+use consume_gate::{
+    drive_before_commit, drive_before_consume, install_commit_gate, install_consume_gate,
+};
 use fandhe_auth_adapter_pg::{
     PgCredentialStore, PgRecoveryCodeStore, PgRecoveryFlowStore, PgRevocationStore, PgSessionStore,
-    RecoveryFault, RecoveryStartFault, install_recovery_flow_schema,
+    RecoveryFault, RecoveryStartFault, ReissueFault, install_recovery_flow_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialStore, NewCredential, PrincipalId, Recorded, RecoveryCompletion,
-    RecoveryFlowStore, RecoveryStart, SessionId, SessionScope, SessionScopeAssignment,
+    ChangeKind, CredentialStore, NewCredential, PresentedRecoveryCode, PrincipalId, Recorded,
+    RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore,
+    RecoveryCompletion, RecoveryFlowStore, RecoveryStart, SessionId, SessionScopeAssignment,
     SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::{
     self,
+    acting_change::{InterleavedOperation, InterleavedOutcome},
     recovery_flow::{
-        CompleteInjection, RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart,
-        RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryFlowUnscopedSessionSeed,
-        RecoveryObservation, RecoverySeedPlan, StartInjection,
+        CompleteInjection, HeldOrder, HeldStartOutcome, RecoveryFlowInterleavedStart,
+        RecoveryFlowInterruptedComplete, RecoveryFlowInterruptedStart, RecoveryFlowReadBack,
+        RecoveryFlowReissueControl, RecoveryFlowSeed, RecoveryFlowUnscopedSessionSeed,
+        RecoveryObservation, RecoverySeedPlan, ReissueInjectionPoint, StartInjection,
     },
 };
 use fandhe_auth_db_tests::runner::run_cases;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
+use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use std::future::Future;
@@ -105,8 +117,7 @@ impl RecoveryFlowSeed for Store {
                 .seed_session(&plan.other_session, 1, 1, EXPIRES)
                 .await?;
             // 通常のスコープの有効なセッションにする（完了に使えないことを契約のケースが見る）。
-            let scope =
-                SessionScopeAssignment::new(plan.other_session.clone(), SessionScope::Standard, 1);
+            let scope = SessionScopeAssignment::standard(plan.other_session.clone(), 1);
             PgSessionStore::new(pool.clone())
                 .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
                 .await?;
@@ -148,6 +159,131 @@ impl RecoveryFlowInterruptedComplete for Store {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         self.inner
             .complete_recovery_interrupted(completion, fault(at))
+    }
+}
+
+delegate_session_store!(Store, pool);
+
+/// 契約の操作は参照実装へそのまま渡す。
+impl RecoveryCodeStore for Store {
+    async fn consume_recovery_code(&self, code: &PresentedRecoveryCode) -> Result<(), StoreError> {
+        PgRecoveryCodeStore::new(self.pool.clone())
+            .consume_recovery_code(code)
+            .await
+    }
+    async fn find_recovery_code_owner(
+        &self,
+        id: &RecoveryCodeId,
+        secret: &SecretString,
+    ) -> Result<Option<PrincipalId>, StoreError> {
+        PgRecoveryCodeStore::new(self.pool.clone())
+            .find_recovery_code_owner(id, secret)
+            .await
+    }
+    async fn revoke_unused_recovery_codes(
+        &self,
+        revocation: Recorded<RecoveryCodeRevocation>,
+    ) -> Result<(), StoreError> {
+        PgRecoveryCodeStore::new(self.pool.clone())
+            .revoke_unused_recovery_codes(revocation)
+            .await
+    }
+    async fn reissue_recovery_codes(
+        &self,
+        reissue: Recorded<RecoveryCodeReissue>,
+    ) -> Result<(), StoreError> {
+        PgRecoveryCodeStore::new(self.pool.clone())
+            .reissue_recovery_codes(reissue)
+            .await
+    }
+}
+
+fn reissue_fault(at: ReissueInjectionPoint) -> ReissueFault {
+    match at {
+        ReissueInjectionPoint::AfterRevokeCodes => ReissueFault::AfterRevokeCodes,
+        ReissueInjectionPoint::AfterRevokeRecoverySessions => {
+            ReissueFault::AfterRevokeRecoverySessions
+        }
+        ReissueInjectionPoint::BeforeCommit => ReissueFault::BeforeCommit,
+    }
+}
+
+fn order(finished_first: bool) -> HeldOrder {
+    if finished_first {
+        HeldOrder::OperationCommittedFirst
+    } else {
+        HeldOrder::OperationWaited
+    }
+}
+
+impl RecoveryFlowInterleavedStart for Store {
+    fn holds_before_consume(&self) -> bool {
+        true
+    }
+
+    async fn start_recovery_with_interleaved_change<'a>(
+        &'a self,
+        start: Recorded<RecoveryStart>,
+        change: InterleavedOperation<'a>,
+    ) -> Result<InterleavedOutcome<()>, StoreError> {
+        let write = self.inner.start_recovery(start);
+        common::acting_change::drive(&self.pool, change, write).await
+    }
+
+    async fn start_recovery_held_before_consume<'a>(
+        &'a self,
+        start: Recorded<RecoveryStart>,
+        operation: InterleavedOperation<'a>,
+    ) -> Result<HeldStartOutcome, StoreError> {
+        let write = self.inner.start_recovery(start);
+        let (start, operation, finished_first) =
+            drive_before_consume(&self.pool, write, operation).await;
+        Ok(HeldStartOutcome {
+            start,
+            operation,
+            order: order(finished_first),
+        })
+    }
+}
+
+impl RecoveryFlowReissueControl for Store {
+    fn holds_before_commit(&self) -> bool {
+        true
+    }
+
+    async fn reissue_recovery_codes_interrupted(
+        &self,
+        reissue: Recorded<RecoveryCodeReissue>,
+        at: ReissueInjectionPoint,
+    ) -> Result<(), StoreError> {
+        PgRecoveryCodeStore::new(self.pool.clone())
+            .reissue_recovery_codes_interrupted(reissue, reissue_fault(at))
+            .await
+    }
+
+    async fn revoke_unused_recovery_codes_interrupted(
+        &self,
+        revocation: Recorded<RecoveryCodeRevocation>,
+        at: ReissueInjectionPoint,
+    ) -> Result<(), StoreError> {
+        PgRecoveryCodeStore::new(self.pool.clone())
+            .revoke_unused_recovery_codes_interrupted(revocation, reissue_fault(at))
+            .await
+    }
+
+    async fn start_recovery_held_before_commit<'a>(
+        &'a self,
+        start: Recorded<RecoveryStart>,
+        operation: InterleavedOperation<'a>,
+    ) -> Result<HeldStartOutcome, StoreError> {
+        let write = self.inner.start_recovery(start);
+        let (start, operation, finished_first) =
+            drive_before_commit(&self.pool, write, operation).await;
+        Ok(HeldStartOutcome {
+            start,
+            operation,
+            order: order(finished_first),
+        })
     }
 }
 
@@ -214,11 +350,16 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
         .password(ep.password.expose())
         .ssl_mode(PgSslMode::Require);
     let pool = PgPoolOptions::new()
-        .max_connections(10)
+        // 開始の 64 並列が別々の接続から出るようにする。
+        .max_connections(64)
         .connect_with(opts)
         .await
         .expect("connect");
     install_recovery_flow_schema(&pool).await.expect("schema");
+
+    install_code_gate(&pool).await;
+    install_consume_gate(&pool).await;
+    install_commit_gate(&pool).await;
 
     let mut ids: Vec<&'static str> = Vec::new();
     let tables: [(usize, Vec<_>); 4] = [
@@ -264,7 +405,21 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
     }
     assert_eq!((report.executed(), report.failed()), (3, 0));
 
-    // スコープが未保存のセッションの表（TASK-753 6/6）。`SUITE` には含まれないので別に流す。
+    // 開始が作った復旧セッションのスコープの表（`IDLK-16`）。対応表 `SUITE` には含まれないので別に流す。
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::started_session_scope_cases(),
+    )
+    .await;
+    for o in report.outcomes() {
+        if let Some(f) = o.failure() {
+            eprintln!("case {} failed: {f}", o.id());
+        }
+    }
+    assert_eq!((report.executed(), report.failed()), (1, 0));
+
+    // スコープが未保存のセッションの表（TASK-753 6/6）。対応表 `SUITE` には含まれないので別に流す。
     let report = run_cases(
         "pg",
         || Store::new(&pool),
@@ -284,6 +439,48 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
             .await
             .expect("count");
     assert_eq!(unscoped, 1, "unscoped session row");
+
+    // 開始と再発行・別の開始との競合の表。対応表 `SUITE` には含まれないので別に流す。
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::start_race_cases(),
+    )
+    .await;
+    for o in report.outcomes() {
+        if let Some(f) = o.failure() {
+            eprintln!("case {} failed: {f}", o.id());
+        }
+    }
+    assert_eq!((report.executed(), report.failed()), (5, 0));
+
+    // 再発行と完了が復旧セッションを失効させる表。
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::reissue_revocation_cases(),
+    )
+    .await;
+    for o in report.outcomes() {
+        if let Some(f) = o.failure() {
+            eprintln!("case {} failed: {f}", o.id());
+        }
+    }
+    assert_eq!((report.executed(), report.failed()), (8, 0));
+
+    // 開始を止めて挟む表。
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::reissue_held_revocation_cases(),
+    )
+    .await;
+    for o in report.outcomes() {
+        if let Some(f) = o.failure() {
+            eprintln!("case {} failed: {f}", o.id());
+        }
+    }
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
     // 全ケースの後に、旧い passkey を消したのに有効な passkey が無い本人が残っていない。
     let locked: i64 = sqlx::query_scalar(LOCKED_OUT)

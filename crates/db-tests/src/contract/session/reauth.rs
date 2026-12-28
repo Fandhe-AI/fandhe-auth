@@ -6,7 +6,7 @@
 //! 失敗の理由は段の名前・試行の番号・件数だけで、セッション値を出さない（SECR-23〜27）。
 //! 参照実装・偽の実装での合格は、組込み先の合格にも `AUDB-49` の確定にも数えない（ACPT-7）。
 
-use super::SessionExpirySeed;
+use super::{SessionExpirySeed, SessionRecoveryScopeSeed, seed_recovery_scope};
 use crate::contract::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -28,7 +28,10 @@ const TAG_CONCURRENT: u8 = 0xD4;
 
 /// 再認証・スコープの契約のケース表（AUDB-49）。
 /// [0] 再認証の流れ、[1] 無効なセッションの拒否、[2] スコープは一度だけ、[3] 同時の再認証とスコープの保存。
-pub fn reauthentication_cases<S: SessionStore + SessionExpirySeed>() -> Vec<Case<S>> {
+pub fn reauthentication_cases<S>() -> Vec<Case<S>>
+where
+    S: SessionStore + SessionExpirySeed + SessionRecoveryScopeSeed,
+{
     vec![
         Case {
             id: "AUDB-49/reauth-flow",
@@ -71,9 +74,9 @@ fn reauth(id: &SessionId, at_ms: i64) -> Recorded<SessionReauthentication> {
     )
 }
 
-fn assign(id: &SessionId, scope: SessionScope, at_ms: i64) -> Recorded<SessionScopeAssignment> {
+fn assign(id: &SessionId, at_ms: i64) -> Recorded<SessionScopeAssignment> {
     Recorded::new(
-        SessionScopeAssignment::new(id.clone(), scope, at_ms),
+        SessionScopeAssignment::standard(id.clone(), at_ms),
         ChangeKind::Issuance,
     )
 }
@@ -110,7 +113,7 @@ fn reauth_flow<S: SessionStore + SessionExpirySeed>(store: &S) -> CaseFuture<'_>
         let id = session_id(TAG_FLOW, 0, 0).ok_or("id")?;
         seed(store, &id).await?;
         if store
-            .assign_session_scope(assign(&id, SessionScope::Standard, 1_100))
+            .assign_session_scope(assign(&id, 1_100))
             .await
             .is_err()
         {
@@ -169,7 +172,7 @@ fn dead_rejected<S: SessionStore + SessionExpirySeed>(store: &S) -> CaseFuture<'
         }
         for id in [&revoked_scoped, &expired_scoped] {
             store
-                .assign_session_scope(assign(id, SessionScope::Standard, 1_100))
+                .assign_session_scope(assign(id, 1_100))
                 .await
                 .map_err(|_| "setup: assign scope failed".to_owned())?;
         }
@@ -200,9 +203,7 @@ fn dead_rejected<S: SessionStore + SessionExpirySeed>(store: &S) -> CaseFuture<'
             if !rejected(&r, Rejection::Expired) {
                 return Err(format!("{name}: reauth not rejected"));
             }
-            let s = store
-                .assign_session_scope(assign(id, SessionScope::Standard, at))
-                .await;
+            let s = store.assign_session_scope(assign(id, at)).await;
             if !rejected(&s, Rejection::Expired) {
                 return Err(format!("{name}: scope not rejected"));
             }
@@ -214,9 +215,12 @@ fn dead_rejected<S: SessionStore + SessionExpirySeed>(store: &S) -> CaseFuture<'
     })
 }
 
-/// AUDB-49・LIFE-29: スコープは一度だけ保存し、同じ値でも上書きを拒否する。復旧と未保存の行の再認証は拒否して
-/// 何も変えない。未保存は `None` と読める（呼び出し側が制限なしと読まない前提の観測）。
-fn scope_once<S: SessionStore + SessionExpirySeed>(store: &S) -> CaseFuture<'_> {
+/// AUDB-49・LIFE-29: スコープは一度だけ保存し、通常の行も復旧の行も上書きを拒否する。復旧と未保存の行の再認証は
+/// 拒否して何も変えない。未保存は `None` と読める（呼び出し側が制限なしと読まない前提の観測）。
+fn scope_once<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore + SessionExpirySeed + SessionRecoveryScopeSeed,
+{
     Box::pin(async move {
         let id = session_id(TAG_SCOPE, 0, 0).ok_or("id")?;
         seed(store, &id).await?;
@@ -229,48 +233,73 @@ fn scope_once<S: SessionStore + SessionExpirySeed>(store: &S) -> CaseFuture<'_> 
         if !rejected(&r, Rejection::Expired) || read(store, &id, 1_160).await? != want(AUTH, None) {
             return Err("unassigned scope: reauth not rejected unchanged".to_owned());
         }
-        let first = SessionScope::RecoveryPasskeyRegistration;
+
+        let recovery = session_id(TAG_SCOPE, 0, 1).ok_or("id")?;
+        seed(store, &recovery).await?;
+        seed_recovery_scope(store, &recovery, 1_170).await?;
+        let kept = want(AUTH, Some(SessionScope::RecoveryPasskeyRegistration));
+        let r = store.assign_session_scope(assign(&recovery, 1_200)).await;
+        if !rejected(&r, Rejection::AlreadyRegistered) {
+            return Err("widen: assign not already_registered".to_owned());
+        }
+        if read(store, &recovery, 1_300).await? != kept {
+            return Err("recovery scope changed by assign".to_owned());
+        }
+        let r = store
+            .record_session_reauthentication(reauth(&recovery, 6_000))
+            .await;
+        if !rejected(&r, Rejection::Expired) {
+            return Err("recovery scope: reauth not rejected".to_owned());
+        }
+        if read(store, &recovery, 6_100).await? != kept {
+            return Err("recovery scope: rejected reauth wrote".to_owned());
+        }
+
         if store
-            .assign_session_scope(assign(&id, first, 1_200))
+            .assign_session_scope(assign(&id, 1_200))
             .await
             .is_err()
         {
             return Err("first assign not ok".to_owned());
         }
-        for (name, scope) in [
-            ("widen", SessionScope::Standard),
-            ("same", SessionScope::RecoveryPasskeyRegistration),
-        ] {
-            let r = store.assign_session_scope(assign(&id, scope, 1_300)).await;
-            if !rejected(&r, Rejection::AlreadyRegistered) {
-                return Err(format!("{name}: second assign not already_registered"));
-            }
+        let r = store.assign_session_scope(assign(&id, 1_300)).await;
+        if !rejected(&r, Rejection::AlreadyRegistered) {
+            return Err("same: second assign not already_registered".to_owned());
         }
-        if read(store, &id, 1_400).await? != want(AUTH, Some(first)) {
+        if read(store, &id, 1_400).await? != want(AUTH, Some(SessionScope::Standard)) {
             return Err("scope changed by second assign".to_owned());
-        }
-        let r = store
-            .record_session_reauthentication(reauth(&id, 6_000))
-            .await;
-        if !rejected(&r, Rejection::Expired) {
-            return Err("recovery scope: reauth not rejected".to_owned());
-        }
-        if read(store, &id, 6_100).await? != want(AUTH, Some(first)) {
-            return Err("recovery scope: rejected reauth wrote".to_owned());
         }
         Ok(())
     })
 }
 
-/// AUDB-49・AUDB-15・AUDB-28: 同時の再認証は全て成功し時刻は最大の値、同時のスコープの保存は成功がちょうど 1 件で
-/// 読み出しはその値。`Retryable`・`Unknown` は不合格にする。
-fn reauth_concurrent<S: SessionStore + SessionExpirySeed>(store: &S) -> CaseFuture<'_> {
+/// 同じ行へ通常のスコープの保存を同時に出し、（成功の件数, `already_registered` の件数）を返す。
+async fn assign_parallel<S: SessionStore>(store: &S, id: &SessionId, at_ms: i64) -> (usize, usize) {
+    let mut futs: Vec<StoreFuture<'_>> = Vec::with_capacity(PARALLEL);
+    for _ in 0..PARALLEL {
+        futs.push(Box::pin(store.assign_session_scope(assign(id, at_ms))));
+    }
+    let results = join_all(futs).await;
+    let ok = results.iter().filter(|r| r.is_ok()).count();
+    let taken = results
+        .iter()
+        .filter(|r| rejected(r, Rejection::AlreadyRegistered))
+        .count();
+    (ok, taken)
+}
+
+/// AUDB-49・AUDB-15・AUDB-28: 同時の再認証は全て成功し時刻は最大の値、未保存の行への同時のスコープの保存は成功が
+/// ちょうど 1 件、復旧の行への同時の保存は全て拒否で値が残る。`Retryable`・`Unknown` は不合格にする。
+fn reauth_concurrent<S>(store: &S) -> CaseFuture<'_>
+where
+    S: SessionStore + SessionExpirySeed + SessionRecoveryScopeSeed,
+{
     Box::pin(async move {
         for attempt in 0..ATTEMPTS {
             let id = session_id(TAG_CONCURRENT, attempt, 0).ok_or("id")?;
             seed(store, &id).await?;
             store
-                .assign_session_scope(assign(&id, SessionScope::Standard, 1_100))
+                .assign_session_scope(assign(&id, 1_100))
                 .await
                 .map_err(|_| format!("attempt {attempt}: setup assign scope failed"))?;
             let mut futs: Vec<StoreFuture<'_>> = Vec::with_capacity(PARALLEL);
@@ -292,34 +321,28 @@ fn reauth_concurrent<S: SessionStore + SessionExpirySeed>(store: &S) -> CaseFutu
 
             let fresh = session_id(TAG_CONCURRENT, attempt, 1).ok_or("id")?;
             seed(store, &fresh).await?;
-            let scopes = [
-                SessionScope::Standard,
-                SessionScope::RecoveryPasskeyRegistration,
-            ];
-            let mut futs: Vec<StoreFuture<'_>> = Vec::with_capacity(PARALLEL);
-            for i in 0..PARALLEL {
-                let scope = scopes[i % 2];
-                futs.push(Box::pin(store.assign_session_scope(assign(
-                    &fresh,
-                    scope,
-                    newest + 1,
-                ))));
-            }
-            let results = join_all(futs).await;
-            let ok = results.iter().filter(|r| r.is_ok()).count();
-            let taken = results
-                .iter()
-                .filter(|r| rejected(r, Rejection::AlreadyRegistered))
-                .count();
+            let (ok, taken) = assign_parallel(store, &fresh, newest + 1).await;
             if ok != 1 || taken != PARALLEL - 1 {
                 return Err(format!(
                     "attempt {attempt}: scope success={ok} already_registered={taken} of {PARALLEL}"
                 ));
             }
-            let winner = results.iter().position(|r| r.is_ok()).ok_or("winner")?;
-            let after = read(store, &fresh, newest + 2).await?;
-            if after != want(AUTH, Some(scopes[winner % 2])) {
-                return Err(format!("attempt {attempt}: scope is not the winner"));
+            if read(store, &fresh, newest + 2).await? != want(AUTH, Some(SessionScope::Standard)) {
+                return Err(format!("attempt {attempt}: scope not stored"));
+            }
+
+            let recovery = session_id(TAG_CONCURRENT, attempt, 2).ok_or("id")?;
+            seed(store, &recovery).await?;
+            seed_recovery_scope(store, &recovery, newest + 1).await?;
+            let (ok, taken) = assign_parallel(store, &recovery, newest + 1).await;
+            if ok != 0 || taken != PARALLEL {
+                return Err(format!(
+                    "attempt {attempt}: recovery success={ok} already_registered={taken} of {PARALLEL}"
+                ));
+            }
+            let kept = want(AUTH, Some(SessionScope::RecoveryPasskeyRegistration));
+            if read(store, &recovery, newest + 2).await? != kept {
+                return Err(format!("attempt {attempt}: recovery scope changed"));
             }
         }
         Ok(())

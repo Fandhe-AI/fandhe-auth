@@ -189,6 +189,8 @@ git grep -nE '^\s*(pub(\([a-z]+\))? )?const [A-Z0-9_]+: *(Duration|u8|u16|u32|u6
 | `outbox_lease` | 組込み先が値を決める（`AUDB-23`） |
 | `external_login_flow_ttl`・`first_passkey_grant_ttl`・`status_probe_interval`・`status_snapshot_max_age` | 2026-10-30 以後に足された項目で、従来の決定に値が無い |
 
+追記（`TASK-618` 2/8）: `ledger_mark_interval` の本体の既定値は 1 分（`AUDB-70`・`D-2026-10-17-25` の (2)）。
+
 ### 13.4 食い違いの一覧（直さず、判定しない）
 
 1. 値の不一致は 0 件（(a) の 14 欄の範囲）。

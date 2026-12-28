@@ -18,7 +18,7 @@ use super::secrecy_scan::{B64, B64URL, base64_with, dumps, hex};
 use super::state_tests::Seq;
 use super::{
     BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, CompleteError,
-    ConnectionId, FlowId, FlowPurpose, PluginId, begin_external_login,
+    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId, begin_external_login,
 };
 use crate::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
@@ -34,7 +34,7 @@ pub(super) struct MapNoncePort {
     seen: Mutex<Vec<SecretString>>,
     fail_protect: AtomicBool,
     protect_calls: AtomicUsize,
-    fail_matches: AtomicBool,
+    pub(super) fail_matches: AtomicBool,
     pub(super) match_calls: AtomicUsize,
 }
 
@@ -282,18 +282,18 @@ fn plg7_nonce_is_only_for_oidc() {
     assert!(!nonce_for_method(ExternalAuthMethod::Saml));
 }
 
-const BINDING: &str = "binding-for-id-token-check";
+pub(super) const BINDING: &str = "binding-for-id-token-check";
 
 /// 結び付けの照合まで通る口の組。同じ口で開始と照合を流す。
-struct Rig {
-    bind: MapPort,
-    nonce: MapNoncePort,
+pub(super) struct Rig {
+    pub(super) bind: MapPort,
+    pub(super) nonce: MapNoncePort,
     cipher: MapCipher,
     seq: Seq,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             bind: MapPort::new(),
             nonce: MapNoncePort::new(),
@@ -302,15 +302,26 @@ impl Rig {
         }
     }
 
-    fn start(&self, flow: &str, plugins: &PluginRegistry) -> BeginOutcome {
+    pub(super) fn start(&self, flow: &str, plugins: &PluginRegistry) -> BeginOutcome {
+        self.start_on(&One, "corp-idp", flow, plugins)
+    }
+
+    /// 接続を選んで開始する。
+    pub(super) fn start_on(
+        &self,
+        connections: &impl ConnectionLookup,
+        connection: &str,
+        flow: &str,
+        plugins: &PluginRegistry,
+    ) -> BeginOutcome {
         let req = BeginRequest::new(
-            ConnectionId::new("corp-idp").unwrap(),
+            ConnectionId::new(connection).unwrap(),
             FlowPurpose::Login,
             BrowserBinding::new(SecretString::new(BINDING.to_string())),
         );
         begin_external_login(
             &req,
-            &One,
+            connections,
             plugins,
             FlowId::new(flow).unwrap(),
             super::flow_ttl_tests::expiry_at(EXP),

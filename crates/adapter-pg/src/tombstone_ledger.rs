@@ -34,12 +34,16 @@ pub(crate) const RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.tombs
     seq bigint NOT NULL CHECK (seq >= 1), \
     kind text NOT NULL, \
     target_kind text NOT NULL, \
-    target_id bytea NOT NULL CHECK (octet_length(target_id) > 0), \
+    target_id bytea CHECK (octet_length(target_id) > 0), \
     actor_kind text, \
     actor_id bytea, \
     at_ms bigint NOT NULL, \
     writer bytea CHECK (octet_length(writer) = 16), \
-    CONSTRAINT tombstone_ledger_records_seq_key UNIQUE (seq))";
+    CONSTRAINT tombstone_ledger_records_seq_key UNIQUE (seq), \
+    CONSTRAINT tombstone_ledger_records_target_check \
+    CHECK ((target_kind = 'none') = (target_id IS NULL)), \
+    CONSTRAINT tombstone_ledger_records_mark_check \
+    CHECK ((kind = 'mark') = (target_kind = 'none')))";
 
 /// 採番と追記の 1 文を持つ専用の関数。定義した主体の権限で動くので、呼ぶ側は表を直接書けなくてよい。
 /// 採番の行のロックは commit まで続くため、commit の順と番号の順がそろう。
@@ -78,7 +82,7 @@ type Columns = (
     i64,
     String,
     String,
-    Vec<u8>,
+    Option<Vec<u8>>,
     Option<String>,
     Option<Vec<u8>>,
     i64,
@@ -90,7 +94,7 @@ struct Row {
     seq: i64,
     kind: String,
     target_kind: String,
-    target_id: Vec<u8>,
+    target_id: Option<Vec<u8>>,
     actor_kind: Option<String>,
     actor_id: Option<Vec<u8>>,
     at_ms: i64,
@@ -126,19 +130,23 @@ fn kind_text(kind: LedgerEntryKind) -> Result<&'static str, StoreError> {
         K::ContactChange => "contact_change",
         K::ConnectionDisable => "connection_disable",
         K::ConnectionReenable => "connection_reenable",
+        K::Mark => "mark",
         // 構築子の無い種類（TODO(#1583)）と、後から足される種類は保存しない。
         _ => return Err(StoreError::Unknown),
     })
 }
 
-fn target_columns(target: &LedgerTarget) -> Result<(&'static str, Vec<u8>), StoreError> {
-    Ok(match target {
-        LedgerTarget::Principal(id) => ("principal", id.as_bytes().to_vec()),
-        LedgerTarget::Credential(id) => ("credential", id.as_bytes().to_vec()),
-        LedgerTarget::SigningKey(id) => ("signing_key", id.as_str().as_bytes().to_vec()),
-        LedgerTarget::Connection(id) => ("connection", id.as_str().as_bytes().to_vec()),
+/// 対象の種別と ID の列。対象なし（印）だけが ID を持たない。
+fn target_columns(target: &LedgerTarget) -> Result<(&'static str, Option<Vec<u8>>), StoreError> {
+    let (kind, id): (_, &[u8]) = match target {
+        LedgerTarget::Principal(id) => ("principal", id.as_bytes()),
+        LedgerTarget::Credential(id) => ("credential", id.as_bytes()),
+        LedgerTarget::SigningKey(id) => ("signing_key", id.as_str().as_bytes()),
+        LedgerTarget::Connection(id) => ("connection", id.as_str().as_bytes()),
+        LedgerTarget::NoTarget => return Ok(("none", None)),
         _ => return Err(StoreError::Unknown),
-    })
+    };
+    Ok((kind, Some(id.to_vec())))
 }
 
 fn actor_columns(actor: &LedgerActor) -> Result<(&'static str, Option<Vec<u8>>), StoreError> {
@@ -152,8 +160,11 @@ fn actor_columns(actor: &LedgerActor) -> Result<(&'static str, Option<Vec<u8>>),
 }
 
 /// 保存した種類と対象から、core の構築子で変更を組み立てる。組の食い違いは拒む。
-fn change_from(kind: &str, target_kind: &str, id: Vec<u8>) -> Option<LedgerChange> {
+fn change_from(kind: &str, target_kind: &str, id: Option<Vec<u8>>) -> Option<LedgerChange> {
     type C = LedgerChange;
+    let Some(id) = id else {
+        return (kind == "mark" && target_kind == "none").then(C::automatic_mark);
+    };
     let principal = |id| PrincipalId::new(id);
     let credential = |id| CredentialId::new(id);
     let connection = |id| ConnectionId::new(String::from_utf8(id).ok()?).ok();
@@ -307,7 +318,7 @@ mod tests {
             seq: 1,
             kind: "principal_deletion".to_owned(),
             target_kind: "principal".to_owned(),
-            target_id: vec![1; 16],
+            target_id: Some(vec![1; 16]),
             actor_kind: Some("principal".to_owned()),
             actor_id: Some(vec![1; 16]),
             at_ms: 7,
@@ -316,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn every_buildable_change_round_trips_with_human_actors() {
+    fn every_buildable_state_change_round_trips_with_human_actors() {
         type C = LedgerChange;
         let c = CredentialId::new(vec![4; 16]).expect("credential");
         let k = SigningKeyId::new("k1".to_owned()).expect("key");
@@ -364,6 +375,25 @@ mod tests {
     }
 
     #[test]
+    fn audb70_mark_round_trips_without_a_target() {
+        let mark = LedgerChange::automatic_mark();
+        let (target_kind, target_id) = target_columns(mark.target()).expect("target");
+        assert_eq!((target_kind, &target_id), ("none", &None));
+        let record = record_from(Row {
+            kind: kind_text(mark.kind()).expect("kind").to_owned(),
+            target_kind: target_kind.to_owned(),
+            target_id,
+            actor_kind: Some("automatic_mark".to_owned()),
+            actor_id: None,
+            ..row()
+        })
+        .expect("record");
+        assert_eq!(record.kind(), LedgerEntryKind::Mark);
+        assert_eq!(record.target(), &LedgerTarget::NoTarget);
+        assert_eq!(record.actor(), Some(&LedgerActor::AutomaticMark));
+    }
+
+    #[test]
     fn missing_and_automatic_actors_are_not_turned_into_people() {
         for (kind, want) in [
             (None, None),
@@ -405,7 +435,26 @@ mod tests {
                 ..row()
             },
             Row {
-                target_id: Vec::new(),
+                target_id: Some(Vec::new()),
+                ..row()
+            },
+            // 対象の無い形は、印と `none` の組だけ。
+            Row {
+                target_id: None,
+                ..row()
+            },
+            Row {
+                kind: text("mark"),
+                target_kind: text("none"),
+                ..row()
+            },
+            Row {
+                kind: text("mark"),
+                ..row()
+            },
+            Row {
+                target_kind: text("none"),
+                target_id: None,
                 ..row()
             },
             Row {
@@ -435,13 +484,13 @@ mod tests {
             Row {
                 kind: text("signing_key_retirement"),
                 target_kind: text("signing_key"),
-                target_id: vec![0xff],
+                target_id: Some(vec![0xff]),
                 ..row()
             },
             Row {
                 kind: text("connection_disable"),
                 target_kind: text("connection"),
-                target_id: vec![0xff],
+                target_id: Some(vec![0xff]),
                 ..row()
             },
         ];

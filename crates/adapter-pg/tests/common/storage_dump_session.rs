@@ -12,7 +12,7 @@ use fandhe_auth_adapter_pg::{PgRevocationStore, PgSessionStore};
 use fandhe_auth_core::db_contract::{
     ChangeKind, PresentedSession, PrincipalId, PrincipalSessionsRevocation, Recorded, Rejection,
     RevocationStore, SessionLineageId, SessionReauthentication, SessionRecord, SessionRevocation,
-    SessionScope, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
+    SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
 };
 use fandhe_auth_it_harness::scan_registry::{RegistryKind, StageLabel, ValueRegistry};
 use fandhe_auth_secret::SecretString;
@@ -114,8 +114,7 @@ pub async fn run_sessions(pool: &PgPool) -> SessionRun {
             0 => {
                 assert_eq!(store.touch_session(&id, CREATED + 2).await, Ok(()));
                 // LIFE-29: 再認証は通常のスコープの行だけを書く。
-                let scope =
-                    SessionScopeAssignment::new(id.clone(), SessionScope::Standard, CREATED + 2);
+                let scope = SessionScopeAssignment::standard(id.clone(), CREATED + 2);
                 let r = store
                     .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
                     .await;

@@ -24,7 +24,7 @@
 //! assert_eq!(c.max_partition(), Some(Duration::from_secs(60)));
 //! assert_eq!(c.first_passkey_grant_ttl(), None);
 //! ```
-//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 32 欄すべてを書き、落ちる理由を欄の非公開（E0451）
+//! 欄は非公開で構造体リテラルから作れない。次の `compile_fail` は 35 欄すべてを書き、落ちる理由を欄の非公開（E0451）
 //! だけにしてある。ただし誤りの番号は照合されず、別の理由の誤りでも通る弱い確認なので、欄の名前・型を変えたらこの例も直す。
 //! ```compile_fail
 //! use fandhe_auth_core::auth_config::AuthConfig;
@@ -62,6 +62,9 @@
 //!     device_poll_interval: std::time::Duration::ZERO,
 //!     api_key_default_lifetime: std::time::Duration::ZERO,
 //!     api_key_max_lifetime: std::time::Duration::ZERO,
+//!     phone_only_invitation: fandhe_auth_core::db_contract::PhoneOnlyInvitation::Reject,
+//!     ledger_mark_interval: std::time::Duration::ZERO,
+//!     invitation_ttl: std::time::Duration::ZERO,
 //! };
 //! ```
 //! 検査を通った [`ValidConfig`] は [`AuthConfig::validate`] でしか作れない（`HOST-17`）。
@@ -102,6 +105,7 @@ use std::time::Duration;
 
 use crate::api_key::{API_KEY_LIFETIME_LIMIT, DEFAULT_API_KEY_LIFETIME};
 use crate::clock_offset::TSkew;
+use crate::db_contract::PhoneOnlyInvitation;
 
 pub use validate::{ConfigError, ConfigErrorKind, ValidConfig};
 
@@ -168,6 +172,16 @@ const DEFAULT_DEVICE_CODE_EXPIRES_IN: Duration = Duration::from_secs(600);
 /// 端末認可の `interval`。下限でもある（同上）。
 const DEFAULT_DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
+/// 新しい本人への招待の有効期間の既定値（24 時間。`LIFE-17`）。再招待と bootstrap には使わない。
+pub(crate) const DEFAULT_INVITATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// 同じ有効期間の上限（7 日。ちょうどは受ける）。既定値より長い側も受ける（`D-2026-12-28-1` の (3)(l)）。
+pub(crate) const MAX_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// 台帳の印の周期の既定値で、今は上限でもある（1 分。`AUDB-70`・`D-2026-10-17-25` の (2)）。
+///
+/// 初期値で、本番の開始から 3 か月の後に見直す。
+const DEFAULT_LEDGER_MARK_INTERVAL: Duration = Duration::from_secs(60);
+
 /// 本体の設定（仮称）。組込み先が起動時に値を入れ、[`AuthConfig::validate`] で検査する。
 ///
 /// 欄は非公開で、`#[non_exhaustive]` は付けない（`LIB-22` が付けない型に求める理由）。
@@ -208,6 +222,9 @@ pub struct AuthConfig {
     device_poll_interval: Duration,
     api_key_default_lifetime: Duration,
     api_key_max_lifetime: Duration,
+    phone_only_invitation: PhoneOnlyInvitation,
+    ledger_mark_interval: Duration,
+    invitation_ttl: Duration,
 }
 
 impl AuthConfig {
@@ -215,7 +232,8 @@ impl AuthConfig {
     /// T_skew の初期値、認証セッションの絶対期限は 24 時間、無操作の期限は 1 時間、T_touch は 1 分、再認証の窓と
     /// passkey の state は 5 分、保留の認可要求は 10 分、時計のずれの許容は T_skew の初期値。件数は保留の認可要求が
     /// 60,000、送信元ごとが 1,000、コードの失敗が 5 回。国の保持は 30 日、認可コードは 60 秒、RP の鍵の継続利用は
-    /// 1 時間、届けるコードは 10 分、端末認可の期限と間隔は 600 秒と 5 秒、API Key は 30 日と 366 日。他の 8 欄は未設定
+    /// 1 時間、届けるコードは 10 分、端末認可の期限と間隔は 600 秒と 5 秒、API Key は 30 日と 366 日、台帳の印の周期は 1 分。
+    /// 新しい本人への招待の有効期間は 24 時間。電話番号だけの招待は拒否。他の 8 欄は未設定
     /// （`RVPG-30`・`HOST-19`・`IDLK-22`・`RVPG-62`・`PLG-4`・`AUDB-23`・`CLM-20`・`OCL-25`）。
     #[must_use]
     pub fn new() -> Self {
@@ -252,7 +270,37 @@ impl AuthConfig {
             device_poll_interval: DEFAULT_DEVICE_POLL_INTERVAL,
             api_key_default_lifetime: DEFAULT_API_KEY_LIFETIME,
             api_key_max_lifetime: API_KEY_LIFETIME_LIMIT,
+            phone_only_invitation: PhoneOnlyInvitation::Reject,
+            ledger_mark_interval: DEFAULT_LEDGER_MARK_INTERVAL,
+            invitation_ttl: DEFAULT_INVITATION_TTL,
         }
+    }
+
+    /// 電話番号だけの招待を許すかを設定する。既定は拒否（`D-2026-12-27-2` の (3)(e)）。
+    ///
+    /// `Allow` は SMS の確認コードを有効にすることではない（`AMTH-28`〜`AMTH-32`）。
+    /// SMS を使わない構成で許すと、招待された本人は復旧できない。
+    #[must_use]
+    pub fn with_phone_only_invitation(mut self, value: PhoneOnlyInvitation) -> Self {
+        self.phone_only_invitation = value;
+        self
+    }
+
+    /// 新しい本人への招待の有効期間（`LIFE-17`）を設定する。既定は 24 時間、上限は 7 日。
+    ///
+    /// - この関数では拒否しない。7 日を超える値と、ミリ秒で 0 になる値は [`AuthConfig::validate`] が拒否する。
+    /// - 再招待と bootstrap には使わない。
+    /// - 延ばすほど、招待の値が漏れたときに使える期間が広がる（管理者の招待も同じ上限）。
+    #[must_use]
+    pub fn with_invitation_ttl(mut self, value: Duration) -> Self {
+        self.invitation_ttl = value;
+        self
+    }
+
+    /// 新しい本人への招待の有効期間（[`AuthConfig::with_invitation_ttl`]）。
+    #[must_use]
+    pub fn invitation_ttl(&self) -> Duration {
+        self.invitation_ttl
     }
 
     /// 再送の打ち切りの時間 R を設定する（`RVPG-30`）。長くすると識別子を持つ期間も延びる（`D-2026-12-08-7`）。
@@ -371,6 +419,16 @@ impl AuthConfig {
     #[must_use]
     pub fn with_session_touch_interval(mut self, value: Duration) -> Self {
         self.session_touch_interval = value;
+        self
+    }
+
+    /// 台帳の印を追記する周期（`AUDB-70`・`ORST-21`）を設定する。上限は 1 分。
+    ///
+    /// 本体は周期を回さない。周期ごとに印を追記するのは組込み先の担当だが、追記の公開の入口はまだ無く、
+    /// この値を設定しても印は追記されない。
+    #[must_use]
+    pub fn with_ledger_mark_interval(mut self, value: Duration) -> Self {
+        self.ledger_mark_interval = value;
         self
     }
 
@@ -506,6 +564,12 @@ impl AuthConfig {
         self
     }
 
+    /// 電話番号だけの招待の扱い。
+    #[must_use]
+    pub fn phone_only_invitation(&self) -> PhoneOnlyInvitation {
+        self.phone_only_invitation
+    }
+
     /// 再送の打ち切りの時間 R。
     #[must_use]
     pub fn notice_retry_cutoff(&self) -> Duration {
@@ -595,6 +659,12 @@ impl AuthConfig {
     #[must_use]
     pub fn session_touch_interval(&self) -> Duration {
         self.session_touch_interval
+    }
+
+    /// 台帳の印を追記する周期。
+    #[must_use]
+    pub fn ledger_mark_interval(&self) -> Duration {
+        self.ledger_mark_interval
     }
 
     /// 重要な操作の再認証の窓 W（承認の窓と同じ）。

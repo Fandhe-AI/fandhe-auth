@@ -2,6 +2,8 @@
 //! 失効の前後を比べる契約ケース（TASK-232 1/4・2/4・3/4。SESS-30）と、持ち主のスコープと回転の契約ケース（LIFE-29）を PostgreSQL 参照実装に流す。
 //! Docker が要るので `#[ignore]`。参照実装での合格で、組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
+mod common;
+
 use fandhe_auth_adapter_pg::{
     PgAuthCodeStore, PgRevocationStore, PgSessionStore, PgTokenStore, install_auth_code_schema,
     install_session_schema, install_token_schema,
@@ -76,6 +78,12 @@ impl SessionValueHashSource for Store {
         let mut out = [0u8; 32];
         out.copy_from_slice(digest.as_ref());
         SessionValueHash::new(out)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for Store {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        common::recovery_scope::seed_recovery_scope(&self.pool, session).await
     }
 }
 

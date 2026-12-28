@@ -63,7 +63,8 @@ fn session(fx: &RecoveryFlowFixture) -> Option<SessionId> {
     SessionId::new(runtime_hex(fx.case, fx.attempt, 0xA1))
 }
 
-/// 開始の成功の事後条件（使用済み +1・未使用 -1・復旧セッション +1）の違反を項目名で返す。
+/// 開始の成功の事後条件（使用済み +1・未使用 -1・復旧セッション +1・変更の記録が増える）の違反を項目名で返す。
+/// 記録の件数は種別の扱いが未決なので固定しない（HOST-11）。
 pub(super) fn started_state(
     before: &RecoveryObservation,
     after: &RecoveryObservation,
@@ -77,6 +78,9 @@ pub(super) fn started_state(
     }
     if after.active_recovery_sessions != before.active_recovery_sessions + 1 {
         bad.push("active_recovery_sessions");
+    }
+    if after.records <= before.records {
+        bad.push("records");
     }
     bad
 }
