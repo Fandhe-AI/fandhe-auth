@@ -108,8 +108,11 @@
 | --- | --- | --- | --- | --- |
 | token（`agent_reuse_cases`） | 再利用の検知で登録を失効させない | `AUDB-55/reuse-registration` | 計画 | #5236 |
 | token（`agent_reuse_injection_cases`） | 再利用の処理を別々に commit する | `AUDB-55/reuse-injection` | 計画 | #5236 |
+| token（`agent_reuse_cases` の残り） | 同じ登録の別の系列を失効させない、2 回目の再提示で通知を重ねる、登録の無い系列で他の登録まで失効させる、系列だけ失効済みのときに登録を失効させない | `AUDB-55/reuse-sibling-lineage`・`AUDB-55/reuse-idempotent`・`AUDB-55/reuse-unowned`・`AUDB-55/reuse-lineage-only-revoked` | 計画 | #5236 |
 | identity_link（`boundary_cases`） | 連結の変更の記録を別の単位で書く | `AUDB-74/link-record-same-unit` | 計画 | #5236 |
 | identity_link（`unlink_boundary_cases`） | 解除の変更の記録を別の単位で書く | `AUDB-74/unlink-record-same-unit` | 計画 | #5236 |
+
+`AUDB-55` は再利用の検知で登録と系列を一緒に失効させる安全の条件で、上の行に変異ができるまで、この 2 表の検知力は確かめられていない。
 
 ## PostgreSQL 参照実装の側（`A/`）
 

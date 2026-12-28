@@ -26,8 +26,8 @@
 | OAuth | `DeclaresResponseType`・`DeclaresScope`・`DeclaresMethod` | 予約された引数を宣言する | `PLG-39/reauthentication` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
 | OAuth | `PlainEndpoint` | 認可の宛先が違う | `PLG-6/exchange` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
 | OIDC・OAuth | `Url`（`Param::Method`） | S256 の指定を落とす・変える | `PLG-6/pkce`・`PLG-6/exchange` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
-| SAML | `Destination` を検査しない | 宛先の違う応答を受ける | ケースが 0 件 | 無し | 計画 | #5237（`TASK-745`・#5757） |
-| SAML | 署名した要素と別の要素を読む | 署名の対象外から識別子を読む | ケースが 0 件 | 無し | 計画 | #5237（`TASK-745`・#5757） |
+| SAML | `Destination` を検査しない | 宛先の違う応答を受ける | ケースが 0 件 | 無し | 計画 | #5237（`TASK-745`・#5757（ケース）・#5758（変異）） |
+| SAML | 署名した要素と別の要素を読む | 署名の対象外から識別子を読む | ケースが 0 件 | 無し | 計画 | #5237（`TASK-745`・#5757（ケース）・#5758（変異）） |
 | 共通 | `state` を消費しない | 同じ `state` を 2 回使える | 開始と完了の入口が crate の外に無い | `C/external_login/flow_store_contract_tests.rs` 側で `NoConsumedMark` | 当てられない（公開の契約テストから。追跡 #7788。#7168 は閉じている） | #5237 |
 
 ## 依存ポートの契約
@@ -86,11 +86,12 @@
 
 | 項目 | 内容 |
 | --- | --- |
-| SAML の組 | 契約テストのケースが 0 件（`EMPTY_TABLES`）。上の 2 行は計画だけ。追跡は `TASK-745`・#5757 |
-| `rate_limit` | ケースが 0 件で、変異を当てる契約テストが無い（当てられない）。置き場が組込み先へ動く予定で、今の行は有効なまま。`M24-1` は番号で引ける試験が無い |
+| SAML の組 | 契約テストのケースが 0 件（`EMPTY_TABLES`）。上の 2 行は計画だけ。追跡は `TASK-745`・#5757（ケース）・#5758（変異） |
+| `rate_limit` | ケースが 0 件のため、今は変異を当てられない。`AUDB-27` は有効な安全の条件で、その検知力は確かめられていない。ケースは #809、変異（`M24-1`）は #810（`TASK-603`。どちらも `hold:boundary` で保留中）が受ける。置き場が組込み先へ動く予定でも、受け先の確認の記録までは今の行が有効 |
 | `EMPTY_TABLES` の残り（audit・revocation・session・token の `cases`） | その表にケースは無いが、同じ契約の別の表に変異がある |
-| spec の変異 ID で、番号で引ける試験が無いもの | `M18-1`・`M19-1`・`M20-1`・`M20-2`・`M20-3`・`M21-1`・`M21-3`・`M24-1`・`M25-2`・`M26-1`（`task-632-sql-embed.md`）。計画として扱い、受ける段と TASK の割り当ては人の確認待ち |
+| spec の変異 ID で、番号で引ける試験が無いもの | `M18-1`・`M19-1`・`M20-1`・`M20-2`・`M20-3`・`M21-1`・`M21-3`・`M24-1`・`M25-2`・`M26-1`（`task-632-sql-embed.md`）。計画として扱い、受ける段と TASK の割り当ては人の確認待ち。関係する TASK は `task-585-atomic-ops.md` の表にある（例: `M25-2` は `TASK-504`・`TASK-506`、`M18-1`・`M19-1` は `TASK-566`）。割り当てが決まるまで、これらの形は検知できていない前提で読む |
 | 表の単位の欠け | `token::agent_reuse_cases`・`token::agent_reuse_injection_cases` と、変更の記録を同じ単位で書くことを見る 2 ケースは、変異が見当たらない（[`t718-mutations-fakes.md`](./t718-mutations-fakes.md) の「計画の行」） |
+| 検知しないと分かっている形 | 契約テストのコメントに書かれた形（例: `session/rotate.rs` の、本体の確定の後に発行の記録だけを別に書く実装。`invitation/issue.rs`・`credential/additional.rs`・`recovery_code/acting_session.rs`・`session/own_revoke.rs` の、口を正しい位置に挟まない実装）。ここは見つけた分で全数ではない。一覧にするのは #5239 |
 | 上の一覧の範囲 | core の表は見つけた分で、全数ではない |
 
 ## 検証の記録
