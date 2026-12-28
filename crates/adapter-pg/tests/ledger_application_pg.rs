@@ -2,6 +2,7 @@
 //! 台帳用と業務用は同じインスタンスの別のデータベースで、保存先の分離の証明にならない。
 //! 合格は組込み先の合格に数えず、AUDB-68 の確定にならない（ACPT-7）。出力は件数・番号・SQLSTATE と固定の名前だけで、ID・DB の誤りの文を出さない（SECR-23）。
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
@@ -979,4 +980,108 @@ async fn audb70_reapply_never_counts_an_invalid_mark() {
     // 続く正しい印だけが記録され、番号は越えない。
     assert_eq!(number(&env.admin, APPLIED_COUNT).await, 1);
     assert_eq!(number(&env.admin, STATE_ROWS).await, 0);
+}
+
+/// 適用した番号の記録（`a:`）を除いた状態の行。比較にだけ使い、出力しない。
+async fn state_rows(pool: &PgPool) -> BTreeSet<String> {
+    text(pool, SNAPSHOT)
+        .await
+        .split(';')
+        .filter(|row| !row.is_empty() && !row.starts_with("a:"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `before` との対称差の件数。
+async fn changed_rows(pool: &PgPool, before: &BTreeSet<String>) -> usize {
+    before.symmetric_difference(&state_rows(pool).await).count()
+}
+
+/// 印が触れない表の行数の合計。
+const UNTOUCHED_ROWS: &str = "SELECT (SELECT count(*) FROM outbox_notices) \
+    + (SELECT count(*) FROM session_token_clients) \
+    + (SELECT count(*) FROM agent_registrations) \
+    + (SELECT count(*) FROM revocation_change_records) \
+    + (SELECT count(*) FROM revocation_notice_targets) \
+    + (SELECT count(*) FROM refresh_lineage_owners)";
+
+async fn append_by(ledger: &PgTombstoneLedger, change: LedgerChange, actor: LedgerActor) {
+    let entry = NewLedgerEntry::new(change, actor, 1, LedgerWriterId::new([7; 16])).expect("entry");
+    ledger.append_ledger_entry(&entry).await.expect("append");
+}
+
+async fn read_after(ledger: &PgTombstoneLedger, after: Option<LedgerSeq>) -> Vec<LedgerRecord> {
+    let limit = NonZeroU32::new(100).expect("limit");
+    ledger
+        .read_ledger_records_after(after, limit)
+        .await
+        .expect("read")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_reapplying_marks_changes_no_target() {
+    let env = env().await;
+    let (_, ledger_db) = database(&env, "CREATE DATABASE ledger_side", "ledger_side").await;
+    sql_ok("ledger", install_tombstone_ledger_schema(&ledger_db).await);
+    prepare(&env.admin).await;
+    let ledger = PgTombstoneLedger::new(ledger_db);
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    for change in ten_changes() {
+        append_by(&ledger, change, LedgerActor::Principal(principal())).await;
+    }
+    replay(&ledger, &store, 100).await;
+    assert_eq!(applied(&store).await, 10);
+
+    let state = state_rows(&env.admin).await;
+    for prefix in ["c:", "p:", "k:", "n:", "r:"] {
+        assert!(state.iter().any(|row| row.starts_with(prefix)), "{prefix}");
+    }
+    let untouched = number(&env.admin, UNTOUCHED_ROWS).await;
+
+    for _ in 0..5 {
+        let change = LedgerChange::automatic_mark();
+        append_by(&ledger, change, LedgerActor::AutomaticMark).await;
+    }
+    let after = LedgerSeq::new(10);
+    let marks = read_after(&ledger, after).await;
+    let history = read_after(&ledger, None).await;
+    assert_eq!((marks.len(), history.len()), (5, 15));
+
+    let mut reached = 10;
+    for (from, records) in [
+        (after, &marks[..2]),
+        (after, &marks[..]),
+        (after, &marks[..]),
+        (after, &marks[..1]),
+        (None, &history[..]),
+    ] {
+        let batch = LedgerReapplyBatch::new(from, records.to_vec()).expect("batch");
+        apply_all(&store, &batch).await;
+        let now = applied(&store).await;
+        assert!(now >= reached, "applied seq went back");
+        reached = now;
+        assert_eq!(changed_rows(&env.admin, &state).await, 0);
+    }
+    let last = ledger.last_ledger_seq().await.expect("last");
+    assert_eq!(Some(reached), last.map(LedgerSeq::get));
+    assert_eq!(number(&env.admin, APPLIED_COUNT).await, 15);
+
+    let change = LedgerChange::automatic_mark();
+    append_by(&ledger, change, LedgerActor::AutomaticMark).await;
+    let next = read_after(&ledger, last).await;
+    let [next] = &next[..] else {
+        panic!("one mark expected")
+    };
+    store.apply_ledger_mark(next).await.expect("mark");
+    assert_eq!(applied(&store).await, next.seq().get());
+    assert_eq!(changed_rows(&env.admin, &state).await, 0);
+    assert_eq!(number(&env.admin, UNTOUCHED_ROWS).await, untouched);
+
+    // 陽性対照: 状態を変える記録は、この比較で見える。
+    let suspend = LedgerChange::principal_suspension(principal());
+    append_by(&ledger, suspend, LedgerActor::Principal(principal())).await;
+    replay(&ledger, &store, 100).await;
+    let changed = changed_rows(&env.admin, &state).await;
+    assert!(changed > 0, "the comparison sees no change");
 }

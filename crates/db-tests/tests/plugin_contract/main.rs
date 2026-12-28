@@ -56,9 +56,19 @@ fn three_calls() -> Shape {
     }
 }
 
+/// `items` を並べて流す。長い試験が 1 本で残ると、全体の終わりが遅れる。
+fn each_at_once<T: Sync>(items: &[T], check: impl Fn(&T) + Sync) {
+    let check = &check;
+    std::thread::scope(|scope| {
+        for chunk in items.chunks(items.len().div_ceil(4).max(1)) {
+            scope.spawn(move || chunk.iter().for_each(check));
+        }
+    });
+}
+
 /// 合格するはずの作りを流して、不合格が無いことを見る。
 fn passes(method: ExternalAuthMethod, shapes: &[Shape]) {
-    for &shape in shapes {
+    each_at_once(shapes, |&shape| {
         let make = || Mock::new(method, Mode::Honest, shape);
         let report = block_on(suite::plugin_report("mock", make));
         assert_eq!(
@@ -75,7 +85,7 @@ fn passes(method: ExternalAuthMethod, shapes: &[Shape]) {
         assert_eq!(report.contract_version(), PluginContractVersion::CURRENT);
         // db-tests の版の定数が workspace の版からずれないこと。
         assert_eq!(report.core_version(), env!("CARGO_PKG_VERSION"));
-    }
+    });
 }
 
 /// 1 回・2 回の通信と、client secret の送り方。
@@ -653,7 +663,7 @@ fn mutants_that_keep_keys_past_the_expiry_fail() {
             }
         }
     }
-    for shape in shapes {
+    each_at_once(&shapes, |&shape| {
         for check in [Check::KeysNeverExpire, Check::KeysExpireAfterLastUse] {
             // 鍵の一覧を別に取らない形には、延びる期限が無い。
             if !shape.two_calls && check == Check::KeysExpireAfterLastUse {
@@ -667,7 +677,7 @@ fn mutants_that_keep_keys_past_the_expiry_fail() {
                 "{shape:?} {check:?}"
             );
         }
-    }
+    });
 }
 
 /// 鍵の入れ替えを応答に出さない `encode` は、期限の確認が効かないので合格させない。
@@ -744,8 +754,8 @@ fn mutants_that_skip_the_signature_on_any_key_path_fail() {
             "accepted: another nonce after a key rotation [",
         ),
     ];
-    let mut applied = [0; 6];
-    for shape in shapes {
+    let applied: [AtomicUsize; 6] = Default::default();
+    each_at_once(&shapes, |&shape| {
         let holds = shape.keys != Keys::Each;
         for (index, (check, _, expected)) in paths.into_iter().enumerate() {
             let has_path = match check {
@@ -756,13 +766,14 @@ fn mutants_that_skip_the_signature_on_any_key_path_fail() {
             if !has_path {
                 continue;
             }
-            applied[index] += 1;
+            applied[index].fetch_add(1, Ordering::Relaxed);
             let mode = Mode::Skip(check, When::Always);
             let found = failure_of(ExternalAuthMethod::Oidc, mode, shape, table::SIGNATURE);
             let reason = found.unwrap_or_default();
             assert!(reason.starts_with(expected), "{shape:?} {check:?} {reason}");
         }
-    }
+    });
+    let applied = applied.map(AtomicUsize::into_inner);
     assert_eq!(applied, paths.map(|(_, count, _)| count));
 }
 
