@@ -12,7 +12,7 @@
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerApplicationStore` に、台帳で確定した欠番を済みと記録する `settle_ledger_gaps` と、actor の規則を満たさない記録を「適用しない」と記録する `decline_ledger_entry` を必須の操作として足した（既定の実装は無い。`TASK-618` 追記・`AUDB-70`・#8145）。証拠の型 `LedgerGaps`・`DeclinedLedgerEntry` と誤りの型 `LedgerEvidenceError` を足した。本体はこの 2 操作を呼ばない。「適用しない」を使ってよい条件は未決。PostgreSQL の参照実装（試験専用）の `ledger_applied_records` に区分の列を足した。表の定義は初期化の SQL だけで、既存の表は変えない。名前は仮称で人の確認待ち。
   移行: この trait を実装する型は 2 操作を足す。どちらも番号の区分の記録と番号の前進を 1 つのトランザクションにし、未適用の記録を越えず、状態を変えない。別の区分で記録済みの番号は何も書かず `Err`。欠番か「適用しない」で済みにした番号に適用すべき記録が来たら、再適用・印・通常の操作は `Err` にする。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、欠番と「適用しない」記録のケースを 5 件足して 14 件にした（`TASK-618` 追記・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
-  移行: 後ろに記録の無い番号や未適用の記録を越える実装、欠番・「適用しない」の番号に来た適用すべき記録を黙って飛ばす実装は不合格になる。
+  移行: 後ろに記録の無い番号や未適用の記録を越える実装、欠番・「適用しない」の番号に来た適用すべき記録を黙って飛ばす実装、別の区分か別の書き手の ID で記録済みの番号を受ける（または一部を書いてから拒む）実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::tombstone_ledger::cases` に `AUDB-70/mark-seq-increases` を足して 5 件に、`contract::ledger_application::cases` に `AUDB-70/reapply-marks-changes-nothing` を足して 9 件にした（`TASK-618` 3/8・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 印の追記で番号を増やさない実装、印を actor なしで保存する実装、印の適用や再適用で接続の状態を変える・適用済みの番号を戻す実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、台帳の印を追記する周期の欄 `ledger_mark_interval`（既定 1 分。1 分を超える値と 0 は拒否。`with_ledger_mark_interval`）を足した（`TASK-618` 2/8・`AUDB-70`）。本体は周期を回さない。

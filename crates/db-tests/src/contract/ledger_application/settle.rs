@@ -27,6 +27,8 @@ struct Altered<'a, S> {
     inner: &'a S,
     hidden: Vec<LedgerSeq>,
     stripped: Option<LedgerSeq>,
+    /// actor を外した記録の書き手を差し替える。`None` は元のまま。
+    rewritten: Option<LedgerWriterId>,
 }
 
 impl<S: TombstoneLedger> TombstoneLedger for Altered<'_, S> {
@@ -49,7 +51,8 @@ impl<S: TombstoneLedger> TombstoneLedger for Altered<'_, S> {
             .filter(|r| !self.hidden.contains(&r.seq()))
             .map(|r| {
                 if Some(r.seq()) == self.stripped {
-                    without_actor(&r)
+                    let writer = self.rewritten.or(r.writer());
+                    altered(&r, change_of(&r), None, writer)
                 } else {
                     r
                 }
@@ -116,14 +119,9 @@ async fn decline<S: LedgerApplicationStore>(
     store: &S,
     entry: &DeclinedLedgerEntry,
 ) -> Result<(), String> {
-    let mut result = Err(StoreError::Retryable);
-    for _ in 0..RETRIES {
-        result = store.decline_ledger_entry(entry).await;
-        if result != Err(StoreError::Retryable) {
-            break;
-        }
-    }
-    result.map_err(|_| "declined: recording failed".to_owned())
+    decline_once(store, entry)
+        .await
+        .map_err(|_| "declined: recording failed".to_owned())
 }
 
 /// 適用すべき記録を再適用に渡すと、`Retryable` でない誤りになる。
@@ -145,6 +143,43 @@ async fn expect_refused<S: LedgerApplicationStore>(
     Err(format!("{ctx}: reapply retries exhausted"))
 }
 
+/// 記録済みの番号と食い違う操作は `Retryable` でない誤りになる。
+fn expect_conflict(result: Result<(), StoreError>, ctx: &str) -> Result<(), String> {
+    match result {
+        Err(StoreError::Retryable) => Err(format!("{ctx}: retries exhausted")),
+        Err(_) => Ok(()),
+        Ok(()) => Err(format!("{ctx}: accepted")),
+    }
+}
+
+async fn settle_once<S: LedgerApplicationStore>(
+    store: &S,
+    gaps: &LedgerGaps,
+) -> Result<(), StoreError> {
+    let mut result = Err(StoreError::Retryable);
+    for _ in 0..RETRIES {
+        result = store.settle_ledger_gaps(gaps).await;
+        if result != Err(StoreError::Retryable) {
+            break;
+        }
+    }
+    result
+}
+
+async fn decline_once<S: LedgerApplicationStore>(
+    store: &S,
+    entry: &DeclinedLedgerEntry,
+) -> Result<(), StoreError> {
+    let mut result = Err(StoreError::Retryable);
+    for _ in 0..RETRIES {
+        result = store.decline_ledger_entry(entry).await;
+        if result != Err(StoreError::Retryable) {
+            break;
+        }
+    }
+    result
+}
+
 /// `seq` の 1 つ手前の番号。
 fn before(seq: LedgerSeq) -> Option<LedgerSeq> {
     LedgerSeq::new(seq.get() - 1)
@@ -155,6 +190,7 @@ fn marks<const N: usize>() -> [LedgerChange; N] {
 }
 
 /// AUDB-70: 後ろに記録が無い番号は欠番にせず、後ろに記録が来た後は欠番を越えて進む。
+/// 適用済みの番号を含む欠番は、何も書かずに拒む。
 pub(super) fn gaps_after_confirmation<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -165,6 +201,7 @@ pub(super) fn gaps_after_confirmation<S: TombstoneLedger + LedgerApplicationStor
             inner: store,
             hidden: vec![hidden.seq()],
             stripped: None,
+            rewritten: None,
         };
         if settle(&view, store, base).await? != 0 {
             return Err("a number after the last record was confirmed".to_owned());
@@ -179,7 +216,40 @@ pub(super) fn gaps_after_confirmation<S: TombstoneLedger + LedgerApplicationStor
             .map_err(|_| "the mark after the gap was refused".to_owned())?;
         expect_number(store, Some(last.seq()), "the mark after the gap").await?;
         settle(&view, store, base).await?;
-        expect_number(store, Some(last.seq()), "settled again").await
+        expect_number(store, Some(last.seq()), "settled again").await?;
+
+        // 適用済みの番号と未記録の番号を、まとめて欠番にする。
+        let after = Some(last.seq());
+        let [done, fresh, tail] = appended(store, after, marks()).await?;
+        try_mark(store, &done)
+            .await
+            .map_err(|_| "the mark before the conflict was refused".to_owned())?;
+        let reached = applied(store).await?;
+        let view = Altered {
+            inner: store,
+            hidden: vec![done.seq(), fresh.seq()],
+            stripped: None,
+            rewritten: None,
+        };
+        let limit = NonZeroU32::new(PAGE).ok_or("page size")?;
+        let gaps = LedgerGaps::from_ledger(&view, after, limit)
+            .await
+            .map_err(|_| "gaps: the ledger read was not confirmed".to_owned())?;
+        expect_conflict(
+            settle_once(store, &gaps).await,
+            "a gap over an applied record",
+        )?;
+        expect_number(store, reached, "refused gaps").await?;
+        for record in [&done, &fresh] {
+            try_mark(store, record)
+                .await
+                .map_err(|_| "a number of the refused gaps was written".to_owned())?;
+        }
+        settle(store, store, after).await?;
+        try_mark(store, &tail)
+            .await
+            .map_err(|_| "the last mark was refused".to_owned())?;
+        expect_number(store, Some(tail.seq()), "after the refused gaps").await
     })
 }
 
@@ -201,6 +271,7 @@ pub(super) fn gaps_never_cross<S: TombstoneLedger + LedgerApplicationStore>(
             inner: store,
             hidden: vec![first.seq(), second.seq()],
             stripped: None,
+            rewritten: None,
         };
         settle(&view, store, base).await?;
         let stopped = before(disable.seq());
@@ -232,6 +303,7 @@ pub(super) fn gap_refuses_late_record<S: TombstoneLedger + LedgerApplicationStor
             inner: store,
             hidden: vec![hidden.seq()],
             stripped: None,
+            rewritten: None,
         };
         settle(&view, store, base).await?;
         try_mark(store, &last)
@@ -259,6 +331,7 @@ pub(super) fn gap_refuses_late_record<S: TombstoneLedger + LedgerApplicationStor
 }
 
 /// AUDB-70: actor の無い記録は「適用しない」と記録するまで越えず、記録しても状態を変えず、未適用は越えない。
+/// 適用済みの番号と、別の書き手で記録済みの番号は拒む。
 pub(super) fn declined_only_after_confirmation<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
 ) -> CaseFuture<'_> {
@@ -281,6 +354,7 @@ pub(super) fn declined_only_after_confirmation<S: TombstoneLedger + LedgerApplic
             inner: store,
             hidden: Vec::new(),
             stripped: Some(target.seq()),
+            rewritten: None,
         };
         settle(store, store, after).await?;
         let stopped = before(target.seq());
@@ -303,6 +377,26 @@ pub(super) fn declined_only_after_confirmation<S: TombstoneLedger + LedgerApplic
             decline(store, &entry).await?;
             expect_number(store, Some(mark.seq()), ctx).await?;
         }
+        let [seeded] = &seed;
+        let other = Some(LedgerWriterId::new([0x62; 16]));
+        for (seq, rewritten, ctx) in [
+            (seeded.seq(), None, "declining an applied record"),
+            (target.seq(), other, "declining by another writer"),
+        ] {
+            let view = Altered {
+                inner: store,
+                hidden: Vec::new(),
+                stripped: Some(seq),
+                rewritten,
+            };
+            let conflicting = confirm(&view, seq)
+                .await?
+                .ok_or("the record without an actor was not declinable")?;
+            expect_conflict(decline_once(store, &conflicting).await, ctx)?;
+            expect_number(store, Some(mark.seq()), ctx).await?;
+        }
+        // 拒んだ後も、区分と書き手は元のまま。
+        decline(store, &entry).await?;
         let state = reapply(store, base, &seed, "state").await?;
         expect_applied(store, &state, &seed, "state").await?;
         expect_lists(&state, &seed, &seed, "state")?;
@@ -319,6 +413,7 @@ pub(super) fn declined_only_after_confirmation<S: TombstoneLedger + LedgerApplic
             inner: store,
             hidden: Vec::new(),
             stripped: Some(target.seq()),
+            rewritten: None,
         };
         settle(store, store, after).await?;
         let stopped = before(waiting.seq());
@@ -348,6 +443,7 @@ pub(super) fn declined_refuses_applicable<S: TombstoneLedger + LedgerApplication
             inner: store,
             hidden: Vec::new(),
             stripped: Some(target.seq()),
+            rewritten: None,
         };
         settle(store, store, base).await?;
         let entry = confirm(&view, target.seq())

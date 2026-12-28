@@ -97,6 +97,14 @@ enum Mode {
     DeclineNoop,
     /// 「適用しない」の操作が未適用を越える。
     DeclineCrossesUnapplied,
+    /// 欠番の操作が、適用済みの番号を欠番で上書きして進める。
+    SettleOverwritesApplied,
+    /// 欠番の操作が、食い違いのない番号を書いてから拒む。
+    SettleWritesBeforeRefusing,
+    /// 「適用しない」の操作が区分を見ず、適用済みの番号を受ける。
+    DeclineIgnoresDisposition,
+    /// 「適用しない」の操作が記録済みの番号の書き手の違いを見ない。
+    DeclineIgnoresWriter,
     /// 印の番号まで一気に進める。
     MarkAdvancesToMax,
     /// 印の操作が種類と actor を見ない。
@@ -351,7 +359,12 @@ impl LedgerApplicationStore for Fake {
         let other = seqs
             .iter()
             .any(|seq| state.done.get(seq).is_some_and(|d| d.0 != Disposition::Gap));
-        if other {
+        if other && self.0 != Mode::SettleOverwritesApplied {
+            if self.0 == Mode::SettleWritesBeforeRefusing {
+                for &seq in &seqs {
+                    state.done.entry(seq).or_insert((Disposition::Gap, None));
+                }
+            }
             return Err(StoreError::Unknown);
         }
         for &seq in &seqs {
@@ -377,7 +390,13 @@ impl LedgerApplicationStore for Fake {
         let seq = record.seq().get();
         let mut state = self.state();
         let new = (Disposition::Declined, record.writer());
-        if *state.done.entry(seq).or_insert(new) != new {
+        let stored = *state.done.entry(seq).or_insert(new);
+        let same = match self.0 {
+            Mode::DeclineIgnoresDisposition => stored.1 == new.1,
+            Mode::DeclineIgnoresWriter => stored.0 == new.0,
+            _ => stored == new,
+        };
+        if !same {
             return Err(StoreError::Unknown);
         }
         if self.0 == Mode::DeclineAppliesEffect
@@ -680,6 +699,22 @@ fn broken_reapplications_fail_the_aimed_case() {
         ),
         (
             Mode::DeclineCrossesUnapplied,
+            "AUDB-70/declined-only-after-confirmation",
+        ),
+        (
+            Mode::SettleOverwritesApplied,
+            "AUDB-70/gaps-settled-after-confirmation",
+        ),
+        (
+            Mode::SettleWritesBeforeRefusing,
+            "AUDB-70/gaps-settled-after-confirmation",
+        ),
+        (
+            Mode::DeclineIgnoresDisposition,
+            "AUDB-70/declined-only-after-confirmation",
+        ),
+        (
+            Mode::DeclineIgnoresWriter,
             "AUDB-70/declined-only-after-confirmation",
         ),
         (Mode::MarkAdvancesToMax, "AUDB-70/mark-waits-for-unapplied"),
