@@ -181,6 +181,7 @@
 - 壊した形（`ledger_fake.rs`）: 古い読みで番号を書き戻す形と、読んでから書いて二重に適用する形は、同時のケースだけが落とす。適用済みを書き直す形と、渡し直しで番号を戻す形は、2 回続けてのケースが落とす。
 - 2026-12-28 に、`cargo test -p fandhe-auth-db-tests --locked` と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_application_pg --test ledger_contract_pg -- --ignored --test-threads=2`（手元の Docker。18 件と 1 件）を流し、通った（base の取り込みの前）。続けて、`ledger_contract_pg` と、上の PostgreSQL の試験・`concurrent_reapply_records_each_number_once` を 10 回流し、10 回とも通った。
 - base（`TASK-618` 4/8 を含む）の取り込みの後に、`make lint`・`make test`・`make check` と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_application_pg --test ledger_contract_pg --test ledger_backed_ops_pg -- --ignored --test-threads=2`（手元の Docker。順に 21 件・1 件・14 件）を流し、通った（2026-12-28）。10 回の繰り返しは流し直していない。
+- 監査の低 4 件を直し、`main` の `92bb3f42` を取り込んだ後に、`cargo test -p fandhe-auth-core -p fandhe-auth-db-tests --locked`・`make lint`・`make check` の中身と、上の PostgreSQL の 3 本（21 件・14 件・1 件）を流し、通った（2026-12-28）。
 - 参照実装の「適用済みなら効果を書かない」判定を一時的に外すと、PostgreSQL の試験が 2 回目の書き込みの回数で落ちた（戻してコミットしていない）。
 
 限界:
@@ -205,7 +206,7 @@
 | 2/8・3/8（#1548・#1549） | 件数の集計と判定を db-tests に置き、子プロセスの起動と停止は `crates/adapter-pg/tests/` に置く |
 | 4/8（#1550） | `crates/core` の crate 内の試験で本番の入口を通す（「台帳先行（4/8）」の節） |
 | 5/8（#1551） | 包みは使わず、追記だけする契約ケースと、本番の順序・参照実装の試験を足す（「追記の後の失敗と再適用（5/8）」の節） |
-| 6/8（#1552） | 同じ組で再適用を続けて・同時に出す |
+| 6/8（#1552） | 済み。同じ組で再適用を続けて・同時に出す（「再適用の 2 回続けて・同時（6/8）」の節） |
 | 7/8（#1553） | 契約を経ない記録を足す口は試験側に置き、契約 trait には足さない |
 | 8/8（#1554） | 壊した実装を `L`・`A` に渡し、`crates/db-tests/tests/mutation/` の枠へ登録する |
 
