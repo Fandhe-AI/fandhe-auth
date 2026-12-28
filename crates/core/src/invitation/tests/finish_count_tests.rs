@@ -15,9 +15,9 @@ use fandhe_auth_secret::SecretString;
 use super::finish_tests::{OpenedStart, STATE_EXP, block_on, principal, runtime_value};
 use super::{allow, run};
 use crate::db_contract::{
-    ChangeKind, CredentialId, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay, ReinvitationRedemption,
-    Rejection, StoreError, WebauthnStateId,
+    ChangeKind, CredentialId, InvitationIssuance, InvitationRedemption, InvitationStore,
+    PresentedInvitation, PrincipalId, Recorded, RegistrationAttempt, RegistrationReplay,
+    ReinvitationRedemption, Rejection, StoreError, WebauthnStateId,
 };
 use crate::invitation::binding::RegistrationStateUse;
 use crate::invitation::finish::{
@@ -49,6 +49,7 @@ const INVITE_EXP: i64 = 4_000;
 
 struct Invitation {
     value: SecretString,
+    expires_at_ms: i64,
     consumed: bool,
 }
 
@@ -80,6 +81,8 @@ struct SharedStore {
     read_write_gap: Option<Gap>,
     /// 再送の照合で鍵を照らさず、最初の記録の本人を返す壊し方（陰性対照）。
     matches_any_attempt: bool,
+    /// 消費で招待の期限を見ない壊し方（陰性対照）。
+    ignores_expiry: bool,
 }
 
 /// 時間切れを持つ待ち合わせ。届かない要求があっても試験が止まり続けない。
@@ -137,6 +140,7 @@ impl SharedStore {
         );
         rows.invitations.push(Invitation {
             value,
+            expires_at_ms: INVITE_EXP,
             consumed: false,
         });
     }
@@ -178,7 +182,7 @@ impl SharedStore {
             // 招待の行は減らないので `index` は有効なまま。未消費は再確認しない。
             rows = self.rows.lock().unwrap();
         }
-        if now_ms >= INVITE_EXP {
+        if !self.ignores_expiry && now_ms >= rows.invitations[index].expires_at_ms {
             return Err(StoreError::Rejected(Rejection::Expired));
         }
         let first = input.first_credential();
@@ -217,8 +221,25 @@ impl SharedStore {
             } else {
                 InviteUseState::Unused
             };
-            InviteRecord::Found(InviteRecordView::new(INVITE_EXP, state))
+            InviteRecord::Found(InviteRecordView::new(i.expires_at_ms, state))
         })
+    }
+
+    /// 発行の値と期限で未使用の行を足す。操作中のセッションの条件と連絡先の重複は見ない。
+    fn issue(&self, issuance: Recorded<InvitationIssuance>) -> Result<(), StoreError> {
+        let (input, records) = issuance.into_parts();
+        let value = input.invitation().secret().expose();
+        let mut rows = self.rows.lock().unwrap();
+        if rows.invitations.iter().any(|i| i.value.expose() == value) {
+            return Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        }
+        rows.invitations.push(Invitation {
+            value: SecretString::new(value),
+            expires_at_ms: input.expires_at_ms(),
+            consumed: false,
+        });
+        rows.kinds.extend(records.iter().map(|r| r.kind()));
+        Ok(())
     }
 
     /// state・招待・credential・結び付けの全一致だけを返す。
@@ -239,6 +260,13 @@ impl SharedStore {
 
 #[cfg(test)]
 impl InvitationStore for SharedStore {
+    fn issue_invitation(
+        &self,
+        issuance: Recorded<InvitationIssuance>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        ready(self.issue(issuance))
+    }
+
     fn redeem_invitation(
         &self,
         redemption: Recorded<InvitationRedemption>,
@@ -314,17 +342,23 @@ impl World {
         }
     }
 
-    fn open(&self, mut start: OpenedStart) -> Started {
+    fn open(&self, start: OpenedStart) -> Started {
+        self.open_at(start, 0, STATE_EXP)
+    }
+
+    /// `now_ms` に長さ `ttl_ms` の state を発行して開く。
+    fn open_at(&self, mut start: OpenedStart, now_ms: i64, ttl_ms: i64) -> Started {
         let id = block_on(issue_state(
             &self.states,
             &self.rng,
             &StateBinding::Register,
             &runtime_value("s"),
-            0,
-            STATE_EXP,
+            now_ms,
+            ttl_ms,
         ))
         .unwrap();
         start.state = store_id_from_text(id.expose()).unwrap();
+        start.state_exp = now_ms + ttl_ms;
         Started { id, start }
     }
 
@@ -385,6 +419,14 @@ impl World {
 
     /// 招待の値で `invite/start` の判定を行う。
     fn invite_start(&self, start: &OpenedStart) -> Result<(), InvitationVerifyError> {
+        self.invite_start_at(start, NOW)
+    }
+
+    fn invite_start_at(
+        &self,
+        start: &OpenedStart,
+        now_ms: i64,
+    ) -> Result<(), InvitationVerifyError> {
         let format = InviteValueFormat::new(8, 64).unwrap();
         let value = start.presented_invitation();
         run(verify_invitation(
@@ -392,15 +434,19 @@ impl World {
             &self.store,
             Some(value),
             &format,
-            NOW,
+            now_ms,
         ))
         .map(|_| ())
     }
 
     fn count_accepted_starts(&self, starts: &[Started]) -> usize {
+        self.count_accepted_starts_at(starts, NOW)
+    }
+
+    fn count_accepted_starts_at(&self, starts: &[Started], now_ms: i64) -> usize {
         starts
             .iter()
-            .filter(|s| self.invite_start(&s.start).is_ok())
+            .filter(|s| self.invite_start_at(&s.start, now_ms).is_ok())
             .count()
     }
 
@@ -409,6 +455,7 @@ impl World {
         &self,
         started: &Started,
         n: u8,
+        now_ms: i64,
     ) -> Result<RegisterFinishProgress, RegisterFinishError> {
         let credential = CredentialId::new(vec![n]).unwrap();
         let request = RegisterFinishRequest {
@@ -423,23 +470,33 @@ impl World {
             &started.start,
             &Accepts(credential),
             request,
-            NOW,
+            now_ms,
         ))
     }
 
     /// 完了の検証と確定を通す。`n` は credential と新しい本人の ID。
     fn finish(&self, started: &Started, n: u8) -> Result<PrincipalId, RegisterFinishError> {
-        match self.verify(started, n)? {
+        self.finish_at(started, n, NOW)
+    }
+
+    /// 検証と確定を同じ時刻で通す。
+    fn finish_at(
+        &self,
+        started: &Started,
+        n: u8,
+        now_ms: i64,
+    ) -> Result<PrincipalId, RegisterFinishError> {
+        match self.verify(started, n, now_ms)? {
             RegisterFinishProgress::AlreadyCompleted(_) => panic!("unexpected replay"),
             RegisterFinishProgress::ReadyToComplete(bound, verified) => block_on(
-                complete_registration(&self.store, bound, verified, principal(n), NOW),
+                complete_registration(&self.store, bound, verified, principal(n), now_ms),
             ),
         }
     }
 
     /// 初回と同じ要求を送り直す。再送と読まれなければ、照合で使用済みの state として拒否される。
     fn resend(&self, started: &Started, n: u8) -> Result<PrincipalId, RegisterFinishError> {
-        match self.verify(started, n)? {
+        match self.verify(started, n, NOW)? {
             RegisterFinishProgress::AlreadyCompleted(principal_id) => Ok(principal_id),
             RegisterFinishProgress::ReadyToComplete(..) => panic!("unexpected confirmation"),
         }
@@ -451,10 +508,19 @@ impl World {
         starts: &[Started],
         first_id: u8,
     ) -> Vec<Result<PrincipalId, RegisterFinishError>> {
+        self.finish_all_at(starts, first_id, NOW)
+    }
+
+    fn finish_all_at(
+        &self,
+        starts: &[Started],
+        first_id: u8,
+        now_ms: i64,
+    ) -> Vec<Result<PrincipalId, RegisterFinishError>> {
         starts
             .iter()
             .zip(first_id..)
-            .map(|(started, n)| self.finish(started, n))
+            .map(|(started, n)| self.finish_at(started, n, now_ms))
             .collect()
     }
 }
@@ -670,3 +736,8 @@ fn store_that_reads_then_writes_is_detected_by_the_race() {
     assert_eq!(tally.distinct_principals, 16);
     assert_ne!(tally, Tally::each(1));
 }
+
+#[cfg(test)]
+mod issued_expiry_tests;
+#[cfg(test)]
+mod issued_reuse_tests;

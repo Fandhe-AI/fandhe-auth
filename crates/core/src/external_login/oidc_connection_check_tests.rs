@@ -35,6 +35,8 @@ fn config() -> OidcConnectionConfig {
         token_endpoint: Some(TOKEN.to_owned()),
         code_challenge_methods: vec!["S256".to_owned()],
         client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
+        authorization_endpoint: Some("https://idp.example/authorize".to_owned()),
+        redirect_uri: Some("https://rp.example/callback".to_owned()),
     }
 }
 
@@ -47,9 +49,10 @@ fn rejected(item: CheckId, kind: Kind) -> Result<(), ConnectionConfigError> {
 }
 
 type Break = fn(&mut OidcConnectionConfig);
+type SetUrl = fn(&mut OidcConnectionConfig, String);
 
 /// 項目を 1 つだけ欠かす例。
-const MISSING: [(CheckId, Break); 7] = [
+const MISSING: [(CheckId, Break); 9] = [
     (CheckId::Issuer, |c| c.issuer = None),
     (CheckId::ClientId, |c| c.client_id = None),
     (CheckId::AllowedSigningAlgorithms, |c| {
@@ -62,6 +65,10 @@ const MISSING: [(CheckId, Break); 7] = [
     (CheckId::ClientSecretMethod, |c| {
         c.client_secret_method = None
     }),
+    (CheckId::AuthorizationEndpoint, |c| {
+        c.authorization_endpoint = None
+    }),
+    (CheckId::RedirectUri, |c| c.redirect_uri = None),
     (CheckId::DestinationAllowlist, |c| c.token_endpoint = None),
 ];
 
@@ -277,8 +284,64 @@ fn secr23_debug_of_config_and_error_holds_no_value() {
         token_endpoint: Some(MARK.to_owned()),
         code_challenge_methods: vec![MARK.to_owned()],
         client_secret_method: None,
+        authorization_endpoint: Some(MARK.to_owned()),
+        redirect_uri: Some(MARK.to_owned()),
     };
     assert!(!format!("{c:?}").contains(MARK));
     let error = run(&c).unwrap_err();
     assert!(!format!("{error:?}").contains(MARK));
+}
+
+#[test]
+fn plg42_badly_shaped_browser_urls_are_rejected_as_that_item() {
+    let setters: [(CheckId, SetUrl); 2] = [
+        (CheckId::AuthorizationEndpoint, |c, u| {
+            c.authorization_endpoint = Some(u)
+        }),
+        (CheckId::RedirectUri, |c, u| c.redirect_uri = Some(u)),
+    ];
+    for url in [
+        "http://rp.example/callback",
+        "https://rp.example/callback?x=1",
+        "https://rp.example/callback#f",
+        "https://user@rp.example/callback",
+        "https:///callback",
+        "com.example.app:/callback",
+        " https://rp.example/callback",
+    ] {
+        for (item, set) in setters {
+            let mut c = config();
+            set(&mut c, url.to_owned());
+            assert_eq!(run(&c), rejected(item, Kind::NotAllowed), "{url:?}");
+        }
+    }
+}
+
+// 認可要求の URL の照合で必ず落ちる値は、登録で拒む。
+#[test]
+fn plg42_values_that_cannot_appear_in_the_authorization_url_are_rejected() {
+    let rejected_as = |item| rejected(item, Kind::NotAllowed);
+    for client in ["a\nb", "a\tb", "a\u{7f}", "a\u{85}"] {
+        let mut c = config();
+        c.client_id = Some(client.to_owned());
+        assert_eq!(run(&c), rejected_as(CheckId::ClientId), "{client:?}");
+    }
+    let mut c = config();
+    c.client_id = Some("a".repeat(8192));
+    assert_eq!(run(&c), Ok(()));
+    c.client_id = Some("a".repeat(8193));
+    assert_eq!(run(&c), rejected_as(CheckId::ClientId));
+
+    let url = |len: usize| {
+        let base = "https://rp.example/";
+        format!("{base}{}", "a".repeat(len - base.len()))
+    };
+    let mut c = config();
+    c.redirect_uri = Some(url(8192));
+    assert_eq!(run(&c), Ok(()));
+    c.redirect_uri = Some(url(8193));
+    assert_eq!(run(&c), rejected_as(CheckId::RedirectUri));
+    let mut c = config();
+    c.authorization_endpoint = Some(url(8193));
+    assert_eq!(run(&c), rejected_as(CheckId::AuthorizationEndpoint));
 }

@@ -33,6 +33,12 @@ mod ledger_first_tests;
 #[cfg(test)]
 mod ledger_ahead_tests;
 
+#[cfg(test)]
+mod ledger_pending_tests;
+
+#[cfg(test)]
+mod world_writes_tests;
+
 const MAX_ATTEMPTS: u32 = 3;
 
 fn block_on<F: Future>(f: F) -> F::Output {
@@ -297,7 +303,45 @@ fn holder() -> AuthenticatedSession {
     AuthenticatedSession::new(SessionId::new("tst-id").unwrap(), principal())
 }
 
-/// 本人（[`principal`]）の passkey とセッションのスコープを持ち、DB の操作を数える保存先。
+/// 秘密値の入力を実行時に作る（固定値を置かない。`SECR-23`）。
+fn runtime_secret() -> SecretString {
+    let value = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), "recovery-code");
+    SecretString::new(format!("{value:016x}"))
+}
+
+/// 追記が返しうる失敗（`Retryable`・`Unknown`・拒否の全種）。
+fn append_failures() -> Vec<StoreError> {
+    // 網羅の match: 列挙子が増えるとここでコンパイルが止まる
+    let probe = |r: Rejection| match r {
+        Rejection::AlreadyRegistered
+        | Rejection::AlreadyConsumed
+        | Rejection::Expired
+        | Rejection::Reused
+        | Rejection::CapacityReached
+        | Rejection::AlreadyLinked
+        | Rejection::LastLoginMethod
+        | Rejection::Collision
+        | Rejection::ActorNotAccepted => StoreError::Rejected(r),
+    };
+    let rejections = [
+        Rejection::AlreadyRegistered,
+        Rejection::AlreadyConsumed,
+        Rejection::Expired,
+        Rejection::Reused,
+        Rejection::CapacityReached,
+        Rejection::AlreadyLinked,
+        Rejection::LastLoginMethod,
+        Rejection::Collision,
+        Rejection::ActorNotAccepted,
+    ];
+    let mut failures = vec![StoreError::Retryable, StoreError::Unknown];
+    failures.extend(rejections.map(probe));
+    failures
+}
+
+/// 本人（[`principal`]）の passkey とセッションのスコープを持ち、DB の書き込みを数える保存先。
+///
+/// 既定の実装がある書き込みも上書きして数える。読み取りは数えない。
 struct World {
     passkeys: Vec<u8>,
     /// `None` は期限切れ・失効（`session_authentication` が `None`）。
@@ -307,6 +351,8 @@ struct World {
     /// 最初の読み取りの直後に、同じ本人の別の完了が成立する（passkey が 99 の 1 本になる）。
     race: bool,
     raced: Mutex<bool>,
+    /// 書き込みの操作の呼び出し回数（成否を問わない）。
+    writes: Mutex<u32>,
     removals: Mutex<Vec<Option<LedgerRecord>>>,
     completions: Mutex<Vec<Option<Vec<LedgerRecord>>>>,
     /// DB の操作が受けた種別（呼び出しごと）。
@@ -322,6 +368,7 @@ impl World {
             db_result: Ok(()),
             race: false,
             raced: Mutex::new(false),
+            writes: Mutex::default(),
             removals: Mutex::default(),
             completions: Mutex::default(),
             kinds: Mutex::default(),
@@ -333,8 +380,12 @@ impl World {
         self.kinds.lock().unwrap().push(kinds);
     }
 
+    fn wrote(&self) {
+        *self.writes.lock().unwrap() += 1;
+    }
+
     fn db_calls(&self) -> usize {
-        self.removals.lock().unwrap().len() + self.completions.lock().unwrap().len()
+        *self.writes.lock().unwrap() as usize
     }
 
     /// 読み取り 1 回。戻り値は、この読み取りの前に別の完了が成立していたか。
@@ -352,10 +403,12 @@ impl CredentialStore for World {
         &self,
         _: &crate::db_contract::CredentialAddition,
     ) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
     async fn register_credential(&self, _: &NewCredential) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -385,6 +438,7 @@ impl CredentialStore for World {
         _: &CredentialId,
         _: u32,
     ) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -401,6 +455,7 @@ impl CredentialStore for World {
         _: &CredentialId,
         _: &CredentialName,
     ) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 }
@@ -408,6 +463,25 @@ impl CredentialStore for World {
 #[cfg(test)]
 impl SessionStore for World {
     async fn insert_session(&self, _: Recorded<SessionRecord>) -> Result<(), StoreError> {
+        self.wrote();
+        Err(StoreError::Unknown)
+    }
+
+    async fn rotate_session_with_notice(
+        &self,
+        _: &PresentedSession,
+        _: Recorded<SessionRecord>,
+    ) -> Result<(), StoreError> {
+        self.wrote();
+        Err(StoreError::Unknown)
+    }
+
+    async fn renew_session_value(
+        &self,
+        _: &PresentedSession,
+        _: Recorded<crate::db_contract::SessionRenewal>,
+    ) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -420,10 +494,12 @@ impl SessionStore for World {
     }
 
     async fn touch_session(&self, _: &SessionId, _: i64) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
     async fn revoke_session(&self, _: Recorded<SessionRevocation>) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -431,6 +507,7 @@ impl SessionStore for World {
         &self,
         _: Recorded<SessionOriginRevocation>,
     ) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -438,6 +515,7 @@ impl SessionStore for World {
         &self,
         _: Recorded<SessionReauthentication>,
     ) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -458,6 +536,7 @@ impl SessionStore for World {
         &self,
         _: Recorded<SessionScopeAssignment>,
     ) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -479,10 +558,12 @@ impl RevocationStore for World {
         _: i64,
         _: NonZeroU32,
     ) -> Result<Option<LeasedOutboxNotice>, StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
     async fn complete_outbox_notice(&self, _: &OutboxEntryId, _: i64) -> Result<bool, StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -490,6 +571,7 @@ impl RevocationStore for World {
         &self,
         _: Recorded<SessionRevocation>,
     ) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -497,6 +579,7 @@ impl RevocationStore for World {
         &self,
         _: Recorded<PrincipalRevocation>,
     ) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -504,6 +587,15 @@ impl RevocationStore for World {
         &self,
         _: Recorded<PrincipalSessionsRevocation>,
     ) -> Result<(), StoreError> {
+        self.wrote();
+        Err(StoreError::Unknown)
+    }
+
+    async fn revoke_own_session_with_notice(
+        &self,
+        _: Recorded<crate::db_contract::OwnSessionRevocation>,
+    ) -> Result<crate::db_contract::OwnSessionRevoked, StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -511,6 +603,7 @@ impl RevocationStore for World {
         &self,
         revocation: Recorded<CredentialRevocation>,
     ) -> Result<(), StoreError> {
+        self.wrote();
         let (change, records) = revocation.into_parts();
         self.keep_kinds(&records);
         assert_eq!(change.principal(), &principal());
@@ -530,6 +623,7 @@ impl RevocationStore for World {
         &self,
         _: Recorded<AgentRegistrationRevocation>,
     ) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 }
@@ -537,6 +631,7 @@ impl RevocationStore for World {
 #[cfg(test)]
 impl RecoveryFlowStore for World {
     async fn start_recovery(&self, _: Recorded<RecoveryStart>) -> Result<(), StoreError> {
+        self.wrote();
         Err(StoreError::Unknown)
     }
 
@@ -544,6 +639,7 @@ impl RecoveryFlowStore for World {
         &self,
         completion: Recorded<RecoveryCompletion>,
     ) -> Result<(), StoreError> {
+        self.wrote();
         let (change, records) = completion.into_parts();
         self.keep_kinds(&records);
         self.completions
@@ -554,7 +650,7 @@ impl RecoveryFlowStore for World {
     }
 }
 
-fn write(ledger: &CountingLedger) -> LedgerWrite<'_, CountingLedger> {
+fn write<L>(ledger: &L) -> LedgerWrite<'_, L> {
     LedgerWrite {
         ledger,
         at_ms: 5,
@@ -621,16 +717,12 @@ fn orst9_removal_appends_then_updates_with_the_record() {
     assert_eq!(record.seq().get(), 1);
     assert_eq!(record.target(), entries[0].target());
     assert_eq!(*world.kinds.lock().unwrap(), [[ChangeKind::Revocation]]);
+    assert_eq!(world.db_calls(), 1);
 }
 
 #[test]
 fn orst9_ledger_failure_leaves_the_db_untouched() {
-    let failures = [
-        StoreError::Retryable,
-        StoreError::Unknown,
-        StoreError::Rejected(Rejection::ActorNotAccepted),
-    ];
-    for failure in failures {
+    for failure in append_failures() {
         let ledger = CountingLedger::failing(failure);
         let world = World::new(&[3], SessionScope::Standard);
         assert_eq!(
@@ -727,6 +819,7 @@ fn orst16_recovery_records_every_old_passkey() {
     // `HOST-11`: 新しいコードと passkey の発行も記録する。
     let want = [ChangeKind::Revocation, ChangeKind::Issuance];
     assert_eq!(*world.kinds.lock().unwrap(), [want]);
+    assert_eq!(world.db_calls(), 1);
 }
 
 #[test]
@@ -736,6 +829,7 @@ fn orst16_recovery_without_old_passkeys_completes_with_an_empty_list() {
     assert_eq!(recover(&ledger, &world), Ok(()));
     assert_eq!(ledger.calls(), 0);
     assert_eq!(*world.completions.lock().unwrap(), [Some(Vec::new())]);
+    assert_eq!(world.db_calls(), 1);
 }
 
 #[test]

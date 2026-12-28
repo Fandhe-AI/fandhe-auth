@@ -68,6 +68,8 @@ pub(super) struct OpenedStart {
     kind: RegistrationStateKind,
     pub(super) use_state: RegistrationStateUse,
     pub(super) fail: bool,
+    /// 照会が返す state の期限。保存した state の期限とそろえる。
+    pub(super) state_exp: i64,
     calls: Mutex<usize>,
 }
 
@@ -81,14 +83,20 @@ impl OpenedStart {
             kind: RegistrationStateKind::InviteRegistration,
             use_state: RegistrationStateUse::Unused,
             fail: false,
+            state_exp: STATE_EXP,
             calls: Mutex::new(0),
         }
     }
 
     /// 同じ招待で、結び付けだけが別の開始。state の ID は呼び出し側が入れる。
     pub(super) fn another_with_same_invitation(&self) -> Self {
+        Self::with_invitation(SecretString::new(self.invitation.expose()))
+    }
+
+    /// 渡された招待の値での開始。ほかは `new` と同じ。
+    pub(super) fn with_invitation(invitation: SecretString) -> Self {
         Self {
-            invitation: SecretString::new(self.invitation.expose()),
+            invitation,
             ..Self::new()
         }
     }
@@ -133,7 +141,7 @@ impl RegistrationStateLookup for OpenedStart {
             } else {
                 InvitationMatch::Mismatched
             },
-            STATE_EXP,
+            self.state_exp,
         )))
     }
 }

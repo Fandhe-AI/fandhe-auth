@@ -135,6 +135,39 @@
 - 再適用でのセッション・refresh の系列の失効（#7896）と、復旧の新しい passkey の登録（#1582）は期待に置かない。
 - 合格は `AUDB-68`・`ORST-10` の充足や確定を示さず、組込み先の合格に数えない（`ACPT-7`・`CG-2`）。
 
+## 台帳先行の補強（#8162）
+
+根拠は `AUDB-68` の (b)・`ORST-9`・`AUDB-28`。試験だけを足し、本番の `write_ledger_first` は変えていない。置き場と名前は Claude の案（人の確認待ち）。
+
+| 見ること | 試験（`crates/core/src/ledger_append/` の試験 module） |
+|---|---|
+| 追記の応答を待つ間と、そこで打ち切った後の DB の更新が 0 回（10 種類、3 件の追記の 1・2・3 件目、削除・復旧・印の入口） | `tests/ledger_pending_tests.rs` |
+| 応答が返れば更新が 1 回（`write_ledger_first` と削除・復旧の入口）、待った後の失敗では 0 回 | 同上 |
+| 応答の前に更新する写しと、`Pending` を追記済みと読む写しを、同じ判定が落とす | 同上 |
+| `Retryable`・`Unknown`・`Rejection` の 9 種の追記の失敗で更新が 0 回 | `ledger_first_tests` と `orst9_ledger_failure_leaves_the_db_untouched` |
+| 特定の拒否を追記済みと読む写し（結果を合成する）を、同じ判定が落とす | `orst9_a_rejection_read_as_appended_is_detected` |
+| 試験の保存先 `World` が 22 の書き込みを 1 回ずつ数え、読み取り 5 操作は数えない。追記の前の別の書き込みも数える | `tests/world_writes_tests.rs` |
+
+- `World` が数えるのは、`CredentialStore` の 4、`SessionStore` の 8、`RevocationStore` の 8、`RecoveryFlowStore` の 2 の書き込みで、既定の実装があるものも上書きする。成否は問わない。
+- 2026-12-28 に `cargo test -p fandhe-auth-core --locked --lib ledger_append` を流し、39 件が通った（失敗 0）。
+- 打ち切りの後に台帳の記録が残ることは許す（台帳が先行する側）。
+
+`ledger_append.rs` を次の形に 1 つずつ一時的に変えて、同じコマンドを流した。変えた内容は戻し、コミットしていない。変異の枠への登録は #1554。
+
+| 変異 | 落ちた件数 |
+|---|---|
+| 追記を 1 回 poll し、`Pending` なら仮の番号で `update` へ進む | 5 件（全て `ledger_pending_tests`） |
+| `Rejected(AlreadyRegistered)` の追記を追記済みとして進む | 4 件 |
+| 削除の判定の中で `revoke_principal_sessions_with_notice` を呼んで結果を捨てる | 6 件（削除の入口の試験を含む） |
+| 復旧の判定の中で `revoke_session` を呼んで結果を捨てる | 7 件（復旧の入口の試験を含む） |
+
+限界:
+
+- 〔モック〕だけで、実際の DB と台帳の候補では通していない（#8163）。
+- 契約に既定の実装つきの書き込みが後から増えても、`World` の数え上げには自動で入らない。
+- 保留は試験の台帳が返さない形の模擬で、時間切れの扱いは見ていない。
+- 合格は `AUDB-68`・`ORST-9`・`AUDB-28` の充足や確定を示さない（`ACPT-7`・`CG-2`）。
+
 ## 見ない範囲
 
 - 本番の保存先の構成、別ホスト、`ORST-2` の保存先の分離、追記だけの主体（更新・削除の権限を外した主体）、同期のレプリカ、別のバックアップ・復元の単位。製品を選ぶのは組込み先（`D-2026-12-25-2` の (3)(l)）。

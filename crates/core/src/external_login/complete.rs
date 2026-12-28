@@ -17,6 +17,7 @@
 //! - どの段の拒否も `CompleteError` の 1 種類。消費の後で失敗しても `state` は消費済みのまま。
 //! - 検証の印 [`VerificationScope`] は、本番では接続が有効だと確かめた印からしか作れない（`PLG-40`）。
 //! - 秘密と `code_verifier` は検証の呼び出しの間だけ持つ（`HOST-6`・`PLG-6`）。
+//! - コード交換の印を照合に渡さないので、OAuth 2.0 の結果は `EvidenceMissing` で拒否する（#7788 で開ける）。
 //! - 連結の流れは、開始したセッションの本人との一致の確認がまだ無いので拒否する（#5522 で開ける）。
 //!   step-up の流れは、結果の検査がまだ無いので拒否する（#7171 で開ける）。
 //!
@@ -135,6 +136,9 @@ where
     let matched = verify_evidence(
         &bound,
         &active,
+        // コード交換の印は渡さない（交換は未結線。#7788）。OAuth 2.0 はここで拒否になる。印は Plugin の結果と
+        // 同じ 1 回の呼び出しから得るまで渡さない。
+        None,
         ports.nonce,
         ports.connections,
         ports.plugins,

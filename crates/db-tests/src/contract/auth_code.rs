@@ -22,8 +22,8 @@ use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeBinding, AuthCodeClientId, AuthCodeGrant, AuthCodeGrantId,
     AuthCodeRedirectUri, AuthCodeScope, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
-    NewAuthCode, PkceS256Challenge, Recorded, Rejection, SessionId, SessionRevocation,
-    SessionStore, StoreError,
+    NewAuthCode, NewRefresh, PkceS256Challenge, Recorded, RefreshJti, Rejection, SessionId,
+    SessionRevocation, SessionStore, StoreError,
 };
 use fandhe_auth_secret::SecretString;
 use std::future::Future;
@@ -70,8 +70,7 @@ pub struct IssuedCounts {
 ///
 /// コードの最初の交換で保存した発行物の件数を返す。失効の印は発行物そのものから読み、コードの消費済みの印から導かない
 /// （導くと発行物を失効させない実装を見逃す）。期限による判定は入れない。既定の実装は置かない（HOST-23）。
-/// 形は仮置きで、refresh の系列（TASK-594）が引けるようになったら契約の戻り値で読む形に置き換える。
-// TODO(TASK-594): 系列を契約の戻り値で読めるようになったら置き換える。
+/// 形は仮置き。系列の失効は回転で読めるが、アクセストークンの jti の印は契約の戻り値で読めないので、読み返しを残す。
 pub trait AuthCodeIssuedReadBack: Send + Sync {
     /// `code` の発行物の件数を返す。
     fn count_issued(
@@ -238,12 +237,15 @@ fn issued_set(tag: u8, attempt: usize, n: usize) -> Option<IssuedTokenSet> {
     let mut jti = vec![tag; 24];
     jti[8..16].copy_from_slice(&(attempt as u64).to_be_bytes());
     jti[16..].copy_from_slice(&(n as u64).to_be_bytes());
-    IssuedTokenSet::new(
-        SecretString::new(runtime_secret(tag, attempt, 100 + n as u64)),
+    Some(IssuedTokenSet::new(
+        NewRefresh::new(
+            RefreshJti::new([&[0xAAu8][..], &jti].concat())?,
+            SecretString::new(runtime_secret(tag, attempt, 100 + n as u64)),
+            TOKEN_EXPIRES_MS,
+        )?,
         AccessTokenJti::new(jti)?,
         TOKEN_EXPIRES_MS,
-        TOKEN_EXPIRES_MS,
-    )
+    ))
 }
 
 /// 準備したセッションと発行済みのコード。

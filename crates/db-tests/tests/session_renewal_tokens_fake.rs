@@ -1,19 +1,24 @@
 //! 入れ替えの後の refresh と発行済みトークンのケース（`session_renewal_token_cases`。TASK-219 3/8。SESS-12）と、
 //! 失効の前後を比べるケース（`session_revoked_token_cases`。TASK-232 1/4・2/4・3/4。SESS-30）の検知力と、
-//! 持ち主のスコープと回転のケース（`session_scope_cases`）の検知力を、試験専用の偽の実装で確かめる。
+//! 持ち主のスコープと回転のケース（`session_scope_cases`）の検知力と、
+//! 交換で始まる系列のケース（`code_lineage_cases`。TASK-594）の検知力を、試験専用の偽の実装で確かめる。
 //! 値は摘要だけを持つ。合格は組込み先の合格にも `SESS-12`・`SESS-30` の確定にも数えない（ACPT-7）。
 
 use fandhe_auth_core::db_contract::{
-    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, AuthenticatedSession,
+    AuthCodeBinding, AuthCodeGrant, AuthCodeStore, AuthCodeValue, AuthenticatedSession, ChangeKind,
     IssuedTokenSet, NewAuthCode, NewRefresh, PresentedSession, PrincipalId,
     PrincipalSessionSummary, Recorded, RefreshJti, RefreshLineageRevocation, RefreshRotation,
     RefreshRotationOutcome, Rejection, SessionAuthentication, SessionId, SessionOriginRevocation,
     SessionReauthentication, SessionRecord, SessionRenewal, SessionRevocation, SessionScope,
     SessionScopeAssignment, SessionStore, SessionValueHash, StoreError, TokenStore,
 };
+use fandhe_auth_db_tests::contract::auth_code::injection::{
+    AuthCodeInterruptedExchange, ExchangeInjection,
+};
 use fandhe_auth_db_tests::contract::auth_code::{AuthCodeIssuedReadBack, IssuedCounts};
 use fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed;
 use fandhe_auth_db_tests::contract::session::SessionValueHashSource;
+use fandhe_auth_db_tests::contract::token::exchange_lineage::code_lineage_cases;
 use fandhe_auth_db_tests::contract::token::session_renewal::session_renewal_token_cases;
 use fandhe_auth_db_tests::contract::token::session_revoked_tokens::session_revoked_token_cases;
 use fandhe_auth_db_tests::contract::token::session_scope::session_scope_cases;
@@ -30,7 +35,7 @@ use std::task::{Context, Poll, Waker};
 fn block_on<F: Future>(fut: F) -> F::Output {
     let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(Waker::noop());
-    for _ in 0..1_000 {
+    for _ in 0..100_000 {
         if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
             return v;
         }
@@ -87,6 +92,34 @@ enum Mode {
     RotateTreatsUnsavedAsStandard,
     /// 回転が保存済みならどのスコープも通す。
     RotateAcceptsAnySavedScope,
+    /// 交換が系列を始めない。
+    ExchangeStartsNoLineage,
+    /// コードの再提示が系列を失効させない。
+    ReplayKeepsLineage,
+    /// コードの再提示が最初の refresh だけを失効させる。
+    ReplayRevokesFirstOnly,
+    /// コードの再提示が系列を失効させるが、最初の jti だけを記録する。
+    ReplayRecordsFirstOnly,
+    /// 失効済みの系列への 2 回目の再提示を、成否不明で返す。
+    SecondReplayFails,
+    /// コードの再提示が同じセッションの系列を全部失効させる。
+    ReplayRevokesSessionLineages,
+    /// コードの再提示が系列に印を付けず、その時点の refresh の行だけを（後で）失効させる。
+    ReplayRevokesRowSnapshot,
+    /// 成立しない交換が系列を残す。
+    LineageOnMismatch,
+    /// 途中の失敗が系列だけを残す。
+    LineageLeftOnFailure,
+    /// 途中の失敗が消費だけを残す。
+    ConsumeLeftOnFailure,
+    /// 再提示の途中の失敗が系列の失効だけを残す。
+    RevocationLeftOnFailure,
+    /// 重複する refresh の交換が、コードを消費する。
+    ConsumesOnDuplicate,
+    /// 重複する refresh の交換を、拒否として返す。
+    RejectsDuplicate,
+    /// 重複する refresh の交換が、保存済みの値を上書きして成立する。
+    OverwritesDuplicate,
 }
 
 struct Session {
@@ -129,14 +162,21 @@ struct RefreshRow {
     lineage: usize,
     expires: i64,
     consumed: bool,
+    /// 系列でなく行に付けた失効。
+    revoked: bool,
 }
 
 struct Code {
     grant: AuthCodeGrant,
     session: SessionId,
     consumed: bool,
+    expires: i64,
     /// 保存した発行物があれば、失効していないか。
     issued_live: Option<bool>,
+    /// 交換で始めた系列。
+    lineage: Option<usize>,
+    /// 交換の最初の refresh の jti。
+    first_jti: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -146,6 +186,8 @@ struct State {
     tokens: HashMap<[u8; 32], RefreshRow>,
     records: HashSet<Vec<u8>>,
     codes: HashMap<[u8; 32], Code>,
+    /// 再提示が写し取った、これから失効させる行。
+    snapshot: Option<Vec<[u8; 32]>>,
 }
 
 impl State {
@@ -193,6 +235,14 @@ impl State {
         self.sessions[i].revoked_rotations > 1
     }
 
+    /// 系列を失効させ、全部の jti を記録する。
+    fn end_lineage(&mut self, n: usize) {
+        self.lineages[n].revoked = true;
+        for t in self.tokens.values().filter(|t| t.lineage == n) {
+            self.records.insert(t.jti.clone());
+        }
+    }
+
     fn consume(&mut self, key: &[u8; 32]) {
         if let Some(t) = self.tokens.get_mut(key) {
             t.consumed = true;
@@ -220,6 +270,19 @@ fn digest(plain: &str) -> [u8; 32] {
 /// 行の `SessionId`。参照実装と同じく値から導く。
 fn id_of(hash: [u8; 32]) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 1 回だけ Pending を返す。
+fn yield_once() -> impl Future<Output = ()> + Send {
+    let mut yielded = false;
+    std::future::poll_fn(move |cx| {
+        if std::mem::replace(&mut yielded, true) {
+            Poll::Ready(())
+        } else {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
 }
 
 fn expired() -> StoreError {
@@ -312,6 +375,7 @@ impl Fake {
             .map(|t| (t.lineage, t.consumed, t.expires))
             .ok_or_else(expired)?;
         if consumed {
+            st.end_lineage(lineage);
             return Ok(RefreshRotationOutcome::ReuseDetected);
         }
         let owner_live = self.mode == Mode::RotateIgnoresRevocation || st.owner_live(lineage, now);
@@ -325,6 +389,7 @@ impl Fake {
                 lineage,
                 expires: change.next().expires_at_ms(),
                 consumed: false,
+                revoked: false,
             };
             (digest(change.next().secret().expose()), row)
         };
@@ -341,7 +406,8 @@ impl Fake {
             }
         }
         let owner_ok = (owner_live || seen_once) && scope_allows;
-        if st.lineages[lineage].revoked || !owner_ok || now >= expires {
+        let row_revoked = st.tokens.get(&key).is_some_and(|t| t.revoked);
+        if st.lineages[lineage].revoked || row_revoked || !owner_ok || now >= expires {
             return Err(expired());
         }
         st.consume(&key);
@@ -349,27 +415,179 @@ impl Fake {
         Ok(RefreshRotationOutcome::Rotated)
     }
 
-    fn exchange(&self, code: &AuthCodeValue, now_ms: i64) -> Result<AuthCodeGrant, StoreError> {
-        let mut guard = self.state.lock().unwrap();
-        let st = &mut *guard;
-        let stored = st
-            .codes
-            .get_mut(&digest(code.secret().expose()))
-            .ok_or_else(expired)?;
-        if stored.consumed {
-            stored.issued_live = stored.issued_live.map(|_| false);
-            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
-        }
-        if !st
+    /// 系列と未消費の refresh を 1 件置く。セッションの行が無ければ `None`。
+    fn start_lineage(
+        &self,
+        st: &mut State,
+        session: &SessionId,
+        first: &NewRefresh,
+    ) -> Option<usize> {
+        let row = st
             .sessions
             .iter()
-            .any(|s| id_of(s.hash) == stored.session.expose() && s.live(now_ms))
+            .position(|s| id_of(s.hash) == session.expose())?;
+        let owner = if self.mode == Mode::OwnerKeyedById {
+            Owner::ById(session.clone())
+        } else {
+            Owner::Row(row)
+        };
+        let lineage = st.lineages.len();
+        st.lineages.push(Lineage {
+            owner,
+            revoked: false,
+        });
+        st.tokens.insert(
+            digest(first.secret().expose()),
+            RefreshRow {
+                jti: first.jti().as_bytes().to_vec(),
+                lineage,
+                expires: first.expires_at_ms(),
+                consumed: false,
+                revoked: false,
+            },
+        );
+        Some(lineage)
+    }
+
+    /// コードの再提示の失効。
+    fn replay(&self, st: &mut State, key: &[u8; 32]) {
+        let Some(code) = st.codes.get_mut(key) else {
+            return;
+        };
+        code.issued_live = code.issued_live.map(|_| false);
+        let (lineage, session, first) =
+            (code.lineage, code.session.clone(), code.first_jti.clone());
+        let Some(n) = lineage else { return };
+        match self.mode {
+            Mode::ReplayKeepsLineage => {}
+            Mode::ReplayRevokesFirstOnly => {
+                st.tokens
+                    .values_mut()
+                    .filter(|t| t.jti == first)
+                    .for_each(|t| t.consumed = true);
+                st.records.insert(first);
+            }
+            Mode::ReplayRevokesRowSnapshot => {
+                let rows = st.tokens.iter().filter(|(_, t)| t.lineage == n);
+                st.snapshot = Some(rows.map(|(k, _)| *k).collect());
+            }
+            Mode::ReplayRecordsFirstOnly => {
+                st.lineages[n].revoked = true;
+                st.records.insert(first);
+            }
+            Mode::ReplayRevokesSessionLineages => {
+                let owned: Vec<_> = st
+                    .codes
+                    .values()
+                    .filter(|c| c.session.expose() == session.expose())
+                    .filter_map(|c| c.lineage)
+                    .collect();
+                owned.into_iter().for_each(|n| st.end_lineage(n));
+            }
+            _ => st.end_lineage(n),
+        }
+    }
+
+    fn exchange(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+    ) -> Result<AuthCodeGrant, StoreError> {
+        let (set, records) = issued.into_parts();
+        let has = |kind| records.iter().any(|r| r.kind() == kind);
+        if !(has(ChangeKind::Issuance) && has(ChangeKind::Revocation)) {
+            return Err(StoreError::Unknown);
+        }
+        let first = set.refresh();
+        let key = digest(code.secret().expose());
+        let mut guard = self.state.lock().unwrap();
+        let st = &mut *guard;
+        let stored = st.codes.get_mut(&key).ok_or_else(expired)?;
+        if stored.consumed {
+            let ended = stored.lineage;
+            if self.mode == Mode::SecondReplayFails && ended.is_some_and(|n| st.lineages[n].revoked)
+            {
+                return Err(StoreError::Unknown);
+            }
+            self.replay(st, &key);
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        let session = stored.session.clone();
+        if now_ms >= stored.expires
+            || !st
+                .sessions
+                .iter()
+                .any(|s| id_of(s.hash) == session.expose() && s.live(now_ms))
         {
             return Err(expired());
         }
         stored.consumed = true;
-        stored.issued_live = (self.mode != Mode::DropsIssued).then_some(true);
-        Ok(stored.grant.clone())
+        let grant = stored.grant.clone();
+        let matches = presented.client() == grant.client()
+            && presented.redirect_uri() == Some(grant.redirect_uri())
+            && presented.pkce() == Some(grant.pkce());
+        if !matches {
+            if self.mode == Mode::LineageOnMismatch {
+                self.start_lineage(st, &session, first);
+            }
+            return Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        }
+        let taken = st.tokens.contains_key(&digest(first.secret().expose()))
+            || st.tokens.values().any(|t| t.jti == first.jti().as_bytes());
+        if taken && self.mode != Mode::OverwritesDuplicate {
+            let stored = st.codes.get_mut(&key).ok_or(StoreError::Unknown)?;
+            stored.consumed = self.mode == Mode::ConsumesOnDuplicate;
+            return Err(match self.mode {
+                Mode::RejectsDuplicate => StoreError::Rejected(Rejection::AlreadyRegistered),
+                _ => StoreError::Unknown,
+            });
+        }
+        if self.mode != Mode::DropsIssued {
+            let lineage = match self.mode {
+                Mode::ExchangeStartsNoLineage => None,
+                _ => Some(
+                    self.start_lineage(st, &session, first)
+                        .ok_or(StoreError::Unknown)?,
+                ),
+            };
+            let stored = st.codes.get_mut(&key).ok_or(StoreError::Unknown)?;
+            stored.issued_live = Some(true);
+            stored.lineage = lineage;
+            stored.first_jti = first.jti().as_bytes().to_vec();
+        }
+        Ok(grant)
+    }
+
+    /// 正しい実装は何も残さない。壊れ方は注入点ごとに一部だけを残す。
+    fn interrupt(
+        &self,
+        code: &AuthCodeValue,
+        first: &NewRefresh,
+        at: ExchangeInjection,
+    ) -> StoreError {
+        let mut guard = self.state.lock().unwrap();
+        let st = &mut *guard;
+        let Some(stored) = st.codes.get_mut(&digest(code.secret().expose())) else {
+            return StoreError::Unknown;
+        };
+        match (self.mode, at) {
+            (Mode::LineageLeftOnFailure, ExchangeInjection::AfterLineageStart) => {
+                let session = stored.session.clone();
+                self.start_lineage(st, &session, first);
+            }
+            (Mode::ConsumeLeftOnFailure, ExchangeInjection::AfterConsume) => {
+                stored.consumed = true;
+            }
+            (Mode::RevocationLeftOnFailure, ExchangeInjection::AfterLineageRevoke) => {
+                if let Some(n) = stored.lineage {
+                    st.end_lineage(n);
+                }
+            }
+            _ => {}
+        }
+        StoreError::Unknown
     }
 }
 
@@ -572,35 +790,10 @@ impl SessionOwnedRefreshSeed for Fake {
         first: &NewRefresh,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut st = self.state.lock().unwrap();
-        let row = st
-            .sessions
-            .iter()
-            .position(|s| id_of(s.hash) == session.expose());
-        let out = match row {
-            Some(row) => {
-                let owner = if self.mode == Mode::OwnerKeyedById {
-                    Owner::ById(session.clone())
-                } else {
-                    Owner::Row(row)
-                };
-                let lineage = st.lineages.len();
-                st.lineages.push(Lineage {
-                    owner,
-                    revoked: false,
-                });
-                st.tokens.insert(
-                    digest(first.secret().expose()),
-                    RefreshRow {
-                        jti: first.jti().as_bytes().to_vec(),
-                        lineage,
-                        expires: first.expires_at_ms(),
-                        consumed: false,
-                    },
-                );
-                Ok(())
-            }
-            None => Err(StoreError::Unknown),
-        };
+        let out = self
+            .start_lineage(&mut st, session, first)
+            .map(|_| ())
+            .ok_or(StoreError::Unknown);
         ready(out)
     }
 }
@@ -620,7 +813,8 @@ impl RefreshReuseReadBack for Fake {
         for jti in jtis {
             for t in st.tokens.values().filter(|t| t.jti == jti.as_bytes()) {
                 out.stored += 1;
-                if !t.consumed && !st.lineages[t.lineage].revoked && now_ms < t.expires {
+                let revoked = t.revoked || st.lineages[t.lineage].revoked;
+                if !t.consumed && !revoked && now_ms < t.expires {
                     out.active += 1;
                 }
             }
@@ -641,20 +835,51 @@ impl AuthCodeStore for Fake {
                 grant: code.grant().clone(),
                 session: code.session().clone(),
                 consumed: false,
+                expires: code.expires_at_ms(),
                 issued_live: None,
+                lineage: None,
+                first_jti: Vec::new(),
             },
         );
         ready(Ok(()))
     }
 
-    fn exchange_auth_code(
+    async fn exchange_auth_code(
+        &self,
+        code: &AuthCodeValue,
+        presented: &AuthCodeBinding,
+        now_ms: i64,
+        issued: Recorded<&IssuedTokenSet>,
+    ) -> Result<AuthCodeGrant, StoreError> {
+        let out = self.exchange(code, presented, now_ms, issued);
+        let snapshot = self.state.lock().unwrap().snapshot.take();
+        if let Some(rows) = snapshot {
+            // 写しと失効の間を空け、同時の回転を先に通す。
+            yield_once().await;
+            let mut guard = self.state.lock().unwrap();
+            let st = &mut *guard;
+            for key in rows {
+                if let Some(t) = st.tokens.get_mut(&key) {
+                    t.revoked = true;
+                    st.records.insert(t.jti.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+impl AuthCodeInterruptedExchange for Fake {
+    fn exchange_auth_code_interrupted(
         &self,
         code: &AuthCodeValue,
         _: &AuthCodeBinding,
-        now_ms: i64,
-        _: Recorded<&IssuedTokenSet>,
+        _: i64,
+        issued: Recorded<&IssuedTokenSet>,
+        at: ExchangeInjection,
     ) -> impl Future<Output = Result<AuthCodeGrant, StoreError>> + Send {
-        ready(self.exchange(code, now_ms))
+        let (set, _) = issued.into_parts();
+        ready(Err(self.interrupt(code, set.refresh(), at)))
     }
 }
 
@@ -664,15 +889,17 @@ impl AuthCodeIssuedReadBack for Fake {
         code: &AuthCodeValue,
     ) -> impl Future<Output = Result<IssuedCounts, StoreError>> + Send {
         let st = self.state.lock().unwrap();
-        let issued = st
-            .codes
-            .get(&digest(code.secret().expose()))
-            .and_then(|c| c.issued_live);
-        let live = usize::from(issued == Some(true));
+        let found = st.codes.get(&digest(code.secret().expose()));
+        let issued = found.and_then(|c| c.issued_live);
+        let by_rows = self.mode == Mode::ReplayRevokesRowSnapshot;
+        let live_refresh = found.and_then(|c| c.lineage).is_some_and(|n| {
+            let left = || st.tokens.values().any(|t| t.lineage == n && !t.revoked);
+            !st.lineages[n].revoked && (!by_rows || left())
+        });
         ready(Ok(IssuedCounts {
             stored: usize::from(issued.is_some()),
-            live_refresh: live,
-            live_access_jti: live,
+            live_refresh: usize::from(live_refresh),
+            live_access_jti: usize::from(issued == Some(true)),
         }))
     }
 }
@@ -701,6 +928,46 @@ fn run_scope(mode: Mode) -> TableRun {
     ))
 }
 
+fn run_lineage(mode: Mode) -> TableRun {
+    block_on(run_cases("fake", || Fake::new(mode), &code_lineage_cases()))
+}
+
+/// 交換で始まる系列の表（6 件。表の順）の期待。値は不合格になるケースの位置。
+const LINEAGE_EXPECTED: &[(Mode, &[usize])] = &[
+    (Mode::Correct, &[]),
+    (Mode::DropsIssued, &[0, 1, 3, 4, 5]),
+    (Mode::ExchangeStartsNoLineage, &[0, 1, 3, 4, 5]),
+    (Mode::ReplayKeepsLineage, &[1, 3, 5]),
+    (Mode::ReplayRevokesFirstOnly, &[1, 3, 5]),
+    (Mode::ReplayRecordsFirstOnly, &[1, 5]),
+    (Mode::ReplayRevokesRowSnapshot, &[5]),
+    (Mode::SecondReplayFails, &[1]),
+    (Mode::ReplayRevokesSessionLineages, &[1]),
+    (Mode::LineageOnMismatch, &[2]),
+    (Mode::LineageLeftOnFailure, &[3]),
+    (Mode::ConsumeLeftOnFailure, &[3]),
+    (Mode::RevocationLeftOnFailure, &[3]),
+    (Mode::ConsumesOnDuplicate, &[4]),
+    (Mode::RejectsDuplicate, &[4]),
+    (Mode::OverwritesDuplicate, &[4]),
+];
+
+#[test]
+fn each_broken_store_is_detected_by_the_code_lineage_cases() {
+    for (mode, want) in LINEAGE_EXPECTED {
+        let r = run_lineage(*mode);
+        assert_eq!(r.executed(), 6, "0 件や欠けを合格と読まない（AUDB-6）");
+        let failed: Vec<_> = r
+            .outcomes()
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.failure().is_some())
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(failed, *want, "{mode:?}");
+    }
+}
+
 /// 不合格になったケースの位置（表の順）。
 fn failed_at(r: &TableRun) -> Vec<usize> {
     assert_eq!(r.executed(), 3, "0 件や欠けを合格と読まない（AUDB-6）");
@@ -716,7 +983,8 @@ const EXPECTED: &[(Mode, &[usize])] = &[
     (Mode::Correct, &[]),
     (Mode::OwnerKeyedById, &[0, 1]),
     (Mode::RevokeAndCopy, &[0, 1]),
-    (Mode::RevokesLineages, &[0, 1]),
+    // 交換で始まる系列も失効するので、発行物の表も落ちる。
+    (Mode::RevokesLineages, &[0, 1, 2]),
     (Mode::DetachesLineages, &[1]),
     (Mode::ExtendsExpiry, &[1]),
     (Mode::RevokesIssued, &[2]),
@@ -875,7 +1143,8 @@ fn failure_reasons_carry_no_values() {
     let revoked = REVOKED_EXPECTED.iter().map(|(mode, _)| run_revoked(*mode));
     let scope = SCOPE_EXPECTED.iter().map(|(mode, _)| run_scope(*mode));
     let renewal = EXPECTED.iter().map(|(mode, _)| run(*mode));
-    for r in renewal.chain(revoked).chain(scope) {
+    let lineage = LINEAGE_EXPECTED.iter().map(|(mode, _)| run_lineage(*mode));
+    for r in renewal.chain(revoked).chain(scope).chain(lineage) {
         for o in r.outcomes() {
             let Some(reason) = o.failure() else { continue };
             seen += 1;
