@@ -19,7 +19,7 @@ use fandhe_auth_db_tests::runner::run_cases;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::num::NonZeroU32;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 struct Row {
     id: OutboxEntryId,
@@ -194,6 +194,12 @@ fn detect(m: &Mutant, make: fn() -> Outbox) -> Detection {
     ))
 }
 
+/// M14-1 は同じ通知を送り直すので、1 回の実行が重い。同じ判定を見る 2 つの試験で実行を分け合う。
+fn detect_m14_1() -> Detection {
+    static RUN: OnceLock<Detection> = OnceLock::new();
+    RUN.get_or_init(|| detect(&M14_1, m14_1)).clone()
+}
+
 #[test]
 fn control_passes_outbox_lease_table() {
     let r = block_on(run_cases("control", control, &outbox_lease_cases()));
@@ -202,7 +208,7 @@ fn control_passes_outbox_lease_table() {
 
 #[test]
 fn m14_1_is_detected() {
-    let d = detect(&M14_1, m14_1);
+    let d = detect_m14_1();
     assert!(
         matches!(&d, Detection::Detected { failed } if failed.contains(&"ADB-14")),
         "{d:?}"
@@ -229,7 +235,7 @@ fn control_as_mutant_is_undetected() {
 #[test]
 fn summary_records_m14() {
     let mut summary = MutationSummary::default();
-    summary.push(&M14_1, detect(&M14_1, m14_1));
+    summary.push(&M14_1, detect_m14_1());
     summary.push(&M14_2, detect(&M14_2, m14_2));
     assert_eq!(summary.executed(), 2);
     assert_eq!(summary.undetected(), 0);
