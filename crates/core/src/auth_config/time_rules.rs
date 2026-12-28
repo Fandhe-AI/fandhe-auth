@@ -108,7 +108,7 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
     at_least("pending_authz_ttl", pending, state)?;
     longer_than("session_idle_timeout", idle, touch)?;
     // 貸出の期限は、外向き通信の打ち切りより長い（`D-2026-12-28-2`）。通知の送出の固定の 2 秒とも比べる
-    // （短いと送出の途中で貸出が切れて二重に送りうる。2 秒の側は利用者の確認待ち）。
+    // （短いと送出の途中で貸出が切れて二重に送りうる。2 秒の側は利用者の答え。2026-12-28。仕様への記録は次の回）。
     let longest = outbound.max(NOTICE_AND_JWKS_TIMEOUT);
     longer_than("outbox_lease", lease, longest)?;
     at_least("rp_iat_future_tolerance", tolerance, config.clock_skew())?;

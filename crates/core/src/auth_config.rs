@@ -317,7 +317,7 @@ impl AuthConfig {
     /// - 失効の通知の送出と公開鍵（JWKS）の取得には当てない。そちらは固定の
     ///   [`NOTICE_AND_JWKS_TIMEOUT`](crate::outbound_http::NOTICE_AND_JWKS_TIMEOUT)。
     /// - この関数では拒否しない。30 秒を超える値と、ミリ秒で 0 になる値は [`AuthConfig::validate`] が拒否する。
-    /// - `outbox_lease` が、この値と 2 秒の長い方以下の設定も拒否する（項目名は `outbox_lease`。2 秒の側は利用者の確認待ち）。
+    /// - `outbox_lease` が、この値と 2 秒の長い方以下の設定も拒否する（項目名は `outbox_lease`。2 秒の側は利用者の答え。2026-12-28。仕様への記録は次の回）。
     /// - SAML のメタデータの取得は、この値の側とする（Claude の読み。人の確認待ち）。
     #[must_use]
     pub fn with_outbound_timeout(mut self, value: Duration) -> Self {
@@ -385,7 +385,7 @@ impl AuthConfig {
 
     /// outbox の貸出の期限の長さ（`AUDB-22`・`AUDB-23`）を設定する。値は組込み先が設定で渡し、既定値は無い
     /// （可用性の目標と失効の伝播の条件から決める。`HOST-17`・`HOST-19`）。
-    /// [`AuthConfig::outbound_timeout`] と 2 秒の長い方より長くないと検査で拒否される（2 秒の側は利用者の確認待ち）。
+    /// [`AuthConfig::outbound_timeout`] と 2 秒の長い方より長くないと検査で拒否される（2 秒の側は利用者の答え。2026-12-28。仕様への記録は次の回）。
     #[must_use]
     pub fn with_outbox_lease(mut self, value: Duration) -> Self {
         self.outbox_lease = Some(value);

@@ -47,7 +47,7 @@ pub use resolution::check_plugin_resolution;
 ///
 /// 根拠: 公開鍵の取得は `D-2026-12-28-4` の (3)(b)、失効の通知は `D-2026-12-28-2` の (3)(e)。
 /// この 2 つには [`AuthConfig::outbound_timeout`](crate::auth_config::AuthConfig::outbound_timeout) を当てない。
-/// 設定をこの値より短くしても、この値のままにしている（仮置き。未決で人の確認待ち）。
+/// 設定をこの値より短くしても、この値のままにしている（利用者の答え。2026-12-28。仕様への記録は次の回）。
 pub const NOTICE_AND_JWKS_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 要求の方法。`#[non_exhaustive]`（後から足せる）。

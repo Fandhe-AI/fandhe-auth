@@ -211,7 +211,7 @@ fn outbound_timeout_must_be_shorter_than_the_outbox_lease() {
     assert_rejected(&default, "outbox_lease", ConfigErrorKind::TooShort);
 }
 
-/// 打ち切り時間を 2 秒より短くしても、貸出は通知の送出の 2 秒より長くする（二重の送出を防ぐ。利用者の確認待ち）。
+/// 打ち切り時間を 2 秒より短くしても、貸出は通知の送出の 2 秒より長くする（二重の送出を防ぐ。利用者の答え。2026-12-28。仕様への記録は次の回）。
 #[test]
 fn outbox_lease_is_longer_than_the_notice_timeout() {
     let with = |lease| {
