@@ -310,12 +310,9 @@ const STORE_CALL: [&str; 1] = ["store_flow_state("];
 #[test]
 fn host5_only_the_checked_path_reaches_put() {
     let mut sources = external_login_sources();
+    assert_eq!(calls_by_file(&sources, &PUT_CALLS), [("flow_store.rs", 1)]);
     assert_eq!(
-        calls_by_file(&sources, &PUT_CALLS, None),
-        [("flow_store.rs", 1)]
-    );
-    assert_eq!(
-        calls_by_file(&sources, &STORE_CALL, None),
+        calls_by_file(&sources, &STORE_CALL),
         [("flow_store.rs", 1), ("start.rs", 1)]
     );
     // 陽性対照: 既に呼んでいるファイルに足した 2 件目と、別のファイルの呼び出し。
@@ -329,11 +326,11 @@ fn host5_only_the_checked_path_reaches_put() {
         "FlowStateStore::put(&store, &k, s);\nstore_flow_state(&v, k, s);".to_string(),
     ));
     assert_eq!(
-        calls_by_file(&sources, &PUT_CALLS, None),
+        calls_by_file(&sources, &PUT_CALLS),
         [("flow_store.rs", 2), ("start.rs", 1), ("planted.rs", 1)]
     );
     assert_eq!(
-        calls_by_file(&sources, &STORE_CALL, None),
+        calls_by_file(&sources, &STORE_CALL),
         [("flow_store.rs", 2), ("start.rs", 2), ("planted.rs", 1)]
     );
 }

@@ -3,11 +3,9 @@
 use std::path::Path;
 
 /// 注記でない行に `needles` が現れる件数（`(相対パス, 本文)` ごと）。0 件のファイルは除く。
-/// `definition` を渡すと、それを含む定義の行も数えない。
 pub(super) fn calls_by_file<'a>(
     sources: &'a [(String, String)],
     needles: &[&str],
-    definition: Option<&str>,
 ) -> Vec<(&'a str, usize)> {
     sources
         .iter()
@@ -15,7 +13,6 @@ pub(super) fn calls_by_file<'a>(
             let count = src
                 .lines()
                 .filter(|l| !l.trim_start().starts_with("//"))
-                .filter(|l| definition.is_none_or(|d| !l.contains(d)))
                 .map(|l| needles.iter().map(|n| l.matches(n).count()).sum::<usize>())
                 .sum();
             (name.as_str(), count)

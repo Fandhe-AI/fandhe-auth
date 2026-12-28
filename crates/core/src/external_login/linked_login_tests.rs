@@ -47,6 +47,7 @@ impl<'e> Links<'e> {
     }
 }
 
+// 属性は残す。監査の走査はファイル名で試験と見なさず、外すと戻り値の内部 ID が R1a に当たる。
 #[cfg(test)]
 impl IdentityLinkStore for Links<'_> {
     fn link_external_identity(
@@ -199,30 +200,17 @@ fn plg40_rejected_completion_never_looks_up() {
 // 限界: 字句の走査で、別名の取り込み・マクロ・関数の値渡し・改行をまたぐ呼び出しは見ない。
 #[test]
 fn plg40_lookup_has_one_production_call_site() {
-    const CHECKS: [(&[&str], &str, &str); 3] = [
+    const CHECKS: [(&[&str], &str); 3] = [
         (
             &[".find_linked_principal(", "::find_linked_principal("],
-            "fn find_linked_principal(",
             "external_login/linked_login.rs",
         ),
-        (
-            &["AcceptedLogin::new("],
-            "fn new(",
-            "external_login/linked_login.rs",
-        ),
-        (
-            &["verify_evidence("],
-            "fn verify_evidence(",
-            "external_login/complete.rs",
-        ),
+        (&["AcceptedLogin::new("], "external_login/linked_login.rs"),
+        (&["verify_evidence("], "external_login/complete.rs"),
     ];
     let mut sources = crate_sources();
-    for (needles, definition, file) in CHECKS {
-        assert_eq!(
-            calls_by_file(&sources, needles, Some(definition)),
-            [(file, 1)],
-            "{needles:?}"
-        );
+    for (needles, file) in CHECKS {
+        assert_eq!(calls_by_file(&sources, needles), [(file, 1)], "{needles:?}");
     }
     // 陽性対照: 別のファイルに足した呼び出しを見つける。
     sources.push((
@@ -230,9 +218,9 @@ fn plg40_lookup_has_one_production_call_site() {
         "links.find_linked_principal(&k);\nAcceptedLogin::new(m, None);\nverify_evidence(&b);"
             .to_string(),
     ));
-    for (needles, definition, file) in CHECKS {
+    for (needles, file) in CHECKS {
         assert_eq!(
-            calls_by_file(&sources, needles, Some(definition)),
+            calls_by_file(&sources, needles),
             [(file, 1), ("planted.rs", 1)],
             "{needles:?}"
         );
