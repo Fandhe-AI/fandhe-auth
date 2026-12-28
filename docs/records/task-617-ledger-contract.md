@@ -180,7 +180,7 @@
 
 - 壊した形（`ledger_fake.rs`）: 古い読みで番号を書き戻す形と、読んでから書いて二重に適用する形は、同時のケースだけが落とす。適用済みを書き直す形と、渡し直しで番号を戻す形は、2 回続けてのケースが落とす。
 - 2026-12-28 に、`cargo test -p fandhe-auth-db-tests --locked` と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_application_pg --test ledger_contract_pg -- --ignored --test-threads=2`（手元の Docker。18 件と 1 件）を流し、通った（base の取り込みの前）。続けて、`ledger_contract_pg` と、上の PostgreSQL の試験・`concurrent_reapply_records_each_number_once` を 10 回流し、10 回とも通った。
-- base（`TASK-618` 4/8 を含む）の取り込みの後に、`make lint`・`make test`・`make check` と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_application_pg --test ledger_contract_pg --test ledger_backed_ops_pg -- --ignored --test-threads=2`（手元の Docker。21 件・14 件・1 件）を流し、通った（2026-12-28）。10 回の繰り返しは流し直していない。
+- base（`TASK-618` 4/8 を含む）の取り込みの後に、`make lint`・`make test`・`make check` と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_application_pg --test ledger_contract_pg --test ledger_backed_ops_pg -- --ignored --test-threads=2`（手元の Docker。順に 21 件・1 件・14 件）を流し、通った（2026-12-28）。10 回の繰り返しは流し直していない。
 - 参照実装の「適用済みなら効果を書かない」判定を一時的に外すと、PostgreSQL の試験が 2 回目の書き込みの回数で落ちた（戻してコミットしていない）。
 
 限界:
