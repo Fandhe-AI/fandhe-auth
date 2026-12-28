@@ -697,6 +697,12 @@ impl fandhe_auth_core::db_contract::TombstoneLedger for Unit {
     }
 }
 impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
+    fn apply_ledger_mark(
+        &self,
+        _: &fandhe_auth_core::db_contract::LedgerRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
     fn applied_ledger_seq(
         &self,
     ) -> impl Future<Output = Result<Option<fandhe_auth_core::db_contract::LedgerSeq>, StoreError>> + Send

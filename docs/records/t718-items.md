@@ -142,6 +142,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
   - `audit`: `MemoryStore` の監査の追記は未実装（常に誤り）で、読み返し・改変・業務の単位・写しの trait も無い。db-tests の試験用の実装は表ごとに分かれ、5 表を 1 つで満たすものは無い。追跡先は親 #5230（`TASK-718`）。
 - `principal` の拒否・上書き・記録・role は表 `contract::principal::profile::profile_cases`（13 件）で見る。`contract::principal::cases` は `TASK-253` 1/4（#1733）で 3 件になった（#8002。条件の組・見ない範囲・検証の記録は `t718-principal.md`）。拒否の分類と記録の種別は未決で、変われば期待も直す。
 - `TombstoneLedger`・`LedgerApplicationStore` の入口は `suite::tombstone_ledger`（1 表 4 件）・`suite::ledger_application`（1 表 3 件）にある。見ない範囲は `suite` の文書と #1546（`TASK-617`）。
+  - 追記（`TASK-618` 2/8）: 後者は 8 件。
 - 1/10 で #5232 に割り当てた「照会の契約の公開、照合の試験」のうち、照合の試験は `t718-replay.md` のとおり足した。招待の照会の口の公開はしていない（`crates/core/src/invitation.rs` の `TODO(TASK-584)` の人の判断待ち）。追跡先は親 #5230。
 - 追記（#7982・`D-2026-12-27-1` の (3)(f)。上の文は記録した時点のもの）: 照会の操作 `InvitationStore::find_invitation` と表 `contract::invitation::lookup`（5 件）を足した。上の表の `invitation` は実数（5 表 29 件）に直した。`LIFE-4` のケース表の移設の残りは、上の追跡のまま。
 - 追記（#1725・`TASK-245` 2/8。上の文は記録した時点のもの）: 表 `contract::invitation::issue::issue_contact_cases`（4 件）を足した。上の表の `invitation` は実数（6 表 33 件）に直した。

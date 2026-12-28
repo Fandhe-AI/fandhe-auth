@@ -31,6 +31,7 @@ const VALIDATED: &[(&str, &[&str])] = &[
     ("A10", &["delivered_code_alphabet"]),
     ("A11", &["logout_token_lifetime"]),
     ("A12", &["logout_receiver_clock_skew"]),
+    ("A13", &["ledger_mark_interval"]),
     ("T1", &["session_absolute_lifetime"]),
     ("T2", &["session_idle_timeout"]),
     ("T3", &["session_touch_interval"]),
@@ -306,7 +307,7 @@ fn sorted<T: Ord>(mut values: Vec<T>) -> Vec<T> {
 fn every_list_row_has_one_classification() {
     let listed = all_list_ids();
     for (prefix, count) in [
-        ("A", 12),
+        ("A", 13),
         ("C", 16),
         ("T", 13),
         ("P", 22),

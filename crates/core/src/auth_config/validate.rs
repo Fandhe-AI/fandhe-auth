@@ -135,6 +135,7 @@ impl AuthConfig {
             session_absolute_lifetime: _,
             session_idle_timeout: _,
             session_touch_interval: _,
+            ledger_mark_interval: _,
             reauth_window: _,
             passkey_state_ttl: _,
             pending_authz_ttl: _,

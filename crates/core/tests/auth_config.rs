@@ -32,6 +32,7 @@ fn new_has_default_time_values() {
     let c = AuthConfig::new();
     assert_eq!(c.session_idle_timeout(), Duration::from_secs(3_600));
     assert_eq!(c.session_touch_interval(), Duration::from_secs(60));
+    assert_eq!(c.ledger_mark_interval(), Duration::from_secs(60));
     assert_eq!(c.reauth_window(), Duration::from_secs(300));
     assert_eq!(c.passkey_state_ttl(), Duration::from_secs(300));
     assert_eq!(c.pending_authz_ttl(), Duration::from_secs(600));
@@ -55,6 +56,10 @@ fn time_setters_change_only_their_field() {
     let c = base.clone().with_session_touch_interval(d);
     assert_eq!(c.session_touch_interval(), d);
     assert_eq!(c.with_session_touch_interval(Duration::from_secs(60)), base);
+
+    let c = base.clone().with_ledger_mark_interval(d);
+    assert_eq!(c.ledger_mark_interval(), d);
+    assert_eq!(c.with_ledger_mark_interval(Duration::from_secs(60)), base);
 
     let c = base.clone().with_reauth_window(d);
     assert_eq!(c.reauth_window(), d);

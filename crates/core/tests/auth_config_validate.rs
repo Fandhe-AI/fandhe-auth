@@ -201,7 +201,12 @@ fn upper_bounded_items_accept_the_bound_and_reject_beyond() {
     let base = complete()
         .with_passkey_state_ttl(secs(1))
         .with_session_touch_interval(secs(1));
-    let cases: [(&str, TimeSetter, u64); 10] = [
+    let cases: [(&str, TimeSetter, u64); 11] = [
+        (
+            "ledger_mark_interval",
+            AuthConfig::with_ledger_mark_interval,
+            60,
+        ),
         (
             "session_idle_timeout",
             AuthConfig::with_session_idle_timeout,
@@ -617,6 +622,11 @@ fn initial_values_cannot_be_loosened() {
             TooLong,
         ),
         (
+            "ledger_mark_interval",
+            c().with_ledger_mark_interval(d.ledger_mark_interval() + NS),
+            TooLong,
+        ),
+        (
             "reauth_window",
             c().with_reauth_window(d.reauth_window() + NS),
             TooLong,
@@ -813,6 +823,7 @@ fn every_field_has_a_rejected_setting() {
             "session_touch_interval",
             c().with_session_touch_interval(zero),
         ),
+        ("ledger_mark_interval", c().with_ledger_mark_interval(zero)),
         ("reauth_window", c().with_reauth_window(zero)),
         ("passkey_state_ttl", c().with_passkey_state_ttl(zero)),
         ("pending_authz_ttl", c().with_pending_authz_ttl(zero)),

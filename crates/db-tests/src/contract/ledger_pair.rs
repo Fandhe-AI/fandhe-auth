@@ -71,4 +71,12 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
     ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
         self.application.reapply_ledger_records(batch)
     }
+
+    // 必須の操作（既定の実装は無い）。適用側の実装へ渡す。
+    fn apply_ledger_mark(
+        &self,
+        mark: &LedgerRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.application.apply_ledger_mark(mark)
+    }
 }
