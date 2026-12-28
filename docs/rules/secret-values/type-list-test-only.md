@@ -26,7 +26,6 @@
 - `crates/db-tests/src/contract/recovery_flow.rs` の `RecoveryFlowFixture`（非公開。旧い復旧コードの秘密部を実行時に作って `SecretString` で持つ試験専用の入れ物。`Debug` は固定の文字列の手書き。TASK-621 3/6・SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/recovery_code_concurrent.rs` の `Entry`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。SECR-10・SECR-29・SECR-32）
 - `crates/db-tests/tests/invitation_concurrent.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-592・SECR-10・SECR-29・SECR-32）
-- `crates/db-tests/tests/recovery_code_reissue_fake.rs` の `Row`（`SecretString` を持つ試験専用の模擬の行。非公開で `Debug` は実装しない。TASK-610 6/8・SECR-10・SECR-29・SECR-32）
 - `fandhe-auth-core` の `KeyMode`・`ConfiguredNonceKey`（`crates/core/src/dpop/port_fakes.rs`。crate 内の試験用の非公開の型。nonce の鍵材料を `SecretString` で持つ。`ConfiguredNonceKey` の `Debug` は固定の文字列の手書きで、`KeyMode` は `Debug` を実装しない。AGCR-25・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `fandhe-auth-core` の `MutKey`（`crates/core/src/dpop/port_contract_tests.rs`。crate 内の試験用の非公開の型。インスタンスごとの鍵材料を `SecretString` で持つ。`Debug` は実装しない。AGCR-25・SECR-10・SECR-29・SECR-32。試験専用の入れ物）
 - `crates/core/src/external_login/binding_tests.rs` の `MapPort`（`SecretString` で提示された値を保持する試験専用の代替の口。`Debug` は実装しない。試験 module 内。SECR-10・SECR-29・SECR-32）

@@ -3,15 +3,18 @@
 //! 契約ケースは戻り値と読み返しだけを見る。表の全体の数え直しはここだけが持つ。
 //! 変異 M6-1（全文を別々の自動 commit にする）は試験の中の包み `M6Store` で PostgreSQL に流す（TASK-592 4/4）。
 
+mod common;
+
 use fandhe_auth_adapter_pg::{
-    InvitationFault, PgInvitationStore, PgSessionStore, install_invitation_schema,
-    install_session_schema,
+    InvitationFault, PgInvitationStore, PgPrincipalStore, PgSessionStore,
+    install_invitation_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
-    AuthenticatedSession, ChangeKind, Contact, CredentialId, InvitationIssuance,
-    InvitationRedemption, InvitationStore, PresentedInvitation, PresentedSession, PrincipalId,
-    PrincipalSessionSummary, Recorded, RegistrationBinding, Rejection, SessionAuthentication,
-    SessionId, SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
+    AuthenticatedSession, ChangeKind, Contact, ContactRegistration, CredentialId,
+    InvitationIssuance, InvitationRedemption, InvitationStore, PresentedInvitation,
+    PresentedSession, PrincipalId, PrincipalRole, PrincipalSessionSummary, PrincipalStore,
+    Recorded, RegistrationBinding, Rejection, RoleAssignment, SessionAuthentication, SessionId,
+    SessionOriginRevocation, SessionReauthentication, SessionRecord, SessionRenewal,
     SessionRevocation, SessionScopeAssignment, SessionStore, SessionValueHash, StoreError,
     WebauthnStateId,
 };
@@ -23,6 +26,8 @@ use fandhe_auth_db_tests::contract::{
         issue::InvitationInterleavedRevocation, issue::InvitationInterruptedIssue,
         issue::InvitationIssueReadBack,
     },
+    principal::PrincipalSeed,
+    principal::profile::{PrincipalProfileReadBack, PrincipalProfileRows},
     session::SessionValueHashSource,
 };
 use fandhe_auth_db_tests::runner::run_cases;
@@ -36,6 +41,7 @@ use std::hash::{BuildHasher, Hasher};
 /// 孤児規則のための包み。注入は参照実装の固有の口へ、ほかは契約の操作・固有の準備へ委譲する。
 struct Store {
     inner: PgInvitationStore,
+    principals: PgPrincipalStore,
     sessions: PgSessionStore,
     pool: PgPool,
 }
@@ -44,6 +50,7 @@ impl Store {
     fn new(pool: &PgPool) -> Self {
         Self {
             inner: PgInvitationStore::new(pool.clone()),
+            principals: PgPrincipalStore::new(pool.clone()),
             sessions: PgSessionStore::new(pool.clone()),
             pool: pool.clone(),
         }
@@ -59,6 +66,64 @@ fn fault(at: RedeemInjection) -> InvitationFault {
         RedeemInjection::AfterRole => InvitationFault::AfterRole,
         RedeemInjection::AfterAttempt => InvitationFault::AfterAttempt,
         RedeemInjection::BeforeCommit => InvitationFault::BeforeCommit,
+    }
+}
+
+/// 記録の種別名。この試験の操作が書く種別だけを読み、知らない名前は `Unknown`。
+fn read_kind(name: &str) -> Result<ChangeKind, StoreError> {
+    Ok(match name {
+        "issuance" => ChangeKind::Issuance,
+        "revocation" => ChangeKind::Revocation,
+        "principal_creation" => ChangeKind::PrincipalCreation,
+        "administrator_invitation_issuance" => ChangeKind::AdministratorInvitationIssuance,
+        _ => return Err(StoreError::Unknown),
+    })
+}
+
+fn read_role(name: &str) -> Result<PrincipalRole, StoreError> {
+    Ok(match name {
+        "member" => PrincipalRole::Member,
+        "administrator" => PrincipalRole::Administrator,
+        _ => return Err(StoreError::Unknown),
+    })
+}
+
+impl PrincipalProfileReadBack for Store {
+    async fn principal_profile(
+        &self,
+        principal: &PrincipalId,
+    ) -> Result<PrincipalProfileRows, StoreError> {
+        let id = principal.as_bytes();
+        let texts = async |sql: &'static str| -> Result<Vec<String>, StoreError> {
+            sqlx::query_scalar(sql)
+                .bind(id.to_vec())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)
+        };
+        let count = async |sql: &'static str| -> Result<usize, StoreError> {
+            let n: i64 = sqlx::query_scalar(sql)
+                .bind(id.to_vec())
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|_| StoreError::Unknown)?;
+            usize::try_from(n).map_err(|_| StoreError::Unknown)
+        };
+        let roles = texts("SELECT role FROM principal_roles WHERE principal_id = $1").await?;
+        let records = texts("SELECT kind FROM change_records WHERE principal_id = $1").await?;
+        Ok(PrincipalProfileRows {
+            principals: count("SELECT count(*) FROM principals WHERE principal_id = $1").await?,
+            contacts: count("SELECT count(*) FROM principal_contacts WHERE principal_id = $1")
+                .await?,
+            roles: roles
+                .iter()
+                .map(|r| read_role(r))
+                .collect::<Result<_, _>>()?,
+            records: records
+                .iter()
+                .map(|k| read_kind(k))
+                .collect::<Result<_, _>>()?,
+        })
     }
 }
 
@@ -130,6 +195,31 @@ impl InvitationSeed for Store {
     }
 }
 
+impl PrincipalStore for Store {
+    fn register_principal_contact(
+        &self,
+        registration: Recorded<ContactRegistration>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.principals.register_principal_contact(registration)
+    }
+
+    fn assign_principal_role(
+        &self,
+        assignment: Recorded<RoleAssignment>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.principals.assign_principal_role(assignment)
+    }
+}
+
+impl PrincipalSeed for Store {
+    fn seed_principal(
+        &self,
+        principal: &PrincipalId,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.principals.seed_principal(principal)
+    }
+}
+
 impl InvitationContactSeed for Store {
     fn seed_invitation_with_contact(
         &self,
@@ -172,6 +262,12 @@ impl SessionValueHashSource for Store {
         let mut out = [0u8; 32];
         out.copy_from_slice(&sha256(presented.secret()));
         SessionValueHash::new(out)
+    }
+}
+
+impl fandhe_auth_db_tests::contract::session::SessionRecoveryScopeSeed for Store {
+    async fn seed_recovery_scope(&self, session: &SessionId) -> Result<(), StoreError> {
+        common::recovery_scope::seed_recovery_scope(&self.pool, session).await
     }
 }
 
@@ -766,17 +862,101 @@ async fn issue_cases_pass_on_reference_impl() {
     )
     .await;
     // 0 件を合格と読まない（AUDB-6）。
-    assert_eq!((report.executed(), report.failed()), (10, 0));
+    assert_eq!((report.executed(), report.failed()), (11, 0));
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::invitation::issue::issue_contact_cases(),
+    )
+    .await;
+    assert_eq!((report.executed(), report.failed()), (4, 0));
+
+    let report = run_cases(
+        "adapter-pg",
+        || Store::new(&pool),
+        &contract::invitation::issue::issue_role_cases(),
+    )
+    .await;
+    assert_eq!((report.executed(), report.failed()), (4, 0));
 
     let text_columns: Vec<String> = sqlx::query_scalar(concat!(
         "SELECT column_name::text FROM information_schema.columns ",
         "WHERE table_schema = 'public' AND table_name = 'invitations' ",
-        "AND data_type IN ('text', 'character varying', 'json', 'jsonb')"
+        "AND data_type IN ('text', 'character varying', 'json', 'jsonb') ",
+        "ORDER BY column_name"
     ))
     .fetch_all(&pool)
     .await
     .expect("columns");
-    assert_eq!(text_columns, ["contact"]);
+    assert_eq!(text_columns, ["contact", "role"]);
+
+    pool.close().await;
+    running.stop().expect("stops");
+}
+
+/// 招待の行の role が知らない値のとき、消費は拒否され、招待は未消費のままで本人も作られない（LIFE-10・AUDB-28）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn redeeming_a_broken_role_changes_nothing() {
+    let (running, pool) = start().await;
+    let store = PgInvitationStore::new(pool.clone());
+    let secret = common::rand_secret();
+    let invitation =
+        || PresentedInvitation::new(SecretString::new(secret.clone())).expect("non-empty");
+    let redemption = || {
+        Recorded::new(
+            InvitationRedemption::new(
+                invitation(),
+                PrincipalId::new(vec![0xD1]).expect("principal"),
+                CredentialId::new(vec![0xD2]).expect("credential"),
+                WebauthnStateId::new(vec![0xD3]).expect("state"),
+                RegistrationBinding::new(SecretString::new(common::rand_secret()))
+                    .expect("binding"),
+            ),
+            ChangeKind::PrincipalCreation,
+        )
+    };
+    let contact =
+        Contact::new(format!("u{}@example.invalid", common::rand_secret())).expect("contact");
+    store
+        .seed_invitation_with_contact(&invitation(), &contact, 1_000_000)
+        .await
+        .expect("seed");
+    // 列の CHECK を外して、知らない値の行を作る。
+    sqlx::query("ALTER TABLE invitations DROP CONSTRAINT invitations_role_value")
+        .execute(&pool)
+        .await
+        .expect("drop constraint");
+    sqlx::query("UPDATE invitations SET role = 'unknown'")
+        .execute(&pool)
+        .await
+        .expect("break the role");
+
+    assert_eq!(
+        store.redeem_invitation(redemption(), 1_000).await,
+        Err(StoreError::Unknown)
+    );
+    for sql in [
+        "SELECT count(*) FROM principals",
+        "SELECT count(*) FROM credentials",
+        "SELECT count(*) FROM change_records",
+        "SELECT count(*) FROM principal_contacts",
+        "SELECT count(*) FROM principal_roles",
+        "SELECT count(*) FROM registration_attempts",
+    ] {
+        assert_eq!(count(&pool, sql).await, 0, "{sql}");
+    }
+    let unconsumed = "SELECT count(*) FROM invitations WHERE consumed = FALSE";
+    assert_eq!(count(&pool, unconsumed).await, 1);
+
+    // 陽性対照: 値を戻せば同じ招待を消費できる。
+    sqlx::query("UPDATE invitations SET role = 'member'")
+        .execute(&pool)
+        .await
+        .expect("restore the role");
+    assert_eq!(store.redeem_invitation(redemption(), 1_000).await, Ok(()));
+    assert_eq!(count(&pool, unconsumed).await, 0);
 
     pool.close().await;
     running.stop().expect("stops");

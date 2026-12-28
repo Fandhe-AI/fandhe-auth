@@ -32,6 +32,7 @@ fn new_has_default_time_values() {
     let c = AuthConfig::new();
     assert_eq!(c.session_idle_timeout(), Duration::from_secs(3_600));
     assert_eq!(c.session_touch_interval(), Duration::from_secs(60));
+    assert_eq!(c.ledger_mark_interval(), Duration::from_secs(60));
     assert_eq!(c.reauth_window(), Duration::from_secs(300));
     assert_eq!(c.passkey_state_ttl(), Duration::from_secs(300));
     assert_eq!(c.pending_authz_ttl(), Duration::from_secs(600));
@@ -55,6 +56,10 @@ fn time_setters_change_only_their_field() {
     let c = base.clone().with_session_touch_interval(d);
     assert_eq!(c.session_touch_interval(), d);
     assert_eq!(c.with_session_touch_interval(Duration::from_secs(60)), base);
+
+    let c = base.clone().with_ledger_mark_interval(d);
+    assert_eq!(c.ledger_mark_interval(), d);
+    assert_eq!(c.with_ledger_mark_interval(Duration::from_secs(60)), base);
 
     let c = base.clone().with_reauth_window(d);
     assert_eq!(c.reauth_window(), d);
@@ -149,6 +154,17 @@ fn new_has_default_values_of_the_later_items() {
         Duration::from_secs(30 * 86_400)
     );
     assert_eq!(c.api_key_max_lifetime(), Duration::from_secs(366 * 86_400));
+}
+
+/// 招待の有効期間は既定 24 時間で、`with_invitation_ttl` は当該の欄だけを変える（`LIFE-17`）。
+#[test]
+fn invitation_ttl_defaults_to_24_hours() {
+    let base = AuthConfig::new();
+    let day = Duration::from_secs(86_400);
+    assert_eq!(base.invitation_ttl(), day);
+    let changed = base.clone().with_invitation_ttl(day * 2);
+    assert_eq!(changed.invitation_ttl(), day * 2);
+    assert_eq!(changed.with_invitation_ttl(day), base);
 }
 
 /// 保持期間・コード・assertion・JWKS・device flow・API Key の欄の `with_*` は当該の欄だけを変える。
@@ -268,4 +284,23 @@ fn with_setters_change_only_their_field() {
     let c = base.with_delivered_code_alphabet("abc");
     assert_eq!(c.delivered_code_alphabet(), "abc");
     assert_eq!(c.delivered_code_length(), 6);
+}
+
+/// 電話番号だけの招待は、`new`・`default` のどちらでも拒否で、明示の設定だけが許す（`D-2026-12-27-2` の (3)(e)）。
+#[test]
+fn phone_only_invitation_is_rejected_unless_set() {
+    use fandhe_auth_core::db_contract::PhoneOnlyInvitation;
+    assert_eq!(
+        AuthConfig::new().phone_only_invitation(),
+        PhoneOnlyInvitation::Reject
+    );
+    assert_eq!(
+        AuthConfig::default().phone_only_invitation(),
+        PhoneOnlyInvitation::Reject
+    );
+    let allowed = AuthConfig::new().with_phone_only_invitation(PhoneOnlyInvitation::Allow);
+    assert_eq!(allowed.phone_only_invitation(), PhoneOnlyInvitation::Allow);
+    // 当該の欄だけを変える。
+    let back = allowed.with_phone_only_invitation(PhoneOnlyInvitation::Reject);
+    assert_eq!(back, AuthConfig::new());
 }

@@ -15,7 +15,7 @@ pub enum Kind {
 }
 
 /// 判定待ちの行の数。
-pub const PENDING: usize = 35;
+pub const PENDING: usize = 37;
 
 const VERIFIED: &str =
     "検証の結果が、検証した値を読み出させるだけ（#7982・`D-2026-12-27-1` の (3)(f)）";
@@ -25,6 +25,9 @@ const EXTERNAL: &str =
     "外部 IdP へのコードの交換。ログインの上限の行に当たるかは判定待ち（Claude の読み）";
 const REFRESHER: &str =
     "利用側が保存中の refresh を送る入口と口。3/8 の記録に読みが無いので判定待ち";
+const DISCARDED_REVOKE: &str =
+    "保存を捨てた新しい refresh を失効へ渡す口。3/8 の記録に読みが無いので判定待ち";
+const LOGOUT: &str = "ログアウトで refresh を取り出す保存の口。当たるかは判定待ち（Claude の読み）";
 const HOLD: &str = "値を要求に入れるだけで、照合しない（Claude の読み）";
 const SHAPE: &str =
     "値の形（空・長さ・時刻の順）を見て型に入れるだけで、照合しない（Claude の読み）";
@@ -39,7 +42,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 186] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 195] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -59,6 +62,8 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 186] = [
     ("plugin-oidc/src/token_exchange.rs", "", "exchange_code", Kind::Pending, EXTERNAL),
     ("client/src/refresh_coalesce/session_refresh.rs", "SessionRefresher", "run", Kind::Pending, REFRESHER),
     ("client/src/refresh_coalesce/session_refresh.rs", "RefreshRequestPort", "request_refresh", Kind::Pending, REFRESHER),
+    ("client/src/refresh_coalesce/session_refresh/revocation.rs", "RefreshRevocationPort", "revoke_refresh", Kind::Pending, DISCARDED_REVOKE),
+    ("client/src/refresh_coalesce/session_logout.rs", "SessionLogoutStore", "revoke_session", Kind::Pending, LOGOUT),
     ("core/src/db_contract/revocation.rs", "RevocationStore", "complete_outbox_notice", Kind::Pending, OUTBOX),
     ("core/src/db_contract/auth_code.rs", "AuthCodeStore", "issue_auth_code", Kind::Pending, WRITE),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "issue_invitation", Kind::Pending, WRITE),
@@ -80,6 +85,8 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 186] = [
     ("core/src/outbound_http.rs", "OutboundRequest", "with_body", Kind::Constructor, HOLD),
     ("core/src/db_contract/auth_code.rs", "AuthCodeValue", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "InvitationIssuance", "new", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/invitation.rs", "InvitationIssuance", "with_phone_policy", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/invitation.rs", "InvitationIssuance", "with_role", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "PresentedInvitation", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "PresentedReinvitation", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "RegistrationBinding", "new", Kind::Constructor, SHAPE),
@@ -104,6 +111,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 186] = [
     ("core/src/db_contract/invitation.rs", "InvitationIssuance", "contact", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationIssuance", "expires_at_ms", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationIssuance", "invitation", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationIssuance", "role", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationRedemption", "binding", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationRedemption", "first_credential", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationRedemption", "invitation", Kind::Accessor, ACCESSOR),
@@ -183,6 +191,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 186] = [
     ("db-tests/src/contract/invitation.rs", "ReinvitationSeed", "seed_reinvitation", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/pairwise_id/race.rs", "", "judge_single_insert", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/pairwise_id/race.rs", "", "judge_processes", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/tombstone_ledger/race.rs", "", "judge_ledger_race", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/plugin.rs", "PluginUnderTest", "begin", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/plugin.rs", "PluginUnderTest", "complete", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/plugin/flow.rs", "PluginFlow", "code", Kind::Contract, CONTRACT),
@@ -196,7 +205,10 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 186] = [
     ("db-tests/src/contract/recovery_code.rs", "RecoveryCodeSeed", "seed_recovery_code", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_code.rs", "RecoveryCodeDelayedConsume", "consume_recovery_code_after_delay", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_flow.rs", "RecoveryFlowSeed", "seed_recovery_flow", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/recovery_flow/reissue_revokes.rs", "RecoveryFlowReissueControl", "start_recovery_held_before_commit", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/recovery_flow/start.rs", "RecoveryFlowInterruptedStart", "start_recovery_interrupted", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/recovery_flow/start_race.rs", "RecoveryFlowInterleavedStart", "start_recovery_held_before_consume", Kind::Contract, CONTRACT),
+    ("db-tests/src/contract/recovery_flow/start_race.rs", "RecoveryFlowInterleavedStart", "start_recovery_with_interleaved_change", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/token.rs", "RefreshInterruptedRotate", "rotate_refresh_interrupted", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/token/agent_reuse/injection.rs", "AgentReuseInterrupted", "rotate_refresh_reuse_interrupted", Kind::Contract, CONTRACT),
     ("db-tests/src/contract/token/concurrent.rs", "", "check_revocation_records", Kind::Contract, CONTRACT),

@@ -15,8 +15,9 @@
 
 use core::fmt;
 
+use super::evidence_match::EvidenceMatched;
 use crate::db_contract::PrincipalId;
-use crate::external_assertion::{AuthEvidence, ExternalAssertion};
+use crate::external_assertion::{AuthEvidence, EvidenceKind};
 
 /// 本人の引き当ての結果。
 pub(crate) enum AcceptedUser {
@@ -36,19 +37,25 @@ pub(crate) struct AcceptedLogin {
 }
 
 impl AcceptedLogin {
-    /// 検証済みの結果と引き当ての成功の値から作る。認証根拠は `assertion` から写す。
+    /// 照合の印と引き当ての成功の値から作る。認証根拠は種別だけを写し、観測値は運ばない。
     ///
+    /// 印は本体の照合の成功だけが作るので、照合していない結果からは作れない（`PLG-43`）。
     /// `linked` の型は誤りを受けないが、呼び出し元が `.ok()` などで `None` に変えれば畳める。
-    /// 引き当ての誤り・成否不明を本人なしに畳まないことと、完了の入口の検査を通すことは、
-    /// どちらもこの関数は確かめない（呼び出し元の責務。#5478）。
-    pub(crate) fn new(assertion: &ExternalAssertion, linked: Option<PrincipalId>) -> Self {
+    /// 引き当ての誤り・成否不明を本人なしに畳まないことと、完了の入口の残りの手順（`state` の消費など）を
+    /// 通すことは、この関数は確かめない（呼び出し元の責務。#5478・#7168）。
+    pub(crate) fn new(matched: &EvidenceMatched<'_, '_>, linked: Option<PrincipalId>) -> Self {
+        Self::assemble(matched.assertion().evidence().kind(), linked)
+    }
+
+    /// 組み立てだけ。照合を経ない道になるので、この module の外へ出さない。
+    fn assemble(kind: EvidenceKind, linked: Option<PrincipalId>) -> Self {
         let user = match linked {
             Some(principal) => AcceptedUser::Linked(principal),
             None => AcceptedUser::NoLinkedUser,
         };
         Self {
             user,
-            evidence: assertion.evidence().clone(),
+            evidence: AuthEvidence::new(kind),
         }
     }
 
@@ -78,9 +85,8 @@ mod tests {
         PresentedRecoveryCode, PresentedReinvitation, RecoveryCompletion, RecoveryStart,
         ReinvitationRedemption,
     };
-    use crate::external_assertion::{
-        AssertionIssuer, ConnectionId, EvidenceKind, ExternalSubject, VerificationScope,
-    };
+    use crate::external_assertion::ExternalAssertion;
+    use crate::external_login::evidence_match_tests::{CONN, ISSUER, with_matched};
     use crate::host_authorizer::{Decision, HostAuthorized};
     use crate::recovery_code_redeem::{
         RecoveryConfirmationAccepted, RecoveryRequestId, VerifiedRecoveryCode,
@@ -149,26 +155,25 @@ mod tests {
     );
 
     const KINDS: [EvidenceKind; 3] = [EvidenceKind::Oidc, EvidenceKind::OAuth, EvidenceKind::Saml];
+    const SUBJECT: &str = "subj-marker-8e3f";
 
-    fn assertion(kind: EvidenceKind) -> ExternalAssertion {
-        ExternalAssertion::new(
-            &VerificationScope::new(),
-            ConnectionId::new("conn-marker-4b1a").unwrap(),
-            AssertionIssuer::new("iss-marker-6c2d").unwrap(),
-            ExternalSubject::new("subj-marker-8e3f").unwrap(),
-            AuthEvidence::new(kind),
-        )
-    }
+    // PLG-43: 照合を通していない結果から作れない。
+    assert_not_impl!(AcceptedLogin: From<ExternalAssertion>);
+    assert_not_impl!(AcceptedLogin: From<&'static ExternalAssertion>);
 
     fn principal() -> PrincipalId {
         PrincipalId::new(b"princ-marker-2a9c".to_vec()).unwrap()
     }
 
+    /// 本番の OIDC の照合を通した印から作る。
+    fn accepted(linked: Option<PrincipalId>) -> AcceptedLogin {
+        with_matched(SUBJECT, |matched| AcceptedLogin::new(matched, linked))
+    }
+
     #[test]
     fn plg_18_result_has_only_user_and_evidence() {
         // `..` なしの分解と wildcard なしの match。欄・列挙子を足すとコンパイルが落ちる。
-        let AcceptedLogin { user, evidence } =
-            AcceptedLogin::new(&assertion(EvidenceKind::Oidc), Some(principal()));
+        let AcceptedLogin { user, evidence } = accepted(Some(principal()));
         let _: AuthEvidence = evidence;
         match user {
             AcceptedUser::Linked(id) => {
@@ -179,9 +184,22 @@ mod tests {
     }
 
     #[test]
+    fn plg_43_matched_mark_yields_the_result_without_observed_values() {
+        let linked = accepted(Some(principal()));
+        assert!(matches!(linked.user(), AcceptedUser::Linked(id) if *id == principal()));
+        let unlinked = accepted(None);
+        assert!(matches!(unlinked.user(), AcceptedUser::NoLinkedUser));
+        for result in [linked, unlinked] {
+            assert_eq!(result.evidence().kind(), EvidenceKind::Oidc);
+            assert!(result.evidence().verified().is_none());
+        }
+    }
+
+    // OAuth 2.0 と SAML の印は作れないので、全種別の写しは組み立ての側で見る。
+    #[test]
     fn plg_18_linked_principal_and_evidence_are_kept() {
         for kind in KINDS {
-            let result = AcceptedLogin::new(&assertion(kind), Some(principal()));
+            let result = AcceptedLogin::assemble(kind, Some(principal()));
             assert!(matches!(result.user(), AcceptedUser::Linked(id) if *id == principal()));
             assert_eq!(result.evidence().kind(), kind);
         }
@@ -190,21 +208,23 @@ mod tests {
     #[test]
     fn plg_18_no_linked_user_keeps_evidence_only() {
         for kind in KINDS {
-            let result = AcceptedLogin::new(&assertion(kind), None);
+            let result = AcceptedLogin::assemble(kind, None);
             assert!(matches!(result.user(), AcceptedUser::NoLinkedUser));
             assert_eq!(result.evidence().kind(), kind);
         }
     }
 
+    // PLG-43・PLG-18: 引数は照合の印と引き当ての結果だけ。
     #[test]
     fn plg_18_constructor_takes_no_permission() {
-        let _: fn(&ExternalAssertion, Option<PrincipalId>) -> AcceptedLogin = AcceptedLogin::new;
+        let _: fn(&EvidenceMatched<'_, '_>, Option<PrincipalId>) -> AcceptedLogin =
+            AcceptedLogin::new;
     }
 
     #[test]
     fn idlk_18_debug_hides_principal_and_identity() {
-        let linked = AcceptedLogin::new(&assertion(EvidenceKind::Oidc), Some(principal()));
-        let unlinked = AcceptedLogin::new(&assertion(EvidenceKind::Oidc), None);
+        let linked = accepted(Some(principal()));
+        let unlinked = accepted(None);
         // 本人 ID はバイト列なので、10 進の並びの形も見る。
         let decimal = format!("{:?}", b"princ-marker-2a9c".to_vec());
         let decimal = decimal.trim_matches(['[', ']']);
@@ -216,12 +236,7 @@ mod tests {
             assert!(a.contains("Oidc"));
             let compact: String = a.chars().filter(|c| !c.is_whitespace()).collect();
             assert!(!compact.contains(&decimal.replace(' ', "")));
-            for marker in [
-                "princ-marker-2a9c",
-                "subj-marker-8e3f",
-                "iss-marker-6c2d",
-                "conn-marker-4b1a",
-            ] {
+            for marker in ["princ-marker-2a9c", SUBJECT, ISSUER, CONN] {
                 assert!(!a.contains(marker));
             }
         }

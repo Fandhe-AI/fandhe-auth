@@ -48,6 +48,12 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
         tolerance,
         MAX_RP_IAT_FUTURE_TOLERANCE,
     )?;
+    // 招待の有効期間だけは既定値（24 時間）より長い上限を持つ（7 日。`LIFE-17`）。
+    within(
+        "invitation_ttl",
+        config.invitation_ttl(),
+        super::MAX_INVITATION_TTL,
+    )?;
     // 上限は各行の初期値で、緩める側は受けない（`SESS-19`・`SESS-20`・`SESS-39`・`PKEY-12`・`OPRV-24`）。
     within(
         "session_idle_timeout",
@@ -58,6 +64,12 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
         "session_touch_interval",
         touch,
         super::DEFAULT_SESSION_TOUCH_INTERVAL,
+    )?;
+    // 周期を延ばすと復元を検知できない窓が広がるので、締める側だけを受ける（`ORST-21`）。
+    within(
+        "ledger_mark_interval",
+        config.ledger_mark_interval(),
+        super::DEFAULT_LEDGER_MARK_INTERVAL,
     )?;
     ReauthWindow::from_config(config).map_err(|error| {
         let kind = match error {

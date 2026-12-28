@@ -4,14 +4,15 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use fandhe_auth_client::refresh_coalesce::CoalesceError;
 use fandhe_auth_client::refresh_coalesce::session_refresh::{
-    RefreshRequestFailed, RefreshRequestPort, RenewedTokens, SendMark, SessionRefreshError,
-    SessionRefresher, SessionTokenStore, StoreRenewed, StoredRefresh,
+    RefreshRequestFailed, RefreshRequestPort, RefreshRevocationFailed, RefreshRevocationPort,
+    RenewedTokens, SendMark, SessionRefreshError, SessionRefresher, SessionTokenStore,
+    StoreRenewed, StoredRefresh,
 };
 use fandhe_auth_client::refresh_coalesce::shared::{SessionLock, SharedRefresh};
 use fandhe_auth_secret::SecretString;
@@ -22,7 +23,9 @@ use crate::shared::{MemGuard, MemLock, MockError};
 
 mod bundled;
 mod instances;
+mod logout;
 mod relogin;
+mod revocation;
 mod sharing;
 mod store_contract;
 mod two_instances;
@@ -38,6 +41,8 @@ struct Faults {
     /// 印を置いた後に、送信の開始が失敗を返す。
     load_after_mark: AtomicBool,
     missing: AtomicBool,
+    /// ログアウトの失効が確定した後に、失敗を返す。
+    revoke_after_commit: AtomicBool,
     store: AtomicBool,
     /// 保存が確定した後、応答を返す前に 1 回譲る。
     yield_after_store: AtomicBool,
@@ -61,6 +66,8 @@ struct Faults {
     ignore_mark: AtomicBool,
     /// 印の解放が失敗する（解けない）。
     release: AtomicBool,
+    /// ログアウトの記録の失効が、何も変えずに失敗する。
+    revoke: AtomicBool,
     /// 最後に解放した印の番号。
     released: AtomicUsize,
     /// 貸出の期限切れ（排他が重なる）を許す。
@@ -205,10 +212,47 @@ enum Answer<'a> {
     MisreportConsumed(&'a FakeProvider),
 }
 
+/// 失効の口に渡された値の記録と、応答の指定。
+#[derive(Default)]
+struct Revocations {
+    seen: Mutex<Vec<u64>>,
+    /// 失効せずに失敗を返す。
+    fail: AtomicBool,
+    /// 応答を返さない。
+    hang: AtomicBool,
+}
+
 #[derive(Clone)]
 struct Port<'a> {
     answer: Answer<'a>,
     calls: Arc<AtomicUsize>,
+    revocations: Arc<Revocations>,
+}
+
+impl RefreshRevocationPort for Port<'_> {
+    async fn revoke_refresh(&self, refresh: &SecretString) -> Result<(), RefreshRevocationFailed> {
+        let presented = RefreshId::from_secret(refresh);
+        self.revocations
+            .seen
+            .lock()
+            .expect("revocations")
+            .push(presented.number());
+        if self.revocations.hang.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        if self.revocations.fail.load(Ordering::SeqCst) {
+            return Err(RefreshRevocationFailed::NotConfirmed);
+        }
+        match self.answer {
+            Answer::Provider(p)
+            | Answer::Interfere(p, _, _)
+            | Answer::LostResponse(p)
+            | Answer::StoppedBeforeConsumption(p)
+            | Answer::MisreportConsumed(p) => p.revoke(presented),
+            Answer::Fail(_) | Answer::Never | Answer::Derive => {}
+        }
+        Ok(())
+    }
 }
 
 impl RefreshRequestPort for Port<'_> {
@@ -296,6 +340,7 @@ fn view(result: Result<SharedRefresh<SecretString>, SessionRefreshError>) -> Got
 struct Fixture {
     store: Store,
     calls: Arc<AtomicUsize>,
+    revocations: Arc<Revocations>,
     initial: RefreshId,
 }
 
@@ -311,6 +356,7 @@ impl Fixture {
                 faults: Arc::default(),
             },
             calls: Arc::default(),
+            revocations: Arc::default(),
             initial,
         }
     }
@@ -321,6 +367,7 @@ impl Fixture {
             Port {
                 answer,
                 calls: Arc::clone(&self.calls),
+                revocations: Arc::clone(&self.revocations),
             },
         )
     }
@@ -331,6 +378,11 @@ impl Fixture {
 
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    /// 失効の口に渡された番号の列。
+    fn revoked(&self) -> Vec<u64> {
+        self.revocations.seen.lock().expect("revocations").clone()
     }
 
     /// 保存中の refresh と世代が更新前のままで、排他も残っていない。

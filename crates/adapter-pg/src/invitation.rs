@@ -78,6 +78,8 @@ pub(crate) const INVITATIONS_SCHEMA: &str = concat!(
     secret_sha256 bytea NOT NULL CHECK (octet_length(secret_sha256) = 32), \
     expires_at_ms bigint NOT NULL, \
     consumed boolean NOT NULL DEFAULT FALSE, \
+    role text NOT NULL DEFAULT 'member' \
+    CONSTRAINT invitations_role_value CHECK (role IN ('member', 'administrator')), \
     contact text COLLATE \"C\" NULL \
     CONSTRAINT invitations_contact_form CHECK (contact IS NULL OR ",
     principal::contact_form!(),
@@ -93,19 +95,24 @@ pub(crate) const PRINCIPALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS principal
 pub(crate) const CHANGE_RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS change_records (\
     principal_id bytea NOT NULL CHECK (octet_length(principal_id) > 0), \
     kind text NOT NULL CHECK (kind IN ('issuance', 'revocation', 'link', 'unlink', \
-    'principal_creation', 'first_passkey_grant_issuance', 'first_passkey_grant_consumption')))";
+    'principal_creation', 'first_passkey_grant_issuance', 'first_passkey_grant_consumption', \
+    'administrator_invitation_issuance')))";
 
-/// 条件・招待の挿入・記録を 1 文で書く。先に読まない（AUDB-2）。`FOR SHARE` で並行する失効・値の入れ替えと直列化し、
-/// 待った後の最新の行で条件を見直す。条件が不成立なら 0 行で、値の重複は見ない。
+/// 条件・連絡先の重複・招待の挿入・記録を 1 文で書く。先に読まない（AUDB-2）。`FOR SHARE` で並行する失効・値の入れ替えと直列化し、
+/// 待った後の最新の行で条件を見直す。返すのは（条件の成否, 連絡先の重複, 書いた記録の件数）の 1 行。
+/// 重複の読みは文の開始の時点で、並行して確定した登録は消費の一意の制約が拒否する（LIFE-18）。
 const ISSUE: &str = "WITH acting AS (\
     SELECT s.row_id FROM auth_sessions s \
     JOIN session_principals p ON p.session_row_id = s.row_id \
     WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 AND s.revoked_at_ms IS NULL \
     AND $3 < s.expires_at_ms AND s.scope = 'standard' FOR SHARE OF s), \
-    ins AS (INSERT INTO invitations (secret_sha256, expires_at_ms, contact) \
-    SELECT $4, $5, $6 FROM acting RETURNING 1) \
-    INSERT INTO change_records (principal_id, kind) \
-    SELECT $2, k FROM ins CROSS JOIN unnest($7::text[]) AS k";
+    taken AS (SELECT 1 FROM principal_contacts WHERE contact_key = $8), \
+    ins AS (INSERT INTO invitations (secret_sha256, expires_at_ms, contact, role) \
+    SELECT $4, $5, $6, $9 FROM acting WHERE NOT EXISTS (SELECT 1 FROM taken) RETURNING 1), \
+    rec AS (INSERT INTO change_records (principal_id, kind) \
+    SELECT $2, k FROM ins CROSS JOIN unnest($7::text[]) AS k RETURNING 1) \
+    SELECT EXISTS (SELECT 1 FROM acting), EXISTS (SELECT 1 FROM taken), \
+    (SELECT count(*) FROM rec)";
 
 const SEED: &str = "INSERT INTO invitations (secret_sha256, expires_at_ms) VALUES ($1, $2)";
 const SEED_WITH_CONTACT: &str =
@@ -115,7 +122,7 @@ const SEED_WITH_CONTACT: &str =
 /// 連絡先の無い招待は消費せず 0 行にする（IDLK-26）。
 const CONSUME: &str = "UPDATE invitations SET consumed = TRUE \
     WHERE secret_sha256 = $1 AND consumed = FALSE AND $2 < expires_at_ms \
-    AND contact IS NOT NULL RETURNING contact";
+    AND contact IS NOT NULL RETURNING contact, role";
 
 /// 0 行だったときの分類専用の読み取り。同じトランザクションで行い、何も書かない。
 const CLASSIFY_READ: &str =
@@ -357,6 +364,22 @@ fn rows_from_conditional_write(rows: u64, kinds_len: usize) -> Result<(), StoreE
     }
 }
 
+/// 発行の文の結果から契約の結果へ。判定の順は条件、連絡先の重複、記録の件数。
+fn issue_outcome(
+    (acting, taken, records): (bool, bool, i64),
+    kinds_len: usize,
+) -> Result<(), StoreError> {
+    if !acting {
+        Err(StoreError::Rejected(Rejection::AlreadyConsumed))
+    } else if taken {
+        Err(StoreError::Rejected(Rejection::AlreadyRegistered))
+    } else if kinds_len > 0 && u64::try_from(records) == Ok(kinds_len as u64) {
+        Ok(())
+    } else {
+        Err(StoreError::Unknown)
+    }
+}
+
 /// 記録の種別名。未知の種別は `None`（`non_exhaustive`。飛ばさず操作ごと失敗させる。HOST-12）。
 fn kind_name(kind: ChangeKind) -> Option<&'static str> {
     Some(match kind {
@@ -367,8 +390,18 @@ fn kind_name(kind: ChangeKind) -> Option<&'static str> {
         ChangeKind::PrincipalCreation => "principal_creation",
         ChangeKind::FirstPasskeyGrantIssuance => "first_passkey_grant_issuance",
         ChangeKind::FirstPasskeyGrantConsumption => "first_passkey_grant_consumption",
+        ChangeKind::AdministratorInvitationIssuance => "administrator_invitation_issuance",
         _ => return None,
     })
+}
+
+/// 招待の行の role。知らない値は権限の低い側へ倒さず `Unknown`（全体を巻き戻す）。
+fn stored_role(name: &str) -> Result<PrincipalRole, StoreError> {
+    match name {
+        "member" => Ok(PrincipalRole::Member),
+        "administrator" => Ok(PrincipalRole::Administrator),
+        _ => Err(StoreError::Unknown),
+    }
 }
 
 /// 消費が 0 行だったときの拒否の分類。無い・消費済み・同時に先を越された場合は区別しない（THRT-25）。
@@ -446,18 +479,35 @@ impl InvitationStore for PgInvitationStore {
         let at_ms = acting.at_ms();
         let invitation = secret_sha256(change.invitation());
         let contact = change.contact().as_str().to_owned();
+        let contact_key = change.contact().comparison_key().to_owned();
         let expires_at_ms = change.expires_at_ms();
+        let role = principal::role_name(change.role());
+        // 役割に対応する種別と、もう一方の発行の種別。知らない役割は `None`。
+        let issuance_kinds = match change.role() {
+            PrincipalRole::Member => Some((
+                ChangeKind::Issuance,
+                ChangeKind::AdministratorInvitationIssuance,
+            )),
+            PrincipalRole::Administrator => Some((
+                ChangeKind::AdministratorInvitationIssuance,
+                ChangeKind::Issuance,
+            )),
+            _ => None,
+        };
+        let matched = issuance_kinds.is_some_and(|(required, other)| {
+            records.iter().any(|r| r.kind() == required)
+                && records.iter().all(|r| r.kind() != other)
+        });
         let kinds: Option<Vec<String>> = records
             .iter()
             .map(|r| kind_name(r.kind()).map(str::to_owned))
             .collect();
         async move {
-            // HOST-11・HOST-12: 未知の種別と `Issuance` の無い記録（0 件を含む）は DB に触れず失敗にする。
-            let kinds = kinds
-                .filter(|k| k.iter().any(|name| name == "issuance"))
-                .ok_or(StoreError::Unknown)?;
+            // HOST-11・HOST-12: 未知の種別と、役割に対応しない記録（0 件を含む）は DB に触れず失敗にする。
+            let kinds = kinds.filter(|_| matched).ok_or(StoreError::Unknown)?;
+            let role = role.ok_or(StoreError::Unknown)?;
             let n = kinds.len();
-            sqlx::query(ISSUE)
+            sqlx::query_as::<_, (bool, bool, i64)>(ISSUE)
                 .bind(session)
                 .bind(principal)
                 .bind(at_ms)
@@ -465,10 +515,12 @@ impl InvitationStore for PgInvitationStore {
                 .bind(expires_at_ms)
                 .bind(contact)
                 .bind(kinds)
-                .execute(&pool)
+                .bind(contact_key)
+                .bind(role)
+                .fetch_one(&pool)
                 .await
                 .map_err(|e| classify_sqlx(&e))
-                .and_then(|r| rows_from_conditional_write(r.rows_affected(), n))
+                .and_then(|row| issue_outcome(row, n))
         }
     }
     fn record_registration_attempt(
@@ -653,16 +705,19 @@ async fn redeem_statements(
     a: &RedeemArgs<'_>,
 ) -> Result<(), StoreError> {
     // 文 1: 招待の条件付き消費。0 行なら何も書かずに捨てる（ロールバック）。
-    let consumed: Vec<(String,)> = sqlx::query_as(CONSUME)
+    let consumed: Vec<(String, String)> = sqlx::query_as(CONSUME)
         .bind(a.hash)
         .bind(a.now_ms)
         .fetch_all(&mut **tx)
         .await
         .map_err(|e| classify_sqlx(&e))?;
     // 連絡先は招待の行から引く（LIFE-18）。値は誤りにも `Debug` にも出さない（SECR-23）。
-    let contact = match consumed.as_slice() {
+    let (contact, role) = match consumed.as_slice() {
         // 行の値も `Contact` の規則を通す。外れる行は `Unknown` で全体を巻き戻す（AUDB-28）。
-        [(contact,)] => Contact::new(contact.clone()).ok_or(StoreError::Unknown)?,
+        [(contact, role)] => (
+            Contact::new(contact.clone()).ok_or(StoreError::Unknown)?,
+            stored_role(role)?,
+        ),
         [] => {
             let row: Option<(bool, i64)> = sqlx::query_as(CLASSIFY_READ)
                 .bind(a.hash)
@@ -713,8 +768,8 @@ async fn redeem_statements(
     #[cfg(feature = "fault-injection")]
     inject(a, InvitationFault::AfterContact)?;
 
-    // 文 5: role。member に固定し、呼び出し側は選べない（LIFE-10）。
-    let role = principal::role_name(PrincipalRole::Member).ok_or(StoreError::Unknown)?;
+    // 文 5: role。招待の行の値を使い、呼び出し側は選べない（LIFE-10）。
+    let role = principal::role_name(role).ok_or(StoreError::Unknown)?;
     let n = sqlx::query(INSERT_ROLE)
         .bind(a.principal)
         .bind(role)
@@ -804,14 +859,40 @@ mod tests {
             "$3 < s.expires_at_ms",
             "s.scope = 'standard'",
             "FOR SHARE OF s",
-            "FROM acting",
+            "FROM acting WHERE NOT EXISTS (SELECT 1 FROM taken)",
+            "FROM principal_contacts WHERE contact_key = $8",
             "INSERT INTO change_records",
-            "(secret_sha256, expires_at_ms, contact)",
+            "(secret_sha256, expires_at_ms, contact, role)",
+            "SELECT $4, $5, $6, $9 FROM acting",
         ] {
             assert!(ISSUE.contains(part), "{part}");
         }
         assert!(!ISSUE.contains("ON CONFLICT"));
         assert!(!ISSUE.contains(';'));
+    }
+
+    #[test]
+    fn issue_outcome_judges_the_condition_before_the_contact() {
+        let consumed = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
+        let registered = Err(StoreError::Rejected(Rejection::AlreadyRegistered));
+        assert_eq!(issue_outcome((false, true, 0), 1), consumed);
+        assert_eq!(issue_outcome((false, false, 0), 1), consumed);
+        assert_eq!(issue_outcome((true, true, 0), 1), registered);
+        assert_eq!(issue_outcome((true, false, 2), 2), Ok(()));
+        for row in [(true, false, 0), (true, false, 1), (true, false, -1)] {
+            assert_eq!(issue_outcome(row, 2), Err(StoreError::Unknown), "{row:?}");
+        }
+        assert_eq!(issue_outcome((true, false, 0), 0), Err(StoreError::Unknown));
+    }
+
+    #[test]
+    fn stored_role_accepts_only_known_names() {
+        assert_eq!(stored_role("member"), Ok(PrincipalRole::Member));
+        assert_eq!(
+            stored_role("administrator"),
+            Ok(PrincipalRole::Administrator)
+        );
+        assert_eq!(stored_role("owner"), Err(StoreError::Unknown));
     }
 
     #[test]
@@ -920,6 +1001,7 @@ mod tests {
             ChangeKind::PrincipalCreation,
             ChangeKind::FirstPasskeyGrantIssuance,
             ChangeKind::FirstPasskeyGrantConsumption,
+            ChangeKind::AdministratorInvitationIssuance,
         ];
         let mut names: Vec<_> = kinds
             .iter()

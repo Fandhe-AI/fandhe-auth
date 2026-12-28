@@ -37,7 +37,8 @@
 - 走査したファイル 360・公開の関数 1325・表に要らない `new` 15・G1 の表 179 行（判定待ち 35）。G1 の表と判定待ちの件数は変えていない。
 - G7: 固定の表 19 行と、マクロの定義 1 件（`main` の `d5380ea0` を取り込んだ後は 21 行。下の表の `PluginFlow`・`IdpAnswer`）。
   2026-12-27 の追記（#7952。上の文は記録した時点のもの）: `SessionHandle` は秘密値の型ではなくなった（値を `SecretString` で持たない）ので、固定の表から外して 20 行にした。下の表の `SessionHandle` の行は当時の記録として残す。
-  2026-12-27 の追記（#7906。上の文は記録した時点のもの）: `IssuedTokenSet` は `SecretString` を直接持たず `NewRefresh`（表の行）で受ける形になったので、固定の表から外して 19 行にした。下の表の `IssuedTokenSet` の記載は当時の記録として残す。
+  2026-12-27 の追記（#5435）: `AuthEvidence` が `nonce` の観測値を持つので 1 行足して 21 行にした（下の表。Claude の読み）。
+  2026-12-27 の追記（#7906。上の文は記録した時点のもの）: `IssuedTokenSet` は `SecretString` を直接持たず `NewRefresh`（表の行）で受ける形になったので、固定の表から外した（2026-12-28 の `main` を取り込んだ版で 20 行）。下の表の `IssuedTokenSet` の記載は当時の記録として残す。
 - G8（メソッド）: 除外を外すと 41 件が当たり、`Debug::fmt` が 40 件、`Drop::drop` が 1 件（`c479fad46` の上で測った値）。除外を掛けると 0 件。
 - G8（関連定数・継がれる既定の項目）: 実物のソースで 0 件。
 
@@ -54,6 +55,7 @@
 | `SessionHandle` | 認証に使わない識別子 |
 | `StateToken`・`BeginOutcome` | 本体が作って渡す値 |
 | `FlowState` | 保存する進行中の状態（比較用の形と封じた値） |
+| `AuthEvidence` | Plugin の観測値を運ぶ認証根拠。外からは観測値を付けられない（`with_verified` は crate 内）。Plugin の入口（#7788）で公開するときに見直す |
 | `SessionRefresher` | 束ねの結果に更新後の値を持つ入口。`run` は G1 の表の判定待ち |
 | `RegistrationValue`・`LoadedRegistrations` | 組込み先が読み込む登録の項目の値と、その束 |
 | `PrincipalScopeFixture` | 契約テストの準備の束 |
@@ -69,7 +71,7 @@
 2. 提示された値の型は `main.rs` の `SEEDS` に足す。提示を受ける型でなければ、G7 の表に理由を書く。
 3. 検証の関数は口（`AttemptGate`）を引数で受け、`GATED` に 1 行足す。
 4. 呼び出しの試験（拒否なら進まない・1 回呼ぶ・種類と本人が合う）を足す（2026-12-24 の利用者の決定。#6475 のコメント。
-    [task-815-attempt-gate.md](task-815-attempt-gate.md) の「利用者の決定」は spec への記録はまだと書く。この 3 点の決定 ID と項は未確認）。
+    [task-815-attempt-gate.md](task-815-attempt-gate.md) の「利用者の決定」は spec への記録はまだと書く。この 3 点の決定 ID と項は未確認）。（→ 2026-12-28: この 3 点は `D-2026-12-24-3` の (3)(b) に記録された。上の文は記録した時点のもの）
     期待を型と試験の両方で確かめることは `D-2026-12-22-10` の (3)(g)。
 
 ## 限界
@@ -162,3 +164,15 @@
 ### 残り
 
 - 判定待ちの関数 35・公開の型 2・値 1（`AttemptDecision::Allow`）は利用者の答え待ち（#6475・#7982）。
+
+## 2026-12-27 の追記（#8051）
+
+`client` の `RefreshRevocationPort::revoke_refresh` が G1 の候補に当たり、`request_refresh` と同じ判定待ちで表に足した。表は 189 行、判定待ちは 36（上の件数は記録した時点のもの）。対象外への分類はしていない。
+
+## 2026-12-27 の追記（#8122）
+
+契約テストの口 `RecoveryFlowInterleavedStart` の `start_recovery_with_interleaved_change` と `start_recovery_held_before_consume` を、試験の部品（`Kind::Contract`）として表に各 1 行足した。表は `main` の取り込みの後で 194 行で、判定待ちの件数は変えない。
+
+## 2026-12-28 の追記（#8132）
+
+契約テストの口 `RecoveryFlowReissueControl` の `start_recovery_held_before_commit` を、試験の部品（`Kind::Contract`）として表に 1 行足した。表は 195 行で、判定待ちの件数は変えない。

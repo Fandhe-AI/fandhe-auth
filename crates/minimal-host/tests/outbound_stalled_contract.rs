@@ -1,6 +1,8 @@
 //! 応答しない受け口への送出の契約テストを、試験専用クライアントと変異に当てる（`HOST-7` の (3)。TASK-401）。
 //!
-//! 時間を測るので、ほかの試験と並走しない別のバイナリにし、この中の試験も 1 件ずつ流す。
+//! 時間を測るので、ほかの試験と並走しない別のバイナリにする。この中では、変異と誤りを見る試験を 1 件ずつ流し、
+//! それらと受け口・クライアントを共有しない全件の合格の試験（[`a_conforming_client_passes_the_stalled_peer_contract`]）
+//! だけを並べて流す。
 //! 〔モック〕の試験で、確定に数えない（`ACPT-7`）。
 
 use std::future::Future;
@@ -265,9 +267,9 @@ fn run_with_limit(limit: fn(Duration) -> Duration) -> StalledPeerReport {
 
 /// `HOST-7` の (3): 20 回 × 失効 50 件の全てが打ち切りの許容の内で切れ、正常な宛先は遅れない。
 /// 回数と件数の照合は入口が行う。値の固定は入口の側の単体試験が見る。
+/// 最も長いので、名前の順で先に始まるようにし、[`serial`] を取らない。
 #[test]
-fn test_client_passes_the_stalled_peer_contract() {
-    let _serial = serial();
+fn a_conforming_client_passes_the_stalled_peer_contract() {
     block_on(assert_stalled_peer_contract(|settings| {
         Port(client(settings))
     }));

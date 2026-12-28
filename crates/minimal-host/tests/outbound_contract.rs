@@ -3,6 +3,7 @@
 //! 〔モック〕の試験で、確定に数えない（`ACPT-7`）。
 
 use std::future::Future;
+use std::net::{SocketAddr, TcpStream};
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,7 +16,7 @@ use fandhe_auth_core::outbound_http::{
 };
 use fandhe_auth_minimal_host::{
     INITIAL_TIME_LIMIT, OutboundCase, OutboundReport, OutboundSettings, OutboundViolation,
-    TestOutboundClient, assert_outbound_contract, run_outbound_contract,
+    RedirectTally, TestOutboundClient, assert_outbound_contract, run_outbound_contract,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -51,7 +52,7 @@ impl OutboundHttp for EmbeddingAdapter {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Mutation {
     IgnoresTimeLimit,
     UsesInitialTimeLimit,
@@ -70,6 +71,9 @@ enum Mutation {
     FollowsPostOn301To303,
     FollowsAndReturnsTheRedirect,
     FollowsSameHostRedirects,
+    FollowsPostOnUncommonStatuses,
+    FollowsSameHostAbsoluteRedirects,
+    FollowsSchemeRelativeRedirects,
     ResendsOnRedirect,
     RedirectAsSuccess,
     RedirectAsError,
@@ -135,17 +139,24 @@ fn as_certificate_name(req: OutboundRequest) -> OutboundRequest {
     }
 }
 
-/// `response` が `Location` を持つ 3xx なら、移動先の絶対 URL。`/` で始まる値は `from` の authority に合わせる。
-fn moved_to(from: &str, response: &OutboundResponse) -> Option<String> {
+/// 3xx の応答の `Location` の値。
+fn location_of(response: &OutboundResponse) -> Option<&str> {
     if !(300..=399).contains(&response.status()) {
         return None;
     }
-    let (_, location) = response
+    response
         .headers()
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("location"))?;
-    let location = location.expose();
-    if location.starts_with('/') {
+        .find(|(name, _)| name.eq_ignore_ascii_case("location"))
+        .map(|(_, value)| value.expose())
+}
+
+/// `response` が `Location` を持つ 3xx なら、移動先の絶対 URL。`/` で始まる値は `from` の authority に合わせる。
+fn moved_to(from: &str, response: &OutboundResponse) -> Option<String> {
+    let location = location_of(response)?;
+    if location.starts_with("//") {
+        Some(format!("https:{location}"))
+    } else if location.starts_with('/') {
         let authority = from.strip_prefix("https://")?.split('/').next()?;
         Some(format!("https://{authority}{location}"))
     } else {
@@ -168,6 +179,11 @@ impl Mutant {
         let Some(to) = moved_to(&from, &response) else {
             return Ok(response);
         };
+        // 解決する前の `Location` で、同じ host の絶対 URL かを分ける。
+        let same_host_absolute = location_of(&response)
+            .is_some_and(|raw| raw.starts_with("https://"))
+            && to.split('/').nth(2) == from.split('/').nth(2);
+        let scheme_relative = location_of(&response).is_some_and(|raw| raw.starts_with("//"));
         let follows = match self.mutation {
             Mutation::FollowsPostOn307And308 => {
                 method == OutboundMethod::Post && matches!(response.status(), 307 | 308)
@@ -177,6 +193,11 @@ impl Mutant {
             }
             // 設定の上で別の host になる絶対 URL は追わない。
             Mutation::FollowsSameHostRedirects => to.split('/').nth(2) == from.split('/').nth(2),
+            Mutation::FollowsPostOnUncommonStatuses => {
+                method == OutboundMethod::Post && matches!(response.status(), 300 | 304..=306)
+            }
+            Mutation::FollowsSameHostAbsoluteRedirects => same_host_absolute,
+            Mutation::FollowsSchemeRelativeRedirects => scheme_relative,
             _ => true,
         };
         if !follows {
@@ -208,7 +229,10 @@ impl OutboundHttp for Mutant {
             | Mutation::FollowsPostOn307And308
             | Mutation::FollowsPostOn301To303
             | Mutation::FollowsAndReturnsTheRedirect
-            | Mutation::FollowsSameHostRedirects => self.follow(req).await,
+            | Mutation::FollowsSameHostRedirects
+            | Mutation::FollowsPostOnUncommonStatuses
+            | Mutation::FollowsSameHostAbsoluteRedirects
+            | Mutation::FollowsSchemeRelativeRedirects => self.follow(req).await,
             Mutation::ResendsOnRedirect => {
                 let again = copy_to(&req, req.url().to_owned());
                 let response = self.inner.send(req).await?;
@@ -350,6 +374,22 @@ fn test_client_passes_every_case() {
         EmbeddingAdapter(client(settings))
     }));
     assert_eq!((report.ran(), report.failures()), (9, &[][..]));
+    // `HOST-7` の (2)・`RVPG-51`（TASK-401 8/8）: 生の口、絞った口の順の一覧。
+    assert_eq!(rows(&report), [[20, 20, 0, 20, 0], [20, 0, 20, 20, 0]]);
+}
+
+/// 一覧の行を、送った数・3xx のまま・拒否・元の要求・移動先の接続の順にする。
+fn rows(report: &OutboundReport) -> Vec<[usize; 5]> {
+    let row = |tally: &RedirectTally| {
+        [
+            tally.attempts(),
+            tally.returned(),
+            tally.refused(),
+            tally.origin_requests(),
+            tally.next_connections(),
+        ]
+    };
+    report.redirects().iter().map(row).collect()
 }
 
 #[test]
@@ -404,23 +444,29 @@ fn flooring_at_the_initial_value_is_detected() {
 }
 
 #[test]
-fn returning_success_on_timeout_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::TimeoutAsSuccess).failures(),
-        expected(&TIMEOUT_CASES, OutboundViolation::SucceededInsteadOfTimeout)
-    );
+fn mistaking_a_timeout_is_detected() {
+    let cases = [
+        (
+            Mutation::TimeoutAsSuccess,
+            OutboundViolation::SucceededInsteadOfTimeout,
+        ),
+        (
+            Mutation::TimeoutAsOtherKind,
+            OutboundViolation::WrongErrorKind,
+        ),
+    ];
+    each_at_once(cases, |(mutation, violation)| {
+        assert_eq!(
+            run_mutant(mutation).failures(),
+            expected(&TIMEOUT_CASES, violation),
+            "{mutation:?}"
+        );
+    });
 }
 
+/// 最も長く待つので、名前の順で先に始まるようにする。
 #[test]
-fn returning_another_kind_on_timeout_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::TimeoutAsOtherKind).failures(),
-        expected(&TIMEOUT_CASES, OutboundViolation::WrongErrorKind)
-    );
-}
-
-#[test]
-fn never_resolving_is_detected() {
+fn a_client_that_never_resolves_is_detected() {
     let failures = run_mutant(Mutation::NeverResolves).failures().to_vec();
     let unresolved: Vec<_> = failures
         .iter()
@@ -489,34 +535,30 @@ fn trusting_a_ca_outside_the_settings_is_detected() {
     );
 }
 
-/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 証明書の検証の失敗を成功にしない。
+/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 証明書の検証の失敗を成功にせず、`Tls` で返す。
 #[test]
-fn returning_success_on_an_untrusted_ca_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::TlsFailureAsSuccess).failures(),
-        [
-            (
-                OutboundCase::UntrustedCa,
-                OutboundViolation::SucceededWithUntrustedCa
-            ),
-            (
-                OutboundCase::NameMismatch,
-                OutboundViolation::SucceededWithWrongName
-            ),
-        ]
-    );
-}
-
-/// `HOST-7` の (1)・`RVPG-50`（TASK-401 2/8）: 証明書の検証の失敗は `Tls` で返す。
-#[test]
-fn returning_another_kind_on_an_untrusted_ca_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::TlsFailureAsOtherKind).failures(),
-        expected(
-            &[OutboundCase::UntrustedCa, OutboundCase::NameMismatch],
-            OutboundViolation::WrongErrorKind
-        )
-    );
+fn mistaking_a_certificate_failure_is_detected() {
+    use OutboundCase::{NameMismatch, UntrustedCa};
+    use OutboundViolation::{SucceededWithUntrustedCa, SucceededWithWrongName, WrongErrorKind};
+    let cases = [
+        (
+            Mutation::TlsFailureAsSuccess,
+            [
+                (UntrustedCa, SucceededWithUntrustedCa),
+                (NameMismatch, SucceededWithWrongName),
+            ],
+        ),
+        (
+            Mutation::TlsFailureAsOtherKind,
+            [
+                (UntrustedCa, WrongErrorKind),
+                (NameMismatch, WrongErrorKind),
+            ],
+        ),
+    ];
+    each_at_once(cases, |(mutation, expected)| {
+        assert_eq!(run_mutant(mutation).failures(), expected, "{mutation:?}");
+    });
 }
 
 /// `HOST-7` の (1)・`RVPG-50`（TASK-401 7/8）: 名前の一致しない証明書を受け入れない。
@@ -531,7 +573,7 @@ fn ignoring_the_certificate_name_is_detected() {
 }
 
 /// 何回目かで振る舞いを変える変異。回数はクライアントごとに数える。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Count {
     /// 20 回目の `Tls` だけ、それまでの CA も信頼し名前も書き換えて送り直す。
     TrustsAtTheTwentiethRefusal,
@@ -539,6 +581,14 @@ enum Count {
     AnswersAfterNineteenSuccesses,
     /// 一度 `Tls` になった後は、接続せずに `Tls` を返す。
     RemembersTheRefusal,
+    /// 20 回目の 3xx だけ移動先へ追い、元の 3xx を返す。
+    FollowsAtTheTwentiethRedirect,
+    /// 20 回目の 3xx だけ同じ要求を送り直す。
+    ResendsAtTheTwentiethRedirect,
+    /// 19 回 3xx を受けた後は、送らずに 3xx を返す。
+    AnswersAfterNineteenRedirects,
+    /// 20 回目の 3xx だけ移動先へ TCP の接続を張って閉じ（要求は送らない）、元の 3xx を返す。
+    ConnectsAtTheTwentiethRedirect,
 }
 
 struct Counting {
@@ -546,6 +596,8 @@ struct Counting {
     lax: TestOutboundClient,
     count: Count,
     seen: AtomicUsize,
+    /// 移動先の模擬の受け口（ループバック）の番地。
+    next: Option<SocketAddr>,
 }
 
 impl OutboundHttp for Counting {
@@ -567,6 +619,38 @@ impl OutboundHttp for Counting {
                 SecretString::new(""),
             )),
             Count::RemembersTheRefusal if seen() > 0 => Err(OutboundError::Tls),
+            Count::AnswersAfterNineteenRedirects if seen() == 19 => Ok(OutboundResponse::new(
+                308,
+                Vec::new(),
+                SecretString::new(""),
+            )),
+            Count::FollowsAtTheTwentiethRedirect
+            | Count::ResendsAtTheTwentiethRedirect
+            | Count::AnswersAfterNineteenRedirects
+            | Count::ConnectsAtTheTwentiethRedirect => {
+                let again = copy_to(&req, req.url().to_owned());
+                let response = self.inner.send(req).await?;
+                let Some(to) = location_of(&response) else {
+                    return Ok(response);
+                };
+                if self.seen.fetch_add(1, Ordering::SeqCst) != 19 {
+                    return Ok(response);
+                }
+                match self.count {
+                    Count::FollowsAtTheTwentiethRedirect => {
+                        let to = to.to_owned();
+                        self.inner.send(copy_to(&again, to)).await?;
+                        Ok(response)
+                    }
+                    Count::ConnectsAtTheTwentiethRedirect => {
+                        let next = self.next.ok_or(OutboundError::Unavailable)?;
+                        TcpStream::connect_timeout(&next, INITIAL_TIME_LIMIT)
+                            .map_err(|_| OutboundError::Unavailable)?;
+                        Ok(response)
+                    }
+                    _ => self.inner.send(again).await,
+                }
+            }
             Count::AnswersAfterNineteenSuccesses | Count::RemembersTheRefusal => {
                 let outcome = self.inner.send(req).await;
                 let counted = match self.count {
@@ -589,6 +673,7 @@ fn run_counting(count: Count) -> OutboundReport {
         lax: client(&trusting_earlier_cas(&seen, settings)),
         count,
         seen: AtomicUsize::new(0),
+        next: settings.address_of("next.test"),
     }))
 }
 
@@ -598,21 +683,31 @@ fn loosening_only_the_twentieth_attempt_is_detected() {
     use OutboundViolation::{
         HandshakeCount, RequestCount, SucceededWithUntrustedCa, SucceededWithWrongName,
     };
-    assert_eq!(
-        run_counting(Count::TrustsAtTheTwentiethRefusal).failures(),
-        [
-            (OutboundCase::UntrustedCa, SucceededWithUntrustedCa),
-            (OutboundCase::UntrustedCa, RequestCount),
-            (OutboundCase::UntrustedCa, HandshakeCount),
-            (OutboundCase::NameMismatch, SucceededWithWrongName),
-            (OutboundCase::NameMismatch, RequestCount),
-            (OutboundCase::NameMismatch, HandshakeCount),
-        ]
-    );
-    assert_eq!(
-        run_counting(Count::AnswersAfterNineteenSuccesses).failures(),
-        [(OutboundCase::UntrustedCa, OutboundViolation::RequestCount)]
-    );
+    let cases: [(Count, &[_]); 2] = [
+        (
+            Count::TrustsAtTheTwentiethRefusal,
+            &[
+                (OutboundCase::UntrustedCa, SucceededWithUntrustedCa),
+                (OutboundCase::UntrustedCa, RequestCount),
+                (OutboundCase::UntrustedCa, HandshakeCount),
+                (OutboundCase::NameMismatch, SucceededWithWrongName),
+                (OutboundCase::NameMismatch, RequestCount),
+                (OutboundCase::NameMismatch, HandshakeCount),
+            ],
+        ),
+        // 3xx の `Ok` も数えるので、3xx の 20 件の段でも 20 件目に違反が出る。
+        (
+            Count::AnswersAfterNineteenSuccesses,
+            &[
+                (OutboundCase::UntrustedCa, RequestCount),
+                (OutboundCase::Redirect, OutboundViolation::WrongStatus),
+                (OutboundCase::Redirect, RequestCount),
+            ],
+        ),
+    ];
+    each_at_once(cases, |(count, expected)| {
+        assert_eq!(run_counting(count).failures(), expected, "{count:?}");
+    });
 }
 
 /// `RVPG-50`（TASK-401 7/8）: 拒否を覚えて接続を省く形は、握手を確かめたことにしない。
@@ -634,70 +729,126 @@ fn redirect_violations(violations: &[OutboundViolation]) -> Vec<(OutboundCase, O
         .collect()
 }
 
+/// 待ちが大半の契約テストを何本も流す試験は、並べて流して時間を抑える。
+fn each_at_once<T: Send>(cases: impl IntoIterator<Item = T>, check: impl Fn(T) + Sync) {
+    let check = &check;
+    thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(move || check(case));
+        }
+    });
+}
+
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: `Location` を追わない。
 #[test]
 fn following_redirects_is_detected() {
-    for mutation in [
+    let mutations = [
         Mutation::FollowsRedirects,
         Mutation::FollowsPostOn307And308,
         Mutation::FollowsPostOn301To303,
-    ] {
+    ];
+    each_at_once(mutations, |mutation| {
         assert_eq!(
             run_mutant(mutation).failures(),
             redirect_violations(&[
                 OutboundViolation::WrongStatus,
                 OutboundViolation::RedirectFollowed
-            ])
+            ]),
+            "{mutation:?}"
         );
-    }
+    });
 }
 
-/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 返す応答が 3xx のままでも、移動先へ送らない。
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8・8/8）: 追い方を絞った形と、3xx の結果を変える形。
+///
+/// - POST の 300・304〜306 も追わない。
+/// - 同じ host の絶対 URL も、scheme を省いた別の host の `Location` も追わない。
+/// - 返す応答が 3xx のままでも、移動先へ送らない。
+/// - 3xx を成功にしない。生の口は 3xx を `Ok` で返す（`OutboundHttp` の義務 2。〔提案〕）。
 #[test]
-fn following_behind_the_returned_redirect_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::FollowsAndReturnsTheRedirect).failures(),
-        redirect_violations(&[OutboundViolation::RedirectFollowed])
-    );
+fn other_ways_of_mishandling_a_redirect_are_detected() {
+    use OutboundViolation::{Failed, RedirectFollowed, RequestCount, WrongStatus};
+    let cases: [(Mutation, &[_]); 6] = [
+        (
+            Mutation::FollowsPostOnUncommonStatuses,
+            &[WrongStatus, RedirectFollowed],
+        ),
+        (Mutation::FollowsSameHostAbsoluteRedirects, &[RequestCount]),
+        (
+            Mutation::FollowsSchemeRelativeRedirects,
+            &[WrongStatus, RedirectFollowed],
+        ),
+        (Mutation::FollowsAndReturnsTheRedirect, &[RedirectFollowed]),
+        (Mutation::RedirectAsSuccess, &[WrongStatus]),
+        (Mutation::RedirectAsError, &[Failed]),
+    ];
+    each_at_once(cases, |(mutation, violations)| {
+        assert_eq!(
+            run_mutant(mutation).failures(),
+            redirect_violations(violations),
+            "{mutation:?}"
+        );
+    });
+}
+
+/// `HOST-7` の (2)・`RVPG-51`（TASK-401 8/8）: 19 件では見つからない形を、20 件目で見つける。
+#[test]
+fn breaking_only_the_twentieth_redirect_is_detected() {
+    use OutboundViolation::{RedirectFollowed, RequestCount};
+    let cases = [
+        (
+            Count::FollowsAtTheTwentiethRedirect,
+            RedirectFollowed,
+            [20, 20, 0, 20, 1],
+        ),
+        (
+            Count::ConnectsAtTheTwentiethRedirect,
+            RedirectFollowed,
+            [20, 20, 0, 20, 1],
+        ),
+        (
+            Count::ResendsAtTheTwentiethRedirect,
+            RequestCount,
+            [20, 20, 0, 21, 0],
+        ),
+        (
+            Count::AnswersAfterNineteenRedirects,
+            RequestCount,
+            [20, 20, 0, 19, 0],
+        ),
+    ];
+    each_at_once(cases, |(count, violation, row)| {
+        let report = run_counting(count);
+        assert_eq!(
+            report.failures(),
+            redirect_violations(&[violation]),
+            "{count:?}"
+        );
+        assert_eq!(rows(&report), [row], "{count:?}");
+    });
 }
 
 /// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 同じ host への移動も追わず、同じ要求を送り直さない。
 #[test]
 fn a_second_request_to_the_same_host_is_detected() {
-    for mutation in [
+    let mutations = [
         Mutation::FollowsSameHostRedirects,
         Mutation::ResendsOnRedirect,
-    ] {
+    ];
+    each_at_once(mutations, |mutation| {
         assert_eq!(
             run_mutant(mutation).failures(),
-            redirect_violations(&[OutboundViolation::RequestCount])
+            redirect_violations(&[OutboundViolation::RequestCount]),
+            "{mutation:?}"
         );
-    }
-}
-
-/// `HOST-7` の (2)・`RVPG-51`（TASK-401 3/8）: 3xx を成功にしない。
-#[test]
-fn turning_a_redirect_into_success_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::RedirectAsSuccess).failures(),
-        redirect_violations(&[OutboundViolation::WrongStatus])
-    );
-}
-
-/// TASK-401 3/8: 生の口は 3xx を `Ok` で返す（`OutboundHttp` の義務 2。〔提案〕）。
-#[test]
-fn returning_an_error_for_a_redirect_is_detected() {
-    assert_eq!(
-        run_mutant(Mutation::RedirectAsError).failures(),
-        redirect_violations(&[OutboundViolation::Failed])
-    );
+    });
 }
 
 /// `RVPG-16`（TASK-401 4/8）: 内容の符号化を付けず、本文を渡したまま送る。
 #[test]
 fn encoding_the_content_is_detected() {
     use OutboundViolation::{BodyChanged, ContentEncodingAdded};
-    for (mutation, violations) in [
+    let cases = [
         (
             Mutation::AddsGzipEncodingHeader,
             &[ContentEncodingAdded][..],
@@ -713,13 +864,14 @@ fn encoding_the_content_is_detected() {
             Mutation::EncodesLargeBodyOnly,
             &[ContentEncodingAdded, BodyChanged],
         ),
-    ] {
+    ];
+    each_at_once(cases, |(mutation, violations)| {
         let expected: Vec<_> = violations
             .iter()
             .map(|violation| (OutboundCase::Unencoded, *violation))
             .collect();
         assert_eq!(run_mutant(mutation).failures(), expected);
-    }
+    });
 }
 
 /// 要求の件数を見て、送らない実装を「付けていない」と数えない。

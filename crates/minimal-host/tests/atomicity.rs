@@ -240,7 +240,12 @@ fn audb_49_failed_reissue_keeps_the_old_code() {
     let (old, other, new) = (plain(), plain(), plain());
     run(store.reissue_recovery_codes(reissue(&store, 1, &[(1, &old)]))).unwrap();
     run(store.reissue_recovery_codes(reissue(&store, 2, &[(2, &other)]))).unwrap();
-    for at in [P::AfterRevoke, P::AfterStore, P::BeforeCommit] {
+    for at in [
+        P::AfterRevoke,
+        P::AfterRevokeSessions,
+        P::AfterStore,
+        P::BeforeCommit,
+    ] {
         assert_eq!(
             run(store.reissue_recovery_codes_interrupted(reissue(&store, 1, &[(3, &new)]), at)),
             Err(StoreError::Unknown),

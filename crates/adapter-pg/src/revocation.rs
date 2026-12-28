@@ -9,9 +9,9 @@ use std::fmt;
 use std::num::NonZeroU32;
 
 use fandhe_auth_core::db_contract::{
-    AgentRegistrationId, AgentRegistrationRevocation, ChangeRecord, CredentialRevocation,
-    LeasedOutboxNotice, LedgerRecord, NewRefresh, OutboxEntryId, OutboxJti, OutboxSenderId,
-    OwnSessionRevocation, OwnSessionRevoked, PrincipalId, PrincipalRevocation,
+    AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, ChangeRecord,
+    CredentialRevocation, LeasedOutboxNotice, LedgerRecord, NewRefresh, OutboxEntryId, OutboxJti,
+    OutboxSenderId, OwnSessionRevocation, OwnSessionRevoked, PrincipalId, PrincipalRevocation,
     PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore, SessionId,
     SessionRevocation, StoreError, outbox_lease_expires_at_ms,
 };
@@ -351,6 +351,39 @@ impl PgRevocationStore {
         settle(tx, res).await
     }
 
+    // 操作中の行と対象の行のロック・判定・失効・系列・記録・通知を 1 つのトランザクションで行う（SESS-29・AUDB-2・AUDB-62）。
+    fn revoke_own_session_with(
+        &self,
+        revocation: Recorded<OwnSessionRevocation>,
+        stop: Stop,
+    ) -> impl std::future::Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
+        let pool = self.pool.clone();
+        let (change, records) = revocation.into_parts();
+        let kinds = revocation_kinds_of(&records);
+        async move {
+            let kinds = kinds.ok_or(StoreError::Unknown)?;
+            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
+            match revoke_own_session_statements(&mut tx, &change, &kinds, stop).await {
+                Ok(outcome) => settle(tx, Ok(())).await.map(|()| outcome),
+                Err(e) => {
+                    // rollback の完了を待つ。
+                    let _ = tx.rollback().await;
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
+    #[cfg(feature = "fault-injection")]
+    pub fn revoke_own_session_with_notice_interrupted(
+        &self,
+        revocation: Recorded<OwnSessionRevocation>,
+        at: RevocationFault,
+    ) -> impl std::future::Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
+        self.revoke_own_session_with(revocation, Some(at))
+    }
+
     /// 試験専用（`fault-injection` feature）: `at` の位置で失敗させ、rollback の完了を待ってから `Unknown` を返す。
     #[cfg(feature = "fault-injection")]
     pub fn revoke_session_with_notice_interrupted(
@@ -411,7 +444,7 @@ impl PgRevocationStore {
         let (change, records) = revocation.into_parts();
         let hash = session::session_id_sha256(change.id());
         let at_ms = change.at_ms();
-        let kinds = kinds_of(&records);
+        let kinds = revocation_kinds_of(&records);
         async move {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
             let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
@@ -428,7 +461,7 @@ impl PgRevocationStore {
         let (change, records) = revocation.into_parts();
         let principal = change.principal().as_bytes().to_vec();
         let at_ms = change.at_ms();
-        let kinds = kinds_of(&records);
+        let kinds = revocation_kinds_of(&records);
         async move {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
             let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
@@ -446,7 +479,7 @@ impl PgRevocationStore {
         let principal = change.principal().as_bytes().to_vec();
         let keep = change.keep_session().map(session::session_id_sha256);
         let at_ms = change.at_ms();
-        let kinds = kinds_of(&records);
+        let kinds = revocation_kinds_of(&records);
         async move {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
             let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
@@ -473,7 +506,7 @@ impl PgRevocationStore {
         let keep = change.keep_session().map(session::session_id_sha256);
         let at_ms = change.at_ms();
         let ledger_record = change.ledger_entry().cloned();
-        let kinds = kinds_of(&records);
+        let kinds = revocation_kinds_of(&records);
         async move {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
             let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
@@ -499,7 +532,7 @@ impl PgRevocationStore {
         let (change, records) = revocation.into_parts();
         let id = change.id().as_bytes().to_vec();
         let at_ms = change.at_ms();
-        let kinds = kinds_of(&records);
+        let kinds = revocation_kinds_of(&records);
         async move {
             let kinds = kinds.ok_or(StoreError::Unknown)?;
             let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
@@ -617,6 +650,14 @@ pub(crate) fn kinds_of(records: &[ChangeRecord]) -> Option<Vec<&'static str>> {
         .iter()
         .map(|r| session::kind_name(r.kind()))
         .collect()
+}
+
+/// 失効の操作の記録の種別名。`Revocation` が無い組も `None`（HOST-11・HOST-12。失効が別の種別だけで残らないようにする）。
+fn revocation_kinds_of(records: &[ChangeRecord]) -> Option<Vec<&'static str>> {
+    if !records.iter().any(|r| r.kind() == ChangeKind::Revocation) {
+        return None;
+    }
+    kinds_of(records)
 }
 
 pub(crate) type Tx = Transaction<'static, Postgres>;
@@ -941,26 +982,11 @@ impl RevocationStore for PgRevocationStore {
             completed_from_rows(r.rows_affected())
         }
     }
-    // 操作中の行と対象の行のロック・判定・失効・系列・記録・通知を 1 つのトランザクションで行う（SESS-29・AUDB-2・AUDB-62）。
     fn revoke_own_session_with_notice(
         &self,
         revocation: Recorded<OwnSessionRevocation>,
     ) -> impl std::future::Future<Output = Result<OwnSessionRevoked, StoreError>> + Send {
-        let pool = self.pool.clone();
-        let (change, records) = revocation.into_parts();
-        let kinds = kinds_of(&records);
-        async move {
-            let kinds = kinds.ok_or(StoreError::Unknown)?;
-            let mut tx = pool.begin().await.map_err(|e| classify_revoke_sqlx(&e))?;
-            match revoke_own_session_statements(&mut tx, &change, &kinds).await {
-                Ok(outcome) => settle(tx, Ok(())).await.map(|()| outcome),
-                Err(e) => {
-                    // rollback の完了を待つ。
-                    let _ = tx.rollback().await;
-                    Err(e)
-                }
-            }
-        }
+        self.revoke_own_session_with(revocation, Default::default())
     }
 
     fn revoke_session_with_notice(
@@ -1027,6 +1053,7 @@ async fn revoke_own_session_statements(
     tx: &mut Tx,
     change: &OwnSessionRevocation,
     kinds: &[&'static str],
+    stop: Stop,
 ) -> Result<OwnSessionRevoked, StoreError> {
     let at_ms = change.at_ms();
     // (行, 操作中か, 対象か, 未失効か, 期限内か, 通常のスコープか)
@@ -1052,7 +1079,8 @@ async fn revoke_own_session_statements(
         .await
         .map_err(|e| classify_revoke_sqlx(&e))?;
     expect_rows(r.rows_affected(), 1)?;
-    finish_session_revocation(tx, vec![row_id], at_ms, kinds, Default::default()).await?;
+    inject(stop, Point::AfterSessions)?;
+    finish_session_revocation(tx, vec![row_id], at_ms, kinds, stop).await?;
     Ok(if is_current {
         OwnSessionRevoked::Current
     } else {
@@ -1380,6 +1408,27 @@ pub(crate) async fn revoke_registration_of_lineage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revocation_records_require_revocation() {
+        use ChangeKind::{Issuance, Link, Revocation};
+        let names = |kind, extra: Option<ChangeKind>| {
+            let r = Recorded::new((), kind);
+            let r = match extra {
+                Some(k) => r.with_kind(k),
+                None => r,
+            };
+            revocation_kinds_of(&r.into_parts().1)
+        };
+        assert_eq!(names(Revocation, None), Some(vec!["revocation"]));
+        assert_eq!(
+            names(Link, Some(Revocation)),
+            Some(vec!["link", "revocation"])
+        );
+        assert_eq!(names(Issuance, None), None);
+        assert_eq!(names(Issuance, Some(Link)), None);
+        assert_eq!(revocation_kinds_of(&[]), None);
+    }
 
     #[test]
     fn presented_revocation_requires_unrevoked_and_unexpired() {

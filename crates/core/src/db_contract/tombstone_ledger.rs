@@ -40,7 +40,7 @@ impl LedgerSeq {
 ///         K::PrincipalReactivation | K::PrincipalDeletion | K::SigningKeyRetirement => 1,
 ///         K::ApiKeyRevocation | K::PrincipalApiKeysRevocation | K::IdentityUnlink => 1,
 ///         K::TotpRemoval | K::ContactChange | K::ConsentWithdrawal => 1,
-///         K::ConnectionDisable | K::ConnectionReenable => 1,
+///         K::ConnectionDisable | K::ConnectionReenable | K::Mark => 1,
 ///     }
 /// }
 /// ```
@@ -55,16 +55,15 @@ impl LedgerSeq {
 ///         K::PrincipalReactivation | K::PrincipalDeletion | K::SigningKeyRetirement => 1,
 ///         K::ApiKeyRevocation | K::PrincipalApiKeysRevocation | K::IdentityUnlink => 1,
 ///         K::TotpRemoval | K::ContactChange | K::ConsentWithdrawal => 1,
-///         K::ConnectionDisable | K::ConnectionReenable => 1,
+///         K::ConnectionDisable | K::ConnectionReenable | K::Mark => 1,
 ///         _ => 2,
 ///     }
 /// }
 /// assert_eq!(f(K::CredentialRemoval), 1);
 /// ```
 ///
-/// 残り（`AUDB-68` の (e) の 2 つの記録の種類はまだ無い）:
+/// 残り（`AUDB-68` の (e) の記録の種類のうち、次はまだ無い）:
 ///
-/// - 「印」（`AUDB-70`）: TODO(#1556)
 /// - 直前のクライアントの登録の記録: TODO(#1590)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -97,12 +96,14 @@ pub enum LedgerEntryKind {
     ConnectionDisable,
     /// 接続の再有効化。
     ConnectionReenable,
+    /// 印（`AUDB-70`）。本人・資格情報を変えない空の記録で、番号を進めるためだけに追記する。
+    Mark,
 }
 
 impl LedgerEntryKind {
     /// この種類の記録を、この actor で追記・適用してよいか（`AUDB-68`・`ORST-4`）。
     ///
-    /// 今ある種類はすべて状態を変えるので、人（本人・管理者・運用担当）の actor が要る。
+    /// 状態を変える種類は人（本人・管理者・運用担当）の actor、印（[`Self::Mark`]）は自動の印だけを受ける。
     /// 追記の側と再適用の側の両方がこの判定を使う。
     pub fn accepts_actor(self, actor: Option<&LedgerActor>) -> bool {
         let human = match actor {
@@ -124,6 +125,28 @@ impl LedgerEntryKind {
             | Self::ConsentWithdrawal
             | Self::ConnectionDisable
             | Self::ConnectionReenable => human,
+            Self::Mark => matches!(actor, Some(LedgerActor::AutomaticMark)),
+        }
+    }
+
+    /// actor を拒むときの誤り。種類が増えたらコンパイルが止まるよう wildcard を置かない。
+    fn actor_refusal(self) -> LedgerEntryError {
+        match self {
+            Self::CredentialRemoval
+            | Self::RecoveryCredentialRemoval
+            | Self::PrincipalSuspension
+            | Self::PrincipalReactivation
+            | Self::PrincipalDeletion
+            | Self::SigningKeyRetirement
+            | Self::ApiKeyRevocation
+            | Self::PrincipalApiKeysRevocation
+            | Self::IdentityUnlink
+            | Self::TotpRemoval
+            | Self::ContactChange
+            | Self::ConsentWithdrawal
+            | Self::ConnectionDisable
+            | Self::ConnectionReenable => LedgerEntryError::HumanActorRequired,
+            Self::Mark => LedgerEntryError::AutomaticMarkRequired,
         }
     }
 }
@@ -172,8 +195,8 @@ pub struct NewLedgerEntry {
 impl NewLedgerEntry {
     /// 変更・actor・操作の時刻（ミリ秒）・書き手の ID から作る。
     ///
-    /// [`LedgerEntryKind::accepts_actor`] を満たさなければ
-    /// [`LedgerEntryError::HumanActorRequired`]。
+    /// [`LedgerEntryKind::accepts_actor`] を満たさなければ、印は
+    /// [`LedgerEntryError::AutomaticMarkRequired`]、ほかは [`LedgerEntryError::HumanActorRequired`]。
     pub fn new(
         change: LedgerChange,
         actor: LedgerActor,
@@ -181,7 +204,7 @@ impl NewLedgerEntry {
         writer: LedgerWriterId,
     ) -> Result<Self, LedgerEntryError> {
         if !change.kind().accepts_actor(Some(&actor)) {
-            return Err(LedgerEntryError::HumanActorRequired);
+            return Err(change.kind().actor_refusal());
         }
         Ok(Self {
             change,
@@ -388,7 +411,7 @@ impl LedgerReapplyReport {
     }
 
     /// [`LedgerEntryKind::accepts_actor`] を満たさず適用しなかった記録の番号
-    /// （今ある種類では actor なし・自動の actor）。
+    /// （状態を変える種類では actor なし・自動の actor、印では自動の印でないもの）。
     pub fn skipped_without_actor(&self) -> &[LedgerSeq] {
         &self.skipped_without_actor
     }
@@ -482,6 +505,9 @@ pub trait TombstoneLedger: Send + Sync {
 ///     fn reapply_ledger_records(&self, _: &LedgerReapplyBatch) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
 ///         ready(Err(StoreError::Unknown))
 ///     }
+///     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl Future<Output = Result<(), StoreError>> + Send {
+///         ready(Err(StoreError::Unknown))
+///     }
 /// }
 /// fn assert_store<T: LedgerApplicationStore>() {}
 /// assert_store::<Unit>();
@@ -524,8 +550,8 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   `Err` の後にそのまま自動で再適用せず、下の判定の前提からやり直す（Claude の案）。
     /// - DB の更新と適用済みの番号の更新は 1 つのトランザクション（AUDB-68）。冪等で、同時に流しても二重に適用しない。
     /// - 同じ対象は番号が最大の記録に合わせ、削除は戻さない。より新しい番号が適用済みなら状態を戻さない（ORST-5）。
-    /// - 適用してよいかは [`LedgerEntryKind::accepts_actor`] で判定する。満たさない記録（今ある種類では actor なし・
-    ///   自動の actor）はどれも適用せず（`ORST-13`・`AUDB-68`）、番号を [`LedgerReapplyReport::skipped_without_actor`]
+    /// - 適用してよいかは [`LedgerEntryKind::accepts_actor`] で判定する。満たさない記録（状態を変える種類では actor
+    ///   なし・自動の actor、印では自動の印でないもの）はどれも適用せず（`ORST-13`・`AUDB-68`）、番号を [`LedgerReapplyReport::skipped_without_actor`]
     ///   で返す。自動の actor の番号もこの結果に含めるのは Claude の読み（`ORST-13` の結果の文言は「actor のない記録」）。
     ///   再適用はその番号を越えて適用済みの番号を進めない。警報の後に越えるかは未決
     ///   （[`LedgerApplicationStore::applied_ledger_seq`]）。TODO(#2132)
@@ -533,6 +559,10 @@ pub trait LedgerApplicationStore: Send + Sync {
     ///   再適用が終わったと扱わず、発行を再開せず、残り全部を 1 回の並びで渡す（[`LedgerReapplyReport`]）。
     /// - 接続の状態を同じトランザクションで更新できない実装は、その記録を適用済みと数えない。
     ///   適用先の無い種類の記録も同じで、済みにしない。
+    /// - 印（[`LedgerEntryKind::accepts_actor`] を満たすもの）は、状態を変えず、番号を適用済みと記録する
+    ///   （`AUDB-70`）。並びを失敗にしない。満たさない印は上の飛ばす規則に従う。
+    /// - 飛ばした記録で止まらなければ、並びの先に記録済みの番号が続く所まで進める。並びの先では、
+    ///   記録の無い番号（未適用・飛ばした記録・欠番）は、どれも越えない。
     /// - 接続の記録を含む並びの結果と、呼び出し元の扱いの義務は [`LedgerReapplyReport`]。
     /// - 台帳が受ける ID は、必ず適用できるようにする（長さ・NUL を理由に並びを止めない）。
     /// - 呼び出し元の義務（`ORST-5`・`ORST-7`・`AUDB-68` の当てはめで、新しい決定ではない）: 適用した状態（停止・削除・
@@ -551,6 +581,24 @@ pub trait LedgerApplicationStore: Send + Sync {
         &self,
         batch: &LedgerReapplyBatch,
     ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send;
+
+    /// 台帳に追記した印 1 件を、DB に適用済みとして記録する（`AUDB-70`。名前は仮称）。
+    ///
+    /// - 前提（呼び出し元の義務）: 渡すのは台帳がその番号で追記した記録。番号の違う印を渡すと、その番号の記録が適用されなくなる。
+    /// - 受けるのは種類が印で [`LedgerEntryKind::accepts_actor`] を満たす記録だけ。ほかは何も書かず `Err`。
+    /// - 本人・資格情報・鍵・接続の状態は変えない。
+    /// - 番号の記録と適用済みの番号の更新は 1 つのトランザクション。番号は続けて済んでいる所まで進め、
+    ///   未適用の記録も欠番も越えず、減らさない。同じ記録を 2 回渡しても結果は同じ。
+    /// - 記録済みの番号と書き手の ID が違えば、何も書かず `Err`。
+    /// - 済んだ番号の記録（番号と書き手）も消さない。
+    /// - 番号の行をロックしてから適用済みの記録を読み直して進める（または、並行して確定した分を
+    ///   取りこぼさない同じ強さの方法）。
+    /// - `Ok` は適用済みの番号がこの記録の番号に達したことを示さない。達したかは
+    ///   [`LedgerApplicationStore::applied_ledger_seq`] で見る。
+    fn apply_ledger_mark(
+        &self,
+        mark: &LedgerRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send;
 }
 
 #[cfg(test)]
@@ -619,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_requires_a_human_actor() {
+    fn every_state_changing_kind_requires_a_human_actor() {
         use LedgerEntryKind as K;
         let kinds = [
             K::CredentialRemoval,
@@ -652,6 +700,32 @@ mod tests {
                     "{kind:?} {actor:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn audb70_mark_accepts_only_the_automatic_mark() {
+        let writer = LedgerWriterId::new([5; 16]);
+        let mark = LedgerActor::AutomaticMark;
+        let entry = NewLedgerEntry::new(LedgerChange::automatic_mark(), mark.clone(), 8, writer);
+        let entry = entry.unwrap();
+        assert_eq!(entry.kind(), LedgerEntryKind::Mark);
+        assert_eq!(entry.target(), &LedgerTarget::NoTarget);
+        assert_eq!((entry.actor(), entry.at_ms()), (&mark, 8));
+        assert_eq!(entry.writer(), writer);
+        assert!(LedgerEntryKind::Mark.accepts_actor(Some(&mark)));
+        assert!(!LedgerEntryKind::Mark.accepts_actor(None));
+        for actor in [
+            LedgerActor::Principal(principal()),
+            operator(),
+            LedgerActor::AutomaticRecord,
+        ] {
+            assert!(
+                !LedgerEntryKind::Mark.accepts_actor(Some(&actor)),
+                "{actor:?}"
+            );
+            let err = NewLedgerEntry::new(LedgerChange::automatic_mark(), actor, 8, writer);
+            assert_eq!(err, Err(LedgerEntryError::AutomaticMarkRequired));
         }
     }
 

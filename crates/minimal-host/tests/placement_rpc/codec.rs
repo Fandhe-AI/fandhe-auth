@@ -169,7 +169,7 @@ pub fn error_from(name: &str) -> Option<StoreError> {
     }
 }
 
-const KINDS: [(&str, ChangeKind); 8] = [
+const KINDS: [(&str, ChangeKind); 9] = [
     ("issuance", ChangeKind::Issuance),
     ("revocation", ChangeKind::Revocation),
     ("link", ChangeKind::Link),
@@ -181,6 +181,10 @@ const KINDS: [(&str, ChangeKind); 8] = [
         ChangeKind::FirstPasskeyGrantConsumption,
     ),
     ("reauthentication", ChangeKind::Reauthentication),
+    (
+        "administrator_invitation_issuance",
+        ChangeKind::AdministratorInvitationIssuance,
+    ),
 ];
 
 /// 記録の種別の列を全部送る。知らない種別は読めない語にする（子が拒否する）。

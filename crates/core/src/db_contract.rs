@@ -299,6 +299,9 @@
 //!     }
 //! }
 //! impl LedgerApplicationStore for Unit {
+//!     fn apply_ledger_mark(&self, _: &LedgerRecord) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
 //!     fn applied_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
@@ -401,9 +404,9 @@ pub use identity_link::{
     IdentityUnlinkOutcome, LinkedIdentitySummary, StoredIdentityLink,
 };
 pub use invitation::{
-    InvitationIssuance, InvitationRedemption, InvitationStore, PresentedInvitation,
-    PresentedReinvitation, RegistrationAttempt, RegistrationBinding, RegistrationReplay,
-    ReinvitationRedemption,
+    InvitationIssuance, InvitationRedemption, InvitationStore, PhoneOnlyInvitation,
+    PresentedInvitation, PresentedReinvitation, RegistrationAttempt, RegistrationBinding,
+    RegistrationReplay, ReinvitationRedemption,
 };
 pub use issuance::{
     IssuanceOutcome, IssuanceRequestId, IssuanceStore, IssuedClientId, NewIssuance,

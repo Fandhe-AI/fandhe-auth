@@ -14,8 +14,8 @@ use fandhe_auth_adapter_pg::{
 use fandhe_auth_core::db_contract::{
     AgentRegistrationId, AgentRegistrationRevocation, ChangeKind, CredentialId,
     CredentialRevocation, CredentialStore, NewCredential, OutboxEntryId, OutboxJti, OutboxSenderId,
-    PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore, SessionId,
-    SessionRevocation, StoreError,
+    OwnSessionRevocation, PrincipalId, PrincipalRevocation, Recorded, Rejection, RevocationStore,
+    SessionHandle, SessionId, SessionRevocation, StoreError,
 };
 use fandhe_auth_core::db_contract::{PrincipalSessionsRevocation, SessionStore};
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
@@ -439,5 +439,88 @@ async fn principal_sessions_revoke_and_list() {
         Ok(())
     );
     assert_eq!(revoked_sessions(&pool).await, 3);
+    drop(running);
+}
+
+/// HOST-11・HOST-12（#8083）: `Revocation` の無い記録の失効は、何も書かず `Unknown`。参照実装の確認で、確定の根拠にしない（ACPT-7）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn revocation_without_revocation_record_changes_nothing() {
+    let db = Database::new(DatabaseConfig::new());
+    let handle = db.endpoint_handle();
+    let running = Harness::start(HarnessConfig::new().with(Box::new(db))).expect("harness starts");
+    let ep = handle.get().expect("endpoint");
+    let opts = PgConnectOptions::new()
+        .host(&ep.host)
+        .port(ep.port)
+        .username(&ep.user)
+        .database(&ep.dbname)
+        .password(ep.password.expose())
+        .ssl_mode(PgSslMode::Require);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(opts)
+        .await
+        .expect("connect");
+    install_revocation_schema(&pool).await.expect("schema");
+    let sessions = PgSessionStore::new(pool.clone());
+    let store = PgRevocationStore::new(pool.clone());
+    let creds = PgCredentialStore::new(pool.clone());
+
+    let a = pid(1);
+    let sid = SessionId::new(rand_secret()).expect("sid"); // SECR-23: 実行時に生成する
+    sessions
+        .seed_session(&sid, 1, 1, 100_000)
+        .await
+        .expect("seed");
+    store.seed_session_principal(&sid, &a).await.expect("owner");
+    let cid = CredentialId::new(vec![9; 4]).expect("cred");
+    creds
+        .register_credential(&NewCredential::new(a.clone(), cid.clone()))
+        .await
+        .expect("credential");
+    let g = AgentRegistrationId::new(vec![7; 4]).expect("g");
+    store
+        .seed_agent_registration(&g, &a, b"agent-client-1")
+        .await
+        .expect("registration");
+
+    fn issued<C>(c: C) -> Recorded<C> {
+        Recorded::new(c, ChangeKind::Issuance)
+    }
+    let unknown = Err(StoreError::Unknown);
+    let r = SessionRevocation::new(sid.clone(), 10);
+    assert_eq!(store.revoke_session_with_notice(issued(r)).await, unknown);
+    let r = PrincipalRevocation::new(a.clone(), 10);
+    assert_eq!(store.revoke_principal_with_notice(issued(r)).await, unknown);
+    let r = PrincipalSessionsRevocation::new(a.clone(), None, 10);
+    assert_eq!(
+        store.revoke_principal_sessions_with_notice(issued(r)).await,
+        unknown
+    );
+    let r = CredentialRevocation::new(a.clone(), cid, None, 10);
+    assert_eq!(
+        store.revoke_credential_with_notice(issued(r)).await,
+        unknown
+    );
+    let r = AgentRegistrationRevocation::new(g, 10);
+    assert_eq!(
+        store.revoke_agent_registration_with_notice(issued(r)).await,
+        unknown
+    );
+    // 種別の検査は対象の引き当てより先なので、識別子は形が合えば何でもよい。
+    let target = SessionHandle::new("A".repeat(22)).expect("handle");
+    let r = OwnSessionRevocation::new(a, target, sid, 10);
+    assert_eq!(
+        store
+            .revoke_own_session_with_notice(issued(r))
+            .await
+            .map(|_| ()),
+        unknown
+    );
+
+    assert_eq!(revoked_sessions(&pool).await, 0);
+    assert_eq!(counts(&pool).await, (0, 0, 0, 0));
+
     drop(running);
 }

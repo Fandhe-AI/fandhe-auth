@@ -8,3 +8,5 @@
 - `crates/adapter-pg/tests/minimal_host_restart_pg.rs` の `Db`（接続情報〔`DatabaseEndpoint`〕と親の `PgPool` を持つ試験の入れ物。`Debug` は実装しない。TASK-716・#7890・SECR-10・SECR-29）
 - `crates/adapter-pg/tests/auth_code_lineage_pg.rs` の `Seeded`（コードの値を `AuthCodeValue`、セッション ID を `SessionId` で持つ試験専用の入れ物。非公開で `Debug` は実装しない。値は実行時に作る。TASK-594・SECR-10・SECR-29）
 - `crates/adapter-pg/tests/recovery_start_concurrent_pg.rs` の `Seeded`（実行時に作った復旧コードの秘密部を `SecretString` で持つ試験の非公開の型。`expose` は提示の形を作る直前だけ。`Debug` は実装しない。TASK-256 4/6・SECR-10・SECR-29・SECR-32）
+- `crates/adapter-pg/tests/recovery_code_session_race_pg.rs` の `Prepared`（実行時に作ったセッション値を `PresentedSession` で 2 件と、`SessionId` を持つ試験の非公開の型。`Debug` は実装しない。TASK-236・#8065・SECR-10・SECR-29・SECR-32）
+- `crates/adapter-pg/tests/ledger_multiprocess_pg.rs` の `Parent`（接続情報〔`DatabaseEndpoint`・`PgConnectOptions`〕と親の `PgPool` を持つ試験の入れ物。`Debug` は実装しない。TASK-617 2/8・#1548・SECR-10・SECR-29）

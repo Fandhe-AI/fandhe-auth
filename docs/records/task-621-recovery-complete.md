@@ -181,3 +181,55 @@ pub trait RecoveryFlowStore: Send + Sync {
 ### 実行したコマンド
 
 `cargo test -p fandhe-auth-db-tests --locked --test recovery_flow_fake`（19 件成功）、`cargo test -p fandhe-auth-adapter-pg --locked --features fault-injection --test recovery_flow_contract_pg -- --ignored`（1 件成功。5・2・3 件・不合格 0）。`make lint`・`make test`・`make check` はコミット前に実行した。
+
+## TASK-257 追記: 開始の契約テストを並行・割り込み・再発行との競合まで広げる（#8122）
+
+並行数と本人数（64 並列 × 10 本人）への引き上げは #8122 の記載による。spec への記録は確かめていない。ケース・口の名前は仮称で、人の確認待ち。（→ 2026-12-28: 並行数と本人数への引き上げは `D-2026-12-28-1` の (3)(g) に記録された。名前は決まっていない。上の文は記録した時点のもの）
+
+| ケース | 見ること | 行 |
+| --- | --- | --- |
+| `AUDB-54/race-start-same-code` | 同じコードの開始 64 本で、本人ごとに受理 1 件（10 本人）。負けた開始は存在しないコードと同じ拒否で、記録と通知の増分は開始 1 件分 | `LIFE-24`・`AUDB-12` |
+| `LIFE-28/start-vs-reissue` | 開始 63 本と再発行の同時。再発行の完了後の旧いコードの受理 0 件。使用済みの増分が成立数、失効の増分が旧いコード数から成立数を引いた数（未使用の旧い行を消す形は失効の増分 0。使用済みの行は変わらない）。負けた開始の拒否と、記録・通知の増分も見る | `LIFE-28`・`AUDB-2` |
+| `LIFE-28/start-interleaved-reissue` | 確認の後に再発行を挟むと、旧いコードの開始は拒否 | `LIFE-28`・`AUDB-2` |
+| `LIFE-24/start-interleaved-start` | 確認の後に同じコードの開始を挟むと、成立は挟んだ 1 件 | `LIFE-24`・`AUDB-2` |
+| `LIFE-28/start-held-reissue` | 消費の書き込みの直前で開始を止めて再発行を出す。再発行が先に確定したら開始は拒否、そうでなければ両方が契約どおり | `LIFE-28`・`AUDB-2` |
+| `LIFE-24/start-held-start` | 同じ形で同じコードの別の開始を出す。成立はちょうど 1 件 | `LIFE-24`・`AUDB-2` |
+
+- 後の 2 件は口 `start_recovery_held_before_consume` を使う。どちらの順でも、負けた側の拒否、記録・通知の増分、旧いコードが後で受理されないことを照合する。
+- #8122 の「遅延」は、固定時間の待ちでなく割り込みの口と読んだ（相手が確定し終わるまで窓を開け、時間に依らない）。この読みは Claude の案で、人の確認待ち。
+- 挟まれた開始の `Retryable` は、状態の件数を確かめてから普通の開始を呼び直して判定する。見るのは、再発行を挟むケースが復旧セッション・使用済み・未使用のコード、同じコードのケースが使用済み・未使用のコード・復旧セッションと記録の増加、別のコードのケースが復旧セッションの数だけ。呼び直しが拒否されるケースは、呼び直しの前後で読み返しが変わらないことも見る。
+
+### 変異の確認（PostgreSQL 参照実装。コミットしていない。戻した後の `src` の差分は 0）
+
+| 変異 | 不合格になった試験 |
+| --- | --- |
+| 本人のロックを外し、確認と無条件の更新を分ける（後の 2 件を足す前に実行） | 64 並列、`start_race_cases` の 3 件、`recovery_start_concurrent_pg` の 3 件（逆順の試験を含む） |
+| 確認と書き込みを 2 つのトランザクションに分ける（同上） | 64 並列、`start-vs-reissue`、`start-interleaved-start`、同じ 3 件 |
+| 確認を本人のロックつきの別のトランザクションで行い、消費は `consumed = FALSE` だけを条件にする | `start-held-reissue` と `a_start_that_has_not_consumed_yet_is_not_overtaken`（ほかのケースと、消費の後の門の試験は合格） |
+
+2 つ目の変異では `start-interleaved-reissue` が合格した。操作を先に始める口の形は、この分割を見分けない場合がある。
+3 つ目の形は、消費の直前で止めるケースが落とす。参照実装は `contract::acting_change` の義務にある逆順の試験も持つ（消費の後の門と、消費の UPDATE の文の前の門）。
+`recovery_start_concurrent_pg` の不合格のうち他人のコードの試験は、変異が秘密部と本人の条件も外すことによる。
+
+### 残る限界
+
+- `start-vs-reissue` は、成立した開始が再発行の前か後かを結果からは分けない。再発行の後に失効済みの行を使用済みにする成立は、読み返しが使用済みの行の失効の印も数える場合に、失効の件数の照合が落とす。書き込みが失効の印も消す実装は、件数では分けられない。割り込みのケースは、2 つ目の変異のとおり、この形を必ず落とすとは言えない（消費の直前で止めるケースで見る）。
+- 失効を別の段で確認し、使用済みでないことだけを条件に書く形は、偽の実装の陰性対照で確かめた。`CheckThenConsumedOnly` は同時のケースの失効の件数で、`SplitConsumedOnlyInPort` は `start-held-reissue` で不合格になる。PostgreSQL 参照実装では上の 3 つ目の変異が同じ形である。同時のケースは、並行の順で再発行の後の書き込みが起きない回は検出しない。
+- 口を正しい位置に挟まない実装は検知しきれない。複数プロセスの並行（`AUDB-15`）は実装の試験が持つ。
+- 消費の直前で止める口は実装の側の自己申告による。止めずに呼ぶ実装や、操作が先に確定したかを偽る実装は検出しない。
+- 偽・メモリ・参照実装の合格は、組込み先の合格にも行の確定にも数えない（`ACPT-7`）。
+- 監査（3 回）の結果は PR の本文に書く。
+
+### レビュー指摘の後の直し
+
+- `start-vs-reissue`（再発行の完了後の開始と、全部の終了後の開始）と `start-interleaved-reissue` は、旧いコードの拒否が存在しないコードの拒否と同じかを照合する。`RecoveryFlowStore` の doc は使用済みも区別しないとするので、成立で使用済みになったコードも同じ基準で見る。
+- 同時の開始と再発行（`start-vs-reissue`）、64 並列（`race-start-same-code`）の `Retryable` は、上限つきで呼び直す。直す前は `race-start-same-code` を含めて不合格にしていた（完了側の同時のケースは変えていない）。割り込ませる側の操作の `Retryable` は、`contract::acting_change` の義務のとおり失敗のまま。
+- `start_race_cases` の ID の先頭の印は、ほかの表と重ならない値（`0xDE`・`0xDF`・`0xEE`・`0xEF`・`0xF6`）にした。
+- 偽の実装は、失効したコードだけ別の拒否を返す形（不合格）と、競合で `Retryable` を返す形（合格）を足した。再発行で失効の印を持たせるのは未使用の行だけに直した。
+- `MemoryStore` を一時的に「失効したコードだけ `Expired`」に変えると、再発行と並べる 2 ケース（`start-vs-reissue`・`start-interleaved-reissue`）が不合格になった（戻した後の差分は無い）。
+- 競合で負けた開始の拒否（同時・割り込み）も同じ基準で照合し、同時のケースは記録・通知の増分を、同じ状態の別の本人で測った競合の無い増分と照合する。契約の doc の「区別せず同じ拒否で、どの行も記録も変えない」の範囲。
+- 使用済みの増分は常に成立数に等しいことを求める（`reissue_recovery_codes` は消費済みの行を変えない）。未使用の旧い行は、失効の印で残す形と消す形を合格にする。
+- 割り込みの 2 ケースも、負けた開始の記録・通知の増分を照合する。
+- 偽の実装に、負けた開始が記録を残す形、別の拒否を返す形、書いてから `Retryable` を返す形（不合格）と、未使用の旧い行を消す形（合格）と、使用済みの行も消す形・確認と消費を分けた形（不合格）を足した。
+
+直しの後に流したもの（どれも終了コード 0）: `cargo fmt --all --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --no-fail-fast`（7580 件成功・不合格 0・除外 380）、`make check`、`cargo test --locked -p fandhe-auth-adapter-pg --features fault-injection -- --ignored --test-threads=2` の `recovery_flow_contract_pg`・`recovery_start_concurrent_pg`（7 件成功）。`common/acting_change.rs` を使うほかの 5 本は、そのファイルを変えた後の直しで 1 回流した（どれも成功）。

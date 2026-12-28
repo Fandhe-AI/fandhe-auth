@@ -28,7 +28,7 @@ const OWN: &str = "自分の側の秘密と通信の入れ物";
 
 /// G7 の固定の表: (ファイル, 型名, 理由)。理由は `docs/records/attempt-gate-later-task-815.md` と揃える。
 #[rustfmt::skip]
-const HOLDERS: [(&str, &str, &str); 19] = [
+const HOLDERS: [(&str, &str, &str); 20] = [
     ("client/src/refresh_coalesce/session_refresh.rs", "RenewedTokens", STORED),
     ("client/src/refresh_coalesce/session_refresh.rs", "StoredRefresh", STORED),
     ("client/src/refresh_coalesce/session_refresh.rs", "SessionRefresher", "束ねの結果に更新後の値を持つ入口（`run` は G1 の表の判定待ち）"),
@@ -39,6 +39,7 @@ const HOLDERS: [(&str, &str, &str); 19] = [
     ("core/src/db_contract/session_record.rs", "SessionValueHash", SAVED),
     ("core/src/db_contract/token.rs", "NewRefresh", STORED),
     ("core/src/db_contract/webauthn_state.rs", "WebauthnStatePayload", SAVED),
+    ("core/src/external_assertion.rs", "AuthEvidence", "Plugin の観測値を運ぶ認証根拠（外から観測値は付けられない）"),
     ("core/src/external_login.rs", "BeginOutcome", "開始で本体が作って返す値"),
     ("core/src/external_login.rs", "FlowState", "保存する進行中の状態（比較用の形と封じた値）"),
     ("core/src/external_login.rs", "StateToken", "本体が作って渡す値"),

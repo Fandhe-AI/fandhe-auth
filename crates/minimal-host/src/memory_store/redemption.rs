@@ -17,6 +17,7 @@ pub(super) struct InvitationRow {
     expires_at_ms: i64,
     consumed: bool,
     contact: Option<Contact>,
+    role: PrincipalRole,
 }
 
 /// 本人の行。認証手段と登録状態は別の表（[`super::credential`]）に持つ。
@@ -99,6 +100,8 @@ impl MemoryStore {
                 .contact
                 .clone()
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            // role は招待の行の値を使う（`LIFE-10`）。
+            let role = row.role;
             row.consumed = true;
             fail_at(stop, RedeemInjection::AfterConsume)?;
 
@@ -121,7 +124,7 @@ impl MemoryStore {
             created.contact = Some(contact);
             fail_at(stop, RedeemInjection::AfterContact)?;
 
-            created.role = Some(PrincipalRole::Member);
+            created.role = Some(role);
             s.principals.insert(principal.clone(), created);
             fail_at(stop, RedeemInjection::AfterRole)?;
 
@@ -152,8 +155,10 @@ impl MemoryStore {
     /// 操作中のセッション（同じ本人・未失効・期限内・通常のスコープ）の確認と、招待の行・記録の追加を
     /// 1 回のロックで行う（`SESS-38`・`AUDB-2`）。招待はハッシュだけを鍵にする（`SECR-1`）。
     ///
-    /// 条件の不成立は理由を区別せず、値の重複より先に拒否する（`THRT-25`）。
-    /// `Issuance` を含まない記録は、状態に触れる前に失敗にする（`HOST-11`・`HOST-12`）。
+    /// 条件の不成立は理由を区別せず、重複（登録済みの本人の連絡先の比較用キー・招待の値）より先に拒否する
+    /// （`THRT-25`・`LIFE-18`）。
+    /// role に対応する発行の種別を含まない記録と、もう一方の発行の種別を含む記録は、状態に触れる前に
+    /// 失敗にする（`HOST-11`・`HOST-12`）。
     /// `interrupted` は試験専用の失敗の注入で、招待の行を足した後、記録の前に失敗する。
     pub(super) fn issue(
         &self,
@@ -161,7 +166,23 @@ impl MemoryStore {
         interrupted: bool,
     ) -> Result<(), StoreError> {
         let (change, records) = issuance.into_parts();
-        let kinds = check_kinds(&records, &[ChangeKind::Issuance])?;
+        let role = change.role();
+        let (required, other) = match role {
+            PrincipalRole::Member => (
+                ChangeKind::Issuance,
+                ChangeKind::AdministratorInvitationIssuance,
+            ),
+            PrincipalRole::Administrator => (
+                ChangeKind::AdministratorInvitationIssuance,
+                ChangeKind::Issuance,
+            ),
+            // 知らない役割は失敗に倒す。
+            _ => return Err(StoreError::Unknown),
+        };
+        let kinds = check_kinds(&records, &[required])?;
+        if kinds.contains(&other) {
+            return Err(StoreError::Unknown);
+        }
         let key = sha256(change.invitation().secret());
         let acting = change.acting_session();
         let current = sha256_session(acting.session());
@@ -173,13 +194,19 @@ impl MemoryStore {
                         && r.serves_tokens(acting.at_ms())
                 })
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
-            if s.invitations.contains_key(&key) {
+            let taken = s
+                .principals
+                .values()
+                .filter_map(|p| p.contact.as_ref())
+                .any(|c| c.comparison_key() == change.contact().comparison_key());
+            if taken || s.invitations.contains_key(&key) {
                 return Err(rejected(Rejection::AlreadyRegistered));
             }
             let row = InvitationRow {
                 expires_at_ms: change.expires_at_ms(),
                 consumed: false,
                 contact: Some(change.contact().clone()),
+                role,
             };
             s.invitations.insert(key, row);
             if interrupted {
@@ -230,6 +257,8 @@ impl MemoryStore {
                 expires_at_ms,
                 consumed: false,
                 contact: contact.cloned(),
+                // 準備専用の招待は一般。
+                role: PrincipalRole::Member,
             };
             s.invitations.insert(key, row);
             Ok(())

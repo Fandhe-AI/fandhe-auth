@@ -5,8 +5,8 @@
 //! 〔仮想〕の確認で、AUDB-68 を確定にせず（ACPT-7・CG-2）、人のセキュリティレビュー（TASK-83）の代わりにならない。
 
 use fandhe_auth_core::db_contract::{
-    CredentialId, LedgerActor, LedgerChange, LedgerEntryError, LedgerOperatorId,
-    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerWriterId,
+    CredentialId, LedgerActor, LedgerChange, LedgerEntryError, LedgerEntryKind, LedgerOperatorId,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, LedgerWriterId,
     NewLedgerEntry, PrincipalId, SigningKeyId,
 };
 use fandhe_auth_core::external_login::ConnectionId;
@@ -18,7 +18,11 @@ const LEDGER_OPS: [&str; 3] = [
     "last_ledger_seq",
     "read_ledger_records_after",
 ];
-const APPLICATION_OPS: [&str; 2] = ["applied_ledger_seq", "reapply_ledger_records"];
+const APPLICATION_OPS: [&str; 3] = [
+    "applied_ledger_seq",
+    "reapply_ledger_records",
+    "apply_ledger_mark",
+];
 const MUTATION_WORDS: [&str; 8] = [
     "update",
     "delete",
@@ -121,6 +125,34 @@ fn stored_rows_can_be_rebuilt_from_outside() {
         assert_eq!((r.actor(), r.writer()), (None, None));
         assert!(!r.kind().accepts_actor(r.actor()));
     }
+}
+
+#[test]
+fn audb70_mark_is_built_refused_and_rebuilt_from_outside() {
+    let writer = LedgerWriterId::new([1; 16]);
+    let change = LedgerChange::automatic_mark();
+    assert_eq!(change.target(), &LedgerTarget::NoTarget);
+    let mark = LedgerActor::AutomaticMark;
+    let entry = NewLedgerEntry::new(change.clone(), mark.clone(), 5, writer).unwrap();
+    assert_eq!(
+        (entry.kind(), entry.target()),
+        (LedgerEntryKind::Mark, &LedgerTarget::NoTarget)
+    );
+    assert_eq!((entry.actor(), entry.at_ms()), (&mark, 5));
+    assert_eq!(entry.writer(), writer);
+    let err = NewLedgerEntry::new(change.clone(), LedgerActor::AutomaticRecord, 5, writer);
+    assert_eq!(err, Err(LedgerEntryError::AutomaticMarkRequired));
+
+    let row =
+        |n, actor| LedgerRecord::new(LedgerSeq::new(n).unwrap(), change.clone(), actor, n, None);
+    let records = vec![row(1, Some(mark)), row(2, None)];
+    let batch = LedgerReapplyBatch::new(None, records).unwrap();
+    let accepted: Vec<bool> = batch
+        .records()
+        .iter()
+        .map(|r| r.kind().accepts_actor(r.actor()))
+        .collect();
+    assert_eq!(accepted, [true, false]);
 }
 
 fn code(src: &str) -> String {

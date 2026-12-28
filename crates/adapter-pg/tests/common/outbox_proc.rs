@@ -167,7 +167,8 @@ pub async fn pause(ms: u64) {
 
 /// 子の入口の本体。argv に `child_name` があるときだけ動く。stdin の 1 行目の設定で、送信者 8 本を動かす。
 ///
-/// 設定は `host port user dbname password proc_no park_after lease_ms`（欄は hex、数は 10 進）。stdin が閉じたら停止する。
+/// 設定は `host port user dbname password proc_no park_after lease_ms gated`（欄は hex、数は 10 進）。stdin が閉じたら停止する。
+/// `gated` が 1 なら、接続を済ませて `ready` を出し、次の 1 行（合図）が来るまで貸出を取らない（`WAIT_LIMIT` 超過は panic）。
 /// `park_after` が 0 でなければ、各送信者はその件数を完了まで送った後の次の貸出で、完了せずに止まり続ける。
 pub fn run_outbox_sender_child(child_name: &str) {
     if !std::env::args().any(|a| a == child_name) {
@@ -178,7 +179,7 @@ pub fn run_outbox_sender_child(child_name: &str) {
         return;
     }
     let f: Vec<&str> = line.split_whitespace().collect();
-    assert_eq!(f.len(), 8, "child config");
+    assert_eq!(f.len(), 9, "child config");
     let text = |i: usize| String::from_utf8(unhex(f[i]).expect("hex")).expect("utf8");
     let (host, user, dbname) = (text(0), text(2), text(3));
     let password = SecretString::new(text(4));
@@ -187,13 +188,21 @@ pub fn run_outbox_sender_child(child_name: &str) {
     let park_after: usize = f[6].parse().expect("park");
     let lease_ms: u32 = f[7].parse().expect("lease");
     let lease = NonZeroU32::new(lease_ms).expect("lease nonzero");
+    let gated = f[8] == "1";
     // SECR-10・SECR-22: 設定の行（パスワードの hex を含む）は使い終えたら包んで破棄し、消去する。
     drop(f);
     drop(SecretString::new(line));
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_w = Arc::clone(&stop);
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
+        if gated {
+            let mut go = String::new();
+            if std::io::stdin().read_line(&mut go).unwrap_or(0) > 0 {
+                let _ = go_tx.send(());
+            }
+        }
         let mut sink = Vec::new();
         let _ = std::io::stdin().lock().read_to_end(&mut sink);
         stop_w.store(true, Ordering::SeqCst);
@@ -212,7 +221,18 @@ pub fn run_outbox_sender_child(child_name: &str) {
             )
             .await
             .expect("connect");
+        if gated {
+            // 合図の後の接続の確立で、貸出から停止までが延びないようにする。
+            let mut warm = Vec::new();
+            for _ in 0..SENDERS {
+                warm.push(pool.acquire().await.expect("warm up"));
+            }
+            drop(warm);
+        }
         emit("ready");
+        if gated {
+            go_rx.recv_timeout(WAIT_LIMIT).expect("go signal");
+        }
         let store = Arc::new(Store(PgRevocationStore::new(pool.clone())));
         let mut tasks = Vec::new();
         for s in 0..SENDERS {
@@ -360,6 +380,29 @@ pub fn spawn_sender_process(
     park_after: usize,
     lease_ms: u32,
 ) -> SenderProcess {
+    spawn_child(ep, child_name, proc_no, park_after, lease_ms, false)
+}
+
+/// `SenderProcess::go` を呼ぶまで貸出を取らない子を起こす。
+pub fn spawn_gated_sender_process(
+    ep: &DatabaseEndpoint,
+    child_name: &str,
+    proc_no: u8,
+    park_after: usize,
+    lease_ms: u32,
+) -> SenderProcess {
+    spawn_child(ep, child_name, proc_no, park_after, lease_ms, true)
+}
+
+fn spawn_child(
+    ep: &DatabaseEndpoint,
+    child_name: &str,
+    proc_no: u8,
+    park_after: usize,
+    lease_ms: u32,
+    gated: bool,
+) -> SenderProcess {
+    let gated = u8::from(gated);
     let exe = std::env::current_exe().expect("current exe");
     let mut child = Command::new(exe)
         .args([
@@ -380,7 +423,7 @@ pub fn spawn_sender_process(
     // SECR-10・SECR-30・SECR-33: パスワードの hex も設定の行も生成直後に包み、送信の引数だけで借りて直後に破棄する。
     let pw_hex = SecretString::new(hex(ep.password.expose().as_bytes()));
     let cfg = SecretString::new(format!(
-        "{} {} {} {} {} {proc_no} {park_after} {lease_ms}\n",
+        "{} {} {} {} {} {proc_no} {park_after} {lease_ms} {gated}\n",
         hex(ep.host.as_bytes()),
         ep.port,
         hex(ep.user.as_bytes()),
@@ -405,6 +448,13 @@ pub fn spawn_sender_process(
 }
 
 impl SenderProcess {
+    /// 合図待ちの子に貸出の取得を始めさせる。
+    pub fn go(&mut self) {
+        let stdin = self.stdin.as_mut().expect("child stdin");
+        stdin.write_all(b"go\n").expect("write go");
+        stdin.flush().expect("flush go");
+    }
+
     pub fn sent_len(&self) -> usize {
         self.state.lock().expect("state").sent.len()
     }

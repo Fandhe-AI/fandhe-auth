@@ -12,8 +12,7 @@ use fandhe_auth_core::db_contract::{
     AccessTokenJti, AuthCodeGrantId, AuthCodeStore, AuthCodeValue, ChangeKind, IssuedTokenSet,
     NewAuthCode, NewRefresh, PresentedSession, PrincipalId, Recorded, RefreshJti, Rejection,
     RevocationStore, SessionId, SessionLineageId, SessionReauthentication, SessionRecord,
-    SessionRenewal, SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore,
-    StoreError,
+    SessionRenewal, SessionRevocation, SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract::auth_code::{binding_for, recorded_issued, test_grant};
 use fandhe_auth_db_tests::contract::session::{self, SessionStateSnapshot};
@@ -303,7 +302,7 @@ fn login(store: &MemoryStore) -> (String, SessionId) {
     .expect("row");
     block_on(store.insert_session(Recorded::new(record, ChangeKind::Issuance))).unwrap();
     let id = session_id_of(digest).unwrap();
-    let scope = SessionScopeAssignment::new(id.clone(), SessionScope::Standard, AT);
+    let scope = SessionScopeAssignment::standard(id.clone(), AT);
     block_on(store.assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))).unwrap();
     (value, id)
 }

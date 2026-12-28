@@ -4,19 +4,30 @@
 //! 拒否が一様で credential も登録状態も変えないことを、戻り値と一覧・登録状態の読み取りで確かめる。
 //! 追加できるのは登録済みの本人だけで、成功側は最初の登録の経路（`register_credential`）で登録済みにした本人で行う
 //! （`IDLK-17`・`IDLK-21`。この条件は、厳しくする向きの利用者の決定。2026-12-27。#7990）。
-//! 「追加が先に成立してから失効」と「確認と書き込みを分けた実装」は戻り値で見分けられないので、並行は実装の試験が持つ。
+//! 確認の後に失効・値の入れ替えを挟むケースは、口（[`CredentialInterleavedAddition`]）で確認と書き込みを分けた実装を
+//! 落とす（`AUDB-2`）。残る限界: 口を正しい位置に挟まない実装（契約の操作を呼ばずに拒否を返す形を含む）は検知しない。
+//! `SessionId` が入れ替えで変わらない実装の分割は、値の入れ替えのケースでは検知しない（失効のケースが見る）。
+//! 複数接続・複数プロセスの並行（`AUDB-15`）の代わりではなく、実装の試験が持つ。
 //! 失敗の理由は段の名前だけで、提示値・セッション ID・本人・credential ID を出さない（SECR-23〜27）。
 //! 名前は仮称で人の確認待ち。合格は組込み先の合格にも `SESS-38` の確定にも数えない（ACPT-7）。
 
+use crate::contract::acting_change::{
+    InterleavedOperation, InterleavedOutcome, expect_not_accepted,
+};
 use crate::contract::enrollment::EnrollmentSeed;
-use crate::contract::session::{SessionValueHashSource, assign_standard_scope, presented};
+use crate::contract::save_retrying;
+use crate::contract::session::{
+    SessionRecoveryScopeSeed, SessionValueHashSource, assign_standard_scope, presented,
+    seed_recovery_scope,
+};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, CredentialAddition,
     CredentialEnrollment, CredentialId, CredentialStore, EnrollmentStore, NewCredential,
     PresentedSession, PrincipalId, Recorded, Rejection, SessionId, SessionLineageId, SessionRecord,
-    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+    SessionRenewal, SessionRevocation, SessionStore, StoreError,
 };
+use std::future::Future;
 
 // 時刻は試験の値で、要件の値ではない。時計は読まない（AUDB-16）。
 const CREATED: i64 = 1_000;
@@ -30,14 +41,32 @@ const TAG: u8 = 0xEB;
 const P: u8 = 1;
 const Q: u8 = 2;
 
+/// 追加の途中に別の契約の操作を挟む口（試験専用。仮称・人の確認待ち）。実装の義務は
+/// [`crate::contract::acting_change`]。既定の実装は置かない（HOST-23）。
+pub trait CredentialInterleavedAddition: Send + Sync {
+    /// `register_additional_credential` を呼び、条件の確認の後・書き込みの前に `change` を進める。
+    fn register_additional_credential_with_interleaved_change<'a>(
+        &'a self,
+        addition: &'a CredentialAddition,
+        change: InterleavedOperation<'a>,
+    ) -> impl Future<Output = Result<InterleavedOutcome<()>, StoreError>> + Send;
+}
+
 /// セッションのある追加の契約のケース表（SESS-38）。
 /// [0] 有効なセッションで登録済みの本人の追加が 1 回だけ成立する、[1] 条件を満たさないセッションは同じ拒否で何も変えない、
 /// [2] 拒否は credential ID が登録済みかどうかで変わらない、
 /// [3] credential ID は全ての本人をまたいで一意（AUDB-8）、
-/// [4] 未登録の本人の追加は、有効なセッションでも同じ拒否で何も変えない（IDLK-17・IDLK-21）。
+/// [4] 未登録の本人の追加は、有効なセッションでも同じ拒否で何も変えない（IDLK-17・IDLK-21）、
+/// [5] 確認の後の失効を挟んでも追加しない、[6] 確認の後の値の入れ替えを挟んでも取り違えない（AUDB-2）。
 pub fn additional_cases<S>() -> Vec<Case<S>>
 where
-    S: CredentialStore + SessionStore + SessionValueHashSource + EnrollmentStore + EnrollmentSeed,
+    S: CredentialStore
+        + SessionStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + EnrollmentStore
+        + EnrollmentSeed
+        + CredentialInterleavedAddition,
 {
     vec![
         Case {
@@ -59,6 +88,14 @@ where
         Case {
             id: "IDLK-17/not-enrolled-is-refused",
             run: not_enrolled_refused::<S>,
+        },
+        Case {
+            id: "SESS-38/addition-interleaved-revocation",
+            run: interleaved_revocation::<S>,
+        },
+        Case {
+            id: "SESS-38/addition-interleaved-renewal",
+            run: interleaved_renewal::<S>,
         },
     ]
 }
@@ -120,8 +157,7 @@ fn unknown_session() -> Result<SessionId, String> {
 /// 通常のスコープのセッションを作り、値を入れ替える。戻り値は行を指さなくなった旧いセッション ID。
 ///
 /// 限界: `rotate_session_with_notice` は旧い行を失効させるので、失効したセッションの確認とほぼ同じになる。
-/// 同じ行の値を替える `renew_session_value` の形は、`SessionId` の導き方が未決なので表に入れていない。
-/// その形は PostgreSQL の参照実装の並行の試験（`credential_additional_pg`）が行の鍵の変更として見る。
+/// 同じ行の値を替える `renew_session_value` の形は、挟むケース（`interleaved_renewal`）が見る。
 async fn rotated_out<S: SessionStore + SessionValueHashSource>(
     store: &S,
     case: u8,
@@ -295,7 +331,12 @@ where
 
 fn invalid_session_refused<S>(store: &S) -> CaseFuture<'_>
 where
-    S: CredentialStore + SessionStore + SessionValueHashSource + EnrollmentStore + EnrollmentSeed,
+    S: CredentialStore
+        + SessionStore
+        + SessionValueHashSource
+        + SessionRecoveryScopeSeed
+        + EnrollmentStore
+        + EnrollmentSeed,
 {
     Box::pin(async move {
         let first = enrolled(store, 1, P).await?;
@@ -305,15 +346,7 @@ where
         let expired = login(store, 1, P, 3, SHORT_EXPIRES).await?;
         let other = login(store, 1, Q, 4, EXPIRES).await?;
         let (_, recovery) = insert(store, 1, P, 5, EXPIRES).await?;
-        let scope = SessionScopeAssignment::new(
-            recovery.session().clone(),
-            SessionScope::RecoveryPasskeyRegistration,
-            CREATED,
-        );
-        store
-            .assign_session_scope(Recorded::new(scope, ChangeKind::Issuance))
-            .await
-            .map_err(|_| "scope not ok".to_owned())?;
+        seed_recovery_scope(store, recovery.session(), CREATED).await?;
         let (_, unassigned) = insert(store, 1, P, 6, EXPIRES).await?;
         let rotated = rotated_out(store, 1, P, 7).await?;
         let unknown = unknown_session()?;
@@ -439,5 +472,135 @@ where
             return Err("control: not added".to_owned());
         }
         expect_listed(store, 4, P, &[&first, &id], "control").await
+    })
+}
+
+/// 追加に `change` を挟む。注入が効かなければ不合格。
+async fn add_interleaved<S: CredentialInterleavedAddition>(
+    store: &S,
+    current: AuthenticatedSession,
+    id: &CredentialId,
+    change: InterleavedOperation<'_>,
+) -> Result<Result<(), StoreError>, String> {
+    let addition = CredentialAddition::new(ActingSessionCondition::new(current, AT), id.clone());
+    let got = store
+        .register_additional_credential_with_interleaved_change(&addition, change)
+        .await
+        .map_err(|_| "setup: interleave failed".to_owned())?;
+    if !got.change_committed_first {
+        return Err("injection not effective".to_owned());
+    }
+    Ok(got.outcome)
+}
+
+/// 挟んだ追加が `Retryable` を返した後の、同じ条件の普通の追加。上限まで `Retryable` なら、そのまま返す。
+async fn add_retrying<S: CredentialStore>(
+    store: &S,
+    case: u8,
+    current: &SessionId,
+    id: &CredentialId,
+) -> Result<(), StoreError> {
+    save_retrying(|| async move {
+        add(store, case, P, current, id)
+            .await
+            .unwrap_or(Err(StoreError::Unknown))
+    })
+    .await
+}
+
+/// 確認と書き込みを分けた実装は、確認の後に確定した失効を見落として追加する（`AUDB-2`）。
+fn interleaved_revocation<S>(store: &S) -> CaseFuture<'_>
+where
+    S: CredentialStore
+        + SessionStore
+        + SessionValueHashSource
+        + EnrollmentStore
+        + EnrollmentSeed
+        + CredentialInterleavedAddition,
+{
+    Box::pin(async move {
+        let first = enrolled(store, 5, P).await?;
+        let (value, current) = insert(store, 5, P, 1, EXPIRES).await?;
+        assign_standard_scope(store, &value, CREATED).await?;
+        let control = login(store, 5, P, 2, EXPIRES).await?;
+        let id = credential(5, 1)?;
+        let revocation = SessionRevocation::new(current.session().clone(), CREATED);
+        let change: InterleavedOperation<'_> = Box::pin(async move {
+            store
+                .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+                .await
+        });
+        let session = current.session().clone();
+        let mut got = add_interleaved(store, current, &id, change).await?;
+        let stage = "interleaved revocation";
+        expect_listed(store, 5, P, &[&first], stage).await?;
+        expect_enrollment(store, 5, P, CredentialEnrollment::Enrolled, stage).await?;
+        if got == Err(StoreError::Retryable) {
+            got = add_retrying(store, 5, &session, &id).await;
+            expect_listed(store, 5, P, &[&first], stage).await?;
+            expect_enrollment(store, 5, P, CredentialEnrollment::Enrolled, stage).await?;
+        }
+        expect_refused(got, stage)?;
+        expect_not_accepted(store, &value, AT, "revoked session").await?;
+        if add(store, 5, P, control.session(), &id).await?.is_err() {
+            return Err("control: not added".to_owned());
+        }
+        expect_listed(store, 5, P, &[&first, &id], "control").await
+    })
+}
+
+/// 確認の後に値の入れ替えが確定しても、行を指さなくなった `SessionId` では追加しない。
+/// 入れ替えをまたいで同じ行を指し続ける実装だけは成功を許す。
+fn interleaved_renewal<S>(store: &S) -> CaseFuture<'_>
+where
+    S: CredentialStore
+        + SessionStore
+        + SessionValueHashSource
+        + EnrollmentStore
+        + EnrollmentSeed
+        + CredentialInterleavedAddition,
+{
+    Box::pin(async move {
+        let first = enrolled(store, 6, P).await?;
+        let (value, current) = insert(store, 6, P, 1, EXPIRES).await?;
+        assign_standard_scope(store, &value, CREATED).await?;
+        let old_id = current.session().clone();
+        let next = presented(TAG, 6, 2).ok_or("presented")?;
+        let renewal = SessionRenewal::new(store.session_value_hash(&next), ROTATED);
+        let id = credential(6, 1)?;
+        let old = &value;
+        let change: InterleavedOperation<'_> = Box::pin(async move {
+            store
+                .renew_session_value(old, Recorded::new(renewal, ChangeKind::Reauthentication))
+                .await
+        });
+        let mut got = add_interleaved(store, current, &id, change).await?;
+        expect_not_accepted(store, &value, AT, "renewed value").await?;
+        if got == Err(StoreError::Retryable) {
+            let stage = "interleaved renewal retryable";
+            expect_listed(store, 6, P, &[&first], stage).await?;
+            expect_enrollment(store, 6, P, CredentialEnrollment::Enrolled, stage).await?;
+            got = add_retrying(store, 6, &old_id, &id).await;
+        }
+        if got.is_ok() {
+            expect_listed(store, 6, P, &[&first, &id], "interleaved stable id").await?;
+            let revocation = SessionRevocation::new(old_id, ROTATED);
+            store
+                .revoke_session(Recorded::new(revocation, ChangeKind::Revocation))
+                .await
+                .map_err(|_| "stable id: revoke not ok".to_owned())?;
+            return expect_not_accepted(store, &next, AT, "interleaved replaced id: added").await;
+        }
+        let stage = "interleaved renewal";
+        expect_listed(store, 6, P, &[&first], stage).await?;
+        expect_refused(got, stage)?;
+        let after = match store.authenticate_session(&next, ROTATED).await {
+            Ok(Some(found)) => found,
+            _ => return Err("renewed value not accepted".to_owned()),
+        };
+        if add(store, 6, P, after.session(), &id).await?.is_err() {
+            return Err("control: not added".to_owned());
+        }
+        expect_listed(store, 6, P, &[&first, &id], "control").await
     })
 }

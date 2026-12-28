@@ -1014,7 +1014,12 @@ const STRUCTURAL: [&str; 62] = [
 ];
 
 // 外部 crate・std の名前の分類（`(名前, 運ぶか, 理由)`）。中身が見えない型は理由に書く。
-const EXTERNAL: [(&str, bool, &str); 58] = [
+const EXTERNAL: [(&str, bool, &str); 59] = [
+    (
+        "SessionRecoveryScopeSeed",
+        false,
+        "試験の準備の口の trait。引数はセッション ID だけで、実装は試験の型が持つ",
+    ),
     (
         "RecoveryFlowStore",
         false,
@@ -1826,7 +1831,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 80] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 85] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1912,6 +1917,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 80] = [
     ),
     ("ConnectionClientId", "ID", "接続先のクライアント ID"),
     ("ConnectionId", "ID", "接続の識別子"),
+    (
+        "Contact",
+        "ID",
+        "本人の連絡先。形を検査し、比較用キーの一致と電話番号の形だけを見る",
+    ),
     ("CredentialId", "ID", "認証手段の不透明な識別子"),
     (
         "CsrfGatePolicy",
@@ -1929,6 +1939,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 80] = [
         "解析済みの JWS の部品。トークン由来の値で、Debug は値を出さない",
     ),
     ("DeviceRequestId", "ID", "不透明な識別子"),
+    (
+        "ExternalSubject",
+        "ID",
+        "外部の利用者の不透明な識別子。`Debug` は値を出さない",
+    ),
     (
         "HeldKeys",
         "PUBLIC",
@@ -1975,6 +1990,16 @@ const CARRIER_CLASSES: [(&str, &str, &str); 80] = [
         "Material",
         "PUBLIC",
         "検証用の公開鍵の材料（点・modulus・exponent）。判定は方式の列挙子で行い、文字列の中身では行わない",
+    ),
+    (
+        "OAuthEvidence",
+        "STRUCT",
+        "アクセストークンの発行先と userinfo の識別子の観測値。本体の照合だけに使う",
+    ),
+    (
+        "OidcEvidence",
+        "STRUCT",
+        "ID トークンの iss・aud・azp・alg・nonce の観測値。本体の照合だけに使う",
     ),
     ("PluginId", "ID", "Plugin の識別子"),
     ("PrincipalId", "ID", "本人の不透明な識別子"),
@@ -2024,6 +2049,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 80] = [
         "Rs256SigningKey",
         "SECRET",
         "署名鍵。検査を通った鍵だけを持つ",
+    ),
+    (
+        "SamlEvidence",
+        "STRUCT",
+        "Plugin の観測値の束。照合前で、本体はまだ値を読まない",
     ),
     (
         "SecretString",

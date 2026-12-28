@@ -7,6 +7,8 @@
 //!
 //! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
+mod mark;
+
 use super::tombstone_ledger::{all_changes, append, entry, principal_actor, read_rest, same, tag};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -32,6 +34,30 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
         Case {
             id: "ORST-4/connection-in-one-list",
             run: connection_in_one_list::<S>,
+        },
+        Case {
+            id: "AUDB-70/mark-advances",
+            run: mark::advances::<S>,
+        },
+        Case {
+            id: "AUDB-70/mark-waits-for-unapplied",
+            run: mark::waits_for_unapplied::<S>,
+        },
+        Case {
+            id: "AUDB-70/mark-refuses-others",
+            run: mark::refuses_others::<S>,
+        },
+        Case {
+            id: "AUDB-70/mark-repeat-keeps-number",
+            run: mark::repeat_keeps_number::<S>,
+        },
+        Case {
+            id: "AUDB-70/reapply-takes-marks",
+            run: mark::reapply_takes_marks::<S>,
+        },
+        Case {
+            id: "AUDB-70/reapply-marks-changes-nothing",
+            run: mark::reapply_changes_nothing::<S>,
         },
         // 番号が止まった状態で終わるので、表の最後に置く。
         Case {

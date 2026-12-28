@@ -12,6 +12,7 @@
 | passkey の削除 | `delete_passkey_with_session`（`passkey_delete`。再認証の鮮度を確かめてから `remove_credential_ledger_first` を通す） | `revoke_credential_with_notice` | 入口と試験まで。本番の呼び出し元は無い |
 | 復旧の旧い passkey の全削除 | `complete_recovery_ledger_first` | `complete_recovery` | 同上 |
 | 本人の停止・再開・削除 | 専用の入口は無い（`write_ledger_first` が同じ順で扱える） | 契約の操作が無い | 未結線 |
+| 周期の印（#1557） | `append_automatic_mark` | `apply_ledger_mark` | 入口と試験まで。本番の呼び出し元は無い |
 
 走査は `crates/core/tests/ledger_write_paths_scan.rs`。見るのは `crates/core/src` の本番の部分だけで、マクロ・組込み先と参照実装の呼び出しは見えない。
 
@@ -72,6 +73,8 @@ PostgreSQL の参照実装の試験は `crates/adapter-pg/tests/ledger_backed_op
 ## 7/8 の契約テスト（2026-12-26。#869）
 
 - 足した表: `tombstone_ledger::cases`（`AUDB-68/append-read-back`・`concurrent-append`・`no-late-record`・`automatic-actor-refused`）と `ledger_application::cases`（`AUDB-68/accepted-ids-reapply`・`ORST-4/connection-in-one-list`・`ORST-13/automatic-actor-not-applied`）。検知の確認は `crates/db-tests/tests/ledger_fake.rs`、参照実装に流すのは `crates/adapter-pg/tests/ledger_contract_pg.rs`（`#[ignore]`。CI では流れない）。
+  - 追記（`TASK-618` 2/8）: `ledger_application::cases` に `AUDB-70/` の 5 件を足して 8 件（`task-618-ledger-mark.md`）。
+  - 追記（`TASK-618` 3/8）: `ledger_application::cases` は 9 件、`tombstone_ledger::cases` は 5 件。
 - 見ない範囲: 保存先の差し替えの枠、2 プロセス・途中停止、台帳先行、`ledger_ahead`、再適用の 2 回連続・同時、契約を経ない記録と警報の守り全体、変異の一式（`TASK-617`）。記録が付いた通常の操作の義務（#1546）。対象の ID 型が無い 4 種類（#1583）。漏えい報告による自動の失効の種別（#1582・#5671）。
 - 限界: 自動の actor の追記の拒否は core の型が行い、保存先には届かない。`no-late-record` は実際の DB では重なりが確率的で、合格は証明にならない。番号を越えて進めるかは未決（#2132）で、期待は今の契約の doc に合わせた。接続以外の種類は、飛ばした記録が適用されたかをこの契約の読み取りからは観測できない。
 - 人の確認待ち（Claude の案）: ケースの ID・名前。NUL を含む ID・長い ID の追記を台帳が拒む実装を合格にする扱い。`Retryable` を 20 回までやり直す扱い。
@@ -117,7 +120,7 @@ PostgreSQL の参照実装の試験は `crates/adapter-pg/tests/ledger_backed_op
 | `ORST-4`（`D-2026-12-23-4`） | まとめての失効の記録と、キーの発行時に番号を控えること | #5668 |
 | `ORST-4`（`D-2026-12-23-5`） | 漏えいの報告による自動の失効の専用の種別。今の `accepts_actor` には無い。種別を付けられる経路の縛り方は未決（決める人は利用者） | #1586・#1591・#5671 |
 | `ORST-4`・`ORST-13`（`AUDB-68`。`D-2026-12-23-5` の (3)(c)） | 復旧などが途中で失敗して台帳の記録だけが残ったら、記録を消さず、やり直しでキーを失効させる（再適用を含むと読むのは spec の記録者の読み。PAT も含むと読むのは Claude の読み）。上の「残り」の表の「記録は消さずやり直す読みは未決」の行は、キーの失効についてはこの決定と食い違うので、この行に従う（passkey の記録の扱いは変えない。Claude の読み） | #1582（コメント） |
-| `ORST-4` | 「印」と、直前のクライアントの登録の記録の種類 | #1556・#1590 |
+| `ORST-4` | 「印」と、直前のクライアントの登録の記録の種類 → 印の型と actor の規則は #1556 で足した（`task-618-ledger-mark.md`）。印の保存と再適用は残る → 保存・追記・再適用は #1557 で足した。再適用の試験の残りは #1558 | #1556・#1590、印の残りは #1557・#1558 |
 | `ORST-4`（`D-2026-12-12-16`・`17`） | 足した種類への試験と、個人情報が現れないことの確かめ | #1546 |
 | `ORST-5` | 復元を挟んだ 3 場面（各 100 人）と冪等の確かめ | #2043・#2044・#2045（いずれも hold） |
 | `ORST-5` | 再適用した状態を認証・発行の側が読む | #7919 |
