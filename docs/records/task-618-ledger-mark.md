@@ -101,6 +101,7 @@
 - 証拠の型: `LedgerGaps::from_ledger`（1 回読み、最後の記録より後の番号は含めない）と `DeclinedLedgerEntry::from_ledger`（番号を読み直し、適用すべき記録なら `None`）。台帳の読み取りの契約違反は型では防げない。
 - 契約の操作: `LedgerApplicationStore::settle_ledger_gaps`・`decline_ledger_entry`（必須。義務は doc）。
 - 参照実装: 区分の列 `disposition`（`applied`・`gap`・`declined`）と担当・時刻の列。適用は区分が `applied` の行だけを「適用済み」と読む。`CREATE TABLE IF NOT EXISTS` なので、前の形の表が残る DB には当たらない。
+- 契約テストは、台帳に適用すべき記録がある番号にも欠番・「適用しない」の区分を残す。その番号より前からの再適用は、同じ保存先では `Err` になる（試験用の保存先が前提）。
 - core は 2 操作を呼ばない。`ledger_write_paths_scan` で呼び出し 0 件を見る。
 
 ### 人の確認待ち

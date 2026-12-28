@@ -3,6 +3,8 @@
 //! - 欠番と actor の無い記録は、台帳の読み取りを差し替える [`Altered`] で作る（台帳の行は変えない）。
 //!   元から飛び番になる台帳でも成り立つように、期待値は読み戻した番号から作る。
 //! - どのケースも、番号が止まらない状態で終える。
+//! - 欠番・「適用しない」の区分は、台帳に適用すべき記録がある番号にも残る。その番号より前からの再適用は、
+//!   同じ保存先では `Err` になる。
 
 use super::mark::{altered, appended, drain, expect_number, try_mark};
 use super::{RETRIES, applied, connection, expect_applied, expect_lists, reapply};
