@@ -320,22 +320,14 @@ impl InvitationIssuerChange for MemoryStore {
         issuer: &PrincipalId,
         change: IssuerChange,
     ) -> Result<(), StoreError> {
-        let mut s = self.lock()?;
-        match change {
-            IssuerChange::Suspend | IssuerChange::Delete => {
-                s.inactive_principals.insert(issuer.clone());
-            }
-            IssuerChange::Resume => {
-                s.inactive_principals.remove(issuer);
-            }
-            IssuerChange::Demote => {
-                s.principals.entry(issuer.clone()).or_default().role = Some(PrincipalRole::Member);
-            }
-            IssuerChange::RemoveRole => {
-                s.principals.entry(issuer.clone()).or_default().role = None;
-            }
-        }
-        Ok(())
+        let admin = Some(PrincipalRole::Administrator);
+        let (active, role) = match change {
+            IssuerChange::Suspend | IssuerChange::Delete => (false, admin),
+            IssuerChange::Resume | IssuerChange::Promote => (true, admin),
+            IssuerChange::Demote => (true, Some(PrincipalRole::Member)),
+            IssuerChange::RemoveRole => (true, None),
+        };
+        self.change_invitation_issuer(issuer, active, role)
     }
 }
 

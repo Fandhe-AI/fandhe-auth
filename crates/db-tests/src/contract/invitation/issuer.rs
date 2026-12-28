@@ -1,6 +1,6 @@
 //! 発行した本人が停止・削除・降格した後の招待の消費の契約ケース（`LIFE-10`・`HOST-14`。#8169）。
 //!
-//! 期待は「拒否では本人・招待・記録を変えず、ほかの拒否と区別しない」。降格と停止は契約の操作に無いので、
+//! 期待は「拒否では本人・招待・記録を変えず、ほかの拒否と区別しない」「元へ戻しても以前の招待は使えない」。降格と停止は契約の操作に無いので、
 //! 変化は試験専用の口で起こす。参照実装・偽の実装の合格は、組込み先の合格にも行の確定にも数えない（`ACPT-7`）。
 //! 失敗の理由は段の名前だけで、ID・招待の値・連絡先を出さない（`SECR-23`）。
 
@@ -33,6 +33,8 @@ pub enum IssuerChange {
     Demote,
     /// 役割の行を無くす。
     RemoveRole,
+    /// 管理者へ戻す。
+    Promote,
 }
 
 /// 試験の準備専用の、発行した本人の用意（仮称）。既定の実装は置かない（`HOST-23`）。
@@ -46,7 +48,8 @@ pub trait InvitationIssuerSeed: Send + Sync {
 
 /// 試験専用の、発行した本人の変化（仮称）。既定の実装は置かない（`HOST-23`）。
 pub trait InvitationIssuerChange: InvitationIssuerSeed {
-    /// 消費の確認が読むのと同じ状態を変える。
+    /// 組込み先の停止・削除・降格（と解除）の操作と同じことをする。消費の確認が読む状態を変え、失格にする変化は
+    /// 同じ単位でその本人の未消費の招待を使えなくする。
     fn change_issuer(
         &self,
         issuer: &PrincipalId,
@@ -165,24 +168,31 @@ where
         + SessionValueHashSource,
 {
     Box::pin(async move {
-        use IssuerChange::{Delete, Demote, RemoveRole, Suspend};
+        use IssuerChange::{Delete, Demote, Promote, RemoveRole, Resume, Suspend};
         let other = prepare_admin(store, principal(40, 1)?).await?;
         let mut n = 0u8;
         for role in [PrincipalRole::Member, PrincipalRole::Administrator] {
-            for change in [Suspend, Delete, Demote, RemoveRole] {
+            for (change, restore) in [
+                (Suspend, Some(Resume)),
+                (Delete, None),
+                (Demote, Some(Promote)),
+                (RemoveRole, Some(Promote)),
+            ] {
                 n += 1;
                 let stage = format!("{change:?}");
                 let admin = prepare_admin(store, principal(40, 10 + n)?).await?;
                 let (value, _) = issue_as(store, &admin, role).await?;
+                // 失格の間に一度も提示しない招待。消費の時点の状態だけを見る実装はここで落ちる。
+                let (untouched, _) = issue_as(store, &admin, role).await?;
                 let (other_value, _) = issue_as(store, &other, role).await?;
                 if !found_unused(store, &value).await? {
                     return Err(format!("{stage}: control: not unused"));
                 }
-                let before = counts(store, &admin.who, &value).await?;
                 store
                     .change_issuer(&admin.who, change)
                     .await
                     .map_err(|_| format!("{stage}: setup: change failed"))?;
+                let before = counts(store, &admin.who, &value).await?;
                 for _ in 0..2 {
                     if redeem(store, 40, n, &value, NOW).await?
                         != refused(Rejection::AlreadyConsumed)
@@ -197,19 +207,34 @@ where
                 if found_unused(store, &value).await? {
                     return Err(format!("{stage}: still unused"));
                 }
+                if issue_as(store, &admin, role).await.is_ok() {
+                    return Err(format!("{stage}: issued while disqualified"));
+                }
                 // 失格していない別の発行者の招待は使える。
                 if redeem(store, 40, 100 + n, &other_value, NOW).await? != Ok(()) {
                     return Err(format!("{stage}: other issuer refused"));
                 }
-                // 拒否が招待を消費していないことは、再開の後に使えることで見る。
-                if change == Suspend {
-                    store
-                        .change_issuer(&admin.who, IssuerChange::Resume)
-                        .await
-                        .map_err(|_| format!("{stage}: setup: resume failed"))?;
-                    if redeem(store, 40, n, &value, NOW).await? != Ok(()) {
-                        return Err(format!("{stage}: consumed by the refusal"));
+                let Some(restore) = restore else {
+                    continue;
+                };
+                store
+                    .change_issuer(&admin.who, restore)
+                    .await
+                    .map_err(|_| format!("{stage}: setup: restore failed"))?;
+                for (who, old) in [(150 + n, &untouched), (n, &value)] {
+                    if found_unused(store, old).await? {
+                        return Err(format!("{stage}: unused again after restore"));
                     }
+                    if redeem(store, 40, who, old, NOW).await?
+                        != refused(Rejection::AlreadyConsumed)
+                    {
+                        return Err(format!("{stage}: redeemed after restore"));
+                    }
+                    nothing_created(store, 40, who, &stage).await?;
+                }
+                let (fresh, _) = issue_as(store, &admin, role).await?;
+                if redeem(store, 40, 200 + n, &fresh, NOW).await? != Ok(()) {
+                    return Err(format!("{stage}: new invitation refused after restore"));
                 }
             }
         }

@@ -9,7 +9,7 @@ use super::issue::{
     contact, counts, effects_of, handle, issuance, nothing_created, prepare_admin, principal,
     random_hex, redeem, redeemed_principal, redemption, refused, secret,
 };
-use super::issuer::{InvitationIssuerChange, IssuerChange, found_unused, issue_as};
+use super::issuer::{InvitationIssuerChange, found_unused, issue_as};
 use crate::contract::session::SessionValueHashSource;
 use crate::contract::{StoreFuture, join_all};
 use crate::runner::{Case, CaseFuture};
@@ -423,11 +423,9 @@ where
 {
     Box::pin(async move {
         let admin = prepare_admin(store, principal(56, 1)?).await?;
-        let leaving = prepare_admin(store, principal(56, 2)?).await?;
         let (_, open) = issue_as(store, &admin, PrincipalRole::Administrator).await?;
         let (used_value, used) = issue_as(store, &admin, PrincipalRole::Member).await?;
         let (_, revoked) = issue_as(store, &admin, PrincipalRole::Member).await?;
-        let (value, disqualified) = issue_as(store, &leaving, PrincipalRole::Member).await?;
         if redeem(store, 56, 1, &used_value, NOW).await? != Ok(()) {
             return Err("setup: redeem".to_owned());
         }
@@ -435,10 +433,6 @@ where
             .revoke_invitation(recorded(&admin, &revoked))
             .await
             .map_err(|_| "setup: revoke".to_owned())?;
-        store
-            .change_issuer(&leaving.who, IssuerChange::Suspend)
-            .await
-            .map_err(|_| "setup: change".to_owned())?;
 
         let rows = open_rows(store, NOW, &open).await?;
         let ok = matches!(rows.as_slice(), [r]
@@ -455,24 +449,6 @@ where
             || !open_rows(store, EXPIRES, &open).await?.is_empty()
         {
             return Err("expiry: boundary".to_owned());
-        }
-        // 発行者が失格した行も出し、取り消せる。
-        if open_rows(store, NOW, &disqualified).await?.len() != 1 {
-            return Err("disqualified: not listed".to_owned());
-        }
-        if store
-            .revoke_invitation(recorded(&admin, &disqualified))
-            .await
-            != Ok(())
-        {
-            return Err("disqualified: not revocable".to_owned());
-        }
-        store
-            .change_issuer(&leaving.who, IssuerChange::Resume)
-            .await
-            .map_err(|_| "setup: resume".to_owned())?;
-        if redeem(store, 56, 2, &value, NOW).await? != refused(Rejection::AlreadyConsumed) {
-            return Err("disqualified: revoked but redeemable".to_owned());
         }
         // 識別子の無い発行は何も書かない。
         let value = secret();

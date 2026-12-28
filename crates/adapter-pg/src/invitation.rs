@@ -2,7 +2,8 @@
 //!
 //! 招待の消費・本人の作成・最初の credential の登録・連絡先・role・冪等の記録・記録を 1 トランザクションで書く（AUDB-53）。
 //! 発行は操作中のセッションの条件・招待の行・記録を 1 文で書く（SESS-38）。
-//! 消費は、発行した本人が停止・削除されていない管理者かを同じトランザクションで行をロックして確かめる（LIFE-10）。招待の値は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
+//! 発行と消費は、発行した本人が停止・削除されていない管理者かを行をロックして確かめる（LIFE-10）。
+//! 停止・削除・降格の書き込みは、トリガーで同じトランザクション内に発行者の未消費の招待を取り消し済みにする。招待の値は鍵なしの SHA-256 だけで保存する（SECR-4）。参照実装の合格は組込み先の合格に数えず、
 //! AUDB-14 の確定の範囲を広げない（ACPT-7）。失敗の注入・同時消費の契約テストは `tests/invitation_contract_pg.rs`、変異 M6-1 は同ファイルと db-tests の `tests/mutation/invitation_m6_1.rs`（TASK-592 4/4）。
 
 use std::fmt;
@@ -116,8 +117,12 @@ pub(crate) const CHANGE_RECORDS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS chang
 const ISSUE: &str = "WITH acting AS (\
     SELECT s.row_id FROM auth_sessions s \
     JOIN session_principals p ON p.session_row_id = s.row_id \
+    JOIN principal_roles r ON r.principal_id = p.principal_id \
+    JOIN public.principal_ledger_states t ON sha256(t.principal_id) = sha256(p.principal_id) \
+    AND t.principal_id = p.principal_id \
     WHERE s.session_id_sha256 = $1 AND p.principal_id = $2 AND s.revoked_at_ms IS NULL \
-    AND $3 < s.expires_at_ms AND s.scope = 'standard' FOR SHARE OF s), \
+    AND $3 < s.expires_at_ms AND s.scope = 'standard' AND r.role = 'administrator' \
+    AND (t.state IS NULL OR t.state = 'active') FOR SHARE OF s, r, t), \
     taken AS (SELECT 1 FROM principal_contacts WHERE contact_key = $8), \
     ins AS (INSERT INTO invitations \
     (secret_sha256, expires_at_ms, contact, role, issuer_principal_id, handle) \
@@ -137,7 +142,7 @@ const REVOKE: &str = "WITH acting AS (\
     WHERE handle = $4 AND NOT consumed AND NOT invitations.revoked RETURNING 1) \
     INSERT INTO change_records (principal_id, kind) SELECT $2, 'revocation' FROM upd";
 
-/// 未消費・未取り消し・期限内の招待。発行者が失格した行も出す。
+/// 未消費・未取り消し・期限内の招待。
 const LIST_OPEN: &str = "SELECT handle, contact, role, expires_at_ms FROM invitations \
     WHERE NOT consumed AND NOT revoked AND $1 < expires_at_ms \
     AND handle IS NOT NULL AND contact IS NOT NULL";
@@ -162,6 +167,37 @@ const LOCK_ISSUER_STATE: &str = "SELECT state FROM public.principal_ledger_state
     WHERE sha256(principal_id) = sha256($1) AND principal_id = $1 FOR SHARE";
 /// 消費の確定まで、発行者の降格を待たせる。
 const LOCK_ISSUER_ROLE: &str = "SELECT role FROM principal_roles WHERE principal_id = $1 FOR SHARE";
+/// 招待より先に発行者の行を押さえるための読み取り。発行者の欄は書き換えない。
+const READ_ISSUER: &str = "SELECT issuer_principal_id FROM invitations \
+    WHERE secret_sha256 = $1 AND issuer_principal_id IS NOT NULL";
+
+/// 停止・削除・降格・役割の行の削除で、発行者の未消費の招待を同じトランザクションで取り消し済みにする。
+/// 元へ戻しても取り消しは戻さない。
+pub(crate) const ISSUER_LOSS_SCHEMA: &str = "\
+    CREATE OR REPLACE FUNCTION revoke_invitations_of_stopped_issuer() RETURNS trigger \
+    LANGUAGE plpgsql AS $$ BEGIN \
+    UPDATE invitations SET revoked = TRUE \
+    WHERE issuer_principal_id = NEW.principal_id AND NOT consumed AND NOT revoked; \
+    RETURN NULL; END $$; \
+    REVOKE EXECUTE ON FUNCTION revoke_invitations_of_stopped_issuer() FROM PUBLIC; \
+    CREATE OR REPLACE FUNCTION revoke_invitations_of_demoted_issuer() RETURNS trigger \
+    LANGUAGE plpgsql AS $$ BEGIN \
+    UPDATE invitations SET revoked = TRUE \
+    WHERE issuer_principal_id = OLD.principal_id AND NOT consumed AND NOT revoked; \
+    RETURN NULL; END $$; \
+    REVOKE EXECUTE ON FUNCTION revoke_invitations_of_demoted_issuer() FROM PUBLIC; \
+    CREATE OR REPLACE TRIGGER invitations_issuer_stopped \
+    AFTER INSERT OR UPDATE ON public.principal_ledger_states FOR EACH ROW \
+    WHEN (NEW.state IN ('suspended', 'deleted')) \
+    EXECUTE FUNCTION revoke_invitations_of_stopped_issuer(); \
+    CREATE OR REPLACE TRIGGER invitations_issuer_demoted \
+    AFTER UPDATE ON principal_roles FOR EACH ROW \
+    WHEN (OLD.role = 'administrator' AND (NEW.role <> 'administrator' \
+    OR NEW.principal_id <> OLD.principal_id)) \
+    EXECUTE FUNCTION revoke_invitations_of_demoted_issuer(); \
+    CREATE OR REPLACE TRIGGER invitations_issuer_role_removed \
+    AFTER DELETE ON principal_roles FOR EACH ROW WHEN (OLD.role = 'administrator') \
+    EXECUTE FUNCTION revoke_invitations_of_demoted_issuer()";
 
 /// 条件付きの 1 文の消費。読んでから書かない（AUDB-2・AUDB-15）。連絡先は招待の行から引く（LIFE-18）。
 /// 連絡先の無い招待は消費せず 0 行にする（IDLK-26）。
@@ -217,6 +253,7 @@ pub async fn install_invitation_schema(pool: &PgPool) -> Result<(), sqlx::Error>
     sqlx::raw_sql(ledger_application::PRINCIPAL_SCHEMA)
         .execute(pool)
         .await?;
+    sqlx::raw_sql(ISSUER_LOSS_SCHEMA).execute(pool).await?;
     Ok(())
 }
 
@@ -609,6 +646,12 @@ impl InvitationStore for PgInvitationStore {
             let role = role.ok_or(StoreError::Unknown)?;
             let handle = handle.ok_or(StoreError::Unknown)?;
             let n = kinds.len();
+            // 状態の行が無いとロックできないので、先に置く。
+            sqlx::query(ENSURE_ISSUER_STATE)
+                .bind(&principal)
+                .execute(&pool)
+                .await
+                .map_err(|e| classify_sqlx(&e))?;
             sqlx::query_as::<_, (bool, bool, i64)>(ISSUE)
                 .bind(session)
                 .bind(principal)
@@ -805,6 +848,30 @@ fn inject(a: &RedeemArgs<'_>, at: InvitationFault) -> Result<(), StoreError> {
     }
 }
 
+/// 招待の行より先に発行者の行を押さえる。失格の書き込み（発行者の行 → 招待の行）と順を揃えてデッドロックを避ける。
+/// 成否は消費の後の [`require_qualified_issuer`] が決める。
+async fn lock_issuer_first(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    hash: &[u8],
+) -> Result<(), StoreError> {
+    let issuer: Option<(Vec<u8>,)> = sqlx::query_as(READ_ISSUER)
+        .bind(hash)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| classify_sqlx(&e))?;
+    let Some((issuer,)) = issuer else {
+        return Ok(());
+    };
+    for sql in [ENSURE_ISSUER_STATE, LOCK_ISSUER_STATE, LOCK_ISSUER_ROLE] {
+        sqlx::query(sql)
+            .bind(&issuer)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+    }
+    Ok(())
+}
+
 /// 発行者が、停止・削除されていない管理者のままかを、行をロックして確かめる（LIFE-10）。
 /// 失格は使えない招待と同じ拒否にし、知らない値と読めない状態は `Unknown`。
 async fn require_qualified_issuer(
@@ -892,6 +959,7 @@ async fn redeem_statements(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     a: &RedeemArgs<'_>,
 ) -> Result<(), StoreError> {
+    lock_issuer_first(tx, a.hash).await?;
     // 文 1: 招待の条件付き消費。0 行なら何も書かずに捨てる（ロールバック）。
     let consumed: Vec<(String, String, Vec<u8>)> = sqlx::query_as(CONSUME)
         .bind(a.hash)

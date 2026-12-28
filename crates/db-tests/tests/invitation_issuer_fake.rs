@@ -55,6 +55,10 @@ enum Mode {
     IgnoresState,
     /// 確認した後に発行者が変わっても、そのまま書く。
     SplitsIssuerCheck,
+    /// 消費の時点の状態と役割だけを見て、失格の時点で招待を使えなくしない。
+    ChecksOnlyAtRedeem,
+    /// 発行で発行者の状態と役割を見ない。
+    IssuesWhileDisqualified,
     AllowsMissingIssuer,
     RedeemsRevoked,
     RevokesConsumed,
@@ -160,6 +164,11 @@ impl Fake {
         if !session_holds(&t, acting.session(), acting.principal(), acting.at_ms()) {
             return Err(rejected(Rejection::AlreadyConsumed));
         }
+        if self.mode != Mode::IssuesWhileDisqualified
+            && !self.issuer_holds(&t, Some(acting.principal().as_bytes()))
+        {
+            return Err(rejected(Rejection::AlreadyConsumed));
+        }
         let Some(handle) = issuance.handle() else {
             return Err(StoreError::Unknown);
         };
@@ -262,6 +271,19 @@ impl Fake {
             IssuerChange::Resume => row.active = true,
             IssuerChange::Demote => row.role = Some(PrincipalRole::Member),
             IssuerChange::RemoveRole => row.role = None,
+            IssuerChange::Promote => row.role = Some(PrincipalRole::Administrator),
+        }
+        let disqualifies = match change {
+            IssuerChange::Suspend | IssuerChange::Delete => self.mode != Mode::IgnoresState,
+            IssuerChange::Demote | IssuerChange::RemoveRole => self.mode != Mode::IgnoresRole,
+            IssuerChange::Resume | IssuerChange::Promote => false,
+        };
+        if disqualifies && !matches!(self.mode, Mode::IgnoresIssuer | Mode::ChecksOnlyAtRedeem) {
+            for i in &mut t.invitations {
+                if !i.consumed && i.issuer.as_deref() == Some(issuer.as_bytes()) {
+                    i.revoked = true;
+                }
+            }
         }
         Ok(())
     }
@@ -686,6 +708,16 @@ fn checking_only_the_role_is_detected() {
 #[test]
 fn splitting_the_issuer_check_is_detected() {
     assert_eq!(failed(Mode::SplitsIssuerCheck), [INTERLEAVED]);
+}
+
+#[test]
+fn checking_only_at_redemption_is_detected() {
+    assert_eq!(failed(Mode::ChecksOnlyAtRedeem), [DISQUALIFIED]);
+}
+
+#[test]
+fn issuing_while_disqualified_is_detected() {
+    assert_eq!(failed(Mode::IssuesWhileDisqualified), [DISQUALIFIED]);
 }
 
 #[test]

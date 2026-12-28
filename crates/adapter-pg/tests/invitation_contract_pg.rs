@@ -526,6 +526,11 @@ async fn write_issuer_change(
         IssuerChange::Demote => {
             "UPDATE principal_roles SET role = 'member' WHERE principal_id = $1"
         }
+        IssuerChange::Promote => {
+            "INSERT INTO principal_roles (principal_id, role, at_ms) \
+            VALUES ($1, 'administrator', 0) \
+            ON CONFLICT (principal_id) DO UPDATE SET role = 'administrator'"
+        }
         IssuerChange::RemoveRole => "DELETE FROM principal_roles WHERE principal_id = $1",
     };
     sqlx::query(sql).bind(issuer).execute(&mut **tx).await?;

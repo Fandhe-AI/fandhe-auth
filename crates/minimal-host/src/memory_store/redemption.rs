@@ -219,6 +219,10 @@ impl MemoryStore {
                         && r.serves_tokens(acting.at_ms())
                 })
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
+            // 停止・降格の間に出した招待が、復帰の後に使えないようにする。
+            if !issuer_holds(s, Some(acting.principal())) {
+                return Err(rejected(Rejection::AlreadyConsumed));
+            }
             let taken = s
                 .principals
                 .values()
@@ -290,7 +294,7 @@ impl MemoryStore {
         })
     }
 
-    /// 未消費・未取り消し・期限内の招待の一覧。発行者が失格した行も出す。
+    /// 未消費・未取り消し・期限内の招待の一覧。
     pub(super) fn open_invitations(&self, now_ms: i64) -> Result<Vec<OpenInvitation>, StoreError> {
         Ok(self
             .lock()?
@@ -369,6 +373,35 @@ impl MemoryStore {
             s.principals.entry(issuer.clone()).or_default().role =
                 Some(PrincipalRole::Administrator);
             s.inactive_principals.remove(issuer);
+            Ok(())
+        })
+    }
+
+    /// 試験の準備専用: 停止・削除（`active` を偽）と降格・役割の行の削除（`role` が管理者以外）を、その本人の
+    /// 未消費の招待の取り消しと 1 回のロックで行う。元へ戻しても取り消しは戻さない（`LIFE-10`）。
+    ///
+    /// # Errors
+    /// ロックが毒されていれば `Unknown`。
+    pub fn change_invitation_issuer(
+        &self,
+        issuer: &PrincipalId,
+        active: bool,
+        role: Option<PrincipalRole>,
+    ) -> Result<(), StoreError> {
+        self.atomically(|s| {
+            if active {
+                s.inactive_principals.remove(issuer);
+            } else {
+                s.inactive_principals.insert(issuer.clone());
+            }
+            s.principals.entry(issuer.clone()).or_default().role = role;
+            if !issuer_holds(s, Some(issuer)) {
+                for row in s.invitations.values_mut() {
+                    if !row.consumed && row.issuer.as_ref() == Some(issuer) {
+                        row.revoked = true;
+                    }
+                }
+            }
             Ok(())
         })
     }

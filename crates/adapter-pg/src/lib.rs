@@ -136,6 +136,7 @@ mod ddl_time_columns {
         invitation::REINVITATIONS_SCHEMA,
         invitation::ATTEMPTS_SCHEMA,
         invitation::INVITATIONS_SCHEMA,
+        invitation::ISSUER_LOSS_SCHEMA,
         invitation::PRINCIPALS_SCHEMA,
         invitation::CHANGE_RECORDS_SCHEMA,
         issuance::SCHEMA,
