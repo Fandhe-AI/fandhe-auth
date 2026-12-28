@@ -134,7 +134,7 @@ impl Probe for CachedFieldStore {
         }
     }
 
-    fn snapshot(&self, key: u32) -> (u64, RefreshId, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool) {
         self.inner.snapshot(key)
     }
 }
@@ -264,7 +264,7 @@ impl Probe for Gated {
         }
     }
 
-    fn snapshot(&self, key: u32) -> (u64, RefreshId, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool) {
         self.inner.snapshot(key)
     }
 }

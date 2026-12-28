@@ -2,8 +2,8 @@
 //! 流す入口は [`crate::suite::session_token_store`]。組込み先は [`SessionTokenStoreEnvironment`]・
 //! future を進める関数・応答 1 回の上限の時間を渡す。型の名前は仮称。
 //!
-//! 合否は口の戻り値と環境の読み戻しだけで決め、不合格の理由は固定の文にする。refresh は実行ごとに
-//! 作る合成値で、実の資格情報を使わない（SECR-23〜SECR-27）。合格は確定の根拠にしない（ACPT-7）。
+//! 合否は口の戻り値と環境の読み戻しだけで決め、不合格の理由は固定の文にする。refresh と
+//! アクセストークンは実行ごとに作る合成値で、実の資格情報を使わない（SECR-23〜SECR-27）。合格は確定の根拠にしない（ACPT-7）。
 
 mod cases;
 mod harness;
@@ -16,7 +16,7 @@ mod model;
 use std::future::Future;
 use std::pin::Pin;
 
-use fandhe_auth_client::refresh_coalesce::session_refresh::SessionTokenStore;
+use fandhe_auth_client::refresh_coalesce::session_refresh::{RenewedTokens, SessionTokenStore};
 use fandhe_auth_secret::SecretString;
 
 pub(crate) use cases::{interleaved_cases, store_cases};
@@ -58,16 +58,26 @@ pub struct EnvironmentFailed;
 pub struct StoredRecord {
     generation: u64,
     refresh: Option<SecretString>,
+    access_token: Option<SecretString>,
     present: bool,
 }
 
 impl StoredRecord {
-    /// 世代・保存中の refresh（失効で消す作りなら `None`）・有効な記録かから作る。ケースが書いて
-    /// いない値の refresh は、失効した記録でも不合格になる。
-    pub fn new(generation: u64, refresh: Option<SecretString>, present: bool) -> Self {
+    /// 世代・保存中の refresh・保存中のアクセストークン・有効な記録かから作る。
+    ///
+    /// 値の欄は、無ければ `None`。失効で値を消す作りは、空文字や伏せ字に置き換える場合も `None` を
+    /// 返す。ケースが書いていない値は、失効した記録でも不合格になる。一度も書いていない key は、値の
+    /// 欄がどちらも `None` の、有効でない記録として返す（世代は問わない）。
+    pub fn new(
+        generation: u64,
+        refresh: Option<SecretString>,
+        access_token: Option<SecretString>,
+        present: bool,
+    ) -> Self {
         StoredRecord {
             generation,
             refresh,
+            access_token,
             present,
         }
     }
@@ -85,6 +95,11 @@ impl std::fmt::Debug for StoredRecord {
 /// 守る条件（型では保証できない）:
 /// - [`open`](Self::open) の 2 つの口は、接続の束・プロセス内の写し・lock の表を共有しない。`clone` を
 ///   返さない。共有するのは保存先だけ。
+/// - 口の [`SessionLock::acquire`](fandhe_auth_client::refresh_coalesce::shared::SessionLock::acquire) に待ちの時間切れがあるなら、応答の上限の 4 倍より長くする
+///   （短いと、排他のケースが「待ちが誤りで終わった」で落ちる）。待たずにすぐ `Err` を返す取得は対象外。
+/// - ケースは、開始と、印が合う解放がアクセストークンを変えないこと、失効した記録の値を変えられるのが
+///   失効の操作（[`revoke`](Self::revoke)）と再ログイン（[`login_again`](Self::login_again)）だけで
+///   あることも見る。
 /// - 非同期の操作にも応答の上限が掛かり、超えると不合格になる（`held revoke` の
 ///   [`revoke`](Self::revoke) は 4 倍まで待ち、超えると「確かめられない」）。実時間で待って時間を進める
 ///   [`pass_time`](Self::pass_time) は、上限を超えれば不合格。
@@ -98,11 +113,11 @@ pub trait SessionTokenStoreEnvironment {
     /// 保存の口。
     type Store: SessionTokenStore<Self::Key>;
 
-    /// 有効で印の無い新しい記録 2 件（[`KeySlot::First`]・[`KeySlot::Second`]）を、渡した refresh で作る。
+    /// 有効で印の無い新しい記録 2 件（[`KeySlot::First`]・[`KeySlot::Second`]）を、渡した組で作る。
     fn new_records(
         &self,
-        first: &SecretString,
-        second: &SecretString,
+        first: &RenewedTokens,
+        second: &RenewedTokens,
     ) -> impl Future<Output = Result<Self::Records, EnvironmentFailed>>;
 
     /// `slot` の key。
@@ -114,22 +129,23 @@ pub trait SessionTokenStoreEnvironment {
         records: &Self::Records,
     ) -> impl Future<Output = Result<Self::Store, EnvironmentFailed>>;
 
-    /// `store` の口から `key` の記録を失効させる。
+    /// `store` の口から `key` の記録を失効させる。失効済みの記録でも `Ok` を返す。
+    /// 重ねがけで保存中の refresh を消すなら、世代も進める（世代を進めずに消すと不合格）。
     fn revoke(
         &self,
         store: &Self::Store,
         key: &Self::Key,
     ) -> impl Future<Output = Result<(), EnvironmentFailed>>;
 
-    /// `store` の口から、`refresh` で再ログインする（記録を有効にし、世代を進め、印を消す）。
+    /// `store` の口から、`tokens` の組で再ログインする（記録を有効にし、世代を進め、印を消す）。
     fn login_again(
         &self,
         store: &Self::Store,
         key: &Self::Key,
-        refresh: &SecretString,
+        tokens: &RenewedTokens,
     ) -> impl Future<Output = Result<(), EnvironmentFailed>>;
 
-    /// `key` の記録を読み戻す。
+    /// `key` の記録を読み戻す。排他を取らずに読む。保持者自身の口からも呼ばれる。
     fn read_back(
         &self,
         store: &Self::Store,

@@ -12,13 +12,25 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{SendMark, StoredRefr
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 use fandhe_auth_secret::SecretString;
 
+use super::super::harness::ACCESS_OFFSET;
+
 /// 合成の refresh。秘密値の型との変換は、値の 10 進で行う（SECR-23〜SECR-27）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RefreshId(pub(super) u64);
 
 impl RefreshId {
-    /// 失効で refresh を消した記録の欄。合成値は 0 にならない。
+    /// 値を消した欄（refresh・アクセストークン）。合成値は 0 にならない。
     pub(super) const ERASED: RefreshId = RefreshId(0);
+
+    /// この refresh と組のアクセストークン（`Values::renewed` の組の番号の差と同じ）。
+    pub(super) fn access(self) -> RefreshId {
+        RefreshId(self.0 + ACCESS_OFFSET)
+    }
+
+    /// 同じ記録の組の番号 11。順の実行は `First` に書かないので「表にある別の refresh」になる。
+    pub(super) fn other(self) -> RefreshId {
+        RefreshId(self.0 / 10_000 * 10_000 + 11)
+    }
 
     pub(super) fn to_secret(self) -> SecretString {
         SecretString::new(self.0.to_string())
@@ -36,6 +48,7 @@ struct Slot {
     holders: usize,
     generation: u64,
     refresh: RefreshId,
+    access: RefreshId,
     removed: bool,
     mark: Option<SendMark>,
     marks: u64,
@@ -65,6 +78,7 @@ impl Inner {
             holders: 0,
             generation: 0,
             refresh: self.initial,
+            access: self.initial.access(),
             removed: false,
             mark: None,
             marks: 0,
@@ -79,6 +93,7 @@ pub(super) struct Peek {
     pub(super) present: bool,
     pub(super) generation: u64,
     pub(super) refresh: RefreshId,
+    pub(super) access: RefreshId,
     pub(super) mark: Option<u64>,
     /// 印の番号の数え上げ。
     pub(super) marks: u64,
@@ -121,12 +136,13 @@ impl MemLock {
         self.0.slot(&mut s, key).refresh
     }
 
-    /// refresh の書き換えと世代の加算を同じ lock の中で行う。
+    /// 組の書き換えと世代の加算を同じ lock の中で行う。
     pub(super) fn store(&self, key: u32, next: RefreshId) {
         let mut s = self.0.st();
         let bump = self.0.bump_generation;
         let slot = self.0.slot(&mut s, key);
         slot.refresh = next;
+        slot.access = next.access();
         slot.removed = false;
         slot.mark = None;
         if bump {
@@ -178,7 +194,23 @@ impl MemLock {
         slot.mark = Some(SendMark::new(number));
     }
 
-    /// 世代を進めずに refresh を書き換える。
+    /// 世代を進めずに組を書き換える。
+    pub(super) fn set_tokens(&self, key: u32, next: RefreshId) {
+        self.set_refresh(key, next);
+        self.set_access(key, next.access());
+    }
+
+    pub(super) fn set_access(&self, key: u32, next: RefreshId) {
+        let mut s = self.0.st();
+        self.0.slot(&mut s, key).access = next;
+    }
+
+    pub(super) fn access_of(&self, key: u32) -> RefreshId {
+        let mut s = self.0.st();
+        self.0.slot(&mut s, key).access
+    }
+
+    /// 世代を進めずに refresh の欄だけを書き換える。
     pub(super) fn set_refresh(&self, key: u32, next: RefreshId) {
         let mut s = self.0.st();
         self.0.slot(&mut s, key).refresh = next;
@@ -199,6 +231,7 @@ impl MemLock {
             present: !slot.removed,
             generation: slot.generation,
             refresh: slot.refresh,
+            access: slot.access,
             mark: slot.mark.map(SendMark::number),
             marks: slot.marks,
         }
@@ -210,6 +243,7 @@ impl MemLock {
         slot.removed = !next.present;
         slot.generation = next.generation;
         slot.refresh = next.refresh;
+        slot.access = next.access;
         slot.mark = next.mark.map(SendMark::new);
         slot.marks = next.marks;
     }
@@ -227,6 +261,7 @@ impl MemLock {
             return false;
         }
         slot.refresh = next;
+        slot.access = next.access();
         slot.generation += 1;
         slot.mark = None;
         true

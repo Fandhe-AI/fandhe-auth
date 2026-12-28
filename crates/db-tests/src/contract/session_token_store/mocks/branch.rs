@@ -103,10 +103,7 @@ impl SkewedBranchStore {
             Wrong::KeepGeneration => after.generation = before.generation,
             Wrong::ExtraGeneration => after.generation += 1,
             Wrong::KeepRefresh => after.refresh = before.refresh,
-            // 同じ記録の組の番号 11（順の実行は `First` に書かない）。
-            Wrong::OtherRefresh => {
-                after.refresh = RefreshId(correct.refresh.0 / 10_000 * 10_000 + 11)
-            }
+            Wrong::OtherRefresh => after.refresh = correct.refresh.other(),
             Wrong::UnknownRefresh => after.refresh = RefreshId(777),
             Wrong::KeepMark => after.mark = before.mark,
             Wrong::FlipMark => after.mark = after.mark.xor(Some(99)),
@@ -149,7 +146,7 @@ impl Probe for SkewedBranchStore {
         }
     }
 
-    fn snapshot(&self, key: u32) -> (u64, RefreshId, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool) {
         self.inner.snapshot(key)
     }
 }

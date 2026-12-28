@@ -1,6 +1,6 @@
 //! ケースが口と環境を呼ぶ部品。全ての呼び出しに上限の時間を掛ける。
-//! refresh は番号と合成値の表で照らす。読み戻しは「なし・番号・不明（表に無い値）」を分け、不明は
-//! どの期待とも比べずに不合格にする（「なし」と取り違えない）。
+//! refresh とアクセストークンは、欄ごとの合成値の表で番号に照らす。読み戻しは「なし・番号・不明
+//! （欄の表に無い値）」を分け、不明はどの期待とも比べずに不合格にする（「なし」と取り違えない）。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -15,8 +15,8 @@ use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 use fandhe_auth_secret::SecretString;
 
 use super::{
-    EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment, Task, TimePassage, UnconfirmedReason,
-    Verdict,
+    EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment, StoredRecord, Task, TimePassage,
+    UnconfirmedReason, Verdict,
 };
 use crate::contract::plugin::inspect::same;
 
@@ -27,7 +27,7 @@ pub(super) const SECOND: u64 = 2;
 pub(super) const OTHER: u64 = 900;
 /// 期待に使う番号の全部。
 const NUMBERS: [u64; 10] = [FIRST, SECOND, 10, 11, 20, 21, 22, 23, 50, OTHER];
-const ACCESS_OFFSET: u64 = 1_000;
+pub(super) const ACCESS_OFFSET: u64 = 1_000;
 
 /// 手で poll するときの上限。[`poll_advance`] はミリ秒を poll の回数に読み替える。
 pub(crate) const POLL_BOUND: Duration = Duration::from_millis(1_000);
@@ -37,6 +37,7 @@ pub(super) const ENVIRONMENT: &str = "the test environment failed";
 const BACKWARDS: &str = "a generation went backwards";
 pub(super) const NOT_ACQUIRED: &str = "setup: acquire did not complete";
 const UNKNOWN_REFRESH: &str = "read back a refresh that the case never wrote";
+const UNKNOWN_ACCESS: &str = "read back an access token that the case never wrote";
 /// 排他を持っている間の別の操作（2 つ目の取得・別の口の操作）を待つ時間の、応答の上限に対する倍率。
 pub(super) const HELD_TIMES: u32 = 4;
 
@@ -153,8 +154,10 @@ pub(super) async fn join_all<'a, T>(
 /// 1 組の記録で使う合成値の表。値は組ごとに変える。
 pub(super) struct Values {
     base: u64,
-    /// [`NUMBERS`] の順の合成値。
-    known: [SecretString; NUMBERS.len()],
+    /// [`NUMBERS`] の順の refresh。
+    refreshes: [SecretString; NUMBERS.len()],
+    /// [`NUMBERS`] の順の、組のアクセストークン。
+    accesses: [SecretString; NUMBERS.len()],
 }
 
 impl Values {
@@ -167,7 +170,8 @@ impl Values {
         let base = (seconds % 1_000_000) * 1_000_000 + serial % 1_000_000 + 1;
         Values {
             base,
-            known: NUMBERS.map(|number| synthetic(base, number)),
+            refreshes: NUMBERS.map(|number| synthetic(base, number)),
+            accesses: NUMBERS.map(|number| synthetic(base, number + ACCESS_OFFSET)),
         }
     }
 
@@ -175,16 +179,64 @@ impl Values {
         synthetic(self.base, number)
     }
 
-    /// 値の番号。表に無い値（不明）は `None`。
+    /// refresh の番号。表に無い値（不明）は `None`。
     pub(super) fn number(&self, value: &SecretString) -> Option<u64> {
-        NUMBERS
-            .into_iter()
-            .zip(&self.known)
-            .find_map(|(number, known)| same(value, known).then_some(number))
+        find(&self.refreshes, value)
     }
 
+    /// アクセストークンの組の番号。表に無い値（不明）は `None`。
+    fn access_number(&self, value: &SecretString) -> Option<u64> {
+        find(&self.accesses, value)
+    }
+
+    /// 番号 `number` の組。
     pub(super) fn renewed(&self, number: u64) -> RenewedTokens {
         RenewedTokens::new(self.secret(number + ACCESS_OFFSET), self.secret(number))
+    }
+}
+
+/// [`NUMBERS`] の順の表で値を番号に照らす。
+fn find(table: &[SecretString; NUMBERS.len()], value: &SecretString) -> Option<u64> {
+    NUMBERS
+        .into_iter()
+        .zip(table)
+        .find_map(|(number, known)| same(value, known).then_some(number))
+}
+
+/// 読み戻した欄を、なし・番号に直す。表に無い値は `unknown` の誤り。
+fn read_field(
+    value: Option<&SecretString>,
+    number: impl Fn(&SecretString) -> Option<u64>,
+    unknown: &'static str,
+) -> Result<Option<u64>, &'static str> {
+    value.map(|value| number(value).ok_or(unknown)).transpose()
+}
+
+/// 読み戻した記録。欄は組の番号で持つ（値を持たない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub(super) generation: u64,
+    pub(super) refresh: Option<u64>,
+    pub(super) access: Option<u64>,
+    pub(super) present: bool,
+}
+
+impl Seen {
+    /// 番号 `number` の組を持つ有効な記録。
+    pub(super) fn valid(generation: u64, number: u64) -> Seen {
+        Seen {
+            generation,
+            refresh: Some(number),
+            access: Some(number),
+            present: true,
+        }
+    }
+
+    /// 値の欄が、それぞれ `before` と同じか「なし」になったか（失効の重ねがけに許す変化）。
+    /// なしから値、値から別の値は偽。
+    pub(super) fn kept_or_erased(&self, before: &Seen) -> bool {
+        let kept = |now: Option<u64>, old| now.is_none() || now == old;
+        kept(self.refresh, before.refresh) && kept(self.access, before.access)
     }
 }
 
@@ -204,7 +256,7 @@ impl<E: SessionTokenStoreEnvironment> Cx<'_, E> {
         let values = Values::new();
         let records = self.call(
             self.env
-                .new_records(&values.secret(FIRST), &values.secret(SECOND)),
+                .new_records(&values.renewed(FIRST), &values.renewed(SECOND)),
         )?;
         Ok(Records {
             cx: self,
@@ -341,6 +393,17 @@ impl<E: SessionTokenStoreEnvironment> Port<'_, E> {
         )
     }
 
+    /// 世代か番号が合わない解放。戻り値は doc から決まらないので見ない（上限の時間だけ掛ける）。
+    pub(super) fn stale_release(
+        &self,
+        slot: KeySlot,
+        observed: u64,
+        mark: SendMark,
+    ) -> Result<(), &'static str> {
+        let release = self.store.release_mark(self.key(slot), observed, mark);
+        self.drive().run(release, 1).map(drop).ok_or(SLOW)
+    }
+
     pub(super) fn save(
         &self,
         slot: KeySlot,
@@ -379,8 +442,8 @@ impl<E: SessionTokenStoreEnvironment> Port<'_, E> {
 
     pub(super) fn login_again(&self, slot: KeySlot) -> Result<(), &'static str> {
         let cx = self.records.cx;
-        let refresh = self.values().secret(OTHER);
-        cx.call(cx.env.login_again(&self.store, self.key(slot), &refresh))
+        let tokens = self.values().renewed(OTHER);
+        cx.call(cx.env.login_again(&self.store, self.key(slot), &tokens))
     }
 
     pub(super) fn pass_time(&self) -> Outcome {
@@ -391,15 +454,29 @@ impl<E: SessionTokenStoreEnvironment> Port<'_, E> {
         }
     }
 
-    /// 世代・保存中の refresh の番号（無ければ `None`）・記録の有無。表に無い値を読み戻したら誤り。
-    pub(super) fn snapshot(&self, slot: KeySlot) -> Result<(u64, Option<u64>, bool), &'static str> {
+    /// 記録の読み戻し。欄の表に無い値を読み戻したら誤り。
+    pub(super) fn snapshot(&self, slot: KeySlot) -> Result<Seen, &'static str> {
         let cx = self.records.cx;
-        let record = cx.call(cx.env.read_back(&self.store, self.key(slot)))?;
-        let number = match &record.refresh {
-            None => None,
-            Some(value) => Some(self.values().number(value).ok_or(UNKNOWN_REFRESH)?),
-        };
-        Ok((record.generation, number, record.present))
+        self.seen(cx.call(cx.env.read_back(&self.store, self.key(slot)))?)
+    }
+
+    /// 読み戻した記録を、組の番号に直す。
+    pub(super) fn seen(&self, record: StoredRecord) -> Result<Seen, &'static str> {
+        let values = self.values();
+        Ok(Seen {
+            generation: record.generation,
+            refresh: read_field(
+                record.refresh.as_ref(),
+                |v| values.number(v),
+                UNKNOWN_REFRESH,
+            )?,
+            access: read_field(
+                record.access_token.as_ref(),
+                |v| values.access_number(v),
+                UNKNOWN_ACCESS,
+            )?,
+            present: record.present,
+        })
     }
 }
 

@@ -8,7 +8,7 @@
 |---|---|---|
 | 同じ key の排他は、全インスタンスを通して同時に 1 つだけ | NoExclusion、WaitGivesUp、RecordPerInstance | 別のプロセス、貸出の期限切れで 2 者が持つ形 |
 | 世代は、保存中の refresh を書き換える（失効で消す場合を含む）たびに、書き換えと同じ原子性で進む | RevokeKeepsGeneration、LoginKeepsGeneration、StoreBumpsAfterRefresh、StoreWritesRefreshAfterGeneration | poll の境目以外の割れ、失効・再ログインの側の途中の状態 |
-| 進んだ世代は排他の解放より前に見える | GenerationHiddenUntilUnlock（generation・held store）、保持中の drop まで見せない模擬（held store） | 行の lock で別の口が待つ形（確かめられないと数える）、時間で追いつく複製 |
+| 進んだ世代は排他の解放より前に見える | GenerationHiddenUntilUnlock（generation・held store・held revoke）、RevocationGenerationHiddenWhileHeld（保持中の失効の世代。held revoke）、保持中の drop まで見せない模擬（held store） | 行の lock で別の口が待つ形（確かめられないと数える）、時間で追いつく複製 |
 | 記録の追加の条件は `SessionTokenStore` が持つ | 下の表 | |
 | `Guard` は排他を持つ間だけ生かす印で、drop（取り消し・panic の巻き戻しを含む）で解放する | GuardNeverReleases、GuardKeptOnPanic | 取り消しは通常の drop と同じ経路とみなし、別には流さない。取得を待つ途中の取り消し |
 | 貸出の期限は組込み先が決める | | 見ない |
@@ -44,11 +44,11 @@ Provider の口は別の口で、ここに含めない。
 | 開始が `Err` のときは印が残ってもよい | 許す条件で、破る形は無い | `Err` を起こす場面 |
 | 解放は、世代が等しく印が `mark` のときだけ、1 つの原子的な操作で解く | ReleaseIgnoringGeneration、ReleaseIgnoringNumber、ReleaseIgnoringKey、ReleaseDoesNothing、SplitRelease の 3 形 | poll の境目以外の割れ、割り込みが 2 か所要る形、保持中の解放の確定 |
 | 違えば何も変えない（遅れた・二重の解放が後の印を消さない） | ReleaseIgnoringNumberAfterLogin、ReleaseRewritesRecord、写し（番号） | |
-| 解放は `refresh` と世代を変えない | ReleaseRewritesRecord、片枝（解放の世代・refresh） | |
+| 解放は `refresh` と世代を変えない | ReleaseRewritesRecord、片枝（解放の世代・refresh）、ReleaseWritesAccessToken（アクセストークンも変えないことを見る。Claude の読み） | |
 | 解けなければ印が残り、以後は Provider へ出さない | | `Err` を起こす場面 |
-| 保存は、有効で世代が等しいときだけ書き、世代を 1 進め、印を消す（印があっても成立） | StoreIgnoringGeneration、StoreRefusedWhileMarked、StoreKeepsMark、StoreWritesOldRefresh、StoreReportsWithoutWriting、片枝（保存の世代） | 新しいアクセストークンが保存されたか（模擬は refresh だけを持つ） |
+| 保存は、有効で世代が等しいときだけ書き、世代を 1 進め、印を消す（印があっても成立） | StoreIgnoringGeneration、StoreRefusedWhileMarked、StoreKeepsMark、StoreWritesOldRefresh、StoreReportsWithoutWriting、片枝（保存の世代）、StoreKeepsOldAccessToken、StoreDropsAccessToken、StoreWritesRefreshAsAccessToken（新しい組はアクセストークンを含む） | 読み戻しが返さない所に置いたアクセストークン |
 | 保存の確認・書き込み・世代の加算・印の消去が 1 つの原子的な操作 | SplitStore、StoreRechecksOnlyPresence、StoreBumpsAfterRefresh、StoreWritesRefreshAfterGeneration、StoreClearsMark の 3 形 | 上と同じ |
-| 不成立なら何も書かず、消された記録を作り直さず `Superseded` | RefusedStoreWrites、RefusedStoreRevivesRevoked、RefusalAsError、StoreInsertsAbsentKey、RefusedStoreInsertsAbsentKey | |
+| 不成立なら何も書かず、消された記録を作り直さず `Superseded` | RefusedStoreWrites、RefusedStoreRevivesRevoked、RefusalAsError、StoreInsertsAbsentKey、RefusedStoreInsertsAbsentKey、RefusedStoreWritesAccessToken、RevokedRefusedStoreWritesAccessToken、RevokedRefusedStoreWritesOtherRefresh、RefusedStoreWritesInvalidRowForAbsentKey | |
 | 条件を確かめられない失敗は `Err` | | `Err` を起こす場面 |
 | 保存の層が内部で送り直した後の不成立は `Err`（#8051。`t325-discarded-refresh.md`） | | 見ない |
 | `Err` の後の同じ引数の保存は、確定していれば何も書かない（書くのは 1 回だけ） | StoreIgnoringGeneration（繰り返し）、SplitStore（同時の 2 件） | `Err` の後の遅れた確定 |
@@ -65,3 +65,5 @@ Provider の口は別の口で、ここに含めない。
 ## 追記（2026-12-28。#8151）
 
 上の表が引くケースは、`crates/db-tests/src/contract/session_token_store/` へ移した。ケース名は変えていない。
+
+失効した記録の値の欄を変えられるのは失効の操作と再ログインだけで、開始・解放・不成立の保存は直前の読み戻しと同じであることを見る（RevokedBeginWritesOtherRefresh・RevokedReleaseWritesOtherRefresh・StaleReleaseRestoresErasedRefresh・StaleReleaseRestoresErasedTokens・LaterCallsEraseRevokedTokens・RevokedRefusedStoreErasesTokens）。失効の重ねがけで refresh を消すなら世代が進むことも見る（RepeatedRevocationErasesWithoutAdvancing）。重ねがけでアクセストークンだけを消す形は、世代を進めなくても通す（RepeatedRevocationErasesAccessTokenOnly。`SessionLock` の文が世代を求めるのは refresh の書き換え）。保持中に限って失効した記録に書く形は held revoke で見る（HeldRevokedRefusedStoreWritesAccessToken）。保持中の保存は、排他の解放の後の記録全体と、保持中の別の口の読み戻しで見る（StoreDropsAccessTokenWhileHeld・AccessTokenRolledBackOnRelease）。同時の保存は違う組を渡し、成立した側の組だけが残ることを見る（LosingStoreWritesAccessToken）。失効の直後に表にある別の値へ置き換える形は、型の doc の文から誤りと言えないので見ない。開始と、印が合う解放はアクセストークンを変えないことを見る（BeginErasesAccessToken・ReleaseWritesAccessToken。Claude の読み。`client` の doc には書いていない。doc を変えるかは人が決める）。

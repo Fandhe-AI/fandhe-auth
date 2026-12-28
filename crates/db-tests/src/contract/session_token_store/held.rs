@@ -10,7 +10,9 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
 use super::cases::NOT_MARKED;
-use super::harness::{Cx, ENVIRONMENT, HELD_TIMES, NOT_ACQUIRED, Outcome, Port, Stop, ensure};
+use super::harness::{
+    Cx, ENVIRONMENT, HELD_TIMES, NOT_ACQUIRED, Outcome, Port, Seen, Stop, ensure,
+};
 use super::{KeySlot, SessionTokenStoreEnvironment, UnconfirmedReason};
 
 use KeySlot::{First, Second};
@@ -76,6 +78,12 @@ pub(super) fn a_held_store_is_visible<E: SessionTokenStoreEnvironment>(cx: &Cx<'
             matches!(&got, StoredRefresh::Current { refresh, .. }
                 if other.values().number(refresh) == Some(10)),
             "a refresh stored by the holder was not visible",
+        )?;
+        let read = cx.env.read_back(&other.store, other.key(First));
+        let record = elsewhere(other, read, ENVIRONMENT)?;
+        ensure(
+            other.seen(record)? == Seen::valid(held.saturating_add(1), 10),
+            "the record stored by the holder was not visible",
         )
     })
 }
@@ -90,9 +98,19 @@ pub(super) fn a_revocation_reaches_the_holder<E: SessionTokenStoreEnvironment>(
         elsewhere(other, begin, "another instance failed")?;
         let revoke = cx.env.revoke(&other.store, other.key(First));
         elsewhere(other, revoke, ENVIRONMENT)?;
+        let revoked = store.snapshot(First)?;
+        let now = store.generation(First)?;
+        ensure(
+            now > held && now == revoked.generation,
+            "a revocation made while held was not visible before unlock",
+        )?;
         ensure(
             store.save(First, held, 10)? == StoreRenewed::Superseded,
             "a store was accepted after another instance revoked the record",
+        )?;
+        ensure(
+            store.snapshot(First)? == revoked,
+            "a store refused while held changed the revoked record",
         )
     })
 }

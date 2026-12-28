@@ -12,7 +12,8 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 use fandhe_auth_client::refresh_coalesce::shared::SessionLock;
 
 use super::harness::{
-    Case, Cx, HELD_TIMES, NOT_ACQUIRED, OTHER, Outcome, Pending, Port, SLOW, ensure, join_all,
+    Case, Cx, FIRST, HELD_TIMES, NOT_ACQUIRED, OTHER, Outcome, Pending, Port, SLOW, Seen, Stop,
+    ensure, join_all,
 };
 use super::{KeySlot, SessionTokenStoreEnvironment, held, interleave};
 
@@ -21,6 +22,10 @@ use KeySlot::{Absent, First, Second};
 /// 前の手順が成り立たないときの理由。それ自体を見る行は別の文言にする。
 pub(super) const NOT_MARKED: &str = "setup: a mark was not placed";
 pub(super) const NOT_STORED: &str = "setup: a store was not accepted";
+/// 保持中の保存の一部が、排他の解放の後に残っていないときの理由。
+const NOT_KEPT: &str = "a store made while held was not complete after the drop";
+/// 2 つ目の取得が、保持中に誤りで終わったときの理由。
+const WAIT_FAILED: &str = "a waiting acquire failed while the exclusion was held";
 
 /// 実際の保存先に流すケース。
 pub(crate) fn store_cases<E: SessionTokenStoreEnvironment>() -> [(&'static str, Case<E>); 26] {
@@ -89,13 +94,20 @@ fn excluded<E: SessionTokenStoreEnvironment>(
     drop(probe);
     let (guard, held) = holder.lock_once(First, NOT_ACQUIRED)?;
     let mut second = Pending::new(waiting.store.acquire(waiting.key(First)));
-    ensure(!second.advance(holder.drive(), HELD_TIMES), overlapped)?;
+    if second.advance(holder.drive(), HELD_TIMES) {
+        let failed = matches!(second.take(), Some(Err(_)));
+        return Err(Stop::Failed(if failed { WAIT_FAILED } else { overlapped }));
+    }
     holder.mark(First, held, NOT_MARKED)?;
     holder.stored(First, held, 10)?;
     drop(guard);
     ensure(second.advance(holder.drive(), 1), stuck)?;
-    let (_guard, seen) = second.take().ok_or(stuck)?.map_err(|_| "acquire failed")?;
-    ensure(seen == holder.snapshot(First)?.0, stale)
+    let (second_guard, seen) = second.take().ok_or(stuck)?.map_err(|_| "acquire failed")?;
+    // 読み戻しも保持者を待つ実装があるので、2 つ目の排他を解いてから読む。
+    drop(second_guard);
+    let record = holder.snapshot(First)?;
+    ensure(seen == record.generation, stale)?;
+    ensure(record == Seen::valid(held.saturating_add(1), 10), NOT_KEPT)
 }
 
 fn exclusion_is_held_until_the_drop<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
@@ -143,12 +155,13 @@ fn only_one_begin_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outco
         .iter()
         .filter(|r| matches!(r, Ok(StoredRefresh::Current { .. })))
         .count();
-    let waiting = got
+    // 負けた側は、印がある（`Unresolved`）か、失敗（`Err`）。
+    let lost = got
         .iter()
-        .filter(|r| matches!(r, Ok(StoredRefresh::Unresolved)))
+        .filter(|r| matches!(r, Ok(StoredRefresh::Unresolved) | Err(_)))
         .count();
     ensure(
-        (current, waiting) == (1, got.len() - 1),
+        (current, lost) == (1, got.len() - 1),
         "concurrent begins did not yield exactly one mark",
     )
 }
@@ -183,15 +196,26 @@ fn begin_returns_the_stored_refresh<E: SessionTokenStoreEnvironment>(cx: &Cx<'_,
     let records = cx.fresh()?;
     let store = records.open()?;
     let base = store.generation(First)?;
-    let (first, _) = store.current(First, base, NOT_MARKED)?;
+    let before = store.snapshot(First)?;
     ensure(
-        first.is_some() && first == store.snapshot(First)?.1,
-        "begin returned another refresh",
+        before == Seen::valid(base, FIRST),
+        "the new record does not hold its tokens",
+    )?;
+    let (first, _) = store.current(First, base, NOT_MARKED)?;
+    ensure(first == Some(FIRST), "begin returned another refresh")?;
+    ensure(
+        store.snapshot(First)? == before,
+        "a begin changed the record",
     )?;
     store.stored(First, base, 10)?;
+    let written = store.snapshot(First)?;
     ensure(
-        store.snapshot(First)?.1 == Some(10),
+        written.refresh == Some(10),
         "the store did not write the new refresh",
+    )?;
+    ensure(
+        written.access == Some(10),
+        "the store did not write the new access token",
     )?;
     let now = store.generation(First)?;
     let (after_store, _) = store.current(First, now, "no mark could be placed after a store")?;
@@ -201,9 +225,10 @@ fn begin_returns_the_stored_refresh<E: SessionTokenStoreEnvironment>(cx: &Cx<'_,
     )?;
     store.revoke(First)?;
     store.login_again(First)?;
+    let written = store.snapshot(First)?;
     ensure(
-        store.snapshot(First)?.1 == Some(OTHER),
-        "the new login did not write its refresh",
+        written.refresh == Some(OTHER) && written.access == Some(OTHER),
+        "the new login did not write its tokens",
     )?;
     let now = store.generation(First)?;
     let (after_login, _) = store.current(First, now, "no mark could be placed after a login")?;
@@ -219,13 +244,13 @@ fn release_needs_generation_and_number<E: SessionTokenStoreEnvironment>(cx: &Cx<
     let base = store.generation(First)?;
     let placed = store.mark(First, base, NOT_MARKED)?;
     let before = store.snapshot(First)?;
-    store.release(First, base.saturating_add(1), placed)?;
+    store.stale_release(First, base.saturating_add(1), placed)?;
     store.unresolved(
         First,
         base,
         "a release for another generation cleared the mark",
     )?;
-    store.release(First, base, SendMark::new(placed.number().wrapping_add(1)))?;
+    store.stale_release(First, base, SendMark::new(placed.number().wrapping_add(1)))?;
     store.unresolved(
         First,
         base,
@@ -253,7 +278,7 @@ fn mark_numbers_are_not_reused<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) 
     store.release(First, base, first)?;
     seen.push(store.mark(First, base, "no mark could be placed after a release")?);
     // 二重の解放は後の印を消さない。
-    store.release(First, base, first)?;
+    store.stale_release(First, base, first)?;
     store.unresolved(First, base, "a repeated release cleared a later mark")?;
     store.stored(First, base, 10)?;
     let now = store.generation(First)?;
@@ -265,7 +290,7 @@ fn mark_numbers_are_not_reused<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) 
     for (i, earlier) in seen.iter().enumerate() {
         ensure(!seen[i + 1..].contains(earlier), "a mark number was reused")?;
     }
-    store.release(First, now, first)?;
+    store.stale_release(First, now, first)?;
     store.unresolved(
         First,
         now,
@@ -289,17 +314,20 @@ fn only_one_store_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outco
     store.stored(First, base, 10)?;
     refused("a repeated store was accepted")?;
     ensure(
-        store.snapshot(First)? == (next, Some(10), true),
+        store.snapshot(First)? == Seen::valid(next, 10),
         "repeated stores did not advance the record once",
     )?;
     store.mark(First, next, "the store did not clear the mark")?;
     // 古い世代の遅れた保存は、進行中の送信の印を消さない。
     refused("a late store was accepted")?;
     store.unresolved(First, next, "a late store cleared the mark")?;
-    let tokens = records.values.renewed(11);
-    let calls = (0..2)
-        .map(|_| -> Call<'_, _> {
-            Box::pin(store.store.store_renewed(store.key(First), next, &tokens))
+    // 違う組を同時に渡し、成立した側の組が残ることを見る。
+    let numbers = [11, 21];
+    let tokens = numbers.map(|number| records.values.renewed(number));
+    let calls = tokens
+        .iter()
+        .map(|tokens| -> Call<'_, _> {
+            Box::pin(store.store.store_renewed(store.key(First), next, tokens))
         })
         .collect();
     let got = cx.drive.run(join_all(calls), 2).ok_or(SLOW)?;
@@ -308,9 +336,14 @@ fn only_one_store_wins<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outco
         .filter(|r| matches!(r, Ok(StoreRenewed::Stored)))
         .count();
     ensure(accepted == 1, "concurrent stores were not accepted once")?;
+    let winner = numbers
+        .into_iter()
+        .zip(&got)
+        .find_map(|(number, r)| matches!(r, Ok(StoreRenewed::Stored)).then_some(number))
+        .ok_or("concurrent stores were not accepted once")?;
     ensure(
-        store.snapshot(First)? == (last, Some(11), true),
-        "concurrent stores did not advance the record once",
+        store.snapshot(First)? == Seen::valid(last, winner),
+        "concurrent stores did not keep only the winning tokens",
     )?;
     store.mark(First, last, "concurrent stores left a mark in place")?;
     Ok(())
@@ -333,13 +366,13 @@ fn a_refused_store_writes_nothing<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E
     store.unresolved(First, base, "a refused store cleared the mark")?;
     store.revoke(First)?;
     let revoked = store.snapshot(First)?;
-    ensure(!revoked.2, "the revocation was not recorded")?;
+    ensure(!revoked.present, "the revocation was not recorded")?;
     refused(
         base,
         "a store for the old generation of a revoked record was accepted",
     )?;
     refused(
-        revoked.0,
+        revoked.generation,
         "a store for the generation of a revoked record was accepted",
     )?;
     ensure(
@@ -359,8 +392,10 @@ fn generations_are_visible_before_unlock<E: SessionTokenStoreEnvironment>(
     let after_store = store.generation(First)?;
     ensure(after_store > held, "the new generation was not visible")?;
     drop(guard);
-    let (_guard, seen) = store.lock_once(First, "acquire did not complete after the drop")?;
+    let (guard, seen) = store.lock_once(First, "acquire did not complete after the drop")?;
     ensure(seen == after_store, "acquire saw another generation")?;
+    // 環境の失効と再ログインは保持者を待つことがあるので、排他を解いてから呼ぶ。
+    drop(guard);
     store.revoke(First)?;
     let after_revoke = store.generation(First)?;
     ensure(after_revoke > after_store, "revocation did not advance")?;
@@ -440,7 +475,7 @@ fn store_is_per_key<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome 
     )?;
     store.unresolved(First, base, "a store cleared the mark of another key")?;
     ensure(
-        store.snapshot(Second)? == (other.saturating_add(1), Some(20), true),
+        store.snapshot(Second)? == Seen::valid(other.saturating_add(1), 20),
         "a store did not write the record of its own key",
     )
 }
@@ -453,12 +488,12 @@ fn generation_is_per_key<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Out
     store.mark(Second, other, NOT_MARKED)?;
     store.stored(Second, other, 20)?;
     // 始まりの世代が違う保存先で、保存の後にたまたま並んだら、もう 1 回進める。
-    if base != other && store.snapshot(Second)?.0 == store.snapshot(First)?.0 {
+    if base != other && store.snapshot(Second)?.generation == store.snapshot(First)?.generation {
         store.stored(Second, other.saturating_add(1), 21)?;
     }
-    let expected = store.snapshot(Second)?.0;
+    let expected = store.snapshot(Second)?.generation;
     ensure(
-        expected != store.snapshot(First)?.0,
+        expected != store.snapshot(First)?.generation,
         "setup: the generations of the two keys are equal",
     )?;
     ensure(
@@ -500,7 +535,7 @@ fn generations_are_shared_between_instances<E: SessionTokenStoreEnvironment>(
     let base = store.generation(First)?;
     store.stored(First, base, 10)?;
     ensure(
-        other.generation(First)? == store.snapshot(First)?.0,
+        other.generation(First)? == store.snapshot(First)?.generation,
         "another instance did not see the new generation",
     )
 }
@@ -508,6 +543,11 @@ fn generations_are_shared_between_instances<E: SessionTokenStoreEnvironment>(
 fn a_key_never_written_has_no_record<E: SessionTokenStoreEnvironment>(cx: &Cx<'_, E>) -> Outcome {
     let records = cx.fresh()?;
     let store = records.open()?;
+    let before = store.snapshot(Absent)?;
+    ensure(
+        !before.present && before.refresh.is_none() && before.access.is_none(),
+        "setup: a key that never existed was read back with a record",
+    )?;
     ensure(
         matches!(store.begin(Absent, 0)?, StoredRefresh::Missing),
         "a key that never existed was not missing",
@@ -519,6 +559,11 @@ fn a_key_never_written_has_no_record<E: SessionTokenStoreEnvironment>(cx: &Cx<'_
     ensure(
         matches!(store.begin(Absent, 0)?, StoredRefresh::Missing),
         "a refused store created a record",
+    )?;
+    let after = store.snapshot(Absent)?;
+    ensure(
+        !after.present && after.refresh.is_none() && after.access.is_none(),
+        "a refused store wrote to a key that never existed",
     )
 }
 

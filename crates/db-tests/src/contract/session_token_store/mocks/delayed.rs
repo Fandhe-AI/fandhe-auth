@@ -82,7 +82,7 @@ impl Probe for DelayedStore {
         }
     }
 
-    fn snapshot(&self, key: u32) -> (u64, RefreshId, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool) {
         self.inner.snapshot(key)
     }
 }

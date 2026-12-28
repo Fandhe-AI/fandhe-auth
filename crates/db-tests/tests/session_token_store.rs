@@ -84,28 +84,17 @@ impl fmt::Debug for Key {
 #[derive(Debug)]
 struct StoreFailure(#[allow(dead_code)] &'static str);
 
+#[derive(Default)]
 struct Row {
     generation: u64,
-    refresh: SecretString,
+    /// 一度も書いていない行は値を持たない。
+    refresh: Option<SecretString>,
+    access: Option<SecretString>,
     present: bool,
     mark: Option<SendMark>,
     marks: u64,
     held: bool,
     waiting: Vec<Waker>,
-}
-
-impl Default for Row {
-    fn default() -> Self {
-        Row {
-            generation: 0,
-            refresh: copy(&SecretString::new(String::new())),
-            present: false,
-            mark: None,
-            marks: 0,
-            held: false,
-            waiting: Vec::new(),
-        }
-    }
 }
 
 fn copy(value: &SecretString) -> SecretString {
@@ -188,7 +177,7 @@ impl SessionTokenStore<Key> for Store {
                 let mark = SendMark::new(row.marks);
                 row.mark = Some(mark);
                 StoredRefresh::Current {
-                    refresh: copy(&row.refresh),
+                    refresh: copy(row.refresh.as_ref().expect("a written row")),
                     mark,
                 }
             }
@@ -224,7 +213,8 @@ impl SessionTokenStore<Key> for Store {
             if !row.present || row.generation != observed {
                 return StoreRenewed::Superseded;
             }
-            row.refresh = copy(tokens.refresh_token());
+            row.refresh = Some(copy(tokens.refresh_token()));
+            row.access = Some(copy(tokens.access_token()));
             row.generation += 1;
             row.mark = None;
             StoreRenewed::Stored
@@ -255,17 +245,20 @@ impl SessionTokenStoreEnvironment for Environment {
 
     async fn new_records(
         &self,
-        first: &SecretString,
-        second: &SecretString,
+        first: &RenewedTokens,
+        second: &RenewedTokens,
     ) -> Result<Rows, EnvironmentFailed> {
         let rows = Rows::default();
-        for (key, refresh) in [(1, first), (2, second)] {
+        for (key, tokens) in [(1, first), (2, second)] {
             let row = Row {
-                refresh: copy(refresh),
+                refresh: Some(copy(tokens.refresh_token())),
+                access: Some(copy(tokens.access_token())),
                 present: true,
                 ..Row::default()
             };
-            self.seen.lock().expect("seen").push(copy(refresh));
+            let mut seen = self.seen.lock().expect("seen");
+            seen.push(copy(tokens.refresh_token()));
+            seen.push(copy(tokens.access_token()));
             rows.lock().expect("rows").insert(key, row);
         }
         Ok(rows)
@@ -301,10 +294,11 @@ impl SessionTokenStoreEnvironment for Environment {
         &self,
         store: &Store,
         key: &Key,
-        refresh: &SecretString,
+        tokens: &RenewedTokens,
     ) -> Result<(), EnvironmentFailed> {
         let login = |row: &mut Row| {
-            row.refresh = copy(refresh);
+            row.refresh = Some(copy(tokens.refresh_token()));
+            row.access = Some(copy(tokens.access_token()));
             row.present = true;
             row.generation += 1;
             row.mark = None;
@@ -315,7 +309,12 @@ impl SessionTokenStoreEnvironment for Environment {
 
     async fn read_back(&self, store: &Store, key: &Key) -> Result<StoredRecord, EnvironmentFailed> {
         let read = |row: &mut Row| {
-            StoredRecord::new(row.generation, Some(copy(&row.refresh)), row.present)
+            StoredRecord::new(
+                row.generation,
+                row.refresh.as_ref().map(copy),
+                row.access.as_ref().map(copy),
+                row.present,
+            )
         };
         Ok(store.with(key, read).await)
     }
@@ -351,7 +350,7 @@ fn reasons_and_reports_carry_no_values() {
         );
         assert!(
             seen.iter().all(|value| !text.contains(value.expose())),
-            "a refresh value reached the output"
+            "a token value reached the output"
         );
     }
 }

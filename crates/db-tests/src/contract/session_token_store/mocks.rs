@@ -15,8 +15,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use fandhe_auth_client::refresh_coalesce::session_refresh::SessionTokenStore;
-use fandhe_auth_secret::SecretString;
+use fandhe_auth_client::refresh_coalesce::session_refresh::{RenewedTokens, SessionTokenStore};
 
 use super::harness::poll_up_to;
 use super::{
@@ -47,10 +46,12 @@ trait Probe: SessionTokenStore<u32> {
     /// refresh を書き換えて記録を有効にする（世代は進み、印は消える）。
     fn login_again(&self, key: u32, refresh: RefreshId);
     fn pass_time(&self);
+    /// 別の口の読み書きが保持者を待つ模擬は、環境の操作の前にここで待つ。
+    async fn wait_for_holder(&self) {}
     /// 同じ共有の記録を指す、別のインスタンスの口。
     fn second_instance(&self) -> Self;
-    /// 世代・保存中の refresh・記録の有無。
-    fn snapshot(&self, key: u32) -> (u64, RefreshId, bool);
+    /// 世代・保存中の refresh・アクセストークン・記録の有無。
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool);
 }
 
 async fn yield_once() {
@@ -96,12 +97,12 @@ impl<M: Probe> SessionTokenStoreEnvironment for ContractMockEnv<M> {
 
     async fn new_records(
         &self,
-        first: &SecretString,
-        second: &SecretString,
+        first: &RenewedTokens,
+        second: &RenewedTokens,
     ) -> Result<M, EnvironmentFailed> {
         Ok((self.make)(
-            RefreshId::from_secret(first),
-            RefreshId::from_secret(second),
+            RefreshId::from_secret(first.refresh_token()),
+            RefreshId::from_secret(second.refresh_token()),
         ))
     }
 
@@ -118,9 +119,10 @@ impl<M: Probe> SessionTokenStoreEnvironment for ContractMockEnv<M> {
     }
 
     async fn revoke(&self, store: &M, key: &u32) -> Result<(), EnvironmentFailed> {
-        if self.fails_repeated_revocation && !store.snapshot(*key).2 {
+        if self.fails_repeated_revocation && !store.snapshot(*key).3 {
             return Err(EnvironmentFailed);
         }
+        store.wait_for_holder().await;
         store.revoke(*key);
         Ok(())
     }
@@ -129,17 +131,21 @@ impl<M: Probe> SessionTokenStoreEnvironment for ContractMockEnv<M> {
         &self,
         store: &M,
         key: &u32,
-        refresh: &SecretString,
+        tokens: &RenewedTokens,
     ) -> Result<(), EnvironmentFailed> {
-        store.login_again(*key, RefreshId::from_secret(refresh));
+        store.wait_for_holder().await;
+        store.login_again(*key, RefreshId::from_secret(tokens.refresh_token()));
         Ok(())
     }
 
     async fn read_back(&self, store: &M, key: &u32) -> Result<StoredRecord, EnvironmentFailed> {
-        let (generation, refresh, present) = store.snapshot(*key);
+        store.wait_for_holder().await;
+        let (generation, refresh, access, present) = store.snapshot(*key);
+        let kept = |value: RefreshId| (value != RefreshId::ERASED).then(|| value.to_secret());
         Ok(StoredRecord::new(
             generation,
-            (refresh != RefreshId::ERASED).then(|| refresh.to_secret()),
+            kept(refresh),
+            kept(access),
             present,
         ))
     }

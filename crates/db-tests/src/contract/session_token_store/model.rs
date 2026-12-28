@@ -1,25 +1,19 @@
 //! 型の doc の文だけから書いた記録の模型（TASK-325。OCL-56・AUDB-20）。口の実装の記録は使わない。
 //! 世代の値は比べず、進んだか同じかを見て、口の値を引き継ぐ。印の番号は重複だけを見る。
 //!
-//! doc から決まらないので比べないもの: 解放の戻り値、失効した記録の refresh の値、失効した記録を
-//! もう一度失効させたときに世代が進むか。
+//! 失効した記録の値の欄は、失効の直後に読んだものを引き継ぐ。開始・解放・保存はどの欄も変えない。
+//! 失効の重ねがけだけは値を消してよいが、refresh を消すなら世代も進む。
+//!
+//! doc から決まらないので比べないもの: 解放の戻り値、失効の直後に値の欄が何であるか（表にある値か
+//! なし）、失効した記録をもう一度失効させたときに世代が進むか。
 
 use fandhe_auth_client::refresh_coalesce::session_refresh::SendMark;
 
-use super::harness::OTHER;
+use super::harness::{OTHER, Seen};
 use super::interleave::{Call, Res};
 
-/// 手順の後に口が見せる記録。
-#[derive(Clone, Copy)]
-pub(super) struct Record {
-    pub(super) generation: u64,
-    /// refresh が無ければ `None`（表に無い値は読み戻しで不合格になり、ここに来ない）。
-    pub(super) refresh: Option<u64>,
-    pub(super) present: bool,
-}
-
 pub(super) struct Model {
-    record: Record,
+    record: Seen,
     mark: Option<SendMark>,
     issued: Vec<SendMark>,
 }
@@ -33,7 +27,7 @@ enum Advance {
 
 impl Model {
     /// 有効で印の無い記録から始める。
-    pub(super) fn new(record: Record) -> Self {
+    pub(super) fn new(record: Seen) -> Self {
         Model {
             record,
             mark: None,
@@ -49,7 +43,7 @@ impl Model {
         released: Option<(u64, SendMark)>,
         result: &Res,
         placed: Option<SendMark>,
-        after: Record,
+        after: Seen,
     ) -> bool {
         let now = self.record;
         let (returned, advance) = match call {
@@ -57,6 +51,7 @@ impl Model {
             Call::Store { observed, number } => {
                 if now.present && now.generation == observed {
                     self.record.refresh = Some(number);
+                    self.record.access = Some(number);
                     self.mark = None;
                     (*result == Res::Stored, Advance::Must)
                 } else {
@@ -85,6 +80,7 @@ impl Model {
             Call::Login => {
                 self.record.present = true;
                 self.record.refresh = Some(OTHER);
+                self.record.access = Some(OTHER);
                 self.mark = None;
                 (true, Advance::Must)
             }
@@ -95,10 +91,23 @@ impl Model {
             Advance::May => after.generation >= now.generation,
         };
         self.record.generation = after.generation;
-        returned
-            && advanced
-            && after.present == self.record.present
-            && (!after.present || (after.refresh.is_some() && after.refresh == self.record.refresh))
+        let tokens = if after.present {
+            (after.refresh, after.access) == (self.record.refresh, self.record.access)
+        } else {
+            let allowed = match call {
+                // この呼び出しで失効したなら、読んだ値を引き継ぐ。
+                Call::Revoke if now.present => true,
+                Call::Revoke => {
+                    after.kept_or_erased(&self.record)
+                        && (after.refresh == self.record.refresh
+                            || after.generation > now.generation)
+                }
+                _ => (after.refresh, after.access) == (self.record.refresh, self.record.access),
+            };
+            (self.record.refresh, self.record.access) = (after.refresh, after.access);
+            allowed
+        };
+        returned && advanced && after.present == self.record.present && tokens
     }
 
     fn begin(&mut self, observed: u64, result: &Res, placed: Option<SendMark>) -> bool {

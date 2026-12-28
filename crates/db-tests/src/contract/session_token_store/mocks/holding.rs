@@ -102,9 +102,7 @@ impl HolderViewStore {
         match self.mode {
             Mode::DeferredCommit => Some(self.swap()),
             Mode::RowLock => {
-                while self.held_elsewhere().is_some() {
-                    yield_once().await;
-                }
+                self.wait_for_holder().await;
                 None
             }
         }
@@ -126,6 +124,12 @@ impl Probe for HolderViewStore {
         self.inner.pass_time();
     }
 
+    async fn wait_for_holder(&self) {
+        while self.mode == Mode::RowLock && self.held_elsewhere().is_some() {
+            yield_once().await;
+        }
+    }
+
     fn second_instance(&self) -> Self {
         HolderViewStore {
             inner: self.inner.second_instance(),
@@ -135,7 +139,7 @@ impl Probe for HolderViewStore {
         }
     }
 
-    fn snapshot(&self, key: u32) -> (u64, RefreshId, bool) {
+    fn snapshot(&self, key: u32) -> (u64, RefreshId, RefreshId, bool) {
         self.inner.snapshot(key)
     }
 }

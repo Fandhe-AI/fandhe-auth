@@ -8,7 +8,7 @@ use super::super::interleave::{self, Runs};
 use super::super::{POLL_BOUND, poll_advance};
 use super::branch::{SkewedBranchStore, TARGETS, Target, WRONGS, Wrong};
 use super::holding::{HolderViewStore, Mode};
-use super::local::{CachedFieldStore, FIELDS, Gated};
+use super::local::{CachedFieldStore, FIELDS, Field, Gated};
 use super::paced::{PacedStore, Shape};
 use super::record::RefreshId;
 use super::subject::{Fault, Subject};
@@ -87,6 +87,32 @@ fn harmless_splits_meet_the_contract() {
     }
 }
 
+/// 失効の操作で消す欄の違い（両方残すのは素の模擬）、世代を進める重ねがけの消去、合わない解放の
+/// `Err` は落ちない。
+#[test]
+fn correct_forms_of_revocation_and_release_meet_the_contract() {
+    let faults = [
+        Fault::RevokeErasesRefresh,
+        Fault::RevokeErasesAccessToken,
+        Fault::RevokeErasesBoth,
+        Fault::RepeatedRevocationErasesAndAdvances,
+        Fault::RepeatedRevocationErasesAccessTokenOnly,
+        Fault::StaleReleaseReturnsError,
+    ];
+    let got = in_parallel(&faults, |&fault| failed_cases(subject(Some(fault))));
+    for (fault, failed) in faults.iter().zip(got) {
+        assert_eq!(failed, [], "{fault:?}");
+    }
+}
+
+/// 同時の開始で負けた側の `Err` は落ちない。実際の保存先向けの件だけを見る（割り込みの総当たりは、
+/// 失敗した開始を 1 点の実行と一致させないので、この形を通さない）。
+#[test]
+fn a_losing_begin_may_fail() {
+    let mock = ContractMockEnv::new(subject(Some(Fault::LosingBeginReturnsError)));
+    main_report(&mock, &[]).assert_clean();
+}
+
 /// 総当たりが流した数を固定する（組が減る変更に気づく）。
 #[test]
 fn the_exhaustive_runs_are_not_empty() {
@@ -152,7 +178,7 @@ fn control_one_branch_errors_break_the_model() {
         (passed, changed.load(Ordering::SeqCst))
     });
     let count = |want: (bool, bool)| got.iter().filter(|&&g| g == want).count();
-    // 94 組の内訳: 正しい向きと同じ 25、模型と合わない 53、変えたのに合う 16。表に無い値の refresh
+    // 94 組の内訳: 正しい向きと同じ 25、模型と合わない 57、変えたのに合う 12。表に無い値の refresh
     // （`UnknownRefresh`）の 10 組は、失効した記録でも全部合わない。
     assert_eq!(
         (
@@ -160,7 +186,7 @@ fn control_one_branch_errors_break_the_model() {
             count((false, true)),
             count((true, true))
         ),
-        (25, 53, 16)
+        (25, 57, 12)
     );
     let unnoticed: Vec<_> = mutants
         .iter()
@@ -169,15 +195,12 @@ fn control_one_branch_errors_break_the_model() {
         .map(|(&mutant, _)| mutant)
         .collect();
     let expected = [
-        // 失効した記録の refresh は、ケースが書いた値どうしでは比べない（消す作りもある）。印は、開始が `Missing` を返し、戻る道の
-        // 再ログインが消すので、観測できない。
-        (Begin, true, OtherRefresh),
+        // 印は、開始が `Missing` を返し、戻る道の再ログインが消すので、観測できない。
         (Begin, true, FlipMark),
-        (Store, true, OtherRefresh),
         (Store, true, FlipMark),
-        (Release, true, OtherRefresh),
         (Release, true, FlipMark),
-        // 世代は進んだかだけを見る。失効した記録に残る印と refresh は上と同じ。
+        // 世代は進んだかだけを見る。失効した記録に残る印は上と同じ。失効の直後の refresh は、型の
+        // doc から「残す・消す」のほかの置き換えを誤りと言えないので、読んだ値を引き継ぐ。
         (Revoke, false, ExtraGeneration),
         (Revoke, false, OtherRefresh),
         (Revoke, false, KeepMark),
@@ -185,7 +208,6 @@ fn control_one_branch_errors_break_the_model() {
         // 失効の重ねがけで世代が進むかは、文から決まらない。
         (Revoke, true, KeepGeneration),
         (Revoke, true, ExtraGeneration),
-        (Revoke, true, OtherRefresh),
         (Revoke, true, FlipMark),
         (Login, false, ExtraGeneration),
         (Login, true, ExtraGeneration),
@@ -203,9 +225,14 @@ fn control_a_process_local_copy_of_any_field_is_caught() {
     });
     for (copy, failed) in copies.iter().zip(got) {
         let names: Vec<&str> = failed.iter().map(|f| f.0).collect();
-        // 自分の書き込みで直す写しは、口をまたぐ照合だけで見える。
+        // 自分の書き込みで直す写しは、口をまたぐ照合で見える。世代の写しは、別の口の失効の世代を
+        // 保持者の口が読む行（held revoke）でも見える。
         if copy.1 {
-            assert_eq!(names, ["calls across instances"], "{copy:?}");
+            let expected: &[&str] = match copy.0 {
+                Field::Generation => &["held revoke", "calls across instances"],
+                _ => &["calls across instances"],
+            };
+            assert_eq!(names, expected, "{copy:?}");
         } else {
             assert!(names.contains(&"calls across instances"), "{copy:?}");
         }
@@ -231,9 +258,12 @@ fn control_a_process_local_lock_does_not_hide_a_split() {
         (
             Fault::StoreWritesRefreshAfterGeneration,
             &[
+                "exclusion",
                 "store is unique",
                 "begin per key",
                 "store per key",
+                "shared exclusion",
+                "held store",
                 "interleaved store",
             ],
         ),

@@ -22,8 +22,8 @@ use fandhe_auth_client::refresh_coalesce::session_refresh::{
 };
 
 use super::cases::{NOT_MARKED, NOT_STORED};
-use super::harness::{Cx, ENVIRONMENT, OTHER, Outcome, Port, Records, SLOW, poll_up_to};
-use super::model::{Model, Record};
+use super::harness::{Cx, ENVIRONMENT, OTHER, Outcome, Port, Records, SLOW, Seen, poll_up_to};
+use super::model::Model;
 use super::{EnvironmentFailed, KeySlot, SessionTokenStoreEnvironment};
 
 use KeySlot::First;
@@ -144,8 +144,8 @@ async fn send<E: SessionTokenStoreEnvironment>(
             Raw::Done(true)
         }
         Call::Login => {
-            let refresh = port.values().secret(OTHER);
-            let logged_in = env.login_again(store, key, &refresh).await;
+            let tokens = port.values().renewed(OTHER);
+            let logged_in = env.login_again(store, key, &tokens).await;
             logged_in.map_err(|EnvironmentFailed| ENVIRONMENT)?;
             Raw::Done(true)
         }
@@ -266,15 +266,7 @@ impl RunObservations {
         let read = self.generation(ports[port]);
         if let Some(model) = &mut self.model {
             let placed = self.numbers.get(numbers).copied();
-            let after = ports[0]
-                .snapshot(First)
-                .and_then(|(generation, refresh, present)| {
-                    Ok(Record {
-                        generation: ports[0].since(generation, base)?,
-                        refresh,
-                        present,
-                    })
-                });
+            let after = since_base(ports[0], base);
             self.broke |= match after {
                 Ok(after) => {
                     read != Ok(after.generation)
@@ -298,12 +290,7 @@ impl RunObservations {
             ..RunObservations::default()
         };
         if checked {
-            let (_, refresh, present) = ports[0].snapshot(First)?;
-            seen.model = Some(Model::new(Record {
-                generation: 0,
-                refresh,
-                present,
-            }));
+            seen.model = Some(Model::new(since_base(ports[0], seen.base)?));
         }
         if matches!(start, Start::Unmarked) {
             return Ok(seen);
@@ -348,9 +335,21 @@ impl RunObservations {
 struct History {
     x: Option<Res>,
     y: Vec<Res>,
-    /// 世代（始まりとの差）・refresh の番号・記録の有無。
-    record: (u64, Option<u64>, bool),
+    /// 世代は始まりとの差。
+    record: Seen,
     marked: bool,
+}
+
+/// `First` の記録を読み、世代を始まりとの差にする。
+fn since_base<E: SessionTokenStoreEnvironment>(
+    port: &Port<'_, E>,
+    base: u64,
+) -> Result<Seen, &'static str> {
+    let seen = port.snapshot(First)?;
+    Ok(Seen {
+        generation: port.since(seen.generation, base)?,
+        ..seen
+    })
 }
 
 /// 両方の口から記録を読み、済んだ解放をもう一度呼んでも今の印が残ることを見る。
@@ -360,7 +359,7 @@ fn observe<E: SessionTokenStoreEnvironment>(
     x: Option<Res>,
     y: Vec<Res>,
 ) -> Result<(History, bool), &'static str> {
-    let (generation, refresh, present) = ports[0].snapshot(First)?;
+    let record = since_base(ports[0], seen.base)?;
     let begin = |seen: &mut RunObservations, port: usize| {
         let observed = seen.generation(ports[port])?;
         seen.apply(ports, port, Call::Begin { observed }, X_SLOT)
@@ -370,7 +369,7 @@ fn observe<E: SessionTokenStoreEnvironment>(
     begin(seen, 1)?;
     for (observed, mark) in seen.released.clone() {
         for port in ports {
-            port.release(First, seen.base.saturating_add(observed), mark)?;
+            port.stale_release(First, seen.base.saturating_add(observed), mark)?;
         }
     }
     let after = begin(seen, 0)?;
@@ -378,10 +377,10 @@ fn observe<E: SessionTokenStoreEnvironment>(
     let history = History {
         x,
         y,
-        record: (ports[0].since(generation, seen.base)?, refresh, present),
+        record,
         marked,
     };
-    Ok((history, !present || after == Res::Unresolved))
+    Ok((history, !record.present || after == Res::Unresolved))
 }
 
 /// X を元の口で `point` 番目の手順の直前（`point` が列の長さなら後）に、止めずに実行する。
