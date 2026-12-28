@@ -1,4 +1,4 @@
-//! 管理者の 5 操作の関門 `run_admin_operation` の契約テスト（TASK-789 5/6。HAPR-20・HOST-14・HOST-15・HOST-16・HOST-24）。
+//! 管理者の 6 操作の関門 `run_admin_operation` の契約テスト（TASK-789 5/6。HAPR-20・HOST-14・HOST-15・HOST-16・HOST-24）。
 //!
 //! 検査関数を本番・独立の参照・認可を省く変異のそれぞれに当て、本番と参照は違反 0、変異は出るべき違反だけを出すことを見る
 //! （空の検査にしない。HOST-24）。アダプターは `fake` と、`fake` に依らない独立の実装の 2 種で流す。
@@ -28,20 +28,21 @@ use super::{
 
 const POLLS: usize = 8;
 const N: usize = 100;
-const OPS: [AdminOperation; 5] = [
+const OPS: [AdminOperation; 6] = [
     AdminOperation::Invite,
     AdminOperation::Reinvite,
     AdminOperation::Suspend,
     AdminOperation::Resume,
     AdminOperation::Delete,
+    AdminOperation::InviteAdministrator,
 ];
 const ALLOW: Injected = Injected::Respond(Decision::Allow);
 const DENY: Injected = Injected::Respond(Decision::Deny);
 const IDS: [(&str, &str); 2] = [("actor-1", "res-1"), ("actor-2", "res-2")];
 const DISPLAY: &str = "admin operation not permitted";
 const DEBUG: &str = "AdminOperationRefused";
-// 判定の件数の下限。5 操作 × 2 組 × 32 入力 × 台本の判定 11 回。
-const MIN_JUDGED: usize = 5 * 2 * 32 * 11;
+// 判定の件数の下限。6 操作 × 2 組 × 32 入力 × 台本の判定 11 回。
+const MIN_JUDGED: usize = 6 * 2 * 32 * 11;
 const MIN_MUTANTS: usize = 21;
 
 /// 有限回 poll し、解決しなければ `None`（応答なし）。
@@ -62,6 +63,7 @@ fn expected_action(op: AdminOperation) -> AdminAction {
         AdminOperation::Suspend => AdminAction::Suspend,
         AdminOperation::Resume => AdminAction::Resume,
         AdminOperation::Delete => AdminAction::Delete,
+        AdminOperation::InviteAdministrator => AdminAction::InviteAdministrator,
     }
 }
 

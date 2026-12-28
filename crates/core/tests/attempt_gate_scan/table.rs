@@ -42,7 +42,7 @@ const CONTRACT: &str = "契約テストの部品（試験の準備・読み戻�
 
 /// (ファイル, 所属する型か trait, 関数名, 区分, 理由)。
 #[rustfmt::skip]
-pub const TABLE: [(&str, &str, &str, Kind, &str); 195] = [
+pub const TABLE: [(&str, &str, &str, Kind, &str); 197] = [
     ("core/src/invitation.rs", "VerifiedInvitation", "invitation", Kind::Accessor, VERIFIED),
     ("core/src/db_contract/invitation.rs", "InvitationStore", "find_invitation", Kind::Pending, STORE),
     ("core/src/db_contract/recovery_code.rs", "RecoveryCodeStore", "consume_recovery_code", Kind::Pending, STORE),
@@ -86,6 +86,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 195] = [
     ("core/src/db_contract/auth_code.rs", "AuthCodeValue", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "InvitationIssuance", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "InvitationIssuance", "with_phone_policy", Kind::Constructor, SHAPE),
+    ("core/src/db_contract/invitation.rs", "InvitationIssuance", "with_role", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "PresentedInvitation", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "PresentedReinvitation", "new", Kind::Constructor, SHAPE),
     ("core/src/db_contract/invitation.rs", "RegistrationBinding", "new", Kind::Constructor, SHAPE),
@@ -111,6 +112,7 @@ pub const TABLE: [(&str, &str, &str, Kind, &str); 195] = [
     ("core/src/db_contract/invitation.rs", "InvitationIssuance", "contact", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationIssuance", "expires_at_ms", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationIssuance", "invitation", Kind::Accessor, ACCESSOR),
+    ("core/src/db_contract/invitation.rs", "InvitationIssuance", "role", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationRedemption", "binding", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationRedemption", "first_credential", Kind::Accessor, ACCESSOR),
     ("core/src/db_contract/invitation.rs", "InvitationRedemption", "invitation", Kind::Accessor, ACCESSOR),
