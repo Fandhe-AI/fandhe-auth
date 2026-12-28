@@ -89,4 +89,5 @@
   - `fandhe-auth-db-tests`: `ExchangeInjection` の列挙子 2 つの追加（`enum_variant_added`）と、それによる後ろの列挙子の番号のずれ（`enum_no_repr_variant_discriminant_changed`）だけ。
   - `fandhe-auth-secret`・`fandhe-auth-client`・`fandhe-auth-plugin-oidc`: 0 件。
 - どれも意図した項目で、`CHANGELOG.md` の「破壊的変更」「移行」に書いた。道具が出さない破壊的変更は、`IssuedTokenSet::new` の戻り値の型、契約の義務の追加、契約テストの表の追加（`LIB-12`）。
+- 2026-12-28 の取り直し: `main` が先に 0.0.13 まで進んだので、`main` を取り込み、版が base と同じ 0.0.13 の状態で流し直してから 0.0.14 へ上げた。base `c450ac18c18dbdd9c38d8ffcb10a2c39dba3da98`・head `4b482072316518cbf9de0c66960fdc1cafcd2aae`。出た項目は上と同じで、`core` の 2 件と `db-tests` の 2 件だけ。`secret`・`client`・`plugin-oidc` は 0 件。
 - 版を上げた後の結果は、対象のコミットつきで PR の本文に書く（この記録に自分のコミットは書けない）。版を上げた PR では `api-diff` は走る検査が 0 件になり、その合格は互換を示さない。
