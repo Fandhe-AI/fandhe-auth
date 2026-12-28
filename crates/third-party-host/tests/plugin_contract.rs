@@ -1,5 +1,6 @@
 //! 組込み先が自分の Plugin に契約テストを流し、通ったものだけを登録する形（〔仮想〕〔モック〕。確定に数えない）。
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
@@ -25,7 +26,7 @@ use fandhe_auth_db_tests::contract::plugin::{
     IdpAnswer, IdpBody, IdpClaim, IdpIdentifier, IdpSignature, PluginFlow, PluginOutcome,
     PluginUnderTest,
 };
-use fandhe_auth_db_tests::suite;
+use fandhe_auth_db_tests::suite::{self, PluginReport};
 use fandhe_auth_secret::SecretString;
 use fandhe_auth_third_party_host::plugin::{
     ALGORITHM, HostFlow, HostPlugin, KEY_ID, MAX_RESPONSE_BYTES, TOKEN_URL,
@@ -219,33 +220,103 @@ impl PluginUnderTest for UnderTest {
     }
 }
 
-/// 契約テストに通った Plugin だけを登録する（`PLG-22` の組込み先の責務の形。版の照合は含まない）。
-fn register_if_clean(registry: &mut PluginRegistry, broken: bool) -> bool {
-    let report = block_on(suite::plugin_report("third-party", || under_test(broken)));
-    if catch_unwind(AssertUnwindSafe(|| report.assert_clean())).is_err() {
+/// 契約テストに通り、報告が登録するものと合う Plugin だけを登録する（`PLG-22`・`PLG-44` の組込み先の形）。
+/// `core_version` は組込み先が登録先と決めた本体の版で、報告の値を渡さない。
+fn register_if_clean(
+    registry: &mut PluginRegistry,
+    report: &PluginReport,
+    descriptor: PluginDescriptor,
+    core_version: &str,
+) -> bool {
+    let check = || report.assert_clean_for(&descriptor, core_version);
+    if catch_unwind(AssertUnwindSafe(check)).is_err() {
         return false;
     }
-    registry.register(under_test(broken).descriptor()).is_ok()
+    registry.register(descriptor).is_ok()
 }
+
+fn report_of(broken: bool) -> PluginReport {
+    block_on(suite::plugin_report("third-party", || under_test(broken)))
+}
+
+/// この組込み先が登録先と決めた本体の版（workspace の版と同じ）。
+const HOST_CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[test]
 fn a_third_party_plugin_runs_the_entry_and_is_registered() {
     block_on(suite::plugin("third-party", || under_test(false)));
-    let report = block_on(suite::plugin_report("third-party", || under_test(false)));
+    let report = report_of(false);
     assert_eq!(report.plugin_id().as_str(), "third-party-oidc");
     assert_eq!(report.method(), ExternalAuthMethod::Oidc);
     assert_eq!(report.contract_version(), PluginContractVersion::CURRENT);
-    assert_eq!(report.core_version(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(report.core_version(), HOST_CORE_VERSION);
     let mut registry = PluginRegistry::new();
-    assert!(register_if_clean(&mut registry, false));
+    let descriptor = under_test(false).descriptor();
+    assert!(register_if_clean(
+        &mut registry,
+        &report,
+        descriptor,
+        HOST_CORE_VERSION
+    ));
     assert_eq!(registry.len(), 1);
 }
 
 #[test]
 fn a_broken_plugin_does_not_reach_the_registry() {
     let mut registry = PluginRegistry::new();
-    assert!(!register_if_clean(&mut registry, true));
+    let descriptor = under_test(true).descriptor();
+    let report = report_of(true);
+    assert!(!register_if_clean(
+        &mut registry,
+        &report,
+        descriptor,
+        HOST_CORE_VERSION
+    ));
     assert!(registry.is_empty());
+}
+
+#[test]
+fn a_report_that_does_not_match_does_not_reach_the_registry() {
+    let report = report_of(false);
+    let own = under_test(false).descriptor();
+    let descriptor = |id: &str, method, version| {
+        let id = PluginId::new(id).expect("id");
+        PluginDescriptor::new(id, method, version, BTreeSet::new())
+    };
+    let id = own.plugin_id().as_str();
+    let (method, version) = (own.method(), own.contract_version());
+    let next = PluginContractVersion::new(version.major(), version.minor() + 1);
+    let mismatches = [
+        (
+            "plugin_id",
+            descriptor("other-plugin", method, version),
+            HOST_CORE_VERSION,
+        ),
+        (
+            "method",
+            descriptor(id, ExternalAuthMethod::OAuth, version),
+            HOST_CORE_VERSION,
+        ),
+        // この版は本体の登録の口も拒むので、下で照合の失敗の文も見る。
+        (
+            "contract_version",
+            descriptor(id, method, next),
+            HOST_CORE_VERSION,
+        ),
+        ("core_version", own.clone(), "0.0.0"),
+    ];
+    for (field, descriptor, core_version) in mismatches {
+        let check = || report.assert_clean_for(&descriptor, core_version);
+        let panic = catch_unwind(AssertUnwindSafe(check)).expect_err(field);
+        let why = panic.downcast_ref::<String>().expect("message");
+        assert!(why.ends_with(&format!("mismatched=[\"{field}\"]")), "{why}");
+        let mut registry = PluginRegistry::new();
+        assert!(
+            !register_if_clean(&mut registry, &report, descriptor, core_version),
+            "{field}"
+        );
+        assert!(registry.is_empty(), "{field}");
+    }
 }
 
 /// 送った要求を覚えて、失敗を返す。
