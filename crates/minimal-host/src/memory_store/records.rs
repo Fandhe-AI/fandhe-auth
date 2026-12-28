@@ -48,6 +48,7 @@ pub(super) fn check_kinds(
                 | ChangeKind::FirstPasskeyGrantIssuance
                 | ChangeKind::FirstPasskeyGrantConsumption
                 | ChangeKind::Reauthentication
+                | ChangeKind::AdministratorInvitationIssuance
         )
     });
     if known && required.iter().all(|r| kinds.contains(r)) {

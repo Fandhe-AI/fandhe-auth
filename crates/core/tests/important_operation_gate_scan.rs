@@ -63,7 +63,7 @@ const ENTRIES: [Entry; 6] = [
 ];
 
 /// `(語, ファイル, 件数)`。本番部の出現の全部。
-const SITES: [(&str, &str, usize); 31] = [
+const SITES: [(&str, &str, usize); 33] = [
     // 操作中のセッションの条件。関門の後の値からだけ作り、作る箇所を増やさない（もう 1 件は個別失効の公開の口）。
     ("ActingSessionCondition::new", "reauth_gate.rs", 1),
     (
@@ -98,6 +98,16 @@ const SITES: [(&str, &str, usize); 31] = [
     ("remove_credential_ledger_first", "passkey_delete.rs", 2),
     ("AdminOperation::Invite", "host_authorizer/audit.rs", 1),
     ("AdminOperation::Invite", "invitation_issue.rs", 1),
+    (
+        "AdminOperation::InviteAdministrator",
+        "host_authorizer/audit.rs",
+        1,
+    ),
+    (
+        "AdminOperation::InviteAdministrator",
+        "invitation_issue.rs",
+        1,
+    ),
     // 招待の発行の保存の契約（宣言と、関門の後の 1 か所の呼び出し）。
     ("issue_invitation", "db_contract/invitation.rs", 1),
     ("issue_invitation", "invitation_issue.rs", 1),

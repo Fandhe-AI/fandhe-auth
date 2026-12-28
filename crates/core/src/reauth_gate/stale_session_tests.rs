@@ -24,7 +24,7 @@ use crate::db_contract::{
     ActingSessionCondition, AgentRegistrationRevocation, AuthenticatedSession, Contact,
     CredentialAddition, CredentialId, CredentialName, CredentialRevocation, CredentialStore,
     LeasedOutboxNotice, LedgerWriterId, NewCredential, OutboxEntryId, OutboxSenderId,
-    PresentedRecoveryCode, PrincipalHandle, PrincipalId, PrincipalRevocation,
+    PresentedRecoveryCode, PrincipalHandle, PrincipalId, PrincipalRevocation, PrincipalRole,
     PrincipalSessionsRevocation, Recorded, RecoveryCodeId, RecoveryCodeReissue,
     RecoveryCodeRevocation, RecoveryCodeStore, RevocationStore, SessionRevocation, SessionScope,
     SessionStore, StoreError, StoredCredential,
@@ -413,6 +413,7 @@ impl InvitationIssueEffect for Effect<'_> {
         self,
         _: &HostAuthorized<'_>,
         acting: ActingSessionCondition,
+        _: PrincipalRole,
     ) -> impl Future<Output = ()> + Send {
         self.0.account.lock().unwrap().invitations += 1;
         self.0.conditions.lock().unwrap().push(acting);
@@ -560,6 +561,7 @@ fn attempt(
             let request = InvitationIssueRequest {
                 presented: &presented,
                 resource: &resource,
+                role: PrincipalRole::Member,
                 human_confirmed: true,
                 now_ms,
                 window: world.window,
