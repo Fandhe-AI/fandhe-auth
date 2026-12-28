@@ -12,7 +12,7 @@ use fandhe_auth_core::db_contract::{
     LedgerWriterId, StoreError, TombstoneLedger,
 };
 
-async fn drain<S: TombstoneLedger + LedgerApplicationStore>(
+pub(super) async fn drain<S: TombstoneLedger + LedgerApplicationStore>(
     store: &S,
 ) -> Result<Option<LedgerSeq>, String> {
     let after = applied(store).await?;
