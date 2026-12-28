@@ -67,7 +67,6 @@ use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordCounts;
 use fandhe_auth_db_tests::contract::recovery_code::RecoveryCodeRecordReadBack;
 use fandhe_auth_db_tests::contract::recovery_flow::CompleteInjection;
 use fandhe_auth_db_tests::contract::recovery_flow::HeldStartOutcome;
-use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterleavedStart;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedComplete;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowInterruptedStart;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowReadBack;
@@ -76,6 +75,9 @@ use fandhe_auth_db_tests::contract::recovery_flow::RecoveryFlowUnscopedSessionSe
 use fandhe_auth_db_tests::contract::recovery_flow::RecoveryObservation;
 use fandhe_auth_db_tests::contract::recovery_flow::RecoverySeedPlan;
 use fandhe_auth_db_tests::contract::recovery_flow::StartInjection;
+use fandhe_auth_db_tests::contract::recovery_flow::{
+    RecoveryFlowInterleavedStart, RecoveryFlowReissueControl, ReissueInjectionPoint,
+};
 use fandhe_auth_db_tests::contract::revocation::credential_delete::CredentialDeleteReadBack;
 use fandhe_auth_db_tests::contract::revocation::credential_delete::CredentialDeleteSessionTimes;
 use fandhe_auth_db_tests::contract::revocation::credential_delete::CredentialDeleteSessionTimesReadBack;
@@ -312,6 +314,10 @@ impl RecoveryFlowInterruptedStart for Unit {
 }
 
 impl RecoveryFlowInterleavedStart for Unit {
+    fn holds_before_consume(&self) -> bool {
+        false
+    }
+
     fn start_recovery_with_interleaved_change<'a>(
         &'a self,
         _: Recorded<RecoveryStart>,
@@ -321,6 +327,36 @@ impl RecoveryFlowInterleavedStart for Unit {
     }
 
     fn start_recovery_held_before_consume<'a>(
+        &'a self,
+        _: Recorded<RecoveryStart>,
+        _: InterleavedOperation<'a>,
+    ) -> impl Future<Output = Result<HeldStartOutcome, StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+}
+
+impl RecoveryFlowReissueControl for Unit {
+    fn holds_before_commit(&self) -> bool {
+        false
+    }
+
+    fn reissue_recovery_codes_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::RecoveryCodeReissue>,
+        _: ReissueInjectionPoint,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn revoke_unused_recovery_codes_interrupted(
+        &self,
+        _: Recorded<fandhe_auth_core::db_contract::RecoveryCodeRevocation>,
+        _: ReissueInjectionPoint,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+
+    fn start_recovery_held_before_commit<'a>(
         &'a self,
         _: Recorded<RecoveryStart>,
         _: InterleavedOperation<'a>,

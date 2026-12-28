@@ -38,6 +38,7 @@ const VALIDATED: &[(&str, &[&str])] = &[
     ("T4", &["reauth_window"]),
     ("T5", &["session_country_retention"]),
     ("T11", &["passkey_state_ttl"]),
+    ("T14", &["invitation_ttl"]),
     ("P1", &["pending_authz_ttl"]),
     ("P2", &["pending_authz_capacity"]),
     ("P3", &["auth_code_ttl"]),
@@ -309,7 +310,7 @@ fn every_list_row_has_one_classification() {
     for (prefix, count) in [
         ("A", 13),
         ("C", 16),
-        ("T", 13),
+        ("T", 14),
         ("P", 22),
         ("G", 9),
         ("M", 10),

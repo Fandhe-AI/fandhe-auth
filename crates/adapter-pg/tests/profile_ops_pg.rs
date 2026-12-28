@@ -13,18 +13,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::rand_secret;
 use fandhe_auth_adapter_pg::{
-    PgInvitationStore, PgPrincipalStore, PgRecoveryCodeStore, PgSessionStore,
+    PgInvitationStore, PgPrincipalStore, PgRecoveryCodeStore, PgRecoveryFlowStore, PgSessionStore,
     install_invitation_schema, install_principal_schema, install_recovery_code_schema,
-    install_session_schema,
+    install_recovery_flow_schema, install_session_schema,
 };
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, ContactRegistration,
     CredentialId, InvitationStore, NewRecoveryCode, PresentedInvitation, PresentedRecoveryCode,
     PresentedReinvitation, PrincipalId, PrincipalRole, PrincipalStore, Recorded, RecoveryCodeId,
-    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RegistrationAttempt,
-    RegistrationBinding, RegistrationReplay, ReinvitationRedemption, Rejection, RoleAssignment,
-    SecretString, SessionId, SessionReauthentication, SessionScope, SessionScopeAssignment,
-    SessionStore, StoreError, WebauthnStateId,
+    RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore, RecoveryFlowStore,
+    RecoveryStart, RegistrationAttempt, RegistrationBinding, RegistrationReplay,
+    ReinvitationRedemption, Rejection, RoleAssignment, SecretString, SessionId,
+    SessionReauthentication, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
+    WebauthnStateId,
 };
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig};
 use sqlx::PgPool;
@@ -47,7 +48,12 @@ const ATTACH_TRIGGERS: &str = "DO $d$ DECLARE t text; BEGIN \
     END LOOP; END $d$";
 
 /// 操作ごとに宣言した、書いてよい表の集合。
-const RECOVERY: &[&str] = &["recovery_codes", "recovery_code_change_records"];
+/// 復旧コードの再発行・失効は、本人の復旧セッションの失効で `auth_sessions` にも書く（LIFE-28）。
+const RECOVERY: &[&str] = &[
+    "recovery_codes",
+    "recovery_code_change_records",
+    "auth_sessions",
+];
 const REINVITATION: &[&str] = &[
     "reinvitations",
     "credentials",
@@ -136,6 +142,34 @@ async fn count(pool: &PgPool, table: &str) -> i64 {
         .expect("count")
 }
 
+/// 識別番号 `code` のコードを足して本人の復旧セッションを 1 つ始め、有効な件数が 1 増えることを見る。
+async fn recovery_session(pool: &PgPool, principal: u8, code: u8) {
+    let secret = rand_secret();
+    PgRecoveryCodeStore::new(pool.clone())
+        .seed_recovery_code(&present(principal, code, &secret))
+        .await
+        .expect("seed");
+    let session = SessionId::new(rand_secret()).expect("session");
+    let start = RecoveryStart::new(present(principal, code, &secret), session, 61_000, 1_000)
+        .expect("start");
+    let before = live_recovery_sessions(pool).await;
+    PgRecoveryFlowStore::new(pool.clone())
+        .start_recovery(Recorded::new(start, ChangeKind::Issuance))
+        .await
+        .expect("start recovery");
+    assert_eq!(live_recovery_sessions(pool).await, before + 1);
+}
+
+async fn live_recovery_sessions(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM auth_sessions \
+        WHERE scope = 'recovery_passkey_registration' AND revoked_at_ms IS NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("count")
+}
+
 const REJECT_CONSUMED: StoreError = StoreError::Rejected(Rejection::AlreadyConsumed);
 const REJECT_REGISTERED: StoreError = StoreError::Rejected(Rejection::AlreadyRegistered);
 const REJECT_EXPIRED: StoreError = StoreError::Rejected(Rejection::Expired);
@@ -160,6 +194,7 @@ async fn start() -> (fandhe_auth_it_harness::RunningHarness, PgPool) {
     install_recovery_code_schema(&pool).await.expect("schema");
     install_invitation_schema(&pool).await.expect("schema");
     install_session_schema(&pool).await.expect("schema");
+    install_recovery_flow_schema(&pool).await.expect("schema");
     install_principal_schema(&pool).await.expect("schema");
     for ddl in [LOG_TABLE, LOG_FUNCTION, ATTACH_TRIGGERS] {
         sqlx::query(ddl).execute(&pool).await.expect("write log");
@@ -201,6 +236,8 @@ async fn recovery_code_reissue_revokes_old_codes() {
         Ok(None)
     );
 
+    recovery_session(&pool, 1, 7).await;
+
     // 再発行: 旧い 2 本は消費でも所有者の読み取りでも受理されず、新しい 1 本は有効。別の本人は変わらない。
     let r = watched(
         &pool,
@@ -210,6 +247,7 @@ async fn recovery_code_reissue_revokes_old_codes() {
     )
     .await;
     assert_eq!(r, Ok(()));
+    assert_eq!(live_recovery_sessions(&pool).await, 0);
     for (id, s) in [(1u8, &s1), (2, &s2)] {
         assert_eq!(
             store.find_recovery_code_owner(&rid(id), &secret(s)).await,
@@ -259,6 +297,8 @@ async fn recovery_code_reissue_revokes_old_codes() {
     );
     assert_eq!(count(&pool, "recovery_code_change_records").await, before);
 
+    recovery_session(&pool, 2, 8).await;
+
     // 失効だけ: 全部が受理されなくなり、対象が 0 件のときは行も記録も変えない。
     let revoke = || {
         Recorded::new(
@@ -276,6 +316,7 @@ async fn recovery_code_reissue_revokes_old_codes() {
         .await,
         Ok(())
     );
+    assert_eq!(live_recovery_sessions(&pool).await, 0);
     assert_eq!(
         store.find_recovery_code_owner(&rid(5), &secret(&s5)).await,
         Ok(None)

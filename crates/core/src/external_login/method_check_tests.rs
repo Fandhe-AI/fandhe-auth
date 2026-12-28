@@ -240,7 +240,8 @@ fn expected_specific(method: ExternalAuthMethod) -> Specific {
 fn plg41_methods_list_covers_every_variant() {
     let source = include_str!("../plugin_registry.rs");
     let body = source
-        .split_once("pub enum ExternalAuthMethod {")
+        // 1 つの文字列で書くと `make method-add` が enum の定義と数える。
+        .split_once(concat!("pub enum ", "ExternalAuthMethod {"))
         .and_then(|(_, rest)| rest.split_once('}'))
         .map(|(body, _)| body)
         .expect("enum definition");
