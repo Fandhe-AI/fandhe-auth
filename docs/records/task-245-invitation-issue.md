@@ -67,4 +67,9 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 
 ### 走査
 
-- `attempt_gate_scan` の表に `InvitationIssuance::with_role`・`role` の 2 行を足した（194 行から 196 行）。
+- `attempt_gate_scan` の表に `InvitationIssuance::with_role`・`role` の 2 行を足した（`main` の `85baadf7` を取り込んだ版で 195 行から 197 行）。
+
+### 契約テストの表の件数
+
+`t718-items.md` の表の `invitation` を実数（7 表 38 件）に直した。同ファイルの #1725 の追記の「6 表 33 件」は記録した時点の数で、
+この段で `issue_role_cases`（4 件）と、消費の途中の失敗の注入（`issue_cases` の 11 件目）が増えた。
