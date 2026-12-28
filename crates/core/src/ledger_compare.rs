@@ -69,7 +69,7 @@ pub(crate) enum LedgerStopReason {
     LedgerAhead,
     /// 台帳の番号が、DB の番号か前に見た番号より小さい。
     LedgerBehind,
-    /// 適用済みか確かめた番号が、前に見た番号より小さい。
+    /// 適用済みか確かめた番号が、前に見た番号より小さい（適用済みが確かめた番号より小さい形を含む）。
     DbBehind,
     /// 台帳も DB も番号が無い。
     EmptyLedger,
@@ -169,7 +169,8 @@ impl LedgerComparator {
         }
         let first = self.read_ledger(ledger).await?;
         let first_at = clock.now();
-        if confirmed.is_ok_and(|confirmed| first < confirmed) {
+        // 今回読めなくても、前に見た確かめた番号と比べる。
+        if first < self.seen_confirmed {
             return Err(self.stop(LedgerStopReason::LedgerBehind));
         }
         let (mut last, mut last_at) = match first {
@@ -191,6 +192,14 @@ impl LedgerComparator {
         if confirmed.is_err() {
             return Err(self.unreadable(last, last_at));
         }
+        // 確かめる操作は適用済みの番号を追い付かせるので、戻った DB は呼ぶ前にも見る。
+        // この読みは台帳より後なので、`last` より大きいことは正常な並行でも起きる。
+        if let Err(stop) = self.read_applied(application).await {
+            if stop.reason == LedgerStopReason::DbBehind {
+                return Err(stop);
+            }
+            return Err(self.unreadable(last, last_at));
+        }
         for _ in 0..MAX_ATTEMPTS {
             // 渡すのは台帳から読んだ番号だけ。DB の番号を渡すと常に一致する。
             match application.advance_confirmed_ledger_seq(last).await {
@@ -201,7 +210,15 @@ impl LedgerComparator {
                     self.seen_confirmed = self.seen_confirmed.max(Some(last));
                     return Ok(last);
                 }
-                Ok(LedgerSeqMatch::Unmatched { .. }) => {}
+                Ok(LedgerSeqMatch::Unmatched { confirmed }) => {
+                    if confirmed < self.seen_confirmed {
+                        return Err(LedgerStop {
+                            confirmed,
+                            ..self.stop(LedgerStopReason::DbBehind)
+                        });
+                    }
+                    self.seen_confirmed = confirmed;
+                }
             }
             let judged_at = clock.now();
             // 適用は追記の後なので、DB を先に読めば正常時に台帳が小さくは見えない。
@@ -217,6 +234,9 @@ impl LedgerComparator {
                 }
             };
             let reread_at = clock.now();
+            if reread < self.seen_confirmed {
+                return Err(self.stop(LedgerStopReason::LedgerBehind));
+            }
             let Ok(applied) = applied else {
                 self.note_gap(last, last_at);
                 return Err(self.unreadable(reread.unwrap_or(last), reread_at));
@@ -254,7 +274,10 @@ impl LedgerComparator {
         Ok(last)
     }
 
-    /// 適用済みの番号を読む。前に見た番号より小さい（空を含む）と停止。
+    /// 適用済みの番号を読む。前に見た適用済みか確かめた番号より小さい（空を含む）と停止。
+    ///
+    /// 確かめた番号は適用済みを越えず（`AUDB-70`）、どちらも減らないので、先に見た確かめた番号より
+    /// 小さい適用済みは、他の呼び出し元が進めている間でも起きない。
     async fn read_applied<A: LedgerApplicationStore>(
         &mut self,
         application: &A,
@@ -262,7 +285,7 @@ impl LedgerComparator {
         let Ok(applied) = application.applied_ledger_seq().await else {
             return Err(self.stop(LedgerStopReason::Unreadable));
         };
-        if applied < self.seen_applied {
+        if applied < self.seen_applied || applied < self.seen_confirmed {
             return Err(LedgerStop {
                 applied,
                 ..self.stop(LedgerStopReason::DbBehind)
