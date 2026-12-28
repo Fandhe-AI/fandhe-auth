@@ -327,6 +327,8 @@ pub(super) fn reapply_changes_nothing<S: TombstoneLedger + LedgerApplicationStor
         let state = reapply(store, base, &seed, "after the first apply").await?;
         expect_applied(store, &state, &seed, "after the first apply").await?;
         expect_lists(&state, &seed, &seed, "after the first apply")?;
+        went_back += usize::from(state.applied_seq() < reached);
+        reached = state.applied_seq();
 
         for (from, records, ctx) in calls {
             let report = reapply(store, from, records, ctx).await?;
@@ -344,16 +346,17 @@ pub(super) fn reapply_changes_nothing<S: TombstoneLedger + LedgerApplicationStor
             reached = state.applied_seq();
             expect_lists(&state, &seed, &seed, ctx)?;
         }
-        if went_back != 0 {
-            return Err(format!("applied seq went back {went_back} times"));
-        }
-
         try_mark(store, first)
             .await
             .map_err(|_| "applied mark again: refused".to_owned())?;
         expect_number(store, reached, "applied mark again").await?;
         let state = reapply(store, base, &seed, "after the mark again").await?;
         expect_applied(store, &state, &seed, "after the mark again").await?;
-        expect_lists(&state, &seed, &seed, "after the mark again")
+        expect_lists(&state, &seed, &seed, "after the mark again")?;
+        went_back += usize::from(state.applied_seq() < reached);
+        if went_back != 0 {
+            return Err(format!("applied seq went back {went_back} times"));
+        }
+        Ok(())
     })
 }
