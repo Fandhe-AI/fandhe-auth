@@ -1,4 +1,5 @@
-//! URL の最小限の構文検査の共有部品（`dpop::htu`・`client_registry::backchannel_logout`・`provider_profile` が使う）。
+//! URL の最小限の構文検査の共有部品（`dpop::htu`・`client_registry::backchannel_logout`・`provider_profile`・
+//! `external_login` が使う）。
 //! 名前解決も接続もしない（`HOST-7`）。
 //!
 //! `char_ok`・`host_ok`・`percent_encoding_ok`・`port_ok` の写しが client の `url_syntax` にある（`LIB-16`）。
@@ -69,7 +70,7 @@ pub(crate) fn port_ok(s: &str) -> bool {
 
 /// クエリ・フラグメント・userinfo の無い `https` の URL の形（外部ログインの接続の認可の宛先と戻り先）。
 /// userinfo と空のホストは `host_ok`・`port_ok` で落ちる。IPv6 リテラルと末尾のドットのホストは受けない。
-/// 接続の登録の検査が使う。client に写しは無い。
+/// 接続の登録の検査（`connection_check`）と認可要求の URL の照合（`authorization_url`）が使う。client に写しは無い。
 pub(crate) fn https_endpoint_ok(endpoint: &str) -> bool {
     let Some(rest) = endpoint.strip_prefix("https://") else {
         return false;

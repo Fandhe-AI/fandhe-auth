@@ -14,6 +14,7 @@
 )]
 
 use super::ConnectionId;
+use super::authorization_url::MAX_URL_BYTES;
 use super::method_check::{CheckId, CheckItem, CheckStage, method_check_table};
 use crate::outbound_http::{OutboundAllowlist, OutboundRequest};
 use crate::plugin_registry::ExternalAuthMethod;
@@ -21,9 +22,6 @@ use crate::url_syntax;
 
 /// PKCE の必須の方式（`PLG-6`）。
 const PKCE_METHOD: &str = "S256";
-
-/// 認可要求の URL に載せる値の上限。これを単独で超える値は URL の上限に必ず掛かる。
-pub(super) const MAX_URL_VALUE_BYTES: usize = 8192;
 
 /// 拒否の種類。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,10 +108,11 @@ pub(super) fn present(value: &Option<String>) -> Result<&str, ConnectionConfigEr
         .ok_or(ConnectionConfigErrorKind::Unset)
 }
 
-/// 必須で、認可要求の引数に載せられる値（制御文字を含まず、上限以下）。値は直さない。
+/// 必須で、認可要求の引数に載せられる値（制御文字を含まず、URL 全体の上限 [`MAX_URL_BYTES`] 以下）。値は直さない。
+/// 単独で URL の上限を超える値は、URL の照合で必ず落ちる。
 pub(super) fn url_value(value: &Option<String>) -> Result<&str, ConnectionConfigErrorKind> {
     let value = present(value)?;
-    if value.len() > MAX_URL_VALUE_BYTES || value.chars().any(char::is_control) {
+    if value.len() > MAX_URL_BYTES || value.chars().any(char::is_control) {
         Err(ConnectionConfigErrorKind::NotAllowed)
     } else {
         Ok(value)
