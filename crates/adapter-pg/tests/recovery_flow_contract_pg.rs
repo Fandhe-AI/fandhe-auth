@@ -466,7 +466,7 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
             eprintln!("case {} failed: {f}", o.id());
         }
     }
-    assert_eq!((report.executed(), report.failed()), (9, 0));
+    assert_eq!((report.executed(), report.failed()), (11, 0));
 
     // 全ケースの後に、旧い passkey を消したのに有効な passkey が無い本人が残っていない。
     let locked: i64 = sqlx::query_scalar(LOCKED_OUT)

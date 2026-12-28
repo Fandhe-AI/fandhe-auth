@@ -548,7 +548,7 @@ fn life_28_recovery_start_race() {
 #[test]
 fn life_28_recovery_reissue_revokes_sessions() {
     let table = recovery_flow::reissue_revocation_cases();
-    assert_eq!(table.len(), 9);
+    assert_eq!(table.len(), 11);
     run_table(table);
 }
 

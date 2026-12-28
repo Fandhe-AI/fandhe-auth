@@ -21,7 +21,7 @@ const CONTENDED_CASES: [u8; 2] = [0xDE, 0xCA];
 pub(super) const RETRYABLE_STARTS: usize = 63;
 
 /// 1 回だけ `Pending` を返し、同時に流しているほかの操作へ順番を譲る。
-async fn yield_once() {
+pub(super) async fn yield_once() {
     let mut yielded = false;
     std::future::poll_fn(|cx| {
         if yielded {
@@ -517,13 +517,21 @@ impl RecoveryCodeStore for Fake {
     ) -> Result<(), StoreError> {
         let (change, _) = revocation.into_parts();
         let key = change.principal().as_bytes();
+        let mut dropped_first = false;
+        if self.mode == Mode::SessionsFirstUnlockedRevoke {
+            if let Some(c) = self.state.lock().expect("lock").get_mut(key) {
+                dropped_first = !c.sessions.is_empty();
+                c.sessions.clear();
+            }
+            yield_once().await;
+        }
         let mut all = self.state.lock().expect("lock");
         if self.mode == Mode::RevokeAllPrincipalsOnRevoke {
             all.values_mut().for_each(|c| c.sessions.clear());
         }
         let c = all.entry(key.to_vec()).or_default();
         let had_codes = c.unused > 0;
-        let had_sessions = !c.sessions.is_empty();
+        let had_sessions = dropped_first || !c.sessions.is_empty();
         c.revoked += c.unused;
         c.unused = 0;
         let unused = std::mem::take(&mut c.unused_ids);
@@ -533,7 +541,7 @@ impl RecoveryCodeStore for Fake {
         c.revoked_digests.extend(revoked);
         c.code_digests = used;
         match self.mode {
-            Mode::KeepRecoveryOnRevoke => {}
+            Mode::KeepRecoveryOnRevoke | Mode::SessionsFirstUnlockedRevoke => {}
             Mode::KeepRecoveryWithoutCodesOnRevoke if !had_codes => {}
             Mode::RevokeOneRecoveryOnRevoke => {
                 c.sessions.pop();

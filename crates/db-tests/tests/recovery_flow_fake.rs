@@ -4,10 +4,10 @@
 //! 陰性対照は、各段を別々の確定にする・戻さない・注入が効かない・使ったコードが戻る・コードを使い切る・期限を見ない実装が不合格になること。
 
 use fandhe_auth_core::db_contract::{
-    AuthenticatedSession, PresentedSession, PrincipalId, PrincipalSessionSummary, Recorded,
-    RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection, SessionAuthentication,
-    SessionId, SessionOriginRevocation, SessionReauthentication, SessionRevocation, SessionScope,
-    SessionScopeAssignment, SessionStore, StoreError,
+    AuthenticatedSession, ChangeKind, PresentedSession, PrincipalId, PrincipalSessionSummary,
+    Recorded, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
+    SessionAuthentication, SessionId, SessionOriginRevocation, SessionReauthentication,
+    SessionRevocation, SessionScope, SessionScopeAssignment, SessionStore, StoreError,
 };
 use fandhe_auth_db_tests::contract;
 use fandhe_auth_db_tests::contract::recovery_flow::{
@@ -165,6 +165,10 @@ enum Mode {
     RevokeStandardOnRevoke,
     /// コードの失効が全ての本人の復旧セッションを失効させる。
     RevokeAllPrincipalsOnRevoke,
+    /// 本人を直列化せず、復旧セッションの失効をコードの失効より先に確定する。止められないと申告する。
+    SessionsFirstUnlockedRevoke,
+    /// 同じ欠けを復旧の完了に持つ。止められないと申告する。
+    SessionsFirstUnlockedComplete,
 }
 
 /// 値を持たず、同じ値の比較だけに使う（秘密値を保持しない）。
@@ -218,6 +222,45 @@ impl Fake {
             retryable_starts: AtomicUsize::new(recovery_flow_start_side::RETRYABLE_STARTS),
             reissue_refused: AtomicBool::new(false),
         }
+    }
+
+    /// 欠陥の模擬では、他の復旧セッションを先に失効させて順番を譲り、その間に始まったものを残す。
+    async fn complete_call(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+    ) -> Result<(), StoreError> {
+        if self.mode != Mode::SessionsFirstUnlockedComplete {
+            return self.complete(completion, None);
+        }
+        let (c, _) = completion.into_parts();
+        let key = c.credential().principal().as_bytes().to_vec();
+        let own = digest(c.session().expose());
+        if let Some(x) = self.state.lock().expect("lock").get_mut(&key)
+            && x.sessions.iter().any(|(d, _)| *d == own)
+        {
+            x.sessions.retain(|(d, _)| *d == own);
+        }
+        recovery_flow_start_side::yield_once().await;
+        let late: Vec<_> = self
+            .state
+            .lock()
+            .expect("lock")
+            .get(&key)
+            .map(|x| {
+                x.sessions
+                    .iter()
+                    .copied()
+                    .filter(|(d, _)| *d != own)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let done = self.complete(Recorded::new(c, ChangeKind::Revocation), None);
+        if done.is_ok()
+            && let Some(x) = self.state.lock().expect("lock").get_mut(&key)
+        {
+            x.sessions.extend(late);
+        }
+        done
     }
 
     fn complete(
@@ -432,7 +475,7 @@ impl RecoveryFlowStore for Fake {
         &self,
         completion: Recorded<RecoveryCompletion>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        std::future::ready(self.complete(completion, None))
+        self.complete_call(completion)
     }
 }
 
@@ -735,7 +778,7 @@ fn revocation_table(mode: Mode) -> TableRun {
         mode,
         contract::recovery_flow::reissue_revocation_cases::<Fake>,
     );
-    assert_eq!(r.executed(), 9, "0 件や欠けを合格と読まない（AUDB-6）");
+    assert_eq!(r.executed(), 11, "0 件や欠けを合格と読まない（AUDB-6）");
     r
 }
 
@@ -748,6 +791,8 @@ const REJECTED_KEEPS: &str = "LIFE-28/reissue-rejected-keeps-recovery-sessions";
 const INTERRUPTED_KEEPS: &str = "LIFE-28/reissue-interrupted-keeps-recovery-sessions";
 const DURING_START: &str = "LIFE-28/reissue-during-start";
 const COMPLETE_DURING: &str = "AUDB-54/complete-during-other-start";
+const REVOKE_CONCURRENT: &str = "LIFE-28/revoke-concurrent-starts";
+const COMPLETE_CONCURRENT: &str = "AUDB-54/complete-concurrent-starts";
 
 #[test]
 fn correct_stores_pass_the_revocation_table() {
@@ -842,6 +887,19 @@ fn wrong_recovery_revocations_on_reissue_are_detected() {
     ] {
         let r = revocation_table(mode);
         assert!(why(&r, id).contains(reason), "{id}: {}", why(&r, id));
+    }
+}
+
+/// 止められないと申告して順に流す口では、直列化の欠けは同時に流すケースだけが落とす。
+#[test]
+fn unserialized_operations_behind_a_false_declaration_are_detected() {
+    for (mode, id) in [
+        (Mode::SessionsFirstUnlockedRevoke, REVOKE_CONCURRENT),
+        (Mode::SessionsFirstUnlockedComplete, COMPLETE_CONCURRENT),
+    ] {
+        let r = revocation_table(mode);
+        assert_eq!(failed_ids(&r), vec![id], "{}", why(&r, id));
+        assert!(why(&r, id).contains("recovery_session_survived"));
     }
 }
 

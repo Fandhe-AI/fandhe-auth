@@ -33,8 +33,8 @@ const CASE_INTERLEAVED_START: u8 = 0xEE;
 const CASE_HELD_REISSUE: u8 = 0xEF;
 const CASE_HELD_START: u8 = 0xF6;
 /// 再発行と並べる開始の本数と試行の回数（試験の値で要件の値ではない。AUDB-23）。
-const STARTS: usize = 63;
-const ROUNDS: usize = 10;
+pub(super) const STARTS: usize = 63;
+pub(super) const ROUNDS: usize = 10;
 const RACE_AT: i64 = NOW + 10;
 
 /// 開始の条件の確認の後・書き込みの前に、別の契約の操作を挟む口（試験専用。仮称）。実装の義務は
@@ -238,7 +238,7 @@ enum Raced {
     Reissue(Result<(), StoreError>, Vec<Result<(), StoreError>>),
 }
 
-fn rejected(r: &Result<(), StoreError>) -> bool {
+pub(super) fn rejected(r: &Result<(), StoreError>) -> bool {
     matches!(r, Err(StoreError::Rejected(_)))
 }
 
@@ -491,7 +491,7 @@ async fn retried<S: RecoveryFlowStore>(
 }
 
 /// [`retried`] と同じで、渡した値の復旧セッションを始める。
-async fn retried_in<S: RecoveryFlowStore>(
+pub(super) async fn retried_in<S: RecoveryFlowStore>(
     store: &S,
     p: &Prepared,
     code: usize,

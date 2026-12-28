@@ -5,6 +5,8 @@
 //! 表・口・ケースの名前は仮称で、人の確認待ち。失敗の理由は段の名前と項目名だけ（`SECR-23`〜27）。
 //! 合格は組込み先の合格にも行の確定にも数えない（`ACPT-7`）。
 
+mod concurrent;
+
 use super::held::{self, Hold};
 use super::start_race::{Prepared, reissued};
 use super::{
@@ -16,9 +18,10 @@ use crate::contract::acting_change::InterleavedOperation;
 use crate::contract::save_retrying;
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
-    ActingSessionCondition, AuthenticatedSession, ChangeKind, NewRecoveryCode, Recorded,
-    RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation, RecoveryCodeStore,
-    RecoveryFlowStore, RecoveryStart, Rejection, SessionId, SessionScope, SessionStore, StoreError,
+    ActingSessionCondition, AuthenticatedSession, ChangeKind, NewRecoveryCode,
+    PresentedRecoveryCode, Recorded, RecoveryCodeId, RecoveryCodeReissue, RecoveryCodeRevocation,
+    RecoveryCodeStore, RecoveryFlowStore, RecoveryStart, Rejection, SessionId, SessionScope,
+    SessionStore, StoreError,
 };
 use std::future::Future;
 
@@ -80,6 +83,8 @@ pub trait RecoveryFlowReissueControl: Send + Sync {
     ///   [`HeldOrder::Sequential`](super::HeldOrder::Sequential) を返す。
     /// - 止めるときは、`operation` を始める時点で開始は未確定で、その読み取りに開始の書き込みが見えず、
     ///   開始の確定を待たない。
+    /// - 読み取りが未確定の書き込みを待つ保存先（ロックで直列化する SERIALIZABLE など）は、この表の対象外。
+    ///   申告を `false` にもできない。
     /// - 開始と `operation` の結果は、`Retryable` を含めてそのまま返す。`Retryable` を返す側は何も書かない。
     /// - 止められない・進められないときは外側の `Err`。
     fn start_recovery_held_before_commit<'a>(
@@ -90,7 +95,8 @@ pub trait RecoveryFlowReissueControl: Send + Sync {
 }
 
 /// 再発行・失効・完了と復旧セッションの失効のケース表。[5]〜[8] はコードの失効だけの操作。[0] 失効させる対象と変えない対象、[1] 拒否では何も変えない、
-/// [2] 途中の失敗では何も変えない、[3] 確定の直前で止めた開始と再発行、[4] 開始と同時の完了。
+/// [2] 途中の失敗では何も変えない、[3] 確定の直前で止めた開始と再発行、[4] 開始と同時の完了、
+/// [9]・[10] 止める口を使わない同時の流し（コードの失効・完了）。
 pub fn reissue_revocation_cases<
     S: RecoveryFlowStore
         + RecoveryFlowSeed
@@ -136,6 +142,14 @@ pub fn reissue_revocation_cases<
         Case {
             id: "LIFE-28/revoke-during-start",
             run: during_start::<S, true>,
+        },
+        Case {
+            id: "LIFE-28/revoke-concurrent-starts",
+            run: concurrent::concurrent_starts::<S, true>,
+        },
+        Case {
+            id: "AUDB-54/complete-concurrent-starts",
+            run: concurrent::concurrent_starts::<S, false>,
         },
     ]
 }
@@ -264,7 +278,15 @@ where
         .seed_recovery_flow(RecoverySeedPlan {
             principal: p.fx.principal().ok_or("principal")?,
             credentials: Vec::new(),
-            codes: Vec::new(),
+            // 開始に使わないコードを 1 本残し、失効させる対象を持たせる。
+            codes: vec![
+                PresentedRecoveryCode::new(
+                    p.fx.principal().ok_or("principal")?,
+                    RecoveryCodeId::new(p.fx.id(3, OLD_CODES as u8)).ok_or("code id")?,
+                    runtime_secret(case, 0, 0xB0),
+                )
+                .ok_or("code")?,
+            ],
             other_session: second.clone(),
             other_client: p.fx.id(5, 1),
         })
@@ -278,7 +300,10 @@ where
     let first = begin(store, &p, 0, 0x60, EXPIRES, label).await?;
     let sibling = begin(store, &p, 1, 0x61, EXPIRES, label).await?;
     let before = p.observe(store, label).await?;
-    if before.active_recovery_sessions != 3 || before.active_other_sessions != 2 {
+    if before.active_recovery_sessions != 3
+        || before.active_other_sessions != 2
+        || before.unused_codes == 0
+    {
         return Err(format!("{label}: precondition not met"));
     }
 
