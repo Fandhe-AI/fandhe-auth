@@ -95,3 +95,23 @@ spec は固定先の submodule に上の 2 決定が無いため、spec repo の
 - member の再招待は `TASK-263`。HTTP・実際の DB・画面（`IRUI-21`）は対象外。
 - 認可・保存先・乱数は模擬で、`LIFE-6` を満たした・確定にしたという記録ではない（`ACPT-7`）。
 - 発行の入口は crate 内のままで、#8169 が閉じるまで公開・本番へ結線しない条件は変わらない。
+
+## 5/8（#1728）: 招待の消費と再使用の負の試験
+
+試験は `invitation/tests/finish_count_tests/issued_reuse_tests.rs`。`TASK-247` 4/8 の再使用の件数の試験は保存先へ直接置いた招待で数えており、この段は発行の入口 `issue_and_store_invitation` が返した値で「発行 → 開始 → 完了 → 再使用」を 1 つの模擬の保存先に通す。本番のコード・契約の trait・公開 API は変えていない。spec は spec repo の `ed426b7` の `LIFE-7` の行を読んだ。行のステータスは変えない（`ACPT-7`）。
+
+| 流したもの | 件数 | 結果 |
+| --- | --- | --- |
+| 使用前の開始・完了（陽性対照） | 各 100 | 成功 100 |
+| 使用した後の新しい開始（`LIFE-7` の操作 (1)） | 100 | 成功 0（拒否は 1 種類。行は増えない） |
+| 使用前に開いた別の state の開始の判定（陽性対照） | 100 | 成功 100 |
+| その state からの完了（`LIFE-7` の操作 (2)） | 100 | 成功 0（本人は 1 つ目の 100 人のまま） |
+| 陰性対照: 消費を記録しない保存先（`AUDB-6`） | 各 100 | 再開始 100・別の state の完了 100・本人 200 人 |
+
+- **一度だけの消費の同時性は契約テスト側が持つ**（`AUDB-15`）。`db-tests` の `contract/invitation.rs` の `ADB-6/concurrent`・`AUDB-53/concurrent`、`contract/invitation/issue.rs` の `LIFE-7/issue-then-redeem`、複数プロセスは `contract/consume_once.rs`（`TASK-593`）。上の試験は逐次の再使用だけを見る。`finish_count_tests` の 16 並列は〔モック〕で、この代わりにならない。
+- 空振りの確認（コミットしない一時の変更）: 使用済みの招待を開始の判定で通すと操作 (1) の試験が落ち、完了の「消費済み」の写しを別の種類に変えると操作 (2) の試験が落ちた。
+- 結果: `cargo test -p fandhe-auth-core --lib --locked finish_count_tests` は 14 件成功・失敗 0。置き場の走査の試験 4 本・`make lint`・`make build`・`make check`・`make secret-scan` は終了コード 0。`cargo test --workspace --locked --no-fail-fast` は成功 7,693・失敗 0・除外 394。その前の `make test` では、負荷の高い状態で `minimal-host` の時間に依存する試験 1 件（`a_heartbeat_without_a_successful_result_is_detected`。この段の変更の外）が落ち、単独の再実行と上の全体の再実行では通った。
+- 残り: 期限の境界は #1729、期限前の陽性対照は #1730、平文の走査（操作 (3)）は #1731。HTTP・実際の DB・ブラウザは対象外。役割は消費の判定に関わらず、模擬の保存先は役割を持たないので、`Member` だけで流した。
+- 模擬の保存先は、操作中のセッションの条件と連絡先の重複を見ない。合格を充足・確定に数えない（`ACPT-7`）。
+- 発行の入口は crate 内のままで、#8169 が閉じるまで公開・本番へ結線しない条件は変わらない。
+- 申し送り（この PR では直さない。決めるのは利用者）: `LIFE-7` の 2026-10-30 の追記は、組込み先の保存先も同じ件数の契約テストに合格すると読める。今の契約テストで逐次の再照会を見る `LIFE-4/find-after-redeem` は 10 試行（`FLOW_ATTEMPTS`）である。
