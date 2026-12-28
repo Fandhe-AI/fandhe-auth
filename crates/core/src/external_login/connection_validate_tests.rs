@@ -23,6 +23,8 @@ const TOKEN: &str = "https://idp.example/token";
 const AUTHORIZATION: &str = "https://idp.example/authorize";
 const USERINFO: &str = "https://api.example/userinfo";
 const OWN: &[&str] = &["https://auth.example"];
+const REDIRECT: &str = "https://rp.example/callback";
+const NAMESPACE: &str = "https://api.example";
 
 fn cid(value: &str) -> ConnectionId {
     ConnectionId::new(value).unwrap()
@@ -60,6 +62,8 @@ fn oidc_parts() -> OidcConnectionConfig {
         token_endpoint: Some(TOKEN.to_owned()),
         code_challenge_methods: vec!["S256".to_owned()],
         client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
+        authorization_endpoint: Some(AUTHORIZATION.to_owned()),
+        redirect_uri: Some(REDIRECT.to_owned()),
     }
 }
 
@@ -72,6 +76,8 @@ fn oauth_parts() -> OAuthConnectionConfig {
         code_challenge_methods: vec!["S256".to_owned()],
         subject_source: Some(SubjectSource::OauthStableId),
         client_secret_method: Some(ClientSecretMethod::ClientSecretPost),
+        redirect_uri: Some(REDIRECT.to_owned()),
+        identity_namespace: Some(NAMESPACE.to_owned()),
     }
 }
 
@@ -108,11 +114,12 @@ pub(super) fn oidc(conn: &str) -> ConnectionConfig {
 }
 
 fn oauth(conn: &str) -> ConnectionConfig {
+    oauth_with(conn, oauth_parts())
+}
+
+fn oauth_with(conn: &str, config: OAuthConnectionConfig) -> ConnectionConfig {
     let allowlist = allow(conn, &[AUTHORIZATION, TOKEN, USERINFO]);
-    let method = MethodConfig::OAuth {
-        config: oauth_parts(),
-        allowlist,
-    };
+    let method = MethodConfig::OAuth { config, allowlist };
     connection(conn, "p-oauth", method)
 }
 
@@ -395,4 +402,21 @@ fn secr23_debug_and_errors_hold_no_value() {
     let mut c = oidc(MARK);
     c.plugin_id = pid(MARK);
     assert!(!format!("{:?}", run(c).unwrap_err()).contains(MARK));
+}
+
+/// 名前空間だけを差し替えた OAuth 2.0 の接続。
+fn oauth_named(conn: &str, namespace: &str) -> ConnectionConfig {
+    let mut parts = oauth_parts();
+    parts.identity_namespace = Some(namespace.to_owned());
+    oauth_with(conn, parts)
+}
+
+#[test]
+fn plg29_oauth_namespace_equal_to_own_issuer_is_rejected() {
+    let expected = error(CheckId::SelfIssuerCollision, Kind::NotAllowed);
+    for name in [OWN[0], "https://AUTH.example/", " https://auth.example:443"] {
+        let got = run(oauth_named("conn-b", name)).unwrap_err();
+        assert_eq!(got, expected, "{name:?}");
+    }
+    assert!(run(oauth_named("conn-b", "https://auth.example.test")).is_ok());
 }

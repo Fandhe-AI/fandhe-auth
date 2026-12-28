@@ -7,6 +7,7 @@
 //! 引き継ぐ再認証の値の入れ替えの後の refresh と発行済みトークンの表は [`session_renewal`]（SESS-12。TASK-219 3/8）。
 //! セッションの失効の前後で発行物を比べる表は [`session_revoked_tokens`]（SESS-30。TASK-232 1/4・2/4・3/4）。
 //! 持ち主が通常のスコープでない系列の回転の拒否は [`session_scope`]（LIFE-29。TASK-232 残り）。
+//! 認可コードの交換で始まる系列の表は [`exchange_lineage`]（AUDB-10・AUDB-18。TASK-594）。
 
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
@@ -18,6 +19,7 @@ use std::future::Future;
 
 pub mod agent_reuse;
 pub mod concurrent;
+pub mod exchange_lineage;
 pub mod session_renewal;
 pub mod session_revoked_tokens;
 pub mod session_scope;

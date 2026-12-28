@@ -86,7 +86,9 @@ mod tests {
         ReinvitationRedemption,
     };
     use crate::external_assertion::ExternalAssertion;
-    use crate::external_login::evidence_match_tests::{CONN, ISSUER, with_matched};
+    use crate::external_login::evidence_match_tests::{
+        CONN, ISSUER, with_matched, with_oauth_matched,
+    };
     use crate::host_authorizer::{Decision, HostAuthorized};
     use crate::recovery_code_redeem::{
         RecoveryConfirmationAccepted, RecoveryRequestId, VerifiedRecoveryCode,
@@ -195,7 +197,14 @@ mod tests {
         }
     }
 
-    // OAuth 2.0 と SAML の印は作れないので、全種別の写しは組み立ての側で見る。
+    #[test]
+    fn plg_43_oauth_mark_yields_the_oauth_evidence_kind() {
+        let result = with_oauth_matched(SUBJECT, |matched| AcceptedLogin::new(matched, None));
+        assert_eq!(result.evidence().kind(), EvidenceKind::OAuth);
+        assert!(result.evidence().verified().is_none());
+    }
+
+    // SAML の印は作れないので、全種別の写しは組み立ての側で見る。
     #[test]
     fn plg_18_linked_principal_and_evidence_are_kept() {
         for kind in KINDS {

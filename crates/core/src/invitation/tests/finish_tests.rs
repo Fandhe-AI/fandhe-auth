@@ -87,8 +87,13 @@ impl OpenedStart {
 
     /// 同じ招待で、結び付けだけが別の開始。state の ID は呼び出し側が入れる。
     pub(super) fn another_with_same_invitation(&self) -> Self {
+        Self::with_invitation(SecretString::new(self.invitation.expose()))
+    }
+
+    /// 渡された招待の値での開始。ほかは `new` と同じ。
+    pub(super) fn with_invitation(invitation: SecretString) -> Self {
         Self {
-            invitation: SecretString::new(self.invitation.expose()),
+            invitation,
             ..Self::new()
         }
     }
