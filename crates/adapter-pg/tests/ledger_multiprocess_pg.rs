@@ -34,6 +34,13 @@ const PER_PROCESS: u32 = 500;
 const UNLIMITED: u32 = 100_000;
 /// 写しと停止の前に待つ、各側の応答の件数。
 const WARM_UP: usize = 50;
+/// 停止なしで、走らせたまま写しを取る最後の時点の各側の応答の件数。
+const LAST_RUNNING: usize = 150;
+/// 停止なしで、各側が合図まで後の追記を出さずに待つ件数。
+const PAUSE_AT: u32 = 250;
+// 合図の前に待つ応答の件数は届き、合図の後に出す追記が残る。
+const _: () = assert!(LAST_RUNNING <= PAUSE_AT as usize && PAUSE_AT < PER_PROCESS);
+const _: () = assert!(CONNECTIONS_PER_PROCESS < PAUSE_AT as usize);
 /// 停止の後始末の後に、生き残る側がさらに得る応答の件数。
 const AFTER_STOP: usize = 50;
 // 接続数より多ければ、後始末の後に始めて終えた追記が必ず含まれる。
@@ -89,9 +96,18 @@ impl Parent {
     }
 
     /// 2 つの子を起動し、両方の接続がそろってから開始する。`stopped` は 2 つ目を止める側にする。
-    fn start_children(&self, run: u32, limit: u32, stopped: bool) -> Vec<LedgerChild> {
+    fn start_children(
+        &self,
+        run: u32,
+        limit: u32,
+        stopped: bool,
+        pause_at: u32,
+    ) -> Vec<LedgerChild> {
         let mut children: Vec<LedgerChild> = (0..PROCESSES)
-            .map(|i| spawn_child(CHILD_NAME, &self.ep, i, run, limit, stopped && i == 1))
+            .map(|i| {
+                let stopped = stopped && i == 1;
+                spawn_child(CHILD_NAME, &self.ep, i, run, limit, stopped, pause_at)
+            })
             .collect();
         children.iter().for_each(LedgerChild::wait_ready);
         children.iter_mut().for_each(LedgerChild::go);
@@ -127,13 +143,18 @@ async fn concurrent_appends_from_two_processes_keep_seqs_unique() {
     let (_running, parent) = start().await;
     let base = parent.last().await;
     let run = 1;
-    let mut children = parent.start_children(run, PER_PROCESS, false);
+    let mut children = parent.start_children(run, PER_PROCESS, false, PAUSE_AT);
     let mut snapshots = Vec::new();
-    // 早い写しほど最後の記録より前になりやすい。
-    for acked in [1, WARM_UP, 150] {
+    // 走らせたままの写しは、追記と読みが重なる形を見る。取る時点は実行ごとに違う。
+    for acked in [1, WARM_UP, LAST_RUNNING] {
         children.iter().for_each(|c| c.wait_acked(acked));
         snapshots.push(parent.read(base).await);
     }
+    // 両側が待つ間の写しは、必ず最後の記録より前になる（待たせた追記は、写しの後に採番される）。
+    let paused = usize::try_from(PAUSE_AT).expect("pause");
+    children.iter().for_each(|c| c.wait_acked(paused));
+    snapshots.push(parent.read(base).await);
+    children.iter_mut().for_each(LedgerChild::resume);
     let limit = usize::try_from(PER_PROCESS).expect("limit");
     children.iter().for_each(|c| c.wait_acked(limit));
     let processes: Vec<_> = children.iter_mut().map(LedgerChild::finish).collect();
@@ -158,7 +179,8 @@ enum Cleanup {
 /// 1 回の試行。`stop` が `None` なら負荷の途中でそのまま SIGKILL する。
 async fn trial(parent: &Parent, run: u32, stop: Option<(&str, Cleanup)>) {
     let base = parent.last().await;
-    let mut children = parent.start_children(run, UNLIMITED, true);
+    // 停止ありは追記を待たせない。
+    let mut children = parent.start_children(run, UNLIMITED, true, UNLIMITED);
     children.iter().for_each(|c| c.wait_acked(WARM_UP));
     let mut snapshots = vec![parent.read(base).await];
     // 止める lock は、点を有効にする前に専用の接続で取る。

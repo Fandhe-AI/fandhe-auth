@@ -5,6 +5,7 @@
 //! 止める仕組みは試験の DDL（trigger と advisory lock）だけで、本番の経路に切り替えの口を作らない（DPOL-30〜32）。
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::num::NonZeroU32;
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,7 +13,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use fandhe_auth_adapter_pg::PgTombstoneLedger;
-use fandhe_auth_core::db_contract::LedgerSeq;
+use fandhe_auth_core::db_contract::{
+    LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
+};
 use fandhe_auth_db_tests::contract::consume_once::CONNECTIONS_PER_PROCESS;
 use fandhe_auth_db_tests::contract::tombstone_ledger::race::{
     AppendEvent, ProcessAppends, run_appenders,
@@ -23,7 +26,7 @@ use fandhe_auth_secret::SecretString;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgConnection, PgPool};
 
-use super::outbox_proc::{WAIT_LIMIT, connect_options, hex, unhex, wait_for};
+use super::outbox_proc::{WAIT_LIMIT, connect_options, hex, pause, unhex, wait_for};
 
 /// 生き残る側と、途中で止める側の接続の `application_name`。trigger は後者だけを止める。
 pub const SURVIVOR_APP: &str = "it-ledger-survivor";
@@ -51,10 +54,42 @@ const STOP_TRIGGERS: [&str; 3] = [
 
 // ---------------------------------------------------------------- 子プロセス側
 
+/// `pause_at` 番目以降の追記を、合図が来るまで保存先へ出さずに待たせる包み。
+///
+/// 待つのは追記の文を出す前なので、行の lock を持たず、他方のプロセスを妨げない。
+struct Gated {
+    inner: PgTombstoneLedger,
+    pause_at: u32,
+    resumed: Arc<AtomicBool>,
+}
+
+impl TombstoneLedger for Gated {
+    async fn append_ledger_entry(&self, entry: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        // `planned_entry` の `at_ms` は追記の index で、やり直しでも変わらない。
+        while entry.at_ms() >= i64::from(self.pause_at) && !self.resumed.load(Ordering::SeqCst) {
+            pause(10).await;
+        }
+        self.inner.append_ledger_entry(entry).await
+    }
+
+    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        self.inner.last_ledger_seq().await
+    }
+
+    async fn read_ledger_records_after(
+        &self,
+        after: Option<LedgerSeq>,
+        limit: NonZeroU32,
+    ) -> Result<Vec<LedgerRecord>, StoreError> {
+        self.inner.read_ledger_records_after(after, limit).await
+    }
+}
+
 /// 子の入口の本体。argv に `child_name` があるときだけ動く。
 ///
-/// stdin の 1 行目は `host port user dbname password instance run limit stopped`（文字列は hex）。
-/// 接続を開き切って `ready` を出し、`go` の行で追記を始める。stdin が閉じたら新しい追記をやめ、`done` を出す。
+/// stdin の 1 行目は `host port user dbname password instance run limit stopped pause_at`（文字列は hex）。
+/// 接続を開き切って `ready` を出し、`go` の行で追記を始める。`pause_at` 番目以降の追記は `resume` の行まで待つ。
+/// stdin が閉じたら新しい追記をやめ、`done` を出す。
 pub fn run_ledger_child(child_name: &str) {
     if !std::env::args().any(|a| a == child_name) {
         return;
@@ -66,7 +101,7 @@ pub fn run_ledger_child(child_name: &str) {
     // SECR-10: パスワードの hex を含む行は検証の前に包む。
     let line = SecretString::new(raw);
     let f: Vec<&str> = line.expose().split_whitespace().collect();
-    assert_eq!(f.len(), 9, "child config");
+    assert_eq!(f.len(), 10, "child config");
     let text = |i: usize| String::from_utf8(unhex(f[i]).expect("hex")).expect("utf8");
     let (host, user, dbname) = (text(0), text(2), text(3));
     let password = SecretString::new(text(4));
@@ -79,6 +114,7 @@ pub fn run_ledger_child(child_name: &str) {
     } else {
         SURVIVOR_APP
     };
+    let pause_at: u32 = f[9].parse().expect("pause_at");
     drop(f);
     drop(line);
     let opts = connect_options(&host, port, &user, &dbname, &password).application_name(app);
@@ -107,12 +143,23 @@ pub fn run_ledger_child(child_name: &str) {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let closed = Arc::clone(&stop);
+        let resumed = Arc::new(AtomicBool::new(false));
+        let opened = Arc::clone(&resumed);
         std::thread::spawn(move || {
-            let mut sink = Vec::new();
-            let _ = std::io::stdin().lock().read_to_end(&mut sink);
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if line == "resume" {
+                    opened.store(true, Ordering::SeqCst);
+                }
+            }
+            // 閉じたら止める。待たせた追記も放して、子が終われるようにする。
             closed.store(true, Ordering::SeqCst);
+            opened.store(true, Ordering::SeqCst);
         });
-        let store = PgTombstoneLedger::new(pool.clone());
+        let store = Gated {
+            inner: PgTombstoneLedger::new(pool.clone()),
+            pause_at,
+            resumed,
+        };
         run_appenders(
             &[&store],
             CONNECTIONS_PER_PROCESS,
@@ -211,7 +258,7 @@ fn read_events(out: impl Read, state: &Mutex<ChildState>) {
 
 /// 子を起動し直して設定を送る。シェルを通さず、引数は配列で渡す。
 ///
-/// `stopped` は途中で止める側（[`STOPPED_APP`] で接続する）。
+/// `stopped` は途中で止める側（[`STOPPED_APP`] で接続する）。`pause_at` は [`LedgerChild::resume`] まで待たせる最初の追記。
 pub fn spawn_child(
     child_name: &str,
     ep: &DatabaseEndpoint,
@@ -219,6 +266,7 @@ pub fn spawn_child(
     run: u32,
     limit: u32,
     stopped: bool,
+    pause_at: u32,
 ) -> LedgerChild {
     let exe = std::env::current_exe().expect("current exe");
     let mut child = Command::new(exe)
@@ -240,7 +288,7 @@ pub fn spawn_child(
     // SECR-10: パスワードの hex も設定の行も生成直後に包み、送信の直後に破棄する。
     let pw_hex = SecretString::new(hex(ep.password.expose().as_bytes()));
     let cfg = SecretString::new(format!(
-        "{} {} {} {} {} {instance} {run} {limit} {}\n",
+        "{} {} {} {} {} {instance} {run} {limit} {} {pause_at}\n",
         hex(ep.host.as_bytes()),
         ep.port,
         hex(ep.user.as_bytes()),
@@ -286,9 +334,18 @@ impl LedgerChild {
     }
 
     pub fn go(&mut self) {
+        self.send("go\n");
+    }
+
+    /// 待たせた追記を放す。
+    pub fn resume(&mut self) {
+        self.send("resume\n");
+    }
+
+    fn send(&mut self, line: &str) {
         let stdin = self.stdin.as_mut().expect("stdin open");
-        stdin.write_all(b"go\n").expect("send go");
-        stdin.flush().expect("flush go");
+        stdin.write_all(line.as_bytes()).expect("send line");
+        stdin.flush().expect("flush line");
     }
 
     /// 応答が `n` 件以上になるまで待つ。

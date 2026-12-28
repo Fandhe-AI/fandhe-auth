@@ -68,11 +68,14 @@
 - `release` と `terminate` の後始末は親が代わりに行う模擬で、親が何もしない確かめは「止める点なし」の試行だけである。
 - 陽性・陰性は `ledger_race_fake.rs`（モック。CI で流れる）。番号が減る実装と、書き手ごとに番号の区画を取る実装（`late_records` だけで落ちる）を含む。
 
-2026-12-27 に `cargo test -p fandhe-auth-adapter-pg --test ledger_multiprocess_pg --locked -- --ignored --nocapture` を手元の Docker で 5 回流し、5 回とも通った。
+停止なしの写しは 4 時点で取る。先の 3 時点（応答 1・50・150 件の後）は子を走らせたままで、4 時点目は両側が 250 件で次の追記を待つ間に取り、その後に残りを流す。走らせたままの写しだけでは、3 回とも追記の完了の後になって `early_snapshots` が 0 で落ちる実行があった（Review の指摘）。待ちは試験の子の側の包みで、追記の文を出す前に置くので行のロックを持たない。判定の条件は変えていない（`AUDB-6`）。
 
-- 停止なしは写しを 3 時点で取り、記録 1,000 件、`early_snapshots` は 1〜3。停止ありは 7 形 × 2 試行で、`resumed` は 55〜133。
-- `not_increasing` と `late_records` は全試行で 0 件。
-- 限界: 重なりと写しの時点は確率的で、同じホストのコンテナ、候補は PostgreSQL の台帳 1 つ。合格は `AUDB-68`・`ORST-3` の充足や確定を示さない。
+2026-12-28 に手元の Docker で次を流し、全て通った。
+
+- 停止なしの試験だけを `--ignored --exact` で 30 回。`early_snapshots` は 30 回とも 4。
+- `ledger_multiprocess_pg` の ignored の一式を 5 回。停止なしは記録 1,000 件で `early_snapshots` は 4。停止ありは 7 形 × 2 試行で、`early_snapshots` は 2〜3、`resumed` は 59〜130。
+- 一式の 5 回の `not_increasing` と `late_records` は全試行で 0 件。
+- 限界: 番号の範囲の重なりと走らせたままの写しの時点は実行ごとに違う。同じホストのコンテナ、候補は PostgreSQL の台帳 1 つ。合格は `AUDB-68`・`ORST-3` の充足や確定を示さない。
 
 ## 見ない範囲
 
