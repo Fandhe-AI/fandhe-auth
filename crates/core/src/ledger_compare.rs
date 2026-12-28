@@ -11,6 +11,7 @@
 
 use crate::db_contract::{LedgerApplicationStore, LedgerSeq, LedgerSeqMatch, TombstoneLedger};
 use crate::ports::Clock;
+use std::collections::VecDeque;
 
 /// 台帳が先の差を固定せずに待つ上限（`ORST-13` の `D-2026-12-12-17` の追記の読み）。緩める設定を置かない。
 const GRACE_MS: i64 = 60_000;
@@ -74,7 +75,7 @@ impl LedgerStopReason {
     }
 }
 
-/// 猶予を測っている差。`target` は見つけた時の台帳の番号。
+/// 猶予を測っている差。`target` は差を最初に見た時の台帳の番号。
 #[derive(Debug)]
 struct Unsettled {
     target: LedgerSeq,
@@ -85,7 +86,8 @@ struct Unsettled {
 #[derive(Debug)]
 pub(crate) struct LedgerComparator {
     latched: Option<LedgerStop>,
-    unsettled: Option<Unsettled>,
+    /// 見た順の差。1 回の比較で増えるのは 1 件まで。先頭が猶予を超えれば固定する。
+    unsettled: VecDeque<Unsettled>,
     seen_ledger: Option<LedgerSeq>,
     seen_applied: Option<LedgerSeq>,
 }
@@ -95,7 +97,7 @@ impl LedgerComparator {
     pub(crate) fn new() -> Self {
         Self {
             latched: None,
-            unsettled: None,
+            unsettled: VecDeque::new(),
             seen_ledger: None,
             seen_applied: None,
         }
@@ -140,19 +142,18 @@ impl LedgerComparator {
             Some(last) => last,
             None => self.reread_empty_ledger(ledger, application).await?,
         };
+        // 前に見た適用済みの番号より小さい台帳は、確かめる操作（DB に書く）の前に止める。
+        if Some(last) < self.seen_applied {
+            // DB も戻っていれば、ここが `DbBehind` を返す。
+            self.read_applied(application).await?;
+            return Err(self.stop(LedgerStopReason::LedgerBehind));
+        }
         for _ in 0..MAX_ATTEMPTS {
             // 渡すのは台帳から読んだ番号だけ。DB の番号を渡すと常に一致する。
             match application.advance_confirmed_ledger_seq(last).await {
                 Err(_) => return Err(self.stop(LedgerStopReason::Unreadable)),
                 Ok(LedgerSeqMatch::Matched) => {
-                    // 一致しても、前に見た適用済みの番号より小さければ DB が戻っている。
-                    if Some(last) < self.seen_applied {
-                        return Err(LedgerStop {
-                            applied: Some(last),
-                            ..self.stop(LedgerStopReason::DbBehind)
-                        });
-                    }
-                    self.unsettled = None;
+                    self.unsettled.clear();
                     self.seen_applied = Some(last);
                     return Ok(last);
                 }
@@ -232,25 +233,33 @@ impl LedgerComparator {
         }
     }
 
-    /// 台帳が先の差を、猶予の内か超えたかに分ける。前の差が済んでいれば測り直す。
+    /// 台帳が先の差を、猶予の内か超えたかに分ける。
+    ///
+    /// 起点は番号ごとに最初に見た時刻で、前の差が済んでも後の番号の起点は後ろへずらさない。
     fn ledger_is_ahead(
         &mut self,
         last: LedgerSeq,
         applied: Option<LedgerSeq>,
         now_ms: i64,
     ) -> LedgerStop {
-        let expired = match &self.unsettled {
-            Some(u) if applied < Some(u.target) => now_ms
+        if self.unsettled.back().is_none_or(|u| u.target < last) {
+            self.unsettled.push_back(Unsettled {
+                target: last,
+                since_ms: now_ms,
+            });
+        }
+        while self
+            .unsettled
+            .front()
+            .is_some_and(|u| applied >= Some(u.target))
+        {
+            self.unsettled.pop_front();
+        }
+        let expired = self.unsettled.front().is_some_and(|u| {
+            now_ms
                 .checked_sub(u.since_ms)
-                .is_none_or(|elapsed| !(0..GRACE_MS).contains(&elapsed)),
-            _ => {
-                self.unsettled = Some(Unsettled {
-                    target: last,
-                    since_ms: now_ms,
-                });
-                false
-            }
-        };
+                .is_none_or(|elapsed| !(0..GRACE_MS).contains(&elapsed))
+        });
         self.stop(if expired {
             LedgerStopReason::LedgerAhead
         } else {

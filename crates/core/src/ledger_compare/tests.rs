@@ -308,6 +308,43 @@ fn audb70_new_gap_after_the_old_one_settled_restarts_the_grace() {
     assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
 }
 
+/// 古い差が済んでも、その前に見えていた新しい番号の起点は、最初に見た時刻のまま。
+#[test]
+fn audb70_gap_seen_before_the_old_one_settled_keeps_its_start() {
+    let start = GRACE_MS / 2;
+    for (elapsed, expected) in [(GRACE_MS - 1, InFlight), (GRACE_MS, LedgerAhead)] {
+        let w = World::new(Some(10), Some(9));
+        let mut c = LedgerComparator::new();
+        assert_eq!(reason(c.run(&w)), Some(InFlight));
+        w.set(Some(12), Some(9));
+        w.at(start);
+        assert_eq!(reason(c.run(&w)), Some(InFlight));
+        w.set(Some(12), Some(10));
+        w.at(GRACE_MS - 10_000);
+        assert_eq!(reason(c.run(&w)), Some(InFlight));
+        w.at(start + elapsed);
+        assert_eq!(reason(c.run(&w)), Some(expected), "{elapsed}");
+    }
+
+    // 差が 3 段に重なっても、残った番号の起点を引き継ぐ。
+    let w = World::new(Some(10), Some(9));
+    let mut c = LedgerComparator::new();
+    for (now, ledger, applied) in [
+        (0, 10, 9),
+        (30_000, 12, 9),
+        (40_000, 14, 9),
+        (50_000, 14, 12),
+    ] {
+        w.set(Some(ledger), Some(applied));
+        w.at(now);
+        assert_eq!(reason(c.run(&w)), Some(InFlight), "{now}");
+    }
+    w.at(40_000 + GRACE_MS - 1);
+    assert_eq!(reason(c.run(&w)), Some(InFlight));
+    w.at(40_000 + GRACE_MS);
+    assert_eq!(reason(c.run(&w)), Some(LedgerAhead));
+}
+
 #[test]
 fn audb70_later_appends_do_not_move_the_start_of_an_old_gap() {
     let w = World::new(Some(10), Some(9));
@@ -355,15 +392,21 @@ fn audb70_applied_going_back_latches_without_waiting() {
     }
 }
 
+/// 適用済みの 12 を見た後に台帳が 11 を返す形は、確かめる操作（DB に書く）の前に止める。
 #[test]
-fn audb70_match_below_a_seen_applied_number_latches() {
-    let w = World::new(Some(12), Some(12));
-    // 適用済みの 12 を見た後、台帳と DB がそろって 11 に戻った形。
-    let mut c = LedgerComparator::new();
-    c.seen_applied = Some(seq(12));
-    w.set(Some(11), Some(11));
-    assert_eq!(reason(c.run(&w)), Some(DbBehind));
-    assert_eq!(reason(c.run(&w)), Some(DbBehind));
+fn audb70_ledger_below_a_seen_applied_number_latches_before_confirming() {
+    // DB もそろって戻った形と、DB は戻っていない形。
+    for (applied, expected) in [(11, DbBehind), (12, LedgerBehind)] {
+        let w = World::new(Some(11), Some(applied));
+        w.state.lock().unwrap().confirmed = Some(9);
+        let mut c = LedgerComparator::new();
+        c.seen_applied = Some(seq(12));
+        assert_eq!(reason(c.run(&w)), Some(expected), "{applied}");
+        assert_eq!((w.advances(), w.confirmed()), (0, Some(9)));
+        let calls = w.calls();
+        assert_eq!(reason(c.run(&w)), Some(expected));
+        assert_eq!(w.calls(), calls);
+    }
 }
 
 /// 停止の `Debug` は理由と番号だけを出す（`SECR-23`）。
