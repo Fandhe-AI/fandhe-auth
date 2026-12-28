@@ -18,8 +18,8 @@ use crate::db_contract::{
     PrincipalRevocation, PrincipalSessionsRevocation, Recorded, Rejection, RevocationStore,
     SessionRevocation, SessionScope, SessionStore, StoreError, StoredCredential,
 };
-use crate::ledger_append::tests::CountingLedger;
 use crate::ledger_append::{EntranceRefusal, LedgerWriteError};
+use crate::ledger_append_tests::CountingLedger;
 use crate::reauth_gate::ReauthGateRefusal;
 use crate::reauth_gate::fake_tests::{FakeSessions, presented as fake_presented};
 use crate::session_value::completion_tests::{

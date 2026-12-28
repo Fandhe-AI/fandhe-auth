@@ -215,6 +215,8 @@ mod keyless_hash;
     )
 )]
 mod ledger_append;
+#[cfg(test)]
+mod ledger_append_tests;
 #[cfg_attr(
     not(test),
     expect(
