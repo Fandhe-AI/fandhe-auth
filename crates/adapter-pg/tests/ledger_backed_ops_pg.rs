@@ -1,6 +1,7 @@
 //! 台帳の記録を伴う passkey の削除と復旧の完了の PostgreSQL 参照実装（TASK-616 6/8。AUDB-68）。
 //! Docker が要るので `#[ignore]`。参照実装の合格は組込み先の合格に数えず、AUDB-68・ORST-12 の確定にならない（ACPT-7）。
 //! 出力は件数と番号だけで、ID・秘密部・DB の誤りの文を出さない（SECR-23）。
+//! 契約テストの表 `ledger_backed::cases` も、参照実装の各 store をまとめた包みで流す。
 
 mod common;
 
@@ -12,16 +13,22 @@ use fandhe_auth_adapter_pg::{
     install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    ChangeKind, CredentialId, CredentialRevocation, CredentialStore, LedgerActor,
-    LedgerApplicationStore, LedgerChange, LedgerReapplyBatch, LedgerRecord, LedgerSeq,
-    LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, PresentedRecoveryCode,
-    PrincipalId, Recorded, RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart,
-    Rejection, RevocationStore, SessionId, StoreError, TombstoneLedger,
+    AgentRegistrationRevocation, ChangeKind, CredentialId, CredentialRevocation, CredentialStore,
+    LeasedOutboxNotice, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
+    LedgerWriterId, NewCredential, NewLedgerEntry, NewRecoveryCode, OutboxEntryId, OutboxSenderId,
+    PresentedRecoveryCode, PrincipalId, PrincipalRevocation, PrincipalSessionsRevocation, Recorded,
+    RecoveryCodeId, RecoveryCompletion, RecoveryFlowStore, RecoveryStart, Rejection,
+    RevocationStore, SessionId, SessionRevocation, StoreError, TombstoneLedger,
 };
+use fandhe_auth_db_tests::contract::recovery_flow::{RecoveryFlowSeed, RecoverySeedPlan};
+use fandhe_auth_db_tests::suite;
 use fandhe_auth_it_harness::{Database, DatabaseConfig, Harness, HarnessConfig, RunningHarness};
 use fandhe_auth_secret::SecretString;
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
+use std::future::Future;
+use std::num::NonZeroU32;
 
 const REJECTED: Result<(), StoreError> = Err(StoreError::Rejected(Rejection::AlreadyConsumed));
 const T0: i64 = 1_000;
@@ -225,6 +232,37 @@ async fn removal_and_recovery_advance_the_applied_number() {
         .await
         .expect("complete");
     assert_eq!(applied(&pool).await, Some(2));
+    drop(running);
+}
+
+/// 確かめた番号は、記録を添えた通常の操作では進まない（AUDB-70）。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn removal_and_recovery_keep_the_confirmed_number() {
+    let (running, pool) = setup().await;
+    seed(&pool, 1).await;
+    let application = PgLedgerApplicationStore::new(pool.clone());
+    let one = LedgerSeq::new(1).expect("seq");
+    reapply(&pool, vec![removal_record(1, 1, 99)]).await;
+    assert_eq!(
+        application.advance_confirmed_ledger_seq(one).await,
+        Ok(LedgerSeqMatch::Matched)
+    );
+
+    PgRevocationStore::new(pool.clone())
+        .revoke_credential_with_notice(removal(1, cid(1, 10), removal_record(2, 1, 10)))
+        .await
+        .expect("removal");
+    assert_eq!(applied(&pool).await, Some(2));
+    assert_eq!(application.confirmed_ledger_seq().await, Ok(Some(one)));
+
+    let sid = start(&pool, 1).await;
+    PgRecoveryFlowStore::new(pool.clone())
+        .complete_recovery(completion(&sid, 1, vec![recovery_record(3, 1, 11)]))
+        .await
+        .expect("complete");
+    assert_eq!(applied(&pool).await, Some(3));
+    assert_eq!(application.confirmed_ledger_seq().await, Ok(Some(one)));
     drop(running);
 }
 
@@ -502,6 +540,280 @@ async fn limit_7965_a_removal_from_a_just_revoked_session_still_succeeds() {
         .await
         .expect("removal from the revoked session");
     assert_eq!(live_sessions(&pool).await, 0);
+    drop(running);
+}
+
+/// 記録 1 件だけを返す台帳（欠番の証拠を手で作る）。追記はしない。
+struct OneRecord(LedgerRecord);
+
+impl TombstoneLedger for OneRecord {
+    async fn append_ledger_entry(&self, _: &NewLedgerEntry) -> Result<LedgerSeq, StoreError> {
+        Err(StoreError::Unknown)
+    }
+    async fn last_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        Ok(Some(self.0.seq()))
+    }
+    async fn read_ledger_records_after(
+        &self,
+        after: Option<LedgerSeq>,
+        _: NonZeroU32,
+    ) -> Result<Vec<LedgerRecord>, StoreError> {
+        let after_it = Some(self.0.seq()) > after;
+        Ok(after_it.then(|| self.0.clone()).into_iter().collect())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_a_settlement_and_a_removal_of_one_number_never_both_succeed() {
+    let (running, pool) = setup().await;
+    let application = PgLedgerApplicationStore::new(pool.clone());
+    let revocation = PgRevocationStore::new(pool.clone());
+    for n in 1..=10u8 {
+        seed(&pool, n).await;
+        // 番号 `seq` を削除の記録と欠番の両方が取り合う。前の番号は前の回で済んでいる。
+        let seq = i64::from(n);
+        let after_it = OneRecord(removal_record(seq + 1, n, 11));
+        let gaps = LedgerGaps::from_ledger(
+            &after_it,
+            LedgerSeq::new(seq - 1),
+            NonZeroU32::new(10).expect("limit"),
+        )
+        .await
+        .expect("gaps");
+        let target = removal(n, cid(n, 10), removal_record(seq, n, 10));
+        let (settled, removed) = tokio::join!(
+            application.settle_ledger_gaps(&gaps),
+            revocation.revoke_credential_with_notice(target),
+        );
+        assert_ne!(settled.is_ok(), removed.is_ok(), "seq {seq}");
+        let applied = application.applied_ledger_seq().await.expect("applied");
+        assert_eq!(applied, LedgerSeq::new(seq), "seq {seq}");
+    }
+    drop(running);
+}
+
+/// 参照実装の各 store をまとめる包み（孤児規則のため）。契約の操作と固有の準備へ委譲するだけ。
+struct Backed {
+    ledger: PgTombstoneLedger,
+    application: PgLedgerApplicationStore,
+    revocation: PgRevocationStore,
+    recovery: PgRecoveryFlowStore,
+    pool: PgPool,
+}
+
+impl Backed {
+    fn new(pool: &PgPool) -> Self {
+        Self {
+            ledger: PgTombstoneLedger::new(pool.clone()),
+            application: PgLedgerApplicationStore::new(pool.clone()),
+            revocation: PgRevocationStore::new(pool.clone()),
+            recovery: PgRecoveryFlowStore::new(pool.clone()),
+            pool: pool.clone(),
+        }
+    }
+}
+
+impl TombstoneLedger for Backed {
+    fn append_ledger_entry(
+        &self,
+        entry: &NewLedgerEntry,
+    ) -> impl Future<Output = Result<LedgerSeq, StoreError>> + Send {
+        self.ledger.append_ledger_entry(entry)
+    }
+    fn last_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        self.ledger.last_ledger_seq()
+    }
+    fn read_ledger_records_after(
+        &self,
+        after: Option<LedgerSeq>,
+        limit: NonZeroU32,
+    ) -> impl Future<Output = Result<Vec<LedgerRecord>, StoreError>> + Send {
+        self.ledger.read_ledger_records_after(after, limit)
+    }
+}
+
+impl LedgerApplicationStore for Backed {
+    fn applied_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        self.application.applied_ledger_seq()
+    }
+    fn reapply_ledger_records(
+        &self,
+        batch: &LedgerReapplyBatch,
+    ) -> impl Future<Output = Result<LedgerReapplyReport, StoreError>> + Send {
+        self.application.reapply_ledger_records(batch)
+    }
+    fn apply_ledger_mark(
+        &self,
+        mark: &LedgerRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.application.apply_ledger_mark(mark)
+    }
+    fn settle_ledger_gaps(
+        &self,
+        gaps: &LedgerGaps,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.application.settle_ledger_gaps(gaps)
+    }
+    fn confirmed_ledger_seq(
+        &self,
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        self.application.confirmed_ledger_seq()
+    }
+    fn advance_confirmed_ledger_seq(
+        &self,
+        last: LedgerSeq,
+    ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
+        self.application.advance_confirmed_ledger_seq(last)
+    }
+}
+
+impl RevocationStore for Backed {
+    fn lease_outbox_notice(
+        &self,
+        sender: &OutboxSenderId,
+        now_ms: i64,
+        lease_ms: NonZeroU32,
+    ) -> impl Future<Output = Result<Option<LeasedOutboxNotice>, StoreError>> + Send {
+        self.revocation
+            .lease_outbox_notice(sender, now_ms, lease_ms)
+    }
+    fn complete_outbox_notice(
+        &self,
+        entry_id: &OutboxEntryId,
+        now_ms: i64,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        self.revocation.complete_outbox_notice(entry_id, now_ms)
+    }
+    fn revoke_session_with_notice(
+        &self,
+        revocation: Recorded<SessionRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_session_with_notice(revocation)
+    }
+    fn revoke_principal_with_notice(
+        &self,
+        revocation: Recorded<PrincipalRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_principal_with_notice(revocation)
+    }
+    fn revoke_principal_sessions_with_notice(
+        &self,
+        revocation: Recorded<PrincipalSessionsRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_principal_sessions_with_notice(revocation)
+    }
+    fn revoke_credential_with_notice(
+        &self,
+        revocation: Recorded<CredentialRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation.revoke_credential_with_notice(revocation)
+    }
+    fn revoke_agent_registration_with_notice(
+        &self,
+        revocation: Recorded<AgentRegistrationRevocation>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.revocation
+            .revoke_agent_registration_with_notice(revocation)
+    }
+}
+
+impl RecoveryFlowStore for Backed {
+    fn start_recovery(
+        &self,
+        start: Recorded<RecoveryStart>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.recovery.start_recovery(start)
+    }
+    fn complete_recovery(
+        &self,
+        completion: Recorded<RecoveryCompletion>,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        self.recovery.complete_recovery(completion)
+    }
+}
+
+impl RecoveryFlowSeed for Backed {
+    fn seed_recovery_flow(
+        &self,
+        plan: RecoverySeedPlan,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        let pool = self.pool.clone();
+        async move {
+            let creds = PgCredentialStore::new(pool.clone());
+            for id in &plan.credentials {
+                creds
+                    .register_credential(&NewCredential::new(plan.principal.clone(), id.clone()))
+                    .await?;
+            }
+            let codes = PgRecoveryCodeStore::new(pool.clone());
+            for code in &plan.codes {
+                codes.seed_recovery_code(code).await?;
+            }
+            PgSessionStore::new(pool.clone())
+                .seed_session(&plan.other_session, 1, 1, EXPIRES)
+                .await?;
+            let revocation = PgRevocationStore::new(pool);
+            revocation
+                .seed_session_principal(&plan.other_session, &plan.principal)
+                .await?;
+            revocation
+                .seed_session_client(&plan.other_session, &plan.other_client)
+                .await
+        }
+    }
+}
+
+/// ケースごとに新しいデータベースを使い、確かめた番号の未確認の出発点も流す。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn ledger_backed_contract_table_runs() {
+    const DATABASES: [&str; 10] = [
+        "CREATE DATABASE ledger_backed_0",
+        "CREATE DATABASE ledger_backed_1",
+        "CREATE DATABASE ledger_backed_2",
+        "CREATE DATABASE ledger_backed_3",
+        "CREATE DATABASE ledger_backed_4",
+        "CREATE DATABASE ledger_backed_5",
+        "CREATE DATABASE ledger_backed_6",
+        "CREATE DATABASE ledger_backed_7",
+        "CREATE DATABASE ledger_backed_8",
+        "CREATE DATABASE ledger_backed_9",
+    ];
+    let (running, admin) = setup().await;
+    let mut pools = Vec::new();
+    for (n, create) in DATABASES.into_iter().enumerate() {
+        sqlx::query(create).execute(&admin).await.expect("database");
+        let options = (*admin.connect_options())
+            .clone()
+            .database(&format!("ledger_backed_{n}"));
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(options)
+            .await
+            .expect("connect");
+        install_recovery_flow_schema(&pool).await.expect("schema");
+        install_signing_key_schema(&pool).await.expect("keys");
+        install_ledger_application_schema(&pool)
+            .await
+            .expect("ledger application");
+        install_tombstone_ledger_schema(&pool)
+            .await
+            .expect("ledger");
+        pools.push(pool);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let report = suite::ledger_backed_report("adapter-pg", || {
+        Backed::new(&pools[next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)])
+    })
+    .await;
+    report.assert_clean();
+    assert_eq!(report.executed(), DATABASES.len());
     drop(running);
 }
 

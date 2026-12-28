@@ -1,9 +1,9 @@
-//! 台帳の欠番と「適用しない」記録を済みと数えるための証拠の型（`AUDB-70`。名前は仮称で人の確認待ち）。
+//! 台帳の欠番を済みと数えるための証拠の型（`AUDB-70`。名前は仮称で人の確認待ち）。
 //!
-//! どちらも台帳を読んで作る型だけを受け渡し、番号や記録の写しからは作れない。
+//! 台帳を読んで作る型だけを受け渡し、番号や記録の写しからは作れない。
 //! 台帳の実装が [`TombstoneLedger::read_ledger_records_after`] の契約に反する並びを返すことは、型では防げない。
 
-use super::{LedgerOperatorId, LedgerRecord, LedgerSeq, StoreError, TombstoneLedger};
+use super::{LedgerSeq, StoreError, TombstoneLedger};
 use std::num::NonZeroU32;
 
 /// 証拠を作れなかった理由。どちらでも証拠は無く、番号を進めない。
@@ -28,6 +28,13 @@ impl std::fmt::Display for LedgerEvidenceError {
 impl std::error::Error for LedgerEvidenceError {}
 
 /// 台帳を読んで確定した欠番（記録が無く、後ろに記録がある番号）。
+///
+/// 限界:
+/// - 使われなかった番号と、記録が失われた番号は区別できない。
+/// - どの台帳から読んだかを持たない。別の台帳から作った値を渡さないのは呼び出し元の義務。
+///
+/// 呼び出し元の義務（Claude の案）: [`Self::numbers`] を運用担当の人に見せてから
+/// [`super::LedgerApplicationStore::settle_ledger_gaps`] を呼ぶ。
 ///
 /// ```compile_fail
 /// use fandhe_auth_core::db_contract::*;
@@ -94,73 +101,10 @@ impl LedgerGaps {
     }
 }
 
-/// 台帳を読んで actor の規則を満たさないと確かめた記録と、「適用しない」とした運用担当・時刻。
-///
-/// ```compile_fail
-/// use fandhe_auth_core::db_contract::*;
-/// let id = PrincipalId::new(vec![1]).unwrap();
-/// let record = LedgerRecord::new(LedgerSeq::new(1).unwrap(), LedgerChange::contact_change(id), None, 0, None);
-/// let operator = LedgerOperatorId::new(vec![2]).unwrap();
-/// let _ = DeclinedLedgerEntry { record, operator, at_ms: 0 };
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeclinedLedgerEntry {
-    record: LedgerRecord,
-    operator: LedgerOperatorId,
-    at_ms: i64,
-}
-
-impl DeclinedLedgerEntry {
-    /// 番号 `seq` の記録を台帳から読み直して作る。呼び出し元の持つ記録は受けない。
-    ///
-    /// - 前提（呼び出し元の義務）: `operator` は認証済みの運用担当の人。型では確かめられない。
-    /// - 戻り値: 記録が無いか、適用すべき記録（[`super::LedgerEntryKind::accepts_actor`] が真）なら `Ok(None)`。
-    /// - エラー: 読み取りの失敗は [`LedgerEvidenceError::Read`]。`seq` より前の記録か、`limit`（1 件）を超える
-    ///   2 件以上が返れば [`LedgerEvidenceError::InconsistentRead`]。
-    pub async fn from_ledger(
-        ledger: &impl TombstoneLedger,
-        seq: LedgerSeq,
-        operator: LedgerOperatorId,
-        at_ms: i64,
-    ) -> Result<Option<Self>, LedgerEvidenceError> {
-        let after = LedgerSeq::new(seq.get() - 1);
-        let mut records = ledger
-            .read_ledger_records_after(after, NonZeroU32::MIN)
-            .await
-            .map_err(LedgerEvidenceError::Read)?;
-        let record = records.pop();
-        if !records.is_empty() || record.as_ref().is_some_and(|r| r.seq() < seq) {
-            return Err(LedgerEvidenceError::InconsistentRead);
-        }
-        Ok(record
-            .filter(|r| r.seq() == seq && !r.kind().accepts_actor(r.actor()))
-            .map(|record| Self {
-                record,
-                operator,
-                at_ms,
-            }))
-    }
-
-    /// 適用しない記録。
-    pub fn record(&self) -> &LedgerRecord {
-        &self.record
-    }
-
-    /// 「適用しない」とした運用担当の ID。
-    pub fn operator(&self) -> &LedgerOperatorId {
-        &self.operator
-    }
-
-    /// 「適用しない」とした時刻（ミリ秒）。
-    pub fn at_ms(&self) -> i64 {
-        self.at_ms
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db_contract::{LedgerActor, LedgerChange, NewLedgerEntry, PrincipalId};
+    use crate::db_contract::{LedgerChange, LedgerRecord, NewLedgerEntry, PrincipalId};
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
@@ -201,12 +145,8 @@ mod tests {
         LedgerSeq::new(n).unwrap()
     }
 
-    fn row(n: i64, change: LedgerChange, actor: Option<LedgerActor>) -> LedgerRecord {
-        LedgerRecord::new(seq(n), change, actor, 0, None)
-    }
-
     fn rows(seqs: &[i64]) -> Rows {
-        let row = |&n| row(n, LedgerChange::contact_change(id()), None);
+        let row = |&n| LedgerRecord::new(seq(n), LedgerChange::contact_change(id()), None, 0, None);
         Rows(Some(seqs.iter().map(row).collect()))
     }
 
@@ -251,63 +191,5 @@ mod tests {
         }
         let read = LedgerEvidenceError::Read(StoreError::Retryable);
         assert_eq!(gaps(&Rows(None), 0, 9), Err(read));
-    }
-
-    fn declined(ledger: &Rows, n: i64) -> Result<Option<DeclinedLedgerEntry>, LedgerEvidenceError> {
-        let operator = LedgerOperatorId::new(vec![2]).unwrap();
-        block_on(DeclinedLedgerEntry::from_ledger(
-            ledger,
-            seq(n),
-            operator,
-            7,
-        ))
-    }
-
-    #[test]
-    fn audb70_declined_needs_a_record_that_must_not_be_applied() {
-        type C = LedgerChange;
-        let human = LedgerActor::Principal(id());
-        let operator = LedgerActor::Operator(LedgerOperatorId::new(vec![3]).unwrap());
-        let changes = [
-            C::contact_change(id()),
-            C::principal_suspension(id()),
-            C::principal_deletion(id()),
-            C::principal_reactivation(id()),
-        ];
-        for change in changes {
-            for actor in [&human, &operator] {
-                let ledger = Rows(Some(vec![row(5, change.clone(), Some(actor.clone()))]));
-                assert_eq!(declined(&ledger, 5), Ok(None));
-            }
-            for actor in [
-                None,
-                Some(LedgerActor::AutomaticMark),
-                Some(LedgerActor::AutomaticRecord),
-            ] {
-                let record = row(5, change.clone(), actor);
-                let found = declined(&Rows(Some(vec![record.clone()])), 5).unwrap();
-                let found = found.expect("declinable");
-                assert_eq!((found.record(), found.at_ms()), (&record, 7));
-                assert_eq!(found.operator().as_bytes(), [2]);
-            }
-        }
-        let mark = row(5, C::automatic_mark(), Some(LedgerActor::AutomaticMark));
-        assert_eq!(declined(&Rows(Some(vec![mark])), 5), Ok(None));
-    }
-
-    #[test]
-    fn audb70_declined_needs_the_record_at_that_number() {
-        assert_eq!(declined(&rows(&[]), 5), Ok(None));
-        assert_eq!(declined(&rows(&[6]), 5), Ok(None));
-        assert_eq!(
-            declined(&rows(&[4]), 5),
-            Err(LedgerEvidenceError::InconsistentRead)
-        );
-        assert_eq!(
-            declined(&rows(&[5, 6]), 5),
-            Err(LedgerEvidenceError::InconsistentRead)
-        );
-        let read = LedgerEvidenceError::Read(StoreError::Retryable);
-        assert_eq!(declined(&Rows(None), 5), Err(read));
     }
 }

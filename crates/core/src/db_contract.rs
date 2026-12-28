@@ -305,7 +305,10 @@
 //!     fn settle_ledger_gaps(&self, _: &LedgerGaps) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
-//!     fn decline_ledger_entry(&self, _: &DeclinedLedgerEntry) -> impl std::future::Future<Output = Result<(), StoreError>> + Send {
+//!     fn confirmed_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+//!         std::future::ready(Err(StoreError::Unknown))
+//!     }
+//!     fn advance_confirmed_ledger_seq(&self, _: LedgerSeq) -> impl std::future::Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
 //!         std::future::ready(Err(StoreError::Unknown))
 //!     }
 //!     fn applied_ledger_seq(&self) -> impl std::future::Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
@@ -422,7 +425,7 @@ pub use issuance::{
 pub use ledger_entry::{
     LedgerActor, LedgerChange, LedgerEntryError, LedgerOperatorId, LedgerTarget, LedgerWriterId,
 };
-pub use ledger_settlement::{DeclinedLedgerEntry, LedgerEvidenceError, LedgerGaps};
+pub use ledger_settlement::{LedgerEvidenceError, LedgerGaps};
 pub use pairwise_id::{
     ObtainOutcome, ObtainedSid, ObtainedSub, PairwiseIdStore, PairwiseSector, PairwiseSectorKind,
     PairwiseSid, PairwiseSidKey, PairwiseSub, PairwiseSubKey, SidClientId, SidLineage,
@@ -469,7 +472,7 @@ pub use token::{
 };
 pub use tombstone_ledger::{
     LedgerApplicationStore, LedgerEntryKind, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
-    LedgerSeq, NewLedgerEntry, TombstoneLedger,
+    LedgerSeq, LedgerSeqMatch, NewLedgerEntry, TombstoneLedger,
 };
 pub use webauthn_state::{
     WebauthnState, WebauthnStateId, WebauthnStatePayload, WebauthnStateStore,

@@ -81,7 +81,7 @@ async fn run_candidate(
     .await;
     report.assert_clean();
     assert_eq!(report.ledger().executed(), 5);
-    assert_eq!(report.application().executed(), 15);
+    assert_eq!(report.application().executed(), 17);
     ledger.close().await;
     business.close().await;
 }

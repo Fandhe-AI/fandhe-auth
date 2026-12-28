@@ -19,29 +19,27 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use fandhe_auth_core::db_contract::{
-    DeclinedLedgerEntry, LedgerApplicationStore, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerTarget, StoreError,
+    LedgerApplicationStore, LedgerEntryKind, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport,
+    LedgerRecord, LedgerSeq, LedgerSeqMatch, LedgerTarget, StoreError,
 };
 use fandhe_auth_core::external_login::ConnectionId;
 use sqlx::{PgConnection, PgPool};
 
-/// 適用済みの番号（1 行だけ）。初期値の投入は適用し直しても番号を戻さない。
+/// 適用済みの番号と確かめた番号（1 行だけ。確かめた番号の 0 は未確認）。初期値の投入は適用し直しても番号を戻さない。
 pub(crate) const STATE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledger_application_state (\
     state_id smallint PRIMARY KEY CHECK (state_id = 1), \
-    applied_seq bigint NOT NULL CHECK (applied_seq >= 0)); \
+    applied_seq bigint NOT NULL CHECK (applied_seq >= 0), \
+    confirmed_seq bigint NOT NULL DEFAULT 0, \
+    CHECK (confirmed_seq >= 0 AND confirmed_seq <= applied_seq)); \
     INSERT INTO public.ledger_application_state (state_id, applied_seq) VALUES (1, 0) \
     ON CONFLICT (state_id) DO NOTHING";
 
-/// 適用した番号の 1 件ずつの記録。区分は適用・欠番・「適用しない」。
+/// 適用した番号の 1 件ずつの記録。区分は適用と欠番。欠番は書き手を持たない。
 pub(crate) const APPLIED_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.ledger_applied_records (\
     seq bigint PRIMARY KEY CHECK (seq >= 1), \
     writer bytea CHECK (octet_length(writer) = 16), \
-    disposition text NOT NULL DEFAULT 'applied' CHECK (disposition IN ('applied', 'gap', 'declined')), \
-    declined_by bytea CHECK (octet_length(declined_by) > 0), \
-    declined_at_ms bigint, \
-    CHECK (disposition <> 'gap' OR writer IS NULL), \
-    CHECK ((disposition = 'declined') = (declined_by IS NOT NULL)), \
-    CHECK ((declined_by IS NULL) = (declined_at_ms IS NULL)))";
+    disposition text NOT NULL DEFAULT 'applied' CHECK (disposition IN ('applied', 'gap')), \
+    CHECK (disposition <> 'gap' OR writer IS NULL))";
 
 /// 本人ごとの状態。復元で本人の行が無くても残すので、外部キーは張らない。
 pub(crate) const PRINCIPAL_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS public.principal_ledger_states (\
@@ -75,6 +73,11 @@ const APPLIED_SEQ: &str =
     "SELECT applied_seq FROM public.ledger_application_state WHERE state_id = 1";
 const LOCK_APPLIED_SEQ: &str =
     "SELECT applied_seq FROM public.ledger_application_state WHERE state_id = 1 FOR UPDATE";
+const CONFIRMED_SEQ: &str =
+    "SELECT confirmed_seq FROM public.ledger_application_state WHERE state_id = 1";
+/// 適用済みの番号が渡された番号と等しいときだけ進め、戻さない（AUDB-70）。
+const CONFIRM: &str = "UPDATE public.ledger_application_state SET confirmed_seq = $1 \
+    WHERE state_id = 1 AND applied_seq = $1 AND confirmed_seq < $1";
 const ADVANCE: &str = "UPDATE public.ledger_application_state SET applied_seq = $1 \
     WHERE state_id = 1 AND applied_seq < $1";
 const MARK_APPLIED: &str = "INSERT INTO public.ledger_applied_records (seq, writer) VALUES ($1, $2) \
@@ -87,12 +90,6 @@ const INSERT_GAPS: &str = "INSERT INTO public.ledger_applied_records (seq, dispo
 /// 挿入とは別の文にする。READ COMMITTED で、並行して確定した別の区分の行が見える。
 const COUNT_GAPS: &str = "SELECT count(*) FROM public.ledger_applied_records \
     WHERE seq = ANY($1) AND disposition = 'gap'";
-const INSERT_DECLINED: &str = "INSERT INTO public.ledger_applied_records \
-    (seq, writer, disposition, declined_by, declined_at_ms) VALUES ($1, $2, 'declined', $3, $4) \
-    ON CONFLICT (seq) DO NOTHING";
-/// 最初の書き手の担当と時刻を残すので、担当は照合しない。
-const IS_DECLINED: &str = "SELECT EXISTS (SELECT 1 FROM public.ledger_applied_records \
-    WHERE seq = $1 AND disposition = 'declined' AND writer IS NOT DISTINCT FROM $2)";
 const APPLIED_AFTER: &str =
     "SELECT seq FROM public.ledger_applied_records WHERE seq > $1 ORDER BY seq LIMIT $2";
 /// 1 回に読む適用済みの番号の上限。欠番の後ろが増えても、番号の行のロック中に読む量を抑える。
@@ -202,6 +199,7 @@ fn effect<'a>(kind: LedgerEntryKind, target: &'a LedgerTarget) -> Result<Effect<
 
 /// 並びを適用した後の番号の下限。`records` は（番号, 飛ばしたか）の昇順。
 ///
+/// 並びの中の記録の無い番号は越える（呼び出し元が台帳の読み取りを抜かさず渡す前提）。
 /// 今の番号より大きい飛ばした記録があれば、その直前の記録まで。戻り値の `true` は飛ばしがあったこと。
 fn advance_over_batch(current: i64, records: &[(i64, bool)]) -> (i64, bool) {
     let mut reached = current;
@@ -217,7 +215,7 @@ fn advance_over_batch(current: i64, records: &[(i64, bool)]) -> (i64, bool) {
     (reached, false)
 }
 
-/// `from` から 1 ずつ続けて済んでいる所まで進める。`applied` は `from` より後の昇順で、欠番は越えない。
+/// `from` から 1 ずつ続けて済んでいる所まで進める。`applied` は `from` より後の昇順で、済みと記録していない欠番は越えない。
 fn advance_contiguous(from: i64, applied: &[i64]) -> i64 {
     applied.iter().fold(from, |reached, &seq| {
         if reached.checked_add(1) == Some(seq) {
@@ -338,7 +336,7 @@ pub(crate) async fn begin_ledger_backed(conn: &mut PgConnection) -> Result<(), S
 
 /// 番号を適用済みとして記録する。`false` は同じ書き手で適用済み（再適用か通常の操作が先）。
 ///
-/// 記録済みの書き手の ID が違うか、欠番・「適用しない」の番号なら `Unknown`（台帳と DB の食い違いを成功にしない）。書き手が同じ別の記録は
+/// 記録済みの書き手の ID が違うか、欠番の番号なら `Unknown`（台帳と DB の食い違いを成功にしない）。書き手が同じ別の記録は
 /// 見分けない（適用済みの表は番号と書き手だけを持つ）。
 pub(crate) async fn mark_applied(
     conn: &mut PgConnection,
@@ -380,7 +378,7 @@ async fn lock_applied_seq(conn: &mut PgConnection) -> Result<i64, StoreError> {
         .map_err(|e| classify_sqlx(&e))
 }
 
-/// `from` より後の適用済みを、欠番の手前まで辿る。番号の行のロック後に呼ぶ（並行の確定分が見える）。
+/// `from` より後の済みの番号を、済みと記録していない欠番の手前まで辿る。番号の行のロック後に呼ぶ（並行の確定分が見える）。
 async fn reach_applied(conn: &mut PgConnection, from: i64) -> Result<i64, StoreError> {
     let mut reached = from;
     loop {
@@ -391,7 +389,7 @@ async fn reach_applied(conn: &mut PgConnection, from: i64) -> Result<i64, StoreE
             .await
             .map_err(|e| classify_sqlx(&e))?;
         reached = advance_contiguous(reached, &applied);
-        // 頁が埋まらないか、途中の欠番で止まったら終わり。
+        // 頁が埋まらないか、途中の済みと記録していない欠番で止まったら終わり。
         if applied.len() < usize::from(APPLIED_PAGE) || applied.last() != Some(&reached) {
             return Ok(reached);
         }
@@ -469,35 +467,45 @@ impl LedgerApplicationStore for PgLedgerApplicationStore {
         tx.commit().await.map_err(|e| classify_sqlx(&e))
     }
 
-    /// 「適用しない」は状態の表に触れず、番号と担当・時刻だけを記録する。
-    async fn decline_ledger_entry(&self, entry: &DeclinedLedgerEntry) -> Result<(), StoreError> {
-        let record = entry.record();
-        if record.kind().accepts_actor(record.actor()) {
-            return Err(StoreError::Unknown);
-        }
-        let seq = record.seq().get();
-        let writer = record.writer().map(|w| w.to_bytes().to_vec());
-        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
-        begin_ledger_backed(&mut tx).await?;
-        sqlx::query(INSERT_DECLINED)
-            .bind(seq)
-            .bind(writer.clone())
-            .bind(entry.operator().as_bytes())
-            .bind(entry.at_ms())
-            .execute(&mut *tx)
+    async fn confirmed_ledger_seq(&self) -> Result<Option<LedgerSeq>, StoreError> {
+        // 行が無いのは失敗で、`None` に倒さない。
+        let seq: i64 = sqlx::query_scalar(CONFIRMED_SEQ)
+            .fetch_one(&self.pool)
             .await
             .map_err(|e| classify_sqlx(&e))?;
-        let declined: bool = sqlx::query_scalar(IS_DECLINED)
-            .bind(seq)
-            .bind(writer)
+        seq_from(seq)
+    }
+
+    /// 番号の行だけをロックする。誤りは全体を巻き戻し、中で再試行しない。
+    async fn advance_confirmed_ledger_seq(
+        &self,
+        last: LedgerSeq,
+    ) -> Result<LedgerSeqMatch, StoreError> {
+        let mut tx = self.pool.begin().await.map_err(|e| classify_sqlx(&e))?;
+        begin_ledger_backed(&mut tx).await?;
+        advance_applied(&mut tx).await?;
+        // 行はロック済み。更新の件数は 2 回目の一致で 0 になるので、一致の判定に使わない。
+        let applied: i64 = sqlx::query_scalar(APPLIED_SEQ)
             .fetch_one(&mut *tx)
             .await
             .map_err(|e| classify_sqlx(&e))?;
-        if !declined {
-            return Err(StoreError::Unknown);
+        sqlx::query(CONFIRM)
+            .bind(last.get())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        let seq: i64 = sqlx::query_scalar(CONFIRMED_SEQ)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| classify_sqlx(&e))?;
+        tx.commit().await.map_err(|e| classify_sqlx(&e))?;
+        if applied == last.get() {
+            Ok(LedgerSeqMatch::Matched)
+        } else {
+            Ok(LedgerSeqMatch::Unmatched {
+                confirmed: seq_from(seq)?,
+            })
         }
-        advance_applied(&mut tx).await?;
-        tx.commit().await.map_err(|e| classify_sqlx(&e))
     }
 
     /// 1 つのトランザクションで適用する。誤りは全体を巻き戻し、中で再試行しない。

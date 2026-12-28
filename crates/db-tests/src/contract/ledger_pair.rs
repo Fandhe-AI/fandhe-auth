@@ -6,8 +6,8 @@
 //! - ケースの間にほかの書き手を入れない。
 
 use fandhe_auth_core::db_contract::{
-    DeclinedLedgerEntry, LedgerApplicationStore, LedgerGaps, LedgerReapplyBatch,
-    LedgerReapplyReport, LedgerRecord, LedgerSeq, NewLedgerEntry, StoreError, TombstoneLedger,
+    LedgerApplicationStore, LedgerGaps, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord,
+    LedgerSeq, LedgerSeqMatch, NewLedgerEntry, StoreError, TombstoneLedger,
 };
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -87,10 +87,16 @@ impl<L: Send + Sync, A: LedgerApplicationStore> LedgerApplicationStore for Ledge
         self.application.settle_ledger_gaps(gaps)
     }
 
-    fn decline_ledger_entry(
+    fn confirmed_ledger_seq(
         &self,
-        entry: &DeclinedLedgerEntry,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        self.application.decline_ledger_entry(entry)
+    ) -> impl Future<Output = Result<Option<LedgerSeq>, StoreError>> + Send {
+        self.application.confirmed_ledger_seq()
+    }
+
+    fn advance_confirmed_ledger_seq(
+        &self,
+        last: LedgerSeq,
+    ) -> impl Future<Output = Result<LedgerSeqMatch, StoreError>> + Send {
+        self.application.advance_confirmed_ledger_seq(last)
     }
 }

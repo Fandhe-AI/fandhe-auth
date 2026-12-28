@@ -11,8 +11,8 @@ use fandhe_auth_adapter_pg::{
     install_revocation_schema, install_signing_key_schema, install_tombstone_ledger_schema,
 };
 use fandhe_auth_core::db_contract::{
-    CredentialId, DeclinedLedgerEntry, LedgerActor, LedgerApplicationStore, LedgerChange,
-    LedgerGaps, LedgerOperatorId, LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq,
+    CredentialId, LedgerActor, LedgerApplicationStore, LedgerChange, LedgerGaps,
+    LedgerReapplyBatch, LedgerReapplyReport, LedgerRecord, LedgerSeq, LedgerSeqMatch,
     LedgerWriterId, NewLedgerEntry, PrincipalId, SigningKeyId, StoreError, TombstoneLedger,
 };
 use fandhe_auth_core::external_login::ConnectionId;
@@ -636,9 +636,9 @@ async fn retirement_is_kept_when_the_key_row_is_missing() {
     );
     let report = reapply(&store, &retirement).await;
     assert_eq!(seq_of(&report), 1);
-    const KEPT: &str = "SELECT count(*) FROM signing_key_ledger_states \
+    let kept = "SELECT count(*) FROM signing_key_ledger_states \
         WHERE kid = convert_to('k2', 'UTF8') AND retired_at = 10 AND seq = 1";
-    assert_eq!(number(&env.admin, KEPT).await, 1);
+    assert_eq!(number(&env.admin, kept).await, 1);
     assert_eq!(
         number(&env.admin, "SELECT count(*) FROM signing_keys").await,
         1
@@ -1086,6 +1086,120 @@ async fn audb70_reapplying_marks_changes_no_target() {
     assert!(changed > 0, "the comparison sees no change");
 }
 
+const CONFIRMED: &str = "SELECT confirmed_seq FROM ledger_application_state WHERE state_id = 1";
+
+/// 確かめる操作の結果に対する、操作の後の列の値（0 は未確認）。
+fn column_after(got: LedgerSeqMatch, last: LedgerSeq) -> i64 {
+    match got {
+        LedgerSeqMatch::Matched => last.get(),
+        LedgerSeqMatch::Unmatched { confirmed } => confirmed.map_or(0, LedgerSeq::get),
+    }
+}
+
+/// 台帳の最後の番号を読んで確かめる操作を呼ぶ。戻り値は今回一致したかと列の値。
+async fn confirm_last(
+    env: &Env,
+    ledger: &PgTombstoneLedger,
+    store: &PgLedgerApplicationStore,
+) -> (bool, i64) {
+    let last = ledger.last_ledger_seq().await.expect("last").expect("seq");
+    let got = store
+        .advance_confirmed_ledger_seq(last)
+        .await
+        .expect("confirm");
+    let column = number(&env.admin, CONFIRMED).await;
+    assert_eq!(column_after(got, last), column);
+    let read = store.confirmed_ledger_seq().await.expect("read");
+    assert_eq!(read.map_or(0, LedgerSeq::get), column);
+    (got == LedgerSeqMatch::Matched, column)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_the_number_is_confirmed_only_when_it_matches_the_ledger() {
+    let env = env().await;
+    let (_, ledger_db) = database(&env, "CREATE DATABASE ledger_side", "ledger_side").await;
+    sql_ok("ledger", install_tombstone_ledger_schema(&ledger_db).await);
+    prepare(&env.admin).await;
+    let ledger = PgTombstoneLedger::new(ledger_db);
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+
+    assert_eq!(store.confirmed_ledger_seq().await.expect("read"), None);
+    let change = LedgerChange::automatic_mark();
+    append_by(&ledger, change, LedgerActor::AutomaticMark).await;
+    assert_eq!(confirm_last(&env, &ledger, &store).await, (false, 0));
+    replay(&ledger, &store, 100).await;
+    assert_eq!(confirm_last(&env, &ledger, &store).await, (true, 1));
+
+    let suspend = LedgerChange::principal_suspension(principal());
+    append_by(&ledger, suspend, LedgerActor::Principal(principal())).await;
+    assert_eq!(confirm_last(&env, &ledger, &store).await, (false, 1));
+
+    // 適用した番号の記録だけがあり、適用済みの番号が手前に残る形は、確かめる操作が追い付かせる。
+    exec(
+        &env.admin,
+        "INSERT INTO ledger_applied_records (seq) VALUES (2)",
+    )
+    .await;
+    assert_eq!(applied(&store).await, 1);
+    assert_eq!(confirm_last(&env, &ledger, &store).await, (true, 2));
+    assert_eq!(applied(&store).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_the_confirmed_number_fails_closed_and_is_bounded() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let refused = sqlx::query("UPDATE ledger_application_state SET confirmed_seq = 1")
+        .execute(&env.admin)
+        .await;
+    let code = refused.err().and_then(|e| {
+        e.as_database_error()
+            .and_then(|d| d.code().map(String::from))
+    });
+    assert_eq!(code.as_deref(), Some("23514"));
+
+    exec(&env.admin, "DELETE FROM ledger_application_state").await;
+    assert_eq!(store.confirmed_ledger_seq().await, Err(StoreError::Unknown));
+    let one = LedgerSeq::new(1).expect("seq");
+    assert_eq!(
+        store.advance_confirmed_ledger_seq(one).await,
+        Err(StoreError::Unknown)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_marks_and_confirmations_in_parallel_keep_the_bound() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    let mut confirmed = 0;
+    for seq in 1..=20 {
+        let next = mark(seq);
+        let last = LedgerSeq::new(seq).expect("seq");
+        let (applied_result, confirm_result) = tokio::join!(
+            store.apply_ledger_mark(&next),
+            store.advance_confirmed_ledger_seq(last)
+        );
+        applied_result.expect("mark");
+        let got = column_after(confirm_result.expect("confirm"), last);
+        assert!(got >= confirmed, "the confirmed seq went back");
+        assert!(got <= applied(&store).await);
+        confirmed = got;
+    }
+    let last = LedgerSeq::new(20).expect("seq");
+    assert_eq!(
+        store
+            .advance_confirmed_ledger_seq(last)
+            .await
+            .expect("confirm"),
+        LedgerSeqMatch::Matched
+    );
+}
+
 /// 渡した並びの `after` より後を返す台帳（手で作る飛び番）。追記はしない。
 struct Rows(Vec<LedgerRecord>);
 
@@ -1157,33 +1271,6 @@ async fn audb70_settled_gaps_advance_the_number_and_refuse_late_records() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires docker (dev/postgres); run via make it-db"]
-async fn audb70_declined_records_keep_the_operator_and_refuse_applicable_ones() {
-    let env = env().await;
-    prepare(&env.admin).await;
-    let store = PgLedgerApplicationStore::new(env.admin.clone());
-    let change = LedgerChange::principal_deletion(principal());
-    let seq = LedgerSeq::new(1).expect("seq");
-    let ledger = Rows(vec![LedgerRecord::new(seq, change, None, 1, None)]);
-    let operator = LedgerOperatorId::new(vec![5]).expect("operator");
-    let entry = DeclinedLedgerEntry::from_ledger(&ledger, seq, operator, 42)
-        .await
-        .expect("read")
-        .expect("declinable");
-    for _ in 0..2 {
-        store.decline_ledger_entry(&entry).await.expect("decline");
-        assert_eq!(applied(&store).await, 1);
-    }
-    const KEPT: &str = "SELECT count(*) FROM ledger_applied_records \
-        WHERE disposition = 'declined' AND declined_by = '\\x05'::bytea AND declined_at_ms = 42";
-    assert_eq!(number(&env.admin, KEPT).await, 1);
-    let late = batch(0, vec![removal(1, None)]);
-    let result = store.reapply_ledger_records(&late).await;
-    assert_eq!(result, Err(StoreError::Unknown));
-    assert_eq!(number(&env.admin, STATE_ROWS).await, 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires docker (dev/postgres); run via make it-db"]
 async fn audb70_a_gap_and_an_application_of_one_number_never_both_succeed() {
     let env = env().await;
     prepare(&env.admin).await;
@@ -1197,5 +1284,36 @@ async fn audb70_a_gap_and_an_application_of_one_number_never_both_succeed() {
         );
         assert_ne!(settled.is_ok(), reapplied.is_ok(), "seq {seq}");
         assert_eq!(applied(&store).await, seq);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires docker (dev/postgres); run via make it-db"]
+async fn audb70_parallel_settlements_of_the_same_gaps_both_succeed() {
+    let env = env().await;
+    prepare(&env.admin).await;
+    let store = PgLedgerApplicationStore::new(env.admin.clone());
+    for round in 0..10 {
+        let after = round * 5;
+        let gaps = gaps_of(&Rows(vec![mark(after + 5)]), after).await;
+        let (a, b) = tokio::join!(
+            store.settle_ledger_gaps(&gaps),
+            store.settle_ledger_gaps(&gaps),
+        );
+        // 競合で取り下げられた側は呼び直す。
+        for result in [a, b] {
+            match result {
+                Err(StoreError::Retryable) => {
+                    store.settle_ledger_gaps(&gaps).await.expect("retry");
+                }
+                other => other.expect("settle"),
+            }
+        }
+        store
+            .apply_ledger_mark(&mark(after + 5))
+            .await
+            .expect("mark");
+        assert_eq!(applied(&store).await, after + 5);
+        assert_eq!(number(&env.admin, APPLIED_COUNT).await, after + 5);
     }
 }

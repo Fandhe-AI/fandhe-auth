@@ -585,6 +585,7 @@ fn all_reports() -> Vec<Report> {
         block_on(suite::invitation_report("unit", || Unit)),
         block_on(suite::issuance_report("unit", || Unit)),
         block_on(suite::ledger_application_report("unit", || Unit)),
+        block_on(suite::ledger_backed_report("unit", || Unit)),
         block_on(suite::outbound_http_report("unit", || Unit)),
         block_on(suite::pairwise_id_report("unit", || Unit)),
         block_on(suite::pending_authz_report("unit", || Unit)),
@@ -709,10 +710,17 @@ impl fandhe_auth_core::db_contract::LedgerApplicationStore for Unit {
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         std::future::ready(Err(StoreError::Unknown))
     }
-    fn decline_ledger_entry(
+    fn confirmed_ledger_seq(
         &self,
-        _: &fandhe_auth_core::db_contract::DeclinedLedgerEntry,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+    ) -> impl Future<Output = Result<Option<fandhe_auth_core::db_contract::LedgerSeq>, StoreError>> + Send
+    {
+        std::future::ready(Err(StoreError::Unknown))
+    }
+    fn advance_confirmed_ledger_seq(
+        &self,
+        _: fandhe_auth_core::db_contract::LedgerSeq,
+    ) -> impl Future<Output = Result<fandhe_auth_core::db_contract::LedgerSeqMatch, StoreError>> + Send
+    {
         std::future::ready(Err(StoreError::Unknown))
     }
     fn apply_ledger_mark(

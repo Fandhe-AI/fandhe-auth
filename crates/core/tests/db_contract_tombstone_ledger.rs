@@ -18,12 +18,13 @@ const LEDGER_OPS: [&str; 3] = [
     "last_ledger_seq",
     "read_ledger_records_after",
 ];
-const APPLICATION_OPS: [&str; 5] = [
+const APPLICATION_OPS: [&str; 6] = [
     "applied_ledger_seq",
     "reapply_ledger_records",
     "apply_ledger_mark",
     "settle_ledger_gaps",
-    "decline_ledger_entry",
+    "confirmed_ledger_seq",
+    "advance_confirmed_ledger_seq",
 ];
 const MUTATION_WORDS: [&str; 8] = [
     "update",
