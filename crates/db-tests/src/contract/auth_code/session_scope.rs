@@ -333,19 +333,21 @@ where
 
         // セッションが期限切れの時刻の不一致の提示: 消費もしない。時刻は引数だけで判定するので、期限の前で読み直せる（AUDB-16）。
         let wrong = any_variant(&gone.grant, &other_grant, n).ok_or("variant")?;
+        // 未保存の組を渡す。保存済みの組は、拒否でなく `Unknown` を返す実装も契約に合う。
+        let gone_set = set(4)?;
         let got = store
             .exchange_auth_code(
                 &gone.value,
                 &wrong,
                 SESSION_GONE_MS,
-                recorded_issued(&refused),
+                recorded_issued(&gone_set),
             )
             .await;
         if !matches!(got, Err(StoreError::Rejected(_))) {
             return fail("expired session: not rejected");
         }
         unchanged(store, &gone.value, "expired session mismatch", attempt).await?;
-        exchanged(store, &gone, &set(4)?, "expired session", attempt).await?;
+        exchanged(store, &gone, &gone_set, "expired session", attempt).await?;
 
         if scope.is_none() {
             assign_standard_scope(store, &target.presented, NOW_MS).await?;

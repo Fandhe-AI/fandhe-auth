@@ -50,6 +50,8 @@ enum Mode {
     KeepsOnPkceMismatch,
     /// 同じく、`redirect_uri` だけが違う提示のときだけ消費しない。
     KeepsOnRedirectMismatch,
+    /// クライアントだけが違うときに消費しない。
+    KeepsOnClientMismatch,
     /// セッションが無効でも、不一致の提示ならコードを消費する（条件の OR の括弧落ち）。
     ConsumesMismatchOnInvalidSession,
     /// 不一致の提示の拒否で記録を書く。
@@ -183,6 +185,7 @@ impl Fake {
             Mode::KeepsOnRedirectMismatch => {
                 same_client && uri == Some(false) && pkce == Some(true)
             }
+            Mode::KeepsOnClientMismatch => !same_client && uri == Some(true) && pkce == Some(true),
             _ => false,
         };
         if !allowed && (matches || keeps) {
@@ -432,9 +435,9 @@ fn broken_stores_fail_for_the_expected_reason() {
     const NOT_UNKNOWN: &str = "rejected: not rejected as an unknown code";
     const CONSUMED: &str = "rejected code is not left unconsumed";
     const CONTROL: &str = "control: exchange not ok";
-    // (壊し方, [復旧のスコープ, 未保存] の不合格の理由。`None` は合格)
     const KEPT: &str = "mismatched code is not left consumed";
-    let table: [(Mode, [Option<&str>; 2]); 16] = [
+    // (壊し方, [復旧のスコープ, 未保存] の不合格の理由。`None` は合格)
+    let table: [(Mode, [Option<&str>; 2]); 17] = [
         (Mode::IgnoresScope, [Some(NOT_UNKNOWN); 2]),
         (Mode::RejectsRecoveryOnly, [None, Some(NOT_UNKNOWN)]),
         (Mode::RejectsUnsavedOnly, [Some(NOT_UNKNOWN), None]),
@@ -443,6 +446,7 @@ fn broken_stores_fail_for_the_expected_reason() {
         (Mode::KeepsOnOmission, [Some(KEPT); 2]),
         (Mode::KeepsOnPkceMismatch, [Some(KEPT); 2]),
         (Mode::KeepsOnRedirectMismatch, [Some(KEPT); 2]),
+        (Mode::KeepsOnClientMismatch, [Some(KEPT); 2]),
         (
             Mode::ConsumesMismatchOnInvalidSession,
             [Some("expired session: exchange not ok"); 2],
