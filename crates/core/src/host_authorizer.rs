@@ -247,6 +247,7 @@ pub(crate) fn principal_ref(p: &PrincipalId) -> String {
 /// 認可を問う操作。HOST-14 の操作の欄が名指す 4 つ、`HAPR-20` の再開・削除、`AMTH-24` の他の本人のキーの失効、`AMTH-19` の scope（集合は〔提案〕）。
 ///
 /// 値の文字列表現（監査のラベル等）は未定のため持たない。
+// 足したら、契約テスト（`crates/db-tests/src/contract/host_authorizer.rs`）の `ACTIONS` にも足す。自動では増えない。
 // TODO(TASK-263): 復旧の承認などの追加と発行の規則。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
