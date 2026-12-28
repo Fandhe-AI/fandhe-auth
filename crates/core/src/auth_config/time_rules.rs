@@ -48,6 +48,12 @@ pub(super) fn check(config: &AuthConfig) -> Result<(), ConfigError> {
         tolerance,
         MAX_RP_IAT_FUTURE_TOLERANCE,
     )?;
+    // 招待の有効期間だけは既定値（24 時間）より長い上限を持つ（7 日。`LIFE-17`）。
+    within(
+        "invitation_ttl",
+        config.invitation_ttl(),
+        super::MAX_INVITATION_TTL,
+    )?;
     // 上限は各行の初期値で、緩める側は受けない（`SESS-19`・`SESS-20`・`SESS-39`・`PKEY-12`・`OPRV-24`）。
     within(
         "session_idle_timeout",

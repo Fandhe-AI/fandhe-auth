@@ -13,7 +13,8 @@ use std::task::{Context, Poll, Waker};
 use fandhe_auth_core::db_contract::{
     ActingSessionCondition, AuthenticatedSession, ChangeKind, Contact, CredentialId,
     InvitationIssuance, InvitationRedemption, InvitationStore, PresentedInvitation, PrincipalId,
-    Recorded, RegistrationBinding, Rejection, SessionId, StoreError, WebauthnStateId,
+    PrincipalRole, Recorded, RegistrationBinding, Rejection, SessionId, StoreError,
+    WebauthnStateId,
 };
 use fandhe_auth_secret::SecretString;
 
@@ -275,6 +276,24 @@ fn issuance_requires_an_expiry_after_the_issue_time() {
     assert!(issuance(9).is_none());
     assert!(issuance(10).is_none());
     assert!(issuance(11).is_some());
+}
+
+/// LIFE-8・LIFE-17: 発行の時刻から 7 日ちょうどは作れ、超過と桁あふれは作れない。
+#[test]
+fn issuance_rejects_an_expiry_beyond_seven_days() {
+    let week = 7 * 24 * 60 * 60 * 1_000;
+    assert!(issuance(10 + week).is_some());
+    assert!(issuance(10 + week + 1).is_none());
+    assert!(issuance(i64::MAX).is_none());
+    assert!(issuance(i64::MIN).is_none());
+}
+
+/// LIFE-10: 役割は指定が無ければ一般で、`with_role` で指定する。
+#[test]
+fn issuance_role_defaults_to_member() {
+    let one = issuance(11).unwrap();
+    assert!(one.role() == PrincipalRole::Member);
+    assert!(one.with_role(PrincipalRole::Administrator).role() == PrincipalRole::Administrator);
 }
 
 #[test]
