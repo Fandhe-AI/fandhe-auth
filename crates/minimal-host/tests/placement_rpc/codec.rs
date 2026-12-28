@@ -182,7 +182,7 @@ const KINDS: [(&str, ChangeKind); 9] = [
     ),
     ("reauthentication", ChangeKind::Reauthentication),
     (
-        "admin_invitation_issuance",
+        "administrator_invitation_issuance",
         ChangeKind::AdministratorInvitationIssuance,
     ),
 ];

@@ -886,6 +886,16 @@ mod tests {
     }
 
     #[test]
+    fn stored_role_accepts_only_known_names() {
+        assert_eq!(stored_role("member"), Ok(PrincipalRole::Member));
+        assert_eq!(
+            stored_role("administrator"),
+            Ok(PrincipalRole::Administrator)
+        );
+        assert_eq!(stored_role("owner"), Err(StoreError::Unknown));
+    }
+
+    #[test]
     fn duplicate_invitation_value_is_already_registered() {
         assert_eq!(
             classify(Some("23505"), Some(INVITATION_CONSTRAINT)),

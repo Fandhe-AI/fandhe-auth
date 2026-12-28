@@ -9,8 +9,8 @@
 
 ### Added
 
-- **破壊的変更**: 招待の発行で役割（一般・管理者）を指定できるようにし、新しい本人への招待の有効期間を設定にした（`TASK-245` 3/8・`LIFE-10`・`LIFE-17`・#1726。issue の記載による。spec への記録は未了）。`AuthConfig` に欄 `invitation_ttl`（既定 24 時間・上限 7 日・0 は拒否。`with_invitation_ttl`）、`InvitationIssuance` に `with_role`・`role`（指定が無ければ一般）、`ChangeKind::AdministratorInvitationIssuance`、`AdminAction::InviteAdministrator` を足した。`InvitationIssuance::new`・`with_phone_policy` は、発行の時刻から 7 日を超える期限を `None` にする。
-  移行: `InvitationStore` の実装は、招待の行に role を保存し（`fandhe-auth-adapter-pg` は `invitations` に列 `role` を足した。既存の表は変えないので作り直す。列の既定は一般）、完了では行の role を使う。発行は role に対応する記録の種別（一般は `Issuance`、管理者は `AdministratorInvitationIssuance`）を含み、もう一方を含まないことを確かめて、違えば何も書かず `Unknown` にする。`HostAuthorizer` の実装は、管理者の招待を許すなら `InviteAdministrator` を明示して許可する。期限は 7 日以内にする。
+- **破壊的変更**: 招待の発行で役割（一般・管理者）を指定できるようにし、新しい本人への招待の有効期間を設定にした（`TASK-245` 3/8・`LIFE-6`・`LIFE-10`・`LIFE-17`・`D-2026-12-28-1` の (3)(k)(l)・#1726。固定先の submodule にこの決定は無い）。`AuthConfig` に欄 `invitation_ttl`（既定 24 時間・上限 7 日・0 は拒否。`with_invitation_ttl`）、`InvitationIssuance` に `with_role`・`role`（指定が無ければ一般）、`ChangeKind::AdministratorInvitationIssuance`、`AdminAction::InviteAdministrator` を足した。`InvitationIssuance::new`・`with_phone_policy` は、発行の時刻から 7 日を超える期限を `None` にする。
+  移行: `InvitationStore` の実装は、招待の行に role を保存し（`fandhe-auth-adapter-pg` は `invitations` に列 `role` を足し、`change_records` の種別の CHECK 制約に `administrator_invitation_issuance` を足した。既存の表は変えないので、この 2 つの表を作り直す。列の既定は一般）、完了では行の role を使う。発行は role に対応する記録の種別（一般は `Issuance`、管理者は `AdministratorInvitationIssuance`）を含み、もう一方を含まないことを確かめて、違えば何も書かず `Unknown` にする。`HostAuthorizer` の実装は、管理者の招待を許すなら `InviteAdministrator` を明示して許可する。期限は 7 日以内にする。
 - **破壊的変更**: `fandhe-auth-db-tests` の `suite::invitation` は、試験の対象に `PrincipalProfileReadBack` も求め、表 `invitation::issue::issue_role_cases`（4 件）を流す（`TASK-245` 3/8）。
   移行: 本人の読み返しを実装する。招待の role と記録の種別が上の項を満たさない実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、台帳の印を追記する周期の欄 `ledger_mark_interval`（既定 1 分。1 分を超える値と 0 は拒否。`with_ledger_mark_interval`）を足した（`TASK-618` 2/8・`AUDB-70`）。本体は周期を回さない。

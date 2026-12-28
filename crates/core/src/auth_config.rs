@@ -174,7 +174,7 @@ const DEFAULT_DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 /// 新しい本人への招待の有効期間の既定値（24 時間。`LIFE-17`）。再招待と bootstrap には使わない。
 pub(crate) const DEFAULT_INVITATION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// 同じ有効期間の上限（7 日。ちょうどは受ける）。既定値より長い側も受ける（issue #1726 の記載による）。
+/// 同じ有効期間の上限（7 日。ちょうどは受ける）。既定値より長い側も受ける（`D-2026-12-28-1` の (3)(l)）。
 pub(crate) const MAX_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// 台帳の印の周期の既定値で、今は上限でもある（1 分。`AUDB-70`・`D-2026-10-17-25` の (2)）。
