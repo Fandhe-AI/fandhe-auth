@@ -15,7 +15,7 @@ use super::flow_store::consume_flow_state;
 use super::flow_store_tests::{EXP, KeyMap, One, presented, run, store_checked};
 use super::memory_flow_store::MemoryFlowStateStore;
 use super::pkce::{CodeVerifier, SealedCodeVerifier, VerifierCipherFailed};
-use super::pkce_exchange::{CodeExchangeAccepted, CodeExchangePort, exchange_authorization_code};
+use super::pkce_exchange::{CodeExchangePort, ExchangeAcknowledged, exchange_authorization_code};
 use super::pkce_tests::MapCipher;
 use super::secrecy_scan::{B64, B64URL, base64_with, dumps, error_surface, hex};
 use super::state_tests::Seq;
@@ -71,7 +71,7 @@ impl<'a> MockIdp<'a> {
 }
 
 impl CodeExchangePort for MockIdp<'_> {
-    async fn exchange(&self, verifier: &CodeVerifier) -> Result<CodeExchangeAccepted, PluginError> {
+    async fn exchange(&self, verifier: &CodeVerifier) -> Result<ExchangeAcknowledged, PluginError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.received
             .lock()
@@ -83,7 +83,7 @@ impl CodeExchangePort for MockIdp<'_> {
         let got = base64url::encode(&self.digest.digest(verifier.expose().as_bytes()));
         let expected = self.expected.lock().unwrap().clone().unwrap_or_default();
         if got.as_bytes() == expected.as_bytes() {
-            Ok(CodeExchangeAccepted)
+            Ok(ExchangeAcknowledged)
         } else {
             // invalid_grant 相当。
             Err(PluginError::InvalidResponse)
@@ -153,13 +153,13 @@ impl Rig {
         out
     }
 
-    /// 消費 → 結び付けの照合 → 交換を本番の順に流す。
+    /// 消費 → 結び付けの照合 → 交換を本番の順に流す。成功は印の `Debug` などの出力で返す（印は流れを借りる）。
     fn complete(
         &self,
         out: &BeginOutcome,
         binding: &str,
         idp: &MockIdp<'_>,
-    ) -> Result<CodeExchangeAccepted, CompleteError> {
+    ) -> Result<Vec<String>, CompleteError> {
         let flow = run(consume_flow_state(
             &presented(out),
             EXP - 1,
@@ -168,11 +168,13 @@ impl Rig {
         ))?;
         let b = bind(binding);
         let verified = verify_browser_binding(&flow, Some(&b), &self.port)?;
-        run(exchange_authorization_code(&verified, &self.cipher, idp))
+        let accepted = run(exchange_authorization_code(&verified, &self.cipher, idp))?;
+        assert!(core::ptr::eq(accepted.flow_state(), &flow));
+        Ok(dumps(&accepted).into())
     }
 }
 
-fn reason(r: Result<CodeExchangeAccepted, CompleteError>) -> R {
+fn reason(r: Result<Vec<String>, CompleteError>) -> R {
     r.expect_err("must be rejected").reason()
 }
 
@@ -366,7 +368,7 @@ fn plg6_secr_sealed_form_has_no_plaintext() {
     outputs.extend(dumps(out.flow_state()));
     outputs.extend(dumps(&sealed));
     outputs.extend(dumps(&VerifierCipherFailed));
-    outputs.extend(dumps(&accepted.unwrap()));
+    outputs.extend(accepted.unwrap());
     let bad = rig.complete(&out, "b-1", &idp).unwrap_err();
     outputs.extend(error_surface(&bad));
     for o in &outputs {

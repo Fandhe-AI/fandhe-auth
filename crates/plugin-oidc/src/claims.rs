@@ -240,8 +240,8 @@ impl fmt::Debug for ExpiryVerified {
 /// 最上位の `exp`（UTC 秒の整数）が `now_unix_ms`（UTC ミリ秒。`Clock::now` と同じ単位）より後のときだけ通す
 /// （`PLG-10`・`AUDB-16`: `now < exp`。ちょうどは拒否）。
 ///
-/// - 時刻は呼び出し側が渡す値だけで決め、OS の時刻を読まない。`id_token_verify` が 1 回読んで渡す
-///   （`Clock` の公開の形は #5234）。この引数の形は〔提案〕。
+/// - 時刻は呼び出し側が渡す値だけで決め、OS の時刻を読まない。`id_token_verify` が 1 回読んで渡す。
+///   この引数の形は〔提案〕。
 /// - 時刻のずれの許容は当てない（`D-2026-12-19-13` の (3)(a)。許容は `iat`・`nbf` だけ）。
 /// - `exp` は JSON 整数の字句だけを受ける（小数・指数・文字列は拒否。〔提案〕）。比較は `i128` で行い桁あふれしない。
 /// - エラー: 欠落・型違い・期限切れは [`PluginError::Claim`]。非 object・重複キーは [`PluginError::InvalidResponse`]。

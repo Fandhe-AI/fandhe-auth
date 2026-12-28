@@ -41,8 +41,8 @@ impl AcceptedLogin {
     ///
     /// 印は本体の照合の成功だけが作るので、照合していない結果からは作れない（`PLG-43`）。
     /// `linked` の型は誤りを受けないが、呼び出し元が `.ok()` などで `None` に変えれば畳める。
-    /// 引き当ての誤り・成否不明を本人なしに畳まないことと、完了の入口の残りの手順（`state` の消費など）を
-    /// 通すことは、この関数は確かめない（呼び出し元の責務。#5478・#7168）。
+    /// 引き当ての誤り・成否不明を本人なしに畳まないことは、この関数は確かめない（呼び出し元の責務。#5478）。
+    /// 認証の強さは運ばない（載せるときは `oidc_strength`・`saml_strength` の判定を通す。#8018）。
     pub(crate) fn new(matched: &EvidenceMatched<'_, '_>, linked: Option<PrincipalId>) -> Self {
         Self::assemble(matched.assertion().evidence().kind(), linked)
     }
@@ -86,7 +86,9 @@ mod tests {
         ReinvitationRedemption,
     };
     use crate::external_assertion::ExternalAssertion;
-    use crate::external_login::evidence_match_tests::{CONN, ISSUER, with_matched};
+    use crate::external_login::evidence_match_tests::{
+        CONN, ISSUER, with_matched, with_oauth_matched,
+    };
     use crate::host_authorizer::{Decision, HostAuthorized};
     use crate::recovery_code_redeem::{
         RecoveryConfirmationAccepted, RecoveryRequestId, VerifiedRecoveryCode,
@@ -195,7 +197,14 @@ mod tests {
         }
     }
 
-    // OAuth 2.0 と SAML の印は作れないので、全種別の写しは組み立ての側で見る。
+    #[test]
+    fn plg_43_oauth_mark_yields_the_oauth_evidence_kind() {
+        let result = with_oauth_matched(SUBJECT, |matched| AcceptedLogin::new(matched, None));
+        assert_eq!(result.evidence().kind(), EvidenceKind::OAuth);
+        assert!(result.evidence().verified().is_none());
+    }
+
+    // SAML の印は作れないので、全種別の写しは組み立ての側で見る。
     #[test]
     fn plg_18_linked_principal_and_evidence_are_kept() {
         for kind in KINDS {

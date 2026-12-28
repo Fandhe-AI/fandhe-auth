@@ -10,12 +10,11 @@
 //! 順序: 開始の確かめを通した印 [`BeginSecretsVerified`] が無いと `flow_store::store_flow_state` を呼べない。
 //! 名前・形は仮称で人の確認待ち。この module があることは `HOST-5` を満たしたことを意味しない（`ACPT-7`）。
 
-// TODO(#7168): 完了の入口へ結線する。
 #![cfg_attr(
     not(test),
     expect(
         dead_code,
-        reason = "begin goes through `start`, which has no production caller while publication is undecided (TODO(TASK-726): #7917); the callback side is unwired (#7168)"
+        reason = "begin goes through `start`, which has no production caller while publication is undecided (TODO(TASK-726): #7917); the entry in `complete` has none until #7788"
     )
 )]
 

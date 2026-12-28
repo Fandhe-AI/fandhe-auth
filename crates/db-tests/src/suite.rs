@@ -4,6 +4,9 @@
 //! `<契約>` は合否を試験の失敗で返し、`<契約>_report` は件数の [`Report`] を返す。表は呼び出し側で選べない。
 //! 台帳の保存先の候補は、[`ledger_candidate`] で台帳の 2 つの契約をまとめて流せる。
 //!
+//! 依存ポート（`clock`・`rng`・`secret_provider`・`host_authorizer`・`outbound_http`）も同じ形で流す。
+//! 全ポートを束ねた並行と `AuthEventSink`（事象を core の外で作れない）は無い。
+//!
 //! 見ない範囲: 表でない枠（[`crate::contract::consume_once`]・[`crate::contract::expiry_boundary`]・
 //! [`crate::contract::token::concurrent`]・[`crate::contract::pairwise_id::race`]・outbox の送信者の枠）、
 //! [`EMPTY_TABLES`]（0 件で実測が無い）、複数プロセスにまたがる原子性（AUDB-15）、
@@ -24,7 +27,11 @@
 //! - `plugin`: 模擬の外部 IdP だけを相手にする。開始と完了の本体の照合、SAML の方式の組は見ない
 //!   （一覧は `docs/records/t718-plugin-suite.md`）。
 //! - `tombstone_ledger`・`ledger_application`: 2 プロセスの追記と途中停止、台帳先行の順、複数プロセスからの
-//!   同時の再適用、再適用した本人・資格情報の状態、記録が付いた通常の操作の義務（TASK-617）。
+//!   同時の再適用、再適用した本人・資格情報の状態、
+//!   記録が付いた通常の操作の義務（TASK-617。台帳の 2 つの番号は `ledger_backed` が見る）。
+//! - `ledger_backed`: passkey の削除と復旧の完了だけを流す。並行・途中の失敗・成否不明・セッションの失効・
+//!   記録を添えた失効済みの passkey の削除と、番号を 2 つ以上飛ばして採る台帳で番号を進めない実装は見ない
+//!   （途中の失敗・セッションの失効・失効済みの削除の追跡: #8176）。
 //!
 //! `SessionExpirySeed` の前提は表で違う。`session` の再認証の表はスコープ未保存を、`auth_code` の表は
 //! 置いたままのセッションで交換が通ること（スコープを条件にする実装は通常のスコープ）を、`token` の表は
@@ -46,6 +53,7 @@ use crate::contract::credential::lifecycle::{
 use crate::contract::enrollment::EnrollmentSeed;
 use crate::contract::enrollment::grant::GrantStore;
 use crate::contract::enrollment::grant::injection::FirstPasskeyGrantInterrupted;
+use crate::contract::host_authorizer::HostAuthorizerProbe;
 use crate::contract::identity_link::boundary::{IdentityLinkInterrupted, IdentityLinkReadBack};
 use crate::contract::identity_link::unlink::{
     IdentityLinkConditionSeed, IdentityLinkPasskeyRevocationSeed,
@@ -58,6 +66,7 @@ use crate::contract::invitation::{
     ReinvitationSeed,
 };
 use crate::contract::issuance::IssuanceStopSeed;
+use crate::contract::outbound_http::OutboundHttpProbe;
 use crate::contract::principal::profile::{PrincipalProfileReadBack, PrincipalWriteInterrupted};
 use crate::contract::principal::{PrincipalContactProbe, PrincipalSeed};
 use crate::contract::recovery_code::{
@@ -79,6 +88,8 @@ use crate::contract::revocation::notice::{
 use crate::contract::revocation::principal_injection::PrincipalInterruptedRevoke;
 use crate::contract::revocation::principal_notice::{PrincipalNoticeReadBack, PrincipalNoticeSeed};
 use crate::contract::revocation::principal_scope::{PrincipalScopeReadBack, PrincipalScopeSeed};
+use crate::contract::rng::RngProbe;
+use crate::contract::secret_provider::SecretProviderProbe;
 use crate::contract::session::{
     OwnRevocationInterleavedChange, SessionExpirySeed, SessionLineageSeed, SessionNoticeTargetSeed,
     SessionPausedTouch, SessionPresentedSeed, SessionReauthRecordReadBack, SessionRecordFailure,
@@ -91,9 +102,10 @@ use crate::contract::token::session_validity::SessionOwnedRefreshSeed;
 use crate::contract::token::{RefreshInterruptedRotate, RefreshReuseReadBack, RefreshSeed};
 use crate::contract::type_roundtrip::TypeRoundTrip;
 use crate::contract::{
-    audit, auth_code, credential, device_request, enrollment, external, identity_link, invitation,
-    issuance, ledger_application, pending_authz, principal, recovery_code, recovery_flow,
-    revocation, session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
+    audit, auth_code, clock, credential, device_request, enrollment, external, host_authorizer,
+    identity_link, invitation, issuance, ledger_application, ledger_backed, outbound_http,
+    pending_authz, principal, recovery_code, recovery_flow, revocation, rng, secret_provider,
+    session, signing_key, token, tombstone_ledger, type_roundtrip, webauthn_state,
 };
 use crate::runner::{TableRun, run_cases};
 use fandhe_auth_core::db_contract::{
@@ -103,6 +115,7 @@ use fandhe_auth_core::db_contract::{
     RecoveryFlowStore, RevocationStore, SessionStore, SigningKeyStore, TokenStore, TombstoneLedger,
     WebauthnStateStore,
 };
+use fandhe_auth_core::ports::Clock;
 
 /// 表はあるがケースが 0 件で、入口が流さないもの（契約名、表の名前）。
 ///
@@ -293,6 +306,10 @@ contracts! {
         auth_code::rejection_cases,
     }
 
+    fn clock / clock_report where [Clock] {
+        clock::cases,
+    }
+
     fn credential / credential_report where [
         CredentialStore + WebauthnStateStore + RevocationStore + CredentialLifecycleSeed
             + CredentialLifecycleWriteWatch + SessionStore + SessionValueHashSource
@@ -322,6 +339,10 @@ contracts! {
 
     fn external / external_report where [ExternalStore] {
         external::cases,
+    }
+
+    fn host_authorizer / host_authorizer_report where [HostAuthorizerProbe] {
+        host_authorizer::cases,
     }
 
     fn identity_link / identity_link_report where [
@@ -361,6 +382,17 @@ contracts! {
         TombstoneLedger + LedgerApplicationStore
     ] {
         ledger_application::cases,
+    }
+
+    fn ledger_backed / ledger_backed_report where [
+        TombstoneLedger + LedgerApplicationStore + RevocationStore + RecoveryFlowStore
+            + RecoveryFlowSeed
+    ] {
+        ledger_backed::cases,
+    }
+
+    fn outbound_http / outbound_http_report where [OutboundHttpProbe] {
+        outbound_http::cases,
     }
 
     fn pending_authz / pending_authz_report where [PendingAuthzStore] {
@@ -419,6 +451,14 @@ contracts! {
         revocation::principal_notice::principal_notice_cases,
         revocation::principal_notice_only::principal_notice_only_cases,
         revocation::principal_scope::principal_scope_cases,
+    }
+
+    fn rng / rng_report where [RngProbe] {
+        rng::cases,
+    }
+
+    fn secret_provider / secret_provider_report where [SecretProviderProbe] {
+        secret_provider::cases,
     }
 
     fn session / session_report where [

@@ -11,7 +11,8 @@
   - 追記（`TASK-618` 2/8）: `ledger_application` は 8 件になった。
   - 追記（`TASK-618` 3/8）: `tombstone_ledger` は 5 件、`ledger_application` は 9 件。
   - 追記（`TASK-617` 5/8）: `ledger_application` は 10 件になった。
-  - 追記（`TASK-617` 6/8）: `ledger_application` は 12 件になった。
+  - 追記（`TASK-618` 4/8）: `ledger_application` は 13 件になった（確かめた番号の 3 件を足した）。
+  - 追記（`TASK-617` 6/8）: `ledger_application` は 15 件になった。
 - 候補は型が違うので、候補ごとに 1 回呼ぶ。業務の DB は候補の間で共有しない。
 
 ## 流した候補
@@ -134,6 +135,39 @@
 - 再適用でのセッション・refresh の系列の失効（#7896）と、復旧の新しい passkey の登録（#1582）は期待に置かない。
 - 合格は `AUDB-68`・`ORST-10` の充足や確定を示さず、組込み先の合格に数えない（`ACPT-7`・`CG-2`）。
 
+## 台帳先行の補強（#8162）
+
+根拠は `AUDB-68` の (b)・`ORST-9`・`AUDB-28`。試験だけを足し、本番の `write_ledger_first` は変えていない。置き場と名前は Claude の案（人の確認待ち）。
+
+| 見ること | 試験（`crates/core/src/ledger_append/` の試験 module） |
+|---|---|
+| 追記の応答を待つ間と、そこで打ち切った後の DB の更新が 0 回（10 種類、3 件の追記の 1・2・3 件目、削除・復旧・印の入口） | `tests/ledger_pending_tests.rs` |
+| 応答が返れば更新が 1 回（`write_ledger_first` と削除・復旧の入口）、待った後の失敗では 0 回 | 同上 |
+| 応答の前に更新する写しと、`Pending` を追記済みと読む写しを、同じ判定が落とす | 同上 |
+| `Retryable`・`Unknown`・`Rejection` の 9 種の追記の失敗で更新が 0 回 | `ledger_first_tests` と `orst9_ledger_failure_leaves_the_db_untouched` |
+| 特定の拒否を追記済みと読む写し（結果を合成する）を、同じ判定が落とす | `orst9_a_rejection_read_as_appended_is_detected` |
+| 試験の保存先 `World` が 22 の書き込みを 1 回ずつ数え、読み取り 5 操作は数えない。追記の前の別の書き込みも数える | `tests/world_writes_tests.rs` |
+
+- `World` が数えるのは、`CredentialStore` の 4、`SessionStore` の 8、`RevocationStore` の 8、`RecoveryFlowStore` の 2 の書き込みで、既定の実装があるものも上書きする。成否は問わない。
+- 2026-12-28 に `cargo test -p fandhe-auth-core --locked --lib ledger_append` を流し、39 件が通った（失敗 0）。
+- 打ち切りの後に台帳の記録が残ることは許す（台帳が先行する側）。
+
+`ledger_append.rs` を次の形に 1 つずつ一時的に変えて、同じコマンドを流した。変えた内容は戻し、コミットしていない。変異の枠への登録は #1554。
+
+| 変異 | 落ちた件数 |
+|---|---|
+| 追記を 1 回 poll し、`Pending` なら仮の番号で `update` へ進む | 5 件（全て `ledger_pending_tests`） |
+| `Rejected(AlreadyRegistered)` の追記を追記済みとして進む | 4 件 |
+| 削除の判定の中で `revoke_principal_sessions_with_notice` を呼んで結果を捨てる | 6 件（削除の入口の試験を含む） |
+| 復旧の判定の中で `revoke_session` を呼んで結果を捨てる | 7 件（復旧の入口の試験を含む） |
+
+限界:
+
+- 〔モック〕だけで、実際の DB と台帳の候補では通していない（#8163）。
+- 契約に既定の実装つきの書き込みが後から増えても、`World` の数え上げには自動で入らない。
+- 保留は試験の台帳が返さない形の模擬で、時間切れの扱いは見ていない。
+- 合格は `AUDB-68`・`ORST-9`・`AUDB-28` の充足や確定を示さない（`ACPT-7`・`CG-2`）。
+
 ## 再適用の 2 回続けて・同時（6/8）
 
 根拠は `AUDB-68` の (d)・`ORST-5`・`ORST-10`。ケースの ID・名前と数は Claude の案（人の確認待ち）。
@@ -145,7 +179,8 @@
 | `ledger_application_pg.rs` の `audb68_repeated_and_concurrent_reapply_writes_each_effect_once`（`#[ignore]`） | trigger で効果の行への書き込みを数える。適用済みへの再適用は 0 行で、状態の行の差も 0 件。未適用の DB への同時の 2 本は、1 回の適用と同じ回数だけ書き、番号の減少が 0 件 |
 
 - 壊した形（`ledger_fake.rs`）: 古い読みで番号を書き戻す形と、読んでから書いて二重に適用する形は、同時のケースだけが落とす。適用済みを書き直す形と、渡し直しで番号を戻す形は、2 回続けてのケースが落とす。
-- 2026-12-28 に、`cargo test -p fandhe-auth-db-tests --locked` と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_application_pg --test ledger_contract_pg -- --ignored --test-threads=2`（手元の Docker。18 件と 1 件）を流し、通った。続けて、`ledger_contract_pg` と、上の PostgreSQL の試験・`concurrent_reapply_records_each_number_once` を 10 回流し、10 回とも通った。
+- 2026-12-28 に、`cargo test -p fandhe-auth-db-tests --locked` と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_application_pg --test ledger_contract_pg -- --ignored --test-threads=2`（手元の Docker。18 件と 1 件）を流し、通った（base の取り込みの前）。続けて、`ledger_contract_pg` と、上の PostgreSQL の試験・`concurrent_reapply_records_each_number_once` を 10 回流し、10 回とも通った。
+- base（`TASK-618` 4/8 を含む）の取り込みの後に、`make lint`・`make test`・`make check` と、`cargo test -p fandhe-auth-adapter-pg --locked --test ledger_application_pg --test ledger_contract_pg --test ledger_backed_ops_pg -- --ignored --test-threads=2`（手元の Docker。21 件・14 件・1 件）を流し、通った（2026-12-28）。10 回の繰り返しは流し直していない。
 - 参照実装の「適用済みなら効果を書かない」判定を一時的に外すと、PostgreSQL の試験が 2 回目の書き込みの回数で落ちた（戻してコミットしていない）。
 
 限界:

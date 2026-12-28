@@ -25,6 +25,8 @@
 //! - 契約テストを一式で流す対応表と照合は [`grant_suite`]（TASK-609 8/8。仮の対応づけで、充足の根拠にしない）。
 //! - `sub`・`sid` の保存の表は [`pairwise_id::cases`]・[`pairwise_id::use_order::use_order_cases`]・[`pairwise_id::tamper::tamper_cases`]、複数プロセスの枠は [`pairwise_id::race`]（TASK-707 5/8。AUDB-72。結線しない）。
 //! - 墓標の台帳の表は [`tombstone_ledger::cases`]（追記・採番・拒否）と [`ledger_application::cases`]（再適用）（TASK-616 7/8。AUDB-68。結線しない）。
+//! - 記録を添えた passkey の削除・復旧の完了と台帳の 2 つの番号の表は [`ledger_backed::cases`]（`AUDB-68`・`AUDB-70`。境界が違うので `ledger_application` と分ける）。
+//! - 依存ポート（`HOST-24`）の表は [`clock::cases`]・[`rng::cases`]・[`secret_provider::cases`]・[`host_authorizer::cases`]・[`outbound_http::cases`]（DB の契約ではない。共通の部品は [`port`]）。
 //! - 台帳の保存先を候補ごとに差し替える組は [`ledger_pair`]（TASK-617 1/8。AUDB-68）。
 //! - 台帳への同時の追記の駆動と判定は [`tombstone_ledger::race`]（TASK-617 2/8。AUDB-68。結線しない）。
 //! - 試験の道具（[`crate::runner`]）とは別に置く。`#[cfg(test)]` の項目を本体から参照しない（AUDB-81）。
@@ -32,6 +34,7 @@
 pub mod acting_change;
 pub mod audit;
 pub mod auth_code;
+pub mod clock;
 pub mod consume_once;
 pub mod credential;
 pub mod device_request;
@@ -39,21 +42,27 @@ pub mod enrollment;
 pub mod expiry_boundary;
 pub mod external;
 pub mod grant_suite;
+pub mod host_authorizer;
 pub mod identity_link;
 pub mod invitation;
 pub mod issuance;
 pub mod ledger_application;
+pub mod ledger_backed;
 pub mod ledger_pair;
+pub mod outbound_http;
 pub mod pairwise_id;
 mod pause;
 pub mod pending_authz;
 /// 外部ログイン Plugin の契約テスト（DB の契約ではない。`PLG-36`・`PLG-44`）。
 pub mod plugin;
+pub mod port;
 pub mod principal;
 pub mod rate_limit;
 pub mod recovery_code;
 pub mod recovery_flow;
 pub mod revocation;
+pub mod rng;
+pub mod secret_provider;
 pub mod session;
 pub mod signing_key;
 pub mod token;

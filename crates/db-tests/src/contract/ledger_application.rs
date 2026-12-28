@@ -8,7 +8,8 @@
 //! 合格は AUDB-68 の確定にならない（ACPT-7）。ID・名前は仮称で人の確認待ち。
 
 mod ahead;
-mod mark;
+pub(super) mod confirm;
+pub(super) mod mark;
 mod repeat;
 
 use super::tombstone_ledger::{all_changes, append, entry, principal_actor, read_rest, same, tag};
@@ -62,6 +63,18 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
             run: mark::reapply_changes_nothing::<S>,
         },
         Case {
+            id: "AUDB-70/confirm-when-equal",
+            run: confirm::when_equal::<S>,
+        },
+        Case {
+            id: "AUDB-70/confirm-refuses-difference",
+            run: confirm::refuses_difference::<S>,
+        },
+        Case {
+            id: "AUDB-70/apply-keeps-confirmed",
+            run: confirm::apply_keeps_confirmed::<S>,
+        },
+        Case {
             id: "AUDB-68/ledger-ahead-resolves",
             run: ahead::ledger_ahead_resolves::<S>,
         },
@@ -81,7 +94,9 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
     ]
 }
 
-async fn applied<S: LedgerApplicationStore>(store: &S) -> Result<Option<LedgerSeq>, String> {
+pub(super) async fn applied<S: LedgerApplicationStore>(
+    store: &S,
+) -> Result<Option<LedgerSeq>, String> {
     store
         .applied_ledger_seq()
         .await
