@@ -1831,7 +1831,7 @@ const CLASSES: [&str; 8] = [
     "ID", "SECRET", "PUBLIC", "STRUCT", "DISPLAY", "ATTEST", "TOKEN", "OPAQUE",
 ];
 // 文字列を運ぶ葉を直接持つ型（`(型, 分類, 理由)`）。分類は主題の目安で、Claude の案。
-const CARRIER_CLASSES: [(&str, &str, &str); 80] = [
+const CARRIER_CLASSES: [(&str, &str, &str); 84] = [
     ("AccessTokenJti", "ID", "失効の対象を引く不透明な識別子"),
     (
         "ActorId",
@@ -1940,6 +1940,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 80] = [
     ),
     ("DeviceRequestId", "ID", "不透明な識別子"),
     (
+        "ExternalSubject",
+        "ID",
+        "外部の利用者の不透明な識別子。`Debug` は値を出さない",
+    ),
+    (
         "HeldKeys",
         "PUBLIC",
         "接続から取得した公開鍵の kid の一覧。自由文も秘密値も持たない",
@@ -1985,6 +1990,16 @@ const CARRIER_CLASSES: [(&str, &str, &str); 80] = [
         "Material",
         "PUBLIC",
         "検証用の公開鍵の材料（点・modulus・exponent）。判定は方式の列挙子で行い、文字列の中身では行わない",
+    ),
+    (
+        "OAuthEvidence",
+        "STRUCT",
+        "Plugin の観測値の束。照合前で、本体はまだ値を読まない",
+    ),
+    (
+        "OidcEvidence",
+        "STRUCT",
+        "ID トークンの iss・aud・azp・alg・nonce の観測値。本体の照合だけに使う",
     ),
     ("PluginId", "ID", "Plugin の識別子"),
     ("PrincipalId", "ID", "本人の不透明な識別子"),
@@ -2033,6 +2048,11 @@ const CARRIER_CLASSES: [(&str, &str, &str); 80] = [
         "Rs256SigningKey",
         "SECRET",
         "署名鍵。検査を通った鍵だけを持つ",
+    ),
+    (
+        "SamlEvidence",
+        "STRUCT",
+        "Plugin の観測値の束。照合前で、本体はまだ値を読まない",
     ),
     (
         "SecretString",

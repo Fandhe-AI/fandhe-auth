@@ -37,6 +37,7 @@
 - 走査したファイル 360・公開の関数 1325・表に要らない `new` 15・G1 の表 179 行（判定待ち 35）。G1 の表と判定待ちの件数は変えていない。
 - G7: 固定の表 19 行と、マクロの定義 1 件（`main` の `d5380ea0` を取り込んだ後は 21 行。下の表の `PluginFlow`・`IdpAnswer`）。
   2026-12-27 の追記（#7952。上の文は記録した時点のもの）: `SessionHandle` は秘密値の型ではなくなった（値を `SecretString` で持たない）ので、固定の表から外して 20 行にした。下の表の `SessionHandle` の行は当時の記録として残す。
+  2026-12-27 の追記（#5435）: `AuthEvidence` が `nonce` の観測値を持つので 1 行足して 21 行にした（下の表。Claude の読み）。
 - G8（メソッド）: 除外を外すと 41 件が当たり、`Debug::fmt` が 40 件、`Drop::drop` が 1 件（`c479fad46` の上で測った値）。除外を掛けると 0 件。
 - G8（関連定数・継がれる既定の項目）: 実物のソースで 0 件。
 
@@ -53,6 +54,7 @@
 | `SessionHandle` | 認証に使わない識別子 |
 | `StateToken`・`BeginOutcome` | 本体が作って渡す値 |
 | `FlowState` | 保存する進行中の状態（比較用の形と封じた値） |
+| `AuthEvidence` | Plugin の観測値を運ぶ認証根拠。外からは観測値を付けられない（`with_verified` は crate 内）。Plugin の入口（#7788）で公開するときに見直す |
 | `SessionRefresher` | 束ねの結果に更新後の値を持つ入口。`run` は G1 の表の判定待ち |
 | `RegistrationValue`・`LoadedRegistrations` | 組込み先が読み込む登録の項目の値と、その束 |
 | `PrincipalScopeFixture` | 契約テストの準備の束 |
@@ -168,4 +170,4 @@
 
 ## 2026-12-27 の追記（#8122）
 
-契約テストの口 `RecoveryFlowInterleavedStart` の `start_recovery_with_interleaved_change` と `start_recovery_held_before_consume` を、試験の部品（`Kind::Contract`）として表に各 1 行足した。表は 193 行で、判定待ちの件数は変えない。
+契約テストの口 `RecoveryFlowInterleavedStart` の `start_recovery_with_interleaved_change` と `start_recovery_held_before_consume` を、試験の部品（`Kind::Contract`）として表に各 1 行足した。表は `main` の取り込みの後で 194 行で、判定待ちの件数は変えない。
