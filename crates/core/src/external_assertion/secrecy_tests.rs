@@ -139,6 +139,7 @@ fn plg_43_verified_evidence_outputs_are_clean() {
             Some(value(reg, SUBJECT)),
             Some(value(reg, SIGNATURE)),
             Some(SecretString::new(value(reg, Kind::Nonce))),
+            None,
         )));
         let mut outputs = dumps(&evidence.verified()).to_vec();
         outputs.extend(dumps(&evidence));

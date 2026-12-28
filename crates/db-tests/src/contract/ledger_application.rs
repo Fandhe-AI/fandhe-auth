@@ -57,6 +57,10 @@ pub fn cases<S: TombstoneLedger + LedgerApplicationStore>() -> Vec<Case<S>> {
             run: mark::reapply_takes_marks::<S>,
         },
         Case {
+            id: "AUDB-70/reapply-marks-changes-nothing",
+            run: mark::reapply_changes_nothing::<S>,
+        },
+        Case {
             id: "AUDB-68/ledger-ahead-resolves",
             run: ahead::ledger_ahead_resolves::<S>,
         },

@@ -70,7 +70,7 @@
 - 監査の 2 回目（`d31a365a`）は高 0・中 0・低 4 で、直した（`efc90948`）。3 回目（低の直しと、#8118・#8130 を重ねた内容）は高 0・中 0・低 2 で、記録と PR の本文の追記だけ。
 - #8118・#8130 を重ねた内容で流し直した結果: `cargo test --workspace --locked` は 7545 passed・0 failed・369 ignored。PostgreSQL の `--ignored` は `recovery_code_session_race_pg`（4 件）・`credential_additional_pg`（3 件）・`session_own_revoke_pg`（7 件）・`session_contract_pg`（16 件）・`recovery_code_contract_pg`（4 件）・`invitation_contract_pg`（7 件）・`recovery_flow_contract_pg`（1 件）が全て通った。`make check` の中身・`make lint`・`make secret-scan`・`make secret-expose` は終了コード 0。
 - 監査の 4 回目（#8133 の件数の表と合わせた内容）は高 0・中 0・低 2 で、記録の追記と、値の入れ替えで `SessionId` が変わらない偽の実装を件数の表にも流す確かめを足した。
-- #8133 と合わせた最終の内容で流し直した結果: `cargo test --workspace --locked` は 7551 passed・0 failed・378 ignored。PostgreSQL の `--ignored` は 9 対象・51 件（`session_own_revoke_pg` 8・`session_own_revoke_race_pg` 4・`session_own_revoke_deadlock_pg` 3・`credential_additional_pg` 3・`recovery_code_session_race_pg` 4・`session_contract_pg` 17・`recovery_code_contract_pg` 4・`invitation_contract_pg` 7・`recovery_flow_contract_pg` 1）で失敗 0。確認と書き込みを分ける変異は、合わせた後の版では流し直していない（逆順の試験の門と確かめは変えていない）。
+- #8133 と合わせた最終の内容で流し直した結果: `cargo test --workspace --locked` は 7551 passed・0 failed・378 ignored。PostgreSQL の `--ignored` は 9 対象・51 件（`session_own_revoke_pg` 8・`session_own_revoke_race_pg` 4・`session_own_revoke_deadlock_pg` 3・`credential_additional_pg` 3・`recovery_code_session_race_pg` 4・`session_contract_pg` 17・`recovery_code_contract_pg` 4・`invitation_contract_pg` 7・`recovery_flow_contract_pg` 1）で失敗 0。確認と書き込みを分ける変異は、合わせた後の版では流し直していない（逆順の試験の門と確かめは変えていない）。（→ 2026-12-28: この「最終の内容」は #8135・#8136 を取り込む前の版を指す〔PR #8129 の監査の 5 回目の指摘〕。取り込んだ後の head では PostgreSQL の試験を流し直していない〔PR #8129 の本文〕。上の文は記録した時点のもの）
 
 残る限界:
 

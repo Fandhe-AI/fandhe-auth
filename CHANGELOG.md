@@ -11,6 +11,8 @@
 
 - **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::ledger_application::cases` に、追記の後に DB の更新をしないと台帳が先行し、再適用で解消することのケースを 1 件足した（`TASK-617` 5/8・`AUDB-68`・`ORST-10`・`LIB-12`。名前は仮称で人の確認待ち）。
   移行: 適用済みの番号は追記だけで進めない。再適用は、台帳の最後の記録まで適用済みの番号を進め、どの種類も黙って残さない。
+- **破壊的変更**: `fandhe-auth-db-tests` の表 `contract::tombstone_ledger::cases` に `AUDB-70/mark-seq-increases` を足して 5 件に、`contract::ledger_application::cases` に `AUDB-70/reapply-marks-changes-nothing` を足して 9 件にした（`TASK-618` 3/8・`AUDB-70`・`LIB-12`。名前は仮称で人の確認待ち）。
+  移行: 印の追記で番号を増やさない実装、印を actor なしで保存する実装、印の適用や再適用で接続の状態を変える・適用済みの番号を戻す実装は不合格になる。
 - **破壊的変更**: `fandhe-auth-core` の `AuthConfig` に、台帳の印を追記する周期の欄 `ledger_mark_interval`（既定 1 分。1 分を超える値と 0 は拒否。`with_ledger_mark_interval`）を足した（`TASK-618` 2/8・`AUDB-70`）。本体は周期を回さない。
   移行: 既定のままなら変更は不要。
 - **破壊的変更**: `fandhe-auth-core` の `db_contract::LedgerApplicationStore` に、印を適用済みとして記録する必須の操作 `apply_ledger_mark` を足した（既定の実装は無い。`TASK-618` 2/8）。PostgreSQL の参照実装（`fandhe-auth-adapter-pg`。試験専用）は印を保存する。台帳の表の `target_id` を NULL 可にして制約を足した。表の定義は初期化の SQL だけで、既存の表は変えない。

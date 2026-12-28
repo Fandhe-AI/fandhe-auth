@@ -6,14 +6,14 @@ use super::FlowPurpose;
 use super::reauth_check::{
     StepUpNotSatisfied as N, StepUpSatisfied, VerifiedAuthTime, check_step_up_result,
 };
-use crate::external_assertion::{EvidenceKind, VerificationScope};
+use crate::external_assertion::EvidenceKind;
 
 const REQ: i64 = 1_000_000;
 const NOW: i64 = 1_030_000;
 const WIN: Duration = Duration::from_secs(60);
 
 fn t(at: i64) -> Option<VerifiedAuthTime> {
-    Some(VerifiedAuthTime::new(&VerificationScope::new(), at))
+    Some(VerifiedAuthTime::for_test(at))
 }
 
 fn run(
@@ -155,3 +155,8 @@ macro_rules! assert_not_impl {
 }
 assert_not_impl!(StepUpSatisfied: Default);
 assert_not_impl!(VerifiedAuthTime: Default);
+// 生の数値や照合前の観測値からは作れない。
+assert_not_impl!(VerifiedAuthTime: From<i64>);
+assert_not_impl!(
+    VerifiedAuthTime: From<crate::external_assertion::verified_evidence::EvidenceAuthTime>
+);
