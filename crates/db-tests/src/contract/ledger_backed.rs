@@ -21,8 +21,8 @@ use super::recovery_flow::{RecoveryFlowFixture, RecoveryFlowSeed};
 use crate::runner::{Case, CaseFuture};
 use fandhe_auth_core::db_contract::{
     ChangeKind, CredentialId, CredentialRevocation, LedgerApplicationStore, LedgerChange,
-    LedgerRecord, LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore, RevocationStore,
-    SessionId, StoreError, TombstoneLedger,
+    LedgerReapplyBatch, LedgerRecord, LedgerSeq, LedgerSeqMatch, Recorded, RecoveryFlowStore,
+    RevocationStore, SessionId, StoreError, TombstoneLedger,
 };
 
 /// `Retryable` をやり直す回数の上限（試験の値）。
@@ -558,23 +558,64 @@ async fn expect_refused_as_gap<S: Backed>(
     expect_untouched(store, before).await
 }
 
-/// AUDB-70: 欠番として済みにした番号の記録を添えた削除は拒まれ、対象の passkey は残る。
+/// AUDB-70: 欠番として済みにした番号の記録を添えた削除は拒まれ、対象の passkey は残る。番号が欠番を
+/// 越えた後と、手前に未適用の記録があって越えていない間の 2 通り。後の方では、同じ番号の記録を含む
+/// 再適用も拒まれ、手前の記録の passkey も残ることを見る。
 fn removal_at_settled_gap<S: Backed>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {
-        lag_confirmed(store).await?;
-        let base = applied(store).await?;
-        let fx = seeded(store, CASE_REMOVAL_SETTLED, 0, base).await?;
-        let [id, _] = fx.passkeys.clone();
-        let change = LedgerChange::credential_removal(id.clone());
-        let [record] = appended(store, base, [change]).await?;
-        // 後ろの記録は未適用のまま残し、拒否の後の確かめが一致しない状態にする。
-        let [_] = appended(store, Some(record.seq()), [LedgerChange::automatic_mark()]).await?;
-        settle_hidden(store, record.seq(), base).await?;
-        let before = numbers(store).await?;
-        let result = remove_recorded(store, &fx, id, &record).await?;
-        expect_refused_as_gap(store, result, before).await?;
-        expect_live(store, &fx, 0).await
+        for unapplied_before in [false, true] {
+            lag_confirmed(store).await?;
+            let base = applied(store).await?;
+            let sub = u8::from(unapplied_before);
+            let fx = seeded(store, CASE_REMOVAL_SETTLED, sub, base).await?;
+            let [id, second] = fx.passkeys.clone();
+            let front = if unapplied_before {
+                let change = LedgerChange::credential_removal(second);
+                let [front] = appended(store, base, [change]).await?;
+                Some(front)
+            } else {
+                None
+            };
+            let change = LedgerChange::credential_removal(id.clone());
+            let previous = front.as_ref().map(LedgerRecord::seq).or(base);
+            let [record] = appended(store, previous, [change]).await?;
+            // 後ろの記録は未適用のまま残し、拒否の後の確かめが一致しない状態にする。
+            let mark = [LedgerChange::automatic_mark()];
+            let [_] = appended(store, Some(record.seq()), mark).await?;
+            settle_hidden(store, record.seq(), base).await?;
+            let before = numbers(store).await?;
+            let result = remove_recorded(store, &fx, id, &record).await?;
+            expect_refused_as_gap(store, result, before).await?;
+            if let Some(front) = &front {
+                let result = reapplied(store, base, vec![front.clone(), record]).await?;
+                expect_refused_as_gap(store, result, before).await?;
+                expect_live(store, &fx, 1).await?;
+            }
+            expect_live(store, &fx, 0).await?;
+            // 次のケースの読み直しに欠番の番号を含めないよう、手前の記録を適用して番号を越えさせる。
+            if let Some(front) = &front {
+                expect_not_a_gap(store, base, std::slice::from_ref(front)).await?;
+            }
+        }
+        Ok(())
     })
+}
+
+/// 再適用を 1 回出し、操作の結果だけを返す。
+async fn reapplied<S: Backed>(
+    store: &S,
+    after: Option<LedgerSeq>,
+    records: Vec<LedgerRecord>,
+) -> Result<Result<(), StoreError>, String> {
+    let batch = LedgerReapplyBatch::new(after, records).ok_or("batch")?;
+    let mut result = Err(StoreError::Retryable);
+    for _ in 0..RETRIES {
+        result = store.reapply_ledger_records(&batch).await.map(|_| ());
+        if result != Err(StoreError::Retryable) {
+            break;
+        }
+    }
+    Ok(result)
 }
 
 /// AUDB-70: 添える記録の 1 つが欠番として済みにした番号なら、復旧の完了は全体が拒まれる。

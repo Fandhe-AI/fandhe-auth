@@ -191,7 +191,17 @@ pub(super) fn gaps_after_confirmation<S: TombstoneLedger + LedgerApplicationStor
         try_mark(store, &tail)
             .await
             .map_err(|_| "the last mark was refused".to_owned())?;
-        expect_number(store, Some(tail.seq()), "after the refused gaps").await
+        expect_number(store, Some(tail.seq()), "after the refused gaps").await?;
+        // 全部が適用済みの番号以下になった後も、同じ欠番は食い違いで拒む。
+        expect_conflict(
+            settle_once(store, &gaps).await,
+            "a gap over applied numbers below the number",
+        )?;
+        expect_number(store, Some(tail.seq()), "refused below the number").await?;
+        if confirmed(store).await? != Some(previous) {
+            return Err("refused gaps moved the confirmed seq".to_owned());
+        }
+        Ok(())
     })
 }
 
@@ -231,7 +241,8 @@ pub(super) fn gaps_never_cross<S: TombstoneLedger + LedgerApplicationStore>(
 }
 
 /// AUDB-70: 欠番で済みにした番号に適用すべき記録が来たら、再適用も印も拒み、同じ並びの前後の記録も
-/// 書かない。番号と確かめた番号も変えない。
+/// 書かない。番号と確かめた番号も変えない。欠番が適用済みの番号より後ろにある間と、番号が越えた後の
+/// 両方で確かめる。
 ///
 /// 書き手の ID が無い記録でも拒む。
 pub(super) fn gap_refuses_late_record<S: TombstoneLedger + LedgerApplicationStore>(
@@ -297,7 +308,29 @@ pub(super) fn gap_refuses_late_record<S: TombstoneLedger + LedgerApplicationStor
         try_mark(store, &tail)
             .await
             .map_err(|_| "the last mark was refused".to_owned())?;
-        expect_number(store, Some(tail.seq()), "after the last mark").await
+        let reached = Some(tail.seq());
+        expect_number(store, reached, "after the last mark").await?;
+
+        // 欠番が適用済みの番号以下になった後も、後から来た記録は拒む。
+        for writer in [hidden.writer(), None] {
+            let change = LedgerChange::connection_reenable(id.clone());
+            let late = altered(&hidden, change, Some(principal_actor()?), writer);
+            expect_refused(store, after, vec![late], "late record below the number").await?;
+        }
+        let late = vec![hidden.clone()];
+        expect_refused(store, after, late, "late mark below the number").await?;
+        if try_mark(store, &hidden).await.is_ok() {
+            return Err("a late mark below the number was accepted".to_owned());
+        }
+        let report = reapply(store, after, only, "refused below the number").await?;
+        if !report.connections_to_disable().contains(&id) {
+            return Err("a refused record below the number changed the state".to_owned());
+        }
+        expect_number(store, reached, "refused below the number").await?;
+        if confirmed(store).await? != Some(previous) {
+            return Err("a refused record below the number moved the confirmed seq".to_owned());
+        }
+        Ok(())
     })
 }
 
@@ -344,8 +377,10 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
         for settle_first in [true, false] {
             let base = drain(store).await?;
             let id = connection(tag(&format!("gap-race-{settle_first}"), base))?;
-            let enable = LedgerChange::connection_reenable(id.clone());
-            let seed = appended(store, base, [enable]).await?;
+            // 欠番と重なる番号も接続の無効化にし、拒んだ操作がその番号の効果を残せば見えるようにする。
+            let other = connection(tag(&format!("gap-race-other-{settle_first}"), base))?;
+            let enables = [&id, &other].map(|c| LedgerChange::connection_reenable(c.clone()));
+            let seed = appended(store, base, enables).await?;
             let report = reapply(store, base, &seed, "seed").await?;
             expect_applied(store, &report, &seed, "seed").await?;
 
@@ -354,7 +389,7 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
             let after = applied(store).await?;
             let changes = [
                 LedgerChange::connection_disable(id.clone()),
-                LedgerChange::automatic_mark(),
+                LedgerChange::connection_disable(other.clone()),
                 LedgerChange::automatic_mark(),
             ];
             let [disable, target, mark] = appended(store, after, changes).await?;
@@ -375,13 +410,15 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
                 (Ok(_), Ok(_)) => return Err("race: both succeeded".to_owned()),
                 (_, Ok(report)) => {
                     let report = report.ok_or("race: report")?;
-                    if !report.connections_to_disable().contains(&id) {
+                    let off = report.connections_to_disable();
+                    if !off.contains(&id) || !off.contains(&other) {
                         return Err("race: reapplying succeeded without its effect".to_owned());
                     }
                     expect_applied(store, &report, &records, "race").await?;
                     expect_number(store, Some(mark.seq()), "race: reapplied").await?;
                     let again = reapply(store, after, &records, "race again").await?;
-                    if !again.connections_to_disable().contains(&id) {
+                    let off = again.connections_to_disable();
+                    if !off.contains(&id) || !off.contains(&other) {
                         return Err("race: the applied number was left as a gap".to_owned());
                     }
                 }
@@ -396,7 +433,8 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
                     expect_number(store, reached, "race: settled").await?;
                     expect_refused(store, after, records.to_vec(), "race: after settling").await?;
                     let state = reapply(store, base, &seed, "race state").await?;
-                    if !state.connections_to_reenable().contains(&id) {
+                    let on = state.connections_to_reenable();
+                    if !on.contains(&id) || !on.contains(&other) {
                         return Err("race: a refused batch changed the state".to_owned());
                     }
                     expect_number(store, reached, "race: after refusing").await?;
@@ -420,8 +458,8 @@ pub(super) fn races_reapply<S: TombstoneLedger + LedgerApplicationStore>(
     })
 }
 
-/// AUDB-70: 同じ番号の欠番の記録と印を同時に出すと、成功は高々一方で、印の成功は番号を進めて欠番として
-/// 残さず、欠番の成功の後の印は拒まれて番号も確かめた番号も変わらない。出す順は 2 通り。
+/// AUDB-70: 同じ番号の欠番の記録と印を同時に出すと、成功は高々一方で、印の成功は番号を欠番として
+/// 残さず（手前が未適用なので番号は進まない）、欠番の成功の後の印は拒まれて番号も確かめた番号も変わらない。出す順は 2 通り。
 /// 実際の DB では重なりが確率的で、合格は重なりの証明にならない。
 pub(super) fn races_mark<S: TombstoneLedger + LedgerApplicationStore>(store: &S) -> CaseFuture<'_> {
     Box::pin(async move {

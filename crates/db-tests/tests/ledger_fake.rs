@@ -95,6 +95,24 @@ enum Mode {
     SettleNoop,
     /// 後から来た記録を、区分を見ずに適用済みとして飛ばす。
     LateRecordPasses,
+    /// 再適用が、適用済みの番号以下の記録を区分を見ずに飛ばす。
+    LateRecordPassesBelowApplied,
+    /// 印の操作が、適用済みの番号以下の印を区分を見ずに成功にする。
+    MarkPassesBelowApplied,
+    /// 欠番の操作が、適用済みの番号以下の番号の区分を見ずに成功にする。
+    SettlePassesBelowApplied,
+    /// 記録を添えた削除が、適用済みの番号より後ろの欠番を見ずに成功にする。
+    RemovalPassesGapAboveApplied,
+    /// 再適用が、欠番でぶつかると並びの passkey を失効させて拒む。
+    ReapplyRevokesThenRefuses,
+    /// 再適用が、欠番でぶつかると接続の状態だけを変えて拒む。
+    ReapplyChangesConnectionsThenRefuses,
+    /// 再適用が、欠番でぶつかると確かめた番号だけを動かして拒む。
+    ReapplyRefusalConfirms,
+    /// 印の操作が、欠番でぶつかると確かめた番号だけを動かして拒む。
+    MarkRefusalConfirms,
+    /// 欠番の操作が、食い違うと確かめた番号だけを動かして拒む。
+    SettleRefusalConfirms,
     /// 欠番の操作が、適用済みの番号を欠番で上書きして進める。
     SettleOverwritesApplied,
     /// 欠番の操作が、食い違いのない番号を書いてから拒む。
@@ -285,9 +303,15 @@ impl State {
 
     /// 欠番と記録した番号の適用すべき記録が並びにあるか。
     fn late(&self, batch: &LedgerReapplyBatch) -> bool {
+        self.late_after(batch, 0)
+    }
+
+    /// `floor` より後の番号に限った [`Self::late`]。
+    fn late_after(&self, batch: &LedgerReapplyBatch, floor: i64) -> bool {
         batch.records().iter().any(|r| {
             let stored = self.done.get(&r.seq().get());
-            r.kind().accepts_actor(r.actor())
+            r.seq().get() > floor
+                && r.kind().accepts_actor(r.actor())
                 && stored.is_some_and(|(d, _)| *d != Disposition::Applied)
         })
     }
@@ -506,6 +530,9 @@ impl LedgerApplicationStore for Fake {
             YieldOnce(false).await;
         }
         let mut state = self.state();
+        if self.0 == Mode::MarkPassesBelowApplied && seq <= state.applied {
+            return Ok(());
+        }
         let fresh = !state.done.contains_key(&seq);
         let entry = (Disposition::Applied, mark.writer());
         let (stored_as, stored) = *state.done.entry(seq).or_insert(entry);
@@ -514,6 +541,9 @@ impl LedgerApplicationStore for Fake {
                 return Err(StoreError::Unknown);
             }
         } else if self.0 != Mode::LateRecordPasses && !reads_first {
+            if self.0 == Mode::MarkRefusalConfirms {
+                state.confirmed = state.applied;
+            }
             return Err(StoreError::Unknown);
         }
         if self.0 == Mode::MarkAdvancesToMax {
@@ -604,12 +634,19 @@ impl LedgerApplicationStore for Fake {
                 state.done.insert(seq, (Disposition::Gap, None));
             }
         }
+        if self.0 == Mode::SettlePassesBelowApplied {
+            let applied = state.applied;
+            seqs.retain(|&seq| seq > applied);
+        }
         let other = state.other_than_gap(&seqs);
         if other && self.0 != Mode::SettleOverwritesApplied {
             if self.0 == Mode::SettleWritesBeforeRefusing {
                 for &seq in &seqs {
                     state.done.entry(seq).or_insert((Disposition::Gap, None));
                 }
+            }
+            if self.0 == Mode::SettleRefusalConfirms {
+                state.confirmed = state.applied;
             }
             return Err(StoreError::Unknown);
         }
@@ -672,7 +709,37 @@ impl LedgerApplicationStore for Fake {
             state.leave_rows(&back);
             return Err(StoreError::Unknown);
         }
-        if checks && state.late(batch) {
+        let below = if self.0 == Mode::LateRecordPassesBelowApplied {
+            state.applied
+        } else {
+            0
+        };
+        if checks && state.late_after(batch, below) {
+            if self.0 == Mode::ReapplyRefusalConfirms {
+                state.confirmed = state.applied;
+            }
+            if self.0 == Mode::ReapplyChangesConnectionsThenRefuses {
+                for record in batch.records() {
+                    let LedgerTarget::Connection(id) = record.target() else {
+                        continue;
+                    };
+                    let disabled = record.kind() == LedgerEntryKind::ConnectionDisable;
+                    let next = (disabled, record.seq().get());
+                    state.connections.insert(id.as_str().to_owned(), next);
+                }
+            }
+            if self.0 == Mode::ReapplyRevokesThenRefuses {
+                for record in batch.records() {
+                    let LedgerTarget::Credential(id) = record.target() else {
+                        continue;
+                    };
+                    for own in state.credentials.values_mut() {
+                        if let Some(revoked) = own.get_mut(id.as_bytes()) {
+                            *revoked = true;
+                        }
+                    }
+                }
+            }
             return Err(StoreError::Unknown);
         }
         if batch.after().map_or(0, LedgerSeq::get) > state.applied {
@@ -683,6 +750,14 @@ impl LedgerApplicationStore for Fake {
         let mut halted = false;
         for record in batch.records() {
             let seq = record.seq().get();
+            if seq <= below {
+                if let LedgerTarget::Connection(id) = record.target()
+                    && state.connections.contains_key(id.as_str())
+                {
+                    listed.insert((id.as_str().to_owned(), 0), false);
+                }
+                continue;
+            }
             // 書き込みは状態へ直接入るので、ここで抜けると手前の分が残る。
             if matches!(
                 self.0,
@@ -859,7 +934,10 @@ impl RevocationStore for Fake {
             YieldOnce(false).await;
         }
         let mut state = self.state();
-        if state.settled(&records) && self.0 != Mode::LateOperationPasses && !reads_first {
+        let above = self.0 == Mode::RemovalPassesGapAboveApplied
+            && records.iter().all(|r| r.seq().get() > state.applied);
+        if state.settled(&records) && self.0 != Mode::LateOperationPasses && !reads_first && !above
+        {
             if self.0 == Mode::LateOperationWritesThenRefuses
                 && let Some(own) = state.credentials.get_mut(change.principal().as_bytes())
                 && let Some(revoked) = own.get_mut(change.credential_id().as_bytes())
@@ -1139,7 +1217,7 @@ fn refusals_that_leave_a_part_behind_fail_the_aimed_cases() {
     const RECOVERY_RACE: &str = "AUDB-70/recovery-races-settle";
     for (mode, application, backed) in [
         (Mode::ReapplyKeepsFrontAfterReading, vec![REAPPLY], vec![]),
-        (Mode::ReapplyKeepsFront, vec![LATE, REAPPLY], vec![]),
+        (Mode::ReapplyKeepsFront, vec![LATE, REAPPLY], vec![REMOVAL]),
         (Mode::ReapplyKeepsBack, vec![LATE, REAPPLY], vec![]),
         (
             Mode::RecoveryKeepsFront,
@@ -1392,6 +1470,107 @@ fn the_candidate_entry_panics_on_a_broken_application() {
     block_on(suite::ledger_candidate("broken-application", || {
         fake_pair(Mode::Correct, Mode::AppliesAutomatic)
     }));
+}
+
+/// 落ちたケースの ID と理由。
+fn failures(report: &Report) -> Vec<(&'static str, String)> {
+    report
+        .tables()
+        .iter()
+        .flat_map(|(_, run)| run.outcomes())
+        .filter_map(|o| o.failure().map(|why| (o.id(), why.to_owned())))
+        .collect()
+}
+
+#[test]
+fn breaking_below_the_number_or_when_refusing_fails_the_aimed_checks() {
+    const CONFLICT: &str = "AUDB-70/gaps-settled-after-confirmation";
+    const LATE: &str = "AUDB-70/gap-refuses-late-record";
+    const REAPPLY: &str = "AUDB-70/settle-races-reapply";
+    const MARK: &str = "AUDB-70/settle-races-mark";
+    const REPEAT: &str = "AUDB-70/mark-repeat-keeps-number";
+    const REMOVAL: &str = "AUDB-70/removal-refused-at-settled-gap";
+    const REMOVAL_RACE: &str = "AUDB-70/removal-races-settle";
+    const RECOVERY_RACE: &str = "AUDB-70/recovery-races-settle";
+    const CONFIRMED: &str = "a refused record moved the confirmed seq";
+    const RACE_CONFIRMED: &str = "race: the confirmed seq moved";
+    const BOTH: &str = "race: both succeeded";
+    const NUMBERS: &str = "race: the ledger numbers are not the expected ones";
+    type Aimed<'a> = &'a [(&'a str, &'a str)];
+    let table: [(Mode, Aimed, Aimed); 9] = [
+        (
+            Mode::LateRecordPassesBelowApplied,
+            &[(LATE, "late record below the number: accepted")],
+            &[],
+        ),
+        (
+            Mode::MarkPassesBelowApplied,
+            &[
+                (REPEAT, "a different writer for a recorded seq was accepted"),
+                (LATE, "a late mark below the number was accepted"),
+                (MARK, BOTH),
+            ],
+            &[],
+        ),
+        (
+            Mode::SettlePassesBelowApplied,
+            &[
+                (
+                    CONFLICT,
+                    "a gap over applied numbers below the number: accepted",
+                ),
+                (REAPPLY, BOTH),
+            ],
+            &[(REMOVAL_RACE, BOTH), (RECOVERY_RACE, BOTH)],
+        ),
+        (
+            Mode::ReapplyChangesConnectionsThenRefuses,
+            &[
+                (LATE, "a refused batch changed the state"),
+                (REAPPLY, "race: a refused batch changed the state"),
+            ],
+            &[],
+        ),
+        (
+            Mode::ReapplyRefusalConfirms,
+            &[(LATE, CONFIRMED), (REAPPLY, RACE_CONFIRMED)],
+            &[(REMOVAL, "a refused operation moved a ledger number")],
+        ),
+        (
+            Mode::MarkRefusalConfirms,
+            &[(LATE, CONFIRMED), (MARK, RACE_CONFIRMED)],
+            &[],
+        ),
+        (
+            Mode::SettleRefusalConfirms,
+            &[
+                (CONFLICT, "refused gaps moved the confirmed seq"),
+                (REAPPLY, RACE_CONFIRMED),
+                (MARK, RACE_CONFIRMED),
+            ],
+            &[(REMOVAL_RACE, NUMBERS), (RECOVERY_RACE, NUMBERS)],
+        ),
+        (
+            Mode::RemovalPassesGapAboveApplied,
+            &[],
+            &[(REMOVAL, "an operation at a settled number succeeded")],
+        ),
+        (
+            Mode::ReapplyRevokesThenRefuses,
+            &[],
+            &[(REMOVAL, "a refused operation revoked the passkey")],
+        ),
+    ];
+    for (mode, application, backed) in table {
+        for (report, aimed) in [
+            (application_report(mode), application),
+            (backed_report(mode), backed),
+        ] {
+            let got = failures(&report);
+            let got: Vec<(&str, &str)> = got.iter().map(|(id, why)| (*id, why.as_str())).collect();
+            assert_eq!(got, aimed, "{mode:?}");
+        }
+    }
 }
 
 // 欠番のある台帳（`Gaps`）は、番号を続く所で止める正しい形。
