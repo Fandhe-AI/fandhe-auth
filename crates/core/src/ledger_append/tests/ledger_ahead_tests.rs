@@ -5,6 +5,12 @@
 
 use super::*;
 
+/// 復旧コードの秘密部を実行時に作る（固定値を置かない。`SECR-23`）。
+fn runtime_secret() -> SecretString {
+    let value = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), "recovery-code");
+    SecretString::new(format!("{value:016x}"))
+}
+
 const FAILURES: [StoreError; 3] = [
     StoreError::Retryable,
     StoreError::Unknown,
@@ -112,7 +118,7 @@ fn orst10_recovery_update_failure_keeps_every_record() {
             ..World::new(&[3, 4], SessionScope::RecoveryPasskeyRegistration)
         };
         let code_id = RecoveryCodeId::new(vec![0]).unwrap();
-        let code = NewRecoveryCode::new(code_id, SecretString::new("tst-code")).unwrap();
+        let code = NewRecoveryCode::new(code_id, runtime_secret()).unwrap();
         let result = block_on(complete_recovery_ledger_first(
             write(&ledger),
             &world,
