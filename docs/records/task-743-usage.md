@@ -196,7 +196,7 @@ base に、`method_check.rs` の module の doc の 1 行の変更を加えた�
 | `make build`・`make lint` | 0 | |
 | `make method-add` | 0 | 違反 0・検査不能 0 |
 
-文書を書いた後の `make check`・`make secret-scan` の結果は、コミットの本文に書く。
+文書を直した `763300af` で `make check` の中身 16 種と `make secret-scan` を流し、終了コード 0（この段落と `method_check.rs` の参照先だけは、その後に直した）。
 
 模擬の組込み先の結果〔仮想〕〔モック〕: 合格した模擬 Plugin は登録に進み、失敗を握りつぶす版と、4 項目のどれかが合わない報告は登録に進まなかった。判定の欄: （空欄。人が記録する）
 
