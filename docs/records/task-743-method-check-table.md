@@ -211,6 +211,8 @@ TASK-743 の `-registration-check` の記録（同じディレクトリ）に移
 
 この段は実装を専門の subagent へ委譲する手段が無く、実装者が行った。セキュリティの確認は自己確認だけで、`security-auditor` の監査は未実施。合格は〔モック〕の範囲で、確定の根拠にしない。
 
+追記（2026-12-28。#7788。上の文は記録した時点のもの）: 接続に名前空間の項目を足し、OAuth 2.0 の根拠は `assertion.issuer()` が一致し、同じ流れのコード交換の印があれば印が出るようになった（接続の登録の検査の記録の #7788 の節）。
+
 監査の後の修正の実行結果（2026-12-28）: `cargo fmt --check`・`cargo clippy --locked -p fandhe-auth-core --all-targets -- -D warnings`・`cargo test --locked --no-fail-fast -p fandhe-auth-core`（passed 4189・failed 0）・`make secret-scan` は終了コード 0。`make test` などは流し直していない。修正後の監査は未実施。
 
 ## 7/10（#5437）: 方式ごとの契約テストの組の割り当て

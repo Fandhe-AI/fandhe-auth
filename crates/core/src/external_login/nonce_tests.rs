@@ -2,7 +2,7 @@
 //! 根拠: PLG-5・PLG-7・PLG-42・HOST-2・AUDB-73・SECR-11・SECR-23。
 //! 代替の口は試験ファイルの中だけに置く（DPOL-28〜32）。暗号に似た計算は書かず、値ごとに不透明な番号を割り当てる。
 
-use super::binding::verify_browser_binding;
+use super::binding::{BrowserBindingVerified, verify_browser_binding};
 use super::binding_tests::MapPort;
 use super::complete_error::CompleteRejectReason as R;
 use super::flow_store::consume_flow_state;
@@ -12,13 +12,18 @@ use super::nonce::{
     IdTokenNonceVerified, IssuedNonce, NONCE_ENTROPY_BYTES, NonceDigest, NonceDigestPort,
     NonceMatch, NoncePortFailed, issue_nonce, nonce_for_method, verify_id_token_nonce,
 };
+use super::pkce::CodeVerifier;
+use super::pkce_exchange::{
+    CodeExchangeAccepted, CodeExchangePort, ExchangeAcknowledged, exchange_authorization_code,
+};
 use super::pkce_tests::MapCipher;
 use super::plugin_check_tests::registry_of;
 use super::secrecy_scan::{B64, B64URL, base64_with, dumps, hex};
 use super::state_tests::Seq;
 use super::{
     BeginOutcome, BeginPorts, BeginRejectReason, BeginRequest, BrowserBinding, CompleteError,
-    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginId, begin_external_login,
+    ConnectionId, ConnectionLookup, FlowId, FlowPurpose, PluginError, PluginId,
+    begin_external_login,
 };
 use crate::plugin_registry::{
     ExternalAuthMethod, PluginContractVersion, PluginDescriptor, PluginRegistry,
@@ -282,6 +287,14 @@ fn plg7_nonce_is_only_for_oidc() {
     assert!(!nonce_for_method(ExternalAuthMethod::Saml));
 }
 
+struct Accepting;
+
+impl CodeExchangePort for Accepting {
+    async fn exchange(&self, _: &CodeVerifier) -> Result<ExchangeAcknowledged, PluginError> {
+        Ok(ExchangeAcknowledged)
+    }
+}
+
 pub(super) const BINDING: &str = "binding-for-id-token-check";
 
 /// 結び付けの照合まで通る口の組。同じ口で開始と照合を流す。
@@ -304,6 +317,14 @@ impl Rig {
 
     pub(super) fn start(&self, flow: &str, plugins: &PluginRegistry) -> BeginOutcome {
         self.start_on(&One, "corp-idp", flow, plugins)
+    }
+
+    /// この流れの交換を、受け入れる口で通して印を作る。
+    pub(super) fn exchange<'a>(
+        &self,
+        bound: &BrowserBindingVerified<'a>,
+    ) -> CodeExchangeAccepted<'a> {
+        run(exchange_authorization_code(bound, &self.cipher, &Accepting)).expect("exchange")
     }
 
     /// 接続を選んで開始する。

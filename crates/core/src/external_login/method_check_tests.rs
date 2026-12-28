@@ -142,6 +142,8 @@ fn expected_specific(method: ExternalAuthMethod) -> Specific {
                 (I::JwksUri, O, &["PLG-42"]),
                 (I::PkceS256Support, O, &["PLG-42"]),
                 (I::ClientSecretMethod, O, &["PLG-42"]),
+                (I::AuthorizationEndpoint, O, &["PLG-42"]),
+                (I::RedirectUri, O, &["PLG-42"]),
                 (I::DestinationAllowlist, O, &["HOST-8", "PLG-42"]),
             ],
             runtime: &[
@@ -175,6 +177,8 @@ fn expected_specific(method: ExternalAuthMethod) -> Specific {
                 (I::PkceS256Support, A, &["PLG-42"]),
                 (I::SubjectSource, A, &["PLG-42"]),
                 (I::ClientSecretMethod, A, &["PLG-42"]),
+                (I::RedirectUri, A, &["PLG-42"]),
+                (I::IdentityNamespace, A, &["PLG-42"]),
                 (I::DestinationAllowlist, A, &["HOST-8", "PLG-42"]),
             ],
             runtime: &[

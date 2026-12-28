@@ -376,19 +376,17 @@ pub fn get_binding(r: &mut R) -> Option<AuthCodeBinding> {
 }
 
 pub fn put_token_set(w: W, t: &IssuedTokenSet) -> W {
-    w.text(t.refresh().expose())
+    put_refresh(w, t.refresh())
         .bytes(t.access_jti().as_bytes())
-        .num(t.refresh_expires_at_ms())
         .num(t.access_expires_at_ms())
 }
 
 pub fn get_token_set(r: &mut R) -> Option<IssuedTokenSet> {
-    IssuedTokenSet::new(
-        r.secret()?,
+    Some(IssuedTokenSet::new(
+        get_refresh(r)?,
         AccessTokenJti::new(r.bytes()?)?,
         r.num()?,
-        r.num()?,
-    )
+    ))
 }
 
 pub fn put_refresh(w: W, n: &NewRefresh) -> W {

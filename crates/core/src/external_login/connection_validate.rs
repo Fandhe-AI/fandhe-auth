@@ -181,9 +181,18 @@ pub(super) fn refuse_saml(
     })
 }
 
-/// 外部 IdP の識別子が自社の発行者と一致しないこと（`PLG-29`）。
+/// 接続が名乗る識別子の名前（OIDC の issuer、OAuth 2.0 の名前空間、SAML のエンティティ ID）。
+fn identity_name(method: &MethodConfig) -> Option<&str> {
+    match method {
+        MethodConfig::Oidc { config, .. } => config.issuer.as_deref(),
+        MethodConfig::OAuth { config, .. } => config.identity_namespace.as_deref(),
+        MethodConfig::Saml(config) => config.idp_entity_id.as_deref(),
+    }
+}
+
+/// 外部の識別子の名前が自社の発行者と一致しないこと（`PLG-29`）。
 ///
-/// OAuth 2.0 は issuer を持たないので並びの確かめだけ。識別子の欠けは固有の行が拒む。
+/// OAuth 2.0 は名前空間を比べる。名前の欠けは固有の行が拒む。
 fn self_issuer(
     method: &MethodConfig,
     own_issuers: &[&str],
@@ -191,12 +200,7 @@ fn self_issuer(
     if own_issuers.is_empty() || own_issuers.iter().any(|v| v.trim().is_empty()) {
         return Err(ConnectionConfigErrorKind::Unset);
     }
-    let external = match method {
-        MethodConfig::Oidc { config, .. } => config.issuer.as_deref(),
-        MethodConfig::OAuth { .. } => None,
-        MethodConfig::Saml(config) => config.idp_entity_id.as_deref(),
-    };
-    let Some(external) = external.map(comparison_form) else {
+    let Some(external) = identity_name(method).map(comparison_form) else {
         return Ok(());
     };
     if own_issuers

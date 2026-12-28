@@ -1,10 +1,7 @@
 //! 認可コードの発行と交換、再提示による発行物の失効（`AUDB-10`・`AUDB-11`・`AUDB-48`・`AUDB-52`）。
 //!
-//! 保存した refresh は `IssuedTokenSet` に `RefreshJti` が無いので回転の表へつながず、提示すると拒否になる。
-//! 契約の「系列の開始」のうち回転できる系列は作れていない（未実装）。
-//!
-//! 系列につないでいなくても、セッションの失効はその発行物に届く（[`revoke_issued_of_sessions`]）。
-// TODO(#7906): `IssuedTokenSet` の形（共有は未決。決定は #7905）が決まったら系列へつなぐ。
+//! 交換は発行物の refresh で新しい系列を同じ単位で始め、持ち主はコードに結び付いたセッションにする。
+//! 再提示とセッションの失効は、発行物とその系列の両方を失効させる（[`revoke_issued_of_sessions`]）。
 
 use std::collections::HashSet;
 
@@ -15,6 +12,7 @@ use fandhe_auth_core::db_contract::{
 
 use super::digest::{Digest, sha256, sha256_session};
 use super::records::{ChangeEntry, Target, check_kinds};
+use super::refresh::{LineageOwner, end_lineage, start_lineage};
 use super::session::SessionRow;
 use super::{MemoryStore, State, fail_at, rejected};
 
@@ -30,9 +28,9 @@ pub(super) struct AuthCodeRow {
 /// 最初の交換の発行物。
 #[derive(Clone, PartialEq, Eq)]
 struct IssuedRow {
-    refresh: Digest,
+    /// 交換で始めた系列。refresh の値は系列の側だけが持つ。
+    lineage: u64,
     access_jti: AccessTokenJti,
-    refresh_expires_at_ms: i64,
     access_expires_at_ms: i64,
     revoked: bool,
 }
@@ -42,12 +40,16 @@ struct IssuedRow {
 pub enum ExchangeInjection {
     /// 成功の経路: コードの消費の後。
     AfterConsume,
+    /// 成功の経路: 系列を始めた後、発行物の保存の前。
+    AfterLineageStart,
     /// 成功の経路: 発行物の保存の後。
     AfterIssue,
     /// 成功の経路: 発行の記録の後。
     AfterIssueRecord,
     /// 再提示の経路: 発行物の失効の後。
     AfterRevoke,
+    /// 再提示の経路: 系列の失効・記録・通知の後。
+    AfterLineageRevoke,
     /// 再提示の経路: 失効の記録の後。
     AfterRevocationRecord,
 }
@@ -73,7 +75,15 @@ pub struct RecordCounts {
 }
 
 /// 失効させるセッションのコード交換の発行物を失効させ、再提示の経路と同じ失効の記録を残す。
-pub(super) fn revoke_issued_of_sessions(state: &mut State, sessions: &HashSet<Digest>, at_ms: i64) {
+///
+/// 発行物の系列も失効させ、今回失効させた系列の番号を返す。jti の記録は呼び出し側が書く。通知は呼び出し側の `notify` のときだけで、
+/// 通知なしの失効では系列も通知なしで失効する（後のコードの再提示でも、失効済みの系列には通知を書かない）。
+pub(super) fn revoke_issued_of_sessions(
+    state: &mut State,
+    sessions: &HashSet<Digest>,
+    at_ms: i64,
+) -> Vec<u64> {
+    let mut ended = Vec::new();
     for (key, row) in &mut state.auth_codes {
         if !sessions.contains(&row.session) {
             continue;
@@ -86,7 +96,16 @@ pub(super) fn revoke_issued_of_sessions(state: &mut State, sessions: &HashSet<Di
                 at_ms,
             });
         }
+        let lineage = row.issued.as_ref().map(|i| i.lineage);
+        if let Some(id) = lineage
+            && let Some(row) = state.lineages.get_mut(&id)
+            && !row.revoked
+        {
+            row.revoked = true;
+            ended.push(id);
+        }
     }
+    ended
 }
 
 /// 発行物のあるコードのセッションの鍵を付け替える（値の入れ替え）。
@@ -138,15 +157,24 @@ impl MemoryStore {
                 .get_mut(&key)
                 .ok_or_else(|| rejected(Rejection::AlreadyConsumed))?;
             if row.consumed {
-                if let Some(first) = row.issued.as_mut().filter(|i| !i.revoked) {
+                // 発行物の印と系列の印は別々に見る。先に発行物だけ失効していても系列は閉じる。
+                if let Some(first) = row.issued.as_mut() {
+                    let newly = !first.revoked;
+                    let lineage = first.lineage;
                     first.revoked = true;
-                    fail_at(stop, ExchangeInjection::AfterRevoke)?;
-                    s.changes.push(ChangeEntry {
-                        target: Target::AuthCode(key),
-                        kind: ChangeKind::Revocation,
-                        at_ms: now_ms,
-                    });
-                    fail_at(stop, ExchangeInjection::AfterRevocationRecord)?;
+                    if newly {
+                        fail_at(stop, ExchangeInjection::AfterRevoke)?;
+                    }
+                    end_lineage(s, lineage, now_ms, None)?;
+                    if newly {
+                        fail_at(stop, ExchangeInjection::AfterLineageRevoke)?;
+                        s.changes.push(ChangeEntry {
+                            target: Target::AuthCode(key),
+                            kind: ChangeKind::Revocation,
+                            at_ms: now_ms,
+                        });
+                        fail_at(stop, ExchangeInjection::AfterRevocationRecord)?;
+                    }
                 }
                 return Ok(None);
             }
@@ -162,19 +190,23 @@ impl MemoryStore {
             if !row.grant.matches(presented) {
                 return Ok(None);
             }
-            row.issued = Some(IssuedRow {
-                refresh: sha256(issued.refresh()),
+            let grant = row.grant.clone();
+            let owner = row.session;
+            // 値・jti の重複は拒否にせず、消費も残さない（AUDB-28）。
+            let lineage = start_lineage(s, LineageOwner::Session(owner), issued.refresh())
+                .map_err(|_| StoreError::Unknown)?;
+            fail_at(stop, ExchangeInjection::AfterLineageStart)?;
+            s.auth_codes
+                .get_mut(&key)
+                .ok_or(StoreError::Unknown)?
+                .issued = Some(IssuedRow {
+                lineage,
                 access_jti: issued.access_jti().clone(),
-                refresh_expires_at_ms: issued.refresh_expires_at_ms(),
                 access_expires_at_ms: issued.access_expires_at_ms(),
                 revoked: false,
             });
-            let grant = row.grant.clone();
             // 失効の通知の宛先として、交換したクライアントをセッションに残す。
-            let session = s
-                .sessions
-                .get_mut(&row.session)
-                .ok_or(StoreError::Unknown)?;
+            let session = s.sessions.get_mut(&owner).ok_or(StoreError::Unknown)?;
             let client = grant.client().as_bytes();
             if !session.clients.iter().any(|c| c.as_slice() == client) {
                 session.clients.push(client.to_vec());
@@ -253,11 +285,12 @@ impl MemoryStore {
         let key = sha256(code.secret());
         let state = self.lock()?;
         let issued = state.auth_codes.get(&key).and_then(|r| r.issued.as_ref());
-        let live = usize::from(issued.is_some_and(|i| !i.revoked));
+        let live_refresh =
+            issued.is_some_and(|i| state.lineages.get(&i.lineage).is_some_and(|l| !l.revoked));
         Ok(IssuedCounts {
             stored: usize::from(issued.is_some()),
-            live_refresh: live,
-            live_access_jti: live,
+            live_refresh: usize::from(live_refresh),
+            live_access_jti: usize::from(issued.is_some_and(|i| !i.revoked)),
         })
     }
 

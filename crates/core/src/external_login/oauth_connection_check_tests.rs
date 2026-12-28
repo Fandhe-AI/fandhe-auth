@@ -34,6 +34,8 @@ fn config() -> OAuthConnectionConfig {
         code_challenge_methods: vec!["S256".to_owned()],
         subject_source: Some(SubjectSource::OauthStableId),
         client_secret_method: Some(ClientSecretMethod::ClientSecretBasic),
+        redirect_uri: Some("https://rp.example/callback".to_owned()),
+        identity_namespace: Some("https://api.example".to_owned()),
     }
 }
 
@@ -55,9 +57,10 @@ fn row(id: CheckId) -> [CheckItem; 1] {
 }
 
 type Break = fn(&mut OAuthConnectionConfig);
+type SetUrl = fn(&mut OAuthConnectionConfig, String);
 
 /// 項目を 1 つだけ欠かす例。宛先の行は、欠けが先の行で見つかるので許可リストの外で確かめる。
-const MISSING: [(CheckId, Break); 7] = [
+const MISSING: [(CheckId, Break); 9] = [
     (CheckId::ClientId, |c| c.client_id = None),
     (CheckId::AuthorizationEndpoint, |c| {
         c.authorization_endpoint = None
@@ -71,6 +74,8 @@ const MISSING: [(CheckId, Break); 7] = [
     (CheckId::ClientSecretMethod, |c| {
         c.client_secret_method = None
     }),
+    (CheckId::RedirectUri, |c| c.redirect_uri = None),
+    (CheckId::IdentityNamespace, |c| c.identity_namespace = None),
 ];
 
 #[test]
@@ -205,6 +210,7 @@ fn host8_malformed_destinations_are_rejected() {
         |c, u| c.token_endpoint = Some(u),
         |c, u| c.userinfo_endpoint = Some(u),
     ];
+    let shape = rejected(CheckId::AuthorizationEndpoint, Kind::NotAllowed);
     for url in [
         "http://idp.example/token",
         "https://user@idp.example/token",
@@ -214,7 +220,13 @@ fn host8_malformed_destinations_are_rejected() {
         for (index, set) in setters.iter().enumerate() {
             let mut c = config();
             set(&mut c, url.to_owned());
-            assert_eq!(run(&c), expected, "{index} {url}");
+            // 認可の宛先の形の悪さは、固有の行が許可リストより先に拒む。
+            let want = if index == 0 && url != "https://192.0.2.1/token" {
+                shape
+            } else {
+                expected
+            };
+            assert_eq!(run(&c), want, "{index} {url}");
         }
     }
 }
@@ -254,8 +266,141 @@ fn secr23_debug_of_config_and_error_holds_no_value() {
         code_challenge_methods: vec![MARK.to_owned()],
         subject_source: None,
         client_secret_method: None,
+        redirect_uri: Some(MARK.to_owned()),
+        identity_namespace: Some(MARK.to_owned()),
     };
     assert!(!format!("{c:?}").contains(MARK));
     let error = run(&c).unwrap_err();
     assert!(!format!("{error:?}").contains(MARK));
+}
+
+#[test]
+fn plg42_badly_shaped_browser_urls_are_rejected_as_that_item() {
+    let setters: [(CheckId, SetUrl); 2] = [
+        (CheckId::AuthorizationEndpoint, |c, u| {
+            c.authorization_endpoint = Some(u)
+        }),
+        (CheckId::RedirectUri, |c, u| c.redirect_uri = Some(u)),
+    ];
+    for url in [
+        "http://rp.example/callback",
+        "https://rp.example/callback?x=1",
+        "https://rp.example/callback#f",
+        "https://user@rp.example/callback",
+        "https:///callback",
+        "com.example.app:/callback",
+        " https://rp.example/callback",
+    ] {
+        for (item, set) in setters {
+            let mut c = config();
+            set(&mut c, url.to_owned());
+            assert_eq!(run(&c), rejected(item, Kind::NotAllowed), "{url:?}");
+        }
+    }
+}
+
+// 認可要求の URL の照合で必ず落ちる値は、登録で拒む。
+#[test]
+fn plg42_values_that_cannot_appear_in_the_authorization_url_are_rejected() {
+    let rejected_as = |item| rejected(item, Kind::NotAllowed);
+    for client in ["a\nb", "a\tb", "a\u{7f}", "a\u{85}"] {
+        let mut c = config();
+        c.client_id = Some(client.to_owned());
+        assert_eq!(run(&c), rejected_as(CheckId::ClientId), "{client:?}");
+    }
+    let mut c = config();
+    c.client_id = Some("a".repeat(8192));
+    assert_eq!(run(&c), Ok(()));
+    c.client_id = Some("a".repeat(8193));
+    assert_eq!(run(&c), rejected_as(CheckId::ClientId));
+
+    let url = |len: usize| {
+        let base = "https://rp.example/";
+        format!("{base}{}", "a".repeat(len - base.len()))
+    };
+    let mut c = config();
+    c.redirect_uri = Some(url(8192));
+    assert_eq!(run(&c), Ok(()));
+    c.redirect_uri = Some(url(8193));
+    assert_eq!(run(&c), rejected_as(CheckId::RedirectUri));
+    let mut c = config();
+    c.authorization_endpoint = Some(url(8193));
+    assert_eq!(run(&c), rejected_as(CheckId::AuthorizationEndpoint));
+}
+
+// 名前空間の形は 2026-12-28 の利用者の答え。#7788 に記録。
+#[test]
+fn identity_namespace_of_the_accepted_shape_passes() {
+    let longest = "a".repeat(128);
+    for value in [
+        "a",
+        "7",
+        longest.as_str(),
+        "provider",
+        "https://idp.example",
+        "urn:example:idp",
+        "a.b_c-d:e/f",
+    ] {
+        let mut c = config();
+        c.identity_namespace = Some(value.to_owned());
+        assert_eq!(run(&c), Ok(()), "{value:?}");
+    }
+}
+
+#[test]
+fn identity_namespace_of_another_shape_is_rejected_without_being_repaired() {
+    let too_long = "a".repeat(129);
+    let expected = rejected(CheckId::IdentityNamespace, Kind::NotAllowed);
+    let mut values = vec![
+        too_long,
+        "Provider".to_owned(),
+        "provideR".to_owned(),
+        "https://IDP.example".to_owned(),
+    ];
+    for value in [
+        " idp",
+        "idp ",
+        "idp x",
+        "idp\n",
+        "idp\nx",
+        "idp\tx",
+        "idp\u{0}x",
+        "idp\u{7f}x",
+        "idp\u{85}x",
+        "idp\u{200b}x",
+        "idp\u{200b}",
+        "\u{200b}",
+        "idéa",
+        "ｉdp",
+        "idp/",
+        "idp.",
+        "idp:",
+        "idp_",
+        "idp-",
+        "-idp",
+        ".idp",
+        "/idp",
+        "idp?x",
+        "idp#x",
+        "idp@x",
+        "idp%x",
+    ] {
+        values.push(value.to_owned());
+    }
+    for value in values {
+        let mut c = config();
+        c.identity_namespace = Some(value.clone());
+        assert_eq!(run(&c), expected, "{value:?}");
+    }
+}
+
+// 無い・空・空白だけは、今までどおり未設定。
+#[test]
+fn identity_namespace_missing_or_blank_is_unset() {
+    let expected = rejected(CheckId::IdentityNamespace, Kind::Unset);
+    for value in [None, Some(""), Some("   "), Some("\n\t"), Some("\u{3000}")] {
+        let mut c = config();
+        c.identity_namespace = value.map(str::to_owned);
+        assert_eq!(run(&c), expected, "{value:?}");
+    }
 }
