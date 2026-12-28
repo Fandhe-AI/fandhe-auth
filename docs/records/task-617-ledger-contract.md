@@ -97,7 +97,7 @@
 | 今作れる 10 種類 × 失敗 3 種類（失敗しない台帳では更新 1 回） | `audb68_every_change_kind_is_ledger_first` |
 | 3 件の追記の最初・途中・最後の失敗 | `orst9_append_failure_at_any_position_leaves_the_db_untouched` |
 | 書けたが応答を失う形（遷移 3 種類と削除・復旧の入口。記録は 1 件残る） | `audb28_a_lost_append_reply_never_reaches_the_db` |
-| 壊した順序（DB を先に更新・追記の失敗を無視）を同じ判定が落とす | `orst9_broken_orders_are_detected` |
+| 壊した順序（DB を先に更新・追記の失敗を無視・追記を繰り返す）を同じ判定が落とす | `orst9_broken_orders_are_detected` |
 
 2026-12-28 に `cargo test -p fandhe-auth-core --locked --lib ledger_append` を流し、27 件が通った（失敗 0）。
 `write_ledger_first` を「追記の失敗を無視して `update` を呼ぶ」形に一時的に変えると 9 件が落ちた（新しい試験は陰性対照を除く 4 件、既存は 5 件）。変えた内容は戻し、コミットしていない。変異の枠への登録は #1554。

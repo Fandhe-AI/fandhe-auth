@@ -108,6 +108,7 @@ fn assert_nothing_written(change: &LedgerChange) {
     }
 }
 
+/// `ORST-9` の状態遷移（停止・再開・削除）を名指しで追うために残す。下の `AUDB-68` の試験と対象は重なる。
 #[test]
 fn orst9_state_transitions_write_nothing_when_the_append_fails() {
     for change in state_transitions() {
@@ -213,7 +214,7 @@ fn append_directly(ledger: &CountingLedger, change: LedgerChange) -> Result<(), 
     block_on(ledger.append_ledger_entry(&entry)).map(|_| ())
 }
 
-/// 陰性対照: DB を先に更新する写し。
+/// 陰性対照: DB を先に更新する写し。順序は模さず、更新 1 回という結果だけを合成する。
 fn db_first(ledger: &CountingLedger, change: LedgerChange) -> Outcome {
     let updates = 1;
     let result = append_directly(ledger, change).map_err(LedgerWriteError::Ledger);
@@ -229,16 +230,25 @@ fn ignoring_append_failure(ledger: &CountingLedger, change: LedgerChange) -> Out
     }
 }
 
+/// 陰性対照: 失敗した追記を 1 回繰り返す写し。DB は更新せず、失敗を返す。
+fn repeating_append(ledger: &CountingLedger, change: LedgerChange) -> Outcome {
+    let result = append_directly(ledger, change.clone())
+        .or_else(|_| append_directly(ledger, change))
+        .map_err(LedgerWriteError::Ledger);
+    Outcome { result, updates: 0 }
+}
+
 /// 判定が壊れた順序を落とすことを見る（空振りの防止。`AUDB-6`）。
 #[test]
 fn orst9_broken_orders_are_detected() {
     type Broken = fn(&CountingLedger, LedgerChange) -> Outcome;
-    let cases: [(Broken, &[Violation]); 2] = [
+    let cases: [(Broken, &[Violation]); 3] = [
         (db_first, &[Violation::Updates]),
         (
             ignoring_append_failure,
             &[Violation::Result, Violation::Updates],
         ),
+        (repeating_append, &[Violation::Appends]),
     ];
     for (broken, want) in cases {
         for failure in FAILURES {
