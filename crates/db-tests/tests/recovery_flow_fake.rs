@@ -15,7 +15,7 @@ use fandhe_auth_db_tests::contract::recovery_flow::{
     RecoveryFlowReadBack, RecoveryFlowSeed, RecoveryFlowUnscopedSessionSeed, RecoveryObservation,
     RecoverySeedPlan, StartInjection,
 };
-use fandhe_auth_db_tests::runner::{TableRun, run_cases};
+use fandhe_auth_db_tests::runner::{Case, TableRun, run_cases};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Mutex;
@@ -773,11 +773,15 @@ fn why(r: &TableRun, id: &str) -> String {
         .unwrap_or_default()
 }
 
+/// 復旧セッションの失効の 2 表を続けて流す。
+fn all_revocation_cases() -> Vec<Case<Fake>> {
+    let mut table = contract::recovery_flow::reissue_revocation_cases();
+    table.extend(contract::recovery_flow::reissue_held_revocation_cases());
+    table
+}
+
 fn revocation_table(mode: Mode) -> TableRun {
-    let r = run_table(
-        mode,
-        contract::recovery_flow::reissue_revocation_cases::<Fake>,
-    );
+    let r = run_table(mode, all_revocation_cases);
     assert_eq!(r.executed(), 11, "0 件や欠けを合格と読まない（AUDB-6）");
     r
 }

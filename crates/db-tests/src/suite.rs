@@ -401,6 +401,7 @@ contracts! {
         recovery_flow::start_cases,
         recovery_flow::start_race_cases,
         recovery_flow::reissue_revocation_cases,
+        recovery_flow::reissue_held_revocation_cases,
     }
 
     fn revocation / revocation_report where [

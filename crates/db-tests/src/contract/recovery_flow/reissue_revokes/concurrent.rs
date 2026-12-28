@@ -2,6 +2,7 @@
 //!
 //! 止める口の申告や順の返し方が誤っていても、直列化の欠けを落とすために持つ。
 //! 成功した操作の後は、開始したどの復旧セッションも読めず、完了もできない。
+//! 同時に流すだけなので、欠けた実装が必ず落ちる保証は無い。
 
 use super::super::start_race::{Prepared, ROUNDS, STARTS, rejected, retried_in};
 use super::super::{

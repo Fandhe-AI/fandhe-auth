@@ -83,8 +83,8 @@ pub trait RecoveryFlowReissueControl: Send + Sync {
     ///   [`HeldOrder::Sequential`](super::HeldOrder::Sequential) を返す。
     /// - 止めるときは、`operation` を始める時点で開始は未確定で、その読み取りに開始の書き込みが見えず、
     ///   開始の確定を待たない。
-    /// - 読み取りが未確定の書き込みを待つ保存先（ロックで直列化する SERIALIZABLE など）は、この表の対象外。
-    ///   申告を `false` にもできない。
+    /// - 読み取りが未確定の書き込みを待つ保存先（ロックで直列化する SERIALIZABLE など）は、
+    ///   [`reissue_held_revocation_cases`] だけが対象外。申告を `false` にもできない。
     /// - 開始と `operation` の結果は、`Retryable` を含めてそのまま返す。`Retryable` を返す側は何も書かない。
     /// - 止められない・進められないときは外側の `Err`。
     fn start_recovery_held_before_commit<'a>(
@@ -94,9 +94,9 @@ pub trait RecoveryFlowReissueControl: Send + Sync {
     ) -> impl Future<Output = Result<HeldStartOutcome, StoreError>> + Send;
 }
 
-/// 再発行・失効・完了と復旧セッションの失効のケース表。[5]〜[8] はコードの失効だけの操作。[0] 失効させる対象と変えない対象、[1] 拒否では何も変えない、
-/// [2] 途中の失敗では何も変えない、[3] 確定の直前で止めた開始と再発行、[4] 開始と同時の完了、
-/// [9]・[10] 止める口を使わない同時の流し（コードの失効・完了）。
+/// 再発行・失効・完了と復旧セッションの失効のケース表。[0] 失効させる対象と変えない対象、[1] 拒否では何も変えない、
+/// [2] 途中の失敗では何も変えない、[3]〜[5] はコードの失効だけの操作、[6]・[7] 止める口を使わない同時の流し
+/// （コードの失効・完了）。確定の直前で止めるケースは [`reissue_held_revocation_cases`]。
 pub fn reissue_revocation_cases<
     S: RecoveryFlowStore
         + RecoveryFlowSeed
@@ -120,14 +120,6 @@ pub fn reissue_revocation_cases<
             run: interrupted_keeps::<S, false>,
         },
         Case {
-            id: "LIFE-28/reissue-during-start",
-            run: during_start::<S, false>,
-        },
-        Case {
-            id: "AUDB-54/complete-during-other-start",
-            run: complete_during_start::<S>,
-        },
-        Case {
             id: "LIFE-28/revoke-revokes-recovery-sessions",
             run: revoke_revokes::<S>,
         },
@@ -140,16 +132,41 @@ pub fn reissue_revocation_cases<
             run: interrupted_keeps::<S, true>,
         },
         Case {
-            id: "LIFE-28/revoke-during-start",
-            run: during_start::<S, true>,
-        },
-        Case {
             id: "LIFE-28/revoke-concurrent-starts",
             run: concurrent::concurrent_starts::<S, true>,
         },
         Case {
             id: "AUDB-54/complete-concurrent-starts",
             run: concurrent::concurrent_starts::<S, false>,
+        },
+    ]
+}
+
+/// 開始を確定の直前などで止めて、再発行・失効・完了を挟むケース表（仮称）。[0] 再発行、[1] 完了、[2] コードの失効。
+///
+/// 読み取りが未確定の書き込みを待つ保存先（ロックで直列化する SERIALIZABLE など）は、この表の対象外。
+/// 操作の前に開始の確定を読むので確定の直前で止めると進まず、申告を `false` にもできない。
+pub fn reissue_held_revocation_cases<
+    S: RecoveryFlowStore
+        + RecoveryFlowSeed
+        + RecoveryFlowReadBack
+        + RecoveryCodeStore
+        + SessionStore
+        + RecoveryFlowInterleavedStart
+        + RecoveryFlowReissueControl,
+>() -> Vec<Case<S>> {
+    vec![
+        Case {
+            id: "LIFE-28/reissue-during-start",
+            run: during_start::<S, false>,
+        },
+        Case {
+            id: "AUDB-54/complete-during-other-start",
+            run: complete_during_start::<S>,
+        },
+        Case {
+            id: "LIFE-28/revoke-during-start",
+            run: during_start::<S, true>,
         },
     ]
 }

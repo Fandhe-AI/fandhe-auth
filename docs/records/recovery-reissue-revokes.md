@@ -2,6 +2,7 @@
 
 `TASK-257` の追記。利用者の 2026-12-27 の一括の答え「推奨で」による（厳しくする向き。判断は利用者、記録は Claude。
 再発行の決定は spec の `D-2026-12-28-1` の (3)(f) に記録済み）。
+`D-2026-12-28-1` は、この版の `docs/spec` の submodule より後の版にある。
 行の充足や確定は主張しない（`ACPT-7`・`CG-2`）。
 
 2026-12-28 に利用者が範囲を広げた（一括の答え「推奨で」。厳しくする向き。spec への記録は未了）。コードだけを失効させる
@@ -35,7 +36,8 @@
 
 ## 試験
 
-- 表 `contract::recovery_flow::reissue_revocation_cases`（11 件）。口 `RecoveryFlowReissueControl`（途中の失敗と、確定の直前で止める開始）を足した。
+- 表 `contract::recovery_flow::reissue_revocation_cases`（8 件）と `reissue_held_revocation_cases`（3 件。開始を止めて挟む）。
+  入口 `suite::recovery_flow` は両方を流す。口 `RecoveryFlowReissueControl`（途中の失敗と、確定の直前で止める開始）を足した。
 - 止める口は確定の順を 3 値（`HeldOrder`）で返し、止められるかを `holds_before_consume`・`holds_before_commit` で申告する。
   メモリの実装は `false`（開始が 1 回のロックの不可分の操作）で、順に流す。PostgreSQL は `true`。
 - 止める口を使わないケースを 2 件持つ（`LIFE-28/revoke-concurrent-starts`・`AUDB-54/complete-concurrent-starts`）。
@@ -54,7 +56,11 @@
 - 開始の本人のロックを外すだけでは落ちない。再発行は旧いコードの行で開始を待ち、その後の文で復旧セッションを読むため。
 - ロックを外し、復旧セッションの失効をコードの失効より前にすると、`reissue-during-start` の確定の直前の口で不合格。
 - コードの失効で同じ変異（本人と行のロックを外し、順を入れ替える）は、`revoke-during-start` の確定の直前の口と
-  `revoke-concurrent-starts`（10 回中の 8 回目）で不合格。完了の側の同じ変異は PostgreSQL では流していない（偽の実装だけ）。
+  `revoke-concurrent-starts`（10 回中の 8 回目）で不合格。
+- 完了の側の同じ変異（本人のロックを外し、全セッションの失効をコードの失効より先にする）は、`complete-concurrent-starts` が
+  2 回の実行でそれぞれ 10 回中の 1 回目・3 回目に不合格。`race-complete-two-sessions` と
+  `complete-during-other-start`（確定の直前の口）も不合格。差し込む位置は 2 か所のままにした。
+  この確認は、前の表の判定で止まらないように試験の判定を一時的に表示へ置き換えて流し、戻して `cmp` で一致を確かめた。
 
 ## 見分けられない口
 
@@ -64,11 +70,13 @@
 見分けられない。コードの失効と完了は口を使わないケースが補うが、実行の順によるので落ちる保証はない。
 口を書く側の正しさと申告は人が確かめる。
 
-読み取りが未確定の書き込みを待つ保存先（ロックで直列化する SERIALIZABLE など）は、この表の対象外。
-表が操作の前に開始の確定を読むため、確定の直前で止めると進まない。申告を `false` にもできない。
+読み取りが未確定の書き込みを待つ保存先（ロックで直列化する SERIALIZABLE など）は、表 `reissue_held_revocation_cases` だけが対象外。
+この表が操作の前に開始の確定を読むため、確定の直前で止めると進まない。申告を `false` にもできない。
 
 ## 人の確認待ち
 
-- 復旧セッションの失効を、セッションごとの記録と失効の通知に載せるか。今は再発行の `Revocation` の記録だけにしている。
+- 復旧セッションの失効を、セッションごとの記録と失効の通知に載せるか。今は再発行の `Revocation` の記録だけにしている
+  （`D-2026-12-28-1` の (5)(g) がマージの前に伺う点の 1 つ目）。
+- 再発行で本人の通常のセッションも失効させるか（同 (5)(g) の 2 つ目）。今は変えない（Claude の案）。
 - 未使用のコードが 0 件で復旧セッションがあるときに記録を書く、という読み。
-- 表・口・ケース・注入点の名前。
+- 表（`reissue_revocation_cases`・`reissue_held_revocation_cases`）・口・ケース・注入点の名前。

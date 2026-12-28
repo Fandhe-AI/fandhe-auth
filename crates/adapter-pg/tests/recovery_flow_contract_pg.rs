@@ -466,7 +466,21 @@ async fn recovery_complete_retry_contract_passes_on_reference_impl() {
             eprintln!("case {} failed: {f}", o.id());
         }
     }
-    assert_eq!((report.executed(), report.failed()), (11, 0));
+    assert_eq!((report.executed(), report.failed()), (8, 0));
+
+    // 開始を止めて挟む表。
+    let report = run_cases(
+        "pg",
+        || Store::new(&pool),
+        &contract::recovery_flow::reissue_held_revocation_cases(),
+    )
+    .await;
+    for o in report.outcomes() {
+        if let Some(f) = o.failure() {
+            eprintln!("case {} failed: {f}", o.id());
+        }
+    }
+    assert_eq!((report.executed(), report.failed()), (3, 0));
 
     // 全ケースの後に、旧い passkey を消したのに有効な passkey が無い本人が残っていない。
     let locked: i64 = sqlx::query_scalar(LOCKED_OUT)
