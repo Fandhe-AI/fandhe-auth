@@ -63,6 +63,10 @@ pub(crate) enum CheckId {
     AuthorizationEndpoint,
     TokenEndpoint,
     UserinfoEndpoint,
+    /// 戻り先（`redirect_uri`）。
+    RedirectUri,
+    /// 利用者の識別子がどのサービスのものかを示す名前（OAuth 2.0 の `identity_namespace`）。
+    IdentityNamespace,
     SubjectSource,
     IdpEntityId,
     IdpVerificationKey,
@@ -208,6 +212,8 @@ const COMMON: &[CheckItem] = {
     ]
 };
 
+// 認可の宛先・戻り先（OIDC・OAuth 2.0）と識別子の名前空間（OAuth 2.0 だけ）は `D-2026-12-27-1` の (3)(g)(e) の必須項目。
+// 方式への当て方は利用者の決定（`D-2026-12-28-3` の (3)(c)）。SAML には当てない。
 // client secret の送り方は必須の項目（`D-2026-12-24-7` の (3)(a)）。
 // `iss`・`aud` は本体の照合と契約テストの両方（`D-2026-12-19-6`）。`alg`・`azp` も両方（`D-2026-12-19-4`）。
 const OIDC_SPECIFIC: &[CheckItem] = {
@@ -220,6 +226,8 @@ const OIDC_SPECIFIC: &[CheckItem] = {
         registration(I::JwksUri, O, &["PLG-42"]),
         registration(I::PkceS256Support, O, &["PLG-42"]),
         registration(I::ClientSecretMethod, O, &["PLG-42"]),
+        registration(I::AuthorizationEndpoint, O, &["PLG-42"]),
+        registration(I::RedirectUri, O, &["PLG-42"]),
         registration(I::DestinationAllowlist, O, &["HOST-8", "PLG-42"]),
         runtime(I::PkceS256, O, &["PLG-6"]),
         runtime(I::Nonce, O, &["PLG-5", "PLG-7"]),
@@ -253,6 +261,8 @@ const OAUTH_SPECIFIC: &[CheckItem] = {
         registration(I::PkceS256Support, O, &["PLG-42"]),
         registration(I::SubjectSource, O, &["PLG-42"]),
         registration(I::ClientSecretMethod, O, &["PLG-42"]),
+        registration(I::RedirectUri, O, &["PLG-42"]),
+        registration(I::IdentityNamespace, O, &["PLG-42"]),
         registration(I::DestinationAllowlist, O, &["HOST-8", "PLG-42"]),
         runtime(I::PkceS256, O, &["PLG-6"]),
         runtime(I::AccessTokenAudience, C, &["PLG-43"]),

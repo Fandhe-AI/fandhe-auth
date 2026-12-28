@@ -4,7 +4,7 @@
 //! 合わなければ拒否する（fail-closed）。緩める引数・設定・feature は置かない（`PLG-43`・`DPOL-30`〜`DPOL-32`）。
 //! URL は `state`・`nonce` を含むので秘密値として扱い、誤り・`Debug` に値を出さない（`D-2026-12-24-7` の (3)(d)・`SECR-11`）。
 //!
-//! 照合の規則・名前の表・上限の値は利用者の決定（2026-12-28。spec への記録は未了）。名前と口の形は人の確認待ち
+//! 照合の規則・名前の表・上限の値は利用者の決定（`D-2026-12-28-3` の (3)(f)）。名前と口の形は人の確認待ち
 //! （`docs/records/` の TASK-739 の URL の照合の記録）。
 //! 開始の処理への結線はまだ無い（#7788）。この module があることは `PLG-5`〜`PLG-7` を満たしたことを意味しない（`ACPT-7`）。
 //! 秘密値の取り出しは既存の口の直接の呼び出しで、平文を返すこの module の関数も `expose` で始まる名前にする
@@ -80,7 +80,7 @@ impl<'a> ExpectedAuthorizationRequest<'a> {
     ///
     /// - 前提: 宛先・`client_id`・`redirect_uri` は、`outcome` が固定した接続の登録値。3 つは同じ型で、取り違えは型で止まらない。
     /// - 結線（#7788）では、呼び出し元を `ValidConnection` と `BeginOutcome` から組む 1 箇所に限る。
-    ///   `ValidConnection` は今は `redirect_uri`（OIDC は認可の宛先も）を持たないので、値で受ける。
+    ///   `ValidConnection` は 2 つの宛先を持つが、結線はまだ無いので値で受ける。
     pub(crate) fn new(
         authorization_endpoint: &'a str,
         client_id: &'a str,
@@ -180,21 +180,6 @@ fn same(a: &str, b: &str) -> bool {
 /// 使える文字だけか。非 ASCII・空白・制御文字・`\` はここで落ちる。
 fn chars_ok(s: &str) -> bool {
     s.bytes().all(url_syntax::char_ok)
-}
-
-/// クエリ・フラグメント・userinfo の無い `https` の URL の形。userinfo と空のホストは `host_ok`・`port_ok` で落ちる。
-/// IPv6 リテラルと末尾のドットのホストは受けない。
-fn endpoint_shape_ok(endpoint: &str) -> bool {
-    let Some(rest) = endpoint.strip_prefix("https://") else {
-        return false;
-    };
-    let (authority, _) = url_syntax::split_authority(rest);
-    chars_ok(endpoint)
-        && !endpoint.contains(['?', '#'])
-        && url_syntax::percent_encoding_ok(endpoint)
-        && url_syntax::split_host_port(authority).is_some_and(|(host, port)| {
-            url_syntax::host_ok(host) && port.is_none_or(url_syntax::port_ok)
-        })
 }
 
 /// クエリの要素。復号した写しは秘密値の型で持ち、破棄のときに消去する（`SECR-22` の最善努力）。
@@ -314,7 +299,7 @@ pub(crate) fn check_authorization_url(
 
     let state = expected.state.expose();
     let nonce = expected.nonce.map(IssuedNonce::expose);
-    if !endpoint_shape_ok(expected.authorization_endpoint)
+    if !url_syntax::https_endpoint_ok(expected.authorization_endpoint)
         || expected.client_id.is_empty()
         || expected.redirect_uri.is_empty()
         || std::iter::once(state).chain(nonce).any(str::is_empty)

@@ -19,8 +19,8 @@
 use core::fmt;
 
 use super::connection_check::{
-    ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration, pkce_s256,
-    present, same_connection,
+    ConnectionConfigError, ConnectionConfigErrorKind, all_allowed, check_registration,
+    https_endpoint, pkce_s256, present, same_connection, url_value,
 };
 use super::method_check::CheckId;
 #[cfg(test)]
@@ -43,6 +43,10 @@ pub(crate) struct OidcConnectionConfig {
     /// 提供元が使える PKCE の方式の宣言。空は未宣言。
     pub(crate) code_challenge_methods: Vec<String>,
     pub(crate) client_secret_method: Option<ClientSecretMethod>,
+    /// 利用者を送り出す先。
+    pub(crate) authorization_endpoint: Option<String>,
+    /// 戻り先。
+    pub(crate) redirect_uri: Option<String>,
 }
 
 // 設定の値をログへ出さない（`SECR-23`）。
@@ -91,7 +95,7 @@ fn validate_item(
     use ConnectionConfigErrorKind::{NotAllowed, NotImplemented, Unset};
     match item {
         CheckId::Issuer => present(&config.issuer).map(drop),
-        CheckId::ClientId => present(&config.client_id).map(drop),
+        CheckId::ClientId => url_value(&config.client_id).map(drop),
         CheckId::AllowedSigningAlgorithms => {
             let alg = present(&config.id_token_signing_alg)?;
             if ID_TOKEN_ALGS.contains(&alg) {
@@ -103,6 +107,8 @@ fn validate_item(
         CheckId::JwksUri => present(&config.jwks_uri).map(drop),
         CheckId::PkceS256Support => pkce_s256(&config.code_challenge_methods),
         CheckId::ClientSecretMethod => config.client_secret_method.map(drop).ok_or(Unset),
+        CheckId::AuthorizationEndpoint => https_endpoint(&config.authorization_endpoint),
+        CheckId::RedirectUri => https_endpoint(&config.redirect_uri),
         CheckId::DestinationAllowlist => destinations(connection_id, config, allowlist),
         _ => Err(NotImplemented),
     }
@@ -111,7 +117,7 @@ fn validate_item(
 /// discovery・`jwks_uri`・`token_endpoint` の宛先がこの接続の許可リスト内か。URL の形の拒否も照合が兼ねる。
 ///
 /// `PLG-42` が OIDC で名指すのは `jwks_uri` だけ。ほかの 2 つは `HOST-8` に合わせた厳しい側の読み〔提案〕。
-/// 認可のエンドポイントはブラウザの行き先なので対象外。
+/// 認可のエンドポイントはブラウザの行き先なので対象外（形は固有の行が確かめる）。
 fn destinations(
     connection_id: &ConnectionId,
     config: &OidcConnectionConfig,
