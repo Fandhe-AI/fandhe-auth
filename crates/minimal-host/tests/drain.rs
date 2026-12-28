@@ -265,7 +265,10 @@ fn no_flow_runs_after_stop_succeeds() {
             thread::spawn(move || {
                 while let Ok(flow) = host.accept_shared() {
                     let before = stopped.load(Ordering::SeqCst);
+                    // 受付の値を持つ間は停止し終わらない。確認と加算が分かれると破れうる。
+                    assert_ne!(flow.state(), HostState::Stopped);
                     let ok = flow.prepare_session_call().is_ok();
+                    assert_ne!(flow.state(), HostState::Stopped);
                     if before || stopped.load(Ordering::SeqCst) {
                         late.fetch_add(1, Ordering::SeqCst);
                     }

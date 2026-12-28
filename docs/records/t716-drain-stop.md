@@ -12,7 +12,7 @@
 | `begin_stop`・`stop_and_wait(limit)`・`in_flight` | 受付を閉じ、0 件まで上限つきで同期に待つ。時間切れは `DrainTimedOut` で `Draining` のまま |
 | `MinimalHost::stop` | `stop_and_wait(Duration::ZERO)` |
 | `HostHandle::accept`・`with` | lock は共有を写す間だけ握る |
-| `HostComponent::with_stop_limit` | 指定が無ければ待たない。時間切れは `StopFailed` で、再び `stop` できる |
+| `HostComponent::with_stop_limit` | 指定が無ければ待たない。時間切れは `StopFailed`。`Component::stop` を直接呼ぶ場合だけ再び `stop` できる（`Harness::start` 経由は `RunningHarness::stop` がハーネスを消費するので不可） |
 
 上限の値は呼び出し側が引数で渡す。この作業は値を決めない。
 
@@ -38,10 +38,11 @@
 | `Draining` でも受け付ける | 4 件失敗 | 1 件失敗 |
 | 上限を無視して待つ（600 秒） | 1 件失敗（見張り） | 2 件失敗（見張り） |
 | `Drop` の減算を外す | 8 件失敗 | 6 件失敗 |
-| 状態の確認と加算を別々の lock にする（間に `yield_now`） | 失敗なし | 失敗なし |
+| 状態の確認と加算を別々の lock にする（間に `yield_now`） | 3000 回中 11 回失敗（時々） | 失敗なし |
 | `AcceptedFlow` の `session_call` の口が受け直す | 2 件失敗 | 1 件失敗 |
 
-確認と加算を分ける変異は、今の試験では落ちない（隙間が狭く、並行の試験は 1 回の実行で当たらなかった）。この不変条件は `drain.rs` のコードのレビューで保つ。
+確認と加算を分ける変異は、`no_flow_runs_after_stop_succeeds` が受付の値を持つ間の状態を確かめることで時々落ちる（隙間が狭く、確実には落ちない）。
+この不変条件は `drain.rs` のコードのレビューでも保つ。この確認は後から足したもので、表のほかの行の件数は足す前の値。
 
 ## 人の確認
 
