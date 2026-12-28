@@ -924,6 +924,8 @@ mod session_amr_tests;
 #[cfg(test)]
 mod session_auth_time_tests;
 #[cfg(test)]
+mod source_scan_tests;
+#[cfg(test)]
 mod start_tests;
 #[cfg(test)]
 mod state_tests;

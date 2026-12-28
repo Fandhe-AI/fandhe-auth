@@ -1,7 +1,6 @@
 //! 本人の引き当ての試験（`PLG-19`・`PLG-40`・`PLG-32`・`IDLK-2`）。保存の口は呼び出しを記録する代替〔モック〕。
 
 use std::future::{Future, ready};
-use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -13,6 +12,7 @@ use super::complete_tests::{Call, Env, rejections};
 use super::evidence_match_tests::{CONN, ISSUER, matching_assertion};
 use super::flow_store_tests::{presented, run};
 use super::linked_login::complete_linked_login;
+use super::source_scan_tests::{calls_by_file, crate_sources};
 use crate::db_contract::{
     ExternalIdentityKey, ExternalIdentityLink, ExternalIdentityUnlink, IdentityLinkOutcome,
     IdentityLinkStore, IdentityUnlinkOutcome, PrincipalId, Recorded, Rejection, StoreError,
@@ -195,68 +195,6 @@ fn plg40_rejected_completion_never_looks_up() {
     }
 }
 
-/// `src` の下の本番の `.rs`（`(相対パス, 本文)`）。`*_tests` の名前と、行頭の `#[cfg(test)] mod … {` は除く。
-fn production_sources() -> Vec<(String, String)> {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
-        for entry in std::fs::read_dir(dir).expect("readable source dir") {
-            let path = entry.expect("dir entry").path();
-            let name = path.file_name().and_then(|n| n.to_str()).expect("name");
-            let stem = name.strip_suffix(".rs").unwrap_or(name);
-            if stem.ends_with("_tests") || stem == "tests" {
-                continue;
-            }
-            if path.is_dir() {
-                walk(root, &path, out);
-            } else if name.ends_with(".rs") {
-                let body = std::fs::read_to_string(&path).expect("readable source");
-                let rel = path.strip_prefix(root).expect("under root");
-                out.push((rel.to_string_lossy().into_owned(), without_test_mods(&body)));
-            }
-        }
-    }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut out = Vec::new();
-    walk(&root, &root, &mut out);
-    out.sort();
-    out
-}
-
-fn without_test_mods(body: &str) -> String {
-    let mut out = String::new();
-    let mut lines = body.lines().peekable();
-    while let Some(line) = lines.next() {
-        let opens = |next: &&str| next.starts_with("mod ") && next.ends_with('{');
-        if line == "#[cfg(test)]" && lines.peek().is_some_and(opens) {
-            // rustfmt 済みなら、module の閉じは行頭の `}`。
-            let _ = lines.find(|l| *l == "}");
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
-/// 注記と定義の行を除き、`needles` が現れる件数。0 件のファイルは除く。
-fn calls_by_file<'a>(
-    sources: &'a [(String, String)],
-    needles: &[&str],
-    definition: &str,
-) -> Vec<(&'a str, usize)> {
-    sources
-        .iter()
-        .map(|(name, src)| {
-            let count = src
-                .lines()
-                .filter(|l| !l.trim_start().starts_with("//") && !l.contains(definition))
-                .map(|l| needles.iter().map(|n| l.matches(n).count()).sum::<usize>())
-                .sum();
-            (name.as_str(), count)
-        })
-        .filter(|(_, count)| *count > 0)
-        .collect()
-}
-
 // PLG-40: 引き当て・結果の組み立て・根拠の照合の本番の呼び出し箇所を固定する。
 // 限界: 字句の走査で、別名の取り込み・マクロ・関数の値渡し・改行をまたぐ呼び出しは見ない。
 #[test]
@@ -278,10 +216,10 @@ fn plg40_lookup_has_one_production_call_site() {
             "external_login/complete.rs",
         ),
     ];
-    let mut sources = production_sources();
+    let mut sources = crate_sources();
     for (needles, definition, file) in CHECKS {
         assert_eq!(
-            calls_by_file(&sources, needles, definition),
+            calls_by_file(&sources, needles, Some(definition)),
             [(file, 1)],
             "{needles:?}"
         );
@@ -294,7 +232,7 @@ fn plg40_lookup_has_one_production_call_site() {
     ));
     for (needles, definition, file) in CHECKS {
         assert_eq!(
-            calls_by_file(&sources, needles, definition),
+            calls_by_file(&sources, needles, Some(definition)),
             [(file, 1), ("planted.rs", 1)],
             "{needles:?}"
         );
