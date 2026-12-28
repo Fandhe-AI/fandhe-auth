@@ -1,0 +1,101 @@
+# TASK-718 5/10 変異の一覧（Plugin・依存ポート・欠け）
+
+凡例と 3 形の対応は [`t718-mutations.md`](./t718-mutations.md)。base は `1e1a4f63a`。判定は人が行う（`ACPT-7`）。
+
+## Plugin の契約
+
+置き場は `T/plugin_contract/`。切り替えは `check.rs` の `Check`（列挙子 132。場面の限定は `When`）で、どのケースで落ちるかは `table.rs` と `main.rs` が正。ここは代表の行だけを書く。
+
+| 組 | 変異の ID（代表） | 壊し方 | 不合格になるべきケース id | 置き場 | 状態 | 受ける段 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 共通 | `StartPlugin`・`CompletePlugin`・`SecretsConnection`・`OutboundConnection` | 別の Plugin・接続の秘密や出口を使う | `PLG-20/connection` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| 共通 | `Leak` | 秘密値を URL や別の宛先に出す | `PLG-38/leak` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| 共通 | `Cache` | 別の接続の値を持ち越す | `PLG-21/stateless` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| 共通 | `WrongEvidence` | 認証の根拠の種類を取り違える | `PLG-13/evidence` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| 共通 | `IdentityByEmail` | subject でなくメールで本人を決める | `PLG-15/identity` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| 共通 | `ChangingDescriptor`・`UnsupportedVersion` | 記述子が変わる、版が合わない | `PLG-24/descriptor` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| 共通 | `NoVerify` | 何も検証しない | `HOST-8/allowlist`・`PLG-30/malformed`・`LIB-7/transport` ほか（`main.rs` の集合） | `T/plugin_contract/main.rs` | 実装あり | #5237 |
+| OIDC | `Unsigned` | 署名の無い ID トークン（`alg: none`）を受ける | `PLG-8/signature` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| OIDC | `NoncePresence`・`NonceFlow`・`NonceValue` | nonce を照合しない | `PLG-7/nonce` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| OIDC | `PlainEndpoint` | 認可の宛先が違う | `PLG-6/pkce` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| OIDC | `PlainChallenge` | challenge を S256 にせず verifier を載せる | `PLG-6/pkce` | `T/plugin_contract/main.rs` | 実装あり | #5237 |
+| OIDC | `KeyConnection` | 別の接続の鍵で検証する | `PLG-8/signature` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| OIDC | `ExpiryExactly` | 期限ちょうどを受ける | `PLG-10/time` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| OIDC | `IssuerHost`・`AudienceContains` | 発行者・audience の確認を緩める | `PLG-9/issuer-audience` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| OAuth | `TokenAudience` | 別のクライアント向けのトークンを受ける | `PLG-14/token` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| OAuth | `DeclaresResponseType`・`DeclaresScope`・`DeclaresMethod` | 予約された引数を宣言する | `PLG-39/reauthentication` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| OAuth | `PlainEndpoint` | 認可の宛先が違う | `PLG-6/exchange` | `T/plugin_contract/table.rs` | 実装あり | #5237 |
+| SAML | `Destination` を検査しない | 宛先の違う応答を受ける | ケースが 0 件 | 無し | 計画 | #5237（`TASK-745`・#5757） |
+| SAML | 署名した要素と別の要素を読む | 署名の対象外から識別子を読む | ケースが 0 件 | 無し | 計画 | #5237（`TASK-745`・#5757） |
+| 共通 | `state` を消費しない | 同じ `state` を 2 回使える | 開始と完了の入口が crate の外に無い | `C/external_login/flow_store_contract_tests.rs` 側で `NoConsumedMark` | 当てられない（公開の契約テストから。#7168・#7788） | #5237 |
+
+## 依存ポートの契約
+
+置き場は `T/port_contract/main.rs`（模擬は `mock.rs`）。`main.rs` の（切り替え, 不合格のケース）の組を写した。
+
+| 契約 | 変異の ID | 壊し方 | 不合格になるべきケース id | 状態 | 受ける段 |
+| --- | --- | --- | --- | --- | --- |
+| clock | `Rewinding` | 時刻が巻き戻る | `HOST-1/non-decreasing`・`HOST-25/non-decreasing-concurrent` | 実装あり | #5238 |
+| clock | `PerThread` | スレッドごとに値が違う | `HOST-25/non-decreasing-concurrent` | 実装あり | #5238 |
+| rng | `Constant` | 同じ値を返す | `HOST-2/fills-whole-buffer`・`HOST-2/fills-long-buffer`・`HOST-25/unique-concurrent`・`HOST-25/distinct-instances` | 実装あり | #5238 |
+| rng | `PerThreadSeed` | スレッドごとに同じ種を使う | `HOST-25/unique-concurrent`・`HOST-25/distinct-instances` | 実装あり | #5238 |
+| rng | `FixedSeed` | どのインスタンスも同じ列 | `HOST-25/distinct-instances` | 実装あり | #5238 |
+| rng | `ShortFill`・`RepeatsWithinCall` | 一部だけ埋める、繰り返す | `HOST-2/fills-long-buffer`（`RepeatsWithinCall` は `HOST-2/fills-whole-buffer` も） | 実装あり | #5238 |
+| rng | `ExpiryIsSuccess`・`ExpiryIsOtherKind` | 期限切れを成功や別の種別にする | `HOST-24/timeout` | 実装あり | #5238 |
+| rng | `UnavailableIsSuccess`・`UnavailableIsOtherKind` | 利用不能を成功や別の種別にする | `HOST-2/unavailable` | 実装あり | #5238 |
+| secret_provider | `AcceptUnknown`・`UnknownIsUnavailable` | 未登録を受ける、種別を変える | `HOST-3/unregistered-and-empty`・`HOST-3/removed-connection` | 実装あり | #5238 |
+| secret_provider | `AcceptEmpty`・`AcceptRotatedEmpty` | 空の秘密を返す | `HOST-3/rotated-to-empty`（`AcceptEmpty` は `HOST-3/unregistered-and-empty` も） | 実装あり | #5238 |
+| secret_provider | `CacheRemoved` | 外した接続の値を返し続ける | `HOST-3/removed-connection` | 実装あり | #5238 |
+| secret_provider | `CollapseKinds`・`NoResponseIsOk`・`Hangs` | 種別を潰す、応答なしを成功にする・止まる | `HOST-24/no-response`（`CollapseKinds` は `HOST-5/failure-kinds` も） | 実装あり | #5238 |
+| secret_provider | `HideFailure` | 失敗を隠す | `HOST-5/failure-kinds`・`HOST-6/rotation` | 実装あり | #5238 |
+| secret_provider | `SharedSlot` | 呼び出しの引数を共有の欄に置く | `HOST-25/concurrent` | 実装あり | #5238 |
+| host_authorizer | `AllowOnFailure` | 失敗を許可にする | `HOST-15/failure-kinds` | 実装あり | #5238 |
+| host_authorizer | `AllowOnNoResponse`・`Hangs` | 応答なしを許可にする、止まる | `HOST-24/no-response` | 実装あり | #5238 |
+| host_authorizer | `IgnoreArguments`・`ActorOnly`・`ActorIgnored`・`ActionIgnored`・`ResourceIgnored` | 判定の鍵から引数を落とす | `HOST-14/scoped-decision`・`HOST-25/concurrent` | 実装あり | #5238 |
+| host_authorizer | `SharedSlot` | 引数を共有の欄に置く | `HOST-25/concurrent` | 実装あり | #5238 |
+| outbound_http | `NoCheck`・`FirstOnly` | 解決した宛先の検査を省く | `HOST-8/resolved-addresses`・`HOST-8/retry`（`NoCheck` は `HOST-8/rebinding` も） | 実装あり | #5238 |
+| outbound_http | `ResolveAgain` | 検査の後に解決し直す | `HOST-8/rebinding`・`HOST-8/retry` | 実装あり | #5238 |
+| outbound_http | `FollowRedirect`・`RedirectAsError`・`FollowSameHost`・`FollowRelative` | 3xx を追う、誤りにする | `HOST-7/redirect` | 実装あり | #5238 |
+| outbound_http | `CollapseKinds`・`SpreadFailure` | 失敗の種別を潰す・広げる | `HOST-7/failure-kinds` | 実装あり | #5238 |
+| outbound_http | `Hangs`・`NoResponseIsOk` | 応答なしを扱わない | `HOST-8/retry`・`HOST-24/no-response` | 実装あり | #5238 |
+| outbound_http | `CacheByUrl`・`DropBody`・`DropHeaders`・`IgnoreMethod` | 応答の取り違え、要求の欠け | `HOST-7/request-delivered`・`HOST-25/own-response` | 実装あり | #5238 |
+| outbound_http | `EchoFromSlot` | 応答を共有の欄から作る | `HOST-25/own-response` | 実装あり | #5238 |
+
+## core の `#[cfg(test)]` だけにある契約
+
+公開の入口が無く、crate の外から流せない。受ける段の割り当ては Claude の案。
+
+| 契約 | 変異（代表） | 置き場 | 状態 | 受ける段 |
+| --- | --- | --- | --- | --- |
+| auth_event_sink | `DropOk`・`Swallow` | `C/auth_event_sink/contract_tests.rs` | 実装あり | #5238 |
+| dpop | `AlwaysRecorded`・`ReadThenWrite`・`ForgetOnRewind` | `C/dpop/port_contract_tests.rs` | 実装あり | #5238 |
+| status_observer | 検査 `check` を当てる変異 | `C/status_observer/contract_tests.rs` | 実装あり | #5238 |
+| host_authorizer の管理者の操作 | 認可を省く `Break` | `C/host_authorizer/admin_operation_contract_tests.rs` | 実装あり | #5238 |
+| api_key の保存先 | `PlaintextColumn` | `C/api_key/store_contract_tests.rs` | 実装あり | #5236 |
+| api_key の流れ | `IgnoreAuthz`・`DropRecord` | `C/api_key/flow_contract_tests.rs` | 実装あり | #5236 |
+| 進行中の状態の保存先 | `SplitConsume`・`OverwritingPut` | `C/external_login/flow_store_contract_tests.rs` | 実装あり | #5236 |
+| session の一覧の判定 | `loosened_implementations_are_detected` の変異 | `C/session_list_display/contract_tests.rs` | 実装あり | #5236 |
+| 接続に絞った外向きの口 | `HostOnly`・`PathPrefix`・`AllowHttp` | `C/outbound_http/scope_contract_tests.rs` | 実装あり | #5238 |
+
+## 欠け
+
+| 項目 | 内容 |
+| --- | --- |
+| SAML の組 | 契約テストのケースが 0 件（`EMPTY_TABLES`）。上の 2 行は計画だけ。追跡は `TASK-745`・#5757 |
+| `rate_limit` | ケースが 0 件で、変異を当てる契約テストが無い（当てられない）。置き場が組込み先へ動く予定で、今の行は有効なまま。`M24-1` は番号で引ける試験が無い |
+| `EMPTY_TABLES` の残り（audit・revocation・session・token の `cases`） | その表にケースは無いが、同じ契約の別の表に変異がある |
+| spec の変異 ID で、番号で引ける試験が無いもの | `M18-1`・`M19-1`・`M20-1`・`M20-2`・`M20-3`・`M21-1`・`M21-3`・`M24-1`・`M25-2`・`M26-1`（`task-632-sql-embed.md`）。計画として扱い、受ける段と TASK の割り当ては人の確認待ち |
+| `revocation` の一部の表 | `revocation::notice`・`principal_injection`・`principal_notice`・`principal_notice_only` は、`T/principal_scope_fake.rs` と `T/revocation_notice_fake.rs` の切り替えが当たる。代表の行に無い表ごとの全数は #5236 で確かめる |
+
+## 検証の記録
+
+2026-12-28 に、base `1e1a4f63a` の隔離 worktree で実行した（終了コード）。
+
+| 確かめ | 結果 |
+| --- | --- |
+| 照合 1: `TABLES`・`EMPTY_TABLES` の契約名が一覧に出る | 契約名 30 件、欠け 0 件（`plugin` は 4 組の行、`rate_limit` は「欠け」の表） |
+| 照合 2: 「実装あり」の行の ID とケース id が置き場か `crates/db-tests/src/` にある | 不一致 0 件（手元の使い捨ての script。文字列の一致だけで、壊し方の説明と期待の対応は見ない） |
+| `make check` | 終了コード 0 |
+| `make secret-scan` | 0 件（終了コード 0） |
+| `git diff --check` | 終了コード 0 |
+| 変異の試験の実行（`cargo test`） | 未実施（検知の記録は #5236〜#5238） |

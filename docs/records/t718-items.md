@@ -173,7 +173,7 @@ Claude の読み（決定ではない）: 照らす 4 つに「組の表の同�
 
 ## 5/10 契約を壊す変異の一覧（#5235）
 
-未記入。
+記録は `t718-mutations.md`（続きは `t718-mutations-fakes.md`・`t718-mutations-plugin-port.md`）。
 
 ## 6/10 ストレージ契約の変異（#5236）
 

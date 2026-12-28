@@ -1,0 +1,84 @@
+# TASK-718 5/10 変異の一覧（ストレージの偽の実装と PostgreSQL 側）
+
+凡例と 3 形の対応は [`t718-mutations.md`](./t718-mutations.md)。base は `1e1a4f63a`。判定は人が行う（`ACPT-7`）。
+
+## 偽の実装の切り替え（`T/`）
+
+1 行は 1 ファイルの代表の変異 1 件。「数」は切り替えの列挙子の数（正しい形を除く）で、「-」は列挙でなく欄や型で切り替えるもの。
+ファイルの全部の列挙子と期待は、置き場のファイルが正。
+
+| 契約（表） | 変異の ID（代表） | 壊し方 | 不合格になるべきケース id | 置き場 | 数 | 状態 | 受ける段 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| audit | `DropsClient` | 監査の項目を 1 つ落とす | `AUDB-50/fields`・`AUDB-50/missing` | `T/audit_fake.rs` | 14 | 実装あり | #5236 |
+| audit | `AllowsUpdate` | 追記済みの記録の更新を通す | `AUDB-50/append-only` | `T/audit_append_only_fake.rs` | 7 | 実装あり | #5236 |
+| audit | `IgnoresRollback` | 業務の巻き戻しを無視する | `ADB-23/rollback`・`ADB-23/success-count` | `T/audit_failure_fake.rs` | 8 | 実装あり | #5236 |
+| audit | `NoFindings` | 写しの照合が差を返さない | `AAUD-29/rewrite-columns`・`AAUD-29/rewrite-with-pending` | `T/audit_copy_memory/broken.rs` | 13 | 実装あり | #5236 |
+| auth_code | `ExchangeTwice` | 同じコードを 2 回交換できる | `ADB-3` | `T/auth_code_concurrent.rs` | 7 | 実装あり | #5236 |
+| auth_code | `IgnoreClient` | クライアントの一致を見ない | `AUDB-48/client_mismatch`・`AUDB-48/client_mismatch_race` | `T/auth_code_client_mismatch.rs` | 6 | 実装あり | #5236 |
+| auth_code | `DropsOneScopeToken` | 返す scope を 1 つ落とす | `AUDB-48/grant_reflection` | `T/auth_code_grant_reflection.rs` | 9 | 実装あり | #5236 |
+| auth_code | `IgnoresSession` | セッションの有効性を見ない | `ADB-3` | `T/auth_code_session_validity.rs` | 7 | 実装あり | #5236 |
+| auth_code | `IssueWithoutRecord` | 記録なしで発行する | `ADB-3/AUDB-52/success-path` | `T/auth_code_injection_fake.rs` | 8 | 実装あり | #5236 |
+| auth_code | `IgnoresPkce` | PKCE を照合しない | `OPRV-32/pkce-mismatch` | `T/auth_code_rejection_fake.rs` | 21 | 実装あり | #5236 |
+| credential | `AlwaysOk` | 重複の登録を常に成功にする | `ADB-1` | `T/credential_concurrent.rs` | - | 実装あり | #5236 |
+| credential | `AddIgnoresRevoked` | 失効したセッションでの追加を通す | `SESS-38/invalid-session-is-refused`・`SESS-38/addition-interleaved-revocation` | `T/credential_lifecycle_fake.rs` | 26 | 実装あり | #5236 |
+| device_request | `AlwaysOk` | 状態を見ず常に遷移する | `ADB-5` | `T/device_request_concurrent.rs` | 8 | 実装あり | #5236 |
+| device_request | `NoCheck` | user code の重複を見ない | `DGRT-23` | `T/device_request_user_code.rs` | 4 | 実装あり | #5236 |
+| external | `SplitReadThenWrite` | put を 2 操作にする | `AUDB-83/concurrent-put` | `T/external_fake.rs` | 15 | 実装あり | #5236 |
+| invitation | `CheckThenAct` | 確認と消費を分ける | `ADB-6/concurrent`・`AUDB-53/concurrent` | `T/invitation_concurrent.rs` | 27 | 実装あり | #5236 |
+| invitation | `IgnoresOwner` | 発行で操作する人の一致を見ない | `SESS-38/issue-condition` | `T/invitation_issue_fake.rs` | 48 | 実装あり | #5236 |
+| invitation | `JudgesExpiry` | 照会で期限を判定する | `AUDB-16/find-does-not-judge-expiry` | `T/invitation_lookup_fake.rs` | 34 | 実装あり | #5236 |
+| invitation | `IgnoresState` | 再送の照合で state を見ない | `THRT-25/replay-partial-match-is-none`・`LIFE-11/attempt-is-recorded-once` | `T/invitation_replay_fake.rs` | 19 | 実装あり | #5236 |
+| invitation | `NoConsume` | 再招待の招待を消費しない | `AUDB-49/reinvitation-keeps-principal`・`AUDB-49/reinvitation-rejection-writes-nothing`・`AUDB-49/reinvitation-concurrent` | `T/reinvitation_fake.rs` | 8 | 実装あり | #5236 |
+| issuance | `LeaksAll` | 読み出しが他の組の記録も返す | `AUDB-67/read-own-records` | `T/issuance_fake.rs` | 4 | 実装あり | #5236 |
+| issuance | `DropsAfterStop` | 停止の後の発行で記録を書かない | `AUDB-67/stop-then-issue` | `T/issuance_stop_race_fake.rs` | 4 | 実装あり | #5236 |
+| ledger_application | `MarkNoop` | 済みの印を付けない | `AUDB-70/mark-advances` | `T/ledger_fake.rs` | 61 | 実装あり | #5236 |
+| ledger_backed | `RemovalConfirms` | 除去の操作が確認済みの番号を動かす | `AUDB-70/removal-keeps-confirmed` | `T/ledger_fake.rs` | 61 | 実装あり | #5236 |
+| tombstone_ledger | `SplitSeq` | 番号の採番と追記を分ける | `AUDB-68/concurrent-append` | `T/ledger_fake.rs` | 61 | 実装あり | #5236 |
+| tombstone_ledger | `SplitSeq` | 同上（2 インスタンスの競合の枠） | ケース表でなく枠の判定 | `T/ledger_race_fake.rs` | 4 | 実装あり | #5236 |
+| pairwise_id | `allow_change` | 保存値の変更を通す | `AUDB-72/change-refused` | `T/pairwise_id_fake.rs` | - | 実装あり | #5236 |
+| pending_authz | `NoCapacity` | 件数の上限を見ない | id を固定せず、表の不合格 1 件以上 | `T/pending_authz_fake.rs` | 4 | 実装あり | #5236 |
+| principal | `NoUniqueness` | 連絡先の一意を見ない | id を固定せず、表の不合格 1 件以上 | `T/principal_contact_fake.rs` | 7 | 実装あり | #5236 |
+| principal | `CreatesMissing` | 居ない本人を作る | `LIFE-5/contact-missing-principal`・`LIFE-5/role-missing-principal` | `T/principal_profile_fake.rs` | 26 | 実装あり | #5236 |
+| recovery_code | `AlwaysOk` | 同じコードの消費を常に成功にする | `ADB-4` | `T/recovery_code_concurrent.rs` | 9 | 実装あり | #5236 |
+| recovery_code | `NoRevoke` | 再発行で旧いコードを失効しない | `AUDB-49/reissue-revokes-all-old`・`AUDB-49/reissue-concurrent` | `T/recovery_code_reissue_fake.rs` | 22 | 実装あり | #5236 |
+| recovery_code | `IgnoresPrincipal` | 本人の一致を見ない | `LIFE-24/other-principal` | `T/recovery_code_rejection_fake.rs` | 7 | 実装あり | #5236 |
+| recovery_flow | `KeepRecoveryOnReissue` | 再発行で復旧のセッションを残す | `LIFE-28/reissue-revokes-recovery-sessions` | `T/recovery_flow_fake.rs` | 66 | 実装あり | #5236 |
+| revocation | `NoRecord` | 失効の記録を書かない | `AUDB-47/credential-delete-all-sessions`・`AUDB-47/credential-delete-keep-session` | `T/principal_scope_fake.rs` | 30 | 実装あり | #5236 |
+| revocation | `complete_marks_done` | 完了の操作が何もしない | `ADB-14`・`ADB-14/abandoned-lease` | `T/outbox_lease_concurrent.rs` | - | 実装あり | #5236 |
+| revocation | `atomic` | 注入した失敗で一部の書き込みが残る | `ADB-13/injection` | `T/revocation_notice_fake.rs` | - | 実装あり | #5236 |
+| session | `Noop` | 接続の失効が何もしない | `AUDB-78/connection` | `T/session_memory/by_connection.rs` | 2 | 実装あり | #5236 |
+| session | `IgnoresIdle` | 無操作の期限を見ない | `SESS-19/idle-boundary-uses-row-value` | `T/session_idle_fake.rs` | 9 | 実装あり | #5236 |
+| session | `NoDuplicateCheck` | 値の重複を見ず挿入する | `SESS-2/insert-duplicate-hash-rejected` | `T/session_insert_fake.rs` | 6 | 実装あり | #5236 |
+| session | `NoCheck` | 有効期間の検査を省く | `SESS-18/expiry-not-after-creation-rejected`・`SESS-18/lifetime-over-limit-rejected` | `T/session_lifetime_fake.rs` | 8 | 実装あり | #5236 |
+| session | `ListsRevoked` | 一覧が失効済みを含む | `SESS-37/only-own-valid-sessions` | `T/session_list_fake.rs` | 36 | 実装あり | #5236 |
+| session | `IgnoresOwner` | 指定の失効が本人を見ない | `SESS-29/refusals-are-uniform` | `T/session_own_revoke_fake.rs` | 20 | 実装あり | #5236 |
+| session | `AcceptsRevoked` | 失効済みでの再認証を通す | `AUDB-49/reauth-dead-rejected` | `T/session_reauth_fake.rs` | 12 | 実装あり | #5236 |
+| session | `Noop` | 値の更新が何もしない | `SESS-12/renew-changes-only-value-and-auth-time` | `T/session_renewal_fake.rs` | 19 | 実装あり | #5236 |
+| session | `RenewNotifiesSession` | 値の更新が失効の通知を足す | `SESS-12/renew-adds-no-notice`・`OPRV-25/reauth-advances-auth-time-with-one-record-and-no-notice` | `T/session_renewal_notice_fake.rs` | 32 | 実装あり | #5236 |
+| session | `NoRecord` | 値の更新が記録を残さない | `AAUD-36/renew-leaves-one-record` | `T/session_renewal_record_fake.rs` | 9 | 実装あり | #5236 |
+| session | `SplitReadThenWrite` | 2 つのタブの更新を 2 操作にする | ケース表でなく枠の判定（`SESS-16`） | `T/session_renewal_tabs_fake.rs` | 23 | 実装あり | #5236 |
+| session | `PausedTouchRevives` | 止めた更新が失効を取り消す | `ADB-12` | `T/session_revocation_race.rs` | 6 | 実装あり | #5236 |
+| session | `AuthAlwaysNone` | 認証の照会が常に無しを返す | `AUDB-59/after-commit` | `T/session_revoked_authentication.rs` | 6 | 実装あり | #5236 |
+| session | `ReauthNoop` | 再認証が何も書かない | `SESS-13/login-then-reauth-same-session` | `T/session_times_fake.rs` | 9 | 実装あり | #5236 |
+| session | `NoInsertRecord` | 挿入の記録を書かない | `HOST-11/insert-leaves-one-record` | `T/session_write_record_fake.rs` | 12 | 実装あり | #5236 |
+| signing_key | `DeletesRetired` | 退役した鍵を消す | `ADB-17/retired`・`ADB-17/concurrent-switch` | `T/signing_key_fake.rs` | 3 | 実装あり | #5236 |
+| token | `NoConsume` | refresh を消費しない | `ADB-9/rotate` | `T/token_fake.rs` | 13 | 実装あり | #5236 |
+| token | `IgnoresRevocation` | 失効したセッションでも回転する | `AUDB-48/rotate-revoked-session` | `T/refresh_session_validity.rs` | 8 | 実装あり | #5236 |
+| token | `DropsIssued` | 交換で発行した物を保存しない | `AUDB-18/exchange-lineage/rotate-and-reuse` | `T/session_renewal_tokens_fake.rs` | 37 | 実装あり | #5236 |
+| token の同時提示（入口の外） | `AllWin` | 同時の回転が全部成功する | ケース表でなく枠の判定 | `T/refresh_concurrent_frame.rs` | 10 | 実装あり | #5236 |
+| type_roundtrip | `Alter` | 値を変えて返す | `ADB-21/uuid`・`ADB-21/bytea`・`ADB-21/millis`・`ADB-21/text` | `T/type_roundtrip_frame.rs` | 3 | 実装あり | #5236 |
+| webauthn_state | `Consumable` | 消費済みがまた消費できる | `ADB-2` | `T/webauthn_state_concurrent.rs` | 5 | 実装あり | #5236 |
+| webauthn_state | `Overwrites` | 重複の発行で上書きする | `AUDB-9/duplicate-unconsumed`・`AUDB-9/duplicate-consumed`・`AUDB-9/duplicate-concurrent` | `T/webauthn_state_rejection_fake.rs` | 7 | 実装あり | #5236 |
+| expiry_boundary（入口の外） | `inclusive` | 期限ちょうどを有効にする | ケース表でなく枠の判定 | `T/expiry_boundary_fake.rs` | - | 実装あり | #5236 |
+
+## PostgreSQL 参照実装の側（`A/`）
+
+Docker が要る試験を含む（`--ignored`）。参照実装での結果は組込み先の合格に数えない。
+
+| 契約 | 変異の ID | 壊し方 | 不合格になるべきもの | 置き場 | 状態 | 受ける段 |
+| --- | --- | --- | --- | --- | --- | --- |
+| pairwise_id | `Split`・`DropUnique`・`OwnCandidate`・`Overwrite` | `audb72-` の 4 件と同じ 4 形を DB で行う | `AUDB-72/concurrent-first`・`AUDB-72/keeps-first-value`・`AUDB-72/saved-before-use` | `A/pairwise_id_mutation_pg.rs`・`A/common/pairwise_mutant.rs` | 実装あり | #5236 |
+| token（保存の形） | `M25-1` | refresh の平文を列に保存する | 全表のダンプの走査 | `A/storage_dump_m25_1_pg.rs` | 実装あり | #5236 |
+| recovery_code（保存の形） | `M4-2` | 復旧コードの秘密部を平文で保存する | 全表のダンプの走査 | `A/storage_dump_m4_2_pg.rs` | 実装あり | #5236 |
+| 再試行（入口の外） | `M16-1` | 巻き戻った試行で読んだ値を成功として返す | 試験の中の判定 | `A/serialization_rollback_pg.rs` | 実装あり | #5236 |
+| audit | `M22-1`・`M22-2`（相当） | 更新・削除の権限が広い、アプリと管理が同じ主体 | 追記だけのケース（`AUDB-50/append-only`） | `A/audit_contract_pg.rs` | 実装あり | #5236 |
