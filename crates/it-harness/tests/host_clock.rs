@@ -147,6 +147,30 @@ fn avlb31_skew_reaches_only_the_skewed_host() {
 }
 
 #[test]
+fn avlb31_negative_skew_delays_idle_expiry() {
+    let (mut inj, secs) = injector();
+    let mut tl = timeline();
+    let clock = HostClock::new(inj.clock());
+    let (running, handle) = start(&clock);
+    let call = prepare(&clock, &handle);
+    let idle = u64::try_from(idle_ms(&handle)).unwrap();
+    assert_eq!(idle % 1_000, 0);
+    let expired = Ok(Some(SessionCallOutcome::NotAuthenticated));
+
+    secs.store(BASE_SECS + idle / 1_000, Ordering::SeqCst);
+    assert_eq!(authenticate(&clock, &handle, &call), expired);
+    // 遅れた時計の Host は、期限ちょうどのセッションをまだ受ける。
+    inj.apply(&mut tl, -1).unwrap();
+    assert_eq!(
+        authenticate(&clock, &handle, &call),
+        Ok(Some(SessionCallOutcome::Authenticated))
+    );
+    inj.release(&mut tl).unwrap();
+    assert_eq!(authenticate(&clock, &handle, &call), expired);
+    running.stop().unwrap();
+}
+
+#[test]
 fn audb16_time_over_i64_millis_is_not_comparable() {
     let (mut inj, _) = injector();
     let mut tl = timeline();

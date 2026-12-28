@@ -34,12 +34,6 @@ impl FixedClock {
     pub fn new(now_ms: i64) -> Self {
         Self { now_ms }
     }
-
-    /// 固定の現在時刻。
-    #[must_use]
-    pub fn now_ms(&self) -> i64 {
-        self.now_ms
-    }
 }
 
 impl Clock for FixedClock {
